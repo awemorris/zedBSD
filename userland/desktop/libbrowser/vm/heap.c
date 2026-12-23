@@ -3367,7 +3367,8 @@ done:
 
 /*
  * Finalizes the dead cells of the blocks the last collection left for later,
- * for about budget_us microseconds, while the program has nothing else to do.
+ * for about budget_us microseconds, while the program has nothing else to do,
+ * after the work of the code region that waits for a time (vm_jit_idle).
  * Returns how many blocks are still waiting.  A heap that is collecting or
  * lent is left alone.
  */
@@ -3381,6 +3382,11 @@ vm_heap_idle_sweep(
 	/* Only the thread that owns the heap sweeps it, between collections. */
 	if (heap->collecting || heap->lent != 0U || heap_borrower)
 		return heap->unswept_blocks;
+
+	/* The code region's work that waits for a time (its seals, flushes and blocks). */
+	vm_jit_idle(heap);
+
+	/* At least a microsecond. */
 	if (budget_us == 0)
 		budget_us = 1;
 
@@ -4082,6 +4088,33 @@ vm_heap_set_tenure(
 	if (max > VM_AGE_MAX)
 		max = VM_AGE_MAX;
 	heap->tenure_max = max;
+}
+
+/*
+ * Runs a mode of the self-test of the just-in-time compilers' code memory
+ * (vm_jit_selftest): 0 passed, a positive stage that failed, -1 not
+ * supported; *detail what the mode counted.
+ */
+int
+vm_heap_jit_selftest(
+	struct vm_heap *heap,
+	unsigned mode,
+	int64_t *detail)
+{
+	int failed;
+
+	/* The mode, on the heap. */
+	failed = vm_jit_selftest(heap, mode, detail);
+	return failed;
+}
+
+/* Reports the mode of the just-in-time compilers in effect in the heap (0 the interpreter only). */
+uint32_t
+vm_heap_jit_mode(
+	const struct vm_heap *heap)
+{
+	/* The mode, which a lasting failure of the code region turns to 0. */
+	return heap->jit.mode;
 }
 
 /* Reports how many minor collections the heap ran. */

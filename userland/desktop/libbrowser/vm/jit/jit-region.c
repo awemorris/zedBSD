@@ -23,15 +23,26 @@
  * nothing that needs the time is decided and the marks that need one wait
  * for the next vm_jit_region_stamp.
  *
+ * The heap's layer over its region (vm_jit_place and the others) counts what
+ * the region did, turns the heap's compilers off after a lasting failure, and
+ * does the work that waits for a time at the interpreter's exits and in the
+ * idle time (vm_jit_tick): only the outermost exit reads the clock, once in
+ * the agent's task, and only it flushes the region or gives it back, since no
+ * frame runs machine code then.
+ *
  * The self-test (vm_jit_selftest) puts code that returns a constant into a
  * region of its own, seals it, calls it, writes other code at the same
  * addresses after flushes, and checks that a flush gives the commit charge
- * back.
+ * back; two of its modes make the heap's own region fail, for good or for a
+ * while.
  */
 
 #include "vm/jit/jit.h"
+#include "vm/internal.h"
 #include "base/base.h"
 #include "base/os-system.h"
+#include "base/os-time.h"
+#include "base/stats.h"
 
 #include <errno.h>
 #include <stdint.h>
@@ -57,9 +68,14 @@
 /* The time the self-test gives its region: any value but 0, which means the time is not known. */
 #define JIT_SELFTEST_NOW	1U
 
+/* The stage the heap's modes give when the heap is not as they need it: its compilers on and its region not reserved. */
+#define JIT_SELFTEST_PREMISE	100
+
 /* The modes of the self-test. */
 #define JIT_SELFTEST_NORMAL	0U	/* put, seal, call, flush and put again at the same addresses */
 #define JIT_SELFTEST_WRITE	1U	/* a write to sealed code, which ends the process */
+#define JIT_SELFTEST_LASTING	2U	/* the heap's reservation refused: the heap's compilers go off */
+#define JIT_SELFTEST_TRANSIENT	3U	/* the heap's commit short: the region blocked, then lifted */
 #define JIT_SELFTEST_COMMIT	4U	/* commits and flushes in a loop: a flush gives the commit charge back */
 
 /* The function the self-test's code is. */
@@ -70,13 +86,22 @@ static size_t jit_round_down(size_t value, size_t unit);
 static void jit_region_block(struct vm_jit_region *region, uint64_t now_ns);
 static int jit_region_decommit(struct vm_jit_region *region);
 static uint64_t jit_region_gap(const struct vm_jit_region *region, uint32_t streak);
+static uint64_t jit_clock(struct vm_heap *heap);
+static void jit_count_fail(struct vm_heap *heap);
+static void jit_code_bytes(size_t before, size_t after);
+static void jit_after_call(struct vm_heap *heap, int error, int failed_before);
+static int jit_seal_now(struct vm_heap *heap, int whole, uint64_t now_ns);
+static void jit_drop_all(struct vm_heap *heap);
 static size_t jit_selftest_code(int constant, unsigned char *bytes);
 static int jit_selftest_put(struct vm_jit_region *region, int constant, void **place, size_t *size);
-static int jit_selftest_call(void *place);
+PORTABLE_NO_SANITIZE_FUNCTION static int jit_selftest_call(void *place);
 static int jit_selftest_normal(int64_t *detail);
 static int jit_selftest_reuse(struct vm_jit_region *region, void *first, int64_t *detail);
 static int jit_selftest_write(void);
 static int jit_selftest_commit(int64_t *detail);
+static int jit_selftest_premise(const struct vm_heap *heap);
+static int jit_selftest_lasting(struct vm_heap *heap);
+static int jit_selftest_transient(struct vm_heap *heap);
 
 /*
  * Puts code into a region and gives where it went.
@@ -88,7 +113,9 @@ static int jit_selftest_commit(int64_t *detail);
  * no code, no place or a wrong alignment; EFBIG for code larger than the
  * whole reservation (it never fits, and the region is not full); ENOSPC when
  * the region is full; ENOMEM when the reservation or a commit fell short
- * (the region is then blocked).
+ * (the region is then blocked).  A region with no limit gives EINVAL; a
+ * reservation the system refuses for another reason fails the region for
+ * good with EINVAL.
  */
 int
 vm_jit_region_put(
@@ -112,6 +139,10 @@ vm_jit_region_put(
 
 	/* Nothing is placed until the code is written. */
 	*place = NULL;
+
+	/* Refuses a region that was never given its limit (not made by vm_jit_region_init). */
+	if (region->limit == 0)
+		return EINVAL;
 
 	/* A lasting failure stays. */
 	if (region->failed != 0)
@@ -158,9 +189,11 @@ vm_jit_region_put(
 			return ENOMEM;
 		}
 
-		/* A limit the system does not take. */
-		if (error != 0)
-			return error;
+		/* Any other failure is one the system will give again: the region fails for good. */
+		if (error != 0) {
+			region->failed = EINVAL;
+			return EINVAL;
+		}
 
 		/* The reservation: nothing committed, written or sealed. */
 		region->base = memory;
@@ -460,9 +493,9 @@ vm_jit_region_should_flush(
  *
  * why is what vm_jit_region_should_flush said (1 dead code, 2 full, which
  * makes the next flush of a full region wait longer).  now_ns is not 0.
- * Returns 0, or ENOMEM when the pages could not be given back: the region is
- * then as it was (its sealed code still runs), and blocked.  A failure for
- * good stays.
+ * Returns 0; EAGAIN while the region is blocked; or ENOMEM when the pages
+ * could not be given back: the region is then as it was (its sealed code
+ * still runs), and blocked.  A failure for good stays.
  */
 int
 vm_jit_region_flush(
@@ -472,6 +505,10 @@ vm_jit_region_flush(
 {
 	uint64_t gap;
 	int error;
+
+	/* A transient failure waits for a stamp to lift the block. */
+	if (region->blocked != 0)
+		return EAGAIN;
 
 	/* Gives the committed pages back; on a failure nothing changes. */
 	if (region->committed != 0) {
@@ -623,17 +660,264 @@ vm_jit_region_stamp(
 }
 
 /*
- * Tests the code memory of this system in a region of the test's own and
- * gives 0 when it passed, the stage (or the round) that failed, or -1 when
- * the mode is not known or the system cannot run machine code.
+ * Tells whether the heap may compile code for its region now: 0 while its
+ * compilers are off, or its region failed for good, is full or is blocked
+ * (the compiled code could not be placed), else 1.  It reads no clock and
+ * calls no system function.
+ */
+int
+vm_jit_may_place(
+	struct vm_heap *heap)
+{
+	const struct vm_jit_region *region;
+
+	/* The compilers are off. */
+	if (heap->jit.mode == VM_JIT_MODE_OFF)
+		return 0;
+
+	/* The region takes no code now. */
+	region = &heap->jit.region;
+	if (region->failed != 0 || region->full != 0 || region->blocked != 0)
+		return 0;
+
+	/* Code may be compiled and placed. */
+	return 1;
+}
+
+/*
+ * Puts machine code into the heap's region (vm_jit_region_put, with the
+ * time not known) and gives where it went.
  *
- * Mode 0 puts, seals and calls code, and puts other code at the same
- * addresses after flushes (detail: the flushes that kept the addresses);
- * mode 1 writes to sealed code, which ends the process with a fault (it
- * returns 1 if the write went through); mode 4 commits and flushes the
- * region again and again, many times what the system could commit if a
- * flush kept the commit charge (detail: the rounds).  Every mode gives its
- * region back before it returns.
+ * Returns 0; ENOTSUP while the heap's compilers are off; what the region's
+ * put returns otherwise: EFBIG (the code never fits), ENOSPC (full), EAGAIN
+ * (blocked) and ENOMEM (a shortage just now) say to try later, and a lasting
+ * failure (EACCES, ENOTSUP, EINVAL) turns the heap's compilers off.  A
+ * failure the system gave just now is counted.
+ */
+int
+vm_jit_place(
+	struct vm_heap *heap,
+	const void *bytes,
+	size_t size,
+	size_t align,
+	void **place)
+{
+	struct vm_jit_region *region;
+	size_t committed;
+	int failed;
+	int error;
+
+	/* Nothing is placed yet. */
+	if (place != NULL)
+		*place = NULL;
+
+	/* The compilers are off: no code goes to the region. */
+	if (heap->jit.mode == VM_JIT_MODE_OFF)
+		return ENOTSUP;
+
+	/* The put, with what the region was before it. */
+	region = &heap->jit.region;
+	committed = region->committed;
+	failed = region->failed;
+	error = vm_jit_region_put(region, bytes, size, align, 0, place);
+
+	/* The chunks it committed, and what a failure means for the heap. */
+	jit_code_bytes(committed, region->committed);
+	jit_after_call(heap, error, failed);
+	return error;
+}
+
+/*
+ * Seals the code of the heap's region that waits for it, if it is due (with
+ * the time not known: by its bytes, or whole when urgent).
+ *
+ * Returns 0 (also with nothing due), or the region's seal's failure: a
+ * lasting one turns the heap's compilers off, a shortage blocks the region,
+ * and the code that waits stays unsealed either way.
+ */
+int
+vm_jit_seal(
+	struct vm_heap *heap,
+	int urgent)
+{
+	const struct vm_jit_config *config;
+	int due;
+	int error;
+
+	/* Whether a seal is due, and how much of the code. */
+	config = &heap->jit.config;
+	due = vm_jit_region_seal_due(&heap->jit.region, 0, urgent, config->seal_bytes, config->seal_ms);
+	if (due == 0)
+		return 0;
+
+	/* The seal. */
+	error = jit_seal_now(heap, due == 2, 0);
+	return error;
+}
+
+/*
+ * Counts one time the dispatcher found a unit's machine code put but not
+ * sealed, and ran the interpreter for it; at config.seal_misses such times
+ * the region is sealed whole.
+ */
+void
+vm_jit_note_unsealed(
+	struct vm_heap *heap)
+{
+	/* Not yet as many misses as a seal waits for. */
+	heap->jit.unsealed_misses++;
+	if (heap->jit.unsealed_misses < heap->jit.config.seal_misses)
+		return;
+
+	/* An urgent seal of the whole region (it starts the count again when it seals). */
+	heap->jit.unsealed_misses = 0;
+	(void)vm_jit_seal(heap, 1);
+}
+
+/*
+ * Turns the heap's compilers off for good after a lasting failure of its
+ * region: no unit is compiled again, and the new generation keeps every
+ * unit out of the machine code it has.  The region goes back to the system
+ * at the next outermost exit.
+ */
+void
+vm_jit_disable(
+	struct vm_heap *heap)
+{
+	struct vm_jit_region *region;
+
+	/* The interpreter only, from now on. */
+	heap->jit.mode = VM_JIT_MODE_OFF;
+
+	/* Every unit's machine code is of an old generation now (0 is skipped: it means none). */
+	region = &heap->jit.region;
+	region->generation++;
+	if (region->generation == 0)
+		region->generation = 1;
+}
+
+/*
+ * Does the work of the heap's region that waits for an exit of the
+ * interpreter, or for the idle time.
+ *
+ * A nested exit only seals what its bytes make due, with no clock.  The
+ * outermost exit reads the clock (once in the agent's task) when code waits
+ * for its seal, the region is full or blocked, and stamps the region with
+ * it; then it gives the region back when the compilers are off, and else
+ * seals what is due and flushes the region when most of it is dead or it is
+ * full.  A flush that fails leaves the region and the units as they were.
+ */
+void
+vm_jit_tick(
+	struct vm_heap *heap)
+{
+	struct vm_jit_region *region;
+	const struct vm_jit_config *config;
+	uint64_t now;
+	size_t before;
+	int due;
+	int why;
+	int error;
+
+	/* A nested exit: a frame of an outer one may still run, and the clock is not read. */
+	if (heap->script_depth > 0) {
+		(void)vm_jit_seal(heap, 0);
+		return;
+	}
+
+	/* The time, when the region has something that waits for one; 0 means it is not known. */
+	region = &heap->jit.region;
+	now = 0;
+	if (region->used > region->sealed || region->full != 0 || region->blocked != 0) {
+		now = jit_clock(heap);
+		vm_jit_region_stamp(region, now);
+	}
+
+	/* The compilers are off: the region goes back to the system, with no seal and no flush. */
+	if (heap->jit.mode == VM_JIT_MODE_OFF) {
+		/* A reservation not blocked goes now: no frame runs machine code at the outermost exit. */
+		if (region->base != NULL && region->blocked == 0) {
+			jit_drop_all(heap);
+			before = region->committed;
+			error = vm_jit_region_release(region, 0, now);
+			if (error == 0) {
+				jit_code_bytes(before, 0);
+			} else {
+				/* The region is blocked; a later tick tries again. */
+				jit_count_fail(heap);
+			}
+		}
+		return;
+	}
+
+	/* The seal that is due. */
+	config = &heap->jit.config;
+	due = vm_jit_region_seal_due(region, now, 0, config->seal_bytes, config->seal_ms);
+	if (due != 0)
+		(void)jit_seal_now(heap, due == 2, now);
+
+	/* Whether the region is to be flushed: for dead code even with the time not known. */
+	why = vm_jit_region_should_flush(region, now);
+	if (why == 0)
+		return;
+
+	/* A flush keeps its time, so a flush for dead code reads the clock now if it was not read. */
+	if (now == 0)
+		now = jit_clock(heap);
+
+	/* A system with no clock does not flush. */
+	if (now == 0)
+		return;
+
+	/* The flush; the units' machine code goes once the generation moved on. */
+	before = region->committed;
+	error = vm_jit_region_flush(region, why, now);
+	if (error != 0) {
+		/* The region is as it was, and blocked. */
+		jit_count_fail(heap);
+		return;
+	}
+	jit_drop_all(heap);
+	heap->jit.counts.flushes++;
+	heap->jit.counts.dirty = 1;
+	jit_code_bytes(before, 0);
+}
+
+/*
+ * Does the work of the heap's region in the idle time (from
+ * vm_heap_idle_sweep, on the thread that owns the heap): a tick, and its
+ * counts to the process's at once.
+ */
+void
+vm_jit_idle(
+	struct vm_heap *heap)
+{
+	/* The tick, when the region has anything for it. */
+	if (vm_jit_tick_due(&heap->jit))
+		vm_jit_tick(heap);
+
+	/* What it counted. */
+	vm_jit_flush_stats(heap);
+}
+
+/*
+ * Tests the code memory of this system and gives 0 when it passed, the
+ * stage (or the round) that failed, or -1 when the mode is not known or the
+ * system cannot run machine code.
+ *
+ * Modes 0, 1 and 4 use a region of the test's own.  Mode 0 puts, seals and
+ * calls code, and puts other code at the same addresses after flushes
+ * (detail: the flushes that kept the addresses); mode 1 writes to sealed
+ * code, which ends the process with a fault (it returns 1 if the write went
+ * through); mode 4 commits and flushes the region again and again, many
+ * times what the system could commit if a flush kept the commit charge
+ * (detail: the rounds).  Each gives its region back before it returns.
+ *
+ * Modes 2 and 3 use the heap's region, which must not be reserved yet, with
+ * the heap's compilers on (else they give 100): mode 2 has the reservation
+ * refused, which turns the heap's compilers off; mode 3 has a commit fall
+ * short, which blocks the region until two stamps lift the block, and then
+ * places code.
  */
 int
 vm_jit_selftest(
@@ -644,8 +928,6 @@ vm_jit_selftest(
 	int64_t ignored;
 	int supported;
 	int failed;
-
-	UNUSED_PARAMETER(heap);
 
 	/* Nothing found yet. */
 	if (detail == NULL)
@@ -664,6 +946,12 @@ vm_jit_selftest(
 		break;
 	case JIT_SELFTEST_WRITE:
 		failed = jit_selftest_write();
+		break;
+	case JIT_SELFTEST_LASTING:
+		failed = jit_selftest_lasting(heap);
+		break;
+	case JIT_SELFTEST_TRANSIENT:
+		failed = jit_selftest_transient(heap);
 		break;
 	case JIT_SELFTEST_COMMIT:
 		failed = jit_selftest_commit(detail);
@@ -753,6 +1041,144 @@ jit_region_gap(
 }
 
 /*
+ * Gives the time for the heap's outermost exits: read once in the agent's
+ * task and kept for the rest of it, read every time out of any task.  0 when
+ * the system has no clock (the time is then not known).
+ */
+static uint64_t
+jit_clock(
+	struct vm_heap *heap)
+{
+	uint32_t task;
+	uint64_t now;
+
+	/* The time read earlier in this task. */
+	task = vm_agent_task_current(heap->agent);
+	if (task != 0 && task == heap->jit.clock_task)
+		return heap->jit.clock_ns;
+
+	/* The clock, kept for the task. */
+	now = wb_os_monotonic_ns();
+	heap->jit.clock_ns = now;
+	heap->jit.clock_task = task;
+	return now;
+}
+
+/* Counts a failure of the system in the heap's region. */
+static void
+jit_count_fail(
+	struct vm_heap *heap)
+{
+	/* The process learns of it at the next exit. */
+	heap->jit.counts.fails++;
+	heap->jit.counts.dirty = 1;
+}
+
+/* Adds the change of a region's committed bytes to the process's counter of them. */
+static void
+jit_code_bytes(
+	size_t before,
+	size_t after)
+{
+	/* The bytes committed, or given back. */
+	if (after > before)
+		wb_stats_add(WB_STAT_JS_JIT_CODE_BYTES, (int64_t)(after - before));
+	else if (after < before)
+		wb_stats_add(WB_STAT_JS_JIT_CODE_BYTES, -(int64_t)(before - after));
+}
+
+/*
+ * Does what a call of the region means for the heap: a failure the system
+ * gave just now is counted (a shortage, or a lasting failure), and a lasting
+ * one turns the heap's compilers off.
+ */
+static void
+jit_after_call(
+	struct vm_heap *heap,
+	int error,
+	int failed_before)
+{
+	/* The region failed for good just now. */
+	if (heap->jit.region.failed != 0 && failed_before == 0) {
+		jit_count_fail(heap);
+		vm_jit_disable(heap);
+		return;
+	}
+
+	/* A shortage just now: the region is blocked. */
+	if (error == ENOMEM)
+		jit_count_fail(heap);
+}
+
+/*
+ * Seals the heap's region (whole or the filled pages) and counts it: a seal
+ * that moved the sealed part on, the bytes a whole seal gave up, and a
+ * failure.  Returns the region's seal's result.
+ */
+static int
+jit_seal_now(
+	struct vm_heap *heap,
+	int whole,
+	uint64_t now_ns)
+{
+	struct vm_jit_region *region;
+	size_t sealed;
+	size_t used;
+	int failed;
+	int error;
+
+	/* The seal, with what the region was before it. */
+	region = &heap->jit.region;
+	sealed = region->sealed;
+	used = region->used;
+	failed = region->failed;
+	error = vm_jit_region_seal(region, whole, now_ns);
+
+	/* A seal that went on starts the dispatcher's misses again. */
+	if (region->sealed > sealed) {
+		heap->jit.counts.seals++;
+		heap->jit.counts.dirty = 1;
+		heap->jit.unsealed_misses = 0;
+	}
+
+	/* The rest of a page a whole seal gave up. */
+	if (region->used > used) {
+		heap->jit.counts.seal_waste += region->used - used;
+		heap->jit.counts.dirty = 1;
+	}
+
+	/* What a failure means for the heap. */
+	jit_after_call(heap, error, failed);
+	return error;
+}
+
+/*
+ * Forgets every unit's machine code of the heap: after a flush moved the
+ * generation on, or before the region goes back.  Each unit that had some is
+ * of no tier now and marked dropped (its budget is to be put back).  It
+ * reads no cell.
+ */
+static void
+jit_drop_all(
+	struct vm_heap *heap)
+{
+	struct vm_jit_code *state;
+
+	/* Every unit's state on the heap's list. */
+	for (state = heap->jit.codes; state != NULL; state = state->next) {
+		/* A unit with no machine code of a generation has nothing to drop. */
+		if (state->generation == 0U)
+			continue;
+
+		/* Its machine code is gone. */
+		state->tier = VM_JIT_TIER_NONE;
+		state->generation = 0;
+		state->code_bytes = 0;
+		state->flags |= VM_JIT_DROPPED;
+	}
+}
+
+/*
  * Writes the machine code of a function that takes nothing and returns a
  * constant (of 0 to 2047) into bytes, and gives its size (0 on a machine
  * the compilers do not know).
@@ -763,7 +1189,12 @@ jit_selftest_code(
 	unsigned char *bytes)
 {
 #if defined(__x86_64__) || defined(_M_X64)
-	/* mov eax, constant; ret. */
+	/*
+	 * mov eax, constant; ret.
+	 * Values referenced: Intel 64 and IA-32 Architectures Software
+	 * Developer's Manual, Volume 2 (MOV, the opcode B8+rd with an imm32;
+	 * RET, the near return C3).
+	 */
 	bytes[0] = 0xb8U;
 	bytes[1] = (unsigned char)(constant & 0xff);
 	bytes[2] = (unsigned char)((constant >> 8) & 0xff);
@@ -776,11 +1207,22 @@ jit_selftest_code(
 	unsigned index;
 
 #if defined(__aarch64__)
-	/* movz w0, constant; ret. */
+	/*
+	 * movz w0, constant; ret.
+	 * Values referenced: Arm Architecture Reference Manual for A-profile
+	 * architecture (MOVZ, 32-bit, the base 0x52800000 with imm16 at bit 5;
+	 * RET, 0xd65f03c0 with Rn x30).
+	 */
 	words[0] = 0x52800000U | ((uint32_t)constant << 5);
 	words[1] = 0xd65f03c0U;
 #else
-	/* addi a0, zero, constant; jalr zero, 0(ra). */
+	/*
+	 * addi a0, zero, constant; jalr zero, 0(ra).
+	 * Values referenced: The RISC-V Instruction Set Manual, Volume I:
+	 * Unprivileged ISA (the I-type of ADDI, opcode 0x13 with funct3 0, and
+	 * of JALR, opcode 0x67; rd at bit 7, rs1 at bit 15, imm[11:0] at bit
+	 * 20).
+	 */
 	words[0] = ((uint32_t)constant << 20) | 0x00000513U;
 	words[1] = 0x00008067U;
 #endif
@@ -823,7 +1265,11 @@ jit_selftest_put(
 	return 0;
 }
 
-/* Calls sealed self-test code and gives what it returned. */
+/*
+ * Calls sealed self-test code and gives what it returned.  The code has no
+ * type mark before it for a sanitizer to read (it may start a reservation).
+ */
+PORTABLE_NO_SANITIZE_FUNCTION
 static int
 jit_selftest_call(
 	void *place)
@@ -1089,5 +1535,158 @@ jit_selftest_commit(
 	(void)vm_jit_region_release(&region, 1, JIT_SELFTEST_NOW);
 
 	/* Succeeded: a flush gives the commit charge back. */
+	return 0;
+}
+
+/* Tells whether the heap is as the heap's modes need it: 0, or the stage of a broken premise. */
+static int
+jit_selftest_premise(
+	const struct vm_heap *heap)
+{
+	/* A heap whose compilers are on, and whose region was never reserved (a failure could not be made otherwise). */
+	if (heap == NULL || heap->jit.mode == VM_JIT_MODE_OFF || heap->jit.region.base != NULL)
+		return JIT_SELFTEST_PREMISE;
+
+	/* The heap can be tested. */
+	return 0;
+}
+
+/*
+ * Has the heap's reservation refused (the tests' failure), which is to turn
+ * the heap's compilers off for good: the place gives EACCES, the mode is 0,
+ * the region failed with EACCES, one failure is counted and the generation
+ * moved on.  Gives 0 or the stage that failed.
+ */
+static int
+jit_selftest_lasting(
+	struct vm_heap *heap)
+{
+	struct vm_jit_region *region;
+	unsigned char bytes[JIT_SELFTEST_CODE_MAX];
+	uint64_t fails;
+	uint32_t generation;
+	uint32_t fail_test;
+	size_t size;
+	void *place;
+	int premise;
+	int error;
+
+	/* The heap as the test needs it. */
+	premise = jit_selftest_premise(heap);
+	if (premise != 0)
+		return premise;
+
+	/* The code of this machine. */
+	size = jit_selftest_code(JIT_SELFTEST_K1, bytes);
+	if (size == 0)
+		return 1;
+
+	/* Stage 1: the place with the reservation refused gives the refusal. */
+	region = &heap->jit.region;
+	fails = heap->jit.counts.fails;
+	generation = region->generation;
+	fail_test = region->fail_test;
+	region->fail_test = VM_JIT_FAIL_RESERVE_DENIED;
+	error = vm_jit_place(heap, bytes, size, JIT_SELFTEST_ALIGN, &place);
+	region->fail_test = fail_test;
+	if (error != EACCES)
+		return 1;
+
+	/* Stage 2: the compilers are off and the region failed for good. */
+	if (heap->jit.mode != VM_JIT_MODE_OFF || region->failed != EACCES)
+		return 2;
+
+	/* Stage 3: the failure was counted, and the units' machine code is of an old generation. */
+	if (heap->jit.counts.fails != fails + 1U || region->generation == generation)
+		return 3;
+
+	/* Succeeded: a lasting failure turned the heap's compilers off. */
+	return 0;
+}
+
+/*
+ * Has a commit of the heap's region fall short (the tests' failure), which
+ * is to block the region for a while: the place gives ENOMEM with the
+ * compilers still on, the region blocked, nothing may be placed and one
+ * failure counted; a place while blocked gives EAGAIN; two stamps (the retry
+ * time set, then reached) lift the block, and then a place goes through.
+ * Gives 0 or the stage that failed.
+ */
+static int
+jit_selftest_transient(
+	struct vm_heap *heap)
+{
+	struct vm_jit_region *region;
+	unsigned char bytes[JIT_SELFTEST_CODE_MAX];
+	uint64_t fails;
+	uint32_t mode;
+	uint32_t fail_test;
+	size_t size;
+	void *place;
+	int premise;
+	int stage;
+	int error;
+
+	/* The heap as the test needs it. */
+	premise = jit_selftest_premise(heap);
+	if (premise != 0)
+		return premise;
+
+	/* The code of this machine. */
+	size = jit_selftest_code(JIT_SELFTEST_K1, bytes);
+	if (size == 0)
+		return 1;
+
+	/* The heap before the test, and the commit made to fall short. */
+	region = &heap->jit.region;
+	mode = heap->jit.mode;
+	fails = heap->jit.counts.fails;
+	fail_test = region->fail_test;
+	region->fail_test = VM_JIT_FAIL_COMMIT_SHORT;
+	stage = 0;
+
+	/* Stage 1: the place gives the shortage. */
+	error = vm_jit_place(heap, bytes, size, JIT_SELFTEST_ALIGN, &place);
+	if (error != ENOMEM)
+		stage = 1;
+
+	/* Stage 2: the compilers stay on, the region is blocked (not failed) and the failure was counted. */
+	if (stage == 0 &&
+	    (heap->jit.mode != mode ||
+	     region->failed != 0 ||
+	     region->blocked != 1 ||
+	     vm_jit_may_place(heap) != 0 ||
+	     heap->jit.counts.fails != fails + 1U))
+		stage = 2;
+
+	/* Stage 3: a place while blocked waits, and is no new failure. */
+	if (stage == 0) {
+		error = vm_jit_place(heap, bytes, size, JIT_SELFTEST_ALIGN, &place);
+		if (error != EAGAIN || heap->jit.counts.fails != fails + 1U)
+			stage = 3;
+	}
+
+	/* Stage 4: with no failure made, a stamp sets the retry time and one at it lifts the block. */
+	region->fail_test = VM_JIT_FAIL_NONE;
+	if (stage == 0) {
+		vm_jit_region_stamp(region, JIT_SELFTEST_NOW);
+		vm_jit_region_stamp(region, JIT_SELFTEST_NOW + region->flush_gap_ns);
+		if (vm_jit_may_place(heap) != 1)
+			stage = 4;
+	}
+
+	/* Stage 5: the place goes through once the block is lifted. */
+	if (stage == 0) {
+		error = vm_jit_place(heap, bytes, size, JIT_SELFTEST_ALIGN, &place);
+		if (error != 0 || place == NULL)
+			stage = 5;
+	}
+
+	/* The tests' failure as it was. */
+	region->fail_test = fail_test;
+	if (stage != 0)
+		return stage;
+
+	/* Succeeded: a shortage blocked the region for a while. */
 	return 0;
 }

@@ -476,7 +476,7 @@ vm_interpret_resume(
 	frame[FRAME_HEADER + generator->value_register] = value;
 	frame[FRAME_HEADER + generator->how_register] = vm_value_int32(how);
 
-	/* Runs it from after the suspend instruction, one more entry from C while it runs. */
+	/* Runs it from after the suspend instruction, one more entry from C while it runs; the exit does the code region's waiting work. */
 	run.code = code;
 	run.pc = generator->pc;
 	run.generator = generator;
@@ -487,6 +487,8 @@ vm_interpret_resume(
 	wb_stats_js_leave();
 	vm_global_ic_flush(realm->heap);
 	realm->heap->script_depth--;
+	if (vm_jit_tick_due(&realm->heap->jit))
+		vm_jit_tick(realm->heap);
 	vm_jit_flush_stats(realm->heap);
 	realm->depth--;
 	*result = run.result;
@@ -797,7 +799,7 @@ interpreter_enter(
 	run->code = function->code;
 	run->pc = 0;
 
-	/* Runs it, one more entry from C while it runs. */
+	/* Runs it, one more entry from C while it runs; the exit does the code region's waiting work. */
 	realm->depth++;
 	realm->heap->script_depth++;
 	wb_stats_js_enter();
@@ -805,6 +807,8 @@ interpreter_enter(
 	wb_stats_js_leave();
 	vm_global_ic_flush(realm->heap);
 	realm->heap->script_depth--;
+	if (vm_jit_tick_due(&realm->heap->jit))
+		vm_jit_tick(realm->heap);
 	vm_jit_flush_stats(realm->heap);
 	realm->depth--;
 	if (status != 0) {

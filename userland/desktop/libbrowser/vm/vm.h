@@ -1200,6 +1200,10 @@ void vm_heap_minor_collect(struct vm_heap *heap);
 size_t vm_heap_minor_collections(const struct vm_heap *heap);
 void vm_heap_set_tenure(struct vm_heap *heap, unsigned max);
 
+/* The just-in-time compilers of the heap for the test tools (heap.c): the self-test of the code memory and the mode in effect. */
+int vm_heap_jit_selftest(struct vm_heap *heap, unsigned mode, int64_t *detail);
+uint32_t vm_heap_jit_mode(const struct vm_heap *heap);
+
 /* The tasks of an agent and their termination from another thread (heap.c). */
 void vm_agent_init(struct vm_agent *agent);
 uint32_t vm_agent_task_begin(struct vm_agent *agent);
