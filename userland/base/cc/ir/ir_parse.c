@@ -431,6 +431,7 @@ parse_agg(
 	unsigned long number;
 	uint64_t size;
 	uint64_t align;
+	uint64_t abi_align;
 	uint64_t offset;
 	uint64_t bit_bytes;
 	unsigned flags;
@@ -482,6 +483,20 @@ parse_agg(
 	if (align > 0xFFFFFFFFUL) {
 		parse_error(state, "alignment out of range");
 		return -1;
+	}
+
+	/* The alignment of the calling conventions, written only when it differs from the object's. */
+	abi_align = align;
+	if (at_word(state, "abi")) {
+		expect_word(state, "abi");
+		status = parse_uint(state, &abi_align);
+		if (status != 0)
+			return status;
+
+		if (abi_align > 0xFFFFFFFFUL) {
+			parse_error(state, "alignment out of range");
+			return -1;
+		}
 	}
 
 	/* The flags and the leaves. */
@@ -546,9 +561,10 @@ parse_agg(
 		}
 	}
 
-	/* Makes the layout and records its flags, which the construction function does not take. */
+	/* Makes the layout and records its flags and calling alignment, which the construction function does not take. */
 	agg = ir_agg_new(state->module, size, (unsigned)align, (unsigned)leaves.count, leaves.items);
 	((struct ir_agg *)agg)->flags = flags;
+	((struct ir_agg *)agg)->abi_align = (unsigned)abi_align;
 	slot = zc_vec_push(&state->aggs);
 	*slot = agg;
 	zc_vec_free(&leaves);

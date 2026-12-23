@@ -23,6 +23,11 @@
  * has to show one of the two lengths, with a chain that holds all of it, and
  * the clusters of the file must not have been given to another one.
  *
+ * Renames are run with any two accesses of the disk that fail.  After a rename
+ * that fails, a volume that still takes writes has the old name with all of its
+ * file, and the new name as it was.  A volume that stopped taking writes shows
+ * the file under one of the names, or under both, and refuses to remove one.
+ *
  * tests/fat-truncate-host-test.sh builds and runs it on FAT16 and FAT32.
  * The last line is "fat-truncate-host-test: ok".
  */
@@ -90,13 +95,16 @@ static struct held_inode inodes[INODES_MAX];
  * A run of writes and flushes of the disk can be made to fail: how many there
  * were, the first one that fails (0 when none), how many fail from there on,
  * whether a write that fails has reached the volume all the same, and how many
- * were failed.
+ * were failed.  One more, later step can be made to fail, and reads can be
+ * counted as steps too.
  */
 static unsigned steps;
 static unsigned fail_from;
 static unsigned fail_count;
 static int fail_lands;
 static unsigned injected;
+static unsigned fail_later;
+static int count_reads;
 
 /* What is tested now, and how many checks did not hold. */
 static const char *width;
@@ -140,12 +148,13 @@ void namecache_remove(struct inode *directory, const struct componentname *name)
 int file_access_writable(int flags) { return (flags & O_ACCMODE) != O_RDONLY; }
 void inode_set_number(struct inode *inode, ino_t number) { inode->i_ino = number; }
 
-/* Counts a write or a flush of the disk, and tells whether it fails. */
+/* Counts a step of the disk, and tells whether it fails. */
 static int
 step_fails(void)
 {
 	steps++;
-	if (fail_from == 0 || steps < fail_from || steps - fail_from >= fail_count)
+	if (steps != fail_later &&
+	    (fail_from == 0 || steps < fail_from || steps - fail_from >= fail_count))
 		return 0;
 	injected++;
 	return 1;
@@ -172,6 +181,8 @@ disk_sector_transfer(struct disk *disk, uint64_t sector, uint32_t count,
 	if (sector >= disk->d_block_count || count > disk->d_block_count - sector)
 		return EIO;
 	if (!write) {
+		if (count_reads && step_fails())
+			return EIO;
 		memcpy(data, image + sector * 512U, (size_t)count * 512U);
 		return 0;
 	}
@@ -763,6 +774,8 @@ fail_steps(unsigned from, unsigned count, int lands)
 	fail_count = count;
 	fail_lands = lands;
 	injected = 0;
+	fail_later = 0;
+	count_reads = 0;
 }
 
 /*
@@ -806,6 +819,7 @@ failing_truncate(const struct layout *layout, size_t old_size, size_t new_size)
 	unsigned from;
 	unsigned count;
 	unsigned done;
+	ssize_t written;
 	int error;
 	int lands;
 
@@ -817,7 +831,7 @@ failing_truncate(const struct layout *layout, size_t old_size, size_t new_size)
 	other = open_file("other.bin", 1);
 	close_file(other);
 	unmount_volume(mounted);
-	kept_length = (size_t)(layout->reserved + 2U * layout->fat_sectors + layout->root_entries * 32U / 512U) * 512U + 32U * unit;
+	kept_length = (size_t)(layout->reserved + 2U * layout->fat_sectors + layout->root_entries * 32U / 512U) * 512U + 64U * unit;
 	kept = malloc(kept_length);
 	if (kept == NULL)
 		must("the volume's copy", ENOMEM);
@@ -849,10 +863,17 @@ failing_truncate(const struct layout *layout, size_t old_size, size_t new_size)
 					check_number("failing disk: put back", stored_size("cut.bin"), old_size);
 
 				/* Another file takes clusters, if the volume still takes writes. */
-				(void)other->f_ops->pwrite_internal(other, kept, 4U * unit, 0, 0, NULL, &context);
+				written = other->f_ops->pwrite_internal(other, kept, 4U * unit, 0, 0, NULL, &context);
 				(void)other->f_ops->close(other);
 				inode_release(other->f_inode);
 				free(other);
+
+				/* A volume that does has equal tables, and the open file is whole. */
+				if (written != -EROFS) {
+					check_number("failing disk: other file", (uint64_t)written, 4U * unit);
+					check_number("failing disk: tables differ", memcmp(table_bytes(layout, 0, 0), table_bytes(layout, 1, 0), layout->fat_sectors * 512U) != 0, 0);
+					check_content("failing disk: open file", file, old_size, (size_t)size_of(file->f_inode));
+				}
 				(void)file->f_ops->close(file);
 				inode_release(file->f_inode);
 				free(file);
@@ -880,9 +901,256 @@ test_failing_disk(const struct layout *layout)
 	failing_truncate(layout, unit + 1U, 4U * unit);
 	failing_truncate(layout, 0, 3U * unit);
 
+	/* More clusters are given back than one change of the table takes. */
+	failing_truncate(layout, 40U * unit, unit + 1U);
+
 	/* The caller takes a mount down. */
 	format(layout);
 	mounted = mount_volume();
+}
+
+/* The renames that are run on a failing disk. */
+enum rename_kind {
+	RENAME_NEW,
+	RENAME_OVER,
+	RENAME_DIRECTORY,
+};
+
+/* Makes a directory in the root. */
+static void
+make_directory(const char *name)
+{
+	struct inode_creation_request request;
+	struct componentname wanted;
+	struct inode *inode;
+
+	memset(&request, 0, sizeof(request));
+	request.origin = INODE_CREATION_USER;
+	request.type = INODE_DIR;
+	request.mode = 0755;
+	wanted = component(name);
+	must("mkdir", mounted->m_root->i_op->mkdir(mounted->m_root, &wanted, &request, &inode));
+	inode_release(inode);
+}
+
+/* Counts the directories whose dot-dot record does not name the root. */
+static unsigned
+moved_directories(const uint8_t *bytes, size_t length)
+{
+	size_t offset;
+	unsigned count;
+
+	count = 0;
+	for (offset = 0; offset < length; offset += 512U) {
+		if (memcmp(bytes + offset, ".          ", 11) != 0 ||
+		    memcmp(bytes + offset + 32, "..         ", 11) != 0)
+			continue;
+		if (bytes[offset + 32 + 26] != 0 || bytes[offset + 32 + 27] != 0)
+			count++;
+	}
+	return count;
+}
+
+/* Tells whether the next mount of the volume shows a name in its root. */
+static int
+stored_name(const char *name)
+{
+	struct componentname wanted;
+	struct mount *second;
+	struct inode *inode;
+	int error;
+
+	second = mount_volume();
+	wanted = component(name);
+	error = second->m_root->i_op->lookup(second->m_root, &wanted, &inode);
+	unmount_volume(second);
+	return error == 0;
+}
+
+/*
+ * Renames something while two accesses of the disk fail, and looks at what is
+ * left of the old name and of the new one.
+ */
+static void
+failing_rename(const struct layout *layout, enum rename_kind kind)
+{
+	struct inode_creation_request request;
+	struct componentname from;
+	struct componentname to;
+	struct componentname probe;
+	struct inode *source;
+	struct inode *target;
+	struct inode *made;
+	struct file *file;
+	uint8_t *kept;
+	const char *held_name;
+	size_t kept_length;
+	size_t unit;
+	unsigned before;
+	unsigned first;
+	unsigned second;
+	unsigned refused;
+	int done;
+	int error;
+	int stopped;
+
+	unit = cluster_size(layout);
+
+	/* Keeps the volume's tables and first clusters, which each run starts from. */
+	prepare(layout, "old.bin", unit + 1U);
+	if (kind == RENAME_OVER) {
+		file = open_file("new.bin", 1);
+		write_pattern(file, 2U * unit + 1U);
+		close_file(file);
+	}
+	make_directory("olddir");
+	make_directory("sub");
+	must("sync", fat_filesystem_type.sync(mounted));
+	unmount_volume(mounted);
+	kept_length = (size_t)(layout->reserved + 2U * layout->fat_sectors + layout->root_entries * 32U / 512U) * 512U + 32U * unit;
+	kept = malloc(kept_length);
+	if (kept == NULL)
+		must("the volume's copy", ENOMEM);
+	memcpy(kept, image, kept_length);
+
+	from = component(kind == RENAME_DIRECTORY ? "olddir" : "old.bin");
+	to = component(kind == RENAME_DIRECTORY ? "newdir" : "new.bin");
+	probe = component("probe.bin");
+	memset(&request, 0, sizeof(request));
+	request.origin = INODE_CREATION_USER;
+	request.type = INODE_REG;
+	request.mode = 0755;
+	refused = 0;
+
+	/* The first failure is at every access in turn, and the second at every later one. */
+	done = 0;
+	for (first = 1; !done; first++) {
+		injected = 2;
+		for (second = first + 1U; injected == 2; second++) {
+			before = failures;
+			memcpy(image, kept, kept_length);
+			mounted = mount_volume();
+			target = mounted->m_root;
+			if (kind == RENAME_DIRECTORY)
+				target = find(mounted, "sub");
+			source = find(mounted, from.cn_nameptr);
+			fail_steps(first, 1, 0);
+			fail_later = second;
+			count_reads = 1;
+			error = mounted->m_root->i_op->rename(mounted->m_root, &from, target, &to, 0);
+			count_reads = 0;
+			fail_from = 0;
+			fail_later = 0;
+			if (injected == 0)
+				done = 1;
+			else
+				check_number("failing rename: rename fails", error != 0, 1);
+			inode_release(source);
+
+			/* The old name has kept its file, and so it stays. */
+			if (error != 0) {
+				error = fat_filesystem_type.sync(mounted);
+				made = NULL;
+				stopped = mounted->m_root->i_op->create(mounted->m_root, &probe, &request, &made) == EROFS;
+				if (made != NULL)
+					inode_release(made);
+				if (!stopped)
+					check_number("failing rename: sync", (uint64_t)error, 0);
+				if (injected == 1)
+					check_number("failing rename: stopped by one failure", (uint64_t)stopped, 0);
+
+				/* The new name is gone, or is the file it was. */
+				if (kind == RENAME_OVER && !stopped)
+					check_number("failing rename: target", stored_size("new.bin"), 2U * unit + 1U);
+				error = 0;
+				if (kind != RENAME_DIRECTORY)
+					error = mounted->m_root->i_op->unlink(mounted->m_root, &to);
+				if (stopped) {
+					refused++;
+					if (kind != RENAME_DIRECTORY)
+						check_number("failing rename: unlink is refused", error != 0, 1);
+				} else if (kind == RENAME_NEW) {
+					check_number("failing rename: no new name", (uint64_t)error, ENOENT);
+				} else if (kind == RENAME_OVER) {
+					check_number("failing rename: unlink of the target", (uint64_t)error, 0);
+				} else {
+					check_number("failing rename: dot-dot", moved_directories(image, kept_length), 0);
+				}
+				error = fat_filesystem_type.sync(mounted);
+				if (!stopped)
+					check_number("failing rename: second sync", (uint64_t)error, 0);
+				held_name = from.cn_nameptr;
+				if (stopped && !stored_name(held_name))
+					held_name = kind == RENAME_DIRECTORY ? "sub" : to.cn_nameptr;
+				check_stored("failing rename: file", kind == RENAME_DIRECTORY ? "old.bin" : held_name, unit + 1U, unit + 1U);
+				(void)stored_size(held_name);
+			}
+			if (target != mounted->m_root)
+				inode_release(target);
+			unmount_volume(mounted);
+			if (failures != before)
+				printf("  kind %u, accesses %u and %u failing\n", (unsigned)kind, first, second);
+		}
+	}
+
+	/* Some of the failures leave a rename that cannot be taken back. */
+	check_number("failing rename: some stop the volume", refused != 0, 1);
+	free(kept);
+	mounted = NULL;
+}
+
+/* Renames on a disk that fails: to a new name, over a file, to another directory. */
+static void
+test_failing_rename(const struct layout *layout)
+{
+	failing_rename(layout, RENAME_NEW);
+	failing_rename(layout, RENAME_OVER);
+	failing_rename(layout, RENAME_DIRECTORY);
+
+	/* The caller takes a mount down. */
+	format(layout);
+	mounted = mount_volume();
+}
+
+/*
+ * A rename over a file whose target was put back in memory, but could not be
+ * written, does not stop the volume: the next sync writes the target.
+ */
+static void
+test_rename_put_back_later(const struct layout *layout)
+{
+	struct componentname from;
+	struct componentname to;
+	struct inode *root;
+	struct file *file;
+	size_t unit;
+	int error;
+
+	unit = cluster_size(layout);
+	prepare(layout, "old.bin", unit + 1U);
+	file = open_file("new.bin", 1);
+	write_pattern(file, 2U * unit + 1U);
+	close_file(file);
+	must("sync", fat_filesystem_type.sync(mounted));
+
+	/*
+	 * The steps are the target's write, a flush, the old name's removal,
+	 * its undoing and a flush, and the write that puts the target back.
+	 */
+	from = component("old.bin");
+	to = component("new.bin");
+	root = mounted->m_root;
+	fail_steps(3, 1, 0);
+	fail_later = 6;
+	error = root->i_op->rename(root, &from, root, &to, 0);
+	check_number("put back later: rename", (uint64_t)error, EIO);
+	check_number("put back later: steps", steps, 6);
+	check_number("put back later: injected", injected, 2);
+	fail_steps(0, 0, 0);
+
+	check_number("put back later: sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+	check_number("put back later: old name", stored_size("old.bin"), unit + 1U);
+	check_number("put back later: target", stored_size("new.bin"), 2U * unit + 1U);
 }
 
 int
@@ -893,6 +1161,8 @@ main(void)
 		test_broken_chain_free,
 		test_broken_chain_reserved,
 		test_failing_disk,
+		test_failing_rename,
+		test_rename_put_back_later,
 	};
 	size_t i;
 	size_t n;

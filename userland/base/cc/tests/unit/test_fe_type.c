@@ -2084,6 +2084,10 @@ test_type_agg(void)
 	under = fe_type_agg(&unit.ctx, fe_type_aligned(&unit.ctx, record->type, 1));
 	CHECK_U64(under->align, 1);
 	CHECK_U64(under->leaf_count, 3);
+
+	/* The calling conventions see the tag's alignment, which the lowering typedef does not change. */
+	CHECK_U64(under->abi_align, 4);
+	CHECK_U64(agg->abi_align, 4);
 	CHECK(over == agg);
 	CHECK(under != agg);
 	again = fe_type_agg(&unit.ctx, fe_type_aligned(&unit.ctx, record->type, 16));
@@ -2097,6 +2101,7 @@ test_type_agg(void)
 	record = build_record(&unit, FE_TY_STRUCT, "S2", members, 3);
 	under = fe_type_agg(&unit.ctx, fe_type_aligned(&unit.ctx, record->type, 1));
 	CHECK_U64(under->align, 1);
+	CHECK_U64(under->abi_align, 4);
 	agg = fe_type_agg(&unit.ctx, record->type);
 	CHECK_U64(agg->align, 4);
 	CHECK(under != agg);

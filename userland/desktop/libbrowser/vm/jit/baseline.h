@@ -14,21 +14,24 @@
  * runs on the interpreter's own frame and holds nothing in a machine
  * register from one instruction to the next but the four the entry sets, so
  * every instruction's head is a place to enter at and to leave from.  An
- * instruction with no template, and a case its template does not take, is
- * left to interpreter_step, with run->pc at the instruction.
+ * instruction with no template, and a case its template does not take, is run
+ * by vm_jit_helper_step, called from the code, which goes on at the next
+ * instruction; the instructions that move the pc or change the frame
+ * (vm_jit_step_leaves) are left to interpreter_step, with run->pc at the
+ * instruction.
  *
  * The rules every template keeps:
  *
  * - Its fast path takes a part of the cases interpreter_loop finishes itself
  *   and gives the same value, bit for bit; every other case goes to a cold
  *   path from vm_jit_bl_slow before anything was written to the frame or the
- *   heap, for the step runs the whole instruction again.
+ *   heap, for the helper runs the whole instruction again.
  * - The result is a boxed value in the frame's register; what is written to a
  *   cell has its write barrier.
- * - Before a C function that may throw, collect or run script comes
- *   vm_jit_bl_set_pc.  After it a status that is not 0 leaves through
- *   vm_jit_bl_exit_ret, and the values are read from the frame again.
- * - A C function is called with vm_masm_call only.
+ * - A C function that may throw, collect or run script is called with
+ *   vm_jit_bl_helper, which writes run->pc before it and leaves on a status
+ *   that is not 0; one that does none of these with vm_jit_bl_helper_plain.
+ *   After the first the values are read from the frame again.
  * - It falls through to the next instruction's head, or jumps to a head.
  * - A conditional branch goes to a label of the same instruction, to a head,
  *   or to a cold path's label; never to the exits themselves, which may be
@@ -60,35 +63,31 @@
 #define VM_JIT_K_ARRAY_TYPE	3U	/* &vm_array_type */
 #define VM_JIT_K_FUNCTION_TYPE	4U	/* &vm_function_type */
 #define VM_JIT_K_ENV_TYPE	5U	/* &vm_env_type */
-#define VM_JIT_K_DOUBLE_OFFSET	6U	/* VM_VALUE_DOUBLE_OFFSET */
-#define VM_JIT_K_NAN_VALUE	7U	/* VM_VALUE_NAN_BITS + VM_VALUE_DOUBLE_OFFSET */
-#define VM_JIT_K_INT32_MIN_D	8U	/* -2147483648.0's bits */
-#define VM_JIT_K_INT32_MAX_D	9U	/* 2147483647.0's bits */
-#define VM_JIT_K_ONE_D		10U	/* 1.0's bits */
-#define VM_JIT_K_CONSTANTS	11U	/* code->constants (malloc'd, never replaced once the unit is no stub) */
-#define VM_JIT_K_FEEDBACK	12U	/* the unit's feedback slots (0 while there is no feedback) */
+#define VM_JIT_K_NAN_VALUE	6U	/* VM_VALUE_NAN_BITS + VM_VALUE_DOUBLE_OFFSET */
+#define VM_JIT_K_ONE_D		7U	/* 1.0's bits */
+#define VM_JIT_K_CONSTANTS	8U	/* code->constants (malloc'd, never replaced once the unit is no stub) */
 
-/* The helpers' addresses, each 0 until a template calls it; the rest up to VM_JIT_K_UNIT is free. */
-#define VM_JIT_K_H_BARRIER	13U
-#define VM_JIT_K_H_STRICT_EQ	14U
-#define VM_JIT_K_H_TRUTH	15U
-#define VM_JIT_K_H_JOIN		16U
-#define VM_JIT_K_H_GET_PROP	17U
-#define VM_JIT_K_H_PUT_PROP	18U
-#define VM_JIT_K_H_GET_GLOBAL	19U
-#define VM_JIT_K_H_PUT_GLOBAL	20U
-#define VM_JIT_K_H_INTRINSIC	21U
+/* The helpers' addresses, each 0 until a template calls it. */
+#define VM_JIT_K_H_STEP		9U	/* vm_jit_helper_step, or vm_jit_observe_step_inside */
+#define VM_JIT_K_H_TRUTH	10U
+#define VM_JIT_K_H_STRICT_EQ	11U
+#define VM_JIT_K_H_BARRIER	12U
 
-/* The first of the unit's own entries. */
-#define VM_JIT_K_UNIT		32U
+/* The unit's feedback slots (0 while there is no feedback); the rest up to VM_JIT_K_UNIT is free. */
+#define VM_JIT_K_FEEDBACK	14U
+
+/*
+ * The first of the unit's own entries.  Every entry below is one a short
+ * call of x86_64 reaches (a displacement of a byte).
+ */
+#define VM_JIT_K_UNIT		16U
 
 /* What a template did with an instruction. */
 #define VM_JIT_BL_DONE		0	/* emitted: it falls through to the next instruction or jumps */
-#define VM_JIT_BL_STEP		1	/* nothing emitted: the instruction is the step's */
+#define VM_JIT_BL_STEP		1	/* nothing emitted: the instruction is the helper's or the step's */
 
 /* The kinds of a cold path. */
-#define VM_JIT_BL_SLOW_STEP	0U	/* run->pc = pc, then the step */
-#define VM_JIT_BL_SLOW_EXIT	1U	/* leaves with RET as the status */
+#define VM_JIT_BL_SLOW_STEP	0U	/* the helper runs the instruction, then the next one */
 
 /*
  * The most bytes one template and one cold path may write, by which the
@@ -96,7 +95,7 @@
  * branches.  A template that writes more fails the unit (EINVAL).
  */
 #define VM_JIT_BL_INSN_MAX	512U
-#define VM_JIT_BL_SLOW_MAX	16U
+#define VM_JIT_BL_SLOW_MAX	48U
 
 /* No place is to note that a number's template gave a double. */
 #define VM_JIT_NO_FB		UINT32_MAX
@@ -150,6 +149,8 @@ struct vm_jit_bl {
 	uint32_t const_capacity;
 	vm_masm_label exit;		/* leaves with RET as the status */
 	vm_masm_label exit_step;	/* leaves to the step */
+	vm_masm_label exit_ret;		/* the next island's branch to exit (VM_MASM_NO_LABEL while none goes there) */
+	uint32_t exit_ret_at;		/* the offset when exit_ret was made: no branch to it is earlier */
 	struct vm_jit_bl_slow *slows;	/* the cold paths not yet written */
 	uint32_t slow_count;
 	uint32_t slow_capacity;
@@ -165,9 +166,19 @@ int vm_jit_baseline_compile(struct vm_heap *heap, struct vm_code *code, unsigned
 /* What the tests and the tools see of the machine code (jit-observe.c). */
 void vm_jit_observe_placed(struct vm_heap *heap, const struct vm_code *code, const struct vm_jit_baseline *baseline);
 void vm_jit_observe_step(struct vm_heap *heap, uint32_t opcode);
+int vm_jit_observe_step_inside(struct interpreter *run);
 
 /* What the templates share (baseline.c). */
+
+/* Calls a C function that may throw, collect or run script: run->pc is the instruction's before it, and a status other than 0 leaves the machine code. */
+void vm_jit_bl_helper(struct vm_jit_bl *bl, uint32_t pc, uint32_t index, uint32_t count, const struct vm_masm_arg *args);
+/* Calls a C function that does none of these; its result is in RET. */
+void vm_jit_bl_helper_plain(struct vm_jit_bl *bl, uint32_t index, uint32_t count, const struct vm_masm_arg *args);
+/* Has vm_jit_helper_step run the instruction at pc. */
+void vm_jit_bl_step(struct vm_jit_bl *bl, uint32_t pc);
+/* A cold path that has the helper run the instruction at pc and goes on at the next one. */
 vm_masm_label vm_jit_bl_slow(struct vm_jit_bl *bl, uint32_t pc);
+/* The label that leaves with RET as the status: one of each island. */
 vm_masm_label vm_jit_bl_exit_ret(struct vm_jit_bl *bl);
 uint32_t vm_jit_bl_const(struct vm_jit_bl *bl, uint64_t value);
 void vm_jit_bl_set_pc(struct vm_jit_bl *bl, uint32_t pc);

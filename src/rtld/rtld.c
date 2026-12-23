@@ -137,8 +137,9 @@ struct rtld_tlsdesc_chunk {
  * Its dependencies likewise: RTLD_NEEDED_INLINE inside, else a mapping
  * (needed_mapping).  Its TLSDESC arguments: RTLD_TLSDESC_INLINE inside,
  * then pages linked from tlsdesc_chunks.  init_prev and init_next place it
- * in the list of initialized objects, and lookup_mark records the last
- * dlsym() walk that visited it; the loader lock guards both.
+ * in the list of initialized objects.  lookup_mark records the last dlsym()
+ * walk that took it, and lookup_next the object that walk takes after it.  The
+ * loader lock guards all of these.
  */
 struct rtld_object {
 	char path[RTLD_PATH_MAX];
@@ -243,6 +244,7 @@ struct rtld_object {
 	struct rtld_object *init_prev;
 	struct rtld_object *init_next;
 	uint32_t lookup_mark;
+	struct rtld_object *lookup_next;
 };
 
 /* The C library's __cxa_finalize(), which runs one object's exit handlers. */
@@ -7277,7 +7279,15 @@ lookup_global_optional(
 	return 0;
 }
 
-/* Supports the lookup handle graph operation. */
+/*
+ * Looks a name up in the object of a handle and in the objects it needs.
+ *
+ * POSIX asks dlsym() for dependency order, which is breadth first: the object,
+ * the libraries it names, and then the ones those name in turn.  Each object is
+ * searched when the walk reaches it and then puts what it names at the end, once
+ * however many objects name it.  The caller holds the loader lock and has
+ * started a new walk with lookup_generation_next().
+ */
 static uintptr_t
 lookup_handle_graph(
 	struct rtld_object *object,
@@ -7285,44 +7295,49 @@ lookup_handle_graph(
 	const char *version,
 	int *found)
 {
-	uintptr_t function_result;
-	uintptr_t value;
+	struct rtld_symbol_name symbol_name;
+	struct rtld_object *current;
+	struct rtld_object *needed;
+	struct rtld_object *last;
+	uintptr_t address;
 	Elf_Sym *symbol;
 	unsigned i;
 
-	/* Checks the current object. */
-	if (object == NULL || !object->active || object->unloading)
+	symbol_name.name = name;
+	symbol_name.hashed = 0;
+	symbol_name.unversioned = NULL;
 
-		/* Reports successful completion. */
-		return 0;
-
-	/* Visits each object once in this walk (WS140 D5). */
-	if (object->lookup_mark == lookup_generation)
-		return 0;
+	/* The walk holds the object of the handle alone at first. */
 	object->lookup_mark = lookup_generation;
-	symbol = lookup_in_object_version(object, name, version);
+	object->lookup_next = NULL;
+	last = object;
 
-	/* Handles the symbol availability. */
-	if (symbol != NULL) {
-		*found = 1;
-		/* Obtains the symbol value result. */
-		function_result = symbol_value(object, symbol);
+	/* Takes each object of the walk, those added by the loop included. */
+	for (current = object; current != NULL; current = current->lookup_next) {
+		/* Stops at the first definition. */
+		symbol = lookup_in_object_hashed(current, &symbol_name, version);
+		if (symbol != NULL) {
+			*found = 1;
+			address = symbol_value(current, symbol);
+			return address;
+		}
 
-		/* Returns the computed result. */
-		return function_result;
+		/* Adds the libraries it names, in the order it names them. */
+		for (i = 0; i < current->needed_count; i++) {
+			/* Passes over one that is in the walk already, or on its way out. */
+			needed = current->needed[i];
+			if (!needed->active || needed->unloading || needed->lookup_mark == lookup_generation)
+				continue;
+
+			/* Puts it after the last one. */
+			needed->lookup_mark = lookup_generation;
+			needed->lookup_next = NULL;
+			last->lookup_next = needed;
+			last = needed;
+		}
 	}
 
-	/* Process each remaining element. */
-	for (i = 0; i < object->needed_count; i++) {
-		value = lookup_handle_graph(object->needed[i], name,
-				      version, found);
-
-		/* Handles the found condition. */
-		if (*found)
-			return value;
-	}
-
-	/* Reports successful completion. */
+	/* None of them defines the name. */
 	return 0;
 }
 
