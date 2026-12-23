@@ -1090,6 +1090,8 @@ struct layout_tree {
 	layout_unit viewport_width;
 	layout_unit viewport_height;
 	layout_unit document_height;
+	/* The lowest bottom of the boxes out of the flow that document_height leaves out, each lying before the side scrolled from. */
+	layout_unit before_start_bottom;
 	struct wb_vector *floats;
 	layout_unit origin_x;
 	layout_unit origin_y;
@@ -1450,6 +1452,7 @@ int layout_details_closed(struct css_engine *css, struct dom_element *element, c
 int layout_contains_fixed(const struct layout_box *box);
 /* Whether a box is a fixed box that no ancestor contains: it stays where the viewport is as the page scrolls. */
 int layout_fixed_to_viewport(const struct layout_box *box);
+int layout_before_scroll_start(const struct layout_tree *tree, const struct layout_box *box);
 
 /*
  * Records a write to the style of a box that was not found to be written when it was made (box.c): counted
