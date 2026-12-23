@@ -68,6 +68,7 @@ struct fe_value;
 #define FE_EXT_TYPEOF			15U	/* __typeof__ and __typeof_unqual__: standard (as typeof) from C23 */
 #define FE_EXT_STATIC_ASSERT_MESSAGE	16U	/* a static assertion without a message: standard from C23 */
 #define FE_EXT_IMAGINARY_CONSTANT	17U	/* a floating constant with the suffix i or j (GNU): never standard */
+#define FE_EXT_INT128			18U	/* __int128 (GNU): never standard */
 
 /*
  * The deepest nesting the front end reads and checks by recursion: the
@@ -206,6 +207,7 @@ enum fe_keyword {
 	FE_KW_IMAG,		/* __imag__, __imag (GNU) */
 	/* GNU */
 	FE_KW_LABEL,		/* __label__: a local label declaration at the start of a block */
+	FE_KW_INT128,		/* __int128 */
 	FE_KW_COUNT
 };
 
@@ -458,6 +460,7 @@ enum fe_type_kind {
 	FE_TY_BITINT,		/* C23 _BitInt(N): one type per N in fe_type.bit_width, made by fe_type_bitint (not a basic type) */
 	FE_TY_UBITINT,		/* C23 unsigned _BitInt(N): as FE_TY_BITINT */
 	FE_TY_NULLPTR,		/* C23 nullptr_t (6.2.5p26, 7.21.2): a basic type, the size and alignment of char * */
+	FE_TY_INT128, FE_TY_UINT128,	/* GNU __int128 and unsigned __int128: basic integer types of 16 bytes, on the targets that have them */
 	FE_TY_COUNT
 };
 
@@ -865,6 +868,12 @@ const struct fe_type *fe_type_bitint(struct fe_ctx *ctx, unsigned width, int is_
 int fe_type_is_bitint(const struct fe_type *type);
 
 /*
+ * Tells whether type is __int128 or unsigned __int128, qualified or not:
+ * 1 or 0.  type must not be NULL.
+ */
+int fe_type_is_int128(const struct fe_type *type);
+
+/*
  * Returns a key that orders the integer conversion ranks of the target.
  *
  * type is an integer type, qualified or not: bool, a character, standard
@@ -1023,6 +1032,7 @@ struct fe_symbol {
 	const struct fe_init *constexpr_init;	/* OBJECT with is_constexpr: the checked initializer, the source of the named constant's value (items converted to the member types; a part with no item is zero); NULL otherwise */
 	const char *asm_register;	/* register OBJECT of a block: the canonical register its asm label names, or NULL */
 	const char *asm_name;		/* interned; the symbol name from an asm label, or NULL; kept on the entity, so every declaration of the identifier shares it */
+	int predeclared;		/* TYPEDEF declared by the compiler (__int128_t, __uint128_t): a compatible redeclaration is accepted */
 	int in_own_initializer;		/* the identifier of an underspecified declaration (auto type inference or constexpr, C23 6.7.1p12) while its initializer is parsed: it hides the outer name and a use of it is an error (C23 6.2.1p7); 0 once the definition is complete */
 };
 
@@ -1556,6 +1566,7 @@ struct fe_const {
 	enum fe_const_kind kind;
 	const struct fe_type *type;
 	uint64_t bits;			/* INT: value wrapped to the type */
+	uint64_t bits_high;		/* INT: the high 64 bits of the value extended to 128 bits by the signedness of the type; for a type of 64 bits or less, 0 or the extension of the sign of bits */
 	struct zc_fp fp;		/* FLOAT: rounded to the type's format; of a complex type, the real part in the part's format */
 	struct zc_fp imag;		/* FLOAT of a complex type (C99 6.2.5p13): the imaginary part in the part's format; unused otherwise */
 	struct fe_symbol *symbol;	/* ADDRESS: object or function */
@@ -1589,6 +1600,19 @@ int fe_const_eval(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_
  * 0 after the error "<what> is not an integer constant expression".
  */
 int fe_const_int(struct fe_ctx *ctx, struct fe_expr *expr, const char *what, uint64_t *value);
+
+/*
+ * Evaluates the condition of an integral constant expression and tells
+ * whether it is not zero, at any width.
+ *
+ * Returns 1 with *is_true 0 or 1; 0 after an error.
+ */
+int fe_const_truth(struct fe_ctx *ctx, struct fe_expr *expr, const char *what, int *is_true);
+
+/*
+ * Tells whether an integer constant is zero, in both halves: 1 or 0.
+ */
+int fe_const_is_zero(const struct fe_const *value);
 
 /*
  * Tells whether a typed expression folds to a constant, as

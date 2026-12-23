@@ -25,6 +25,7 @@
 
 static void build_basic_types(struct fe_ctx *ctx);
 static void build_va_list_type(struct fe_ctx *ctx);
+static void predeclare_typedef(struct fe_ctx *ctx, const char *name, const struct fe_type *type);
 static struct fe_type *basic_node(struct fe_ctx *ctx, enum fe_type_kind kind);
 static void va_list_member(struct fe_member *members, unsigned index, const char *name, const struct fe_type *type);
 static int finish_translation_unit(struct fe_ctx *ctx);
@@ -99,6 +100,15 @@ fe_translate(
 			failed = 1;
 	}
 
+	/* The 128-bit integers are split into 64-bit halves here, so that no later stage sees one. */
+	if (failed == 0 &&
+	    options->syntax_only == 0 &&
+	    diag->error_count == errors_before) {
+		status = ir_wide_run(module);
+		if (status != 0)
+			failed = 1;
+	}
+
 	/* A module the front end made must satisfy the IR rules; a violation is the front end's own mistake. */
 	if (failed == 0 &&
 	    options->syntax_only == 0 &&
@@ -158,6 +168,16 @@ fe_ctx_init(
 
 	/* Opens the file scope, where the external declarations go. */
 	fe_scope_push(ctx, FE_SCOPE_FILE);
+
+	/*
+	 * A target with 128-bit integers also names them __int128_t and
+	 * __uint128_t, as GCC and clang do: typedef names rather than keywords,
+	 * so that a program may declare them again.
+	 */
+	if (ctx->target->has_int128 != 0) {
+		predeclare_typedef(ctx, "__int128_t", ctx->basic[FE_TY_INT128]);
+		predeclare_typedef(ctx, "__uint128_t", ctx->basic[FE_TY_UINT128]);
+	}
 
 	/* Succeeded: the context is ready for the parser. */
 	return 0;
@@ -228,7 +248,8 @@ fe_extension(
 	    extension == FE_EXT_BUILTIN || extension == FE_EXT_EXTENSION)
 		reserved_spelling = 1;
 
-	if (name != NULL && name[0] == '_' && name[1] == '_')
+	/* __int128 is the exception: it names a type the standard does not have, and GCC reports it under -pedantic. */
+	if (name != NULL && name[0] == '_' && name[1] == '_' && extension != FE_EXT_INT128)
 		reserved_spelling = 1;
 
 	if (reserved_spelling != 0)
@@ -330,6 +351,10 @@ build_basic_types(
 	/* nullptr_t is one shared type too; the bit-precise types are made per width by fe_type_bitint. */
 	ctx->basic[FE_TY_NULLPTR] = basic_node(ctx, FE_TY_NULLPTR);
 
+	/* The 128-bit integers, which declaration specifiers name only on the targets that have them. */
+	ctx->basic[FE_TY_INT128] = basic_node(ctx, FE_TY_INT128);
+	ctx->basic[FE_TY_UINT128] = basic_node(ctx, FE_TY_UINT128);
+
 	/* sizeof gives the unsigned type the target names for size_t and a pointer difference gives its signed type. */
 	target = ctx->target;
 	if (target->size_type == ZC_CT_INT) {
@@ -364,6 +389,23 @@ build_basic_types(
 	}
 
 	ctx->wchar_type = ctx->basic[wchar_kind];
+}
+
+/* Declares a typedef name the compiler provides, in the file scope. */
+static void
+predeclare_typedef(
+	struct fe_ctx *ctx,
+	const char *name,
+	const struct fe_type *type)
+{
+	struct fe_symbol *symbol;
+	struct zc_loc no_place;
+
+	memset(&no_place, 0, sizeof(no_place));
+	symbol = fe_scope_declare(ctx, name, FE_SYM_TYPEDEF, &no_place);
+	symbol->type = type;
+	symbol->storage = FE_SC_TYPEDEF;
+	symbol->predeclared = 1;
 }
 
 /* Builds the target's va_list type. */

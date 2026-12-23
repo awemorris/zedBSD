@@ -249,10 +249,13 @@ struct bind_interface {
  * frames are presented waits for a present too: it is due once the count
  * of presents reaches frame (0 for one that waits only for its time).
  * incumbent is the realm of the script that made it (NULL for none), the
- * incumbent while its callback runs.
+ * incumbent while its callback runs.  next is the place (counted from 1)
+ * of the timer after it in its bucket of the window's timer_buckets, 0 for
+ * the last one.
  */
 struct bind_timer {
 	uint32_t id;
+	uint32_t next;
 	int repeat;
 	int animation;
 	uint64_t frame;
@@ -380,6 +383,9 @@ struct bind_window {
 	struct vm_object *console;
 	struct vm_cell *listeners;
 	struct wb_vector timers;
+	/* The first timer of each bucket of the timers' numbers (its place counted from 1; 0: empty), a power of two of buckets; a timer of number 0 is in none. */
+	uint32_t *timer_buckets;
+	size_t timer_bucket_count;
 	/* The animation frame callbacks of the rendering update now running (struct bind_timer, traced); a cancelled one is emptied. */
 	struct wb_vector frame_callbacks;
 	/* The IntersectionObservers and ResizeObservers that wait to report (cells of this window's observers, traced), and the ones being served. */
@@ -568,6 +574,8 @@ struct bind_window {
 	struct vm_cell *subtle_registry;
 	/* The window's performance buffer (bind/environment.c), where resource entries are made without the performance object; NULL until made; traced. */
 	struct vm_cell *performance_timeline;
+	/* The window's own structuredClone (bind/environment.c), which copies the detail of marks and measures whatever the page puts in its place; NULL when not made; traced. */
+	struct vm_cell *structured_clone;
 	/* The Content-Security-Policies the document is under (policies of its response, of its meta elements and of its parent's), and how many. */
 	struct bind_csp_policy **csp;
 	size_t csp_count;
@@ -1718,6 +1726,7 @@ int bind_handler_attribute_changed(struct bind_window *window, struct dom_elemen
 
 /* The timers (timer.c). */
 void bind_timers_trace(struct vm_heap *heap, struct bind_window *window);
+void bind_timers_drop(struct bind_window *window);
 int bind_set_timeout(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_set_interval(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_clear_timer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

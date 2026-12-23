@@ -19,7 +19,7 @@ count=0
 # mutate NAME OLD NEW: runs the unit test against a copy of deflate.c with OLD (which must occur once) replaced by NEW.
 mutate() {
 	name=$1
-	python3 -I - "$LIB/deflate.c" "$WORK/mutant.c" "$2" "$3" <<'PY' || { echo "FAIL $name: the text to change was not found once"; missed=$((missed + 1)); return; }
+	"${PYTHON:-/usr/bin/python3}" -I - "$LIB/deflate.c" "$WORK/mutant.c" "$2" "$3" <<'PY' || { echo "FAIL $name: the text to change was not found once"; missed=$((missed + 1)); return; }
 import sys
 src, dst, old, new = sys.argv[1:5]
 text = open(src).read()

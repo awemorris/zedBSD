@@ -657,6 +657,7 @@ fe_is_null_pointer_constant(
 	const struct fe_type *type;
 	int is_integer;
 	int status;
+	int is_zero;
 
 	/* An expression that was not typed is nothing yet. */
 	if (expr->type == NULL)
@@ -684,7 +685,8 @@ fe_is_null_pointer_constant(
 		if (constant.kind != FE_CONST_INT)
 			return 0;
 
-		if (constant.bits != 0)
+		is_zero = fe_const_is_zero(&constant);
+		if (is_zero == 0)
 			return 0;
 
 		/* Succeeded: the value is zero. */
@@ -715,7 +717,8 @@ fe_is_null_pointer_constant(
 	if (constant.kind != FE_CONST_INT)
 		return 0;
 
-	if (constant.bits != 0)
+	is_zero = fe_const_is_zero(&constant);
+	if (is_zero == 0)
 		return 0;
 
 	/* Succeeded: a zero cast to a pointer to void. */
@@ -1628,7 +1631,12 @@ assign_to_pointer(
 	}
 
 	if (source_base->kind == FE_TY_VOID && target_base->kind != FE_TY_FUNCTION) {
-		contains = qualifiers_contain(target_base->quals, source_base->quals);
+		/* The same holds for a target that is an array: the qualifiers of its innermost element have to cover those of the void. */
+		element = target_base;
+		while (element->kind == FE_TY_ARRAY)
+			element = element->base;
+
+		contains = qualifiers_contain(element->quals, source_base->quals);
 		if (contains == 0)
 			report_conversion(ctx, &expr->loc, 0, "discards a qualifier of the pointed-to type", context, source, target);
 

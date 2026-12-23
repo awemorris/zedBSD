@@ -69,7 +69,7 @@ static int canvas_text_is(const struct css_token *token, const char *name);
 static int canvas_token_is(const struct css_token *token, const char *name);
 static const struct canvas_keyword *canvas_keyword_find(const struct css_token *token, const struct canvas_keyword *table);
 static int canvas_font_size(const struct css_token *token, float relative, float root, float *size, int *keyword);
-static void canvas_font_family_add(struct css_canvas_font *font, const uint16_t *units, size_t length, int quoted, char *text, size_t *used);
+static void canvas_font_family_add(struct css_canvas_font *font, const uint16_t *units, size_t length, int quoted, int *faced, char *text, size_t *used);
 static void canvas_text_append(char *text, size_t *used, const char *more, size_t length);
 static int canvas_name_plain(const uint16_t *units, size_t length);
 static int canvas_name_is(const uint16_t *units, size_t length, const char *word);
@@ -287,6 +287,7 @@ css_canvas_font(
 	float degrees;
 	int keyword;
 	int quoted;
+	int faced;
 	int pieces;
 	int ignored;
 	int small_caps;
@@ -387,6 +388,7 @@ css_canvas_font(
 	pieces = 0;
 	name_length = 0;
 	quoted = 0;
+	faced = 0;
 	for (;;) {
 		if (index >= count || tokens[index].type == CSS_TOKEN_COMMA) {
 			/* A name ends: it must have some. */
@@ -394,7 +396,7 @@ css_canvas_font(
 				name_length--;
 			if (name_length == 0)
 				goto done;
-			canvas_font_family_add(&made, name, name_length, quoted, families, &used);
+			canvas_font_family_add(&made, name, name_length, quoted, &faced, families, &used);
 			name_length = 0;
 			quoted = 0;
 			pieces = 0;
@@ -425,8 +427,8 @@ css_canvas_font(
 		index++;
 	}
 
-	/* A keyword size follows the monospace family's smaller default. */
-	if (keyword && made.monospace)
+	/* A keyword size follows the smaller default of the monospace family alone. */
+	if (keyword && made.family_count == 1U && (made.family_generics & 1U) != 0 && canvas_name_is(made.family[0], made.family_length[0], "monospace"))
 		made.size = made.size * 13.0f / 16.0f;
 
 	/* The font's reading: its prefix, its size and its families. */
@@ -447,8 +449,9 @@ done:
  * Adds a family name to the font: its units (cut to the length that is
  * kept) as a name to look for, and its reading to the text of the
  * families (separated by ", ", quoted when it is not a plain identifier
- * run).  A generic family sets whether the font is monospace; names past
- * the most kept, or past the room of the text, are read but not kept.
+ * run).  The first name the system has a face for (*faced tells whether
+ * there was one) sets whether the font is monospace; names past the most
+ * kept, or past the room of the text, are read but not kept.
  */
 static void
 canvas_font_family_add(
@@ -456,6 +459,7 @@ canvas_font_family_add(
 	const uint16_t *units,
 	size_t length,
 	int quoted,
+	int *faced,
 	char *text,
 	size_t *used)
 {
@@ -465,12 +469,16 @@ canvas_font_family_add(
 	uint32_t code;
 	int keyword;
 	int plain;
+	int face;
 
-	/* A generic family decides the family the text is set in. */
-	if (canvas_name_is(units, length, "monospace"))
-		font->monospace = 1;
-	else if (canvas_name_is(units, length, "sans-serif") || canvas_name_is(units, length, "serif"))
-		font->monospace = 0;
+	/* The first family the system has a face for decides the face the text is set in. */
+	if (!*faced) {
+		face = css_family_face(units, length);
+		if (face >= 0) {
+			font->monospace = face == CSS_FAMILY_MONOSPACE;
+			*faced = 1;
+		}
+	}
 
 	/* The most that are kept. */
 	if (font->family_count >= CSS_CANVAS_FAMILIES)
@@ -481,14 +489,16 @@ canvas_font_family_add(
 	for (index = 0; index < kept; index++)
 		font->family[font->family_count][index] = units[index];
 	font->family_length[font->family_count] = kept;
+	keyword = canvas_name_is(units, length, "serif") || canvas_name_is(units, length, "sans-serif") || canvas_name_is(units, length, "monospace") ||
+	    canvas_name_is(units, length, "cursive") || canvas_name_is(units, length, "fantasy") || canvas_name_is(units, length, "system-ui");
+	if (keyword && !quoted)
+		font->family_generics |= 1U << font->family_count;
 	font->family_count++;
 
 	/* The separator, and a name that is not a plain run (a space, a quote, a name a generic family has) between quotes. */
 	if (*used != 0U)
 		canvas_text_append(text, used, ", ", 2U);
 	plain = canvas_name_plain(units, length);
-	keyword = canvas_name_is(units, length, "serif") || canvas_name_is(units, length, "sans-serif") || canvas_name_is(units, length, "monospace") ||
-	    canvas_name_is(units, length, "cursive") || canvas_name_is(units, length, "fantasy") || canvas_name_is(units, length, "system-ui");
 	if (quoted && keyword)
 		plain = 0;
 	if (!plain)

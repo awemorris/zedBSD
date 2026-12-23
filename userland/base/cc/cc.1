@@ -1098,6 +1098,17 @@ operands, and a word the linker does not know is an error (see
 They have no use when the link is not done, and
 .B cc
 warns about each.
+.IP
+In a command that links, the word
+.B \-\-version
+writes to the standard output what
+.B ld \-\-version
+does and succeeds: nothing is compiled or linked, and no operand and no
+.B \-\-sysroot
+is needed.
+The word
+.B \-v
+writes the version line of the linker before the link.
 .TP
 .BI \-Xlinker " word"
 Pass the next word to the linker, like a word of
@@ -2557,6 +2568,41 @@ with the same rules, accepted in every revision and never reported.
 .TQ
 .BR __builtin_ "... names"
 Accepted in every revision, never reported.
+.TP
+.B __int128
+.TQ
+.B "unsigned __int128"
+Integers of 128 bits, on x86_64, arm64 and riscv64 only, also named by the
+predeclared types
+.B __int128_t
+and
+.BR __uint128_t ;
+.B __SIZEOF_INT128__
+is 16 there.
+They are accepted in every revision, and
+.B \-pedantic
+reports
+.B __int128
+although the word has two leading underscores.
+Their size and alignment are 16, and their rank is above that of
+.BR "long long" .
+A
+.B switch
+on such a value, a bit-field of such a type, an inline assembly operand of one,
+an OpenMP loop variable or loop step of one, a function with OpenMP constructs
+that uses one, such a type as the underlying type of an enumeration, the
+overflow builtins on one and an
+.B ms_abi
+function that returns one are errors (an
+.B ms_abi
+function may take one, which is passed by reference).
+Division, remainder and the conversions to and from floating types call the
+functions of
+.I libzedbsd-builtins.a
+such as
+.BR __divti3 .
+A pointer converted to one of these types is zero-extended, as Clang does it;
+GCC extends its sign.
 .TP
 .B "a statement expression"
 A compound statement in parentheses, used as an expression:

@@ -53,11 +53,13 @@ static int update_prerequisites(struct target *target, const struct variable_sco
 static int update_group_prerequisites(struct target *target);
 static int out_of_date(const struct target *target);
 static int group_out_of_date(const struct target *target);
+static int has_newer_prerequisite(const struct target *owner, const struct target *target);
 static int is_newer(const struct target *prerequisite, const struct target *target);
 static int no_rule(struct target *target, const char *parent);
 static int remake(struct target *target, const struct variable_scope *scope);
 static void remade_time(struct target *target);
 static void group_follow(struct target *target, enum target_state state, int failed);
+static void warn_not_made(const struct target *target, const struct target *member);
 static void build_automatic(struct target *target, struct automatic *automatic, struct buffer *newer, struct buffer *unique, struct buffer *all, struct buffer *order_only);
 static int listed(const struct buffer *list, const char *name);
 static void explicit_stem(struct target *target);
@@ -74,8 +76,12 @@ update_goal(
 	int report)
 {
 	size_t running;
+	size_t started;
 	int failed;
 	int present;
+
+	/* What was started for the goals before this one does not count. */
+	started = make_commands_started;
 
 	/* Walks the goal in the global scope, again each time a recipe ends. */
 	for (;;) {
@@ -109,8 +115,11 @@ update_goal(
 		return 1;
 	}
 
-	/* Nothing was run: say why, as GNU make does, unless asked a question. */
-	if (report && !goal->remade && !make_options.question) {
+	/* Nothing was run: say why, as GNU make does, unless silent or asked a question. */
+	if (report &&
+	    make_commands_started == started &&
+	    !make_options.silent &&
+	    !make_options.question) {
 		present = target_has_recipe(goal);
 		fflush(stdout);
 		if (goal->phony || !present) {
@@ -534,7 +543,6 @@ static int
 out_of_date(
 	const struct target *target)
 {
-	struct dependency *dependency;
 	int newer;
 
 	/* Phony or missing. */
@@ -542,21 +550,20 @@ out_of_date(
 		return 1;
 
 	/* A newer prerequisite. */
-	for (dependency = target->dependencies;
-	     dependency != NULL;
-	     dependency = dependency->next) {
-		if (dependency->order_only)
-			continue;
-		newer = is_newer(dependency->target, target);
-		if (newer)
-			return 1;
-	}
+	newer = has_newer_prerequisite(target, target);
+	if (newer)
+		return 1;
 
 	/* Up to date. */
 	return 0;
 }
 
-/* Reports whether another target of a target's group is out of date. */
+/*
+ * Reports whether another target of a target's group makes the recipe
+ * run: one of a grouped rule when it is out of date itself, and one of a
+ * pattern rule, as in GNU make, only when a prerequisite of it is newer
+ * than the target.
+ */
 static int
 group_out_of_date(
 	const struct target *target)
@@ -570,12 +577,42 @@ group_out_of_date(
 		member = target->group->members[index];
 		if (member == target)
 			continue;
-		must = out_of_date(member);
+		if (target->group->by_pattern) {
+			must = has_newer_prerequisite(member, target);
+		} else {
+			must = out_of_date(member);
+		}
+
+		/* One is enough. */
 		if (must)
 			return 1;
 	}
 
 	/* All up to date. */
+	return 0;
+}
+
+/* Reports whether an owner's prerequisite that is not order-only is newer than a target. */
+static int
+has_newer_prerequisite(
+	const struct target *owner,
+	const struct target *target)
+{
+	struct dependency *dependency;
+	int newer;
+
+	/* Each one. */
+	for (dependency = owner->dependencies;
+	     dependency != NULL;
+	     dependency = dependency->next) {
+		if (dependency->order_only)
+			continue;
+		newer = is_newer(dependency->target, target);
+		if (newer)
+			return 1;
+	}
+
+	/* None is. */
 	return 0;
 }
 
@@ -677,6 +714,12 @@ remake(
 	if (make_options.touch && !target->phony) {
 		failed = touch_target(target);
 		update_time_of(target);
+
+		/* Those of a pattern rule are touched when they are needed themselves, as in GNU make. */
+		if (target->group != NULL && target->group->by_pattern)
+			return failed;
+
+		/* Those of a grouped rule are touched with it. */
 		if (target->group != NULL) {
 			for (index = 0; index < target->group->count; index++) {
 				member = target->group->members[index];
@@ -794,7 +837,40 @@ group_follow(
 			continue;
 		remade_time(member);
 		member->failed = failed;
+
+		/* A pattern rule may stand for more than its recipe makes. */
+		if (!failed && target->group->by_pattern)
+			warn_not_made(target, member);
 	}
+}
+
+/*
+ * Says, as GNU make does, that a pattern rule's recipe made a target but
+ * not another one it stands for: that one is taken as made in this run.
+ */
+static void
+warn_not_made(
+	const struct target *target,
+	const struct target *member)
+{
+	const struct recipe *recipe;
+	long line;
+
+	/* Only when the recipe ran, and made the one and not the other. */
+	if (make_options.dry_run ||
+	    !target->exists ||
+	    member->exists)
+		return;
+
+	/* The place is the recipe's first line. */
+	recipe = target->recipe;
+	line = recipe->line;
+	if (recipe->count > 0)
+		line = recipe->line_numbers[0];
+
+	/* The warning, after what make wrote so far. */
+	fflush(stdout);
+	fprintf(stderr, "%s:%ld: warning: pattern recipe did not update peer target '%s'.\n", recipe->file, line, member->name);
 }
 
 /*
@@ -948,7 +1024,8 @@ touch_target(
 	int descriptor;
 	int error;
 
-	/* The command it stands for, unless silent. */
+	/* The command it stands for, shown unless silent. */
+	make_commands_started++;
 	if (!make_options.silent) {
 		printf("touch %s\n", target->name);
 		fflush(stdout);

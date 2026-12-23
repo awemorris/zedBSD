@@ -49,7 +49,6 @@ KEILAND_PREFIX ?= /opt/keiland
 DESTDIR ?=
 KEILAND_FREEBSD_OPT ?= -O2 -g
 KEILAND_FREEBSD_LOCALBASE ?= /usr/local
-KEILAND_FREEBSD_PYTHON ?= python3
 KEILAND_FREEBSD_EXTRA_CPPFLAGS ?=
 KEILAND_FREEBSD_CPPFLAGS := \
 	-DKEILAND_BINDIR='"$(KEILAND_PREFIX)/bin"' -DKEILAND_LIBEXECDIR='"$(KEILAND_PREFIX)/libexec"' \
@@ -184,16 +183,19 @@ $(KEILAND_FREEBSD_BUILD)/bin/keiland-desktop: userland/desktop/wayland/keiland-d
 KEILAND_FREEBSD_ALL += $(KEILAND_FREEBSD_BUILD)/bin/keiland-desktop
 KEILAND_FREEBSD_INSTALL += bin/keiland-desktop
 
-# Bundled gradients are generated outside git (PNG); the default picture is the generated Dawn; the tree's Birch-Lake.png is in the catalogue.
+# The bundled gradients are PNGs of the tree (userland/desktop/wallpapers/generate.py draws them, on a host); the
+# default picture is Dawn, and Birch-Lake.png is in the catalogue.
 KEILAND_FREEBSD_WALLPAPER_NAMES := Aurora Dawn Lagoon Meadow Tokyo Twilight
 KEILAND_FREEBSD_WALLPAPERS := $(addprefix $(KEILAND_FREEBSD_BUILD)/share/keiland/wallpapers/,$(addsuffix .png,$(KEILAND_FREEBSD_WALLPAPER_NAMES)))
-$(KEILAND_FREEBSD_WALLPAPERS) &: userland/desktop/wallpapers/generate.py userland/desktop/wallpapers/Tokyo-skyline.png
-	$(KEILAND_FREEBSD_PYTHON) $< $(KEILAND_FREEBSD_BUILD)/share/keiland/wallpapers
-KEILAND_FREEBSD_WALLPAPER ?= $(KEILAND_FREEBSD_BUILD)/share/keiland/wallpapers/Dawn.png
+$(KEILAND_FREEBSD_WALLPAPERS): $(KEILAND_FREEBSD_BUILD)/share/keiland/wallpapers/%.png: userland/desktop/wallpapers/%.png
+	@mkdir -p $(dir $@)
+	cp $< $@
+KEILAND_FREEBSD_WALLPAPER ?= userland/desktop/wallpapers/Dawn.png
 $(eval $(call KEILAND_FREEBSD_DATA,share/keiland/wallpaper.png,$(KEILAND_FREEBSD_WALLPAPER)))
 $(eval $(call KEILAND_FREEBSD_DATA,share/keiland/wallpapers/Birch-Lake.png,userland/desktop/wallpapers/Birch-Lake.png))
 # The compositor's own landscape is offered in the catalogue too.
 $(eval $(call KEILAND_FREEBSD_DATA,share/keiland/wallpapers/Lakeside.png,userland/desktop/wallpapers/Lakeside.png))
+$(eval $(call KEILAND_FREEBSD_DATA,share/keiland/wallpapers/Tokyo-Dawn.jpg,userland/desktop/wallpapers/Tokyo-Dawn.jpg))
 KEILAND_FREEBSD_ALL += $(KEILAND_FREEBSD_WALLPAPERS)
 KEILAND_FREEBSD_INSTALL += $(addprefix share/keiland/wallpapers/,$(addsuffix .png,$(filter-out Dawn,$(KEILAND_FREEBSD_WALLPAPER_NAMES))))
 

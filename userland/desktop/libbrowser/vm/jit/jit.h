@@ -108,7 +108,7 @@ struct vm_jit_versions;
 
 /* The configuration of the compilers, from the environment. */
 struct vm_jit_config {
-	uint32_t mode;			/* BROWSER_JIT, before vm_jit_supported() is asked */
+	uint32_t mode;			/* BROWSER_JIT as asked for; the heap's mode says what is in effect */
 	uint32_t baseline_calls;	/* BROWSER_JIT_BASELINE */
 	uint32_t opt_calls;		/* BROWSER_JIT_OPT */
 	uint32_t loop_weight;		/* BROWSER_JIT_LOOP_WEIGHT */

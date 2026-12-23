@@ -1055,6 +1055,45 @@ test_rv_variadic_long_double_even(void)
 	zc_arena_free(&arena);
 }
 
+/* Checks where long f(int, __int128) and long f(int, ...) put a __int128, and where a __int128 result comes back. */
+static void
+test_rv_int128(void)
+{
+	static const enum ir_type types[2] = {
+		IR_I32, IR_BLK
+	};
+	const struct ir_agg *aggs[2];
+	struct zc_arena arena;
+	struct rv_call_layout layout;
+	unsigned fixed;
+
+	/*
+	 * A named __int128 takes the next two registers, a1 and a2: the even
+	 * pair is only required of variadic arguments.
+	 */
+	memset(aggs, 0, sizeof(aggs));
+	aggs[1] = &agg_two_longs_aligned16;
+	zc_arena_init(&arena, 4096);
+	rv_layout_call(2, types, aggs, NULL, IR_I64, NULL, &arena, &layout);
+	expect_reg_part(__LINE__, &layout.args[1], 0, A(1), 0, 8, 0, IR_I64);
+	expect_reg_part(__LINE__, &layout.args[1], 1, A(2), 8, 8, 0, IR_I64);
+	expect_counts(__LINE__, &layout, 3, 0, 0);
+
+	/* A variadic __int128 is aligned to 16: a1 is skipped and it takes a2 and a3. */
+	fixed = 1;
+	rv_layout_call(2, types, aggs, &fixed, IR_I64, NULL, &arena, &layout);
+	expect_reg_part(__LINE__, &layout.args[1], 0, A(2), 0, 8, 0, IR_I64);
+	expect_reg_part(__LINE__, &layout.args[1], 1, A(3), 8, 8, 0, IR_I64);
+	expect_counts(__LINE__, &layout, 4, 0, 0);
+
+	/* A __int128 result comes back in a0 (the low half) and a1. */
+	rv_layout_call(0, NULL, NULL, NULL, IR_BLK, &agg_two_longs_aligned16, &arena, &layout);
+	expect_reg_part(__LINE__, &layout.ret, 0, A(0), 0, 8, 0, IR_I64);
+	expect_reg_part(__LINE__, &layout.ret, 1, A(1), 8, 8, 0, IR_I64);
+
+	zc_arena_free(&arena);
+}
+
 /* Checks rv variadic after stack. */
 static void
 test_rv_variadic_after_stack(void)
@@ -1301,6 +1340,7 @@ main(void)
 	test_rv_return_float_int();
 	test_rv_variadic_double_in_gpr();
 	test_rv_variadic_long_double_even();
+	test_rv_int128();
 	test_rv_variadic_after_stack();
 	test_rv_stack_alignment();
 	test_rv_part_types();

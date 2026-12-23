@@ -11,6 +11,7 @@ set -eu
 cd "$(dirname -- "$0")/../../../.."
 src=userland/desktop/libbrotli
 lists=build/browser-lists
+python=${PYTHON:-/usr/bin/python3}
 mkdir -p "$lists"
 
 # fetch URL SHA256 FILE: downloads a list unless it is there already, and checks its SHA-256.
@@ -29,5 +30,5 @@ fetch() {
 fetch https://www.rfc-editor.org/rfc/rfc7932.txt \
 	394abd1879e016f4eac89512c2acaf92f7b2d67feb8ab58b6b118c213be07146 rfc7932.txt
 
-python3 "$src/tools/gen-brotli-dict.py" "$lists/rfc7932.txt" "$src/dict.c"
+"$python" "$src/tools/gen-brotli-dict.py" "$lists/rfc7932.txt" "$src/dict.c"
 echo "regenerate: $src/dict.c"
