@@ -20,11 +20,11 @@
  * longer traced, its threads are marked to take back the stepping and the
  * debug points (the tracer touches no task), and it is a child of the parent
  * it was taken from, running again when the tracer had stopped it.  Where
- * that parent is gone, init takes it.  A zombie goes back to its parent, which
- * is told of it with SIGCHLD.  The SIGSTOP
- * an attach sent, when it is still pending, is dropped before the resume.  For
- * a parent that exits, the one that takes its children takes its place as the
- * parent a traced process goes back to.
+ * that parent is gone, init takes it, or the kernel process when there is no
+ * init.  A zombie goes back to its parent, which is told of it with SIGCHLD.
+ * The SIGSTOP an attach sent, when it is still pending, is dropped before the
+ * resume.  For a parent that exits, the one that takes its children takes its
+ * place as the parent a traced process goes back to.
  *
  * It checks what a marked thread then does: it takes its settings back before
  * it counts in the next stop, so those the next tracer sets stay; a SIGTRAP
@@ -44,9 +44,13 @@
  * It checks that a process group is orphaned, and its stopped members told with
  * SIGHUP and SIGCONT once, by the end of the parent a traced process was taken
  * from, and neither by a tracer that takes the process nor by one that lets it
- * go.  A parent that starts a session of its own orphans the group too, and
- * one that only changes its group does not.  A process that joins a group that
- * is orphaned already has nothing told there.
+ * go, also when the process cannot go back and init takes it.  A parent that
+ * starts a session of its own orphans the group too, and one that only changes
+ * its group does not.  A process that joins a group that is orphaned already
+ * has nothing told there, and one that leaves a group it kept from being
+ * orphaned has the members left there told.  A stop that has only begun counts
+ * as a stopped member, also one of a process that starts a session of its own,
+ * but not one of a traced process.
  *
  * It does not include the C library of the host: the kernel's own headers
  * are read (KERN_UAPI_NATIVE), and the host C library is only linked, for
@@ -1508,6 +1512,24 @@ test_tracer_ends_no_parent(void)
 	CHECK(chld_to(&shell_fx.process) == 0);
 }
 
+/* Without an init, the kernel process takes the tracee and reaps it by itself. */
+static void
+test_tracer_ends_no_init(void)
+{
+	world_init();
+	attach_and_stop();
+	tracee_fx.process.trace_parent = NULL;
+	init_fx.process.state = PROCESS_ZOMBIE;
+	run_exit(&tracer_fx);
+	check_let_go();
+	CHECK(tracee_fx.process.parent == &process0);
+	CHECK(has_child(&process0, &tracee_fx.process));
+	CHECK((tracee_fx.process.flags & PROCESS_AUTOREAP) != 0);
+
+	/* The other cases begin with a kernel process that has no child. */
+	process0.children = NULL;
+}
+
 /* A parent asks for the tracee by any selector; a selector that matches nothing finds nothing. */
 static void
 test_wait_selectors(void)
@@ -1943,6 +1965,39 @@ test_job_orphaned_before(
 	job_told(0);
 }
 
+/*
+ * A job orphaned before it is traced is not told again when its tracer ends
+ * and what it traced cannot go back: init takes it at once, and the dying
+ * tracer never counts as a parent of the job.
+ */
+static void
+test_job_orphaned_no_return(
+	pid_t session)
+{
+	/* The parent the tracee was taken from is ending too. */
+	job_init(session, 1);
+	attach_and_stop();
+	shell_fx.process.state = PROCESS_EXITING;
+	run_exit(&tracer_fx);
+	CHECK(tracee_fx.process.parent == &init_fx.process);
+	CHECK(!has_child(&tracer_fx.process, &tracee_fx.process));
+	CHECK(process_pgrp_is_orphaned(&tracee_fx.process));
+	job_told(0);
+	run_exit(&shell_fx);
+	job_told(0);
+
+	/* The reaper holds the end of the tracee, and its own parent lives. */
+	job_init(session, 1);
+	attach_and_stop();
+	end_tracee(6 << 8);
+	tracee_fx.process.wait_reserved = PROCESS_WAIT_EXITED;
+	run_exit(&tracer_fx);
+	CHECK(tracee_fx.process.parent == &init_fx.process);
+	CHECK(tracee_fx.process.wait_reserved == PROCESS_WAIT_EXITED);
+	CHECK(process_pgrp_is_orphaned(&other_fx.process));
+	job_told(0);
+}
+
 /* The shell traces its own job: letting it go changes nothing, and the end of the shell orphans it once. */
 static void
 test_job_traced_by_shell(void)
@@ -2091,6 +2146,89 @@ test_job_joined(void)
 	CHECK(group_to(&other_fx.process, SIGCONT) == 1);
 	CHECK(group_to(&tracer_fx.process, SIGHUP) == 1);
 	CHECK(group_count == 6);
+
+	/*
+	 * It leaves for a group of its own, and was the parent that kept the
+	 * group it left from being orphaned: the members left there are told.
+	 */
+	job_init(100, 100);
+	irq = spin_lock_irqsave(&process_tree_lock);
+	trace_reparent_locked(&tracee_fx.process, &init_fx.process);
+	trace_reparent_locked(&tracer_fx.process, &shell_fx.process);
+	spin_unlock_irqrestore(&process_tree_lock, irq);
+	tracer_fx.process.pgrp = 30;
+	job_look(0);
+	CHECK(!process_pgrp_is_orphaned(&tracee_fx.process));
+	CHECK(process_setpgid(&tracer_fx.process, 0, 0) == 0);
+	CHECK(process_pgrp_is_orphaned(&tracee_fx.process));
+	CHECK(!process_pgrp_is_orphaned(&tracer_fx.process));
+	CHECK(group_to(&tracee_fx.process, SIGHUP) == 1);
+	CHECK(group_to(&tracee_fx.process, SIGCONT) == 1);
+	CHECK(group_to(&other_fx.process, SIGHUP) == 1);
+	CHECK(group_to(&other_fx.process, SIGCONT) == 1);
+	CHECK(group_to(&tracer_fx.process, SIGHUP) == 0);
+	CHECK(group_count == 4);
+}
+
+/*
+ * A stop that has begun, with no thread counted yet, makes its process a
+ * stopped member: the job that is orphaned then is told.  One under a tracer
+ * is not.
+ */
+static void
+test_job_stop_begun(void)
+{
+	/* The shell of the job leaves the session. */
+	job_init(100, 100);
+	other_fx.process.state = PROCESS_RUNNING;
+	other_fx.process.stop_requested = 1;
+	shell_fx.process.pgrp = 50;
+	CHECK(process_setsid(&shell_fx.process) == 10);
+	CHECK(process_pgrp_is_orphaned(&other_fx.process));
+	job_told(1);
+
+	/* The same for a stop of a traced process. */
+	job_init(100, 100);
+	other_fx.process.state = PROCESS_RUNNING;
+	other_fx.process.stop_requested = 1;
+	other_fx.process.traced = 1;
+	other_fx.process.trace_parent = &tracee_fx.process;
+	shell_fx.process.pgrp = 50;
+	CHECK(process_setsid(&shell_fx.process) == 10);
+	CHECK(process_pgrp_is_orphaned(&other_fx.process));
+	job_told(0);
+
+	/* The shell of the job ends. */
+	job_init(100, 100);
+	other_fx.process.state = PROCESS_RUNNING;
+	other_fx.process.stop_requested = 1;
+	shell_fx.process.pgrp = 50;
+	run_exit(&shell_fx);
+	CHECK(process_pgrp_is_orphaned(&other_fx.process));
+	job_told(1);
+}
+
+/*
+ * A process that starts a session of its own orphans itself: it is told when a
+ * stop of its own has begun, and nothing when none has.
+ */
+static void
+test_job_setsid_stop_begun(void)
+{
+	/* The stop has begun. */
+	job_init(100, 100);
+	other_fx.process.state = PROCESS_RUNNING;
+	other_fx.process.stop_requested = 1;
+	CHECK(process_setsid(&other_fx.process) == 40);
+	CHECK(group_to(&other_fx.process, SIGHUP) == 1);
+	CHECK(group_to(&other_fx.process, SIGCONT) == 1);
+	CHECK(group_count == 2);
+
+	/* Without one it is told nothing. */
+	job_init(100, 100);
+	other_fx.process.state = PROCESS_RUNNING;
+	CHECK(process_setsid(&other_fx.process) == 40);
+	CHECK(group_count == 0);
 }
 
 /* Checks that a wait left nothing reserved and no lock held. */
@@ -2192,6 +2330,7 @@ main(void)
 	test_tracer_ignores_chld();
 	test_tracer_ends_with_held_exit();
 	test_tracer_ends_no_parent();
+	test_tracer_ends_no_init();
 	test_wait_selectors();
 	test_sleeping_parent();
 	test_parent_exiting_when_tracee_ends();
@@ -2204,10 +2343,13 @@ main(void)
 		test_job_both_end(job_tracer_sessions[index]);
 		test_job_leader_ends(job_tracer_sessions[index]);
 		test_job_orphaned_before(job_tracer_sessions[index]);
+		test_job_orphaned_no_return(job_tracer_sessions[index]);
 	}
 	test_job_traced_by_shell();
 	test_job_parent_setsid();
 	test_job_joined();
+	test_job_stop_begun();
+	test_job_setsid_stop_begun();
 	test_wait_cancelable();
 	printf("process-trace-exit-host-test: PASS\n");
 	return 0;

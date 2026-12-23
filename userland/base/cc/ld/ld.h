@@ -151,7 +151,7 @@ void lk_options_free(struct lk_options *options);
  * Reads one linker option at words[*index], with its argument word, and
  * advances *index past what it read.
  *
- * --start-group and --end-group append marker inputs.  A second -rpath is
+ * --start-group (-() and --end-group (-)) append marker inputs.  A second -rpath is
  * joined to the first with ':' in a new string that lk_options_free frees.
  * --version-script FILE is kept in version_script (a second one is
  * an error); --icf=none, --icf=safe and --icf=all are accepted and change
@@ -161,6 +161,8 @@ void lk_options_free(struct lk_options *options);
  * --no-as-needed, --push-state and --pop-state append markers too, and so do
  * -Bstatic (-dn, -non_shared) and -Bdynamic (-dy, -call_shared), after which a
  * caller that looks for libraries asks lk_inputs_archives_only.
+ * --no-export-dynamic clears export_dynamic; switches that would not change
+ * the output are accepted, and so is --hash-style with sysv, gnu or both.
  * --no-undefined and -z defs set no_undefined, -z undefs clears it; -O with a
  * number is accepted and changes nothing.  --export-dynamic-symbol-list
  * FILE adds a file of names to export.  -Map FILE is kept in map_file.

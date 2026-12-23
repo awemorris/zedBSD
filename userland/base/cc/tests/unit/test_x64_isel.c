@@ -4557,6 +4557,54 @@ test_lower_asm(void)
 		"}",
 		NULL
 	};
+	static const char *const high_source_ir[] = {
+		"func $hs global (i32 v1) -> i32 {",
+		"  slot s0 size 4 align 4 taken",
+		"b0:",
+		"  asm \"T %h0\" (in S.i32 v1)",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const high_clobbered_ir[] = {
+		"func $hr global (i32 v1) -> i32 {",
+		"  slot s0 size 4 align 4 taken",
+		"b0:",
+		"  asm \"T %h0\" (in r.i32 v1) clobber(\"rax\", \"rcx\", \"rdx\", \"rbx\")",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	/* Only the matching input is written with %h, and rsi would be the first free register. */
+	static const char *const high_matched_ir[] = {
+		"func $hm global (i32 v1) -> i32 {",
+		"  slot s0 size 4 align 4 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  asm \"T %h1\" (out r.i32 [v2], in 0.i32 v1) clobber(\"rax\", \"rcx\", \"rdx\")",
+		"  v3 = load.i32 [v2+0] align 4",
+		"  ret v3",
+		"}",
+		NULL
+	};
+	static const char *const high_matched_mir[] = {
+		"0: MOV v0.4, %rdi.4",
+		"0: JMP b1",
+		"1: LEA v1.8, [s0+0].8",
+		"1: MOV %rbx.4, v0.4",
+		"1: ASM",
+		"1: MOV [v1+0].4, %rbx.4",
+		"1: MOV v2.4, [v1+0].4",
+		"1: MOV %rax.4, v2.4",
+		"1: RET mask=1",
+		NULL
+	};
+	static const struct asm_operand_expectation high_matched_operands[2] = {
+		{ CG_ASM_REG, X64_RBX, 4, 0 }, { CG_ASM_REG, X64_RBX, 4, 0 }
+	};
+	static const cg_reg high_matched_uses[] = { X64_RBX, CG_REG_NONE };
+	static const cg_reg high_matched_defs[] = { X64_RBX, CG_REG_NONE };
+	static const cg_reg high_matched_clobbers[] = { X64_RAX, X64_RCX, X64_RDX, CG_REG_NONE };
 	struct fixture fx;
 	const struct cg_inst *inst;
 	struct cg_operand_info info;
@@ -4595,6 +4643,13 @@ test_lower_asm(void)
 
 	/* A register variable in a spill scratch register would be overwritten by the reload of a later input: the six-argument system call form. */
 	expect_asm_refused(scratch_ir, "s", "s: register variable in r10, which this compiler keeps for spill code, is not supported");
+
+	/* A register written with %h is rax, rbx, rcx or rdx: the output of a matching input written with it goes there. */
+	expect_asm_function("asm high byte of a matching input", high_matched_ir, "hm", high_matched_mir, 2, high_matched_operands, high_matched_uses, high_matched_defs, high_matched_clobbers, (uint64_t)1 << X64_RBX);
+
+	/* rsi has no high byte, and clobbers of the four registers that have one leave none for an r operand. */
+	expect_asm_refused(high_source_ir, "hs", "hs: asm operand 0 is written with the modifier h, but rsi has no high byte");
+	expect_asm_refused(high_clobbered_ir, "hr", "hr: no register is left for asm operand 0");
 }
 
 /* Checks every ir opcode covered: every IR operation has a lowering test. */

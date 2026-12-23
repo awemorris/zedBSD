@@ -353,6 +353,8 @@ struct page_remote_response {
 	size_t headers_length;
 	/* The response's status code (0: none). */
 	int status;
+	/* A form's POST brought it (a redirect that turned into a GET did not). */
+	int posted;
 	/* The target name of the frame (its window.name), UTF-8 (NULL or empty: none). */
 	const char *name;
 	size_t name_length;
@@ -1269,7 +1271,8 @@ int page_frames_resume(struct page *page);
 uint64_t page_frame_remote(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom);
 void page_remote_loading(struct page *page, struct dom_element *element);
 int page_remote_loaded(struct page *page, struct dom_element *element, int fire);
-int page_remote_navigate(struct page *page, struct dom_element *element, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *url, const char *rules, int revalidate);
+int page_remote_navigate(struct page *page, struct dom_element *element, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *url, const char *rules,
+    const struct bind_post *post, int revalidate);
 int page_before_unload(struct page *page);
 
 /* Dynamic scripts (script.c). */
@@ -1606,6 +1609,7 @@ int page_cookie_context(struct page *page, struct bind_window *window, const str
 /* The origins of the documents of a window and of those that embed it, nearest first, each ended by LF (frame-load.c). */
 int page_window_ancestor_origins(struct page *page, struct bind_window *window, struct wb_buffer *out);
 int page_referrer_send(struct page *page, struct bind_window *window, struct wb_buffer *text, struct net_send *send);
+int page_post_fill(struct net_send *send, struct wb_buffer *headers, const char *content_type, const unsigned char *body, size_t body_length, const char *origin);
 int page_set_referrer(struct page *page, const char *referrer, int policy, const char *url);
 int page_document_set_referrer(struct page *page, struct dom_document *document, const char *referrer, int policy, const char *url);
 int page_referrer_text(struct page *page, struct wb_buffer *text);
@@ -2004,6 +2008,9 @@ struct dom_node *page_hit_image_map(const struct layout_tree *tree, struct dom_n
 const struct dom_element *page_area_image(const struct dom_element *area);
 int page_svg_decode(struct page *page, const unsigned char *bytes, size_t length, struct img_bitmap *bitmap, int width, int height);
 int page_svg_parse(struct page *page, const unsigned char *bytes, size_t length, struct vm_cell **root);
+/* The same from the text, and the first svg element of a document (NULL when none). */
+int page_svg_parse_units(struct page *page, const uint16_t *units, size_t length, struct vm_cell **root);
+struct dom_element *page_svg_first(struct dom_document *document);
 const char *page_svg_href(const struct dom_element *element, struct wb_buffer *buffer);
 const struct dom_document *page_svg_resource(struct page *page, const struct dom_element *use, const char *href, size_t length);
 const struct img_bitmap *page_image_variant(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height, float magnify);
@@ -2140,9 +2147,37 @@ int page_script_cors_fill(const char *origin, int cors, const char *location, st
 int page_script_fetch_cors_now(struct page *page, struct bind_window *window, struct dom_element *element, int cors, const char *location, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
 /* Declared MIME essence selects a supported native document kind; failures preserve content. */
 int page_document_content(const char *mime, size_t length, enum dom_document_content *content);
-/* The most bytes of a type's name page_response_shown gives back, its NUL included. */
+/* The most bytes of a type's name page_document_choose gives back, its NUL included. */
 #define PAGE_DOCUMENT_TYPE_MAX	64
-/* Tells whether a response is shown as a document, and the type it has, from its declared type and first bytes (resource.c). */
-int page_response_shown(const char *mime, size_t mime_length, int nosniff, const unsigned char *bytes, size_t length, char *type);
+
+/* How the bytes of a response become a document. */
+enum page_document_kind {
+	PAGE_DOCUMENT_HTML,
+	PAGE_DOCUMENT_XML,
+	PAGE_DOCUMENT_TEXT
+};
+
+/*
+ * What a response is as a document (page_document_choose).  It is decided once for one response and lives as long as
+ * the load that made it; its declared value is a range of the Content-Type the caller holds.
+ */
+struct page_document_choice {
+	enum page_document_kind kind;
+	/* The kind of XML document (DOM_CONTENT_HTML for the other kinds). */
+	enum dom_document_content content;
+	/* Whether it is shown as a document, rather than a file to save. */
+	int shown;
+	/* The type decided, lowercase, with no parameter, cut when it is longer. */
+	char type[PAGE_DOCUMENT_TYPE_MAX];
+	/* The declared value it was read from, for its charset (in the caller's bytes; NULL when there is none). */
+	const char *declared;
+	size_t declared_length;
+};
+
+/* The type a local file's extension declares, or application/octet-stream (link.c). */
+const char *page_file_mime(const char *path);
+
+/* Decides how a response becomes a document, from its declared type and first bytes (resource.c). */
+void page_document_choose(const char *mime, size_t mime_length, int nosniff, const unsigned char *bytes, size_t length, struct page_document_choice *choice);
 
 #endif

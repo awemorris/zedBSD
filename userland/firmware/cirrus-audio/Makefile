@@ -30,7 +30,7 @@ CIRRUS_AUDIO_FIRMWARE_FILES ?= \
 CIRRUS_AUDIO_FIRMWARE_ZEDBSD_URL ?=
 # The fixture does not ask about the license unless it sets this to y.
 CIRRUS_AUDIO_FIRMWARE_LICENSE_PROMPT ?= n
-CIRRUS_AUDIO_FIRMWARE_FETCH ?= curl --fail --location --silent --show-error --retry 3 --retry-all-errors --retry-delay 5
+CIRRUS_AUDIO_FIRMWARE_FETCH ?= $(ZEDBSD_FIRMWARE_FETCH)
 else
 # Production callers cannot replace the source, accepted bytes, verifier, or
 # installed mapping from the command line while the static manifest continues
@@ -52,7 +52,7 @@ override CIRRUS_AUDIO_FIRMWARE_FILES := \
 	WHENCE|WHENCE|542288|783450053f1668b80783e50dc84ddc1dc17379ee80cd3e7f55e8f77d5359cfdc
 override CIRRUS_AUDIO_FIRMWARE_ZEDBSD_URL := $(if $(ZEDBSD_FIRMWARE_REPOSITORY_URL),$(ZEDBSD_FIRMWARE_REPOSITORY_URL)/cirrus-audio)
 override CIRRUS_AUDIO_FIRMWARE_LICENSE_PROMPT := y
-override CIRRUS_AUDIO_FIRMWARE_FETCH := curl --fail --location --silent --show-error --retry 3 --retry-all-errors --retry-delay 5
+override CIRRUS_AUDIO_FIRMWARE_FETCH := $(ZEDBSD_FIRMWARE_FETCH)
 endif
 
 override CIRRUS_AUDIO_FIRMWARE_TAG := 20261124
@@ -181,13 +181,13 @@ cirrus-audio-firmware-cache:
 	repository='$(CIRRUS_AUDIO_FIRMWARE_ZEDBSD_URL)'; \
 	fetch() { \
 		if test -n "$$repository" && \
-			$(ZEDBSD_FIRMWARE_REPOSITORY_FETCH) --output "$$temporary/$$1" "$$repository/$$1"; then \
+			$(ZEDBSD_FIRMWARE_REPOSITORY_FETCH) -o "$$temporary/$$1" "$$repository/$$1"; then \
 			return 0; \
 		fi; \
 		if test -n "$$repository"; then \
 			echo "cirrus-audio-firmware: could not fetch $$1 from the zedBSD firmware repository; fetching it from upstream" >&2; \
 		fi; \
-		$(CIRRUS_AUDIO_FIRMWARE_FETCH) --output "$$temporary/$$1" "$$2"; \
+		$(CIRRUS_AUDIO_FIRMWARE_FETCH) -o "$$temporary/$$1" "$$2"; \
 	}; \
 	base='$(CIRRUS_AUDIO_FIRMWARE_BASE_URL)'; \
 	suffix='$(CIRRUS_AUDIO_FIRMWARE_URL_SUFFIX)'; \

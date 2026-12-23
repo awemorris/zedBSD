@@ -599,55 +599,57 @@ jit_put_bne(
 	return true;
 }
 
-/* LI_32 */
-#define LI_32(rd, imm)  if (!jit_put_li32(ctx, rd, imm)) return false
-static INLINE bool
-jit_put_li32(
-	struct rt_jit_context *ctx,
-	uint32_t rd,
-	uint32_t imm)
-{
-	/* auipc rd, o */
-	if (!jit_put_word(ctx,
-			  ((0 & 0xfffff) >> 12) |       /* imm */
-			  (rd << 7) |                   /* rd */
-			  0x17))                        /* opcode */
-		return false;
-
-	LW(rd, 12, rd);
-	JAL(REG_ZERO, IMM21(8));
-
-	/* .dowrd imm */
-	if (!jit_put_word(ctx, imm))
-		return false;
-
-	return true;
-}
-
-/* LI_64 */
+/*
+ * LI_64 and LI_32
+ *
+ * A constant is always built by instructions. One kept in the code would
+ * have to be loaded as data, and code is only aligned to 4 bytes: an 8-byte
+ * load off its boundary may trap to the firmware. The length varies from
+ * 1 to 8 instructions, so no branch may assume the size of an LI. It may be
+ * relative to the place it was emitted at, so code must not be moved later.
+ */
 #define LI_64(rd, imm)  if (!jit_put_li64(ctx, rd, imm)) return false
-static INLINE bool
+#define LI_32(rd, imm)  LI_64(rd, (uint64_t)(int64_t)(int32_t)(imm))
+static bool
 jit_put_li64(
 	struct rt_jit_context *ctx,
 	uint32_t rd,
 	uint64_t imm)
 {
-	/* auipc rd, o */
-	if (!jit_put_word(ctx,
-			  ((0 & 0xfffff) >> 12) |       /* imm */
-			  (rd << 7) |                   /* rd */
-			  0x17))                        /* opcode */
-		return false;
+	uint64_t rel;
+	int64_t hi;
+	uint32_t shift;
 
-	LD(rd, 12, rd);
-	JAL(REG_ZERO, IMM21(12));
+	/* ADDI, or LUI with an ADDIW: a signed 32-bit value. */
+	if ((int64_t)imm == (int32_t)imm) {
+		if (imm + 0x800 < 0x1000) {
+			ADDI(rd, REG_ZERO, IMM12(imm));
+			return true;
+		}
+		if (!jit_put_word(ctx, (IMM32(imm + 0x800) & 0xfffff000) | (rd << 7) | 0x37))
+			return false;
+		return IMM12(imm) == 0 ||
+			jit_put_word(ctx, (IMM12(imm) << 20) | (rd << 15) | (rd << 7) | 0x1b);
+	}
 
-	/* .dowrd imm */
-	if (!jit_put_word(ctx, (uint32_t)(imm & 0xffffffff)))
-		return false;
-	if (!jit_put_word(ctx, (uint32_t)(imm >> 32)))
-		return false;
+	/* AUIPC and ADDI: an address within 2 GiB of the code. */
+	rel = imm - (uint64_t)(uintptr_t)ctx->code;
+	if (rel + 0x80000800 <= 0xffffffff) {
+		if (!jit_put_word(ctx, (IMM32(rel + 0x800) & 0xfffff000) | (rd << 7) | 0x17))
+			return false;
+		if (IMM12(rel) != 0)
+			ADDI(rd, rd, IMM12(rel));
+		return true;
+	}
 
+	/* Otherwise build the upper bits, shift them, and add the low 12. */
+	hi = (int64_t)(imm + 0x800) >> 12;
+	for (shift = 12; (hi & 1) == 0; shift++)
+		hi >>= 1;
+	LI_64(rd, (uint64_t)hi);
+	SLLI(rd, rd, shift);
+	if (IMM12(imm) != 0)
+		ADDI(rd, rd, IMM12(imm));
 	return true;
 }
 
@@ -1850,7 +1852,7 @@ jit_visit_call_op(
 
 	CONSUME_TMPVAR(dst);
 	CONSUME_TMPVAR(func);
-	CONSUME_IMM8(arg_count);
+	CONSUME_ARG_COUNT(arg_count);
 	for (i = 0; i < arg_count; i++) {
 		CONSUME_TMPVAR(arg_tmp);
 		arg[i] = arg_tmp;
@@ -1863,8 +1865,8 @@ jit_visit_call_op(
 		}
 		arg_addr = (uint64_t)(intptr_t)ctx->code;
 		for (i = 0; i < arg_count; i++) {
-			*(uint32_t *)ctx->code = (uint32_t)arg[i];
-			ctx->code = (uint32_t *)ctx->code + 1;
+			if (!jit_put_word(ctx, (uint32_t)arg[i]))
+				return false;
 		}
 	} else {
 		arg_addr = 0;
@@ -1923,7 +1925,7 @@ jit_visit_thiscall_op(
 	symbol = NULL;
 	len = 0;
 	hash = (uint32_t)arg_tmp;
-	CONSUME_IMM8(arg_count);
+	CONSUME_ARG_COUNT(arg_count);
 	for (i = 0; i < arg_count; i++) {
 		CONSUME_TMPVAR(arg_tmp);
 		arg[i] = arg_tmp;
@@ -1935,8 +1937,8 @@ jit_visit_thiscall_op(
 	}
 	arg_addr = (uint64_t)(intptr_t)ctx->code;
 	for (i = 0; i < arg_count; i++) {
-		*(uint32_t *)ctx->code = (uint32_t)arg[i];
-		ctx->code = (uint32_t *)ctx->code + 1;
+		if (!jit_put_word(ctx, (uint32_t)arg[i]))
+			return false;
 	}
 
 	/* if (!ex_thiscall_helper(env, dst, obj, symbol, arg_count, arg)) return false; */

@@ -27,6 +27,8 @@
 /* Pi, as the angles' degrees need it. */
 #define TRANSFORM_PI 3.14159265358979323846
 
+static void transform_own_parts(const struct css_transform_parts *parts, float width, float height, struct css_matrix *out);
+
 /* Sets a matrix to the identity. */
 void
 css_matrix_identity(
@@ -249,27 +251,102 @@ css_transform_own_matrix(
 	float height,
 	struct css_matrix *out)
 {
+	struct css_transform_parts parts;
+
+	/* The parts of the style, put together. */
+	css_transform_parts_of(style, &parts);
+	transform_own_parts(&parts, width, height, out);
+}
+
+/* Takes a style's transform apart: the functions, the individual properties, the origin and the zoom (the list stays the style's). */
+void
+css_transform_parts_of(
+	const struct css_style *style,
+	struct css_transform_parts *parts)
+{
+	/* The functions of transform. */
+	parts->ops = style->transform_ops;
+	parts->op_count = style->transform_op_count;
+
+	/* The individual properties, which apply around them, and what the whole turns about. */
+	parts->own = style->transform_own;
+	memcpy(parts->translate, style->translate_own, sizeof(parts->translate));
+	memcpy(parts->rotate, style->rotate_own, sizeof(parts->rotate));
+	memcpy(parts->scale, style->scale_own, sizeof(parts->scale));
+	memcpy(parts->origin, style->transform_origin, sizeof(parts->origin));
+	parts->zoom = style->zoom_eff;
+}
+
+/*
+ * Gives the matrix of parts about their origin, for a reference box (x, y, width, height) without the zoom: the
+ * engine's lengths are under the zoom, so they are resolved in the box under it and the matrix is brought back.
+ * Gives 0 and writes nothing when there is no transform.
+ */
+int
+css_transform_parts_matrix(
+	const struct css_transform_parts *parts,
+	const float box[4],
+	struct css_matrix *out)
+{
+	struct css_matrix own;
+	float zoom;
+	float x;
+	float y;
+
+	/* No function and no individual property: no transform. */
+	if (parts->op_count == 0 && parts->own == 0)
+		return 0;
+
+	/* The matrix and the origin, in the box under the zoom. */
+	zoom = parts->zoom > 0.0f ? parts->zoom : 1.0f;
+	transform_own_parts(parts, box[2] * zoom, box[3] * zoom, &own);
+	x = box[0] + css_length_at(&parts->origin[0], box[2] * zoom) / zoom;
+	y = box[1] + css_length_at(&parts->origin[1], box[3] * zoom) / zoom;
+
+	/* The matrix acts about the origin: there, then it, then back. */
+	out->a = own.a;
+	out->b = own.b;
+	out->c = own.c;
+	out->d = own.d;
+	out->e = own.e / zoom + x - (own.a * x + own.c * y);
+	out->f = own.f / zoom + y - (own.b * x + own.d * y);
+
+	/* Succeeded: there is a transform. */
+	return 1;
+}
+
+/* Puts the parts of a transform together, but its origin: the individual properties, then the functions. */
+static void
+transform_own_parts(
+	const struct css_transform_parts *parts,
+	float width,
+	float height,
+	struct css_matrix *out)
+{
 	struct css_matrix one;
 
+	/* Nothing to put together is the identity. */
 	css_matrix_identity(out);
-	if (style->transform_op_count == 0 && style->transform_own == 0)
+	if (parts->op_count == 0 && parts->own == 0)
 		return;
-	if ((style->transform_own & CSS_OWN_TRANSLATE) != 0) {
-		out->e = transform_length(&style->translate_own[0], width);
-		out->f = transform_length(&style->translate_own[1], height);
+
+	/* translate, then rotate, then scale, then the functions of transform. */
+	if ((parts->own & CSS_OWN_TRANSLATE) != 0) {
+		out->e = transform_length(&parts->translate[0], width);
+		out->f = transform_length(&parts->translate[1], height);
 	}
-	if ((style->transform_own & CSS_OWN_ROTATE) != 0) {
-		transform_rotation((double)style->rotate_own[0], (double)style->rotate_own[1], (double)style->rotate_own[2],
-		    (double)style->rotate_own[3], &one);
+	if ((parts->own & CSS_OWN_ROTATE) != 0) {
+		transform_rotation((double)parts->rotate[0], (double)parts->rotate[1], (double)parts->rotate[2],
+		    (double)parts->rotate[3], &one);
 		css_matrix_multiply(out, &one, out);
 	}
-	if ((style->transform_own & CSS_OWN_SCALE) != 0) {
+	if ((parts->own & CSS_OWN_SCALE) != 0) {
 		css_matrix_identity(&one);
-		one.a = style->scale_own[0];
-		one.d = style->scale_own[1];
+		one.a = parts->scale[0];
+		one.d = parts->scale[1];
 		css_matrix_multiply(out, &one, out);
 	}
-	css_transform_list_matrix(style->transform_ops, style->transform_op_count, width, height, &one);
+	css_transform_list_matrix(parts->ops, parts->op_count, width, height, &one);
 	css_matrix_multiply(out, &one, out);
 }
 

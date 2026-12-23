@@ -1,0 +1,145 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * The program tests/rtld-startup-host-test.sh runs under the host's loader, to
+ * compare it with rtld-startup-host-test.c.  It takes the same commands, and
+ * writes the same word for each.
+ */
+
+#define _GNU_SOURCE
+
+#include <dlfcn.h>
+#include <link.h>
+#include <stdio.h>
+#include <string.h>
+
+/* The most objects one run opens. */
+#define PEER_HANDLES_MAX	8
+
+/* What dlopen() returned, in the order of the commands. */
+static void *peer_handles[PEER_HANDLES_MAX];
+
+/* How many of peer_handles are filled. */
+static unsigned peer_handle_count;
+
+static void peer_command(const char *command);
+static int peer_list(struct dl_phdr_info *info, size_t size, void *directory);
+static void peer_get(void *handle);
+static void peer_foo(void *handle);
+
+/*
+ * Carries out the commands, one word each.
+ */
+int
+main(
+	int argc,
+	char **argv)
+{
+	int i;
+
+	for (i = 1; i < argc; i++) {
+		if (i > 1)
+			printf(" ");
+		peer_command(argv[i]);
+	}
+	printf("\n");
+
+	/* Succeeded: every command wrote its word. */
+	return 0;
+}
+
+/* Carries out one command and writes its word. */
+static void
+peer_command(
+	const char *command)
+{
+	unsigned number;
+	int closed;
+
+	/* The commands without an argument. */
+	if (strcmp(command, "list") == 0) {
+		(void)dl_iterate_phdr(peer_list, NULL);
+		return;
+	}
+	if (strcmp(command, "get") == 0) {
+		peer_get(RTLD_DEFAULT);
+		return;
+	}
+
+	/* Opens an object. */
+	if (command[0] == 'o' && peer_handle_count < PEER_HANDLES_MAX) {
+		peer_handles[peer_handle_count] = dlopen(command + 1, RTLD_NOW);
+		printf("%s", peer_handles[peer_handle_count] == NULL ? "none" : "open");
+		peer_handle_count++;
+		return;
+	}
+
+	/* The commands on an object that was opened. */
+	number = (unsigned)(command[1] - '0');
+	if (number >= peer_handle_count) {
+		printf("bad-command");
+	} else if (command[0] == 'g') {
+		peer_get(peer_handles[number]);
+	} else if (command[0] == 'f') {
+		peer_foo(peer_handles[number]);
+	} else if (command[0] == 'c') {
+		closed = dlclose(peer_handles[number]);
+		printf("%s", closed == 0 ? "closed" : "not-closed");
+	} else {
+		printf("bad-command");
+	}
+}
+
+/* Writes the letter of one object, when it is one of the test's. */
+static int
+peer_list(
+	struct dl_phdr_info *info,
+	size_t size,
+	void *directory)
+{
+	const char *name;
+
+	(void)size;
+	(void)directory;
+
+	/* The test's libraries lie in a directory named "objects". */
+	name = strstr(info->dlpi_name, "/objects/lib");
+	if (name != NULL)
+		printf("%c", name[strlen("/objects/lib")]);
+
+	/* Goes on to the next object. */
+	return 0;
+}
+
+/* Calls the get() a lookup finds and writes what it returns. */
+static void
+peer_get(
+	void *handle)
+{
+	int (*get)(void);
+
+	*(void **)&get = dlsym(handle, "get");
+	if (get == NULL)
+		printf("none");
+	else
+		printf("%d", get());
+}
+
+/* Writes the value of the foo a lookup finds. */
+static void
+peer_foo(
+	void *handle)
+{
+	const int *foo;
+
+	foo = dlsym(handle, "foo");
+	if (foo == NULL)
+		printf("none");
+	else
+		printf("%d", *foo);
+}

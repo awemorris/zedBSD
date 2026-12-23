@@ -390,9 +390,22 @@ struct layout_collapsed {
 };
 
 struct layout_transition_name;
+
+/*
+ * One transform between an svg and a foreignObject in it (the foreignObject's own and those of the groups around it):
+ * the parts of the element's style's transform, and the next one out.  Its percentages and origin are of the svg's
+ * viewport, or of the foreignObject's own rectangle when own_box is set (its transform-box is not the view box), known
+ * only when the svg is laid out, so the matrix is made then.
+ */
+struct layout_svg_fo_step {
+	const struct layout_svg_fo_step *outer;
+	struct css_transform_parts parts;
+	int own_box;
+};
+
 /*
  * What places the box of a foreignObject in its svg: its x, y, width and height as written (value and svg_unit),
- * the font size its em is of (user units), the transform of the groups between the svg and it (a, b, c, d, e, f),
+ * the font size its em is of (user units), the transforms from it out to the svg (innermost first; NULL for none),
  * and the function of transform the box is made with (a pattern: box_new gives the box a copy of it, which the
  * layout of the svg writes).
  */
@@ -400,7 +413,7 @@ struct layout_svg_fo {
 	float value[4];
 	unsigned char unit[4];
 	float font_size;
-	float matrix[6];
+	const struct layout_svg_fo_step *step;
 	struct css_transform_op op;
 };
 
@@ -1764,11 +1777,18 @@ int layout_ruby_measure(struct layout_tree *tree, struct layout_box *box, layout
 int layout_ruby_text(struct layout_tree *tree, struct layout_box *box, layout_unit room, layout_unit width);
 layout_unit layout_ruby_share(int align, size_t gaps, layout_unit room, layout_unit edge);
 int layout_ruby_em(const struct layout_tree *tree, const struct layout_fragment *fragment, layout_unit *over, layout_unit *under);
-int layout_ruby_line_em(const struct layout_tree *tree, const struct layout_line *line, size_t first, size_t end, int *found, layout_unit *over, layout_unit *under);
+int layout_ruby_line_em(const struct layout_tree *tree, const struct layout_box *first_line_block, const struct layout_line *line, size_t first, size_t end, int *found, layout_unit *over, layout_unit *under);
 int layout_ruby_text_extent(const struct layout_tree *tree, const struct layout_box *box, layout_unit *over, layout_unit *under);
 layout_unit layout_ruby_baseline(const struct layout_box *box);
 int layout_ruby_ends_space(const struct layout_box *box);
 size_t layout_ruby_length(const struct layout_box *box);
+/* Text emphasis marks (emphasis.c). */
+const struct css_style *layout_emphasis_style(const struct layout_box *first_line_block, const struct layout_box *box);
+uint32_t layout_emphasis_code_point(const struct css_style *style, int vertical);
+int layout_emphasis_marked(uint32_t code_point);
+void layout_emphasis_font(const struct text_font *base, struct text_font *font);
+int layout_emphasis_reach(const struct layout_tree *tree, const struct css_style *style, const struct layout_fragment *fragment, layout_unit *over, layout_unit *under);
+int layout_emphasis_line_reach(const struct layout_tree *tree, const struct layout_box *first_line_block, const struct layout_line *line, layout_unit *over, layout_unit *under);
 int layout_vertical_baseline(const struct layout_box *box, int last, layout_unit *offset);
 int layout_logical_central_baseline(const struct layout_box *box, int last, layout_unit *offset);
 int layout_first_baseline(const struct layout_box *box, layout_unit *baseline);

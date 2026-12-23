@@ -1082,11 +1082,11 @@ test_x64_classify_complex(void)
 	static const struct ir_agg_leaf float_leaves[2] = { { 0, IR_F32, 0 }, { 4, IR_F32, 0 } };
 	static const struct ir_agg_leaf double_leaves[2] = { { 0, IR_F64, 0 }, { 8, IR_F64, 0 } };
 	static const struct ir_agg_leaf long_leaves[2] = { { 0, IR_F80, 0 }, { 16, IR_F80, 0 } };
-	static const struct ir_agg float_complex = { 8, 4, 2, float_leaves, IR_AGG_COMPLEX };
-	static const struct ir_agg double_complex = { 16, 8, 2, double_leaves, IR_AGG_COMPLEX };
-	static const struct ir_agg long_complex = { 32, 16, 2, long_leaves, IR_AGG_COMPLEX };
-	static const struct ir_agg double_struct = { 16, 8, 2, double_leaves, 0 };
-	static const struct ir_agg float_struct = { 8, 4, 2, float_leaves, 0 };
+	static const struct ir_agg float_complex = { 8, 4, 2, float_leaves, IR_AGG_COMPLEX, 4 };
+	static const struct ir_agg double_complex = { 16, 8, 2, double_leaves, IR_AGG_COMPLEX, 8 };
+	static const struct ir_agg long_complex = { 32, 16, 2, long_leaves, IR_AGG_COMPLEX, 16 };
+	static const struct ir_agg double_struct = { 16, 8, 2, double_leaves, 0, 8 };
+	static const struct ir_agg float_struct = { 8, 4, 2, float_leaves, 0, 4 };
 	struct x64_classification classification;
 
 	/* A float pair is the eightbyte of two floats: one SSE class. */
@@ -1185,9 +1185,9 @@ test_x64_complex_return_and_call(void)
 	static const struct ir_agg_leaf float_leaves[2] = { { 0, IR_F32, 0 }, { 4, IR_F32, 0 } };
 	static const struct ir_agg_leaf double_leaves[2] = { { 0, IR_F64, 0 }, { 8, IR_F64, 0 } };
 	static const struct ir_agg_leaf long_leaves[2] = { { 0, IR_F80, 0 }, { 16, IR_F80, 0 } };
-	static const struct ir_agg float_complex = { 8, 4, 2, float_leaves, IR_AGG_COMPLEX };
-	static const struct ir_agg double_complex = { 16, 8, 2, double_leaves, IR_AGG_COMPLEX };
-	static const struct ir_agg long_complex = { 32, 16, 2, long_leaves, IR_AGG_COMPLEX };
+	static const struct ir_agg float_complex = { 8, 4, 2, float_leaves, IR_AGG_COMPLEX, 4 };
+	static const struct ir_agg double_complex = { 16, 8, 2, double_leaves, IR_AGG_COMPLEX, 8 };
+	static const struct ir_agg long_complex = { 32, 16, 2, long_leaves, IR_AGG_COMPLEX, 16 };
 	const struct ir_agg *aggs[3];
 	enum ir_type types[3];
 	struct x64_call_layout layout;

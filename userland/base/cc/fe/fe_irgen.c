@@ -31,6 +31,12 @@
 /* The most alignment a frame slot has where the back end does not round: the stack pointer is kept a multiple of 16 bytes on every target. */
 #define FRAME_SLOT_ALIGN_LIMIT		16U
 
+/* A range case LOW ... HIGH (GNU) of at most this many values takes a switch table row for each; a longer one is tested by a comparison before the switch. */
+#define SWITCH_RANGE_ROWS_MAX		256U
+
+/* Ranges take table rows only while the table stays within this, so that its sorting stays cheap. */
+#define SWITCH_ROWS_MAX			1024U
+
 /*
  * The block the goto * statements of a function jump through when the same
  * variable length arrays are in scope at them: it switches on the number of
@@ -135,6 +141,8 @@ static int gen_while(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static int gen_do(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static int gen_for(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static int gen_switch(struct fe_irgen *gen, const struct fe_stmt *stmt);
+static unsigned case_rows(const struct fe_case *entry, unsigned width, unsigned rows_used);
+static void gen_range_test(struct fe_irgen *gen, enum ir_type type, struct ir_operand control, const struct fe_case *entry, struct ir_block *case_block);
 static int gen_case(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static int gen_goto(struct fe_irgen *gen, const struct fe_stmt *stmt);
 static int gen_computed_goto(struct fe_irgen *gen, const struct fe_stmt *stmt);
@@ -5157,6 +5165,8 @@ gen_switch(
 	size_t index;
 	unsigned case_count;
 	unsigned position;
+	unsigned rows;
+	unsigned offset;
 	int status;
 
 	info = stmt->switch_info;
@@ -5170,20 +5180,23 @@ gen_switch(
 	control_ir = fe_type_ir(gen->ctx, info->control_type);
 	width = ir_type_size(control_ir) * 8;
 
-	/* The table has a row for each case that is not the default. */
+	/* The table has a row for each value of each case, except for the ranges tested by comparisons. */
 	entry_count = info->cases.count;
 	case_count = 0;
 	for (index = 0;
 	     index < entry_count;
 	     index++) {
 		entry = zc_vec_at(&info->cases, index);
-		if (entry->is_default == 0)
-			case_count++;
+		rows = case_rows(entry, width, case_count);
+		case_count += rows;
 	}
 
 	table = ir_switch_new(gen->module, case_count);
 	exit_block = new_block(gen);
 	table->default_block = exit_block->index;
+
+	/* The comparisons of the ranges without rows go into the current block and the ones that follow it. */
+	current_block(gen);
 
 	/* Gives each case its block, and records it where the case statement will look for it. */
 	position = 0;
@@ -5198,9 +5211,23 @@ gen_switch(
 			continue;
 		}
 
-		table->cases[position].value = zc_int_wrap(entry->value, width, 0);
-		table->cases[position].block = case_block->index;
-		position++;
+		/* An empty range is reached only by the code above its label. */
+		if (entry->is_empty != 0)
+			continue;
+
+		rows = case_rows(entry, width, position);
+		if (rows == 0) {
+			gen_range_test(gen, control_ir, control, entry, case_block);
+			continue;
+		}
+
+		for (offset = 0;
+		     offset < rows;
+		     offset++) {
+			table->cases[position].value = zc_int_wrap(entry->value + offset, width, 0);
+			table->cases[position].block = case_block->index;
+			position++;
+		}
 	}
 
 	sort_switch_cases(table);
@@ -5225,6 +5252,75 @@ gen_switch(
 
 	/* Succeeded: the switch statement is generated. */
 	return 0;
+}
+
+/*
+ * The switch table rows a case takes when rows_used rows are taken before it:
+ * one for a case of one value, the length of a short range, and none for the
+ * default, an empty range, or a range that is tested by a comparison instead.
+ */
+static unsigned
+case_rows(
+	const struct fe_case *entry,
+	unsigned width,
+	unsigned rows_used)
+{
+	uint64_t span;
+	unsigned rows;
+
+	/* Neither the default nor an empty range has a value. */
+	if (entry->is_default != 0 || entry->is_empty != 0)
+		return 0;
+
+	/* The values from the lower end to the upper one, counted in the controlling type. */
+	span = zc_int_wrap(entry->last - entry->value, width, 0);
+	if (span == 0)
+		return 1;
+
+	/* A long range is compared, and so is one that would make the table too long. */
+	if (span >= SWITCH_RANGE_ROWS_MAX)
+		return 0;
+
+	rows = (unsigned)span + 1U;
+	if (rows_used + rows > SWITCH_ROWS_MAX)
+		return 0;
+
+	/* Succeeded: one row for each value. */
+	return rows;
+}
+
+/*
+ * Branches to the block of a range case when the control value is inside the
+ * range, and goes on in a new block when it is not: the value is inside when
+ * its distance above the lower end, as unsigned, is at most the length of the
+ * range.
+ */
+static void
+gen_range_test(
+	struct fe_irgen *gen,
+	enum ir_type type,
+	struct ir_operand control,
+	const struct fe_case *entry,
+	struct ir_block *case_block)
+{
+	struct ir_block *next;
+	struct ir_operand distance;
+	struct ir_operand inside;
+	unsigned width;
+	uint64_t low;
+	uint64_t span;
+
+	width = ir_type_size(type) * 8;
+	low = zc_int_wrap(entry->value, width, 0);
+	span = zc_int_wrap(entry->last - entry->value, width, 0);
+	next = new_block(gen);
+
+	/* The subtraction wraps in the controlling type, so one unsigned comparison tests both ends. */
+	distance = emit_binary(gen, IR_SUB, type, control, immediate(type, low));
+	inside = emit_compare(gen, IR_ICMP, IR_ULE, type, distance, immediate(type, span));
+	current_block(gen);
+	ir_emit_cbr(&gen->builder, inside, case_block, next);
+	start_block(gen, next);
 }
 
 /* Generates a case or default label: the code before it falls into its block. */

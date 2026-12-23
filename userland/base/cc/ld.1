@@ -426,7 +426,11 @@ An option's argument is the next word; the options
 .B \-l
 and
 .B \-m
-also take it attached to the option, and
+also take it attached to the option,
+.B \-\-library
+and
+.B \-\-library\-path
+also take it after an equals sign, and
 .B \-\-target=
 takes it attached.
 An option that needs an argument and finds none is a usage error.
@@ -474,6 +478,10 @@ a section that is left out.
 .BI \-L dir
 .TQ
 .BI \-L " dir"
+.TQ
+.BI \-\-library\-path= dir
+.TQ
+.BI \-\-library\-path " dir"
 Search the directory
 .I dir
 for the libraries of
@@ -486,6 +494,10 @@ the options stand, and the default directory is searched after them.
 .BI \-l " name"
 .TQ
 .BI \-l :file
+.TQ
+.BI \-\-library= name
+.TQ
+.BI \-\-library " name"
 Take a library from the search directories.
 For each directory in turn,
 .B \-l
@@ -581,18 +593,36 @@ driver passes them on with
 .B \-Wl,
 and
 .BR \-Xlinker .
-A value is given either attached with an equals sign
-or as the next word.
+A value is given as the next word, or, after a name of more than one letter,
+attached with an equals sign.
 The words
 .BR \-\-as\-needed ,
 .BR \-\-no\-as\-needed ,
 .BR \-\-push\-state ,
 .BR \-\-pop\-state ,
 .BR \-\-no\-undefined ,
-.B \-\-fatal\-warnings
+.BR \-\-fatal\-warnings ,
+.BR \-\-no\-fatal\-warnings ,
+.BR \-\-gc\-sections ,
+.BR \-\-no\-gc\-sections ,
+.BR \-\-build\-id=none ,
+.BR \-\-allow\-shlib\-undefined ,
+the switches listed with
+.B \-\-enable\-new\-dtags
+below,
+.BR \-\-no\-export\-dynamic ,
+.BR \-\-start\-group ,
+.BR \-\-end\-group ,
+.BR \-\-whole\-archive ,
+.BR \-\-no\-whole\-archive ,
+.B \-\-no\-relax
 and
-.B \-\-no\-fatal\-warnings
-may also begin with one hyphen.
+.B \-\-export\-dynamic
+may also begin with one hyphen, and
+.B \-Bsymbolic
+and
+.B \-Bsymbolic\-functions
+with two.
 A name of more than one letter that takes a value
 .RB ( \-\-dynamic\-linker ,
 .BR \-soname ,
@@ -629,6 +659,9 @@ this one (as a
 .B DT_RUNPATH
 entry).
 Each further option adds a directory, joined with a colon.
+The value of
+.B \-R
+is always taken as a directory, never as a file whose symbols are read.
 .TP
 .BI \-rpath\-link " dir"
 Accepted and ignored.
@@ -639,6 +672,11 @@ Accepted and ignored.
 .TQ
 .B \-export\-dynamic
 Put every defined global name of an executable in its dynamic symbol table.
+.TP
+.B \-\-no\-export\-dynamic
+Take back an earlier
+.BR \-\-export\-dynamic ;
+the last of the two words decides.
 .TP
 .B \-Bsymbolic
 Make the names a shared object defines bind inside that shared object,
@@ -661,9 +699,12 @@ from 1 to 0x100000, which is also the default).
 The keywords
 .BR now ,
 .BR relro ,
-.B separate\-code
+.BR separate\-code ,
+.BR noexecstack ,
+.BR combreloc ,
+.B text
 and
-.B noexecstack
+.B common\-page\-size=4096
 name what the linker does anyway and have no effect.
 .BI max\-page\-size= number
 names the largest page the output is aligned to (decimal, or hexadecimal with a
@@ -829,7 +870,15 @@ relaxation above).
 .BI \-\-hash\-style= style
 .TQ
 .BI \-\-hash\-style " style"
-Accepted and ignored; the only hash table that is made is the System V one.
+.I style
+is
+.BR sysv ,
+.B gnu
+or
+.BR both ;
+anything else is an error.
+The choice is accepted and ignored: the only hash table that is made is the
+System V one.
 .TP
 .B \-\-gc\-sections
 .TQ
@@ -844,6 +893,33 @@ the loader.
 A reference from a section that another linker would leave out with
 .B \-\-gc\-sections
 therefore needs a definition too, and a missing one is an error.
+.TP
+.B \-\-enable\-new\-dtags
+.TQ
+.B \-\-sort\-common
+.TQ
+.B \-\-eh\-frame\-hdr
+.TQ
+.B \-\-no\-copy\-dt\-needed\-entries
+.TQ
+.B \-\-demangle
+.TQ
+.B \-\-no\-keep\-memory
+.TQ
+.B \-\-compress\-debug\-sections=none
+.TQ
+.B \-\-warn\-common
+Accepted and ignored.
+The run-time directories are recorded as
+.B DT_RUNPATH
+in any case, common symbols are not sorted, the needed objects of a shared
+object are not copied into the output, debugging information is not
+compressed, names in messages are written as they are, and no warnings about
+common symbols are written.
+No table of the unwind information is made for
+.BR \-\-eh\-frame\-hdr :
+the unwind tables are dropped (see
+.BR BUGS ).
 .TP
 .BI \-O level
 .TQ
@@ -956,7 +1032,11 @@ which is the default.
 .TP
 .B \-\-start\-group
 .TQ
+.B \-(
+.TQ
 .B \-\-end\-group
+.TQ
+.B \-)
 Accepted; they change nothing (see
 .BR Inputs ).
 .TP
