@@ -1969,6 +1969,8 @@
           post = postBody();
         }
       } else if (!/^javascript:/i.test(u)) u = withQuery(u, entriesQuery(form, list));
+      // The form's document says where its forms may be sent (form-action), asked of the URL as it is sent.
+      if (!native.formActionAllowed(form, u)) return;
       if (target !== null && !/^\s*(_self)?\s*$/i.test(target) && !(/^\s*_(top|parent)\s*$/i.test(target) && g.top === g)) {
         // Another window's navigation: a GET goes there with the entries as the query, and a POST with its body in the enctype asked.
         SUBMIT_SET_TIMEOUT(function () {

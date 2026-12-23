@@ -117,6 +117,7 @@ static int prelude_form_charset(struct vm_realm *realm, vm_value this_value, con
 static int prelude_request_submit(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_reset_form(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static struct dom_element *prelude_form_argument(vm_value value);
+static int prelude_form_action_allowed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_bytes(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_give_navigation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_navigation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2964,6 +2965,60 @@ prelude_form_bytes(
 		return status;
 
 	/* Succeeded: the bytes are the result. */
+	return 0;
+}
+
+/*
+ * formActionAllowed(form, url): whether the policies of the form's document
+ * (their form-action) let it be sent to url; a violation is told to that
+ * document.  A form whose document has no window of its own answers to this
+ * window's policies.
+ */
+static int
+prelude_form_action_allowed(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_csp_request request;
+	struct bind_window *window;
+	struct dom_element *form;
+	struct vm_string *string;
+	struct wb_buffer url;
+	int allowed;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The window whose policies govern the form. */
+	*result = VM_VALUE_FALSE;
+	form = prelude_form_argument(js_argument(args, count, 0));
+	if (form == NULL)
+		return vm_throw_type_error(realm, "formActionAllowed: parameter 1 is not a form.");
+	window = form->node.document->view;
+	if (window == NULL || window->detached)
+		window = bind_window_of(realm);
+
+	/* The URL it is sent to, asked of them. */
+	status = bind_to_string(realm, js_argument(args, count, 1), &string);
+	if (status != 0)
+		return status;
+	wb_buffer_init(&url);
+	status = vm_string_to_utf8(string, &url);
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_FORM;
+	request.url = wb_buffer_string(&url);
+	allowed = 0;
+	if (status == 0)
+		status = bind_csp_check(window, &request, &allowed, NULL);
+	wb_buffer_release(&url);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: what the policies decided. */
+	*result = vm_value_boolean(allowed);
 	return 0;
 }
 
@@ -8631,8 +8686,15 @@ bind_submit_form(
 	if (!form->firing_submission_events && !form->constructing_entry_list)
 		dom_form_set_user_validity(form);
 
-	/* The submit event, which a listener may cancel. */
-	status = bind_submit_event(window, form, submitter, canceled);
+	/*
+	 * The submit event, which a listener may cancel.  A form in a sandbox that
+	 * allows no forms fires none: the submission says why it is refused, as
+	 * other browsers do.
+	 */
+	if ((window->sandbox & BIND_SANDBOX_FORMS) != 0U)
+		*canceled = 0;
+	else
+		status = bind_submit_event(window, form, submitter, canceled);
 
 	/* The prelude's function, with the form's and the submitter's objects, unless canceled or not set yet. */
 	if (status == 0 && !*canceled && window->submit_form != NULL) {
@@ -9008,6 +9070,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "formBytes", 2, prelude_form_bytes, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "formBytes", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "formActionAllowed", 2, prelude_form_action_allowed, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "formActionAllowed", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "registry", 1, prelude_registry, NULL, &function);
 	if (status == 0)
