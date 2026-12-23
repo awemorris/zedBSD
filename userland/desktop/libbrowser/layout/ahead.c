@@ -2430,10 +2430,10 @@ ahead_children_wanted(
 	if (given->display == CSS_DISPLAY_NONE || given->display == CSS_DISPLAY_TABLE_COLUMN)
 		return 0;
 
-	/* The restyle walk goes below everything but what has no boxes for its children. */
+	/* The restyle walk goes below everything but what has no boxes for its children (a list box's options it does). */
 	if (ahead->pass == LAYOUT_AHEAD_RESTYLE) {
 		contents = given->display == CSS_DISPLAY_CONTENTS;
-		childless = layout_element_childless(element, contents);
+		childless = layout_element_restyle_childless(element, contents);
 		return !childless;
 	}
 

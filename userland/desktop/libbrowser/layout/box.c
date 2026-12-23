@@ -1689,6 +1689,20 @@ layout_element_childless(
 	    element->tag == DOM_TAG_INPUT || element->tag == DOM_TAG_TEXTAREA || element->tag == DOM_TAG_SELECT;
 }
 
+/*
+ * Tells whether the restyle walk leaves an element's children alone: those of an element whose box has no boxes of
+ * its children's (layout_element_childless), but a list box's, whose options and optgroups give its rows their styles.
+ */
+int
+layout_element_restyle_childless(
+	const struct dom_element *element,
+	int contents)
+{
+	if (!layout_element_childless(element, contents))
+		return 0;
+	return !(element->ns == DOM_NS_HTML && element->tag == DOM_TAG_SELECT && dom_select_list_rows((struct dom_element *)element) > 0);
+}
+
 /* Makes an HTML button of an inline-level display an inline block (HTML's button layout), in place. */
 void
 layout_button_style(

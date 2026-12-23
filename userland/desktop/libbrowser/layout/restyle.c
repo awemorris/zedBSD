@@ -172,10 +172,9 @@ restyle_element(
 		return 0;
 	}
 
-	/* An element without boxes for its children (display: contents lets the root keep its own box, as box_build_element does). */
+	/* An element without boxes for its children but a list box (display: contents lets the root keep its own box, as box_build_element does). */
 	contents = style->display == CSS_DISPLAY_CONTENTS && depth > 0;
-	if (layout_element_childless(element, contents) &&
-	    !(dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SELECT) && dom_select_list_rows(element) > 0)) {
+	if (layout_element_restyle_childless(element, contents)) {
 		restyle_leave(walk, element, below);
 		return 0;
 	}
