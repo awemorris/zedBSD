@@ -14,7 +14,7 @@
  * driver of the interact comparison:
  *
  *   settle MS | move T | down T [button] | up T [button] | click T | dblclick T | rclick T
- *   drag T1 T2 | wheel T DX DY | key NAME [shift] [ctrl] [alt] [meta] | type TEXT | tab [shift]
+ *   drag T1 T2 | wheel T DX DY | key NAME [shift] [ctrl] [alt] [meta] | type TEXT | tab [shift] | escape
  *   leave | shot NAME | load URL | wait-load MS | mark NAME | stats | interactive T MS | pad DY | quit
  *   window N | close | wait-window N MS
  *   touch-down ID T | touch-move ID T | touch-up ID | touch-cancel
@@ -33,6 +33,8 @@
  * wl_touch events, so that the fingers' gestures, the scroller and the
  * decision who has the fingers (touch.c) carry them out as they carry the
  * screen's; a wait (settle) between them gives the time a finger takes.
+ * "key" gives the view its key directly; "escape" queues Esc in the window's
+ * input as the keyboard's arrives, so that the shell's own shortcuts see it.
  *
  * Each command is written as "ZBROWSER AUTOPILOT >> <line>" before it runs.
  * A command that waits (settle, wait-load, interactive) does not hold the
@@ -212,6 +214,7 @@ static int autopilot_next(struct shell_autopilot *autopilot, struct shell_window
 static void autopilot_command(struct shell_autopilot *autopilot, struct shell_window *window, struct browser_view *view, char *line, uint64_t now_us, unsigned *requests);
 static void autopilot_touch(struct shell_autopilot *autopilot, struct shell_window *window, char **words, unsigned count);
 static void autopilot_touch_push(struct shell_window *window, unsigned type, int32_t id, float x, float y);
+static void autopilot_escape(struct shell_window *window);
 static void autopilot_pointer(struct shell_autopilot *autopilot, struct shell_window *window, struct browser_view *view, char **words, unsigned count);
 static void autopilot_interactive(struct shell_autopilot *autopilot, struct browser_view *view, char **words, uint64_t now_us);
 static void autopilot_mark(struct shell_autopilot *autopilot, struct browser_view *view, const char *name);
@@ -799,6 +802,14 @@ autopilot_command(
 		return;
 	}
 
+	/* Presses and lets go of Esc through the window's own input, which the loop takes before the next command. */
+	differs = strcmp(words[0], "escape");
+	if (differs == 0 && count == 1U) {
+		autopilot_escape(window);
+		autopilot->retarget = 1;
+		return;
+	}
+
 	/* Moves to the next field in the focus order. */
 	differs = strcmp(words[0], "tab");
 	if (differs == 0) {
@@ -968,6 +979,30 @@ autopilot_touch(
 
 	/* Anything else is no command. */
 	autopilot_bad(autopilot);
+}
+
+/* Queues Esc pressed and let go in the window's queue of inputs (a full queue drops them, as the window's). */
+static void
+autopilot_escape(
+	struct shell_window *window)
+{
+	struct shell_event *event;
+	unsigned slot;
+	int pressed;
+
+	/* The press, then the release. */
+	for (pressed = 1; pressed >= 0; pressed--) {
+		if (window->event_count == SHELL_WINDOW_EVENTS)
+			return;
+		slot = (window->event_first + window->event_count) % SHELL_WINDOW_EVENTS;
+		window->event_count++;
+		event = &window->events[slot];
+		memset(event, 0, sizeof(*event));
+		event->type = SHELL_EVENT_KEY;
+		event->key = SHELL_KEY_ESCAPE;
+		event->pressed = pressed;
+		event->modifiers = window->modifiers;
+	}
 }
 
 /* Queues one touch input of a finger in the window's queue (a full queue drops it, as the window's). */

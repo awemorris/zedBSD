@@ -3877,6 +3877,11 @@ grid_column_item_contribution(
 		content = layout_from_px(own->width.value);
 		if (own->box_sizing == CSS_BOX_SIZING_BORDER)
 			content -= frame;
+	} else if (kind != GRID_CONTRIBUTION_MAX_CONTENT && layout_replaced_compressible(item) &&
+	    (css_length_relative(&own->width) || css_length_relative(&own->max_width))) {
+		/* A percentage width (or maximum) of a picture counts as zero in its narrowest width. */
+		content = 0;
+		layout_box_model(item, 0);
 	} else if (kind == GRID_CONTRIBUTION_MAX_CONTENT || item->replaced) {
 		/* A picture or a form control is as wide at the least as it naturally is. */
 		error = layout_max_content_unlimited(tree, item, &content);

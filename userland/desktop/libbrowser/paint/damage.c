@@ -8,8 +8,9 @@
 /*
  * The damage of a frame against the frame submitted before it (paint/damage.h
  * says how it is found).  The list is read from the renderer's CPU memory
- * (the staged instances and the commands), never from the GPU's buffers.
- * Nothing here calls the GPU.
+ * (the staged instances and the commands), and the values of a picture's
+ * filters from the mapped uniform block the host wrote them into.  Nothing
+ * here calls the GPU.
  */
 
 #include "paint/damage.h"

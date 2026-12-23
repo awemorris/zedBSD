@@ -127,7 +127,9 @@ change nothing.
 An ELF file of the shared-object type.
 Its dynamic symbols can satisfy references, and it becomes a needed
 object of the output (an entry of the dynamic section, named by the object's
-own name, or by its file name when it has none).
+own name, or by its file name when it has none) unless
+.B \-\-as\-needed
+says otherwise.
 A second shared object with the same name is the same library and is
 dropped.
 .PP
@@ -137,8 +139,11 @@ strong definitions of one name are an error.
 A group of sections of the COMDAT kind is kept once.
 Common symbols get their room in the zero-filled data.
 A name with a reference that is not weak and with no definition is an error
-in an executable; in a shared object it is left for the run-time loader,
-unless its visibility is hidden or protected.
+in an executable, reported for each object that refers to it; in a shared
+object it is left for the run-time loader, unless its visibility is hidden or
+protected, or
+.B \-\-no\-undefined
+is given.
 A name that is only weakly referenced and not defined is zero.
 .SS "Sections and layout"
 The input sections are put into output sections by their kind, in this order
@@ -300,7 +305,8 @@ The names in the dynamic symbol table are the names the output imports (names
 of shared objects that a relocation uses, and in a shared object the
 undefined names) and the names it exports.
 A shared object exports every defined global and weak name of default or
-protected visibility, except the ones that a version script makes local.
+protected visibility, except the ones that a version script makes local, and a
+version script with named nodes gives them versions.
 An executable exports the names that a shared object it links also refers to,
 the names a list given with
 .B \-\-export\-dynamic\-symbol\-list
@@ -497,6 +503,16 @@ and
 .BR \-Xlinker .
 A value is given either attached with an equals sign
 or as the next word.
+The words
+.BR \-\-as\-needed ,
+.BR \-\-no\-as\-needed ,
+.BR \-\-push\-state ,
+.BR \-\-pop\-state ,
+.BR \-\-no\-undefined ,
+.B \-\-fatal\-warnings
+and
+.B \-\-no\-fatal\-warnings
+may also begin with one hyphen.
 .TP
 .BI \-\-dynamic\-linker " path"
 .TQ
@@ -527,6 +543,8 @@ Accepted and ignored.
 .B \-E
 .TQ
 .B \-\-export\-dynamic
+.TQ
+.B \-export\-dynamic
 Put every defined global name of an executable in its dynamic symbol table.
 .TP
 .B \-Bsymbolic
@@ -560,6 +578,13 @@ leading
 .BR 0x ):
 it must be the page size of the target (4096 on every target the linker has),
 and anything else is an error, because the layout is fixed.
+The keyword
+.B defs
+is the same as
+.BR \-\-no\-undefined ,
+and
+.B undefs
+takes it back; the last of them decides.
 Any other keyword is an error.
 .TP
 .BI \-\-version\-script= file
@@ -567,14 +592,17 @@ Any other keyword is an error.
 .BI \-\-version\-script " file"
 Read the version script
 .I file
-and use it to decide which names a shared object exports.
+and use it to decide which names a shared object exports, and which version
+each of them has.
 The option may be given once.
 The script is read, and a mistake in it is an error, for every kind of output;
 it takes effect only for a shared object.
 .IP
-The script is one unnamed node,
+The script is one node without a name,
 .RB `` "{ global: " "pattern" "; ... local: " "pattern" "; ... };" '',
-with C comments
+or one or more nodes with names,
+.RB `` "version { global: " "pattern" "; ... local: " "pattern" "; ... } parent ... ;" ''
+(see below), with C comments
 .RB ( /* " ... " */ )
 and comments from a
 .B #
@@ -583,17 +611,21 @@ The labels
 .B global:
 and
 .B local:
-may each be written once, in either order; patterns before the first label are
-global.
-Each pattern ends with a semicolon, the closing brace is followed by a
-semicolon, and nothing follows it: the last semicolon is required.
+may each be written once in a node, in either order; patterns before the first
+label are global.
+Each pattern ends with a semicolon, and so does each node: the last semicolon
+is required.
 A pattern is made of letters, digits and the characters
 .BR _ ,
 .BR . ,
 .BR $ ,
 .B \-
 and
-.BR ! ,
+.B !
+(and, for C++ names,
+.B ~
+and
+.BR :: ),
 and may use the shell wildcards
 .BR * ,
 .B ?
@@ -601,9 +633,23 @@ and
 .BR [ ]
 (see
 .BR fnmatch (3)).
-A name in double quotes, a named version node and an
-.B extern
-block are errors.
+A name in double quotes is taken as it is, whatever characters it has.
+.IP
+Patterns may also stand in a block
+.RB `` "extern \(dqC\(dq { " "pattern" "; ... };" ''
+or
+.RB `` "extern \(dqC++\(dq { " "pattern" "; ... };" ''.
+The first is the same as the patterns alone.
+The patterns of the second are meant for C++ names as a program writes them,
+such as
+.BR ns::name .
+.B ld
+does not read mangled names: such a pattern matches the names that are not
+mangled, and it is an error when the shared object defines a mangled name that
+no pattern writes out in full.
+The pattern
+.B *
+alone in the block is every name.
 .IP
 Only the defined global and weak names of default or protected visibility are
 looked at; undefined names, hidden names and the symbols that the linker
@@ -637,8 +683,41 @@ the names that begin with
 are made local and every other name is exported.
 A name that is made local is left out of the dynamic symbol table, binds
 inside the shared object, and is a local symbol of the static symbol table.
-A name written out (with no wildcard) in both lists is an error, and only when
-the output is a shared object.
+A name written out (with no wildcard) in both lists of a node is an error, and
+only when the output is a shared object.
+.IP
+A node with a name defines a version of that name, and an exported name that a
+pattern of the node matches has that version.
+The names after the closing brace are those of earlier nodes it inherits from.
+They are written into the output, and the patterns of an inherited node are
+not repeated by it.
+A script has either one node without a name or nodes that all have names, each
+a different one.
+When the patterns of several nodes match a name, one written out in full
+decides before a wildcard, and a wildcard before the pattern
+.B *
+alone, as above; among the nodes, the first one that writes the name out
+decides, but the last one whose wildcard matches it, and the last one with
+.B *
+alone.
+A warning is written when two nodes write out the same name, or both have
+.B *
+alone, unless both make it local.
+A name that no pattern matches is exported without a version.
+.IP
+With named nodes the output has the sections
+.B .gnu.version
+and
+.B .gnu.version_d
+and the dynamic entries
+.BR DT_VERSYM ,
+.B DT_VERDEF
+and
+.BR DT_VERDEFNUM ;
+the first version in them is the shared object itself, named by
+.B \-soname
+or else by the output file.
+With an unnamed node it has none of them.
 .TP
 .BI \-\-icf= mode
 .I mode
@@ -667,7 +746,85 @@ Accepted and ignored; the only hash table that is made is the System V one.
 .TQ
 .B \-\-allow\-shlib\-undefined
 Accepted and ignored: sections that nothing refers to are kept, no build
-identifier is made, and a shared object may leave names to the loader.
+identifier is made, and the shared objects among the inputs may leave names to
+the loader.
+.TP
+.BI \-O level
+.TQ
+.BI \-O " level"
+Accepted and ignored: the output has one form.
+.I level
+is a decimal number; anything else is an error.
+.TP
+.B \-\-as\-needed
+.TQ
+.B \-\-no\-as\-needed
+.B \-\-as\-needed
+makes the output name a shared object that stands after it as a needed object
+only when some object of the link refers, with a reference that is not weak, to
+a name that this shared object defines.
+.B \-\-no\-as\-needed
+turns it off again, which is how a link starts.
+Both may be given any number of times, and apply to the shared objects named by
+operands and by
+.BR \-l .
+.IP
+The objects that refer to the names may stand before or after the shared
+object.
+A shared object that is named twice is needed when one of the two places is
+outside
+.BR \-\-as\-needed ,
+and the needed objects keep the order in which they were first named.
+A shared object that only another shared object uses is not recorded: that other
+object has to name it as its own needed object.
+A name that is only weakly referenced and that a dropped shared object defines
+stays a weak import, which is zero unless the program has the object loaded for
+another reason.
+.TP
+.B \-\-push\-state
+.TQ
+.B \-\-pop\-state
+.B \-\-push\-state
+keeps what
+.B \-\-as\-needed
+and
+.B \-\-whole\-archive
+are set to, and
+.B \-\-pop\-state
+brings back what the last
+.B \-\-push\-state
+kept.
+They may be nested.
+A
+.B \-\-pop\-state
+without its
+.B \-\-push\-state
+is an error.
+So is
+.BR \-static ,
+.B \-Bstatic
+or
+.B \-Bdynamic
+between the two: here these words choose the kind of the whole output, not the
+libraries that follow them, and nothing could bring them back.
+.TP
+.B \-\-no\-undefined
+Make it an error for a shared object, too, to use a name that no input defines:
+each object that refers to the name is reported.
+A name with only weak references is not reported, nor is the function
+.BR __tls_get_addr ,
+which the run-time loader gives to every program.
+The option says nothing about the names that the shared objects among the
+inputs leave undefined
+.RB ( \-\-allow\-shlib\-undefined
+is always in effect), and changes nothing for an executable, which always has to
+define what it uses, or for a relocatable output.
+.TP
+.B \-\-fatal\-warnings
+.TQ
+.B \-\-no\-fatal\-warnings
+Make a warning of the link an error, so that no output is written; or do not,
+which is the default.
 .TP
 .B \-\-start\-group
 .TQ
@@ -842,7 +999,9 @@ The default output.
 .TP
 .B 0
 The output was written.
-Warnings do not change the status.
+Warnings do not change the status, unless
+.B \-\-fatal\-warnings
+is given.
 .TP
 .B 1
 The link failed: an input could not be read or was not recognized, a library was
@@ -897,9 +1056,13 @@ The unwind tables of the inputs are dropped, and so are notes.
 .IP \(bu 2
 Symbols of the indirect function type are an error.
 .IP \(bu 2
-A version script can only be the one anonymous node of patterns; named
-versions, version references and
-.B extern
-blocks are errors.
+The versions of the names of a shared object that is linked are not read: the
+output refers to those names without a version (it has no
+.B .gnu.version_r
+section), and the run-time loader binds such a reference to the default version
+of the name.
+.IP \(bu 2
+A version script cannot match mangled C++ names against C++ patterns, and a
+shared object cannot define two versions of one name.
 .IP \(bu 2
 Binding is never lazy, and there is no GNU hash table.

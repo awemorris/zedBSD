@@ -23,6 +23,30 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The most bytes of a frame's line: its head and a few dozen bytes for each kind. */
+#define DIAGNOSE_LINE_MAX	1024U
+
+/* The kinds of item a frame's line counts apart (GPUFRAME), in the order it writes them. */
+enum diagnose_kind {
+	DIAGNOSE_OPAQUE,	/* a plain rectangle of an opaque color, on whole pixels, without a rounded clip */
+	DIAGNOSE_TINT,		/* a plain rectangle of a see-through color */
+	DIAGNOSE_ROUND,		/* a rounded rectangle of an opaque color */
+	DIAGNOSE_ROUND_TINT,	/* a rounded rectangle of a see-through color */
+	DIAGNOSE_SHADOW,	/* a piece of a shadow */
+	DIAGNOSE_ROUND_CLIP,	/* a plain opaque rectangle cut by a rounded clip */
+	DIAGNOSE_FRACTION,	/* a plain opaque rectangle not on whole pixels */
+	DIAGNOSE_IMAGE,		/* an image, or the hole of a video */
+	DIAGNOSE_GLYPH,		/* a glyph */
+	DIAGNOSE_LAYER,		/* a picture composed, a backdrop or a blend (its scissor) */
+	DIAGNOSE_KINDS
+};
+
+/* The names the line writes the kinds by, in the order of enum diagnose_kind. */
+static const char *const diagnose_kind_names[] = {
+	"opaque", "tint", "round", "round_tint", "shadow", "round_clip", "fraction", "image", "glyph", "layer"
+};
+_Static_assert(sizeof(diagnose_kind_names) / sizeof(diagnose_kind_names[0]) == DIAGNOSE_KINDS, "a name for each kind");
+
 /*
  * The state of the modes of one renderer: which are on, the scroll of the
  * frame staged last (to tell a frame whose scroll changed), and the check's
@@ -40,6 +64,23 @@ struct paint_diagnose {
 
 	/* The lists of the frames compared, when the counters are on. */
 	struct paint_damage_tracker damage;
+
+	/*
+	 * The line of the frame staged now (the profile): waiting to be written
+	 * once it is recorded, its items by kind, its passes, and the draws and
+	 * changes of pipeline counted while it is recorded.  lines is the number
+	 * of lines written; told says the last line's frame has not yet been told
+	 * submitted or not, and last how the frame of the line before it ended.
+	 */
+	int staged;
+	int untold;
+	int last;
+	unsigned long lines;
+	double kind_pixels[DIAGNOSE_KINDS];
+	unsigned long kind_count[DIAGNOSE_KINDS];
+	int64_t passes;
+	unsigned long draws;
+	unsigned long switches;
 
 	/*
 	 * The check's objects, for the extent they were made at; failed says
@@ -99,6 +140,8 @@ _Static_assert(sizeof(diagnose_reasons) / sizeof(diagnose_reasons[0]) == PAINT_D
 static int diagnose_set(const char *name);
 static int diagnose_draw_mode(void);
 static void diagnose_count(struct paint_gpu *gpu, int scrolled, VkExtent2D extent);
+static enum diagnose_kind diagnose_instance_kind(const struct gpu_instance *instance);
+static void diagnose_kind_add(struct paint_diagnose *diagnose, enum diagnose_kind kind, double pixels);
 static double diagnose_clipped(const float *rect, VkExtent2D extent);
 static void diagnose_passes_count(struct paint_gpu *gpu, int scrolled, VkExtent2D extent);
 static void diagnose_damage(struct paint_gpu *gpu, const struct paint_scroll *scroll, VkExtent2D extent, uint32_t canvas);
@@ -137,6 +180,7 @@ paint_diagnose_open(
 		return;
 	diagnose->profile = profile;
 	diagnose->check = check;
+	diagnose->last = PAINT_GPU_UNREPORTED;
 	paint_damage_open(&diagnose->damage);
 	gpu->diagnose = diagnose;
 }
@@ -196,6 +240,11 @@ paint_diagnose_frame(
 	/* The counters. */
 	if (!diagnose->profile)
 		return;
+	diagnose->staged = 1;
+	diagnose->draws = 0;
+	diagnose->switches = 0;
+	memset(diagnose->kind_pixels, 0, sizeof(diagnose->kind_pixels));
+	memset(diagnose->kind_count, 0, sizeof(diagnose->kind_count));
 	diagnose_count(gpu, diagnose->scrolled, extent);
 	diagnose_passes_count(gpu, diagnose->scrolled, extent);
 	diagnose_damage(gpu, scroll, extent, canvas);
@@ -222,6 +271,12 @@ paint_diagnose_submitted(
 	/* The list of the frame. */
 	paint_damage_submitted(&diagnose->damage, submitted);
 
+	/* How the frame of the last line ended, which the next line tells (the first report after it is its own). */
+	if (diagnose->untold) {
+		diagnose->untold = 0;
+		diagnose->last = submitted;
+	}
+
 	/* No copies of the check waiting. */
 	if (!diagnose->pending)
 		return;
@@ -234,66 +289,87 @@ paint_diagnose_submitted(
 }
 
 /*
- * Says how a drawing way takes an instance of a range: rects draws only the
- * rectangles, rounded ones and shadows included, and flat draws the plain
- * opaque rectangles by the flat pipeline.
+ * Counts a draw of the frame's drawing for its line, with whether it changed
+ * the pipeline the draw before it had.  The check's second drawing is not
+ * counted.
  */
-int
-paint_diagnose_class(
-	int draw_mode,
-	const struct gpu_instance *instance)
+void
+paint_diagnose_draw(
+	struct paint_gpu *gpu,
+	int switched)
 {
-	float kind;
-	int flat;
+	struct paint_diagnose *diagnose;
 
-	/* The rectangles of the rects way. */
-	kind = instance->atlas[2];
-	if (draw_mode == PAINT_DRAW_RECTS) {
-		if (kind == GPU_KIND_RECT || kind == GPU_KIND_ROUND_RECT || kind == GPU_KIND_SHADOW)
-			return PAINT_CLASS_PLAIN;
-		return PAINT_CLASS_SKIP;
-	}
+	/* Only the profile counts, and only the frame's own drawing. */
+	diagnose = gpu->diagnose;
+	if (diagnose == NULL || !diagnose->profile || gpu->long_only)
+		return;
 
-	/* The plain opaque ones of the flat way. */
-	if (draw_mode == PAINT_DRAW_FLAT) {
-		flat = paint_instance_flat(instance);
-		if (flat)
-			return PAINT_CLASS_FLAT;
-	}
-
-	/* Succeeded: drawn as usual. */
-	return PAINT_CLASS_PLAIN;
+	/* The draw, and the change of pipeline. */
+	diagnose->draws++;
+	if (switched)
+		diagnose->switches++;
 }
 
 /*
- * Tells whether an instance is a plain opaque rectangle: a rectangle (not
- * rounded, not a shadow) of an opaque color, with no rounded clip, on whole
- * pixels.  Every pixel its quad touches is then covered whole, so that a
- * shader that writes its color without blending draws the same picture.
+ * Writes the line of the frame recorded now (ZBROWSER GPUFRAME), of a target
+ * of an extent.  The presenter writes the frame's wait (ZBROWSER FENCE)
+ * without a number, so the two are matched by their order alone: the drawing
+ * thread waits for a frame before it records the next one, so a FENCE line
+ * belongs to the last GPUFRAME line before it, and a frame that was not
+ * submitted (the next line's last=0) has none.  This holds for one window.
  */
-int
-paint_instance_flat(
-	const struct gpu_instance *instance)
+void
+paint_diagnose_recorded(
+	struct paint_gpu *gpu,
+	VkExtent2D extent)
 {
-	int edge;
+	struct paint_diagnose *diagnose;
+	char line[DIAGNOSE_LINE_MAX];
+	int length;
+	int written;
+	int kind;
 
-	/* A plain rectangle of an opaque color. */
-	if (instance->atlas[2] != GPU_KIND_RECT)
-		return 0;
-	if (instance->color[3] < 1.0f)
-		return 0;
+	/* A line for each frame staged under the profile, once. */
+	diagnose = gpu->diagnose;
+	if (diagnose == NULL || !diagnose->profile || !diagnose->staged)
+		return;
+	diagnose->staged = 0;
+	diagnose->untold = 1;
+	diagnose->lines++;
 
-	/* Without a rounded clip. */
-	if (instance->clip[2] > instance->clip[0])
-		return 0;
+	/* The frame and what it took to draw. */
+	length = snprintf(line, sizeof(line), "ZBROWSER GPUFRAME frame=%lu last=%d scroll_y=%.2f screen=%llu passes=%lld draws=%lu switches=%lu",
+			  diagnose->lines, diagnose->last, (double)layout_to_px(diagnose->scroll_y),
+			  (unsigned long long)extent.width * (unsigned long long)extent.height,
+			  (long long)diagnose->passes, diagnose->draws, diagnose->switches);
 
-	/* On whole pixels (the clip's straight edges may cut it between two). */
-	for (edge = 0; edge < 4; edge++) {
-		if (instance->rect[edge] != floorf(instance->rect[edge]))
-			return 0;
+	/* Its items by kind, while the line has room. */
+	for (kind = 0; kind < DIAGNOSE_KINDS; kind++) {
+		if (length < 0 || (size_t)length >= sizeof(line))
+			break;
+		written = snprintf(line + length, sizeof(line) - (size_t)length, " %s=%.0f/%lu",
+				   diagnose_kind_names[kind], diagnose->kind_pixels[kind], diagnose->kind_count[kind]);
+		length += written;
 	}
 
-	/* Succeeded: a plain opaque rectangle. */
+	/* One line written at once, so that the lines of other threads do not come inside it. */
+	fprintf(stderr, "%s\n", line);
+}
+
+/* Tells whether the rectangles mode leaves an instance out: anything but a rectangle, rounded ones and shadows included. */
+int
+paint_diagnose_skips(
+	const struct gpu_instance *instance)
+{
+	float kind;
+
+	/* The rectangles of the rects way. */
+	kind = instance->atlas[2];
+	if (kind == GPU_KIND_RECT || kind == GPU_KIND_ROUND_RECT || kind == GPU_KIND_SHADOW)
+		return 0;
+
+	/* Succeeded: it is left out. */
 	return 1;
 }
 
@@ -351,6 +427,9 @@ paint_check_begin(
 	gpu->target_image = diagnose->image;
 	*framebuffer = diagnose->framebuffer;
 
+	/* The second drawing takes every item by the long shader, which the first is compared with. */
+	gpu->long_only = 1;
+
 	/* Succeeded: the frame is recorded again into *framebuffer. */
 	return 1;
 }
@@ -378,6 +457,7 @@ paint_check_end(
 	gpu->split_middle = saved->split_middle;
 	gpu->split_last = saved->split_last;
 	gpu->target_image = saved->target_image;
+	gpu->long_only = 0;
 	diagnose->pending = 1;
 }
 
@@ -402,8 +482,8 @@ static int
 diagnose_draw_mode(
 	void)
 {
-	static const char *const names[] = { "none", "rects", "flat", "nobackdrop" };
-	static const int modes[] = { PAINT_DRAW_NONE, PAINT_DRAW_RECTS, PAINT_DRAW_FLAT, PAINT_DRAW_NO_BACKDROP };
+	static const char *const names[] = { "none", "rects", "long", "nobackdrop" };
+	static const int modes[] = { PAINT_DRAW_NONE, PAINT_DRAW_RECTS, PAINT_DRAW_LONG, PAINT_DRAW_NO_BACKDROP };
 	const char *asked;
 	size_t index;
 	int differs;
@@ -421,7 +501,7 @@ diagnose_draw_mode(
 	}
 
 	/* An unknown name draws the whole frame, and says so. */
-	fprintf(stderr, "browser: BROWSER_GPU_DRAW=%s is not known (none, rects, flat, nobackdrop)\n", asked);
+	fprintf(stderr, "browser: BROWSER_GPU_DRAW=%s is not known (none, rects, long, nobackdrop)\n", asked);
 	return PAINT_DRAW_ALL;
 }
 
@@ -464,7 +544,9 @@ diagnose_count(
 			job = wb_vector_at(&gpu->jobs, command->first);
 			for (edge = 0; edge < 4; edge++)
 				scissor[edge] = (float)job->scissor[edge];
-			layer += diagnose_clipped(scissor, extent);
+			area = diagnose_clipped(scissor, extent);
+			layer += area;
+			diagnose_kind_add(gpu->diagnose, DIAGNOSE_LAYER, area);
 			continue;
 		}
 
@@ -477,6 +559,7 @@ diagnose_count(
 			/* An image from a texture of its own, or a hole a video shows through. */
 			if (command->kind != GPU_COMMAND_RANGE) {
 				image += area;
+				diagnose_kind_add(gpu->diagnose, DIAGNOSE_IMAGE, area);
 				continue;
 			}
 
@@ -489,10 +572,13 @@ diagnose_count(
 				glyph += area;
 			}
 
-			/* The part of the rectangles the flat way would draw. */
+			/* The part of the rectangles the short way draws. */
 			flat = paint_instance_flat(instance);
 			if (flat)
 				opaque += area;
+
+			/* The frame's line. */
+			diagnose_kind_add(gpu->diagnose, diagnose_instance_kind(instance), area);
 		}
 	}
 
@@ -529,6 +615,57 @@ diagnose_clipped(
 
 	/* Succeeded: its area. */
 	return (double)(right - left) * (double)(bottom - top);
+}
+
+/* Tells which kind of a frame's line a range's instance counts as. */
+static enum diagnose_kind
+diagnose_instance_kind(
+	const struct gpu_instance *instance)
+{
+	float kind;
+	int edge;
+
+	/* Everything but the rectangles and shadows is an image or a glyph. */
+	kind = instance->atlas[2];
+	if (kind == GPU_KIND_IMAGE)
+		return DIAGNOSE_IMAGE;
+	if (kind == GPU_KIND_SHADOW)
+		return DIAGNOSE_SHADOW;
+
+	/* A rounded rectangle, by whether its color is see-through. */
+	if (kind == GPU_KIND_ROUND_RECT) {
+		if (instance->color[3] < 1.0f)
+			return DIAGNOSE_ROUND_TINT;
+		return DIAGNOSE_ROUND;
+	}
+
+	/* A glyph, upright or turned. */
+	if (kind != GPU_KIND_RECT)
+		return DIAGNOSE_GLYPH;
+
+	/* A plain rectangle, by what keeps it off the short way. */
+	if (instance->color[3] < 1.0f)
+		return DIAGNOSE_TINT;
+	if (instance->clip[2] > instance->clip[0])
+		return DIAGNOSE_ROUND_CLIP;
+	for (edge = 0; edge < 4; edge++) {
+		if (instance->rect[edge] != floorf(instance->rect[edge]))
+			return DIAGNOSE_FRACTION;
+	}
+
+	/* Succeeded: a plain opaque rectangle. */
+	return DIAGNOSE_OPAQUE;
+}
+
+/* Adds an item of a kind and the pixels it fills to the frame's line. */
+static void
+diagnose_kind_add(
+	struct paint_diagnose *diagnose,
+	enum diagnose_kind kind,
+	double pixels)
+{
+	diagnose->kind_pixels[kind] += pixels;
+	diagnose->kind_count[kind]++;
 }
 
 /* Adds the passes a frame is drawn in and the pixels of their render areas to the frame's counters. */
@@ -587,6 +724,7 @@ diagnose_passes_count(
 	}
 
 	/* The frame's passes and render areas. */
+	gpu->diagnose->passes = passes;
 	wb_stats_add(diagnose_passes[scrolled], passes);
 	wb_stats_add(diagnose_render[scrolled], pixels);
 }

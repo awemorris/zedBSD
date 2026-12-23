@@ -339,6 +339,10 @@ lk_output_section_get(
 		ctx->s_dynstr = output;
 	else if (strcmp(name, ".hash") == 0)
 		ctx->s_hash = output;
+	else if (strcmp(name, ".gnu.version") == 0)
+		ctx->s_versym = output;
+	else if (strcmp(name, ".gnu.version_d") == 0)
+		ctx->s_verdef = output;
 	else if (strcmp(name, ".rela.dyn") == 0 || strcmp(name, ".rel.dyn") == 0)
 		ctx->s_rela_dyn = output;
 	else if (strcmp(name, ".rela.plt") == 0 || strcmp(name, ".rel.plt") == 0)

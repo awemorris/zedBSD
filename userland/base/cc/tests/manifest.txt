@@ -546,6 +546,7 @@ tests/unit/test_ld_stub.c
 tests/unit/test_ld_sym.c
 tests/unit/test_ld_version.c
 tests/unit/test_ld_wide.c
+tests/unit/test_ld_words.c
 tests/unit/test_ld_x64.c
 tests/unit/test_m68k_abi.c
 tests/unit/test_m68k_dec.c

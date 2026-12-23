@@ -85,6 +85,7 @@ struct fe_declspec {
 	int bitint_bad;			/* the operand of _BitInt was refused and has been reported */
 	const struct fe_type *named;	/* struct/union/enum specifier, typedef-name, or __builtin_va_list */
 	int has_type_word;		/* any type specifier seen (decides the typedef-name rule) */
+	int names_tag;			/* named is what a struct, union or enum specifier written here names, not a typedef name or a typeof */
 	int has_auto;			/* C23: auto was written; it stands with another storage class, and with no type specifier it asks for the type to be inferred (C23 6.7.2p2, 6.7.10) */
 	int is_constexpr;		/* C23: constexpr was written; it stands with auto, register or static, and makes every object declared a named constant (C23 6.7.2p2, p16) */
 	struct fe_expr *typeof_expr;	/* the operand expression of a typeof specifier whose type is variably modified; evaluated before the declaration (C23 6.7.3.6p4); NULL for none */
@@ -302,6 +303,8 @@ static int specifier_keyword(enum fe_keyword keyword, int with_storage);
 static int token_starts_specifiers(struct fe_ctx *ctx, unsigned distance, int with_storage);
 static int declspec_is_empty(const struct fe_declspec *spec);
 static int declares_nothing(const struct fe_declspec *spec);
+static int end_without_declarator(struct fe_ctx *ctx, struct fe_declspec *spec, const struct zc_loc *loc);
+static void report_idle_declaration(struct fe_ctx *ctx, const struct zc_loc *loc, int from_system, const char *message);
 static int in_system_header(struct fe_ctx *ctx);
 static int attrs_present(const struct fe_attrs *attrs);
 static int parse_attributes_if_present(struct fe_ctx *ctx, struct fe_attrs *attrs);
@@ -329,13 +332,15 @@ static void apply_member_alignment(struct fe_ctx *ctx, struct fe_member *entry, 
 static int parse_member_declarator(struct fe_ctx *ctx, struct zc_vec *members, const struct fe_type *base, unsigned requested_align, const struct fe_attrs *member_attrs, const struct fe_attrs *spec_attrs);
 static void merge_member_layout_attrs(struct fe_member *entry, const struct fe_attrs *attrs);
 static struct fe_record *tag_record(struct fe_ctx *ctx, const char *tag, enum fe_type_kind kind, const struct zc_loc *loc, int declare_here);
-static struct fe_symbol *declare_enumerator(struct fe_ctx *ctx, const char *name, const struct zc_loc *loc, uint64_t value, const struct fe_type *type, const struct fe_attrs *attrs);
+static struct fe_symbol *declare_enumerator(struct fe_ctx *ctx, const char *name, const struct zc_loc *loc, uint64_t value, int is_negative, const struct fe_type *type, const struct fe_attrs *attrs);
 static struct fe_record *new_tag_record(struct fe_ctx *ctx, enum fe_type_kind kind, const char *tag, const struct zc_loc *loc);
 static const struct fe_type *parse_enum_definition(struct fe_ctx *ctx, const char *tag, const struct zc_loc *tag_loc, const struct zc_loc *loc, int has_spec, int packed);
 static void mark_enum_packed(struct fe_ctx *ctx, struct fe_record *record, const struct zc_loc *loc);
 static int enum_type_specifier_follows(struct fe_ctx *ctx);
 static int parse_enumerators(struct fe_ctx *ctx, struct fe_record *record, const struct fe_record *old_record, const struct zc_loc *loc);
 static void complete_enumeration(struct fe_ctx *ctx, struct fe_record *record, const struct fe_record *old_record, const struct enum_entry *entries, unsigned count, int has_negative, const struct zc_loc *loc);
+static int evaluate_enumerator(struct fe_ctx *ctx, struct fe_expr *expr, struct enum_value *value);
+static int enum_value_set_constant(struct fe_ctx *ctx, struct enum_value *value, const struct fe_const *constant);
 static void enum_value_set_bits(struct fe_ctx *ctx, struct enum_value *value, uint64_t bits, const struct fe_type *type);
 static uint64_t enum_value_bits(const struct enum_value *value);
 static int enum_value_add_one(struct enum_value *value);
@@ -484,6 +489,38 @@ fe_is_declaration_start(
 }
 
 /*
+ * Reads past the __extension__ words before an attribute.
+ */
+void
+fe_skip_extension_before_attributes(
+	struct fe_ctx *ctx)
+{
+	int is_extension;
+	int is_before;
+	int is_first;
+	int is_second;
+
+	/* Takes one word at a time while another one or an attribute follows it. */
+	for (;;) {
+		is_extension = token_is_keyword(ctx, 0, FE_KW_EXTENSION);
+		if (is_extension == 0)
+			return;
+
+		/* A second word means the same as one, so dropping the first loses nothing whatever comes after them. */
+		is_extension = token_is_keyword(ctx, 1, FE_KW_EXTENSION);
+		is_before = token_is_keyword(ctx, 1, FE_KW_ATTRIBUTE);
+		is_first = token_is_punct(ctx, 1, FE_P_LBRACKET);
+		is_second = token_is_punct(ctx, 2, FE_P_LBRACKET);
+		if (is_extension == 0 &&
+		    is_before == 0 &&
+		    (is_first == 0 || is_second == 0))
+			return;
+
+		fe_advance(&ctx->lexer);
+	}
+}
+
+/*
  * Tells whether the token at distance begins a type-name (C90 6.5.5).
  *
  * A type-name has no storage class, so the words that can start one are the
@@ -558,13 +595,13 @@ fe_parse_block_declaration_after_attrs(
 	struct fe_derive *function;
 	struct fe_attr_seq own;
 	const struct fe_token *token;
+	const struct zc_loc *leading_loc;
 	struct zc_loc loc;
 	int is_assert;
 	int has_semicolon;
 	int is_brace;
 	int has_leading;
 	int status;
-	int nothing;
 
 	/* A sequence the caller has not read is read here; after __attribute__ lists none can stand at the start. */
 	if (leading == NULL) {
@@ -613,6 +650,9 @@ fe_parse_block_declaration_after_attrs(
 	/* The __attribute__ lists read before the specifiers come first, and those among the specifiers add to them. */
 	if (gnu != NULL) {
 		merged = *gnu;
+		if (gnu->assume != 0)
+			zc_warning(ctx->diag, &spec.loc, "'assume' attribute is ignored here");
+
 		fe_decl_merge_attrs(&merged, &spec.attrs);
 		spec.attrs = merged;
 	}
@@ -626,23 +666,13 @@ fe_parse_block_declaration_after_attrs(
 	/* A declaration with no declarator declares a tag or an enumeration, or nothing. */
 	has_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
 	if (has_semicolon != 0) {
-		/* Checks the combination of specifiers once, then takes the semicolon. */
-		token = fe_peek(&ctx->lexer, 0);
-		loc = token->loc;
-		declspec_type(ctx, &spec);
-		fe_advance(&ctx->lexer);
+		leading_loc = NULL;
+		if (has_leading != 0)
+			leading_loc = &leading->loc;
 
-		/* Attributes at the start belong to declarators, which this declaration lacks. */
-		if (has_leading != 0) {
-			zc_error(ctx->diag, &leading->loc, "attributes at the start of a declaration need a declarator");
+		status = end_without_declarator(ctx, &spec, leading_loc);
+		if (status != 0)
 			return -1;
-		}
-
-		nothing = declares_nothing(&spec);
-		if (nothing != 0) {
-			zc_error(ctx->diag, &loc, "declaration does not declare anything");
-			return -1;
-		}
 
 		return 0;
 	}
@@ -751,8 +781,10 @@ parse_external_declaration(
 	struct fe_derive *function;
 	struct fe_attr_seq leading;
 	const struct fe_token *token;
+	const struct zc_loc *leading_loc;
 	struct zc_loc loc;
 	enum fe_punct punct;
+	int from_system;
 	int is_semicolon;
 	int is_assert;
 	int is_asm;
@@ -762,11 +794,15 @@ parse_external_declaration(
 	int is_identifier;
 	int has_identifier_list;
 	int has_leading;
+	int has_list;
 	int status;
 	int nothing;
 
+	/* __extension__ changes nothing in the attributes that may stand first. */
+	fe_skip_extension_before_attributes(ctx);
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
+	from_system = token->from_system_header;
 
 	/* A lone semicolon is not a C90 declaration, but it is harmless. */
 	is_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
@@ -826,6 +862,7 @@ parse_external_declaration(
 	}
 
 	/* Reads the specifiers, which may be missing when a function has an implicit int result. */
+	has_list = token_is_keyword(ctx, 0, FE_KW_ATTRIBUTE);
 	status = parse_declspec(ctx, &spec, DECL_STORAGE_ANY, 1);
 	if (status != 0) {
 		skip_declaration(ctx);
@@ -841,6 +878,16 @@ parse_external_declaration(
 	/* With no specifier at all a declarator has to follow, so the declaration is a function with an int result. */
 	nothing = declspec_is_empty(&spec);
 	if (nothing != 0) {
+		/* __attribute__ lists and a semicolon alone are harmless: nothing is there to have the attributes. */
+		is_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
+		if (is_semicolon != 0 &&
+		    has_list != 0 &&
+		    has_leading == 0) {
+			report_idle_declaration(ctx, &loc, from_system, "attributes with no declaration to apply to are ignored");
+			fe_advance(&ctx->lexer);
+			return 0;
+		}
+
 		is_identifier = 0;
 		token = fe_peek(&ctx->lexer, 0);
 		if (token->kind == FE_T_IDENT)
@@ -860,20 +907,13 @@ parse_external_declaration(
 	/* A declaration with no declarator declares a tag or an enumeration, or nothing. */
 	is_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
 	if (is_semicolon != 0) {
-		declspec_type(ctx, &spec);
-		fe_advance(&ctx->lexer);
+		leading_loc = NULL;
+		if (has_leading != 0)
+			leading_loc = &leading.loc;
 
-		/* Attributes at the start belong to declarators, which this declaration lacks. */
-		if (has_leading != 0) {
-			zc_error(ctx->diag, &leading.loc, "attributes at the start of a declaration need a declarator");
+		status = end_without_declarator(ctx, &spec, leading_loc);
+		if (status != 0)
 			return -1;
-		}
-
-		nothing = declares_nothing(&spec);
-		if (nothing != 0) {
-			zc_error(ctx->diag, &loc, "declaration does not declare anything");
-			return -1;
-		}
 
 		return 0;
 	}
@@ -1219,6 +1259,7 @@ parse_declspec_nested(
 				type = parse_enum(ctx);
 
 			spec->named = type;
+			spec->names_tag = 1;
 			spec->has_type_word = 1;
 			break;
 
@@ -2563,7 +2604,6 @@ parse_enumerators(
 	const struct fe_type *enum_type;
 	const struct fe_type *chosen;
 	const char *name;
-	uint64_t value_bits;
 	uint64_t bits;
 	unsigned count;
 	int c23;
@@ -2651,12 +2691,9 @@ parse_enumerators(
 				return -1;
 			}
 
-			status = evaluate_constant(ctx, expr, "enumerator value", &value_bits);
-			if (status == 1) {
+			status = evaluate_enumerator(ctx, expr, &value);
+			if (status != 0)
 				has_value = 1;
-				enum_value_set_bits(ctx, &value, value_bits, expr->type);
-				value.type = expr->type;
-			}
 		}
 
 		/* Without an explicit value the first constant is 0 and every other is the one before it plus 1. */
@@ -2736,7 +2773,7 @@ parse_enumerators(
 		bits = enum_value_bits(&value);
 		symbol = NULL;
 		if (old_record == NULL)
-			symbol = declare_enumerator(ctx, name, &name_loc, bits, value.type, &enumerator_attrs);
+			symbol = declare_enumerator(ctx, name, &name_loc, bits, value.negative, value.type, &enumerator_attrs);
 
 		/* Keeps the enumerator until the enumeration is complete. */
 		entry.name = name;
@@ -2884,6 +2921,84 @@ complete_enumeration(
 }
 
 /*
+ * Evaluates the explicit value of an enumerator into value, with the type of
+ * the expression: 1, or 0 when it has no usable value, after a diagnostic
+ * outside the syntax-only mode.
+ */
+static int
+evaluate_enumerator(
+	struct fe_ctx *ctx,
+	struct fe_expr *expr,
+	struct enum_value *value)
+{
+	struct fe_const constant;
+	uint64_t bits;
+	int status;
+
+	/* The syntax-only mode knows only the literals. */
+	if (ctx->options->syntax_only != 0) {
+		status = evaluate_constant(ctx, expr, "enumerator value", &bits);
+		if (status != 1)
+			return 0;
+
+		enum_value_set_bits(ctx, value, bits, expr->type);
+		value->type = expr->type;
+		return 1;
+	}
+
+	/* Otherwise the expression is an integral constant expression of any width. */
+	status = fe_const_integer(ctx, expr, "enumerator value", &constant);
+	if (status == 0)
+		return 0;
+
+	/* No enumeration here holds a value whose magnitude takes more than 64 bits. */
+	status = enum_value_set_constant(ctx, value, &constant);
+	if (status == 0) {
+		zc_error(ctx->diag, &expr->loc, "enumerator value is too large");
+		return 0;
+	}
+
+	value->type = constant.type;
+
+	/* Succeeded: the value and its type. */
+	return 1;
+}
+
+/*
+ * Sets an enumerator value from an integer constant of any width: 1, or 0
+ * when its magnitude does not fit 64 bits.
+ */
+static int
+enum_value_set_constant(
+	struct fe_ctx *ctx,
+	struct enum_value *value,
+	const struct fe_const *constant)
+{
+	int is_signed;
+
+	/* A constant without the sign is its own magnitude. */
+	is_signed = fe_type_is_signed(ctx, constant->type);
+	if (is_signed == 0 || (int64_t)constant->bits_high >= 0) {
+		if (constant->bits_high != 0)
+			return 0;
+
+		value->negative = 0;
+		value->magnitude = constant->bits;
+		return 1;
+	}
+
+	/* The magnitude of a negative one takes 64 bits when the upper half holds nothing but the sign, which the least value below zero in 64 bits, all zero there, does not leave. */
+	if (constant->bits_high != ~(uint64_t)0 || constant->bits == 0)
+		return 0;
+
+	value->negative = 1;
+	value->magnitude = (uint64_t)0 - constant->bits;
+
+	/* Succeeded: the magnitude and the sign. */
+	return 1;
+}
+
+/*
  * Sets an enumerator value from the 64 bits a constant expression of type gave.
  *
  * The sign comes from the type, so that the least signed value and the
@@ -2977,6 +3092,14 @@ enum_value_fits(
 	width = (unsigned)(size * 8);
 	is_signed = fe_type_is_signed(ctx, type);
 
+	/* A type wider than 64 bits holds every magnitude, and the sign when it has one. */
+	if (width > 64) {
+		if (value->negative != 0 && is_signed == 0)
+			return 0;
+
+		return 1;
+	}
+
 	/* A negative value needs a signed type that reaches down to it. */
 	if (value->negative != 0) {
 		if (is_signed == 0)
@@ -3065,6 +3188,12 @@ enum_wider_type(
 	unsigned index;
 	int fits;
 	int is_signed;
+
+	/* A 128-bit previous type is in no ladder and holds the next value too, as none here takes more than 64 bits. */
+	if (previous_type != NULL) {
+		if (previous_type->kind == FE_TY_INT128 || previous_type->kind == FE_TY_UINT128)
+			return previous_type;
+	}
 
 	/* A signed previous type steps through the signed types; an unsigned one through the unsigned types. */
 	ladder = enum_signed_ladder;
@@ -7162,7 +7291,8 @@ new_tag_record(
 /*
  * Declares one enumeration constant in the current scope: the symbol, or NULL after a diagnostic.
  *
- * value is the constant's value in type, sign- or zero-extended to 64 bits.
+ * value is the constant's value in type, sign- or zero-extended to 64 bits,
+ * and is_negative tells whether it is below zero.
  */
 static struct fe_symbol *
 declare_enumerator(
@@ -7170,6 +7300,7 @@ declare_enumerator(
 	const char *name,
 	const struct zc_loc *loc,
 	uint64_t value,
+	int is_negative,
 	const struct fe_type *type,
 	const struct fe_attrs *attrs)
 {
@@ -7187,6 +7318,7 @@ declare_enumerator(
 	symbol = fe_scope_declare(ctx, name, FE_SYM_ENUM_CONST, loc);
 	symbol->type = type;
 	symbol->enum_value = value;
+	symbol->enum_negative = is_negative;
 	symbol->defined = 1;
 	symbol->attrs = *attrs;
 
@@ -7477,13 +7609,101 @@ declspec_is_empty(
 	return 1;
 }
 
+/*
+ * Ends a declaration that has specifiers and no declarator, at its semicolon:
+ * 0, or -1 after an error.
+ *
+ * leading_loc is where an attribute specifier sequence at the start stands,
+ * or NULL for none.  A declaration that declares nothing breaks a constraint
+ * and has no effect, so it is a warning; specifiers that only a declarator
+ * can have are an error.
+ *
+ * Procedure referenced: [C17] 6.7p2 (a declaration declares at least a
+ * declarator, a tag, or the members of an enumeration), 6.7.4p2 (function
+ * specifiers are for the declaration of an identifier for a function), 6.9p2
+ * (auto and register do not appear in an external declaration); [C23]
+ * 6.7.1p2 (the attributes at the start need a declarator).
+ */
+static int
+end_without_declarator(
+	struct fe_ctx *ctx,
+	struct fe_declspec *spec,
+	const struct zc_loc *leading_loc)
+{
+	const struct fe_token *token;
+	int from_system;
+	int nothing;
+
+	token = fe_peek(&ctx->lexer, 0);
+	from_system = token->from_system_header;
+
+	/* The combination of the type words is checked when there is one; int is not implied for nothing. */
+	if (spec->has_type_word != 0)
+		declspec_type(ctx, spec);
+
+	fe_advance(&ctx->lexer);
+
+	/* Attributes at the start belong to declarators, which this declaration lacks. */
+	if (leading_loc != NULL) {
+		zc_error(ctx->diag, leading_loc, "attributes at the start of a declaration need a declarator");
+		return -1;
+	}
+
+	/* inline and _Noreturn say something about a function. */
+	if (spec->is_inline != 0 || spec->is_noreturn != 0) {
+		zc_error(ctx->diag, &spec->loc, "a function specifier in a declaration that declares no function");
+		return -1;
+	}
+
+	/* A tag or an enumeration with its constants is something. */
+	nothing = declares_nothing(spec);
+	if (nothing == 0)
+		return 0;
+
+	/* No object is declared that auto or register could be about, and neither may stand at file scope at all. */
+	if (ctx->function == NULL &&
+	    (spec->has_auto != 0 ||
+	     spec->storage == FE_SC_AUTO ||
+	     spec->storage == FE_SC_REGISTER)) {
+		zc_error(ctx->diag, &spec->loc, "a file-scope declaration cannot be 'auto' or 'register'");
+		return -1;
+	}
+
+	report_idle_declaration(ctx, &spec->loc, from_system, "declaration does not declare anything");
+
+	/* Succeeded: the declaration has no effect. */
+	return 0;
+}
+
+/*
+ * Reports a declaration that has no effect: a warning, an error with
+ * -pedantic-errors, since the standard has no such declaration, and nothing
+ * in a system header.
+ */
+static void
+report_idle_declaration(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc,
+	int from_system,
+	const char *message)
+{
+	/* A system header is not the program's to change. */
+	if (from_system != 0)
+		return;
+
+	if (ctx->options->pedantic_errors != 0)
+		zc_error(ctx->diag, loc, "%s", message);
+	else
+		zc_warning(ctx->diag, loc, "%s", message);
+}
+
 /* Tells whether a declaration with no declarator declares nothing (C90 6.5). */
 static int
 declares_nothing(
 	const struct fe_declspec *spec)
 {
-	/* A tag, or an enumeration with its constants, is something. */
-	if (spec->named == NULL)
+	/* Only a struct, union or enum specifier declares something by itself; a typedef name or a typeof of such a type does not. */
+	if (spec->names_tag == 0)
 		return 1;
 
 	/* An enumeration declares its constants. */
@@ -7496,7 +7716,7 @@ declares_nothing(
 			return 0;
 	}
 
-	/* An unnamed struct or union, or a typedef name of another kind, declares nothing. */
+	/* An unnamed struct or union declares nothing. */
 	return 1;
 }
 
@@ -7855,6 +8075,8 @@ parse_attributes_if_present(
 	struct fe_ctx *ctx,
 	struct fe_attrs *attrs)
 {
+	const struct fe_token *token;
+	struct zc_loc loc;
 	int is_attribute;
 	int status;
 
@@ -7864,9 +8086,17 @@ parse_attributes_if_present(
 		return 0;
 
 	/* The attribute reader consumes every list that follows. */
+	token = fe_peek(&ctx->lexer, 0);
+	loc = token->loc;
 	status = fe_builtin_parse_attributes(ctx, attrs);
 	if (status != 0)
 		return -1;
+
+	/* An assumption is a statement of its own and has nothing to say about a declaration. */
+	if (attrs->assume != 0) {
+		zc_warning(ctx->diag, &loc, "'assume' attribute is ignored here");
+		attrs->assume = 0;
+	}
 
 	/* Succeeded: the attributes are collected. */
 	return 0;

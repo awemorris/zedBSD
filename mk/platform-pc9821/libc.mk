@@ -59,6 +59,7 @@ COMPILER_RT_SOURCES := \
 	src/libc/softfloat.c \
 	src/libc/compiler-runtime.c \
 	$(LIBM_SOURCES) \
+	src/libc/fpformat.c \
 	src/libc/float-parse.c
 
 # The compiler runtime: the integer functions use no floating-point register

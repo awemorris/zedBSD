@@ -348,6 +348,7 @@ static const struct values_name values_names[] = {
 	{ "-webkit-text-stroke", SHORT_TEXT_STROKE },
 	{ "-webkit-text-fill-color", CSS_PROP_TEXT_FILL_COLOR },
 	{ "-webkit-text-stroke-color", CSS_PROP_TEXT_STROKE_COLOR },
+	{ "accent-color", CSS_PROP_ACCENT_COLOR },
 	{ "outline-style", CSS_PROP_OUTLINE_STYLE },
 	{ "outline-color", CSS_PROP_OUTLINE_COLOR },
 	{ "outline-offset", CSS_PROP_OUTLINE_OFFSET },
@@ -571,6 +572,7 @@ static const struct values_name values_names[] = {
 	{ "contain-intrinsic-height", CSS_PROP_CONTAIN_INTRINSIC_HEIGHT },
 	{ "contain-intrinsic-inline-size", CSS_PROP_CONTAIN_INTRINSIC_INLINE_SIZE },
 	{ "contain-intrinsic-block-size", CSS_PROP_CONTAIN_INTRINSIC_BLOCK_SIZE },
+	{ "overflow-clip-margin", CSS_PROP_OVERFLOW_CLIP_MARGIN },
 	{ "x", CSS_PROP_SVG_X },
 	{ "y", CSS_PROP_SVG_Y },
 	{ "cx", CSS_PROP_SVG_CX },
@@ -1675,6 +1677,7 @@ static int values_mask(struct css_parse *parse, const struct css_token *tokens, 
 static int values_image_named(const struct css_token *token);
 static int values_container_named(const struct css_token *tokens, size_t count);
 static int values_takes_length(int property);
+static int values_clip_margin(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_nonnegative(int property);
 static int values_flex(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_unitless_function(const struct css_token *tokens, size_t count);
@@ -7264,12 +7267,23 @@ values_single(
 		return 0;
 	}
 
+	/* accent-color takes auto too. */
+	is_auto = 0;
+	if (property == CSS_PROP_ACCENT_COLOR && count == 1U)
+		is_auto = css_ident_equal(&tokens[0], "auto");
+	if (is_auto) {
+		value->kind = CSS_VALUE_KEYWORD;
+		value->keyword = 0;
+		return 0;
+	}
+
 	/* Color properties share the native color parser. */
 	if (property == CSS_PROP_COLOR ||
 	    property == CSS_PROP_BACKGROUND_COLOR ||
 	    property == CSS_PROP_TEXT_DECORATION_COLOR ||
 	    property == CSS_PROP_TEXT_FILL_COLOR ||
 	    property == CSS_PROP_TEXT_STROKE_COLOR ||
+	    property == CSS_PROP_ACCENT_COLOR ||
 	    property == CSS_PROP_STOP_COLOR ||
 	    property == CSS_PROP_FLOOD_COLOR ||
 	    property == CSS_PROP_LIGHTING_COLOR ||
@@ -7607,6 +7621,12 @@ values_single(
 
 		/* Succeeded: the selected native scalar component was parsed. */
 		return 0;
+	}
+
+	/* overflow-clip-margin takes a box and a length. */
+	if (property == CSS_PROP_OVERFLOW_CLIP_MARGIN) {
+		error = values_clip_margin(parse, tokens, count, value);
+		return error;
 	}
 
 	/* shape-outside takes a shape, a box or an image. */
@@ -12485,6 +12505,83 @@ values_nonnegative(
 	default:
 		return 0;
 	}
+}
+
+/*
+ * Parses overflow-clip-margin: a box (content-box, padding-box or border-box, the padding box when none is named) and a
+ * length that is not negative (0 when there is none), in either order.  The box is kept in the value's integer.
+ */
+static int
+values_clip_margin(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	static const struct values_keyword boxes[] = {
+		{ "padding-box", CSS_CLIP_PADDING_BOX },
+		{ "border-box", CSS_CLIP_BORDER_BOX },
+		{ "content-box", CSS_CLIP_CONTENT_BOX },
+		{ NULL, 0 }
+	};
+	const struct css_token *part;
+	size_t starts[3];
+	size_t lengths[3];
+	size_t components;
+	size_t index;
+	int box;
+	int named;
+	int found;
+	int measured;
+	int error;
+
+	/* One component or two. */
+	components = values_components(tokens, count, starts, lengths, 3);
+	if (components == 0 || components > 2)
+		return EINVAL;
+
+	/* No length written is a length of 0. */
+	value->kind = CSS_VALUE_LENGTH;
+	value->unit = CSS_DUNIT_PX;
+	box = CSS_CLIP_PADDING_BOX;
+	named = 0;
+	measured = 0;
+	for (index = 0; index < components; index++) {
+		part = &tokens[starts[index]];
+
+		/* A box, once. */
+		if (part->type == CSS_TOKEN_IDENT) {
+			found = values_keyword(boxes, part, &box);
+			if (!found || named)
+				return EINVAL;
+			named = 1;
+			continue;
+		}
+
+		/* The length, once: a calculation without a percentage, or one written out. */
+		if (measured)
+			return EINVAL;
+		measured = 1;
+		if (part->type == CSS_TOKEN_FUNCTION) {
+			error = values_calc(parse, CSS_PROP_OVERFLOW_CLIP_MARGIN, part, lengths[index], value);
+			if (error != 0)
+				return error;
+			if (value->unit == CSS_DUNIT_CALC && values_calc_has_percent(value->calc))
+				return EINVAL;
+			continue;
+		}
+		if (part->type == CSS_TOKEN_PERCENTAGE)
+			return EINVAL;
+		error = values_length(part, 0, value);
+		if (error != 0)
+			return error;
+		if (value->number < 0)
+			return EINVAL;
+	}
+
+	/* Succeeded: the box goes with the length. */
+	value->integer = box;
+	return 0;
 }
 
 /* Tells whether a longhand takes a length, and so may take a calculation. */

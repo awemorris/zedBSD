@@ -158,8 +158,7 @@ static const char *const standard_attributes[] = {
 /*
  * The names __has_attribute knows: the attributes that __attribute__ takes
  * without an error.  It is the cpp's own list; the front end keeps its own
- * table, and a unit test checks the two against each other.  fallthrough is
- * not here because __attribute__((fallthrough)) is not read as a statement.
+ * table, and a unit test checks the two against each other.
  */
 static const char *const gnu_attributes[] = {
 	"packed",
@@ -206,7 +205,9 @@ static const char *const gnu_attributes[] = {
 	"no_stack_protector",
 	"constructor",
 	"destructor",
-	"alias"
+	"alias",
+	"fallthrough",
+	"assume"
 };
 
 /*

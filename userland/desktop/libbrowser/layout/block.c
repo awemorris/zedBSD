@@ -20,7 +20,9 @@
 static layout_unit block_resolve(const struct css_length *length, layout_unit containing_width);
 static void block_width(struct layout_box *box, layout_unit containing_width, int unlimited);
 static int block_max_width_free(const struct layout_tree *tree, const struct layout_box *box);
-static void block_fieldset_legend(struct layout_box *box);
+static struct layout_box *block_rendered_legend(const struct layout_box *box);
+static int block_layout_legend(struct layout_tree *tree, struct layout_box *box, struct layout_box *legend);
+static void block_place_legend(struct layout_box *box, struct layout_box *legend);
 static int block_children(struct layout_tree *tree, struct layout_box *box);
 static layout_unit block_collapse(layout_unit first, layout_unit second);
 static layout_unit block_outer_height(const struct layout_box *box);
@@ -31,6 +33,8 @@ static int block_intrinsic(struct layout_tree *tree, struct layout_box *box, lay
 static int block_limit_intrinsic(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, int maximum);
 static int block_is_button(const struct layout_box *box);
 static int block_is_fieldset(const struct layout_box *box);
+static int block_is_legend(const struct layout_box *box);
+static int block_is_rendered_legend(const struct layout_box *box);
 static int block_is_intrinsic(const struct css_length *length);
 
 /*
@@ -58,6 +62,7 @@ layout_block(
 	struct css_length saved_style_height;
 	struct css_style *style;
 	struct css_style *written;
+	struct layout_box *legend;
 	layout_unit ratio_height;
 	int ratio_floor;
 	int own_context;
@@ -258,8 +263,19 @@ layout_block(
 		tree->origin_y += box->border[CSS_TOP] + box->padding[CSS_TOP];
 	}
 
+	/* A fieldset's rendered legend is laid out apart, and is not there for the content. */
+	error = 0;
+	legend = block_rendered_legend(box);
+	if (legend != NULL) {
+		error = block_layout_legend(tree, box, legend);
+		legend->out_of_flow = 1;
+	}
+
 	/* The content; a formatting context of its own holds its floats too. */
-	error = block_content(tree, box);
+	if (error == 0)
+		error = block_content(tree, box);
+	if (legend != NULL)
+		legend->out_of_flow = 0;
 	if (error == 0 && own_context) {
 		height = layout_floats_bottom(tree);
 		if (height > box->height)
@@ -280,8 +296,9 @@ layout_block(
 	if (error != 0)
 		return error;
 
-	/* A fieldset's first legend sits in its top border: it replaces the border's height instead of adding to the padding box's. */
-	block_fieldset_legend(box);
+	/* The rendered legend sits on the top border, and moves the content down. */
+	if (legend != NULL)
+		block_place_legend(box, legend);
 
 	/* Size containment lays the box out as if it had no content, of the height contain-intrinsic-height gives. */
 	if ((layout_containment(box) & 1U) != 0 && !height_definite && !box->replaced)
@@ -336,70 +353,110 @@ layout_block(
 	return 0;
 }
 
+/* Finds a fieldset's rendered legend: its first legend child in the flow, wherever it is among its children (NULL for none). */
+static struct layout_box *
+block_rendered_legend(
+	const struct layout_box *box)
+{
+	struct layout_box *child;
+	int legend;
+
+	/* Only a fieldset with blocks inside. */
+	if (!block_is_fieldset(box) || box->children_inline)
+		return NULL;
+
+	/* The first of its children in the flow that is a legend. */
+	for (child = box->first_child; child != NULL; child = child->next) {
+		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE)
+			continue;
+		legend = block_is_legend(child);
+		if (legend)
+			return child;
+	}
+	return NULL;
+}
+
+/* Lays out a fieldset's rendered legend, as wide as its content, and places it across: by its auto margins, or by its text's alignment. */
+static int
+block_layout_legend(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	struct layout_box *legend)
+{
+	const struct css_style *style;
+	layout_unit outer;
+	layout_unit room;
+	int right;
+	int center;
+	int error;
+
+	/* As wide as its content, unless it has a width. */
+	error = layout_shrink_to_fit(tree, legend, box->width);
+	if (error != 0)
+		return error;
+
+	/* The side it stands at: the one an auto margin leaves, or its text's (the start one in the fieldset's direction). */
+	style = legend->style;
+	center = style->text_align == CSS_TEXT_ALIGN_CENTER;
+	right = style->text_align == CSS_TEXT_ALIGN_RIGHT ||
+	    (style->text_align == CSS_TEXT_ALIGN_END && box->style->direction != CSS_DIRECTION_RTL) ||
+	    ((style->text_align == CSS_TEXT_ALIGN_START || style->text_align == CSS_TEXT_ALIGN_JUSTIFY) && box->style->direction == CSS_DIRECTION_RTL);
+	if (style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO || style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO) {
+		center = style->margin[CSS_LEFT].unit == style->margin[CSS_RIGHT].unit;
+		right = style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO;
+		if (style->margin[CSS_LEFT].unit == CSS_UNIT_AUTO)
+			legend->margin[CSS_LEFT] = 0;
+		if (style->margin[CSS_RIGHT].unit == CSS_UNIT_AUTO)
+			legend->margin[CSS_RIGHT] = 0;
+	}
+
+	/* The room beside its margin box goes to the other side, or to both. */
+	outer = legend->border[CSS_LEFT] + legend->padding[CSS_LEFT] + legend->width + legend->padding[CSS_RIGHT] + legend->border[CSS_RIGHT];
+	room = box->width - legend->margin[CSS_LEFT] - outer - legend->margin[CSS_RIGHT];
+	if (center)
+		room = room > 0 ? room / 2 : 0;
+	else if (!right)
+		room = 0;
+	legend->x = legend->margin[CSS_LEFT] + room;
+	return 0;
+}
+
 /*
- * Puts a fieldset's rendered legend (its first child in the flow, a legend element) on its top border: the box
- * is centered on the larger of the border's width and its own height, and what follows starts there too, so
- * the legend takes the place of the border instead of lying under it.
+ * Puts a fieldset's rendered legend on its top border: its border box is
+ * centered on a border that is taller, and starts with one that is not.
+ * The content starts below the taller of the border and the legend with
+ * its bottom margin (its top margin moves nothing).
  */
 static void
-block_fieldset_legend(
-	struct layout_box *box)
+block_place_legend(
+	struct layout_box *box,
+	struct layout_box *legend)
 {
-	struct layout_box *legend;
 	struct layout_box *child;
-	const struct dom_element *element;
-	layout_unit height;
 	layout_unit border;
+	layout_unit height;
+	layout_unit top;
 	layout_unit shift;
-	layout_unit zone;
-	int after;
 
-	if (box->node == NULL || box->node->type != DOM_ELEMENT || box->children_inline)
-		return;
-	element = (const struct dom_element *)box->node;
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_FIELDSET)
-		return;
-
-	/* The rendered legend: the first legend child, wherever it is among them. */
-	legend = NULL;
-	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child->out_of_flow || child->floating != CSS_FLOAT_NONE || child->node == NULL || child->node->type != DOM_ELEMENT)
-			continue;
-		element = (const struct dom_element *)child->node;
-		if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_LEGEND) {
-			legend = child;
-			break;
-		}
-	}
-	if (legend == NULL)
-		return;
-
-	/* The legend's margin box, against the border above. */
-	height = legend->margin[CSS_TOP] + legend->border[CSS_TOP] + legend->padding[CSS_TOP] + legend->height +
-	    legend->padding[CSS_BOTTOM] + legend->border[CSS_BOTTOM] + legend->margin[CSS_BOTTOM];
+	/* The legend from the top of the fieldset's border box. */
 	border = box->border[CSS_TOP];
-	shift = height < border ? height : border;
-	zone = height > border ? height : border;
-	if (zone <= 0)
-		return;
+	height = block_outer_height(legend);
+	top = border > height ? (border - height) / 2 : 0;
+	legend->y = top - border - box->padding[CSS_TOP];
 
-	/* The legend is centered in the zone from the border box's top; the rest starts below the zone, instead of after the border. */
-	after = 0;
+	/* What the legend takes below the border moves the content down. */
+	shift = top + height + legend->margin[CSS_BOTTOM] - border;
+	if (shift <= 0)
+		return;
 	for (child = box->first_child; child != NULL; child = child->next) {
-		if (child == legend) {
-			after = 1;
+		if (child == legend)
 			continue;
-		}
-		if (child->out_of_flow) {
-			child->static_y += zone - border - (after ? height : 0);
-			continue;
-		}
-		child->y += zone - border - (after ? height : 0);
+		if (child->out_of_flow)
+			child->static_y += shift;
+		else
+			child->y += shift;
 	}
-	legend->y = (zone - height) / 2 - border - box->padding[CSS_TOP];
-	box->height -= shift;
-	if (box->height < 0)
-		box->height = 0;
+	box->height += shift;
 }
 
 /*
@@ -613,6 +670,54 @@ block_is_fieldset(
 	return element->ns == DOM_NS_HTML && element->tag == DOM_TAG_FIELDSET;
 }
 
+/* Tells whether a box is an HTML legend's. */
+static int
+block_is_legend(
+	const struct layout_box *box)
+{
+	const struct dom_element *element;
+
+	/* An element's box. */
+	if (box->node == NULL || box->node->type != DOM_ELEMENT)
+		return 0;
+	element = (const struct dom_element *)box->node;
+
+	/* Any other element. */
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_LEGEND)
+		return 0;
+
+	/* The box is a legend's. */
+	return 1;
+}
+
+/*
+ * Tells whether a box is the rendered legend of the fieldset it is in.
+ *
+ * The box itself is looked at first.  Finding the fieldset's legend goes
+ * over the fieldset's children, so if every child asked for it, the layout
+ * would take a time that grows with the square of their number.
+ */
+static int
+block_is_rendered_legend(
+	const struct layout_box *box)
+{
+	const struct layout_box *legend;
+	int is_legend;
+
+	/* Only a legend is rendered as one. */
+	is_legend = block_is_legend(box);
+	if (!is_legend || box->parent == NULL)
+		return 0;
+
+	/* Another legend of the fieldset may be the one, or the parent is no fieldset. */
+	legend = block_rendered_legend(box->parent);
+	if (legend != box)
+		return 0;
+
+	/* The box is the one the fieldset's border goes around. */
+	return 1;
+}
+
 /* Tells whether a width is one of the intrinsic keywords. */
 static int
 block_is_intrinsic(
@@ -650,6 +755,10 @@ layout_box_model(
 		}
 		return;
 	}
+
+	/* A percentage of the room a max-content width is measured in counts as zero. */
+	if (containing_width >= LAYOUT_MEASURE_ROOM)
+		containing_width = 0;
 
 	/* Every side: percentages of the containing width, a padding below zero none, borders only where they are drawn. */
 	for (side = 0; side < 4; side++) {
@@ -811,6 +920,7 @@ block_owns_context(
 	const struct layout_box *box)
 {
 	int clips;
+	int legend;
 
 	/* The root, the root of a writing mode's domain, a float, a box out of the flow. */
 	if (box->parent == NULL)
@@ -856,8 +966,11 @@ block_owns_context(
 	if (layout_multicol_wanted(box))
 		return 1;
 
-	/* A fieldset, whose rendered legend and content are its own. */
+	/* A fieldset, whose rendered legend and content are its own, and a rendered legend. */
 	if (block_is_fieldset(box))
+		return 1;
+	legend = block_is_rendered_legend(box);
+	if (legend)
 		return 1;
 
 	/* A flex or grid item. */
@@ -940,6 +1053,10 @@ block_width(
 	layout_unit room;
 	layout_unit width;
 	layout_unit sizing;
+	int cyclic;
+
+	/* A percentage of the room a max-content width is measured in has no basis: the width is auto, and there are no limits. */
+	cyclic = containing_width >= LAYOUT_MEASURE_ROOM;
 
 	/* The borders and paddings around the content. */
 	frame = box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->padding[CSS_RIGHT] + box->border[CSS_RIGHT];
@@ -955,21 +1072,21 @@ block_width(
 	/* An auto width fills the containing block, unless an aspect-ratio makes it from a pixel height. */
 	if (box->style->width.unit == CSS_UNIT_AUTO && box->style->aspect_ratio > 0.0f && box->style->height.unit == CSS_UNIT_PX) {
 		width = (layout_unit)((float)layout_from_px(box->style->height.value) * box->style->aspect_ratio) - sizing;
-	} else if (box->style->width.unit == CSS_UNIT_AUTO) {
+	} else if (box->style->width.unit == CSS_UNIT_AUTO || (cyclic && css_length_relative(&box->style->width))) {
 		width = containing_width - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT] - frame;
 	} else {
 		width = block_resolve(&box->style->width, containing_width) - sizing;
 	}
 
 	/* min-width and max-width. */
-	if (!unlimited && (box->style->max_width.unit == CSS_UNIT_PX || css_length_relative(&box->style->max_width))) {
+	if (!unlimited && (box->style->max_width.unit == CSS_UNIT_PX || (css_length_relative(&box->style->max_width) && !cyclic))) {
 		room = block_resolve(&box->style->max_width, containing_width) - sizing;
 		if (width > room)
 			width = room;
 	}
 
 	/* min-width wins over max-width, and no width is negative. */
-	room = block_resolve(&box->style->min_width, containing_width) - sizing;
+	room = block_resolve(&box->style->min_width, cyclic ? 0 : containing_width) - sizing;
 	if (width < room)
 		width = room;
 	if (width < 0)

@@ -26,6 +26,10 @@
 static int lk_stage_failed(const struct lk_ctx *ctx);
 static int parse_z_word(struct lk_options *options, const char *word, struct zc_diag *diag);
 static int parse_value_word(char **words, size_t count, size_t *index, const char *long_name, const char *short_name, const char **value, struct zc_diag *diag);
+static int is_option_name(const char *word, const char *name);
+static int parse_state_word(struct zc_vec *inputs, const char *word);
+static int parse_level_word(char **words, size_t count, size_t *index, struct zc_diag *diag);
+static int is_number(const char *text);
 static char *join_runpath(const char *old_path, const char *new_path);
 static int parse_stack_size(const char *text, uint64_t *size);
 static int parse_page_size(const char *text, uint64_t *size);
@@ -174,6 +178,44 @@ lk_options_parse_word(
 		return 0;
 	}
 
+	/* The level of the output's optimization: the output has one form, so every level is accepted and changes nothing. */
+	matched = parse_level_word(words, count, &position, diag);
+	if (matched < 0)
+		return -1;
+	if (matched > 0) {
+		*index = position;
+		return 0;
+	}
+
+	/* Whether the shared objects that follow are recorded only when they are used, and the keeping of that choice and of the one for archives. */
+	matched = parse_state_word(inputs, word);
+	if (matched > 0) {
+		*index = position + 1;
+		return 0;
+	}
+
+	/* A shared object, too, has to have a definition for every name it uses. */
+	matched = is_option_name(word, "no-undefined");
+	if (matched != 0) {
+		options->no_undefined = 1;
+		*index = position + 1;
+		return 0;
+	}
+
+	/* The warnings of the link stop it, or do not. */
+	matched = is_option_name(word, "fatal-warnings");
+	if (matched != 0) {
+		options->fatal_warnings = 1;
+		*index = position + 1;
+		return 0;
+	}
+	matched = is_option_name(word, "no-fatal-warnings");
+	if (matched != 0) {
+		options->fatal_warnings = 0;
+		*index = position + 1;
+		return 0;
+	}
+
 	/* The file of the names a shared object exports; only one is allowed. */
 	matched = parse_value_word(words, count, &position, "--version-script", NULL, &value, diag);
 	if (matched < 0)
@@ -248,7 +290,7 @@ lk_options_parse_word(
 	}
 
 	/* Exports the executable's own symbols. */
-	if (strcmp(word, "--export-dynamic") == 0 || strcmp(word, "-E") == 0) {
+	if (strcmp(word, "--export-dynamic") == 0 || strcmp(word, "-export-dynamic") == 0 || strcmp(word, "-E") == 0) {
 		options->export_dynamic = 1;
 		*index = position + 1;
 		return 0;
@@ -301,6 +343,7 @@ lk_link(
 	struct lk_ctx ctx;
 	struct lk_version_script script;
 	unsigned long errors_before;
+	int warnings_were_errors;
 	int script_loaded;
 	int stage_failed;
 	int status;
@@ -317,6 +360,11 @@ lk_link(
 		zc_error(diag, NULL, "the option -Map cannot be used with -r");
 		return -1;
 	}
+
+	/* Under --fatal-warnings a warning counts as an error until the link ends; the caller's own choice for the sink comes back then. */
+	warnings_were_errors = diag->warnings_are_errors;
+	if (options->fatal_warnings != 0)
+		diag->warnings_are_errors = 1;
 
 	/* Starts the link. */
 	script_loaded = 0;
@@ -345,6 +393,9 @@ lk_link(
 	stage_failed = lk_stage_failed(&ctx);
 	if (status != 0 || stage_failed != 0)
 		goto finish;
+
+	/* Drops the shared objects named under --as-needed that no object uses; the scan below asks how the names they define are bound. */
+	lk_symbols_settle_needed(&ctx);
 
 	/* Reads the files of names to export and the version script, and for a shared object decides which names it keeps out of the dynamic symbol table; this comes before the scan, which asks whether a symbol can be replaced at run time. */
 	status = lk_export_lists_load(&ctx);
@@ -419,6 +470,7 @@ finish:
 	if (script_loaded != 0)
 		lk_version_free(&script);
 	lk_ctx_free(&ctx);
+	diag->warnings_are_errors = warnings_were_errors;
 
 	/* The link failed when it reported an error. */
 	if (status != 0 || diag->error_count != errors_before)
@@ -455,6 +507,16 @@ parse_z_word(
 	if (strcmp(word, "now") == 0 || strcmp(word, "relro") == 0 ||
 	    strcmp(word, "separate-code") == 0 || strcmp(word, "noexecstack") == 0)
 		return 0;
+
+	/* Whether a shared object may leave a name to the run-time loader that no input defines; the last of the two words decides. */
+	if (strcmp(word, "defs") == 0) {
+		options->no_undefined = 1;
+		return 0;
+	}
+	if (strcmp(word, "undefs") == 0) {
+		options->no_undefined = 0;
+		return 0;
+	}
 
 	/* The stack size. */
 	if (strncmp(word, "stack-size=", 11) == 0) {
@@ -535,6 +597,114 @@ parse_value_word(
 
 	/* The word is another option. */
 	return 0;
+}
+
+/* Tells whether a word is an option by its long name, after one dash or two: 1 or 0. */
+static int
+is_option_name(
+	const char *word,
+	const char *name)
+{
+	/* One dash is needed. */
+	if (word[0] != '-')
+		return 0;
+
+	/* The name follows it, or follows a second one. */
+	if (strcmp(word + 1, name) == 0)
+		return 1;
+	if (word[1] == '-' && strcmp(word + 2, name) == 0)
+		return 1;
+
+	/* The word is another option. */
+	return 0;
+}
+
+/* Reads --as-needed, --no-as-needed, --push-state and --pop-state, each of which leaves a marker at its place among the inputs: 1, or 0 when the word is another option. */
+static int
+parse_state_word(
+	struct zc_vec *inputs,
+	const char *word)
+{
+	struct lk_input *marker;
+	int as_needed_start;
+	int as_needed_end;
+	int state_push;
+	int state_pop;
+
+	/* Which of the four words it is. */
+	as_needed_start = is_option_name(word, "as-needed");
+	as_needed_end = is_option_name(word, "no-as-needed");
+	state_push = is_option_name(word, "push-state");
+	state_pop = is_option_name(word, "pop-state");
+	if (as_needed_start == 0 && as_needed_end == 0 && state_push == 0 && state_pop == 0)
+		return 0;
+
+	/* The marker, an input without a file. */
+	marker = zc_vec_push(inputs);
+	marker->as_needed_start = as_needed_start;
+	marker->as_needed_end = as_needed_end;
+	marker->state_push = state_push;
+	marker->state_pop = state_pop;
+
+	/* The word was one of them. */
+	return 1;
+}
+
+/* Matches "-O1" and "-O 1": returns 1 (advancing *index) when the word is this option, 0 when it is not, -1 after a diagnostic when the level is not a number. */
+static int
+parse_level_word(
+	char **words,
+	size_t count,
+	size_t *index,
+	struct zc_diag *diag)
+{
+	const char *level;
+	size_t used;
+	int number;
+
+	/* The word starts with -O. */
+	if (strncmp(words[*index], "-O", 2) != 0)
+		return 0;
+
+	/* The level is attached, or is the next word. */
+	level = words[*index] + 2;
+	used = 1;
+	if (*level == '\0' && *index + 1 < count) {
+		level = words[*index + 1];
+		used = 2;
+	}
+
+	/* A word such as -Os asks for something the linker does not know. */
+	number = is_number(level);
+	if (number == 0) {
+		zc_error(diag, NULL, "option -O needs a number, not `%s'", level);
+		return -1;
+	}
+
+	/* Succeeded: the level is read, and has no effect. */
+	*index += used;
+	return 1;
+}
+
+/* Tells whether a text is one or more decimal digits: 1 or 0. */
+static int
+is_number(
+	const char *text)
+{
+	const char *cursor;
+
+	/* No digit is no number. */
+	if (*text == '\0')
+		return 0;
+
+	/* Every character is a digit. */
+	for (cursor = text; *cursor != '\0'; cursor++) {
+		if (*cursor < '0' || *cursor > '9')
+			return 0;
+	}
+
+	/* The text is a number. */
+	return 1;
 }
 
 /* "a" + "b" -> "a:b". */

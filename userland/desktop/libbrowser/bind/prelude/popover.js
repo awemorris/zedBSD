@@ -47,6 +47,7 @@
       need(this);
       if (open(this)) return;
       if (!this.isConnected) throw new DOMException('The element is not connected.', 'InvalidStateError');
+      if (this.matches(':fullscreen')) throw new DOMException('Invalid on fullscreen elements.', 'InvalidStateError');
       if (kind(this) === 'auto') {
         Array.from(document.querySelectorAll('[popover]:popover-open')).forEach(function (other) {
           if (other !== this && kind(other) === 'auto' && !other.contains(this) && !this.contains(other)) change(other, 'closed');

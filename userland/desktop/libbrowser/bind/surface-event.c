@@ -8,8 +8,9 @@
 /*
  * The events of the interfaces the surface table makes (surface.c): the one
  * constructor of those that new makes, the getter and the setter every
- * attribute of theirs has, initCompositionEvent, and the input event the
- * engine fires when the user edits a text control.
+ * attribute of theirs has, initTextEvent and initCompositionEvent, and the
+ * events the engine fires when the user edits a text control (beforeinput,
+ * textInput, input and the composition events).
  *
  * Such an event is an ordinary event of the binding's Event or UIEvent (its
  * ancestor in the table) that also has the surface number of its interface
@@ -38,6 +39,10 @@ static int surface_event_init_entry(struct vm_realm *realm, vm_value init, const
 static int surface_event_convert(struct vm_realm *realm, const struct surface_member *member, vm_value given, vm_value *value);
 static int surface_event_default(struct vm_realm *realm, const struct surface_member *member, vm_value *value);
 static int surface_event_retarget(struct vm_realm *realm, const struct bind_event *event, vm_value *value);
+static int surface_event_legacy_init(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, const char *missing);
+static int surface_event_prepare(struct bind_window *window, struct dom_node *target, const char *interface, const char *type, unsigned flags, vm_value *event_value, vm_value *target_value, struct bind_event **event);
+static int surface_event_put(struct bind_window *window, struct bind_event *event, const char *name, vm_value value);
+static int surface_event_fire_data(struct bind_window *window, struct dom_node *target, const char *interface, const char *type, unsigned flags, const uint16_t *data, size_t length, int *canceled);
 
 /*
  * The constructor of the table's event interfaces that new makes: an event of
@@ -204,11 +209,28 @@ bind_surface_event_set(
 	return 0;
 }
 
-/*
- * CompositionEvent.initCompositionEvent(type, bubbles, cancelable, view,
- * data): the arguments are converted before anything changes, a data that was
- * left out is the empty text, and a dispatch in progress is left as it is.
- */
+/* TextEvent.initTextEvent(type, bubbles, cancelable, view, data). */
+int
+bind_surface_event_init_text(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* A data that was left out is the text "undefined". */
+	*result = VM_VALUE_UNDEFINED;
+	status = surface_event_legacy_init(realm, this_value, args, count, "undefined");
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the event is initialized. */
+	return 0;
+}
+
+/* CompositionEvent.initCompositionEvent(type, bubbles, cancelable, view, data). */
 int
 bind_surface_event_init_composition(
 	struct vm_realm *realm,
@@ -217,69 +239,13 @@ bind_surface_event_init_composition(
 	unsigned count,
 	vm_value *result)
 {
-	struct bind_event *event;
-	struct vm_string *type;
-	struct vm_string *text;
-	vm_value view;
-	vm_value given;
-	vm_value data;
-	uint32_t number;
-	uint32_t index;
-	uint32_t slot;
-	int bubbles;
-	int cancelable;
 	int status;
 
-	/* The receiver must be a CompositionEvent. */
+	/* A data that was left out is the empty text. */
 	*result = VM_VALUE_UNDEFINED;
-	status = bind_surface_callee(realm, &number, &index);
+	status = surface_event_legacy_init(realm, this_value, args, count, "");
 	if (status != 0)
 		return status;
-	status = surface_event_this(realm, this_value, number, &event);
-	if (status != 0)
-		return status;
-	status = surface_event_named(number, "data", &slot);
-	if (status != 0)
-		return status;
-
-	/* The type is required. */
-	if (count < 1U) {
-		status = vm_throw_type_error(realm, "Failed to initialize the event: 1 argument required, but only 0 present.");
-		return status;
-	}
-
-	/* The arguments in their order, each converted once. */
-	status = bind_to_atom(realm, args[0], 0, &type);
-	if (status != 0)
-		return status;
-	bubbles = vm_to_boolean(js_argument(args, count, 1));
-	cancelable = vm_to_boolean(js_argument(args, count, 2));
-	status = bind_event_window_value(realm, js_argument(args, count, 3), &view);
-	if (status != 0)
-		return status;
-	given = js_argument(args, count, 4);
-	if (given == VM_VALUE_UNDEFINED) {
-		status = bind_string(realm, "", &data);
-		if (status != 0)
-			return status;
-	} else {
-		status = bind_to_string(realm, given, &text);
-		if (status != 0)
-			return status;
-		data = vm_value_cell(text);
-	}
-
-	/* A dispatch in progress is not rewritten. */
-	if (event->dispatching)
-		return 0;
-
-	/* The base state anew, then the view, the detail and the data. */
-	bind_event_initialize(realm->heap, event, type, bubbles, cancelable);
-	event->view = view;
-	vm_heap_barrier_value(realm->heap, &event->cell, view);
-	event->detail = vm_value_int32(0);
-	event->surface_value[slot] = data;
-	vm_heap_barrier_value(realm->heap, &event->cell, data);
 
 	/* Succeeded: the event is initialized. */
 	return 0;
@@ -362,18 +328,17 @@ bind_surface_event_attach(
 }
 
 /*
- * Fires the input event of a text the user edited: an InputEvent that bubbles,
- * is composed and cannot be canceled, with the kind of the edit, the text put
- * in (NULL: none) and isComposing false (the text an input method composes is
- * not in the value until it is committed).
+ * Fires beforeinput or input for an edit of the user's: an InputEvent that
+ * bubbles and is composed, with the kind of the edit, the text put in (NULL:
+ * none) and whether an input method composes it.  Only a beforeinput that
+ * says so can be canceled; *canceled says whether one was.
  */
 int
 bind_fire_input_event(
 	struct bind_window *window,
 	struct dom_node *target,
-	const char *input_type,
-	const uint16_t *data,
-	size_t length)
+	const struct bind_input *input,
+	int *canceled)
 {
 	struct bind_event *event;
 	struct vm_cell *event_root;
@@ -382,29 +347,19 @@ bind_fire_input_event(
 	vm_value target_value;
 	vm_value kind;
 	vm_value text;
-	uint32_t number;
-	uint32_t kind_slot;
-	uint32_t data_slot;
-	int canceled;
+	unsigned flags;
 	int status;
 
-	/* The interface the event is of. */
-	status = bind_surface_number("InputEvent", &number);
-	if (status != 0)
-		return status;
-	status = surface_event_named(number, "inputType", &kind_slot);
-	if (status != 0)
-		return status;
-	status = surface_event_named(number, "data", &data_slot);
-	if (status != 0)
-		return status;
-
-	/* The UIEvent the binding makes, which the table's interface builds on. */
-	status = bind_event_prepare(window, target, BIND_UI_EVENT, "input", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, &event_value, &target_value, &event);
+	/* The event; its view stays null, as browsers leave it for the user's edits. */
+	*canceled = 0;
+	flags = BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED;
+	if (input->cancelable)
+		flags |= BIND_EVENT_CANCELABLE;
+	status = surface_event_prepare(window, target, "InputEvent", input->type, flags, &event_value, &target_value, &event);
 	if (status != 0)
 		return status;
 
-	/* Both are kept alive while the interface and the strings are made. */
+	/* Both are kept alive while the strings are made. */
 	event_root = vm_value_as_cell(event_value);
 	status = vm_heap_add_root(window->realm->heap, &event_root);
 	if (status != 0)
@@ -416,40 +371,203 @@ bind_fire_input_event(
 		return status;
 	}
 
-	/* The interface; its view stays null, as browsers leave it for the user's edits. */
-	status = bind_surface_event_attach(window, number, event_value, event);
-	if (status != 0)
-		goto cleanup;
-
 	/* The kind of the edit. */
-	status = bind_string(window->realm, input_type, &kind);
-	if (status != 0)
-		goto cleanup;
-	event->surface_value[kind_slot] = kind;
-	vm_heap_barrier_value(window->realm->heap, &event->cell, kind);
+	status = bind_string(window->realm, input->input_type, &kind);
+	if (status == 0)
+		status = surface_event_put(window, event, "inputType", kind);
 
 	/* The text put in, or null. */
 	text = VM_VALUE_NULL;
-	if (data != NULL) {
-		status = bind_units(window->realm, data, length, &text);
-		if (status != 0)
-			goto cleanup;
-	}
-	event->surface_value[data_slot] = text;
-	vm_heap_barrier_value(window->realm->heap, &event->cell, text);
+	if (status == 0 && input->data != NULL)
+		status = bind_units(window->realm, input->data, input->length, &text);
+	if (status == 0)
+		status = surface_event_put(window, event, "data", text);
 
-cleanup:
+	/* Whether it is part of a composition. */
+	if (status == 0)
+		status = surface_event_put(window, event, "isComposing", vm_value_boolean(input->composing));
 	vm_heap_remove_root(window->realm->heap, &target_root);
 	vm_heap_remove_root(window->realm->heap, &event_root);
 	if (status != 0)
 		return status;
 
-	/* The dispatch, which cannot be canceled. */
-	status = bind_dispatch(window, target_value, event_value, &canceled);
+	/* The dispatch. */
+	status = bind_dispatch(window, target_value, event_value, canceled);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: the page heard of the edit. */
+	return 0;
+}
+
+/*
+ * Fires textInput, the TextEvent that offers the text about to go into a
+ * control (after beforeinput, before the value changes); *canceled says
+ * whether a listener refused it.
+ */
+int
+bind_fire_text_event(
+	struct bind_window *window,
+	struct dom_node *target,
+	const uint16_t *data,
+	size_t length,
+	int *canceled)
+{
+	int status;
+
+	/* The event, which can be canceled. */
+	status = surface_event_fire_data(window, target, "TextEvent", "textInput", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, data, length, canceled);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the page heard of the text. */
+	return 0;
+}
+
+/*
+ * Fires compositionstart, compositionupdate or compositionend with the text
+ * an input method composes.  They say they can be canceled, as in browsers,
+ * and canceling does nothing.
+ */
+int
+bind_fire_composition_event(
+	struct bind_window *window,
+	struct dom_node *target,
+	const char *type,
+	const uint16_t *data,
+	size_t length)
+{
+	int canceled;
+	int status;
+
+	/* The event. */
+	status = surface_event_fire_data(window, target, "CompositionEvent", type, BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, data, length, &canceled);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the page heard of the composition. */
+	return 0;
+}
+
+/* Makes a trusted event of an interface of the table whose ancestor is UIEvent, for the engine to fill in and dispatch. */
+static int
+surface_event_prepare(
+	struct bind_window *window,
+	struct dom_node *target,
+	const char *interface,
+	const char *type,
+	unsigned flags,
+	vm_value *event_value,
+	vm_value *target_value,
+	struct bind_event **event)
+{
+	struct vm_cell *target_root;
+	uint32_t number;
+	int status;
+
+	/* The interface the event is of. */
+	status = bind_surface_number(interface, &number);
+	if (status != 0)
+		return status;
+
+	/* The UIEvent the binding makes, which the table's interface builds on. */
+	status = bind_event_prepare(window, target, BIND_UI_EVENT, type, flags, event_value, target_value, event);
+	if (status != 0)
+		return status;
+
+	/* The interface, made while the target is kept alive (the event keeps itself). */
+	target_root = vm_value_as_cell(*target_value);
+	status = vm_heap_add_root(window->realm->heap, &target_root);
+	if (status != 0)
+		return status;
+	status = bind_surface_event_attach(window, number, *event_value, *event);
+	vm_heap_remove_root(window->realm->heap, &target_root);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the event is of the interface. */
+	return 0;
+}
+
+/* Gives an event the value of the attribute of a name of its interface. */
+static int
+surface_event_put(
+	struct bind_window *window,
+	struct bind_event *event,
+	const char *name,
+	vm_value value)
+{
+	uint32_t slot;
+	int status;
+
+	/* The attribute's place among the values. */
+	status = surface_event_named(event->surface_interface - 1U, name, &slot);
+	if (status != 0)
+		return status;
+
+	/* The value, which the event keeps alive. */
+	event->surface_value[slot] = value;
+	vm_heap_barrier_value(window->realm->heap, &event->cell, value);
+
+	/* Succeeded: the attribute has the value. */
+	return 0;
+}
+
+/* Fires a UIEvent of an interface of the table whose only attribute is data, with the window as its view; *canceled says whether it was canceled. */
+static int
+surface_event_fire_data(
+	struct bind_window *window,
+	struct dom_node *target,
+	const char *interface,
+	const char *type,
+	unsigned flags,
+	const uint16_t *data,
+	size_t length,
+	int *canceled)
+{
+	struct bind_event *event;
+	struct vm_cell *event_root;
+	struct vm_cell *target_root;
+	vm_value event_value;
+	vm_value target_value;
+	vm_value text;
+	int status;
+
+	/* The event, seen from the window. */
+	*canceled = 0;
+	status = surface_event_prepare(window, target, interface, type, flags, &event_value, &target_value, &event);
+	if (status != 0)
+		return status;
+	event->view = vm_value_cell(window->realm->global);
+	vm_heap_barrier_value(window->realm->heap, &event->cell, event->view);
+
+	/* Both are kept alive while the text is made. */
+	event_root = vm_value_as_cell(event_value);
+	status = vm_heap_add_root(window->realm->heap, &event_root);
+	if (status != 0)
+		return status;
+	target_root = vm_value_as_cell(target_value);
+	status = vm_heap_add_root(window->realm->heap, &target_root);
+	if (status != 0) {
+		vm_heap_remove_root(window->realm->heap, &event_root);
+		return status;
+	}
+
+	/* The text. */
+	status = bind_units(window->realm, data, length, &text);
+	if (status == 0)
+		status = surface_event_put(window, event, "data", text);
+	vm_heap_remove_root(window->realm->heap, &target_root);
+	vm_heap_remove_root(window->realm->heap, &event_root);
+	if (status != 0)
+		return status;
+
+	/* The dispatch. */
+	status = bind_dispatch(window, target_value, event_value, canceled);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the event is dispatched. */
 	return 0;
 }
 
@@ -859,5 +977,85 @@ surface_event_retarget(
 		return status;
 
 	/* Succeeded: the value is the retargeted node. */
+	return 0;
+}
+
+/*
+ * The body of initTextEvent and initCompositionEvent: the type, the flags, the
+ * view and the data, converted before anything changes; a data that was left
+ * out is missing.  A dispatch in progress is left as it is.
+ */
+static int
+surface_event_legacy_init(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	const char *missing)
+{
+	struct bind_event *event;
+	struct vm_string *type;
+	struct vm_string *text;
+	vm_value view;
+	vm_value given;
+	vm_value data;
+	uint32_t number;
+	uint32_t index;
+	uint32_t slot;
+	int bubbles;
+	int cancelable;
+	int status;
+
+	/* The receiver must be an event of the initializer's interface. */
+	status = bind_surface_callee(realm, &number, &index);
+	if (status != 0)
+		return status;
+	status = surface_event_this(realm, this_value, number, &event);
+	if (status != 0)
+		return status;
+	status = surface_event_named(number, "data", &slot);
+	if (status != 0)
+		return status;
+
+	/* The type is required. */
+	if (count < 1U) {
+		status = vm_throw_type_error(realm, "Failed to initialize the event: 1 argument required, but only 0 present.");
+		return status;
+	}
+
+	/* The arguments in their order, each converted once. */
+	status = bind_to_atom(realm, args[0], 0, &type);
+	if (status != 0)
+		return status;
+	bubbles = vm_to_boolean(js_argument(args, count, 1));
+	cancelable = vm_to_boolean(js_argument(args, count, 2));
+	status = bind_event_window_value(realm, js_argument(args, count, 3), &view);
+	if (status != 0)
+		return status;
+	given = js_argument(args, count, 4);
+	if (given == VM_VALUE_UNDEFINED) {
+		status = bind_string(realm, missing, &data);
+		if (status != 0)
+			return status;
+	} else {
+		status = bind_to_string(realm, given, &text);
+		if (status != 0)
+			return status;
+		data = vm_value_cell(text);
+	}
+
+	/* A dispatch in progress is not rewritten. */
+	if (event->dispatching)
+		return 0;
+
+	/* The base state anew, then the view, the detail and the data. */
+	bind_event_initialize(realm->heap, event, type, bubbles, cancelable);
+	event->view = view;
+	vm_heap_barrier_value(realm->heap, &event->cell, view);
+	event->detail = vm_value_int32(0);
+	event->surface_value[slot] = data;
+	vm_heap_barrier_value(realm->heap, &event->cell, data);
+
+	/* Succeeded: the event is initialized. */
 	return 0;
 }

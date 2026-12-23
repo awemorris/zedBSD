@@ -329,8 +329,12 @@ number_sections(
 		if (output->rank == LK_RANK_DYNSYM) {
 			output->link = dynstr_index;
 			output->info = 1;
-		} else if (output->rank == LK_RANK_HASH || output->rank == LK_RANK_RELA_DYN) {
+		} else if (output->rank == LK_RANK_HASH || output->rank == LK_RANK_VERSYM || output->rank == LK_RANK_RELA_DYN) {
 			output->link = dynsym_index;
+		} else if (output->rank == LK_RANK_VERDEF) {
+			/* The number of the versions, which the section's size does not say. */
+			output->link = dynstr_index;
+			output->info = lk_version_count(ctx);
 		} else if (output->rank == LK_RANK_RELA_PLT) {
 			output->link = dynsym_index;
 			output->info = got_index;

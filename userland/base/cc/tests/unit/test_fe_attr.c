@@ -45,10 +45,15 @@ static void test_nodiscard(void);
 static void test_maybe_unused(void);
 static void test_fallthrough(void);
 static void test_gnu_statement(void);
+static void test_attribute_statement_order(void);
+static void test_attribute_statement_value(void);
+static void test_assume(void);
+static void test_musttail(void);
+static void test_extension_before_attributes(void);
 static void test_noreturn_attr(void);
 static void test_function_type_attrs(void);
 static void test_attr_keyword_as_identifier(void);
-static void test_attr_c17_not_parsed(void);
+static void test_attr_before_c23(void);
 static void test_attr_names_match_cpp(void);
 static void test_block_item_forms(void);
 
@@ -699,6 +704,15 @@ test_fallthrough(void)
 	check_error("void f(int x) { switch (x) { case 1: if (x) [[fallthrough]]; case 2: ; } }\n");
 	check_error("int a [[fallthrough]];\n");
 
+	/* A null statement and the brace of a block do nothing between the declaration and the label. */
+	check_ok("void f(int x) { switch (x) { case 1: x++; [[fallthrough]];; case 2: ; } }\n");
+	check_ok("void f(int x) { switch (x) { case 1: x++; { [[fallthrough]];; } case 2: ; } }\n");
+	check_ok("void f(int x) { switch (x) { case 1: x++; [[fallthrough]]; { case 2: ; } } }\n");
+	check_ok("void f(int x) { switch (x) { case 1: [[fallthrough]]; { } case 2: x++; } }\n");
+	check_error("void f(int x) { switch (x) { case 1: x++; [[fallthrough]];; x++; case 2: ; } }\n");
+	check_error("void f(int x) { switch (x) { case 1: x++; [[fallthrough]];; } }\n");
+	check_error("void f(int x) { switch (x) { case 1: x++; [[fallthrough]]; { x++; } case 2: ; } }\n");
+
 	/* The EXAMPLE of 6.7.13.6p4: four constraint violations. */
 	check_case(
 	    "void f(int n) {\n"
@@ -804,6 +818,8 @@ test_gnu_statement(void)
 		check_case("void f(void) { __attribute__((unused)) const int __attribute__((deprecated)) y = 0; (void)y; }\n", standard, 0, 0, 1);
 		check_case("void f(void) { __attribute__((unused)) struct s { int a; }; struct s v; v.a = 1; }\n", standard, 0, 0, 0);
 
+		check_case("void f(int x) { switch (x) { case 1: __attribute__((deprecated)) int y; y = 0; } }\n", standard, 0, 0, 1);
+
 		/* A list that is not well formed is an error, and the reading goes on after its statement. */
 		check_case("void f(int x) { __attribute__((1)); x++; }\n", standard, 0, 1, 0);
 	}
@@ -813,20 +829,186 @@ test_gnu_statement(void)
 	check_error("void f(int x) { switch (x) { case 1: if (x) { __attribute__((fallthrough)); } else { [[fallthrough]]; } x++; case 2: ; } }\n");
 	check_ok("void f(int x) { switch (x) { case 1: if (x) { [[fallthrough]]; } else { __attribute__((fallthrough)); } case 2: ; } }\n");
 
-	/* The standard spelling is not kept over a block or a named label. */
-	check_error("void f(int x) { switch (x) { case 1: [[fallthrough]]; { } case 2: x++; } }\n");
+	/* The standard spelling is not kept over a named label. */
 	check_error("void f(int x) { switch (x) { case 1: [[fallthrough]]; l: case 2: x++; } if (x) goto l; }\n");
 
 	/* Attributes alone leave the declarations of a C90 block open, and a declaration after a statement is still an error there. */
 	check_case("void f(void) { __attribute__((unused)); int y; y = 0; }\n", FE_STD_C89, 0, 0, 1);
 	check_case("void f(int x) { x++; __attribute__((unused)) int y; y = 0; }\n", FE_STD_C89, 0, 1, 0);
 
-	/* A declaration after a label is one error before C23, with or without lists, and the names it declares are known. */
-	check_case("void f(int x) { switch (x) { case 1: __attribute__((unused)) int y; y = 0; } }\n", FE_STD_C17, 0, 1, 0);
-	check_case("void f(int x) { switch (x) { case 1: __attribute__((unused)) int y; y = 0; } }\n", FE_STD_C23, 0, 0, 0);
+	/* Where a label takes one statement a declaration is one error, with or without lists, which stay the declaration's. */
+	check_case("void f(int x) { switch (x) case 1: __attribute__((deprecated)) int y; }\n", FE_STD_C89, 0, 1, 0);
+	check_case("void f(int x) { switch (x) case 1: __attribute__((deprecated)) int y = 1, z = y; }\n", FE_STD_C17, 0, 1, 1);
 
 	/* The lists between a named label and a declaration are the label's, which warns. */
 	check_text("int f(int x) { if (x) goto l; x++; l: __attribute__((unused)) int y = 1; return y; }\n", 0, 1, "belong to the label");
+}
+
+/*
+ * Checks what a statement made of attributes does to a fallthrough before it
+ * and to the statement after it, alike in every edition.
+ *
+ * Expectations: gcc, which warns about each of the first three.
+ */
+static void
+test_attribute_statement_order(void)
+{
+	static const enum fe_standard standards[] = { FE_STD_C89, FE_STD_C17, FE_STD_C23 };
+	enum fe_standard standard;
+	size_t count;
+	size_t index;
+
+	count = sizeof(standards) / sizeof(standards[0]);
+	for (index = 0; index < count; index++) {
+		standard = standards[index];
+
+		/* Another statement of attributes stands between the fallthrough and the label. */
+		check_case("void f(int x) { switch (x) { case 1: x++; __attribute__((fallthrough)); __attribute__((fallthrough)); case 2: x++; } }\n", standard, 0, 0, 1);
+		check_case("void f(int x) { switch (x) { case 1: x++; __attribute__((fallthrough)); __attribute__((assume(x))); case 2: x++; } }\n", standard, 0, 0, 1);
+		check_case("void f(int x) { switch (x) { case 1: x++; __attribute__((fallthrough)); __attribute__((unused)); case 2: x++; } }\n", standard, 0, 0, 2);
+		check_case("void f(int x) { switch (x) { case 1: x++; [[fallthrough]]; [[fallthrough]]; case 2: x++; } }\n", standard, 0, 1, 0);
+
+		/* After a case label the lists of an item of the block start a declaration, which an expression is not. */
+		check_some_error("int x;\nvoid f(int a) { switch (a) { case 1: __attribute__((unused)) x++; } }\n", standard);
+	}
+}
+
+/*
+ * Checks a statement expression that ends with a statement made of
+ * attributes.
+ *
+ * Expectations: gcc and clang, for which a statement attribute makes the last
+ * statement, so the expression is void, and gcc, for which attributes with no
+ * effect do not count.
+ */
+static void
+test_attribute_statement_value(void)
+{
+	static const enum fe_standard standards[] = { FE_STD_C89, FE_STD_C17, FE_STD_C23 };
+	enum fe_standard standard;
+	size_t count;
+	size_t index;
+
+	count = sizeof(standards) / sizeof(standards[0]);
+	for (index = 0; index < count; index++) {
+		standard = standards[index];
+
+		/* A void expression has no value to assign. */
+		check_case("void f(int x) { switch (x) { case 1: x = ({ x; __attribute__((fallthrough)); }); case 2: ; } }\n", standard, 0, 1, 0);
+		check_case("void f(int x) { switch (x) { case 1: x = ({ x; [[fallthrough]]; }); case 2: ; } }\n", standard, 0, 1, 0);
+		check_case("void f(int x) { switch (x) { case 1: x = ({ x; __attribute__((fallthrough));; }); case 2: ; } }\n", standard, 0, 1, 0);
+		check_case("void f(int x) { x = ({ x; __attribute__((assume(x > 1))); }); }\n", standard, 0, 1, 0);
+		check_case("void f(int x) { x = ({ x; [[gnu::assume(x > 1)]]; }); }\n", standard, 0, 1, 0);
+
+		/* It may stand anywhere else, and be the end of one whose value is not used. */
+		check_case("void f(int x) { x = ({ __attribute__((assume(x > 1))); x; }); }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { ({ x++; __attribute__((assume(x > 1))); }); }\n", standard, 0, 0, 0);
+
+		/* Other attributes are passed over as a null statement is. */
+		check_case("void f(int x) { x = ({ x; __attribute__((unused)); }); }\n", standard, 0, 0, 1);
+		check_case("void f(int x) { x = ({ x; [[]]; }); }\n", standard, 0, 0, 0);
+	}
+}
+
+/*
+ * Checks the assume attribute.
+ *
+ * Expectations: the GNU C documentation of statement attributes (assume takes
+ * one conditional-expression, which is not evaluated), as gcc and clang read
+ * it.
+ */
+static void
+test_assume(void)
+{
+	static const enum fe_standard standards[] = { FE_STD_C89, FE_STD_C17, FE_STD_C23 };
+	enum fe_standard standard;
+	size_t count;
+	size_t index;
+
+	/* It is a statement of its own in every edition, with either spelling of the name, and may be written more than once. */
+	count = sizeof(standards) / sizeof(standards[0]);
+	for (index = 0; index < count; index++) {
+		standard = standards[index];
+		check_case("void f(int x) { __attribute__((assume(x > 0))); x++; }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { __attribute__((__assume__(x > 0), assume(x < 4))); }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { if (x) __attribute__((assume(x > 0))); else x++; }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { switch (x) { case 1: __attribute__((assume(x == 1))); } }\n", standard, 0, 0, 0);
+		check_case("void f(int *p) { __attribute__((assume(p))); }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { __attribute__((assume(({ int y = x; y; })))); }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { [[gnu::assume(x > 0)]]; x++; }\n", standard, 0, 0, 0);
+
+		/* The argument is checked: one expression with a scalar value. */
+		check_case("void f(int x) { __attribute__((assume)); x++; }\n", standard, 0, 1, 0);
+		check_case("void f(int x) { __attribute__((assume())); x++; }\n", standard, 0, 1, 0);
+		check_case("void f(int x) { __attribute__((assume(x > 0, x < 3))); x++; }\n", standard, 0, 1, 0);
+		check_case("void f(int x) { __attribute__((assume(undeclared))); x++; }\n", standard, 0, 1, 0);
+		check_case("struct s { int a; };\nvoid f(struct s v) { __attribute__((assume(v))); v.a++; }\n", standard, 0, 1, 0);
+
+		/* Before anything but a semicolon it has no effect, and warns. */
+		check_case("void f(int x) { __attribute__((assume(x > 0))) int y; y = x; }\n", standard, 0, 0, 1);
+		check_case("__attribute__((assume(1))) int y;\n", standard, 0, 0, 1);
+		check_case("void f(int x) { if (x) __attribute__((assume(x > 0))) x++; }\n", standard, 0, 0, 1);
+	}
+
+	/* The standard syntax with the prefix follows the same rules. */
+	check_text("struct s { int a; };\nvoid f(struct s v) { __attribute__((assume(v))); }\n", 1, 0, "the argument of attribute 'assume' is not a scalar");
+	check_text("[[gnu::assume(1)]];\n", 0, 1, "'gnu::assume' attribute is ignored here");
+	check_text("[[gnu::assume(1)]] int y;\n", 0, 1, "'gnu::assume' attribute is ignored here");
+	check_text("void f(int x) { [[gnu::assume(x)]] x++; }\n", 0, 1, "'gnu::assume' attribute is ignored here");
+}
+
+/*
+ * Checks that musttail is refused in every spelling, since no call here is
+ * made to reuse the frame of its caller: an ordinary call in its place would
+ * not be what the program asks for.
+ */
+static void
+test_musttail(void)
+{
+	/* One error each, whatever stands before the statement. */
+	check_case("int g(int);\nint f(int x) { __attribute__((musttail)) return g(x); }\n", FE_STD_C17, 0, 1, 0);
+	check_case("int g(int);\nint f(int x) { switch (x) { case 1: __attribute__((musttail)) return g(x); } return 1; }\n", FE_STD_C17, 0, 1, 0);
+	check_text("int g(int);\nint f(int x) { if (x) __attribute__((__musttail__)) return g(x); return 1; }\n", 1, 1, "attribute 'musttail' is not supported");
+	check_text("int g(int);\nint f(int x) { [[gnu::musttail]] return g(x); }\n", 1, 0, "attribute 'gnu::musttail' is not supported");
+	check_text("int g(int);\nint f(int x) { [[clang::musttail]] return g(x); }\n", 1, 0, "attribute 'clang::musttail' is not supported");
+	check_text("int g(int);\nint f(int x) { [[_Clang::__musttail__]] return g(x); }\n", 1, 0, "attribute '_Clang::__musttail__' is not supported");
+
+	/* Another attribute of that prefix is still ignored. */
+	check_ok("int g(int);\nint f(int x) { [[clang::musttail_not]] return g(x); }\n");
+}
+
+/*
+ * Checks __extension__ before attributes, which changes nothing in them.
+ *
+ * Expectations: the GNU C grammar (__extension__ before a declaration, which
+ * a statement made of attributes counts as), as gcc reads it.
+ */
+static void
+test_extension_before_attributes(void)
+{
+	static const enum fe_standard standards[] = { FE_STD_C89, FE_STD_C17, FE_STD_C23 };
+	enum fe_standard standard;
+	size_t count;
+	size_t index;
+
+	/* The attributes are a statement, or belong to the declaration that follows them, as without the word. */
+	count = sizeof(standards) / sizeof(standards[0]);
+	for (index = 0; index < count; index++) {
+		standard = standards[index];
+		check_case("void f(int x) { switch (x) { case 1: x++; __extension__ __attribute__((fallthrough)); case 2: ; } }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { switch (x) { case 1: __extension__ __attribute__((fallthrough)); case 2: ; } }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { switch (x) { case 1: __extension__ [[fallthrough]]; case 2: ; } }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { switch (x) { case 1: __extension__ __extension__ __extension__ __extension__ __attribute__((fallthrough)); case 2: ; } }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { __extension__ __attribute__((unused)); x++; }\n", standard, 0, 0, 1);
+		check_case("void f(void) { __extension__ __attribute__((deprecated)) int y; y = 0; }\n", standard, 0, 0, 1);
+		check_case("void f(void) { __extension__ [[deprecated]] int y; y = 0; }\n", standard, 0, 0, 1);
+		check_case("__extension__ __attribute__((deprecated)) int y;\nint f(void) { return y; }\n", standard, 0, 0, 1);
+		check_case("__extension__ [[deprecated]] int y;\nint f(void) { return y; }\n", standard, 0, 0, 1);
+
+		/* Before anything else it stays a part of the expression or the declaration. */
+		check_case("int f(int x) { __extension__ __extension__ x++; __extension__ ({ x++; }); return x; }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { __extension__ return; }\n", standard, 0, 1, 0);
+	}
 }
 
 /*
@@ -950,29 +1132,70 @@ test_attr_keyword_as_identifier(void)
 }
 
 /*
- * Checks that [[ is not an attribute before C23.
+ * Checks the attribute syntax before C23, where it is an extension.
  *
- * Expectations: [C23] 6.7.13 (the syntax is new in C23); in C17 [[ are two
- * brackets, which no declaration or statement starts with.
+ * Expectations: [C23] 6.7.13 (the syntax is new in C23; in the earlier
+ * editions two brackets start no declaration, statement or label, so reading
+ * them as attributes there changes no correct program).  The attributes mean
+ * what they mean in C23.
  */
 static void
-test_attr_c17_not_parsed(void)
+test_attr_before_c23(void)
 {
-	/* In C17 and C11 the declaration is a syntax error. */
-	check_some_error("[[deprecated]] int a;\n", FE_STD_C17);
-	check_some_error("[[deprecated]] int a;\n", FE_STD_C11);
-	check_some_error("int f(void) { [[deprecated]] int a; return a; }\n", FE_STD_C17);
+	static const enum fe_standard standards[] = { FE_STD_C89, FE_STD_C99, FE_STD_C11, FE_STD_C17 };
+	struct fe_test_unit unit;
+	enum fe_standard standard;
+	size_t count;
+	size_t index;
+	int status;
 
-	/* Two brackets in a subscript are no attribute in either standard. */
-	check_some_error("int a[1];\nint b = a[ [0] ];\n", FE_STD_C17);
+	/* The same rules hold in every earlier edition. */
+	count = sizeof(standards) / sizeof(standards[0]);
+	for (index = 0; index < count; index++) {
+		standard = standards[index];
+
+		/* A declaration, a member, a tag, an enumeration constant, a parameter and a label take them. */
+		check_case("[[deprecated]] int a;\nint f(void) { return a; }\n", standard, 0, 0, 1);
+		check_case("int f(void) { [[deprecated]] int a; return a; }\n", standard, 0, 0, 1);
+		check_case("struct [[maybe_unused]] s { [[deprecated]] int a; int b; };\nint f(struct s *p) { return p->a + p->b; }\n", standard, 0, 0, 1);
+		check_case("enum e { A [[deprecated]], B };\nint f(void) { return A + B; }\n", standard, 0, 0, 1);
+		check_case("int f(int a [[maybe_unused]], [[maybe_unused]] int b) { return 0; }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { [[maybe_unused]] l: x++; if (x) goto l; }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { l: [[maybe_unused]] int y; if (x) goto l; }\n", standard, 0, 0, 0);
+
+		/* The checks of fallthrough are those of C23, and the prefix is told from the name by two colons. */
+		check_case("void f(int x) { switch (x) { case 1: x++; [[fallthrough]]; case 2: x++; } }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { switch (x) { case 1: x++; [[__gnu__::__fallthrough__]]; case 2: x++; } }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { switch (x) { case 1: [[fallthrough]]; x++; case 2: ; } }\n", standard, 0, 1, 0);
+		check_case("[[gnu::deprecated]] int a;\nint f(void) { return a; }\n", standard, 0, 0, 1);
+		check_case("[[vendor::x(1, (2), [3])]] int a;\n", standard, 0, 0, 0);
+		check_case("[[vendor:x]] int a;\n", standard, 0, 1, 1);
+
+		/* -pedantic reports the syntax once. */
+		check_case("[[maybe_unused]] static int a;\n[[maybe_unused]] static int b;\n", standard, FE_TEST_PEDANTIC, 0, 1);
+
+		/* Two brackets in a subscript are no attribute, and a subscript in a subscript is not touched. */
+		check_some_error("int a[1];\nint b = a[ [0] ];\n", standard);
+		check_case("int a[2][2];\nint f(void) { return a[a[0][1]][0]; }\n", standard, 0, 0, 0);
+	}
+
+	/* C23 has the syntax, and the same rule for subscripts. */
+	check_case("[[maybe_unused]] static int a;\n", FE_STD_C23, FE_TEST_PEDANTIC, 0, 0);
 	check_some_error("int a[1];\nint b = a[ [0] ];\n", FE_STD_C23);
+	check_case("int a[2][2];\nint f(void) { return a[a[0][1]][0]; }\n", FE_STD_C23, 0, 0, 0);
 
-	/* The same declaration is fine in C23. */
-	check_case("[[deprecated]] int a;\n", FE_STD_C23, 0, 0, 0);
+	/* The first part of a for statement is a declaration, which C90 does not have there. */
+	check_case("void f(void) { for ([[maybe_unused]] int i = 0; i < 2; i++) ; }\n", FE_STD_C17, 0, 0, 0);
+	check_some_error("void f(void) { for ([[maybe_unused]] int i = 0; i < 2; i++) ; }\n", FE_STD_C89);
 
-	/* A subscript of a subscript is not touched by the attribute syntax. */
-	check_case("int a[2][2];\nint f(void) { return a[1][0]; }\n", FE_STD_C23, 0, 0, 0);
-	check_case("int a[2][2];\nint f(void) { return a[1][0]; }\n", FE_STD_C17, 0, 0, 0);
+	/* With -pedantic-errors the syntax is one error, and the declaration is still read. */
+	status = open_unit(&unit, "[[maybe_unused]] int a;\nint f(void) { return a; }\n", FE_STD_C17, 0);
+	if (status == 0) {
+		unit.options.pedantic_errors = 1;
+		fe_test_parse(&unit);
+		CHECK_U64(fe_test_error_count(&unit), 1);
+		fe_test_close(&unit);
+	}
 }
 
 /*
@@ -1130,10 +1353,15 @@ main(void)
 	test_maybe_unused();
 	test_fallthrough();
 	test_gnu_statement();
+	test_attribute_statement_order();
+	test_attribute_statement_value();
+	test_assume();
+	test_musttail();
+	test_extension_before_attributes();
 	test_noreturn_attr();
 	test_function_type_attrs();
 	test_attr_keyword_as_identifier();
-	test_attr_c17_not_parsed();
+	test_attr_before_c23();
 	test_attr_names_match_cpp();
 	test_block_item_forms();
 

@@ -778,6 +778,8 @@ struct page {
 	void *authenticator_context;
 	/* Whether the program opens new windows for the page's requests (a request opens in place of the top-level document otherwise). */
 	int window_opener;
+	/* Whether the program can make its window fullscreen for the page's requests. */
+	int program_fullscreen;
 	page_script_time script_time;
 	void *script_time_context;
 	struct dom_document *focus_document;
@@ -1297,6 +1299,11 @@ int page_commit_text(struct page *page, const char *text, uint32_t before, uint3
 void page_compose_end(struct page *page, struct dom_element *element);
 int page_compose_commit(struct page *page, struct dom_element *element);
 int page_edit_commit(struct page *page, struct dom_element *element);
+int page_compose_settle(struct page *page);
+
+/* The words of a text, for the keys that edit by words (word.c). */
+size_t page_word_after(const struct wb_units *units, size_t offset);
+size_t page_word_before(const struct wb_units *units, size_t offset);
 
 /* Links (link.c). */
 int page_link_of(struct page *page, const struct dom_node *node, struct wb_buffer *href, int *found);
@@ -1509,6 +1516,9 @@ void page_set_console(struct page *page, page_console console, void *context);
 /* Says whether the program opens new windows for the page's requests (page.c). */
 void page_set_window_opener(struct page *page, int opens);
 
+/* Says whether the program can make its window fullscreen for the page's requests (page.c). */
+void page_set_program_fullscreen(struct page *page, int able);
+
 /* Gives the page's window its name (window.name), for a window the program opened for a page's request (page.c). */
 int page_set_window_name(struct page *page, const char *name);
 
@@ -1633,6 +1643,8 @@ struct page_svg_picture {
 /* The size an inline svg is drawn at when laid out at none (page_svg_render's with width and height 0), with no pixels. */
 int page_svg_measure(const struct dom_element *svg, const struct page_svg_paint *paint, struct img_bitmap *bitmap);
 int page_svg_measure_at(const struct dom_element *svg, int out_width, int out_height, const struct page_svg_paint *paint, struct img_bitmap *bitmap);
+/* Brings the size a vector picture is shown at within the bounds of a drawing's bitmap, keeping its ratio: 1 when it was larger. */
+int page_svg_shown_size(int *width, int *height);
 
 /* Whether an inline svg's picture is transparent at every size (none of its children is drawn): 1, else 0. */
 int page_svg_draws_nothing(const struct dom_element *svg);

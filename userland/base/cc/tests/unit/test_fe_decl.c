@@ -50,6 +50,7 @@ static unsigned long warnings_of(const char *source, unsigned flags);
 static void check_one_error(const char *source, const char *text);
 static void test_decl_nested_redefinition(void);
 static void test_decl_missing_semicolon_at_end(void);
+static void test_decl_idle(void);
 static void test_decl_typedef_aligned(void);
 static void test_decl_member_packed(void);
 static void test_decl_member_gnu_attr(void);
@@ -294,10 +295,10 @@ test_decl_specifiers(void)
 	CHECK_U64(errors_of("auto int g;\n", FE_TEST_SYNTAX_ONLY), 1);
 	CHECK_U64(errors_of("inline int h;\n", FE_TEST_SYNTAX_ONLY), 1);
 
-	/* A declaration that declares nothing is an error. */
-	CHECK_U64(errors_of("int;\n", FE_TEST_SYNTAX_ONLY), 1);
-	CHECK_U64(errors_of("const;\n", FE_TEST_SYNTAX_ONLY), 1);
-	CHECK_U64(errors_of("struct { int a; };\n", FE_TEST_SYNTAX_ONLY), 1);
+	/* A declaration that declares nothing is a warning, and one that declares a tag is not. */
+	CHECK_U64(errors_of("int;\nconst;\nstruct { int a; };\n", FE_TEST_SYNTAX_ONLY), 0);
+	CHECK_U64(warnings_of("int;\nconst;\nstruct { int a; };\n", FE_TEST_SYNTAX_ONLY), 3);
+	CHECK_U64(warnings_of("struct S { int a; };\nenum { A, B };\nunion U { int a; };\nstruct S;\n", FE_TEST_SYNTAX_ONLY), 0);
 	CHECK_U64(errors_of("struct S { int a; };\nenum { A, B };\nunion U { int a; };\nstruct S;\n", FE_TEST_SYNTAX_ONLY), 0);
 
 #if FE_DECL_TEST_BODIES
@@ -386,7 +387,7 @@ test_decl_struct_union(void)
 	CHECK_U64(errors_of("struct I { struct Later l; };\n", FE_TEST_SYNTAX_ONLY), 1);
 	CHECK_U64(errors_of("struct K { void v; };\n", FE_TEST_SYNTAX_ONLY), 1);
 	CHECK_U64(errors_of("union V { int a; } ; struct V { int a; };\n", FE_TEST_SYNTAX_ONLY), 1);
-	CHECK_U64(errors_of("struct { int a; } ; \n", FE_TEST_SYNTAX_ONLY), 1);
+	CHECK_U64(warnings_of("struct { int a; } ; \n", FE_TEST_SYNTAX_ONLY), 1);
 
 	/* Bit-fields: widths, an unnamed one and a zero-width one. */
 	status = open_unit(&unit, "struct F { unsigned a : 3; int : 0; int b : 5; int c; unsigned : 2; } f;\n", FE_TEST_SYNTAX_ONLY);
@@ -1411,7 +1412,8 @@ test_decl_recovery(void)
 	CHECK_I64(status, 0);
 	status = fe_test_parse(&unit);
 	CHECK_I64(status, -1);
-	CHECK_U64(fe_test_error_count(&unit), 2);
+	CHECK_U64(fe_test_error_count(&unit), 1);
+	CHECK_U64(unit.diag.warning_count, 1);
 	check_type(&unit, "x", "int");
 	check_type(&unit, "z", "int");
 	fe_test_close(&unit);
@@ -1460,6 +1462,78 @@ test_decl_recovery(void)
 
 	/* A stray semicolon at file scope is harmless. */
 	CHECK_U64(errors_of(";\nint a;\n;\n", FE_TEST_SYNTAX_ONLY), 0);
+}
+
+/*
+ * Checks the declarations that have no effect: one that declares nothing, and
+ * attributes with nothing to apply to.
+ *
+ * Expectations: [C17] 6.7p2 (a declaration declares at least a declarator, a
+ * tag, or the members of an enumeration), 6.7.4p2 (inline and _Noreturn are
+ * for a function), 6.9p2 (no auto or register at file scope); a diagnostic is
+ * all a constraint asks for, and gcc and clang warn.
+ */
+static void
+test_decl_idle(void)
+{
+	static const char *const idle[] = {
+		"int;\n",
+		"typedef int T;\nT;\n",
+		"typedef int T;\nvoid f(void) { T; }\n",
+		"typedef int T;\nvoid f(void) { int a; a = 0; T; }\n",
+		"typedef struct s { int a; } T;\nT;\n",
+		"typedef struct s { int a; } T;\nvoid f(void) { T; }\n",
+		"typedef enum { A } T;\nvoid f(void) { T; }\n",
+		"struct s { int a; };\nvoid f(void) { __typeof__(struct s); }\n",
+		"void f(void) { int; }\n",
+		"void f(void) { register int; }\n",
+		"void f(void) { static; }\n",
+		"extern;\n",
+		"typedef int;\n",
+		"__attribute__((unused)) int;\n",
+		"__attribute__((unused));\n",
+		"__attribute__((aligned(16))) __attribute__((weak));\n",
+		"__attribute__((fallthrough));\n",
+		"__extension__ __attribute__((unused));\n",
+		"int x; __attribute__((visibility(\"hidden\"))); int y;\n"
+	};
+	static const char *const wrong[] = {
+		"inline;\n",
+		"inline int;\n",
+		"void f(void) { inline int; }\n",
+		"inline struct s { int a; };\n",
+		"_Noreturn int;\n",
+		"auto;\n",
+		"register int;\n",
+		"short char;\n"
+	};
+	unsigned long warnings;
+	unsigned long errors;
+	size_t index;
+
+	/* Each is one warning, one error with -pedantic-errors, and nothing in a system header. */
+	for (index = 0; index < ZC_COUNTOF(idle); index++) {
+		diagnostics_of(idle[index], 0, FE_STD_C17, 0, &warnings, &errors);
+		CHECK_U64(errors, 0);
+		CHECK_U64(warnings, 1);
+		if (errors != 0 || warnings != 1)
+			printf("  idle declaration: %s\n", idle[index]);
+
+		diagnostics_of(idle[index], 0, FE_STD_C17, 1, &warnings, &errors);
+		CHECK_U64(errors, 1);
+	}
+
+	diagnostics_of("# 1 \"a.h\" 1 3\nint;\ntypedef int T;\nT;\n__attribute__((unused));\n", 0, FE_STD_C17, 0, &warnings, &errors);
+	CHECK_U64(errors, 0);
+	CHECK_U64(warnings, 0);
+
+	/* A specifier that only a declarator, or no declaration at file scope, can have is an error. */
+	for (index = 0; index < ZC_COUNTOF(wrong); index++) {
+		diagnostics_of(wrong[index], 0, FE_STD_C17, 0, &warnings, &errors);
+		CHECK(errors >= 1);
+		if (errors == 0)
+			printf("  wrong declaration: %s\n", wrong[index]);
+	}
 }
 
 /* Checks decl anonymous flexible. */
@@ -1855,6 +1929,7 @@ main(void)
 	test_decl_member_packed();
 	test_decl_member_gnu_attr();
 	test_decl_recovery();
+	test_decl_idle();
 	test_decl_anonymous_flexible();
 	test_decl_bitfield_types();
 	test_decl_nesting_limit();

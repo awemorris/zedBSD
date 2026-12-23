@@ -158,7 +158,7 @@ cg_compile_with(
 	if (module_has_omp_regions(module))
 		zc_internal_error(__FILE__, __LINE__, "a function with an OpenMP region reached the code generator before outlining");
 
-	/* Finds out which discardable definitions something written refers to. */
+	/* Finds out which discardable definitions and undefined symbols something written refers to. */
 	symbol_count = ir_symbol_count(module);
 	referenced = zc_xcalloc((size_t)symbol_count + 1, 1);
 	mark_referenced(module, referenced);
@@ -181,10 +181,10 @@ cg_compile_with(
 			continue;
 		}
 
-		/* An undefined symbol is written only when it is weak, so a link without it still works. */
+		/* An undefined symbol is written for what it says of itself: weak, so a link without it still works, or a visibility.  A name nobody refers to would become a reference by its visibility alone. */
 		if (!symbol->defined) {
-			if (symbol->weak)
-				cg_emit_weak_reference(module, symbol_number, out);
+			if (symbol->weak || referenced[symbol_number])
+				cg_emit_reference(module, symbol_number, out);
 
 			continue;
 		}
@@ -352,7 +352,7 @@ module_has_omp_regions(
 	return 0;
 }
 
-/* Referenced discardable definitions. */
+/* Marks the discardable definitions and the undefined symbols that something written refers to. */
 static void
 mark_referenced(
 	const struct ir_module *module,
@@ -496,7 +496,7 @@ mark_operand(
 	mark_symbol(module, operand->u.global.symbol, referenced, worklist);
 }
 
-/* Marks a symbol as referenced and queues it when it is a discardable definition seen for the first time. */
+/* Marks an undefined symbol or a discardable definition as referenced, and queues the latter when it is seen for the first time. */
 static void
 mark_symbol(
 	const struct ir_module *module,
@@ -508,8 +508,14 @@ mark_symbol(
 	uint32_t *pending;
 	int discardable;
 
-	/* A symbol that is not a discardable definition is written anyway. */
+	/* An undefined symbol refers to nothing itself. */
 	entry = ir_symbol_at(module, symbol);
+	if (!entry->defined) {
+		referenced[symbol] = 1;
+		return;
+	}
+
+	/* Any other symbol that is not a discardable definition is written anyway. */
 	discardable = is_discardable_definition(entry);
 	if (!discardable)
 		return;

@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  The events of an edit typed in a text field: beforeinput before the value changes, textInput with the text, input
+  after.  Run with --key=a,b,c,Backspace,Enter: b is canceled at beforeinput and c at textInput.  The order and the
+  values are the ones browsers give.  Prints SURFACE PASS name / SURFACE FAIL name why, and SURFACE DONE at the end.
+-->
+<html><body>
+<input id="text" type="text">
+<script>
+var failed = 0, passed = 0, seen = [], text = document.getElementById('text');
+function same(name, got, expected) {
+  var g = JSON.stringify(got), e = JSON.stringify(expected);
+  if (g === e) { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' got ' + g + ', expected ' + e); }
+}
+function hear(event) {
+  seen.push([event.constructor.name, event.type, event.inputType, event.data, event.cancelable, text.value]);
+  if ((event.type === 'beforeinput' && event.data === 'b') || (event.type === 'textInput' && event.data === 'c')) event.preventDefault();
+}
+['beforeinput', 'textInput', 'input'].forEach(function (type) { document.addEventListener(type, hear); });
+text.addEventListener('keyup', function (event) {
+  var expected = {
+    a: [['InputEvent', 'beforeinput', 'insertText', 'a', true, ''], ['TextEvent', 'textInput', undefined, 'a', true, ''],
+        ['InputEvent', 'input', 'insertText', 'a', false, 'a']],
+    b: [['InputEvent', 'beforeinput', 'insertText', 'b', true, 'a']],
+    c: [['InputEvent', 'beforeinput', 'insertText', 'c', true, 'a'], ['TextEvent', 'textInput', undefined, 'c', true, 'a']],
+    Backspace: [['InputEvent', 'beforeinput', 'deleteContentBackward', null, true, 'a'],
+        ['InputEvent', 'input', 'deleteContentBackward', null, false, '']],
+    Enter: [['InputEvent', 'beforeinput', 'insertLineBreak', null, true, '']]
+  };
+  same(event.key, seen, expected[event.key]);
+  seen = [];
+  if (event.key === 'Enter') console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
+});
+text.focus();
+</script>
+</body></html>

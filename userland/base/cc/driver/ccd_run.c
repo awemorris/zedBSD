@@ -85,7 +85,7 @@ static int build_link_options(const struct ccd_options *options, const struct cc
 static int add_link_operands(const struct ccd_options *options, struct lk_options *link_options, struct zc_vec *link_objects, struct zc_vec *inputs, struct zc_vec *owned_paths, struct zc_diag *diag);
 static void add_path_input(struct zc_vec *inputs, const char *path);
 static void add_group_marker(struct zc_vec *inputs, int start);
-static void print_link_line(const struct ccd_options *options, const struct lk_options *link_options, const struct zc_vec *inputs);
+static void print_link_line(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct lk_options *link_options, const struct zc_vec *inputs);
 
 /*
  * Processes every operand and links unless -c, -S or -E: 0 without errors, or 1.
@@ -235,9 +235,8 @@ ccd_main(
 		return status;
 	}
 
-	/* The words for the assembler are judged before the work, by a command that assembles; another command has no use for them. */
+	/* The words for the assembler are judged before the work, by a command that assembles; another command has no use for them.  Only they make errors of its warnings: -Werror is about the compiler's. */
 	options.assembler.warnings_suppressed = options.no_warnings;
-	options.assembler.fatal_warnings = options.warnings_are_errors;
 	assembles = makes_objects(&options);
 	if (assembles != 0) {
 		status = read_assembler_words(&options, &diag);
@@ -324,15 +323,20 @@ process_operand(
 	struct zc_diag *diag)
 {
 	enum ccd_language language;
+	int warnings_are_errors;
 	int status;
 
 	/* The operand's language decides the stages. */
 	language = operand_language(operand);
 
-	/* A file for the linker has no stage before the link; it is unused when there is no link. */
+	/* A file for the linker has no stage before the link; it is unused when there is no link.  That is no fault of a source, so -Werror makes no error of it. */
 	if (language == CCD_LANG_LINKER_INPUT) {
-		if (options->mode != CCD_MODE_LINK)
+		if (options->mode != CCD_MODE_LINK) {
+			warnings_are_errors = diag->warnings_are_errors;
+			diag->warnings_are_errors = 0;
 			zc_warning(diag, NULL, "%s: the file is unused because the link is not done", operand->text);
+			diag->warnings_are_errors = warnings_are_errors;
+		}
 		return 0;
 	}
 
@@ -832,6 +836,7 @@ link_all(
 	struct zc_vec owned_paths;
 	char *runpath;
 	size_t index;
+	int warnings_are_errors;
 	int status;
 	int result;
 
@@ -882,8 +887,13 @@ link_all(
 	if (result == 0) {
 		if (link_options.verbose != 0)
 			zc_print_version_line(stdout, "ld", link_options.target);
-		print_link_line(options, &link_options, &inputs);
+		print_link_line(options, paths, &link_options, &inputs);
+
+		/* -Werror is about the compiler's warnings, not the linker's. */
+		warnings_are_errors = diag->warnings_are_errors;
+		diag->warnings_are_errors = 0;
 		status = lk_link(&link_options, inputs.items, inputs.count, diag);
+		diag->warnings_are_errors = warnings_are_errors;
 		if (status != 0)
 			result = -1;
 	}
@@ -1303,6 +1313,7 @@ process_c_operand(
 	struct zc_obj *obj;
 	char *object_path;
 	char *output;
+	unsigned long errors_before;
 	int status;
 	int dependencies_status;
 
@@ -1313,13 +1324,18 @@ process_c_operand(
 	}
 
 	/* Opens the source; a failure was reported. */
+	errors_before = diag->error_count;
 	pp = open_preprocessor(options, paths, operand->text, language, &pp_options, diag);
 	if (pp == NULL)
 		return -1;
 
-	/* Compiles it to assembly text, and writes the dependencies while the preprocessor still knows its headers; the rule is for the file -o names (the object, the assembly text, or the linked program) when there is one source, as other compilers do.  A preprocessed source (.i) has no headers to list and gets no rule, also as they do. */
+	/* Compiles it to assembly text.  An error the preprocessor reported while it opened the source fails it as well, though the text could be read to its end. */
 	zc_buf_init(&assembly);
 	status = compile_to_assembly(options, pp, operand->text, &assembly, diag);
+	if (diag->error_count != errors_before)
+		status = -1;
+
+	/* Writes the dependencies while the preprocessor still knows its headers; the rule is for the file -o names (the object, the assembly text, or the linked program) when there is one source, as other compilers do.  A preprocessed source (.i) has no headers to list and gets no rule, also as they do. */
 	if (status == 0 && options->dependencies != CCD_DEPS_NONE && language != CCD_LANG_PREPROCESSED) {
 		object_path = output_name(options, operand->text, ".o", single_file);
 		dependencies_status = write_dependencies(options, pp, operand->text, object_path, diag);
@@ -1692,14 +1708,23 @@ add_group_marker(
 		input->group_end = 1;
 }
 
-/* Writes the linker command -v asks for, in the form the ld program reads. */
+/*
+ * Writes the linker command -v asks for, in the form the ld program reads.
+ *
+ * The -L directories are the ones a -l name was looked for in, in the order
+ * of the search.  The libraries stand by their paths, so the linker needs
+ * none of them; they are there for the tools that learn from this line where
+ * the compiler finds its libraries.
+ */
 static void
 print_link_line(
 	const struct ccd_options *options,
+	const struct ccd_target_paths *paths,
 	const struct lk_options *link_options,
 	const struct zc_vec *inputs)
 {
 	const struct lk_input *input;
+	const char *directory;
 	size_t index;
 
 	/* Only -v shows it. */
@@ -1735,16 +1760,28 @@ print_link_line(
 		fputs(" --no-relax", stderr);
 	fprintf(stderr, " -o %s", link_options->output);
 
-	/* The inputs in order; an object kept in memory has no file, so its name is shown in a form no file has. */
+	/* The directories of the libraries: the command's, then the target's. */
+	for (index = 0; index < options->library_dirs.count; index++) {
+		directory = *(const char *const *)zc_vec_at(&options->library_dirs, index);
+		fprintf(stderr, " -L%s", directory);
+	}
+	for (index = 0; index < ZC_COUNTOF(paths->library_dirs); index++)
+		fprintf(stderr, " -L%s", paths->library_dirs[index]);
+
+	/* The inputs in order; a marker has no file, and an object kept in memory has none either, so its name is shown in a form no file has. */
 	for (index = 0; index < inputs->count; index++) {
 		input = zc_vec_at(inputs, index);
 		if (input->group_start != 0)
 			fputs(" --start-group", stderr);
 		else if (input->group_end != 0)
 			fputs(" --end-group", stderr);
+		else if (input->whole_archive_start != 0)
+			fputs(" --whole-archive", stderr);
+		else if (input->whole_archive_end != 0)
+			fputs(" --no-whole-archive", stderr);
 		else if (input->object != NULL)
 			fprintf(stderr, " <memory:%s>", input->name);
-		else
+		else if (input->path != NULL)
 			fprintf(stderr, " %s", input->path);
 	}
 	fputc('\n', stderr);

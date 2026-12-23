@@ -11,6 +11,7 @@
  * budget and the order in which they are given up.
  */
 
+#include "paint/diagnose.h"
 #include "paint/layer.h"
 #include "paint/shaders.h"
 
@@ -2503,6 +2504,7 @@ layer_record_composite(
 		push[31] = 1.0f / (float)under->height;
 	}
 	layer_draw(gpu, commands, pipeline, job->layer, under, job->functions > 0 ? job->block : 0U, job->quad, push);
+	paint_diagnose_draw(gpu, 1);
 
 	/* The scissor is the whole drawing again for what follows. */
 	scissor.offset.x = 0;

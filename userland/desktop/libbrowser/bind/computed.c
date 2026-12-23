@@ -226,6 +226,7 @@ enum computed_property {
 	COMPUTED_BORDER_IMAGE_REPEAT,
 	COMPUTED_TEXT_STROKE_COLOR,
 	COMPUTED_TEXT_FILL_COLOR,
+	COMPUTED_ACCENT_COLOR,
 	COMPUTED_OUTLINE_OFFSET,
 	COMPUTED_BORDER_SPACING,
 	COMPUTED_OBJECT_POSITION,
@@ -291,6 +292,7 @@ enum computed_property {
 	COMPUTED_CONTAIN_INTRINSIC_SIZE,
 	COMPUTED_CONTAIN_INTRINSIC_INLINE_SIZE,
 	COMPUTED_CONTAIN_INTRINSIC_BLOCK_SIZE,
+	COMPUTED_OVERFLOW_CLIP_MARGIN,
 	COMPUTED_SVG_X,
 	COMPUTED_SVG_Y,
 	COMPUTED_SVG_CX,
@@ -500,7 +502,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "scrollbar-width", "auto" },
 	{ "scrollbar-gutter", "auto" },
 	{ "resize", "none" },
-	{ "accent-color", "auto" },
 	{ "forced-color-adjust", "auto" },
 	{ "print-color-adjust", "economy" },
 	{ "backface-visibility", "visible" },
@@ -545,6 +546,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "-webkit-text-stroke-width", COMPUTED_TEXT_STROKE_WIDTH },
 	{ "-webkit-text-stroke-color", COMPUTED_TEXT_STROKE_COLOR },
 	{ "-webkit-text-fill-color", COMPUTED_TEXT_FILL_COLOR },
+	{ "accent-color", COMPUTED_ACCENT_COLOR },
 	{ "color-scheme", COMPUTED_COLOR_SCHEME },
 	{ "touch-action", COMPUTED_TOUCH_ACTION },
 	{ "fill", COMPUTED_FILL },
@@ -620,6 +622,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "contain-intrinsic-size", COMPUTED_CONTAIN_INTRINSIC_SIZE },
 	{ "contain-intrinsic-inline-size", COMPUTED_CONTAIN_INTRINSIC_INLINE_SIZE },
 	{ "contain-intrinsic-block-size", COMPUTED_CONTAIN_INTRINSIC_BLOCK_SIZE },
+	{ "overflow-clip-margin", COMPUTED_OVERFLOW_CLIP_MARGIN },
 	{ "x", COMPUTED_SVG_X },
 	{ "y", COMPUTED_SVG_Y },
 	{ "cx", COMPUTED_SVG_CX },
@@ -3812,6 +3815,10 @@ computed_hash_fields(
 	case COMPUTED_TEXT_FILL_COLOR:
 		*hash = computed_hash_color(value, style->text_fill_color, !style->text_fill_set);
 		return 1;
+	case COMPUTED_ACCENT_COLOR:
+		value = computed_hash_bytes(value, &style->accent_set, sizeof(style->accent_set));
+		*hash = computed_hash_color(value, style->accent_color, style->accent_color == CSS_CURRENT_COLOR);
+		return 1;
 	case COMPUTED_FILL:
 	case COMPUTED_STROKE:
 		/* none, currentcolor or a color (a paint of a url has its text hashed). */
@@ -4396,6 +4403,13 @@ computed_write_keyword(
 	case COMPUTED_TEXT_FILL_COLOR:
 		error = computed_color(style->text_fill_set ? style->text_fill_color : style->color, out);
 		break;
+	case COMPUTED_ACCENT_COLOR:
+		/* auto, or the color. */
+		if (!style->accent_set)
+			error = computed_ascii("auto", out);
+		else
+			error = computed_color(style->accent_color != CSS_CURRENT_COLOR ? style->accent_color : style->color, out);
+		break;
 	case COMPUTED_STROKE_WIDTH:
 		error = computed_length(&style->stroke_width, out);
 		break;
@@ -4621,6 +4635,16 @@ computed_write_keyword(
 			if (error == 0)
 				error = computed_intrinsic(style, 1, out);
 		}
+		break;
+	case COMPUTED_OVERFLOW_CLIP_MARGIN:
+		/* The box unless it is the padding box, and the length unless it is 0 beside a box. */
+		error = 0;
+		if (style->clip_margin_box != CSS_CLIP_PADDING_BOX)
+			error = computed_ascii(style->clip_margin_box == CSS_CLIP_BORDER_BOX ? "border-box" : "content-box", out);
+		if (error == 0 && style->clip_margin_box != CSS_CLIP_PADDING_BOX && style->clip_margin != 0.0f)
+			error = computed_ascii(" ", out);
+		if (error == 0 && (style->clip_margin_box == CSS_CLIP_PADDING_BOX || style->clip_margin != 0.0f))
+			error = computed_pixels(style->clip_margin, out);
 		break;
 	case COMPUTED_SVG_X:
 	case COMPUTED_SVG_Y:

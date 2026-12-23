@@ -10,7 +10,7 @@
  *
  *   browser [--display=NAME] [--width=N] [--height=N] [--ca-file=PEM] [--no-gpu] [--no-video-layer] [URL]
  *   browser --dump=dom|style|layout|paint [--width=N] [--height=N] [--font=PATH] FILE
- *   browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--color-scheme=light|dark] [--click=X,Y] [--key=K[,K...]] FILE
+ *   browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--color-scheme=light|dark] [--click=X,Y] [--key=K[,K...]] [--no-fullscreen] FILE
  *   browser --dump=ast [--module] [--strict] FILE.js
  *   browser --dump=tokens [--module] FILE.js
  *   browser --dump=ast-positions [--module] [--strict] FILE.js
@@ -69,6 +69,11 @@
  * page settles again for the same budget (before the --click, whose place
  * is in the new device pixels).
  *
+ * A page's request for full screen (the modes that load a page) is granted
+ * once the page settled: with --screen the view takes the screen's size,
+ * and leaving gives it its own size back, and the page settles again.
+ * --no-fullscreen makes a view whose program has no full screen.
+ *
  * --key=K[,K...] (--run) presses and lets go of each key in turn at the
  * focused element (after the --click), the page settling after each: a
  * name of main_key_names, Space, or one printable character, after any of
@@ -116,6 +121,9 @@
 /* The largest explicit headless virtual-time budget, in milliseconds. */
 #define MAIN_MAX_SETTLE_BUDGET	60000UL
 
+/* How many times a headless mode answers a page's requests for full screen after one settle. */
+#define MAIN_FULLSCREEN_ANSWERS	8U
+
 /*
  * What the program was asked to do.
  */
@@ -156,6 +164,7 @@ struct main_options {
 	unsigned frames;
 	unsigned screen_width;
 	unsigned screen_height;
+	int no_fullscreen;
 	int dark;
 	double device_scale;
 	double rescale;
@@ -183,6 +192,10 @@ static const char *const main_key_names[] = {
  * navigations of the page's scripts the link callback let through (on the
  * view's script thread, atomically), settled those a settle followed.
  *
+ * fullscreen_asked says the page asked to enter or leave full screen and
+ * awaits the answer, fullscreen_on which; scale is the view's device
+ * pixels in a CSS pixel.
+ *
  * With --stats: the view's counters as last read (stats, NULL without
  * --stats or when there was no memory for it), the engine's clock when the
  * view was made (stats_start_us, which the STATS line's time counts from),
@@ -202,6 +215,9 @@ struct main_page {
 	int ending;
 	unsigned allowed;
 	unsigned settled;
+	int fullscreen_asked;
+	int fullscreen_on;
+	double scale;
 	struct browser_stats *stats;
 	int64_t stats_start_us;
 	int64_t stats_nav;
@@ -242,6 +258,9 @@ static int main_rescale(struct main_page *page);
 static int main_keys(struct main_page *page, const char *list);
 static int main_open(const struct main_options *options, const void *stack_base, unsigned flags, struct main_page *page);
 static int main_settle(struct main_page *page, unsigned flags);
+static int main_settle_once(struct main_page *page, unsigned flags);
+static int main_fullscreen(void *context, struct browser_view *view, int on);
+static int main_fullscreen_answer(struct main_page *page);
 static void main_close(struct main_page *page);
 static void main_stats_start(struct main_page *page);
 static void main_stats_marks(struct main_page *page);
@@ -501,8 +520,10 @@ main_rescale(
 	/* The page's animation frames go on while it settles at the new scale (the drawing stands still again after). */
 	if (error == 0)
 		error = browser_view_resize_scaled(page->view, (unsigned)(width + 0.5), (unsigned)(height + 0.5), options->rescale);
-	if (error == 0)
+	if (error == 0) {
+		page->scale = options->rescale;
 		error = browser_view_settle(page->view, options->settle_budget * 2.0, 0U);
+	}
 	main_drawer_stop(page);
 	if (error != 0) {
 		fprintf(stderr, "browser: cannot rescale %s: %s\n", options->shell.start, wb_os_error_text(error));
@@ -681,6 +702,7 @@ main_open(
 	/* Every headless mode needs a page. */
 	memset(page, 0, sizeof(*page));
 	page->options = options;
+	page->scale = options->device_scale;
 	page->table = shell_threads();
 	if (options->shell.start == NULL) {
 		fprintf(stderr, "browser: a file to load is needed\n");
@@ -694,6 +716,10 @@ main_open(
 	if (options->mode == MAIN_MODE_RUN_PAGE)
 		callbacks.console = main_console_out;
 	callbacks.context = page;
+
+	/* A page may make the view full screen, unless --no-fullscreen asks for a program that cannot. */
+	if (!options->no_fullscreen)
+		callbacks.fullscreen = main_fullscreen;
 
 	/* The view at the viewport's size, reading at once or, with --async, fetching the page and its images in the background. */
 	memset(&view_options, 0, sizeof(view_options));
@@ -819,7 +845,7 @@ main_settle(
 
 	/* The first page. */
 	options = page->options;
-	error = browser_view_settle(page->view, options->settle_budget, flags);
+	error = main_settle_once(page, flags);
 
 	/* The marks the first page reached. */
 	main_stats_marks(page);
@@ -832,7 +858,7 @@ main_settle(
 			if (allowed == page->settled)
 				break;
 			page->settled = allowed;
-			error = browser_view_settle(page->view, options->settle_budget, flags);
+			error = main_settle_once(page, flags);
 			main_stats_marks(page);
 			continue;
 		}
@@ -842,7 +868,7 @@ main_settle(
 		browser_view_process(page->view);
 		if (page->started == started)
 			break;
-		error = browser_view_settle(page->view, options->settle_budget, flags);
+		error = main_settle_once(page, flags);
 		main_stats_marks(page);
 	}
 
@@ -851,6 +877,104 @@ main_settle(
 		return error;
 
 	/* Succeeded: the page is at rest. */
+	return 0;
+}
+
+/*
+ * Settles the page shown once, answering the full screen it asked for meanwhile and settling it again after each
+ * answer (a bounded number of times, as it may ask again from its events).  Reports 0 or the settle's or the
+ * answer's error.
+ */
+static int
+main_settle_once(
+	struct main_page *page,
+	unsigned flags)
+{
+	unsigned answered;
+	int error;
+
+	/* The settle. */
+	error = browser_view_settle(page->view, page->options->settle_budget, flags);
+	if (error != 0)
+		return error;
+
+	/* Each request answered, then the page settled again. */
+	for (answered = 0; page->fullscreen_asked && answered < MAIN_FULLSCREEN_ANSWERS; answered++) {
+		error = main_fullscreen_answer(page);
+		if (error != 0)
+			return error;
+		error = browser_view_settle(page->view, page->options->settle_budget, flags);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the page is at rest. */
+	return 0;
+}
+
+/* The fullscreen callback: the request is marked, and answered once the page settled (not from inside the view's call). */
+static int
+main_fullscreen(
+	void *context,
+	struct browser_view *view,
+	int on)
+{
+	struct main_page *page;
+
+	UNUSED_PARAMETER(view);
+
+	/* Marked for the settle to answer. */
+	page = context;
+	page->fullscreen_asked = 1;
+	page->fullscreen_on = on;
+
+	/* Succeeded: the program can. */
+	return 0;
+}
+
+/*
+ * Answers the page's request as a window that grants at once does: with --screen the view takes the screen's size for
+ * the full screen and its own size back on leaving, then it is told the state.  Reports 0 or the resize's error.
+ */
+static int
+main_fullscreen_answer(
+	struct main_page *page)
+{
+	const struct main_options *options;
+	enum browser_fullscreen state;
+	double width;
+	double height;
+	int error;
+
+	/* The view's own size in device pixels at its scale, unless the screen's takes its place. */
+	options = page->options;
+	page->fullscreen_asked = 0;
+	width = (double)options->shell.width * page->scale / options->device_scale;
+	height = (double)options->shell.height * page->scale / options->device_scale;
+	state = BROWSER_FULLSCREEN_NONE;
+	if (page->fullscreen_on) {
+		state = BROWSER_FULLSCREEN_PAGE;
+		if (options->screen_width != 0U) {
+			width = (double)options->screen_width * page->scale;
+			height = (double)options->screen_height * page->scale;
+		}
+	}
+
+	/* A view has a pixel at least. */
+	if (width < 1.0)
+		width = 1.0;
+	if (height < 1.0)
+		height = 1.0;
+
+	/* Only a screen given changes the size; the state follows it. */
+	if (options->screen_width != 0U) {
+		error = browser_view_resize_scaled(page->view, (unsigned)(width + 0.5), (unsigned)(height + 0.5), page->scale);
+		if (error != 0)
+			return error;
+	}
+	browser_view_set_fullscreen(page->view, state);
+
+	/* Succeeded: the page is answered. */
 	return 0;
 }
 
@@ -1625,6 +1749,13 @@ main_parse(
 			continue;
 		}
 
+		/* A program with no full screen, for a page's requests (the headless modes). */
+		differs = strcmp(argv[index], "--no-fullscreen");
+		if (differs == 0) {
+			options->no_fullscreen = 1;
+			continue;
+		}
+
 		/* The Wayland display to connect to. */
 		value = main_value(argv[index], "--display=");
 		if (value != NULL) {
@@ -1953,7 +2084,7 @@ main_usage(
 		"                        [--mono-font=PATH] [--fallback-font=PATH] FILE\n"
 		"       browser --run [--width=N] [--height=N] [--screen=WxH] [--device-scale=S] [--rescale=S] [--color-scheme=light|dark]\n"
 		"                        [--click=X,Y]\n"
-		"                        [--key=K[,K...]] FILE\n"
+		"                        [--key=K[,K...]] [--no-fullscreen] FILE\n"
 		"       browser --render|--render-gpu --output=OUT.ppm [--width=N] [--height=N] [--font=PATH] [--async]\n"
 		"                        [--mono-font=PATH] [--fallback-font=PATH] [--render-frames=1..360] FILE\n"
 		"       browser --dump=ast [--module] [--strict] FILE.js\n"

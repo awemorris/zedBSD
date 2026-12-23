@@ -50,6 +50,7 @@ static const char *data_section(const struct ir_symbol *symbol);
 static unsigned data_kind(const struct ir_symbol *symbol);
 static void emit_section_switch(const struct ir_module *module, const char *section, unsigned kind, struct zc_buf *out);
 static void emit_linkage(const struct ir_module *module, const struct ir_symbol *symbol, const char *name, struct zc_buf *out);
+static void emit_visibility(const struct ir_symbol *symbol, const char *name, struct zc_buf *out);
 static void emit_bytes(const unsigned char *bytes, uint64_t length, struct zc_buf *out);
 static void emit_reloc_word(const struct ir_module *module, const struct ir_data_reloc *reloc, struct zc_buf *out);
 static unsigned pointer_size(const struct ir_module *module);
@@ -212,10 +213,11 @@ cg_emit_data(
 }
 
 /*
- * Writes the .weak line of an undefined weak symbol.
+ * Writes the .weak line and the visibility line of an undefined symbol, each
+ * when it applies.
  */
 void
-cg_emit_weak_reference(
+cg_emit_reference(
 	const struct ir_module *module,
 	uint32_t symbol,
 	struct zc_buf *out)
@@ -224,7 +226,12 @@ cg_emit_weak_reference(
 
 	/* Says that the undefined symbol may stay unresolved. */
 	entry = ir_symbol_at(module, symbol);
-	zc_buf_printf(out, "\t.weak %s\n", entry->name);
+	if (entry->weak)
+		zc_buf_printf(out, "\t.weak %s\n", entry->name);
+
+	/* Says in which module its definition has to be, which the linker holds the reference to. */
+	if (entry->linkage != IR_LINK_INTERNAL)
+		emit_visibility(entry, entry->name, out);
 }
 
 /*
@@ -428,6 +435,17 @@ emit_linkage(
 		zc_buf_printf(out, "\t.globl %s\n", name);
 
 	/* Visibility narrows who may bind to the symbol in a shared object. */
+	emit_visibility(symbol, name, out);
+}
+
+/* Writes the line of a symbol's visibility, which the default visibility does without. */
+static void
+emit_visibility(
+	const struct ir_symbol *symbol,
+	const char *name,
+	struct zc_buf *out)
+{
+	/* At most one of these holds. */
 	if (symbol->visibility == ZC_STV_HIDDEN)
 		zc_buf_printf(out, "\t.hidden %s\n", name);
 

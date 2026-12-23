@@ -9,7 +9,8 @@
  * The GOT and PLT, and the dynamic sections of a PIE or shared object:
  * .dynsym in the order of the globals, .dynstr, the System V .hash, the
  * .rela.dyn and .rela.plt tables (.rel.dyn and .rel.plt for a target whose
- * objects use REL), and .dynamic.
+ * objects use REL), and .dynamic.  ld_version.c adds the tables of the
+ * symbol versions.
  *
  * The entries follow the output's ELF form (class and byte order): an
  * Elf32 symbol is 16 bytes, an Elf32_Rel 8, an Elf32_Rela 12 and an
@@ -63,7 +64,6 @@ struct got_plan {
 
 static void choose_dynamic_symbols(struct lk_ctx *ctx);
 static uint64_t got_static_value(const struct lk_ctx *ctx, const struct lk_got_entry *entry);
-static uint32_t add_dynstr(struct zc_buf *table, const char *text);
 static uint32_t bucket_count_for(uint32_t symbol_count);
 static void build_hash(struct lk_ctx *ctx);
 static void build_dynsym(struct lk_ctx *ctx);
@@ -193,12 +193,12 @@ lk_dynamic_prepare(
 		zc_buf_putc(&section->contents, 0);
 	}
 
-	/* The shared objects the output needs at run time, in the order they were named, each once. */
+	/* The shared objects the output needs at run time (not the ones --as-needed dropped), in the order they were named, each once. */
 	for (index = 0;
 	     index < ctx->files.count;
 	     index++) {
 		file = *(struct lk_file **)zc_vec_at(&ctx->files, index);
-		if (file->kind != LK_FILE_SHARED)
+		if (file->kind != LK_FILE_SHARED || file->needed == 0)
 			continue;
 		soname = file->soname;
 		duplicate = 0;
@@ -225,21 +225,25 @@ lk_dynamic_prepare(
 	for (index = 0;
 	     index < ctx->needed.count;
 	     index++)
-		add_dynstr(&section->contents, *(const char **)zc_vec_at(&ctx->needed, index));
+		lk_dynstr_add(&section->contents, *(const char **)zc_vec_at(&ctx->needed, index));
 	if (ctx->options->kind == LK_OUTPUT_SHARED && ctx->options->soname != NULL)
-		add_dynstr(&section->contents, ctx->options->soname);
+		lk_dynstr_add(&section->contents, ctx->options->soname);
 	if (ctx->options->runpath != NULL)
-		add_dynstr(&section->contents, ctx->options->runpath);
+		lk_dynstr_add(&section->contents, ctx->options->runpath);
 	for (index = 1;
 	     index < ctx->dynsyms.count;
 	     index++) {
 		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->dynsyms, index);
-		add_dynstr(&section->contents, symbol->name);
+		lk_dynstr_add(&section->contents, symbol->name);
 	}
 	section->size = section->contents.length;
 
 	/* The symbol table, one entry for each chosen name and the null entry first. */
 	make_dynamic_section(ctx, ".dynsym", ZC_SHT_DYNSYM, ZC_SHF_ALLOC, table_align(ctx), dynsym_size(ctx), LK_RANK_DYNSYM, (uint64_t)ctx->dynsyms.count * dynsym_size(ctx));
+
+	/* The versions the script names, whose names go after the others in the string table. */
+	if (ctx->versions != NULL)
+		lk_version_make_tables(ctx);
 
 	/* The hash table over those names. */
 	make_dynamic_section(ctx, ".hash", ZC_SHT_HASH, ZC_SHF_ALLOC, table_align(ctx), LK_HASH_WORD_SIZE, LK_RANK_HASH, 0);
@@ -302,6 +306,25 @@ lk_dynamic_finish(
 
 	/* Succeeded: the dynamic sections are filled. */
 	return 0;
+}
+
+/*
+ * Appends a name to the contents of .dynstr and returns its offset.
+ */
+uint32_t
+lk_dynstr_add(
+	struct zc_buf *table,
+	const char *text)
+{
+	uint32_t offset;
+
+	/* The name starts where the table ends now. */
+	offset = (uint32_t)table->length;
+	zc_buf_puts(table, text);
+	zc_buf_putc(table, 0);
+
+	/* The offset the dynamic table and the symbols use. */
+	return offset;
 }
 
 /*
@@ -404,23 +427,6 @@ choose_dynamic_symbols(
 		*slot = symbol;
 		symbol->dynsym_index = (uint32_t)(ctx->dynsyms.count - 1U);
 	}
-}
-
-/* Appends a name to .dynstr and returns its offset. */
-static uint32_t
-add_dynstr(
-	struct zc_buf *table,
-	const char *text)
-{
-	uint32_t offset;
-
-	/* The name starts where the table ends now. */
-	offset = (uint32_t)table->length;
-	zc_buf_puts(table, text);
-	zc_buf_putc(table, 0);
-
-	/* The offset the dynamic table and the symbols use. */
-	return offset;
 }
 
 /* Returns the bucket count of .hash for a symbol count. */
@@ -1294,6 +1300,13 @@ put_dynamic_tags(
 			emit_dynamic_tag(ctx, place, &count, ZC_DT_PLTREL, ZC_DT_REL);
 		else
 			emit_dynamic_tag(ctx, place, &count, ZC_DT_PLTREL, ZC_DT_RELA);
+	}
+
+	/* The versions the object defines, and which of them each symbol has. */
+	if (ctx->versions != NULL) {
+		emit_dynamic_tag(ctx, place, &count, ZC_DT_VERSYM, ctx->s_versym->address);
+		emit_dynamic_tag(ctx, place, &count, ZC_DT_VERDEF, ctx->s_verdef->address);
+		emit_dynamic_tag(ctx, place, &count, ZC_DT_VERDEFNUM, lk_version_count(ctx));
 	}
 
 	/* The arrays of functions the loader runs. */

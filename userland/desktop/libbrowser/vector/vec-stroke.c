@@ -42,6 +42,13 @@
  */
 #define STROKE_COLLINEAR	1e-6
 
+/*
+ * How near the end of a contour, as a part of its length, the dashes stop.
+ * A pattern scaled to the contour's length ends short of it by the rounding
+ * of a float, and the dash that would start there is no longer than that.
+ */
+#define STROKE_DASH_END_SLACK	1e-6
+
 /* The most dash lengths after an odd list is repeated to an even one. */
 #define STROKE_DASH_LIST_MAX	(VEC_DASHES_MAX * 2)
 
@@ -354,8 +361,11 @@ stroke_check_style(
  * repeated to an even one, and the offset is reduced into one period of
  * the pattern (SVG 2 §13.5.7: a negative offset becomes sum - |offset|,
  * then the offset is taken modulo the sum).  The first dash is the first
- * index whose running sum reaches the offset, with the part of that entry
- * left after the offset.  A pattern whose lengths sum to 0 is no dashing.
+ * index whose running sum is beyond the offset, with the part of that entry
+ * left after the offset.  An entry that ends at the offset is used up, so
+ * that a stroke hidden by an offset of its own length leaves no cap at its
+ * start; an entry of no length there is still to come, and is a dot.  A
+ * pattern whose lengths sum to 0 is no dashing.
  */
 static void
 stroke_dash_prepare(
@@ -406,7 +416,7 @@ stroke_dash_prepare(
 	if (offset >= dashes->sum)
 		offset = 0.0;
 
-	/* Finds the first index whose running sum reaches the offset. */
+	/* Finds the first entry the offset does not use up. */
 	dashes->first_index = count - 1;
 	dashes->first_length = 0.0;
 	running = 0.0;
@@ -414,11 +424,19 @@ stroke_dash_prepare(
 	     i < count;
 	     i++) {
 		running += dashes->list[i];
-		if (running >= offset) {
-			dashes->first_index = i;
-			dashes->first_length = running - offset;
-			break;
-		}
+
+		/* Passes over an entry that ends before the offset. */
+		if (running < offset)
+			continue;
+
+		/* Passes over one that ends at the offset, unless it is a dot there. */
+		if (running == offset && dashes->list[i] > 0.0)
+			continue;
+
+		/* Starts with what the offset leaves of the entry. */
+		dashes->first_index = i;
+		dashes->first_length = running - offset;
+		break;
 	}
 
 	/* Marks the pattern in use. */
@@ -480,8 +498,8 @@ stroke_dash_next(
 			}
 			walk->position = piece_end;
 		} else {
-			/* Stops at the end of the contour. */
-			if (walk->position >= length) {
+			/* Stops at the end of the contour, which rounding can leave the position just short of. */
+			if (walk->position >= length * (1.0 - STROKE_DASH_END_SLACK)) {
 				walk->done = 1;
 				return 0;
 			}

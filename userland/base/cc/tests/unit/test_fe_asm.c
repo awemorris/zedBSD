@@ -8,7 +8,8 @@
 /*
  * Unit tests of the assembler text that C source carries: asm declarations
  * at file scope, asm labels on declarations, and the assembler's .incbin
- * directive that such text uses to embed a file.
+ * directive that such text uses to embed a file.  Also what the object says
+ * of a symbol that the unit only refers to.
  *
  * Every expectation is worked out by hand from the meaning of the
  * construct, not from the output of the tools: a file-scope asm text goes to
@@ -96,6 +97,7 @@ static void test_asm_label_errors(void);
 static void test_asm_label_after_use(void);
 static void test_asm_label_shared_name(void);
 static void test_asm_identifier_in_c(void);
+static void test_reference_visibility(void);
 static void test_ir_text_roundtrip(void);
 static void test_pie_link(void);
 static void test_fonts_compile(void);
@@ -940,6 +942,73 @@ test_asm_identifier_in_c(void)
 }
 
 /*
+ * Checks that a symbol the unit refers to and does not define carries the
+ * visibility its declarations ask for, wherever they stand.
+ *
+ * Expectations: the GNU C documentation of the visibility attribute (it may
+ * be put on an extern declaration) and [GABI] "Symbol Table" (st_other); gcc
+ * and clang give each of these symbols the same visibility.
+ */
+static void
+test_reference_visibility(void)
+{
+	static const struct {
+		const char *name;
+		unsigned char binding;
+		unsigned char visibility;
+	} expected[] = {
+		{ "in_block", ZC_STB_GLOBAL, ZC_STV_HIDDEN },
+		{ "after_name", ZC_STB_GLOBAL, ZC_STV_HIDDEN },
+		{ "in_file", ZC_STB_GLOBAL, ZC_STV_HIDDEN },
+		{ "called", ZC_STB_GLOBAL, ZC_STV_HIDDEN },
+		{ "guarded", ZC_STB_GLOBAL, ZC_STV_PROTECTED },
+		{ "maybe", ZC_STB_WEAK, ZC_STV_HIDDEN },
+		{ "pointed", ZC_STB_GLOBAL, ZC_STV_HIDDEN },
+		{ "added_later", ZC_STB_GLOBAL, ZC_STV_HIDDEN },
+		{ "plain", ZC_STB_GLOBAL, ZC_STV_DEFAULT }
+	};
+	struct built built;
+	const struct zc_obj_symbol *symbol;
+	uint32_t index;
+	size_t number;
+	int status;
+
+	status = built_make(&built,
+	                    "#define H __attribute__((visibility(\"hidden\")))\n"
+	                    "extern int in_file H, plain, added_later, pointed H, not_used H;\n"
+	                    "int *pointer = &pointed;\n"
+	                    "int f(void) {\n"
+	                    "H extern int in_block;\n"
+	                    "extern int after_name H, maybe H __attribute__((weak)), not_used_here H;\n"
+	                    "extern int guarded __attribute__((visibility(\"protected\")));\n"
+	                    "H int called(void);\n"
+	                    "return in_block + after_name + in_file + called() + guarded + maybe + added_later + plain;\n"
+	                    "}\n"
+	                    "int g(void) { extern int added_later H; return added_later; }\n",
+	                    0);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		for (number = 0; number < ZC_COUNTOF(expected); number++) {
+			index = zc_obj_find_symbol(&built.obj, expected[number].name);
+			CHECK(index != ZC_OBJ_NONE);
+			if (index == ZC_OBJ_NONE)
+				continue;
+
+			symbol = zc_obj_symbol_at(&built.obj, index);
+			CHECK_U64(symbol->section, ZC_OBJ_UNDEF);
+			CHECK_U64(symbol->binding, expected[number].binding);
+			CHECK_U64(symbol->visibility, expected[number].visibility);
+		}
+
+		/* A name that is declared and never used does not become a reference. */
+		zc_buf_putc(&built.text, 0);
+		CHECK(strstr((const char *)built.text.data, "not_used") == NULL);
+	}
+
+	built_free(&built);
+}
+
+/*
  * The IR text of a module with three file-scope asm texts is the same after
  * it is read back and printed again, and the texts are the ones written, with
  * the quote, the backslash, the tab and a byte of 0x80 and above kept.
@@ -1275,6 +1344,7 @@ main(void)
 	test_asm_label_after_use();
 	test_asm_label_shared_name();
 	test_asm_identifier_in_c();
+	test_reference_visibility();
 	test_ir_text_roundtrip();
 	test_pie_link();
 	test_fonts_compile();
