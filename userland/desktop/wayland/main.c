@@ -81,6 +81,8 @@ static int listen_socket(struct kwl_server *server);
 static void unlink_socket(struct kwl_server *server);
 static int accept_client(struct kwl_server *server);
 static void kwl_perf_report(struct kwl_server *server, uint64_t now);
+static void perf_forget(struct kwl_server *server, uint64_t now);
+static void perf_secret_note(struct kwl_server *server);
 static void perf_walk_report(const struct kwl_perf *perf, double per_ms);
 static void perf_walk_class(const struct kwl_perf *perf, double per_ms, const char *name, uint32_t lowest, uint32_t highest, unsigned quiet, unsigned replay);
 static int perf_cycles_order(const void *left, const void *right);
@@ -119,6 +121,7 @@ main(
 	int keymap_error;
 	int timers_error;
 	int cleanup_failed;
+	uint64_t frames;
 	int locked;
 	uint64_t step_start;
 
@@ -499,14 +502,17 @@ main(
 	/* The timers' lock and condition, once nothing arms them any more. */
 	kwl_timers_destroy(&server.timers);
 
+	/* The frames said leave out those given while a secret was typed. */
+	frames = kwl_log_count(server.frame, server.secret_frames);
+
 	/* A failed run ends with its line in the system log too, which the next session does not truncate. */
 	if (error != 0 || cleanup_failed) {
-		kwl_fatal("KWL EXIT frames=%llu error=%d cleanup_failed=%d pid=%ld input_events=%llu seat_events=%llu at_ms=%llu", (unsigned long long)server.frame, error, cleanup_failed, (long)getpid(), (unsigned long long)server.input_events, (unsigned long long)server.seat_events, (unsigned long long)kwl_milliseconds());
+		kwl_fatal("KWL EXIT frames=%llu error=%d cleanup_failed=%d pid=%ld input_events=%llu seat_events=%llu at_ms=%llu", (unsigned long long)frames, error, cleanup_failed, (long)getpid(), (unsigned long long)server.input_events, (unsigned long long)server.seat_events, (unsigned long long)kwl_milliseconds());
 		return 1;
 	}
 
 	/* An ordinary end's line, in the session's output only. */
-	printf("KWL EXIT frames=%llu error=%d cleanup_failed=%d pid=%ld input_events=%llu seat_events=%llu at_ms=%llu\n", (unsigned long long)server.frame, error, cleanup_failed, (long)getpid(), (unsigned long long)server.input_events, (unsigned long long)server.seat_events, (unsigned long long)kwl_milliseconds());
+	printf("KWL EXIT frames=%llu error=%d cleanup_failed=%d pid=%ld input_events=%llu seat_events=%llu at_ms=%llu\n", (unsigned long long)frames, error, cleanup_failed, (long)getpid(), (unsigned long long)server.input_events, (unsigned long long)server.seat_events, (unsigned long long)kwl_milliseconds());
 
 	/* Succeeded: the finite service run completed and every owned resource was retired. */
 	return 0;
@@ -2223,7 +2229,10 @@ timer_wakes(
 	UNUSED_PARAMETER(timer);
 }
 
-/* Prints the loop's timing every five seconds and starts a new window. */
+/*
+ * Prints the loop's timing every five seconds and starts a new window.  A
+ * window a secret was typed in is dropped instead, pass after pass.
+ */
 static void
 kwl_perf_report(
 	struct kwl_server *server,
@@ -2239,8 +2248,14 @@ kwl_perf_report(
 	double main_other;
 	double per_ms;
 
-	/* The first call starts the window. */
+	/* Nothing of a pass a secret was typed in is reported or carried on: its counts would tell how much was typed. */
 	perf = &server->perf;
+	if (perf->secret) {
+		perf_forget(server, now);
+		return;
+	}
+
+	/* The first call starts the window. */
 	if (perf->window_start_ms == 0) {
 		perf->window_start_ms = now;
 		perf->window_start_cycles = kwl_cycles();
@@ -2391,6 +2406,34 @@ kwl_perf_report(
 	memset(perf, 0, sizeof(*perf));
 	perf->window_start_ms = now;
 	perf->window_start_cycles = kwl_cycles();
+}
+
+/*
+ * Drops the window's counts, those of the other parts too (the timers, the
+ * cursor, the devices' and the headless and bridge's threads), and starts a
+ * new window: the first line after a secret counts nothing from it.
+ */
+static void
+perf_forget(
+	struct kwl_server *server,
+	uint64_t now)
+{
+	struct kwl_cursor_stats stats;
+
+	/* The cursor thread's counts are taken and thrown away. */
+	if (server->threads_prepared)
+		kwl_cursor_box_take_stats(&server->cursor_box, &stats);
+
+	/* The counts the other parts keep, said by their own lines. */
+	kwl_timers_forget(&server->timers);
+	kwl_io_forget_wakes(server);
+	kwl_bridge_forget(server);
+	kwl_rdp_forget(server);
+
+	/* The window starts anew. */
+	memset(&server->perf, 0, sizeof(server->perf));
+	server->perf.window_start_ms = now;
+	server->perf.window_start_cycles = kwl_cycles();
 }
 
 /*
@@ -2619,6 +2662,9 @@ static void
 perf_pass_begin(
 	struct kwl_server *server)
 {
+	/* A pass that begins while a secret is typed marks its window. */
+	perf_secret_note(server);
+
 	/* The sums the pass's own parts are measured from. */
 	perf_parts_take(&server->perf, &server->perf.pass_start);
 	server->perf.pass_start_us = kwl_microseconds();
@@ -2648,6 +2694,9 @@ perf_pass_end(
 	uint64_t parts;
 	uint64_t other;
 
+	/* A secret that began during the pass marks its window too. */
+	perf_secret_note(server);
+
 	/* The pass's work for the window. */
 	perf = &server->perf;
 	if (cycles > perf->pass_max_cycles)
@@ -2663,6 +2712,8 @@ perf_pass_end(
 	if (ended_us > perf->pass_start_us)
 		pass_us = ended_us - perf->pass_start_us;
 	if (pass_us < 33300U || perf->slow_pass_lines >= KWL_PERF_SLOW_PASSES)
+		return;
+	if (perf->secret)
 		return;
 	perf->slow_pass_lines++;
 
@@ -2695,7 +2746,19 @@ perf_pass_end(
 	    (unsigned long long)perf_part_us(now.draw_cycles - start->draw_cycles, cycles, pass_us),
 	    (unsigned long long)perf_part_us(perf->pass_walk_cycles, cycles, pass_us),
 	    (unsigned long long)perf_part_us(perf->pass_vk_outside_cycles, cycles, pass_us),
-	    (unsigned long long)server->frame);
+	    (unsigned long long)kwl_log_count(server->frame, server->secret_frames));
+}
+
+/* Marks the window when a secret is typed now; the mark stays until the window is dropped. */
+static void
+perf_secret_note(
+	struct kwl_server *server)
+{
+	int secret;
+
+	secret = kwl_input_secret(server);
+	if (secret)
+		server->perf.secret = 1U;
 }
 
 /* Copies the window's sums of the event loop's parts. */

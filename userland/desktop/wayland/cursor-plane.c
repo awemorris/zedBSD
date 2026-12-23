@@ -408,6 +408,8 @@ kwl_cursor_plane_update(
 	int32_t hotspot_y;
 	unsigned failed;
 	unsigned shown;
+	int quiet;
+	int hidden;
 	int fixed;
 	int ready;
 	int state;
@@ -417,9 +419,15 @@ kwl_cursor_plane_update(
 		return;
 	plane = &server->compose->cursor_plane;
 
+	/* What the cursor thread's log may say now (input-secret.c). */
+	quiet = kwl_input_secret(server);
+	hidden = kwl_pointer_hidden(server);
+
 	/* A failed thread has stopped presenting: the plane closes, and frames draw the cursor. */
 	pthread_mutex_lock(&server->cursor_box.lock);
 
+	server->cursor_box.log_quiet = (unsigned)quiet;
+	server->cursor_box.place_hidden = (unsigned)hidden;
 	failed = server->cursor_box.failed;
 
 	pthread_mutex_unlock(&server->cursor_box.lock);
