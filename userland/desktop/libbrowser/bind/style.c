@@ -272,6 +272,7 @@ static int style_canonical_decoration_line(struct vm_realm *realm, const struct 
 static int style_canonical_filter(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_shadow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_shape(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_color_url(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_case(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_grid_empty_lines(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_grid_auto_flow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
@@ -2985,6 +2986,7 @@ style_canonical_value(
 		style_canonical_filter,
 		style_canonical_shadow,
 		style_canonical_shape,
+		style_canonical_color_url,
 		style_canonical_case,
 	};
 	struct vm_cell *root;
@@ -3008,6 +3010,77 @@ style_canonical_value(
 		root = &(*out)->cell;
 	}
 	vm_heap_remove_root(realm->heap, &root);
+	return status;
+}
+
+/* Whether a value has a hex color, or the name url(, rgb, hsl or -set( in any letter case. */
+static int
+style_value_may_have_color_url(const struct vm_string *value)
+{
+	static const char *const names[] = { "url(", "rgb", "hsl", "-set(" };
+	uint32_t index;
+	uint32_t at;
+	uint32_t length;
+	uint16_t unit;
+	uint16_t other;
+	size_t name;
+
+	for (index = 0; index < value->length; index++) {
+		unit = vm_string_at(value, index);
+		if (unit == '#')
+			return 1;
+		if (unit >= 'A' && unit <= 'Z')
+			unit = (uint16_t)(unit + ('a' - 'A'));
+		for (name = 0; name < sizeof(names) / sizeof(names[0]); name++) {
+			if (unit != (uint16_t)names[name][0])
+				continue;
+			length = (uint32_t)strlen(names[name]);
+			if (index + length > value->length)
+				continue;
+			for (at = 1; at < length; at++) {
+				other = vm_string_at(value, index + at);
+				if (other >= 'A' && other <= 'Z')
+					other = (uint16_t)(other + ('a' - 'A'));
+				if (other != (uint16_t)names[name][at])
+					break;
+			}
+			if (at == length)
+				return 1;
+		}
+	}
+	return 0;
+}
+
+/* Writes the colors of a value as rgb() or rgba() and its addresses as quoted url()s, as other browsers serialize them. */
+static int
+style_canonical_color_url(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	struct wb_units source;
+	struct wb_units canonical;
+	int handled;
+	int status;
+
+	/* Only a hex color, a color function or an address can change. */
+	(void)name;
+	*out = value;
+	if (!style_value_may_have_color_url(value))
+		return 0;
+	wb_units_init(&source);
+	wb_units_init(&canonical);
+	status = vm_string_append_units(value, &source);
+	if (status == 0)
+		status = css_color_url_serialize(source.data, source.length, &canonical, &handled);
+	if (status == 0 && handled) {
+		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		if (*out == NULL)
+			status = ENOMEM;
+	}
+	wb_units_release(&canonical);
+	wb_units_release(&source);
 	return status;
 }
 
