@@ -18,6 +18,8 @@
 
 #include "files.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1170,7 +1172,6 @@ fm_input_location_go(
 {
 	struct fm_location location;
 	struct stat status;
-	char message[FM_PATH_MAX + 32];
 	size_t length;
 	int folder;
 	int error;
@@ -1196,8 +1197,7 @@ fm_input_location_go(
 	if (error == 0)
 		folder = S_ISDIR(status.st_mode);
 	if (folder == 0) {
-		snprintf(message, sizeof(message), "No folder at %s", location.path);
-		fm_ui_message(app, message);
+		fm_ui_message_typed(app, "No folder at ", location.path, "");
 		return;
 	}
 
@@ -1712,15 +1712,20 @@ input_suggest(
 	int written;
 	int differs;
 	int is_folder;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* A new list, empty until the folders are found. */
 	app->suggest_count = 0;
 	app->suggest_serial++;
 
+	/* What the log lines say of the typed path: the path only when asked for. */
+	said = typed_log_text(room, app->location.text);
+
 	/* The folder of the typed path and the start of the names (no slash: nothing to suggest). */
 	slash = strrchr(app->location.text, '/');
 	if (slash == NULL) {
-		fm_log("LOCATION suggest text=%s count=0", app->location.text);
+		fm_log("LOCATION suggest text=%s count=0", said);
 		return;
 	}
 	(void)snprintf(typed_folder, sizeof(typed_folder), "%.*s", (int)(slash - app->location.text + 1), app->location.text);
@@ -1734,14 +1739,14 @@ input_suggest(
 		written = snprintf(folder, sizeof(folder), "%s", typed_folder);
 	}
 	if (written < 0 || (size_t)written >= sizeof(folder)) {
-		fm_log("LOCATION suggest text=%s count=0", app->location.text);
+		fm_log("LOCATION suggest text=%s count=0", said);
 		return;
 	}
 
 	/* The folder's entries; one that cannot be read suggests nothing. */
 	directory = opendir(folder);
 	if (directory == NULL) {
-		fm_log("LOCATION suggest text=%s count=0", app->location.text);
+		fm_log("LOCATION suggest text=%s count=0", said);
 		return;
 	}
 
@@ -1779,7 +1784,7 @@ input_suggest(
 	(void)closedir(directory);
 
 	/* The log line the tests read. */
-	fm_log("LOCATION suggest text=%s count=%d", app->location.text, app->suggest_count);
+	fm_log("LOCATION suggest text=%s count=%d", said, app->suggest_count);
 }
 
 /* Tells whether an entry of a folder is a folder, or a link to one; its type when the folder gives it, else from stat. */

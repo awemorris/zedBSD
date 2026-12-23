@@ -296,6 +296,38 @@ __pthread_cancel_enabled(
 }
 
 /*
+ * Reports whether a wait for a child may end on a cancellation: another thread
+ * may exist to cancel the caller, and the caller has cancellation enabled.
+ *
+ * Unlike __pthread_cancel_enabled() it registers no thread, since waitpid() may
+ * be called from a signal handler and in a program of one thread.
+ */
+int
+__pthread_wait_cancelable(
+	void)
+{
+	struct pthread_tcb *tcb;
+	uint32_t created;
+
+	/* Before the first pthread_create() no other thread can cancel the caller. */
+	created = __atomic_load_n(&threads_created, __ATOMIC_ACQUIRE);
+	if (created == 0U)
+		return 0;
+
+	/* A thread the library does not know cannot be cancelled. */
+	tcb = self_tcb();
+	if (tcb == NULL)
+		return 0;
+
+	/* A caller which disabled cancellation must not see the wait end for it. */
+	if (tcb->cancel_state != PTHREAD_CANCEL_ENABLE)
+		return 0;
+
+	/* Succeeded: the wait may end on a cancellation. */
+	return 1;
+}
+
+/*
  * Finds the calling thread's robust list head, registering it first.
  *
  * The kernel walks the list when the thread ends, so the head must be

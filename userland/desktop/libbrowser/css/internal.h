@@ -237,6 +237,8 @@ enum css_declared_unit {
 	CSS_DUNIT_CALC,
 	CSS_DUNIT_CQW,
 	CSS_DUNIT_CQH,
+	CSS_DUNIT_CQMIN,
+	CSS_DUNIT_CQMAX,
 	CSS_DUNIT_LH,
 	CSS_DUNIT_RLH,
 	CSS_DUNIT_VI,
@@ -588,6 +590,10 @@ enum css_property {
 	CSS_PROP_SVG_R,
 	CSS_PROP_SVG_RX,
 	CSS_PROP_SVG_RY,
+	/* CSS Scroll Snap: the axis and strictness of a scroll container, and where each box snaps and whether it may be passed. */
+	CSS_PROP_SCROLL_SNAP_TYPE,
+	CSS_PROP_SCROLL_SNAP_ALIGN,
+	CSS_PROP_SCROLL_SNAP_STOP,
 	CSS_PROP_COUNT
 };
 
@@ -686,6 +692,8 @@ struct css_calc_sum {
 	float vmax;
 	float cqw;
 	float cqh;
+	float cqmin;
+	float cqmax;
 	const struct css_calc *nested;
 	float nested_factor;
 };

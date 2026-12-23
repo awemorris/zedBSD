@@ -157,9 +157,10 @@ static unsigned char *row_bytes(const struct row *row, size_t *length);
 static int feed(struct reading *reading, const unsigned char *bytes, size_t length, size_t first, size_t step, int headless);
 static int check(const struct row *row, const char *way, const struct reading *reading);
 static int check_body(const struct row *row, const unsigned char *bytes, size_t length);
+static int reused(void);
 static int work(void);
 
-/* Checks every row the three ways, and the work of a long response. */
+/* Checks every row the three ways, a response parsed after another, and the work of a long response. */
 int
 main(void)
 {
@@ -213,6 +214,9 @@ main(void)
 	}
 
 	wb_buffer_release(&reading.raw);
+
+	/* A redirect's response leaves nothing in the one parsed after it. */
+	failures += reused();
 
 	/* A long response fed a byte at a time is walked once. */
 	failures += work();
@@ -398,6 +402,50 @@ check_body(
 	wb_buffer_release(&location);
 	net_response_release(&response);
 	return differs;
+}
+
+/* Parses a redirect's response and then the final one into the same response; 1 when something of the first is left. */
+static int
+reused(void)
+{
+	static const char first[] = "HTTP/1.1 302 Found\r\nLocation: /b\r\nContent-Type: text/html\r\nETag: \"a\"\r\nCache-Control: no-store, no-cache, max-age=9\r\nContent-Length: 5\r\n\r\nmoved";
+	static const char second[] = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nlast";
+	struct net_response response;
+	struct wb_buffer raw;
+	struct wb_buffer location;
+	struct net_url url;
+	int error;
+	int left;
+
+	/* The two responses, as one fetch that follows a redirect parses them. */
+	net_response_init(&response);
+	wb_buffer_init(&raw);
+	wb_buffer_init(&location);
+	error = net_url_parse("http://127.0.0.1/", strlen("http://127.0.0.1/"), NULL, &url);
+	if (error != 0)
+		return 1;
+	error = wb_buffer_append(&raw, first, strlen(first));
+	if (error == 0)
+		error = net_http_parse_response(NULL, &url, 0, &raw, &response, &location);
+	wb_buffer_clear(&raw);
+	if (error == 0)
+		error = wb_buffer_append(&raw, second, strlen(second));
+	if (error == 0)
+		error = net_http_parse_response(NULL, &url, 0, &raw, &response, &location);
+
+	/* Only the second one's body and nothing its headers did not say. */
+	left = error != 0 || response.status != 200 || response.body.length != 4U || memcmp(response.body.data, "last", 4U) != 0;
+	if (!left)
+		left = response.content_type.length != 0 || response.etag.length != 0 || response.no_store != 0 || response.no_cache != 0 || response.max_age != -1;
+	if (left)
+		printf("reused response: error %d, status %d, body of %zu bytes, type of %zu, max_age %ld\n", error, response.status, response.body.length, response.content_type.length, response.max_age);
+
+	/* What the parses made. */
+	net_url_release(&url);
+	wb_buffer_release(&raw);
+	wb_buffer_release(&location);
+	net_response_release(&response);
+	return left;
 }
 
 /* A response of many chunks, a byte at a time, within a second: nothing is walked twice; 1 when it takes longer. */

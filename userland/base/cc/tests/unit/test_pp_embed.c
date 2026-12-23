@@ -1144,15 +1144,15 @@ test_va_opt(void)
 	run_standard(PP_STD_C23, "#define SV(...) #__VA_OPT__(a) __VA_OPT__(b) c\nSV(1)\n", &result);
 	CHECK_U64(result.system_tokens, 0);
 
-	/* No variable arguments at all is fine from C23 on, and a warning before (the argument for the ... is missing). */
+	/* No variable arguments at all is fine from C23 on, and before it only -pedantic speaks of the missing argument for the .... */
 	run_standard(PP_STD_C23, "#define G(X, ...) X\nG(a)\n", &result);
 	expect_text(&result, "a", 0);
 	CHECK_U64(result.warnings, 0);
 	run_standard(PP_STD_C17, "#define G(X, ...) X\nG(a)\n", &result);
 	expect_text(&result, "a", 0);
-	CHECK_U64(result.warnings, 1);
+	CHECK_U64(result.warnings, 0);
 	run_standard(PP_STD_C11, "#define G(X, ...) X\nG(a)\n", &result);
-	CHECK_U64(result.warnings, 1);
+	CHECK_U64(result.warnings, 0);
 	run_standard(PP_STD_C23, "#define G(X, ...) f(0, X __VA_OPT__(,) __VA_ARGS__)\nG(a) G(a, 1)\n", &result);
 	expect_text(&result, "f ( 0 , a ) f ( 0 , a , 1 )", 0);
 	CHECK_U64(result.warnings, 0);

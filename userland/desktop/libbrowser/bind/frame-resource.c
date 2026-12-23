@@ -178,6 +178,21 @@ bind_window_set_referrer_policy(
 		window->document->referrer_policy = policy;
 }
 
+/* Keeps the Last-Modified time of the response the document of window came from, in seconds since 1970. */
+void
+bind_document_set_last_modified(
+	struct bind_window *window,
+	int64_t seconds)
+{
+	/* A window without a document keeps nothing. */
+	if (window == NULL || window->document == NULL)
+		return;
+
+	/* The document's time is in milliseconds, as Date's. */
+	window->document->last_modified = (double)seconds * 1000.0;
+	window->document->last_modified_known = 1;
+}
+
 /* Sets the HTTP status code of the response the document of window came from (0: not from an HTTP response). */
 void
 bind_window_set_response_status(
@@ -477,6 +492,8 @@ bind_frame_install(
 		host.child_document_size = parent->host.child_document_size;
 		host.child_containers_sync = parent->host.child_containers_sync;
 		host.child_scroll_to = parent->host.child_scroll_to;
+		host.snap_place = parent->host.snap_place;
+		host.scroll_rest = parent->host.scroll_rest;
 		host.pointer_capture = parent->host.pointer_capture;
 		host.frame_count = parent->host.frame_count;
 

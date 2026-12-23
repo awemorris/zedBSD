@@ -2367,6 +2367,19 @@ run_random_bytes(
 			if (!equal)
 				same = 0;
 		}
+		/*
+		 * An exchange with the accumulator is encoded short: its operands swap,
+		 * and one with itself is a nop, except the 32-bit one, which clears the
+		 * upper half of rax.
+		 */
+		if (!same && status == 0 && strncmp(first.mnemonic, "xchg", 4) == 0 && first.lock == second.lock && first.operand_count == 2) {
+			if (strcmp(second.mnemonic, first.mnemonic) == 0 && second.operand_count == 2 &&
+			    operands_equal(&first.op[0], &second.op[1], RK_I64) && operands_equal(&first.op[1], &second.op[0], RK_I64))
+				same = 1;
+			if (strcmp(second.mnemonic, "nop") == 0 && second.operand_count == 0 && strcmp(first.mnemonic, "xchgl") != 0 &&
+			    operands_equal(&first.op[0], &first.op[1], RK_I64))
+				same = 1;
+		}
 		if (same)
 			continue;
 

@@ -207,6 +207,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/computed.c \
 	$(LIBBROWSER_DIR)/bind/exception.c \
 	$(LIBBROWSER_DIR)/bind/node.c \
+	$(LIBBROWSER_DIR)/bind/node-compare.c \
 	$(LIBBROWSER_DIR)/bind/cloning.c \
 	$(LIBBROWSER_DIR)/bind/insertion.c \
 	$(LIBBROWSER_DIR)/bind/mixin.c \
@@ -284,6 +285,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/network.c \
 	$(LIBBROWSER_DIR)/page/input.c \
 	$(LIBBROWSER_DIR)/page/pointer.c \
+	$(LIBBROWSER_DIR)/page/snap.c \
 	$(LIBBROWSER_DIR)/page/form.c \
 	$(LIBBROWSER_DIR)/page/clipboard.c \
 	$(LIBBROWSER_DIR)/page/watch.c \
@@ -340,6 +342,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/layout/shape.c \
 	$(LIBBROWSER_DIR)/layout/position.c \
 	$(LIBBROWSER_DIR)/layout/scroll.c \
+	$(LIBBROWSER_DIR)/layout/snap.c \
 	$(LIBBROWSER_DIR)/layout/sticky.c \
 	$(LIBBROWSER_DIR)/layout/pin.c \
 	$(LIBBROWSER_DIR)/layout/replaced.c \

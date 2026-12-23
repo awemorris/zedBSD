@@ -18,18 +18,25 @@ static int option_default_set(struct vm_realm *realm, vm_value receiver, const v
 static int option_selected_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int option_selected_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int option_index_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int select_length_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int select_length_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int select_item(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 
 /* A select exposes its traced SameObject native options wrapper. */
 static const struct bind_attribute select_attributes[] = {
     {"options", bind_select_options, NULL},
     {"selectedIndex", bind_select_index_get, bind_select_index_set},
     {"form", bind_select_form_get, NULL},
+    {"labels", bind_select_labels_get, NULL},
+    {"length", select_length_get, select_length_set},
+    {"selectedOptions", bind_select_selected_options, NULL},
     {NULL, NULL, NULL}};
 
 /* Typed addition leaves option selectedness and mutable collection setters to their own increment. */
 static const struct bind_operation select_operations[] = {
     {"add", 1, bind_select_add},
     {"remove", 0, bind_select_remove},
+    {"item", 1, select_item},
     {NULL, 0, NULL}};
 
 /* Owned selection remains distinct from the independently reflected default attribute. */
@@ -978,6 +985,101 @@ bind_select_index_set(
 	select_unroot(realm->heap, roots, 2);
 
 	/* Succeeded: current owned selection is published and both temporary root slots are released. */
+	return 0;
+}
+
+/* Reports the number of options in a select's list (length). */
+static int
+select_length_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *select;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The list's current members. */
+	status = select_this(realm, receiver, DOM_TAG_SELECT, &select);
+	if (status != 0)
+		return status;
+	status = bind_select_length(realm, select, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the length. */
+	return 0;
+}
+
+/* Sets the length of a select's list, as its options collection's length setter does. */
+static int
+select_length_set(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *select;
+	int status;
+
+	/* The receiver is a select. */
+	*result = VM_VALUE_UNDEFINED;
+	status = select_this(realm, receiver, DOM_TAG_SELECT, &select);
+	if (status != 0)
+		return status;
+	status = bind_select_length_set(realm, &select->node, js_argument(args, count, 0));
+	return status;
+}
+
+/* Reports the option at an index of a select's list, or null (item). */
+static int
+select_item(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *select;
+	struct dom_node *option;
+	struct vm_cell *roots[1];
+	uint32_t index;
+	int status;
+
+	/* The receiver, and the index. */
+	status = select_this(realm, receiver, DOM_TAG_SELECT, &select);
+	if (status != 0)
+		return status;
+	if (count < 1U) {
+		status = vm_throw_type_error(realm, "Failed to execute 'item' on 'HTMLSelectElement': 1 argument required, but only 0 present.");
+		return status;
+	}
+
+	/* The select is kept while valueOf can run script. */
+	roots[0] = &select->node.cell;
+	status = vm_heap_add_root(realm->heap, &roots[0]);
+	if (status != 0)
+		return status;
+	status = vm_to_uint32(realm, args[0], &index);
+	if (status != 0) {
+		select_unroot(realm->heap, roots, 1);
+		return status;
+	}
+	*result = VM_VALUE_NULL;
+	option = NULL;
+	status = bind_select_option(realm, select, index, &option);
+	if (status == 0 && option != NULL)
+		status = bind_wrap(NULL, option, result);
+	select_unroot(realm->heap, roots, 1);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the option, or null past the end. */
 	return 0;
 }
 

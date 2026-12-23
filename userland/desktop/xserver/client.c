@@ -20,6 +20,7 @@
  */
 
 #include "userland/desktop/xserver/internal.h"
+#include "userland/desktop/typed-log.h"
 
 #include <errno.h>
 #include <stdarg.h>
@@ -1177,6 +1178,8 @@ server_report_history(
 	unsigned count;
 	unsigned slot;
 	size_t byte;
+	size_t limit;
+	int shown;
 
 	/* The ring, from the oldest entry. */
 	for (count = 0U; count < X11_HISTORY; count++) {
@@ -1187,10 +1190,18 @@ server_report_history(
 			(unsigned)client->history_sequence[slot]);
 	}
 
-	/* The held bytes' head, three characters a byte after the line's head. */
+	/*
+	 * The held bytes' head, three characters a byte after the line's head.
+	 * Past the opcode they may be a text the client draws or keeps, so
+	 * only the opcode is said unless the texts are asked for.
+	 */
+	limit = 1U;
+	shown = typed_log_shown();
+	if (shown)
+		limit = SERVER_HELD_BYTES;
 	memcpy(held, SERVER_HELD_HEAD, sizeof(SERVER_HELD_HEAD));
 	used = sizeof(SERVER_HELD_HEAD) - 1U;
-	for (byte = 0U; byte < client->used && byte < SERVER_HELD_BYTES; byte++) {
+	for (byte = 0U; byte < client->used && byte < limit; byte++) {
 		(void)snprintf(held + used, sizeof(held) - used, " %02x", (unsigned)client->input[byte]);
 		used += 3U;
 	}

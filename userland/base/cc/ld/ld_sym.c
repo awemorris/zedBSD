@@ -11,6 +11,11 @@
  * undefined references until nothing more is pulled, common symbols
  * allocated, the linker's own symbols defined when referenced, and the
  * undefined and export checks after the relocation scan.
+ *
+ * The archives named before a shared object are searched before that object's
+ * symbols are added, so that of an archive and a shared object that define a
+ * name, the one named first gives it.  Every archive is searched once more when
+ * every input has been read.
  */
 
 #include <stdlib.h>
@@ -124,6 +129,9 @@ lk_symbols_add_file(
 		return 0;
 	}
 
+	/* An object may bring new references, so the archives have to be searched again. */
+	ctx->archives_searched = 0;
+
 	/* Discards the members of COMDAT groups an earlier file kept, before their symbols are read. */
 	status = apply_comdat(ctx, file);
 	if (status != 0)
@@ -198,10 +206,33 @@ lk_symbols_add_file(
 }
 
 /*
- * Loads archive members that define a strongly referenced undefined symbol, again and again until none is loaded (every archive is one group).
+ * Loads the archive members that are still wanted when every input has been read, and settles the names whose definitions went with dropped groups.
  */
 int
 lk_resolve_archives(
+	struct lk_ctx *ctx)
+{
+	int status;
+
+	/* Searches all the archives as one group, for the names that are still wanted. */
+	status = lk_search_archives(ctx);
+
+	/* No further definition can come now. */
+	settle_dropped(ctx);
+
+	/* Reports a duplicate or damage found while loading members. */
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: no member defines a name that is still strongly referenced and undefined. */
+	return 0;
+}
+
+/*
+ * Loads, from the archives read so far, the members that define a strongly referenced undefined symbol, again and again until none is loaded (every archive is one group).
+ */
+int
+lk_search_archives(
 	struct lk_ctx *ctx)
 {
 	struct lk_archive *archive;
@@ -209,43 +240,54 @@ lk_resolve_archives(
 	size_t archive_index;
 	size_t member;
 	int loaded;
+	int again;
 	int needed;
 	int status;
 	int failed;
 
-	/* Passes over every archive in command order until a pass loads nothing: a loaded member can refer to a member before it or in another archive. */
+	/* Nothing was added since the last search, so the archives have nothing more to give. */
+	if (ctx->archives_searched != 0)
+		return 0;
+
+	/* Passes over every archive in command order until a pass loads nothing: a loaded member can refer to a member of an archive before its own. */
 	failed = 0;
 	do {
 		loaded = 0;
 		for (archive_index = 0; archive_index < ctx->archives.count; archive_index++) {
 			archive = *(struct lk_archive **)zc_vec_at(&ctx->archives, archive_index);
 
-			/* Members are looked at in archive order, so the order they are loaded in is fixed. */
-			for (member = 0; member < archive->member_count; member++) {
-				entry = &archive->members[member];
-				if (entry->loaded != 0 || entry->object == NULL)
-					continue;
+			/* Searches one archive until it gives nothing more, so that what its members ask for comes from it before a later archive. */
+			do {
+				again = 0;
 
-				/* Loads the member that defines a name some file needs. */
-				needed = member_is_needed(ctx, archive, member);
-				if (needed == 0)
-					continue;
-				status = lk_load_archive_member(ctx, archive, member);
-				if (status != 0)
-					failed = 1;
-				loaded = 1;
-			}
+				/* Members are looked at in archive order, so the order they are loaded in is fixed. */
+				for (member = 0; member < archive->member_count; member++) {
+					entry = &archive->members[member];
+					if (entry->loaded != 0 || entry->object == NULL)
+						continue;
+
+					/* Loads the member that defines a name some file needs. */
+					needed = member_is_needed(ctx, archive, member);
+					if (needed == 0)
+						continue;
+					status = lk_load_archive_member(ctx, archive, member);
+					if (status != 0)
+						failed = 1;
+					loaded = 1;
+					again = 1;
+				}
+			} while (again != 0);
 		}
 	} while (loaded != 0);
 
-	/* No further definition can come now. */
-	settle_dropped(ctx);
+	/* Until an object or an archive is added, another search would take nothing. */
+	ctx->archives_searched = 1;
 
 	/* Reports a duplicate or damage found while loading members. */
 	if (failed != 0)
 		return -1;
 
-	/* Succeeded: no member defines a name that is still strongly referenced and undefined. */
+	/* Succeeded: no member of an archive read so far defines a name that is wanted. */
 	return 0;
 }
 

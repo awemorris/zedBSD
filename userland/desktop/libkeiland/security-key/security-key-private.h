@@ -58,6 +58,8 @@
 
 /* How often a cancel is sent again to a key whose command has not ended after it. */
 #define SK_CANCEL_RETRY_MS	20U
+/* How long the answer to the CANCEL of a command out of time is waited for. */
+#define SK_CANCEL_MS		300U
 
 /* The CTAP2 statuses the operation acts on besides ctap2.h's. */
 #define SK_CTAP2_UNSUPPORTED_ALGORITHM	0x26U

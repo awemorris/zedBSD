@@ -512,6 +512,59 @@ page_policy_attachment(
 }
 
 /*
+ * Tells whether a response's header lines forbid telling its type from its bytes: the first
+ * X-Content-Type-Options header whose value, up to its first comma, is nosniff.
+ */
+int
+page_policy_nosniff(
+	const char *headers,
+	size_t headers_length)
+{
+	const char *cursor;
+	const char *end;
+	const char *name;
+	const char *value;
+	const char *token;
+	const char *token_end;
+	const char *comma;
+	size_t name_length;
+	size_t value_length;
+	int found;
+	int same;
+
+	/* A response with no header forbids nothing. */
+	if (headers == NULL || headers_length == 0)
+		return 0;
+
+	/* Goes header by header to the first one that says anything. */
+	cursor = headers;
+	end = headers + headers_length;
+	for (;;) {
+		found = policy_header_next(&cursor, end, &name, &name_length, &value, &value_length);
+		if (!found)
+			break;
+		same = policy_equal(name, name_length, "x-content-type-options");
+		if (!same)
+			continue;
+
+		/* The value's first part, before a comma, is the one that counts. */
+		token = value;
+		token_end = value + value_length;
+		comma = memchr(token, ',', value_length);
+		if (comma != NULL)
+			token_end = comma;
+		policy_trim(&token, &token_end, 0);
+		same = policy_equal(token, (size_t)(token_end - token), "nosniff");
+
+		/* Succeeded: the first such header alone decides. */
+		return same;
+	}
+
+	/* No header forbade it. */
+	return 0;
+}
+
+/*
  * Gives a document's window the Content-Security-Policies its response's headers carry, the referrer policy its
  * Referrer-Policy headers give (the last known token of all of them), what its Permissions-Policy headers declare,
  * and the declarative refresh of its first Refresh header.
@@ -540,6 +593,8 @@ page_policy_install(
 	int referrer;
 	int refreshed;
 	int found;
+	int64_t modified;
+	int dated;
 	int error;
 
 	/* The status code of an HTTP response (another scheme's answer has none, though the loader may say 200). */
@@ -582,6 +637,13 @@ page_policy_install(
 				error = wb_buffer_append(&declared, value, value_length);
 			continue;
 		}
+		if (policy_equal(name, name_length, "last-modified")) {
+			/* A date of another form leaves the document without one. */
+			dated = page_http_date(value, value_length, &modified);
+			if (dated)
+				bind_document_set_last_modified(window, modified);
+			continue;
+		}
 		report_only = 0;
 		if (policy_equal(name, name_length, "content-security-policy-report-only"))
 			report_only = 1;
@@ -611,16 +673,15 @@ page_policy_install(
  * Gives a scan of a document the Content-Security-Policies its response's headers enforce, before the page that will
  * check them is made, and what 'self' stands for in a <meta> one.
  *
- * url is the response's URL and opaque whether its headers sandbox it into an opaque origin; headers is its header
- * lines.  'self' is decided as the document's own policies decide it.  Returns 0, or ENOMEM.
+ * url is the response's URL and headers its header lines.  'self' is decided as the document's own policies decide
+ * it (a sandbox does not change it).  Returns 0, or ENOMEM.
  */
 int
 page_scan_policy(
 	struct page_scan *scan,
 	const char *headers,
 	size_t headers_length,
-	const char *url,
-	int opaque)
+	const char *url)
 {
 	struct bind_origin origin;
 	struct net_url parsed;
@@ -634,16 +695,16 @@ page_scan_policy(
 	int same;
 	int error;
 
-	/* 'self' of a meta policy: the document's origin, the URL of a local file, none for an opaque origin. */
+	/* 'self' of a meta policy: the origin of the response's URL, or the URL of a local file. */
 	memset(&parsed, 0, sizeof(parsed));
 	self = NULL;
 	error = net_url_parse(url, strlen(url), NULL, &parsed);
-	if (error == 0 && !opaque)
+	if (error == 0)
 		error = bind_origin_of_url(&parsed, &origin);
 	net_url_release(&parsed);
 	if (error == ENOMEM)
 		return ENOMEM;
-	if (error == 0 && !opaque) {
+	if (error == 0) {
 		if (origin.kind == BIND_ORIGIN_TUPLE)
 			self = origin.text;
 		else if (origin.kind == BIND_ORIGIN_FILE)

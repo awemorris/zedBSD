@@ -4,10 +4,11 @@
 # SPDX-License-Identifier: Zlib
 
 #
-# Builds noct on zedBSD itself, without CMake, with the system's make and cc
-# (or another cc given as CC).  The image's package is built by Makefile with
-# CMake; this file builds the same program with the same options:
-# the source lists and the definitions below follow CMakeLists.txt for the
+# Builds noct without CMake, with the system's make and cc (or another cc
+# given as CC).  Makefile builds the image's package with CMake, or with this
+# file on a system without it (NOCT_BUILDER), and gives it the package's
+# compile flags then.  Both build the same program with the same options: the
+# source lists and the definitions below follow CMakeLists.txt for the
 # -D options that Makefile passes to cmake, and must be kept in step with them
 # when the noct tree is updated.
 #

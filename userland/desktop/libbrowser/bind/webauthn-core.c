@@ -671,6 +671,8 @@ webauthn_policy_word(
 	struct webauthn_bytes text;
 	struct webauthn_bytes origin;
 	const char *word;
+	const char *quoted;
+	const char *mark;
 	int star;
 	int self;
 	int wildcard;
@@ -696,11 +698,21 @@ webauthn_policy_word(
 			error = webauthn_bytes_append(words, word, strlen(word));
 	}
 
-	/* A string is a URL, whose origin it says, or an origin with a wildcard host. */
+	/* A string is a URL, whose origin it says, or an origin with a wildcard host; an empty one has no bytes of its own. */
 	if (error == 0 && words != NULL && kind == WEBAUTHN_ITEM_STRING) {
-		wildcard = webauthn_policy_wildcard((const char *)text.data, text.length, words);
+		quoted = "";
+		if (text.length != 0)
+			quoted = (const char *)text.data;
+		wildcard = webauthn_policy_wildcard(quoted, text.length, words);
 		if (!wildcard) {
-			error = read_origin(text.length != 0 ? (const char *)text.data : "", text.length, &origin);
+			error = read_origin(quoted, text.length, &origin);
+
+			/* A host with the mark that ends a declaration is no origin that can be said in one. */
+			mark = NULL;
+			if (error == 0 && origin.length != 0)
+				mark = memchr(origin.data, ';', origin.length);
+			if (mark != NULL)
+				error = EINVAL;
 			if (error == 0)
 				error = webauthn_bytes_byte(words, ' ');
 			if (error == 0)
@@ -756,9 +768,9 @@ webauthn_policy_wildcard(
 		return 0;
 	star = at + 5;
 
-	/* The host and its port end at a path, a query or a fragment. */
+	/* The host and its port end at a path, a query or a fragment; ';' would end the declaration the word goes into. */
 	for (stop = star; stop < end && *stop != '/' && *stop != '?' && *stop != '#'; stop++) {
-		if (*stop == '@' || webauthn_ascii_space(*stop))
+		if (*stop == '@' || *stop == ';' || webauthn_ascii_space(*stop))
 			return 1;
 	}
 	port = memchr(star, ':', (size_t)(stop - star));
@@ -812,6 +824,7 @@ webauthn_field_item(
 {
 	const char *at;
 	int more;
+	int padded;
 	int error;
 
 	*kind = WEBAUTHN_ITEM_OTHER;
@@ -851,9 +864,14 @@ webauthn_field_item(
 		return text->error;
 	}
 
-	/* Bytes in base64 between colons. */
+	/* Bytes in base64 between colons, nothing but padding after the padding starts. */
 	if (*at == ':') {
+		padded = 0;
 		for (at++; at < end && *at != ':'; at++) {
+			if (*at == '=')
+				padded = 1;
+			else if (padded)
+				return EINVAL;
 			if (!(*at >= 'a' && *at <= 'z') && !(*at >= 'A' && *at <= 'Z') && !(*at >= '0' && *at <= '9') && *at != '+' && *at != '/' && *at != '=')
 				return EINVAL;
 		}
@@ -872,9 +890,7 @@ webauthn_field_item(
 		return 0;
 	}
 
-	/* A date (a number after "@") or a number. */
-	if (*at == '@')
-		(*cursor)++;
+	/* A number; a date ("@") and a display string ("%") are of a later form of the field, which other browsers refuse here too. */
 	error = webauthn_field_number(cursor, end);
 	return error;
 }

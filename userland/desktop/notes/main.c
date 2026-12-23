@@ -75,6 +75,7 @@
 #include "app.h"
 
 #include "userland/desktop/paths.h"
+#include "userland/desktop/typed-log.h"
 
 #include <errno.h>
 #include <math.h>
@@ -4037,6 +4038,8 @@ app_select(
 	struct notes_edit state;
 	const char *kind;
 	int error;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The object and its state. */
 	memset(&object, 0, sizeof(object));
@@ -4078,8 +4081,11 @@ app_select(
 		kind = "text";
 	printf("NOTES EDIT select page=%lu object=%lu kind=%s inserted=%d clipped=%d", (unsigned long)app->page, (unsigned long)index, kind,
 	       app->selected_inserted, (object.flags & PDF_EDIT_OBJECT_CLIPPED) != 0U);
-	if (object.kind == PDF_EDIT_TEXT && object.text != NULL)
-		printf(" fixed=%d text=\"%.40s\"", app->selected_fixed, object.text);
+	if (object.kind == PDF_EDIT_TEXT && object.text != NULL) {
+		/* The object's text only when asked for. */
+		said = typed_log_text(room, object.text);
+		printf(" fixed=%d text=\"%.40s\"", app->selected_fixed, said);
+	}
 	printf("\n");
 	fflush(stdout);
 	if ((object.flags & PDF_EDIT_OBJECT_CLIPPED) != 0U)
@@ -5646,6 +5652,8 @@ app_drag_out(
 	unsigned char *png;
 	size_t size;
 	int error;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* Only an image whose bytes Notes has. */
 	if (app->selected_kind != PDF_EDIT_IMAGE)
@@ -5691,7 +5699,8 @@ app_drag_out(
 	free(png);
 
 	/* The tests' line. */
-	printf("NOTES DND drag start object=%lu bytes=%lu errno=%d\n", (unsigned long)app->dnd_object, (unsigned long)size, error);
+	said_length = typed_log_bytes(length_room, size);
+	printf("NOTES DND drag start object=%lu%s errno=%d\n", (unsigned long)app->dnd_object, said_length, error);
 	fflush(stdout);
 }
 
@@ -5713,6 +5722,8 @@ app_drop_take(
 	unsigned type;
 	int on_page;
 	int error;
+	char length_room[TYPED_LOG_ROOM];
+	const char *said_length;
 
 	/* The point on the page; off it nothing is taken. */
 	app->drop_shown = 0;
@@ -5766,7 +5777,8 @@ app_drop_take(
 
 	/* Succeeded: the image is on the page, the drop finished as a copy. */
 	kl_window_finish_drop(app->window.kui, KL_DND_COPY);
-	printf("NOTES DND drop bytes=%lu x=%.1f y=%.1f\n", (unsigned long)length, page_x, page_y);
+	said_length = typed_log_bytes(length_room, length);
+	printf("NOTES DND drop%s x=%.1f y=%.1f\n", said_length, page_x, page_y);
 	fflush(stdout);
 	app_changed(app);
 }

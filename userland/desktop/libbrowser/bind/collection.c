@@ -36,6 +36,14 @@ enum collection_kind {
 	COLLECTION_ELEMENT_NAME,
 	COLLECTION_DOCUMENT_NAMED,
 	COLLECTION_ALL,
+	COLLECTION_NAMESPACE_NAME,
+	COLLECTION_ANCHORS,
+	COLLECTION_EMBEDS,
+	COLLECTION_APPLETS,
+	COLLECTION_LABELS,
+	COLLECTION_SELECTED_OPTIONS,
+	COLLECTION_FIELDSET,
+	COLLECTION_DATALIST,
 	COLLECTION_STATIC
 };
 
@@ -76,6 +84,10 @@ static int collection_own_keys(struct vm_heap *heap, struct vm_object *object, s
 static int collection_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
 static int collection_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
 static int collection_prevent_extensions(struct vm_object *object, int *allowed);
+static int select_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
+static int select_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
+static int select_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
+static int select_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
 static int collection_length(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int collection_item(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int collection_named_item(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -133,6 +145,15 @@ const struct vm_native_operations bind_form_native = {
 	form_own_keys,
 	form_define,
 	form_delete,
+	collection_prevent_extensions
+};
+
+/* A select's wrapper shows its options by index, as its options collection does, before its prototype's members. */
+const struct vm_native_operations bind_select_native = {
+	select_get_own,
+	select_own_keys,
+	select_define,
+	select_delete,
 	collection_prevent_extensions
 };
 
@@ -326,6 +347,15 @@ const struct bind_interface bind_html_map_element_interface = {
 };
 
 static int collection_create(struct vm_realm *realm, struct dom_node *root, enum collection_kind kind, struct vm_string *name, struct vm_object **out);
+static int collection_this_document(struct vm_realm *realm, vm_value receiver, struct dom_document **document);
+static int collection_document_list(struct vm_realm *realm, struct dom_document *document, struct vm_object **cache, enum collection_kind kind, vm_value *result);
+static int collection_labels(struct vm_realm *realm, vm_value receiver, int tag, vm_value *result);
+static int collection_labels_scope(const struct dom_node *root);
+static int collection_element_list(struct vm_realm *realm, struct dom_node *node, struct vm_object **cache, enum collection_kind kind, vm_value *result);
+static int collection_indexed_property(struct collection_state *state, uint32_t index, struct vm_object *holder, struct vm_property *property);
+static int collection_index_keys(struct vm_heap *heap, struct collection_state *state, struct wb_vector *keys);
+static int collection_option_define(struct vm_realm *realm, struct dom_node *select, uint32_t index, const struct vm_descriptor *descriptor, int *done);
+static int select_options_state(struct vm_realm *realm, struct dom_element *select, struct collection_state **out);
 static int collection_this(struct vm_realm *realm, vm_value receiver, int list, struct collection_state **out);
 static struct dom_node *collection_next(struct collection_state *state, struct dom_node *node);
 static struct dom_node *collection_previous(struct collection_state *state, struct dom_node *node);
@@ -481,6 +511,34 @@ bind_collection_tag_name(
 	vm_heap_barrier(realm->heap, &state->cell, lower);
 
 	/* Succeeded: the wrapper owns both spellings. */
+	*result = vm_value_cell(wrapper);
+	return 0;
+}
+
+/*
+ * Makes a live collection of the descendant elements of a namespace and a local name.
+ */
+int
+bind_collection_namespace_name(
+	struct vm_realm *realm,
+	struct dom_node *root,
+	struct vm_string *local,
+	struct vm_string *space,
+	vm_value *result)
+{
+	struct collection_state *state;
+	struct vm_object *wrapper;
+	int status;
+
+	/* The namespace is stored before any further allocation can collect it. */
+	status = collection_create(realm, root, COLLECTION_NAMESPACE_NAME, local, &wrapper);
+	if (status != 0)
+		return status;
+	state = (struct collection_state *)vm_value_as_cell(wrapper->internal);
+	state->filter = &space->cell;
+	vm_heap_barrier(realm->heap, &state->cell, space);
+
+	/* Succeeded: the wrapper owns both strings. */
 	*result = vm_value_cell(wrapper);
 	return 0;
 }
@@ -776,6 +834,102 @@ bind_document_scripts(
 }
 
 /*
+ * Reports the same live collection of the HTML a elements that have a name
+ * attribute (document.anchors).
+ */
+int
+bind_document_anchors(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The Document whose list is asked for. */
+	status = collection_this_document(realm, receiver, &document);
+	if (status != 0)
+		return status;
+
+	/* Its saved list, made the first time. */
+	status = collection_document_list(realm, document, &document->anchors_collection, COLLECTION_ANCHORS, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the collection is reported. */
+	return 0;
+}
+
+/*
+ * Reports the same live collection of the HTML embed elements
+ * (document.embeds and document.plugins).
+ */
+int
+bind_document_embeds(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The Document whose list is asked for. */
+	status = collection_this_document(realm, receiver, &document);
+	if (status != 0)
+		return status;
+
+	/* Its saved list, made the first time. */
+	status = collection_document_list(realm, document, &document->embeds_collection, COLLECTION_EMBEDS, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the collection is reported. */
+	return 0;
+}
+
+/*
+ * Reports the same collection of applets, which is always empty
+ * (document.applets).
+ */
+int
+bind_document_applets(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The Document whose list is asked for. */
+	status = collection_this_document(realm, receiver, &document);
+	if (status != 0)
+		return status;
+
+	/* Its saved list, made the first time. */
+	status = collection_document_list(realm, document, &document->applets_collection, COLLECTION_APPLETS, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the collection is reported. */
+	return 0;
+}
+
+/*
  * Returns the select's traced SameObject live native options collection.
  */
 int
@@ -826,6 +980,248 @@ bind_select_options(
 	/* Succeeded: subsequent reads preserve wrapper identity while membership stays live. */
 	*result = vm_value_cell(element->options_collection);
 	return 0;
+}
+
+/* Reports the labels of an input element (labels). */
+int
+bind_input_labels_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The shared list, for this element's brand. */
+	status = collection_labels(realm, receiver, DOM_TAG_INPUT, result);
+	return status;
+}
+
+/* Reports the labels of a textarea element (labels). */
+int
+bind_textarea_labels_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The shared list, for this element's brand. */
+	status = collection_labels(realm, receiver, DOM_TAG_TEXTAREA, result);
+	return status;
+}
+
+/* Reports the labels of a select element (labels). */
+int
+bind_select_labels_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The shared list, for this element's brand. */
+	status = collection_labels(realm, receiver, DOM_TAG_SELECT, result);
+	return status;
+}
+
+/* Reports the labels of a button element (labels). */
+int
+bind_button_labels_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The shared list, for this element's brand. */
+	status = collection_labels(realm, receiver, DOM_TAG_BUTTON, result);
+	return status;
+}
+
+/* Reports the labels of an output element (labels). */
+int
+bind_output_labels_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The shared list, for this element's brand. */
+	status = collection_labels(realm, receiver, DOM_TAG_OUTPUT, result);
+	return status;
+}
+
+/* Reports the labels of a progress element (labels). */
+int
+bind_progress_labels_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The shared list, for this element's brand. */
+	status = collection_labels(realm, receiver, DOM_TAG_PROGRESS, result);
+	return status;
+}
+
+/* Reports the labels of a meter element (labels). */
+int
+bind_meter_labels_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The shared list, for this element's brand. */
+	status = collection_labels(realm, receiver, DOM_TAG_METER, result);
+	return status;
+}
+
+/* Reports the options a select has selected (selectedOptions), the same collection each time. */
+int
+bind_select_selected_options(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	struct vm_object *wrapper;
+	int actual;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The receiver is an actual select. */
+	status = bind_this_node(realm, receiver, &node);
+	if (status != 0)
+		return status;
+	actual = collection_table_html(node, DOM_TAG_SELECT);
+	if (!actual) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* The collection the select keeps. */
+	element = (struct dom_element *)node;
+	if (element->rows_collection == NULL) {
+		status = collection_create(realm, node, COLLECTION_SELECTED_OPTIONS, NULL, &wrapper);
+		if (status != 0)
+			return status;
+		element->rows_collection = wrapper;
+		dom_node_barrier(node, wrapper);
+	}
+
+	/* Succeeded: the collection is live over the options' selectedness. */
+	*result = vm_value_cell(element->rows_collection);
+	return 0;
+}
+
+/* Reports the listed elements in a fieldset (elements), the same collection each time. */
+int
+bind_fieldset_elements(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	int actual;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The receiver is an actual fieldset. */
+	status = bind_this_node(realm, receiver, &node);
+	if (status != 0)
+		return status;
+	actual = collection_table_html(node, DOM_TAG_FIELDSET);
+	if (!actual) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* Succeeded: the fieldset's live collection. */
+	element = (struct dom_element *)node;
+	status = collection_element_list(realm, node, &element->controls_collection, COLLECTION_FIELDSET, result);
+	return status;
+}
+
+/* Reports the options in a datalist (options), the same collection each time. */
+int
+bind_datalist_options(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	int actual;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The receiver is an actual datalist. */
+	status = bind_this_node(realm, receiver, &node);
+	if (status != 0)
+		return status;
+	actual = collection_table_html(node, DOM_TAG_DATALIST);
+	if (!actual) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* Succeeded: the datalist's live collection. */
+	element = (struct dom_element *)node;
+	status = collection_element_list(realm, node, &element->cells_collection, COLLECTION_DATALIST, result);
+	return status;
 }
 
 /*
@@ -1055,7 +1451,7 @@ collection_create(
 	}
 
 	/* A list its root keeps for its own life is made among the old cells; one a script asked for by a name is not. */
-	kept = kind != COLLECTION_TAG_NAME && kind != COLLECTION_CLASS_NAME && kind != COLLECTION_ELEMENT_NAME && kind != COLLECTION_EMPTY_NODE_LIST && kind != COLLECTION_STATIC;
+	kept = kind != COLLECTION_TAG_NAME && kind != COLLECTION_NAMESPACE_NAME && kind != COLLECTION_CLASS_NAME && kind != COLLECTION_ELEMENT_NAME && kind != COLLECTION_EMPTY_NODE_LIST && kind != COLLECTION_STATIC;
 
 	/* Allocate the independent state while its owner and captured name remain rooted. */
 	if (kept)
@@ -1109,6 +1505,57 @@ cleanup:
 		return status;
 
 	/* Succeeded: only the complete wrapper can pass the native collection brand check. */
+	return 0;
+}
+
+/* Finds the Document a Document-only list getter was called on, throwing a TypeError otherwise. */
+static int
+collection_this_document(
+	struct vm_realm *realm,
+	vm_value receiver,
+	struct dom_document **document)
+{
+	struct dom_node *node;
+	int status;
+
+	/* An Element never stands for a Document. */
+	status = bind_this_node(realm, receiver, &node);
+	if (status != 0)
+		return status;
+	if (node->type != DOM_DOCUMENT) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* Succeeded: the Document is found. */
+	*document = (struct dom_document *)node;
+	return 0;
+}
+
+/* Reports a Document's list of one kind, made the first time and kept in the Document's cache field. */
+static int
+collection_document_list(
+	struct vm_realm *realm,
+	struct dom_document *document,
+	struct vm_object **cache,
+	enum collection_kind kind,
+	vm_value *result)
+{
+	struct vm_object *wrapper;
+	int status;
+
+	/* The Document owns its SameObject cache. */
+	if (*cache == NULL) {
+		status = collection_create(realm, &document->node, kind, NULL, &wrapper);
+		if (status != 0)
+			return status;
+
+		/* Publish only the complete wrapper into the traced cache. */
+		*cache = wrapper;
+	}
+
+	/* Succeeded: the saved wrapper is reported. */
+	*result = vm_value_cell(*cache);
 	return 0;
 }
 
@@ -1214,13 +1661,14 @@ collection_next(
 	struct dom_node *node)
 {
 	struct dom_node *root;
+	int scope;
 
-	/* A static empty NodeList never gains members when its owner Document changes. */
-	if (state->kind == COLLECTION_EMPTY_NODE_LIST || state->kind == COLLECTION_STATIC)
+	/* A static empty NodeList and document.applets never gain members when their owner Document changes. */
+	if (state->kind == COLLECTION_EMPTY_NODE_LIST || state->kind == COLLECTION_STATIC || state->kind == COLLECTION_APPLETS)
 		return NULL;
 
 	/* Native options use the same current membership as typed numeric addition. */
-	if (state->kind == COLLECTION_OPTIONS) {
+	if (state->kind == COLLECTION_OPTIONS || state->kind == COLLECTION_SELECTED_OPTIONS) {
 		node = dom_select_option_next(state->root, node);
 
 		/* Succeeded: the pure iterator supplied the next eligible member or exhaustion. */
@@ -1237,6 +1685,12 @@ collection_next(
 
 	/* Owner-based lists include outside controls in the form's current tree root. */
 	root = collection_root(state);
+	if (node == NULL && state->kind == COLLECTION_LABELS) {
+		/* A detached tree that is no shadow tree has no labels. */
+		scope = collection_labels_scope(root);
+		if (!scope)
+			return NULL;
+	}
 	if (node == NULL) {
 		if (state->kind == COLLECTION_CONTROLS || collection_radio(state->kind))
 			return root;
@@ -1419,6 +1873,46 @@ collection_matches(
 		/* Succeeded: the element has every class of the list. */
 		return 1;
 	}
+	/* The namespace lists take the local name and the namespace exactly, or "*" for any. */
+	if (state->kind == COLLECTION_NAMESPACE_NAME) {
+		element = (struct dom_element *)node;
+		same = vm_string_equal_ascii(state->name, "*");
+		if (!same) {
+			same = vm_string_equal(element->local_name, state->name);
+			if (!same)
+				return 0;
+		}
+
+		/* An empty namespace asked for stands for no namespace. */
+		atom = (struct vm_string *)state->filter;
+		same = vm_string_equal_ascii(atom, "*");
+		if (same)
+			return 1;
+		if (atom->length == 0) {
+			if (element->ns != DOM_NS_NONE || element->namespace_uri != NULL)
+				return 0;
+			return 1;
+		}
+
+		/* Succeeded: the element's namespace is the one asked for, or not. */
+		same = bind_namespace_is(element->ns, element->namespace_uri, atom);
+		return same;
+	}
+
+	/* The anchors are the HTML a elements that have a name attribute, whose value may be empty. */
+	if (state->kind == COLLECTION_ANCHORS) {
+		element = (struct dom_element *)node;
+		if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_A)
+			return 0;
+		href = dom_attribute_ascii(element, "name");
+		return href != NULL;
+	}
+
+	/* The embeds (document.plugins too) are the HTML embed elements. */
+	if (state->kind == COLLECTION_EMBEDS) {
+		element = (struct dom_element *)node;
+		return element->ns == DOM_NS_HTML && element->tag == DOM_TAG_EMBED;
+	}
 	if (state->kind == COLLECTION_ELEMENT_NAME) {
 		if (((struct dom_element *)node)->ns != DOM_NS_HTML)
 			return 0;
@@ -1509,6 +2003,47 @@ collection_matches(
 
 		/* Succeeded: this current descendant is an actual HTML namespace script element. */
 		return 1;
+	}
+
+	/* A datalist's options, disabled ones and those inside other elements included. */
+	if (state->kind == COLLECTION_DATALIST) {
+		same = collection_table_html(node, DOM_TAG_OPTION);
+		return same;
+	}
+
+	/* A fieldset's listed elements, an image input included, whatever form they belong to. */
+	if (state->kind == COLLECTION_FIELDSET) {
+		element = (struct dom_element *)node;
+		if (element->ns != DOM_NS_HTML)
+			return 0;
+		switch (element->tag) {
+		case DOM_TAG_BUTTON:
+		case DOM_TAG_FIELDSET:
+		case DOM_TAG_INPUT:
+		case DOM_TAG_OBJECT:
+		case DOM_TAG_OUTPUT:
+		case DOM_TAG_SELECT:
+		case DOM_TAG_TEXTAREA:
+			same = collection_table_html(node, element->tag);
+			return same;
+		default:
+			return 0;
+		}
+	}
+
+	/* The selected options of a select's list. */
+	if (state->kind == COLLECTION_SELECTED_OPTIONS) {
+		element = (struct dom_element *)node;
+		return element->option_selected != 0;
+	}
+
+	/* A control's labels are the HTML label elements whose labeled control it is. */
+	if (state->kind == COLLECTION_LABELS) {
+		same = collection_table_html(node, DOM_TAG_LABEL);
+		if (!same)
+			return 0;
+		owner = dom_label_control((struct dom_element *)node);
+		return owner == (struct dom_element *)state->root;
 	}
 
 	/* A map's areas are its HTML area descendants of the exact local name, whatever their attributes. */
@@ -1774,7 +2309,6 @@ collection_get_own(
 	struct collection_state *state;
 	struct dom_node *node;
 	uint32_t index;
-	uint32_t attributes;
 	int is_index;
 	int is_string;
 	int visible;
@@ -1783,37 +2317,30 @@ collection_get_own(
 	/* Supported indices take precedence; missing numeric indices never fall through to names. */
 	state = (struct collection_state *)vm_value_as_cell(object->internal);
 	is_index = bind_legacy_index_key(key, &index);
-	attributes = VM_PROPERTY_CONFIGURABLE;
 	if (is_index) {
-		node = collection_index(state, index);
-		attributes |= VM_PROPERTY_ENUMERABLE;
-
-		/* An options collection's indices have a setter, so they are writable. */
-		if (state->kind == COLLECTION_OPTIONS)
-			attributes |= VM_PROPERTY_WRITABLE;
-	} else {
-		/* Duplicate lists expose indices only, leaving every nonindex key ordinary. */
-		if (collection_node_list(state->kind))
-			return 0;
-
-		/* Symbols are ordinary expandos rather than legacy member names. */
-		is_string = vm_value_is_string(key);
-		if (!is_string)
-			return 0;
-		visible = bind_legacy_name_visible(object, key);
-		if (visible <= 0)
-			return visible;
-		node = collection_named(state, (struct vm_string *)vm_value_as_cell(key));
-		if (node == NULL)
-			return 0;
+		status = collection_indexed_property(state, index, object, property);
+		return status;
 	}
 
+	/* Duplicate lists expose indices only, leaving every nonindex key ordinary. */
+	if (collection_node_list(state->kind))
+		return 0;
+
+	/* Symbols are ordinary expandos rather than legacy member names. */
+	is_string = vm_value_is_string(key);
+	if (!is_string)
+		return 0;
+	visible = bind_legacy_name_visible(object, key);
+	if (visible <= 0)
+		return visible;
+
 	/* Returning missing lets the VM inspect its actual ordinary own storage. */
+	node = collection_named(state, (struct vm_string *)vm_value_as_cell(key));
 	if (node == NULL)
 		return 0;
 
 	/* Node wrappers resolve the actual owner or private XML snapshot without a raw realm. */
-	if (!is_index && state->kind == COLLECTION_CONTROLS) {
+	if (state->kind == COLLECTION_CONTROLS) {
 		status = collection_named_value(state, (struct vm_string *)vm_value_as_cell(key), &property->temporary);
 	} else {
 		status = bind_wrap(NULL, node, &property->temporary);
@@ -1824,7 +2351,7 @@ collection_get_own(
 		return -status;
 	property->holder = object;
 	property->value = &property->temporary;
-	property->attributes = attributes;
+	property->attributes = VM_PROPERTY_CONFIGURABLE;
 
 	/* Succeeded: this descriptor owns its temporary value until the caller consumes it. */
 	return 1;
@@ -1926,23 +2453,10 @@ collection_own_keys(
 		return 0;
 	}
 
-	/* Decimal keys preserve full uint32 index identity instead of signed-int32 aliases. */
-	index = 0;
-	node = collection_next(state, NULL);
-	while (node != NULL) {
-		matches = collection_matches(state, node);
-		if (matches) {
-			if (index == UINT32_MAX)
-				return EOVERFLOW;
-			status = collection_index_key(heap, index, keys);
-			if (status != 0)
-				return status;
-			index++;
-		}
-
-		/* Continue through the current rooted links after this candidate. */
-		node = collection_next(state, node);
-	}
+	/* The index keys of the current members. */
+	status = collection_index_keys(heap, state, keys);
+	if (status != 0)
+		return status;
 
 	/* NodeList has no legacy supported property names. */
 	if (collection_node_list(state->kind))
@@ -1989,7 +2503,6 @@ collection_define(
 	struct collection_state *state;
 	struct dom_node *node;
 	struct vm_property property;
-	vm_value value;
 	uint32_t index;
 	int is_index;
 	int is_string;
@@ -2004,23 +2517,11 @@ collection_define(
 	if (is_index) {
 		*handled = 1;
 
-		/* Only a data descriptor, from a caller that can take an exception, reaches the indexed setter. */
-		if (state->kind != COLLECTION_OPTIONS || realm == NULL)
+		/* Only an options collection has an indexed setter. */
+		if (state->kind != COLLECTION_OPTIONS)
 			return 0;
-		if ((descriptor->has & (VM_HAS_GET | VM_HAS_SET)) != 0U)
-			return 0;
-		if ((descriptor->has & (VM_HAS_VALUE | VM_HAS_WRITABLE)) == 0U)
-			return 0;
-		value = VM_VALUE_UNDEFINED;
-		if ((descriptor->has & VM_HAS_VALUE) != 0U)
-			value = descriptor->value;
-		status = bind_select_option_set(realm, state->root, index, value);
-		if (status != 0)
-			return status;
-
-		/* Succeeded: the setter ran. */
-		*done = 1;
-		return 0;
+		status = collection_option_define(realm, state->root, index, descriptor, done);
+		return status;
 	}
 
 	/* An ordinary own expando remains independent when DOM changes later add the name. */
@@ -2564,7 +3065,7 @@ collection_root(
 
 	/* Ordinary descendant collections keep their original explicit root. */
 	root = state->root;
-	if (state->kind != COLLECTION_CONTROLS && !collection_radio(state->kind))
+	if (state->kind != COLLECTION_CONTROLS && state->kind != COLLECTION_LABELS && !collection_radio(state->kind))
 		return root;
 
 	/* Connected external controls and detached subtree controls share this actual root. */
@@ -2833,6 +3334,386 @@ form_elements(
 
 	/* Succeeded: subsequent observations of this form return the same live collection. */
 	*result = vm_value_cell(element->controls_collection);
+	return 0;
+}
+
+/* Gives a control's labels, the same list each time, or null when it takes none (an input of the hidden state). */
+static int
+collection_labels(
+	struct vm_realm *realm,
+	vm_value receiver,
+	int tag,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	struct dom_control *control;
+	struct vm_object *wrapper;
+	int actual;
+	int labelable;
+	int status;
+
+	/* The receiver is an actual HTML element of the getter's interface. */
+	status = bind_this_node(realm, receiver, &node);
+	if (status != 0)
+		return status;
+	actual = collection_table_html(node, tag);
+	if (!actual) {
+		status = bind_throw_illegal(realm);
+		return status;
+	}
+
+	/* An element that takes no label has none to list. */
+	element = (struct dom_element *)node;
+	labelable = dom_form_labelable(element);
+	if (!labelable) {
+		*result = VM_VALUE_NULL;
+		return 0;
+	}
+
+	/* The list is kept with the control's state. */
+	control = dom_control_of(element);
+	if (control == NULL)
+		return ENOMEM;
+	if (control->labels_collection == NULL) {
+		status = collection_create(realm, node, COLLECTION_LABELS, NULL, &wrapper);
+		if (status != 0)
+			return status;
+		control->labels_collection = wrapper;
+		dom_node_barrier(node, wrapper);
+	}
+
+	/* Succeeded: the list is live over the control's tree. */
+	*result = vm_value_cell(control->labels_collection);
+	return 0;
+}
+
+/* Tells whether a control's tree can hold its labels: a document it is in, or a shadow tree. */
+static int
+collection_labels_scope(
+	const struct dom_node *root)
+{
+	const struct dom_shadow_root *shadow;
+
+	/* A document's tree. */
+	if (root->type == DOM_DOCUMENT)
+		return 1;
+
+	/* Succeeded: a shadow tree holds its labels, and another detached tree none. */
+	shadow = dom_shadow_of(root);
+	return shadow != NULL;
+}
+
+/* Gives the property of an index of a list: the member there, enumerable (and writable for an options list's). */
+static int
+collection_indexed_property(
+	struct collection_state *state,
+	uint32_t index,
+	struct vm_object *holder,
+	struct vm_property *property)
+{
+	struct dom_node *node;
+	int status;
+
+	/* A missing member leaves the index to the VM's ordinary storage. */
+	node = collection_index(state, index);
+	if (node == NULL)
+		return 0;
+	status = bind_wrap(NULL, node, &property->temporary);
+	if (status != 0)
+		return -status;
+
+	/* An options list's indices have a setter, so they are writable. */
+	property->holder = holder;
+	property->value = &property->temporary;
+	property->attributes = VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE;
+	if (state->kind == COLLECTION_OPTIONS)
+		property->attributes |= VM_PROPERTY_WRITABLE;
+
+	/* Succeeded: the member at the index. */
+	return 1;
+}
+
+/* Appends the index keys of a list's current members, in order. */
+static int
+collection_index_keys(
+	struct vm_heap *heap,
+	struct collection_state *state,
+	struct wb_vector *keys)
+{
+	struct dom_node *node;
+	uint32_t index;
+	int matches;
+	int status;
+
+	/* Decimal keys preserve full uint32 index identity instead of signed-int32 aliases. */
+	index = 0;
+	node = collection_next(state, NULL);
+	while (node != NULL) {
+		matches = collection_matches(state, node);
+		if (matches) {
+			if (index == UINT32_MAX)
+				return EOVERFLOW;
+			status = collection_index_key(heap, index, keys);
+			if (status != 0)
+				return status;
+			index++;
+		}
+
+		/* Continue through the current rooted links after this candidate. */
+		node = collection_next(state, node);
+	}
+
+	/* Succeeded: one key for each member. */
+	return 0;
+}
+
+/* Defines an index of a select's list, as its options collection's indexed setter does; *done is set when it ran. */
+static int
+collection_option_define(
+	struct vm_realm *realm,
+	struct dom_node *select,
+	uint32_t index,
+	const struct vm_descriptor *descriptor,
+	int *done)
+{
+	vm_value value;
+	int status;
+
+	/* Only a data descriptor, from a caller that can take an exception, reaches the indexed setter. */
+	if (realm == NULL)
+		return 0;
+	if ((descriptor->has & (VM_HAS_GET | VM_HAS_SET)) != 0U)
+		return 0;
+	if ((descriptor->has & (VM_HAS_VALUE | VM_HAS_WRITABLE)) == 0U)
+		return 0;
+	value = VM_VALUE_UNDEFINED;
+	if ((descriptor->has & VM_HAS_VALUE) != 0U)
+		value = descriptor->value;
+	status = bind_select_option_set(realm, select, index, value);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the setter ran. */
+	*done = 1;
+	return 0;
+}
+
+/*
+ * Reports the number of a select's options through its options collection,
+ * which remembers it until the tree changes.  0 or an errno.
+ */
+int
+bind_select_length(
+	struct vm_realm *realm,
+	struct dom_element *select,
+	vm_value *result)
+{
+	struct collection_state *state;
+	int status;
+
+	/* The collection's length. */
+	status = select_options_state(realm, select, &state);
+	if (status != 0)
+		return status;
+	status = collection_read_length(state, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the length. */
+	return 0;
+}
+
+/*
+ * Gives a select's option of an index, or NULL past the end, through its
+ * options collection, which starts from where the last read was.  0 or an
+ * errno.
+ */
+int
+bind_select_option(
+	struct vm_realm *realm,
+	struct dom_element *select,
+	uint32_t index,
+	struct dom_node **out)
+{
+	struct collection_state *state;
+	int status;
+
+	/* The collection's member. */
+	status = select_options_state(realm, select, &state);
+	if (status != 0)
+		return status;
+	*out = collection_index(state, index);
+
+	/* Succeeded: the option, or none. */
+	return 0;
+}
+
+/* Gives the state of a select's options collection, making the collection the first time.  0 or an errno. */
+static int
+select_options_state(
+	struct vm_realm *realm,
+	struct dom_element *select,
+	struct collection_state **out)
+{
+	struct vm_object *wrapper;
+	vm_value collection;
+	int status;
+
+	/* The collection the select keeps, the same one its options getter gives. */
+	status = collection_element_list(realm, &select->node, &select->options_collection, COLLECTION_OPTIONS, &collection);
+	if (status != 0)
+		return status;
+	wrapper = (struct vm_object *)vm_value_as_cell(collection);
+
+	/* Succeeded: its state. */
+	*out = (struct collection_state *)vm_value_as_cell(wrapper->internal);
+	return 0;
+}
+
+/* A select's own property of an index is the option there; its other properties are ordinary. */
+static int
+select_get_own(
+	struct vm_object *object,
+	vm_value key,
+	struct vm_property *property)
+{
+	struct collection_state *state;
+	uint32_t index;
+	int is_index;
+	int status;
+
+	/* Only indices are virtual. */
+	is_index = bind_legacy_index_key(key, &index);
+	if (!is_index)
+		return 0;
+	status = select_options_state(NULL, (struct dom_element *)vm_value_as_cell(object->internal), &state);
+	if (status != 0)
+		return -status;
+	status = collection_indexed_property(state, index, object, property);
+	return status;
+}
+
+/* A select's virtual keys are the indices of its options. */
+static int
+select_own_keys(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	struct wb_vector *keys)
+{
+	struct collection_state *state;
+	int status;
+
+	/* The ordinary keys are appended by the VM afterward. */
+	status = select_options_state(NULL, (struct dom_element *)vm_value_as_cell(object->internal), &state);
+	if (status != 0)
+		return status;
+	status = collection_index_keys(heap, state, keys);
+	return status;
+}
+
+/* Setting an index of a select puts an option there or takes one away, as its options collection does. */
+static int
+select_define(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key,
+	const struct vm_descriptor *descriptor,
+	int *handled,
+	int *done)
+{
+	struct dom_node *select;
+	struct dom_node *option;
+	vm_value value;
+	char message[160];
+	uint32_t index;
+	int is_index;
+	int is_option;
+	int status;
+
+	/* Other keys are ordinary. */
+	*handled = 0;
+	*done = 0;
+	is_index = bind_legacy_index_key(key, &index);
+	if (!is_index)
+		return 0;
+	*handled = 1;
+
+	/* A value that is no option, nor the removal that null and undefined ask for, is refused with the select's words. */
+	if (realm != NULL && (descriptor->has & VM_HAS_VALUE) != 0U) {
+		value = descriptor->value;
+		if (value != VM_VALUE_NULL && value != VM_VALUE_UNDEFINED) {
+			option = bind_node_of(value);
+			is_option = collection_table_html(option, DOM_TAG_OPTION);
+			if (!is_option) {
+				snprintf(message, sizeof(message),
+				    "Failed to set an indexed property [%u] on 'HTMLSelectElement': parameter 2 is not of type 'HTMLOptionElement'.", (unsigned)index);
+				status = vm_throw_type_error(realm, message);
+				return status;
+			}
+		}
+	}
+	select = (struct dom_node *)vm_value_as_cell(object->internal);
+	status = collection_option_define(realm, select, index, descriptor, done);
+	return status;
+}
+
+/* An index with an option stays (deleting it is refused); a missing one deletes, and other keys are ordinary. */
+static int
+select_delete(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	vm_value key,
+	int *handled,
+	int *deleted)
+{
+	struct collection_state *state;
+	struct dom_node *node;
+	uint32_t index;
+	int is_index;
+	int status;
+
+	UNUSED_PARAMETER(heap);
+
+	/* Other keys are ordinary. */
+	*handled = 0;
+	is_index = bind_legacy_index_key(key, &index);
+	if (!is_index)
+		return 0;
+	*handled = 1;
+	status = select_options_state(NULL, (struct dom_element *)vm_value_as_cell(object->internal), &state);
+	if (status != 0)
+		return status;
+	node = collection_index(state, index);
+	*deleted = node == NULL;
+
+	/* Succeeded: the answer for the index. */
+	return 0;
+}
+
+/* Gives the collection of a kind that an element keeps in one of its slots, making it the first time. */
+static int
+collection_element_list(
+	struct vm_realm *realm,
+	struct dom_node *node,
+	struct vm_object **cache,
+	enum collection_kind kind,
+	vm_value *result)
+{
+	struct vm_object *wrapper;
+	int status;
+
+	/* The element owns its SameObject cache. */
+	if (*cache == NULL) {
+		status = collection_create(realm, node, kind, NULL, &wrapper);
+		if (status != 0)
+			return status;
+		*cache = wrapper;
+		dom_node_barrier(node, wrapper);
+	}
+
+	/* Succeeded: the saved wrapper is reported. */
+	*result = vm_value_cell(*cache);
 	return 0;
 }
 
@@ -3427,8 +4308,9 @@ static int
 collection_node_list(
 	enum collection_kind kind)
 {
-	/* Duplicate lists, the empty list, child nodes and getElementsByName are NodeLists. */
+	/* Duplicate lists, the empty list, child nodes, a control's labels and getElementsByName are NodeLists. */
 	if (collection_radio(kind) ||
+	    kind == COLLECTION_LABELS ||
 	    kind == COLLECTION_EMPTY_NODE_LIST ||
 	    kind == COLLECTION_STATIC ||
 	    kind == COLLECTION_CHILD_NODES ||
@@ -3450,6 +4332,13 @@ collection_cached(
 	uint32_t generation;
 
 	/*
+	 * A state on the stack (one walk for an element that has no collection yet) is no heap cell: it remembers
+	 * nothing, so no write barrier takes it for an owner, and the nodes it walks are kept by their tree.
+	 */
+	if (state->cell.type == NULL)
+		return 0;
+
+	/*
 	 * The lists follow the shape of their tree and their members' tags (an option's owner is decided by its
 	 * ancestors' tags alone).  A class, a name or a links list also follows those attributes, or href.  A form's
 	 * lists also follow form owners (the form attributes and the ids of the tree), names, ids and an input's type,
@@ -3466,6 +4355,7 @@ collection_cached(
 	case COLLECTION_RADIO:
 	case COLLECTION_RADIO_IMAGES:
 	case COLLECTION_DOCUMENT_NAMED:
+	case COLLECTION_ANCHORS:
 		generation = document->listed_generation;
 		break;
 	case COLLECTION_CHILDREN:
@@ -3481,10 +4371,18 @@ collection_cached(
 	case COLLECTION_TABLE_ROWS:
 	case COLLECTION_SECTION_ROWS:
 	case COLLECTION_ROW_CELLS:
+	case COLLECTION_NAMESPACE_NAME:
+	case COLLECTION_EMBEDS:
+	case COLLECTION_FIELDSET:
+	case COLLECTION_DATALIST:
 		generation = document->shape_generation;
 		break;
 	case COLLECTION_EMPTY_NODE_LIST:
 	case COLLECTION_STATIC:
+	case COLLECTION_APPLETS:
+	case COLLECTION_LABELS:
+	case COLLECTION_SELECTED_OPTIONS:
+		/* A label's for attribute and an option's selectedness move no generation, so these are counted each time. */
 		return 0;
 	}
 

@@ -47,6 +47,7 @@ static int as_labels(struct as_ctx *ctx, struct as_lexer *lex);
 static int as_assignment(struct as_ctx *ctx, const struct as_token *name, struct as_lexer *lex);
 static int as_define_numeric_label(struct as_ctx *ctx, uint64_t number);
 static int as_next_is_assignment(const struct as_lexer *lex);
+static int as_next_is_colon(const struct as_lexer *lex);
 static int as_is_blank(int c);
 static int as_is_digit(int c);
 
@@ -1339,6 +1340,7 @@ as_labels(
 	size_t index;
 	int status;
 	int all_digits;
+	int is_label;
 
 	/* Takes labels one at a time: a name or a decimal number followed by ':'. */
 	while (1) {
@@ -1354,11 +1356,12 @@ as_labels(
 			return 0;
 		}
 
-		/* Looks for the colon that makes it a label. */
-		status = as_lex_peek(lex, &colon);
-		if (status != 0)
-			return -1;
-		if (colon.kind != AS_TOK_PUNCT || colon.punct != ':') {
+		/*
+		 * Looks for the colon that makes it a label, without reading a token: what follows a
+		 * directive may be text the lexer does not read, such as a floating-point constant.
+		 */
+		is_label = as_next_is_colon(lex);
+		if (!is_label) {
 			lex->position = saved;
 			lex->has_peeked = 0;
 			return 0;
@@ -1461,6 +1464,30 @@ as_next_is_assignment(
 
 	/* A '=' as the next character is an assignment. */
 	if (index < lex->length && lex->text[index] == '=')
+		return 1;
+
+	return 0;
+}
+
+/* Tells whether the text after the cursor starts with ':'. */
+static int
+as_next_is_colon(
+	const struct as_lexer *lex)
+{
+	size_t index;
+	int blank;
+
+	/* Skips blanks without reading a token. */
+	index = lex->position;
+	while (index < lex->length) {
+		blank = as_is_blank((unsigned char)lex->text[index]);
+		if (!blank)
+			break;
+		index++;
+	}
+
+	/* A ':' as the next character ends a label. */
+	if (index < lex->length && lex->text[index] == ':')
 		return 1;
 
 	return 0;

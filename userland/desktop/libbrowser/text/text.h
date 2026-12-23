@@ -153,12 +153,27 @@ struct text_bytes {
 };
 
 /*
+ * The measures an @font-face rule overrides in its face: the ascent, the
+ * descent and the line gap as a share of the font size (below zero: the
+ * face's own), and the share its glyphs are scaled by (size-adjust, 1.0 for
+ * none).
+ */
+struct text_adjust {
+	float ascent;
+	float descent;
+	float line_gap;
+	float size;
+};
+
+/*
  * One font file and its face.
  */
 struct text_face {
 	struct text_bytes *bytes;
 	struct truetype_face *face;
 	int open;
+	/* The measures its rule overrides (none for a default face); set before the face is open. */
+	struct text_adjust adjust;
 	/*
 	 * The face's ligatures (text_ligature), read from bytes when first
 	 * asked: the bytes they were read from (NULL: not read yet), and the
@@ -221,8 +236,8 @@ enum text_declared_state {
  * composite (-1 for none), the code points it covers (sorted and joined,
  * owned; none for every code point), where it is, its slot of faces
  * once it is open (-1 until then), whether its text is hidden while it
- * loads, and whether a display list drew some of that text as nothing
- * since it last stopped hiding.
+ * loads, whether a display list drew some of that text as nothing
+ * since it last stopped hiding, and the measures its rule overrides.
  */
 struct text_family {
 	int composite;
@@ -235,6 +250,8 @@ struct text_family {
 	int hidden;
 	/* Whether a display list drew a fragment as nothing because of it while hidden (text_glyph_hidden said so). */
 	int drawn_hidden;
+	/* The measures the rule overrides, which the face takes when it opens. */
+	struct text_adjust adjust;
 };
 
 /*
@@ -433,6 +450,7 @@ const char *text_default_path(int face);
 void text_system_close(struct text_system *system);
 void text_select_font(const struct text_system *system, int monospace, float size, int weight, struct text_font *font);
 int text_declare_face(struct text_system *system, uint32_t scope, const void *family, int weight_min, int weight_max, int italic, const struct text_range *ranges, size_t range_count, int *entry);
+int text_adjust_face(struct text_system *system, int entry, const struct text_adjust *adjust);
 void text_faces_declared(struct text_system *system);
 int text_load_face_bytes(struct text_system *system, int entry, struct text_bytes *bytes);
 int text_open_wanted(struct text_system *system, int entry, struct text_bytes *bytes);
@@ -444,7 +462,9 @@ int text_glyph_hidden(struct text_system *system, const struct text_glyph *glyph
 int text_select_families(struct text_system *system, uint32_t scope, const void *const *families, size_t family_count, int weight, int italic, struct text_font *font, uint64_t *serial);
 struct text_bytes *text_face_bytes(const struct text_system *system, int face);
 void text_bytes_release(struct text_bytes *bytes);
-int text_system_use_face(struct text_system *system, int face, struct text_bytes *bytes, int *changed);
+void text_face_adjust(const struct text_system *system, int face, struct text_adjust *adjust);
+float text_face_size(const struct text_system *system, int face, const struct text_font *font);
+int text_system_use_face(struct text_system *system, int face, struct text_bytes *bytes, const struct text_adjust *adjust, int *changed);
 
 /* The most bytes a text system's cached glyphs hold before text_system_trim forgets them all. */
 #define TEXT_GLYPH_CACHE_BYTES	((size_t)4 * 1024 * 1024)
@@ -500,6 +520,7 @@ int text_orientation(uint32_t code_point);
 /* Line breaking (linebreak.c). */
 int text_is_space(uint32_t code_point);
 int text_break_between(uint32_t before, uint32_t after);
+uint32_t text_break_previous(uint32_t before, uint32_t code_point);
 int text_break_keep_all(uint32_t before, uint32_t after);
 int text_break_letters(uint32_t before, uint32_t after);
 int text_justifies_beside(uint32_t code_point);
