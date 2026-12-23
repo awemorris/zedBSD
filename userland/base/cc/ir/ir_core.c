@@ -456,6 +456,7 @@ ir_agg_new(
 	agg = zc_arena_alloc(&module->arena, sizeof(*agg), 8);
 	agg->size = size;
 	agg->align = align;
+	agg->abi_align = align;
 
 	/* An aggregate over 64 bytes, or one without leaves, is passed in memory and has none. */
 	if (size > 64 || leaf_count == 0)

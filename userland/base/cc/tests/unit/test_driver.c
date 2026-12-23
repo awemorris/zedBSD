@@ -4369,6 +4369,76 @@ test_case_range_end_to_end(void)
 	CHECK_I64(status, 1);
 }
 
+/*
+ * Checks where the cc program passes a struct whose alignment a typedef
+ * lowered: the calling conventions place it by the natural alignment of the
+ * struct, 16 here, both at a call and in the function that takes it.
+ */
+static void
+test_lowered_typedef_passing_end_to_end(void)
+{
+	static const char types[] =
+		"struct Q { _Alignas(16) long a; long b; };\n"
+		"typedef struct Q Q1 __attribute__((aligned(1)));\n";
+	static const char registers[] =
+		"void g(int, Q1); void t(Q1 *p) { g(1, *p); }\n";
+	static const char variadic[] =
+		"void v(int, ...); void t(Q1 *p) { v(1, *p); }\n";
+	static const char stack[] =
+		"void k(long, long, long, long, long, long, long, long, int, Q1);\n"
+		"void t(Q1 *p) { k(1, 2, 3, 4, 5, 6, 7, 8, 9, *p); }\n";
+	static const char callee[] =
+		"long c(long a, long b, long c, long d, long e, long f, long g, long h, int i, Q1 q) { return q.b; }\n";
+	static const char list[] =
+		"long c(int i, ...) { __builtin_va_list ap; Q1 q; __builtin_va_start(ap, i);\n"
+		"q = __builtin_va_arg(ap, Q1); __builtin_va_end(ap); return q.b; }\n";
+	static const struct {
+		const char *target;
+		const char *body;
+		const char *check;
+	} cases[] = {
+		/* x86_64: the stack argument starts at 32, and va_arg rounds to 16. */
+		{ "x86_64", stack, "grep -q ', 40(%rsp)' lt.s && ! grep -q ', 24(%rsp)' lt.s" },
+		{ "x86_64", callee, "grep -q '56(%rbp)' lt.s" },
+		{ "x86_64", list, "grep -q 'andq.\\$-16,' lt.s" },
+
+		/* arm64: an even pair of registers, a 16-byte boundary on the stack and in the list. */
+		{ "arm64", registers, "grep -q 'ldr.x3, ' lt.s && ! grep -q 'ldr.x1, ' lt.s" },
+		{ "arm64", variadic, "grep -q 'ldr.x3, ' lt.s && ! grep -q 'ldr.x1, ' lt.s" },
+		{ "arm64", stack, "grep -q '\\[sp, #24\\]' lt.s" },
+		{ "arm64", list, "grep -q '#-16$' lt.s" },
+
+		/* riscv64: a1 and a2 when named, a2 and a3 when variadic, and 16(sp). */
+		{ "riscv64", registers, "grep -q 'lbu.a2, ' lt.s && ! grep -q 'lbu.a3, ' lt.s" },
+		{ "riscv64", variadic, "grep -q 'lbu.a3, ' lt.s && ! grep -q 'lbu.a1, ' lt.s" },
+		{ "riscv64", stack, "grep -q ', 31(sp)' lt.s" },
+		{ "riscv64", list, "grep -q 'andi.*, -16$' lt.s" }
+	};
+	char source[PATH_MAX_TEST];
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_lowered_typedef_passing_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	/* Each case compiles alone to optimized assembly, whose places are looked for. */
+	for (index = 0; index < ZC_COUNTOF(cases); index++) {
+		snprintf(source, sizeof(source), "%s%s", types, cases[index].body);
+		write_file_in_run("lt.c", source);
+		snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -S -O2 --target %s --sysroot /s -nostdinc -o lt.s lt.c > lt.out 2> lt.err && test ! -s lt.err && %s", run_directory, host_bin, cases[index].target, cases[index].check);
+		status = run_command(command);
+		if (status != 0)
+			printf("  %s case %u failed with status %d\n", cases[index].target, (unsigned)index, status);
+		CHECK_I64(status, 0);
+	}
+}
+
 /* Checks the cc program with -pthread, -pipe, -g variants, -include, -Wp, (no files of the target are needed: nothing is linked and no header of the system is read). */
 static void
 test_extra_options_end_to_end(void)
@@ -5501,6 +5571,7 @@ main(void)
 	test_runtime_lowering_end_to_end();
 	test_overaligned_slots_end_to_end();
 	test_case_range_end_to_end();
+	test_lowered_typedef_passing_end_to_end();
 	test_extra_options_end_to_end();
 	test_relocatable_end_to_end();
 	test_assembler_words_end_to_end();

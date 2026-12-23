@@ -2372,11 +2372,12 @@ changes its alignment; the object of such a parameter still has the alignment
 of the
 .BR typedef .
 On x86_64 and arm64 this is what GCC and clang do.
-On riscv64 it is what clang does; when the alignment of the
-.B typedef
-is twice the register size, GCC passes a variable argument of the type in an
-aligned pair of registers and places an argument of the type that goes on the
-stack at the boundary of that alignment, and zcc and clang do neither.
+On riscv64 it is what clang does, while GCC goes by the alignment of the
+.BR typedef :
+where one of the two alignments is twice the register size and the other is
+not, GCC and zcc may put a variable argument of the type in different
+registers, and an argument of the type that goes on the stack at a different
+place.
 A union member read through another member of a different type gives the
 stored bytes read as that type.
 .PP

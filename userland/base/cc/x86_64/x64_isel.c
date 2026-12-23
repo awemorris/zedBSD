@@ -3825,7 +3825,7 @@ x64_lower_va_overflow(
 	x64_emit2(isel, X64_MOV, cg_opd_reg(pointer, 8), x64_memory_at(&list_memory, 8, 8));
 	if (inst->type == IR_BLK) {
 		size = (unsigned)inst->agg->size;
-		align = inst->agg->align;
+		align = inst->agg->abi_align;
 	} else {
 		size = ir_type_size(inst->type);
 		align = size;

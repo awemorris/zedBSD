@@ -124,7 +124,11 @@ has not yet arrived. Its properties are the ones other stages rely on.
   riscv64.
 - A structure, a union or an array is not a value. It exists in memory, and
   crosses a call as an aggregate described by its scalar leaves (offset and
-  type), which is all a calling convention needs to classify it.
+  type) and the alignment the calling convention places it by, which is all a
+  calling convention needs to classify it. That alignment is the natural one of
+  the structure or union, which a typedef's `aligned` attribute does not change;
+  the alignment of the object, which bounds the accesses to it, is recorded
+  apart.
 - Stack objects are frame slots; an instruction takes the address of a slot.
 - The front end splits the 128-bit integers of `__int128` into 64-bit halves
   before any other stage sees the module, so the optimizer and the back ends

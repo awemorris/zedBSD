@@ -3769,7 +3769,7 @@ rv_lower_vaarg(
 	by_reference = 0;
 	if (inst->type == IR_BLK) {
 		size = inst->agg->size;
-		align = inst->agg->align;
+		align = inst->agg->abi_align;
 		if (size > 16)
 			by_reference = 1;
 	} else {

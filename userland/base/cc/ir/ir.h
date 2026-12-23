@@ -88,10 +88,11 @@ enum ir_ext {
  */
 struct ir_agg {
 	uint64_t size;
-	unsigned align;
+	unsigned align;			/* the alignment of the objects, which bounds the width of the accesses to them */
 	unsigned leaf_count;
 	const struct ir_agg_leaf *leaves;	/* module arena */
 	unsigned flags;			/* IR_AGG_* */
+	unsigned abi_align;		/* the alignment the calling conventions place the value by: the natural alignment of a struct or union, at least align */
 };
 
 /*
@@ -750,7 +751,7 @@ void ir_data_add_reloc(struct ir_module *module, struct ir_data *data, uint64_t 
  *
  * The leaves are copied and sorted by offset (equal offsets by type); an
  * aggregate larger than 64 bytes keeps no leaves.  leaves may be NULL when
- * leaf_count is 0.
+ * leaf_count is 0.  abi_align is set to align.
  */
 const struct ir_agg *ir_agg_new(struct ir_module *module, uint64_t size, unsigned align, unsigned leaf_count, const struct ir_agg_leaf *leaves);
 
