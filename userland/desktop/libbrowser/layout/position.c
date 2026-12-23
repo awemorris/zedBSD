@@ -125,6 +125,10 @@ static int position_collect(const struct layout_box *box, struct wb_vector *entr
 static int position_emit(const struct layout_box *root, int depth, struct wb_vector *boxes, size_t *flow_index);
 static int position_level(const struct layout_box *box, int *context, int *top);
 static int position_splits(const struct layout_box *box);
+static layout_unit position_measured_width(const struct layout_box *box, int depth);
+static layout_unit position_block_width(const struct layout_box *child, int depth);
+static layout_unit position_side_margin(const struct layout_box *box, const struct layout_box *child, int side);
+static layout_unit position_line_width(const struct layout_box *box, size_t index);
 static layout_unit position_inline_floats(const struct layout_box *box, int depth);
 static void position_min_content_sizes(const struct layout_box *box, struct css_length *sizes);
 static int position_min_content_kept(const struct layout_tree *tree, const struct layout_box *box);
@@ -656,7 +660,7 @@ layout_max_content(
 	}
 
 	/* The content's own width, with the measurement over. */
-	box->max_content = layout_content_width(box, 0);
+	box->max_content = position_measured_width(box, 0);
 	box->max_content_known = 1;
 	tree->measuring--;
 
@@ -844,7 +848,7 @@ layout_narrowest(
 		return error;
 
 	/* The widest remaining line or child, kept. */
-	box->min_content = layout_content_width(box, 0);
+	box->min_content = position_measured_width(box, 0);
 	box->min_content_box = box->width;
 	box->min_content_known = 1;
 
@@ -948,13 +952,11 @@ position_length_same(
  * its widest float among its inline content), or its widest child's margin
  * box.
  */
-layout_unit
-layout_content_width(
+static layout_unit
+position_measured_width(
 	const struct layout_box *box,
 	int depth)
 {
-	const struct layout_line *line;
-	const struct layout_fragment *last;
 	const struct layout_box *child;
 	layout_unit widest;
 	layout_unit width;
@@ -1014,19 +1016,7 @@ layout_content_width(
 		}
 
 		for (index = 0; index < box->line_count; index++) {
-			line = &box->lines[index];
-			if (line->fragment_count == 0)
-				continue;
-			last = &line->fragments[line->fragment_count - 1U];
-
-			/* A hanging marker comes after the line's pieces and ends before them. */
-			if (box->marker_length != 0 && last->text == box->marker && line->fragment_count > 1U)
-				last = &line->fragments[line->fragment_count - 2U];
-			width = last->x + last->width;
-
-			/* The first line is longer by its indent (a percentage of the width measured counts as none). */
-			if (index == 0)
-				width += layout_text_indent(box, 0);
+			width = position_line_width(box, index);
 			if (width > widest)
 				widest = width;
 		}
@@ -1040,75 +1030,19 @@ layout_content_width(
 		return widest;
 	}
 
-	/*
-	 * Blocks: each child's margin box, its content measured when its width
-	 * is auto or a percentage (a percentage of the width being measured is
-	 * indefinite, so it contributes its content, as in Chromium).
-	 */
+	/* Blocks: each child's margin box. */
 	floats_left = 0;
 	floats_right = 0;
 	for (child = box->first_child; child != NULL; child = child->next) {
+		/* A box out of the flow takes no room. */
 		if (child->out_of_flow)
 			continue;
-		width = child->width;
-		if (child->style->width.unit == CSS_UNIT_AUTO) {
-			width = layout_content_width(child, depth + 1);
-		} else if (css_length_relative(&child->style->width)) {
-			width = layout_content_width(child, depth + 1);
-		}
+		width = position_block_width(child, depth);
+		width += position_side_margin(box, child, CSS_LEFT);
+		width += position_side_margin(box, child, CSS_RIGHT);
 
 		/*
-		 * A measured content width is clamped by the child's own pixel
-		 * max-width and min-width (min-width wins), as the width the box
-		 * will take is: its contribution is its content width limited that way.
-		 */
-		if (child->style->width.unit == CSS_UNIT_AUTO || css_length_relative(&child->style->width)) {
-			layout_unit limit;
-
-			if (child->style->max_width.unit == CSS_UNIT_PX) {
-				limit = layout_from_px(child->style->max_width.value);
-				if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
-					limit -= position_frame(child);
-				if (limit < 0)
-					limit = 0;
-				if (width > limit)
-					width = limit;
-			}
-			if (child->style->min_width.unit == CSS_UNIT_PX) {
-				limit = layout_from_px(child->style->min_width.value);
-				if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
-					limit -= position_frame(child);
-				if (width < limit)
-					width = limit;
-			}
-		}
-
-		/*
-		 * The child's margins, borders and paddings go around it.  An auto
-		 * margin contributes zero to an intrinsic size; its resolved value
-		 * only places the child in the deliberately very wide measuring box.
-		 */
-		if (child->style->margin[CSS_LEFT].unit != CSS_UNIT_AUTO) {
-			/* In a right-to-left box the left margin took the room the box left over: its own value counts. */
-			if (box->style->direction == CSS_DIRECTION_RTL && child->floating == CSS_FLOAT_NONE && !child->atomic &&
-			    box->style->display != CSS_DISPLAY_FLEX && box->style->display != CSS_DISPLAY_INLINE_FLEX &&
-			    box->style->display != CSS_DISPLAY_GRID && box->style->display != CSS_DISPLAY_INLINE_GRID)
-				width += child->style->margin[CSS_LEFT].unit == CSS_UNIT_PX ? layout_from_px(child->style->margin[CSS_LEFT].value) : 0;
-			else
-				width += css_length_relative(&child->style->margin[CSS_LEFT]) ? layout_length_percent(0, &child->style->margin[CSS_LEFT]) : child->margin[CSS_LEFT];
-		}
-		width += position_frame(child);
-
-		/* A percentage padding or margin is cyclic here and counts as zero: only its fixed part adds (a padding not below zero). */
-		if (css_length_relative(&child->style->padding[CSS_LEFT]))
-			width -= child->padding[CSS_LEFT] - position_fixed_padding(&child->style->padding[CSS_LEFT]);
-		if (css_length_relative(&child->style->padding[CSS_RIGHT]))
-			width -= child->padding[CSS_RIGHT] - position_fixed_padding(&child->style->padding[CSS_RIGHT]);
-		if (child->style->margin[CSS_RIGHT].unit != CSS_UNIT_AUTO)
-			width += css_length_relative(&child->style->margin[CSS_RIGHT]) ? layout_length_percent(0, &child->style->margin[CSS_RIGHT]) : child->margin[CSS_RIGHT];
-
-		/*
-		 * Floats stand side by side (ws074-p074): a right one adds its margin
+		 * Floats stand side by side: a right one adds its margin
 		 * box, a left one reaches its right margin edge (placed relative to
 		 * the content box).
 		 */
@@ -1134,6 +1068,131 @@ layout_content_width(
 	if (floats_left + floats_right > widest)
 		widest = floats_left + floats_right;
 	return widest;
+}
+
+/*
+ * Measures a child's border box among blocks: its content measured when its
+ * width is auto or a percentage (a percentage of the width being measured is
+ * indefinite, so it contributes its content, as in Chromium), and its frame.
+ */
+static layout_unit
+position_block_width(
+	const struct layout_box *child,
+	int depth)
+{
+	layout_unit width;
+	layout_unit limit;
+
+	/*
+	 * A measured content width is clamped by the child's own pixel
+	 * max-width and min-width (min-width wins), as the width the box
+	 * will take is: its contribution is its content width limited that way.
+	 */
+	width = child->width;
+	if (child->style->width.unit == CSS_UNIT_AUTO || css_length_relative(&child->style->width)) {
+		width = position_measured_width(child, depth + 1);
+		if (child->style->max_width.unit == CSS_UNIT_PX) {
+			limit = layout_from_px(child->style->max_width.value);
+			if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
+				limit -= position_frame(child);
+			if (limit < 0)
+				limit = 0;
+			if (width > limit)
+				width = limit;
+		}
+
+		/* The min-width, which wins over the max-width. */
+		if (child->style->min_width.unit == CSS_UNIT_PX) {
+			limit = layout_from_px(child->style->min_width.value);
+			if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
+				limit -= position_frame(child);
+			if (width < limit)
+				width = limit;
+		}
+	}
+
+	/* The borders and paddings go around it; a percentage padding is cyclic here: only its fixed part adds (not below zero). */
+	width += position_frame(child);
+	if (css_length_relative(&child->style->padding[CSS_LEFT]))
+		width -= child->padding[CSS_LEFT] - position_fixed_padding(&child->style->padding[CSS_LEFT]);
+	if (css_length_relative(&child->style->padding[CSS_RIGHT]))
+		width -= child->padding[CSS_RIGHT] - position_fixed_padding(&child->style->padding[CSS_RIGHT]);
+
+	/* The border box's width. */
+	return width;
+}
+
+/*
+ * Gives the margin of a child's side that counts in the width measured of
+ * the box it is in.  An auto margin counts as zero, since its resolved value
+ * only places the child in the very wide measuring box, and a percentage as
+ * its fixed part.
+ */
+static layout_unit
+position_side_margin(
+	const struct layout_box *box,
+	const struct layout_box *child,
+	int side)
+{
+	const struct css_length *margin;
+	layout_unit fixed;
+
+	/* An auto margin. */
+	margin = &child->style->margin[side];
+	if (margin->unit == CSS_UNIT_AUTO)
+		return 0;
+
+	/* In a right-to-left box the left margin took the room the box left over: its own value counts. */
+	if (side == CSS_LEFT && box->style->direction == CSS_DIRECTION_RTL && child->floating == CSS_FLOAT_NONE && !child->atomic &&
+	    box->style->display != CSS_DISPLAY_FLEX && box->style->display != CSS_DISPLAY_INLINE_FLEX &&
+	    box->style->display != CSS_DISPLAY_GRID && box->style->display != CSS_DISPLAY_INLINE_GRID) {
+		fixed = 0;
+		if (margin->unit == CSS_UNIT_PX)
+			fixed = layout_from_px(margin->value);
+		return fixed;
+	}
+
+	/* A percentage. */
+	if (css_length_relative(margin)) {
+		fixed = layout_length_percent(0, margin);
+		return fixed;
+	}
+
+	/* Any other as it was resolved. */
+	return child->margin[side];
+}
+
+/* Reports where a line's last piece ends, from the start of the line (zero past the last line). */
+static layout_unit
+position_line_width(
+	const struct layout_box *box,
+	size_t index)
+{
+	const struct layout_line *line;
+	const struct layout_fragment *last;
+	layout_unit width;
+
+	/* A line past the last, or an empty one. */
+	if (index >= box->line_count)
+		return 0;
+	line = &box->lines[index];
+	if (line->fragment_count == 0)
+		return 0;
+
+	/* The piece the line ends with. */
+	last = &line->fragments[line->fragment_count - 1U];
+
+	/* A hanging marker comes after the line's pieces and ends before them. */
+	if (box->marker_length != 0 && last->text == box->marker && line->fragment_count > 1U)
+		last = &line->fragments[line->fragment_count - 2U];
+	width = last->x + last->width;
+
+	/* The first line is longer by its indent (a percentage of the width measured counts as none). */
+	if (index == 0)
+		width += layout_text_indent(box, 0);
+
+	/* The line's end. */
+	return width;
 }
 
 /* Places the boxes out of the flow under a box, in tree order, with the containing block its descendants have. */

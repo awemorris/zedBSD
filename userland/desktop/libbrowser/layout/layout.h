@@ -1484,7 +1484,10 @@ uint32_t layout_pin_of(const struct layout_tree *tree, const struct layout_box *
 
 /* Centers a button's content in the height it has beyond content_height (block.c). */
 void layout_center_button(struct layout_box *box, layout_unit content_height);
-layout_unit layout_content_width(const struct layout_box *box, int depth);
+
+/* Tells whether a box starts a block formatting context of its own (block.c). */
+int layout_owns_context(const struct layout_box *box);
+
 layout_unit layout_text_indent(const struct layout_box *box, int percent);
 layout_unit layout_letter_spacing(const struct css_style *style);
 layout_unit layout_word_spacing(const struct css_style *style);

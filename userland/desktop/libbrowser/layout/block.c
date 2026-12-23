@@ -26,7 +26,6 @@ static void block_place_legend(struct layout_box *box, struct layout_box *legend
 static int block_children(struct layout_tree *tree, struct layout_box *box);
 static layout_unit block_collapse(layout_unit first, layout_unit second);
 static layout_unit block_outer_height(const struct layout_box *box);
-static int block_owns_context(const struct layout_box *box);
 static int block_content(struct layout_tree *tree, struct layout_box *box);
 static int block_columns(struct layout_tree *tree, struct layout_box *box);
 static int block_intrinsic(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
@@ -96,7 +95,7 @@ layout_block(
 	if (tree->reuse != NULL && !box->replaced) {
 		int grafted;
 
-		error = layout_reuse_graft(tree, box, containing_width, block_owns_context(box), &grafted);
+		error = layout_reuse_graft(tree, box, containing_width, layout_owns_context(box), &grafted);
 		if (error != 0)
 			return error;
 		if (grafted)
@@ -146,7 +145,7 @@ layout_block(
 		box->collapsed_bottom = box->margin[CSS_BOTTOM];
 
 		/* Recorded too: a later tree may take the box (and the picture it shows) while nothing changed under its element, and size it again. */
-		layout_reuse_record(tree, box, containing_width, block_owns_context(box));
+		layout_reuse_record(tree, box, containing_width, layout_owns_context(box));
 		return 0;
 	}
 
@@ -255,7 +254,7 @@ layout_block(
 	/* A box that starts a formatting context lays its content out in it; another moves the origin to its content box. */
 	saved_x = tree->origin_x;
 	saved_y = tree->origin_y;
-	own_context = block_owns_context(box);
+	own_context = layout_owns_context(box);
 	if (own_context) {
 		layout_context_begin(tree, &context, &floats);
 	} else {
@@ -914,9 +913,12 @@ block_columns(
 	return layout_multicol_cut(tree, box, width, columns, column, gap);
 }
 
-/* Tells whether a box starts a block formatting context of its own (the root, floats, boxes out of the flow, clipping boxes, inline blocks, cells, flex). */
-static int
-block_owns_context(
+/*
+ * Tells whether a box starts a block formatting context of its own (the root,
+ * floats, boxes out of the flow, clipping boxes, inline blocks, cells, flex).
+ */
+int
+layout_owns_context(
 	const struct layout_box *box)
 {
 	int clips;
@@ -1007,7 +1009,7 @@ block_resolve(
  * Whether a block's max-width is left out. While a box's max-content is
  * measured, an auto-width block in the flow is laid out at its own
  * max-content width; the contribution is then clamped by the min-width and
- * max-width in layout_content_width.
+ * max-width in the measured width (position.c).
  */
 static int
 block_max_width_free(
@@ -1132,11 +1134,11 @@ block_children(
 	 * height is auto.
 	 */
 	collapse_top = 0;
-	if (box->parent != NULL && !block_owns_context(box) &&
+	if (box->parent != NULL && !layout_owns_context(box) &&
 	    box->border[CSS_TOP] == 0 && box->padding[CSS_TOP] == 0)
 		collapse_top = 1;
 	collapse_bottom = 0;
-	if (box->parent != NULL && !block_owns_context(box) &&
+	if (box->parent != NULL && !layout_owns_context(box) &&
 	    box->border[CSS_BOTTOM] == 0 && box->padding[CSS_BOTTOM] == 0 &&
 	    box->style->height.unit == CSS_UNIT_AUTO)
 		collapse_bottom = 1;
@@ -1195,7 +1197,7 @@ block_children(
 		/* A child with its own formatting context keeps out of the floats beside its top: it gets the room between them. */
 		room_left = 0;
 		room_width = box->width;
-		own_context = block_owns_context(child);
+		own_context = layout_owns_context(child);
 		if (own_context) {
 			layout_line_room(tree, estimate, estimate + 1, box->width, &room_left, &room_right);
 			room_width = room_right - room_left;
