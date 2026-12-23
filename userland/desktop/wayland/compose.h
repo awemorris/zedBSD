@@ -1462,7 +1462,7 @@ void kwl_screenshot_record(struct kwl_server *server, struct kwl_list *command, 
 void kwl_compose_image_quad(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, int32_t x, int32_t y, uint32_t width, uint32_t height, const float *uv);
 /* The same at a place given in floats (left, top, width, height), which may lie between units. */
 void kwl_compose_image_quad_place(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, const float *place, const float *uv);
-void kwl_compose_underlay_punch(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, int32_t x, int32_t y, uint32_t width, uint32_t height, const float *uv);
+void kwl_compose_underlay_punch(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, int32_t x, int32_t y, uint32_t width, uint32_t height, const float *uv, float radius, float raise);
 
 /* The glass look's wallpaper at the desktop's size, or NULL (glass.c). */
 const struct kwl_import *kwl_glass_wallpaper(struct kwl_server *server);

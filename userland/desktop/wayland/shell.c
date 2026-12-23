@@ -4240,7 +4240,7 @@ draw_body_part(
 			shape.opaque = 1.0f;
 		glass_shape_draw(server, command, &shape);
 		if (server->overlay_active && server->overlay_below && surface == server->overlay_parent)
-			kwl_compose_underlay_punch(server, command, image, body->x, body->y, (uint32_t)shown_width, (uint32_t)shown_height, shape.uv);
+			kwl_compose_underlay_punch(server, command, image, body->x, body->y, (uint32_t)shown_width, (uint32_t)shown_height, shape.uv, radius, raise);
 	}
 
 	/* The sub-surfaces above the image. */

@@ -4324,7 +4324,17 @@ compose_quad_part(
 
 static void compose_quad_place(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, const float *place, const float *uv);
 static void compose_quad_place_mode(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, const float *place, const float *uv, int force_opaque);
+static void underlay_punch_row(const float *area, const float *box, float radius, int32_t row, int32_t *left, int32_t *right);
 
+/*
+ * Writes a window's own picture, its alpha and all, over what was composed
+ * where a video plane below the desktop shows: the window's place (x, y,
+ * width, height) of the part of its image (uv) within the video's place.
+ * The window's image was drawn in a rounded box (radius, reaching raise
+ * above the place for a sheet, whose top corners are square): only the
+ * pixels that box covers wholly are written, so no pixel outside a rounded
+ * corner, nor one of its antialiased rim, loses what was composed there.
+ */
 void
 kwl_compose_underlay_punch(
 	struct kwl_server *server,
@@ -4334,18 +4344,34 @@ kwl_compose_underlay_punch(
 	int32_t y,
 	uint32_t width,
 	uint32_t height,
-	const float *uv)
+	const float *uv,
+	float radius,
+	float raise)
 {
 	static const float full_uv[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
 	const float *src_uv;
+	struct kwl_scale_rect pixels;
+	float plane[4];
+	float image[4];
+	float box[4];
+	float area[4];
 	float place[4];
 	float sub_uv[4];
+	float view_x;
+	float view_y;
+	float factor;
 	int32_t x0;
 	int32_t y0;
 	int32_t x1;
 	int32_t y1;
-	float fw;
-	float fh;
+	int32_t row;
+	int32_t first_row;
+	int32_t end_row;
+	int32_t run_row;
+	int32_t run_left;
+	int32_t run_right;
+	int32_t left;
+	int32_t right;
 
 	if (import == NULL || import->nv12 || width == 0U || height == 0U ||
 	    !server->overlay_active || !server->overlay_below)
@@ -4360,18 +4386,126 @@ kwl_compose_underlay_punch(
 	if (x1 <= x0 || y1 <= y0)
 		return;
 
+	/* The image, its rounded box and the video's place, in the pass's pixels as the image's drawing snaps them. */
+	view_x = 0.0f;
+	view_y = 0.0f;
+	if (server->view_width != 0U) {
+		view_x = (float)server->view_x;
+		view_y = (float)server->view_y;
+	}
+
+	factor = (float)kwl_compose_pass_scale(server) / (float)KWL_SCALE_ONE;
+	plane[0] = (float)x - view_x;
+	plane[1] = (float)y - view_y;
+	plane[2] = (float)width;
+	plane[3] = (float)height;
+	kwl_compose_pass_rect(server, plane, image);
+	plane[1] -= raise;
+	plane[3] += raise;
+	kwl_compose_pass_rect(server, plane, box);
+	plane[0] = (float)x0 - view_x;
+	plane[1] = (float)y0 - view_y;
+	plane[2] = (float)(x1 - x0);
+	plane[3] = (float)(y1 - y0);
+	kwl_compose_pass_rect(server, plane, area);
+	radius *= factor;
+
+	/* One quad for each run of rows with the same columns: the straight sides in one, the rounded rows each. */
 	src_uv = uv != NULL ? uv : full_uv;
-	fw = (float)width;
-	fh = (float)height;
-	place[0] = (float)x0;
-	place[1] = (float)y0;
-	place[2] = (float)(x1 - x0);
-	place[3] = (float)(y1 - y0);
-	sub_uv[0] = src_uv[0] + (src_uv[2] - src_uv[0]) * ((float)(x0 - x) / fw);
-	sub_uv[1] = src_uv[1] + (src_uv[3] - src_uv[1]) * ((float)(y0 - y) / fh);
-	sub_uv[2] = src_uv[0] + (src_uv[2] - src_uv[0]) * ((float)(x1 - x) / fw);
-	sub_uv[3] = src_uv[1] + (src_uv[3] - src_uv[1]) * ((float)(y1 - y) / fh);
-	compose_quad_place_mode(server, command, import, place, sub_uv, 1);
+	first_row = (int32_t)ceilf(area[1] - 0.5f);
+	end_row = (int32_t)ceilf(area[1] + area[3] - 0.5f);
+	run_row = first_row;
+	run_left = 0;
+	run_right = 0;
+	for (row = first_row; row <= end_row; row++) {
+		left = 0;
+		right = 0;
+		if (row < end_row)
+			underlay_punch_row(area, box, radius, row, &left, &right);
+
+		/* The run goes on while the columns are the same. */
+		if (left == run_left && right == run_right && row < end_row)
+			continue;
+
+		/* The run before ends here. */
+		if (run_right > run_left) {
+			pixels.x = run_left;
+			pixels.y = run_row;
+			pixels.width = (uint32_t)(run_right - run_left);
+			pixels.height = (uint32_t)(row - run_row);
+			kwl_scale_unsnap_rect(&pixels, kwl_compose_pass_scale(server), place);
+			place[0] += view_x;
+			place[1] += view_y;
+			sub_uv[0] = src_uv[0] + (src_uv[2] - src_uv[0]) * (((float)run_left - image[0]) / image[2]);
+			sub_uv[1] = src_uv[1] + (src_uv[3] - src_uv[1]) * (((float)run_row - image[1]) / image[3]);
+			sub_uv[2] = src_uv[0] + (src_uv[2] - src_uv[0]) * (((float)run_right - image[0]) / image[2]);
+			sub_uv[3] = src_uv[1] + (src_uv[3] - src_uv[1]) * (((float)row - image[1]) / image[3]);
+			compose_quad_place_mode(server, command, import, place, sub_uv, 1);
+		}
+
+		run_row = row;
+		run_left = left;
+		run_right = right;
+	}
+}
+
+/*
+ * Reports the columns (from left, up to right) of one row of the pass's
+ * pixels that the punch writes: those whose centres lie in the area and
+ * that the rounded box covers wholly (its signed distance to them -0.5 or
+ * less, as the image's shader covers them).  None: both 0.
+ */
+static void
+underlay_punch_row(
+	const float *area,
+	const float *box,
+	float radius,
+	int32_t row,
+	int32_t *left,
+	int32_t *right)
+{
+	float centre;
+	float depth;
+	float inset;
+	float reach;
+	float from;
+	float to;
+	int32_t first;
+	int32_t end;
+
+	/* How far the row's centre lies within the box from its nearer top or bottom edge. */
+	centre = (float)row + 0.5f;
+	depth = centre - box[1];
+	if (box[1] + box[3] - centre < depth)
+		depth = box[1] + box[3] - centre;
+
+	/* In the corners' rows, the columns the rounding leaves out at each side. */
+	inset = 0.0f;
+	if (depth < radius) {
+		reach = (radius - 0.5f) * (radius - 0.5f) - (radius - depth) * (radius - depth);
+		if (reach < 0.0f)
+			reach = 0.0f;
+		inset = radius - sqrtf(reach);
+	}
+
+	/* The columns whose centres lie in both. */
+	from = box[0] + inset;
+	if (area[0] > from)
+		from = area[0];
+	first = (int32_t)ceilf(from - 0.5f);
+	end = (int32_t)ceilf(area[0] + area[2] - 0.5f);
+	to = box[0] + box[2] - inset;
+	if ((int32_t)floorf(to - 0.5f) + 1 < end)
+		end = (int32_t)floorf(to - 0.5f) + 1;
+
+	/* None in the row. */
+	*left = 0;
+	*right = 0;
+	if (depth < 0.0f || end <= first)
+		return;
+
+	*left = first;
+	*right = end;
 }
 
 /*
@@ -5002,7 +5136,7 @@ compose_record(
 								wh = win_img->height;
 							}
 							kwl_viewport_source(windows[index], wuv);
-							kwl_compose_underlay_punch(server, command, win_img, windows[index]->x, windows[index]->y, ww, wh, wuv);
+							kwl_compose_underlay_punch(server, command, win_img, windows[index]->x, windows[index]->y, ww, wh, wuv, 0.0f, 0.0f);
 						}
 					}
 					kwl_subsurface_draw(server, command, windows[index], (float)windows[index]->x, (float)windows[index]->y, 1.0f, 1.0f, 1U);

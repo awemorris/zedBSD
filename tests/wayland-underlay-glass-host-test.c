@@ -7,13 +7,16 @@
 
 /*
  * The host check of what the compositor draws over a video below the
- * desktop (userland/desktop/wayland/glass.c, plain-bar.c), with lavapipe:
+ * desktop (userland/desktop/wayland/glass.c, plain-bar.c, compose.c), with
+ * lavapipe:
  * the display shows the desktop's picture over the video by its
  * premultiplied alpha, so a menu drawn over the punched hole (cleared to
  * nothing) must give, over the video, the same picture as the menu drawn
  * over the composed video; its glass samples the blurred wallpaper, not
  * what lies under it.  And the solid look's menu and the plain look's bar
- * and menu cover the hole wholly (alpha 1).
+ * and menu cover the hole wholly (alpha 1).  And the punch of a window's
+ * picture writes only the pixels its rounded box covers wholly, at 100 %
+ * and at 150 %, a sheet's top corners square.
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/wayland -Iapps/keiland/include \
@@ -45,13 +48,32 @@
 /* What a check draws over the cleared target. */
 enum drawing {
 	DRAW_MENU,
-	DRAW_PLAIN_BAR
+	DRAW_PLAIN_BAR,
+	DRAW_PUNCH
+};
+
+/* The punch a check draws: the window's place, its radius and raise, and the video's place. */
+struct punch {
+	int32_t x;
+	int32_t y;
+	uint32_t width;
+	uint32_t height;
+	float radius;
+	float raise;
+	int32_t video_x;
+	int32_t video_y;
+	uint32_t video_width;
+	uint32_t video_height;
 };
 
 /* The compositor's state the shapes are drawn with. */
 static struct kwl_server server;
 static struct kwl_compose compose;
 static struct kwl_glass glass;
+
+/* The punch drawn, and the image punched: every texel of one colour. */
+static const struct punch *punching;
+static struct kwl_import picture;
 
 /* The target drawn into: its pass, image, framebuffer, and the buffer the pixels are read through. */
 static VkRenderPass target_pass;
@@ -81,6 +103,10 @@ static const uint8_t *pixel(uint32_t x, uint32_t y);
 static void case_menu_over_hole(void);
 static void case_solid_covers(void);
 static void case_plain_covers(void);
+static void case_punch_corners(void);
+static void punch_case(const char *what, const struct punch *punch, unsigned scale120);
+static int punch_expected(const struct punch *punch, unsigned scale120, uint32_t x, uint32_t y);
+static float snapped(float logical, unsigned scale120);
 
 /* The fence type the backend's frames use (glass.c's users do not reach it). */
 VkExternalFenceHandleTypeFlagBits
@@ -99,6 +125,7 @@ main(
 	case_menu_over_hole();
 	case_solid_covers();
 	case_plain_covers();
+	case_punch_corners();
 	printf("wayland-underlay-glass-host-test: %u checks, %u failures\n", checks, failures);
 	return failures != 0U;
 }
@@ -196,6 +223,135 @@ case_plain_covers(
 	glass.lite = 0U;
 }
 
+/* The punch keeps the window's rounded corners, at 100 % and 150 %, and a sheet's top ones square. */
+static void
+case_punch_corners(
+	void)
+{
+	static const struct punch window = { 8, 8, 48U, 44U, 14.0f, 0.0f, 0, 0, 64U, 64U };
+	static const struct punch sheet = { 8, 8, 48U, 44U, 14.0f, 28.0f, 0, 0, 64U, 64U };
+	static const struct punch part = { 8, 8, 48U, 44U, 14.0f, 0.0f, 10, 12, 20U, 48U };
+	static const struct punch square = { 8, 8, 48U, 44U, 0.0f, 0.0f, 0, 0, 64U, 64U };
+	static const struct punch scaled = { 4, 4, 34U, 30U, 9.0f, 0.0f, 0, 0, 64U, 64U };
+
+	punch_case("a window", &window, KWL_SCALE_ONE);
+	punch_case("a sheet", &sheet, KWL_SCALE_ONE);
+	punch_case("a video in part of a window", &part, KWL_SCALE_ONE);
+	punch_case("a square window", &square, KWL_SCALE_ONE);
+	punch_case("a window at 150 %", &scaled, 180U);
+	server.scale120 = 0U;
+	server.pixel_width = 0U;
+	server.pixel_height = 0U;
+	server.overlay_active = 0U;
+	server.overlay_below = 0U;
+}
+
+/* Every pixel of one punch over a red ground: the image where it is to be written, the ground elsewhere. */
+static void
+punch_case(
+	const char *what,
+	const struct punch *punch,
+	unsigned scale120)
+{
+	static const float red[4] = { 1.0f, 0.0f, 0.0f, 1.0f };
+	const uint8_t *out;
+	uint32_t x;
+	uint32_t y;
+	unsigned wrong;
+	unsigned written;
+	int wanted;
+	int got;
+	char name[160];
+
+	server.scale120 = scale120;
+	server.pixel_width = TARGET_SIZE;
+	server.pixel_height = TARGET_SIZE;
+	server.overlay_active = 1U;
+	server.overlay_below = 1U;
+	server.overlay_log_x = punch->video_x;
+	server.overlay_log_y = punch->video_y;
+	server.overlay_log_w = punch->video_width;
+	server.overlay_log_h = punch->video_height;
+	punching = punch;
+	draw(DRAW_PUNCH, red);
+
+	wrong = 0U;
+	written = 0U;
+	for (y = 0U; y < TARGET_SIZE; y++) {
+		for (x = 0U; x < TARGET_SIZE; x++) {
+			out = pixel(x, y);
+			got = out[0] == TEXEL_BLUE && out[1] == TEXEL_GREEN && out[2] == TEXEL_RED;
+			wanted = punch_expected(punch, scale120, x, y);
+			written += (unsigned)wanted;
+			if (got != wanted)
+				wrong++;
+		}
+	}
+	snprintf(name, sizeof(name), "the punch of %s: %u pixels wrong, %u to be written", what, wrong, written);
+	check(wrong == 0U && written > 0U, name);
+}
+
+/*
+ * Whether the punch writes a pixel: its centre in the window's place and
+ * the video's, and the window's rounded box covering it wholly (the shader's
+ * signed distance -0.5 or less).
+ */
+static int
+punch_expected(
+	const struct punch *punch,
+	unsigned scale120,
+	uint32_t x,
+	uint32_t y)
+{
+	float left;
+	float top;
+	float right;
+	float bottom;
+	float box_top;
+	float px;
+	float py;
+	float radius;
+	float half_width;
+	float half_height;
+	float qx;
+	float qy;
+	float distance;
+
+	px = (float)x + 0.5f;
+	py = (float)y + 0.5f;
+	left = snapped((float)punch->x, scale120);
+	right = snapped((float)(punch->x + (int32_t)punch->width), scale120);
+	top = snapped((float)punch->y, scale120);
+	bottom = snapped((float)(punch->y + (int32_t)punch->height), scale120);
+	box_top = snapped((float)punch->y - punch->raise, scale120);
+	if (px < left || px > right || py < top || py > bottom)
+		return 0;
+	if (px < snapped((float)punch->video_x, scale120) ||
+	    px > snapped((float)(punch->video_x + (int32_t)punch->video_width), scale120) ||
+	    py < snapped((float)punch->video_y, scale120) ||
+	    py > snapped((float)(punch->video_y + (int32_t)punch->video_height), scale120))
+		return 0;
+
+	radius = punch->radius * (float)scale120 / (float)KWL_SCALE_ONE;
+	half_width = (right - left) * 0.5f;
+	half_height = (bottom - box_top) * 0.5f;
+	qx = fabsf(px - (left + half_width)) - half_width + radius;
+	qy = fabsf(py - (box_top + half_height)) - half_height + radius;
+	distance = sqrtf(fmaxf(qx, 0.0f) * fmaxf(qx, 0.0f) + fmaxf(qy, 0.0f) * fmaxf(qy, 0.0f)) + fminf(fmaxf(qx, qy), 0.0f) - radius;
+
+	/* A pixel exactly at -0.5 is covered wholly. */
+	return distance <= -0.4999f;
+}
+
+/* The pixel a logical position is shown at. */
+static float
+snapped(
+	float logical,
+	unsigned scale120)
+{
+	return floorf(logical * (float)scale120 / (float)KWL_SCALE_ONE + 0.5f);
+}
+
 /* Draws one thing over the target cleared to the premultiplied ground, and copies the pixels out. */
 static void
 draw(
@@ -221,6 +377,9 @@ draw(
 		plain_bar_strip_colours(&server, strip, hairline);
 		glass_draw_solid(&server, &list, 0.0f, 0.0f, (float)TARGET_SIZE, (float)KWL_PLAIN_BAR_HEIGHT, 0.0f, strip);
 		glass_draw_solid(&server, &list, 0.0f, (float)(KWL_PLAIN_BAR_HEIGHT - 1), (float)TARGET_SIZE, 1.0f, 0.0f, hairline);
+	} else if (drawing == DRAW_PUNCH) {
+		kwl_compose_underlay_punch(&server, &list, &picture, punching->x, punching->y,
+		    punching->width, punching->height, NULL, punching->radius, punching->raise);
 	} else {
 		draw_menu(&list);
 	}
@@ -450,6 +609,7 @@ setup(
 	compose.glass_maps.failed = 1;
 	compose.glass = &glass;
 	make_image(&glass.blurred);
+	make_image(&picture);
 	make_image(&glass.atlas.image);
 }
 
