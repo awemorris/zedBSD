@@ -85,6 +85,12 @@ mutate M15 's/\tload_preload_objects\(\);\n\tload_dependencies\(\);/\tload_depen
 mutate M16 's/ \|\| object->needed_loaded\)/)/'
 # M17: the dependencies of an object that dlopen() maps are not loaded.
 mutate M17 's/\tload_dependencies\(\);\n\trelocate_object/\trelocate_object/'
+# M18: a lookup in an opened object goes down each library first (depth first).
+mutate M18 's/(\t\tfor \(i = 0; i < current->needed_count)/\t\tlast = current;\n$1/; s/(needed->lookup_next = )NULL;/$1last->lookup_next;/'
+# M19: it reaches only the libraries that the object names itself.
+mutate M19 's/i < current->needed_count/current == object \&\& i < current->needed_count/'
+# M20: it leaves out what an earlier lookup visited.
+mutate M20 's/\tlookup_generation\+\+;\n//'
 
 echo "$n mutations, $survived not killed"
 [ "$survived" -eq 0 ] || exit 1
