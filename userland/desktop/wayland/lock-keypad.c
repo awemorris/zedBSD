@@ -42,12 +42,14 @@ static const char *const keypad_letter_rows[3] = {
 	"zxcvbnm"
 };
 
-/* The symbols' rows: the first face's three, then the second face's one. */
+/* The first face of symbols: its three rows. */
 static const char *const keypad_symbol_rows[3] = {
 	"!@#$%^&*()",
 	"-_=+;:'\",",
 	"./?<>~`"
 };
+
+/* The second face of symbols: its one row. */
 static const char keypad_more_row[] = "[]{}\\|";
 
 /* The labels of the keys that are not characters (the arrows from the glyph cache, as Log In's). */
@@ -60,8 +62,7 @@ static void keypad_letters(const struct kwl_keypad *pad, int32_t x, int32_t y, i
 static void keypad_symbols(int32_t x, int32_t y, int32_t width, struct kwl_keypad_key *keys, size_t capacity, size_t *count);
 static void keypad_more(int32_t x, int32_t y, int32_t width, struct kwl_keypad_key *keys, size_t capacity, size_t *count);
 static void keypad_row(const char *characters, int32_t start, int32_t row_y, int32_t unit, struct kwl_keypad_key *keys, size_t capacity, size_t *count);
-static void keypad_bottom(int32_t x, int32_t y, int32_t width, enum kwl_keypad_action action, const char *label, struct kwl_keypad_key *keys, size_t capacity,
-    size_t *count);
+static void keypad_bottom(int32_t x, int32_t y, int32_t width, enum kwl_keypad_action action, const char *label, struct kwl_keypad_key *keys, size_t capacity, size_t *count);
 
 /* Starts a keypad on its digits, lower case; digits_only for the PIN. */
 void
@@ -429,8 +430,7 @@ keypad_row(
 	for (index = 0U; characters[index] != '\0'; index++) {
 		label[0] = characters[index];
 		label[1] = '\0';
-		keypad_key(keys, capacity, count, start + (int32_t)index * unit, row_y, unit - KWL_KEYPAD_GAP, KWL_KEYPAD_CHARACTER,
-		    characters[index], label);
+		keypad_key(keys, capacity, count, start + (int32_t)index * unit, row_y, unit - KWL_KEYPAD_GAP, KWL_KEYPAD_CHARACTER, characters[index], label);
 	}
 }
 

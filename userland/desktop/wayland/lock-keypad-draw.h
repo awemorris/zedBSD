@@ -24,7 +24,6 @@ struct kwl_server;
  * places: each key frosted, lighter under the pointer (a finger moves it),
  * Shift tinted while it holds, everything at opacity (0 to 1).
  */
-void kwl_keypad_draw(struct kwl_server *server, struct kwl_list *command, const struct kwl_keypad *pad, const struct kwl_keypad_key *keys, size_t count,
-    float opacity);
+void kwl_keypad_draw(struct kwl_server *server, struct kwl_list *command, const struct kwl_keypad *pad, const struct kwl_keypad_key *keys, size_t count, float opacity);
 
 #endif

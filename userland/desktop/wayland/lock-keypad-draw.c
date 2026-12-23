@@ -44,6 +44,8 @@ kwl_keypad_draw(
 	float face[4];
 	float text[4];
 	size_t index;
+	int32_t mark_x;
+	int32_t mark_y;
 	int lit;
 
 	/* The label's ink, and the key under the pointer. */
@@ -52,26 +54,32 @@ kwl_keypad_draw(
 
 	/* Each key: its face, then its label. */
 	for (index = 0U; index < count; index++) {
-		/* Lighter under the pointer; Shift tinted while it holds. */
+		/* The key's face. */
 		key = &keys[index];
 		color = key_color;
+
+		/* Lighter under the pointer. */
 		if ((int)index == lit)
 			color = key_lit;
+
+		/* Shift is tinted while it holds. */
 		if (key->action == KWL_KEYPAD_SHIFT && pad->upper != 0U)
 			color = key_mark;
+
+		/* Its rounded face, faded. */
 		keypad_fade(color, opacity, face);
 		glass_draw_solid(server, command, (float)key->rect[0], (float)key->rect[1], (float)key->rect[2], (float)key->rect[3], 8.0f, face);
 
 		/* A space has a short line in place of a label. */
 		if (key->action == KWL_KEYPAD_CHARACTER && key->character == ' ') {
-			glass_draw_solid(server, command, (float)(key->rect[0] + (key->rect[2] - KEYPAD_SPACE_WIDTH) / 2),
-			    (float)(key->rect[1] + key->rect[3] / 2 + KEYPAD_SPACE_DROP), (float)KEYPAD_SPACE_WIDTH, (float)KEYPAD_SPACE_HEIGHT, 1.0f, text);
+			mark_x = key->rect[0] + (key->rect[2] - KEYPAD_SPACE_WIDTH) / 2;
+			mark_y = key->rect[1] + key->rect[3] / 2 + KEYPAD_SPACE_DROP;
+			glass_draw_solid(server, command, (float)mark_x, (float)mark_y, (float)KEYPAD_SPACE_WIDTH, (float)KEYPAD_SPACE_HEIGHT, 1.0f, text);
 			continue;
 		}
 
 		/* Its label, in the middle. */
-		glass_draw_text_centred(server, command, SIZE_TITLE, key->rect[0] + key->rect[2] / 2, key->rect[1] + key->rect[3] / 2 + 6, key->label,
-		    key->rect[2] - 4, text);
+		glass_draw_text_centred(server, command, SIZE_TITLE, key->rect[0] + key->rect[2] / 2, key->rect[1] + key->rect[3] / 2 + 6, key->label, key->rect[2] - 4, text);
 	}
 }
 
