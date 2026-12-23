@@ -2673,13 +2673,39 @@ A file that holds
 .B #pragma once
 and one that an include guard hides is not read again.
 .PP
-The only pragma that
 .B cc
-acts on is
-.BR "#pragma once" ;
-it is not written to the output of
+acts on
+.BR "#pragma once" ,
+which is not written to the output of
 .BR \-E ,
-and in the main file it draws a warning.
+and which draws a warning in the main file, and on
+.BR "#pragma GCC target" ,
+.BR push_options ,
+.B pop_options
+and
+.BR reset_options .
+The strings of
+.BR "#pragma GCC target" ,
+in parentheses or not, add to the words of the
+.B target
+attribute for the functions after it, before the words of the attributes of
+the function itself;
+.B push_options
+saves the words in force and
+.B pop_options
+goes back to them, and
+.B reset_options
+forgets them.
+The definition of a function for which a word that the attribute refuses is in
+force, at the definition or at a declaration before it, is an error.
+The names in these lines are not expanded as macros.
+A
+.B pop_options
+without its
+.B push_options
+and a
+.B target
+without a string are ignored with a warning.
 Every other pragma, including those whose first word is
 .B omp
 and
@@ -3600,19 +3626,65 @@ On a
 function it changes nothing and is accepted.
 .PP
 .B target
-is an error when its string has the word
+is an error when a word of its strings takes the floating-point registers away
+and no later word takes that back:
 .B general-regs-only
-(on x86_64, i386 and arm64),
+on x86_64, i386 and arm64,
 .B no-sse
-or
+and
 .B no-sse2
-(on x86_64, with no
-.B sse2
-after it), or the modifier
+on x86_64, and the modifiers
 .B +nofp
-or
+and
 .B +nosimd
-(on arm64): the compiler keeps a whole unit out of the floating-point registers,
+on arm64.
+On x86_64 a later word that needs SSE2 takes all three words back:
+.BR sse2 ,
+.BR sse3 ,
+.BR ssse3 ,
+.BR sse4 ,
+.BR sse4.1 ,
+.BR sse4.2 ,
+.BR sse4a ,
+.BR fma ,
+.BR fma4 ,
+.BR xop ,
+.BR f16c ,
+.BR aes ,
+.BR pclmul ,
+.BR sha ,
+.BR sha512 ,
+.BR sm3 ,
+.BR sm4 ,
+.BR vaes ,
+.BR vpclmulqdq ,
+.BR kl ,
+.B widekl
+and every word that begins with
+.BR avx .
+On arm64 a later
+.B +fp
+or
+.B +fp16
+takes
+.B +nofp
+back, and a later
+.BR +simd ,
+.BR +crypto ,
+.BR +aes ,
+.BR +sha2 ,
+.BR +dotprod ,
+.BR +rdma ,
+.B arch=
+or
+.B cpu=
+both modifiers; nothing takes
+.B general-regs-only
+back there or on i386.
+The strings may be in more parentheses, and the
+.B target
+attributes that stand next to each other are read as one.
+The compiler keeps a whole unit out of the floating-point registers,
 with the option
 .BR \-mgeneral-regs-only ,
 and not one function.

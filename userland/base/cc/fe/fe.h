@@ -265,7 +265,8 @@ enum fe_char_kind {
  */
 enum fe_pragma_kind {
 	FE_PRAGMA_OMP,		/* #pragma omp and _Pragma("omp ..."), with fe_options.openmp */
-	FE_PRAGMA_LOOP		/* ivdep, vector, novector, simd, GCC ivdep|unroll|novector, with pp_options.loop_pragmas */
+	FE_PRAGMA_LOOP,		/* ivdep, vector, novector, simd, GCC ivdep|unroll|novector, with pp_options.loop_pragmas */
+	FE_PRAGMA_OPTIONS	/* GCC target|push_options|pop_options|reset_options */
 };
 
 /*
@@ -277,7 +278,9 @@ enum fe_pragma_kind {
  * process the first pragma of the current token that is not claimed yet;
  * fe_advance diagnoses a pragma still unclaimed when its token is consumed
  * (an OpenMP directive is an error, a loop pragma a warning), so every
- * pragma is diagnosed at most once.  Lookahead counts ordinary tokens
+ * pragma is diagnosed at most once.  An options pragma may stand before any
+ * token: fe_advance claims it and puts it in fe_lexer.options_first, where it
+ * waits for the next declaration of a function.  Lookahead counts ordinary tokens
  * only, so how far the parser has peeked does not change where a pragma
  * is attached.
  */
@@ -290,6 +293,7 @@ struct fe_pragma {
 	unsigned token_count;
 	int claimed;			/* processed by an entry, or diagnosed; set only through fe_pragma_claim and fe_skip_token */
 	struct fe_pragma *next;		/* the next pragma attached to the same token, in source order; NULL at the last */
+	struct fe_pragma *next_options;	/* OPTIONS: the next one in fe_lexer.options_first; NULL at the last */
 };
 
 /*
@@ -342,6 +346,8 @@ struct fe_lexer {
 	struct zc_loc array_end_loc;	/* the place of the FE_T_EOF read after the array */
 	int array_active;		/* 1 between fe_lexer_push_array and fe_lexer_pop (an array of 0 tokens is still active) */
 	unsigned long pragmas_claimed;	/* how many pragmas were claimed so far: a loop that recovers from an error tells progress by it */
+	struct fe_pragma *options_first;	/* the options pragmas passed and not yet carried out, in source order; NULL for none */
+	struct fe_pragma *options_last;	/* the last of them; meaningless when options_first is NULL */
 };
 
 /*
@@ -373,6 +379,14 @@ const struct fe_token *fe_peek(struct fe_lexer *lexer, unsigned distance);
  * Consumes the current token.
  */
 void fe_advance(struct fe_lexer *lexer);
+
+/*
+ * Claims the options pragmas of the current token and puts them in options_first.
+ *
+ * fe_advance does this for the token it consumes; the end of the input is
+ * not consumed, and its reader calls it.
+ */
+void fe_lexer_take_options(struct fe_lexer *lexer);
 
 /*
  * Makes the token source read count pp tokens (a pragma line's tokens)
@@ -974,6 +988,34 @@ enum fe_scope_kind {
 #define FE_INIT_PRIORITY_RESERVED	100U
 
 /*
+ * What the words of target ask of a function, read from the first to the last.
+ *
+ * The bits are the words that take the floating-point registers away.  A
+ * later word that needs the registers takes such a word back, also one of an
+ * options pragma in force.
+ */
+struct fe_target {
+	unsigned lost;			/* FE_TARGET_*: the words in force at the end */
+	unsigned restored;		/* FE_TARGET_*: the words taken back and not asked for again */
+	struct zc_loc loc;		/* the attribute that gave lost its last word */
+	const char *shown;		/* the name of that attribute in a diagnostic */
+};
+
+#define FE_TARGET_GENERAL	0x1U	/* general-regs-only */
+#define FE_TARGET_NO_SSE	0x2U	/* no-sse (x86_64) */
+#define FE_TARGET_NO_SSE2	0x4U	/* no-sse2 (x86_64) */
+#define FE_TARGET_NO_FP		0x8U	/* +nofp (arm64) */
+#define FE_TARGET_NO_SIMD	0x10U	/* +nosimd (arm64) */
+
+/*
+ * One target state saved by #pragma GCC push_options (arena).
+ */
+struct fe_target_saved {
+	struct fe_target target;
+	struct fe_target_saved *next;	/* the one saved before; NULL at the first */
+};
+
+/*
  * Attributes collected from __attribute__ lists and, in C23, from the
  * standard attributes in [[ ]] (C23 6.7.13).  Zero means no attribute.
  */
@@ -1006,6 +1048,7 @@ struct fe_attrs {
 	int call_conv_conflict;		/* both ms_abi and sysv_abi were merged in: the declaration reports the error */
 	int fallthrough;		/* __attribute__((fallthrough)): means something only in a statement made of attributes, so it is not merged into a declaration */
 	int assume;			/* __attribute__((assume(e))): means something only in a statement made of attributes, where e was read and dropped */
+	struct fe_target target;	/* __attribute__((target("..."))), and #pragma GCC target on the symbol of a function */
 };
 
 /*
@@ -1705,6 +1748,8 @@ struct fe_ctx {
 	struct fe_omp *omp_innermost;	/* the innermost OpenMP construct open while its statement is parsed (the outer ones through fe_omp.parent); NULL outside every construct */
 	int omp_requires_mem_order;	/* enum fe_omp_mem_order of a "requires atomic_default_mem_order" seen so far; FE_OMP_MO_NONE (0) for none */
 	int omp_statement_place;	/* enum fe_omp_place: where the next fe_parse_statement stands, set by the caller just before the call and read and reset to FE_OMP_AS_SUBSTATEMENT (0) by fe_parse_statement on entry; a caller that sets nothing (if, while and the other substatements) gives 0 */
+	struct fe_target pragma_target;	/* what the options pragmas carried out so far ask of the next function */
+	struct fe_target_saved *target_stack;	/* what #pragma GCC push_options saved, the latest first; NULL for none */
 	unsigned nesting;		/* the nesting levels open now (FE_NESTING_MAX at most), counted by fe_nest_enter and fe_nest_enter_at; the IR generator counts its own recursion in it, which is 0 when the parse ends */
 };
 
@@ -1935,6 +1980,32 @@ struct fe_expr *fe_sema_error(struct fe_ctx *ctx, const struct zc_loc *loc);
  * Zero or more __attribute__((...)); 0 / -1.
  */
 int fe_builtin_parse_attributes(struct fe_ctx *ctx, struct fe_attrs *attrs);
+
+/*
+ * Adds the words of a target that comes after those of into.
+ */
+void fe_builtin_target_append(struct fe_target *into, const struct fe_target *from);
+
+/*
+ * Reports a target attribute that takes the floating-point registers from
+ * one function, when the unit does not keep out of them, and then clears
+ * what it asked for: only the words taken back stay.
+ */
+void fe_builtin_refuse_target(struct fe_ctx *ctx, struct fe_target *target);
+
+/*
+ * Carries out the options pragmas passed so far.
+ *
+ * The state after them is ctx->pragma_target.
+ */
+void fe_builtin_carry_out_options(struct fe_ctx *ctx);
+
+/*
+ * Reports the definition of a function for which an options pragma took the
+ * floating-point registers away, at the definition or at a declaration
+ * before it.
+ */
+void fe_builtin_refuse_pragma_target(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, const struct fe_target *target);
 
 /*
  * Reads the arguments of a GNU attribute whose name was read and adds it to attrs: 1, or 0 when it has no effect.

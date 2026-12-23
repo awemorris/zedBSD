@@ -55,13 +55,14 @@
 
 /*
  * What a #pragma line (or the text of a _Pragma operator) is to the
- * preprocessor: #pragma once, an OpenMP directive or a loop pragma that goes
- * to the front end, or any other line.
+ * preprocessor: #pragma once, an OpenMP directive, a loop pragma or an
+ * options pragma that goes to the front end, or any other line.
  */
 enum pragma_class {
 	PRAGMA_ONCE,
 	PRAGMA_OMP,
 	PRAGMA_LOOP,
+	PRAGMA_OPTIONS,
 	PRAGMA_OTHER
 };
 
@@ -882,6 +883,10 @@ pp_open_memory(
 	pp->name_novector = pp_intern(pp, "novector", 8);
 	pp->name_simd = pp_intern(pp, "simd", 4);
 	pp->name_unroll = pp_intern(pp, "unroll", 6);
+	pp->name_target = pp_intern(pp, "target", 6);
+	pp->name_push_options = pp_intern(pp, "push_options", 12);
+	pp->name_pop_options = pp_intern(pp, "pop_options", 11);
+	pp->name_reset_options = pp_intern(pp, "reset_options", 13);
 
 	/* Runs phases 1 and 2 over the text as the main file. */
 	loaded = pp_source_load(pp, name, text, length, 0, &pp->source);
@@ -2323,10 +2328,10 @@ directive_error(
 }
 
 /*
- * Carries out #pragma: once is carried out and not written, an OpenMP directive or a loop pragma is passed on, others are dropped or kept for -E.
+ * Carries out #pragma: once is carried out and not written, an OpenMP directive, a loop pragma or an options pragma is passed on, others are dropped or kept for -E.
  *
- * With openmp a "#pragma omp" line, and with loop_pragmas a line of a loop
- * pragma, becomes PRAGMA_BEGIN, the line's tokens and PRAGMA_END, which
+ * With openmp a "#pragma omp" line, with loop_pragmas a line of a loop
+ * pragma, and any line of an options pragma, becomes PRAGMA_BEGIN, the line's tokens and PRAGMA_END, which
  * pp_next returns.  When the run keeps pragma lines (-E output) every line
  * but an omp or once one is pushed as one token of its own, which pp_next returns
  * only to a reader that asked for them.  A line that is neither passed on
@@ -2368,8 +2373,8 @@ directive_pragma(
 	} else if (class == PRAGMA_OMP) {
 		/* An OpenMP directive goes to the front end with its macros expanded, whether or not -E writes the line. */
 		push_pragma_tokens(pp, &tokens[0], loc, source->depth, source->system, tokens + 1, line.count - 1, 0, 0);
-	} else if (class == PRAGMA_LOOP && pp->keep_pragmas == 0) {
-		/* A loop pragma goes to the front end as written. */
+	} else if ((class == PRAGMA_LOOP || class == PRAGMA_OPTIONS) && pp->keep_pragmas == 0) {
+		/* A loop or an options pragma goes to the front end as written. */
 		push_pragma_tokens(pp, &tokens[0], loc, source->depth, source->system, tokens + 1, line.count - 1, 1, 0);
 	} else if (pp->keep_pragmas != 0) {
 		/* Keeps the line, as text, for the reader that writes the preprocessed output. */
@@ -2476,8 +2481,9 @@ directive_ident(
  *
  * A first token "once" is #pragma once.  With openmp, "omp" makes an OpenMP
  * directive.  With loop_pragmas, ivdep, vector, novector and simd, and GCC
- * followed by ivdep, unroll or novector, make a loop pragma.  Everything
- * else, including omp without openmp and a loop pragma without
+ * followed by ivdep, unroll or novector, make a loop pragma.  GCC followed
+ * by target, push_options, pop_options or reset_options makes an options
+ * pragma.  Everything else, including omp without openmp and a loop pragma without
  * loop_pragmas, is another line.
  *
  * Procedure referenced: [OMP52] 3.1 (the pragma name omp starts a directive).
@@ -2515,6 +2521,14 @@ classify_pragma(
 			if (second == pp->name_ivdep || second == pp->name_unroll || second == pp->name_novector)
 				return PRAGMA_LOOP;
 		}
+	}
+
+	/* The pragmas that change the options of the functions after them. */
+	if (first == pp->name_gcc && count >= 2 && tokens[1].kind == PP_TOKEN_IDENTIFIER) {
+		second = tokens[1].spelling;
+		if (second == pp->name_target || second == pp->name_push_options ||
+		    second == pp->name_pop_options || second == pp->name_reset_options)
+			return PRAGMA_OPTIONS;
 	}
 
 	/* Succeeded: nothing the preprocessor knows. */
@@ -3293,8 +3307,8 @@ apply_pragma_operator(
  * that is not ( string-literal ) is an error; the tokens read are dropped.
  * The string loses its encoding prefix (only L in C99, any in C17) and its
  * quotes, \" becomes " and \\ becomes \, and the rest is lexed and handled as
- * the line of a #pragma: once takes effect and is not written, an OpenMP directive or a loop
- * pragma is pushed for the front end as PRAGMA_BEGIN, tokens and PRAGMA_END,
+ * the line of a #pragma: once takes effect and is not written, an OpenMP directive, a loop or an
+ * options pragma is pushed for the front end as PRAGMA_BEGIN, tokens and PRAGMA_END,
  * and when the run keeps pragma lines any other pragma is pushed back as one
  * token.  The operator inside a pragma line being passed on is an error.
  * Returns 0, or -1 after a diagnostic.
@@ -3408,8 +3422,8 @@ apply_pragma_operator_body(
 	} else if (class == PRAGMA_OMP) {
 		/* An OpenMP directive goes to the front end with its macros expanded, whether or not -E writes the line. */
 		push_pragma_tokens(pp, &tokens[0], &name->loc, name->depth, system, tokens + 1, count - 1, 0, 1);
-	} else if (class == PRAGMA_LOOP && pp->keep_pragmas == 0) {
-		/* A loop pragma goes to the front end as written. */
+	} else if ((class == PRAGMA_LOOP || class == PRAGMA_OPTIONS) && pp->keep_pragmas == 0) {
+		/* A loop or an options pragma goes to the front end as written. */
 		push_pragma_tokens(pp, &tokens[0], &name->loc, name->depth, system, tokens + 1, count - 1, 1, 1);
 	} else if (pp->keep_pragmas != 0) {
 		/* Keeps the pragma, as a line of text, for the reader that writes the preprocessed output. */

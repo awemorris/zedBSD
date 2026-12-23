@@ -731,10 +731,15 @@ static void apply_priority(struct fe_ctx *ctx, const struct zc_loc *loc, const c
 static void apply_visibility(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_section(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_alias(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
-static void apply_target(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name);
-static const char *refused_target_word(struct fe_ctx *ctx, const char *text, const char *refused);
-static int target_word_is(const char *word, size_t length, const char *name);
-static int target_word_has_modifier(const char *word, size_t length, const char *modifier);
+static void apply_target(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
+static unsigned read_target_strings(struct fe_ctx *ctx, struct fe_target *target);
+static void read_target_words(struct fe_ctx *ctx, const char *text, struct fe_target *target);
+static void read_x86_word(const struct fe_ctx *ctx, const char *word, size_t length, struct fe_target *target);
+static void read_arm64_word(const char *word, size_t length, struct fe_target *target);
+static void carry_out_options_pragma(struct fe_ctx *ctx, const struct fe_pragma *pragma);
+static void target_ask(struct fe_target *target, unsigned lost, unsigned restored);
+static const char *target_lost_word(const struct fe_target *target);
+static int target_word_in(const char *word, size_t length, const char *const *names, size_t count);
 static void apply_assume(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_deprecated(struct fe_ctx *ctx, const char *name, struct fe_attrs *attrs);
 static int is_failed_operand(const struct fe_ctx *ctx, const struct fe_expr *expr);
@@ -880,6 +885,9 @@ fe_builtin_parse_attributes(
 		if (status != 0)
 			failed = 1;
 	}
+
+	/* The words of every target in the lists are read as one string. */
+	fe_builtin_refuse_target(ctx, &attrs->target);
 
 	/* Reports that a list was malformed. */
 	if (failed != 0)
@@ -2099,8 +2107,8 @@ fe_builtin_parse_named_attribute(
 		break;
 
 	case ATTRIBUTE_TARGET:
-		/* A string that would change the code is an error, and every other one has no effect. */
-		apply_target(ctx, &loc, shown);
+		/* What it asks for is judged with the attributes next to it. */
+		apply_target(ctx, &loc, shown, attrs);
 		return 0;
 
 	default:
@@ -2383,14 +2391,13 @@ apply_alias(
 }
 
 /*
- * Reads target("word,word", ...) and refuses a word that keeps the function
- * out of the floating-point registers.
+ * Reads target("word,word", ...) into attrs.
  *
- * The registers are chosen for a whole unit, so one function cannot be made
- * without them, and it would use registers that its caller did not save.  In
- * a unit that is made without them already the word asks for nothing more.
- * Every other word chooses instructions the code may use, or turns off some
- * that it never uses, and has no effect.
+ * The strings may be inside more parentheses, as GCC takes them.  A word that
+ * keeps the function out of the floating-point registers is refused when no
+ * later word of the attributes next to it takes it back
+ * (fe_builtin_refuse_target).  Every other word chooses instructions the code
+ * may use, or turns off some that it never uses, and has no effect.
  *
  * Values referenced: [GCC attribute documentation] target, x86 and AArch64
  * function attributes; [Clang attribute reference] target.
@@ -2399,13 +2406,11 @@ static void
 apply_target(
 	struct fe_ctx *ctx,
 	const struct zc_loc *loc,
-	const char *name)
+	const char *name,
+	struct fe_attrs *attrs)
 {
-	const struct fe_token *token;
-	const char *text;
-	const char *refused;
+	struct fe_target target;
 	int has_argument;
-	int has_comma;
 
 	/* Without an argument it asks for nothing. */
 	has_argument = is_punct_next(ctx, FE_P_LPAREN);
@@ -2414,71 +2419,84 @@ apply_target(
 
 	fe_advance(&ctx->lexer);
 
-	/* Reads the strings, of which there may be several. */
-	refused = NULL;
-	for (;;) {
-		/* Anything that is not a narrow string has no word to look at. */
+	/* Reads the words, and up to the parenthesis that closes the arguments. */
+	memset(&target, 0, sizeof(target));
+	read_target_strings(ctx, &target);
+
+	/* They come after the ones of the attributes before. */
+	target.loc = *loc;
+	target.shown = name;
+	fe_builtin_target_append(&attrs->target, &target);
+}
+
+/*
+ * Reads the strings of a target attribute or pragma after its opening parenthesis, that parenthesis's closing one included, and returns how many there are.
+ *
+ * The end of a pragma line ends them too.  What is not a narrow string has no
+ * word and is read past.
+ */
+static unsigned
+read_target_strings(
+	struct fe_ctx *ctx,
+	struct fe_target *target)
+{
+	const struct fe_token *token;
+	const char *text;
+	unsigned depth;
+	unsigned count;
+
+	/* Walks forward, counting the parentheses it passes. */
+	count = 0;
+	depth = 1;
+	while (depth > 0) {
 		token = fe_peek(&ctx->lexer, 0);
-		if (token->kind != FE_T_STRING || token->element_size != 1)
+		if (token->kind == FE_T_EOF)
 			break;
 
-		/* Interns the text without its terminating zero, and looks at its words. */
-		text = pp_intern(ctx->pp, (const char *)token->bytes, token->element_count - 1);
-		fe_advance(&ctx->lexer);
-		refused = refused_target_word(ctx, text, refused);
+		/* Interns the text of a string without its terminating zero, and reads its words. */
+		if (token->kind == FE_T_STRING && token->element_size == 1) {
+			text = pp_intern(ctx->pp, (const char *)token->bytes, token->element_count - 1);
+			fe_advance(&ctx->lexer);
+			read_target_words(ctx, text, target);
+			count++;
+			continue;
+		}
 
-		/* A comma leads to the next string. */
-		has_comma = is_punct_next(ctx, FE_P_COMMA);
-		if (has_comma == 0)
-			break;
+		if (token->kind == FE_T_PUNCT) {
+			/* A statement or block boundary means the arguments were never closed. */
+			if (token->punct == FE_P_SEMICOLON ||
+			    token->punct == FE_P_LBRACE ||
+			    token->punct == FE_P_RBRACE)
+				break;
+
+			/* A parenthesis changes the depth. */
+			if (token->punct == FE_P_LPAREN)
+				depth++;
+			else if (token->punct == FE_P_RPAREN)
+				depth--;
+		}
 
 		fe_advance(&ctx->lexer);
 	}
 
-	/* Reads up to the parenthesis that closes the arguments. */
-	skip_balanced(ctx, 1);
-
-	/* Nothing in the strings would change the code. */
-	if (refused == NULL)
-		return;
-
-	/* The whole unit keeps out of the registers already. */
-	if ((ctx->module->features & ZC_FEAT_GENERAL_REGS_ONLY) != 0)
-		return;
-
-	zc_error(ctx->diag, loc, "attribute '%s(\"%s\")' is not supported; the option -mgeneral-regs-only keeps a whole unit out of the floating-point registers", name, refused);
+	/* Succeeded: the number of strings. */
+	return count;
 }
 
-/*
- * Finds the word of one string of a target attribute that keeps the function
- * out of the floating-point registers: its name, or NULL when there is none.
- *
- * refused is what the strings before gave.  The later word wins, and the
- * words mean what the options of the same names do: on x86_64 no-sse and
- * no-sse2 are general-regs-only, and sse2 takes any of them back.  On arm64
- * the modifiers +nofp and +nosimd, alone or after arch= or cpu=, are refused
- * as they are after -march=.  On i386, where the floating point is that of
- * the x87, only general-regs-only counts.
- */
-static const char *
-refused_target_word(
+/* Reads the words of one string, which commas separate, into target. */
+static void
+read_target_words(
 	struct fe_ctx *ctx,
 	const char *text,
-	const char *refused)
+	struct fe_target *target)
 {
 	const char *word;
 	size_t length;
 	size_t word_length;
-	int is_general;
-	int is_no_sse;
-	int is_no_sse2;
-	int is_sse2;
-	int has_nofp;
-	int has_nosimd;
 
 	/* A target without the choice has no such word. */
 	if ((ctx->target->allowed_features & ZC_FEAT_GENERAL_REGS_ONLY) == 0)
-		return refused;
+		return;
 
 	/* Looks at each word between the commas. */
 	word = text;
@@ -2496,36 +2514,11 @@ refused_target_word(
 		while (word_length > 0 && word[word_length - 1] == ' ')
 			word_length--;
 
-		/* The word that every target with the choice has. */
-		is_general = target_word_is(word, word_length, "general-regs-only");
-		if (is_general != 0)
-			refused = "general-regs-only";
-
-		/* The words of the unit that holds the floating point of x86_64. */
-		if (ctx->target->arch == ZC_ARCH_X86_64) {
-			is_no_sse = target_word_is(word, word_length, "no-sse");
-			if (is_no_sse != 0)
-				refused = "no-sse";
-
-			is_no_sse2 = target_word_is(word, word_length, "no-sse2");
-			if (is_no_sse2 != 0)
-				refused = "no-sse2";
-
-			is_sse2 = target_word_is(word, word_length, "sse2");
-			if (is_sse2 != 0)
-				refused = NULL;
-		}
-
-		/* The modifiers that take the registers away on arm64. */
-		if (ctx->target->arch == ZC_ARCH_ARM64) {
-			has_nofp = target_word_has_modifier(word, word_length, "+nofp");
-			if (has_nofp != 0)
-				refused = "+nofp";
-
-			has_nosimd = target_word_has_modifier(word, word_length, "+nosimd");
-			if (has_nosimd != 0)
-				refused = "+nosimd";
-		}
+		/* Each CPU has its own words. */
+		if (ctx->target->arch == ZC_ARCH_ARM64)
+			read_arm64_word(word, word_length, target);
+		else
+			read_x86_word(ctx, word, word_length, target);
 
 		/* The string ends with its last word. */
 		if (word[length] == '\0')
@@ -2533,64 +2526,326 @@ refused_target_word(
 
 		word += length + 1;
 	}
-
-	/* Succeeded: the word that is in force at the end of the string. */
-	return refused;
 }
 
-/* Tells whether the length characters at word are name: 1 or 0. */
-static int
-target_word_is(
+/*
+ * Reads one word of target on x86_64 or i386.
+ *
+ * On x86_64 general-regs-only, no-sse and no-sse2 take the registers of the
+ * floating point away, and a later word that needs SSE2 gives them back: the
+ * words here are the ones for which both GCC 14 and clang 19 then make the
+ * code of a floating function.  On i386, where the floating point is that of
+ * the x87, only general-regs-only counts and nothing takes it back.
+ */
+static void
+read_x86_word(
+	const struct fe_ctx *ctx,
 	const char *word,
 	size_t length,
-	const char *name)
+	struct fe_target *target)
 {
-	size_t name_length;
-	int different;
+	static const char *const general[] = {"general-regs-only"};
+	static const char *const no_sse[] = {"no-sse"};
+	static const char *const no_sse2[] = {"no-sse2"};
+	static const char *const needs_sse2[] = {
+		"sse2", "sse3", "ssse3", "sse4", "sse4.1", "sse4.2", "sse4a", "fma", "fma4", "xop", "f16c", "aes", "pclmul",
+		"sha", "sha512", "sm3", "sm4", "vaes", "vpclmulqdq", "kl", "widekl"
+	};
+	int is_found;
 
-	/* A word of another length is another word. */
-	name_length = strlen(name);
-	if (length != name_length)
-		return 0;
+	/* The word that both have. */
+	is_found = target_word_in(word, length, general, ZC_COUNTOF(general));
+	if (is_found != 0)
+		target_ask(target, FE_TARGET_GENERAL, 0);
 
-	different = strncmp(word, name, length);
-	if (different != 0)
-		return 0;
+	if (ctx->target->arch != ZC_ARCH_X86_64)
+		return;
 
-	/* It is that word. */
-	return 1;
+	/* The words that turn the unit off. */
+	is_found = target_word_in(word, length, no_sse, ZC_COUNTOF(no_sse));
+	if (is_found != 0)
+		target_ask(target, FE_TARGET_NO_SSE, 0);
+
+	is_found = target_word_in(word, length, no_sse2, ZC_COUNTOF(no_sse2));
+	if (is_found != 0)
+		target_ask(target, FE_TARGET_NO_SSE2, 0);
+
+	/* The words that need it, of which AVX has many. */
+	is_found = target_word_in(word, length, needs_sse2, ZC_COUNTOF(needs_sse2));
+	if (length >= 3 && strncmp(word, "avx", 3) == 0)
+		is_found = 1;
+
+	if (is_found != 0)
+		target_ask(target, 0, FE_TARGET_GENERAL | FE_TARGET_NO_SSE | FE_TARGET_NO_SSE2);
 }
 
-/* Tells whether modifier, which starts with its plus sign, is one of the modifiers in the length characters at word: 1 or 0. */
-static int
-target_word_has_modifier(
+/*
+ * Reads one word of target on arm64.
+ *
+ * The modifiers +nofp and +nosimd, alone or after arch= or cpu=, are refused
+ * as they are after -march=.  A later modifier that needs what one took away
+ * takes it back, and so does a later arch= or cpu=, which starts the
+ * modifiers again.  Nothing takes general-regs-only back.
+ */
+static void
+read_arm64_word(
 	const char *word,
 	size_t length,
-	const char *modifier)
+	struct fe_target *target)
 {
-	size_t modifier_length;
+	static const char *const general[] = {"general-regs-only"};
+	static const char *const no_fp[] = {"+nofp"};
+	static const char *const no_simd[] = {"+nosimd"};
+	static const char *const needs_fp[] = {"+fp", "+fp16"};
+	static const char *const needs_simd[] = {"+simd", "+crypto", "+aes", "+sha2", "+dotprod", "+rdma"};
 	size_t start;
 	size_t end;
-	int is_same;
+	int is_found;
 
-	/* Compares each part that starts with a plus sign. */
-	modifier_length = strlen(modifier);
-	for (start = 0; start + modifier_length <= length; start++) {
-		if (word[start] != '+')
-			continue;
+	/* The word of every target. */
+	is_found = target_word_in(word, length, general, ZC_COUNTOF(general));
+	if (is_found != 0)
+		target_ask(target, FE_TARGET_GENERAL, 0);
 
-		/* The part ends before the next plus sign or with the word. */
+	/* The architecture or the CPU, before its modifiers. */
+	if (length >= 5 && strncmp(word, "arch=", 5) == 0)
+		target_ask(target, 0, FE_TARGET_NO_FP | FE_TARGET_NO_SIMD);
+
+	if (length >= 4 && strncmp(word, "cpu=", 4) == 0)
+		target_ask(target, 0, FE_TARGET_NO_FP | FE_TARGET_NO_SIMD);
+
+	/* Each modifier goes from its plus sign to the next one. */
+	start = 0;
+	while (start < length) {
 		end = start + 1;
 		while (end < length && word[end] != '+')
 			end++;
 
-		is_same = target_word_is(word + start, end - start, modifier);
-		if (is_same != 0)
+		is_found = target_word_in(word + start, end - start, no_fp, ZC_COUNTOF(no_fp));
+		if (is_found != 0)
+			target_ask(target, FE_TARGET_NO_FP, 0);
+
+		is_found = target_word_in(word + start, end - start, no_simd, ZC_COUNTOF(no_simd));
+		if (is_found != 0)
+			target_ask(target, FE_TARGET_NO_SIMD, 0);
+
+		is_found = target_word_in(word + start, end - start, needs_fp, ZC_COUNTOF(needs_fp));
+		if (is_found != 0)
+			target_ask(target, 0, FE_TARGET_NO_FP);
+
+		is_found = target_word_in(word + start, end - start, needs_simd, ZC_COUNTOF(needs_simd));
+		if (is_found != 0)
+			target_ask(target, 0, FE_TARGET_NO_FP | FE_TARGET_NO_SIMD);
+
+		start = end;
+	}
+}
+
+/* Adds what one word asks for to target: the words of lost are in force, and those of restored no longer are. */
+static void
+target_ask(
+	struct fe_target *target,
+	unsigned lost,
+	unsigned restored)
+{
+	/* The word is after everything target holds. */
+	target->lost = (target->lost & ~restored) | lost;
+	target->restored = (target->restored & ~lost) | restored;
+}
+
+/* Tells whether the length characters at word are one of count names: 1 or 0. */
+static int
+target_word_in(
+	const char *word,
+	size_t length,
+	const char *const *names,
+	size_t count)
+{
+	size_t name_length;
+	size_t index;
+	int different;
+
+	/* A word of another length is another word. */
+	for (index = 0; index < count; index++) {
+		name_length = strlen(names[index]);
+		if (length != name_length)
+			continue;
+
+		different = strncmp(word, names[index], length);
+		if (different == 0)
 			return 1;
 	}
 
-	/* The word has no such modifier. */
+	/* It is none of them. */
 	return 0;
+}
+
+/* Returns a word of target that is in force, as it is written, or NULL for none. */
+static const char *
+target_lost_word(
+	const struct fe_target *target)
+{
+	static const char *const words[] = {"general-regs-only", "no-sse", "no-sse2", "+nofp", "+nosimd"};
+	unsigned index;
+
+	/* The words are in the order of their bits. */
+	for (index = 0; index < ZC_COUNTOF(words); index++) {
+		if ((target->lost & (1U << index)) != 0)
+			return words[index];
+	}
+
+	/* Nothing takes the registers away. */
+	return NULL;
+}
+
+/* Adds the words of a target that comes after those of into. */
+void
+fe_builtin_target_append(
+	struct fe_target *into,
+	const struct fe_target *from)
+{
+	/* A diagnostic names the last attribute that asked for something it refuses. */
+	if (from->lost != 0) {
+		into->loc = from->loc;
+		into->shown = from->shown;
+	}
+
+	target_ask(into, from->lost, from->restored);
+}
+
+/*
+ * Reports a target attribute that takes the floating-point registers from one function.
+ *
+ * The registers are chosen for a whole unit, so one function cannot be made
+ * without them, and it would use registers that its caller did not save.  In
+ * a unit that is made without them already the word asks for nothing more.
+ */
+void
+fe_builtin_refuse_target(
+	struct fe_ctx *ctx,
+	struct fe_target *target)
+{
+	const char *word;
+
+	/* Nothing in the attributes would change the code. */
+	word = target_lost_word(target);
+	if (word == NULL)
+		return;
+
+	/* What was judged is not asked for again. */
+	target->lost = 0;
+	if ((ctx->module->features & ZC_FEAT_GENERAL_REGS_ONLY) != 0)
+		return;
+
+	zc_error(ctx->diag, &target->loc, "attribute '%s(\"%s\")' is not supported; the option -mgeneral-regs-only keeps a whole unit out of the floating-point registers", target->shown, word);
+}
+
+/*
+ * Reports the definition of a function for which an options pragma took the floating-point registers away.
+ */
+void
+fe_builtin_refuse_pragma_target(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc,
+	const char *name,
+	const struct fe_target *target)
+{
+	const char *word;
+
+	/* No pragma would change the code. */
+	word = target_lost_word(target);
+	if (word == NULL)
+		return;
+
+	/* The whole unit keeps out of the registers already. */
+	if ((ctx->module->features & ZC_FEAT_GENERAL_REGS_ONLY) != 0)
+		return;
+
+	zc_error(ctx->diag, loc, "'#pragma GCC target(\"%s\")' is not supported for the function '%s'; the option -mgeneral-regs-only keeps a whole unit out of the floating-point registers", word, name);
+}
+
+/*
+ * Carries out the options pragmas passed so far, in the order of the source.
+ */
+void
+fe_builtin_carry_out_options(
+	struct fe_ctx *ctx)
+{
+	struct fe_pragma *pragma;
+
+	/* The tokens of a pragma line being read hold none, and another cannot be read inside it. */
+	if (ctx->lexer.array_active != 0)
+		return;
+
+	/* Takes them off the list one by one. */
+	while (ctx->lexer.options_first != NULL) {
+		pragma = ctx->lexer.options_first;
+		ctx->lexer.options_first = pragma->next_options;
+		carry_out_options_pragma(ctx, pragma);
+	}
+}
+
+/*
+ * Carries out #pragma GCC target, push_options, pop_options or reset_options.
+ *
+ * The strings of target add to the words in force, in parentheses or not.
+ * push_options saves the words, pop_options goes back to the ones saved last,
+ * and reset_options to the ones of the command line, which are none.
+ *
+ * Values referenced: the GCC user documentation of the function specific
+ * option pragmas.
+ */
+static void
+carry_out_options_pragma(
+	struct fe_ctx *ctx,
+	const struct fe_pragma *pragma)
+{
+	struct fe_target_saved *saved;
+	struct fe_lexer_saved lexer_saved;
+	const char *name;
+	unsigned count;
+	int different;
+
+	/* The word after GCC names the pragma. */
+	name = pragma->tokens[0].spelling;
+
+	/* target adds its words. */
+	different = strcmp(name, "target");
+	if (different == 0) {
+		fe_lexer_push_array(&ctx->lexer, pragma->tokens + 1, pragma->token_count - 1, &pragma->end_loc, &lexer_saved);
+		count = read_target_strings(ctx, &ctx->pragma_target);
+		fe_lexer_pop(&ctx->lexer, &lexer_saved);
+		if (count == 0)
+			zc_warning(ctx->diag, &pragma->loc, "'#pragma GCC target' without a string ignored");
+
+		return;
+	}
+
+	/* push_options puts the words in force on the stack. */
+	different = strcmp(name, "push_options");
+	if (different == 0) {
+		saved = zc_arena_alloc(&ctx->arena, sizeof(*saved), 8);
+		saved->target = ctx->pragma_target;
+		saved->next = ctx->target_stack;
+		ctx->target_stack = saved;
+		return;
+	}
+
+	/* reset_options forgets them and leaves the stack. */
+	different = strcmp(name, "reset_options");
+	if (different == 0) {
+		memset(&ctx->pragma_target, 0, sizeof(ctx->pragma_target));
+		return;
+	}
+
+	/* pop_options takes the last ones off the stack. */
+	if (ctx->target_stack == NULL) {
+		zc_warning(ctx->diag, &pragma->loc, "'#pragma GCC pop_options' without a '#pragma GCC push_options' ignored");
+		return;
+	}
+
+	ctx->pragma_target = ctx->target_stack->target;
+	ctx->target_stack = ctx->target_stack->next;
 }
 
 /*

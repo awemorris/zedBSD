@@ -52,7 +52,7 @@ enum pp_token_kind {
 
 /*
  * A pragma line the front end receives (an OpenMP directive with openmp,
- * a loop pragma with loop_pragmas) comes from pp_next as
+ * a loop pragma with loop_pragmas, an options pragma always) comes from pp_next as
  * PP_TOKEN_PRAGMA_BEGIN, the tokens of the line after the name, and
  * PP_TOKEN_PRAGMA_END.  The tokens between BEGIN and END are ordinary
  * tokens; a BEGIN never comes between another BEGIN and its END.  Every
@@ -163,7 +163,7 @@ struct pp_options {
 	int keep_comments;		/* -C (1): the comments of text lines come out of pp_next as PP_TOKEN_COMMENT; -CC (2): also those of #define lines, kept in the replacement list; for pp_write_text only */
 	enum pp_dump dump_directives;	/* -dD, -dN, -dU: the #define and #undef lines pp_write_text writes besides the text; for pp_write_text only */
 	int dump_includes;		/* -dI: pp_write_text writes each #include line before the text of the file; for pp_write_text only */
-	int warn_unknown_pragmas;	/* -Wunknown-pragmas: warn once per pragma line that is neither passed on nor known (once); 0 by default; never for a line in a system header */
+	int warn_unknown_pragmas;	/* -Wunknown-pragmas: warn once per pragma line that is neither passed on nor known (once, the options pragmas); 0 by default; never for a line in a system header */
 };
 
 struct pp_state;
@@ -542,6 +542,10 @@ struct pp_state {
 	const char *name_novector;	/* interned "novector" */
 	const char *name_simd;		/* interned "simd" */
 	const char *name_unroll;	/* interned "unroll" */
+	const char *name_target;	/* interned "target": options pragmas "GCC target", "GCC push_options", "GCC pop_options", "GCC reset_options" */
+	const char *name_push_options;	/* interned "push_options" */
+	const char *name_pop_options;	/* interned "pop_options" */
+	const char *name_reset_options;	/* interned "reset_options" */
 };
 
 /*

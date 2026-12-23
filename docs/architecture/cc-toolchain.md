@@ -372,7 +372,11 @@ written for GCC and clang often use:
   that have the rule and a warning on the others, where it changes nothing;
   `gnu_inline` is an error only on a function that is not `static`, and `target`
   only with a word that takes the floating-point registers away from the one
-  function (`general-regs-only`, `no-sse`, `+nofp`). Any other
+  function (`general-regs-only`, `no-sse`, `+nofp`) and that no later word
+  takes back. `#pragma GCC target`, `push_options`, `pop_options` and
+  `reset_options` go from the preprocessor to the front end, which reads their
+  words with the same function and refuses the definition of a function under
+  such a word. Any other
   name gives a warning and is skipped. `__attribute__((fallthrough));` and
   `__attribute__((assume(e)));` are statements in every edition (`e` is checked
   and never evaluated), and other attributes may follow a label or stand alone
