@@ -125,6 +125,7 @@ static PROCESS_EXT void process_wait_vm_teardown(struct process *process);
 static PROCESS_EXT void process_wait_vm_commit(struct process *process);
 static void process_reaper_notify(void);
 static PROCESS_EXT void reparent_children(struct process *process);
+static struct process *process_adopter_locked(const struct process *process);
 static void trace_reparent_locked(struct process *process, struct process *parent);
 static void trace_drop_attach_stop_locked(struct process *process);
 static void trace_withdraw_threads_locked(struct process *process);
@@ -3371,31 +3372,13 @@ reparent_children(
 	struct process *process)
 {
 	struct process *adopter;
-	struct process *candidate;
 	struct process *child;
 	int wake_reaper;
 	pid_t child_session;
 	pid_t child_pgrp;
 
-	adopter = &process0;
 	wake_reaper = 0;
-
-	/*
-	 * PID 1 is the userspace child reaper.  Falling back to process0 is
-	 * only necessary while init itself is exiting or before it has been
-	 * spawned.
-	 */
-	for (candidate = all_processes; candidate != NULL;
-	     candidate = candidate->all_next) {
-		if (candidate != process &&
-		    candidate->pid == 1 &&
-		    candidate->state != PROCESS_EXITING &&
-		    candidate->state != PROCESS_ZOMBIE &&
-		    candidate->state != PROCESS_DEAD) {
-			adopter = candidate;
-			break;
-		}
-	}
+	adopter = process_adopter_locked(process);
 
 	/* Moves each child, rechecking its group around the move. */
 	child = process->children;
@@ -3418,6 +3401,32 @@ reparent_children(
 	child_waiters_wake(adopter);
 	if (wake_reaper)
 		process_reaper_notify();
+}
+
+/* Picks who takes over from an exiting process: init, or process0 without one; the caller holds the tree lock. */
+static struct process *
+process_adopter_locked(
+	const struct process *process)
+{
+	struct process *candidate;
+
+	/*
+	 * PID 1 is the userspace child reaper.  Falling back to process0 is
+	 * only necessary while init itself is exiting or before it has been
+	 * spawned.
+	 */
+	for (candidate = all_processes; candidate != NULL;
+	     candidate = candidate->all_next) {
+		if (candidate != process &&
+		    candidate->pid == 1 &&
+		    candidate->state != PROCESS_EXITING &&
+		    candidate->state != PROCESS_ZOMBIE &&
+		    candidate->state != PROCESS_DEAD)
+			return candidate;
+	}
+
+	/* Without one the kernel process takes over. */
+	return &process0;
 }
 
 /* Joins every thread of a zombie; claim and commit share waitpid()'s EXITED reservation. */
