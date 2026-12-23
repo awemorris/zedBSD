@@ -1911,6 +1911,8 @@ page_start_scripts(
 	host.custom_style = page_custom_style;
 	host.scroll_to = page_scroll_to;
 	host.scroll_reveal = page_auto_reveal;
+	host.snap_place = page_snap_place;
+	host.scroll_rest = page_snap_rest;
 	host.rendering = page_rendering;
 	host.yield = page_yield;
 	host.frame_count = page_frame_count;

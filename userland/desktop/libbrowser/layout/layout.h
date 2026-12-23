@@ -1616,6 +1616,30 @@ int layout_scroll_apply(struct layout_tree *tree);
 int layout_scroll_offset(const struct layout_box *box, double *x, double *y);
 void layout_scroll_measure(const struct layout_box *box, layout_unit moved_x, layout_unit moved_y, struct layout_scroll_extent *extent);
 const struct layout_box *layout_containing_box(const struct layout_box *box);
+/* Tells which ends of the axes a style's scrolling starts at (flow runs from the right or the bottom). */
+void layout_scroll_flows(const struct css_style *style, int *flip_x, int *flip_y);
+/* CSS Scroll Snap (snap.c): how to choose among the positions of an axis. */
+#define LAYOUT_SNAP_END		0	/* the nearest one */
+#define LAYOUT_SNAP_AHEAD	1	/* the nearest past where the scroll began, not past one that may not be passed */
+/* Where a scroll wants to be and where it began, in the layout's pixels from the scroll origin; axes: 1 across, 2 down. */
+struct layout_snap_query {
+	double x;
+	double y;
+	double from_x;
+	double from_y;
+	unsigned axes;
+	int way;
+};
+/* Where it snaps (an axis that does not keeps the query's place), the axes that did, and the boxes chosen. */
+struct layout_snap_answer {
+	double x;
+	double y;
+	unsigned axes;
+	const struct layout_box *area_x;
+	const struct layout_box *area_y;
+};
+int layout_snap_find(const struct layout_box *container, const struct layout_snap_query *query, struct layout_snap_answer *answer);
+void layout_snap_stops(const struct layout_box *container, double x, double y, double *low_x, double *high_x, double *low_y, double *high_y);
 void layout_try_remember(int remember);
 int layout_try_remembers(void);
 int layout_sticky_build(struct layout_tree *tree);

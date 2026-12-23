@@ -1943,6 +1943,7 @@ geometry_element_scroll(
 	double next_y;
 	double range_x;
 	double range_y;
+	unsigned axes;
 
 	/* Only a block that clips its overflow scrolls. */
 	if (!geometry_scroll_box(window, element, &box) || !box.block || !box.scrolls)
@@ -1962,6 +1963,16 @@ geometry_element_scroll(
 	/* The range runs from the scroll origin: nonpositive when the origin is at the right or bottom edge. */
 	geometry_clamp(&next_x, box.scroll_flip_x ? -range_x : 0.0, box.scroll_flip_x ? 0.0 : range_x);
 	geometry_clamp(&next_y, box.scroll_flip_y ? -range_y : 0.0, box.scroll_flip_y ? 0.0 : range_y);
+
+	/* A scroller that snaps puts the script's place on one of its positions. */
+	if (window->host.snap_place != NULL) {
+		axes = 0U;
+		if (given_x)
+			axes |= 1U;
+		if (given_y)
+			axes |= 2U;
+		(void)window->host.snap_place(window->host.context, element, &next_x, &next_y, axes);
+	}
 	if (next_x == element->scroll_x && next_y == element->scroll_y)
 		return;
 	element->scroll_x = next_x;
@@ -3087,6 +3098,7 @@ geometry_scroll_add(
 		return 0;
 	item.target = target;
 	item.kind = kind;
+	item.snaps = 0;
 	status = wb_vector_push(&window->scroll_pending, &item);
 	if (status != 0)
 		return status;
@@ -3185,6 +3197,8 @@ bind_note_scroll(
 	if (status == 0 && user) {
 		status = geometry_scroll_add(window, target, BIND_SCROLL_SETTLING);
 		window->scroll_settle_due = window->now + GEOMETRY_SCROLL_SETTLE_MS;
+		if (status == 0 && user == 2 && geometry_scroll_find(window, target, BIND_SCROLL_SETTLING, &index))
+			((struct bind_scroll_pending *)wb_vector_at(&window->scroll_pending, index))->snaps = 1;
 	}
 	if (status != 0)
 		return status;
@@ -3228,12 +3242,31 @@ bind_note_scroll_kept(
 	return bind_note_scroll(target, user);
 }
 
+/* The person's input on a scroller that snaps was held where it is: the wait for it to settle starts again. */
+void
+bind_note_scroll_held(
+	struct dom_node *target)
+{
+	struct bind_window *window;
+	size_t index;
+	int settling;
+
+	/* Only a scroll that is settling. */
+	window = target->document != NULL ? target->document->view : NULL;
+	if (window == NULL || window->detached)
+		return;
+	settling = geometry_scroll_find(window, target, BIND_SCROLL_SETTLING, &index);
+	if (settling)
+		window->scroll_settle_due = window->now + GEOMETRY_SCROLL_SETTLE_MS;
+}
+
 /* The user's scrolls that settled get their scrollend in the next rendering update. */
 int
 bind_scroll_settle(
 	struct bind_window *window)
 {
 	struct bind_scroll_pending *item;
+	struct dom_node *target;
 	size_t index;
 	size_t other;
 	int moved;
@@ -3247,6 +3280,16 @@ bind_scroll_settle(
 		item = wb_vector_at(&window->scroll_pending, index);
 		if (item->kind != BIND_SCROLL_SETTLING) {
 			index++;
+			continue;
+		}
+
+		/* A scroller that snaps comes to rest first; that may change the list, which is looked at again from the start. */
+		if (item->snaps) {
+			item->snaps = 0;
+			target = item->target;
+			if (window->host.scroll_rest != NULL)
+				(void)window->host.scroll_rest(window->host.context, target);
+			index = 0;
 			continue;
 		}
 		if (geometry_scroll_find(window, item->target, BIND_SCROLL_END, &other)) {
@@ -3468,7 +3511,7 @@ bind_scroll_settle_due(
 
 	for (index = 0; index < window->scroll_pending.count; index++) {
 		item = wb_vector_at(&window->scroll_pending, index);
-		if (item->kind == BIND_SCROLL_SETTLING && geometry_scroll_wanted(window, item->target)) {
+		if (item->kind == BIND_SCROLL_SETTLING && (item->snaps || geometry_scroll_wanted(window, item->target))) {
 			*due = window->scroll_settle_due;
 			return 1;
 		}

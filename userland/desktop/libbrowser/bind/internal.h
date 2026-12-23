@@ -320,6 +320,8 @@ struct bind_clipboard_pending;
 struct bind_scroll_pending {
 	struct dom_node *target;
 	int kind;
+	/* A settling scroll of a scroller that snaps: when it settles the host brings it to rest first. */
+	int snaps;
 };
 
 /* How many BarProp attributes a Window has: locationbar, menubar, personalbar, scrollbars, statusbar and toolbar. */
