@@ -44,6 +44,9 @@
 #define BOX_DISCLOSURE_CLOSED	0x25b8U
 #define BOX_DISCLOSURE_OPEN	0x25beU
 
+/* The farthest an overflow-clip-margin reaches, in pixels. */
+#define BOX_CLIP_MARGIN_MAX	1048576.0f
+
 /*
  * Where the walk over a block's inline content has got to: the forced
  * breaks passed, the last box of the content walked so far, the last one
@@ -1921,8 +1924,11 @@ layout_clip_area(
 	if (!margin || style->overflow_x != CSS_OVERFLOW_CLIP || style->overflow_y != CSS_OVERFLOW_CLIP)
 		return axes;
 
-	/* How far the clip is outside the padding box on each side (inside it below 0). */
-	grown = layout_from_px(style->clip_margin);
+	/* How far the clip is outside the padding box on each side (inside it below 0); a margin past any screen is held, so that the sums stay within a layout unit. */
+	if (style->clip_margin < BOX_CLIP_MARGIN_MAX)
+		grown = layout_from_px(style->clip_margin);
+	else
+		grown = layout_from_px(BOX_CLIP_MARGIN_MAX);
 	for (side = 0; side < 4; side++) {
 		out[side] = grown;
 		if (style->clip_margin_box == CSS_CLIP_BORDER_BOX)

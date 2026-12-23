@@ -3094,11 +3094,11 @@ geometry_overflow_below(
 	if (axes == (LAYOUT_CLIP_X | LAYOUT_CLIP_Y) && box->style->clip_margin == 0.0f)
 		return;
 
-	/* The content's reach by itself, cut on each axis that clips. */
-	reach[CSS_LEFT] = area.x + area.width;
-	reach[CSS_TOP] = area.y + area.height;
-	reach[CSS_RIGHT] = area.x;
-	reach[CSS_BOTTOM] = area.y;
+	/* The reach of the padding box and the content together, cut on each axis that clips (content past the clip on one axis still counts on the other). */
+	reach[CSS_LEFT] = box->x + box->border[CSS_LEFT];
+	reach[CSS_TOP] = box->y + box->border[CSS_TOP];
+	reach[CSS_RIGHT] = reach[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
+	reach[CSS_BOTTOM] = reach[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
 	geometry_overflow(box, root, depth, &reach[CSS_LEFT], &reach[CSS_TOP], &reach[CSS_RIGHT], &reach[CSS_BOTTOM]);
 	if ((axes & LAYOUT_CLIP_X) != 0U) {
 		reach[CSS_LEFT] = reach[CSS_LEFT] > area.x ? reach[CSS_LEFT] : area.x;
