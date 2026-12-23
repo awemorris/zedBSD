@@ -22,7 +22,9 @@
  * missing name, each with and without a slash; that a refused call leaves
  * the names as they were; that a removal followed by an exclusive creation,
  * as install does, keeps the file; that the permission and read-only
- * refusals come before the slash; that a mounted name with a slash is busy;
+ * refusals come before the slash; that a rename of a file onto its own name
+ * needs no permission to write the directory but is refused on a read-only
+ * mount; that a mounted name with a slash is busy;
  * that names changed just before the namespace transaction are judged as they
  * are then; that a path ending in . or .. is a name that is there when it
  * resolves and has the lookup's error when it does not; that a call that makes
@@ -276,6 +278,7 @@ static int run_at(uint32_t number, uintptr_t first, uintptr_t second, uintptr_t 
 static void test_tables(void);
 static void test_specials(void);
 static void test_hard_links(void);
+static void test_same_file_permission(void);
 static void test_repeated_slashes(void);
 static void test_install(void);
 static void test_descriptor(void);
@@ -323,6 +326,7 @@ main(void)
 	test_tables();
 	test_specials();
 	test_hard_links();
+	test_same_file_permission();
 	test_repeated_slashes();
 	test_install();
 	test_descriptor();
@@ -1916,6 +1920,83 @@ test_hard_links(void)
 		if (difference != 0)
 			fail(label, "the names changed");
 		check_balance(label);
+	}
+}
+
+/* Renames a file onto its own names where the caller may not change the directory, or the mount may not be. */
+static void
+test_same_file_permission(void)
+{
+	static const struct {
+		const char *old_path;
+		const char *new_path;
+		unsigned flags;
+		int unwritable;
+		int sticky;
+		int read_only;
+	} cases[] = {
+		{ "file", "file", 0, 0, 0, EROFS },
+		{ "file", "hard", 0, 0, 0, EROFS },
+		{ "hard", "file", 0, 0, 0, EROFS },
+		{ "dir", "dir", 0, 0, 0, EROFS },
+		{ "dir/", "dir/", 0, 0, 0, EROFS },
+		{ "ldir", "ldir", 0, 0, 0, EROFS },
+		{ "file/", "file", 0, ENOTDIR, ENOTDIR, EROFS },
+		{ "file", "file/", 0, ENOTDIR, ENOTDIR, EROFS },
+		{ "file", "file", RENAME_NOREPLACE, EEXIST, EEXIST, EROFS },
+		{ "file", "hard", RENAME_NOREPLACE, EEXIST, EEXIST, EROFS },
+		{ "file", "src", 0, EACCES, EPERM, EROFS },
+		{ "file", "none", 0, EACCES, EPERM, EROFS },
+		{ "dir", "srcdir", 0, EACCES, EPERM, EROFS }
+	};
+	char label[96];
+	char before[PICTURE_MAX];
+	char after[PICTURE_MAX];
+	unsigned index;
+	unsigned place;
+	unsigned node;
+	int difference;
+	int expected;
+	int error;
+
+	/* Runs each rename in each place from a fresh tree. */
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		for (place = 0; place < 3; place++) {
+			fresh();
+			if (place == 0) {
+				/* The caller may only search and read the directory. */
+				expected = cases[index].unwritable;
+				work->inode.i_mode = 0555;
+			} else if (place == 1) {
+				/* The directory is sticky, and it and all in it are another user's. */
+				expected = cases[index].sticky;
+				work->inode.i_mode = 01777;
+				for (node = 0; node < node_count; node++)
+					nodes[node].inode.i_uid = user.euid + 1;
+			} else {
+				/* The mount is read-only. */
+				expected = cases[index].read_only;
+				test_mount.m_flags |= MOUNT_READ_ONLY;
+			}
+
+			/* Runs the rename between two pictures of the names. */
+			(void)snprintf(label, sizeof(label), "place %u rename(%s,%s,%u)", place, cases[index].old_path, cases[index].new_path, cases[index].flags);
+			picture(before);
+			error = run_at(KERN_SYS_renameat2,
+				       (uintptr_t)AT_FDCWD,
+				       (uintptr_t)cases[index].old_path,
+				       (uintptr_t)AT_FDCWD,
+				       (uintptr_t)cases[index].new_path,
+				       cases[index].flags);
+			picture(after);
+			difference = kern_strcmp(before, after);
+
+			/* No case changes a name, the ones that succeed included. */
+			check_answer(label, error, expected);
+			if (difference != 0)
+				fail(label, "the names changed");
+			check_balance(label);
+		}
 	}
 }
 
