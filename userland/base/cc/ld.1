@@ -170,6 +170,13 @@ Such a name of hidden, internal or protected visibility is zero at the link in
 an executable and in a shared object, even when a shared object among the inputs
 defines it, and so is a thread-local variable in a position-independent
 executable.
+.PP
+A shared object among the inputs does not define a name of hidden, internal or
+protected visibility for the output, since the definition could only be found by
+the run-time loader, which does not see the name.
+With a reference that is not weak, an archive member that defines the name is
+taken, as if the shared object did not have it, and without one the name is
+missing.
 .SS "Sections and layout"
 The input sections are put into output sections by their kind, in this order
 in the file and in memory:

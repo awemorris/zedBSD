@@ -296,17 +296,17 @@ lk_symbols_settle_needed(
 	size_t index;
 
 	/*
-	 * A definition in a shared object does not reach a name that is not visible outside this output.  A name with weak
-	 * references only is then undefined, and 0.
+	 * A definition in a shared object does not reach a name that is not visible outside this output.  The name is then
+	 * undefined: 0 with weak references only, and an error when a relocation needs it otherwise.
 	 */
 	for (index = 0; index < ctx->globals.count; index++) {
 		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
 		if (symbol->state != LK_SYM_SHARED || symbol->visibility == ZC_STV_DEFAULT)
 			continue;
-		if (symbol->referenced_strongly != 0)
-			continue;
 		symbol->state = LK_SYM_UNDEFINED;
 		symbol->binding = ZC_STB_WEAK;
+		if (symbol->referenced_strongly != 0)
+			symbol->binding = ZC_STB_GLOBAL;
 		symbol->value = 0;
 		symbol->size = 0;
 	}
@@ -1467,7 +1467,11 @@ member_is_needed(
 		symbol = lk_symbol_lookup(ctx, entry->name);
 		if (symbol == NULL)
 			continue;
-		if (symbol->state != LK_SYM_UNDEFINED)
+		if (symbol->state != LK_SYM_UNDEFINED && symbol->state != LK_SYM_SHARED)
+			continue;
+
+		/* A shared object's definition is one, unless the name is not visible outside this output. */
+		if (symbol->state == LK_SYM_SHARED && symbol->visibility == ZC_STV_DEFAULT)
 			continue;
 		if (symbol->referenced_strongly == 0)
 			continue;

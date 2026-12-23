@@ -96,6 +96,10 @@ static const struct fixture fixtures[] = {
 	{ "inside.o", ".text\n.globl f9\nf9:\n.weak secret\n.hidden secret\nCALL secret\n.weak buried\n.internal buried\nCALL buried\n"
 	    ".weak guarded\n.protected guarded\nCALL guarded\n.data\n.p2align 3\n.quad secret\n.quad buried\n.quad guarded\n" },
 	{ "needs.o", ".text\n.globl f10\nf10:\n.hidden secret\nCALL secret\n" },
+	{ "needsp.o", ".text\n.globl f13\nf13:\n.protected guarded\nCALL guarded\n" },
+	{ "needsi.o", ".text\n.globl f14\nf14:\n.internal buried\nCALL buried\n" },
+	{ "plain.o", ".text\n.globl f15\nf15:\nCALL secret\n" },
+	{ "unused.o", ".text\n.globl f16\nf16:\n.globl secret\n.hidden secret\n" },
 	{ "small.o", ".text\n.globl _start\n_start:\n.data\n.globl x\n.type x,@object\n.size x,4\nx:\t.long 1\n" },
 	{ "large.o", ".comm x,16,8\n" },
 	{ "useonce.o", ".text\n.globl f11\nf11:\n.data\n.p2align 3\n.quad once\n" },
@@ -1251,6 +1255,133 @@ test_invisible_weak(void)
 	release(&result);
 }
 
+/* A definition in a shared object does not satisfy a reference that is not weak to a name that is not visible outside the output. */
+static void
+test_invisible_strong(void)
+{
+	static const struct {
+		const char *line;
+		const char *object;	/* the object with the reference that is not weak */
+		const char *name;
+	} cases[] = {
+		{ "small.o needs.o libsecret.so", "needs.o", "secret" },
+		{ "libsecret.so small.o needs.o", "needs.o", "secret" },
+		{ "small.o needsp.o libsecret.so", "needsp.o", "guarded" },
+		{ "small.o needsi.o --as-needed libsecret.so", "needsi.o", "buried" },
+		{ "small.o plain.o secret.o libsecret.so", "plain.o", "secret" },
+		{ "small.o secret.o libsecret.so plain.o", "plain.o", "secret" }
+	};
+	struct linked result;
+	char expected[128];
+	size_t index;
+
+	/* An executable and a shared object both miss the definition, whichever object asks for the visibility. */
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		run(&result, LK_OUTPUT_PIE, cases[index].line);
+		CHECK_I64(result.status, -1);
+		sprintf(expected, "%s: undefined reference to `%s'", cases[index].object, cases[index].name);
+		CHECK(strstr(result.message, expected) != NULL);
+		release(&result);
+		run(&result, LK_OUTPUT_SHARED, cases[index].line);
+		CHECK_I64(result.status, -1);
+		sprintf(expected, "hidden symbol `%s' is not defined", cases[index].name);
+		CHECK(strstr(result.message, expected) != NULL);
+		release(&result);
+	}
+
+	/* A name that no relocation needs is no mistake, and no import. */
+	check_import_of(LK_OUTPUT_SHARED, "unused.o libsecret.so", "secret", ABSENT);
+	check_import("small.o unused.o libsecret.so", "secret", ABSENT);
+
+	/* A visible name is found there as before. */
+	check_import_of(LK_OUTPUT_SHARED, "plain.o libsecret.so", "secret", ZC_STB_GLOBAL);
+	check_import("small.o plain.o libsecret.so", "secret", ZC_STB_GLOBAL);
+}
+
+/* An archive gives the definition of a name that is not visible outside the output, though a shared object has the name too. */
+static void
+test_invisible_archive(void)
+{
+	static const struct {
+		const char *text;	/* the object that needs `secret' */
+		const char *line;	/* the object, the shared object and the archive, as 1, 2 and 3 */
+		unsigned defined;	/* 1 when the output has the archive's member */
+	} cases[] = {
+		{ ".text\n.globl _start\n_start:\n.hidden secret\nCALL secret\n", "123", 1 },
+		{ ".text\n.globl _start\n_start:\n.hidden secret\nCALL secret\n", "132", 1 },
+		{ ".text\n.globl _start\n_start:\n.protected secret\nCALL secret\n", "213", 1 },
+		{ ".text\n.globl _start\n_start:\nCALL secret\n", "123", 0 },
+		{ ".text\n.globl _start\n_start:\n.weak secret\n.hidden secret\nCALL secret\n", "123", 0 }
+	};
+	static const char *const kinds[] = { "-pie", "-shared" };
+	const char *binary;
+	const char *cursor;
+	struct linked result;
+	struct zc_diag diag;
+	struct zc_obj *object;
+	struct zc_buf image;
+	char paths[3][PATH_MAX_HERE];
+	char output[PATH_MAX_HERE];
+	char arguments[2048];
+	unsigned section;
+	unsigned info;
+	size_t index;
+	size_t kind;
+
+	/* The directory of the host programs comes from the test runner. */
+	binary = getenv("ZCC_HOST_BIN");
+	CHECK(binary != NULL);
+	if (binary == NULL)
+		return;
+
+	/* The member has another name that is visible, which tells that it was taken. */
+	file_name(paths[0], "invisible-main.o");
+	file_name(paths[1], "libsecret.so");
+	file_name(paths[2], "invisible.a");
+	file_name(output, "invisible-out");
+	write_archive(paths[2], ".text\n.globl secret\nsecret:\n.globl taken\ntaken:\n");
+	zc_diag_init(&diag, "as", stderr);
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		object = assemble(cases[index].text);
+		zc_buf_init(&image);
+		CHECK_I64(zc_elf_write_rel(object, &image, &diag), 0);
+		CHECK_I64(zc_file_write(paths[0], image.data, image.length, 0644), 0);
+		zc_buf_free(&image);
+		zc_obj_free(object);
+		free(object);
+
+		/* An executable exports nothing by itself, so it is told to. */
+		for (kind = 0; kind < 2; kind++) {
+			sprintf(arguments, "%s -E", kinds[kind]);
+			for (cursor = cases[index].line; *cursor != '\0'; cursor++)
+				sprintf(arguments + strlen(arguments), " '%s'", paths[*cursor - '1']);
+			memset(&result, 0, sizeof(result));
+			result.status = run_ld(binary, arguments, output, result.message);
+			CHECK_I64(result.status, 0);
+			if (result.status != 0) {
+				fprintf(stderr, "%s: %s: %s", target->name, arguments, result.message);
+				continue;
+			}
+			read_output(&result, output);
+			if (result.bytes == NULL)
+				continue;
+			info = dynsym_info(&result, "taken", &section);
+			if (cases[index].defined != 0) {
+				CHECK(info != ABSENT);
+				CHECK(section != 0);
+				CHECK_U64(dynamic_relocations(&result, "secret"), 0);
+			} else {
+				CHECK_U64(info, ABSENT);
+			}
+			release(&result);
+		}
+	}
+
+	/* Removes the files. */
+	remove(paths[0]);
+	remove(paths[2]);
+}
+
 /* A unique name is as strong as a global one, and is written as one. */
 static void
 test_unique(void)
@@ -1583,6 +1714,8 @@ main(void)
 		test_import_binding();
 		test_undefined_weak();
 		test_invisible_weak();
+		test_invisible_strong();
+		test_invisible_archive();
 		test_unique();
 		test_loader_name();
 		test_no_undefined();
