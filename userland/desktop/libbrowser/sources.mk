@@ -316,6 +316,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/layout/profile.c \
 	$(LIBBROWSER_DIR)/layout/ahead.c \
 	$(LIBBROWSER_DIR)/layout/parallel.c \
+	$(LIBBROWSER_DIR)/layout/fork.c \
 	$(LIBBROWSER_DIR)/layout/hit.c \
 	$(LIBBROWSER_DIR)/layout/bounds.c \
 	$(LIBBROWSER_DIR)/layout/caret.c \

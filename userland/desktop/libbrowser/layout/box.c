@@ -16,6 +16,7 @@
 #include "layout/layout.h"
 #include "layout/profile.h"
 #include "layout/ahead.h"
+#include "layout/fork.h"
 #include "css/intern.h"
 #include "base/stats.h"
 #include "userland/desktop/portable.h"
@@ -225,6 +226,7 @@ box_build_tree(
 {
 	struct dom_node *node;
 	struct layout_box *root;
+	struct layout_par par;
 	layout_unit total;
 	int64_t begun;
 	int64_t built;
@@ -299,6 +301,9 @@ box_build_tree(
 	/* The fonts of the text and the web faces its characters need are picked in the order of the tree before anything measures. */
 	box_fonts_prepare(tree, previous);
 
+	/* The items of the containers may be laid out on several threads until the boxes are placed (fork.c). */
+	layout_par_open(&par, tree);
+
 	/* Lays the root out in the viewport and makes every position absolute; the flex containers remember what they laid out while it is done. */
 	layout_profile_layout_begin();
 	built = layout_profile_now();
@@ -313,8 +318,10 @@ box_build_tree(
 	tree->memo_same = 0;
 	tree->memo_measured = 0;
 	tree->memo_stretch = 0;
-	if (error != 0)
+	if (error != 0) {
+		layout_par_close(tree);
 		return error;
+	}
 	root->x = root->margin[CSS_LEFT];
 	root->y = root->margin[CSS_TOP];
 
@@ -335,6 +342,7 @@ box_build_tree(
 	tree->memo_on = 1;
 	error = layout_position(tree);
 	tree->memo_on = 0;
+	layout_par_close(tree);
 	second = layout_profile_now();
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_SAME_COUNT, (int64_t)tree->memo_same);
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_MEASURED_COUNT, (int64_t)tree->memo_measured);

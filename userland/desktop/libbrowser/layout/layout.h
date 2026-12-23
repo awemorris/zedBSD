@@ -1308,9 +1308,16 @@ layout_memo_touch(
 	const struct layout_tree *tree,
 	struct layout_box *box)
 {
+	const struct layout_box *root;
+
 	/* No record can hold: none was made by this tree, and it took none (a task cannot tell: its copy counts only its own). */
 	if (tree->reuse == NULL && (!tree->memo_on || (tree->memo_live == 0 && tree->task == NULL)))
 		return;
+
+	/* A task stops at its root (the tree itself has none). */
+	root = NULL;
+	if (tree->task != NULL)
+		root = tree->task->root;
 	for (; box != NULL; box = box->parent) {
 		if (box->memo != NULL)
 			box->memo->valid = 0;
@@ -1320,7 +1327,7 @@ layout_memo_touch(
 			break;
 
 		/* What is above a task's box is not the task's to write. */
-		if (tree->task != NULL && box == tree->task->root) {
+		if (box == root) {
 			tree->task->touched_above = 1;
 			break;
 		}
