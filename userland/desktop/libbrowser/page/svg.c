@@ -544,6 +544,7 @@ static int svg_stroke(struct svg_canvas *canvas, const struct dom_element *eleme
 static void svg_composite_row(struct svg_canvas *canvas, int row, int left, int right, uint32_t color, float alpha, const struct svg_source *source);
 static struct dom_element *svg_find_root(struct dom_node *node, int depth);
 static int svg_image_dashed(const struct dom_node *root);
+static int svg_comment_names_sheet(const struct dom_character_data *comment);
 static int svg_image_render(struct page *page, struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, int dashed);
 static int svg_image_sheets(struct page *page, struct dom_node *node, struct css_engine **engine, int depth);
 static const struct dom_element *svg_find_id(const struct dom_node *node, const char *id, int depth);
@@ -3558,10 +3559,12 @@ svg_dashes_parse(
 	int differs;
 	int parsed;
 
-	/* Takes the keyword of a solid stroke. */
+	/* Takes the keywords of a solid stroke (the initial value is none). */
 	cursor = value;
 	svg_skip(&cursor);
 	differs = strncmp(cursor, "none", 4);
+	if (differs != 0)
+		differs = strncmp(cursor, "initial", 7);
 	if (differs == 0) {
 		style->dash_count = 0;
 		return;
@@ -5577,8 +5580,8 @@ page_svg_decode(
  * with solid strokes, as an inline svg is: a line drawn in by moving its dash
  * offset starts out hidden, and would never be seen.
  *
- * Returns 1 for a document with no style element and no animation element,
- * or 0.
+ * Returns 1 for a document with no style element, no xml-stylesheet and no
+ * animation element, or 0.
  */
 static int
 svg_image_dashed(
@@ -5593,6 +5596,13 @@ svg_image_dashed(
 	/* Looks at every node below the root, in tree order. */
 	node = root;
 	while (node != NULL) {
+		/* A sheet the image names, which is not read, could set the dashes. */
+		if (node->type == DOM_COMMENT) {
+			same = svg_comment_names_sheet((const struct dom_character_data *)node);
+			if (same)
+				return 0;
+		}
+
 		element = NULL;
 		if (node->type == DOM_ELEMENT)
 			element = (const struct dom_element *)node;
@@ -5631,6 +5641,33 @@ svg_image_dashed(
 	}
 
 	/* Succeeded: nothing but the attributes sets the dashes. */
+	return 1;
+}
+
+/*
+ * Tells whether a comment of an SVG image is an xml-stylesheet instruction.
+ *
+ * The image's text is parsed as HTML, which has no processing instructions:
+ * it makes a comment of one, whose text starts with the question mark.
+ */
+static int
+svg_comment_names_sheet(
+	const struct dom_character_data *comment)
+{
+	static const char name[] = "?xml-stylesheet";
+	size_t index;
+
+	/* Too short to hold the name. */
+	if (comment->data.length < sizeof(name) - 1U)
+		return 0;
+
+	/* Compares the start of the text. */
+	for (index = 0; index < sizeof(name) - 1U; index++) {
+		if (comment->data.data[index] != (unsigned char)name[index])
+			return 0;
+	}
+
+	/* The comment is the instruction. */
 	return 1;
 }
 
