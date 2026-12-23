@@ -369,7 +369,7 @@ struct page_touch_prevent {
 	int prevent;
 };
 
-/* A link element whose stylesheet arrived (or failed), waiting for its load or error event. */
+/* A link or style element whose sheet arrived (or failed), waiting for its load or error event (a root of the heap while it waits). */
 struct page_link_event {
 	struct dom_element *element;
 	int failed;
