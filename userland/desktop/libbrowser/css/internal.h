@@ -1255,6 +1255,7 @@ int css_gradient_function(const struct css_token *token);
 int css_gradient_parse(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_gradient **gradient);
 int css_parse_value_as(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
 int css_parse_font(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
+int css_font_oblique_angle(const struct css_token *tokens, size_t count, size_t *used, float *degrees);
 
 /*
  * The atoms of the heap as the CSS module makes and finds them.  While an engine is shared (css_engine_concurrent_begin)
