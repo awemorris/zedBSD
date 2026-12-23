@@ -280,7 +280,9 @@ zedBSD's Vulkan implementation integrates natively with Wayland through
      `entering` and `plane` cut the hole. `overlay.c` gathers each pass's
      facts and does what a transition asks; every transition and change of
      reason is a `KWL OVERLAY ... state=<from>-><to> why=<why>` log line
-     (at most ten a second).
+     (at most ten a second). Every ten seconds with a video, one `KWL OVERLAY
+     sum` line gives the share of them on the plane, the ways into `entering`,
+     the refusals and how often each reason came.
    - Of several videos the one with the largest visible area times pictures
      per second is offered; another takes over after being at least 1.5 times
      larger for a second. A video enters the plane only after three pictures
