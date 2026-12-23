@@ -86,7 +86,8 @@
       // The listeners of those events may have opened it, or taken it away.
       if (open(this) || !this.isConnected || kind(this) !== type) return;
       native.setPopover(this, true);
-      if (type !== 'manual') { unlist(null); listed[listed.length] = this; }
+      unlist(this);
+      if (type !== 'manual') listed[listed.length] = this;
       toggled(this, 'closed', 'open');
       native.focus(this, 5);
     });

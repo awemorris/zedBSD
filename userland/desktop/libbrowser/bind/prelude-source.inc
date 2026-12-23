@@ -10000,7 +10000,8 @@ static const char prelude_source_35[] =
 	"      // The listeners of those events may have opened it, or taken it away.\n"
 	"      if (open(this) || !this.isConnected || kind(this) !== type) return;\n"
 	"      native.setPopover(this, true);\n"
-	"      if (type !== 'manual') { unlist(null); listed[listed.length] = this; }\n"
+	"      unlist(this);\n"
+	"      if (type !== 'manual') listed[listed.length] = this;\n"
 	"      toggled(this, 'closed', 'open');\n"
 	"      native.focus(this, 5);\n"
 	"    });\n"
@@ -10070,10 +10071,10 @@ static const char prelude_source_35[] =
 	"    var FUNCTIONS = {\n"
 	"      'not': [1, 1], 'true': [0, 0], 'false': [0, 0], 'boolean': [1, 1], 'number': [0, 1], 'string': [0, 1],\n"
 	"      'string-length': [0, 1], 'normalize-space': [0, 1], 'contains': [2, 2], 'starts-with': [2, 2],\n"
-	"      'concat': [2, -1], 'count': [1, 1], 'position': [0, 0], 'last': [0, 0], 'name': [0, 1], 'local-name': [0, 1]\n"
-	"    };\n"
-	"\n";
+	"      'concat': [2, -1], 'count': [1, 1], 'position': [0, 0], 'last': [0, 0], 'name': [0, 1], 'local-name': [0, 1]\n";
 static const char prelude_source_36[] =
+	"    };\n"
+	"\n"
 	"    function syntaxError(src) {\n"
 	"      return new DOMException(\"The string '\" + src + \"' is not a valid XPath expression.\", 'SyntaxError');\n"
 	"    }\n"
