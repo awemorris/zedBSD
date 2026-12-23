@@ -11,8 +11,8 @@
  * - webauthnAvailable(): whether the program can ask an authenticator (its callback, or the software one of the
  *   tests).
  * - webauthnBegin(kind, request, callback): checks a request (0 get, 1 create; request is a record of items,
- *   webauthn-core.h) as the specification asks of the client, makes its client data, and hands it to the host.  It
- *   returns a record: an error (items 10, 11: a DOMException's name and message), or the request's number (1), the
+ *   webauthn-core.h) as the specification asks of the client, makes its client data, and hands it to the host (2: only
+ *   checks that the document may use the relying party's ID, and returns no items when it may).  It returns a record: an error (items 10, 11: a DOMException's name and message), or the request's number (1), the
  *   client data's bytes (2) and, when the host answered at once, the answer (3, a record of the same kind the callback
  *   gets).  A request that is not answered yet calls callback(record) later, with an error or the answer's items.
  * - webauthnCancel(id): the page ended the request (abort, timeout, a newer request); the host is told.
@@ -124,7 +124,6 @@ static int webauthn_available(struct bind_window *window);
 static int webauthn_parse(const unsigned char *bytes, size_t length, struct webauthn_options *options);
 static void webauthn_options_release(struct webauthn_options *options);
 static char *webauthn_text(const unsigned char *bytes, size_t length);
-static int webauthn_location(struct bind_window *window, int part, struct wb_buffer *out);
 static int webauthn_failure(struct webauthn_bytes *out, const char *name, const char *message);
 static int webauthn_permission(struct bind_window *window, const char *feature, int *cross_origin, struct wb_buffer *top_origin, const char **refusal);
 static void webauthn_sha256(const void *data, size_t length, unsigned char *out);
@@ -361,20 +360,6 @@ webauthn_parse(
 	if (step < 0 || options->challenge == NULL)
 		return EINVAL;
 	return 0;
-}
-
-/* Writes one part of a window's location (as the location object reads it). */
-static int
-webauthn_location(
-	struct bind_window *window,
-	int part,
-	struct wb_buffer *out)
-{
-	if (window->owned)
-		return bind_frame_location(window, part, out);
-	if (window->host.location != NULL)
-		return window->host.location(window->host.context, part, out);
-	return ENOENT;
 }
 
 /* Writes an error as a record. */
@@ -798,22 +783,21 @@ webauthn_native_begin(
 	struct bind_window *window;
 	struct webauthn_bytes out;
 	struct webauthn_bytes client_data;
-	struct wb_buffer origin;
-	struct wb_buffer hostname;
-	struct wb_buffer protocol;
 	struct wb_buffer top_origin;
+	struct net_url url;
 	unsigned char *bytes;
 	size_t length;
 	const char *refusal;
 	const char *rp_id;
 	const char *feature;
-	const char *scheme;
+	const char *origin;
 	char *text;
 	uint32_t id32;
 	size_t index;
 	size_t json_length;
 	vm_value callback;
 	int create;
+	int check;
 	int cross_origin;
 	int software;
 	int supported;
@@ -826,6 +810,7 @@ webauthn_native_begin(
 	if (!vm_value_is_callable(callback))
 		return vm_throw_type_error(realm, "A WebAuthn request needs a callback.");
 	create = (int)vm_value_as_int32(js_argument(args, count, 0)) == 1;
+	check = (int)vm_value_as_int32(js_argument(args, count, 0)) == 2;
 	bytes = NULL;
 	length = 0;
 	if (!js_typed_bytes(js_argument(args, count, 1), &bytes, &length))
@@ -833,10 +818,8 @@ webauthn_native_begin(
 
 	/* The request's record. */
 	webauthn_bytes_init(&out);
-	wb_buffer_init(&origin);
-	wb_buffer_init(&hostname);
-	wb_buffer_init(&protocol);
 	wb_buffer_init(&top_origin);
+	memset(&url, 0, sizeof(url));
 	webauthn_bytes_init(&client_data);
 	pending = NULL;
 	status = 0;
@@ -865,46 +848,46 @@ webauthn_native_begin(
 		webauthn_failure(&out, "NotAllowedError", "The origin of the document is not valid for WebAuthn.");
 		goto done;
 	}
-	if (refusal != NULL) {
+	if (refusal != NULL && !check) {
 		webauthn_failure(&out, "NotAllowedError", refusal);
 		goto done;
 	}
 
-	/* The origin of the document: a web origin, in a secure context. */
-	error = wb_buffer_append_string(&origin, bind_window_origin(window)->text);
-	if (error == 0)
-		error = webauthn_location(window, BIND_LOCATION_HOSTNAME, &hostname);
-	if (error == 0)
-		error = webauthn_location(window, BIND_LOCATION_PROTOCOL, &protocol);
+	/* The origin of the document (a blank one's is its parent's): a web origin, in a secure context. */
+	origin = bind_window_origin(window)->text;
+	error = EINVAL;
+	if (bind_window_origin(window)->kind == BIND_ORIGIN_TUPLE)
+		error = net_url_parse(origin, strlen(origin), NULL, &url);
 	if (error == ENOMEM) {
 		status = ENOMEM;
 		goto done;
 	}
-	scheme = wb_buffer_string(&protocol);
-	if (error != 0 || window->opaque || strcmp(wb_buffer_string(&origin), "null") == 0 || origin.length == 0 ||
-	    (strcmp(scheme, "https:") != 0 && strcmp(scheme, "http:") != 0)) {
+	if (error != 0 || url.host == NULL) {
 		webauthn_failure(&out, "NotAllowedError", "The origin of the document is not valid for WebAuthn.");
 		goto done;
 	}
-	if (!webauthn_secure_context(strcmp(scheme, "https:") == 0 ? "https" : "http", wb_buffer_string(&hostname))) {
+	if (window->insecure) {
 		webauthn_failure(&out, "SecurityError", "WebAuthn needs a secure context.");
 		goto done;
 	}
 
 	/* The relying party's ID: the page's host, or a registrable domain suffix of it. */
-	rp_id = options.rp_id != NULL ? options.rp_id : wb_buffer_string(&hostname);
-	if (!webauthn_host_is_domain(wb_buffer_string(&hostname))) {
+	rp_id = options.rp_id != NULL ? options.rp_id : url.host;
+	if (!webauthn_host_is_domain(url.host)) {
 		webauthn_failure(&out, "SecurityError", "This is an invalid domain.");
 		goto done;
 	}
-	if (!webauthn_rp_id_valid(rp_id, wb_buffer_string(&hostname))) {
+	if (!webauthn_rp_id_valid(rp_id, url.host)) {
 		webauthn_failure(&out, "SecurityError", "The relying party ID is not a registrable domain suffix of, nor equal to the current domain.");
 		goto done;
 	}
 
+	if (check)
+		goto done;
+
 	/* The appid extension (a get). */
 	if (!create && options.appid != NULL) {
-		if (strcmp(scheme, "https:") != 0 || !webauthn_appid_allowed(options.appid, wb_buffer_string(&hostname), rp_id)) {
+		if (strcmp(url.scheme, "https") != 0 || !webauthn_appid_allowed(options.appid, url.host, rp_id)) {
 			webauthn_failure(&out, "SecurityError", "The appid is not allowed for this origin.");
 			goto done;
 		}
@@ -931,7 +914,7 @@ webauthn_native_begin(
 
 	/* The client data and its hash. */
 	json_length = webauthn_client_data_json(NULL, 0, create ? "webauthn.create" : "webauthn.get", options.challenge, options.challenge_length,
-	    wb_buffer_string(&origin), cross_origin, cross_origin ? wb_buffer_string(&top_origin) : NULL);
+	    origin, cross_origin, cross_origin ? wb_buffer_string(&top_origin) : NULL);
 	text = malloc(json_length + 1U);
 	if (json_length == 0 || text == NULL) {
 		free(text);
@@ -939,7 +922,7 @@ webauthn_native_begin(
 		goto done;
 	}
 	webauthn_client_data_json(text, json_length, create ? "webauthn.create" : "webauthn.get", options.challenge, options.challenge_length,
-	    wb_buffer_string(&origin), cross_origin, cross_origin ? wb_buffer_string(&top_origin) : NULL);
+	    origin, cross_origin, cross_origin ? wb_buffer_string(&top_origin) : NULL);
 	webauthn_bytes_append(&client_data, text, json_length);
 	free(text);
 
@@ -948,7 +931,7 @@ webauthn_native_begin(
 	request.operation = create ? BROWSER_AUTHENTICATOR_CREATE : BROWSER_AUTHENTICATOR_GET;
 	request.rp_id = rp_id;
 	request.rp_name = options.rp_name;
-	request.origin = wb_buffer_string(&origin);
+	request.origin = origin;
 	request.top_origin = cross_origin ? wb_buffer_string(&top_origin) : NULL;
 	request.cross_origin = cross_origin;
 	request.client_data_json = client_data.data;
@@ -1061,10 +1044,8 @@ done:
 	if (pending != NULL && (status != 0 || (out.length != 0 && out.data[0] == WA_OUT_ERROR_NAME)))
 		webauthn_pending_free(window, pending);
 	webauthn_options_release(&options);
-	wb_buffer_release(&origin);
-	wb_buffer_release(&hostname);
-	wb_buffer_release(&protocol);
 	wb_buffer_release(&top_origin);
+	net_url_release(&url);
 	webauthn_bytes_release(&client_data);
 	if (status == 0 && out.error != 0)
 		status = out.error;
