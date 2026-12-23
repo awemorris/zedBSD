@@ -73,7 +73,8 @@ enum style_family {
 	STYLE_FAMILY_ALIGN,
 	STYLE_FAMILY_COLUMNS,
 	STYLE_FAMILY_LIST,
-	STYLE_FAMILY_POSITION_TRY
+	STYLE_FAMILY_POSITION_TRY,
+	STYLE_FAMILY_OFFSET
 };
 
 /*
@@ -272,6 +273,7 @@ static int style_canonical_decoration_line(struct vm_realm *realm, const struct 
 static int style_canonical_filter(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_shadow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_shape(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
+static int style_canonical_offset(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_color_url(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_case(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_grid_empty_lines(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
@@ -2985,6 +2987,7 @@ style_canonical_value(
 		style_canonical_anchor,
 		style_canonical_filter,
 		style_canonical_shadow,
+		style_canonical_offset,
 		style_canonical_shape,
 		style_canonical_color_url,
 		style_canonical_case,
@@ -4006,6 +4009,33 @@ style_canonical_shape(
 	return status;
 }
 
+/* Puts an offset-path, offset-position or offset-anchor in its canonical form (another property's value as it is). */
+static int
+style_canonical_offset(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	struct wb_units canonical;
+	int handled;
+	int status;
+
+	*out = value;
+	if ((!vm_string_equal_ascii(name, "offset-path") && !vm_string_equal_ascii(name, "offset-position") &&
+	    !vm_string_equal_ascii(name, "offset-anchor")) || style_wide_keyword(value))
+		return 0;
+	wb_units_init(&canonical);
+	status = css_offset_canonical(name, value, &canonical, &handled);
+	if (status == 0 && handled) {
+		*out = vm_string_from_units(realm->heap, canonical.data, canonical.length);
+		if (*out == NULL)
+			status = ENOMEM;
+	}
+	wb_units_release(&canonical);
+	return status;
+}
+
 /* Tells whether a value is a CSS-wide keyword, which every longhand of a shorthand takes. */
 static int
 style_wide_keyword(
@@ -4049,7 +4079,8 @@ enum style_kind {
 	STYLE_KIND_RADIUS,	/* the corners, each with a horizontal and a vertical radius */
 	STYLE_KIND_COLUMNS,	/* width and count */
 	STYLE_KIND_LIST,	/* position and type */
-	STYLE_KIND_POSITION_TRY	/* order and fallbacks */
+	STYLE_KIND_POSITION_TRY,	/* order and fallbacks */
+	STYLE_KIND_OFFSET	/* position, path, distance, rotate and anchor */
 };
 
 /* A longhand's name and its length (to tell names apart without reading them). */
@@ -4134,6 +4165,9 @@ static const struct style_expansion style_expansions[] = {
 	{ "columns", 7, STYLE_KIND_COLUMNS, STYLE_FAMILY_COLUMNS, 2, { STYLE_LONGHAND("column-width"), STYLE_LONGHAND("column-count") } },
 	{ "list-style", 10, STYLE_KIND_LIST, STYLE_FAMILY_LIST, 2, { STYLE_LONGHAND("list-style-position"), STYLE_LONGHAND("list-style-type") } },
 	{ "position-try", 12, STYLE_KIND_POSITION_TRY, STYLE_FAMILY_POSITION_TRY, 2, { STYLE_LONGHAND("position-try-order"), STYLE_LONGHAND("position-try-fallbacks") } },
+	{ "offset", 6, STYLE_KIND_OFFSET, STYLE_FAMILY_OFFSET, 5, {
+	    STYLE_LONGHAND("offset-position"), STYLE_LONGHAND("offset-path"), STYLE_LONGHAND("offset-distance"),
+	    STYLE_LONGHAND("offset-rotate"), STYLE_LONGHAND("offset-anchor") } },
 };
 
 #define STYLE_EXPANSION_COUNT	(sizeof(style_expansions) / sizeof(style_expansions[0]))
@@ -4288,6 +4322,8 @@ style_name_family(
 	case 'm':
 		return STYLE_BYTES_START(bytes, length, "margin-") ? STYLE_FAMILY_MARGIN : STYLE_FAMILY_NONE;
 	case 'o':
+		if (STYLE_BYTES_START(bytes, length, "offset-"))
+			return STYLE_FAMILY_OFFSET;
 		if (STYLE_BYTES_START(bytes, length, "outline-"))
 			return STYLE_FAMILY_OUTLINE;
 		return STYLE_BYTES_START(bytes, length, "overflow-") ? STYLE_FAMILY_OVERFLOW : STYLE_FAMILY_NONE;
@@ -4708,7 +4744,7 @@ style_kind_engine(
 {
 	return kind == STYLE_KIND_FLEX || kind == STYLE_KIND_FLEX_FLOW || kind == STYLE_KIND_GRID_LINE ||
 	    kind == STYLE_KIND_GRID_AREA || kind == STYLE_KIND_GRID_TEMPLATE || kind == STYLE_KIND_GRID ||
-	    kind == STYLE_KIND_POSITION_TRY;
+	    kind == STYLE_KIND_POSITION_TRY || kind == STYLE_KIND_OFFSET;
 }
 
 /* Makes a piece of the characters of components from the first to the last (the spaces between them as they are). */
@@ -5455,6 +5491,8 @@ style_split_shared(
 		} else {
 			if (expansion->kind == STYLE_KIND_POSITION_TRY)
 				status = css_anchor_shorthand_part(realm->heap, value, expansion->longhands[at].name, &out, &found);
+			else if (expansion->kind == STYLE_KIND_OFFSET)
+				status = css_offset_shorthand_part(realm->heap, value, expansion->longhands[at].name, &out, &found);
 			else
 				status = css_grid_shorthand_part(realm->heap, shorthand, value, expansion->longhands[at].name, &out, &found);
 			if (status != 0 || !found)
@@ -6056,6 +6094,61 @@ style_join_radius(
 }
 
 /*
+ * Puts the longhands of offset together: the position unless it is normal; the path, with the distance unless it is
+ * zero and the rotation unless it is auto, when any of the three is not initial; and after a slash the anchor unless it is
+ * auto.  Nothing but initial values is normal.
+ */
+static int
+style_join_offset(
+	const struct style_view *part,
+	struct wb_units *out,
+	size_t base,
+	int *ok,
+	int *omitted)
+{
+	static const uint16_t normal_units[6] = { 'n', 'o', 'r', 'm', 'a', 'l' };
+	static const struct style_view normal_view = { normal_units, 6U };
+	int distance_initial;
+	int status;
+
+	status = 0;
+	if (!style_view_is(&part[0], "normal"))
+		status = style_append_part(out, base, &part[0]);
+	else if (!style_view_is_exactly(&part[0], "normal"))
+		*omitted = 1;
+	distance_initial = style_view_is(&part[2], "0px") || style_view_is(&part[2], "0");
+	if (status == 0 && (!style_view_is(&part[1], "none") || !distance_initial || !style_view_is(&part[3], "auto"))) {
+		status = style_append_part(out, base, &part[1]);
+		if (status == 0 && !distance_initial)
+			status = style_append_part(out, base, &part[2]);
+		else if (!style_view_is_exactly(&part[2], "0px"))
+			*omitted = 1;
+		if (status == 0 && !style_view_is(&part[3], "auto"))
+			status = style_append_part(out, base, &part[3]);
+		else if (!style_view_is_exactly(&part[3], "auto"))
+			*omitted = 1;
+	} else if (status == 0) {
+		if (!style_view_is_exactly(&part[1], "none") || !style_view_is_exactly(&part[2], "0px") ||
+		    !style_view_is_exactly(&part[3], "auto"))
+			*omitted = 1;
+	}
+	if (status == 0 && !style_view_is(&part[4], "auto")) {
+		if (out->length == base)
+			status = style_append_part(out, base, &normal_view);
+		if (status == 0)
+			status = style_append_part(out, base, &style_slash_view);
+		if (status == 0)
+			status = style_append_part(out, base, &part[4]);
+	} else if (status == 0 && !style_view_is_exactly(&part[4], "auto")) {
+		*omitted = 1;
+	}
+	if (status == 0 && out->length == base)
+		status = style_append_part(out, base, &normal_view);
+	*ok = status == 0;
+	return status;
+}
+
+/*
  * Puts the longhands of the shorthands whose values are of several
  * components (not a box's sides, a pair, a border or an outline) together,
  * appended to out.  *ok is 0 when they cannot be put together.
@@ -6164,6 +6257,8 @@ style_join_more(
 			*omitted = 1;
 		*ok = status == 0 && out->length != base;
 		break;
+	case STYLE_KIND_OFFSET:
+		return style_join_offset(part, out, base, ok, omitted);
 	case STYLE_KIND_POSITION_TRY:
 		/* The order unless it is normal. */
 		if (!style_view_is(&part[0], "normal")) {

@@ -1159,6 +1159,7 @@ static struct css_length cascade_zero_length(void);
 static void cascade_shape_far(const struct css_length *a, const struct css_length *b, struct css_length *side);
 static void cascade_shape_edges(int edges, struct css_length *inset);
 static const struct css_shape *cascade_shape(struct css_engine *engine, const struct css_declared_shape *declared, float font_size);
+static const struct css_offset_path *cascade_offset_path(struct css_engine *engine, const struct css_declared_offset_path *declared, float font_size);
 static void cascade_shadows(struct css_engine *engine, struct css_style *style, const struct css_value *value);
 static void cascade_filters(struct css_engine *engine, struct css_style *style, const struct css_value *value, const struct css_filter **filters, int *count);
 static void cascade_transforms(struct css_engine *engine, struct css_style *style, const struct css_value *value);
@@ -5456,6 +5457,14 @@ cascade_resolve_urls(
 			}
 			continue;
 		}
+		if (declarations[index].value.kind == CSS_VALUE_OFFSET_PATH && declarations[index].value.offset_path != NULL) {
+			if (declarations[index].value.offset_path->kind != CSS_OFFSET_URL || declarations[index].value.offset_path->url == NULL)
+				continue;
+			error = cascade_resolve_url(engine, element, &declarations[index].value.offset_path->url);
+			if (error != 0)
+				return error;
+			continue;
+		}
 		if (declarations[index].value.kind != CSS_VALUE_URL || declarations[index].value.url == NULL)
 			continue;
 		error = cascade_resolve_url(engine, element, &declarations[index].value.url);
@@ -5498,6 +5507,9 @@ cascade_names_urls(
 			}
 			continue;
 		}
+		if (declarations[index].value.kind == CSS_VALUE_OFFSET_PATH && declarations[index].value.offset_path != NULL &&
+		    declarations[index].value.offset_path->kind == CSS_OFFSET_URL && declarations[index].value.offset_path->url != NULL)
+			return 1;
 		if (declarations[index].value.kind == CSS_VALUE_URL && declarations[index].value.url != NULL)
 			return 1;
 	}
@@ -16041,6 +16053,36 @@ cascade_apply(
 		style->offset_rotate_fixed = value->keyword == 0;
 		style->offset_rotate = value->number + (value->keyword == 2 ? 180.0f : 0.0f);
 		break;
+	case CSS_PROP_OFFSET_PATH:
+		/* A path, or none. */
+		style->offset_path = NULL;
+		if (value->kind == CSS_VALUE_OFFSET_PATH && value->offset_path != NULL)
+			style->offset_path = cascade_offset_path(engine, value->offset_path, style->font_size);
+		break;
+	case CSS_PROP_OFFSET_DISTANCE:
+		style->offset_distance = cascade_length(engine, value, style->font_size);
+		break;
+	case CSS_PROP_OFFSET_POSITION_X:
+	case CSS_PROP_OFFSET_POSITION_Y:
+		/* normal and auto are keywords of both axes; a position has a length on each. */
+		if (value->kind == CSS_VALUE_KEYWORD) {
+			style->offset_position_kind = value->keyword;
+			memset(style->offset_position, 0, sizeof(style->offset_position));
+		} else {
+			style->offset_position_kind = 2;
+			style->offset_position[property - CSS_PROP_OFFSET_POSITION_X] = cascade_length(engine, value, style->font_size);
+		}
+		break;
+	case CSS_PROP_OFFSET_ANCHOR_X:
+	case CSS_PROP_OFFSET_ANCHOR_Y:
+		if (value->kind == CSS_VALUE_KEYWORD) {
+			style->offset_anchor_set = 0;
+			memset(style->offset_anchor, 0, sizeof(style->offset_anchor));
+		} else {
+			style->offset_anchor_set = 1;
+			style->offset_anchor[property - CSS_PROP_OFFSET_ANCHOR_X] = cascade_length(engine, value, style->font_size);
+		}
+		break;
 	case CSS_PROP_SHAPE_IMAGE_THRESHOLD:
 		style->shape_threshold = value->number;
 		break;
@@ -16338,6 +16380,22 @@ cascade_inherit(
 	case CSS_PROP_OFFSET_ROTATE:
 		style->offset_rotate = parent->offset_rotate;
 		style->offset_rotate_fixed = parent->offset_rotate_fixed;
+		break;
+	case CSS_PROP_OFFSET_PATH:
+		style->offset_path = parent->offset_path;
+		break;
+	case CSS_PROP_OFFSET_DISTANCE:
+		style->offset_distance = parent->offset_distance;
+		break;
+	case CSS_PROP_OFFSET_POSITION_X:
+	case CSS_PROP_OFFSET_POSITION_Y:
+		style->offset_position_kind = parent->offset_position_kind;
+		style->offset_position[property - CSS_PROP_OFFSET_POSITION_X] = parent->offset_position[property - CSS_PROP_OFFSET_POSITION_X];
+		break;
+	case CSS_PROP_OFFSET_ANCHOR_X:
+	case CSS_PROP_OFFSET_ANCHOR_Y:
+		style->offset_anchor_set = parent->offset_anchor_set;
+		style->offset_anchor[property - CSS_PROP_OFFSET_ANCHOR_X] = parent->offset_anchor[property - CSS_PROP_OFFSET_ANCHOR_X];
 		break;
 	case CSS_PROP_SHAPE_IMAGE_THRESHOLD:
 		style->shape_threshold = parent->shape_threshold;
@@ -20811,6 +20869,42 @@ cascade_shape(
 
 	/* The shape is kept. */
 	return cascade_keep(engine, &shape, sizeof(shape));
+}
+
+/* Keeps a declared offset-path in the engine's arena with its lengths and its shape computed; the engine keeps one copy of each different path. */
+static const struct css_offset_path *
+cascade_offset_path(
+	struct css_engine *engine,
+	const struct css_declared_offset_path *declared,
+	float font_size)
+{
+	struct css_offset_path path;
+	size_t index;
+
+	/* The path, zeroed (the padding too, for the comparison of kept copies). */
+	memset(&path, 0, sizeof(path));
+	path.kind = declared->kind;
+	path.box = declared->box;
+	path.angle = declared->angle;
+	path.size = declared->size;
+	path.contain = declared->contain;
+	path.at_given = declared->at_given;
+	path.url = declared->url;
+	if (declared->data != NULL) {
+		path.data = cascade_keep(engine, declared->data, strlen(declared->data) + 1U);
+		if (path.data == NULL)
+			return NULL;
+	}
+	if (declared->at_given) {
+		for (index = 0; index < 2U; index++)
+			path.at[index] = cascade_length(engine, &declared->at[index], font_size);
+	}
+	if (declared->shape != NULL) {
+		path.shape = cascade_shape(engine, declared->shape, font_size);
+		if (path.shape == NULL)
+			return NULL;
+	}
+	return cascade_keep(engine, &path, sizeof(path));
 }
 
 /*
