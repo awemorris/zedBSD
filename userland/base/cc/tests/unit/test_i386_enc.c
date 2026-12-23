@@ -597,6 +597,14 @@ static const struct i386_vector misc_vectors[] = {
 	{ "popl (%eax)", "8F 00", "POP r/m32 = 8F /0; ModRM 00 000 000" },
 	{ "popl 4(%ebx)", "8F 43 04", "ModRM 01 000 011; disp8 04" },
 	{ "popl %esp", "5C", "58+4" },
+	{ "popcntl %ecx, %eax", "F3 0F B8 C1", "POPCNT r32,r/m32 = F3 0F B8 /r; reg=eax rm=ecx: ModRM 11 000 001" },
+	{ "popcntw 4(%ecx), %ax", "66 F3 0F B8 41 04", "the operand-size prefix comes before the F3" },
+	{ "tzcntl (%ebx,%esi,4), %edi", "F3 0F BC 3C B3", "TZCNT = F3 0F BC /r; reg=edi(7): ModRM 00 111 100; SIB 10 110 011" },
+	{ "tzcntw %cx, %ax", "66 F3 0F BC C1", "66 F3 0F BC /r" },
+	{ "lzcntl (%ebx), %edi", "F3 0F BD 3B", "LZCNT = F3 0F BD /r; ModRM 00 111 011" },
+	{ "lzcntw %cx, %ax", "66 F3 0F BD C1", "66 F3 0F BD /r" },
+	{ ".code16\npopcntl %ecx, %eax\npopcntw %cx, %ax", "66 F3 0F B8 C1 F3 0F B8 C1", "in 16-bit code the prefix is that of the 32-bit form" },
+	{ "popcntl %gs:(%ecx), %eax", "65 F3 0F B8 01", "the segment override comes before the F3" },
 	{ "leave", "C9", "LEAVE = C9" },
 	{ "nop", "90", "NOP = 90" },
 	{ "hlt", "F4", "HLT = F4" },
@@ -649,6 +657,21 @@ static const struct i386_vector string_vectors[] = {
 	{ "outb %al, (%dx)", "EE", "EE" },
 	{ "outw %ax, (%dx)", "66 EF", "66 EF" },
 	{ "outl %eax, (%dx)", "EF", "EF" },
+
+	/* The accumulator of in and out may be left out; the size letter tells it. */
+	{ "inb %dx", "EC", "IN AL,DX = EC" },
+	{ "inw %dx", "66 ED", "66 ED" },
+	{ "inl (%dx)", "ED", "ED" },
+	{ "inb $0x60", "E4 60", "IN AL,imm8 = E4 ib" },
+	{ "inw $1", "66 E5 01", "66 E5 ib" },
+	{ "inl $255", "E5 FF", "E5 ib" },
+	{ "outb %dx", "EE", "OUT DX,AL = EE" },
+	{ "outw %dx", "66 EF", "66 EF" },
+	{ "outl %dx", "EF", "EF" },
+	{ "outb $0x80", "E6 80", "OUT imm8,AL = E6 ib" },
+	{ "outw $1", "66 E7 01", "66 E7 ib" },
+	{ "outl $1", "E7 01", "E7 ib" },
+	{ ".code16\ninw %dx\ninl $1", "ED 66 E5 01", "in 16-bit code the operand-size prefix is that of the 32-bit form" },
 };
 
 /*
@@ -754,6 +777,21 @@ static const struct i386_vector atomic_vectors[] = {
 	{ "cmpxchg8b (%esi)", "0F C7 0E", "CMPXCHG8B" },
 	{ "lock addl %eax, %gs:(%ebx)", "65 F0 01 03", "the segment override 65 comes first, then LOCK" },
 	{ "lock addw %cx, %gs:(%eax)", "65 66 F0 01 08", "segment override, operand-size prefix, LOCK, 01 /r; reg=cx(1) rm=(eax)" },
+
+	/* A prefix word that ends its statement is its byte, for the statement that follows. */
+	{ "lock", "F0", "LOCK = F0" },
+	{ "lock; cmpxchgl %ecx, (%edx)", "F0 0F B1 0A", "LOCK F0, then CMPXCHG = 0F B1 /r" },
+	{ "data16 lock; incl (%eax)", "66 F0 FF 00", "the bytes in the order written" },
+	{ "rep; movsb", "F3 A4", "REP = F3, then MOVSB = A4" },
+
+	/* The instructions a repeat prefix may stand before. */
+	{ "rep movsb", "F3 A4", "F3 A4" },
+	{ "repne scasb", "F2 AE", "F2 AE" },
+	{ "rep insb (%dx), %es:(%edi)", "F3 6C", "the operands of a string instruction are implied" },
+	{ "rep nop", "F3 90", "PAUSE = F3 90" },
+	{ "rep ret", "F3 C3", "a near return" },
+	{ "repne ret", "F2 C3", "a near return" },
+	{ "rep ret $4", "F3 C2 04 00", "a near return" },
 };
 
 /*
@@ -1085,9 +1123,20 @@ static const char *const rejected_texts[] = {
 	"jmp %eax", "call %eax", "call *$5", "movl *%eax, %ebx", "jmp *foo, %eax", "call 8(%eax)", "jne *%eax", "call *foo@PLT",
 
 	/* LOCK on an instruction that cannot be locked, or without a memory destination. */
-	"lock cmpl %eax, (%ebx)", "lock movl %eax, (%ebx)", "lock addl %eax, %ebx", "lock addl (%eax), %ebx", "lock",
+	"lock cmpl %eax, (%ebx)", "lock movl %eax, (%ebx)", "lock addl %eax, %ebx", "lock addl (%eax), %ebx",
 	"lock nop", "lock testl %eax, (%ebx)", "lock lock addl $1, (%eax)", "lock xaddl %eax, %ebx", "lock bswapl %eax",
-	"lock cmpxchg8b %eax", "lock incl %eax", "lock leal (%eax), %ebx",
+	"lock cmpxchg8b %eax", "lock incl %eax", "lock leal (%eax), %ebx", "lock popcntl (%eax), %ecx",
+
+	/* A lock prefix that is not the last word of a statement of prefixes, or that goes with a repeat, and a repeat written twice. */
+	"lock data16", "lock rep", "rep lock", "lock lock", "rep repne",
+
+	/* A repeat prefix on an instruction that does not take one. */
+	"rep addl %eax, %ecx", "rep movl %eax, %ecx", "repne incl (%eax)", "rep call foo", "rep jmp foo", "rep pause", "rep lret", "repz lret",
+	"rep iret", "rep xchgl %eax, %ecx", "rep popcntl %eax, %ecx", "rep cli",
+
+	/* A count of bits with a byte, a store or an immediate, and in or out with the accumulator alone or a port that is none. */
+	"popcntb %al, %cl", "popcntl %eax, (%ecx)", "popcntw %eax, %cx", "popcntl $1, %ecx", "tzcntl %ecx", "lzcntl %cx, %ecx",
+	"inb %al", "outb %al", "inb $256", "inb foo", "inb %cx", "outl %edx", "inb",
 
 	/* An x87 form the encoder does not take. */
 	"fadd %st(1)", "fadd %st(1), %st(2)", "faddp %st(1)", "fadd (%eax)", "fld %st(8)", "fld %st(-1)", "fchs %st(1)",

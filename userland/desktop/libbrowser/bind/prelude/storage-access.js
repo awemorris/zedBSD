@@ -35,6 +35,8 @@
     if (localOf && sessionOf) native.setStorageHook(function (local, k, o, n, url) {
       var a;
       try { a = local ? localOf(g) : sessionOf(g); } catch (e) { return; }
+      // A call with no URL is a change this window made through a named property: the other windows are told of it.
+      if (url === undefined) { tell(a, k, o, n); return; }
       native.fire(g, new SAFE_STORAGE_EVENT('storage', { __proto__: null, key: k, oldValue: o, newValue: n, url: url, storageArea: a }), 'storage');
     });
     function tell(area, k, o, n) {

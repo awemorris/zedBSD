@@ -551,6 +551,8 @@ test_parse_operand_order(void)
 {
 	struct session session;
 	const struct ccd_operand *operand;
+	char directory[2] = "";
+	size_t index;
 	int status;
 
 	/* The line has files, libraries and the words of -Wl, in one order, which is the order of the link. */
@@ -571,8 +573,8 @@ test_parse_operand_order(void)
 	CHECK_I64(operand->kind, CCD_OPERAND_LINKER_ARGUMENT);
 	CHECK_STR(operand->text, "--start-group");
 	operand = session_operand(&session, 4);
-	CHECK_I64(operand->kind, CCD_OPERAND_LINKER_ARGUMENT);
-	CHECK_STR(operand->text, "-lx");
+	CHECK_I64(operand->kind, CCD_OPERAND_LIBRARY);
+	CHECK_STR(operand->text, "x");
 	operand = session_operand(&session, 5);
 	CHECK_I64(operand->kind, CCD_OPERAND_LIBRARY);
 	CHECK_STR(operand->text, "c");
@@ -593,6 +595,41 @@ test_parse_operand_order(void)
 	CHECK_I64(session_operand(&session, 4)->kind, CCD_OPERAND_LINKER_ARGUMENT);
 	CHECK_STR(session_operand(&session, 5)->text, "a.c");
 	CHECK_I64(session_operand(&session, 5)->kind, CCD_OPERAND_FILE);
+	session_stop(&session);
+
+	/* The linker's -l is a library too, with its name attached or in the next word, and its -static is -Bstatic; the driver's kind of link stays. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "a.c -Wl,-static,-l:q.a -Xlinker -l -Wl,r -Wl,--static -Xlinker -ls");
+	CHECK_I64(status, 0);
+	CHECK_U64(session.options.operands.count, 6);
+	CHECK_STR(session_operand(&session, 1)->text, "-Bstatic");
+	CHECK_I64(session_operand(&session, 1)->kind, CCD_OPERAND_LINKER_ARGUMENT);
+	CHECK_STR(session_operand(&session, 2)->text, ":q.a");
+	CHECK_I64(session_operand(&session, 2)->kind, CCD_OPERAND_LIBRARY);
+	CHECK_STR(session_operand(&session, 3)->text, "r");
+	CHECK_I64(session_operand(&session, 3)->kind, CCD_OPERAND_LIBRARY);
+	CHECK_STR(session_operand(&session, 4)->text, "-Bstatic");
+	CHECK_STR(session_operand(&session, 5)->text, "s");
+	CHECK_I64(session_operand(&session, 5)->kind, CCD_OPERAND_LIBRARY);
+	CHECK_I64(session.options.link_kind, CCD_LINK_DYNAMIC);
+	session_stop(&session);
+
+	/* The long name of the linker's -l, and its -L by both names: the directories are searched as the driver's own are, and leave no operand. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-La a.c -Wl,-L,b -Wl,--library=q,--library,-r -Wl,-Lc -Xlinker --library-path=d -Xlinker -L -Xlinker e -Wl,--library-path -Wl,f -Lg -Wl,--library-paths");
+	CHECK_I64(status, 0);
+	CHECK_U64(session.options.operands.count, 4);
+	CHECK_STR(session_operand(&session, 1)->text, "q");
+	CHECK_I64(session_operand(&session, 1)->kind, CCD_OPERAND_LIBRARY);
+	CHECK_STR(session_operand(&session, 2)->text, "-r");
+	CHECK_I64(session_operand(&session, 2)->kind, CCD_OPERAND_LIBRARY);
+	CHECK_STR(session_operand(&session, 3)->text, "--library-paths");
+	CHECK_I64(session_operand(&session, 3)->kind, CCD_OPERAND_LINKER_ARGUMENT);
+	CHECK_U64(session.options.library_dirs.count, 7);
+	for (index = 0; index < session.options.library_dirs.count && index < 7; index++) {
+		directory[0] = (char)('a' + (int)index);
+		CHECK_STR(*(const char *const *)zc_vec_at(&session.options.library_dirs, index), directory);
+	}
 	session_stop(&session);
 }
 
@@ -3696,6 +3733,76 @@ test_warnings_as_errors_end_to_end(void)
 	CHECK_I64(extra_exists("lw.o"), 1);
 }
 
+/* Checks -Wno-error in cc and cpp: it takes back an earlier -Werror, and leaves the errors of -pedantic-errors. */
+static void
+test_no_werror_end_to_end(void)
+{
+	static const struct {
+		const char *words;
+		const char *source;
+		int expected;
+	} cases[] = {
+		{ "-Werror -Wno-error", "nw.c", 0 },
+		{ "-Wno-error -Werror", "nw.c", 1 },
+		{ "-Werror -Wno-error -Werror", "nw.c", 1 },
+		{ "-pedantic-errors -Wno-error", "nw.c", 1 },
+		{ "-Wno-error -pedantic-errors", "nw.c", 1 },
+		{ "-pedantic-errors -Wno-error", "pe.c", 1 },
+		{ "-Wno-error -pedantic-errors", "pe.c", 1 }
+	};
+	static const char *const tools[] = { "cc -E", "cpp" };
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	size_t tool;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_no_werror_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	make_directory_in_run("extra");
+	write_file_in_run("extra/nw.c", "#warning note\nint nw;\n");
+	write_file_in_run("extra/pe.c", "#if 0b1\n#endif\nint pe;\n");
+	write_file_in_run("extra/nt.c", "int nt;\n");
+
+	/* Each line of words, in the compiler driver and in the preprocessor. */
+	for (tool = 0; tool < ZC_COUNTOF(tools); tool++) {
+		for (index = 0; index < ZC_COUNTOF(cases); index++) {
+			snprintf(command, sizeof(command), "'%s'/%s --target=x86_64 -nostdinc %s %s > out.txt 2> err.txt", host_bin, tools[tool], cases[index].words, cases[index].source);
+			status = run_command_in_extra(command);
+			if (status != cases[index].expected)
+				printf("  %s %s %s\n", tools[tool], cases[index].words, cases[index].source);
+			CHECK_I64(status, cases[index].expected);
+
+			/* A command that goes on still writes its warning. */
+			if (cases[index].expected == 0)
+				CHECK_I64(extra_has("err.txt", "warning: #warning: note"), 1);
+		}
+	}
+
+	/* The object is made once the warning is a warning again. */
+	status = run_in_extra(host_bin, "cc", "-Werror -Wno-error -c nw.c -o nw.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "warning: #warning: note"), 1);
+	CHECK_I64(extra_exists("nw.o"), 1);
+
+	/* -Wno-error read from a response file counts at the place of the file's name. */
+	write_file_in_run("extra/nw-args", "-Wno-error\n");
+	status = run_in_extra(host_bin, "cc", "-Werror @nw-args -c nw.c -o na.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "warning: #warning: note"), 1);
+	CHECK_I64(extra_exists("na.o"), 1);
+
+	/* The warning about -flto is one of the warnings -Wno-error leaves alone. */
+	status = run_in_extra(host_bin, "cc", "-Werror -Wno-error -flto -c nt.c -o nt.o");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", "warning: option `-flto' is not supported"), 1);
+	CHECK_I64(extra_exists("nt.o"), 1);
+}
+
 /* Checks the options about a missing new-line in cc and cpp: which of them make a warning (1) or an error (2) of it, and which nothing (0). */
 static void
 test_newline_eof_end_to_end(void)
@@ -3726,6 +3833,7 @@ test_newline_eof_end_to_end(void)
 		{ "-Werror=newline-eof -Wno-newline-eof nl.c", 0 },
 		{ "-Wno-newline-eof -Werror=newline-eof nl.c", 2 },
 		{ "-Werror=newline-eof -Wno-error=newline-eof nl.c", 1 },
+		{ "-Werror=newline-eof -Wno-error nl.c", 2 },
 		{ "-pedantic-errors -Werror=newline-eof -Wno-error=newline-eof nl.c", 1 },
 		{ "-Wno-error=newline-eof nl.c", 0 },
 		{ "-Werror=newline-eof -w nl.c", 0 }
@@ -3833,6 +3941,31 @@ test_response_files_end_to_end(void)
 	status = run_in_extra(host_bin, "cc", "-c rf.c @.");
 	CHECK_I64(status, 2);
 	CHECK_I64(extra_has("err.txt", "cc: error: response file `.': "), 1);
+}
+
+/* Checks that cc keeps the comma of ", ## a" for a macro with only a variable parameter in ISO C as named, and drops it otherwise. */
+static void
+test_named_variadic_end_to_end(void)
+{
+	const char *host_bin;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_named_variadic_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	make_directory_in_run("extra");
+	write_file_in_run("extra/nv.c", "#define P(a...) p(0, ## a)\nP()\n");
+
+	/* -std=c17 names ISO C, so the comma stays; without it, it goes. */
+	status = run_in_extra(host_bin, "cc", "-std=c17 -E -P nv.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("out.txt", "p(0,)"), 1);
+	status = run_in_extra(host_bin, "cc", "-E -P nv.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("out.txt", "p(0)"), 1);
 }
 
 /* Checks -flto: a warning that build systems understand and an ordinary object, an error with -Werror, and nothing after -fno-lto or where no code is made. */
@@ -3982,6 +4115,9 @@ test_link_words_end_to_end(void)
 	/* The linker keeps the names of these files in memory of its own, which the driver gives back: the address sanitizer of the tools fails the command otherwise. */
 	expect_link_reproduced(host_bin, "-Wl,--export-dynamic-symbol-list=lu.list lu.o lf.o", "ln", " --export-dynamic-symbol-list=lu.list lu.o lf.o\n");
 
+	/* So are the run-time directories that several words of the linker join, which the driver gives back too. */
+	expect_link_reproduced(host_bin, "-shared -Wl,-rpath,/opt/a -Wl,-R,/opt/b lu.o lf.o", "lo.so", " -rpath /opt/a -R /opt/b lu.o lf.o ");
+
 	/* A relocatable object shows the archive it takes, with the shared object beside it, whether -r is the driver's word or the linker's. */
 	status = run_in_extra(host_bin, "cc", "-c -fPIC lf.c -o liblf.a");
 	CHECK_I64(status, 0);
@@ -3989,6 +4125,169 @@ test_link_words_end_to_end(void)
 	expect_link_reproduced(host_bin, "-r -s lu.o -L. -llf", "lk.o", " -s ");
 	expect_link_reproduced(host_bin, "lu.o -L. -llf -Wl,-r", "ll.o", " lu.o liblf.a -r\n");
 	expect_link_reproduced(host_bin, "-Wl,--relocatable lu.o -L. -llf", "lm.o", " --relocatable lu.o liblf.a\n");
+
+	/* The library and the -static of the linker's words are shown as what they are to the ld program. */
+	expect_link_reproduced(host_bin, "-shared lu.o -L. -Wl,-static,-llf,-Bdynamic -Wl,-llf", "lp.so", " lu.o -Bstatic liblf.a -Bdynamic liblf.so -soname lp.so\n");
+	status = run_in_extra(host_bin, "cc", "-nostdlib -shared lu.o -L. -Wl,-lnone -o lq.so");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "cannot find -lnone"), 1);
+	expect_link_reproduced(host_bin, "-shared lu.o -Wl,-L,.,--library=lf", "lr.so", " lu.o liblf.so -soname lr.so\n");
+	expect_link_reproduced(host_bin, "-shared lu.o -Wl,--library,lf -Wl,--library-path=.", "ls.so", " lu.o liblf.so -soname ls.so\n");
+}
+
+/* Links with cc and the target's sysroot in the run's directory "extra", with -v, and reads the output's dynamic section into dynamic.txt: cc's exit status. */
+static int
+link_dynamic(
+	const char *host_bin,
+	const char *sysroot,
+	const char *words,
+	const char *output)
+{
+	char command[PATH_MAX_TEST];
+	int dumped;
+	int status;
+
+	/* The link, whose command line is kept in err.txt. */
+	snprintf(command, sizeof(command), "'%s'/cc --target=x86_64 --sysroot '%s' -v %s -o %s > out.txt 2> err.txt", host_bin, sysroot, words, output);
+	status = run_command_in_extra(command);
+
+	/* The libraries the output needs; a failed link leaves none. */
+	snprintf(command, sizeof(command), ": > dynamic.txt && test ! -f %s || '%s'/elfdump -d %s > dynamic.txt", output, host_bin, output);
+	dumped = run_command_in_extra(command);
+	CHECK_I64(dumped, 0);
+	return status;
+}
+
+/* Checks that -Bstatic among the linker's words makes -l take the archive, and leaves the libraries the driver adds as they are. */
+static void
+test_static_search_end_to_end(void)
+{
+	static const char *const sources[] = { "sf", "sg", "so" };
+	char command[PATH_MAX_TEST];
+	char root[PATH_MAX_TEST];
+	char sysroot[PATH_MAX_TEST];
+	char name[64];
+	char text[64];
+	const char *host_bin;
+	size_t index;
+	int found;
+	int status;
+
+	/* Without the tools or the target's files there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_static_search_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	found = tree_root(root, sizeof(root));
+	if (found != 0)
+		found = find_sysroot(root, sysroot, sizeof(sysroot));
+	if (found == 0) {
+		printf("SKIP test_static_search_end_to_end: no sysroot (set ZCC_SYSROOT to its usr/lib)\n");
+		return;
+	}
+	make_directory_in_run("extra");
+
+	/* sf and sg have a shared object and an archive each; the library named `so' has only a shared object. */
+	for (index = 0; index < ZC_COUNTOF(sources); index++) {
+		snprintf(name, sizeof(name), "extra/%s.c", sources[index]);
+		snprintf(text, sizeof(text), "int %s_value(void) { return 1; }\n", sources[index]);
+		write_file_in_run(name, text);
+		snprintf(command, sizeof(command), "-c -fPIC %s.c", sources[index]);
+		status = run_in_extra(host_bin, "cc", command);
+		CHECK_I64(status, 0);
+		snprintf(command, sizeof(command), "-shared -nostdlib %s.o -o lib%s.so", sources[index], sources[index]);
+		status = run_in_extra(host_bin, "cc", command);
+		CHECK_I64(status, 0);
+
+		/* The last one keeps no archive. */
+		if (index + 1 == ZC_COUNTOF(sources))
+			continue;
+		snprintf(command, sizeof(command), "-c -fPIC %s.c -o lib%s.a", sources[index], sources[index]);
+		status = run_in_extra(host_bin, "cc", command);
+		CHECK_I64(status, 0);
+	}
+	write_file_in_run("extra/sm.c", "int sf_value(void);\nint sg_value(void);\nint main(void) { return sf_value() + sg_value(); }\n");
+	status = run_in_extra(host_bin, "cc", "-c -fPIC sm.c");
+	CHECK_I64(status, 0);
+
+	/* Without a word about it, the shared objects are taken and the line says nothing of the choice. */
+	status = link_dynamic(host_bin, sysroot, "sm.o -L. -lsf -lsg", "p0");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("dynamic.txt", "NEEDED \"libsf.so\""), 1);
+	CHECK_I64(extra_has("err.txt", "-Bdynamic"), 0);
+
+	/* Between -Bstatic and -Bdynamic the archive is taken. */
+	status = link_dynamic(host_bin, sysroot, "sm.o -L. -Wl,-Bstatic -lsf -Wl,-Bdynamic -lsg", "p1");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("dynamic.txt", "libsf.so"), 0);
+	CHECK_I64(extra_has("dynamic.txt", "NEEDED \"libsg.so\""), 1);
+	CHECK_I64(extra_has("err.txt", " -Bstatic libsf.a -Bdynamic libsg.so "), 1);
+
+	/* A command that ends under -Bstatic still takes the shared C library; the line says so, and the linker makes the same output from it. */
+	status = link_dynamic(host_bin, sysroot, "sm.o -L. -Wl,--as-needed -Wl,-Bstatic -lsf -lsg", "p2");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("dynamic.txt", "libsf.so"), 0);
+	CHECK_I64(extra_has("dynamic.txt", "libsg.so"), 0);
+	CHECK_I64(extra_has("err.txt", " --as-needed -Bstatic libsf.a libsg.a -Bdynamic "), 1);
+	snprintf(command, sizeof(command), "mv p2 first.out && line=$(grep '^ld ' err.txt) && '%s'/$line && cmp p2 first.out", host_bin);
+	status = run_command_in_extra(command);
+	CHECK_I64(status, 0);
+
+	/* --pop-state brings the choice back. */
+	status = link_dynamic(host_bin, sysroot, "sm.o -L. -Wl,--push-state,-Bstatic -lsf -Wl,--pop-state -lsg", "p3");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("dynamic.txt", "libsf.so"), 0);
+	CHECK_I64(extra_has("dynamic.txt", "NEEDED \"libsg.so\""), 1);
+	CHECK_I64(extra_has("err.txt", " --push-state -Bstatic libsf.a --pop-state libsg.so "), 1);
+
+	/* So it does at the end of a command whose --push-state is still open. */
+	status = link_dynamic(host_bin, sysroot, "sm.o -L. -Wl,--push-state,-Bstatic -lsf -lsg", "p4");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("dynamic.txt", "libsg.so"), 0);
+
+	/* A shared object is linked the same way. */
+	status = link_dynamic(host_bin, sysroot, "-shared sm.o -L. -Wl,-Bstatic -lsf -lsg", "p5.so");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("dynamic.txt", "libsf.so"), 0);
+	CHECK_I64(extra_has("dynamic.txt", "libsg.so"), 0);
+	CHECK_I64(extra_has("dynamic.txt", "NEEDED \"libc.so\""), 1);
+
+	/* -Xlinker says it as -Wl does. */
+	status = link_dynamic(host_bin, sysroot, "sm.o -L. -Xlinker -Bstatic -lsf -Xlinker -Bdynamic -lsg", "p7");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("dynamic.txt", "libsf.so"), 0);
+	CHECK_I64(extra_has("dynamic.txt", "NEEDED \"libsg.so\""), 1);
+	CHECK_I64(extra_has("err.txt", " -Bstatic libsf.a -Bdynamic libsg.so "), 1);
+
+	/* The linker's -static says it too, and a -l among its words is searched for at its place. */
+	status = link_dynamic(host_bin, sysroot, "sm.o -L. -Wl,-static,-lsf,-Bdynamic -Wl,-lsg", "p10");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("dynamic.txt", "libsf.so"), 0);
+	CHECK_I64(extra_has("dynamic.txt", "NEEDED \"libsg.so\""), 1);
+	CHECK_I64(extra_has("err.txt", " -Bstatic libsf.a -Bdynamic libsg.so "), 1);
+	snprintf(command, sizeof(command), "mv p10 first.out && line=$(grep '^ld ' err.txt) && '%s'/$line && cmp p10 first.out", host_bin);
+	status = run_command_in_extra(command);
+	CHECK_I64(status, 0);
+
+	/* A static link stays one under the linker's own word, and its line makes the same output. */
+	status = link_dynamic(host_bin, sysroot, "-static sm.o -L. -Wl,-Bstatic -lsf -lsg", "p8");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("dynamic.txt", "NEEDED"), 0);
+	snprintf(command, sizeof(command), "mv p8 first.out && line=$(grep '^ld ' err.txt) && '%s'/$line && cmp p8 first.out", host_bin);
+	status = run_command_in_extra(command);
+	CHECK_I64(status, 0);
+
+	/* Without the default libraries nothing follows the operands, so the choice is not taken back. */
+	status = link_dynamic(host_bin, sysroot, "-nostdlib -shared sm.o -L. -Wl,-Bstatic -lsf", "p9.so");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("err.txt", " -Bstatic libsf.a "), 1);
+	CHECK_I64(extra_has("err.txt", "-Bdynamic"), 0);
+
+	/* A library that is a shared object alone is not found under -Bstatic. */
+	status = link_dynamic(host_bin, sysroot, "sm.o -L. -lsf -lsg -Wl,-Bstatic -lso", "p6");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "cannot find -lso"), 1);
 }
 
 /* Checks the list of the include directories that -v writes: the form other tools read, in the order of the search. */
@@ -5591,10 +5890,13 @@ main(void)
 	test_relocatable_end_to_end();
 	test_assembler_words_end_to_end();
 	test_warnings_as_errors_end_to_end();
+	test_no_werror_end_to_end();
 	test_link_words_end_to_end();
+	test_static_search_end_to_end();
 	test_lto_end_to_end();
 	test_newline_eof_end_to_end();
 	test_response_files_end_to_end();
+	test_named_variadic_end_to_end();
 	test_assembler_suffixes();
 	test_include_list_end_to_end();
 	test_end_to_end();

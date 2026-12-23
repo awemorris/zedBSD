@@ -313,15 +313,17 @@ kl_field(
 		kl_canvas_line(style->canvas, (float)(rect->x + FIELD_SIDE + caret_x - field->scroll) + 0.75f, (float)rect->y + 8.0f, (float)(rect->x + FIELD_SIDE + caret_x - field->scroll) + 0.75f, (float)(rect->y + rect->height) - 8.0f, 1.5f, theme->accent);
 	kl_canvas_clip_pop(style->canvas);
 
-	/* With the keyboard, a field that is neither secret nor plain takes an input method's text at its caret (kl_ui_text_wanted). */
-	if (focused &&
-	    !field->secret &&
-	    !field->plain) {
+	/*
+	 * With the keyboard, a field that is not plain takes an input method's
+	 * text at its caret (kl_ui_text_wanted), and a secret one is told apart
+	 * (kl_ui_text_secret).
+	 */
+	if (focused && !field->plain) {
 		caret.x = rect->x + FIELD_SIDE + caret_x - field->scroll;
 		caret.y = rect->y + 8;
 		caret.width = 2;
 		caret.height = rect->height - 16;
-		keiui_ui_text_caret(ui, &caret);
+		keiui_ui_text_caret(ui, &caret, field->secret);
 	}
 
 	/* The fingers' selection's copy of the field, drawn in this frame. */

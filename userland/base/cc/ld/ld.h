@@ -223,6 +223,7 @@ struct lk_symbol {
 	int version_local;			/* a global made local by the version script's local: patterns */
 	uint16_t version;			/* the index of the version the script gives a global, 0 for none */
 	int referenced_strongly;		/* some input has a non-weak undefined reference */
+	int dropped_strongly;			/* a COMDAT group that was dropped had a non-weak definition */
 	int referenced_by_shared;		/* the name is in some shared input's .dynsym, defined or undefined (PIE export rule) */
 	uint32_t live_references;		/* relocations to it that scan passed to ops->scan (not consumed) */
 	struct lk_file *file;			/* defining file, or the first referencing file for UNDEFINED */
@@ -410,6 +411,7 @@ struct lk_ctx {
 	struct zc_vec export_patterns;		/* const char *, ctx arena: the names (globs) of the export lists */
 	const struct lk_version_script *versions;	/* the version script when it has named nodes and the output is shared, else NULL */
 	uint32_t tls_ld_index;			/* LK_NONE */
+	int archives_searched;			/* 1: no object and no archive was added since the archives were last searched */
 	int has_shared;				/* a shared object is among the inputs, needed or not */
 	int got_referenced;			/* _GLOBAL_OFFSET_TABLE_ or a GOT-relative relocation seen */
 	struct lk_output_section *s_interp, *s_dynsym, *s_dynstr, *s_hash, *s_rela_dyn, *s_rela_plt;
@@ -654,7 +656,8 @@ void lk_ctx_free(struct lk_ctx *ctx);
 /*
  * Reads the inputs in command order: in-memory objects (borrowed), object
  * files, archives (indexed, members loaded later) and shared objects, and
- * adds each object and shared object's symbols to the table.
+ * adds each object and shared object's symbols to the table.  The archives
+ * read before a shared object are searched before its symbols are added.
  */
 int lk_load_inputs(struct lk_ctx *ctx, const struct lk_input *inputs, size_t count);
 
@@ -687,9 +690,18 @@ int lk_symbols_add_file(struct lk_ctx *ctx, struct lk_file *file);
 /*
  * Loads archive members that define a strongly referenced undefined
  * symbol, again and again until none is loaded (every archive is one
- * group).
+ * group), after every input has been read.  A name whose strong definition
+ * went with a dropped COMDAT group, and that still has no definition then,
+ * counts as strongly referenced.
  */
 int lk_resolve_archives(struct lk_ctx *ctx);
+
+/*
+ * Loads, from the archives read so far, the members that define a strongly
+ * referenced undefined symbol, until none is wanted.  Returns 0, or -1 after
+ * an error.
+ */
+int lk_search_archives(struct lk_ctx *ctx);
 
 /*
  * Allocates COMMON symbols, defines the linker's symbols that are referenced,

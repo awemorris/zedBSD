@@ -89,6 +89,7 @@
 #include "extras.h"
 #include "popup.h"
 #include "subsurface.h"
+#include "userland/desktop/typed-log.h"
 #include <keiland/keiland.h>
 #include <errno.h>
 #include <stdio.h>
@@ -167,6 +168,9 @@
  * is where the shell takes the finger to be less where it is (output
  * pixels): zero, except for the finger leading a group's swipe from an
  * edge, which the shell takes to have touched on the edge (BUG-267).
+ * secret is set when the finger touched while a secret was typed: no line
+ * of its log is written until it lifts, also after the secret ended
+ * (input-secret.c).
  */
 struct touch_contact {
 	int32_t tracking;
@@ -188,6 +192,7 @@ struct touch_contact {
 	int32_t follow_y;
 	int32_t offset_x;
 	int32_t offset_y;
+	unsigned secret;
 };
 
 /*
@@ -342,7 +347,7 @@ static void deliver_first(struct kwl_server *server, struct touch_screen *screen
 static void title_check(struct kwl_server *server, uint32_t time);
 static void title_lift(struct kwl_server *server, unsigned slot, struct touch_report *report);
 static void title_flick(struct kwl_server *server, uint32_t time);
-static void title_refuse(const char *reason, uint32_t elapsed);
+static void title_refuse(struct kwl_server *server, const char *reason, uint32_t elapsed);
 static void title_promote(struct kwl_server *server, uint32_t time);
 static void title_tap(struct kwl_server *server, uint32_t time);
 static void group_lead(struct kwl_server *server, struct touch_screen *screen, unsigned slot, uint32_t time);
@@ -373,6 +378,9 @@ static void hide_cursor(struct kwl_server *server);
 static void send_touch(struct kwl_client *client, uint32_t opcode, const void *payload, size_t size);
 static void report_heard(struct touch_report *report, struct kwl_client *client);
 static uint32_t contact_id(const struct touch_screen *screen, unsigned slot);
+static int contact_hidden(struct kwl_server *server, const struct touch_contact *contact);
+static int title_hidden(struct kwl_server *server);
+static int group_hidden(struct kwl_server *server);
 static void screen_gestures_end(struct touch_screen *screen);
 static unsigned screen_release(struct kwl_server *server, struct touch_screen *screen, unsigned at_finger);
 static void shell_release_here(struct kwl_server *server);
@@ -512,12 +520,18 @@ kwl_touch_frame(
 	struct kwl_input_device *input,
 	uint32_t time)
 {
+	int secret;
+	int hidden;
 	struct touch_screen *screen;
 	struct touch_contact *contact;
 	struct touch_report report;
 	uint64_t stamp;
 	unsigned slot;
 	unsigned index;
+	int on_keys;
+	int shown;
+	char place[KWL_SECRET_PLACE];
+	const char *at;
 
 	/* A node that is not a known touch screen is ignored. */
 	screen = screen_of(input);
@@ -548,6 +562,9 @@ kwl_touch_frame(
 	for (slot = 0; slot < TOUCH_SLOTS; slot++) {
 		contact = &screen->contacts[slot];
 		if (contact->began) {
+			/* A finger touching while a secret is typed stays unsaid until it lifts (input-secret.c). */
+			secret = kwl_input_secret(server);
+			contact->secret = (unsigned)secret;
 			motion_begin(screen, contact);
 		} else if (contact->moved && contact->tracking >= 0) {
 			motion_add(screen, contact);
@@ -557,9 +574,15 @@ kwl_touch_frame(
 
 		/* A test sees each finger's report, its time and the time it arrived, with --log-frames. */
 		if (server->log_frames) {
-			printf("KWL TOUCH report contact=%u x=%d y=%d stamp_ms=%llu host_ms=%llu scan=%u\n", contact_id(screen, slot),
-			       contact->place_x / 256, contact->place_y / 256, (unsigned long long)(stamp / 1000U),
-			       (unsigned long long)(input->frame_time_us / 1000U), screen->msc_present);
+			hidden = contact_hidden(server, contact);
+			if (!hidden) {
+				/* A place on the on-screen keyboard tells the key: said only when the typed texts are asked for. */
+				on_keys = kwl_keyboard_at(contact->place_x / 256, contact->place_y / 256);
+				shown = typed_log_shown();
+				at = kwl_secret_place(place, on_keys && !shown, contact->place_x / 256, contact->place_y / 256);
+				printf("KWL TOUCH report contact=%u%s stamp_ms=%llu host_ms=%llu scan=%u\n", contact_id(screen, slot), at,
+				       (unsigned long long)(stamp / 1000U), (unsigned long long)(input->frame_time_us / 1000U), screen->msc_present);
+			}
 		}
 	}
 
@@ -731,6 +754,7 @@ kwl_touch_drag_start(
 	struct kwl_client *client,
 	uint32_t serial)
 {
+	int hidden;
 	struct touch_contact *contact;
 	struct touch_contact *found;
 	unsigned slot;
@@ -767,8 +791,11 @@ kwl_touch_drag_start(
 	found->surface = NULL;
 	cancel_client(client, "drag");
 	place_pointer(server, found->place_x / 256, found->place_y / 256);
-	printf("KWL TOUCH drag start client=%llu contact=%u x=%d y=%d\n", (unsigned long long)client->number, number, found->place_x / 256,
-	       found->place_y / 256);
+	hidden = contact_hidden(server, found);
+	if (!hidden) {
+		printf("KWL TOUCH drag start client=%llu contact=%u x=%d y=%d\n", (unsigned long long)client->number, number, found->place_x / 256,
+		       found->place_y / 256);
+	}
 
 	/* Succeeded: the finger drives the drag. */
 	return 1;
@@ -792,6 +819,7 @@ kwl_touch_shell_handback(
 	uint32_t time,
 	int lifted)
 {
+	int hidden;
 	struct touch_report report;
 	struct touch_screen *screen;
 	struct touch_contact *contact;
@@ -884,7 +912,9 @@ kwl_touch_shell_handback(
 		kwl_seat_frame(server);
 
 	/* Succeeded: the finger is the surface's (a test sees it go). */
-	printf("KWL TOUCH handback contact=%u x=%d y=%d lifted=%d route=%d\n", contact_id(screen, found), x, y, lifted, contact->route);
+	hidden = contact_hidden(server, contact);
+	if (!hidden)
+		printf("KWL TOUCH handback contact=%u x=%d y=%d lifted=%d route=%d\n", contact_id(screen, found), x, y, lifted, contact->route);
 	return 1;
 }
 
@@ -1120,6 +1150,7 @@ contact_begin(
 	unsigned slot,
 	struct touch_report *report)
 {
+	int hidden;
 	struct touch_contact *contact;
 	struct kwl_object *window;
 	struct kwl_object *target;
@@ -1132,6 +1163,9 @@ contact_begin(
 	int inside;
 	int joined;
 	int held;
+	int shown;
+	char place[KWL_SECRET_PLACE];
+	const char *at;
 
 	/* A touch while the Windows key is down: no tap of its own (ws142-p002). */
 	kwl_super_tap_cancel(&server->super_tap);
@@ -1165,7 +1199,9 @@ contact_begin(
 		(void)shell_press(server, x, y, report->time, 1U);
 		contact->route = ROUTE_SHELL;
 		follow_start(contact);
-		printf("KWL TOUCH admin contact=%u x=%d y=%d\n", contact_id(screen, slot), x, y);
+		hidden = contact_hidden(server, contact);
+		if (!hidden)
+			printf("KWL TOUCH admin contact=%u x=%d y=%d\n", contact_id(screen, slot), x, y);
 		return;
 	}
 
@@ -1183,7 +1219,13 @@ contact_begin(
 		taken = kwl_keyboard_touch_down(server, contact_id(screen, slot), x, y, report->time);
 		if (taken) {
 			contact->route = ROUTE_OSK;
-			printf("KWL TOUCH osk contact=%u x=%d y=%d\n", contact_id(screen, slot), x, y);
+
+			/* A place on the on-screen keyboard tells the key: said only with --log-frames and KL_LOG_TEXT=1. */
+			hidden = contact_hidden(server, contact);
+			shown = typed_log_shown();
+			at = kwl_secret_place(place, !(server->log_frames && shown), x, y);
+			if (!hidden)
+				printf("KWL TOUCH osk contact=%u%s\n", contact_id(screen, slot), at);
 			return;
 		}
 	}
@@ -1200,7 +1242,9 @@ contact_begin(
 			title.pair_time = report->time;
 			title.pair_clock = kwl_milliseconds();
 			contact->route = ROUTE_TITLE;
-			printf("KWL TOUCH title pair window=%llu:%u contact=%u x=%d y=%d after_ms=%u\n", (unsigned long long)window->client->number, window->id, contact_id(screen, slot), x, y, elapsed);
+			hidden = contact_hidden(server, contact);
+			if (!hidden)
+				printf("KWL TOUCH title pair window=%llu:%u contact=%u x=%d y=%d after_ms=%u\n", (unsigned long long)window->client->number, window->id, contact_id(screen, slot), x, y, elapsed);
 			return;
 		}
 
@@ -1215,7 +1259,9 @@ contact_begin(
 		joined = group_join(screen, slot, report->time);
 		if (joined) {
 			contact->route = ROUTE_IGNORED;
-			printf("KWL TOUCH edge joined contact=%u x=%d y=%d\n", contact_id(screen, slot), x, y);
+			hidden = contact_hidden(server, contact);
+			if (!hidden)
+				printf("KWL TOUCH edge joined contact=%u x=%d y=%d\n", contact_id(screen, slot), x, y);
 			return;
 		}
 
@@ -1230,7 +1276,9 @@ contact_begin(
 		/* Otherwise the finger goes nowhere until it lifts. */
 		if (!bound) {
 			contact->route = ROUTE_IGNORED;
-			printf("KWL TOUCH ignored contact=%u x=%d y=%d\n", contact_id(screen, slot), x, y);
+			hidden = contact_hidden(server, contact);
+			if (!hidden)
+				printf("KWL TOUCH ignored contact=%u x=%d y=%d\n", contact_id(screen, slot), x, y);
 			return;
 		}
 
@@ -1249,7 +1297,9 @@ contact_begin(
 		title.first_time = report->time;
 		title.first_clock = kwl_milliseconds();
 		contact->route = ROUTE_TITLE;
-		printf("KWL TOUCH title held window=%llu:%u contact=%u x=%d y=%d\n", (unsigned long long)window->client->number, window->id, contact_id(screen, slot), x, y);
+		hidden = contact_hidden(server, contact);
+		if (!hidden)
+			printf("KWL TOUCH title held window=%llu:%u contact=%u x=%d y=%d\n", (unsigned long long)window->client->number, window->id, contact_id(screen, slot), x, y);
 		return;
 	}
 
@@ -1258,7 +1308,9 @@ contact_begin(
 	if (taken) {
 		contact->route = ROUTE_SHELL;
 		follow_start(contact);
-		printf("KWL TOUCH shell contact=%u x=%d y=%d\n", contact_id(screen, slot), x, y);
+		hidden = contact_hidden(server, contact);
+		if (!hidden)
+			printf("KWL TOUCH shell contact=%u x=%d y=%d\n", contact_id(screen, slot), x, y);
 		cancel_clients("shell");
 
 		/* A finger the shell took at an edge may lead the fingers that join it there. */
@@ -1285,6 +1337,7 @@ deliver_first(
 	unsigned slot,
 	struct touch_report *report)
 {
+	int hidden;
 	struct touch_contact *contact;
 	struct kwl_object *target;
 	int32_t x;
@@ -1312,7 +1365,9 @@ deliver_first(
 	if (target == NULL) {
 		server->buttons_down &= ~1U;
 		contact->route = ROUTE_IGNORED;
-		printf("KWL TOUCH ignored contact=%u x=%d y=%d\n", contact_id(screen, slot), x, y);
+		hidden = contact_hidden(server, contact);
+		if (!hidden)
+			printf("KWL TOUCH ignored contact=%u x=%d y=%d\n", contact_id(screen, slot), x, y);
 		return;
 	}
 
@@ -1332,7 +1387,9 @@ deliver_first(
 	kwl_seat_button_deliver(server, report->time, KWL_BUTTON_LEFT, 1U);
 	contact->route = ROUTE_POINTER;
 	report->pointer_activity = 1;
-	printf("KWL TOUCH pointer client=%llu surface=%u contact=%u x=%d y=%d\n", (unsigned long long)target->client->number, target->id, contact_id(screen, slot), x, y);
+	hidden = contact_hidden(server, contact);
+	if (!hidden)
+		printf("KWL TOUCH pointer client=%llu surface=%u contact=%u x=%d y=%d\n", (unsigned long long)target->client->number, target->id, contact_id(screen, slot), x, y);
 }
 
 /* Moves a finger the way it is delivered. */
@@ -1398,6 +1455,7 @@ contact_end(
 	unsigned slot,
 	struct touch_report *report)
 {
+	int hidden;
 	struct touch_contact *contact;
 	struct kwl_object *surface;
 	uint32_t words[3];
@@ -1447,7 +1505,9 @@ contact_end(
 		place_pointer(server, contact->place_x / 256, contact->place_y / 256);
 		kwl_data_drag_motion(server, report->time);
 		kwl_data_drag_release(server);
-		printf("KWL TOUCH drag lift contact=%u x=%d y=%d\n", contact_id(screen, slot), contact->place_x / 256, contact->place_y / 256);
+		hidden = contact_hidden(server, contact);
+		if (!hidden)
+			printf("KWL TOUCH drag lift contact=%u x=%d y=%d\n", contact_id(screen, slot), contact->place_x / 256, contact->place_y / 256);
 		break;
 	case ROUTE_OSK:
 		/* The keyboard's press ends where the finger was last reported (ws102-p009). */
@@ -1504,7 +1564,7 @@ title_check(
 	/* Too long together is a slow drag, not a flick. */
 	elapsed = time - title.pair_time;
 	if (elapsed > TITLE_FLICK_MS) {
-		title_refuse("slow", elapsed);
+		title_refuse(server, "slow", elapsed);
 		return;
 	}
 
@@ -1523,14 +1583,14 @@ title_check(
 
 		/* Down by the flick's distance is the other way. */
 		if (dy >= TITLE_FLICK_DISTANCE) {
-			title_refuse("down", elapsed);
+			title_refuse(server, "down", elapsed);
 			return;
 		}
 
 		/* Sideways by the flick's distance, and more sideways than up, is no flick either. */
 		across = magnitude(dx);
 		if (across >= TITLE_FLICK_DISTANCE && across > -dy) {
-			title_refuse("sideways", elapsed);
+			title_refuse(server, "sideways", elapsed);
 			return;
 		}
 	}
@@ -1592,6 +1652,7 @@ title_flick(
 	struct kwl_server *server,
 	uint32_t time)
 {
+	int hidden;
 	struct touch_contact *first;
 	struct touch_contact *second;
 	struct kwl_object *window;
@@ -1614,14 +1675,16 @@ title_flick(
 
 	/* Too long together is a slow drag. */
 	if (elapsed > TITLE_FLICK_MS) {
-		title_refuse("slow", elapsed);
+		title_refuse(server, "slow", elapsed);
 		return;
 	}
 
 	/* Each finger must have gone up by the flick's distance. */
 	if (-first_dy < TITLE_FLICK_DISTANCE || -second_dy < TITLE_FLICK_DISTANCE) {
-		printf("KWL TOUCH flick dy=%d,%d\n", first_dy, second_dy);
-		title_refuse("short", elapsed);
+		hidden = kwl_input_secret(server);
+		if (!hidden)
+			printf("KWL TOUCH flick dy=%d,%d\n", first_dy, second_dy);
+		title_refuse(server, "short", elapsed);
 		return;
 	}
 
@@ -1629,7 +1692,7 @@ title_flick(
 	first_across = magnitude(first_dx);
 	second_across = magnitude(second_dx);
 	if (first_across > -first_dy || second_across > -second_dy) {
-		title_refuse("sideways", elapsed);
+		title_refuse(server, "sideways", elapsed);
 		return;
 	}
 
@@ -1639,12 +1702,16 @@ title_flick(
 	if (window == NULL ||
 	    window->dead ||
 	    !window->mapped) {
-		printf("KWL TOUCH flick gone ms=%u\n", elapsed);
+		hidden = kwl_input_secret(server);
+		if (!hidden)
+			printf("KWL TOUCH flick gone ms=%u\n", elapsed);
 		return;
 	}
 
 	/* The log line comes before the shell's own line of the lowering. */
-	printf("KWL TOUCH flick window=%llu:%u dx=%d,%d dy=%d,%d ms=%u\n", (unsigned long long)window->client->number, window->id, first_dx, second_dx, first_dy, second_dy, elapsed);
+	hidden = kwl_input_secret(server);
+	if (!hidden)
+		printf("KWL TOUCH flick window=%llu:%u dx=%d,%d dy=%d,%d ms=%u\n", (unsigned long long)window->client->number, window->id, first_dx, second_dx, first_dy, second_dy, elapsed);
 	cancel_clients("flick");
 
 	/* Succeeded: the same as a triple click on its title bar. */
@@ -1654,11 +1721,16 @@ title_flick(
 /* Gives up the two fingers' flick: they wait to lift without an effect. */
 static void
 title_refuse(
+	struct kwl_server *server,
 	const char *reason,
 	uint32_t elapsed)
 {
+	int hidden;
+
 	/* The log line says why. */
-	printf("KWL TOUCH flick refused reason=%s ms=%u\n", reason, elapsed);
+	hidden = title_hidden(server);
+	if (!hidden)
+		printf("KWL TOUCH flick refused reason=%s ms=%u\n", reason, elapsed);
 
 	/* Succeeded: the fingers are the title bar's until they lift. */
 	title.state = TITLE_DONE;
@@ -1674,6 +1746,7 @@ title_promote(
 	struct kwl_server *server,
 	uint32_t time)
 {
+	int hidden;
 	struct touch_contact *contact;
 	struct touch_screen *screen;
 	int taken;
@@ -1690,14 +1763,18 @@ title_promote(
 	if (!taken) {
 		server->buttons_down &= ~1U;
 		contact->route = ROUTE_IGNORED;
-		printf("KWL TOUCH title drag refused contact=%u\n", contact_id(screen, title.first));
+		hidden = contact_hidden(server, contact);
+		if (!hidden)
+			printf("KWL TOUCH title drag refused contact=%u\n", contact_id(screen, title.first));
 		return;
 	}
 
 	/* The shell has the finger now, and the clients' fingers are cancelled. */
 	contact->route = ROUTE_SHELL;
 	follow_start(contact);
-	printf("KWL TOUCH title drag contact=%u x=%d y=%d\n", contact_id(screen, title.first), contact->start_x, contact->start_y);
+	hidden = contact_hidden(server, contact);
+	if (!hidden)
+		printf("KWL TOUCH title drag contact=%u x=%d y=%d\n", contact_id(screen, title.first), contact->start_x, contact->start_y);
 	cancel_clients("shell");
 
 	/* Succeeded: the way it moved since it touched follows at once. */
@@ -1713,6 +1790,7 @@ title_tap(
 	struct kwl_server *server,
 	uint32_t time)
 {
+	int hidden;
 	struct touch_contact *contact;
 	struct touch_screen *screen;
 	int taken;
@@ -1723,7 +1801,9 @@ title_tap(
 	title.state = TITLE_NONE;
 	title.screen = NULL;
 	title.window = NULL;
-	printf("KWL TOUCH title tap contact=%u x=%d y=%d\n", contact_id(screen, title.first), contact->start_x, contact->start_y);
+	hidden = contact_hidden(server, contact);
+	if (!hidden)
+		printf("KWL TOUCH title tap contact=%u x=%d y=%d\n", contact_id(screen, title.first), contact->start_x, contact->start_y);
 
 	/* The press where it touched. */
 	taken = shell_press(server, contact->start_x, contact->start_y, time, 1U);
@@ -1876,6 +1956,7 @@ group_check(
 	struct kwl_server *server,
 	uint32_t time)
 {
+	int hidden;
 	struct touch_screen *screen;
 	struct touch_contact *contact;
 	unsigned slot;
@@ -1931,7 +2012,8 @@ group_check(
 	/* A finger gone from its client: the others stay their clients' until they lift. */
 	if (astray != 0U) {
 		group.state = GROUP_DONE;
-		if (count >= 2U)
+		hidden = group_hidden(server);
+		if (count >= 2U && !hidden)
 			printf("KWL TOUCH edge none contacts=%u reason=route\n", count);
 		return;
 	}
@@ -1942,7 +2024,8 @@ group_check(
 		if (elapsed <= KWL_EDGE_GROUP_MS)
 			return;
 		group.state = GROUP_DONE;
-		if (count >= 2U)
+		hidden = group_hidden(server);
+		if (count >= 2U && !hidden)
 			printf("KWL TOUCH edge none contacts=%u reason=far nearest=%d\n", count, nearest);
 		return;
 	}
@@ -1967,7 +2050,8 @@ group_check(
 	/* A finger gone another way (a pinch, a scroll along the edge): the fingers stay their clients'. */
 	if (astray != 0U) {
 		group.state = GROUP_DONE;
-		if (count >= 2U)
+		hidden = group_hidden(server);
+		if (count >= 2U && !hidden)
 			printf("KWL TOUCH edge none side=%s contacts=%u reason=motion\n", side_name(group.side), count);
 		return;
 	}
@@ -1997,6 +2081,7 @@ group_take(
 	unsigned count,
 	uint32_t time)
 {
+	int hidden;
 	struct touch_contact *contact;
 	int32_t edge_x;
 	int32_t edge_y;
@@ -2012,7 +2097,9 @@ group_take(
 	if (!taken) {
 		server->buttons_down &= ~1U;
 		group.state = GROUP_DONE;
-		printf("KWL TOUCH edge none side=%s contacts=%u reason=shell\n", side_name(group.side), count);
+		hidden = group_hidden(server);
+		if (!hidden)
+			printf("KWL TOUCH edge none side=%s contacts=%u reason=shell\n", side_name(group.side), count);
 		return;
 	}
 
@@ -2022,8 +2109,11 @@ group_take(
 	contact->offset_x = edge_x - contact->start_x;
 	contact->offset_y = edge_y - contact->start_y;
 	group.state = GROUP_SHELL;
-	printf("KWL TOUCH edge group side=%s contacts=%u contact=%u x=%d y=%d\n", side_name(group.side), count,
-	       contact_id(group.screen, leader), edge_x, edge_y);
+	hidden = contact_hidden(server, contact);
+	if (!hidden) {
+		printf("KWL TOUCH edge group side=%s contacts=%u contact=%u x=%d y=%d\n", side_name(group.side), count,
+		       contact_id(group.screen, leader), edge_x, edge_y);
+	}
 
 	/* Succeeded: the shell follows the leader, from the edge by the way it has come so far. */
 	follow_start(contact);
@@ -2217,6 +2307,7 @@ follow_step(
 	unsigned slot,
 	uint32_t time)
 {
+	int hidden;
 	struct touch_contact *contact;
 	uint64_t now;
 	double x;
@@ -2263,8 +2354,11 @@ follow_step(
 	/* The pointer and the shell go there; a test sees each step with --log-frames. */
 	shell_motion_at(server, point_x, point_y, time);
 	if (server->log_frames) {
-		printf("KWL TOUCH follow contact=%u x=%d y=%d report_x=%d report_y=%d now_ms=%llu\n", contact_id(screen, slot), point_x,
-		       point_y, contact->place_x / 256, contact->place_y / 256, (unsigned long long)(now / 1000U));
+		hidden = contact_hidden(server, contact);
+		if (!hidden) {
+			printf("KWL TOUCH follow contact=%u x=%d y=%d report_x=%d report_y=%d now_ms=%llu\n", contact_id(screen, slot), point_x,
+			       point_y, contact->place_x / 256, contact->place_y / 256, (unsigned long long)(now / 1000U));
+		}
 	}
 }
 
@@ -2446,6 +2540,7 @@ touch_down(
 	struct kwl_object *surface,
 	struct touch_report *report)
 {
+	int hidden;
 	struct touch_contact *contact;
 	uint32_t words[6];
 
@@ -2470,7 +2565,9 @@ touch_down(
 	server->press_serial = words[0];
 
 	/* Succeeded: one line lets a test see where the finger went. */
-	printf("KWL TOUCH down client=%llu surface=%u contact=%u x=%d y=%d\n", (unsigned long long)surface->client->number, surface->id, words[3], contact->place_x / 256, contact->place_y / 256);
+	hidden = contact_hidden(server, contact);
+	if (!hidden)
+		printf("KWL TOUCH down client=%llu surface=%u contact=%u x=%d y=%d\n", (unsigned long long)surface->client->number, surface->id, words[3], contact->place_x / 256, contact->place_y / 256);
 }
 
 /*
@@ -2481,6 +2578,7 @@ static void
 cancel_clients(
 	const char *reason)
 {
+	int hidden;
 	struct kwl_client *clients[TOUCH_HEARD_MAX];
 	struct touch_contact *contact;
 	unsigned count;
@@ -2488,9 +2586,11 @@ cancel_clients(
 	unsigned seen;
 	unsigned slot;
 	unsigned screen;
+	unsigned marked;
 
 	/* The clients of the fingers delivered by wl_touch, each once. */
 	count = 0;
+	marked = 0;
 	for (screen = 0; screen < TOUCH_SCREENS; screen++) {
 		/* A free slot has no fingers. */
 		if (screens[screen].input == NULL)
@@ -2505,6 +2605,7 @@ cancel_clients(
 				continue;
 
 			/* The finger goes nowhere from now on; a surface that went has no client to tell. */
+			marked |= contact->secret;
 			contact->route = ROUTE_IGNORED;
 			if (contact->surface == NULL)
 				continue;
@@ -2531,7 +2632,9 @@ cancel_clients(
 	/* Each client hears cancel. */
 	for (index = 0; index < count; index++) {
 		send_touch(clients[index], TOUCH_CANCEL, NULL, 0U);
-		printf("KWL TOUCH cancel client=%llu reason=%s\n", (unsigned long long)clients[index]->number, reason);
+		hidden = kwl_input_secret(clients[index]->server);
+		if (!hidden && !marked)
+			printf("KWL TOUCH cancel client=%llu reason=%s\n", (unsigned long long)clients[index]->number, reason);
 	}
 }
 
@@ -2541,13 +2644,16 @@ cancel_client(
 	struct kwl_client *client,
 	const char *reason)
 {
+	int hidden;
 	struct touch_contact *contact;
 	unsigned slot;
 	unsigned screen;
 	unsigned count;
+	unsigned marked;
 
 	/* The client's fingers go nowhere from now on. */
 	count = 0;
+	marked = 0;
 	for (screen = 0; screen < TOUCH_SCREENS; screen++) {
 		/* A free slot has no fingers. */
 		if (screens[screen].input == NULL)
@@ -2558,6 +2664,7 @@ cancel_client(
 			contact = &screens[screen].contacts[slot];
 			if (contact->route != ROUTE_CLIENT || contact->surface == NULL || contact->surface->client != client)
 				continue;
+			marked |= contact->secret;
 			contact->route = ROUTE_IGNORED;
 			contact->surface = NULL;
 			count++;
@@ -2566,7 +2673,82 @@ cancel_client(
 
 	/* The client hears cancel, for the finger that went to the drag too. */
 	send_touch(client, TOUCH_CANCEL, NULL, 0U);
-	printf("KWL TOUCH cancel client=%llu reason=%s others=%u\n", (unsigned long long)client->number, reason, count);
+	hidden = kwl_input_secret(client->server);
+	if (!hidden && !marked)
+		printf("KWL TOUCH cancel client=%llu reason=%s others=%u\n", (unsigned long long)client->number, reason, count);
+}
+
+/*
+ * Tells whether a finger's lines stay out of the log: it touched while a
+ * secret was typed, one is typed now, or it is on a key of the on-screen
+ * keyboard that may be of a secret.
+ */
+static int
+contact_hidden(
+	struct kwl_server *server,
+	const struct touch_contact *contact)
+{
+	int secret;
+	int unknown;
+
+	/* It touched while one was. */
+	if (contact->secret)
+		return 1;
+
+	/* One is typed now. */
+	secret = kwl_input_secret(server);
+	if (secret)
+		return 1;
+
+	/* A key of the on-screen keyboard. */
+	unknown = kwl_place_unknown(server, contact->place_x / 256, contact->place_y / 256);
+	if (unknown)
+		return 1;
+
+	/* Succeeded: the finger may be said. */
+	return 0;
+}
+
+/*
+ * Tells whether the lines of the two fingers on a title bar stay out of the
+ * log: either touched while a secret was typed, or one is typed now.
+ */
+static int
+title_hidden(
+	struct kwl_server *server)
+{
+	int secret;
+
+	/* A finger that touched while one was. */
+	if (title.screen != NULL &&
+	    (title.screen->contacts[title.first].secret || title.screen->contacts[title.second].secret))
+		return 1;
+
+	/* One is typed now. */
+	secret = kwl_input_secret(server);
+	return secret;
+}
+
+/*
+ * Tells whether the lines of the gathering edge group stay out of the log:
+ * one of its fingers touched while a secret was typed, or one is typed now.
+ */
+static int
+group_hidden(
+	struct kwl_server *server)
+{
+	unsigned slot;
+	int secret;
+
+	/* A finger that touched while one was. */
+	for (slot = 0; group.screen != NULL && slot < TOUCH_SLOTS; slot++) {
+		if ((group.fingers & (1U << slot)) != 0U && group.screen->contacts[slot].secret)
+			return 1;
+	}
+
+	/* One is typed now. */
+	secret = kwl_input_secret(server);
+	return secret;
 }
 
 /* Moves the pointer to a point, redrawing the cursor where it was and is. */
@@ -2602,6 +2784,8 @@ static void
 hide_cursor(
 	struct kwl_server *server)
 {
+	int secret;
+
 	/* Already hidden. */
 	if (server->pointer_unmoved)
 		return;
@@ -2609,7 +2793,11 @@ hide_cursor(
 	/* Not drawn from the next frame; where it was is drawn again. */
 	server->pointer_unmoved = 1U;
 	kwl_damage_pointer(server, server->pointer_x, server->pointer_y);
-	printf("KWL CURSOR hidden by=touch\n");
+
+	/* Not said while a secret is typed: its time is that of a press. */
+	secret = kwl_input_secret(server);
+	if (!secret)
+		printf("KWL CURSOR hidden by=touch\n");
 }
 
 /* Sends one event to every live wl_touch of a client. */
@@ -2762,6 +2950,7 @@ emit(
 	size_t size)
 {
 	int error;
+	int secret;
 
 	/* A failed client is only waiting for cleanup and hears nothing further. */
 	if (client->fatal)
@@ -2774,6 +2963,8 @@ emit(
 		return;
 	}
 
-	/* The exit summary counts every queued seat event. */
-	client->server->seat_events++;
+	/* The exit summary counts every queued seat event, those of a secret's typing left out. */
+	secret = kwl_input_secret(client->server);
+	if (!secret)
+		client->server->seat_events++;
 }

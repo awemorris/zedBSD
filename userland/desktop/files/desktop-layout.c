@@ -32,6 +32,8 @@
 
 #include "files.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -589,6 +591,8 @@ fm_desktop_layout_rename(
 	char path[FM_PATH_MAX];
 	int found;
 	int error;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The place it is shown at keeps it under its new name. */
 	found = layout_saved_index(desk->shown, desk->shown_count, old_name);
@@ -606,7 +610,8 @@ fm_desktop_layout_rename(
 	if (error != 0)
 		return error;
 	error = fm_desktop_layout_write(path, desk->saved, desk->saved_count);
-	fm_log("DESKTOP saved-rename from=%s to=%s error=%d", old_name, new_name, error);
+	said = typed_log_text(room, new_name);
+	fm_log("DESKTOP saved-rename from=%s to=%s error=%d", old_name, said, error);
 	if (error != 0)
 		return error;
 

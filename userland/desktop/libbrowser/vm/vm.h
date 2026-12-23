@@ -1408,9 +1408,10 @@ typedef int (*vm_lazy_key)(struct vm_heap *heap, void *context, uint32_t index, 
  * later index's number.  A key the object has already is EINVAL.  The layout
  * made is kept by the heap and used again for the same table added to an
  * object of the same shape, so first belongs to one table only, whose count
- * and attributes are the same every time.  An object takes one table only:
- * the first gives its internal value the realm.  The caller holds the object
- * and the realm.  0, or EINVAL or ENOMEM with the object as it was.
+ * and attributes are the same every time.  More tables of the same realm may
+ * be added one after another, whose numbers do not overlap: the first gives
+ * the object's internal value the realm.  The caller holds the object and the
+ * realm.  0, or EINVAL or ENOMEM with the object as it was.
  */
 int vm_object_add_lazy_accessors(struct vm_heap *heap, struct vm_object *object, struct vm_realm *realm, uint32_t first, uint32_t count, vm_lazy_key name, void *context, uint32_t attributes);
 int vm_object_get(struct vm_object *object, vm_value key, vm_value *value);

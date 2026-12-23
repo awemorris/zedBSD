@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Members of Node, Document, Text and Event that compare trees, look namespaces up, list elements,
+  make nodes and report a document's parts.  The expected values are the DOM, HTML and UI Events
+  standards' (and what browsers report where the standards leave the wording open).  Prints
+  SURFACE PASS name / SURFACE FAIL name why, and SURFACE DONE at the end.
+-->
+<html><head><meta charset="utf-8"></head><body bgcolor="red" text="blue"><div id="a"><p>x<b>y</b>z</p></div>
+<a name="n1">1</a><a>2</a><a name="">3</a><a href="x">4</a><embed id="e1">
+<script>
+var failed = 0, passed = 0;
+function check(name, ok, why) {
+  if (ok) { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + (why || '')); }
+}
+// The value a call gives, or the name and message of what it throws.
+function outcome(fn) {
+  try { return fn(); } catch (e) { return e.name + ': ' + e.message; }
+}
+function same(name, fn, expected) {
+  var actual = outcome(fn);
+  check(name, JSON.stringify(actual) === JSON.stringify(expected), JSON.stringify(actual));
+}
+// The shape of an operation on a prototype: own, enumerable, writable, configurable, named and with its length.
+function operationShape(proto, name, length) {
+  var d = Object.getOwnPropertyDescriptor(proto, name);
+  check('shape ' + name, !!d && d.enumerable && d.writable && d.configurable && d.value.name === name && d.value.length === length,
+    d ? [d.value && d.value.name, d.value && d.value.length].join(' ') : 'missing');
+}
+// The shape of an accessor on a prototype, with a setter or without one.
+function accessorShape(proto, name, settable) {
+  var d = Object.getOwnPropertyDescriptor(proto, name);
+  var ok = !!d && d.enumerable && d.configurable && typeof d.get === 'function' && (typeof d.set === 'function') === settable;
+  check('shape ' + name, ok && d.get.name === 'get ' + name && d.get.length === 0 && (!settable || (d.set.name === 'set ' + name && d.set.length === 1)),
+    d ? 'wrong' : 'missing');
+}
+
+var a = document.getElementById('a'), p = a.firstChild;
+var x = document.implementation.createDocument('urn:x', 'p:r', null);
+var XHTML = 'http://www.w3.org/1999/xhtml';
+var XML = 'http://www.w3.org/XML/1998/namespace';
+var XMLNS = 'http://www.w3.org/2000/xmlns/';
+function typeError(operation, rest) {
+  return "TypeError: Failed to execute '" + operation + "' on 'Node': " + rest;
+}
+
+// Node: the shapes and the constants.
+['isEqualNode', 'isSameNode', 'lookupPrefix', 'lookupNamespaceURI', 'isDefaultNamespace'].forEach(function (name) {
+  operationShape(Node.prototype, name, 1);
+});
+same('constants', function () { return [Node.ENTITY_REFERENCE_NODE, Node.ENTITY_NODE, Node.NOTATION_NODE, Node.prototype.ENTITY_NODE] + ''; }, '5,6,12,6');
+
+// isEqualNode and isSameNode.
+same('equal clone', function () { return a.isEqualNode(a.cloneNode(true)); }, true);
+same('equal null', function () { return a.isEqualNode(null); }, false);
+same('equal undefined', function () { return a.isEqualNode(undefined); }, false);
+same('equal none', function () { return a.isEqualNode(); }, typeError('isEqualNode', '1 argument required, but only 0 present.'));
+same('equal string', function () { return a.isEqualNode('x'); }, typeError('isEqualNode', "parameter 1 is not of type 'Node'."));
+same('same', function () { return a.isSameNode(a); }, true);
+same('same other', function () { return a.isSameNode(a.cloneNode(true)); }, false);
+same('same null', function () { return a.isSameNode(null); }, false);
+same('same none', function () { return a.isSameNode(); }, typeError('isSameNode', '1 argument required, but only 0 present.'));
+same('equal receiver', function () { return Node.prototype.isEqualNode.call({}, a); }, 'TypeError: Illegal invocation');
+same('attribute order', function () {
+  var u = document.createElement('i'), v = document.createElement('i');
+  u.setAttribute('a', 1); u.setAttribute('b', 2); v.setAttribute('b', 2); v.setAttribute('a', 1);
+  return u.isEqualNode(v);
+}, true);
+same('equal kinds', function () {
+  function c(text) { return document.createComment(text); }
+  function text(data) { return document.createTextNode(data); }
+  function attr(n, v) { var q = document.createAttribute(n); q.value = v; return q; }
+  return [c('a').isEqualNode(c('a')), c('a').isEqualNode(text('a')), text('a').isEqualNode(text('b')), attr('x', '1').isEqualNode(attr('x', '1')),
+    attr('x', '1').isEqualNode(attr('x', '2')), document.doctype.isEqualNode(document.implementation.createDocumentType('html', '', '')),
+    document.isEqualNode(document)];
+}, [true, false, false, true, false, true, true]);
+same('equal prefix', function () {
+  return document.createElementNS('u', 'p:a').isEqualNode(document.createElementNS('u', 'q:a'));
+}, false);
+same('equal namespace', function () {
+  return document.createElementNS('u', 'a').isEqualNode(document.createElementNS('v', 'a'));
+}, false);
+same('equal child', function () {
+  var u = document.createElement('p'), v = u.cloneNode();
+  v.append('');
+  return u.isEqualNode(v);
+}, false);
+same('equal template contents', function () {
+  var u = document.createElement('template'), v = u.cloneNode();
+  v.innerHTML = '<p>';
+  return u.isEqualNode(v);
+}, true);
+same('equal order of children', function () {
+  var u = document.createElement('p'), v = document.createElement('p');
+  u.innerHTML = '<i></i><b></b>';
+  v.innerHTML = '<b></b><i></i>';
+  return u.isEqualNode(v);
+}, false);
+same('equal deep', function () {
+  function chain(depth) {
+    var top = document.createElement('i'), i, parent;
+    for (i = 0; i < depth; i++) {
+      parent = document.createElement('i');
+      parent.appendChild(top);
+      top = parent;
+    }
+    return top;
+  }
+  var one = chain(20000), two = chain(20000);
+  var first = one.isEqualNode(two);
+  var bottom = two;
+  while (bottom.firstChild) bottom = bottom.firstChild;
+  bottom.appendChild(document.createElement('b'));
+  return [first, one.isEqualNode(two)];
+}, [true, false]);
+
+// The namespace lookups.
+same('lookup html default', function () { return document.body.lookupNamespaceURI(null); }, XHTML);
+same('lookup xml', function () { return document.body.lookupNamespaceURI('xml'); }, XML);
+same('lookup xmlns', function () { return document.body.lookupNamespaceURI('xmlns'); }, XMLNS);
+same('lookup p', function () { return x.documentElement.lookupNamespaceURI('p'); }, 'urn:x');
+same('lookup empty', function () { return x.documentElement.lookupNamespaceURI(''); }, null);
+same('lookup on the document', function () { return x.lookupNamespaceURI('p'); }, 'urn:x');
+same('lookup doctype', function () { return document.doctype.lookupNamespaceURI(null); }, null);
+same('lookup fragment', function () { return document.createDocumentFragment().lookupNamespaceURI(null); }, null);
+same('lookup attribute', function () { return document.createAttribute('a').lookupNamespaceURI(null); }, null);
+same('lookup text', function () { return p.firstChild.lookupNamespaceURI(null); }, XHTML);
+same('lookup none', function () { return a.lookupNamespaceURI(); }, typeError('lookupNamespaceURI', '1 argument required, but only 0 present.'));
+same('prefix', function () { return x.documentElement.lookupPrefix('urn:x'); }, 'p');
+same('prefix empty', function () { return x.documentElement.lookupPrefix(''); }, null);
+same('prefix null', function () { return x.documentElement.lookupPrefix(null); }, null);
+same('prefix unknown', function () { return x.documentElement.lookupPrefix('urn:y'); }, null);
+same('prefix none', function () { return a.lookupPrefix(); }, typeError('lookupPrefix', '1 argument required, but only 0 present.'));
+same('default namespace', function () { return a.isDefaultNamespace(XHTML); }, true);
+same('default null', function () { return a.isDefaultNamespace(null); }, false);
+same('default fragment', function () { return document.createDocumentFragment().isDefaultNamespace(''); }, true);
+same('default none', function () { return a.isDefaultNamespace(); }, typeError('isDefaultNamespace', '1 argument required, but only 0 present.'));
+same('xmlns attributes', function () {
+  var element = document.createElementNS('u', 'a');
+  element.setAttributeNS(XMLNS, 'xmlns:z', 'urn:z');
+  element.setAttributeNS(XMLNS, 'xmlns', 'urn:d');
+  return [element.lookupNamespaceURI('z'), element.lookupPrefix('urn:z'), element.lookupNamespaceURI(null), element.isDefaultNamespace('u'),
+    element.isDefaultNamespace('urn:d')];
+}, ['urn:z', 'z', 'u', true, false]);
+same('inherited declaration', function () {
+  var outer = document.createElementNS('u', 'a'), inner = document.createElementNS('u', 'b');
+  outer.setAttributeNS(XMLNS, 'xmlns:z', 'urn:z');
+  outer.appendChild(inner);
+  return [inner.lookupNamespaceURI('z'), inner.lookupPrefix('urn:z')];
+}, ['urn:z', 'z']);
+
+// getElementsByTagNameNS on a document and on an element.
+operationShape(Document.prototype, 'getElementsByTagNameNS', 2);
+operationShape(Element.prototype, 'getElementsByTagNameNS', 2);
+function tally(list) { return Object.prototype.toString.call(list) + list.length; }
+same('by any namespace', function () { return tally(document.getElementsByTagNameNS('*', 'p')); }, '[object HTMLCollection]1');
+same('by html and capital', function () { return tally(document.getElementsByTagNameNS(XHTML, 'P')); }, '[object HTMLCollection]0');
+same('by null namespace', function () { return tally(document.getElementsByTagNameNS(null, 'p')); }, '[object HTMLCollection]0');
+same('by empty namespace', function () { return tally(document.getElementsByTagNameNS('', 'p')); }, '[object HTMLCollection]0');
+same('by any local name', function () { return tally(x.getElementsByTagNameNS('urn:x', '*')); }, '[object HTMLCollection]1');
+same('by a qualified name', function () { return tally(x.getElementsByTagNameNS('urn:x', 'p:r')); }, '[object HTMLCollection]0');
+same('by element', function () {
+  return [a.getElementsByTagNameNS('*', '*').length, document.getElementsByTagNameNS(XHTML, '*').length > 5];
+}, [2, true]);
+same('by namespace live', function () {
+  var list = document.getElementsByTagNameNS('urn:live', 'q');
+  var before = list.length;
+  var made = document.createElementNS('urn:live', 'q');
+  document.body.appendChild(made);
+  var during = [list.length, list[0] === made];
+  made.remove();
+  return [before, during, list.length];
+}, [0, [1, true], 0]);
+same('by namespace few', function () { return document.getElementsByTagNameNS('p'); },
+  "TypeError: Failed to execute 'getElementsByTagNameNS' on 'Document': 2 arguments required, but only 1 present.");
+same('by namespace few on element', function () { return a.getElementsByTagNameNS(); },
+  "TypeError: Failed to execute 'getElementsByTagNameNS' on 'Element': 2 arguments required, but only 0 present.");
+
+// The document's lists.
+['anchors', 'embeds', 'plugins', 'applets'].forEach(function (name) { accessorShape(Document.prototype, name, false); });
+same('anchors', function () { return [].map.call(document.anchors, function (e) { return e.textContent; }); }, ['1', '3']);
+same('anchors named', function () { return !!document.anchors.n1; }, true);
+same('anchors live', function () {
+  var made = document.createElement('a');
+  document.body.appendChild(made);
+  var before = document.anchors.length;
+  made.setAttribute('name', 'late');
+  var after = document.anchors.length;
+  made.remove();
+  return [before, after, document.anchors.length];
+}, [2, 3, 2]);
+same('anchors same', function () { return document.anchors === document.anchors; }, true);
+same('embeds', function () { return tally(document.embeds); }, '[object HTMLCollection]1');
+same('embeds named', function () { return !!document.embeds.e1; }, true);
+same('plugins is embeds', function () { return document.plugins === document.embeds; }, true);
+same('embeds same', function () { return document.embeds === document.embeds; }, true);
+same('applets', function () { return tally(document.applets); }, '[object HTMLCollection]0');
+same('applets same', function () { return document.applets === document.applets; }, true);
+same('applets stay empty', function () {
+  var made = document.createElement('applet');
+  document.body.appendChild(made);
+  var length = document.applets.length;
+  made.remove();
+  return length;
+}, 0);
+same('anchors receiver', function () {
+  return Object.getOwnPropertyDescriptor(Document.prototype, 'anchors').get.call(a);
+}, 'TypeError: Illegal invocation');
+
+// The nodes a document makes: CDATA sections and processing instructions.
+operationShape(Document.prototype, 'createCDATASection', 1);
+operationShape(Document.prototype, 'createProcessingInstruction', 2);
+function made(node) { return [Object.prototype.toString.call(node), node.length, node.nodeName]; }
+function documentError(name, operation, rest) {
+  return name + ": Failed to execute '" + operation + "' on 'Document': " + rest;
+}
+same('cdata in html', function () { return document.createCDATASection('a'); },
+  documentError('NotSupportedError', 'createCDATASection', 'This operation is not supported for HTML documents.'));
+same('cdata in xml', function () { return made(x.createCDATASection('a')); }, ['[object CDATASection]', 1, '#cdata-section']);
+same('cdata with its end', function () { return x.createCDATASection('a]]>'); },
+  documentError('InvalidCharacterError', 'createCDATASection', "String cannot contain ']]>' since that is the end delimiter of a CData section."));
+same('cdata without argument', function () { return x.createCDATASection(); },
+  documentError('TypeError', 'createCDATASection', '1 argument required, but only 0 present.'));
+same('instruction', function () { return made(document.createProcessingInstruction('a', 'b')); }, ['[object ProcessingInstruction]', 1, 'a']);
+same('instruction of xml', function () { return made(document.createProcessingInstruction('xml', 'b')); }, ['[object ProcessingInstruction]', 1, 'xml']);
+same('instruction with a colon', function () { return document.createProcessingInstruction('a:b', 'c').target; }, 'a:b');
+same('instruction astral name', function () { return document.createProcessingInstruction('\ud800\udc00', 'c').target.length; }, 2);
+same('instruction data with its end', function () { return document.createProcessingInstruction('a', '?>'); },
+  documentError('InvalidCharacterError', 'createProcessingInstruction', "The data provided ('?>') contains '?>'."));
+same('instruction bad name', function () { return document.createProcessingInstruction('1', 'b'); },
+  documentError('InvalidCharacterError', 'createProcessingInstruction', "The target provided ('1') is not a valid name."));
+['', 'a b', '-a', '\ud800', '\udc00a'].forEach(function (name) {
+  same('instruction refuses ' + JSON.stringify(name), function () { return document.createProcessingInstruction(name, 'b') && 'made'; },
+    documentError('InvalidCharacterError', 'createProcessingInstruction',
+      "The target provided ('" + name.replace(/[\ud800-\udfff]/g, '\ufffd') + "') is not a valid name."));
+});
+same('instruction few', function () { return document.createProcessingInstruction('xml'); },
+  documentError('TypeError', 'createProcessingInstruction', '2 arguments required, but only 1 present.'));
+
+// The document's last modification time, in local time.
+accessorShape(Document.prototype, 'lastModified', false);
+var stamp = /^\d\d\/\d\d\/\d{4} \d\d:\d\d:\d\d$/;
+same('last modified shape', function () { return [stamp.test(document.lastModified), stamp.test(x.lastModified)]; }, [true, true]);
+same('last modified is now', function () {
+  var text = x.lastModified;
+  var parts = text.split(/[\/ :]/).map(Number);
+  var at = new Date(parts[2], parts[0] - 1, parts[1], parts[3], parts[4], parts[5]);
+  return Math.abs(Date.now() - at.getTime()) < 60000;
+}, true);
+
+// The body's color attributes through the document.
+['bgColor', 'fgColor', 'linkColor', 'vlinkColor', 'alinkColor'].forEach(function (name) { accessorShape(Document.prototype, name, true); });
+same('colors read', function () { return [document.bgColor, document.fgColor, document.linkColor, x.bgColor]; }, ['red', 'blue', '', '']);
+same('colors write', function () {
+  document.linkColor = 'green';
+  document.vlinkColor = 5;
+  document.alinkColor = undefined;
+  return [document.body.getAttribute('link'), document.body.getAttribute('vlink'), document.body.getAttribute('alink')];
+}, ['green', '5', 'undefined']);
+same('color null', function () { document.bgColor = null; return document.body.getAttribute('bgcolor'); }, '');
+same('color without body', function () { x.bgColor = 'red'; return x.bgColor; }, '');
+same('color of a frameset', function () {
+  var html = document.implementation.createHTMLDocument('t');
+  html.body.remove();
+  html.documentElement.appendChild(html.createElement('frameset'));
+  html.bgColor = 'red';
+  return [html.bgColor, html.body.hasAttribute('bgcolor')];
+}, ['', false]);
+same('color conversion runs before the body', function () {
+  var seen = [];
+  var html = document.implementation.createHTMLDocument('t');
+  html.fgColor = { toString: function () { seen.push(!!html.body); return 'navy'; } };
+  return [seen, html.body.getAttribute('text')];
+}, [[true], 'navy']);
+
+// The visibility under its WebKit names, and the methods that do nothing.
+accessorShape(Document.prototype, 'webkitHidden', false);
+accessorShape(Document.prototype, 'webkitVisibilityState', false);
+same('webkit visibility', function () { return [document.webkitHidden, document.webkitVisibilityState]; }, [false, 'visible']);
+['clear', 'captureEvents', 'releaseEvents'].forEach(function (name) {
+  operationShape(Document.prototype, name, 0);
+  same('nothing ' + name, function () { var result = document[name](); return result === undefined ? 'undefined' : result; }, 'undefined');
+  same('nothing receiver ' + name, function () { return Document.prototype[name].call(a); }, 'TypeError: Illegal invocation');
+});
+
+// Text.wholeText joins the text nodes that touch each other.
+accessorShape(Text.prototype, 'wholeText', false);
+same('whole text', function () {
+  var q = document.createElement('p');
+  q.append('a', 'b', document.createElement('i'), 'c');
+  return q.firstChild.wholeText + '|' + q.lastChild.wholeText;
+}, 'ab|c');
+same('whole text from the middle', function () {
+  var q = x.createElement('p');
+  q.append('a', x.createCDATASection('b'), 'c', x.createComment('n'), 'd');
+  return [q.childNodes[1].wholeText, q.childNodes[2].wholeText, q.lastChild.wholeText];
+}, ['abc', 'abc', 'd']);
+same('whole text alone', function () { return document.createTextNode('z').wholeText; }, 'z');
+same('whole text receiver', function () {
+  return Object.getOwnPropertyDescriptor(Text.prototype, 'wholeText').get.call(document.createComment('c'));
+}, 'TypeError: Illegal invocation');
+
+// Event.returnValue and Event.cancelBubble.
+accessorShape(Event.prototype, 'returnValue', true);
+accessorShape(Event.prototype, 'cancelBubble', true);
+same('return value and cancel bubble', function () {
+  var e = new Event('x', { cancelable: true });
+  var q = [e.returnValue, e.cancelBubble];
+  e.returnValue = true;
+  q.push(e.defaultPrevented);
+  e.returnValue = false;
+  q.push(e.defaultPrevented, e.returnValue);
+  e.cancelBubble = false;
+  q.push(e.cancelBubble);
+  e.cancelBubble = true;
+  q.push(e.cancelBubble);
+  e.cancelBubble = false;
+  q.push(e.cancelBubble);
+  return q + '';
+}, 'true,false,false,true,false,false,true,true');
+same('return value on a passive listener', function () {
+  var target = document.createElement('p'), seen;
+  var e = new Event('x', { cancelable: true });
+  target.addEventListener('x', function (event) { event.returnValue = false; seen = event.defaultPrevented; }, { passive: true });
+  target.dispatchEvent(e);
+  return [seen, e.defaultPrevented];
+}, [false, false]);
+same('return value without cancelable', function () {
+  var e = new Event('x');
+  e.returnValue = false;
+  return [e.defaultPrevented, e.returnValue];
+}, [false, true]);
+same('stop sets cancel bubble', function () {
+  var e = new Event('x');
+  e.stopPropagation();
+  return e.cancelBubble;
+}, true);
+same('cancel bubble after dispatch', function () {
+  var e = new Event('x');
+  e.stopPropagation();
+  document.body.dispatchEvent(e);
+  return e.cancelBubble;
+}, false);
+same('cancel bubble stops', function () {
+  var outer = document.createElement('p'), inner = document.createElement('i'), heard = [];
+  outer.appendChild(inner);
+  inner.addEventListener('x', function (e) { heard.push('inner'); e.cancelBubble = true; });
+  outer.addEventListener('x', function () { heard.push('outer'); });
+  inner.dispatchEvent(new Event('x', { bubbles: true }));
+  return heard;
+}, ['inner']);
+same('before unload keeps its own return value', function () {
+  var e = document.createEvent('BeforeUnloadEvent');
+  e.initEvent('beforeunload', false, true);
+  var first = e.returnValue;
+  e.returnValue = 'stay';
+  return [first, e.returnValue, e.defaultPrevented];
+}, ['', 'stay', false]);
+
+// A stop set before a dispatch holds through it; the dispatch clears it at its end.
+function dispatched(prepare) {
+  var t = document.createElement('p'), e = new Event('x'), heard = 0, first;
+  t.addEventListener('x', function () { heard++; });
+  prepare(e);
+  first = t.dispatchEvent(e);
+  return [first, heard, e.cancelBubble, t.dispatchEvent(e), heard];
+}
+same('stopped before dispatch', function () { return dispatched(function (e) { e.stopPropagation(); }); }, [true, 0, false, true, 1]);
+same('cancel bubble before dispatch', function () { return dispatched(function (e) { e.cancelBubble = true; }); }, [true, 0, false, true, 1]);
+same('stopped immediately before dispatch', function () {
+  return dispatched(function (e) { e.stopImmediatePropagation(); });
+}, [true, 0, false, true, 1]);
+same('initEvent clears the stop', function () {
+  return dispatched(function (e) { e.stopPropagation(); e.initEvent('x', false, false); });
+}, [true, 1, false, true, 2]);
+same('the same event again', function () {
+  var t = document.createElement('p'), e = new Event('x'), heard = [];
+  t.addEventListener('x', function (event) { heard.push('first'); event.stopImmediatePropagation(); });
+  t.addEventListener('x', function () { heard.push('second'); });
+  t.dispatchEvent(e);
+  t.dispatchEvent(e);
+  return heard;
+}, ['first', 'first']);
+same('dispatch during dispatch', function () {
+  var t = document.createElement('p'), e = new Event('x'), seen = [];
+  t.addEventListener('x', function () {
+    try { t.dispatchEvent(e); } catch (error) { seen.push(error.name); }
+  });
+  t.dispatchEvent(e);
+  return seen;
+}, ['InvalidStateError']);
+
+// compareDocumentPosition: an attribute stands where its element does, before its children.
+same('position of attributes', function () {
+  var holder = document.createElement('div'), e, first, second;
+  holder.innerHTML = '<p a="1" b="2">t</p>';
+  e = holder.firstChild;
+  first = e.getAttributeNode('a');
+  second = e.getAttributeNode('b');
+  return [e.compareDocumentPosition(first), first.compareDocumentPosition(e), first.compareDocumentPosition(second),
+    second.compareDocumentPosition(first), e.firstChild.compareDocumentPosition(first), first.compareDocumentPosition(e.firstChild),
+    first.compareDocumentPosition(first)];
+}, [20, 10, 36, 34, 2, 4, 0]);
+same('position of attributes of other elements', function () {
+  var holder = document.createElement('div'), i, b, one, two;
+  holder.innerHTML = '<i a="1"></i><b c="2"></b>';
+  i = holder.firstChild;
+  b = holder.lastChild;
+  one = i.getAttributeNode('a');
+  two = b.getAttributeNode('c');
+  return [one.compareDocumentPosition(two), two.compareDocumentPosition(one), holder.compareDocumentPosition(one),
+    one.compareDocumentPosition(holder), one.compareDocumentPosition(b)];
+}, [4, 2, 20, 10, 4]);
+same('position of a detached attribute', function () {
+  var free = document.createAttribute('z'), bits = document.body.compareDocumentPosition(free);
+  return [bits & 33, (bits & 6) === 2 || (bits & 6) === 4, document.body.compareDocumentPosition(free) === bits];
+}, [33, true, true]);
+
+console.log('SURFACE DONE ' + passed + ' ' + failed);
+</script>
+</body></html>

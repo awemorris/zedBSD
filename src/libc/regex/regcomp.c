@@ -75,6 +75,18 @@ typedef enum { LITERAL, CATENATION, ITERATION, UNION } tre_ast_type_t;
 #define IS_TAG(x) ((x)->code_min == TAG)
 #define IS_BACKREF(x) ((x)->code_min == BACKREF)
 
+/*
+ * One way a node matches the empty string: the assertions that must hold where
+ * it does, and the tags it sets, in order, ending with -1.
+ */
+typedef struct {
+	int assertions;
+	int *tags;
+} tre_empty_path_t;
+
+/* The most paths a list can hold: a path that asks for all that an earlier one asks for is left out, so each of the sets of the six assertions is in it once at most. */
+#define TRE_EMPTY_PATHS_MAX 64
+
 /* A generic AST node.  All AST nodes consist of this node on the top
    level with `obj' pointing to the actual content. */
 typedef struct {
@@ -84,9 +96,12 @@ typedef struct {
 	int submatch_id;
 	int num_submatches;
 	int num_tags;
-	int has_assertion; /* Nonzero if an assertion is in the tree. */
 	tre_pos_and_tags_t *firstpos;
 	tre_pos_and_tags_t *lastpos;
+
+	/* The empty paths of a nullable node, in the order they are preferred. */
+	tre_empty_path_t *empty_paths;
+	int num_empty_paths;
 } tre_ast_node_t;
 
 /* A "literal" node.  These are created for assertions, back references,
@@ -156,7 +171,6 @@ tre_ast_new_literal(tre_mem_t mem, int code_min, int code_max, int position)
 	lit->code_min = code_min;
 	lit->code_max = code_max;
 	lit->position = position;
-	node->has_assertion = IS_ASSERTION(lit);
 	return node;
 }
 
@@ -176,7 +190,6 @@ tre_ast_new_iter(tre_mem_t mem, tre_ast_node_t *arg, int min, int max,
 	iter->max = max;
 	iter->minimal = minimal;
 	node->num_submatches = arg->num_submatches;
-	node->has_assertion = arg->has_assertion;
 	return node;
 }
 
@@ -195,7 +208,6 @@ tre_ast_new_union(tre_mem_t mem, tre_ast_node_t *left, tre_ast_node_t *right)
 	un->left = left;
 	un->right = right;
 	node->num_submatches = left->num_submatches + right->num_submatches;
-	node->has_assertion = left->has_assertion || right->has_assertion;
 	return node;
 }
 
@@ -215,7 +227,6 @@ tre_ast_new_catenation(tre_mem_t mem, tre_ast_node_t *left,
 	cat->left = left;
 	cat->right = right;
 	node->num_submatches = left->num_submatches + right->num_submatches;
-	node->has_assertion = left->has_assertion || right->has_assertion;
 	return node;
 }
 
@@ -230,6 +241,12 @@ typedef struct tre_stack_rec tre_stack_t;
    allocated with realloc() if all space gets used up.	Returns the stack
    object or NULL if out of memory. */
 static tre_stack_t *tre_stack_new(int size, int max_size, int increment);
+
+/* The empty paths of nodes and the sets of positions they make, for tre_compute_nfl(). */
+static void tre_add_empty_path(tre_empty_path_t *paths, int *count, int assertions, int *tags);
+static int tre_empty_path_covered(const tre_empty_path_t *paths, int count, int assertions);
+static reg_errcode_t tre_build_empty_paths(tre_mem_t mem, const tre_tnfa_t *tnfa, tre_ast_node_t *node);
+static int tre_position_covered(const tre_pos_and_tags_t *set, int count, int position, int assertions);
 
 /* Frees the stack object. */
 static void tre_stack_destroy(tre_stack_t *s);
@@ -766,11 +783,40 @@ parse_bracket_terms(tre_parse_ctx_t *ctx, const char *s, struct literals *ls,
 	}
 }
 
+/*
+ * Sorts the ranges of a bracket expression and joins those that overlap or
+ * touch.  Without regard to case a wide range has hundreds of ranges of the
+ * other case, nearly all of them inside it.
+ */
+static void
+tre_join_ranges(struct literals *ls)
+{
+	tre_literal_t *lit, *last = 0;
+	int i, kept = 0;
+
+	qsort(ls->a, ls->len, sizeof *ls->a, tre_compare_lit);
+	for (i = 0; i < ls->len; i++) {
+		lit = ls->a[i];
+
+		/* A class is a test on the characters of its range, so it stays as it is. */
+		if (!lit->class && last && lit->code_min <= last->code_max + 1) {
+			last->code_max = MAX(last->code_max, lit->code_max);
+			continue;
+		}
+		if (!lit->class)
+			last = lit;
+		ls->a[kept++] = lit;
+	}
+	ls->len = kept;
+}
+
 static reg_errcode_t
 parse_bracket(tre_parse_ctx_t *ctx, const char *s)
 {
 	int i, max, min, negmax, negmin;
 	tre_ast_node_t *node = 0, *n;
+	/* Unions of 1, 2, 4 and so on literals; the array of literals has at most 1 << 15 of them. */
+	tre_ast_node_t *part[17] = {0};
 	tre_ctype_t *nc = 0;
 	tre_literal_t *lit;
 	struct literals ls;
@@ -810,8 +856,10 @@ parse_bracket(tre_parse_ctx_t *ctx, const char *s)
 			lit->code_max = '\n';
 			lit->position = -1;
 		}
-		/* Sort the array if we need to negate it. */
-		qsort(ls.a, ls.len, sizeof *ls.a, tre_compare_lit);
+	}
+	tre_join_ranges(&ls);
+
+	if (neg.negate) {
 		/* extra lit for the last negated range */
 		lit = tre_new_lit(&ls);
 		if (!lit) {
@@ -834,7 +882,8 @@ parse_bracket(tre_parse_ctx_t *ctx, const char *s)
 		}
 	}
 
-	/* Build a union of the items in the array, negated if necessary. */
+	/* Build a union of the items in the array, negated if necessary.  Each
+	   union copies the positions of its items, so the tree is kept flat. */
 	negmax = negmin = 0;
 	for (i = 0; i < ls.len; i++) {
 		lit = ls.a[i];
@@ -854,10 +903,23 @@ parse_bracket(tre_parse_ctx_t *ctx, const char *s)
 		lit->position = ctx->position;
 		lit->neg_classes = nc;
 		n = tre_ast_new_node(ctx->mem, LITERAL, lit);
-		node = tre_ast_new_union(ctx->mem, node, n);
+		for (j = 0; n && part[j]; j++) {
+			n = tre_ast_new_union(ctx->mem, part[j], n);
+			part[j] = 0;
+		}
+		if (!n) {
+			err = REG_ESPACE;
+			goto parse_bracket_done;
+		}
+		part[j] = n;
+	}
+	for (j = 0; j < (int)(sizeof(part) / sizeof(part[0])); j++) {
+		if (!part[j])
+			continue;
+		node = tre_ast_new_union(ctx->mem, node, part[j]);
 		if (!node) {
 			err = REG_ESPACE;
-			break;
+			goto parse_bracket_done;
 		}
 	}
 
@@ -1266,6 +1328,8 @@ tre_parse(tre_parse_ctx_t *ctx)
 		}
 
 		nbranch = tre_ast_new_catenation(ctx->mem, nbranch, ctx->n);
+		if (!nbranch)
+			return REG_ESPACE;
 		if ((ere && *s == '|') || (ere && *s == ')' && depth) ||
 		    (!ere && *s == '\\' && s[1] == ')') ||
 		    /* extension: treat \| as alternation in BRE */
@@ -1275,6 +1339,8 @@ tre_parse(tre_parse_ctx_t *ctx)
 			 */
 			int c = *s;
 			nunion = tre_ast_new_union(ctx->mem, nunion, nbranch);
+			if (!nunion)
+				return REG_ESPACE;
 			nbranch = 0;
 
 			if (c == '\\' && s[1] == '|') {
@@ -1355,7 +1421,6 @@ tre_lean_right(tre_stack_t *stack, tre_ast_node_t *tree)
 				inner_cat->left = inner_cat->right;
 				inner_cat->right = outer_cat->right;
 				inner->num_submatches = inner_cat->left->num_submatches + inner_cat->right->num_submatches;
-				inner->has_assertion = inner_cat->left->has_assertion || inner_cat->right->has_assertion;
 				outer_cat->right = inner;
 				inner = outer_cat->left;
 			}
@@ -1408,9 +1473,10 @@ tre_add_tag_left(tre_mem_t mem, tre_ast_node_t *node, int tag_id)
 	c->right->submatch_id = -1;
 	c->right->firstpos = NULL;
 	c->right->lastpos = NULL;
+	c->right->empty_paths = NULL;
+	c->right->num_empty_paths = 0;
 	c->right->num_tags = 0;
 	c->right->num_submatches = 0;
-	c->right->has_assertion = node->has_assertion;
 	node->obj = c;
 	node->type = CATENATION;
 	return REG_OK;
@@ -1440,9 +1506,10 @@ tre_add_tag_right(tre_mem_t mem, tre_ast_node_t *node, int tag_id)
 	c->left->submatch_id = -1;
 	c->left->firstpos = NULL;
 	c->left->lastpos = NULL;
+	c->left->empty_paths = NULL;
+	c->left->num_empty_paths = 0;
 	c->left->num_tags = 0;
 	c->left->num_submatches = 0;
-	c->left->has_assertion = node->has_assertion;
 	node->obj = c;
 	node->type = CATENATION;
 	return REG_OK;
@@ -2158,6 +2225,7 @@ tre_tag_node(tre_mem_t mem, tre_tnfa_t *tnfa, tre_ast_node_t *node, int start, i
 	tre_iteration_t *iter;
 	tre_ast_node_t *left, *right;
 	tre_width_t width;
+	tre_tag_direction_t direction;
 	reg_errcode_t status;
 	int inside, loose, needed, tag;
 
@@ -2243,8 +2311,17 @@ tre_tag_node(tre_mem_t mem, tre_tnfa_t *tnfa, tre_ast_node_t *node, int start, i
 			start = TAG_NONE;
 			needed = tre_needs_start(left);
 			if (needed) {
-				/* The direction only matters where the history is not exact, with back references. */
-				status = tre_tag_before(mem, tnfa, &left, TRE_TAG_MINIMIZE, &start);
+				/*
+				 * A question mark has no round tag that tells an
+				 * empty round from no round, so its start does:
+				 * set wins over unset.  With rounds the direction
+				 * only matters where their history is not exact,
+				 * with back references.
+				 */
+				direction = TRE_TAG_MINIMIZE;
+				if (iter->max == 1)
+					direction = TRE_TAG_MAXIMIZE;
+				status = tre_tag_before(mem, tnfa, &left, direction, &start);
 				if (status != REG_OK)
 					return status;
 			}
@@ -2605,15 +2682,10 @@ tre_expand_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 						if (seq2 == NULL)
 							return REG_ESPACE;
 						if (!minimal && j + 1 == iter->max &&
-						    iter->min == 0 &&
-						    !iter->arg->has_assertion) {
+						    iter->min == 0) {
 							/* An empty first round is
 							   preferred over none, as
-							   in a repetition.  Not with
-							   an assertion: the empty
-							   path through the operand
-							   could be one that does
-							   not match here. */
+							   in a repetition. */
 							seq2 = tre_ast_new_iter(
 							    mem, seq2, 0, 1, 0);
 							if (seq2 == NULL)
@@ -2708,7 +2780,8 @@ tre_set_one(tre_mem_t mem, int position, int code_min, int code_max,
  * Drops from a list of tags what does not change the effect of setting them
  * in order: all but the last of a tag that holds a position, all but the last
  * few of a round tag, which does not count further, and what a later start of
- * a round around it unsets.  The list of a path through many empty copies of
+ * a round around it unsets.  The last is kept with back references, which can
+ * be to the round before.  The list of a path through many empty copies of
  * an operand is then no longer than the tags, and a round that starts inside
  * another one of the list finds its tags unset (tre_set_tags() relies on it).
  */
@@ -2749,6 +2822,9 @@ tre_trim_tags(const tre_tnfa_t *tnfa, int *tags)
 		}
 		marks[tag] = base + 1;
 
+		if (tnfa->have_backrefs)
+			continue;
+
 		/* What is inside the round is not wanted before it.  The
 		   inside of a marked round has its marks already. */
 		i = tag + 1;
@@ -2766,39 +2842,94 @@ tre_trim_tags(const tre_tnfa_t *tnfa, int *tags)
 		memmove(tags, tags + out, sizeof(*tags) * (count - out + 1));
 }
 
+/* Tells whether an entry of the set is at the position and asks for nothing but what `assertions' ask for. */
+static int
+tre_position_covered(
+	const tre_pos_and_tags_t *set,
+	int count,
+	int position,
+	int assertions)
+{
+	int i;
+
+	/* Looks for an entry at the position whose assertions are all among these. */
+	for (i = 0; i < count; i++) {
+		if (set[i].position == position &&
+		    (set[i].assertions & ~assertions) == 0)
+			return 1;
+	}
+
+	/* No entry covers these. */
+	return 0;
+}
+
+/*
+ * Makes the set of what set1 has after (tags_first) or before each of the
+ * empty paths, and of what set2 has.  The paths come in the order they are
+ * preferred, and so do the entries of one position.  An entry that an earlier
+ * one at its position covers is left out: wherever it could be taken, so could
+ * the earlier one, and that one wins.  Without this the entries of a position
+ * double with every item that has two empty paths.
+ */
 static tre_pos_and_tags_t *
 tre_set_union(tre_mem_t mem, const tre_tnfa_t *tnfa,
 	      tre_pos_and_tags_t *set1, tre_pos_and_tags_t *set2,
-	      int *tags, int assertions, int tags_first)
+	      const tre_empty_path_t *paths, int num_paths, int tags_first)
 {
-	int s1, s2, i, j;
+	int s1, s2, i, j, n, size1, covered;
+	const tre_pos_and_tags_t *from;
+	const tre_empty_path_t *path;
 	tre_pos_and_tags_t *new_set;
 	int *new_tags;
-	int num_tags;
+	int num_tags, assertions;
 
-	for (num_tags = 0; tags != NULL && tags[num_tags] >= 0; num_tags++)
-		;
-	for (s1 = 0; set1[s1].position >= 0; s1++)
+	/* Counts the entries of each set. */
+	for (size1 = 0; set1[size1].position >= 0; size1++)
 		;
 	for (s2 = 0; set2[s2].position >= 0; s2++)
 		;
-	new_set = tre_mem_calloc(mem, sizeof(*new_set) * (s1 + s2 + 1));
+
+	/* Allocates room for set1 once for each path, for set2 and for the end mark. */
+	new_set = tre_mem_calloc(mem, sizeof(*new_set) * ((size_t)num_paths * size1 + s2 + 1));
 	if (!new_set)
 		return NULL;
 
-	for (s1 = 0; set1[s1].position >= 0; s1++) {
-		new_set[s1].position = set1[s1].position;
-		new_set[s1].code_min = set1[s1].code_min;
-		new_set[s1].code_max = set1[s1].code_max;
-		new_set[s1].assertions = set1[s1].assertions | assertions;
-		new_set[s1].class = set1[s1].class;
-		new_set[s1].neg_classes = set1[s1].neg_classes;
-		new_set[s1].backref = set1[s1].backref;
-		if (set1[s1].tags == NULL && tags == NULL)
+	/* Takes set1 once for each path. */
+	s1 = 0;
+	covered = 0;
+	for (n = 0; n < num_paths * size1; n++) {
+		path = &paths[n / size1];
+		from = &set1[n % size1];
+		assertions = path->assertions | from->assertions;
+
+		/*
+		 * The characters of one bracket expression stand together and
+		 * are kept or left out as one, so only the first of them asks.
+		 */
+		if (n % size1 == 0 ||
+		    from->position != from[-1].position ||
+		    from->assertions != from[-1].assertions) {
+			/* Looks for an earlier entry that covers this one, where one can. */
+			covered = 0;
+			if (assertions != 0 &&
+			    (num_paths > 1 || path->assertions != 0))
+				covered = tre_position_covered(new_set, s1, from->position, assertions);
+		}
+		if (covered)
+			continue;
+
+		/* The entry, with the assertions of the path. */
+		new_set[s1] = *from;
+		new_set[s1].assertions = assertions;
+
+		/* Joins its tags with those of the path. */
+		for (num_tags = 0; path->tags != NULL && path->tags[num_tags] >= 0; num_tags++)
+			;
+		if (from->tags == NULL && path->tags == NULL)
 			new_set[s1].tags = NULL;
 		else {
 			for (i = 0;
-			     set1[s1].tags != NULL && set1[s1].tags[i] >= 0;
+			     from->tags != NULL && from->tags[i] >= 0;
 			     i++)
 				;
 			new_tags = tre_mem_alloc(
@@ -2811,17 +2942,19 @@ tre_set_union(tre_mem_t mem, const tre_tnfa_t *tnfa,
 			new_set[s1].tags = new_tags;
 			if (tags_first)
 				for (j = 0; j < num_tags; j++)
-					*new_tags++ = tags[j];
+					*new_tags++ = path->tags[j];
 			for (j = 0; j < i; j++)
-				*new_tags++ = set1[s1].tags[j];
+				*new_tags++ = from->tags[j];
 			if (!tags_first)
 				for (j = 0; j < num_tags; j++)
-					*new_tags++ = tags[j];
+					*new_tags++ = path->tags[j];
 			*new_tags = -1;
 			tre_trim_tags(tnfa, new_set[s1].tags);
 		}
+		s1++;
 	}
 
+	/* Copies set2 as it is. */
 	for (s2 = 0; set2[s2].position >= 0; s2++) {
 		new_set[s1 + s2].position = set2[s2].position;
 		new_set[s1 + s2].code_min = set2[s2].code_min;
@@ -2850,101 +2983,163 @@ tre_set_union(tre_mem_t mem, const tre_tnfa_t *tnfa,
 	return new_set;
 }
 
-/* Finds the empty path through `node' which is the one that should be
-   taken according to POSIX.2 rules, and adds the tags on that path to
-   `tags'.   `tags' may be NULL.  If `num_tags_seen' is not NULL, it is
-   set to the number of tags seen on the path. */
-static reg_errcode_t
-tre_match_empty(tre_stack_t *stack, const tre_tnfa_t *tnfa,
-		tre_ast_node_t *node, int *tags,
-		int *assertions, int *num_tags_seen)
+/*
+ * Tells whether a path of the list asks for nothing but what `assertions'
+ * ask for.  It can be taken wherever a later path with those assertions could
+ * be, and it is preferred, so the later one is of no use.
+ */
+static int
+tre_empty_path_covered(
+	const tre_empty_path_t *paths,
+	int count,
+	int assertions)
 {
-	tre_literal_t *lit;
-	tre_union_t *uni;
-	tre_catenation_t *cat;
-	tre_iteration_t *iter;
-	int count = 0;
-	int bottom = tre_stack_num_objects(stack);
-	reg_errcode_t status = REG_OK;
-	if (num_tags_seen)
-		*num_tags_seen = 0;
+	int i;
 
-	status = tre_stack_push_voidptr(stack, node);
-
-	/* Walk through the tree recursively. */
-	while (status == REG_OK && tre_stack_num_objects(stack) > bottom) {
-		node = tre_stack_pop_voidptr(stack);
-
-		switch (node->type) {
-		case LITERAL:
-			lit = (tre_literal_t *)node->obj;
-			switch (lit->code_min) {
-			case TAG:
-				if (lit->code_max >= 0) {
-					if (tags != NULL) {
-						/* Add the tag to `tags'. */
-						tags[count] = lit->code_max;
-						tags[++count] = -1;
-					}
-					if (num_tags_seen)
-						(*num_tags_seen)++;
-				}
-				break;
-			case ASSERTION:
-				assert(lit->code_max >= 1 ||
-				       lit->code_max <= ASSERT_LAST);
-				if (assertions != NULL)
-					*assertions |= lit->code_max;
-				break;
-			case EMPTY:
-				break;
-			default:
-				assert(0);
-				break;
-			}
-			break;
-
-		case UNION:
-			/* Subexpressions starting earlier take priority over
-			   ones starting later, so we prefer the left
-			   subexpression over the right subexpression. */
-			uni = (tre_union_t *)node->obj;
-			if (uni->left->nullable)
-				STACK_PUSHX(stack, voidptr, uni->left)
-			else if (uni->right->nullable)
-				STACK_PUSHX(stack, voidptr, uni->right)
-			else
-				assert(0);
-			break;
-
-		case CATENATION:
-			/* The path must go through both children. */
-			cat = (tre_catenation_t *)node->obj;
-			assert(cat->left->nullable);
-			assert(cat->right->nullable);
-			STACK_PUSHX(stack, voidptr, cat->right);
-			STACK_PUSHX(stack, voidptr, cat->left);
-			break;
-
-		case ITERATION:
-			/* A match with an empty string is preferred over no
-			   match at all, so we go through the argument if
-			   possible. */
-			iter = (tre_iteration_t *)node->obj;
-			if (iter->arg->nullable)
-				STACK_PUSHX(stack, voidptr, iter->arg);
-			break;
-
-		default:
-			assert(0);
-			break;
-		}
+	/* Looks for a path whose assertions are all among these. */
+	for (i = 0; i < count; i++) {
+		if ((paths[i].assertions & ~assertions) == 0)
+			return 1;
 	}
 
-	if (tags != NULL)
-		tre_trim_tags(tnfa, tags);
+	/* No path of the list covers these. */
+	return 0;
+}
 
-	return status;
+/* Adds a path at the end of the list unless an earlier one covers it. */
+static void
+tre_add_empty_path(
+	tre_empty_path_t *paths,
+	int *count,
+	int assertions,
+	int *tags)
+{
+	int covered;
+
+	/* Leaves out a path that an earlier one covers. */
+	covered = tre_empty_path_covered(paths, *count, assertions);
+	if (covered)
+		return;
+
+	paths[*count].assertions = assertions;
+	paths[*count].tags = tags;
+	(*count)++;
+}
+
+/*
+ * Builds the list of the empty paths of a nullable node, in the order they are
+ * preferred: a branch before those after it, and one round that takes nothing
+ * before no round.  The nullable children have their lists already.  A list
+ * of tags can be NULL, which sets nothing.
+ */
+static reg_errcode_t
+tre_build_empty_paths(
+	tre_mem_t mem,
+	const tre_tnfa_t *tnfa,
+	tre_ast_node_t *node)
+{
+	tre_empty_path_t found[TRE_EMPTY_PATHS_MAX];
+	tre_empty_path_t *first;
+	tre_empty_path_t *second;
+	tre_ast_node_t *left;
+	tre_ast_node_t *right;
+	tre_literal_t *lit;
+	tre_iteration_t *iter;
+	int *tags;
+	int count;
+	int covered;
+	int assertions;
+	int length;
+	int i;
+	int j;
+	int k;
+
+	/* Lists the paths of the node from those of its children. */
+	count = 0;
+	switch (node->type) {
+	case LITERAL:
+		/* A tag, an assertion, or nothing at all. */
+		lit = node->obj;
+		tags = NULL;
+		if (IS_TAG(lit)) {
+			tags = tre_mem_alloc(mem, sizeof(*tags) * 2);
+			if (tags == NULL)
+				return REG_ESPACE;
+			tags[0] = (int)lit->code_max;
+			tags[1] = -1;
+		}
+		assertions = 0;
+		if (IS_ASSERTION(lit))
+			assertions = (int)lit->code_max;
+		tre_add_empty_path(found, &count, assertions, tags);
+		break;
+	case UNION:
+		/* The paths of the left branch come first, then those of the right one. */
+		left = ((tre_union_t *)node->obj)->left;
+		right = ((tre_union_t *)node->obj)->right;
+		for (i = 0; left->nullable && i < left->num_empty_paths; i++)
+			tre_add_empty_path(found, &count, left->empty_paths[i].assertions, left->empty_paths[i].tags);
+		for (i = 0; right->nullable && i < right->num_empty_paths; i++)
+			tre_add_empty_path(found, &count, right->empty_paths[i].assertions, right->empty_paths[i].tags);
+		break;
+	case CATENATION:
+		/* Joins each path of the left side with each of the right one, the left side outermost. */
+		left = ((tre_catenation_t *)node->obj)->left;
+		right = ((tre_catenation_t *)node->obj)->right;
+		for (i = 0; i < left->num_empty_paths; i++) {
+			for (j = 0; j < right->num_empty_paths; j++) {
+				first = &left->empty_paths[i];
+				second = &right->empty_paths[j];
+				assertions = first->assertions | second->assertions;
+				covered = tre_empty_path_covered(found, count, assertions);
+				if (covered)
+					continue;
+
+				/* The tags of the left side are set before those of the right one. */
+				length = 0;
+				for (k = 0; first->tags != NULL && first->tags[k] >= 0; k++)
+					length++;
+				for (k = 0; second->tags != NULL && second->tags[k] >= 0; k++)
+					length++;
+				tags = tre_mem_alloc(mem, sizeof(*tags) * (length + 1));
+				if (tags == NULL)
+					return REG_ESPACE;
+				length = 0;
+				for (k = 0; first->tags != NULL && first->tags[k] >= 0; k++)
+					tags[length++] = first->tags[k];
+				for (k = 0; second->tags != NULL && second->tags[k] >= 0; k++)
+					tags[length++] = second->tags[k];
+				tags[length] = -1;
+				tre_trim_tags(tnfa, tags);
+
+				tre_add_empty_path(found, &count, assertions, tags);
+			}
+		}
+
+		break;
+	case ITERATION:
+		/* One round that takes nothing is preferred over no round. */
+		iter = node->obj;
+		left = iter->arg;
+		for (i = 0; left->nullable && i < left->num_empty_paths; i++)
+			tre_add_empty_path(found, &count, left->empty_paths[i].assertions, left->empty_paths[i].tags);
+		if (iter->min == 0)
+			tre_add_empty_path(found, &count, 0, NULL);
+		break;
+	default:
+		assert(0);
+		break;
+	}
+
+	/* Keeps the list with the node. */
+	node->empty_paths = tre_mem_alloc(mem, sizeof(*found) * count);
+	if (node->empty_paths == NULL)
+		return REG_ESPACE;
+	memcpy(node->empty_paths, found, sizeof(*found) * count);
+	node->num_empty_paths = count;
+
+	/* Succeeded: the node has its list. */
+	return REG_OK;
 }
 
 typedef enum {
@@ -2961,6 +3156,10 @@ tre_compute_nfl(tre_mem_t mem, const tre_tnfa_t *tnfa, tre_stack_t *stack,
 		tre_ast_node_t *tree)
 {
 	int bottom = tre_stack_num_objects(stack);
+	tre_pos_and_tags_t *set;
+	reg_errcode_t status;
+	/* The one empty path of the sets of a union, which are joined as they are. */
+	static const tre_empty_path_t none = {0, NULL};
 
 	STACK_PUSHR(stack, voidptr, tree);
 	STACK_PUSHR(stack, int, NFL_RECURSE);
@@ -3070,12 +3269,12 @@ tre_compute_nfl(tre_mem_t mem, const tre_tnfa_t *tnfa, tre_stack_t *stack,
 			    uni->left->nullable || uni->right->nullable;
 			node->firstpos =
 			    tre_set_union(mem, tnfa, uni->left->firstpos,
-					  uni->right->firstpos, NULL, 0, 0);
+					  uni->right->firstpos, &none, 1, 0);
 			if (!node->firstpos)
 				return REG_ESPACE;
 			node->lastpos =
 			    tre_set_union(mem, tnfa, uni->left->lastpos,
-					  uni->right->lastpos, NULL, 0, 0);
+					  uni->right->lastpos, &none, 1, 0);
 			if (!node->lastpos)
 				return REG_ESPACE;
 			break;
@@ -3094,76 +3293,30 @@ tre_compute_nfl(tre_mem_t mem, const tre_tnfa_t *tnfa, tre_stack_t *stack,
 		}
 
 		case NFL_POST_CATENATION: {
-			int num_tags, *tags, assertions;
-			reg_errcode_t status;
 			tre_catenation_t *cat = node->obj;
 			node->nullable =
 			    cat->left->nullable && cat->right->nullable;
 
 			/* Compute firstpos. */
 			if (cat->left->nullable) {
-				/* The left side matches the empty string.  Make
-				   a first pass with tre_match_empty() to get
-				   the number of tags and parameters. */
-				status = tre_match_empty(stack, tnfa, cat->left, NULL,
-							 NULL, &num_tags);
-				if (status != REG_OK)
-					return status;
-				/* Allocate arrays for the tags and parameters.
-				 */
-				tags = xmalloc(sizeof(*tags) * (num_tags + 1));
-				if (!tags)
+				/* The right side is also entered by each empty path of the left one, after the left side. */
+				set = tre_set_union(mem, tnfa, cat->right->firstpos, cat->left->firstpos,
+						    cat->left->empty_paths, cat->left->num_empty_paths, 1);
+				if (!set)
 					return REG_ESPACE;
-				tags[0] = -1;
-				assertions = 0;
-				/* Second pass with tre_mach_empty() to get the
-				   list of tags and parameters. */
-				status = tre_match_empty(stack, tnfa, cat->left, tags,
-							 &assertions, NULL);
-				if (status != REG_OK) {
-					xfree(tags);
-					return status;
-				}
-				node->firstpos = tre_set_union(
-				    mem, tnfa, cat->right->firstpos,
-				    cat->left->firstpos, tags, assertions, 1);
-				xfree(tags);
-				if (!node->firstpos)
-					return REG_ESPACE;
+				node->firstpos = set;
 			} else {
 				node->firstpos = cat->left->firstpos;
 			}
 
 			/* Compute lastpos. */
 			if (cat->right->nullable) {
-				/* The right side matches the empty string. Make
-				   a first pass with tre_match_empty() to get
-				   the number of tags and parameters. */
-				status = tre_match_empty(stack, tnfa, cat->right,
-							 NULL, NULL, &num_tags);
-				if (status != REG_OK)
-					return status;
-				/* Allocate arrays for the tags and parameters.
-				 */
-				tags = xmalloc(sizeof(int) * (num_tags + 1));
-				if (!tags)
+				/* The left side is also left by each empty path of the right one, after the right side. */
+				set = tre_set_union(mem, tnfa, cat->left->lastpos, cat->right->lastpos,
+						    cat->right->empty_paths, cat->right->num_empty_paths, 0);
+				if (!set)
 					return REG_ESPACE;
-				tags[0] = -1;
-				assertions = 0;
-				/* Second pass with tre_mach_empty() to get the
-				   list of tags and parameters. */
-				status = tre_match_empty(
-				    stack, tnfa, cat->right, tags, &assertions, NULL);
-				if (status != REG_OK) {
-					xfree(tags);
-					return status;
-				}
-				node->lastpos = tre_set_union(
-				    mem, tnfa, cat->left->lastpos,
-				    cat->right->lastpos, tags, assertions, 0);
-				xfree(tags);
-				if (!node->lastpos)
-					return REG_ESPACE;
+				node->lastpos = set;
 			} else {
 				node->lastpos = cat->right->lastpos;
 			}
@@ -3173,6 +3326,13 @@ tre_compute_nfl(tre_mem_t mem, const tre_tnfa_t *tnfa, tre_stack_t *stack,
 		default:
 			assert(0);
 			break;
+		}
+
+		/* The node is complete once it knows whether it is nullable. */
+		if (node->nullable == 1) {
+			status = tre_build_empty_paths(mem, tnfa, node);
+			if (status != REG_OK)
+				return status;
 		}
 	}
 
@@ -3187,20 +3347,25 @@ tre_make_trans(const tre_tnfa_t *tnfa, tre_pos_and_tags_t *p1,
 {
 	tre_pos_and_tags_t *orig_p2 = p2;
 	tre_tnfa_transition_t *trans;
-	int i, j, l, prev_p2_pos;
+	int i, j, l, prev_p2_pos, prev_p2_assertions;
 
 	if (transitions != NULL)
 		while (p1->position >= 0) {
 			p2 = orig_p2;
 			prev_p2_pos = -1;
+			prev_p2_assertions = 0;
 			while (p2->position >= 0) {
-				/* Optimization: if this position was already
-				 * handled, skip it. */
-				if (p2->position == prev_p2_pos) {
+				/* The characters of one bracket expression stand
+				   together, with the same assertions and tags:
+				   one is enough.  Another empty path to this
+				   position has other assertions. */
+				if (p2->position == prev_p2_pos &&
+				    p2->assertions == prev_p2_assertions) {
 					p2++;
 					continue;
 				}
 				prev_p2_pos = p2->position;
+				prev_p2_assertions = p2->assertions;
 				/* Set `trans' to point to the next unused
 				   transition from position `p1->position'. */
 				trans = transitions + offs[p1->position];

@@ -383,6 +383,64 @@ bind_object_document(
 }
 
 /*
+ * Reports the window of an <object>'s child document, as its parent sees it
+ * (the restricted view for one of another origin, as an iframe's
+ * contentWindow is), or null when the object shows no document.
+ */
+int
+bind_object_window(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+	struct dom_element *element;
+	struct bind_window *parent;
+	struct bind_window *window;
+	struct vm_realm *child;
+	int connected;
+	int error;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The receiver must be an HTML object element. */
+	*result = VM_VALUE_NULL;
+	error = bind_this_node(realm, receiver, &node);
+	if (error != 0)
+		return error;
+	element = node->type == DOM_ELEMENT ? (struct dom_element *)node : NULL;
+	if (element == NULL || element->ns != DOM_NS_HTML || element->tag != DOM_TAG_OBJECT) {
+		error = bind_throw_illegal(realm);
+		return error;
+	}
+
+	/* Only a connected object of a live document shows one. */
+	parent = node->document->view;
+	if (parent == NULL || parent->detached)
+		return 0;
+	connected = dom_is_connected(node);
+	if (!connected)
+		return 0;
+	child = (struct vm_realm *)element->child_context;
+	if (child == NULL)
+		return 0;
+	window = child->host;
+	if (window == NULL || window->detached)
+		return 0;
+
+	/* The same view an iframe gives of its window. */
+	error = bind_window_view(realm, parent, window, result);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the window. */
+	return 0;
+}
+
+/*
  * Reports an object's actual loaded SVG Document.
  */
 int
@@ -716,7 +774,8 @@ bind_window_frame_parent(
  * *started whether this window is a connected frame's (a top-level window is
  * navigated by its host).  The navigation carries the URL of the document that
  * made it (referrer; NULL or empty: none) and the referrer policy it gave (a
- * NET_REFERRER_*; 0: none).
+ * NET_REFERRER_*; 0: none), and the form-action rules of a form that asked for
+ * it (rules; NULL: none).
  */
 int
 bind_frame_navigate(
@@ -726,11 +785,13 @@ bind_frame_navigate(
 	int referrer_policy,
 	const char *location,
 	size_t length,
+	const char *rules,
 	int *started)
 {
 	struct vm_string *string;
 	struct bind_origin *copy;
 	char *from;
+	char *carried;
 
 	/* Only a connected frame can be pointed elsewhere. */
 	*started = 0;
@@ -756,13 +817,25 @@ bind_frame_navigate(
 			return ENOMEM;
 		}
 	}
+	carried = NULL;
+	if (rules != NULL) {
+		carried = strdup(rules);
+		if (carried == NULL) {
+			free(copy);
+			free(from);
+			return ENOMEM;
+		}
+	}
 	window->frame->child_navigation = string;
 	dom_node_barrier(&window->frame->node, string);
+	free(window->frame->child_rules);
+	window->frame->child_rules = carried;
 	free(window->frame->child_initiator);
 	window->frame->child_initiator = copy;
 	free(window->frame->child_referrer);
 	window->frame->child_referrer = from;
 	window->frame->child_referrer_policy = referrer_policy;
+	window->frame->child_revalidate = 0;
 
 	/* Succeeded: the frame's next scan loads the location. */
 	*started = 1;

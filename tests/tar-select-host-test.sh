@@ -133,6 +133,8 @@ report "pax: some names" "1: a pax: nosuch: Not found in archive|" "$(run "$PAX"
 report "pax: a pattern that matches nothing" "1: pax: *.h: Not found in archive|" "$(run "$PAX" -f all.tar '*.h')"
 report "pax: patterns" "0: a b c.c " "$(run "$PAX" -f all.tar '[ab]' 'c\.?')"
 report "pax -c" "0: a b c.c " "$(run "$PAX" -c -f all.tar 'd*' 'e*' nosuch)"
+report "pax -c of a directory" "0: a b c.c d d/x " "$(run "$PAX" -c -f all.tar d/sub e)"
+report "pax -c -d of a directory" "0: a b c.c d d/sub/y d/x e/z " "$(run "$PAX" -c -d -f all.tar d/sub e)"
 report "pax -n" "0: d/x e/z " "$(run "$PAX" -n -f all.tar d/x '*/z' '*z')"
 report "pax -n: no such name" "1: a pax: nosuch: Not found in archive|" "$(run "$PAX" -n -f all.tar a nosuch)"
 mkdir -p x3
@@ -141,6 +143,117 @@ report "pax -r -u: a file that is newer than the member" "0: 0" \
     "$(cd x3 && run "$PAX" -r -u -f ../all.tar a)$(wc -c <x3/a | tr -d ' ')"
 report "pax -r" "1: pax: nosuch: Not found in archive| b" \
     "$(cd x3 && run "$PAX" -r -f ../all.tar b nosuch) $(cat x3/b)"
+
+# The name of a directory selects what lies under it, however it is written,
+# in an archive that ends the names of directories with a slash too, which GNU
+# tar makes; slash.tar is one, made here so that the test needs no GNU tar.
+mkdir -p '[q]'
+echo q >'[q]/w'
+"$TAR" -c -f names.tar a c.c d e '[q]'
+"$PAX" -w -d -s ',^d$,d/,' -s ',^d/sub$,d/sub/,' -s ',^e$,e/,' -s ',^.q.$,[q]/,' \
+    -f slash.tar a c.c d d/sub d/sub/y d/x e e/z '[q]' '[q]/w'
+report "the names of slash.tar" "0: [q]/ [q]/w a c.c d/ d/sub/ d/sub/y d/x e/ e/z " "$(run "$TAR" -t -f slash.tar)"
+printf 'd/sub/\n' >lslash
+for archive in names slash; do
+	mark=
+	[ "$archive" = slash ] && mark=/
+	for name in d d/ d// '[d]' '[d]/' '[!abceq[]'; do
+		report "$archive: tar $name" "0: d$mark d/sub$mark d/sub/y d/x " "$(run "$TAR" -t -f $archive.tar "$name")"
+		report "$archive: pax $name" "0: d$mark d/sub$mark d/sub/y d/x " "$(run "$PAX" -f $archive.tar "$name")"
+		report "$archive: pax -d $name" "0: d$mark " "$(run "$PAX" -d -f $archive.tar "$name")"
+		report "$archive: pax -n $name" "0: d$mark d/sub$mark d/sub/y d/x " "$(run "$PAX" -n -f $archive.tar "$name")"
+		report "$archive: pax -n -d $name" "0: d$mark " "$(run "$PAX" -n -d -f $archive.tar "$name")"
+	done
+	report "$archive: d/* is not d" "0: d/sub$mark d/sub/y d/x " "$(run "$TAR" -t -f $archive.tar 'd/*')"
+	report "$archive: pax d/* is not d" "0: d/sub$mark d/sub/y d/x " "$(run "$PAX" -f $archive.tar 'd/*')"
+	report "$archive: pax -d d/s?b/" "0: d/sub$mark " "$(run "$PAX" -d -f $archive.tar 'd/s?b/')"
+	report "$archive: a pattern in the middle" "0: d/sub$mark d/sub/y " "$(run "$TAR" -t -f $archive.tar '?/s*b')"
+	report "$archive: the end of a name" "2: tar: ub: Not found in archive|" "$(run "$TAR" -t -f $archive.tar ub)"
+	report "$archive: a name with brackets" "0: [q]$mark [q]/w " "$(run "$TAR" -t -f $archive.tar '[q]/')"
+	report "$archive: pax takes it for a pattern" "1: pax: [q]: Not found in archive|" "$(run "$PAX" -f $archive.tar '[q]')"
+	report "$archive: pax -n selects one directory" "0: a c.c " "$(run "$PAX" -n -f $archive.tar '?' '*.c')"
+	report "$archive: pax -n and a name with brackets" "0: [q]$mark [q]/w " "$(run "$PAX" -n -f $archive.tar '[[]q]')"
+	report "$archive: -T and a slash" "0: d/sub$mark d/sub/y " "$(run "$TAR" -t -f $archive.tar -T lslash)"
+	mkdir -p "y-$archive" "z-$archive" "w-$archive"
+	report "$archive: -x --strip-components d/" "0:  sub/y x" \
+	    "$(run "$TAR" -x -f $archive.tar -C "y-$archive" --strip-components=1 d/)$(cd "y-$archive" && echo '' */* x)"
+	report "$archive: pax -r d/" "0: d/sub d/x d/sub/y" \
+	    "$(cd "z-$archive" && run "$PAX" -r -f ../$archive.tar d/)$(cd "z-$archive" && echo d/* d/sub/*)"
+	report "$archive: pax -r -d d" "0: d d/*" \
+	    "$(cd "w-$archive" && run "$PAX" -r -d -f ../$archive.tar d)$(cd "w-$archive" && echo d d/*)"
+done
+cp slash.tar twice.tar
+"$PAX" -w -d -a -s ',^d$,d/,' -f twice.tar d d/x
+report "pax -n: a directory that is there twice" "0: d/ d/sub/ d/sub/y d/x d/x " "$(run "$PAX" -n -f twice.tar d)"
+report "pax -n: a file that is there twice" "0: d/x " "$(run "$PAX" -n -f twice.tar d/x)"
+report "pax -n: a directory the archive only has names under" "0: d/x " "$(run "$PAX" -n -f under.tar d)"
+report "pax -d: a directory the archive only has names under" "1: pax: d: Not found in archive|" "$(run "$PAX" -d -f under.tar d)"
+for archive in names slash; do
+	for name in d/ '[d]/' '?' 'd/*' 'd/s*/' '*b' 'x'; do
+		[ -n "$GNU" ] || continue
+		report "GNU tar --wildcards: $archive $name" \
+		    "$("$GNU" -t -f $archive.tar --wildcards "$name" 2>/dev/null)" "$("$TAR" -t -f $archive.tar "$name" 2>/dev/null)"
+	done
+done
+
+# A name given more than once is found each time it was given, beside patterns
+# that match the same members, and a name no member has is still reported.
+report "a name twice and a pattern" "0: a c.c " "$(run "$TAR" -t -f all.tar a '[a]' a '*.c' a)"
+report "a directory twice and a name under it" "0: d d/sub d/sub/y d/x " "$(run "$TAR" -t -f all.tar d d/x d)"
+printf 'd\nd/x\nnosuch\n' >list3
+report "-T: only the name that is missing" "2: d d/sub d/sub/y d/x tar: nosuch: Not found in archive|" \
+    "$(run "$TAR" -t -f all.tar -T list3)"
+report "pax -c: names twice and a pattern" "0: b d d/sub d/sub/y d/x e e/z " "$(run "$PAX" -c -f all.tar a a 'c*')"
+report "pax -n: a name twice" "0: a " "$(run "$PAX" -n -f all.tar a a)"
+report "pax -n: a name twice and a file that is there twice" "0: d/x d/x " "$(run "$PAX" -n -f twice.tar d/x d/x)"
+
+# An empty pattern matches nothing.
+report "-t: an empty name" "2: a tar: : Not found in archive|" "$(run "$TAR" -t -f all.tar a '')"
+report "pax -c: an empty name leaves nothing out" "0: a b c.c d d/sub d/sub/y d/x e e/z " \
+    "$(run "$PAX" -c -f all.tar '')"
+
+# The slash is a directory above a name that begins with two of them.  These
+# archives are only listed.
+"$PAX" -w -s ',^a$,//a,' -f dslash.tar a b
+report "the names of dslash.tar" "0: //a b " "$(run "$TAR" -t -f dslash.tar)"
+report "-t: / and //a" "0: //a " "$(run "$TAR" -t -f dslash.tar /)"
+report "-t: //" "0: //a " "$(run "$TAR" -t -f dslash.tar //)"
+report "-t: [/] and //a" "0: //a " "$(run "$TAR" -t -f dslash.tar '[/]')"
+report "-t: the whole //a" "0: //a " "$(run "$TAR" -t -f dslash.tar //a)"
+report "-t: a is not //a" "2: tar: a: Not found in archive|" "$(run "$TAR" -t -f dslash.tar a)"
+report "pax -d: / does not select //a" "1: pax: /: Not found in archive|" "$(run "$PAX" -d -f dslash.tar /)"
+
+# Many names select exactly their members, whatever order they are given in.
+mkdir -p many
+awk 'BEGIN { for (i = 1; i <= 5000; i++) printf "many/f%05d\n", i }' >many.names
+xargs touch <many.names
+"$TAR" -c -f many.tar -T many.names
+LC_ALL=C sort -r many.names >many.reversed
+awk 'NR % 2 == 1' many.names >many.odd
+awk 'NR % 2 == 0' many.names >many.even
+
+# listed EXPECTED PROGRAM ARGUMENT...: PASS when the program succeeds, says
+# nothing on standard error and lists the lines of the file EXPECTED.
+listed() {
+	wanted=$1
+	shift
+	status=0
+	"$@" >out 2>err </dev/null || status=$?
+	LC_ALL=C sort out >out.sorted
+	differs=same
+	cmp -s "$wanted" out.sorted || differs=differs
+	echo "$status $differs $(wc -c <err | tr -d ' ')"
+}
+
+report "many names: -T" "0 same 0" "$(listed many.names "$TAR" -t -f many.tar -T many.reversed)"
+report "many names: every other one" "0 same 0" "$(listed many.even "$TAR" -t -f many.tar -T many.even)"
+report "many names: pax -c" "0 same 0" "$(listed many.odd "$PAX" -c -f many.tar $(cat many.even))"
+report "many names: pax -n" "0 same 0" "$(listed many.names "$PAX" -n -f many.tar $(cat many.reversed))"
+report "many names: pax -d" "0 same 0" "$(listed many.odd "$PAX" -d -f many.tar $(cat many.odd))"
+cp many.even many.missing
+echo nosuch >>many.missing
+report "many names: one that is missing" "2: $(tr '\n' ' ' <many.even)tar: nosuch: Not found in archive|" \
+    "$(run "$TAR" -t -f many.tar -T many.missing)"
 
 echo "----"
 if [ "$FAILED" -eq 0 ]; then

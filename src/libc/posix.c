@@ -22,6 +22,7 @@
 #include <uapi/dirent.h>
 #include <uapi/fcntl.h>
 #include <uapi/syscall.h>
+#include <uapi/thread.h>
 #include <sys/file.h>
 #include <sys/random.h>
 #include <uapi/system.h>
@@ -97,6 +98,7 @@ const struct in6_addr in6addr_loopback = IN6ADDR_LOOPBACK_INIT;
 
 static unsigned secure_execution;
 extern void __pthread_cancel_point(void) __attribute__((weak));
+extern int __pthread_wait_cancelable(void) __attribute__((weak));
 extern void __pthread_fork_prepare(void) __attribute__((weak));
 extern void __pthread_fork_parent(void) __attribute__((weak));
 extern void __pthread_fork_child(void) __attribute__((weak));
@@ -341,6 +343,8 @@ static struct heap_memory_ops user_heap_ops;
 
 static intptr_t call(uint32_t number, uintptr_t a0, uintptr_t a1, uintptr_t a2, uintptr_t a3, uintptr_t a4, uintptr_t a5);
 static void cancel_point(void);
+static unsigned wait_cancel_flag(void);
+pid_t __waitpid_nocancel(pid_t pid, int *status, int options);
 #if !defined(KERN_DYNAMIC_LIBC)
 static void static_table_run(static_table_function *start, static_table_function *end);
 static void static_startup_init(void);
@@ -2810,6 +2814,10 @@ sandbox_spawn(
 
 /*
  * Implements the waitpid operation.
+ *
+ * It is a cancellation point also while it sleeps.  A child that was reaped is
+ * never lost to a cancellation: the call returns its ID, and the cancellation
+ * stays pending for the next cancellation point.
  */
 pid_t
 waitpid(
@@ -2818,13 +2826,62 @@ waitpid(
 	int options)
 {
 	pid_t result;
+	unsigned flag;
+	int error;
 
 	cancel_point();
+
+	/* Asks the kernel to end the sleep on a cancellation, if one may come. */
+	flag = wait_cancel_flag();
 	result = (pid_t)call(KERN_SYS_waitpid, (uintptr_t)pid,
-			     (uintptr_t)status, (uintptr_t)options, 0, 0, 0);
-	cancel_point();
+			     (uintptr_t)status, (uintptr_t)options,
+			     (uintptr_t)flag, 0, 0);
 
-	/* Returns the computed result. */
+	/*
+	 * A kernel which predates the flag refuses it with EINVAL before it
+	 * looks at any child, so the call is made once more without it.
+	 */
+	if (result < 0 &&
+	    errno == EINVAL &&
+	    flag != 0U) {
+		result = (pid_t)call(KERN_SYS_waitpid, (uintptr_t)pid,
+				     (uintptr_t)status, (uintptr_t)options,
+				     0, 0, 0);
+	}
+
+	/* Acts on a cancellation only when the wait ended without a child. */
+	if (result < 0 && errno == EINTR) {
+		error = errno;
+		cancel_point();
+		errno = error;
+	}
+
+	/* Returns the child, zero, or -1 with errno set. */
+	return result;
+}
+
+/*
+ * Waits for a child without being a cancellation point, for the waits the
+ * library makes for a child of its own.
+ *
+ * A signal does not end it: a child left unwaited would stay a zombie.
+ */
+pid_t
+__waitpid_nocancel(
+	pid_t pid,
+	int *status,
+	int options)
+{
+	pid_t result;
+
+	/* Waits again for as long as a signal interrupts the sleep. */
+	do {
+		result = (pid_t)call(KERN_SYS_waitpid, (uintptr_t)pid,
+				     (uintptr_t)status, (uintptr_t)options,
+				     0, 0, 0);
+	} while (result < 0 && errno == EINTR);
+
+	/* Returns the child, zero, or -1 with errno set. */
 	return result;
 }
 
@@ -2867,14 +2924,34 @@ wait4(
 	struct rusage *usage)
 {
 	pid_t result;
+	unsigned flag;
+	int error;
 
 	cancel_point();
+
+	/* Asks the kernel to end the sleep on a cancellation, if one may come. */
+	flag = wait_cancel_flag();
 	result = (pid_t)call(KERN_SYS_wait4, (uintptr_t)pid,
 			     (uintptr_t)status, (uintptr_t)options,
-			     (uintptr_t)usage, 0, 0);
-	cancel_point();
+			     (uintptr_t)usage, (uintptr_t)flag, 0);
 
-	/* Returns the computed result. */
+	/* A kernel which predates the flag refuses it: asks once without it. */
+	if (result < 0 &&
+	    errno == EINVAL &&
+	    flag != 0U) {
+		result = (pid_t)call(KERN_SYS_wait4, (uintptr_t)pid,
+				     (uintptr_t)status, (uintptr_t)options,
+				     (uintptr_t)usage, 0, 0);
+	}
+
+	/* Acts on a cancellation only when the wait ended without a child. */
+	if (result < 0 && errno == EINTR) {
+		error = errno;
+		cancel_point();
+		errno = error;
+	}
+
+	/* Returns the child, zero, or -1 with errno set. */
 	return result;
 }
 
@@ -3217,13 +3294,32 @@ waitid(
 	int options)
 {
 	int result;
+	unsigned flag;
+	int error;
 
 	cancel_point();
+
+	/* Asks the kernel to end the sleep on a cancellation, if one may come. */
+	flag = wait_cancel_flag();
 	result = (int)call(KERN_SYS_waitid, type, id, (uintptr_t)information,
-			   options, 0, 0);
-	cancel_point();
+			   options, (uintptr_t)flag, 0);
 
-	/* Returns the computed result. */
+	/* A kernel which predates the flag refuses it: asks once without it. */
+	if (result < 0 &&
+	    errno == EINVAL &&
+	    flag != 0U) {
+		result = (int)call(KERN_SYS_waitid, type, id,
+				   (uintptr_t)information, options, 0, 0);
+	}
+
+	/* Acts on a cancellation only when the wait ended without a report. */
+	if (result < 0 && errno == EINTR) {
+		error = errno;
+		cancel_point();
+		errno = error;
+	}
+
+	/* Returns zero, or -1 with errno set. */
 	return result;
 }
 
@@ -6397,9 +6493,11 @@ fdopen(
  * Runs a shell command with a pipe to its standard input (w) or from its
  * standard output (r), and makes a stream of the other end.
  *
- * With an e the pipe is made with FD_CLOEXEC, not marked afterwards: a
- * program that another thread runs meanwhile would keep the end open, and
- * the command would then never see the end of its input.
+ * The pipe is made with FD_CLOEXEC, not marked afterwards: a program that
+ * another thread runs meanwhile would keep the end open, and the command
+ * would then never see the end of its input.  Without an e the mark is taken
+ * off once the stream says it is popen's, by which the child of another popen
+ * knows to close it.
  */
 FILE *
 popen(
@@ -6415,6 +6513,7 @@ popen(
 	int saved;
 	pid_t child;
 	FILE *stream;
+	FILE *earlier;
 	const char *letters;
 
 	/* Handles the command availability. */
@@ -6439,7 +6538,7 @@ popen(
 	}
 
 	/* Makes the pipe. */
-	error = pipe2(descriptors, flags);
+	error = pipe2(descriptors, O_CLOEXEC);
 	if (error != 0)
 		return NULL;
 
@@ -6457,6 +6556,17 @@ popen(
 	child = fork();
 	if (child == 0) {
 		(void)close(parent_end);
+
+		/*
+		 * Closes the streams of earlier calls, whose commands would
+		 * otherwise not see the end of their input while this one
+		 * runs.  No lock is needed: this process has one thread, and
+		 * the list can be followed at any moment of a change.
+		 */
+		for (earlier = stream_registry; earlier != NULL; earlier = earlier->registry_next) {
+			if (earlier->child_pid > 0)
+				(void)close(stream_fd(earlier));
+		}
 
 		/*
 		 * The pipe has the standard number already when the caller had
@@ -6491,14 +6601,20 @@ popen(
 	if (stream == NULL) {
 		saved = errno;
 		(void)close(parent_end);
-		(void)kill(child, SIGTERM);
-		(void)waitpid(child, NULL, 0);
+
+		/* The command was never handed out: SIGKILL, so the wait ends. */
+		(void)kill(child, SIGKILL);
+		(void)__waitpid_nocancel(child, NULL, 0);
 		errno = saved;
 		return NULL;
 	}
 
-	/* pclose waits for the child. */
+	/* pclose waits for the child, and the child of a later popen closes the stream. */
 	stream->child_pid = child;
+
+	/* Only an e keeps the stream from the other programs the process runs. */
+	if (flags == 0)
+		(void)fcntl(parent_end, F_SETFD, 0);
 
 	/* Succeeded: the stream reaches the command. */
 	return stream;
@@ -6512,7 +6628,11 @@ pclose(
 	FILE *stream)
 {
 	pid_t child;
+	pid_t waited;
 	int status;
+	int closed;
+	int reason;
+	int cancel_state;
 
 	/* Handles the stream availability. */
 	if (stream == NULL || stream->child_pid <= 0) {
@@ -6523,18 +6643,36 @@ pclose(
 	}
 	child = stream->child_pid;
 
-	/* Handles the end-of-file condition. */
-	if (fclose(stream) == EOF)
-		return -1;
+	/* A thread cancelled in here would leave the command with nobody to wait for it. */
+	(void)pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancel_state);
 
-	/* Continue while the operation condition remains true. */
-	while (waitpid(child, &status, 0) < 0) {
-		/* Handles the reported system error. */
-		if (errno != EINTR)
-			return -1;
+	/*
+	 * fclose takes the stream off the list before it closes it; the mark
+	 * keeps it from the command another thread starts in between.
+	 */
+	(void)fcntl(stream_fd(stream), F_SETFD, FD_CLOEXEC);
+
+	/* Closes the stream, which it is even when the last of its data cannot be written. */
+	closed = fclose(stream);
+	reason = errno;
+
+	/* Waits for the command in any case, since nothing else will. */
+	do {
+		waited = waitpid(child, &status, 0);
+	} while (waited < 0 && errno == EINTR);
+	(void)pthread_setcancelstate(cancel_state, NULL);
+
+	/* Reports data the command did not get. */
+	if (closed == EOF) {
+		errno = reason;
+		return -1;
 	}
 
-	/* Returns the computed result. */
+	/* Reports a command that cannot be waited for. */
+	if (waited < 0)
+		return -1;
+
+	/* Succeeded: tells how the command ended. */
 	return status;
 }
 
@@ -9269,6 +9407,26 @@ cancel_point(
 		__pthread_cancel_point();
 }
 
+/* Reports the flag a wait syscall takes so that a cancellation may end it. */
+static unsigned
+wait_cancel_flag(
+	void)
+{
+	int cancelable;
+
+	/* A program without the thread library has nothing to be cancelled by. */
+	if (__pthread_wait_cancelable == NULL)
+		return 0U;
+
+	/* Asks the thread library about the calling thread. */
+	cancelable = __pthread_wait_cancelable();
+	if (cancelable == 0)
+		return 0U;
+
+	/* Succeeded: the kernel may end the sleep on a cancellation. */
+	return KERN_WAIT_CANCELABLE;
+}
+
 /* Supports the positional vector io operation. */
 static ssize_t
 positional_vector_io(
@@ -9432,7 +9590,7 @@ posix_spawn_fork(
 
 	/* Checks the remaining item count. */
 	if (count > 0) {
-		(void)waitpid(child, NULL, 0);
+		(void)__waitpid_nocancel(child, NULL, 0);
 
 		/* Returns the computed result. */
 		return child_error != 0 ? child_error : EIO;
@@ -9441,7 +9599,7 @@ posix_spawn_fork(
 	/* Checks the remaining item count. */
 	if (count < 0) {
 		child_error = errno;
-		(void)waitpid(child, NULL, 0);
+		(void)__waitpid_nocancel(child, NULL, 0);
 
 		/* Returns the computed result. */
 		return child_error;
@@ -9532,7 +9690,7 @@ posix_spawn_common(
 
 	/* The child could not exec: it has ended, and is reaped here. */
 	if (request.error != 0) {
-		(void)waitpid((pid_t)child, NULL, 0);
+		(void)__waitpid_nocancel((pid_t)child, NULL, 0);
 		errno = saved_errno;
 		return request.error;
 	}

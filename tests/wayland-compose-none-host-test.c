@@ -18,7 +18,8 @@
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/wayland -no-pie -Wl,--unresolved-symbols=ignore-all \
- *    tests/wayland-compose-none-host-test.c -o <out> -pthread && <out>
+ *    tests/wayland-compose-none-host-test.c \
+ *    userland/desktop/wayland/secret-log.c -o <out> -pthread && <out>
  */
 
 #include "userland/desktop/wayland/compose.c"
@@ -127,6 +128,23 @@ kwl_milliseconds(
 	void)
 {
 	return 1000U;
+}
+
+/* The presses' log is not under test: the option alone decides a frame's line. */
+int
+kwl_log_frames(
+	struct kwl_server *server)
+{
+	return server->log_frames != 0U;
+}
+
+/* Nothing secret is on the screen here. */
+int
+kwl_pointer_hidden(
+	struct kwl_server *server)
+{
+	(void)server;
+	return 0;
 }
 
 /*

@@ -144,7 +144,6 @@ static void media_range_give_up(struct page_media *media);
 static int media_range_content_range(const struct net_response *response, uint64_t *first, uint64_t *last, uint64_t *total);
 static void media_range_pick_validator(struct page_media *media, const struct net_response *response);
 static int media_response_header(const struct net_response *response, const char *name, const char **value, size_t *length);
-static int media_http_date(const char *text, size_t length, int64_t *seconds);
 static int media_equal_nocase(const char *text, size_t length, const char *lower);
 static int media_digits(const char *text, size_t count, int64_t *value);
 static int media_read_at(void *context, uint64_t offset, void *data, size_t size);
@@ -193,6 +192,91 @@ page_media_init(
 
 	/* libmedia's log, once for the process (pages are made on several threads at once). */
 	wb_once_run(&media_log_once, media_log_start, NULL);
+}
+
+/*
+ * Reads an HTTP date of the preferred form ("Sun, 06 Nov 1994 08:49:37
+ * GMT", RFC 9110 5.6.7) into seconds since 1970; 0 for another form
+ * (the obsolete forms are not read, which only means a validator is not
+ * made of them and a document has no Last-Modified time).
+ */
+int
+page_http_date(
+	const char *text,
+	size_t length,
+	int64_t *seconds)
+{
+	static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+	int64_t day;
+	int64_t year;
+	int64_t hour;
+	int64_t minute;
+	int64_t second;
+	int64_t month;
+	int64_t days;
+	int64_t era;
+	int64_t year_of_era;
+	int64_t day_of_year;
+	int matches;
+	int index;
+
+	/* The fixed layout: 29 characters. */
+	if (length != 29U)
+		return 0;
+	if (text[3] != ',' || text[4] != ' ')
+		return 0;
+	if (text[7] != ' ' || text[11] != ' ' || text[16] != ' ')
+		return 0;
+	if (text[19] != ':' || text[22] != ':' || text[25] != ' ')
+		return 0;
+	matches = media_equal_nocase(text + 26, 3U, "gmt");
+	if (!matches)
+		return 0;
+
+	/* The numbers. */
+	matches = media_digits(text + 5, 2U, &day);
+	if (!matches)
+		return 0;
+	matches = media_digits(text + 12, 4U, &year);
+	if (!matches)
+		return 0;
+	matches = media_digits(text + 17, 2U, &hour);
+	if (!matches)
+		return 0;
+	matches = media_digits(text + 20, 2U, &minute);
+	if (!matches)
+		return 0;
+	matches = media_digits(text + 23, 2U, &second);
+	if (!matches)
+		return 0;
+	if (day < 1 || day > 31 || year < 1970)
+		return 0;
+	if (hour > 23 || minute > 59 || second > 60)
+		return 0;
+
+	/* The month's name. */
+	month = 0;
+	for (index = 0; index < 12; index++) {
+		if (memcmp(text + 8, months + index * 3, 3U) == 0)
+			month = index + 1;
+	}
+	if (month == 0)
+		return 0;
+
+	/* The days since 1970 (the proleptic Gregorian calendar, the year starting in March). */
+	if (month <= 2)
+		year--;
+	era = year / 400;
+	year_of_era = year - era * 400;
+	if (month > 2)
+		day_of_year = (153 * (month - 3) + 2) / 5 + day - 1;
+	else
+		day_of_year = (153 * (month + 9) + 2) / 5 + day - 1;
+	days = era * 146097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year - 719468;
+
+	/* Succeeded: the seconds since 1970. */
+	*seconds = days * 86400 + hour * 3600 + minute * 60 + second;
+	return 1;
 }
 
 /*
@@ -2259,10 +2343,10 @@ media_range_pick_validator(
 	found = media_response_header(response, "date", &date, &date_length);
 	if (!found)
 		return;
-	valid = media_http_date(modified, modified_length, &modified_seconds);
+	valid = page_http_date(modified, modified_length, &modified_seconds);
 	if (!valid)
 		return;
-	valid = media_http_date(date, date_length, &date_seconds);
+	valid = page_http_date(date, date_length, &date_seconds);
 	if (!valid)
 		return;
 	if (date_seconds - modified_seconds < 1)
@@ -2408,91 +2492,6 @@ media_digits(
 	return 1;
 }
 
-/*
- * Reads an HTTP date of the preferred form ("Sun, 06 Nov 1994 08:49:37
- * GMT", RFC 9110 5.6.7) into seconds since 1970; 0 for another form
- * (the obsolete forms are not read, which only means a validator is not
- * made of them).
- */
-static int
-media_http_date(
-	const char *text,
-	size_t length,
-	int64_t *seconds)
-{
-	static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
-	int64_t day;
-	int64_t year;
-	int64_t hour;
-	int64_t minute;
-	int64_t second;
-	int64_t month;
-	int64_t days;
-	int64_t era;
-	int64_t year_of_era;
-	int64_t day_of_year;
-	int matches;
-	int index;
-
-	/* The fixed layout: 29 characters. */
-	if (length != 29U)
-		return 0;
-	if (text[3] != ',' || text[4] != ' ')
-		return 0;
-	if (text[7] != ' ' || text[11] != ' ' || text[16] != ' ')
-		return 0;
-	if (text[19] != ':' || text[22] != ':' || text[25] != ' ')
-		return 0;
-	matches = media_equal_nocase(text + 26, 3U, "gmt");
-	if (!matches)
-		return 0;
-
-	/* The numbers. */
-	matches = media_digits(text + 5, 2U, &day);
-	if (!matches)
-		return 0;
-	matches = media_digits(text + 12, 4U, &year);
-	if (!matches)
-		return 0;
-	matches = media_digits(text + 17, 2U, &hour);
-	if (!matches)
-		return 0;
-	matches = media_digits(text + 20, 2U, &minute);
-	if (!matches)
-		return 0;
-	matches = media_digits(text + 23, 2U, &second);
-	if (!matches)
-		return 0;
-	if (day < 1 || day > 31 || year < 1970)
-		return 0;
-	if (hour > 23 || minute > 59 || second > 60)
-		return 0;
-
-	/* The month's name. */
-	month = 0;
-	for (index = 0; index < 12; index++) {
-		if (memcmp(text + 8, months + index * 3, 3U) == 0)
-			month = index + 1;
-	}
-	if (month == 0)
-		return 0;
-
-	/* The days since 1970 (the proleptic Gregorian calendar, the year starting in March). */
-	if (month <= 2)
-		year--;
-	era = year / 400;
-	year_of_era = year - era * 400;
-	if (month > 2)
-		day_of_year = (153 * (month - 3) + 2) / 5 + day - 1;
-	else
-		day_of_year = (153 * (month + 9) + 2) / 5 + day - 1;
-	days = era * 146097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year - 719468;
-
-	/* Succeeded: the seconds since 1970. */
-	*seconds = days * 86400 + hour * 3600 + minute * 60 + second;
-	return 1;
-}
-
 /* The engine's source of fetched bytes: a copy of the bytes asked (they stay while the engine lives). */
 static int
 media_read_at(
@@ -2602,11 +2601,13 @@ media_resolve(
 
 /*
  * Draws an engine's picture: when it opened, the video's picture of its
- * size is made (and made again when the pictures come in another size);
- * then the picture whose time has come is scaled into it.
+ * size is made and the video's box laid out at that size (both again when
+ * the pictures come in another size); then the picture whose time has come
+ * is scaled into it.
  * The engine's state (before: the round before's) is read already.  A video
  * whose pictures are taken as they are (a layer asked for, or shown) takes
- * them instead (media_follow_take).  Returns 1 when the bitmap was drawn.
+ * them instead (media_follow_take).  Returns 1 when the page is to be
+ * painted again.
  */
 static int
 media_follow(
@@ -2619,19 +2620,21 @@ media_follow(
 	int drawn;
 	int error;
 
-	/* Opened: the video's picture of its size, which the video's layer's number marks for the list. */
+	/* Opened: the video's picture of its size, which the video's layer's number marks for the list, and its box at that size. */
+	resized = 0;
 	if (before == MEDIA_OPENING && media->status.state == MEDIA_PAUSED) {
 		if (media->status.width > 0 && media->status.height > 0 && media->bitmap.pixels == NULL) {
 			error = img_bitmap_create(&media->bitmap, media->status.width, media->status.height);
 			if (error == 0) {
 				media->bitmap.layer = media->layer_id;
-				media->sized = 1;
+				media_sized_layout(media);
+				resized = 1;
 			}
 		}
 	}
 
 	/* The pictures come in another size: the picture follows it. */
-	resized = media_size_follow(media);
+	resized |= media_size_follow(media);
 
 	/* A video that does not play draws seldom: the spares' memory goes. */
 	if (media->status.state != MEDIA_PLAYING)
@@ -2654,7 +2657,7 @@ media_follow(
 		return resized;
 	media->pictures++;
 
-	/* The drawn pixels are the bitmap's; the new serial, and the first picture's layout. */
+	/* The drawn pixels are the bitmap's, with a new serial. */
 	media_target_done(media, pixels);
 	return media_picture_done(media);
 }
@@ -2699,15 +2702,15 @@ media_size_follow(
 	media->bitmap = made;
 	media_spares_release(media);
 
-	/* The last picture into it (the engine's), then the serial and the layout. */
+	/* The last picture into it (the engine's), then the layout and the serial. */
 	if (media->route == PAGE_MEDIA_BITMAP)
 		(void)media_engine_redraw(media->engine, media->bitmap.pixels, (size_t)width, width, height);
-	media->sized = 1;
+	media_sized_layout(media);
 	return media_picture_done(media);
 }
 
 /*
- * Lays out again, for a video's first picture or a change of its size,
+ * Lays out again, when a video's size is known or changes,
  * what its size changes: the video's box alone, for one of the page's own document that had a box in
  * the last layout (the other boxes are taken from it as they were).  One
  * not in its document's tree, or one that had no box (not displayed), is
@@ -2744,23 +2747,13 @@ media_sized_layout(
 	dom_note_change(&element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
 }
 
-/*
- * Finishes a picture drawn into the bitmap: a serial the GPU takes it anew
- * by, and for the first picture (or the first of another size) the video's
- * box laid out again at its size.  Returns 1 (drawn).
- */
+/* Finishes a picture drawn into the bitmap: a serial the GPU takes it anew by.  Returns 1 (drawn). */
 static int
 media_picture_done(
 	struct page_media *media)
 {
 	/* The new serial. */
 	img_bitmap_renew(&media->bitmap);
-
-	/* The first picture, or the first of another size: the video's box is laid out again at its size. */
-	if (media->sized) {
-		media->sized = 0;
-		media_sized_layout(media);
-	}
 
 	/* Drawn. */
 	return 1;
@@ -2994,7 +2987,7 @@ media_take_cpu(
 		media->route = PAGE_MEDIA_TAKE_CPU;
 	}
 
-	/* The serial, and the layout. */
+	/* The serial. */
 	return media_picture_done(media);
 }
 
@@ -3115,9 +3108,9 @@ media_present_events(
  * The video's picture for the page whose engine's pictures the presenter
  * takes: the bitmap is the stand-in the page's list paints a video item
  * for (the video's size, no pixels), made when the engine has told its
- * size.  The first picture lays the video's box out again at its size,
- * and a change of the size the pictures come in is told to the item and
- * lays the box out again.  The pictures themselves do not touch the page.
+ * size, which lays the video's box out at that size.  A change of the size
+ * the pictures come in is told to the item and lays the box out again.
+ * The pictures themselves do not touch the page.
  * Returns 1 when the page is to be painted again.
  */
 static int
@@ -3126,24 +3119,18 @@ media_present(
 {
 	int changed;
 
-	/* The stand-in, at the size the video came with. */
+	/* The stand-in, and the video's box, at the size the video came with. */
 	changed = 0;
 	if (media->bitmap.width == 0 && media->status.width > 0 && media->status.height > 0) {
 		media->bitmap.width = media->status.width;
 		media->bitmap.height = media->status.height;
 		media->bitmap.layer = media->layer_id;
 		img_bitmap_renew(&media->bitmap);
-		media->sized = 1;
-	}
-	if (media->bitmap.layer == 0U || media->status.picture == 0U)
-		return 0;
-
-	/* The first picture: the video's box is laid out again at its size. */
-	if (media->sized) {
-		media->sized = 0;
 		media_sized_layout(media);
 		changed = 1;
 	}
+	if (media->bitmap.layer == 0U || media->status.picture == 0U)
+		return changed;
 
 	/* The pictures come in another size: the item is painted with it, and the video's box laid out again. */
 	changed |= media_size_follow(media);

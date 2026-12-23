@@ -149,7 +149,6 @@ struct page_media {
 	int local;
 	int answered;
 	int foreign;
-	int sized;
 	/* The controls the page's list was last made again for (media_overlay_moved): shown, the sign, the picture's size, the part played and the quarter of a second it was looked at. */
 	int overlay_shown;
 	int overlay_paused;

@@ -895,6 +895,7 @@ layout_reuse_take(
 	struct reuse_entry *entry;
 	const struct dom_document *document;
 	struct layout_box *box;
+	int split;
 
 	/* Only under a block or a flex container of the flow, outside any measuring. */
 	if (tree->reuse == NULL || parent == NULL || tree->measuring != 0)
@@ -941,8 +942,14 @@ layout_reuse_take(
 	if (box->ruby_text)
 		return NULL;
 
-	/* An inline box cut around blocks with parts before or after them: taken, its parts would not be made again. */
-	if (layout_inline_split(box) && (box->split_lead != NULL || box->split_tail != NULL))
+	/*
+	 * An inline box cut around blocks with parts before or after them: taken, its parts would not be made again.
+	 * Nor is one that a flex container makes an item of: an item has a width and edges that such a box had not.
+	 */
+	split = layout_inline_split(box);
+	if (split && (box->split_lead != NULL || box->split_tail != NULL))
+		return NULL;
+	if (split && (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX))
 		return NULL;
 	if (!box->reuse_recorded || !(box->reuse_plain || (reuse_whole(box) && tree->reuse_sealed_ok)) || box->kind != LAYOUT_BLOCK || box->out_of_flow)
 		return NULL;

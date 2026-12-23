@@ -888,6 +888,17 @@ is not used because nothing is linked, stay warnings; for the assembler there
 is
 .BR \-Wa,\-\-fatal\-warnings .
 .TP
+.B \-Wno-error
+Take back an earlier
+.BR \-Werror :
+the warnings stay warnings.
+The last of the two options wins.
+The errors of
+.B \-pedantic-errors
+and of
+.B \-Werror=newline-eof
+are not changed.
+.TP
 .B \-Wnewline-eof
 Warn about a file (not a system header) whose last line does not end in a
 newline, without
@@ -1168,12 +1179,24 @@ Link the library
 The libraries and the objects are linked in the order of the operands, so a
 .B \-l
 comes after the objects that need it.
+The C library that every link has comes last, so a name such as
+.B malloc
+that both the C library and an archive named with
+.B \-l
+define is taken from the archive when an object of the link refers to it; a
+reference in a shared object alone does not take it.
 Each directory is searched in turn for
 .BI lib name .so
 and then
 .BI lib name .a
 (only the archive when the link is static or makes a relocatable object with
-.BR \-r ):
+.BR \-r ,
+or after the linker's
+.B \-Bstatic
+in
+.B \-Wl,
+or
+.BR \-Xlinker ):
 first the
 .B \-L
 directories in the order they are written, then the
@@ -1323,6 +1346,36 @@ The words are read by the linker's own option reader, in the order of the
 operands, and a word the linker does not know is an error (see
 .BR ld (1)).
 They have no use when the link is not done, and are left alone then.
+.IP
+The word
+.BI \-l name\fR,
+or
+.B \-l
+with the name in the word after it, is the driver's own
+.B \-l
+at that place, and
+.BI \-L dir\fR,
+or
+.B \-L
+with the directory in the word after it, is the driver's own
+.BR \-L ;
+the directories of both are searched in the order in which they are written.
+The long names
+.BI \-\-library= name
+and
+.BI \-\-library\-path= dir
+mean the same, and may also have the value in the word after them.
+The words
+.B \-static
+and
+.B \-\-static
+mean
+.BR \-Bstatic ,
+which makes the
+.B \-l
+operands after it take archives, and not the
+.B \-static
+of the driver.
 .IP
 In a command that links, the word
 .B \-\-version
@@ -1811,6 +1864,18 @@ The start file is put in front, and the default libraries behind them all:
 for a dynamic link the shared C library, and for a static link the archives of
 the mathematics library, the C library and the compiler run-time library, read
 as one group.
+A
+.B \-Wl,\-Bstatic
+is about the
+.B \-l
+operands after it, up to a
+.B \-Wl,\-Bdynamic
+or a
+.B \-Wl,\-\-pop\-state
+that takes it back, and not about the default libraries: when it is still in
+force after the last operand,
+.B \-Bdynamic
+is put in the link before them.
 The start file and the default libraries are left out by
 .BR \-nostartfiles ,
 .B \-nodefaultlibs
@@ -3037,6 +3102,25 @@ In every revision.
 Before C23.
 In C89 a declaration after a label may stand after statements, and more
 declarations may follow it.
+.TP
+.B "variable arguments of a macro (...)"
+In C89.
+.B \-pedantic
+reports each such definition; before C23 it also reports a call that gives no
+argument for the
+.BR ... .
+Neither is reported for a system header's macro, nor a call read from one.
+.TP
+.B "a named variable parameter of a macro (name...)"
+.TQ
+.B ", ## before a variable parameter"
+In every revision, as in
+.BR gcc (1)
+and clang: the comma goes away when a call gives no variable argument (see
+.BR cpp (1)).
+.B \-pedantic
+reports each definition with a named parameter, and before C23 each call that
+gives it no argument, both outside system headers.
 .TP
 .B "imaginary constants"
 A floating constant with the suffix

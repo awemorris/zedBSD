@@ -1669,6 +1669,11 @@ node_trace(
 		/* Document links is another SameObject cache with a traced rooted query. */
 		VM_HEAP_VISIT_FIELD(heap, node->document->links_collection);
 
+		/* The anchors, embeds and applets lists keep their identity the same way. */
+		VM_HEAP_VISIT_FIELD(heap, node->document->anchors_collection);
+		VM_HEAP_VISIT_FIELD(heap, node->document->embeds_collection);
+		VM_HEAP_VISIT_FIELD(heap, node->document->applets_collection);
+
 		/* Form collection identity survives while the Document remains reachable. */
 		VM_HEAP_VISIT_FIELD(heap, node->document->forms_collection);
 
@@ -1773,9 +1778,13 @@ element_trace(
 	if (element->frame_proxy != NULL)
 		vm_heap_mark(heap, element->frame_proxy);
 
-	/* A form alone retains its cached live controls list across collection. */
+	/* A form and a fieldset keep their cached live controls list across collection. */
 	if (element->controls_collection != NULL)
 		vm_heap_mark(heap, &element->controls_collection->cell);
+
+	/* A control keeps the list of its labels a script asked for. */
+	if (element->control != NULL && element->control->labels_collection != NULL)
+		vm_heap_mark(heap, &element->control->labels_collection->cell);
 
 	/* A form's past names keep their names and elements. */
 	if (element->past_names != NULL) {
@@ -1862,6 +1871,7 @@ element_finalize(
 	free(element->attributes);
 	free(element->child_initiator);
 	free(element->child_referrer);
+	free(element->child_rules);
 	free(element->frame_blank);
 	if (element->frame_session_free != NULL)
 		element->frame_session_free(element->frame_session);

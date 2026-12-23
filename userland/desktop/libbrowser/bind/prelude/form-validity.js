@@ -5,19 +5,21 @@
   // ---- Constraint validation: ValidityState, willValidate, validationMessage, checkValidity, reportValidity and setCustomValidity on
   // the listed form controls, checkValidity and reportValidity on forms, and the reflected constraint attributes.
   (function () {
-    var STATE = new SAFE_WEAK_MAP(), OWNER = new SAFE_WEAK_MAP(), CUSTOM = new SAFE_WEAK_MAP(), PATTERNS = new SAFE_MAP();
+    var STATE = new SAFE_WEAK_MAP(), OWNER = new SAFE_WEAK_MAP(), PATTERNS = new SAFE_MAP();
+    // The message setCustomValidity gave a control ('' for none), kept in a record of the map the preludes of the frames share.
+    function customOf(el) {
+      var s = WEAK_MAP_GET(REGISTRY, el);
+      return s === undefined ? '' : s.customValidity;
+    }
     var TOKEN = {};
-    var CONTROLS = ['HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement', 'HTMLButtonElement', 'HTMLFieldSetElement',
-      'HTMLOutputElement', 'HTMLObjectElement'];
+    var CONTROLS = { __proto__: null, input: 'HTMLInputElement', textarea: 'HTMLTextAreaElement', select: 'HTMLSelectElement',
+      button: 'HTMLButtonElement', fieldset: 'HTMLFieldSetElement', output: 'HTMLOutputElement', object: 'HTMLObjectElement' };
     var TEXT_TYPES = /^(text|search|url|tel|email|password)$/;
     var DATE_TYPES = /^(date|month|week|time|datetime-local)$/;
     var READONLY_TYPES = /^(text|search|url|tel|email|password|date|month|week|time|datetime-local|number)$/;
     var REQUIRED_TYPES = /^(text|search|url|tel|email|password|date|month|week|time|datetime-local|number|checkbox|radio|file)$/;
     var EMAIL = /^[a-zA-Z0-9.!#$%&'*+\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
     var NUMBER = /^-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;
-    // The default step, the step scale and the default step base of each type that has a step.
-    var STEPS = { number: [1, 1, 0], range: [1, 1, 0], date: [1, 86400000, 0], month: [1, 1, 0], week: [1, 604800000, -259200000],
-      time: [60, 1000, 0], 'datetime-local': [60, 1000, 0] };
 
     function local(el) { return el.localName; }
     function attr(el, name) { return el.getAttribute(name); }
@@ -132,9 +134,8 @@
     function flags(el) {
       var f = { valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false, rangeUnderflow: false,
         rangeOverflow: false, stepMismatch: false, badInput: false, customError: false };
-      var name = local(el), type = inputType(el), v, n, lo, hi, max, min, step, s, base, r, re;
-      var custom = WEAK_MAP_GET(CUSTOM, el);
-      f.customError = custom !== undefined && custom !== '';
+      var name = local(el), type = inputType(el), v, n, lo, hi, max, min, re;
+      f.customError = customOf(el) !== '';
       if (name === 'select') {
         f.valueMissing = mutable(el) && selectMissing(el);
         return f;
@@ -178,17 +179,8 @@
         f.rangeUnderflow = lo === lo && n < lo;
         f.rangeOverflow = hi === hi && n > hi;
       }
-      s = STEPS[type];
-      step = attr(el, 'step');
-      if (step !== null && step.toLowerCase() === 'any') return f;
-      step = parse('number', step);
-      step = step === step && step > 0 ? step : s[0];
-      if (type === 'month' || type === 'date' || type === 'week') step = Math.max(1, Math.round(step));
-      step *= s[1];
-      base = lo === lo ? lo : parse(type, attr(el, 'value'));
-      if (base !== base) base = s[2];
-      r = (n - base) / step;
-      f.stepMismatch = Math.abs(r - Math.round(r)) > 1e-9 * Math.max(1, Math.abs(r));
+      // Whether the value is between steps is decided where stepUp() decides it.
+      f.stepMismatch = native.controlStepMismatch(el);
       return f;
     }
     function valid(el) {
@@ -200,7 +192,7 @@
       var f, type = inputType(el), v;
       if (!candidate(el)) return '';
       f = flags(el);
-      if (f.customError) return WEAK_MAP_GET(CUSTOM, el);
+      if (f.customError) return customOf(el);
       if (f.badInput) return type === 'number' ? 'Please enter a number.' : 'Please enter a valid value. The field is incomplete or has an invalid date.';
       if (f.valueMissing) {
         if (local(el) === 'select') return 'Please select an item in the list.';
@@ -219,10 +211,11 @@
       if (f.stepMismatch) return 'Please enter a valid value.';
       return '';
     }
+    // Checks that a member's receiver is a listed control, of whichever window.
     function control(el, op) {
-      var C = g[{ input: 'HTMLInputElement', textarea: 'HTMLTextAreaElement', select: 'HTMLSelectElement', button: 'HTMLButtonElement',
-        fieldset: 'HTMLFieldSetElement', output: 'HTMLOutputElement', object: 'HTMLObjectElement' }[el && el.localName]];
-      if (!C || !(el instanceof C)) throw new TypeError("Failed to execute '" + op + "': Illegal invocation");
+      var name = null;
+      try { if (ELEMENT_NAMESPACE(el) === EDIT_NS_HTML) name = ELEMENT_LOCAL_NAME(el); } catch (e) { /* no element */ }
+      if (CONTROLS[name] === undefined) throw new TypeError("Failed to execute '" + op + "': Illegal invocation");
       return el;
     }
     // Checks an element: fires a cancelable invalid at it when it is a candidate that is not valid; whether it was valid, and whether invalid
@@ -250,7 +243,8 @@
     });
     tag(ValidityState, 'ValidityState');
     def(g, 'ValidityState', ValidityState);
-    CONTROLS.forEach(function (name) {
+    Object.keys(CONTROLS).forEach(function (key) {
+      var name = CONTROLS[key];
       var P = g[name] && g[name].prototype;
       if (!P || 'validity' in P) return;
       OBJECT_DEFINE_PROPERTY(P, 'validity', {
@@ -275,7 +269,7 @@
           throw new TypeError("Failed to execute 'setCustomValidity' on '" + name + "': 1 argument required, but only 0 present.");
         var text = String(error);
         native.controlSetCustomError(this, text !== '');
-        WEAK_MAP_SET(CUSTOM, this, text);
+        WEAK_MAP_SET(REGISTRY, this, { __proto__: null, customValidity: text });
       });
     });
     // A form checks each of its submittable elements in tree order; reportValidity focuses the first whose invalid was not canceled.

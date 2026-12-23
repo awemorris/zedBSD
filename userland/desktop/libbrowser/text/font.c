@@ -36,6 +36,8 @@
 /* The smallest and largest pixel size a font is drawn at. */
 #define FONT_PIXELS_MIN		1U
 #define FONT_PIXELS_MAX		400U
+/* The largest size a size-adjusted face, or a font the painting has scaled, is drawn at (the rasterizer refuses more). */
+#define FONT_PIXELS_SCALED_MAX	1024U
 
 /* The weight from which a font is drawn bold. */
 #define FONT_BOLD_WEIGHT	600
@@ -87,6 +89,9 @@ static const char *const font_default_names[TEXT_PATHS] = {
  */
 static struct wb_once font_defaults_once = WB_ONCE_INIT;
 static struct wb_buffer font_defaults[TEXT_PATHS];
+
+/* What a face no @font-face rule overrides has: its own measures, its glyphs not scaled. */
+static const struct text_adjust font_unadjusted = { -1.0f, -1.0f, -1.0f, 1.0f };
 
 /*
  * A font file read once for the process: its path (a copy) and its bytes,
@@ -182,7 +187,8 @@ static void font_bytes_count(struct text_bytes *bytes);
 static unsigned font_find(struct text_system *system, const struct text_font *font, uint32_t code_point, int *face_index, int *waiting, int *bold);
 static int font_measure(struct text_system *system, const struct text_font *font, uint32_t code_point, struct text_glyph_entry *entry);
 static int font_draw(struct text_system *system, const struct text_font *font, struct text_glyph_entry *entry);
-static int font_embolden(const struct text_font *font, const struct text_glyph_entry *entry);
+static int font_embolden(unsigned pixels, const struct text_glyph_entry *entry);
+static unsigned font_face_pixels(const struct text_system *system, int face, const struct text_font *font);
 static void font_spread(uint8_t *line, size_t step, int count, int radius, uint8_t *copy);
 static int font_stroke_radius(const struct text_glyph_entry *entry);
 static int font_stroke(uint8_t *pixels, int width, int height, int radius);
@@ -535,6 +541,7 @@ text_declare_face(
 	member->face = -1;
 	member->hidden = 0;
 	member->drawn_hidden = 0;
+	member->adjust = font_unadjusted;
 	*entry = system->family_count;
 	composite->last = system->family_count;
 	composite->live++;
@@ -543,6 +550,25 @@ text_declare_face(
 	portable_atomic_store(&system->select_serial, font_generation_next(), PORTABLE_RELEASE);
 
 	/* Succeeded: the face is declared (text_faces_declared forgets the glyphs it may change). */
+	return 0;
+}
+
+/*
+ * Gives a declared face the measures its @font-face rule overrides, which it
+ * takes when it opens.  EINVAL for a face that is not declared or is open.
+ */
+int
+text_adjust_face(
+	struct text_system *system,
+	int entry,
+	const struct text_adjust *adjust)
+{
+	/* Only a declared face whose glyphs were not measured yet. */
+	if (entry < 0 || entry >= system->family_count || system->families[entry].state == TEXT_DECLARED_LOADED)
+		return EINVAL;
+	system->families[entry].adjust = *adjust;
+
+	/* Succeeded: the face opens with them. */
 	return 0;
 }
 
@@ -655,6 +681,7 @@ font_open_member(
 		return error;
 	portable_atomic_fetch_add(&bytes->refs, 1U, PORTABLE_RELAXED);
 	face->bytes = bytes;
+	face->adjust = member->adjust;
 
 	/* The face is open, and a character may now be drawn from it. */
 	portable_atomic_store(&face->open, 1, PORTABLE_RELEASE);
@@ -788,7 +815,8 @@ text_glyph_hidden(
  * list, a weight and a style: for each family, the composite CSS font
  * matching picks in short (font_family_composite), in the order of the
  * list (a family named again keeps its first place).  A generic family
- * (NULL in the list) has the default face in its place: what the families
+ * (NULL in the list), and one of no declared face that the system has a face
+ * for (family_drawn), has the default face in its place: what the families
  * before it lack is drawn from the default face before the families after
  * it are asked (one that ends the list is left out: the default face is
  * next anyway).  The font draws a character from the first of them that
@@ -846,6 +874,7 @@ font_select_families(
 	int entry;
 	int chosen;
 	int added;
+	int drawn;
 
 	/* Each family's composite, once, in the order of the list. */
 	memset(&chain, 0, sizeof(chain));
@@ -854,9 +883,13 @@ font_select_families(
 		composite = TEXT_CHAIN_DEFAULT;
 		if (families[index] != NULL) {
 			best = font_family_composite(system, scope, families[index], weight, italic);
-			if (best == NULL)
+			drawn = 0;
+			if (best == NULL && system->family_drawn != NULL)
+				drawn = system->family_drawn(families[index]);
+			if (best == NULL && !drawn)
 				continue;
-			composite = (int)(best - system->composites);
+			if (best != NULL)
+				composite = (int)(best - system->composites);
 		}
 		for (entry = 0; entry < chain.count; entry++) {
 			if (chain.composites[entry] == composite)
@@ -1241,6 +1274,51 @@ font_range_contains(
 }
 
 /*
+ * Reports the overrides of an open face, for another text system to open the
+ * face with (text_system_use_face); all zero for a face that is not open.
+ */
+void
+text_face_adjust(
+	const struct text_system *system,
+	int face,
+	struct text_adjust *adjust)
+{
+	/* A face that is not open has none. */
+	memset(adjust, 0, sizeof(*adjust));
+	if (face < 0 || face >= TEXT_FACES || !system->faces[face].open)
+		return;
+	*adjust = system->faces[face].adjust;
+}
+
+/*
+ * Reports the size a face's glyphs of a font are measured and drawn at: the
+ * font's size scaled by the face's size-adjust, no larger than the largest
+ * size the rasterizer draws.  A face that is not open has the font's.
+ */
+float
+text_face_size(
+	const struct text_system *system,
+	int face,
+	const struct text_font *font)
+{
+	float size;
+	int open;
+
+	/* A face that scales nothing is at the font's size. */
+	if (face < 0 || face >= TEXT_FACES)
+		return font->size;
+	open = text_face_open(system, face);
+	if (!open || system->faces[face].adjust.size == 1.0f)
+		return font->size;
+
+	/* Scaled, within the raster's bound. */
+	size = font->size * system->faces[face].adjust.size;
+	if (size > (float)FONT_PIXELS_SCALED_MAX)
+		size = (float)FONT_PIXELS_SCALED_MAX;
+	return size;
+}
+
+/*
  * Holds the bytes a face of a text system was opened on (NULL when the
  * face is not open), for another text system to open the same face on
  * (text_system_use_face) or a committed frame to keep.
@@ -1298,9 +1376,11 @@ text_system_use_face(
 	struct text_system *system,
 	int face,
 	struct text_bytes *bytes,
+	const struct text_adjust *adjust,
 	int *changed)
 {
 	struct text_face *slot;
+	int same;
 	int error;
 
 	/* The face it is already. */
@@ -1308,7 +1388,10 @@ text_system_use_face(
 	if (face < 0 || face >= TEXT_FACES)
 		return EINVAL;
 	slot = &system->faces[face];
-	if (slot->bytes == bytes && (bytes == NULL || slot->open))
+	same = slot->bytes == bytes && (bytes == NULL || slot->open);
+	if (same && bytes != NULL)
+		same = memcmp(&slot->adjust, adjust, sizeof(*adjust)) == 0;
+	if (same)
 		return 0;
 	*changed = 1;
 
@@ -1329,6 +1412,7 @@ text_system_use_face(
 		return error;
 	portable_atomic_fetch_add(&bytes->refs, 1U, PORTABLE_RELAXED);
 	slot->bytes = bytes;
+	slot->adjust = *adjust;
 	slot->open = 1;
 
 	/* Succeeded: the face is the other system's, its glyphs drawn anew. */
@@ -1519,7 +1603,9 @@ text_font_metrics(
 {
 	struct truetype_design_metrics design;
 	struct text_face *face;
+	float size;
 	float scale;
+	int line_gap;
 	int error;
 
 	/* The face's design measures. */
@@ -1535,10 +1621,20 @@ text_font_metrics(
 	 * Scales each to the fractional size and rounds each to whole pixels, the
 	 * way Chromium's font code does, so lines are as tall as in Chromium.
 	 */
-	scale = font->size / (float)design.units_per_em;
+	size = text_face_size(system, font->face, font);
+	scale = size / (float)design.units_per_em;
 	metrics->ascent = (int)((float)design.ascent * scale + 0.5f);
 	metrics->descent = (int)((float)(-design.descent) * scale + 0.5f);
-	metrics->line_height = metrics->ascent + metrics->descent + (int)((float)design.line_gap * scale + 0.5f);
+	line_gap = (int)((float)design.line_gap * scale + 0.5f);
+
+	/* An @font-face override is a share of the size, in place of the face's own measure. */
+	if (face->adjust.ascent >= 0.0f)
+		metrics->ascent = (int)(face->adjust.ascent * size + 0.5f);
+	if (face->adjust.descent >= 0.0f)
+		metrics->descent = (int)(face->adjust.descent * size + 0.5f);
+	if (face->adjust.line_gap >= 0.0f)
+		line_gap = (int)(face->adjust.line_gap * size + 0.5f);
+	metrics->line_height = metrics->ascent + metrics->descent + line_gap;
 
 	/* Succeeded: the measures are filled. */
 	return 0;
@@ -1625,7 +1721,7 @@ text_font_char_widths(
 		return ENOENT;
 
 	/* Scaled to the size and rounded to whole pixels. */
-	scale = font->size / (float)units_per_em;
+	scale = text_face_size(system, font->face, font) / (float)units_per_em;
 	*average = (int)((float)average_units * scale + 0.5f);
 	*maximum = (int)((float)(x_max - x_min) * scale + 0.5f);
 
@@ -1669,7 +1765,7 @@ text_font_x_height(
 		return ENOENT;
 
 	/* Scaled to the size and left fractional. */
-	*x_height = (float)x_height_units * font->size / (float)units_per_em;
+	*x_height = (float)x_height_units * text_face_size(system, font->face, font) / (float)units_per_em;
 
 	/* Succeeded: the x-height is reported. */
 	return 0;
@@ -2023,6 +2119,8 @@ font_glyph_outline(
 	struct truetype_design_metrics design;
 	struct text_face *drawn;
 	unsigned index;
+	float size;
+	float em;
 	int bold_face;
 	int waiting;
 	int bold;
@@ -2045,6 +2143,23 @@ font_glyph_outline(
 	if (error != 0)
 		return error;
 	*units_per_em = design.units_per_em;
+
+	/*
+	 * A caller divides the font's size by the em, so a size-adjusted face's is
+	 * smaller or larger, by as much as the face's advances are (their size is
+	 * bounded); none (0) when the glyphs are scaled away.
+	 */
+	if (drawn->adjust.size != 1.0f) {
+		em = 0.0f;
+		if (drawn->adjust.size >= 0.001f) {
+			em = (float)design.units_per_em / drawn->adjust.size;
+			size = text_face_size(system, *face, font);
+			if (size > 0.0f)
+				em = (float)design.units_per_em * font->size / size;
+			em += 0.5f;
+		}
+		*units_per_em = (unsigned)em;
+	}
 	return truetype_glyph_outline(drawn->face, index, outline);
 }
 
@@ -2215,7 +2330,7 @@ font_find(
  * Finds where an upright glyph's baseline is below the top of its em box, in
  * 1/64 pixels at the font's size: the typographic ascent of the face the
  * glyph is of (the OS/2 table's, else the hhea table's) with the em box made
- * one em tall.  The ascent and height are found once for a face's file.
+ * one em tall, the em at the face's size-adjusted size.  The ascent and height are found once for a face's file.
  */
 int32_t
 text_upright_top(
@@ -2231,13 +2346,15 @@ text_upright_top(
 	int ascent;
 	int descent;
 	int locked;
+	float size;
 
 	/* A face with no file has the usual proportion. */
+	size = text_face_size(system, face_index, font);
 	if (face_index < 0 || face_index >= TEXT_FACES)
-		return (int32_t)(font->size * 64.0f * 0.88f + 0.5f);
+		return (int32_t)(size * 64.0f * 0.88f + 0.5f);
 	face = &system->faces[face_index];
 	if (!text_face_open(system, face_index) || face->bytes == NULL)
-		return (int32_t)(font->size * 64.0f * 0.88f + 0.5f);
+		return (int32_t)(size * 64.0f * 0.88f + 0.5f);
 
 	/*
 	 * sTypoAscender and sTypoDescender, else the ascent and descent the face reads, else 0.88 em of 1 em: found once for
@@ -2277,7 +2394,7 @@ text_upright_top(
 	}
 	if (locked)
 		wb_static_mutex_unlock(&font_upright_lock);
-	return (int32_t)((float)face->upright_ascent * font->size * 64.0f / (float)face->upright_height + 0.5f);
+	return (int32_t)((float)face->upright_ascent * size * 64.0f / (float)face->upright_height + 0.5f);
 }
 
 /* Finds the width of a space character a face may lack (NULL for any other character). */
@@ -2435,7 +2552,9 @@ font_measure(
 	const struct font_space *space;
 	struct text_face *face;
 	unsigned index;
+	unsigned pixels;
 	float units;
+	float size;
 	int design_advance;
 	int face_index;
 	int waiting;
@@ -2460,8 +2579,10 @@ font_measure(
 	if (error != 0)
 		return error;
 
-	/* Measures the glyph at the size (the missing glyph when neither face has it). */
-	error = truetype_set_pixel_size(face->face, font->pixels);
+	/* Measures the glyph at the face's size (the missing glyph when neither face has it). */
+	size = text_face_size(system, face_index, font);
+	pixels = font_face_pixels(system, face_index, font);
+	error = truetype_set_pixel_size(face->face, pixels);
 	if (error != 0)
 		return error;
 	error = truetype_glyph_metrics(face->face, index, &measured);
@@ -2475,7 +2596,7 @@ font_measure(
 	error = truetype_glyph_design_advance(face->face, index, &design_advance);
 	if (error != 0)
 		return error;
-	entry->glyph.advance_units = (int32_t)((float)design_advance * font->size * 64.0f / (float)design.units_per_em + 0.5f);
+	entry->glyph.advance_units = (int32_t)((float)design_advance * size * 64.0f / (float)design.units_per_em + 0.5f);
 	advance = measured.advance;
 
 	/* A space drawn as the face's space (it lacks the character) is as wide as the character is. */
@@ -2486,15 +2607,15 @@ font_measure(
 		advance = (entry->glyph.advance_units + 32) / 64;
 	}
 
-	/* A default ignorable code point takes no width and has no ink. */
-	if (font_ignorable_is(code_point)) {
+	/* A default ignorable code point takes no width and has no ink, as a glyph of a face scaled to nothing does. */
+	if (font_ignorable_is(code_point) || size == 0.0f) {
 		entry->glyph.advance_units = 0;
 		advance = 0;
 		measured.width = 0;
 	}
 
 	/* The whole pixels an emboldened glyph's ink and its outline reach out on each side (its advance stays the face's). */
-	margin = ((font_embolden(font, entry) + 255) >> 8) + ((font_stroke_radius(entry) + 255) >> 8);
+	margin = ((font_embolden(pixels, entry) + 255) >> 8) + ((font_stroke_radius(entry) + 255) >> 8);
 
 	/*
 	 * Records it; the box of a glyph with ink is its outline's with the
@@ -2533,6 +2654,7 @@ font_draw(
 	size_t stride;
 	size_t size;
 	size_t offset;
+	unsigned face_pixels;
 	int radius;
 	int margin;
 	int width;
@@ -2549,7 +2671,8 @@ font_draw(
 		return 0;
 
 	/* Draws the outline inside the box, past the emboldening's and the drawn outline's margin on the left and the top. */
-	radius = font_embolden(font, entry);
+	face_pixels = font_face_pixels(system, entry->glyph.face, font);
+	radius = font_embolden(face_pixels, entry);
 	margin = ((radius + 255) >> 8) + ((font_stroke_radius(entry) + 255) >> 8);
 	stride = (size_t)width;
 	size = stride * (size_t)height;
@@ -2560,7 +2683,7 @@ font_draw(
 	face = &system->faces[entry->glyph.face];
 	error = truetype_set_bold(face->face, entry->bold_face);
 	if (error == 0)
-		error = truetype_set_pixel_size(face->face, font->pixels);
+		error = truetype_set_pixel_size(face->face, face_pixels);
 	if (error == 0)
 		error = truetype_render_glyph(face->face, entry->glyph.index, &measured, pixels + offset, stride, size - offset);
 	if (error != 0) {
@@ -2609,7 +2732,7 @@ font_draw(
  */
 static int
 font_embolden(
-	const struct text_font *font,
+	unsigned pixels,
 	const struct text_glyph_entry *entry)
 {
 	float size;
@@ -2620,7 +2743,7 @@ font_embolden(
 		return 0;
 
 	/* The stroke's share of the em at the drawn size. */
-	size = (float)font->pixels;
+	size = (float)pixels;
 	ratio = 1.0f / 24.0f;
 	if (size >= 36.0f)
 		ratio = 1.0f / 32.0f;
@@ -2629,6 +2752,29 @@ font_embolden(
 
 	/* Half the stroke, on each side. */
 	return (int)(size * ratio * 128.0f + 0.5f);
+}
+
+/* The whole pixel size a face's glyphs of a font are drawn at: the font's, or its size-adjusted size rounded as the font's is. */
+static unsigned
+font_face_pixels(
+	const struct text_system *system,
+	int face,
+	const struct text_font *font)
+{
+	float size;
+
+	/* A face that scales nothing keeps the font's own whole size. */
+	size = text_face_size(system, face, font);
+	if (size == font->size)
+		return font->pixels;
+
+	/* Rounded, no smaller than the smallest drawn. */
+	size += 0.5f;
+	if (size < (float)FONT_PIXELS_MIN)
+		size = (float)FONT_PIXELS_MIN;
+	if (size > (float)FONT_PIXELS_SCALED_MAX)
+		size = (float)FONT_PIXELS_SCALED_MAX;
+	return (unsigned)size;
 }
 
 /* Half the width of the outline a glyph is drawn as, in 1/256 pixels (0: its ink), at most FONT_STROKE_RADIUS_MAX. */
@@ -2821,6 +2967,7 @@ font_open_face(
 	}
 
 	/* Succeeded: the face is open (a thread that finds it open finds its face too). */
+	face->adjust = font_unadjusted;
 	portable_atomic_store(&face->open, 1, PORTABLE_RELEASE);
 	return 0;
 }

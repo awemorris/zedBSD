@@ -8,7 +8,7 @@
 /*
  * The core directives: sections (with the default flags and types of the
  * usual names), symbol binding, visibility, type and size, alignment and
- * padding, data of every size, strings, space, common symbols, .set, .file,
+ * padding, data of every size, floating-point data, strings, space, common symbols, .set, .file,
  * and the directives accepted and ignored.  A target's own directives go
  * to its directive callback first.
  */
@@ -22,6 +22,7 @@
 
 #include "lib/zc.h"
 #include "lib/zc_elf.h"
+#include "lib/zc_num.h"
 #include "lib/zc_obj.h"
 #include "lib/zc_target.h"
 #include "as/as.h"
@@ -104,6 +105,7 @@ static int as_dir_type(struct as_ctx *ctx, struct as_lexer *lex, const struct as
 static int as_dir_size(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_align(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_data(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+static int as_dir_float(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_space(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_org(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_fill(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
@@ -155,6 +157,9 @@ static const struct as_directive_entry as_directives[] = {
 	{ "quad", as_dir_data, 8 },
 	{ "8byte", as_dir_data, 8 },
 	{ "word", as_dir_data, AS_DATA_WORD },
+	{ "float", as_dir_float, 4 },
+	{ "single", as_dir_float, 4 },
+	{ "double", as_dir_float, 8 },
 	{ "zero", as_dir_space, 0 },
 	{ "skip", as_dir_space, 0 },
 	{ "space", as_dir_space, 0 },
@@ -213,8 +218,8 @@ static int as_read_section_name(struct as_ctx *ctx, struct as_lexer *lex, char *
 static int as_read_at_name(struct as_ctx *ctx, struct as_lexer *lex, const char *const *names, size_t count, size_t *chosen);
 static int as_parse_section_flags(struct as_ctx *ctx, const char *text, size_t length, uint64_t *flags);
 static int as_parse_section_type(struct as_ctx *ctx, struct as_lexer *lex, uint32_t *type);
-static uint32_t as_section_get(struct as_ctx *ctx, const char *name, uint32_t type, uint64_t flags, uint64_t entry_size, int explicit_flags);
-static int as_group_join(struct as_ctx *ctx, uint32_t section, const char *group_name, int comdat);
+static uint32_t as_section_get(struct as_ctx *ctx, const char *name, uint32_t group_index, uint32_t type, uint64_t flags, uint64_t entry_size, int explicit_flags);
+static uint32_t as_group_get(struct as_ctx *ctx, const char *group_name, int comdat);
 static int as_read_group(struct as_ctx *ctx, struct as_lexer *lex, char **group_name, int *comdat);
 static int as_read_symbol_list(struct as_ctx *ctx, struct as_lexer *lex, uint32_t *symbols, size_t capacity, size_t *count);
 static int as_read_symbol_name(struct as_ctx *ctx, struct as_lexer *lex, uint32_t *symbol);
@@ -223,6 +228,8 @@ static int as_literal_shareable(const struct as_expr *expr);
 static int as_literal_same_expr(const struct as_expr *first, const struct as_expr *second);
 static void as_emit_data_value(struct as_ctx *ctx, const struct as_expr *expr, unsigned size);
 static void as_emit_zeros(struct as_ctx *ctx, uint64_t count, unsigned char fill);
+static int as_read_float(struct as_ctx *ctx, const char *text, size_t length, enum zc_fp_format format, struct zc_fp *value);
+static int as_float_word(const char *text, size_t length, const char *word);
 static FILE *as_incbin_open(const struct as_ctx *ctx, const char *path);
 static FILE *as_incbin_try(const char *path);
 static int as_incbin_emit(struct as_ctx *ctx, const char *path, int64_t skip, int has_count, int64_t count);
@@ -494,7 +501,7 @@ as_dir_section_switch(
 
 	/* Finds or makes the section named after the directive, with its usual flags. */
 	sprintf(name, ".%s", entry->name);
-	section = as_section_get(ctx, name, 0, 0, 0, 0);
+	section = as_section_get(ctx, name, ZC_OBJ_NONE, 0, 0, 0, 0);
 	if (section == ZC_OBJ_NONE)
 		return -1;
 
@@ -575,6 +582,7 @@ as_dir_section(
 	uint32_t type;
 	uint32_t section;
 	char *group_name;
+	uint32_t group_index;
 	int comdat;
 	int explicit_flags;
 	int accepted;
@@ -652,21 +660,17 @@ as_dir_section(
 		}
 	}
 
-	/* Finds or makes the section. */
-	section = as_section_get(ctx, name, type, flags, entry_size, explicit_flags);
-	free(name);
-	if (section == ZC_OBJ_NONE) {
-		free(group_name);
-		return -1;
-	}
+	/* Finds or makes the group, when the section has one. */
+	group_index = ZC_OBJ_NONE;
+	if (group_name != NULL)
+		group_index = as_group_get(ctx, group_name, comdat);
+	free(group_name);
 
-	/* A section with a group joins it. */
-	if (group_name != NULL) {
-		status = as_group_join(ctx, section, group_name, comdat);
-		free(group_name);
-		if (status != 0)
-			return -1;
-	}
+	/* Finds or makes the section. */
+	section = as_section_get(ctx, name, group_index, type, flags, entry_size, explicit_flags);
+	free(name);
+	if (section == ZC_OBJ_NONE)
+		return -1;
 
 	/* .pushsection keeps the section left on the stack. */
 	if (entry->argument == AS_SECTION_PUSH) {
@@ -1246,6 +1250,201 @@ as_dir_data(
 	return 0;
 }
 
+/*
+ * .float .single .double: each value a floating-point constant, written in the
+ * byte order of the target as IEEE binary32 or binary64 (the entry's argument
+ * is the size in bytes).
+ */
+static int
+as_dir_float(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	const struct as_directive_entry *entry)
+{
+	struct zc_fp value;
+	enum zc_fp_format format;
+	unsigned char encoded[16];
+	unsigned char bytes[8];
+	size_t start;
+	size_t end;
+	size_t last;
+	unsigned size;
+	unsigned index;
+	int status;
+
+	/* The size picks the format. */
+	size = entry->argument;
+	format = ZC_FP_BINARY32;
+	if (size == 8)
+		format = ZC_FP_BINARY64;
+
+	/* The lexer does not read a floating-point constant, so the operands are cut from the text here. */
+	lex->has_peeked = 0;
+	while (lex->position < lex->length && (lex->text[lex->position] == ' ' || lex->text[lex->position] == '\t'))
+		lex->position++;
+
+	/* An empty list writes nothing. */
+	if (lex->position >= lex->length)
+		return 0;
+
+	/* Writes each comma-separated value. */
+	while (1) {
+		/* Takes the text up to the next comma, without the blanks around it. */
+		while (lex->position < lex->length && (lex->text[lex->position] == ' ' || lex->text[lex->position] == '\t'))
+			lex->position++;
+		start = lex->position;
+		end = start;
+		while (end < lex->length && lex->text[end] != ',')
+			end++;
+		last = end;
+		while (last > start && (lex->text[last - 1] == ' ' || lex->text[last - 1] == '\t'))
+			last--;
+		lex->position = end;
+
+		/* Converts the constant, rounded to the format. */
+		status = as_read_float(ctx, lex->text + start, last - start, format, &value);
+		if (status != 0)
+			return -1;
+		zc_fp_encode(&value, format, encoded);
+
+		/* A NaN is written with every bit set but the sign, which follows the text. */
+		if (value.kind == ZC_FP_NAN) {
+			memset(encoded, 0xff, size);
+			if (!value.negative)
+				encoded[size - 1] = 0x7f;
+		}
+
+		/* The encoding is little-endian; a big-endian target takes it reversed. */
+		for (index = 0;
+		     index < size;
+		     index++) {
+			if (ctx->target->big_endian)
+				bytes[index] = encoded[size - 1 - index];
+			else
+				bytes[index] = encoded[index];
+		}
+		as_emit_bytes(ctx, bytes, size);
+
+		/* A comma announces another value. */
+		if (end >= lex->length)
+			break;
+		lex->position = end + 1;
+	}
+
+	/* Succeeded: every value is written. */
+	return 0;
+}
+
+/*
+ * Converts one operand of a floating-point data directive: an optional sign,
+ * then "nan", "inf", "infinity", a hexadecimal or a decimal constant.  0, or -1 after
+ * a diagnostic for text that is none of these or a value past the format.
+ */
+static int
+as_read_float(
+	struct as_ctx *ctx,
+	const char *text,
+	size_t length,
+	enum zc_fp_format format,
+	struct zc_fp *value)
+{
+	const char *digits;
+	size_t count;
+	unsigned status;
+	int negative;
+	int infinite;
+	int not_number;
+	int hexadecimal;
+
+	/* Takes one sign off the front. */
+	digits = text;
+	count = length;
+	negative = 0;
+	if (count > 0 && (digits[0] == '+' || digits[0] == '-')) {
+		if (digits[0] == '-')
+			negative = 1;
+		digits++;
+		count--;
+	}
+
+	/* The name of a NaN, in either case. */
+	not_number = as_float_word(digits, count, "nan");
+
+	/* The names of the infinity, in either case. */
+	infinite = as_float_word(digits, count, "inf");
+	if (!infinite)
+		infinite = as_float_word(digits, count, "infinity");
+
+	/* The "0x" of a hexadecimal constant. */
+	hexadecimal = 0;
+	if (count > 2 && digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X'))
+		hexadecimal = 1;
+
+	/* Converts the constant; a NaN and an infinity need no conversion. */
+	if (not_number) {
+		memset(value, 0, sizeof(*value));
+		value->kind = ZC_FP_NAN;
+		status = ZC_FP_EXACT;
+	} else if (infinite) {
+		memset(value, 0, sizeof(*value));
+		value->kind = ZC_FP_INFINITE;
+		status = ZC_FP_EXACT;
+	} else if (hexadecimal) {
+		status = zc_fp_parse_hex(digits + 2, count - 2, format, value);
+	} else {
+		status = zc_fp_parse_decimal(digits, count, format, value);
+	}
+
+	/* Refuses text that is no constant. */
+	if ((status & ZC_FP_INVALID) != 0) {
+		zc_error(ctx->diag, &ctx->loc, "invalid floating-point constant '%.*s'", (int)length, text);
+		return -1;
+	}
+
+	/* Refuses a value past the largest of the format. */
+	if ((status & ZC_FP_OVERFLOW) != 0) {
+		zc_error(ctx->diag, &ctx->loc, "floating-point constant '%.*s' is out of range", (int)length, text);
+		return -1;
+	}
+
+	/* The sign also applies to a zero and an infinity. */
+	value->negative = negative;
+
+	/* Succeeded: the value. */
+	return 0;
+}
+
+/* Tells whether the length bytes at text spell word, which is in lower case, in either case: 1 or 0. */
+static int
+as_float_word(
+	const char *text,
+	size_t length,
+	const char *word)
+{
+	size_t word_length;
+	size_t index;
+	int character;
+
+	/* The lengths must agree. */
+	word_length = strlen(word);
+	if (length != word_length)
+		return 0;
+
+	/* Compares the letters with the capitals folded. */
+	for (index = 0;
+	     index < length;
+	     index++) {
+		character = (unsigned char)text[index];
+		if (character >= 'A' && character <= 'Z')
+			character = character - 'A' + 'a';
+		if (character != (unsigned char)word[index])
+			return 0;
+	}
+
+	/* Succeeded: the same word. */
+	return 1;
+}
+
 /* Appends count copies of fill to the current section, in pieces. */
 static void
 as_emit_zeros(
@@ -1820,7 +2019,7 @@ as_dir_comm(
 	}
 
 	/* A local common symbol takes room in .bss, aligned. */
-	bss_index = as_section_get(ctx, ".bss", 0, 0, 0, 0);
+	bss_index = as_section_get(ctx, ".bss", ZC_OBJ_NONE, 0, 0, 0, 0);
 	if (bss_index == ZC_OBJ_NONE)
 		return -1;
 	saved = ctx->current;
@@ -2181,71 +2380,46 @@ as_read_group(
 }
 
 /*
- * Puts a section into the group of a name: makes the group's section the first time the name comes, and adds the
- * section to its members.
+ * Returns the index of the section of the group of a name, made the first time the name comes, which is before its
+ * first member as the ELF specification wants.
  *
  * The group section holds the flags word and then the index of each member, in the byte order of the target.  Until the
  * symbols are written, its sh_info is the assembler's symbol id of the signature; as_finish turns it into the object's.
- * 0, or -1 after a diagnostic.
  */
-static int
-as_group_join(
+static uint32_t
+as_group_get(
 	struct as_ctx *ctx,
-	uint32_t section,
 	const char *group_name,
 	int comdat)
 {
-	struct zc_obj_section *member;
 	struct zc_obj_section *group;
 	struct as_symbol *signature;
 	uint32_t signature_id;
-	uint32_t group_index;
 	uint32_t index;
 
-	/* The signature of the group is a symbol of the object named like the group. */
+	/* The signature of the group is a symbol of the object named like the group; naming the group is no use of the symbol. */
 	signature_id = as_symbol_lookup(ctx, group_name, strlen(group_name));
 	signature = zc_vec_at(&ctx->symbols, signature_id - 1);
-	signature->referenced = 1;
 	signature->keep = 1;
 
 	/* Looks for the group of this signature, which an earlier .section made. */
-	group_index = ZC_OBJ_NONE;
 	for (index = 1;
 	     index < ctx->obj->sections.count;
 	     index++) {
 		group = zc_obj_section_at(ctx->obj, index);
-		if (group->type == ZC_SHT_GROUP && group->info == signature_id) {
-			group_index = index;
-			break;
-		}
+		if (group->type == ZC_SHT_GROUP && group->info == signature_id)
+			return index;
 	}
 
 	/* The first section of a group makes it: the flags word, 4-byte entries. */
-	if (group_index == ZC_OBJ_NONE) {
-		group_index = zc_obj_add_section(ctx->obj, ".group", ZC_SHT_GROUP, 0, 4, 4);
-		group = zc_obj_section_at(ctx->obj, group_index);
-		group->info = signature_id;
-		zc_buf_put_endian(&group->data, comdat ? ZC_GRP_COMDAT : 0, 4, ctx->target->big_endian);
-		group->size = group->data.length;
-	}
-
-	/* A section belongs to one group only; naming the same group again adds nothing. */
-	member = zc_obj_section_at(ctx->obj, section);
-	if (member->group == group_index)
-		return 0;
-	if (member->group != ZC_OBJ_NONE) {
-		zc_error(ctx->diag, &ctx->loc, "section '%s' is already in another group", member->name);
-		return -1;
-	}
-
-	/* Adds the section to the members; its flags already have the group flag from the 'G' of the directive. */
-	member->group = group_index;
-	group = zc_obj_section_at(ctx->obj, group_index);
-	zc_buf_put_endian(&group->data, section, 4, ctx->target->big_endian);
+	index = zc_obj_add_section(ctx->obj, ".group", ZC_SHT_GROUP, 0, 4, 4);
+	group = zc_obj_section_at(ctx->obj, index);
+	group->info = signature_id;
+	zc_buf_put_endian(&group->data, comdat ? ZC_GRP_COMDAT : 0, 4, ctx->target->big_endian);
 	group->size = group->data.length;
 
-	/* Succeeded: the section is a member. */
-	return 0;
+	/* Succeeded: the new group. */
+	return index;
 }
 
 /* Reads the flags string of .section. */
@@ -2333,11 +2507,15 @@ as_parse_section_type(
 	return 0;
 }
 
-/* Returns the object section of a name, creating it with its defaults or the given flags. */
+/*
+ * Returns the object section of a name in the group of an index, or in none (ZC_OBJ_NONE), creating it with its
+ * defaults or the given flags: sections of one name in different groups are different sections.
+ */
 static uint32_t
 as_section_get(
 	struct as_ctx *ctx,
 	const char *name,
+	uint32_t group_index,
 	uint32_t type,
 	uint64_t flags,
 	uint64_t entry_size,
@@ -2345,12 +2523,18 @@ as_section_get(
 {
 	const struct as_section_default *row;
 	const struct zc_obj_section *existing;
+	struct zc_obj_section *group;
 	uint32_t index;
+	int different;
 
 	/* A section that exists is reused; naming it again with other flags is a mistake. */
-	index = zc_obj_find_section(ctx->obj, name);
-	if (index != ZC_OBJ_NONE) {
+	for (index = 1;
+	     index < ctx->obj->sections.count;
+	     index++) {
 		existing = zc_obj_section_at(ctx->obj, index);
+		different = strcmp(existing->name, name);
+		if (different != 0 || existing->group != group_index)
+			continue;
 		if (explicit_flags) {
 			if (existing->type != type || existing->flags != flags) {
 				zc_error(ctx->diag, &ctx->loc, "section flags changed for '%s'", name);
@@ -2379,6 +2563,14 @@ as_section_get(
 
 	/* Makes the section. */
 	index = zc_obj_add_section(ctx->obj, name, type, flags, 1, entry_size);
+
+	/* Adds it to the members of its group. */
+	if (group_index != ZC_OBJ_NONE) {
+		zc_obj_section_at(ctx->obj, index)->group = group_index;
+		group = zc_obj_section_at(ctx->obj, group_index);
+		zc_buf_put_endian(&group->data, index, 4, ctx->target->big_endian);
+		group->size = group->data.length;
+	}
 
 	/* Succeeded: the new section. */
 	return index;

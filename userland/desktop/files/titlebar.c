@@ -26,6 +26,8 @@
 
 #include "window.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -258,6 +260,8 @@ titlebar_state(
 	int index;
 	int asked;
 	int error;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The history's steps (Home always works); the view shown and the preview, checked. */
 	window = titlebar->window->kui;
@@ -266,6 +270,18 @@ titlebar_state(
 	titlebar_action_state(titlebar, FM_CONTROL_ICONS, 1, titlebar_same(state->view, FM_VIEW_ICONS));
 	titlebar_action_state(titlebar, FM_CONTROL_LIST, 1, titlebar_same(state->view, FM_VIEW_LIST));
 	titlebar_action_state(titlebar, FM_CONTROL_PREVIEW, 1, state->preview);
+
+	/*
+	 * The progress is there while operations run.  A table with another
+	 * number of controls is built again, and the new controls have no
+	 * parts or text, so the table goes first and they follow it.
+	 */
+	progress = 0;
+	if (state->progress != FM_TITLEBAR_NO_PROGRESS)
+		progress = 1;
+	error = titlebar_controls_send(titlebar, progress);
+	if (error != 0)
+		return error;
 
 	/* The path's parts, and the folder its field starts from. */
 	for (index = 0; index < state->part_count; index++)
@@ -280,13 +296,7 @@ titlebar_state(
 	if (error != 0)
 		return error;
 
-	/* The progress: there while operations run, with their share done. */
-	progress = 0;
-	if (state->progress != FM_TITLEBAR_NO_PROGRESS)
-		progress = 1;
-	error = titlebar_controls_send(titlebar, progress);
-	if (error != 0)
-		return error;
+	/* The share of the operations done. */
 	if (progress) {
 		error = kl_window_set_control_value(window, FM_CONTROL_PROGRESS, (unsigned)state->progress);
 		if (error != 0)
@@ -317,8 +327,9 @@ titlebar_state(
 	focused = FM_CONTROL_NONE;
 	if (asked != 0)
 		focused = state->focus;
+	said = typed_log_text(room, state->query);
 	fm_log("TITLEBAR state back=%d forward=%d parts=%d last=%s view=%u preview=%d progress=%d query=%s focus=%u",
-	       state->can_back, state->can_forward, state->part_count, last, state->view, state->preview, state->progress, state->query, focused);
+	       state->can_back, state->can_forward, state->part_count, last, state->view, state->preview, state->progress, said, focused);
 
 	/* Succeeded: the titlebar shows the state. */
 	titlebar->shown = *state;

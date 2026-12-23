@@ -57,6 +57,9 @@
  */
 #define NET_HTTP_MAX_HEADERS	((size_t)256U * 1024U)
 
+/* The longest size line of a chunked body, in bytes, with its extension and its end. */
+#define HTTP_CHUNK_LINE_MAX	((size_t)16384U)
+
 /*
  * The types a browser's navigation accepts (a document, a frame, an object):
  * the star, the slash and the star (written apart so that they do not read
@@ -114,12 +117,19 @@ http_accept(
 
 /*
  * What the headers of a response say that the fetch uses (besides the
- * Content-Type and the cookies, kept at once).
+ * Content-Type and the cookies, kept at once).  Where the response ends
+ * (http_frame_line): the length the Content-Length lines give (has_length),
+ * whether they give different ones (conflict), whether there is a
+ * Transfer-Encoding (transfer) and whether its last coding is chunked
+ * (chunked), and whether a Connection line says close (close).
  */
 struct http_headers {
 	size_t content_length;
 	int has_length;
+	int conflict;
+	int transfer;
 	int chunked;
+	int close;
 	int encoding;
 };
 
@@ -138,6 +148,7 @@ struct http_connection {
 };
 
 static int http_origin_line(const struct net_send *send, const struct net_url *url, struct wb_buffer *request);
+static int http_follow(struct net_cookie_jar *jar, const char *url_text, const struct net_send *send, int (*check)(const char *rules, const struct net_url *next), const char *rules, struct net_response *response);
 static int http_request(struct net_cookie_jar *jar, const struct net_url *url, const struct net_send *send, struct net_response *response, struct wb_buffer *location);
 static int http_decode_body(int encoding, struct net_response *response);
 static int http_connect(const struct net_url *url, wb_os_socket *socket);
@@ -149,9 +160,15 @@ static int http_is_web(const char *scheme);
 static int http_header(struct net_cookie_jar *jar, const struct net_url *url, int cookie_context, const char *line, size_t length, struct net_response *response, struct wb_buffer *location, struct http_headers *headers);
 static int http_header_value(const char *line, size_t length, const char *name, const char **value, size_t *value_length);
 static int http_status_line(const char *text, size_t length, int *status, const char **lines);
+static int http_hex_digit(int c);
+static void http_frame_line(const char *line, size_t length, struct http_headers *headers);
+static int http_list_member(const char *value, size_t length, size_t *at, const char **member, size_t *member_length);
+static void http_number_list(const char *value, size_t length, struct http_headers *headers);
+static void http_last_token(const char *value, size_t length, struct http_headers *headers);
+static int http_has_token(const char *value, size_t length, const char *name);
+static int http_headers_end(const unsigned char *raw, size_t length, size_t *scanned, size_t *end);
 static int http_dechunk(const unsigned char *body, size_t length, struct wb_buffer *out);
 static void http_cache_control(const char *value, size_t length, struct net_response *response);
-static int http_find_header(const unsigned char *raw, size_t end, const char *name, const char **value, size_t *value_length);
 static int http_case_differs(const char *text, const char *name, size_t length);
 static void http_hint_store(const struct net_url *url, const char *value, size_t length);
 static int http_hint_lines(const struct net_url *url, struct wb_buffer *request);
@@ -179,7 +196,9 @@ net_http_fetch(
 /*
  * The same with what a script's request adds (send: the method, the header
  * lines and the body; NULL is a plain GET); a 303, or a 301 or 302 of a
- * POST, is asked again with GET and no body.
+ * POST, is asked again with GET and no body.  When the send's rules refuse a
+ * redirect's next URL (EPERM), the response holds only that URL, and the
+ * caller releases it.
  */
 int
 net_http_fetch_send(
@@ -188,109 +207,39 @@ net_http_fetch_send(
 	const struct net_send *send,
 	struct net_response *response)
 {
-	struct net_send again;
-	const struct net_send *current;
-	struct net_url url;
-	struct net_url next;
-	struct wb_buffer location;
-	char *kept_lines;
-	int redirects;
-	int is_web;
-	int redirected;
-	int same;
+	int (*check)(const char *rules, const struct net_url *next);
+	const char *rules;
 	int error;
 
-	/* The URL (and no TLS failure yet: the empty response has no reason). */
-	net_response_init(response);
-	error = net_url_parse(url_text, strlen(url_text), NULL, &url);
-	if (error != 0)
-		return error;
-
-	/* A request that sends no cookies leaves the jar out. */
-	if (send != NULL && send->credentials == NET_CREDENTIALS_OMIT)
-		jar = NULL;
-
-	/* Each request, then the next one a redirect names. */
-	wb_buffer_init(&location);
-	kept_lines = NULL;
-	current = send;
-	for (redirects = 0;; redirects++) {
-		/* Only http and https. */
-		is_web = net_http_is_web(url.scheme);
-		if (!is_web) {
-			error = EPROTONOSUPPORT;
-			break;
-		}
-
-		/* The request and its response. */
-		wb_buffer_clear(&location);
-		error = http_request(jar, &url, current, response, &location);
-		if (error != 0)
-			break;
-
-		/* A redirect with a place to go is followed, unless the request takes it as its response; anything else is the response. */
-		redirected = net_http_is_redirect(response->status);
-		if (!redirected || location.length == 0 || (current != NULL && current->redirect == NET_REDIRECT_MANUAL))
-			break;
-		if (redirects == NET_HTTP_REDIRECTS) {
-			error = ELOOP;
-			break;
-		}
-
-		/* The method after a redirect. */
-		if (current != NULL && (response->status == 303 || ((response->status == 301 || response->status == 302)
-		    && current->method != NULL && strcmp(current->method, "POST") == 0))) {
-			/* The header lines that described the body go with it, from a copy of them. */
-			if (current->headers != NULL && kept_lines == NULL) {
-				kept_lines = strdup(current->headers);
-				if (kept_lines == NULL) {
-					error = ENOMEM;
-					break;
-				}
-				net_http_drop_body_headers(kept_lines);
-			}
-			again = *current;
-			again.method = NULL;
-			again.headers = kept_lines;
-			again.body = NULL;
-			again.body_length = 0;
-			again.once = 0;
-			current = &again;
-		}
-
-		/* The next URL, resolved against this one. */
-		error = net_url_parse(wb_buffer_string(&location), location.length, &url, &next);
-		if (error != 0)
-			break;
-		if (current != NULL && current->credentials == NET_CREDENTIALS_SAME_ORIGIN && !net_url_same_origin(&url, &next))
-			jar = NULL;
-
-		/* Its origin is told to no other origin it is redirected to. */
-		if (current != NULL && current->origin != NULL) {
-			same = net_url_same_origin(&url, &next);
-			if (!same) {
-				again = *current;
-				again.origin = "null";
-				current = &again;
-			}
-		}
-		net_url_release(&url);
-		url = next;
+	/* The send's rules are asked of each redirect. */
+	check = NULL;
+	rules = NULL;
+	if (send != NULL) {
+		check = send->hop_check;
+		rules = send->hop_rules;
 	}
+	error = http_follow(jar, url_text, send, check, rules, response);
+	return error;
+}
 
-	/* The final URL, which relative URLs in the page resolve against. */
-	if (error == 0)
-		error = net_url_serialize(&url, 0, &response->url);
-	net_url_release(&url);
-	wb_buffer_release(&location);
-	free(kept_lines);
-	if (error != 0) {
-		net_response_release(response);
-		return error;
-	}
+/*
+ * The plain GET of net_http_fetch, its header lines as that one's are, with
+ * each redirect's next URL asked of rules before it is followed.  A refused
+ * one is EPERM, and the response holds only that URL, which the caller
+ * releases.
+ */
+int
+net_http_fetch_ruled(
+	struct net_cookie_jar *jar,
+	const char *url_text,
+	int (*check)(const char *rules, const struct net_url *next),
+	const char *rules,
+	struct net_response *response)
+{
+	int error;
 
-	/* Succeeded: the response is there. */
-	return 0;
+	error = http_follow(jar, url_text, NULL, check, rules, response);
+	return error;
 }
 
 /*
@@ -1195,7 +1144,8 @@ net_http_framing_init(
  * is never done here (the end of the connection completes it), and its
  * connection is not kept.  Headers that grow past NET_HTTP_MAX_HEADERS
  * without their end are done too, with the connection not kept: the parse
- * refuses them.
+ * refuses them.  The header lines of an interim response (1xx but 101) set
+ * interim and nothing more (net_http_frame drops them and walks on).
  */
 void
 net_http_framing_update(
@@ -1203,70 +1153,89 @@ net_http_framing_update(
 	const unsigned char *raw,
 	size_t length)
 {
-	const unsigned char *end;
-	const char *value;
-	size_t value_length;
+	struct http_headers headers;
+	const char *line;
+	const char *limit;
+	const char *newline;
 	size_t header_end;
-	size_t line_end;
-	size_t size;
+	size_t line_length;
 	int status;
 	int found;
-	int differs;
-	int digit;
-	int c;
+
+	/* A byte of the response has been looked at; an interim response goes no further. */
+	framing->walked = 1;
+	if (framing->interim)
+		return;
 
 	/* The headers, once the empty line after them has come. */
 	if (!framing->headers_done) {
-		end = NULL;
-		if (length >= 4U)
-			end = (const unsigned char *)wb_memmem(raw, length, "\r\n\r\n", 4U);
-		if (end == NULL && length > NET_HTTP_MAX_HEADERS)
-			framing->done = 1;
-		if (end == NULL)
+		found = http_headers_end(raw, length, &framing->scanned, &header_end);
+		if (!found) {
+			if (length > NET_HTTP_MAX_HEADERS)
+				framing->done = 1;
 			return;
-		header_end = (size_t)(end - raw);
+		}
 		framing->headers_done = 1;
-		framing->body_start = header_end + 4U;
+		framing->body_start = header_end;
 
-		/* HTTP/1.1 keeps the connection unless it says close; 1.0 does not keep it. */
+		/* What the header lines after the status line say of where the response ends. */
+		memset(&headers, 0, sizeof(headers));
+		limit = (const char *)raw + header_end;
+		newline = memchr(raw, '\n', header_end);
+		for (line = newline + 1; line < limit; line = newline + 1) {
+			newline = memchr(line, '\n', (size_t)(limit - line));
+			if (newline == NULL)
+				newline = limit;
+			line_length = (size_t)(newline - line);
+			if (line_length > 0 && line[line_length - 1U] == '\r')
+				line_length--;
+			http_frame_line(line, line_length, &headers);
+		}
+
+		/* An answer before the final one is not the response; 101 ends the exchange in its place. */
 		status = 0;
 		if (length >= 12U)
 			status = (raw[9] - '0') * 100 + (raw[10] - '0') * 10 + (raw[11] - '0');
+		if (status >= 100 && status < 200 && status != 101) {
+			framing->interim = 1;
+			return;
+		}
+
+		/* HTTP/1.1 keeps the connection unless it says close; 1.0 does not keep it. */
 		framing->keep_alive = 0;
-		if (length >= 8U && raw[7] == '1')
+		if (length >= 8U && raw[7] == '1' && !headers.close)
 			framing->keep_alive = 1;
-		found = http_find_header(raw, header_end, "connection", &value, &value_length);
-		differs = 1;
-		if (found && value_length == 5U)
-			differs = http_case_differs(value, "close", 5U);
-		if (differs == 0)
+
+		/* Lengths that differ are a fault, unless the chunks frame the body. */
+		if (headers.conflict && !headers.chunked)
+			framing->conflict = 1;
+
+		/* A connection that changed its protocol carries no more requests. */
+		if (status == 101)
 			framing->keep_alive = 0;
 
 		/* A status without a body. */
-		if (status == 204 || status == 304 || (status >= 100 && status < 200)) {
+		if (status == 101 || status == 204 || status == 304) {
 			framing->body_end = framing->body_start;
 			framing->done = 1;
 			return;
 		}
 
-		/* Chunks, a length, or the end of the connection. */
-		found = http_find_header(raw, header_end, "transfer-encoding", &value, &value_length);
-		differs = 1;
-		if (found && value_length >= 7U)
-			differs = http_case_differs(value + value_length - 7U, "chunked", 7U);
-		if (differs == 0) {
+		/* Chunks, a length (with no coding of the transfer), or the end of the connection. */
+		if (headers.chunked) {
 			framing->chunked = 1;
 			framing->position = framing->body_start;
+		} else if (headers.has_length && !headers.transfer) {
+			framing->body_end = framing->body_start + headers.content_length;
 		} else {
-			found = http_find_header(raw, header_end, "content-length", &value, &value_length);
-			if (found) {
-				framing->body_end = framing->body_start + (size_t)strtoul(value, NULL, 10);
-			} else {
-				/* The end of the connection ends the body, and the connection with it. */
-				framing->until_close = 1;
-				framing->keep_alive = 0;
-			}
+			/* The end of the connection ends the body, and the connection with it. */
+			framing->until_close = 1;
+			framing->keep_alive = 0;
 		}
+
+		/* A response that tells its end both ways leaves a connection that is not used again. */
+		if (headers.transfer && headers.has_length)
+			framing->keep_alive = 0;
 	}
 
 	/* A body cut by its length is complete when all of it has come. */
@@ -1276,49 +1245,409 @@ net_http_framing_update(
 		return;
 	}
 
-	/* Chunks: each size line, its bytes and CR LF, from where the walk stopped. */
-	while (!framing->done) {
-		/* The size line, when all of it has come. */
-		line_end = framing->position;
-		while (line_end < length && raw[line_end] != '\n')
-			line_end++;
-		if (line_end >= length)
-			return;
-		size = 0;
-		for (value_length = framing->position; value_length < line_end; value_length++) {
-			c = raw[value_length];
-			digit = -1;
-			if (c >= '0' && c <= '9')
-				digit = c - '0';
-			if ((c | 0x20) >= 'a' && (c | 0x20) <= 'f')
-				digit = (c | 0x20) - 'a' + 10;
-			if (digit < 0)
-				break;
-			size = size * 16U + (size_t)digit;
-		}
-
-		/* The last chunk without trailers: the CR LF right after its line ends the response. */
-		if (size == 0 && line_end + 3U <= length && raw[line_end + 1U] == '\r' && raw[line_end + 2U] == '\n') {
-			framing->body_end = line_end + 3U;
-			framing->done = 1;
-			return;
-		}
-
-		/* The last chunk with trailers: their empty line ends it. */
-		if (size == 0) {
-			end = (const unsigned char *)wb_memmem(raw + line_end + 1U, length - line_end - 1U, "\r\n\r\n", 4U);
-			if (end == NULL)
-				return;
-			framing->body_end = (size_t)(end - raw) + 4U;
-			framing->done = 1;
-			return;
-		}
-
-		/* The chunk's bytes and its CR LF, when they have all come. */
-		if (line_end + 1U + size + 2U > length)
-			return;
-		framing->position = line_end + 1U + size + 2U;
+	/* Chunks: walked from where the walk stopped, with nothing put together, so nothing can fail. */
+	(void)net_http_chunks_walk(&framing->chunks, raw, length, &framing->position, NULL);
+	if (framing->chunks.state == NET_HTTP_CHUNK_DONE) {
+		framing->body_end = framing->position;
+		framing->done = 1;
 	}
+
+	/* Bytes that are no chunked body leave a connection that cannot carry another request. */
+	if (framing->chunks.state == NET_HTTP_CHUNK_MALFORMED)
+		framing->keep_alive = 0;
+}
+
+/*
+ * Ends an answer to HEAD with its header lines, whatever length or chunks they
+ * tell of; does nothing while the header lines are not whole.
+ */
+void
+net_http_framing_headless(
+	struct net_http_framing *framing)
+{
+	/* Only header lines that are whole say which answer this is. */
+	if (!framing->headers_done)
+		return;
+
+	/* No body follows: nothing of the length or the chunks counts. */
+	framing->chunked = 0;
+	framing->until_close = 0;
+	net_http_chunks_init(&framing->chunks);
+	framing->body_end = framing->body_start;
+	framing->done = 1;
+}
+
+/*
+ * Says how a response ended, when its connection did or its walk stopped:
+ * NET_HTTP_ENDED_WHOLE, _SHORT or _REFUSED.  A response no byte of which was
+ * walked (HTTP/2, whose stream ends with its own error) is whole.
+ */
+int
+net_http_framing_ended(
+	const struct net_http_framing *framing)
+{
+	/* Nothing was walked, so nothing is known against it. */
+	if (!framing->walked)
+		return NET_HTTP_ENDED_WHOLE;
+
+	/* Lengths that differ, or header lines that never ended, cannot be believed. */
+	if (framing->conflict)
+		return NET_HTTP_ENDED_REFUSED;
+	if (!framing->headers_done && !framing->done)
+		return NET_HTTP_ENDED_REFUSED;
+
+	/* Bytes that are no chunked body cut the body where they are. */
+	if (framing->chunks.state == NET_HTTP_CHUNK_MALFORMED)
+		return NET_HTTP_ENDED_SHORT;
+
+	/* All of it came, or only the end of the connection says where it ends. */
+	if (framing->done || framing->until_close)
+		return NET_HTTP_ENDED_WHOLE;
+
+	/* The connection ended before the body did. */
+	return NET_HTTP_ENDED_SHORT;
+}
+
+/*
+ * Walks the bytes of a response read so far (raw, from its first byte) with
+ * net_http_framing_update: the interim responses at its front are taken out
+ * of raw, and an answer to HEAD (headless) ends with its header lines.
+ * *interim_bytes counts what was taken out, across calls; more than the
+ * largest header section of it is refused.  Returns 0 or EPROTO.
+ */
+int
+net_http_frame(
+	struct net_http_framing *framing,
+	struct wb_buffer *raw,
+	size_t *interim_bytes,
+	int headless)
+{
+	const unsigned char *bytes;
+	size_t dropped;
+
+	/* A response no byte of which has come is not walked. */
+	if (raw->length == 0)
+		return 0;
+
+	/* Past each interim response; they are taken out of raw at once, afterwards. */
+	dropped = 0;
+	for (;;) {
+		bytes = raw->data;
+		if (dropped != 0)
+			bytes = raw->data + dropped;
+		net_http_framing_update(framing, bytes, raw->length - dropped);
+		if (!framing->interim)
+			break;
+		dropped += framing->body_start;
+		if (*interim_bytes + dropped > NET_HTTP_MAX_HEADERS)
+			return EPROTO;
+		net_http_framing_init(framing);
+	}
+
+	/* The final response moves to the front (with the NUL after it). */
+	if (dropped != 0) {
+		memmove(raw->data, raw->data + dropped, raw->length - dropped + 1U);
+		raw->length -= dropped;
+		*interim_bytes += dropped;
+	}
+
+	/* An answer to HEAD has no body. */
+	if (headless)
+		net_http_framing_headless(framing);
+
+	/* Succeeded: the framing says how far the response goes. */
+	return 0;
+}
+
+/*
+ * Starts a walk through a chunked body at its first size line.
+ */
+void
+net_http_chunks_init(
+	struct net_http_chunks *chunks)
+{
+	/* No size read, nothing left of a chunk. */
+	memset(chunks, 0, sizeof(*chunks));
+}
+
+/*
+ * Walks a chunked body's bytes from *at, where the walk stopped, as far as the
+ * length bytes of raw go: each size line, the chunk's bytes and the end of
+ * their line, then, after the zero chunk, the trailers and the empty line that
+ * ends the response (the state is then NET_HTTP_CHUNK_DONE, and *at is past
+ * it).  The chunks' bytes are appended to out (NULL: they are only walked).
+ * Bytes that are no chunked body stop the walk for good, with the state
+ * NET_HTTP_CHUNK_MALFORMED.  Returns 0, or ENOMEM.
+ */
+int
+net_http_chunks_walk(
+	struct net_http_chunks *chunks,
+	const unsigned char *raw,
+	size_t length,
+	size_t *at,
+	struct wb_buffer *out)
+{
+	size_t take;
+	int digit;
+	int c;
+	int error;
+
+	/* Each byte from where the walk stopped, until the response ends or cannot be one. */
+	while (*at < length && chunks->state != NET_HTTP_CHUNK_DONE && chunks->state != NET_HTTP_CHUNK_MALFORMED) {
+		/* The chunk's bytes, as many as have come, all at once. */
+		if (chunks->state == NET_HTTP_CHUNK_DATA) {
+			take = length - *at;
+			if (take > chunks->left)
+				take = chunks->left;
+			if (out != NULL) {
+				error = wb_buffer_append(out, raw + *at, take);
+				if (error != 0)
+					return error;
+			}
+			*at += take;
+			chunks->left -= take;
+			if (chunks->left == 0) {
+				chunks->state = NET_HTTP_CHUNK_TAIL;
+				chunks->line = 0;
+			}
+			continue;
+		}
+
+		/* Every other step reads a byte. */
+		c = raw[*at];
+
+		/* The digits of the size; what follows them is the rest of the line. */
+		if (chunks->state == NET_HTTP_CHUNK_SIZE) {
+			digit = http_hex_digit(c);
+			if (digit < 0) {
+				chunks->state = NET_HTTP_CHUNK_LINE;
+				if (!chunks->digits)
+					chunks->state = NET_HTTP_CHUNK_MALFORMED;
+				continue;
+			}
+
+			/* A size past the largest response, or a line too long, is refused before the size can wrap. */
+			chunks->line++;
+			if (chunks->left > NET_HTTP_MAX_RESPONSE / 16U || chunks->line > HTTP_CHUNK_LINE_MAX) {
+				chunks->state = NET_HTTP_CHUNK_MALFORMED;
+				continue;
+			}
+			chunks->left = chunks->left * 16U + (size_t)digit;
+			chunks->digits = 1;
+			(*at)++;
+			continue;
+		}
+
+		/* The rest of the size line: spaces, or an extension, then its LF; a size of 0 is the last chunk. */
+		if (chunks->state == NET_HTTP_CHUNK_LINE) {
+			chunks->line++;
+			if (chunks->line > HTTP_CHUNK_LINE_MAX) {
+				chunks->state = NET_HTTP_CHUNK_MALFORMED;
+				continue;
+			}
+			if (c == '\n') {
+				chunks->state = NET_HTTP_CHUNK_DATA;
+				if (chunks->left == 0) {
+					chunks->state = NET_HTTP_CHUNK_TRAILER;
+					chunks->line = 0;
+					chunks->blank = 1;
+				}
+			} else if (c == ';') {
+				chunks->extension = 1;
+			} else if (!chunks->extension && c != ' ' && c != '\t' && c != '\r') {
+				chunks->state = NET_HTTP_CHUNK_MALFORMED;
+			}
+			(*at)++;
+			continue;
+		}
+
+		/* After the chunk's bytes, CR LF or LF and nothing else; then the next size line. */
+		if (chunks->state == NET_HTTP_CHUNK_TAIL) {
+			if (c == '\n') {
+				chunks->state = NET_HTTP_CHUNK_SIZE;
+				chunks->digits = 0;
+				chunks->extension = 0;
+				chunks->line = 0;
+			} else if (c == '\r' && chunks->line == 0) {
+				chunks->line = 1;
+			} else {
+				chunks->state = NET_HTTP_CHUNK_MALFORMED;
+			}
+			(*at)++;
+			continue;
+		}
+
+		/* The trailers, which are not used, within the size of a header section; the empty line ends the response. */
+		chunks->line++;
+		if (chunks->line > NET_HTTP_MAX_HEADERS) {
+			chunks->state = NET_HTTP_CHUNK_MALFORMED;
+			continue;
+		}
+		if (c == '\n') {
+			if (chunks->blank)
+				chunks->state = NET_HTTP_CHUNK_DONE;
+			chunks->blank = 1;
+		} else if (c != '\r') {
+			chunks->blank = 0;
+		}
+		(*at)++;
+	}
+
+	/* Succeeded: the walk has gone as far as the bytes. */
+	return 0;
+}
+
+/* The value of a hexadecimal digit, or -1 for any other byte. */
+static int
+http_hex_digit(
+	int c)
+{
+	/* A decimal digit, or a letter from a to f in either case. */
+	if (c >= '0' && c <= '9')
+		return c - '0';
+	if ((c | 0x20) >= 'a' && (c | 0x20) <= 'f')
+		return (c | 0x20) - 'a' + 10;
+
+	/* Not a digit. */
+	return -1;
+}
+
+/* Fetches a URL and follows its redirects, asking check (with rules; NULL for none) of each next one. */
+static int
+http_follow(
+	struct net_cookie_jar *jar,
+	const char *url_text,
+	const struct net_send *send,
+	int (*check)(const char *rules, const struct net_url *next),
+	const char *rules,
+	struct net_response *response)
+{
+	struct net_send again;
+	const struct net_send *current;
+	struct net_url url;
+	struct net_url next;
+	struct wb_buffer location;
+	struct wb_buffer stopped;
+	char *kept_lines;
+	int redirects;
+	int is_web;
+	int redirected;
+	int same;
+	int error;
+
+	/* The URL (and no TLS failure yet: the empty response has no reason). */
+	net_response_init(response);
+	error = net_url_parse(url_text, strlen(url_text), NULL, &url);
+	if (error != 0)
+		return error;
+
+	/* A request that sends no cookies leaves the jar out. */
+	if (send != NULL && send->credentials == NET_CREDENTIALS_OMIT)
+		jar = NULL;
+
+	/* Each request, then the next one a redirect names. */
+	wb_buffer_init(&location);
+	wb_buffer_init(&stopped);
+	kept_lines = NULL;
+	current = send;
+	for (redirects = 0;; redirects++) {
+		/* Only http and https. */
+		is_web = net_http_is_web(url.scheme);
+		if (!is_web) {
+			error = EPROTONOSUPPORT;
+			break;
+		}
+
+		/* The request and its response. */
+		wb_buffer_clear(&location);
+		error = http_request(jar, &url, current, response, &location);
+		if (error != 0)
+			break;
+
+		/* A redirect with a place to go is followed, unless the request takes it as its response; anything else is the response. */
+		redirected = net_http_is_redirect(response->status);
+		if (!redirected || location.length == 0 || (current != NULL && current->redirect == NET_REDIRECT_MANUAL))
+			break;
+		if (redirects == NET_HTTP_REDIRECTS) {
+			error = ELOOP;
+			break;
+		}
+
+		/* The method after a redirect. */
+		if (current != NULL && (response->status == 303 || ((response->status == 301 || response->status == 302)
+		    && current->method != NULL && strcmp(current->method, "POST") == 0))) {
+			/* The header lines that described the body go with it, from a copy of them. */
+			if (current->headers != NULL && kept_lines == NULL) {
+				kept_lines = strdup(current->headers);
+				if (kept_lines == NULL) {
+					error = ENOMEM;
+					break;
+				}
+				net_http_drop_body_headers(kept_lines);
+			}
+			again = *current;
+			again.method = NULL;
+			again.headers = kept_lines;
+			again.body = NULL;
+			again.body_length = 0;
+			again.once = 0;
+			current = &again;
+		}
+
+		/* The next URL, resolved against this one. */
+		error = net_url_parse(wb_buffer_string(&location), location.length, &url, &next);
+		if (error != 0)
+			break;
+
+		/* It is asked of the rules before anything goes to it; a refused one ends the fetch. */
+		if (check != NULL && rules != NULL && check(rules, &next)) {
+			error = net_url_serialize(&next, 0, &stopped);
+			net_url_release(&next);
+			if (error == 0)
+				error = EPERM;
+			break;
+		}
+
+		/* A hop to another origin is counted: a CORS fetch that left its origin stays one. */
+		if (!net_url_same_origin(&url, &next))
+			response->origin_changes++;
+		if (current != NULL && current->credentials == NET_CREDENTIALS_SAME_ORIGIN && !net_url_same_origin(&url, &next))
+			jar = NULL;
+
+		/* Its origin is told to no other origin it is redirected to. */
+		if (current != NULL && current->origin != NULL) {
+			same = net_url_same_origin(&url, &next);
+			if (!same) {
+				again = *current;
+				again.origin = "null";
+				current = &again;
+			}
+		}
+		net_url_release(&url);
+		url = next;
+	}
+
+	/* The final URL, which relative URLs in the page resolve against. */
+	if (error == 0)
+		error = net_url_serialize(&url, 0, &response->url);
+	net_url_release(&url);
+	wb_buffer_release(&location);
+	free(kept_lines);
+	if (error != 0) {
+		net_response_release(response);
+
+		/* A refused redirect leaves only the URL it was going to. */
+		if (error == EPERM && stopped.length != 0) {
+			net_response_init(response);
+			response->url = stopped;
+			wb_buffer_init(&stopped);
+		}
+		wb_buffer_release(&stopped);
+		return error;
+	}
+
+	/* Succeeded: the response is there. */
+	return 0;
 }
 
 /*
@@ -1336,13 +1665,19 @@ http_request(
 	struct wb_buffer *location)
 {
 	struct http_connection connection;
+	struct net_http_framing framing;
 	struct wb_buffer request;
 	struct wb_buffer raw;
 	struct wb_buffer url_text;
 	const char *method;
 	const unsigned char *body;
 	size_t body_length;
+	size_t interim_bytes;
 	long number;
+	int kind;
+	int headless;
+	int differs;
+	int ended;
 	int recording;
 	int replaying;
 	int is_https;
@@ -1352,7 +1687,10 @@ http_request(
 	wb_buffer_init(&request);
 	wb_buffer_init(&raw);
 	wb_buffer_init(&url_text);
-	error = net_http_request_text_send(jar, url, &request, 0, NULL, send != NULL ? NET_FETCH_SCRIPT_API : http_fetch_kind, send);
+	kind = http_fetch_kind;
+	if (send != NULL && !send->keep_kind)
+		kind = NET_FETCH_SCRIPT_API;
+	error = net_http_request_text_send(jar, url, &request, 0, NULL, kind, send);
 	if (error != 0) {
 		wb_buffer_release(&request);
 		return error;
@@ -1412,9 +1750,26 @@ http_request(
 	/* The request was sent. */
 	wb_buffer_release(&request);
 
+	/* The response walked as the loader walks it: interim answers dropped, an answer to HEAD ended with its header lines. */
+	headless = 0;
+	if (method != NULL) {
+		differs = strcmp(method, "HEAD");
+		if (differs == 0)
+			headless = 1;
+	}
+	net_http_framing_init(&framing);
+	interim_bytes = 0;
+	if (error == 0)
+		error = net_http_frame(&framing, &raw, &interim_bytes, headless);
+
 	/* The bytes of the response, kept before they are parsed. */
 	if (error == 0 && recording)
 		number = net_record_exchange(method, wb_buffer_string(&url_text), body, body_length, &raw);
+
+	/* A response that cannot be believed is not parsed. */
+	ended = net_http_framing_ended(&framing);
+	if (error == 0 && ended == NET_HTTP_ENDED_REFUSED)
+		error = EPROTO;
 
 	/* The response. */
 	if (error == 0)
@@ -1430,6 +1785,10 @@ http_request(
 		net_record_body(number, wb_buffer_string(&url_text), response);
 	wb_buffer_release(&url_text);
 	wb_stats_add(WB_STAT_NET_BODY_BYTES, (int64_t)response->body.length);
+
+	/* A body that is not whole is of use only for a document or media, shown and played as far as it came. */
+	if (ended == NET_HTTP_ENDED_SHORT && kind != NET_FETCH_DOCUMENT && kind != NET_FETCH_MEDIA)
+		return ECONNABORTED;
 
 	/* Succeeded: the response is read. */
 	return 0;
@@ -1716,9 +2075,17 @@ net_http_parse_response(
 	size_t body_length;
 	int error;
 
-	/* The status line: HTTP/1.x, a space, the three digits. */
+	/* Nothing is left of a response parsed into it before (a redirect's): neither its body nor what its headers said. */
+	wb_buffer_clear(&response->content_type);
+	wb_buffer_clear(&response->body);
+	wb_buffer_clear(&response->etag);
 	wb_buffer_clear(&response->headers);
+	response->max_age = -1;
+	response->no_store = 0;
+	response->no_cache = 0;
 	response->undecoded = 0;
+
+	/* The status line: HTTP/1.x, a space, the three digits. */
 	text = (const char *)raw->data;
 	error = http_status_line(text, raw->length, &response->status, &line);
 	if (error != 0)
@@ -1762,7 +2129,7 @@ net_http_parse_response(
 	if (headers.chunked) {
 		error = http_dechunk(body, body_length, &response->body);
 	} else {
-		if (headers.has_length && headers.content_length < body_length)
+		if (headers.has_length && !headers.transfer && headers.content_length < body_length)
 			body_length = headers.content_length;
 		error = wb_buffer_append(&response->body, body, body_length);
 	}
@@ -1844,7 +2211,9 @@ net_http_parse_head(
 		head->coding = NET_HTTP_CODING_GZIP;
 	if (read.encoding == HTTP_ENCODING_DEFLATE)
 		head->coding = NET_HTTP_CODING_DEFLATE;
-	head->has_length = read.has_length;
+	head->has_length = 0;
+	if (read.has_length && !read.transfer)
+		head->has_length = 1;
 	head->length = read.content_length;
 
 	/* The header lines go to the caller. */
@@ -1962,6 +2331,7 @@ net_http_peek_caching(
 	struct net_http_caching *caching)
 {
 	struct net_response control;
+	struct http_headers facts;
 	const char *text;
 	const char *line;
 	const char *limit;
@@ -1987,9 +2357,10 @@ net_http_peek_caching(
 		return EINVAL;
 	caching->status = (text[9] - '0') * 100 + (text[10] - '0') * 10 + (text[11] - '0');
 
-	/* Cache-Control is read as the parse reads it. */
+	/* Cache-Control, and where the response ends, are read as the parse reads them. */
 	memset(&control, 0, sizeof(control));
 	control.max_age = -1;
+	memset(&facts, 0, sizeof(facts));
 
 	/* Each header line after the status line, up to the empty line. */
 	limit = text + length;
@@ -2017,11 +2388,7 @@ net_http_peek_caching(
 			caching->etag = value_length != 0;
 
 		/* The length of the body. */
-		found = http_header_value(line, line_length, "content-length", &value, &value_length);
-		if (found) {
-			caching->has_length = 1;
-			caching->length = (size_t)strtoul(value, NULL, 10);
-		}
+		http_frame_line(line, line_length, &facts);
 
 		/* A Vary that names * among its names. */
 		found = http_header_value(line, line_length, "vary", &value, &value_length);
@@ -2042,9 +2409,239 @@ net_http_peek_caching(
 	}
 
 	/* Succeeded: what the header lines say. */
+	if (facts.has_length && !facts.transfer) {
+		caching->has_length = 1;
+		caching->length = facts.content_length;
+	}
 	caching->max_age = control.max_age;
 	caching->no_store = control.no_store;
 	caching->no_cache = control.no_cache;
+	return 0;
+}
+
+/*
+ * Reads what a header line (without its CR LF) says of where the response
+ * ends: Content-Length, Transfer-Encoding and Connection.  Every reader of a
+ * response's header lines goes through here.
+ */
+static void
+http_frame_line(
+	const char *line,
+	size_t length,
+	struct http_headers *headers)
+{
+	const char *value;
+	size_t value_length;
+	int found;
+	int closes;
+
+	/* The length of the body. */
+	found = http_header_value(line, length, "content-length", &value, &value_length);
+	if (found)
+		http_number_list(value, value_length, headers);
+
+	/* The coding of the transfer. */
+	found = http_header_value(line, length, "transfer-encoding", &value, &value_length);
+	if (found) {
+		headers->transfer = 1;
+		http_last_token(value, value_length, headers);
+	}
+
+	/* Whether the server closes the connection after this response. */
+	found = http_header_value(line, length, "connection", &value, &value_length);
+	if (found) {
+		closes = http_has_token(value, value_length, "close");
+		if (closes)
+			headers->close = 1;
+	}
+}
+
+/*
+ * Takes the next member of a comma-separated value from *at, without the
+ * spaces around it (it may be empty); 0 when there is no more.
+ */
+static int
+http_list_member(
+	const char *value,
+	size_t length,
+	size_t *at,
+	const char **member,
+	size_t *member_length)
+{
+	size_t start;
+	size_t end;
+
+	/* Past the last member. */
+	if (*at > length)
+		return 0;
+
+	/* Up to the next comma. */
+	start = *at;
+	end = start;
+	while (end < length && value[end] != ',')
+		end++;
+	*at = end + 1U;
+
+	/* Without the spaces around it. */
+	while (start < end && (value[start] == ' ' || value[start] == '\t'))
+		start++;
+	while (end > start && (value[end - 1U] == ' ' || value[end - 1U] == '\t'))
+		end--;
+	*member = value + start;
+	*member_length = end - start;
+	return 1;
+}
+
+/*
+ * Reads a Content-Length line's value: a list of numbers, which must all be
+ * the same as each other and as those of the other lines (else conflict).  A
+ * line with a member that is no number says nothing.  A number past the
+ * largest response is held at one past it, so that nothing added to it wraps.
+ */
+static void
+http_number_list(
+	const char *value,
+	size_t length,
+	struct http_headers *headers)
+{
+	const char *member;
+	size_t member_length;
+	size_t at;
+	size_t index;
+	size_t number;
+	int more;
+
+	/* Every member is digits, and at least one of them. */
+	at = 0;
+	for (;;) {
+		more = http_list_member(value, length, &at, &member, &member_length);
+		if (!more)
+			break;
+		if (member_length == 0)
+			return;
+		for (index = 0; index < member_length; index++) {
+			if (member[index] < '0' || member[index] > '9')
+				return;
+		}
+	}
+
+	/* Each number against the one already told. */
+	at = 0;
+	for (;;) {
+		more = http_list_member(value, length, &at, &member, &member_length);
+		if (!more)
+			break;
+		number = 0;
+		for (index = 0; index < member_length; index++) {
+			number = number * 10U + (size_t)(member[index] - '0');
+			if (number > NET_HTTP_MAX_RESPONSE)
+				number = NET_HTTP_MAX_RESPONSE + 1U;
+		}
+		if (!headers->has_length) {
+			headers->content_length = number;
+			headers->has_length = 1;
+		} else if (number != headers->content_length) {
+			headers->conflict = 1;
+		}
+	}
+}
+
+/* Reads a Transfer-Encoding line's value: the last coding named, in all the lines, says whether the body is chunked. */
+static void
+http_last_token(
+	const char *value,
+	size_t length,
+	struct http_headers *headers)
+{
+	const char *member;
+	size_t member_length;
+	size_t at;
+	int more;
+	int differs;
+
+	/* Each coding, in their order. */
+	at = 0;
+	for (;;) {
+		more = http_list_member(value, length, &at, &member, &member_length);
+		if (!more)
+			break;
+		if (member_length == 0)
+			continue;
+		differs = 1;
+		if (member_length == 7U)
+			differs = http_case_differs(member, "chunked", 7U);
+		headers->chunked = 0;
+		if (differs == 0)
+			headers->chunked = 1;
+	}
+}
+
+/* Tells whether a comma-separated value names a token, in either case. */
+static int
+http_has_token(
+	const char *value,
+	size_t length,
+	const char *name)
+{
+	const char *member;
+	size_t member_length;
+	size_t name_length;
+	size_t at;
+	int more;
+	int differs;
+
+	/* Each member. */
+	name_length = strlen(name);
+	at = 0;
+	for (;;) {
+		more = http_list_member(value, length, &at, &member, &member_length);
+		if (!more)
+			break;
+		if (member_length != name_length)
+			continue;
+		differs = http_case_differs(member, name, name_length);
+		if (differs == 0)
+			return 1;
+	}
+
+	/* Not named. */
+	return 0;
+}
+
+/*
+ * Looks, from *scanned, for the empty line that ends a header section: a LF
+ * followed by a LF or by CR LF.  Nonzero with *end past it; else *scanned is
+ * where the next look begins.
+ */
+static int
+http_headers_end(
+	const unsigned char *raw,
+	size_t length,
+	size_t *scanned,
+	size_t *end)
+{
+	size_t at;
+
+	/* Each LF, and what follows it as far as it has come. */
+	for (at = *scanned; at < length; at++) {
+		if (raw[at] != '\n')
+			continue;
+		if (at + 1U < length && raw[at + 1U] == '\n') {
+			*end = at + 2U;
+			return 1;
+		}
+		if (at + 2U < length && raw[at + 1U] == '\r' && raw[at + 2U] == '\n') {
+			*end = at + 3U;
+			return 1;
+		}
+
+		/* The bytes that tell have not come: the next look begins at this LF. */
+		if (at + 2U >= length)
+			break;
+	}
+
+	/* Not there yet. */
+	*scanned = at;
 	return 0;
 }
 
@@ -2063,7 +2660,6 @@ http_header(
 	const char *value;
 	size_t value_length;
 	int found;
-	int differs;
 	int error;
 
 	/* Every header but the cookies (Set-Cookie and Set-Cookie2) is kept for a script, one a line. */
@@ -2084,20 +2680,8 @@ http_header(
 		error = wb_buffer_append(&response->content_type, value, value_length);
 	}
 
-	/* The length of the body. */
-	found = http_header_value(line, length, "content-length", &value, &value_length);
-	if (found) {
-		headers->has_length = 1;
-		headers->content_length = (size_t)strtoul(value, NULL, 10);
-	}
-
-	/* Chunks (the last coding named is chunked). */
-	found = http_header_value(line, length, "transfer-encoding", &value, &value_length);
-	if (found && value_length >= 7U) {
-		differs = strncmp(value + value_length - 7U, "chunked", 7);
-		if (differs == 0)
-			headers->chunked = 1;
-	}
+	/* Where the response ends. */
+	http_frame_line(line, length, headers);
 
 	/* The content coding of the body. */
 	found = http_header_value(line, length, "content-encoding", &value, &value_length);
@@ -2186,59 +2770,23 @@ http_header_value(
 	return 1;
 }
 
-/* Decodes a chunked body: each hexadecimal size line and that many bytes, up to the zero chunk. */
+/* Decodes a chunked body: the bytes of its chunks, as far as they are a chunked body. */
 static int
 http_dechunk(
 	const unsigned char *body,
 	size_t length,
 	struct wb_buffer *out)
 {
-	size_t position;
-	size_t size;
-	int digit;
-	int c;
+	struct net_http_chunks chunks;
+	size_t at;
 	int error;
 
-	/* Each chunk. */
-	position = 0;
-	while (position < length) {
-		/* The size in hexadecimal (an extension after ; is ignored), then the line's end. */
-		size = 0;
-		while (position < length) {
-			c = body[position];
-			digit = -1;
-			if (c >= '0' && c <= '9')
-				digit = c - '0';
-			if ((c | 0x20) >= 'a' && (c | 0x20) <= 'f')
-				digit = (c | 0x20) - 'a' + 10;
-			if (digit < 0)
-				break;
-			size = size * 16U + (size_t)digit;
-			position++;
-		}
-		while (position < length && body[position] != '\n')
-			position++;
-		position++;
-
-		/* The last chunk ends the body (trailers are ignored). */
-		if (size == 0)
-			break;
-
-		/* The chunk's bytes (a short chunk at the end gives what there is). */
-		if (position > length)
-			break;
-		if (size > length - position)
-			size = length - position;
-		error = wb_buffer_append(out, body + position, size);
-		if (error != 0)
-			return error;
-		position += size;
-
-		/* The CR LF after it. */
-		while (position < length && body[position] != '\n')
-			position++;
-		position++;
-	}
+	/* The walk from the first size line. */
+	net_http_chunks_init(&chunks);
+	at = 0;
+	error = net_http_chunks_walk(&chunks, body, length, &at, out);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the body is decoded. */
 	return 0;
@@ -2428,47 +2976,6 @@ http_cache_control(
 		/* The next directive. */
 		start = end;
 	}
-}
-
-/*
- * Finds a header's value among the header lines of a response's first
- * end bytes (after its status line); nonzero when found.
- */
-static int
-http_find_header(
-	const unsigned char *raw,
-	size_t end,
-	const char *name,
-	const char **value,
-	size_t *value_length)
-{
-	const char *line;
-	const char *limit;
-	const char *newline;
-	size_t line_length;
-	int found;
-
-	/* Each line after the status line. */
-	limit = (const char *)raw + end;
-	newline = memchr(raw, '\n', end);
-	if (newline == NULL)
-		return 0;
-	for (line = newline + 1; line < limit; line = newline + 1) {
-		newline = memchr(line, '\n', (size_t)(limit - line));
-		if (newline == NULL)
-			newline = limit;
-		line_length = (size_t)(newline - line);
-		if (line_length > 0 && line[line_length - 1U] == '\r')
-			line_length--;
-
-		/* The header, when this line is it. */
-		found = http_header_value(line, line_length, name, value, value_length);
-		if (found)
-			return 1;
-	}
-
-	/* The header is not there. */
-	return 0;
 }
 
 /*

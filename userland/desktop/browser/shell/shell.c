@@ -45,6 +45,7 @@
 
 #include "shell/internal.h"
 #include "shell/location.h"
+#include "shell/log.h"
 #include "../../picture/png-write.h"
 #include "../../libbrowser/base/os-error.h"
 #include "userland/desktop/portable.h"
@@ -127,7 +128,8 @@
  * the image callback, starts the drag).
  *
  * text_session is the view's text input's session when the window's text
- * input was last asked for (browser_view_text_session, ws177-p019).
+ * input was last asked for (browser_view_text_session), and
+ * text_secret says the field asked for then was a password's.
  *
  * load_failure is the reason the view gave for the last load that failed
  * (empty when it gave none), which the page that says why the start page
@@ -190,6 +192,7 @@ struct shell_state {
 	int drag_press_y;
 	int drag_asked;
 	uint64_t text_session;
+	int text_secret;
 	enum browser_fullscreen fullscreen_told;
 	int fullscreen_asked;
 	int fullscreen_leaving;
@@ -396,6 +399,16 @@ shell_run(
 	/* The words of the question about a page that does not respond, in the desktop's language. */
 	shell_prompt_catalogs(kl_app_language(program.app));
 
+	/* The script of input, when asked for; one that cannot be read is said and the program goes on without it. */
+	error = shell_autopilot_open(&program.autopilot);
+	if (error != 0) {
+		printf("ZBROWSER ERROR autopilot error=%d\n", error);
+		fflush(stdout);
+	}
+
+	/* What the lines say of the pages, settled before any is said: a script's run writes the texts whole. */
+	shell_log_open(program.autopilot != NULL);
+
 	/* The first window, with the start page. */
 	error = shell_window_create(&program, NULL, &first);
 	if (error != 0) {
@@ -416,13 +429,6 @@ shell_run(
 	}
 	if (program.latency.thread != NULL)
 		program.latency_on = 1;
-
-	/* The script of input, when asked for; one that cannot be read is said and the program goes on without it. */
-	error = shell_autopilot_open(&program.autopilot);
-	if (error != 0) {
-		printf("ZBROWSER ERROR autopilot error=%d\n", error);
-		fflush(stdout);
-	}
 
 	/* Takes the windows' events and hands them to the views, until the last window closes. */
 	shell_loop(&program);
@@ -453,6 +459,8 @@ shell_window_create(
 	struct browser_open_request request;
 	const struct shell_options *options;
 	struct shell_state *tail;
+	char url_room[SHELL_LOG_URL_ROOM];
+	const char *start_said;
 	int status;
 	int error;
 
@@ -578,7 +586,8 @@ shell_window_create(
 	if (error != 0) {
 		error = shell_open_failure(state, state->start, error);
 		if (error != 0) {
-			fprintf(stderr, "browser: cannot open %s: %s\n", state->start, wb_os_error_text(error));
+			start_said = shell_log_origin(url_room, state->start);
+			fprintf(stderr, "browser: cannot open %s: %s\n", start_said, wb_os_error_text(error));
 			shell_abandon(state);
 			return error;
 		}
@@ -1150,8 +1159,15 @@ shell_open_window(
 	struct shell_open *open;
 	struct shell_text name;
 	struct shell_text referrer;
+	char url_room[SHELL_LOG_URL_ROOM];
+	char referrer_room[SHELL_LOG_URL_ROOM];
+	char name_room[SHELL_LOG_TEXT_ROOM];
+	const char *url_said;
+	const char *name_said;
+	const char *referrer_said;
 	const char *method;
 	int failed;
+	int shown;
 
 	/* A program that is ending makes no more windows. */
 	UNUSED_PARAMETER(view);
@@ -1191,16 +1207,31 @@ shell_open_window(
 	if (!request->noopener)
 		open->source = state;
 
-	/* The line the tests read; the name and the referrer are page text, so they are escaped (a newline cannot make a line of its own). */
+	/*
+	 * The line the tests read.  Written whole, the name and the referrer are
+	 * escaped (they are page text, and a newline cannot make a line of its
+	 * own); else they are said by their lengths and the URL's cut parts.
+	 */
 	memset(&name, 0, sizeof(name));
 	memset(&referrer, 0, sizeof(referrer));
-	if (request->name != NULL)
-		(void)shell_text_percent(&name, request->name, strlen(request->name));
-	if (request->referrer != NULL)
-		(void)shell_text_percent(&referrer, request->referrer, strlen(request->referrer));
 	method = request->method != NULL ? request->method : "GET";
-	printf("ZBROWSER WINDOW open from=%u url=%s name=<%s> noopener=%d method=%s referrer=<%s>\n", state->id, request->url,
-	    name.bytes != NULL ? name.bytes : "", request->noopener, method, referrer.bytes != NULL ? referrer.bytes : "");
+	url_said = shell_log_url(url_room, request->url);
+	shown = shell_log_shown();
+	if (shown) {
+		if (request->name != NULL)
+			(void)shell_text_percent(&name, request->name, strlen(request->name));
+		if (request->referrer != NULL)
+			(void)shell_text_percent(&referrer, request->referrer, strlen(request->referrer));
+		name_said = name.bytes != NULL ? name.bytes : "";
+		referrer_said = referrer.bytes != NULL ? referrer.bytes : "";
+		printf("ZBROWSER WINDOW open from=%u url=%s name=<%s> noopener=%d method=%s referrer=<%s>\n", state->id, url_said,
+		    name_said, request->noopener, method, referrer_said);
+	} else {
+		name_said = shell_log_text(name_room, request->name);
+		referrer_said = shell_log_url(referrer_room, request->referrer);
+		printf("ZBROWSER WINDOW open from=%u url=%s name=%s noopener=%d method=%s referrer=%s\n", state->id, url_said,
+		    name_said, request->noopener, method, referrer_said);
+	}
 	fflush(stdout);
 	free(name.bytes);
 	free(referrer.bytes);
@@ -1329,6 +1360,10 @@ shell_show_state(
 {
 	const char *title;
 	const char *url;
+	char url_room[SHELL_LOG_URL_ROOM];
+	char title_room[SHELL_LOG_TEXT_ROOM];
+	const char *url_said;
+	const char *title_said;
 
 	/* The window's title: the page's, or its location (nothing before the view published its first state). */
 	title = shell_string(browser_view_title(state->view));
@@ -1336,7 +1371,9 @@ shell_show_state(
 	shell_window_title(&state->window, title);
 
 	/* The line the tests read. */
-	printf("ZBROWSER NAVIGATE path=%s title=%s\n", url, title);
+	url_said = shell_log_url(url_room, url);
+	title_said = shell_log_text(title_room, title);
+	printf("ZBROWSER NAVIGATE path=%s title=%s\n", url_said, title_said);
 	fflush(stdout);
 
 	/* The titlebar. */
@@ -1352,6 +1389,8 @@ shell_show_url(
 {
 	const char *url;
 	char *copy;
+	char url_room[SHELL_LOG_URL_ROOM];
+	const char *url_said;
 
 	/* The same location is no change. */
 	url = shell_string(browser_view_url(state->view));
@@ -1367,7 +1406,8 @@ shell_show_url(
 
 	/* The window's title (the location when the page has none), the line the tests read and the titlebar. */
 	shell_window_title(&state->window, shell_string(browser_view_title(state->view)));
-	printf("ZBROWSER URL path=%s\n", url);
+	url_said = shell_log_url(url_room, url);
+	printf("ZBROWSER URL path=%s\n", url_said);
 	fflush(stdout);
 	shell_show_titlebar(state);
 }
@@ -1473,6 +1513,8 @@ shell_input(
 	int distance_y;
 	int taken;
 	int error;
+	char room[SHELL_LOG_TEXT_ROOM];
+	const char *said;
 
 	/* While the question about a page that does not respond shows, its card takes the input, and the keys it leaves go to the shortcuts only. */
 	if (state->prompt.shown) {
@@ -1530,7 +1572,8 @@ shell_input(
 	case SHELL_EVENT_OPEN:
 		/* A later start's first URL opens here, as if typed (the window has one page); the list is freed. */
 		if (event->data != NULL && event->data[0] != '\0') {
-			printf("ZBROWSER OPEN handed=%s\n", event->data);
+			said = shell_log_text(room, event->data);
+			printf("ZBROWSER OPEN handed=%s\n", said);
 			fflush(stdout);
 			shell_follow_typed(state, event->data);
 		}
@@ -1651,38 +1694,57 @@ shell_text_input(
 	unsigned hints;
 	int purpose;
 	int wanted;
+	int secret;
 	int known;
+
+	/* Whether the focus takes text, and whether it is a password's. */
+	wanted = browser_view_text_target(state->view, caret);
+	secret = 0;
+	if (wanted == BROWSER_TEXT_TARGET_SECRET)
+		secret = 1;
 
 	/*
 	 * Another field, another page, or a composing the page ended itself (a
-	 * click put it into the value, ws177-p019): the text input is turned
+	 * click put it into the value): the text input is turned
 	 * off first, so that the input method is deactivated and drops what it
 	 * was composing, and on again below for the field that has the focus.
+	 * Around a password field it is not turned off: the content type
+	 * replaces it, with no moment in which the field is taken for an
+	 * ordinary one.
 	 */
 	session = browser_view_text_session(state->view);
 	if (session != state->text_session) {
-		kl_window_text_input(state->window.kui, 0);
+		if (!secret && !state->text_secret)
+			kl_window_text_input(state->window.kui, 0);
 		state->text_session = session;
 	}
 
-	/* On while the focus is in a field or a textarea, off otherwise. */
-	wanted = browser_view_text_target(state->view, caret);
-	kl_window_text_input(state->window.kui, wanted);
-	if (!wanted)
+	/* Off while the focus is in no field. */
+	state->text_secret = secret;
+	if (!wanted) {
+		kl_window_text_input(state->window.kui, 0);
 		return;
-
-	/* Where its caret is, for the candidates and the on-screen keyboard. */
-	kl_window_text_cursor(state->window.kui, (int)caret[0], (int)caret[1], (int)caret[2], (int)caret[3]);
+	}
 
 	/*
-	 * Its text around the caret and what it is for (ws177-p019): the
-	 * browser's purposes and hints are text-input-v3's numbers, as
-	 * libkeiland's are.
+	 * Its text around the caret and what it is for, told
+	 * before the text input is on: the browser's purposes and hints are
+	 * text-input-v3's numbers, as libkeiland's are.  A password field is
+	 * told as one even when the rest could not be read, and another field
+	 * is then told as ordinary text (not the password's of a field before).
 	 */
 	known = browser_view_text_context(state->view, text, sizeof(text), &cursor, &purpose, &hints);
-	if (!known)
-		return;
-	kl_window_text_context(state->window.kui, text, cursor, cursor, hints, (unsigned)purpose);
+	if (known) {
+		kl_window_text_context(state->window.kui, text, cursor, cursor, hints, (unsigned)purpose);
+	} else if (secret) {
+		kl_window_text_context(state->window.kui, NULL, 0U, 0U, KL_TEXT_HINT_HIDDEN | KL_TEXT_HINT_SENSITIVE, KL_TEXT_PURPOSE_PASSWORD);
+	} else {
+		kl_window_text_context(state->window.kui, NULL, 0U, 0U, 0U, KL_TEXT_PURPOSE_NORMAL);
+	}
+
+	/* Where its caret is, for the candidates and the on-screen keyboard, and on. */
+	kl_window_text_cursor(state->window.kui, (int)caret[0], (int)caret[1], (int)caret[2], (int)caret[3]);
+	kl_window_text_input(state->window.kui, 1);
 }
 
 /*
@@ -1974,11 +2036,14 @@ shell_follow(
 	const char *target)
 {
 	int error;
+	char url_room[SHELL_LOG_URL_ROOM];
+	const char *said;
 
 	/* The view's navigation; a location that does not resolve is reported here. */
 	error = browser_view_follow(state->view, target);
 	if (error == EINVAL) {
-		printf("ZBROWSER ERROR follow target=%s error=%s\n", target, wb_os_error_text(error));
+		said = shell_log_url(url_room, target);
+		printf("ZBROWSER ERROR follow target=%s error=%s\n", said, wb_os_error_text(error));
 		fflush(stdout);
 	}
 }
@@ -1998,15 +2063,20 @@ shell_follow_typed(
 	char location[SHELL_LOCATION_OUT_MAX];
 	enum shell_typed_kind kind;
 	int error;
+	char url_room[SHELL_LOG_URL_ROOM];
+	char room[SHELL_LOG_TEXT_ROOM];
+	const char *said;
 
 	/* What was typed, as an absolute location. */
 	error = shell_location_typed(typed, state->search, location, sizeof(location), &kind);
 	if (error != 0) {
-		printf("ZBROWSER ERROR location typed=%s error=%s\n", typed, wb_os_error_text(error));
+		said = shell_log_text(room, typed);
+		printf("ZBROWSER ERROR location typed=%s error=%s\n", said, wb_os_error_text(error));
 		fflush(stdout);
 		return;
 	}
-	printf("ZBROWSER location typed=%s url=%s\n", shell_location_kind_name(kind), location);
+	said = shell_log_url(url_room, location);
+	printf("ZBROWSER location typed=%s url=%s\n", shell_location_kind_name(kind), said);
 	fflush(stdout);
 	shell_follow(state, location);
 }
@@ -2519,16 +2589,24 @@ shell_load(
 {
 	struct shell_state *shell;
 	int failed;
+	char url_room[SHELL_LOG_URL_ROOM];
+	const char *url_said;
 
 	/* The line the tests read. */
 	UNUSED_PARAMETER(view);
 	shell = context;
-	if (state == BROWSER_LOAD_STARTED)
-		printf("ZBROWSER LOADING url=%s\n", url);
-	if (state == BROWSER_LOAD_STOPPED)
-		printf("ZBROWSER STOPPED url=%s\n", url);
-	if (state == BROWSER_LOAD_FAILED)
-		printf("ZBROWSER ERROR load path=%s error=%s tls=%s\n", url, wb_os_error_text(error), reason);
+	if (state == BROWSER_LOAD_STARTED) {
+		url_said = shell_log_url(url_room, url);
+		printf("ZBROWSER LOADING url=%s\n", url_said);
+	}
+	if (state == BROWSER_LOAD_STOPPED) {
+		url_said = shell_log_url(url_room, url);
+		printf("ZBROWSER STOPPED url=%s\n", url_said);
+	}
+	if (state == BROWSER_LOAD_FAILED) {
+		url_said = shell_log_origin(url_room, url);
+		printf("ZBROWSER ERROR load path=%s error=%s tls=%s\n", url_said, wb_os_error_text(error), reason);
+	}
 	fflush(stdout);
 
 	/* The script of input, which may wait for the load to end (in the window it is for). */
@@ -2571,17 +2649,25 @@ shell_link(
 	struct browser_view *view,
 	const char *href)
 {
+	char url_room[SHELL_LOG_URL_ROOM];
+	const char *said;
+
 	/* The line the tests read. */
 	UNUSED_PARAMETER(context);
 	UNUSED_PARAMETER(view);
-	printf("ZBROWSER LINK href=%s\n", href);
+	said = shell_log_url(url_room, href);
+	printf("ZBROWSER LINK href=%s\n", said);
 	fflush(stdout);
 
 	/* The view follows it. */
 	return BROWSER_POLICY_ALLOW;
 }
 
-/* The view's callback: a page's console line, as a CONSOLE line of the diagnostic interface. */
+/*
+ * The view's callback: a page's console line, as a CONSOLE line of the
+ * diagnostic interface; where the lines hide the texts, its kind of error,
+ * place and length alone.
+ */
 static void
 shell_console(
 	void *context,
@@ -2591,14 +2677,27 @@ shell_console(
 	size_t length)
 {
 	struct shell_state *shell;
+	char room[SHELL_LOG_CONSOLE_ROOM];
+	const char *said;
+	int said_length;
+	int shown;
 
-	/* The level's number and the text (the line of another window than the first names the window). */
+	/* What is said of the text. */
 	UNUSED_PARAMETER(view);
 	shell = context;
+	said = text;
+	said_length = (int)length;
+	shown = shell_log_shown();
+	if (!shown) {
+		said = shell_log_console(room, text, length);
+		said_length = (int)strlen(said);
+	}
+
+	/* The level's number and the text (the line of another window than the first names the window). */
 	if (shell->id == 0U) {
-		printf("ZBROWSER CONSOLE level=%d %.*s\n", level, (int)length, text);
+		printf("ZBROWSER CONSOLE level=%d %.*s\n", level, said_length, said);
 	} else {
-		printf("ZBROWSER CONSOLE level=%d window=%u %.*s\n", level, shell->id, (int)length, text);
+		printf("ZBROWSER CONSOLE level=%d window=%u %.*s\n", level, shell->id, said_length, said);
 	}
 	fflush(stdout);
 
@@ -2916,6 +3015,8 @@ shell_drag_image(
 	int fitted_height;
 	uint32_t serial;
 	int error;
+	char url_room[SHELL_LOG_URL_ROOM];
+	const char *url_said;
 
 	/* The picture, filled in later, and the source's URL as both text types when it has one. */
 	data[0].type = "image/png";
@@ -2962,8 +3063,9 @@ shell_drag_image(
 	free(png);
 
 	/* The log line the tests read; the drag goes on. */
+	url_said = shell_log_url(url_room, shell_string(image->url));
 	printf("ZBROWSER DND drag image size=%dx%d bytes=%lu url=%s errno=%d\n", image->width, image->height, (unsigned long)size,
-	    shell_string(image->url), error);
+	    url_said, error);
 	fflush(stdout);
 }
 

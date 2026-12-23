@@ -19,9 +19,8 @@
  * An instruction is written in this order: the prefix words data16, addr32 and
  * a segment register as they were written, a repeat prefix, a segment override,
  * the address-size prefix, the operand-size prefix, the mandatory prefix of an
- * SSE instruction, the REX prefix, the opcode, the ModRM byte, the SIB byte, the
- * displacement and the immediate.  The LOCK prefix is before all of them or just
- * before the REX prefix (x64_lock_first).
+ * SSE instruction, the LOCK prefix, the REX prefix, the opcode, the ModRM byte,
+ * the SIB byte, the displacement and the immediate.
  *
  * A form is chosen by trying the forms of the mnemonic in table order and
  * taking the first whose operands accept what was written; the forms of a
@@ -33,9 +32,9 @@
  * operation takes a 32-bit immediate only from -2^31 to 2^31-1.
  *
  * A mnemonic written without its size letter takes the size of its general
- * register operand and the shortest encoding of all.  Some of those are in a
- * table of their own (x64_short_forms), which an instruction spelled as the
- * compiler spells it does not use.
+ * register operand.  The shorter encodings are in a table of their own
+ * (x64_short_forms), which is searched first, so that every spelling of an
+ * instruction takes its shortest encoding.
  *
  * A field that holds a symbol is left as zeros with a fixup.  The fixup of a
  * PC-relative field carries the distance from the field to the end of the
@@ -1157,6 +1156,25 @@ static const struct x64_form x64_forms[] = {
 	{ "movaps", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x28, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "movaps", 2, { X64F_XMM, X64F_XMM_M128, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x29, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
 
+	/* Values referenced: [SDM2] Vol.2 MOVUPS, MOVUPD, MOVAPD and MOVDQA instruction pages, Opcode tables (0F 10/11, 66 0F 10/11, 66 0F 28/29, 66 0F 6F/7F). */
+	{ "movups", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x10, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movups", 2, { X64F_XMM, X64F_XMM_M128, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x11, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+	{ "movupd", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x10, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movupd", 2, { X64F_XMM, X64F_XMM_M128, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x11, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+	{ "movapd", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x28, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movapd", 2, { X64F_XMM, X64F_XMM_M128, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x29, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+	{ "movdqa", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x6F, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movdqa", 2, { X64F_XMM, X64F_XMM_M128, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x7F, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+
+	/*
+	 * Values referenced: [SDM2] Vol.2 MOVD/MOVQ instruction page (66 0F 6E /r and 66 0F 7E /r; with REX.W the operand is
+	 * 64 bits).  The 32-bit forms come first, so that a memory operand is 32 bits wide.
+	 */
+	{ "movd", 2, { X64F_RM32, X64F_XMM, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x6E, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movd", 2, { X64F_RM64, X64F_XMM, X64F_NONE }, 0, 0x66, 1, 2, { 0x0F, 0x6E, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "movd", 2, { X64F_XMM, X64F_RM32, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x7E, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+	{ "movd", 2, { X64F_XMM, X64F_RM64, X64F_NONE }, 0, 0x66, 1, 2, { 0x0F, 0x7E, 0x00 }, X64_MODRM_REG, 0, 1, -1 },
+
 	/* Values referenced: [SDM2] Vol.2 ADDSS/ADDSD, SUBSS/SUBSD, MULSS/MULSD, DIVSS/DIVSD instruction pages, Opcode tables (0F 58, 0F 5C, 0F 59, 0F 5E with F3 or F2). */
 	{ "addss", 2, { X64F_XMM_M32, X64F_XMM, X64F_NONE }, 0, 0xF3, 0, 2, { 0x0F, 0x58, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "addsd", 2, { X64F_XMM_M64, X64F_XMM, X64F_NONE }, 0, 0xF2, 0, 2, { 0x0F, 0x58, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
@@ -1174,6 +1192,15 @@ static const struct x64_form x64_forms[] = {
 	{ "ucomiss", 2, { X64F_XMM_M32, X64F_XMM, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x2E, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "ucomisd", 2, { X64F_XMM_M64, X64F_XMM, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x2E, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 	{ "xorps", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x57, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+
+	/* Values referenced: [SDM2] Vol.2 ANDPS, ANDPD, ANDNPS, ANDNPD, ORPS, ORPD and XORPD instruction pages, Opcode tables (0F 54, 0F 55, 0F 56, 66 0F 57). */
+	{ "andps", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x54, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "andpd", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x54, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "andnps", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x55, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "andnpd", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x55, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "orps", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x00, 0, 2, { 0x0F, 0x56, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "orpd", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x56, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
+	{ "xorpd", 2, { X64F_XMM_M128, X64F_XMM, X64F_NONE }, 0, 0x66, 0, 2, { 0x0F, 0x57, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
 
 	/* Values referenced: [SDM2] Vol.2 CVTSI2SS, CVTSI2SD, CVTTSS2SI, CVTTSD2SI, CVTSS2SD, CVTSD2SS instruction pages, Opcode tables (F3/F2 0F 2A, F3/F2 0F 2C, F3 0F 5A, F2 0F 5A). */
 	{ "cvtsi2ssl", 2, { X64F_RM32, X64F_XMM, X64F_NONE }, 0, 0xF3, 0, 2, { 0x0F, 0x2A, 0x00 }, X64_MODRM_REG, 1, 0, -1 },
@@ -1249,9 +1276,8 @@ static const struct x64_form x64_vex_forms[] = {
  * exchange with the accumulator.  The 8-bit immediates of the arithmetic are here once more, before the forms of the
  * accumulator, because they are shorter still.
  *
- * They are for a mnemonic without its size letter, for sal, and for a memory operand of 32-bit registers or with an
- * override of %es, %cs, %ss or %ds.  Everything else has the encoding of x64_forms, so that the length of what the
- * compiler writes does not depend on the registers in it.
+ * The table is searched before x64_forms, so every instruction has the shortest encoding, however its mnemonic is
+ * spelled.
  *
  * Values referenced: [SDM2] Vol.2 ADD, OR, AND, SUB, XOR, CMP and TEST instruction pages, Opcode tables (04 ib, 05 iw/id,
  * 0C, 0D, 24, 25, 2C, 2D, 34, 35, 3C, 3D, A8 and A9; 83 /n ib), SAL/SAR/SHL/SHR (D0 /n, D1 /n) and XCHG
@@ -1335,10 +1361,9 @@ static const struct x64_form x64_short_forms[] = {
 };
 
 /*
- * The form tables in the order they are searched.  The one at X64_SHORT_TABLE is only for the instructions that take the
- * short encodings, and the one at X64_VEX_TABLE takes a VEX prefix.
+ * The form tables in the order they are searched: the shorter encodings come first.  The one at X64_VEX_TABLE takes a
+ * VEX prefix.
  */
-#define X64_SHORT_TABLE	0
 #define X64_VEX_TABLE	2
 static const struct x64_form *const x64_form_tables[] = {
 	x64_short_forms, x64_forms, x64_vex_forms, NULL
@@ -1741,14 +1766,12 @@ static int x64_is_memory(const struct x64_asm_operand *operand);
 static int x64_is_symbolic(const struct as_expr *expr);
 static int x64_mnemonic_known(const char *mnemonic);
 static int x64_lock_allowed(const struct x64_form *form, const struct x64_asm_inst *inst);
-static int x64_lock_first(const struct x64_form *form, const struct x64_asm_inst *inst, int takes_short);
 static int x64_repeat_allowed(const struct x64_form *form);
 static const char *x64_note_prefix(struct x64_asm_inst *inst, unsigned prefix);
 static const char *x64_check_prefixes(const struct x64_form *form, const struct x64_asm_inst *inst, unsigned segment_prefix, int is_vex, int *address_prefix);
 static const struct x64_string_instruction *x64_string_lookup(const char *mnemonic, char *letter);
 static int x64_imply_string_operands(struct x64_asm_inst *inst, char *base, unsigned *segment_prefix, int *address_prefix, const char **message);
 static const char *x64_check_string_operand(const struct x64_asm_operand *operand, unsigned role);
-static int x64_has_other_address(const struct x64_asm_inst *inst);
 static const char *x64_check_addresses(const struct x64_form *form, const struct x64_asm_inst *inst);
 static unsigned x64_segment_prefix(unsigned segment);
 static int x64_is_port(const struct x64_asm_operand *operand);
@@ -1765,7 +1788,7 @@ static int x64_parse_address_registers(struct as_ctx *ctx, struct as_lexer *lex,
 static int x64_read_register_token(struct as_ctx *ctx, struct as_lexer *lex, const struct x64_register_name **entry);
 static int x64_names_equal_folded(const char *written, const char *lower);
 static int x64_name_listed(const char *name, const char *const *list);
-static const struct x64_form *x64_find_form(const struct x64_asm_inst *inst, const char *mnemonic, int takes_short, int *is_vex);
+static const struct x64_form *x64_find_form(const struct x64_asm_inst *inst, const char *mnemonic, int *is_vex);
 static const struct x64_sized_instruction *x64_sized_lookup(const char *mnemonic);
 static char x64_size_letter(const struct x64_sized_instruction *sized, const struct x64_asm_inst *inst);
 static void x64_put_vex(struct x64_encoded *out, const struct x64_form *form, unsigned rex);
@@ -1774,7 +1797,7 @@ static int x64_immediate_fits(const struct as_expr *expr, unsigned form_operand)
 static unsigned x64_hw_number(cg_reg reg);
 static int x64_emit_modrm(struct x64_encoded *out, unsigned reg_field, const struct x64_asm_operand *rm, unsigned *rex);
 static void x64_put_bytes(struct x64_encoded *out, uint64_t value, unsigned size);
-static int x64_resolve_mnemonic(const char *written, char *base, unsigned *condition, int *takes_short);
+static int x64_resolve_mnemonic(const char *written, char *base, unsigned *condition);
 static int x64_resolve_move(const char *rest, char *base, unsigned *condition);
 
 /*
@@ -1811,9 +1834,7 @@ x64_encode(
 	int address_prefix;
 	unsigned opcode_start;
 	char letter;
-	int takes_short;
 	int has_high_byte;
-	int lock_first;
 	int is_condition;
 	int is_vex;
 	int is_general;
@@ -1834,8 +1855,7 @@ x64_encode(
 
 	/* Splits a condition mnemonic such as jne into the form name j<cc> and its condition code. */
 	condition = 0;
-	takes_short = 0;
-	is_condition = x64_resolve_mnemonic(inst->mnemonic, base, &condition, &takes_short);
+	is_condition = x64_resolve_mnemonic(inst->mnemonic, base, &condition);
 	if (is_condition < 0) {
 		*message = "unknown instruction";
 		return -1;
@@ -1852,14 +1872,10 @@ x64_encode(
 	/* Goes on with the instruction whose operands are the ones a form takes. */
 	inst = &implied;
 
-	/* An address the compiler never writes goes with the short encodings, whatever the spelling of the mnemonic. */
-	if (!takes_short)
-		takes_short = x64_has_other_address(inst);
-
 	/* Finds the first form of the mnemonic that takes these operands. */
-	form = x64_find_form(inst, base, takes_short, &is_vex);
+	form = x64_find_form(inst, base, &is_vex);
 
-	/* A mnemonic without its size letter takes the letter of its operands and then the shortest encoding. */
+	/* A mnemonic without its size letter takes the letter of its operands. */
 	sized = NULL;
 	if (form == NULL)
 		sized = x64_sized_lookup(base);
@@ -1872,8 +1888,7 @@ x64_encode(
 		length = strlen(base);
 		base[length] = letter;
 		base[length + 1] = '\0';
-		takes_short = 1;
-		form = x64_find_form(inst, base, takes_short, &is_vex);
+		form = x64_find_form(inst, base, &is_vex);
 		if (form == NULL) {
 			*message = "operand combination not supported";
 			return -1;
@@ -1999,20 +2014,13 @@ x64_encode(
 		return -1;
 	}
 
-	/* Finds which end of the legacy prefixes LOCK stands at. */
-	lock_first = 0;
-	if (inst->lock)
-		lock_first = x64_lock_first(form, inst, takes_short);
-
 	/* Writes the prefix words first, as they were written. */
 	for (operand_index = 0;
 	     operand_index < inst->prefix_count;
 	     operand_index++)
 		x64_put_bytes(out, inst->prefixes[operand_index], 1);
 
-	/* Writes the prefixes in a fixed order: repeat, segment, address size, operand size, mandatory prefix, with LOCK at an end. */
-	if (lock_first)
-		x64_put_bytes(out, X64_PREFIX_LOCK, 1);
+	/* Writes the prefixes in a fixed order: repeat, segment, address size, operand size, mandatory prefix, LOCK. */
 	if (inst->rep != 0)
 		x64_put_bytes(out, inst->rep, 1);
 	if (segment_prefix != 0)
@@ -2029,7 +2037,7 @@ x64_encode(
 			x64_put_bytes(out, X64_PREFIX_OPERAND_SIZE, 1);
 		if (form->mandatory_prefix != 0)
 			x64_put_bytes(out, form->mandatory_prefix, 1);
-		if (inst->lock && !lock_first)
+		if (inst->lock)
 			x64_put_bytes(out, X64_PREFIX_LOCK, 1);
 
 		/* Writes the REX prefix, which comes after every other prefix and just before the opcode. */
@@ -2537,7 +2545,7 @@ x64_as_modifier(
 
 /*
  * Handles .code64, and .code32, .code16 and .code16gcc, which hand the instructions that follow to the i386 encoder
- * in that mode until the next .code64.
+ * in that mode until the next .code64, and .att_syntax and .intel_syntax, which the i386 encoder reads for both.
  */
 static int
 x64_as_directive(
@@ -2570,6 +2578,13 @@ x64_as_directive(
 		as_set_state(ctx, X64_MODE_SLOT, X64_MODE_LEGACY);
 		return i386_as_directive(ctx, name, lex);
 	}
+
+	/* The syntax directives are read as on i386 and change no mode: AT&T is accepted, Intel is refused. */
+	different = strcmp(name, "att_syntax");
+	if (different != 0)
+		different = strcmp(name, "intel_syntax");
+	if (different == 0)
+		return i386_as_directive(ctx, name, lex);
 
 	/* Any other directive is the core's. */
 	return 0;
@@ -2667,14 +2682,12 @@ x64_as_fill_code_at(
 /*
  * Finds the first form of a mnemonic whose operands match, or NULL.
  *
- * takes_short tells that the instruction takes the short encodings, whose table
- * is then searched first.  *is_vex tells whether the form takes a VEX prefix.
+ * *is_vex tells whether the form takes a VEX prefix.
  */
 static const struct x64_form *
 x64_find_form(
 	const struct x64_asm_inst *inst,
 	const char *mnemonic,
-	int takes_short,
 	int *is_vex)
 {
 	const struct x64_form *form;
@@ -2687,8 +2700,6 @@ x64_find_form(
 	for (table = 0;
 	     x64_form_tables[table] != NULL;
 	     table++) {
-		if (table == X64_SHORT_TABLE && !takes_short)
-			continue;
 		for (form = x64_form_tables[table];
 		     form->mnemonic != NULL;
 		     form++) {
@@ -3113,35 +3124,6 @@ x64_check_string_operand(
 
 	/* Succeeded: the operand is the one the instruction uses. */
 	return NULL;
-}
-
-/*
- * Tells whether a memory operand has 32-bit registers or an override of %es, %cs, %ss or %ds: 1 or 0.
- */
-static int
-x64_has_other_address(
-	const struct x64_asm_inst *inst)
-{
-	const struct x64_asm_operand *operand;
-	unsigned index;
-
-	/* Looks at each memory operand. */
-	for (index = 0;
-	     index < inst->operand_count;
-	     index++) {
-		operand = &inst->op[index];
-		if (operand->kind != X64_OPD_MEM)
-			continue;
-		if (operand->address_size == 4)
-			return 1;
-		if (operand->segment != 0 &&
-		    operand->segment != X64_SEGMENT_FS &&
-		    operand->segment != X64_SEGMENT_GS)
-			return 1;
-	}
-
-	/* Every address is of 64 bits, in the default segment, %fs or %gs. */
-	return 0;
 }
 
 /*
@@ -3949,15 +3931,13 @@ x64_put_bytes(
  * have), 1 for a conditional jump, set or move (base becomes "j<cc>", "set<cc>"
  * or "cmov<cc>" with the size letter that is written, and *condition the tttn
  * code), or -1 for a mnemonic that is too long or a condition that does not
- * exist.  *takes_short is set for sal, the other name of shl, whose shift by
- * one takes the short encoding.
+ * exist.
  */
 static int
 x64_resolve_mnemonic(
 	const char *written,
 	char *base,
-	unsigned *condition,
-	int *takes_short)
+	unsigned *condition)
 {
 	const struct x64_mnemonic_alias *alias;
 	char condition_name[X64_MNEMONIC_SIZE];
@@ -3967,7 +3947,6 @@ x64_resolve_mnemonic(
 	int is_plain;
 
 	/* Refuses a name that would not fit the buffer with a size letter after it. */
-	*takes_short = 0;
 	length = strlen(written);
 	if (length + 1 >= X64_MNEMONIC_SIZE)
 		return -1;
@@ -3990,7 +3969,6 @@ x64_resolve_mnemonic(
 		strcpy(base, "shl");
 		strcat(base, written + 3);
 		*condition = 0;
-		*takes_short = 1;
 		return 0;
 	}
 
@@ -4256,48 +4234,6 @@ x64_lock_allowed(
 }
 
 /*
- * Tells whether LOCK is written before the segment, address-size and operand-size prefixes (1) or after them (0).
- *
- * The order means nothing to the processor.  LOCK comes first in the
- * instructions the compiler writes for atomic operations: a mnemonic of the list
- * below with its size letter, the memory last, and no address that takes the
- * short encodings (takes_short).  Any other instruction has it last, where GNU
- * as and LLVM write it, so that hand-written code gives the bytes they give.
- */
-static int
-x64_lock_first(
-	const struct x64_form *form,
-	const struct x64_asm_inst *inst,
-	int takes_short)
-{
-	static const char *const names[] = {
-		"addb", "addw", "addl", "addq", "subb", "subw", "subl", "subq",
-		"andb", "andw", "andl", "andq", "orb", "orw", "orl", "orq",
-		"xorb", "xorw", "xorl", "xorq", "incb", "incw", "incl", "incq",
-		"decb", "decw", "decl", "decq", "xaddb", "xaddw", "xaddl", "xaddq",
-		"cmpxchgb", "cmpxchgw", "cmpxchgl", "cmpxchgq", "xchgb", "xchgw", "xchgl", "xchgq",
-		NULL
-	};
-	int is_listed;
-	int is_memory;
-
-	/* The spelling and the address are the compiler's, and the mnemonic is of the list. */
-	if (takes_short)
-		return 0;
-	is_listed = x64_name_listed(form->mnemonic, names);
-	if (!is_listed)
-		return 0;
-
-	/* The memory is the last operand: the compiler does not write xchg with the memory first. */
-	is_memory = x64_is_memory(&inst->op[inst->operand_count - 1]);
-	if (!is_memory)
-		return 0;
-
-	/* Succeeded: LOCK is the first byte. */
-	return 1;
-}
-
-/*
  * Tells whether every operand of an instruction is accepted by a form of the right mnemonic.
  */
 static int
@@ -4499,7 +4435,6 @@ x64_emit_immediate(
 	unsigned next;
 	uint32_t type;
 	int symbolic;
-	int different;
 
 	/* Takes the operand and the size of the field from the form. */
 	operand = &inst->op[form->imm_operand];
@@ -4510,15 +4445,14 @@ x64_emit_immediate(
 	/*
 	 * A branch target is always a PC-relative field with a fixup.  A call, a jump and a conditional jump may all go to
 	 * a function of another object, so each has the type that may go through the PLT, with @PLT written or not.  A
-	 * conditional jump to a place at a distance from a symbol is no jump to a function: the same distance from the PLT
-	 * entry would be another place, so the type is one that the linker cannot send there.
+	 * branch to a place at a distance from a symbol goes to no function: the same distance from the PLT entry would be
+	 * another place, so the type is one that the linker cannot send there.
 	 */
 	if (form_operand == X64F_REL32) {
 		if (operand->expr.modifier != 0 && operand->expr.modifier != X64_MODIFIER_PLT)
 			return X64_ERR_MODIFIER;
 		type = ZC_R_X86_64_PLT32;
-		different = strcmp(form->mnemonic, "j<cc>");
-		if (different == 0 && operand->expr.modifier == 0 && operand->expr.value != 0)
+		if (operand->expr.modifier == 0 && operand->expr.value != 0)
 			type = ZC_R_X86_64_PC32;
 		x64_add_fixup(body, body->length, size, 1, type, &operand->expr);
 		x64_put_bytes(body, 0, size);

@@ -113,6 +113,7 @@ static int add_linker_words(const struct ccd_options *options, struct link_comma
 static void add_path_input(struct link_command *link, const char *path);
 static void add_memory_input(struct link_command *link, const struct memory_object *memory);
 static void add_group_marker(struct link_command *link, int start);
+static void add_shared_marker(struct link_command *link);
 static void add_link_word(struct link_command *link, const char *word);
 static void add_made_link_word(struct link_command *link, const char *format, ...);
 static void print_link_line(const struct ccd_options *options, const struct link_command *link);
@@ -513,6 +514,7 @@ open_preprocessor(
 		pp_options->preprocessed = 1;
 	pp_options->pedantic = options->pedantic;
 	pp_options->pedantic_errors = options->pedantic_errors;
+	pp_options->strict_iso = options->strict_ansi;
 	pp_options->warn_newline_eof = options->warn_newline_eof;
 	pp_options->has_source_epoch = options->has_source_epoch;
 	pp_options->source_epoch = options->source_epoch;
@@ -931,6 +933,7 @@ link_all(
 	struct link_command link;
 	size_t index;
 	int warnings_are_errors;
+	int archives_only;
 	int status;
 	int result;
 
@@ -954,6 +957,13 @@ link_all(
 	status = add_link_operands(options, &link, link_objects, diag);
 	if (status != 0)
 		result = -1;
+
+	/* A -Bstatic still in force is about the command's own libraries: the ones the driver adds may be shared objects. */
+	if (options->no_default_libraries == 0) {
+		archives_only = lk_inputs_archives_only(&link.inputs);
+		if (archives_only != 0)
+			add_shared_marker(&link);
+	}
 
 	/* The OpenMP runtime comes after the operands, before the C library that it refers to. */
 	if (openmp_in_effect(options) != 0) {
@@ -1754,6 +1764,8 @@ add_link_operands(
 	size_t index;
 	size_t cursor;
 	int allow_shared;
+	int allow_shared_here;
+	int archives_only;
 	int failed;
 	int status;
 	enum ccd_language language;
@@ -1785,8 +1797,14 @@ add_link_operands(
 
 		/* A library: -l name searches the directories, -l:file names a file. */
 		if (operand->kind == CCD_OPERAND_LIBRARY) {
+			/* A -Bstatic among the linker's words before this place leaves only the archive. */
+			allow_shared_here = allow_shared;
+			archives_only = lk_inputs_archives_only(&link->inputs);
+			if (archives_only != 0)
+				allow_shared_here = 0;
+
 			found = NULL;
-			status = ccd_find_library(options, operand->text, allow_shared, &found);
+			status = ccd_find_library(options, operand->text, allow_shared_here, &found);
 			if (status != 0) {
 				zc_error(diag, NULL, "cannot find -l%s", operand->text);
 				failed = 1;
@@ -1912,6 +1930,19 @@ add_group_marker(
 		input->group_end = 1;
 		add_link_word(link, "--end-group");
 	}
+}
+
+/* Appends the marker after which shared objects may stand again. */
+static void
+add_shared_marker(
+	struct link_command *link)
+{
+	struct lk_input *input;
+
+	/* A marker is an input without a file. */
+	input = zc_vec_push(&link->inputs);
+	input->archives_only_end = 1;
+	add_link_word(link, "-Bdynamic");
 }
 
 /* Appends a word, which must live as long as the link, to the command line. */

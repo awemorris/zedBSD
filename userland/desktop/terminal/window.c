@@ -34,6 +34,8 @@
 #include "connection.h"
 #include "settings-page.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -695,6 +697,8 @@ window_text_commit(
 	const char *text)
 {
 	size_t length;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The text's bytes; while the search bar is open it is what the bar looks for. */
 	length = strlen(text);
@@ -705,8 +709,11 @@ window_text_commit(
 
 	/* Whether they fit after those typed before. */
 	if (length > sizeof(window->input) - window->input_length) {
-		printf("ZTERM IME commit dropped bytes=%u\n", (unsigned)length);
-		fflush(stdout);
+		if (!window->text_secret) {
+			printf("ZTERM IME commit dropped bytes=%u\n", (unsigned)length);
+			fflush(stdout);
+		}
+
 		return;
 	}
 
@@ -718,9 +725,12 @@ window_text_commit(
 	/* Kept for a deletion that replaces it. */
 	(void)snprintf(window->last_commit, sizeof(window->last_commit), "%s", text);
 
-	/* The log line the tests read. */
-	printf("ZTERM IME commit bytes=%u text=%s\n", (unsigned)length, text);
-	fflush(stdout);
+	/* The log line the tests read: the text only when asked for, for it may be a password asked at the far end of a connection. */
+	if (!window->text_secret) {
+		said = typed_log_text(room, text);
+		printf("ZTERM IME commit bytes=%u text=%s\n", (unsigned)length, said);
+		fflush(stdout);
+	}
 }
 
 /*
@@ -864,8 +874,11 @@ window_text_delete(
 	/* A deletion longer than the last commit is ignored. */
 	length = strlen(window->last_commit);
 	if ((size_t)before > length) {
-		printf("ZTERM IME delete ignored bytes=%u\n", (unsigned)before);
-		fflush(stdout);
+		if (!window->text_secret) {
+			printf("ZTERM IME delete ignored bytes=%u\n", (unsigned)before);
+			fflush(stdout);
+		}
+
 		return;
 	}
 
@@ -888,8 +901,10 @@ window_text_delete(
 	window->last_commit[length - (size_t)before] = '\0';
 
 	/* The log line the tests read. */
-	printf("ZTERM IME delete bytes=%u characters=%u\n", (unsigned)before, characters);
-	fflush(stdout);
+	if (!window->text_secret) {
+		printf("ZTERM IME delete bytes=%u characters=%u\n", (unsigned)before, characters);
+		fflush(stdout);
+	}
 }
 
 /* Keeps the input method's text being composed (empty when it goes) for the renderer to show at the cursor. */
@@ -898,14 +913,22 @@ window_text_preedit(
 	struct terminal_window *window,
 	const struct kl_window_event *event)
 {
+	char room[TYPED_LOG_ROOM];
+	const char *said;
+
+	/* A secret's composition is neither shown nor logged. */
+	if (window->text_secret)
+		return;
+
 	/* The text and its segment; the main loop draws them. */
 	(void)snprintf(window->preedit, sizeof(window->preedit), "%s", event->text);
 	window->preedit_begin = event->begin;
 	window->preedit_end = event->end;
 	window->preedit_changed = 1;
 
-	/* The log line the tests read. */
-	printf("ZTERM IME preedit=%s begin=%d end=%d\n", window->preedit, (int)event->begin, (int)event->end);
+	/* The log line the tests read: the text only when asked for. */
+	said = typed_log_text(room, window->preedit);
+	printf("ZTERM IME preedit=%s begin=%d end=%d\n", said, (int)event->begin, (int)event->end);
 	fflush(stdout);
 }
 

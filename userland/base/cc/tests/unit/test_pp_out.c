@@ -91,11 +91,13 @@ static void check_program_basics(void);
 static void check_program_options(void);
 static void check_program_extra_options(void);
 static void check_program_dump_options(void);
+static void check_program_response_files(void);
 static void check_program_rules(void);
 static void check_text_file(const char *relative, const char *expected);
 static void check_program_assembler(void);
 static void check_program_errors(void);
 static void check_program_traditional(void);
+static void check_program_named_variadic(void);
 
 /*
  * Fills a case with the defaults: text named main.c, no options, no
@@ -350,6 +352,7 @@ tree_setup(void)
 	tree_write("in_nested.h", "text_of_nested\n#define NEST 4\n");
 	tree_write("in_imacros.c", "MAC NEST end\n");
 	tree_write("in_zed.c", "__ZEDBSD__ __ZCC__ __ZCC_MAJOR__ __ZEDBSD_CC__ __STDC__\n");
+	tree_write("in_prefix.c", "#define JOIN_(a,b) a ## b\n#define JOIN(a,b) JOIN_(a,b)\nJOIN(__USER_LABEL_PREFIX__, name) JOIN(__REGISTER_PREFIX__, rax)\n");
 	tree_write("in_dump.c", "#define E\n#define F(a,b) a ## b\n#define G(x,...) x\n#define U 1\n#undef U\n#define H __FILE__ + 2\nE\n");
 	tree_write("in_dd.c", "#define A 1\n#undef A\n#undef Q\n#define M(a,b) \\\n   a + \\\n   b\nM(1,2)\nx\n");
 	tree_write("in_dih.h", "int h;\n");
@@ -1377,6 +1380,39 @@ check_program_options(void)
 }
 
 /*
+ * Checks the @file arguments of the cpp program: options, their arguments and operands, a file in a file, and the ones that cannot be used.
+ */
+static void
+check_program_response_files(void)
+{
+	/* The options and the input come from the file, and an option of a file in the file. */
+	tree_write("rf_all", "-P '-DX=a b'\n@rf_target in_define.c\n");
+	tree_write("rf_target", "-target x86_64");
+	tree_write("rf_output", "out_rf2.i");
+	tree_write("rf_define", "in_define.c");
+	expect_program("", "@rf_all out_rf1.i", 0, "out_rf1.i", "a b 1 __aarch64__\n");
+
+	/* The argument of an option and an operand behind -- are read too. */
+	expect_program("", "-P -target x86_64 -DX=3 -o @rf_output -- @rf_define", 0, "out_rf2.i", "3 1 __aarch64__\n");
+
+	/* The names of the files of a rule live as long as the run. */
+	tree_write("rf_rule", "-P -MD -MF out_rf3.d -MT rule in_define.c out_rf3.i");
+	tree_write("out_rf3.d", "<not written>\n");
+	expect_program("", "@rf_rule", 0, "out_rf3.i", NULL);
+	check_text_file("out_rf3.d", "rule: in_define.c\n");
+
+	/* A file that is not there is an operand of that name, which cannot be read; one of that name that is there is the input. */
+	expect_program("", "-P @rf_none out_rf4.i", 1, "out_rf4.i", "<not written>\n");
+	tree_write("@rf_text", "int at;\n");
+	expect_program("", "-P @rf_text out_rf5.i", 0, "out_rf5.i", "int at;\n");
+
+	/* One that names itself, and a directory, are usage errors, and nothing is written. */
+	tree_write("rf_self", "@rf_self");
+	expect_program("", "-P @rf_self in_define.c out_rf6.i", 2, "out_rf6.i", "<not written>\n");
+	expect_program("", "-P @. in_define.c out_rf7.i", 2, "out_rf7.i", "<not written>\n");
+}
+
+/*
  * Checks that an unusable SOURCE_DATE_EPOCH is ignored: the run succeeds and the date is not the epoch's.
  */
 static void
@@ -1423,6 +1459,10 @@ check_program_extra_options(void)
 	expect_program("", "-P in_zed.c out_u1.i", 0, "out_u1.i", "1 1 0 1 1\n");
 	expect_program("", "-P -undef in_zed.c out_u2.i", 0, "out_u2.i", "__ZEDBSD__ __ZCC__ __ZCC_MAJOR__ __ZEDBSD_CC__ 1\n");
 	expect_program("", "-P -undef -std=c99 in_stdver.c out_u3.i", 0, "out_u3.i", "199901L\n");
+
+	/* The prefixes of symbol and register names are empty on ELF, and -undef leaves them out. */
+	expect_program("", "-P in_prefix.c out_u4.i", 0, "out_u4.i", "name rax\n");
+	expect_program("", "-P -undef in_prefix.c out_u5.i", 0, "out_u5.i", "__USER_LABEL_PREFIX__name __REGISTER_PREFIX__rax\n");
 
 	/* -dM writes the macros defined at the end in place of the text. */
 	expect_program("", "-undef -dM in_empty.c out_dm1.i", 0, "out_dm1.i", "#define __STDC__ 1\n#define __STDC_HOSTED__ 1\n");
@@ -1699,6 +1739,38 @@ check_program_traditional(void)
 }
 
 /*
+ * Checks named variable parameters "a..." and the comma of ", ## a" through the cpp program.
+ */
+static void
+check_program_named_variadic(void)
+{
+	/* A macro whose only parameter is variable keeps the comma of an empty list in ISO C as named, and drops it otherwise; H has a named parameter, so its comma goes away either way. */
+	tree_write("in_va1.c", "#define P(a...) p(0, ## a)\n#define H(x, a...) h(x, ## a)\nP() H(1)\n");
+	expect_program("", "-P -std=c17 in_va1.c out_va1.i", 0, "out_va1.i", "p(0,) h(1)\n");
+	expect_program("", "-P -std=c89 in_va1.c out_va2.i", 0, "out_va2.i", "p(0,) h(1)\n");
+	expect_program("", "-P -std=c23 in_va1.c out_va3.i", 0, "out_va3.i", "p(0,) h(1)\n");
+	expect_program("", "-P -std=gnu17 in_va1.c out_va4.i", 0, "out_va4.i", "p(0) h(1)\n");
+	expect_program("", "-P in_va1.c out_va5.i", 0, "out_va5.i", "p(0) h(1)\n");
+
+	/* -dM and -dD write the named parameter with its dots. */
+	tree_write("in_va2.c", "#define F(a...) f(a)\n#define G(x, a...) g(x , ## a)\n");
+	expect_program("", "-undef -dM in_va2.c out_va6.i", 0, "out_va6.i", "#define __STDC__ 1\n#define __STDC_HOSTED__ 1\n#define F(a...) f(a)\n#define G(x,a...) g(x , ## a)\n");
+	expect_program("", "-P -undef -dD in_va2.c out_va7.i", 0, "out_va7.i", "#define __STDC__ 1\n#define __STDC_HOSTED__ 1\n#define F(a...) f(a)\n#define G(x,a...) g(x , ## a)\n");
+
+	/* -D defines a named variable parameter too. */
+	tree_write("in_va3.c", "F(1,2) F()\n");
+	expect_program("", "-P -D 'F(a...)=f(0,##a)' in_va3.c out_va8.i", 0, "out_va8.i", "f(0,1,2) f(0)\n");
+
+	/* The traditional mode has no variadic macros, named ones neither. */
+	tree_write("in_va4.c", "#define F(a...) f(a)\n");
+	expect_program("", "-P -traditional in_va4.c out_va9.i", 1, NULL, NULL);
+
+	/* -C keeps a comment of the argument that follows the comma. */
+	tree_write("in_va5.c", "#define G(x, a...) g(x, ## a)\nG(1,/*t*/2)\n");
+	expect_program("", "-P -C in_va5.c out_va10.i", 0, "out_va10.i", "g(1,/*t*/2)\n");
+}
+
+/*
  * Checks the cpp program through the host executable, in its files, options and exit statuses.
  */
 static void
@@ -1709,10 +1781,12 @@ test_cpp_program(void)
 	check_program_options();
 	check_program_extra_options();
 	check_program_dump_options();
+	check_program_response_files();
 	check_program_rules();
 	check_program_assembler();
 	check_program_errors();
 	check_program_traditional();
+	check_program_named_variadic();
 }
 
 /*

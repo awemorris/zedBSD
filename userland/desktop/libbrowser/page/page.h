@@ -79,6 +79,15 @@ struct page_clipboard_host {
 	void (*forget)(void *context, uint64_t id);
 };
 
+/*
+ * The requests kept alive that the pages of one thread left behind (Fetch's keepalive): each goes on with no page,
+ * and is freed when it ends, or by page_script_left_release once the loader, or the thread's client of it, is gone.
+ */
+struct page_fetch_request;
+struct script_left {
+	struct page_fetch_request *first;
+};
+
 /* The network's loader and its requests (net/net.h), which the embedder runs through page_net_*. */
 struct net_loader;
 struct net_request;
@@ -87,6 +96,7 @@ struct net_cache;
 struct browser_instance;
 struct view_video;
 struct net_response;
+struct bind_csp_set;
 struct page_box_slot;
 struct page_transition_cache;
 struct js_prepared;
@@ -113,6 +123,8 @@ struct page_prefetched {
 	struct wb_buffer mime;
 	struct wb_buffer headers;
 	struct wb_buffer bytes;
+	/* The redirects of its fetch that changed origin (net_response's origin_changes). */
+	int origin_changes;
 	/* The CORS mode it was fetched in (a PAGE_CORS_*) and, for a CORS one, the origin its request was made from (NULL for none). */
 	int cors;
 	char *cors_origin;
@@ -178,6 +190,16 @@ struct page_scan {
 	struct wb_vector late;
 	struct wb_vector policies;
 	struct wb_vector modes;
+	/*
+	 * The document's enforced CSP as far as it is read (its response's headers, then each <meta> the scan passes; NULL:
+	 * none), the URL 'self' stands for in a meta one (NULL: an opaque origin), at each index whether it refuses the
+	 * script there (an int), which is then not fetched ahead, and what the redirects of an allowed one's fetch are asked
+	 * of (a char *, NULL for none).
+	 */
+	struct bind_csp_set *csp;
+	char *csp_self;
+	struct wb_vector refused;
+	struct wb_vector rules;
 };
 
 /* How the cache of style and layout works (BROWSER_LAYOUT_CACHE, read once for the process). */
@@ -531,18 +553,23 @@ struct page_child_tree {
 #define PAGE_CHILD_TREES	4
 
 /*
- * One query container of the page's last layout and the size of its content
- * box, which the container-relative units and the @container rules measure.
- * element is only compared (the layout is gone by the time it is asked, and
- * the element may be too); a width below 0 says the element went out of the
- * document, so none is known.  order is the box's place in tree order, by
- * which the first box of an element is kept.
+ * The run of the person's input that moves one scroll container that snaps (page/snap.c), from its first move to when it
+ * comes to rest on a snap position: where it started, how far it may go on each axis before a position that may not be
+ * passed (-HUGE_VAL and HUGE_VAL where there is none), and how it comes to rest (PAGE_SNAP_*).  The positions are the layout's pixels.  The scroller is a root of the
+ * heap; NULL: no run is under way.
  */
-struct page_container {
-	const struct dom_element *element;
-	float width;
-	float height;
-	uint32_t order;
+#define PAGE_SNAP_MOVED		0	/* to the next position when it moved far, else to the nearest */
+#define PAGE_SNAP_AHEAD		1	/* to the next position (a key) */
+#define PAGE_SNAP_NEAREST	2	/* to the nearest position, past every one that may not be passed (Home, End) */
+struct page_snap {
+	struct dom_node *scroller;
+	double from_x;
+	double from_y;
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
+	int way;
 };
 
 /*
@@ -597,7 +624,7 @@ struct page {
 	struct layout_tree previous_layout;
 	int previous_laid_out;
 	/*
-	 * The query containers of the last layout (struct page_container), ordered
+	 * The query containers of the last layout (struct css_container_size), ordered
 	 * by the element's address.  It is filled after each tree the layout
 	 * builds, stands until the next one, and is emptied when a layout fails or
 	 * the page goes.
@@ -780,6 +807,8 @@ struct page {
 	double images_view_height;
 	double images_view_scale;
 	struct net_loader *loader;
+	/* Where the requests kept alive go when this page or a window of it goes (NULL: they are cancelled with it). */
+	struct script_left *left;
 	/* Wakes the page's thread when a thread of its own work (a decode) is done with something for it (NULL: the loader's own client is rung), with its context. */
 	void (*wake)(void *context);
 	void *wake_context;
@@ -863,6 +892,8 @@ struct page {
 	 * walk the whole tree each time.
 	 */
 	struct wb_vector frame_elements;
+	/* Nodes (struct dom_node *) whose scroll a frame's layout held, until the page's thread notes them once no lend is out (page_frame_scrolls_note). */
+	struct wb_vector scroll_settled;
 	uint32_t frame_elements_generation;
 	int frame_elements_valid;
 	/* Defer nested child-response checkpoints while the outer snapshot drains. */
@@ -948,6 +979,8 @@ struct page {
 	/* The scroller the program's scroll gesture moves (an element or a frame's document, a root of the heap; NULL: the page's own scroll) and the gesture's number (0: none). */
 	struct dom_node *scroll_latch;
 	uint32_t scroll_gesture;
+	/* The person's run on a scroller that snaps (snap.c). */
+	struct page_snap snap;
 	/* The scroller the person moved last (an element or a frame's document, a root of the heap; NULL: none), whose position the painting shows over it until scroll_shown_due (the page's time; 0: none). */
 	struct dom_node *scroll_shown;
 	double scroll_shown_due;
@@ -1183,7 +1216,7 @@ int page_layout(struct page *page, int width, int height);
 int page_lend(struct page *page, vm_lend_work work, void *argument);
 int page_lend_layout_unskipped(struct page *page, struct layout_tree *tree, const struct layout_box *holder, int *whole);
 int page_lend_layout(struct page *page, struct layout_tree *tree, struct css_engine *engine, struct dom_document *document, int width, int height,
-    layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
+    layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, uint64_t *epoch);
 int page_lend_paint(struct page *page, struct paint_list *list, const struct layout_tree *tree);
 int page_update_styles(struct page *page);
 uint32_t page_generation(const struct page *page);
@@ -1205,7 +1238,11 @@ int page_frame_policy_check(const char *headers, size_t headers_length, const ch
 unsigned page_policy_sandbox(const char *headers, size_t headers_length);
 /* Tells whether a response's Content-Disposition makes it a file to save rather than a document to show (frame-policy.c). */
 int page_policy_attachment(const char *headers, size_t headers_length);
+/* Tells whether a response's X-Content-Type-Options forbids telling its type from its bytes (frame-policy.c). */
+int page_policy_nosniff(const char *headers, size_t headers_length);
 int page_origin_sandboxed(const struct page *page);
+/* Reads an HTTP date of the preferred form into seconds since 1970; 0 for another form (media.c). */
+int page_http_date(const char *text, size_t length, int64_t *seconds);
 /* Gives a window the Content-Security-Policies a response's headers carry (frame-policy.c). */
 int page_policy_install(struct bind_window *window, int status, const char *headers, size_t headers_length, const char *self);
 /* Puts the page's document in the sandbox its headers set, before its first script runs (page.c). */
@@ -1232,12 +1269,14 @@ int page_frames_resume(struct page *page);
 uint64_t page_frame_remote(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom);
 void page_remote_loading(struct page *page, struct dom_element *element);
 int page_remote_loaded(struct page *page, struct dom_element *element, int fire);
-int page_remote_navigate(struct page *page, struct dom_element *element, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *url);
+int page_remote_navigate(struct page *page, struct dom_element *element, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *url, const char *rules, int revalidate);
 int page_before_unload(struct page *page);
 
 /* Dynamic scripts (script.c). */
 void page_scripts_init(struct page *page);
 void page_scripts_release(struct page *page);
+void page_set_script_left(struct page *page, struct script_left *left);
+void page_script_left_release(struct script_left *left);
 
 /* Parser-inserted inline modules (module.c). */
 void page_modules_init(struct page *page);
@@ -1294,7 +1333,9 @@ int page_scan_scripts(const char *base, const unsigned char *bytes, size_t lengt
 void page_scan_init(struct page_scan *scan);
 int page_scan_feed(struct page_scan *scan, const char *base, const unsigned char *bytes, size_t length, int final);
 void page_scan_release(struct page_scan *scan);
-int page_add_prefetched(struct page *page, const char *location, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes, int preload, int kind, int cors, const char *cors_origin);
+/* The CSP of the response a scan reads the document of (frame-policy.c): before the first page_scan_feed. */
+int page_scan_policy(struct page_scan *scan, const char *headers, size_t headers_length, const char *url);
+int page_add_prefetched(struct page *page, const char *location, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes, int origin_changes, int preload, int kind, int cors, const char *cors_origin);
 int page_add_prefetched_pending(struct page *page, const char *location, int kind, int cors, const char *cors_origin, struct page_prefetched **owner, struct net_request **request);
 int page_add_prefetch_coming(struct page *page, const char *location);
 void page_prefetched_require(struct page *page, const char *location, int kind, int cors);
@@ -1303,7 +1344,7 @@ int page_sheet_job_start(const struct wb_buffer *mime, const unsigned char *byte
 void page_sheet_job_drop(struct page_sheet_job *job);
 void page_sheet_jobs_end(struct page *page);
 void page_script_jobs_end(struct page *page);
-void page_prefetched_fill(struct page_prefetched *entry, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes);
+void page_prefetched_fill(struct page_prefetched *entry, char **final_url, int error, int response_status, struct wb_buffer *mime, struct wb_buffer *headers, struct wb_buffer *bytes, int origin_changes);
 void page_prefetched_cancel(struct page_prefetched *entry);
 struct page_prefetched *page_prefetched_find(const struct page *page, const char *location);
 const struct page_prefetched *page_prefetched_find_cors(const struct page *page, const char *location, int cors, const char *origin);
@@ -1481,6 +1522,7 @@ int page_paint_frame_focus(struct page *page, struct paint_list *list, const str
 void page_scroll_shown_note(struct page *page, struct dom_node *scroller);
 void page_scroll_shown_expire(struct page *page);
 int page_paint_scroll_shown(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
+struct dom_element *page_text_element(struct page *page);
 struct dom_element *page_compose_element(struct page *page);
 int page_compose(struct page *page, const char *text, int begin, int cursor);
 
@@ -1491,6 +1533,10 @@ int page_compose(struct page *page, const char *text, int begin, int cursor);
 #define PAGE_PURPOSE_PHONE	4
 #define PAGE_PURPOSE_URL	5
 #define PAGE_PURPOSE_EMAIL	6
+#define PAGE_PURPOSE_PASSWORD	8
+#define PAGE_PURPOSE_PIN	9
+#define PAGE_HINT_HIDDEN	0x40U
+#define PAGE_HINT_SENSITIVE	0x80U
 #define PAGE_HINT_MULTILINE	0x200U
 int page_compose_context(struct page *page, struct wb_buffer *text, size_t *caret, int *purpose, unsigned *hints);
 int page_commit_text(struct page *page, const char *text, uint32_t before, uint32_t after);
@@ -1682,9 +1728,12 @@ void page_unskipped_release(struct page *page);
 void page_scroll_to(void *context, double x, double y);
 void page_rendering(void *context);
 int page_layout_current(struct page *page);
+const struct layout_box *page_first_box(struct page *page, const struct dom_node *node);
 int page_elements_at(void *context, double x, double y, int all, struct wb_vector *elements, struct dom_node **target);
 int page_child_elements_at(void *context, struct bind_window *window, double x, double y, int all, struct wb_vector *elements, struct dom_node **target);
 void page_child_document_size(void *context, struct bind_window *window, double *width, double *height);
+void page_child_containers_sync(void *context, struct bind_window *window);
+int page_child_containers_note(struct css_engine *engine, const struct layout_tree *tree);
 void page_child_scroll_to(void *context, struct bind_window *window, double x, double y);
 void page_scroll_limits(const struct layout_tree *tree, double width, double height, double *low_x, double *high_x, double *low_y, double *high_y);
 void page_scroll_clamp(double *value, double low, double high);
@@ -1707,6 +1756,12 @@ struct page_scroll_state {
 	double height;
 };
 int page_user_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
+/* CSS Scroll Snap (snap.c): the person's inputs held and put on a snap position, and a script's places put on one. */
+int page_snap_limit(struct page *page, struct dom_node *scroller, const struct page_scroll_state *state, double *next_x, double *next_y);
+void page_snap_range(struct page *page, struct dom_node *scroller, struct page_scroll_state *state);
+void page_snap_key(struct page *page, struct dom_node *scroller, int way);
+int page_snap_rest(void *context, struct dom_node *target);
+int page_snap_place(void *context, struct dom_element *scroller, double *x, double *y, unsigned axes, int relative);
 struct dom_node *page_scroll_find(struct page *page, struct dom_node *node, double delta_x, double delta_y, struct page_scroll_state *state);
 int page_scroll_move(struct page *page, struct dom_node *scroller, double delta_x, double delta_y, struct page_scroll_state *state);
 int page_scroll_chain_by(struct page *page, struct dom_node *node, double delta_x, double delta_y);
@@ -1734,6 +1789,8 @@ int page_scroll_step(struct page *page, struct dom_node *node, int step);
 /* The scroll of the page's own document where no view keeps it (a page a frame of another agent shows): moved as the person does (whether it moves; apply 0 only tells), and kept inside the document as it is laid out now. */
 int page_scroll_own(struct page *page, int apply, double delta_x, double delta_y);
 void page_scroll_keep(struct page *page);
+void page_scroll_settle(struct page *page, const struct layout_tree *tree);
+void page_frame_scrolls_note(struct page *page);
 
 /* Web Storage (storage.c): the window's calls, the release of an instance's or a view's areas, and the view's sessionStorage areas a page uses. */
 const struct bind_storage_calls *page_storage_calls(void);
@@ -2073,15 +2130,19 @@ int page_fetch(struct net_cookie_jar *jar, const char *base, const char *href, s
 /* Fresh response storage receives owned metadata/body, or an empty response on failure. */
 int page_fetch_response(struct net_cookie_jar *jar, const char *base, const char *href, struct net_response *response);
 int page_fetch_now(struct page *page, const char *href, int kind, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *content_type, int *status);
-int page_window_fetch_now(struct page *page, struct bind_window *window, const char *href, int kind, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *content_type, int *status);
+int page_window_fetch_now(struct page *page, struct bind_window *window, const char *href, int kind, const char *rules, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *content_type, int *status);
 int page_fetch_response_now(struct page *page, const char *location, int kind, struct net_response *response);
 /* The same with a method, headers and body (send; NULL is a plain GET), for a synchronous XMLHttpRequest. */
 int page_send_response_now(struct page *page, const char *location, int kind, const struct net_send *send, struct net_response *response);
 /* Fills the mode, Origin line and credentials of a classic script's CORS request made from origin. */
 int page_script_cors_fill(const char *origin, int cors, const char *location, struct wb_buffer *header, struct net_send *send);
 /* A CORS classic script (its element's crossorigin attribute asked for it) fetched and waited for from a web URL, its response judged against the origin of window: the bytes, the URL they came from, the Content-Type and the status. */
-int page_script_fetch_cors_now(struct page *page, struct bind_window *window, const struct dom_element *element, int cors, const char *location, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
+int page_script_fetch_cors_now(struct page *page, struct bind_window *window, struct dom_element *element, int cors, const char *location, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
 /* Declared MIME essence selects a supported native document kind; failures preserve content. */
 int page_document_content(const char *mime, size_t length, enum dom_document_content *content);
+/* The most bytes of a type's name page_response_shown gives back, its NUL included. */
+#define PAGE_DOCUMENT_TYPE_MAX	64
+/* Tells whether a response is shown as a document, and the type it has, from its declared type and first bytes (resource.c). */
+int page_response_shown(const char *mime, size_t mime_length, int nosniff, const unsigned char *bytes, size_t length, char *type);
 
 #endif

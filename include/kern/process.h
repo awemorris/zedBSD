@@ -70,6 +70,14 @@ struct process_wait_event {
 #define PROCESS_WAIT_EVENT_STOPPED	0x02U
 #define PROCESS_WAIT_EVENT_CONTINUED	0x04U
 
+/*
+ * A bit of the options of process_wait_select() and
+ * process_wait_select_mask() inside the kernel: the sleep may end on a
+ * pending cancellation of the calling thread.  It is never taken from the
+ * options a user passes.
+ */
+#define PROCESS_WAIT_CANCELABLE		0x10000
+
 struct process_vfork_wait;
 
 struct process {
@@ -161,6 +169,13 @@ struct process {
 	unsigned stop_target_count;
 	unsigned stop_ack_count;
 	int stop_signo;
+
+	/*
+	 * Counts the SIGCONTs sent to the process, under the process lock.  A
+	 * thread that took a stop signal compares it before it begins the stop,
+	 * to learn whether a SIGCONT came after.
+	 */
+	volatile unsigned continue_sequence;
 	volatile uint64_t cpu_ticks;
 	volatile uint64_t child_cpu_ticks;
 	volatile uint64_t user_ticks;
@@ -217,15 +232,9 @@ struct process {
 	 * is attached, and the parent it displaced is kept here and put
 	 * back when it detaches.  trace_signal is what the tracer said to
 	 * deliver when it let the process go, or -1 for nothing.
-	 *
-	 * trace_attach_stop is set while the SIGSTOP that an attach sent has
-	 * not been taken yet.  A process stopped by an earlier trap (exec's)
-	 * still has it pending, and it would stop the process again once let
-	 * go, so a release drops it while this is set.
 	 */
 	unsigned traced;
 	unsigned trace_stopped;
-	unsigned trace_attach_stop;
 	struct process *trace_parent;
 	int trace_stop_kind;
 	int trace_signal;
@@ -242,8 +251,9 @@ struct process {
 	 * request passes over it, and any other thread stays, with its task.
 	 *
 	 * trace_detached is set by a detach, under lock, for the request that
-	 * brings the count to zero: it withdraws the stepping and the debug
-	 * points of every thread before it lets them move.
+	 * brings the count to zero: it marks every thread to take back the
+	 * stepping and the debug points set on it before it returns to user
+	 * mode.
 	 */
 	unsigned trace_requests;
 	unsigned trace_detached;
@@ -467,11 +477,6 @@ void
 process_free_mem(
 	struct process *process);
 
-int
-process_wait(
-	struct process *process,
-	int *status);
-
 pid_t
 process_waitpid(
 	struct process *parent,
@@ -512,6 +517,16 @@ void
 process_stop_current(
 	int signo);
 
+void
+process_stop_for_signal(
+	int signo,
+	unsigned continue_sequence,
+	int for_tracer);
+
+unsigned
+process_continue_sequence(
+	const struct process *process);
+
 int
 process_stop_requested(
 	const struct thread *thread);
@@ -549,6 +564,15 @@ process_trace_request_begin(
 void
 process_trace_request_end(
 	struct process *process);
+
+/*
+ * Takes back the stepping and the debug points of the calling thread when a
+ * tracer has let its process go, and drops a pending SIGTRAP that they made.
+ * Returns 1 when something was to be taken back and 0 otherwise.  The caller
+ * holds no lock.
+ */
+int
+process_trace_withdraw_current(void);
 
 /*
  * Stops the calling process for its tracer and reports why.  Returns the

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds tests/fopen-mode-host-test.c over the fopen, fdopen, freopen and popen
+# Builds tests/fopen-mode-host-test.c over the fopen, fdopen, freopen, popen and pclose
 # of src/libc/posix.c, cut out of that file, and runs it under ASan and UBSan.
 #
 #   sh tests/fopen-mode-host-test.sh [WORKDIR]
@@ -17,8 +17,8 @@ WORK=${1:-$(mktemp -d "$ROOT/build/tmp/fopen-mode.XXXXXX")}
 mkdir -p "$WORK"
 
 : >"$WORK/functions.inc"
-for name in fopen fdopen freopen popen; do
-	awk -v name="$name" '/^FILE \*$/ { held = $0; next }
+for name in fopen fdopen freopen popen pclose; do
+	awk -v name="$name" '/^(FILE \*|int)$/ { held = $0; next }
 	    held != "" && $0 == name "(" { print held; held = ""; on = 1 }
 	    held != "" { held = "" }
 	    on { print } on && /^}$/ { print ""; exit }' "$SRC/posix.c" >"$WORK/$name.inc"
@@ -29,7 +29,7 @@ for name in fopen fdopen freopen popen; do
 	cat "$WORK/$name.inc" >>"$WORK/functions.inc"
 done
 
-$CC -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+$CC -std=gnu11 -pthread -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
     -DFUNCTIONS_INC="\"$WORK/functions.inc\"" -I"$ROOT/src/libc" \
     "$ROOT/tests/fopen-mode-host-test.c" -o "$WORK/test" || exit 2
 # The streams a failed check leaves open are not what is looked for.

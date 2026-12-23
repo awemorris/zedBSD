@@ -806,6 +806,7 @@ c23_SRCS := \
 	driver/ccd_target.c
 
 cpp_SRCS := \
+	lib/zc_args.c \
 	lib/zc_diag.c \
 	lib/zc_elfr.c \
 	lib/zc_elfw.c \
@@ -912,6 +913,7 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 #
 ZCC_DEFAULT_TARGET_FLAGS = $(strip $(shell sed -n 's/^ZCC_DEFAULT_TARGET_FLAGS *:= *//p' \
 	'$(REPO_ROOT)/mk/platform-$(PLATFORM)/defaults.mk' 2>/dev/null))
+STANDALONE_INPUTS += mk/platform-$(PLATFORM)/defaults.mk
 ifneq ($(ZCC_DEFAULT_TARGET_FLAGS),)
 STANDALONE_PROGRAM_CFLAGS += -DCCD_DEFAULT_MACHINE_FLAGS="\"$(ZCC_DEFAULT_TARGET_FLAGS)\""
 endif

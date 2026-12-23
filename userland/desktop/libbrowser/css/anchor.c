@@ -341,6 +341,8 @@ anchor_atom_read(
 		sum->expr.vmax = length.vmax;
 		sum->expr.cqw = length.cqw;
 		sum->expr.cqh = length.cqh;
+		sum->expr.cqmin = length.cqmin;
+		sum->expr.cqmax = length.cqmax;
 		reader->at++;
 		return 0;
 	}
@@ -713,6 +715,8 @@ anchor_scale(
 	sum->expr.vmax *= factor;
 	sum->expr.cqw *= factor;
 	sum->expr.cqh *= factor;
+	sum->expr.cqmin *= factor;
+	sum->expr.cqmax *= factor;
 	sum->expr.percent *= factor;
 	for (index = 0; index < sum->expr.count; index++)
 		sum->expr.terms[index].coef *= factor;
@@ -748,6 +752,8 @@ anchor_add(
 	sum->expr.vmax += sign * other->expr.vmax;
 	sum->expr.cqw += sign * other->expr.cqw;
 	sum->expr.cqh += sign * other->expr.cqh;
+	sum->expr.cqmin += sign * other->expr.cqmin;
+	sum->expr.cqmax += sign * other->expr.cqmax;
 	sum->expr.percent += sign * other->expr.percent;
 	sum->expr.has_percent |= other->expr.has_percent;
 	for (index = 0; index < other->expr.count; index++) {
@@ -768,7 +774,8 @@ anchor_relative(
 	const struct css_anchor_expr *expr)
 {
 	return expr->ex != 0.0f || expr->lh != 0.0f || expr->rlh != 0.0f || expr->vw != 0.0f || expr->vh != 0.0f ||
-	    expr->vmin != 0.0f || expr->vmax != 0.0f || expr->cqw != 0.0f || expr->cqh != 0.0f;
+	    expr->vmin != 0.0f || expr->vmax != 0.0f || expr->cqw != 0.0f || expr->cqh != 0.0f ||
+	    expr->cqmin != 0.0f || expr->cqmax != 0.0f;
 }
 
 /* Tells whether a token is a dashed identifier (an author's name). */
@@ -1660,8 +1667,28 @@ static int anchor_sum_scaled(const struct wb_units *source, size_t start, size_t
 static int anchor_sum_write(const struct wb_units *source, const struct anchor_term *terms, size_t count, struct wb_units *out);
 static int anchor_function_write(const struct wb_units *source, size_t start, size_t end, struct wb_units *out, struct anchor_term *single);
 static int anchor_sum_rewrite(const struct wb_units *source, size_t start, size_t end, struct wb_units *out, int *found, struct anchor_term *single);
+static int anchor_space_operators(const struct wb_units *source, size_t start, size_t end, struct wb_units *out);
 static int anchor_math_all(const struct wb_units *source, struct wb_units *out, int *handled);
 static int anchor_math_canonical(const struct wb_units *source, struct wb_units *out, int *handled);
+
+/*
+ * Writes the simplified form of a calc(), min(), max() or clamp() as style
+ * values are written; handled is 0 when the value is as it was.
+ */
+int
+css_math_canonical(
+	const struct wb_units *source,
+	struct wb_units *out,
+	int *handled)
+{
+	int error;
+
+	/* The same writing as a value's calc(). */
+	error = anchor_calc_canonical(source, out, handled);
+
+	/* Reports whether it was written. */
+	return error;
+}
 
 /* Appends ASCII text. */
 static int
@@ -2330,6 +2357,7 @@ anchor_sum_rewrite(
 	struct anchor_term *single)
 {
 	struct anchor_term terms[ANCHOR_SUM_TERMS];
+	struct wb_units spaced;
 	struct wb_units written;
 	size_t count;
 	int error;
@@ -2338,18 +2366,63 @@ anchor_sum_rewrite(
 	count = 0;
 	if (single != NULL)
 		single->numeric = 0;
-	if (anchor_sum_collect(source, start, end, 0, terms, &count, 0) != 0 || count == 0)
-		return 0;
+	/* The products and quotients are read with spaces around their operators. */
+	wb_units_init(&spaced);
+	error = anchor_space_operators(source, start, end, &spaced);
+	if (error != 0 || anchor_sum_collect(&spaced, 0, spaced.length, 0, terms, &count, 0) != 0 || count == 0) {
+		wb_units_release(&spaced);
+		return error;
+	}
 	if (single != NULL && count == 1U && terms[0].numeric)
 		*single = terms[0];
 	wb_units_init(&written);
-	error = anchor_sum_write(source, terms, count, &written);
+	error = anchor_sum_write(&spaced, terms, count, &written);
 	if (error == 0)
 		error = wb_units_append(out, written.data, written.length);
 	wb_units_release(&written);
+	wb_units_release(&spaced);
 	if (error == EINVAL)
 		return 0;
 	*found = error == 0;
+	return error;
+}
+
+/*
+ * Copies a sum, giving each * and / the spaces around it that may be left
+ * out; a text with a comment in it is copied as it is.
+ */
+static int
+anchor_space_operators(
+	const struct wb_units *source,
+	size_t start,
+	size_t end,
+	struct wb_units *out)
+{
+	uint16_t space;
+	uint16_t unit;
+	size_t index;
+	int operator;
+	int error;
+
+	/* A comment is left alone. */
+	for (index = start; index + 1U < end; index++) {
+		if (source->data[index] == '/' && source->data[index + 1U] == '*')
+			return wb_units_append(out, source->data + start, end - start);
+	}
+
+	/* Unit by unit, a space put before and after an operator that has none. */
+	space = ' ';
+	error = 0;
+	for (index = start; index < end && error == 0; index++) {
+		unit = source->data[index];
+		operator = unit == '*' || unit == '/';
+		if (operator && out->length != 0 && out->data[out->length - 1U] != ' ')
+			error = wb_units_append(out, &space, 1U);
+		if (error == 0)
+			error = wb_units_append(out, &unit, 1U);
+		if (error == 0 && operator && index + 1U < end && source->data[index + 1U] != ' ')
+			error = wb_units_append(out, &space, 1U);
+	}
 	return error;
 }
 

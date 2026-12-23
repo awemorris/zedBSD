@@ -31,9 +31,16 @@ struct cssom_state {
 	struct dom_node *root;
 };
 
-/* Sheet access belongs to actual HTML style elements rather than arbitrary HTMLElement expandos. */
+/* Sheet access belongs to actual style elements rather than arbitrary element expandos (an SVG style's table). */
 static const struct bind_attribute cssom_style_attributes[] = {
 	{ "sheet", bind_cssom_style_sheet, NULL },
+	{ NULL, NULL, NULL }
+};
+
+/* An HTML style element also has the blocking list. */
+static const struct bind_attribute cssom_html_style_attributes[] = {
+	{ "sheet", bind_cssom_style_sheet, NULL },
+	{ "blocking", bind_script_blocking_get, bind_script_blocking_set },
 	{ NULL, NULL, NULL }
 };
 
@@ -84,7 +91,7 @@ static const struct bind_attribute cssom_rules_attributes[] = {
 
 /* HTML style construction uses the ordinary DOM element factory. */
 const struct bind_interface bind_html_style_element_interface = {
-	"HTMLStyleElement", BIND_HTML_ELEMENT, 0, NULL, cssom_style_attributes, NULL, NULL
+	"HTMLStyleElement", BIND_HTML_ELEMENT, 0, NULL, cssom_html_style_attributes, NULL, NULL
 };
 
 /* An SVG style element has the same sheet accessor. */

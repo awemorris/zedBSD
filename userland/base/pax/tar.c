@@ -31,7 +31,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-/* The exit status of a command that could not run at all. */
+/* The exit status of every failure, that of one file or member included. */
 #define TAR_FATAL	2
 
 /* How many operands room is made for at first. */
@@ -74,6 +74,7 @@ struct tar_item {
 	int owned;		/* the value was read from a list and is freed with the item */
 	int list_null;		/* the names of the list end with a NUL (--null) */
 	int list_verbatim;	/* a line of the list that begins with a dash is a name too */
+	int no_recursion;	/* a directory stands for itself, not for what is under it (--no-recursion) */
 };
 
 /*
@@ -97,6 +98,8 @@ struct tar_command {
 	int list_null;			/* --null, for the -T after it */
 	int list_verbatim;		/* --verbatim-files-from or --null, for the -T after it */
 	const char *list_option;	/* the last of those two that no -T has followed yet */
+	int no_recursion;		/* --no-recursion, for the operands after it */
+	const char *recursion_option;	/* the last --recursion or --no-recursion that no operand has followed yet */
 };
 
 /*
@@ -111,8 +114,8 @@ struct tar_children {
 
 /*
  * A long option, and the letter it stands for.  The long options with no
- * letter of their own (--strip-components and those that say how a -T
- * list is read) are handled before the table is looked at.
+ * letter of their own (--strip-components and those that say how the
+ * operands after them are taken) are handled before the table is looked at.
  */
 struct tar_long_option {
 	const char *name;
@@ -148,7 +151,7 @@ static void tar_free_items(struct tar_item *items, int item_count);
 static int tar_apply_letter(struct tar_command *command, char letter, char *argument);
 static int tar_parse_bundle(struct tar_command *command, const char *bundle, int argc, char **argv, int *index);
 static int tar_parse_long(struct tar_command *command, const char *option, int argc, char **argv, int *index);
-static int tar_apply_list_option(struct tar_command *command, const char *option);
+static int tar_apply_operand_option(struct tar_command *command, const char *option);
 static int tar_parse_arguments(struct tar_command *command, int argc, char **argv, int index);
 static int tar_read_lists(struct tar_command *command);
 static int tar_read_list(struct tar_command *command, const struct tar_item *list, FILE *file);
@@ -161,7 +164,6 @@ static int tar_start_filter(const char *option, int input, int output, pid_t *fi
 static int tar_wait_children(const struct tar_children *children);
 static void tar_drain(FILE *file);
 static int tar_change_directory(const char *directory);
-static void tar_trim_slashes(char *path);
 
 /*
  * Runs the tar command.
@@ -179,7 +181,7 @@ tar_main(
 
 	/* The engine's messages and patterns speak tar. */
 	program_name = "tar";
-	pattern_selects_subtree = 1;
+	pattern_is_name = 1;
 
 	/* Starts with nothing asked and no operand. */
 	memset(&command, 0, sizeof(command));
@@ -264,7 +266,12 @@ tar_main(
 	/* The operands are no longer needed. */
 	tar_free_items(command.items, command.item_count);
 
-	/* Reports the outcome: 0, 1 when a member failed, 2 when the command could not run. */
+	/* The names, or the data of -O, must have reached standard output. */
+	check_standard_output();
+	if (exit_status != 0)
+		status = TAR_FATAL;
+
+	/* Reports the outcome: 0, or 2 for any failure. */
 	return status;
 }
 
@@ -275,9 +282,9 @@ tar_usage(
 {
 	fprintf(stderr,
 		"usage: tar {c|r|t|x}[vzOmpo][f archive] [-C directory] [-T list] [file ...]\n"
-		"       tar -c [-vz] [-f archive] [-C directory] [-T list] [file ...]\n"
-		"       tar -t [-vz] [-f archive] [-T list] [pattern ...]\n"
-		"       tar -x [-vzOmp] [-f archive] [-C directory] [-T list] [--strip-components n] [pattern ...]\n");
+		"       tar -c [-vz] [-f archive] [-C directory] [--no-recursion] [-T list] [file ...]\n"
+		"       tar -t [-vz] [-f archive] [--no-recursion] [-T list] [pattern ...]\n"
+		"       tar -x [-vzOmpo] [-f archive] [-C directory] [--no-recursion] [-T list] [--strip-components n] [pattern ...]\n");
 }
 
 /* Tells whether a letter takes an argument: the archive of f, the directory of C and the list of T. */
@@ -334,7 +341,12 @@ tar_add_item(
 	memset(item, 0, sizeof(*item));
 	item->kind = kind;
 	item->value = value;
+	item->no_recursion = command->no_recursion;
 	command->item_count++;
+
+	/* The options before a file, a pattern or a list have something to say. */
+	if (kind != TAR_ITEM_DIRECTORY)
+		command->recursion_option = NULL;
 
 	/* Succeeded: the operand is the last one. */
 	return 0;
@@ -532,8 +544,8 @@ tar_parse_long(
 		exit(0);
 	}
 
-	/* The options that say how the -T lists after them are read take no value. */
-	applied = tar_apply_list_option(command, option);
+	/* The options that say how the operands after them are taken have no value. */
+	applied = tar_apply_operand_option(command, option);
 	if (applied)
 		return 0;
 
@@ -603,17 +615,28 @@ tar_parse_long(
 }
 
 /*
- * Applies a long option that says how the -T lists after it are read:
- * --null or --verbatim-files-from.  Returns 1, or 0 when the option is
- * neither.
+ * Applies a long option that says how the operands after it are taken: --null
+ * or --verbatim-files-from for the -T lists, --recursion or --no-recursion
+ * for the directories.  Returns 1, or 0 when the option is another one.
  */
 static int
-tar_apply_list_option(
+tar_apply_operand_option(
 	struct tar_command *command,
 	const char *option)
 {
 	int null_given;
 	int verbatim_given;
+	int recursion_given;
+	int no_recursion_given;
+
+	/* The later of --recursion and --no-recursion holds for the operands that follow. */
+	recursion_given = strcmp(option, "recursion") == 0;
+	no_recursion_given = strcmp(option, "no-recursion") == 0;
+	if (recursion_given || no_recursion_given) {
+		command->no_recursion = no_recursion_given;
+		command->recursion_option = option;
+		return 1;
+	}
 
 	/* The option is another one. */
 	null_given = strcmp(option, "null") == 0;
@@ -721,6 +744,7 @@ tar_read_lists(
 	int given_count;
 	int index;
 	int input_taken;
+	int writing;
 	int different;
 	int error;
 
@@ -730,9 +754,24 @@ tar_read_lists(
 		return -1;
 	}
 
+	/* Neither may an option about directories that no file to archive follows. */
+	writing = command->mode == TAR_MODE_CREATE || command->mode == TAR_MODE_APPEND;
+	if (writing && command->recursion_option != NULL) {
+		fprintf(stderr, "tar: --%s must come before the files it is for\n", command->recursion_option);
+		return -1;
+	}
+
+	/* The members are read once, and every pattern takes the directories alike. */
+	for (index = 0; index < command->item_count && !writing; index++) {
+		if (command->items[index].kind != TAR_ITEM_DIRECTORY && command->items[index].no_recursion != command->no_recursion) {
+			fprintf(stderr, "tar: --%srecursion must come before every pattern\n", command->no_recursion ? "no-" : "");
+			return -1;
+		}
+	}
+
 	/* An archive that is read may take standard input before the lists do. */
 	input_taken = strcmp(command->archive, "-") == 0;
-	if (command->mode == TAR_MODE_CREATE || command->mode == TAR_MODE_APPEND)
+	if (writing)
 		input_taken = 0;
 
 	/* Builds the operands anew from the ones given. */
@@ -743,6 +782,9 @@ tar_read_lists(
 	command->item_capacity = 0;
 	error = 0;
 	for (index = 0; index < given_count && error == 0; index++) {
+		/* The operand, and each name of a list, keeps what --no-recursion said of it. */
+		command->no_recursion = given[index].no_recursion;
+
 		/* An operand that is no list stays as it is. */
 		if (given[index].kind != TAR_ITEM_LIST) {
 			error = tar_add_item(command, given[index].kind, given[index].value);
@@ -960,7 +1002,8 @@ tar_create(
 			continue;
 		}
 
-		/* Archives the file, and what lies under it when it is a directory. */
+		/* Archives the file, and what lies under it when it is a directory and --no-recursion is not given. */
+		write_no_descent = command->items[index].no_recursion;
 		error = write_tree(command->items[index].value, portable_name(command->items[index].value));
 		if (error != 0)
 			exit_status = 1;
@@ -984,8 +1027,12 @@ tar_create(
 	if (waited != 0)
 		return TAR_FATAL;
 
-	/* Reports the outcome: 0, or 1 when a member could not be archived. */
-	return exit_status;
+	/* Reports a file that could not be archived; the others are in the archive. */
+	if (exit_status != 0)
+		return TAR_FATAL;
+
+	/* Succeeded: every file is in the archive. */
+	return 0;
 }
 
 /* Adds the operands to the end of an existing archive, or to a new one. */
@@ -1047,7 +1094,8 @@ tar_append(
 			continue;
 		}
 
-		/* Archives the file, and what lies under it when it is a directory. */
+		/* Archives the file, and what lies under it when it is a directory and --no-recursion is not given. */
+		write_no_descent = command->items[index].no_recursion;
 		error = write_tree(command->items[index].value, portable_name(command->items[index].value));
 		if (error != 0)
 			exit_status = 1;
@@ -1066,8 +1114,12 @@ tar_append(
 		exit_status = 1;
 	}
 
-	/* Reports the outcome: 0, or 1 when a member could not be archived. */
-	return exit_status;
+	/* Reports a file that could not be archived; the others are in the archive. */
+	if (exit_status != 0)
+		return TAR_FATAL;
+
+	/* Succeeded: every file is in the archive. */
+	return 0;
 }
 
 /*
@@ -1124,8 +1176,8 @@ tar_read(
 			continue;
 		}
 
-		/* A name selects that member, and the members under it; a slash after it changes nothing. */
-		tar_trim_slashes(command->items[index].value);
+		/* A name selects that member, and the members under it without --no-recursion, which holds for all names or none. */
+		write_no_descent = command->items[index].no_recursion;
 		patterns[pattern_count] = command->items[index].value;
 		pattern_count++;
 	}
@@ -1137,7 +1189,7 @@ tar_read(
 	if (error < 0)
 		fprintf(stderr, "tar: %s: the archive is damaged or cut short\n", command->archive);
 	if (error != 0)
-		exit_status = TAR_FATAL;
+		exit_status = 1;
 
 	/* Reads what follows the archive's end, so the processes that feed it finish their writing. */
 	tar_drain(archive_file);
@@ -1149,8 +1201,12 @@ tar_read(
 	if (waited != 0)
 		return TAR_FATAL;
 
-	/* Reports the outcome: 0, 1 when a member failed, 2 when a name was not in the archive or the archive was bad. */
-	return exit_status;
+	/* Reports a bad archive, a name that was not in it, or a member that failed. */
+	if (exit_status != 0)
+		return TAR_FATAL;
+
+	/* Succeeded: every member was handled. */
+	return 0;
 }
 
 /*
@@ -1481,19 +1537,4 @@ tar_change_directory(
 
 	/* Succeeded: the operands after it are relative to it. */
 	return 0;
-}
-
-/* Removes the slashes at the end of a path, keeping a path that is only slashes. */
-static void
-tar_trim_slashes(
-	char *path)
-{
-	size_t length;
-
-	/* Drops each slash at the end, down to the first character. */
-	length = strlen(path);
-	while (length > 1U && path[length - 1U] == '/') {
-		length--;
-		path[length] = '\0';
-	}
 }

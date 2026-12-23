@@ -319,6 +319,8 @@ struct kl_window {
 	struct kl_text text;
 	int text_open;
 	int text_wanted;
+	/* The content asked for is a secret field's (kl_window_text_context): no input method then. */
+	int text_secret;
 	RECT text_caret;
 	int tablet;
 	struct keiui_win32_drag *drag;

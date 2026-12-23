@@ -107,6 +107,7 @@ static int input_window_focus_event(struct page *page, struct dom_document *docu
 static int input_focus_dropped(struct page *page);
 static int input_paint_ring(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 static int input_focusable(struct page *page, const struct dom_element *element, long *order);
+static int input_focusable_kind(struct page *page, const struct dom_element *element, long *order);
 static void input_autofocus_inserted(void *context, struct dom_node *node);
 static struct dom_node *input_next_including(const struct dom_node *node, const struct dom_node *root);
 static void input_autofocus_add(struct page *page, struct dom_element *element);
@@ -2569,6 +2570,7 @@ page_scroll_step(
 	double delta_x;
 	double delta_y;
 	int moved;
+	int way;
 
 	/* What has the keys: the focused element, or the body. */
 	if (node == NULL)
@@ -2582,6 +2584,12 @@ page_scroll_step(
 	if (scroller == NULL)
 		return 0;
 	page_scroll_step_distance(step, state.height, &delta_x, &delta_y);
+
+	/* A scroller that snaps goes to the next position, or for an End or Home past every one. */
+	way = PAGE_SNAP_AHEAD;
+	if (step == PAGE_SCROLL_TOP || step == PAGE_SCROLL_BOTTOM)
+		way = PAGE_SNAP_NEAREST;
+	page_snap_key(page, scroller, way);
 	moved = page_scroll_move(page, scroller, delta_x, delta_y, NULL);
 	return moved;
 }
@@ -3456,6 +3464,30 @@ input_window_focus_event(
 	return bind_fire_event(page_input_window(page, &document->node), NULL, type, 0, &canceled);
 }
 
+/* Tells whether an element can be focused (input_focusable_kind) and is not inert, and its place in the focus order (*order). */
+static int
+input_focusable(
+	struct page *page,
+	const struct dom_element *element,
+	long *order)
+{
+	int focusable;
+	int inert;
+
+	/* What its kind allows (asked first: most elements are no candidate, and the walk up is not made for them). */
+	focusable = input_focusable_kind(page, element, order);
+	if (!focusable)
+		return 0;
+
+	/* An inert element, by its attribute or by what blocks the document, has no focus. */
+	inert = dom_element_inert(element);
+	if (inert)
+		return 0;
+
+	/* Succeeded: it can be focused. */
+	return 1;
+}
+
 /*
  * Tells whether an element can be focused, and its place in the sequential
  * focus order (*order: its tabindex, or 0 without one; negative keeps it
@@ -3465,10 +3497,11 @@ input_window_focus_event(
  * a button, a select, a textarea and an input that is not hidden
  * (unless disabled, by itself or a fieldset), an editing host, a dialog
  * (out of the order), and an SVG link with an href or an xlink:href can be.
- * Whether it is drawn is asked apart (input_rendered).
+ * Whether it is drawn is asked apart (input_rendered), and whether it is
+ * inert in input_focusable.
  */
 static int
-input_focusable(
+input_focusable_kind(
 	struct page *page,
 	const struct dom_element *element,
 	long *order)

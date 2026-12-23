@@ -39,6 +39,7 @@ static int as_process_text(struct as_ctx *ctx, const char *source_name, const ch
 static int as_assemble_run(const char *source_name, const char *text, size_t length, const struct zc_target *target, const struct as_target_ops *ops, const char *const *include_dirs, size_t include_dir_count, struct zc_obj *obj, struct zc_diag *diag);
 static int as_run_pass(const char *source_name, const char *text, size_t length, const struct zc_target *target, const struct as_target_ops *ops, const char *const *include_dirs, size_t include_dir_count, struct zc_obj *obj, struct zc_diag *diag, struct as_relax_state *relax, struct zc_diag *finish_diag, int *finished);
 static int as_line_marker(struct as_ctx *ctx, const char *line, size_t length);
+static int as_blank_comments(struct as_ctx *ctx, char *text, size_t start, size_t length, unsigned long *joined);
 static size_t as_strip_comment(const struct as_ctx *ctx, const char *line, size_t length);
 static int as_label_char(int c);
 static int as_statement(struct as_ctx *ctx, const char *text, size_t length);
@@ -46,6 +47,7 @@ static int as_labels(struct as_ctx *ctx, struct as_lexer *lex);
 static int as_assignment(struct as_ctx *ctx, const struct as_token *name, struct as_lexer *lex);
 static int as_define_numeric_label(struct as_ctx *ctx, uint64_t number);
 static int as_next_is_assignment(const struct as_lexer *lex);
+static int as_next_is_colon(const struct as_lexer *lex);
 static int as_is_blank(int c);
 static int as_is_digit(int c);
 
@@ -760,7 +762,9 @@ as_process_text(
 	const char *text,
 	size_t length)
 {
+	char *copy;
 	unsigned long line_number;
+	unsigned long joined;
 	size_t start;
 	size_t end;
 	size_t line_length;
@@ -776,6 +780,10 @@ as_process_text(
 	ctx->loc.line = 1;
 	ctx->loc.column = 0;
 
+	/* Reads a copy, whose C comments are blanked line by line; the byte after it holds nothing. */
+	copy = zc_xmalloc(length + 1);
+	memcpy(copy, text, length);
+
 	/* Handles each line: markers move the position, others are statements. */
 	line_number = 1;
 	failed = 0;
@@ -783,27 +791,35 @@ as_process_text(
 	while (start < length) {
 		/* Finds the end of the line, and drops the carriage return of a CR LF pair. */
 		end = start;
-		while (end < length && text[end] != '\n')
+		while (end < length && copy[end] != '\n')
 			end++;
 		line_length = end - start;
-		if (line_length > 0 && text[start + line_length - 1] == '\r')
+		if (line_length > 0 && copy[start + line_length - 1] == '\r')
 			line_length--;
 
 		/* A line marker sets the position of the lines after it. */
 		ctx->loc.line = line_number;
-		is_marker = as_line_marker(ctx, text + start, line_length);
+		is_marker = as_line_marker(ctx, copy + start, line_length);
 		if (is_marker) {
 			line_number = ctx->loc.line;
 		} else {
-			/* Any other line is statements after a comment is dropped. */
-			stripped = as_strip_comment(ctx, text + start, line_length);
-			status = as_split_statements(ctx, text + start, stripped);
+			/* Any other line is statements after its C comments are blanked, which may join lines to it, and a comment is dropped. */
+			status = as_blank_comments(ctx, copy, start, length, &joined);
 			if (status != 0)
 				failed = 1;
-			line_number++;
+			while (end < length && copy[end] != '\n')
+				end++;
+			stripped = as_strip_comment(ctx, copy + start, end - start);
+			if (stripped > 0 && copy[start + stripped - 1] == '\r')
+				stripped--;
+			status = as_split_statements(ctx, copy + start, stripped);
+			if (status != 0)
+				failed = 1;
+			line_number += joined + 1;
 		}
 		start = end + 1;
 	}
+	free(copy);
 
 	/* Reports that some statement was in error. */
 	if (failed)
@@ -931,14 +947,64 @@ as_line_marker(
 }
 
 /*
- * Returns the length of a line without its comment, outside strings.
+ * Turns the C comments of the line at start into blanks, the new-lines inside them too, so that a comment over several
+ * lines makes one line of them: 0 with the number of lines joined to the first in *joined, or -1 after a diagnostic
+ * for a comment that never ends, which takes the rest of the length bytes of text.
+ */
+static int
+as_blank_comments(
+	struct as_ctx *ctx,
+	char *text,
+	size_t start,
+	size_t length,
+	unsigned long *joined)
+{
+	size_t end;
+	size_t index;
+	int is_closed;
+
+	/* Takes one comment at a time, from the start of the line again, since the blanks change what may follow. */
+	*joined = 0;
+	while (1) {
+		/* Finds what ends the statements of the line: its end, a line comment or a C comment. */
+		end = start;
+		while (end < length && text[end] != '\n')
+			end++;
+		index = start + as_strip_comment(ctx, text + start, end - start);
+		if (index + 1 >= end || text[index] != '/' || text[index + 1] != '*')
+			return 0;
+
+		/* Finds the end of the comment, or the end of the text when it has none. */
+		end = index + 2;
+		while (end + 1 < length && (text[end] != '*' || text[end + 1] != '/'))
+			end++;
+		is_closed = (end + 1 < length);
+		end = is_closed ? end + 2 : length;
+
+		/* Makes blanks of it, counting its new-lines. */
+		for (; index < end; index++) {
+			if (text[index] == '\n')
+				(*joined)++;
+			text[index] = ' ';
+		}
+
+		/* A comment that never ends has no text after it. */
+		if (!is_closed) {
+			zc_error(ctx->diag, &ctx->loc, "unterminated comment");
+			return -1;
+		}
+	}
+}
+
+/*
+ * Returns the length of a line without its comment, outside strings; a C comment ends the line too, at its first
+ * character, until as_blank_comments has made blanks of it.
  *
  * On x86_64 and i386 a '/', and so "//" too, is a comment where a statement may
  * begin: at the start of the line, after a ';' and after the ':' of a label.
  * A label is one word, so the ':' in "note http://x", the argument of a macro,
  * begins no statement.
- * Anywhere else it is the division of an expression.  A C comment is none of
- * these: it may end on the line, so what follows it would be lost.
+ * Anywhere else it is the division of an expression.
  */
 static size_t
 as_strip_comment(
@@ -1014,10 +1080,14 @@ as_strip_comment(
 				return index;
 		}
 
-		/* arm64 also accepts "//". */
+		/* Every CPU has the C comment. */
 		next_c = 0;
 		if (index + 1 < length)
 			next_c = (unsigned char)line[index + 1];
+		if (c == '/' && next_c == '*')
+			return index;
+
+		/* arm64 also accepts "//". */
 		if (is_arm64 &&
 		    c == '/' &&
 		    next_c == '/')
@@ -1026,8 +1096,7 @@ as_strip_comment(
 		/* x86_64 and i386 accept '/' in place of a statement. */
 		if (is_x86 &&
 		    c == '/' &&
-		    at_statement &&
-		    next_c != '*')
+		    at_statement)
 			return index;
 
 		/* A '#' that begins the line is a comment (elsewhere '#' marks an immediate). */
@@ -1271,6 +1340,7 @@ as_labels(
 	size_t index;
 	int status;
 	int all_digits;
+	int is_label;
 
 	/* Takes labels one at a time: a name or a decimal number followed by ':'. */
 	while (1) {
@@ -1286,11 +1356,12 @@ as_labels(
 			return 0;
 		}
 
-		/* Looks for the colon that makes it a label. */
-		status = as_lex_peek(lex, &colon);
-		if (status != 0)
-			return -1;
-		if (colon.kind != AS_TOK_PUNCT || colon.punct != ':') {
+		/*
+		 * Looks for the colon that makes it a label, without reading a token: what follows a
+		 * directive may be text the lexer does not read, such as a floating-point constant.
+		 */
+		is_label = as_next_is_colon(lex);
+		if (!is_label) {
 			lex->position = saved;
 			lex->has_peeked = 0;
 			return 0;
@@ -1393,6 +1464,30 @@ as_next_is_assignment(
 
 	/* A '=' as the next character is an assignment. */
 	if (index < lex->length && lex->text[index] == '=')
+		return 1;
+
+	return 0;
+}
+
+/* Tells whether the text after the cursor starts with ':'. */
+static int
+as_next_is_colon(
+	const struct as_lexer *lex)
+{
+	size_t index;
+	int blank;
+
+	/* Skips blanks without reading a token. */
+	index = lex->position;
+	while (index < lex->length) {
+		blank = as_is_blank((unsigned char)lex->text[index]);
+		if (!blank)
+			break;
+		index++;
+	}
+
+	/* A ':' as the next character ends a label. */
+	if (index < lex->length && lex->text[index] == ':')
 		return 1;
 
 	return 0;

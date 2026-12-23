@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  Members of Range and Selection that test nodes against a range, parse in its context and edit it.
+  The expected values are the DOM and Selection standards' (and what browsers report where the
+  standards leave the wording open).  Prints SURFACE PASS name / SURFACE FAIL name why, and
+  SURFACE DONE at the end.
+-->
+<html><head><meta charset="utf-8"></head><body><div id="a"><p>x<b>y</b>z</p></div>
+<script>
+var failed = 0, passed = 0;
+function check(name, ok, why) {
+  if (ok) { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + (why || '')); }
+}
+// The value a call gives, or the name and message of what it throws.
+function outcome(fn) {
+  try { return fn(); } catch (e) { return e.name + ': ' + e.message; }
+}
+function same(name, fn, expected) {
+  var actual = outcome(fn);
+  check(name, JSON.stringify(actual) === JSON.stringify(expected), JSON.stringify(actual));
+}
+// The shape of an operation on a prototype: own, enumerable, writable, configurable, named and with its length.
+function operationShape(proto, name, length) {
+  var d = Object.getOwnPropertyDescriptor(proto, name);
+  check('shape ' + name, !!d && d.enumerable && d.writable && d.configurable && d.value.name === name && d.value.length === length,
+    d ? [d.value && d.value.name, d.value && d.value.length].join(' ') : 'missing');
+}
+function failure(name, operation, rest) {
+  return name + ": Failed to execute '" + operation + "' on 'Range': " + rest;
+}
+// Makes and drops many objects, so that the collector runs.
+function churn() {
+  var i, keep = [];
+  for (i = 0; i < 200000; i++) keep.push({ n: i, s: 'x' + i });
+  return keep.length;
+}
+
+var a = document.getElementById('a'), p = a.firstChild;
+var x = document.implementation.createDocument('urn:x', 'p:r', null);
+function between(start, end) {
+  var range = document.createRange();
+  range.setStart(p, start);
+  range.setEnd(p, end);
+  return range;
+}
+var r = between(1, 2);
+var notInTree = 'The node provided and the Range are not in the same tree.';
+
+// comparePoint, isPointInRange and intersectsNode.
+operationShape(Range.prototype, 'comparePoint', 2);
+operationShape(Range.prototype, 'isPointInRange', 2);
+operationShape(Range.prototype, 'intersectsNode', 1);
+operationShape(Range.prototype, 'createContextualFragment', 1);
+same('compare points', function () { return [r.comparePoint(p, 0), r.comparePoint(p, 1), r.comparePoint(p, 2), r.comparePoint(p, 3)] + ''; }, '-1,0,0,1');
+same('compare inside text', function () { return [r.comparePoint(p.firstChild, 0), r.comparePoint(p.childNodes[1].firstChild, 1)]; }, [-1, 0]);
+same('compare other tree', function () { return r.comparePoint(x, 0); }, failure('WrongDocumentError', 'comparePoint', notInTree));
+same('compare doctype', function () { return r.comparePoint(document.doctype, 0); },
+  failure('InvalidNodeTypeError', 'comparePoint', "The node provided is of type 'html'."));
+same('compare offset', function () { return r.comparePoint(p, 9); }, failure('IndexSizeError', 'comparePoint', 'There is no child at offset 9.'));
+same('compare few', function () { return r.comparePoint(p); }, failure('TypeError', 'comparePoint', '2 arguments required, but only 1 present.'));
+same('compare no node', function () { return r.comparePoint(null, 0); }, failure('TypeError', 'comparePoint', "parameter 1 is not of type 'Node'."));
+same('compare receiver', function () { return Range.prototype.comparePoint.call({}, p, 0); }, 'TypeError: Illegal invocation');
+same('compare with collection during conversion', function () {
+  return r.comparePoint(p, { valueOf: function () { churn(); return 3; } });
+}, 1);
+same('in range', function () { return [r.isPointInRange(p, 0), r.isPointInRange(p, 1), r.isPointInRange(x, 0)] + ''; }, 'false,true,false');
+same('in range doctype', function () { return r.isPointInRange(document.doctype, 0); },
+  failure('InvalidNodeTypeError', 'isPointInRange', "The node provided is of type 'html'."));
+same('in range offset', function () { return r.isPointInRange(p, 9); }, failure('IndexSizeError', 'isPointInRange', 'There is no child at offset 9.'));
+same('intersects', function () {
+  return [r.intersectsNode(p.firstChild), r.intersectsNode(p.childNodes[1]), r.intersectsNode(p), r.intersectsNode(x), r.intersectsNode(document)] + '';
+}, 'false,true,true,false,true');
+same('intersects null', function () { return r.intersectsNode(null); }, failure('TypeError', 'intersectsNode', "parameter 1 is not of type 'Node'."));
+same('intersects few', function () { return r.intersectsNode(); }, failure('TypeError', 'intersectsNode', '1 argument required, but only 0 present.'));
+
+// createContextualFragment: the context of the start, and scripts that run on insertion.
+window.zz = 0;
+same('fragment scripts run on insertion', function () {
+  var fragment = r.createContextualFragment('<td>a</td><script>window.zz = (window.zz || 0) + 1</' + 'script>');
+  var names = [fragment.childNodes.length, fragment.firstChild.nodeName, window.zz];
+  document.body.appendChild(fragment);
+  names.push(window.zz);
+  return names;
+}, [2, '#text', 0, 1]);
+same('fragment in a document range', function () {
+  return document.createRange().createContextualFragment('<p>a').firstChild.nodeName;
+}, 'P');
+same('fragment in a table row', function () {
+  var range = document.createRange(), row = document.createElement('tr');
+  range.selectNodeContents(row);
+  return range.createContextualFragment('<td>a').firstChild.nodeName;
+}, 'TD');
+same('fragment from text takes its parent', function () {
+  var row = document.createElement('tr'), range = document.createRange();
+  row.innerHTML = '<td>t</td>';
+  range.setStart(row.firstChild.firstChild, 0);
+  return range.createContextualFragment('<b>n').firstChild.nodeName;
+}, 'B');
+same('fragment in the html element reads as in a body', function () {
+  var range = document.createRange();
+  range.selectNodeContents(document.documentElement);
+  return range.createContextualFragment('<td>a').firstChild.nodeName;
+}, '#text');
+same('fragment of another document', function () {
+  var other = document.implementation.createHTMLDocument('o'), range = other.createRange();
+  var fragment = range.createContextualFragment('<p>a');
+  return [fragment.ownerDocument === other, fragment.firstChild.ownerDocument === other];
+}, [true, true]);
+same('fragment template scripts stay inert', function () {
+  var fragment = document.createRange().createContextualFragment('<template><script>window.zz = 9</' + 'script></template>');
+  document.body.appendChild(fragment);
+  return window.zz;
+}, 1);
+same('fragment with collection during conversion', function () {
+  var fragment = document.createRange().createContextualFragment({ toString: function () { churn(); return '<p>later'; } });
+  return fragment.firstChild.textContent;
+}, 'later');
+same('fragment few', function () { return r.createContextualFragment(); },
+  failure('TypeError', 'createContextualFragment', '1 argument required, but only 0 present.'));
+same('fragment upgrades custom elements on insertion', function () {
+  var seen = [];
+  customElements.define('x-surface', class extends HTMLElement {
+    connectedCallback() { seen.push('connected'); }
+  });
+  var fragment = document.createRange().createContextualFragment('<x-surface></x-surface>');
+  var made = fragment.firstChild;
+  document.body.appendChild(fragment);
+  var result = [made.constructor !== HTMLElement, seen];
+  made.remove();
+  return result;
+}, [true, ['connected']]);
+
+// The selection: the older names of its ends, its direction, containsNode, removeRange and deleteFromDocument.
+var sel = getSelection();
+function accessorShape(name) {
+  var d = Object.getOwnPropertyDescriptor(Selection.prototype, name);
+  check('shape ' + name, !!d && d.enumerable && d.configurable && d.set === undefined && d.get.name === 'get ' + name,
+    d ? String(d.get && d.get.name) : 'missing');
+}
+function selectionFailure(name, operation, rest) {
+  return name + ": Failed to execute '" + operation + "' on 'Selection': " + rest;
+}
+['baseNode', 'baseOffset', 'extentNode', 'extentOffset', 'direction'].forEach(accessorShape);
+operationShape(Selection.prototype, 'containsNode', 1);
+operationShape(Selection.prototype, 'removeRange', 1);
+operationShape(Selection.prototype, 'deleteFromDocument', 0);
+function baseAndExtent() {
+  return [sel.baseNode === p, sel.baseOffset, sel.extentNode === p, sel.extentOffset];
+}
+sel.removeAllRanges();
+same('direction empty', function () { return sel.direction; }, 'none');
+same('base empty', function () { return [sel.baseNode, sel.baseOffset, sel.extentNode, sel.extentOffset]; }, [null, 0, null, 0]);
+same('contains empty', function () { return sel.containsNode(p); }, false);
+same('delete empty', function () { return [sel.deleteFromDocument() === undefined, sel.rangeCount]; }, [true, 0]);
+same('direction forward', function () { sel.setBaseAndExtent(p, 1, p, 2); return sel.direction; }, 'forward');
+same('base forward', baseAndExtent, [true, 1, true, 2]);
+same('contains one child', function () {
+  return [sel.containsNode(p.childNodes[1]), sel.containsNode(p), sel.containsNode(p, true), sel.containsNode(p.firstChild, true), sel.containsNode(x)];
+}, [true, false, true, false, false]);
+same('contains document', function () { return [sel.containsNode(document), sel.containsNode(document, true)]; }, [false, true]);
+same('contains few', function () { return sel.containsNode(); }, selectionFailure('TypeError', 'containsNode', '1 argument required, but only 0 present.'));
+same('contains null', function () { return sel.containsNode(null); }, selectionFailure('TypeError', 'containsNode', "parameter 1 is not of type 'Node'."));
+same('contains object', function () { return sel.containsNode({ nodeType: 1 }); }, selectionFailure('TypeError', 'containsNode', "parameter 1 is not of type 'Node'."));
+same('contains receiver', function () { return Selection.prototype.containsNode.call({}, p); }, 'TypeError: Illegal invocation');
+same('direction backward', function () { sel.setBaseAndExtent(p, 2, p, 1); return sel.direction; }, 'backward');
+same('base backward', baseAndExtent, [true, 2, true, 1]);
+same('direction caret', function () { sel.collapse(p, 1); return sel.direction; }, 'none');
+same('direction added range', function () { sel.removeAllRanges(); sel.addRange(between(0, 2)); return sel.direction; }, 'forward');
+same('direction all children', function () { sel.selectAllChildren(p); return sel.direction; }, 'forward');
+same('direction same points', function () { sel.setBaseAndExtent(p, 1, p, 1); return sel.direction; }, 'none');
+same('contains all children', function () {
+  sel.setBaseAndExtent(p, 0, p, 3);
+  return [sel.containsNode(p.childNodes[1]), sel.containsNode(p.firstChild), sel.containsNode(p), sel.containsNode(p.childNodes[1].firstChild)];
+}, [true, true, false, true]);
+same('contains from text to text', function () {
+  sel.setBaseAndExtent(p.firstChild, 0, p.lastChild, 1);
+  return [sel.containsNode(p.childNodes[1]), sel.containsNode(p.firstChild), sel.containsNode(p.firstChild, true), sel.containsNode(p), sel.containsNode(p, true), sel.containsNode(a, true)];
+}, [true, true, true, false, true, true]);
+same('contains character data', function () {
+  var holder = document.createElement('div'), text, comment, result;
+  holder.innerHTML = 'abc<!--de-->';
+  document.body.appendChild(holder);
+  text = holder.firstChild;
+  comment = holder.lastChild;
+  sel.setBaseAndExtent(text, 1, text, 3);
+  result = [sel.containsNode(text), sel.containsNode(text, true)];
+  sel.setBaseAndExtent(text, 0, comment, 2);
+  result.push(sel.containsNode(text), sel.containsNode(comment));
+  sel.setBaseAndExtent(text, 0, comment, 1);
+  result.push(sel.containsNode(comment), sel.containsNode(comment, true));
+  holder.remove();
+  return result;
+}, [false, true, true, true, false, true]);
+sel.setBaseAndExtent(p, 1, p, 2);
+same('remove a copy', function () { return sel.removeRange(sel.getRangeAt(0).cloneRange()); }, selectionFailure('NotFoundError', 'removeRange', 'Range not found.'));
+same('remove null', function () { return sel.removeRange(null); }, selectionFailure('TypeError', 'removeRange', "parameter 1 is not of type 'Range'."));
+same('remove its range', function () { sel.removeRange(sel.getRangeAt(0)); return sel.rangeCount; }, 0);
+same('remove when empty', function () { return sel.removeRange(between(1, 2)); }, selectionFailure('NotFoundError', 'removeRange', 'Range not found.'));
+same('delete from document', function () {
+  var holder = document.createElement('div'), q;
+  holder.innerHTML = '<p>x<b>y</b>z</p>';
+  document.body.appendChild(holder);
+  q = holder.firstChild;
+  sel.setBaseAndExtent(q, 1, q, 2);
+  sel.deleteFromDocument();
+  return [holder.innerHTML, sel.rangeCount, sel.type, sel.direction];
+}, ['<p>xz</p>', 1, 'Caret', 'none']);
+
+console.log('SURFACE DONE ' + passed + ' ' + failed);
+</script>
+</body></html>

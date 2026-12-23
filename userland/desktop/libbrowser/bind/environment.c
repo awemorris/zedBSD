@@ -19,7 +19,7 @@
  * the clock, the location) is an accessor.  The location is read from the
  * host (the page's URL); navigating it (the setters, history) is the
  * prelude's session history, which scrolls with bind_scroll_to_fragment.
- * navigator.sendBeacon accepts a beacon without sending it.
+ * navigator.sendBeacon is the prelude's (bind/prelude/net.js).
  */
 
 #include "bind/internal.h"
@@ -374,7 +374,6 @@ static int environment_navigator_list(struct vm_realm *realm, vm_value this_valu
 static int environment_navigator_processors(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_device_memory(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_java_enabled(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int environment_navigator_send_beacon(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_constant(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_check(struct vm_realm *realm, vm_value this_value);
 static int environment_performance_now(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -423,8 +422,10 @@ static const struct environment_part environment_location_parts[] = {
  * attribute is an enumerable accessor that throws for anything but a
  * navigator, and each operation an enumerable method.  The values that never
  * change: cookies are kept, the network is taken to be there, nothing drives
- * the browser, there are no touch points and the PDF viewer is there.  The
- * table is constant for the life of the program.
+ * the browser, there are no touch points and no PDF is shown in a page
+ * (pdfViewerEnabled, which the prelude reads to decide whether navigator.plugins
+ * and navigator.mimeTypes list the PDF viewer).  The table is constant for the
+ * life of the program.
  */
 static const struct environment_navigator_member environment_navigator_members[] = {
 	{ "vendorSub", ENVIRONMENT_NAVIGATOR_TEXT, "", 0.0, NULL },
@@ -446,9 +447,8 @@ static const struct environment_navigator_member environment_navigator_members[]
 	{ "webdriver", ENVIRONMENT_NAVIGATOR_FLAG, NULL, 0.0, NULL },
 	{ "plugins", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_list },
 	{ "mimeTypes", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_list },
-	{ "pdfViewerEnabled", ENVIRONMENT_NAVIGATOR_FLAG, NULL, 1.0, NULL },
+	{ "pdfViewerEnabled", ENVIRONMENT_NAVIGATOR_FLAG, NULL, 0.0, NULL },
 	{ "javaEnabled", ENVIRONMENT_NAVIGATOR_METHOD, NULL, 0.0, environment_navigator_java_enabled },
-	{ "sendBeacon", ENVIRONMENT_NAVIGATOR_METHOD, NULL, 1.0, environment_navigator_send_beacon },
 	{ NULL, 0, NULL, 0.0, NULL }
 };
 
@@ -2678,7 +2678,8 @@ cleanup:
 /*
  * Reports navigator.plugins and navigator.mimeTypes before the prelude runs:
  * none.  The prelude puts its own getters in their places (the members keep
- * Chrome's order), which report the PDF viewer's plugins and types.
+ * Chrome's order), which report the PDF viewer's plugins and types when
+ * pdfViewerEnabled says a page can show a PDF, and empty lists when not.
  */
 static int
 environment_navigator_list(
@@ -2807,36 +2808,6 @@ environment_navigator_java_enabled(
 
 	/* Succeeded: false. */
 	*result = VM_VALUE_FALSE;
-	return 0;
-}
-
-/*
- * Takes navigator.sendBeacon(url, data): the beacon is accepted (true)
- * and not sent, since the page's measurements are for the site alone.
- */
-static int
-environment_navigator_send_beacon(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	struct vm_string *url;
-	int error;
-
-	/* Only a navigator has the member. */
-	error = environment_navigator_check(realm, this_value);
-	if (error != 0)
-		return error;
-
-	/* The URL is converted as the method's argument is, which may throw. */
-	error = bind_to_string(realm, js_argument(args, count, 0), &url);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the beacon is taken. */
-	*result = VM_VALUE_TRUE;
 	return 0;
 }
 

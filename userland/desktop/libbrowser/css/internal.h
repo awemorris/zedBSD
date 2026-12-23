@@ -237,6 +237,8 @@ enum css_declared_unit {
 	CSS_DUNIT_CALC,
 	CSS_DUNIT_CQW,
 	CSS_DUNIT_CQH,
+	CSS_DUNIT_CQMIN,
+	CSS_DUNIT_CQMAX,
 	CSS_DUNIT_LH,
 	CSS_DUNIT_RLH,
 	CSS_DUNIT_VI,
@@ -382,6 +384,7 @@ enum css_property {
 	CSS_PROP_GRID_ROW_START,
 	CSS_PROP_GRID_ROW_END,
 	CSS_PROP_CONTAINER_TYPE,
+	CSS_PROP_CONTAINER_NAME,
 	CSS_PROP_BORDER_SPACING_X,
 	CSS_PROP_BORDER_SPACING_Y,
 	CSS_PROP_BORDER_COLLAPSE,
@@ -480,6 +483,9 @@ enum css_property {
 	CSS_PROP_RUBY_POSITION,
 	CSS_PROP_RUBY_ALIGN,
 	CSS_PROP_RUBY_OVERHANG,
+	CSS_PROP_TEXT_EMPHASIS_STYLE,
+	CSS_PROP_TEXT_EMPHASIS_COLOR,
+	CSS_PROP_TEXT_EMPHASIS_POSITION,
 	CSS_PROP_TOUCH_ACTION,
 	CSS_PROP_FILL,
 	CSS_PROP_STROKE,
@@ -587,6 +593,10 @@ enum css_property {
 	CSS_PROP_SVG_R,
 	CSS_PROP_SVG_RX,
 	CSS_PROP_SVG_RY,
+	/* CSS Scroll Snap: the axis and strictness of a scroll container, and where each box snaps and whether it may be passed. */
+	CSS_PROP_SCROLL_SNAP_TYPE,
+	CSS_PROP_SCROLL_SNAP_ALIGN,
+	CSS_PROP_SCROLL_SNAP_STOP,
 	CSS_PROP_COUNT
 };
 
@@ -685,6 +695,8 @@ struct css_calc_sum {
 	float vmax;
 	float cqw;
 	float cqh;
+	float cqmin;
+	float cqmax;
 	const struct css_calc *nested;
 	float nested_factor;
 };
@@ -702,6 +714,9 @@ struct css_calc {
 
 struct css_value_layers;
 struct css_declared_offset_path;
+
+/* In the keyword of a declared text-emphasis-style: the mark is the open one (the rest is its css_emphasis_mark). */
+#define CSS_EMPHASIS_VALUE_OPEN	0x100
 
 /*
  * A declared value, as parsed: a keyword, a length, a number, a color or
@@ -964,26 +979,70 @@ struct css_custom {
 	int invalid;
 };
 
-/*
- * One test of a media query: the feature it measures (media.c), how it
- * compares, and the value (pixels, a ratio, dppx, or 0 or 1).
- */
-struct css_media_test {
-	int feature;
-	int comparison;
-	float value;
+/* The kinds of node a condition is made of (condition.c). */
+enum css_condition_kind {
+	CSS_CONDITION_LEAF,
+	CSS_CONDITION_NOT,
+	CSS_CONDITION_AND,
+	CSS_CONDITION_OR,
+	CSS_CONDITION_GROUP,
+	CSS_CONDITION_UNKNOWN
 };
 
 /*
- * One media query: whether its media type is this browser's, its tests,
- * and whether not turns the answer round.
+ * One node of a condition of parenthesized groups joined by and, or and not,
+ * in the arena of the rule that owns it.  A leaf is what the reader of the
+ * rule made of a group; an unknown group keeps only its place in the text.
+ */
+struct css_condition {
+	int kind;
+	/* The child of a NOT or a GROUP, or the first child of an AND or an OR. */
+	const struct css_condition *first;
+	/* The next child of the same parent. */
+	const struct css_condition *next;
+	const void *leaf;
+	/* The text of an UNKNOWN group, as places in the tokenized text. */
+	size_t source_start;
+	size_t source_end;
+	/* Nonzero when the node or one below it is UNKNOWN. */
+	int unknown;
+};
+
+/*
+ * Reads a whole group (parentheses or a function) into a leaf in the arena:
+ * 0, EINVAL for one it does not understand, or ENOMEM.  A leaf may not point
+ * at the tokens, which do not outlive the reading.  A token copied into a leaf
+ * keeps its text in the tokenizer's arena, so the leaf's arena must be that one
+ * or one that lives no longer.
+ */
+typedef int (*css_condition_reader)(void *context, struct wb_arena *arena, const struct css_token *tokens, size_t count, const void **leaf);
+
+/* Answers for a leaf: 1 when it holds, 0 when it does not, -1 when that is unknown. */
+typedef int (*css_condition_test)(void *context, const void *leaf);
+
+/* The word in front of a media query. */
+enum css_media_restrictor {
+	CSS_MEDIA_PLAIN,
+	CSS_MEDIA_NOT,
+	CSS_MEDIA_ONLY
+};
+
+/*
+ * One media query: the word in front, whether it failed to read (it is then
+ * not all), its media type when it has one (a copy of the token) and whether
+ * that type is this browser's, and its condition (NULL for none).
  */
 struct css_media_query {
-	int negate;
+	int restrictor;
+	int invalid;
 	int type_matches;
-	struct css_media_test *tests;
-	size_t test_count;
+	const struct css_token *type;
+	const struct css_condition *condition;
 };
+
+/* The features a condition may ask about: those of @media, or those of a query container. */
+#define CSS_MEDIA_FEATURES_PAGE		0x1U
+#define CSS_MEDIA_FEATURES_CONTAINER	0x2U
 
 /*
  * A media query list: one of its queries must hold, and so must the list
@@ -993,6 +1052,32 @@ struct css_media {
 	struct css_media_query *queries;
 	size_t query_count;
 	const struct css_media *parent;
+};
+
+/* The axes of a query container a condition measures. */
+#define CSS_CONTAINER_AXIS_INLINE	0x1U
+#define CSS_CONTAINER_AXIS_BLOCK	0x2U
+
+/*
+ * One query of an @container prelude: the container's name (NULL for any),
+ * the condition on its size (NULL for a name alone) and the axes the
+ * condition measures.  A condition with anything unknown in it never holds.
+ */
+struct css_container_query {
+	struct vm_string *name;
+	const struct css_condition *condition;
+	unsigned axes;
+};
+
+/*
+ * An @container prelude: one of its queries must hold, and so must the
+ * prelude it is nested in (parent, NULL at the top), each against a
+ * container of its own.
+ */
+struct css_container {
+	const struct css_container_query *queries;
+	size_t count;
+	const struct css_container *parent;
 };
 
 /*
@@ -1013,8 +1098,8 @@ struct css_rule {
 	struct css_declaration *declarations;
 	size_t declaration_count;
 	const struct css_media *media;
-	/* The @container conditions the rule is in (NULL for none): the size of its element's nearest query container is what they test. */
-	const struct css_media *container;
+	/* The @container preludes the rule is in (NULL for none): what they ask of its element's query containers. */
+	const struct css_container *container;
 	/* The @scope the rule is in (NULL for none). */
 	const struct css_scope *scope;
 	/* The cascade layer the rule is in: its place from 1 in the sheet's list (css_sheet.layers), 0 for none. */
@@ -1433,9 +1518,19 @@ const struct css_index_bucket *css_index_find(const struct css_index_table *tabl
 uint32_t css_index_name_hash(const struct vm_string *name);
 unsigned css_index_user_state(int pseudo);
 
-/* Media queries (media.c). */
-int css_media_parse(struct wb_arena *arena, const struct css_token *tokens, size_t count, const struct css_media *parent, struct css_media **media);
+/* Writes a calc(), min(), max() or clamp() as style values are written (anchor.c); handled 0 when it is as it was. */
+int css_math_canonical(const struct wb_units *source, struct wb_units *out, int *handled);
+
+/* Conditions (condition.c). */
+int css_condition_parse(struct wb_arena *arena, const struct css_token *tokens, size_t count, int allow_or, css_condition_reader read, void *context, const struct css_condition **out);
+int css_condition_value(const struct css_condition *condition, css_condition_test test, void *context);
+
+/* Media queries (media.c).  features is CSS_MEDIA_FEATURES_PAGE or CSS_MEDIA_FEATURES_CONTAINER. */
+int css_media_parse(struct wb_arena *arena, const struct css_token *tokens, size_t count, const struct css_media *parent, unsigned features, struct css_media **media);
 int css_media_matches(const struct css_media *media, const struct css_media_env *env);
+int css_container_parse(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_container *parent, struct css_container **out);
+int css_container_condition_holds(const struct css_condition *condition, const struct css_media_env *env);
+int css_container_name_word(const struct css_token *token);
 
 /* Values (values.c). */
 int css_property_lookup(const struct css_token *name);
