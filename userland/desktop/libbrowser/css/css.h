@@ -1895,6 +1895,15 @@ struct css_style {
 	struct css_length scroll_padding[4];
 
 	/*
+	 * CSS Scroll Snap, none of them inherited: scroll-snap-type (CSS_SNAP_* axis and mandatory bit; 0 is none),
+	 * scroll-snap-align (CSS_SNAP_ALIGN_* for the block and then the inline axis; the keywords name logical sides,
+	 * resolved against the scroll container's writing mode) and scroll-snap-stop (CSS_SNAP_STOP_*).
+	 */
+	unsigned char scroll_snap_type;
+	unsigned char scroll_snap_align[2];
+	unsigned char scroll_snap_stop;
+
+	/*
 	 * column-rule: the width (pixels with the zoom applied; it stays 3 when the style is none), the style
 	 * (CSS_BORDER_*) and the colour.
 	 */
@@ -3009,6 +3018,24 @@ int css_custom_value(const struct css_style *style, const struct vm_string *name
 #define CSS_WILL_CHANGE_INLINE 0x04
 #define CSS_WILL_CHANGE_CONTEXT 0x08
 #define CSS_WILL_CHANGE_ABSOLUTE 0x10
+
+/* scroll-snap-type (css_style.scroll_snap_type): the axis in the low three bits, mandatory added to it; 0 is none. */
+#define CSS_SNAP_NONE 0
+#define CSS_SNAP_X 1
+#define CSS_SNAP_Y 2
+#define CSS_SNAP_BLOCK 3
+#define CSS_SNAP_INLINE 4
+#define CSS_SNAP_BOTH 5
+#define CSS_SNAP_AXIS 0x07
+#define CSS_SNAP_MANDATORY 0x08
+
+/* scroll-snap-align (css_style.scroll_snap_align) and scroll-snap-stop (css_style.scroll_snap_stop). */
+#define CSS_SNAP_ALIGN_NONE 0
+#define CSS_SNAP_ALIGN_START 1
+#define CSS_SNAP_ALIGN_END 2
+#define CSS_SNAP_ALIGN_CENTER 3
+#define CSS_SNAP_STOP_NORMAL 0
+#define CSS_SNAP_STOP_ALWAYS 1
 
 /* The keywords a touch-action declaration names, as the bits of css_style.touch_action (0 is auto). */
 #define CSS_TOUCH_ACTION_NONE 0x001U

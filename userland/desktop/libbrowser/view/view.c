@@ -3107,6 +3107,10 @@ view_scroll_choose(
 		}
 		view->page->scroll_latch = scroller;
 		view->page->scroll_gesture = gesture;
+
+		/* A scroller that snaps takes the gesture as a run, which may not go past its stops. */
+		if (scroller != NULL && scroller->type == DOM_ELEMENT)
+			page_snap_range(view->page, scroller, &state);
 	}
 
 	/* The answer. */
@@ -3359,6 +3363,9 @@ browser_view_scroll_end(
 	struct browser_view *view,
 	uint32_t gesture)
 {
+	struct dom_node *scroller;
+	int moved;
+
 	if (gesture == 0U)
 		return EINVAL;
 
@@ -3372,8 +3379,17 @@ browser_view_scroll_end(
 		return 0;
 	}
 	if (view->page != NULL && view->page->scroll_gesture == gesture) {
+		scroller = view->page->scroll_latch;
 		view->page->scroll_latch = NULL;
 		view->page->scroll_gesture = 0U;
+
+		/* A scroller that snaps comes to rest now that the gesture is over. */
+		if (scroller != NULL) {
+			view_page_time_sync(view);
+			moved = page_snap_rest(view->page, scroller);
+			if (moved)
+				view_changed(view);
+		}
 	}
 	return 0;
 }

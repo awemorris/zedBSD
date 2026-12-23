@@ -1908,6 +1908,21 @@ page_layout_current(
 	return geometry_layout_whole(page);
 }
 
+/* Finds a node's first box in the page's layout as it is, through its index; NULL when it has none. */
+const struct layout_box *
+page_first_box(
+	struct page *page,
+	const struct dom_node *node)
+{
+	const struct layout_box *box;
+
+	/* The page's own layout. */
+	box = geometry_first_box(page, node);
+
+	/* Succeeded: the box, or none. */
+	return box;
+}
+
 /*
  * Finds the view's scroll offset in CSS pixels for bind_host.scroll.
  */

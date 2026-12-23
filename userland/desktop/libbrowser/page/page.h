@@ -553,6 +553,26 @@ struct page_child_tree {
 #define PAGE_CHILD_TREES	4
 
 /*
+ * The run of the person's input that moves one scroll container that snaps (page/snap.c), from its first move to when it
+ * comes to rest on a snap position: where it started, how far it may go on each axis before a position that may not be
+ * passed (-HUGE_VAL and HUGE_VAL where there is none), and how it comes to rest (PAGE_SNAP_*).  The positions are the layout's pixels.  The scroller is a root of the
+ * heap; NULL: no run is under way.
+ */
+#define PAGE_SNAP_MOVED		0	/* to the next position when it moved far, else to the nearest */
+#define PAGE_SNAP_AHEAD		1	/* to the next position (a key) */
+#define PAGE_SNAP_NEAREST	2	/* to the nearest position, past every one that may not be passed (Home, End) */
+struct page_snap {
+	struct dom_node *scroller;
+	double from_x;
+	double from_y;
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
+	int way;
+};
+
+/*
  * The heap of the pages of one agent: the documents of frames of one origin
  * live in it, so that their scripts reach each other's objects.  A page that
  * lives in a heap of its own has none of these.  pages lists the pages in it
@@ -959,6 +979,8 @@ struct page {
 	/* The scroller the program's scroll gesture moves (an element or a frame's document, a root of the heap; NULL: the page's own scroll) and the gesture's number (0: none). */
 	struct dom_node *scroll_latch;
 	uint32_t scroll_gesture;
+	/* The person's run on a scroller that snaps (snap.c). */
+	struct page_snap snap;
 	/* The scroller the person moved last (an element or a frame's document, a root of the heap; NULL: none), whose position the painting shows over it until scroll_shown_due (the page's time; 0: none). */
 	struct dom_node *scroll_shown;
 	double scroll_shown_due;
@@ -1706,6 +1728,7 @@ void page_unskipped_release(struct page *page);
 void page_scroll_to(void *context, double x, double y);
 void page_rendering(void *context);
 int page_layout_current(struct page *page);
+const struct layout_box *page_first_box(struct page *page, const struct dom_node *node);
 int page_elements_at(void *context, double x, double y, int all, struct wb_vector *elements, struct dom_node **target);
 int page_child_elements_at(void *context, struct bind_window *window, double x, double y, int all, struct wb_vector *elements, struct dom_node **target);
 void page_child_document_size(void *context, struct bind_window *window, double *width, double *height);
@@ -1733,6 +1756,12 @@ struct page_scroll_state {
 	double height;
 };
 int page_user_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
+/* CSS Scroll Snap (snap.c): the person's inputs held and put on a snap position, and a script's places put on one. */
+int page_snap_limit(struct page *page, struct dom_node *scroller, const struct page_scroll_state *state, double *next_x, double *next_y);
+void page_snap_range(struct page *page, struct dom_node *scroller, struct page_scroll_state *state);
+void page_snap_key(struct page *page, struct dom_node *scroller, int way);
+int page_snap_rest(void *context, struct dom_node *target);
+int page_snap_place(void *context, struct dom_element *scroller, double *x, double *y, unsigned axes, int relative);
 struct dom_node *page_scroll_find(struct page *page, struct dom_node *node, double delta_x, double delta_y, struct page_scroll_state *state);
 int page_scroll_move(struct page *page, struct dom_node *scroller, double delta_x, double delta_y, struct page_scroll_state *state);
 int page_scroll_chain_by(struct page *page, struct dom_node *node, double delta_x, double delta_y);
