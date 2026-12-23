@@ -23,6 +23,8 @@
  * commit is retried by a timed pass, that a refusal read when a frame is
  * shown draws the dropped frame again, and how each answer moves the last
  * answered job, also across a closed output whose numbers start again.
+ * A buffer the plane still reads is asked again by a timer until it comes
+ * back, and pictures replaced while the output is busy are never held.
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/wayland tests/wayland-overlay-lost-host-test.c -o <out> && <out>
@@ -43,6 +45,9 @@ static uint64_t commit_handle;
 static unsigned answers;
 static uint64_t clock_ms;
 
+/* How many more times the plane reads each handle's buffer. */
+static unsigned busy[16];
+
 /* The state a test frame carries. */
 static const struct kl_backend_gpu_overlay_state carried_state = { .handle = 11U, .shown = 1U, .acquire_fence_fd = -1 };
 
@@ -52,8 +57,12 @@ static struct kwl_compose *compose;
 static struct kwl_object surface;
 static struct kwl_object buffer_a;
 static struct kwl_object buffer_b;
+static struct kwl_object buffer_c;
+static struct kwl_object buffer_d;
 static struct kwl_import import_a;
 static struct kwl_import import_b;
+static struct kwl_import import_c;
+static struct kwl_import import_d;
 
 /* The checks that failed, and the checks made. */
 static unsigned failures;
@@ -72,6 +81,9 @@ static void case_numbers_restart(void);
 static void case_capabilities_wait_for_states(void);
 static void test_shown_video(void);
 static void test_carry(uint64_t number);
+static void case_waiting_buffer_asked_again(void);
+static void case_busy_pictures_replaced(void);
+static void test_fire(void);
 
 /*
  * Runs every case and reports the count.
@@ -89,6 +101,8 @@ main(
 	case_answer_rows();
 	case_numbers_restart();
 	case_capabilities_wait_for_states();
+	case_waiting_buffer_asked_again();
+	case_busy_pictures_replaced();
 
 	/* Reports the tally. */
 	printf("wayland-overlay-lost-host-test: %u checks, %u failures\n", checks, failures);
@@ -437,6 +451,104 @@ test_carry(
 	server->dirty = 0U;
 }
 
+/*
+ * A buffer the plane still reads when it was replaced is asked again a
+ * refresh later, with no other event; once it came back no pass is armed,
+ * and a paused video arms none.
+ */
+static void
+case_waiting_buffer_asked_again(
+	void)
+{
+	unsigned round;
+
+	/* Paused: only the shown buffer, so nothing is asked again. */
+	test_reset();
+	test_shown_video();
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(server->overlay_retry_timer.place == 0U, "waiting: none while paused");
+
+	/* The next picture replaces it, and the plane reads it still. */
+	surface.current = &buffer_b;
+	busy[11] = 1U;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(server->overlay_retry_timer.place != 0U && server->overlay_retry_timer.due_ms - clock_ms == 16U, "waiting: a refresh later");
+	test_fire();
+	check(buffer_a.holds == 1U && server->overlay_retry_timer.place != 0U, "waiting: still read, asked again");
+	test_fire();
+	check(buffer_a.holds == 0U && server->overlay_retry_timer.place == 0U, "waiting: back, and no pass armed");
+
+	/* The overlay goes meanwhile: the buffers still come back. */
+	test_reset();
+	test_shown_video();
+	surface.current = &buffer_b;
+	busy[11] = 3U;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	overlay_disable(server, "test");
+	for (round = 0U; round < 8U && server->overlay_retry_timer.place != 0U; round++)
+		test_fire();
+	check(buffer_a.holds == 0U && buffer_b.holds == 0U, "waiting: back after the overlay went");
+	check(server->overlay_retry_timer.place == 0U, "waiting: then no pass armed");
+
+	/* Nothing comes back for a second: asked seldom. */
+	test_reset();
+	test_shown_video();
+	surface.current = &buffer_b;
+	busy[11] = 1000U;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	for (round = 0U; round < 100U; round++)
+		test_fire();
+	check(server->overlay_retry_timer.due_ms - clock_ms == 100U, "waiting: seldom after a second");
+}
+
+/*
+ * Pictures that come while the output cannot take one are not committed;
+ * the last one is, and each of the others is never held.
+ */
+static void
+case_busy_pictures_replaced(
+	void)
+{
+	test_reset();
+	test_shown_video();
+	commits = 0U;
+	commit_result = VK_NOT_READY;
+	surface.current = &buffer_b;
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	surface.current = &buffer_c;
+	kwl_overlay_replaced(server, &surface, &buffer_b);
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	surface.current = &buffer_d;
+	kwl_overlay_replaced(server, &surface, &buffer_c);
+	commit_result = VK_SUCCESS;
+	test_fire();
+	(void)kwl_overlay_pass(server, &surface, 0U);
+	check(commit_handle == 14U && server->overlay_last_handle == 14U, "replaced: the last picture committed");
+	check(buffer_b.holds == 0U && buffer_c.holds == 0U && buffer_d.holds == 1U, "replaced: the others never held");
+	check(server->perf.overlay_replaced == 2U, "replaced: two counted");
+	check(server->perf.overlay_commits == 3U && server->perf.overlay_not_ready == 2U, "replaced: the commits counted");
+
+	/* A picture the plane took is not counted. */
+	surface.current = &buffer_a;
+	kwl_overlay_replaced(server, &surface, &buffer_d);
+	check(server->perf.overlay_replaced == 2U, "replaced: a taken one not counted");
+}
+
+/* Fires the retry timer at its time, as the loop does. */
+static void
+test_fire(
+	void)
+{
+	struct kwl_timer *timer;
+
+	timer = &server->overlay_retry_timer;
+	if (timer->place == 0U)
+		return;
+	timer->place = 0U;
+	clock_ms = timer->due_ms;
+	timer->fire(server, timer);
+}
+
 /* Counts one check and prints a failed one. */
 static void
 check(
@@ -481,6 +593,9 @@ test_reset(
 	surface.fullscreen = 1U;
 	test_buffer(&buffer_a, &import_a, 11U);
 	test_buffer(&buffer_b, &import_b, 12U);
+	test_buffer(&buffer_c, &import_c, 13U);
+	test_buffer(&buffer_d, &import_d, 14U);
+	memset(busy, 0, sizeof(busy));
 	surface.current = &buffer_a;
 	commits = 0U;
 	commit_result = VK_SUCCESS;
@@ -590,17 +705,20 @@ kl_backend_gpu_overlay_answer(
 	return answer_result;
 }
 
-/* The output reads no buffer. */
+/* The output reads a buffer as often as the case asks. */
 int
 kl_backend_gpu_overlay_in_use(
 	VkSwapchainKHR swapchain,
 	uint64_t handle)
 {
 	(void)swapchain;
-	(void)handle;
 
-	/* Free. */
-	return 0;
+	if (handle >= 16U || busy[handle] == 0U)
+		return 0;
+
+	/* Read still. */
+	busy[handle]--;
+	return 1;
 }
 
 /* The surface's size: the output's. */
@@ -632,20 +750,22 @@ kwl_viewport_source(
 	uv[3] = 1.0f;
 }
 
-/* Buffer holds are not counted. */
+/* A buffer's holds are counted. */
 void
 kwl_buffer_get(
 	struct kwl_object *buffer)
 {
-	(void)buffer;
+	if (buffer != NULL)
+		buffer->holds++;
 }
 
-/* Buffer holds are not counted. */
+/* A buffer's holds are counted. */
 void
 kwl_buffer_put(
 	struct kwl_object *buffer)
 {
-	(void)buffer;
+	if (buffer != NULL && buffer->holds != 0U)
+		buffer->holds--;
 }
 
 /* No callbacks. */
@@ -695,16 +815,12 @@ kwl_timer_set(
 	timer->place = 1U;
 }
 
-/* The retry timer's arming. */
-void
-kwl_timer_wake_at(
-	struct kwl_server *owner,
-	struct kwl_timer *timer,
-	const char *name,
-	uint64_t at_ms)
+/* The clock of the pass's counters. */
+uint64_t
+kwl_cycles(
+	void)
 {
-	(void)name;
-	kwl_timer_set(owner, timer, at_ms);
+	return clock_ms;
 }
 
 /* Armed while it has a place. */

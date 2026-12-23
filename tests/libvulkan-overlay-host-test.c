@@ -29,6 +29,9 @@
  * refusal is reported once, also to a capability query racing the commit,
  * and that every buffer's hold comes back once.
  *
+ * It checks that neither a commit of the video alone nor a buffer's in-use
+ * question waits for a lock or for the output.
+ *
  * mkdir -p <dir>/vulkan-include && ln -s $PWD/include/libc/vulkan <dir>/vulkan-include/vulkan
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I<dir>/vulkan-include -Iinclude -I. \
  *    -Iuserland/desktop/libvulkan tests/libvulkan-overlay-host-test.c -pthread -o <out> && <out>
@@ -54,6 +57,9 @@ struct test_node {
 	uint64_t adopted;
 	int adopt_on_wait;
 	int refuse;
+
+	/* Whether the overlay mutex was free while the last wait was answered. */
+	int wait_free;
 
 	/* Whether the last commit named the overlay plane, shown or hidden, and its buffer. */
 	int named;
@@ -133,6 +139,8 @@ static void case_destroyed_before_taken(void);
 static void case_states_full_and_replaced(void);
 static void case_query_races_refusal(void);
 static void *test_query_thread(void *argument);
+static void case_commit_does_not_wait(void);
+static void case_in_use_does_not_wait(void);
 
 /*
  * Runs every case and reports the count.
@@ -161,6 +169,8 @@ main(
 	case_destroyed_before_taken();
 	case_states_full_and_replaced();
 	case_query_races_refusal();
+	case_commit_does_not_wait();
+	case_in_use_does_not_wait();
 
 	/* Reports the tally. */
 	printf("libvulkan-overlay-host-test: %u checks, %u failures\n", checks, failures);
@@ -298,11 +308,11 @@ case_retired_overlay_freed_by_query(
 	result = vkCommitOverlayZEDBSD(VK_NULL_HANDLE, &present);
 	check(result == VK_SUCCESS, "query: first video");
 
-	/* The second replaces it; the kernel has not adopted that yet. */
+	/* The second replaces it once the first is on the screen; the kernel has not adopted that yet. */
 	present.bufferHandle = (uint64_t)(uintptr_t)video_b;
-	node.adopt_on_wait = 0;
 	result = vkCommitOverlayZEDBSD(VK_NULL_HANDLE, &present);
 	check(result == VK_SUCCESS, "query: second video");
+	node.adopt_on_wait = 0;
 	in_use = vkOverlayBufferInUseZEDBSD(VK_NULL_HANDLE, (uint64_t)(uintptr_t)video_a);
 	check(in_use == VK_TRUE, "query: in use before the adoption");
 
@@ -1028,6 +1038,123 @@ test_query_thread(
 	return NULL;
 }
 
+/*
+ * A commit of the video alone answers VK_NOT_READY, asking nothing of the
+ * output, while a lock is held elsewhere; it asks once without waiting
+ * whether the record before is on the screen; and it keeps a refusal for a
+ * commit that goes.
+ */
+static void
+case_commit_does_not_wait(
+	void)
+{
+	struct wsi_display_image *video;
+	unsigned commits;
+	unsigned waits;
+	VkResult result;
+
+	/* A front; a present or a commit holds a lock. */
+	test_reset();
+	video = test_image(GPU_PIXEL_NV12, 1U);
+	(void)test_front();
+	commits = node.commits;
+	pthread_mutex_lock(&display_mutex);
+	alarm(10U);
+	result = test_commit(video);
+	alarm(0U);
+	pthread_mutex_unlock(&display_mutex);
+	check(result == VK_NOT_READY && node.commits == commits, "busy: a present in flight");
+	pthread_mutex_lock(&display_overlay_mutex);
+	alarm(10U);
+	result = test_commit(video);
+	alarm(0U);
+	pthread_mutex_unlock(&display_overlay_mutex);
+	check(result == VK_NOT_READY && node.commits == commits, "busy: a commit in flight");
+	check(pthread_mutex_trylock(&display_mutex) == 0, "busy: display_mutex let go");
+	pthread_mutex_unlock(&display_mutex);
+
+	/* A record not on the screen yet: asked once, not waited for. */
+	node.adopt_on_wait = 0;
+	result = test_commit(video);
+	check(result == VK_SUCCESS, "busy: the first record");
+	commits = node.commits;
+	waits = node.waits;
+	result = test_commit(video);
+	check(result == VK_NOT_READY && node.commits == commits && node.waits == waits + 1U, "busy: the record not shown yet");
+	node.adopted = node.sequence;
+	result = test_commit(video);
+	check(result == VK_SUCCESS && node.commits == commits + 1U, "busy: then committed");
+
+	/* A refusal kept while a record waits is not taken by a commit that does not go. */
+	test_reset();
+	video = test_image(GPU_PIXEL_NV12, 1U);
+	(void)test_front();
+	(void)test_schedule(video);
+	node.refuse = ENOSPC;
+	(void)test_present(test_image(GPU_PIXEL_BGRA8888, 0U), display_primary_ticket(&test_lease));
+	node.refuse = 0;
+	node.adopt_on_wait = 0;
+	result = vkCommitOverlayZEDBSD(VK_NULL_HANDLE, &(VkOverlayPresentZEDBSD){ .shown = VK_FALSE, .acquireFenceFd = -1 });
+	check(result == VK_SUCCESS, "busy: a hide record");
+	result = test_commit(video);
+	check(result == VK_NOT_READY, "busy: not ready over the refusal");
+	node.adopted = node.sequence;
+	result = test_commit(video);
+	check(result == VK_ERROR_OUT_OF_DATE_KHR, "busy: then the refusal");
+	result = test_commit(video);
+	check(result == VK_SUCCESS, "busy: once");
+}
+
+/*
+ * A buffer's in-use question answers "in use", asking nothing, while a lock
+ * is held elsewhere; while the kernel is asked, the overlay mutex is free.
+ */
+static void
+case_in_use_does_not_wait(
+	void)
+{
+	struct wsi_display_image *video_a;
+	struct wsi_display_image *video_b;
+	uint64_t handle;
+	unsigned waits;
+	VkBool32 in_use;
+	VkResult result;
+
+	/* The first video replaced by the second, not yet adopted. */
+	test_reset();
+	video_a = test_image(GPU_PIXEL_NV12, 1U);
+	video_b = test_image(GPU_PIXEL_NV12, 1U);
+	handle = (uint64_t)(uintptr_t)video_a;
+	(void)test_front();
+	result = test_commit(video_a);
+	check(result == VK_SUCCESS, "in use: first");
+	result = test_commit(video_b);
+	check(result == VK_SUCCESS, "in use: second");
+	node.adopt_on_wait = 0;
+	node.adopted = node.sequence;
+
+	/* A present or a commit holds a lock: in use, and the kernel is not asked. */
+	waits = node.waits;
+	pthread_mutex_lock(&display_overlay_mutex);
+	alarm(10U);
+	in_use = vkOverlayBufferInUseZEDBSD(VK_NULL_HANDLE, handle);
+	alarm(0U);
+	pthread_mutex_unlock(&display_overlay_mutex);
+	check(in_use == VK_TRUE && node.waits == waits, "in use: the overlay mutex held");
+	pthread_mutex_lock(&display_mutex);
+	alarm(10U);
+	in_use = vkOverlayBufferInUseZEDBSD(VK_NULL_HANDLE, handle);
+	alarm(0U);
+	pthread_mutex_unlock(&display_mutex);
+	check(in_use == VK_TRUE && node.waits == waits, "in use: display_mutex held");
+
+	/* Free: the kernel is asked with the overlay mutex free, and the buffer comes back. */
+	node.wait_free = 0;
+	in_use = vkOverlayBufferInUseZEDBSD(VK_NULL_HANDLE, handle);
+	check(in_use == VK_FALSE && node.waits == waits + 1U, "in use: then free");
+	check(node.wait_free != 0, "in use: the kernel asked with the overlay mutex free");
+}
+
 /* Counts one check and prints a failed one. */
 static void
 check(
@@ -1381,6 +1508,11 @@ ioctl(
 	if (request == GPU_DISPLAY_WAIT) {
 		wait = argument;
 		node.waits++;
+		node.wait_free = 0;
+		if (pthread_mutex_trylock(&display_overlay_mutex) == 0) {
+			node.wait_free = 1;
+			pthread_mutex_unlock(&display_overlay_mutex);
+		}
 		if (node.adopt_on_wait)
 			node.adopted = node.sequence;
 		if (wait->sequence <= node.adopted) {

@@ -1177,6 +1177,21 @@ struct kwl_perf {
 	uint32_t shm_copies;
 	uint64_t shm_copy_cycles;
 	/*
+	 * The overlay plane (overlay.c, KWL PERF overlay): the passes' time and
+	 * longest, the pictures offered, the commits of the video alone with
+	 * their time and longest, those the output could not take at once, the
+	 * pictures replaced before the plane took them, and the longest import.
+	 */
+	uint64_t overlay_pass_cycles;
+	uint64_t overlay_pass_max_cycles;
+	uint32_t overlay_offers;
+	uint32_t overlay_commits;
+	uint64_t overlay_commit_cycles;
+	uint64_t overlay_commit_max_cycles;
+	uint32_t overlay_not_ready;
+	uint32_t overlay_replaced;
+	uint64_t overlay_import_max_cycles;
+	/*
 	 * The event loop's parts (ws213-p001 M0): the ticks before the poll,
 	 * then, of the work after it, the input devices, the clients' requests,
 	 * the finished frame, the scheduler and the last flush.  The scheduler's
@@ -2597,6 +2612,9 @@ struct kwl_server {
 	unsigned overlay_retry_count;
 	uint64_t overlay_retry_since_ms;
 	struct kwl_timer overlay_retry_timer;
+
+	/* When a buffer the plane still reads was first waited for, or one last came back. */
+	uint64_t overlay_waiting_since_ms;
 };
 
 /*
@@ -2797,6 +2815,7 @@ struct kwl_frame_slot;
 void kwl_overlay_frame_take(struct kwl_server *server, struct kwl_frame_slot *slot);
 void kwl_overlay_frame_done(struct kwl_server *server, struct kwl_frame_slot *slot, int result);
 void kwl_overlay_frame_shown(struct kwl_server *server, uint64_t number, unsigned judged);
+void kwl_overlay_replaced(struct kwl_server *server, const struct kwl_object *surface, const struct kwl_object *previous);
 void kwl_overlay_lost(struct kwl_server *server);
 void kwl_overlay_caps_bind(struct kwl_server *server, struct kwl_object *factory);
 void kwl_glass_body_rect(struct kwl_server *server, const struct kwl_object *surface, int32_t *x, int32_t *y, uint32_t *width, uint32_t *height);

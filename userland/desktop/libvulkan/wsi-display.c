@@ -190,6 +190,9 @@ struct wsi_display_plane {
 	/* The highest record number the output reported adopted with every lower one (display_overlay_mutex). */
 	uint64_t adopted;
 
+	/* The last record a primary's or an overlay's commit made (display_overlay_mutex). */
+	uint64_t recorded_sequence;
+
 	/* One refresh period of the claimed mode, in nanoseconds. */
 	uint64_t refresh_ns;
 
@@ -3300,6 +3303,10 @@ display_primary_commit(
 		return dropped;
 	}
 
+	/* The record a commit of the video alone waits to see on the screen. */
+	if (request.sequence > plane->recorded_sequence)
+		plane->recorded_sequence = request.sequence;
+
 	/* Each taken change is recorded, or was overtaken by a later one. */
 	display_overlay_adopted_locked(plane, request.adopted);
 	for (at = 0U; at < changes; at++) {
@@ -5151,13 +5158,13 @@ vkScheduleOverlayZEDBSD(
  * Commits an external overlay frame while keeping the current primary
  * image, without waiting for the output to show it.
  *
- * The kernel records the state at once and shows it from the next refresh
- * it can: a state recorded while an earlier one is not yet shown follows
- * it without another call (a later state may replace it first).  The
- * image it replaced stays in use (vkOverlayBufferInUseZEDBSD) until the
- * record is adopted.  VK_NOT_READY, changing nothing, when the frame's
- * acquire fence is not done yet or a scheduled state waits for its primary
- * present; VK_ERROR_OUT_OF_DATE_KHR when the output cannot show the
+ * The caller's thread never waits for the output: VK_NOT_READY, changing
+ * nothing, when the frame's acquire fence is not done yet, a present or a
+ * commit is in flight, a scheduled state waits for its primary present, or
+ * the last record is not on the screen yet.  Otherwise the kernel records
+ * the state at once and shows it from the next refresh it can; the image it
+ * replaced stays in use (vkOverlayBufferInUseZEDBSD) until the record is
+ * adopted.  VK_ERROR_OUT_OF_DATE_KHR when the output cannot show the
  * state (or refused the last scheduled one), and the caller composes the
  * video instead; VK_SUBOPTIMAL_KHR once, with the state committed, when an
  * output of the node took an overlay picture off by itself since the last
@@ -5172,6 +5179,7 @@ vkCommitOverlayZEDBSD(
 	struct wsi_display_plane *plane;
 	struct wsi_display_image *image;
 	struct gpu_display_commit request;
+	struct gpu_display_wait wait;
 	VkRect2D src;
 	VkRect2D dst;
 	uint64_t serial;
@@ -5179,6 +5187,7 @@ vkCommitOverlayZEDBSD(
 	VkBool32 lost;
 	VkResult failed;
 	VkResult error;
+	int busy;
 	int status;
 	int native_error;
 
@@ -5213,19 +5222,54 @@ vkCommitOverlayZEDBSD(
 	/* A lost overlay the open has to tell is counted first. */
 	display_overlay_events_take(plane->connection);
 
-	pthread_mutex_lock(&display_mutex);
+	/*
+	 * A present waits for its frame under display_mutex and a primary commit
+	 * holds display_overlay_mutex across its ioctl: rather than wait for
+	 * them, the caller asks again.  The order is the commit's.
+	 */
+	busy = pthread_mutex_trylock(&display_mutex);
+	if (busy != 0)
+		return VK_NOT_READY;
 	if (plane->front == NULL) {
 		pthread_mutex_unlock(&display_mutex);
 		return VK_ERROR_NOT_PERMITTED_EXT;
 	}
 
-	pthread_mutex_lock(&display_overlay_mutex);
+	busy = pthread_mutex_trylock(&display_overlay_mutex);
+	if (busy != 0) {
+		pthread_mutex_unlock(&display_mutex);
+		return VK_NOT_READY;
+	}
 
 	/* A scheduled state goes with its frame first; this one waits for it. */
 	if (plane->direct_overlay.queued != 0U) {
 		pthread_mutex_unlock(&display_overlay_mutex);
 		pthread_mutex_unlock(&display_mutex);
 		return VK_NOT_READY;
+	}
+
+	/*
+	 * The kernel would wait for the record before to latch, so it is asked
+	 * without waiting whether that one is on the screen (display_overlay_wait
+	 * would take display_overlay_mutex again, which is held here).  Another
+	 * failure goes on to the commit, which reports it.
+	 */
+	if (plane->recorded_sequence > plane->adopted) {
+		memset(&wait, 0, sizeof(wait));
+		wait.version = GPU_ABI_VERSION;
+		wait.size = sizeof(wait);
+		wait.lease = plane->identifier;
+		wait.sequence = plane->recorded_sequence;
+		wait.timeout_ns = 0U;
+		status = ioctl(plane->connection->fd, GPU_DISPLAY_WAIT, &wait);
+		native_error = errno;
+		if (status == 0) {
+			display_overlay_adopted_locked(plane, wait.completed_sequence);
+		} else if (native_error == EAGAIN || native_error == EINTR) {
+			pthread_mutex_unlock(&display_overlay_mutex);
+			pthread_mutex_unlock(&display_mutex);
+			return VK_NOT_READY;
+		}
 	}
 
 	/* A refused earlier scheduled state is reported first. */
@@ -5265,6 +5309,8 @@ vkCommitOverlayZEDBSD(
 		return error;
 	}
 
+	if (request.sequence > plane->recorded_sequence)
+		plane->recorded_sequence = request.sequence;
 	display_overlay_adopted_locked(plane, request.adopted);
 	if (request.planes[0].result == GPU_DISPLAY_PLANE_APPLIED) {
 		display_direct_overlay_record_locked(plane, pPresent->shown, image, request.sequence);
@@ -5299,7 +5345,9 @@ vkCommitOverlayZEDBSD(
  * A buffer a recorded state replaced is in use until that record is
  * adopted; the kernel is asked (without waiting) whether it is, so the
  * buffer goes back as soon as the output no longer reads it rather than
- * at the caller's next commit.
+ * at the caller's next commit.  It never waits for a lock: a present or a
+ * commit in flight has it report the buffer in use, which the caller asks
+ * again.
  */
 VkBool32
 vkOverlayBufferInUseZEDBSD(
@@ -5311,7 +5359,8 @@ vkOverlayBufferInUseZEDBSD(
 	struct wsi_display_image *image;
 	struct gpu_display_wait request;
 	uint64_t target;
-	VkBool32 in_use;
+	uint32_t holds;
+	int busy;
 	int status;
 
 	if (handle == 0U)
@@ -5324,47 +5373,67 @@ vkOverlayBufferInUseZEDBSD(
 	if (lease != NULL)
 		plane = lease->plane;
 
-	/* The record whose adoption frees a retiring buffer, when the claim does not know it adopted yet. */
-	target = 0U;
-	pthread_mutex_lock(&display_overlay_mutex);
+	/* Another thread holds the overlay's state: the buffer may still be read. */
+	busy = pthread_mutex_trylock(&display_overlay_mutex);
+	if (busy != 0)
+		return VK_TRUE;
 
+	/* The holds left, and the record whose adoption frees a retiring buffer. */
+	target = 0U;
 	if (plane != NULL) {
 		(void)display_overlay_reap_locked(plane, VK_FALSE);
 		if (image->retire_sequence > plane->adopted)
 			target = image->retire_sequence;
 	}
+	holds = image->holds;
 
 	pthread_mutex_unlock(&display_overlay_mutex);
 
-	/* Asks the kernel without waiting; its answer raises the claim's adopted number. */
-	if (target != 0U) {
-		memset(&request, 0, sizeof(request));
-		request.version = GPU_ABI_VERSION;
-		request.size = sizeof(request);
-		request.lease = plane->identifier;
-		request.sequence = target;
-		request.timeout_ns = 0U;
-		status = ioctl(plane->connection->fd, GPU_DISPLAY_WAIT, &request);
-		if (status == 0) {
-			pthread_mutex_lock(&display_overlay_mutex);
+	/* Free, or held for something no adoption ends. */
+	if (holds == 0U)
+		return VK_FALSE;
+	if (target == 0U)
+		return VK_TRUE;
 
-			display_overlay_adopted_locked(plane, request.completed_sequence);
+	/*
+	 * The kernel is asked under display_mutex alone: the lease's lock in the
+	 * kernel is held while a primary's commit waits for a latch, which only
+	 * a present under display_mutex makes.
+	 */
+	busy = pthread_mutex_trylock(&display_mutex);
+	if (busy != 0)
+		return VK_TRUE;
 
-			pthread_mutex_unlock(&display_overlay_mutex);
-		}
+	memset(&request, 0, sizeof(request));
+	request.version = GPU_ABI_VERSION;
+	request.size = sizeof(request);
+	request.lease = plane->identifier;
+	request.sequence = target;
+	request.timeout_ns = 0U;
+	status = ioctl(plane->connection->fd, GPU_DISPLAY_WAIT, &request);
+	if (status != 0) {
+		pthread_mutex_unlock(&display_mutex);
+		return VK_TRUE;
 	}
 
-	/* In use while any hold is left after the adopted records let theirs go. */
-	pthread_mutex_lock(&display_overlay_mutex);
+	/* The answer raises the claim's adopted number, and the freed holds go. */
+	busy = pthread_mutex_trylock(&display_overlay_mutex);
+	if (busy != 0) {
+		pthread_mutex_unlock(&display_mutex);
+		return VK_TRUE;
+	}
 
-	if (plane != NULL)
-		(void)display_overlay_reap_locked(plane, VK_FALSE);
-	in_use = VK_FALSE;
-	if (image->holds != 0U)
-		in_use = VK_TRUE;
+	display_overlay_adopted_locked(plane, request.completed_sequence);
+	(void)display_overlay_reap_locked(plane, VK_FALSE);
+	holds = image->holds;
 
 	pthread_mutex_unlock(&display_overlay_mutex);
+	pthread_mutex_unlock(&display_mutex);
 
-	/* Reports whether the buffer is still the output's. */
-	return in_use;
+	/* In use while any hold is left. */
+	if (holds != 0U)
+		return VK_TRUE;
+
+	/* Succeeded: the output no longer reads the buffer. */
+	return VK_FALSE;
 }

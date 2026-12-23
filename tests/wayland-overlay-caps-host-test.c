@@ -372,18 +372,12 @@ kl_backend_gpu_overlay_answer(
 	return VK_SUCCESS;
 }
 
-/* No retry runs. */
-void
-kwl_timer_wake_at(
-	struct kwl_server *owner,
-	struct kwl_timer *timer,
-	const char *name,
-	uint64_t at_ms)
+/* The pass's counters read no clock here. */
+uint64_t
+kwl_cycles(
+	void)
 {
-	(void)owner;
-	(void)timer;
-	(void)name;
-	(void)at_ms;
+	return 0U;
 }
 
 /* No timer is armed. */

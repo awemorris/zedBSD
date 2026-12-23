@@ -40,6 +40,11 @@
 #define OVERLAY_RETRY_LONG_AFTER_MS	1000U
 #define OVERLAY_RETRY_LONG_MS		100U
 
+/*
+ * A buffer the plane still reads is asked again once a refresh, and every
+ * OVERLAY_RETRY_LONG_MS once none came back for OVERLAY_RETRY_LONG_AFTER_MS.
+ */
+
 struct overlay_rect {
 	int32_t x;
 	int32_t y;
@@ -73,6 +78,9 @@ static void overlay_retry_not_ready(struct kwl_server *server);
 static void overlay_answered_advance(struct kwl_server *server, uint64_t number);
 static void overlay_answer_read(struct kwl_server *server, uint64_t number, unsigned judged);
 static void overlay_refused_answer(struct kwl_server *server);
+static void overlay_retry_fired(void *context, struct kwl_timer *timer);
+static void overlay_waiting_watch(struct kwl_server *server);
+static int overlay_pass_run(struct kwl_server *server, struct kwl_object *top, unsigned had_other_dirty);
 
 /* Clears stale waiting buffers whose hardware scanout reference has completed. */
 static void
@@ -103,7 +111,50 @@ overlay_reap_waiting(
 		server->overlay_waiting_buffers[keep] = buf;
 		keep++;
 	}
+
+	/* A buffer came back: the wait for the others starts anew. */
+	if (keep < server->overlay_waiting_count)
+		server->overlay_waiting_since_ms = kwl_milliseconds();
 	server->overlay_waiting_count = keep;
+}
+
+/*
+ * Has a pass ask again about the buffers the plane still reads: a buffer
+ * asked while a present or a commit was in flight is reported in use, and
+ * no other event may come (a decoder waiting for its buffer back).
+ */
+static void
+overlay_waiting_watch(
+	struct kwl_server *server)
+{
+	uint64_t now;
+	uint64_t delay;
+
+	/* The buffer the plane shows is not waited for. */
+	if (server->overlay_waiting_count == 0U)
+		return;
+
+	/* Once a refresh, seldom once nothing comes back. */
+	now = kwl_milliseconds();
+	delay = overlay_vblank_ms(server);
+	if (now - server->overlay_waiting_since_ms > OVERLAY_RETRY_LONG_AFTER_MS)
+		delay = OVERLAY_RETRY_LONG_MS;
+	overlay_retry_arm(server, delay);
+}
+
+/* Lets go of the buffers the plane no longer reads, and waits for the rest. */
+static void
+overlay_retry_fired(
+	void *context,
+	struct kwl_timer *timer)
+{
+	struct kwl_server *server;
+
+	/* The pass this firing wakes commits the newest picture and asks the answer. */
+	(void)timer;
+	server = context;
+	overlay_reap_waiting(server);
+	overlay_waiting_watch(server);
 }
 
 /* Acquires an overlay scanout hold on the newly presented buffer. */
@@ -123,6 +174,8 @@ overlay_hold_buffer(
 	if (old != NULL) {
 		overlay_reap_waiting(server);
 		if (server->overlay_waiting_count < KWL_OVERLAY_WAIT_MAX) {
+			if (server->overlay_waiting_count == 0U)
+				server->overlay_waiting_since_ms = kwl_milliseconds();
 			server->overlay_waiting_buffers[server->overlay_waiting_count] = old;
 			server->overlay_waiting_count++;
 		} else {
@@ -134,6 +187,9 @@ overlay_hold_buffer(
 		buffer->holds++;
 		server->overlay_held_buffer = buffer;
 	}
+
+	/* The buffer replaced is asked again until it comes back. */
+	overlay_waiting_watch(server);
 }
 
 /* Releases the current and waiting overlay buffer holds. */
@@ -154,6 +210,8 @@ overlay_release_held(
 		    server->compose->output.swapchain != VK_NULL_HANDLE &&
 		    old->overlay_handle != 0U &&
 		    kl_backend_gpu_overlay_in_use(server->compose->output.swapchain, old->overlay_handle) != 0) {
+			if (server->overlay_waiting_count == 0U)
+				server->overlay_waiting_since_ms = kwl_milliseconds();
 			server->overlay_waiting_buffers[server->overlay_waiting_count] = old;
 			server->overlay_waiting_count++;
 		} else {
@@ -167,6 +225,9 @@ overlay_release_held(
 			kwl_buffer_put(server->overlay_waiting_buffers[index]);
 		server->overlay_waiting_count = 0U;
 	}
+
+	/* What the plane still reads is asked again. */
+	overlay_waiting_watch(server);
 }
 
 /* Hides the hardware overlay plane and asks for a primary redraw. */
@@ -220,6 +281,7 @@ overlay_vblank_fired(
 	(void)timer;
 	server = context;
 	overlay_reap_waiting(server);
+	overlay_waiting_watch(server);
 	if (server->overlay_pending_callbacks != NULL)
 		kwl_callbacks_done(&server->overlay_pending_callbacks);
 }
@@ -282,8 +344,10 @@ overlay_retry_arm(
 	if (armed && server->overlay_retry_timer.due_ms <= due)
 		return;
 
-	/* The pass commits the newest picture and asks the answer again. */
-	kwl_timer_wake_at(server, &server->overlay_retry_timer, "overlay-retry", due);
+	/* The firing asks again about the buffers; the pass it wakes does the rest. */
+	if (server->overlay_retry_timer.fire == NULL)
+		kwl_timer_init(&server->overlay_retry_timer, "overlay-retry", overlay_retry_fired);
+	kwl_timer_set(server, &server->overlay_retry_timer, due);
 }
 
 /*
@@ -738,6 +802,55 @@ kwl_overlay_pass(
 	struct kwl_object *top,
 	unsigned had_other_dirty)
 {
+	uint64_t start;
+	uint64_t spent;
+	int handled;
+
+	/* The pass, timed (KWL PERF overlay). */
+	start = kwl_cycles();
+	handled = overlay_pass_run(server, top, had_other_dirty);
+	spent = kwl_cycles() - start;
+	server->perf.overlay_pass_cycles += spent;
+	if (spent > server->perf.overlay_pass_max_cycles)
+		server->perf.overlay_pass_max_cycles = spent;
+
+	/* Reports whether the overlay took the frame. */
+	return handled;
+}
+
+/*
+ * Counts a picture of the overlay's surface that a newer one replaced
+ * before the plane took it (KWL PERF overlay).
+ */
+void
+kwl_overlay_replaced(
+	struct kwl_server *server,
+	const struct kwl_object *surface,
+	const struct kwl_object *previous)
+{
+	/* Only the surface on the plane, whose hole is drawn, loses a picture. */
+	if (!server->overlay_active || surface != server->overlay_surface)
+		return;
+	if (previous == NULL || previous == surface->current)
+		return;
+
+	/* The plane took this one. */
+	if (previous->overlay_handle != 0U && previous->overlay_handle == server->overlay_last_handle)
+		return;
+
+	server->perf.overlay_replaced++;
+}
+
+/*
+ * Routes an unoccluded video to the overlay plane (kwl_overlay_pass):
+ * returns 1 when the pass needs no frame of its own.
+ */
+static int
+overlay_pass_run(
+	struct kwl_server *server,
+	struct kwl_object *top,
+	unsigned had_other_dirty)
+{
 	struct kwl_compose *compose;
 	struct kwl_object *cand;
 	struct kwl_object *buf;
@@ -766,8 +879,11 @@ kwl_overlay_pass(
 	unsigned below;
 	int32_t bar_band;
 	uint64_t ask;
+	uint64_t started;
+	uint64_t spent;
 
 	overlay_reap_waiting(server);
+	overlay_waiting_watch(server);
 
 	/* A job whose answer was not known when it was shown is asked again. */
 	ask = server->overlay_ask_number;
@@ -923,7 +1039,11 @@ kwl_overlay_pass(
 	 * frame when only some of a video's buffers could be imported.
 	 */
 	if (buf->overlay_handle == 0U) {
+		started = kwl_cycles();
 		res = kl_backend_gpu_overlay_import(compose->device, swapchain, buf->scanout_fd, buf->scanout_desc, buf->scanout_size, &buf->overlay_handle);
+		spent = kwl_cycles() - started;
+		if (spent > server->perf.overlay_import_max_cycles)
+			server->perf.overlay_import_max_cycles = spent;
 		if (res != VK_SUCCESS || buf->overlay_handle == 0U) {
 			overlay_refuse(server, cand, "import-failed");
 			return 0;
@@ -985,13 +1105,22 @@ kwl_overlay_pass(
 
 	if (fast_path) {
 		if (buf->overlay_handle != server->overlay_last_handle) {
+			/* The commit, counted and timed. */
+			started = kwl_cycles();
 			res = kl_backend_gpu_overlay_commit(swapchain, &present);
+			spent = kwl_cycles() - started;
+			server->perf.overlay_offers++;
+			server->perf.overlay_commits++;
+			server->perf.overlay_commit_cycles += spent;
+			if (spent > server->perf.overlay_commit_max_cycles)
+				server->perf.overlay_commit_max_cycles = spent;
 
 			/*
 			 * A frame still being written, or an output still busy with an
 			 * earlier state, has the newest picture committed on a later pass.
 			 */
 			if (res == VK_NOT_READY) {
+				server->perf.overlay_not_ready++;
 				overlay_retry_not_ready(server);
 				return 1;
 			}
@@ -1047,6 +1176,7 @@ kwl_overlay_pass(
 	 * completion (kwl_overlay_frame_done).
 	 */
 	overlay_schedule(server, &present, buf);
+	server->perf.overlay_offers++;
 
 	if (!same_geom || !server->overlay_active) {
 		printf("KWL OVERLAY active=1 surface=%u below=%u src=%ux%u+%u+%u dst=%ux%u%+d%+d\n",
