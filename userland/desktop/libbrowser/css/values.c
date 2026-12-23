@@ -2162,6 +2162,7 @@ css_parse_font(
 	size_t index;
 	size_t first;
 	size_t end;
+	size_t length;
 	int keyword;
 	int found;
 	int error;
@@ -2208,6 +2209,15 @@ css_parse_font(
 			continue;
 		}
 
+		/* A calculation is the weight when it is a number, and is left for the size when it is not. */
+		if (tokens[index].type == CSS_TOKEN_FUNCTION) {
+			length = values_function_length(tokens + index, count - index);
+			if (css_parse_value_as(parse, CSS_PROP_FONT_WEIGHT, &tokens[index], length, out, out_count) == 0) {
+				index += length;
+				continue;
+			}
+		}
+
 		/* The variants this pass does not draw are read past. */
 		found = values_keyword(values_font_ignored, &tokens[index], &keyword);
 		if (found) {
@@ -2219,21 +2229,25 @@ css_parse_font(
 		break;
 	}
 
-	/* The size, and an optional line height after a slash. */
-	error = css_parse_value_as(parse, CSS_PROP_FONT_SIZE, &tokens[index], 1, out, out_count);
+	/*
+	 * The size, and an optional line height after a slash (with space around it or not).  Either is one token or a
+	 * whole calculation.
+	 */
+	length = values_function_length(tokens + index, count - index);
+	error = css_parse_value_as(parse, CSS_PROP_FONT_SIZE, &tokens[index], length, out, out_count);
 	if (error != 0)
 		return error;
-	index++;
-	if (index < count && tokens[index].type == CSS_TOKEN_DELIM && tokens[index].delim == '/') {
-		index++;
-		while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
-			index++;
+	index += length;
+	first = values_skip_space(tokens, count, index);
+	if (first < count && tokens[first].type == CSS_TOKEN_DELIM && tokens[first].delim == '/') {
+		index = values_skip_space(tokens, count, first + 1U);
 		if (index >= count)
 			return EINVAL;
-		error = css_parse_value_as(parse, CSS_PROP_LINE_HEIGHT, &tokens[index], 1, out, out_count);
+		length = values_function_length(tokens + index, count - index);
+		error = css_parse_value_as(parse, CSS_PROP_LINE_HEIGHT, &tokens[index], length, out, out_count);
 		if (error != 0)
 			return error;
-		index++;
+		index += length;
 	} else {
 		/* A font shorthand without a slash resets inherited line-height to normal. */
 		memset(&value, 0, sizeof(value));
