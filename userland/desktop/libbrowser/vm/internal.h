@@ -242,6 +242,19 @@ struct vm_atom_table {
 	size_t count;
 };
 
+/*
+ * The first properties of a function and of the prototype it is made with,
+ * whose shapes the heap remembers: length, then name, then prototype on the
+ * function; constructor on its prototype object.
+ */
+enum {
+	VM_FIRST_LENGTH,
+	VM_FIRST_NAME,
+	VM_FIRST_PROTOTYPE,
+	VM_FIRST_CONSTRUCTOR,
+	VM_FIRST_COUNT
+};
+
 /* The most pairs of types the check of the barrier names once each when it only reports. */
 #define VM_VERIFY_PAIRS		64U
 
@@ -466,6 +479,14 @@ struct vm_heap {
 	 * made from it.
 	 */
 	struct vm_shape *root_shape;
+
+	/*
+	 * The shapes of a new function's first properties (VM_FIRST_*), made
+	 * when the first function is given them and taken as they are by every
+	 * function after.  A shape made from the root lives as long as the heap
+	 * and never moves, so nothing traces or drops them.
+	 */
+	struct vm_shape *first_shapes[VM_FIRST_COUNT];
 
 	/* The heap's tasks: its own agent, and the agent its tasks run in (own_agent unless its user shares one). */
 	struct vm_agent own_agent;
