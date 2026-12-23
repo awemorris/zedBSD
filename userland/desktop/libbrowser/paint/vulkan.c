@@ -71,6 +71,21 @@
 /* The most instances a backdrop's key names; past it the picture is not kept (the key would cost more than it saves). */
 #define GPU_BACKDROP_KEY_INSTANCES	2048U
 
+/* The smallest plain rectangle, in pixels, that starts a run of the short way (a smaller one only joins such a run). */
+#define GPU_FLAT_AREA_MIN	1024.0f
+
+/*
+ * The most changes of pipeline one run of commands makes between the draws of its ranges; past it the rest is drawn
+ * by the long shader.  A driver may hold a bounded number of draws in one render (PowerVR 512) and go on in another
+ * job past it, which stores and loads every tile.
+ */
+#define GPU_SWITCHES_MAX	128U
+
+/* How an instance of a range is drawn: by the long shader, by the short way, or not at all (a measuring mode). */
+#define GPU_WAY_LONG		0
+#define GPU_WAY_FLAT		1
+#define GPU_WAY_SKIP		2
+
 /*
  * The corners of the unit square (the last two components are unused), read
  * per vertex, while the items are read per instance.
@@ -197,7 +212,9 @@ struct gpu_replay_image {
 static VkResult gpu_pass(struct paint_gpu *gpu, VkImageLayout final_layout);
 static void gpu_pass_split(struct paint_gpu *gpu, VkImageLayout final_layout);
 static size_t gpu_commands_run(struct paint_gpu *gpu, VkCommandBuffer commands, const struct wb_vector *list, size_t first, VkExtent2D extent);
-static void gpu_range_draw(struct paint_gpu *gpu, VkCommandBuffer commands, const struct paint_gpu_command *command);
+static void gpu_range_draw(struct paint_gpu *gpu, VkCommandBuffer commands, const struct paint_gpu_command *command, unsigned *switches);
+static int gpu_range_way(const struct paint_gpu *gpu, size_t index, int previous, unsigned switches);
+static void gpu_flat_pipelines(struct paint_gpu *gpu, const VkGraphicsPipelineCreateInfo *pipeline, VkPipelineColorBlendAttachmentState *attachment, VkPipelineShaderStageCreateInfo *stages);
 static void gpu_level_chain(struct paint_gpu *gpu, struct gpu_level *level);
 static int gpu_region(const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, VkExtent2D extent, int *first_x, int *first_y, int *width, int *height);
 static int gpu_stage_backdrop(struct gpu_stager *stager, const struct paint_item *item, layout_unit item_scroll, const struct paint_clip *clip, int *outcome);
@@ -832,6 +849,9 @@ paint_gpu_record(
 		paint_check_end(gpu, commands, extent, &target);
 	}
 
+	/* The measuring modes write the frame's counters once it is recorded. */
+	paint_diagnose_recorded(gpu, extent);
+
 	/* The frame, with the items it drew, is counted. */
 	wb_stats_add(WB_STAT_GPU_RECORD_US, wb_stats_now_us() - started);
 	wb_stats_add(WB_STAT_GPU_FRAMES_COUNT, 1);
@@ -932,6 +952,38 @@ paint_gpu_frame_done(
 {
 	layer_frame_done(gpu, submitted > 0);
 	paint_diagnose_submitted(gpu, submitted);
+}
+
+/*
+ * Tells whether an instance is a plain opaque rectangle: a rectangle (not
+ * rounded, not a shadow) of an opaque color, with no rounded clip, on whole
+ * pixels.  Every pixel its quad touches is then covered whole, so that a
+ * shader that writes its color without blending draws the same picture.
+ */
+int
+paint_instance_flat(
+	const struct gpu_instance *instance)
+{
+	int edge;
+
+	/* A plain rectangle of an opaque color. */
+	if (instance->atlas[2] != GPU_KIND_RECT)
+		return 0;
+	if (instance->color[3] < 1.0f)
+		return 0;
+
+	/* Without a rounded clip. */
+	if (instance->clip[2] > instance->clip[0])
+		return 0;
+
+	/* On whole pixels (the clip's straight edges may cut it between two). */
+	for (edge = 0; edge < 4; edge++) {
+		if (instance->rect[edge] != floorf(instance->rect[edge]))
+			return 0;
+	}
+
+	/* Succeeded: a plain opaque rectangle. */
+	return 1;
 }
 
 /*
@@ -1781,7 +1833,6 @@ gpu_pipeline(
 	};
 	VkShaderModule vertex;
 	VkShaderModule fragment;
-	VkShaderModule flat;
 	VkPushConstantRange push;
 	VkPipelineLayoutCreateInfo layout;
 	VkPipelineShaderStageCreateInfo stages[2];
@@ -1929,16 +1980,9 @@ gpu_pipeline(
 			error = vkCreateGraphicsPipelines(gpu->device, VK_NULL_HANDLE, 1U, &pipeline, NULL, &gpu->hole_pipeline);
 		}
 
-		/* The flat way's pipeline (a measuring mode): a shader that writes the item's color as it is, without blending. */
-		if (error == VK_SUCCESS && gpu->draw_mode == PAINT_DRAW_FLAT) {
-			error = paint_gpu_module(gpu, paint_flat_frag, sizeof(paint_flat_frag), &flat);
-			if (error == VK_SUCCESS) {
-				blend_attachment.blendEnable = VK_FALSE;
-				stages[1].module = flat;
-				error = vkCreateGraphicsPipelines(gpu->device, VK_NULL_HANDLE, 1U, &pipeline, NULL, &gpu->flat_pipeline);
-				vkDestroyShaderModule(gpu->device, flat, NULL);
-			}
-		}
+		/* The short way of the plain rectangles, when it can be made. */
+		if (error == VK_SUCCESS)
+			gpu_flat_pipelines(gpu, &pipeline, &blend_attachment, stages);
 	}
 
 	/* The modules are not needed once the pipeline is made. */
@@ -1954,6 +1998,34 @@ gpu_pipeline(
 
 	/* Succeeded: the pipeline. */
 	return VK_SUCCESS;
+}
+
+/*
+ * Makes the pipeline of the short way from the display pipeline's description: the flat shader, which writes the
+ * item's color as it is, without blending.  One that cannot be made is left out, and its items take the long shader.
+ */
+static void
+gpu_flat_pipelines(
+	struct paint_gpu *gpu,
+	const VkGraphicsPipelineCreateInfo *pipeline,
+	VkPipelineColorBlendAttachmentState *attachment,
+	VkPipelineShaderStageCreateInfo *stages)
+{
+	VkShaderModule flat;
+	VkResult error;
+
+	/* The flat shader's module. */
+	error = paint_gpu_module(gpu, paint_flat_frag, sizeof(paint_flat_frag), &flat);
+	if (error != VK_SUCCESS)
+		return;
+
+	/* The opaque rectangles' pipeline, which the hidden surface removal of a tiling GPU can then use. */
+	attachment->blendEnable = VK_FALSE;
+	stages[1].module = flat;
+	error = vkCreateGraphicsPipelines(gpu->device, VK_NULL_HANDLE, 1U, pipeline, NULL, &gpu->flat_pipeline);
+	if (error != VK_SUCCESS)
+		gpu->flat_pipeline = VK_NULL_HANDLE;
+	vkDestroyShaderModule(gpu->device, flat, NULL);
 }
 
 /* Makes a shader module from SPIR-V words. */
@@ -4758,13 +4830,15 @@ gpu_commands_run(
 {
 	const struct paint_gpu_command *command;
 	VkDescriptorSet set;
+	unsigned switches;
 	size_t index;
 
 	/* Nothing to draw. */
 	if (first >= list->count)
 		return list->count;
 
-	/* Each command in the order the walk over the items made them. */
+	/* Each command in the order the walk over the items made them, counting the changes of pipeline its ranges make. */
+	switches = 0U;
 	gpu_bind(gpu, commands, extent);
 	for (index = first; index < list->count; index++) {
 		command = wb_vector_at(list, index);
@@ -4778,16 +4852,18 @@ gpu_commands_run(
 		if (command->kind == GPU_COMMAND_BACKDROP || command->kind == GPU_COMMAND_BLEND)
 			return index;
 		if (command->kind == GPU_COMMAND_RANGE) {
-			gpu_range_draw(gpu, commands, command);
+			gpu_range_draw(gpu, commands, command, &switches);
 		} else if (command->kind == GPU_COMMAND_HOLE) {
 			vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->hole_pipeline);
 			vkCmdDraw(commands, GPU_CORNERS, 1U, 0U, (uint32_t)command->first);
 			vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->pipeline);
+			paint_diagnose_draw(gpu, 1);
 		} else if (command->kind == GPU_COMMAND_IMAGE) {
 			set = texture_set(gpu, command->texture);
 			vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->layout, 0U, 1U, &set, 0U, NULL);
 			vkCmdDraw(commands, GPU_CORNERS, (uint32_t)command->count, 0U, (uint32_t)command->first);
 			vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->layout, 0U, 1U, &gpu->set, 0U, NULL);
+			paint_diagnose_draw(gpu, 0);
 		} else {
 			layer_record_composite(gpu, commands, command->first, extent);
 			gpu_bind(gpu, commands, extent);
@@ -4796,47 +4872,103 @@ gpu_commands_run(
 	return list->count;
 }
 
-/* Draws a range's instances: all at once, or, in the measuring modes that take some apart, run by run. */
+/*
+ * Draws a range's instances, run by run of the instances drawn the same way, in their order (the order of painting
+ * is kept): the short way takes its pipeline, and the long one is bound again after the range.
+ */
 static void
 gpu_range_draw(
 	struct paint_gpu *gpu,
 	VkCommandBuffer commands,
-	const struct paint_gpu_command *command)
+	const struct paint_gpu_command *command,
+	unsigned *switches)
 {
-	const struct gpu_instance *instance;
 	size_t first;
 	size_t next;
 	size_t end;
-	int taken;
+	VkPipeline pipeline;
+	int bound;
+	int switched;
+	int way;
 	int other;
 
-	/* The whole range as usual. */
-	if (gpu->draw_mode != PAINT_DRAW_RECTS && gpu->draw_mode != PAINT_DRAW_FLAT) {
-		vkCmdDraw(commands, GPU_CORNERS, (uint32_t)command->count, 0U, (uint32_t)command->first);
-		return;
-	}
-
-	/* Each run of instances taken the same way, in their order (the order of painting is kept). */
+	/* Each run, from the long shader, which is bound when a range starts. */
+	bound = GPU_WAY_LONG;
 	end = command->first + command->count;
 	for (first = command->first; first < end; first = next) {
-		instance = wb_vector_at(&gpu->staged, first);
-		taken = paint_diagnose_class(gpu->draw_mode, instance);
+		way = gpu_range_way(gpu, first, bound, *switches);
 		for (next = first + 1U; next < end; next++) {
-			instance = wb_vector_at(&gpu->staged, next);
-			other = paint_diagnose_class(gpu->draw_mode, instance);
-			if (other != taken)
+			other = gpu_range_way(gpu, next, way, *switches);
+			if (other != way)
 				break;
 		}
 
-		/* A run left out draws nothing; one of the flat way takes its pipeline and gives the usual one back. */
-		if (taken == PAINT_CLASS_SKIP)
+		/* A run left out draws nothing. */
+		if (way == GPU_WAY_SKIP)
 			continue;
-		if (taken == PAINT_CLASS_FLAT)
-			vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->flat_pipeline);
+
+		/* The run's pipeline, when the one bound is another. */
+		switched = 0;
+		if (way != bound) {
+			pipeline = gpu->pipeline;
+			if (way == GPU_WAY_FLAT)
+				pipeline = gpu->flat_pipeline;
+			vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+			bound = way;
+			switched = 1;
+			(*switches)++;
+		}
 		vkCmdDraw(commands, GPU_CORNERS, (uint32_t)(next - first), 0U, (uint32_t)first);
-		if (taken == PAINT_CLASS_FLAT)
-			vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->pipeline);
+		paint_diagnose_draw(gpu, switched);
 	}
+
+	/* What follows the range draws with the long shader. */
+	if (bound != GPU_WAY_LONG)
+		vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->pipeline);
+}
+
+/*
+ * Tells how the instance at an index of the staged ones is drawn after a run drawn the previous way, the run of
+ * commands having changed pipeline switches times.
+ */
+static int
+gpu_range_way(
+	const struct paint_gpu *gpu,
+	size_t index,
+	int previous,
+	unsigned switches)
+{
+	const struct gpu_instance *instance;
+	float area;
+	int skipped;
+	int flat;
+
+	/* The rectangles mode leaves every other instance out. */
+	instance = wb_vector_at(&gpu->staged, index);
+	if (gpu->draw_mode == PAINT_DRAW_RECTS) {
+		skipped = paint_diagnose_skips(instance);
+		if (skipped)
+			return GPU_WAY_SKIP;
+	}
+
+	/* Everything takes the long shader: the measuring mode, the check's second drawing, or too many changes of pipeline. */
+	if (gpu->draw_mode == PAINT_DRAW_LONG || gpu->long_only)
+		return GPU_WAY_LONG;
+	if (switches >= GPU_SWITCHES_MAX)
+		return GPU_WAY_LONG;
+
+	/* Only a plain opaque rectangle has a short way, when its pipeline was made. */
+	flat = paint_instance_flat(instance);
+	if (!flat || gpu->flat_pipeline == VK_NULL_HANDLE)
+		return GPU_WAY_LONG;
+
+	/* A large one starts a run of the short way; a small one joins one, and otherwise stays with the long shader. */
+	area = (instance->rect[2] - instance->rect[0]) * (instance->rect[3] - instance->rect[1]);
+	if (area >= GPU_FLAT_AREA_MIN || previous == GPU_WAY_FLAT)
+		return GPU_WAY_FLAT;
+
+	/* Succeeded: it stays with the long shader. */
+	return GPU_WAY_LONG;
 }
 
 /* Records a frame into a command buffer the caller began: the atlas made visible to the shader, the pictures of groups drawn, then the pass with every instance. */
