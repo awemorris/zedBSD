@@ -186,11 +186,17 @@ A header (see
 .BR OPERANDS )
 makes no object: it is checked, and an empty file is written in place of the
 precompiled header other compilers make.
-Operands that are not sources (objects, archives, shared objects),
-.B \-l
-options and linker options have no use then, and
+Operands that are not sources (objects, archives, shared objects) have no use
+then, and
 .B cc
 warns about each.
+The options of the link
+.RB ( \-l ,
+.BR \-L ,
+.BR \-Wl, ,
+.B \-r
+and the like) have no use either, and are left alone without a word, so that a
+build can give the same options to every command.
 .TP
 .B \-S
 Stop after compiling, and write the assembly text of each source operand to a
@@ -273,13 +279,49 @@ or
 it is an error to give
 .B \-o
 and more than one file operand.
-Those three options cannot be used together.
+When more than one of the three is given, the one that stops at the earliest
+stage counts, in any order:
+.B \-E
+before
+.BR \-S ,
+and
+.B \-S
+before
+.BR \-c .
 .TP
 .B \-v
 Write to the standard error a line with the name and version of the compiler
 and the target, then a line for each stage as it starts (the preprocessing and
 the compiling of each source, the assembling of each source, and the link
 command with its inputs).
+The preprocessing of a source is followed by the list of the directories its
+.B #include
+lines search, in the form of other compilers: the lines
+.RS
+.PP
+.nf
+#include "..." search starts here:
+#include <...> search starts here:
+End of search list.
+.fi
+.PP
+.RE
+.IP
+with the directories of
+.B \-iquote
+after the first, and those of
+.BR \-I ,
+.BR \-isystem ,
+the standard directory and
+.B \-idirafter
+after the second, in the order of the search, one to a line after a space.
+A directory that does not exist is named before the list, in a line
+.B "ignoring nonexistent directory"
+with the name, and is left out of it.
+The standard directory is left out with
+.B \-nostdinc
+and
+.BR \-nostdlibinc .
 With no operands,
 .B \-v
 only writes the version line and succeeds.
@@ -648,6 +690,10 @@ Only these words are taken:
 .BR \-undef ,
 .BR \-C ,
 .BR \-CC ,
+.B \-v
+(the list of the include directories that the option
+.B \-v
+writes, without the rest of what that option writes),
 the options of
 .BR \-d ,
 .BR \-imacros ,
@@ -757,12 +803,13 @@ The same as
 .TP
 .B \-pedantic
 Warn about each use of an extension of the language that is not in a system
-header.
+header, and about a source or a header (not a system header) whose last line
+does not end in a newline.
 .TP
 .B \-pedantic-errors
 Like
 .BR \-pedantic ,
-but report them as errors.
+but report the extensions as errors.
 .TP
 .B \-w
 Do not show any warning.
@@ -785,7 +832,7 @@ these as errors whether or not
 is given.
 .TP
 .B \-Werror
-Count every warning as an error.
+Count every warning as an error, those of the assembler included.
 .TP
 .B \-Wunknown-pragmas
 Warn about each
@@ -956,6 +1003,55 @@ The default is
 the last of these options wins, and any other value is an error.
 .B #pragma GCC visibility
 is not carried out.
+.SS Assembling
+.TP
+.BI \-Wa, list
+Pass the comma-separated words of
+.I list
+to the assembler, for every source operand that is assembled.
+An empty word between two commas is dropped.
+The argument is attached to the option.
+The words are the switches of
+.BR as (1):
+.BR \-W ,
+.BR \-\-no\-warn ,
+.BR \-\-warn ,
+.BR \-\-fatal\-warnings ,
+.BR \-\-noexecstack ,
+.BR \-g ,
+.BR \-\-64 ,
+.B \-v
+and
+.BR \-\-version .
+Any other word is an error, and nothing is compiled; this includes the name of
+an output, a target or an input, which
+.B cc
+gives itself.
+.IP
+The words say how the assembler's own warnings are counted:
+.B \-\-fatal\-warnings
+does not count the compiler's.
+The word
+.B \-v
+writes the version line of the assembler to the standard error each time it
+runs, and
+.B \-\-version
+writes to the standard output what
+.B as \-\-version
+does and succeeds: nothing is compiled, and the words after it are not read.
+.IP
+A command that assembles nothing (one with
+.BR \-E ,
+.BR \-M ,
+.B \-S
+or
+.BR \-fsyntax\-only ,
+or a link of objects alone) has no use for the words, and leaves them alone.
+.TP
+.BI \-Xassembler " word"
+Pass the next word to the assembler, like a word of
+.BR \-Wa, .
+The argument is always the next word.
 .SS Linking
 .TP
 .BI \-l " name"
@@ -1026,8 +1122,22 @@ No start file is added.
 Link a dynamic, position independent executable.
 This is the default of x86_64, arm64 and riscv64.
 .TP
+.B \-r
+Link the inputs into one relocatable object, which can be an input of a later
+link, instead of a program.
+Neither the start file nor the default libraries are added, as with
+.BR \-nostdlib ,
+and names that no input defines are no error (see
+.B \-r
+in
+.BR ld (1)).
+It cannot be used with
+.B \-shared
+in a command that links.
+.TP
 .B \-no-pie
-Accepted only when the link is static: the last of
+In a command that links a program or a shared object, accepted only when the
+link is static: the last of
 .BR \-static ,
 .BR \-Bstatic ,
 .BR \-pie ,
@@ -1045,6 +1155,9 @@ A dynamic program is always position independent.
 Otherwise
 .B \-no-pie
 is an error on every target, even on one whose default link is static.
+It has no use with
+.BR \-r ,
+which makes no program, or when the link is not done, and is left alone then.
 .TP
 .B \-rdynamic
 Export the symbols of the program in its dynamic symbol table.
@@ -1095,9 +1208,7 @@ The argument is attached to the option.
 The words are read by the linker's own option reader, in the order of the
 operands, and a word the linker does not know is an error (see
 .BR ld (1)).
-They have no use when the link is not done, and
-.B cc
-warns about each.
+They have no use when the link is not done, and are left alone then.
 .IP
 In a command that links, the word
 .B \-\-version
@@ -1330,6 +1441,22 @@ Not supported on riscv64.
 On x86_64, the same as
 .BR \-mgeneral-regs-only .
 .TP
+.B \-msse
+.TQ
+.B \-msse2
+On x86_64, name the units that every such CPU has and that the code uses by
+default.
+A
+.B \-msse2
+after
+.BR \-mno-sse ,
+.B \-mno-sse2
+or
+.B \-mgeneral-regs-only
+takes that word back;
+.B \-msse
+alone does not, since the code needs both units.
+.TP
 .B \-mno-mmx
 .TQ
 .B \-mno-3dnow
@@ -1463,7 +1590,7 @@ Every word that begins with
 .B \-f
 or
 .B \-W
-and is not one of the options above (\fB\-Wp,\fR included) or of the options that change the meaning is accepted, and does nothing.
+and is not one of the options above (\fB\-Wp,\fR, \fB\-Wa,\fR and \fB\-Wl,\fR included) or of the options that change the meaning is accepted, and does nothing.
 A misspelled option of these kinds is therefore not reported.
 .B \-fcommon
 is accepted too: a tentative definition is always an ordinary definition, as with
@@ -1509,6 +1636,8 @@ A command with headers alone does not link.
 Assembly source.
 .TP
 .B .S
+.TQ
+.B .sx
 Assembly source that goes through the preprocessor first.
 .PP
 Any other file (an object

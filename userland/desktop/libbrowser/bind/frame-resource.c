@@ -535,8 +535,10 @@ bind_frame_install(
 		/* Its origin is the window's before any script of it runs. */
 		host.origin = &origin;
 
-		/* Construct the independently retained owner with this complete abstract host adapter. */
+		/* Construct the independently retained owner with this complete abstract host adapter, its interfaces among the old cells. */
+		vm_heap_pretenure_begin(heap);
 		error = bind_window_create(realm, document, &host, &made);
+		vm_heap_pretenure_end(heap);
 	}
 
 	/*

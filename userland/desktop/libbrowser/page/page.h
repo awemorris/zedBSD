@@ -813,6 +813,8 @@ struct page {
 	int list_x;
 	int list_y;
 	double list_scroll_due;
+	/* The slider the main button's press landed on (a root of the heap; NULL: none): a drag moves its value, the release fires change. */
+	struct dom_element *range_pressed;
 	/* The type-ahead of a closed select: the text typed, its length, and when the last character came (the page's time). */
 	uint16_t select_typed[32];
 	size_t select_typed_length;
@@ -1233,6 +1235,10 @@ struct dom_element *page_select_typeahead(struct page *page, struct dom_element 
 int page_select_key(struct page *page, const char *key, const char *text, unsigned modifiers, int *handled);
 int page_list_box_drag(struct page *page, const struct page_pointer *pointer);
 int page_list_box_scroll(struct page *page);
+int page_range_press(struct page *page, const struct page_pointer *pointer);
+int page_range_drag(struct page *page, const struct page_pointer *pointer);
+int page_range_release(struct page *page);
+int page_range_key(struct page *page, const char *key, unsigned modifiers, int *handled);
 int page_focus_move(struct page *page, int backward);
 int page_focus_field(struct page *page, const char *token);
 int page_window_focus(struct page *page, int focused);

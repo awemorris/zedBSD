@@ -538,6 +538,8 @@ struct motion_record {
 	struct motion_clock anim[CSS_ANIMATIONS];
 	int anim_count;
 	struct css_motion_mask anim_mask;
+	/* Set while an animation of a pseudo-element gives a value of another property than its transform or its opacity (cleared with anim_mask). */
+	int anim_unfollowed;
 	int anim_seen;
 	struct motion_script script[CSS_MOTION_SCRIPTS];
 	struct motion_scripted *scripted;
@@ -3524,6 +3526,7 @@ css_motions_apply(
 		memset(record->anim, 0, sizeof(record->anim));
 		record->anim_count = 0;
 		memset(&record->anim_mask, 0, sizeof(record->anim_mask));
+		record->anim_unfollowed = 0;
 	}
 	if (!any && !record->anim_seen) {
 		if ((record->channel == NULL || idle) && !motion_script_live(record, now))
@@ -3592,6 +3595,7 @@ motion_drop_slot(
 	memset(record->anim, 0, sizeof(record->anim));
 	record->anim_count = 0;
 	memset(&record->anim_mask, 0, sizeof(record->anim_mask));
+	record->anim_unfollowed = 0;
 	record->anim_seen = 0;
 	for (index = 0; index < CSS_MOTION_SCRIPTS; index++)
 		free(record->script[index].from);
@@ -3628,6 +3632,73 @@ css_motions_drop_tree(
 	free(found);
 }
 
+/*
+ * Tells whether what a record of a ::before or an ::after moves is its transform and its opacity alone: the pseudo-element's box in
+ * the tree that stands can take such values without a new layout.  No script's animation, one channel or more, each of them a
+ * transform's or the opacity, and no animation that gives a value of another property.
+ */
+static int
+motion_moves_only(
+	const struct motion_record *record)
+{
+	int runs;
+	int given;
+	int any;
+	int kind;
+
+	/* Only a ::before or an ::after has a box of its element's to take them. */
+	if (record->pseudo != CSS_PSEUDO_ELEMENT_BEFORE && record->pseudo != CSS_PSEUDO_ELEMENT_AFTER)
+		return 0;
+
+	/* A script's animation may give any property. */
+	if (record->scripted_count != 0 || record->anim_unfollowed)
+		return 0;
+
+	/* Each channel a transition or an animation moves. */
+	any = 0;
+	for (kind = 0; kind < MOTION_CHANNELS_ALL; kind++) {
+		runs = motion_mask_has(&record->runs, kind);
+		given = motion_mask_has(&record->anim_mask, kind);
+		if (!runs && !given)
+			continue;
+		any = 1;
+		if (kind != CSS_MOTION_TRANSFORM && kind != CSS_MOTION_TRANSLATE && kind != CSS_MOTION_SCALE && kind != MOTION_OPACITY)
+			return 0;
+	}
+
+	/* One that moves nothing does not move them alone. */
+	return any;
+}
+
+/*
+ * Tells what the table has of a pseudo-element: 0 when it has no record of it, 1 when the record moves its transform and its
+ * opacity alone (motion_moves_only), -1 otherwise.
+ */
+int
+css_motions_pseudo_moves(
+	const struct css_motions *motions,
+	const struct dom_element *element,
+	int pseudo)
+{
+	const struct motion_record *record;
+	int moves;
+
+	/* The pseudo-element's record. */
+	if (motions == NULL)
+		return 0;
+	record = motion_find_pseudo(motions, element, pseudo);
+	if (record == NULL)
+		return 0;
+
+	/* What it moves. */
+	moves = motion_moves_only(record);
+	if (moves)
+		return 1;
+
+	/* Something its box cannot take without a layout. */
+	return -1;
+}
+
 /* Whether an animation's values only turn and its time runs (it takes the steps of css_motions_mark). */
 static int
 motion_turning(
@@ -3660,6 +3731,7 @@ css_motions_mark(
 	int shown;
 	int step;
 	int kind;
+	int moves;
 
 	now = motion_now(motions);
 	running = 0;
@@ -3728,9 +3800,17 @@ css_motions_mark(
 		if (touched)
 			dom_note_change(&record->element->node, DOM_CHANGE_ANIMATION, NULL, NULL);
 
-		/* A pseudo-element's style is computed as its element's boxes are made: the element is laid out again. */
-		if (touched && record->pseudo != CSS_PSEUDO_ELEMENT_NONE)
-			dom_changes_mark_layout(&record->element->node);
+		/*
+		 * A pseudo-element's style is computed as its element's boxes are made: the element is laid out again, but when its
+		 * transform and its opacity alone move, which its box takes as the element's is painted again.
+		 */
+		if (touched && record->pseudo != CSS_PSEUDO_ELEMENT_NONE) {
+			moves = motion_moves_only(record);
+			if (moves)
+				dom_changes_mark_paint(&record->element->node);
+			else
+				dom_changes_mark_layout(&record->element->node);
+		}
 	}
 	if (turning && step)
 		motions->turn_at = now + MOTION_TURN_STEP;
@@ -4303,6 +4383,7 @@ css_motions_animation_names(
 	record->anim_count = count;
 	record->anim_seen = 1;
 	memset(&record->anim_mask, 0, sizeof(record->anim_mask));
+	record->anim_unfollowed = 0;
 	return 0;
 }
 
@@ -4573,6 +4654,24 @@ css_motions_animation_apply(
 
 	/* The channels the element's animations give. */
 	css_motion_mask_join(&record->anim_mask, mask);
+}
+
+/*
+ * Tells the table that an animation of a pseudo-element gives a value of another property than its transform or its opacity: its
+ * element is laid out again at each step of it (css_motions_pseudo_moves).
+ */
+void
+css_motions_animation_unfollowed(
+	struct css_motions *motions,
+	const struct dom_element *element,
+	int pseudo)
+{
+	struct motion_record *record;
+
+	/* The record the animation's clock is in. */
+	record = motion_find_pseudo(motions, element, pseudo);
+	if (record != NULL)
+		record->anim_unfollowed = 1;
 }
 
 /*

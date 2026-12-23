@@ -840,7 +840,9 @@ style_cache_store(
 	/* The element's array, made the first time. */
 	cache = element->inline_style_cache;
 	if (cache == NULL) {
+		vm_heap_pretenure_begin(realm->heap);
 		status = bind_array_create(realm, &cache);
+		vm_heap_pretenure_end(realm->heap);
 		if (status != 0)
 			return status;
 		root = &cache->cell;
@@ -1749,7 +1751,11 @@ style_write(
 		if (status != 0)
 			goto cleanup;
 	}
+
+	/* Both strings are made among the old cells, where the element keeps them by their addresses. */
+	vm_heap_pretenure_begin(realm->heap);
 	source = vm_string_from_units(realm->heap, raw.data, raw.length);
+	vm_heap_pretenure_end(realm->heap);
 	if (source == NULL) {
 		status = ENOMEM;
 		goto cleanup;
@@ -1758,8 +1764,11 @@ style_write(
 	/* The exact source survives the following serialized-string allocation. */
 	roots[0] = &source->cell;
 	text = source;
-	if (factors)
+	if (factors) {
+		vm_heap_pretenure_begin(realm->heap);
 		text = vm_string_from_units(realm->heap, visible.data, visible.length);
+		vm_heap_pretenure_end(realm->heap);
+	}
 	if (text == NULL) {
 		status = ENOMEM;
 		goto cleanup;
