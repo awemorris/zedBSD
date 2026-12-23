@@ -836,6 +836,24 @@ to
 .BR q31 .
 An immediate begins with
 .BR # .
+A floating-point immediate has a point or an exponent
+.RB ( "#1.0" ,
+.BR "#-0.125" ,
+.BR "#1.0e+01" ).
+.B fmov
+takes one whose value is (16 to 31) / 16 times a power of two from 2^\-3 to 2^4, with either sign, written as a floating-point constant or as an integer, and
+.B fcmp
+and
+.B fcmpe
+compare with
+.BR "#0.0" .
+.BR scvtf ,
+.BR ucvtf ,
+.B fcvtzs
+and
+.B fcvtzu
+also take a number of fraction bits of a fixed-point number, from 1 to the width of the general register, as in
+.BR "scvtf d0, x1, #16" .
 A memory operand is
 .BR [base] ,
 .BR "[base, #imm]" ,

@@ -24,7 +24,9 @@
  *
  * Operand syntax: x0..x30, w0..w30, sp, wsp, xzr, wzr, lr and the scalar
  * names b, h, s, d, q of the floating-point registers; "#expr" for an
- * immediate; "[base]", "[base, #imm]", "[base, #imm]!", "[base], #imm",
+ * immediate, or "#1.0", "#-0.125" and the like (a point or an exponent)
+ * for a floating-point one (fmov takes an integer of the same value too,
+ * fcmp and fcmpe only "#0.0"); "[base]", "[base, #imm]", "[base, #imm]!", "[base], #imm",
  * "[base, xm{, lsl|sxtx #n}]" and "[base, wm, uxtw|sxtw {#n}]" for memory,
  * a negative or unaligned offset from -256 to 255 making the load or store
  * the unscaled one (ldr is ldur); ":lo12:sym" and the other names listed
@@ -46,6 +48,7 @@
 
 #include "lib/zc.h"
 #include "lib/zc_elf.h"
+#include "lib/zc_num.h"
 #include "lib/zc_target.h"
 #include "ir/ir.h"
 #include "cg/cg.h"
@@ -112,6 +115,8 @@ enum a64_form_operand {
 	A64F_S, A64F_D, A64F_Q,		/* V register as scalar */
 	A64F_B, A64F_H,
 	A64F_IMM,			/* '#' immediate (range by the field kinds) */
+	A64F_FIMM,			/* a floating-point immediate of fmov: a constant with a point or an exponent, or an integer */
+	A64F_FZERO,			/* #0.0, which fcmp and fcmpe compare with */
 	A64F_SHIFT,			/* optional ", lsl|lsr|asr|ror #n" */
 	A64F_EXTEND,			/* ", uxtb|uxth|uxtw|sxtb|sxth|sxtw {#n}" after a 32-bit index */
 	A64F_EXTEND_OPT,		/* optional ", <extension> {#n}" or ", lsl #n" after an index */
@@ -173,7 +178,9 @@ enum a64_field_kind {
 	A64FK_IMM16_SVC,	/* bits 20:5 (svc, brk) */
 	A64FK_PSTATE,		/* bits 18:5 (op1, CRn, op2 of msr #imm) */
 	A64FK_CRM_IMM,		/* bits 11:8, a constant from 0 to 15 (the immediate of msr #imm) */
-	A64FK_BITPOS		/* the bit tbz and tbnz test: bit 31 (b5) and bits 23:19 (b40), below the register width */
+	A64FK_BITPOS,		/* the bit tbz and tbnz test: bit 31 (b5) and bits 23:19 (b40), below the register width */
+	A64FK_FIMM8,		/* bits 20:13, the 8 bits of a floating-point immediate */
+	A64FK_FBITS		/* bits 15:10, 64 minus the number of fraction bits of a fixed-point conversion */
 };
 
 /*
@@ -1019,7 +1026,9 @@ static const struct a64_form a64_forms[] = {
 	{ "stlxp", 4, { A64F_W, A64F_W, A64F_W, A64F_MEM_BASE, 0 }, { A64FK_RS, A64FK_RD, A64FK_RT2, A64FK_RN, 0 }, 0, 0x88208000U },
 
 	/*
-	 * Scalar floating point: FMOV (register, between a general and a floating-point register), FADD, FSUB, FMUL, FDIV, FNEG, FCMP, SCVTF, UCVTF, FCVTZS, FCVTZU and FCVT; the type field selects single or double.
+	 * Scalar floating point: FMOV (register, between a general and a floating-point register, and of an immediate), FADD, FSUB,
+	 * FMUL, FDIV, FNEG, FCMP (with a register or zero), SCVTF, UCVTF, FCVTZS and FCVTZU (with an integer, or a fixed-point number
+	 * with its number of fraction bits) and FCVT (half, single and double); the type field selects the precision.
 	 *
 	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
 	 * the A64 instruction set description (A64 ISA release 2023-09).
@@ -1030,6 +1039,8 @@ static const struct a64_form a64_forms[] = {
 	{ "fmov", 2, { A64F_W, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E260000U },
 	{ "fmov", 2, { A64F_D, A64F_X, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E670000U },
 	{ "fmov", 2, { A64F_X, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E660000U },
+	{ "fmov", 2, { A64F_S, A64F_FIMM, 0, 0, 0 }, { A64FK_RD, A64FK_FIMM8, 0, 0, 0 }, 0, 0x1E201000U },
+	{ "fmov", 2, { A64F_D, A64F_FIMM, 0, 0, 0 }, { A64FK_RD, A64FK_FIMM8, 0, 0, 0 }, 0, 0x1E601000U },
 	{ "fadd", 3, { A64F_S, A64F_S, A64F_S, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x1E202800U },
 	{ "fadd", 3, { A64F_D, A64F_D, A64F_D, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x1E602800U },
 	{ "fsub", 3, { A64F_S, A64F_S, A64F_S, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_RM, 0, 0 }, 0, 0x1E203800U },
@@ -1042,24 +1053,86 @@ static const struct a64_form a64_forms[] = {
 	{ "fneg", 2, { A64F_D, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E614000U },
 	{ "fcmp", 2, { A64F_S, A64F_S, 0, 0, 0 }, { A64FK_RN, A64FK_RM, 0, 0, 0 }, 0, 0x1E202000U },
 	{ "fcmp", 2, { A64F_D, A64F_D, 0, 0, 0 }, { A64FK_RN, A64FK_RM, 0, 0, 0 }, 0, 0x1E602000U },
+	{ "fcmp", 2, { A64F_S, A64F_FZERO, 0, 0, 0 }, { A64FK_RN, A64FK_NONE, 0, 0, 0 }, 0, 0x1E202008U },
+	{ "fcmp", 2, { A64F_D, A64F_FZERO, 0, 0, 0 }, { A64FK_RN, A64FK_NONE, 0, 0, 0 }, 0, 0x1E602008U },
 	{ "scvtf", 2, { A64F_S, A64F_W, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E220000U },
 	{ "scvtf", 2, { A64F_S, A64F_X, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E220000U },
 	{ "scvtf", 2, { A64F_D, A64F_W, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E620000U },
 	{ "scvtf", 2, { A64F_D, A64F_X, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E620000U },
+	{ "scvtf", 3, { A64F_S, A64F_W, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_FBITS, 0, 0 }, 0, 0x1E020000U },
+	{ "scvtf", 3, { A64F_S, A64F_X, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_FBITS, 0, 0 }, 0, 0x9E020000U },
+	{ "scvtf", 3, { A64F_D, A64F_W, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_FBITS, 0, 0 }, 0, 0x1E420000U },
+	{ "scvtf", 3, { A64F_D, A64F_X, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_FBITS, 0, 0 }, 0, 0x9E420000U },
 	{ "ucvtf", 2, { A64F_S, A64F_W, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E230000U },
 	{ "ucvtf", 2, { A64F_S, A64F_X, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E230000U },
 	{ "ucvtf", 2, { A64F_D, A64F_W, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E630000U },
 	{ "ucvtf", 2, { A64F_D, A64F_X, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E630000U },
+	{ "ucvtf", 3, { A64F_S, A64F_W, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_FBITS, 0, 0 }, 0, 0x1E030000U },
+	{ "ucvtf", 3, { A64F_S, A64F_X, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_FBITS, 0, 0 }, 0, 0x9E030000U },
+	{ "ucvtf", 3, { A64F_D, A64F_W, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_FBITS, 0, 0 }, 0, 0x1E430000U },
+	{ "ucvtf", 3, { A64F_D, A64F_X, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_FBITS, 0, 0 }, 0, 0x9E430000U },
 	{ "fcvtzs", 2, { A64F_W, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E380000U },
 	{ "fcvtzs", 2, { A64F_X, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E380000U },
 	{ "fcvtzs", 2, { A64F_W, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E780000U },
 	{ "fcvtzs", 2, { A64F_X, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E780000U },
+	{ "fcvtzs", 3, { A64F_W, A64F_S, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_FBITS, 0, 0 }, 0, 0x1E180000U },
+	{ "fcvtzs", 3, { A64F_X, A64F_S, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_FBITS, 0, 0 }, 0, 0x9E180000U },
+	{ "fcvtzs", 3, { A64F_W, A64F_D, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_FBITS, 0, 0 }, 0, 0x1E580000U },
+	{ "fcvtzs", 3, { A64F_X, A64F_D, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_FBITS, 0, 0 }, 0, 0x9E580000U },
 	{ "fcvtzu", 2, { A64F_W, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E390000U },
 	{ "fcvtzu", 2, { A64F_X, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E390000U },
 	{ "fcvtzu", 2, { A64F_W, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E790000U },
 	{ "fcvtzu", 2, { A64F_X, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E790000U },
+	{ "fcvtzu", 3, { A64F_W, A64F_S, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_FBITS, 0, 0 }, 0, 0x1E190000U },
+	{ "fcvtzu", 3, { A64F_X, A64F_S, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_FBITS, 0, 0 }, 0, 0x9E190000U },
+	{ "fcvtzu", 3, { A64F_W, A64F_D, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_FBITS, 0, 0 }, 0, 0x1E590000U },
+	{ "fcvtzu", 3, { A64F_X, A64F_D, A64F_IMM, 0, 0 }, { A64FK_RD, A64FK_RN, A64FK_FBITS, 0, 0 }, 0, 0x9E590000U },
 	{ "fcvt", 2, { A64F_D, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E22C000U },
 	{ "fcvt", 2, { A64F_S, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E624000U },
+	{ "fcvt", 2, { A64F_H, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E23C000U },
+	{ "fcvt", 2, { A64F_H, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E63C000U },
+	{ "fcvt", 2, { A64F_S, A64F_H, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1EE24000U },
+	{ "fcvt", 2, { A64F_D, A64F_H, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1EE2C000U },
+
+	/*
+	 * Scalar floating point to an integer with a rounding of its own: FCVTNS and FCVTNU (to the nearest, ties to even), FCVTPS
+	 * and FCVTPU (toward plus infinity), FCVTMS and FCVTMU (toward minus infinity), FCVTAS and FCVTAU (to the nearest, ties away from zero).
+	 *
+	 * Values referenced: [ARMARM] the encoding diagrams of the instructions named above, in
+	 * the A64 instruction set description (A64 ISA release 2023-09).
+	 */
+	{ "fcvtns", 2, { A64F_W, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E200000U },
+	{ "fcvtns", 2, { A64F_X, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E200000U },
+	{ "fcvtns", 2, { A64F_W, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E600000U },
+	{ "fcvtns", 2, { A64F_X, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E600000U },
+	{ "fcvtnu", 2, { A64F_W, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E210000U },
+	{ "fcvtnu", 2, { A64F_X, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E210000U },
+	{ "fcvtnu", 2, { A64F_W, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E610000U },
+	{ "fcvtnu", 2, { A64F_X, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E610000U },
+	{ "fcvtps", 2, { A64F_W, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E280000U },
+	{ "fcvtps", 2, { A64F_X, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E280000U },
+	{ "fcvtps", 2, { A64F_W, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E680000U },
+	{ "fcvtps", 2, { A64F_X, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E680000U },
+	{ "fcvtpu", 2, { A64F_W, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E290000U },
+	{ "fcvtpu", 2, { A64F_X, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E290000U },
+	{ "fcvtpu", 2, { A64F_W, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E690000U },
+	{ "fcvtpu", 2, { A64F_X, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E690000U },
+	{ "fcvtms", 2, { A64F_W, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E300000U },
+	{ "fcvtms", 2, { A64F_X, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E300000U },
+	{ "fcvtms", 2, { A64F_W, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E700000U },
+	{ "fcvtms", 2, { A64F_X, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E700000U },
+	{ "fcvtmu", 2, { A64F_W, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E310000U },
+	{ "fcvtmu", 2, { A64F_X, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E310000U },
+	{ "fcvtmu", 2, { A64F_W, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E710000U },
+	{ "fcvtmu", 2, { A64F_X, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E710000U },
+	{ "fcvtas", 2, { A64F_W, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E240000U },
+	{ "fcvtas", 2, { A64F_X, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E240000U },
+	{ "fcvtas", 2, { A64F_W, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E640000U },
+	{ "fcvtas", 2, { A64F_X, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E640000U },
+	{ "fcvtau", 2, { A64F_W, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E250000U },
+	{ "fcvtau", 2, { A64F_X, A64F_S, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E250000U },
+	{ "fcvtau", 2, { A64F_W, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x1E650000U },
+	{ "fcvtau", 2, { A64F_X, A64F_D, 0, 0, 0 }, { A64FK_RD, A64FK_RN, 0, 0, 0 }, 0, 0x9E650000U },
 
 	/*
 	 * Scalar floating point: FMADD, FMSUB, FNMADD and FNMSUB; FABS, FSQRT and the roundings FRINTN, FRINTP, FRINTM,
@@ -1112,6 +1185,8 @@ static const struct a64_form a64_forms[] = {
 	{ "fccmpe", 4, { A64F_D, A64F_D, A64F_IMM, A64F_COND, 0 }, { A64FK_RN, A64FK_RM, A64FK_NZCV, A64FK_COND_RAW, 0 }, 0, 0x1E600410U },
 	{ "fcmpe", 2, { A64F_S, A64F_S, 0, 0, 0 }, { A64FK_RN, A64FK_RM, 0, 0, 0 }, 0, 0x1E202010U },
 	{ "fcmpe", 2, { A64F_D, A64F_D, 0, 0, 0 }, { A64FK_RN, A64FK_RM, 0, 0, 0 }, 0, 0x1E602010U },
+	{ "fcmpe", 2, { A64F_S, A64F_FZERO, 0, 0, 0 }, { A64FK_RN, A64FK_NONE, 0, 0, 0 }, 0, 0x1E202018U },
+	{ "fcmpe", 2, { A64F_D, A64F_FZERO, 0, 0, 0 }, { A64FK_RN, A64FK_NONE, 0, 0, 0 }, 0, 0x1E602018U },
 	/* The end of the table. */
 	{ NULL, 0, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, 0, 0 }
 };
@@ -1776,6 +1851,7 @@ static uint32_t a64_reloc_for(const struct a64_form *form, const struct a64_asm_
 static unsigned a64_hw_number(cg_reg reg);
 static int a64_parse_memory(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand);
 static int a64_parse_index_extension(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand, unsigned index_size);
+static int a64_parse_float(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand);
 static int a64_parse_modifier(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *expr);
 static int a64_parse_immediate(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *expr);
 static int a64_parse_shift_amount(struct as_ctx *ctx, struct as_lexer *lex, unsigned *amount);
@@ -1911,6 +1987,62 @@ a64_encode(
 	/* Succeeded: the word is complete, and the fixup (if any) is recorded. */
 	out->word = word;
 	return 0;
+}
+
+/*
+ * Tells whether a floating-point constant, or an integer constant, is one of the immediates of FMOV: 1 with its 8 bits, or 0.
+ *
+ * Procedure referenced: [ARMARM] VFPExpandImm: the 8 bits are the sign, an
+ * exponent from -3 to 4 and the high 4 bits of the fraction, so the values
+ * are (16 to 31) / 16 * 2^exponent with either sign.  Zero is none.
+ */
+int
+a64_float_immediate(
+	const struct a64_asm_operand *operand,
+	unsigned *imm8)
+{
+	uint64_t bits;
+	uint64_t fraction;
+	int64_t value;
+	int64_t magnitude;
+	int exponent;
+	unsigned high;
+	unsigned sign;
+
+	/* Takes the sign, the exponent and the 4 high bits of the fraction of a binary64 constant. */
+	if (operand->kind == A64_OPD_FIMM) {
+		bits = (uint64_t)operand->expr.value;
+		sign = (unsigned)(bits >> 63);
+		exponent = (int)((bits >> 52) & 0x7FFU) - 1023;
+		fraction = bits & (((uint64_t)1 << 52) - 1);
+		if ((fraction & (((uint64_t)1 << 48) - 1)) != 0)
+			return 0;
+		if (exponent < -3 || exponent > 4)
+			return 0;
+		high = (unsigned)(fraction >> 48);
+	} else {
+		/* An integer is in the set when it is (16 + high) * 2^(exponent + 3) / 128, at most 31 in magnitude. */
+		value = operand->expr.value;
+		if (value == 0 || value < -31 || value > 31)
+			return 0;
+		sign = 0;
+		magnitude = value;
+		if (value < 0) {
+			sign = 1;
+			magnitude = -value;
+		}
+		exponent = 0;
+		while (magnitude >= ((int64_t)2 << exponent))
+			exponent++;
+		high = (unsigned)((magnitude << 4) >> exponent) - 16U;
+	}
+
+	/* The exponent is 3 bits: -3 to 0 with the top one set, 1 to 4 with it clear. */
+	if (exponent <= 0)
+		*imm8 = (sign << 7) | 0x40U | ((unsigned)(exponent + 3) << 4) | high;
+	else
+		*imm8 = (sign << 7) | ((unsigned)(exponent - 1) << 4) | high;
+	return 1;
 }
 
 /*
@@ -2075,9 +2207,14 @@ a64_parse_operand(
 		return 0;
 	}
 
-	/* A '#' begins an immediate, which may carry a modifier. */
+	/* A '#' begins an immediate: a floating-point constant, or an expression, which may carry a modifier. */
 	if (token.kind == AS_TOK_PUNCT && token.punct == '#') {
 		as_lex_next(lex, &token);
+		status = a64_parse_float(ctx, lex, operand);
+		if (status < 0)
+			return -1;
+		if (status == 1)
+			return 0;
 		operand->kind = A64_OPD_IMM;
 		status = a64_parse_immediate(ctx, lex, &operand->expr);
 		if (status != 0)
@@ -3137,6 +3274,20 @@ a64_operand_matches(
 			return 1;
 		return 0;
 
+	case A64F_FIMM:
+		/* A floating-point constant, or an integer constant, whose value the field code judges. */
+		if (operand->kind == A64_OPD_FIMM)
+			return 1;
+		if (operand->kind != A64_OPD_IMM || !a64_is_constant(&operand->expr))
+			return 0;
+		return 1;
+
+	case A64F_FZERO:
+		/* #0.0 alone: every bit of the constant is clear. */
+		if (operand->kind != A64_OPD_FIMM || operand->expr.value != 0)
+			return 0;
+		return 1;
+
 	case A64F_SHIFT:
 		if (operand->kind != A64_OPD_SHIFT)
 			return 0;
@@ -3241,6 +3392,8 @@ a64_put_field(
 	unsigned imms;
 	unsigned amount;
 	unsigned option;
+	unsigned imm8;
+	int64_t limit;
 	int status;
 
 	/* Chooses the field. */
@@ -3582,6 +3735,33 @@ a64_put_field(
 			return -1;
 		}
 		*word |= ((uint32_t)(value >> 5) << 31) | (((uint32_t)value & 31U) << 19);
+		return 0;
+
+	case A64FK_FIMM8:
+		/* The 8 bits of a floating-point immediate of FMOV. */
+		status = a64_float_immediate(operand, &imm8);
+		if (status == 0) {
+			*message = "the constant is not a floating-point immediate";
+			return -1;
+		}
+		*word |= imm8 << 13;
+		return 0;
+
+	case A64FK_FBITS:
+		/* The number of fraction bits of a fixed-point conversion, at most the width of the general register (sf, bit 31). */
+		if (operand->expr.modifier != 0 || !a64_is_constant(&operand->expr)) {
+			*message = "the number of fraction bits must be a constant";
+			return -1;
+		}
+		value = operand->expr.value;
+		limit = 32;
+		if ((*word & 0x80000000U) != 0)
+			limit = 64;
+		if (value < 1 || value > limit) {
+			*message = "the number of fraction bits is out of range";
+			return -1;
+		}
+		*word |= (uint32_t)(64 - value) << 10;
 		return 0;
 
 	case A64FK_LABEL26:
@@ -4266,6 +4446,106 @@ a64_parse_index_extension(
 
 	/* Succeeded: the extension and its amount are read. */
 	return 0;
+}
+
+/*
+ * Reads a floating-point constant after the '#' of an immediate: 1 when operand holds it, 0 when the text is none (an expression is left for its parser), or -1 after a diagnostic.
+ *
+ * The constant is an optional sign, digits and a point or an exponent
+ * ("1.0", "-31.0", "0.125", "1.0e+01").  The lexer does not read such a
+ * number, so it is cut from the text here.
+ */
+static int
+a64_parse_float(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	struct a64_asm_operand *operand)
+{
+	struct zc_fp value;
+	unsigned char bytes[16];
+	uint64_t bits;
+	size_t start;
+	size_t end;
+	size_t exponent_end;
+	unsigned status;
+	unsigned index;
+	int negative;
+	int is_float;
+	int follows;
+
+	/* The sign. */
+	start = lex->position;
+	while (start < lex->length && (lex->text[start] == ' ' || lex->text[start] == '\t'))
+		start++;
+	negative = 0;
+	if (start < lex->length && (lex->text[start] == '-' || lex->text[start] == '+')) {
+		negative = lex->text[start] == '-';
+		start++;
+	}
+
+	/* The integer digits, of which there is at least one. */
+	end = start;
+	while (end < lex->length && isdigit((unsigned char)lex->text[end]))
+		end++;
+	if (end == start)
+		return 0;
+
+	/* A point and its digits. */
+	is_float = 0;
+	if (end < lex->length && lex->text[end] == '.') {
+		is_float = 1;
+		end++;
+		while (end < lex->length && isdigit((unsigned char)lex->text[end]))
+			end++;
+	}
+
+	/* An exponent, which counts only with its digits. */
+	if (end < lex->length && (lex->text[end] == 'e' || lex->text[end] == 'E')) {
+		exponent_end = end + 1;
+		if (exponent_end < lex->length && (lex->text[exponent_end] == '-' || lex->text[exponent_end] == '+'))
+			exponent_end++;
+		if (exponent_end < lex->length && isdigit((unsigned char)lex->text[exponent_end])) {
+			is_float = 1;
+			end = exponent_end;
+			while (end < lex->length && isdigit((unsigned char)lex->text[end]))
+				end++;
+		}
+	}
+	if (!is_float)
+		return 0;
+
+	/* Nothing of a name or a number may follow. */
+	if (end < lex->length) {
+		follows = (unsigned char)lex->text[end];
+		if (isalnum(follows) || follows == '_' || follows == '.') {
+			zc_error(as_diag(ctx), as_location(ctx), "invalid floating-point constant");
+			return -1;
+		}
+	}
+
+	/* Converts the digits to the nearest binary64, and gives them the sign. */
+	status = zc_fp_parse_decimal(lex->text + start, end - start, ZC_FP_BINARY64, &value);
+	if ((status & (ZC_FP_INVALID | ZC_FP_OVERFLOW)) != 0) {
+		zc_error(as_diag(ctx), as_location(ctx), "invalid floating-point constant");
+		return -1;
+	}
+	value.negative = negative;
+	zc_fp_encode(&value, ZC_FP_BINARY64, bytes);
+	bits = 0;
+	for (index = 0;
+	     index < 8;
+	     index++)
+		bits |= (uint64_t)bytes[index] << (8 * index);
+
+	/* The lexer goes on after the constant. */
+	lex->position = end;
+	lex->has_peeked = 0;
+	operand->kind = A64_OPD_FIMM;
+	operand->expr.value = (int64_t)bits;
+	operand->expr.is_constant = 1;
+
+	/* Succeeded: the constant is read. */
+	return 1;
 }
 
 /*

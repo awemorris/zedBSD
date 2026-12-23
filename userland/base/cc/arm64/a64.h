@@ -267,7 +267,8 @@ enum a64_operand_kind {
 	A64_OPD_BARRIER,	/* ish, ishld, sy, ... */
 	A64_OPD_SYSOP,		/* civac, cvau, ivau, ... (the operation of dc and ic) */
 	A64_OPD_PSTATE,		/* daifset, daifclr: a field of the processor state that only msr #imm writes */
-	A64_OPD_LITERAL		/* '=' expr: the value ldr loads from a literal pool, or moves when it fits one movz */
+	A64_OPD_LITERAL,	/* '=' expr: the value ldr loads from a literal pool, or moves when it fits one movz */
+	A64_OPD_FIMM		/* '#' floating-point constant: expr.value holds its binary64 bits */
 };
 
 #define A64_MEM_OFFSET		0U	/* [base{, #imm}] */
@@ -327,6 +328,12 @@ struct a64_encoded {
  * message set when no form takes the operands.
  */
 int a64_encode(const struct a64_asm_inst *inst, struct a64_encoded *out, const char **message);
+
+/*
+ * Tells whether a floating-point constant, or an integer constant, is one of
+ * the immediates of FMOV: 1 with its 8 bits, or 0.
+ */
+int a64_float_immediate(const struct a64_asm_operand *operand, unsigned *imm8);
 
 /*
  * Parses one operand (register, #immediate with modifier, memory, target,

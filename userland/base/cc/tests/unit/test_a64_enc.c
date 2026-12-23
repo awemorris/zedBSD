@@ -1268,7 +1268,79 @@ static const struct a64_vector fp_vectors[] = {
 	{ "fccmpe s1, s2, #0, ne", 0x1E221430U, "FCCMPE single: op=1 in bit 4: 0x1E200410 | 2<<16 | 1<<12 | 1<<5 | 0" },
 	{ "fccmpe d1, d2, #0, ne", 0x1E621430U, "FCCMPE double: 0x1E600410 | 2<<16 | 1<<12 | 1<<5 | 0" },
 	{ "fcmpe s1, s2", 0x1E222030U, "FCMPE single: opc=10 (signaling): 0x1E202010 | 2<<16 | 1<<5" },
-	{ "fcmpe d1, d2", 0x1E622030U, "FCMPE double: 0x1E602010 | 2<<16 | 1<<5" }
+	{ "fcmpe d1, d2", 0x1E622030U, "FCMPE double: 0x1E602010 | 2<<16 | 1<<5" },
+
+	/* Floating-point immediates: imm8 (bits 20:13) is the sign, the exponent (-3..0 as 1xx, 1..4 as 0xx) and 4 fraction bits. */
+	{ "fmov s0, #1.0", 0x1E2E1000U, "FMOV single immediate 1.0: imm8 = 0x70: 0x1e201000 | 0x70<<13" },
+	{ "fmov s3, #-2.5", 0x1E309003U, "FMOV single -2.5 = -20/16 * 2: imm8 = 0x84: 0x1e201000 | 0x84<<13 | 3" },
+	{ "fmov d0, #-31.0", 0x1E77F000U, "FMOV double -31 = -31/16 * 16: imm8 = 0xbf: 0x1e601000 | 0xbf<<13" },
+	{ "fmov d0, #0.12500000", 0x1E681000U, "FMOV double 0.125 = 16/16 * 2^-3: imm8 = 0x40" },
+	{ "fmov d0, #1.0e+01", 0x1E649000U, "FMOV double 10 = 20/16 * 8: imm8 = 0x24" },
+	{ "fmov d0, #2", 0x1E601000U, "FMOV double of the integer 2: imm8 = 0x00" },
+	{ "fmov d5, #-1", 0x1E7E1005U, "FMOV double of the integer -1: imm8 = 0xf0: 0x1e601000 | 0xf0<<13 | 5" },
+	{ "fcmp s0, #0.0", 0x1E202008U, "FCMP single with zero: opcode2 = 01000" },
+	{ "fcmp d1, #0.0", 0x1E602028U, "FCMP double with zero: 0x1e602008 | 1<<5" },
+	{ "fcmpe s2, #0.0", 0x1E202058U, "FCMPE single with zero: 0x1e202018 | 2<<5" },
+	{ "fcmpe d0, #0.0", 0x1E602018U, "FCMPE double with zero: opcode2 = 11000" },
+
+	/* Fixed-point conversions: the scale field (bits 15:10) is 64 minus the number of fraction bits. */
+	{ "scvtf s0, w1, #4", 0x1E02F020U, "SCVTF fixed single of W: 0x1e020000 | 60<<10 | 1<<5" },
+	{ "scvtf s3, x2, #1", 0x9E02FC43U, "SCVTF fixed single of X: 0x9e020000 | 63<<10 | 2<<5 | 3" },
+	{ "scvtf d3, w2, #32", 0x1E428043U, "SCVTF fixed double of W: 0x1e420000 | 32<<10 | 2<<5 | 3" },
+	{ "scvtf d0, x1, #64", 0x9E420020U, "SCVTF fixed double of X: 0x9e420000 | 0<<10 | 1<<5" },
+	{ "ucvtf s3, w2, #16", 0x1E03C043U, "UCVTF fixed single of W: 0x1e030000 | 48<<10 | 2<<5 | 3" },
+	{ "ucvtf s3, x2, #33", 0x9E037C43U, "UCVTF fixed single of X: 0x9e030000 | 31<<10 | 2<<5 | 3" },
+	{ "ucvtf d3, w2, #1", 0x1E43FC43U, "UCVTF fixed double of W: 0x1e430000 | 63<<10 | 2<<5 | 3" },
+	{ "ucvtf d3, x2, #52", 0x9E433043U, "UCVTF fixed double of X: 0x9e430000 | 12<<10 | 2<<5 | 3" },
+	{ "fcvtzs w3, s2, #8", 0x1E18E043U, "FCVTZS fixed W of single: 0x1e180000 | 56<<10 | 2<<5 | 3" },
+	{ "fcvtzs x3, s2, #8", 0x9E18E043U, "FCVTZS fixed X of single: 0x9e180000 | 56<<10 | 2<<5 | 3" },
+	{ "fcvtzs w3, d2, #31", 0x1E588443U, "FCVTZS fixed W of double: 0x1e580000 | 33<<10 | 2<<5 | 3" },
+	{ "fcvtzs x3, d2, #63", 0x9E580443U, "FCVTZS fixed X of double: 0x9e580000 | 1<<10 | 2<<5 | 3" },
+	{ "fcvtzu w3, s2, #32", 0x1E198043U, "FCVTZU fixed W of single: 0x1e190000 | 32<<10 | 2<<5 | 3" },
+	{ "fcvtzu x3, s2, #2", 0x9E19F843U, "FCVTZU fixed X of single: 0x9e190000 | 62<<10 | 2<<5 | 3" },
+	{ "fcvtzu w3, d2, #24", 0x1E59A043U, "FCVTZU fixed W of double: 0x1e590000 | 40<<10 | 2<<5 | 3" },
+	{ "fcvtzu x0, d1, #64", 0x9E590020U, "FCVTZU fixed X of double: 0x9e590000 | 0<<10 | 1<<5" },
+
+	/* Conversions to an integer with a rounding: rmode (bits 20:19) and opcode (bits 18:16); Rn = 2, Rd = 3. */
+	{ "fcvtns w3, s2", 0x1E200043U, "FCVTNS W of single: rmode 00, opcode 000" },
+	{ "fcvtns x3, s2", 0x9E200043U, "FCVTNS X of single" },
+	{ "fcvtns w3, d2", 0x1E600043U, "FCVTNS W of double" },
+	{ "fcvtns x3, d2", 0x9E600043U, "FCVTNS X of double" },
+	{ "fcvtnu w3, s2", 0x1E210043U, "FCVTNU W of single: opcode 001" },
+	{ "fcvtnu x3, s2", 0x9E210043U, "FCVTNU X of single" },
+	{ "fcvtnu w3, d2", 0x1E610043U, "FCVTNU W of double" },
+	{ "fcvtnu x3, d2", 0x9E610043U, "FCVTNU X of double" },
+	{ "fcvtps w3, s2", 0x1E280043U, "FCVTPS W of single: rmode 01" },
+	{ "fcvtps x3, s2", 0x9E280043U, "FCVTPS X of single" },
+	{ "fcvtps w3, d2", 0x1E680043U, "FCVTPS W of double" },
+	{ "fcvtps x3, d2", 0x9E680043U, "FCVTPS X of double" },
+	{ "fcvtpu w3, s2", 0x1E290043U, "FCVTPU W of single" },
+	{ "fcvtpu x3, s2", 0x9E290043U, "FCVTPU X of single" },
+	{ "fcvtpu w3, d2", 0x1E690043U, "FCVTPU W of double" },
+	{ "fcvtpu x3, d2", 0x9E690043U, "FCVTPU X of double" },
+	{ "fcvtms w3, s2", 0x1E300043U, "FCVTMS W of single: rmode 10" },
+	{ "fcvtms x3, s2", 0x9E300043U, "FCVTMS X of single" },
+	{ "fcvtms w3, d2", 0x1E700043U, "FCVTMS W of double" },
+	{ "fcvtms x3, d2", 0x9E700043U, "FCVTMS X of double" },
+	{ "fcvtmu w3, s2", 0x1E310043U, "FCVTMU W of single" },
+	{ "fcvtmu x3, s2", 0x9E310043U, "FCVTMU X of single" },
+	{ "fcvtmu w3, d2", 0x1E710043U, "FCVTMU W of double" },
+	{ "fcvtmu x3, d2", 0x9E710043U, "FCVTMU X of double" },
+	{ "fcvtas w3, s2", 0x1E240043U, "FCVTAS W of single: rmode 00, opcode 100" },
+	{ "fcvtas x3, s2", 0x9E240043U, "FCVTAS X of single" },
+	{ "fcvtas w3, d2", 0x1E640043U, "FCVTAS W of double" },
+	{ "fcvtas x0, d1", 0x9E640020U, "FCVTAS X of double" },
+	{ "fcvtas x3, d2", 0x9E640043U, "FCVTAS X of double" },
+	{ "fcvtau w3, s2", 0x1E250043U, "FCVTAU W of single: opcode 101" },
+	{ "fcvtau x3, s2", 0x9E250043U, "FCVTAU X of single" },
+	{ "fcvtau w3, d2", 0x1E650043U, "FCVTAU W of double" },
+	{ "fcvtau x3, d2", 0x9E650043U, "FCVTAU X of double" },
+
+	/* FCVT with half precision: ftype (bits 23:22) is the source, opc (bits 16:15) the destination. */
+	{ "fcvt h0, s1", 0x1E23C020U, "FCVT half of single: 0x1e23c000 | 1<<5" },
+	{ "fcvt h3, d2", 0x1E63C043U, "FCVT half of double: 0x1e63c000 | 2<<5 | 3" },
+	{ "fcvt s3, h2", 0x1EE24043U, "FCVT single of half: 0x1ee24000 | 2<<5 | 3" },
+	{ "fcvt d3, h2", 0x1EE2C043U, "FCVT double of half: 0x1ee2c000 | 2<<5 | 3" }
 };
 
 /*
@@ -1749,7 +1821,7 @@ static const char *const rejected_texts[] = {
 	"add x0, x1, #1 + ", "add x0, x1, x2, x3, x4, x5", "add x0, x1, :lo12_lo12_lo12_lo12_lo12_lo12_lo12_lo12:foo", "add x0, x1, :lo12:foo@got", "add x0, x1, #(1", "mov x0, #0x", "mov x0, #1e", "add X0, X1, #1", "ADD x0, x1, #1", "add x0, x1, #1, LSL #12", "mov x0, XZR", "ldr x0, [SP]", "cset w0, EQ",
 	"add fp, sp, #16", "add x0, x31, #1", "add x0, x1, x32", "add w0, w1, w31", "ldr x0, [x31]", "mov v0, v1", "fadd v0, v1, v2", "fmov h0, h1", "fadd h0, h1, h2",
 	"mov x0, x1 x2", "nop nop", "wfe wfe", "dmb ish ish", "dmb isb", "dmb ISH", "mrs x0, tpidr_el9", 
-	"fmov d0, #1.0", "fcmp d0, #0.0", "fadd d0, d1, #1", "ldr d0, =1.0", "adr x0, foo, lsl #1", "clrex #3", "clrex x0",
+	"fadd d0, d1, #1", "ldr d0, =1.0", "adr x0, foo, lsl #1", "clrex #3", "clrex x0",
 
 	/* The conditional, multiply, bitfield, extract, exclusive, prefetch, sign-extending and floating-point instructions with operands they do not take. */
 	"csel x0, x1, w2, eq", "csel x0, x1, x2", "csel sp, x1, x2, eq", "csel x0, x1, x2, #1", "cinc x0, x1, al", "cinc x0, x1, x2, eq", "csetm x0, al",
@@ -1766,6 +1838,11 @@ static const char *const rejected_texts[] = {
 	"ldnp x0, x1, [x2, #8]!", "ldnp x0, x1, [x2, #4]", "ldpsw w0, w1, [x2]", "ldpsw x1, x2, [x1, #8]!", "ldursb x0, [x1, #256]", "fmadd s0, s1, s2, d3",
 	"fmadd s0, s1, s2", "fsqrt s0, d1", "frintx q0, q1", "fmax s0, s1, d2", "fcsel s0, s1, s2", "fccmp s0, s1, #16, eq", "fccmp s0, d1, #0, eq",
 	"fcmpe s0, d1",
+
+	/* Constants that are no floating-point immediate, comparisons with anything but #0.0, and fraction bits outside the register. */
+	"fmov d0, #33.0", "fmov d0, #0.1", "fmov d0, #0.0", "fmov d0, #0", "fmov d0, #32", "fmov d0, #-0.0", "fmov d0, #1.03125", "fmov d0, #0.0625",
+	"fmov d0, #1.0x", "fmov d0, #1e400", "fmov d0, #:lo12:foo", "mov x0, #1.5", "fcmp d0, #-0.0", "fcmp d0, #0", "fcmp d0, #1.0", "fcmpe d0, #0",
+	"scvtf d0, x1, #65", "scvtf s0, w1, #33", "ucvtf d0, x1, #0", "fcvtzs w0, d1, #33", "fcvtzu x0, d1, #-1", "scvtf d0, x1, #foo",
 
 	/* Directives and sentences for the wrong target. */
 	".arch armv9-a", ".arch armv8.2-a", ".arch armv7-a", ".arch", ".arch x86_64", ".arch armv8-a2", ".arch \"armv8-a\"", ".arch armv8-b",
@@ -2689,8 +2766,8 @@ test_a64_enc_fp(void)
 {
 	static const char *const refused[] = {
 		"fmov s0", "fmov s0, x1", "fmov d0, w1", "fmov x0, s1", "fmov w0, d1", "fmov h0, h1", "fadd s0, d1, d2", "fadd s0, s1", "fadd v0, v1, v2",
-		"fcmp s0", "fcmp s0, d1", "fcmp d0, #0.0", "fcvt s0, s1", "fcvt d0, d1", "scvtf d0, d1", "scvtf s0, s1", "fcvtzs x0, x1", "fcvtzu w0, w1",
-		"fneg x0, x1", "fmov d0, #1.0", "fmov q0, q1", "fadd q0, q1, q2", "fabs s0, d1", "fsqrt d0, x1", "fcsel d0, d1, s2, eq"
+		"fcmp s0", "fcmp s0, d1", "fcvt s0, s1", "fcvt d0, d1", "scvtf d0, d1", "scvtf s0, s1", "fcvtzs x0, x1", "fcvtzu w0, w1",
+		"fneg x0, x1", "fmov q0, q1", "fadd q0, q1, q2", "fabs s0, d1", "fsqrt d0, x1", "fcsel d0, d1, s2, eq"
 	};
 	unsigned number;
 	char text[TEXT_SIZE];
@@ -5134,7 +5211,8 @@ test_a64_enc_every_mnemonic_has_vector(void)
 		"crc32b", "crc32h", "crc32w", "crc32x", "crc32cb", "crc32ch", "crc32cw", "crc32cx", "sbfm", "bfm", "ubfm", "sbfx", "bfxil", "ubfx", "sbfiz",
 		"bfi", "ubfiz", "bfc", "extr", "ror", "ldrsb", "ldrsh", "ldursb", "ldursh", "prfm", "prfum", "ldnp", "stnp", "ldpsw", "ldxr", "ldxrb", "ldxrh",
 		"stxr", "stxrb", "stxrh", "ldxp", "ldaxp", "stxp", "stlxp", "fmadd", "fmsub", "fnmadd", "fnmsub", "fabs", "fsqrt", "frintn", "frintp",
-		"frintm", "frintz", "frinta", "frintx", "frinti", "fmax", "fmin", "fmaxnm", "fminnm", "fnmul", "fcsel", "fccmp", "fccmpe", "fcmpe"
+		"frintm", "frintz", "frinta", "frintx", "frinti", "fmax", "fmin", "fmaxnm", "fminnm", "fnmul", "fcsel", "fccmp", "fccmpe", "fcmpe",
+		"fcvtns", "fcvtnu", "fcvtps", "fcvtpu", "fcvtms", "fcvtmu", "fcvtas", "fcvtau"
 	};
 	unsigned index;
 
