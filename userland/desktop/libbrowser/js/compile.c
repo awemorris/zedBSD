@@ -190,7 +190,6 @@ static const struct vm_native_operations module_namespace_native = {
 };
 static void compile_release_all(struct js_compiler *compiler);
 static struct js_compiler *compile_begin(struct js_program *program, struct js_syntax_error *error);
-static struct js_compiler *compile_take(struct js_program *program, struct js_syntax_error *error);
 static int compile_program(struct vm_realm *realm, struct js_program *program, struct vm_function **function, struct js_module *module, const struct js_eval_site *site, struct js_syntax_error *error);
 static void compile_eval_vars(struct js_function_compiler *fc);
 static void compile_annex_b_var(struct js_function_compiler *fc, struct js_node *node);
@@ -369,30 +368,6 @@ compile_begin(
 	return compiler;
 }
 
-/*
- * Gives the compiler of a program that is compiled now: the one
- * js_program_prepare left, told where this call's error goes and that the
- * arena may have moved with the program, or a new one; NULL when memory ran
- * out.
- */
-static struct js_compiler *
-compile_take(
-	struct js_program *program,
-	struct js_syntax_error *error)
-{
-	struct js_compiler *compiler;
-
-	/* Nothing was prepared ahead: a new one. */
-	compiler = program->compiler;
-	if (compiler == NULL)
-		return compile_begin(program, error);
-
-	/* Succeeded: the one that was. */
-	compiler->arena = &program->arena;
-	compiler->error = error;
-	return compiler;
-}
-
 /* Compiles either a classic program or a module with a retained environment. */
 static int
 compile_program(
@@ -403,7 +378,7 @@ compile_program(
 	const struct js_eval_site *site,
 	struct js_syntax_error *error)
 {
-	struct js_compiler *compiler;
+	struct js_compiler *volatile compiler;
 	struct js_function_info *info;
 	struct vm_cell *code_root;
 	struct vm_function *made;
@@ -415,12 +390,18 @@ compile_program(
 	int jumped;
 	int status;
 
-	/* The compiler (set once, before setjmp, so that a jump back finds it). */
+	/* The compiler: the one js_program_prepare left (told where this call's error goes and that the arena may have moved with the program), or a new one (volatile, so that a jump back to setjmp finds it whatever register it was in). */
 	*function = NULL;
 	memset(error, 0, sizeof(*error));
-	compiler = compile_take(program, error);
-	if (compiler == NULL)
-		return ENOMEM;
+	compiler = program->compiler;
+	if (compiler != NULL) {
+		compiler->arena = &program->arena;
+		compiler->error = error;
+	} else {
+		compiler = compile_begin(program, error);
+		if (compiler == NULL)
+			return ENOMEM;
+	}
 
 	/* The stack used from here is this thread's, whichever thread found the scopes. */
 	compiler->stack_start = PORTABLE_FRAME_ADDRESS();
