@@ -316,6 +316,7 @@ static void list_blur_begin(struct list_walk *walk, const struct paint_item *ins
 static int list_text_shadows(struct list_walk *walk, const struct layout_fragment *fragment, const struct paint_item *item, layout_unit baseline, int vertical, float opacity);
 static int list_blur_join(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit baseline, int vertical, const struct paint_item *shadows, const float *blurs, int count);
 static int list_glyphs_blank(const struct paint_glyph *glyphs, size_t count);
+static void list_glyphs_turn(struct paint_glyph *glyphs, const layout_unit *ends, unsigned char *forward, size_t count, layout_unit width);
 static void list_group_fit(struct list_walk *walk, size_t start, size_t end);
 static void list_group_turned_bounds(const struct paint_item *group, layout_unit *x, layout_unit *y, layout_unit *width, layout_unit *height);
 static void list_group_begin(struct list_walk *walk, const struct layout_box *box);
@@ -4676,6 +4677,73 @@ list_upright(
 	return form.index != plain.index;
 }
 
+/* The brackets a right-to-left run shows the other way round, in pairs. */
+static const uint32_t list_mirrored[] = { '(', ')', '[', ']', '{', '}', '<', '>', 0xabU, 0xbbU };
+
+/*
+ * Turns the glyphs of a piece at a right-to-left level (their starts and ends run from the left, up to width) so that
+ * they show from the right, but for the runs of left-to-right letters and digits in it, which keep their order (a
+ * comma, point, colon, slash, plus or minus alone between two digits goes with them); a mark with no advance stays
+ * with the character before it, and a bracket turned shows its mirror image.  forward has a place for each glyph.
+ */
+static void
+list_glyphs_turn(
+	struct paint_glyph *glyphs,
+	const layout_unit *ends,
+	unsigned char *forward,
+	size_t count,
+	layout_unit width)
+{
+	layout_unit start;
+	layout_unit before;
+	layout_unit base;
+	layout_unit origin;
+	uint32_t code_point;
+	size_t index;
+	size_t last;
+	size_t pair;
+
+	for (index = 0; index < count; index++) {
+		code_point = glyphs[index].code_point;
+		if (index > 0 && ends[index] == glyphs[index].x)
+			forward[index] = forward[index - 1U];
+		else
+			forward[index] = (unsigned char)(code_point < TEXT_GLYPH_NUMBERED ? layout_bidi_class(code_point) : 0);
+	}
+	for (index = 1; index + 1U < count; index++) {
+		code_point = glyphs[index].code_point;
+		if (forward[index] == 0 && forward[index - 1U] == 2 && forward[index + 1U] == 2 &&
+		    (code_point == ',' || code_point == '.' || code_point == ':' || code_point == '/' || code_point == '+' || code_point == '-'))
+			forward[index] = 2;
+	}
+	before = 0;
+	base = 0;
+	origin = 0;
+	for (index = 0; index < count; index++) {
+		start = glyphs[index].x;
+		if (forward[index] == 1 || forward[index] == 2) {
+			if (index == 0 || (forward[index - 1U] != 1 && forward[index - 1U] != 2)) {
+				for (last = index; last + 1U < count && (forward[last + 1U] == 1 || forward[last + 1U] == 2); last++)
+					;
+				base = width - ends[last];
+				origin = start;
+			}
+			glyphs[index].x = base + start - origin;
+		} else if (index > 0 && ends[index] == start) {
+			glyphs[index].x = width - before;
+		} else {
+			glyphs[index].x = width - ends[index];
+			for (pair = 0; pair < sizeof(list_mirrored) / sizeof(list_mirrored[0]); pair++) {
+				if (glyphs[index].code_point == list_mirrored[pair]) {
+					glyphs[index].code_point = list_mirrored[pair ^ 1U];
+					break;
+				}
+			}
+		}
+		before = start;
+	}
+}
+
 /* Adds a fragment's glyphs as a text item, and its underline. */
 static void
 list_fragment(
@@ -4692,6 +4760,7 @@ list_fragment(
 	struct text_cluster cluster;
 	uint32_t code_point;
 	uint32_t ligature;
+	layout_unit *ends;
 	layout_unit pen;
 	layout_unit letter;
 	layout_unit word;
@@ -4731,11 +4800,14 @@ list_fragment(
 		return;
 	}
 
-	/* There are at most as many glyphs as UTF-16 units. */
+	/* There are at most as many glyphs as UTF-16 units; a piece at a right-to-left level keeps their ends and classes too. */
 	glyphs = NULL;
+	ends = NULL;
 	if (fragment->length != 0) {
 		glyphs = wb_arena_alloc(&walk->list->arena, fragment->length * sizeof(struct paint_glyph));
-		if (glyphs == NULL) {
+		if (fragment->level == 1 && !vertical)
+			ends = wb_arena_alloc(&walk->list->arena, fragment->length * (sizeof(layout_unit) + 1U));
+		if (glyphs == NULL || (fragment->level == 1 && !vertical && ends == NULL)) {
 			walk->error = ENOMEM;
 			return;
 		}
@@ -4801,11 +4873,17 @@ list_fragment(
 		glyphs[count].x = pen;
 		count++;
 		pen += (layout_unit)glyph.advance_units;
+		if (ends != NULL)
+			ends[count - 1U] = pen;
 		if (layout_word_separator(code_point))
 			pen += word;
 		if (!hidden && glyph.waiting != 0)
 			hidden = text_glyph_hidden(walk->text, &glyph);
 	}
+
+	/* A piece at a right-to-left level of a reordered line shows its characters from the right. */
+	if (ends != NULL)
+		list_glyphs_turn(glyphs, ends, (unsigned char *)(ends + fragment->length), count, pen);
 
 	/* The text item, faded by the inline boxes around it (the block's own opacity fades it with the block). */
 	memset(&item, 0, sizeof(item));
