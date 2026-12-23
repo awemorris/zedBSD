@@ -449,7 +449,8 @@ struct pp_embed_source {
 
 /*
  * A change of the file being read, recorded for pp_write_text: entered is 1
- * for an entry into an included file and 0 for the return to its includer;
+ * for an entry into an included file and 0 for the return to its includer,
+ * unless plain says that a line marker neither entered nor left a file;
  * line is the line of file that the next output line stands for.
  */
 struct pp_file_change {
@@ -457,6 +458,8 @@ struct pp_file_change {
 	unsigned long line;
 	unsigned depth;
 	int entered;
+	int plain;			/* a line marker without the flag 1 or 2: no entry and no return */
+	int system;			/* the file the change goes to is a system header: its markers get the flag 3 */
 	const char *text;		/* not NULL: no change of file but a directive line to write (-dD, -dN, -dU, -dI), at line of file when the output has not passed it */
 	size_t length;			/* the length of text */
 	int after_use;			/* a -dU line: written after the output line of the use, not before it */

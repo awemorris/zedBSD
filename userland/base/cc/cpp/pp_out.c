@@ -50,10 +50,10 @@ static int echoed_marker;
 
 static int begins_line(const struct pp_state *pp, const struct pp_token *token, const char *file, unsigned long line, unsigned depth, int at_line_start, int after_pragma, int line_markers);
 static int same_name(const char *left, const char *right);
-static void start_line(struct pp_state *pp, struct zc_buf *out, const struct pp_token *token, int line_markers, const char **file, unsigned long *line, unsigned *depth, int *at_line_start, int written);
-static void drain_changes(struct pp_state *pp, size_t count, const struct pp_token *next, struct zc_buf *out, int line_markers, const char **file, unsigned long *line, unsigned *depth, int *at_line_start, int *written);
+static void start_line(struct pp_state *pp, struct zc_buf *out, const struct pp_token *token, int line_markers, const char **file, unsigned long *line, unsigned *depth, int *system, int *at_line_start, int written);
+static void drain_changes(struct pp_state *pp, size_t count, const struct pp_token *next, struct zc_buf *out, int line_markers, const char **file, unsigned long *line, unsigned *depth, int *system, int *at_line_start, int *written);
 static void write_predefined(struct pp_state *pp, struct zc_buf *out, int line_markers);
-static void write_marker(struct zc_buf *out, unsigned long line, const char *file, int flag);
+static void write_marker(struct zc_buf *out, unsigned long line, const char *file, int flag, int system);
 static int needs_separator(struct pp_state *pp, const struct pp_token *previous, const struct pp_token *next);
 static int is_open_literal(struct pp_state *pp, const struct pp_token *token);
 static unsigned long count_newlines(const char *text, size_t length);
@@ -81,6 +81,7 @@ pp_write_text(
 	const char *file;
 	unsigned long line;
 	unsigned depth;
+	int system;
 	int at_line_start;
 	int after_pragma;
 	int in_pragma;
@@ -102,6 +103,7 @@ pp_write_text(
 	file = pp_presumed_file(pp);
 	line = 0;
 	depth = 0;
+	system = 0;
 	at_line_start = 1;
 	after_pragma = 0;
 	in_pragma = 0;
@@ -137,7 +139,7 @@ pp_write_text(
 		/* Writes the changes of file that come before the token; those a lookahead met after it wait for the next token. A line that goes on keeps the -dU lines its macros asked for until it ends. */
 		if (pp->file_changes.count != 0 && in_pragma == 0 &&
 		    begins_line(pp, &token, file, line, depth, at_line_start, after_pragma, line_markers) != 0)
-			drain_changes(pp, pp->file_changes_before, &token, out, line_markers, &file, &line, &depth, &at_line_start, &written);
+			drain_changes(pp, pp->file_changes_before, &token, out, line_markers, &file, &line, &depth, &system, &at_line_start, &written);
 
 		/* The end of an OpenMP directive writes nothing; the next token starts a line. */
 		if (token.kind == PP_TOKEN_PRAGMA_END) {
@@ -153,7 +155,7 @@ pp_write_text(
 
 		/* Starts a line, or separates the token from the one before it. */
 		if (new_line != 0) {
-			start_line(pp, out, &token, line_markers, &file, &line, &depth, &at_line_start, written);
+			start_line(pp, out, &token, line_markers, &file, &line, &depth, &system, &at_line_start, written);
 
 			/* A '#' that begins a C line here came from a macro, not a directive: a space keeps the compiler of the text from reading it as one. */
 			if (pp->options->assembler == 0 && token.kind == PP_TOKEN_PUNCTUATOR &&
@@ -203,7 +205,7 @@ pp_write_text(
 	}
 
 	if (result == 0)
-		drain_changes(pp, pp->file_changes.count, NULL, out, line_markers, &file, &line, &depth, &at_line_start, &written);
+		drain_changes(pp, pp->file_changes.count, NULL, out, line_markers, &file, &line, &depth, &system, &at_line_start, &written);
 	pp->keep_file_changes = 0;
 	pp->keep_echoes = 0;
 	pp->file_changes.count = 0;
@@ -318,6 +320,7 @@ start_line(
 	const char **file,
 	unsigned long *line,
 	unsigned *depth,
+	int *system,
 	int *at_line_start,
 	int written)
 {
@@ -341,16 +344,16 @@ start_line(
 			if (token->depth > 0) {
 				/* Names the main file, which has no line of its own to show yet. */
 				if (*file != NULL)
-					write_marker(out, 1, *file, MARKER_PLAIN);
+					write_marker(out, 1, *file, MARKER_PLAIN, 0);
 
 				flag = MARKER_ENTER;
 			}
 
-			write_marker(out, wanted, token->loc.file, flag);
+			write_marker(out, wanted, token->loc.file, flag, *system);
 
 			/* A header entered here, with no change of file recorded for it, still gets the line without a flag that the include asks for. */
 			if (flag == MARKER_ENTER)
-				write_marker(out, wanted, token->loc.file, MARKER_PLAIN);
+				write_marker(out, wanted, token->loc.file, MARKER_PLAIN, *system);
 		}
 	} else {
 		/* Ends the line being written; the next one carries the next line number. */
@@ -389,11 +392,11 @@ start_line(
 			else if (token->depth < *depth)
 				flag = MARKER_LEAVE;
 
-			write_marker(out, wanted, token->loc.file, flag);
+			write_marker(out, wanted, token->loc.file, flag, *system);
 
 			/* The same for a header entered here. */
 			if (flag == MARKER_ENTER)
-				write_marker(out, wanted, token->loc.file, MARKER_PLAIN);
+				write_marker(out, wanted, token->loc.file, MARKER_PLAIN, *system);
 		}
 	}
 
@@ -412,7 +415,8 @@ write_marker(
 	struct zc_buf *out,
 	unsigned long line,
 	const char *file,
-	int flag)
+	int flag,
+	int system)
 {
 	const char *cursor;
 
@@ -435,6 +439,10 @@ write_marker(
 		zc_buf_puts(out, " 1");
 	else if (flag == MARKER_LEAVE)
 		zc_buf_puts(out, " 2");
+
+	/* A system header's lines say so with the flag 3. */
+	if (system != 0)
+		zc_buf_puts(out, " 3");
 
 	zc_buf_putc(out, '\n');
 }
@@ -558,6 +566,7 @@ drain_changes(
 	const char **file,
 	unsigned long *line,
 	unsigned *depth,
+	int *system,
 	int *at_line_start,
 	int *written)
 {
@@ -592,7 +601,7 @@ drain_changes(
 				place.loc.file = change->file;
 				place.loc.line = change->line;
 				place.depth = change->depth;
-				start_line(pp, out, &place, line_markers, file, line, depth, at_line_start, *written);
+				start_line(pp, out, &place, line_markers, file, line, depth, system, at_line_start, *written);
 			}
 			zc_buf_append(out, change->text, change->length);
 			zc_buf_putc(out, '\n');
@@ -602,19 +611,22 @@ drain_changes(
 		}
 
 		if (*written == 0)
-			write_marker(out, 1, *file, MARKER_PLAIN);
+			write_marker(out, 1, *file, MARKER_PLAIN, *system);
 		else if (*at_line_start == 0)
 			zc_buf_putc(out, '\n');
-		if (change->entered != 0) {
-			write_marker(out, change->line, change->file, MARKER_ENTER);
-			write_marker(out, change->line, change->file, MARKER_PLAIN);
+		if (change->plain != 0) {
+			write_marker(out, change->line, change->file, MARKER_PLAIN, change->system);
+		} else if (change->entered != 0) {
+			write_marker(out, change->line, change->file, MARKER_ENTER, change->system);
+			write_marker(out, change->line, change->file, MARKER_PLAIN, change->system);
 		} else {
-			write_marker(out, change->line, change->file, MARKER_LEAVE);
+			write_marker(out, change->line, change->file, MARKER_LEAVE, change->system);
 		}
 		*written = 1;
 		*file = change->file;
 		*line = change->line;
 		*depth = change->depth;
+		*system = change->system;
 		*at_line_start = 1;
 	}
 
@@ -817,7 +829,7 @@ write_predefined(
 	size_t index;
 
 	if (line_markers != 0)
-		write_marker(out, 1, "<built-in>", MARKER_PLAIN);
+		write_marker(out, 1, "<built-in>", MARKER_PLAIN, 0);
 	count = zc_hash_count(&pp->macros);
 	for (index = 0; index < count; index++) {
 		entry = zc_hash_entry_at(&pp->macros, index);
