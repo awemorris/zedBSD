@@ -138,6 +138,8 @@ static const struct regex_case cases[] = {
 	/* The characters of a back reference, without regard to case, and what stands next to it. */
 	{"(a)\\1", ERE, "aA", 0, "none"},
 	{"(a)\\1", ERE | REG_ICASE, "xaA", 0, "(1,3)(1,2)"},
+	{"(K)\\1", ERE | REG_ICASE, "Kk", 0, "(0,2)(0,1)"},
+	{"(\342\204\252)\\1", ERE | REG_ICASE, "\342\204\252k", 0, "(0,4)(0,3)"},
 	{"\\(ab*\\)-\\1$", BRE | REG_ICASE, "aBb-Abb", 0, "(0,7)(0,3)"},
 	{"(b\n?)\\1^c", ERE | REG_NEWLINE, "b\nb\nc", 0, "(0,5)(0,2)"},
 	{"(.b)\\1\\>", ERE, "-b-b", 0, "(0,4)(0,2)"},
@@ -149,6 +151,10 @@ static const struct regex_case cases[] = {
 	{"(b*)(\\1a)*", ERE, "aa", 0, "(0,2)(0,0)(1,2)"},
 	{"(a?)(\\1)*b", ERE, "b", 0, "(0,1)(0,0)(0,0)"},
 	{"((b*)\\2)*a", ERE, "bbbba", 0, "(0,5)(0,4)(0,2)"},
+	{"()\\1\\1", ERE, "", 0, "(0,0)(0,0)"},
+
+	/* What stands next to the start of a later attempt. */
+	{"ba|()(\\1\\>)", ERE, "ab", 0, "(2,2)(2,2)(2,2)"},
 
 	/* Every start is tried, also after a path that went on to the end. */
 	{"(.+)\\1", ERE, "baa", 0, "(1,3)(1,2)"},
@@ -251,6 +257,7 @@ int
 main(int argc, char **argv)
 {
 	size_t i;
+	char wanted[32];
 	int selected;
 	int divisor;
 
@@ -289,6 +296,12 @@ main(int argc, char **argv)
 	/* With another length in front, another allocation is the one that needs a new block. */
 	for (i = 0; i < 8; i++)
 		check_memory(&"xxxxxxxa|b"[i], ERE, "-b", 0, "(1,2)");
+
+	/* The same with a chain of characters, where it can be the node of a catenation. */
+	for (i = 0; i < 24; i++) {
+		sprintf(wanted, "(%d,%d)", (int)(i % 2), (int)(i % 2 + 24 - i));
+		check_memory(&"abababababababababababab"[i], ERE, "abababababababababababab", 0, wanted);
+	}
 
 	if (failures != 0) {
 		printf("libc-regex-host-test: FAIL (%d)\n", failures);
