@@ -332,7 +332,7 @@ static void apply_member_alignment(struct fe_ctx *ctx, struct fe_member *entry, 
 static int parse_member_declarator(struct fe_ctx *ctx, struct zc_vec *members, const struct fe_type *base, unsigned requested_align, const struct fe_attrs *member_attrs, const struct fe_attrs *spec_attrs);
 static void merge_member_layout_attrs(struct fe_member *entry, const struct fe_attrs *attrs);
 static struct fe_record *tag_record(struct fe_ctx *ctx, const char *tag, enum fe_type_kind kind, const struct zc_loc *loc, int declare_here);
-static struct fe_symbol *declare_enumerator(struct fe_ctx *ctx, const char *name, const struct zc_loc *loc, uint64_t value, const struct fe_type *type, const struct fe_attrs *attrs);
+static struct fe_symbol *declare_enumerator(struct fe_ctx *ctx, const char *name, const struct zc_loc *loc, uint64_t value, int is_negative, const struct fe_type *type, const struct fe_attrs *attrs);
 static struct fe_record *new_tag_record(struct fe_ctx *ctx, enum fe_type_kind kind, const char *tag, const struct zc_loc *loc);
 static const struct fe_type *parse_enum_definition(struct fe_ctx *ctx, const char *tag, const struct zc_loc *tag_loc, const struct zc_loc *loc, int has_spec, int packed);
 static void mark_enum_packed(struct fe_ctx *ctx, struct fe_record *record, const struct zc_loc *loc);
@@ -2773,7 +2773,7 @@ parse_enumerators(
 		bits = enum_value_bits(&value);
 		symbol = NULL;
 		if (old_record == NULL)
-			symbol = declare_enumerator(ctx, name, &name_loc, bits, value.type, &enumerator_attrs);
+			symbol = declare_enumerator(ctx, name, &name_loc, bits, value.negative, value.type, &enumerator_attrs);
 
 		/* Keeps the enumerator until the enumeration is complete. */
 		entry.name = name;
@@ -3147,7 +3147,6 @@ enum_expression_type(
 {
 	const struct fe_type *candidate;
 	const struct fe_type *first;
-	uint64_t size;
 	int integer;
 	int fits;
 
@@ -3161,10 +3160,7 @@ enum_expression_type(
 		integer = fe_type_is_integer(candidate);
 		if (integer != 0 && candidate->kind != FE_TY_ENUM && candidate->kind != FE_TY_BOOL) {
 			fits = enum_value_fits(ctx, value, candidate, loc);
-			size = fe_type_size(ctx, candidate, loc);
-
-			/* A constant node has at most 64 bits, and a type of the ladder holds every value that fits them. */
-			if (fits != 0 && size <= 8)
+			if (fits != 0)
 				return candidate;
 		}
 	}
@@ -3192,6 +3188,12 @@ enum_wider_type(
 	unsigned index;
 	int fits;
 	int is_signed;
+
+	/* A 128-bit previous type is in no ladder and holds the next value too, as none here takes more than 64 bits. */
+	if (previous_type != NULL) {
+		if (previous_type->kind == FE_TY_INT128 || previous_type->kind == FE_TY_UINT128)
+			return previous_type;
+	}
 
 	/* A signed previous type steps through the signed types; an unsigned one through the unsigned types. */
 	ladder = enum_signed_ladder;
@@ -7289,7 +7291,8 @@ new_tag_record(
 /*
  * Declares one enumeration constant in the current scope: the symbol, or NULL after a diagnostic.
  *
- * value is the constant's value in type, sign- or zero-extended to 64 bits.
+ * value is the constant's value in type, sign- or zero-extended to 64 bits,
+ * and is_negative tells whether it is below zero.
  */
 static struct fe_symbol *
 declare_enumerator(
@@ -7297,6 +7300,7 @@ declare_enumerator(
 	const char *name,
 	const struct zc_loc *loc,
 	uint64_t value,
+	int is_negative,
 	const struct fe_type *type,
 	const struct fe_attrs *attrs)
 {
@@ -7314,6 +7318,7 @@ declare_enumerator(
 	symbol = fe_scope_declare(ctx, name, FE_SYM_ENUM_CONST, loc);
 	symbol->type = type;
 	symbol->enum_value = value;
+	symbol->enum_negative = is_negative;
 	symbol->defined = 1;
 	symbol->attrs = *attrs;
 

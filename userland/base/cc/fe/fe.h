@@ -1019,7 +1019,8 @@ struct fe_symbol {
 	int address_taken;		/* & applied, or array/aggregate escaping (sets the slot flag) */
 	int implicit;			/* implicitly declared function (6.3.2.2) */
 	int inline_external;		/* FUNCTION entity, C99 6.7.4p7: some file-scope declaration lacked inline or said extern, so an inline definition is an external definition */
-	uint64_t enum_value;		/* ENUM_CONST: the constant's value in its type, sign- or zero-extended from the type's width to 64 bits */
+	uint64_t enum_value;		/* ENUM_CONST: the constant's value in its type, sign- or zero-extended from the type's width to 64 bits; the low half when the type has 128 bits */
+	int enum_negative;		/* ENUM_CONST: the value is below zero, which enum_value alone does not tell when the type has 128 bits */
 	struct fe_record *record;	/* TAG */
 	struct fe_function *function;	/* FUNCTION entity with a definition: the parsed body, kept until the end of the translation unit */
 	struct fe_attrs attrs;

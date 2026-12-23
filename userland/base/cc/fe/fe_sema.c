@@ -110,6 +110,7 @@ static struct fe_expr *sema_dereference(struct fe_ctx *ctx, struct fe_expr *expr
 static struct fe_expr *sema_address_of(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_arithmetic_unary(struct fe_ctx *ctx, struct fe_expr *expr);
 static int operands_failed(const struct fe_ctx *ctx, const struct fe_expr *left, const struct fe_expr *right);
+static void sema_wide_enumerator(struct fe_ctx *ctx, struct fe_expr *expr, const struct fe_symbol *symbol);
 static struct fe_expr *sema_ident(struct fe_ctx *ctx, struct fe_expr *expr, int is_callee);
 static struct fe_expr *sema_constant(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_call(struct fe_ctx *ctx, struct fe_expr *expr);
@@ -1743,6 +1744,41 @@ operands_failed(
 	return 0;
 }
 
+/*
+ * Makes the use of an enumeration constant of a 128-bit type a cast of a 64-bit constant.
+ *
+ * A constant node holds 64 bits.  On the targets that have the 128-bit types
+ * the value fits long when it is negative and unsigned long otherwise, except
+ * a negative one below the least long, for which the enumeration is an error
+ * when its list ends.
+ */
+static void
+sema_wide_enumerator(
+	struct fe_ctx *ctx,
+	struct fe_expr *expr,
+	const struct fe_symbol *symbol)
+{
+	struct fe_expr *constant;
+
+	/* The value, in the 64-bit type that keeps its sign. */
+	constant = fe_expr_new(ctx, FE_E_INT, &expr->loc);
+	constant->int_value = symbol->enum_value;
+	if (symbol->enum_negative != 0) {
+		constant->int_type = FE_ICT_LONG;
+		constant->type = ctx->basic[FE_TY_LONG];
+	} else {
+		constant->int_type = FE_ICT_ULONG;
+		constant->type = ctx->basic[FE_TY_ULONG];
+	}
+
+	/* The name becomes the conversion of that value to the type of the constant. */
+	expr->kind = FE_E_CAST;
+	expr->type_operand = symbol->type;
+	expr->left = constant;
+	expr->type = symbol->type;
+	expr->is_lvalue = 0;
+}
+
 /* Types an identifier, declaring a function implicitly when called. */
 static struct fe_expr *
 sema_ident(
@@ -1809,7 +1845,13 @@ sema_ident(
 		break;
 
 	case FE_SYM_ENUM_CONST:
-		/* An enumeration constant is a constant of its value, in the type its enumeration gave it (int before C23). */
+		/* While its enumeration is being read, a constant may have a 128-bit type. */
+		if (symbol->type->kind == FE_TY_INT128 || symbol->type->kind == FE_TY_UINT128) {
+			sema_wide_enumerator(ctx, expr, symbol);
+			break;
+		}
+
+		/* Any other enumeration constant is a constant of its value, in the type its enumeration gave it (int before C23). */
 		expr->kind = FE_E_INT;
 		expr->int_value = symbol->enum_value;
 		expr->int_type = FE_ICT_INT;

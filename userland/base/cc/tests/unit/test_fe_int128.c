@@ -697,6 +697,15 @@ test_int128_enumerators_and_labels(void)
 		{ "enum E { A = (__int128)0xffffffffffffffffUL, B = A > 0 };\n_Static_assert(A == 0xffffffffffffffffUL && B == 1, \"\");\n", 0, NULL },
 		{ "enum E { A = (unsigned __int128)0xffffffffffffffffUL, B = A > 0 };\n_Static_assert(sizeof(enum E) == 8 && B == 1, \"\");\n", 0, NULL },
 		{ "enum E { A = (__int128)-5, B = A < 0 };\n_Static_assert(A == -5 && B == 1, \"\");\n", 0, NULL },
+		/* until the list ends a constant that int does not hold keeps the type of its expression, and the one after it takes that type */
+		{ "enum { A = (__int128)0x80000000L, B = sizeof(A) };\n_Static_assert(B == 16 && sizeof(A) == 4, \"\");\n", 0, NULL },
+		{ "enum { A = (__int128)0x80000000L, B = A > -1 };\n_Static_assert(B == 1, \"\");\n", 0, NULL },
+		{ "enum { A = (__int128)0xffffffffffffffffUL, B = (A + 1) == 0 };\n_Static_assert(B == 0, \"\");\n", 0, NULL },
+		{ "enum { A = (__int128)0xffffffffffffffffUL, B = -A < 0 };\n_Static_assert(B == 1, \"\");\n", 0, NULL },
+		{ "enum { A = (__int128)0x7000000000000000L, B = (A * 4) > 0 };\n_Static_assert(B == 1, \"\");\n", 0, NULL },
+		{ "enum { A = (__int128)-0x80000001L, B = A < 0, C = A * 0x100000000L * 4 < 0 };\n_Static_assert(B == 1 && C == 1, \"\");\n", 0, NULL },
+		{ "enum { A = (unsigned __int128)0xffffffffffffffffUL, B = -A > A };\n_Static_assert(B == 1, \"\");\n", 0, NULL },
+		{ "enum { A = (__int128)0x7fffffffffffffffL, B, C = sizeof(B), D = B > 0 };\n_Static_assert(B == 0x8000000000000000UL && C == 16 && D == 1, \"\");\n", 0, NULL },
 		/* a magnitude of more than 64 bits, on either side of zero */
 		{ "enum E { A = (__int128)1 << 64 };\n", 1, "enumerator value is too large" },
 		{ "enum E { A = -((__int128)1 << 64) };\n", 1, "enumerator value is too large" },
