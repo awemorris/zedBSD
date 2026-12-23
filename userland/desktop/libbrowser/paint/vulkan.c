@@ -3238,10 +3238,21 @@ gpu_stage_cover(
 	layout_unit item_scroll;
 	size_t cover;
 	size_t index;
+	size_t span;
 
 	paint_clips_init(&clips, (int)extent.width, (int)extent.height);
 	cover = 0;
+	span = 0;
 	for (index = 0; index < list->items.count; index++) {
+		/* A run of items that draws only above or below the target covers nothing of it, and is passed over. */
+		if (list->spans != NULL) {
+			while (span < list->span_count && list->spans[span].end <= index)
+				span++;
+			if (span < list->span_count && list->spans[span].first == index && gpu_span_away(list, &list->spans[span], scroll, 0.0f, (float)extent.height)) {
+				index = list->spans[span].end - 1U;
+				continue;
+			}
+		}
 		item = wb_vector_at(&list->items, index);
 
 		/* A group is passed over whole (its clips end inside it). */
