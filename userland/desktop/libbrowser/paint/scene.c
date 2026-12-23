@@ -93,6 +93,8 @@ static int scene_face(struct paint_drawing *drawing, const struct paint_scene *s
 static struct scene_image *scene_slot(struct scene_image *table, size_t capacity, const struct img_bitmap *bitmap);
 static void scene_put(struct paint_scene *scene);
 static void scene_holds_release(struct wb_vector *holds);
+static size_t scene_item_drawn(const struct paint_list *list, size_t index);
+static int scene_group_grown(const struct paint_list *list, size_t start, const struct paint_item *whole);
 
 /*
  * Makes a scene of a list: the list's contents are taken (it is left empty
@@ -1007,6 +1009,208 @@ paint_scene_reframe(
 
 	/* Succeeded. */
 	*out = scene;
+	return 0;
+}
+
+/*
+ * Tells whether the runs of a list's items hold its items: they follow one
+ * another from the first item to the last, and each item of a run that may
+ * be passed over draws within the run's rows.  A list without runs holds
+ * them: every item is walked.
+ */
+int
+paint_spans_hold(
+	const struct paint_list *list)
+{
+	const struct paint_span *span;
+	const struct paint_item *item;
+	int64_t top;
+	int64_t bottom;
+	size_t run;
+	size_t index;
+	size_t next;
+	int reach;
+
+	/* Without runs every item is walked. */
+	if (list->span_count == 0)
+		return 1;
+
+	/* Each run, where the one before ended. */
+	next = 0;
+	for (run = 0; run < list->span_count; run++) {
+		span = &list->spans[run];
+		if (span->first != next)
+			return 0;
+		if (span->end <= span->first || span->end > list->items.count)
+			return 0;
+		next = span->end;
+
+		/* A run that is always walked needs no rows. */
+		if (!span->reach)
+			continue;
+
+		/* Each item of a run that may be passed over, within its rows (none may draw anywhere). */
+		for (index = span->first; index < span->end; index++) {
+			item = wb_vector_at(&list->items, index);
+			reach = scene_reach(item, &top, &bottom);
+			if (reach == 0)
+				return 0;
+			if (reach < 0)
+				continue;
+			if (top < span->top || bottom > span->bottom)
+				return 0;
+		}
+	}
+
+	/* The last run ends with the list. */
+	if (next != list->items.count)
+		return 0;
+
+	/* Succeeded: the runs hold the items. */
+	return 1;
+}
+
+/*
+ * Names the first thing a scene made again differs in from the page painted
+ * whole, the item's index in the scene's list in *at (SIZE_MAX: not an
+ * item), or NULL when they draw the same.  Items that draw nothing are
+ * passed over on both sides.  *grown counts the groups let through with a
+ * larger rectangle than the whole painting gives them: the maps given again
+ * (paint_list_remap) grow a group around a turned one and never shrink it.
+ */
+const char *
+paint_scene_differs(
+	const struct paint_scene *scene,
+	const struct paint_list *whole,
+	size_t *at,
+	size_t *grown)
+{
+	const struct paint_item *items;
+	const struct paint_item *others;
+	struct paint_item item;
+	const char *name;
+	size_t index;
+	size_t other;
+	int larger;
+	int holds;
+
+	/* The document, the canvas and the pins. */
+	*at = SIZE_MAX;
+	name = paint_heads_differ(&scene->list, whole);
+	if (name != NULL)
+		return name;
+
+	/* The items that draw, one by one from the first to the last. */
+	items = scene->list.items.items;
+	others = whole->items.items;
+	index = 0;
+	other = 0;
+	for (;;) {
+		index = scene_item_drawn(&scene->list, index);
+		other = scene_item_drawn(whole, other);
+		if (index == scene->list.items.count && other == whole->items.count)
+			break;
+
+		/* One side has items the other does not. */
+		*at = index;
+		if (index == scene->list.items.count || other == whole->items.count)
+			return "items.count";
+
+		/* A group grown around a turned one is compared with the whole painting's rectangle. */
+		item = items[index];
+		larger = scene_group_grown(&scene->list, index, &others[other]);
+		if (larger) {
+			item.x = others[other].x;
+			item.y = others[other].y;
+			item.width = others[other].width;
+			item.height = others[other].height;
+			(*grown)++;
+		}
+
+		/* The two items, the boxes they name too (both were painted of the page's tree). */
+		name = paint_items_differ(&item, &others[other], 1);
+		if (name != NULL)
+			return name;
+		index++;
+		other++;
+	}
+
+	/* The runs a drawing may pass over. */
+	*at = SIZE_MAX;
+	holds = paint_spans_hold(&scene->list);
+	if (!holds)
+		return "spans";
+
+	/* Succeeded: the scene draws what the whole painting draws. */
+	return NULL;
+}
+
+/* Tells the index of the first item from index on that draws or opens something (the count when none does). */
+static size_t
+scene_item_drawn(
+	const struct paint_list *list,
+	size_t index)
+{
+	const struct paint_item *items;
+	int empty;
+
+	/* Passes over the items that draw nothing. */
+	items = list->items.items;
+	for (; index < list->items.count; index++) {
+		empty = paint_item_empty(&items[index]);
+		if (!empty)
+			break;
+	}
+
+	/* Succeeded: the item, or the end. */
+	return index;
+}
+
+/*
+ * Tells whether the group at start has a larger rectangle than the group of
+ * the whole painting it stands for, around it, and holds a group a box
+ * turns (whose map given again grows it).
+ */
+static int
+scene_group_grown(
+	const struct paint_list *list,
+	size_t start,
+	const struct paint_item *whole)
+{
+	const struct paint_item *group;
+	const struct paint_item *item;
+	size_t index;
+	size_t depth;
+
+	/* Two groups, the one of the list around the whole painting's and larger. */
+	group = wb_vector_at(&list->items, start);
+	if (group->kind != PAINT_GROUP || whole->kind != PAINT_GROUP)
+		return 0;
+	if (group->x == whole->x && group->y == whole->y && group->width == whole->width && group->height == whole->height)
+		return 0;
+	if (group->x > whole->x || group->y > whole->y)
+		return 0;
+	if ((int64_t)group->x + group->width < (int64_t)whole->x + whole->width)
+		return 0;
+	if ((int64_t)group->y + group->height < (int64_t)whole->y + whole->height)
+		return 0;
+
+	/* A group turned by a box between it and its end. */
+	depth = 0;
+	for (index = start + 1U; index < list->items.count; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->kind == PAINT_GROUP) {
+			if (item->turned_by != NULL)
+				return 1;
+			depth++;
+		} else if (item->kind == PAINT_GROUP_END) {
+			if (depth == 0)
+				break;
+			depth--;
+		}
+	}
+
+	/* None: the rectangles are to be the same. */
 	return 0;
 }
 

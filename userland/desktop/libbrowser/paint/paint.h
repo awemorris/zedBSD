@@ -130,6 +130,8 @@ struct paint_glyph {
 /*
  * One display item.
  *
+ * A field added here is added to the comparison of items too (compare.c).
+ *
  * A rectangle is filled with a color, its edges covering the pixels they
  * cross in proportion.  A text item draws its glyphs from x along baseline
  * y; a vertical item uses x as its physical baseline and advances down from
@@ -602,6 +604,22 @@ int paint_scene_reframe(const struct paint_scene *old, const struct text_system 
 int paint_list_remap(struct paint_list *list, const struct layout_box *const *boxes, size_t count);
 size_t paint_frame_count(const struct paint_frame_slot *slot, const struct paint_frame *frame);
 int paint_frame_items(struct wb_vector *items, const struct paint_frame_slot *slot, const struct paint_frame *frame);
+/* Whether the runs of a list's items hold its items: from the first to the last without a gap, and each item of a run that may be passed over within its rows. */
+int paint_spans_hold(const struct paint_list *list);
+/*
+ * Names the first thing a scene made again differs in from the page painted whole, the item's index in *at (SIZE_MAX:
+ * not an item), or NULL when they draw the same.  *grown counts the groups let through with a larger rectangle than the
+ * whole painting gives (a map given again grows a group around it and never shrinks it).
+ */
+const char *paint_scene_differs(const struct paint_scene *scene, const struct paint_list *whole, size_t *at, size_t *grown);
+
+/* The comparison of lists (compare.c). */
+/* Names the first field two items differ in, or NULL when they draw the same.  same_tree: both were painted of one layout tree (the boxes they name are compared too). */
+const char *paint_items_differ(const struct paint_item *first, const struct paint_item *second, int same_tree);
+/* Names the first thing two lists differ in apart from their items, or NULL. */
+const char *paint_heads_differ(const struct paint_list *first, const struct paint_list *second);
+/* Whether an item draws nothing and opens nothing (a rectangle or a picture of no size): a region is filled up with them. */
+int paint_item_empty(const struct paint_item *item);
 int paint_scene_damage(const struct paint_scene *drawn, const struct paint_scene *scene, const struct paint_scroll *scroll, int width, int height, struct paint_clip *damage);
 void paint_scene_retain(struct paint_scene *scene);
 void paint_scene_release(struct paint_scene *scene);

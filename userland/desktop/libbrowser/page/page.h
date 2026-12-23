@@ -169,6 +169,9 @@ struct page_cache_counts {
 	/* The layouts compared with one made on one thread (BROWSER_LAYOUT_PARALLEL=verify), and the differences found. */
 	uint64_t parallel_verified;
 	uint64_t parallel_differ;
+	/* The scenes made again compared with the page painted whole (BROWSER_LAYOUT_CACHE=verify), and the groups let through with a larger rectangle (paint_scene_differs). */
+	uint64_t scenes;
+	uint64_t scene_grown;
 };
 
 /*

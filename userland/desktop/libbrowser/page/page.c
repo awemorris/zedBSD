@@ -158,6 +158,8 @@ static int page_layout_whole(struct page *page, const struct page_layout_args *a
 static int page_layout_parallel_verify(struct page *page, const struct page_layout_args *args);
 static int page_layout_gate(struct page *page, int width, int height, uint64_t *frames, size_t *iframes);
 static int page_reframe_work(void *argument);
+static int page_reframe_verify(struct page *page, const struct paint_scene *scene);
+static void page_paint_states(struct page *page);
 static int page_gate_verify_work(void *argument);
 static struct layout_tree *page_layout_previous(struct page *page);
 static void page_svg_references_mark(struct page *page);
@@ -5061,6 +5063,7 @@ page_reframe_work(
 	struct page *page;
 	size_t count;
 	size_t index;
+	enum page_cache_mode mode;
 	int changed;
 	int error;
 
@@ -5113,7 +5116,71 @@ page_reframe_work(
 	for (index = 0; index < count; index++)
 		paint_frame_release(frames[index]);
 	free(frames);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* With the cache being verified, a scene made again is compared with the page painted whole, which takes its place when they differ. */
+	mode = page_cache_mode();
+	if (args->made != NULL && mode == PAGE_CACHE_VERIFY) {
+		error = page_reframe_verify(page, args->made);
+		if (error != 0) {
+			paint_scene_release(args->made);
+			args->made = NULL;
+			return error;
+		}
+	}
+
+	/* Succeeded: the scene is made again, or stands. */
+	return 0;
+}
+
+/*
+ * Compares a scene made again with the page painted whole into a list of its own, without changing what the page painted
+ * (a verify).  Reports 0 when they draw the same, EAGAIN when they differ (told on standard error and counted), or an error.
+ */
+static int
+page_reframe_verify(
+	struct page *page,
+	const struct paint_scene *scene)
+{
+	struct paint_list whole;
+	const char *name;
+	size_t at;
+	size_t grown;
+	int error;
+
+	/* The list a whole paint would make, its inline svg pictures drawn later as there. */
+	page_paint_states(page);
+	memset(&whole, 0, sizeof(whole));
+	page->images_svg_list = 1;
+	error = paint_build(&whole, &page->layout);
+	page->images_svg_list = 0;
+	if (error != 0)
+		return error;
+
+	/* The focus ring, the caret and the scroller's place over it. */
+	error = page_paint_frame_focus(page, &whole, &page->layout, page->document);
+	if (error != 0) {
+		paint_release(&whole);
+		return error;
+	}
+
+	/* The two, item by item. */
+	page->cache.scenes++;
+	grown = 0;
+	name = paint_scene_differs(scene, &whole, &at, &grown);
+	page->cache.scene_grown += grown;
+	paint_release(&whole);
+	if (name == NULL)
+		return 0;
+
+	/* A difference, told and counted. */
+	page->cache.mismatches++;
+	if (at == SIZE_MAX)
+		fprintf(stderr, "layout-cache: scene mismatch at=- field=%s\n", name);
+	else
+		fprintf(stderr, "layout-cache: scene mismatch at=%zu field=%s\n", at, name);
+	return EAGAIN;
 }
 
 /*
@@ -5182,8 +5249,7 @@ page_paint_work(
 	page = argument;
 	page->images_variant_clock++;
 	page->images_svg_list = 1;
-	page->layout.focused = page->window_focused ? page_focused_element(page) : NULL;
-	page->layout.range_pressed = page->range_pressed;
+	page_paint_states(page);
 	error = paint_build(&page->paint, &page->layout);
 	page->images_svg_list = 0;
 	if (error != 0)
@@ -5216,6 +5282,20 @@ page_paint_work(
 
 	/* Succeeded: the page has its display list. */
 	return 0;
+}
+
+/* Gives the tree the states of the page the painting reads: the focused element while the view has the focus, and the slider pressed. */
+static void
+page_paint_states(
+	struct page *page)
+{
+	/* The element the focus is on. */
+	page->layout.focused = NULL;
+	if (page->window_focused)
+		page->layout.focused = page_focused_element(page);
+
+	/* The slider pressed. */
+	page->layout.range_pressed = page->range_pressed;
 }
 
 /*
@@ -5564,13 +5644,14 @@ page_cache_report(
 
 	/* The styles of the engine that is still there too. */
 	page_cache_fold(page);
-	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu restyles=%llu restyle_hits=%llu gated=%llu parallel_verified=%llu parallel_differ=%llu\n",
+	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu restyles=%llu restyle_hits=%llu gated=%llu parallel_verified=%llu parallel_differ=%llu scenes=%llu scene_grown=%llu\n",
 	    names[page_cache_mode()], (unsigned long long)page->cache.engines, (unsigned long long)page->cache.styles,
 	    (unsigned long long)page->cache.style_hits, (unsigned long long)page->cache.invalidated, (unsigned long long)page->cache.layouts,
 	    (unsigned long long)page->cache.roots, (unsigned long long)page->cache.grafts, (unsigned long long)page->cache.graft_boxes,
 	    (unsigned long long)page->cache.intrinsic, (unsigned long long)page->cache.mismatches,
 	    (unsigned long long)page->cache.restyles, (unsigned long long)page->cache.restyle_hits, (unsigned long long)page->cache.gated,
-	    (unsigned long long)page->cache.parallel_verified, (unsigned long long)page->cache.parallel_differ);
+	    (unsigned long long)page->cache.parallel_verified, (unsigned long long)page->cache.parallel_differ,
+	    (unsigned long long)page->cache.scenes, (unsigned long long)page->cache.scene_grown);
 }
 
 /*
