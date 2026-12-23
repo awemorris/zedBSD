@@ -1643,6 +1643,7 @@ test_dir_every_directive_used(void)
 		"a: t.nop\n.type a, @function", "a: t.nop\n.size a, 1",
 		".align 2", ".p2align 2", ".balign 4",
 		".byte 1", ".short 1", ".2byte 1", ".hword 1", ".long 1", ".4byte 1", ".int 1", ".quad 1", ".8byte 1", ".word 1",
+		".float 1", ".single 1", ".double 1",
 		".zero 1", ".skip 1", ".space 1", ".org 0", ".fill 1",
 		".ascii \"a\"", ".asciz \"a\"", ".string \"a\"",
 		".comm c, 4", ".lcomm l, 4",
@@ -1653,7 +1654,7 @@ test_dir_every_directive_used(void)
 	static const char *const names[] = {
 		"text", "data", "bss", "rodata", "section", "pushsection", "popsection", "previous",
 		"globl", "global", "local", "weak", "hidden", "protected", "internal", "type", "size",
-		"align", "p2align", "balign", "byte", "short", "2byte", "hword", "long", "4byte", "int", "quad", "8byte", "word",
+		"align", "p2align", "balign", "byte", "short", "2byte", "hword", "long", "4byte", "int", "quad", "8byte", "word", "float", "single", "double",
 		"zero", "skip", "space", "org", "fill", "ascii", "asciz", "string", "comm", "lcomm", "set", "equ", "file",
 		"ident", "loc", "addrsig", "addrsig_sym", "cfi_startproc", "err", "error", "warning", "print"
 	};
@@ -1688,7 +1689,81 @@ test_dir_every_directive_used(void)
 		if (!used)
 			printf("directive not used: %s\n", names[index]);
 	}
-	CHECK_U64(ZC_COUNTOF(names), 52);
+	CHECK_U64(ZC_COUNTOF(names), 55);
+}
+
+/* Checks the floating-point data directives. */
+static void
+test_dir_float(void)
+{
+	/*
+	 * IEEE 754 binary32 and binary64, least significant byte first: 1.5 is
+	 * 0x3fc00000 and 0x3ff8000000000000, 0.1 rounds to 0x3dcccccd and
+	 * 0x3fb999999999999a, 2.0 is 0x40000000, and 16777217 (2^24 + 1) ties to
+	 * the even 0x4b800000.
+	 */
+	static const unsigned char values[] = {
+		0x00, 0x00, 0xc0, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf8, 0x3f,
+		0xcd, 0xcc, 0xcc, 0x3d, 0x9a, 0x99, 0x99, 0x99, 0x99, 0x99, 0xb9, 0x3f,
+		0x00, 0x00, 0x00, 0x40,
+		0x00, 0x00, 0x80, 0x4b
+	};
+	/* 1, .5, 5., 1e10 (0x501502f9), 1E-3 (0x3a83126f), +1.5, -1.5, 010 (ten), -0.0, inf, -Infinity, 0x1.8p1 (three). */
+	static const unsigned char forms[] = {
+		0x00, 0x00, 0x80, 0x3f, 0x00, 0x00, 0x00, 0x3f, 0x00, 0x00, 0xa0, 0x40,
+		0xf9, 0x02, 0x15, 0x50, 0x6f, 0x12, 0x83, 0x3a,
+		0x00, 0x00, 0xc0, 0x3f, 0x00, 0x00, 0xc0, 0xbf, 0x00, 0x00, 0x20, 0x41,
+		0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x80, 0x7f, 0x00, 0x00, 0x80, 0xff,
+		0x00, 0x00, 0x40, 0x40
+	};
+	/* A NaN has every bit set below the sign, which follows the text: nan, -nan in binary32 and binary64. */
+	static const unsigned char not_numbers[] = {
+		0xff, 0xff, 0xff, 0x7f, 0xff, 0xff, 0xff, 0xff,
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f,
+		0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff
+	};
+	/* -1.5 as binary64 is 0xbff8000000000000. */
+	static const unsigned char negative_double[] = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xf8, 0xbf };
+	/* The same 1.5 and 0.1 with the most significant byte first. */
+	static const unsigned char big[] = {
+		0x3f, 0xc0, 0x00, 0x00,
+		0x3f, 0xb9, 0x99, 0x99, 0x99, 0x99, 0x99, 0x9a
+	};
+	/* A label before the directive, numeric labels and blanks before the colon. */
+	static const unsigned char labelled[] = {
+		0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x40
+	};
+	static const char *const refused[] = {
+		".float 1.5f", ".float 1+1", ".float (1.5)", ".float foo", ".float 1 .5", ".float --1", ".float 0x1.8p",
+		".float 1.5e", ".float 1e39", ".double 1e400", ".float 1,", ".float ,1"
+	};
+	struct run result;
+	char source[64];
+	size_t index;
+
+	expect_toy_bytes(".data\n.float 1.5\n.double 1.5\n.single 0.1\n.double 0.1\n.float 2.0\n.float 16777217\n", ".data", values, sizeof(values));
+	expect_toy_bytes(".data\n.float 1, .5 ,5.,1e10,\t1E-3 , +1.5,-1.5,010,-0.0,inf,-Infinity,0x1.8p1\n", ".data", forms, sizeof(forms));
+	expect_toy_bytes(".data\n.float NaN, -nan\n.double +NAN, -nan\n", ".data", not_numbers, sizeof(not_numbers));
+	expect_toy_bytes(".data\n.double -1.5\n", ".data", negative_double, sizeof(negative_double));
+	expect_toy_bytes(".data\na:\n.float 2.0\nb : .float 2.0\n1: .float 2.0\n.float\n", ".data", labelled, sizeof(labelled));
+
+	/* A big-endian target takes the bytes reversed. */
+	run_cpu(&result, &zc_target_ppc32, "#", ".data\n.float 1.5\n.double 0.1\n");
+	CHECK_I64(result.status, 0);
+	expect_bytes(&result, ".data", big, sizeof(big));
+	run_free(&result);
+
+	/* Text that is no constant, and a value past the format, are refused. */
+	for (index = 0;
+	     index < ZC_COUNTOF(refused);
+	     index++) {
+		sprintf(source, ".data\n%s\n", refused[index]);
+		run_toy(&result, source);
+		CHECK_I64(result.status, -1);
+		if (result.status != -1)
+			printf("accepted: %s\n", refused[index]);
+		run_free(&result);
+	}
 }
 
 /*
@@ -1711,6 +1786,7 @@ main(void)
 	test_dir_data_sizes_and_ranges();
 	test_dir_word_per_target();
 	test_dir_data_endian();
+	test_dir_float();
 	test_dir_word_two_bytes();
 	test_dir_section_group();
 	test_dir_section_group_forms();

@@ -8,7 +8,7 @@
 /*
  * The core directives: sections (with the default flags and types of the
  * usual names), symbol binding, visibility, type and size, alignment and
- * padding, data of every size, strings, space, common symbols, .set, .file,
+ * padding, data of every size, floating-point data, strings, space, common symbols, .set, .file,
  * and the directives accepted and ignored.  A target's own directives go
  * to its directive callback first.
  */
@@ -22,6 +22,7 @@
 
 #include "lib/zc.h"
 #include "lib/zc_elf.h"
+#include "lib/zc_num.h"
 #include "lib/zc_obj.h"
 #include "lib/zc_target.h"
 #include "as/as.h"
@@ -104,6 +105,7 @@ static int as_dir_type(struct as_ctx *ctx, struct as_lexer *lex, const struct as
 static int as_dir_size(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_align(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_data(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
+static int as_dir_float(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_space(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_org(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
 static int as_dir_fill(struct as_ctx *ctx, struct as_lexer *lex, const struct as_directive_entry *entry);
@@ -155,6 +157,9 @@ static const struct as_directive_entry as_directives[] = {
 	{ "quad", as_dir_data, 8 },
 	{ "8byte", as_dir_data, 8 },
 	{ "word", as_dir_data, AS_DATA_WORD },
+	{ "float", as_dir_float, 4 },
+	{ "single", as_dir_float, 4 },
+	{ "double", as_dir_float, 8 },
 	{ "zero", as_dir_space, 0 },
 	{ "skip", as_dir_space, 0 },
 	{ "space", as_dir_space, 0 },
@@ -223,6 +228,8 @@ static int as_literal_shareable(const struct as_expr *expr);
 static int as_literal_same_expr(const struct as_expr *first, const struct as_expr *second);
 static void as_emit_data_value(struct as_ctx *ctx, const struct as_expr *expr, unsigned size);
 static void as_emit_zeros(struct as_ctx *ctx, uint64_t count, unsigned char fill);
+static int as_read_float(struct as_ctx *ctx, const char *text, size_t length, enum zc_fp_format format, struct zc_fp *value);
+static int as_float_word(const char *text, size_t length, const char *word);
 static FILE *as_incbin_open(const struct as_ctx *ctx, const char *path);
 static FILE *as_incbin_try(const char *path);
 static int as_incbin_emit(struct as_ctx *ctx, const char *path, int64_t skip, int has_count, int64_t count);
@@ -1241,6 +1248,201 @@ as_dir_data(
 
 	/* Succeeded: every value is written. */
 	return 0;
+}
+
+/*
+ * .float .single .double: each value a floating-point constant, written in the
+ * byte order of the target as IEEE binary32 or binary64 (the entry's argument
+ * is the size in bytes).
+ */
+static int
+as_dir_float(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	const struct as_directive_entry *entry)
+{
+	struct zc_fp value;
+	enum zc_fp_format format;
+	unsigned char encoded[16];
+	unsigned char bytes[8];
+	size_t start;
+	size_t end;
+	size_t last;
+	unsigned size;
+	unsigned index;
+	int status;
+
+	/* The size picks the format. */
+	size = entry->argument;
+	format = ZC_FP_BINARY32;
+	if (size == 8)
+		format = ZC_FP_BINARY64;
+
+	/* The lexer does not read a floating-point constant, so the operands are cut from the text here. */
+	lex->has_peeked = 0;
+	while (lex->position < lex->length && (lex->text[lex->position] == ' ' || lex->text[lex->position] == '\t'))
+		lex->position++;
+
+	/* An empty list writes nothing. */
+	if (lex->position >= lex->length)
+		return 0;
+
+	/* Writes each comma-separated value. */
+	while (1) {
+		/* Takes the text up to the next comma, without the blanks around it. */
+		while (lex->position < lex->length && (lex->text[lex->position] == ' ' || lex->text[lex->position] == '\t'))
+			lex->position++;
+		start = lex->position;
+		end = start;
+		while (end < lex->length && lex->text[end] != ',')
+			end++;
+		last = end;
+		while (last > start && (lex->text[last - 1] == ' ' || lex->text[last - 1] == '\t'))
+			last--;
+		lex->position = end;
+
+		/* Converts the constant, rounded to the format. */
+		status = as_read_float(ctx, lex->text + start, last - start, format, &value);
+		if (status != 0)
+			return -1;
+		zc_fp_encode(&value, format, encoded);
+
+		/* A NaN is written with every bit set but the sign, which follows the text. */
+		if (value.kind == ZC_FP_NAN) {
+			memset(encoded, 0xff, size);
+			if (!value.negative)
+				encoded[size - 1] = 0x7f;
+		}
+
+		/* The encoding is little-endian; a big-endian target takes it reversed. */
+		for (index = 0;
+		     index < size;
+		     index++) {
+			if (ctx->target->big_endian)
+				bytes[index] = encoded[size - 1 - index];
+			else
+				bytes[index] = encoded[index];
+		}
+		as_emit_bytes(ctx, bytes, size);
+
+		/* A comma announces another value. */
+		if (end >= lex->length)
+			break;
+		lex->position = end + 1;
+	}
+
+	/* Succeeded: every value is written. */
+	return 0;
+}
+
+/*
+ * Converts one operand of a floating-point data directive: an optional sign,
+ * then "nan", "inf", "infinity", a hexadecimal or a decimal constant.  0, or -1 after
+ * a diagnostic for text that is none of these or a value past the format.
+ */
+static int
+as_read_float(
+	struct as_ctx *ctx,
+	const char *text,
+	size_t length,
+	enum zc_fp_format format,
+	struct zc_fp *value)
+{
+	const char *digits;
+	size_t count;
+	unsigned status;
+	int negative;
+	int infinite;
+	int not_number;
+	int hexadecimal;
+
+	/* Takes one sign off the front. */
+	digits = text;
+	count = length;
+	negative = 0;
+	if (count > 0 && (digits[0] == '+' || digits[0] == '-')) {
+		if (digits[0] == '-')
+			negative = 1;
+		digits++;
+		count--;
+	}
+
+	/* The name of a NaN, in either case. */
+	not_number = as_float_word(digits, count, "nan");
+
+	/* The names of the infinity, in either case. */
+	infinite = as_float_word(digits, count, "inf");
+	if (!infinite)
+		infinite = as_float_word(digits, count, "infinity");
+
+	/* The "0x" of a hexadecimal constant. */
+	hexadecimal = 0;
+	if (count > 2 && digits[0] == '0' && (digits[1] == 'x' || digits[1] == 'X'))
+		hexadecimal = 1;
+
+	/* Converts the constant; a NaN and an infinity need no conversion. */
+	if (not_number) {
+		memset(value, 0, sizeof(*value));
+		value->kind = ZC_FP_NAN;
+		status = ZC_FP_EXACT;
+	} else if (infinite) {
+		memset(value, 0, sizeof(*value));
+		value->kind = ZC_FP_INFINITE;
+		status = ZC_FP_EXACT;
+	} else if (hexadecimal) {
+		status = zc_fp_parse_hex(digits + 2, count - 2, format, value);
+	} else {
+		status = zc_fp_parse_decimal(digits, count, format, value);
+	}
+
+	/* Refuses text that is no constant. */
+	if ((status & ZC_FP_INVALID) != 0) {
+		zc_error(ctx->diag, &ctx->loc, "invalid floating-point constant '%.*s'", (int)length, text);
+		return -1;
+	}
+
+	/* Refuses a value past the largest of the format. */
+	if ((status & ZC_FP_OVERFLOW) != 0) {
+		zc_error(ctx->diag, &ctx->loc, "floating-point constant '%.*s' is out of range", (int)length, text);
+		return -1;
+	}
+
+	/* The sign also applies to a zero and an infinity. */
+	value->negative = negative;
+
+	/* Succeeded: the value. */
+	return 0;
+}
+
+/* Tells whether the length bytes at text spell word, which is in lower case, in either case: 1 or 0. */
+static int
+as_float_word(
+	const char *text,
+	size_t length,
+	const char *word)
+{
+	size_t word_length;
+	size_t index;
+	int character;
+
+	/* The lengths must agree. */
+	word_length = strlen(word);
+	if (length != word_length)
+		return 0;
+
+	/* Compares the letters with the capitals folded. */
+	for (index = 0;
+	     index < length;
+	     index++) {
+		character = (unsigned char)text[index];
+		if (character >= 'A' && character <= 'Z')
+			character = character - 'A' + 'a';
+		if (character != (unsigned char)word[index])
+			return 0;
+	}
+
+	/* Succeeded: the same word. */
+	return 1;
 }
 
 /* Appends count copies of fill to the current section, in pieces. */
