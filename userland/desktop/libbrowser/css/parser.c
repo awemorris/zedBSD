@@ -188,6 +188,8 @@ static int parser_nth(struct token_range arguments, int *a, int *b);
 static int parser_declarations(struct vm_heap *heap, struct wb_arena *arena, struct token_range block, int keyframe, struct css_declaration **declarations, size_t *count);
 static int parser_special(struct vm_heap *heap, struct wb_arena *arena, const struct css_token *name, struct token_range value, struct css_declaration *out, size_t *made);
 static int parser_substitutes_late(struct token_range value);
+static int parser_if_valid(const struct css_token *tokens, size_t count);
+static int parser_if_condition_valid(const struct css_token *tokens, size_t count);
 static int parser_keep_pending(struct wb_arena *arena, const struct css_token *name, struct token_range value, struct css_declaration *out, size_t *made);
 static int parser_keep_raw(struct wb_arena *arena, struct token_range value, struct css_declaration *out);
 static struct vm_string *parser_atom(struct vm_heap *heap, const struct css_token *token, int lower);
@@ -657,32 +659,53 @@ css_supports_condition(
 	size_t length,
 	int *holds)
 {
-	struct parser_state state;
-	struct css_sheet sheet;
+	struct wb_arena arena;
 	struct css_token *tokens;
-	struct css_token *wrapped;
 	size_t count;
 	int error;
 
 	/* The text's tokens, in an arena of their own, without the end-of-file token. */
 	*holds = 0;
-	memset(&sheet, 0, sizeof(sheet));
-	wb_arena_init(&sheet.arena, 0);
-	error = css_tokenize(&sheet.arena, units, length, &tokens, &count);
+	wb_arena_init(&arena, 0);
+	error = css_tokenize(&arena, units, length, &tokens, &count);
 	if (error != 0) {
-		wb_arena_release(&sheet.arena);
+		wb_arena_release(&arena);
 		return error == ENOMEM ? error : 0;
 	}
 	if (count > 0)
 		count--;
+	error = css_supports_tokens(heap, tokens, count, holds);
+	wb_arena_release(&arena);
+	return error;
+}
 
-	/* A condition; what a group reads (a calculation, selectors) stays in the arena. */
+/*
+ * Tells whether tokens hold as the argument of CSS.supports() or of an if() test supports() does: an @supports
+ * condition, or else one declaration in parentheses.  Reports 0 with the answer in *holds, or ENOMEM.
+ */
+int
+css_supports_tokens(
+	struct vm_heap *heap,
+	const struct css_token *tokens,
+	size_t count,
+	int *holds)
+{
+	struct parser_state state;
+	struct css_sheet sheet;
+	struct css_token *wrapped;
+	int error;
+
+	/* A condition; what a group reads (a calculation, selectors) stays in an arena of its own. */
+	*holds = 0;
+	memset(&sheet, 0, sizeof(sheet));
+	wb_arena_init(&sheet.arena, 0);
 	memset(&state, 0, sizeof(state));
 	state.heap = heap;
 	state.sheet = &sheet;
+	error = 0;
 	*holds = parser_supports(&state, tokens, count, &error);
 
-	/* Or the text in parentheses: a declaration. */
+	/* Or the tokens in parentheses: a declaration. */
 	if (error == 0 && !*holds && count > 0) {
 		wrapped = wb_arena_alloc(&sheet.arena, (count + 2U) * sizeof(*wrapped));
 		if (wrapped == NULL) {
@@ -4062,19 +4085,147 @@ parser_special(
 	return parser_keep_pending(arena, name, value, out, made);
 }
 
-/* Tells whether a value has env() or attr(), which are substituted when the element's style is computed. */
+/*
+ * Tells whether a value has env(), attr() or if(), which are substituted when the element's style is computed; a value
+ * with an if() whose branches do not read is none.
+ */
 static int
 parser_substitutes_late(
 	struct token_range value)
 {
 	size_t index;
+	size_t end;
+	int late;
 
+	late = 0;
 	for (index = 0; index < value.count; index++) {
-		if (value.tokens[index].type == CSS_TOKEN_FUNCTION &&
-		    (css_ident_equal(&value.tokens[index], "env") || css_ident_equal(&value.tokens[index], "attr")))
-			return 1;
+		if (value.tokens[index].type != CSS_TOKEN_FUNCTION)
+			continue;
+		if (css_ident_equal(&value.tokens[index], "env") || css_ident_equal(&value.tokens[index], "attr")) {
+			late = 1;
+		} else if (css_ident_equal(&value.tokens[index], "if")) {
+			end = parser_skip_block(value.tokens, value.count, index);
+			if (end == 0 || end > value.count || value.tokens[end - 1U].type != CSS_TOKEN_CLOSE_PAREN ||
+			    !parser_if_valid(value.tokens + index + 1U, end - index - 2U))
+				return 0;
+			late = 1;
+		}
 	}
-	return 0;
+	return late;
+}
+
+/*
+ * Tells whether the arguments of an if() read as its branches: conditions and values separated by semicolons (one
+ * after the last branch may be left), each condition followed by a colon, and no value marked !important.
+ */
+static int
+parser_if_valid(
+	const struct css_token *tokens,
+	size_t count)
+{
+	size_t start;
+	size_t index;
+	size_t colon;
+	size_t after;
+	size_t branches;
+	int depth;
+	int type;
+
+	branches = 0;
+	start = 0;
+	while (start < count) {
+		/* The branch's colon and its end, outside the blocks in it. */
+		colon = count;
+		depth = 0;
+		for (index = start; index < count; index++) {
+			type = tokens[index].type;
+			if (type == CSS_TOKEN_FUNCTION || type == CSS_TOKEN_OPEN_PAREN || type == CSS_TOKEN_OPEN_SQUARE || type == CSS_TOKEN_OPEN_CURLY)
+				depth++;
+			else if ((type == CSS_TOKEN_CLOSE_PAREN || type == CSS_TOKEN_CLOSE_SQUARE || type == CSS_TOKEN_CLOSE_CURLY) && depth > 0)
+				depth--;
+			else if (depth == 0 && type == CSS_TOKEN_SEMICOLON)
+				break;
+			else if (depth == 0 && type == CSS_TOKEN_COLON && colon == count)
+				colon = index;
+			else if (depth == 0 && type == CSS_TOKEN_DELIM && tokens[index].delim == '!') {
+				after = index + 1U;
+				while (after < count && tokens[after].type == CSS_TOKEN_WHITESPACE)
+					after++;
+				if (after < count && tokens[after].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[after], "important"))
+					return 0;
+			}
+		}
+
+		/* Only whitespace after the last semicolon. */
+		if (colon == count) {
+			for (after = start; after < index && tokens[after].type == CSS_TOKEN_WHITESPACE; after++)
+				continue;
+			return after == index && index == count && branches != 0;
+		}
+		if (!parser_if_condition_valid(tokens + start, colon - start))
+			return 0;
+		branches++;
+		start = index + 1U;
+	}
+	return branches != 0;
+}
+
+/*
+ * Tells whether an if() condition reads: else, or tests (a function or a block in parentheses) joined by and or by
+ * or (not both), or not and one test.
+ */
+static int
+parser_if_condition_valid(
+	const struct css_token *tokens,
+	size_t count)
+{
+	size_t index;
+	size_t tests;
+	int joiner;
+	int needs;
+	int type;
+
+	index = 0;
+	while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+		index++;
+	while (count > index && tokens[count - 1U].type == CSS_TOKEN_WHITESPACE)
+		count--;
+	if (index >= count)
+		return 0;
+	if (index + 1U == count && tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "else"))
+		return 1;
+
+	/* not in front takes one test and nothing after it. */
+	joiner = 0;
+	if (tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "not")) {
+		joiner = -1;
+		index++;
+	}
+	tests = 0;
+	needs = 1;
+	while (index < count) {
+		while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+		type = index < count ? tokens[index].type : CSS_TOKEN_EOF;
+		if (type != CSS_TOKEN_FUNCTION && type != CSS_TOKEN_OPEN_PAREN)
+			return 0;
+		index = parser_skip_block(tokens, count, index);
+		tests++;
+		needs = 0;
+		while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+		if (index >= count)
+			break;
+		if (joiner == -1 || tokens[index].type != CSS_TOKEN_IDENT)
+			return 0;
+		type = css_ident_equal(&tokens[index], "and") ? 1 : css_ident_equal(&tokens[index], "or") ? 2 : 0;
+		if (type == 0 || (joiner != 0 && joiner != type))
+			return 0;
+		joiner = type;
+		needs = 1;
+		index++;
+	}
+	return tests != 0 && !needs;
 }
 
 /*

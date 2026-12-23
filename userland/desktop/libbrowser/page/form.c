@@ -446,8 +446,10 @@ page_place_caret(
 }
 
 /*
- * Puts the focused text control's caret after its text (the keyboard moved
+ * Puts the focused text field's caret after its text (the keyboard moved
  * the focus there; the browser selects nothing, so typing goes at the end).
+ * A textarea keeps the selection it had when the focus left it, at first
+ * its start.
  */
 int
 page_caret_to_end(
@@ -465,6 +467,12 @@ page_caret_to_end(
 	control = dom_control_of(element);
 	if (control == NULL)
 		return ENOMEM;
+
+	/* A textarea's selection stays where it was. */
+	if (dom_control_kind(element) == DOM_CONTROL_TEXTAREA) {
+		page->focus_generation++;
+		return 0;
+	}
 
 	/* The value's length is where the caret goes. */
 	wb_units_init(&value);

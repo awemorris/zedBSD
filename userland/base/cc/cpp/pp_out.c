@@ -49,6 +49,7 @@ static void start_line(struct pp_state *pp, struct zc_buf *out, const struct pp_
 static void drain_changes(struct pp_state *pp, struct zc_buf *out, const char **file, unsigned long *line, unsigned *depth, int *at_line_start, int *written);
 static void write_marker(struct zc_buf *out, unsigned long line, const char *file, int flag);
 static int needs_separator(struct pp_state *pp, const struct pp_token *previous, const struct pp_token *next);
+static unsigned long count_newlines(const char *text, size_t length);
 
 /*
  * Writes the run's tokens as text to out (-E and .S), until the end.
@@ -166,6 +167,10 @@ pp_write_text(
 		/* Keeps the farthest source line the output line has reached, which a continued assembler statement moves on. */
 		if (token.loc.line > line)
 			line = token.loc.line;
+
+		/* A kept comment that runs over lines moves the output line on by its new-lines. */
+		if (token.kind == PP_TOKEN_COMMENT)
+			line += count_newlines(token.spelling, token.length);
 	}
 
 	if (result == 0)
@@ -422,6 +427,12 @@ needs_separator(
 	unsigned count;
 	int status;
 
+	/* A kept comment ends where it ends, and starts a new token unless a slash comes right before it. */
+	if (previous->kind == PP_TOKEN_COMMENT)
+		return 0;
+	if (next->kind == PP_TOKEN_COMMENT)
+		return previous->length != 0 && previous->spelling[previous->length - 1] == '/';
+
 	/* A string or character constant is complete: no token continues it. */
 	if (previous->kind == PP_TOKEN_STRING_LITERAL || previous->kind == PP_TOKEN_CHAR_CONSTANT)
 		return 0;
@@ -568,5 +579,83 @@ pp_write_dependencies(
 			continue;
 		pp_append_make_name(out, dependency->path);
 		zc_buf_puts(out, ":\n");
+	}
+}
+
+/*
+ * Returns the number of new-lines in the length bytes at text.
+ */
+static unsigned long
+count_newlines(
+	const char *text,
+	size_t length)
+{
+	unsigned long count;
+	size_t index;
+
+	/* Counts every new-line character. */
+	count = 0;
+	for (index = 0; index < length; index++) {
+		if (text[index] == '\n')
+			count++;
+	}
+
+	/* The count. */
+	return count;
+}
+
+/*
+ * Appends to out a #define line for every macro defined at the end of the run.
+ *
+ * The names come in the order they were first defined; one #undef'd and not
+ * defined again is left out, and so are the built-in __FILE__, __LINE__,
+ * __DATE__ and __TIME__.  A function-like macro lists its parameters
+ * separated by commas, the variable ones as "...".  The replacement list is
+ * written with one space where the definition had white space.
+ */
+void
+pp_write_macros(
+	const struct pp_state *pp,
+	struct zc_buf *out)
+{
+	const struct zc_hash_entry *entry;
+	const struct pp_macro *macro;
+	size_t count;
+	size_t index;
+	unsigned item;
+
+	count = zc_hash_count(&pp->macros);
+	for (index = 0; index < count; index++) {
+		entry = zc_hash_entry_at(&pp->macros, index);
+		macro = entry->value;
+
+		/* Skips a name that is not defined now, and the built-in macros. */
+		if (macro == &pp_undefined_marker || macro->builtin != 0)
+			continue;
+
+		/* The name, and the parameters of a function-like macro. */
+		zc_buf_puts(out, "#define ");
+		zc_buf_puts(out, macro->name);
+		if (macro->function_like != 0) {
+			zc_buf_putc(out, '(');
+			for (item = 0; item < macro->param_count; item++) {
+				if (item != 0)
+					zc_buf_putc(out, ',');
+				if (macro->variadic != 0 && item + 1 == macro->param_count)
+					zc_buf_puts(out, "...");
+				else
+					zc_buf_puts(out, macro->params[item]);
+			}
+			zc_buf_putc(out, ')');
+		}
+
+		/* The replacement list after one space, which an empty list also has. */
+		zc_buf_putc(out, ' ');
+		for (item = 0; item < macro->body_count; item++) {
+			if (item != 0 && (macro->body[item].flags & PP_TOKEN_LEADING_SPACE) != 0)
+				zc_buf_putc(out, ' ');
+			zc_buf_append(out, macro->body[item].spelling, macro->body[item].length);
+		}
+		zc_buf_putc(out, '\n');
 	}
 }

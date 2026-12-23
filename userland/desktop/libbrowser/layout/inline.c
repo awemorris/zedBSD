@@ -41,7 +41,10 @@
 /*
  * One piece of inline content: a word (or a run that cannot break), a
  * collapsed space, a forced line break, or a replaced box.  A collapsed
- * space is drawn as one space however much whitespace it stands for.
+ * space is drawn as one space however much whitespace it stands for.  Where
+ * lines are put in the bidirectional order, a word is also cut where its
+ * characters change class, so a piece has one class, and a paired bracket is
+ * a piece of its own.
  */
 struct inline_piece {
 	struct layout_box *box;
@@ -139,6 +142,13 @@ struct inline_cutter {
 	/* Whether the word so far is all white space, and whether it is a preserved tab. */
 	int word_blank;
 	int word_tab;
+	/*
+	 * Whether the block's lines are put in the bidirectional order: a word is then cut where its characters change
+	 * class (word_class: that of the word's last character), so each piece has one, and a paired bracket is a piece
+	 * of its own.
+	 */
+	int bidi;
+	int word_class;
 	uint32_t previous;
 	struct text_cluster cluster;
 	/* The cluster walk's state before the word's first character, when it continues a cluster (zeroed otherwise). */
@@ -237,6 +247,7 @@ struct inline_decoration_list {
 #define INLINE_BIDI_LEFT	1	/* L */
 #define INLINE_BIDI_NUMBER	2	/* EN */
 #define INLINE_BIDI_RIGHT	3	/* R and AL, and what only comes with them */
+#define INLINE_CUT_BRACKET	4	/* a paired bracket, while the pieces are cut */
 
 /*
  * For each piece of a block whose lines are put in the bidirectional order,
@@ -296,7 +307,11 @@ static void inline_place_edges(struct layout_line *line, size_t count, int reord
 static int inline_bidi_class(uint32_t code_point);
 static void inline_bidi_scan(const uint16_t *text, size_t length, int *first, int *last_strong, int *kind);
 static void inline_bidi_fill(const struct inline_piece *pieces, size_t count, int base, unsigned char *before, unsigned char *after);
-static int inline_bidi_right(const struct inline_piece *pieces, size_t count);
+static int inline_holds_right(const struct layout_box *block);
+static int inline_cut_class(const struct layout_box *box, size_t offset, size_t used, uint32_t code_point, int before);
+static int inline_bracket(const uint16_t *text, size_t length);
+static int inline_bracket_match(uint16_t open, uint16_t close);
+static void inline_reorder_pairs(const struct layout_line *line, size_t count, unsigned char *kind, int before, int base);
 static int inline_align(struct layout_tree *tree, struct layout_box *box, const struct css_style *first, struct layout_line *line, struct inline_reach *reach, size_t count, const struct inline_unseen *unseen, layout_unit *above, layout_unit *below, struct inline_align_node *room, struct inline_align_node **nodes, size_t *node_count);
 static int inline_align_grow(struct inline_align_node **list, struct inline_align_node *room, size_t *capacity, size_t used, size_t need);
 static int inline_walked_met(struct inline_walked *walked, const struct layout_box *box);
@@ -332,7 +347,7 @@ static int inline_run_splits(struct layout_tree *tree, const struct inline_piece
 static int inline_run_fills(const struct layout_tree *tree, const struct inline_piece *pieces, size_t index, size_t count, layout_unit limit);
 static int inline_breaks_all(const struct layout_tree *tree, const struct inline_piece *piece);
 static int inline_is_wbr(const struct layout_box *box);
-static int inline_build_lines(struct layout_tree *tree, struct layout_box *box, struct inline_piece *pieces, size_t count, const struct wb_vector *lone, const struct wb_vector *floats, int clones);
+static int inline_build_lines(struct layout_tree *tree, struct layout_box *box, struct inline_piece *pieces, size_t count, const struct wb_vector *lone, const struct wb_vector *floats, int clones, int reorders);
 static int inline_finish_line(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t begin, size_t start, size_t end, unsigned int cuts, const struct wb_vector *lone, const struct inline_bidi_context *bidi, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width, int clones, int wrapped);
 static int inline_justify_gap(const struct inline_piece *pieces, size_t index, size_t end);
 static int inline_finish_pieces(struct layout_tree *tree, struct layout_box *box, const struct inline_piece *pieces, size_t start, size_t end, const struct inline_unseen *unseen, const struct inline_bidi_context *bidi, size_t bidi_start, size_t bidi_end, layout_unit *cursor, struct wb_vector *lines, int first_line, layout_unit line_left, layout_unit line_width, int wrapped);
@@ -418,6 +433,7 @@ layout_inline(
 	cutter.width = box->width;
 	cutter.after_space = 1;
 	cutter.open_edge = SIZE_MAX;
+	cutter.bidi = inline_reorders(box) || (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && inline_holds_right(box));
 	wb_vector_init(&cutter.pieces, sizeof(struct inline_piece));
 	wb_vector_init(&cutter.lone, sizeof(struct inline_lone));
 	wb_vector_init(&cutter.floats, sizeof(struct inline_lone));
@@ -455,7 +471,8 @@ layout_inline(
 
 	/* Packs the pieces into lines. */
 	error = inline_build_lines(tree, box, cutter.pieces.items, cutter.pieces.count, &cutter.lone, &cutter.floats,
-	    cutter.clones && !box->vertical_inline && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB);
+	    cutter.clones && !box->vertical_inline && box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB,
+	    cutter.bidi);
 	wb_vector_release(&cutter.pieces);
 	wb_vector_release(&cutter.lone);
 	wb_vector_release(&cutter.floats);
@@ -972,6 +989,7 @@ inline_cut_text(
 	size_t ligature_units;
 	int inside;
 	int tab;
+	int class;
 
 	/* The font, the letter-spacing and the white-space behaviour of the text. */
 	layout_font_of(cutter->tree, box->style, &font);
@@ -1063,6 +1081,15 @@ inline_cut_text(
 		tab = code_point == 0x09U;
 		if (cutter->word != NULL && (tab || (space && !cutter->word_blank && box->style->white_space == CSS_WHITE_SPACE_PRE_WRAP)))
 			inline_flush_word(cutter);
+
+		/* Where lines are reordered, a change of class inside the word ends it, and a paired bracket is a word of its own. */
+		if (cutter->bidi) {
+			class = inline_cut_class(box, offset, used, code_point, cutter->word != NULL ? cutter->word_class : INLINE_BIDI_NEUTRAL);
+			if (cutter->word != NULL && !continues && !inside && (class != cutter->word_class || class == INLINE_CUT_BRACKET))
+				inline_flush_word(cutter);
+			if (!continues)
+				cutter->word_class = class;
+		}
 
 		/* The character joins the word; a preserved tab is as wide as several spaces until the line places it. */
 		if (cutter->word == NULL) {
@@ -2089,7 +2116,8 @@ inline_build_lines(
 	size_t count,
 	const struct wb_vector *lone,
 	const struct wb_vector *floats,
-	int clones)
+	int clones,
+	int reorders)
 {
 	struct inline_piece whole;
 	size_t units;
@@ -2137,7 +2165,7 @@ inline_build_lines(
 	 * bidirectional context in their paragraph (kept in the block's store, like its lines); their lines are reordered.
 	 */
 	bidi = NULL;
-	if (count != 0 && (inline_reorders(box) || (box->style->writing_mode == CSS_WRITING_HORIZONTAL_TB && inline_bidi_right(pieces, count)))) {
+	if (count != 0 && reorders) {
 		bidi_store = inline_store_take(tree, box, (count + 1U) * 2U, 0);
 		if (bidi_store == NULL)
 			return ENOMEM;
@@ -3379,13 +3407,6 @@ inline_bidi_class(uint32_t code_point)
 	return INLINE_BIDI_LEFT;
 }
 
-/* A code point's bidirectional class for the painting: 0 neutral, 1 left-to-right, 2 a digit, 3 right-to-left. */
-int
-layout_bidi_class(uint32_t code_point)
-{
-	return inline_bidi_class(code_point);
-}
-
 /*
  * Reads the classes of a text: the first one that is not neutral, the last
  * strong one (left or right, or neutral when there is none) and the text's
@@ -3440,30 +3461,105 @@ inline_bidi_scan(
 		*kind = INLINE_BIDI_NEUTRAL;
 }
 
-/* Whether any of a block's pieces holds right-to-left text. */
+/* Whether the text of a block's own inline content (not that of atomic boxes in it) holds right-to-left text. */
 static int
-inline_bidi_right(
-	const struct inline_piece *pieces,
-	size_t count)
+inline_holds_right(
+	const struct layout_box *block)
 {
+	const struct layout_box *box;
 	uint32_t code_point;
-	size_t index;
 	size_t offset;
 	size_t used;
 
-	for (index = 0; index < count; index++) {
-		if (pieces[index].edge != 0 || pieces[index].text == NULL)
-			continue;
-		for (offset = 0; offset < pieces[index].length; offset += used) {
-			/* No code point below U+0590 is right-to-left. */
-			used = 1;
-			if (pieces[index].text[offset] < 0x0590U)
-				continue;
-			used = wb_utf16_decode(pieces[index].text + offset, pieces[index].length - offset, &code_point);
-			if (inline_bidi_class(code_point) == INLINE_BIDI_RIGHT)
-				return 1;
+	box = block->first_child;
+	while (box != NULL) {
+		if (box->kind == LAYOUT_TEXT && box->text != NULL) {
+			for (offset = 0; offset < box->text_length; offset += used) {
+				used = 1;
+				if (box->text[offset] < 0x0590U)
+					continue;
+				used = wb_utf16_decode(box->text + offset, box->text_length - offset, &code_point);
+				if (inline_bidi_class(code_point) == INLINE_BIDI_RIGHT)
+					return 1;
+			}
 		}
+		if (box->first_child != NULL && box->kind != LAYOUT_TEXT && box->kind != LAYOUT_REPLACED && !box->atomic &&
+		    !box->out_of_flow && box->floating == CSS_FLOAT_NONE) {
+			box = box->first_child;
+			continue;
+		}
+		while (box != block && box->next == NULL)
+			box = box->parent;
+		if (box == block)
+			break;
+		box = box->next;
 	}
+	return 0;
+}
+
+/*
+ * The class a character of a text box cuts a word at where lines are reordered: its own, but a paired bracket's
+ * own, a separator between two digits (rule W4) or a currency or percent sign beside a digit (W5) a digit's.
+ * before is the class of the character before it in the word.
+ */
+static int
+inline_cut_class(
+	const struct layout_box *box,
+	size_t offset,
+	size_t used,
+	uint32_t code_point,
+	int before)
+{
+	uint32_t next;
+	int class;
+	int separator;
+	int terminator;
+
+	if (code_point == '(' || code_point == ')' || code_point == '[' || code_point == ']' || code_point == '{' || code_point == '}')
+		return INLINE_CUT_BRACKET;
+	class = inline_bidi_class(code_point);
+	if (class != INLINE_BIDI_NEUTRAL)
+		return class;
+	separator = code_point == ',' || code_point == '.' || code_point == ':' || code_point == '/' || code_point == '+' ||
+	    code_point == '-';
+	terminator = code_point == '#' || code_point == '$' || code_point == '%' || code_point == 0xB0U || code_point == 0xA2U ||
+	    code_point == 0xA3U || code_point == 0xA5U || (code_point >= 0x2030U && code_point <= 0x2034U) ||
+	    (code_point >= 0x20A0U && code_point <= 0x20CFU);
+	if (!separator && !terminator)
+		return class;
+	if (terminator && before == INLINE_BIDI_NUMBER)
+		return INLINE_BIDI_NUMBER;
+	next = 0;
+	if (offset + used < box->text_length)
+		wb_utf16_decode(box->text + offset + used, box->text_length - offset - used, &next);
+	if (inline_bidi_class(next) != INLINE_BIDI_NUMBER)
+		return class;
+	if (terminator || before == INLINE_BIDI_NUMBER)
+		return INLINE_BIDI_NUMBER;
+	return class;
+}
+
+/* Whether a closing bracket closes an opening one. */
+static int
+inline_bracket_match(
+	uint16_t open,
+	uint16_t close)
+{
+	return (open == '(' && close == ')') || (open == '[' && close == ']') || (open == '{' && close == '}');
+}
+
+/* Whether a piece's text is one paired bracket: 1 an opening one, 2 a closing one, else 0. */
+static int
+inline_bracket(
+	const uint16_t *text,
+	size_t length)
+{
+	if (text == NULL || length != 1)
+		return 0;
+	if (text[0] == '(' || text[0] == '[' || text[0] == '{')
+		return 1;
+	if (text[0] == ')' || text[0] == ']' || text[0] == '}')
+		return 2;
 	return 0;
 }
 
@@ -3520,9 +3616,96 @@ inline_bidi_fill(
 }
 
 /*
+ * Gives the paired brackets on a line, which are pieces of their own, a strong
+ * class (rule N0, for the pairs on the line): taken in the order they open, a
+ * pair around a strong class of the paragraph's direction (base) takes it; one
+ * around only the other direction takes that when the last strong class before
+ * the pair is that too (before when the line has none), else base.  A number
+ * counts as right-to-left.  kind holds the pieces' classes after rule W7.
+ */
+static void
+inline_reorder_pairs(
+	const struct layout_line *line,
+	size_t count,
+	unsigned char *kind,
+	int before,
+	int base)
+{
+	size_t stack[63];
+	size_t *partner;
+	size_t depth;
+	size_t index;
+	size_t at;
+	int bracket;
+	int class;
+	int same;
+	int other;
+
+	partner = malloc(count * sizeof(*partner));
+	if (partner == NULL)
+		return;
+
+	/* Pairs each closing bracket with the nearest open one of its kind, closing those opened after it. */
+	depth = 0;
+	for (index = 0; index < count; index++) {
+		partner[index] = SIZE_MAX;
+		bracket = line->fragments[index].edge == 0 ? inline_bracket(line->fragments[index].text, line->fragments[index].length) : 0;
+		if (bracket == 1) {
+			if (depth == sizeof(stack) / sizeof(stack[0]))
+				break;
+			stack[depth++] = index;
+		} else if (bracket == 2) {
+			for (at = depth; at > 0; at--) {
+				if (inline_bracket_match(line->fragments[stack[at - 1U]].text[0], line->fragments[index].text[0]))
+					break;
+			}
+			if (at > 0) {
+				partner[stack[at - 1U]] = index;
+				depth = at - 1U;
+			}
+		}
+	}
+
+	/* Resolves the pairs in the order they open. */
+	for (index = 0; index < count; index++) {
+		if (partner[index] == SIZE_MAX)
+			continue;
+		same = 0;
+		other = 0;
+		for (at = index + 1U; at < partner[index]; at++) {
+			class = kind[at] == INLINE_BIDI_NUMBER ? INLINE_BIDI_RIGHT : kind[at];
+			if (class == base)
+				same = 1;
+			else if (class != INLINE_BIDI_NEUTRAL)
+				other = 1;
+		}
+		if (same) {
+			class = base;
+		} else if (other) {
+			class = before == INLINE_BIDI_NUMBER ? INLINE_BIDI_RIGHT : before;
+			for (at = index; at > 0; at--) {
+				if (kind[at - 1U] != INLINE_BIDI_NEUTRAL) {
+					class = kind[at - 1U] == INLINE_BIDI_NUMBER ? INLINE_BIDI_RIGHT : kind[at - 1U];
+					break;
+				}
+			}
+			if (class == base || class == INLINE_BIDI_NEUTRAL)
+				class = base;
+		} else {
+			continue;
+		}
+		kind[index] = (unsigned char)class;
+		kind[partner[index]] = (unsigned char)class;
+	}
+	free(partner);
+}
+
+/*
  * Puts the pieces of a line in their visual order (the bidirectional
- * algorithm's rules W7, N1, N2, I1, I2 and L2 for the pieces, which are whole
- * runs of text or atomic boxes).  The context beside the line, up to the
+ * algorithm's rules W7, N0, N1, N2, I1, I2 and L2 for the pieces, which are
+ * whole runs of text or atomic boxes, each of one class except a run of
+ * neutrals; the paired brackets of the line are solved by rule N0 first, the
+ * ones whose pair is on another line are neutral).  The context beside the line, up to the
  * paragraph's ends, and the paragraph's direction come from bidi: a number
  * after left-to-right text is left-to-right text; what is neutral between two
  * left-to-right pieces is left-to-right, between two right-to-left ones (a
@@ -3573,7 +3756,7 @@ inline_reorder(
 	order = NULL;
 	copy = NULL;
 
-	/* Each piece's class: right-to-left text (a piece with any of it), left-to-right text, a number, or neutral. */
+	/* Each piece's class: right-to-left text, left-to-right text, a number, or neutral (a piece cut where its class changes has one). */
 	for (index = 0; index < count; index++) {
 		kind[index] = INLINE_BIDI_NEUTRAL;
 		if (line->fragments[index].edge != 0 || line->fragments[index].text == NULL)
@@ -3596,6 +3779,9 @@ inline_reorder(
 		else if (kind[index] == INLINE_BIDI_NUMBER && strong == INLINE_BIDI_LEFT)
 			kind[index] = INLINE_BIDI_LEFT;
 	}
+
+	/* The paired brackets on the line take a strong class from what they hold (rule N0). */
+	inline_reorder_pairs(line, count, kind, before, base);
 
 	/* What follows the line in its paragraph: a number there is read with the last strong class of this line; the paragraph's end counts as its direction. */
 	after = bidi != NULL ? bidi->after[piece_end] : INLINE_BIDI_NEUTRAL;

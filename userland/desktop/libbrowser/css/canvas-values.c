@@ -251,7 +251,7 @@ canvas_font_size(
 
 /*
  * Parses what a script gave a canvas's font attribute, the font
- * shorthand: [italic | oblique] [small-caps] [weight] [stretch] size
+ * shorthand: [italic | oblique [angle]] [small-caps] [weight] [stretch] size
  * [/ line-height] family[, family...], with white space allowed around it.
  * The line height and the stretch a canvas does not use are read and
  * dropped (small-caps is kept in the reading but not drawn with).  relative is what an em of the size stands for (the canvas's
@@ -276,6 +276,7 @@ css_canvas_font(
 	size_t count;
 	size_t index;
 	size_t used;
+	size_t taken;
 	size_t item;
 	size_t name_length;
 	uint16_t name[CSS_CANVAS_FAMILY_UNITS * 2U];
@@ -283,6 +284,7 @@ css_canvas_font(
 	char families[CANVAS_FAMILIES_TEXT];
 	char text[CSS_CANVAS_FONT_TEXT];
 	float size;
+	float degrees;
 	int keyword;
 	int quoted;
 	int pieces;
@@ -315,6 +317,12 @@ css_canvas_font(
 		if (canvas_token_is(token, "italic") || canvas_token_is(token, "oblique")) {
 			made.italic = 1;
 			index++;
+
+			/* oblique may have its angle after it, which slants the text only when it leans forward. */
+			if (canvas_token_is(token, "oblique") && css_font_oblique_angle(tokens + index, count - index, &taken, &degrees) == 0) {
+				made.italic = degrees > 0.0f;
+				index += taken;
+			}
 			continue;
 		}
 		weight = canvas_keyword_find(token, canvas_font_weights);

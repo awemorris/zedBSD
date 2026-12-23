@@ -513,6 +513,8 @@ enum css_property {
 	CSS_PROP_PERSPECTIVE,
 	/* offset-rotate: auto or reverse and an angle, or an angle alone. */
 	CSS_PROP_OFFSET_ROTATE,
+	/* text-underline-offset: auto, or a length or percentage (of the font size), a negative one too. */
+	CSS_PROP_TEXT_UNDERLINE_OFFSET,
 	CSS_PROP_COUNT
 };
 
@@ -1197,6 +1199,7 @@ int css_tokenize_loose(struct wb_arena *arena, const uint16_t *units, size_t len
 /* The parser (parser.c). */
 int css_parse_sheet(struct vm_heap *heap, const uint16_t *units, size_t length, int origin, struct css_sheet *sheet);
 int css_parse_declarations(struct vm_heap *heap, struct wb_arena *arena, const uint16_t *units, size_t length, struct css_declaration **declarations, size_t *count);
+int css_supports_tokens(struct vm_heap *heap, const struct css_token *tokens, size_t count, int *holds);
 void css_sheet_release(struct css_sheet *sheet);
 int css_ident_equal(const struct css_token *token, const char *ascii);
 
@@ -1254,6 +1257,7 @@ int css_gradient_function(const struct css_token *token);
 int css_gradient_parse(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_gradient **gradient);
 int css_parse_value_as(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
 int css_parse_font(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
+int css_font_oblique_angle(const struct css_token *tokens, size_t count, size_t *used, float *degrees);
 
 /*
  * The atoms of the heap as the CSS module makes and finds them.  While an engine is shared (css_engine_concurrent_begin)

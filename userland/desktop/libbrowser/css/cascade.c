@@ -984,6 +984,11 @@ static int cascade_customs_computed(struct css_engine *engine, struct css_style 
 static int cascade_substitute(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, struct wb_vector *out);
 static int cascade_substitute_env(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, struct wb_vector *out);
 static int cascade_substitute_attr(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, struct wb_vector *out);
+static int cascade_substitute_if(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, struct wb_vector *out);
+static int cascade_if_condition(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, int style, int *error);
+static int cascade_if_test(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, int style, int *error);
+static int cascade_if_media(struct css_engine *engine, const struct css_token *tokens, size_t count, struct wb_arena *texts, int *error);
+static int cascade_if_style(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *tokens, size_t count, int depth, struct wb_arena *texts, int *error);
 static int cascade_attr_syntax(const struct css_token *tokens, size_t count, int *syntaxes, size_t *syntax_count);
 static size_t cascade_function_end(const struct css_token *tokens, size_t count, size_t start);
 static const struct css_custom *cascade_custom_cached(struct css_engine *engine, const struct css_custom *list, const struct css_custom *shared, const struct css_token *name);
@@ -4466,6 +4471,7 @@ cascade_compute(
 		style->list_style_inside = parent->list_style_inside;
 		style->quotes = parent->quotes;
 		style->text_decoration_skip_ink = parent->text_decoration_skip_ink;
+		style->text_underline_offset = parent->text_underline_offset;
 		style->text_stroke_width = parent->text_stroke_width;
 		style->text_fill_color = parent->text_fill_color;
 		style->text_fill_set = parent->text_fill_set;
@@ -4551,6 +4557,8 @@ cascade_compute(
 			style->letter_spacing.value *= engine->work.zoom_rel;
 		if (style->word_spacing.unit == CSS_UNIT_PX)
 			style->word_spacing.value *= engine->work.zoom_rel;
+		if (style->text_underline_offset.unit == CSS_UNIT_PX)
+			style->text_underline_offset.value *= engine->work.zoom_rel;
 		if (style->text_target.line_height.unit == CSS_UNIT_PX)
 			style->text_target.line_height.value *= engine->work.zoom_rel;
 		if (style->text_target.text_indent.unit == CSS_UNIT_PX)
@@ -5105,6 +5113,7 @@ css_initial_style(
 	style->min_height.unit = CSS_UNIT_AUTO;
 	style->max_height.unit = CSS_UNIT_NONE;
 	style->perspective.unit = CSS_UNIT_NONE;
+	style->text_underline_offset.unit = CSS_UNIT_AUTO;
 	for (side = 0; side < 4; side++) {
 		style->margin[side].unit = CSS_UNIT_PX;
 		style->padding[side].unit = CSS_UNIT_PX;
@@ -7899,6 +7908,7 @@ cascade_substitute(
 	int is_var;
 	int is_env;
 	int is_attr;
+	int is_if;
 	int error;
 
 	/* A reference too deep is a cycle. */
@@ -7911,12 +7921,14 @@ cascade_substitute(
 		is_var = 0;
 		is_env = 0;
 		is_attr = 0;
+		is_if = 0;
 		if (tokens[index].type == CSS_TOKEN_FUNCTION) {
 			is_var = css_ident_equal(&tokens[index], "var");
 			is_env = css_ident_equal(&tokens[index], "env");
 			is_attr = css_ident_equal(&tokens[index], "attr");
+			is_if = css_ident_equal(&tokens[index], "if");
 		}
-		if (!is_var && !is_env && !is_attr) {
+		if (!is_var && !is_env && !is_attr && !is_if) {
 			error = wb_vector_push(out, &tokens[index]);
 			if (error != 0)
 				return ENOMEM;
@@ -7938,11 +7950,13 @@ cascade_substitute(
 		}
 
 		/* env() and attr() put in what the window or the element has, else their fallback. */
-		if (is_env || is_attr) {
+		if (is_env || is_attr || is_if) {
 			if (is_env)
 				error = cascade_substitute_env(engine, list, shared, tokens + index + 1U, end - index - 1U, depth, texts, out);
-			else
+			else if (is_attr)
 				error = cascade_substitute_attr(engine, list, shared, tokens + index + 1U, end - index - 1U, depth, texts, out);
+			else
+				error = cascade_substitute_if(engine, list, shared, tokens + index + 1U, end - index - 1U, depth, texts, out);
 			if (error != 0)
 				return error;
 			index = end + 1U;
@@ -7981,6 +7995,373 @@ cascade_substitute(
 
 	/* Succeeded: the tokens are appended. */
 	return 0;
+}
+
+/*
+ * Puts in the value of an if() (its arguments, up to the closing
+ * parenthesis): the value of the first branch whose condition holds, with
+ * its own substitutions made.  EINVAL when no condition holds (the value is
+ * then invalid, as a reference that cannot be replaced) or a branch does
+ * not read.
+ */
+static int
+cascade_substitute_if(
+	struct css_engine *engine,
+	const struct css_custom *list,
+	const struct css_custom *shared,
+	const struct css_token *tokens,
+	size_t count,
+	int depth,
+	struct wb_arena *texts,
+	struct wb_vector *out)
+{
+	size_t start;
+	size_t index;
+	size_t colon;
+	size_t first;
+	size_t last;
+	int nesting;
+	int holds;
+	int error;
+	int type;
+
+	/* Branch by branch, up to the first that holds. */
+	start = 0;
+	while (start < count) {
+		colon = count;
+		nesting = 0;
+		for (index = start; index < count; index++) {
+			type = tokens[index].type;
+			if (type == CSS_TOKEN_FUNCTION || type == CSS_TOKEN_OPEN_PAREN || type == CSS_TOKEN_OPEN_SQUARE || type == CSS_TOKEN_OPEN_CURLY)
+				nesting++;
+			else if ((type == CSS_TOKEN_CLOSE_PAREN || type == CSS_TOKEN_CLOSE_SQUARE || type == CSS_TOKEN_CLOSE_CURLY) && nesting > 0)
+				nesting--;
+			else if (nesting == 0 && type == CSS_TOKEN_SEMICOLON)
+				break;
+			else if (nesting == 0 && type == CSS_TOKEN_COLON && colon == count)
+				colon = index;
+		}
+
+		/* Whitespace after the last semicolon ends the branches. */
+		if (colon == count) {
+			for (first = start; first < index && tokens[first].type == CSS_TOKEN_WHITESPACE; first++)
+				continue;
+			if (first != index)
+				return EINVAL;
+			break;
+		}
+
+		/* The condition. */
+		first = start;
+		last = colon;
+		while (first < last && tokens[first].type == CSS_TOKEN_WHITESPACE)
+			first++;
+		while (last > first && tokens[last - 1U].type == CSS_TOKEN_WHITESPACE)
+			last--;
+		error = 0;
+		if (last == first + 1U && tokens[first].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[first], "else"))
+			holds = 1;
+		else
+			holds = cascade_if_condition(engine, list, shared, tokens + first, last - first, depth + 1, texts, 0, &error);
+		if (error != 0)
+			return error;
+
+		/* The value of the branch that holds, without the whitespace at its ends. */
+		if (holds == 1) {
+			first = colon + 1U;
+			last = index;
+			while (first < last && tokens[first].type == CSS_TOKEN_WHITESPACE)
+				first++;
+			while (last > first && tokens[last - 1U].type == CSS_TOKEN_WHITESPACE)
+				last--;
+			return cascade_substitute(engine, list, shared, tokens + first, last - first, depth + 1, texts, out);
+		}
+		start = index + 1U;
+	}
+
+	/* No condition held. */
+	return EINVAL;
+}
+
+/*
+ * Evaluates an if() condition (or, with style nonzero, a condition inside
+ * style()): not and one test, or tests joined by and or by or.  1 when it
+ * holds, 0 when it does not, -1 when it is unknown (a test this does not
+ * know, or a condition that does not read); not and the joins keep an
+ * unknown as such unless the other tests decide.  *error is set only for
+ * ENOMEM.
+ */
+static int
+cascade_if_condition(
+	struct css_engine *engine,
+	const struct css_custom *list,
+	const struct css_custom *shared,
+	const struct css_token *tokens,
+	size_t count,
+	int depth,
+	struct wb_arena *texts,
+	int style,
+	int *error)
+{
+	size_t index;
+	size_t end;
+	int negate;
+	int joiner;
+	int result;
+	int test;
+	int joined;
+
+	if (depth > CASCADE_VAR_DEPTH)
+		return -1;
+	index = 0;
+	while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+		index++;
+	negate = 0;
+	if (index < count && tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "not")) {
+		negate = 1;
+		index++;
+	}
+	joiner = 0;
+	result = -1;
+	joined = 0;
+	for (;;) {
+		/* One test: a function or a block in parentheses. */
+		while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+		if (index >= count || (tokens[index].type != CSS_TOKEN_FUNCTION && tokens[index].type != CSS_TOKEN_OPEN_PAREN))
+			return -1;
+		end = cascade_function_end(tokens, count, index);
+		if (end >= count)
+			return -1;
+		test = cascade_if_test(engine, list, shared, tokens + index, end - index + 1U, depth, texts, style, error);
+		if (*error != 0)
+			return -1;
+
+		/* Joined with the ones before (false decides an and, true an or). */
+		if (!joined)
+			result = test;
+		else if (joiner == 1)
+			result = (result == 0 || test == 0) ? 0 : (result == 1 && test == 1) ? 1 : -1;
+		else
+			result = (result == 1 || test == 1) ? 1 : (result == 0 && test == 0) ? 0 : -1;
+		joined = 1;
+
+		/* An and or an or (the same one each time) before the next test, or the end. */
+		index = end + 1U;
+		while (index < count && tokens[index].type == CSS_TOKEN_WHITESPACE)
+			index++;
+		if (index >= count)
+			break;
+		if (negate || tokens[index].type != CSS_TOKEN_IDENT)
+			return -1;
+		test = css_ident_equal(&tokens[index], "and") ? 1 : css_ident_equal(&tokens[index], "or") ? 2 : 0;
+		if (test == 0 || (joiner != 0 && joiner != test))
+			return -1;
+		joiner = test;
+		index++;
+	}
+	if (negate && result >= 0)
+		result = !result;
+	return result;
+}
+
+/*
+ * Evaluates one test of an if() condition (the function or the block, with
+ * its closing parenthesis): media(), supports() and style(), or a condition
+ * in parentheses; inside style() a block is a style query.  Another
+ * function is unknown (-1).
+ */
+static int
+cascade_if_test(
+	struct css_engine *engine,
+	const struct css_custom *list,
+	const struct css_custom *shared,
+	const struct css_token *tokens,
+	size_t count,
+	int depth,
+	struct wb_arena *texts,
+	int style,
+	int *error)
+{
+	int holds;
+	int status;
+
+	if (tokens[0].type == CSS_TOKEN_OPEN_PAREN) {
+		if (style)
+			return cascade_if_style(engine, list, shared, tokens + 1, count - 2U, depth + 1, texts, error);
+		return cascade_if_condition(engine, list, shared, tokens + 1, count - 2U, depth + 1, texts, 0, error);
+	}
+	if (style)
+		return -1;
+	if (css_ident_equal(&tokens[0], "media"))
+		return cascade_if_media(engine, tokens + 1, count - 2U, texts, error);
+	if (css_ident_equal(&tokens[0], "style"))
+		return cascade_if_style(engine, list, shared, tokens + 1, count - 2U, depth + 1, texts, error);
+	if (css_ident_equal(&tokens[0], "supports")) {
+		if (engine == NULL)
+			return -1;
+		holds = 0;
+		status = css_supports_tokens(engine->heap, tokens + 1, count - 2U, &holds);
+		if (status == ENOMEM)
+			*error = ENOMEM;
+		return status == 0 && holds != 0;
+	}
+	return -1;
+}
+
+/*
+ * Evaluates the argument of media(): a media feature (put in parentheses)
+ * or a media condition, in the engine's environment.  Unknown without an
+ * engine; false when it does not read.
+ */
+static int
+cascade_if_media(
+	struct css_engine *engine,
+	const struct css_token *tokens,
+	size_t count,
+	struct wb_arena *texts,
+	int *error)
+{
+	struct css_media *media;
+	struct css_token *wrapped;
+	size_t first;
+	int status;
+
+	if (engine == NULL)
+		return -1;
+	first = 0;
+	while (first < count && tokens[first].type == CSS_TOKEN_WHITESPACE)
+		first++;
+	if (first >= count)
+		return 0;
+
+	/* A feature without its parentheses gets them. */
+	if (tokens[first].type != CSS_TOKEN_OPEN_PAREN && !(tokens[first].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[first], "not"))) {
+		wrapped = wb_arena_alloc(texts, (count + 2U) * sizeof(*wrapped));
+		if (wrapped == NULL) {
+			*error = ENOMEM;
+			return -1;
+		}
+		memset(&wrapped[0], 0, sizeof(wrapped[0]));
+		wrapped[0].type = CSS_TOKEN_OPEN_PAREN;
+		memcpy(wrapped + 1, tokens, count * sizeof(*wrapped));
+		memset(&wrapped[count + 1U], 0, sizeof(wrapped[0]));
+		wrapped[count + 1U].type = CSS_TOKEN_CLOSE_PAREN;
+		tokens = wrapped;
+		count += 2U;
+	}
+
+	/* A list without a query that reads is false here (an empty @media list would hold). */
+	media = NULL;
+	status = css_media_parse(texts, tokens, count, NULL, &media);
+	if (status == ENOMEM) {
+		*error = ENOMEM;
+		return -1;
+	}
+	if (status != 0 || media == NULL || media->query_count == 0)
+		return 0;
+	return css_engine_media_holds(engine, media);
+}
+
+/*
+ * Evaluates the argument of style(): a custom property's name (which holds
+ * when the element has the property) or a name, a colon and a value (which
+ * holds when the property's value, substituted, has the same tokens as the
+ * value, substituted), or a condition of such queries in parentheses.
+ */
+static int
+cascade_if_style(
+	struct css_engine *engine,
+	const struct css_custom *list,
+	const struct css_custom *shared,
+	const struct css_token *tokens,
+	size_t count,
+	int depth,
+	struct wb_arena *texts,
+	int *error)
+{
+	const struct css_custom *node;
+	struct wb_vector wanted;
+	struct wb_vector have;
+	const struct css_token *left;
+	const struct css_token *right;
+	size_t name;
+	size_t at;
+	size_t last;
+	size_t lfirst;
+	size_t llast;
+	size_t rfirst;
+	size_t rlast;
+	size_t index;
+	int status;
+	int holds;
+
+	if (depth > CASCADE_VAR_DEPTH)
+		return -1;
+	name = 0;
+	while (name < count && tokens[name].type == CSS_TOKEN_WHITESPACE)
+		name++;
+	last = count;
+	while (last > name && tokens[last - 1U].type == CSS_TOKEN_WHITESPACE)
+		last--;
+	if (name >= last)
+		return -1;
+
+	/* Not a custom property's name: a condition of queries. */
+	if (tokens[name].type != CSS_TOKEN_IDENT || tokens[name].length < 3U || tokens[name].text[0] != '-' || tokens[name].text[1] != '-')
+		return cascade_if_condition(engine, list, shared, tokens + name, last - name, depth, texts, 1, error);
+
+	/* The property the element has. */
+	node = cascade_custom_cached(engine, list, shared, &tokens[name]);
+	at = name + 1U;
+	while (at < last && tokens[at].type == CSS_TOKEN_WHITESPACE)
+		at++;
+	if (at >= last)
+		return node != NULL;
+	if (tokens[at].type != CSS_TOKEN_COLON)
+		return -1;
+	if (node == NULL)
+		return 0;
+
+	/* Both values substituted; one that cannot be is false. */
+	wb_vector_init(&wanted, sizeof(struct css_token));
+	wb_vector_init(&have, sizeof(struct css_token));
+	status = cascade_substitute(engine, list, shared, tokens + at + 1U, last - at - 1U, depth + 1, texts, &wanted);
+	if (status == 0)
+		status = cascade_substitute(engine, list, shared, node->tokens, node->count, depth + 1, texts, &have);
+	holds = 0;
+	if (status == 0) {
+		left = wanted.items;
+		right = have.items;
+		lfirst = 0;
+		llast = wanted.count;
+		while (lfirst < llast && left[lfirst].type == CSS_TOKEN_WHITESPACE)
+			lfirst++;
+		while (llast > lfirst && left[llast - 1U].type == CSS_TOKEN_WHITESPACE)
+			llast--;
+		rfirst = 0;
+		rlast = have.count;
+		while (rfirst < rlast && right[rfirst].type == CSS_TOKEN_WHITESPACE)
+			rfirst++;
+		while (rlast > rfirst && right[rlast - 1U].type == CSS_TOKEN_WHITESPACE)
+			rlast--;
+		holds = cascade_tokens_alike(left + lfirst, llast - lfirst, right + rfirst, rlast - rfirst);
+		for (index = 0; holds && index < llast - lfirst; index++) {
+			if (left[lfirst + index].integer != right[rfirst + index].integer)
+				holds = 0;
+			if (left[lfirst + index].type == CSS_TOKEN_WHITESPACE &&
+			    left[lfirst + index].source_end - left[lfirst + index].source_start !=
+			    right[rfirst + index].source_end - right[rfirst + index].source_start)
+				holds = 0;
+		}
+	}
+	wb_vector_release(&have);
+	wb_vector_release(&wanted);
+	if (status == ENOMEM) {
+		*error = ENOMEM;
+		return -1;
+	}
+	return holds;
 }
 
 /*
@@ -14469,6 +14850,7 @@ cascade_apply(
 		    property == CSS_PROP_TEXT_STROKE_WIDTH ||
 		    property == CSS_PROP_TEXT_STROKE_COLOR ||
 		    property == CSS_PROP_TEXT_DECORATION_SKIP_INK ||
+		    property == CSS_PROP_TEXT_UNDERLINE_OFFSET ||
 		    property == CSS_PROP_CURSOR ||
 		    property == CSS_PROP_POINTER_EVENTS ||
 		    property == CSS_PROP_IMAGE_RENDERING ||
@@ -15129,6 +15511,14 @@ cascade_apply(
 		break;
 	case CSS_PROP_TEXT_DECORATION_SKIP_INK:
 		style->text_decoration_skip_ink = value->keyword;
+		break;
+	case CSS_PROP_TEXT_UNDERLINE_OFFSET:
+		if (value->kind == CSS_VALUE_LENGTH) {
+			style->text_underline_offset = cascade_length_on(engine, value, style->font_size, style->font_size);
+		} else {
+			memset(&style->text_underline_offset, 0, sizeof(style->text_underline_offset));
+			style->text_underline_offset.unit = CSS_UNIT_AUTO;
+		}
 		break;
 	case CSS_PROP_TEXT_DECORATION_COLOR:
 		style->text_decoration_current_color = value->color == CSS_CURRENT_COLOR;
@@ -16146,6 +16536,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_TEXT_DECORATION_SKIP_INK:
 		style->text_decoration_skip_ink = parent->text_decoration_skip_ink;
+		break;
+	case CSS_PROP_TEXT_UNDERLINE_OFFSET:
+		style->text_underline_offset = parent->text_underline_offset;
 		break;
 	case CSS_PROP_TEXT_DECORATION_COLOR:
 		style->text_decoration_current_color = parent->text_decoration_current_color;
@@ -17320,6 +17713,7 @@ static const struct {
 	{ CSS_PROP_FONT_WEIGHT, "font-weight" },
 	{ CSS_PROP_ORPHANS, "orphans" },
 	{ CSS_PROP_WIDOWS, "widows" },
+	{ CSS_PROP_VISIBILITY, "visibility" },
 	{ CSS_PROP_BOX_SHADOW, "box-shadow" },
 	{ CSS_PROP_TEXT_SHADOW, "text-shadow" },
 	{ CSS_PROP_FILTER, "filter" },

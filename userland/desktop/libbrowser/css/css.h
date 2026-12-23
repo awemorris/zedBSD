@@ -1691,6 +1691,8 @@ struct css_style {
 	int text_decoration_line;
 	int text_decoration_thickness_kind;
 	struct css_length text_decoration_thickness;
+	/* text-underline-offset: CSS_UNIT_AUTO, or the distance of an underline below the baseline (a percentage is of the font size). */
+	struct css_length text_underline_offset;
 	int text_decoration_style;
 	int text_decoration_skip_ink;
 	uint32_t text_decoration_color;
@@ -1875,6 +1877,7 @@ const char *css_property_name(size_t index);
 const char *css_property_standard_name(const uint16_t *name, size_t length);
 int css_number_serialize(const uint16_t *units, size_t length, int integers, struct wb_units *out, int *handled);
 int css_case_serialize(const uint16_t *name, size_t name_length, const uint16_t *units, size_t length, struct wb_units *out, int *handled);
+int css_color_url_serialize(const uint16_t *units, size_t length, struct wb_units *out, int *handled);
 int css_decoration_line_parse(const uint16_t *units, size_t length, int *lines);
 int css_serialize_ident(const struct vm_string *name, struct wb_units *out);
 int css_line_names_serialize(const struct css_line_names *names, struct wb_units *out);
