@@ -243,6 +243,36 @@ layout_hit_elements(
 	return status;
 }
 
+/*
+ * Finds the node of the details whose made summary (the box it shows in place of a summary child it lacks) is under a
+ * point in document coordinates (layout units), as layout_hit_node finds the box there: NULL when that box is in no
+ * made summary.
+ */
+struct dom_node *
+layout_hit_made_summary(
+	const struct layout_tree *tree,
+	layout_unit x,
+	layout_unit y)
+{
+	const struct layout_box *found;
+	int made;
+
+	/* The box under the point, then the boxes without a node around it, one of which may be a made summary. */
+	if (tree->root == NULL)
+		return NULL;
+	found = hit_backdrop_owner(hit_ordered(tree, x, y, HIT_ANY));
+	made = 0;
+	while (found != NULL && found->node == NULL) {
+		made |= found->made_summary;
+		found = found->parent;
+	}
+	if (!made || found == NULL)
+		return NULL;
+
+	/* The details it was made for. */
+	return found->node;
+}
+
 /* Adds the element a box under the point stands for, once. */
 static int
 list_element(
