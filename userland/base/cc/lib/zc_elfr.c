@@ -778,10 +778,18 @@ add_file_symbol(
 	uint32_t section)
 {
 	struct zc_obj_symbol *symbol;
+	unsigned binding;
 	uint32_t index;
 
-	/* The info byte holds the binding in its high nibble and the type in its low one. */
-	index = zc_obj_add_symbol(obj, name, (unsigned)(sym->info >> 4), (unsigned)(sym->info & 0xf), section, sym->value, sym->size);
+	/*
+	 * The info byte holds the binding in its high nibble and the type in its low one.  A unique name is a global one that
+	 * the loader may give to a process only once, however its libraries were opened.  It is as strong as a global name,
+	 * and the system's loader finds only global and weak definitions, so it is read as a global one.
+	 */
+	binding = (unsigned)(sym->info >> 4);
+	if (binding == ZC_STB_GNU_UNIQUE)
+		binding = ZC_STB_GLOBAL;
+	index = zc_obj_add_symbol(obj, name, binding, (unsigned)(sym->info & 0xf), section, sym->value, sym->size);
 
 	/* The two low bits of st_other are the visibility; the whole byte is kept for the targets that use the rest. */
 	symbol = zc_obj_symbol_at(obj, index);

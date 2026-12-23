@@ -76,6 +76,7 @@ struct linked {
 
 /*
  * The files the links use.  libuse.so uses b of libb.so and does not say that it needs it.
+ * A file with "unique" in its name is read from the disk, with the binding of `once' changed to the unique one.
  */
 static const struct fixture fixtures[] = {
 	{ "main.o", ".text\n.globl _start\n_start:\nCALL a\nCALL d\n" },
@@ -96,6 +97,14 @@ static const struct fixture fixtures[] = {
 	{ "needs.o", ".text\n.globl f10\nf10:\n.hidden secret\nCALL secret\n" },
 	{ "small.o", ".text\n.globl _start\n_start:\n.data\n.globl x\n.type x,@object\n.size x,4\nx:\t.long 1\n" },
 	{ "large.o", ".comm x,16,8\n" },
+	{ "useonce.o", ".text\n.globl f11\nf11:\n.data\n.p2align 3\n.quad once\n" },
+	{ "plainonce.o", ".data\n.p2align 3\n.globl once\n.type once,@object\n.size once,8\nonce:\t.quad 4\n" },
+	{ "weakonce.o", ".data\n.p2align 3\n.weak once\n.type once,@object\n.size once,8\nonce:\t.quad 5\n" },
+	{ "unique1.o", ".section .data.once,\"awG\",@progbits,once,comdat\n.p2align 3\n.globl once\n.type once,@object\n.size once,8\n"
+	    "once:\t.quad 1\n" },
+	{ "unique2.o", ".section .data.once,\"awG\",@progbits,once,comdat\n.p2align 3\n.globl once\n.type once,@object\n.size once,8\n"
+	    "once:\t.quad 2\n" },
+	{ "unique3.o", ".data\n.p2align 3\n.globl once\n.type once,@object\n.size once,8\nonce:\t.quad 3\n" },
 	{ "liba.so", ".text\n.globl a\n.type a,@function\na:\n" },
 	{ "libb.so", ".text\n.globl b\n.type b,@function\nb:\n" },
 	{ "libd.so", ".text\n.globl d\n.type d,@function\nd:\n" },
@@ -103,6 +112,7 @@ static const struct fixture fixtures[] = {
 	{ "libk.so", ".text\n.weak k\n.type k,@function\nk:\n" },
 	{ "libsecret.so", ".text\n.globl secret\n.type secret,@function\nsecret:\n.globl buried\n.type buried,@function\nburied:\n"
 	    ".globl guarded\n.type guarded,@function\nguarded:\n" },
+	{ "libunique.so", ".data\n.p2align 3\n.globl once\n.type once,@object\n.size once,8\nonce:\t.quad 6\n" },
 	{ "libuse.so", ".text\n.globl u\n.type u,@function\nu:\nCALL b\n" }
 };
 
@@ -205,6 +215,100 @@ assemble(
 	return object;
 }
 
+/* Gives `once' the binding of a unique name, in every symbol table of a file. */
+static void
+mark_unique(
+	unsigned char *bytes)
+{
+	const unsigned char *header;
+	const unsigned char *string_header;
+	const char *strings;
+	unsigned char *entry;
+	uint64_t table;
+	uint64_t offset;
+	uint64_t size;
+	uint64_t type;
+	unsigned count;
+	unsigned found;
+	unsigned index;
+
+	/* The tables are the sections of type 2 (SHT_SYMTAB) and 11 (SHT_DYNSYM); sh_link names their strings. */
+	found = 0;
+	table = le(bytes + 0x28, 8);
+	count = (unsigned)le(bytes + 0x3c, 2);
+	for (index = 1; index < count; index++) {
+		header = bytes + table + (size_t)index * 64U;
+		type = le(header + 4, 4);
+		if (type != 2U && type != 11U)
+			continue;
+		string_header = bytes + table + (size_t)le(header + 0x28, 4) * 64U;
+		strings = (const char *)bytes + le(string_header + 0x18, 8);
+
+		/* The binding is the upper half of st_info. */
+		size = le(header + 0x20, 8);
+		for (offset = 0; offset < size; offset += SYM_SIZE) {
+			entry = bytes + le(header + 0x18, 8) + offset;
+			if (strcmp(strings + le(entry, 4), "once") != 0)
+				continue;
+			entry[4] = (unsigned char)((ZC_STB_GNU_UNIQUE << 4) | (entry[4] & 0xfU));
+			found++;
+		}
+	}
+
+	/* The file has the name. */
+	CHECK(found != 0);
+}
+
+/* Changes the binding of `once' in a file on the disk. */
+static void
+mark_file_unique(
+	const char *path)
+{
+	struct zc_buf image;
+	int status;
+
+	/* Reads the file, and writes it back. */
+	zc_buf_init(&image);
+	status = zc_file_read(path, &image);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		mark_unique(image.data);
+		status = zc_file_write(path, image.data, image.length, 0644);
+		CHECK_I64(status, 0);
+	}
+	zc_buf_free(&image);
+}
+
+/* Writes the objects that are read from the disk. */
+static void
+make_unique_objects(void)
+{
+	struct zc_diag diag;
+	struct zc_obj *object;
+	struct zc_buf image;
+	char path[PATH_MAX_HERE];
+	size_t index;
+	int status;
+
+	/* Their names start with "unique". */
+	zc_diag_init(&diag, "as", stderr);
+	for (index = 0; index < sizeof(fixtures) / sizeof(fixtures[0]); index++) {
+		if (strncmp(fixtures[index].name, "unique", 6) != 0)
+			continue;
+		object = assemble(fixtures[index].text);
+		file_name(path, fixtures[index].name);
+		zc_buf_init(&image);
+		status = zc_elf_write_rel(object, &image, &diag);
+		CHECK_I64(status, 0);
+		status = zc_file_write(path, image.data, image.length, 0644);
+		CHECK_I64(status, 0);
+		mark_file_unique(path);
+		zc_buf_free(&image);
+		zc_obj_free(object);
+		free(object);
+	}
+}
+
 /* Makes the shared objects of the tests from their texts. */
 static void
 make_shared_objects(void)
@@ -234,22 +338,24 @@ make_shared_objects(void)
 		zc_diag_init(&diag, "ld", stderr);
 		status = lk_link(&options, &input, 1, &diag);
 		CHECK_I64(status, 0);
+		if (strstr(fixtures[index].name, "unique") != NULL)
+			mark_file_unique(path);
 		lk_options_free(&options);
 		zc_obj_free(object);
 		free(object);
 	}
 }
 
-/* Removes the shared objects again. */
+/* Removes the files of the fixtures again. */
 static void
-remove_shared_objects(void)
+remove_fixture_files(void)
 {
 	char path[PATH_MAX_HERE];
 	size_t index;
 
-	/* The names are the ones make_shared_objects wrote. */
+	/* The names are the ones make_shared_objects and make_unique_objects wrote. */
 	for (index = 0; index < sizeof(fixtures) / sizeof(fixtures[0]); index++) {
-		if (strstr(fixtures[index].name, ".so") == NULL)
+		if (strstr(fixtures[index].name, ".so") == NULL && strncmp(fixtures[index].name, "unique", 6) != 0)
 			continue;
 		file_name(path, fixtures[index].name);
 		remove(path);
@@ -498,9 +604,9 @@ run(
 			continue;
 		}
 
-		/* A shared object is a file, and an object is in memory. */
+		/* A shared object is a file, and an object is in memory unless its name says that it is a file. */
 		input = zc_vec_push(&inputs);
-		if (strstr(words[index], ".so") != NULL) {
+		if (strstr(words[index], ".so") != NULL || strncmp(words[index], "unique", 6) == 0) {
 			file_name(paths[index], words[index]);
 			input->path = paths[index];
 		} else {
@@ -960,6 +1066,55 @@ test_invisible_weak(void)
 	release(&result);
 }
 
+/* A unique name is as strong as a global one, and is written as one. */
+static void
+test_unique(void)
+{
+	static const char *const alone[] = {
+		"small.o useonce.o unique1.o",
+		"small.o useonce.o unique1.o unique2.o",
+		"small.o useonce.o unique3.o",
+		"small.o useonce.o unique3.o weakonce.o",
+		"small.o useonce.o weakonce.o unique3.o"
+	};
+	static const char *const twice[] = {
+		"small.o unique1.o unique3.o",
+		"small.o unique3.o plainonce.o",
+		"small.o plainonce.o unique3.o"
+	};
+	struct linked result;
+	unsigned info;
+	unsigned section;
+	size_t index;
+
+	/* One definition is left: the first of the same group, or the unique one beside a weak one. */
+	for (index = 0; index < sizeof(alone) / sizeof(alone[0]); index++) {
+		run(&result, LK_OUTPUT_SHARED, alone[index]);
+		CHECK_I64(result.status, 0);
+		if (result.bytes == NULL) {
+			fprintf(stderr, "%s: %s: %s", target->name, alone[index], result.message);
+			continue;
+		}
+		info = dynsym_info(&result, "once", &section);
+		CHECK_U64(info, (ZC_STB_GLOBAL << 4) | ZC_STT_OBJECT);
+		CHECK(section != 0);
+		release(&result);
+	}
+
+	/* Two that no group makes one are an error, whatever the binding of the other. */
+	for (index = 0; index < sizeof(twice) / sizeof(twice[0]); index++) {
+		run(&result, LK_OUTPUT_PIE, twice[index]);
+		CHECK_I64(result.status, -1);
+		CHECK(strstr(result.message, "once") != NULL);
+		CHECK(strstr(result.message, "binding") == NULL);
+		release(&result);
+	}
+
+	/* A shared object satisfies a reference with one. */
+	check_needed("small.o useonce.o --as-needed libunique.so", "libunique.so ");
+	check_import_of(LK_OUTPUT_SHARED, "useonce.o libunique.so", "once", ZC_STB_GLOBAL);
+}
+
 /* The function that finds a thread-local variable is an import of an executable that has a loader, and an error in one that has none. */
 static void
 test_loader_name(void)
@@ -1142,6 +1297,7 @@ main(void)
 	for (index = 0; index < sizeof(targets) / sizeof(targets[0]); index++) {
 		target = targets[index];
 		make_shared_objects();
+		make_unique_objects();
 		test_as_needed();
 		test_states();
 		test_kind_in_state();
@@ -1150,11 +1306,12 @@ main(void)
 		test_import_binding();
 		test_undefined_weak();
 		test_invisible_weak();
+		test_unique();
 		test_loader_name();
 		test_no_undefined();
 		test_fatal_warnings();
 		test_level_and_export();
-		remove_shared_objects();
+		remove_fixture_files();
 	}
 
 	/* The summary line the runner reads. */

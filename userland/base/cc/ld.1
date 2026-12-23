@@ -136,6 +136,11 @@ dropped.
 Names are resolved by these rules: a strong definition wins over a weak one,
 and a weak one over a common symbol; of equal ones the first is kept; two
 strong definitions of one name are an error.
+A name with the unique binding of
+.BR g++ (1),
+which a process may have only once, is read as a strong one and written as a
+global name, in a relocatable object too: the run-time loader finds the
+definitions with the global and the weak binding.
 A group of sections of the COMDAT kind is kept once.
 Common symbols get their room in the zero-filled data.
 A name with a reference that is not weak and with no definition is an error
