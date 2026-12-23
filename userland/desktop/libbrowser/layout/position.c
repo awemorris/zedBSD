@@ -2218,9 +2218,12 @@ position_measured_width(
 		if (columns && child->style->multicol_span == 1) {
 			if (width > spanning)
 				spanning = width;
-		} else if (width > widest) {
-			widest = width;
+
+			/* The floats before it and after it are on the same row of the columns. */
+			continue;
 		}
+		if (width > widest)
+			widest = width;
 
 		/* The floats after it start a row of their own. */
 		floats_left = 0;
