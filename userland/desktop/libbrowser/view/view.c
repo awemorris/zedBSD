@@ -7282,10 +7282,11 @@ view_document_arrived(
 	size_t length;
 	size_t mime_length;
 	int64_t first_byte_us;
-	enum dom_document_content content;
+	struct page_document_choice choice;
 	const char *reason;
 	const char *stopped;
 	char *rules;
+	int nosniff;
 	int kept;
 	int told;
 	int error;
@@ -7395,9 +7396,10 @@ view_document_arrived(
 		return;
 	}
 
-	/* A strict XHTML document has no HTML parser-blocking script prefetch in this scope. */
-	error = page_document_content(mime, mime_length, &content);
-	if (error == 0 && content == DOM_CONTENT_XHTML) {
+	/* Only an HTML document names scripts and sheets to fetch before its parser reaches them: not an XML one, nor a text. */
+	nosniff = page_policy_nosniff(view->arrived_headers, view->arrived_headers_length);
+	page_document_choose(mime, mime_length, nosniff, bytes, length, &choice);
+	if (choice.kind != PAGE_DOCUMENT_HTML) {
 		view_prefetch_clear(view);
 		view_commit_document(view, bytes, length, url, mime, mime_length);
 		return;
@@ -11084,13 +11086,12 @@ view_keeps_page(
 	const char *url,
 	const char **reason)
 {
-	char type[PAGE_DOCUMENT_TYPE_MAX];
+	struct page_document_choice choice;
 	struct wb_buffer origin;
 	struct wb_buffer line;
 	struct net_url parts;
 	int attachment;
 	int nosniff;
-	int shown;
 	int error;
 
 	/* No content. */
@@ -11103,8 +11104,8 @@ view_keeps_page(
 	attachment = page_policy_attachment((const char *)response->headers.data, response->headers.length);
 	if (!attachment) {
 		nosniff = page_policy_nosniff((const char *)response->headers.data, response->headers.length);
-		shown = page_response_shown(wb_buffer_string(&response->content_type), response->content_type.length, nosniff, response->body.data, response->body.length, type);
-		if (shown)
+		page_document_choose(wb_buffer_string(&response->content_type), response->content_type.length, nosniff, response->body.data, response->body.length, &choice);
+		if (choice.shown)
 			return 0;
 	}
 
@@ -11118,7 +11119,7 @@ view_keeps_page(
 	if (error == 0 && attachment)
 		error = wb_buffer_printf(&line, "Downloads are not supported yet, so no file is saved: %s", wb_buffer_string(&origin));
 	else if (error == 0)
-		error = wb_buffer_printf(&line, "A document of type %s cannot be shown yet, and downloads are not supported, so no file is saved: %s", type, wb_buffer_string(&origin));
+		error = wb_buffer_printf(&line, "A document of type %s cannot be shown yet, and downloads are not supported, so no file is saved: %s", choice.type, wb_buffer_string(&origin));
 	if (error == 0)
 		view_console(view, 1, wb_buffer_string(&line), line.length);
 	net_url_release(&parts);

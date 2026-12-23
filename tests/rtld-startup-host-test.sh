@@ -1,0 +1,276 @@
+#!/bin/sh
+# Host test of how the run-time loader starts a program and opens an object.
+#
+#   sh tests/rtld-startup-host-test.sh [WORKDIR]
+#
+# Builds tests/rtld-startup-host-test.c, which contains src/rtld/rtld.c from
+# $TREE (default: this tree), and runs rtld_main(), dlopen() and dlclose() on
+# small x86_64 libraries.  Checks the order in which the objects are searched
+# (breadth first), which definition a reference reaches, and the order in which
+# the constructors and destructors run (an object after what it needs).
+#
+# On an x86_64 Linux host the same libraries are also run under the host's
+# loader (tests/rtld-startup-host-peer.c), which must give the same answers.
+# The order of the constructors is not compared: only the place of an object
+# after its dependencies is fixed.  Needs clang and ld.lld (LD chooses another);
+# nothing is removed.  Without a WORKDIR a new directory is made under
+# build/tmp, and its path is printed.
+#
+# Prints PASS or FAIL per check and exits 1 if one failed.
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+TREE=${TREE:-$ROOT}
+CC=${CC:-clang}
+LD=${LD:-ld.lld}
+mkdir -p "$ROOT/build/tmp"
+WORK=${1:-$(mktemp -d "$ROOT/build/tmp/rtld-startup.XXXXXX")}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+echo "work directory: $WORK"
+TMPDIR=$WORK
+export TMPDIR
+
+FAILED=0
+COUNT=0
+HOST=0
+if [ "$(uname -sm)" = "Linux x86_64" ]; then
+	HOST=1
+fi
+
+# Builds the program that holds the loader.
+FLAGS="-std=gnu11 -DHAL_ARCH_X86_64 -DKERN_USER_ABI_LP64 -DKERN_UAPI_NATIVE
+    -nostdinc -I$TREE -I$TREE/include/libc -I$TREE/include -I$TREE/src
+    -ffreestanding -fno-builtin -fno-stack-protector -mgeneral-regs-only
+    -O1 -g -Wall -Wextra -Werror"
+{ $CC $FLAGS -c "$ROOT/tests/rtld-startup-host-test.c" -o "$WORK/startup.o" &&
+    $CC $FLAGS -c "$TREE/src/rtld/string.c" -o "$WORK/string.o" &&
+    $CC "$WORK/startup.o" "$WORK/string.o" -o "$WORK/startup" &&
+    $CC -std=gnu11 -Wall -Wextra -Werror -c "$ROOT/tests/rtld-startup-host-peer.c" -o "$WORK/peer.o"; } >"$WORK/build.log" 2>&1 || {
+	echo "BUILD FAILED"
+	cat "$WORK/build.log"
+	exit 1
+}
+
+# D holds the libraries: the peer knows them by the name of the directory.
+D=$WORK/objects
+mkdir -p "$D"
+
+# assemble NAME: makes NAME.o from the source on the standard input.
+assemble() {
+	{
+		cat
+		printf '\t.section .note.GNU-stack,"",@progbits\n'
+	} >"$WORK/$1.s"
+	$CC -c "$WORK/$1.s" -o "$WORK/$1.o" || exit 1
+}
+
+# value NUMBER: a global integer foo.
+value() {
+	printf '\t.data\n\t.globl foo\n\t.type foo,@object\n\t.size foo,4\nfoo:\t.long %s\n' "$1"
+}
+
+# thread_value NUMBER: a global thread-local integer foo.
+thread_value() {
+	printf '\t.section .tdata,"awT",@progbits\n\t.globl foo\n\t.type foo,@tls_object\n\t.size foo,4\nfoo:\t.long %s\n' "$1"
+}
+
+# getter: a function get() that returns the foo a GOT slot reaches.
+getter() {
+	printf '\t.text\n\t.globl get\n\t.type get,@function\nget:\tmovq foo@GOTPCREL(%%rip), %%rax\n\tmovl (%%rax), %%eax\n\tret\n'
+}
+
+# thread_getter: the same for a thread-local foo.
+thread_getter() {
+	printf '\t.text\n\t.globl get\n\t.type get,@function\nget:\tsubq $8, %%rsp\n\t.byte 0x66\n\tleaq foo@tlsgd(%%rip), %%rdi\n\t.word 0x6666\n\trex64\n\tcall __tls_get_addr@PLT\n\tmovl (%%rax), %%eax\n\taddq $8, %%rsp\n\tret\n'
+}
+
+# writer FUNCTION OFFSET: a function that writes one of the object's two letters
+# to descriptor 3 with the host kernel's write.
+writer() {
+	printf '\t.text\n%s:\tmovl $1, %%eax\n\tmovl $3, %%edi\n\tleaq letters+%s(%%rip), %%rsi\n\tmovl $1, %%edx\n\tsyscall\n\tret\n' "$1" "$2"
+}
+
+# library LETTER LINK-ARGUMENTS...: libLETTER.so with the source on the standard
+# input; its constructor writes the letter and its destructor the capital one.
+library() {
+	letter=$1
+	shift
+	{
+		cat
+		writer construct 0
+		writer destroy 1
+		printf '\t.section .init_array,"aw",@init_array\n\t.quad construct\n'
+		printf '\t.section .fini_array,"aw",@fini_array\n\t.quad destroy\n'
+		printf '\t.section .rodata\nletters:\t.ascii "%s%s"\n' "$letter" "$(printf '%s' "$letter" | tr '[:lower:]' '[:upper:]')"
+	} | assemble "lib$letter"
+	"$LD" -shared --allow-shlib-undefined -soname "lib$letter.so" -o "$D/lib$letter.so" "$WORK/lib$letter.o" "$@" || exit 1
+}
+
+# program NAME OBJECTS...: a program for the loader under test, and the peer
+# with the same dependencies for the host's loader.
+program() {
+	name=$1
+	shift
+	"$LD" -pie --dynamic-linker /lib/ld.so --export-dynamic --allow-shlib-undefined \
+	    -o "$WORK/$name" "$WORK/entry.o" "$@" || exit 1
+	[ $HOST = 0 ] || $CC -Wl,--no-as-needed -Wl,--export-dynamic -Wl,--allow-shlib-undefined \
+	    -o "$WORK/$name-peer" "$WORK/peer.o" "$@" -ldl || exit 1
+}
+
+# result NAME WANTED GOT: one line of the report.
+result() {
+	COUNT=$((COUNT + 1))
+	if [ "$2" = "$3" ]; then
+		echo "PASS: $1"
+	else
+		echo "FAIL: $1: wanted '$2', got '$3'"
+		FAILED=$((FAILED + 1))
+	fi
+}
+
+# run NAME PROGRAM PRELOAD ANSWERS WRITTEN COMMANDS...: starts the program, with
+# the PRELOAD list unless it is "-".  ANSWERS is what the commands write, and
+# WRITTEN what the constructors and destructors do.
+run() {
+	name=$1
+	file=$2
+	preload=$3
+	answers=$4
+	written=$5
+	shift 5
+	if [ "$preload" = - ]; then
+		got=$(TEST_LIBRARY_PATH=$D "$WORK/startup" "$WORK/interpreter.so" "$WORK/$file" "$@" 2>"$WORK/err" 3>"$WORK/written")
+	else
+		got=$(TEST_LIBRARY_PATH=$D TEST_PRELOAD=$preload "$WORK/startup" "$WORK/interpreter.so" "$WORK/$file" "$@" 2>"$WORK/err" 3>"$WORK/written")
+	fi
+	[ ! -s "$WORK/err" ] || got="$got$(cat "$WORK/err")"
+	result "$name" "$answers" "$got"
+	result "$name, constructors and destructors" "$written" "$(cat "$WORK/written")"
+
+	# The same under the host's loader.
+	[ $HOST = 1 ] || return 0
+	if [ "$preload" = - ]; then
+		got=$(LD_LIBRARY_PATH=$D "$WORK/$file-peer" "$@" 2>&1 3>/dev/null)
+	else
+		got=$(LD_LIBRARY_PATH=$D LD_PRELOAD=$preload "$WORK/$file-peer" "$@" 2>&1 3>/dev/null)
+	fi
+	result "$name (host loader)" "$answers" "$got"
+}
+
+echo 'V1 { global: foo; };' >"$WORK/v1.map"
+
+# The file that stands for the loader, and the entry of the programs.
+printf '\t.text\n\t.globl __tls_get_addr\n\t.type __tls_get_addr,@function\n__tls_get_addr:\tjmp *slot(%%rip)\n\t.data\n\t.globl slot\n\t.hidden slot\nslot:\t.quad 0\n' | assemble interpreter
+"$LD" -shared -Bsymbolic -e slot -soname ld.so -o "$WORK/interpreter.so" "$WORK/interpreter.o" || exit 1
+printf '\t.text\n\t.globl _start\n_start:\tud2\n' | assemble entry
+value 100 | assemble own
+
+# The libraries.  c, d and p hold a foo without a version; v has foo@V1 and
+# reads it with get(), and n does the same without versions.
+value 60 | library c
+{ :; } | library a "$D/libc.so"
+{ value 1; getter; } | library v --version-script="$WORK/v1.map"
+{ value 2; getter; } | library n
+value 61 | library p
+
+# A deeper graph: q needs r and t, r needs u, t and u need s; q reads foo,
+# which t and u define.
+{ :; } | library s
+value 61 | library t "$D/libs.so"
+value 60 | library u "$D/libs.so"
+{ :; } | library r "$D/libu.so"
+getter | library q "$D/libr.so" "$D/libt.so"
+
+# A cycle: x needs y, and y needs x and v.
+{ :; } | library x
+{ :; } | library y "$D/libx.so" "$D/libv.so"
+{ :; } | library x "$D/liby.so"
+
+# Thread-local: h defines foo and g needs h; w has a foo of its own with a version.
+thread_value 60 | library h
+{ :; } | library g "$D/libh.so"
+{ thread_value 1; thread_getter; } | library w --version-script="$WORK/v1.map"
+
+# A library whose dependency is not there when it is opened.
+mkdir -p "$WORK/gone"
+"$LD" -shared -soname libz.so -o "$WORK/gone/libz.so" "$WORK/libs.o" || exit 1
+"$LD" -shared -soname libm.so -o "$D/libm.so" "$WORK/libs.o" --no-as-needed "$D/libs.so" "$WORK/gone/libz.so" || exit 1
+
+# One file under two names: b is another name of t.
+"$LD" -shared -soname libb.so -o "$WORK/gone/libb.so" "$WORK/libs.o" || exit 1
+ln -s libt.so "$D/libb.so"
+
+# Forty libraries, more than one block of the loader's table holds: the first
+# needs c, and the last is like n.
+many=
+number=10
+while [ $number -lt 50 ]; do
+	if [ $number = 10 ]; then
+		"$LD" -shared -soname "libk$number.so" -o "$D/libk$number.so" "$WORK/entry.o" "$D/libc.so" || exit 1
+	elif [ $number = 49 ]; then
+		"$LD" -shared -soname "libk$number.so" -o "$D/libk$number.so" "$WORK/libn.o" || exit 1
+	else
+		"$LD" -shared -soname "libk$number.so" -o "$D/libk$number.so" "$WORK/entry.o" || exit 1
+	fi
+	many="$many $D/libk$number.so"
+	number=$((number + 1))
+done
+
+program empty
+program v "$D/libv.so"
+program v_own "$WORK/own.o" "$D/libv.so"
+program av "$D/liba.so" "$D/libv.so"
+program va "$D/libv.so" "$D/liba.so"
+program an "$D/liba.so" "$D/libn.so"
+program q "$D/libq.so"
+program tr "$D/libt.so" "$D/libr.so" "$D/libn.so"
+program x "$D/libx.so"
+program tb "$D/libt.so" "$WORK/gone/libb.so" "$D/libn.so"
+program many $many
+program gw "$D/libg.so" "$D/libw.so"
+
+# The start of a program.
+run "one library" v - "v 1" vV list get
+run "the program defines foo" v_own - "v 100" vV list get
+run "the first library needs a foo without versions" av - "avc 1" cavVAC list get
+run "the second library needs a foo without versions" va - "vac 1" vcaACV list get
+run "the same without any version" an - "anc 2" canNAC list get
+run "a graph of three levels" q - "qrtus 61" surtqQTRUS list get
+run "a library named by the program and by others" tr - "trnsu 61" sturnNRUTS list get
+run "one file under two names" tb - "tns 61" stnNTS list get
+run "forty libraries" many - "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkc 2" cnNC list get
+run "a cycle" x - "xyv 1" vyxXYV list get
+run "thread-local" gw - "gwh 1" hgwWGH list get
+
+# Preloaded objects.
+run "a preloaded foo" v "$D/libp.so" "pv 61" pvVP list get
+run "a preloaded object that needs a foo" v "$D/liba.so" "avc 1" cavVAC list get
+run "two preloaded objects, the first needs a foo" v "$D/liba.so:$D/libp.so" "apvc 61" capvVPAC list get
+run "a preloaded object the program needs too" va "$D/liba.so" "avc 1" cavVAC list get
+
+# Objects opened while the program runs.
+run "opened" empty - "open qrtus 61" surtqQTRUS "o$D/libq.so" list g0
+run "opened and closed" empty - "open closed " surtqQRUTS "o$D/libq.so" c0 list
+run "opened again after a close" empty - "open closed open qrtus 61" surtqQRUTSsurtqQTRUS "o$D/libq.so" c0 "o$D/libq.so" list g1
+run "opened, a needed library was open already" empty - "open open tsqru 61" sturqQRUTS "o$D/libt.so" "o$D/libq.so" list g1
+run "opened twice, closed once" empty - "open open closed qrtus 61" surtqQTRUS "o$D/libq.so" "o$D/libq.so" c0 list g1
+run "closed after another object was opened" empty - "open open closed p" surtqpQRUTSP "o$D/libq.so" "o$D/libp.so" c0 list
+run "opened after a foo without versions" empty - "open open pv 1" pvVP "o$D/libp.so" "o$D/libv.so" list g1
+run "a cycle, opened" empty - "open xyv 1" vyxXYV "o$D/libx.so" list g0
+run "thread-local, opened" empty - "open open 1" hgwWGH "o$D/libg.so" "o$D/libw.so" g1
+
+# The first object opened takes the place of one that was closed, before an older
+# object; its dependencies come after both.  The host's loader has no such places.
+got=$(TEST_LIBRARY_PATH=$D "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" "o$D/libp.so" "o$D/libs.so" c0 "o$D/libq.so" list g2 2>&1 3>/dev/null)
+result "opened in the place of a closed object" "open open closed open qsrtu 61" "$got"
+
+# A dependency that is not there ends the process, with its name in the text.
+got=$(TEST_LIBRARY_PATH=$D "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" "o$D/libm.so" list 2>&1 3>"$WORK/written")
+result "opened, a dependency is not there" 127 $?
+result "opened, a dependency is not there, its name" yes "$(printf '%s' "$got" | grep -q 'libz\.so' && echo yes)"
+result "opened, a dependency is not there, no constructor" "" "$(cat "$WORK/written")"
+
+echo "$COUNT checks, $FAILED failed"
+[ "$FAILED" -eq 0 ] || exit 1
+exit 0
