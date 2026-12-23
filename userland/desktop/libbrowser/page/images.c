@@ -324,6 +324,7 @@ static int images_type_supported(const char *type);
 static void images_media_env(const struct page *page, const struct dom_document *document, struct css_media_env *env);
 static int images_text_units(const struct vm_string *value, struct wb_units *units);
 static int images_mode(const struct dom_element *element);
+static int images_object_refused(const struct dom_element *element, const char *url, int redirected, int *refused);
 static struct page_image *images_find(const struct page *page, const char *location, int mode, const struct bind_origin *requester);
 static uint32_t images_index_hash(const char *location, int mode);
 static void images_index_add(struct page *page, struct page_image *image);
@@ -1722,6 +1723,8 @@ images_picture(
 	struct page_image *image;
 	struct wb_buffer location;
 	int found;
+	int refused;
+	int moved;
 	int error;
 
 	*bitmap = NULL;
@@ -1733,8 +1736,25 @@ images_picture(
 		return error;
 	}
 	image = images_find(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element));
+	if (image == NULL || image->failed || images_on_way(image)) {
+		wb_buffer_release(&location);
+		return 0;
+	}
+
+	/*
+	 * An <object>'s data the policies refuse is not shown, even when an <img> of the same URL fetched it; after a
+	 * redirect, neither is the URL reached.
+	 */
+	error = images_object_refused(element, wb_buffer_string(&location), 0, &refused);
+	if (error == 0 && !refused && image->final_url != NULL) {
+		moved = strcmp(image->final_url, wb_buffer_string(&location));
+		if (moved != 0)
+			error = images_object_refused(element, image->final_url, 1, &refused);
+	}
 	wb_buffer_release(&location);
-	if (image != NULL && !image->failed && !images_on_way(image))
+	if (error != 0)
+		return error;
+	if (!refused)
 		*bitmap = &image->bitmap;
 	return 0;
 }
@@ -1752,6 +1772,60 @@ images_mode(
 	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG)
 		return IMAGES_MODE_NONE;
 	return page_cors_mode(element);
+}
+
+/*
+ * Asks whether the object-src policy of an HTML <object>'s document refuses a URL of its data, which the object shows as
+ * a picture.  redirected says the URL is where a redirect ended.  Nothing is told: the object's document path says it
+ * once.  *refused is 0 for another element's picture, which these policies do not judge.  Returns 0, or ENOMEM.
+ */
+static int
+images_object_refused(
+	const struct dom_element *element,
+	const char *url,
+	int redirected,
+	int *refused)
+{
+	struct bind_csp_request request;
+	struct bind_window *window;
+	struct wb_buffer from_path;
+	int allowed;
+	int error;
+
+	/* Only an HTML <object> of a window under a policy is judged. */
+	*refused = 0;
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_OBJECT)
+		return 0;
+	window = element->node.document->view;
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+
+	/* A local file's path is named by its file: URL, as for a script. */
+	wb_buffer_init(&from_path);
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_OBJECT;
+	request.url = url;
+	request.redirected = redirected;
+	request.quiet = 1;
+	error = 0;
+	if (wb_os_path_is_absolute(url)) {
+		error = net_url_from_file_path(url, &from_path);
+		if (error == 0)
+			request.url = wb_buffer_string(&from_path);
+	}
+
+	/* Asks. */
+	allowed = 1;
+	if (error == 0)
+		error = bind_csp_check(window, &request, &allowed, NULL);
+	wb_buffer_release(&from_path);
+	if (error != 0)
+		return error;
+	if (!allowed)
+		*refused = 1;
+
+	/* Succeeded: refused says what the policies decided. */
+	return 0;
 }
 
 /*
@@ -1962,6 +2036,7 @@ images_load(
 	float density;
 	int responsive;
 	int found;
+	int refused;
 	int error;
 
 	/* The source's location (the picture the element selects); an element without one loads nothing. */
@@ -1973,6 +2048,13 @@ images_load(
 	}
 	if (responsive)
 		page->images_responsive = 1;
+
+	/* An <object> whose data the policies refuse fetches no picture of it (its document path tells the violation). */
+	error = images_object_refused(element, wb_buffer_string(&location), 0, &refused);
+	if (error != 0 || refused) {
+		wb_buffer_release(&location);
+		return error;
+	}
 
 	/* The location's image, fetched when it is new. */
 	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), bind_element_referrer_policy(element),

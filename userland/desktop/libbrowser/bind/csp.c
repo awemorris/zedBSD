@@ -732,10 +732,12 @@ csp_check_run(
 		if (trusted != NULL && !policy->report_only)
 			*trusted = 0;
 
-		/* A violation is told to the console and to the page. */
-		error = csp_report(&check, policy, kind, position);
-		if (error != 0)
-			break;
+		/* A violation is told to the console and to the page, unless the request asks quietly. */
+		if (!request->quiet) {
+			error = csp_report(&check, policy, kind, position);
+			if (error != 0)
+				break;
+		}
 
 		/* Only a policy that enforces stops the action; the first one says which directive did. */
 		if (policy->report_only)

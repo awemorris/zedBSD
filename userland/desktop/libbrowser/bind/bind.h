@@ -1172,6 +1172,7 @@ enum bind_csp_kind {
  * whether the URL is the end of a redirect (its path is not compared then), the inline text (UTF-16) whose hash a
  * policy may name, and the element that asks (its nonce, whether the parser made it, the target of the event), or NULL.
  * asked is the URL a redirected request was made for, which a violation's blockedURI shows (NULL: url is).
+ * quiet answers without telling a violation to the console or the page (it is told where the action is first asked).
  */
 struct bind_csp_request {
 	enum bind_csp_kind kind;
@@ -1181,6 +1182,7 @@ struct bind_csp_request {
 	size_t text_length;
 	struct dom_element *element;
 	const char *asked;
+	int quiet;
 };
 
 struct net_url;
