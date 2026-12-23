@@ -8,7 +8,8 @@
 /*
  * Host test of the letters x and e in the modes of fopen, fdopen, freopen
  * and popen, of popen in a process whose standard input or output is closed,
- * and of what a command gets of the streams other calls of popen made.
+ * of what a command gets of the streams other calls of popen made, and of a
+ * thread that is cancelled in pclose.
  *
  * The functions are cut out of src/libc/posix.c by
  * fopen-mode-host-test.sh and compiled here over the zedBSD stream structure
@@ -25,6 +26,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -61,6 +63,9 @@ static int pipe_ends[2];
 
 /* Whether the next calloc fails, as it does when memory has run out. */
 static int calloc_fails;
+
+/* The error the next fclose reports after it has closed the stream, 0 for none. */
+static int fclose_error;
 
 /* The streams that are open, linked by registry_next. */
 static FILE *stream_registry;
@@ -107,6 +112,9 @@ static void check_popen_closed(const char *mode, int input_closed, int output_cl
 static void test_popen_failure(const char *mode);
 static long command_has(const char *mode, int descriptor);
 static void test_popen_others(void);
+static void test_pclose_failure(void);
+static void test_pclose_cancelled(void);
+static void *close_command(void *argument);
 static void look_at_pipe(void);
 static void look_at_hidden(void);
 
@@ -153,6 +161,12 @@ main(void)
 	/* What a command gets of the streams of others. */
 	test_popen_others();
 
+	/* A stream whose last data cannot be written. */
+	test_pclose_failure();
+
+	/* A thread cancelled while it waits for the command. */
+	test_pclose_cancelled();
+
 	/* Reports a check that failed. */
 	if (failures != 0) {
 		printf("%d checks failed\n", failures);
@@ -175,6 +189,15 @@ fclose(
 		at_unregister();
 	(void)close(stream_fd(stream));
 	free(stream);
+
+	/* Data the stream still held may have had nowhere to go. */
+	if (fclose_error != 0) {
+		errno = fclose_error;
+		fclose_error = 0;
+		return EOF;
+	}
+
+	/* Succeeded: the stream is closed. */
 	return 0;
 }
 
@@ -740,6 +763,66 @@ test_popen_others(void)
 	at_unregister = look_at_hidden;
 	(void)pclose(first);
 	check("the stream before the close", hidden_seen, 0);
+}
+
+/* Checks that pclose waits for the command when the stream could not be flushed. */
+static void
+test_pclose_failure(void)
+{
+	FILE *stream;
+	int status;
+
+	/* No other child is there, and the command makes a file before it ends. */
+	stream = popen("cat >/dev/null; printf x >ended", "w");
+	fclose_error = EPIPE;
+	errno = 0;
+	status = pclose(stream);
+	check("pclose after a failed flush", status, -1);
+	check("its error", errno, EPIPE);
+	check("the command has ended", size_of("ended"), 1);
+	check("no child is left", waitpid(-1, NULL, WNOHANG), -1);
+
+	/* An error of the wait is reported too. */
+	stream = popen("exit 0", "r");
+	check("the command is waited for elsewhere", waitpid(stream->child_pid, NULL, 0) > 0, 1);
+	errno = 0;
+	status = pclose(stream);
+	check("pclose of a command that is gone", status, -1);
+	check("the error of the wait", errno, ECHILD);
+}
+
+/* Checks that a thread cancelled in pclose waits for the command first. */
+static void
+test_pclose_cancelled(void)
+{
+	pthread_t thread;
+	FILE *stream;
+	void *result;
+
+	/* The command is still running when the thread that waits for it is cancelled. */
+	stream = popen("sleep 1; exit 3", "w");
+	check("a thread for pclose", pthread_create(&thread, NULL, close_command, stream), 0);
+	usleep(300000);
+	check("the cancellation", pthread_cancel(thread), 0);
+	check("the end of the thread", pthread_join(thread, &result), 0);
+
+	/* The cancellation waited for pclose, and nothing is left of the command. */
+	check("the thread is cancelled after it", result == PTHREAD_CANCELED, 1);
+	check("no child is left by it", waitpid(-1, NULL, 0), -1);
+}
+
+/* Closes the stream of a command, and then lets a cancellation in. */
+static void *
+close_command(
+	void *argument)
+{
+	int status;
+
+	/* The status of the command is that of pclose, cancelled or not. */
+	status = pclose(argument);
+	check("the status after a cancellation", WEXITSTATUS(status), 3);
+	pthread_testcancel();
+	return NULL;
 }
 
 /* Looks whether a program run now has an end of the last pipe. */

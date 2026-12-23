@@ -62,6 +62,14 @@ struct amd64_task {
 	struct hal_debug_point debug_points[HAL_DEBUG_POINT_MAX];
 	unsigned debug_point_count;
 	uint64_t debug_control;
+
+	/*
+	 * Nonzero while a tracer has asked this task to take one
+	 * instruction.  The trap flag of its live frame then belongs to the
+	 * tracer, so the frames saved by a signal handler and the frame a
+	 * fork copies leave it out.
+	 */
+	int single_step;
 };
 
 void asm_task_dispatch(uintptr_t *save, const uintptr_t *load);

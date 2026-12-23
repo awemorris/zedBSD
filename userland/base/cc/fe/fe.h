@@ -1027,6 +1027,7 @@ struct fe_attrs {
 	int weak;
 	int has_visibility;
 	unsigned visibility;		/* ZC_STV_* */
+	int visibility_conflict;	/* two visibilities that differ were merged in and the first was kept: the declaration reports the error */
 	const char *section;		/* interned, or NULL */
 	const char *alias;		/* interned; the target of alias("..."), or NULL */
 	int used;
@@ -2115,7 +2116,7 @@ struct fe_attr {
 };
 
 /*
- * Adds the attributes of from to into: flags add up, the larger alignment wins, and the later visibility and section replace the earlier.
+ * Adds the attributes of from to into: flags add up, the larger alignment wins, the later section replaces the earlier, and the first visibility is kept (one that differs marks visibility_conflict).
  */
 void fe_decl_merge_attrs(struct fe_attrs *into, const struct fe_attrs *from);
 

@@ -118,6 +118,15 @@ A child that was reaped automatically, because the parent ignores
 or has set
 .BR SA_NOCLDWAIT ,
 is not reported.
+.PP
+A child that another process has taken with
+.B PT_ATTACH
+of
+.BR ptrace (2)
+is reported to its parent only once it is given back: meanwhile a wait for it
+sleeps, or returns 0 with
+.BR WNOHANG ,
+and when it ends, the tracer's wait reports it first.
 .SH RETURN VALUE
 .BR wait ,
 .B waitpid
@@ -189,4 +198,5 @@ are cancellation points.
 .BR fork (2),
 .BR _exit (2),
 .BR kill (2),
+.BR ptrace (2),
 .BR sigaction (2)

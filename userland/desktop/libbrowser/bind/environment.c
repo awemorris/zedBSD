@@ -19,7 +19,7 @@
  * the clock, the location) is an accessor.  The location is read from the
  * host (the page's URL); navigating it (the setters, history) is the
  * prelude's session history, which scrolls with bind_scroll_to_fragment.
- * navigator.sendBeacon accepts a beacon without sending it.
+ * navigator.sendBeacon is the prelude's (bind/prelude/net.js).
  */
 
 #include "bind/internal.h"
@@ -374,7 +374,6 @@ static int environment_navigator_list(struct vm_realm *realm, vm_value this_valu
 static int environment_navigator_processors(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_device_memory(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_java_enabled(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int environment_navigator_send_beacon(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_constant(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_navigator_check(struct vm_realm *realm, vm_value this_value);
 static int environment_performance_now(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -448,7 +447,6 @@ static const struct environment_navigator_member environment_navigator_members[]
 	{ "mimeTypes", ENVIRONMENT_NAVIGATOR_HOST, NULL, 0.0, environment_navigator_list },
 	{ "pdfViewerEnabled", ENVIRONMENT_NAVIGATOR_FLAG, NULL, 1.0, NULL },
 	{ "javaEnabled", ENVIRONMENT_NAVIGATOR_METHOD, NULL, 0.0, environment_navigator_java_enabled },
-	{ "sendBeacon", ENVIRONMENT_NAVIGATOR_METHOD, NULL, 1.0, environment_navigator_send_beacon },
 	{ NULL, 0, NULL, 0.0, NULL }
 };
 
@@ -2807,36 +2805,6 @@ environment_navigator_java_enabled(
 
 	/* Succeeded: false. */
 	*result = VM_VALUE_FALSE;
-	return 0;
-}
-
-/*
- * Takes navigator.sendBeacon(url, data): the beacon is accepted (true)
- * and not sent, since the page's measurements are for the site alone.
- */
-static int
-environment_navigator_send_beacon(
-	struct vm_realm *realm,
-	vm_value this_value,
-	const vm_value *args,
-	unsigned count,
-	vm_value *result)
-{
-	struct vm_string *url;
-	int error;
-
-	/* Only a navigator has the member. */
-	error = environment_navigator_check(realm, this_value);
-	if (error != 0)
-		return error;
-
-	/* The URL is converted as the method's argument is, which may throw. */
-	error = bind_to_string(realm, js_argument(args, count, 0), &url);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the beacon is taken. */
-	*result = VM_VALUE_TRUE;
 	return 0;
 }
 

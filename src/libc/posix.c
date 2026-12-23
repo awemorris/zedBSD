@@ -6530,7 +6530,11 @@ pclose(
 	FILE *stream)
 {
 	pid_t child;
+	pid_t waited;
 	int status;
+	int closed;
+	int reason;
+	int cancel_state;
 
 	/* Handles the stream availability. */
 	if (stream == NULL || stream->child_pid <= 0) {
@@ -6541,24 +6545,36 @@ pclose(
 	}
 	child = stream->child_pid;
 
+	/* A thread cancelled in here would leave the command with nobody to wait for it. */
+	(void)pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancel_state);
+
 	/*
 	 * fclose takes the stream off the list before it closes it; the mark
 	 * keeps it from the command another thread starts in between.
 	 */
 	(void)fcntl(stream_fd(stream), F_SETFD, FD_CLOEXEC);
 
-	/* Handles the end-of-file condition. */
-	if (fclose(stream) == EOF)
-		return -1;
+	/* Closes the stream, which it is even when the last of its data cannot be written. */
+	closed = fclose(stream);
+	reason = errno;
 
-	/* Continue while the operation condition remains true. */
-	while (waitpid(child, &status, 0) < 0) {
-		/* Handles the reported system error. */
-		if (errno != EINTR)
-			return -1;
+	/* Waits for the command in any case, since nothing else will. */
+	do {
+		waited = waitpid(child, &status, 0);
+	} while (waited < 0 && errno == EINTR);
+	(void)pthread_setcancelstate(cancel_state, NULL);
+
+	/* Reports data the command did not get. */
+	if (closed == EOF) {
+		errno = reason;
+		return -1;
 	}
 
-	/* Returns the computed result. */
+	/* Reports a command that cannot be waited for. */
+	if (waited < 0)
+		return -1;
+
+	/* Succeeded: tells how the command ended. */
 	return status;
 }
 

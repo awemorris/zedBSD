@@ -145,6 +145,12 @@ struct net_send {
 	int speculative;
 	/* Whether an image waits for a place behind the other images (what the page does not know yet to be near the viewport) until it is urged (net_request_urge). */
 	int background;
+	/*
+	 * What a redirect's next URL is asked of before it is followed (NULL: nothing): hop_check tells whether the rules
+	 * (a text the loader copies) refuse the URL.  It runs on the network thread and may read its arguments only.
+	 */
+	int (*hop_check)(const char *rules, const struct net_url *next);
+	const char *hop_rules;
 };
 
 /* The modes of a request (net_send). */
@@ -469,6 +475,8 @@ void net_request_urge(struct net_request *request);
 void net_request_uncount(struct net_request *request);
 /* Tells whether the request that brought a response was a POST, after its redirects. */
 int net_request_posted(const struct net_request *request);
+/* The URL of the redirect that a request's rules refused (it was not followed), or NULL. */
+const char *net_request_stopped(const struct net_request *request);
 /* Copies a request's times; any thread that holds the request may ask. */
 void net_request_timing(const struct net_request *request, struct net_timing *timing);
 int net_request_error(const struct net_request *request);
