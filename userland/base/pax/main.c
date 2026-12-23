@@ -1911,41 +1911,11 @@ write_member(
 		}
 	}
 
-	/* In the pax format, what the ustar header cannot hold goes in an extended header first. */
-	if (write_extended) {
-		skipped = 0;
-		error = build_member_records(&records, stored_name, link_target, status, (uint64_t)size, &skipped);
-		if (error != 0) {
-			free_record_buffer(&records);
-			warn_path("write archive member", stored_name);
-			return -1;
-		}
-		if (skipped) {
-			free_record_buffer(&records);
-			return -1;
-		}
-		if (records.length != 0) {
-			error = write_extended_header('x', stored_name, status, &records);
-			free_record_buffer(&records);
-			if (error != 0) {
-				warn_path("write archive member", stored_name);
-				return -1;
-			}
-		}
-	}
-
-	/* Handles a failed fill header operation. */
-	clip_header_numbers = write_extended;
-	error = fill_header(&header, name_in_header, status, type, link_in_header, size);
-	clip_header_numbers = 0;
-	if (error != 0) {
-		warn_path("archive name", stored_name);
-
-		/* Reports operation failure. */
-		return -1;
-	}
-
-	/* The contents of a regular file, and of a hard link when -o linkdata asks for them. */
+	/*
+	 * The contents of a regular file, and of a hard link when -o linkdata
+	 * asks for them.  All that can leave the member out comes before the
+	 * first write: an extended header alone would be the next member's.
+	 */
 	copies_contents = type == '0' || (type == '1' && size != 0);
 	if (copies_contents) {
 		input = fopen(filesystem_name, "rb");
@@ -1959,20 +1929,45 @@ write_member(
 		}
 	}
 
+	/* In the pax format, what the ustar header cannot hold goes in an extended header. */
+	if (write_extended) {
+		skipped = 0;
+		error = build_member_records(&records, stored_name, link_target, status, (uint64_t)size, &skipped);
+		if (error != 0) {
+			warn_path("write archive member", stored_name);
+			goto failed;
+		}
+		if (skipped)
+			goto failed;
+	}
+
+	/* Handles a failed fill header operation. */
+	clip_header_numbers = write_extended;
+	error = fill_header(&header, name_in_header, status, type, link_in_header, size);
+	clip_header_numbers = 0;
+	if (error != 0) {
+		warn_path("archive name", stored_name);
+		goto failed;
+	}
+
+	/* The extended header comes before the member it is for. */
+	if (records.length != 0) {
+		error = write_extended_header('x', stored_name, status, &records);
+		if (error != 0) {
+			warn_path("write archive member", stored_name);
+			goto failed;
+		}
+	}
+
 	/* Handles a failed write all operation. */
 	if (write_all(archive_file, &header, sizeof(header)) != 0 ||
 	    (input != NULL &&
 	     copy_stream(input, archive_file, (uint64_t)size) != 0) ||
 	    pad_output((uint64_t)size) != 0) {
 		warn_path("write archive member", stored_name);
-
-		/* Handles the input availability. */
-		if (input != NULL)
-			fclose(input);
-
-		/* Reports operation failure. */
-		return -1;
+		goto failed;
 	}
+	free_record_buffer(&records);
 
 	/* With -t, reading the file does not leave a mark on its access time. */
 	if (input != NULL && restore_access_time)
@@ -1993,6 +1988,13 @@ write_member(
 
 	/* Reports successful completion. */
 	return 0;
+
+failed:
+	/* Failed, and reported: gives back what the member held. */
+	free_record_buffer(&records);
+	if (input != NULL)
+		fclose(input);
+	return -1;
 }
 
 /*

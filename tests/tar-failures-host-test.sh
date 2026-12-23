@@ -239,6 +239,23 @@ mkdir -p link-last
 report "a hard link to a symbolic link is of the link itself" "0: ../outside/s 1" \
     "$(run "$TAR" -x -f made/last.tar -C link-last)$(readlink link-last/hard) $(stat -c %h outside/s)"
 
+# A file that cannot be opened is left out with its extended header: the next
+# member keeps its own name.
+long=$(printf 'n%.0s' $(seq 120))
+mkdir -p kept shut
+echo shut >"shut/$long"
+echo next >shut/next
+chmod 0 "shut/$long"
+if [ ! -r "shut/$long" ]; then
+	report "-c: a long name that cannot be read" "2: tar: open $long: Permission denied|next" \
+	    "$(cd shut && run "$TAR" -c -f ../kept.tar "$long" next)$("$TAR" -t -f kept.tar)"
+	report "pax -w: a long name that cannot be read" "1: pax: open $long: Permission denied|next" \
+	    "$(cd shut && run "$PAX" -w -x pax -f ../kept.tar "$long" next)$("$TAR" -t -f kept.tar)"
+	report "pax -rw: a long name that cannot be read" "1: pax: open $long: Permission denied|next" \
+	    "$(cd shut && run "$PAX" -rw "$long" next ../kept)$(ls kept)"
+fi
+chmod 600 "shut/$long"
+
 # --no-recursion holds for the operands after it, until --recursion.
 report "--no-recursion: every operand" "a d l" "$(names --no-recursion a d l)"
 report "--no-recursion: after an operand" "d d/x l" "$(names d --no-recursion l)"
