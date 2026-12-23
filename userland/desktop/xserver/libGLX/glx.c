@@ -41,6 +41,7 @@
 #include <GL/glx.h>
 #include "userland/x11/libX11/Xzed.h"
 
+#include <dlfcn.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -112,6 +113,13 @@ struct __GLXFBConfigRec {
 	int id;
 	int depth;
 };
+
+/*
+ * This library's own handle (dlopen of libGLX.so, which is loaded already),
+ * where glXGetProcAddress finds the GLX and GL functions of this library and of
+ * the libraries it needs; opened on first use and kept for the process.
+ */
+static void *glx_library;
 
 /* The EGL display every context uses (surfaceless: pbuffers only), made at the first context. */
 static EGLDisplay glx_egl = EGL_NO_DISPLAY;
@@ -676,9 +684,24 @@ glXGetProcAddress(
 	const GLubyte *procName)
 {
 	__eglMustCastToProperFunctionPointerType address;
+	void *symbol;
 
-	/* EGL finds it in the program's global scope, where this library's functions are. */
+	/*
+	 * This library and those it needs, searched breadth first, so that a GL
+	 * name is libGL's even when the program's global scope has libGLESv2's
+	 * functions of the same names, or neither library.
+	 */
+	if (glx_library == NULL)
+		glx_library = dlopen("libGLX.so", RTLD_NOW | RTLD_NOLOAD);
+	if (glx_library != NULL) {
+		symbol = dlsym(glx_library, (const char *)procName);
+		return (__GLXextFuncPtr)symbol;
+	}
+
+	/* Without that handle, EGL searches the program's global scope. */
 	address = eglGetProcAddress((const char *)procName);
+
+	/* The address, or NULL when the name is not found. */
 	return (__GLXextFuncPtr)address;
 }
 
