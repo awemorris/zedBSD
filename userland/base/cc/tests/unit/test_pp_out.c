@@ -311,6 +311,7 @@ tree_setup(void)
 	tree_write("in_std.c", "__STDC__\n");
 	tree_write("in_stdver.c", "__STDC_VERSION__\n");
 	tree_write("in_hosted.c", "__STDC_HOSTED__\n");
+	tree_write("in_openmp.c", "#ifdef _OPENMP\nomp\n#else\nno_omp\n#endif\n");
 	tree_write("force.h", "#define FORCED 7\n");
 	tree_write("in_forced.c", "FORCED\n");
 	tree_write("in_empty.c", "");
@@ -1103,7 +1104,7 @@ check_program_basics(void)
 }
 
 /*
- * Checks the cpp program's -D, -U, -I, -isystem, -iquote, -idirafter, -include, -nostdinc, -target, -std, -ffreestanding, -fhosted and SOURCE_DATE_EPOCH.
+ * Checks the cpp program's -D, -U, -I, -isystem, -iquote, -idirafter, -include, -nostdinc, -target, -std, -ffreestanding, -fhosted, -fopenmp, -fno-openmp and SOURCE_DATE_EPOCH.
  */
 static void
 check_program_options(void)
@@ -1174,6 +1175,13 @@ check_program_options(void)
 	expect_program("", "-P -ffreestanding -fhosted in_hosted.c out_h4.i", 0, "out_h4.i", "1\n");
 	expect_program("", "-P -fhosted -ffreestanding in_hosted.c out_h5.i", 0, "out_h5.i", "0\n");
 	expect_program("", "-P -Wp,-ffreestanding in_hosted.c out_h6.i", 0, "out_h6.i", "0\n");
+
+	/* -fopenmp and -fno-openmp are accepted, the last winning; as in cc, -fopenmp has no effect while the OpenMP switch is off. */
+	expect_program("", "-P in_openmp.c out_o1.i", 0, "out_o1.i", "no_omp\n");
+	expect_program("", "-P -fopenmp in_openmp.c out_o2.i", 0, "out_o2.i", PP_OPENMP_ENABLED != 0 ? "omp\n" : "no_omp\n");
+	expect_program("", "-P -fopenmp -fno-openmp in_openmp.c out_o3.i", 0, "out_o3.i", "no_omp\n");
+	expect_program("", "-P -fno-openmp -fopenmp in_openmp.c out_o4.i", 0, "out_o4.i", PP_OPENMP_ENABLED != 0 ? "omp\n" : "no_omp\n");
+	expect_program("", "-P -Wp,-fopenmp in_openmp.c out_o5.i", 0, "out_o5.i", PP_OPENMP_ENABLED != 0 ? "omp\n" : "no_omp\n");
 
 	/* SOURCE_DATE_EPOCH gives the translation time in UTC: 0 is the first second of 1970, a year of days later is 1971. */
 	expect_program("SOURCE_DATE_EPOCH=0", "-P in_date.c out_e1.i", 0, "out_e1.i", "\"Jan  1 1970\" \"00:00:00\"\n");

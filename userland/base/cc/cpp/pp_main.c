@@ -66,7 +66,9 @@ enum option_kind {
 	OPTION_KEEP_COMMENTS,
 	OPTION_DUMP_MACROS,
 	OPTION_FREESTANDING,
-	OPTION_HOSTED
+	OPTION_HOSTED,
+	OPTION_OPENMP,
+	OPTION_NO_OPENMP
 };
 
 /*
@@ -136,6 +138,7 @@ struct command_line {
 	int keep_comments;
 	int dump_macros;
 	int freestanding;		/* -ffreestanding, until a later -fhosted */
+	int openmp;			/* -fopenmp, until a later -fno-openmp */
 	const struct zc_target *target;
 	enum pp_standard standard;
 	enum input_language language;
@@ -186,7 +189,9 @@ static const struct option_entry option_table[] = {
 	{ "-C", 0, OPTION_KEEP_COMMENTS },
 	{ "-dM", 0, OPTION_DUMP_MACROS },
 	{ "-ffreestanding", 0, OPTION_FREESTANDING },
-	{ "-fhosted", 0, OPTION_HOSTED }
+	{ "-fhosted", 0, OPTION_HOSTED },
+	{ "-fopenmp", 0, OPTION_OPENMP },
+	{ "-fno-openmp", 0, OPTION_NO_OPENMP }
 };
 
 /*
@@ -655,6 +660,12 @@ read_option(
 		/* The last of -ffreestanding and -fhosted wins. */
 		command->freestanding = (entry->kind == OPTION_FREESTANDING);
 		break;
+
+	case OPTION_OPENMP:
+	case OPTION_NO_OPENMP:
+		/* The last of -fopenmp and -fno-openmp wins. */
+		command->openmp = (entry->kind == OPTION_OPENMP);
+		break;
 	}
 
 	/* Succeeded: the option is recorded. */
@@ -971,6 +982,10 @@ apply_command_line(
 	options->keep_comments = command->keep_comments;
 	options->freestanding = command->freestanding;
 
+	/* -fopenmp takes effect as it does in cc: not until the compiler translates the OpenMP directives. */
+	if (PP_OPENMP_ENABLED != 0)
+		options->openmp = command->openmp;
+
 	/* Copies the -D and -U options, in the order they were given. */
 	for (index = 0; index < command->defines.count; index++) {
 		define = zc_vec_push(&options->defines);
@@ -1046,7 +1061,8 @@ usage(void)
 	fputs("usage: cpp [-D name[=value]] [-U name] [-undef] [-I dir] [-isystem dir]\n"
 	      "           [-iquote dir] [-idirafter dir] [-include file] [-imacros file]\n"
 	      "           [-nostdinc] [-P] [-C] [-dM] [-target cpu] [-std=standard]\n"
-	      "           [-ffreestanding] [-fhosted] [-pedantic] [-pedantic-errors] [-w]\n"
+	      "           [-ffreestanding] [-fhosted] [-fopenmp] [-fno-openmp]\n"
+	      "           [-pedantic] [-pedantic-errors] [-w]\n"
 	      "           [-M | -MM | -MD | -MMD] [-MP] [-MF file] [-MT target] [-MQ target]\n"
 	      "           [-Wp,option,...] [-x assembler-with-cpp] [-o output] [input [output]]\n", stderr);
 }

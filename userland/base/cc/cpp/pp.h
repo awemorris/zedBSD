@@ -25,6 +25,14 @@
 #include "lib/zc_target.h"
 
 /*
+ * Whether -fopenmp takes effect, in cc and in the cpp program alike: 0 until
+ * the code generation of every construct is written, and the option is then
+ * accepted with no effect (no _OPENMP, the omp lines kept like other pragma
+ * lines).  One switch for both, so that cpp and cc -E write the same text.
+ */
+#define PP_OPENMP_ENABLED 0
+
+/*
  * The kinds of preprocessing tokens (C90 6.1).
  */
 enum pp_token_kind {

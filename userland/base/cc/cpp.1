@@ -461,6 +461,21 @@ Cancel an earlier
 .BR \-ffreestanding .
 The last of the two options wins.
 .TP
+.B \-fopenmp
+Accept the OpenMP option, as
+.BR cc (1)
+does.
+The text is the same as without it:
+.B _OPENMP
+is not defined, and a
+.B #pragma omp
+line is written like any other pragma line.
+.TP
+.B \-fno-openmp
+Cancel an earlier
+.BR \-fopenmp .
+The last of the two options wins.
+.TP
 .B \-M
 .TQ
 .B \-MM
