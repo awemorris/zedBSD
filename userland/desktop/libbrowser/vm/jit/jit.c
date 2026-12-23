@@ -96,25 +96,40 @@ static void jit_measure_reach(const struct vm_jit_config *config, struct vm_jit_
 /*
  * Tells whether this build can run the machine code the compilers make:
  * x86_64 on zedBSD, Linux (not Android) and Windows, and riscv64 and arm64
- * on zedBSD.
+ * on zedBSD, where the system layer can give code memory.
  */
 int
 vm_jit_supported(void)
 {
+	int machine;
+	int memory;
+
 #if (defined(__x86_64__) || defined(_M_X64)) && \
     (defined(__ZEDBSD__) || (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32))
 	/* x86_64 on a system whose code memory the compilers know. */
-	return 1;
+	machine = 1;
 #elif defined(__riscv) && defined(__riscv_xlen) && __riscv_xlen == 64 && defined(__ZEDBSD__)
 	/* riscv64 on zedBSD. */
-	return 1;
+	machine = 1;
 #elif defined(__aarch64__) && defined(__ZEDBSD__)
 	/* arm64 on zedBSD. */
-	return 1;
+	machine = 1;
 #else
 	/* Any other: the interpreter only. */
-	return 0;
+	machine = 0;
 #endif
+
+	/* A machine and system the compilers do not write code for. */
+	if (machine == 0)
+		return 0;
+
+	/* The system layer has no memory that may be made executable. */
+	memory = wb_os_code_supported();
+	if (memory == 0)
+		return 0;
+
+	/* Succeeded: the compilers' code can run here. */
+	return 1;
 }
 
 /*
