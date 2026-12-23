@@ -463,6 +463,13 @@ tree_setup(void)
 	error = zc_file_write(path, contents, strlen(contents), 0644);
 	CHECK_I64(error, 0);
 
+	/* A header that asks to be read once with a token after once. */
+	strcpy(path, tree_root);
+	strcat(path, "/oncex.h");
+	contents = "_Pragma(\"once extra\")\nONCEX\n";
+	error = zc_file_write(path, contents, strlen(contents), 0644);
+	CHECK_I64(error, 0);
+
 	/* A header whose pragma is not once. */
 	strcpy(path, tree_root);
 	strcat(path, "/plain.h");
@@ -724,6 +731,13 @@ test_pragma_operator(void)
 	config.source = "#include \"once.h\"\n#include \"once.h\"\n";
 	run_text(&config, &result);
 	expect_text(&result, "ONCE", 0, 0);
+
+	/* A token after once is warned about at the operator, and the header is still read once. */
+	tree_setup();
+	config.source = "#include \"oncex.h\"\n#include \"oncex.h\"\n";
+	run_text(&config, &result);
+	expect_text(&result, "ONCEX", 0, 1);
+	CHECK(strstr(result.first_diagnostic, "oncex.h:1:1: warning: extra tokens at end of #pragma once directive") != NULL);
 
 	/* A pragma that is not once leaves the header open to a second reading. */
 	tree_setup();
