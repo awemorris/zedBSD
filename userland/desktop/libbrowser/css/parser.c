@@ -155,6 +155,7 @@ static int parser_font_descriptor(struct parser_state *state, const struct css_t
 static int parser_font_family(struct parser_state *state, const struct css_token *tokens, size_t count, struct vm_string **family);
 static int parser_font_sources(struct parser_state *state, const struct css_token *tokens, size_t count, struct css_font_face *face);
 static int parser_font_weight(const struct css_token *token, int *weight);
+static int parser_font_style(const struct css_token *tokens, size_t count, int *italic);
 static int parser_font_ranges(struct parser_state *state, const struct css_token *tokens, size_t count, struct css_font_face *face);
 static int parser_font_format(const struct css_token *format);
 static int parser_keep_font_faces(struct parser_state *state);
@@ -4417,7 +4418,7 @@ parser_font_descriptor(
 	int is_style;
 	int is_src;
 	int is_range;
-	int is_italic;
+	int italic;
 	int error;
 
 	/* The value without the whitespace around it. */
@@ -4456,16 +4457,12 @@ parser_font_descriptor(
 		return 0;
 	}
 
-	/* font-style: italic and oblique are italic. */
+	/* font-style: a style, or an oblique angle or range (one that does not read is passed by). */
 	is_style = css_ident_equal(name, "font-style");
 	if (is_style) {
-		face->italic = 0;
-		is_italic = css_ident_equal(&tokens[0], "italic");
-		if (is_italic)
-			face->italic = 1;
-		is_italic = css_ident_equal(&tokens[0], "oblique");
-		if (is_italic)
-			face->italic = 1;
+		error = parser_font_style(tokens, count, &italic);
+		if (error == 0)
+			face->italic = italic;
 		return 0;
 	}
 
@@ -4499,6 +4496,61 @@ parser_font_descriptor(
 	}
 
 	/* A descriptor this pass does not use. */
+	return 0;
+}
+
+/*
+ * Reads an @font-face font-style descriptor, without the whitespace around it: auto, normal, italic, or oblique with
+ * no angle, one angle, or two for a range (each read as font-style reads it).  The face is italic for italic, oblique
+ * alone, and an oblique whose angles all lean forward (above zero); otherwise it is upright, as font-style makes text
+ * upright for an angle of zero or less.  EINVAL when the value does not read.
+ */
+static int
+parser_font_style(
+	const struct css_token *tokens,
+	size_t count,
+	int *italic)
+{
+	size_t used;
+	size_t taken;
+	float first;
+	float second;
+
+	/* A keyword first. */
+	if (tokens[0].type != CSS_TOKEN_IDENT)
+		return EINVAL;
+	if (count == 1U && (css_ident_equal(&tokens[0], "auto") || css_ident_equal(&tokens[0], "normal"))) {
+		*italic = 0;
+		return 0;
+	}
+	if (count == 1U && css_ident_equal(&tokens[0], "italic")) {
+		*italic = 1;
+		return 0;
+	}
+	if (!css_ident_equal(&tokens[0], "oblique"))
+		return EINVAL;
+
+	/* oblique alone leans by its default angle. */
+	if (count == 1U) {
+		*italic = 1;
+		return 0;
+	}
+
+	/* One angle, or two for a range, and nothing after them. */
+	if (css_font_oblique_angle(tokens + 1, count - 1U, &used, &first) != 0)
+		return EINVAL;
+	used++;
+	second = first;
+	if (used < count) {
+		if (css_font_oblique_angle(tokens + used, count - used, &taken, &second) != 0)
+			return EINVAL;
+		used += taken;
+		if (used < count)
+			return EINVAL;
+	}
+
+	/* Italic when both ends of the range (in either order) lean forward. */
+	*italic = first > 0.0f && second > 0.0f;
 	return 0;
 }
 
