@@ -82,7 +82,7 @@ struct vm_code;
 #define VM_JIT_FLOW_BITS_MAX	(1U << 21)	/* the words of all the sets of a flow together, and of one block's rows */
 #define VM_JIT_IR_NODES_MAX	(1U << 20)
 #define VM_JIT_IR_ARGS_MAX	(1U << 22)
-#define VM_JIT_IR_ENTRIES_MAX	(1U << 20)	/* the entries of all the states, and of the builder's sets of exits */
+#define VM_JIT_IR_ENTRIES_MAX	(1U << 20)	/* the entries of all the states and of all the blocks' ends */
 
 /* How control leaves an instruction. */
 enum vm_jit_flow_kind {
@@ -269,6 +269,8 @@ struct vm_jit_ir_block {
 	uint32_t idom;		/* the block that dominates it, NONE for the entry */
 	uint32_t depth;		/* in the dominators' tree */
 	uint32_t flags;		/* VM_JIT_IR_BLOCK_LOOP */
+	uint32_t outs;		/* the registers alive at its end and their values: the first in the graph's entries */
+	uint32_t out_count;
 };
 
 /* The graph of one entry of a unit. */
@@ -323,6 +325,24 @@ int vm_jit_flow_make(struct vm_jit_flow *flow, const struct vm_code *code);
 void vm_jit_flow_release(struct vm_jit_flow *flow);
 void vm_jit_flow_before(const struct vm_jit_flow *flow, uint32_t block, uint32_t *rows);
 uint32_t vm_jit_flow_order(struct vm_jit_flow *flow, uint32_t root, int handlers, uint32_t *order);
+
+/*
+ * The tables of a graph (ir.c).  vm_jit_ir_add_state and vm_jit_ir_add_outs
+ * fill their entries with NONE and vm_jit_ir_add_node its arguments, for the
+ * caller to write; they return 0, ENOMEM or E2BIG.
+ */
+void vm_jit_ir_init(struct vm_jit_ir *graph);
+void vm_jit_ir_release(struct vm_jit_ir *graph);
+int vm_jit_ir_add_block(struct vm_jit_ir *graph, uint32_t kind, uint32_t *block);
+int vm_jit_ir_add_node(struct vm_jit_ir *graph, uint32_t block, uint32_t op, uint32_t arg_count, uint32_t *node);
+int vm_jit_ir_add_state(struct vm_jit_ir *graph, uint32_t pc, uint32_t count, uint32_t *state);
+int vm_jit_ir_add_outs(struct vm_jit_ir *graph, uint32_t block, uint32_t count);
+int vm_jit_ir_link_preds(struct vm_jit_ir *graph);
+void vm_jit_ir_unlink(struct vm_jit_ir *graph, uint32_t node);
+void vm_jit_ir_dominators(struct vm_jit_ir *graph);
+
+/* The graph of one entry of a unit (ir-build.c). */
+int vm_jit_ir_build(struct vm_jit_ir *graph, struct vm_jit_flow *flow, uint32_t pc, uint32_t kind);
 
 /* The text of a flow (ir-dump.c). */
 int vm_jit_flow_dump(const struct vm_jit_flow *flow, struct wb_buffer *out);
