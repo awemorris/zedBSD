@@ -1143,6 +1143,7 @@ index_positions_selector(
 {
 	const struct css_compound *compound;
 	const struct css_compound *around;
+	const struct css_compound *holder;
 	const struct css_simple *simple;
 	struct css_name_test test;
 	unsigned position;
@@ -1278,18 +1279,21 @@ index_positions_selector(
 			/*
 			 * Lists the names of each argument: one of :host-context() at an ancestor of the host, one of :is() or :not()
 			 * at the compound's own position (its last compound matched against the same element), and any other at the
-			 * compound's position.  One after a ::part() or ::slotted() in the compound is matched against the part or slotted
-			 * element, at its own position (not the argument of the ::slotted() itself).
+			 * compound's position.  One after a ::part() in the compound is matched against the part element, at its own position.
+			 * One after a ::slotted() is matched against the slotted element, which the compound around it is not about.
 			 */
 			for (argument = 0; argument < simple->argument_count; argument++) {
-				if (part || (slotted && simple->kind != CSS_SIMPLE_SLOTTED))
+				holder = compound;
+				if (slotted)
+					holder = NULL;
+				if (part)
 					error = index_positions_selector(list, tests, &simple->arguments[argument], CSS_POSITION_SELF, NULL, subject);
 				else if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS && simple->pseudo == CSS_PSEUDO_HOST_CONTEXT)
 					error = index_positions_selector(list, tests, &simple->arguments[argument], index_position_combine(position, CSS_POSITION_SUBTREE), NULL, subject);
 				else if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS && simple->pseudo == CSS_PSEUDO_IS)
-					error = index_positions_selector(list, tests, &simple->arguments[argument], position, compound, subject);
+					error = index_positions_selector(list, tests, &simple->arguments[argument], position, holder, subject);
 				else if (simple->kind == CSS_SIMPLE_PSEUDO_CLASS && simple->pseudo == CSS_PSEUDO_NOT)
-					error = index_positions_selector(list, tests, &simple->arguments[argument], position, compound, subject);
+					error = index_positions_selector(list, tests, &simple->arguments[argument], position, holder, subject);
 				else
 					error = index_positions_selector(list, tests, &simple->arguments[argument], position, NULL, subject);
 				if (error != 0)
