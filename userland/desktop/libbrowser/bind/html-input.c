@@ -1598,6 +1598,28 @@ static int text_set_range_text(struct vm_realm *realm, struct dom_element *eleme
 static int text_select(struct vm_realm *realm, struct dom_element *element, int textarea);
 
 /*
+ * Makes of text typed into a control the value scripts read of it: an
+ * input's by its type (a number, or nothing); a textarea's stays as it is.
+ */
+int
+bind_input_sanitize(
+	const struct dom_element *element,
+	struct wb_units *units)
+{
+	const char *type;
+
+	/* Only an input changes what is typed. */
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_INPUT)
+		return 0;
+
+	/* As the value getter reads it. */
+	type = input_type(element);
+	if (strcmp(type, "number") == 0)
+		input_number_typed(units);
+	return input_sanitize(element, type, units);
+}
+
+/*
  * Does what the selection API of input and textarea asks (op, BIND_TEXT_*):
  * the offsets are in UTF-16 units of the control's value, as the control
  * keeps them.  An input whose type has no selection reads null and throws

@@ -145,6 +145,7 @@ dom_control_of(
 
 	/* Clean native text state starts without an independently owned value buffer. */
 	wb_units_init(&control->value);
+	wb_units_init(&control->unedited);
 	wb_units_init(&control->preedit);
 
 	/* The element owns it from now on. */
@@ -252,6 +253,14 @@ dom_control_set_value(
 	if (control == NULL)
 		return ENOMEM;
 
+	/* The user's first edit since change was told of keeps the value it began from. */
+	if (!control->edited) {
+		error = dom_control_value(element, &control->unedited);
+		if (error != 0)
+			return error;
+		control->edited = 1;
+	}
+
 	/* The new value replaces the old. */
 	selected = control_selected_by(element);
 	wb_units_clear(&control->value);
@@ -276,6 +285,31 @@ dom_control_set_value(
 
 	/* Succeeded: the control has its new value. */
 	return 0;
+}
+
+/*
+ * Ends the user's edits of a control: moves the value it had before the
+ * first of them into before (which gives up its own), and reports 1; 0
+ * when the user edited nothing since the last call.
+ */
+int
+dom_control_take_edit(
+	struct dom_element *element,
+	struct wb_units *before)
+{
+	struct dom_control *control;
+
+	/* No edit. */
+	control = element->control;
+	if (control == NULL || !control->edited)
+		return 0;
+
+	/* The next edit begins from the value it finds. */
+	wb_units_release(before);
+	*before = control->unedited;
+	wb_units_init(&control->unedited);
+	control->edited = 0;
+	return 1;
 }
 
 /*
@@ -593,8 +627,9 @@ dom_control_free(
 	if (element->control == NULL)
 		return;
 
-	/* The value's units and the text being composed, then the state. */
+	/* The value's units, those before the user's edits and the text being composed, then the state. */
 	wb_units_release(&element->control->value);
+	wb_units_release(&element->control->unedited);
 	wb_units_release(&element->control->preedit);
 	free(element->control);
 	element->control = NULL;
