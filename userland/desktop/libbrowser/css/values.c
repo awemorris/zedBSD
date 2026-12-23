@@ -1398,6 +1398,9 @@ static const struct values_keyword values_units[] = {
 	{ "rem", CSS_DUNIT_REM },
 	{ "ex", CSS_DUNIT_EX },
 	{ "ch", CSS_DUNIT_EX },
+	/* The advance of an ideograph is taken as an em, as when a font does not have one. */
+	{ "ic", CSS_DUNIT_EM },
+	{ "ric", CSS_DUNIT_REM },
 	{ "lh", CSS_DUNIT_LH },
 	{ "rlh", CSS_DUNIT_RLH },
 	{ "pt", CSS_DUNIT_PT },

@@ -413,7 +413,9 @@ typedef void (*bind_request_sent)(void *context, size_t sent, size_t total);
  * out; it is not called for a request without a body, nor for one without head
  * and chunk.  preflight (non-zero) has a CORS request to another origin ask
  * the server's leave first even when its method and headers need none (the
- * use-CORS-preflight flag of Fetch).
+ * use-CORS-preflight flag of Fetch).  keepalive (non-zero) lets the request go
+ * on when the window that made it goes (the keepalive flag of Fetch): no
+ * callback of it is called any more then.
  */
 struct bind_request {
 	const char *method;
@@ -431,6 +433,7 @@ struct bind_request {
 	bind_request_chunk chunk;
 	bind_request_sent sent;
 	int preflight;
+	int keepalive;
 };
 
 /* The type of a request's response (as Response.type names it). */
@@ -826,6 +829,8 @@ struct bind_host {
 	/* Starts a request; done is called once, from here or later, and *handle names it for request_cancel. */
 	int (*request)(void *context, const struct bind_request *request, bind_request_done done, void *done_context, void **handle);
 	void (*request_cancel)(void *context, void *handle);
+	/* Lets go of a request of a window that goes, without calling done: the host may let one kept alive go on (may be NULL: request_cancel is called). */
+	void (*request_leave)(void *context, void *handle);
 	int (*fetch_sync)(void *context, const char *href, struct wb_buffer *bytes, struct wb_buffer *final_url);
 	/* Makes a request and waits for it: done is called once before it returns (may be NULL: no synchronous requests). */
 	int (*request_sync)(void *context, const struct bind_request *request, bind_request_done done, void *done_context);
@@ -840,6 +845,11 @@ struct bind_host {
 	int (*child_elements_at)(void *context, struct bind_window *window, double x, double y, int all, struct wb_vector *elements, struct dom_node **target);
 	/* The same for a frame's document: its laid out width and height, and a scroll its scripts ask for (kept inside the document, in its scroll_x and scroll_y). */
 	void (*child_document_size)(void *context, struct bind_window *window, double *width, double *height);
+	/*
+	 * The same frame's document laid out as it is now, a frame of no width or height too, and the sizes of its query
+	 * containers given to its cascade, which retires the styles made with other ones.
+	 */
+	void (*child_containers_sync)(void *context, struct bind_window *window);
 	void (*child_scroll_to)(void *context, struct bind_window *window, double x, double y);
 	/*
 	 * An element's capture of a pointer (BIND_CAPTURE_*): set it, release it, or tell whether it holds it (*answer).  ENOENT
@@ -1180,6 +1190,7 @@ int bind_csp_inherit(struct bind_window *to, const struct bind_window *from, siz
 int bind_csp_meta(struct bind_window *window, struct dom_element *meta);
 int bind_csp_meta_parsed(void *context, struct dom_element *meta);
 void bind_csp_release(struct bind_window *window);
+int bind_refresh(struct bind_window *window, const char *content, size_t length);
 int bind_csp_list_matches(const char *list, size_t length, const struct net_url *url, const struct net_url *self, int redirected);
 /* The rules a window's enforced policies give for a redirect of an action of a kind (a text for bind_csp_hop_refused; nothing is added when none governs it). */
 int bind_csp_hop_rules(const struct bind_window *window, enum bind_csp_kind kind, struct wb_buffer *out);
@@ -1301,6 +1312,8 @@ struct bind_post {
 };
 struct bind_post *bind_post_create(const char *content_type, const unsigned char *body, size_t length);
 char *bind_take_navigation(struct bind_window *window, int *replace, int *policy, struct bind_post **post, char **rules);
+/* The *replace it gives, instead of 1, for a replacement that asks the server again (a declarative refresh of the location itself). */
+#define BIND_NAVIGATION_REVALIDATE	2
 /* Gives the origin of the window whose script asked for a top-level window's pending navigation when it was another's (1), else 0. */
 int bind_navigation_initiator(const struct bind_window *window, struct bind_origin *origin);
 /* Tells whether the navigation a top-level window has not handed over yet was asked for by a script without a user's activation (1), else 0. */

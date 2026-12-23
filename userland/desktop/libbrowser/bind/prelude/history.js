@@ -555,7 +555,7 @@
       if ((formData && !post) || (framed && post) || (o.downloadRequest !== undefined && o.downloadRequest !== null)) return false;
       // A top-level window: the program loads the other document in its place (a traversal is the program's history's own).
       if (!framed) return o.type !== 'traverse' && native.navigateTop(o.url, o.type !== 'push', linkReferrerPolicy(o.sourceElement), o.sourceElement || null,
-          post ? post.body : undefined, post ? post.type : undefined);
+          post ? post.body : undefined, post ? post.type : undefined, refreshRevalidates);
       old = entries[current];
       leave(old);
       censorEntries();
@@ -826,6 +826,74 @@
     function locationReload() {
       navigateTo(docURL(), { history: 'reload', navState: entries[current].navState });
     }
+
+    // HTML's shared declarative refresh steps, for a meta element's Refresh pragma and a response's Refresh header: the
+    // first content that reads well starts a timer, from the end of the document's load, after which the window is
+    // navigated (the history entry is replaced).  The string is read by code of the prelude's own, not by the page's methods.
+    // Set while a refresh of the location itself is navigating: the program asks the server again, not only its cache.
+    var refreshAccepted = false, refreshRevalidates = false;
+    function declarativeRefresh(content) {
+      var i = 0, start, digits, target = null, c, k, quoted, url, end, delay;
+      function at(n) { return STRING_SLICE(content, n, n + 1); }
+      function space(x) { return x === ' ' || x === '\t' || x === '\n' || x === '\f' || x === '\r'; }
+      function digit(x) { return x >= '0' && x <= '9'; }
+      function skipSpace() { while (space(at(i))) i++; }
+      if (refreshAccepted) return;
+      // The time: digits, or a "." alone for 0; more digits and "." after it are dropped.
+      skipSpace();
+      start = i;
+      while (digit(at(i))) i++;
+      digits = STRING_SLICE(content, start, i);
+      if (digits === '' && at(i) !== '.') return;
+      while (digit(at(i)) || at(i) === '.') i++;
+      // What separates the time from the URL.
+      c = at(i);
+      if (c !== '') {
+        if (c !== ';' && c !== ',' && !space(c)) return;
+        skipSpace();
+        if (at(i) === ';' || at(i) === ',') i++;
+        skipSpace();
+      }
+      // The URL: "url =" before it is dropped, and one pair of quotes; anything short of "url =" is part of the URL, as it is.
+      if (i < content.length) {
+        quoted = true;
+        if (at(i) === 'u' || at(i) === 'U') {
+          quoted = false;
+          if (STRING_TO_LOWER_CASE(STRING_SLICE(content, i, i + 3)) === 'url') {
+            k = i + 3;
+            while (space(at(k))) k++;
+            if (at(k) === '=') {
+              i = k + 1;
+              skipSpace();
+              quoted = true;
+            }
+          }
+        }
+        url = STRING_SLICE(content, i);
+        c = at(i);
+        if (quoted && (c === "'" || c === '"')) {
+          url = STRING_SLICE(content, i + 1);
+          end = STRING_INDEX_OF(url, c);
+          if (end >= 0) url = STRING_SLICE(url, 0, end);
+        }
+        target = resolveURL(url);
+      } else {
+        target = docURL();
+      }
+      if (target === null || REGEXP_TEST(/^javascript:/i, target)) return;
+      refreshAccepted = true;
+      delay = digits === '' ? 0 : +digits * 1000;
+      // The timer is the prelude's own, which the page cannot clear.
+      function startTimer() {
+        SET_TIMEOUT(function () {
+          refreshRevalidates = target === docURL() && STRING_INDEX_OF(target, '#') < 0;
+          try { locationNavigate(target, 'replace', 'Failed to navigate for a declarative refresh'); } finally { refreshRevalidates = false; }
+        }, delay);
+      }
+      if (document.readyState === 'complete') startTimer();
+      else EVENT_TARGET_ADD(g, 'load', startTimer, { __proto__: null, once: true });
+    }
+    native.setRefreshHook(declarativeRefresh);
 
     // A traversal runs as a task, like the browser's own back and forward.
     function traverse(find) {

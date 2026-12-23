@@ -686,6 +686,36 @@ net_request_urge(
 }
 
 /*
+ * Has a request end with ETIMEDOUT if it has not ended by a time of
+ * wb_os_monotonic_ns, whatever it is doing then; its callback is called as
+ * at any end.  From its client's thread, or one that cannot run beside it,
+ * before its callback.
+ */
+void
+net_request_expire(
+	struct net_request *request,
+	uint64_t when_ns)
+{
+	struct net_loader *loader;
+
+	/* Nothing to end: none, one called back already, or one cancelled. */
+	if (request == NULL || request->delivered || request->dropped)
+		return;
+
+	/* The network thread is told of the time, on its own clock. */
+	loader = request->loader;
+	wb_mutex_lock(&loader->lock);
+
+	request->asked_expiry = when_ns / 1000000U;
+	loader->expiry_asked = 1;
+
+	wb_mutex_unlock(&loader->lock);
+
+	/* The network thread wakes to take it. */
+	loader_poke(loader);
+}
+
+/*
  * Leaves a request out of its client's pending count, for one whose end
  * nothing waits for (net_loader_pending and net_loader_client_pending do
  * not tell it); its callback is called all the same.  From its client's
@@ -1625,9 +1655,10 @@ loader_intake(
 	loader->incoming = NULL;
 	loader->incoming_last = NULL;
 
-	/* A new request may have been cancelled, or urged, already. */
+	/* A new request may have been cancelled, urged, or given its time, already. */
 	for (request = taken; request != NULL; request = request->queue_next) {
 		request->cancelled = request->asked_cancel;
+		request->expiry = request->asked_expiry;
 		if (request->asked_urge) {
 			request->speculative = 0;
 			request->background = 0;
@@ -1644,6 +1675,13 @@ loader_intake(
 			}
 		}
 		loader->urge_asked = 0;
+	}
+
+	/* The running requests given a time to end by. */
+	if (loader->expiry_asked) {
+		for (request = loader->requests; request != NULL; request = request->next)
+			request->expiry = request->asked_expiry;
+		loader->expiry_asked = 0;
 	}
 
 	/* The running requests whose cancel was asked. */
@@ -1744,6 +1782,15 @@ loader_tick(
 	loader_expire_idle(loader, now);
 	loader_h2_expire(loader, now);
 	loader_names_expire(loader, now);
+
+	/* The requests past the time they had to end by, whatever they are doing. */
+	for (request = loader->requests; request != NULL; request = request->next) {
+		if (request->cancelled || request->state == LOADER_ENDED || request->expiry == 0 || now < request->expiry)
+			continue;
+		if (request->link != NULL)
+			loader_h2_detach(request, 1);
+		loader_end(request, ETIMEDOUT);
+	}
 
 	/* The requests that made no progress in time. */
 	for (request = loader->requests; request != NULL; request = request->next) {
@@ -1979,6 +2026,8 @@ loader_timeout(
 	earliest = LOADER_NEVER;
 	now = loader_clock();
 	for (request = loader->requests; request != NULL; request = request->next) {
+		if (!request->cancelled && request->state != LOADER_ENDED && request->expiry != 0 && request->expiry < earliest)
+			earliest = request->expiry;
 		if (!request->cancelled && request->state == LOADER_WAITING && request->awaits != NULL) {
 			if (loader_follow_over(request, now, &until))
 				return 0;

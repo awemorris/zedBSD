@@ -79,6 +79,10 @@ is off.
 Unless
 .B NOFLSH
 is set, the input queue is discarded when a signal character arrives.
+A foreground process group that is orphaned is not stopped by
+.B SIGTSTP
+(see
+.BR sigaction (2)).
 .SS Canonical mode
 When
 .B ICANON

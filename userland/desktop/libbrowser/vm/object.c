@@ -2401,10 +2401,10 @@ vm_object_add_lazy_accessors(
 	uint32_t base;
 	int error;
 
-	/* An ordinary object, whose internal value is free to name the realm. */
+	/* An ordinary object, whose internal value is free to name the realm, or names it already (a table added before). */
 	assert(object->kind == VM_KIND_OBJECT);
 	assert(object->native_operations == NULL);
-	assert(object->internal == VM_VALUE_EMPTY);
+	assert(object->internal == VM_VALUE_EMPTY || object->internal == vm_value_cell(realm));
 	assert((attributes & VM_PROPERTY_ACCESSOR) != 0U);
 
 	/* The layout made before for the table and the object's shape, or a new one. */
