@@ -344,22 +344,29 @@ written for GCC and clang often use:
 - constructs of later revisions (`long long`, `restrict`, `inline`, `_Bool`,
   `_Static_assert`, unnamed structure and union members, flexible array
   members, a trailing comma in an enumeration, initializers of automatic
-  aggregates that are not constant);
+  aggregates that are not constant) and, before C23, a label of a block that
+  stands before a declaration or the closing brace;
 - `__int128` and `unsigned __int128`, with the predeclared type names
   `__int128_t` and `__uint128_t`, on x86_64, arm64 and riscv64, where
   `__SIZEOF_INT128__` is 16. A `switch` on a value of these types, a
   bit-field, an inline assembly operand, an OpenMP loop variable or step, a
   function with OpenMP constructs that uses them, the underlying type of an
   enumeration, the overflow builtins and the result of an `ms_abi` function
-  are errors;
+  are errors. In C23 a constant of these types gives an enumerator a value
+  whose magnitude fits 64 bits (before C23 every enumerator has to fit `int`),
+  and a `case` label is converted to the type of the controlling expression,
+  with a warning when no 64-bit type holds it;
 - `__attribute__` with the attributes the system headers use, some of which
   change the code (`packed`, `aligned`, `weak`, `visibility`, `section`,
   `used`, `noreturn`, and on i386 `regparm`) and some of which are read and
   ignored; an attribute that the compiler cannot honor (`alias`, `constructor`,
-  `destructor`, `cleanup`, `vector_size`, `mode`) is an error rather than being
-  dropped; `__attribute__((fallthrough));` is a statement in every edition, and
-  other attributes may follow a label or stand alone as a statement without an
-  effect (the standard spelling `[[...]]` is read in C23 only);
+  `destructor`, `cleanup`, `vector_size`, `mode`, `musttail`) is an error rather
+  than being dropped; `__attribute__((fallthrough));` and
+  `__attribute__((assume(e)));` are statements in every edition (`e` is checked
+  and never evaluated), and other attributes may follow a label or stand alone
+  as a statement or at file scope without an effect. The standard spelling
+  `[[...]]` is read in every edition too, with the meaning it has in C23, while
+  `__has_c_attribute` is 0 before C23;
 - `__extension__`, the `__builtin_va_*` family that implements `<stdarg.h>`,
   `__builtin_offsetof`, the byte-swap, infinity and NaN builtins,
   `__builtin_alloca`, `__builtin_expect` and `__builtin_trap` (the target's

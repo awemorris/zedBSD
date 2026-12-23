@@ -135,7 +135,7 @@ emit_one(
 {
 	const struct ir_symbol *symbol;
 
-	/* A defined function, a defined object, or an undefined weak reference; anything else writes nothing. */
+	/* A defined function, a defined object, an alias, or a reference to an undefined symbol. */
 	symbol = ir_symbol_at(module, number);
 	if (symbol->defined && symbol->kind == IR_SYM_FUNCTION) {
 		cg_emit_function_begin(module, number, out);
@@ -144,8 +144,8 @@ emit_one(
 		cg_emit_data(module, number, out);
 	} else if (symbol->alias != NULL) {
 		cg_emit_alias(module, number, out);
-	} else if (symbol->weak) {
-		cg_emit_weak_reference(module, number, out);
+	} else {
+		cg_emit_reference(module, number, out);
 	}
 }
 
@@ -538,10 +538,16 @@ test_linkage_directives(void)
 	symbol->weak = 1;
 	symbol->visibility = ZC_STV_HIDDEN;
 
-	/* An undefined weak function is a .weak line and an undefined ordinary one is nothing. */
+	/* An undefined weak function is a .weak line and an undefined ordinary one is nothing; a visibility is a line of its own. */
 	number = ir_symbol_get(&module, "ext_weak", IR_SYM_FUNCTION);
 	ir_symbol_at(&module, number)->weak = 1;
 	ir_symbol_get(&module, "ext_plain", IR_SYM_FUNCTION);
+	number = ir_symbol_get(&module, "ext_hidden", IR_SYM_FUNCTION);
+	ir_symbol_at(&module, number)->visibility = ZC_STV_HIDDEN;
+	number = ir_symbol_get(&module, "ext_protected", IR_SYM_OBJECT);
+	symbol = ir_symbol_at(&module, number);
+	symbol->weak = 1;
+	symbol->visibility = ZC_STV_PROTECTED;
 
 	/* The text is the hand-written one. */
 	zc_buf_init(&out);
