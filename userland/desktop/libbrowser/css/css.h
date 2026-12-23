@@ -1889,6 +1889,8 @@ struct css_style {
 	int generic_family;
 	struct vm_string *families[CSS_FAMILIES_MAX];
 	int family_count;
+	/* A bit for each family (the first the lowest) that is a generic family's keyword; a quoted name is not one. */
+	uint32_t family_generics;
 	/* The language of the text (css_language): the nearest declaration of the element or its ancestors. */
 	int language;
 
@@ -2824,8 +2826,11 @@ void css_engine_query_begin(struct css_engine *engine);
 void css_engine_query_scope(struct css_engine *engine, struct dom_element *element);
 int css_engine_query_matches(struct css_engine *engine, struct dom_element *element, const struct css_query *query);
 
-/* Tells whether a font-family name is a generic family's keyword (serif, sans-serif, monospace, cursive, fantasy, system-ui), in any ASCII case. */
-int css_family_generic(const struct vm_string *family);
+/* The keyword a font-family name is of a generic family (serif, sans-serif, monospace, cursive, fantasy, system-ui; in small letters), in any ASCII case, or NULL. */
+const char *css_family_generic(const struct vm_string *family);
+
+/* The generic family (css_generic_family) whose face the system draws a family name with, or -1 when it has none for the name. */
+int css_family_face(const uint16_t *units, size_t length);
 
 /* Parses the color string a canvas's fillStyle or strokeStyle was given: 0xAARRGGBB, or *current for currentcolor (canvas-values.c); EINVAL when it is not a color. */
 int css_canvas_color(const uint16_t *units, size_t length, uint32_t *color, int *current);
@@ -2841,6 +2846,8 @@ struct css_canvas_font {
 	int weight;
 	int italic;
 	int monospace;
+	/* A bit for each family (the first the lowest) that is a generic family's keyword; a quoted name is not one. */
+	uint32_t family_generics;
 	size_t family_count;
 	size_t family_length[CSS_CANVAS_FAMILIES];
 	uint16_t family[CSS_CANVAS_FAMILIES][CSS_CANVAS_FAMILY_UNITS];

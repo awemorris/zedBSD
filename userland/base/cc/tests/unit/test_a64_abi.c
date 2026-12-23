@@ -776,6 +776,41 @@ test_a64_layout_align16_even(void)
 	zc_arena_free(&arena);
 }
 
+/* Checks where long f(int, __int128) puts the __int128 and where a __int128 result comes back (AAPCS64 has one rule for named and variadic arguments). */
+static void
+test_a64_layout_int128(void)
+{
+	static const enum ir_type types[2] = {
+		IR_I32, IR_BLK
+	};
+	const struct ir_agg *aggs[2];
+	struct zc_arena arena;
+	struct a64_call_layout layout;
+
+	/*
+	 * A __int128 is passed as a 16-byte composite of alignment 16 (two
+	 * double-words): after the int in x0, NGRN is rounded up to 2 and it
+	 * takes x2 and x3.  The long result is in x0.
+	 */
+	memset(aggs, 0, sizeof(aggs));
+	aggs[1] = &agg_two_longs_aligned16;
+	zc_arena_init(&arena, 0);
+	a64_layout_call(2, types, aggs, IR_I64, NULL, &arena, &layout);
+	expect_part(__LINE__, &layout.args[0], 0, A64_X0, 0, 4);
+	expect_in_registers(__LINE__, &layout.args[1], 2);
+	expect_part(__LINE__, &layout.args[1], 0, A64_X2, 0, 8);
+	expect_part(__LINE__, &layout.args[1], 1, A64_X3, 8, 8);
+	expect_part(__LINE__, &layout.ret, 0, A64_X0, 0, 8);
+
+	/* A __int128 result comes back in x0 (the low half) and x1. */
+	a64_layout_call(0, NULL, NULL, IR_BLK, &agg_two_longs_aligned16, &arena, &layout);
+	expect_in_registers(__LINE__, &layout.ret, 2);
+	expect_part(__LINE__, &layout.ret, 0, A64_X0, 0, 8);
+	expect_part(__LINE__, &layout.ret, 1, A64_X1, 8, 8);
+
+	zc_arena_free(&arena);
+}
+
 /* Checks a64 layout gpr no split. */
 static void
 test_a64_layout_gpr_no_split(void)
@@ -1154,6 +1189,7 @@ main(void)
 	test_a64_layout_nine_doubles();
 	test_a64_layout_hfa_no_split();
 	test_a64_layout_align16_even();
+	test_a64_layout_int128();
 	test_a64_layout_gpr_no_split();
 	test_a64_layout_indirect_result_x8();
 	test_a64_layout_return_hfa();

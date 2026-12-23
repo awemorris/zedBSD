@@ -86,8 +86,8 @@ static int constexpr_value_exact(struct fe_ctx *ctx, const struct fe_expr *value
 static int constexpr_value_fits(struct fe_ctx *ctx, const struct fe_expr *value_expr, const struct fe_type *target_type, unsigned bit_width);
 static const struct fe_expr *constexpr_source(const struct fe_expr *value_expr);
 static unsigned type_bits(struct fe_ctx *ctx, const struct fe_type *type);
-static int integer_fits(uint64_t bits, int source_signed, unsigned width, int target_signed);
-static int fp_from_int_exact(uint64_t bits, int is_signed, enum zc_fp_format format, struct zc_fp *result);
+static int integer_fits(const struct fe_const *constant, int source_signed, unsigned width, int target_signed);
+static int fp_from_int_exact(const struct fe_const *constant, int is_signed, enum zc_fp_format format, struct zc_fp *result);
 static int fp_round_exact(struct zc_fp *value, enum zc_fp_format format);
 static int check_constexpr_item(struct fe_ctx *ctx, const struct fe_init_item *item, const struct zc_loc *loc);
 static int check_constexpr_string(struct fe_ctx *ctx, const struct fe_init *init, const struct fe_init_string *entry, const struct zc_loc *loc);
@@ -1152,6 +1152,7 @@ write_item(
 	int big_endian;
 	int is_complex;
 	int status;
+	unsigned low_offset;
 
 	loc = item->value->loc;
 
@@ -1190,6 +1191,11 @@ write_item(
 			unit |= (constant.bits & mask) << item->bit_offset;
 			zc_put_endian(encoded, unit, item->bit_unit, big_endian);
 			memcpy(data->bytes.data + item->offset, encoded, (size_t)size);
+		} else if (size == 16) {
+			/* A 128-bit integer is its two halves, the low one first on a little-endian target. */
+			low_offset = big_endian != 0 ? 8U : 0U;
+			zc_put_endian(data->bytes.data + item->offset + low_offset, constant.bits, 8, big_endian);
+			zc_put_endian(data->bytes.data + item->offset + 8U - low_offset, constant.bits_high, 8, big_endian);
 		} else {
 			zc_put_endian(data->bytes.data + item->offset, constant.bits, (unsigned)size, big_endian);
 		}
@@ -2332,6 +2338,7 @@ constexpr_value_fits(
 	int is_floating;
 	int fits;
 	int status;
+	int is_zero;
 
 	/* A pointer, or nullptr_t, holds only the null pointer. */
 	if (target_type->kind == FE_TY_POINTER || target_type->kind == FE_TY_NULLPTR) {
@@ -2339,7 +2346,11 @@ constexpr_value_fits(
 		if (status != 1)
 			return 0;
 
-		if (constant.kind != FE_CONST_INT || constant.bits != 0)
+		if (constant.kind != FE_CONST_INT)
+			return 0;
+
+		is_zero = fe_const_is_zero(&constant);
+		if (is_zero == 0)
 			return 0;
 
 		/* The null pointer is the one value. */
@@ -2374,7 +2385,7 @@ constexpr_value_fits(
 			is_signed = fe_type_is_signed(ctx, target_type);
 		}
 
-		fits = integer_fits(constant.bits, source_signed, width, is_signed);
+		fits = integer_fits(&constant, source_signed, width, is_signed);
 		return fits;
 	}
 
@@ -2400,7 +2411,7 @@ constexpr_value_fits(
 	format = float_format_of(ctx, part);
 	if (constant.kind == FE_CONST_INT) {
 		source_signed = fe_type_is_signed(ctx, source->type);
-		status = fp_from_int_exact(constant.bits, source_signed, format, &real);
+		status = fp_from_int_exact(&constant, source_signed, format, &real);
 		if (status == 0)
 			return 0;
 
@@ -2463,34 +2474,43 @@ type_bits(
 /*
  * Tells whether an integer constant is in the range of a type of width bits: 1 or 0.
  *
- * bits is the constant sign-extended or zero-extended to 64 bits by the
+ * constant holds the value sign- or zero-extended to 128 bits by the
  * signedness of the type it had.
  */
 static int
 integer_fits(
-	uint64_t bits,
+	const struct fe_const *constant,
 	int source_signed,
 	unsigned width,
 	int target_signed)
 {
-	uint64_t wrapped;
+	struct zc_int128 number;
+	struct zc_int128 wrapped;
 	int is_negative;
+	int top_bit;
+
+	number.low = constant->bits;
+	number.high = constant->bits_high;
+	top_bit = 0;
+	if ((int64_t)number.high < 0)
+		top_bit = 1;
 
 	/* A negative value has no place in an unsigned type. */
 	is_negative = 0;
-	if (source_signed != 0 && (int64_t)bits < 0)
+	if (source_signed != 0 && top_bit != 0)
 		is_negative = 1;
 
 	if (target_signed == 0 && is_negative != 0)
 		return 0;
 
-	/* A value of an unsigned 64 bit type above the signed range is not that value in a signed type. */
-	if (target_signed != 0 && is_negative == 0 && (int64_t)bits < 0)
+	/* A value of an unsigned 128-bit type above the signed range is not that value in a signed type. */
+	if (target_signed != 0 && is_negative == 0 && top_bit != 0)
 		return 0;
 
 	/* Truncates and extends again: the value is in range when nothing changed. */
-	wrapped = zc_int_wrap(bits, width, target_signed);
-	if (wrapped != bits)
+	wrapped = number;
+	zc_int128_wrap(&wrapped, width, target_signed);
+	if (wrapped.low != number.low || wrapped.high != number.high)
 		return 0;
 
 	/* Succeeded: the value is in the range. */
@@ -2500,15 +2520,18 @@ integer_fits(
 /* Tells whether an integer converts to the format with no rounding and no overflow: 1 or 0, with the value in result. */
 static int
 fp_from_int_exact(
-	uint64_t bits,
+	const struct fe_const *constant,
 	int is_signed,
 	enum zc_fp_format format,
 	struct zc_fp *result)
 {
+	struct zc_int128 number;
 	unsigned status;
 
 	/* Converts the integer, which rounds when the significand is too short. */
-	status = zc_fp_from_int(bits, is_signed, format, result);
+	number.low = constant->bits;
+	number.high = constant->bits_high;
+	status = zc_fp_from_int128(number, is_signed, format, result);
 	if ((status & (ZC_FP_INEXACT | ZC_FP_OVERFLOW)) != 0)
 		return 0;
 

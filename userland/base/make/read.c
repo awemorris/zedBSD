@@ -15,7 +15,8 @@
  * rule is a line of that rule's recipe and is kept as it is.  Any other
  * line loses its comment and is a directive (include, the conditionals,
  * define, export, unexport, override), an assignment, or a rule, told
- * apart by the first : or = outside any $(...).  Targets and
+ * apart by the first : or = outside any $(...).  What follows the ; of a
+ * rule is the first line of its recipe, kept as it is too.  Targets and
  * prerequisites are expanded when the rule is read; recipes when they
  * run.
  */
@@ -61,6 +62,7 @@ struct reader {
 	int builtin;			/* the built-in rules: their variables are defaults */
 	long line;			/* the first physical line of the current logical line */
 	long next_line;			/* the next physical line to read */
+	struct buffer written;		/* the current line as it was written, for the recipe after a ; */
 	struct target **rule_targets;	/* the targets of the rule being read, or NULL */
 	struct target **rule_firsts;	/* their $< if the rule has a recipe (NULL: the first they have) */
 	struct target **rule_marked;	/* the targets as they were before the rule, or NULL for new ones */
@@ -109,10 +111,11 @@ static void process_include(struct reader *reader, char *rest, int must_exist);
 static void process_export(struct reader *reader, char *rest, int export);
 static int find_separator(const char *text, const char **separator, enum assign_kind *kind, size_t *operator_length);
 static void process_assignment(struct reader *reader, char *text, const char *separator, enum assign_kind kind, size_t operator_length, enum variable_origin origin, int export);
-static void process_rule(struct reader *reader, char *text, const char *colon);
+static char *cut_recipe(char *line);
+static void process_rule(struct reader *reader, char *text, const char *colon, char *recipe);
 static void process_target_variable(struct reader *reader, char **targets, size_t target_count, char *text);
 static void process_vpath(struct reader *reader, char *rest);
-static void process_expanded(struct reader *reader, char *line);
+static void process_expanded(struct reader *reader, char *line, char *recipe);
 static char **split_words(const char *text, size_t *count);
 static void free_words(char **words, size_t count);
 static void add_to_makefile_list(const char *path);
@@ -238,16 +241,44 @@ read_makefile_count(
 }
 
 /*
- * Adds a directory (-I) to those searched for an include file.
+ * Adds a directory (-I) to those searched for an include file.  One that
+ * is there already stays where it is: the same -I may come from MAKEFLAGS
+ * and from the command line.
  */
 void
 read_add_include_directory(
 	const char *directory)
 {
+	size_t index;
+	int compare;
+
+	/* A directory is searched once. */
+	for (index = 0; index < include_directory_count; index++) {
+		compare = strcmp(include_directories[index], directory);
+		if (compare == 0)
+			return;
+	}
+
 	/* One more entry in the list. */
 	include_directories = make_realloc(include_directories, (include_directory_count + 1U) * sizeof(*include_directories));
 	include_directories[include_directory_count] = make_strdup(directory);
 	include_directory_count++;
+}
+
+/*
+ * Returns a directory of -I by its place in the order they are searched,
+ * or NULL after the last.
+ */
+const char *
+read_include_directory(
+	size_t index)
+{
+	/* Past the last. */
+	if (index >= include_directory_count)
+		return NULL;
+
+	/* Succeeded: the directory as it was given. */
+	return include_directories[index];
 }
 
 /* Reads and handles every logical line of a makefile, then checks that nothing is left open. */
@@ -267,8 +298,9 @@ read_all_lines(
 		process_line(reader, line.text);
 	}
 
-	/* The line buffer is done with. */
+	/* The line buffers are done with. */
 	free(line.text);
+	free(reader->written.text);
 
 	/* A recipe does not go on into the next file, nor does a conditional. */
 	end_rule(reader);
@@ -378,6 +410,7 @@ process_line(
 	size_t operator_length;
 	char *text;
 	char *rest;
+	char *recipe;
 	int directive;
 	int found;
 	int used;
@@ -391,7 +424,11 @@ process_line(
 		return;
 	}
 
-	/* Any other line: its backslash-newlines become spaces, its comment goes. */
+	/* Any other line is kept as it was written, for the recipe that may follow a ;. */
+	reader->written.length = 0;
+	buffer_add_string(&reader->written, line);
+
+	/* Its backslash-newlines become spaces, its comment goes. */
 	join_continuations(line);
 	strip_comment(line);
 	text = skip_blanks(line);
@@ -484,25 +521,41 @@ process_line(
 		return;
 	}
 
+	/*
+	 * Anything else may have a recipe after a ;.  The recipe is a line for
+	 * the shell, so that a # in it is no comment of the makefile: only what
+	 * is before the ; is read as the rest of a makefile is.
+	 */
+	recipe = cut_recipe(reader->written.text);
+	if (recipe != NULL) {
+		join_continuations(reader->written.text);
+		strip_comment(reader->written.text);
+		text = skip_blanks(reader->written.text);
+		if (text[0] == '\0')
+			make_file_fatal(reader->file, reader->line, "missing rule before recipe");
+		found = find_separator(text, &separator, &kind, &operator_length);
+	}
+
 	/* A rule. */
 	if (found == 2) {
-		process_rule(reader, text, separator);
+		process_rule(reader, text, separator, recipe);
 		return;
 	}
 
 	/* A line of only references (a function such as $(eval ...)) is read after it expands. */
-	process_expanded(reader, text);
+	process_expanded(reader, text, recipe);
 }
 
 /*
  * Handles a line with no : or = outside references: it is expanded, and
  * what it becomes is read as a line; nothing (as from $(eval ...) or
- * $(info ...)) is fine.
+ * $(info ...)) is fine, also with a recipe after its ;.
  */
 static void
 process_expanded(
 	struct reader *reader,
-	char *line)
+	char *line,
+	char *recipe)
 {
 	struct expansion context;
 	const char *separator;
@@ -525,17 +578,26 @@ process_expanded(
 		return;
 	}
 
-	/* What it became must be an assignment or a rule. */
+	/* What it became must be a rule, or an assignment when no ; followed. */
 	found = find_separator(text, &separator, &kind, &operator_length);
-	if (found == 1) {
+	if (found == 1 && recipe == NULL) {
 		process_assignment(reader, text, separator, kind, operator_length, file_origin(reader), 0);
 		free(expanded);
 		return;
 	}
 
-	/* A rule. */
+	/* A rule, whose recipe may have come with the expansion. */
 	if (found == 2) {
-		process_rule(reader, text, separator);
+		if (recipe == NULL) {
+			recipe = strchr(separator, ';');
+			if (recipe != NULL) {
+				*recipe = '\0';
+				recipe++;
+			}
+		}
+
+		/* The rule and its recipe. */
+		process_rule(reader, text, separator, recipe);
 		free(expanded);
 		return;
 	}
@@ -592,7 +654,7 @@ end_rule(
 }
 
 /*
- * Adds a recipe line (after its tab) to the rule being read.  Each
+ * Adds a recipe line (after its tab or ;) to the rule being read.  Each
  * backslash-newline stays, and the tab that starts the line after it
  * goes, as POSIX says.
  */
@@ -1372,27 +1434,86 @@ process_assignment(
 }
 
 /*
- * Reads a rule line: targets, :, or :: for a double-colon rule (&: for
- * a grouped one; &:: is read as :: with a warning), the prerequisites (those after | are
- * order-only), and a recipe after ;.  A second : after a target pattern
- * makes a static pattern rule (targets: pattern: prerequisites).  The
- * recipe lines that follow are added until the rule ends.
+ * Cuts a line, as it was written, at the ; that starts a rule's recipe:
+ * the first one outside $(...) and ${...} and before any comment.
+ * Returns the text after it, or NULL when there is none.
+ */
+static char *
+cut_recipe(
+	char *line)
+{
+	char *cursor;
+	int depth;
+
+	/* Each character, with how many brackets of a reference are open. */
+	depth = 0;
+	for (cursor = line; *cursor != '\0'; cursor++) {
+		/* \# is no comment, and $$ starts no reference. */
+		if ((cursor[0] == '\\' && cursor[1] == '#') ||
+		    (cursor[0] == '$' && cursor[1] == '$')) {
+			cursor++;
+			continue;
+		}
+
+		/* A reference opens with $( or ${. */
+		if (cursor[0] == '$' && (cursor[1] == '(' || cursor[1] == '{')) {
+			depth++;
+			cursor++;
+			continue;
+		}
+
+		/* Inside a reference only the brackets matter. */
+		if (depth > 0) {
+			if (*cursor == '(' || *cursor == '{') {
+				depth++;
+			} else if (*cursor == ')' || *cursor == '}') {
+				depth--;
+			}
+
+			/* The rest is the reference's. */
+			continue;
+		}
+
+		/* A comment hides the rest of the line. */
+		if (*cursor == '#')
+			return NULL;
+
+		/* The recipe: the line ends before its ;. */
+		if (*cursor == ';') {
+			*cursor = '\0';
+			return cursor + 1;
+		}
+	}
+
+	/* The line has none. */
+	return NULL;
+}
+
+/*
+ * Reads a rule line: targets, :, or :: for a double-colon rule (&: for a
+ * grouped one; &:: is read as :: with a warning), and the prerequisites
+ * (those after | are order-only).  A second : after a target pattern makes
+ * a static pattern rule (targets: pattern: prerequisites).  recipe is what
+ * was written after a ;, or NULL; the recipe lines that follow are added
+ * until the rule ends.
  */
 static void
 process_rule(
 	struct reader *reader,
 	char *text,
-	const char *colon)
+	const char *colon,
+	char *recipe)
 {
 	struct expansion context;
+	struct buffer assignment;
 	char **targets;
 	char **prerequisites;
 	char **order_only;
 	char *target_text;
 	char *prerequisite_text;
+	char *expanded;
 	char *bar;
-	char *semicolon;
-	char *recipe_text;
+	char *rest;
 	char *start;
 	char **patterns;
 	struct target *first;
@@ -1418,10 +1539,10 @@ process_rule(
 	if (colon > text && colon[-1] == '&')
 		grouped = 1;
 	target_text = make_strndup(text, (size_t)(colon - text) - (size_t)grouped);
-	recipe_text = expand(&context, target_text);
+	expanded = expand(&context, target_text);
 	free(target_text);
-	targets = split_words(recipe_text, &target_count);
-	free(recipe_text);
+	targets = split_words(expanded, &target_count);
+	free(expanded);
 
 	/*
 	 * No targets (a list that expanded to nothing): the line is accepted
@@ -1443,19 +1564,28 @@ process_rule(
 		colon++;
 	}
 
-	/* A recipe after ; on the same line. */
+	/*
+	 * targets: NAME = value is an assignment of those targets' own.  A ;
+	 * was then in the value, whose rest is read as that of any variable.
+	 */
 	prerequisite_text = make_strdup(colon + 1);
-	semicolon = strchr(prerequisite_text, ';');
-	recipe_text = NULL;
-	if (semicolon != NULL) {
-		*semicolon = '\0';
-		recipe_text = skip_blanks(semicolon + 1);
-	}
-
-	/* targets: NAME = value is an assignment of those targets' own; its value may hold a ;. */
 	found = find_separator(prerequisite_text, &separator, &kind, &operator_length);
 	if (found == 1) {
-		process_target_variable(reader, targets, target_count, (char *)colon + 1);
+		memset(&assignment, 0, sizeof(assignment));
+		buffer_add_string(&assignment, prerequisite_text);
+		if (recipe != NULL) {
+			rest = make_strdup(recipe);
+			join_continuations(rest);
+			strip_comment(rest);
+			trim_trailing(rest);
+			buffer_add_char(&assignment, ';');
+			buffer_add_string(&assignment, rest);
+			free(rest);
+		}
+
+		/* The assignment, whole again. */
+		process_target_variable(reader, targets, target_count, assignment.text);
+		free(assignment.text);
 		free(prerequisite_text);
 		free_words(targets, target_count);
 		return;
@@ -1537,11 +1667,14 @@ process_rule(
 		fflush(stdout);
 		fprintf(stderr, "%s:%ld: warning: &:: is read as ::; its targets are not grouped\n", reader->file, reader->line);
 	}
+
+	/* The recipe starts with what followed the ;, which may be nothing. */
 	reader->recipe = recipe_new(reader->file, reader->line);
-	if (recipe_text != NULL) {
+	if (recipe != NULL) {
 		reader->recipe->semicolon = 1;
-		if (recipe_text[0] != '\0')
-			recipe_add_line(reader->recipe, recipe_text, strlen(recipe_text), reader->line);
+		recipe = skip_blanks(recipe);
+		if (recipe[0] != '\0')
+			add_recipe_line(reader, recipe);
 	}
 
 	/* The texts are done with. */

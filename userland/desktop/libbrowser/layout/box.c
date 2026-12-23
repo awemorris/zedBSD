@@ -1960,7 +1960,7 @@ box_font_memo_holds(
 {
 	int index;
 
-	if (memo->serial != serial || memo->family_count != style->family_count || memo->weight != (int)style->font_weight ||
+	if (memo->serial != serial || memo->family_count != style->family_count || memo->family_generics != style->family_generics || memo->weight != (int)style->font_weight ||
 	    memo->italic != style->font_italic || memo->default_face != default_face)
 		return 0;
 	for (index = 0; index < style->family_count; index++) {
@@ -2015,7 +2015,7 @@ layout_font_of(
 	}
 	for (index = 0; index < style->family_count; index++) {
 		families[index] = style->families[index];
-		if (css_family_generic(style->families[index]))
+		if (((style->family_generics >> index) & 1U) != 0)
 			families[index] = NULL;
 	}
 	failed = text_select_families(tree->text, tree->font_scope, families, (size_t)style->family_count, style->font_weight, style->font_italic, font, &serial);
@@ -2026,6 +2026,7 @@ layout_font_of(
 		for (index = 0; index < style->family_count; index++)
 			memo->families[index] = style->families[index];
 		memo->family_count = style->family_count;
+		memo->family_generics = style->family_generics;
 		memo->weight = (int)style->font_weight;
 		memo->italic = style->font_italic;
 		memo->default_face = font->default_face;
@@ -6310,6 +6311,7 @@ box_anonymous_style(
 	style->generic_family = parent->generic_family;
 	memcpy(style->families, parent->families, sizeof(style->families));
 	style->family_count = parent->family_count;
+	style->family_generics = parent->family_generics;
 	style->language = parent->language;
 	style->line_height = parent->line_height;
 	style->text_align = parent->text_align;
