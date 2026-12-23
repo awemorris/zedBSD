@@ -1884,8 +1884,10 @@ page_load_waiting(
 	if (page_images_ready(page))
 		return 1;
 
-	/* The parser-inserted async scripts. */
+	/* The parser-inserted async scripts, and any script that came and is being prepared: it would have run already where it came. */
 	if (page_scripts_pending(page))
+		return 1;
+	if (page_scripts_preparing(page))
 		return 1;
 
 	/* None. */

@@ -4971,6 +4971,10 @@ cluster_publish(
 		remote = *(struct view_remote **)wb_vector_at(&cluster->members, index);
 		if (remote->frame_waits && remotes->presents != remote->presents_seen)
 			cluster->rung = 1;
+
+		/* A script that came and is being prepared is waited for as its request was. */
+		if (remote->own != NULL && page_scripts_preparing(remote->own))
+			requests++;
 	}
 	cluster->due_ns = settle_ns;
 	cluster->requests = requests;
@@ -6494,7 +6498,7 @@ remote_reframe_scene(
 	return 1;
 }
 
-/* When a frame's next timer, image, picture or media is due on the monotonic clock (UINT64_MAX: none). */
+/* When a frame's next timer, image, script that was prepared, picture or media is due on the monotonic clock (UINT64_MAX: none). */
 static uint64_t
 remote_deadline(
 	struct view_remote *remote)
@@ -6513,6 +6517,9 @@ remote_deadline(
 		return UINT64_MAX;
 	now = wb_os_monotonic_ns();
 	ready = page_images_ready(remote->own);
+	if (ready)
+		return now;
+	ready = page_scripts_prepared_ready(remote->own);
 	if (ready)
 		return now;
 	ready = bind_navigation_pending(remote->own->window);

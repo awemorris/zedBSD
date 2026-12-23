@@ -622,6 +622,7 @@ static void view_parse_advance(struct browser_view *view);
 static void view_parse_discard(struct browser_view *view);
 static void view_parse_timers(struct browser_view *view);
 static int view_parse_timeout(const struct browser_view *view);
+static int view_scripts_preparing(const struct browser_view *view);
 static void view_shown_timers(struct browser_view *view);
 static int view_shown_timeout(const struct browser_view *view);
 static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
@@ -1628,6 +1629,10 @@ browser_view_timeout(
 
 	/* An image's event to fire, or a navigation a script asked for, is due at once. */
 	if (page_images_ready(view->page) || bind_navigation_pending(view->page->window))
+		return 0;
+
+	/* So is a script that was prepared on a parse thread. */
+	if (page_scripts_prepared_ready(view->page))
 		return 0;
 
 	/* So is a full screen a script asked the program for. */
@@ -3943,6 +3948,10 @@ browser_view_settle(
 		if (view->page == NULL)
 			return ENOENT;
 
+		/* A script that came meanwhile and is being prepared runs in the next pass. */
+		if (page_scripts_preparing(view->page))
+			continue;
+
 		/*
 		 * A page without a FontFaceSet has no font-ready reactions to release.  A picture the layout asked for that
 		 * is still being decoded is waited for by the next pass, whose settle takes its pixels in.
@@ -5617,7 +5626,7 @@ view_settle_state(
 	requests = 0;
 	if (view->loader != NULL)
 		requests = page_net_pending(view->loader);
-	if (requests != 0 || page_fonts_decoding(view->page) || page_images_decoding(view->page))
+	if (requests != 0 || page_fonts_decoding(view->page) || page_images_decoding(view->page) || page_scripts_preparing(view->page))
 		busy = 1;
 
 	/* Past the bound, work under way did not end. */
@@ -8355,7 +8364,7 @@ view_parse_timers(
 		view_parse_advance(view);
 }
 
-/* Reports in how many milliseconds the next timer of the document being parsed or waiting for its sheets is due (-1: none). */
+/* Reports in how many milliseconds the next timer of the document being parsed or waiting for its sheets, or a script of it that was prepared, is due (-1: none). */
 static int
 view_parse_timeout(
 	const struct browser_view *view)
@@ -8364,9 +8373,17 @@ view_parse_timeout(
 	double due;
 	double wait;
 
-	/* None parses or waits, or it has no timer. */
+	/* None parses or waits. */
 	page = view->parsing != NULL ? view->parsing : view->finishing;
-	if (page == NULL || !page_next_timer(page, &due))
+	if (page == NULL)
+		return -1;
+
+	/* A script of it that was prepared on a parse thread runs with the timers. */
+	if (page_scripts_prepared_ready(page))
+		return 0;
+
+	/* It has no timer. */
+	if (!page_next_timer(page, &due))
 		return -1;
 
 	/* Its time to go, on its own clock. */
@@ -8376,6 +8393,32 @@ view_parse_timeout(
 	if (wait > VIEW_WAIT_MAX)
 		wait = VIEW_WAIT_MAX;
 	return view_wait_ceil(wait);
+}
+
+/*
+ * Tells whether a script that came is being prepared on a parse thread in a
+ * page whose timers a wait for the network runs (view_settle_network), and
+ * the script with them: the document being parsed or waiting for its sheets,
+ * or the page shown until its first settle.
+ */
+static int
+view_scripts_preparing(
+	const struct browser_view *view)
+{
+	const struct page *page;
+
+	/* The document being made. */
+	page = view->parsing != NULL ? view->parsing : view->finishing;
+	if (page != NULL && page_scripts_preparing(page))
+		return 1;
+
+	/* The page shown, whose own settle runs them later on. */
+	page = view->page;
+	if (page != NULL && !page->settle_based && page_scripts_preparing(page))
+		return 1;
+
+	/* None. */
+	return 0;
 }
 
 /*
@@ -8404,7 +8447,7 @@ view_shown_timers(
 		view->callbacks.script_error(view->callbacks.context, view, error);
 }
 
-/* Reports in how many milliseconds the next timer of the page shown is due for view_shown_timers (-1: none). */
+/* Reports in how many milliseconds the next timer of the page shown, or a script of it that was prepared, is due for view_shown_timers (-1: none). */
 static int
 view_shown_timeout(
 	const struct browser_view *view)
@@ -8413,9 +8456,17 @@ view_shown_timeout(
 	double due;
 	double wait;
 
-	/* No page is shown, its settle runs its timers, or it has no timer. */
+	/* No page is shown, or its settle runs its timers. */
 	page = view->page;
-	if (page == NULL || page->settle_based || !page_next_timer(page, &due))
+	if (page == NULL || page->settle_based)
+		return -1;
+
+	/* A script that was prepared on a parse thread runs with the timers. */
+	if (page_scripts_prepared_ready(page))
+		return 0;
+
+	/* It has no timer. */
+	if (!page_next_timer(page, &due))
 		return -1;
 
 	/* Its time to go, on its own clock. */
@@ -8823,6 +8874,8 @@ view_settle_network(
 	for (;;) {
 		pending = page_net_pending(view->loader);
 		if (pending == 0 && view->page != NULL && page_fonts_decoding(view->page))
+			pending = 1;
+		if (pending == 0 && view_scripts_preparing(view))
 			pending = 1;
 		if (pending == 0)
 			break;
