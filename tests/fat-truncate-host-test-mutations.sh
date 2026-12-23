@@ -125,6 +125,10 @@ mutate M14 'if (rollback != 0 &&
 mutate M15 'if (rollback != 0 &&
 	    filesystem->sector_cache_dirty &&
 	    filesystem->sector_cache_lba == lba)' 'if (0)'
+# M16: a replaced name that could not be put back is taken for one waiting in
+# whatever sector is cached.
+mutate M16 '	     filesystem->sector_cache_dirty &&
+	     filesystem->sector_cache_lba == lba))' '	     filesystem->sector_cache_dirty))'
 
 echo "fat-truncate-host-test-mutations: $((n - survived)) of $n killed"
 [ "$survived" -eq 0 ]

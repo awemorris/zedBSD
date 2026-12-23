@@ -24,7 +24,11 @@
  * sync and every file that was open then report that loss once.  Each thing
  * such a volume can have to give up -- a record a failed close left, the record
  * of an open file, the cached sector and a chain not yet freed -- is also lost
- * on its own, and reported.
+ * on its own, and reported.  Whether an fsync or a close comes first, it is
+ * told, and another mount of the volume keeps what it owes.
+ *
+ * A record owed by a failed close is the record of its own file only, and an
+ * inode read again takes the chain of the file from it.
  *
  * tests/fat-times-host-test.sh builds and runs it on FAT16 and FAT32.
  * The last line is "fat-times-host-test: ok".
@@ -1424,6 +1428,141 @@ test_nothing_lost(const struct layout *layout)
 	check_number("nothing lost: sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
 }
 
+/* A volume that stops leaves what another mount of it still owes. */
+static void
+test_other_mount_kept(const struct layout *layout)
+{
+	struct mount *stopped;
+	struct mount *kept;
+	struct file *file;
+
+	/* A file is written through a second mount and left open there. */
+	prepare(layout, "kept.txt");
+	stopped = mounted;
+	kept = mount_volume();
+	mounted = kept;
+	file = open_file("kept.txt", 0);
+	now = START + 100;
+	write_file(file, 1000, 1000, 1);
+
+	/* The first mount stops with nothing of its own to lose. */
+	mounted = stopped;
+	stop_clean(layout);
+	check_number("other mount: sync of the stopped one", (uint64_t)fat_filesystem_type.sync(stopped), 0);
+
+	/* The second mount still stores what it owes. */
+	mounted = kept;
+	check_number("other mount: close", close_reporting(file), 0);
+	check_number("other mount: stored size", (uint64_t)stored("kept.txt").st_size, 2000);
+	mounted = stopped;
+	unmount_volume(kept);
+}
+
+/* What a failed close owes is not shown for a neighbour in the same sector. */
+static void
+test_failed_close_neighbour(const struct layout *layout)
+{
+	struct file *file;
+	struct inode *inode;
+
+	/* Two records share the first sector of the root. */
+	prepare(layout, "one.txt");
+	close_file(open_file("two.txt", 1));
+	must("sync", fat_filesystem_type.sync(mounted));
+	unmount_volume(mounted);
+	mounted = mount_volume();
+
+	/* The close of the written one fails. */
+	file = open_file("one.txt", 0);
+	now = START + 100;
+	write_file(file, 1000, 1000, 1);
+	inode = file->f_inode;
+	check_number("neighbour: close", (uint64_t)close_failing(layout, file), EIO);
+	check_number("neighbour: shown size", (uint64_t)shown("two.txt").st_size, 0);
+	check_number("neighbour: holders", held(inode)->references, 0);
+
+	/* What is owed is stored later. */
+	must("sync", fat_filesystem_type.sync(mounted));
+	check_number("neighbour: stored size", (uint64_t)stored("one.txt").st_size, 2000);
+}
+
+/* A file that was empty when its close failed is read again with its chain. */
+static void
+test_failed_close_evict_first_cluster(const struct layout *layout)
+{
+	static uint8_t bytes[1000];
+	struct file *near;
+	struct file *file;
+	struct inode *inode;
+	char name[16];
+	unsigned i;
+
+	/* The files between near.txt and empty.txt fill the first sector of the root. */
+	prepare(layout, "near.txt");
+	for (i = 0; i < 16; i++) {
+		(void)snprintf(name, sizeof(name), "fill%u.txt", i);
+		close_file(open_file(name, 1));
+	}
+	close_file(open_file("empty.txt", 1));
+	must("sync", fat_filesystem_type.sync(mounted));
+
+	/* The record of near.txt waits in the cache and cannot be written. */
+	file = open_file("empty.txt", 0);
+	near = open_file("near.txt", 0);
+	write_file(near, 1000, 1000, 1);
+	write_file(file, 1000, 0, 1);
+	inode = file->f_inode;
+	check_number("evict, chain: near", (uint64_t)close_failing(layout, near), EIO);
+	check_number("evict, chain: close", (uint64_t)close_failing(layout, file), EIO);
+
+	/* The cache gives the memory of the inode away. */
+	check_number("evict, chain: holders", held(inode)->references, 0);
+	held(inode)->inode = NULL;
+	fat_filesystem_type.free_inode(inode);
+
+	/* The inode read again has the chain and the size of the failed close. */
+	file = open_file("empty.txt", 0);
+	check_number("evict, chain: size", (uint64_t)file->f_inode->i_size, 1000);
+	check_number("evict, chain: read", (uint64_t)file->f_ops->pread(file, bytes, sizeof(bytes), 0), sizeof(bytes));
+	close_file(file);
+}
+
+/*
+ * Stops a volume that owes the record of an open file, then closes the file.
+ * The fsync before the close, when asked for, or else the close is told of
+ * the loss.
+ */
+static void
+stop_and_close(const struct layout *layout, int fsync_first)
+{
+	struct file *file;
+
+	prepare(layout, "rec.txt");
+	file = open_file("rec.txt", 0);
+	write_file(file, 1000, 1000, 1);
+	stop_clean(layout);
+
+	/* Whichever comes first is told, and what follows it is not. */
+	if (fsync_first) {
+		check_number("told first: fsync", (uint64_t)file->f_ops->fsync(file), EIO);
+		check_number("told first: close after it", close_reporting(file), 0);
+	} else {
+		check_number("told first: close", close_reporting(file), EIO);
+	}
+
+	check_number("told first: sync", (uint64_t)fat_filesystem_type.sync(mounted), EIO);
+}
+
+/* The fsync or the close that comes first after the stop is told of the loss. */
+static void
+test_told_first(const struct layout *layout)
+{
+	stop_and_close(layout, 1);
+	unmount_volume(mounted);
+	mounted = NULL;
+	stop_and_close(layout, 0);
+}
+
 int
 main(void)
 {
@@ -1460,6 +1599,10 @@ main(void)
 		test_only_sector,
 		test_only_orphan,
 		test_nothing_lost,
+		test_other_mount_kept,
+		test_failed_close_neighbour,
+		test_failed_close_evict_first_cluster,
+		test_told_first,
 	};
 	size_t i;
 	size_t n;

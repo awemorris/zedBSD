@@ -31,7 +31,9 @@
  *
  * A target put back only in the cached sector is written out later, also when
  * a create and an unlink fail in between.  So is the dot-dot record of a moved
- * directory, and the move is taken back.
+ * directory, and the move is taken back.  When that record still cannot be
+ * written while a replaced name has to be put back, the volume stops and
+ * reports the loss once.
  *
  * tests/fat-truncate-host-test.sh builds and runs it on FAT16 and FAT32.
  * The last line is "fat-truncate-host-test: ok".
@@ -1356,6 +1358,66 @@ test_rename_dotdot_later(const struct layout *layout)
 	dotdot_put_back_later(layout, 1);
 }
 
+/*
+ * Moves a directory to another one, over an empty directory there, while a
+ * third write of the dot-dot record fails as well.  The replaced name cannot
+ * be put back, so the volume stops and reports the loss once.
+ */
+static void
+test_rename_dotdot_stops(const struct layout *layout)
+{
+	struct inode_creation_request request;
+	struct componentname from;
+	struct componentname to;
+	struct componentname probe;
+	struct inode *root;
+	struct inode *sub;
+	struct inode *made;
+	uint64_t dots;
+	int error;
+
+	format(layout);
+	mounted = mount_volume();
+	make_directory("olddir");
+	dots = dot_sector(layout);
+	make_directory("sub");
+	root = mounted->m_root;
+	sub = find(mounted, "sub");
+	memset(&request, 0, sizeof(request));
+	request.origin = INODE_CREATION_USER;
+	request.type = INODE_DIR;
+	request.mode = 0755;
+	from = component("olddir");
+	to = component("newdir");
+	probe = component("probe");
+	made = NULL;
+	must("mkdir below", sub->i_op->mkdir(sub, &to, &request, &made));
+	inode_release(made);
+	must("sync", fat_filesystem_type.sync(mounted));
+
+	/*
+	 * The dot-dot record can neither be written nor put back, nor be
+	 * written out when the cache is wanted for the replaced name.
+	 */
+	fail_steps(0, 0, 0);
+	failing_sector = dots;
+	failing_sector_writes = 3;
+	error = root->i_op->rename(root, &from, sub, &to, 0);
+	check_number("dot-dot stops: rename", (uint64_t)error, EIO);
+	check_number("dot-dot stops: injected", injected, 3);
+	fail_steps(0, 0, 0);
+
+	/* The volume takes no more writes, and says once that it lost some. */
+	made = NULL;
+	error = root->i_op->mkdir(root, &probe, &request, &made);
+	check_number("dot-dot stops: mkdir", (uint64_t)error, EROFS);
+	if (made != NULL)
+		inode_release(made);
+	check_number("dot-dot stops: sync", (uint64_t)fat_filesystem_type.sync(mounted), EIO);
+	check_number("dot-dot stops: second sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+	inode_release(sub);
+}
+
 int
 main(void)
 {
@@ -1368,6 +1430,7 @@ main(void)
 		test_rename_put_back_later,
 		test_rename_put_back_then_changes,
 		test_rename_dotdot_later,
+		test_rename_dotdot_stops,
 	};
 	size_t i;
 	size_t n;

@@ -159,6 +159,24 @@ mutate M32 'error = fat_report_loss(state, &state->lost_synced);' 'error = 0;'
 mutate M33 '	/* A stopped volume has nothing left to write. */
 	fat_give_up(state);
 ' ''
+# M34: a volume that stopped gives up what every mount owes.
+mutate M34 'if (!slot->used || slot->mount != mount_state)
+			continue;' 'if (!slot->used)
+			continue;'
+# M35: a record owed by a failed close is taken for any record of its sector.
+mutate M35 '		    slot->directory_lba != lba ||
+		    slot->directory_offset != offset)' '		    slot->directory_lba != lba ||
+		    (0 && slot->directory_offset != offset))'
+# M36: an inode read again does not take the chain a failed close owes.
+mutate M36 '		info->fi_first_cluster = pending->first_cluster;
+' ''
+# M37: an fsync of a stopped volume does not let it give up first.
+mutate M37 '	} else if (mount_state->read_only) {
+		/* Nothing is written; what was lost is told once. */
+		fat_give_up(mount_state);' '	} else if (mount_state->read_only) {'
+# M38: a close on a stopped volume does not let it give up first.
+mutate M38 '			/* Nothing is written; what was lost is told once. */
+			fat_give_up(mount_state);' '			'
 
 echo "fat-times-host-test-mutations: $((n - survived)) of $n killed"
 [ "$survived" -eq 0 ]
