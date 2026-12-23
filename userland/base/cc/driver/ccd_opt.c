@@ -65,6 +65,7 @@ enum flag_action {
 	FLAG_NO_SYSTEM_PREDEFINES,
 	FLAG_KEEP_COMMENTS,
 	FLAG_KEEP_ALL_COMMENTS,
+	FLAG_TRADITIONAL,
 	FLAG_EXPORT_DYNAMIC,
 	FLAG_OPENMP,
 	FLAG_NO_OPENMP,
@@ -309,6 +310,8 @@ static const struct flag_entry flag_table[] = {
 	{ "-undef", FLAG_NO_SYSTEM_PREDEFINES },
 	{ "-C", FLAG_KEEP_COMMENTS },
 	{ "-CC", FLAG_KEEP_ALL_COMMENTS },
+	{ "-traditional", FLAG_TRADITIONAL },
+	{ "-traditional-cpp", FLAG_TRADITIONAL },
 	{ "-rdynamic", FLAG_EXPORT_DYNAMIC },
 	{ "-fopenmp", FLAG_OPENMP },
 	{ "-fno-openmp", FLAG_NO_OPENMP },
@@ -947,7 +950,9 @@ apply_preprocessor_list(
 		{ "-MP", FLAG_DEPENDENCIES_PHONY },
 		{ "-undef", FLAG_NO_SYSTEM_PREDEFINES },
 		{ "-C", FLAG_KEEP_COMMENTS },
-		{ "-CC", FLAG_KEEP_ALL_COMMENTS }
+		{ "-CC", FLAG_KEEP_ALL_COMMENTS },
+		{ "-traditional", FLAG_TRADITIONAL },
+		{ "-traditional-cpp", FLAG_TRADITIONAL }
 	};
 	struct zc_vec words;
 	const char *start;
@@ -1719,6 +1724,9 @@ apply_flag(
 		break;
 	case FLAG_KEEP_ALL_COMMENTS:
 		options->keep_comments = 2;
+		break;
+	case FLAG_TRADITIONAL:
+		options->traditional = 1;
 		break;
 	case FLAG_EXPORT_DYNAMIC:
 		add_operand(options, CCD_OPERAND_LINKER_ARGUMENT, "--export-dynamic", CCD_LANG_BY_SUFFIX);

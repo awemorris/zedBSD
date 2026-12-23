@@ -346,6 +346,15 @@ open_preprocessor(
 	const char **directory;
 	size_t index;
 
+	/* The traditional mode gives whole lines of text, which the front end cannot read as tokens: only -E and the assembler take them. */
+	if (options->traditional != 0 &&
+	    options->mode != CCD_MODE_PREPROCESS &&
+	    language != CCD_LANG_ASM_CPP &&
+	    language != CCD_LANG_PREPROCESSED) {
+		zc_error(diag, NULL, "%s: -traditional is only for -E and for assembler sources", path);
+		return NULL;
+	}
+
 	/* Starts the options for the target, which also fills in the target's predefined macros. */
 	pp_options_init(pp_options, zc_target_for_features(options->target, options->features));
 	ccd_add_feature_macros(pp_options, options->target, options->features);
@@ -383,6 +392,12 @@ open_preprocessor(
 	pp_options->pedantic_errors = options->pedantic_errors;
 	pp_options->has_source_epoch = options->has_source_epoch;
 	pp_options->source_epoch = options->source_epoch;
+
+	/* The traditional mode has no trigraphs, whatever -trigraphs says; a text already preprocessed is read as it is. */
+	if (options->traditional != 0 && language != CCD_LANG_PREPROCESSED) {
+		pp_options->traditional = 1;
+		pp_options->no_trigraphs = 1;
+	}
 
 	/* -undef leaves out the target's and the compiler's macros; -C, -CC, -dD, -dN, -dU and -dI change only the text -E writes, which no later stage reads. */
 	pp_options->no_system_predefines = options->no_system_predefines;

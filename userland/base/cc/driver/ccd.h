@@ -157,6 +157,7 @@ struct ccd_options {
 	int no_line_markers;		/* -P: the preprocessed text has no line markers */
 	int no_system_predefines;	/* -undef: the target's and the compiler's macros are not predefined */
 	int keep_comments;		/* -C (1): the preprocessed text (-E) keeps the comments of its lines of text; -CC (2): also those of the #define lines; no effect without -E */
+	int traditional;		/* -traditional, -traditional-cpp: the preprocessor reads text lines as text, for -E and for a .S; a C source that is compiled is refused, as the compiler reads tokens */
 	int dump_macros;		/* -dM: -E writes the macros defined at the end in place of the text */
 	enum pp_dump dump_directives;	/* -dD, -dN, -dU: -E also writes #define and #undef lines; no effect without -E */
 	int dump_includes;		/* -dI: -E also writes the #include lines; no effect without -E */

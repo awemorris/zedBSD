@@ -3730,6 +3730,47 @@ test_extra_options_end_to_end(void)
 	CHECK(strstr((const char *)plain.data, "sw.c:2:") == NULL);
 	zc_buf_free(&plain);
 
+	/* -traditional and -traditional-cpp read the lines of text as text under -E: the white space stays, a comment joins what is around it, and a quote may be open. */
+	write_file_in_run("extra/tr.c", "#define cat(a,b) a/**/b\nx   y\tcat(o,ne)   don't // z\n");
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -E -P -traditional tr.c > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/out.txt", path);
+	read_text(command, &plain);
+	CHECK_STR((const char *)plain.data, "x   y\tone   don't // z\n");
+	zc_buf_free(&plain);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -std=c99 -trigraphs -E -P -Wp,-traditional-cpp tr.c > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "%s/out.txt", path);
+	read_text(command, &plain);
+	CHECK_STR((const char *)plain.data, "x   y\tone   don't // z\n");
+	zc_buf_free(&plain);
+
+	/* An assembler source is preprocessed so and assembled. */
+	write_file_in_run("extra/tr.S", "#define N(a) a/**/_end\n\t.text\n\t.globl N(tr)\nN(tr):\n\tret\n");
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -traditional-cpp -c tr.S -o sub/tr.o > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+
+	/* The compiler reads tokens, so a C source or a header that is not only preprocessed is refused; one preprocessed already is compiled as ever. */
+	write_file_in_run("extra/trc.c", "int trc;\n");
+	write_file_in_run("extra/trh.h", "int trh;\n");
+	write_file_in_run("extra/tri.i", "int tri;\n");
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -traditional -c trc.c -o sub/trc.o > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 1);
+	snprintf(command, sizeof(command), "%s/err.txt", path);
+	read_text(command, &plain);
+	CHECK(strstr((const char *)plain.data, "trc.c: -traditional is only for -E and for assembler sources") != NULL);
+	zc_buf_free(&plain);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -traditional-cpp trh.h > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 1);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /nonexistent -traditional -c tri.i -o sub/tri.o > out.txt 2> err.txt", path, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+
 	/* -fsyntax-only reports the errors of the language and writes no object, no assembly and no program, but still the rule of -MD. */
 	write_file_in_run("extra/sy.c", "#include \"h.h\"\nint sy(void) { return X; }\n");
 	write_file_in_run("extra/sb.c", "int sb(void) { return undeclared_name; }\n");
