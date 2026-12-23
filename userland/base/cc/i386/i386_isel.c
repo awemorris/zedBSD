@@ -108,6 +108,14 @@ static const cg_reg i386_gpr_scratch[] = {
 };
 
 /*
+ * The registers an asm operand of any register takes when the allocatable ones are all used: the spill scratch registers,
+ * which only hold a value inside one instruction.  They have no byte form.
+ */
+static const cg_reg i386_asm_extra[] = {
+	I386_ESI, I386_EDI, CG_REG_NONE
+};
+
+/*
  * The register classes of code that does not reserve ebx: the general registers only.
  * ebx, esi and edi survive a call; a spilled value is one word, so it takes 4 bytes.
  *
@@ -326,6 +334,16 @@ static void i386_lower_cmpxchg(struct i386_isel *isel, const struct ir_inst *ins
 static void i386_lower_fence(struct i386_isel *isel, const struct ir_inst *inst);
 static cg_reg i386_atomic_work_register(struct i386_isel *isel, const struct cg_operand *memory, cg_reg result);
 static void i386_atomic_load_accumulator(struct i386_isel *isel, const struct cg_operand *memory, unsigned size);
+static cg_reg i386_asm_fixed_register(char letter);
+static cg_reg i386_asm_clobber_register(const char *name);
+static cg_reg i386_asm_first_free(const cg_reg *table, uint64_t avoid);
+static int i386_asm_list_has(const cg_reg *list, cg_reg reg);
+static void i386_asm_add(cg_reg *list, cg_reg reg);
+static int i386_asm_names_ebx(const struct ir_asm *description, const cg_reg *place);
+static int i386_asm_byte_of(const char *text, unsigned number);
+static int i386_asm_needs_byte(const struct ir_asm *description, unsigned number);
+static int i386_asm_choose_registers(struct i386_isel *isel, const struct ir_inst *inst, cg_reg *place);
+static void i386_lower_asm(struct i386_isel *isel, const struct ir_inst *inst);
 
 /*
  * Lowers one IR function into MIR with virtual registers: the calling convention, then each instruction: 0, or -1 after a diagnostic.
@@ -613,6 +631,16 @@ i386_operand_info(
 		info->clobbers = i386_atomic8_clobbers;
 		break;
 
+	case I386_ASM:
+		/* An inline assembly statement reads, writes and destroys the registers its description lists, as a call does. */
+		if (inst->inline_asm == NULL)
+			zc_internal_error(__FILE__, __LINE__, "asm instruction without its description");
+
+		info->implicit_uses = inst->inline_asm->uses;
+		info->implicit_defs = inst->inline_asm->defs;
+		info->clobbers = inst->inline_asm->clobbers;
+		break;
+
 	case I386_LOCK_ARITH:
 		/* The memory is the first operand, the value the second and the operation (AND, OR or XOR) the third. */
 		info->flags[1] = CG_USE;
@@ -827,6 +855,14 @@ i386_count_uses(
 				     number < inst->call->arg_count;
 				     number++)
 					i386_note_use(isel->use_count, &inst->call->args[number].value);
+			}
+
+			/* An asm statement reads its operands. */
+			if (inst->op == IR_ASM && inst->inline_asm != NULL) {
+				for (number = 0;
+				     number < inst->inline_asm->operand_count;
+				     number++)
+					i386_note_use(isel->use_count, &inst->inline_asm->operands[number].value);
 			}
 
 			/* Remembers where the register is defined. */
@@ -1243,6 +1279,10 @@ i386_lower_inst(
 
 	case IR_FENCE:
 		i386_lower_fence(isel, inst);
+		break;
+
+	case IR_ASM:
+		i386_lower_asm(isel, inst);
 		break;
 
 	default:
@@ -3995,4 +4035,568 @@ i386_lower_vaarg(
 	size = i386_va_arg_size(inst->type, inst->agg);
 	i386_emit2(isel, I386_ADD, cg_opd_reg(pointer, 4), cg_opd_imm((int64_t)size, 4));
 	i386_emit2(isel, I386_MOV, list, cg_opd_reg(pointer, 4));
+}
+
+/*
+ * Returns the register a constraint letter names (a, b, c, d, S and D are
+ * eax, ebx, ecx, edx, esi and edi), or CG_REG_NONE for any other letter.
+ *
+ * Values referenced: GCC 14 manual, gcc.gnu.org/onlinedocs/gcc-14.2.0/gcc/
+ * Machine-Constraints.html (the public user documentation, not code), x86
+ * family (a, b, c, d, S and D name the a, b, c, d, si and di registers).
+ * The choice of the other registers is this compiler's own (the allocation
+ * order).
+ */
+static cg_reg
+i386_asm_fixed_register(
+	char letter)
+{
+	cg_reg reg;
+
+	/* Each of the six letters names one register. */
+	switch (letter) {
+	case 'a':
+		reg = I386_EAX;
+		break;
+	case 'b':
+		reg = I386_EBX;
+		break;
+	case 'c':
+		reg = I386_ECX;
+		break;
+	case 'd':
+		reg = I386_EDX;
+		break;
+	case 'S':
+		reg = I386_ESI;
+		break;
+	case 'D':
+		reg = I386_EDI;
+		break;
+	default:
+		reg = CG_REG_NONE;
+		break;
+	}
+
+	/* Succeeded: the register, or none. */
+	return reg;
+}
+
+/* Returns the register a canonical register name of the asm table stands for (its 32-bit name), or CG_REG_NONE. */
+static cg_reg
+i386_asm_clobber_register(
+	const char *name)
+{
+	cg_reg reg;
+
+	/* The registers are compared by their 32-bit names. */
+	for (reg = I386_EAX;
+	     reg <= I386_EDI;
+	     reg++) {
+		if (strcmp(name, i386_register_name(reg, 4)) == 0)
+			return reg;
+	}
+
+	/* Succeeded: the name is no register. */
+	return CG_REG_NONE;
+}
+
+/* Returns the first register of an allocation table that is not in the set avoid (one bit per register), or CG_REG_NONE. */
+static cg_reg
+i386_asm_first_free(
+	const cg_reg *table,
+	uint64_t avoid)
+{
+	unsigned position;
+
+	/* Walks the table in its preference order. */
+	for (position = 0;
+	     table[position] != CG_REG_NONE;
+	     position++) {
+		if (((avoid >> table[position]) & 1U) == 0)
+			return table[position];
+	}
+
+	/* Succeeded: every register of the table is taken. */
+	return CG_REG_NONE;
+}
+
+/* Tells whether a CG_REG_NONE-terminated list holds a register. */
+static int
+i386_asm_list_has(
+	const cg_reg *list,
+	cg_reg reg)
+{
+	unsigned position;
+
+	/* Looks at every entry up to the terminator. */
+	for (position = 0;
+	     list[position] != CG_REG_NONE;
+	     position++) {
+		if (list[position] == reg)
+			return 1;
+	}
+
+	/* Succeeded: the register is not in the list. */
+	return 0;
+}
+
+/* Adds a register to the end of a CG_REG_NONE-terminated list unless it is already there. */
+static void
+i386_asm_add(
+	cg_reg *list,
+	cg_reg reg)
+{
+	unsigned count;
+
+	/* Finds the end, and stops when the register is there already. */
+	for (count = 0;
+	     list[count] != CG_REG_NONE;
+	     count++) {
+		if (list[count] == reg)
+			return;
+	}
+
+	if (count >= CG_ASM_MAX_REGS)
+		zc_internal_error(__FILE__, __LINE__, "asm statement names too many registers");
+
+	/* Appends it; the list stays terminated because the arena is zero-filled. */
+	list[count] = reg;
+	list[count + 1] = CG_REG_NONE;
+}
+
+/* Tells whether a statement puts an operand in ebx or destroys it: 1 or 0. */
+static int
+i386_asm_names_ebx(
+	const struct ir_asm *description,
+	const cg_reg *place)
+{
+	unsigned number;
+
+	for (number = 0;
+	     number < description->operand_count;
+	     number++) {
+		if (place[number] == I386_EBX)
+			return 1;
+	}
+
+	for (number = 0;
+	     number < description->clobber_count;
+	     number++) {
+		if (i386_asm_clobber_register(description->clobbers[number]) == I386_EBX)
+			return 1;
+	}
+
+	/* Succeeded: ebx is left alone. */
+	return 0;
+}
+
+/* Tells whether the template of an extended statement writes operand number with the modifier b: 1 or 0. */
+static int
+i386_asm_byte_of(
+	const char *text,
+	unsigned number)
+{
+	size_t position;
+	unsigned long value;
+	char modifier;
+
+	position = 0;
+	while (text[position] != '\0') {
+		/* Any character but '%' names nothing. */
+		if (text[position] != '%') {
+			position++;
+			continue;
+		}
+
+		/* "%%" is one '%'. */
+		position++;
+		if (text[position] == '%') {
+			position++;
+			continue;
+		}
+
+		/* An optional modifier and the operand number follow. */
+		modifier = '\0';
+		if (text[position] == 'k' || text[position] == 'w' || text[position] == 'b' || text[position] == 'c') {
+			modifier = text[position];
+			position++;
+		}
+
+		value = 0;
+		while (text[position] >= '0' && text[position] <= '9') {
+			value = value * 10 + (unsigned long)(text[position] - '0');
+			position++;
+		}
+
+		if (modifier == 'b' && value == number)
+			return 1;
+	}
+
+	/* Succeeded: no byte of the operand is written. */
+	return 0;
+}
+
+/* Tells whether an operand is accessed as a byte: of one byte, or written with the modifier b: 1 or 0. */
+static int
+i386_asm_needs_byte(
+	const struct ir_asm *description,
+	unsigned number)
+{
+	if (description->operands[number].letter != 'm' && ir_type_size(description->operands[number].type) == 1)
+		return 1;
+
+	if ((description->flags & IR_ASM_BASIC) == 0 && i386_asm_byte_of(description->text, number))
+		return 1;
+
+	/* Succeeded: only the whole register or more is used. */
+	return 0;
+}
+
+/*
+ * Chooses the physical register of every operand of an inline assembly
+ * statement into place, in the order the x86_64 lowering uses: the
+ * registers of the clobbers and the lettered operands are taken first, then
+ * the outputs, the matching inputs and the other inputs take the first
+ * allocatable register that no operand and no clobber uses.  Returns 0, or
+ * -1 after a diagnostic: no register is left, a register operand is wider
+ * than a register, a byte is asked of esi or edi, or position-independent
+ * code would lose ebx.
+ */
+static int
+i386_asm_choose_registers(
+	struct i386_isel *isel,
+	const struct ir_inst *inst,
+	cg_reg *place)
+{
+	const struct ir_asm *description;
+	const struct ir_asm_operand *operand;
+	const cg_reg *table;
+	uint64_t clobber_set;
+	uint64_t output_set;
+	uint64_t input_set;
+	uint64_t chosen_set;
+	cg_reg reg;
+	unsigned number;
+
+	description = inst->inline_asm;
+	table = i386_gpr_allocatable;
+	if (isel->pic)
+		table = i386_gpr_allocatable_pic;
+
+	/* The registers the statement destroys. */
+	clobber_set = 0;
+	for (number = 0;
+	     number < description->clobber_count;
+	     number++) {
+		reg = i386_asm_clobber_register(description->clobbers[number]);
+		if (reg == CG_REG_NONE)
+			zc_internal_error(__FILE__, __LINE__, "asm clobber that names no register");
+
+		clobber_set |= (uint64_t)1 << reg;
+	}
+
+	/* The operands whose letter or register variable names a register; a register holds at most 4 bytes. */
+	output_set = 0;
+	input_set = 0;
+	for (number = 0;
+	     number < description->operand_count;
+	     number++) {
+		operand = &description->operands[number];
+		place[number] = CG_REG_NONE;
+		if (operand->letter == 'm' || operand->letter == 'i' || operand->letter == 'n')
+			continue;
+
+		if (ir_type_size(operand->type) > I386_WORD) {
+			zc_error(isel->diag, &inst->loc, "%s: asm operand %u has %u bytes, more than a register of i386 holds", isel->out->name, number, ir_type_size(operand->type));
+			return -1;
+		}
+
+		place[number] = i386_asm_fixed_register(operand->letter);
+		if (operand->reg != NULL) {
+			reg = i386_asm_clobber_register(operand->reg);
+			if (reg == CG_REG_NONE)
+				zc_internal_error(__FILE__, __LINE__, "asm operand in a register that names no register");
+
+			place[number] = reg;
+		}
+
+		if (place[number] == CG_REG_NONE)
+			continue;
+
+		if (number < description->output_count)
+			output_set |= (uint64_t)1 << place[number];
+		else
+			input_set |= (uint64_t)1 << place[number];
+	}
+
+	/* The outputs that may be in any register take one that nothing else is using. */
+	for (number = 0;
+	     number < description->output_count;
+	     number++) {
+		operand = &description->operands[number];
+		if (operand->letter != 'r' || place[number] != CG_REG_NONE)
+			continue;
+
+		reg = i386_asm_first_free(table, clobber_set | output_set | input_set);
+		if (reg == CG_REG_NONE && !i386_asm_needs_byte(description, number))
+			reg = i386_asm_first_free(i386_asm_extra, clobber_set | output_set | input_set);
+
+		if (reg == CG_REG_NONE) {
+			zc_error(isel->diag, &inst->loc, "%s: no register is left for asm operand %u", isel->out->name, number);
+			return -1;
+		}
+
+		place[number] = reg;
+		output_set |= (uint64_t)1 << reg;
+	}
+
+	/* An input that matches an output is in the register of that output. */
+	for (number = description->output_count;
+	     number < description->operand_count;
+	     number++) {
+		operand = &description->operands[number];
+		if (operand->letter < '0' || operand->letter > '9')
+			continue;
+
+		place[number] = place[operand->letter - '0'];
+		input_set |= (uint64_t)1 << place[number];
+	}
+
+	/* The other inputs and the memory operands take a register that no output, no fixed or matching input and no clobber uses. */
+	chosen_set = 0;
+	for (number = 0;
+	     number < description->operand_count;
+	     number++) {
+		operand = &description->operands[number];
+		if (place[number] != CG_REG_NONE)
+			continue;
+
+		if (operand->letter != 'r' && operand->letter != 'm')
+			continue;
+
+		reg = i386_asm_first_free(table, clobber_set | output_set | input_set | chosen_set);
+		if (reg == CG_REG_NONE && !i386_asm_needs_byte(description, number))
+			reg = i386_asm_first_free(i386_asm_extra, clobber_set | output_set | input_set | chosen_set);
+
+		if (reg == CG_REG_NONE) {
+			zc_error(isel->diag, &inst->loc, "%s: no register is left for asm operand %u", isel->out->name, number);
+			return -1;
+		}
+
+		place[number] = reg;
+		chosen_set |= (uint64_t)1 << reg;
+	}
+
+	/* esi and edi have no byte form. */
+	for (number = 0;
+	     number < description->operand_count;
+	     number++) {
+		operand = &description->operands[number];
+		if (operand->letter == 'm' || (place[number] != I386_ESI && place[number] != I386_EDI))
+			continue;
+
+		if (i386_asm_needs_byte(description, number)) {
+			zc_error(isel->diag, &inst->loc, "%s: asm operand %u is a byte in %s, which has no byte form", isel->out->name, number, i386_register_name(place[number], 4));
+			return -1;
+		}
+	}
+
+	/* Position-independent code keeps the global offset table pointer in ebx all through the function. */
+	if (isel->pic && i386_asm_names_ebx(description, place)) {
+		zc_error(isel->diag, &inst->loc, "%s: an asm statement that uses ebx is not supported in position-independent code, where ebx holds the global offset table pointer", isel->out->name);
+		return -1;
+	}
+
+	/* Succeeded: every operand that needs a register has one. */
+	return 0;
+}
+
+/*
+ * Lowers an inline assembly statement: the inputs are put into their
+ * registers, one I386_ASM instruction stands for the text, and the outputs
+ * are copied into new registers and stored.  Like a call, the values are
+ * all evaluated before any fixed register is written.
+ *
+ * esi is the first scratch register of spill code: a move from a spilled
+ * register reloads it through esi.  So the input that goes to esi is written
+ * last, and the output in esi is copied out first.
+ */
+static void
+i386_lower_asm(
+	struct i386_isel *isel,
+	const struct ir_inst *inst)
+{
+	const struct ir_asm *description;
+	const struct ir_asm_operand *operand;
+	struct cg_asm *result;
+	struct cg_asm_operand *placed;
+	struct cg_inst *machine;
+	struct cg_operand destination;
+	struct cg_operand values[IR_ASM_MAX_OPERANDS];
+	cg_reg place[IR_ASM_MAX_OPERANDS];
+	cg_reg copies[IR_ASM_MAX_OPERANDS];
+	uint64_t clobber_set;
+	uint64_t saved;
+	cg_reg reg;
+	unsigned size;
+	unsigned number;
+	unsigned pass;
+	int status;
+
+	description = inst->inline_asm;
+
+	/* Decides every register first, so that nothing is written when none is left. */
+	status = i386_asm_choose_registers(isel, inst, place);
+	if (status != 0)
+		return;
+
+	/* Evaluates every input, and the address of every memory operand, before a fixed register is written. */
+	for (number = 0;
+	     number < description->operand_count;
+	     number++) {
+		operand = &description->operands[number];
+		values[number] = cg_opd_none();
+		if (operand->letter == 'i' || operand->letter == 'n')
+			continue;
+
+		if (operand->letter == 'm') {
+			values[number] = i386_value(isel, &operand->value, IR_I32);
+			continue;
+		}
+
+		if (number < description->output_count)
+			continue;
+
+		values[number] = i386_value(isel, &operand->value, operand->type);
+	}
+
+	/* Puts the inputs and the addresses of the memory operands in their registers, the one in esi last. */
+	for (pass = 0;
+	     pass < 2;
+	     pass++) {
+		for (number = 0;
+		     number < description->operand_count;
+		     number++) {
+			if (values[number].kind == CG_OPD_NONE)
+				continue;
+
+			if ((place[number] == I386_ESI) != (pass == 1))
+				continue;
+
+			i386_emit2(isel, I386_MOV, cg_opd_reg(place[number], 4), values[number]);
+		}
+	}
+
+	/* Describes the statement for allocation and emission. */
+	result = zc_arena_alloc(isel->arena, sizeof(*result), 8);
+	result->text = description->text;
+	result->is_basic = (description->flags & IR_ASM_BASIC) != 0;
+	result->operand_count = description->operand_count;
+	placed = NULL;
+	if (description->operand_count > 0)
+		placed = zc_arena_alloc(isel->arena, (size_t)description->operand_count * sizeof(*placed), 8);
+
+	result->operands = placed;
+	for (number = 0;
+	     number < description->operand_count;
+	     number++) {
+		operand = &description->operands[number];
+		size = ir_type_size(operand->type);
+		if (operand->letter == 'm') {
+			placed[number].kind = CG_ASM_MEM;
+			placed[number].reg = place[number];
+			placed[number].size = I386_WORD;
+		} else if (operand->letter == 'i' || operand->letter == 'n') {
+			placed[number].kind = CG_ASM_IMM;
+			placed[number].imm = i386_sign_extend(operand->value.u.imm, size);
+		} else {
+			placed[number].kind = CG_ASM_REG;
+			placed[number].reg = place[number];
+			placed[number].size = size;
+		}
+	}
+
+	/* What the statement reads: the registers of the inputs and the addresses of the memory operands. */
+	for (number = 0;
+	     number < description->operand_count;
+	     number++) {
+		if (placed[number].kind == CG_ASM_MEM)
+			i386_asm_add(result->uses, placed[number].reg);
+		else if (placed[number].kind == CG_ASM_REG && number >= description->output_count)
+			i386_asm_add(result->uses, placed[number].reg);
+	}
+
+	/* What it writes: the registers of the outputs. */
+	for (number = 0;
+	     number < description->output_count;
+	     number++) {
+		if (placed[number].kind == CG_ASM_REG)
+			i386_asm_add(result->defs, placed[number].reg);
+	}
+
+	/* What it destroys, by register number. */
+	clobber_set = 0;
+	for (number = 0;
+	     number < description->clobber_count;
+	     number++)
+		clobber_set |= (uint64_t)1 << i386_asm_clobber_register(description->clobbers[number]);
+
+	for (reg = I386_EAX;
+	     reg <= I386_EDI;
+	     reg++) {
+		if (((clobber_set >> reg) & 1U) != 0)
+			i386_asm_add(result->clobbers, reg);
+	}
+
+	machine = i386_append(isel, I386_ASM, 0);
+	machine->inline_asm = result;
+
+	/* Copies the outputs out of their registers, the one in esi first, before anything can reload through it. */
+	for (pass = 0;
+	     pass < 2;
+	     pass++) {
+		for (number = 0;
+		     number < description->output_count;
+		     number++) {
+			if (placed[number].kind != CG_ASM_REG)
+				continue;
+
+			if ((place[number] == I386_ESI) != (pass == 0))
+				continue;
+
+			copies[number] = i386_new_register(isel);
+			i386_emit2(isel, I386_MOV, cg_opd_reg(copies[number], 4), cg_opd_reg(place[number], 4));
+		}
+	}
+
+	/* Stores each output from its copy. */
+	for (number = 0;
+	     number < description->output_count;
+	     number++) {
+		operand = &description->operands[number];
+		if (operand->letter == 'm')
+			continue;
+
+		size = ir_type_size(operand->type);
+		destination = i386_address(isel, &operand->value, 0, size);
+		if (size == 1)
+			i386_store_byte(isel, &destination, cg_opd_reg(copies[number], 4));
+		else
+			i386_emit2(isel, I386_MOV, destination, cg_opd_reg(copies[number], size));
+	}
+
+	/* Allocation does not count a fixed register as used, so the callee-saved registers the statement writes or destroys are recorded here for the prologue. */
+	saved = i386_classes[I386_CLASS_GPR].callee_saved;
+	for (reg = I386_EAX;
+	     reg <= I386_EDI;
+	     reg++) {
+		if (((saved >> reg) & 1U) == 0)
+			continue;
+
+		if (!i386_asm_list_has(result->uses, reg) && !i386_asm_list_has(result->defs, reg) && !i386_asm_list_has(result->clobbers, reg))
+			continue;
+
+		isel->out->used_callee_saved |= (uint64_t)1 << reg;
+	}
 }

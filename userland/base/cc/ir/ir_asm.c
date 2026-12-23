@@ -153,6 +153,48 @@ static const char *const x86_64_fixed_names[] = {
 };
 
 /*
+ * The general registers of i386, with the spellings a clobber may use.  esp
+ * and ebp hold the stack and the frame.  esi and edi are the scratch
+ * registers of spill code, which only lives inside one instruction, so an
+ * asm statement may clobber them; the code generator saves them in the
+ * prologue of a function that does.
+ */
+static const struct ir_asm_spelling i386_spellings[] = {
+	{ "eax", "eax", IR_ASM_FREE },
+	{ "ax", "eax", IR_ASM_FREE },
+	{ "al", "eax", IR_ASM_FREE },
+	{ "ah", "eax", IR_ASM_FREE },
+	{ "ebx", "ebx", IR_ASM_FREE },
+	{ "bx", "ebx", IR_ASM_FREE },
+	{ "bl", "ebx", IR_ASM_FREE },
+	{ "bh", "ebx", IR_ASM_FREE },
+	{ "ecx", "ecx", IR_ASM_FREE },
+	{ "cx", "ecx", IR_ASM_FREE },
+	{ "cl", "ecx", IR_ASM_FREE },
+	{ "ch", "ecx", IR_ASM_FREE },
+	{ "edx", "edx", IR_ASM_FREE },
+	{ "dx", "edx", IR_ASM_FREE },
+	{ "dl", "edx", IR_ASM_FREE },
+	{ "dh", "edx", IR_ASM_FREE },
+	{ "esi", "esi", IR_ASM_FREE },
+	{ "si", "esi", IR_ASM_FREE },
+	{ "edi", "edi", IR_ASM_FREE },
+	{ "di", "edi", IR_ASM_FREE },
+
+	/* The stack pointer and the frame pointer: a clobber cannot name them. */
+	{ "esp", "esp", IR_ASM_RESERVED_STACK },
+	{ "sp", "esp", IR_ASM_RESERVED_STACK },
+	{ "ebp", "ebp", IR_ASM_RESERVED_STACK },
+	{ "bp", "ebp", IR_ASM_RESERVED_STACK },
+	{ NULL, NULL, 0 }
+};
+
+/* The registers the letters a, b, c, d, S and D fix on i386, in the order of the letters. */
+static const char *const i386_fixed_names[] = {
+	"eax", "ebx", "ecx", "edx", "esi", "edi"
+};
+
+/*
  * The registers of RISC-V, by the names of the psABI: the integer registers
  * zero to t6 (x0 to x31) and the floating-point registers ft0 to ft11 (f0
  * to f31).  zero, gp and tp are the compiler's, sp and s0 hold the frame.
@@ -587,6 +629,20 @@ static const struct ir_asm_target x86_64_target = {
 	"IJKLMNOeZ"
 };
 
+static const struct ir_asm_target i386_target = {
+	ZC_ARCH_I386,
+	"rabcdSD",
+	"",
+	"abcdSD",
+	i386_fixed_names,
+	i386_spellings,
+	"kwb",
+	"",
+	"c",
+	"q",
+	"IJKLMNOeZ"
+};
+
 static const struct ir_asm_target riscv64_target = {
 	ZC_ARCH_RISCV64,
 	"r",
@@ -622,9 +678,12 @@ const struct ir_asm_target *
 ir_asm_target_of(
 	enum zc_arch arch)
 {
-	/* x86_64, arm64 and riscv64 have one so far. */
+	/* x86_64, i386, arm64 and riscv64 have one so far. */
 	if (arch == ZC_ARCH_X86_64)
 		return &x86_64_target;
+
+	if (arch == ZC_ARCH_I386)
+		return &i386_target;
 
 	if (arch == ZC_ARCH_ARM64)
 		return &arm64_target;

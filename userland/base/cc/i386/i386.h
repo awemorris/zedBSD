@@ -88,6 +88,8 @@ enum i386_op {
 	I386_ATOMIC8,
 	/* ud2: no operands; the trap of __builtin_trap */
 	I386_UD2,
+	/* An inline assembly statement: no operands; cg_inst.inline_asm describes it. */
+	I386_ASM,
 	I386_OP_LIMIT
 };
 
@@ -486,5 +488,13 @@ void i386_emit_body(const struct cg_func *func, const struct ir_module *module, 
  * Returns the AT&T name of a register accessed with size bytes, without '%'.
  */
 const char *i386_register_name(cg_reg reg, unsigned size);
+
+/*
+ * Writes an inline assembly statement: nothing for an empty text; else a
+ * tab, the text (expanded unless basic: %% is one %, and an optional
+ * modifier k, w, b or c and an operand number write that operand) and a
+ * newline unless the text already ends with one.
+ */
+void i386_emit_asm(const struct cg_asm *inline_asm, struct zc_buf *out);
 
 #endif

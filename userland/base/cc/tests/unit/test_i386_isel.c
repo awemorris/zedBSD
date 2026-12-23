@@ -50,7 +50,7 @@ static const char *const opcode_names[I386_OP_LIMIT] = {
 	"GOT_BASE",
 	"XCHG", "LOCK_XADD", "LOCK_CMPXCHG", "LOCK_CMPXCHG8B", "LOCK_ARITH",
 	"ATOMIC8",
-	"UD2"
+	"UD2", "ASM"
 };
 
 /* The names of the physical registers, indexed by the register number of the target. */
@@ -3788,6 +3788,7 @@ test_operand_info_every_opcode(void)
 	seen[I386_RET_POP]++;
 	seen[I386_LOCK_CMPXCHG8B]++;
 	seen[I386_ATOMIC8]++;
+	seen[I386_ASM]++;
 
 	/* Every opcode has exactly one description. */
 	for (opcode = 1;
@@ -4497,6 +4498,103 @@ test_cmpxchg_486(void)
 	fixture_level = 0;
 }
 
+/* Checks the lowering of inline assembly: the registers of the operands, the order of the moves around esi, and the refusals. */
+static void
+test_lower_asm(void)
+{
+	static const char *const xchg_ir[] = {
+		"func $f global (i32 v1) -> void {",
+		"  slot s0 size 4 align 4 taken",
+		"b0:",
+		"  v2 = slotaddr s0",
+		"  asm \"xchgl %0, %1\" (out r.i32 [v2], in m.void [v1], in 0.i32 1) memory !volatile",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const xchg_expected[] = {
+		"0: MOV v0.4, [%ebp+8].4",
+		"0: JMP b1",
+		"1: LEA v1.4, [s0+0].4",
+		"1: MOV %ecx.4, v0.4",
+		"1: MOV %eax.4, $1",
+		"1: ASM",
+		"1: MOV v2.4, %eax.4",
+		"1: MOV [v1+0].4, v2.4",
+		"1: RET mask=0",
+		NULL
+	};
+	static const char *const string_expected[] = {
+		"0: MOV v0.4, [%ebp+8].4",
+		"0: MOV v1.4, [%ebp+12].4",
+		"0: MOV v2.4, [%ebp+16].4",
+		"0: JMP b1",
+		"1: LEA v3.4, [s0+0].4",
+		"1: LEA v4.4, [s1+0].4",
+		"1: LEA v5.4, [s2+0].4",
+		"1: MOV %edi.4, v0.4",
+		"1: MOV %ecx.4, v2.4",
+		"1: MOV %esi.4, v1.4",
+		"1: ASM",
+		"1: MOV v6.4, %esi.4",
+		"1: MOV v7.4, %edi.4",
+		"1: MOV v8.4, %ecx.4",
+		"1: MOV [v3+0].4, v7.4",
+		"1: MOV [v4+0].4, v6.4",
+		"1: MOV [v5+0].4, v8.4",
+		"1: RET mask=0",
+		NULL
+	};
+	static const char *const string_ir[] = {
+		"func $g global (i32 v1, i32 v2, i32 v3) -> void {",
+		"  slot s0 size 4 align 4 taken",
+		"  slot s1 size 4 align 4 taken",
+		"  slot s2 size 4 align 4 taken",
+		"b0:",
+		"  v4 = slotaddr s0",
+		"  v5 = slotaddr s1",
+		"  v6 = slotaddr s2",
+		"  asm \"rep movsl\" (out D.i32 [v4], out S.i32 [v5], out c.i32 [v6], in 0.i32 v1, in 1.i32 v2, in 2.i32 v3) memory !volatile",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const wide_ir[] = {
+		"func $h global () -> void {",
+		"  slot s0 size 8 align 8 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  asm \"rdtsc\" (out r.i64 [v1]) !volatile",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const byte_ir[] = {
+		"func $k global (i8 v1) -> void {",
+		"b0:",
+		"  asm \"incb %0\" (in S.i8 v1) !volatile",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const ebx_ir[] = {
+		"func $c global () -> void {",
+		"b0:",
+		"  asm \"cpuid\" () clobber(\"ebx\") !volatile",
+		"  ret",
+		"}",
+		NULL
+	};
+
+	expect_function_with("asm exchange", xchg_ir, "f", 0, 0, xchg_expected);
+	expect_function_with("asm string move", string_ir, "g", 0, 0, string_expected);
+	expect_refusal("asm 8-byte register operand", wide_ir, "h", 0, "more than a register of i386 holds");
+	expect_refusal("asm byte in esi", byte_ir, "k", 0, "has no byte form");
+	fixture_pic = 1;
+	expect_refusal("asm ebx in position-independent code", ebx_ir, "c", 0, "uses ebx");
+	fixture_pic = 0;
+}
+
 /* Checks fence all levels: only a sequentially consistent thread fence is an instruction, a locked or of zero into the top of the stack, on every CPU including the 386. */
 static void
 test_fence_all_levels(void)
@@ -4956,8 +5054,7 @@ test_every_ir_opcode_covered(void)
 	for (op = 0;
 	     op <= IR_UNREACHABLE;
 	     op++) {
-		/* Inline assembly is lowered only by x86_64. */
-		excluded = (op == IR_ASM);
+		excluded = 0;
 		switch ((enum ir_op)op) {
 		case IR_FRAMEADDR:
 		case IR_RETADDR:
@@ -10363,6 +10460,7 @@ main(void)
 	test_atomic_rmw_486();
 	test_cmpxchg_486();
 	test_fence_all_levels();
+	test_lower_asm();
 	test_atomic_386_not_selected();
 	test_atomic8_586_isel();
 	test_atomic_pic_ops();

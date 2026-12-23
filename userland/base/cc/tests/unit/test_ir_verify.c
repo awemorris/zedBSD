@@ -2637,7 +2637,7 @@ test_v25_inline_asm(void)
 	CHECK(has_rule(&f, "V25"));
 	fixture_close(&f);
 
-	fixture_open(&f, &zc_target_i386, IR_I32, 0);
+	fixture_open(&f, &zc_target_m68k, IR_I32, 0);
 	inline_asm = ir_asm_new(&f.module, 0, 0);
 	inline_asm->text = "nop";
 	ir_emit_asm(&f.builder, inline_asm, IR_FLAG_VOLATILE);
