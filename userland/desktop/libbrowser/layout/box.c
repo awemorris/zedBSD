@@ -6332,16 +6332,16 @@ box_static_line(
 			pos = block->vertical_inline == 0 ? block->width : block->height;
 	} else if (rtl && !end && count != 0 && fragments[0].level != 0 && first < count) {
 		at = first;
-		if (fragments[at].level == 2) {
-			while (at + 1U < count && fragments[at + 1U].level == 2 && box_static_within(fragments[at + 1U].box, mine, block))
+		if ((fragments[at].level & 1) == 0) {
+			while (at + 1U < count && (fragments[at + 1U].level & 1) == 0 && box_static_within(fragments[at + 1U].box, mine, block))
 				at++;
 		}
 		index = first;
-		while (index > 0 && fragments[index].level == 2 && fragments[index - 1U].level == 2)
+		while (index > 0 && (fragments[index].level & 1) == 0 && (fragments[index - 1U].level & 1) == 0)
 			index--;
-		if (fragments[at].level != 2)
+		if ((fragments[at].level & 1) != 0)
 			end = 1;
-		else if (at + 1U < count && fragments[at + 1U].level == 2)
+		else if (at + 1U < count && (fragments[at + 1U].level & 1) == 0)
 			end = 0;
 		else
 			end = index != 0 || line->after_level != 2;
