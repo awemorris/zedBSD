@@ -161,6 +161,8 @@ struct inline_cutter {
 	 * break, on the next line, rather than going before it.
 	 */
 	int after_break;
+	/* Whether the last strong character since the last forced break is an Arabic letter (bidi), so digits are Arabic numbers. */
+	int after_arabic;
 	struct text_font font;
 	int error;
 };
@@ -293,6 +295,7 @@ static int inline_decoration_add(struct inline_decoration_list *decorations, con
 static int inline_decorations(struct layout_tree *tree, struct layout_box *box, struct layout_line *line, size_t count, const struct inline_align_node *nodes, size_t node_count);
 static void *inline_store_take(struct layout_tree *tree, struct layout_box *box, size_t size, int clear);
 static void inline_cut_text(struct inline_cutter *cutter, struct layout_box *box);
+static int inline_arabic_letter(uint32_t code_point);
 static void inline_add_replaced(struct inline_cutter *cutter, struct layout_box *box);
 static void inline_add_atomic(struct inline_cutter *cutter, struct layout_box *box);
 static int inline_first_baseline(const struct layout_box *box, layout_unit *baseline, int depth);
@@ -1101,6 +1104,18 @@ inline_cut_text(
 		/* Where lines are reordered, a change of class inside the word ends it, and a paired bracket is a word of its own. */
 		if (cutter->bidi) {
 			class = inline_cut_class(box, offset, used, code_point, cutter->word != NULL ? cutter->word_class : INLINE_BIDI_NEUTRAL);
+
+			/*
+			 * After an Arabic letter a European digit is an Arabic number (rule W2): only a common separator between
+			 * two digits joins them, not a plus or minus sign (W4), nor a currency or percent sign (W5).
+			 */
+			if (cutter->after_arabic && class == INLINE_BIDI_NUMBER && inline_bidi_class(code_point) == INLINE_BIDI_NEUTRAL &&
+			    code_point != ',' && code_point != '.' && code_point != ':' && code_point != '/' && code_point != 0x060CU)
+				class = INLINE_BIDI_NEUTRAL;
+			if (class == INLINE_BIDI_LEFT)
+				cutter->after_arabic = 0;
+			else if (class == INLINE_BIDI_RIGHT)
+				cutter->after_arabic = inline_arabic_letter(code_point);
 			if (cutter->word != NULL && !continues && !inside && (class != cutter->word_class || class == INLINE_CUT_BRACKET))
 				inline_flush_word(cutter);
 			if (!continues)
@@ -1518,8 +1533,10 @@ inline_add_piece(
 	piece.space = space;
 	piece.forced_break = forced_break;
 	piece.font = cutter->font;
-	if (forced_break)
+	if (forced_break) {
 		cutter->after_break = 0;
+		cutter->after_arabic = 0;
+	}
 
 	/* A word drawn partly in the fallback face remembers it for the line's height. */
 	if (text != NULL && !space)
@@ -3421,6 +3438,20 @@ inline_place_edges(
 			moved = 1;
 		}
 	}
+}
+
+/*
+ * Whether a right-to-left code point is an Arabic letter (class AL rather than R): one of the Arabic, Syriac and Thaana
+ * blocks, their extensions and the Arabic presentation forms.
+ */
+static int
+inline_arabic_letter(uint32_t code_point)
+{
+	return (code_point >= 0x0600U && code_point <= 0x07BFU) || (code_point >= 0x0860U && code_point <= 0x08FFU) ||
+	    (code_point >= 0xFB50U && code_point <= 0xFDFFU) || (code_point >= 0xFE70U && code_point <= 0xFEFEU) ||
+	    (code_point >= 0x10D00U && code_point <= 0x10D3FU) || (code_point >= 0x10EC0U && code_point <= 0x10EFFU) ||
+	    (code_point >= 0x10F30U && code_point <= 0x10F6FU) || (code_point >= 0x1EC70U && code_point <= 0x1ECBFU) ||
+	    (code_point >= 0x1ED00U && code_point <= 0x1ED4FU) || (code_point >= 0x1EE00U && code_point <= 0x1EEFFU);
 }
 
 /* The bidirectional class of a code point; what no range holds is left-to-right. */
