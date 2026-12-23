@@ -237,7 +237,25 @@ static const char *const stats_names[] = {
 	"layout.style.ahead.forks",
 	"layout.style.ahead.tasks",
 	"layout.style.ahead.locks",
-	"layout.style.ahead.style_differ"
+	"layout.style.ahead.style_differ",
+	"gpu.still.frames.count",
+	"gpu.still.screen.pixels",
+	"gpu.still.rect.pixels",
+	"gpu.still.glyph.pixels",
+	"gpu.still.image.pixels",
+	"gpu.still.layer.pixels",
+	"gpu.still.opaque.pixels",
+	"gpu.still.passes.count",
+	"gpu.still.render.pixels",
+	"gpu.scroll.frames.count",
+	"gpu.scroll.screen.pixels",
+	"gpu.scroll.rect.pixels",
+	"gpu.scroll.glyph.pixels",
+	"gpu.scroll.image.pixels",
+	"gpu.scroll.layer.pixels",
+	"gpu.scroll.opaque.pixels",
+	"gpu.scroll.passes.count",
+	"gpu.scroll.render.pixels"
 };
 
 _Static_assert(sizeof(stats_names) / sizeof(stats_names[0]) == WB_STAT_COUNT, "every counter has a name, in the order of enum wb_stat");

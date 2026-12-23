@@ -67,6 +67,7 @@ struct paint_gpu_image;
 struct paint_gpu_group;
 struct paint_gpu_layers;
 struct paint_gpu_textures;
+struct paint_diagnose;
 
 /*
  * The Vulkan objects of the GPU renderer.
@@ -197,6 +198,15 @@ struct paint_gpu {
 	VkCommandPool pool;
 	VkCommandBuffer command;
 	VkFence fence;
+
+	/*
+	 * The measuring and checking modes the environment asks for (diagnose.h): the state of the counters and the check
+	 * (NULL when neither is on), the way the frame is drawn (PAINT_DRAW_*), and the pipeline of the flat way, which
+	 * writes its color without blending (made only for that way).
+	 */
+	struct paint_diagnose *diagnose;
+	int draw_mode;
+	VkPipeline flat_pipeline;
 
 	/* The Vulkan call that failed last, for the error line. */
 	const char *operation;

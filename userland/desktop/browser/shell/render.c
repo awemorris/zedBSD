@@ -820,6 +820,11 @@ render_gpu(
 	kl_mutex_lock(&render->lock);
 
 	render->fence_wait_us = present->fence_wait_us;
+	render->fence_scroll_us = present->fence_scroll_us;
+	render->fence_scroll_count = present->fence_scroll_count;
+	render->fence_still_us = present->fence_still_us;
+	render->fence_still_count = present->fence_still_count;
+	render->present_copy_bytes = present->copy_bytes;
 	render->shown++;
 	render->shown_width = present->extent.width;
 	render->shown_height = present->extent.height;
