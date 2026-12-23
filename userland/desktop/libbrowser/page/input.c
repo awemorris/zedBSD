@@ -100,6 +100,7 @@ static int input_rendered(const struct layout_tree *tree, const struct dom_node 
 static struct dom_node *input_next(const struct dom_node *node, const struct dom_node *root);
 static int input_link_of(struct page *page, const struct dom_node *node, struct wb_buffer *href, int *found);
 static int input_is_button(const struct dom_node *node);
+static int input_is_link(struct page *page, const struct dom_element *element);
 static int input_link_by_window(struct page *page, const struct dom_node *node, const char *href);
 static int input_link_downloads(struct page *page, const struct dom_node *node);
 static int input_compare_stops(const struct input_stop *left, const struct input_stop *right);
@@ -379,8 +380,8 @@ page_wheel_turn(
 /*
  * Fires a key event of a type (keydown, keyup, keypress) at the focused
  * element, or the body; *canceled says whether a listener canceled its
- * default action.  Enter at a link gets no keypress: the key only
- * follows the link.
+ * default action.  Enter at a focused link gets no keypress: the key
+ * only follows the link (an element inside a link gets one).
  */
 int
 page_key_event(
@@ -390,8 +391,6 @@ page_key_event(
 	int *canceled)
 {
 	struct dom_node *target;
-	struct wb_buffer href;
-	int found;
 	int error;
 
 	/* The focused element, or the body, or the root element. */
@@ -400,18 +399,11 @@ page_key_event(
 	if (target == NULL)
 		return 0;
 
-	/* No keypress for Enter at a link (a target in one that is no form control, nor a summary nearer than the link). */
+	/* No keypress for Enter at a link (the target itself, not an element in one, and no summary nearer than the link). */
 	if (strcmp(type, "keypress") == 0 && strcmp(key->key, "Enter") == 0 &&
-	    (target->type != DOM_ELEMENT || dom_control_kind((const struct dom_element *)target) == DOM_CONTROL_NONE) &&
-	    input_summary_of(target) == NULL) {
-		wb_buffer_init(&href);
-		error = input_link_of(page, target, &href, &found);
-		wb_buffer_release(&href);
-		if (error != 0)
-			return error;
-		if (found)
-			return 0;
-	}
+	    target->type == DOM_ELEMENT && input_is_link(page, (const struct dom_element *)target) &&
+	    input_summary_of(target) == NULL)
+		return 0;
 
 	/* The event, in the window of the target's document. */
 	error = bind_fire_key_event(page_input_window(page, target), target, type, key, canceled);
@@ -1409,15 +1401,15 @@ page_activate_focused(
 		return error;
 	}
 
-	/* The link it is in, if any. */
+	/* Only a link (the focused element itself: an element inside one is not activated) or a button is activated by Enter. */
+	is_button = input_is_button(&element->node);
+	if (!is_button && !input_is_link(page, element))
+		return 0;
+
+	/* The link it is, or the one a button is in. */
 	error = input_link_of(page, &element->node, href, found);
 	if (error != 0)
 		return error;
-
-	/* Only a link or a button is activated by Enter. */
-	is_button = input_is_button(&element->node);
-	if (!*found && !is_button)
-		return 0;
 
 	/* The click, from the keyboard: no place and the main button. */
 	memset(&mouse, 0, sizeof(mouse));
@@ -3375,6 +3367,27 @@ input_is_button(
 
 	/* The form controls are activated as controls (page_activate_control) before this is asked. */
 	return 0;
+}
+
+/* Tells whether an element is itself a link: an HTML <a href> or <area href>, or an SVG <a> with its target. */
+static int
+input_is_link(
+	struct page *page,
+	const struct dom_element *element)
+{
+	struct dom_attribute *attribute;
+	int present;
+
+	/* An HTML <a> or <area> with an href. */
+	if (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_A) || dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_AREA)) {
+		present = input_has_attribute(page, element, "href", &attribute);
+		if (present)
+			return 1;
+	}
+
+	/* An SVG <a> with its target. */
+	present = input_svg_link(page, element, &attribute);
+	return present;
 }
 
 /*

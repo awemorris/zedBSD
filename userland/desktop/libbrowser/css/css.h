@@ -706,6 +706,15 @@ enum css_background_size {
 };
 
 /*
+ * The relative keywords of font-weight, as the declared value's keyword
+ * carries them; a weight keyword is otherwise the weight itself.
+ */
+enum css_font_weight_relative {
+	CSS_FONT_WEIGHT_BOLDER = -1,
+	CSS_FONT_WEIGHT_LIGHTER = -2
+};
+
+/*
  * How many layers of a multiple background are kept; the layers past it
  * are dropped, as a style with that many is far beyond what a page writes.
  */
@@ -866,9 +875,10 @@ struct css_shape {
 	/* circle() and ellipse(): the radii (circle uses the first), or the keyword in radius_keyword. */
 	struct css_length radius[2];
 	int radius_keyword[2];
-	/* The center (x then y): the offset from the start side, or from the end side when at_end. */
+	/* The center (x then y): the offset from the start side, or from the end side when at_end; at_given when "at" wrote it. */
 	struct css_length at[2];
 	int at_end[2];
+	int at_given;
 	/* inset(): top, right, bottom, left; and the rounded corners' radii (top left, top right, bottom right, bottom left; horizontal then vertical). */
 	struct css_length inset[4];
 	int rounded;
@@ -1577,6 +1587,11 @@ struct css_style {
 	 * size), which a change to or from the monospace family rescales.
 	 */
 	float font_size;
+	/*
+	 * The size without the values running transitions show (the after-change size its own transitions go to): what the cascade
+	 * and the animations gave, measured from the parent's after-change size.
+	 */
+	float font_size_target;
 	int font_size_keyword;
 	float font_weight;
 	int font_italic;
@@ -1594,6 +1609,8 @@ struct css_style {
 	struct css_length letter_spacing;
 	/* The spacing added after each word-separator character (pixels, or a percentage of the font size; zero for normal). */
 	struct css_length word_spacing;
+	/* The distance between tab stops: CSS_UNIT_NUMBER (times a space with its spacing) or CSS_UNIT_PX (not negative; inherited). */
+	struct css_length tab_size;
 	int direction;
 	int writing_mode;
 	/* sideways-lr (1) or sideways-rl (2), reported as written; writing_mode is then vertical-lr or vertical-rl. */
@@ -1993,25 +2010,33 @@ void css_engine_counts(const struct css_engine *engine, uint64_t *computed, uint
 uint64_t css_engine_svg_epoch(const struct css_engine *engine);
 void css_engine_set_view_transition(struct css_engine *engine, int active, const struct vm_string *const *types, int count);
 
-/* The properties the table moves (css_motion_channel names them); css_motions_animation_apply's masks have a bit for each. */
+/* The properties the table moves (css_motion_channel names them); css_motions_animation_apply's sets have a bit for each. */
 enum css_motion_kind {
 	CSS_MOTION_TRANSFORM,
 	CSS_MOTION_TRANSLATE,
 	CSS_MOTION_SCALE,
 	CSS_MOTION_CHANNELS
 };
-/* The bit of css_motions_animation_apply's masks for the opacity, which an animation gives apart from those channels. */
-#define CSS_MOTION_OPACITY_MASK (1 << CSS_MOTION_CHANNELS)
-/* The bit of css_motions_animation_apply's masks for a channel css_motion_channel names (each channel has one of its own). */
-uint64_t css_motion_channel_bit(int channel);
+/* The channel of the opacity, which an animation gives apart from those channels. */
+#define CSS_MOTION_OPACITY_CHANNEL CSS_MOTION_CHANNELS
+/* The words of 64 bits of a set of channels: every channel the table moves has a bit of its own. */
+#define CSS_MOTION_MASK_WORDS 2
+/* A set of channels (css_motion_channel's and the opacity's): a channel is the bit channel % 64 of the word channel / 64; all zero is empty. */
+struct css_motion_mask {
+	uint64_t word[CSS_MOTION_MASK_WORDS];
+};
+/* Adds a channel to a set. */
+void css_motion_mask_add(struct css_motion_mask *mask, int channel);
+/* Adds the channels of another set to a set. */
+void css_motion_mask_join(struct css_motion_mask *mask, const struct css_motion_mask *other);
 
 /*
  * The transitions of transform, translate, scale, opacity, flex-grow, flex-shrink, order, the lengths (width, height, their
- * minimums and maximums, margins, paddings, offsets, flex-basis, gaps and stroke-width), the color and the background color, the widths,
- * colors and offset of the border and the outline, z-index, the color of the text decoration and the SVG paints, colors, opacities and
- * miter limit (css/motion.c).  A table of the elements that have one, which the
- * page keeps for as long as its document: css_motions_apply changes a computed style to the value a running transition has
- * now, from the time of the clock the page runs on.
+ * minimums and maximums, margins, paddings, offsets, flex-basis, gaps, stroke-width, line-height, text-indent, letter-spacing and
+ * word-spacing), the color and the background color, the widths, colors and offset of the border and the outline, z-index, the
+ * color of the text decoration, the SVG paints, colors, opacities and miter limit, font-size, font-weight, orphans and widows (css/motion.c).  A
+ * table of the elements that have one, which the page keeps for as long as its document: css_motions_apply changes a computed
+ * style to the value a running transition has now, from the time of the clock the page runs on.
  */
 int css_motions_create(struct css_motions **motions);
 void css_motions_destroy(struct css_motions *motions);
@@ -2069,7 +2094,7 @@ int css_motions_script_find(const struct css_motions *motions, const struct dom_
 /* Ends the changes kept of the properties of a mask (a bit each) of an element, so that their transitions stop (the properties left its transition list). */
 void css_motions_script_cancel(struct css_motions *motions, const struct dom_element *element, int mask);
 /* What an element's animation gives the style being computed: the channels (a bit each) it gives a value, and whether its values change over time. */
-void css_motions_animation_apply(struct css_motions *motions, const struct dom_element *element, int index, uint64_t mask, int moves);
+void css_motions_animation_apply(struct css_motions *motions, const struct dom_element *element, int index, const struct css_motion_mask *mask, int moves);
 /*
  * The animations a script gave an element (Element.animate), at most CSS_SCRIPTED of them in the order of their numbers.  Their clocks
  * are numbered after the animations of the style's names: CSS_ANIMATIONS + the index here.
@@ -2129,6 +2154,8 @@ struct css_record_flag {
  *  - stop: CSS_STOP_*; anything but CSS_STOP_NONE means the style is not to be used
  *  - em_size: the font size the lengths in font-relative units were measured from (0: the style's own, as a style given
  *    from another element's is)
+ *  - font_inherited: the font size the element shows, measured from the size its parent shows, when that is not the size the
+ *    parent goes to (a transition of the parent's runs); 0: the style's own
  */
 struct css_cascade_record {
 	struct css_record_flag flags[CSS_RECORD_FLAGS];
@@ -2138,6 +2165,7 @@ struct css_cascade_record {
 	int container_missed;
 	int stop;
 	float em_size;
+	float font_inherited;
 };
 
 /* What a cascade's parts took, filled in while set (css_engine_set_times, css_lane_set_times): nanoseconds and counts. */

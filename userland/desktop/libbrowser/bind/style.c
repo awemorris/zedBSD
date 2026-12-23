@@ -19,13 +19,14 @@
  * property the style engine knows, by its CSS name and its camel-case
  * name (and "webkit" and "Webkit" ones for the -webkit- names).  A value
  * generally reads back as written, with its whitespace, a display value
- * and selected parsed values put in canonical form.  A shorthand that has longhands of its own (margin,
- * border, outline, flex, grid, text-decoration, place-*, border-radius,
- * columns, list-style and the like) is split into them when it is read,
- * and the longhands are put together again as the shorthand when they are
- * written; any other shorthand (font, background, transition and the
- * like) is kept as it is written.  A new declaration is made each time
- * style is read.
+ * and selected parsed values put in canonical form (the same whether a
+ * setter, the attribute or cssText gives them).  A shorthand that has
+ * longhands of its own (margin, border, outline, flex, grid,
+ * text-decoration, place-*, border-radius, columns, list-style and the
+ * like) is split into them when it is read, and the longhands are put
+ * together again as the shorthand when they are written; any other
+ * shorthand (font, background, transition and the like) is kept as it is
+ * written.  A new declaration is made each time style is read.
  */
 
 #include "bind/internal.h"
@@ -262,6 +263,7 @@ static int style_list_remove_at(struct vm_realm *realm, struct style_list *list,
 static int style_list_collapse(struct vm_realm *realm, struct style_list *list);
 static int style_valid(struct vm_realm *realm, const struct vm_string *name, const struct vm_string *value, int *valid);
 static int style_valid_text(struct vm_realm *realm, const uint16_t *text, size_t length, int *valid);
+static int style_canonical_value(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_decoration_line(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_filter(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
 static int style_canonical_shadow(struct vm_realm *realm, const struct vm_string *name, struct vm_string *value, struct vm_string **out);
@@ -2062,43 +2064,7 @@ style_set(
 	/* A value of whitespace or comments alone is empty, which only a custom property's can be. */
 	if (value->length == 0U && !style_name_starts(name, "--"))
 		goto roots_cleanup;
-	status = style_canonical_overflow(realm, name, value, &value);
-	if (status != 0)
-		goto roots_cleanup;
-	roots[1] = &value->cell;
-	status = style_canonical_display(realm, name, value, &value);
-	if (status != 0)
-		goto roots_cleanup;
-	roots[1] = &value->cell;
-	status = style_canonical_decoration_line(realm, name, value, &value);
-	if (status != 0)
-		goto roots_cleanup;
-	roots[1] = &value->cell;
-	status = style_canonical_grid_empty_lines(realm, name, value, &value);
-	if (status != 0)
-		goto roots_cleanup;
-	roots[1] = &value->cell;
-	status = style_canonical_grid_auto_flow(realm, name, value, &value);
-	if (status != 0)
-		goto roots_cleanup;
-	roots[1] = &value->cell;
-	status = style_canonical_grid_placement(realm, name, value, &value);
-	if (status != 0)
-		goto roots_cleanup;
-	roots[1] = &value->cell;
-	status = style_canonical_flex(realm, name, value, &value);
-	if (status != 0)
-		goto roots_cleanup;
-	roots[1] = &value->cell;
-	status = style_canonical_anchor(realm, name, value, &value);
-	if (status != 0)
-		goto roots_cleanup;
-	roots[1] = &value->cell;
-	status = style_canonical_filter(realm, name, value, &value);
-	if (status != 0)
-		goto roots_cleanup;
-	roots[1] = &value->cell;
-	status = style_canonical_shadow(realm, name, value, &value);
+	status = style_canonical_value(realm, name, value, &value);
 	if (status != 0)
 		goto roots_cleanup;
 	roots[1] = &value->cell;
@@ -2812,6 +2778,55 @@ cleanup:
 
 	/* Succeeded: the caller receives a new view or the original untouched component. */
 	return 0;
+}
+
+/*
+ * Puts a value in the canonical form the style engine gives the
+ * properties it writes so (another property's value, and a custom
+ * property's, as it is); the setters and the declarations read from text
+ * both keep this form.
+ */
+static int
+style_canonical_value(
+	struct vm_realm *realm,
+	const struct vm_string *name,
+	struct vm_string *value,
+	struct vm_string **out)
+{
+	static int (*const steps[])(struct vm_realm *, const struct vm_string *, struct vm_string *, struct vm_string **) = {
+		style_canonical_overflow,
+		style_canonical_display,
+		style_canonical_decoration_line,
+		style_canonical_grid_empty_lines,
+		style_canonical_grid_auto_flow,
+		style_canonical_grid_placement,
+		style_canonical_flex,
+		style_canonical_anchor,
+		style_canonical_filter,
+		style_canonical_shadow,
+	};
+	struct vm_cell *root;
+	size_t index;
+	int status;
+
+	/* A custom property's value is kept as it is written. */
+	*out = value;
+	if (style_name_starts(name, "--"))
+		return 0;
+
+	/* The value made by one step stays alive while the later ones allocate. */
+	root = &value->cell;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	for (index = 0; index < sizeof(steps) / sizeof(steps[0]); index++) {
+		status = steps[index](realm, name, *out, out);
+		if (status != 0)
+			break;
+		root = &(*out)->cell;
+	}
+	vm_heap_remove_root(realm->heap, &root);
+	return status;
 }
 
 /* Puts the valid plain grid-auto-flow keywords in their canonical order. */
@@ -6193,8 +6208,9 @@ style_expansion_important(
 }
 
 /*
- * Appends a declaration, as its longhands when it is a shorthand that can
- * be split (the name and the value are kept alive by the caller).
+ * Appends a declaration read from text, in the canonical form a setter
+ * gives its value, as its longhands when it is a shorthand that can be
+ * split (the name and the value are kept alive by the caller).
  */
 static int
 style_list_append_declaration(
@@ -6206,24 +6222,36 @@ style_list_append_declaration(
 {
 	const struct style_expansion *expansion;
 	struct style_split split;
+	struct vm_cell *root;
 	unsigned at;
 	int ok;
 	int status;
 
-	/* Any other property, or a value that stays whole, is one declaration. */
-	expansion = style_expansion_of(name);
-	if (expansion == NULL)
-		return style_list_append(realm, list, name, value, important);
-	status = style_split_make(realm, expansion, value, &split, &ok);
+	/* The value as a setter keeps it, alive until the list owns it. */
+	status = style_canonical_space(realm, name, value, &value);
 	if (status != 0)
 		return status;
-	if (!ok)
-		return style_list_append(realm, list, name, value, important);
+	root = &value->cell;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	status = style_canonical_value(realm, name, value, &value);
+	root = &value->cell;
 
-	/* Each longhand with the shorthand's priority. */
-	for (at = 0; at < expansion->count && status == 0; at++)
-		status = style_list_append(realm, list, style_split_name(&split, at), style_split_value(&split, at), important);
-	style_split_release(realm, &split);
+	/* Any other property, or a value that stays whole, is one declaration. */
+	expansion = style_expansion_of(name);
+	ok = 0;
+	if (status == 0 && expansion != NULL)
+		status = style_split_make(realm, expansion, value, &split, &ok);
+	if (status == 0 && !ok)
+		status = style_list_append(realm, list, name, value, important);
+	if (status == 0 && ok) {
+		/* Each longhand with the shorthand's priority. */
+		for (at = 0; at < expansion->count && status == 0; at++)
+			status = style_list_append(realm, list, style_split_name(&split, at), style_split_value(&split, at), important);
+		style_split_release(realm, &split);
+	}
+	vm_heap_remove_root(realm->heap, &root);
 	return status;
 }
 

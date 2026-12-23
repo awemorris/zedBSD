@@ -506,6 +506,8 @@ enum css_property {
 	/* The fewest lines of a block left at the end of a fragment (orphans) and at the start of the next (widows). */
 	CSS_PROP_ORPHANS,
 	CSS_PROP_WIDOWS,
+	/* The distance between tab stops: a number of spaces or a length. */
+	CSS_PROP_TAB_SIZE,
 	CSS_PROP_COUNT
 };
 
@@ -594,6 +596,8 @@ struct css_calc_sum {
 	float em;
 	float ex;
 	float rem;
+	float lh;
+	float rlh;
 	float vw;
 	float vh;
 	float vmin;
@@ -639,6 +643,8 @@ struct css_value {
 	struct vm_string *ident;
 	/* The kind's own part, as the kind says. */
 	union {
+		/* CSS_VALUE_NUMBER of z-index or order: the integer, exactly (number holds it only to a float's precision). */
+		int integer;
 		/* CSS_VALUE_URL. */
 		struct vm_string *url;
 		/* CSS_VALUE_GRADIENT: a background image that is a gradient. */
@@ -651,8 +657,8 @@ struct css_value {
 		const struct css_quotes *quotes;
 		/* CSS_VALUE_SHADOWS. */
 		const struct css_shadow_list *shadows;
-		/* CSS_VALUE_FILTERS. */
-		const struct css_filter_list *filters;
+		/* CSS_VALUE_FILTERS (the URLs of a sheet's references are resolved in place). */
+		struct css_filter_list *filters;
 		/* CSS_VALUE_TRANSFORMS. */
 		const struct css_transform_list *transforms;
 		/* CSS_VALUE_INSET. */
@@ -726,6 +732,7 @@ struct css_declared_shape {
 	int radius_keyword[2];
 	struct css_value at[2];
 	int at_end[2];
+	int at_given;
 	struct css_value inset[4];
 	int rounded;
 	struct css_value round[4][2];
@@ -760,7 +767,7 @@ struct css_declared_filter {
 	int kind;
 	struct css_value amount;
 	struct css_declared_shadow shadow;
-	const struct vm_string *url;
+	struct vm_string *url;
 };
 
 /* A declared filter list, kept in the parse's arena (none is an empty list). */
@@ -1210,6 +1217,24 @@ int css_parse_value(struct css_parse *parse, const struct css_token *tokens, siz
 int css_parse_property(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
 int css_parse_color(const struct css_token *tokens, size_t count, uint32_t *color);
 int css_syntax_matches(int syntax, const struct css_token *tokens, size_t count);
+
+/*
+ * What the lengths of a value relative to an element are measured from, all in CSS pixels without the zoom: the element's font
+ * size, the root's, the element's line height and the viewport's size.
+ */
+struct css_custom_metrics {
+	float font_size;
+	float root_font_size;
+	float line_height;
+	float viewport_width;
+	float viewport_height;
+};
+
+/* The most tokens the computed value of a registered custom property takes (css_custom_computed). */
+#define CSS_CUSTOM_COMPUTED_TOKENS 16
+
+int css_custom_computed(int syntax, const struct css_token *in, size_t count, const struct css_custom_metrics *metrics, struct wb_arena *arena,
+    struct css_token *out, size_t *out_count);
 int css_gradient_function(const struct css_token *token);
 int css_gradient_parse(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_gradient **gradient);
 int css_parse_value_as(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);

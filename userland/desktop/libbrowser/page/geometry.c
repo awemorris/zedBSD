@@ -1128,6 +1128,28 @@ page_grid_tracks(
 }
 
 /*
+ * Finds the size a document laid out in a tree scrolls over, in the tree's
+ * pixels: its viewport and the range its scroll limits leave beyond it.
+ */
+static void
+geometry_document_extent(
+	const struct layout_tree *tree,
+	double *width,
+	double *height)
+{
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
+
+	*width = layout_to_px(tree->viewport_width);
+	*height = layout_to_px(tree->viewport_height);
+	page_scroll_limits(tree, *width, *height, &low_x, &high_x, &low_y, &high_y);
+	*width += high_x - low_x;
+	*height += high_y - low_y;
+}
+
+/*
  * Finds the laid-out document dimensions for bind_host.document_size.
  * Refreshes changed layout and reports zero when it cannot be laid out.
  */
@@ -1148,9 +1170,10 @@ page_document_size(
 	if (!laid_out)
 		return;
 
-	/* The viewport's width, and the document's height, in CSS pixels. */
-	*width = layout_to_px(page->layout.viewport_width) / geometry_page_zoom(page);
-	*height = layout_to_px(page->layout.document_height) / geometry_page_zoom(page);
+	/* What the viewport scrolls over (as far as script scrolls it), in CSS pixels. */
+	geometry_document_extent(&page->layout, width, height);
+	*width /= geometry_page_zoom(page);
+	*height /= geometry_page_zoom(page);
 
 	/* Succeeded: both dimensions reflect the current layout. */
 	return;
@@ -1173,6 +1196,13 @@ page_rendering(
 		dom_note_change(&page->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
 	geometry_layout(page);
 	page->rendering = 0;
+
+	/*
+	 * The animations and transitions this update's styles began start at its frame's time, as the frame that resolved them
+	 * shows them first: not one frame later, at the tick of the next.
+	 */
+	if (page->motions != NULL)
+		css_motions_start_pending(page->motions);
 
 	/* The images with loading=lazy that came near the viewport start to load. */
 	page_images_lazy_check(page);
@@ -1638,8 +1668,8 @@ page_scroll_clamp(
 }
 
 /*
- * Finds the laid-out size of a frame's document for bind_host.child_document_size: its viewport's width and the
- * document's height (zero when it cannot be laid out).
+ * Finds the laid-out size of a frame's document for bind_host.child_document_size: what its viewport scrolls over
+ * (zero when it cannot be laid out).
  */
 void
 page_child_document_size(
@@ -1657,8 +1687,9 @@ page_child_document_size(
 	*height = 0.0;
 	if (!geometry_child_tree(context, window, &tree, &viewport_width, &viewport_height, &zoom))
 		return;
-	*width = layout_to_px(tree.viewport_width) / zoom;
-	*height = layout_to_px(tree.document_height) / zoom;
+	geometry_document_extent(&tree, width, height);
+	*width /= zoom;
+	*height /= zoom;
 	layout_release(&tree);
 }
 
@@ -2042,6 +2073,10 @@ geometry_tree_box_layout(
 		if (first == NULL)
 			return 0;
 		found = layout_node_bounds_from(tree, first, node, &rect);
+
+		/* An inline box or a forced break with no piece of its own still has its place on its line. */
+		if (!found && first->node == node && (first->kind == LAYOUT_INLINE || first->kind == LAYOUT_LINE_BREAK))
+			found = layout_node_line_rects(tree, first, node, &rect, 1) > 0;
 		if (!found)
 			return 0;
 	}
@@ -2249,8 +2284,9 @@ geometry_list_row(
 	box->drawn.height = layout_to_px(rect.height);
 	geometry_rect_unscale(&box->drawn, zoom);
 
-	/* A block without borders; an option's text is drawn past its start and a pixel is left below it. */
+	/* A block without borders; an option's text is drawn past its start and a pixel is left below it (its style tells its own). */
 	box->block = 1;
+	box->spacing_styled = 1;
 	if (option) {
 		unit = (double)first->style->zoom_eff / zoom;
 		box->padding_left = (double)(inside ? LAYOUT_LIST_NESTED : LAYOUT_LIST_START) * unit;
@@ -2368,7 +2404,9 @@ geometry_flows(
 
 /*
  * Tells whether a box out of the flow is placed in root or in a box inside
- * it (one placed in the initial containing block or the viewport is not).
+ * it; one placed in the initial containing block counts only for the
+ * document's root (whose overflow the viewport scrolls), and one fixed to
+ * the viewport never does.
  */
 static int
 geometry_placed_inside(
@@ -2377,7 +2415,10 @@ geometry_placed_inside(
 {
 	const struct layout_box *up;
 
-	for (up = layout_containing_box(box); up != NULL; up = up->parent) {
+	up = layout_containing_box(box);
+	if (up == NULL)
+		return root->parent == NULL && !layout_fixed_to_viewport(box);
+	for (; up != NULL; up = up->parent) {
 		if (up == root)
 			return 1;
 	}

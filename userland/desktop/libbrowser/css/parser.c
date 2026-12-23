@@ -149,6 +149,7 @@ static int parser_import(struct parser_state *state, const struct css_token *tok
 static int parser_font_face(struct parser_state *state, const struct css_token *tokens, size_t count);
 static int parser_keyframes(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count);
 static int parser_property(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count, const struct css_media *media);
+static int parser_initial_computed(struct wb_arena *arena, struct css_property_rule *rule);
 static int parser_position_try(struct parser_state *state, const struct css_token *prelude, size_t prelude_count, const struct css_token *body, size_t body_count);
 static int parser_font_descriptor(struct parser_state *state, const struct css_token *name, const struct css_token *tokens, size_t count, struct css_font_face *face);
 static int parser_font_family(struct parser_state *state, const struct css_token *tokens, size_t count, struct vm_string **family);
@@ -786,7 +787,7 @@ css_sheet_rule_count(
 	return sheet->rule_count;
 }
 
-/* Resolves the URL a declaration names (one in each entry of a multiple background's list); one the resolver cannot resolve stays. */
+/* Resolves the URL a declaration names (one in each entry of a multiple background's list or a filter list); one the resolver cannot resolve stays. */
 static int
 parser_resolve_declaration(
 	struct css_declaration *declaration,
@@ -794,6 +795,7 @@ parser_resolve_declaration(
 	void *context)
 {
 	struct css_value *item;
+	struct css_declared_filter *filter;
 	struct vm_string *resolved;
 	size_t entry;
 	int error;
@@ -823,6 +825,21 @@ parser_resolve_declaration(
 				return error;
 			if (error == 0)
 				declaration->value.content->items[entry].text = resolved;
+		}
+		return 0;
+	}
+
+	/* A filter list carries a URL in each reference to an SVG filter. */
+	if (declaration->value.kind == CSS_VALUE_FILTERS && declaration->value.filters != NULL) {
+		for (entry = 0; entry < declaration->value.filters->count; entry++) {
+			filter = &declaration->value.filters->filters[entry];
+			if (filter->kind != CSS_FILTER_URL || filter->url == NULL)
+				continue;
+			error = resolve(context, filter->url, &resolved);
+			if (error == ENOMEM)
+				return error;
+			if (error == 0)
+				filter->url = resolved;
 		}
 		return 0;
 	}
@@ -5008,6 +5025,30 @@ parser_value_independent(
 }
 
 /*
+ * Gives a registration's initial value as its computed value (the tokens in the arena), where it has one that does not depend on the
+ * element: a length relative to the viewport stays as written, for the cascade to compute.  Returns 0, or ENOMEM.
+ */
+static int
+parser_initial_computed(
+	struct wb_arena *arena,
+	struct css_property_rule *rule)
+{
+	struct css_token computed[CSS_CUSTOM_COMPUTED_TOKENS];
+	struct css_token *kept;
+	size_t count;
+
+	if (!css_custom_computed(rule->syntax, rule->initial, rule->initial_count, NULL, arena, computed, &count))
+		return 0;
+	kept = wb_arena_alloc(arena, count * sizeof(*kept));
+	if (kept == NULL)
+		return ENOMEM;
+	memcpy(kept, computed, count * sizeof(*kept));
+	rule->initial = kept;
+	rule->initial_count = count;
+	return 0;
+}
+
+/*
  * Makes a sheet that holds only the registration of a custom property a script asked for (CSS.registerProperty): its name,
  * syntax string, whether it inherits and its initial value (NULL: none).  Returns EINVAL, with no sheet, when the registration
  * is not valid: a name that is no custom property's, a string that is no syntax, or an initial value that the syntax does not
@@ -5087,6 +5128,8 @@ css_sheet_create_property(
 	if (error == 0 && rule->initial_count != 0 && (!css_syntax_matches(rule->syntax, rule->initial, rule->initial_count) ||
 	    !parser_value_independent(rule->initial, rule->initial_count)))
 		error = EINVAL;
+	if (error == 0 && rule->initial_count != 0)
+		error = parser_initial_computed(&made->arena, rule);
 	if (error == 0) {
 		rule->name = css_atom_from_units(heap, name, name_length);
 		if (rule->name == NULL)
@@ -5195,7 +5238,9 @@ parser_property(
 	    !parser_value_independent(rule.initial, rule.initial_count)))
 		return 0;
 
-	/* The registration. */
+	/* The initial value as its computed value; then the registration. */
+	if (rule.initial_count != 0 && parser_initial_computed(&state->sheet->arena, &rule) != 0)
+		return ENOMEM;
 	rule.name = css_atom_from_units(state->heap, name->text, name->length);
 	if (rule.name == NULL)
 		return ENOMEM;

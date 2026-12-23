@@ -42,10 +42,12 @@ main(
 	struct zc_vec inputs;
 	struct zc_vec library_dirs;
 	const struct zc_target *target;
+	const struct zc_target *input_target;
 	const struct lk_input *input;
 	const char *word;
 	size_t index;
 	int status;
+	int explicit_target;
 
 	/* Diagnostics go to the standard error under the program's name. */
 	zc_diag_init(&diag, "ld", stderr);
@@ -56,7 +58,7 @@ main(
 		return 2;
 	}
 
-	/* The target comes from the words --target= and -m, or the CPU this tool runs on; it decides the defaults of the other options. */
+	/* The target comes from the words --target= and -m, else from the first input (below), else the CPU this tool runs on; it decides the defaults of the other options. */
 	target = NULL;
 	for (index = 1; (int)index < argc; index++) {
 		word = argv[index];
@@ -80,6 +82,7 @@ main(
 			}
 		}
 	}
+	explicit_target = target != NULL;
 	if (target == NULL)
 		target = zc_target_default();
 	if (target == NULL) {
@@ -95,6 +98,16 @@ main(
 	if (status == 0 && inputs.count == 0) {
 		usage();
 		status = 2;
+	}
+
+	/* Without --target or -m the first input that names a CPU chooses the target, and the loader it names unless --dynamic-linker gave one. */
+	if (status == 0 && explicit_target == 0) {
+		input_target = lk_inputs_target(inputs.items, inputs.count);
+		if (input_target != NULL && input_target != target) {
+			if (options.interpreter == target->dynamic_linker)
+				options.interpreter = input_target->dynamic_linker;
+			options.target = input_target;
+		}
 	}
 
 	/* Links; the exit status says whether it worked. */

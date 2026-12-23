@@ -119,6 +119,11 @@ struct layout_fragment {
 	size_t source_length;
 	/* Where the fragment's text starts in its text box's text (a word's), or SIZE_MAX (a collapsed space, an edge, an atomic piece). */
 	size_t unit;
+	/*
+	 * How much of the preserved white space that ends a line hangs past its end and is taken off the width (the
+	 * text is width + hang wide, past the right, or past the left in a right-to-left run).
+	 */
+	layout_unit hang;
 };
 
 /*
@@ -288,6 +293,29 @@ struct layout_table_columns {
 	uint32_t count;
 	uint32_t room;
 	int columns;
+};
+
+/*
+ * A side of a border of a table whose borders collapse, as resolved where it is shared: the whole width of
+ * the border that won, and the box whose style's side won it (its style and colour are painted; NULL when
+ * the edge has no border, or a hidden one).
+ */
+struct layout_collapsed_side {
+	layout_unit width;
+	const struct layout_box *from;
+	int from_side;
+};
+
+/*
+ * The borders of a cell, or of the table itself, of a table whose borders collapse (table.c, made with the
+ * box tree): each side as resolved, the widest of the edges it shares along the side (for the table, the
+ * widest along its edge).  The box's border in the layout is half the width (a table has no paddings
+ * then); a cell paints the whole width centred on its border box's edge, on the sides whose bit
+ * (1 << side) is in paints, and the table paints none.
+ */
+struct layout_collapsed {
+	struct layout_collapsed_side side[4];
+	unsigned paints;
 };
 
 struct layout_transition_name;
@@ -623,6 +651,8 @@ struct layout_box {
 	int table_wrapper_height;
 	/* A table's column elements (NULL: none). */
 	struct layout_table_columns *table_columns;
+	/* A table whose borders collapse, or one of its cells: the borders as resolved (NULL otherwise). */
+	struct layout_collapsed *collapsed;
 
 	/*
 	 * While a vertical writing mode's domain is laid out in logical
@@ -1305,6 +1335,7 @@ int layout_inline_clip_shape(const struct layout_tree *tree, const struct layout
 void layout_line_room(const struct layout_tree *tree, layout_unit top, layout_unit bottom, layout_unit width, layout_unit *left, layout_unit *right);
 layout_unit layout_below_float(const struct layout_tree *tree, layout_unit top);
 layout_unit layout_clearance(const struct layout_tree *tree, int clear);
+layout_unit layout_float_floor(const struct layout_tree *tree, int clear);
 layout_unit layout_floats_bottom(const struct layout_tree *tree);
 int layout_shrink_to_fit(struct layout_tree *tree, struct layout_box *box, layout_unit room);
 int layout_max_content(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
@@ -1375,6 +1406,7 @@ int layout_logical_wanted(const struct layout_tree *tree, const struct layout_bo
 int layout_logical(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 int layout_table(struct layout_tree *tree, struct layout_box *box);
 int layout_table_fixed(const struct layout_box *box);
+int layout_table_collapse(struct layout_tree *tree, struct layout_box *box);
 layout_unit layout_flex_content_width(const struct layout_box *box);
 void layout_font_of(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
 void layout_font_language(const struct css_style *style, struct text_font *font);
@@ -1390,6 +1422,7 @@ int layout_inline_split(const struct layout_box *box);
 size_t layout_node_line_rects(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node, struct layout_rect *rects, size_t max);
 const struct layout_box *layout_box_of(const struct layout_tree *tree, const struct dom_node *node);
 void layout_strut(const struct layout_tree *tree, const struct css_style *style, layout_unit *ascent, layout_unit *descent, layout_unit *above);
+layout_unit layout_inline_empty_shift(const struct layout_tree *tree, const struct layout_line *line, const struct layout_box *box, int *edge);
 layout_unit layout_leading_above(layout_unit leading);
 int layout_caret_rect(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_node *node, size_t offset, struct layout_rect *rect);
 int layout_position_at(const struct layout_tree *tree, const struct dom_node *root, layout_unit x, layout_unit y, struct dom_node **node, size_t *offset);

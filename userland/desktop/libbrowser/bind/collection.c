@@ -11,6 +11,7 @@
 
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 /* Native live lists represent direct children, document descendants, owned controls or ordered table rows. */
 enum collection_kind {
@@ -33,6 +34,7 @@ enum collection_kind {
 	COLLECTION_TAG_NAME,
 	COLLECTION_CLASS_NAME,
 	COLLECTION_ELEMENT_NAME,
+	COLLECTION_DOCUMENT_NAMED,
 	COLLECTION_ALL,
 	COLLECTION_STATIC
 };
@@ -94,6 +96,15 @@ static int form_get_own(struct vm_object *object, vm_value key, struct vm_proper
 static int form_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
 static int form_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
 static int form_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
+static int document_named_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
+static int document_named_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
+static int document_named_define(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *handled, int *done);
+static int document_named_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *handled, int *deleted);
+static int document_frame_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int document_named_name(struct dom_document *document, vm_value key, struct vm_string **name);
+static struct bind_window *document_browsing_window(struct dom_document *document);
+static int document_named_order(struct vm_object *object, struct wb_vector *keys, size_t beginning);
+static int document_named_has(struct vm_object *object, vm_value key);
 
 /* No raw realm or Window lifetime participates in collection reachability. */
 static const struct vm_cell_type collection_type = { "html-collection", collection_trace, NULL, 0 };
@@ -115,6 +126,15 @@ const struct vm_native_operations bind_form_native = {
 	form_define,
 	form_delete,
 	collection_prevent_extensions
+};
+
+/* An HTML document's object shows the names of its images, forms, embeds, frames and objects before its prototype's members. */
+const struct vm_native_operations bind_document_named_native = {
+	document_named_get_own,
+	document_named_own_keys,
+	document_named_define,
+	document_named_delete,
+	NULL
 };
 
 /* Length is inherited, leaving named-member visibility to the legacy algorithm. */
@@ -1308,6 +1328,15 @@ collection_matches(
 		if (href == NULL)
 			return 0;
 		return vm_string_equal(href, state->name);
+	}
+
+	/* A document's named members: the elements that answer to the name as an id or a name. */
+	if (state->kind == COLLECTION_DOCUMENT_NAMED) {
+		href = dom_named_key((struct dom_element *)node, 0);
+		if (href != NULL && vm_string_equal(href, state->name))
+			return 1;
+		href = dom_named_key((struct dom_element *)node, 1);
+		return href != NULL && vm_string_equal(href, state->name);
 	}
 
 	/* Ordinary live form ownership can include controls outside the form subtree. */
@@ -3398,5 +3427,396 @@ form_delete(
 
 	/* Succeeded: the own storage decides. */
 	*handled = 0;
+	return 0;
+}
+
+/*
+ * Gives the name a key of a document's object stands for: a string key
+ * itself, an index key its decimal digits (a string made now; a document has
+ * no indices, so they are names).  Reports 1, 0 for a key that is no name (a
+ * symbol, the empty string), or a negative errno.
+ */
+static int
+document_named_name(
+	struct dom_document *document,
+	vm_value key,
+	struct vm_string **name)
+{
+	char digits[10];
+	uint32_t index;
+	size_t start;
+	int indexed;
+
+	/* A string is the name, unless it is empty. */
+	if (vm_value_is_string(key)) {
+		*name = (struct vm_string *)vm_value_as_cell(key);
+		return (*name)->length != 0U;
+	}
+
+	/* An index, in decimal. */
+	indexed = vm_value_is_array_index(key, &index);
+	if (!indexed)
+		return 0;
+	start = sizeof(digits);
+	do {
+		start--;
+		digits[start] = (char)('0' + index % 10U);
+		index /= 10U;
+	} while (index != 0U && start != 0U);
+	*name = vm_string_from_latin1(document->heap, (const unsigned char *)digits + start, sizeof(digits) - start);
+	if (*name == NULL)
+		return -ENOMEM;
+	return 1;
+}
+
+/*
+ * Reports the window a document is shown in, when its frames have browsing
+ * contexts: the document is the one its view shows now, and that window is
+ * not detached.  NULL for a document a factory made, a template's contents, or
+ * a document its window no longer shows.
+ */
+static struct bind_window *
+document_browsing_window(
+	struct dom_document *document)
+{
+	struct bind_window *window;
+
+	/* Its own view, showing it. */
+	if (document->view == NULL)
+		return NULL;
+	window = document->view;
+	if (window->document != document || window->detached || window->realm == NULL)
+		return NULL;
+	return window;
+}
+
+/* Gives what a document's name stands for: the element, its frame's window for an iframe shown in a browsing context, or a live list of several. */
+static int
+document_named_get_own(
+	struct vm_object *object,
+	vm_value key,
+	struct vm_property *property)
+{
+	struct dom_document *document;
+	struct dom_element *element;
+	struct bind_window *window;
+	struct vm_function *getter;
+	struct vm_accessor *accessor;
+	struct vm_object *wrapper;
+	struct vm_property own;
+	struct vm_string *name;
+	struct vm_cell *name_root;
+	unsigned count;
+	int found;
+	int status;
+
+	/* Only a name (a string that is not empty, or an index) that no own property hides. */
+	if (!vm_value_is_cell(object->internal))
+		return 0;
+	found = vm_object_get_own_ordinary(object, key, &own);
+	if (found != 0)
+		return 0;
+	document = (struct dom_document *)vm_value_as_cell(object->internal);
+	found = document_named_name(document, key, &name);
+	if (found <= 0)
+		return found;
+
+	/* The elements that have it: none (or no list to tell) means no property. */
+	status = dom_document_named(document, name, &element, &count);
+	if (status != 0 || count == 0U)
+		return 0;
+	property->holder = object;
+	property->value = &property->temporary;
+	property->attributes = VM_PROPERTY_ENUMERABLE | VM_PROPERTY_CONFIGURABLE | VM_PROPERTY_NAMED;
+
+	/* Several: a live list of them (the name, which may have been made now, stays alive while the list is made). */
+	if (count > 1U) {
+		name_root = &name->cell;
+		status = vm_heap_add_root(document->heap, &name_root);
+		if (status != 0)
+			return -status;
+		status = collection_create(NULL, &document->node, COLLECTION_DOCUMENT_NAMED, name, &wrapper);
+		vm_heap_remove_root(document->heap, &name_root);
+		if (status != 0)
+			return -status;
+		property->temporary = vm_value_cell(wrapper);
+		return 1;
+	}
+
+	/* One iframe of a document shown in a window: its window, which may take a context made now, so an accessor gives it. */
+	window = document_browsing_window(document);
+	if (element->tag == DOM_TAG_IFRAME && window != NULL) {
+		status = js_builtin_function(window->realm, "", 0, document_frame_get, NULL, &getter);
+		if (status != 0)
+			return -status;
+		getter->data = key;
+		accessor = vm_accessor_create(window->realm->heap, vm_value_cell(getter), VM_VALUE_UNDEFINED);
+		if (accessor == NULL)
+			return -ENOMEM;
+		property->temporary = vm_value_cell(accessor);
+		property->attributes |= VM_PROPERTY_ACCESSOR;
+		return 1;
+	}
+
+	/* One other element, or an iframe that has no browsing context: the element. */
+	status = bind_wrap(NULL, &element->node, &property->temporary);
+	if (status != 0)
+		return -status;
+	return 1;
+}
+
+/* The getter of a document's name that stands for one iframe: its window as the caller sees it, the element when it has none. */
+static int
+document_frame_get(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_document *document;
+	struct dom_element *element;
+	struct bind_window *window;
+	struct vm_object *object;
+	struct vm_string *name;
+	unsigned found;
+	int named;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The document the property was read from. */
+	*result = VM_VALUE_UNDEFINED;
+	if (!vm_value_is_object(receiver))
+		return 0;
+	object = (struct vm_object *)vm_value_as_cell(receiver);
+	if (object->native_operations != &bind_document_named_native || !vm_value_is_cell(object->internal))
+		return 0;
+	document = (struct dom_document *)vm_value_as_cell(object->internal);
+
+	/* The name finds its iframe again: the tree may have changed since. */
+	named = document_named_name(document, js_builtin_callee(realm)->data, &name);
+	if (named <= 0)
+		return -named;
+	status = dom_document_named(document, name, &element, &found);
+	if (status != 0 || found != 1U)
+		return 0;
+	window = document_browsing_window(document);
+	if (element->tag != DOM_TAG_IFRAME || window == NULL) {
+		status = bind_wrap(NULL, &element->node, result);
+		return status;
+	}
+
+	/* Its window; the element itself when it shows none. */
+	status = bind_window_frame_view(realm, bind_window_of(realm), window, element, result);
+	if (status != 0)
+		return status;
+	if (*result == VM_VALUE_NULL || *result == VM_VALUE_UNDEFINED)
+		status = bind_wrap(NULL, &element->node, result);
+	return status;
+}
+
+/*
+ * Puts the keys a document's object listed from beginning in the order
+ * other engines give: its names that are indices, then its own string keys
+ * in the order they were added, then its other names.  The own keys the VM
+ * appends later are then the same ones again, which it drops.  Reports 0,
+ * or ENOMEM.
+ */
+static int
+document_named_order(
+	struct vm_object *object,
+	struct wb_vector *keys,
+	size_t beginning)
+{
+	vm_value *ordered;
+	vm_value *shaped;
+	uint32_t *slots;
+	uint32_t *attributes;
+	uint32_t shape_count;
+	uint32_t position;
+	uint32_t index;
+	size_t named_end;
+	size_t total;
+	size_t read;
+	size_t write;
+	vm_value key;
+	int status;
+
+	/* The shape's keys in the order they were added. */
+	named_end = keys->count;
+	shape_count = vm_shape_count(object->shape);
+	shaped = calloc((size_t)shape_count + 1U, sizeof(*shaped));
+	slots = calloc((size_t)shape_count + 1U, sizeof(*slots));
+	attributes = calloc((size_t)shape_count + 1U, sizeof(*attributes));
+	status = ENOMEM;
+	if (shaped == NULL || slots == NULL || attributes == NULL)
+		goto out;
+	vm_shape_keys(object->shape, shaped, slots, attributes);
+
+	/* Its own string keys go after the names. */
+	status = 0;
+	for (index = 0; status == 0 && index < shape_count; index++) {
+		key = shaped[index];
+		if (!vm_value_is_string(key) || vm_key_array_index(key, &position))
+			continue;
+		status = wb_vector_push(keys, &key);
+	}
+	if (status != 0)
+		goto out;
+
+	/* The names that are indices, the own keys, then the other names; nothing here makes a cell, so the keys stay as they are. */
+	total = keys->count - beginning;
+	ordered = malloc((total + 1U) * sizeof(*ordered));
+	status = ENOMEM;
+	if (ordered == NULL)
+		goto out;
+	write = 0;
+	for (read = beginning; read < named_end; read++) {
+		key = ((vm_value *)keys->items)[read];
+		if (bind_legacy_index_key(key, &position))
+			ordered[write++] = key;
+	}
+	for (read = named_end; read < keys->count; read++)
+		ordered[write++] = ((vm_value *)keys->items)[read];
+	for (read = beginning; read < named_end; read++) {
+		key = ((vm_value *)keys->items)[read];
+		if (!bind_legacy_index_key(key, &position))
+			ordered[write++] = key;
+	}
+	memcpy((vm_value *)keys->items + beginning, ordered, total * sizeof(*ordered));
+	free(ordered);
+	status = 0;
+
+out:
+	/* The shape's lists are no longer needed. */
+	free(shaped);
+	free(slots);
+	free(attributes);
+	return status;
+}
+
+/* Lists a document's names in tree order (an element's id, then its name) that no own property hides, the indices first, then its own string keys. */
+static int
+document_named_own_keys(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	struct wb_vector *keys)
+{
+	struct collection_state state;
+	struct dom_document *document;
+	struct dom_node *node;
+	size_t beginning;
+	int status;
+
+	/* The walk of the document's tree that its named list is made by. */
+	if (!vm_value_is_cell(object->internal))
+		return 0;
+	document = (struct dom_document *)vm_value_as_cell(object->internal);
+	if (document->content != DOM_CONTENT_HTML)
+		return 0;
+	beginning = keys->count;
+	memset(&state, 0, sizeof(state));
+	state.root = &document->node;
+	state.kind = COLLECTION_DOCUMENT_NAMED;
+	node = collection_next(&state, NULL);
+	while (node != NULL) {
+		if (node->type == DOM_ELEMENT) {
+			status = form_name_key(heap, object, dom_named_key((struct dom_element *)node, 1), keys);
+			if (status != 0)
+				return status;
+			status = form_name_key(heap, object, dom_named_key((struct dom_element *)node, 0), keys);
+			if (status != 0)
+				return status;
+		}
+		node = collection_next(&state, node);
+	}
+
+	/* Succeeded: in order, before the stored keys the VM appends. */
+	if (keys->count == beginning)
+		return 0;
+	return document_named_order(object, keys, beginning);
+}
+
+/* Tells whether a document answers to a key that no own property hides: 1, 0, or a negative errno. */
+static int
+document_named_has(
+	struct vm_object *object,
+	vm_value key)
+{
+	struct dom_document *document;
+	struct dom_element *element;
+	struct vm_property own;
+	struct vm_string *name;
+	unsigned count;
+	int found;
+	int status;
+
+	/* Only a name that no own property hides. */
+	if (!vm_value_is_cell(object->internal))
+		return 0;
+	found = vm_object_get_own_ordinary(object, key, &own);
+	if (found != 0)
+		return 0;
+	document = (struct dom_document *)vm_value_as_cell(object->internal);
+	found = document_named_name(document, key, &name);
+	if (found <= 0)
+		return found;
+
+	/* An element has it. */
+	status = dom_document_named(document, name, &element, &count);
+	return status == 0 && count != 0U;
+}
+
+/* Refuses a name the document answers to, which no own property hides: the document has no setter. */
+static int
+document_named_define(
+	struct vm_realm *realm,
+	struct vm_object *object,
+	vm_value key,
+	const struct vm_descriptor *descriptor,
+	int *handled,
+	int *done)
+{
+	int found;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(descriptor);
+
+	/* Other keys are ordinary. */
+	*handled = 0;
+	*done = 0;
+	found = document_named_has(object, key);
+	if (found < 0)
+		return -found;
+	if (found)
+		*handled = 1;
+	return 0;
+}
+
+/* Keeps a name the document answers to, which no own property hides: the document has no deleter. */
+static int
+document_named_delete(
+	struct vm_heap *heap,
+	struct vm_object *object,
+	vm_value key,
+	int *handled,
+	int *deleted)
+{
+	int found;
+
+	UNUSED_PARAMETER(heap);
+
+	/* The own storage decides, unless the name is one that stays. */
+	*handled = 0;
+	*deleted = 1;
+	found = document_named_has(object, key);
+	if (found < 0)
+		return -found;
+	if (found) {
+		*handled = 1;
+		*deleted = 0;
+	}
 	return 0;
 }

@@ -836,6 +836,85 @@ dom_select_choose(
 	return changed;
 }
 
+/* Remembers each option's selectedness as the person presses in the list box (option_pressed). */
+void
+dom_select_remember(
+	struct dom_element *select)
+{
+	struct dom_node *node;
+
+	for (node = dom_select_option_next(&select->node, NULL); node != NULL; node = dom_select_option_next(&select->node, node))
+		((struct dom_element *)node)->option_pressed = ((struct dom_element *)node)->option_selected;
+}
+
+/* Tells whether any option's selectedness differs from what dom_select_remember remembered. */
+int
+dom_select_changed_since(
+	struct dom_element *select)
+{
+	struct dom_node *node;
+
+	for (node = dom_select_option_next(&select->node, NULL); node != NULL; node = dom_select_option_next(&select->node, node)) {
+		if (((struct dom_element *)node)->option_selected != ((struct dom_element *)node)->option_pressed)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Changes the selection of a select as a drag from a press in its list box gives it: the enabled options from the
+ * anchor to the end take state, the other enabled ones what they had at the press (keep) or none; a disabled option
+ * keeps what it has.  A select that is not multiple takes the end alone (none when the end is disabled).  The options
+ * whose selectedness changed become dirty.  Returns whether any changed.
+ */
+int
+dom_select_drag(
+	struct dom_element *select,
+	struct dom_element *anchor,
+	struct dom_element *end,
+	int state,
+	int keep)
+{
+	struct dom_node *node;
+	struct dom_element *member;
+	int inside;
+	int starts;
+	int edge;
+	int want;
+	int changed;
+
+	/* A single select: the end alone. */
+	if (dom_attribute_ascii(select, "multiple") == NULL) {
+		anchor = end;
+		state = 1;
+		keep = 0;
+	}
+
+	/* Each member in tree order: inside the range, state; outside, its selectedness at the press or none. */
+	changed = 0;
+	inside = 0;
+	for (node = dom_select_option_next(&select->node, NULL); node != NULL; node = dom_select_option_next(&select->node, node)) {
+		member = (struct dom_element *)node;
+		edge = member == anchor || member == end;
+		starts = edge && !inside;
+		want = keep ? member->option_pressed : 0;
+		if (inside || edge)
+			want = state;
+		if (edge)
+			inside = starts && anchor != end;
+		if (select_disabled(node) || want == member->option_selected)
+			continue;
+		member->option_selected = want;
+		member->option_dirty = 1;
+		changed = 1;
+	}
+
+	/* The list shows the new selection. */
+	if (changed)
+		dom_note_change(&select->node, DOM_CHANGE_STATE, NULL, NULL);
+	return changed;
+}
+
 /* Counts the rows of a list box (dom_select_row_next). */
 long
 dom_select_row_count(

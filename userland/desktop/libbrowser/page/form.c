@@ -35,6 +35,9 @@
 /* The most characters a field takes when maxlength says nothing. */
 #define FORM_LENGTH_MAX		524288U
 
+/* How near the top or the bottom of a list box the pointer of a drag scrolls it, and how far past the pointer it shows (pixels). */
+#define FORM_LIST_BELT 20
+
 /* The editing a key asks of a text control. */
 enum form_edit {
 	FORM_EDIT_NONE,
@@ -79,6 +82,8 @@ static size_t form_step_back(const struct wb_units *units, size_t offset);
 static size_t form_step_on(const struct wb_units *units, size_t offset);
 static size_t form_limit(const struct dom_element *element);
 static struct dom_element *form_default_button(struct dom_element *form, int enabled);
+static int form_blocks_submission(const struct dom_element *element);
+static int form_blocking_fields(struct dom_element *form);
 static int form_disabled(const struct dom_element *element);
 static int form_toggle(struct page *page, struct dom_element *element);
 static const struct dom_node *form_next(const struct dom_node *node, const struct dom_node *root);
@@ -196,6 +201,7 @@ page_activate_control(
 	int field;
 	int disabled;
 	int canceled;
+	int blocking;
 	int error;
 
 	UNUSED_PARAMETER(href);
@@ -247,7 +253,8 @@ page_activate_control(
 
 	/*
 	 * A field submits through its form's default button: that button's click
-	 * is fired, and a form with no such button submits without one.  A
+	 * is fired, and a form with no such button submits without one unless
+	 * it has more than one field that blocks implicit submission.  A
 	 * disabled default button submits nothing.  A checkbox or a radio button
 	 * submits through the first submit button that is not disabled, and
 	 * not without one.
@@ -256,6 +263,12 @@ page_activate_control(
 		submitter = form_default_button(form, !field);
 		if (submitter == NULL && !field)
 			return 0;
+		if (submitter == NULL) {
+			blocking = form_blocking_fields(form);
+			if (blocking > 1)
+				return 0;
+		}
+
 		if (submitter != NULL) {
 			disabled = dom_element_disabled(submitter);
 			if (disabled)
@@ -1328,6 +1341,79 @@ form_default_button(
 	return NULL;
 }
 
+/*
+ * Tells whether an element is a field that blocks implicit submission: a
+ * text-like input or a password field, disabled, read-only or hidden as it
+ * may be.  The date and time inputs, range, color and file do not block,
+ * as in Chromium (though the HTML Standard counts the date and time ones).
+ */
+static int
+form_blocks_submission(
+	const struct dom_element *element)
+{
+	static const char *const others[] = {
+	    "range", "color", "file", "date", "month", "week", "time", "datetime-local", NULL};
+	struct vm_string *type;
+	size_t index;
+	int kind;
+	int same;
+
+	/* Only an input is such a field; a password field always is. */
+	if (element->tag != DOM_TAG_INPUT)
+		return 0;
+	kind = dom_control_kind(element);
+	if (kind == DOM_CONTROL_PASSWORD)
+		return 1;
+	if (kind != DOM_CONTROL_TEXT)
+		return 0;
+
+	/* A text field is one unless its type is one of those drawn as a text field here only. */
+	type = dom_attribute_ascii(element, "type");
+	if (type == NULL)
+		return 1;
+	for (index = 0; others[index] != NULL; index++) {
+		same = form_equal_folded(type, others[index]);
+		if (same)
+			return 0;
+	}
+
+	/* A text-like field. */
+	return 1;
+}
+
+/* Counts the fields a form owns that block implicit submission, up to two (only "more than one" matters). */
+static int
+form_blocking_fields(
+	struct dom_element *form)
+{
+	const struct dom_node *root;
+	const struct dom_node *node;
+	struct dom_element *element;
+	struct dom_element *owner;
+	int blocks;
+	int count;
+
+	/* The tree the form is in (a field outside the form may name it), in tree order. */
+	root = &form->node;
+	while (root->parent != NULL)
+		root = root->parent;
+	count = 0;
+	for (node = root->first_child; node != NULL && count < 2; node = form_next(node, root)) {
+		if (node->type != DOM_ELEMENT)
+			continue;
+		element = (struct dom_element *)node;
+		blocks = form_blocks_submission(element);
+		if (!blocks)
+			continue;
+		owner = dom_form_owner(element);
+		if (owner == form)
+			count++;
+	}
+
+	/* The count, at most two. */
+	return count;
+}
+
 /* Tells whether a control is disabled: its own disabled attribute (fieldsets are not looked at in this pass). */
 static int
 form_disabled(
@@ -1761,7 +1847,8 @@ form_list_reveal(
 /*
  * What the main button's press does in a list box after the focus moved (the default action of mousedown): the option
  * under it is chosen (alone, toggled with Ctrl, or the range from the last chosen with Shift in a multiple select) and
- * its row is scrolled into view.  A change waits for the release, which fires input and change (page_list_box_release).
+ * its row is scrolled into view.  The drag goes on choosing (page_list_box_drag), and the release fires input and
+ * change when the selection differs from the one before the press (page_list_box_release).
  */
 int
 page_list_box_press(
@@ -1774,7 +1861,9 @@ page_list_box_press(
 	struct dom_element *option;
 	int how;
 
-	page->list_changed = NULL;
+	page->list_pressed = NULL;
+	page->list_scrolling = 0;
+	page->list_scroll_due = 0.0;
 	node = page_input_element_at(page, pointer->x, pointer->y, 1);
 	if (node == NULL || !dom_element_is(node, DOM_NS_HTML, DOM_TAG_OPTION))
 		return 0;
@@ -1790,15 +1879,106 @@ page_list_box_press(
 		how = DOM_SELECT_TOGGLE;
 	else if ((pointer->modifiers & BIND_MOD_SHIFT) != 0U)
 		how = DOM_SELECT_RANGE;
-	if (dom_select_choose(select, option, page->list_anchor, how))
-		page->list_changed = select;
+	dom_select_remember(select);
+	(void)dom_select_choose(select, option, page->list_anchor, how);
 	if (how != DOM_SELECT_RANGE || page->list_anchor == NULL || dom_option_select(&page->list_anchor->node) != owner)
 		page->list_anchor = option;
+
+	/* The drag gives the range from the anchor what the press gave the option; a press with Ctrl keeps the others. */
+	page->list_pressed = select;
+	page->list_state = how == DOM_SELECT_TOGGLE ? option->option_selected : 1;
+	page->list_keep = how == DOM_SELECT_TOGGLE;
 	form_list_reveal(page, select, option);
 	return 0;
 }
 
-/* The main button's release after a press changed a list box: input and change, unless mouseup was canceled. */
+/*
+ * The mouse moves with the main button held after a press chose in a list box, and mousemove was not canceled (its
+ * default action): the options from the anchor to the one under the pointer take what the press gave (page_list_box_
+ * press), and once the pointer was over the list box, it scrolls while the pointer is near or past its top or bottom.
+ */
+int
+page_list_box_drag(
+	struct page *page,
+	const struct page_pointer *pointer)
+{
+	struct dom_element *select;
+	struct dom_node *node;
+
+	select = page->list_pressed;
+	if (select == NULL || (pointer->buttons & 1U) == 0U)
+		return 0;
+	if (!dom_is_connected(&select->node) || dom_select_list_rows(select) == 0 || dom_element_disabled(select))
+		return 0;
+	page->list_x = pointer->x;
+	page->list_y = pointer->y;
+	node = page_input_element_at(page, pointer->x, pointer->y, 1);
+	if (node == &select->node)
+		page->list_scrolling = 1;
+	if (node != NULL && dom_element_is(node, DOM_NS_HTML, DOM_TAG_OPTION) && dom_option_select(node) == &select->node) {
+		page->list_scrolling = 1;
+		if (page->list_anchor != NULL && dom_option_select(&page->list_anchor->node) == &select->node)
+			(void)dom_select_drag(select, page->list_anchor, (struct dom_element *)node, page->list_state, page->list_keep);
+	}
+	if (page->list_scrolling && page->list_scroll_due == 0.0)
+		page->list_scroll_due = page->now + PAGE_LIST_SCROLL_MS;
+	return 0;
+}
+
+/*
+ * A step of a drag's scroll of a list box (list_scroll_due came): the list box scrolls by as much as it takes to show
+ * the point FORM_LIST_BELT pixels past the pointer, when the pointer is within that of the top or the bottom of its
+ * border box or past it.  The next step is due when it moved; one that cannot move waits for the pointer's next move.
+ */
+int
+page_list_box_scroll(
+	struct page *page)
+{
+	struct dom_element *select;
+	struct layout_tree *tree;
+	const struct layout_box *box;
+	layout_unit left;
+	layout_unit top;
+	layout_unit content_x;
+	layout_unit content_y;
+	layout_unit x;
+	layout_unit y;
+	layout_unit belt;
+	layout_unit low;
+	layout_unit high;
+	layout_unit delta;
+
+	page->list_scroll_due = 0.0;
+	select = page->list_pressed;
+	if (select == NULL || !page->list_scrolling || (page->pointers[0].buttons & 1U) == 0U)
+		return 0;
+	if (!page_frame_tree(page, select->node.document, &tree, &left, &top))
+		return 0;
+	box = layout_box_of(tree, &select->node);
+	if (box == NULL || box->control != DOM_CONTROL_SELECT || !page_box_content_origin(tree, box, &select->node, &content_x, &content_y))
+		return 0;
+	x = (layout_unit)page->list_x * LAYOUT_UNIT - left;
+	y = (layout_unit)page->list_y * LAYOUT_UNIT - top;
+	if (!layout_point_into(box, &x, &y))
+		return 0;
+
+	/* The point past the pointer, from the padding box's top or bottom (as the pointer is from the border box's). */
+	y -= content_y;
+	belt = layout_from_px((float)FORM_LIST_BELT);
+	low = -box->padding[CSS_TOP];
+	high = box->height + box->padding[CSS_BOTTOM];
+	delta = 0;
+	if (y < low - box->border[CSS_TOP] + belt && y - belt < low)
+		delta = y - belt - low;
+	else if (y > high + box->border[CSS_BOTTOM] - belt && y + belt + LAYOUT_UNIT > high)
+		delta = y + belt + LAYOUT_UNIT - high;
+	if (delta == 0 || !page_scroll_move(page, &select->node, 0.0, (double)layout_to_px(delta), NULL))
+		return 0;
+	page->list_scroll_due = page->now + PAGE_LIST_SCROLL_MS;
+	return 0;
+}
+
+/* The main button's release after a press chose in a list box: input and change when the selection differs from the one before the press, unless mouseup was canceled. */
 int
 page_list_box_release(
 	struct page *page,
@@ -1808,9 +1988,11 @@ page_list_box_release(
 	int ignored;
 	int error;
 
-	select = page->list_changed;
-	page->list_changed = NULL;
-	if (select == NULL || canceled || !dom_is_connected(&select->node))
+	select = page->list_pressed;
+	page->list_pressed = NULL;
+	page->list_scrolling = 0;
+	page->list_scroll_due = 0.0;
+	if (select == NULL || canceled || !dom_is_connected(&select->node) || !dom_select_changed_since(select))
 		return 0;
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&select);
 	if (error != 0)

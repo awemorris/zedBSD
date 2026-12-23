@@ -40,11 +40,11 @@ static const struct canvas_keyword canvas_font_sizes[] = {
 	{ NULL, 0 }
 };
 
-/* The keywords before the size that set the weight (a number is one too). */
+/* The keywords before the size that set the weight (a number is one too); bolder and lighter go from the normal weight. */
 static const struct canvas_keyword canvas_font_weights[] = {
 	{ "bold", 700 },
 	{ "bolder", 700 },
-	{ "lighter", 300 },
+	{ "lighter", 100 },
 	{ NULL, 0 }
 };
 

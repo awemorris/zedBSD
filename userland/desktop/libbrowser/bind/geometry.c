@@ -106,13 +106,15 @@ static void geometry_rects_union(const struct bind_rect *parts, size_t lines, st
 static int geometry_target(struct bind_window *window, struct dom_element *anchor, const double *part, struct bind_box *box);
 static void geometry_reveal(struct bind_window *window, struct dom_element *element, int block_align, int inline_align);
 static void geometry_element_scroll(struct bind_window *window, struct dom_element *element, double x, int given_x, double y, int given_y);
+static double geometry_element_zoom(struct bind_window *window, struct dom_element *element);
 static int geometry_is_root(const struct bind_window *window, const struct dom_element *element);
 static void geometry_scroll(const struct bind_window *window, double *x, double *y);
 static double geometry_round(double value);
 static int geometry_measure_zoomed(int part, int root);
-static int geometry_position(struct bind_window *window, struct dom_element *element, int *position);
+static int geometry_position(struct bind_window *window, struct dom_element *element, int *position, int *declared, int *contents);
 static int geometry_offset_parent(struct bind_window *window, struct dom_element *element, struct dom_element **parent);
 static int geometry_fixed_container(struct bind_window *window, struct dom_element *element, int *contains);
+static int geometry_zoom_differs(struct bind_window *window, struct dom_element *ancestor, double zoom);
 static int geometry_offset(struct vm_realm *realm, vm_value this_value, int top, vm_value *result);
 static int geometry_scroll_arguments(struct vm_realm *realm, const vm_value *args, unsigned count, double *x, double *y, int *given_x, int *given_y);
 static void geometry_scroll_move(struct bind_window *window, double x, double y);
@@ -774,7 +776,7 @@ bind_scroll_position_set(
 		geometry_scroll_move(window, geometry_finite(position), scroll_y);
 		return 0;
 	}
-	geometry_element_scroll(window, element, position, 1, 0.0, 0);
+	geometry_element_scroll(window, element, position * geometry_element_zoom(window, element), 1, 0.0, 0);
 
 	/* Succeeded: the content is scrolled. */
 	return 0;
@@ -859,7 +861,7 @@ bind_scroll_top_set(
 	/* The root scrolls with the document; another element's content scrolls where it can. */
 	root = geometry_is_root(window, element);
 	if (!root) {
-		geometry_element_scroll(window, element, 0.0, 0, position, 1);
+		geometry_element_scroll(window, element, 0.0, 0, position * geometry_element_zoom(window, element), 1);
 		return 0;
 	}
 
@@ -1051,6 +1053,7 @@ bind_element_scroll_to(
 {
 	struct bind_window *window;
 	struct dom_element *element;
+	double zoom;
 	double x;
 	double y;
 	int given_x;
@@ -1071,7 +1074,8 @@ bind_element_scroll_to(
 	/* The root scrolls with the document; another element's content scrolls where it can. */
 	root = geometry_is_root(window, element);
 	if (!root) {
-		geometry_element_scroll(window, element, x, given_x, y, given_y);
+		zoom = geometry_element_zoom(window, element);
+		geometry_element_scroll(window, element, x * zoom, given_x, y * zoom, given_y);
 		return 0;
 	}
 
@@ -1094,6 +1098,7 @@ bind_element_scroll_by(
 {
 	struct bind_window *window;
 	struct dom_element *element;
+	double zoom;
 	double x;
 	double y;
 	int given_x;
@@ -1114,7 +1119,8 @@ bind_element_scroll_by(
 	/* The root scrolls with the document; another element's content scrolls where it can. */
 	root = geometry_is_root(window, element);
 	if (!root) {
-		geometry_element_scroll(window, element, element->scroll_x + x, given_x, element->scroll_y + y, given_y);
+		zoom = geometry_element_zoom(window, element);
+		geometry_element_scroll(window, element, element->scroll_x + x * zoom, given_x, element->scroll_y + y * zoom, given_y);
 		return 0;
 	}
 
@@ -1569,7 +1575,7 @@ geometry_measure(
 
 	/*
 	 * A zoomed element reports its box in its own pixels, as other browsers do: the measure is divided by the zoom it is
-	 * under besides its document's.  What the root takes from the viewport or the document, and the scroll positions, stay.
+	 * under besides its document's.  What the root takes from the viewport or the document stays.
 	 */
 	if (found && box.zoom > 0.0 && box.zoom != 1.0 && geometry_measure_zoomed(part, root))
 		value /= box.zoom;
@@ -1579,7 +1585,7 @@ geometry_measure(
 	return 0;
 }
 
-/* Tells whether a measure of an element is of its own box, so under its zoom (not the viewport's or a scroll position). */
+/* Tells whether a measure of an element is of its own box, so under its zoom (not the viewport's or the document's). */
 static int
 geometry_measure_zoomed(
 	int part,
@@ -1590,10 +1596,9 @@ geometry_measure_zoomed(
 	case GEOMETRY_CLIENT_HEIGHT:
 	case GEOMETRY_SCROLL_WIDTH:
 	case GEOMETRY_SCROLL_HEIGHT:
-		return !root;
 	case GEOMETRY_SCROLL_TOP:
 	case GEOMETRY_SCROLL_LEFT:
-		return 0;
+		return !root;
 	default:
 		return 1;
 	}
@@ -1700,7 +1705,7 @@ bind_element_layer_origin(
 	/* The element and then its ancestors. */
 	*found = 0;
 	for (walk = &element->node; walk != NULL && walk->type == DOM_ELEMENT; walk = dom_flat_parent(walk)) {
-		error = geometry_position(window, (struct dom_element *)walk, &position);
+		error = geometry_position(window, (struct dom_element *)walk, &position, NULL, NULL);
 		if (error != 0)
 			return error;
 		if (position == CSS_POSITION_STATIC)
@@ -1789,6 +1794,22 @@ geometry_element_scroll(
 	element->scroll_y = next_y;
 	dom_note_change(&element->node, DOM_CHANGE_SCROLL, NULL, NULL);
 	(void)bind_note_scroll(&element->node, 0);
+}
+
+/*
+ * Finds the zoom an element is under besides its document's (1 without a box): a scroll position the page gives in the
+ * element's own pixels is this many times the document's CSS pixels the element keeps it in.
+ */
+static double
+geometry_element_zoom(
+	struct bind_window *window,
+	struct dom_element *element)
+{
+	struct bind_box box;
+
+	if (!geometry_box(window, element, &box) || !(box.zoom > 0.0))
+		return 1.0;
+	return box.zoom;
 }
 
 /* Finds how far the document is scrolled, in CSS pixels (0 when the host does not say). */
@@ -2138,13 +2159,18 @@ geometry_style_of(
 
 /*
  * Finds an element's computed position (static when the host cannot say:
- * an element outside the document).
+ * an element outside the document), as positioned when the layout makes
+ * it a containing block.  Unless NULL, declared is its position property
+ * as computed, and contents tells whether it has no box of its own
+ * (display: contents).
  */
 static int
 geometry_position(
 	struct bind_window *window,
 	struct dom_element *element,
-	int *position)
+	int *position,
+	int *declared,
+	int *contents)
 {
 	struct css_style *style;
 	struct bind_box box;
@@ -2152,6 +2178,10 @@ geometry_position(
 
 	/* Static until the host says. */
 	*position = CSS_POSITION_STATIC;
+	if (declared != NULL)
+		*declared = CSS_POSITION_STATIC;
+	if (contents != NULL)
+		*contents = 0;
 
 	/* The element's style (on the heap: it is large). */
 	style = malloc(sizeof(*style));
@@ -2160,6 +2190,10 @@ geometry_position(
 	error = geometry_style_of(window, element, style);
 	if (error == 0) {
 		*position = style->position;
+		if (declared != NULL)
+			*declared = style->position;
+		if (contents != NULL)
+			*contents = style->display == CSS_DISPLAY_CONTENTS;
 
 		/* An element the layout makes the containing block of fixed boxes (a transform, a filter, containment) is as good as positioned here. */
 		if (*position == CSS_POSITION_STATIC && css_style_contains_fixed(style, geometry_is_root(window, element)) && geometry_box(window, element, &box) && box.contains_fixed)
@@ -2206,11 +2240,32 @@ geometry_fixed_container(
 	return error;
 }
 
+/* Tells whether an ancestor's box is under another whole zoom than zoom (an ancestor without a box, or a zoom not known, is not). */
+static int
+geometry_zoom_differs(
+	struct bind_window *window,
+	struct dom_element *ancestor,
+	double zoom)
+{
+	struct bind_box box;
+	int found;
+
+	if (zoom <= 0.0)
+		return 0;
+	found = geometry_box(window, ancestor, &box);
+	if (!found || box.device_zoom <= 0.0)
+		return 0;
+	return box.device_zoom != zoom;
+}
+
 /*
  * Finds an element's offset parent (CSSOM View): none for the root, the
  * body, an element without a box or a fixed one; otherwise its nearest
- * ancestor that is positioned, the body, or a td, th or table element of
- * static position.
+ * ancestor with a box of its own that is positioned, the body, or, when
+ * the element's own position is static, a td, th or table element.  As
+ * in the other engines (an extension of WebKit, not
+ * in CSSOM View), the search also stops at the nearest ancestor whose box
+ * is under another zoom than the element's, a fixed element's included.
  */
 static int
 geometry_offset_parent(
@@ -2222,6 +2277,8 @@ geometry_offset_parent(
 	struct dom_node *walk;
 	struct bind_box box;
 	int position;
+	int declared;
+	int contents;
 	int found;
 	int root;
 	int body;
@@ -2243,13 +2300,19 @@ geometry_offset_parent(
 		return 0;
 
 	/* Nor a fixed one. */
-	error = geometry_position(window, element, &position);
+	error = geometry_position(window, element, &position, &declared, NULL);
 	if (error != 0)
 		return error;
 	if (position == CSS_POSITION_FIXED) {
 		/* Unless an ancestor the layout makes the containing block of fixed boxes holds what is fixed inside it. */
 		for (walk = dom_flat_parent(&element->node); walk != NULL && walk->type == DOM_ELEMENT; walk = dom_flat_parent(walk)) {
 			ancestor = (struct dom_element *)walk;
+
+			/* Or one under another zoom comes first. */
+			if (geometry_zoom_differs(window, ancestor, box.device_zoom)) {
+				*parent = ancestor;
+				return 0;
+			}
 			error = geometry_fixed_container(window, ancestor, &stops);
 			if (error != 0)
 				return error;
@@ -2264,9 +2327,13 @@ geometry_offset_parent(
 	/* The nearest ancestor that is one. */
 	for (walk = dom_flat_parent(&element->node); walk != NULL && walk->type == DOM_ELEMENT; walk = dom_flat_parent(walk)) {
 		ancestor = (struct dom_element *)walk;
-		error = geometry_position(window, ancestor, &position);
+		error = geometry_position(window, ancestor, &position, NULL, &contents);
 		if (error != 0)
 			return error;
+
+		/* Not one without a box of its own: the other engines walk the boxes. */
+		if (contents)
+			continue;
 
 		/* A positioned one. */
 		if (position != CSS_POSITION_STATIC) {
@@ -2274,9 +2341,22 @@ geometry_offset_parent(
 			return 0;
 		}
 
-		/* The body, a table cell or a table. */
-		stops = geometry_stops_offset(walk);
+		/* The body. */
+		body = dom_element_is(walk, DOM_NS_HTML, DOM_TAG_BODY);
+		if (body) {
+			*parent = ancestor;
+			return 0;
+		}
+
+		/* A table cell or a table, for an element whose own position is static (not one positioned by what makes it a containing block). */
+		stops = declared == CSS_POSITION_STATIC && geometry_stops_offset(walk);
 		if (stops) {
+			*parent = ancestor;
+			return 0;
+		}
+
+		/* One under another zoom. */
+		if (geometry_zoom_differs(window, ancestor, box.device_zoom)) {
 			*parent = ancestor;
 			return 0;
 		}
@@ -2467,12 +2547,12 @@ geometry_finite(
 	return value;
 }
 
-/* Tells whether a static ancestor is an offset parent: the body, a td, a th or a table element. */
+/* Tells whether a static ancestor is the offset parent of an element of static position: a td, a th or a table element. */
 static int
 geometry_stops_offset(
 	const struct dom_node *node)
 {
-	static const int tags[] = { DOM_TAG_BODY, DOM_TAG_TD, DOM_TAG_TH, DOM_TAG_TABLE };
+	static const int tags[] = { DOM_TAG_TD, DOM_TAG_TH, DOM_TAG_TABLE };
 	size_t index;
 	int is;
 
@@ -2724,6 +2804,53 @@ bind_scroll_watch(
 	}
 }
 
+/*
+ * Asks the next rendering update of a select's window to show the row of its first chosen option when it is a list box (a
+ * script chose an option of it: the layout it waits for is done then, once).  A failure for memory loses that scroll only.
+ */
+void
+bind_list_reveal_later(
+	struct dom_element *select)
+{
+	struct bind_window *window;
+
+	window = select->node.document != NULL ? select->node.document->view : NULL;
+	if (window == NULL || window->detached || window->document != select->node.document)
+		return;
+	if (geometry_scroll_add(window, &select->node, BIND_SCROLL_REVEAL) == 0)
+		(void)bind_rendering_request(window);
+}
+
+/*
+ * Scrolls a list box so that the row of its first chosen option is wholly shown, as little as it takes; its document does not
+ * move.  The boxes are in the pixels of the zoom the list box is under, its scroll position in its own.
+ */
+static void
+geometry_list_reveal(
+	struct bind_window *window,
+	struct dom_element *select)
+{
+	struct dom_node *option;
+	struct bind_box port;
+	struct bind_box box;
+	double dy;
+
+	if (dom_select_list_rows(select) == 0)
+		return;
+	for (option = dom_select_option_next(&select->node, NULL); option != NULL; option = dom_select_option_next(&select->node, option)) {
+		if (((struct dom_element *)option)->option_selected)
+			break;
+	}
+	if (option == NULL || !geometry_box(window, select, &port) || !port.scrolls || !geometry_box(window, (struct dom_element *)option, &box))
+		return;
+	dy = geometry_align_distance(ALIGN_NEAREST, port.scroll_flip_y, box.y, box.y + box.height, port.y + port.border_top,
+	    port.y + port.height - port.border_bottom);
+	if (port.zoom > 0.0)
+		dy /= port.zoom;
+	if (dy != 0.0)
+		geometry_element_scroll(window, select, select->scroll_x, 0, select->scroll_y + dy, 1);
+}
+
 /* Marks the targets of the scroll events that wait. */
 void
 bind_scroll_trace(
@@ -2759,6 +2886,20 @@ bind_scroll_steps(
 
 	if (window->scroll_pending.count == 0 || window->detached)
 		return 0;
+
+	/* The list boxes to show a row of scroll first (a connected one is the document's, which holds it); their events join the rest. */
+	index = 0;
+	while (index < window->scroll_pending.count) {
+		item = wb_vector_at(&window->scroll_pending, index);
+		if (item->kind != BIND_SCROLL_REVEAL) {
+			index++;
+			continue;
+		}
+		kept = *item;
+		geometry_scroll_remove(window, index);
+		if (kept.target->document == window->document && dom_is_connected(kept.target))
+			geometry_list_reveal(window, (struct dom_element *)kept.target);
+	}
 
 	/* The ones to fire leave the list; a settling one stays. */
 	wb_vector_init(&taken, sizeof(struct bind_scroll_pending));

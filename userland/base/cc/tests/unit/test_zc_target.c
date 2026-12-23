@@ -232,9 +232,24 @@ test_long_double_64(void)
 		CHECK_U64(variant->align[type], zc_target_x86_64.align[type]);
 	}
 	CHECK_U64(variant->arch, ZC_ARCH_X86_64);
-	CHECK_U64(variant->elf_machine, zc_target_x86_64.elf_machine);
 	CHECK(strcmp(variant->name, zc_target_x86_64.name) == 0);
+	CHECK_U64(variant->char_is_signed, zc_target_x86_64.char_is_signed);
+	CHECK_U64(variant->wchar_type, zc_target_x86_64.wchar_type);
+	CHECK_U64(variant->wchar_is_signed, zc_target_x86_64.wchar_is_signed);
+	CHECK_U64(variant->max_align, zc_target_x86_64.max_align);
+	CHECK_U64(variant->elf_machine, zc_target_x86_64.elf_machine);
+	CHECK_U64(variant->elf_flags, zc_target_x86_64.elf_flags);
+	CHECK_U64(variant->page_size, zc_target_x86_64.page_size);
+	CHECK_U64(variant->static_base, zc_target_x86_64.static_base);
+	CHECK(strcmp(variant->dynamic_linker, zc_target_x86_64.dynamic_linker) == 0);
+	CHECK(variant->runtime_functions == zc_target_x86_64.runtime_functions);
+	CHECK_U64(variant->elf_class, zc_target_x86_64.elf_class);
+	CHECK_U64(variant->big_endian, zc_target_x86_64.big_endian);
+	CHECK_U64(variant->rel_objects, zc_target_x86_64.rel_objects);
+	CHECK_U64(variant->size_type, zc_target_x86_64.size_type);
+	CHECK_U64(variant->default_features, zc_target_x86_64.default_features);
 	CHECK_U64(variant->allowed_features, zc_target_x86_64.allowed_features);
+	CHECK_U64(variant->atomic_align_to_size, zc_target_x86_64.atomic_align_to_size);
 
 	/* The lookups return the table of x86_64, never the variant. */
 	CHECK(zc_target_find("x86_64") == &zc_target_x86_64);

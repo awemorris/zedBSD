@@ -4751,8 +4751,11 @@ box_fix_children(
 			has_inline = 1;
 	}
 
-	/* The parts of tables, and the anonymous table boxes they need. */
+	/* The parts of tables, and the anonymous table boxes they need; a table whose borders collapse resolves them. */
 	error = box_table_fix(tree, box);
+	if (error == 0 && (box->style->display == CSS_DISPLAY_TABLE || box->style->display == CSS_DISPLAY_INLINE_TABLE) &&
+	    box->style->border_collapse)
+		error = layout_table_collapse(tree, box);
 	if (error != 0)
 		return error;
 
@@ -5468,6 +5471,7 @@ box_anonymous_style(
 	style->text_indent = parent->text_indent;
 	style->letter_spacing = parent->letter_spacing;
 	style->word_spacing = parent->word_spacing;
+	style->tab_size = parent->tab_size;
 	style->direction = parent->direction;
 	style->writing_mode = parent->writing_mode;
 	style->writing_sideways = parent->writing_sideways;

@@ -22,9 +22,11 @@
  * cascade gives it, inheriting from the element's.
  */
 
+#include "base/os-file.h"
 #include "base/thread.h"
 #include "bind/internal.h"
 #include "css/css.h"
+#include "net/net.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -255,6 +257,7 @@ enum computed_property {
 	COMPUTED_WILL_CHANGE,
 	COMPUTED_ORPHANS,
 	COMPUTED_WIDOWS,
+	COMPUTED_TAB_SIZE,
 
 	/* The flow-relative properties, six families of four (inline-start, inline-end, block-start, block-end): margin, padding, inset, border width, style and color. */
 	COMPUTED_LOGICAL_FIRST,
@@ -421,7 +424,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "white-space-collapse", "collapse" },
 	{ "-webkit-line-clamp", "none" },
 	{ "text-size-adjust", "auto" },
-	{ "tab-size", "8" },
 	{ "hyphens", "manual" },
 	{ "font-variant", "normal" },
 	{ "font-stretch", "100%" },
@@ -635,6 +637,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "break-inside", COMPUTED_BREAK_INSIDE },
 	{ "orphans", COMPUTED_ORPHANS },
 	{ "widows", COMPUTED_WIDOWS },
+	{ "tab-size", COMPUTED_TAB_SIZE },
 	{ "flex-direction", COMPUTED_FLEX_DIRECTION },
 	{ "flex-wrap", COMPUTED_FLEX_WRAP },
 	{ "flex-grow", COMPUTED_FLEX_GROW },
@@ -3123,8 +3126,9 @@ cleanup:
 
 /*
  * Writes a property's resolved value: the used value of the sizes, the
- * margins and the paddings of an element with a box, and the computed
- * value of the others.
+ * margins and the paddings of an element with a box (a row a control draws
+ * for an element keeps the margins and paddings of its style), and the
+ * computed value of the others.
  */
 static int
 computed_write_used(
@@ -3176,35 +3180,35 @@ computed_write_used(
 		value = box->inset[property - COMPUTED_TOP];
 		break;
 	case COMPUTED_MARGIN_TOP:
-		has_used = found;
+		has_used = found && !box->spacing_styled;
 		value = box->margin_top;
 		break;
 	case COMPUTED_MARGIN_RIGHT:
-		has_used = found;
+		has_used = found && !box->spacing_styled;
 		value = box->margin_right;
 		break;
 	case COMPUTED_MARGIN_BOTTOM:
-		has_used = found;
+		has_used = found && !box->spacing_styled;
 		value = box->margin_bottom;
 		break;
 	case COMPUTED_MARGIN_LEFT:
-		has_used = found;
+		has_used = found && !box->spacing_styled;
 		value = box->margin_left;
 		break;
 	case COMPUTED_PADDING_TOP:
-		has_used = found;
+		has_used = found && !box->spacing_styled;
 		value = box->padding_top;
 		break;
 	case COMPUTED_PADDING_RIGHT:
-		has_used = found;
+		has_used = found && !box->spacing_styled;
 		value = box->padding_right;
 		break;
 	case COMPUTED_PADDING_BOTTOM:
-		has_used = found;
+		has_used = found && !box->spacing_styled;
 		value = box->padding_bottom;
 		break;
 	case COMPUTED_PADDING_LEFT:
-		has_used = found;
+		has_used = found && !box->spacing_styled;
 		value = box->padding_left;
 		break;
 	default:
@@ -4354,6 +4358,9 @@ computed_write_keyword(
 	case COMPUTED_WIDOWS:
 		error = computed_number((double)style->widows, out);
 		break;
+	case COMPUTED_TAB_SIZE:
+		error = computed_length(&style->tab_size, out);
+		break;
 	case COMPUTED_COLUMN_WIDTH:
 		if (style->multicol_width <= 0.0f)
 			error = computed_ascii("auto", out);
@@ -5348,7 +5355,7 @@ computed_mask_entry(
 
 /*
  * Writes shape-outside or clip-path: none, a reference box, a gradient, or a basic shape with the components that
- * stand for the defaults left out (the closest-side radii, the center, the box omitted names, corners of no radius).
+ * stand for the defaults left out (the closest-side radii, a center not written, the box omitted names, corners of no radius).
  */
 static int
 computed_shape_outside(
@@ -5492,7 +5499,7 @@ computed_shape_polygon(
 	return computed_ascii(")", out);
 }
 
-/* Writes circle() or ellipse(): the radii unless both are closest-side, then "at" and the center unless it is the middle. */
+/* Writes circle() or ellipse(): the radii unless both are closest-side, then "at" and the center when the value wrote one. */
 static int
 computed_shape_circle(
 	const struct css_shape *shape,
@@ -5500,7 +5507,6 @@ computed_shape_circle(
 {
 	struct css_length center[2];
 	int radii;
-	int middle;
 	int error;
 
 	/* The function's name. */
@@ -5531,17 +5537,10 @@ computed_shape_circle(
 			return error;
 	}
 
-	/* The center, as percentages from the left and the top. */
-	computed_shape_center(shape, 0, &center[0]);
-	computed_shape_center(shape, 1, &center[1]);
-	middle = 1;
-	if (center[0].unit != CSS_UNIT_PERCENT || center[0].value != 50.0f || center[0].offset != 0.0f)
-		middle = 0;
-	if (center[1].unit != CSS_UNIT_PERCENT || center[1].value != 50.0f || center[1].offset != 0.0f)
-		middle = 0;
-
-	/* "at" and the center, after a space when a radius came before it. */
-	if (!middle) {
+	/* "at" and the center, as offsets from the left and the top, after a space when a radius came before it. */
+	if (shape->at_given) {
+		computed_shape_center(shape, 0, &center[0]);
+		computed_shape_center(shape, 1, &center[1]);
 		if (radii) {
 			error = computed_ascii(" ", out);
 			if (error != 0)
@@ -5774,22 +5773,41 @@ computed_length_same(
 	return 1;
 }
 
-/* Writes a URL as url("...") (background-image). */
+/* Writes a URL as url("...") (background-image); a local file's path, which a local page's URLs resolve to, as its file: URL. */
 static int
 computed_write_url(
 	const struct vm_string *url,
 	struct wb_units *out)
 {
+	struct wb_buffer text;
+	struct wb_buffer location;
 	int error;
 
+	/* The file: URL of a path (ENOMEM fails; a URL is not one). */
+	wb_buffer_init(&text);
+	wb_buffer_init(&location);
+	error = vm_string_to_utf8(url, &text);
+	if (error == 0 && wb_os_path_is_absolute(wb_buffer_string(&text)))
+		error = net_url_from_file_path(wb_buffer_string(&text), &location);
+	if (error != ENOMEM)
+		error = 0;
+
 	/* The function around the quoted URL. */
-	error = computed_ascii("url(", out);
-	if (error != 0)
-		return error;
-	error = computed_write_url_quoted(url, out);
-	if (error != 0)
-		return error;
-	error = computed_ascii(")", out);
+	if (error == 0)
+		error = computed_ascii("url(", out);
+	if (error == 0 && location.length != 0) {
+		error = computed_ascii("\"", out);
+		if (error == 0)
+			error = wb_utf8_to_units((const unsigned char *)location.data, location.length, out);
+		if (error == 0)
+			error = computed_ascii("\"", out);
+	} else if (error == 0) {
+		error = computed_write_url_quoted(url, out);
+	}
+	if (error == 0)
+		error = computed_ascii(")", out);
+	wb_buffer_release(&text);
+	wb_buffer_release(&location);
 	return error;
 }
 

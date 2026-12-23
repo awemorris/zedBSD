@@ -73,6 +73,8 @@ static int bounds_wbr_between(struct bounds_memo *memo, const struct layout_box 
 static void bounds_line_end(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, struct layout_rect *rect);
 static void bounds_list(struct layout_rect *rects, size_t max, size_t *count, const struct layout_rect *rect);
 static void bounds_empty_place(struct bounds_memo *memo, const struct layout_box *box, struct layout_rect *rects, size_t max, size_t *count);
+static layout_unit bounds_empty_shift(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, const struct layout_box *box);
+static void bounds_break_place(const struct layout_tree *tree, const struct layout_box *box, struct layout_rect *rects, size_t max, size_t *count);
 
 /*
  * Finds a node's rectangle in layout units from the document's top left.
@@ -431,6 +433,10 @@ layout_node_line_rects(
 	int wbr;
 	int unit;
 
+	/* A <wbr>'s own box is only a chance to break, with no place of its own. */
+	if (box != NULL && box->node == node && box->kind == LAYOUT_INLINE && bounds_is_wbr(box))
+		return 0;
+
 	/* An inline box that holds blocks lists the pieces of its lines and a rectangle for each run of its blocks. */
 	count = 0;
 	memset(&memo, 0, sizeof(memo));
@@ -464,6 +470,10 @@ layout_node_line_rects(
 	/* An inline box with nothing on its lines (empty, or holding only floats and positioned boxes) still has its place. */
 	if (count == 0 && box != NULL && box->kind == LAYOUT_INLINE && box->node == node)
 		bounds_empty_place(&memo, box, rects, max, &count);
+
+	/* A forced break's own box is the break that ends its line. */
+	if (count == 0 && box != NULL && box->kind == LAYOUT_LINE_BREAK && box->node == node)
+		bounds_break_place(tree, box, rects, max, &count);
 
 	/* Succeeded: the rectangles of the lines. */
 	return count;
@@ -569,10 +579,78 @@ bounds_empty_place(
 		return;
 	}
 	layout_strut(memo->tree, box->style, &ascent, &descent, &above);
-	rect.x = left + at_line->left + at->x + (end ? at->width : 0);
-	rect.y = top + at_line->y + at_line->baseline + at->shift - ascent;
+	rect.x = left + at_line->left + at->x;
+	if (end != (holder->style->direction == CSS_DIRECTION_RTL))
+		rect.x += at->width;
+	rect.y = top + at_line->y + at_line->baseline + bounds_empty_shift(memo->tree, holder, at_line, box) - ascent;
 	rect.height = ascent + descent;
 	bounds_put(memo->tree, holder, at_line, box, &rect, rects, max, count);
+}
+
+/*
+ * Finds how far an inline box with no piece on a line has its baseline below the line's (negative: above): where the
+ * nearest box around it whose text or edges the line holds stands, moved by the vertical-align of each box between as
+ * the line put them (one at the line's top or bottom goes by the line), and by their relative offsets.
+ */
+static layout_unit
+bounds_empty_shift(
+	const struct layout_tree *tree,
+	const struct layout_box *block,
+	const struct layout_line *line,
+	const struct layout_box *box)
+{
+	const struct layout_fragment *fragment;
+	const struct layout_box *up;
+	layout_unit shift;
+	layout_unit dx;
+	layout_unit dy;
+	size_t item;
+	int edge;
+
+	/* The fragments' shifts hold the relative offsets of the boxes around them: those of the boxes between are added. */
+	layout_inline_offset(box, block, &dx, &shift);
+	for (up = box; up != NULL && up != block && up->kind == LAYOUT_INLINE; up = up->parent) {
+		for (item = 0; item < line->fragment_count; item++) {
+			fragment = &line->fragments[item];
+			if (fragment->box != NULL && (fragment->box == up || (fragment->box->kind == LAYOUT_TEXT && fragment->box->parent == up))) {
+				layout_inline_offset(up, block, &dx, &dy);
+				return shift + fragment->shift - dy;
+			}
+		}
+		shift += layout_inline_empty_shift(tree, line, up, &edge);
+		if (edge)
+			break;
+	}
+	return shift;
+}
+
+/* Lists the rectangle of a forced break's box: that of the break ending the line it ends (bounds_line_end). */
+static void
+bounds_break_place(
+	const struct layout_tree *tree,
+	const struct layout_box *box,
+	struct layout_rect *rects,
+	size_t max,
+	size_t *count)
+{
+	const struct layout_box *holder;
+	struct layout_rect rect;
+	size_t index;
+
+	/* The block whose lines it ends. */
+	for (holder = box->parent; holder != NULL && holder->kind == LAYOUT_INLINE; holder = holder->parent)
+		;
+	if (holder == NULL || !holder->children_inline)
+		return;
+
+	/* The line it ends. */
+	for (index = 0; index < holder->line_count; index++) {
+		if (holder->lines[index].break_box != box)
+			continue;
+		bounds_line_end(tree, holder, &holder->lines[index], &rect);
+		bounds_list(rects, max, count, &rect);
+		return;
+	}
 }
 
 /*

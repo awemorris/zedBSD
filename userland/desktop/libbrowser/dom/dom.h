@@ -502,6 +502,8 @@ struct dom_element {
 	/* Option selectedness separates script-owned state from its clean default attribute. */
 	int option_selected;
 	int option_dirty;
+	/* The selectedness when the person last pressed in its list box, which a drag gives back and the release compares with. */
+	int option_pressed;
 	/* The current nearest select is traced and reconciled immediately after tree mutations. */
 	struct dom_node *option_select;
 	/* Table, section and row roots retain their distinct SameObject live wrappers; a map keeps its areas in cells_collection. */
@@ -833,6 +835,22 @@ struct dom_document {
 	size_t id_used;
 	uint32_t ids_generation;
 	int ids_valid;
+	/* The HTML img, form, embed, iframe and object elements the document answers to by a name (dom_named_key), in tree order, as of named_list_generation (a named_generation, lookup.c). */
+	struct dom_element **named;
+	size_t named_count;
+	size_t named_capacity;
+	uint32_t named_list_generation;
+	int named_valid;
+	/* The names of those elements by their hash, made with the list (lookup.c): each used slot gives an element of the list and which of its names (dom_named_key) has the hash. */
+	struct dom_named_slot *named_slots;
+	size_t named_slot_capacity;
+	size_t named_slot_used;
+	/* Grows when which elements the document answers to by a name, or where, may change: a subtree that goes in or out holds one, a child not known goes in or out, a name or id of such an element changes, or the whole document changes. */
+	uint32_t named_generation;
+	/* Set, and never cleared, once an element that has such a name went into the document's tree (an HTML document only). */
+	int named_seen;
+	/* The native view that shows those names as the document's own properties; the binding gives it, and it is put on the document's object once named_seen is set (lookup.c). */
+	const struct vm_native_operations *named_operations;
 	/* The elements of any namespace by their id, the first in tree order kept, as of any_ids_generation (a tree_generation; lookup.c): what a url(#id) names. */
 	struct dom_id_slot *any_ids;
 	size_t any_id_capacity;
@@ -901,6 +919,18 @@ struct dom_id_slot {
 };
 
 /*
+ * A slot of a document's table of the names it answers to: the hash of a
+ * name, and the position of its element in the document's list of them
+ * times two, plus which name it is (0 for the name, 1 for the id); an entry
+ * of DOM_NAMED_EMPTY is a free slot.
+ */
+#define DOM_NAMED_EMPTY	UINT32_MAX
+struct dom_named_slot {
+	uint32_t hash;
+	uint32_t entry;
+};
+
+/*
  * A walk over the HTML iframe and object elements of a document in shadow-including tree
  * order.  It reads the document's list of them while the tree is not
  * changed, and follows the live links, as a walk of the tree does, from the
@@ -939,11 +969,15 @@ void dom_removal_release(struct dom_document *document);
 struct dom_element *dom_embedder_first(struct dom_embedder_cursor *cursor, struct dom_document *document);
 struct dom_element *dom_embedder_next(struct dom_embedder_cursor *cursor);
 int dom_document_named_id(struct dom_document *document, const struct vm_string *name, struct dom_element **element);
-/* What dom_lookup_affected_by finds in a subtree: an HTML iframe or object, an element with an id. */
+/* What dom_lookup_affected_by finds in a subtree: an HTML iframe or object, an element with an id, an element a document answers to by a name. */
 #define DOM_LOOKUP_EMBEDDER	0x1U
 #define DOM_LOOKUP_ID		0x2U
+#define DOM_LOOKUP_NAMED	0x4U
 unsigned dom_lookup_affected_by(const struct dom_node *root);
 void dom_lookup_inserted(struct dom_document *document, struct dom_node *child);
+struct vm_string *dom_named_key(const struct dom_element *element, int which);
+int dom_document_named(struct dom_document *document, struct vm_string *name, struct dom_element **first, unsigned *count);
+void dom_lookup_named_seen(struct dom_document *document);
 int dom_document_first_id(struct dom_document *document, const char *name, struct dom_element **element);
 void dom_lookup_release(struct dom_document *document);
 
@@ -1189,6 +1223,9 @@ int dom_optgroup_label(const struct dom_element *optgroup, struct wb_units *out)
 #define DOM_SELECT_RANGE	2
 int dom_select_choose(struct dom_element *select, struct dom_element *option, struct dom_element *anchor, int how);
 long dom_select_row_count(struct dom_node *select);
+void dom_select_remember(struct dom_element *select);
+int dom_select_changed_since(struct dom_element *select);
+int dom_select_drag(struct dom_element *select, struct dom_element *anchor, struct dom_element *end, int state, int keep);
 
 /* Explicit native setters use current radio membership without automatic mutation hooks. */
 int dom_input_is_radio(const struct dom_element *element);

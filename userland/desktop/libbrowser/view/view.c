@@ -2034,10 +2034,12 @@ browser_view_pointer_move(
 		return error;
 	view_pointer_at(view, x, y, 0, modifiers, &pointer);
 	error = page_pointer_mouse(view->page, PAGE_POINTER_MOVE, &pointer, &canceled);
+	if (error == 0 && !canceled)
+		error = page_list_box_drag(view->page, &pointer);
 	if (error != 0)
 		return error;
 
-	/* The page as the listeners left it is drawn again. */
+	/* The page as the listeners and a list box's drag left it is drawn again. */
 	view_changed(view);
 
 	/* Succeeded: the place is kept and the page told. */
