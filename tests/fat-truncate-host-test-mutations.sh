@@ -82,7 +82,11 @@ mutate M5 '		if (rollback == 0) {
 # M6: the tail that could not be freed is not joined back on.
 mutate M6 'rollback = fat_raw_set_cluster(file->mount, keep, tail);' 'rollback = 0;'
 # M7: the record of a truncate that failed is not put back.
-mutate M7 '		/* Puts the record back; the chain is still whole. */
+mutate M7 '		/*
+		 * Puts the record back over the whole chain.  When the table
+		 * could not be put back either, the volume takes no more
+		 * writes and the shorter record stays.
+		 */
 		rollback = fat_raw_restore_directory(file, old_first, old_size,
 			old_directory_dirty);' '		rollback = 0;'
 # M8: the chain is cut before the shorter record is on the volume.
@@ -93,6 +97,23 @@ mutate M8 '	result = fat_raw_flush_file(file);
 		result = fat_raw_flush_file(file);
 
 	/* The kept part of the chain'
+# M9: a rename whose destination could not be taken back leaves the volume on.
+mutate M9 '	 * removing either would free the clusters the other still points at.
+	 */
+	filesystem->read_only = 1;' '	 * removing either would free the clusters the other still points at.
+	 */'
+# M10: so does one whose dot-dot record could not be put back.
+mutate M10 '		if (rollback != 0)
+			filesystem->read_only = 1;
+	} else if (renamed != NULL) {' '	} else if (renamed != NULL) {'
+# M11: a target that was put back in memory stops the volume.
+mutate M11 'if (error == 0 || (filesystem->sector_cache_dirty &&
+			   filesystem->sector_cache_lba == lba))' 'if (error == 0)'
+# M12: the clusters an earlier batch freed are not linked again.
+mutate M12 'for (restore = 0; restore < index; restore++) {' 'for (restore = 0; restore < 0U; restore++) {'
+# M13: a failed change of the tables leaves the first sector it wrote.
+mutate M13 '		/* Walks the sectors this batch had captured. */
+		for (n = 0; n < used; n++) {' '		for (n = 1; n < used; n++) {'
 
 echo "fat-truncate-host-test-mutations: $((n - survived)) of $n killed"
 [ "$survived" -eq 0 ]

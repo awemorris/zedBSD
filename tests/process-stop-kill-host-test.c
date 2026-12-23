@@ -556,6 +556,9 @@ hook_continue(
 {
 	CHECK(sleeps == 1);
 	CHECK(!locks_held());
+
+	/* The sender of a SIGCONT counts it before it ends the stop. */
+	proc.continue_sequence++;
 	CHECK(process_continue(&proc, 1) == 1);
 }
 
@@ -822,6 +825,9 @@ hook_complete_stop(
 	CHECK(proc.wait_status == ((SIGSTOP << 8) | 0x7f));
 	CHECK(stopped_reports == 1);
 	CHECK(stopped_generation == 5);
+
+	/* The sender of a SIGCONT counts it before it ends the stop. */
+	proc.continue_sequence++;
 	CHECK(process_continue(&proc, 1) == 1);
 }
 

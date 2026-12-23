@@ -43,6 +43,7 @@ static struct task_info *i386_task_init_primary(void);
 static void tasklist_add(struct task_info *task);
 static void tasklist_del(struct task_info *task);
 static void set_initial_resume_frame(struct task_info *task, void (*start)(void *), void *arg, void *user_sp);
+static void task_copy_step_flags(struct interrupt_frame *copy, const struct task_info *task);
 #if defined(HAL_I386_FPU_OPTIONAL)
 static bool fpu_detect(void);
 #endif
@@ -270,7 +271,16 @@ hal_task_fork_current(
 	resume->eax = (uint32_t)child_result;
 	resume->initial.user.eip = source->eip;
 	resume->initial.user.cs = source->cs;
-	resume->initial.user.eflags = source->eflags;
+
+	/*
+	 * A step a tracer asked of the parent is not asked of the child,
+	 * which would end on the trap with no tracer to take it.  The child
+	 * keeps the program's own trap flag.
+	 */
+	resume->initial.user.eflags = i386_task_program_flags(running_task, source->eflags);
+	child->single_step = 0;
+	child->program_trap = 0;
+
 	resume->initial.user.esp = source->user_esp;
 	resume->initial.user.ss = source->user_ss;
 	child->tls = running_task->tls;
@@ -366,6 +376,10 @@ hal_task_exec_current(
 	running_task->space = new_space;
 	running_task->tls = 0;
 	running_task->signal_depth = 0;
+
+	/* The rebuilt frame has no trap flag, and no step is asked of the new image. */
+	running_task->single_step = 0;
+	running_task->program_trap = 0;
 
 	/* Restores clean floating-point state and switches address spaces. */
 	hal_memcpy(
@@ -492,6 +506,15 @@ hal_task_signal_enter(
 	/* Saves the interrupted integer and floating-point signal state. */
 	depth = running_task->signal_depth;
 	running_task->signal_frame[depth] = *frame;
+
+	/*
+	 * The saved frame keeps only the program's own trap flag: the one a
+	 * tracer's step added would come back with the return after the tracer
+	 * has let go.
+	 */
+	task_copy_step_flags(&running_task->signal_frame[depth], running_task);
+
+	/* Saves the live floating-point state beside the frame. */
 	fpu_save(running_task->signal_fpregs[depth]);
 	fpu_restore(running_task->signal_fpregs[depth]);
 
@@ -509,6 +532,12 @@ hal_task_signal_enter(
 	 * signal return restores the direction flag the code had.
 	 */
 	frame->eflags &= ~(uint32_t)EFLAGS_DF;
+
+	/*
+	 * The handler starts without the program's own trap flag, which its
+	 * return restores; a step a tracer asked for goes on into it.
+	 */
+	i386_task_set_program_trap(running_task, frame, 0);
 
 	/* Reports a saved and redirected signal context. */
 	return 0;
@@ -547,6 +576,14 @@ hal_task_signal_return(
 
 	/* Restores the saved user frame and reports its return register. */
 	*frame = running_task->signal_frame[depth];
+
+	/*
+	 * The saved flags hold only the program's own trap flag; a step asked
+	 * for now goes on over the return from the handler.
+	 */
+	i386_task_set_program_trap(running_task, frame, (frame->eflags & EFLAGS_TF) != 0U);
+
+	/* Reports the return register and restores the floating-point state. */
 	*value = (intptr_t)(int32_t)frame->regs.eax;
 	fpu_restore(running_task->signal_fpregs[depth]);
 
@@ -938,6 +975,16 @@ tasklist_del(
 	/* Restores interrupts only when they were previously enabled. */
 	if (enabled)
 		hal_irq_enable();
+}
+
+/* Takes the trap flag of a tracer's step out of a copy of a user frame. */
+static void
+task_copy_step_flags(
+	struct interrupt_frame *copy,
+	const struct task_info *task)
+{
+	/* The copy keeps only a trap flag the program set itself. */
+	copy->eflags = i386_task_program_flags(task, copy->eflags);
 }
 
 /* Builds the first assembly resume frame for one new task. */

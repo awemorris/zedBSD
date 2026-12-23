@@ -156,6 +156,8 @@ struct remote_entry {
 	size_t headers_length;
 	/* The response's status code (0: none). */
 	int status;
+	/* A form's POST brought the response. */
+	int posted;
 	/* The URL of the document the response's request was sent from (NULL: none) and the referrer policy it was sent under. */
 	char *referrer;
 	int referrer_policy;
@@ -668,7 +670,9 @@ static void remote_release(struct view_remote *remote);
 static void remote_end(struct view_remote *remote);
 static void remote_before_unload_run(struct view_remote *remote, struct vm_agent *agent);
 static void remote_unload_answer(struct view_remote *remote, uint64_t serial);
-static int remote_navigate_self(struct view_remote *remote, const char *url, int replace, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *rules);
+static int remote_navigate_self(struct view_remote *remote, const char *url, int replace, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *rules,
+    const struct bind_post *post);
+static int remote_up_post(struct remote_up *up, const struct bind_post *post);
 static int remote_navigate_own(struct view_remote *remote, const char *url);
 static char *remote_strdup(const char *text, size_t length);
 static int remote_authenticator_available(void *context);
@@ -929,6 +933,7 @@ view_remotes_load(
 		entry.referrer = remote_strdup(response->referrer, strlen(response->referrer));
 	entry.referrer_policy = response->referrer_policy;
 	entry.status = response->status;
+	entry.posted = response->posted;
 	entry.insecure = response->insecure;
 	entry.permissions = response->permissions;
 	bind_tape_init(&entry.tape);
@@ -1618,6 +1623,7 @@ view_remotes_deliver(
 {
 	struct wb_vector taken;
 	struct remote_up *up;
+	struct bind_post *post;
 	struct view_remote *remote;
 	struct bind_window *window;
 	struct bind_window *found;
@@ -1724,13 +1730,22 @@ view_remotes_deliver(
 			break;
 		case REMOTE_UP_NAVIGATE:
 			remote_initiator(up->origin, &initiator);
+			post = NULL;
+			if (up->method != NULL) {
+				post = bind_post_create(up->content_type, up->body, up->body_length);
+				if (post == NULL) {
+					error = ENOMEM;
+					break;
+				}
+			}
 			if (up->target == BIND_REMOTE_CHILD) {
 				/* Before the load can start: the document it pages out reads the kind (a reload has handed its own over). */
 				bind_session_ask(element, up->replace && up->replace != BIND_NAVIGATION_REVALIDATE);
 				error = page_remote_navigate(remote->page, element, &initiator, up->referrer, up->referrer_policy, up->url, up->rules,
-				    up->replace == BIND_NAVIGATION_REVALIDATE);
+				    post, up->replace == BIND_NAVIGATION_REVALIDATE);
 			} else if (window != NULL)
-				error = bind_window_request_navigation(window, &initiator, up->referrer, up->referrer_policy, up->url, up->replace, up->rules);
+				error = bind_window_request_navigation(window, &initiator, up->referrer, up->referrer_policy, up->url, up->replace, up->rules, post);
+			free(post);
 			break;
 		case REMOTE_UP_JOINT:
 			if (up->op == BIND_REMOTE_HISTORY_RECORD)
@@ -2812,6 +2827,7 @@ remote_navigate(
 	struct view_remotes *remotes;
 	struct view_remote *remote;
 	struct dom_element *element;
+	struct bind_post *post;
 	struct wb_buffer referrer;
 	struct page *page;
 	int error;
@@ -2829,15 +2845,21 @@ remote_navigate(
 	wb_mutex_unlock(&remotes->lock);
 	if (element == NULL || page == NULL)
 		return ENOENT;
+	/* What a form posts now goes with it; a body that cannot be used navigates nowhere. */
+	post = NULL;
+	if (from != NULL && !bind_form_post_take(from, url, &post))
+		return 0;
 	wb_buffer_init(&referrer);
 	error = from != NULL ? bind_window_referrer_url(from, &referrer) : 0;
 	/* The kind first, before the load can start: the document it pages out reads it. */
 	if (error == 0) {
 		bind_session_ask(element, replace);
 		error = page_remote_navigate(page, element, from != NULL ? bind_window_origin(from) : NULL, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL,
-		    from != NULL ? bind_window_referrer_policy(from) : 0, url, from != NULL ? bind_form_rules(from, url) : NULL, 0);
+		    from != NULL ? bind_window_referrer_policy(from) : 0, url, from != NULL ? bind_form_rules(from, url) : NULL,
+		    post, 0);
 	}
 	wb_buffer_release(&referrer);
+	free(post);
 	return error;
 }
 
@@ -3057,6 +3079,7 @@ child_navigate(
 	int replace)
 {
 	struct view_remote *remote;
+	struct bind_post *post;
 	struct remote_up up;
 	struct wb_buffer referrer;
 	const char *rules;
@@ -3068,6 +3091,10 @@ child_navigate(
 	remote = context;
 	if (kind != BIND_REMOTE_PARENT && kind != BIND_REMOTE_TOP)
 		return ENOENT;
+
+	/* What a form posts now goes with it; a body that cannot be used navigates nowhere. */
+	if (!bind_form_post_take(from, url, &post))
+		return 0;
 	memset(&up, 0, sizeof(up));
 	up.kind = REMOTE_UP_NAVIGATE;
 	up.target = kind;
@@ -3083,11 +3110,10 @@ child_navigate(
 	rules = bind_form_rules(from, url);
 	if (rules != NULL)
 		up.rules = remote_strdup(rules, strlen(rules));
-	if (up.url == NULL || up.origin == NULL || up.referrer == NULL || (rules != NULL && up.rules == NULL)) {
-		free(up.url);
-		free(up.origin);
-		free(up.referrer);
-		free(up.rules);
+	error = remote_up_post(&up, post);
+	free(post);
+	if (error != 0 || up.url == NULL || up.origin == NULL || up.referrer == NULL || (rules != NULL && up.rules == NULL)) {
+		remote_up_free(&up);
 		return ENOMEM;
 	}
 	return remote_up(remote, &up);
@@ -3175,6 +3201,32 @@ child_open(
 		return ENOMEM;
 	}
 	return remote_up(remote, &up);
+}
+
+/* Copies what a form posts (NULL: nothing) into an entry that navigates.  Returns 0 or ENOMEM. */
+static int
+remote_up_post(
+	struct remote_up *up,
+	const struct bind_post *post)
+{
+	/* A navigation that posts nothing has no method. */
+	if (post == NULL)
+		return 0;
+
+	/* The method, the type and the body. */
+	up->method = remote_strdup("POST", strlen("POST"));
+	up->content_type = remote_strdup(post->content_type, strlen(post->content_type));
+	up->body_length = post->length;
+	if (post->length != 0) {
+		up->body = malloc(post->length);
+		if (up->body != NULL)
+			memcpy(up->body, post->body, post->length);
+	}
+	if (up->method == NULL || up->content_type == NULL || (post->length != 0 && up->body == NULL))
+		return ENOMEM;
+
+	/* Succeeded: the entry posts. */
+	return 0;
 }
 
 /* Hands the new window a frame asked for to the top-level window it is for (the program takes it from there). */
@@ -5770,6 +5822,8 @@ remote_show(
 	if (error == 0)
 		error = bind_session_attach(made->window, remote->session);
 	if (error == 0)
+		bind_session_set_posted(made->window, entry->posted);
+	if (error == 0)
 		error = page_load_bytes(made, entry->body, entry->length, entry->url, entry->mime, entry->mime_length);
 	vm_agent_task_end(agent);
 	(void)error;
@@ -6558,8 +6612,8 @@ remote_script_navigation(
 	given = bind_navigation_referrer(remote->own->window, &referrer);
 	location = bind_take_navigation(remote->own->window, &replace, &policy, &post, &rules);
 
-	/* Nothing asked; a POST is not carried to the other agents, and does not go as a GET in its place. */
-	if (location == NULL || post != NULL) {
+	/* Nothing asked. */
+	if (location == NULL) {
 		free(rules);
 		free(post);
 		free(location);
@@ -6572,9 +6626,10 @@ remote_script_navigation(
 		(void)bind_window_referrer_url(remote->own->window, &referrer);
 	if (policy == 0)
 		policy = bind_window_referrer_policy(remote->own->window);
-	(void)remote_navigate_self(remote, location, replace, foreign ? &initiator : NULL, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, policy, rules);
+	(void)remote_navigate_self(remote, location, replace, foreign ? &initiator : NULL, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, policy, rules, post);
 	wb_buffer_release(&referrer);
 	free(rules);
+	free(post);
 	free(location);
 }
 
@@ -6590,7 +6645,7 @@ remote_navigate_own(
 	wb_buffer_init(&referrer);
 	error = bind_window_referrer_url(remote->own->window, &referrer);
 	if (error == 0)
-		error = remote_navigate_self(remote, url, 0, NULL, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, bind_window_referrer_policy(remote->own->window), NULL);
+		error = remote_navigate_self(remote, url, 0, NULL, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, bind_window_referrer_policy(remote->own->window), NULL, NULL);
 	wb_buffer_release(&referrer);
 	return error;
 }
@@ -6598,7 +6653,8 @@ remote_navigate_own(
 /*
  * Asks the frame's parent to load a URL (resolved against the frame's page) into the iframe, as initiator's navigation
  * (NULL: the frame's page's own), with the URL of the document that started it as its referrer (NULL: none) under
- * referrer_policy (a NET_REFERRER_*; 0: none), with the form-action rules of a form that asked for it (NULL: none).
+ * referrer_policy (a NET_REFERRER_*; 0: none), with the form-action rules of a form that asked for it (NULL: none)
+ * and what that form posts (NULL: nothing).
  */
 static int
 remote_navigate_self(
@@ -6608,7 +6664,8 @@ remote_navigate_self(
 	const struct bind_origin *initiator,
 	const char *referrer,
 	int referrer_policy,
-	const char *rules)
+	const char *rules,
+	const struct bind_post *post)
 {
 	struct remote_up up;
 	struct wb_buffer path;
@@ -6640,11 +6697,9 @@ remote_navigate_self(
 	up.referrer = referrer != NULL ? remote_strdup(referrer, strlen(referrer)) : NULL;
 	up.referrer_policy = referrer_policy;
 	up.rules = rules != NULL ? remote_strdup(rules, strlen(rules)) : NULL;
-	if (up.url == NULL || up.origin == NULL || (referrer != NULL && up.referrer == NULL) || (rules != NULL && up.rules == NULL)) {
-		free(up.url);
-		free(up.origin);
-		free(up.referrer);
-		free(up.rules);
+	error = remote_up_post(&up, post);
+	if (error != 0 || up.url == NULL || up.origin == NULL || (referrer != NULL && up.referrer == NULL) || (rules != NULL && up.rules == NULL)) {
+		remote_up_free(&up);
 		return ENOMEM;
 	}
 	return remote_up(remote, &up);

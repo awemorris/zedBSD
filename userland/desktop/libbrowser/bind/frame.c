@@ -774,8 +774,9 @@ bind_window_frame_parent(
  * *started whether this window is a connected frame's (a top-level window is
  * navigated by its host).  The navigation carries the URL of the document that
  * made it (referrer; NULL or empty: none) and the referrer policy it gave (a
- * NET_REFERRER_*; 0: none), and the form-action rules of a form that asked for
- * it (rules; NULL: none).
+ * NET_REFERRER_*; 0: none), the form-action rules of a form that asked for
+ * it (rules; NULL: none) and what that form posts (post, copied; NULL:
+ * nothing).
  */
 int
 bind_frame_navigate(
@@ -786,10 +787,12 @@ bind_frame_navigate(
 	const char *location,
 	size_t length,
 	const char *rules,
+	const struct bind_post *post,
 	int *started)
 {
 	struct vm_string *string;
 	struct bind_origin *copy;
+	struct bind_post *posted;
 	char *from;
 	char *carried;
 
@@ -826,10 +829,22 @@ bind_frame_navigate(
 			return ENOMEM;
 		}
 	}
+	posted = NULL;
+	if (post != NULL) {
+		posted = bind_post_create(post->content_type, post->body, post->length);
+		if (posted == NULL) {
+			free(copy);
+			free(from);
+			free(carried);
+			return ENOMEM;
+		}
+	}
 	window->frame->child_navigation = string;
 	dom_node_barrier(&window->frame->node, string);
 	free(window->frame->child_rules);
 	window->frame->child_rules = carried;
+	free(window->frame->child_post);
+	window->frame->child_post = posted;
 	free(window->frame->child_initiator);
 	window->frame->child_initiator = copy;
 	free(window->frame->child_referrer);
@@ -2187,6 +2202,8 @@ frame_remove_subtree(
 			element->child_source = NULL;
 			element->child_attribute = NULL;
 			element->child_navigation = NULL;
+			free(element->child_post);
+			element->child_post = NULL;
 			bind_session_reset(element);
 			element->frame_listeners = NULL;
 			element->frame_listeners_origin = NULL;

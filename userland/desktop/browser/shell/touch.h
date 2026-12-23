@@ -35,6 +35,11 @@
  * the drag moved since goes to the inner scroller.  An answer after that, or
  * after the drag is over, leaves the page as it was moved.
  *
+ * An inner scroller that snaps is not glided here: when the fingers lift, its
+ * gesture ends at once and the velocity of the scroll then is given to the
+ * view (shell_touch_released), which takes the scroller to where it comes to
+ * rest.
+ *
  * A mouse wheel scrolls the page the same way when the view says the page
  * itself takes it and its scripts cannot stop it (the wheel's gesture:
  * shell_touch_wheel): the page's scroll is placed at once and the page is
@@ -355,6 +360,7 @@ struct shell_touch {
 	uint64_t ask_us;
 	uint32_t ended;
 	int inner_bounds;
+	int inner_snaps;
 	uint32_t inner_gesture;
 	double inner_x;
 	double inner_y;
@@ -366,6 +372,11 @@ struct shell_touch {
 	double inner_height;
 	double inner_dx;
 	double inner_dy;
+
+	/* The gesture that ended with its fingers lifting from a scroller that snaps (0: none), and the velocity of the scroll then. */
+	uint32_t released;
+	double released_vx;
+	double released_vy;
 
 	/*
 	 * The mouse wheel's gesture (SHELL_TOUCH_WHEEL_*), where it began (x, y) and its page, and where and when
@@ -442,6 +453,8 @@ uint32_t shell_touch_gliding(const struct shell_touch *touch);
 void shell_touch_range(struct shell_touch *touch, double low_x, double high_x, double low_y, double high_y);
 void shell_touch_target(struct shell_touch *touch, uint32_t gesture, int kind, double x, double y, double low_x, double high_x,
     double low_y, double high_y, double width, double height);
+void shell_touch_snaps(struct shell_touch *touch, uint32_t gesture);
+int shell_touch_released(struct shell_touch *touch, uint32_t gesture, double *vx, double *vy);
 int shell_touch_inner(struct shell_touch *touch, uint32_t *gesture, double *dx, double *dy);
 uint32_t shell_touch_ended(struct shell_touch *touch);
 void shell_touch_wheel(struct shell_touch *touch, double dx, double dy, float x, float y, uint64_t now);

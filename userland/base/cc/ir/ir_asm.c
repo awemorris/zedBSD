@@ -622,7 +622,7 @@ static const struct ir_asm_target x86_64_target = {
 	"abcdSD",
 	x86_64_fixed_names,
 	x86_64_spellings,
-	"kqwb",
+	"kqwbh",
 	"",
 	"c",
 	"q",

@@ -1001,7 +1001,7 @@ view_front_touch(
 	return 0;
 }
 
-/* Queues a step of the program's scroll gesture: its beginning (0), a move (1) or its end (2). */
+/* Queues a step of the program's scroll gesture: its beginning (0), a move (1), its end (2) or its release at the velocity dx, dy (3). */
 int
 view_front_scroll_gesture(
 	struct browser_view *view,
@@ -2588,8 +2588,10 @@ front_execute(
 			error = browser_view_scroll_begin(view, (uint32_t)item->sequence, (float)item->x, (float)item->y, (float)item->dx, (float)item->dy);
 		else if (item->number == 1)
 			error = browser_view_scroll_by(view, (uint32_t)item->sequence, (float)item->dx, (float)item->dy);
-		else
+		else if (item->number == 2)
 			error = browser_view_scroll_end(view, (uint32_t)item->sequence);
+		else
+			error = browser_view_scroll_release(view, (uint32_t)item->sequence, (float)item->dx, (float)item->dy);
 		break;
 	case FRONT_KEY:
 		if (front->watch != NULL && item->pressed)
@@ -3537,8 +3539,8 @@ front_input_demand(
 	case FRONT_TOUCH_TAP:
 		return 1;
 	case FRONT_SCROLL_GESTURE:
-		/* A gesture's beginning and its moves ask for an answer; its end does not. */
-		return item->number != 2;
+		/* A gesture's beginning and its moves ask for an answer; its end and its release do not. */
+		return item->number == 0 || item->number == 1;
 	case FRONT_TOUCH:
 		/* A finger's going down and its lifting ask for an answer; its moves and its being taken away do not. */
 		return item->number == BROWSER_TOUCH_DOWN || item->number == BROWSER_TOUCH_UP;

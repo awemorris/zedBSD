@@ -691,6 +691,8 @@ struct net_loader {
  *   again), or why it failed (the caller ends the request).
  * loader_end: ends a request with an outcome and hands it back.
  * loader_prepare: makes a request's text and clears what it read.
+ * loader_method_safe: whether a request is a GET or a HEAD, which asks the
+ *   server to change nothing and does no harm sent twice.
  * loader_wait: makes a request wait for its place (counted says it waits
  *   for the place's limit of connections, which the statistics count).
  * loader_release_place: starts the request that waits for a place and goes
@@ -704,6 +706,7 @@ void loader_heard(struct net_request *request, const unsigned char *raw, size_t 
 int loader_finish(struct net_request *request);
 void loader_end(struct net_request *request, int error);
 int loader_prepare(struct net_request *request);
+int loader_method_safe(const struct net_request *request);
 void loader_wait(struct net_request *request, int counted);
 void loader_release_place(struct net_loader *loader, const char *key);
 void loader_release_waiters(struct net_loader *loader, const char *key);

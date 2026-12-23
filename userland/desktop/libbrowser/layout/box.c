@@ -5169,7 +5169,7 @@ box_transform_place(
 /*
  * Gives a style the transform of another: its functions (written in ops,
  * room for them, unless ops is NULL: the other's are pointed at), its
- * origin and the individual transform properties.
+ * origin, its transform-box and the individual transform properties.
  */
 static void
 box_transform_take(
@@ -5190,7 +5190,8 @@ box_transform_take(
 		style->transform_op_count = from->transform_op_count;
 	}
 
-	/* The origin and the individual properties. */
+	/* The reference box, the origin and the individual properties. */
+	style->transform_box = from->transform_box;
 	memcpy(style->transform_origin, from->transform_origin, sizeof(style->transform_origin));
 	style->transform_origin_z = from->transform_origin_z;
 	style->transform_set = from->transform_set;

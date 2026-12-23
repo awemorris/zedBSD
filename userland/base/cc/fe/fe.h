@@ -73,6 +73,8 @@ struct fe_value;
 #define FE_EXT_LABEL_AT_END		20U	/* a label right before the closing brace of a block: standard from C23 */
 #define FE_EXT_ATTRIBUTE_SPECIFIER	21U	/* a [[ ]] attribute specifier: standard from C23 */
 #define FE_EXT_CONJUGATE		22U	/* ~ of a complex number, its conjugate (GNU): never standard */
+#define FE_EXT_CASE_RANGE		23U	/* case LOW ... HIGH (GNU): never standard */
+#define FE_EXT_ENUM_UNDERLYING		24U	/* an enum type specifier, enum E : type: standard from C23 */
 
 /*
  * The deepest nesting the front end reads and checks by recursion: the
@@ -267,7 +269,7 @@ enum fe_char_kind {
 enum fe_pragma_kind {
 	FE_PRAGMA_OMP,		/* #pragma omp and _Pragma("omp ..."), with fe_options.openmp */
 	FE_PRAGMA_LOOP,		/* ivdep, vector, novector, simd, GCC ivdep|unroll|novector, with pp_options.loop_pragmas */
-	FE_PRAGMA_OPTIONS	/* GCC target|push_options|pop_options|reset_options */
+	FE_PRAGMA_OPTIONS	/* GCC target|push_options|pop_options|reset_options|visibility */
 };
 
 /*
@@ -281,7 +283,8 @@ enum fe_pragma_kind {
  * (an OpenMP directive is an error, a loop pragma a warning), so every
  * pragma is diagnosed at most once.  An options pragma may stand before any
  * token: fe_advance claims it and puts it in fe_lexer.options_first, where it
- * waits for the next declaration of a function.  Lookahead counts ordinary tokens
+ * waits for the next declaration of a function or of a name with external
+ * linkage.  Lookahead counts ordinary tokens
  * only, so how far the parser has peeked does not change where a pragma
  * is attached.
  */
@@ -1018,6 +1021,34 @@ struct fe_target_saved {
 };
 
 /*
+ * What an attribute was written on, for the attributes that only some
+ * declarations take.
+ */
+enum fe_entity_place {
+	FE_PLACE_EXTERNAL_FUNCTION,
+	FE_PLACE_EXTERNAL_OBJECT,
+	FE_PLACE_INTERNAL_FUNCTION,
+	FE_PLACE_INTERNAL_OBJECT,
+	FE_PLACE_STATIC_LOCAL,		/* a block's static object, which has no linkage */
+	FE_PLACE_AUTOMATIC,		/* a block's object of automatic storage */
+	FE_PLACE_TYPEDEF,
+	FE_PLACE_PARAMETER,
+	FE_PLACE_ENUMERATOR,
+	FE_PLACE_LABEL,
+	FE_PLACE_MEMBER,		/* a member or a bit-field */
+	FE_PLACE_TAG			/* a struct, union or enum being defined */
+};
+
+/*
+ * One visibility saved by #pragma GCC visibility push (arena); the latest one
+ * is in force until its pop.
+ */
+struct fe_visibility_saved {
+	unsigned visibility;			/* ZC_STV_* */
+	struct fe_visibility_saved *next;	/* the one pushed before; NULL at the first */
+};
+
+/*
  * Attributes collected from __attribute__ lists and, in C23, from the
  * standard attributes in [[ ]] (C23 6.7.13).  Zero means no attribute.
  */
@@ -1043,6 +1074,7 @@ struct fe_attrs {
 	int always_inline;		/* __attribute__((always_inline)): the function body is copied into every caller */
 	int gnu_inline;			/* __attribute__((gnu_inline)): inline has the meaning it had before C99, which only a static function shares */
 	int destructor;			/* __attribute__((destructor)): the function runs after main */
+	int returns_twice;		/* __attribute__((returns_twice)): a function that calls it keeps its locals in memory */
 	int has_constructor_priority;	/* constructor(N) was written: N is constructor_priority */
 	unsigned constructor_priority;	/* the N of constructor(N), 0 to 65535 */
 	int has_destructor_priority;	/* destructor(N) was written: N is destructor_priority */
@@ -1382,7 +1414,9 @@ enum fe_stmt_kind {
  */
 struct fe_case {
 	uint64_t value;			/* converted to the promoted controlling type (6.6.4.2), wrapped to 64 bits */
+	uint64_t last;			/* the upper end of a range case LOW ... HIGH (GNU), converted as value is; value itself for one value */
 	int is_default;
+	int is_empty;			/* a range whose upper end is below its lower end: no value reaches it, but its label is still generated */
 	struct fe_stmt *stmt;		/* the FE_S_CASE / FE_S_DEFAULT statement */
 	uint32_t block;			/* IR block + 1, set by irgen */
 };
@@ -1464,7 +1498,8 @@ struct fe_asm {
 struct fe_stmt {
 	enum fe_stmt_kind kind;
 	struct zc_loc loc;
-	struct fe_expr *expr;		/* EXPR, IF/SWITCH/WHILE/DO condition, RETURN value, FOR init expression */
+	struct fe_expr *expr;		/* EXPR, IF/SWITCH/WHILE/DO condition, RETURN value, FOR init expression, CASE value */
+	struct fe_expr *range_last;	/* CASE: the upper bound expression of a range case LOW ... HIGH (GNU), NULL for one value */
 	struct fe_expr *cond;		/* FOR condition (NULL = forever) */
 	struct fe_expr *step;		/* FOR step */
 	struct fe_stmt *init_decl;	/* FOR with a declaration (C99 6.8.5): an FE_S_DECL, else NULL */
@@ -1765,6 +1800,7 @@ struct fe_ctx {
 	int omp_statement_place;	/* enum fe_omp_place: where the next fe_parse_statement stands, set by the caller just before the call and read and reset to FE_OMP_AS_SUBSTATEMENT (0) by fe_parse_statement on entry; a caller that sets nothing (if, while and the other substatements) gives 0 */
 	struct fe_target pragma_target;	/* what the options pragmas carried out so far ask of the next function */
 	struct fe_target_saved *target_stack;	/* what #pragma GCC push_options saved, the latest first; NULL for none */
+	struct fe_visibility_saved *visibility_stack;	/* what #pragma GCC visibility push gave, the one in force first; NULL for none */
 	unsigned nesting;		/* the nesting levels open now (FE_NESTING_MAX at most), counted by fe_nest_enter and fe_nest_enter_at; the IR generator counts its own recursion in it, which is 0 when the parse ends */
 };
 
@@ -2033,6 +2069,16 @@ void fe_builtin_apply_record_attrs(struct fe_ctx *ctx, struct fe_record *record,
  * Applies weak, visibility, section, used, noinline, always_inline, aligned and noreturn attributes to a symbol.
  */
 void fe_builtin_apply_symbol_attrs(struct fe_ctx *ctx, struct fe_symbol *symbol, const struct fe_attrs *attrs);
+
+/*
+ * Judges section, weak, alias, packed, constructor, destructor and
+ * returns_twice by what they were written on: one the place does not take
+ * is reported and taken out of attrs.
+ *
+ * name is the name declared there; from_system keeps the warnings of a
+ * system header quiet.
+ */
+void fe_builtin_check_place(struct fe_ctx *ctx, const struct zc_loc *loc, struct fe_attrs *attrs, enum fe_entity_place place, const char *name, int from_system);
 
 /*
  * FE_BUILTIN_NONE for an ordinary name.

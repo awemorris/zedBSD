@@ -549,7 +549,7 @@ p64_place_aggregate(
 	}
 
 	/* An aggregate that does not qualify for the floating point registers but wants 16 byte alignment skips an odd doubleword. */
-	if (!is_homogeneous && agg->align >= P64_QUADWORD_ALIGN) {
+	if (!is_homogeneous && agg->abi_align >= P64_QUADWORD_ALIGN) {
 		if ((cursor->doubleword % 2) != 0)
 			cursor->doubleword++;
 	}

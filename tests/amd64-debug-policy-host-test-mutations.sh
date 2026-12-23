@@ -122,18 +122,24 @@ mutate M23 $SRC 's/\tif \(point_count != 0U\)\n\t\treturn 1;\n\n//'
 # M24: a switch never writes the debug registers.
 mutate M24 $SRC 's/(amd64_debug_switch_loads\(\n\tunsigned loaded,\n\tunsigned point_count\)\n\{\n)/$1\treturn 0;\n/'
 
-# M25: a copy of a frame loses the trap flag whether a step is asked for or not.
-mutate M25 $SRC 's/\tif \(single_step != 0\)\n\t\treturn flags & ~AMD64_DEBUG_RFLAGS_TF;/\treturn flags & ~AMD64_DEBUG_RFLAGS_TF;/'
-# M26: a restored frame gets the trap flag whether a step is asked for or not.
-mutate M26 $SRC 's/\tif \(single_step != 0\)\n\t\treturn flags \| AMD64_DEBUG_RFLAGS_TF;/\treturn flags | AMD64_DEBUG_RFLAGS_TF;/'
-# M27: a copy of a frame looks at the step the wrong way round.
-mutate M27 $SRC 's/if \(single_step != 0\)\n\t\treturn flags & ~/if (single_step == 0)\n\t\treturn flags & ~/'
-# M28: a restored frame looks at the step the wrong way round.
-mutate M28 $SRC 's/if \(single_step != 0\)\n\t\treturn flags \|/if (single_step == 0)\n\t\treturn flags |/'
-# M29: a copy of a stepped task's frame keeps the trap flag.
-mutate M29 $SRC 's/return flags & ~AMD64_DEBUG_RFLAGS_TF;/return flags;/'
-# M30: a frame restored while stepping does not get the trap flag.
+# M25: the program's view loses the trap flag whether a step is asked for or not.
+mutate M25 $SRC 's/if \(single_step != 0 && program_trap == 0\)/if (program_trap == 0)/'
+# M26: the live frame gets the trap flag whether anything asks for it or not.
+mutate M26 $SRC 's/\tif \(single_step != 0 \|\| program_trap != 0\)\n\t\treturn flags \| AMD64_DEBUG_RFLAGS_TF;/\treturn flags | AMD64_DEBUG_RFLAGS_TF;/'
+# M27: the program's view looks at the step the wrong way round.
+mutate M27 $SRC 's/single_step != 0 && /single_step == 0 \&\& /'
+# M28: the live frame looks at the step the wrong way round.
+mutate M28 $SRC 's/single_step != 0 \|\| /single_step == 0 || /'
+# M29: the program's view of a stepped task keeps the step's trap flag.
+mutate M29 $SRC 's/\t\treturn flags & ~AMD64_DEBUG_RFLAGS_TF;/\t\treturn flags;/'
+# M30: the live frame of a stepped task does not get the trap flag.
 mutate M30 $SRC 's/return flags \| AMD64_DEBUG_RFLAGS_TF;/return flags;/'
+# M31: the program's view loses a trap flag the program set itself.
+mutate M31 $SRC 's/ && program_trap == 0\)/)/'
+# M32: the live frame loses a trap flag the program set itself.
+mutate M32 $SRC 's/ \|\| program_trap != 0\)/)/'
+# M33: the live frame keeps a trap flag that nothing asks for.
+mutate M33 $SRC 's/\n\treturn flags & ~AMD64_DEBUG_RFLAGS_TF;/\n\treturn flags;/'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

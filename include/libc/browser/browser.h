@@ -130,7 +130,7 @@ extern "C" {
  * each view it makes; a library of another version refuses the view
  * (ENOTSUP) rather than read options laid out differently.
  */
-#define BROWSER_API_VERSION		10
+#define BROWSER_API_VERSION		11
 
 /* A view, opaque to the program. */
 struct browser_view;
@@ -1445,8 +1445,13 @@ int browser_view_touch_actions_used(const struct browser_view *view);
  * of another agent counts from where the gesture began, and its range is only known to end on a side once the gesture
  * came there: the answer then changes, and a program that glides on by itself asks again on the way.
  * browser_view_scroll_by moves the inner scroller of the gesture by a distance, inside its range, and nothing else;
- * one that is gone (removed, or another page shown) does not move.  browser_view_scroll_end ends the gesture.  The
- * view's options and BROWSER_API_VERSION are unchanged (calls added).
+ * one that is gone (removed, or another page shown) does not move.  browser_view_scroll_end ends the gesture.
+ *
+ * An inner scroller may snap (CSS scroll-snap-type; snaps in the answer): the program does not glide it itself after
+ * the fingers lift, but ends the gesture with browser_view_scroll_release and the velocity of the scroll then (pixels
+ * a second, positive scrolls down and right; 0 for fingers that rested), and the view moves the scroller to the snap
+ * position that a glide of that velocity comes to.  For a scroller that does not snap it ends the gesture as
+ * browser_view_scroll_end does.  (BROWSER_API_VERSION 11: the target gained snaps, browser_view_scroll_release added.)
  *
  * BROWSER_SCROLL_TARGET_HELD is the page's own scroll too, which the page may stop: a listener of the wheel that is not
  * passive is on the way from the place up to the window, or the place is in a frame (of the page, or of another agent).
@@ -1467,12 +1472,14 @@ struct browser_scroll_target {
 	double high_y;
 	double width;
 	double height;
+	int snaps;
 };
 
 int browser_view_scroll_begin(struct browser_view *view, uint32_t gesture, float x, float y, float dx, float dy);
 int browser_view_scroll_target(const struct browser_view *view, uint32_t gesture, struct browser_scroll_target *target);
 int browser_view_scroll_by(struct browser_view *view, uint32_t gesture, float dx, float dy);
 int browser_view_scroll_end(struct browser_view *view, uint32_t gesture);
+int browser_view_scroll_release(struct browser_view *view, uint32_t gesture, float vx, float vy);
 
 /*
  * An input method: whether the focused element takes its text (1 for a

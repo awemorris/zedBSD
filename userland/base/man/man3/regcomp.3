@@ -50,6 +50,9 @@ as 0.
 .TP
 .B REG_MINIMAL
 Repetitions match as few characters as they can rather than as many.
+Without a back-reference the match is still the leftmost one.
+An expression that contains a back-reference finds the longest match all
+the same, and may start elsewhere.
 .PP
 .B regexec
 matches the NUL-terminated
