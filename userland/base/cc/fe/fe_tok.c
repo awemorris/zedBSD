@@ -241,6 +241,7 @@ static enum fe_int_const_type integer_type(const struct zc_target *target, enum 
 static int float_syntax(const char *text, size_t length, size_t *mantissa_length, enum fe_float_const_type *type);
 static int decode_escape(struct fe_lexer *lexer, const char **cursor, const char *end, uint64_t limit, uint64_t *value, const struct zc_loc *loc);
 static int decode_literal(struct fe_lexer *lexer, const struct pp_token *pp_token, enum fe_char_kind kind, struct zc_vec *elements);
+static int literal_is_closed(const char *cursor, const char *end);
 static enum fe_char_kind literal_kind(const struct pp_token *pp_token);
 static unsigned literal_element_size(const struct zc_target *target, enum fe_char_kind kind);
 static uint64_t literal_element_limit(const struct zc_target *target, enum fe_char_kind kind);
@@ -1714,7 +1715,6 @@ decode_literal(
 	uint64_t *slot;
 	uint64_t element;
 	uint64_t limit;
-	char quote;
 	int status;
 	int is_narrow;
 
@@ -1727,13 +1727,12 @@ decode_literal(
 		cursor++;
 
 	/* The spelling must be a prefix, an opening quote, the body and a closing quote. */
-	if (end - cursor < 2) {
+	if (cursor == end) {
 		zc_error(lexer->diag, &pp_token->loc, "malformed literal");
 		return 0;
 	}
 
-	quote = *cursor;
-	if (end[-1] != quote) {
+	if (literal_is_closed(cursor, end) == 0) {
 		zc_error(lexer->diag, &pp_token->loc, "unterminated literal");
 		return 0;
 	}
@@ -1784,6 +1783,48 @@ decode_literal(
 
 	/* Succeeded: every element is decoded. */
 	return 1;
+}
+
+/*
+ * Tells whether a character constant or string literal is closed: 1 when the
+ * quote that ends its body is the last character of the spelling, else 0.
+ *
+ * cursor is at the opening quote.  A backslash protects the character after
+ * it, as the preprocessor reads the literal, so a quote after an odd run of
+ * backslashes does not close it.
+ */
+static int
+literal_is_closed(
+	const char *cursor,
+	const char *end)
+{
+	char quote;
+
+	quote = *cursor;
+	cursor++;
+	while (cursor < end) {
+		/* A backslash protects the next character; with none left, the literal is open. */
+		if (*cursor == '\\') {
+			if (end - cursor < 2)
+				return 0;
+
+			cursor += 2;
+			continue;
+		}
+
+		/* The first unprotected quote ends the body, and it must end the spelling. */
+		if (*cursor == quote) {
+			if (cursor + 1 == end)
+				return 1;
+
+			return 0;
+		}
+
+		cursor++;
+	}
+
+	/* No quote closes the body. */
+	return 0;
 }
 
 /*
