@@ -26,11 +26,10 @@
 /*
  * The 32-bit limbs of one big integer of a conversion, by precision.
  *
- * A decimal text is read as the quotient of two integers.  The longest one
- * for binary128 has 38511 bits: 11570 digits with the point 4966 places
- * further left make the denominator 5^16535 of 38394 bits, and the quotient
- * needs 117 bits more.  That is 1204 limbs.  For binary64 it is 770 digits and
- * the denominator 5^1093, 2595 bits with the quotient's: 82 limbs.
+ * A decimal text is read as the quotient of two integers of the same length.
+ * The longest pair is binary128's: 11570 digits have at most 38435 bits, and
+ * the remainder of a step may be one bit longer.  That is 1202 limbs.  For
+ * binary64 it is 770 digits, 2558 bits and one more: 80 limbs.
  */
 #define FLOAT_PARSE_LIMBS_DOUBLE 160U
 #define FLOAT_PARSE_LIMBS_LONG_DOUBLE 1232U
