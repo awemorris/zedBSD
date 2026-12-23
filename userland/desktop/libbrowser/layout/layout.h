@@ -295,6 +295,29 @@ struct layout_table_columns {
 	int columns;
 };
 
+/*
+ * A side of a border of a table whose borders collapse, as resolved where it is shared: the whole width of
+ * the border that won, and the box whose style's side won it (its style and colour are painted; NULL when
+ * the edge has no border, or a hidden one).
+ */
+struct layout_collapsed_side {
+	layout_unit width;
+	const struct layout_box *from;
+	int from_side;
+};
+
+/*
+ * The borders of a cell, or of the table itself, of a table whose borders collapse (table.c, made with the
+ * box tree): each side as resolved, the widest of the edges it shares along the side (for the table, the
+ * widest along its edge).  The box's border in the layout is half the width (a table has no paddings
+ * then); a cell paints the whole width centred on its border box's edge, on the sides whose bit
+ * (1 << side) is in paints, and the table paints none.
+ */
+struct layout_collapsed {
+	struct layout_collapsed_side side[4];
+	unsigned paints;
+};
+
 struct layout_transition_name;
 /*
  * What places the box of a foreignObject in its svg: its x, y, width and height as written (value and svg_unit),
@@ -628,6 +651,8 @@ struct layout_box {
 	int table_wrapper_height;
 	/* A table's column elements (NULL: none). */
 	struct layout_table_columns *table_columns;
+	/* A table whose borders collapse, or one of its cells: the borders as resolved (NULL otherwise). */
+	struct layout_collapsed *collapsed;
 
 	/*
 	 * While a vertical writing mode's domain is laid out in logical
@@ -1380,6 +1405,7 @@ int layout_logical_wanted(const struct layout_tree *tree, const struct layout_bo
 int layout_logical(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 int layout_table(struct layout_tree *tree, struct layout_box *box);
 int layout_table_fixed(const struct layout_box *box);
+int layout_table_collapse(struct layout_tree *tree, struct layout_box *box);
 layout_unit layout_flex_content_width(const struct layout_box *box);
 void layout_font_of(const struct layout_tree *tree, const struct css_style *style, struct text_font *font);
 void layout_font_language(const struct css_style *style, struct text_font *font);

@@ -376,6 +376,7 @@ struct list_clipset;
 static void list_inline_clip_to(struct list_walk *walk, struct list_clipset *set, const struct layout_box *block, const struct layout_box *from);
 static int list_inline_paints(const struct layout_box *box, int outline);
 static void list_borders(struct list_walk *walk, const struct layout_box *box);
+static void list_collapsed_borders(struct list_walk *walk, const struct layout_box *box);
 static int list_border_image(struct list_walk *walk, const struct layout_box *box);
 static float list_border_image_length(const struct css_length *length, layout_unit border, float whole, float automatic);
 static void list_border_image_axis(int mode, float length, float tile, float *first, float *step, float *size, size_t *count);
@@ -2309,9 +2310,9 @@ list_box_own(
 
 	/* The borders go over the background, or the border image in their place (it is not cut by rounded corners). */
 	imaged = 0;
-	if (own)
+	if (own && box->collapsed == NULL)
 		imaged = list_border_image(walk, box);
-	if (own && !imaged && rounded) {
+	if (own && !imaged && rounded && box->collapsed == NULL) {
 		list_round_borders(walk, box, &shape);
 	} else if (own && !imaged) {
 		list_borders(walk, box);
@@ -2997,6 +2998,64 @@ list_edges(
 	}
 }
 
+/*
+ * Adds the borders of a cell of a table whose borders collapse: each side it
+ * paints, as wide as resolved and in the style and colour of the border that
+ * won, centred on its border box's edge (half of it is the cell's border).
+ */
+static void
+list_collapsed_borders(
+	struct list_walk *walk,
+	const struct layout_box *box)
+{
+	const struct layout_collapsed_side *resolved;
+	struct list_edges edges;
+	layout_unit outside[4];
+	int order[4];
+	int side;
+	int other;
+	int swap;
+
+	/* What lies outside the border box. */
+	for (side = 0; side < 4; side++)
+		outside[side] = box->collapsed->side[side].width - box->collapsed->side[side].width / 2;
+
+	/* The box the whole borders go around, and the sides the cell paints. */
+	edges.x = box->x - outside[CSS_LEFT];
+	edges.y = box->y - outside[CSS_TOP];
+	edges.width = outside[CSS_LEFT] + box->border[CSS_LEFT] + box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT] +
+	    box->border[CSS_RIGHT] + outside[CSS_RIGHT];
+	edges.height = outside[CSS_TOP] + box->border[CSS_TOP] + box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM] +
+	    box->border[CSS_BOTTOM] + outside[CSS_BOTTOM];
+	/* Each side whole across the box, the narrower first: where two meet, the wider covers the corner (no mitre). */
+	order[0] = CSS_RIGHT;
+	order[1] = CSS_LEFT;
+	order[2] = CSS_TOP;
+	order[3] = CSS_BOTTOM;
+	for (side = 1; side < 4; side++) {
+		for (other = side; other > 0 && box->collapsed->side[order[other - 1]].width > box->collapsed->side[order[other]].width; other--) {
+			swap = order[other];
+			order[other] = order[other - 1];
+			order[other - 1] = swap;
+		}
+	}
+	for (other = 0; other < 4 && walk->error == 0; other++) {
+		side = order[other];
+		resolved = &box->collapsed->side[side];
+		if ((box->collapsed->paints & (1U << side)) == 0 || resolved->from == NULL || resolved->width <= 0)
+			continue;
+		for (swap = 0; swap < 4; swap++) {
+			edges.side[swap] = 0;
+			edges.style[swap] = CSS_BORDER_NONE;
+			edges.color[swap] = 0;
+		}
+		edges.side[side] = resolved->width;
+		edges.style[side] = resolved->from->style->border_style[resolved->from_side];
+		edges.color[side] = resolved->from->style->border_color[resolved->from_side];
+		list_edges(walk, &edges);
+	}
+}
+
 /* Adds a box's borders around its border box, each side in its style. */
 static void
 list_borders(
@@ -3006,6 +3065,12 @@ list_borders(
 	struct list_edges edges;
 	int side;
 	int pointed;
+
+	/* A table whose borders collapse: its cells paint the borders as resolved, the table none. */
+	if (box->collapsed != NULL) {
+		list_collapsed_borders(walk, box);
+		return;
+	}
 
 	/* Four borders around an empty point meet diagonally instead of covering one another as bands. */
 	pointed = list_point_borders(walk, box);

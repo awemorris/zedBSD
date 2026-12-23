@@ -177,6 +177,8 @@ layout_table(
 	error = table_collect(box, &state);
 	state.edge_x = state.across;
 	state.edge_y = state.down;
+	if (box->style->border_collapse && box->collapsed == NULL && error == 0)
+		error = layout_table_collapse(tree, box);
 	if (box->style->border_collapse)
 		table_collapse(&state);
 	fixed = layout_table_fixed(box);
@@ -1521,32 +1523,306 @@ table_place_groups(
 }
 
 /*
- * Makes the spacing of a table whose borders collapse: none at the edges,
- * and the cells overlapping by the first cell's right and bottom borders
- * (the line between two cells drawn once when their borders are alike).
+ * Makes the spacing of a table whose borders collapse: none between the
+ * cells and at the edges (the cells' and the table's borders are half the
+ * borders resolved where they are shared, layout_table_collapse).
  */
 static void
 table_collapse(
 	struct table_state *state)
 {
-	const struct table_cell *cell;
-	const struct css_style *style;
-
-	/* No overlap without cells. */
+	/* No spacing. */
 	state->across = 0;
 	state->down = 0;
 	state->edge_x = 0;
 	state->edge_y = 0;
-	if (state->cells.count == 0)
-		return;
+}
 
-	/* The first cell's borders. */
-	cell = wb_vector_at(&state->cells, 0);
-	style = cell->box->style;
-	if (style->border_style[CSS_RIGHT] != CSS_BORDER_NONE)
-		state->across = -layout_from_px(style->border_width[CSS_RIGHT]);
-	if (style->border_style[CSS_BOTTOM] != CSS_BORDER_NONE)
-		state->down = -layout_from_px(style->border_width[CSS_BOTTOM]);
+/* Ranks a border style for an edge whose borders are equally wide: double over solid, dashed, dotted, ridge, outset, groove, inset. */
+static int
+table_style_rank(
+	int style)
+{
+	/* The order of CSS 2's conflict resolution. */
+	switch (style) {
+	case CSS_BORDER_DOUBLE:
+		return 8;
+	case CSS_BORDER_SOLID:
+		return 7;
+	case CSS_BORDER_DASHED:
+		return 6;
+	case CSS_BORDER_DOTTED:
+		return 5;
+	case CSS_BORDER_RIDGE:
+		return 4;
+	case CSS_BORDER_OUTSET:
+		return 3;
+	case CSS_BORDER_GROOVE:
+		return 2;
+	case CSS_BORDER_INSET:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/*
+ * Offers a box's border on one of its sides for an edge: hidden takes the
+ * edge whatever else is offered, none never does, a wider border wins, then
+ * the higher ranked style; what was offered first wins a tie (the caller
+ * offers a cell before a row, a row group and the table, and the cell
+ * before or above the edge first).
+ */
+static void
+table_offer(
+	struct layout_collapsed_side *edge,
+	int *hidden,
+	const struct layout_box *from,
+	int side)
+{
+	layout_unit width;
+	int style;
+
+	/* A hidden border took the edge, or takes it. */
+	if (from == NULL || *hidden)
+		return;
+	style = from->style->border_style[side];
+	if (style == CSS_BORDER_HIDDEN) {
+		*hidden = 1;
+		edge->width = 0;
+		edge->from = NULL;
+		return;
+	}
+
+	/* None never wins; a wider border, then a higher ranked style, does. */
+	if (style == CSS_BORDER_NONE)
+		return;
+	width = layout_from_px(from->style->border_width[side]);
+	if (edge->from != NULL) {
+		if (width < edge->width)
+			return;
+		if (width == edge->width &&
+		    table_style_rank(style) <= table_style_rank(edge->from->style->border_style[edge->from_side]))
+			return;
+	}
+	edge->width = width;
+	edge->from = from;
+	edge->from_side = side;
+}
+
+/* Gives a cell's side what an edge it shares along it resolved to: the widest such edge, and whether the cell paints the side. */
+static void
+table_take(
+	struct layout_collapsed *own,
+	int side,
+	const struct layout_collapsed_side *edge,
+	int paints)
+{
+	/* The widest edge along the side. */
+	if (edge->width > own->side[side].width || (own->side[side].from == NULL && edge->from != NULL && edge->width == own->side[side].width))
+		own->side[side] = *edge;
+
+	/* The cell painted after the other one paints the edge (over the other's background). */
+	if (paints && edge->from != NULL && edge->width > 0)
+		own->paints |= 1U << side;
+}
+
+/* Gives a box its record of resolved borders in the tree's arena (the one it has, made again from nothing). */
+static struct layout_collapsed *
+table_collapsed_take(
+	struct layout_tree *tree,
+	struct layout_box *box)
+{
+	/* A record of this tree is used again. */
+	if (box->collapsed == NULL || box->born != tree->serial)
+		box->collapsed = wb_arena_alloc(&tree->arena, sizeof(*box->collapsed));
+	if (box->collapsed != NULL)
+		memset(box->collapsed, 0, sizeof(*box->collapsed));
+	return box->collapsed;
+}
+
+/* The row group a row is in, or NULL. */
+static const struct layout_box *
+table_row_group(
+	const struct table_state *state,
+	size_t row)
+{
+	const struct layout_box *box;
+
+	box = *(struct layout_box *const *)wb_vector_at(&state->rows, row);
+	if (box->parent != NULL && box->parent->style->display == CSS_DISPLAY_TABLE_ROW_GROUP)
+		return box->parent;
+	return NULL;
+}
+
+/*
+ * Resolves the borders of a table whose borders collapse, with its box tree
+ * (its rows and cells, and their styles, decide them): every edge between
+ * two slots of the grid, and at the table's edges, takes the border that
+ * wins among those of the cells on both sides, the rows and row groups it
+ * bounds and the table (CSS 2's conflict resolution); each cell records
+ * the widest edge along each side, and the table the widest along each of
+ * its edges.  Column elements take no part.
+ */
+int
+layout_table_collapse(
+	struct layout_tree *tree,
+	struct layout_box *box)
+{
+	struct table_state state;
+	struct layout_collapsed_side edge;
+	struct layout_collapsed *table;
+	const struct table_cell *cell;
+	const struct layout_box *row;
+	const struct layout_box *group;
+	const struct layout_box *group_above;
+	layout_unit outer[4];
+	size_t number;
+	size_t next;
+	size_t index;
+	long *above;
+	long *below;
+	long *swap;
+	long first;
+	long second;
+	int column;
+	int start;
+	int end;
+	int span;
+	int hidden;
+	int error;
+
+	/* The rows and cells. */
+	memset(&state, 0, sizeof(state));
+	wb_vector_init(&state.rows, sizeof(struct layout_box *));
+	wb_vector_init(&state.cells, sizeof(struct table_cell));
+	error = table_collect(box, &state);
+	table = table_collapsed_take(tree, box);
+	if (error == 0 && table == NULL)
+		error = ENOMEM;
+	for (index = 0; index < state.cells.count && error == 0; index++) {
+		cell = wb_vector_at(&state.cells, index);
+		if (table_collapsed_take(tree, cell->box) == NULL)
+			error = ENOMEM;
+	}
+	if (error != 0 || state.cells.count == 0 || state.columns <= 0) {
+		table_release(&state);
+		return error;
+	}
+
+	/* The cells over each slot of the row above an edge and of the row below it (-1 for none). */
+	above = malloc((size_t)state.columns * sizeof(*above));
+	below = malloc((size_t)state.columns * sizeof(*below));
+	if (above == NULL || below == NULL) {
+		free(above);
+		free(below);
+		table_release(&state);
+		return ENOMEM;
+	}
+	for (column = 0; column < state.columns; column++)
+		above[column] = -1;
+	memset(outer, 0, sizeof(outer));
+	start = box->style->direction == CSS_DIRECTION_RTL ? CSS_RIGHT : CSS_LEFT;
+	end = box->style->direction == CSS_DIRECTION_RTL ? CSS_LEFT : CSS_RIGHT;
+
+	/* Each row, and the edge above it (the last edge is below the last row). */
+	next = 0;
+	for (number = 0; number <= state.rows.count; number++) {
+		/* The cells over the row's slots: those from above that span down into it, and its own. */
+		for (column = 0; column < state.columns; column++) {
+			below[column] = -1;
+			if (number < state.rows.count && above[column] >= 0) {
+				cell = wb_vector_at(&state.cells, (size_t)above[column]);
+				if (cell->row + (size_t)cell->row_span > number)
+					below[column] = above[column];
+			}
+		}
+		while (number < state.rows.count && next < state.cells.count) {
+			cell = wb_vector_at(&state.cells, next);
+			if (cell->row != number)
+				break;
+			for (span = 0; span < cell->span && cell->column + span < state.columns; span++)
+				below[cell->column + span] = (long)next;
+			next++;
+		}
+		row = number < state.rows.count ? *(struct layout_box **)wb_vector_at(&state.rows, number) : NULL;
+		group = number < state.rows.count ? table_row_group(&state, number) : NULL;
+		group_above = number > 0 ? table_row_group(&state, number - 1U) : NULL;
+
+		/* The edge above the row: the cells above and below it, the rows and row groups it bounds, the table at its top and bottom. */
+		for (column = 0; column < state.columns; column++) {
+			first = above[column];
+			second = below[column];
+			if (first == second && first >= 0)
+				continue;
+			memset(&edge, 0, sizeof(edge));
+			hidden = 0;
+			if (first >= 0)
+				table_offer(&edge, &hidden, ((const struct table_cell *)wb_vector_at(&state.cells, (size_t)first))->box, CSS_BOTTOM);
+			if (second >= 0)
+				table_offer(&edge, &hidden, ((const struct table_cell *)wb_vector_at(&state.cells, (size_t)second))->box, CSS_TOP);
+			if (number > 0)
+				table_offer(&edge, &hidden, *(struct layout_box **)wb_vector_at(&state.rows, number - 1U), CSS_BOTTOM);
+			if (row != NULL)
+				table_offer(&edge, &hidden, row, CSS_TOP);
+			if (group_above != NULL && group_above != group)
+				table_offer(&edge, &hidden, group_above, CSS_BOTTOM);
+			if (group != NULL && group != group_above)
+				table_offer(&edge, &hidden, group, CSS_TOP);
+			if (number == 0)
+				table_offer(&edge, &hidden, box, CSS_TOP);
+			if (number == state.rows.count)
+				table_offer(&edge, &hidden, box, CSS_BOTTOM);
+			if (first >= 0)
+				table_take(((const struct table_cell *)wb_vector_at(&state.cells, (size_t)first))->box->collapsed, CSS_BOTTOM, &edge, second < first);
+			if (second >= 0)
+				table_take(((const struct table_cell *)wb_vector_at(&state.cells, (size_t)second))->box->collapsed, CSS_TOP, &edge, first < second);
+			if (number == 0 && edge.width > outer[CSS_TOP])
+				outer[CSS_TOP] = edge.width;
+			if (number == state.rows.count && edge.width > outer[CSS_BOTTOM])
+				outer[CSS_BOTTOM] = edge.width;
+		}
+
+		/* The edges between the row's slots: the cells before and after them, the row and its group and the table at its start and end. */
+		for (column = 0; row != NULL && column <= state.columns; column++) {
+			first = column > 0 ? below[column - 1] : -1;
+			second = column < state.columns ? below[column] : -1;
+			if (first == second && (first >= 0 || (column > 0 && column < state.columns)))
+				continue;
+			memset(&edge, 0, sizeof(edge));
+			hidden = 0;
+			if (first >= 0)
+				table_offer(&edge, &hidden, ((const struct table_cell *)wb_vector_at(&state.cells, (size_t)first))->box, end);
+			if (second >= 0)
+				table_offer(&edge, &hidden, ((const struct table_cell *)wb_vector_at(&state.cells, (size_t)second))->box, start);
+			if (column == 0 || column == state.columns) {
+				table_offer(&edge, &hidden, row, column == 0 ? start : end);
+				table_offer(&edge, &hidden, group, column == 0 ? start : end);
+				table_offer(&edge, &hidden, box, column == 0 ? start : end);
+			}
+			if (first >= 0)
+				table_take(((const struct table_cell *)wb_vector_at(&state.cells, (size_t)first))->box->collapsed, end, &edge, second < first);
+			if (second >= 0)
+				table_take(((const struct table_cell *)wb_vector_at(&state.cells, (size_t)second))->box->collapsed, start, &edge, first < second);
+			if (column == 0 && edge.width > outer[start])
+				outer[start] = edge.width;
+			if (column == state.columns && edge.width > outer[end])
+				outer[end] = edge.width;
+		}
+
+		/* The row below the next edge. */
+		swap = above;
+		above = below;
+		below = swap;
+	}
+
+	/* The table's edges: the widest along each, painted by its cells. */
+	for (column = 0; column < 4; column++)
+		table->side[column].width = outer[column];
+	free(above);
+	free(below);
+	table_release(&state);
+	return 0;
 }
 
 /*
