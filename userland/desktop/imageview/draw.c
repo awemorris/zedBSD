@@ -27,18 +27,18 @@
 #include <stdio.h>
 #include <string.h>
 
-/* The colours (0xAARRGGBB, not premultiplied). */
+/* The colours (0xAARRGGBB, not premultiplied); the grounds move with the desktop's. */
 #define DRAW_TITLE		kl_theme_choose(0xff334155U, 0xffe2e8f0U)
-#define DRAW_HINT		kl_theme_choose(0xff64748bU, 0xffa9b2bfU)
-#define DRAW_CARD		kl_theme_choose(0xf2ffffffU, 0xf2262b34U)
+#define DRAW_HINT		kl_theme_choose(0xff64748bU, kl_theme_default()->text_secondary)
+#define DRAW_CARD		kl_theme_follow(0xf2ffffffU, 0xf2262b34U)
 #define DRAW_SHADOW		0x22000000U
-#define DRAW_CHIP		kl_theme_choose(0xd9ffffffU, 0xd92c313bU)
+#define DRAW_CHIP		kl_theme_follow(0xd9ffffffU, 0xd92c313bU)
 #define DRAW_CHIP_DARK		0xb3202530U
 #define DRAW_CHIP_TEXT		kl_theme_choose(0xff334155U, 0xffe2e8f0U)
 #define DRAW_CHIP_TEXT_DARK	0xffffffffU
 #define DRAW_BUTTON		(kl_theme_default()->accent)
 #define DRAW_BUTTON_TEXT	(kl_theme_default()->accent_ink)
-#define DRAW_MESSAGE		kl_theme_choose(0xf0ffffffU, 0xf0262b34U)
+#define DRAW_MESSAGE		kl_theme_follow(0xf0ffffffU, 0xf0262b34U)
 #define DRAW_MESSAGE_TEXT	kl_theme_choose(0xff334155U, 0xffe2e8f0U)
 #define DRAW_WARNING		0xffe0a526U
 
