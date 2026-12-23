@@ -261,6 +261,8 @@ static void style_list_release(struct vm_realm *realm, struct style_list *list);
 static int style_list_append(struct vm_realm *realm, struct style_list *list, struct vm_string *name, struct vm_string *value, int important);
 static int style_list_remove_at(struct vm_realm *realm, struct style_list *list, uint32_t index);
 static int style_list_collapse(struct vm_realm *realm, struct style_list *list);
+struct style_whole;
+static const struct style_whole *style_whole_of(const struct vm_string *name);
 static int style_whole_covers(const struct vm_string *shorthand, const struct vm_string *name);
 static int style_take_covered(struct vm_realm *realm, struct style_list *list, struct vm_string *name, int *changed);
 static int style_valid(struct vm_realm *realm, const struct vm_string *name, const struct vm_string *value, int *valid);
@@ -2138,8 +2140,8 @@ style_set(
 			length = UINT32_MAX;
 	}
 
-	/* A font shorthand, which stays whole, takes the place of what it covers. */
-	if (expansion == NULL && vm_string_equal_ascii(name, "font")) {
+	/* A shorthand that stays whole takes the place of what it covers. */
+	if (expansion == NULL && style_whole_of(name) != NULL) {
 		status = style_take_covered(realm, &list, name, &changed);
 		if (status != 0)
 			goto cleanup;
@@ -2543,7 +2545,7 @@ style_list_collapse(
 	count = 0;
 	for (index = 0; index < length; index++) {
 		name = (const struct vm_string *)vm_value_as_cell(list->names->elements[index]);
-		whole[index] = vm_string_equal_ascii(name, "font") || style_expansion_of(name) != NULL;
+		whole[index] = style_whole_of(name) != NULL || style_expansion_of(name) != NULL;
 		count += whole[index];
 	}
 	if (count == 0) {
@@ -4279,7 +4281,10 @@ style_expansion_covers(
 	return 1;
 }
 
-/* The properties the font shorthand sets, which reads it whole as one declaration. */
+/*
+ * The shorthands read whole as one declaration (not split into their
+ * longhands) and the properties each sets.
+ */
 static const char *const style_font_longhands[] = {
 	"font-style", "font-variant", "font-variant-ligatures", "font-variant-caps", "font-variant-numeric",
 	"font-variant-east-asian", "font-variant-alternates", "font-variant-position", "font-variant-emoji",
@@ -4287,27 +4292,105 @@ static const char *const style_font_longhands[] = {
 	"font-size-adjust", "font-kerning", "font-feature-settings", "font-variation-settings",
 	"font-language-override", NULL
 };
+static const char *const style_background_longhands[] = {
+	"background-image", "background-position-x", "background-position-y", "background-size", "background-repeat",
+	"background-attachment", "background-origin", "background-clip", "background-color", NULL
+};
+static const char *const style_background_position_longhands[] = { "background-position-x", "background-position-y", NULL };
+static const char *const style_transition_longhands[] = {
+	"transition-property", "transition-duration", "transition-timing-function", "transition-delay", "transition-behavior", NULL
+};
+static const char *const style_animation_longhands[] = {
+	"animation-duration", "animation-timing-function", "animation-delay", "animation-iteration-count", "animation-direction",
+	"animation-fill-mode", "animation-play-state", "animation-name", "animation-timeline", "animation-range-start",
+	"animation-range-end", NULL
+};
+static const char *const style_mask_longhands[] = {
+	"mask-image", "-webkit-mask-position-x", "-webkit-mask-position-y", "mask-size", "mask-repeat", "mask-origin",
+	"mask-clip", "mask-composite", "mask-mode", NULL
+};
+static const char *const style_mask_position_longhands[] = { "-webkit-mask-position-x", "-webkit-mask-position-y", NULL };
+static const char *const style_border_image_longhands[] = {
+	"border-image-source", "border-image-slice", "border-image-width", "border-image-outset", "border-image-repeat", NULL
+};
+static const char *const style_container_longhands[] = { "container-name", "container-type", NULL };
+static const char *const style_text_stroke_longhands[] = { "-webkit-text-stroke-width", "-webkit-text-stroke-color", NULL };
+static const char *const style_border_spacing_longhands[] = {
+	"-webkit-border-horizontal-spacing", "-webkit-border-vertical-spacing", NULL
+};
 
-/* Tells whether a shorthand's declaration kept whole sets a property (one of its longhands or smaller shorthands). */
+struct style_whole {
+	const char *name;
+	const char *const *longhands;
+};
+
+static const struct style_whole style_wholes[] = {
+	{ "font", style_font_longhands },
+	{ "background", style_background_longhands },
+	{ "background-position", style_background_position_longhands },
+	{ "transition", style_transition_longhands },
+	{ "animation", style_animation_longhands },
+	{ "mask", style_mask_longhands },
+	{ "mask-position", style_mask_position_longhands },
+	{ "border-image", style_border_image_longhands },
+	{ "container", style_container_longhands },
+	{ "-webkit-text-stroke", style_text_stroke_longhands },
+	{ "border-spacing", style_border_spacing_longhands },
+};
+
+/* Finds the shorthand read whole that a name is, or NULL for another property. */
+static const struct style_whole *
+style_whole_of(
+	const struct vm_string *name)
+{
+	size_t index;
+
+	if (name->length < 4U || name->length > 19U || (name->flags & VM_STRING_WIDE) != 0)
+		return NULL;
+	for (index = 0; index < sizeof(style_wholes) / sizeof(style_wholes[0]); index++) {
+		if (vm_string_equal_ascii(name, style_wholes[index].name))
+			return &style_wholes[index];
+	}
+	return NULL;
+}
+
+/* Tells whether a shorthand read whole sets a property (one of its longhands or smaller shorthands). */
 static int
 style_whole_covers(
 	const struct vm_string *shorthand,
 	const struct vm_string *name)
 {
 	const struct style_expansion *expansion;
+	const struct style_whole *whole;
+	const struct style_whole *inner;
 	unsigned at;
+	unsigned in;
 
-	if (vm_string_equal_ascii(shorthand, "font")) {
-		for (at = 0; style_font_longhands[at] != NULL; at++) {
-			if (vm_string_equal_ascii(name, style_font_longhands[at]))
-				return 1;
-		}
-		return 0;
+	whole = style_whole_of(shorthand);
+	if (whole == NULL) {
+		expansion = style_expansion_of(shorthand);
+		if (expansion == NULL)
+			return 0;
+		return style_expansion_member(expansion, name) >= 0 || style_expansion_covers(expansion, name);
 	}
-	expansion = style_expansion_of(shorthand);
-	if (expansion == NULL)
+	for (at = 0; whole->longhands[at] != NULL; at++) {
+		if (vm_string_equal_ascii(name, whole->longhands[at]))
+			return 1;
+	}
+
+	/* A smaller shorthand all of whose longhands it sets. */
+	inner = style_whole_of(name);
+	if (inner == NULL || inner == whole)
 		return 0;
-	return style_expansion_member(expansion, name) >= 0 || style_expansion_covers(expansion, name);
+	for (at = 0; inner->longhands[at] != NULL; at++) {
+		for (in = 0; whole->longhands[in] != NULL; in++) {
+			if (strcmp(inner->longhands[at], whole->longhands[in]) == 0)
+				break;
+		}
+		if (whole->longhands[in] == NULL)
+			return 0;
+	}
+	return 1;
 }
 
 /*
