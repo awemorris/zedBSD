@@ -107,11 +107,13 @@ struct paint_gpu {
 	/* The pipeline of the holes of video layers: it writes its color as it is (no blending). */
 	VkPipeline hole_pipeline;
 	/*
-	 * The short way for the plain opaque rectangles: a shader that writes the item's color, without blending, which
-	 * draws the same pixels as the pipeline above for far less work.  None when it could not be made (every item is
+	 * The short way for the plain rectangles: a shader that writes the item's color, premultiplied, which draws the
+	 * same pixels as the pipeline above for far less work; flat_pipeline does not blend (opaque ones), tint_pipeline
+	 * blends as the pipeline above (see-through ones).  Either is none when it could not be made (those items are
 	 * then drawn by the pipeline above).
 	 */
 	VkPipeline flat_pipeline;
+	VkPipeline tint_pipeline;
 	VkDescriptorPool descriptor_pool;
 	VkDescriptorSet set;
 	VkSampler sampler;

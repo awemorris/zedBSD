@@ -81,10 +81,21 @@
  */
 #define GPU_SWITCHES_MAX	128U
 
-/* How an instance of a range is drawn: by the long shader, by the short way, or not at all (a measuring mode). */
+/*
+ * How an instance of a range is drawn: by the long shader, by the short way without blending or with it, or not at
+ * all (a measuring mode).
+ */
 #define GPU_WAY_LONG		0
 #define GPU_WAY_FLAT		1
-#define GPU_WAY_SKIP		2
+#define GPU_WAY_TINT		2
+#define GPU_WAY_SKIP		3
+
+/* The smallest rounded rectangle, in pixels, split into pieces so that its middle takes the short way. */
+#define GPU_SPLIT_AREA_MIN	4096.0f
+
+/* The pieces a split rounded rectangle is staged as: the middle band, the top and bottom ones, and the four corners. */
+#define GPU_SPLIT_PIECES	7
+#define GPU_SPLIT_BANDS		3
 
 /*
  * The corners of the unit square (the last two components are unused), read
@@ -214,6 +225,9 @@ static void gpu_pass_split(struct paint_gpu *gpu, VkImageLayout final_layout);
 static size_t gpu_commands_run(struct paint_gpu *gpu, VkCommandBuffer commands, const struct wb_vector *list, size_t first, VkExtent2D extent);
 static void gpu_range_draw(struct paint_gpu *gpu, VkCommandBuffer commands, const struct paint_gpu_command *command, unsigned *switches);
 static int gpu_range_way(const struct paint_gpu *gpu, size_t index, int previous, unsigned switches);
+static int gpu_instance_plain(const struct gpu_instance *instance);
+static int gpu_stage_rounded(struct paint_gpu *gpu, const struct gpu_instance *whole, const struct paint_clip_round *round);
+static void gpu_box(float *box, float left, float top, float right, float bottom);
 static void gpu_flat_pipelines(struct paint_gpu *gpu, const VkGraphicsPipelineCreateInfo *pipeline, VkPipelineColorBlendAttachmentState *attachment, VkPipelineShaderStageCreateInfo *stages);
 static void gpu_level_chain(struct paint_gpu *gpu, struct gpu_level *level);
 static int gpu_region(const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, VkExtent2D extent, int *first_x, int *first_y, int *width, int *height);
@@ -257,7 +271,8 @@ static int gpu_slots_grow(struct paint_gpu *gpu);
 static void gpu_atlas_reset(struct paint_gpu *gpu);
 static int gpu_atlas_empty(const struct paint_gpu *gpu);
 static void gpu_color(uint32_t color, float *out);
-static void gpu_round(struct gpu_instance *instance, const struct paint_clip *clip);
+static const struct paint_clip_round *gpu_round(struct gpu_instance *instance, const struct paint_clip *clip);
+static float gpu_round_reach(const float *rect, const struct paint_clip_round *round);
 static void gpu_record(struct paint_gpu *gpu, VkCommandBuffer commands, VkFramebuffer framebuffer, VkExtent2D extent, uint32_t canvas);
 static VkResult gpu_settle(struct paint_gpu *gpu);
 static VkResult gpu_submit_commands(VkDevice device, VkQueue queue, VkCommandBuffer command, VkFence fence, VkSemaphore wait, VkSemaphore signal, int *submitted, const char **operation);
@@ -964,23 +979,16 @@ int
 paint_instance_flat(
 	const struct gpu_instance *instance)
 {
-	int edge;
+	int plain;
 
-	/* A plain rectangle of an opaque color. */
-	if (instance->atlas[2] != GPU_KIND_RECT)
-		return 0;
+	/* An opaque color. */
 	if (instance->color[3] < 1.0f)
 		return 0;
 
-	/* Without a rounded clip. */
-	if (instance->clip[2] > instance->clip[0])
+	/* Of a plain rectangle. */
+	plain = gpu_instance_plain(instance);
+	if (!plain)
 		return 0;
-
-	/* On whole pixels (the clip's straight edges may cut it between two). */
-	for (edge = 0; edge < 4; edge++) {
-		if (instance->rect[edge] != floorf(instance->rect[edge]))
-			return 0;
-	}
 
 	/* Succeeded: a plain opaque rectangle. */
 	return 1;
@@ -1023,6 +1031,8 @@ paint_gpu_close(
 			vkDestroyPipeline(gpu->device, gpu->hole_pipeline, NULL);
 		if (gpu->flat_pipeline != VK_NULL_HANDLE)
 			vkDestroyPipeline(gpu->device, gpu->flat_pipeline, NULL);
+		if (gpu->tint_pipeline != VK_NULL_HANDLE)
+			vkDestroyPipeline(gpu->device, gpu->tint_pipeline, NULL);
 		if (gpu->layout != VK_NULL_HANDLE)
 			vkDestroyPipelineLayout(gpu->device, gpu->layout, NULL);
 		if (gpu->descriptor_pool != VK_NULL_HANDLE)
@@ -1995,14 +2005,17 @@ gpu_pipeline(
 	wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 2);
 	if (gpu->flat_pipeline != VK_NULL_HANDLE)
 		wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 1);
+	if (gpu->tint_pipeline != VK_NULL_HANDLE)
+		wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 1);
 
 	/* Succeeded: the pipeline. */
 	return VK_SUCCESS;
 }
 
 /*
- * Makes the pipeline of the short way from the display pipeline's description: the flat shader, which writes the
- * item's color as it is, without blending.  One that cannot be made is left out, and its items take the long shader.
+ * Makes the pipelines of the short way from the display pipeline's description: the flat shader, without blending
+ * for the opaque rectangles and with the display pipeline's blend for the see-through ones.  One that cannot be made
+ * is left out, and its items take the long shader.
  */
 static void
 gpu_flat_pipelines(
@@ -2025,6 +2038,14 @@ gpu_flat_pipelines(
 	error = vkCreateGraphicsPipelines(gpu->device, VK_NULL_HANDLE, 1U, pipeline, NULL, &gpu->flat_pipeline);
 	if (error != VK_SUCCESS)
 		gpu->flat_pipeline = VK_NULL_HANDLE;
+
+	/* The see-through ones', blended premultiplied over the target (the holes' pipeline changed the source factors). */
+	attachment->blendEnable = VK_TRUE;
+	attachment->srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+	attachment->srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+	error = vkCreateGraphicsPipelines(gpu->device, VK_NULL_HANDLE, 1U, pipeline, NULL, &gpu->tint_pipeline);
+	if (error != VK_SUCCESS)
+		gpu->tint_pipeline = VK_NULL_HANDLE;
 	vkDestroyShaderModule(gpu->device, flat, NULL);
 }
 
@@ -3861,6 +3882,7 @@ gpu_stage_rect(
 	VkExtent2D extent,
 	const struct paint_clip *clip)
 {
+	const struct paint_clip_round *round;
 	struct gpu_instance instance;
 	struct vec_rrect shadow;
 	int corner;
@@ -3914,15 +3936,140 @@ gpu_stage_rect(
 	/* Its color, kind and rounded clip. */
 	gpu_color(item->color, instance.color);
 	instance.atlas[2] = item->shadow != NULL ? GPU_KIND_SHADOW : item->rounded ? GPU_KIND_ROUND_RECT : GPU_KIND_RECT;
-	gpu_round(&instance, clip);
+	round = gpu_round(&instance, clip);
 
-	/* Adds it. */
-	error = wb_vector_push(&gpu->staged, &instance);
+	/* Adds it: a rounded rectangle in pieces when that lets its middle take the short way. */
+	if (instance.atlas[2] == GPU_KIND_ROUND_RECT && gpu->draw_mode != PAINT_DRAW_LONG)
+		error = gpu_stage_rounded(gpu, &instance, round);
+	else
+		error = wb_vector_push(&gpu->staged, &instance);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: the rectangle is staged. */
 	return 0;
+}
+
+/*
+ * Stages a rounded rectangle already cut to its clip and on whole pixels: a large one as seven pieces that do not
+ * overlap, its middle band and the parts above and below between the corners as plain rectangles, and the four
+ * corners as rounded ones with the whole shape and radii.  The pixels of the plain pieces lie outside every corner's
+ * box, where the rounded shader would cover them whole, and each piece keeps the rounded clip that cuts the whole
+ * one (round, or NULL) unless it reaches none of its corners, so the picture is the same.  Any other is staged whole.
+ */
+static int
+gpu_stage_rounded(
+	struct paint_gpu *gpu,
+	const struct gpu_instance *whole,
+	const struct paint_clip_round *round)
+{
+	struct gpu_instance piece;
+	float boxes[GPU_SPLIT_PIECES][4];
+	float area;
+	float reach;
+	float left;
+	float right;
+	float top;
+	float bottom;
+	int edge;
+	int index;
+	int error;
+	int fits;
+
+	/* Only a large one on whole pixels is worth its pieces. */
+	area = (whole->rect[2] - whole->rect[0]) * (whole->rect[3] - whole->rect[1]);
+	fits = 0;
+	if (area >= GPU_SPLIT_AREA_MIN)
+		fits = 1;
+	for (edge = 0; edge < 4; edge++) {
+		if (whole->rect[edge] != floorf(whole->rect[edge]))
+			fits = 0;
+	}
+
+	/* The whole pixels between the boxes of the corners (the radii clockwise from the top left). */
+	left = ceilf(whole->shape[0] + fmaxf(whole->source[CSS_TOP_LEFT], whole->source[CSS_BOTTOM_LEFT]));
+	right = floorf(whole->shape[2] - fmaxf(whole->source[CSS_TOP_RIGHT], whole->source[CSS_BOTTOM_RIGHT]));
+	top = ceilf(whole->shape[1] + fmaxf(whole->texels[CSS_TOP_LEFT], whole->texels[CSS_TOP_RIGHT]));
+	bottom = floorf(whole->shape[3] - fmaxf(whole->texels[CSS_BOTTOM_RIGHT], whole->texels[CSS_BOTTOM_LEFT]));
+
+	/* One without a middle, or not worth splitting, is staged whole. */
+	if (!fits ||
+	    left >= right ||
+	    top >= bottom) {
+		error = wb_vector_push(&gpu->staged, whole);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: staged whole. */
+		return 0;
+	}
+
+	/* The boxes, left, top, right, bottom: the middle band, the top and bottom ones, then the corners clockwise. */
+	gpu_box(boxes[0], whole->rect[0], top, whole->rect[2], bottom);
+	gpu_box(boxes[1], left, whole->rect[1], right, top);
+	gpu_box(boxes[2], left, bottom, right, whole->rect[3]);
+	gpu_box(boxes[3], whole->rect[0], whole->rect[1], left, top);
+	gpu_box(boxes[4], right, whole->rect[1], whole->rect[2], top);
+	gpu_box(boxes[5], right, bottom, whole->rect[2], whole->rect[3]);
+	gpu_box(boxes[6], whole->rect[0], bottom, left, whole->rect[3]);
+
+	/* Each box cut to the rectangle, in this order; an empty one is left out. */
+	for (index = 0; index < GPU_SPLIT_PIECES; index++) {
+		piece = *whole;
+		if (boxes[index][0] > piece.rect[0])
+			piece.rect[0] = boxes[index][0];
+		if (boxes[index][1] > piece.rect[1])
+			piece.rect[1] = boxes[index][1];
+		if (boxes[index][2] < piece.rect[2])
+			piece.rect[2] = boxes[index][2];
+		if (boxes[index][3] < piece.rect[3])
+			piece.rect[3] = boxes[index][3];
+
+		/* A box outside the rectangle makes no piece. */
+		if (piece.rect[0] >= piece.rect[2] || piece.rect[1] >= piece.rect[3])
+			continue;
+
+		/* The bands are plain rectangles, without the shape. */
+		if (index < GPU_SPLIT_BANDS) {
+			piece.atlas[2] = GPU_KIND_RECT;
+			memset(piece.source, 0, sizeof(piece.source));
+			memset(piece.texels, 0, sizeof(piece.texels));
+			memset(piece.shape, 0, sizeof(piece.shape));
+		}
+
+		/* A piece the clip's corners do not reach is not cut by them. */
+		reach = 0.0f;
+		if (round != NULL)
+			reach = gpu_round_reach(piece.rect, round);
+		if (reach <= 0.0f) {
+			memset(piece.clip, 0, sizeof(piece.clip));
+			memset(piece.radius_x, 0, sizeof(piece.radius_x));
+			memset(piece.radius_y, 0, sizeof(piece.radius_y));
+		}
+
+		/* Adds it. */
+		error = wb_vector_push(&gpu->staged, &piece);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the pieces are staged. */
+	return 0;
+}
+
+/* Writes a box as left, top, right and bottom. */
+static void
+gpu_box(
+	float *box,
+	float left,
+	float top,
+	float right,
+	float bottom)
+{
+	box[0] = left;
+	box[1] = top;
+	box[2] = right;
+	box[3] = bottom;
 }
 
 /* Stages each glyph of a text run on whole pixels, copying new glyphs into the atlas. */
@@ -4702,16 +4849,15 @@ gpu_atlas_empty(
  * corners whose corner squares its rectangle reaches, those of the clip
  * whose reached corners are the largest (the innermost of equals), which
  * for corners at the same place cut what the smaller ones cut (the fragment
- * shader cuts by one; the others' corners it reaches are not cut).
+ * shader cuts by one; the others' corners it reaches are not cut).  Returns
+ * that clip's rounded corners, or NULL when none reaches.
  */
-static void
+static const struct paint_clip_round *
 gpu_round(
 	struct gpu_instance *instance,
 	const struct paint_clip *clip)
 {
 	const struct paint_clip_round *round;
-	float corner_left;
-	float corner_top;
 	float area;
 	float best_area;
 	int best;
@@ -4727,24 +4873,14 @@ gpu_round(
 	best = -1;
 	best_area = 0.0f;
 	for (index = clip->round_count - 1; index >= 0; index--) {
-		round = &clip->round[index];
-		area = 0.0f;
-		for (corner = 0; corner < 4; corner++) {
-			if (round->radius[corner][0] <= 0.0f || round->radius[corner][1] <= 0.0f)
-				continue;
-			corner_left = corner == CSS_TOP_LEFT || corner == CSS_BOTTOM_LEFT ? round->left : round->right - round->radius[corner][0];
-			corner_top = corner == CSS_TOP_LEFT || corner == CSS_TOP_RIGHT ? round->top : round->bottom - round->radius[corner][1];
-			if (instance->rect[0] < corner_left + round->radius[corner][0] && instance->rect[2] > corner_left &&
-			    instance->rect[1] < corner_top + round->radius[corner][1] && instance->rect[3] > corner_top)
-				area += round->radius[corner][0] * round->radius[corner][1];
-		}
+		area = gpu_round_reach(instance->rect, &clip->round[index]);
 		if (area > best_area) {
 			best = index;
 			best_area = area;
 		}
 	}
 	if (best < 0)
-		return;
+		return NULL;
 	round = &clip->round[best];
 
 	/* Its rectangle and radii, clockwise from the top left. */
@@ -4756,6 +4892,40 @@ gpu_round(
 		instance->radius_x[corner] = round->radius[corner][0];
 		instance->radius_y[corner] = round->radius[corner][1];
 	}
+
+	/* Succeeded: the clip that cuts it. */
+	return round;
+}
+
+/*
+ * Reports the sum of the areas of a rounded clip's corner squares that a
+ * rectangle (left, top, right, bottom) reaches: 0 when the clip's corners do
+ * not cut it.
+ */
+static float
+gpu_round_reach(
+	const float *rect,
+	const struct paint_clip_round *round)
+{
+	float corner_left;
+	float corner_top;
+	float area;
+	int corner;
+
+	/* Each rounded corner whose square the rectangle overlaps. */
+	area = 0.0f;
+	for (corner = 0; corner < 4; corner++) {
+		if (round->radius[corner][0] <= 0.0f || round->radius[corner][1] <= 0.0f)
+			continue;
+		corner_left = corner == CSS_TOP_LEFT || corner == CSS_BOTTOM_LEFT ? round->left : round->right - round->radius[corner][0];
+		corner_top = corner == CSS_TOP_LEFT || corner == CSS_TOP_RIGHT ? round->top : round->bottom - round->radius[corner][1];
+		if (rect[0] < corner_left + round->radius[corner][0] && rect[2] > corner_left &&
+		    rect[1] < corner_top + round->radius[corner][1] && rect[3] > corner_top)
+			area += round->radius[corner][0] * round->radius[corner][1];
+	}
+
+	/* Succeeded: the area reached. */
+	return area;
 }
 
 /* Converts a 0xAARRGGBB color to red, green, blue and alpha from 0 to 1. */
@@ -4913,6 +5083,8 @@ gpu_range_draw(
 			pipeline = gpu->pipeline;
 			if (way == GPU_WAY_FLAT)
 				pipeline = gpu->flat_pipeline;
+			if (way == GPU_WAY_TINT)
+				pipeline = gpu->tint_pipeline;
 			vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
 			bound = way;
 			switched = 1;
@@ -4939,9 +5111,11 @@ gpu_range_way(
 	unsigned switches)
 {
 	const struct gpu_instance *instance;
+	VkPipeline pipeline;
 	float area;
 	int skipped;
-	int flat;
+	int plain;
+	int way;
 
 	/* The rectangles mode leaves every other instance out. */
 	instance = wb_vector_at(&gpu->staged, index);
@@ -4957,18 +5131,56 @@ gpu_range_way(
 	if (switches >= GPU_SWITCHES_MAX)
 		return GPU_WAY_LONG;
 
-	/* Only a plain opaque rectangle has a short way, when its pipeline was made. */
-	flat = paint_instance_flat(instance);
-	if (!flat || gpu->flat_pipeline == VK_NULL_HANDLE)
+	/* Only a plain rectangle has a short way, which its color chooses. */
+	plain = gpu_instance_plain(instance);
+	if (!plain)
+		return GPU_WAY_LONG;
+	way = GPU_WAY_FLAT;
+	pipeline = gpu->flat_pipeline;
+	if (instance->color[3] < 1.0f) {
+		way = GPU_WAY_TINT;
+		pipeline = gpu->tint_pipeline;
+	}
+
+	/* A way whose pipeline could not be made is not taken. */
+	if (pipeline == VK_NULL_HANDLE)
 		return GPU_WAY_LONG;
 
 	/* A large one starts a run of the short way; a small one joins one, and otherwise stays with the long shader. */
 	area = (instance->rect[2] - instance->rect[0]) * (instance->rect[3] - instance->rect[1]);
-	if (area >= GPU_FLAT_AREA_MIN || previous == GPU_WAY_FLAT)
-		return GPU_WAY_FLAT;
+	if (area >= GPU_FLAT_AREA_MIN || previous == way)
+		return way;
 
 	/* Succeeded: it stays with the long shader. */
 	return GPU_WAY_LONG;
+}
+
+/*
+ * Tells whether an instance is a plain rectangle: not rounded, not a shadow, with no rounded clip, on whole pixels
+ * (so that its color fills every pixel its quad touches, whole).
+ */
+static int
+gpu_instance_plain(
+	const struct gpu_instance *instance)
+{
+	int edge;
+
+	/* A plain rectangle. */
+	if (instance->atlas[2] != GPU_KIND_RECT)
+		return 0;
+
+	/* Without a rounded clip. */
+	if (instance->clip[2] > instance->clip[0])
+		return 0;
+
+	/* On whole pixels (the clip's straight edges may cut it between two). */
+	for (edge = 0; edge < 4; edge++) {
+		if (instance->rect[edge] != floorf(instance->rect[edge]))
+			return 0;
+	}
+
+	/* Succeeded: a plain rectangle. */
+	return 1;
 }
 
 /* Records a frame into a command buffer the caller began: the atlas made visible to the shader, the pictures of groups drawn, then the pass with every instance. */
