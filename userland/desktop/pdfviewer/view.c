@@ -2148,6 +2148,12 @@ ask_password(
 	app->choosing = 0;
 	app->dirty = 1;
 
+	/*
+	 * The find field inside the window takes the keys before the card
+	 * does, so it closes: what is typed is the password, never a search.
+	 */
+	pv_find_bar_close(app);
+
 	/* The log the tests read; never the password. */
 	pv_log("PASSWORD asked path=%s wrong=%d", path, wrong);
 }

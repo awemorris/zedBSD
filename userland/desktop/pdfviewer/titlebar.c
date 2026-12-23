@@ -177,6 +177,10 @@ pv_titlebar_input(
 	if (input->id != (int32_t)CONTROL_FIND)
 		return;
 
+	/* Nothing is searched for while the password card shows: what is typed then may be the password. */
+	if (app->asking_password)
+		return;
+
 	/* As it is typed. */
 	if (input->kind == KL_WINDOW_CONTROL_TEXT) {
 		pv_find_text(app, input->text);
