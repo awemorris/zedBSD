@@ -174,6 +174,7 @@ enum vm_jit_ir_rule {
 	VM_JIT_IR_RULE_LIVE,		/* a register read is taken for dead */
 	VM_JIT_IR_RULE_ARG,		/* an argument does not agree with its register */
 	VM_JIT_IR_RULE_FRAME,		/* a state does not agree with a register */
+	VM_JIT_IR_RULE_PATH,		/* an edge does not lead where the instructions go */
 	VM_JIT_IR_RULE_COUNT
 };
 
@@ -233,7 +234,9 @@ struct vm_jit_ir_node {
 	uint8_t reserved;
 	uint32_t opcode;	/* the instruction's opcode, VM_OP_NOP for a node of none */
 	uint32_t pc;		/* the instruction's offset, NONE for a node of none; the jump added after a block that
-				 * falls through has its last instruction's offset and the opcode VM_OP_NOP */
+				 * falls through has its last instruction's offset and the opcode VM_OP_NOP; a PROJ of
+				 * aux 1 has its instruction's offset, and the jump and the PROJ on a for-in or for-of
+				 * loop's edge have the step's */
 	uint32_t aux;
 	uint32_t block;		/* NONE when taken out */
 	uint32_t prev;		/* in the block's list */
@@ -300,7 +303,10 @@ struct vm_jit_ir {
 	uint32_t entry_capacity;
 };
 
-/* The instructions one walk of a graph goes along at most, in all its runs. */
+/*
+ * The instructions after which a walk goes into no further block, in all its
+ * runs together: the last block may take it past.
+ */
 #define VM_JIT_IR_WALK_MOST	65536U
 
 /* What a check found. */
@@ -313,6 +319,19 @@ struct vm_jit_ir_report {
 	uint32_t pc;
 	uint32_t unwalked;			/* the edges no walk went along; no violation */
 };
+
+/* Tells whether a set of registers holds one. */
+static inline int
+vm_jit_ir_set_has(
+	const uint32_t *set,
+	uint32_t reg)
+{
+	if ((set[reg / 32U] & (1U << (reg % 32U))) != 0U)
+		return 1;
+
+	/* Not in it. */
+	return 0;
+}
 
 /* The opcodes' table (ir-ops.c): one row for each, in the order of enum vm_opcode. */
 extern const struct vm_jit_ir_opcode vm_jit_ir_opcodes[];
@@ -352,13 +371,17 @@ int vm_jit_ir_build(struct vm_jit_ir *graph, struct vm_jit_flow *flow, uint32_t 
 /*
  * The checks (ir-verify.c) and the walk of a graph beside its unit's
  * instructions (ir-walk.c).  They add what is wrong to a report the caller
- * has zeroed and return 0 or ENOMEM.  The walk is for a graph whose ids and
- * edges vm_jit_ir_verify found whole.
+ * has zeroed and return 0 or ENOMEM; a report of a call that returned ENOMEM
+ * may hold only part of what is wrong and is thrown away.  The walk is for a
+ * graph in which vm_jit_ir_verify counted nothing, of any rule.
+ * vm_jit_ir_reads_count, which the two share and the builder does not use,
+ * counts the registers the instruction at pc reads.
  */
 void vm_jit_ir_report_add(struct vm_jit_ir_report *report, uint32_t rule, uint32_t block, uint32_t node, uint32_t pc);
 int vm_jit_ir_verify(const struct vm_jit_ir *graph, struct vm_jit_ir_report *report);
 int vm_jit_flow_verify(const struct vm_jit_flow *flow, struct vm_jit_ir_report *report);
 int vm_jit_ir_walk(const struct vm_jit_ir *graph, struct vm_jit_ir_report *report);
+uint32_t vm_jit_ir_reads_count(const struct vm_code *code, uint32_t pc);
 
 /* The text of a flow and of a graph (ir-dump.c). */
 int vm_jit_flow_dump(const struct vm_jit_flow *flow, struct wb_buffer *out);

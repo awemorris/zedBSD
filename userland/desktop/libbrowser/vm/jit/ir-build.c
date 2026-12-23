@@ -29,9 +29,6 @@
 #include <errno.h>
 #include <string.h>
 
-/* The registers of one word of a set. */
-#define IR_BITS		32U
-
 /* The marks of an instruction that may leave the compiled code and so needs a state. */
 #define IR_LEAVES	(VM_JIT_IR_THROW | VM_JIT_IR_STOP | VM_JIT_IR_COLLECT | VM_JIT_IR_SCRIPT | VM_JIT_IR_FRAME | \
 			 VM_JIT_IR_EXIT)
@@ -70,7 +67,6 @@ static int ir_build_phi_value(const struct vm_jit_ir *graph, uint32_t *forward, 
 static uint32_t ir_resolve(uint32_t *forward, uint32_t value);
 static uint32_t ir_out_value(const struct vm_jit_ir *graph, uint32_t block, uint32_t reg);
 static uint32_t ir_set_count(const uint32_t *set, uint32_t words);
-static int ir_set_has(const uint32_t *set, uint32_t reg);
 
 /*
  * Makes the graph of the entry at pc, the head of a block the unit's first
@@ -342,9 +338,10 @@ ir_build_entry(
 
 	/* Register after register, the undefined values sharing one node. */
 	for (reg = 0; reg < code->register_count; reg++) {
-		alive = ir_set_has(live, reg);
+		alive = vm_jit_ir_set_has(live, reg);
 		if (!alive)
 			continue;
+
 		/* A parameter, or the arguments object's register, is given by the call. */
 		parameter = 0;
 		if (reg < code->parameter_count)
@@ -414,7 +411,7 @@ ir_build_head(
 	registers = build->flow->code->register_count;
 	memset(build->current, 0xff, (size_t)registers * sizeof(*build->current));
 	for (reg = 0; reg < registers; reg++) {
-		alive = ir_set_has(live, reg);
+		alive = vm_jit_ir_set_has(live, reg);
 		if (!alive)
 			continue;
 		error = ir_build_head_value(build, id, reg);
@@ -780,7 +777,7 @@ ir_build_state(
 	registers = build->flow->code->register_count;
 	place = build->graph->states[*state].first;
 	for (reg = 0; reg < registers; reg++) {
-		alive = ir_set_has(before, reg);
+		alive = vm_jit_ir_set_has(before, reg);
 		if (!alive)
 			continue;
 		if (build->current[reg] == VM_JIT_IR_NONE)
@@ -828,7 +825,7 @@ ir_build_edge(
 
 	/* The next value, the second meaning of the loop's node. */
 	reg = words[pc + vm_jit_ir_opcodes[words[pc]].result];
-	alive = ir_set_has(live, reg);
+	alive = vm_jit_ir_set_has(live, reg);
 	if (alive) {
 		error = ir_build_node(build, id, VM_JIT_IR_PROJ, 1, pc, words[pc], &node);
 		if (error != 0)
@@ -877,7 +874,7 @@ ir_build_outs(
 	registers = build->flow->code->register_count;
 	place = build->graph->blocks[id].outs;
 	for (reg = 0; reg < registers; reg++) {
-		alive = ir_set_has(set, reg);
+		alive = vm_jit_ir_set_has(set, reg);
 		if (!alive)
 			continue;
 		if (build->current[reg] == VM_JIT_IR_NONE)
@@ -1132,17 +1129,4 @@ ir_set_count(
 
 	/* Succeeded: how many there are. */
 	return count;
-}
-
-/* Tells whether a set holds a register. */
-static int
-ir_set_has(
-	const uint32_t *set,
-	uint32_t reg)
-{
-	if ((set[reg / IR_BITS] & (1U << (reg % IR_BITS))) != 0U)
-		return 1;
-
-	/* Not in it. */
-	return 0;
 }

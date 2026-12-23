@@ -10,7 +10,7 @@
  *
  * vm_jit_ir_verify counts, rule by rule, what is wrong with a graph: its ids
  * and lists, its edges, the order of its blocks' nodes, the kinds of the
- * values its nodes take, the dominance of the definitions over their uses,
+ * values its nodes hold and take, the dominance of the definitions over their uses,
  * the states of the nodes that may leave the compiled code, and the number of
  * each instruction's arguments.  vm_jit_flow_verify counts the sets of a
  * flow that are not the fixed point of the liveness.
@@ -67,6 +67,8 @@ static uint32_t ir_verify_successors(uint32_t op);
 static int ir_verify_ends(uint32_t op);
 static void ir_verify_values(struct ir_verify *verify);
 static void ir_verify_node_values(struct ir_verify *verify, uint32_t block, uint32_t node);
+static uint32_t ir_verify_repr(const struct vm_jit_ir_node *node);
+static int ir_verify_projection(const struct vm_jit_ir *graph, uint32_t block, uint32_t node);
 static void ir_verify_entry_values(struct ir_verify *verify, uint32_t first, uint32_t count, uint32_t block,
 				   uint32_t node, uint32_t pc);
 static int ir_verify_dominators(struct ir_verify *verify);
@@ -82,9 +84,11 @@ static void ir_verify_state(struct ir_verify *verify, uint32_t block, uint32_t n
 static const uint32_t *ir_verify_before(struct ir_verify *verify, uint32_t flow_block, uint32_t pc);
 static int ir_verify_set_matches(const struct vm_jit_ir *graph, uint32_t first, uint32_t count, const uint32_t *set);
 static void ir_verify_arity(struct ir_verify *verify);
-static uint32_t ir_verify_reads_count(const struct vm_jit_ir *graph, const struct vm_jit_ir_node *node);
+static int ir_verify_entry_of_graph(const struct vm_jit_ir *graph);
+static int ir_verify_block_place(const struct vm_jit_ir *graph, uint32_t id);
+static int ir_verify_aux(const struct vm_jit_ir *graph, const struct vm_jit_ir_node *node);
 static void ir_verify_flow_block(const struct vm_jit_flow *flow, uint32_t index, uint32_t *sets, uint32_t *pcs,
-				 struct vm_jit_ir_report *report);
+				 uint32_t *rows, struct vm_jit_ir_report *report);
 static void ir_verify_flow_out(const struct vm_jit_flow *flow, uint32_t index, uint32_t *out);
 static uint32_t ir_verify_pcs(const struct vm_jit_flow *flow, const struct vm_jit_flow_block *block, uint32_t *pcs);
 static void ir_verify_step_back(const struct vm_jit_flow *flow, const struct vm_jit_flow_block *block, uint32_t pc,
@@ -107,6 +111,36 @@ vm_jit_ir_report_add(
 	}
 	report->counts[rule]++;
 	report->total++;
+}
+
+/*
+ * Counts the registers the instruction at pc reads: the operands the opcodes'
+ * table names, then the range's count.  The walk counts them with this too;
+ * the builder counts its own.
+ */
+uint32_t
+vm_jit_ir_reads_count(
+	const struct vm_code *code,
+	uint32_t pc)
+{
+	const struct vm_jit_ir_opcode *info;
+	uint32_t count;
+	uint32_t bits;
+
+	/* One for each operand read. */
+	info = &vm_jit_ir_opcodes[code->words[pc]];
+	count = 0;
+	for (bits = info->reads; bits != 0U; bits >>= 1) {
+		if ((bits & 1U) != 0U)
+			count++;
+	}
+
+	/* And the range's length. */
+	if (info->range != 0U)
+		count += code->words[pc + info->range + 1U];
+
+	/* Succeeded: the registers read are counted. */
+	return count;
 }
 
 /*
@@ -170,13 +204,15 @@ vm_jit_flow_verify(
 	struct wb_arena arena;
 	uint32_t *sets;
 	uint32_t *pcs;
+	uint32_t *rows;
 	uint32_t index;
 
-	/* Room for three sets and for a block's instructions. */
+	/* Room for three sets, a block's instructions and the sets before them. */
 	wb_arena_init(&arena, 0);
 	sets = wb_arena_alloc(&arena, 3U * (size_t)flow->words * sizeof(*sets));
 	pcs = wb_arena_alloc(&arena, ((size_t)flow->insns_most + 1U) * sizeof(*pcs));
-	if (sets == NULL || pcs == NULL) {
+	rows = wb_arena_alloc(&arena, ((size_t)flow->insns_most * flow->words + 1U) * sizeof(*rows));
+	if (sets == NULL || pcs == NULL || rows == NULL) {
 		wb_arena_release(&arena);
 		return ENOMEM;
 	}
@@ -184,7 +220,7 @@ vm_jit_flow_verify(
 	/* Each block that is reached. */
 	for (index = 0; index < flow->block_count; index++) {
 		if (flow->blocks[index].number != VM_JIT_IR_NONE)
-			ir_verify_flow_block(flow, index, sets, pcs, report);
+			ir_verify_flow_block(flow, index, sets, pcs, rows, report);
 	}
 	wb_arena_release(&arena);
 
@@ -223,12 +259,18 @@ ir_verify_ids(
 	const struct vm_jit_ir *graph;
 	const struct vm_jit_ir_node *node;
 	uint32_t id;
+	int good;
 
 	graph = verify->graph;
 	if (graph->block_count == 0U) {
 		vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_ID, VM_JIT_IR_NONE, VM_JIT_IR_NONE, VM_JIT_IR_NONE);
 		return;
 	}
+
+	/* How and where the graph is entered. */
+	good = ir_verify_entry_of_graph(graph);
+	if (!good)
+		vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_ID, VM_JIT_IR_NONE, VM_JIT_IR_NONE, graph->entry_pc);
 
 	/* Each block, and the nodes its list reaches. */
 	for (id = 0; id < graph->block_count; id++)
@@ -257,6 +299,7 @@ ir_verify_block_ids(
 	uint32_t index;
 	uint32_t place;
 	int outs;
+	int placed;
 	int good;
 
 	graph = verify->graph;
@@ -293,6 +336,11 @@ ir_verify_block_ids(
 		good = 0;
 	else if (id != 0U && block->flow >= graph->flow->block_count)
 		good = 0;
+
+	/* Its kind, and the offset that kind has. */
+	placed = ir_verify_block_place(graph, id);
+	if (!placed)
+		good = 0;
 	if (!good)
 		vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_ID, id, VM_JIT_IR_NONE, block->pc);
 
@@ -328,6 +376,7 @@ ir_verify_node_ids(
 	const struct vm_jit_ir_state *state;
 	uint32_t index;
 	int instruction;
+	int numbered;
 	int good;
 
 	graph = verify->graph;
@@ -341,6 +390,11 @@ ir_verify_node_ids(
 	/* Its instruction. */
 	instruction = ir_verify_instruction_ids(graph, made);
 	if (!instruction)
+		good = 0;
+
+	/* The register or constant it names. */
+	numbered = ir_verify_aux(graph, made);
+	if (!numbered)
 		good = 0;
 
 	/* Its arguments are nodes not taken out. */
@@ -360,6 +414,85 @@ ir_verify_node_ids(
 	}
 	if (!good)
 		vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_ID, block, node, made->pc);
+}
+
+/* Tells whether a graph is entered by a call at its first instruction or by a loop at a block's head. */
+static int
+ir_verify_entry_of_graph(
+	const struct vm_jit_ir *graph)
+{
+	const struct vm_code *code;
+
+	/* One of the two ways in. */
+	if (graph->entry_kind != VM_JIT_IR_ENTRY_CALL && graph->entry_kind != VM_JIT_IR_ENTRY_LOOP)
+		return 0;
+
+	/* At a block's head; a call enters at the first instruction. */
+	code = graph->flow->code;
+	if (graph->entry_pc >= code->word_count)
+		return 0;
+	if (graph->flow->block_of[graph->entry_pc] == VM_JIT_IR_NONE)
+		return 0;
+	if (graph->entry_kind == VM_JIT_IR_ENTRY_CALL && graph->entry_pc != 0U)
+		return 0;
+
+	return 1;
+}
+
+/*
+ * Tells whether a block is of a kind there is and at that kind's offset: the
+ * entry's, the start of its flow block, or the step its edge leaves.
+ */
+static int
+ir_verify_block_place(
+	const struct vm_jit_ir *graph,
+	uint32_t id)
+{
+	const struct vm_jit_ir_block *block;
+	const struct vm_jit_flow_block *bytes;
+
+	block = &graph->blocks[id];
+	if (block->kind == VM_JIT_IR_BLOCK_ENTRY) {
+		if (block->pc != graph->entry_pc)
+			return 0;
+		return 1;
+	}
+	if (block->kind != VM_JIT_IR_BLOCK_BODY && block->kind != VM_JIT_IR_BLOCK_EDGE)
+		return 0;
+
+	/* The other two kinds are of a block of the flow. */
+	if (block->flow >= graph->flow->block_count)
+		return 0;
+	bytes = &graph->flow->blocks[block->flow];
+	if (block->kind == VM_JIT_IR_BLOCK_BODY) {
+		if (block->pc != bytes->start)
+			return 0;
+		return 1;
+	}
+	if (block->pc != bytes->last)
+		return 0;
+
+	return 1;
+}
+
+/* Tells whether the register or constant a node's aux names is one the unit has. */
+static int
+ir_verify_aux(
+	const struct vm_jit_ir *graph,
+	const struct vm_jit_ir_node *node)
+{
+	const struct vm_code *code;
+
+	code = graph->flow->code;
+	if (node->op == VM_JIT_IR_ENTRY || node->op == VM_JIT_IR_PHI) {
+		if (node->aux >= code->register_count)
+			return 0;
+		return 1;
+	}
+	if (node->op == VM_JIT_IR_POOL && node->aux >= code->constant_count)
+		return 0;
+
+	return 1;
 }
 
 /* Tells whether an instruction's node names an instruction of the unit. */
@@ -471,7 +604,7 @@ ir_verify_edges(
 		/* The first block alone is the entry and has no edge in; an edge's block has one in and one out. */
 		if (id == 0U && (block->kind != VM_JIT_IR_BLOCK_ENTRY || block->pred_count != 0U))
 			good = 0;
-		else if (id != 0U && block->kind == VM_JIT_IR_BLOCK_ENTRY)
+		else if (id != 0U && (block->kind == VM_JIT_IR_BLOCK_ENTRY || block->pred_count == 0U))
 			good = 0;
 		if (block->kind == VM_JIT_IR_BLOCK_EDGE && (block->pred_count != 1U || block->succ_count != 1U))
 			good = 0;
@@ -609,9 +742,10 @@ ir_verify_values(
 }
 
 /*
- * The rule REPR: an argument has a value, held boxed (a phi's as the phi
- * holds its own); only the result of a for-in or for-of step is taken from
- * the step's node, which has none.
+ * The rule REPR for one node: its own value is of the kind its operation
+ * holds, a PROJ is of one of its two shapes, and each of its arguments has a
+ * value held boxed (a phi's as the phi holds its own); only the result of a
+ * for-in or for-of step is taken from the step's node, which has none.
  */
 static void
 ir_verify_node_values(
@@ -625,9 +759,23 @@ ir_verify_node_values(
 	const struct vm_jit_ir_state *state;
 	uint32_t index;
 	uint32_t repr;
+	int shaped;
 
+	/* What the node holds itself. */
 	graph = verify->graph;
 	made = &graph->nodes[node];
+	repr = ir_verify_repr(made);
+	if (made->repr != repr)
+		vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_REPR, block, node, made->pc);
+
+	/* A PROJ takes a second result or a step's next value. */
+	if (made->op == VM_JIT_IR_PROJ) {
+		shaped = ir_verify_projection(graph, block, node);
+		if (!shaped)
+			vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_REPR, block, node, made->pc);
+	}
+
+	/* What its arguments hold. */
 	for (index = 0; index < made->arg_count; index++) {
 		argument = &graph->nodes[graph->args[made->args + index]];
 		if (made->op == VM_JIT_IR_PROJ && made->aux == 0U && argument->op == VM_JIT_IR_NEXT)
@@ -638,14 +786,76 @@ ir_verify_node_values(
 		if (argument->repr == VM_JIT_REPR_NONE || argument->repr != repr)
 			vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_REPR, block, node, made->pc);
 	}
-	if (made->op == VM_JIT_IR_PHI && made->repr == VM_JIT_REPR_NONE)
-		vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_REPR, block, node, made->pc);
 
 	/* Its state's values. */
 	if (made->state != VM_JIT_IR_NONE) {
 		state = &graph->states[made->state];
 		ir_verify_entry_values(verify, state->first, state->count, block, node, made->pc);
 	}
+}
+
+/* Gives the kind of value a node of an operation holds itself. */
+static uint32_t
+ir_verify_repr(
+	const struct vm_jit_ir_node *node)
+{
+	/* The values the frame, the unit and the other nodes give. */
+	if (node->op >= VM_JIT_IR_ENTRY && node->op <= VM_JIT_IR_PROJ)
+		return VM_JIT_REPR_BOXED;
+
+	/* An instruction with a result, but a step, whose result its edge's PROJ has. */
+	if (node->op >= VM_JIT_IR_GENERIC && node->op <= VM_JIT_IR_LOOP) {
+		if (vm_jit_ir_opcodes[node->opcode].result != 0U)
+			return VM_JIT_REPR_BOXED;
+	}
+
+	return VM_JIT_REPR_NONE;
+}
+
+/*
+ * Tells whether a PROJ is of one of its shapes: the second result of the
+ * instruction of the node just before it, or, on a for-in or for-of loop's
+ * edge, the next value of the step that ends the edge's one predecessor.
+ */
+static int
+ir_verify_projection(
+	const struct vm_jit_ir *graph,
+	uint32_t block,
+	uint32_t node)
+{
+	const struct vm_jit_ir_block *owner;
+	const struct vm_jit_ir_block *from;
+	const struct vm_jit_ir_node *made;
+	const struct vm_jit_ir_node *argument;
+	uint32_t value;
+	uint32_t pred;
+
+	/* A wrong number of arguments is ARITY's to count. */
+	made = &graph->nodes[node];
+	if (made->arg_count != 1U)
+		return 1;
+	value = graph->args[made->args];
+	argument = &graph->nodes[value];
+
+	/* A second result: of the instruction before it, which has one. */
+	if (made->aux == 1U) {
+		if (value != made->prev || argument->opcode >= VM_OPCODE_COUNT)
+			return 0;
+		if (vm_jit_ir_opcodes[argument->opcode].second == 0U)
+			return 0;
+		return 1;
+	}
+
+	/* Else a step's next value, on the edge after the step. */
+	owner = &graph->blocks[block];
+	if (made->aux != 0U || owner->kind != VM_JIT_IR_BLOCK_EDGE || owner->pred_count != 1U)
+		return 0;
+	pred = graph->preds[owner->preds];
+	from = &graph->blocks[pred];
+	if (value != from->last || argument->op != VM_JIT_IR_NEXT)
+		return 0;
+
+	return 1;
 }
 
 /* The rule REPR for a list of registers' values: each one is a value. */
@@ -749,7 +959,7 @@ ir_verify_dominator_tree(
 	uint32_t id;
 	uint32_t other;
 	uint32_t idom;
-	uint32_t in;
+	int in;
 
 	graph = verify->graph;
 	sizes = verify->sizes;
@@ -757,8 +967,8 @@ ir_verify_dominator_tree(
 		set = &verify->dom[(size_t)id * verify->dom_words];
 		sizes[id] = 0;
 		for (other = 0; other < graph->block_count; other++) {
-			in = set[other / IR_VERIFY_BITS] & (1U << (other % IR_VERIFY_BITS));
-			if (in != 0U)
+			in = vm_jit_ir_set_has(set, other);
+			if (in)
 				sizes[id]++;
 		}
 	}
@@ -767,8 +977,8 @@ ir_verify_dominator_tree(
 		set = &verify->dom[(size_t)id * verify->dom_words];
 		idom = VM_JIT_IR_NONE;
 		for (other = 0; other < graph->block_count; other++) {
-			in = set[other / IR_VERIFY_BITS] & (1U << (other % IR_VERIFY_BITS));
-			if (in == 0U || other == id)
+			in = vm_jit_ir_set_has(set, other);
+			if (!in || other == id)
 				continue;
 			if (idom == VM_JIT_IR_NONE || sizes[other] > sizes[idom])
 				idom = other;
@@ -872,12 +1082,12 @@ ir_verify_defined_by(
 {
 	const uint32_t *set;
 	uint32_t owner;
-	uint32_t in;
+	int in;
 
 	owner = verify->graph->nodes[value].block;
 	set = &verify->dom[(size_t)block * verify->dom_words];
-	in = set[owner / IR_VERIFY_BITS] & (1U << (owner % IR_VERIFY_BITS));
-	if (in == 0U)
+	in = vm_jit_ir_set_has(set, owner);
+	if (!in)
 		return 0;
 
 	return 1;
@@ -1048,7 +1258,7 @@ ir_verify_set_matches(
 	uint32_t reg;
 	uint32_t previous;
 	uint32_t held;
-	uint32_t in;
+	int in;
 
 	flow = graph->flow;
 	previous = 0;
@@ -1056,8 +1266,8 @@ ir_verify_set_matches(
 		reg = graph->entries[first + index].reg;
 		if (reg >= flow->code->register_count || (index > 0U && reg <= previous))
 			return 0;
-		in = set[reg / IR_VERIFY_BITS] & (1U << (reg % IR_VERIFY_BITS));
-		if (in == 0U)
+		in = vm_jit_ir_set_has(set, reg);
+		if (!in)
 			return 0;
 		previous = reg;
 	}
@@ -1065,8 +1275,8 @@ ir_verify_set_matches(
 	/* The set holds no more than the list. */
 	held = 0;
 	for (reg = 0; reg < flow->code->register_count; reg++) {
-		in = set[reg / IR_VERIFY_BITS] & (1U << (reg % IR_VERIFY_BITS));
-		if (in != 0U)
+		in = vm_jit_ir_set_has(set, reg);
+		if (in)
 			held++;
 	}
 	if (held != count)
@@ -1095,38 +1305,17 @@ ir_verify_arity(
 		else if (made->op < VM_JIT_IR_GENERIC || made->op == VM_JIT_IR_JUMP)
 			expected = 0;
 		else
-			expected = ir_verify_reads_count(graph, made);
+			expected = vm_jit_ir_reads_count(graph->flow->code, made->pc);
 		if (made->arg_count != expected)
 			vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_ARITY, made->block, node, made->pc);
 	}
 }
 
-/* Counts the registers an instruction reads: the operands of the table, then the range's count. */
-static uint32_t
-ir_verify_reads_count(
-	const struct vm_jit_ir *graph,
-	const struct vm_jit_ir_node *node)
-{
-	const struct vm_jit_ir_opcode *info;
-	uint32_t count;
-	uint32_t bits;
-
-	info = &vm_jit_ir_opcodes[node->opcode];
-	count = 0;
-	for (bits = info->reads; bits != 0U; bits >>= 1) {
-		if ((bits & 1U) != 0U)
-			count++;
-	}
-	if (info->range != 0U)
-		count += graph->flow->code->words[node->pc + info->range + 1U];
-
-	return count;
-}
-
 /*
  * The rule FLOW for one reached block: the registers alive at its end are
  * those its successors give, and going back from them instruction by
- * instruction gives the registers alive at its start.
+ * instruction gives the registers vm_jit_flow_before says are alive before
+ * each one, and at last those alive at its start.
  */
 static void
 ir_verify_flow_block(
@@ -1134,11 +1323,13 @@ ir_verify_flow_block(
 	uint32_t index,
 	uint32_t *sets,
 	uint32_t *pcs,
+	uint32_t *rows,
 	struct vm_jit_ir_report *report)
 {
 	const struct vm_jit_flow_block *block;
 	const uint32_t *live_in;
 	const uint32_t *live_out;
+	const uint32_t *row;
 	uint32_t *out;
 	uint32_t count;
 	uint32_t at;
@@ -1153,11 +1344,17 @@ ir_verify_flow_block(
 	if (other != 0)
 		vm_jit_ir_report_add(report, VM_JIT_IR_RULE_FLOW, index, VM_JIT_IR_NONE, block->start);
 
-	/* Back from the end it has to the start. */
+	/* Back from the end it has to the start, beside the sets before each instruction. */
+	vm_jit_flow_before(flow, index, rows);
 	memcpy(out, live_out, (size_t)flow->words * sizeof(*out));
 	count = ir_verify_pcs(flow, block, pcs);
-	for (at = count; at > 0U; at--)
+	for (at = count; at > 0U; at--) {
 		ir_verify_step_back(flow, block, pcs[at - 1U], out);
+		row = &rows[(size_t)(at - 1U) * flow->words];
+		other = memcmp(out, row, (size_t)flow->words * sizeof(*out));
+		if (other != 0)
+			vm_jit_ir_report_add(report, VM_JIT_IR_RULE_FLOW, index, VM_JIT_IR_NONE, pcs[at - 1U]);
+	}
 	other = memcmp(out, live_in, (size_t)flow->words * sizeof(*out));
 	if (other != 0)
 		vm_jit_ir_report_add(report, VM_JIT_IR_RULE_FLOW, index, VM_JIT_IR_NONE, block->start);
