@@ -220,6 +220,7 @@ struct lk_symbol {
 	uint32_t tls_gd_index;			/* LK_NONE; first of two slots */
 	uint32_t tls_ie_index;			/* LK_NONE */
 	uint32_t tls_desc_index;		/* LK_NONE; first of two slots */
+	int tls_undefined_reported;		/* the target has said once that the thread-local name is not defined */
 	uint32_t dynsym_index;			/* 0 = not in .dynsym */
 	uint64_t address;			/* final address (set by lk_layout); 0 for SHARED and undefined */
 };
