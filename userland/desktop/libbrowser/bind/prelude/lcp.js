@@ -273,7 +273,7 @@
     function clip(r) {
       if (!r) return null;
       var x0 = Math.max(r[0], 0), y0 = Math.max(r[1], 0);
-      var x1 = Math.min(r[0] + r[2], innerWidth), y1 = Math.min(r[1] + r[3], innerHeight);
+      var x1 = Math.min(r[0] + r[2], INNER_WIDTH(g)), y1 = Math.min(r[1] + r[3], INNER_HEIGHT(g));
       return x1 > x0 && y1 > y0 ? [x0, y0, x1, y1] : null;
     }
     function image(candidates, element, url, source) {
@@ -281,7 +281,7 @@
       var v = clip(r);
       if (!r || !v) return;
       // An image that covers the whole viewport is a background, not content.
-      if (r[0] <= 0 && r[1] <= 0 && r[0] + r[2] >= innerWidth && r[1] + r[3] >= innerHeight) return;
+      if (r[0] <= 0 && r[1] <= 0 && r[0] + r[2] >= INNER_WIDTH(g) && r[1] + r[3] >= INNER_HEIGHT(g)) return;
       var shownArea = r[2] * r[3], natural = source.naturalWidth * source.naturalHeight, a = area(v);
       if (shownArea > natural && shownArea > 0) a = a * natural / shownArea;
       if (!loads.has(element)) loads.set(element, PERFORMANCE_NOW());
@@ -311,12 +311,28 @@
       }, true);
       schedule();
     }
-    function typesOf(options) {
-      if (!options) return [];
-      if (options.type !== undefined) return [String(options.type)];
-      return Array.isArray(options.entryTypes) ? options.entryTypes.map(String) : [];
+    // The options of observe() as a dictionary of their own: each member is read and converted once, in Web IDL's order.
+    function readOptions(options) {
+      var init = { __proto__: null }, value, iterator, next, step, list;
+      value = options.buffered;
+      if (value !== undefined) init.buffered = !!value;
+      value = options.durationThreshold;
+      if (value !== undefined) init.durationThreshold = +value;
+      value = options.entryTypes;
+      if (value !== undefined) {
+        // A sequence, whose iterator a failed conversion does not close.
+        iterator = value !== null && (typeof value === 'object' || typeof value === 'function') ? value[Symbol.iterator] : undefined;
+        if (typeof iterator !== 'function') throw new SAFE_TYPE_ERROR("Failed to execute 'observe' on 'PerformanceObserver': Failed to read the 'entryTypes' property from 'PerformanceObserverInit': The provided value cannot be converted to a sequence.");
+        list = [];
+        iterator = REFLECT_APPLY(iterator, value, []);
+        next = iterator.next;
+        while (!(step = REFLECT_APPLY(next, iterator, [])).done) list[list.length] = `${step.value}`;
+        init.entryTypes = list;
+      }
+      value = options.type;
+      if (value !== undefined) init.type = `${value}`;
+      return init;
     }
-    function wanted(options) { var t = typesOf(options); return t.indexOf(TYPE) >= 0 || t.indexOf('paint') >= 0; }
     class PerformanceObserver extends Native {
       constructor(callback) {
         super(callback);
@@ -327,12 +343,14 @@
         hidden(this, '_paintWanted', false);
       }
       observe(options = undefined) {
-        if (!wanted(options)) return super.observe(options);
-        var types = typesOf(options), mine = this;
-        if (options.type === undefined) {
-          var rest = options.entryTypes.filter(function (t) { return t !== TYPE && t !== 'paint'; });
-          if (rest.length) super.observe(Object.assign({}, options, { entryTypes: rest }));
-        }
+        // A receiver that is no observer and options that are no object are the native's to refuse.
+        if (WEAK_MAP_GET(CALLBACKS, this) === undefined || options === null || (typeof options !== 'object' && typeof options !== 'function'))
+          return super.observe(options);
+        options = readOptions(options);
+        // The native checks the options and the mode, and leaves out the types it does not have.
+        super.observe(options);
+        var types = options.type !== undefined ? [options.type] : options.entryTypes, mine = this;
+        if (types.indexOf(TYPE) < 0 && types.indexOf('paint') < 0) return;
         var fresh = !SET_HAS(observers, this);
         SET_ADD(observers, this);
         if (types.indexOf(TYPE) >= 0) {

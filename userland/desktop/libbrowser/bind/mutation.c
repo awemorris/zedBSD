@@ -3145,6 +3145,10 @@ mutation_observer_take_records(
 	vm_value *result)
 {
 	struct mutation_observer *observer;
+	struct mutation_record *record;
+	struct bind_window *window;
+	struct vm_object *wrapper;
+	size_t index;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -3154,6 +3158,19 @@ mutation_observer_take_records(
 	status = mutation_observer_of(realm, this_value, &observer);
 	if (status != 0)
 		return status;
+
+	/* Records no script has seen yet are those of the window whose takeRecords gives them, as their array is. */
+	window = bind_window_of(realm);
+	if (window != NULL && !window->detached) {
+		for (index = 0; index < observer->records.count; index++) {
+			wrapper = (struct vm_object *)vm_value_as_cell(((vm_value *)observer->records.items)[index]);
+			record = (struct mutation_record *)vm_value_as_cell(wrapper->internal);
+			wrapper->prototype = window->prototypes[BIND_MUTATION_RECORD];
+			vm_heap_barrier(realm->heap, &wrapper->cell, wrapper->prototype);
+			record->global = realm->global;
+			vm_heap_barrier(realm->heap, &record->cell, record->global);
+		}
+	}
 
 	/* The records leave the queue as an array, and nothing is delivered for them later. */
 	status = js_builtin_array(realm, observer->records.items, (uint32_t)observer->records.count, result);
