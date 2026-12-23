@@ -716,8 +716,9 @@ vm_object_get_own(
 
 /*
  * Finds an own native or stored property's attributes, as vm_object_get_own
- * finds the property, without making a global object's value made later:
- * 1 with the attributes, 0 when there is none, or a negative errno.
+ * finds the property, without making a value made later (a global object's
+ * data or another object's accessor): 1 with the attributes, 0 when there is
+ * none, or a negative errno.
  */
 int
 vm_object_get_own_attributes(
@@ -769,8 +770,8 @@ vm_object_get_own_attributes(
  * lazy values; a read of one that is being made already (the maker reading
  * its own name, directly or through another) fails with ELOOP instead of
  * recurring without a bound.  An accessor whose maker gives no accessor
- * cell, or whose realm has no maker left (its window was released), is made
- * with no getter and no setter; such a data property reads as undefined.  0,
+ * cell, or whose realm has no maker, is made with no getter and no setter;
+ * such a data property reads as undefined.  0,
  * or with the slot as it was an error number, VM_THROWN (the maker threw,
  * the exception is the realm's) or VM_TERMINATED.
  */
@@ -826,7 +827,7 @@ object_lazy_settle(
 			return error;
 	}
 
-	/* An accessor's place holds an accessor, even when no maker is left or the maker gave none. */
+	/* An accessor's place holds an accessor, even when the realm has no maker or the maker gave none. */
 	if (is_accessor) {
 		is_made = 0;
 		is_cell = vm_value_is_cell(value);
@@ -2428,6 +2429,7 @@ vm_object_add_lazy_accessors(
 		if (layout->first == first && layout->from == from)
 			break;
 	}
+	assert(layout == NULL || (layout->indices == count && layout->attributes == attributes));
 	if (layout == NULL) {
 		error = object_lazy_layout_make(heap, from, first, count, name, context, attributes, &layout);
 		if (error != 0)
@@ -2523,6 +2525,8 @@ object_lazy_layout_make(
 
 	/* Kept for the next object of the shape (another realm's). */
 	layout->first = first;
+	layout->indices = count;
+	layout->attributes = attributes;
 	layout->from = from;
 	layout->to = shape;
 	layout->next = heap->lazy_layouts;

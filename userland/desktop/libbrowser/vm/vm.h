@@ -78,13 +78,15 @@
  * number the realm's maker is given, and the value stays below the numbers.
  *
  * A slot may hold one only (a) on a global object with VM_OBJECT_LAZY_SLOTS,
- * as its data or its accessor, or (b) on another object, as an accessor's
+ * as its data's value, or (b) on another object, as an accessor's
  * (VM_PROPERTY_ACCESSOR) value, put there by vm_object_add_lazy_accessors.
  * In (b) the object's internal value is the realm that added it, whose
  * lazy_make makes the accessor.  Either way the lookup that finds the value
  * has the realm make it and store it first (vm_object_get_own), so no script
- * ever sees one, and an accessor cell is read from a slot only after that
- * lookup.
+ * ever sees one, and another object's accessor cell is read from a slot only
+ * after that lookup.  A global object's accessor is never made later: the
+ * global caches and an assignment to the global object read its cell from
+ * the slot without that lookup.
  */
 #define VM_VALUE_LAZY_TAG 0x12ULL
 #define VM_VALUE_LAZY_SHIFT 8U
@@ -941,9 +943,9 @@ typedef int (*vm_lazy_compile)(struct vm_realm *realm, struct vm_code *stub);
  * Makes the value a property holds until it is first read (the number its
  * lazy value carries, VM_VALUE_LAZY_TAG): a data property of the realm's
  * global object, or an accessor of an object the realm added lazy accessors
- * to, for which it gives an accessor cell (anything else, as a released
- * window's maker's undefined, is read as an accessor with no getter and no
- * setter).  Stores it and returns 0, or returns an error number, VM_THROWN
+ * to, for which it gives an accessor cell (anything else, as the undefined
+ * of a maker that has nothing for the number, is read as an accessor with no
+ * getter and no setter).  Stores it and returns 0, or returns an error number, VM_THROWN
  * (with the realm's exception, which the read then throws) or VM_TERMINATED.
  * It runs no script of a page (the engine's own built-ins written in the
  * language may run, which call no function of a page) and adds no property
@@ -1391,9 +1393,10 @@ typedef int (*vm_lazy_key)(struct vm_heap *heap, void *context, uint32_t index, 
  * table's order; a key the table names twice keeps its first place and the
  * later index's number.  A key the object has already is EINVAL.  The layout
  * made is kept by the heap and used again for the same table added to an
- * object of the same shape, so first belongs to one table only.  The caller
- * holds the object and the realm.  0, or EINVAL or ENOMEM with the object as
- * it was.
+ * object of the same shape, so first belongs to one table only, whose count
+ * and attributes are the same every time.  An object takes one table only:
+ * the first gives its internal value the realm.  The caller holds the object
+ * and the realm.  0, or EINVAL or ENOMEM with the object as it was.
  */
 int vm_object_add_lazy_accessors(struct vm_heap *heap, struct vm_object *object, struct vm_realm *realm, uint32_t first, uint32_t count, vm_lazy_key name, void *context, uint32_t attributes);
 int vm_object_get(struct vm_object *object, vm_value key, vm_value *value);

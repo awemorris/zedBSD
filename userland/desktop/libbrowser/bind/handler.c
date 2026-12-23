@@ -22,6 +22,8 @@
  * and the next value is added at the end.
  * The body and frameset elements' handlers of the window's events (onload
  * and the like) are the window's.
+ * A prototype's accessors are made when first read; the window's, on the
+ * global object, are made with the window.
  */
 
 #include "bind/internal.h"

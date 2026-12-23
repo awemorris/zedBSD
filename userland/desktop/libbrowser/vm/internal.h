@@ -267,13 +267,17 @@ enum {
 /*
  * What adding a table of lazy accessors to an object of one shape made
  * (vm_object_add_lazy_accessors): the shape it was added to, the shape with
- * the table's keys and the values of the new slots.  Shapes are reachable
+ * the table's keys, the number of the table's indices and the attributes of
+ * its properties (the same every time first is given), and the values of the
+ * new slots.  Shapes are reachable
  * from the root shape and never move, and lazy values are no cells, so a
  * layout needs no root.
  */
 struct vm_lazy_layout {
 	struct vm_lazy_layout *next;
 	uint32_t first;
+	uint32_t indices;
+	uint32_t attributes;
 	struct vm_shape *from;
 	struct vm_shape *to;
 	uint32_t count;

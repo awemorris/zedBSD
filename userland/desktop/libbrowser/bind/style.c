@@ -17,8 +17,8 @@
  * property with a value it takes, or a custom property), as other browsers
  * keep only what they parse.  The prototype has an accessor for each
  * property the style engine knows, by its CSS name and its camel-case
- * name (and "webkit" and "Webkit" ones for the -webkit- names).  A value
- * generally reads back as written, with its whitespace, a display value
+ * name (and "webkit" and "Webkit" ones for the -webkit- names), each made
+ * when it is first read.  A value generally reads back as written, with its whitespace, a display value
  * and selected parsed values put in canonical form (the same whether a
  * setter, the attribute or cssText gives them).  A shorthand that has
  * longhands of its own (margin, border, outline, flex, grid,
