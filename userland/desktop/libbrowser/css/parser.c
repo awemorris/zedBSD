@@ -186,6 +186,7 @@ static int parser_prepend_nest(struct wb_arena *arena, struct css_selector *sele
 static int parser_pseudo_arguments(struct vm_heap *heap, struct wb_arena *arena, struct token_range arguments, int relative, struct css_simple *simple, uint32_t *specificity);
 static int parser_nth(struct token_range arguments, int *a, int *b);
 static int parser_declarations(struct vm_heap *heap, struct wb_arena *arena, struct token_range block, int keyframe, struct css_declaration **declarations, size_t *count);
+static int parser_all(struct wb_vector *list, struct token_range value, int important);
 static int parser_special(struct vm_heap *heap, struct wb_arena *arena, const struct css_token *name, struct token_range value, struct css_declaration *out, size_t *made);
 static int parser_substitutes_late(struct token_range value);
 static int parser_if_valid(const struct css_token *tokens, size_t count);
@@ -3984,6 +3985,18 @@ parser_declarations(
 		if (keyframe && important)
 			continue;
 
+		/* all gives its CSS-wide keyword to every longhand (a keyframe ignores it, as it does the animation shorthand). */
+		if (css_ident_equal(name, "all")) {
+			if (keyframe)
+				continue;
+			error = parser_all(&list, value, important);
+			if (error == ENOMEM) {
+				wb_vector_release(&list);
+				return error;
+			}
+			continue;
+		}
+
 		/* A custom property keeps its tokens; a value with var() waits for the element's custom properties. */
 		made = 0;
 		error = parser_special(heap, arena, name, value, &expanded[0], &made);
@@ -4033,6 +4046,45 @@ parser_declarations(
 	wb_vector_release(&list);
 
 	/* Succeeded: the declarations are in the arena. */
+	return 0;
+}
+
+/*
+ * Reads the all shorthand: one CSS-wide keyword, which every longhand but direction takes (the custom properties keep theirs).
+ * Its declarations go onto the list with the importance; EINVAL drops any other value.
+ */
+static int
+parser_all(
+	struct wb_vector *list,
+	struct token_range value,
+	int important)
+{
+	struct css_declaration declaration;
+	int property;
+
+	/* The value is one CSS-wide keyword. */
+	memset(&declaration, 0, sizeof(declaration));
+	if (value.count != 1U || !css_wide_keyword(&value.tokens[0], &declaration.value))
+		return EINVAL;
+	declaration.important = important;
+
+	/*
+	 * Every longhand takes it, but direction (and unicode-bidi, which this pass does not know).  The flow-relative ones are left
+	 * out: the cascade gives them a physical property, which the list has already (a revert of one would find no user agent
+	 * declaration of its own name, and so undo the physical one's).
+	 */
+	for (property = 0; property < CSS_PROP_COUNT; property++) {
+		if (property == CSS_PROP_DIRECTION || property == CSS_PROP_OVERFLOW_INLINE || property == CSS_PROP_OVERFLOW_BLOCK ||
+		    (property >= CSS_PROP_MARGIN_INLINE_START && property <= CSS_PROP_MARGIN_BLOCK_END) ||
+		    (property >= CSS_PROP_PADDING_INLINE_START && property <= CSS_PROP_MAX_BLOCK_SIZE) ||
+		    (property >= CSS_PROP_RADIUS_START_START_X && property <= CSS_PROP_RADIUS_END_START_Y))
+			continue;
+		declaration.property = property;
+		if (wb_vector_push(list, &declaration) != 0)
+			return ENOMEM;
+	}
+
+	/* Succeeded: the longhands are declared. */
 	return 0;
 }
 

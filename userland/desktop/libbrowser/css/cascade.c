@@ -4650,9 +4650,9 @@ cascade_compute(
 		    matches[index].declaration->property == CSS_PROP_TRANSITION_DELAY)
 			font_compared = 1;
 		if (matches[index].declaration->property == CSS_PROP_FONT_SIZE)
-			font_size = matches[index].declaration;
+			font_size = cascade_reverted(matches, index);
 		if (matches[index].declaration->property == CSS_PROP_FONT_FAMILY)
-			font_family = matches[index].declaration;
+			font_family = cascade_reverted(matches, index);
 		if (matches[index].declaration->property == CSS_PROP_LINE_HEIGHT)
 			line_height = cascade_reverted(matches, index);
 	}
