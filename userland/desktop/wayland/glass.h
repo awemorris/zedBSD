@@ -43,6 +43,26 @@
  */
 #define GLASS_DARK_SATURATION	0.25f
 
+/*
+ * The dark glass of the system bar: its bluish black and how much of the
+ * scene it covers.  The dark appearance's windows, title bars and popups
+ * stand on the same glass (glass.c), so that the desktop has one black.
+ */
+#define GLASS_BAR_RED		0.07f
+#define GLASS_BAR_GREEN		0.094f
+#define GLASS_BAR_BLUE		0.14f
+#define GLASS_BAR_ALPHA		0.64f
+
+/*
+ * The grey (0x383e4a) of what stands out from the dark appearance's ground:
+ * the on-screen keyboard's acting keys and a corner's disc off its diagonal.
+ * The light appearance's pale grey turned over would be the ground's black.
+ */
+#define GLASS_RAISED_RED	0.220f
+#define GLASS_RAISED_GREEN	0.243f
+#define GLASS_RAISED_BLUE	0.290f
+#define GLASS_RAISED_ALPHA	0.95f
+
 /* The corner radius of title bars and bodies. */
 #define GLASS_RADIUS		14.0f
 
@@ -106,6 +126,8 @@ struct glass_shape {
 	unsigned light;
 	/* Nonzero for glass drawn as the dark appearance's dark glass in either appearance (the system bar, ws099-p034). */
 	unsigned dark_glass;
+	/* Nonzero for glass that washes the whole screen, on which cards stand: the dark appearance turns its colour over, and does not make it the bar's black (the login and lock screens). */
+	unsigned wash;
 };
 
 void glass_shape_init(struct glass_shape *shape, float x, float y, float width, float height);

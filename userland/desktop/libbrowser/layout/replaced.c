@@ -21,16 +21,12 @@
 #define REPLACED_VIDEO_WIDTH	300
 #define REPLACED_VIDEO_HEIGHT	150
 
-/* A containing width at least this wide is the room a max-content width is measured in, less the frames around the box. */
-#define REPLACED_MEASURE_ROOM	((layout_unit)1 << 23)
-
 static int replaced_attribute(const struct layout_box *box, const char *name, layout_unit *value);
 static int replaced_svg_length(const struct layout_box *box, const struct vm_string *text, size_t index, layout_unit *value);
 static int replaced_length(const struct css_length *length, layout_unit containing, layout_unit *value);
 static layout_unit replaced_content_size(const struct layout_box *box, layout_unit size, int first, int second);
 static int replaced_is_video(const struct layout_box *box);
 static int replaced_is_svg(const struct layout_box *box);
-static int replaced_is_bare_svg(const struct layout_box *box);
 static int replaced_flex_main(const struct layout_box *box);
 static void replaced_limit_ratio(layout_unit *width, layout_unit *height, layout_unit min_width, layout_unit max_width, layout_unit min_height, layout_unit max_height);
 
@@ -122,7 +118,7 @@ layout_replaced_size(
 	width_given = replaced_length(&box->style->width, containing_width, &width);
 
 	/* A percentage width has no basis while the content is measured in a very wide room: it is auto there. */
-	if (containing_width >= REPLACED_MEASURE_ROOM && css_length_relative(&box->style->width))
+	if (containing_width >= LAYOUT_MEASURE_ROOM && css_length_relative(&box->style->width))
 		width_given = 0;
 	if (width_given)
 		width = replaced_content_size(box, width, CSS_LEFT, CSS_RIGHT);
@@ -191,20 +187,12 @@ layout_replaced_size(
 			}
 		}
 
-		/* An inline <svg> with a viewBox but no width or height has a ratio only: it fills its containing block's width (ws074-p228). */
-		if (replaced_is_bare_svg(box) && containing_width > 0 && natural_width > 0) {
-			width = containing_width - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT];
-			if (width < 0)
-				width = 0;
-			height = (layout_unit)((int64_t)width * natural_height / natural_width);
-		}
-
-		/* So does a picture of such an svg, less its frame; its content's width is nothing while it is measured. */
+		/* An svg with a viewBox but no width or height has a ratio only: it fills its containing block's width, less its frame.  Its content's width is nothing while it is measured. */
 		if (layout_replaced_fills(box)) {
 			width = 0;
-			if (containing_width >= REPLACED_MEASURE_ROOM && css_length_relative(&box->style->width))
+			if (containing_width >= LAYOUT_MEASURE_ROOM && css_length_relative(&box->style->width))
 				width = layout_from_px((float)REPLACED_VIDEO_WIDTH * box->style->zoom_eff);
-			else if (containing_width < REPLACED_MEASURE_ROOM)
+			else if (containing_width < LAYOUT_MEASURE_ROOM)
 				width = containing_width - box->margin[CSS_LEFT] - box->margin[CSS_RIGHT] - box->border[CSS_LEFT] - box->padding[CSS_LEFT] -
 				    box->padding[CSS_RIGHT] - box->border[CSS_RIGHT];
 			if (width < 0)
@@ -227,7 +215,7 @@ layout_replaced_size(
 		max_width = -1;
 
 	/* A percentage width limit has no basis while the content is measured in a very wide room: it is no limit. */
-	if (containing_width >= REPLACED_MEASURE_ROOM) {
+	if (containing_width >= LAYOUT_MEASURE_ROOM) {
 		if (css_length_relative(&box->style->min_width))
 			min_width = 0;
 		if (css_length_relative(&box->style->max_width))
@@ -621,12 +609,33 @@ layout_replaced_ratio(
 	return 0;
 }
 
-/* Tells whether a box shows a picture that has a ratio but no size of its own, which fills the width it is given when its sizes are auto (an <svg> itself is told by its attributes). */
+/* Tells whether a box shows a picture that has a ratio but no size of its own (an inline <svg>, or a picture of one, with a viewBox only), which fills the width it is given when its sizes are auto. */
 int
 layout_replaced_fills(
 	const struct layout_box *box)
 {
-	return box->replaced && box->control == DOM_CONTROL_NONE && box->image != NULL && box->image->view_ratio > 0.0f && !replaced_is_svg(box);
+	return box->replaced && box->control == DOM_CONTROL_NONE && box->image != NULL && box->image->view_ratio > 0.0f;
+}
+
+/* Tells whether a percentage width makes a box's narrowest width nothing: a picture, a frame or a control, but not a button or a check. */
+int
+layout_replaced_compressible(
+	const struct layout_box *box)
+{
+	/* The controls that keep their natural size. */
+	switch (box->control) {
+	case DOM_CONTROL_BUTTON:
+	case DOM_CONTROL_SUBMIT:
+	case DOM_CONTROL_RESET:
+	case DOM_CONTROL_CHECKBOX:
+	case DOM_CONTROL_RADIO:
+		return 0;
+	default:
+		break;
+	}
+
+	/* Any other replaced box. */
+	return box->replaced;
 }
 
 /* Tells whether a box is an HTML <canvas>'s. */
@@ -655,29 +664,6 @@ replaced_is_svg(
 		return 0;
 	element = (const struct dom_element *)box->node;
 	return element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG;
-}
-
-/* Tells whether a box is an inline <svg>'s with no width and no height attribute (only its viewBox's ratio). */
-static int
-replaced_is_bare_svg(
-	const struct layout_box *box)
-{
-	layout_unit ignored;
-
-	/* An svg element's box. */
-	if (!replaced_is_svg(box))
-		return 0;
-
-	/* No ratio, no filling of the width. */
-	if (box->image != NULL && box->image->no_ratio)
-		return 0;
-
-	/* Neither attribute gives a size. */
-	if (replaced_attribute(box, "width", &ignored))
-		return 0;
-	if (replaced_attribute(box, "height", &ignored))
-		return 0;
-	return 1;
 }
 
 /*

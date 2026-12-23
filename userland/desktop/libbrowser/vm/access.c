@@ -2385,8 +2385,9 @@ vm_get_own_property(
 /*
  * Reads only an own property's attributes (VM_PROPERTY_*, with
  * VM_PROPERTY_ACCESSOR for an accessor) through the same operation as
- * vm_get_own_property, for a caller that looks at no value: a global
- * object's value made later is not made.  A Proxy's trap gives a whole
+ * vm_get_own_property, for a caller that looks at no value: a value made
+ * later (a global object's data or another object's accessor) is not made.
+ * A Proxy's trap gives a whole
  * descriptor, of which the attributes are kept.
  */
 int
@@ -4189,7 +4190,7 @@ access_get_receiver(
 			return 0;
 		}
 
-		/* An ordinary or native own property; a global object's value made later is made, which may run the built-ins written in the language (no page script) and collect. */
+		/* An ordinary or native own property; a value made later is made, which may run the built-ins written in the language (no page script) and collect. */
 		found = vm_object_get_own(holder, key, &property);
 		if (found < 0)
 			return vm_lookup_status(found);
@@ -5192,7 +5193,9 @@ access_set_own_property(
 	 * The view has none; the object's own storage may.  A global object's
 	 * value made later may be copied into the descriptor here: the
 	 * assignment looks only at its attributes, and reads the receiver's own
-	 * property again before it writes, so no script sees it.
+	 * property again before it writes, so no script sees it.  An accessor's
+	 * cell is read here, so the accessors of an object with a native view
+	 * (a global object among them) are never made later.
 	 */
 	present = vm_object_get_own_ordinary(object, key, &property);
 	if (present != 0) {

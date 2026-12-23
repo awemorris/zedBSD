@@ -1167,6 +1167,7 @@ struct css_property_rule {
 #define CSS_HAS_SIBLING_LEAD	0x200U	/* a relative selector begins with + or ~: the anchor can be a sibling of what it looks at, or of an element above it */
 #define CSS_HAS_CHILD_LEAD	0x400U	/* every relative selector begins with > and joins no siblings: the anchor is the parent of an element its first compound matches */
 #define CSS_HAS_PEERS		0x800U	/* :default or :indeterminate, which the change of another control can alter */
+#define CSS_HAS_COUNTED		0x1000U	/* an :nth-child(of S), which the change of a sibling, before or after, can alter */
 
 /* One name a :has() argument looks at: a tag (the element's local name), a class, an id or an attribute (all atoms). */
 enum css_has_kind {
