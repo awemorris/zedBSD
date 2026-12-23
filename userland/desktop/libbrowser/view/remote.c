@@ -4542,7 +4542,7 @@ remote_yield(
 	cluster = remote->home;
 	wb_mutex_lock(&cluster->lock);
 
-	wanted = cluster->queued || cluster->closing;
+	wanted = cluster->queued || cluster->closing || (cluster->heap != NULL && cluster->heap->owed);
 
 	wb_mutex_unlock(&cluster->lock);
 	if (wanted || remote->own == NULL)
@@ -4673,6 +4673,10 @@ remote_round_inbox(
 		if (entry->kind == REMOTE_ENTRY_BEFOREUNLOAD)
 			remote_unload_answer(remote, entry->serial);
 		remote_entry_free(entry);
+
+		/* What it left in the pages of the agent, before the frame's next entry; then the turn is the frame's again. */
+		cluster_settle_owed(cluster);
+		cluster_set_current(cluster, remote, 0);
 	}
 
 	/* Releases the table of the entries taken. */
