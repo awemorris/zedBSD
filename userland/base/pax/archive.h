@@ -52,8 +52,8 @@ extern int list_long;
 /* Whether regular members go to standard output instead of the file system (tar -O). */
 extern int extract_to_stdout;
 
-/* Whether a pattern naming a directory also selects the members under it (tar). */
-extern int pattern_selects_subtree;
+/* Whether a pattern also selects the member whose name it is, whatever special characters it holds (tar). */
+extern int pattern_is_name;
 
 /* How many leading components of each member's name are dropped on reading. */
 extern unsigned strip_components;
@@ -70,7 +70,7 @@ const char *portable_name(const char *name);
 /* Ends an archive with its two zero blocks. */
 int finish_archive(void);
 
-/* Lists or extracts the members of archive_file that match the patterns. */
+/* Lists or extracts the members of archive_file that match the patterns; returns 0, 1 when a pattern matched none, or -1 when the archive is bad. */
 int read_archive(int extract, char **patterns, int pattern_count);
 
 /* Places a file opened for update just before the end of the archive it holds. */

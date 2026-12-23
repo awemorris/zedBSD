@@ -43,6 +43,11 @@
 /*
  * Finds a thread of a process by the identifier a debugger names it with.
  * A zero identifier means the thread the stop was reported for.
+ *
+ * An exiting thread is not found.  The stop does not count it, so it can be
+ * reaped at any moment, and its task is destroyed before it leaves the list.
+ * Every other thread is held in the stop: the one found keeps its task until
+ * the request ends, whatever the request waits for.
  */
 static struct thread *
 trace_thread(
@@ -50,19 +55,25 @@ trace_thread(
 	tid_t tid)
 {
 	struct thread *thread;
+	struct thread *found;
 	tid_t requested;
+	unsigned long irq;
+
+	found = NULL;
+	irq = spin_lock_irqsave(&process->lock);
 
 	/* Takes the stopping thread when none is named. */
 	requested = tid;
 	if (tid == 0)
 		tid = process->trace_thread;
 
-	/* Process each remaining element. */
+	/* Looks for the thread among those the stop holds. */
 	for (thread = process->threads; thread != NULL;
 	     thread = thread->proc_next) {
-		/* Handles the thread condition. */
-		if (thread->tid == tid)
-			return thread;
+		if (thread->tid == tid && !thread->exit_committed) {
+			found = thread;
+			break;
+		}
 	}
 
 	/*
@@ -71,26 +82,31 @@ trace_thread(
 	 * names none; the stop belongs to the process, so a request that
 	 * named no thread takes the first one still alive.
 	 */
-	if (requested == 0) {
+	if (found == NULL && requested == 0) {
 		for (thread = process->threads; thread != NULL;
 		     thread = thread->proc_next) {
 			if (!thread->exit_committed &&
 			    thread->state != THREAD_EXITING &&
 			    thread->state != THREAD_ZOMBIE &&
 			    thread->state != THREAD_REAPING &&
-			    thread->state != THREAD_DEAD)
-				return thread;
+			    thread->state != THREAD_DEAD) {
+				found = thread;
+				break;
+			}
 		}
 	}
 
-	/* Reports that the process has no such thread. */
-	return NULL;
+	spin_unlock_irqrestore(&process->lock, irq);
+
+	/* Reports the thread, or that the process has no such thread. */
+	return found;
 }
 
 /*
  * Finds the thread that follows one in the process's list, or the first
  * when none is named.  The order is whatever the list holds; what a
- * caller needs is to reach every thread exactly once.
+ * caller needs is to reach every thread exactly once.  An exiting thread is
+ * passed over, as trace_thread() would not find it.
  */
 static struct thread *
 trace_thread_after(
@@ -98,21 +114,31 @@ trace_thread_after(
 	tid_t previous)
 {
 	struct thread *thread;
+	struct thread *found;
+	unsigned long irq;
+	int passed;
 
-	/* Takes the first thread when none is named. */
-	if (previous == 0)
-		return process->threads;
+	found = NULL;
+	irq = spin_lock_irqsave(&process->lock);
 
-	/* Process each remaining element. */
+	/* Takes the first thread past the named one, or the first of all. */
+	passed = previous == 0;
 	for (thread = process->threads; thread != NULL;
 	     thread = thread->proc_next) {
-		/* Handles the thread condition. */
+		if (passed && !thread->exit_committed) {
+			found = thread;
+			break;
+		}
+
+		/* What follows the named thread can be taken. */
 		if (thread->tid == previous)
-			return thread->proc_next;
+			passed = 1;
 	}
 
-	/* Reports that the named thread is no longer there. */
-	return NULL;
+	spin_unlock_irqrestore(&process->lock, irq);
+
+	/* Reports the thread, or that none follows the named one. */
+	return found;
 }
 
 /*
@@ -299,7 +325,6 @@ trace_write(
 	const void *source,
 	size_t length)
 {
-	struct vm_region *region;
 	struct vmspace *vmspace;
 	uintptr_t page;
 	size_t span;
@@ -319,15 +344,14 @@ trace_write(
 	page = address & ~(uintptr_t)(KERN_PAGE_SIZE - 1U);
 	span = (address + length - page + KERN_PAGE_SIZE - 1U) &
 	    ~(size_t)(KERN_PAGE_SIZE - 1U);
-	region = vmspace_find_region(vmspace, address, length);
+	error = vmspace_region_protection(vmspace, address, length, &prot,
+	    &max_prot);
 
 	/* Rejects an address the process has nothing mapped at. */
-	if (region == NULL) {
+	if (error != 0) {
 		vmspace_put(vmspace);
-		return EFAULT;
+		return error;
 	}
-	prot = region->prot;
-	max_prot = region->max_prot;
 
 	/*
 	 * Raises the permission only where the mapping allows it.  A page is
@@ -898,13 +922,12 @@ kern_ptrace(
 	case PT_DETACH:
 		/*
 		 * A process that is let go runs as though it had never been
-		 * traced.  The detach ends its stop, and the end of the last
+		 * traced.  The detach ends its stop and drops the attach's
+		 * SIGSTOP when it is still pending, and the end of the last
 		 * request withdraws the stepping and the debug points of
 		 * every thread and lets them move.
 		 */
 		error = process_trace_detach(process, caller);
-		if (error == 0)
-			process_trace_drop_attach_stop(process);
 		break;
 
 	case PT_CONTINUE:

@@ -34,7 +34,8 @@
 #
 # Each source is compiled to its own object, which follows its headers
 # (-MMD -MP) and the compile flags (a stamp), and only what changed is
-# compiled again.  V=1 shows every command.
+# compiled again.  What is linked follows its objects, its link flags and the
+# start file and libraries it is linked with.  V=1 shows every command.
 #
 # What a package makes for the root goes in the build directory, and the
 # package's record (root-files) lists it.  The root takes what the records of
@@ -271,6 +272,16 @@ STANDALONE_DYNAMIC_PROGRAM_LDFLAGS = \
 STANDALONE_DYNAMIC_PROGRAM_CRT = $(STANDALONE_SYSROOT)/usr/lib/crt1.o
 STANDALONE_DYNAMIC_PROGRAM_LIBS = -l:libc.so
 
+#
+# The files those links take besides the package's own objects and the
+# libraries it requires, each found where the link finds it.  An output is
+# made again when one of them is newer.  The rules name only the files that
+# are there: one that is missing is the link's own error.
+#
+STANDALONE_STATIC_PROGRAM_INPUTS = $(STANDALONE_STATIC_PROGRAM_CRT) $(addprefix $(STANDALONE_SYSROOT)/usr/lib/,\
+	libm.a libc.a libzedbsd-compiler-rt.a $(STANDALONE_BUILTINS_LIB))
+STANDALONE_DYNAMIC_PROGRAM_INPUTS = $(STANDALONE_DYNAMIC_PROGRAM_CRT) $(STANDALONE_DYNAMIC_DIR)/libc.so
+
 # A shared library's objects.
 STANDALONE_SHLIB_CFLAGS = \
 	--target=$(STANDALONE_TARGET_TRIPLE) --sysroot="$(STANDALONE_SYSROOT)" \
@@ -412,16 +423,21 @@ STANDALONE_LDFLAGS_$(1) = $$(STANDALONE_STATIC_PROGRAM_LDFLAGS)
 STANDALONE_CRT_$(1) = $$(STANDALONE_STATIC_PROGRAM_CRT)
 STANDALONE_LIBS_$(1) = $$(STANDALONE_STATIC_PROGRAM_LIBS)
 STANDALONE_REQ_LIBS_$(1) = $(call standalone_required_archives,$$(STANDALONE_SO_LIST_$(1)))
+STANDALONE_LINK_INPUTS_$(1) = $$(STANDALONE_STATIC_PROGRAM_INPUTS) $$(patsubst %.so,$$(STANDALONE_LIB_DIR)/%.a,$$(STANDALONE_SO_LIST_$(1)))
 else
 STANDALONE_PIC_$(1) = $$(STANDALONE_DYNAMIC_PROGRAM_PIC)
 STANDALONE_LDFLAGS_$(1) = $$(STANDALONE_DYNAMIC_PROGRAM_LDFLAGS)
 STANDALONE_CRT_$(1) = $$(STANDALONE_DYNAMIC_PROGRAM_CRT)
 STANDALONE_LIBS_$(1) = $$(STANDALONE_DYNAMIC_PROGRAM_LIBS)
 STANDALONE_REQ_LIBS_$(1) = $(call standalone_required_libs,$$(STANDALONE_SO_LIST_$(1)))
+STANDALONE_LINK_INPUTS_$(1) = $$(STANDALONE_DYNAMIC_PROGRAM_INPUTS) $$(addprefix $$(STANDALONE_DYNAMIC_DIR)/,$$(STANDALONE_SO_LIST_$(1)))
 endif
+STANDALONE_LINK_$(1) = $$(STANDALONE_LDFLAGS_$(1)) $$(STANDALONE_LINK_FLAGS_$(1)) $$(STANDALONE_SO_LIST_$(1)) $$(STANDALONE_LIBS_$(1))
 STANDALONE_CFLAGS_$(1) = $$(STANDALONE_PROGRAM_CFLAGS) $$(STANDALONE_PIC_$(1)) $(call standalone_extra_cflags,$(1),,$(5))$(if $(call standalone_in_single,$(7),$(6)), $$(STANDALONE_SINGLE_CFLAGS))
 else ifeq ($(7),shared-library)
 STANDALONE_CFLAGS_$(1) = $$(STANDALONE_SHLIB_CFLAGS)
+STANDALONE_LINK_INPUTS_$(1) = $$(addprefix $$(STANDALONE_DYNAMIC_DIR)/,libc.so $$(STANDALONE_SO_LIST_$(1)))
+STANDALONE_LINK_$(1) = $$(STANDALONE_SHLIB_LDFLAGS) $(2) $$(STANDALONE_SO_LIST_$(1))
 else
 STANDALONE_CFLAGS_$(1) = $$(STANDALONE_LIB_CFLAGS)
 endif
@@ -452,13 +468,14 @@ $$(STANDALONE_FLAGS_STAMP_$(1)): FORCE
 
 -include $$(STANDALONE_OBJECTS_$(1):.o=.d)
 
-# The objects the output is made of, replaced only when the list changes: a
-# source the configuration takes in or leaves out makes the output again
-# even when every object is older than it.
+# The objects the output is made of and how they are linked (the flags and
+# the libraries), replaced only when they change: a source the configuration
+# takes in or leaves out makes the output again even when every object is
+# older than it.
 STANDALONE_OBJECTS_STAMP_$(1) = $$(STANDALONE_WORK_DIR_$(1))/.objects
 $$(STANDALONE_OBJECTS_STAMP_$(1)): FORCE
 	$$(Q)mkdir -p "$$(@D)"
-	$$(Q)printf '%s\n' '$$(STANDALONE_OBJECTS_$(1))' > $$@.tmp
+	$$(Q)printf '%s\n' '$$(STANDALONE_OBJECTS_$(1))' '$$(STANDALONE_LINK_$(1))' > $$@.tmp
 	$$(Q)if cmp -s $$@.tmp $$@; then rm -f $$@.tmp; else mv -f $$@.tmp $$@; fi
 
 # A program: linked against the C library (libc.so, or its archives when
@@ -469,7 +486,7 @@ $$(STANDALONE_OBJECTS_STAMP_$(1)): FORCE
 ifeq ($(7)$(call standalone_in_single,$(7),$(6)),program)
 STANDALONE_OUTPUT_$(1) = $$(STANDALONE_BUILD_DIR)/$(10)/$(1)
 STANDALONE_ROOT_FILES += /$(10)/$(1):$(6):$(10)/$(1)
-$$(STANDALONE_OUTPUT_$(1)): $$(STANDALONE_OBJECTS_$(1)) $$(STANDALONE_OBJECTS_STAMP_$(1)) $$(STANDALONE_LINK_OBJECTS_$(1)) | $$(addprefix $$(STANDALONE_DYNAMIC_DIR)/,$(call standalone_makeable_so,$(5)))
+$$(STANDALONE_OUTPUT_$(1)): $$(STANDALONE_OBJECTS_$(1)) $$(STANDALONE_OBJECTS_STAMP_$(1)) $$(STANDALONE_LINK_OBJECTS_$(1)) $$(wildcard $$(STANDALONE_LINK_INPUTS_$(1))) | $$(addprefix $$(STANDALONE_DYNAMIC_DIR)/,$(call standalone_makeable_so,$(5)))
 	$$(call standalone_log,LD,$(10)/$(1))
 	$$(Q)mkdir -p "$$(@D)" "$$(STANDALONE_WORK_DIR_$(1))"
 	$$(Q)$$(CC) $$(STANDALONE_LDFLAGS_$(1)) $$(STANDALONE_LINK_FLAGS_$(1)) "$$(STANDALONE_CRT_$(1))" $$(STANDALONE_OBJECTS_$(1)) $$(STANDALONE_LINK_OBJECTS_$(1)) -L"$$(STANDALONE_DYNAMIC_DIR)" -Wl,-rpath-link,"$$(STANDALONE_DYNAMIC_DIR)" $$(STANDALONE_REQ_LIBS_$(1)) $$(STANDALONE_LIBS_$(1)) -o $$@
@@ -512,7 +529,7 @@ endif
 ifeq ($(7),shared-library)
 STANDALONE_OUTPUT_$(1) = $$(STANDALONE_DYNAMIC_DIR)/$(2).so
 STANDALONE_ROOT_FILES += $(if $(filter usr/lib,$(10)),/usr/lib,/lib)/$(2).so:0755:dynamic/$(2).so
-$$(STANDALONE_OUTPUT_$(1)): $$(STANDALONE_OBJECTS_$(1)) $$(STANDALONE_OBJECTS_STAMP_$(1)) $$(wildcard exports.map) | $$(addprefix $$(STANDALONE_DYNAMIC_DIR)/,$(call standalone_makeable_so,$(5)))
+$$(STANDALONE_OUTPUT_$(1)): $$(STANDALONE_OBJECTS_$(1)) $$(STANDALONE_OBJECTS_STAMP_$(1)) $$(wildcard exports.map $$(STANDALONE_LINK_INPUTS_$(1))) | $$(addprefix $$(STANDALONE_DYNAMIC_DIR)/,$(call standalone_makeable_so,$(5)))
 	$$(call standalone_log,SHLIB,$(2).so)
 	$$(Q)mkdir -p "$$(@D)" "$$(STANDALONE_LIB_DIR)"
 	$$(Q)$$(CC) $$(STANDALONE_SHLIB_LDFLAGS) $$(STANDALONE_OBJECTS_$(1)) -Wl,-soname,"$(2).so" $$(if $$(wildcard exports.map),-Wl$$(comma)--version-script=exports.map) -L"$$(STANDALONE_DYNAMIC_DIR)" -L"$$(STANDALONE_SYSROOT)/usr/lib" $(call standalone_required_libs,$$(STANDALONE_SO_LIST_$(1))) -l:libc.so -o $$@

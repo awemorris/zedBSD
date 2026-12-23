@@ -42,7 +42,7 @@ PARTS = [
     "head", "abort", "url", "language", "intl", "messaging", "media-query", "history", "window-misc", "visual-viewport", "hyperlink",
     "form-reflection", "form-validity", "script-element", "probes", "lcp", "event-timing", "custom-elements", "events", "geometry-misc",
     "cssom", "focus", "iterables", "view-transitions", "import", "animation", "fonts", "range-rects",
-    "caret", "selection", "dom-parser", "html-unsafe", "iframe", "storage-access", "frames", "popover", "document-misc", "xpath", "inner-text", "canvas",
+    "caret", "selection", "dom-parser", "html-unsafe", "iframe", "image-decode", "storage-access", "frames", "popover", "document-misc", "xpath", "inner-text", "canvas",
     "dialog", "fullscreen", "clipboard", "streams", "media", "mse", "webauthn", "tail",
 ]
 

@@ -109,6 +109,7 @@ static int prelude_element_target(struct vm_realm *realm, vm_value this_value, c
 static int prelude_form_query(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_form_units(struct vm_realm *realm, vm_value value, struct wb_units *units);
 static int prelude_control_disabled(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_image_wanted(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_control_set_custom_error(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_control_user_edited(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fire_form_data(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -202,6 +203,7 @@ static int prelude_fullscreen_note(struct vm_realm *realm, vm_value this_value, 
 static int prelude_fullscreen_top(const struct bind_window *window);
 static int prelude_fullscreen_call(struct bind_window *window, int op, int state);
 static int prelude_top_layer_next(void);
+static void prelude_top_layer_reveal(struct dom_node *node);
 static int prelude_frame_hold(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_view_transition_active(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -2763,6 +2765,32 @@ prelude_control_disabled(
 	/* Succeeded: whether it is disabled. */
 	disabled = dom_element_disabled((const struct dom_element *)node);
 	*result = vm_value_boolean(disabled);
+	return 0;
+}
+
+/* imageWanted(value): whether the value is an HTML <img>; one that waits to come near the viewport (loading=lazy) does not wait any more. */
+static int
+prelude_image_wanted(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_node *node;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* Anything else is none. */
+	*result = VM_VALUE_FALSE;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || !dom_element_is(node, DOM_NS_HTML, DOM_TAG_IMG))
+		return 0;
+
+	/* Succeeded: the next look at its state starts its load. */
+	((struct dom_element *)node)->image_lazy_released = 1;
+	*result = VM_VALUE_TRUE;
 	return 0;
 }
 
@@ -5538,6 +5566,8 @@ prelude_set_fullscreen(
 	element->dialog_modal = 0;
 	element->fullscreen = on;
 	dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
+	if (order != 0)
+		prelude_top_layer_reveal(node);
 
 	/* Succeeded: the element is as asked. */
 	return 0;
@@ -5621,6 +5651,19 @@ prelude_top_layer_next(void)
 
 	/* Succeeded: the number is the caller's. */
 	return order;
+}
+
+/* Has the content that an element of the top layer is in shown, where content-visibility auto skips it. */
+static void
+prelude_top_layer_reveal(
+	struct dom_node *node)
+{
+	struct bind_window *window;
+
+	/* The window the element's document is in, which has the layout. */
+	window = node->document->view;
+	if (window != NULL && window->host.scroll_reveal != NULL)
+		window->host.scroll_reveal(window->host.context, node);
 }
 
 /* viewportExact(): the viewport's width and height in CSS pixels as real numbers, in a new array. */
@@ -6970,6 +7013,8 @@ prelude_set_popover(
 		element->popover_open = order;
 		element->dialog_modal = open && js_argument(args, count, 2) == VM_VALUE_TRUE;
 		dom_note_change(&element->node, DOM_CHANGE_STATE, NULL, NULL);
+		if (open)
+			prelude_top_layer_reveal(node);
 	}
 	UNUSED_PARAMETER(realm);
 	return 0;
@@ -9055,6 +9100,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "controlDisabled", 1, prelude_control_disabled, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "controlDisabled", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "imageWanted", 1, prelude_image_wanted, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "imageWanted", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "controlText", 1, prelude_control_text, NULL, &function);
 	if (status == 0)

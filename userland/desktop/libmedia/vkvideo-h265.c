@@ -141,7 +141,7 @@ const struct media_decoder_ops media_vkvideo_h265_ops = {
 	h265vk_send, h265vk_receive, h265vk_picture, h265vk_sound,
 	h265vk_flush, h265vk_close, media_picture_unref, media_picture_size,
 	media_picture_scale, media_picture_scaler_free, NULL, NULL, media_picture_aspect,
-	media_picture_gpu, NULL, h265vk_gpu_hold, h265vk_room, h265vk_gpu_info};
+	media_picture_gpu, NULL, h265vk_gpu_hold, h265vk_room, h265vk_gpu_info, NULL};
 
 /* Built-in dispatch is available; device and profile admission belong to opening a track. */
 static int

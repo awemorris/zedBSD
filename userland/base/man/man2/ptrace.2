@@ -267,7 +267,9 @@ The architecture cannot set single-stepping (for
 .TP
 .B EPERM
 .B PT_ATTACH
-was refused by the credential rule above; or
+was refused by the credential rule above; or the target of
+.B PT_ATTACH
+is exiting or is a zombie; or
 .B PT_TRACE_ME
 was called during an
 .BR execve (2)
