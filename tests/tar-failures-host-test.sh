@@ -126,8 +126,7 @@ if [ -c /dev/full ]; then
 	status=0
 	"$TAR" -x -O -f all.tar big >/dev/full 2>err || status=$?
 	report "tar -x -O: a body that cannot be written" "2: tar: write big: No space left on device|" \
-	    "$status: $(grep ' big: ' err | tr '\n' '|')"
-	report "tar -x -O: the archive is not to blame" "0" "$(grep -c damaged err)"
+	    "$status: $(tr '\n' '|' <err)"
 
 	# Neither are the names, or a small body, lost without a word.
 	mkdir -p full
@@ -158,6 +157,7 @@ fi
 
 # An archive that ends inside a body has no next member.
 head -c 60000 all.tar >cut.tar
+report "tar -x -O: a body cut short" "2: tar: cut.tar: the archive is damaged or cut short|" "$(run "$TAR" -x -O -f cut.tar big)"
 mkdir -p cut
 report "tar -x: a cut archive" "2: tar: cut.tar: the archive is damaged or cut short|" \
     "$(run "$TAR" -x -f cut.tar -C cut | sed 's/tar: extract big: [^|]*|//')"

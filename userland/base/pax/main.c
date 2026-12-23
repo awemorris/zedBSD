@@ -5679,13 +5679,17 @@ copy_member_to_output(
 	uint64_t size)
 {
 	uint64_t member_end;
+	int failed;
 	int error;
 
-	/* Copies the body; one that cannot be written is reported. */
+	/* Copies the body; one that cannot be written is reported, once, so the mark of it goes. */
 	member_end = archive_bytes_read + size + payload_padding(size);
 	error = copy_stream(archive_file, stdout, size);
-	if (error != 0)
+	failed = ferror(stdout);
+	if (error != 0 && failed) {
 		warn_path("write", name);
+		clearerr(stdout);
+	}
 
 	/* Passes over the padding, and what is left of a body that was not written. */
 	error = skip_to(member_end);

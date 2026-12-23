@@ -284,7 +284,7 @@ tar_usage(
 		"usage: tar {c|r|t|x}[vzOmpo][f archive] [-C directory] [-T list] [file ...]\n"
 		"       tar -c [-vz] [-f archive] [-C directory] [--no-recursion] [-T list] [file ...]\n"
 		"       tar -t [-vz] [-f archive] [--no-recursion] [-T list] [pattern ...]\n"
-		"       tar -x [-vzOmp] [-f archive] [-C directory] [-T list] [--strip-components n] [pattern ...]\n");
+		"       tar -x [-vzOmpo] [-f archive] [-C directory] [--no-recursion] [-T list] [--strip-components n] [pattern ...]\n");
 }
 
 /* Tells whether a letter takes an argument: the archive of f, the directory of C and the list of T. */
