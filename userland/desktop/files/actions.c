@@ -882,7 +882,7 @@ actions_finish(
 	const char *name;
 	const char *stays;
 	char message[FM_PATH_MAX + 160];
-	char told[FM_PATH_MAX + 200];
+	char told[FM_PATH_MAX + 224];
 
 	/* The log line the tests wait for. */
 	state = "done";

@@ -343,8 +343,8 @@ check_long_name(
 {
 	struct fm_task *task;
 	char item[PATH_SIZE];
-	char source[PATH_SIZE];
-	char target[PATH_SIZE];
+	char source[PATH_SIZE + 8];
+	char target[PATH_SIZE + 8];
 	char trashed[PATH_SIZE + 512];
 	size_t at_byte;
 	size_t index;
