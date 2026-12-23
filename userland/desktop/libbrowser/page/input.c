@@ -94,6 +94,8 @@ static struct dom_element *input_area(struct page *page, struct dom_element *ele
 static struct dom_element *input_focus_delegate(struct page *page, struct dom_element *host, int laid_out, int nesting);
 static int input_svg_link(struct page *page, const struct dom_element *element, struct dom_attribute **attribute);
 static int input_details_summary(const struct dom_element *element);
+static int input_made_summary(const struct dom_element *element);
+static int input_made_summary_only(struct page *page, const struct dom_element *element);
 static struct dom_element *input_summary_of(struct dom_node *node);
 static int input_activate_summary(struct page *page, struct dom_element *summary);
 static const struct dom_node *input_box_node(const struct dom_element *element);
@@ -453,6 +455,8 @@ input_focus_node(
 		/* The first element that can be focused takes the focus. */
 		if (node->type == DOM_ELEMENT) {
 			focusable = input_focusable(page, (struct dom_element *)node, &order);
+			if (focusable && input_made_summary_only(page, (struct dom_element *)node))
+				focusable = page_hit_made_summary(page, x, y) == node;
 			if (focusable)
 				break;
 
@@ -1207,9 +1211,9 @@ page_focus_host(
 		element = control;
 	}
 
-	/* That can be focused, and is drawn (a document without a layout yet is taken as drawing it). */
+	/* That can be focused (not a details only for the summary it shows, which is no element), and is drawn (a document without a layout yet is taken as drawing it). */
 	focusable = input_focusable(page, element, &order);
-	if (!focusable)
+	if (!focusable || input_made_summary_only(page, element))
 		return 0;
 	laid_out = page_layout_current(page);
 	if (laid_out) {
@@ -1401,8 +1405,10 @@ page_activate_focused(
 		return error;
 	}
 
-	/* A summary (or an element in one, with no link or control nearer) opens or closes its details, and follows no link. */
+	/* A summary (or an element in one, with no link or control nearer), or a details for the summary it shows in place of one it lacks, opens or closes its details, and follows no link. */
 	summary = input_summary_of(&element->node);
+	if (input_made_summary(element))
+		summary = element;
 	if (summary != NULL) {
 		error = input_activate_summary(page, summary);
 		return error;
@@ -1871,8 +1877,8 @@ page_focus_pressable(
 	if (input_picker(element))
 		return 1;
 
-	/* A summary, or an element in one, opens or closes its details. */
-	if (kind == DOM_CONTROL_NONE && input_summary_of(&element->node) != NULL)
+	/* A summary, or an element in one, opens or closes its details; so does a details for the summary it shows in place of one it lacks. */
+	if (kind == DOM_CONTROL_NONE && (input_summary_of(&element->node) != NULL || input_made_summary(element)))
 		return 1;
 
 	/* Anything else is not pressed. */
@@ -2903,7 +2909,8 @@ input_window_focus_event(
  * focus order (*order: its tabindex, or 0 without one; negative keeps it
  * out of the order).  A tabindex makes any element focusable; without one,
  * an HTML link or area with an href, an iframe, a details element's
- * summary, a button, a select, a textarea and an input that is not hidden
+ * summary (or the details, for the summary it shows when it has none),
+ * a button, a select, a textarea and an input that is not hidden
  * (unless disabled, by itself or a fieldset), an editing host, a dialog
  * (out of the order), and an SVG link with an href or an xlink:href can be.
  * Whether it is drawn is asked apart (input_rendered).
@@ -2953,6 +2960,10 @@ input_focusable(
 		return 1;
 	if (element->tag == DOM_TAG_SUMMARY)
 		return input_details_summary(element);
+
+	/* A details without a summary child, for the summary it shows in its place (a press elsewhere in it does not focus it). */
+	if (element->tag == DOM_TAG_DETAILS && input_made_summary(element))
+		return 1;
 
 	/* A dialog, out of the sequential order (focus(), a press, and the focus a dialog takes when shown; a closed one is not drawn). */
 	if (element->tag == DOM_TAG_DIALOG) {
@@ -3045,6 +3056,38 @@ input_details_summary(
 	return 0;
 }
 
+/* Tells whether an element is an HTML details with no HTML summary child, which shows a summary of its own in its place. */
+static int
+input_made_summary(
+	const struct dom_element *element)
+{
+	const struct dom_node *child;
+
+	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_DETAILS))
+		return 0;
+	for (child = element->node.first_child; child != NULL; child = child->next) {
+		if (dom_element_is(child, DOM_NS_HTML, DOM_TAG_SUMMARY))
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * Tells whether an element can be focused only for the summary a details shows in place of one it lacks (it has no
+ * tabindex): Tab and a press on that summary focus it, focus() and a press elsewhere in it do not.
+ */
+static int
+input_made_summary_only(
+	struct page *page,
+	const struct dom_element *element)
+{
+	long value;
+
+	if (!input_made_summary(element))
+		return 0;
+	return input_tabindex(page, element, &value) != INPUT_TABINDEX_SET;
+}
+
 /*
  * Finds the summary a key at a node opens or closes its details with: the
  * nearest element around the node with an activation of its own, when it
@@ -3064,7 +3107,9 @@ input_summary_of(
 
 /*
  * Activates a summary from the keyboard: it gets a click with no place
- * and, unless the click is canceled, opens or closes its details.
+ * and, unless the click is canceled, opens or closes its details.  A
+ * details for the summary it shows in place of one it lacks gets the
+ * click itself, and opens or closes unless the listeners gave it a summary.
  */
 static int
 input_activate_summary(
@@ -3084,7 +3129,9 @@ input_activate_summary(
 	/* The click, from the keyboard; then the details opens or closes (when the summary is still its details' first). */
 	memset(&mouse, 0, sizeof(mouse));
 	error = bind_fire_pointer_event(page_input_window(page, &summary->node), &summary->node, "click", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, &mouse, NULL, NULL, &canceled);
-	if (error == 0 && !canceled)
+	if (error == 0 && !canceled && dom_element_is(&summary->node, DOM_NS_HTML, DOM_TAG_DETAILS))
+		error = bind_click_made_summary(page_input_window(page, &summary->node), summary);
+	else if (error == 0 && !canceled)
 		error = bind_click_activate(page_input_window(page, &summary->node), summary, &mouse, &handled);
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&summary);
 	return error;
