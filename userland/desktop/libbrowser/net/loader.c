@@ -2887,6 +2887,7 @@ loader_receive(
 	unsigned char chunk[LOADER_CHUNK];
 	size_t received;
 	int headed;
+	int differs;
 	int error;
 
 	/* Over TLS, or the socket. */
@@ -2936,6 +2937,15 @@ loader_receive(
 	request->deadline = loader_clock() + LOADER_TIMEOUT;
 	headed = request->framing.headers_done;
 	net_http_framing_update(&request->framing, request->raw.data, request->raw.length);
+
+	/* An answer to HEAD ends with its header lines, whatever length or chunks they tell of. */
+	differs = 1;
+	if (request->method != NULL)
+		differs = strcmp(request->method, "HEAD");
+	if (differs == 0 && request->framing.headers_done) {
+		request->framing.body_end = request->framing.body_start;
+		request->framing.done = 1;
+	}
 
 	/* The header lines, once whole, tell those waiting for the answer whether they may take it. */
 	if (!headed && request->framing.headers_done)
