@@ -650,6 +650,7 @@ pp_options_init(
 	zc_vec_init(&options->quote_dirs, sizeof(const char *));
 	zc_vec_init(&options->after_dirs, sizeof(const char *));
 	zc_vec_init(&options->forced_includes, sizeof(const char *));
+	zc_vec_init(&options->macro_includes, sizeof(const char *));
 	zc_vec_init(&options->predefines, sizeof(struct pp_define));
 	zc_vec_init(&options->defines, sizeof(struct pp_define));
 
@@ -722,6 +723,7 @@ pp_options_free(
 	zc_vec_free(&options->quote_dirs);
 	zc_vec_free(&options->after_dirs);
 	zc_vec_free(&options->forced_includes);
+	zc_vec_free(&options->macro_includes);
 	zc_vec_free(&options->predefines);
 	zc_vec_free(&options->defines);
 }
@@ -893,6 +895,10 @@ pp_next(
 
 		if (found == 0)
 			break;
+
+		/* The text of an -imacros file is read for its directives only. */
+		if (pp->source != NULL && pp->source->drop_text != 0)
+			continue;
 
 		/* Preprocessed input is only split into tokens: no macro and no _Pragma is run again. */
 		if (pp->options->preprocessed != 0)
@@ -1103,7 +1109,7 @@ pp_read_raw(
 			else
 				skip_group_line(pp, source);
 		} else {
-			lexed = pp_lex_token(pp, source, 0, token);
+			lexed = pp_lex_text_token(pp, source, token);
 			if (lexed > 0) {
 				/* A '#' that starts a line begins a directive, which leaves no token. */
 				hash = is_hash(token);
@@ -2278,6 +2284,20 @@ open_next_forced(
 		return;
 
 	top = pp->source;
+
+	/* The -imacros files come first; the text of each, and of what it includes, is dropped. */
+	while (pp->macro_next < pp->options->macro_includes.count) {
+		slot = zc_vec_at(&pp->options->macro_includes, pp->macro_next);
+		pp->macro_next++;
+		pp->opening_macro_include = 1;
+		open_include(pp, *slot, PP_SEARCH_FORCED, 0, NULL);
+		pp->opening_macro_include = 0;
+		if (pp->stopped)
+			return;
+		if (pp->source != top)
+			return;
+	}
+
 	while (pp->forced_next < pp->options->forced_includes.count) {
 		slot = zc_vec_at(&pp->options->forced_includes, pp->forced_next);
 		pp->forced_next++;
@@ -2331,7 +2351,9 @@ open_include(
 	system = 0;
 	path = search_include(pp, name, angled, start, &system, &standard, &found_at);
 	if (path == NULL) {
-		if (angled == PP_SEARCH_FORCED)
+		if (angled == PP_SEARCH_FORCED && pp->opening_macro_include != 0)
+			zc_error(pp->diag, loc, "-imacros: cannot find '%s'", name);
+		else if (angled == PP_SEARCH_FORCED)
 			zc_error(pp->diag, loc, "-include: cannot find '%s'", name);
 		else if (angled != 0)
 			zc_error(pp->diag, loc, "<%s>: no such file or directory", name);
@@ -2381,10 +2403,11 @@ open_include(
 
 	child->parent = pp->source;
 	child->system = system;
+	child->drop_text = pp->source->drop_text | pp->opening_macro_include;
 	child->standard = standard;
 	child->next_search = found_at;
 	pp->source = child;
-	if (pp->keep_file_changes != 0) {
+	if (pp->keep_file_changes != 0 && child->drop_text == 0) {
 		struct pp_file_change *change;
 		change = zc_vec_push(&pp->file_changes);
 		change->file = child->presumed;
@@ -2666,6 +2689,7 @@ pop_source(
 {
 	struct pp_source *source;
 	const char **slot;
+	int dropped;
 
 	source = pp->source;
 
@@ -2679,10 +2703,11 @@ pop_source(
 		zc_hash_put(&pp->guard_macros, source->path, strlen(source->path), slot);
 	}
 
-	/* Returns to the file that included it. */
+	/* Returns to the file that included it; leaving a file whose text is dropped is no change of the output's file. */
+	dropped = source->drop_text;
 	pp->source = source->parent;
 	pp_source_free(source);
-	if (pp->keep_file_changes != 0 && pp->source != NULL) {
+	if (pp->keep_file_changes != 0 && pp->source != NULL && dropped == 0) {
 		struct pp_file_change *change;
 		struct zc_loc back;
 		back = pp_source_loc(pp->source, pp->source->position);
@@ -2709,8 +2734,9 @@ static void
 install_standard_predefines(
 	struct pp_state *pp)
 {
-	/* Every standard tells the headers that this compiler reads them. */
-	pp_define_option(pp, "__ZEDBSD_CC__", 0);
+	/* Every standard tells the headers that this compiler reads them, unless -undef asked for none of the compiler's macros. */
+	if (pp->options->no_system_predefines == 0)
+		pp_define_option(pp, "__ZEDBSD_CC__", 0);
 
 	/* With -fopenmp the program can test for OpenMP support. */
 	if (pp->options->openmp != 0)
@@ -2993,6 +3019,10 @@ install_predefines(
 	/* Defines the target's macros; they belong to the compiler, so the extensions their text holds (long long in the integer types) are not the program's. */
 	for (index = 0; index < pp->options->predefines.count; index++) {
 		define = zc_vec_at(&pp->options->predefines, index);
+
+		/* -undef keeps only __STDC__, which C90 6.8.8 requires; the target's macros are left out. */
+		if (pp->options->no_system_predefines != 0 && strcmp(define->text, "__STDC__=1") != 0)
+			continue;
 		pp_define_option(pp, define->text, define->undefine);
 		if (define->undefine == 0) {
 			length = strcspn(define->text, "=");
