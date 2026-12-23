@@ -1500,6 +1500,7 @@ int bind_node_lookup_prefix(struct vm_realm *realm, vm_value this_value, const v
 int bind_node_lookup_namespace_uri(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_node_is_default_namespace(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_namespace_is(int ns, const struct vm_string *uri, const struct vm_string *string);
+int bind_markup_contextual_fragment(struct vm_realm *realm, struct dom_node *node, vm_value text, struct dom_node **fragment);
 int bind_inner_html_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_inner_html_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_set_html_unsafe(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
