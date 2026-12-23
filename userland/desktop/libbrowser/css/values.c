@@ -11298,7 +11298,7 @@ values_shape_corners(
 	return 0;
 }
 
-/* Parses a basic shape function (circle, ellipse, inset, polygon) into a declared shape. */
+/* Parses a basic shape function (circle, ellipse, inset, xywh, rect, polygon) into a declared shape. */
 static int
 values_shape_basic(
 	struct css_parse *parse,
@@ -11369,9 +11369,16 @@ values_shape_basic(
 		return 0;
 	}
 
-	/* inset(): up to four lengths, then "round" and the corner radii. */
-	if (css_ident_equal(&tokens[0], "inset")) {
+	/*
+	 * inset(): up to four lengths, then "round" and the corner radii; xywh() and rect() are an inset() of four edges:
+	 * xywh()'s width and height not negative, rect()'s edges each a length or auto.
+	 */
+	if (css_ident_equal(&tokens[0], "inset") || css_ident_equal(&tokens[0], "xywh") || css_ident_equal(&tokens[0], "rect")) {
 		shape->kind = CSS_SHAPE_INSET;
+		if (css_ident_equal(&tokens[0], "xywh"))
+			shape->edges = CSS_SHAPE_EDGES_XYWH;
+		else if (css_ident_equal(&tokens[0], "rect"))
+			shape->edges = CSS_SHAPE_EDGES_RECT;
 		found = values_shape_items(args, arg_count, items, spans, 64);
 		at = found;
 		for (index = 0; index < found; index++) {
@@ -11380,10 +11387,16 @@ values_shape_basic(
 				break;
 			}
 		}
-		if (at == 0 || at > 4U)
+		if (at == 0 || at > 4U || (shape->edges != 0 && at != 4U))
 			return EINVAL;
 		for (index = 0; index < at; index++) {
-			error = values_shape_length(parse, items[index], spans[index], 1, &shape->inset[index]);
+			if (shape->edges == CSS_SHAPE_EDGES_RECT && items[index]->type == CSS_TOKEN_IDENT && css_ident_equal(items[index], "auto")) {
+				shape->inset[index].kind = CSS_VALUE_KEYWORD;
+				shape->inset[index].keyword = CSS_UNIT_AUTO;
+				continue;
+			}
+			error = values_shape_length(parse, items[index], spans[index], shape->edges != CSS_SHAPE_EDGES_XYWH || index < 2U,
+			    &shape->inset[index]);
 			if (error != 0)
 				return error;
 		}

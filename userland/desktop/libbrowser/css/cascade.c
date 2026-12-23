@@ -1119,6 +1119,8 @@ static struct css_length cascade_flex_basis(struct css_engine *engine, const str
 static struct css_length cascade_length(struct css_engine *engine, const struct css_value *value, float font_size);
 static struct css_length cascade_nonnegative(struct css_length length);
 static struct css_length cascade_zero_length(void);
+static void cascade_shape_far(const struct css_length *a, const struct css_length *b, struct css_length *side);
+static void cascade_shape_edges(int edges, struct css_length *inset);
 static const struct css_shape *cascade_shape(struct css_engine *engine, const struct css_declared_shape *declared, float font_size);
 static void cascade_shadows(struct css_engine *engine, struct css_style *style, const struct css_value *value);
 static void cascade_filters(struct css_engine *engine, struct css_style *style, const struct css_value *value, const struct css_filter **filters, int *count);
@@ -19582,6 +19584,63 @@ cascade_subgrid(
 	return cascade_keep(engine, value->tracks->subgrid, strlen(value->tracks->subgrid) + 1U);
 }
 
+/* Sets an inset side to 100% less two computed lengths (pixels or percentages; a percentage keeps its pixels in offset). */
+static void
+cascade_shape_far(
+	const struct css_length *a,
+	const struct css_length *b,
+	struct css_length *side)
+{
+	const struct css_length *parts[2];
+	size_t index;
+
+	parts[0] = a;
+	parts[1] = b;
+	side->unit = CSS_UNIT_PERCENT;
+	side->value = 100.0f;
+	side->offset = 0.0f;
+	for (index = 0; index < 2U; index++) {
+		if (parts[index] == NULL)
+			continue;
+		if (parts[index]->unit == CSS_UNIT_PERCENT)
+			side->value -= parts[index]->value;
+		else
+			side->offset -= parts[index]->value;
+		side->offset -= parts[index]->offset;
+	}
+}
+
+/*
+ * Turns the computed edges of xywh() (x, y, width, height) or rect() (top, right, bottom, left, auto being the
+ * reference box's own edge) into the sides of the inset() they compute to.
+ */
+static void
+cascade_shape_edges(
+	int edges,
+	struct css_length *inset)
+{
+	struct css_length from[4];
+	int side;
+
+	memcpy(from, inset, sizeof(from));
+	if (edges == CSS_SHAPE_EDGES_XYWH) {
+		inset[CSS_TOP] = from[1];
+		inset[CSS_LEFT] = from[0];
+		cascade_shape_far(&from[0], &from[2], &inset[CSS_RIGHT]);
+		cascade_shape_far(&from[1], &from[3], &inset[CSS_BOTTOM]);
+		return;
+	}
+	for (side = 0; side < 4; side++) {
+		if (from[side].unit == CSS_UNIT_AUTO) {
+			inset[side].unit = CSS_UNIT_PERCENT;
+			inset[side].value = 0.0f;
+			inset[side].offset = 0.0f;
+		} else if (side == CSS_RIGHT || side == CSS_BOTTOM) {
+			cascade_shape_far(&from[side], NULL, &inset[side]);
+		}
+	}
+}
+
 /* Keeps a declared shape in the engine's arena with its lengths computed; the engine keeps one copy of each different shape. */
 static const struct css_shape *
 cascade_shape(
@@ -19623,6 +19682,8 @@ cascade_shape(
 				made->round[index][1] = cascade_length(engine, &declared->round[index][1], font_size);
 			}
 		}
+		if (declared->edges != 0)
+			cascade_shape_edges(declared->edges, made->inset);
 	}
 
 	/* The polygon's vertices, kept apart from the shape (a shape that cannot keep them is none). */
