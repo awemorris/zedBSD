@@ -525,7 +525,7 @@ struct view_remotes {
 	uint64_t press_first;
 	int press_back;
 	uint64_t key_owner;
-	int64_t key_since_us;
+	int64_t moved_us;
 	int focused;
 };
 
@@ -2276,11 +2276,8 @@ view_remotes_focus(
 	if (remotes->pressed_frame != 0)
 		owner = remotes->pressed_frame;
 
-	/* Another document has the keys from now on (a change the person made says when: view_remotes_chosen). */
-	if (owner != remotes->key_owner) {
-		remotes->key_owner = owner;
-		remotes->key_since_us = wb_stats_now_us();
-	}
+	/* The frame that has the keys now (remote_focus_moved compares it). */
+	remotes->key_owner = owner;
 	return owner;
 }
 
@@ -2294,31 +2291,19 @@ view_remotes_page_pressed(
 }
 
 /*
- * The person chose at a time (on the clock of the program's inputs) the
- * document that has the keys now (view_remotes_focus, the view's agent held):
- * what was typed since is its, however long the choice waited to be carried out.
+ * Reports, once, when the frame that has the keys was given another agent's
+ * document since the last call (the view's agent held), 0 when it was not.
  */
-void
-view_remotes_chosen(
-	struct view_remotes *remotes,
-	int64_t input_us)
+int64_t
+view_remotes_moved(
+	struct view_remotes *remotes)
 {
-	remotes->key_since_us = input_us;
-}
+	int64_t moved_us;
 
-/*
- * Tells whether what the person typed at a time (on the clock of the program's
- * inputs) was meant for the document that has the keys now (view_remotes_focus,
- * the view's agent held): not when another one had them then.
- */
-int
-view_remotes_meant(
-	const struct view_remotes *remotes,
-	int64_t input_us)
-{
-	if (input_us < remotes->key_since_us)
-		return 0;
-	return 1;
+	/* The time is told once. */
+	moved_us = remotes->moved_us;
+	remotes->moved_us = 0;
+	return moved_us;
 }
 
 /* The serial of a press about to go into a frame (the view's agent held), or 0 when the frame has the focus already and no answer is waited for. */
@@ -2486,7 +2471,7 @@ remote_focus_moved(
 
 	/* The keys are another document's from now on. */
 	if (remotes->key_owner == remote->number)
-		remotes->key_since_us = wb_stats_now_us();
+		remotes->moved_us = wb_stats_now_us();
 
 	/* What the frame was told last. */
 	entry->moved = 1;
@@ -5198,6 +5183,10 @@ cluster_publish(
 		remote = *(struct view_remote **)wb_vector_at(&cluster->members, index);
 		if (remote->frame_waits && remotes->presents != remote->presents_seen)
 			cluster->rung = 1;
+
+		/* A script that came and is being prepared is waited for as its request was. */
+		if (remote->own != NULL && page_scripts_preparing(remote->own))
+			requests++;
 	}
 	cluster->due_ns = settle_ns;
 	cluster->requests = requests;
@@ -5610,6 +5599,7 @@ remote_round_page(
 		cluster_ring(cluster);
 	} else {
 		/* Brings the page's time up to the frame's. */
+		paint_scene_spare_sweep(remote->scene);
 		error = page_set_time(remote->own, remote_time(remote));
 		if (error == 0)
 			error = page_images_checkpoint(remote->own);
@@ -6850,7 +6840,7 @@ remote_reframe_scene(
 	return 1;
 }
 
-/* When a frame's next timer, image, picture or media is due on the monotonic clock (UINT64_MAX: none). */
+/* When a frame's next timer, image, script that was prepared, picture or media is due on the monotonic clock (UINT64_MAX: none). */
 static uint64_t
 remote_deadline(
 	struct view_remote *remote)
@@ -6871,6 +6861,9 @@ remote_deadline(
 	ready = page_images_ready(remote->own);
 	if (ready)
 		return now;
+	ready = page_scripts_prepared_ready(remote->own);
+	if (ready)
+		return now;
 	ready = bind_navigation_pending(remote->own->window);
 	if (ready)
 		return now;
@@ -6883,6 +6876,11 @@ remote_deadline(
 
 	/* A canvas's spare that may go. */
 	media = page_canvas_timeout(remote->own);
+	if (media >= 0 && now + (uint64_t)media * 1000000ULL < media_ns)
+		media_ns = now + (uint64_t)media * 1000000ULL;
+
+	/* The rooms kept for the next scenes, once nothing moves. */
+	media = paint_scene_spare_timeout(remote->scene);
 	if (media >= 0 && now + (uint64_t)media * 1000000ULL < media_ns)
 		media_ns = now + (uint64_t)media * 1000000ULL;
 

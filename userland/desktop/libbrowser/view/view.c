@@ -50,6 +50,7 @@
 #include "storage/instance.h"
 #include "storage/queue.h"
 #include "view/authenticate.h"
+#include "view/clipboard.h"
 #include "view/front.h"
 #include "view/remote.h"
 #include "view/frames.h"
@@ -439,6 +440,10 @@ struct browser_view {
 	uint64_t press_frame;
 	/* When the program handed over the input that runs now, which waited for the view's own thread (0: it did not wait). */
 	int64_t input_us;
+	/* Who the keys go to (view_focus_settle): the frame of another agent (0: the page), the origin of the page's document that has them, and when that last changed. */
+	uint64_t owner_frame;
+	struct bind_origin owner_origin;
+	int64_t owner_since_us;
 	/* The frame of another agent the mouse's last input went to (0: the page), which is told when the mouse leaves it. */
 	uint64_t hover_frame;
 	struct paint_scene *scene;
@@ -519,6 +524,8 @@ struct browser_view {
 	 */
 	struct view_authentication *authentications;
 	unsigned next_authentication;
+	/* The clipboard: the paste or the cut under way and the input held meanwhile (on the thread that runs the page). */
+	struct view_clipboard clipboard;
 	/*
 	 * The view's diagnostic counters (browser_view_stats): changed
 	 * atomically by the view's threads, except the scripts' table, which
@@ -635,6 +642,7 @@ static void view_parse_advance(struct browser_view *view);
 static void view_parse_discard(struct browser_view *view);
 static void view_parse_timers(struct browser_view *view);
 static int view_parse_timeout(const struct browser_view *view);
+static int view_scripts_preparing(const struct browser_view *view);
 static void view_shown_timers(struct browser_view *view);
 static int view_shown_timeout(const struct browser_view *view);
 static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
@@ -658,6 +666,14 @@ static void view_console(void *context, int level, const char *text, size_t leng
 static int view_authenticator_available(void *context);
 static int view_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
 static void view_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
+static int view_clipboard_write(void *context, struct page *page, int writer, struct bind_window *window, const uint16_t *text, size_t length, uint64_t *id);
+static void view_clipboard_gone(void *context, uint64_t id);
+
+/* The page's calls to the program's clipboard. */
+static const struct page_clipboard_host view_clipboard_host = {
+	view_clipboard_write,
+	view_clipboard_gone
+};
 
 /* The page's calls to the program's authenticators. */
 static const struct bind_authenticator_calls view_authenticator_calls = {
@@ -806,6 +822,7 @@ browser_view_create(
 		return error;
 	}
 	view_stats_init(&made->stats);
+	view_clipboard_init(&made->clipboard);
 
 	/* The fonts the program names, and the system's for the ones it leaves out. */
 	made->fonts.sans = text_default_path(TEXT_FACE_SANS);
@@ -997,6 +1014,8 @@ browser_view_destroy(
 	 */
 	if (view->front == NULL)
 		view->callbacks.authenticate = NULL;
+	view->callbacks.clipboard = NULL;
+	view_clipboard_release(&view->clipboard, view->page);
 
 	/* A load under way, the pages kept for Back and Forward, then the page and its path (its image requests go with it). */
 	view_stop_load(view, 0);
@@ -1637,6 +1656,10 @@ browser_view_timeout(
 	if (page_images_ready(view->page) || bind_navigation_pending(view->page->window))
 		return 0;
 
+	/* So is a script that was prepared on a parse thread. */
+	if (page_scripts_prepared_ready(view->page))
+		return 0;
+
 	/* So is a full screen a script asked the program for. */
 	asked = bind_window_fullscreen_pending(view->page->window);
 	if (asked)
@@ -1647,8 +1670,18 @@ browser_view_timeout(
 	if (media >= 0 && (timeout < 0 || media < timeout))
 		timeout = media;
 
+	/* A paste the program has not answered. */
+	media = view_clipboard_timeout(&view->clipboard);
+	if (media >= 0 && (timeout < 0 || media < timeout))
+		timeout = media;
+
 	/* A canvas's spare that may go. */
 	media = page_canvas_timeout(view->page);
+	if (media >= 0 && (timeout < 0 || media < timeout))
+		timeout = media;
+
+	/* The rooms kept for the next scenes, once nothing moves. */
+	media = paint_scene_spare_timeout(view->scene);
 	if (media >= 0 && (timeout < 0 || media < timeout))
 		timeout = media;
 
@@ -1692,6 +1725,7 @@ browser_view_process(
 
 	/* The round of work, then the navigation's marks the page reached in it. */
 	view_process_round(view);
+	view_clipboard_expire(&view->clipboard, view, view->page, &view->callbacks);
 	view_stats_poll(view);
 
 	/*
@@ -1802,6 +1836,9 @@ view_process_round(
 		view->callbacks.script_error(view->callbacks.context, view, error);
 	if (view->page == NULL)
 		return;
+
+	/* The rooms kept for the next scenes go when none was made for a while. */
+	paint_scene_spare_sweep(view->scene);
 
 	/* The timers due by now, in the page's own time (each callback a unit of its own). */
 	phase = view_front_unit_begin(view, 1);
@@ -2236,6 +2273,8 @@ browser_view_pointer_button(
 	int pressed,
 	uint32_t modifiers)
 {
+	struct view_held input;
+	int held;
 	int error;
 	int windowed;
 
@@ -2245,6 +2284,18 @@ browser_view_pointer_button(
 		error = view_front_pointer_button(view, x, y, button, pressed, modifiers);
 		return error;
 	}
+
+	/* A paste or a cut that waits for the program holds what comes after it. */
+	memset(&input, 0, sizeof(input));
+	input.kind = VIEW_HELD_BUTTON;
+	input.first = button;
+	input.second = pressed;
+	input.modifiers = modifiers;
+	input.x = x;
+	input.y = y;
+	error = view_clipboard_hold(&view->clipboard, view, view->page, &input, &held);
+	if (error != 0 || held)
+		return error;
 
 	/* The button, as a view of this thread carries it out. */
 	error = view_button_effect(view, x, y, button, pressed, modifiers, 0U);
@@ -2264,6 +2315,8 @@ browser_view_touch_tap(
 	int button,
 	uint32_t modifiers)
 {
+	struct view_held input;
+	int held;
 	int error;
 	int windowed;
 	int slid;
@@ -2285,6 +2338,18 @@ browser_view_touch_tap(
 		if (slid)
 			return 0;
 	}
+
+	/* A paste or a cut that waits for the program holds what comes after it. */
+	memset(&input, 0, sizeof(input));
+	input.kind = VIEW_HELD_TAP;
+	input.contact = contact;
+	input.first = button;
+	input.modifiers = modifiers;
+	input.x = x;
+	input.y = y;
+	error = view_clipboard_hold(&view->clipboard, view, view->page, &input, &held);
+	if (error != 0 || held)
+		return error;
 
 	/* The press, then the release at the same place. */
 	error = view_button_effect(view, x, y, button, 1, modifiers, contact);
@@ -2468,10 +2533,9 @@ view_pointer_button_run(
 			error = page_focus_at(view->page, pointer.x, pointer.y);
 
 		/* The keys go where the press left the focus, whatever a frame says of a press before. */
-		if (view->front != NULL) {
+		if (view->front != NULL)
 			view_remotes_page_pressed(view_frames_remotes(view_front_frames(view->front)));
-			view_focus_chosen(view, 0);
-		}
+		view_focus_chosen(view, 0);
 		if (error == 0)
 			error = page_list_box_press(view->page, &pointer);
 		if (error != 0)
@@ -3390,10 +3454,13 @@ browser_view_key(
 	int repeat,
 	uint32_t modifiers)
 {
+	struct view_held input;
+	int held;
 	struct bind_key event;
 	struct bind_key typed;
 	uint64_t frame;
 	uint64_t before;
+	struct bind_origin origin;
 	const char *type;
 	int canceled;
 	int handled;
@@ -3410,6 +3477,19 @@ browser_view_key(
 		error = view_front_key(view, key, code, text, pressed, repeat, modifiers);
 		return error;
 	}
+
+	/* A paste or a cut that waits for the program holds what comes after it. */
+	memset(&input, 0, sizeof(input));
+	input.kind = VIEW_HELD_KEY;
+	input.first = pressed;
+	input.second = repeat;
+	input.modifiers = modifiers;
+	input.text = (char *)key;
+	input.code = (char *)code;
+	input.typed = (char *)text;
+	error = view_clipboard_hold(&view->clipboard, view, view->page, &input, &held);
+	if (error != 0 || held)
+		return error;
 
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
@@ -3494,6 +3574,17 @@ browser_view_key(
 			return 0;
 	}
 
+	/* The clipboard's keys: copy, cut, paste and select all. */
+	if (view->page != NULL) {
+		error = view_clipboard_key(&view->clipboard, view, view->page, &view->callbacks, event.key, event.code, repeat, modifiers, &handled);
+		if (error != 0)
+			return error;
+		if (handled) {
+			view_changed(view);
+			return 0;
+		}
+	}
+
 	/* A focused text control takes the text and its editing keys. */
 	if (view->page != NULL) {
 		error = page_edit_key(view->page, event.key, text, event.modifiers, &handled);
@@ -3506,7 +3597,9 @@ browser_view_key(
 	}
 
 	/* The key's default action (what the listeners did with the focus is told first: it is not the person's choice). */
-	before = view_focus_settle(view);
+	(void)view_focus_settle(view);
+	before = view->owner_frame;
+	origin = view->owner_origin;
 	error = view_key_default(view, event.key, text, modifiers);
 	if (error != 0)
 		return error;
@@ -3514,7 +3607,7 @@ browser_view_key(
 	/* Tab that took the focus into a frame, or out of one, took the keys typed since there. */
 	if (strcmp(event.key, "Tab") == 0) {
 		frame = view_focus_settle(view);
-		if (frame != before)
+		if (frame != before || (frame == 0 && !bind_origin_same(&origin, &view->owner_origin)))
 			view_focus_chosen(view, 1);
 	}
 
@@ -3574,10 +3667,37 @@ uint64_t
 view_focus_settle(
 	struct browser_view *view)
 {
+	const struct bind_origin *origin;
+	struct dom_document *document;
+	uint64_t frame;
+	int64_t moved_us;
+
 	/* Only a view of its own threads has frames of other agents. */
-	if (view->front == NULL)
-		return 0;
-	return view_remotes_focus(view_frames_remotes(view_front_frames(view->front)), view->page, view->has_focus);
+	frame = 0;
+	if (view->front != NULL) {
+		frame = view_remotes_focus(view_frames_remotes(view_front_frames(view->front)), view->page, view->has_focus);
+		moved_us = view_remotes_moved(view_frames_remotes(view_front_frames(view->front)));
+		if (moved_us != 0)
+			view->owner_since_us = moved_us;
+	}
+
+	/* Another frame has the keys. */
+	if (frame != 0 || view->page == NULL) {
+		if (frame != view->owner_frame)
+			view->owner_since_us = wb_stats_now_us();
+		view->owner_frame = frame;
+		return frame;
+	}
+
+	/* The page has them: another owner when it comes from a frame, or the document that has the focus is another origin's. */
+	document = page_focused_document(view->page);
+	origin = page_document_origin(view->page, document);
+	if (view->owner_frame != 0 || !bind_origin_same(&view->owner_origin, origin)) {
+		view->owner_frame = 0;
+		view->owner_origin = *origin;
+		view->owner_since_us = wb_stats_now_us();
+	}
+	return 0;
 }
 
 /*
@@ -3595,10 +3715,10 @@ view_focus_chosen(
 
 	/* Where it went; an input that did not wait needs no more. */
 	frame = view_focus_settle(view);
-	if (view->front == NULL || view->input_us == 0)
+	if (view->input_us == 0)
 		return;
-	if (frame == 0 || into_frame)
-		view_remotes_chosen(view_frames_remotes(view_front_frames(view->front)), view->input_us);
+	if ((frame == 0 && view->page != NULL && (into_frame || view->page->focus_landed)) || (frame != 0 && into_frame))
+		view->owner_since_us = view->input_us;
 }
 
 /* Tells whether the text input that runs was made while the document that has the keys now (view_focus_settle) had them. */
@@ -3607,9 +3727,9 @@ view_input_meant(
 	const struct browser_view *view)
 {
 	/* An input that did not wait is. */
-	if (view->front == NULL || view->input_us == 0)
+	if (view->input_us == 0)
 		return 1;
-	return view_remotes_meant(view_frames_remotes(view_front_frames(view->front)), view->input_us);
+	return view->input_us >= view->owner_since_us;
 }
 
 /*
@@ -3846,6 +3966,8 @@ browser_view_compose(
 {
 	uint64_t frame;
 	int meant;
+	struct view_held input;
+	int held;
 	int cursor;
 	int error;
 	int windowed;
@@ -3856,6 +3978,16 @@ browser_view_compose(
 		error = view_front_compose(view, preedit, begin, end);
 		return error;
 	}
+
+	/* A paste or a cut that waits for the program holds what comes after it. */
+	memset(&input, 0, sizeof(input));
+	input.kind = VIEW_HELD_COMPOSE;
+	input.text = (char *)preedit;
+	input.first = begin;
+	input.second = end;
+	error = view_clipboard_hold(&view->clipboard, view, view->page, &input, &held);
+	if (error != 0 || held)
+		return error;
 
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
@@ -3908,6 +4040,8 @@ browser_view_commit_text(
 {
 	uint64_t frame;
 	int meant;
+	struct view_held input;
+	int held;
 	int error;
 	int windowed;
 
@@ -3917,6 +4051,16 @@ browser_view_commit_text(
 		error = view_front_commit_text(view, 0, 0, text, delete_before, delete_after);
 		return error;
 	}
+
+	/* A paste or a cut that waits for the program holds what comes after it. */
+	memset(&input, 0, sizeof(input));
+	input.kind = VIEW_HELD_COMMIT;
+	input.text = (char *)text;
+	input.before = delete_before;
+	input.after = delete_after;
+	error = view_clipboard_hold(&view->clipboard, view, view->page, &input, &held);
+	if (error != 0 || held)
+		return error;
 
 	/* The page's clock first: its handlers read it. */
 	view_page_time_sync(view);
@@ -4037,6 +4181,10 @@ browser_view_settle(
 		/* Resource delivery can also replace or remove the page. */
 		if (view->page == NULL)
 			return ENOENT;
+
+		/* A script that came meanwhile and is being prepared runs in the next pass. */
+		if (page_scripts_preparing(view->page))
+			continue;
 
 		/*
 		 * A page without a FontFaceSet has no font-ready reactions to release.  A picture the layout asked for that
@@ -5712,7 +5860,7 @@ view_settle_state(
 	requests = 0;
 	if (view->loader != NULL)
 		requests = page_net_pending(view->loader);
-	if (requests != 0 || page_fonts_decoding(view->page) || page_images_decoding(view->page))
+	if (requests != 0 || page_fonts_decoding(view->page) || page_images_decoding(view->page) || page_scripts_preparing(view->page))
 		busy = 1;
 
 	/* Past the bound, work under way did not end. */
@@ -6499,6 +6647,7 @@ view_make_page(
 	page_set_console(made, view_console, view);
 	page_set_script_time(made, view_script_time, view);
 	page_set_authenticator(made, &view_authenticator_calls, view);
+	page_set_clipboard(made, &view_clipboard_host, view);
 	page_set_window_opener(made, view->callbacks.open_window != NULL);
 	page_set_program_fullscreen(made, view->callbacks.fullscreen != NULL);
 
@@ -6727,9 +6876,10 @@ view_show_page(
 	/* The new page has the focus of the view's program as the view has it (it has no focused element to tell yet). */
 	(void)page_window_focus(page, view->has_focus);
 
-	/* The old document is left: the program's full screen goes with it. */
+	/* The old document is left: the program's full screen goes with it, and so does a paste or a cut that waits, with the input held. */
 	if (view->page != NULL)
 		view_fullscreen_left(view);
+	view_clipboard_abandon(&view->clipboard, view, view->page, &view->callbacks);
 
 	/*
 	 * The new page replaces the old one (kept for Back and Forward, unless it
@@ -6749,6 +6899,7 @@ view_show_page(
 	}
 	view_page_adopt(view, page);
 	view->page = page;
+	(void)view_focus_settle(view);
 
 	/* The name of the window is the first document shown's. */
 	free(view->open_name);
@@ -7607,12 +7758,14 @@ view_restore(
 	if (view->gpu_open)
 		paint_gpu_forget_layers(&view->gpu);
 	view_fullscreen_left(view);
+	view_clipboard_abandon(&view->clipboard, view, view->page, &view->callbacks);
 	view_keep(view, view->page, view->history_index);
 
 	/* The page comes back with the view's focus, its scroll, and its clock going on from where it stopped. */
 	(void)page_window_focus(kept.page, view->has_focus);
 	view_page_adopt(view, kept.page);
 	view->page = kept.page;
+	(void)view_focus_settle(view);
 	view->page_serial++;
 	view->page_epoch = kept.page_epoch + (view_clock() - kept.left_at);
 	view_page_time_sync(view);
@@ -7634,9 +7787,10 @@ view_restore(
 		view->callbacks.committed(view->callbacks.context, view);
 	view_redraw(view);
 
-	/* The page hears that it is shown again from the pages kept for the history, then what its requests brought meanwhile. */
+	/* The page hears that it is shown again from the pages kept for the history, then what its requests and its writes of the clipboard brought meanwhile. */
 	(void)page_page_transition(view->page, "pageshow", 1);
 	page_bring_back(view->page);
+	view_clipboard_resume(&view->clipboard, view->page);
 
 	/* Succeeded: the page is shown again. */
 	return 0;
@@ -8444,7 +8598,7 @@ view_parse_timers(
 		view_parse_advance(view);
 }
 
-/* Reports in how many milliseconds the next timer of the document being parsed or waiting for its sheets is due (-1: none). */
+/* Reports in how many milliseconds the next timer of the document being parsed or waiting for its sheets, or a script of it that was prepared, is due (-1: none). */
 static int
 view_parse_timeout(
 	const struct browser_view *view)
@@ -8453,9 +8607,17 @@ view_parse_timeout(
 	double due;
 	double wait;
 
-	/* None parses or waits, or it has no timer. */
+	/* None parses or waits. */
 	page = view->parsing != NULL ? view->parsing : view->finishing;
-	if (page == NULL || !page_next_timer(page, &due))
+	if (page == NULL)
+		return -1;
+
+	/* A script of it that was prepared on a parse thread runs with the timers. */
+	if (page_scripts_prepared_ready(page))
+		return 0;
+
+	/* It has no timer. */
+	if (!page_next_timer(page, &due))
 		return -1;
 
 	/* Its time to go, on its own clock. */
@@ -8465,6 +8627,32 @@ view_parse_timeout(
 	if (wait > VIEW_WAIT_MAX)
 		wait = VIEW_WAIT_MAX;
 	return view_wait_ceil(wait);
+}
+
+/*
+ * Tells whether a script that came is being prepared on a parse thread in a
+ * page whose timers a wait for the network runs (view_settle_network), and
+ * the script with them: the document being parsed or waiting for its sheets,
+ * or the page shown until its first settle.
+ */
+static int
+view_scripts_preparing(
+	const struct browser_view *view)
+{
+	const struct page *page;
+
+	/* The document being made. */
+	page = view->parsing != NULL ? view->parsing : view->finishing;
+	if (page != NULL && page_scripts_preparing(page))
+		return 1;
+
+	/* The page shown, whose own settle runs them later on. */
+	page = view->page;
+	if (page != NULL && !page->settle_based && page_scripts_preparing(page))
+		return 1;
+
+	/* None. */
+	return 0;
 }
 
 /*
@@ -8493,7 +8681,7 @@ view_shown_timers(
 		view->callbacks.script_error(view->callbacks.context, view, error);
 }
 
-/* Reports in how many milliseconds the next timer of the page shown is due for view_shown_timers (-1: none). */
+/* Reports in how many milliseconds the next timer of the page shown, or a script of it that was prepared, is due for view_shown_timers (-1: none). */
 static int
 view_shown_timeout(
 	const struct browser_view *view)
@@ -8502,9 +8690,17 @@ view_shown_timeout(
 	double due;
 	double wait;
 
-	/* No page is shown, its settle runs its timers, or it has no timer. */
+	/* No page is shown, or its settle runs its timers. */
 	page = view->page;
-	if (page == NULL || page->settle_based || !page_next_timer(page, &due))
+	if (page == NULL || page->settle_based)
+		return -1;
+
+	/* A script that was prepared on a parse thread runs with the timers. */
+	if (page_scripts_prepared_ready(page))
+		return 0;
+
+	/* It has no timer. */
+	if (!page_next_timer(page, &due))
 		return -1;
 
 	/* Its time to go, on its own clock. */
@@ -8913,6 +9109,8 @@ view_settle_network(
 		pending = page_net_pending(view->loader);
 		if (pending == 0 && view->page != NULL && page_fonts_decoding(view->page))
 			pending = 1;
+		if (pending == 0 && view_scripts_preparing(view))
+			pending = 1;
 		if (pending == 0)
 			break;
 
@@ -9314,6 +9512,125 @@ browser_view_authenticator_answer(
 	error = bind_webauthn_complete(entry->window, id, result);
 	free(entry);
 	return error;
+}
+
+/* The clipboard of a view (clipboard.h). */
+struct view_clipboard *
+view_clipboard_of(
+	struct browser_view *view)
+{
+	return &view->clipboard;
+}
+
+/* The page a view shows. */
+struct page *
+view_clipboard_page(
+	struct browser_view *view)
+{
+	return view->page;
+}
+
+/* When the input that runs was made (0: it did not wait). */
+int64_t
+view_input_time(
+	const struct browser_view *view)
+{
+	return view->input_us;
+}
+
+/* The place of the document under a point of the view, as a press there finds it: in the boxes of now. */
+void
+view_clipboard_spot(
+	struct browser_view *view,
+	float x,
+	float y,
+	int *page_x,
+	int *page_y)
+{
+	struct page_pointer pointer;
+
+	/* A page that cannot be laid out keeps the boxes it has. */
+	(void)view_update(view);
+	view_pointer_at(view, x, y, 0, 0U, &pointer);
+	*page_x = pointer.x;
+	*page_y = pointer.y;
+}
+
+/* Puts a text a page copies on the program's clipboard (page_clipboard_host). */
+static int
+view_clipboard_write(
+	void *context,
+	struct page *page,
+	int writer,
+	struct bind_window *window,
+	const uint16_t *text,
+	size_t length,
+	uint64_t *id)
+{
+	struct browser_view *view;
+	int error;
+
+	/* Only the page shown has a person to ask for it. */
+	view = context;
+	if (page != view->page)
+		return EPERM;
+	error = view_clipboard_put(&view->clipboard, view, page, &view->callbacks, writer, window, text, length, id);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the program has it, or answers later. */
+	return 0;
+}
+
+/* A window whose writeText waits is gone (page_clipboard_host). */
+static void
+view_clipboard_gone(
+	void *context,
+	uint64_t id)
+{
+	struct browser_view *view;
+
+	view = context;
+	view_clipboard_forget(&view->clipboard, id);
+}
+
+/* Answers a request of the clipboard (browser.h).  In a view of its own threads the answer is queued for the view's thread. */
+int
+browser_view_clipboard_answer(
+	struct browser_view *view,
+	uint64_t id,
+	int error,
+	const struct browser_clipboard_item *items,
+	size_t count)
+{
+	const struct browser_clipboard_item *plain;
+	int checked;
+	int windowed;
+	int status;
+
+	/* What the program says: an answer it may not give ends the request too. */
+	checked = view_clipboard_plain(error, items, count, &plain);
+
+	/* A view of its own threads: the program's thread only queues the answer. */
+	windowed = view_front_window(view);
+	if (windowed) {
+		status = view_front_clipboard_answer(view, id, checked, plain);
+	} else {
+		/* The paste or the cut, drawn with what it changed. */
+		view_page_time_sync(view);
+		status = view_clipboard_answer(&view->clipboard, view, view->page, id, checked, plain);
+		if (view->page != NULL)
+			view_changed(view);
+	}
+
+	/* An answer that browser.h does not allow is said, and so is one there was no memory for. */
+	if (checked == EINVAL && error != EINVAL)
+		return EINVAL;
+	if (status != 0)
+		return ENOMEM;
+
+	/* Succeeded: the request is answered, or was over. */
+	return 0;
 }
 
 /* Passes a page's console line to the caller. */

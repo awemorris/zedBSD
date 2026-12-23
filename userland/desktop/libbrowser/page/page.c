@@ -589,6 +589,9 @@ page_destroy(
 	if (page->shared != NULL)
 		page_record_url(page);
 
+	/* The document a paste was for is no root of a heap that lasts. */
+	page_clipboard_drop(page);
+
 	/* A parse that was not ended goes first (its parser reads the document the heap frees). */
 	page_load_abort(page);
 
@@ -1881,8 +1884,10 @@ page_load_waiting(
 	if (page_images_ready(page))
 		return 1;
 
-	/* The parser-inserted async scripts. */
+	/* The parser-inserted async scripts, and any script that came and is being prepared: it would have run already where it came. */
 	if (page_scripts_pending(page))
+		return 1;
+	if (page_scripts_preparing(page))
 		return 1;
 
 	/* None. */

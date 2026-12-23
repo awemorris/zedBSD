@@ -409,6 +409,8 @@ static int list_blur_join(struct list_walk *walk, const struct layout_fragment *
 static int list_glyphs_blank(const struct paint_glyph *glyphs, size_t count);
 static void list_glyphs_turn(struct paint_glyph *glyphs, const layout_unit *ends, size_t count, layout_unit width);
 static void list_group_fit(struct list_walk *walk, size_t start, size_t end);
+static int list_remap_run(struct paint_list *list, size_t first, size_t end, const struct layout_box *const *boxes, const struct layout_paint_map *maps, size_t count,
+    size_t *found, struct wb_vector *edits);
 static void list_group_turned_bounds(const struct paint_item *group, layout_unit *x, layout_unit *y, layout_unit *width, layout_unit *height);
 static void list_group_begin(struct list_walk *walk, const struct layout_box *box);
 static int list_backdrop_before(const struct layout_box *box);
@@ -9443,36 +9445,29 @@ list_backdrop(
  * holds now and have done so when the list was painted (it has a group of
  * its own), no box above it scales what is painted inside it (a scale goes
  * through the maps of the groups inside), and its vector pictures must be
- * drawn at the step its map now asks for.  Reports 0, or EAGAIN when a
- * box cannot be given its map so (the items may be changed then: the list
- * is painted again).
+ * drawn at the step its map now asks for.  A list with runs is looked
+ * through where its runs hold groups only; the items changed are noted in
+ * edits.  Reports 0, EAGAIN when a box cannot be given its map so (the
+ * items may be changed then: the list is painted again), or ENOMEM.
  */
 int
 paint_list_remap(
 	struct paint_list *list,
 	const struct layout_box *const *boxes,
-	size_t count)
+	size_t count,
+	struct wb_vector *edits)
 {
 	struct layout_paint_map maps[PAINT_REMAP_BOXES];
 	size_t found[PAINT_REMAP_BOXES];
-	size_t open[PAINT_REMAP_DEPTH];
-	unsigned char grown[PAINT_REMAP_DEPTH];
 	const struct layout_box *up;
-	struct paint_item *items;
-	struct paint_item *item;
-	struct paint_item *parent;
+	const struct paint_span *span;
 	layout_unit x;
 	layout_unit y;
-	layout_unit width;
-	layout_unit height;
-	layout_unit right;
-	layout_unit bottom;
-	size_t depth;
-	size_t index;
+	size_t run;
 	size_t box;
 	float scale_x;
 	float scale_y;
-	float magnify;
+	int error;
 
 	/* Not while a view transition is shown (its items are scaled to its images), and each box turns what it holds now, under no box that scales it. */
 	if (count == 0 || count > PAINT_REMAP_BOXES || (list->pin_flags & PAINT_PIN_TRANSITION) != 0U)
@@ -9487,10 +9482,68 @@ paint_list_remap(
 		found[box] = 0;
 	}
 
+	/* The groups of the whole list, or those of its runs that hold any. */
+	if (list->spans == NULL) {
+		error = list_remap_run(list, 0, list->items.count, boxes, maps, count, found, edits);
+		if (error != 0)
+			return error;
+	}
+	for (run = 0; list->spans != NULL && run < list->span_count; run++) {
+		span = &list->spans[run];
+		if (!span->grouped)
+			continue;
+		error = list_remap_run(list, span->first, span->end, boxes, maps, count, found, edits);
+		if (error != 0)
+			return error;
+	}
+
+	/* Every box had a group of its own in the list. */
+	for (box = 0; box < count; box++) {
+		if (found[box] == 0)
+			return EAGAIN;
+	}
+
+	/* Succeeded: the groups have the maps. */
+	return 0;
+}
+
+/*
+ * Gives the groups of a list from first to end, where every group that
+ * begins ends, the maps of the boxes that turn them (paint_list_remap),
+ * and counts in found those of each box.  Reports 0, EAGAIN or ENOMEM.
+ */
+static int
+list_remap_run(
+	struct paint_list *list,
+	size_t first,
+	size_t end,
+	const struct layout_box *const *boxes,
+	const struct layout_paint_map *maps,
+	size_t count,
+	size_t *found,
+	struct wb_vector *edits)
+{
+	size_t open[PAINT_REMAP_DEPTH];
+	unsigned char grown[PAINT_REMAP_DEPTH];
+	struct paint_item *items;
+	struct paint_item *item;
+	struct paint_item *parent;
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit right;
+	layout_unit bottom;
+	size_t depth;
+	size_t index;
+	size_t box;
+	float magnify;
+	int error;
+
 	/* The maps of their groups, and each group that ends around one grown to cover where the one inside draws now. */
 	items = list->items.items;
 	depth = 0;
-	for (index = 0; index < list->items.count; index++) {
+	for (index = first; index < end; index++) {
 		item = &items[index];
 		if (item->kind == PAINT_GROUP) {
 			if (depth == PAINT_REMAP_DEPTH)
@@ -9511,6 +9564,9 @@ paint_list_remap(
 					item->map[3] = maps[box].d;
 					item->map_x = maps[box].origin_x;
 					item->map_y = maps[box].origin_y;
+					error = paint_edit_add(edits, index, index + 1U, 0);
+					if (error != 0)
+						return error;
 					found[box]++;
 					grown[depth] = 1;
 					break;
@@ -9550,14 +9606,13 @@ paint_list_remap(
 			parent->y = y;
 		parent->width = right - parent->x;
 		parent->height = bottom - parent->y;
+		error = paint_edit_add(edits, open[depth - 1], open[depth - 1] + 1U, 0);
+		if (error != 0)
+			return error;
 		grown[depth - 1] = 1;
 	}
 
-	/* Every box had a group of its own in the list. */
-	for (box = 0; box < count; box++) {
-		if (found[box] == 0)
-			return EAGAIN;
-	}
+	/* Succeeded: the groups have the maps. */
 	return 0;
 }
 
