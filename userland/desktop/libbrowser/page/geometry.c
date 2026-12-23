@@ -142,7 +142,7 @@ static int geometry_child_box(struct page *page, struct dom_node *node, int pseu
 static const struct layout_box *geometry_pseudo_child(const struct layout_box *first, int pseudo);
 static int geometry_child_tree(struct page *page, struct bind_window *window, struct geometry_child_lease *lease, int *width, int *height, double *zoom);
 static int geometry_child_lend(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, double zoom, struct geometry_child_lease *lease);
-static int geometry_child_settle(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, double zoom, struct geometry_child_lease *lease, layout_unit *scroll_x, layout_unit *scroll_y, uint32_t *generation);
+static int geometry_child_settle(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, double zoom, struct geometry_child_lease *lease, layout_unit *scroll_x, layout_unit *scroll_y, uint32_t *generation, uint64_t *epoch);
 static struct page_child_tree *geometry_child_kept(struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
 static struct page_child_tree *geometry_child_slot(struct page *page, const struct dom_document *document);
 static void geometry_child_drop(struct page_child_tree *kept);
@@ -3483,7 +3483,7 @@ geometry_child_lend(
 	}
 
 	/* The scrolls it now holds within what they scroll over are the document's and elements' now (it may be laid out again). */
-	status = geometry_child_settle(page, document, engine, width, height, zoom, lease, &scroll_x, &scroll_y, &generation);
+	status = geometry_child_settle(page, document, engine, width, height, zoom, lease, &scroll_x, &scroll_y, &generation, &epoch);
 	if (status != 0) {
 		layout_release(&lease->own);
 		return status;
@@ -3524,8 +3524,9 @@ geometry_child_lend(
  * Holds the scroll of a frame's document, and of its elements, within what a
  * new layout of it scrolls over, as the frame's painting does (frame_tree):
  * the document's move lays it out once more, and their scroll events wait for
- * the next rendering update.  The scroll and the generation the layout is kept
- * under become what they are after that.  Returns 0 or the layout's error.
+ * the next rendering update.  The scroll, the generation and the engine's epoch
+ * the layout is kept under become what they are after that.  Returns 0 or the
+ * layout's error.
  */
 static int
 geometry_child_settle(
@@ -3538,7 +3539,8 @@ geometry_child_settle(
 	struct geometry_child_lease *lease,
 	layout_unit *scroll_x,
 	layout_unit *scroll_y,
-	uint32_t *generation)
+	uint32_t *generation,
+	uint64_t *epoch)
 {
 	double low_x;
 	double high_x;
@@ -3566,7 +3568,7 @@ geometry_child_settle(
 		*scroll_y = layout_from_px((float)(y * zoom));
 		layout_release(&lease->own);
 		memset(&lease->own, 0, sizeof(lease->own));
-		status = page_lend_layout(page, &lease->own, engine, document, width, height, *scroll_x, *scroll_y, NULL);
+		status = page_lend_layout(page, &lease->own, engine, document, width, height, *scroll_x, *scroll_y, NULL, epoch);
 		if (status != 0)
 			return status;
 		dom_note_change(&document->node, DOM_CHANGE_SCROLL, NULL, NULL);
