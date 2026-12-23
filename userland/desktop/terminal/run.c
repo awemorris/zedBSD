@@ -45,6 +45,8 @@
 #include "display.h"
 #include "settings-page.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1923,6 +1925,8 @@ run_search(
 	int direction;
 	int edited;
 	int found;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* Only a changed text or a step asks for a search. */
 	if (!run_window.search_edited && run_window.search_step == 0)
@@ -1973,10 +1977,11 @@ run_search(
 	/* The bar and the marks are drawn again. */
 	run_screen->changed = 1;
 
-	/* The log line the tests read. */
+	/* The log line the tests read: the query only when asked for. */
+	said = typed_log_text(room, run_window.search_query);
 	printf("ZTERM SEARCH run=%s query=%s found=%d line=%lu column=%u cells=%u view=%u\n",
 	       options->token,
-	       run_window.search_query,
+	       said,
 	       found,
 	       run_window.search_line,
 	       run_window.search_column,
@@ -2428,6 +2433,8 @@ run_tabs_show(
 	const char *title;
 	unsigned index;
 	int same;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* Each tab's ID and title. */
 	for (index = 0; index < run_tab_count; index++) {
@@ -2452,7 +2459,10 @@ run_tabs_show(
 		return;
 	run_title_copy(run_window_title, sizeof(run_window_title), title);
 	kl_window_set_title(run_window.kui, run_window_title);
-	printf("ZTERM TITLE tab=%u title=%s\n", run_tabs[run_active].id, run_window_title);
+
+	/* The log line the tests read: a title may name a command the person typed, so only its length unless asked for. */
+	said = typed_log_text(room, run_window_title);
+	printf("ZTERM TITLE tab=%u title=%s\n", run_tabs[run_active].id, said);
 	fflush(stdout);
 }
 

@@ -71,6 +71,9 @@ Where the settings of the desktop are kept.
 .TP
 KWL_BATCH
 If set to \fB0\fR, the small solid shapes of the glass look are drawn one by one instead of together, for comparing.
+.TP
+KL_LOG_TEXT
+The log lines of the desktop and of the programs it starts, which every program of the user can read, say a typed text (an input method's or the on\-screen keyboard's text, a search, a title, a notification's title) only by its length in bytes, as \fB<6>\fR, and say nothing of the length or the checksum of what the clipboard holds. If set to exactly \fB1\fR, the texts, the lengths and the checksums are written, for diagnosis; a field known to be a secret is still not written. A password asked by a program at the far end of a connection cannot be told from other text, and is written then. Set it before the session starts (in \fB/etc/keiland/session\fR, or before the command that starts the compositor); the programs inherit it.
 .SH FILES
 .TP
 ~/.config/keiland/desktop.conf

@@ -34,6 +34,8 @@
 #include "connection.h"
 #include "settings-page.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -695,6 +697,8 @@ window_text_commit(
 	const char *text)
 {
 	size_t length;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The text's bytes; while the search bar is open it is what the bar looks for. */
 	length = strlen(text);
@@ -721,9 +725,10 @@ window_text_commit(
 	/* Kept for a deletion that replaces it. */
 	(void)snprintf(window->last_commit, sizeof(window->last_commit), "%s", text);
 
-	/* The log line the tests read: only the length, for the text may be a password asked at the far end of a connection. */
+	/* The log line the tests read: the text only when asked for, for it may be a password asked at the far end of a connection. */
 	if (!window->text_secret) {
-		printf("ZTERM IME commit bytes=%u text=<%u>\n", (unsigned)length, (unsigned)length);
+		said = typed_log_text(room, text);
+		printf("ZTERM IME commit bytes=%u text=%s\n", (unsigned)length, said);
 		fflush(stdout);
 	}
 }
@@ -908,7 +913,8 @@ window_text_preedit(
 	struct terminal_window *window,
 	const struct kl_window_event *event)
 {
-	size_t length;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* A secret's composition is neither shown nor logged. */
 	if (window->text_secret)
@@ -920,9 +926,9 @@ window_text_preedit(
 	window->preedit_end = event->end;
 	window->preedit_changed = 1;
 
-	/* The log line the tests read: only the text's length. */
-	length = strlen(window->preedit);
-	printf("ZTERM IME preedit=<%lu> begin=%d end=%d\n", (unsigned long)length, (int)event->begin, (int)event->end);
+	/* The log line the tests read: the text only when asked for. */
+	said = typed_log_text(room, window->preedit);
+	printf("ZTERM IME preedit=%s begin=%d end=%d\n", said, (int)event->begin, (int)event->end);
 	fflush(stdout);
 }
 

@@ -37,6 +37,8 @@
 #include "settings-page.h"
 #include "settings-hosts.h"
 
+#include "userland/desktop/typed-log.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -4059,6 +4061,8 @@ page_key_make(void)
 	char why[PAGE_MESSAGE];
 	int same;
 	int error;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The passphrase twice the same. */
 	same = strcmp(page.key_pass.text, page.key_again.text);
@@ -4086,7 +4090,10 @@ page_key_make(void)
 	kl_ui_clear_focus(page.ui);
 	page.key_looked = 0;
 	page_say(&page.key_message, 0, "The key was made. Copy its public key to the server's ~/.ssh/authorized_keys.");
-	page_log("key-made", page.key_name.text);
+
+	/* The log line the tests read: the typed name only when asked for. */
+	said = typed_log_text(room, page.key_name.text);
+	page_log("key-made", said);
 }
 
 /*
@@ -4101,6 +4108,8 @@ page_key_save(
 	char line[TERMINAL_KEY_LINE_MAX];
 	char why[PAGE_MESSAGE];
 	int error;
+	char room[TYPED_LOG_ROOM];
+	const char *said;
 
 	/* The key, as the Keys pane keeps a key it made. */
 	error = terminal_key_import(page.program, page.key_name.text, page.key_paste_area.text, page.key_paste_area.length, line, sizeof(line), why,
@@ -4122,7 +4131,10 @@ page_key_save(
 	/* The clipboard the key came from is emptied (an empty text set aside for the next Copy). */
 	page_set_aside("", 0U);
 	page_action(window, TERMINAL_ACTION_COPY);
-	page_log("key-imported", page.key_name.text);
+
+	/* The log line the tests read: the typed name only when asked for. */
+	said = typed_log_text(room, page.key_name.text);
+	page_log("key-imported", said);
 }
 
 /* Reads known_hosts and lists its lines. */
@@ -4571,11 +4583,17 @@ page_say(
 	int bad,
 	const char *text)
 {
+	char room[TYPED_LOG_ROOM];
+	const char *said;
+
 	/* The word, and a frame that shows it. */
 	(void)snprintf(message->text, sizeof(message->text), "%s", text);
 	message->bad = bad;
 	page.dirty = 1;
-	printf("ZTERM SETTINGS message bad=%d text=%s\n", bad, text);
+
+	/* The log line the tests read: the message may quote what was typed, so only its length unless asked for. */
+	said = typed_log_text(room, text);
+	printf("ZTERM SETTINGS message bad=%d text=%s\n", bad, said);
 	fflush(stdout);
 }
 
