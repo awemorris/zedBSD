@@ -851,6 +851,10 @@ pp_open_memory(
  * Reads the next fully macro-expanded preprocessing token; with
  * options->preprocessed the tokens come unexpanded.
  *
+ * A macro invocation or _Pragma operator that began a source line hands
+ * PP_TOKEN_LINE_START to the token read after it, so that the start of the
+ * line is kept when the replacement is empty.
+ *
  * A run that an error stopped (include nesting, argument nesting) answers
  * -1 once, in the call that found it, and the end from then on.
  */
@@ -860,9 +864,14 @@ pp_next(
 	struct pp_token *token)
 {
 	struct pp_macro *macro;
+	unsigned line_start;
+	unsigned replaced_start;
 	int found;
 	int hidden;
 	int expanded;
+
+	/* No replaced token has left the start of its line to the next one yet. */
+	line_start = 0;
 
 	/* Keeps answering the end after an error that stopped the run. */
 	if (pp->stopped) {
@@ -896,6 +905,10 @@ pp_next(
 		if (found == 0)
 			break;
 
+		/* A token read after a replacement that began a line begins that line, even when the replacement was empty. */
+		token->flags |= line_start;
+		line_start = 0;
+
 		/* The text of an -imacros file is read for its directives only. */
 		if (pp->source != NULL && pp->source->drop_text != 0)
 			continue;
@@ -912,9 +925,11 @@ pp_next(
 
 		/* In the later standards _Pragma is an operator: it is carried out and the next token read instead. */
 		if (pp->options->standard != PP_STD_C89 && token->spelling == pp->name_pragma_operator) {
+			replaced_start = token->flags & PP_TOKEN_LINE_START;
 			apply_pragma_operator(pp, token);
 			if (pp->stopped)
 				return -1;
+			line_start = replaced_start;
 			continue;
 		}
 
@@ -953,11 +968,13 @@ pp_next(
 		}
 
 		/* Replaces the invocation; the result is read again from a context. */
+		replaced_start = token->flags & PP_TOKEN_LINE_START;
 		expanded = pp_expand(pp, token, macro);
 		if (pp->stopped)
 			return -1;
 		if (expanded == 0)
 			return 1;
+		line_start = replaced_start;
 	}
 
 	/* Reports the end of the translation unit. */

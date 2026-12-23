@@ -43,7 +43,7 @@
  */
 static const char closed_punctuators[] = "()[]{};,~?";
 
-static int begins_line(const struct pp_state *pp, const struct pp_token *token, const char *file, unsigned long line, unsigned depth, int at_line_start, int after_pragma);
+static int begins_line(const struct pp_state *pp, const struct pp_token *token, const char *file, unsigned long line, unsigned depth, int at_line_start, int after_pragma, int line_markers);
 static int same_name(const char *left, const char *right);
 static void start_line(struct pp_state *pp, struct zc_buf *out, const struct pp_token *token, int line_markers, const char **file, unsigned long *line, unsigned *depth, int *at_line_start, int written);
 static void drain_changes(struct pp_state *pp, struct zc_buf *out, const char **file, unsigned long *line, unsigned *depth, int *at_line_start, int *written);
@@ -125,7 +125,7 @@ pp_write_text(
 		/* Decides whether the token starts an output line of its own; the tokens of a directive stay on its line. */
 		new_line = 0;
 		if (in_pragma == 0)
-			new_line = begins_line(pp, &token, file, line, depth, at_line_start, after_pragma);
+			new_line = begins_line(pp, &token, file, line, depth, at_line_start, after_pragma, line_markers);
 
 		/* Starts a line, or separates the token from the one before it. */
 		if (new_line != 0) {
@@ -192,14 +192,16 @@ pp_write_text(
 /*
  * Tells whether a token must start a new output line.
  *
- * The first token of the output, the first token of a source line, any
- * token after a #pragma line (which fills its line), and a token of
- * another file or include depth start one.  In a C text a token whose
- * source line differs from the line being written also starts one: a
- * macro call that spans lines, or a macro that expanded to nothing at the
- * start of a line, would otherwise put the following tokens on the wrong
- * line.  In assembler text a line ends a statement, so tokens that a line
- * continuation joined stay on one line.
+ * The first token of the output, the first token of a source line (or the
+ * token after a replacement that began one), any token after a #pragma
+ * line (which fills its line), and a token of another file or include
+ * depth start one.  In a C text with line markers a token whose source
+ * line differs from the line being written also starts one, so that the
+ * tokens after a macro call that spans lines keep their line numbers.
+ * Without markers no line number is kept, and such a token continues the
+ * line, as do the tokens a line continuation joined.  In assembler text a
+ * line ends a statement, so tokens that a line continuation joined stay on
+ * one line.
  */
 static int
 begins_line(
@@ -209,7 +211,8 @@ begins_line(
 	unsigned long line,
 	unsigned depth,
 	int at_line_start,
-	int after_pragma)
+	int after_pragma,
+	int line_markers)
 {
 	int same_file;
 
@@ -234,8 +237,8 @@ begins_line(
 	if (same_file == 0)
 		return 1;
 
-	/* A C token on another source line than the one being written moves to its own line. */
-	if (pp->options->assembler == 0 && token->loc.line != line)
+	/* A C token on another source line than the one being written moves to its own line, when line numbers are kept. */
+	if (line_markers != 0 && pp->options->assembler == 0 && token->loc.line != line)
 		return 1;
 
 	/* The token continues the line being written. */
