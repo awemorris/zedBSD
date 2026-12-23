@@ -6733,6 +6733,21 @@ box_relative_offset(
 	box_relative_within(box, box->parent, dx, dy);
 }
 
+/*
+ * Tells how far below its parent's content box's top the layout put the top of a block that the final pass has placed: less
+ * the offsets that pass added to it (layout_absolute).
+ */
+layout_unit
+layout_placed_top(
+	const struct layout_box *box)
+{
+	layout_unit dx;
+	layout_unit dy;
+
+	box_relative_offset(box, &dx, &dy);
+	return box->y - box->parent->abs_y - dy - box->transform_dy;
+}
+
 /* Moves the fragments and decorations of a block's lines by the offsets of their relatively positioned inline boxes. */
 static void
 box_inline_relative(
