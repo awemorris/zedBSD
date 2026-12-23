@@ -294,6 +294,11 @@ Write to the standard error a line with the name and version of the compiler
 and the target, then a line for each stage as it starts (the preprocessing and
 the compiling of each source, the assembling of each source, and the link
 command with its inputs).
+The link command shows with
+.B \-L
+the directories where a
+.B \-l
+library is looked for, in the order of the search.
 The preprocessing of a source is followed by the list of the directories its
 .B #include
 lines search, in the form of other compilers: the lines

@@ -85,7 +85,7 @@ static int build_link_options(const struct ccd_options *options, const struct cc
 static int add_link_operands(const struct ccd_options *options, struct lk_options *link_options, struct zc_vec *link_objects, struct zc_vec *inputs, struct zc_vec *owned_paths, struct zc_diag *diag);
 static void add_path_input(struct zc_vec *inputs, const char *path);
 static void add_group_marker(struct zc_vec *inputs, int start);
-static void print_link_line(const struct ccd_options *options, const struct lk_options *link_options, const struct zc_vec *inputs);
+static void print_link_line(const struct ccd_options *options, const struct ccd_target_paths *paths, const struct lk_options *link_options, const struct zc_vec *inputs);
 
 /*
  * Processes every operand and links unless -c, -S or -E: 0 without errors, or 1.
@@ -868,7 +868,7 @@ link_all(
 	if (result == 0) {
 		if (link_options.verbose != 0)
 			zc_print_version_line(stdout, "ld", link_options.target);
-		print_link_line(options, &link_options, &inputs);
+		print_link_line(options, paths, &link_options, &inputs);
 
 		/* -Werror is about the compiler's warnings, not the linker's. */
 		warnings_are_errors = diag->warnings_are_errors;
@@ -1689,14 +1689,23 @@ add_group_marker(
 		input->group_end = 1;
 }
 
-/* Writes the linker command -v asks for, in the form the ld program reads. */
+/*
+ * Writes the linker command -v asks for, in the form the ld program reads.
+ *
+ * The -L directories are the ones a -l name was looked for in, in the order
+ * of the search.  The libraries stand by their paths, so the linker needs
+ * none of them; they are there for the tools that learn from this line where
+ * the compiler finds its libraries.
+ */
 static void
 print_link_line(
 	const struct ccd_options *options,
+	const struct ccd_target_paths *paths,
 	const struct lk_options *link_options,
 	const struct zc_vec *inputs)
 {
 	const struct lk_input *input;
+	const char *directory;
 	size_t index;
 
 	/* Only -v shows it. */
@@ -1731,6 +1740,14 @@ print_link_line(
 	if (link_options->no_relax != 0)
 		fputs(" --no-relax", stderr);
 	fprintf(stderr, " -o %s", link_options->output);
+
+	/* The directories of the libraries: the command's, then the target's. */
+	for (index = 0; index < options->library_dirs.count; index++) {
+		directory = *(const char *const *)zc_vec_at(&options->library_dirs, index);
+		fprintf(stderr, " -L%s", directory);
+	}
+	for (index = 0; index < ZC_COUNTOF(paths->library_dirs); index++)
+		fprintf(stderr, " -L%s", paths->library_dirs[index]);
 
 	/* The inputs in order; a marker has no file, and an object kept in memory has none either, so its name is shown in a form no file has. */
 	for (index = 0; index < inputs->count; index++) {

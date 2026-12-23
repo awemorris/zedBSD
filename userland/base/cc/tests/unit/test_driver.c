@@ -4631,6 +4631,8 @@ test_end_to_end(void)
 	CHECK_I64(status, 0);
 	CHECK(strncmp(line_buffer, "ld -pie --dynamic-linker /lib/ld.so -z stack-size=0x100000 -o l1 ", 65) == 0);
 	CHECK(strstr(line_buffer, "/usr/lib/crt1.o <memory:t.c> ") != NULL);
+	snprintf(path, sizeof(path), " -o l1 -L%s/usr/lib -L%s/lib %s/usr/lib/crt1.o ", sysroot, sysroot, sysroot);
+	CHECK(strstr(line_buffer, path) != NULL);
 	CHECK(strstr(line_buffer, "/usr/lib/libutil.so ") != NULL);
 	CHECK(strstr(line_buffer, "libutil.a") == NULL);
 	CHECK(strstr(line_buffer, "/usr/lib/libutil.so ") < strstr(line_buffer, "/usr/lib/libc.so"));
@@ -4649,6 +4651,10 @@ test_end_to_end(void)
 	CHECK(strstr(line_buffer, "/libc.a ") < strstr(line_buffer, "/libzedbsd-compiler-rt.a "));
 	CHECK(strstr(line_buffer, "/libzedbsd-builtins.a --end-group") != NULL || strstr(line_buffer, "/libclang_rt.builtins.a --end-group") != NULL);
 	CHECK(strstr(line_buffer, "/libzedbsd-compiler-rt.a ") < strstr(line_buffer, "a --end-group"));
+	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-L. -L./no-such -o l3 t.c");
+	CHECK_I64(status, 0);
+	snprintf(path, sizeof(path), " -o l3 -L. -L./no-such -L%s/usr/lib ", sysroot);
+	CHECK(strstr(line_buffer, path) != NULL);
 	status = link_line(line_buffer, sizeof(line_buffer), host_bin, sysroot, "-shared -o s2.so t.c");
 	CHECK_I64(status, 0);
 	CHECK(strncmp(line_buffer, "ld -shared -soname s2.so -z stack-size=0x100000 -o s2.so ", 57) == 0);
