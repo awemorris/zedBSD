@@ -30,6 +30,7 @@
 
 static int parse_arguments(int argc, char **argv, struct lk_options *options, struct zc_vec *inputs, struct zc_vec *library_dirs, struct zc_diag *diag);
 static int find_library(const struct zc_vec *library_dirs, const char *name, int static_only, char **path);
+static int has_shared_operand(const struct zc_vec *inputs);
 static int is_shared_object(const char *path);
 static const struct zc_target *target_from_emulation(const char *emulation);
 static void usage(void);
@@ -314,10 +315,7 @@ parse_arguments(
 			continue;
 		}
 
-		/* An operand is an input file; a shared object where one is allowed needs an output that has a loader. */
-		archives_only = lk_inputs_archives_only(inputs);
-		if (archives_only == 0 && is_shared_object(word) != 0)
-			shared_allowed = 1;
+		/* An operand is an input file. */
 		input = zc_vec_push(inputs);
 		input->path = word;
 		position++;
@@ -325,8 +323,11 @@ parse_arguments(
 
 	/* When no word names the kind, and -Bstatic held for every library and shared object to the end of the line, the program needs no loader. */
 	archives_only = lk_inputs_archives_only(inputs);
-	if (kind_named == 0 && shared_allowed == 0 && archives_only != 0)
-		options->kind = LK_OUTPUT_EXEC;
+	if (kind_named == 0 && shared_allowed == 0 && archives_only != 0) {
+		shared_allowed = has_shared_operand(inputs);
+		if (shared_allowed == 0)
+			options->kind = LK_OUTPUT_EXEC;
+	}
 
 	/* A library that was not found is a link failure, not a usage error: the link is not attempted. */
 	if (failed != 0)
@@ -389,6 +390,36 @@ find_library(
 
 	/* Nowhere to be found. */
 	return -1;
+}
+
+/* Tells whether a shared object is among the inputs at a place where one is allowed: 1 or 0. */
+static int
+has_shared_operand(
+	const struct zc_vec *inputs)
+{
+	const struct lk_input *input;
+	struct zc_vec before;
+	size_t index;
+	int archives_only;
+	int shared;
+
+	/* Each file, under the words that stand before it. */
+	before = *inputs;
+	for (index = 0; index < inputs->count; index++) {
+		input = zc_vec_at(inputs, index);
+		if (input->path == NULL)
+			continue;
+		before.count = index;
+		archives_only = lk_inputs_archives_only(&before);
+		if (archives_only != 0)
+			continue;
+		shared = is_shared_object(input->path);
+		if (shared != 0)
+			return 1;
+	}
+
+	/* None. */
+	return 0;
 }
 
 /* Tells whether a file is a shared object: 1 or 0 (also for one that cannot be read, which the link reports). */
