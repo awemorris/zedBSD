@@ -630,6 +630,8 @@ static int remote_scroll_join(struct view_remote *remote, const struct remote_en
 static void remote_gesture(struct view_remote *remote, const struct remote_entry *entry, const struct page_pointer *pointer);
 static void remote_gesture_begin(struct view_remote *remote, const struct remote_entry *entry, const struct page_pointer *pointer);
 static void remote_gesture_stopped(struct view_remote *remote, uint32_t gesture, double delta_x, double delta_y);
+static int remote_gesture_move(struct page *page, double delta_x, double delta_y);
+static void remote_target_end(struct browser_scroll_target *target, double delta_x, double delta_y);
 static void remote_focus_set(struct view_remote *remote, const struct remote_entry *entry);
 static void remote_focus_move(struct view_remote *remote, int backward);
 static void remote_focus_take(struct view_remote *remote, int op, uint64_t serial);
@@ -2032,6 +2034,7 @@ view_remotes_scroll_step(
 {
 	struct browser_scroll_target *target;
 	struct page_pointer pointer;
+	int error;
 	int held;
 
 	/* Under the frames' lock. */
@@ -2045,8 +2048,8 @@ view_remotes_scroll_step(
 		(void)remote_scroll_queue(remotes, remotes->gesture_frame, REMOTE_SCROLL_END, gesture, &pointer);
 		remotes->gesture_frame = 0;
 	} else if (held) {
-		/* The place the program put it, and a range that goes on again on the sides it leaves (a frame that is gone moves nothing). */
-		(void)remote_scroll_queue(remotes, remotes->gesture_frame, REMOTE_SCROLL_BY, gesture, &pointer);
+		/* The place the program put it, and a range that goes on again on the sides it leaves. */
+		error = remote_scroll_queue(remotes, remotes->gesture_frame, REMOTE_SCROLL_BY, gesture, &pointer);
 		target = &remotes->gesture_target;
 		target->x += delta_x;
 		target->y += delta_y;
@@ -2058,6 +2061,10 @@ view_remotes_scroll_step(
 			target->low_y = -VIEW_REMOTE_SCROLL_RANGE;
 		if (delta_y < 0.0)
 			target->high_y = VIEW_REMOTE_SCROLL_RANGE;
+
+		/* A frame that is gone moves nothing and says nothing: the range ends here. */
+		if (error == ENOENT)
+			remote_target_end(target, delta_x, delta_y);
 	}
 
 	wb_mutex_unlock(&remotes->lock);
@@ -6110,9 +6117,9 @@ remote_scroll_unused(
 /*
  * A step of the program's scroll gesture in a frame's page (its task begun): its
  * beginning finds the scroller it moves and keeps it, a move moves that one and
- * nothing else, inside its range, and its end lets it go.  The program can read when
- * a move moved nothing, so that a glide past the scroller's end is over.  A scroller
- * kept is gone with the page.
+ * nothing else, inside its range, and its end lets it go.  The program can read on
+ * which axis a move moved nothing, so that a glide past the scroller's end is over.  A
+ * scroller kept is gone with the page, and nothing moves for the gesture any more.
  */
 static void
 remote_gesture(
@@ -6121,7 +6128,8 @@ remote_gesture(
 	const struct page_pointer *pointer)
 {
 	struct page *page;
-	int moved;
+	int moved_x;
+	int moved_y;
 
 	/* The beginning. */
 	page = remote->own;
@@ -6130,25 +6138,36 @@ remote_gesture(
 		return;
 	}
 
-	/* The rest is of the gesture that has a scroller here. */
-	if (page->scroll_gesture != entry->contact || page->scroll_latch == NULL)
+	/* The rest is of the gesture that has a scroller here; without one, a move is at its end. */
+	if (page->scroll_gesture != entry->contact || page->scroll_latch == NULL) {
+		if (entry->touch == REMOTE_SCROLL_BY)
+			remote_gesture_stopped(remote, entry->contact, pointer->delta_x, pointer->delta_y);
 		return;
+	}
 	if (entry->touch == REMOTE_SCROLL_END) {
 		page->scroll_latch = NULL;
 		page->scroll_gesture = 0U;
 		return;
 	}
 
-	/* The frame's document, or a scroller inside. */
+	/* Each axis by itself: one it does not move on is at its end, also while it moves on the other. */
 	(void)page_layout_current(page);
-	if (page->scroll_latch == &page->document->node)
-		moved = page_scroll_own(page, 1, pointer->delta_x, pointer->delta_y);
-	else
-		moved = page_scroll_move(page, page->scroll_latch, pointer->delta_x, pointer->delta_y, NULL);
+	moved_x = remote_gesture_move(page, pointer->delta_x, 0.0);
+	moved_y = remote_gesture_move(page, 0.0, pointer->delta_y);
+	if (!moved_x || !moved_y)
+		remote_gesture_stopped(remote, entry->contact, moved_x ? 0.0 : pointer->delta_x, moved_y ? 0.0 : pointer->delta_y);
+}
 
-	/* At its end. */
-	if (!moved)
-		remote_gesture_stopped(remote, entry->contact, pointer->delta_x, pointer->delta_y);
+/* Moves the scroller the gesture keeps, the frame's document or a scroller inside: whether it moved. */
+static int
+remote_gesture_move(
+	struct page *page,
+	double delta_x,
+	double delta_y)
+{
+	if (page->scroll_latch == &page->document->node)
+		return page_scroll_own(page, 1, delta_x, delta_y);
+	return page_scroll_move(page, page->scroll_latch, delta_x, delta_y, NULL);
 }
 
 /*
@@ -6208,26 +6227,33 @@ remote_gesture_stopped(
 	double delta_x,
 	double delta_y)
 {
-	struct browser_scroll_target *target;
 	struct view_remotes *remotes;
 
 	/* Only the gesture held, under the frames' lock. */
 	remotes = remote->remotes;
 	wb_mutex_lock(&remotes->lock);
 
-	if (remotes->gesture_frame == remote->number && remotes->gesture == gesture) {
-		target = &remotes->gesture_target;
-		if (delta_x > 0.0)
-			target->high_x = target->x;
-		if (delta_x < 0.0)
-			target->low_x = target->x;
-		if (delta_y > 0.0)
-			target->high_y = target->y;
-		if (delta_y < 0.0)
-			target->low_y = target->y;
-	}
+	if (remotes->gesture_frame == remote->number && remotes->gesture == gesture)
+		remote_target_end(&remotes->gesture_target, delta_x, delta_y);
 
 	wb_mutex_unlock(&remotes->lock);
+}
+
+/* Ends a scroller's range at its place on the sides a move (its distance) goes to. */
+static void
+remote_target_end(
+	struct browser_scroll_target *target,
+	double delta_x,
+	double delta_y)
+{
+	if (delta_x > 0.0)
+		target->high_x = target->x;
+	if (delta_x < 0.0)
+		target->low_x = target->x;
+	if (delta_y > 0.0)
+		target->high_y = target->y;
+	if (delta_y < 0.0)
+		target->low_y = target->y;
 }
 
 /* Activates the focused element of a frame's page (Enter, or Space let go): its click, and its link is followed unless the click was canceled. */
