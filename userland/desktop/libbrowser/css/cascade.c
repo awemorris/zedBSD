@@ -2644,6 +2644,32 @@ cascade_font_shown(
 }
 
 /*
+ * Shows an element that a transition of overlay keeps in the top layer as the user agent's sheet shows one there: above the page
+ * (the z-index the sheet gives the top layer), and a modal dialog fixed in the viewport, with the offsets and the overflow of one,
+ * where the author's style left the dialog's own.
+ */
+static void
+cascade_top_layer_held(
+	const struct dom_element *element,
+	struct css_style *style)
+{
+	style->z_index = INT_MAX;
+	style->z_index_auto = 0;
+	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_DIALOG) || style->position != CSS_POSITION_ABSOLUTE)
+		return;
+	style->position = CSS_POSITION_FIXED;
+	if (style->offset[CSS_TOP].unit == CSS_UNIT_AUTO && style->offset[CSS_BOTTOM].unit == CSS_UNIT_AUTO) {
+		style->offset[CSS_TOP].value = 0.0f;
+		style->offset[CSS_TOP].unit = CSS_UNIT_PX;
+		style->offset[CSS_BOTTOM] = style->offset[CSS_TOP];
+	}
+	if (style->overflow_x == CSS_OVERFLOW_VISIBLE && style->overflow_y == CSS_OVERFLOW_VISIBLE) {
+		style->overflow_x = CSS_OVERFLOW_AUTO;
+		style->overflow_y = CSS_OVERFLOW_AUTO;
+	}
+}
+
+/*
  * Makes a computed style the engine's: applies what the cascade noted (the marks on nodes, the element's anchor
  * option), lets the page's running transitions change it, keeps it or compares it with the one kept (retiring what
  * inherits from it when it differs) and tells the layout.
@@ -2719,6 +2745,10 @@ css_engine_commit(
 		}
 	}
 	engine->work.root_kept = NULL;
+
+	/* One a transition of overlay keeps in the top layer after it left it is shown as it was there. */
+	if (style->overlay != 0 && element->popover_open == 0)
+		cascade_top_layer_held(element, style);
 
 	/* Whether a query container's size went into it. */
 	engine->compute_contained = record->contained;
@@ -4226,6 +4256,10 @@ cascade_compute_painted(
 		engine->work.anim_custom_count = 0;
 	looked = engine->work.visited_looked;
 	engine->work.visited_looked = outer | looked;
+
+	/* overlay is the user agent's: auto in the top layer, none elsewhere (only a transition holds auto after the element left it). */
+	if (error == 0)
+		style->overlay = pseudo == CSS_PSEUDO_ELEMENT_NONE && element->popover_open != 0;
 
 	/* The color it paints with, from the same custom properties of the animations as the style. */
 	if (error == 0)

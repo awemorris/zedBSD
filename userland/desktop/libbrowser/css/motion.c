@@ -223,8 +223,12 @@ static const struct motion_field motion_fields[] = {
 	{ "overflow-x", "overflow", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, overflow_x) },
 	{ "overflow-y", "overflow", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, overflow_y) },
 	{ "visibility", "", MOTION_FIELD_VISIBILITY, (int)offsetof(struct css_style, visibility) },
+	{ "overlay", "", MOTION_FIELD_KEYWORD, (int)offsetof(struct css_style, overlay) },
 	{ "display", "", MOTION_FIELD_DISPLAY, 0 }
 };
+
+/* The channel of overlay, just before display's: like display, it shows auto for the whole of a transition between auto and none. */
+#define MOTION_OVERLAY (MOTION_CHANNELS_ALL - 2)
 
 /* The channel of display, the last one: it applies before the others, as a held display decides whether the style is one of display: none. */
 #define MOTION_DISPLAY (MOTION_CHANNELS_ALL - 1)
@@ -2542,6 +2546,11 @@ motion_current(
 		if (motion_field_kind(channel) == MOTION_FIELD_DISPLAY && (int)run->from.whole == CSS_DISPLAY_NONE)
 			*out = eased > 0.0f ? run->to : run->from;
 		else if (motion_field_kind(channel) == MOTION_FIELD_DISPLAY && (int)run->to.whole == CSS_DISPLAY_NONE)
+			*out = eased < 1.0f ? run->from : run->to;
+		/* So does overlay with auto (https://drafts.csswg.org/css-position-4/#overlay). */
+		else if (channel == MOTION_OVERLAY && (int)run->from.whole == 0)
+			*out = eased > 0.0f ? run->to : run->from;
+		else if (channel == MOTION_OVERLAY && (int)run->to.whole == 0)
 			*out = eased < 1.0f ? run->from : run->to;
 		else
 			*out = eased < 0.5f ? run->from : run->to;

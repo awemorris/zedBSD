@@ -181,6 +181,7 @@ enum computed_property {
 	COMPUTED_ANIMATION_ITERATION_COUNT,
 	COMPUTED_ANIMATION_DIRECTION,
 	COMPUTED_ISOLATION,
+	COMPUTED_OVERLAY,
 	COMPUTED_ANIMATION_TIMING_FUNCTION,
 	COMPUTED_TRANSITION_PROPERTY,
 	COMPUTED_TRANSITION_DURATION,
@@ -697,6 +698,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "animation-iteration-count", COMPUTED_ANIMATION_ITERATION_COUNT },
 	{ "animation-direction", COMPUTED_ANIMATION_DIRECTION },
 	{ "isolation", COMPUTED_ISOLATION },
+	{ "overlay", COMPUTED_OVERLAY },
 	{ "animation-timing-function", COMPUTED_ANIMATION_TIMING_FUNCTION },
 	{ "transition-property", COMPUTED_TRANSITION_PROPERTY },
 	{ "transition-duration", COMPUTED_TRANSITION_DURATION },
@@ -4518,6 +4520,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_ISOLATION:
 		error = computed_ascii(style->isolation == 1 ? "isolate" : "auto", out);
+		break;
+	case COMPUTED_OVERLAY:
+		error = computed_ascii(style->overlay != 0 ? "auto" : "none", out);
 		break;
 	case COMPUTED_ANIMATION_TIMING_FUNCTION:
 		error = computed_animation_list(style, property, out);

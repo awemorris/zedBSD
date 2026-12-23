@@ -1332,6 +1332,8 @@ struct css_style {
 	int overflow_x;
 	int overflow_y;
 	int visibility;
+	/* overlay: 1 (auto) while the element is in the top layer (an open popover, a modal dialog) or a transition keeps it there, else 0 (none). */
+	int overlay;
 	struct css_length width;
 	struct css_length height;
 	struct css_length min_width;
