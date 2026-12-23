@@ -783,6 +783,11 @@ struct css_engine {
 	 */
 	int auto_directions;
 	int container_missed;
+	/*
+	 * Set when a style that met a query container is not kept for its element
+	 * (css_engine_container_unkept).  It stands until the styles are forgotten.
+	 */
+	int container_unkept;
 	struct wb_vector container_uses;
 	/*
 	 * How many times a style computed met a query container (it counts
@@ -899,6 +904,9 @@ struct cascade_cached {
 	struct dom_element *element;
 	struct css_style *style;
 	int contained;
+	/* The size of the query container it was made with (css_cascade_record; below 0: none that was known). */
+	float contained_width;
+	float contained_height;
 	/* The style took a value of the parent's that only an explicit inherit passes on (css_cascade_record). */
 	int takes;
 	/*
@@ -1263,7 +1271,7 @@ static size_t cascade_class_home(size_t capacity, uint32_t hash);
 static const void *cascade_class_text(const struct vm_string *classes, size_t *bytes);
 static uint32_t cascade_class_flags(const struct vm_string *classes);
 static struct cascade_cached *cascade_style_slot(struct css_engine *engine, const struct dom_element *element);
-static void cascade_style_keep(struct css_engine *engine, struct dom_element *element, const struct css_style *style, int contained, int takes);
+static void cascade_style_keep(struct css_engine *engine, struct dom_element *element, const struct css_style *style, int contained, float contained_width, float contained_height, int takes);
 static int cascade_style_grow(struct css_engine *engine);
 static void cascade_style_forget(struct css_engine *engine);
 static void cascade_table_free(struct cascade_cached *table, size_t capacity);
@@ -2409,7 +2417,83 @@ css_engine_forget_styles(
 	/* The kept styles, the misses and the sizes used. */
 	cascade_style_forget(engine);
 	engine->container_missed = 0;
+	engine->container_unkept = 0;
 	wb_vector_clear(&engine->container_uses);
+}
+
+/*
+ * Retires the kept styles made with a size of their query container other
+ * than the one the lookup gives now (css.h says which differences count),
+ * and forgets the misses and the sizes used.  Returns how many were retired.
+ */
+size_t
+css_engine_containers_retire(
+	struct css_engine *engine,
+	css_container_lookup lookup,
+	void *context)
+{
+	const struct cascade_cached *ancestor;
+	struct cascade_cached *kept;
+	struct dom_node *node;
+	float width;
+	float height;
+	size_t retired;
+	size_t index;
+	int known;
+
+	/* Looks at each element whose kept style met a query container (a stale one is computed again anyway). */
+	retired = 0;
+	for (index = 0; index < engine->style_capacity; index++) {
+		kept = &engine->style_table[index];
+		if (kept->element == NULL || !kept->contained || kept->stale)
+			continue;
+
+		/* The container it measures against now: its nearest ancestor whose kept style is one, as cascade_container finds it. */
+		ancestor = NULL;
+		for (node = kept->element->node.parent; node != NULL && node->type == DOM_ELEMENT; node = node->parent) {
+			ancestor = cascade_style_slot(engine, (struct dom_element *)node);
+			if (ancestor->element != NULL && ancestor->style->container_type != CSS_CONTAINER_NORMAL)
+				break;
+			ancestor = NULL;
+		}
+
+		/* Its size now, or none (below 0, as the record of a computation holds it). */
+		width = -1.0f;
+		height = -1.0f;
+		if (ancestor != NULL) {
+			known = lookup(context, (struct dom_element *)node, &width, &height);
+			if (!known) {
+				width = -1.0f;
+				height = -1.0f;
+			} else if (ancestor->style->container_type != CSS_CONTAINER_SIZE) {
+				height = -1.0f;
+			}
+		}
+
+		/* The style stays when it was made with that size (sizes are whole layout units, so an equal one is exactly equal). */
+		if (width == kept->contained_width && height == kept->contained_height)
+			continue;
+		cascade_style_retire(engine, kept->element, 0, 0);
+		retired++;
+	}
+
+	/* The styles the shared ones stood under may change, and the misses and the sizes used are of the styles before. */
+	if (retired != 0)
+		engine->share_epoch++;
+	engine->container_missed = 0;
+	wb_vector_clear(&engine->container_uses);
+
+	/* Reports how many styles are to be computed again. */
+	return retired;
+}
+
+/* Tells whether a style that met a query container is not kept for its element (css.h). */
+int
+css_engine_container_unkept(
+	const struct css_engine *engine)
+{
+	/* What the computations since the styles were last forgotten noted. */
+	return engine->container_unkept;
 }
 
 /*
@@ -2711,6 +2795,8 @@ cascade_record_start(
 	record->anchor_clear = 0;
 	record->takes = 0;
 	record->contained = 0;
+	record->contained_width = -1.0f;
+	record->contained_height = -1.0f;
 	record->container_missed = 0;
 	record->stop = CSS_STOP_NONE;
 	record->em_size = 0.0f;
@@ -3134,6 +3220,8 @@ css_engine_commit(
 				*cached->style = *style;
 			}
 			cached->contained = engine->compute_contained;
+			cached->contained_width = record->contained_width;
+			cached->contained_height = record->contained_height;
 			cached->takes = record->takes;
 			cached->stale = 0;
 			cached->ticked = 0;
@@ -3155,7 +3243,7 @@ css_engine_commit(
 			 * A style kept new leaves svg_epoch as it is: no style kept before changes, and one an element had and lost
 			 * moved it then (an inline svg's picture, worked out from kept styles alone, keeps its own new ones).
 			 */
-			cascade_style_keep(engine, element, style, engine->compute_contained, record->takes);
+			cascade_style_keep(engine, element, style, engine->compute_contained, record->contained_width, record->contained_height, record->takes);
 			cascade_children_retire(engine, element, 0, 0);
 			same = 0;
 		}
@@ -11544,12 +11632,26 @@ cascade_container(
 
 		/* The container: its size as the page knows it (the style now depends on it). */
 		engine->container_lookups++;
+
+		/* A cascade with no record is not the element's own kept style: css_engine_containers_retire cannot reach what it makes. */
+		if (engine->work.record == NULL)
+			engine->container_unkept = 1;
 		known = 0;
 		if (engine->container_lookup != NULL)
 			known = engine->container_lookup(engine->container_context, (struct dom_element *)node, &found_width, &found_height);
 		if (!known) {
 			engine->container_missed++;
 			return;
+		}
+
+		/* The height is one of its own only for a container of both sizes. */
+		if (cached->style->container_type != CSS_CONTAINER_SIZE)
+			found_height = -1.0f;
+
+		/* The size the element's style is made with is kept with it. */
+		if (engine->work.record != NULL) {
+			engine->work.record->contained_width = found_width;
+			engine->work.record->contained_height = found_height;
 		}
 
 		/* Its width, and its height when it contains both. */
@@ -16140,24 +16242,28 @@ cascade_style_slot(
 	}
 }
 
-/* Keeps a copy of an element's computed style in the engine, and whether it met a query container; running out of memory only leaves it out. */
+/* Keeps a copy of an element's computed style in the engine, with the query container's size it met; running out of memory only leaves it out (and notes a container's style as not kept). */
 static void
 cascade_style_keep(
 	struct css_engine *engine,
 	struct dom_element *element,
 	const struct css_style *style,
 	int contained,
+	float contained_width,
+	float contained_height,
 	int takes)
 {
 	struct cascade_cached *slot;
 	struct css_style *copy;
 	int error;
 
-	/* Grows the table when adding would fill more than half of it. */
+	/* Grows the table when adding would fill more than half of it (one that met a query container and is not kept is noted). */
 	if ((engine->style_count + 1U) * 2U > engine->style_capacity) {
 		error = cascade_style_grow(engine);
 		if (error != 0) {
 			engine->restyle_whole = 1;
+			if (contained)
+				engine->container_unkept = 1;
 			return;
 		}
 	}
@@ -16166,6 +16272,8 @@ cascade_style_keep(
 	copy = malloc(sizeof(*copy));
 	if (copy == NULL) {
 		engine->restyle_whole = 1;
+		if (contained)
+			engine->container_unkept = 1;
 		return;
 	}
 	*copy = *style;
@@ -16181,6 +16289,8 @@ cascade_style_keep(
 	slot->element = element;
 	slot->style = copy;
 	slot->contained = contained;
+	slot->contained_width = contained_width;
+	slot->contained_height = contained_height;
 	slot->takes = takes;
 	slot->pseudo_takes = CASCADE_PSEUDO_UNKNOWN;
 	slot->stale = 0;
