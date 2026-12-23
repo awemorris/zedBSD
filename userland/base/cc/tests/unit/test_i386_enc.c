@@ -790,6 +790,7 @@ static const struct i386_vector atomic_vectors[] = {
 	{ "rep insb (%dx), %es:(%edi)", "F3 6C", "the operands of a string instruction are implied" },
 	{ "rep nop", "F3 90", "PAUSE = F3 90" },
 	{ "rep ret", "F3 C3", "a near return" },
+	{ "repne ret", "F2 C3", "a near return" },
 	{ "rep ret $4", "F3 C2 04 00", "a near return" },
 };
 
@@ -1129,8 +1130,8 @@ static const char *const rejected_texts[] = {
 	/* A lock prefix that is not the last word of a statement of prefixes, or that goes with a repeat, and a repeat written twice. */
 	"lock data16", "lock rep", "rep lock", "lock lock", "rep repne",
 
-	/* A repeat prefix on an instruction it means nothing to. */
-	"rep addl %eax, %ecx", "rep movl %eax, %ecx", "repne incl (%eax)", "rep call foo", "rep jmp foo", "rep pause", "rep lret",
+	/* A repeat prefix on an instruction that does not take one. */
+	"rep addl %eax, %ecx", "rep movl %eax, %ecx", "repne incl (%eax)", "rep call foo", "rep jmp foo", "rep pause", "rep lret", "repz lret",
 	"rep iret", "rep xchgl %eax, %ecx", "rep popcntl %eax, %ecx", "rep cli",
 
 	/* A count of bits with a byte, a store or an immediate, and in or out with the accumulator alone or a port that is none. */

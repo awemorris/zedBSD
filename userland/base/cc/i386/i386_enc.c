@@ -1191,7 +1191,7 @@ i386_encode(
 		}
 	}
 
-	/* Refuses a repeat prefix on an instruction it means nothing to. */
+	/* Refuses a repeat prefix on an instruction that does not take one here. */
 	if (inst->rep != 0) {
 		status = i386_repeat_allowed(form);
 		if (!status) {
@@ -3233,7 +3233,7 @@ i386_repeat_allowed(
 	if (form->opcode[0] == 0xC3 || form->opcode[0] == 0xC2 || (form->opcode[0] == 0x90 && form->operand_count == 0))
 		return 1;
 
-	/* The prefix means nothing to any other. */
+	/* No other instruction of the table takes one; the prefixes of HLE and MPX are not supported. */
 	return 0;
 }
 
