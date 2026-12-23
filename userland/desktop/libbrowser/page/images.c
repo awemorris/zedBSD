@@ -290,7 +290,8 @@ struct images_deferred {
 	const char *initiator;
 };
 
-static int images_walk(struct page *page, const struct dom_node *node, int depth);
+static int images_walk(struct page *page, const struct dom_node *node, int depth, int known);
+static int images_frame(struct page *page, const struct bind_window *window, int depth);
 static int images_collect(struct page *page, const struct dom_node *node, int depth);
 static int images_element(struct page *page, const struct dom_element *element, int depth, int known);
 static int images_list_current(const struct page *page);
@@ -518,7 +519,7 @@ page_images_frame_start(
 	struct page *page,
 	struct dom_document *document)
 {
-	return images_walk(page, &document->node, 0);
+	return images_walk(page, &document->node, 0, 0);
 }
 
 /* Tells whether an <img> of a frame's document still waits for its load or error event. */
@@ -765,12 +766,13 @@ page_images_release(
 	page->images_index_capacity = 0;
 }
 
-/* Loads the images of a node's element descendants (and its own, when it is an <img> or <object>). */
+/* Loads the images of a node's element descendants (and its own, when it is an <img> or <object>); known is as for images_element. */
 static int
 images_walk(
 	struct page *page,
 	const struct dom_node *node,
-	int depth)
+	int depth,
+	int known)
 {
 	const struct dom_node *child;
 	int error;
@@ -781,14 +783,14 @@ images_walk(
 
 	/* The node's own image, when it is an element. */
 	if (node->type == DOM_ELEMENT) {
-		error = images_element(page, (const struct dom_element *)node, depth, 0);
+		error = images_element(page, (const struct dom_element *)node, depth, known);
 		if (error != 0)
 			return error;
 	}
 
 	/* The children, in document order. */
 	for (child = node->first_child; child != NULL; child = child->next) {
-		error = images_walk(page, child, depth + 1);
+		error = images_walk(page, child, depth + 1, known);
 		if (error != 0)
 			return error;
 	}
@@ -892,13 +894,61 @@ images_element(
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_IFRAME && element->child_context != NULL) {
 		window = ((const struct vm_realm *)element->child_context)->host;
 		if (window != NULL && !window->detached && window->document != NULL) {
-			error = images_walk(page, &window->document->node, depth + 1);
+			error = images_frame(page, window, depth + 1);
 			if (error != 0)
 				return error;
 		}
 	}
 
 	/* Succeeded: the element's images are loaded. */
+	return 0;
+}
+
+/*
+ * Loads the images of a frame's document: its watched <img> elements are not loaded again while its tree, its base URL and
+ * its window's media stay as the last pass left them (a change of an image's own source is taken up when it is made).
+ */
+static int
+images_frame(
+	struct page *page,
+	const struct bind_window *window,
+	int depth)
+{
+	struct dom_document *document;
+	struct css_media_env env;
+	unsigned long epoch;
+	uint32_t shape;
+	int known;
+	int error;
+
+	/* What the document's sources resolve against now, and whether the last pass loaded them against the same. */
+	document = window->document;
+	memset(&env, 0, sizeof(env));
+	bind_window_media_env(window, &env);
+	shape = document->shape_generation;
+	epoch = document->url_epoch;
+	known = document->images_frame_valid && document->images_frame_shape == shape && document->images_frame_epoch == epoch &&
+	    document->images_frame_width == env.width && document->images_frame_height == env.height &&
+	    document->images_frame_resolution == env.resolution && document->images_frame_dark == env.dark;
+
+	/* Its elements, in tree order. */
+	document->images_frame_valid = 0;
+	error = images_walk(page, &document->node, depth, known);
+	if (error != 0)
+		return error;
+
+	/* What they were loaded against, kept for the next pass unless loading changed the tree. */
+	if (document->shape_generation != shape || document->url_epoch != epoch)
+		return 0;
+	document->images_frame_shape = shape;
+	document->images_frame_epoch = epoch;
+	document->images_frame_width = env.width;
+	document->images_frame_height = env.height;
+	document->images_frame_resolution = env.resolution;
+	document->images_frame_dark = env.dark;
+	document->images_frame_valid = 1;
+
+	/* Succeeded: the document's images are loaded. */
 	return 0;
 }
 
