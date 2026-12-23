@@ -1609,6 +1609,7 @@ static int values_fixed_value(const struct css_token *tokens, size_t count, size
 static int values_angle(const struct css_token *token, float *degrees);
 static int values_rotate_part(const struct values_part *part, int *kind, float *number);
 static size_t values_skip_space(const struct css_token *tokens, size_t count, size_t index);
+static int values_calc_constant(const struct css_token *token, float *number);
 static int values_border_radius(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_text_stroke(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_corner_radius(struct css_parse *parse, int corner, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
@@ -8684,7 +8685,7 @@ values_calc_product(
 	return 0;
 }
 
-/* Reads one value: a number, a percentage, a length, or a sum in parentheses or calc(). */
+/* Reads one value: a number, a constant, a percentage, a length, or a sum in parentheses or calc(). */
 static int
 values_calc_value(
 	struct wb_arena *arena,
@@ -8711,6 +8712,20 @@ values_calc_value(
 	if (token->type == CSS_TOKEN_NUMBER) {
 		term->is_number = 1;
 		term->number = (float)token->number;
+		(*index)++;
+
+		/* Succeeded: the atomic calculation term is read. */
+		return 0;
+	}
+
+	/*
+	 * A constant is a number.  Only e and pi are read here for now: the
+	 * sums of lengths do not yet carry an infinity or NaN through.
+	 */
+	if (values_calc_constant(token, &term->number)) {
+		if (!isfinite(term->number))
+			return EINVAL;
+		term->is_number = 1;
 		(*index)++;
 
 		/* Succeeded: the atomic calculation term is read. */
@@ -9308,7 +9323,11 @@ values_fixed_product(
 	return 0;
 }
 
-/* Reads one value: a number, a percentage, an angle, a time, or a sum in parentheses, calc(), min(), max() or clamp(). */
+/*
+ * Reads one value: a number, a constant (e, pi, infinity, -infinity or
+ * NaN), a percentage, an angle, a time, or a sum in parentheses, calc(),
+ * min(), max() or clamp().
+ */
 static int
 values_fixed_value(
 	const struct css_token *tokens,
@@ -9333,6 +9352,13 @@ values_fixed_value(
 	if (token->type == CSS_TOKEN_NUMBER) {
 		out->type = VALUES_FIXED_NUMBER;
 		out->value = token->number;
+		(*index)++;
+		return 0;
+	}
+
+	/* A constant is a number. */
+	if (values_calc_constant(token, &out->value)) {
+		out->type = VALUES_FIXED_NUMBER;
 		(*index)++;
 		return 0;
 	}
@@ -9407,6 +9433,36 @@ values_fixed_value(
 
 	/* Succeeded: the value is read. */
 	return 0;
+}
+
+/*
+ * Reads the constant a math function's identifier names: e, pi,
+ * infinity, -infinity or NaN, in any ASCII case.  Returns whether the
+ * token is one.
+ */
+static int
+values_calc_constant(
+	const struct css_token *token,
+	float *number)
+{
+	/* Only an identifier names a constant. */
+	if (token->type != CSS_TOKEN_IDENT)
+		return 0;
+	if (css_ident_equal(token, "e"))
+		*number = 2.71828182845904523536f;
+	else if (css_ident_equal(token, "pi"))
+		*number = 3.14159265358979323846f;
+	else if (css_ident_equal(token, "infinity"))
+		*number = INFINITY;
+	else if (css_ident_equal(token, "-infinity"))
+		*number = -INFINITY;
+	else if (css_ident_equal(token, "nan"))
+		*number = NAN;
+	else
+		return 0;
+
+	/* Succeeded: the constant is read. */
+	return 1;
 }
 
 /* Skips whitespace tokens from index; returns the first other index (or count). */
