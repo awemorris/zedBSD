@@ -1232,7 +1232,8 @@ static uint32_t cascade_calc_keep(struct css_engine *engine, const struct css_ca
 static struct css_length cascade_kept_length(uint32_t entry);
 static struct css_length cascade_calc_top(struct css_engine *engine, const struct css_calc *calc, float font_size, float basis);
 static void cascade_container(struct css_engine *engine, unsigned axes, float *width, float *height);
-static struct cascade_cached *cascade_container_seek(struct css_engine *engine, const struct vm_string *name, unsigned axes, struct dom_element **container);
+static struct cascade_cached *cascade_container_seek(struct css_engine *engine, const struct vm_string *name, unsigned axes, int sized, struct dom_element **container);
+static int cascade_container_sized(struct css_engine *engine, struct dom_node *node, const struct css_style *style);
 static int cascade_container_named(const struct vm_string *names, const struct vm_string *name);
 static void cascade_container_note(struct css_engine *engine, int found);
 static int cascade_container_size(struct css_engine *engine, const struct cascade_cached *cached, struct dom_element *container, float *width, float *height);
@@ -12322,7 +12323,7 @@ cascade_container(
 	for (axis = CSS_CONTAINER_AXIS_INLINE; axis <= CSS_CONTAINER_AXIS_BLOCK; axis <<= 1) {
 		if ((axes & axis) == 0U)
 			continue;
-		cached = cascade_container_seek(engine, NULL, axis, &container);
+		cached = cascade_container_seek(engine, NULL, axis, 1, &container);
 		cascade_container_note(engine, cached != NULL);
 		if (cached == NULL)
 			continue;
@@ -12340,7 +12341,8 @@ cascade_container(
  * Finds the query container a question of the element being styled is asked
  * of: the nearest ancestor in the flat tree (the element itself first for a
  * pseudo-element's) whose kept style is a container of the axes and has the
- * name (NULL for any name; no axes for any type).  The record gets how many
+ * name (NULL for any name; no axes for any type), and when sized is set has
+ * a size of its own (cascade_container_sized).  The record gets how many
  * elements were looked at (all of them when none is found).
  */
 static struct cascade_cached *
@@ -12348,6 +12350,7 @@ cascade_container_seek(
 	struct css_engine *engine,
 	const struct vm_string *name,
 	unsigned axes,
+	int sized,
 	struct dom_element **container)
 {
 	struct cascade_cached *cached;
@@ -12374,6 +12377,8 @@ cascade_container_seek(
 		if ((axes & CSS_CONTAINER_AXIS_BLOCK) != 0U && cached->style->container_type != CSS_CONTAINER_SIZE)
 			continue;
 		if (axes != 0U && cached->style->container_type == CSS_CONTAINER_NORMAL)
+			continue;
+		if (sized && !cascade_container_sized(engine, node, cached->style))
 			continue;
 
 		/* The name asked for. */
@@ -12458,6 +12463,41 @@ cascade_container_note(
 		engine->container_lookups++;
 	else
 		engine->container_unkept = 1;
+}
+
+/*
+ * Tells whether size containment applies to an element's box, whose size its
+ * content then does not make: not to a table, nor to an inline box or a part
+ * of a table that nothing made a block.
+ */
+static int
+cascade_container_sized(
+	struct css_engine *engine,
+	struct dom_node *node,
+	const struct css_style *style)
+{
+	const struct cascade_cached *above;
+	int display;
+
+	/* The displays that decide by themselves. */
+	display = style->display;
+	if (display == CSS_DISPLAY_TABLE || display == CSS_DISPLAY_INLINE_TABLE || display == CSS_DISPLAY_CONTENTS)
+		return 0;
+	if (display != CSS_DISPLAY_INLINE && display != CSS_DISPLAY_TABLE_ROW && display != CSS_DISPLAY_TABLE_CELL &&
+	    display != CSS_DISPLAY_TABLE_ROW_GROUP && display != CSS_DISPLAY_TABLE_COLUMN)
+		return 1;
+
+	/* A float, a box out of the flow, and an item of a flex or grid container are blocks. */
+	if (style->float_side != CSS_FLOAT_NONE || style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED)
+		return 1;
+	node = dom_flat_parent(node);
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return 1;
+	above = cascade_style_slot(engine, (struct dom_element *)node);
+	if (above->element == NULL)
+		return 0;
+	display = above->style->display;
+	return display == CSS_DISPLAY_FLEX || display == CSS_DISPLAY_INLINE_FLEX || display == CSS_DISPLAY_GRID || display == CSS_DISPLAY_INLINE_GRID;
 }
 
 /*
@@ -12564,14 +12604,16 @@ cascade_container_layer_holds(
 		query = &layer->queries[index];
 		if (query->condition != NULL && query->condition->unknown)
 			continue;
-		cached = cascade_container_seek(engine, query->name, query->axes, &container);
+		cached = cascade_container_seek(engine, query->name, query->axes, 0, &container);
 		cascade_container_note(engine, cached != NULL);
 		if (cached == NULL)
 			continue;
 
-		/* A name alone is true of the container that has it. */
+		/* A name alone is true of the container that has it; a size is unknown of one that has none of its own. */
 		if (query->condition == NULL)
 			return 1;
+		if (query->axes != 0U && !cascade_container_sized(engine, &container->node, cached->style))
+			continue;
 		known = cascade_container_size(engine, cached, container, &width, &height);
 		if (!known)
 			return 0;
@@ -12646,7 +12688,7 @@ cascade_container_key(
 		/* The size of one that has one, or none. */
 		width = -1.0f;
 		height = -1.0f;
-		if (cached->style->container_type != CSS_CONTAINER_NORMAL && lookup != NULL) {
+		if (cached->style->container_type != CSS_CONTAINER_NORMAL && lookup != NULL && cascade_container_sized(engine, node, cached->style)) {
 			known = lookup(context, (struct dom_element *)node, &width, &height);
 			if (!known) {
 				width = -1.0f;
