@@ -1232,6 +1232,7 @@ static void cascade_gauge_size(const struct dom_element *element, struct css_sty
 static int cascade_decorates(int property);
 static int cascade_author_decorates(const struct css_style *style, const struct cascade_match *matches, size_t count);
 static int cascade_compute_painted(struct css_engine *engine, struct dom_element *element, const struct css_style *parent, struct css_style *style, int pseudo);
+static void cascade_inlinify(struct css_style *style);
 static int cascade_decoration_stops(const struct dom_element *element, const struct css_style *style, const struct css_style *parent, int pseudo);
 static size_t cascade_sheet_trees(struct dom_element *element, const struct dom_node **trees);
 static void cascade_sheet_enter(struct css_engine *engine, const struct cascade_sheet *entry);
@@ -3336,6 +3337,54 @@ css_style_equal(
 	return 1;
 }
 
+/*
+ * Gives a style's display as one number, with the flags a parsed display value carries.
+ */
+int
+css_style_display(
+	const struct css_style *style)
+{
+	int display;
+
+	/* The display, then what its flags say. */
+	display = style->display;
+	if (style->display_root)
+		display |= CSS_DISPLAY_ROOT;
+
+	/* A ruby container, or an annotation. */
+	if (style->ruby == CSS_RUBY_CONTAINER)
+		display |= CSS_DISPLAY_RUBY;
+	else if (style->ruby == CSS_RUBY_TEXT)
+		display |= CSS_DISPLAY_RUBY_TEXT;
+
+	/* The display as parsed. */
+	return display;
+}
+
+/*
+ * Sets a style's display from a parsed display value: the display, and what its flags say.
+ */
+void
+css_style_display_set(
+	struct css_style *style,
+	int display)
+{
+	/* The display without the flags. */
+	style->display = display & ~(CSS_DISPLAY_ROOT | CSS_DISPLAY_RUBY | CSS_DISPLAY_RUBY_TEXT);
+
+	/* Whether its inner type is flow-root. */
+	style->display_root = 0;
+	if ((display & CSS_DISPLAY_ROOT) != 0)
+		style->display_root = 1;
+
+	/* Whether it is a ruby container, or an annotation. */
+	style->ruby = CSS_RUBY_NONE;
+	if ((display & CSS_DISPLAY_RUBY) != 0)
+		style->ruby = CSS_RUBY_CONTAINER;
+	else if ((display & CSS_DISPLAY_RUBY_TEXT) != 0)
+		style->ruby = CSS_RUBY_TEXT;
+}
+
 /* Sets where the engine's own cascades add their times (NULL: none). */
 void
 css_engine_set_times(
@@ -5350,6 +5399,9 @@ cascade_compute(
 		style->border_spacing[1] = parent->border_spacing[1];
 		style->border_collapse = parent->border_collapse;
 		style->caption_side = parent->caption_side;
+		style->ruby_position = parent->ruby_position;
+		style->ruby_align = parent->ruby_align;
+		style->ruby_overhang = parent->ruby_overhang;
 		style->white_space = parent->white_space;
 		style->text_transform = parent->text_transform;
 		style->word_break = parent->word_break;
@@ -5824,6 +5876,11 @@ cascade_compute(
 	    (style->writing_mode != parent->writing_mode || style->writing_sideways != parent->writing_sideways))
 		style->display = CSS_DISPLAY_INLINE_BLOCK;
 
+	/* What is in a ruby, or in its annotation, in the flow is on its line: a block-level box there is the inline-level one of its kind. */
+	if (parent != NULL && parent->ruby != CSS_RUBY_NONE && style->float_side == CSS_FLOAT_NONE &&
+	    style->position != CSS_POSITION_ABSOLUTE && style->position != CSS_POSITION_FIXED)
+		cascade_inlinify(style);
+
 	/* A progress bar or a meter that would be an inline box is an inline block (unless its appearance is none), and one with no box of its own is not shown. */
 	if (pseudo == CSS_PSEUDO_ELEMENT_NONE && element->ns == DOM_NS_HTML &&
 	    (element->tag == DOM_TAG_PROGRESS || element->tag == DOM_TAG_METER)) {
@@ -5910,11 +5967,44 @@ cascade_compute(
 	return 0;
 }
 
+/* Turns a block-level display into the inline-level one of its kind (CSS Display 3; the parts of a table stay as they are). */
+static void
+cascade_inlinify(
+	struct css_style *style)
+{
+	/* Each block-level kind has its inline-level one; the rest are left. */
+	switch (style->display) {
+	case CSS_DISPLAY_BLOCK:
+		/* A block that is a ruby container becomes an inline one, any other block an inline block. */
+		style->display = CSS_DISPLAY_INLINE_BLOCK;
+		if (style->ruby == CSS_RUBY_CONTAINER)
+			style->display = CSS_DISPLAY_INLINE;
+		style->display_root = 0;
+		break;
+	case CSS_DISPLAY_LIST_ITEM:
+		style->display = CSS_DISPLAY_INLINE_BLOCK;
+		style->display_root = 0;
+		break;
+	case CSS_DISPLAY_TABLE:
+		style->display = CSS_DISPLAY_INLINE_TABLE;
+		break;
+	case CSS_DISPLAY_FLEX:
+		style->display = CSS_DISPLAY_INLINE_FLEX;
+		break;
+	case CSS_DISPLAY_GRID:
+		style->display = CSS_DISPLAY_INLINE_GRID;
+		break;
+	default:
+		break;
+	}
+}
+
 /*
  * Tells whether the text decoration of its parent stops at an element: one
- * that floats or is out of the flow, or an atomic inline (an inline block,
- * table, flex or grid container, or a button laid out as an inline block),
- * unless a flex or grid container makes it a block item.
+ * that floats or is out of the flow, a ruby's annotation, or an atomic
+ * inline (an inline block, table, flex or grid container, or a button laid
+ * out as an inline block), unless a flex or grid container makes it a block
+ * item.
  */
 static int
 cascade_decoration_stops(
@@ -5929,6 +6019,10 @@ cascade_decoration_stops(
 	if (style->float_side != CSS_FLOAT_NONE)
 		return 1;
 	if (style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED)
+		return 1;
+
+	/* A ruby's annotation: the decoration is its base's. */
+	if (style->ruby == CSS_RUBY_TEXT && parent->ruby == CSS_RUBY_CONTAINER)
 		return 1;
 
 	/* An atomic inline. */
@@ -17877,6 +17971,9 @@ cascade_apply(
 		    property == CSS_PROP_TEXT_TRANSFORM ||
 		    property == CSS_PROP_WORD_BREAK ||
 		    property == CSS_PROP_OVERFLOW_WRAP ||
+		    property == CSS_PROP_RUBY_POSITION ||
+		    property == CSS_PROP_RUBY_ALIGN ||
+		    property == CSS_PROP_RUBY_OVERHANG ||
 		    property == CSS_PROP_TEXT_SHADOW ||
 		    property == CSS_PROP_TEXT_FILL_COLOR ||
 		    property == CSS_PROP_TEXT_STROKE_WIDTH ||
@@ -18068,8 +18165,7 @@ cascade_apply(
 		style->animation_composition = value->keyword == 2 ? value->ident : NULL;
 		break;
 	case CSS_PROP_DISPLAY:
-		style->display = value->keyword & ~CSS_DISPLAY_ROOT;
-		style->display_root = (value->keyword & CSS_DISPLAY_ROOT) != 0;
+		css_style_display_set(style, value->keyword);
 		break;
 	case CSS_PROP_POSITION:
 		style->position = value->keyword;
@@ -18554,6 +18650,15 @@ cascade_apply(
 	case CSS_PROP_OVERFLOW_WRAP:
 		style->overflow_wrap = value->keyword;
 		break;
+	case CSS_PROP_RUBY_POSITION:
+		style->ruby_position = value->keyword;
+		break;
+	case CSS_PROP_RUBY_ALIGN:
+		style->ruby_align = value->keyword;
+		break;
+	case CSS_PROP_RUBY_OVERHANG:
+		style->ruby_overhang = value->keyword;
+		break;
 	case CSS_PROP_WHITE_SPACE:
 		style->white_space = value->keyword;
 		break;
@@ -19029,6 +19134,7 @@ cascade_inherit(
 	case CSS_PROP_DISPLAY:
 		style->display = parent->display;
 		style->display_root = parent->display_root;
+		style->ruby = parent->ruby;
 		break;
 	case CSS_PROP_POSITION:
 		style->position = parent->position;
@@ -19738,6 +19844,15 @@ cascade_inherit(
 		break;
 	case CSS_PROP_OVERFLOW_WRAP:
 		style->overflow_wrap = parent->overflow_wrap;
+		break;
+	case CSS_PROP_RUBY_POSITION:
+		style->ruby_position = parent->ruby_position;
+		break;
+	case CSS_PROP_RUBY_ALIGN:
+		style->ruby_align = parent->ruby_align;
+		break;
+	case CSS_PROP_RUBY_OVERHANG:
+		style->ruby_overhang = parent->ruby_overhang;
 		break;
 	case CSS_PROP_WHITE_SPACE:
 		style->white_space = parent->white_space;

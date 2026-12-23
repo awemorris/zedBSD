@@ -94,6 +94,10 @@ struct layout_finder {
 
 typedef const struct img_bitmap *(*layout_url_lookup)(void *context, const struct vm_string *url);
 
+/* What a fragment's edge says besides an inline box's start (1) and end (2): the two ends of a ruby annotation's base. */
+#define LAYOUT_EDGE_RUBY_GAP	3
+#define LAYOUT_EDGE_RUBY	4
+
 /*
  * A piece of text on a line: a run of a text box's characters, with its
  * font, position and width, or an atomic piece (a replaced box or an
@@ -114,7 +118,11 @@ struct layout_fragment {
 	layout_unit ascent;
 	layout_unit descent;
 	layout_unit shift;
-	/* A fragment of no text that stands for an inline box's start or end margin, border and padding (1 start, 2 end: the left and the right, or the other way in a right-to-left box). */
+	/*
+	 * A fragment of no text that stands for an inline box's start or end margin, border and padding (1 start, 2 end: the left
+	 * and the right, or the other way in a right-to-left box), or for the room beside a ruby annotation's base:
+	 * LAYOUT_EDGE_RUBY_GAP before the base (of the ruby's box), LAYOUT_EDGE_RUBY after it (of the annotation's box).
+	 */
 	int edge;
 	/* Its level in a line put in the bidirectional order (odd: right to left; even: left to right, 0 at a left-to-right paragraph's level; 3 and up inside isolating boxes), or 0 when its line was not reordered. */
 	unsigned char level;
@@ -182,6 +190,8 @@ struct layout_line {
 	layout_unit ellipsis_width;
 	struct text_font ellipsis_font;
 	uint32_t ellipsis_color;
+	/* How far a ruby annotation under the line reaches below the line's bottom (0 when none does): the next line keeps clear of it. */
+	layout_unit ruby_under;
 };
 
 /* What layout_line.ellipsis says: the ellipsis stands at the line's right end, or at its left end. */
@@ -401,6 +411,12 @@ struct layout_box {
 	int out_of_flow;
 	int floating;
 	int atomic;
+	/*
+	 * ruby_text: a ruby annotation in its ruby's lines, an atomic block of one line that the line puts over or under its base.
+	 * ruby_spread: it is being laid out at its base's width, and its characters share the room (ruby-align).
+	 */
+	unsigned char ruby_text;
+	unsigned char ruby_spread;
 	/* An svg's box that has the boxes of its foreignObject elements under it (foreign.c), and the foreignObject's box: where it stands in its svg. */
 	unsigned char svg_foreign;
 	struct layout_svg_fo *svg_fo;
@@ -1611,6 +1627,16 @@ int layout_multicol_wanted(const struct layout_box *box);
 void layout_multicol_geometry(const struct layout_box *box, layout_unit width, int *count, layout_unit *column, layout_unit *gap);
 int layout_multicol_cut(struct layout_tree *tree, struct layout_box *box, layout_unit width, int columns, layout_unit column, layout_unit gap);
 int layout_inline(struct layout_tree *tree, struct layout_box *box);
+void layout_ruby_text_style(struct css_style *style);
+int layout_ruby_measure(struct layout_tree *tree, struct layout_box *box, layout_unit room, layout_unit *width);
+int layout_ruby_text(struct layout_tree *tree, struct layout_box *box, layout_unit room, layout_unit width);
+layout_unit layout_ruby_share(int align, size_t gaps, layout_unit room, layout_unit edge);
+int layout_ruby_em(const struct layout_tree *tree, const struct layout_fragment *fragment, layout_unit *over, layout_unit *under);
+int layout_ruby_line_em(const struct layout_tree *tree, const struct layout_line *line, size_t first, size_t end, int *found, layout_unit *over, layout_unit *under);
+int layout_ruby_text_extent(const struct layout_tree *tree, const struct layout_box *box, layout_unit *over, layout_unit *under);
+layout_unit layout_ruby_baseline(const struct layout_box *box);
+int layout_ruby_ends_space(const struct layout_box *box);
+size_t layout_ruby_length(const struct layout_box *box);
 int layout_vertical_baseline(const struct layout_box *box, int last, layout_unit *offset);
 int layout_logical_central_baseline(const struct layout_box *box, int last, layout_unit *offset);
 int layout_first_baseline(const struct layout_box *box, layout_unit *baseline);
