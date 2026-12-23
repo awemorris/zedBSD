@@ -4402,6 +4402,8 @@ cascade_compute(
 		style->image_rendering = parent->image_rendering;
 		style->orphans = parent->orphans;
 		style->widows = parent->widows;
+		style->orphans_target = parent->orphans_target;
+		style->widows_target = parent->widows_target;
 		style->visibility = parent->visibility;
 		style->list_style = parent->list_style;
 		style->list_style_inside = parent->list_style_inside;
@@ -5104,6 +5106,8 @@ css_initial_style(
 	style->auto_columns = &css_intern_auto_track;
 	style->orphans = 2;
 	style->widows = 2;
+	style->orphans_target = 2;
+	style->widows_target = 2;
 	style->tab_size.unit = CSS_UNIT_NUMBER;
 	style->tab_size.value = 8.0f;
 	style->auto_row_count = 1;
@@ -14539,9 +14543,11 @@ cascade_apply(
 		break;
 	case CSS_PROP_ORPHANS:
 		style->orphans = (int)value->number;
+		style->orphans_target = style->orphans;
 		break;
 	case CSS_PROP_WIDOWS:
 		style->widows = (int)value->number;
+		style->widows_target = style->widows;
 		break;
 	case CSS_PROP_TEXT_TRANSFORM:
 		/* Retain the specified keyword without changing the underlying DOM text. */
@@ -15538,9 +15544,11 @@ cascade_inherit(
 		break;
 	case CSS_PROP_ORPHANS:
 		style->orphans = parent->orphans;
+		style->orphans_target = parent->orphans_target;
 		break;
 	case CSS_PROP_WIDOWS:
 		style->widows = parent->widows;
+		style->widows_target = parent->widows_target;
 		break;
 	case CSS_PROP_TEXT_TRANSFORM:
 		/* Explicit inheritance and initial/unset use the same native computed field. */
@@ -17704,9 +17712,11 @@ cascade_animation_mix(
 	case CSS_PROP_ORPHANS:
 		/* An integer of 1 or more, rounded. */
 		style->orphans = cascade_lines_round((double)from->orphans + ((double)to->orphans - (double)from->orphans) * share);
+		style->orphans_target = style->orphans;
 		return 1;
 	case CSS_PROP_WIDOWS:
 		style->widows = cascade_lines_round((double)from->widows + ((double)to->widows - (double)from->widows) * share);
+		style->widows_target = style->widows;
 		return 1;
 	case CSS_PROP_STOP_COLOR:
 		style->stop_color = cascade_color_mix_current(from->stop_color, to->stop_color, share, style);
