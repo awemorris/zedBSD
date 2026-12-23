@@ -962,6 +962,25 @@ process_setpgid(
 		old_pgrp = target->pgrp;
 		process_group_recheck_locked(target->session, old_pgrp, 0);
 		process_group_recheck_locked(target->session, pgid, 0);
+
+		/*
+		 * The target takes over the flag of the group it joins.  The one
+		 * it brings tells of the group it leaves, and would make a group
+		 * that was orphaned all along look newly orphaned.
+		 */
+		for (member = all_processes; member != NULL;
+		     member = member->all_next) {
+			if (member == target ||
+			    member->state == PROCESS_DEAD ||
+			    member->session != target->session ||
+			    member->pgrp != pgid)
+				continue;
+			target->flags &= ~PROCESS_PGRP_ORPHANED;
+			target->flags |= member->flags & PROCESS_PGRP_ORPHANED;
+			break;
+		}
+
+		/* Joins the group and looks at what that changed. */
 		target->pgrp = pgid;
 		process_group_recheck_locked(target->session, old_pgrp, 1);
 		process_group_recheck_locked(target->session, pgid, 1);
@@ -991,6 +1010,7 @@ process_setsid(
 	struct process *process)
 {
 	struct process *member;
+	struct process *parent;
 	unsigned long irq;
 	pid_t old_session;
 	pid_t old_pgrp;
@@ -1017,6 +1037,19 @@ process_setsid(
 	process->pgrp = process->pid;
 	process_group_recheck_locked(old_session, old_pgrp, 1);
 	process_group_recheck_locked(process->session, process->pgrp, 0);
+
+	/*
+	 * A parent in another session does not keep a group from being
+	 * orphaned, so the group of every child is looked at too.  A traced
+	 * process counts as a child of the parent it was taken from.
+	 */
+	for (member = all_processes; member != NULL; member = member->all_next) {
+		parent = member->parent;
+		if (member->traced)
+			parent = member->trace_parent;
+		if (parent == process)
+			process_group_recheck_locked(member->session, member->pgrp, 1);
+	}
 
 	spin_unlock_irqrestore(&process_tree_lock, irq);
 

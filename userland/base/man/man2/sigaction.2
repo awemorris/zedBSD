@@ -39,6 +39,21 @@ The action is the handler (a function,
 or
 .BR SIG_IGN ),
 the set of signals blocked while the handler runs, and a set of flags.
+.PP
+The default action of
+.BR SIGSTOP ,
+.BR SIGTSTP ,
+.B SIGTTIN
+and
+.B SIGTTOU
+stops the process until it is sent
+.BR SIGCONT .
+In an orphaned process group, one in which no member has a parent in another
+group of the same session, there is no process to continue a stopped job:
+there the default action of all of them but
+.B SIGSTOP
+is to discard the signal, whoever sent it.
+.PP
 The flags accepted in
 .I sa_flags
 are:
