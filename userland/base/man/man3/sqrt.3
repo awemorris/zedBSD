@@ -111,9 +111,14 @@ and also sets
 if the result overflows the range of float or loses bits below its
 normal range.
 .PP
-The long double functions convert their arguments to double, call the
-double function and convert the result back, so they have the precision
-of double.
+.B sqrtl
+is correctly rounded to long double.
+.B cbrtl
+and
+.B hypotl
+convert their arguments to double, call the double function and convert
+the result back, so they have the precision of double.
+On i386 and PowerPC, long double has the same format as double.
 .SH SEE ALSO
 .BR exp (3),
 .BR pow (3),

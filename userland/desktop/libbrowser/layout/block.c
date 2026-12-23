@@ -58,9 +58,11 @@ static layout_unit block_collapse(layout_unit first, layout_unit second);
 static layout_unit block_outer_height(const struct layout_box *box);
 static int block_content(struct layout_tree *tree, struct layout_box *box);
 static int block_columns(struct layout_tree *tree, struct layout_box *box);
+static int block_ratio_floor(const struct layout_tree *tree, const struct layout_box *box);
 static int block_intrinsic(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit beside);
 static int block_limit_intrinsic(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit beside, int maximum);
 static int block_is_button(const struct layout_box *box);
+static int block_keyword_needs(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit *needed);
 static int block_needs(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit *needed);
 static int block_width_known(const struct layout_tree *tree, const struct layout_box *box);
 static void block_band(const struct layout_tree *tree, const struct layout_box *box, layout_unit top, layout_unit bottom, layout_unit containing_width, struct block_room *room);
@@ -238,9 +240,8 @@ layout_block_beside(
 		ratio_height = (layout_unit)((float)(box->width + frame_x) / box->style->aspect_ratio) - sizing;
 		if (ratio_height < 0)
 			ratio_height = 0;
-		if (box->style->overflow_x == CSS_OVERFLOW_VISIBLE && box->style->overflow_y == CSS_OVERFLOW_VISIBLE) {
-			ratio_floor = 1;
-		} else {
+		ratio_floor = block_ratio_floor(tree, box);
+		if (!ratio_floor) {
 			specified_height = ratio_height + sizing;
 			height_definite = 1;
 		}
@@ -552,7 +553,31 @@ layout_center_button(
 }
 
 /*
- * Lays out a box whose width is an intrinsic size (ws074-p074): its
+ * Tells whether the height a box's ratio gives is a floor that its content
+ * may exceed, and not a definite height: for a box that shows its overflow,
+ * and while the width of its content is measured, since the ratio then only
+ * has the room of the measurement to work from.
+ */
+static int
+block_ratio_floor(
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	int measures;
+
+	/* A box that shows its overflow. */
+	if (box->style->overflow_x == CSS_OVERFLOW_VISIBLE && box->style->overflow_y == CSS_OVERFLOW_VISIBLE)
+		return 1;
+
+	/* The room of a measurement, which only a width that follows from it takes. */
+	if (box->style->width.unit != CSS_UNIT_AUTO && !css_length_relative(&box->style->width))
+		return 0;
+	measures = layout_measures_widths(tree);
+	return measures;
+}
+
+/*
+ * Lays out a box whose width is an intrinsic size: its
  * content's width without a limit (max-content), with a line at every
  * opportunity (min-content), or the room between them the containing
  * block leaves (fit-content), then the box at that width as if it had
@@ -572,28 +597,33 @@ block_intrinsic(
 	layout_unit least;
 	layout_unit room;
 	layout_unit used;
+	int carried;
 	int error;
 
-	/* The content measured with an auto width, in the box's own copy of the style. */
+	/* The box's own copy of the style. */
 	style = layout_style_w(tree, box);
 	if (style == NULL)
 		return ENOMEM;
 	width = style->width;
-	style->width.unit = CSS_UNIT_AUTO;
-	error = layout_max_content(tree, box, &most);
-	if (error != 0) {
-		style->width = width;
-		return error;
-	}
 
-	/* The widest word, for min-content and fit-content: the content laid out as narrow as it goes. */
-	least = most;
-	if (width.unit != CSS_UNIT_MAX_CONTENT) {
-		error = layout_min_content(tree, box, &least);
-		if (error != 0) {
-			style->width = width;
+	/* A width the ratio gives is the same for each keyword, and no narrower than the content of a box that shows its overflow. */
+	layout_box_model(box, containing_width);
+	carried = layout_carried_width(tree, box, &most);
+	if (carried) {
+		error = layout_ratio_floor(tree, box, &most);
+		if (error != 0)
 			return error;
-		}
+		least = most;
+	} else if (width.unit == CSS_UNIT_MAX_CONTENT) {
+		least = 0;
+		error = layout_content_widths(tree, box, &most, NULL);
+		if (error != 0)
+			return error;
+	} else {
+		/* The widest word too, for min-content and fit-content: the content laid out as narrow as it goes. */
+		error = layout_content_widths(tree, box, &most, &least);
+		if (error != 0)
+			return error;
 	}
 
 	/* The width: max-content, min-content, or the room clamped between them. */
@@ -643,38 +673,28 @@ block_limit_intrinsic(
 	struct css_style *style;
 	struct css_length *field;
 	struct css_length minimum;
-	struct css_length width;
 	layout_unit most;
 	layout_unit least;
 	layout_unit room;
 	layout_unit used;
 	int error;
 
-	/* The content measured without the limit, in the box's own copy of the style. */
+	/* The box's own copy of the style. */
 	style = layout_style_w(tree, box);
 	if (style == NULL)
 		return ENOMEM;
 	field = maximum ? &style->max_width : &style->min_width;
 	minimum = *field;
-	width = style->width;
-	field->unit = maximum ? CSS_UNIT_NONE : CSS_UNIT_AUTO;
-	style->width.unit = CSS_UNIT_AUTO;
-	error = layout_max_content(tree, box, &most);
-	if (error != 0) {
-		*field = minimum;
-		style->width = width;
+
+	/* The widths of the content, the narrower one only when the keyword needs it. */
+	layout_box_model(box, containing_width);
+	least = 0;
+	if (minimum.unit == CSS_UNIT_MAX_CONTENT)
+		error = layout_content_widths(tree, box, &most, NULL);
+	else
+		error = layout_content_widths(tree, box, &most, &least);
+	if (error != 0)
 		return error;
-	}
-	least = most;
-	if (minimum.unit != CSS_UNIT_MAX_CONTENT) {
-		error = layout_min_content(tree, box, &least);
-		if (error != 0) {
-			*field = minimum;
-			style->width = width;
-			return error;
-		}
-	}
-	style->width = width;
 
 	/* The width the keyword stands for. */
 	used = most;
@@ -716,6 +736,38 @@ block_is_button(
 }
 
 /*
+ * Measures the least content width that a box with an intrinsic keyword for
+ * its width can take beside floats: the width its ratio gives, the widest
+ * line for max-content, or the widest word for min-content and fit-content.
+ */
+static int
+block_keyword_needs(
+	struct layout_tree *tree,
+	struct layout_box *box,
+	layout_unit containing_width,
+	layout_unit *needed)
+{
+	layout_unit most;
+	int carried;
+	int error;
+
+	/* A width the ratio gives, no narrower than the content of a box that shows its overflow. */
+	layout_box_model(box, containing_width);
+	carried = layout_carried_width(tree, box, needed);
+	if (carried) {
+		error = layout_ratio_floor(tree, box, needed);
+		return error;
+	}
+
+	/* The widths of the content, the narrower one only when the keyword needs it. */
+	if (box->style->width.unit == CSS_UNIT_MAX_CONTENT)
+		error = layout_content_widths(tree, box, needed, NULL);
+	else
+		error = layout_content_widths(tree, box, &most, needed);
+	return error;
+}
+
+/*
  * Measures the narrowest border box of a box whose content makes its width
  * (a table, a button, a width of a keyword): its content's min-content width
  * (or its max-content one when its width is that) within its min-width and
@@ -735,6 +787,7 @@ block_needs(
 	layout_unit limit;
 	layout_unit frame;
 	layout_unit outside;
+	int keyword;
 	int error;
 
 	/* A box with coordinates of its own, or whose limit is its content's width. */
@@ -742,18 +795,19 @@ block_needs(
 	if (layout_logical_wanted(tree, box) || block_is_intrinsic(&box->style->min_width) || block_is_intrinsic(&box->style->max_width))
 		return 0;
 
-	/* The content measured with an auto width, in the box's own copy of the style. */
+	/* The width a keyword names, or the content measured with an auto width, in the box's own copy of the style. */
 	style = layout_style_w(tree, box);
 	if (style == NULL)
 		return ENOMEM;
 	width = style->width;
-	style->width.unit = CSS_UNIT_AUTO;
-	if (width.unit == CSS_UNIT_MAX_CONTENT) {
-		error = layout_max_content(tree, box, &least);
+	keyword = block_is_intrinsic(&width);
+	if (keyword) {
+		error = block_keyword_needs(tree, box, containing_width, &least);
 	} else {
+		style->width.unit = CSS_UNIT_AUTO;
 		error = layout_min_content(tree, box, &least);
+		style->width = width;
 	}
-	style->width = width;
 	if (error != 0)
 		return error;
 
@@ -1034,7 +1088,13 @@ block_columns(
 	width = box->width;
 	layout_multicol_uncut(box, 0);
 	layout_multicol_geometry(box, width, &columns, &column, &gap);
+
+	/* A share of the room a max-content width is measured in is no width either: the flow is measured in the whole of it. */
 	box->width = column;
+	if (tree->measuring != 0 && width >= LAYOUT_MEASURE_ROOM)
+		box->width = width;
+
+	/* The flow, and then the box's own width again. */
 	tree->in_columns++;
 	if (box->children_inline)
 		error = layout_inline(tree, box);
