@@ -978,6 +978,8 @@ struct cascade_match {
 	uint64_t order;
 	/* The declaration comes from a shadow tree (its sheet's, or its element's own style): that tree's root. */
 	int scoped;
+	/* The number from 1 of the match before it in the list that sets the same property, 0 for none (cascade_link_properties). */
+	uint32_t earlier;
 	const struct dom_node *tree;
 };
 
@@ -4914,9 +4916,67 @@ cascade_reverts_to(
 }
 
 /*
+ * Links each match of a sorted list to the one before it that sets the same property, by its name or by the flow-relative one that
+ * stands for it in the style's final flow.  cascade_reverted_linked then need not search the whole list for each declaration.
+ */
+static void
+cascade_link_properties(
+	const struct css_style *style,
+	struct cascade_match *matches,
+	size_t count)
+{
+	uint32_t last[CSS_PROP_COUNT];
+	size_t index;
+	int property;
+
+	/* No property has been met yet. */
+	memset(last, 0, sizeof(last));
+
+	/* Links the matches in cascade order. */
+	for (index = 0; index < count; index++) {
+		/* Custom properties are not longhands of the list, and have no links. */
+		matches[index].earlier = 0U;
+		property = cascade_margin_property(matches[index].declaration->property, style->writing_mode, style->direction, style->writing_sideways);
+		if (property < 0 || property >= CSS_PROP_COUNT)
+			continue;
+
+		/* The match met last for the property is the one before this. */
+		matches[index].earlier = last[property];
+		last[property] = (uint32_t)index + 1U;
+	}
+}
+
+/* The match whose declaration is applied for a match, as cascade_reverted tells it, by the links of cascade_link_properties. */
+static const struct cascade_match *
+cascade_reverted_linked(
+	const struct cascade_match *matches,
+	size_t index)
+{
+	const struct cascade_match *match;
+	uint32_t earlier;
+
+	/* Nearly every declaration has a value of its own (a list with no other kind has no links). */
+	match = &matches[index];
+	if (!cascade_reverts(match))
+		return match;
+
+	/* Goes down the matches of the property, on from another revert-layer or revert that wins there. */
+	for (earlier = match->earlier; earlier != 0U; earlier = matches[earlier - 1U].earlier) {
+		if (!cascade_reverts_to(match, &matches[earlier - 1U]))
+			continue;
+		match = &matches[earlier - 1U];
+		if (!cascade_reverts(match))
+			return match;
+	}
+
+	/* Nothing below sets the property. */
+	return match;
+}
+
+/*
  * The match whose declaration is applied for a match: itself, or for a revert or a revert-layer the winning one of those it goes
  * down to that set the same property, by its name or by the flow-relative one that stands for it.  With none there, the keyword is
- * left, which is applied as unset.
+ * left, which is applied as unset.  It searches the list, for the few properties computed before the matches are linked.
  */
 static const struct cascade_match *
 cascade_reverted(
@@ -4938,9 +4998,16 @@ cascade_reverted(
 	for (; index > 0; index--) {
 		if (!cascade_reverts_to(match, &matches[index - 1U]))
 			continue;
-		other = cascade_margin_property(matches[index - 1U].declaration->property, style->writing_mode, style->direction, style->writing_sideways);
+
+		/* The property it sets, which one that still waits for var() names apart. */
+		other = matches[index - 1U].declaration->property;
+		if (other == CSS_PROP_PENDING)
+			other = matches[index - 1U].declaration->pending_property;
+		other = cascade_margin_property(other, style->writing_mode, style->direction, style->writing_sideways);
 		if (other != property)
 			continue;
+
+		/* Its value stands, unless it goes further down itself. */
 		match = &matches[index - 1U];
 		if (!cascade_reverts(match))
 			return match;
@@ -5130,6 +5197,7 @@ cascade_compute(
 	struct wb_arena scratch;
 	unsigned char held[(CSS_PROP_COUNT + 7) / 8 <= CSS_STYLE_HELD_BYTES ? (CSS_PROP_COUNT + 7) / 8 : -1];
 	int any_held;
+	int reverts;
 	int inside;
 	int decorates;
 	int key;
@@ -5527,13 +5595,23 @@ cascade_compute(
 	/* An animation does not move a property an !important declaration sets (those come after the animations in the cascade). */
 	memset(held, 0, sizeof(held));
 	any_held = 0;
+	reverts = 0;
 	for (index = 0; index < list.count; index++) {
+		/* Notes whether some declaration takes the value of another below it. */
+		if (cascade_reverts(&matches[index]))
+			reverts = 1;
+
+		/* Notes the property an !important declaration holds. */
 		key = cascade_animation_held_key(style, matches[index].declaration->property);
 		if (!matches[index].declaration->important || key < 0)
 			continue;
 		held[key / 8] |= (unsigned char)(1U << (key % 8));
 		any_held = 1;
 	}
+
+	/* The declarations of a property are linked for those that go down to one below. */
+	if (reverts)
+		cascade_link_properties(style, matches, list.count);
 
 	/* Then every other declaration in order, the later winning. */
 	for (index = 0; index < list.count; index++) {
@@ -5546,7 +5624,7 @@ cascade_compute(
 		if (matches[index].declaration->property == CSS_PROP_WRITING_MODE ||
 		    matches[index].declaration->property == CSS_PROP_DIRECTION)
 			continue;
-		applied = cascade_reverted(style, matches, index);
+		applied = cascade_reverted_linked(matches, index);
 		engine->work.apply_tree = applied->tree;
 		cascade_apply(engine, style, parent, applied->declaration);
 		engine->work.apply_tree = NULL;
@@ -8462,6 +8540,7 @@ cascade_add_declarations(
 	/* Each declaration with its rank. */
 	for (index = 0; index < count; index++) {
 		match.scoped = tree != NULL;
+		match.earlier = 0U;
 		match.tree = tree;
 		match.declaration = &declarations[index];
 		match.specificity = specificity;
