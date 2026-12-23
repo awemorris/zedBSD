@@ -331,6 +331,8 @@ lk_options_parse_word(
 		if (differs == 0)
 			matched = 1;
 	}
+
+	/* Either name exports them. */
 	if (matched != 0) {
 		options->export_dynamic = 1;
 		*index = position + 1;
@@ -367,6 +369,8 @@ lk_options_parse_word(
 		if (differs == 0)
 			group_start = 1;
 	}
+
+	/* The marker of the end, in the same two forms. */
 	group_end = is_option_name(word, "end-group");
 	if (group_end == 0) {
 		/* The short name, which has one hyphen only. */
@@ -374,6 +378,8 @@ lk_options_parse_word(
 		if (differs == 0)
 			group_end = 1;
 	}
+
+	/* Either marker takes a place among the inputs. */
 	if (group_start != 0 || group_end != 0) {
 		marker = zc_vec_push(inputs);
 		marker->group_start = group_start;
@@ -382,8 +388,12 @@ lk_options_parse_word(
 		return 0;
 	}
 
-	/* The long name of -l or -L that comes here has no value: the program and the driver take it with its value before this. */
-	differs = strcmp(word, "--library");
+	/* A -l or a -L, or the long name of one, that comes here has no value: the program and the driver take it with its value before this. */
+	differs = strcmp(word, "-l");
+	if (differs != 0)
+		differs = strcmp(word, "-L");
+	if (differs != 0)
+		differs = strcmp(word, "--library");
 	if (differs != 0)
 		differs = strcmp(word, "--library-path");
 	if (differs == 0) {

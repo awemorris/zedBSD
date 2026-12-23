@@ -2618,6 +2618,13 @@ test_options_words(void)
 	CHECK_U64(index, 0);
 	CHECK_U64(diag.error_count, 31);
 
+	/* The short names of a library and of a directory need a value too. */
+	words[0] = "-l";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	words[0] = "-L";
+	CHECK_I64(parse_one(&options, &inputs, &diag, words, 1, &index), -1);
+	CHECK_U64(diag.error_count, 33);
+
 	/* The messages. */
 	fflush(log);
 	rewind(log);
@@ -2634,6 +2641,8 @@ test_options_words(void)
 	CHECK(contains(text, "unknown linker option `-hello'"));
 	CHECK(contains(text, "option `--dynamic-linker' needs a value"));
 	CHECK(contains(text, "option `-rpath-link' needs a value"));
+	CHECK(contains(text, "option `-l' needs a value"));
+	CHECK(contains(text, "option `-L' needs a value"));
 	CHECK(contains(text, "option `--library' needs a value"));
 	CHECK(contains(text, "option `--library-path' needs a value"));
 	CHECK(contains(text, "unknown linker option `--('"));

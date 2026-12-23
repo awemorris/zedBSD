@@ -416,7 +416,11 @@ An option's argument is the next word; the options
 .B \-l
 and
 .B \-m
-also take it attached to the option, and
+also take it attached to the option,
+.B \-\-library
+and
+.B \-\-library\-path
+also take it after an equals sign, and
 .B \-\-target=
 takes it attached.
 An option that needs an argument and finds none is a usage error.
@@ -593,7 +597,9 @@ The words
 .BR \-\-no\-gc\-sections ,
 .BR \-\-build\-id=none ,
 .BR \-\-allow\-shlib\-undefined ,
-the other switches accepted and ignored below,
+the switches listed with
+.B \-\-enable\-new\-dtags
+below,
 .BR \-\-no\-export\-dynamic ,
 .BR \-\-start\-group ,
 .BR \-\-end\-group ,
