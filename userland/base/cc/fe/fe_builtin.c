@@ -194,6 +194,8 @@ static const struct builtin_entry builtin_table[] = {
 	{ "__builtin_constant_p", FE_BUILTIN_CONSTANT_P, 1 },
 	{ "__builtin_frame_address", FE_BUILTIN_FRAME_ADDRESS, 1 },
 	{ "__builtin_return_address", FE_BUILTIN_RETURN_ADDRESS, 1 },
+	{ "__builtin_extract_return_addr", FE_BUILTIN_EXTRACT_RETURN_ADDR, 1 },
+	{ "__builtin_frob_return_addr", FE_BUILTIN_FROB_RETURN_ADDR, 1 },
 	{ "__builtin_unwind_init", FE_BUILTIN_UNWIND_INIT, 0 },
 	{ "__builtin___clear_cache", FE_BUILTIN_CLEAR_CACHE, 2 },
 	{ "__builtin_add_overflow", FE_BUILTIN_ADD_OVERFLOW, 3 },
@@ -982,6 +984,8 @@ fe_builtin_sema(
 		break;
 
 	case FE_BUILTIN_ASSUME_ALIGNED:
+	case FE_BUILTIN_EXTRACT_RETURN_ADDR:
+	case FE_BUILTIN_FROB_RETURN_ADDR:
 		node = builtin_assume_aligned(ctx, call);
 		break;
 
@@ -1183,6 +1187,8 @@ fe_builtin_irgen(
 		break;
 
 	case FE_BUILTIN_ASSUME_ALIGNED:
+	case FE_BUILTIN_EXTRACT_RETURN_ADDR:
+	case FE_BUILTIN_FROB_RETURN_ADDR:
 		/* The alignment is only a promise; the value is the pointer, and the other arguments are evaluated for their effects. */
 		status = fe_irgen_rvalue(gen, call->args[0], value);
 		if (status != 0)
@@ -2486,6 +2492,8 @@ builtin_expect_probability(
 
 /*
  * Types __builtin_assume_aligned(p, a[, m]): the pointer p as a pointer to void; a and m are integers.
+ *
+ * __builtin_extract_return_addr(p) and __builtin_frob_return_addr(p) are typed the same way, with no further argument, since on every target the address is as it is.
  */
 static struct fe_expr *
 builtin_assume_aligned(

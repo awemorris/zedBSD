@@ -1204,6 +1204,28 @@ test_builtin_gnu_extensions(void)
 	CHECK_U64(errors_of("x86_64", "void *f(int n) { return __builtin_return_address(n); }\n", 0), 1);
 	CHECK_U64(errors_of("x86_64", "void *f(void) { return __builtin_return_address(0); }\n", 0), 0);
 
+	/* The extraction and the frobbing of a return address are the identity on every target: the value is the pointer, typed as a pointer to void. */
+	check_expression_type("x86_64", "void *p = 0;", "__builtin_extract_return_addr(p)", "pointer to void");
+	check_expression_type("x86_64", "void *p = 0;", "__builtin_frob_return_addr(p)", "pointer to void");
+	check_expression_type("x86_64", "", "__builtin_extract_return_addr(__builtin_return_address(0))", "pointer to void");
+	status = fe_test_run("x86_64",
+	                     "int main(void) {\n"
+	                     "\tint x = 0;\n"
+	                     "\tvoid *p = &x;\n"
+	                     "\tvoid *r = __builtin_return_address(0);\n"
+	                     "\tif (__builtin_extract_return_addr(r) != r) return 1;\n"
+	                     "\tif (__builtin_frob_return_addr(p) != p) return 2;\n"
+	                     "\tif (__builtin_extract_return_addr(__builtin_frob_return_addr(p)) != p) return 3;\n"
+	                     "\treturn 0;\n"
+	                     "}\n", &exit_status, NULL);
+	CHECK_I64(status, 0);
+	CHECK_I64(exit_status, 0);
+	CHECK_U64(errors_of("x86_64", "int n; void *f(void) { return __builtin_extract_return_addr(n); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "int n; void *f(void) { return __builtin_frob_return_addr(n); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void *f(void) { return __builtin_extract_return_addr(); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void *p; void *f(void) { return __builtin_frob_return_addr(p, p); }\n", 0), 1);
+	CHECK_U64(errors_of("x86_64", "void *p; void *f(void) { return __builtin_extract_return_addr(p); }\n", 0), 0);
+
 	/* constant_p is an int constant: 1 for a constant (not an object's address), 0 otherwise, and its argument is never run. */
 	check_expression_type("x86_64", "", "__builtin_constant_p(1)", "int");
 	CHECK_U64(errors_of("x86_64", "int g; enum { E = __builtin_constant_p(1) }; static int a[__builtin_constant_p(g) ? -1 : 1];\n", 0), 0);
