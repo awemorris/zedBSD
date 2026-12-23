@@ -4046,6 +4046,9 @@ test_link_words_end_to_end(void)
 	/* The linker keeps the names of these files in memory of its own, which the driver gives back: the address sanitizer of the tools fails the command otherwise. */
 	expect_link_reproduced(host_bin, "-Wl,--export-dynamic-symbol-list=lu.list lu.o lf.o", "ln", " --export-dynamic-symbol-list=lu.list lu.o lf.o\n");
 
+	/* So are the run-time directories that several words of the linker join, which the driver gives back too. */
+	expect_link_reproduced(host_bin, "-shared -Wl,-rpath,/opt/a -Wl,-R,/opt/b lu.o lf.o", "lo.so", " -rpath /opt/a -R /opt/b lu.o lf.o ");
+
 	/* A relocatable object shows the archive it takes, with the shared object beside it, whether -r is the driver's word or the linker's. */
 	status = run_in_extra(host_bin, "cc", "-c -fPIC lf.c -o liblf.a");
 	CHECK_I64(status, 0);
@@ -4053,6 +4056,130 @@ test_link_words_end_to_end(void)
 	expect_link_reproduced(host_bin, "-r -s lu.o -L. -llf", "lk.o", " -s ");
 	expect_link_reproduced(host_bin, "lu.o -L. -llf -Wl,-r", "ll.o", " lu.o liblf.a -r\n");
 	expect_link_reproduced(host_bin, "-Wl,--relocatable lu.o -L. -llf", "lm.o", " --relocatable lu.o liblf.a\n");
+}
+
+/* Links with cc and the target's sysroot in the run's directory "extra", with -v, and reads the output's dynamic section into dynamic.txt: cc's exit status. */
+static int
+link_dynamic(
+	const char *host_bin,
+	const char *sysroot,
+	const char *words,
+	const char *output)
+{
+	char command[PATH_MAX_TEST];
+	int dumped;
+	int status;
+
+	/* The link, whose command line is kept in err.txt. */
+	snprintf(command, sizeof(command), "'%s'/cc --target=x86_64 --sysroot '%s' -v %s -o %s > out.txt 2> err.txt", host_bin, sysroot, words, output);
+	status = run_command_in_extra(command);
+
+	/* The libraries the output needs; a failed link leaves none. */
+	snprintf(command, sizeof(command), ": > dynamic.txt && test ! -f %s || '%s'/elfdump -d %s > dynamic.txt", output, host_bin, output);
+	dumped = run_command_in_extra(command);
+	CHECK_I64(dumped, 0);
+	return status;
+}
+
+/* Checks that -Bstatic among the linker's words makes -l take the archive, and leaves the libraries the driver adds as they are. */
+static void
+test_static_search_end_to_end(void)
+{
+	static const char *const sources[] = { "sf", "sg", "so" };
+	char command[PATH_MAX_TEST];
+	char root[PATH_MAX_TEST];
+	char sysroot[PATH_MAX_TEST];
+	char name[64];
+	char text[64];
+	const char *host_bin;
+	size_t index;
+	int found;
+	int status;
+
+	/* Without the tools or the target's files there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_static_search_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	found = tree_root(root, sizeof(root));
+	if (found != 0)
+		found = find_sysroot(root, sysroot, sizeof(sysroot));
+	if (found == 0) {
+		printf("SKIP test_static_search_end_to_end: no sysroot (set ZCC_SYSROOT to its usr/lib)\n");
+		return;
+	}
+	make_directory_in_run("extra");
+
+	/* sf and sg have a shared object and an archive; so has a shared object alone. */
+	for (index = 0; index < ZC_COUNTOF(sources); index++) {
+		snprintf(name, sizeof(name), "extra/%s.c", sources[index]);
+		snprintf(text, sizeof(text), "int %s_value(void) { return 1; }\n", sources[index]);
+		write_file_in_run(name, text);
+		snprintf(command, sizeof(command), "-c -fPIC %s.c", sources[index]);
+		status = run_in_extra(host_bin, "cc", command);
+		CHECK_I64(status, 0);
+		snprintf(command, sizeof(command), "-shared -nostdlib %s.o -o lib%s.so", sources[index], sources[index]);
+		status = run_in_extra(host_bin, "cc", command);
+		CHECK_I64(status, 0);
+
+		/* The last one keeps no archive. */
+		if (index + 1 == ZC_COUNTOF(sources))
+			continue;
+		snprintf(command, sizeof(command), "-c -fPIC %s.c -o lib%s.a", sources[index], sources[index]);
+		status = run_in_extra(host_bin, "cc", command);
+		CHECK_I64(status, 0);
+	}
+	write_file_in_run("extra/sm.c", "int sf_value(void);\nint sg_value(void);\nint main(void) { return sf_value() + sg_value(); }\n");
+	status = run_in_extra(host_bin, "cc", "-c -fPIC sm.c");
+	CHECK_I64(status, 0);
+
+	/* Without a word about it, the shared objects are taken and the line says nothing of the choice. */
+	status = link_dynamic(host_bin, sysroot, "sm.o -L. -lsf -lsg", "p0");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("dynamic.txt", "NEEDED \"libsf.so\""), 1);
+	CHECK_I64(extra_has("err.txt", "-Bdynamic"), 0);
+
+	/* Between -Bstatic and -Bdynamic the archive is taken. */
+	status = link_dynamic(host_bin, sysroot, "sm.o -L. -Wl,-Bstatic -lsf -Wl,-Bdynamic -lsg", "p1");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("dynamic.txt", "libsf.so"), 0);
+	CHECK_I64(extra_has("dynamic.txt", "NEEDED \"libsg.so\""), 1);
+	CHECK_I64(extra_has("err.txt", " -Bstatic libsf.a -Bdynamic libsg.so "), 1);
+
+	/* A command that ends under -Bstatic still takes the shared C library; the line says so, and the linker makes the same output from it. */
+	status = link_dynamic(host_bin, sysroot, "sm.o -L. -Wl,--as-needed -Wl,-Bstatic -lsf -lsg", "p2");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("dynamic.txt", "libsf.so"), 0);
+	CHECK_I64(extra_has("dynamic.txt", "libsg.so"), 0);
+	CHECK_I64(extra_has("err.txt", " --as-needed -Bstatic libsf.a libsg.a -Bdynamic "), 1);
+	snprintf(command, sizeof(command), "mv p2 first.out && line=$(grep '^ld ' err.txt) && '%s'/$line && cmp p2 first.out", host_bin);
+	status = run_command_in_extra(command);
+	CHECK_I64(status, 0);
+
+	/* --pop-state brings the choice back. */
+	status = link_dynamic(host_bin, sysroot, "sm.o -L. -Wl,--push-state,-Bstatic -lsf -Wl,--pop-state -lsg", "p3");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("dynamic.txt", "libsf.so"), 0);
+	CHECK_I64(extra_has("dynamic.txt", "NEEDED \"libsg.so\""), 1);
+	CHECK_I64(extra_has("err.txt", " --push-state -Bstatic libsf.a --pop-state libsg.so "), 1);
+
+	/* So it does at the end of a command whose --push-state is still open. */
+	status = link_dynamic(host_bin, sysroot, "sm.o -L. -Wl,--push-state,-Bstatic -lsf -lsg", "p4");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("dynamic.txt", "libsg.so"), 0);
+
+	/* A shared object is linked the same way. */
+	status = link_dynamic(host_bin, sysroot, "-shared sm.o -L. -Wl,-Bstatic -lsf -lsg", "p5.so");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("dynamic.txt", "libsf.so"), 0);
+	CHECK_I64(extra_has("dynamic.txt", "libsg.so"), 0);
+	CHECK_I64(extra_has("dynamic.txt", "NEEDED \"libc.so\""), 1);
+
+	/* A library that is a shared object alone is not found under -Bstatic. */
+	status = link_dynamic(host_bin, sysroot, "sm.o -L. -lsf -lsg -Wl,-Bstatic -lso", "p6");
+	CHECK_I64(status, 1);
+	CHECK_I64(extra_has("err.txt", "cannot find -lso"), 1);
 }
 
 /* Checks the list of the include directories that -v writes: the form other tools read, in the order of the search. */
@@ -5528,6 +5655,7 @@ main(void)
 	test_warnings_as_errors_end_to_end();
 	test_no_werror_end_to_end();
 	test_link_words_end_to_end();
+	test_static_search_end_to_end();
 	test_lto_end_to_end();
 	test_newline_eof_end_to_end();
 	test_response_files_end_to_end();

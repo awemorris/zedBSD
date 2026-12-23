@@ -1171,7 +1171,13 @@ Each directory is searched in turn for
 and then
 .BI lib name .a
 (only the archive when the link is static or makes a relocatable object with
-.BR \-r ):
+.BR \-r ,
+or after the linker's
+.B \-Bstatic
+in
+.B \-Wl,
+or
+.BR \-Xlinker ):
 first the
 .B \-L
 directories in the order they are written, then the
@@ -1809,6 +1815,18 @@ The start file is put in front, and the default libraries behind them all:
 for a dynamic link the shared C library, and for a static link the archives of
 the mathematics library, the C library and the compiler run-time library, read
 as one group.
+A
+.B \-Wl,\-Bstatic
+is about the
+.B \-l
+operands after it, up to a
+.B \-Wl,\-Bdynamic
+or a
+.B \-Wl,\-\-pop\-state
+that takes it back, and not about the default libraries: when it is still in
+force after the last operand,
+.B \-Bdynamic
+is put in the link before them.
 The start file and the default libraries are left out by
 .BR \-nostartfiles ,
 .B \-nodefaultlibs
