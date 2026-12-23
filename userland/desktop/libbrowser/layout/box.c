@@ -600,6 +600,10 @@ layout_length_percent(
 	if (length->unit == CSS_UNIT_PERCENT)
 		return layout_percent(whole, length->value, length->offset);
 
+	/* A mix of a transition: with no whole known, the percentages taken as zero. */
+	if (length->unit == CSS_UNIT_CALC_MIX)
+		return layout_from_px(css_calc_kept_mix_at((uint32_t)length->value, length->offset, whole < 0 ? 0.0f : layout_to_px(whole)));
+
 	/* Not a length that is measured against a whole. */
 	if (length->unit != CSS_UNIT_CALC)
 		return 0;

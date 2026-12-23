@@ -19159,12 +19159,14 @@ cascade_animation_compose(
 	(void)cascade_length_add(below, length);
 }
 
-/* Adds a length under another to it (pixels and percentages; a percentage keeps the pixels in its offset).  Returns 0, changing nothing, for others. */
+/* Adds a length under another to it (pixels, percentages and kept calculations; a percentage keeps the pixels in its offset).  Returns 0, changing nothing, for others. */
 static int
 cascade_length_add(
 	const struct css_length *below,
 	struct css_length *length)
 {
+	if (below->unit == CSS_UNIT_CALC || below->unit == CSS_UNIT_CALC_MIX || length->unit == CSS_UNIT_CALC || length->unit == CSS_UNIT_CALC_MIX)
+		return css_length_add_kept(below, length);
 	if ((below->unit != CSS_UNIT_PX && below->unit != CSS_UNIT_PERCENT) || (length->unit != CSS_UNIT_PX && length->unit != CSS_UNIT_PERCENT))
 		return 0;
 	if (below->unit == length->unit) {
@@ -19183,7 +19185,7 @@ cascade_length_add(
 	return 1;
 }
 
-/* Mixes two lengths of pixels or percentages at a share (a pixel length and a percentage mix as a percentage with the pixels in the offset).  Returns 0, writing nothing, for others. */
+/* Mixes two lengths of pixels, percentages or kept calculations at a share (a pixel length and a percentage mix as a percentage with the pixels in the offset).  Returns 0, writing nothing, for others. */
 static int
 cascade_length_mix(
 	const struct css_length *a,
@@ -19198,6 +19200,8 @@ cascade_length_mix(
 	float pixels_a;
 	float pixels_b;
 
+	if (a->unit == CSS_UNIT_CALC || a->unit == CSS_UNIT_CALC_MIX || b->unit == CSS_UNIT_CALC || b->unit == CSS_UNIT_CALC_MIX)
+		return css_length_mix_kept(a, b, share, nonnegative, out);
 	if ((a->unit != CSS_UNIT_PX && a->unit != CSS_UNIT_PERCENT) || (b->unit != CSS_UNIT_PX && b->unit != CSS_UNIT_PERCENT))
 		return 0;
 	if (a->unit == b->unit) {

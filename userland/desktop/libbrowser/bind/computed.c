@@ -389,6 +389,8 @@ static int computed_gradient_stop(const struct css_gradient *gradient, unsigned 
 static int computed_needs_quotes(const struct vm_string *family);
 static int computed_write_percent(const struct css_length *length, struct wb_units *out);
 static int computed_write_calc(uint32_t entry, struct wb_units *out);
+static int computed_write_calc_kept(const struct css_calc_kept *calc, struct wb_units *out);
+static int computed_write_calc_mix(uint32_t entry, float share, struct wb_units *out);
 static int computed_calc_function(const struct css_calc_kept *calc, struct wb_units *out);
 static int computed_calc_argument(const struct css_calc_kept *calc, int index, struct wb_units *out);
 static int computed_calc_term(int first, double coefficient, struct wb_units *out);
@@ -6552,13 +6554,39 @@ computed_write_calc(
 {
 	struct css_calc_kept calc;
 	int found;
-	int error;
-	int index;
 
 	/* An entry that is not in the table is written as the keyword the other units fall to. */
 	found = css_calc_kept_get(entry, &calc);
 	if (!found)
 		return computed_ascii("fit-content", out);
+	return computed_write_calc_kept(&calc, out);
+}
+
+/* Writes a mix of a transition as the sum it is at its share. */
+static int
+computed_write_calc_mix(
+	uint32_t entry,
+	float share,
+	struct wb_units *out)
+{
+	struct css_calc_kept calc;
+
+	if (!css_calc_kept_mix_sum(entry, share, &calc))
+		return computed_ascii("fit-content", out);
+	return computed_write_calc_kept(&calc, out);
+}
+
+/* Writes a kept calculation given whole. */
+static int
+computed_write_calc_kept(
+	const struct css_calc_kept *kept,
+	struct wb_units *out)
+{
+	struct css_calc_kept calc;
+	int error;
+	int index;
+
+	calc = *kept;
 
 	/* A function stands alone. */
 	if (calc.operation != CSS_CALC_KEPT_SUM)
@@ -7180,6 +7208,9 @@ computed_length(
 		break;
 	case CSS_UNIT_CALC:
 		error = computed_write_calc((uint32_t)length->value, out);
+		break;
+	case CSS_UNIT_CALC_MIX:
+		error = computed_write_calc_mix((uint32_t)length->value, length->offset, out);
 		break;
 	case CSS_UNIT_AUTO:
 		error = computed_ascii("auto", out);

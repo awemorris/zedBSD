@@ -6957,6 +6957,9 @@ page_append_length(
 	case CSS_UNIT_CALC:
 		error = wb_buffer_printf(out, "calc#%u(at0=%.2fpx)", (unsigned int)length->value, (double)length->offset);
 		break;
+	case CSS_UNIT_CALC_MIX:
+		error = wb_buffer_printf(out, "calcmix#%u(share=%.3f)", (unsigned int)length->value, (double)length->offset);
+		break;
 	case CSS_UNIT_AUTO:
 		error = wb_buffer_append_string(out, "auto");
 		break;

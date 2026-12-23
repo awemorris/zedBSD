@@ -140,7 +140,12 @@ enum css_unit {
 	 * A min(), max() or clamp() with a percentage, kept for the layout to measure: value is the number of its entry in the
 	 * table of kept calculations, and offset what it is with the percentage taken as zero (its value where the whole is not known).
 	 */
-	CSS_UNIT_CALC
+	CSS_UNIT_CALC,
+	/*
+	 * A value between two lengths of which one at least is a kept calculation, as a transition or an animation shows it: value
+	 * is the number of an entry of CSS_CALC_KEPT_MIX, and offset the share of the way from its first argument to its second.
+	 */
+	CSS_UNIT_CALC_MIX
 };
 
 /* The most anchor functions in one value, and names in one anchor-name or anchor-scope. */
@@ -876,7 +881,8 @@ enum css_calc_kept_operation {
 	CSS_CALC_KEPT_SUM,
 	CSS_CALC_KEPT_MIN,
 	CSS_CALC_KEPT_MAX,
-	CSS_CALC_KEPT_CLAMP
+	CSS_CALC_KEPT_CLAMP,
+	CSS_CALC_KEPT_MIX
 };
 
 /*
@@ -907,6 +913,18 @@ float css_length_at(const struct css_length *length, float basis_px);
 
 /* Gives the pixels a kept calculation (CSS_UNIT_CALC, by its entry) comes to against a whole of basis pixels; 0 for an entry there is none of. */
 float css_calc_kept_at(uint32_t entry, float basis_px);
+
+/* Gives the pixels an entry of CSS_CALC_KEPT_MIX comes to at a share against a whole of basis pixels. */
+float css_calc_kept_mix_at(uint32_t entry, float share, float basis_px);
+
+/* Writes the sum an entry of CSS_CALC_KEPT_MIX is at a share (not kept); 0 for another entry. */
+int css_calc_kept_mix_sum(uint32_t entry, float share, struct css_calc_kept *out);
+
+/* Mixes two lengths of which one at least is a kept calculation; 0, writing nothing, when they do not mix or cannot be kept. */
+int css_length_mix_kept(const struct css_length *a, const struct css_length *b, float share, int nonnegative, struct css_length *out);
+
+/* Adds a length under another to it, one at least a kept calculation; 0, leaving the length as it was, when they do not add or cannot be kept. */
+int css_length_add_kept(const struct css_length *below, struct css_length *length);
 
 /* How many functions one transform may hold (more makes the declaration invalid). */
 #define CSS_TRANSFORMS 32
