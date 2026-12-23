@@ -698,7 +698,7 @@ struct dom_kept {
  * that its style and layout are out of date.  quiet_generation grows with
  * it for each change to a data-* attribute that attribute_styled (the
  * page's, called with attribute_styled_context; NULL when there is no
- * page) says no style sheet names, for an attribute written with the
+ * page) says neither a style sheet nor the element's own style attribute reads, for an attribute written with the
  * value it already has, and for a change of a tree that is not in the
  * document: such a change cannot change a style or a layout (a tree
  * that goes into the document is recorded then), and the page leaves
@@ -898,7 +898,7 @@ struct dom_document {
 	int text_was_empty;
 	/* Told of a node that was taken out of the document's tree (with everything below it), so the style engine drops what it kept for it; NULL: nobody. */
 	void (*change_removed)(void *context, struct dom_node *node);
-	int (*attribute_styled)(void *context, const struct vm_string *name);
+	int (*attribute_styled)(void *context, const struct dom_element *element, const struct vm_string *name);
 	void *attribute_styled_context;
 	uint32_t compose_session;
 	/* Ordinary attribute commits lend snapshots until this hook roots them before allocating. */

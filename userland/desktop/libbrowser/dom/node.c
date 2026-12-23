@@ -2335,9 +2335,9 @@ node_attribute_changed(
 			quiet = 0;
 	}
 
-	/* One that a style sheet names may change a style. */
+	/* One that a style sheet names, or that the element's own style attribute may read with attr(), may change a style. */
 	if (quiet) {
-		styled = document->attribute_styled(document->attribute_styled_context, name);
+		styled = document->attribute_styled(document->attribute_styled_context, element, name);
 		if (styled)
 			quiet = 0;
 	}
