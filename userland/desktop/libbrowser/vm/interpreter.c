@@ -36,6 +36,7 @@
 
 #include "vm/bytecode.h"
 #include "vm/internal.h"
+#include "vm/interpreter-run.h"
 #include "base/stats.h"
 
 #include <errno.h>
@@ -44,29 +45,6 @@
 #include <stdio.h>
 #include <string.h>
 
-/* The header's slots. */
-#define FRAME_CALLER		0U
-#define FRAME_RETURN		1U
-#define FRAME_FUNCTION		2U
-#define FRAME_RESULT		3U
-#define FRAME_THIS		4U
-#define FRAME_ARGC		5U
-#define FRAME_NEW_TARGET	6U
-#define FRAME_HEADER		7U
-
-/* The bit of the result slot that marks a construction's frame. */
-#define FRAME_CONSTRUCT		(1ULL << 32)
-
-/*
- * The tag of the header's raw numbers (the caller's base, the return pc,
- * the result slot and the argument count): the top bits of an int32 value,
- * which no cell's address has, so the collector can take every other word
- * of a frame whose code holds only values for a value (a word equal to a
- * cell's address refers to that cell).  Reading a number back as a uint32_t
- * drops the tag; FRAME_CONSTRUCT lies below it.
- */
-#define FRAME_WORD_TAG		VM_VALUE_INT32_TAG
-
 /* How many times the interpreter may be entered from C at once, and how many more while the realm has its headroom (vm_realm_headroom). */
 #define INTERPRETER_DEPTH_MAX	256U
 #define INTERPRETER_DEPTH_RESERVE	16U
@@ -74,43 +52,11 @@
 /* The words of a call or construct instruction (the opcode and five operands). */
 #define INTERPRETER_CALL_WORDS	6U
 
-/* What a step reports when the run's entry frame returned. */
-#define INTERPRETER_DONE	(-2)
-
-/* What a helper of interpreter_loop gives for an instruction it leaves to interpreter_step. */
-#define INTERPRETER_SLOW	(-3)
-
 /* The most frames of a call stack that one error keeps, whatever Error.stackTraceLimit says. */
 #define INTERPRETER_STACK_MAX	100U
 
 /* The most frames a call stack is captured with in one walk, into a cell made for that many first (more are counted first). */
 #define INTERPRETER_STACK_ONE_WALK	16U
-
-/*
- * One run of the interpreter: the realm, the base of the run's entry frame
- * and of the frame running, the offset of the instruction to run in that
- * frame's code, and the value the entry frame returned.  A run of a
- * generator or an async function has its generator, which the entry
- * frame's suspend instruction saves the frame to; suspended then says the
- * run ended there (result is the value yielded or awaited) rather than by
- * returning.  outer is the run of the same realm that was running when this
- * one began (NULL for the first), the one a native function called from
- * C entered this one from; the realm's running is the innermost.
- * heap_outer is the run of any realm of the heap that was running when this
- * one began, and the heap's running the innermost of those.
- */
-struct interpreter {
-	struct vm_realm *realm;
-	uint32_t entry;
-	uint32_t base;
-	uint32_t pc;
-	struct vm_code *code;
-	vm_value result;
-	struct vm_generator *generator;
-	int suspended;
-	struct interpreter *outer;
-	struct interpreter *heap_outer;
-};
 
 /*
  * The segment of a run the measurement of the compilers' use counts
@@ -1181,6 +1127,16 @@ interpreter_run(
  * finished any, and each is counted to its frame's code unit
  * (interpreter_tally).  The choice is made once a frame, so the loop's own
  * instructions cost nothing more.
+ *
+ * A frame whose code unit the just-in-time compilers hold a state of is
+ * offered to its machine code first (vm_jit_run), each time the locals are
+ * read: after a call, a return, an exception's handler and every step.  An
+ * instruction that code does not finish comes back as INTERPRETER_STEP and
+ * runs by the same call of interpreter_step as the loop's own.  That call is
+ * the only one, so the compiler can keep the step inside the loop.  The
+ * dispatcher reports into a variable of its own (jit_status): its address
+ * leaves the function, which the loop's status must not, or every step would
+ * write it to memory.
  */
 static int
 interpreter_loop(
@@ -1217,6 +1173,10 @@ interpreter_loop(
 	int slow;
 	int status;
 	int measured;
+	int own;
+	int compiled;
+	int jitted;
+	int jit_status;
 	struct interpreter_tally tally;
 
 	/* Whether the compilers' use is measured, and its segment, which no frame has yet. */
@@ -1228,6 +1188,15 @@ interpreter_loop(
 	tally.base = 0;
 	tally.count = 0;
 
+	/*
+	 * Whether the compilers are on.  A heap turns them on before its first
+	 * code unit only, and what a disable leaves behind vm_jit_run refuses, so
+	 * one look a run is enough.
+	 */
+	compiled = 0;
+	if (realm->heap->jit.mode != VM_JIT_MODE_OFF)
+		compiled = 1;
+
 	/* Frame after frame: the running frame read into the locals, then its instructions. */
 	for (;;) {
 		code = run->code;
@@ -1236,13 +1205,33 @@ interpreter_loop(
 		registers = &realm->stack[run->base + FRAME_HEADER];
 		pc = run->pc;
 
-		/* While measured, the step is to run the instruction, which is counted first. */
+		/*
+		 * Who runs the frame from here.  While measured the step runs the
+		 * instruction, counted first.  A unit with a state of the compilers
+		 * is offered to its machine code: what that leaves to the step the
+		 * step runs, and any other status goes to the tail as it is.
+		 * Otherwise the loop finishes instructions itself (own).
+		 */
 		slow = 1;
-		if (measured)
+		own = 1;
+		if (measured) {
 			interpreter_tally(run, &tally);
+			own = 0;
+		} else if (compiled != 0 && code->jit != NULL) {
+			jitted = vm_jit_run(run, &jit_status);
+			if (jitted) {
+				own = 0;
+				if (jit_status == INTERPRETER_STEP) {
+					pc = run->pc;
+				} else {
+					status = jit_status;
+					slow = 0;
+				}
+			}
+		}
 
-		/* Instruction after instruction while the loop finishes them itself (none while measured). */
-		while (measured == 0) {
+		/* Instruction after instruction while the loop finishes them itself. */
+		while (own) {
 			op = &words[pc];
 
 			/*

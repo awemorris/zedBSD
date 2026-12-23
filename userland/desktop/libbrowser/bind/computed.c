@@ -291,6 +291,7 @@ enum computed_property {
 	COMPUTED_CONTAIN_INTRINSIC_SIZE,
 	COMPUTED_CONTAIN_INTRINSIC_INLINE_SIZE,
 	COMPUTED_CONTAIN_INTRINSIC_BLOCK_SIZE,
+	COMPUTED_OVERFLOW_CLIP_MARGIN,
 	COMPUTED_SVG_X,
 	COMPUTED_SVG_Y,
 	COMPUTED_SVG_CX,
@@ -620,6 +621,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "contain-intrinsic-size", COMPUTED_CONTAIN_INTRINSIC_SIZE },
 	{ "contain-intrinsic-inline-size", COMPUTED_CONTAIN_INTRINSIC_INLINE_SIZE },
 	{ "contain-intrinsic-block-size", COMPUTED_CONTAIN_INTRINSIC_BLOCK_SIZE },
+	{ "overflow-clip-margin", COMPUTED_OVERFLOW_CLIP_MARGIN },
 	{ "x", COMPUTED_SVG_X },
 	{ "y", COMPUTED_SVG_Y },
 	{ "cx", COMPUTED_SVG_CX },
@@ -1189,6 +1191,74 @@ bind_get_computed_style(
 	*result = vm_value_cell(declaration);
 	vm_heap_remove_root(realm->heap, &ref_root);
 	return 0;
+}
+
+/*
+ * Gives an element's computed font size in CSS pixels, from the cascade's
+ * style; 0 for an element that has no style (outside the page's documents).
+ */
+int
+bind_computed_font_size(
+	struct bind_window *window,
+	struct dom_element *element,
+	double *size)
+{
+	struct css_style *style;
+	int error;
+
+	/* The style (on the heap: it is large). */
+	*size = 0;
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return ENOMEM;
+	error = computed_cascaded_style(window, element, style);
+	if (error == 0)
+		*size = style->font_size / (style->zoom_eff > 0.0f ? style->zoom_eff : 1.0f);
+	free(style);
+	if (error == ENOENT)
+		return 0;
+	return error;
+}
+
+/*
+ * Tells whether the cascade gives an element a box: neither it nor an
+ * ancestor in the flat tree is display none, and it is not display contents.
+ * Content that is only skipped (a closed details, content-visibility) still
+ * counts, as its sizes can be worked out.
+ */
+int
+bind_computed_rendered(
+	struct bind_window *window,
+	struct dom_element *element,
+	int *rendered)
+{
+	struct css_style *style;
+	struct dom_node *node;
+	int error;
+
+	/* The style of each in turn (on the heap: it is large). */
+	*rendered = 0;
+	style = malloc(sizeof(*style));
+	if (style == NULL)
+		return ENOMEM;
+
+	/* The element, then each ancestor. */
+	error = 0;
+	for (node = &element->node; node != NULL && node->type == DOM_ELEMENT; node = dom_flat_parent_assigned(node)) {
+		error = computed_cascaded_style(window, (struct dom_element *)node, style);
+		if (error != 0 || style->display == CSS_DISPLAY_NONE)
+			break;
+		if (node == &element->node && style->display == CSS_DISPLAY_CONTENTS)
+			break;
+	}
+
+	/* It is shown when the walk ended at the document. */
+	if (error == 0 && node != NULL && node->type == DOM_DOCUMENT)
+		*rendered = 1;
+	free(style);
+	if (error == ENOENT)
+		return 0;
+	return error;
 }
 
 /*
@@ -4553,6 +4623,16 @@ computed_write_keyword(
 			if (error == 0)
 				error = computed_intrinsic(style, 1, out);
 		}
+		break;
+	case COMPUTED_OVERFLOW_CLIP_MARGIN:
+		/* The box unless it is the padding box, and the length unless it is 0 beside a box. */
+		error = 0;
+		if (style->clip_margin_box != CSS_CLIP_PADDING_BOX)
+			error = computed_ascii(style->clip_margin_box == CSS_CLIP_BORDER_BOX ? "border-box" : "content-box", out);
+		if (error == 0 && style->clip_margin_box != CSS_CLIP_PADDING_BOX && style->clip_margin != 0.0f)
+			error = computed_ascii(" ", out);
+		if (error == 0 && (style->clip_margin_box == CSS_CLIP_PADDING_BOX || style->clip_margin != 0.0f))
+			error = computed_pixels(style->clip_margin, out);
 		break;
 	case COMPUTED_SVG_X:
 	case COMPUTED_SVG_Y:

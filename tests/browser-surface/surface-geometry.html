@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<!-- zedBSD -->
+<!-- Copyright (C) 2026 Awe Morris -->
+<!-- SPDX-License-Identifier: Zlib -->
+<!--
+  The geometry types of Geometry Interfaces Module Level 1 (DOMPointReadOnly, DOMPoint, DOMQuad,
+  DOMMatrixReadOnly, DOMMatrix): their values, the dictionaries they read, the transform lists they
+  parse, their errors and brands, every member's receiver check, the objects of an iframe, and the
+  collector.  The expected values are those of the specifications and of CSS Transforms, worked out
+  by hand, and the messages of the errors are those of the other browsers.  Prints SURFACE PASS
+  name / SURFACE FAIL name why, and SURFACE DONE at the end.
+-->
+<html><body>
+<iframe id="frame" srcdoc="<p>frame</p>"></iframe>
+<script>
+var failed = 0, passed = 0;
+function check(name, run) {
+  var why = '';
+  try { var r = run(); if (r !== true) why = String(r); } catch (e) { why = 'threw ' + e; }
+  if (why === '') { passed++; console.log('SURFACE PASS ' + name); }
+  else { failed++; console.log('SURFACE FAIL ' + name + ' ' + why); }
+}
+// The helpers give true or throw what went wrong, so a chain of them in a check cannot pass by a truthy reason.
+function throwsA(run, type, name, message) {
+  try { run(); } catch (e) {
+    if (type && !(e instanceof type)) throw new Error('threw ' + e);
+    if (name && e.name !== name) throw new Error('threw ' + e.name);
+    if (message !== undefined && e.message !== message) throw new Error('message ' + e.message);
+    return true;
+  }
+  throw new Error('did not throw');
+}
+function same(a, b) {
+  if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(JSON.stringify(a) + ' is not ' + JSON.stringify(b));
+  return true;
+}
+function near(a, b) {
+  if (a.length !== b.length || !a.every(function (v, i) { return Math.abs(v - b[i]) < 1e-9; })) throw new Error(a + ' is not ' + b);
+  return true;
+}
+function values(m) { return [m.a, m.b, m.c, m.d, m.e, m.f]; }
+function point(p) { return [p.x, p.y, p.z, p.w]; }
+var getOwn = Object.getOwnPropertyDescriptor;
+
+check('matrix-identity', function () {
+  var m = new DOMMatrix();
+  return m.is2D && m.isIdentity && m.toString() === 'matrix(1, 0, 0, 1, 0, 0)' && m instanceof DOMMatrixReadOnly && m.m33 === 1;
+});
+check('matrix-sequence', function () {
+  var m = new DOMMatrix([1, 2, 3, 4, 5, 6]), n = new DOMMatrixReadOnly([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  return m.is2D && same(values(m), [1, 2, 3, 4, 5, 6]) && m.m41 === 5 && m.m21 === 3 && !n.is2D && n.isIdentity &&
+    n.toString() === 'matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)' &&
+    m.toString() === 'matrix(1, 2, 3, 4, 5, 6)' && throwsA(function () { new DOMMatrix([1, 2, 3]); }, TypeError);
+});
+check('matrix-translate-scale', function () {
+  var base = new DOMMatrix(), m = base.translate(10, 20).scale(2);
+  return base.isIdentity && same(values(m), [2, 0, 0, 2, 10, 20]) && m.is2D && !base.translate(0, 0, 1).is2D &&
+    same(values(new DOMMatrix().scale(2, 3, 1, 10, 10)), [2, 0, 0, 3, -10, -20]) && same(values(new DOMMatrix().scaleNonUniform(4)), [4, 0, 0, 1, 0, 0]);
+});
+check('matrix-rotate', function () {
+  var m = new DOMMatrix().rotate(90), p = m.transformPoint({ x: 1 });
+  var a = near(values(m), [0, 1, -1, 0, 0, 0]), b = near([p.x, p.y, p.z, p.w], [0, 1, 0, 1]);
+  var c = near(values(new DOMMatrix().rotateFromVector(0, 5)), [0, 1, -1, 0, 0, 0]);
+  var d = near(values(new DOMMatrix().rotateAxisAngle(0, 0, 2, 180)), [-1, 0, 0, -1, 0, 0]);
+  var x = new DOMMatrix().rotateAxisAngle(1, 0, 0, 90), q = x.transformPoint({ y: 1 });
+  return a && b && c && d && m.is2D && !x.is2D && near([q.x, q.y, q.z], [0, 0, 1]);
+});
+check('matrix-skew', function () {
+  return near(values(new DOMMatrix().skewX(45)), [1, 0, 1, 1, 0, 0]) && near(values(new DOMMatrix().skewY(45)), [1, 1, 0, 1, 0, 0]);
+});
+check('matrix-multiply', function () {
+  var a = new DOMMatrix([1, 0, 0, 1, 5, 0]), b = new DOMMatrix([2, 0, 0, 2, 0, 0]);
+  var m = a.multiply(b), n = DOMMatrix.fromMatrix(a).preMultiplySelf(b);
+  return same(values(m), [2, 0, 0, 2, 5, 0]) && same(values(n), [2, 0, 0, 2, 10, 0]) && same(values(a), [1, 0, 0, 1, 5, 0]) &&
+    same(values(a.flipX()), [-1, 0, 0, 1, 5, 0]) && same(values(a.flipY()), [1, 0, 0, -1, 5, 0]);
+});
+check('matrix-inverse', function () {
+  var m = new DOMMatrix([2, 0, 0, 4, 10, 20]).inverse(), s = new DOMMatrix([0, 0, 0, 0, 0, 0]).invertSelf();
+  return near(values(m), [0.5, 0, 0, 0.25, -5, -5]) && m.is2D && isNaN(s.a) && isNaN(s.m44) && !s.is2D &&
+    throwsA(function () { s.toString(); }, DOMException, 'InvalidStateError');
+});
+check('matrix-string', function () {
+  var m = new DOMMatrix(' translate(10px, 20px) SCALE(2) '), turn = new DOMMatrix('rotate(0.5turn)');
+  return same(values(m), [2, 0, 0, 2, 10, 20]) && m.is2D && near(values(turn), [-1, 0, 0, -1, 0, 0]) &&
+    new DOMMatrix('none').isIdentity && new DOMMatrix('').isIdentity && new DOMMatrix('translate(1in, 0)').e === 96 &&
+    new DOMMatrix('scale(50%)').a === 0.5 && !new DOMMatrix('translateZ(2px)').is2D && new DOMMatrix('perspective(100px)').m34 === -0.01 &&
+    same(values(new DOMMatrix('matrix(1, 2, 3, 4, 5, 6)')), [1, 2, 3, 4, 5, 6]) && same(values(new DOMMatrix(m)), [2, 0, 0, 2, 10, 20]);
+});
+check('matrix-string-refused', function () {
+  var bad = ['translate(10%)', 'translate(1em)', 'translate(10)', 'rotate(10)', 'scale(1,2,3)', 'foo(1)', 'matrix(1,2,3)', 'translate(1px) x', '  '];
+  return bad.every(function (t) { return throwsA(function () { new DOMMatrix(t); }, DOMException, 'SyntaxError'); }) ? true : 'one was taken';
+});
+check('matrix-set-value', function () {
+  var m = new DOMMatrix([1, 0, 0, 1, 1, 1]);
+  return m.setMatrixValue('translate(3px)') === m && same(values(m), [1, 0, 0, 1, 3, 0]);
+});
+check('matrix-attributes', function () {
+  var m = new DOMMatrix(), d = getOwn(DOMMatrix.prototype, 'm13');
+  m.a = 3; m.f = 4; var flat = m.is2D; m.m13 = 1;
+  return m.m11 === 3 && m.m42 === 4 && flat && !m.is2D && d.enumerable && typeof d.set === 'function' && d.get.name === 'get m13' &&
+    getOwn(DOMMatrixReadOnly.prototype, 'a').set === undefined && throwsA(function () { d.get.call(new DOMRect()); }, TypeError);
+});
+check('matrix-3d-setters', function () {
+  var a = new DOMMatrix(), b = new DOMMatrix(), c = new DOMMatrix();
+  a.m33 = 1; b.m33 = 2; c.m14 = -0;
+  return a.is2D && !b.is2D && c.is2D;
+});
+check('matrix-from-init', function () {
+  return throwsA(function () { DOMMatrix.fromMatrix({ a: 1, m11: 2 }); }, TypeError) &&
+    throwsA(function () { DOMMatrix.fromMatrix({ is2D: true, m13: 1 }); }, TypeError) &&
+    !DOMMatrix.fromMatrix({ m13: 1 }).is2D && DOMMatrix.fromMatrix({ e: 7 }).m41 === 7 && DOMMatrixReadOnly.fromMatrix() instanceof DOMMatrixReadOnly;
+});
+check('matrix-arrays', function () {
+  var f = new DOMMatrix([1, 2, 3, 4, 5, 6]).toFloat32Array();
+  return f instanceof Float32Array && f.length === 16 && f[12] === 5 && new DOMMatrix().toFloat64Array() instanceof Float64Array &&
+    same(values(DOMMatrix.fromFloat32Array(new Float32Array([1, 2, 3, 4, 5, 6]))), [1, 2, 3, 4, 5, 6]) &&
+    DOMMatrix.fromFloat64Array(new Float64Array(16)).m11 === 0 && !DOMMatrix.fromFloat64Array(new Float64Array(16)).is2D &&
+    throwsA(function () { DOMMatrix.fromFloat32Array([1, 2, 3, 4, 5, 6]); }, TypeError);
+});
+check('matrix-to-json', function () {
+  var keys = Object.keys(new DOMMatrix().toJSON());
+  return keys.length === 24 && keys[0] === 'a' && keys[6] === 'm11' && keys[22] === 'is2D' && keys[23] === 'isIdentity';
+});
+
+check('worked-examples', function () {
+  var t = new DOMMatrix('translate(10px, 20px) scale(2)'), p = t.transformPoint({ x: 1, y: 1 });
+  var moved = new DOMPoint(1, 2, 3, 4).matrixTransform(new DOMMatrix().translate(1, 2, 3));
+  var r = new DOMMatrix('rotate(90deg)'), base = new DOMMatrix().translate(3, 4), back = base.inverse().multiply(base);
+  return same([p.x, p.y], [12, 22]) && same(point(moved), [5, 10, 15, 4]) && r.m12 === 1 && Math.abs(r.m11) < 1e-15 &&
+    back.isIdentity && new DOMMatrix('translate(1in)').e === 96 &&
+    new DOMMatrix('rotate(1turn)').toString() === new DOMMatrix('rotate(360deg)').toString();
+});
+
+// Each operation and its ...Self one give the same matrix, the first as a new object and the other by changing the
+// receiver.
+check('self-operations', function () {
+  var operations = [['translate', [1, 2, 3]], ['scale', [2, 3, 4, 1, 2, 3]], ['scale3d', [2, 1, 2, 3]], ['rotate', [10, 20, 30]],
+    ['rotateAxisAngle', [1, 1, 0, 30]], ['rotateFromVector', [1, 1]], ['skewX', [10]], ['skewY', [20]]];
+  operations.forEach(function (op) {
+    var base = new DOMMatrix([1, 2, 3, 4, 5, 6]), self = new DOMMatrix([1, 2, 3, 4, 5, 6]);
+    var made = base[op[0]].apply(base, op[1]), back = self[op[0] + 'Self'].apply(self, op[1]);
+    if (back !== self || self.toString() !== made.toString() || self.toString() === base.toString() ||
+        base.toString() !== 'matrix(1, 2, 3, 4, 5, 6)') throw new Error(op[0] + ' ' + made);
+  });
+  var m = new DOMMatrix().scale3d(2, 1, 2, 3);
+  return same([m.m11, m.m22, m.m33, m.m41, m.m42, m.m43], [2, 2, 2, -1, -2, -3]) && !m.is2D &&
+    throwsA(function () { new DOMMatrix().translateSelf(Symbol()); }, TypeError, undefined,
+      "Failed to execute 'translateSelf' on 'DOMMatrix': Cannot convert a Symbol value to a number") &&
+    throwsA(function () { new DOMMatrix().skewX(Symbol()); }, TypeError, undefined,
+      "Failed to execute 'skewX' on 'DOMMatrixReadOnly': Cannot convert a Symbol value to a number");
+});
+
+check('quarter-turns', function () {
+  return new DOMMatrix().rotate(90).toString() === 'matrix(0, 1, -1, 0, 0, 0)' &&
+    new DOMMatrix().rotate(180).toString() === 'matrix(-1, 0, 0, -1, 0, 0)' &&
+    new DOMMatrix().rotate(-90).toString() === 'matrix(0, -1, 1, 0, 0, 0)' &&
+    new DOMMatrix('rotate(0.75turn)').toString() === 'matrix(0, -1, 1, 0, 0, 0)' &&
+    new DOMMatrix().rotateAxisAngle(1, 0, 0, 90).toString() === 'matrix3d(1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1)' &&
+    new DOMMatrix('rotate(360deg)').isIdentity && new DOMMatrix().rotate(-720).isIdentity;
+});
+// A NaN in a 2D matrix stays in its six numbers: putting them back gives the identity.
+check('two-dimensional-nan', function () {
+  var a = new DOMMatrix().translate(NaN), b = new DOMMatrix([1, 0, 0, 1, NaN, 0]).preMultiplySelf(new DOMMatrix());
+  var w = new DOMMatrix().translate(NaN).transformPoint({ x: 1 }).w;
+  a.e = 0; a.f = 0; b.e = 0; b.f = 0;
+  return a.is2D && a.isIdentity && b.isIdentity && w === 1;
+});
+check('inverse-subnormal', function () {
+  var m = new DOMMatrix([1e-160, 0, 0, 1e-160, 0, 0]).inverse(), n = new DOMMatrix([1e-15, 0, 0, 1e-15, 0, 0]).inverse();
+  return isNaN(m.a) && isNaN(m.m33) && !m.is2D && Math.abs(n.a * 1e-15 - 1) < 1e-12 && n.is2D;
+});
+// Each point of a DOMQuadInit is read and converted before the next one is read.
+check('quad-init-order', function () {
+  var read = [], init = {};
+  ['p1', 'p2', 'p3', 'p4'].forEach(function (n) {
+    Object.defineProperty(init, n, { get: function () { read.push(n); return { get w() { read.push(n + '.w'); return 1; } }; } });
+  });
+  DOMQuad.fromQuad(init);
+  return same(read, ['p1', 'p1.w', 'p2', 'p2.w', 'p3', 'p3.w', 'p4', 'p4.w']) &&
+    throwsA(function () { DOMQuad.fromQuad({ p1: 5 }); }, TypeError, undefined,
+      "Failed to execute 'fromQuad' on 'DOMQuad': Failed to read the 'p1' property from 'DOMQuadInit': The provided value is not of type 'DOMPointInit'.");
+});
+
+check('point-values', function () {
+  var a = new DOMPoint(), b = new DOMPointReadOnly(1), c = new DOMPoint(1, 2);
+  c.x = '5'; c.w = null;
+  return same(point(a), [0, 0, 0, 1]) && same(point(b), [1, 0, 0, 1]) && c.x === 5 && c.w === 0 && c instanceof DOMPointReadOnly &&
+    same(Object.keys(c.toJSON()), ['x', 'y', 'z', 'w']) && isNaN(new DOMPoint(NaN).x);
+});
+check('point-read-order', function () {
+  var read = [], init = {};
+  ['x', 'y', 'z', 'w'].forEach(function (n) { Object.defineProperty(init, n, { get: function () { read.push(n); return 1; } }); });
+  DOMPoint.fromPoint(init);
+  return same(read, ['w', 'x', 'y', 'z']);
+});
+check('matrix-read-order', function () {
+  var read = [], init = {};
+  ['a', 'b', 'c', 'd', 'e', 'f', 'is2D', 'm11', 'm12', 'm13', 'm14', 'm21', 'm22', 'm23', 'm24', 'm31', 'm32', 'm33', 'm34',
+   'm41', 'm42', 'm43', 'm44'].forEach(function (n) {
+    Object.defineProperty(init, n, { get: function () { read.push(n); return undefined; } });
+  });
+  DOMMatrix.fromMatrix(init);
+  return same(read, ['a', 'b', 'c', 'd', 'e', 'f', 'm11', 'm12', 'm21', 'm22', 'm41', 'm42', 'is2D', 'm13', 'm14', 'm23', 'm24',
+    'm31', 'm32', 'm33', 'm34', 'm43', 'm44']);
+});
+check('matrix-fixup', function () {
+  var zero = DOMMatrix.fromMatrix({ m11: NaN, a: NaN }), n = DOMMatrix.fromMatrix({ a: -0, m11: 0 });
+  return isNaN(zero.a) && n.a === 0 && DOMMatrix.fromMatrix({ m44: 2 }).is2D === false && DOMMatrix.fromMatrix({ m33: 1 }).is2D;
+});
+check('quad-points', function () {
+  var q = new DOMQuad({ x: 1 }, { y: 2 }, { x: -3 }), r = DOMQuad.fromRect({ x: 1, y: 2, width: -3, height: 4 }), b = r.getBounds();
+  return q.p1.x === 1 && q.p4.w === 1 && q.p1 === q.p1 && q.p1 instanceof DOMPoint && same([b.x, b.y, b.width, b.height], [-2, 2, 3, 4]) &&
+    isNaN(new DOMQuad({ x: NaN }).getBounds().left) && same(Object.keys(q.toJSON()), ['p1', 'p2', 'p3', 'p4']);
+});
+
+check('messages-construct', function () {
+  var P = "Failed to construct 'DOMMatrix': ";
+  return throwsA(function () { DOMMatrix(); }, TypeError, undefined,
+      P + "Please use the 'new' operator, this DOM object constructor cannot be called as a function.") &&
+    throwsA(function () { new DOMMatrix(Symbol()); }, TypeError, undefined, P + 'Cannot convert a Symbol value to a string') &&
+    throwsA(function () { new DOMMatrix([1]); }, TypeError, undefined,
+      P + 'The sequence must contain 6 elements for a 2D matrix or 16 elements for a 3D matrix.') &&
+    throwsA(function () { new DOMMatrix({}); }, DOMException, 'SyntaxError', P + "Failed to parse '[object Object]'.") &&
+    throwsA(function () { new DOMMatrix(null); }, DOMException, 'SyntaxError', P + "Failed to parse 'null'.") &&
+    throwsA(function () { new DOMMatrixReadOnly('foo'); }, DOMException, 'SyntaxError', "Failed to construct 'DOMMatrixReadOnly': Failed to parse 'foo'.") &&
+    throwsA(function () { new DOMPoint(Symbol()); }, TypeError, undefined, "Failed to construct 'DOMPoint': Cannot convert a Symbol value to a number") &&
+    throwsA(function () { new DOMQuad(1); }, TypeError, undefined, "Failed to construct 'DOMQuad': The provided value is not of type 'DOMPointInit'.");
+});
+check('messages-methods', function () {
+  var F = "Failed to execute '";
+  return throwsA(function () { DOMMatrix.fromMatrix(1); }, TypeError, undefined, F + "fromMatrix' on 'DOMMatrix': The provided value is not of type 'DOMMatrixInit'.") &&
+    throwsA(function () { DOMMatrixReadOnly.fromMatrix(1); }, TypeError, undefined, F + "fromMatrix' on 'DOMMatrixReadOnly': The provided value is not of type 'DOMMatrixInit'.") &&
+    throwsA(function () { DOMMatrix.fromMatrix({ a: 1, m11: 2 }); }, TypeError, undefined, F + "fromMatrix' on 'DOMMatrix': Property mismatch on matrix initialization.") &&
+    throwsA(function () { DOMMatrix.fromMatrix({ is2D: true, m13: 1 }); }, TypeError, undefined, F + "fromMatrix' on 'DOMMatrix': The is2D member is set to true but the input matrix is a 3d matrix.") &&
+    throwsA(function () { DOMMatrix.fromFloat32Array(); }, TypeError, undefined, F + "fromFloat32Array' on 'DOMMatrix': 1 argument required, but only 0 present.") &&
+    throwsA(function () { DOMMatrix.fromFloat32Array([1]); }, TypeError, undefined, F + "fromFloat32Array' on 'DOMMatrix': parameter 1 is not of type 'Float32Array'.") &&
+    throwsA(function () { DOMMatrix.fromFloat64Array(new Float32Array(6)); }, TypeError, undefined, F + "fromFloat64Array' on 'DOMMatrix': parameter 1 is not of type 'Float64Array'.") &&
+    throwsA(function () { DOMMatrix.fromFloat32Array(new Float32Array(3)); }, TypeError, undefined, F + "fromFloat32Array' on 'DOMMatrix': The sequence must contain 6 elements for a 2D matrix or 16 elements for a 3D matrix.") &&
+    throwsA(function () { new DOMMatrix().multiply(1); }, TypeError, undefined, F + "multiply' on 'DOMMatrixReadOnly': The provided value is not of type 'DOMMatrixInit'.") &&
+    throwsA(function () { new DOMMatrix().setMatrixValue(); }, TypeError, undefined, F + "setMatrixValue' on 'DOMMatrix': 1 argument required, but only 0 present.") &&
+    throwsA(function () { new DOMMatrix().setMatrixValue('foo'); }, DOMException, 'SyntaxError', F + "setMatrixValue' on 'DOMMatrix': Failed to parse 'foo'.") &&
+    throwsA(function () { new DOMMatrix().transformPoint(1); }, TypeError, undefined, F + "transformPoint' on 'DOMMatrixReadOnly': The provided value is not of type 'DOMPointInit'.") &&
+    throwsA(function () { new DOMMatrix([NaN, 0, 0, 1, 0, 0]) + ''; }, DOMException, 'InvalidStateError', F + "toString' on 'DOMMatrixReadOnly': DOMMatrix cannot be serialized with NaN or Infinity values.") &&
+    throwsA(function () { DOMPoint.fromPoint(1); }, TypeError, undefined, F + "fromPoint' on 'DOMPoint': The provided value is not of type 'DOMPointInit'.") &&
+    throwsA(function () { new DOMPoint(1, 2).matrixTransform(1); }, TypeError, undefined, F + "matrixTransform' on 'DOMPointReadOnly': The provided value is not of type 'DOMMatrixInit'.") &&
+    throwsA(function () { DOMQuad.fromRect(1); }, TypeError, undefined, F + "fromRect' on 'DOMQuad': The provided value is not of type 'DOMRectInit'.") &&
+    throwsA(function () { DOMQuad.fromQuad(1); }, TypeError, undefined, F + "fromQuad' on 'DOMQuad': The provided value is not of type 'DOMQuadInit'.");
+});
+check('derived-classes', function () {
+  class M extends DOMMatrix { }
+  class P extends DOMPoint { }
+  var m = new M([1, 0, 0, 1, 2, 3]), p = new P(1);
+  return m instanceof M && m.e === 2 && !(m.translate(1) instanceof M) && m.translate(1) instanceof DOMMatrix && p instanceof P && p.x === 1 &&
+    M.fromMatrix().constructor === DOMMatrix &&
+    throwsA(function () { new M([1]); }, TypeError, undefined, "Failed to construct 'DOMMatrix': The sequence must contain 6 elements for a 2D matrix or 16 elements for a 3D matrix.");
+});
+check('results', function () {
+  var m = new DOMMatrixReadOnly([1, 2, 3, 4, 5, 6]);
+  return m.inverse().constructor === DOMMatrix && m.translate().constructor === DOMMatrix &&
+    new DOMPointReadOnly(1, 2).matrixTransform().constructor === DOMPoint && new DOMMatrix(new DOMMatrix([1, 2, 3, 4, 5, 6])).toString() === 'matrix(1, 2, 3, 4, 5, 6)' &&
+    Object.getOwnPropertyNames(new DOMMatrix()).length === 0 && WebKitCSSMatrix === DOMMatrix &&
+    Object.prototype.toString.call(new DOMQuad()) === '[object DOMQuad]' && DOMMatrix.length === 0 && DOMMatrix.name === 'DOMMatrix';
+});
+
+check('transform-strings', function () {
+  var good = [['translate(1e1px)', 'matrix(1, 0, 0, 1, 10, 0)'], ['rotate(0)', 'matrix(1, 0, 0, 1, 0, 0)'],
+    ['translate(1px)/**/scale(2)', 'matrix(2, 0, 0, 2, 1, 0)'], ['scale(2)scale(3)', 'matrix(6, 0, 0, 6, 0, 0)'],
+    ['translate(1px', 'matrix(1, 0, 0, 1, 1, 0)'], ['translate(+1px)', 'matrix(1, 0, 0, 1, 1, 0)'], [' none ', 'matrix(1, 0, 0, 1, 0, 0)'],
+    ['NONE', 'matrix(1, 0, 0, 1, 0, 0)'], ['TRANSLATE(1PX)', 'matrix(1, 0, 0, 1, 1, 0)'], ['scale(2,50%)', 'matrix(2, 0, 0, 0.5, 0, 0)']];
+  var bad = ['translate (1px)', 'perspective(-1px)', 'inherit', ' ', '/**/', 'translate(1px,)', 'matrix(1 2 3 4 5 6)', 'translate(1px 2px)',
+    'translate(1)', 'rotate(1)', 'translate(1px),scale(2)', 'translate(1px) none'];
+  good.forEach(function (g) {
+    var got = new DOMMatrix(g[0]).toString();
+    if (got !== g[1]) throw new Error(g[0] + ' gave ' + got);
+  });
+  bad.forEach(function (t) { throwsA(function () { new DOMMatrix(t); }, DOMException, 'SyntaxError'); });
+  return new DOMMatrix('rotatez(30deg)').is2D && !new DOMMatrix('rotatex(30deg)').is2D && !new DOMMatrix('matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1)').is2D &&
+    new DOMMatrix('skew(45deg)').is2D && new DOMMatrix('translate3d(1px,2px,0px)').is2D === false;
+});
+
+check('brands', function () {
+  var ro = new DOMMatrixReadOnly(), rp = new DOMPointReadOnly(), m = new DOMMatrix();
+  var x = getOwn(DOMPoint.prototype, 'x');
+  return throwsA(function () { DOMMatrix.prototype.translateSelf.call(ro); }, TypeError, undefined, 'Illegal invocation') &&
+    throwsA(function () { x.set.call(rp, 1); }, TypeError, undefined, 'Illegal invocation') &&
+    throwsA(function () { getOwn(DOMPointReadOnly.prototype, 'x').get.call(m); }, TypeError, undefined, 'Illegal invocation') &&
+    throwsA(function () { DOMMatrixReadOnly.prototype.multiply.call({}); }, TypeError, undefined, 'Illegal invocation') &&
+    throwsA(function () { DOMMatrixReadOnly.prototype.a; }, TypeError, undefined, 'Illegal invocation');
+});
+
+// Every member of an interface, each called once with a receiver that is none of its objects, throws the brand's
+// TypeError (or the count of its arguments).  The statics that need no argument, and throw nothing, are listed.
+function members(name, count, statics) {
+  check('members-' + name, function () {
+    var constructor = window[name], prototype = constructor.prototype, found = 0;
+    var refused = /(^Illegal invocation|[0-9]+ arguments? required, but only 0 present\.)$/;
+    Object.getOwnPropertyNames(prototype).forEach(function (member) {
+      var d = getOwn(prototype, member);
+      if (member === 'constructor') return;
+      found++;
+      [d.get, d.set, d.value].forEach(function (f) {
+        if (f === undefined) return;
+        [prototype, {}].forEach(function (receiver) {
+          try { f.call(receiver, 1); } catch (e) {
+            if (e instanceof TypeError && refused.test(e.message)) return;
+            throw new Error(member + ' threw ' + e);
+          }
+          throw new Error(member + ' did not throw');
+        });
+      });
+    });
+    var names = Object.getOwnPropertyNames(constructor).filter(function (n) { return n !== 'prototype' && n !== 'length' && n !== 'name'; }).sort();
+    same(names, statics.map(function (s) { return s[0]; }));
+    statics.forEach(function (s) {
+      var error = null;
+      try { constructor[s[0]](); } catch (e) { error = e; }
+      if (s[1]) {
+        if (!(error instanceof TypeError) || !refused.test(error.message)) throw new Error(s[0] + ' gave ' + error);
+      } else if (error !== null) throw new Error(s[0] + ' threw ' + error);
+    });
+    return found === count ? true : found + ' members';
+  });
+}
+members('DOMPointReadOnly', 6, [['fromPoint', false]]);
+members('DOMPoint', 4, [['fromPoint', false]]);
+members('DOMQuad', 6, [['fromQuad', false], ['fromRect', false]]);
+members('DOMMatrixReadOnly', 42, [['fromFloat32Array', true], ['fromFloat64Array', true], ['fromMatrix', false]]);
+members('DOMMatrix', 34, [['fromFloat32Array', true], ['fromFloat64Array', true], ['fromMatrix', false]]);
+
+// Objects of an iframe and of this window, given to one another (the parent's group is used first).
+check('iframe-mix', function () {
+  var W = document.getElementById('frame').contentWindow;
+  var mine = new DOMMatrix([1, 0, 0, 1, 3, 4]);
+  if (W.DOMMatrix === DOMMatrix) return 'one DOMMatrix';
+  var theirs = new W.DOMMatrix([2, 0, 0, 2, 0, 0]), p = new W.DOMPoint(1, 1);
+  return W.DOMMatrixReadOnly.prototype.toString.call(mine) === 'matrix(1, 0, 0, 1, 3, 4)' &&
+    W.DOMMatrixReadOnly.prototype.multiply.call(mine, theirs).toString() === 'matrix(2, 0, 0, 2, 3, 4)' &&
+    mine.multiply(theirs).toString() === 'matrix(2, 0, 0, 2, 3, 4)' && theirs instanceof W.DOMMatrix && !(theirs instanceof DOMMatrix) &&
+    mine.transformPoint(p).x === 4 && W.DOMPointReadOnly.prototype.matrixTransform.call(new DOMPoint(1, 1), mine).y === 5 &&
+    getOwn(DOMPoint.prototype, 'x').get.call(p) === 1 && theirs.multiplySelf(mine).e === 6;
+});
+
+// What was made stays through many collections.
+check('collected', function () {
+  var keep = [], i, j, junk;
+  for (i = 0; i < 40; i++) {
+    keep.push(new DOMMatrix([i, 0, 0, i, i, i]), new DOMPoint(i, i + 1), DOMQuad.fromRect({ x: i, width: 1, height: 2 }));
+    junk = [];
+    for (j = 0; j < 200; j++) junk.push({ a: j, b: [j, 'x' + j] });
+  }
+  for (i = 0; i < 40; i++) {
+    var m = keep[i * 3], p = keep[i * 3 + 1], q = keep[i * 3 + 2];
+    if (m.a !== i || m.e !== i || p.y !== i + 1 || q.p2.x !== i + 1 || q.p1.x !== i || !m.translate(1).is2D) return 'lost ' + i;
+  }
+  return true;
+});
+
+console.log('SURFACE DONE ' + failed + ' failed ' + passed + ' passed');
+</script>
+</body></html>

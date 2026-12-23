@@ -55,6 +55,9 @@
 struct paint_gpu_texture {
 	uint64_t serial;
 	uint64_t lineage;
+	/* Where the pixels may differ from the picture the bitmap had at changed_since, as the bitmap told when they were copied (image/image.h). */
+	uint64_t changed_since;
+	int changed[4];
 	uint32_t width;
 	uint32_t height;
 	VkImage image;

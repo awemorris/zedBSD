@@ -563,6 +563,11 @@ index_features_selector(
 				case CSS_PSEUDO_INVALID:
 					*features |= CASCADE_FEATURE_FORM | CASCADE_FEATURE_VALIDITY;
 					break;
+				case CSS_PSEUDO_USER_VALID:
+				case CSS_PSEUDO_USER_INVALID:
+					/* A change that can make a control valid or invalid is told of. */
+					*features |= CASCADE_FEATURE_VALIDITY;
+					break;
 				default:
 					break;
 				}
@@ -929,6 +934,12 @@ index_has_arguments(
 				case CSS_PSEUDO_ONLY_OF_TYPE:
 					/* The place among the siblings, which one added or taken away changes. */
 					*flags |= CSS_HAS_STRUCT;
+
+					/* An "of S" counts the siblings that match S, by what S looks at. */
+					if (simple->argument_count != 0)
+						*flags |= CSS_HAS_COUNTED;
+					for (argument = 0; argument < simple->argument_count && error == 0; argument++)
+						error = index_has_arguments(&simple->arguments[argument], flags, names);
 					break;
 				case CSS_PSEUDO_EMPTY:
 					*flags |= CSS_HAS_TEXT | CSS_HAS_STRUCT;
@@ -948,15 +959,21 @@ index_has_arguments(
 				case CSS_PSEUDO_LANG:
 				case CSS_PSEUDO_POPOVER_OPEN:
 				case CSS_PSEUDO_MODAL:
+				case CSS_PSEUDO_FULLSCREEN:
 				case CSS_PSEUDO_OPEN:
-				case CSS_PSEUDO_DEFAULT:
-				case CSS_PSEUDO_INDETERMINATE:
 				case CSS_PSEUDO_VALID:
 				case CSS_PSEUDO_INVALID:
 				case CSS_PSEUDO_IN_RANGE:
 				case CSS_PSEUDO_OUT_OF_RANGE:
+				case CSS_PSEUDO_USER_VALID:
+				case CSS_PSEUDO_USER_INVALID:
 					/* Attributes and states of the element (and its ancestors) decide them. */
 					*flags |= CSS_HAS_ANYATTR | CSS_HAS_STATE;
+					break;
+				case CSS_PSEUDO_DEFAULT:
+				case CSS_PSEUDO_INDETERMINATE:
+					/* Those of the element and of the other controls of its form or its group. */
+					*flags |= CSS_HAS_ANYATTR | CSS_HAS_STATE | CSS_HAS_PEERS;
 					break;
 				default:
 					/* :has() and what looks at the document or a tree's host cannot be traced. */
@@ -1220,6 +1237,7 @@ index_pseudo_reads_state(
 	case CSS_PSEUDO_TARGET:
 	case CSS_PSEUDO_POPOVER_OPEN:
 	case CSS_PSEUDO_MODAL:
+	case CSS_PSEUDO_FULLSCREEN:
 	case CSS_PSEUDO_OPEN:
 	case CSS_PSEUDO_DEFAULT:
 	case CSS_PSEUDO_INDETERMINATE:
@@ -1227,6 +1245,8 @@ index_pseudo_reads_state(
 	case CSS_PSEUDO_INVALID:
 	case CSS_PSEUDO_IN_RANGE:
 	case CSS_PSEUDO_OUT_OF_RANGE:
+	case CSS_PSEUDO_USER_VALID:
+	case CSS_PSEUDO_USER_INVALID:
 		return 1;
 	default:
 		return 0;

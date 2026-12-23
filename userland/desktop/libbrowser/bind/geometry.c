@@ -30,6 +30,7 @@
  */
 
 #include "bind/internal.h"
+#include "bind/surface.h"
 #include "css/css.h"
 
 #include <errno.h>
@@ -40,6 +41,9 @@
 
 /* How long the user's scrolls stop before the scrollend event follows (milliseconds). */
 #define GEOMETRY_SCROLL_SETTLE_MS 100.0
+
+/* How many parts a rectangle has: the members of geometry_rect_members, without its end. */
+#define GEOMETRY_RECT_PARTS	8U
 
 /* The most rectangles one getClientRects lists. */
 #define GEOMETRY_RECTS_MAX	1048576U
@@ -77,9 +81,11 @@ enum geometry_rect_part {
 };
 
 /*
- * The state of a DOMRect, the cell its object wraps: its place and size
- * in CSS pixels.  The width and height may be negative when a script makes
- * the rectangle so; top, right, bottom and left are the edges either way.
+ * The state of a DOMRect or DOMRectReadOnly, the cell its object wraps:
+ * its place and size in CSS pixels, and whether it is a DOMRect (whose
+ * place and size a script may set).  The width and height may be negative
+ * when a script makes the rectangle so; top, right, bottom and left are the
+ * edges either way.
  */
 struct geometry_rect {
 	struct vm_cell cell;
@@ -87,10 +93,12 @@ struct geometry_rect {
 	double y;
 	double width;
 	double height;
+	int is_mutable;
 };
 
 /*
- * One member of DOMRect: its name and the part its getter reports.
+ * One member of a rectangle: its name, the part its getter reports, and
+ * whether DOMRect has its own attribute of it that can be set.
  */
 struct geometry_rect_member {
 	const char *name;
@@ -123,19 +131,25 @@ static void geometry_scroll_move(struct bind_window *window, double x, double y)
 static double geometry_finite(double value);
 static int geometry_stops_offset(const struct dom_node *node);
 static int geometry_rect_create(struct bind_window *window, double x, double y, double width, double height, vm_value *value);
+static int geometry_rect_make(struct bind_window *window, struct vm_object *prototype, const double *numbers, int is_mutable, vm_value *value);
+static int geometry_rect_new(struct vm_realm *realm, struct vm_object *fallback, const vm_value *args, unsigned count, int is_mutable, vm_value *result);
+static int geometry_rect_init(struct vm_realm *realm, vm_value init, const char *type_error, double *numbers);
+static int geometry_rect_from_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static double geometry_nan_min(double left, double right);
+static double geometry_nan_max(double left, double right);
 static int geometry_rect_of(struct vm_realm *realm, vm_value value, struct geometry_rect **rect);
 static int geometry_rect_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int geometry_rect_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int geometry_rect_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
-static int geometry_rect_to_json(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static double geometry_rect_value(const struct geometry_rect *rect, int part);
 
 /* The state of a DOMRect, which refers to nothing. */
 static const struct vm_cell_type geometry_rect_type = { "dom-rect", NULL, NULL, 0 };
 
 /*
- * The members of DOMRect, in the order toJSON writes them.  The table is
- * constant for the life of the program.
+ * The members of a rectangle, in the order toJSON writes them: DOMRect has
+ * its own x, y, width and height, and DOMRectReadOnly, which it inherits
+ * from, has all eight.  The table is constant for the life of the program.
  */
 static const struct geometry_rect_member geometry_rect_members[] = {
 	{ "x", GEOMETRY_RECT_X, 1 },
@@ -150,20 +164,12 @@ static const struct geometry_rect_member geometry_rect_members[] = {
 };
 
 /*
- * The operations of DOMRect; its attributes are installed from
- * geometry_rect_members by bind_geometry_install.  The table is constant
- * for the life of the program.
- */
-static const struct bind_operation geometry_rect_operations[] = {
-	{ "toJSON", 0, geometry_rect_to_json },
-	{ NULL, 0, NULL }
-};
-
-/*
- * The DOMRect interface.
+ * The DOMRect interface.  Its attributes are installed from
+ * geometry_rect_members by bind_geometry_install, and it inherits from
+ * DOMRectReadOnly, which bind_geometry_inherit makes it do.
  */
 const struct bind_interface bind_dom_rect_interface = {
-	"DOMRect", BIND_NO_PARENT, 0, geometry_rect_construct, NULL, geometry_rect_operations, NULL
+	"DOMRect", BIND_NO_PARENT, 0, geometry_rect_construct, NULL, NULL, NULL
 };
 
 static int geometry_rect_list_of(struct vm_realm *realm, vm_value this_value, struct vm_object **list);
@@ -215,8 +221,9 @@ const struct bind_interface bind_dom_rect_list_interface = {
 };
 
 /*
- * Adds DOMRect's attributes to its prototype: an accessor for each part,
- * whose getter and setter know the part.
+ * Adds DOMRect's attributes to its prototype: an accessor for x, y, width
+ * and height, whose getter and setter know the part.  The other members are
+ * DOMRectReadOnly's (bind_geometry_inherit).
  */
 int
 bind_geometry_install(
@@ -234,22 +241,21 @@ bind_geometry_install(
 	/* Each member of the table, whose getter and setter are named "get NAME" and "set NAME". */
 	realm = window->realm;
 	for (member = geometry_rect_members; member->name != NULL; member++) {
+		if (!member->writable)
+			continue;
 		(void)snprintf(function_name, sizeof(function_name), "get %s", member->name);
 		status = js_builtin_function(realm, function_name, 0, geometry_rect_get, NULL, &getter);
 		if (status != 0)
 			return status;
 		getter->data = vm_value_int32(member->part);
 
-		/* x, y, width and height can be set. */
-		setter_value = VM_VALUE_UNDEFINED;
-		if (member->writable) {
-			(void)snprintf(function_name, sizeof(function_name), "set %s", member->name);
-			status = js_builtin_function(realm, function_name, 1, geometry_rect_set, NULL, &setter);
-			if (status != 0)
-				return status;
-			setter->data = vm_value_int32(member->part);
-			setter_value = vm_value_cell(setter);
-		}
+		/* The setter. */
+		(void)snprintf(function_name, sizeof(function_name), "set %s", member->name);
+		status = js_builtin_function(realm, function_name, 1, geometry_rect_set, NULL, &setter);
+		if (status != 0)
+			return status;
+		setter->data = vm_value_int32(member->part);
+		setter_value = vm_value_cell(setter);
 
 		/* The accessor on the prototype. */
 		accessor = vm_accessor_create(realm->heap, vm_value_cell(getter), setter_value);
@@ -261,6 +267,69 @@ bind_geometry_install(
 	}
 
 	/* Succeeded: the prototype has every member. */
+	return 0;
+}
+
+/*
+ * Makes DOMRect inherit from DOMRectReadOnly, both its prototype and its
+ * interface object, and gives the interface object DOMRect's own static
+ * fromRect.  It is called once the table has made DOMRectReadOnly.
+ */
+int
+bind_geometry_inherit(
+	struct bind_window *window,
+	struct vm_function *const *constructors)
+{
+	const struct surface_interface *entry;
+	const struct surface_member *named;
+	struct vm_realm *realm;
+	struct vm_object *constructor;
+	struct vm_object *prototype;
+	uint32_t number;
+	uint32_t index;
+	int done;
+	int status;
+
+	/* DOMRectReadOnly, which the table made at once. */
+	realm = window->realm;
+	status = bind_surface_number("DOMRectReadOnly", &number);
+	if (status != 0)
+		return status;
+
+	/* Its first members are the parts, in the order its getter reads them by. */
+	entry = bind_surface_entry(number);
+	if (entry == NULL)
+		return EINVAL;
+	for (index = 0; index < GEOMETRY_RECT_PARTS; index++) {
+		named = bind_surface_entry_member(entry, index);
+		if (named == NULL || strcmp(named->name, geometry_rect_members[index].name) != 0)
+			return EINVAL;
+	}
+	status = bind_surface_object(window, number, &constructor);
+	if (status != 0)
+		return status;
+	status = bind_surface_prototype(window, number, &prototype);
+	if (status != 0)
+		return status;
+
+	/* DOMRect's prototype and interface object inherit from it. */
+	status = vm_set_prototype(realm, window->prototypes[BIND_DOM_RECT], prototype, &done);
+	if (status != 0)
+		return status;
+	if (!done)
+		return EINVAL;
+	status = vm_set_prototype(realm, &constructors[BIND_DOM_RECT]->object, constructor, &done);
+	if (status != 0)
+		return status;
+	if (!done)
+		return EINVAL;
+
+	/* The static of DOMRect's own. */
+	status = bind_define_operation(realm, &constructors[BIND_DOM_RECT]->object, "fromRect", 0, geometry_rect_from_rect);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: DOMRect is a DOMRectReadOnly. */
 	return 0;
 }
 
@@ -556,6 +625,38 @@ bind_get_client_rects(
 
 	/* Succeeded: the list. */
 	return bind_rect_list_create(realm, &rect, 1U, result);
+}
+
+/*
+ * Gives the size of an element's content box in the element's own CSS
+ * pixels, as the page is laid out now; 0 by 0 for an element without a box.
+ */
+void
+bind_geometry_content_size(
+	struct bind_window *window,
+	struct dom_element *element,
+	double *width,
+	double *height)
+{
+	struct bind_box box;
+	int found;
+
+	/* The box. */
+	*width = 0;
+	*height = 0;
+	found = geometry_box(window, element, &box);
+	if (!found)
+		return;
+
+	/* What is inside its borders and paddings. */
+	*width = fmax(box.width - box.border_left - box.border_right - box.padding_left - box.padding_right, 0.0);
+	*height = fmax(box.height - box.border_top - box.border_bottom - box.padding_top - box.padding_bottom, 0.0);
+
+	/* In the element's own pixels under a zoom. */
+	if (box.zoom > 0.0 && box.zoom != 1.0) {
+		*width /= box.zoom;
+		*height /= box.zoom;
+	}
 }
 
 /* Reports the width of an element's padding box, or the viewport's for the root (clientWidth). */
@@ -1906,6 +2007,31 @@ geometry_rect_create(
 	double height,
 	vm_value *value)
 {
+	double numbers[4];
+	int status;
+
+	/* A DOMRect of the numbers with the window's prototype. */
+	numbers[0] = x;
+	numbers[1] = y;
+	numbers[2] = width;
+	numbers[3] = height;
+	status = geometry_rect_make(window, window->prototypes[BIND_DOM_RECT], numbers, 1, value);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the rectangle. */
+	return 0;
+}
+
+/* Makes a rectangle's object of a prototype from its x, y, width and height, a DOMRect's when is_mutable is set. */
+static int
+geometry_rect_make(
+	struct bind_window *window,
+	struct vm_object *prototype,
+	const double *numbers,
+	int is_mutable,
+	vm_value *value)
+{
 	struct geometry_rect *rect;
 	struct vm_object *object;
 
@@ -1913,13 +2039,14 @@ geometry_rect_create(
 	rect = vm_heap_alloc(window->realm->heap, &geometry_rect_type, sizeof(*rect));
 	if (rect == NULL)
 		return ENOMEM;
-	rect->x = x;
-	rect->y = y;
-	rect->width = width;
-	rect->height = height;
+	rect->x = numbers[0];
+	rect->y = numbers[1];
+	rect->width = numbers[2];
+	rect->height = numbers[3];
+	rect->is_mutable = is_mutable;
 
-	/* The object with DOMRect's prototype. */
-	object = vm_object_create(window->realm->heap, window->prototypes[BIND_DOM_RECT]);
+	/* The object with the prototype. */
+	object = vm_object_create(window->realm->heap, prototype);
 	if (object == NULL)
 		return ENOMEM;
 	object->kind = VM_KIND_PLATFORM;
@@ -2007,17 +2134,71 @@ geometry_rect_construct(
 	vm_value *result)
 {
 	struct bind_window *window;
-	double numbers[4];
-	unsigned index;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 
-	/* Each of the four numbers. */
+	/* A rectangle a script may change. */
+	window = bind_window_of(realm);
+	status = geometry_rect_new(realm, window->prototypes[BIND_DOM_RECT], args, count, 1, result);
+	if (status != 0)
+		return status;
+	return 0;
+}
+
+/* Makes a DOMRectReadOnly from new DOMRectReadOnly(x, y, width, height), each 0 when not given. */
+int
+bind_dom_rect_readonly_construct(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_object *prototype;
+	uint32_t number;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The interface's prototype, which the table made. */
+	window = bind_window_of(realm);
+	status = bind_surface_number("DOMRectReadOnly", &number);
+	if (status != 0)
+		return status;
+	status = bind_surface_prototype(window, number, &prototype);
+	if (status != 0)
+		return status;
+
+	/* A rectangle nothing changes. */
+	status = geometry_rect_new(realm, prototype, args, count, 0, result);
+	if (status != 0)
+		return status;
+	return 0;
+}
+
+/* Makes the rectangle of a constructor's arguments, with the prototype of new.target (a subclass's) or else fallback. */
+static int
+geometry_rect_new(
+	struct vm_realm *realm,
+	struct vm_object *fallback,
+	const vm_value *args,
+	unsigned count,
+	int is_mutable,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_object *prototype;
+	double numbers[4];
+	unsigned index;
+	int status;
+
+	/* Each of the four numbers, an argument left out or undefined being 0. */
 	window = bind_window_of(realm);
 	for (index = 0; index < 4U; index++) {
 		numbers[index] = 0.0;
-		if (index >= count)
+		if (index >= count || args[index] == VM_VALUE_UNDEFINED)
 			continue;
 
 		/* The argument as a number. */
@@ -2026,14 +2207,133 @@ geometry_rect_construct(
 			return status;
 	}
 
+	/* The prototype a class that extends the interface gives. */
+	status = vm_construct_prototype(realm, realm->new_target, fallback, &prototype);
+	if (status != 0)
+		return status;
+
 	/* Succeeded: the rectangle. */
-	status = geometry_rect_create(window, numbers[0], numbers[1], numbers[2], numbers[3], result);
+	status = geometry_rect_make(window, prototype, numbers, is_mutable, result);
 	if (status != 0)
 		return status;
 	return 0;
 }
 
-/* Reports the part of a DOMRect the getter knows. */
+/*
+ * Reads a DOMRectInit dictionary's x, y, width and height into numbers; a
+ * member left out, or no dictionary, is 0.  type_error is the message of a
+ * value that is no dictionary.
+ */
+static int
+geometry_rect_init(
+	struct vm_realm *realm,
+	vm_value init,
+	const char *type_error,
+	double *numbers)
+{
+	/* The members in the order WebIDL reads them, and where each goes. */
+	static const char *const names[4] = { "height", "width", "x", "y" };
+	static const unsigned places[4] = { 3U, 2U, 0U, 1U };
+	vm_value value;
+	unsigned index;
+	int present;
+	int status;
+
+	/* Nothing given: a rectangle of zeros. */
+	for (index = 0; index < 4U; index++)
+		numbers[index] = 0.0;
+	if (init == VM_VALUE_UNDEFINED || init == VM_VALUE_NULL)
+		return 0;
+
+	/* A dictionary is an object. */
+	if (!vm_value_is_object(init))
+		return vm_throw_type_error(realm, type_error);
+
+	/* Each member that is there. */
+	for (index = 0; index < 4U; index++) {
+		status = bind_get_option(realm, init, names[index], &present, &value);
+		if (status != 0)
+			return status;
+		if (!present || value == VM_VALUE_UNDEFINED)
+			continue;
+		status = vm_to_number(realm, value, &numbers[places[index]]);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the numbers are read. */
+	return 0;
+}
+
+/* Makes a DOMRect from a DOMRectInit (DOMRect.fromRect). */
+static int
+geometry_rect_from_rect(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	double numbers[4];
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The dictionary's numbers. */
+	window = bind_window_of(realm);
+	status = geometry_rect_init(realm, js_argument(args, count, 0),
+	    "Failed to execute 'fromRect' on 'DOMRect': The provided value is not of type 'DOMRectInit'.", numbers);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the rectangle. */
+	status = geometry_rect_make(window, window->prototypes[BIND_DOM_RECT], numbers, 1, result);
+	if (status != 0)
+		return status;
+	return 0;
+}
+
+/* Makes a DOMRectReadOnly from a DOMRectInit (DOMRectReadOnly.fromRect). */
+int
+bind_dom_rect_readonly_from_rect(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct vm_object *prototype;
+	double numbers[4];
+	uint32_t number;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The dictionary's numbers. */
+	window = bind_window_of(realm);
+	status = geometry_rect_init(realm, js_argument(args, count, 0),
+	    "Failed to execute 'fromRect' on 'DOMRectReadOnly': The provided value is not of type 'DOMRectInit'.", numbers);
+	if (status != 0)
+		return status;
+
+	/* The interface's prototype. */
+	status = bind_surface_number("DOMRectReadOnly", &number);
+	if (status != 0)
+		return status;
+	status = bind_surface_prototype(window, number, &prototype);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the rectangle. */
+	status = geometry_rect_make(window, prototype, numbers, 0, result);
+	if (status != 0)
+		return status;
+	return 0;
+}
+
+/* Reports the part of a DOMRect the getter knows (x, y, width or height of a DOMRect's own). */
 static int
 geometry_rect_get(
 	struct vm_realm *realm,
@@ -2050,15 +2350,55 @@ geometry_rect_get(
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* The rectangle and the part. */
+	/* The rectangle, which must be a DOMRect, and the part. */
 	status = geometry_rect_of(realm, this_value, &rect);
 	if (status != 0)
 		return status;
+	if (!rect->is_mutable)
+		return bind_throw_illegal(realm);
 	callee = js_builtin_callee(realm);
 	part = vm_value_as_int32(callee->data);
 
 	/* Succeeded: the part's number. */
 	*result = vm_value_number(geometry_rect_value(rect, part));
+	return 0;
+}
+
+/* Reports the part of a rectangle a getter of DOMRectReadOnly is named for. */
+int
+bind_dom_rect_readonly_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct geometry_rect *rect;
+	uint32_t number;
+	uint32_t index;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The rectangle. */
+	status = geometry_rect_of(realm, this_value, &rect);
+	if (status != 0)
+		return status;
+
+	/*
+	 * The member of the table the function was made for: the interface's
+	 * first members are those of geometry_rect_members in their order
+	 * (bind_geometry_inherit checks it).
+	 */
+	status = bind_surface_callee(realm, &number, &index);
+	if (status != 0)
+		return status;
+	if (index >= GEOMETRY_RECT_PARTS)
+		return EINVAL;
+
+	/* Succeeded: the part's number. */
+	*result = vm_value_number(geometry_rect_value(rect, geometry_rect_members[index].part));
 	return 0;
 }
 
@@ -2077,11 +2417,13 @@ geometry_rect_set(
 	int part;
 	int status;
 
-	/* The rectangle, the part and the number. */
+	/* The rectangle, which must be a DOMRect, the part and the number. */
 	*result = VM_VALUE_UNDEFINED;
 	status = geometry_rect_of(realm, this_value, &rect);
 	if (status != 0)
 		return status;
+	if (!rect->is_mutable)
+		return bind_throw_illegal(realm);
 	callee = js_builtin_callee(realm);
 	part = vm_value_as_int32(callee->data);
 	status = vm_to_number(realm, js_argument(args, count, 0), &number);
@@ -2108,9 +2450,9 @@ geometry_rect_set(
 	return 0;
 }
 
-/* Makes a plain object of a DOMRect's eight numbers (toJSON). */
-static int
-geometry_rect_to_json(
+/* Makes a plain object of a rectangle's eight numbers (toJSON). */
+int
+bind_dom_rect_to_json(
 	struct vm_realm *realm,
 	vm_value this_value,
 	const vm_value *args,
@@ -2164,17 +2506,41 @@ geometry_rect_value(
 	case GEOMETRY_RECT_HEIGHT:
 		return rect->height;
 	case GEOMETRY_RECT_TOP:
-		return fmin(rect->y, rect->y + rect->height);
+		return geometry_nan_min(rect->y, rect->y + rect->height);
 	case GEOMETRY_RECT_RIGHT:
-		return fmax(rect->x, rect->x + rect->width);
+		return geometry_nan_max(rect->x, rect->x + rect->width);
 	case GEOMETRY_RECT_BOTTOM:
-		return fmax(rect->y, rect->y + rect->height);
+		return geometry_nan_max(rect->y, rect->y + rect->height);
 	default:
 		break;
 	}
 
 	/* The left edge. */
-	return fmin(rect->x, rect->x + rect->width);
+	return geometry_nan_min(rect->x, rect->x + rect->width);
+}
+
+/* The smaller of two edges, NaN when either is (the Geometry Interfaces' minimum, unlike fmin's). */
+static double
+geometry_nan_min(
+	double left,
+	double right)
+{
+	/* A NaN makes the result one. */
+	if (isnan(left) || isnan(right))
+		return NAN;
+	return fmin(left, right);
+}
+
+/* The larger of two edges, NaN when either is. */
+static double
+geometry_nan_max(
+	double left,
+	double right)
+{
+	/* A NaN makes the result one. */
+	if (isnan(left) || isnan(right))
+		return NAN;
+	return fmax(left, right);
 }
 
 /* Computes an element's style: by the host, or for a frame's document by its own cascade (ENOENT when neither can). */

@@ -248,6 +248,8 @@ adopt_tree(
 			for (index = 0; index < element->attribute_count; index++) {
 				if (element->attributes[index].attr != NULL)
 					element->attributes[index].attr->node.document = target;
+				if (element->attributes[index].ns == DOM_NS_NONE && vm_string_equal_ascii(element->attributes[index].name, "form"))
+					target->form_named_seen = 1;
 			}
 		}
 	}

@@ -27,6 +27,7 @@
 #include "shell/internal.h"
 
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -79,6 +80,7 @@ shell_present_open(
 	const char *names[PRESENT_EXTENSIONS_MAX];
 	uint32_t extension_count;
 	uint32_t name_count;
+	const char *asked;
 	VkResult error;
 	int failed;
 	int status;
@@ -86,6 +88,11 @@ shell_present_open(
 	/* Nothing is owned yet. */
 	memset(present, 0, sizeof(*present));
 	present_fail_parse(present);
+
+	/* The measuring of each frame's wait, when asked for. */
+	asked = getenv("BROWSER_GPU_PROFILE");
+	if (asked != NULL && asked[0] != '\0')
+		present->profile = 1;
 
 	/* The instance, with the surface extensions the window needs. */
 	failed = kl_window_vulkan_extensions(&extensions, &extension_count);
@@ -311,6 +318,8 @@ shell_present_frame(
 	VkFence fence;
 	uint32_t image;
 	VkResult error;
+	double drawn;
+	int scrolled;
 	int wanted;
 	int slot;
 	int status;
@@ -366,6 +375,12 @@ shell_present_frame(
 		return VK_ERROR_INITIALIZATION_FAILED;
 	}
 
+	/* Whether this drawing's scroll differs from the one of the frame submitted last. */
+	drawn = browser_view_drawn_scroll_y(view);
+	scrolled = 0;
+	if (present->has_drawn && drawn != present->drawn_y)
+		scrolled = 1;
+
 	/* The video under the window, placed before the present whose commit shows the hole it fills; a fence tells when that commit was sent. */
 	slot = -1;
 	if (video != NULL) {
@@ -418,6 +433,12 @@ shell_present_frame(
 	present->in_flight = 1;
 	present->acquire_stale = 0;
 
+	/* What the wait for it is counted by. */
+	present->has_drawn = 1;
+	present->drawn_y = drawn;
+	present->flight_scrolled = scrolled;
+	present->submit_us = kl_clock_us();
+
 	/* Presents the image to the window. */
 	memset(&info, 0, sizeof(info));
 	info.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
@@ -444,6 +465,9 @@ shell_present_frame(
 		shell_video_gpu_sent(video, slot, error == VK_SUCCESS || error == VK_SUBOPTIMAL_KHR);
 	if (error != VK_SUCCESS && error != VK_SUBOPTIMAL_KHR)
 		return error;
+
+	/* The whole image, four bytes a pixel, is what the present copies. */
+	present->copy_bytes += (uint64_t)present->extent.width * (uint64_t)present->extent.height * 4U;
 
 	/* Succeeded: the frame is in the window. */
 	return VK_SUCCESS;
@@ -890,6 +914,8 @@ present_wait(
 	struct shell_present *present)
 {
 	uint64_t begin;
+	uint64_t waited;
+	uint64_t since;
 	VkResult error;
 
 	/* No frame runs. */
@@ -900,9 +926,26 @@ present_wait(
 	present->operation = "vkWaitForFences";
 	begin = kl_clock_us();
 	error = vkWaitForFences(present->device, 1U, &present->fence, VK_TRUE, PRESENT_TIMEOUT);
-	present->fence_wait_us += kl_clock_us() - begin;
+	waited = kl_clock_us() - begin;
+	present->fence_wait_us += waited;
 	if (error != VK_SUCCESS)
 		return error;
+
+	/* The wait, apart for a frame that changed the scroll. */
+	if (present->flight_scrolled) {
+		present->fence_scroll_us += waited;
+		present->fence_scroll_count++;
+	} else {
+		present->fence_still_us += waited;
+		present->fence_still_count++;
+	}
+
+	/* A line for each wait when measuring, with how long after the submission it began (a wait of nothing means the frame finished within that). */
+	if (present->profile) {
+		since = begin - present->submit_us;
+		fprintf(stderr, "ZBROWSER FENCE scroll=%d us=%llu after_us=%llu\n", present->flight_scrolled,
+			(unsigned long long)waited, (unsigned long long)since);
+	}
 
 	/* Succeeded: the frame has finished. */
 	present->in_flight = 0;

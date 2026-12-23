@@ -13,16 +13,16 @@
  * polygon and polyline filled; the viewBox with preserveAspectRatio; nested
  * <svg> and <symbol> (through <use>) as viewports of their own (x, y, width,
  * height, viewBox, overflow clip); transform lists; fill, fill-opacity,
- * opacity, fill-rule and
- * display, from attributes and the style attribute, inherited through g;
- * linear and radial gradient fills and strokes (href templates, units,
- * transform, spread, stop-opacity).  The root element's fill, stroke and color
- * come from the page's CSS (which also reads the root's attributes), and
- * currentColor is the element's color.  Clip paths are drawn; masks and
- * filters are not.  The style sheets' rules reach the svg's descendants (their
- * color, fill, stroke, opacity, display, font-size, font-weight and a gradient
- * stop's color and opacity); an element drawn for a <use> is styled as the
- * use's copy of it.
+ * opacity, fill-rule, stroke (its joins and caps, and in an image with no
+ * sheet and no animation of its own its dashes) and display, from attributes
+ * and the style attribute, inherited through g; linear and radial gradient
+ * fills and strokes (href templates, units, transform, spread, stop-opacity).
+ * The root element's fill, stroke and color come from the page's CSS (which
+ * also reads the root's attributes), and currentColor is the element's color.
+ * Clip paths are drawn; masks and filters are not.  The style sheets' rules
+ * reach the svg's descendants (their color, fill, stroke, opacity, display,
+ * font-size, font-weight and a gradient stop's color and opacity); an element
+ * drawn for a <use> is styled as the use's copy of it.
  *
  * <text> draws its characters (and those of its <tspan> and <a> children) as
  * the outlines of the page's fonts' glyphs, filled and stroked as a shape is:
@@ -57,6 +57,7 @@
 #include "base/stats.h"
 #include "page/page.h"
 #include "svg/svg-conditions.h"
+#include "vector/vec-stroke.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -69,6 +70,13 @@
 
 /* The largest side of the bitmap, in pixels (a larger viewBox is scaled down). */
 #define SVG_SIDE_MAX		512
+
+/*
+ * The longest side, and the most pixels, of the bitmap of a picture drawn at the size it is shown at: one shown larger
+ * is drawn smaller, keeping its ratio, and stretched where it is shown.  Drawing takes sixteen bytes a pixel, the bitmap four.
+ */
+#define SVG_SHOWN_SIDE_MAX	16384.0f
+#define SVG_SHOWN_PIXELS_MAX	(2.0f * 1024.0f * 1024.0f)
 
 /* The size of an svg without width, height and viewBox (CSS's default object size). */
 #define SVG_DEFAULT_WIDTH	300.0f
@@ -104,8 +112,17 @@
 /* The most pixels of layers one picture allocates, summed over all of them. */
 #define SVG_LAYER_PIXELS_MAX	(1UL << 28)
 
+/* The most layers let go that are kept, clean, for the next ones (a clip takes two at a time). */
+#define SVG_SPARES		2
+
+/* The most edges a sub-scanline reaches that are put in order one by one; more are sorted. */
+#define SVG_CROSSINGS_SORTED	16U
+
 /* The most opacity layers drawn at once; a deeper one fades its paints instead. */
 #define SVG_FADE_DEPTH		4
+
+/* The most lengths of a stroke-dasharray kept. */
+#define SVG_DASHES_MAX		VEC_DASHES_MAX
 
 /* The longest paint server id kept (the text of its url() after the #; a space stands for a reference with no id). */
 #define SVG_REF_MAX		64
@@ -163,6 +180,10 @@ struct svg_style {
 	/* The join at a corner (0 miter, 1 round, 2 bevel) and the miter limit. */
 	int stroke_join;
 	float stroke_miterlimit;
+	/* The dashes and gaps in turn (none: solid), in user units, and how far into them the stroke starts. */
+	float dashes[SVG_DASHES_MAX];
+	unsigned dash_count;
+	float dash_offset;
 	/* The color currentColor stands for, and whether the fill and the stroke are it. */
 	uint32_t color;
 	int fill_current;
@@ -270,6 +291,12 @@ struct svg_run {
 	unsigned long layer_pixels;
 	/* The opacity layers being drawn. */
 	int fades;
+	/* Whether strokes are drawn in their dashes (svg_image_dashed); else they are solid. */
+	int dashed;
+	/* The pixels (all transparent) and the coverage rows of layers let go: the layers of a picture are all of its size. */
+	float *spare_pixels[SVG_SPARES];
+	float *spare_coverage[SVG_SPARES];
+	int spare_count;
 	/* What styles the SVG elements: the page's engine, the root's own style and the root (all NULL when the picture has none). */
 	struct css_engine *css;
 	const struct css_style *root_style;
@@ -323,9 +350,11 @@ struct svg_canvas {
 	float *coverage;
 	int width;
 	int height;
-	/* The rows drawn on so far, [top, bottom); none when top >= bottom. */
+	/* The rows and columns drawn on so far, [top, bottom) by [left, right); none when top >= bottom. */
 	int top;
 	int bottom;
+	int left;
+	int right;
 	struct svg_run *run;
 	/* Where the drawing goes (svg_sink_cpu, or svg_sink_record). */
 	const struct svg_sink *sink;
@@ -339,11 +368,12 @@ struct svg_frame {
 	int pixel_width;
 	int pixel_height;
 	struct svg_matrix matrix;
-	/* What the bitmap tells of its size (img_bitmap's no_ratio, has_natural, natural_width, natural_height). */
+	/* What the bitmap tells of its size (img_bitmap's no_ratio, has_natural, natural_width, natural_height, view_ratio). */
 	int no_size;
 	int natural_set;
 	int natural_width;
 	int natural_height;
+	float view_ratio;
 	/* The viewport percentage lengths are of (svg_view_width, svg_view_height while it is drawn). */
 	float view_width;
 	float view_height;
@@ -431,6 +461,12 @@ struct svg_edge {
 	int direction;
 };
 
+/* An edge the sub-scanline crosses, and where. */
+struct svg_crossing {
+	float x;
+	const struct svg_edge *edge;
+};
+
 /* A named color. */
 struct svg_color {
 	const char *name;
@@ -453,6 +489,7 @@ static int svg_same_name(const struct vm_string *string, const char *name);
 static int svg_number(const char **cursor, float *value);
 static int svg_lone_number(const char **cursor, float *value);
 static int svg_side(float side);
+static float svg_shown_shrink(float width, float height);
 static void svg_skip(const char **cursor);
 static float svg_length(const char *text, float font_size, int *valid);
 static int svg_unit_size(const char **cursor, float font_size, float *size);
@@ -500,10 +537,15 @@ static uint64_t svg_hash_markup(uint64_t hash, const struct dom_node *node, int 
 static int svg_value_references(const struct vm_string *value, int reference);
 static int svg_references_below(const struct dom_node *node, int depth);
 static int svg_references_of(const struct dom_element *element);
-static int svg_stroke(struct svg_canvas *canvas, const struct svg_shape *shape, const struct svg_matrix *matrix, const struct svg_style *style, uint32_t color, float alpha, const struct svg_source *source);
-static void svg_composite_row(struct svg_canvas *canvas, int row, uint32_t color, float alpha, const struct svg_source *source);
+static void svg_dashes_parse(struct svg_style *style, const char *value);
+static int svg_dash_length(const struct svg_style *style, const char **cursor, float *length);
+static int svg_stroke_dashed(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_shape *shape, const struct svg_matrix *matrix, const struct svg_style *style, uint32_t color, float alpha, const struct svg_source *source, int *drawn);
+static int svg_stroke(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_shape *shape, const struct svg_matrix *matrix, const struct svg_style *style, uint32_t color, float alpha, const struct svg_source *source);
+static void svg_composite_row(struct svg_canvas *canvas, int row, int left, int right, uint32_t color, float alpha, const struct svg_source *source);
 static struct dom_element *svg_find_root(struct dom_node *node, int depth);
-static int svg_image_render(struct page *page, struct dom_element *svg, struct img_bitmap *bitmap, int width, int height);
+static int svg_image_dashed(const struct dom_node *root);
+static int svg_comment_names_sheet(const struct dom_character_data *comment);
+static int svg_image_render(struct page *page, struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, int dashed);
 static int svg_image_sheets(struct page *page, struct dom_node *node, struct css_engine **engine, int depth);
 static const struct dom_element *svg_find_id(const struct dom_node *node, const char *id, int depth);
 static enum svg_server svg_gradient_resolve(struct svg_run *run, const struct dom_element *root, const char *ref, uint32_t current_color, const float bbox[4], const struct svg_matrix *matrix, struct svg_gradient *gradient, struct svg_matrix *inverse, uint32_t *solid);
@@ -523,19 +565,21 @@ static int svg_cpu_join(struct svg_canvas *canvas, const struct svg_canvas *laye
 static int svg_cpu_apart(struct svg_canvas *canvas, const struct svg_canvas *model);
 static void svg_cpu_drop(struct svg_canvas *layer);
 static int svg_cpu_fill(struct svg_canvas *canvas, const struct svg_shape *shape, uint32_t color, float alpha, enum svg_rule rule, const struct svg_source *source);
-static void svg_cpu_row(void *context, int row, const float *coverage);
+static void svg_cpu_row(void *context, int row, int left, int right, const float *coverage);
 static int svg_record_fill(struct svg_canvas *canvas, const struct svg_shape *shape, uint32_t color, float alpha, enum svg_rule rule, const struct svg_source *source);
 static int svg_record_apart(struct svg_canvas *layer, const struct svg_canvas *model);
 static int svg_record_join(struct svg_canvas *canvas, const struct svg_canvas *layer, const struct svg_canvas *mask, float opacity);
 static void svg_record_drop(struct svg_canvas *layer);
 static void svg_style_start(const struct dom_element *svg, const struct page_svg_paint *paint, int stretch, struct svg_run *run, struct svg_style *style);
-static void svg_coverage_row(void *context, int row, const float *coverage);
-static int svg_scan(int width, int height, float *coverage, const struct svg_shape *shape, enum svg_rule rule, void (*emit)(void *context, int row, const float *coverage), void *context);
-static int svg_size(const struct dom_element *svg, int out_width, int out_height, int stretch, const struct page_svg_paint *paint, struct svg_frame *frame);
+static void svg_coverage_row(void *context, int row, int left, int right, const float *coverage);
+static int svg_scan(int width, int height, float *coverage, const struct svg_shape *shape, enum svg_rule rule, void (*emit)(void *context, int row, int left, int right, const float *coverage), void *context);
+static int svg_edge_order(const void *a, const void *b);
+static int svg_crossing_order(const void *a, const void *b);
+static int svg_size(const struct dom_element *svg, int out_width, int out_height, int stretch, int bounded, const struct page_svg_paint *paint, struct svg_frame *frame);
 static int svg_visit(struct svg_run *run);
 static int svg_layers_allowed(const struct svg_canvas *canvas, int count);
 static int svg_use_circular(const struct svg_run *run, const struct dom_element *use, const struct dom_element *target);
-static int svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int out_width, int out_height, int stretch, const struct page_svg_paint *paint, struct text_system *text, struct svg_run *hit);
+static int svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int out_width, int out_height, int stretch, int dashed, const struct page_svg_paint *paint, struct text_system *text, struct svg_run *hit);
 static int svg_never_drawn(const struct dom_element *element);
 static int svg_draws_nothing(const struct dom_element *svg);
 static int svg_draw_text(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
@@ -574,7 +618,7 @@ page_svg_render(
 	int out_height,
 	const struct page_svg_paint *paint)
 {
-	return svg_render(svg, bitmap, out_width, out_height, 0, paint, paint != NULL ? paint->text : NULL, NULL);
+	return svg_render(svg, bitmap, out_width, out_height, 0, 0, paint, paint != NULL ? paint->text : NULL, NULL);
 }
 
 /*
@@ -605,7 +649,7 @@ page_svg_measure_at(
 	struct svg_frame frame;
 	int error;
 
-	error = svg_size(svg, out_width, out_height, 0, paint, &frame);
+	error = svg_size(svg, out_width, out_height, 0, 1, paint, &frame);
 	if (error != 0)
 		return error;
 	memset(bitmap, 0, sizeof(*bitmap));
@@ -616,7 +660,41 @@ page_svg_measure_at(
 	bitmap->has_natural = frame.natural_set;
 	bitmap->natural_width = frame.natural_width;
 	bitmap->natural_height = frame.natural_height;
+	bitmap->view_ratio = frame.view_ratio;
 	return 0;
+}
+
+/*
+ * Brings the size a vector picture is shown at within the bounds of a drawing's bitmap.
+ *
+ * The ratio of the sides is kept, but for the rounding to whole pixels.
+ *
+ * Returns 1 when the size was larger than the bounds, else 0 (it is left as it was).
+ */
+int
+page_svg_shown_size(
+	int *width,
+	int *height)
+{
+	float shrink;
+
+	/* Leaves a size within the bounds as it is. */
+	shrink = svg_shown_shrink((float)*width, (float)*height);
+	if (shrink >= 1.0f)
+		return 0;
+
+	/* Rounds the sides down, so that the size is within the bounds itself. */
+	*width = (int)((float)*width * shrink);
+	*height = (int)((float)*height * shrink);
+
+	/* Keeps a pixel of a side that is short beside the other. */
+	if (*width < 1)
+		*width = 1;
+	if (*height < 1)
+		*height = 1;
+
+	/* Reports that the size was brought down. */
+	return 1;
 }
 
 /* Tells whether an inline svg's picture is transparent at every size: 1 when none of its children is drawn, else 0. */
@@ -650,7 +728,7 @@ page_svg_hit(
 	hit.hit_mode = 1;
 	hit.hit_x = x;
 	hit.hit_y = y;
-	if (svg_render(svg, NULL, width, height, 0, paint, paint != NULL ? paint->text : NULL, &hit) != 0)
+	if (svg_render(svg, NULL, width, height, 0, 0, paint, paint != NULL ? paint->text : NULL, &hit) != 0)
 		return NULL;
 	return hit.hit;
 }
@@ -659,6 +737,8 @@ page_svg_hit(
  * Works out an svg's size and its transform from the viewBox to the bitmap:
  * out_width and out_height (not 0) are the size it is shown at, or the
  * attributes' and the viewBox's give it (page_svg_render, svg_render).
+ * bounded is for a bitmap: one shown larger than a bitmap may be is drawn
+ * smaller (svg_shown_shrink); a hit test and a recording have no pixels.
  *
  * Returns 0, or EINVAL for an svg with no area.
  */
@@ -668,6 +748,7 @@ svg_size(
 	int out_width,
 	int out_height,
 	int stretch,
+	int bounded,
 	const struct page_svg_paint *paint,
 	struct svg_frame *frame)
 {
@@ -684,6 +765,10 @@ svg_size(
 	float shift_x;
 	float shift_y;
 	float shrink;
+	float fit_width;
+	float fit_height;
+	float ratio_x;
+	float ratio_y;
 	float natural_x;
 	float natural_y;
 	float stretch_x;
@@ -816,19 +901,45 @@ svg_size(
 		shrink = (float)SVG_SIDE_MAX / width;
 	if (out_width <= 0 && height * shrink > (float)SVG_SIDE_MAX)
 		shrink = (float)SVG_SIDE_MAX / height;
+	if (bounded && out_width > 0 && out_height > 0)
+		shrink = svg_shown_shrink(width, height);
 
 	/* A picture its attributes size, drawn smaller than that, keeps that size as its natural one (a sprite's offsets are in it). */
-	if (shrink < 1.0f && !natural_set && has_width && has_height) {
+	if (out_width <= 0 && shrink < 1.0f && !natural_set && has_width && has_height) {
 		natural_set = 1;
 		natural_width = svg_side(width);
 		natural_height = svg_side(height);
 	}
+	fit_width = width;
+	fit_height = height;
 	width *= shrink;
 	height *= shrink;
 	pixel_width = svg_side(width);
 	pixel_height = svg_side(height);
 	if (pixel_width < 1 || pixel_height < 1)
 		return EINVAL;
+
+	/*
+	 * One shown larger than its bitmap is laid out at the size shown, and each
+	 * side of that is scaled to the bitmap's whole pixels: fitted to the bitmap
+	 * itself, whose ratio the rounding moved, it would leave gaps at the edges
+	 * that the stretching widens.  Any other is laid out in its bitmap.
+	 */
+	if (out_width > 0 && shrink < 1.0f) {
+		ratio_x = (float)pixel_width / fit_width;
+		ratio_y = (float)pixel_height / fit_height;
+		width = (float)pixel_width;
+		height = (float)pixel_height;
+		scale_x = ratio_x * stretch_x * zoom;
+		scale_y = ratio_y * stretch_y * zoom;
+	} else {
+		fit_width = (float)pixel_width;
+		fit_height = (float)pixel_height;
+		ratio_x = 1.0f;
+		ratio_y = 1.0f;
+		scale_x = shrink * stretch_x * zoom;
+		scale_y = shrink * stretch_y * zoom;
+	}
 
 	/* The transform from the viewBox to the bitmap, by preserveAspectRatio. */
 	matrix.a = 1.0f;
@@ -837,8 +948,6 @@ svg_size(
 	matrix.d = 1.0f;
 	matrix.e = 0.0f;
 	matrix.f = 0.0f;
-	scale_x = shrink * stretch_x * zoom;
-	scale_y = shrink * stretch_y * zoom;
 	shift_x = 0.0f;
 	shift_y = 0.0f;
 	if (have_view) {
@@ -846,11 +955,11 @@ svg_size(
 		struct svg_matrix fit;
 
 		svg_aspect_read(svg, &aspect);
-		svg_view_box_matrix(box, (float)pixel_width, (float)pixel_height, &aspect, &fit);
-		scale_x = fit.a;
-		scale_y = fit.d;
-		shift_x = fit.e;
-		shift_y = fit.f;
+		svg_view_box_matrix(box, fit_width, fit_height, &aspect, &fit);
+		scale_x = fit.a * ratio_x;
+		scale_y = fit.d * ratio_y;
+		shift_x = fit.e * ratio_x;
+		shift_y = fit.f * ratio_y;
 	}
 	frame->view_width = have_view ? view_width : width / scale_x;
 	frame->view_height = have_view ? view_height : height / scale_y;
@@ -865,6 +974,7 @@ svg_size(
 	frame->natural_set = natural_set;
 	frame->natural_width = natural_width;
 	frame->natural_height = natural_height;
+	frame->view_ratio = have_view && !has_width && !has_height ? view_width / view_height : 0.0f;
 	return 0;
 }
 
@@ -907,6 +1017,8 @@ svg_style_start(
 	style->stroke_cap = 0;
 	style->stroke_join = 0;
 	style->stroke_miterlimit = 4.0f;
+	style->dash_count = 0;
+	style->dash_offset = 0.0f;
 	style->color = 0xff000000U;
 	style->fill_current = 0;
 	style->stroke_current = 0;
@@ -957,6 +1069,7 @@ svg_style_start(
 /*
  * Draws an svg into a bitmap (page_svg_render), or with a hit test's run finds what is drawn at its point (page_svg_hit).
  * Drawn at another size with stretch, a picture with no viewBox is stretched from its own size, as an image is.
+ * dashed is whether its strokes are drawn in their dashes (svg_image_dashed).
  */
 static int
 svg_render(
@@ -965,6 +1078,7 @@ svg_render(
 	int out_width,
 	int out_height,
 	int stretch,
+	int dashed,
 	const struct page_svg_paint *paint,
 	struct text_system *text_system,
 	struct svg_run *hit)
@@ -987,7 +1101,7 @@ svg_render(
 	float root_opacity;
 
 	/* The size and the transform. */
-	error = svg_size(svg, out_width, out_height, stretch, paint, &frame);
+	error = svg_size(svg, out_width, out_height, stretch, hit == NULL, paint, &frame);
 	if (error != 0)
 		return error;
 	pixel_width = frame.pixel_width;
@@ -1010,6 +1124,7 @@ svg_render(
 		bitmap->has_natural = natural_set;
 		bitmap->natural_width = natural_width;
 		bitmap->natural_height = natural_height;
+		bitmap->view_ratio = frame.view_ratio;
 		return 0;
 	}
 
@@ -1018,11 +1133,14 @@ svg_render(
 	if (hit != NULL)
 		run = *hit;
 	run.text = text_system;
+	run.dashed = dashed;
 	canvas.run = &run;
 	canvas.width = pixel_width;
 	canvas.height = pixel_height;
 	canvas.top = pixel_height;
 	canvas.bottom = 0;
+	canvas.left = pixel_width;
+	canvas.right = 0;
 	canvas.pixels = NULL;
 	canvas.coverage = NULL;
 	canvas.sink = &svg_sink_cpu;
@@ -1046,6 +1164,11 @@ svg_render(
 	error = root_opacity > 0.0f || hit != NULL ? svg_walk(&canvas, &svg->node, &matrix, &style, 0) : 0;
 	free(run.scratch);
 	run.scratch = NULL;
+	while (run.spare_count > 0) {
+		run.spare_count--;
+		free(run.spare_pixels[run.spare_count]);
+		free(run.spare_coverage[run.spare_count]);
+	}
 	if (hit != NULL) {
 		hit->hit = run.hit;
 		return error;
@@ -1068,9 +1191,10 @@ svg_render(
 	bitmap->has_natural = natural_set;
 	bitmap->natural_width = natural_width;
 	bitmap->natural_height = natural_height;
-	/* Only the rows drawn on: the others stay as the new bitmap is, transparent. */
+	bitmap->view_ratio = frame.view_ratio;
+	/* Only the rows and columns drawn on: the others stay as the new bitmap is, transparent. */
 	for (row = canvas.top; row < canvas.bottom; row++) {
-		for (column = 0; column < pixel_width; column++) {
+		for (column = canvas.left; column < canvas.right; column++) {
 			float *pixel;
 			float alpha;
 			uint32_t red;
@@ -1474,7 +1598,7 @@ svg_paint_shape(
 			}
 		}
 		if (alpha > 0.0f)
-			error = svg_stroke(canvas, shape, matrix, style, color, alpha, use);
+			error = svg_stroke(canvas, element, shape, matrix, style, color, alpha, use);
 	}
 
 	/* A hit test notes the shape that covers its point, or the outermost <use> it is drawn for. */
@@ -2896,6 +3020,29 @@ svg_number(
 	return 1;
 }
 
+/* What a picture's sides are scaled by to be drawn within the bounds of a bitmap (1: they are within them). */
+static float
+svg_shown_shrink(
+	float width,
+	float height)
+{
+	float shrink;
+
+	/* Brings the longer side within the bound of a side. */
+	shrink = 1.0f;
+	if (width > SVG_SHOWN_SIDE_MAX)
+		shrink = SVG_SHOWN_SIDE_MAX / width;
+	if (height * shrink > SVG_SHOWN_SIDE_MAX)
+		shrink = SVG_SHOWN_SIDE_MAX / height;
+
+	/* Brings the pixels in all within theirs. */
+	if (width * shrink * (height * shrink) > SVG_SHOWN_PIXELS_MAX)
+		shrink = sqrtf(SVG_SHOWN_PIXELS_MAX / width / height);
+
+	/* Succeeded: the scale both bounds hold at. */
+	return shrink;
+}
+
 /* A side in whole pixels: 0 for one not above zero or not a number, the largest int for one an int cannot hold. */
 static int
 svg_side(
@@ -3307,6 +3454,12 @@ svg_style_apply(
 		cursor = value;
 		if (svg_number(&cursor, &number) && number >= 1.0f)
 			style->stroke_miterlimit = number;
+	} else if (strcmp(name, "stroke-dasharray") == 0) {
+		svg_dashes_parse(style, value);
+	} else if (strcmp(name, "stroke-dashoffset") == 0) {
+		cursor = value;
+		if (svg_dash_length(style, &cursor, &number))
+			style->dash_offset = number;
 	} else if (strcmp(name, "color") == 0) {
 		if (svg_parse_color(value, &color, &none, &current) && !none && !current)
 			style->color = color;
@@ -3355,6 +3508,95 @@ svg_style_apply(
 		else if (strncmp(value, "hidden", 6) == 0 || strncmp(value, "collapse", 8) == 0)
 			style->invisible = 1;
 	}
+}
+
+/* Reads one length of a dash pattern: a number with a unit, or a percentage (of the viewport's normalized diagonal); 0 when there is none. */
+static int
+svg_dash_length(
+	const struct svg_style *style,
+	const char **cursor,
+	float *length)
+{
+	float number;
+	float size;
+	int parsed;
+
+	/* Reads the number. */
+	parsed = svg_number(cursor, &number);
+	if (!parsed)
+		return 0;
+
+	/* Reads the size of its unit, a hundredth of the diagonal for a percentage. */
+	if (**cursor == '%') {
+		(*cursor)++;
+		size = sqrtf((svg_view_width * svg_view_width + svg_view_height * svg_view_height) / 2.0f) / 100.0f;
+	} else {
+		parsed = svg_unit_size(cursor, style->font_size, &size);
+		if (!parsed)
+			return 0;
+	}
+
+	/* Refuses a length a float does not hold. */
+	number *= size;
+	if (!isfinite(number))
+		return 0;
+
+	/* Succeeded: the length in user units. */
+	*length = number;
+	return 1;
+}
+
+/* Takes a stroke-dasharray: none, or lengths separated by commas and spaces.  One that does not parse, or has a negative length, changes nothing. */
+static void
+svg_dashes_parse(
+	struct svg_style *style,
+	const char *value)
+{
+	float dashes[SVG_DASHES_MAX];
+	const char *cursor;
+	float length;
+	unsigned count;
+	int differs;
+	int parsed;
+
+	/* Takes the keywords of a solid stroke (the initial value is none). */
+	cursor = value;
+	svg_skip(&cursor);
+	differs = strncmp(cursor, "none", 4);
+	if (differs != 0)
+		differs = strncmp(cursor, "initial", 7);
+	if (differs == 0) {
+		style->dash_count = 0;
+		return;
+	}
+
+	/* Reads the lengths, up to the end or an !important. */
+	count = 0;
+	while (*cursor != '\0' && *cursor != '!') {
+		parsed = svg_dash_length(style, &cursor, &length);
+		if (!parsed)
+			return;
+
+		/* Refuses the whole list for a negative length. */
+		if (length < 0.0f)
+			return;
+
+		/* Keeps the length, but for the ones past the most kept. */
+		if (count < SVG_DASHES_MAX) {
+			dashes[count] = length;
+			count++;
+		}
+
+		svg_skip(&cursor);
+	}
+
+	/* Leaves the dashes there were for an empty list. */
+	if (count == 0U)
+		return;
+
+	/* Puts the list in the style. */
+	memcpy(style->dashes, dashes, count * sizeof(dashes[0]));
+	style->dash_count = count;
 }
 
 /*
@@ -3479,7 +3721,7 @@ svg_style_read(
 {
 	/* font-size first: the element's own em lengths (stroke-width's) are of it. */
 	static const char *names[] = { "font-size", "fill", "fill-opacity", "opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap",
-	    "stroke-linejoin", "stroke-miterlimit", "color",
+	    "stroke-linejoin", "stroke-miterlimit", "stroke-dasharray", "stroke-dashoffset", "color",
 	    "font-weight", "font-family", "text-anchor", "dominant-baseline", "alignment-baseline", "visibility" };
 	struct wb_buffer buffer;
 	char declarations[1024];
@@ -3871,13 +4113,16 @@ svg_shape_rect(
 		return error;
 	}
 
-	/* Four quarter ellipses, from the top right clockwise. */
+	/* From the left end of the top side (where its dashes start), four quarter ellipses from the top right clockwise. */
+	error = svg_shape_point(shape, matrix, x + rx, y, SVG_POINT_BEGIN | SVG_POINT_SMOOTH);
+	if (error != 0)
+		return error;
 	for (corner = 0; corner < 4; corner++) {
 		corner_x = (corner == 0 || corner == 1) ? x + width - rx : x + rx;
 		corner_y = (corner == 0 || corner == 3) ? y + ry : y + height - ry;
 		for (step = 0; step <= SVG_CURVE_STEPS; step++) {
 			angle = ((double)corner * 90.0 - 90.0 + 90.0 * (double)step / (double)SVG_CURVE_STEPS) * 3.14159265358979 / 180.0;
-			error = svg_shape_point(shape, matrix, corner_x + rx * (float)cos(angle), corner_y + ry * (float)sin(angle), (corner == 0 && step == 0 ? SVG_POINT_BEGIN : 0) | SVG_POINT_SMOOTH);
+			error = svg_shape_point(shape, matrix, corner_x + rx * (float)cos(angle), corner_y + ry * (float)sin(angle), SVG_POINT_SMOOTH);
 			if (error != 0)
 				return error;
 		}
@@ -4270,20 +4515,81 @@ static void
 svg_cpu_row(
 	void *context,
 	int row,
+	int left,
+	int right,
 	const float *coverage)
 {
 	struct svg_row_context *fill;
 
 	(void)coverage;
 	fill = context;
-	svg_composite_row(fill->canvas, row, fill->color, fill->alpha, fill->source);
-	wb_stats_add(WB_STAT_SVG_RASTER_PIXELS, fill->canvas->width);
+	svg_composite_row(fill->canvas, row, left, right, fill->color, fill->alpha, fill->source);
+	wb_stats_add(WB_STAT_SVG_RASTER_PIXELS, right - left);
+}
+
+/* Orders two edges by their upper ends (qsort). */
+static int
+svg_edge_order(
+	const void *a,
+	const void *b)
+{
+	const struct svg_edge *first;
+	const struct svg_edge *second;
+
+	first = a;
+	second = b;
+
+	/* The one that starts higher comes first. */
+	if (first->y0 < second->y0)
+		return -1;
+	if (first->y0 > second->y0)
+		return 1;
+
+	/* Edges that start at the same height are in any order. */
+	return 0;
+}
+
+/*
+ * Orders two crossings by where they are (qsort): one that is not a number,
+ * as an edge's slope that overflowed gives, comes after every number, so that
+ * the order is a total one.
+ */
+static int
+svg_crossing_order(
+	const void *a,
+	const void *b)
+{
+	const struct svg_crossing *first;
+	const struct svg_crossing *second;
+	int first_unknown;
+	int second_unknown;
+
+	first = a;
+	second = b;
+
+	/* Puts what is not a number last. */
+	first_unknown = isnan(first->x) ? 1 : 0;
+	second_unknown = isnan(second->x) ? 1 : 0;
+	if (first_unknown != second_unknown)
+		return first_unknown - second_unknown;
+	if (first_unknown)
+		return 0;
+
+	/* The one further left comes first. */
+	if (first->x < second->x)
+		return -1;
+	if (first->x > second->x)
+		return 1;
+
+	/* Crossings at the same place are in any order. */
+	return 0;
 }
 
 /*
  * Scans a shape (all subpaths together) into rows of coverage of a canvas of
  * width by height pixels: for each row the shape touches, coverage (width + 2
- * floats) holds the row's coverage, and emit is called with it.
+ * floats) holds the row's coverage, and emit is called with it and the columns
+ * [left, right) the shape can cover (coverage outside them is not written).
  *
  * Returns 0, or ENOMEM.
  */
@@ -4294,13 +4600,15 @@ svg_scan(
 	float *coverage,
 	const struct svg_shape *shape,
 	enum svg_rule rule,
-	void (*emit)(void *context, int row, const float *coverage),
+	void (*emit)(void *context, int row, int left, int right, const float *coverage),
 	void *context)
 {
 	struct svg_edge *edges;
-	float *crossings_x;
-	int *crossings_direction;
+	const struct svg_edge *edge;
+	struct svg_crossing *crossings;
+	struct svg_crossing swap;
 	size_t edge_count;
+	size_t edge_next;
 	size_t cross_count;
 	size_t index;
 	size_t inner;
@@ -4308,6 +4616,7 @@ svg_scan(
 	size_t last;
 	size_t next;
 	size_t point;
+	size_t kept;
 	float top;
 	float bottom;
 	float x_min;
@@ -4315,11 +4624,10 @@ svg_scan(
 	float y_min;
 	float y_max;
 	float scan_y;
-	float x;
 	float start;
 	float end;
-	float swap_x;
-	int swap_direction;
+	int left;
+	int right;
 	int row;
 	int row_first;
 	int row_last;
@@ -4352,12 +4660,10 @@ svg_scan(
 
 	/* The edges: every subpath is closed, horizontal edges dropped, the upper end first. */
 	edges = malloc(shape->count * sizeof(*edges));
-	crossings_x = malloc(shape->count * sizeof(float));
-	crossings_direction = malloc(shape->count * sizeof(int));
-	if (edges == NULL || crossings_x == NULL || crossings_direction == NULL) {
+	crossings = malloc(shape->count * sizeof(*crossings));
+	if (edges == NULL || crossings == NULL) {
 		free(edges);
-		free(crossings_x);
-		free(crossings_direction);
+		free(crossings);
 		return ENOMEM;
 	}
 	edge_count = 0;
@@ -4409,49 +4715,78 @@ svg_scan(
 		bottom = (float)height;
 	row_first = (int)floorf(top);
 	row_last = (int)ceilf(bottom);
+
+	/* The columns it can cover, likewise, and one more on each side for what rounding moves a crossing by. */
+	if (x_min >= (float)width || x_max <= 0.0f)
+		row_last = row_first;
+	left = 0;
+	if (x_min > 1.0f && x_min < (float)width)
+		left = (int)floorf(x_min) - 1;
+	right = width;
+	if (x_max > 0.0f && x_max < (float)width - 1.0f)
+		right = (int)ceilf(x_max) + 1;
+
+	/* The edges by their upper ends: those the scan has reached and not yet passed are in crossings, by x. */
+	qsort(edges, edge_count, sizeof(*edges), svg_edge_order);
+	edge_next = 0;
+	cross_count = 0;
 	for (row = row_first; row < row_last; row++) {
 		touched = 0;
-		memset(coverage, 0, ((size_t)width + 2U) * sizeof(float));
+		memset(coverage + left, 0, ((size_t)(right - left) + 2U) * sizeof(float));
 		for (sub = 0; sub < SVG_SUBLINES; sub++) {
 			scan_y = (float)row + ((float)sub + 0.5f) / (float)SVG_SUBLINES;
 
-			/* The edges the sub-scanline crosses, by x. */
-			cross_count = 0;
-			for (index = 0; index < edge_count; index++) {
-				if (scan_y < edges[index].y0 || scan_y >= edges[index].y1)
-					continue;
-				x = edges[index].x0 + (scan_y - edges[index].y0) * (edges[index].x1 - edges[index].x0) / (edges[index].y1 - edges[index].y0);
-				crossings_x[cross_count] = x;
-				crossings_direction[cross_count] = edges[index].direction;
-				cross_count++;
+			/* The edges the sub-scanline crosses: the last one's it has not passed, and those it reaches. */
+			kept = 0;
+			for (index = 0; index < cross_count; index++) {
+				if (scan_y < crossings[index].edge->y1) {
+					crossings[kept].edge = crossings[index].edge;
+					kept++;
+				}
 			}
+			cross_count = kept;
+			for (; edge_next < edge_count && edges[edge_next].y0 <= scan_y; edge_next++) {
+				if (scan_y < edges[edge_next].y1) {
+					crossings[cross_count].edge = &edges[edge_next];
+					cross_count++;
+				}
+			}
+
+			/* Where it crosses them, by x (nearly in order already, from the last sub-scanline). */
+			for (index = 0; index < cross_count; index++) {
+				edge = crossings[index].edge;
+				crossings[index].x = edge->x0 + (scan_y - edge->y0) * (edge->x1 - edge->x0) / (edge->y1 - edge->y0);
+			}
+
+			/* Many edges reached at once (the dashes of a level line) can be in any order, which the pass below is slow for. */
+			if (cross_count - kept > SVG_CROSSINGS_SORTED)
+				qsort(crossings, cross_count, sizeof(*crossings), svg_crossing_order);
+
+			/* Puts the few that are out of order in their places. */
 			for (index = 1; index < cross_count; index++) {
-				for (inner = index; inner > 0U && crossings_x[inner - 1U] > crossings_x[inner]; inner--) {
-					swap_x = crossings_x[inner];
-					crossings_x[inner] = crossings_x[inner - 1U];
-					crossings_x[inner - 1U] = swap_x;
-					swap_direction = crossings_direction[inner];
-					crossings_direction[inner] = crossings_direction[inner - 1U];
-					crossings_direction[inner - 1U] = swap_direction;
+				for (inner = index; inner > 0U && crossings[inner - 1U].x > crossings[inner].x; inner--) {
+					swap = crossings[inner];
+					crossings[inner] = crossings[inner - 1U];
+					crossings[inner - 1U] = swap;
 				}
 			}
 
 			/* The spans inside, by the rule. */
 			winding = 0;
 			for (index = 0; index + 1U < cross_count; index++) {
-				winding += crossings_direction[index];
+				winding += crossings[index].edge->direction;
 				inside = rule == SVG_EVENODD ? ((index & 1U) == 0U) : (winding != 0);
 				if (!inside)
 					continue;
-				start = crossings_x[index];
-				end = crossings_x[index + 1U];
+				start = crossings[index].x;
+				end = crossings[index + 1U].x;
 				/* A crossing that is not a number (an edge's slope can overflow) gives no pixel. */
-				if (!(end > 0.0f) || !(start < (float)width))
+				if (!(end > (float)left) || !(start < (float)right))
 					continue;
-				if (start < 0.0f)
-					start = 0.0f;
-				if (end > (float)width)
-					end = (float)width;
+				if (start < (float)left)
+					start = (float)left;
+				if (end > (float)right)
+					end = (float)right;
 				pixel = (int)start;
 				pixel_end = (int)end;
 				touched = 1;
@@ -4466,21 +4801,22 @@ svg_scan(
 			}
 		}
 		if (touched)
-			emit(context, row, coverage);
+			emit(context, row, left, right, coverage);
 	}
 
 	/* Succeeded: the shape is drawn. */
 	free(edges);
-	free(crossings_x);
-	free(crossings_direction);
+	free(crossings);
 	return 0;
 }
 
-/* Composites a color (or the texels of a source bitmap, or the colors of a gradient) over a row with the row's coverage (premultiplied "over"). */
+/* Composites a color (or the texels of a source bitmap, or the colors of a gradient) over the columns [left, right) of a row with the row's coverage (premultiplied "over"). */
 static void
 svg_composite_row(
 	struct svg_canvas *canvas,
 	int row,
+	int left,
+	int right,
 	uint32_t color,
 	float alpha,
 	const struct svg_source *source)
@@ -4506,7 +4842,11 @@ svg_composite_row(
 		canvas->top = row;
 	if (row + 1 > canvas->bottom)
 		canvas->bottom = row + 1;
-	for (column = 0; column < canvas->width; column++) {
+	if (left < canvas->left)
+		canvas->left = left;
+	if (right > canvas->right)
+		canvas->right = right;
+	for (column = left; column < right; column++) {
 		cover = canvas->coverage[column];
 		if (cover <= 0.0f)
 			continue;
@@ -5202,6 +5542,7 @@ page_svg_decode(
 	struct dom_document *document;
 	struct dom_element *svg;
 	struct vm_cell *root;
+	int dashed;
 	int error;
 
 	/* The text, parsed into a scratch document which the heap's roots keep while it is drawn. */
@@ -5209,6 +5550,9 @@ page_svg_decode(
 	if (error != 0)
 		return error;
 	document = (struct dom_document *)root;
+
+	/* Whether its strokes are drawn in dashes is told once, from the whole document. */
+	dashed = svg_image_dashed(&document->node);
 
 	/* The first svg element of the document. */
 	svg = svg_find_root(&document->node, 0);
@@ -5223,15 +5567,115 @@ page_svg_decode(
 	if (error == 0 && !page->text_open && page->font_paths != NULL)
 		(void)page_open_fonts(page, page->font_paths);
 	if (error == 0)
-		error = svg_image_render(page, svg, bitmap, width, height);
+		error = svg_image_render(page, svg, bitmap, width, height, dashed);
 	vm_heap_remove_root(page->heap, &root);
 	return error;
+}
+
+/*
+ * Tells whether an SVG image's strokes are drawn in their dashes.
+ *
+ * Only the dashes the attributes and the style attributes give are known
+ * here.  A picture whose sheet or animation could set them otherwise is drawn
+ * with solid strokes, as an inline svg is: a line drawn in by moving its dash
+ * offset starts out hidden, and would never be seen.
+ *
+ * Returns 1 for a document with no style element, no xml-stylesheet and no
+ * animation element, or 0.
+ */
+static int
+svg_image_dashed(
+	const struct dom_node *root)
+{
+	static const char *const animations[] = { "animate", "animateColor", "animateMotion", "animateTransform", "set" };
+	const struct dom_element *element;
+	const struct dom_node *node;
+	size_t index;
+	int same;
+
+	/* Looks at every node below the root, in tree order. */
+	node = root;
+	while (node != NULL) {
+		/* A sheet the image names, which is not read, could set the dashes. */
+		if (node->type == DOM_COMMENT) {
+			same = svg_comment_names_sheet((const struct dom_character_data *)node);
+			if (same)
+				return 0;
+		}
+
+		element = NULL;
+		if (node->type == DOM_ELEMENT)
+			element = (const struct dom_element *)node;
+
+		/* A sheet of the image's own (svg_image_sheets) can set the dashes. */
+		if (element != NULL && (element->ns == DOM_NS_SVG || element->ns == DOM_NS_HTML)) {
+			same = vm_string_equal_ascii(element->local_name, "style");
+			if (same)
+				return 0;
+		}
+
+		/* So can an animation of an attribute. */
+		if (element != NULL && element->ns == DOM_NS_SVG) {
+			for (index = 0; index < sizeof(animations) / sizeof(animations[0]); index++) {
+				same = vm_string_equal_ascii(element->local_name, animations[index]);
+				if (same)
+					return 0;
+			}
+		}
+
+		/* Goes down to the first child, when there is one. */
+		if (node->first_child != NULL) {
+			node = node->first_child;
+			continue;
+		}
+
+		/* Else goes on after the node, or after the nearest one above it that has a next. */
+		while (node != root && node->next == NULL)
+			node = node->parent;
+
+		/* Ends when the climb came back to the root. */
+		if (node == root)
+			break;
+
+		node = node->next;
+	}
+
+	/* Succeeded: nothing but the attributes sets the dashes. */
+	return 1;
+}
+
+/*
+ * Tells whether a comment of an SVG image is an xml-stylesheet instruction.
+ *
+ * The image's text is parsed as HTML, which has no processing instructions:
+ * it makes a comment of one, whose text starts with the question mark.
+ */
+static int
+svg_comment_names_sheet(
+	const struct dom_character_data *comment)
+{
+	static const char name[] = "?xml-stylesheet";
+	size_t index;
+
+	/* Too short to hold the name. */
+	if (comment->data.length < sizeof(name) - 1U)
+		return 0;
+
+	/* Compares the start of the text. */
+	for (index = 0; index < sizeof(name) - 1U; index++) {
+		if (comment->data.data[index] != (unsigned char)name[index])
+			return 0;
+	}
+
+	/* The comment is the instruction. */
+	return 1;
 }
 
 /*
  * Draws an SVG image's root element: when its document has style elements,
  * the elements are styled by an engine of the image's own that holds their
  * sheets (as an inline svg's are by the page's), else by their attributes.
+ * dashed is whether its strokes are drawn in their dashes (svg_image_dashed).
  */
 static int
 svg_image_render(
@@ -5239,7 +5683,8 @@ svg_image_render(
 	struct dom_element *svg,
 	struct img_bitmap *bitmap,
 	int width,
-	int height)
+	int height,
+	int dashed)
 {
 	struct dom_element *chain[SVG_DEPTH + 1];
 	struct page_svg_paint paint;
@@ -5255,7 +5700,7 @@ svg_image_render(
 	error = svg_image_sheets(page, &svg->node.document->node, &engine, 0);
 	if (error != 0 || engine == NULL) {
 		css_engine_destroy(engine);
-		return error != 0 ? error : svg_render(svg, bitmap, width, height, 1, NULL, &page->text, NULL);
+		return error != 0 ? error : svg_render(svg, bitmap, width, height, 1, dashed, NULL, &page->text, NULL);
 	}
 
 	/* The root's style, from the document's element down to it. */
@@ -5286,7 +5731,7 @@ svg_image_render(
 		paint.font_weight = styles[0].font_weight;
 		paint.monospace = styles[0].generic_family == CSS_FAMILY_MONOSPACE;
 		paint.text = &page->text;
-		error = svg_render(svg, bitmap, width, height, 1, &paint, &page->text, NULL);
+		error = svg_render(svg, bitmap, width, height, 1, dashed, &paint, &page->text, NULL);
 	}
 	free(styles);
 	css_engine_destroy(engine);
@@ -5520,14 +5965,191 @@ svg_stroke_join(
 }
 
 /*
+ * Strokes a shape in dashes.  The outline is worked out in user space, where the dashes are measured, by the vector
+ * stroker, and filled as one nonzero shape.  The element's pathLength is the length its dashes are told in.  drawn is 0
+ * when the pattern gives no dashes or more pieces than a shape has points: the stroke is then a solid one.
+ */
+static int
+svg_stroke_dashed(
+	struct svg_canvas *canvas,
+	const struct dom_element *element,
+	const struct svg_shape *shape,
+	const struct svg_matrix *matrix,
+	const struct svg_style *style,
+	uint32_t color,
+	float alpha,
+	const struct svg_source *source,
+	int *drawn)
+{
+	struct vec_stroke_style stroke;
+	struct vec_matrix device;
+	struct vec_lines center;
+	struct vec_lines pieces;
+	struct svg_matrix inverse;
+	struct svg_shape outline;
+	const struct svg_point *from;
+	const struct vec_contour *contour;
+	float scale;
+	float length;
+	float path_length;
+	float total;
+	float x;
+	float y;
+	unsigned flags;
+	unsigned at;
+	size_t index;
+	size_t vertex;
+	int invertible;
+	int error;
+
+	/* Leaves the stroke to the solid one when the transform has no inverse. */
+	*drawn = 0;
+	invertible = svg_matrix_invert(matrix, &inverse);
+	if (!invertible)
+		return 0;
+
+	/* Leaves it also for a pattern of no length, or of one a float does not hold. */
+	total = 0.0f;
+	for (at = 0; at < style->dash_count; at++)
+		total += style->dashes[at];
+	if (!(total > 0.0f) || !isfinite(total))
+		return 0;
+
+	/* Starts with no lines. */
+	vec_lines_init(&center);
+	vec_lines_init(&pieces);
+
+	/* Takes the outline's points back into user space. */
+	error = 0;
+	for (index = 0; index < shape->count && error == 0; index++) {
+		from = &shape->points[index];
+		x = inverse.a * from->x + inverse.c * from->y + inverse.e;
+		y = inverse.b * from->x + inverse.d * from->y + inverse.f;
+		flags = from->smooth ? 0U : VEC_VERTEX_CORNER;
+
+		/* Goes on with the subpath. */
+		if (index != 0U && !from->begin) {
+			error = vec_lines_add(&center, x, y, flags);
+			continue;
+		}
+
+		/* Begins another, closed as the shape's is. */
+		error = vec_lines_begin(&center, x, y, flags);
+		if (error == 0 && from->closed)
+			vec_lines_close(&center);
+	}
+
+	/* Sets the width of the stroke, as thin as a solid one at the least. */
+	memset(&stroke, 0, sizeof(stroke));
+	scale = sqrtf(fabsf(matrix->a * matrix->d - matrix->b * matrix->c));
+	stroke.width = style->stroke_width;
+	if (stroke.width * scale < 0.5f)
+		stroke.width = 0.5f / scale;
+
+	/* Sets the ends of its dashes. */
+	stroke.cap = VEC_CAP_BUTT;
+	if (style->stroke_cap == 1)
+		stroke.cap = VEC_CAP_ROUND;
+	else if (style->stroke_cap == 2)
+		stroke.cap = VEC_CAP_SQUARE;
+
+	/* Sets its corners. */
+	stroke.join = VEC_JOIN_MITER;
+	if (style->stroke_join == 1)
+		stroke.join = VEC_JOIN_ROUND;
+	else if (style->stroke_join == 2)
+		stroke.join = VEC_JOIN_BEVEL;
+
+	/* Sets the pattern. */
+	stroke.miter_limit = style->stroke_miterlimit;
+	stroke.dashes = style->dashes;
+	stroke.dash_count = style->dash_count;
+	stroke.dash_offset = style->dash_offset;
+	stroke.dash_scale = 1.0f;
+	stroke.tolerance = VEC_TOLERANCE_DEFAULT;
+
+	/* Scales the pattern, which is told in the lengths of a path of pathLength in all. */
+	path_length = svg_parse_attribute_number(element, "pathLength", style->font_size, 0.0f);
+	if (error == 0 && path_length > 0.0f) {
+		length = 0.0f;
+		for (index = 0; index < center.contour_count; index++)
+			length += vec_contour_length(&center, index);
+
+		/* A path of no length keeps the pattern as it is. */
+		if (length > 0.0f)
+			stroke.dash_scale = length / path_length;
+	}
+
+	/* Makes the pieces of the stroke, in device space. */
+	device.a = matrix->a;
+	device.b = matrix->b;
+	device.c = matrix->c;
+	device.d = matrix->d;
+	device.e = matrix->e;
+	device.f = matrix->f;
+	if (error == 0)
+		error = vec_stroke(&center, &stroke, &device, &pieces);
+	vec_lines_release(&center);
+
+	/* Reports that memory ran out. */
+	if (error == ENOMEM) {
+		vec_lines_release(&pieces);
+		return ENOMEM;
+	}
+
+	/* Leaves the stroke to the solid one when it has no pieces to give, or more than a shape holds. */
+	if (error != 0 || pieces.vertex_count > SVG_POINTS_MAX) {
+		vec_lines_release(&pieces);
+		return 0;
+	}
+
+	/* From here the stroke is drawn; dashes that leave nothing draw nothing. */
+	*drawn = 1;
+	if (pieces.vertex_count < 3U) {
+		vec_lines_release(&pieces);
+		return 0;
+	}
+
+	/* Makes one shape of the pieces. */
+	memset(&outline, 0, sizeof(outline));
+	outline.points = calloc(pieces.vertex_count, sizeof(*outline.points));
+	if (outline.points == NULL) {
+		vec_lines_release(&pieces);
+		return ENOMEM;
+	}
+	for (index = 0; index < pieces.contour_count; index++) {
+		contour = &pieces.contours[index];
+		for (vertex = 0; vertex < contour->count; vertex++) {
+			outline.points[outline.count].x = pieces.vertices[contour->first + vertex].x;
+			outline.points[outline.count].y = pieces.vertices[contour->first + vertex].y;
+			outline.points[outline.count].begin = vertex == 0U;
+			outline.points[outline.count].closed = 1;
+			outline.count++;
+		}
+	}
+
+	vec_lines_release(&pieces);
+
+	/* Fills it. */
+	error = svg_fill_source(canvas, &outline, color, alpha, SVG_NONZERO, source);
+	free(outline.points);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the dashes are drawn. */
+	return 0;
+}
+
+/*
  * Strokes a shape: each segment becomes a rectangle of the stroke's width, each
  * corner the style's join (a point inside a flattened curve a round one) and
- * each round cap a disc, all filled together as one nonzero shape.  Dashes are
- * not drawn.
+ * each round cap a disc, all filled together as one nonzero shape.  A stroke in
+ * dashes is svg_stroke_dashed's.
  */
 static int
 svg_stroke(
 	struct svg_canvas *canvas,
+	const struct dom_element *element,
 	const struct svg_shape *shape,
 	const struct svg_matrix *matrix,
 	const struct svg_style *style,
@@ -5558,6 +6180,14 @@ svg_stroke(
 	size_t segments;
 	int closed;
 	int error;
+	int drawn;
+
+	/* Draws the stroke in dashes; a pattern that gives none leaves a solid one. */
+	if (style->dash_count != 0U && canvas->run->dashed) {
+		error = svg_stroke_dashed(canvas, element, shape, matrix, style, color, alpha, source, &drawn);
+		if (error != 0 || drawn)
+			return error;
+	}
 
 	/* The width in device pixels, by the transform's scale. */
 	scale = (float)sqrt((double)fabsf(matrix->a * matrix->d - matrix->b * matrix->c));
@@ -5964,6 +6594,14 @@ svg_cpu_apart(
 	canvas->frame = model->frame;
 	canvas->top = model->height;
 	canvas->bottom = 0;
+	canvas->left = model->width;
+	canvas->right = 0;
+	if (canvas->run->spare_count > 0) {
+		canvas->run->spare_count--;
+		canvas->pixels = canvas->run->spare_pixels[canvas->run->spare_count];
+		canvas->coverage = canvas->run->spare_coverage[canvas->run->spare_count];
+		return 0;
+	}
 	canvas->pixels = calloc((size_t)model->width * (size_t)model->height * 4U, sizeof(float));
 	canvas->coverage = calloc((size_t)model->width + 2U, sizeof(float));
 	if (canvas->pixels == NULL || canvas->coverage == NULL) {
@@ -5974,13 +6612,26 @@ svg_cpu_apart(
 	return 0;
 }
 
-/* The CPU sink's drop: lets a layer's pixels go. */
+/* The CPU sink's drop: lets a layer's pixels go, kept for the next layer (with what was drawn cleared) when there is room. */
 static void
 svg_cpu_drop(
 	struct svg_canvas *layer)
 {
-	free(layer->pixels);
-	free(layer->coverage);
+	struct svg_run *run;
+	int row;
+
+	run = layer->run;
+	if (layer->pixels != NULL && run->spare_count < SVG_SPARES) {
+		for (row = layer->top; row < layer->bottom; row++)
+			memset(&layer->pixels[((size_t)row * (size_t)layer->width + (size_t)layer->left) * 4U], 0,
+			    (size_t)(layer->right - layer->left) * 4U * sizeof(float));
+		run->spare_pixels[run->spare_count] = layer->pixels;
+		run->spare_coverage[run->spare_count] = layer->coverage;
+		run->spare_count++;
+	} else {
+		free(layer->pixels);
+		free(layer->coverage);
+	}
 	layer->pixels = NULL;
 	layer->coverage = NULL;
 }
@@ -6231,6 +6882,8 @@ svg_record_apart(
 	layer->record = model->record;
 	layer->top = model->height;
 	layer->bottom = 0;
+	layer->left = model->width;
+	layer->right = 0;
 	layer->pixels = NULL;
 	layer->coverage = NULL;
 	layer->frame = -1;
@@ -6372,7 +7025,7 @@ page_svg_record(
 	int error;
 
 	*picture = NULL;
-	error = svg_size(svg, width, height, 0, paint, &frame);
+	error = svg_size(svg, width, height, 0, 0, paint, &frame);
 	if (error != 0)
 		return error;
 	svg_view_width = frame.view_width;
@@ -6398,6 +7051,8 @@ page_svg_record(
 	canvas.height = frame.pixel_height;
 	canvas.top = frame.pixel_height;
 	canvas.bottom = 0;
+	canvas.left = frame.pixel_width;
+	canvas.right = 0;
 	canvas.pixels = NULL;
 	canvas.coverage = NULL;
 	canvas.sink = &svg_sink_record;
@@ -6514,10 +7169,15 @@ static void
 svg_coverage_row(
 	void *context,
 	int row,
+	int left,
+	int right,
 	const float *coverage)
 {
 	struct svg_coverage_context *keep;
 
+	/* The columns outside the scan's are 0 in the line, which is made of zeros for this one shape. */
+	(void)left;
+	(void)right;
 	keep = context;
 	if (row < keep->top || row >= keep->top + keep->height)
 		return;
@@ -6931,7 +7591,10 @@ svg_draw_faded(
 	return svg_draw_target(canvas, element, use, matrix, style, depth);
 }
 
-/* The CPU sink's join: puts a layer onto a canvas (premultiplied "over"), scaled by the mask's alpha (none: 1) and the opacity. */
+/*
+ * The CPU sink's join: puts a layer onto a canvas (premultiplied "over"), scaled by the mask's alpha (none: 1) and the
+ * opacity.  Only where both the layer and the mask were drawn on: elsewhere one of them is transparent.
+ */
 static int
 svg_cpu_join(
 	struct svg_canvas *canvas,
@@ -6939,30 +7602,60 @@ svg_cpu_join(
 	const struct svg_canvas *mask,
 	float opacity)
 {
-	size_t pixel;
-	size_t count;
+	const float *source;
+	float *pixel;
+	size_t offset;
 	float cover;
 	float alpha;
 	int channel;
+	int left;
+	int right;
+	int top;
+	int bottom;
+	int row;
+	int column;
 
-	if (layer->top >= layer->bottom)
+	/* The rows and columns both have. */
+	left = layer->left;
+	right = layer->right;
+	top = layer->top;
+	bottom = layer->bottom;
+	if (mask != NULL) {
+		if (mask->left > left)
+			left = mask->left;
+		if (mask->right < right)
+			right = mask->right;
+		if (mask->top > top)
+			top = mask->top;
+		if (mask->bottom < bottom)
+			bottom = mask->bottom;
+	}
+	if (top >= bottom || left >= right)
 		return 0;
-	if (layer->top < canvas->top)
-		canvas->top = layer->top;
-	if (layer->bottom > canvas->bottom)
-		canvas->bottom = layer->bottom;
-	count = (size_t)layer->bottom * (size_t)canvas->width;
-	for (pixel = (size_t)layer->top * (size_t)canvas->width; pixel < count; pixel++) {
-		cover = mask != NULL ? mask->pixels[pixel * 4U + 3U] : 1.0f;
-		if (cover <= 0.0f)
-			continue;
-		if (cover > 1.0f)
-			cover = 1.0f;
-		cover *= opacity;
-		alpha = layer->pixels[pixel * 4U + 3U];
-		for (channel = 0; channel < 4; channel++)
-			canvas->pixels[pixel * 4U + (size_t)channel] = layer->pixels[pixel * 4U + (size_t)channel] * cover +
-			    canvas->pixels[pixel * 4U + (size_t)channel] * (1.0f - alpha * cover);
+	if (top < canvas->top)
+		canvas->top = top;
+	if (bottom > canvas->bottom)
+		canvas->bottom = bottom;
+	if (left < canvas->left)
+		canvas->left = left;
+	if (right > canvas->right)
+		canvas->right = right;
+
+	for (row = top; row < bottom; row++) {
+		offset = ((size_t)row * (size_t)canvas->width + (size_t)left) * 4U;
+		for (column = left; column < right; column++, offset += 4U) {
+			cover = mask != NULL ? mask->pixels[offset + 3U] : 1.0f;
+			if (cover <= 0.0f)
+				continue;
+			if (cover > 1.0f)
+				cover = 1.0f;
+			cover *= opacity;
+			source = &layer->pixels[offset];
+			pixel = &canvas->pixels[offset];
+			alpha = source[3];
+			for (channel = 0; channel < 4; channel++)
+				pixel[channel] = source[channel] * cover + pixel[channel] * (1.0f - alpha * cover);
+		}
 	}
 	return 0;
 }

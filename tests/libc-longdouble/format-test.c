@@ -112,6 +112,9 @@ static const struct x87_row x87_rows[] = {
 	{ 0x7fffU, 0x4000000000000000U, ZFP_KIND_INVALID, 0, 0, 0U },
 	{ 0x3fffU, 0x7fffffffffffffffU, ZFP_KIND_INVALID, 0, 0, 0U },
 	{ 0x3fffU, 0U, ZFP_KIND_INVALID, 0, 0, 0U },
+	{ 1U, 0x7fffffffffffffffU, ZFP_KIND_INVALID, 0, 0, 0U },
+	{ 1U, 0U, ZFP_KIND_INVALID, 0, 0, 0U },
+	{ 0x7ffeU, 0x7fffffffffffffffU, ZFP_KIND_INVALID, 0, 0, 0U },
 	{ 0U, 0x8000000000000001U, ZFP_KIND_NORMAL, 0, -16382, 0x8000000000000001U },
 	{ 0U, 0x7fffffffffffffffU, ZFP_KIND_SUBNORMAL, 0, -16383, 0xfffffffffffffffeU },
 	{ 0U, 0U, ZFP_KIND_ZERO, 0, 0, 0U }
@@ -166,7 +169,7 @@ static const struct pack_row row_overflow = {
 
 /* One half of the smallest subnormal value, a tie with 0. */
 static const struct pack_row row_half_of_minimum = {
-	"TRUE_MIN / 2",
+	"TRUE_MIN / 2 or less",
 	{
 		{ { RESULT_ZERO, STATUS_UNDERFLOW }, { RESULT_ZERO, STATUS_UNDERFLOW }, { RESULT_ZERO, STATUS_UNDERFLOW }, { RESULT_MIN_SUBNORMAL, STATUS_UNDERFLOW } },
 		{ { RESULT_ZERO, STATUS_UNDERFLOW }, { RESULT_ZERO, STATUS_UNDERFLOW }, { RESULT_MIN_SUBNORMAL, STATUS_UNDERFLOW }, { RESULT_ZERO, STATUS_UNDERFLOW } }
@@ -214,8 +217,10 @@ static void check_pack_table(void);
 static void check_propagated(const struct zfp_format *format, const struct zfp_bits *operands, unsigned int count, struct zfp_bits want, unsigned int want_exceptions, const char *name);
 static void check_propagate(const struct zfp_format *format);
 static void check_reports(const struct zfp_format *format);
-static void check_finish_value(const struct zfp_format *format, int mode, unsigned int sign, int64_t scale, const struct zfp_wide *wide, struct zfp_bits want, unsigned int status, const char *name);
+static void check_finish_value(const struct zfp_format *format, int mode, unsigned int sign, int64_t scale, const struct zfp_wide *wide, int sticky, struct zfp_bits want, unsigned int status, const char *name);
 static void check_finish(const struct zfp_format *format);
+static void check_finish_sticky(const struct zfp_format *format);
+static void check_high_payload(void);
 static void check_support(void);
 
 /*
@@ -1397,6 +1402,13 @@ check_pack_table(void)
 		check_pack_row(format, &row_half_of_minimum, &wide, emin - precision);
 		check_pack_row(format, &row_half_of_minimum, &wide, -far);
 
+		/*
+		 * 3 with its last bit 2^32 + 1 places below that of a subnormal value: the
+		 * bits to drop do not fit in 32 bits, and the value rounds as any below half.
+		 */
+		wide_ones(&wide, 2U);
+		check_pack_row(format, &row_half_of_minimum, &wide, emin - (precision - 1) - (((int64_t)1 << 32) + 1));
+
 		/* Three quarters of it. */
 		wide_ones(&wide, 2U);
 		check_pack_row(format, &row_three_quarters_of_minimum, &wide, emin - precision - 1);
@@ -1585,6 +1597,7 @@ check_finish_value(
 	unsigned int sign,
 	int64_t scale,
 	const struct zfp_wide *wide,
+	int sticky,
 	struct zfp_bits want,
 	unsigned int status,
 	const char *name)
@@ -1595,7 +1608,7 @@ check_finish_value(
 
 	/* The rounding and what it reports. */
 	zed_reset();
-	got = __libm_ld_finish(format, mode, sign, scale, wide, 0);
+	got = __libm_ld_finish(format, mode, sign, scale, wide, sticky);
 	want_exceptions = exceptions_of(status);
 	want_errno = errno_of(status);
 	check_bits(got, want, "finish %s, %s, %s, sign %u", name, format_name(format), mode_name(mode), sign);
@@ -1628,25 +1641,25 @@ check_finish(
 			wide_ones(&wide, 1U);
 			expected = &row_overflow.expected[sign][mode];
 			want = class_value(format, expected->result, sign);
-			check_finish_value(format, mode, sign, emax + 1, &wide, want, expected->status, "overflow");
+			check_finish_value(format, mode, sign, emax + 1, &wide, 0, want, expected->status, "overflow");
 
 			/* So is an underflow. */
 			expected = &row_half_of_minimum.expected[sign][mode];
 			want = class_value(format, expected->result, sign);
-			check_finish_value(format, mode, sign, emin - precision, &wide, want, expected->status, "underflow");
+			check_finish_value(format, mode, sign, emin - precision, &wide, 0, want, expected->status, "underflow");
 
 			/* MAX + 1/2 ulp is a range error only where it gives the infinity. */
 			wide_ones(&wide, format->precision + 1U);
 			expected = &row_half_above_maximum.expected[sign][mode];
 			want = class_value(format, expected->result, sign);
-			check_finish_value(format, mode, sign, emax - precision, &wide, want, expected->status, "MAX + 1/2 ulp");
+			check_finish_value(format, mode, sign, emax - precision, &wide, 0, want, expected->status, "MAX + 1/2 ulp");
 
 			/* An exact result leaves errno alone. */
 			wide_ones(&wide, 1U);
 			want = make_integer(format, 1);
 			if (sign != 0U)
 				want = make_integer(format, -1);
-			check_finish_value(format, mode, sign, 0, &wide, want, 0U, "exact one");
+			check_finish_value(format, mode, sign, 0, &wide, 0, want, 0U, "exact one");
 		}
 
 		/* 2^P + 1 is only inexact to nearest: errno stays. */
@@ -1658,7 +1671,98 @@ check_finish(
 		} else {
 			want = make_value(format, sign, (int)format->precision, (uint64_t)1 << 48, 0U);
 		}
-		check_finish_value(format, ZFP_ROUND_NEAREST, sign, 0, &wide, want, ZFP_INEXACT, "2^P + 1");
+		check_finish_value(format, ZFP_ROUND_NEAREST, sign, 0, &wide, 0, want, ZFP_INEXACT, "2^P + 1");
+	}
+}
+
+/*
+ * Checks that __libm_ld_finish passes the sticky rest on: with it an exact
+ * looking value is inexact, and rounds away from zero in the outward
+ * direction.
+ */
+static void
+check_finish_sticky(
+	const struct zfp_format *format)
+{
+	struct zfp_wide wide;
+	struct zfp_bits power;
+	struct zfp_bits above;
+	struct zfp_bits tiny;
+	struct zfp_bits want;
+	int64_t emin;
+	int64_t precision;
+	unsigned int sign;
+	int outward;
+	int mode;
+
+	/* Both signs and the four directions. */
+	emin = format->min_exponent;
+	precision = format->precision;
+	for (sign = 0U; sign < 2U; sign++) {
+		/* 2^(P + 1) and the value after it, whose leading bits are in either half. */
+		if (format->precision == 64U) {
+			power = make_value(format, sign, (int)format->precision + 1, 0U, (uint64_t)1 << 63);
+			above = make_value(format, sign, (int)format->precision + 1, 0U, ((uint64_t)1 << 63) | 1U);
+		} else {
+			power = make_value(format, sign, (int)format->precision + 1, (uint64_t)1 << 48, 0U);
+			above = make_value(format, sign, (int)format->precision + 1, (uint64_t)1 << 48, 1U);
+		}
+
+		/* Every direction rounds the same two values. */
+		for (mode = 0; mode < ZFP_MODES; mode++) {
+			/* The direction that moves this sign away from zero. */
+			outward = 0;
+			if (sign == 0U && mode == ZFP_ROUND_UPWARD) {
+				outward = 1;
+			} else if (sign != 0U && mode == ZFP_ROUND_DOWNWARD) {
+				outward = 1;
+			}
+
+			/* 2^(P + 1) and a rest: only inexact, and errno stays. */
+			wide_ones(&wide, 0U);
+			wide_set_bit(&wide, format->precision + 1U);
+			want = power;
+			if (outward != 0)
+				want = above;
+
+			/* Rounds it with the rest, which must be passed on. */
+			check_finish_value(format, mode, sign, 0, &wide, 1, want, ZFP_INEXACT, "2^(P+1) and a rest");
+
+			/* A value far below TRUE_MIN and a rest: an underflow. */
+			wide_ones(&wide, 1U);
+			tiny = make_zero(format, sign);
+			if (outward != 0)
+				tiny = make_smallest(format, sign);
+
+			/* Rounds it with the rest, which sets ERANGE. */
+			check_finish_value(format, mode, sign, emin - precision - 4, &wide, 1, tiny, STATUS_UNDERFLOW, "far below TRUE_MIN and a rest");
+		}
+	}
+}
+
+/*
+ * Checks that a NaN of binary128 keeps the payload of its high half.
+ */
+static void
+check_high_payload(void)
+{
+	struct zfp_bits operands[1];
+	struct zfp_bits quieted;
+	uint64_t sign_bit;
+	unsigned int sign;
+
+	/* Both signs, with values written by hand. */
+	for (sign = 0U; sign < 2U; sign++) {
+		sign_bit = (uint64_t)sign << 63;
+		quieted = make_bits(sign_bit | 0x7fff800012345678U, 0U);
+
+		/* A signaling NaN is made quiet and keeps the payload. */
+		operands[0] = make_bits(sign_bit | 0x7fff000012345678U, 0U);
+		check_propagated(&zfp_binary128, operands, 1U, quieted, ZED_FE_INVALID, "signaling, high payload");
+
+		/* A quiet one is returned as it is. */
+		operands[0] = quieted;
+		check_propagated(&zfp_binary128, operands, 1U, quieted, 0U, "quiet, high payload");
 	}
 }
 
@@ -1675,5 +1779,9 @@ check_support(void)
 		check_propagate(long_formats[number]);
 		check_reports(long_formats[number]);
 		check_finish(long_formats[number]);
+		check_finish_sticky(long_formats[number]);
 	}
+
+	/* Only binary128 has a payload in the high half. */
+	check_high_payload();
 }

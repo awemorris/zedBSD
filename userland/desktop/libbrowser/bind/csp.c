@@ -2312,7 +2312,7 @@ csp_event_queue(
 		task.sequence = window->next_sequence;
 		task.callback = vm_value_cell(window->violation_hook);
 		task.arguments = arguments;
-		error = wb_vector_push(&window->timers, &task);
+		error = bind_timer_push(window, &task);
 		if (error == 0)
 			window->next_sequence++;
 	}

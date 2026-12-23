@@ -42,6 +42,9 @@
 /* The deepest box nesting laid out (deeper boxes are dropped). */
 #define LAYOUT_DEPTH_MAX	256
 
+/* A containing width at least this wide is the room a max-content width is measured in, less the frames around the box: a percentage of it has no basis. */
+#define LAYOUT_MEASURE_ROOM	((layout_unit)1 << 23)
+
 /*
  * A length in layout units.
  */
@@ -1009,7 +1012,7 @@ struct layout_tree {
 	int cached;
 	/* Whether the content of the boxes with content-visibility hidden is made (a tree built to answer what a script asks of a skipped content). */
 	unsigned char unskip;
-	/* The elements with a box of content-visibility auto that can skip its content, in tree order (in the arena; for the page to judge). */
+	/* The elements with a box of content-visibility auto that can skip its content (in the arena; for the page to judge): the ones the build made in tree order, then the ones of the boxes taken from the previous tree. */
 	struct layout_auto *auto_first;
 	struct layout_auto *auto_last;
 	/* How many trees of boxes the arena holds besides its own (each one that a tree took boxes from). */
@@ -1060,6 +1063,8 @@ struct layout_tree {
 	int stack_kept;
 	/* The focused element while the view has its program's focus (NULL: none), which the painting shows (a list box's chosen rows); the page sets it before each painting. */
 	const struct dom_element *focused;
+	/* The slider the main button is held on (NULL: none), which the painting shows pressed; set with focused. */
+	const struct dom_element *range_pressed;
 };
 
 /*
@@ -1121,7 +1126,9 @@ int layout_build(struct layout_tree *tree, struct css_engine *css, struct text_s
 void layout_box_model(struct layout_box *box, layout_unit containing_width);
 void layout_auto_margins(struct layout_box *box, layout_unit containing_width);
 int layout_replaced_is_canvas(const struct layout_box *box);
+int layout_replaced_compressible(const struct layout_box *box);
 int layout_replaced_ratio(const struct layout_box *box, float *ratio);
+int layout_replaced_fills(const struct layout_box *box);
 /* Builds the box of one element under a box, and of what is inside it (as the build of the children does): the boxes foreign.c makes of an svg's foreignObject elements. */
 int layout_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
 /*
@@ -1135,6 +1142,7 @@ void layout_svg_foreign_style(struct css_style *style, struct layout_svg_fo *fo)
 int layout_svg_foreign_fit(struct layout_tree *tree, const struct layout_box *svg, struct layout_box *box);
 void layout_replaced_size(struct layout_box *box, layout_unit containing_width, layout_unit containing_height, int height_definite);
 void layout_absolute(struct layout_box *box, layout_unit x, layout_unit y);
+layout_unit layout_placed_top(const struct layout_box *box);
 int layout_is_positioned(const struct layout_box *box);
 int layout_makes_context(const struct layout_box *box);
 /* Tells whether a box of an element can take what a new style of the element paints of it, and its transform, and stay what a layout would make. */
@@ -1306,6 +1314,8 @@ layout_box_skips(
 
 /* Tells whether the build skips the content of an element of a style, before its box is made. */
 int layout_element_skips(const struct dom_element *element, const struct css_style *style, const struct css_style *parent_style);
+/* Tells whether an element of a style is a closed details that has boxes for its first summary alone; 0 or the error of the computation. */
+int layout_details_closed(struct css_engine *css, struct dom_element *element, const struct css_style *style, int *closed);
 int layout_contains_fixed(const struct layout_box *box);
 /* Whether a box is a fixed box that no ancestor contains: it stays where the viewport is as the page scrolls. */
 int layout_fixed_to_viewport(const struct layout_box *box);
@@ -1454,6 +1464,17 @@ int layout_clips(const struct layout_box *box);
 #define LAYOUT_CLIP_X	0x1U
 #define LAYOUT_CLIP_Y	0x2U
 unsigned layout_clip_axes(const struct layout_box *box);
+/* What a box that clips its overflow leaves of its content: a rectangle (with round corners when rounded), on the axes it clips. */
+struct layout_clip_area {
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit radius[4][2];
+	int rounded;
+	unsigned axes;
+};
+unsigned layout_clip_area(const struct layout_box *box, struct layout_clip_area *area);
 /* A box's corner radii (horizontal then vertical, CSS_TOP_LEFT and on) at its border box and at its padding box, and whether a rounded rectangle holds a point. */
 int layout_border_radii(const struct layout_box *box, layout_unit radius[4][2]);
 int layout_padding_radii(const struct layout_box *box, layout_unit radius[4][2]);
@@ -1646,12 +1667,16 @@ int layout_shown_transform(int kind, const uint16_t *text, size_t length, struct
 size_t layout_shown_unit(const struct layout_shown *shown, size_t source);
 size_t layout_shown_source(const struct layout_shown *shown, size_t unit);
 
+/* The side of the square a slider's thumb is drawn in (CSS pixels), which its value moves along the content box. */
+#define LAYOUT_RANGE_THUMB	16
+
 /* Form controls (control.c). */
 #define LAYOUT_LIST_SCROLLBAR	15	/* the room a list box keeps at its right for a scroll bar */
 #define LAYOUT_LIST_START	2	/* the room before a list box's row, in pixels */
 int layout_control_measure(struct layout_tree *tree, struct layout_box *box);
 int layout_control_line(struct text_system *text, const struct css_style *style, layout_unit *line, layout_unit *ascent);
 int layout_control_text_line(struct text_system *text, const struct layout_box *box, layout_unit *line, layout_unit *ascent);
+int layout_range_reversed(const struct css_style *style);
 int layout_control_list_row(struct text_system *text, const struct css_style *style, layout_unit *row);
 int layout_list_rows_build(struct layout_tree *tree, struct css_engine *css, struct dom_element *select, const struct css_style *style, struct layout_box *box);
 const struct layout_list_row *layout_list_row_find(const struct layout_list_rows *rows, const struct dom_node *node);
