@@ -144,6 +144,8 @@ which a process may have only once, is read as a strong one and written as a
 global name, in a relocatable object too: the run-time loader finds the
 definitions with the global and the weak binding.
 A group of sections of the COMDAT kind is kept once.
+Two groups are the same when their signatures have one name, which for the
+symbol of a section is the name of the section.
 Common symbols get their room in the zero-filled data.
 A name with a reference that is not weak and with no definition is an error
 in an executable, reported for each object that refers to it; in a shared

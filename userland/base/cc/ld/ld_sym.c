@@ -76,6 +76,7 @@ static int merge_definition(struct lk_ctx *ctx, struct lk_symbol *symbol, struct
 static void merge_reference(struct lk_symbol *symbol, struct lk_file *file, uint32_t index, const struct zc_obj_symbol *entry);
 static void merge_visibility(struct lk_symbol *symbol, unsigned visibility);
 static int apply_comdat(struct lk_ctx *ctx, struct lk_file *file);
+static const char *group_signature(const struct lk_file *file, uint32_t index);
 static int add_shared_symbols(struct lk_ctx *ctx, struct lk_file *file);
 static void allocate_commons(struct lk_ctx *ctx);
 static int check_undefined(struct lk_ctx *ctx);
@@ -820,7 +821,6 @@ apply_comdat(
 	struct lk_file *file)
 {
 	const struct zc_obj_section *section;
-	const struct zc_obj_symbol *signature;
 	struct lk_file *kept;
 	unsigned char *losers;
 	const char *name;
@@ -856,8 +856,7 @@ apply_comdat(
 			zc_error(ctx->diag, NULL, "%s: group section %lu names a signature symbol that does not exist", file->name, (unsigned long)index);
 			return -1;
 		}
-		signature = zc_obj_symbol_at(file->object, section->info);
-		name = signature->name;
+		name = group_signature(file, section->info);
 		length = strlen(name);
 
 		/* The first group with a signature stays; a later one in another file is dropped. */
@@ -883,6 +882,29 @@ apply_comdat(
 
 	/* Succeeded: only the groups this file keeps have members left. */
 	return 0;
+}
+
+/* Returns the name that a group's signature symbol gives the group. */
+static const char *
+group_signature(
+	const struct lk_file *file,
+	uint32_t index)
+{
+	const struct zc_obj_symbol *symbol;
+	const struct zc_obj_section *section;
+
+	/* The symbol's own name. */
+	symbol = zc_obj_symbol_at(file->object, index);
+	if (symbol->name[0] != '\0' || symbol->type != ZC_STT_SECTION)
+		return symbol->name;
+
+	/* A section symbol has no name of its own; one of no section of the file stays without a name. */
+	if (symbol->section == ZC_OBJ_UNDEF || symbol->section >= file->object->sections.count)
+		return symbol->name;
+
+	/* It stands for its section, whose name is the group's: an assembler signs a group so when the group and a member have one name. */
+	section = zc_obj_section_at(file->object, symbol->section);
+	return section->name;
 }
 
 /* Adds a shared object's dynamic symbols as shared definitions and references. */
