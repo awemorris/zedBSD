@@ -471,6 +471,7 @@ static layout_unit list_background_length(const struct css_length *length, layou
 static layout_unit list_background_offset(const struct css_length *position, layout_unit room);
 static void list_clip_rect(struct list_walk *walk, const struct list_area *area);
 static void list_frame(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
+static void list_clip_item(const struct layout_box *box, struct paint_item *item);
 static void list_clip(struct list_walk *walk, const struct layout_box *box);
 static void list_unclip(struct list_walk *walk);
 static int list_layer_clips(struct list_walk *walk, const struct layout_box *layer, const struct layout_box *top, int push);
@@ -842,6 +843,43 @@ paint_add_rect(
 
 	/* Succeeded: the rectangle is in the list. */
 	return 0;
+}
+
+/*
+ * Adds the start of a clip to the padding box of a box of a tree that clips
+ * its content, after everything painted so far (around what is drawn over
+ * the page inside that box), moved as the box is.
+ */
+int
+paint_add_box_clip(
+	struct paint_list *list,
+	const struct layout_tree *tree,
+	const struct layout_box *box)
+{
+	struct paint_item item;
+
+	/* The clip, with the pin of the box. */
+	list_clip_item(box, &item);
+	item.pin = layout_pin_of(tree, box);
+	return wb_vector_push(&list->items, &item);
+}
+
+/*
+ * Adds the end of the last clip started after everything painted so far,
+ * with a pin (that of what it ends around).
+ */
+int
+paint_add_unclip(
+	struct paint_list *list,
+	uint32_t pin)
+{
+	struct paint_item item;
+
+	/* The end of the clip. */
+	memset(&item, 0, sizeof(item));
+	item.kind = PAINT_UNCLIP;
+	item.pin = pin;
+	return wb_vector_push(&list->items, &item);
 }
 
 /*
@@ -10043,6 +10081,32 @@ list_color(
 	wb_buffer_printf(out, "#%08x", (unsigned)color);
 }
 
+/* Makes the start of a clip to a box's padding box, on the axes the box clips. */
+static void
+list_clip_item(
+	const struct layout_box *box,
+	struct paint_item *item)
+{
+	unsigned axes;
+
+	/* The padding box: inside the borders. */
+	memset(item, 0, sizeof(*item));
+	item->kind = PAINT_CLIP;
+	axes = layout_clip_axes(box);
+	if ((axes & LAYOUT_CLIP_X) == 0U)
+		item->open |= PAINT_CLIP_OPEN_X;
+	if ((axes & LAYOUT_CLIP_Y) == 0U)
+		item->open |= PAINT_CLIP_OPEN_Y;
+	item->x = box->x + box->border[CSS_LEFT];
+	item->y = box->y + box->border[CSS_TOP];
+	item->width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
+	item->height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
+
+	/* Clipped on both axes, the padding box's rounded corners cut too. */
+	if (item->open == 0U && layout_padding_radii(box, item->radius))
+		item->rounded = 1;
+}
+
 /* Adds the start of a clip to a box's padding box. */
 static void
 list_clip(
@@ -10050,29 +10114,14 @@ list_clip(
 	const struct layout_box *box)
 {
 	struct paint_item item;
-	unsigned axes;
 	int error;
 
 	/* Nothing to add after an error. */
 	if (walk->error != 0)
 		return;
 
-	/* The padding box: inside the borders. */
-	memset(&item, 0, sizeof(item));
-	item.kind = PAINT_CLIP;
-	axes = layout_clip_axes(box);
-	if ((axes & LAYOUT_CLIP_X) == 0U)
-		item.open |= PAINT_CLIP_OPEN_X;
-	if ((axes & LAYOUT_CLIP_Y) == 0U)
-		item.open |= PAINT_CLIP_OPEN_Y;
-	item.x = box->x + box->border[CSS_LEFT];
-	item.y = box->y + box->border[CSS_TOP];
-	item.width = box->padding[CSS_LEFT] + box->width + box->padding[CSS_RIGHT];
-	item.height = box->padding[CSS_TOP] + box->height + box->padding[CSS_BOTTOM];
-
-	/* Clipped on both axes, the padding box's rounded corners cut too. */
-	if (item.open == 0U && layout_padding_radii(box, item.radius))
-		item.rounded = 1;
+	/* The clip. */
+	list_clip_item(box, &item);
 	error = wb_vector_push(&walk->list->items, &item);
 	if (error != 0)
 		walk->error = error;
