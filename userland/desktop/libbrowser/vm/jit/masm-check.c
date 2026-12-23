@@ -2816,24 +2816,29 @@ static unsigned
 check_lost(
 	const struct masm_check *check)
 {
+#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_SYSV
 	/*
 	 * The bits of each mode that a function leaves as they are.
 	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
 	 * Manual (325462-093US), Volume 1 (MXCSR: bits 0 to 5 are the exceptions
-	 * seen, the rest the controls; EFLAGS: DF is bit 10).  The RISC-V
-	 * Instruction Set Manual, Volume I (version 20240411) (fcsr: bits 0 to 4
-	 * are the exceptions seen, bits 5 to 7 the rounding mode).
+	 * seen, the rest the controls; EFLAGS: DF is bit 10).
 	 */
 	static const uint64_t masks[CHECK_MODES] = {
-#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_SYSV
 		UINT64_C(0xffffffc0),
 		UINT64_C(0xffff),
 		UINT64_C(0x400)
-#endif
-#if VM_MASM_ARCH == VM_MASM_ARCH_RISCV64
-		UINT64_C(0xe0)
-#endif
 	};
+#elif VM_MASM_ARCH == VM_MASM_ARCH_RISCV64
+	/*
+	 * The rounding mode in fcsr is the caller's; the exceptions seen are not.
+	 * Values referenced: The RISC-V Instruction Set Manual, Volume I (version
+	 * 20240411) (fcsr: bits 0 to 4 are the exceptions seen, bits 5 to 7 the
+	 * rounding mode).
+	 */
+	static const uint64_t masks[CHECK_MODES] = {
+		UINT64_C(0xe0)
+	};
+#endif
 	uint64_t changed;
 	unsigned i;
 
