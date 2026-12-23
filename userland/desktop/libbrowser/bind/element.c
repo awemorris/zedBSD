@@ -37,6 +37,32 @@ static int element_lang_set(struct vm_realm *realm, vm_value this_value, const v
 static int element_dir_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_dir_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_keyword_match(const struct vm_string *value, const char *keyword);
+static struct dom_element *element_parent_or_host(const struct dom_element *element);
+static int element_inherited(const struct dom_element *element, const char *name, const char *on, const char *off);
+static int element_keyword_index(const struct vm_string *value, const char *const *keywords);
+static int element_form_inheriting(const struct dom_element *element);
+static int element_input_type_is(const struct dom_element *element, const char *type);
+static const char *element_autocapitalize_hint(const struct vm_string *value);
+static int element_reflect_set_ascii(struct vm_realm *realm, vm_value this_value, const char *name, const char *text);
+static int element_reflect_keyword(struct vm_realm *realm, vm_value this_value, const char *name, const char *const *keywords, vm_value *result);
+static int element_translate_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_translate_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_access_key_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_access_key_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_draggable_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_draggable_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_spellcheck_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_spellcheck_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_autocapitalize_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_autocapitalize_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_autocorrect_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_autocorrect_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_enter_key_hint_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_enter_key_hint_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_input_mode_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_input_mode_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_writing_suggestions_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int element_writing_suggestions_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_hidden_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_hidden_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int element_hidden_until_found(const struct vm_string *value);
@@ -193,6 +219,15 @@ static const struct bind_attribute html_element_attributes[] = {
 	{ "dir", element_dir_get, element_dir_set },
 	{ "hidden", element_hidden_get, element_hidden_set },
 	{ "inert", element_inert_get, element_inert_set },
+	{ "translate", element_translate_get, element_translate_set },
+	{ "accessKey", element_access_key_get, element_access_key_set },
+	{ "draggable", element_draggable_get, element_draggable_set },
+	{ "spellcheck", element_spellcheck_get, element_spellcheck_set },
+	{ "autocapitalize", element_autocapitalize_get, element_autocapitalize_set },
+	{ "autocorrect", element_autocorrect_get, element_autocorrect_set },
+	{ "enterKeyHint", element_enter_key_hint_get, element_enter_key_hint_set },
+	{ "inputMode", element_input_mode_get, element_input_mode_set },
+	{ "writingSuggestions", element_writing_suggestions_get, element_writing_suggestions_set },
 	{ "dataset", bind_dataset, NULL },
 	{ "style", bind_style, bind_style_set },
 	{ "offsetWidth", bind_offset_width, NULL },
@@ -1057,6 +1092,632 @@ element_inert_set(
 	if (status != 0)
 		return status;
 	*result = VM_VALUE_UNDEFINED;
+	return 0;
+}
+
+/* Finds the parent element, or the host when the parent is a shadow root. */
+static struct dom_element *
+element_parent_or_host(
+	const struct dom_element *element)
+{
+	struct dom_node *parent;
+
+	/* The parent node. */
+	parent = element->node.parent;
+	if (parent == NULL)
+		return NULL;
+	if (parent->type == DOM_ELEMENT)
+		return (struct dom_element *)parent;
+
+	/* Succeeded: a shadow root's host, or nothing. */
+	return dom_shadow_host(parent);
+}
+
+/* Walks from an element to its ancestors for the nearest attribute naming the on or off state; the empty value is on, and none at all is on. */
+static int
+element_inherited(
+	const struct dom_element *element,
+	const char *name,
+	const char *on,
+	const char *off)
+{
+	const struct dom_element *current;
+	struct vm_string *value;
+
+	/* The nearest decided value wins. */
+	for (current = element; current != NULL; current = element_parent_or_host(current)) {
+		value = dom_attribute_ascii(current, name);
+		if (value == NULL)
+			continue;
+		if (value->length == 0U || element_keyword_match(value, on))
+			return 1;
+		if (element_keyword_match(value, off))
+			return 0;
+	}
+
+	/* Succeeded: nothing decided, which is on. */
+	return 1;
+}
+
+/* Finds the index of the keyword a value matches, or -1. */
+static int
+element_keyword_index(
+	const struct vm_string *value,
+	const char *const *keywords)
+{
+	int index;
+
+	/* Absence matches nothing. */
+	if (value == NULL)
+		return -1;
+	for (index = 0; keywords[index] != NULL; index++) {
+		if (element_keyword_match(value, keywords[index]))
+			return index;
+	}
+
+	/* Succeeded: no keyword is the value. */
+	return -1;
+}
+
+/* Tells whether the element takes its autocapitalize and autocorrect state from its form owner. */
+static int
+element_form_inheriting(
+	const struct dom_element *element)
+{
+	/* The listed controls that have a form owner. */
+	return dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_BUTTON) ||
+	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_FIELDSET) ||
+	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_INPUT) ||
+	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_OUTPUT) ||
+	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_SELECT) ||
+	    dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_TEXTAREA);
+}
+
+/* Tells whether the element is an input of the given type. */
+static int
+element_input_type_is(
+	const struct dom_element *element,
+	const char *type)
+{
+	/* An unknown type is text, so an exact match is enough. */
+	if (!dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_INPUT))
+		return 0;
+	return element_keyword_match(dom_attribute_ascii(element, "type"), type);
+}
+
+/* Maps an autocapitalize attribute to its canonical state; a missing or empty value is the empty string. */
+static const char *
+element_autocapitalize_hint(
+	const struct vm_string *value)
+{
+	static const char *const keywords[] = { "off", "none", "on", "sentences", "words", "characters", NULL };
+	static const char *const states[] = { "none", "none", "sentences", "sentences", "words", "characters" };
+	int index;
+
+	/* No value has no state. */
+	if (value == NULL || value->length == 0U)
+		return "";
+
+	/* A known keyword, or the default of an unknown one. */
+	index = element_keyword_index(value, keywords);
+	if (index < 0)
+		return "sentences";
+
+	/* Succeeded: the canonical state. */
+	return states[index];
+}
+
+/* Sets a reflected attribute to fixed ASCII text. */
+static int
+element_reflect_set_ascii(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const char *name,
+	const char *text)
+{
+	struct dom_element *element;
+	struct vm_string *atom;
+	struct vm_string *value;
+	int status;
+
+	/* The element and the atoms of the name and the text. */
+	status = element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+	atom = vm_atom_from_ascii(realm->heap, name);
+	value = vm_atom_from_ascii(realm->heap, text);
+	if (atom == NULL || value == NULL)
+		return ENOMEM;
+
+	/* Succeeded when the attribute takes it. */
+	return dom_element_set_attribute(element, atom, value);
+}
+
+/* Reports an attribute's value as the canonical spelling of a keyword it names, or the empty string. */
+static int
+element_reflect_keyword(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const char *name,
+	const char *const *keywords,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int index;
+	int status;
+
+	/* The element and its attribute's keyword. */
+	status = element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+	index = element_keyword_index(dom_attribute_ascii(element, name), keywords);
+
+	/* Succeeded: a known keyword reports its spelling; anything else has no state. */
+	return bind_string(realm, index >= 0 ? keywords[index] : "", result);
+}
+
+/* Reports whether the element is to be translated, from the nearest translate attribute (translate). */
+static int
+element_translate_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The element. */
+	status = element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the state is reported. */
+	*result = vm_value_boolean(element_inherited(element, "translate", "yes", "no"));
+	return 0;
+}
+
+/* Sets the translate attribute to yes or no (translate). */
+static int
+element_translate_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The attribute follows the value as a boolean. */
+	*result = VM_VALUE_UNDEFINED;
+	status = element_reflect_set_ascii(realm, this_value, "translate",
+	    vm_to_boolean(js_argument(args, count, 0)) ? "yes" : "no");
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the attribute is set. */
+	return 0;
+}
+
+/* Reports the accesskey attribute, or the empty string (accessKey). */
+static int
+element_access_key_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The reflected attribute. */
+	status = element_reflect_get(realm, this_value, "accesskey", result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the key is reported. */
+	return 0;
+}
+
+/* Sets the accesskey attribute to the given text (accessKey). */
+static int
+element_access_key_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The reflected attribute. */
+	*result = VM_VALUE_UNDEFINED;
+	status = element_reflect_set(realm, this_value, "accesskey", args, count);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the attribute is set. */
+	return 0;
+}
+
+/* Reports whether the element is draggable: the attribute decides, else images and links with an href are (draggable). */
+static int
+element_draggable_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct vm_string *value;
+	int draggable;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The element. */
+	status = element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+
+	/* An explicit value decides. */
+	value = dom_attribute_ascii(element, "draggable");
+	if (element_keyword_match(value, "true"))
+		draggable = 1;
+	else if (element_keyword_match(value, "false"))
+		draggable = 0;
+	else
+		draggable = dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_IMG) ||
+		    (dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_A) &&
+		    dom_attribute_ascii(element, "href") != NULL);
+
+	/* Succeeded: the state is reported. */
+	*result = vm_value_boolean(draggable);
+	return 0;
+}
+
+/* Sets the draggable attribute to true or false (draggable). */
+static int
+element_draggable_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The attribute follows the value as a boolean. */
+	*result = VM_VALUE_UNDEFINED;
+	status = element_reflect_set_ascii(realm, this_value, "draggable",
+	    vm_to_boolean(js_argument(args, count, 0)) ? "true" : "false");
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the attribute is set. */
+	return 0;
+}
+
+/* Reports whether the element is to be spell-checked, from the nearest spellcheck attribute; a password input only when it says so itself (spellcheck). */
+static int
+element_spellcheck_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct vm_string *value;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The element. */
+	status = element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+
+	/* A password input does not inherit. */
+	if (element_input_type_is(element, "password")) {
+		value = dom_attribute_ascii(element, "spellcheck");
+		*result = vm_value_boolean(value != NULL &&
+		    (value->length == 0U || element_keyword_match(value, "true")));
+		return 0;
+	}
+
+	/* Succeeded: the nearest decided value. */
+	*result = vm_value_boolean(element_inherited(element, "spellcheck", "true", "false"));
+	return 0;
+}
+
+/* Sets the spellcheck attribute to true or false (spellcheck). */
+static int
+element_spellcheck_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The attribute follows the value as a boolean. */
+	*result = VM_VALUE_UNDEFINED;
+	status = element_reflect_set_ascii(realm, this_value, "spellcheck",
+	    vm_to_boolean(js_argument(args, count, 0)) ? "true" : "false");
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the attribute is set. */
+	return 0;
+}
+
+/* Reports the autocapitalize state: the attribute's, else the form owner's for a form control, else the empty string (autocapitalize). */
+static int
+element_autocapitalize_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct dom_element *form;
+	const char *text;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The element. */
+	status = element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+
+	/* The element's own attribute. */
+	text = element_autocapitalize_hint(dom_attribute_ascii(element, "autocapitalize"));
+
+	/* Without one a form control follows its form owner. */
+	if (text[0] == '\0' && element_form_inheriting(element)) {
+		form = dom_form_owner(element);
+		if (form != NULL)
+			text = element_autocapitalize_hint(dom_attribute_ascii(form, "autocapitalize"));
+	}
+
+	/* Succeeded: the state is reported. */
+	return bind_string(realm, text, result);
+}
+
+/* Sets the autocapitalize attribute to the given text (autocapitalize). */
+static int
+element_autocapitalize_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The reflected attribute. */
+	*result = VM_VALUE_UNDEFINED;
+	status = element_reflect_set(realm, this_value, "autocapitalize", args, count);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the attribute is set. */
+	return 0;
+}
+
+/* Reports whether autocorrection is on: the attribute's, else the form owner's for a form control; never for url, email and password inputs (autocorrect). */
+static int
+element_autocorrect_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct vm_string *value;
+	struct dom_element *form;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The element. */
+	status = element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+
+	/* These inputs never correct. */
+	if (element_input_type_is(element, "url") ||
+	    element_input_type_is(element, "email") ||
+	    element_input_type_is(element, "password")) {
+		*result = vm_value_boolean(0);
+		return 0;
+	}
+
+	/* The element's own attribute decides, else a form control follows its form owner. */
+	value = dom_attribute_ascii(element, "autocorrect");
+	if (value == NULL && element_form_inheriting(element)) {
+		form = dom_form_owner(element);
+		if (form != NULL)
+			value = dom_attribute_ascii(form, "autocorrect");
+	}
+
+	/* Succeeded: only off turns it off. */
+	*result = vm_value_boolean(!element_keyword_match(value, "off"));
+	return 0;
+}
+
+/* Sets the autocorrect attribute to on or off (autocorrect). */
+static int
+element_autocorrect_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The attribute follows the value as a boolean. */
+	*result = VM_VALUE_UNDEFINED;
+	status = element_reflect_set_ascii(realm, this_value, "autocorrect",
+	    vm_to_boolean(js_argument(args, count, 0)) ? "on" : "off");
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the attribute is set. */
+	return 0;
+}
+
+/* Reports the enterkeyhint attribute's keyword, or the empty string (enterKeyHint). */
+static int
+element_enter_key_hint_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	static const char *const keywords[] = { "enter", "done", "go", "next", "previous", "search", "send", NULL };
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The keyword the attribute names. */
+	status = element_reflect_keyword(realm, this_value, "enterkeyhint", keywords, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the hint is reported. */
+	return 0;
+}
+
+/* Sets the enterkeyhint attribute to the given text (enterKeyHint). */
+static int
+element_enter_key_hint_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The reflected attribute. */
+	*result = VM_VALUE_UNDEFINED;
+	status = element_reflect_set(realm, this_value, "enterkeyhint", args, count);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the attribute is set. */
+	return 0;
+}
+
+/* Reports the inputmode attribute's keyword, or the empty string (inputMode). */
+static int
+element_input_mode_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	static const char *const keywords[] = { "none", "text", "tel", "url", "email", "numeric", "decimal", "search", NULL };
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The keyword the attribute names. */
+	status = element_reflect_keyword(realm, this_value, "inputmode", keywords, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the mode is reported. */
+	return 0;
+}
+
+/* Sets the inputmode attribute to the given text (inputMode). */
+static int
+element_input_mode_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The reflected attribute. */
+	*result = VM_VALUE_UNDEFINED;
+	status = element_reflect_set(realm, this_value, "inputmode", args, count);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the attribute is set. */
+	return 0;
+}
+
+/* Reports true or false from the nearest writingsuggestions attribute (writingSuggestions). */
+static int
+element_writing_suggestions_get(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The element. */
+	status = element_this(realm, this_value, &element);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the nearest decided value. */
+	return bind_string(realm,
+	    element_inherited(element, "writingsuggestions", "true", "false") ? "true" : "false", result);
+}
+
+/* Sets the writingsuggestions attribute to the given text (writingSuggestions). */
+static int
+element_writing_suggestions_set(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	int status;
+
+	/* The reflected attribute. */
+	*result = VM_VALUE_UNDEFINED;
+	status = element_reflect_set(realm, this_value, "writingsuggestions", args, count);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the attribute is set. */
 	return 0;
 }
 
