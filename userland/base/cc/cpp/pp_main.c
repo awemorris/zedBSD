@@ -70,7 +70,9 @@ enum option_kind {
 	OPTION_FREESTANDING,
 	OPTION_HOSTED,
 	OPTION_OPENMP,
-	OPTION_NO_OPENMP
+	OPTION_NO_OPENMP,
+	OPTION_TRIGRAPHS,
+	OPTION_NO_TRIGRAPHS
 };
 
 /*
@@ -144,6 +146,7 @@ struct command_line {
 	int freestanding;		/* -ffreestanding, until a later -fhosted */
 	int openmp;			/* -fopenmp, until a later -fno-openmp */
 	int gnu_dialect;		/* the last -std= named a GNU dialect */
+	int trigraphs;			/* 1 after -trigraphs or -ftrigraphs, 0 after -fno-trigraphs, the last of them and -std= counting; -1 when none was given after the last -std= */
 	const struct zc_target *target;
 	enum pp_standard standard;
 	enum input_language language;
@@ -199,7 +202,10 @@ static const struct option_entry option_table[] = {
 	{ "-ffreestanding", 0, OPTION_FREESTANDING },
 	{ "-fhosted", 0, OPTION_HOSTED },
 	{ "-fopenmp", 0, OPTION_OPENMP },
-	{ "-fno-openmp", 0, OPTION_NO_OPENMP }
+	{ "-fno-openmp", 0, OPTION_NO_OPENMP },
+	{ "-trigraphs", 0, OPTION_TRIGRAPHS },
+	{ "-ftrigraphs", 0, OPTION_TRIGRAPHS },
+	{ "-fno-trigraphs", 0, OPTION_NO_TRIGRAPHS }
 };
 
 /*
@@ -394,6 +400,7 @@ parse_arguments(
 	command.standard = PP_STD_C89;
 	command.language = LANGUAGE_BY_SUFFIX;
 	command.line_markers = 1;
+	command.trigraphs = -1;
 	only_operands = 0;
 	failed = 0;
 
@@ -685,6 +692,10 @@ read_option(
 	case OPTION_NO_OPENMP:
 		/* The last of -fopenmp and -fno-openmp wins. */
 		command->openmp = (entry->kind == OPTION_OPENMP);
+	case OPTION_TRIGRAPHS:
+	case OPTION_NO_TRIGRAPHS:
+		/* The last of -trigraphs, -ftrigraphs and -fno-trigraphs wins over the edition of an earlier -std=. */
+		command->trigraphs = (entry->kind == OPTION_TRIGRAPHS);
 		break;
 	}
 
@@ -831,6 +842,9 @@ read_standard(
 
 		command->standard = entry->standard;
 		command->gnu_dialect = (strncmp(name, "gnu", 3) == 0);
+
+		/* As in gcc and clang, a later -std= takes back an earlier -trigraphs or -fno-trigraphs. */
+		command->trigraphs = -1;
 		return 0;
 	}
 
@@ -1058,7 +1072,10 @@ apply_command_line(
 	options->dump_directives = command->dump;
 	options->dump_includes = command->dump_includes;
 	options->freestanding = command->freestanding;
-	options->no_trigraphs = (command->gnu_dialect != 0 || command->standard >= PP_STD_C23);
+	if (command->trigraphs >= 0)
+		options->no_trigraphs = (command->trigraphs == 0);
+	else
+		options->no_trigraphs = (command->gnu_dialect != 0 || command->standard >= PP_STD_C23);
 
 	/* -fopenmp takes effect as it does in cc: not until the compiler translates the OpenMP directives. */
 	if (PP_OPENMP_ENABLED != 0)
@@ -1139,10 +1156,10 @@ usage(void)
 	fputs("usage: cpp [-D name[=value]] [-U name] [-undef] [-I dir] [-isystem dir]\n"
 	      "           [-iquote dir] [-idirafter dir] [-include file] [-imacros file]\n"
 	      "           [-nostdinc] [-nostdlibinc] [-P] [-C | -CC]\n"
-	      "           [-dM | -dD | -dN | -dU] [-dI] [-target cpu] [-std=standard]\n"
-	      "           [-ffreestanding] [-fhosted] [-fopenmp] [-fno-openmp]\n"
-	      "           [-pedantic] [-pedantic-errors] [-w]\n", stderr);
-	fputs("           [-M | -MM | -MD | -MMD] [-MP] [-MF file] [-MT target] [-MQ target]\n"
+	      "           [-dM | -dD | -dN | -dU] [-dI] [-target cpu] [-std=standard]\n", stderr);
+	fputs("           [-ffreestanding] [-fhosted] [-fopenmp] [-fno-openmp]\n"
+	      "           [-trigraphs | -fno-trigraphs] [-pedantic] [-pedantic-errors] [-w]\n"
+	      "           [-M | -MM | -MD | -MMD] [-MP] [-MF file] [-MT target] [-MQ target]\n"
 	      "           [-Wp,option,...] [-x assembler-with-cpp] [-o output] [input [output]]\n", stderr);
 }
 
