@@ -1003,6 +1003,18 @@ struct layout_auto {
 	struct layout_box *box;
 };
 
+/*
+ * What a scroll container scrolls over (layout_scroll_measure): the size of its
+ * content with the padding around it, in layout units, and whether each axis
+ * scrolls from the right or the bottom end.  The caller keeps it on its stack.
+ */
+struct layout_scroll_extent {
+	layout_unit width;
+	layout_unit height;
+	int flip_x;
+	int flip_y;
+};
+
 struct layout_tree {
 	/* Gives the painted document an <iframe> shows in a viewport of a size (a reference the caller releases; NULL for none), for the painting. */
 	layout_frame_paint frame_paint;
@@ -1267,6 +1279,7 @@ struct layout_paint_map {
 };
 int layout_paint_map(const struct layout_box *box, struct layout_paint_map *out);
 int layout_paint_map_plain(const struct layout_paint_map *map);
+void layout_map_bounds(const struct layout_paint_map *map, layout_unit *bounds);
 int layout_layer_clips(const struct layout_box *layer, const struct layout_box **around, int max);
 void layout_inline_offset(const struct layout_box *box, const struct layout_box *block, layout_unit *dx, layout_unit *dy);
 int layout_contains_absolute(const struct layout_box *box);
@@ -1577,6 +1590,7 @@ int layout_position_box(struct layout_tree *tree, struct layout_box *box);
 /* Scroll containers' offsets (scroll.c): the content of each moves by its scroll, and a box anchored inside one follows it. */
 int layout_scroll_apply(struct layout_tree *tree);
 int layout_scroll_offset(const struct layout_box *box, double *x, double *y);
+void layout_scroll_measure(const struct layout_box *box, layout_unit moved_x, layout_unit moved_y, struct layout_scroll_extent *extent);
 const struct layout_box *layout_containing_box(const struct layout_box *box);
 void layout_try_remember(int remember);
 int layout_try_remembers(void);
