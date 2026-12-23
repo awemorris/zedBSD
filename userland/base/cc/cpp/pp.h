@@ -121,6 +121,7 @@ struct pp_options {
 	struct zc_vec quote_dirs;	/* const char *, -iquote in order: searched for "..." only, before include_dirs */
 	struct zc_vec after_dirs;	/* const char *, -idirafter in order: searched after standard_dir */
 	struct zc_vec forced_includes;	/* const char *, -include files in order, read before the main file */
+	struct zc_vec macro_includes;	/* const char *, -imacros files in order, read before the -include files; only their macros are kept */
 	const char *standard_dir;	/* searched last unless no_standard_includes: "/usr/include" */
 	int no_standard_includes;	/* -nostdinc */
 	int no_library_includes;	/* -nostdlibinc: standard_dir is searched only for a freestanding header and from a file found there */
@@ -134,6 +135,7 @@ struct pp_options {
 	long source_epoch;		/* seconds since 1970-01-01 UTC */
 	int openmp;			/* -fopenmp: #pragma omp lines go to the front end as PRAGMA_BEGIN ... PRAGMA_END with their macros expanded, and _OPENMP is predefined as 200505 ([OMP52] 3.1, 3.2); 0 by default */
 	int loop_pragmas;		/* #pragma ivdep, vector, novector, simd and GCC ivdep, unroll, novector go to the front end unexpanded; 0 by default (the Fortran and loop optimization work turns it on) */
+	int no_system_predefines;	/* -undef: of the predefined macros only __STDC__, the standard's own and __ASSEMBLER__ are defined */
 	int warn_unknown_pragmas;	/* -Wunknown-pragmas: warn once per pragma line that is neither passed on nor known (once); 0 by default; never for a line in a system header */
 };
 
@@ -233,6 +235,14 @@ void pp_append_make_name(struct zc_buf *out, const char *name);
 void pp_write_dependencies(const struct pp_state *pp, const char *targets, const char *source, int user_only, int phony, struct zc_buf *out);
 
 /*
+ * Appends to out a #define line for every macro defined at the end of the
+ * run (-dM), in the order the names were first defined; the built-in
+ * __FILE__, __LINE__, __DATE__ and __TIME__ are left out.  Call it after
+ * pp_write_text and before pp_close.
+ */
+void pp_write_macros(const struct pp_state *pp, struct zc_buf *out);
+
+/*
  * Internal to the preprocessor.
  */
 
@@ -321,6 +331,7 @@ struct pp_source {
 	int system;			/* opened through -isystem or the standard directory: its tokens get PP_TOKEN_SYSTEM_HEADER */
 	int standard;			/* opened from the standard directory, or next to a file opened from it */
 	const char *guard_name;		/* interned macro name of a candidate guard */
+	int drop_text;			/* an -imacros file or a header it includes: its text is read for its directives and dropped */
 	size_t next_search;		/* where #include_next and __has_include_next go on: one past the search position the file was found at, 0 when it was not found along the search path */
 };
 
@@ -450,6 +461,8 @@ struct pp_state {
 	int ended;			/* END was returned */
 	int forced_done;		/* the first pp_next opened the first -include file */
 	size_t forced_next;		/* index of the next -include file to open */
+	size_t macro_next;		/* index of the next -imacros file to open */
+	int opening_macro_include;	/* open_include is opening an -imacros file: its source drops its text */
 	const char *name_defined;	/* interned "defined" */
 	const char *name_pragma_once;	/* interned "once" */
 	const char *name_va_args;	/* interned "__VA_ARGS__" (C99 6.10.3): allowed only in the replacement list of a variadic macro */

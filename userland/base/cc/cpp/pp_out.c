@@ -570,3 +570,59 @@ pp_write_dependencies(
 		zc_buf_puts(out, ":\n");
 	}
 }
+
+/*
+ * Appends to out a #define line for every macro defined at the end of the run.
+ *
+ * The names come in the order they were first defined; one #undef'd and not
+ * defined again is left out, and so are the built-in __FILE__, __LINE__,
+ * __DATE__ and __TIME__.  A function-like macro lists its parameters
+ * separated by commas, the variable ones as "...".  The replacement list is
+ * written with one space where the definition had white space.
+ */
+void
+pp_write_macros(
+	const struct pp_state *pp,
+	struct zc_buf *out)
+{
+	const struct zc_hash_entry *entry;
+	const struct pp_macro *macro;
+	size_t count;
+	size_t index;
+	unsigned item;
+
+	count = zc_hash_count(&pp->macros);
+	for (index = 0; index < count; index++) {
+		entry = zc_hash_entry_at(&pp->macros, index);
+		macro = entry->value;
+
+		/* Skips a name that is not defined now, and the built-in macros. */
+		if (macro == &pp_undefined_marker || macro->builtin != 0)
+			continue;
+
+		/* The name, and the parameters of a function-like macro. */
+		zc_buf_puts(out, "#define ");
+		zc_buf_puts(out, macro->name);
+		if (macro->function_like != 0) {
+			zc_buf_putc(out, '(');
+			for (item = 0; item < macro->param_count; item++) {
+				if (item != 0)
+					zc_buf_putc(out, ',');
+				if (macro->variadic != 0 && item + 1 == macro->param_count)
+					zc_buf_puts(out, "...");
+				else
+					zc_buf_puts(out, macro->params[item]);
+			}
+			zc_buf_putc(out, ')');
+		}
+
+		/* The replacement list after one space, which an empty list also has. */
+		zc_buf_putc(out, ' ');
+		for (item = 0; item < macro->body_count; item++) {
+			if (item != 0 && (macro->body[item].flags & PP_TOKEN_LEADING_SPACE) != 0)
+				zc_buf_putc(out, ' ');
+			zc_buf_append(out, macro->body[item].spelling, macro->body[item].length);
+		}
+		zc_buf_putc(out, '\n');
+	}
+}
