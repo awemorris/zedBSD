@@ -1715,7 +1715,7 @@ inline_cut_text(
 
 		/* The next character follows a character that is not collapsed whitespace. */
 		cutter->after_space = 0;
-		cutter->previous = code_point;
+		cutter->previous = text_break_previous(cutter->previous, code_point);
 		offset += used;
 
 		/* A tab ends its piece. */

@@ -498,6 +498,7 @@ int text_orientation(uint32_t code_point);
 /* Line breaking (linebreak.c). */
 int text_is_space(uint32_t code_point);
 int text_break_between(uint32_t before, uint32_t after);
+uint32_t text_break_previous(uint32_t before, uint32_t code_point);
 int text_break_keep_all(uint32_t before, uint32_t after);
 int text_break_letters(uint32_t before, uint32_t after);
 int text_justifies_beside(uint32_t code_point);
