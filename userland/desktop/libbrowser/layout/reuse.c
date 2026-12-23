@@ -90,6 +90,7 @@ static int reuse_plain_below(const struct layout_box *box, int depth);
 static int reuse_sealed_local(const struct layout_box *box);
 static int reuse_sealed_below(const struct layout_box *box, int depth, int placed_later, int *escape, int *oof);
 static int reuse_whole(const struct layout_box *box);
+static void reuse_auto_take(struct layout_tree *tree, struct layout_tree *previous);
 static size_t reuse_slot(const struct reuse_entry *table, size_t capacity, const struct dom_node *node);
 static struct reuse_entry *reuse_find(const struct layout_reuse *reuse, const struct dom_node *node);
 static unsigned reuse_inputs(const struct layout_tree *tree, const struct layout_box *box, int own_context, int recording);
@@ -177,11 +178,52 @@ layout_reuse_adopt(
 {
 	if (tree->reuse_boxes == 0)
 		return 0;
+	reuse_auto_take(tree, previous);
 	tree->reuse_base = previous->reuse_age == 0 ? wb_arena_bytes(&previous->arena) : previous->reuse_base;
 	wb_arena_adopt(&tree->arena, &previous->arena);
 	tree->reuse_age = previous->reuse_age + 1U;
 	previous->root = NULL;
 	return 1;
+}
+
+/*
+ * Moves the boxes of content-visibility auto that came with the boxes taken from the previous tree into the list of the new
+ * one, which has only those the build made: a box taken is not built, nor is any below it.  A box is in the new tree when
+ * the parents above it lead to a box this tree made; the ones above a box left behind are all of earlier trees.  The
+ * entries are in the memory the new tree takes with the boxes, and the previous tree lists none afterwards.
+ */
+static void
+reuse_auto_take(
+	struct layout_tree *tree,
+	struct layout_tree *previous)
+{
+	const struct layout_box *above;
+	struct layout_auto *listed;
+	struct layout_auto *next;
+
+	/* Each box the previous tree listed. */
+	for (listed = previous->auto_first; listed != NULL; listed = next) {
+		next = listed->next;
+
+		/* Looks for a box of this tree above it. */
+		above = listed->box->parent;
+		while (above != NULL && above->born != tree->serial)
+			above = above->parent;
+		if (above == NULL)
+			continue;
+
+		/* Lists it after the ones the tree has. */
+		listed->next = NULL;
+		if (tree->auto_last != NULL)
+			tree->auto_last->next = listed;
+		else
+			tree->auto_first = listed;
+		tree->auto_last = listed;
+	}
+
+	/* The entries of the previous tree are the new one's, or of boxes that are in no tree. */
+	previous->auto_first = NULL;
+	previous->auto_last = NULL;
 }
 
 /*
@@ -659,7 +701,7 @@ reuse_sealed_local(
 		if (css_matrix_is_scale(&matrix) && (matrix.a != 1.0 || matrix.d != 1.0))
 			return 0;
 	}
-	if ((box->style->content_visibility != 0 && box->style->content_visibility != 2) || box->style->container_type != 0)
+	if (box->style->container_type != 0)
 		return 0;
 	if (box->control != 0)
 		return 0;
@@ -912,6 +954,13 @@ layout_reuse_graft(
 	if (box->reuse_width != containing_width || box->reuse_height != tree->containing_height ||
 	    box->reuse_inputs != reuse_inputs(tree, box, own_context, 0))
 		return 0;
+
+	/*
+	 * A measurement since (or what the container made of the auto margins) may have left other margins and paddings: they are
+	 * those of this containing block, as a layout would make them.
+	 */
+	layout_box_model(box, containing_width);
+	layout_auto_margins(box, containing_width);
 	box->reuse_skipped = 1;
 	tree->reuse_grafts++;
 	*grafted = 1;

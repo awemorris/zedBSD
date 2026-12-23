@@ -149,6 +149,7 @@ dom_control_of(
 	wb_units_init(&control->value);
 	wb_units_init(&control->unedited);
 	wb_units_init(&control->preedit);
+	wb_units_init(&control->composed);
 
 	/* The element owns it from now on. */
 	element->control = control;
@@ -692,10 +693,11 @@ dom_control_free(
 	if (element->control == NULL)
 		return;
 
-	/* The value's units, those before the user's edits and the text being composed, then the state. */
+	/* The value's units, those before the user's edits and the text being composed and the one last told of, then the state. */
 	wb_units_release(&element->control->value);
 	wb_units_release(&element->control->unedited);
 	wb_units_release(&element->control->preedit);
+	wb_units_release(&element->control->composed);
 	if (element->control->check_cache_free != NULL)
 		element->control->check_cache_free(element->control->check_cache);
 	free(element->control);

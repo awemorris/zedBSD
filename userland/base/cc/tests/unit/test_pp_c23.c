@@ -891,9 +891,10 @@ test_has_attribute(void)
 	expect_if(PP_STD_C89, "__has_attribute(packed) && __has_attribute(__aligned__)", 1);
 	expect_if(PP_STD_C17, "defined(__has_attribute) && __has_attribute(visibility)", 1);
 	expect_if(PP_STD_C23, "__has_attribute(__format__)", 1);
+	expect_if(PP_STD_C17, "__has_attribute(fallthrough) && __has_attribute(__fallthrough__) && __has_attribute(assume)", 1);
 
 	/* An attribute that is an error to use, a standard attribute the table lacks and an unknown name give 0. */
-	expect_if(PP_STD_C23, "__has_attribute(cleanup) || __has_attribute(fallthrough) || __has_attribute(nodiscard) || __has_attribute(foo)", 0);
+	expect_if(PP_STD_C23, "__has_attribute(cleanup) || __has_attribute(musttail) || __has_attribute(nodiscard) || __has_attribute(foo)", 0);
 
 	/* The operand is one name that is not expanded. */
 	expect_standard(PP_STD_C23, "#define P packed\n#if __has_attribute(P)\nT\n#else\nF\n#endif\n", "F", 0, 0);

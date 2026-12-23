@@ -37,7 +37,8 @@ static struct js_node *parser_lazy_nameless(struct js_parser *parser, uint32_t l
 
 /*
  * Parses a script (or a module, with JS_PARSE_MODULE) into a tree.
- * Returns 0, EINVAL with *error describing the syntax error, or ENOMEM.
+ * Returns 0, EINVAL with *error describing the syntax error, or ENOMEM
+ * (memory that ran out is never reported as a syntax error).
  * The time and the size of every parse are counted.
  */
 int
@@ -138,12 +139,14 @@ parser_run(
 	/* The lexer, before the jump point (its buffers are freed on both ways out). */
 	js_lexer_init(&parser->lexer, parser, source, length, parser->module, line, column);
 
-	/* A syntax error comes back here. */
+	/* A syntax error, or memory that ran out, comes back here. */
 	jumped = setjmp(parser->failure);
 	if (jumped) {
 		js_lexer_release(&parser->lexer);
 		wb_arena_release(&program->arena);
 		memset(&program->arena, 0, sizeof(program->arena));
+		if (error->out_of_memory)
+			return ENOMEM;
 		return EINVAL;
 	}
 
@@ -268,12 +271,14 @@ parser_run_lazy(
 	parser->derived = (state & JS_LAZY_DERIVED) != 0U;
 	js_lexer_init_at(&parser->lexer, parser, units, length, parser->module, origin, line, column);
 
-	/* A syntax error comes back here. */
+	/* A syntax error, or memory that ran out, comes back here. */
 	jumped = setjmp(parser->failure);
 	if (jumped) {
 		js_lexer_release(&parser->lexer);
 		wb_arena_release(&program->arena);
 		memset(&program->arena, 0, sizeof(program->arena));
+		if (error->out_of_memory)
+			return ENOMEM;
 		return EINVAL;
 	}
 
@@ -427,6 +432,22 @@ js_fail_at(
 }
 
 /*
+ * Fails the parse for want of memory: the parse's entry returns ENOMEM,
+ * not a syntax error.
+ */
+void
+js_fail_out_of_memory(
+	struct js_parser *parser)
+{
+	/* The token's place, and the mark that tells the entry which failure this is. */
+	parser->error->line = parser->lexer.token.line;
+	parser->error->column = parser->lexer.token.column;
+	parser->error->out_of_memory = 1;
+	snprintf(parser->error->message, sizeof(parser->error->message), "out of memory");
+	longjmp(parser->failure, 1);
+}
+
+/*
  * Tells whether an export node wraps a declaration of this module (a
  * variable, function or class declaration, or a default export of a
  * function or class), not specifiers or a re-export.
@@ -460,7 +481,7 @@ js_node_new(
 	/* A zeroed node; running out of memory ends the parse. */
 	node = wb_arena_zalloc(parser->arena, sizeof(*node));
 	if (node == NULL)
-		js_fail(parser, "out of memory");
+		js_fail_out_of_memory(parser);
 	node->kind = kind;
 	node->offset = parser->lexer.token.start;
 	node->line = parser->lexer.token.line;
@@ -484,7 +505,7 @@ js_arena_copy(
 	/* The copy (at least one byte, so an empty text has an address). */
 	copy = wb_arena_alloc(parser->arena, size + 1U);
 	if (copy == NULL)
-		js_fail(parser, "out of memory");
+		js_fail_out_of_memory(parser);
 	if (size != 0)
 		memcpy(copy, data, size);
 
