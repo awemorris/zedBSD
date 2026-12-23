@@ -931,6 +931,27 @@ A conditional branch is written with the condition after a dot
 or without the dot
 .RB ( beq ,
 .BR bne ).
+The condition
+.B nv
+is
+.B al
+under another name, and like it is refused by
+.BR cset ,
+.BR csetm ,
+.BR cinc ,
+.B cinv
+and
+.BR cneg .
+.BR dmb ,
+.B dsb
+and
+.B clrex
+also take the number of an option, from 0 to 15
+.RB ( "dsb #11" ),
+and
+.B isb
+takes such a number or
+.BR sy .
 The condition codes, the options of the barrier instructions
 .RB ( sy ,
 .BR ish ,
@@ -985,13 +1006,38 @@ The operations of
 are
 .BR civac ,
 .BR cvac ,
-.B cvau
-and
+.BR cvau ,
 .BR zva ,
-and that of
+.BR ivac ,
+.BR isw ,
+.B csw
+and
+.BR cisw ,
+those of
 .B ic
-is
-.BR ivau ;
+are
+.BR ivau ,
+.B iallu
+and
+.BR ialluis ,
+those of
+.B tlbi
+are the operations of EL1, of stage 2, of EL2 and of EL3 (such as
+.BR vae1is ,
+.BR ipas2e1 ,
+.B vmalls12e1
+and
+.BR alle3 ),
+and those of
+.B at
+are the address translations from
+.B s1e0r
+to
+.B s1e3w
+and
+.B s12e0r
+to
+.BR s12e1w ;
 the target of
 .B bti
 is
@@ -1018,6 +1064,18 @@ The target of a branch and of
 and
 .B adrp
 is always a symbol, so a symbol with one of those names can be used there.
+.B ldr
+of a general register or of
+.BR s ,
+.B d
+or
+.BR q ,
+.B ldrsw
+and
+.B prfm
+also take a label within 1 MiB of the instruction, and read from it (a load
+from a literal), as in
+.BR "ldr d0, value" .
 .PP
 The immediate of
 .BR mov ,
@@ -1088,7 +1146,10 @@ instruction.
 .PP
 The instructions known are those the compiler writes and the system's
 assembly sources use: integer arithmetic and logic, loads and stores
-(including the exclusive and the acquire and release forms), branches, scalar
+(including the exclusive, the acquire and release and the unprivileged forms,
+.BR ldtr ,
+.B sttr
+and the others), branches, scalar
 floating-point arithmetic and conversions, the atomic instructions of
 Armv8.1, barriers and a few system instructions.
 The atomic instructions are
@@ -1162,9 +1223,19 @@ and the other pointer authentication hints,
 .B psb
 and
 .BR tsb ),
-.B dc
+.BR ssbb ,
+.BR pssbb ,
+.BR hlt ,
+.BR dcps1 ,
+.BR dcps2 ,
+.BR dcps3 ,
+.BR drps ,
+.BR udf ,
+.BR dc ,
+.BR ic ,
+.B tlbi
 and
-.BR ic .
+.BR at .
 Vector instructions are unknown.
 .PP
 The Scalable Vector Extension (SVE and SVE2) and the Scalable Matrix

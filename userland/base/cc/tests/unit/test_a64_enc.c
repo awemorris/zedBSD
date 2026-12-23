@@ -1117,7 +1117,22 @@ static const struct a64_vector ldst_vectors[] = {
 	{ "ldrsh w0, [x1, #1]", 0x78C01020U, "LDRSH w of an unaligned offset is LDURSH: 0x78c00000 | 1<<12 | 1<<5" },
 	{ "ldrsw x0, [x1, #2]", 0xB8802020U, "LDRSW of an unaligned offset is LDURSW: 0xb8800000 | 2<<12 | 1<<5" },
 	{ "ldrb w0, [x1, #-1]", 0x385FF020U, "LDRB of -1 is LDURB: 0x38400000 | 511<<12 | 1<<5" },
-	{ "ldr w0, [x1, #2]", 0xB8402020U, "LDR w of an unaligned offset is LDUR: 0xb8400000 | 2<<12 | 1<<5" }
+	{ "ldr w0, [x1, #2]", 0xB8402020U, "LDR w of an unaligned offset is LDUR: 0xb8400000 | 2<<12 | 1<<5" },
+
+	/* LDTR and STTR: imm9 in bits 20:12, Rn 9:5, Rt 4:0. */
+	{ "ldtr x0, [x1]", 0xF8400820U, "LDTR 64-bit: 0xF8400800 | 1<<5" },
+	{ "ldtr w2, [x3, #-4]", 0xB85FC862U, "LDTR 32-bit of -4: 0xB8400800 | 0x1FC<<12 | 3<<5 | 2" },
+	{ "sttr x4, [sp, #8]", 0xF8008BE4U, "STTR 64-bit with base sp: 0xF8000800 | 8<<12 | 31<<5 | 4" },
+	{ "sttr w5, [x6]", 0xB80008C5U, "STTR 32-bit: 0xB8000800 | 6<<5 | 5" },
+	{ "ldtrb w1, [x2, #1]", 0x38401841U, "LDTRB: 0x38400800 | 1<<12 | 2<<5 | 1" },
+	{ "sttrb w1, [x2]", 0x38000841U, "STTRB: 0x38000800 | 2<<5 | 1" },
+	{ "ldtrh w1, [x2, #2]", 0x78402841U, "LDTRH: 0x78400800 | 2<<12 | 2<<5 | 1" },
+	{ "sttrh w1, [x2, #-256]", 0x78100841U, "STTRH of -256: 0x78000800 | 0x100<<12 | 2<<5 | 1" },
+	{ "ldtrsb x1, [x2]", 0x38800841U, "LDTRSB 64-bit: opc 10" },
+	{ "ldtrsb w1, [x2, #255]", 0x38CFF841U, "LDTRSB 32-bit of 255: 0x38C00800 | 255<<12 | 2<<5 | 1" },
+	{ "ldtrsh x1, [x2]", 0x78800841U, "LDTRSH 64-bit" },
+	{ "ldtrsh w1, [x2]", 0x78C00841U, "LDTRSH 32-bit" },
+	{ "ldtrsw x1, [x2, #4]", 0xB8804841U, "LDTRSW: 0xB8800800 | 4<<12 | 2<<5 | 1" }
 };
 
 /*
@@ -1461,7 +1476,67 @@ static const struct a64_vector system_vectors[] = {
 	{ "msr spsel, x0", 0xD5184200U, "MSR (register) SPSel: the register form stays" },
 	{ "mrs x0, TPIDR_EL0", 0xD53BD040U, "TPIDR_EL0 written in upper case is the same register" },
 	{ "add w9, w9, 40", 0x1100A129U, "ADD of an immediate written without the hash: the same word as #40" },
-	{ "mov x9, 40", 0xD2800509U, "MOVZ x9, #40 written without the hash" }
+	{ "mov x9, 40", 0xD2800509U, "MOVZ x9, #40 written without the hash" },
+
+	/* The condition NV, the barriers written with a number, the speculation barriers and the exception and debug instructions. */
+	{ "csel x0, x1, x2, nv", 0x9A82F020U, "CSEL with NV: 0x9A800000 | 2<<16 | 15<<12 | 1<<5" },
+	{ "dmb #0", 0xD50330BFU, "DMB with CRm=0" },
+	{ "dmb #11", 0xD5033BBFU, "DMB with CRm=11: 0xD50330BF | 11<<8" },
+	{ "dsb #11", 0xD5033B9FU, "DSB with CRm=11: 0xD503309F | 11<<8" },
+	{ "isb sy", 0xD5033FDFU, "ISB SY is ISB" },
+	{ "isb #3", 0xD50333DFU, "ISB with CRm=3: 0xD50330DF | 3<<8" },
+	{ "clrex #3", 0xD503335FU, "CLREX with CRm=3: 0xD503305F | 3<<8" },
+	{ "clrex #15", 0xD5033F5FU, "CLREX #15 is CLREX" },
+	{ "ssbb", 0xD503309FU, "SSBB: DSB with CRm=0" },
+	{ "pssbb", 0xD503349FU, "PSSBB: DSB with CRm=4" },
+	{ "hlt #0x1234", 0xD4424680U, "HLT: 0xD4400000 | 0x1234<<5" },
+	{ "dcps1", 0xD4A00001U, "DCPS1 without an immediate" },
+	{ "dcps2 #1", 0xD4A00022U, "DCPS2: 0xD4A00002 | 1<<5" },
+	{ "dcps3 #65535", 0xD4BFFFE3U, "DCPS3: 0xD4A00003 | 0xFFFF<<5" },
+	{ "dcps1 #0", 0xD4A00001U, "DCPS1 with 0" },
+	{ "dcps2", 0xD4A00002U, "DCPS2 without an immediate" },
+	{ "dcps3", 0xD4A00003U, "DCPS3 without an immediate" },
+	{ "drps", 0xD6BF03E0U, "DRPS" },
+	{ "udf #0", 0x00000000U, "UDF: the word 0" },
+	{ "udf #65535", 0x0000FFFFU, "UDF: the immediate in bits 15:0" },
+
+	/* The operations of at, dc and tlbi: op1 bits 18:16, CRn 15:12, CRm 11:8, op2 7:5 of SYS (0xD5080000), Rt 4:0 (31 without a register). */
+	{ "at s1e1r, x0", 0xD5087800U, "AT S1E1R: CRn=7 CRm=8 op2=0" },
+	{ "at s1e1w, x1", 0xD5087821U, "AT S1E1W: op2=1" },
+	{ "at s1e0r, x5", 0xD5087845U, "AT S1E0R: op2=2" },
+	{ "at s1e0w, xzr", 0xD508787FU, "AT S1E0W: op2=3" },
+	{ "at s1e2r, x2", 0xD50C7802U, "AT S1E2R: op1=4 op2=0" },
+	{ "at s1e2w, x6", 0xD50C7826U, "AT S1E2W: op1=4 op2=1" },
+	{ "at s12e1r, x7", 0xD50C7887U, "AT S12E1R: op1=4 op2=4" },
+	{ "at s12e1w, x8", 0xD50C78A8U, "AT S12E1W: op1=4 op2=5" },
+	{ "at s12e0r, x9", 0xD50C78C9U, "AT S12E0R: op1=4 op2=6" },
+	{ "at s12e0w, x3", 0xD50C78E3U, "AT S12E0W: op1=4 op2=7" },
+	{ "at s1e3r, x10", 0xD50E780AU, "AT S1E3R: op1=6 op2=0" },
+	{ "at s1e3w, x4", 0xD50E7824U, "AT S1E3W: op1=6 op2=1" },
+	{ "dc ivac, x1", 0xD5087621U, "DC IVAC: CRn=7 CRm=6 op2=1" },
+	{ "dc isw, x2", 0xD5087642U, "DC ISW: CRm=6 op2=2" },
+	{ "dc csw, x3", 0xD5087A43U, "DC CSW: CRm=10 op2=2" },
+	{ "dc cisw, x4", 0xD5087E44U, "DC CISW: CRm=14 op2=2" },
+	{ "tlbi ipas2e1is, x0", 0xD50C8020U, "TLBI IPAS2E1IS: op1=4 CRm=0 op2=1" },
+	{ "tlbi ipas2le1is, x1", 0xD50C80A1U, "TLBI IPAS2LE1IS: op2=5" },
+	{ "tlbi alle2is", 0xD50C831FU, "TLBI ALLE2IS: op1=4 CRm=3 op2=0" },
+	{ "tlbi vae2is, x2", 0xD50C8322U, "TLBI VAE2IS" },
+	{ "tlbi alle1is", 0xD50C839FU, "TLBI ALLE1IS: op2=4" },
+	{ "tlbi vale2is, x3", 0xD50C83A3U, "TLBI VALE2IS" },
+	{ "tlbi vmalls12e1is", 0xD50C83DFU, "TLBI VMALLS12E1IS: op2=6" },
+	{ "tlbi ipas2e1, x4", 0xD50C8424U, "TLBI IPAS2E1: CRm=4" },
+	{ "tlbi ipas2le1, x5", 0xD50C84A5U, "TLBI IPAS2LE1" },
+	{ "tlbi alle2", 0xD50C871FU, "TLBI ALLE2: CRm=7" },
+	{ "tlbi vae2, x6", 0xD50C8726U, "TLBI VAE2" },
+	{ "tlbi alle1", 0xD50C879FU, "TLBI ALLE1" },
+	{ "tlbi vale2, x7", 0xD50C87A7U, "TLBI VALE2" },
+	{ "tlbi vmalls12e1", 0xD50C87DFU, "TLBI VMALLS12E1" },
+	{ "tlbi alle3is", 0xD50E831FU, "TLBI ALLE3IS: op1=6" },
+	{ "tlbi vae3is, x8", 0xD50E8328U, "TLBI VAE3IS" },
+	{ "tlbi vale3is, x9", 0xD50E83A9U, "TLBI VALE3IS" },
+	{ "tlbi alle3", 0xD50E871FU, "TLBI ALLE3" },
+	{ "tlbi vae3, x10", 0xD50E872AU, "TLBI VAE3" },
+	{ "tlbi vale3, x11", 0xD50E87ABU, "TLBI VALE3" }
 };
 
 /*
@@ -1617,7 +1692,16 @@ static const struct a64_reloc_vector reloc_vectors[] = {
 	{ "ldrb w1, [x2, #:tprel_lo12_nc:foo]", 0x39400041U, 553, 0, "foo", "LDRB, R_AARCH64_TLSLE_LDST8_TPREL_LO12_NC (553): 0x39400000 | 2<<5 | 1" },
 	{ "ldrh w1, [x2, #:tprel_lo12_nc:foo]", 0x79400041U, 555, 0, "foo", "LDRH, TLSLE_LDST16_TPREL_LO12_NC (555): 0x79400000 | 2<<5 | 1" },
 	{ "ldr w1, [x2, #:tprel_lo12_nc:foo]", 0xB9400041U, 557, 0, "foo", "LDR 32-bit, TLSLE_LDST32_TPREL_LO12_NC (557): 0xB9400000 | 2<<5 | 1" },
-	{ "ldr x1, [x2, #:tprel_lo12_nc:foo]", 0xF9400041U, 559, 0, "foo", "LDR 64-bit, TLSLE_LDST64_TPREL_LO12_NC (559): 0xF9400000 | 2<<5 | 1" }
+	{ "ldr x1, [x2, #:tprel_lo12_nc:foo]", 0xF9400041U, 559, 0, "foo", "LDR 64-bit, TLSLE_LDST64_TPREL_LO12_NC (559): 0xF9400000 | 2<<5 | 1" },
+	{ "ldr x5, foo", 0x58000005U, 273, 0, "foo", "LDR (literal) 64-bit, R_AARCH64_LD_PREL_LO19 (273): 0x58000000 | 5" },
+	{ "ldr s1, foo", 0x1C000001U, 273, 0, "foo", "LDR (literal) single: 0x1C000000 | 1" },
+	{ "ldr d2, foo", 0x5C000002U, 273, 0, "foo", "LDR (literal) double: 0x5C000000 | 2" },
+	{ "ldr q3, foo+16", 0x9C000003U, 273, 16, "foo", "LDR (literal) quad with an addend: 0x9C000000 | 3" },
+	{ "ldrsw x4, foo", 0x98000004U, 273, 0, "foo", "LDRSW (literal): 0x98000000 | 4" },
+	{ "prfm pldl1keep, foo", 0xD8000000U, 273, 0, "foo", "PRFM (literal): 0xD8000000 | 0" },
+	{ "prfm #5, foo", 0xD8000005U, 273, 0, "foo", "PRFM (literal) of the operation 5" },
+	{ "b.nv foo", 0x5400000FU, 280, 0, "foo", "B.cond NV: 0x54000000 | 15" },
+	{ "bnv foo", 0x5400000FU, 280, 0, "foo", "the same without the dot" }
 };
 /*
  * One value of a bitmask immediate and the fields worked out for it by hand.
@@ -1820,13 +1904,13 @@ static const struct patch_case patch_cases[] = {
  */
 static const char *const rejected_texts[] = {
 	/* Unknown mnemonics, and mnemonics of other architectures or outside the table. */
-	"foo x0, x1", "mov", "movs x0, x1", "adds sp, x1, #1", "lsl", "ldr", "ldtr x0, [x1]", "rev8 x0, x1",
-	"b.zz 1f", "b.nv 1f", "b.cond 1f", "bzz foo", "bnone foo", "bne", "bne foo, foo",
+	"foo x0, x1", "mov", "movs x0, x1", "adds sp, x1, #1", "lsl", "ldr", "rev8 x0, x1",
+	"b.zz 1f", "b.cond 1f", "bzz foo", "bnone foo", "bne", "bne foo, foo",
 
 	/* Wrong operand counts and shapes. */
 	"add x0, x1", "add x0", "add x0, x1, x2, x3", "ret x0, x1", "nop x0", "nop #0", "svc", "svc x0", "br", "br #1", "blr w0", "cbz x0", "cbz 1f",
 	"ldr x0", "ldr x0, x1", "ldr x0, #4", "ldr [x0], x1", "str x0, [x1], x2", "stp x0, [sp]", "stp x0, x1", "ldp x0, x1, x2",
-	"cset w0", "cset w0, w1", "cset w0, #1", "mrs x0", "mrs tpidr_el0, x0", "dmb", "dmb #11", "fmov s0", "fcmp s0", "fcvt s0",
+	"cset w0", "cset w0, w1", "cset w0, #1", "mrs x0", "mrs tpidr_el0, x0", "dmb", "fmov s0", "fcmp s0", "fcvt s0",
 
 	/* Operand sizes that do not agree, and registers of the wrong kind. */
 	"add w0, x1, #1", "add x0, w1, #1", "add x0, x1, w2", "mov x0, w1", "mov w0, x1", "mov x0, s1", "ldr x0, [w1]", "ldr w0, [x1, w2]",
@@ -1886,7 +1970,7 @@ static const char *const rejected_texts[] = {
 	"add x0, x1, #1 + ", "add x0, x1, x2, x3, x4, x5", "add x0, x1, :lo12_lo12_lo12_lo12_lo12_lo12_lo12_lo12:foo", "add x0, x1, :lo12:foo@got", "add x0, x1, #(1", "mov x0, #0x", "mov x0, #1e", "add X0, X1, #1", "ADD x0, x1, #1", "add x0, x1, #1, LSL #12", "mov x0, XZR", "ldr x0, [SP]", "cset w0, EQ",
 	"add fp, sp, #16", "add x0, x31, #1", "add x0, x1, x32", "add w0, w1, w31", "ldr x0, [x31]", "mov v0, v1", "fadd v0, v1, v2", "fmov h0, h1", "fadd h0, h1, h2",
 	"mov x0, x1 x2", "nop nop", "wfe wfe", "dmb ish ish", "dmb isb", "dmb ISH", "mrs x0, tpidr_el9", 
-	"fadd d0, d1, #1", "ldr d0, =1.0", "adr x0, foo, lsl #1", "clrex #3", "clrex x0",
+	"fadd d0, d1, #1", "ldr d0, =1.0", "adr x0, foo, lsl #1", "clrex x0",
 
 	/* The conditional, multiply, bitfield, extract, exclusive, prefetch, sign-extending and floating-point instructions with operands they do not take. */
 	"csel x0, x1, w2, eq", "csel x0, x1, x2", "csel sp, x1, x2, eq", "csel x0, x1, x2, #1", "cinc x0, x1, al", "cinc x0, x1, x2, eq", "csetm x0, al",
@@ -1919,6 +2003,12 @@ static const char *const rejected_texts[] = {
 	"ldadd x1, x2, x3", "ldadd x1, [x3]", "stadd x1, x2, [x3]", "cas sp, x1, [x3]", "ldadd x1, x2, [x3, #8]", "stadd x1, [x3, #8]",
 	"casp x1, x2, x4, x5, [x6]", "casp x0, x2, x4, x5, [x6]", "casp x0, x1, x3, x4, [x6]", "casp x0, x1, x2, x4, [x6]",
 	"casp xzr, x0, x2, x3, [x6]", "casp w0, w1, x2, x3, [x6]", "casp x0, x1, [x6]", "ldadd d1, d2, [x3]",
+
+	/* The unprivileged accesses, the literal loads and the instructions of the baseline that take only some operands. */
+	"ldtr x0, [x1, #256]", "ldtr x0, [x1, #-257]", "ldtr x0, [x1, #8]!", "ldtr d0, [x1]", "ldtrb x0, [x1]", "ldtrsw w0, [x1]",
+	"ldrsw w0, foo", "ldr b0, foo", "ldr h0, foo", "cinc x0, x1, nv", "udf", "udf x0", "udf #65536", "udf #-1", "hlt", "hlt #65536",
+	"dcps1 #65536", "dcps1 x0", "drps x0", "ssbb #0", "pssbb #0", "dmb #16", "dmb #-1", "dsb #16", "isb #16", "clrex #16", "isb ish",
+	"at s1e1r", "at zzz, x0", "at s1e1r, w0", "at civac, x0", "tlbi ivac",
 	".inst foo", ".inst 0x100000000", ".inst -0x80000001", ".inst 1,", ".inst 1 2", ".inst #1", ".inst.n 1",
 	".variant_pcs", ".variant_pcs foo, bar", ".variant_pcs 5"
 };
@@ -2876,10 +2966,10 @@ test_a64_enc_system(void)
 {
 	static const char *const refused[] = {
 		"svc #65536", "svc #-1", "svc", "svc x0", "brk #-1", "brk #foo", "brk", "wfe #1", "nop #0", "mrs x0", "mrs w0, tpidr_el0",
-		"mrs x0, tpidr_el9", "mrs tpidr_el0, x0", "dmb", "dmb #11", "dmb isb", "dmb ISH", "dmb ish, sy", "clrex #3",
+		"mrs x0, tpidr_el9", "mrs tpidr_el0, x0", "dmb", "dmb isb", "dmb ISH", "dmb ish, sy",
 		"clrex x0",
 		"mrs x0, s1_0_c0_c0_0", "mrs x0, s3_8_c0_c0_0", "mrs x0, s3_0_c16_c0_0", "msr cntvct_el0, w0", "mrs w0, cntvct_el0",
-		"dsb", "dsb #11", "isb sy", "isb #3", "yield x0", "hint #128", "hint x0", "hint", "wfi x0", "sev #1",
+		"dsb", "yield x0", "hint #128", "hint x0", "hint", "wfi x0", "sev #1",
 		"dc zzz, x0", "ic civac, x0", "dc civac", "dc civac, w0", "ic ivau, sp", "dc ivau, x0", "dc x0, x1", "msr tpidr_el0, #1", "msr x0, x1",
 		"bti x0", "bti k", "bti c, j", "bti #34", "psb", "psb x0", "tsb c", "paciasp x0", "csdb #1", "mrs x0, midr_el9", "eret x0", "tlbi x0", "tlbi zzz", "tlbi vae1, w0",
 		"msr daifset, #16", "msr daifset, #-1", "msr daifset, x0", "mrs x0, daifset", "msr daifclr, #foo",
@@ -5286,7 +5376,8 @@ test_a64_enc_every_mnemonic_has_vector(void)
 		"bfi", "ubfiz", "bfc", "extr", "ror", "ldrsb", "ldrsh", "ldursb", "ldursh", "prfm", "prfum", "ldnp", "stnp", "ldpsw", "ldxr", "ldxrb", "ldxrh",
 		"stxr", "stxrb", "stxrh", "ldxp", "ldaxp", "stxp", "stlxp", "fmadd", "fmsub", "fnmadd", "fnmsub", "fabs", "fsqrt", "frintn", "frintp",
 		"frintm", "frintz", "frinta", "frintx", "frinti", "fmax", "fmin", "fmaxnm", "fminnm", "fnmul", "fcsel", "fccmp", "fccmpe", "fcmpe",
-		"fcvtns", "fcvtnu", "fcvtps", "fcvtpu", "fcvtms", "fcvtmu", "fcvtas", "fcvtau"
+		"fcvtns", "fcvtnu", "fcvtps", "fcvtpu", "fcvtms", "fcvtmu", "fcvtas", "fcvtau", "ldtr", "sttr", "ldtrb", "sttrb", "ldtrh", "sttrh",
+		"ldtrsb", "ldtrsh", "ldtrsw", "at", "hlt", "dcps1", "dcps2", "dcps3", "drps", "udf", "ssbb", "pssbb"
 	};
 	unsigned index;
 
