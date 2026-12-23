@@ -929,6 +929,8 @@ struct css_rule {
 	const struct css_scope *scope;
 	/* The cascade layer the rule is in: 1 for the first the sheet names, and so on (0 for none: unlayered rules win). */
 	int layer;
+	/* Nonzero for a rule inside @starting-style: it counts only in the starting style of an element with no style to change from. */
+	int starting;
 };
 
 /*
@@ -1060,6 +1062,8 @@ struct css_property_rule {
 #define CASCADE_FEATURE_HAS_NESTED	0x20U
 /* A selector counts the siblings after an element by a number (:nth-last-child, :nth-last-of-type). */
 #define CASCADE_FEATURE_NTH_LAST	0x40U
+/* A rule is inside @starting-style. */
+#define CASCADE_FEATURE_STARTING	0x80U
 
 /* What one :has() looks at (css_has_entry's flags). */
 #define CSS_HAS_SIBLING		0x1U	/* a relative selector joins siblings (+ or ~) */

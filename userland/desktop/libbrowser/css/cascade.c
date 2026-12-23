@@ -493,6 +493,10 @@ struct cascade_work {
 	int font_forced;
 	float font_shown;
 	float font_start;
+	/* Nonzero while an element's starting style is computed: the rules inside @starting-style count, the animations do not. */
+	int starting;
+	/* Set when a rule inside @starting-style matched while starting was. */
+	int starting_matched;
 	/* Nonzero while a font size is measured from the size the parent shows, not the one it goes to (cascade_parent_font). */
 	int font_parent_shown;
 	/*
@@ -1981,6 +1985,22 @@ css_engine_has_keyframes(
 	return 0;
 }
 
+/* Tells whether any sheet has a rule inside @starting-style (a style change may start a transition of an element that had no style). */
+int
+css_engine_has_starting(
+	const struct css_engine *engine)
+{
+	const struct cascade_sheet *sheets;
+	size_t index;
+
+	sheets = engine->sheets.items;
+	for (index = 0; index < engine->sheets.count; index++) {
+		if (sheets[index].sheet != NULL && (sheets[index].sheet->features & CASCADE_FEATURE_STARTING) != 0U)
+			return 1;
+	}
+	return 0;
+}
+
 /*
  * Sets the zoom a whole document is under (a frame whose element is zoomed: the lengths of the document are scaled by it, and its
  * viewport in CSS pixels is the frame's size divided by it).
@@ -2671,6 +2691,63 @@ cascade_font_shown(
 }
 
 /*
+ * Computes the starting style of an element that has no style to change from: the cascade again with the rules inside
+ * @starting-style too, and without the element's animations (https://drafts.csswg.org/css-transitions-2/#defining-before-change-style).
+ * NULL when no sheet has such a rule, none of them matched, or the cascade could not be made again (the element then starts no
+ * transition).  The engine's root values, which the cascade of the root writes, are left as they were.
+ */
+static struct css_style *
+cascade_starting_style(
+	struct css_engine *engine,
+	struct dom_element *element,
+	const struct css_style *parent)
+{
+	struct css_cascade_record starting_record;
+	struct cascade_share *share_rec;
+	struct css_style *starting;
+	const struct dom_element *root_kept;
+	unsigned share_taint;
+	float root_font;
+	float root_zoom;
+	float root_line;
+	int root_moved;
+	int visited_looked;
+	int error;
+
+	if (!css_engine_has_starting(engine))
+		return NULL;
+	starting = malloc(sizeof(*starting));
+	if (starting == NULL)
+		return NULL;
+	share_rec = engine->work.share_rec;
+	share_taint = engine->work.share_taint;
+	visited_looked = engine->work.visited_looked;
+	root_kept = engine->work.root_kept;
+	root_font = engine->root_font_size;
+	root_zoom = engine->root_zoom;
+	root_line = engine->root_line_px;
+	root_moved = engine->root_moved;
+	engine->work.share_rec = NULL;
+	engine->work.starting = 1;
+	engine->work.starting_matched = 0;
+	error = cascade_run(engine, element, parent, starting, &starting_record);
+	engine->work.starting = 0;
+	engine->work.share_rec = share_rec;
+	engine->work.share_taint = share_taint;
+	engine->work.visited_looked = visited_looked;
+	engine->work.root_kept = root_kept;
+	engine->root_font_size = root_font;
+	engine->root_zoom = root_zoom;
+	engine->root_line_px = root_line;
+	engine->root_moved = root_moved;
+	if (error != 0 || !engine->work.starting_matched || starting_record.stop != CSS_STOP_NONE || starting_record.container_missed) {
+		free(starting);
+		return NULL;
+	}
+	return starting;
+}
+
+/*
  * Shows an element that a transition of overlay keeps in the top layer as the user agent's sheet shows one there: a modal dialog
  * fixed in the viewport, with the offsets and the overflow of one, where the author's style left the dialog's own.  (The layout
  * stacks it above the page for its overlay.)
@@ -2709,6 +2786,7 @@ css_engine_commit(
 {
 	struct cascade_cached *cached;
 	const struct css_style *before;
+	struct css_style *starting;
 	float em_size;
 	uint64_t dropped;
 	unsigned calls;
@@ -2751,16 +2829,27 @@ css_engine_commit(
 		 * transition starts from.
 		 */
 		before = NULL;
+		starting = NULL;
 		if (style->transition_duration != NULL || style->transition_delay != NULL) {
 			cached = engine->style_capacity != 0 ? cascade_style_slot(engine, element) : NULL;
 			before = cached != NULL && cached->element != NULL ? cached->style : cascade_style_before(engine, element);
+
+			/* One that had none (a new element, or one not displayed) changes from its starting style. */
+			if ((before == NULL || before->display == CSS_DISPLAY_NONE) && style->display != CSS_DISPLAY_NONE &&
+			    (parent == NULL || parent->display != CSS_DISPLAY_NONE)) {
+				starting = cascade_starting_style(engine, element, parent);
+				if (starting != NULL)
+					before = starting;
+			}
 		}
 		em_size = record->em_size > 0.0f ? record->em_size : style->font_size;
 
 		/* An inherited size shows what the parent shows (the cascade's goes to what the parent goes to, which a transition compares). */
 		if (record->font_inherited > 0.0f)
 			style->font_size = record->font_inherited;
-		error = css_motions_apply(engine->motions, engine->intern, element, CSS_PSEUDO_ELEMENT_NONE, before, style, ticked);
+		error = css_motions_apply(engine->motions, engine->intern, element, CSS_PSEUDO_ELEMENT_NONE, before, style, ticked,
+		    starting != NULL);
+		free(starting);
 		if (error != 0)
 			return error;
 
@@ -4097,7 +4186,7 @@ css_engine_compute_pseudo(
 		    style->content_kind == CSS_CONTENT_NONE) {
 			css_motions_forget_pseudo(engine->motions, element, pseudo);
 		} else {
-			error = css_motions_apply(engine->motions, engine->intern, element, pseudo, NULL, style, 0);
+			error = css_motions_apply(engine->motions, engine->intern, element, pseudo, NULL, style, 0, 0);
 			if (error != 0)
 				return error;
 		}
@@ -6949,9 +7038,9 @@ cascade_collect_sheet(
 		while (group < count && candidates[group].rule == candidates[position].rule)
 			group++;
 
-		/* A rule inside @media applies only while its lists hold. */
-		holds = 1;
-		if (rule->media != NULL) {
+		/* A rule inside @starting-style applies only to a starting style, and one inside @media only while its lists hold. */
+		holds = !rule->starting || engine->work.starting;
+		if (holds && rule->media != NULL) {
 			cascade_media_env(engine, &env);
 			holds = css_media_matches(rule->media, &env);
 		}
@@ -6995,6 +7084,8 @@ cascade_collect_sheet(
 
 		/* A rule whose selectors all failed does not apply. */
 		if (matched) {
+			if (rule->starting)
+				engine->work.starting_matched = 1;
 			order = (sheet_number << 44) | ((uint64_t)candidates[position].rule << 16);
 			error = cascade_add_declarations(matches, rule->declarations, rule->declaration_count, sheet->origin, best, proximity, rule->layer, order,
 			    engine->work.scope_any ? NULL : engine->work.sheet_scope);
@@ -20368,7 +20459,8 @@ cascade_animation(
 	int side;
 
 	/* The animations a script gave the element (Element.animate), which the page's motions keep. */
-	scripted = !cascade_animation_suppressed && pseudo == CSS_PSEUDO_ELEMENT_NONE && element != NULL && element->animation_scripted;
+	scripted = !cascade_animation_suppressed && !engine->work.starting && pseudo == CSS_PSEUDO_ELEMENT_NONE && element != NULL &&
+	    element->animation_scripted;
 	if (scripted && engine->work.ahead) {
 		/* Their clocks are the motions' to read: a lane gives the style up. */
 		cascade_stop(engine, CSS_STOP_CLOCK);
@@ -20378,7 +20470,7 @@ cascade_animation(
 		scripted = 0;
 
 	/* Only animations with a name, or the script's. */
-	if (cascade_animation_suppressed || (!css_style_animates(style) && !scripted))
+	if (cascade_animation_suppressed || engine->work.starting || (!css_style_animates(style) && !scripted))
 		return;
 
 	/*
