@@ -1019,6 +1019,25 @@ struct fe_target_saved {
 };
 
 /*
+ * What an attribute was written on, for the attributes that only some
+ * declarations take.
+ */
+enum fe_entity_place {
+	FE_PLACE_EXTERNAL_FUNCTION,
+	FE_PLACE_EXTERNAL_OBJECT,
+	FE_PLACE_INTERNAL_FUNCTION,
+	FE_PLACE_INTERNAL_OBJECT,
+	FE_PLACE_STATIC_LOCAL,		/* a block's static object, which has no linkage */
+	FE_PLACE_AUTOMATIC,		/* a block's object of automatic storage */
+	FE_PLACE_TYPEDEF,
+	FE_PLACE_PARAMETER,
+	FE_PLACE_ENUMERATOR,
+	FE_PLACE_LABEL,
+	FE_PLACE_MEMBER,		/* a member or a bit-field */
+	FE_PLACE_TAG			/* a struct, union or enum being defined */
+};
+
+/*
  * One visibility saved by #pragma GCC visibility push (arena); the latest one
  * is in force until its pop.
  */
@@ -1053,6 +1072,7 @@ struct fe_attrs {
 	int always_inline;		/* __attribute__((always_inline)): the function body is copied into every caller */
 	int gnu_inline;			/* __attribute__((gnu_inline)): inline has the meaning it had before C99, which only a static function shares */
 	int destructor;			/* __attribute__((destructor)): the function runs after main */
+	int returns_twice;		/* __attribute__((returns_twice)): a function that calls it keeps its locals in memory */
 	int has_constructor_priority;	/* constructor(N) was written: N is constructor_priority */
 	unsigned constructor_priority;	/* the N of constructor(N), 0 to 65535 */
 	int has_destructor_priority;	/* destructor(N) was written: N is destructor_priority */
@@ -2044,6 +2064,16 @@ void fe_builtin_apply_record_attrs(struct fe_ctx *ctx, struct fe_record *record,
  * Applies weak, visibility, section, used, noinline, always_inline, aligned and noreturn attributes to a symbol.
  */
 void fe_builtin_apply_symbol_attrs(struct fe_ctx *ctx, struct fe_symbol *symbol, const struct fe_attrs *attrs);
+
+/*
+ * Judges section, weak, alias, packed, constructor, destructor and
+ * returns_twice by what they were written on: one the place does not take
+ * is reported and taken out of attrs.
+ *
+ * name is the name declared there; from_system keeps the warnings of a
+ * system header quiet.
+ */
+void fe_builtin_check_place(struct fe_ctx *ctx, const struct zc_loc *loc, struct fe_attrs *attrs, enum fe_entity_place place, const char *name, int from_system);
 
 /*
  * FE_BUILTIN_NONE for an ordinary name.

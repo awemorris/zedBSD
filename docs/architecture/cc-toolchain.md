@@ -387,9 +387,12 @@ written for GCC and clang often use:
   types;
 - `__attribute__` with the attributes the system headers use, some of which
   change the code (`packed`, `aligned`, `weak`, `visibility`, `section`,
-  `used`, `noreturn`, `alias`, `constructor`, `destructor`, and on i386
-  `regparm`) and some of which are read and ignored because they only guide the
-  optimizer or a warning. An attribute that changes the code, the layout, the
+  `used`, `noreturn`, `alias`, `constructor`, `destructor`, `returns_twice`,
+  and on i386 `regparm`) and some of which are read and ignored because they only
+  guide the optimizer or a warning. Where a declaration cannot take one of
+  `section`, `weak`, `alias`, `packed`, `constructor`, `destructor` or
+  `returns_twice`, `fe_builtin_check_place` warns and drops it, or reports an
+  error where the program would not link or be placed as written. An attribute that changes the code, the layout, the
   calling convention or the linkage and that the compiler does not carry out
   (`ifunc`, `naked`, `cleanup`, `vector_size`, `mode`, `musttail`, `weakref`,
   `transparent_union` and the others that `cc(1)` lists) is an error rather

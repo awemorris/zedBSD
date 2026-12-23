@@ -101,6 +101,7 @@ enum attribute_kind {
 	ATTRIBUTE_FALLTHROUGH,
 	ATTRIBUTE_ASSUME,
 	ATTRIBUTE_TARGET,
+	ATTRIBUTE_RETURNS_TWICE,
 	ATTRIBUTE_IGNORED
 };
 
@@ -143,7 +144,7 @@ static const struct attribute_entry attribute_table[] = {
 	{ "regparm", ATTRIBUTE_REGPARM },
 	{ "cold", ATTRIBUTE_IGNORED },
 	{ "hot", ATTRIBUTE_IGNORED },
-	{ "returns_twice", ATTRIBUTE_IGNORED },
+	{ "returns_twice", ATTRIBUTE_RETURNS_TWICE },
 	{ "sentinel", ATTRIBUTE_IGNORED },
 	/* may_alias asks for access through a type that may alias others; no pass here uses the types to prove that two accesses are different, so the meaning holds without anything done. */
 	{ "may_alias", ATTRIBUTE_IGNORED },
@@ -744,6 +745,8 @@ static int target_word_in(const char *word, size_t length, const char *const *na
 static void apply_assume(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_deprecated(struct fe_ctx *ctx, const char *name, struct fe_attrs *attrs);
 static int is_failed_operand(const struct fe_ctx *ctx, const struct fe_expr *expr);
+static int has_linkage_place(enum fe_entity_place place);
+static void report_ignored_place(struct fe_ctx *ctx, const struct zc_loc *loc, const char *attribute, const char *name, int from_system);
 static int type_arguments(struct fe_ctx *ctx, struct fe_expr *call, int as_values);
 static struct fe_expr *convert_integer_argument(struct fe_ctx *ctx, struct fe_expr *call, unsigned index, const struct fe_type *type);
 static struct fe_expr *builtin_bswap(struct fe_ctx *ctx, struct fe_expr *call, enum fe_type_kind kind);
@@ -1048,6 +1051,10 @@ fe_builtin_apply_symbol_attrs(
 		symbol->is_noreturn = 1;
 	}
 
+	/* A function after which the program continues twice stays one. */
+	if (attrs->returns_twice != 0)
+		symbol->attrs.returns_twice = 1;
+
 	/* A constructor or a destructor is run by the loader. */
 	if (attrs->constructor != 0 || attrs->destructor != 0) {
 		if (attrs->constructor != 0)
@@ -1064,6 +1071,88 @@ fe_builtin_apply_symbol_attrs(
 		if (attrs->has_destructor_priority != 0) {
 			symbol->attrs.has_destructor_priority = 1;
 			symbol->attrs.destructor_priority = attrs->destructor_priority;
+		}
+	}
+}
+
+/*
+ * Judges section, weak, alias, packed, constructor, destructor and
+ * returns_twice by what they were written on: one the place does not take
+ * is reported and taken out of attrs.
+ *
+ * Values referenced: the diagnostics of GCC for these attributes on each
+ * kind of declaration (an error where the program would not link or place as
+ * written, else a warning that the attribute is ignored).
+ */
+void
+fe_builtin_check_place(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc,
+	struct fe_attrs *attrs,
+	enum fe_entity_place place,
+	const char *name,
+	int from_system)
+{
+	int linked;
+
+	linked = has_linkage_place(place);
+
+	/* A section places a function or an object of static storage; a tag ignores it, anything else is wrong. */
+	if (attrs->section != NULL && linked == 0 && place != FE_PLACE_STATIC_LOCAL) {
+		if (place == FE_PLACE_TAG)
+			report_ignored_place(ctx, loc, "section", name, from_system);
+		else
+			zc_error(ctx->diag, loc, "the 'section' attribute cannot be applied to '%s'", name);
+
+		attrs->section = NULL;
+	}
+
+	/* A weak symbol has to have external linkage. */
+	if (attrs->weak != 0 && place != FE_PLACE_EXTERNAL_FUNCTION && place != FE_PLACE_EXTERNAL_OBJECT) {
+		if (place == FE_PLACE_INTERNAL_FUNCTION ||
+		    place == FE_PLACE_INTERNAL_OBJECT ||
+		    place == FE_PLACE_STATIC_LOCAL ||
+		    place == FE_PLACE_AUTOMATIC)
+			zc_error(ctx->diag, loc, "the 'weak' attribute needs external linkage, which '%s' does not have", name);
+		else
+			report_ignored_place(ctx, loc, "weak", name, from_system);
+
+		attrs->weak = 0;
+	}
+
+	/* An alias is a symbol of its own, which an object of a block is not; the check of the file's aliases judges the others. */
+	if (attrs->alias != NULL && linked == 0) {
+		if (place == FE_PLACE_STATIC_LOCAL || place == FE_PLACE_AUTOMATIC)
+			zc_error(ctx->diag, loc, "the local variable '%s' cannot be an alias", name);
+		else
+			report_ignored_place(ctx, loc, "alias", name, from_system);
+
+		attrs->alias = NULL;
+	}
+
+	/* packed lays out only a tag and a member. */
+	if (attrs->packed != 0 && place != FE_PLACE_MEMBER && place != FE_PLACE_TAG) {
+		report_ignored_place(ctx, loc, "packed", name, from_system);
+		attrs->packed = 0;
+	}
+
+	/* The loader runs a constructor or a destructor, and a caller sees returns_twice, only of a function. */
+	if (place != FE_PLACE_EXTERNAL_FUNCTION && place != FE_PLACE_INTERNAL_FUNCTION) {
+		if (attrs->constructor != 0) {
+			report_ignored_place(ctx, loc, "constructor", name, from_system);
+			attrs->constructor = 0;
+			attrs->has_constructor_priority = 0;
+		}
+
+		if (attrs->destructor != 0) {
+			report_ignored_place(ctx, loc, "destructor", name, from_system);
+			attrs->destructor = 0;
+			attrs->has_destructor_priority = 0;
+		}
+
+		if (attrs->returns_twice != 0) {
+			report_ignored_place(ctx, loc, "returns_twice", name, from_system);
+			attrs->returns_twice = 0;
 		}
 	}
 }
@@ -2118,6 +2207,11 @@ fe_builtin_parse_named_attribute(
 
 	case ATTRIBUTE_ALWAYS_INLINE:
 		attrs->always_inline = 1;
+		skip_attribute_arguments(ctx);
+		break;
+
+	case ATTRIBUTE_RETURNS_TWICE:
+		attrs->returns_twice = 1;
 		skip_attribute_arguments(ctx);
 		break;
 
@@ -9152,4 +9246,41 @@ sync_suffix_size(
 
 	/* The suffix names no size. */
 	return 0;
+}
+
+/* Tells whether a place is a function or an object with linkage: 1 or 0. */
+static int
+has_linkage_place(
+	enum fe_entity_place place)
+{
+	/* The four places that have a symbol of the module to their name. */
+	switch (place) {
+	case FE_PLACE_EXTERNAL_FUNCTION:
+	case FE_PLACE_EXTERNAL_OBJECT:
+	case FE_PLACE_INTERNAL_FUNCTION:
+	case FE_PLACE_INTERNAL_OBJECT:
+		return 1;
+
+	default:
+		break;
+	}
+
+	/* Succeeded: the place has no linkage. */
+	return 0;
+}
+
+/* Warns that an attribute is ignored on a name, unless the name is a system header's. */
+static void
+report_ignored_place(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc,
+	const char *attribute,
+	const char *name,
+	int from_system)
+{
+	/* A system header's own words are not the program's to mend. */
+	if (from_system != 0)
+		return;
+
+	zc_warning(ctx->diag, loc, "'%s' attribute is ignored on '%s'", attribute, name);
 }

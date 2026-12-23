@@ -85,7 +85,7 @@ static struct fe_stmt *parse_do(struct fe_ctx *ctx);
 static struct fe_stmt *parse_for(struct fe_ctx *ctx);
 static struct fe_stmt *parse_jump(struct fe_ctx *ctx);
 static struct fe_stmt *parse_labeled(struct fe_ctx *ctx, int *leaves_rest, const struct fe_attr_seq *label_attrs);
-static struct fe_stmt *parse_label_body(struct fe_ctx *ctx, int *leaves_rest, int is_named);
+static struct fe_stmt *parse_label_body(struct fe_ctx *ctx, int *leaves_rest, const char *label_name);
 static int sequence_is_statement(const struct fe_attr_seq *seq);
 static enum attribute_lists read_attribute_lists(struct fe_ctx *ctx, struct fe_attrs *attrs, int after_label);
 static int label_follows(struct fe_ctx *ctx);
@@ -1261,7 +1261,7 @@ parse_labeled(
 		label->stmt_expr_scope = function->stmt_expr_scope;
 		stmt = fe_stmt_new(ctx, FE_S_LABEL, &loc);
 		stmt->label = label;
-		stmt->body = parse_label_body(ctx, leaves_rest, 1);
+		stmt->body = parse_label_body(ctx, leaves_rest, name);
 		return stmt;
 	}
 
@@ -1296,7 +1296,7 @@ parse_labeled(
 		else
 			zc_error(ctx->diag, &loc, "a case label is not inside a switch");
 
-		stmt->body = parse_label_body(ctx, leaves_rest, 0);
+		stmt->body = parse_label_body(ctx, leaves_rest, NULL);
 		return stmt;
 	}
 
@@ -1324,7 +1324,7 @@ parse_labeled(
 			add_case(info, stmt, value, 0);
 	}
 
-	stmt->body = parse_label_body(ctx, leaves_rest, 0);
+	stmt->body = parse_label_body(ctx, leaves_rest, NULL);
 
 	/* Succeeded: the labeled statement. */
 	return stmt;
@@ -1380,7 +1380,7 @@ static struct fe_stmt *
 parse_label_body(
 	struct fe_ctx *ctx,
 	int *leaves_rest,
-	int is_named)
+	const char *label_name)
 {
 	struct fe_stmt *body;
 	const struct fe_attrs *gnu_ptr;
@@ -1394,6 +1394,7 @@ parse_label_body(
 	int is_label;
 	int is_attribute;
 	int is_pending;
+	int from_system;
 
 	/* The label takes the statement that follows until the block is found to go on with it. */
 	if (leaves_rest != NULL)
@@ -1401,6 +1402,7 @@ parse_label_body(
 
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
+	from_system = token->from_system_header;
 
 	/* An OpenMP directive after the label is the label's statement in every standard; the rule of a block below would leave it to the block. */
 	is_pending = fe_omp_pending(ctx);
@@ -1411,8 +1413,11 @@ parse_label_body(
 	}
 
 	/* The lists of a named label are read with it, and a semicolon after them is the statement it labels. */
-	if (is_named != 0) {
+	if (label_name != NULL) {
 		lists = read_attribute_lists(ctx, &gnu, 1);
+		if (lists != ATTRIBUTE_LISTS_NONE)
+			fe_builtin_check_place(ctx, &loc, &gnu, FE_PLACE_LABEL, label_name, from_system);
+
 		if (lists == ATTRIBUTE_LISTS_STATEMENT) {
 			body = null_statement(ctx, &loc);
 			return body;

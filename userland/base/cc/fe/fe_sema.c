@@ -1977,6 +1977,7 @@ sema_call(
 	struct fe_expr *callee;
 	struct fe_expr *node;
 	struct fe_symbol *symbol;
+	const struct fe_symbol *declared;
 	const struct fe_type *function_type;
 	const struct fe_type *result;
 	enum fe_builtin builtin;
@@ -2026,6 +2027,17 @@ sema_call(
 
 		/* A function after which the program continues twice keeps all of its locals in memory. */
 		is_twice = is_returns_twice(callee->name);
+
+		/* The returns_twice attribute of a declaration says the same of a function by another name. */
+		if (symbol != NULL) {
+			declared = symbol;
+			if (symbol->entity != NULL)
+				declared = symbol->entity;
+
+			if (declared->attrs.returns_twice != 0)
+				is_twice = 1;
+		}
+
 		if (is_twice != 0 && ctx->function != NULL)
 			ctx->function->calls_returns_twice = 1;
 

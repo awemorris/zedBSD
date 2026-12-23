@@ -3643,6 +3643,7 @@ accepts are
 .BR regparm ,
 .BR constructor ,
 .BR destructor ,
+.BR returns_twice ,
 .B fallthrough
 and
 .BR assume ,
@@ -3656,7 +3657,6 @@ which are carried out, and
 .BR warn_unused_result ,
 .BR cold ,
 .BR hot ,
-.BR returns_twice ,
 .BR sentinel ,
 .BR may_alias ,
 .BR artificial ,
@@ -3680,6 +3680,34 @@ which are accepted and have no effect (but see
 below).
 .B alias
 makes the declaration another name of the symbol it gives.
+.PP
+Some attributes mean something only on some declarations; elsewhere they are
+ignored with a warning (none in a system header) or are an error.
+.B section
+is for a function or an object with static storage and is an error on a
+typedef name, a parameter, a label, an enumeration constant, a member or an
+automatic object; on a tag it is ignored.
+.B weak
+needs external linkage: on a static name or a block's object it is an error,
+elsewhere it is ignored.
+.B alias
+is an error on a block's object and is ignored on what has no linkage.
+.B packed
+is for a tag or a member only.
+.BR constructor ,
+.B destructor
+and
+.B returns_twice
+are for functions only.
+.B returns_twice
+has the effect of the names of the
+.B setjmp
+family: a function that calls such a function keeps its local objects in
+memory.
+An enumeration ignores
+.B aligned
+with a warning.
+.PP
 When a later declaration of a name gives another
 .B visibility
 than an earlier one, the earlier one is kept, with a warning; two that differ
