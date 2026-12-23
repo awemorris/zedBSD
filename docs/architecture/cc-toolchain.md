@@ -370,7 +370,9 @@ written for GCC and clang often use:
   and `__has_attribute` is 0 for it. One that names a rule of a single processor
   (`stdcall`, `vectorcall`, `aarch64_vector_pcs`) is an error on the targets
   that have the rule and a warning on the others, where it changes nothing;
-  `gnu_inline` is an error only on a function that is not `static`. Any other
+  `gnu_inline` is an error only on a function that is not `static`, and `target`
+  only with a word that takes the floating-point registers away from the one
+  function (`general-regs-only`, `no-sse`, `+nofp`). Any other
   name gives a warning and is skipped. `__attribute__((fallthrough));` and
   `__attribute__((assume(e)));` are statements in every edition (`e` is checked
   and never evaluated), and other attributes may follow a label or stand alone

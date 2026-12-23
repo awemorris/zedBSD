@@ -3426,7 +3426,9 @@ which are carried out, and
 .B noclone
 and
 .BR no_stack_protector ,
-which are accepted and have no effect.
+which are accepted and have no effect (but see
+.B target
+below).
 .B alias
 makes the declaration another name of the symbol it gives.
 .PP
@@ -3436,9 +3438,6 @@ translated into something else.
 On every target these are
 .BR ifunc ,
 .BR naked ,
-.BR interrupt ,
-.BR interrupt_handler ,
-.BR interrupt_thread ,
 .BR patchable_function_entry ,
 .BR target_version ,
 .BR cpu_dispatch ,
@@ -3472,6 +3471,7 @@ for a type;
 .BR internal_linkage ,
 .BR overloadable ,
 .BR enable_if ,
+.BR no_reorder ,
 .B pass_object_size
 and
 .B pass_dynamic_object_size
@@ -3496,15 +3496,16 @@ on i386;
 and
 .B no_callee_saved_registers
 on x86_64 and i386;
-.BR preserve_most ,
+.B preserve_most
+on x86_64, i386 and arm64;
 .B preserve_all
 and
 .B preserve_none
-on x86_64, i386 and arm64;
+on x86_64 and arm64;
 .B swiftcall
 and
 .B swiftasynccall
-on those and ppc64;
+on x86_64, i386, arm64 and ppc64;
 .B aarch64_vector_pcs
 and
 .B aarch64_sve_pcs
@@ -3514,7 +3515,12 @@ and
 .B riscv_vls_cc
 on riscv64;
 .B altivec
-on ppc32 and ppc64; and
+on ppc32 and ppc64;
+.B interrupt
+on x86_64, i386, riscv64 and m68k; and
+.BR interrupt_handler ,
+.B interrupt_thread
+and
 .B m68k_rtd
 on m68k.
 Any other name gives a warning and is skipped.
@@ -3548,6 +3554,27 @@ the definition of such a function with it is an error.
 On a
 .B static
 function it changes nothing and is accepted.
+.PP
+.B target
+is an error when its string has the word
+.B general-regs-only
+(on x86_64, i386 and arm64),
+.B no-sse
+or
+.B no-sse2
+(on x86_64, with no
+.B sse2
+after it), or the modifier
+.B +nofp
+or
+.B +nosimd
+(on arm64): the compiler keeps a whole unit out of the floating-point registers,
+with the option
+.BR \-mgeneral-regs-only ,
+and not one function.
+In a unit compiled with that option it is accepted.
+Every other word of the string is ignored: it only chooses instructions the
+code may use, or turns off some that the code never uses.
 .PP
 .B deprecated
 (with a message in parentheses, or none) marks what

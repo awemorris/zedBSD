@@ -75,7 +75,8 @@ typedef char bits_builtins_are_in_a_row[(FE_BUILTIN_FFSLL - FE_BUILTIN_CLZ == 14
  * to stay unused, deprecated makes each use of the name warn, fallthrough
  * and assume are statements, and an ignored one is read and has no effect on
  * the code.  gnu_inline is remembered so that a function it would change can
- * be refused.  The attributes that are always refused are in a table of their
+ * be refused, and target is read for the few strings that would change the
+ * code.  The attributes that are always refused are in a table of their
  * own.
  */
 enum attribute_kind {
@@ -99,6 +100,7 @@ enum attribute_kind {
 	ATTRIBUTE_REGPARM,
 	ATTRIBUTE_FALLTHROUGH,
 	ATTRIBUTE_ASSUME,
+	ATTRIBUTE_TARGET,
 	ATTRIBUTE_IGNORED
 };
 
@@ -154,7 +156,7 @@ static const struct attribute_entry attribute_table[] = {
 	{ "no_sanitize", ATTRIBUTE_IGNORED },
 	{ "no_instrument_function", ATTRIBUTE_IGNORED },
 	{ "optimize", ATTRIBUTE_IGNORED },
-	{ "target", ATTRIBUTE_IGNORED },
+	{ "target", ATTRIBUTE_TARGET },
 	{ "returns_nonnull", ATTRIBUTE_IGNORED },
 	{ "alloc_size", ATTRIBUTE_IGNORED },
 	{ "warning", ATTRIBUTE_IGNORED },
@@ -195,9 +197,9 @@ static const struct unsupported_attribute unsupported_attribute_table[] = {
 	/* The function body is not an ordinary one, or is chosen when the program is loaded. */
 	{ "ifunc", ON_ANY, SPELLED_GNU },
 	{ "naked", ON_ANY, SPELLED_GNU },
-	{ "interrupt", ON_ANY, SPELLED_GNU },
-	{ "interrupt_handler", ON_ANY, SPELLED_GNU },
-	{ "interrupt_thread", ON_ANY, SPELLED_GNU },
+	{ "interrupt", ON_X86 | ON_RISCV64 | ON_M68K, SPELLED_GNU },
+	{ "interrupt_handler", ON_M68K, SPELLED_GNU },
+	{ "interrupt_thread", ON_M68K, SPELLED_GNU },
 	{ "patchable_function_entry", ON_ANY, SPELLED_GNU },
 	{ "ms_hook_prologue", ON_X86, SPELLED_GNU },
 	{ "force_align_arg_pointer", ON_X86, SPELLED_GNU },
@@ -242,6 +244,9 @@ static const struct unsupported_attribute unsupported_attribute_table[] = {
 	{ "overloadable", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
 	{ "enable_if", ON_ANY, SPELLED_GNU },
 
+	/* The functions, objects and asm of the file stay in the order they are written in. */
+	{ "no_reorder", ON_ANY, SPELLED_GNU },
+
 	/* The function takes one more argument than its declaration has. */
 	{ "pass_object_size", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
 	{ "pass_dynamic_object_size", ON_ANY, SPELLED_GNU | SPELLED_CLANG },
@@ -259,8 +264,8 @@ static const struct unsupported_attribute unsupported_attribute_table[] = {
 	{ "no_caller_saved_registers", ON_X86, SPELLED_GNU },
 	{ "no_callee_saved_registers", ON_X86, SPELLED_GNU },
 	{ "preserve_most", ON_X86 | ON_ARM64, SPELLED_GNU | SPELLED_CLANG },
-	{ "preserve_all", ON_X86 | ON_ARM64, SPELLED_GNU | SPELLED_CLANG },
-	{ "preserve_none", ON_X86 | ON_ARM64, SPELLED_GNU | SPELLED_CLANG },
+	{ "preserve_all", ON_X86_64 | ON_ARM64, SPELLED_GNU | SPELLED_CLANG },
+	{ "preserve_none", ON_X86_64 | ON_ARM64, SPELLED_GNU | SPELLED_CLANG },
 	{ "swiftcall", ON_X86 | ON_ARM64 | ON_PPC64, SPELLED_GNU | SPELLED_CLANG },
 	{ "swiftasynccall", ON_X86 | ON_ARM64 | ON_PPC64, SPELLED_GNU | SPELLED_CLANG },
 	{ "aarch64_vector_pcs", ON_ARM64, SPELLED_GNU | SPELLED_CLANG },
@@ -725,6 +730,10 @@ static void apply_priority(struct fe_ctx *ctx, const struct zc_loc *loc, const c
 static void apply_visibility(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_section(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_alias(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
+static void apply_target(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name);
+static const char *refused_target_word(struct fe_ctx *ctx, const char *text, const char *refused);
+static int target_word_is(const char *word, size_t length, const char *name);
+static int target_word_has_modifier(const char *word, size_t length, const char *modifier);
 static void apply_assume(struct fe_ctx *ctx, const struct zc_loc *loc, const char *name, struct fe_attrs *attrs);
 static void apply_deprecated(struct fe_ctx *ctx, const char *name, struct fe_attrs *attrs);
 static int is_failed_operand(const struct fe_ctx *ctx, const struct fe_expr *expr);
@@ -2082,6 +2091,11 @@ fe_builtin_parse_named_attribute(
 		apply_assume(ctx, &loc, shown, attrs);
 		break;
 
+	case ATTRIBUTE_TARGET:
+		/* A string that would change the code is an error, and every other one has no effect. */
+		apply_target(ctx, &loc, shown);
+		return 0;
+
 	default:
 		/* The code does not depend on the attribute. */
 		skip_attribute_arguments(ctx);
@@ -2359,6 +2373,217 @@ apply_alias(
 
 	/* Succeeded: the declaration names the symbol of that name. */
 	attrs->alias = text;
+}
+
+/*
+ * Reads target("word,word", ...) and refuses a word that keeps the function
+ * out of the floating-point registers.
+ *
+ * The registers are chosen for a whole unit, so one function cannot be made
+ * without them, and it would use registers that its caller did not save.  In
+ * a unit that is made without them already the word asks for nothing more.
+ * Every other word chooses instructions the code may use, or turns off some
+ * that it never uses, and has no effect.
+ *
+ * Values referenced: [GCC attribute documentation] target, x86 and AArch64
+ * function attributes; [Clang attribute reference] target.
+ */
+static void
+apply_target(
+	struct fe_ctx *ctx,
+	const struct zc_loc *loc,
+	const char *name)
+{
+	const struct fe_token *token;
+	const char *text;
+	const char *refused;
+	int has_argument;
+	int has_comma;
+
+	/* Without an argument it asks for nothing. */
+	has_argument = is_punct_next(ctx, FE_P_LPAREN);
+	if (has_argument == 0)
+		return;
+
+	fe_advance(&ctx->lexer);
+
+	/* Reads the strings, of which there may be several. */
+	refused = NULL;
+	for (;;) {
+		/* Anything that is not a narrow string has no word to look at. */
+		token = fe_peek(&ctx->lexer, 0);
+		if (token->kind != FE_T_STRING || token->element_size != 1)
+			break;
+
+		/* Interns the text without its terminating zero, and looks at its words. */
+		text = pp_intern(ctx->pp, (const char *)token->bytes, token->element_count - 1);
+		fe_advance(&ctx->lexer);
+		refused = refused_target_word(ctx, text, refused);
+
+		/* A comma leads to the next string. */
+		has_comma = is_punct_next(ctx, FE_P_COMMA);
+		if (has_comma == 0)
+			break;
+
+		fe_advance(&ctx->lexer);
+	}
+
+	/* Reads up to the parenthesis that closes the arguments. */
+	skip_balanced(ctx, 1);
+
+	/* Nothing in the strings would change the code. */
+	if (refused == NULL)
+		return;
+
+	/* The whole unit keeps out of the registers already. */
+	if ((ctx->module->features & ZC_FEAT_GENERAL_REGS_ONLY) != 0)
+		return;
+
+	zc_error(ctx->diag, loc, "attribute '%s(\"%s\")' is not supported; the option -mgeneral-regs-only keeps a whole unit out of the floating-point registers", name, refused);
+}
+
+/*
+ * Finds the word of one string of a target attribute that keeps the function
+ * out of the floating-point registers: its name, or NULL when there is none.
+ *
+ * refused is what the strings before gave.  The later word wins, and the
+ * words mean what the options of the same names do: on x86_64 no-sse and
+ * no-sse2 are general-regs-only, and sse2 takes any of them back.  On arm64
+ * the modifiers +nofp and +nosimd, alone or after arch= or cpu=, are refused
+ * as they are after -march=.  On i386, where the floating point is that of
+ * the x87, only general-regs-only counts.
+ */
+static const char *
+refused_target_word(
+	struct fe_ctx *ctx,
+	const char *text,
+	const char *refused)
+{
+	const char *word;
+	size_t length;
+	size_t word_length;
+	int is_general;
+	int is_no_sse;
+	int is_no_sse2;
+	int is_sse2;
+	int has_nofp;
+	int has_nosimd;
+
+	/* A target without the choice has no such word. */
+	if ((ctx->target->allowed_features & ZC_FEAT_GENERAL_REGS_ONLY) == 0)
+		return refused;
+
+	/* Looks at each word between the commas. */
+	word = text;
+	for (;;) {
+		length = strcspn(word, ",");
+
+		/* The blanks around a word are not part of it. */
+		word_length = length;
+		while (word_length > 0 && word[0] == ' ') {
+			word++;
+			length--;
+			word_length--;
+		}
+
+		while (word_length > 0 && word[word_length - 1] == ' ')
+			word_length--;
+
+		/* The word that every target with the choice has. */
+		is_general = target_word_is(word, word_length, "general-regs-only");
+		if (is_general != 0)
+			refused = "general-regs-only";
+
+		/* The words of the unit that holds the floating point of x86_64. */
+		if (ctx->target->arch == ZC_ARCH_X86_64) {
+			is_no_sse = target_word_is(word, word_length, "no-sse");
+			if (is_no_sse != 0)
+				refused = "no-sse";
+
+			is_no_sse2 = target_word_is(word, word_length, "no-sse2");
+			if (is_no_sse2 != 0)
+				refused = "no-sse2";
+
+			is_sse2 = target_word_is(word, word_length, "sse2");
+			if (is_sse2 != 0)
+				refused = NULL;
+		}
+
+		/* The modifiers that take the registers away on arm64. */
+		if (ctx->target->arch == ZC_ARCH_ARM64) {
+			has_nofp = target_word_has_modifier(word, word_length, "+nofp");
+			if (has_nofp != 0)
+				refused = "+nofp";
+
+			has_nosimd = target_word_has_modifier(word, word_length, "+nosimd");
+			if (has_nosimd != 0)
+				refused = "+nosimd";
+		}
+
+		/* The string ends with its last word. */
+		if (word[length] == '\0')
+			break;
+
+		word += length + 1;
+	}
+
+	/* Succeeded: the word that is in force at the end of the string. */
+	return refused;
+}
+
+/* Tells whether the length characters at word are name: 1 or 0. */
+static int
+target_word_is(
+	const char *word,
+	size_t length,
+	const char *name)
+{
+	size_t name_length;
+	int different;
+
+	/* A word of another length is another word. */
+	name_length = strlen(name);
+	if (length != name_length)
+		return 0;
+
+	different = strncmp(word, name, length);
+	if (different != 0)
+		return 0;
+
+	/* It is that word. */
+	return 1;
+}
+
+/* Tells whether modifier, which starts with its plus sign, is one of the modifiers in the length characters at word: 1 or 0. */
+static int
+target_word_has_modifier(
+	const char *word,
+	size_t length,
+	const char *modifier)
+{
+	size_t modifier_length;
+	size_t start;
+	size_t end;
+	int is_same;
+
+	/* Compares each part that starts with a plus sign. */
+	modifier_length = strlen(modifier);
+	for (start = 0; start + modifier_length <= length; start++) {
+		if (word[start] != '+')
+			continue;
+
+		/* The part ends before the next plus sign or with the word. */
+		end = start + 1;
+		while (end < length && word[end] != '+')
+			end++;
+
+		is_same = target_word_is(word + start, end - start, modifier);
+		if (is_same != 0)
+			return 1;
+	}
+
+	/* The word has no such modifier. */
+	return 0;
 }
 
 /*
