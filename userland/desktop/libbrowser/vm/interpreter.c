@@ -116,6 +116,7 @@ static int interpreter_call(struct interpreter *run, const uint32_t *words, vm_v
 static int interpreter_call_native(struct interpreter *run, struct vm_function *function, const uint32_t *words, vm_value *registers);
 static enum interpreter_callee interpreter_callee(const struct interpreter *run, vm_value callee, struct vm_function **function);
 static int interpreter_construct(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
+static int interpreter_not_constructor(struct vm_realm *realm, const struct vm_code *code, const uint32_t *words);
 static int interpreter_for_in_next(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
 static int interpreter_for_of_next(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
 static int interpreter_return(struct interpreter *run, vm_value value);
@@ -3785,6 +3786,64 @@ interpreter_callee(
 }
 
 /*
+ * Throws the TypeError of new on a value that is no constructor, naming it
+ * as the code before the instruction does: a global or a block's variable,
+ * or the property it was read from; anything else is an intermediate value.
+ */
+static int
+interpreter_not_constructor(
+	struct vm_realm *realm,
+	const struct vm_code *code,
+	const uint32_t *words)
+{
+	const struct vm_opcode_info *info;
+	const uint32_t *at;
+	const uint32_t *found;
+	const uint32_t *reach;
+	const uint32_t *found_reach;
+	struct wb_buffer text;
+	uint32_t index;
+	int status;
+
+	/* The last instruction that names the constructor's register first, and how far the jumps before it go. */
+	found = NULL;
+	reach = code->words;
+	found_reach = code->words;
+	for (at = code->words; at < words; at += 1U + info->operand_count) {
+		info = &vm_opcodes[at[0]];
+		if (info->operand_count != 0U && info->kinds[0] == VM_OPERAND_REGISTER && at[1] == words[2]) {
+			found = at;
+			found_reach = reach;
+		}
+		for (index = 0; index < info->operand_count; index++) {
+			if (info->kinds[index] == VM_OPERAND_JUMP && at + (int32_t)at[1U + index] <= words && at + (int32_t)at[1U + index] > reach)
+				reach = at + (int32_t)at[1U + index];
+		}
+	}
+
+	/* Its name (none without such an instruction, or when a jump over it leaves another value there), then the words. */
+	wb_buffer_init(&text);
+	index = 0;
+	if (found != NULL && found_reach <= found) {
+		if (found[0] == VM_OP_GET_GLOBAL || found[0] == VM_OP_CHECK_INIT)
+			index = 2;
+		else if (found[0] == VM_OP_GET_PROP)
+			index = 3;
+	}
+	status = 0;
+	if (index != 2U)
+		status = wb_buffer_append_string(&text, index == 3U ? "(intermediate value)." : "(intermediate value)");
+	if (status == 0 && index != 0U && vm_value_is_string(code->constants[found[index]]))
+		status = vm_string_to_utf8((const struct vm_string *)vm_value_as_cell(code->constants[found[index]]), &text);
+	if (status == 0)
+		status = wb_buffer_append_string(&text, " is not a constructor");
+	if (status == 0)
+		status = vm_throw_type_error(realm, wb_buffer_string(&text));
+	wb_buffer_release(&text);
+	return status;
+}
+
+/*
  * Constructs with new from bytecode: the new object from the constructor's
  * prototype is the this value; a bytecode constructor gets a frame that
  * returns it unless it returns an object; a native one runs now.
@@ -3809,7 +3868,7 @@ interpreter_construct(
 	callee = registers[words[2]];
 	constructor = vm_value_is_constructor(callee);
 	if (!constructor) {
-		status = vm_throw_type_error(run->realm, "value is not a constructor");
+		status = interpreter_not_constructor(run->realm, run->code, words);
 		return status;
 	}
 
