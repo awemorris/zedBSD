@@ -354,17 +354,22 @@ regex_search(
 	if (from > length)
 		return 0;
 
-	/* The match, not at the beginning of a line past the start. */
-	flags = 0;
+	/*
+	 * The match, not at the beginning of a line past the start.  The whole
+	 * string is given, so that the regex sees the character before from.
+	 */
+	flags = REG_STARTEND;
 	if (from > 0)
-		flags = REG_NOTBOL;
-	error = regexec(regex, text + from, 1, match, flags);
+		flags |= REG_NOTBOL;
+	match[0].rm_so = (regoff_t)from;
+	match[0].rm_eo = (regoff_t)length;
+	error = regexec(regex, text, 1, match, flags);
 	if (error != 0)
 		return 0;
 
 	/* Succeeded: where it is in the whole string. */
-	*match_start = from + (size_t)match[0].rm_so;
-	*match_end = from + (size_t)match[0].rm_eo;
+	*match_start = (size_t)match[0].rm_so;
+	*match_end = (size_t)match[0].rm_eo;
 	return 1;
 }
 

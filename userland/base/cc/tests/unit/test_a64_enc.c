@@ -1075,7 +1075,64 @@ static const struct a64_vector ldst_vectors[] = {
 	{ "stnp q1, q2, [x3, #32]", 0xAC010861U, "STNP quad: imm7 = 32/16: 0xAC000000 | 2<<15 | 2<<10 | 3<<5 | 1" },
 	{ "ldpsw x1, x2, [x3, #8]", 0x69410861U, "LDPSW signed offset: imm7 = 8/4: 0x69400000 | 2<<15 | 2<<10 | 3<<5 | 1" },
 	{ "ldpsw x1, x2, [x3, #-256]!", 0x69E00861U, "LDPSW pre-index: imm7 = -256/4: 0x69C00000 | 64<<15 | 2<<10 | 3<<5 | 1" },
-	{ "ldpsw x1, x2, [sp], #252", 0x68DF8BE1U, "LDPSW post-index: imm7 = 252/4: 0x68C00000 | 63<<15 | 2<<10 | 31<<5 | 1" }
+	{ "ldpsw x1, x2, [sp], #252", 0x68DF8BE1U, "LDPSW post-index: imm7 = 252/4: 0x68C00000 | 63<<15 | 2<<10 | 31<<5 | 1" },
+	{ "ldr b7, [x3, #5]", 0x3D401467U, "LDR b unsigned offset: 0x3d400000 | 5<<10 | 3<<5 | 7" },
+	{ "ldr b7, [x3, #-1]!", 0x3C5FFC67U, "LDR b pre-index: imm9 = -1: 0x3c400c00 | 511<<12 | 3<<5 | 7" },
+	{ "ldr b7, [x3], #1", 0x3C401467U, "LDR b post-index: 0x3c400400 | 1<<12 | 3<<5 | 7" },
+	{ "ldr b7, [x3, x2]", 0x3C626867U, "LDR b register offset: 0x3c606800 | 2<<16 | 3<<5 | 7" },
+	{ "ldur b7, [x3, #-1]", 0x3C5FF067U, "LDUR b: imm9 = -1: 0x3c400000 | 511<<12 | 3<<5 | 7" },
+	{ "str b7, [x3, #4095]", 0x3D3FFC67U, "STR b unsigned offset: 0x3d000000 | 4095<<10 | 3<<5 | 7" },
+	{ "str b7, [x3, #-256]!", 0x3C100C67U, "STR b pre-index: imm9 = -256: 0x3c000c00 | 256<<12 | 3<<5 | 7" },
+	{ "str b7, [x3], #255", 0x3C0FF467U, "STR b post-index: 0x3c000400 | 255<<12 | 3<<5 | 7" },
+	{ "str b7, [x3, x2]", 0x3C226867U, "STR b register offset: 0x3c206800 | 2<<16 | 3<<5 | 7" },
+	{ "stur b7, [x3, #255]", 0x3C0FF067U, "STUR b: 0x3c000000 | 255<<12 | 3<<5 | 7" },
+	{ "ldr h7, [x3, #6]", 0x7D400C67U, "LDR h unsigned offset: imm12 = 6/2: 0x7d400000 | 3<<10 | 3<<5 | 7" },
+	{ "ldr h7, [x3, #2]!", 0x7C402C67U, "LDR h pre-index: 0x7c400c00 | 2<<12 | 3<<5 | 7" },
+	{ "ldr h7, [x3], #-2", 0x7C5FE467U, "LDR h post-index: imm9 = -2: 0x7c400400 | 510<<12 | 3<<5 | 7" },
+	{ "ldr h7, [x3, x2, lsl #1]", 0x7C627867U, "LDR h register offset scaled: 0x7c606800 | 1<<12 | 2<<16 | 3<<5 | 7" },
+	{ "ldur h7, [x3, #3]", 0x7C403067U, "LDUR h: 0x7c400000 | 3<<12 | 3<<5 | 7" },
+	{ "str h7, [x3, #8190]", 0x7D3FFC67U, "STR h unsigned offset: imm12 = 8190/2: 0x7d000000 | 4095<<10 | 3<<5 | 7" },
+	{ "str h7, [x3, #-2]!", 0x7C1FEC67U, "STR h pre-index: imm9 = -2: 0x7c000c00 | 510<<12 | 3<<5 | 7" },
+	{ "str h7, [x3], #2", 0x7C002467U, "STR h post-index: 0x7c000400 | 2<<12 | 3<<5 | 7" },
+	{ "str h7, [x3, x2]", 0x7C226867U, "STR h register offset: 0x7c206800 | 2<<16 | 3<<5 | 7" },
+	{ "stur h7, [x3, #-3]", 0x7C1FD067U, "STUR h: imm9 = -3: 0x7c000000 | 509<<12 | 3<<5 | 7" },
+
+	/* The register offset with the extensions of the index, and the offsets that become the unscaled forms. */
+	{ "ldr x0, [x1, #-8]", 0xF85F8020U, "LDR x of a negative offset is LDUR: 0xf8400000 | 504<<12 | 1<<5" },
+	{ "ldr x0, [x1, #1]", 0xF8401020U, "LDR x of an unaligned offset is LDUR: 0xf8400000 | 1<<12 | 1<<5" },
+	{ "ldr x0, [x1, #255]", 0xF84FF020U, "LDR x of 255 is LDUR: 0xf8400000 | 255<<12 | 1<<5" },
+	{ "ldrsb w0, [x1, #-1]", 0x38DFF020U, "LDRSB w of -1 is LDURSB: 0x38c00000 | 511<<12 | 1<<5" },
+	{ "ldr q0, [x1, #-16]", 0x3CDF0020U, "LDR q of -16 is LDUR: 0x3cc00000 | 496<<12 | 1<<5" },
+	{ "ldr x0, [x1, w2, uxtw #3]", 0xF8625820U, "LDR x register offset uxtw: 0xf8600800 | 2<<16 | 2<<13 | 1<<12 | 1<<5" },
+	{ "ldr x0, [x1, w2, uxtw]", 0xF8624820U, "LDR x register offset uxtw unscaled: 0xf8600800 | 2<<16 | 2<<13 | 1<<5" },
+	{ "ldr x0, [x1, w2, sxtw #3]", 0xF862D820U, "LDR x register offset sxtw: 0xf8600800 | 2<<16 | 6<<13 | 1<<12 | 1<<5" },
+	{ "ldr x0, [x1, x2, sxtx #3]", 0xF862F820U, "LDR x register offset sxtx: 0xf8600800 | 2<<16 | 7<<13 | 1<<12 | 1<<5" },
+	{ "ldrb w0, [x1, w2, uxtw #0]", 0x38625820U, "LDRB with an amount written sets S: 0x38600800 | 2<<16 | 2<<13 | 1<<12 | 1<<5" },
+	{ "ldrb w0, [x1, w2, uxtw]", 0x38624820U, "LDRB without an amount: 0x38600800 | 2<<16 | 2<<13 | 1<<5" },
+	{ "ldr q0, [x1, w2, sxtw #4]", 0x3CE2D820U, "LDR q register offset sxtw: 0x3ce00800 | 2<<16 | 6<<13 | 1<<12 | 1<<5" },
+	{ "str x0, [x1, #-8]", 0xF81F8020U, "STR x of a negative offset is STUR: 0xf8000000 | 504<<12 | 1<<5" },
+	{ "ldrh w0, [x1, #1]", 0x78401020U, "LDRH of an unaligned offset is LDURH: 0x78400000 | 1<<12 | 1<<5" },
+	{ "strb w0, [x1, #-1]", 0x381FF020U, "STRB of -1 is STURB: 0x38000000 | 511<<12 | 1<<5" },
+	{ "strh w0, [x1, #-2]", 0x781FE020U, "STRH of -2 is STURH: 0x78000000 | 510<<12 | 1<<5" },
+	{ "ldrsh w0, [x1, #1]", 0x78C01020U, "LDRSH w of an unaligned offset is LDURSH: 0x78c00000 | 1<<12 | 1<<5" },
+	{ "ldrsw x0, [x1, #2]", 0xB8802020U, "LDRSW of an unaligned offset is LDURSW: 0xb8800000 | 2<<12 | 1<<5" },
+	{ "ldrb w0, [x1, #-1]", 0x385FF020U, "LDRB of -1 is LDURB: 0x38400000 | 511<<12 | 1<<5" },
+	{ "ldr w0, [x1, #2]", 0xB8402020U, "LDR w of an unaligned offset is LDUR: 0xb8400000 | 2<<12 | 1<<5" },
+
+	/* LDTR and STTR: imm9 in bits 20:12, Rn 9:5, Rt 4:0. */
+	{ "ldtr x0, [x1]", 0xF8400820U, "LDTR 64-bit: 0xF8400800 | 1<<5" },
+	{ "ldtr w2, [x3, #-4]", 0xB85FC862U, "LDTR 32-bit of -4: 0xB8400800 | 0x1FC<<12 | 3<<5 | 2" },
+	{ "sttr x4, [sp, #8]", 0xF8008BE4U, "STTR 64-bit with base sp: 0xF8000800 | 8<<12 | 31<<5 | 4" },
+	{ "sttr w5, [x6]", 0xB80008C5U, "STTR 32-bit: 0xB8000800 | 6<<5 | 5" },
+	{ "ldtrb w1, [x2, #1]", 0x38401841U, "LDTRB: 0x38400800 | 1<<12 | 2<<5 | 1" },
+	{ "sttrb w1, [x2]", 0x38000841U, "STTRB: 0x38000800 | 2<<5 | 1" },
+	{ "ldtrh w1, [x2, #2]", 0x78402841U, "LDTRH: 0x78400800 | 2<<12 | 2<<5 | 1" },
+	{ "sttrh w1, [x2, #-256]", 0x78100841U, "STTRH of -256: 0x78000800 | 0x100<<12 | 2<<5 | 1" },
+	{ "ldtrsb x1, [x2]", 0x38800841U, "LDTRSB 64-bit: opc 10" },
+	{ "ldtrsb w1, [x2, #255]", 0x38CFF841U, "LDTRSB 32-bit of 255: 0x38C00800 | 255<<12 | 2<<5 | 1" },
+	{ "ldtrsh x1, [x2]", 0x78800841U, "LDTRSH 64-bit" },
+	{ "ldtrsh w1, [x2]", 0x78C00841U, "LDTRSH 32-bit" },
+	{ "ldtrsw x1, [x2, #4]", 0xB8804841U, "LDTRSW: 0xB8800800 | 4<<12 | 2<<5 | 1" }
 };
 
 /*
@@ -1118,6 +1175,13 @@ static const struct a64_vector branch_vectors[] = {
 	{ "cbnz x3, 1f", 0xB5000023U, "CBNZ 64-bit: imm19=1: 0xb5000000 | 1<<5 | 3" },
 	{ "cbnz w3, 1f", 0x35000023U, "CBNZ 32-bit: imm19=1: 0x35000000 | 1<<5 | 3" },
 	{ "cbnz xzr, 1f", 0xB500003FU, "CBNZ with the zero register: 0xb5000000 | 1<<5 | 31" },
+	{ "tbz w3, #5, 1f", 0x36280023U, "TBZ bit 5: imm14=1: 0x36000000 | 5<<19 | 1<<5 | 3" },
+	{ "tbz x3, #0, 1f", 0x36000023U, "TBZ bit 0: 0x36000000 | 1<<5 | 3" },
+	{ "tbnz x3, #40, 1f", 0xB7400023U, "TBNZ bit 40: b5=1, b40=8: 1<<31 | 0x37000000 | 8<<19 | 1<<5 | 3" },
+	{ "tbnz w3, #31, 1f", 0x37F80023U, "TBNZ bit 31 of a W register: 0x37000000 | 31<<19 | 1<<5 | 3" },
+	{ "tbnz x5, #31, 1f", 0x37F80025U, "TBNZ bit 31 of an X register: b5=0: 0x37000000 | 31<<19 | 1<<5 | 5" },
+	{ "tbz xzr, #63, 1f", 0xB6F8003FU, "TBZ bit 63 of the zero register: 1<<31 | 0x36000000 | 31<<19 | 1<<5 | 31" },
+	{ "tbz x3, 7, 1f", 0x36380023U, "TBZ with the bit number written without '#': 0x36000000 | 7<<19 | 1<<5 | 3" },
 	{ "br x0", 0xD61F0000U, "BR Rn=0: 0xD61F0000 | 0<<5" },
 	{ "blr x0", 0xD63F0000U, "BLR Rn=0: 0xD63F0000 | 0<<5" },
 	{ "ret x0", 0xD65F0000U, "RET Rn=0: 0xD65F0000 | 0<<5" },
@@ -1219,7 +1283,79 @@ static const struct a64_vector fp_vectors[] = {
 	{ "fccmpe s1, s2, #0, ne", 0x1E221430U, "FCCMPE single: op=1 in bit 4: 0x1E200410 | 2<<16 | 1<<12 | 1<<5 | 0" },
 	{ "fccmpe d1, d2, #0, ne", 0x1E621430U, "FCCMPE double: 0x1E600410 | 2<<16 | 1<<12 | 1<<5 | 0" },
 	{ "fcmpe s1, s2", 0x1E222030U, "FCMPE single: opc=10 (signaling): 0x1E202010 | 2<<16 | 1<<5" },
-	{ "fcmpe d1, d2", 0x1E622030U, "FCMPE double: 0x1E602010 | 2<<16 | 1<<5" }
+	{ "fcmpe d1, d2", 0x1E622030U, "FCMPE double: 0x1E602010 | 2<<16 | 1<<5" },
+
+	/* Floating-point immediates: imm8 (bits 20:13) is the sign, the exponent (-3..0 as 1xx, 1..4 as 0xx) and 4 fraction bits. */
+	{ "fmov s0, #1.0", 0x1E2E1000U, "FMOV single immediate 1.0: imm8 = 0x70: 0x1e201000 | 0x70<<13" },
+	{ "fmov s3, #-2.5", 0x1E309003U, "FMOV single -2.5 = -20/16 * 2: imm8 = 0x84: 0x1e201000 | 0x84<<13 | 3" },
+	{ "fmov d0, #-31.0", 0x1E77F000U, "FMOV double -31 = -31/16 * 16: imm8 = 0xbf: 0x1e601000 | 0xbf<<13" },
+	{ "fmov d0, #0.12500000", 0x1E681000U, "FMOV double 0.125 = 16/16 * 2^-3: imm8 = 0x40" },
+	{ "fmov d0, #1.0e+01", 0x1E649000U, "FMOV double 10 = 20/16 * 8: imm8 = 0x24" },
+	{ "fmov d0, #2", 0x1E601000U, "FMOV double of the integer 2: imm8 = 0x00" },
+	{ "fmov d5, #-1", 0x1E7E1005U, "FMOV double of the integer -1: imm8 = 0xf0: 0x1e601000 | 0xf0<<13 | 5" },
+	{ "fcmp s0, #0.0", 0x1E202008U, "FCMP single with zero: opcode2 = 01000" },
+	{ "fcmp d1, #0.0", 0x1E602028U, "FCMP double with zero: 0x1e602008 | 1<<5" },
+	{ "fcmpe s2, #0.0", 0x1E202058U, "FCMPE single with zero: 0x1e202018 | 2<<5" },
+	{ "fcmpe d0, #0.0", 0x1E602018U, "FCMPE double with zero: opcode2 = 11000" },
+
+	/* Fixed-point conversions: the scale field (bits 15:10) is 64 minus the number of fraction bits. */
+	{ "scvtf s0, w1, #4", 0x1E02F020U, "SCVTF fixed single of W: 0x1e020000 | 60<<10 | 1<<5" },
+	{ "scvtf s3, x2, #1", 0x9E02FC43U, "SCVTF fixed single of X: 0x9e020000 | 63<<10 | 2<<5 | 3" },
+	{ "scvtf d3, w2, #32", 0x1E428043U, "SCVTF fixed double of W: 0x1e420000 | 32<<10 | 2<<5 | 3" },
+	{ "scvtf d0, x1, #64", 0x9E420020U, "SCVTF fixed double of X: 0x9e420000 | 0<<10 | 1<<5" },
+	{ "ucvtf s3, w2, #16", 0x1E03C043U, "UCVTF fixed single of W: 0x1e030000 | 48<<10 | 2<<5 | 3" },
+	{ "ucvtf s3, x2, #33", 0x9E037C43U, "UCVTF fixed single of X: 0x9e030000 | 31<<10 | 2<<5 | 3" },
+	{ "ucvtf d3, w2, #1", 0x1E43FC43U, "UCVTF fixed double of W: 0x1e430000 | 63<<10 | 2<<5 | 3" },
+	{ "ucvtf d3, x2, #52", 0x9E433043U, "UCVTF fixed double of X: 0x9e430000 | 12<<10 | 2<<5 | 3" },
+	{ "fcvtzs w3, s2, #8", 0x1E18E043U, "FCVTZS fixed W of single: 0x1e180000 | 56<<10 | 2<<5 | 3" },
+	{ "fcvtzs x3, s2, #8", 0x9E18E043U, "FCVTZS fixed X of single: 0x9e180000 | 56<<10 | 2<<5 | 3" },
+	{ "fcvtzs w3, d2, #31", 0x1E588443U, "FCVTZS fixed W of double: 0x1e580000 | 33<<10 | 2<<5 | 3" },
+	{ "fcvtzs x3, d2, #63", 0x9E580443U, "FCVTZS fixed X of double: 0x9e580000 | 1<<10 | 2<<5 | 3" },
+	{ "fcvtzu w3, s2, #32", 0x1E198043U, "FCVTZU fixed W of single: 0x1e190000 | 32<<10 | 2<<5 | 3" },
+	{ "fcvtzu x3, s2, #2", 0x9E19F843U, "FCVTZU fixed X of single: 0x9e190000 | 62<<10 | 2<<5 | 3" },
+	{ "fcvtzu w3, d2, #24", 0x1E59A043U, "FCVTZU fixed W of double: 0x1e590000 | 40<<10 | 2<<5 | 3" },
+	{ "fcvtzu x0, d1, #64", 0x9E590020U, "FCVTZU fixed X of double: 0x9e590000 | 0<<10 | 1<<5" },
+
+	/* Conversions to an integer with a rounding: rmode (bits 20:19) and opcode (bits 18:16); Rn = 2, Rd = 3. */
+	{ "fcvtns w3, s2", 0x1E200043U, "FCVTNS W of single: rmode 00, opcode 000" },
+	{ "fcvtns x3, s2", 0x9E200043U, "FCVTNS X of single" },
+	{ "fcvtns w3, d2", 0x1E600043U, "FCVTNS W of double" },
+	{ "fcvtns x3, d2", 0x9E600043U, "FCVTNS X of double" },
+	{ "fcvtnu w3, s2", 0x1E210043U, "FCVTNU W of single: opcode 001" },
+	{ "fcvtnu x3, s2", 0x9E210043U, "FCVTNU X of single" },
+	{ "fcvtnu w3, d2", 0x1E610043U, "FCVTNU W of double" },
+	{ "fcvtnu x3, d2", 0x9E610043U, "FCVTNU X of double" },
+	{ "fcvtps w3, s2", 0x1E280043U, "FCVTPS W of single: rmode 01" },
+	{ "fcvtps x3, s2", 0x9E280043U, "FCVTPS X of single" },
+	{ "fcvtps w3, d2", 0x1E680043U, "FCVTPS W of double" },
+	{ "fcvtps x3, d2", 0x9E680043U, "FCVTPS X of double" },
+	{ "fcvtpu w3, s2", 0x1E290043U, "FCVTPU W of single" },
+	{ "fcvtpu x3, s2", 0x9E290043U, "FCVTPU X of single" },
+	{ "fcvtpu w3, d2", 0x1E690043U, "FCVTPU W of double" },
+	{ "fcvtpu x3, d2", 0x9E690043U, "FCVTPU X of double" },
+	{ "fcvtms w3, s2", 0x1E300043U, "FCVTMS W of single: rmode 10" },
+	{ "fcvtms x3, s2", 0x9E300043U, "FCVTMS X of single" },
+	{ "fcvtms w3, d2", 0x1E700043U, "FCVTMS W of double" },
+	{ "fcvtms x3, d2", 0x9E700043U, "FCVTMS X of double" },
+	{ "fcvtmu w3, s2", 0x1E310043U, "FCVTMU W of single" },
+	{ "fcvtmu x3, s2", 0x9E310043U, "FCVTMU X of single" },
+	{ "fcvtmu w3, d2", 0x1E710043U, "FCVTMU W of double" },
+	{ "fcvtmu x3, d2", 0x9E710043U, "FCVTMU X of double" },
+	{ "fcvtas w3, s2", 0x1E240043U, "FCVTAS W of single: rmode 00, opcode 100" },
+	{ "fcvtas x3, s2", 0x9E240043U, "FCVTAS X of single" },
+	{ "fcvtas w3, d2", 0x1E640043U, "FCVTAS W of double" },
+	{ "fcvtas x0, d1", 0x9E640020U, "FCVTAS X of double" },
+	{ "fcvtas x3, d2", 0x9E640043U, "FCVTAS X of double" },
+	{ "fcvtau w3, s2", 0x1E250043U, "FCVTAU W of single: opcode 101" },
+	{ "fcvtau x3, s2", 0x9E250043U, "FCVTAU X of single" },
+	{ "fcvtau w3, d2", 0x1E650043U, "FCVTAU W of double" },
+	{ "fcvtau x3, d2", 0x9E650043U, "FCVTAU X of double" },
+
+	/* FCVT with half precision: ftype (bits 23:22) is the source, opc (bits 16:15) the destination. */
+	{ "fcvt h0, s1", 0x1E23C020U, "FCVT half of single: 0x1e23c000 | 1<<5" },
+	{ "fcvt h3, d2", 0x1E63C043U, "FCVT half of double: 0x1e63c000 | 2<<5 | 3" },
+	{ "fcvt s3, h2", 0x1EE24043U, "FCVT single of half: 0x1ee24000 | 2<<5 | 3" },
+	{ "fcvt d3, h2", 0x1EE2C043U, "FCVT double of half: 0x1ee2c000 | 2<<5 | 3" }
 };
 
 /*
@@ -1340,7 +1476,67 @@ static const struct a64_vector system_vectors[] = {
 	{ "msr spsel, x0", 0xD5184200U, "MSR (register) SPSel: the register form stays" },
 	{ "mrs x0, TPIDR_EL0", 0xD53BD040U, "TPIDR_EL0 written in upper case is the same register" },
 	{ "add w9, w9, 40", 0x1100A129U, "ADD of an immediate written without the hash: the same word as #40" },
-	{ "mov x9, 40", 0xD2800509U, "MOVZ x9, #40 written without the hash" }
+	{ "mov x9, 40", 0xD2800509U, "MOVZ x9, #40 written without the hash" },
+
+	/* The condition NV, the barriers written with a number, the speculation barriers and the exception and debug instructions. */
+	{ "csel x0, x1, x2, nv", 0x9A82F020U, "CSEL with NV: 0x9A800000 | 2<<16 | 15<<12 | 1<<5" },
+	{ "dmb #0", 0xD50330BFU, "DMB with CRm=0" },
+	{ "dmb #11", 0xD5033BBFU, "DMB with CRm=11: 0xD50330BF | 11<<8" },
+	{ "dsb #11", 0xD5033B9FU, "DSB with CRm=11: 0xD503309F | 11<<8" },
+	{ "isb sy", 0xD5033FDFU, "ISB SY is ISB" },
+	{ "isb #3", 0xD50333DFU, "ISB with CRm=3: 0xD50330DF | 3<<8" },
+	{ "clrex #3", 0xD503335FU, "CLREX with CRm=3: 0xD503305F | 3<<8" },
+	{ "clrex #15", 0xD5033F5FU, "CLREX #15 is CLREX" },
+	{ "ssbb", 0xD503309FU, "SSBB: DSB with CRm=0" },
+	{ "pssbb", 0xD503349FU, "PSSBB: DSB with CRm=4" },
+	{ "hlt #0x1234", 0xD4424680U, "HLT: 0xD4400000 | 0x1234<<5" },
+	{ "dcps1", 0xD4A00001U, "DCPS1 without an immediate" },
+	{ "dcps2 #1", 0xD4A00022U, "DCPS2: 0xD4A00002 | 1<<5" },
+	{ "dcps3 #65535", 0xD4BFFFE3U, "DCPS3: 0xD4A00003 | 0xFFFF<<5" },
+	{ "dcps1 #0", 0xD4A00001U, "DCPS1 with 0" },
+	{ "dcps2", 0xD4A00002U, "DCPS2 without an immediate" },
+	{ "dcps3", 0xD4A00003U, "DCPS3 without an immediate" },
+	{ "drps", 0xD6BF03E0U, "DRPS" },
+	{ "udf #0", 0x00000000U, "UDF: the word 0" },
+	{ "udf #65535", 0x0000FFFFU, "UDF: the immediate in bits 15:0" },
+
+	/* The operations of at, dc and tlbi: op1 bits 18:16, CRn 15:12, CRm 11:8, op2 7:5 of SYS (0xD5080000), Rt 4:0 (31 without a register). */
+	{ "at s1e1r, x0", 0xD5087800U, "AT S1E1R: CRn=7 CRm=8 op2=0" },
+	{ "at s1e1w, x1", 0xD5087821U, "AT S1E1W: op2=1" },
+	{ "at s1e0r, x5", 0xD5087845U, "AT S1E0R: op2=2" },
+	{ "at s1e0w, xzr", 0xD508787FU, "AT S1E0W: op2=3" },
+	{ "at s1e2r, x2", 0xD50C7802U, "AT S1E2R: op1=4 op2=0" },
+	{ "at s1e2w, x6", 0xD50C7826U, "AT S1E2W: op1=4 op2=1" },
+	{ "at s12e1r, x7", 0xD50C7887U, "AT S12E1R: op1=4 op2=4" },
+	{ "at s12e1w, x8", 0xD50C78A8U, "AT S12E1W: op1=4 op2=5" },
+	{ "at s12e0r, x9", 0xD50C78C9U, "AT S12E0R: op1=4 op2=6" },
+	{ "at s12e0w, x3", 0xD50C78E3U, "AT S12E0W: op1=4 op2=7" },
+	{ "at s1e3r, x10", 0xD50E780AU, "AT S1E3R: op1=6 op2=0" },
+	{ "at s1e3w, x4", 0xD50E7824U, "AT S1E3W: op1=6 op2=1" },
+	{ "dc ivac, x1", 0xD5087621U, "DC IVAC: CRn=7 CRm=6 op2=1" },
+	{ "dc isw, x2", 0xD5087642U, "DC ISW: CRm=6 op2=2" },
+	{ "dc csw, x3", 0xD5087A43U, "DC CSW: CRm=10 op2=2" },
+	{ "dc cisw, x4", 0xD5087E44U, "DC CISW: CRm=14 op2=2" },
+	{ "tlbi ipas2e1is, x0", 0xD50C8020U, "TLBI IPAS2E1IS: op1=4 CRm=0 op2=1" },
+	{ "tlbi ipas2le1is, x1", 0xD50C80A1U, "TLBI IPAS2LE1IS: op2=5" },
+	{ "tlbi alle2is", 0xD50C831FU, "TLBI ALLE2IS: op1=4 CRm=3 op2=0" },
+	{ "tlbi vae2is, x2", 0xD50C8322U, "TLBI VAE2IS" },
+	{ "tlbi alle1is", 0xD50C839FU, "TLBI ALLE1IS: op2=4" },
+	{ "tlbi vale2is, x3", 0xD50C83A3U, "TLBI VALE2IS" },
+	{ "tlbi vmalls12e1is", 0xD50C83DFU, "TLBI VMALLS12E1IS: op2=6" },
+	{ "tlbi ipas2e1, x4", 0xD50C8424U, "TLBI IPAS2E1: CRm=4" },
+	{ "tlbi ipas2le1, x5", 0xD50C84A5U, "TLBI IPAS2LE1" },
+	{ "tlbi alle2", 0xD50C871FU, "TLBI ALLE2: CRm=7" },
+	{ "tlbi vae2, x6", 0xD50C8726U, "TLBI VAE2" },
+	{ "tlbi alle1", 0xD50C879FU, "TLBI ALLE1" },
+	{ "tlbi vale2, x7", 0xD50C87A7U, "TLBI VALE2" },
+	{ "tlbi vmalls12e1", 0xD50C87DFU, "TLBI VMALLS12E1" },
+	{ "tlbi alle3is", 0xD50E831FU, "TLBI ALLE3IS: op1=6" },
+	{ "tlbi vae3is, x8", 0xD50E8328U, "TLBI VAE3IS" },
+	{ "tlbi vale3is, x9", 0xD50E83A9U, "TLBI VALE3IS" },
+	{ "tlbi alle3", 0xD50E871FU, "TLBI ALLE3" },
+	{ "tlbi vae3, x10", 0xD50E872AU, "TLBI VAE3" },
+	{ "tlbi vale3, x11", 0xD50E87ABU, "TLBI VALE3" }
 };
 
 /*
@@ -1384,7 +1580,72 @@ static const struct a64_vector atomic_vectors[] = {
 	{ "stxp w4, x1, x2, [x3]", 0xC8240861U, "STXP 64-bit: Rs=4, Rt2=2: 0xC8200000 | 4<<16 | 2<<10 | 3<<5 | 1" },
 	{ "stxp w4, w1, w2, [x3]", 0x88240861U, "STXP 32-bit: 0x88200000 | 4<<16 | 2<<10 | 3<<5 | 1" },
 	{ "stlxp w4, x1, x2, [x3]", 0xC8248861U, "STLXP 64-bit: o0=1: 0xC8208000 | 4<<16 | 2<<10 | 3<<5 | 1" },
-	{ "stlxp w0, w1, w2, [sp]", 0x88208BE1U, "STLXP 32-bit with base sp: 0x88208000 | 0<<16 | 2<<10 | 31<<5 | 1" }
+	{ "stlxp w0, w1, w2, [sp]", 0x88208BE1U, "STLXP 32-bit with base sp: 0x88208000 | 0<<16 | 2<<10 | 31<<5 | 1" },
+
+	/* The atomic memory operations and swap of Armv8.1: size in bits 31:30, A bit 23, R bit 22, Rs 20:16, Rn 9:5, Rt 4:0. */
+	{ "ldaddb w1, w2, [x3]", 0x38210062U, "LDADDB: 0x38200000 | 1<<16 | 3<<5 | 2" },
+	{ "ldaddah w1, w2, [x3]", 0x78A10062U, "LDADDAH: size=01, A: 0x38200000 | 1<<30 | 1<<23 | 1<<16 | 3<<5 | 2" },
+	{ "ldaddl w1, w2, [x3]", 0xB8610062U, "LDADDL 32-bit: size=10, R: 0x38200000 | 2<<30 | 1<<22 | 1<<16 | 3<<5 | 2" },
+	{ "ldaddal x1, x2, [x3]", 0xF8E10062U, "LDADDAL 64-bit: size=11, A and R" },
+	{ "ldadd x0, x1, [x2, #0]", 0xF8200041U, "LDADD with an offset of 0: 0xF8200000 | 0<<16 | 2<<5 | 1" },
+	{ "ldclrb w1, w2, [x3]", 0x38211062U, "LDCLRB: opc 001 in bits 14:12" },
+	{ "ldclrah w1, w2, [x3]", 0x78A11062U, "LDCLRAH" },
+	{ "ldclrl w1, w2, [x3]", 0xB8611062U, "LDCLRL 32-bit" },
+	{ "ldclral x1, x2, [x3]", 0xF8E11062U, "LDCLRAL 64-bit" },
+	{ "ldeorb w1, w2, [x3]", 0x38212062U, "LDEORB: opc 010" },
+	{ "ldeorah w1, w2, [x3]", 0x78A12062U, "LDEORAH" },
+	{ "ldeorl w1, w2, [x3]", 0xB8612062U, "LDEORL 32-bit" },
+	{ "ldeoral x1, x2, [x3]", 0xF8E12062U, "LDEORAL 64-bit" },
+	{ "ldsetb w1, w2, [x3]", 0x38213062U, "LDSETB: opc 011" },
+	{ "ldsetah w1, w2, [x3]", 0x78A13062U, "LDSETAH" },
+	{ "ldsetl w1, w2, [x3]", 0xB8613062U, "LDSETL 32-bit" },
+	{ "ldsetal x1, x2, [x3]", 0xF8E13062U, "LDSETAL 64-bit" },
+	{ "ldsmaxb w1, w2, [x3]", 0x38214062U, "LDSMAXB: opc 100" },
+	{ "ldsmaxah w1, w2, [x3]", 0x78A14062U, "LDSMAXAH" },
+	{ "ldsmaxl w1, w2, [x3]", 0xB8614062U, "LDSMAXL 32-bit" },
+	{ "ldsmaxal x1, x2, [x3]", 0xF8E14062U, "LDSMAXAL 64-bit" },
+	{ "ldsmaxalb w0, w1, [x2]", 0x38E04041U, "LDSMAXALB: 0x38204000 | A | R | 2<<5 | 1" },
+	{ "ldsminb w1, w2, [x3]", 0x38215062U, "LDSMINB: opc 101" },
+	{ "ldsminah w1, w2, [x3]", 0x78A15062U, "LDSMINAH" },
+	{ "ldsminl w1, w2, [x3]", 0xB8615062U, "LDSMINL 32-bit" },
+	{ "ldsminal x1, x2, [x3]", 0xF8E15062U, "LDSMINAL 64-bit" },
+	{ "ldumaxb w1, w2, [x3]", 0x38216062U, "LDUMAXB: opc 110" },
+	{ "ldumaxah w1, w2, [x3]", 0x78A16062U, "LDUMAXAH" },
+	{ "ldumaxl w1, w2, [x3]", 0xB8616062U, "LDUMAXL 32-bit" },
+	{ "ldumaxal x1, x2, [x3]", 0xF8E16062U, "LDUMAXAL 64-bit" },
+	{ "lduminb w1, w2, [x3]", 0x38217062U, "LDUMINB: opc 111" },
+	{ "lduminah w1, w2, [x3]", 0x78A17062U, "LDUMINAH" },
+	{ "lduminl w1, w2, [x3]", 0xB8617062U, "LDUMINL 32-bit" },
+	{ "lduminal x1, x2, [x3]", 0xF8E17062U, "LDUMINAL 64-bit" },
+	{ "ldumin x0, xzr, [sp]", 0xF82073FFU, "LDUMIN with Rt xzr and base sp: 0xF8207000 | 31<<5 | 31" },
+	{ "swpb w1, w2, [x3]", 0x38218062U, "SWPB: o3=1, opc 000" },
+	{ "swpah w1, w2, [x3]", 0x78A18062U, "SWPAH" },
+	{ "swpl w1, w2, [x3]", 0xB8618062U, "SWPL 32-bit" },
+	{ "swpal x0, x0, [x1]", 0xF8E08020U, "SWPAL 64-bit: 0xF8E08000 | 1<<5" },
+
+	/* Compare and swap: L (acquire) bit 22, o0 (release) bit 15. */
+	{ "casb w1, w2, [x3]", 0x08A17C62U, "CASB: 0x08A07C00 | 1<<16 | 3<<5 | 2" },
+	{ "casah w1, w2, [x3]", 0x48E17C62U, "CASAH: size=01, L: 0x48A07C00 | 1<<22" },
+	{ "casl w1, w2, [x3]", 0x88A1FC62U, "CASL 32-bit: size=10, o0: 0x88A07C00 | 1<<15" },
+	{ "casal x1, x2, [x3]", 0xC8E1FC62U, "CASAL 64-bit: size=11, L and o0" },
+	{ "cas w0, w1, [x2]", 0x88A07C41U, "CAS 32-bit: 0x88A07C00 | 2<<5 | 1" },
+	{ "casp w0, w1, w2, w3, [x4]", 0x08207C82U, "CASP 32-bit pair: 0x08207C00 | 4<<5 | 2" },
+	{ "casp x0, x1, x2, x3, [x4]", 0x48207C82U, "CASP 64-bit pair: bit 30" },
+	{ "caspa x0, x1, x2, x3, [x4]", 0x48607C82U, "CASPA: bit 22" },
+	{ "caspl w2, w3, w4, w5, [sp]", 0x0822FFE4U, "CASPL with base sp: 0x08207C00 | 2<<16 | 1<<15 | 31<<5 | 4" },
+	{ "caspal x30, xzr, x4, x5, [x6]", 0x487EFCC4U, "CASPAL with the pair x30, xzr: 0x483E7CC4 | 1<<22 | 1<<15" },
+	{ "casp x30, xzr, x4, x5, [x6]", 0x483E7CC4U, "CASP with the pair x30, xzr: 0x48207C00 | 30<<16 | 6<<5 | 4" },
+
+	/* The st<op> forms: the memory operation with the zero register as Rt, and no acquire. */
+	{ "stadd w1, [x3]", 0xB821007FU, "STADD 32-bit: 0xB8200000 | 1<<16 | 3<<5 | 31" },
+	{ "staddlb w0, [x1]", 0x3860003FU, "STADDLB: 0x38600000 | 1<<5 | 31" },
+	{ "stclrb w1, [x3]", 0x3821107FU, "STCLRB" },
+	{ "steorlh w1, [x3]", 0x7861207FU, "STEORLH: size=01, R" },
+	{ "stsetl x1, [x3]", 0xF861307FU, "STSETL 64-bit" },
+	{ "stsmax x1, [x3]", 0xF821407FU, "STSMAX 64-bit" },
+	{ "stsminlb w1, [x3]", 0x3861507FU, "STSMINLB" },
+	{ "stumaxh w1, [x3]", 0x7821607FU, "STUMAXH" },
+	{ "stuminl w1, [x3]", 0xB861707FU, "STUMINL 32-bit" }
 };
 
 /*
@@ -1398,6 +1659,8 @@ static const struct a64_reloc_vector reloc_vectors[] = {
 	{ "b.ne foo", 0x54000001U, 280, 0, "foo", "B.cond NE, R_AARCH64_CONDBR19 (280): 0x54000000 | 1" },
 	{ "cbz x3, foo", 0xB4000003U, 280, 0, "foo", "CBZ 64-bit, CONDBR19: 0xB4000000 | 3" },
 	{ "cbnz w4, foo", 0x35000004U, 280, 0, "foo", "CBNZ 32-bit, CONDBR19: 0x35000000 | 4" },
+	{ "tbz x3, #5, foo", 0x36280003U, 279, 0, "foo", "TBZ, R_AARCH64_TSTBR14 (279): 0x36000000 | 5<<19 | 3" },
+	{ "tbnz w3, #1, foo+8", 0x37080003U, 279, 8, "foo", "TBNZ with an addend: 0x37000000 | 1<<19 | 3" },
 	{ "adr x5, foo", 0x10000005U, 274, 0, "foo", "ADR, R_AARCH64_ADR_PREL_LO21 (274): 0x10000000 | 5" },
 	{ "adrp x5, foo", 0x90000005U, 275, 0, "foo", "ADRP, R_AARCH64_ADR_PREL_PG_HI21 (275): 0x90000000 | 5" },
 	{ "adrp x5, foo+4096", 0x90000005U, 275, 4096, "foo", "ADRP with an addend: 0x90000000 | 5" },
@@ -1423,11 +1686,22 @@ static const struct a64_reloc_vector reloc_vectors[] = {
 	{ "ldr x1, [x1, #:gottprel_lo12:foo]", 0xF9400021U, 542, 0, "foo", "LDR 64-bit, R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC (542): 0xF9400000 | 1<<5 | 1" },
 	{ "add x1, x2, #:tprel_hi12:foo, lsl #12", 0x91400041U, 549, 0, "foo", "ADD with sh=1, R_AARCH64_TLSLE_ADD_TPREL_HI12 (549): 0x91400000 | 2<<5 | 1" },
 	{ "add x1, x2, :tprel_hi12:foo, lsl #12", 0x91400041U, 549, 0, "foo", "the same without the #: 0x91400000 | 2<<5 | 1" },
+	{ "add x0, x1, #:tprel_hi12:foo", 0x91400020U, 549, 0, "foo", "tprel_hi12 without lsl #12 sets sh=1 all the same: 0x91400000 | 1<<5" },
+	{ "add w0, w1, :tprel_hi12:foo", 0x11400020U, 549, 0, "foo", "the 32-bit form: 0x11000000 | 1<<22 | 1<<5" },
 	{ "add x1, x2, #:tprel_lo12_nc:foo", 0x91000041U, 551, 0, "foo", "ADD, R_AARCH64_TLSLE_ADD_TPREL_LO12_NC (551): 0x91000000 | 2<<5 | 1" },
 	{ "ldrb w1, [x2, #:tprel_lo12_nc:foo]", 0x39400041U, 553, 0, "foo", "LDRB, R_AARCH64_TLSLE_LDST8_TPREL_LO12_NC (553): 0x39400000 | 2<<5 | 1" },
 	{ "ldrh w1, [x2, #:tprel_lo12_nc:foo]", 0x79400041U, 555, 0, "foo", "LDRH, TLSLE_LDST16_TPREL_LO12_NC (555): 0x79400000 | 2<<5 | 1" },
 	{ "ldr w1, [x2, #:tprel_lo12_nc:foo]", 0xB9400041U, 557, 0, "foo", "LDR 32-bit, TLSLE_LDST32_TPREL_LO12_NC (557): 0xB9400000 | 2<<5 | 1" },
-	{ "ldr x1, [x2, #:tprel_lo12_nc:foo]", 0xF9400041U, 559, 0, "foo", "LDR 64-bit, TLSLE_LDST64_TPREL_LO12_NC (559): 0xF9400000 | 2<<5 | 1" }
+	{ "ldr x1, [x2, #:tprel_lo12_nc:foo]", 0xF9400041U, 559, 0, "foo", "LDR 64-bit, TLSLE_LDST64_TPREL_LO12_NC (559): 0xF9400000 | 2<<5 | 1" },
+	{ "ldr x5, foo", 0x58000005U, 273, 0, "foo", "LDR (literal) 64-bit, R_AARCH64_LD_PREL_LO19 (273): 0x58000000 | 5" },
+	{ "ldr s1, foo", 0x1C000001U, 273, 0, "foo", "LDR (literal) single: 0x1C000000 | 1" },
+	{ "ldr d2, foo", 0x5C000002U, 273, 0, "foo", "LDR (literal) double: 0x5C000000 | 2" },
+	{ "ldr q3, foo+16", 0x9C000003U, 273, 16, "foo", "LDR (literal) quad with an addend: 0x9C000000 | 3" },
+	{ "ldrsw x4, foo", 0x98000004U, 273, 0, "foo", "LDRSW (literal): 0x98000000 | 4" },
+	{ "prfm pldl1keep, foo", 0xD8000000U, 273, 0, "foo", "PRFM (literal): 0xD8000000 | 0" },
+	{ "prfm #5, foo", 0xD8000005U, 273, 0, "foo", "PRFM (literal) of the operation 5" },
+	{ "b.nv foo", 0x5400000FU, 280, 0, "foo", "B.cond NV: 0x54000000 | 15" },
+	{ "bnv foo", 0x5400000FU, 280, 0, "foo", "the same without the dot" }
 };
 /*
  * One value of a bitmask immediate and the fields worked out for it by hand.
@@ -1630,13 +1904,13 @@ static const struct patch_case patch_cases[] = {
  */
 static const char *const rejected_texts[] = {
 	/* Unknown mnemonics, and mnemonics of other architectures or outside the table. */
-	"foo x0, x1", "mov", "movs x0, x1", "adds sp, x1, #1", "lsl", "ldr", "tbz x0, #3, 1f", "ldtr x0, [x1]", "rev8 x0, x1",
-	"b.zz 1f", "b.nv 1f", "b.cond 1f", "bzz foo", "bnone foo", "bne", "bne foo, foo",
+	"foo x0, x1", "mov", "movs x0, x1", "adds sp, x1, #1", "lsl", "ldr", "rev8 x0, x1",
+	"b.zz 1f", "b.cond 1f", "bzz foo", "bnone foo", "bne", "bne foo, foo",
 
 	/* Wrong operand counts and shapes. */
 	"add x0, x1", "add x0", "add x0, x1, x2, x3", "ret x0, x1", "nop x0", "nop #0", "svc", "svc x0", "br", "br #1", "blr w0", "cbz x0", "cbz 1f",
 	"ldr x0", "ldr x0, x1", "ldr x0, #4", "ldr [x0], x1", "str x0, [x1], x2", "stp x0, [sp]", "stp x0, x1", "ldp x0, x1, x2",
-	"cset w0", "cset w0, w1", "cset w0, #1", "mrs x0", "mrs tpidr_el0, x0", "dmb", "dmb #11", "fmov s0", "fcmp s0", "fcvt s0",
+	"cset w0", "cset w0, w1", "cset w0, #1", "mrs x0", "mrs tpidr_el0, x0", "dmb", "fmov s0", "fcmp s0", "fcvt s0",
 
 	/* Operand sizes that do not agree, and registers of the wrong kind. */
 	"add w0, x1, #1", "add x0, w1, #1", "add x0, x1, w2", "mov x0, w1", "mov w0, x1", "mov x0, s1", "ldr x0, [w1]", "ldr w0, [x1, w2]",
@@ -1656,14 +1930,18 @@ static const char *const rejected_texts[] = {
 	"tst x0, #0x1234", "movz x0, #65536", "movz x0, #-1", "movk w0, #1, lsl #32", "movn x0, #1, lsl #64", "movz x0, #1, lsl #8", "movz x0, #1, lsl #17",
 	"movz x0, #1, lsr #16", "mov x0, #0x123456", "mov x0, #0x1234567890", "mov w0, #0x100000000", "mov w0, #-0x80000001", "mov x0, #foo", "mov x0, #:lo12:foo",
 	"lsl x0, x1, #64", "lsl w0, w1, #32", "lsr x0, x1, #-1", "asr w0, w1, #32", "lsl x0, x1, #foo", "add x0, x1, x2, lsl #64", "add w0, w1, w2, lsl #32", "add x0, x1, x2, ror #1",
-	"neg x0, x1, ror #1", "svc #65536", "brk #-1", "brk #foo", "ldr x0, [x1, #4]", "ldr x0, [x1, #-8]", "ldr x0, [x1, #32768]", "ldr w0, [x1, #2]", "ldr q0, [x1, #8]",
-	"ldrb w0, [x1, #4096]", "ldrh w0, [x1, #1]", "ldrsw x0, [x1, #2]", "ldur x0, [x1, #256]", "ldur x0, [x1, #-257]", "stur w0, [x1, #300]", "ldr x0, [x1, #256]!",
+	"neg x0, x1, ror #1", "svc #65536", "brk #-1", "brk #foo", "ldr x0, [x1, #32768]",
+	"ldrb w0, [x1, #4096]", "ldur x0, [x1, #256]", "ldur x0, [x1, #-257]", "stur w0, [x1, #300]", "ldr x0, [x1, #256]!",
 	"ldr x0, [x1, #-257]!", "ldr x0, [x1], #256", "ldr x0, [x2], #-257", "ldp x0, x1, [sp, #4]", "ldp x0, x1, [sp, #512]", "ldp x0, x1, [sp, #-520]", "ldp w0, w1, [sp, #256]",
 	"stp q0, q1, [sp, #1024]", "stp q0, q1, [sp, #8]", "stp d0, d1, [sp, #-520]!", "ldp s0, s1, [sp], #256",
 
 	/* Register offsets that are scaled wrongly. */
 	"ldr x0, [x1, x2, lsl #2]", "ldr w0, [x1, x2, lsl #3]", "ldr q0, [x1, x2, lsl #3]", "ldrb w0, [x1, x2, lsl #1]", "ldrh w0, [x1, x2, lsl #2]", "ldrsw x0, [x1, x2, lsl #3]",
-	"ldr x0, [x1, x2, lsr #3]", "ldr x0, [x1, x2, asr #3]", "ldr x0, [x1, x2, lsl]", "ldr x0, [x1, x2, lsl x3]", "ldr x0, [x1, x2, uxtw #3]", "ldr x0, [x1, x2, sxtx]",
+	"ldr x0, [x1, x2, lsr #3]", "ldr x0, [x1, x2, asr #3]", "ldr x0, [x1, x2, lsl]", "ldr x0, [x1, x2, lsl x3]", "ldr x0, [x1, x2, uxtw #3]",
+
+	/* Extensions of the index that the width of the register does not take, and offsets no form holds. */
+	"ldr x0, [x1, w2, lsl #3]", "ldr x0, [x1, x2, uxtw]", "ldr x0, [x1, x2, uxtx #3]", "ldr x0, [x1, w2, uxtb]", "ldr x0, [x1, wsp, uxtw]",
+	"ldr x0, [x1, #257]", "ldr x0, [x1, #-257]", "ldr x0, [x1, w2, uxtw #2]", "ldrb w0, [x1, x2, sxtx #1]", "ldr x0, [x1, w2,]",
 
 	/* Overlaps of registers the architecture leaves unpredictable. */
 	"ldp x0, x0, [sp]", "ldp d1, d1, [sp]", "ldp x1, x2, [x1, #16]!", "ldp x1, x2, [x2], #16", "stp x1, x2, [x2, #16]!", "ldr x1, [x1, #8]!", "str w3, [x3], #4",
@@ -1676,8 +1954,11 @@ static const char *const rejected_texts[] = {
 	"b.eq :lo12:foo", "cbz x0, :lo12:foo", "adr x0, :got:foo", "adr x0, :lo12:foo", "adrp x0, :lo12:foo", "adrp x0, :tprel_hi12:foo", "adrp x0, :got_lo12:foo",
 	"movz x0, #:lo12:foo", "svc #:lo12:foo", "and x0, x1, #:lo12:foo", "add x0, x1, :lo12:", "add x0, x1, :bad:foo", "add x0, x1, :lo12 foo", "add x0, x1, lo12:foo", "add x0, x1, ::foo",
 	"add x0, x1, :lo12:foo@plt", "add x0, x1, #foo", "add x0, x1, foo", "ldr x0, [x1, foo]", "ldr x0, [x1, #foo]", "lsl x0, x1, #:lo12:foo", "add x0, x1, #1, lsl #12, lsl #12",
-	"add x0, x1, #:tprel_hi12:foo", "add x0, x1, #:tprel_hi12:foo, lsl #0", "add x0, x1, #:tprel_lo12_nc:foo, lsl #12", "add x0, x1, #:lo12:foo, lsl #12", "add x0, x1, #:lo12:foo-bar",
+	"add x0, x1, #:tprel_lo12_nc:foo, lsl #12", "add x0, x1, #:lo12:foo, lsl #12", "add x0, x1, #:lo12:foo-bar",
 	"add x0, x1, #:lo12:foo, lsl #1",
+
+	/* The bit number of a test-and-branch outside its register, and a missing operand. */
+	"tbz w0, #32, 1f", "tbz x0, #64, 1f", "tbnz x0, #-1, 1f", "tbz x0, #foo, 1f", "tbz x0, 1f",
 
 	/* Targets that are plain numbers, and targets that cannot be reached by their type. */
 	"b 8", "bl 0", "b.eq 4", "cbz x0, 4", "adr x0, 8", "adrp x0, 4096", "b #8",
@@ -1687,9 +1968,9 @@ static const char *const rejected_texts[] = {
 	"ldr x0, []", "ldr x0, [, #8]", "ldr x0, [x1,]", "ldr x0, [#8]", "ldr x0, [x1] !", "ldr x0, [x1, x2]!", "ldr x0, [x1, x2], #8", "ldr x0, [x1], x2", "ldr x0, [x1, #8]!, #4",
 	"ldr x0, [x1], #8!", "ldp x0, x1, [sp, x2]", "stp x0, x1, [sp], x2", "ret,", "ret x30,", "mov x0, x1,", "bl", "b.eq", "svc #", "svc #0 #1", "add x0, x1, x2 x3",
 	"add x0, x1, #1 + ", "add x0, x1, x2, x3, x4, x5", "add x0, x1, :lo12_lo12_lo12_lo12_lo12_lo12_lo12_lo12:foo", "add x0, x1, :lo12:foo@got", "add x0, x1, #(1", "mov x0, #0x", "mov x0, #1e", "add X0, X1, #1", "ADD x0, x1, #1", "add x0, x1, #1, LSL #12", "mov x0, XZR", "ldr x0, [SP]", "cset w0, EQ",
-	"add fp, sp, #16", "add x0, x31, #1", "add x0, x1, x32", "add w0, w1, w31", "ldr x0, [x31]", "mov v0, v1", "fadd v0, v1, v2", "ldr b0, [x0]", "ldr h0, [x0]", "fmov h0, h1", "fadd h0, h1, h2",
+	"add fp, sp, #16", "add x0, x31, #1", "add x0, x1, x32", "add w0, w1, w31", "ldr x0, [x31]", "mov v0, v1", "fadd v0, v1, v2", "fmov h0, h1", "fadd h0, h1, h2",
 	"mov x0, x1 x2", "nop nop", "wfe wfe", "dmb ish ish", "dmb isb", "dmb ISH", "mrs x0, tpidr_el9", 
-	"fmov d0, #1.0", "fcmp d0, #0.0", "fadd d0, d1, #1", "ldr d0, =1.0", "adr x0, foo, lsl #1", "clrex #3", "clrex x0",
+	"fadd d0, d1, #1", "ldr d0, =1.0", "adr x0, foo, lsl #1", "clrex x0",
 
 	/* The conditional, multiply, bitfield, extract, exclusive, prefetch, sign-extending and floating-point instructions with operands they do not take. */
 	"csel x0, x1, w2, eq", "csel x0, x1, x2", "csel sp, x1, x2, eq", "csel x0, x1, x2, #1", "cinc x0, x1, al", "cinc x0, x1, x2, eq", "csetm x0, al",
@@ -1701,15 +1982,35 @@ static const char *const rejected_texts[] = {
 	"bfxil x0, x1, #1", "ubfx x0, x1, #foo, #1", "extr x0, x1, x2, #64", "extr w0, w1, w2, #32", "extr x0, x1, w2, #1", "ror x0, x1, #64",
 	"ror w0, w1, #32", "ror x0, x1, w2", "ldxr x0, [x1, #8]", "ldxr x0, [x1, x2]", "stxr w0, w0, [x1]", "stxr w1, x2, [x1]", "stxr x0, x1, [x2]",
 	"stxp w1, x1, x2, [x3]", "stxp w2, x1, x2, [x3]", "stxp w3, x1, x2, [x3]", "ldxp x1, w2, [x3]", "stlxp x0, x1, x2, [x3]", "ldaxp x0, x1, [x2, #8]",
-	"ldrsh w0, [x1, #1]", "ldrsh x0, [x1, x2, lsl #2]", "ldrsb w0, [x1, x2, lsl #1]", "ldrsb w1, [x1, #1]!", "prfm #32, [x1]", "prfm pldl4keep, [x1]",
+	"ldrsh x0, [x1, x2, lsl #2]", "ldrsb w0, [x1, x2, lsl #1]", "ldrsb w1, [x1, #1]!", "prfm #32, [x1]", "prfm pldl4keep, [x1]",
 	"prfm pldl1keep, [x1, #4]", "prfm pldl1keep, [x1, #8]!", "prfm pldl1keep, [x1, :got_lo12:foo]", "prfum pldl1keep, [x1, #256]",
 	"ldnp x0, x1, [x2, #8]!", "ldnp x0, x1, [x2, #4]", "ldpsw w0, w1, [x2]", "ldpsw x1, x2, [x1, #8]!", "ldursb x0, [x1, #256]", "fmadd s0, s1, s2, d3",
 	"fmadd s0, s1, s2", "fsqrt s0, d1", "frintx q0, q1", "fmax s0, s1, d2", "fcsel s0, s1, s2", "fccmp s0, s1, #16, eq", "fccmp s0, d1, #0, eq",
 	"fcmpe s0, d1",
 
+	/* Constants that are no floating-point immediate, comparisons with anything but #0.0, and fraction bits outside the register. */
+	"fmov d0, #33.0", "fmov d0, #0.1", "fmov d0, #0.0", "fmov d0, #0", "fmov d0, #32", "fmov d0, #-0.0", "fmov d0, #1.03125", "fmov d0, #0.0625",
+	"fmov d0, #1.0x", "fmov d0, #1e400", "fmov d0, #:lo12:foo", "mov x0, #1.5", "fcmp d0, #-0.0", "fcmp d0, #0", "fcmp d0, #1.0", "fcmpe d0, #0",
+	"scvtf d0, x1, #65", "scvtf s0, w1, #33", "ucvtf d0, x1, #0", "fcvtzs w0, d1, #33", "fcvtzu x0, d1, #-1", "scvtf d0, x1, #foo",
+
 	/* Directives and sentences for the wrong target. */
 	".arch armv9-a", ".arch armv8.2-a", ".arch armv7-a", ".arch", ".arch x86_64", ".arch armv8-a2", ".arch \"armv8-a\"", ".arch armv8-b",
-	".inst foo", ".inst 0x100000000", ".inst -0x80000001", ".inst 1,", ".inst 1 2", ".inst #1", ".inst.n 1"
+	".arch armv8.1", ".arch armv8.1-a2", ".arch armv8.10-a", ".arch armv8.1-b",
+
+	/* The atomic instructions of Armv8.1: names that are none of them, registers of the wrong width, and pairs that are none. */
+	"stadda w1, [x3]", "staddal x1, [x3]", "caspb w0, w1, w2, w3, [x4]", "casph w0, w1, w2, w3, [x4]", "ldaddla x1, x2, [x3]",
+	"ldaddbl x1, x2, [x3]", "ldaddb x1, x2, [x3]", "casah x1, x2, [x3]", "staddh x1, [x3]", "swp x1, w2, [x3]", "ldadd w1, x2, [x3]",
+	"ldadd x1, x2, x3", "ldadd x1, [x3]", "stadd x1, x2, [x3]", "cas sp, x1, [x3]", "ldadd x1, x2, [x3, #8]", "stadd x1, [x3, #8]",
+	"casp x1, x2, x4, x5, [x6]", "casp x0, x2, x4, x5, [x6]", "casp x0, x1, x3, x4, [x6]", "casp x0, x1, x2, x4, [x6]",
+	"casp xzr, x0, x2, x3, [x6]", "casp w0, w1, x2, x3, [x6]", "casp x0, x1, [x6]", "ldadd d1, d2, [x3]",
+
+	/* The unprivileged accesses, the literal loads and the instructions of the baseline that take only some operands. */
+	"ldtr x0, [x1, #256]", "ldtr x0, [x1, #-257]", "ldtr x0, [x1, #8]!", "ldtr d0, [x1]", "ldtrb x0, [x1]", "ldtrsw w0, [x1]",
+	"ldrsw w0, foo", "ldr b0, foo", "ldr h0, foo", "cinc x0, x1, nv", "udf", "udf x0", "udf #65536", "udf #-1", "hlt", "hlt #65536",
+	"dcps1 #65536", "dcps1 x0", "drps x0", "ssbb #0", "pssbb #0", "dmb #16", "dmb #-1", "dsb #16", "isb #16", "clrex #16", "isb ish",
+	"at s1e1r", "at zzz, x0", "at s1e1r, w0", "at civac, x0", "tlbi ivac",
+	".inst foo", ".inst 0x100000000", ".inst -0x80000001", ".inst 1,", ".inst 1 2", ".inst #1", ".inst.n 1",
+	".variant_pcs", ".variant_pcs foo, bar", ".variant_pcs 5"
 };
 
 static void open_diagnostic_stream(void);
@@ -2468,8 +2769,8 @@ static void
 test_a64_enc_load_store(void)
 {
 	static const char *const refused[] = {
-		"ldr x0, [x1, #4]", "ldr x0, [x1, #-8]", "ldr x0, [x1, #32768]", "ldr w0, [x1, #2]", "ldr q0, [x1, #8]", "ldrb w0, [x1, #4096]", "ldrh w0, [x1, #1]",
-		"ldrsw x0, [x1, #2]", "ldur x0, [x1, #256]", "ldur x0, [x1, #-257]", "stur w0, [x1, #300]", "ldr x0, [x1, #256]!", "ldr x0, [x1, #-257]!",
+		"ldr x0, [x1, #32768]", "ldrb w0, [x1, #4096]",
+		"ldur x0, [x1, #256]", "ldur x0, [x1, #-257]", "stur w0, [x1, #300]", "ldr x0, [x1, #256]!", "ldr x0, [x1, #-257]!",
 		"ldr x0, [x1], #256", "ldr x0, [x2], #-257", "ldp x0, x1, [sp, #4]", "ldp x0, x1, [sp, #512]", "ldp x0, x1, [sp, #-520]", "ldp w0, w1, [sp, #256]",
 		"stp q0, q1, [sp, #1024]", "stp q0, q1, [sp, #8]", "stp d0, d1, [sp, #-520]!", "ldp s0, s1, [sp], #256", "ldr x0, [x1, x2, lsl #2]",
 		"ldr w0, [x1, x2, lsl #3]", "ldr q0, [x1, x2, lsl #3]", "ldrb w0, [x1, x2, lsl #1]", "ldrh w0, [x1, x2, lsl #2]", "ldrsw x0, [x1, x2, lsl #3]",
@@ -2582,6 +2883,9 @@ test_a64_enc_branches(void)
 	check_rejected("b.eq 2f\n\t.skip 1048576\n2:\tnop");
 	check_rejected("cbz x0, 2f\n\t.skip 1048576\n2:\tnop");
 
+	/* The offset of a test-and-branch is 14 bits of words, +-32 KiB. */
+	check_rejected("tbz x0, #0, 2f\n\t.skip 32768\n2:\tnop");
+
 	/* Offsets built by hand, at the limits of each field, with the encoder alone. */
 	for (index = 0;
 	     index < sizeof(cases) / sizeof(cases[0]);
@@ -2625,8 +2929,8 @@ test_a64_enc_fp(void)
 {
 	static const char *const refused[] = {
 		"fmov s0", "fmov s0, x1", "fmov d0, w1", "fmov x0, s1", "fmov w0, d1", "fmov h0, h1", "fadd s0, d1, d2", "fadd s0, s1", "fadd v0, v1, v2",
-		"fcmp s0", "fcmp s0, d1", "fcmp d0, #0.0", "fcvt s0, s1", "fcvt d0, d1", "scvtf d0, d1", "scvtf s0, s1", "fcvtzs x0, x1", "fcvtzu w0, w1",
-		"fneg x0, x1", "fmov d0, #1.0", "fmov q0, q1", "fadd q0, q1, q2", "fabs s0, d1", "fsqrt d0, x1", "fcsel d0, d1, s2, eq"
+		"fcmp s0", "fcmp s0, d1", "fcvt s0, s1", "fcvt d0, d1", "scvtf d0, d1", "scvtf s0, s1", "fcvtzs x0, x1", "fcvtzu w0, w1",
+		"fneg x0, x1", "fmov q0, q1", "fadd q0, q1, q2", "fabs s0, d1", "fsqrt d0, x1", "fcsel d0, d1, s2, eq"
 	};
 	unsigned number;
 	char text[TEXT_SIZE];
@@ -2662,10 +2966,10 @@ test_a64_enc_system(void)
 {
 	static const char *const refused[] = {
 		"svc #65536", "svc #-1", "svc", "svc x0", "brk #-1", "brk #foo", "brk", "wfe #1", "nop #0", "mrs x0", "mrs w0, tpidr_el0",
-		"mrs x0, tpidr_el9", "mrs tpidr_el0, x0", "dmb", "dmb #11", "dmb isb", "dmb ISH", "dmb ish, sy", "clrex #3",
+		"mrs x0, tpidr_el9", "mrs tpidr_el0, x0", "dmb", "dmb isb", "dmb ISH", "dmb ish, sy",
 		"clrex x0",
 		"mrs x0, s1_0_c0_c0_0", "mrs x0, s3_8_c0_c0_0", "mrs x0, s3_0_c16_c0_0", "msr cntvct_el0, w0", "mrs w0, cntvct_el0",
-		"dsb", "dsb #11", "isb sy", "isb #3", "yield x0", "hint #128", "hint x0", "hint", "wfi x0", "sev #1",
+		"dsb", "yield x0", "hint #128", "hint x0", "hint", "wfi x0", "sev #1",
 		"dc zzz, x0", "ic civac, x0", "dc civac", "dc civac, w0", "ic ivau, sp", "dc ivau, x0", "dc x0, x1", "msr tpidr_el0, #1", "msr x0, x1",
 		"bti x0", "bti k", "bti c, j", "bti #34", "psb", "psb x0", "tsb c", "paciasp x0", "csdb #1", "mrs x0, midr_el9", "eret x0", "tlbi x0", "tlbi zzz", "tlbi vae1, w0",
 		"msr daifset, #16", "msr daifset, #-1", "msr daifset, x0", "mrs x0, daifset", "msr daifclr, #foo",
@@ -2768,8 +3072,8 @@ test_a64_enc_fixups(void)
 		"ldr w0, [x1, :got_lo12:foo]", "ldr q0, [x1, :got_lo12:foo]", "ldr x0, [x1, :tprel_hi12:foo]", "ldr x0, [x1, :tlsgd_lo12:foo]", "ldr x0, [x1, :lo12:foo]!",
 		"ldr x0, [x1], :lo12:foo", "ldur x0, [x1, :lo12:foo]", "ldp x0, x1, [sp, :lo12:foo]", "bl :lo12:foo", "b :got:foo", "b.eq :lo12:foo", "cbz x0, :lo12:foo",
 		"adr x0, :got:foo", "adrp x0, :lo12:foo", "adrp x0, :tprel_hi12:foo", "movz x0, #:lo12:foo", "svc #:lo12:foo", "and x0, x1, #:lo12:foo", "add x0, x1, :lo12:",
-		"add x0, x1, :bad:foo", "add x0, x1, :lo12 foo", "add x0, x1, ::foo", "add x0, x1, #foo", "add x0, x1, foo", "ldr x0, [x1, #foo]", "add x0, x1, #:tprel_hi12:foo",
-		"add x0, x1, #:tprel_hi12:foo, lsl #0", "add x0, x1, #:tprel_lo12_nc:foo, lsl #12", "add x0, x1, #:lo12:foo, lsl #12", "add x0, x1, #:lo12:foo-bar",
+		"add x0, x1, :bad:foo", "add x0, x1, :lo12 foo", "add x0, x1, ::foo", "add x0, x1, #foo", "add x0, x1, foo", "ldr x0, [x1, #foo]",
+		"add x0, x1, #:tprel_lo12_nc:foo, lsl #12", "add x0, x1, #:lo12:foo, lsl #12", "add x0, x1, #:lo12:foo-bar",
 		"b 8", "bl 0", "b.eq 4", "cbz x0, 4", "adr x0, 8", "adrp x0, 4096", "add x0, x1, :lo12:foo@plt"
 	};
 	static const uint32_t local_words[] = { 0x14000002U, 0xD503201FU, 0xD503201FU };
@@ -2993,7 +3297,8 @@ check_target_operations(void)
 		{ "tlsgd", 9 }, { "tlsgd_lo12", 10 }, { "plt", 0 }, { "LO12", 0 }, { "", 0 }, { "lo12x", 0 }, { "gotpcrel", 0 }
 	};
 	static const char *const accepted_arch[] = {
-		".arch armv8-a\n\tnop\n", ".arch armv8-a+fp+simd\n\tnop\n", ".arch armv8-a+crc+crypto\n\tnop\n"
+		".arch armv8-a\n\tnop\n", ".arch armv8-a+fp+simd\n\tnop\n", ".arch armv8-a+crc+crypto\n\tnop\n",
+		".arch armv8.1-a\n\tnop\n", ".arch armv8.1-a+lse\n\tnop\n"
 	};
 	struct as_ctx context;
 	struct zc_diag diag;
@@ -3089,7 +3394,7 @@ check_target_operations(void)
 	CHECK_I64(status, 0);
 	as_lex_free(&lexer);
 
-	/* .arch takes the baseline with or without an extension list. */
+	/* .arch takes the baseline or Armv8.1, with or without an extension list. */
 	for (index = 0;
 	     index < sizeof(accepted_arch) / sizeof(accepted_arch[0]);
 	     index++) {
@@ -3149,6 +3454,82 @@ test_a64_as_data_fixups(void)
 
 	/* The writer of the fixups and the other operations of the table, called directly. */
 	check_target_operations();
+}
+
+/*
+ * Checks .xword and .dword (64-bit words) and .variant_pcs (the st_other bit of its symbol, defined before, after or nowhere).
+ */
+static void
+test_a64_as_directives(void)
+{
+	static const char *const marked[] = {
+		"foo:\n\tret\n\t.variant_pcs foo\n",
+		"\t.variant_pcs foo\nfoo:\n\tret\n",
+		"\t.variant_pcs foo\n"
+	};
+	static const unsigned char five[8] = { 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
+	struct zc_obj obj;
+	struct zc_diag diag;
+	const struct zc_obj_section *section;
+	const struct zc_obj_reloc *reloc;
+	const struct zc_obj_symbol *symbol;
+	unsigned index;
+	unsigned number;
+	int found;
+	int different;
+	int status;
+
+	/* .xword writes a word of 8 bytes, least significant byte first. */
+	status = assemble_text("\t.xword 5\n", &obj, &diag);
+	check_count++;
+	section = text_section(&obj);
+	if (status != 0 || section->data.length != sizeof(five))
+		check_fail(__FILE__, __LINE__, ".xword writes 8 bytes");
+	else
+		CHECK_MEM(section->data.data, five, sizeof(five));
+	zc_obj_free(&obj);
+
+	/* .dword of a symbol leaves an absolute relocation of 64 bits. */
+	status = assemble_text("\t.dword foo\n", &obj, &diag);
+	check_count++;
+	section = text_section(&obj);
+	if (status != 0 || section->relocs.count != 1) {
+		check_fail(__FILE__, __LINE__, ".dword of a symbol leaves one relocation");
+	} else {
+		reloc = zc_vec_at(&section->relocs, 0);
+		CHECK(reloc->type == ZC_R_AARCH64_ABS64);
+	}
+	zc_obj_free(&obj);
+
+	/* .variant_pcs sets bit 0x80 of st_other, and an undefined symbol goes out as an external reference. */
+	for (index = 0;
+	     index < sizeof(marked) / sizeof(marked[0]);
+	     index++) {
+		status = assemble_text(marked[index], &obj, &diag);
+		check_count++;
+		if (status != 0 || diag.error_count != 0) {
+			check_fail(__FILE__, __LINE__, ".variant_pcs did not assemble");
+			zc_obj_free(&obj);
+			continue;
+		}
+
+		/* Looks the symbol up in the object. */
+		found = 0;
+		for (number = 0;
+		     number < obj.symbols.count;
+		     number++) {
+			symbol = zc_obj_symbol_at(&obj, number);
+			different = strcmp(symbol->name, "foo");
+			if (different == 0) {
+				found = 1;
+				CHECK(symbol->other == 0x80);
+				if (symbol->section == ZC_OBJ_UNDEF)
+					CHECK(symbol->binding == ZC_STB_GLOBAL);
+			}
+		}
+		CHECK(found);
+		zc_obj_free(&obj);
+	}
 }
 
 /*
@@ -3596,7 +3977,8 @@ test_a64_enc_label_names(void)
 		{ "b.eq sy", "sy", ZC_R_AARCH64_CONDBR19 },
 		{ "cbz x0, lsl", "lsl", ZC_R_AARCH64_CONDBR19 },
 		{ "adr x0, x1", "x1", ZC_R_AARCH64_ADR_PREL_LO21 },
-		{ "adrp x0, ish", "ish", ZC_R_AARCH64_ADR_PREL_PG_HI21 }
+		{ "adrp x0, ish", "ish", ZC_R_AARCH64_ADR_PREL_PG_HI21 },
+		{ "tbz x0, #1, x1", "x1", ZC_R_AARCH64_TSTBR14 }
 	};
 	struct zc_obj obj;
 	struct zc_diag diag;
@@ -4983,7 +5365,7 @@ test_a64_enc_every_mnemonic_has_vector(void)
 		"mov", "movz", "movk", "movn", "adr", "adrp", "add", "sub", "cmp", "cmn", "neg", "and", "orr", "eor", "mvn", "tst", "mul", "sdiv", "udiv", "lsl", "lsr",
 		"adds", "subs", "negs", "ands", "bic", "bics", "orn", "eon", "adc", "adcs", "sbc", "sbcs", "ngc", "ngcs",
 		"asr", "sxtb", "sxth", "sxtw", "uxtb", "uxth", "rev", "rev16", "cset", "ldr", "str", "ldrb", "ldrh", "strb", "strh", "ldrsw", "ldur", "stur", "ldurb",
-		"ldurh", "sturb", "sturh", "ldursw", "ldp", "stp", "b", "bl", "br", "blr", "ret", "cbz", "cbnz", "svc", "brk", "wfe", "nop", "mrs", "fmov", "fadd",
+		"ldurh", "sturb", "sturh", "ldursw", "ldp", "stp", "b", "bl", "br", "blr", "ret", "cbz", "cbnz", "tbz", "tbnz", "svc", "brk", "wfe", "nop", "mrs", "fmov", "fadd",
 		"fsub", "fmul", "fdiv", "fneg", "fcmp", "scvtf", "ucvtf", "fcvtzs", "fcvtzu", "fcvt", "ldar", "ldarb", "ldarh", "stlr", "stlrb", "stlrh", "ldaxr",
 		"ldaxrb", "ldaxrh", "stlxr", "stlxrb", "stlxrh", "clrex", "dmb", "b.eq", "b.ne", "b.hs", "b.lo", "b.mi", "b.pl", "b.vs", "b.vc", "b.hi", "b.ls",
 		"b.ge", "b.lt", "b.gt", "b.le", "b.al", "b.cs", "b.cc",
@@ -4993,7 +5375,9 @@ test_a64_enc_every_mnemonic_has_vector(void)
 		"crc32b", "crc32h", "crc32w", "crc32x", "crc32cb", "crc32ch", "crc32cw", "crc32cx", "sbfm", "bfm", "ubfm", "sbfx", "bfxil", "ubfx", "sbfiz",
 		"bfi", "ubfiz", "bfc", "extr", "ror", "ldrsb", "ldrsh", "ldursb", "ldursh", "prfm", "prfum", "ldnp", "stnp", "ldpsw", "ldxr", "ldxrb", "ldxrh",
 		"stxr", "stxrb", "stxrh", "ldxp", "ldaxp", "stxp", "stlxp", "fmadd", "fmsub", "fnmadd", "fnmsub", "fabs", "fsqrt", "frintn", "frintp",
-		"frintm", "frintz", "frinta", "frintx", "frinti", "fmax", "fmin", "fmaxnm", "fminnm", "fnmul", "fcsel", "fccmp", "fccmpe", "fcmpe"
+		"frintm", "frintz", "frinta", "frintx", "frinti", "fmax", "fmin", "fmaxnm", "fminnm", "fnmul", "fcsel", "fccmp", "fccmpe", "fcmpe",
+		"fcvtns", "fcvtnu", "fcvtps", "fcvtpu", "fcvtms", "fcvtmu", "fcvtas", "fcvtau", "ldtr", "sttr", "ldtrb", "sttrb", "ldtrh", "sttrh",
+		"ldtrsb", "ldtrsh", "ldtrsw", "at", "hlt", "dcps1", "dcps2", "dcps3", "drps", "udf", "ssbb", "pssbb"
 	};
 	unsigned index;
 
@@ -5036,6 +5420,7 @@ main(void)
 	test_a64_enc_system();
 	test_a64_enc_fixups();
 	test_a64_as_data_fixups();
+	test_a64_as_directives();
 	test_a64_logical_immediate_vectors();
 	test_a64_add_immediate_vectors();
 	test_a64_patch_field();

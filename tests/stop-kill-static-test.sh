@@ -42,7 +42,7 @@ if start is not None:
     stop = None
     fatal = None
     prepare = None
-    for number in range(start + 1, min(start + 40, len(syscall))):
+    for number in range(start + 1, min(start + 60, len(syscall))):
         text = syscall[number].strip()
         if when is None and text == "if (process_stop_requested(thread))":
             when = number

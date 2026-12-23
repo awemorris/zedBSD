@@ -1792,12 +1792,13 @@ disk_media_revoke(
 }
 
 /*
- * Revokes the medium of a physical device that went away while it is in use
- * (a mounted USB stick pulled out, BUG-192), and posts the REMOVE of its
- * live partitions and of itself to the system's events, once.  The disks
- * stay registered until they are idle and retired (disk_media_retire); in
- * the meantime every I/O and open fails with ENXIO, so a reader that looks
- * again sees them gone.
+ * Tells, once, that a physical device's medium is closed for good while it
+ * may be in use (a mounted USB stick pulled out, or a device given up after
+ * failures): revokes the medium if it is not revoked yet, and posts the
+ * REMOVE of its live partitions and of itself to the system's events.  The
+ * disks stay registered until they are idle and retired (disk_media_retire);
+ * in the meantime every I/O and open fails with ENXIO, so a reader that
+ * looks again sees them gone.
  */
 void
 disk_media_gone(

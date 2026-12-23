@@ -220,9 +220,11 @@ enum signal_stop_return_result {
 };
 
 /*
- * Consume and perform one pending default job-control stop.  After the
- * caller resumes through SIGCONT, REDISPATCH means the stop was the only
- * effective pending signal.  INTERRUPT means another non-stop signal must
+ * Consume and perform one pending default job-control stop, and take for the
+ * thread the signal that interrupts its system call.  After the caller resumes
+ * through SIGCONT, REDISPATCH means the stop was the only effective pending
+ * signal.  INTERRUPT, which needs no stop, means a signal is the calling
+ * thread's to take, a caught one of the process having moved to it, and must
  * reach the user-return boundary before a ready condition can turn the
  * interrupted syscall into a success.
  */
