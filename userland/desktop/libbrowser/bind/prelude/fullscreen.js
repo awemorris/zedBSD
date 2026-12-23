@@ -34,6 +34,11 @@
       ask.reject(new SAFE_TYPE_ERROR(message));
     }
     function inDocument(element) { return NODE_CONNECTED(element) && NODE_DOCUMENT(element) === g.document; }
+    // Whether an element of the stack is fullscreen still: one taken out of the document is not, though it was put back since.
+    function held(element) { return inDocument(element) && ELEMENT_MATCHES(element, ':fullscreen'); }
+    // Takes the fullscreen state from an element that has it.  One that lost it on its way out of the document is left as it is:
+    // it may have been opened as a popover since, which this would close.
+    function release(element) { if (ELEMENT_MATCHES(element, ':fullscreen')) native.setFullscreen(element, false); }
     // Why element cannot go fullscreen any more when its turn comes, or null.
     function refusal(element) {
       if (!NODE_CONNECTED(element)) return 'Element is not connected';
@@ -41,12 +46,12 @@
       if (ELEMENT_MATCHES(element, ':popover-open')) return 'The element is already open as a Popover.';
       return null;
     }
-    // Drops the elements no longer in the document (removed, or moved to another).
+    // Drops the elements no longer fullscreen (removed, moved, or moved to another document).
     function prune() {
       var index;
       for (index = stack.length - 1; index >= 0; index--) {
-        if (inDocument(stack[index].element)) continue;
-        native.setFullscreen(stack[index].element, false);
+        if (held(stack[index].element)) continue;
+        release(stack[index].element);
         ARRAY_SPLICE(stack, index, 1);
       }
     }
@@ -55,7 +60,8 @@
     function enter(ask) {
       var index, why;
       running = ask;
-      closePopovers(ask.element);
+      // Nothing that goes wrong in closing them leaves the requests waiting for good.
+      try { closePopovers(ask.element); } catch (e) { }
       if (running !== ask) return;
       running = null;
       why = refusal(ask.element);
@@ -72,7 +78,7 @@
       if (stack.length === 0) return;
       first = stack[0];
       note(first.prefixed, 'fullscreenchange', first.element);
-      while (stack.length !== 0) native.setFullscreen(ARRAY_POP(stack).element, false);
+      while (stack.length !== 0) release(ARRAY_POP(stack).element);
     }
     function top() { return stack.length === 0 ? null : stack[stack.length - 1].element; }
     // Takes the waiting requests in order, until one has to wait for the program's answer.
@@ -128,7 +134,7 @@
     // The topmost fullscreen element as tree sees it (its host, or that one's, for an element in a shadow tree below it), or null.
     function seenBy(tree) {
       var element = top(), root;
-      if (element === null || !inDocument(element)) return null;
+      if (element === null || !held(element)) return null;
       for (;;) {
         root = NODE_ROOT(element);
         if (root === tree) return element;

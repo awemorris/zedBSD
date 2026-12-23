@@ -6,7 +6,7 @@
   // A popover shown moves the focus to its autofocus element (the page picks it: native.focus with 5, the popover's).
   // closePopovers(element) closes the auto and hint popovers element is not in, as what goes over them does (a dialog or a fullscreen element shown).
   var closePopovers = function (element) { };
-  if (typeof g.Element === 'function' && !g.Element.prototype.showPopover) (function () {
+  if (typeof g.Element === 'function' && typeof g.ShadowRoot === 'function' && !g.Element.prototype.showPopover) (function () {
     function kind(element) {
       var v = element.getAttribute('popover');
       if (v === null) return null;
@@ -16,6 +16,7 @@
     }
     var NODE_CONTAINS = UNCURRY(g.Node.prototype.contains), NODE_ROOT = UNCURRY(g.Node.prototype.getRootNode);
     var ELEMENT_MATCHES = UNCURRY(g.Element.prototype.matches), ARRAY_SPLICE = UNCURRY(Array.prototype.splice);
+    var SHADOW_HOST = UNCURRY(Object.getOwnPropertyDescriptor(g.ShadowRoot.prototype, 'host').get), ARRAY_INDEX_OF = UNCURRY(Array.prototype.indexOf);
     var listed = [];     // the auto and hint popovers shown, in the order they were (one that left the document may be in it still)
     function open(element) { return ELEMENT_MATCHES(element, ':popover-open'); }
     function need(element) {
@@ -51,13 +52,13 @@
       for (index = listed.length - 1; index >= 0; index--)
         if (listed[index] === element || !open(listed[index])) ARRAY_SPLICE(listed, index, 1);
     }
+    // The host of a shadow root, or null for what is none (a document, or the top of a tree taken out of one).  Only the browser's
+    // own getter is asked: a page may give any of those a host of its own.
+    function hostOf(root) { try { return SHADOW_HOST(root); } catch (e) { return null; } }
     // Whether element is popover, or in it (through the hosts of the shadow trees it is in).
     function within(popover, element) {
-      var root;
-      for (; element; element = root.host) {
+      for (; element; element = hostOf(NODE_ROOT(element)))
         if (NODE_CONTAINS(popover, element)) return true;
-        root = NODE_ROOT(element);
-      }
       return false;
     }
     // Closes those of the popovers listed above the last one stop accepts that wanted accepts, the last first.
@@ -96,7 +97,7 @@
       var element = this;
       if (!open(this)) return;
       // The auto popovers shown after it, and the hints in it, close first.
-      if (kind(this) === 'auto')
+      if (kind(this) === 'auto' && ARRAY_INDEX_OF(listed, element) >= 0)
         closeAbove(function (popover) { return popover === element; }, function (popover) { return kind(popover) === 'auto' || within(element, popover); });
       close(this);
     });

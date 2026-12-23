@@ -28,6 +28,7 @@
       native.focus(this, 4);
     });
     def(P, 'showModal', function showModal() {
+      if (ELEMENT_MATCHES(this, ':popover-open')) throw new DOMException("Failed to execute 'showModal' on 'HTMLDialogElement': The dialog is already open as a popover, and therefore cannot be opened as a modal dialog.", 'InvalidStateError');
       if (isOpen(this)) {
         if (modal(this)) return;
         throw new DOMException("Failed to execute 'showModal' on 'HTMLDialogElement': The dialog is already open as a non-modal dialog, and therefore cannot be opened as a modal dialog.", 'InvalidStateError');
