@@ -275,6 +275,64 @@ struct paint_frame_slot {
 	unsigned changed;
 };
 
+/* The place of a turn inside a group, where a list cannot be cut (struct paint_cut.first). */
+#define PAINT_CUT_NONE	SIZE_MAX
+
+/* A place a list may be cut at: the index of the first item painted from there (PAINT_CUT_NONE: inside a group), and the pin there. */
+struct paint_cut {
+	size_t first;
+	uint32_t pin;
+};
+
+/*
+ * Where a list may be cut between the turns of its tree's painting order,
+ * so that the turns of one stacking context can be painted again alone
+ * (paint_regions_make).  In the list's arena; read and written only by the
+ * thread that paints the page.
+ */
+struct paint_cuts {
+	/* The painting order it was made of (layout_tree.stack_serial), and its turns. */
+	uint64_t serial;
+	size_t count;
+	/* Each turn's place, the place before the normal flow, and the place after the last turn above the flow. */
+	struct paint_cut *turns;
+	struct paint_cut flow;
+	struct paint_cut end;
+	/* The items paint_build made (the focus ring, the caret and the scroller's place are added after). */
+	size_t built;
+	/* The box that gave the canvas its background (NULL: none). */
+	const struct layout_box *canvas_box;
+	/* Whether the list has a video's layer or a frame that may show one. */
+	int layers;
+	/* Whether the list has items after those built (paint_scene_make sets it: the scene's items may be gone when it is asked). */
+	int tail;
+};
+
+/*
+ * A run of a list painted again alone, the turns of one stacking context
+ * (paint_regions_make).  Kept by the scenes whose items point into it
+ * (refs, changed atomically: a scene is let go on the drawing thread too).
+ */
+struct paint_region {
+	unsigned refs;
+	/* The glyphs, the gradients and the copies of the image records its items point at. */
+	struct wb_arena arena;
+	/* As many items as the run has in the list. */
+	struct wb_vector items;
+	/* The pixels its pictures show (struct img_hold *). */
+	struct wb_vector holds;
+	/* The run's first item, in the indices of the page's list. */
+	size_t at;
+	/* The turns it paints, and where each starts in its items (PAINT_CUT_NONE: inside a group). */
+	size_t first_turn;
+	size_t turn_count;
+	size_t *turns;
+	/* Whether it has backdrops or blending groups (which read what is drawn around them). */
+	int backdrops;
+	/* The bytes of its arena and items counted as the process's list memory. */
+	size_t stats_bytes;
+};
+
 /*
  * A display list: the items in painting order, the arena their glyphs
  * live in, the color under everything and the size of the document.
@@ -309,6 +367,8 @@ struct paint_list {
 	uint64_t lineage;
 	const struct paint_scene_live *live;
 	size_t live_count;
+	/* Where runs of it may be painted again alone (in the arena; NULL: it is painted again whole). */
+	struct paint_cuts *cuts;
 };
 
 /* One frame's document painted into a list: kept as long as the list is. */
@@ -598,6 +658,16 @@ void paint_snapshot_release(struct paint_snapshot *snapshot);
 int paint_build(struct paint_list *list, const struct layout_tree *tree);
 void paint_release(struct paint_list *list);
 void paint_list_init(struct paint_list *list);
+/*
+ * Paints again the runs of the stacking contexts around some boxes of the list's tree, each into a region pushed to
+ * regions (struct paint_region *, initialized by the caller).  Reports 0, EAGAIN (the page is painted whole) or ENOMEM;
+ * regions is left empty when it fails.
+ */
+int paint_regions_make(const struct paint_list *list, const struct layout_tree *tree, const struct layout_box *const *boxes, size_t count, struct wb_vector *regions);
+/* Takes the places of the turns inside regions that a scene now shows. */
+void paint_regions_settle(const struct paint_list *list, const struct wb_vector *regions);
+/* Lets go of a region (NULL is nothing); the last holder frees it. */
+void paint_region_release(struct paint_region *region);
 int paint_scene_make(struct paint_list *list, const struct text_system *text, struct paint_scene **out);
 int paint_scene_renew(const struct paint_scene *old, const struct text_system *text, struct paint_scene **out);
 int paint_scene_reframe(const struct paint_scene *old, const struct text_system *text, struct paint_frame *const *frames, const struct layout_box *const *boxes, size_t box_count, struct paint_scene **out);

@@ -125,6 +125,10 @@ paint_scene_make(
 	scene->list = *list;
 	scene->count = scene->list.items.count;
 	paint_list_init(list);
+
+	/* Whether items were added after those built, which is asked once the items may be gone. */
+	if (scene->list.cuts != NULL)
+		scene->list.cuts->tail = scene->list.items.count > scene->list.cuts->built;
 	wb_vector_init(&scene->holds, sizeof(struct img_hold *));
 	wb_vector_init(&scene->live_holds, sizeof(struct img_hold *));
 	wb_vector_init(&scene->live, sizeof(struct paint_scene_live));
