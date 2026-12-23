@@ -39,6 +39,9 @@
  */
 #define CASCADE_MONOSPACE_FONT_SIZE	13.0f
 
+/* The largest font size, in pixels before the zoom (other browsers hold a font size to this). */
+#define CASCADE_FONT_SIZE_MAX		10000.0f
+
 /* The viewport the vw and vh units measure until the layout sets one. */
 #define CASCADE_DEFAULT_VIEWPORT_WIDTH	1024.0f
 #define CASCADE_DEFAULT_VIEWPORT_HEIGHT	768.0f
@@ -1205,6 +1208,7 @@ static const struct css_counter_list *cascade_keep_counters(struct css_engine *e
 static const struct css_content *cascade_keep_content(struct css_engine *engine, const struct css_content *content);
 static float cascade_font_size(struct css_engine *engine, const struct css_value *value, float parent_size);
 static float cascade_root_font_size(struct css_engine *engine, const struct css_value *value);
+static float cascade_font_size_limit(float size, float zoom);
 static int cascade_font_size_keyword(const struct css_value *value, int parent_keyword);
 static float cascade_relative_weight(float parent, int bolder);
 static void cascade_families(struct css_style *style, const struct css_value *value);
@@ -14360,6 +14364,7 @@ cascade_apply(
 			style->font_size = cascade_font_size(engine, value, parent_size);
 		else
 			style->font_size = cascade_root_font_size(engine, value);
+		style->font_size = cascade_font_size_limit(style->font_size, style->zoom_eff);
 		style->font_size_keyword = cascade_font_size_keyword(value, parent_keyword);
 		break;
 	case CSS_PROP_FONT_WEIGHT:
@@ -21538,6 +21543,19 @@ cascade_font_size(
 	return length.value;
 }
 
+/* Holds a font size, in pixels in a zoom, from zero to the largest one (one that is not a number is zero). */
+static float
+cascade_font_size_limit(
+	float size,
+	float zoom)
+{
+	if (isnan(size) || size < 0.0f)
+		return 0.0f;
+	if (size > CASCADE_FONT_SIZE_MAX * zoom)
+		return CASCADE_FONT_SIZE_MAX * zoom;
+	return size;
+}
+
 /*
  * Computes the root's font size: its rem and rlh are those of the initial font, not the root's own size (which they would
  * otherwise compound with each time the root is computed again).
@@ -21748,6 +21766,7 @@ cascade_monospace_size(
 	} else {
 		style->font_size = style->font_size * CASCADE_DEFAULT_FONT_SIZE / CASCADE_MONOSPACE_FONT_SIZE;
 	}
+	style->font_size = cascade_font_size_limit(style->font_size, style->zoom_eff);
 }
 
 /* Tells whether an identifier token has an attribute name's text, ASCII letters folded to lower case. */
