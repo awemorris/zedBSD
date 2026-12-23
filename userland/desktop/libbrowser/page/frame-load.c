@@ -195,6 +195,7 @@ static int frame_load_url_key(const char *text, size_t length, struct wb_buffer 
 static int frame_load_current(struct frame_load *load);
 static void frame_load_drop_handover(struct frame_load *load);
 static void frame_load_unshown(const struct frame_load *load, int refusal);
+static int frame_load_object_failed(struct frame_load *load);
 static int frame_load_activate(struct frame_load *load);
 static int frame_load_parse(struct frame_load *load, struct dom_document **document);
 static int frame_load_metadata(struct frame_load *load, struct dom_document *document);
@@ -1499,6 +1500,7 @@ frame_load_start(
 	int permitted;
 	int recursive;
 	int remote;
+	int malformed;
 	int error;
 
 	/* A frame more than the page may have gets no browsing context (an object without data gets none to count). */
@@ -1551,6 +1553,7 @@ frame_load_start(
 	error = 0;
 	allowed = blank || srcdoc;
 	permitted = 1;
+	malformed = 0;
 	if (!blank && !srcdoc) {
 		error = vm_string_to_utf8(source, &raw);
 		if (error != 0)
@@ -1563,6 +1566,15 @@ frame_load_start(
 
 		/* Parses the source against the validated native base. */
 		error = net_url_parse(wb_buffer_string(&raw), raw.length, &base, &parsed);
+		if (error == EINVAL && element->tag == DOM_TAG_OBJECT) {
+			/* An object hears that its URL is none, in the load's own task (frame_load_object_failed). */
+			malformed = 1;
+			allowed = 1;
+			error = 0;
+			goto release_urls;
+		}
+
+		/* Any other failure starts no load. */
 		if (error != 0)
 			goto release_urls;
 
@@ -1652,6 +1664,10 @@ release_urls:
 		return error;
 	}
 	if (blank) {
+		load->ready = 1;
+	} else if (malformed) {
+		/* Nothing is fetched. */
+		load->error = EINVAL;
 		load->ready = 1;
 	} else if (!permitted) {
 		/* A refused URL is not fetched: an empty document stands for it at once. */
@@ -2467,6 +2483,38 @@ frame_load_unshown(
 	wb_buffer_release(&line);
 }
 
+/*
+ * Fires error at an object whose data could not be loaded: its URL does not parse, the request failed, or the status is
+ * not a success.  An object whose data loaded, but is of a type that is not shown, only shows its fallback content.
+ */
+static int
+frame_load_object_failed(
+	struct frame_load *load)
+{
+	struct bind_window *parent;
+	int canceled;
+	int current;
+	int error;
+
+	/* An iframe hears no error, nor does an object that went or was given other data since. */
+	parent = load->element->node.document->view;
+	current = frame_load_current(load);
+	if (load->element->tag != DOM_TAG_OBJECT || !current || parent == NULL || parent->detached)
+		return 0;
+
+	/* A page with no loader cannot tell: it asked for no document, and may show the data as an image. */
+	if (load->error == ENOTSUP)
+		return 0;
+
+	/* The event. */
+	error = bind_fire_event(parent, &load->element->node, "error", 0, &canceled);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: its listeners were told. */
+	return 0;
+}
+
 /* Publishes a verified supported parse before inline scripts and actual completion events. */
 static int
 frame_load_activate(
@@ -2518,7 +2566,7 @@ frame_load_activate(
 					return error;
 			}
 			frame_load_drop_handover(load);
-			return 0;
+			return frame_load_object_failed(load);
 		}
 		error = frame_load_refuse(load);
 		if (error != 0)
@@ -2531,11 +2579,11 @@ frame_load_activate(
 		if (load->error == ENOMEM)
 			return ENOMEM;
 		frame_load_drop_handover(load);
-		return 0;
+		return frame_load_object_failed(load);
 	}
 	if (load->element->tag == DOM_TAG_OBJECT && !load->blank &&
 	    (load->response.status < 200 || load->response.status > 299))
-		return 0;
+		return frame_load_object_failed(load);
 
 	/* Redirects must retain the verified actual origin before any parsed DOM is exposed. */
 	policy = 0;
