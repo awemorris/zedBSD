@@ -431,7 +431,7 @@ list_group_close(
 	state->open = 0;
 }
 
-/* Measures a row's label (an option's text or an optgroup's label) in the font of its row, after its style's text-transform. */
+/* Measures a row's label (an option's label or text, or an optgroup's label) in the font of its row, after its style's text-transform. */
 static int
 list_label_width(
 	struct layout_tree *tree,

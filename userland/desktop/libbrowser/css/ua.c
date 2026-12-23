@@ -43,6 +43,8 @@ const char css_user_agent_sheet[] =
 	"li { display: list-item; }\n"
 	"details > summary:first-of-type { display: list-item; list-style: disclosure-closed inside; }\n"
 	"details[open] > summary:first-of-type { list-style-type: disclosure-open; }\n"
+	"details::details-content { display: block; content-visibility: hidden; }\n"
+	"details[open]::details-content { content-visibility: visible; }\n"
 	"table { display: table; }\n"
 	"tr { display: table-row; }\n"
 	"td, th { display: table-cell; }\n"
