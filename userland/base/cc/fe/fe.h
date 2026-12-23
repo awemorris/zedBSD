@@ -1615,6 +1615,17 @@ int fe_const_eval(struct fe_ctx *ctx, const struct fe_expr *expr, enum fe_const_
 int fe_const_int(struct fe_ctx *ctx, struct fe_expr *expr, const char *what, uint64_t *value);
 
 /*
+ * Evaluates an integral constant expression as fe_const_int does, and keeps
+ * the whole value.
+ *
+ * Returns 1 with *constant an integer constant of its own type, both halves
+ * of a 128-bit value included, or 0 after an error has been reported.  A
+ * caller that can use a value 64 bits do not hold, such as one that converts
+ * it to another type, asks here.
+ */
+int fe_const_integer(struct fe_ctx *ctx, struct fe_expr *expr, const char *what, struct fe_const *constant);
+
+/*
  * Evaluates the condition of an integral constant expression and tells
  * whether it is not zero, at any width.
  *

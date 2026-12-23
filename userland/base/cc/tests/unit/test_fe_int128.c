@@ -101,6 +101,7 @@ static struct wide_pair host_fixdfti(double value);
 
 static void test_int128_types(void);
 static void test_int128_refused(void);
+static void test_int128_enumerators_and_labels(void);
 static void test_int128_static_images(void);
 static void test_int128_programs(void);
 static void test_int128_atomics(void);
@@ -670,6 +671,76 @@ test_int128_refused(void)
 }
 
 /*
+ * Checks 128-bit constants as enumerator values and case labels.
+ *
+ * Both take a constant that 64 bits hold whatever its sign, 2^63 to 2^64 - 1
+ * in __int128 included.  An enumerator beyond that is an error, and a case
+ * label is converted to the type of the controlling expression, with a
+ * warning when no 64-bit type holds it.
+ */
+static void
+test_int128_enumerators_and_labels(void)
+{
+	static const struct {
+		const char *source;
+		unsigned long errors;
+		const char *message;
+	} cases[] = {
+		/* a fixed underlying type takes every value it holds, and no other */
+		{ "enum E : unsigned long { A = (__int128)0xffffffffffffffffUL };\n_Static_assert(A == 0xffffffffffffffffUL, \"\");\n", 0, NULL },
+		{ "enum E : unsigned long { A = (__int128)0x8000000000000000UL };\n_Static_assert(A == 0x8000000000000000UL, \"\");\n", 0, NULL },
+		{ "enum E : long { A = -((__int128)1 << 63) };\n_Static_assert(A == -0x7fffffffffffffffL - 1, \"\");\n", 0, NULL },
+		{ "enum E : long { A = (__int128)0x8000000000000000UL };\n", 1, NULL },
+		{ "enum E : unsigned long { A = (__int128)-1 };\n", 1, NULL },
+		{ "enum E : int { A = (__int128)1 << 32 };\n", 1, NULL },
+		/* without one, the constants still have a type of at most 64 bits, inside the list too */
+		{ "enum E { A = (__int128)0xffffffffffffffffUL, B = A > 0 };\n_Static_assert(A == 0xffffffffffffffffUL && B == 1, \"\");\n", 0, NULL },
+		{ "enum E { A = (unsigned __int128)0xffffffffffffffffUL, B = A > 0 };\n_Static_assert(sizeof(enum E) == 8 && B == 1, \"\");\n", 0, NULL },
+		{ "enum E { A = (__int128)-5, B = A < 0 };\n_Static_assert(A == -5 && B == 1, \"\");\n", 0, NULL },
+		/* a magnitude of more than 64 bits, on either side of zero */
+		{ "enum E { A = (__int128)1 << 64 };\n", 1, "enumerator value is too large" },
+		{ "enum E { A = -((__int128)1 << 64) };\n", 1, "enumerator value is too large" },
+		{ "enum E { A = (unsigned __int128)-1 };\n", 1, "enumerator value is too large" },
+		/* a label that 64 bits hold, and its duplicate after the conversion */
+		{ "int f(unsigned long x) { switch (x) { case (__int128)0xffffffffffffffffUL: return 1; case -1: return 2; } return 0; }\n", 1, "duplicate" },
+		/* a wider label converts: 2^64 to 0, and all ones to -1 */
+		{ "int f(int x) { switch (x) { case (__int128)1 << 64: return 1; } return 0; }\n", 0, "case label value does not fit" },
+		{ "int f(int x) { switch (x) { case -((__int128)1 << 64): return 1; } return 0; }\n", 0, "case label value does not fit" },
+		{ "int f(int x) { switch (x) { case (__int128)1 << 64: return 1; case 0: return 2; } return 0; }\n", 1, "duplicate" }
+	};
+	static const char *const silent[] = {
+		"int f(unsigned long x) { switch (x) { case (__int128)0x8000000000000000UL: return 1; } return 0; }\n",
+		"int f(long x) { switch (x) { case -((__int128)1 << 63): return 1; case (__int128)-1: return 2; } return 0; }\n"
+	};
+	struct fe_test_unit unit;
+	unsigned target;
+	unsigned index;
+	int status;
+
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		for (target = 0; target < TARGET_COUNT; target++)
+			check_source(target_names[target], cases[index].source, cases[index].errors, cases[index].message);
+	}
+
+	/* A label that a 64-bit type holds gets no diagnostic at all. */
+	for (index = 0; index < sizeof(silent) / sizeof(silent[0]); index++) {
+		status = fe_test_open(&unit, "x86_64", silent[index], FE_TEST_NO_CODEGEN);
+		CHECK_I64(status, 0);
+		if (status != 0)
+			continue;
+
+		use_c23(&unit);
+		fe_test_parse(&unit);
+		CHECK_U64(unit.diag_text.length, 0);
+		fe_test_close(&unit);
+	}
+
+	/* The converted labels select their cases. */
+	check_run("static int f(unsigned long x) { switch (x) { case (unsigned __int128)-1: return 1; case (__int128)0x8000000000000000UL: return 2; case (__int128)5: return 4; } return 8; }\n"
+	    "int main(void) { return f(0xffffffffffffffffUL) + f(0x8000000000000000UL) * 4 + f(5) * 8 + f(0) * 8; }\n", 105);
+}
+
+/*
  * Checks the 16-byte images of static objects on the three targets, all little-endian: the low half first.
  */
 static void
@@ -1039,6 +1110,7 @@ main(void)
 	/* Runs the tests in the order they are written. */
 	test_int128_types();
 	test_int128_refused();
+	test_int128_enumerators_and_labels();
 	test_int128_static_images();
 	test_int128_programs();
 	test_int128_atomics();

@@ -2650,10 +2650,11 @@ case_value(
 	struct fe_expr *expr,
 	uint64_t *value)
 {
-	uint64_t constant;
+	struct fe_const constant;
 	uint64_t size;
 	int status;
 	int is_signed;
+	int is_negative;
 
 	/* The syntax-only mode knows the integer literals only. */
 	if (ctx->options->syntax_only != 0) {
@@ -2669,14 +2670,25 @@ case_value(
 	}
 
 	/* The label has to be an integral constant expression. */
-	status = fe_const_int(ctx, expr, "case label", &constant);
+	status = fe_const_integer(ctx, expr, "case label", &constant);
 	if (status == 0)
 		return 0;
 
-	/* The value is converted to the type the controlling expression was promoted to. */
+	/* A 128-bit value that no 64-bit type holds is changed by the conversion below, which its author may not expect. */
+	is_signed = fe_type_is_signed(ctx, constant.type);
+	is_negative = 0;
+	if (is_signed != 0 &&
+	    constant.bits_high == ~(uint64_t)0 &&
+	    (int64_t)constant.bits < 0)
+		is_negative = 1;
+
+	if (constant.bits_high != 0 && is_negative == 0)
+		zc_warning(ctx->diag, &expr->loc, "case label value does not fit the type of the controlling expression and is converted");
+
+	/* The value is converted to the type the controlling expression was promoted to, which has at most 64 bits, so the upper half drops out. */
 	size = fe_type_size(ctx, info->control_type, &expr->loc);
 	is_signed = fe_type_is_signed(ctx, info->control_type);
-	*value = zc_int_wrap(constant, (unsigned)(size * 8), is_signed);
+	*value = zc_int_wrap(constant.bits, (unsigned)(size * 8), is_signed);
 
 	/* Succeeded: the converted value. */
 	return 1;

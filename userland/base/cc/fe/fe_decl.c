@@ -339,6 +339,8 @@ static void mark_enum_packed(struct fe_ctx *ctx, struct fe_record *record, const
 static int enum_type_specifier_follows(struct fe_ctx *ctx);
 static int parse_enumerators(struct fe_ctx *ctx, struct fe_record *record, const struct fe_record *old_record, const struct zc_loc *loc);
 static void complete_enumeration(struct fe_ctx *ctx, struct fe_record *record, const struct fe_record *old_record, const struct enum_entry *entries, unsigned count, int has_negative, const struct zc_loc *loc);
+static int evaluate_enumerator(struct fe_ctx *ctx, struct fe_expr *expr, struct enum_value *value);
+static int enum_value_set_constant(struct fe_ctx *ctx, struct enum_value *value, const struct fe_const *constant);
 static void enum_value_set_bits(struct fe_ctx *ctx, struct enum_value *value, uint64_t bits, const struct fe_type *type);
 static uint64_t enum_value_bits(const struct enum_value *value);
 static int enum_value_add_one(struct enum_value *value);
@@ -2602,7 +2604,6 @@ parse_enumerators(
 	const struct fe_type *enum_type;
 	const struct fe_type *chosen;
 	const char *name;
-	uint64_t value_bits;
 	uint64_t bits;
 	unsigned count;
 	int c23;
@@ -2690,12 +2691,9 @@ parse_enumerators(
 				return -1;
 			}
 
-			status = evaluate_constant(ctx, expr, "enumerator value", &value_bits);
-			if (status == 1) {
+			status = evaluate_enumerator(ctx, expr, &value);
+			if (status != 0)
 				has_value = 1;
-				enum_value_set_bits(ctx, &value, value_bits, expr->type);
-				value.type = expr->type;
-			}
 		}
 
 		/* Without an explicit value the first constant is 0 and every other is the one before it plus 1. */
@@ -2923,6 +2921,84 @@ complete_enumeration(
 }
 
 /*
+ * Evaluates the explicit value of an enumerator into value, with the type of
+ * the expression: 1, or 0 when it has no usable value, after a diagnostic
+ * outside the syntax-only mode.
+ */
+static int
+evaluate_enumerator(
+	struct fe_ctx *ctx,
+	struct fe_expr *expr,
+	struct enum_value *value)
+{
+	struct fe_const constant;
+	uint64_t bits;
+	int status;
+
+	/* The syntax-only mode knows only the literals. */
+	if (ctx->options->syntax_only != 0) {
+		status = evaluate_constant(ctx, expr, "enumerator value", &bits);
+		if (status != 1)
+			return 0;
+
+		enum_value_set_bits(ctx, value, bits, expr->type);
+		value->type = expr->type;
+		return 1;
+	}
+
+	/* Otherwise the expression is an integral constant expression of any width. */
+	status = fe_const_integer(ctx, expr, "enumerator value", &constant);
+	if (status == 0)
+		return 0;
+
+	/* No enumeration here holds a value whose magnitude takes more than 64 bits. */
+	status = enum_value_set_constant(ctx, value, &constant);
+	if (status == 0) {
+		zc_error(ctx->diag, &expr->loc, "enumerator value is too large");
+		return 0;
+	}
+
+	value->type = constant.type;
+
+	/* Succeeded: the value and its type. */
+	return 1;
+}
+
+/*
+ * Sets an enumerator value from an integer constant of any width: 1, or 0
+ * when its magnitude does not fit 64 bits.
+ */
+static int
+enum_value_set_constant(
+	struct fe_ctx *ctx,
+	struct enum_value *value,
+	const struct fe_const *constant)
+{
+	int is_signed;
+
+	/* A constant without the sign is its own magnitude. */
+	is_signed = fe_type_is_signed(ctx, constant->type);
+	if (is_signed == 0 || (int64_t)constant->bits_high >= 0) {
+		if (constant->bits_high != 0)
+			return 0;
+
+		value->negative = 0;
+		value->magnitude = constant->bits;
+		return 1;
+	}
+
+	/* The magnitude of a negative one takes 64 bits when the upper half holds nothing but the sign, which the least value below zero in 64 bits, all zero there, does not leave. */
+	if (constant->bits_high != ~(uint64_t)0 || constant->bits == 0)
+		return 0;
+
+	value->negative = 1;
+	value->magnitude = (uint64_t)0 - constant->bits;
+
+	/* Succeeded: the magnitude and the sign. */
+	return 1;
+}
+
+/*
  * Sets an enumerator value from the 64 bits a constant expression of type gave.
  *
  * The sign comes from the type, so that the least signed value and the
@@ -3016,6 +3092,14 @@ enum_value_fits(
 	width = (unsigned)(size * 8);
 	is_signed = fe_type_is_signed(ctx, type);
 
+	/* A type wider than 64 bits holds every magnitude, and the sign when it has one. */
+	if (width > 64) {
+		if (value->negative != 0 && is_signed == 0)
+			return 0;
+
+		return 1;
+	}
+
 	/* A negative value needs a signed type that reaches down to it. */
 	if (value->negative != 0) {
 		if (is_signed == 0)
@@ -3063,6 +3147,7 @@ enum_expression_type(
 {
 	const struct fe_type *candidate;
 	const struct fe_type *first;
+	uint64_t size;
 	int integer;
 	int fits;
 
@@ -3076,7 +3161,10 @@ enum_expression_type(
 		integer = fe_type_is_integer(candidate);
 		if (integer != 0 && candidate->kind != FE_TY_ENUM && candidate->kind != FE_TY_BOOL) {
 			fits = enum_value_fits(ctx, value, candidate, loc);
-			if (fits != 0)
+			size = fe_type_size(ctx, candidate, loc);
+
+			/* A constant node has at most 64 bits, and a type of the ladder holds every value that fits them. */
+			if (fits != 0 && size <= 8)
 				return candidate;
 		}
 	}

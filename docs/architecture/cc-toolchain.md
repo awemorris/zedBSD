@@ -307,7 +307,9 @@ written for GCC and clang often use:
   bit-field, an inline assembly operand, an OpenMP loop variable or step, a
   function with OpenMP constructs that uses them, the underlying type of an
   enumeration, the overflow builtins and the result of an `ms_abi` function
-  are errors;
+  are errors. A constant of these types gives an enumerator a value whose
+  magnitude fits 64 bits, and a `case` label is converted to the type of the
+  controlling expression, with a warning when no 64-bit type holds it;
 - `__attribute__` with the attributes the system headers use, some of which
   change the code (`packed`, `aligned`, `weak`, `visibility`, `section`,
   `used`, `noreturn`, and on i386 `regparm`) and some of which are read and

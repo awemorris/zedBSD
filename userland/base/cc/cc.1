@@ -2606,6 +2606,12 @@ overflow builtins on one and an
 function that returns one are errors (an
 .B ms_abi
 function may take one, which is passed by reference).
+An enumerator may have a value of these types whose magnitude fits 64 bits;
+the enumeration itself is never wider than that.
+A
+.B case
+label of these types is converted to the type of the controlling expression,
+with a warning when no 64-bit type holds its value.
 Division, remainder and the conversions to and from floating types call the
 functions of
 .I libzedbsd-builtins.a
