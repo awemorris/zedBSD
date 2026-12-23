@@ -76,7 +76,7 @@ check(body.count("signal_fatal_pending(") == 2,
 first = body.find("signal_fatal_pending(")
 second = body.rfind("signal_fatal_pending(")
 group = body.find("process_signal_pgrp_except(")
-stop = body.find("process_stop_current(signo);")
+stop = body.find("process_stop_for_signal(signo, sequence, 1);")
 check(0 <= first < group < stop < second,
       "tty_background: a fatal check before the signal to the group and "
       "one after the stop")

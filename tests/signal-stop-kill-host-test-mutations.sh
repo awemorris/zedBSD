@@ -93,31 +93,37 @@ mutate dm1 '	if (thread->terminate_requested &&
 # dm2: a thread that exec retires does not let a kill through.
 mutate dm2 '	if (thread->terminate_requested &&
 	    !signal_kill_pending_locked(thread)) {' '	if (thread->terminate_requested) {'
-# om1: a stop at the end of a call is taken in an orphaned group too.
-mutate om1 '	if (!dropped)
-		process_stop_current(signo);' '	process_stop_current(signo);
-	(void)dropped;'
-# om2: a stop on the way to user mode is taken in an orphaned group too.
-mutate om2 '			if (dropped)
-				goto retry;' '			(void)dropped;'
-# om3: SIGSTOP is dropped like the stop signals of a terminal.
-mutate om3 '	if (signo == SIGSTOP)
-		return 0;
+# ft1: the stop at the end of a call is not how a tracer learns of the signal.
+mutate ft1 '	process_stop_for_signal(signo, continue_sequence, 1);' '	process_stop_for_signal(signo, continue_sequence, 0);'
+# ft2: the stop on the way to user mode is how a tracer learns of the signal.
+mutate ft2 '			process_stop_for_signal(signo, continue_sequence, 0);' '			process_stop_for_signal(signo, continue_sequence, 1);'
+# mk1: the mask of a sigsuspend() is put back before the stop.
+mutate mk1 '			process_stop_for_signal(signo, continue_sequence, 0);' '			irq = spin_lock_irqsave(&process->lock);
+			if (thread->signal_suspended) {
+				thread->signal_mask = thread->signal_suspend_mask;
+				thread->signal_suspended = 0;
+			}
 
-	/* Reports whether' '	if (signo == 0)
-		return 0;
+			spin_unlock_irqrestore(&process->lock, irq);
+			process_stop_for_signal(signo, continue_sequence, 0);'
+# sq1: at the end of a call the SIGCONTs are counted after the lock is let go.
+mutate sq1 '	continue_sequence = process->continue_sequence;
 
-	/* Reports whether'
-# om4: the stop a tracer waits for is dropped.
-mutate om4 '	if (!process->traced)
-		dropped =' '	if (1)
-		dropped ='
-# om5: every group counts as orphaned.
-mutate om5 '	return orphaned;' '	return orphaned || 1;'
-# om6: the group is looked at with the process lock held.
-mutate om6 '			dropped = signal_stop_dropped(process, signo);' '			irq = spin_lock_irqsave(&process->lock);
-			dropped = signal_stop_dropped(process, signo);
-			spin_unlock_irqrestore(&process->lock, irq);'
+	spin_unlock_irqrestore(&process->lock, irq);
+
+	/* Without a stop signal' '	spin_unlock_irqrestore(&process->lock, irq);
+	continue_sequence = process->continue_sequence;
+
+	/* Without a stop signal'
+# sq2: the same on the way to user mode.
+mutate sq2 '	continue_sequence = process->continue_sequence;
+
+	spin_unlock_irqrestore(&process->lock, irq);
+
+	signal_timer_complete_one(process, &selected_info);' '	spin_unlock_irqrestore(&process->lock, irq);
+	continue_sequence = process->continue_sequence;
+
+	signal_timer_complete_one(process, &selected_info);'
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]
