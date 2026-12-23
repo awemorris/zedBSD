@@ -378,11 +378,12 @@ webauthn_next_word(
 	return word;
 }
 
-/* Tells whether an iframe's allow attribute gives a feature to the document in it. */
+/* Tells whether an iframe's allow attribute gives a feature to the document of an origin in it (-1: it does not name it). */
 int
 webauthn_allow_permits(
 	const char *allow,
 	const char *feature,
+	const char *origin,
 	const char *src_origin,
 	const char *self_origin)
 {
@@ -393,9 +394,11 @@ webauthn_allow_permits(
 	const char *end;
 	size_t length;
 	int tokens;
+	int named;
 	int permitted;
 
 	/* Each directive, up to its semicolon. */
+	named = 0;
 	permitted = 0;
 	cursor = allow;
 	while (*cursor != '\0') {
@@ -409,17 +412,20 @@ webauthn_allow_permits(
 			save = directive;
 			token = webauthn_next_word(&save);
 			if (token != NULL && strcmp(token, feature) == 0) {
+				named = 1;
 				tokens = 0;
 				while ((token = webauthn_next_word(&save)) != NULL) {
 					tokens++;
-					if (strcmp(token, "*") == 0 || strcmp(token, "'src'") == 0 || strcmp(token, src_origin) == 0)
+					if (strcmp(token, "*") == 0 || strcmp(token, origin) == 0)
 						permitted = 1;
-					else if (strcmp(token, "'self'") == 0 && strcmp(src_origin, self_origin) == 0)
+					else if (strcmp(token, "'src'") == 0 && strcmp(origin, src_origin) == 0)
+						permitted = 1;
+					else if (strcmp(token, "'self'") == 0 && strcmp(origin, self_origin) == 0)
 						permitted = 1;
 				}
 
 				/* No allowlist at all means the source's origin. */
-				if (tokens == 0)
+				if (tokens == 0 && strcmp(origin, src_origin) == 0)
 					permitted = 1;
 			}
 		}
@@ -427,6 +433,10 @@ webauthn_allow_permits(
 			break;
 		cursor = end + 1;
 	}
+
+	/* A feature no directive names is left to the default, which the caller knows. */
+	if (!named)
+		return -1;
 	return permitted;
 }
 

@@ -2554,6 +2554,8 @@ frame_load_remote(
 	struct frame_load *load)
 {
 	struct page_remote_response response;
+	struct bind_origin origin;
+	struct net_url url;
 	struct wb_buffer ancestors;
 	struct wb_buffer name;
 	struct bind_window *parent;
@@ -2640,6 +2642,25 @@ frame_load_remote(
 	response.status = load->response.status;
 	response.referrer = load->referrer;
 	response.referrer_policy = load->referrer_policy;
+
+	/* What the parent's document decides for the frame's, which its own agent cannot see. */
+	response.insecure = parent->insecure;
+	memset(&url, 0, sizeof(url));
+	error = net_url_parse(response.url, load->response.url.length, NULL, &url);
+	if (error == 0)
+		error = bind_origin_of_url(&url, &origin);
+	net_url_release(&url);
+	if (error == EINVAL) {
+		bind_origin_opaque(&origin);
+		error = 0;
+	}
+	if (error == 0)
+		error = bind_frame_permissions(load->element, &origin, &response.permissions);
+	if (error != 0) {
+		wb_buffer_release(&ancestors);
+		wb_buffer_release(&name);
+		return error;
+	}
 	error = load->page->frame_calls->remote_load(load->page->frame_calls_context, load->page, load->element, &response);
 	wb_buffer_release(&ancestors);
 	wb_buffer_release(&name);

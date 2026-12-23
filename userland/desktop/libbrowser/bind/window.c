@@ -434,6 +434,16 @@ bind_window_create(
 		bind_window_set_origin(made, host->origin);
 	made->host.origin = NULL;
 
+	/* The features the permissions policy gives it: a top-level document's are all, a frame's those its iframe gives. */
+	made->permissions = BIND_PERMISSIONS_ALL;
+	if (host->frame != NULL) {
+		error = bind_frame_permissions(host->frame, &made->origin, &made->permissions);
+		if (error != 0) {
+			free(made);
+			return error;
+		}
+	}
+
 	/* A string made into code is checked against the document's Content-Security-Policies. */
 	realm->compile_strings = bind_csp_compile_strings;
 	realm->host_clock = window_date_clock;
