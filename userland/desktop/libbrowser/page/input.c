@@ -2010,14 +2010,15 @@ page_paint_pixels_only(
  * of the size they had, the list not having gone into a scene yet: its
  * items point at the records the pixels went into, and the scene made of
  * it copies them as they are then, so the list stands
- * (page_paint_pixels_same).  A list with frames painted in is painted again.
+ * (page_paint_pixels_same).  The items of the frames painted in are the
+ * list's own and point at the records the same way.
  */
 int
 page_paint_pixels_follow(
 	const struct page *page)
 {
-	/* Only a list painted and not taken into a scene, without frames. */
-	if (!page->painted || page->paint_taken || page->paint.frames.count != 0)
+	/* Only a list painted and not taken into a scene. */
+	if (!page->painted || page->paint_taken)
 		return 0;
 
 	/* Nothing else moved since (a video's picture may change the item that shows it). */

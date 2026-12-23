@@ -4579,7 +4579,16 @@ void
 page_paint_pixels_taken(
 	struct page *page)
 {
-	page->paint_generation = portable_atomic_add_fetch(&page_paint_next, 1U, PORTABLE_RELAXED);
+	uint64_t generation;
+
+	/*
+	 * The new number, which page_frames_prune takes for the list it had looked at (no painting asked for frames since,
+	 * as the renewed scene holds the same ones): the frames the page keeps for its iframes stay.
+	 */
+	generation = portable_atomic_add_fetch(&page_paint_next, 1U, PORTABLE_RELAXED);
+	if (page->frames_pruned == page->paint_generation)
+		page->frames_pruned = generation;
+	page->paint_generation = generation;
 	page->painted_canvas = page->canvas_generation;
 	page->painted_media_picture = page->media_picture_generation;
 	page->painted_images_pixels = page->images_pixels_generation;

@@ -121,7 +121,7 @@ paint_scene_make(
 	wb_vector_init(&scene->live_holds, sizeof(struct img_hold *));
 	wb_vector_init(&scene->live, sizeof(struct paint_scene_live));
 	wb_vector_init(&scene->pictures, sizeof(struct paint_scene_picture *));
-	scene->renewable = scene->list.frames.count == 0;
+	scene->renewable = 1;
 	scene->partial = 1;
 
 	/* The images its items draw, held and copied. */
@@ -142,7 +142,7 @@ paint_scene_make(
 	/* The runs of its items a drawing may pass over (none without memory: every item is walked). */
 	scene_spans(&scene->list);
 
-	/* A lineage of its own when it may be renewed (no frames, no videos), which the scenes renewed from it share, and its live items. */
+	/* A lineage of its own when it may be renewed (no videos), which the scenes renewed from it share, and its live items. */
 	if (scene->renewable)
 		scene->list.lineage = portable_atomic_fetch_add(&scene_next_lineage, 1U, PORTABLE_RELAXED);
 	scene->list.live = scene->live.items;
@@ -294,7 +294,7 @@ paint_scene_renew(
 	int face;
 	int error;
 
-	/* Only a scene without frames painted in or video holes, whose pictures keep their shape. */
+	/* Only a scene without video holes, whose pictures keep their shape. */
 	*out = NULL;
 	if (!old->renewable)
 		return EAGAIN;
