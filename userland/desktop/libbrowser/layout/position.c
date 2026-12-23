@@ -1666,6 +1666,9 @@ position_place_once(
 	int saved_width_sizing;
 	struct css_length saved_width;
 	struct css_length saved_orthogonal_height;
+	struct css_length *across[6];
+	struct css_length saved_across[6];
+	size_t index;
 	int saved_definite;
 	int has_left;
 	int has_right;
@@ -1790,13 +1793,23 @@ position_place_once(
 	if (has_right)
 		room -= right;
 
-	/* Both sides auto in a grid area: the box starts at its static position and has the area's end side of it. */
-	if (box->cb_set && !has_left && !has_right && !box->cb_left_auto && !box->cb_right_auto &&
-	    own->width.unit == CSS_UNIT_AUTO && box->static_x_align == CSS_ALIGN_AUTO) {
-		if (box->static_x_from_right)
+	/* Both sides auto: the box has what its containing block leaves from its static position on, away from the side it stands at (or evenly around a center). */
+	if (!has_left && !has_right && (box->static_x_align == CSS_ALIGN_AUTO || box->static_x_align_from_right)) {
+		if (box->static_x_align != CSS_ALIGN_AUTO && !box->static_x_from_right)
+			room = box->static_x + box->static_x_area_width - area_left;
+		else if (box->static_x_from_right)
 			room = box->static_x - area_left;
-		else if (containing->direction == CSS_DIRECTION_LTR)
+		else
 			room = area_left + area_width - box->static_x;
+	} else if (!has_left && !has_right) {
+		content = box->static_x - (box->static_x_from_right ? box->static_x_area_width : 0);
+		room = area_left + area_width - content;
+		if (box->static_x_align == CSS_ALIGN_CENTER) {
+			content += box->static_x_area_width / 2;
+			room = 2 * (content - area_left);
+			if (room > 2 * (area_left + area_width - content))
+				room = 2 * (area_left + area_width - content);
+		}
 	}
 	if (room < 0)
 		room = 0;
@@ -1917,6 +1930,22 @@ position_place_once(
 		own->width.offset = 0;
 	}
 
+	/* The percentages across are of the containing block, not of the room between the offsets. */
+	across[0] = &own->margin[CSS_LEFT];
+	across[1] = &own->margin[CSS_RIGHT];
+	across[2] = &own->padding[CSS_LEFT];
+	across[3] = &own->padding[CSS_RIGHT];
+	across[4] = &own->min_width;
+	across[5] = &own->max_width;
+	for (index = 0; index < sizeof(across) / sizeof(across[0]); index++) {
+		saved_across[index] = *across[index];
+		if (room == area_width || !css_length_relative(across[index]))
+			continue;
+		across[index]->value = layout_to_px(layout_length_percent(area_width, across[index]));
+		across[index]->unit = CSS_UNIT_PX;
+		across[index]->offset = 0;
+	}
+
 	/* A width set, or both sides set, lays the box out in that room; otherwise it shrinks to fit. */
 	if (own->width.unit != CSS_UNIT_AUTO || (has_left && has_right)) {
 		/* A percentage width is of the containing block, not of the room between the offsets. */
@@ -1925,6 +1954,8 @@ position_place_once(
 	} else {
 		error = layout_shrink_to_fit(tree, box, room);
 	}
+	for (index = 0; index < sizeof(across) / sizeof(across[0]); index++)
+		*across[index] = saved_across[index];
 	own->height = saved_style_height;
 	own->box_sizing = saved_sizing;
 	own->width = saved_width;
