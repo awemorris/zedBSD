@@ -2253,6 +2253,7 @@ style_remove(
 	struct vm_string *value;
 	struct vm_cell *name_root;
 	struct vm_string *written;
+	const struct vm_string *other;
 	uint32_t index;
 	vm_value key;
 	vm_value joined;
@@ -2302,6 +2303,20 @@ style_remove(
 		status = style_remove_covered(realm, &list, expansion, 1, 1, &removed);
 		if (status != 0)
 			goto cleanup;
+	}
+
+	/* A shorthand kept whole goes with the declarations of the properties it sets. */
+	index = 0;
+	while (expansion == NULL && style_whole_of(name) != NULL && index < list.names->length) {
+		other = (const struct vm_string *)vm_value_as_cell(list.names->elements[index]);
+		if (!style_whole_covers(name, other)) {
+			index++;
+			continue;
+		}
+		status = style_list_remove_at(realm, &list, index);
+		if (status != 0)
+			goto cleanup;
+		removed = 1;
 	}
 
 	/* Each declaration of the property, the last one's value reported. */

@@ -11971,7 +11971,10 @@ values_background_size(
 	return values_background_pairs(parse, tokens, count, 1, out, made);
 }
 
-/* Parses mask-position (size is false) or mask-size (size is true) into its two longhands: the first layer's. */
+/*
+ * Parses mask-position (size is false) or mask-size (size is true) into its
+ * two longhands: the first layer's (the others are only checked).
+ */
 static int
 values_mask_pair(
 	struct css_parse *parse,
@@ -11983,14 +11986,30 @@ values_mask_pair(
 {
 	struct css_value first;
 	struct css_value second;
+	struct css_value kept[2];
+	size_t next;
+	size_t start;
+	size_t length;
+	int found;
 	int error;
 
-	count = values_split_at(tokens, count, CSS_TOKEN_COMMA, 0);
-	error = values_background_pair_entry(parse, tokens, count, size, &first, &second);
-	if (error != 0)
-		return error;
-	values_add(out, made, size ? CSS_PROP_MASK_SIZE_WIDTH : CSS_PROP_MASK_POSITION_X, &first);
-	values_add(out, made, size ? CSS_PROP_MASK_SIZE_HEIGHT : CSS_PROP_MASK_POSITION_Y, &second);
+	/* Each layer, in order. */
+	next = 0;
+	found = 0;
+	while (values_list_next(tokens, count, &next, &start, &length)) {
+		error = values_background_pair_entry(parse, tokens + start, length, size, &first, &second);
+		if (error != 0)
+			return error;
+		if (!found) {
+			kept[0] = first;
+			kept[1] = second;
+			found = 1;
+		}
+	}
+
+	/* Succeeded: both longhands of the first layer are declared. */
+	values_add(out, made, size ? CSS_PROP_MASK_SIZE_WIDTH : CSS_PROP_MASK_POSITION_X, &kept[0]);
+	values_add(out, made, size ? CSS_PROP_MASK_SIZE_HEIGHT : CSS_PROP_MASK_POSITION_Y, &kept[1]);
 	return 0;
 }
 
