@@ -986,6 +986,62 @@ kwl_ime_popup_showing(
 }
 
 /*
+ * Gives the place on the desktop the candidate windows and their shadows
+ * cover, where kwl_ime_popup_draw puts them.  Returns 0 when none draws.
+ */
+int
+kwl_ime_popup_box(
+	struct kwl_server *server,
+	struct kwl_overlay_box *box)
+{
+	const struct kwl_import *image;
+	struct kwl_object *surface;
+	struct kwl_ime *ime;
+	uint32_t width;
+	uint32_t height;
+	int32_t x;
+	int32_t y;
+	int showing;
+	int placed;
+	unsigned i;
+
+	memset(box, 0, sizeof(*box));
+	showing = kwl_ime_popup_showing(server);
+	if (!showing)
+		return 0;
+
+	/* Each popup that draws, as ime_popup_draw_one takes it. */
+	ime = server->ime;
+	for (i = 0; i < sizeof(ime->popups) / sizeof(ime->popups[0]); i++) {
+		if (ime->popups[i] == NULL)
+			continue;
+		surface = ime->popups[i]->surface;
+		if (surface == NULL || surface->dead)
+			continue;
+		image = kwl_compose_surface_image(surface);
+		if (image == NULL)
+			continue;
+		placed = ime_popup_place(server, surface, &x, &y);
+		if (!placed)
+			continue;
+
+		/* Its size, the image's when the surface has none of its own, and the glass look's shadow. */
+		kwl_surface_size(surface, &width, &height);
+		if (width == 0U || height == 0U) {
+			width = image->width;
+			height = image->height;
+		}
+		if (server->glass)
+			kwl_overlay_box_add_shadowed(box, x, y, width, height, 3, (int32_t)(2.0f * IME_POPUP_SHADOW));
+		else
+			kwl_overlay_box_add_shadowed(box, x, y, width, height, 0, 0);
+	}
+
+	/* Succeeded: a popup shows when the box holds one. */
+	return box->width != 0U;
+}
+
+/*
  * Gives the width the indicator takes in the system bar: none without an
  * input method that has told its language.
  */

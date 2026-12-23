@@ -948,12 +948,10 @@ collection_trace(
 	vm_heap_mark(heap, &state->root->cell);
 
 	/* Only duplicate lists retain a string filter in addition to their owning form. */
-	if (state->name != NULL)
-		vm_heap_mark(heap, &state->name->cell);
+	VM_HEAP_VISIT_FIELD(heap, state->name);
 
 	/* The name filter and the remembered position are traced so a stale cache never aliases a reused address. */
-	if (state->filter != NULL)
-		vm_heap_mark(heap, state->filter);
+	vm_heap_visit(heap, &state->filter);
 	if (state->cache_document != NULL)
 		vm_heap_mark(heap, &state->cache_document->node.cell);
 	if (state->cache_node != NULL)

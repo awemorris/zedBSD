@@ -76,7 +76,7 @@
 #define KWL_PANEL_INSIDES		7U
 
 /* Bound the buffers that hold a descriptor set at once. */
-#define KWL_DESCRIPTOR_MAX	512U
+#define KWL_DESCRIPTOR_MAX	1024U
 #define KWL_NV12_DESCRIPTOR_MAX	64U
 
 /* The window-mode background, a dark blue-grey (0x20, 0x30, 0x40). */
@@ -150,6 +150,30 @@ struct kwl_import {
 	 * staging again once that drawing has completed.  0 for none.
 	 */
 	uint64_t copy_drawing;
+	/* How the image is sampled when it is drawn opaque (kwl_compose_opaque_prepare); NULL where it never is (NV12). */
+	struct kwl_opaque_view *opaque;
+};
+
+/*
+ * A view of an image whose alpha reads as one, and the descriptor sets of
+ * it, for drawing the image opaque: the fourth byte of an image drawn
+ * opaque (XRGB's) is not alpha, and what an opaque draw writes there must
+ * still be one.  Made the first time the image is drawn so, and each set
+ * the first time its sampler is used.  The record belongs to the image and
+ * is let go with it; copies of the image's record share it.
+ */
+struct kwl_opaque_view {
+	/* The format and the nearest set's sampler, as the image's own view and set have them. */
+	VkFormat format;
+	VkSampler sampler;
+	/* The view, and its sets with the nearest set's sampler and the linear one; VK_NULL_HANDLE until made. */
+	VkImageView view;
+	VkDescriptorSet set;
+	VkDescriptorSet linear_set;
+	/* Set when the view could not be made: the image's own view draws it, and no more is tried. */
+	unsigned failed;
+	/* Set when a set could not be had and that was said; a later draw tries again. */
+	unsigned set_reported;
 };
 
 /* The glass look's images and glyphs (glass.c). */
@@ -1339,6 +1363,10 @@ VkResult kwl_compose_display_read(struct kwl_server *server, VkDisplayKHR displa
 /* Gives an image a second, linearly sampled descriptor set (compose.c). */
 VkResult kwl_compose_linear_set(struct kwl_compose *compose, struct kwl_import *import);
 
+/* Gives an image its record for drawing it opaque, and lets that record go with the image (compose.c). */
+VkResult kwl_compose_opaque_prepare(struct kwl_import *import, VkFormat format, VkSampler sampler);
+void kwl_compose_opaque_release(struct kwl_compose *compose, struct kwl_import *import);
+
 /* The turn pass of a turned output (turn.c, WS217). */
 VkResult kwl_turn_open(struct kwl_compose *compose, uint32_t width, uint32_t height, unsigned rotation, struct kwl_turn *turn);
 void kwl_turn_close(struct kwl_compose *compose, struct kwl_turn *turn);
@@ -1355,6 +1383,7 @@ VkResult kwl_compose_load_pass(struct kwl_compose *compose);
 
 /* The backdrop of the glass (backdrop.c). */
 int kwl_backdrop_begin(struct kwl_server *server, struct kwl_list *command);
+uint32_t kwl_backdrop_reach(void);
 void kwl_backdrop_end(struct kwl_server *server, struct kwl_list *command);
 void kwl_backdrop_reset(struct kwl_server *server);
 void kwl_backdrop_destroy(struct kwl_compose *compose);

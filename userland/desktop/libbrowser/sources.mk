@@ -229,6 +229,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/timer.c \
 	$(LIBBROWSER_DIR)/bind/input.c \
 	$(LIBBROWSER_DIR)/bind/pointer.c \
+	$(LIBBROWSER_DIR)/bind/clipboard.c \
 	$(LIBBROWSER_DIR)/net/url.c \
 	$(LIBBROWSER_DIR)/net/host.c \
 	userland/desktop/website/psl.c \
@@ -277,6 +278,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/input.c \
 	$(LIBBROWSER_DIR)/page/pointer.c \
 	$(LIBBROWSER_DIR)/page/form.c \
+	$(LIBBROWSER_DIR)/page/clipboard.c \
 	$(LIBBROWSER_DIR)/page/watch.c \
 	$(LIBBROWSER_DIR)/page/word.c \
 	$(LIBBROWSER_DIR)/view/view.c \
@@ -285,6 +287,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/view/ports.c \
 	$(LIBBROWSER_DIR)/view/front.c \
 	$(LIBBROWSER_DIR)/view/authenticate.c \
+	$(LIBBROWSER_DIR)/view/clipboard.c \
 	$(LIBBROWSER_DIR)/view/stats.c \
 	$(LIBBROWSER_DIR)/view/video.c \
 	$(LIBBROWSER_DIR)/view/watch.c \

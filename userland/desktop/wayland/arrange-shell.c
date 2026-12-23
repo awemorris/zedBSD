@@ -1172,6 +1172,39 @@ kwl_arrange_showing(
 }
 
 /*
+ * Gives the place on the desktop the arrangement menu covers while it shows:
+ * the menu at its full size with its shadow, and the desktops' pill it grows
+ * from, so the place stays the same while it opens and fades.  Returns 0
+ * when it does not show.
+ */
+int
+kwl_arrange_box(
+	struct kwl_server *server,
+	struct kwl_overlay_box *box)
+{
+	uint64_t elapsed;
+
+	(void)server;
+	memset(box, 0, sizeof(*box));
+
+	/* Open, or closed and still fading. */
+	if (!arrange_menu.open) {
+		if (arrange_menu.closed_ms == 0U)
+			return 0;
+		elapsed = kwl_milliseconds() - arrange_menu.closed_ms;
+		if (elapsed >= ARRANGE_MENU_CLOSE_MS)
+			return 0;
+	}
+
+	/* The whole menu and the pill. */
+	kwl_overlay_box_add_shadowed(box, arrange_menu.x, arrange_menu.y, ARRANGE_MENU_WIDTH, (uint32_t)arrange_menu.height, 6, 40);
+	kwl_overlay_box_add_shadowed(box, arrange_menu.pill_middle - arrange_menu.pill_width / 2, arrange_menu.pill_top, (uint32_t)arrange_menu.pill_width, KWL_GLASS_BAR, 0, 0);
+
+	/* Succeeded: the menu's place. */
+	return 1;
+}
+
+/*
  * Draws the arrangement menu, when it shows, under the desktops' pill: the
  * windows' panels' frosted glass (ws181-p007) with the seven layouts'
  * drawings in their cells, the one under the pointer or selected by the

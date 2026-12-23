@@ -88,6 +88,7 @@ static void compose_lists_log(struct kwl_server *server, struct kwl_object **win
 static void compose_quad_part(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, int32_t x, int32_t y, uint32_t quad_width, uint32_t quad_height, const float *uv);
 static void compose_quad_place(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *import, const float *place, const float *uv);
 static void compose_cursor_quad(struct kwl_server *server, struct kwl_list *command, const struct kwl_import *image, const struct kwl_object *surface, int32_t x, int32_t y);
+static VkDescriptorSet compose_opaque_set(struct kwl_compose *compose, const struct kwl_import *import, int linear, VkDescriptorSet fallback);
 static const struct kwl_import *surface_image(const struct kwl_object *surface);
 static void compose_cursor(struct kwl_server *server, struct kwl_list *command);
 static void compose_cursor_note(struct kwl_server *server, unsigned reason, unsigned drawn);
@@ -3977,6 +3978,139 @@ kwl_compose_linear_set(
 }
 
 /*
+ * Gives an image its record for drawing it opaque: its view's format and the
+ * sampler of its nearest set.  Nothing of Vulkan's is made yet.
+ */
+VkResult
+kwl_compose_opaque_prepare(
+	struct kwl_import *import,
+	VkFormat format,
+	VkSampler sampler)
+{
+	struct kwl_opaque_view *opaque;
+
+	/* The record, with no view and no sets. */
+	opaque = calloc(1, sizeof(*opaque));
+	if (opaque == NULL)
+		return VK_ERROR_OUT_OF_HOST_MEMORY;
+	opaque->format = format;
+	opaque->sampler = sampler;
+	import->opaque = opaque;
+
+	/* Succeeded. */
+	return VK_SUCCESS;
+}
+
+/*
+ * Lets go of an image's record for drawing it opaque, with whatever of its
+ * view and sets was made: called when the image's own objects are destroyed,
+ * once nothing given uses them.
+ */
+void
+kwl_compose_opaque_release(
+	struct kwl_compose *compose,
+	struct kwl_import *import)
+{
+	struct kwl_opaque_view *opaque;
+
+	/* An image that has none. */
+	opaque = import->opaque;
+	if (opaque == NULL)
+		return;
+
+	/* The sets go back for the next images; the view goes before the image. */
+	if (opaque->set != VK_NULL_HANDLE)
+		kwl_compose_set_put(compose, opaque->set);
+	if (opaque->linear_set != VK_NULL_HANDLE)
+		kwl_compose_set_put(compose, opaque->linear_set);
+	if (opaque->view != VK_NULL_HANDLE)
+		vkDestroyImageView(compose->device, opaque->view, NULL);
+	free(opaque);
+	import->opaque = NULL;
+}
+
+/*
+ * The descriptor set that samples an image with its alpha read as one, with
+ * the linear sampler or the nearest one, made the first time it is asked
+ * for.  Returns fallback (the image's own set) where the image has no record
+ * or the view or set cannot be made: a view that cannot be made is not tried
+ * again, a set the pool had none of is asked again at a later draw.  A set
+ * is written once, when it is made, and never again, so no set the GPU reads
+ * is rewritten.
+ */
+static VkDescriptorSet
+compose_opaque_set(
+	struct kwl_compose *compose,
+	const struct kwl_import *import,
+	int linear,
+	VkDescriptorSet fallback)
+{
+	struct kwl_opaque_view *opaque;
+	VkImageViewCreateInfo view;
+	VkDescriptorImageInfo image_info;
+	VkWriteDescriptorSet write;
+	VkDescriptorSet *set;
+	VkResult result;
+
+	/* No record, or one whose view already failed. */
+	opaque = import->opaque;
+	if (opaque == NULL || opaque->failed)
+		return fallback;
+
+	/* The set of the sampler asked for, once made. */
+	set = linear ? &opaque->linear_set : &opaque->set;
+	if (*set != VK_NULL_HANDLE)
+		return *set;
+
+	/* The view whose alpha reads as one (the colours as they are). */
+	if (opaque->view == VK_NULL_HANDLE) {
+		memset(&view, 0, sizeof(view));
+		view.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+		view.image = import->image;
+		view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+		view.format = opaque->format;
+		view.components.a = VK_COMPONENT_SWIZZLE_ONE;
+		view.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		view.subresourceRange.levelCount = 1U;
+		view.subresourceRange.layerCount = 1U;
+		result = vkCreateImageView(compose->device, &view, NULL, &opaque->view);
+		if (result != VK_SUCCESS) {
+			opaque->view = VK_NULL_HANDLE;
+			opaque->failed = 1U;
+			printf("KWL VULKAN_ERROR operation=opaque-view result=%d\n", (int)result);
+			return fallback;
+		}
+	}
+
+	/* A set of its own for it. */
+	result = kwl_compose_set_get(compose, set);
+	if (result != VK_SUCCESS) {
+		*set = VK_NULL_HANDLE;
+		if (!opaque->set_reported)
+			printf("KWL VULKAN_ERROR operation=opaque-set result=%d\n", (int)result);
+		opaque->set_reported = 1U;
+		return fallback;
+	}
+
+	/* The view with the sampler. */
+	memset(&image_info, 0, sizeof(image_info));
+	image_info.sampler = linear ? compose->linear_sampler : opaque->sampler;
+	image_info.imageView = opaque->view;
+	image_info.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+	memset(&write, 0, sizeof(write));
+	write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	write.dstSet = *set;
+	write.dstBinding = 0U;
+	write.descriptorCount = 1U;
+	write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	write.pImageInfo = &image_info;
+	vkUpdateDescriptorSets(compose->device, 1U, &write, 0U, NULL);
+
+	/* Succeeded. */
+	return *set;
+}
+
+/*
  * Returns the image window mode samples for a surface, for the glass look.
  */
 const struct kwl_import *
@@ -4324,6 +4458,14 @@ compose_quad_place_mode(
 		layout = server->compose->layout;
 		set = kwl_compose_image_set(server, import, plane[2], plane[3], uv);
 		alpha = (draw_mode == KWL_DRAW_ALPHA);
+
+		/*
+		 * An image drawn opaque (XRGB) may hold anything in its alpha, which
+		 * the opaque pipeline would write as it is: its view reads it as one.
+		 * The punch keeps the image's own view, as it writes the window's alpha.
+		 */
+		if (!force_opaque && import->draw == KWL_DRAW_OPAQUE)
+			set = compose_opaque_set(server->compose, import, set == import->linear_set, set);
 	}
 
 	/* The pipeline for the window's way of drawing, its image, and the strip. */

@@ -50,7 +50,7 @@ those files disagree, the files are right.
 
 | Name | MIB | Type | Access | Default | Values | Meaning | Manual |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `kern.msgbuf` | `{CTL_KERN, KERN_MSGBUF}` = `{2, 1}` | text | Read-only | — | — | The kernel message buffer as it is now (what `dmesg(8)` shows). | `sysctl(7)` |
+| `kern.msgbuf` | `{CTL_KERN, KERN_MSGBUF}` = `{2, 1}` | text | Read by the superuser only | — | — | The kernel message buffer as it is now (what `dmesg(8)` shows). | `sysctl(7)` |
 | `kern.msgbuf_size` | `{CTL_KERN, KERN_MSGBUF_SIZE}` = `{2, 2}` | uint64 | Read-only | The buffer's capacity | — | The capacity of the message buffer in bytes. | `sysctl(7)` |
 | `kern.msgbuf_dropped` | `{CTL_KERN, KERN_MSGBUF_DROPPED}` = `{2, 3}` | uint64 | Read-only | 0 | — | The bytes of messages lost because the buffer was full. | `sysctl(7)` |
 | `kern.hostname` | `{CTL_KERN, KERN_HOSTNAME}` = `{2, 4}` | string | Read; write by the superuser | `zedbsd` | 1 to 64 bytes, with no NUL, slash, space, tab or newline | The name of the host. | `sysctl(7)` |

@@ -236,7 +236,9 @@ paint_item_texels(
  * groups as it found them, all of one pin: items first to end (not
  * included), and the rows of the document its items can draw in (top to
  * bottom, layout units at the scroll the list was painted at).  A run
- * whose items may draw anywhere (reach 0) is never passed over.
+ * whose items may draw anywhere (reach 0) is never passed over; nor is a
+ * loose one, whatever its items draw: its clips, its groups or its pins do
+ * not let it.  grouped tells that it holds a group (each one whole).
  */
 struct paint_span {
 	size_t first;
@@ -244,6 +246,36 @@ struct paint_span {
 	int64_t top;
 	int64_t bottom;
 	int reach;
+	int loose;
+	int grouped;
+};
+
+/*
+ * Items of a scene, from first to end (not included), that are not those
+ * at the same indices of the scene it was made of.  slot tells that they
+ * are those of a plain slot (struct paint_frame_slot), which every scene
+ * made again (paint_scene_reframe) writes itself.
+ */
+struct paint_edit {
+	size_t first;
+	size_t end;
+	int slot;
+};
+
+/* How many of these a scene made of a list keeps: with one, a drawing that ends a moment late now and then would have the next room made anew. */
+#define PAINT_SCENE_SPARES	2
+
+/*
+ * The items of a scene no one draws or keeps any longer, for the next
+ * scene made of the same list to write its own over: count of them in a
+ * room for capacity, those of the scene of the number state (0: of none,
+ * they are not to be read).
+ */
+struct paint_sheet {
+	struct paint_item *items;
+	size_t count;
+	size_t capacity;
+	uint64_t state;
 };
 
 /*
@@ -398,8 +430,8 @@ void paint_frame_release(struct paint_frame *frame);
  * system it was built with (face by face, NULL for a face not open), from
  * which a drawing thread opens faces of its own.  It is not changed once
  * made, but for its items and the pixels of its live images, which go
- * when no one draws or keeps it any longer while renewed scenes still
- * share the rest.  refs counts its
+ * when no one draws or keeps it any longer while scenes made of it still
+ * share the rest (the room of its items may then be the next scene's).  refs counts its
  * holders (users, and the renewed scenes that share it) and users those
  * that draw or keep it (paint_scene_retain); both are changed atomically
  * (it is let go on the drawing thread too).
@@ -449,13 +481,20 @@ struct paint_scene {
 	 */
 	struct wb_vector pictures;
 	/*
-	 * In a scene renewed ones share: the items of one of them that no one draws or keeps any longer, kept for the
-	 * next renewal to take in place of a copy of old's (changed atomically: a scene is let go on the drawing thread
-	 * too; NULL: none).  They are any renewal's items but at the indices of its live items.  count is how many items
-	 * its list had, as many as each renewal's.
+	 * The number of the scene's items among those of the scenes that lead back to one scene made of a list (which
+	 * is 1), or 0 while they are not made.
 	 */
-	struct paint_item *spare;
-	size_t count;
+	uint64_t state;
+	/* The room the items of a scene made of another are in, which goes to spare with them (NULL: made of a list, or no items). */
+	struct paint_sheet *sheet;
+	/*
+	 * In a scene made of a list: the items of the last of the scenes that lead back to it that no one draws or keeps
+	 * any longer, the latest first, for the next ones to be made (changed atomically: a scene is let go on the drawing
+	 * thread too; NULL: none), and what the last of those scenes changed (read and written only by the thread that
+	 * makes them).
+	 */
+	struct paint_sheet *spares[PAINT_SCENE_SPARES];
+	struct paint_scene_history *history;
 	/*
 	 * The runs painted again that its items point into (struct paint_region *, held): those of the scene it was made
 	 * of that its own items still use, and those painted for it, which start at repainted.
@@ -687,11 +726,20 @@ int paint_scene_renew(const struct paint_scene *old, const struct text_system *t
 int paint_scene_reframe(const struct paint_scene *old, const struct text_system *text, struct paint_frame *const *frames,
     const struct layout_box *const *boxes, size_t box_count, const struct wb_vector *regions, struct paint_scene **out);
 /*
+ * How long the caller may wait before paint_scene_spare_sweep lets the rooms kept for the next scenes go (ms), or -1 for
+ * none, and the sweep, both on the thread that makes the scenes (NULL is no scene).
+ */
+int paint_scene_spare_timeout(const struct paint_scene *scene);
+void paint_scene_spare_sweep(const struct paint_scene *scene);
+/*
  * The list a scene and those it was made of were first made of: its cuts and slots are those of the page's list.  Its
  * items may be gone (items.count 0) when no one draws that scene any longer: ask only for the cuts and the slots.
  */
 const struct paint_list *paint_scene_root(const struct paint_scene *scene);
-int paint_list_remap(struct paint_list *list, const struct layout_box *const *boxes, size_t count);
+/* Gives groups the maps of the boxes that turn them; the items it changes are noted in edits (struct paint_edit), and the list's runs, when it has them, are to be those of its kinds of items. */
+int paint_list_remap(struct paint_list *list, const struct layout_box *const *boxes, size_t count, struct wb_vector *edits);
+/* Notes items of a scene being made that are changed (struct paint_edit).  0 or ENOMEM. */
+int paint_edit_add(struct wb_vector *edits, size_t first, size_t end, int slot);
 size_t paint_frame_count(const struct paint_frame_slot *slot, const struct paint_frame *frame);
 int paint_frame_items(struct wb_vector *items, const struct paint_frame_slot *slot, const struct paint_frame *frame);
 /* Whether the runs of a list's items hold its items: from the first to the last without a gap, and each item of a run that may be passed over within its rows. */

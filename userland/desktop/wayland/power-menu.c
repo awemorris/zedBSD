@@ -114,6 +114,7 @@ struct power_io_job {
 static void power_io_run(struct kwl_lane_job *lane);
 static void power_io_done(void *context, struct kwl_lane_job *lane);
 static void power_io_drop(struct kwl_lane_job *lane);
+static void power_layout(struct kwl_server *server);
 
 static const struct kwl_lane_ops power_io_ops = {
 	power_io_run,
@@ -256,6 +257,27 @@ power_get_kernel_strategy_sync(
 	if (gen_out != NULL)
 		*gen_out = generation;
 	return 0;
+}
+
+/*
+ * Gives the place on the desktop Power's menu and its shadow cover.
+ * Returns 0 when it is closed.
+ */
+int
+kwl_power_menu_box(
+	struct kwl_server *server,
+	struct kwl_overlay_box *box)
+{
+	memset(box, 0, sizeof(*box));
+	if (!power_view.open)
+		return 0;
+
+	/* Laid out as it draws. */
+	power_layout(server);
+	kwl_overlay_box_add_shadowed(box, power_view.menu_x, power_view.menu_y, POWER_MENU_WIDTH, (uint32_t)power_view.menu_height, 6, 40);
+
+	/* Succeeded: the menu's place. */
+	return 1;
 }
 
 /*

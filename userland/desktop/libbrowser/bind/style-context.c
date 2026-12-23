@@ -207,6 +207,9 @@ bind_style_context_engine(
 	css_engine_set_scripting(context->engine, (window->sandbox & BIND_SANDBOX_SCRIPTS) == 0);
 	css_engine_set_screen(context->engine, (float)window->screen_width, (float)window->screen_height);
 	css_engine_set_base_zoom(context->engine, (float)window->device_scale);
+
+	/* The states of the user's doings the sheets name, which a change of one is told for. */
+	window->document->user_states = css_engine_user_states(context->engine);
 	*engine = context->engine;
 
 	/* Succeeded: the caller can query the child's current cascade. */

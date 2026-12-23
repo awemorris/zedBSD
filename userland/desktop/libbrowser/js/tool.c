@@ -418,7 +418,8 @@ tool_define_hook(
  * tests of the young cells use gcminor(n), a minor collection every n young
  * cells, gcpin(permille), so many young blocks of a thousand taken as
  * pinned, and gcfailpromote(n), every copy to the old cells failing from the
- * nth (VM_GC_YOUNG sets the size of the pool).  The
+ * nth.  The hooks of the young cells do nothing unless VM_GC_YOUNG=eden,survivor
+ * has the heap make them, in a pool of so many blocks.  The
  * tests of the just-in-time compilers' code memory use jitselftest(mode),
  * which runs a mode of its self-test, jitdetail(), what that mode counted,
  * and jitmode(), the compilers' mode in effect.

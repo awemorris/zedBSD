@@ -27,8 +27,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The most bytes of source the scripts prepared and not let go hold together, for a parsed script holds about 25 bytes for each of them. */
-#define PREPARE_BYTES_MAX	((size_t)16U * 1024U * 1024U)
+/* The most bytes of source the scripts prepared and not let go hold together, for a parsed script holds about 25 bytes for each of them; less where the address space is small. */
+#define PREPARE_BYTES_MAX_64	((size_t)16U * 1024U * 1024U)
+#define PREPARE_BYTES_MAX_32	((size_t)6U * 1024U * 1024U)
 
 /* A parse thread's stack holds the most a parse or a scope pass may use of it, and as much again for what is not measured. */
 _Static_assert(JS_STACK_MOST_64 <= WB_JOB_STACK_64 / 2U, "a parse thread's stack holds the deepest script");
@@ -66,6 +67,9 @@ struct js_prepared {
 	int status;
 	/* Whether it was compiled (or its error reported), which a script let go unused was not. */
 	int used;
+	/* What the holder is told when the memory ran out for it (NULL for nothing). */
+	void (*reclaim)(void *context);
+	void *reclaim_context;
 	/* When it was queued, begun and ended, for the log. */
 	int64_t queued_us;
 	int64_t began_us;
@@ -81,12 +85,14 @@ static size_t prepare_bytes;
 static int prepare_mode(void);
 static void prepare_work(struct wb_job *job);
 static void prepare_free(struct wb_job *job);
+static int prepare_stop(void *context);
 static int prepare_run(struct js_prepared *prepared);
 static void prepare_log(const struct js_prepared *prepared, int64_t asked, int64_t given);
 
 /*
  * Begins to prepare a classic script from a copy of its bytes, decoded in
- * encoding unless a byte order mark says another.
+ * encoding unless a byte order mark says another.  calls (NULL for none) is
+ * what the caller is told of it; it is copied.
  *
  * Returns 0 with *prepared, which the caller lets go, or an errno value when
  * nothing began: the script is then parsed where it is used.
@@ -96,9 +102,11 @@ js_prepare_start(
 	const unsigned char *bytes,
 	size_t length,
 	int encoding,
+	const struct js_prepare_calls *calls,
 	struct js_prepared **prepared)
 {
 	struct js_prepared *made;
+	size_t most;
 	size_t skip;
 	size_t held;
 	int marked;
@@ -112,10 +120,13 @@ js_prepare_start(
 		return ENOTSUP;
 
 	/* The scripts prepared at once hold only so much. */
-	if (length > PREPARE_BYTES_MAX)
+	most = PREPARE_BYTES_MAX_64;
+	if (sizeof(void *) < 8U)
+		most = PREPARE_BYTES_MAX_32;
+	if (length > most)
 		return EFBIG;
 	held = portable_atomic_add_fetch(&prepare_bytes, length, PORTABLE_RELAXED);
-	if (held > PREPARE_BYTES_MAX) {
+	if (held > most) {
 		(void)portable_atomic_fetch_sub(&prepare_bytes, length, PORTABLE_RELAXED);
 		return EFBIG;
 	}
@@ -130,6 +141,14 @@ js_prepare_start(
 	made->job.work = prepare_work;
 	made->job.free = prepare_free;
 	wb_units_init(&made->units);
+
+	/* What the holder is told, by the job when it ends and by the compile when the memory ran out. */
+	if (calls != NULL) {
+		made->job.ended = calls->ended;
+		made->job.ended_context = calls->context;
+		made->reclaim = calls->reclaim;
+		made->reclaim_context = calls->context;
+	}
 
 	/* The job's own copy of the bytes. */
 	made->bytes = malloc(length + 1U);
@@ -183,12 +202,68 @@ js_prepare_matches(
 }
 
 /*
+ * Tells whether a thread would take a script begun now, for none is free when
+ * they all prepare long ones.
+ */
+int
+js_prepare_thread_free(void)
+{
+	int is_free;
+
+	/* The threads of the jobs. */
+	is_free = wb_job_thread_free();
+	return is_free;
+}
+
+/*
+ * Has a script prepared before those that are only prepared ahead, for one
+ * that runs as soon as it is prepared.
+ */
+void
+js_prepare_hurry(
+	struct js_prepared *prepared)
+{
+	/* The job's own place. */
+	wb_job_hurry(&prepared->job);
+}
+
+/*
+ * Tells whether no thread took a script yet, so that its compile would
+ * prepare it itself.
+ */
+int
+js_prepare_queued(
+	struct js_prepared *prepared)
+{
+	int queued;
+
+	/* The job's own state. */
+	queued = wb_job_queued(&prepared->job);
+	return queued;
+}
+
+/*
+ * Tells whether a script is prepared, so that its compile would not wait.
+ */
+int
+js_prepare_done(
+	struct js_prepared *prepared)
+{
+	int done;
+
+	/* The job's own state. */
+	done = wb_job_done(&prepared->job);
+	return done;
+}
+
+/*
  * Makes the function of a prepared script in a realm, as js_parse and
  * js_compile do; its tree goes.  The script is waited for, or prepared here
  * when no thread took it yet.
  *
  * A script whose preparation ran out of memory is prepared once more here,
- * for the memory another thread's work held then may be free now.
+ * after its holder let go what it can do without; the memory another thread's
+ * work held then may be free now too.
  * Returns 0, EINVAL with *error describing the syntax error, or ENOMEM.
  */
 int
@@ -211,6 +286,8 @@ js_prepare_compile(
 	/* Once more, when memory ran out: what the first try holds goes before. */
 	if (prepared->status == ENOMEM) {
 		js_program_release(&prepared->program);
+		if (prepared->reclaim != NULL)
+			prepared->reclaim(prepared->reclaim_context);
 		prepared->status = prepare_run(prepared);
 	}
 
@@ -322,10 +399,26 @@ prepare_free(
 	free(prepared);
 }
 
+/* Tells whether the script being parsed was let go meanwhile, so that the parse may stop. */
+static int
+prepare_stop(
+	void *context)
+{
+	struct js_prepared *prepared;
+	int dropped;
+
+	/* The job's own mark. */
+	prepared = context;
+	dropped = wb_job_dropped(&prepared->job);
+	return dropped;
+}
+
 /*
  * Decodes a script unless it was before, parses it and finds its scopes;
  * returns 0, EINVAL with the script's syntax error, or ENOMEM.  Between the
- * steps it gives up a script let go meanwhile (its status is not read then).
+ * steps, and now and then in the parse, it gives up a script let go meanwhile
+ * (ECANCELED, which nothing reads), so that its thread and its share of the
+ * total are soon free for the scripts of the next page.
  */
 static int
 prepare_run(
@@ -357,7 +450,7 @@ prepare_run(
 
 	/* The tree. */
 	began = wb_stats_now_us();
-	status = js_parse(prepared->units.data, prepared->units.length, 0, &prepared->program, &prepared->syntax);
+	status = js_parse_until(prepared->units.data, prepared->units.length, 0, prepare_stop, prepared, &prepared->program, &prepared->syntax);
 
 	/* The scopes, unless the script went meanwhile. */
 	dropped = wb_job_dropped(&prepared->job);

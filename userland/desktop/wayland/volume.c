@@ -1086,6 +1086,25 @@ kwl_volume_axis(
 }
 
 /*
+ * Gives the place on the desktop the volume's popup and its shadow cover.
+ * Returns 0 when it is closed.
+ */
+int
+kwl_volume_box(
+	struct kwl_server *server,
+	struct kwl_overlay_box *box)
+{
+	(void)server;
+	memset(box, 0, sizeof(*box));
+	if (!volume_view.open)
+		return 0;
+	kwl_overlay_box_add_shadowed(box, volume_view.popup_x, volume_view.popup_y, VOLUME_POPUP_WIDTH, (uint32_t)volume_view.popup_height, 6, 40);
+
+	/* Succeeded: the popup's place. */
+	return 1;
+}
+
+/*
  * Tells whether the popup is open (the look is not still while it is).
  */
 int

@@ -145,7 +145,7 @@ static int sheets_add_style(struct page *page, struct dom_element *element);
 static int sheets_add_link(struct page *page, struct dom_element *element);
 static int sheets_is_style_preload(const struct dom_element *element);
 static int sheets_is_stylesheet_link(const struct dom_element *element);
-static int sheets_add_loaded(struct page *page, struct css_engine *engine, struct page_sheet *entry, const struct css_media **chain, size_t depth, struct bind_sheet_waits *waits);
+static int sheets_add_loaded(struct page *page, struct css_engine *engine, struct page_sheet *entry, const struct css_media **chain, size_t depth, size_t within, size_t import, struct bind_sheet_waits *waits);
 static void sheets_note_wait(struct bind_sheet_waits *waits, const struct page_sheet *entry);
 static int sheets_imports_settled(struct page *page, const struct page_sheet *entry, size_t depth, int *failed);
 static int sheets_element_media(struct css_engine *engine, const struct dom_element *element, const struct css_media **chain);
@@ -553,7 +553,7 @@ sheets_add_style(
 
 	/* The sheet after its imports. */
 	first = css_engine_sheet_count(page->css);
-	error = sheets_add_loaded(page, page->css, entry, chain, 1, NULL);
+	error = sheets_add_loaded(page, page->css, entry, chain, 1, 0, 0, NULL);
 	if (error != 0)
 		return error;
 
@@ -911,7 +911,8 @@ sheets_element_media(
  * sheet still fetched, or one that failed, adds nothing); they apply under
  * the depth media lists of chain (the sheet's element's and those of the
  * imports that led to it).  blocking is whether the imports block the
- * parser's scripts, as the importing sheet does.
+ * parser's scripts, as the importing sheet does.  layered is the sheet's
+ * entry of css_engine_layers_begin.
  */
 static int
 sheets_add_imports(
@@ -922,6 +923,7 @@ sheets_add_imports(
 	int blocking,
 	const struct css_media **chain,
 	size_t depth,
+	size_t layered,
 	struct bind_sheet_waits *waits)
 {
 	struct page_sheet *imported;
@@ -949,7 +951,9 @@ sheets_add_imports(
 	for (index = 0; index < count && depth < SHEETS_IMPORT_DEPTH && base != NULL; index++) {
 		wb_buffer_init(&text);
 		wb_buffer_init(&location);
-		error = vm_string_to_utf8(css_sheet_import(sheet, index), &text);
+		error = css_engine_layers_import(engine, layered, index);
+		if (error == 0)
+			error = vm_string_to_utf8(css_sheet_import(sheet, index), &text);
 
 		/* An import that names nothing is skipped. */
 		if (error == 0 && page_url_blank(wb_buffer_string(&text)))
@@ -974,7 +978,7 @@ sheets_add_imports(
 
 		/* Its own imports and rules, under the import's media list too. */
 		chain[depth] = css_sheet_import_media(sheet, index);
-		error = sheets_add_loaded(page, engine, imported, chain, depth + 1U, waits);
+		error = sheets_add_loaded(page, engine, imported, chain, depth + 1U, layered, index, waits);
 		if (error != 0) {
 			wb_buffer_release(&held);
 			return error;
@@ -990,7 +994,9 @@ sheets_add_imports(
  * Lends a loaded sheet to the engine after the sheets its @import rules
  * name (a sheet still fetched, or one that failed, adds nothing); it
  * applies under the depth media lists of chain (its element's and those
- * of the imports that led to it).
+ * of the imports that led to it).  within and import are the entry of
+ * css_engine_layers_begin of the sheet that imports it and which of its
+ * @import rules does (0 for a sheet of an element).
  */
 static int
 sheets_add_loaded(
@@ -999,8 +1005,11 @@ sheets_add_loaded(
 	struct page_sheet *entry,
 	const struct css_media **chain,
 	size_t depth,
+	size_t within,
+	size_t import,
 	struct bind_sheet_waits *waits)
 {
+	size_t layered;
 	int error;
 
 	/* The styling uses the entry, loaded or not (a fetch under way is kept). */
@@ -1016,13 +1025,16 @@ sheets_add_loaded(
 		return 0;
 	}
 
-	/* The imported sheets first. */
-	error = sheets_add_imports(page, engine, entry->sheet, entry->location != NULL ? entry->location : entry->base, entry->blocking, chain, depth, waits);
+	/* The imported sheets first, whose layers are ordered among the sheet's. */
+	error = css_engine_layers_begin(engine, entry->sheet, chain, depth, within, import, &layered);
+	if (error != 0)
+		return error;
+	error = sheets_add_imports(page, engine, entry->sheet, entry->location != NULL ? entry->location : entry->base, entry->blocking, chain, depth, layered, waits);
 	if (error != 0)
 		return error;
 
 	/* Then the sheet's own rules. */
-	error = css_engine_add_parsed(engine, entry->sheet, chain, depth);
+	error = css_engine_add_layered(engine, entry->sheet, chain, depth, layered);
 	if (error != 0)
 		return error;
 
@@ -2547,6 +2559,7 @@ sheets_add_edited_owned(
 {
 	struct sheets_resolving resolving;
 	struct css_sheet *sheet;
+	size_t layered;
 	int error;
 
 	/* The parsed sheet, its URLs against the link's sheet's location. */
@@ -2562,10 +2575,14 @@ sheets_add_edited_owned(
 	}
 
 	/* The sheets it imports, then its own rules, which the engine owns from here. */
-	error = sheets_add_imports(page, engine, sheet, entry->location, 0, chain, 1, waits);
+	layered = 0;
+	error = css_engine_layers_begin(engine, sheet, chain, 1, 0, 0, &layered);
 	if (error == 0)
-		error = css_engine_add_owned(engine, sheet, chain, 1);
+		error = sheets_add_imports(page, engine, sheet, entry->location, 0, chain, 1, layered, waits);
+	if (error == 0)
+		error = css_engine_add_owned(engine, sheet, chain, 1, layered);
 	if (error != 0) {
+		css_engine_layers_drop(engine, layered);
 		css_sheet_destroy(sheet);
 		return error;
 	}
@@ -2609,7 +2626,7 @@ sheets_add_link_sheet(
 	}
 	if (use == BIND_SHEET_ORIGINAL) {
 		wb_units_release(&units);
-		return sheets_add_loaded(page, engine, entry, chain, 1, waits);
+		return sheets_add_loaded(page, engine, entry, chain, 1, 0, 0, waits);
 	}
 
 	/* A frame's edited sheet is its engine's own. */
@@ -2624,7 +2641,7 @@ sheets_add_link_sheet(
 	wb_units_release(&units);
 	if (error != 0)
 		return error;
-	return sheets_add_loaded(page, engine, edited, chain, 1, NULL);
+	return sheets_add_loaded(page, engine, edited, chain, 1, 0, 0, NULL);
 }
 
 /*
