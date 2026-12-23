@@ -22,8 +22,8 @@
  * them writes; the PIN and the PIN tokens live in one locked page.
  */
 
-#ifndef KEILAND_BACKEND_SECURITY_KEY_PRIVATE_H
-#define KEILAND_BACKEND_SECURITY_KEY_PRIVATE_H
+#ifndef KL_BACKEND_SECURITY_KEY_PRIVATE_H
+#define KL_BACKEND_SECURITY_KEY_PRIVATE_H
 
 #include "userland/desktop/wayland/backend/keiland-backend-security-key.h"
 #include "userland/desktop/wayland/backend/backend-private.h"

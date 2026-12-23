@@ -18,8 +18,8 @@
  * event loop's thread only, and none waits for a key.
  */
 
-#ifndef KEILAND_BACKEND_SECURITY_KEY_H
-#define KEILAND_BACKEND_SECURITY_KEY_H
+#ifndef KL_BACKEND_SECURITY_KEY_H
+#define KL_BACKEND_SECURITY_KEY_H
 
 #include <stddef.h>
 #include <stdint.h>
