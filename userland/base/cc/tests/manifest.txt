@@ -487,6 +487,7 @@ tests/unit/test_fe_decl.c
 tests/unit/test_fe_headers.c
 tests/unit/test_fe_init.c
 tests/unit/test_fe_init_c99.c
+tests/unit/test_fe_int128.c
 tests/unit/test_fe_irgen_expr.c
 tests/unit/test_fe_irgen_stmt.c
 tests/unit/test_fe_ms_abi.c

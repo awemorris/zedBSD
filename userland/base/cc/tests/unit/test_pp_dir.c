@@ -1837,6 +1837,24 @@ static const struct macro_expect common_macros[] = {
 };
 
 /*
+ * The size of __int128, defined by the targets that have the type (x86_64,
+ * arm64, riscv64).
+ */
+static const struct macro_expect int128_macros[] = {
+	{ "__SIZEOF_INT128__", "16" },
+	{ NULL, NULL }
+};
+
+/*
+ * The targets without __int128 leave its size undefined, ppc64 included
+ * though it is LP64.
+ */
+static const struct macro_expect no_int128_macros[] = {
+	{ "__SIZEOF_INT128__", "__SIZEOF_INT128__" },
+	{ NULL, NULL }
+};
+
+/*
  * The macros of the targets whose long and pointers are 64 bits wide.
  */
 static const struct macro_expect lp64_macros[] = {
@@ -2161,6 +2179,13 @@ test_new_target_predefines(void)
 		check_macro_table(lp64_targets[index], lp64_macros);
 	for (index = 0; index < 3; index++)
 		check_macro_table(ilp32_targets[index], ilp32_macros);
+
+	/* __int128 exists on the three 64-bit targets the compiler splits it for. */
+	for (index = 0; index < 3; index++)
+		check_macro_table(all_targets[index], int128_macros);
+	check_macro_table(&zc_target_x86_64_ld64, int128_macros);
+	for (index = 0; index < 4; index++)
+		check_macro_table(new_targets[index], no_int128_macros);
 
 	/* The byte order. */
 	for (index = 0; index < 3; index++)
