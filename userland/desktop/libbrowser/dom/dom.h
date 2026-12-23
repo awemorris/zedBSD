@@ -873,6 +873,8 @@ struct dom_document {
 	uint32_t svg_markup_generation;
 	/* Set, and never cleared, once an SVG foreignObject was made in the document, or nodes came from a document where one had (dom_adopt): without it no svg has the boxes of one. */
 	int svg_foreign_seen;
+	/* The document's designMode: the whole of it is edited, but what a contenteditable takes out. */
+	int design_mode;
 	/* Set, and never cleared, once an element of the document got a form attribute, or came with one from another document (dom_adopt): without it no control names its form by an id. */
 	int form_named_seen;
 	/* Set, and never cleared, once an element of the document got a shadow root, or nodes came from a document where one had (dom_adopt). */
@@ -1316,8 +1318,12 @@ int dom_form_reset(struct dom_element *form);
 void dom_control_set_user_validity(struct dom_element *element, int value);
 void dom_form_set_user_validity(struct dom_element *form);
 
+/* Whether an iframe's scrolling attribute keeps the person from scrolling its document (form.c). */
+int dom_iframe_still(const struct dom_element *element);
+
 /* Editing hosts, disabling and :read-write (form.c). */
 int dom_element_editable(const struct dom_element *element);
+int dom_element_edited(const struct dom_element *element);
 int dom_element_editing_host(const struct dom_element *element);
 struct dom_element *dom_editing_host_of(const struct dom_element *element);
 int dom_element_disabled(const struct dom_element *element);

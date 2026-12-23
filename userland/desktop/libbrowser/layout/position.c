@@ -151,6 +151,7 @@ static int position_place(struct layout_tree *tree, struct layout_box *box, cons
 static int position_place_once(struct layout_tree *tree, struct layout_box *box, const struct position_block *containing);
 static int position_height_limit(const struct css_length *limit, layout_unit area_height, layout_unit frame, layout_unit *bound);
 static void position_content_width(struct css_length *length, layout_unit area_width, layout_unit frame);
+static void position_parent_area(struct layout_box *box);
 static int position_place_fallbacks(struct layout_tree *tree, struct layout_box *box, const struct position_block *containing);
 static int position_restore(struct layout_tree *tree, struct layout_box *box, const struct layout_box *saved);
 static int position_fits(const struct layout_box *box, const struct position_block *containing);
@@ -1802,6 +1803,7 @@ position_top_static(
 	box->static_x_safe = 0;
 	box->static_y_safe = 0;
 	box->static_grid_area = 0;
+	box->static_fills_parent = 0;
 	box->static_fills_cb = 0;
 	box->cb_set = 0;
 	box->area_from_anchor = 0;
@@ -2247,6 +2249,31 @@ position_content_width(
 	length->offset = 0;
 }
 
+/* Gives a box whose static position fills its parent's content box the area from there to the far edges (a fieldset's legend takes the room before it). */
+static void
+position_parent_area(
+	struct layout_box *box)
+{
+	const struct layout_box *parent;
+	layout_unit left;
+	layout_unit top;
+
+	/* The parent's content box, placed already. */
+	parent = box->parent;
+	left = parent->x + parent->border[CSS_LEFT] + parent->padding[CSS_LEFT];
+	top = parent->y + parent->border[CSS_TOP] + parent->padding[CSS_TOP];
+
+	/* The static position names the area's left or right edge, and its top. */
+	box->static_x_area_width = left + parent->width - box->static_x;
+	if (box->static_x_from_right)
+		box->static_x_area_width = box->static_x - left;
+	if (box->static_x_area_width < 0)
+		box->static_x_area_width = 0;
+	box->static_y_area_height = top + parent->height - box->static_y;
+	if (box->static_y_area_height < 0)
+		box->static_y_area_height = 0;
+}
+
 /* Lays out and places one box out of the flow in its containing block. */
 static int
 position_place_once(
@@ -2312,6 +2339,16 @@ position_place_once(
 	box->area_inset_y = 0;
 	box->area_overflow = 0;
 	box->area_scrolls = position_in_scroller(box);
+
+	/*
+	 * A child of a grid or a flex container stands where a sole item would,
+	 * in the container's content box.  The container laid its children out
+	 * before a minimum, a maximum, an aspect ratio or its own container gave
+	 * it its final size, which it has now.
+	 * https://drafts.csswg.org/css-flexbox-1/#abspos-items
+	 */
+	if (box->static_fills_parent && box->parent != NULL)
+		position_parent_area(box);
 
 	/* Insets and sizes with anchor functions are finished against the containing block. */
 	if (layout_anchor_wanted(box)) {

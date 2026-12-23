@@ -2351,6 +2351,74 @@ page_viewport_user_axes(
 	*user_y = from->style->overflow_y != CSS_OVERFLOW_HIDDEN && from->style->overflow_y != CSS_OVERFLOW_CLIP;
 }
 
+/*
+ * Moves the scroll of the page's own document by a distance (device pixels, down and right positive) as the person
+ * does, inside the document, on the axes its overflow lets the person scroll; for a page no view keeps the scroll of.
+ * Its scroll event is due.  Returns whether it moved.
+ */
+int
+page_scroll_own(
+	struct page *page,
+	double delta_x,
+	double delta_y)
+{
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
+	double x;
+	double y;
+	int user_x;
+	int user_y;
+	int laid_out;
+
+	/* The document's range, as it is laid out now. */
+	laid_out = page_layout_current(page);
+	if (!laid_out)
+		return 0;
+	page_scroll_limits(&page->layout, page->viewport_width, page->viewport_height, &low_x, &high_x, &low_y, &high_y);
+	page_viewport_user_axes(&page->layout, &user_x, &user_y);
+
+	/* The place, on each axis the person may scroll. */
+	x = page->scroll_x;
+	y = page->scroll_y;
+	if (user_x) {
+		x += delta_x;
+		page_scroll_clamp(&x, low_x, high_x);
+	}
+	if (user_y) {
+		y += delta_y;
+		page_scroll_clamp(&y, low_y, high_y);
+	}
+	if (x == page->scroll_x && y == page->scroll_y)
+		return 0;
+
+	/* The page is there now. */
+	page_set_scroll(page, x, y, 1);
+	return 1;
+}
+
+/* Keeps the scroll of the page's own document inside the document as it is laid out now, for a page no view keeps the scroll of. */
+void
+page_scroll_keep(
+	struct page *page)
+{
+	double low_x;
+	double high_x;
+	double low_y;
+	double high_y;
+	double x;
+	double y;
+
+	page_scroll_limits(&page->layout, page->viewport_width, page->viewport_height, &low_x, &high_x, &low_y, &high_y);
+	x = page->scroll_x;
+	y = page->scroll_y;
+	page_scroll_clamp(&x, low_x, high_x);
+	page_scroll_clamp(&y, low_y, high_y);
+	if (x != page->scroll_x || y != page->scroll_y)
+		page_set_scroll(page, x, y, 0);
+}
+
 /* Tells whether an axis's overflow lets the person scroll it (auto or scroll; visible counts as auto when the other axis is not visible or clip). */
 static int
 geometry_user_axis(

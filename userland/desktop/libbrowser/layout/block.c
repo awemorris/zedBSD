@@ -542,7 +542,9 @@ layout_center_button(
 		box->lines[index].y += shift;
 	for (child = box->first_child; child != NULL; child = child->next) {
 		if (child->out_of_flow) {
-			child->static_y += shift;
+			/* One a grid or a flex container aligns in the button's whole box has its place there already. */
+			if (!child->static_fills_parent && !child->static_fills_cb)
+				child->static_y += shift;
 			continue;
 		}
 		child->y += shift;

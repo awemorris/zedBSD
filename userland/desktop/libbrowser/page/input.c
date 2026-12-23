@@ -48,6 +48,12 @@
 #define INPUT_SCROLL_SHOWN_MIN	28
 #define INPUT_SCROLL_SHOWN_COLOR	0x6E303030U
 
+/* How far a key scrolls, in pixels: a line, what a page keeps of what was shown and the least of the size shown it moves by, and an end (further than any document is long). */
+#define INPUT_SCROLL_LINE	40.0
+#define INPUT_SCROLL_OVERLAP	40.0
+#define INPUT_SCROLL_PAGE_LEAST	0.875
+#define INPUT_SCROLL_END	10000000.0
+
 /* What an element's tabindex says of it: no tabindex (or one that is not a number), or a number. */
 #define INPUT_TABINDEX_NONE	0
 #define INPUT_TABINDEX_SET	1
@@ -71,6 +77,23 @@ struct input_stop {
 #define INPUT_STOP_SCOPE	0x2U
 #define INPUT_DEPTH_SCOPES	128
 #define INPUT_SCOPE_ROOM	16U
+
+/* The keys that scroll, by the DOM's names (Space is told apart by Shift and by what is focused). */
+struct input_scroll_key {
+	const char *name;
+	int step;
+};
+
+static const struct input_scroll_key input_scroll_keys[] = {
+	{ "ArrowUp", PAGE_SCROLL_LINE_UP },
+	{ "ArrowDown", PAGE_SCROLL_LINE_DOWN },
+	{ "ArrowLeft", PAGE_SCROLL_LINE_LEFT },
+	{ "ArrowRight", PAGE_SCROLL_LINE_RIGHT },
+	{ "PageUp", PAGE_SCROLL_PAGE_UP },
+	{ "PageDown", PAGE_SCROLL_PAGE_DOWN },
+	{ "Home", PAGE_SCROLL_TOP },
+	{ "End", PAGE_SCROLL_BOTTOM }
+};
 
 static struct dom_node *input_key_target(struct page *page);
 static struct dom_element *input_focused(struct page *page);
@@ -454,12 +477,20 @@ input_focus_node(
 	int depth;
 	int focusable;
 	int editing;
+	int fixed;
 	int error;
 
 	/* The node's document (the iframe's when it is in one, the page's own when there is no node). */
 	document = page->document;
 	if (node != NULL)
 		document = node->document;
+
+	/* Whether the press is on something that is not edited (its element decides). */
+	fixed = 0;
+	if (node != NULL && node->type == DOM_ELEMENT)
+		fixed = !dom_element_edited((const struct dom_element *)node);
+	else if (node != NULL && node->parent != NULL && node->parent->type == DOM_ELEMENT)
+		fixed = !dom_element_edited((const struct dom_element *)node->parent);
 
 	/* Then its ancestors in that document. */
 	delegated = 0;
@@ -503,6 +534,7 @@ input_focus_node(
 	error = input_set_focus_in(page, document, (struct dom_element *)node, 0);
 	if (error != 0)
 		return error;
+	page->press_fixed = fixed;
 
 	/* Whether the focus is where the person pressed, as far as origins tell apart. */
 	document = input_focus_document(page);
@@ -2414,6 +2446,147 @@ input_scroll_shown_touch(
 }
 
 /*
+ * Tells whether a key edits what has the keys (contenteditable, or a document
+ * in designMode), so that it does not scroll: not where the person pressed
+ * something in it that is not edited, and not Page Up or Page Down, which
+ * scroll where the caret has no page to go by.
+ */
+int
+page_key_edits(
+	struct page *page,
+	const char *key,
+	int shift)
+{
+	struct dom_node *target;
+
+	/* A page up or down, but for the selection. */
+	if (!shift && (strcmp(key, "PageUp") == 0 || strcmp(key, "PageDown") == 0))
+		return 0;
+
+	/* What has the keys: the focused element, or the body. */
+	target = input_key_target(page);
+	if (target == NULL || page->press_fixed)
+		return 0;
+	return dom_element_edited((const struct dom_element *)target);
+}
+
+/* Names what a key scrolls by, nothing where the keys edit; Space goes up with Shift, and presses a focused button instead. */
+int
+page_scroll_key_step(
+	struct page *page,
+	const char *key,
+	int shift)
+{
+	size_t index;
+	int differs;
+	int step;
+
+	/* The keys are the editing's. */
+	step = PAGE_SCROLL_NONE;
+	if (page_key_edits(page, key, shift))
+		return step;
+
+	/* The table's names. */
+	for (index = 0; index < sizeof(input_scroll_keys) / sizeof(input_scroll_keys[0]); index++) {
+		differs = strcmp(key, input_scroll_keys[index].name);
+		if (differs == 0) {
+			step = input_scroll_keys[index].step;
+			break;
+		}
+	}
+
+	/* Space. */
+	differs = strcmp(key, " ");
+	if (differs == 0 && !page_focus_pressable(page)) {
+		step = PAGE_SCROLL_PAGE_DOWN;
+		if (shift)
+			step = PAGE_SCROLL_PAGE_UP;
+	}
+
+	/* What the key scrolls by. */
+	return step;
+}
+
+/* Finds how far a key's step goes in a scroller of a height, in pixels (down and right positive). */
+void
+page_scroll_step_distance(
+	int step,
+	double height,
+	double *delta_x,
+	double *delta_y)
+{
+	double whole;
+
+	/* A page keeps a little of what was shown in view, and most of it moves in a low scroller too. */
+	whole = height - INPUT_SCROLL_OVERLAP;
+	if (whole < height * INPUT_SCROLL_PAGE_LEAST)
+		whole = height * INPUT_SCROLL_PAGE_LEAST;
+	if (whole < 1.0)
+		whole = 1.0;
+
+	/* The step's distance. */
+	*delta_x = 0.0;
+	*delta_y = 0.0;
+	switch (step) {
+	case PAGE_SCROLL_LINE_UP:
+		*delta_y = -INPUT_SCROLL_LINE;
+		break;
+	case PAGE_SCROLL_LINE_DOWN:
+		*delta_y = INPUT_SCROLL_LINE;
+		break;
+	case PAGE_SCROLL_LINE_LEFT:
+		*delta_x = -INPUT_SCROLL_LINE;
+		break;
+	case PAGE_SCROLL_LINE_RIGHT:
+		*delta_x = INPUT_SCROLL_LINE;
+		break;
+	case PAGE_SCROLL_PAGE_UP:
+		*delta_y = -whole;
+		break;
+	case PAGE_SCROLL_PAGE_DOWN:
+		*delta_y = whole;
+		break;
+	case PAGE_SCROLL_TOP:
+		*delta_y = -INPUT_SCROLL_END;
+		break;
+	case PAGE_SCROLL_BOTTOM:
+		*delta_y = INPUT_SCROLL_END;
+		break;
+	default:
+		break;
+	}
+}
+
+/* Scrolls the innermost scroller around a node (NULL: what has the keys) that can move by a key's step; returns whether one moved. */
+int
+page_scroll_step(
+	struct page *page,
+	struct dom_node *node,
+	int step)
+{
+	struct page_scroll_state state;
+	struct dom_node *scroller;
+	double delta_x;
+	double delta_y;
+	int moved;
+
+	/* What has the keys: the focused element, or the body. */
+	if (node == NULL)
+		node = input_key_target(page);
+	if (node == NULL)
+		return 0;
+
+	/* The scroller that can move that way, then the step in the size it shows. */
+	page_scroll_step_distance(step, 0.0, &delta_x, &delta_y);
+	scroller = page_scroll_find(page, node, delta_x, delta_y, &state);
+	if (scroller == NULL)
+		return 0;
+	page_scroll_step_distance(step, state.height, &delta_x, &delta_y);
+	moved = page_scroll_move(page, scroller, delta_x, delta_y, NULL);
+	return moved;
+}
+
+/*
  * Notes the scroller the person moved: its place is shown over it for a
  * while from now, and the one shown before stops showing it.
  */
@@ -3123,6 +3296,9 @@ input_set_focus_as(
 		/* The focus stays where it was. */
 		return 0;
 	}
+
+	/* The last press was elsewhere. */
+	page->press_fixed = 0;
 
 	/* In a frame of another agent, the frame takes the focus first (its window hears of it), unless it has it. */
 	if (page->focus_claim != NULL && (element != NULL || document != old_document)) {
