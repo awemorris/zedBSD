@@ -105,6 +105,7 @@ static int input_equal_folded(const struct vm_string *string, const char *ascii)
 static int input_picker(const struct dom_element *element);
 static int input_has_token(const struct vm_string *string, const char *token);
 static int input_shown_document(struct page *page, const struct dom_document *document, const struct dom_element *element);
+static int input_auto_skipped(const struct layout_tree *tree, const struct dom_node *node);
 static int input_rendered(const struct layout_tree *tree, const struct dom_node *node);
 static struct dom_node *input_next(const struct dom_node *node, const struct dom_node *root);
 static int input_link_of(struct page *page, const struct dom_node *node, struct wb_buffer *href, int *found);
@@ -2870,6 +2871,10 @@ input_set_focus_in(
 			return 0;
 	}
 
+	/* The content the element is in is shown, if it was skipped. */
+	if (element != NULL)
+		page_auto_reveal(page, &element->node);
+
 	/* The document has the focus now (its body gets the keys while no element of it does). */
 	if (document != old_document) {
 		page->focus_document = document == page->document ? NULL : document;
@@ -3431,7 +3436,7 @@ input_rendered(
 	/* Its first box (the search ends there). */
 	box = layout_box_of(tree, drawn);
 	if (box == NULL)
-		return 0;
+		return tree->auto_first != NULL && input_auto_skipped(tree, drawn);
 
 	/* visibility: hidden (or collapse) draws a box that cannot be focused. */
 	if (box->style->visibility != 0)
@@ -3439,6 +3444,23 @@ input_rendered(
 
 	/* The element is drawn. */
 	return 1;
+}
+
+/* Tells whether a node without a box is in the content an element with content-visibility auto skips now: it can have the focus, which shows it. */
+static int
+input_auto_skipped(
+	const struct layout_tree *tree,
+	const struct dom_node *node)
+{
+	const struct layout_box *box;
+	const struct dom_node *walk;
+
+	for (walk = dom_flat_parent(node); walk != NULL; walk = dom_flat_parent(walk)) {
+		box = layout_box_of(tree, walk);
+		if (box != NULL)
+			return box->auto_skipped;
+	}
+	return 0;
 }
 
 /*

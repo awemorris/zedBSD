@@ -7678,6 +7678,8 @@ view_update_page(
 
 	/* The layout at the view's size. */
 	error = page_layout(view->page, (int)view->width, (int)view->height);
+	if (error == 0 && page_auto_judge(view->page, 1))
+		error = page_layout(view->page, (int)view->width, (int)view->height);
 	if (error != 0)
 		return error;
 

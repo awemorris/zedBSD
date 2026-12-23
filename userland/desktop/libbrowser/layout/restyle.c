@@ -174,7 +174,7 @@ restyle_element(
 
 	/* An element without boxes for its children but a list box (display: contents lets the root keep its own box, as box_build_element does). */
 	contents = style->display == CSS_DISPLAY_CONTENTS && depth > 0;
-	if (layout_element_restyle_childless(element, contents)) {
+	if (layout_element_restyle_childless(element, contents) || layout_element_skips(element, style, parent_style)) {
 		restyle_leave(walk, element, below);
 		return 0;
 	}

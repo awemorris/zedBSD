@@ -1597,6 +1597,7 @@ page_layout_run(
 	size_t old_iframes;
 	uint32_t old_transition;
 	uint32_t old_visits;
+	const struct layout_auto *listed;
 	struct page_paint_patch patch;
 	int patched;
 	int gated;
@@ -1607,6 +1608,7 @@ page_layout_run(
 
 	/* No layout is the last one again until the gate says so. */
 	page->layout_gated = 0;
+	page->document->auto_judged = 1;
 	if (page->motions != NULL)
 		css_motions_layout_begin(page->motions);
 
@@ -1718,6 +1720,7 @@ page_layout_run(
 
 		/* What the layout was made with is what it was before. */
 		page->laid_out_images = page->images_generation;
+		page->laid_out_auto = page->auto_generation;
 		page->laid_out_gathered = page->gathered;
 		page->laid_out_generation = page_generation(page);
 		page->laid_out_frames = frames;
@@ -1847,6 +1850,12 @@ page_layout_run(
 	page->laid_out_transition_frame = page->transition_frame;
 	page->laid_out_visits = page->visits_generation;
 	page->layout_serial++;
+
+	/* The elements with content-visibility auto it has: a scroll and a layout ask for an update that judges them. */
+	page->auto_count = 0;
+	for (listed = page->layout.auto_first; listed != NULL; listed = listed->next)
+		page->auto_count++;
+	page_publish_waiting(page);
 
 	/* A new layout moves what an observer watches, in this window and in the frames below it (a failure for memory only loses this evaluation). */
 	page_observers_note(page, NULL, PAGE_OBSERVERS_LAYOUT);
@@ -2093,6 +2102,7 @@ page_layout_work(
 	previous = page_layout_previous(page);
 	page->laid_out_images = page->images_generation;
 	page->laid_out_images_whole = page->images_whole_generation;
+	page->laid_out_auto = page->auto_generation;
 	page->laid_out_gathered = page->gathered;
 	css_engine_set_container_lookup(page->css, page_container_size, page);
 	css_engine_container_lookups_clear(page->css);

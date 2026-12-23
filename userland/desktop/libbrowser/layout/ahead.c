@@ -2446,7 +2446,6 @@ ahead_children_wanted(
 {
 	struct layout_kind kind;
 	int open;
-	int item;
 	int imaged_kind;
 	int contents;
 	int childless;
@@ -2458,7 +2457,7 @@ ahead_children_wanted(
 	/* The restyle walk goes below everything but what has no boxes for its children (a list box's options it does). */
 	if (ahead->pass == LAYOUT_AHEAD_RESTYLE) {
 		contents = given->display == CSS_DISPLAY_CONTENTS;
-		childless = layout_element_restyle_childless(element, contents);
+		childless = layout_element_restyle_childless(element, contents) || layout_element_skips(element, given, parent_style);
 		return childless ? AHEAD_BELOW_NONE : AHEAD_BELOW_ALL;
 	}
 
@@ -2485,9 +2484,7 @@ ahead_children_wanted(
 		return AHEAD_BELOW_ALL;
 
 	/* The content of a box with content-visibility hidden is skipped; an item of a flex or grid container is a block (one whose parent is display: contents is not told, and has its children's styles computed for nothing). */
-	item = !kind.out_of_flow && (parent_style->display == CSS_DISPLAY_FLEX || parent_style->display == CSS_DISPLAY_INLINE_FLEX ||
-	    parent_style->display == CSS_DISPLAY_GRID || parent_style->display == CSS_DISPLAY_INLINE_GRID);
-	if (layout_skips_content(kind.kind, given, item))
+	if (layout_element_skips(element, given, parent_style))
 		return AHEAD_BELOW_NONE;
 
 	/*

@@ -5781,6 +5781,10 @@ script_needs_layout(
 	if (page->laid_out_images != page->images_generation)
 		return 1;
 
+	/* Elements with content-visibility auto whose content is shown or skipped now. */
+	if (page->laid_out_auto != page->auto_generation)
+		return 1;
+
 	/* Style sheets that arrived since the styling, once no other is on its way (the page is styled again once for them all). */
 	if (page->styled_sheets != page->sheets_generation) {
 		pending = page_sheets_pending(page);

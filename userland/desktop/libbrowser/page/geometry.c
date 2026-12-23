@@ -25,6 +25,7 @@
  */
 
 #include "page/page.h"
+#include "bind/internal.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -1308,6 +1309,15 @@ page_rendering(
 	if (page->laid_out && page->layout.try_pending)
 		dom_note_change(&page->document->node, DOM_CHANGE_DOCUMENT, NULL, NULL);
 	geometry_layout_whole(page);
+
+	/* What came near the viewport or went far with content-visibility auto is shown or skipped, and laid out so; where that moved things to is judged in the next update. */
+	page_auto_remember(page);
+	if (page_auto_judge(page, 0)) {
+		geometry_layout_whole(page);
+		page_auto_remember(page);
+		if (page->window != NULL)
+			(void)bind_rendering_request(page->window);
+	}
 	page->rendering = 0;
 
 	/*
@@ -3414,7 +3424,7 @@ geometry_skipped(
 		above = geometry_first_box(page, walk);
 		if (above == NULL)
 			continue;
-		if (above->style != NULL && above->style->content_visibility == 2) {
+		if (above->style != NULL && layout_box_skips(above)) {
 			*holder = above;
 			return 1;
 		}
@@ -3500,6 +3510,156 @@ geometry_unskipped_tree(
 	page->unskipped_width = width;
 	page->unskipped_height = height;
 	return page->unskipped_on ? &page->unskipped_tree : NULL;
+}
+
+/* The part of the viewport's size around it that content-visibility auto counts as near, on each side. */
+#define GEOMETRY_AUTO_MARGIN 1.5
+
+/* Marks an element with content-visibility auto whose content is to be shown or skipped otherwise than the layout has it. */
+static void
+geometry_auto_set(
+	struct page *page,
+	struct dom_element *element,
+	unsigned state)
+{
+	int shown;
+
+	/* From not judged to skipped changes nothing of the layout. */
+	shown = element->auto_state == DOM_AUTO_SHOWN;
+	element->auto_state = (uint8_t)state;
+	if (shown == (state == DOM_AUTO_SHOWN))
+		return;
+
+	/* Its box is made again; the styles below it that went stale while it was skipped are made current first. */
+	dom_note_change(&element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+	if (state == DOM_AUTO_SHOWN)
+		dom_changes_mark_restyle_tree(&element->node);
+	page->auto_generation++;
+}
+
+/* Tells whether an element is, or has in it (in the flat tree), the focused element. */
+static int
+geometry_auto_held(
+	struct page *page,
+	const struct dom_element *element)
+{
+	const struct dom_node *walk;
+
+	for (walk = page->focused != NULL ? &page->focused->node : NULL; walk != NULL; walk = dom_flat_parent(walk)) {
+		if (walk == &element->node)
+			return 1;
+	}
+	return 0;
+}
+
+/*
+ * Judges which elements with content-visibility auto are near the viewport (css-contain-2, "relevant to the user"), in the
+ * layout as it is; new_only leaves the ones judged before as they are.  Returns 1 when the page is to be laid out again.
+ */
+int
+page_auto_judge(
+	struct page *page,
+	int new_only)
+{
+	const struct layout_auto *listed;
+	struct bind_intersection *items;
+	struct bind_margins margins;
+	struct dom_element *element;
+	double root_rect[4];
+	uint32_t before;
+	size_t count;
+	size_t index;
+	unsigned state;
+	int given;
+
+	/* The elements of the layout, once it is current. */
+	if (!page->laid_out || !geometry_layout(page))
+		return 0;
+	count = 0;
+	for (listed = page->layout.auto_first; listed != NULL; listed = listed->next)
+		count++;
+	if (count == 0)
+		return 0;
+	items = calloc(count, sizeof(*items));
+	if (items == NULL)
+		return 0;
+	count = 0;
+	for (listed = page->layout.auto_first; listed != NULL; listed = listed->next) {
+		element = (struct dom_element *)listed->box->node;
+		if (!new_only || element->auto_state == DOM_AUTO_NEW)
+			items[count++].target = &element->node;
+	}
+
+	/* How they meet the viewport grown on every side, and a scroll container grown by as much. */
+	memset(&margins, 0, sizeof(margins));
+	margins.value[0] = GEOMETRY_AUTO_MARGIN * page->viewport_height / geometry_page_zoom(page);
+	margins.value[1] = GEOMETRY_AUTO_MARGIN * page->viewport_width / geometry_page_zoom(page);
+	margins.value[2] = margins.value[0];
+	margins.value[3] = margins.value[1];
+	given = 0;
+	if (count != 0 && page_intersections(page, page->document, NULL, &margins, &margins, root_rect, &given, items, count) != 0)
+		count = 0;
+
+	/* The ones that changed. */
+	before = page->auto_generation;
+	for (index = 0; index < count; index++) {
+		element = (struct dom_element *)items[index].target;
+		state = DOM_AUTO_SKIPPED;
+		if ((items[index].found && items[index].intersects) || geometry_auto_held(page, element))
+			state = DOM_AUTO_SHOWN;
+		if (state != element->auto_state)
+			geometry_auto_set(page, element, state);
+	}
+	free(items);
+	return page->auto_generation != before;
+}
+
+/* Keeps the size each element with content-visibility auto has with its content laid out: the size it has when the content is skipped. */
+void
+page_auto_remember(
+	struct page *page)
+{
+	const struct layout_auto *listed;
+	const struct layout_box *box;
+	struct dom_element *element;
+
+	if (!page->laid_out)
+		return;
+	for (listed = page->layout.auto_first; listed != NULL; listed = listed->next) {
+		box = listed->box;
+		if ((layout_containment(box) & 1U) != 0 || box->physical_style != NULL || !(box->style->zoom_eff > 0.0f))
+			continue;
+		element = (struct dom_element *)box->node;
+		element->auto_size[0] = layout_to_px(box->width) / box->style->zoom_eff;
+		element->auto_size[1] = layout_to_px(box->height) / box->style->zoom_eff;
+		element->auto_sized = 3;
+	}
+}
+
+/* Has the content a node is in shown where content-visibility auto skips it (the focus goes there). */
+void
+page_auto_reveal(
+	struct page *page,
+	struct dom_node *node)
+{
+	const struct layout_box *box;
+	struct dom_node *walk;
+
+	if (page->auto_count == 0 || !page->laid_out || node->document != page->document)
+		return;
+	for (walk = node; walk != NULL; walk = dom_flat_parent(walk)) {
+		if (walk->type != DOM_ELEMENT)
+			continue;
+		box = geometry_first_box(page, walk);
+		if (box != NULL) {
+			if (box->auto_skipped)
+				geometry_auto_set(page, (struct dom_element *)walk, DOM_AUTO_SHOWN);
+			return;
+		}
+
+		/* One inside, if it is one with content-visibility auto, is shown at once when its box is made. */
+		((struct dom_element *)walk)->auto_state = DOM_AUTO_SHOWN;
+	}
 }
 
 /* Tells whether a node of the page's own document has a box in the layout, by the box index. */

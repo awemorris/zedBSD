@@ -619,6 +619,10 @@ struct page {
 	struct wb_vector *session_areas;
 	uint32_t images_generation;
 	uint32_t laid_out_images;
+	/* How many times an element with content-visibility auto was judged otherwise, the count the layout was made with, and how many such elements the layout has. */
+	uint32_t auto_generation;
+	uint32_t laid_out_auto;
+	size_t auto_count;
 	/* The images that came that any box may show (not only the boxes of the <img> elements watched for them, which are marked), and the count the layout was made with. */
 	uint32_t images_whole_generation;
 	uint32_t laid_out_images_whole;
@@ -1345,6 +1349,10 @@ void page_frames_note(void *context, struct bind_window *window, int what);
 /* Tells whether an animation frame of a window below the page's waits for a present. */
 int page_frames_waiting(struct page *page);
 /* Tells whether a node of the page's own document has a box in the layout, by the box index (the layout must be current). */
+int page_auto_judge(struct page *page, int new_only);
+void page_auto_remember(struct page *page);
+void page_auto_reveal(struct page *page, struct dom_node *node);
+void page_publish_waiting(struct page *page);
 int page_node_has_box(struct page *page, const struct dom_node *node);
 /* Tells whether an element of the page whose animation only turns may be in sight (0: hidden, or far out of the view; a css_motions_mark test). */
 int page_turn_seen(void *context, const struct dom_element *element);

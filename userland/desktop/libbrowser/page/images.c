@@ -352,13 +352,11 @@ static int images_job_queue(struct page_image *image, const unsigned char *copy,
 static unsigned images_limit_get(void);
 static int images_tier_of(const struct page *page, const struct page_image *image);
 static int images_item_tier(const struct page *page, layout_unit top, layout_unit bottom, int pinned);
-static void images_publish_waiting(struct page *page);
 static int images_svg_wait_draw(struct page *page, struct page_image *image, struct page_image_variant *variant);
 static int images_visible_busy(const struct page *page);
 static void images_classify(struct page *page);
 static void images_urge(struct page *page, int every);
 static int images_urge_places(struct page *page);
-static void images_publish_waiting(struct page *page);
 static int images_hold(struct page_image *image, const unsigned char *bytes, size_t length, int *near, size_t *near_bytes);
 static void images_release(struct page *page, struct page_image *image, int near);
 static void images_release_all(struct page *page);
@@ -521,7 +519,7 @@ page_load_images(
 	}
 
 	/* The images that wait to come near the viewport. */
-	images_publish_waiting(page);
+	page_publish_waiting(page);
 
 	/* The base the elements were loaded against, kept for the next layout. */
 	page->images_list_valid = 0;
@@ -2429,7 +2427,7 @@ images_free(
 	if (image->held != NULL) {
 		free(image->held);
 		image->page->images_held--;
-		images_publish_waiting(image->page);
+		page_publish_waiting(image->page);
 	}
 	if (image->svg_root != NULL)
 		vm_heap_remove_root(image->page->heap, &image->svg_root);
@@ -4381,7 +4379,7 @@ page_images_lazy_check(
 	free(items);
 
 	/* What still waits. */
-	images_publish_waiting(page);
+	page_publish_waiting(page);
 }
 
 /* Finds the table's image an <img> element shows, or NULL. */
@@ -5313,12 +5311,12 @@ images_visible_busy(
 }
 
 /* Tells the window how many images wait to come near the viewport, to load or to be decoded (a scroll then asks for a rendering update). */
-static void
-images_publish_waiting(
+void
+page_publish_waiting(
 	struct page *page)
 {
 	if (page->window != NULL)
-		bind_window_set_lazy_pending(page->window, page->images_lazy_pending + page->images_held + (page->images_svg_waiting ? 1U : 0U));
+		bind_window_set_lazy_pending(page->window, page->images_lazy_pending + page->images_held + (page->images_svg_waiting ? 1U : 0U) + page->auto_count);
 }
 
 /*
@@ -5373,7 +5371,7 @@ images_hold(
 	image->held = copy;
 	image->held_length = length;
 	page->images_held++;
-	images_publish_waiting(page);
+	page_publish_waiting(page);
 	return 1;
 }
 
@@ -5442,7 +5440,7 @@ images_release_all(
 		if (image->held != NULL)
 			images_release(page, image, 0);
 	}
-	images_publish_waiting(page);
+	page_publish_waiting(page);
 }
 
 /* Takes a picture's job back from the queue when no thread has it, its body held again (a picture whose size is known only). Reports whether it did. */
@@ -5725,7 +5723,7 @@ images_classify(
 
 	page->images_tier_scroll = page->scroll_y;
 	page->images_tiers_dirty = 0;
-	images_publish_waiting(page);
+	page_publish_waiting(page);
 }
 
 /* Draws a waiting drawing of an inline svg (the base's when variant is NULL) in its bitmap: 1 when it took pixels. */
@@ -5810,7 +5808,7 @@ images_svg_draw_due(
 	}
 	page->images_svg_waiting = waiting;
 	page->images_svg_scroll = page->scroll_y;
-	images_publish_waiting(page);
+	page_publish_waiting(page);
 	return drawn;
 }
 
