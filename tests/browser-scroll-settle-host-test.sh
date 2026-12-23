@@ -80,6 +80,17 @@ go('rows', '', '<div style="position:absolute;left:0;top:0;height:4000px">' +
     '<div style="position:absolute;left:0;top:0;width:50px;height:20px"></div></div>', 0, 0, sized);
 go('no-rows', '', '<div style="position:absolute;left:0;top:0;height:4000px"></div>', 0, 0, sized);
 
+// A box out of the flow counts as a child of its containing block: a clip between them does not cut it, and one the
+// scroller holds is cut at the start sides on its own.
+go('dropdown', '', '<div style="overflow:hidden;height:20px">' +
+    '<div style="position:absolute;top:50px;width:60px;height:300px"></div></div>', 0, 0, sized);
+go('menu', '', '<div style="position:relative;height:20px"><div style="height:20px;overflow:hidden">' +
+    '<div style="position:absolute;top:100%;width:60px;height:300px"></div></div></div>', 0, 0, sized);
+go('hidden-off-left', '', '<div style="height:20px;overflow:hidden"><div style="height:2000px"></div>' +
+    '<div style="position:absolute;left:-9999px;width:50px;height:20px"></div></div>', 0, 0, sized);
+go('open-off-left', '', '<div style="height:20px"><div style="height:20px"></div>' +
+    '<div style="position:absolute;left:-9999px;top:2000px;width:50px;height:20px"></div></div>', 0, 0, sized);
+
 // A textarea scrolls the lines of its value, which are no boxes: its place is not taken away.
 var area = document.createElement('textarea');
 area.style.cssText = 'width:100px;height:60px;border:0;padding:0;line-height:20px;font-size:16px;resize:none';
@@ -272,6 +283,10 @@ EL off-left 0,0 of 128x120
 EL no-size 0,0 of 100x100
 EL rows 0,0 of 100x4000
 EL no-rows 0,0 of 100x100
+EL dropdown 0,0 of 100x350
+EL menu 0,0 of 100x320
+EL hidden-off-left 0,0 of 100x100
+EL open-off-left 0,0 of 100x100
 EL textarea 500
 EL events 200,700 scroll 1 scrollend 1
 PAGE at the end scroll 1
