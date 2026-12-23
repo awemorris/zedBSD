@@ -3931,8 +3931,9 @@ browser_view_text_session(
 }
 
 /*
- * Tells whether the focused element takes an input method's text: a text
- * field or a textarea that takes typing (a password field does not).
+ * Tells whether the focused element takes an input method's text: 1 for a
+ * text field or a textarea that takes typing, BROWSER_TEXT_TARGET_SECRET
+ * for a password field (it takes committed text and no composing), else 0.
  * caret gets the caret's rectangle in the view's pixels as the last
  * drawing placed it (x, y, width, height; zero before the control is
  * drawn).
@@ -3944,6 +3945,7 @@ browser_view_text_target(
 {
 	struct layout_tree *tree;
 	struct dom_element *element;
+	struct dom_element *composes;
 	struct dom_control *control;
 	layout_unit frame_top;
 	layout_unit left;
@@ -3967,8 +3969,8 @@ browser_view_text_target(
 	if (view->page == NULL)
 		return 0;
 
-	/* The control an input method composes in, if the focus is in one. */
-	element = page_compose_element(view->page);
+	/* The control that takes an input method's text, if the focus is in one. */
+	element = page_text_element(view->page);
 	if (element == NULL)
 		return 0;
 
@@ -3981,6 +3983,11 @@ browser_view_text_target(
 		caret[2] = 1.0f;
 		caret[3] = layout_to_px(control->caret_height);
 	}
+
+	/* A field nothing is composed in is a secret one. */
+	composes = page_compose_element(view->page);
+	if (composes != element)
+		return BROWSER_TEXT_TARGET_SECRET;
 
 	/* The focus takes an input method's text. */
 	return 1;
@@ -7195,8 +7202,8 @@ view_document_arrived(
 	view->pending = NULL;
 	error = page_net_result(request, &bytes, &length, &url);
 
-	/* A body parsed as it came that could not be decoded further shows what came of it, as other browsers do. */
-	if (error == EILSEQ && view->parsing != NULL) {
+	/* A body parsed as it came that could not be decoded further, or whose connection was lost, shows what came of it, as other browsers do. */
+	if (view->parsing != NULL && (error == EILSEQ || error == ECONNRESET || error == ETIMEDOUT)) {
 		free(view->pending_rules);
 		view->pending_rules = NULL;
 		view_arrival_cut_short(view);
@@ -7503,7 +7510,10 @@ view_arrival_start(
 	view->arrival_cut_to = 0;
 	page_scan_init(&view->scan);
 	view->scanning = 1;
-	error = page_scan_feed(&view->scan, view->arriving_url, view->arriving.data, view->arriving.length, 0);
+	error = page_scan_policy(&view->scan, view->arrived_headers, view->arrived_headers_length, view->arriving_url,
+	    (view->arrived_sandbox & BIND_SANDBOX_ORIGIN) != 0U);
+	if (error == 0)
+		error = page_scan_feed(&view->scan, view->arriving_url, view->arriving.data, view->arriving.length, 0);
 	if (error == 0)
 		error = view_prefetch_send(view, view->arriving_url);
 
@@ -8070,7 +8080,9 @@ view_prefetch_start(
 	/* The scripts and sheets the document names (a failure to scan leaves the parser to read them). */
 	page_scan_init(&view->scan);
 	view->scanning = 1;
-	error = page_scan_feed(&view->scan, url, bytes, length, 1);
+	error = page_scan_policy(&view->scan, view->arrived_headers, view->arrived_headers_length, url, (view->arrived_sandbox & BIND_SANDBOX_ORIGIN) != 0U);
+	if (error == 0)
+		error = page_scan_feed(&view->scan, url, bytes, length, 1);
 
 	/* None: the document need not wait. */
 	if (error != 0 || view->scan.locations.count == 0) {
@@ -8165,6 +8177,10 @@ view_prefetch_send(
 		index = taken + step % (count - taken);
 		if (view_prefetch_pass(*(const int *)wb_vector_at(&view->scan.late, index), *(const int *)wb_vector_at(&view->scan.kinds, index)) !=
 		    step / (count - taken))
+			continue;
+
+		/* One the document's policy refuses is left to the parser, which tells of it at its tag. */
+		if (*(const int *)wb_vector_at(&view->scan.refused, index) != 0)
 			continue;
 
 		/* The entry, which owns a copy of its location; without memory none more go. */

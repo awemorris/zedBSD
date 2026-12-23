@@ -25,9 +25,13 @@
  * refusals come before the slash; that a mounted name with a slash is busy;
  * that names changed just before the namespace transaction are judged as they
  * are then; that a path ending in . or .. is a name that is there when it
- * resolves and has the lookup's error when it does not; that a socket whose bind was refused can still be bound, once;
- * and that references, path buffers, transactions, storage guards and open
- * files balance after every call.
+ * resolves and has the lookup's error when it does not; that a call that makes
+ * a name says that the name is taken even where it may not make one, but says
+ * nothing about a directory the caller may not search; that below a mount it is
+ * the root of the mount that must be searchable, not the directory it covers;
+ * that a socket whose bind was refused can still be bound, once; and that
+ * references, path buffers, transactions, storage guards and open files balance
+ * after every call.
  *
  * Build and run from the top of the tree:
  *   sh tests/name-slash-host-test.sh
@@ -227,6 +231,12 @@ static int guard_count;
 static const char *mounted_name;
 
 /*
+ * The root of the file system that a lookup finds in place of "mp" in the work
+ * directory, or NULL when there is none.  fresh() clears it.
+ */
+static struct node *crossed_root;
+
+/*
  * What another process does just before the next transaction begins: it
  * removes race_remove, then makes race_make of race_type.  Armed while
  * race_armed is set; raced holds the picture of the names it leaves.
@@ -272,6 +282,10 @@ static void test_descriptor(void);
 static void test_refusals(void);
 static void test_races(void);
 static void test_dot_paths(void);
+static void test_taken_names(void);
+static void test_unsearchable(void);
+static void test_mount_boundary(void);
+static struct node *mount_make(void);
 static void test_bind_again(void);
 static int run_bind(struct socket *socket, const char *path);
 static void check_race(const char *label, const char *remove, const char *make, enum inode_type type, enum operation operation, const char *path, int expected);
@@ -315,6 +329,9 @@ main(void)
 	test_refusals();
 	test_races();
 	test_dot_paths();
+	test_taken_names();
+	test_unsearchable();
+	test_mount_boundary();
 	test_bind_again();
 
 	/* Reports a failed run. */
@@ -592,7 +609,7 @@ path_equal(
 }
 
 /*
- * Reports that nothing is mounted on a name.
+ * Finds the root of the file system mounted on a name.
  */
 int
 mount_lookup_child(
@@ -600,23 +617,35 @@ mount_lookup_child(
 	const struct componentname *name,
 	struct path *result)
 {
-	(void)directory;
-	(void)name;
-	(void)result;
-	return ENOENT;
+	int difference;
+
+	/* Only one name of the work directory can be mounted on. */
+	if (crossed_root == NULL || directory->p_inode != &work->inode || name->cn_namelen != 2)
+		return ENOENT;
+	difference = kern_memcmp("mp", name->cn_nameptr, 2);
+	if (difference != 0)
+		return ENOENT;
+
+	/* Succeeded: the root of the mount covers the directory. */
+	path_set(result, directory->p_mount, &crossed_root->inode);
+	return 0;
 }
 
 /*
- * Reports that no directory is the root of a mount above another.
+ * Steps from the root of a mount to the directory that holds the covered name.
  */
 int
 mount_cross_path_parent(
 	const struct path *current,
 	struct path *result)
 {
-	(void)current;
-	(void)result;
-	return ENOENT;
+	/* Any other directory has its own "..". */
+	if (crossed_root == NULL || current->p_inode != &crossed_root->inode)
+		return ENOENT;
+
+	/* Succeeded: the mount is in the work directory. */
+	path_set(result, current->p_mount, &work->inode);
+	return 0;
 }
 
 /*
@@ -1436,6 +1465,7 @@ fresh(void)
 	path_count = 0;
 	guard_count = 0;
 	mounted_name = NULL;
+	crossed_root = NULL;
 	race_armed = 0;
 	race_remove = NULL;
 	race_make = NULL;
@@ -2185,6 +2215,204 @@ test_dot_paths(void)
 		(void)snprintf(label, sizeof(label), "unwritable %s P=.", calls[call].label);
 		check_call(label, calls[call].operation, ".", calls[call].taken, 0);
 	}
+}
+
+/* Runs the calls that make a name where the directory or the mount may not be changed. */
+static void
+test_taken_names(void)
+{
+	static const struct {
+		const char *path;
+		int taken;
+	} paths[] = {
+		{ "file", 1 },
+		{ "file/", 1 },
+		{ "dir", 1 },
+		{ "dir/", 1 },
+		{ "ldir", 1 },
+		{ "dangle", 1 },
+		{ "none", 0 }
+	};
+	static const struct {
+		const char *label;
+		enum operation operation;
+		int taken;
+		int taken_read_only;
+	} calls[] = {
+		{ "mkdir", OP_MKDIR, EEXIST, EEXIST },
+		{ "link", OP_LINK_ONTO, EEXIST, EEXIST },
+		{ "symlink", OP_SYMLINK, EEXIST, EEXIST },
+		{ "mkfifo", OP_MKFIFO, EEXIST, EEXIST },
+		{ "bind", OP_BIND, EADDRINUSE, EADDRINUSE },
+		{ "renameat2", OP_RENAME_NOREPLACE, EEXIST, EROFS },
+		{ "rename", OP_RENAME_ONTO, EACCES, EROFS }
+	};
+	char label[96];
+	unsigned call;
+	unsigned index;
+	int expected;
+	int error;
+
+	/* Runs each call on each path from a fresh tree. */
+	for (call = 0; call < sizeof(calls) / sizeof(calls[0]); call++) {
+		for (index = 0; index < sizeof(paths) / sizeof(paths[0]); index++) {
+			/* In a directory the caller may only search and read, a free name is EACCES. */
+			fresh();
+			work->inode.i_mode = 0555;
+			(void)snprintf(label, sizeof(label), "unwritable %s P=%s", calls[call].label, paths[index].path);
+			expected = EACCES;
+			if (paths[index].taken)
+				expected = calls[call].taken;
+			check_call(label, calls[call].operation, paths[index].path, expected, 0);
+
+			/* On a read-only mount, a free name is EROFS. */
+			fresh();
+			test_mount.m_flags |= MOUNT_READ_ONLY;
+			(void)snprintf(label, sizeof(label), "read-only %s P=%s", calls[call].label, paths[index].path);
+			expected = EROFS;
+			if (paths[index].taken)
+				expected = calls[call].taken_read_only;
+			check_call(label, calls[call].operation, paths[index].path, expected, 0);
+		}
+	}
+
+	/* A directory is never linked, but a taken new name is said first. */
+	fresh();
+	error = run_at(KERN_SYS_linkat, (uintptr_t)AT_FDCWD, (uintptr_t)"srcdir", (uintptr_t)AT_FDCWD, (uintptr_t)"file", 0);
+	check_answer("link(srcdir,file)", error, EEXIST);
+	check_balance("link(srcdir,file)");
+
+	/* A free new name leaves only the directory to refuse. */
+	fresh();
+	error = run_at(KERN_SYS_linkat, (uintptr_t)AT_FDCWD, (uintptr_t)"srcdir", (uintptr_t)AT_FDCWD, (uintptr_t)"none", 0);
+	check_answer("link(srcdir,none)", error, EPERM);
+	check_balance("link(srcdir,none)");
+}
+
+/* Runs every call in a directory the caller may write but not search: a taken and a free name are the same EACCES. */
+static void
+test_unsearchable(void)
+{
+	static const struct {
+		const char *label;
+		enum operation operation;
+	} calls[] = {
+		{ "unlink", OP_UNLINK },
+		{ "rmdir", OP_RMDIR },
+		{ "mkdir", OP_MKDIR },
+		{ "rename from", OP_RENAME_FROM },
+		{ "rename onto", OP_RENAME_ONTO },
+		{ "renameat2", OP_RENAME_NOREPLACE },
+		{ "link from", OP_LINK_FROM },
+		{ "link", OP_LINK_ONTO },
+		{ "symlink", OP_SYMLINK },
+		{ "mkfifo", OP_MKFIFO },
+		{ "bind", OP_BIND },
+		{ "stat", OP_STAT },
+		{ "open(O_CREAT)", OP_OPEN_CREATE },
+		{ "open(O_CREAT|O_EXCL)", OP_OPEN_EXCLUSIVE }
+	};
+	static const char *const paths[] = { "dir/in", "dir/none", "ldir/in", "ldir/none", "dir//in" };
+	char label[96];
+	struct entry *entry;
+	unsigned call;
+	unsigned index;
+
+	/* Runs each call on each path from a fresh tree. */
+	for (call = 0; call < sizeof(calls) / sizeof(calls[0]); call++) {
+		for (index = 0; index < sizeof(paths) / sizeof(paths[0]); index++) {
+			fresh();
+
+			/* Puts one file into the directory, then takes the search permission away. */
+			entry = entry_find(work, "dir", 3);
+			if (entry == NULL)
+				abort();
+			(void)object_make(entry->node, INODE_REG, "in", NULL);
+			entry->node->inode.i_mode = 0666;
+
+			/* The answer does not depend on the name. */
+			(void)snprintf(label, sizeof(label), "unsearchable %s P=%s", calls[call].label, paths[index]);
+			check_call(label, calls[call].operation, paths[index], EACCES, 0);
+		}
+	}
+}
+
+/* Runs calls on names below a mount, with the root of the mount or the directory it covers not searchable. */
+static void
+test_mount_boundary(void)
+{
+	static const struct {
+		const char *label;
+		enum operation operation;
+		int taken;
+		int missing;
+	} calls[] = {
+		{ "unlink", OP_UNLINK, 0, ENOENT },
+		{ "mkdir", OP_MKDIR, EEXIST, 0 },
+		{ "rename from", OP_RENAME_FROM, 0, ENOENT },
+		{ "link", OP_LINK_ONTO, EEXIST, 0 },
+		{ "bind", OP_BIND, EADDRINUSE, 0 }
+	};
+	static const struct {
+		const char *path;
+		int taken;
+	} paths[] = {
+		{ "mp/in", 1 },
+		{ "mp//in", 1 },
+		{ "mp/./in", 1 },
+		{ "mp/../file", 1 },
+		{ "lmp/in", 1 },
+		{ "slmp/in", 1 },
+		{ "/work/mp/in", 1 },
+		{ "mp/none", 0 }
+	};
+	char label[96];
+	struct node *covered;
+	unsigned call;
+	unsigned index;
+	int expected;
+
+	/* Runs each call on each path twice, each time from a fresh tree. */
+	for (call = 0; call < sizeof(calls) / sizeof(calls[0]); call++) {
+		for (index = 0; index < sizeof(paths) / sizeof(paths[0]); index++) {
+			expected = calls[call].missing;
+			if (paths[index].taken)
+				expected = calls[call].taken;
+
+			/* The covered directory is not looked into, so its permission says nothing. */
+			fresh();
+			covered = mount_make();
+			covered->inode.i_mode = 0666;
+			(void)snprintf(label, sizeof(label), "covered unsearchable %s P=%s", calls[call].label, paths[index].path);
+			check_call(label, calls[call].operation, paths[index].path, expected, 1);
+
+			/* The root of the mount is, also on the way out of it. */
+			fresh();
+			(void)mount_make();
+			crossed_root->inode.i_mode = 0666;
+			(void)snprintf(label, sizeof(label), "mount unsearchable %s P=%s", calls[call].label, paths[index].path);
+			check_call(label, calls[call].operation, paths[index].path, EACCES, 0);
+		}
+	}
+}
+
+/* Mounts a file system that holds one file on "mp", with symbolic links to it, and reports the covered directory. */
+static struct node *
+mount_make(void)
+{
+	struct node *covered;
+
+	/* The name, and two links that lead through it. */
+	covered = object_make(work, INODE_DIR, "mp", NULL);
+	(void)object_make(work, INODE_SYMLINK, "lmp", "mp");
+	(void)object_make(work, INODE_SYMLINK, "slmp", "/work/mp/");
+
+	/* The root has a name of its own only for the pictures to show what is in it. */
+	crossed_root = object_make(root, INODE_DIR, "mproot", NULL);
+	(void)object_make(crossed_root, INODE_REG, "in", NULL);
+
+	/* Reports the directory that is covered. */
+	return covered;
 }
 
 /* Binds a socket to a path as the caller, and reports the error. */

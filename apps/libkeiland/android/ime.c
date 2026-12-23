@@ -16,7 +16,8 @@
  * A window that does not want text (a secret is being typed, or the input
  * method is switched off) still gets what the keyboard commits, because a soft
  * keyboard has no other way to type: Java is told to take letters only, and the
- * text still being composed is dropped.
+ * text still being composed is dropped.  A secret field (told by
+ * kl_window_text_context) is taken the same way while text is wanted in it.
  *
  * The terminal's text after the cursor cannot be taken back, so a deletion
  * is sent as Backspace and Delete keys, as the terminal's own keyboard does.
@@ -51,6 +52,7 @@ kl_window_text_input(
 	int enabled)
 {
 	struct kl_window *top;
+	int mode;
 
 	/* What the window wants, even when it is not the one shown. */
 	window->text_input = (enabled != 0);
@@ -60,9 +62,14 @@ kl_window_text_input(
 	if (top != window)
 		return;
 
-	/* The keyboard's kind, and shown when the window wants text. */
-	(void)keiland_java_set_input_mode(enabled ? IME_MODE_LANGUAGE : IME_MODE_LETTERS);
+	/* The keyboard's kind (letters only in a secret field), and shown when the window wants text. */
+	mode = IME_MODE_LETTERS;
+	if (enabled && !window->text_secret)
+		mode = IME_MODE_LANGUAGE;
+	(void)keiland_java_set_input_mode(mode);
 	if (enabled) {
+		if (window->text_secret)
+			ime_composing = 0;
 		if (!window->keyboard_suppressed)
 			(void)keiland_java_show_keyboard(1);
 	} else {
@@ -118,7 +125,12 @@ kl_window_text_cursor(
 	    (float)(y + window->app->insets[ANDROID_INSET_TOP] + (int32_t)android_titlebar_height(window)), (float)width, (float)height);
 }
 
-/* Takes the text around the caret: the input method is not shown it (the editable stays empty). */
+/*
+ * Takes the text around the caret: the input method is not shown it (the
+ * editable stays empty).  What the field is changes the keyboard's kind for
+ * a secret one (a password, a PIN, hidden or sensitive text): letters only,
+ * and nothing composed.
+ */
 void
 kl_window_text_context(
 	struct kl_window *window,
@@ -128,12 +140,40 @@ kl_window_text_context(
 	unsigned hint,
 	unsigned purpose)
 {
-	(void)window;
+	struct kl_window *top;
+	int secret;
+	int mode;
+
 	(void)text;
 	(void)cursor;
 	(void)anchor;
-	(void)hint;
-	(void)purpose;
+
+	/* Whether the field asked for is secret. */
+	secret = 0;
+	if (purpose == KL_TEXT_PURPOSE_PASSWORD || purpose == KL_TEXT_PURPOSE_PIN)
+		secret = 1;
+	if ((hint & (KL_TEXT_HINT_HIDDEN | KL_TEXT_HINT_SENSITIVE)) != 0U)
+		secret = 1;
+
+	/* The same as before: nothing to do. */
+	if (secret == window->text_secret)
+		return;
+	window->text_secret = secret;
+
+	/* Nothing composing is kept for a secret field. */
+	if (secret)
+		ime_composing = 0;
+
+	/* The window on top changes the keyboard's kind; the keyboard stays as it is. */
+	if (window->app == NULL)
+		return;
+	top = android_window_top(window->app);
+	if (top != window)
+		return;
+	mode = IME_MODE_LETTERS;
+	if (window->text_input && !secret)
+		mode = IME_MODE_LANGUAGE;
+	(void)keiland_java_set_input_mode(mode);
 }
 
 /* Turns what the input method committed, composed or deleted into the inputs of the window on top. */
@@ -179,8 +219,8 @@ android_ime_bridge(
 
 		break;
 	case KEILAND_BRIDGE_COMPOSE:
-		/* A window that wants no text has nothing composed (letters only). */
-		if (!window->text_input)
+		/* A window that wants no text, or a secret field, has nothing composed (letters only). */
+		if (!window->text_input || window->text_secret)
 			break;
 		ime_compose(window, event->text != NULL ? event->text : "", event->a);
 		break;
