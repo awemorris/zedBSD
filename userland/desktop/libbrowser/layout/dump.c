@@ -167,6 +167,7 @@ dump_deep_box(
 {
 	const struct layout_memo *memo;
 	const struct layout_box *child;
+	const struct layout_kept_width *kept;
 	const struct css_length *sizes;
 	int index;
 
@@ -198,7 +199,8 @@ dump_deep_box(
 	}
 
 	/* The kept measurements, and what the min-content one was made under. */
-	wb_buffer_printf(out, " max %d %d min %d %d box %d", box->max_content_known, box->max_content, box->min_content_known,
+	kept = &box->max_content.kept[box->max_content.last];
+	wb_buffer_printf(out, " max %d %d min %d %d box %d", kept->known, kept->width, box->min_content_known,
 	    box->min_content, box->min_content_box);
 	if (box->min_content_known) {
 		sizes = box->min_content_sizes;

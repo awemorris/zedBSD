@@ -784,9 +784,7 @@ flex_pack_box(
 	}
 
 	/* What a box keeps of its intrinsic widths is a cache under its own key, so it may differ without the layout differing. */
-	copy.max_content = 0;
-	copy.max_content_known = 0;
-	copy.max_content_key = 0;
+	memset(&copy.max_content, 0, sizeof(copy.max_content));
 	copy.min_content = 0;
 	copy.min_content_known = 0;
 	memset(copy.min_content_sizes, 0, sizeof(copy.min_content_sizes));
@@ -1942,9 +1940,7 @@ flex_content_basis(
 	struct css_length maximum;
 	struct layout_context context;
 	struct wb_vector floats;
-	layout_unit cached_width;
-	uint64_t cached_key;
-	int cached_known;
+	struct layout_max_content cached;
 	int error;
 
 	/* A column item's content height is the one its automatic minimum measures. */
@@ -1956,9 +1952,7 @@ flex_content_basis(
 		return ENOMEM;
 
 	/* Saves the preferred size, main limits, and cache owned by ordinary layout. */
-	cached_width = child->max_content;
-	cached_known = child->max_content_known;
-	cached_key = child->max_content_key;
+	cached = child->max_content;
 	preferred = own->width;
 	minimum = own->min_width;
 	maximum = own->max_width;
@@ -1969,7 +1963,8 @@ flex_content_basis(
 	}
 
 	/* Content is measured before main-axis limits or preferred sizes apply. */
-	child->max_content_known = 0;
+	child->max_content.kept[0].known = 0;
+	child->max_content.kept[1].known = 0;
 	if (row) {
 		own->width.unit = CSS_UNIT_AUTO;
 		own->min_width.unit = CSS_UNIT_AUTO;
@@ -2003,9 +1998,7 @@ flex_content_basis(
 	}
 
 	/* Restores ordinary layout state even when the measurement failed. */
-	child->max_content = cached_width;
-	child->max_content_known = cached_known;
-	child->max_content_key = cached_key;
+	child->max_content = cached;
 	if (row) {
 		own->width = preferred;
 		own->min_width = minimum;

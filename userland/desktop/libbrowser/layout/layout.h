@@ -365,6 +365,30 @@ struct layout_svg_fo {
 	struct css_transform_op op;
 };
 
+/*
+ * A max-content width a box was measured to have, with a hash of what it was
+ * measured under: the box's own sizes and the containing block's height,
+ * but not the room, which it does not depend on.  rest is the hash without
+ * the heights, which the content of many boxes does not read.
+ */
+struct layout_kept_width {
+	layout_unit width;
+	int known;
+	uint64_t key;
+	uint64_t rest;
+};
+
+/*
+ * The last max-content widths of a box: two, since a box is measured in turn
+ * with its maximum width and with that set aside (or under two heights), and
+ * one alone would have each measure the other's away, at every level of a
+ * nest.  last is the one measured or taken last.
+ */
+struct layout_max_content {
+	struct layout_kept_width kept[2];
+	int last;
+};
+
 struct layout_box {
 	int kind;
 	/* Whether the layout writes the box's style, as found when it was made (LAYOUT_WRITABLE_*). */
@@ -624,16 +648,8 @@ struct layout_box {
 	const layout_unit *grid_row_hint;
 	int grid_row_hint_count;
 
-	/*
-	 * The width the box's content takes laid out without a limit (its
-	 * max-content width), once it has been measured for shrinking to fit,
-	 * with a hash of what it was measured under: the box's own sizes and
-	 * the containing block's height, but not the room, which it does not
-	 * depend on.
-	 */
-	layout_unit max_content;
-	int max_content_known;
-	uint64_t max_content_key;
+	/* The widths the box's content takes laid out without a limit (its max-content width), once measured. */
+	struct layout_max_content max_content;
 
 	/*
 	 * The width of the box's content laid out in no room (its min-content
@@ -1556,6 +1572,7 @@ layout_unit layout_clearance(const struct layout_tree *tree, int clear);
 layout_unit layout_float_floor(const struct layout_tree *tree, int clear);
 layout_unit layout_floats_bottom(const struct layout_tree *tree);
 int layout_shrink_to_fit(struct layout_tree *tree, struct layout_box *box, layout_unit room);
+void layout_forget_widths(struct layout_box *box);
 int layout_max_content(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_max_content_unlimited(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
 int layout_min_content(struct layout_tree *tree, struct layout_box *box, layout_unit *width);
