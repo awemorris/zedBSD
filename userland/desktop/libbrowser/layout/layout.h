@@ -1070,6 +1070,13 @@ struct layout_context {
 int layout_build_reusing(struct layout_tree *tree, struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
 /* Lays the document out with the content of the boxes with content-visibility hidden made too, for what a script asks of a node in skipped content (it is not painted). */
 int layout_build_unskipped(struct layout_tree *tree, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
+/*
+ * Lays out only the content of one box of a laid out tree whose content-visibility is hidden (holder: an element's box,
+ * or a details element's ::details-content box), as layout_build_unskipped lays it out: the tree's root stands for
+ * holder and goes up into holder's tree, which must stand as it is while the tree is kept.  *made is 0 when the content
+ * cannot be laid out apart alike (nothing is left: the whole tree is to be made).
+ */
+int layout_build_unskipped_within(struct layout_tree *tree, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_box *holder, int *made);
 /* Brings the style of every element a tree would be made of up to date (css_engine_restyle), before the tree is made; ENOENT when the engine keeps no styles (nothing was done). */
 int layout_restyle(struct css_engine *css, struct dom_document *document);
 /* Whether an element is a loaded <object>, whether it has no boxes of its children's (contents: its display is contents), and whether the restyle walk leaves its children alone. */
