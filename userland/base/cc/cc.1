@@ -2620,7 +2620,8 @@ Its value is that of the last statement of the block when that is an expression
 statement (an array or a function becomes a pointer, and the value is not an
 lvalue); otherwise it has type
 .BR void .
-Null statements after the last statement are not counted, and when the last
+Null statements after the last statement are not counted (a fallthrough or an
+assumption written with an attribute is a statement like any other), and when the last
 statement has labels, the statement they label is the one that counts.
 A jump from outside, by
 .B goto

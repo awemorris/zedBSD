@@ -86,6 +86,7 @@ static struct fe_stmt *parse_for(struct fe_ctx *ctx);
 static struct fe_stmt *parse_jump(struct fe_ctx *ctx);
 static struct fe_stmt *parse_labeled(struct fe_ctx *ctx, int *leaves_rest, const struct fe_attr_seq *label_attrs);
 static struct fe_stmt *parse_label_body(struct fe_ctx *ctx, int *leaves_rest, int is_named);
+static int sequence_is_statement(const struct fe_attr_seq *seq);
 static enum attribute_lists read_attribute_lists(struct fe_ctx *ctx, struct fe_attrs *attrs, int after_label);
 static int label_follows(struct fe_ctx *ctx);
 static struct fe_expr *computed_goto_operand(struct fe_ctx *ctx, struct fe_expr *expr);
@@ -111,6 +112,7 @@ static int token_is_punct(struct fe_ctx *ctx, unsigned distance, enum fe_punct p
 static void expect_closing(struct fe_ctx *ctx, enum fe_punct punct, const char *context, unsigned long errors_before);
 static struct fe_stmt *null_statement(struct fe_ctx *ctx, const struct zc_loc *loc);
 static struct fe_stmt *parse_statement_nested(struct fe_ctx *ctx);
+static struct fe_stmt *parse_pending_directives(struct fe_ctx *ctx, enum fe_omp_place place);
 static struct fe_expr *parse_parenthesized(struct fe_ctx *ctx, const char *context);
 static struct fe_expr *condition_expression(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_stmt *parse_loop_body(struct fe_ctx *ctx);
@@ -174,7 +176,6 @@ parse_statement_nested(
 	enum fe_omp_place place;
 	int is_colon;
 	int is_label;
-	int is_pending;
 	int at_attr;
 	int status;
 
@@ -191,15 +192,9 @@ parse_statement_nested(
 	ctx->omp_statement_place = FE_OMP_AS_SUBSTATEMENT;
 
 	/* Reads the OpenMP directives written before the statement; one that fails leaves the next pragma or the statement itself. */
-	for (;;) {
-		is_pending = fe_omp_pending(ctx);
-		if (is_pending == 0)
-			break;
-
-		stmt = fe_omp_parse_pragma(ctx, place);
-		if (stmt != NULL)
-			return stmt;
-	}
+	stmt = parse_pending_directives(ctx, place);
+	if (stmt != NULL)
+		return stmt;
 
 	token = fe_peek(&ctx->lexer, 0);
 	loc = token->loc;
@@ -252,6 +247,11 @@ parse_statement_nested(
 
 	if (lists == ATTRIBUTE_LISTS_LEADING)
 		zc_warning(ctx->diag, &loc, "attributes before a statement are ignored");
+
+	/* A directive may be written between the attributes and the rest of the statement, and stands where the statement does. */
+	stmt = parse_pending_directives(ctx, place);
+	if (stmt != NULL)
+		return stmt;
 
 	token = fe_peek(&ctx->lexer, 0);
 
@@ -321,6 +321,33 @@ parse_statement_nested(
 
 	/* Succeeded: the statement that was read. */
 	return stmt;
+}
+
+/*
+ * Reads the OpenMP directives that stand before the current token: the
+ * statement of the first one that makes one, or NULL when none does.
+ */
+static struct fe_stmt *
+parse_pending_directives(
+	struct fe_ctx *ctx,
+	enum fe_omp_place place)
+{
+	struct fe_stmt *stmt;
+	int is_pending;
+
+	/* A directive that fails leaves the next one or the statement itself. */
+	for (;;) {
+		is_pending = fe_omp_pending(ctx);
+		if (is_pending == 0)
+			break;
+
+		stmt = fe_omp_parse_pragma(ctx, place);
+		if (stmt != NULL)
+			return stmt;
+	}
+
+	/* No directive made a statement. */
+	return NULL;
 }
 
 /*
@@ -1852,6 +1879,7 @@ parse_block_item(
 	int from_system;
 	int starts_declaration;
 	int is_declaration;
+	int is_statement;
 	int leaves_rest;
 	int is_label;
 	int is_semicolon;
@@ -1901,7 +1929,15 @@ parse_block_item(
 		leading_ptr = &leading;
 	}
 
-	/* A fallthrough declaration needs a case or default label next. */
+	/* A fallthrough declaration needs a case or default label next; another statement attribute is a statement in between, and not the null statement its semicolon looks like. */
+	is_statement = 0;
+	is_semicolon = token_is_punct(ctx, 0, FE_P_SEMICOLON);
+	if (leading_ptr != NULL && is_semicolon != 0)
+		is_statement = sequence_is_statement(leading_ptr);
+
+	if (is_statement != 0)
+		end_fallthrough_scope(ctx);
+
 	resolve_fallthrough(ctx);
 
 	/* A label is a block item of its own, so it is read here and may leave what follows to the next item. */
@@ -1927,6 +1963,13 @@ parse_block_item(
 	if (leading_ptr == NULL) {
 		lists = read_attribute_lists(ctx, &gnu, 0);
 		if (lists == ATTRIBUTE_LISTS_STATEMENT) {
+			/* A statement attribute makes a statement; any other list leaves no trace. */
+			if (gnu.fallthrough != 0 || gnu.assume != 0) {
+				item = null_statement(ctx, &loc);
+				item->is_attribute = 1;
+				*(struct fe_stmt **)zc_vec_push(items) = item;
+			}
+
 			/* They leave the declarations of a C90 block as open as they were, and no label stands before the next item. */
 			if (*place == BLOCK_PLACE_LABEL)
 				*place = BLOCK_PLACE_DECLARATIONS;
@@ -1982,6 +2025,13 @@ parse_block_item(
 
 			decl_stmt->decl_count = added;
 			*(struct fe_stmt **)zc_vec_push(items) = decl_stmt;
+		}
+
+		/* An attribute declaration of a statement attribute is a statement. */
+		if (is_statement != 0) {
+			item = null_statement(ctx, &loc);
+			item->is_attribute = 1;
+			*(struct fe_stmt **)zc_vec_push(items) = item;
 		}
 	} else {
 		/* The attributes of a statement are checked before it is read. */
@@ -2365,8 +2415,9 @@ resolve_fallthrough(
 }
 
 /*
- * Ends the pending state at the end of a switch body or a loop body, where a
- * fallthrough declaration has no label after it.
+ * Ends the pending state at the end of a switch body or a loop body, or
+ * before a statement attribute, where a fallthrough declaration has no label
+ * after it.
  */
 static void
 end_fallthrough_scope(
@@ -2396,6 +2447,31 @@ report_fallthrough(
 	}
 
 	zc_error(ctx->diag, &ctx->function->fallthrough_loc, "a fallthrough declaration has to be followed by a case or default label");
+}
+
+/*
+ * Tells whether an attribute declaration of the sequence is a statement by
+ * itself, which fallthrough and an assumption are: 1 or 0.
+ */
+static int
+sequence_is_statement(
+	const struct fe_attr_seq *seq)
+{
+	const struct fe_attr *attr;
+	unsigned index;
+
+	/* One such attribute is enough. */
+	for (index = 0; index < seq->count; index++) {
+		attr = &seq->attrs[index];
+		if (attr->kind == FE_ATTR_FALLTHROUGH)
+			return 1;
+
+		if (attr->kind == FE_ATTR_GNU && attr->gnu->assume != 0)
+			return 1;
+	}
+
+	/* No other attribute does anything here. */
+	return 0;
 }
 
 /*

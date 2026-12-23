@@ -45,6 +45,8 @@ static void test_nodiscard(void);
 static void test_maybe_unused(void);
 static void test_fallthrough(void);
 static void test_gnu_statement(void);
+static void test_attribute_statement_order(void);
+static void test_attribute_statement_value(void);
 static void test_assume(void);
 static void test_musttail(void);
 static void test_extension_before_attributes(void);
@@ -843,6 +845,72 @@ test_gnu_statement(void)
 }
 
 /*
+ * Checks what a statement made of attributes does to a fallthrough before it
+ * and to the statement after it, alike in every edition.
+ *
+ * Expectations: gcc, which warns about each of the first three.
+ */
+static void
+test_attribute_statement_order(void)
+{
+	static const enum fe_standard standards[] = { FE_STD_C89, FE_STD_C17, FE_STD_C23 };
+	enum fe_standard standard;
+	size_t count;
+	size_t index;
+
+	count = sizeof(standards) / sizeof(standards[0]);
+	for (index = 0; index < count; index++) {
+		standard = standards[index];
+
+		/* Another statement of attributes stands between the fallthrough and the label. */
+		check_case("void f(int x) { switch (x) { case 1: x++; __attribute__((fallthrough)); __attribute__((fallthrough)); case 2: x++; } }\n", standard, 0, 0, 1);
+		check_case("void f(int x) { switch (x) { case 1: x++; __attribute__((fallthrough)); __attribute__((assume(x))); case 2: x++; } }\n", standard, 0, 0, 1);
+		check_case("void f(int x) { switch (x) { case 1: x++; __attribute__((fallthrough)); __attribute__((unused)); case 2: x++; } }\n", standard, 0, 0, 2);
+		check_case("void f(int x) { switch (x) { case 1: x++; [[fallthrough]]; [[fallthrough]]; case 2: x++; } }\n", standard, 0, 1, 0);
+
+		/* After a case label the lists of an item of the block start a declaration, which an expression is not. */
+		check_some_error("int x;\nvoid f(int a) { switch (a) { case 1: __attribute__((unused)) x++; } }\n", standard);
+	}
+}
+
+/*
+ * Checks a statement expression that ends with a statement made of
+ * attributes.
+ *
+ * Expectations: gcc and clang, for which a statement attribute makes the last
+ * statement, so the expression is void, and gcc, for which attributes with no
+ * effect do not count.
+ */
+static void
+test_attribute_statement_value(void)
+{
+	static const enum fe_standard standards[] = { FE_STD_C89, FE_STD_C17, FE_STD_C23 };
+	enum fe_standard standard;
+	size_t count;
+	size_t index;
+
+	count = sizeof(standards) / sizeof(standards[0]);
+	for (index = 0; index < count; index++) {
+		standard = standards[index];
+
+		/* A void expression has no value to assign. */
+		check_case("void f(int x) { switch (x) { case 1: x = ({ x; __attribute__((fallthrough)); }); case 2: ; } }\n", standard, 0, 1, 0);
+		check_case("void f(int x) { switch (x) { case 1: x = ({ x; [[fallthrough]]; }); case 2: ; } }\n", standard, 0, 1, 0);
+		check_case("void f(int x) { switch (x) { case 1: x = ({ x; __attribute__((fallthrough));; }); case 2: ; } }\n", standard, 0, 1, 0);
+		check_case("void f(int x) { x = ({ x; __attribute__((assume(x > 1))); }); }\n", standard, 0, 1, 0);
+		check_case("void f(int x) { x = ({ x; [[gnu::assume(x > 1)]]; }); }\n", standard, 0, 1, 0);
+
+		/* It may stand anywhere else, and be the end of one whose value is not used. */
+		check_case("void f(int x) { x = ({ __attribute__((assume(x > 1))); x; }); }\n", standard, 0, 0, 0);
+		check_case("void f(int x) { ({ x++; __attribute__((assume(x > 1))); }); }\n", standard, 0, 0, 0);
+
+		/* Other attributes are passed over as a null statement is. */
+		check_case("void f(int x) { x = ({ x; __attribute__((unused)); }); }\n", standard, 0, 0, 1);
+		check_case("void f(int x) { x = ({ x; [[]]; }); }\n", standard, 0, 0, 0);
+	}
+}
+
+/*
  * Checks the assume attribute.
  *
  * Expectations: the GNU C documentation of statement attributes (assume takes
@@ -1284,6 +1352,8 @@ main(void)
 	test_maybe_unused();
 	test_fallthrough();
 	test_gnu_statement();
+	test_attribute_statement_order();
+	test_attribute_statement_value();
 	test_assume();
 	test_musttail();
 	test_extension_before_attributes();

@@ -4776,9 +4776,10 @@ sema_label_address(
  *
  * When the block ends with an expression statement, its expression is the
  * value, converted as an operand is; otherwise the type is void.  Null
- * statements after the last statement are passed over, and a label on the
- * last statement is looked through to the statement it labels, as GCC and
- * Clang do.  The value is not an lvalue.
+ * statements after the last statement are passed over, but not one that a
+ * statement attribute makes, and a label on the last statement is looked
+ * through to the statement it labels, as GCC and Clang do.  The value is not
+ * an lvalue.
  *
  * Procedure referenced: GCC 14 manual, 6.1 Statements and Declarations in
  * Expressions (the last thing in the compound statement should be an
@@ -4800,13 +4801,15 @@ sema_statement_expression(
 	expr->left = NULL;
 	expr->value_item = 0;
 
-	/* The last statement is the last item that is not a null statement. */
+	/* The last statement is the last item that is not a mere null statement. */
 	body = expr->body;
 	if (body == NULL)
 		return expr;
 
 	index = body->item_count;
-	while (index > 0 && body->items[index - 1]->kind == FE_S_NULL)
+	while (index > 0 &&
+	       body->items[index - 1]->kind == FE_S_NULL &&
+	       body->items[index - 1]->is_attribute == 0)
 		index--;
 
 	/* A block without such a statement has no value. */

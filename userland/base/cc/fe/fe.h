@@ -1411,6 +1411,7 @@ struct fe_stmt {
 	const struct fe_stmt_expr_scope *stmt_expr_scope;	/* GOTO: the innermost statement expression the statement is in, NULL for none */
 	struct fe_omp *omp;		/* OMP: the construct (fe_omp.h); NULL for every other kind */
 	struct fe_asm *inline_asm;	/* ASM: the statement; NULL for every other kind */
+	int is_attribute;		/* NULL: made of a statement attribute (fallthrough, assume), so it is a statement like any other to a statement expression that ends with it */
 };
 
 /*
