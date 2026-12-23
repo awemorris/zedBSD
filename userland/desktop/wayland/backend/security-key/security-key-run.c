@@ -1066,11 +1066,11 @@ sk_busy_shown(
 {
 	uint64_t now;
 
-	/* It has answered busy for a while, and did a moment ago. */
+	/* Its busy answers went on for a while, and the last was a moment ago. */
 	if (key->busy_ms == 0U)
 		return 0;
 	now = sk_now_ms();
-	if (now >= key->busy_ms + SK_BUSY_SHOWN_MS || now < key->busy_since_ms + SK_BUSY_SHOWN_MS)
+	if (now >= key->busy_ms + SK_BUSY_GAP_MS || key->busy_ms < key->busy_since_ms + SK_BUSY_SHOWN_MS)
 		return 0;
 
 	/* Succeeded: busy. */

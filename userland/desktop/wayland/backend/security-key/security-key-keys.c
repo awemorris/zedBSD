@@ -210,7 +210,7 @@ sk_key_busy(
 
 	/* A new stretch of busy answers, or one more of this one. */
 	now = sk_now_ms();
-	if (key->busy_ms == 0U || now >= key->busy_ms + SK_BUSY_SHOWN_MS)
+	if (key->busy_ms == 0U || now >= key->busy_ms + SK_BUSY_GAP_MS)
 		key->busy_since_ms = now;
 	key->busy_ms = now;
 

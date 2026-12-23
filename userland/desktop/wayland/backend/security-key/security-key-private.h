@@ -47,9 +47,10 @@
  * The times: how often the keys are listed again, how often a read looks at
  * the stop, how long an answer to CANCEL is waited for, a silent question, a
  * key's INIT, the rest before a command is sent again (the channel busy, or a
- * failure), how long a key answers busy before the dialog says it waits (and
- * how long after its last busy answer it is taken as busy), and how long a
- * node without permission is waited for before it is told.  A command that
+ * failure), how long a key's busy answers go on before the dialog says it
+ * waits, the longest gap between two busy answers of one stretch (and how long
+ * after its last one the key is taken as busy), and how long a node without
+ * permission is waited for before it is told.  A command that
  * waits for a touch is given the operation's time left.
  */
 #define SK_SCAN_MS		500U
@@ -59,6 +60,7 @@
 #define SK_INIT_MS		2000U
 #define SK_BUSY_MS		100U
 #define SK_BUSY_SHOWN_MS	250U
+#define SK_BUSY_GAP_MS		500U
 #define SK_BLOCKED_MS		2000U
 
 /* A key's failures after which it is left alone, and the times the key's own verification may fail. */
