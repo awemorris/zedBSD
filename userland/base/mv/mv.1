@@ -9,10 +9,11 @@ mv \- move files
 Rename each source to the target pathname, or into the target directory under its own last component. An existing destination is asked about when \fB\-i\fR is given, or when it cannot be written and standard input is a terminal, unless \fB\-f\fR is given; the last of \fB\-i\fR and \fB\-f\fR wins. When the destination is on another file system the source is copied with its owner, permission bits, times and symbolic links, as by \fBcp \-pRP\fR, and then removed.
 .PP
 A slash after a name says that it is a directory.
-On one file system, a file or a symbolic link written with a trailing slash is not renamed, and
+A file or a symbolic link written with a trailing slash is not moved, and
 \fBmv\fR reports "Not a directory"; this includes a symbolic link to a directory, such as a shell
 completes with a slash, so name the link without the slash to move it.
-A file is likewise not renamed to a new name that ends in a slash.
+The directory the link leads to is left as it is, also when the destination is on another file system.
+A file is likewise not moved to a new name that ends in a slash.
 A directory can be written with a trailing slash, as the source and as its new name.
 .SH OPTIONS
 .TP
