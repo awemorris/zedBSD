@@ -3923,6 +3923,31 @@ test_response_files_end_to_end(void)
 	CHECK_I64(extra_has("err.txt", "cc: error: response file `.': "), 1);
 }
 
+/* Checks that cc keeps the comma of ", ## a" for a macro with only a variable parameter in ISO C as named, and drops it otherwise. */
+static void
+test_named_variadic_end_to_end(void)
+{
+	const char *host_bin;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_named_variadic_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	make_directory_in_run("extra");
+	write_file_in_run("extra/nv.c", "#define P(a...) p(0, ## a)\nP()\n");
+
+	/* -std=c17 names ISO C, so the comma stays; without it, it goes. */
+	status = run_in_extra(host_bin, "cc", "-std=c17 -E -P nv.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("out.txt", "p(0,)"), 1);
+	status = run_in_extra(host_bin, "cc", "-E -P nv.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(extra_has("out.txt", "p(0)"), 1);
+}
+
 /* Checks -flto: a warning that build systems understand and an ordinary object, an error with -Werror, and nothing after -fno-lto or where no code is made. */
 static void
 test_lto_end_to_end(void)
@@ -5720,6 +5745,7 @@ main(void)
 	test_lto_end_to_end();
 	test_newline_eof_end_to_end();
 	test_response_files_end_to_end();
+	test_named_variadic_end_to_end();
 	test_assembler_suffixes();
 	test_include_list_end_to_end();
 	test_end_to_end();

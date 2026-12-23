@@ -41,25 +41,25 @@ static void drop_definition_comments(struct zc_vec *line);
 static int expand_tokens(struct pp_state *pp, const struct pp_token *tokens, size_t count, int operators, struct zc_vec *expanded);
 static void restore_contexts(struct pp_state *pp, struct pp_context *saved);
 static void append_escaped(struct zc_buf *text, const char *spelling, int escape);
-static int collect_arguments(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments, struct pp_token *close_paren);
+static int collect_arguments(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments, struct pp_token *close_paren, int *omitted);
 static int expand_argument(struct pp_state *pp, const struct zc_vec *argument, struct zc_vec *expanded);
 static int only_comments(const struct zc_vec *tokens);
 static int stringize(struct pp_state *pp, const struct zc_vec *argument, const struct zc_loc *loc, struct pp_token *result);
 static int paste_all(struct pp_state *pp, struct zc_vec *tokens, int keep_placemarkers);
 static int paste_pair(struct pp_state *pp, const struct pp_token *left, const struct pp_token *right, struct pp_token *result);
 static void trim_paste_operand(struct pp_state *pp, struct zc_vec *tokens, size_t first, int before, int after);
-static int substitute(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments, uint32_t hide_set, struct zc_vec *result);
+static int substitute(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments, int omitted, uint32_t hide_set, struct zc_vec *result);
 static int expand_builtin(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name);
 static int same_definition(const struct pp_macro *left, const struct pp_macro *right);
 static int find_param(const struct pp_macro *macro, const char *name);
 static const struct pp_hide_set *hide_set_at(const struct pp_state *pp, uint32_t index);
 static uint32_t hide_set_make(struct pp_state *pp, const uint32_t *ids, unsigned count);
 static void push_context(struct pp_state *pp, struct zc_vec *tokens);
-static int parse_variadic_params(struct pp_state *pp, struct pp_macro *macro, struct zc_vec *line, size_t position);
+static int parse_variadic_params(struct pp_state *pp, struct pp_macro *macro, struct zc_vec *line, size_t position, int named);
 static int collect_variadic_argument(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments);
 static int check_va_opt(struct pp_state *pp, const struct pp_macro *macro, const struct zc_loc *loc);
 static int substitute_va_opt(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments, struct zc_vec *expanded_cache, int *ready, const struct pp_token *tokens, unsigned count, struct zc_vec *result);
-static int substitute_list(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments, struct zc_vec *expanded_cache, int *ready, size_t begin, size_t end, struct zc_vec *result);
+static int substitute_list(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments, int omitted, struct zc_vec *expanded_cache, int *ready, size_t begin, size_t end, struct zc_vec *result);
 static int is_va_opt_token(const struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *token);
 static size_t find_va_opt_close(const struct pp_macro *macro, size_t open);
 static void remove_placemarkers(struct zc_vec *tokens);
@@ -255,6 +255,7 @@ pp_expand(
 	uint32_t shared;
 	size_t index;
 	int status;
+	int omitted;
 
 	/* A built-in macro is replaced by a token computed from the invocation. */
 	if (macro->builtin != 0) {
@@ -266,11 +267,14 @@ pp_expand(
 	zc_vec_init(&arguments, sizeof(struct zc_vec));
 	zc_vec_init(&result, sizeof(struct pp_token));
 
+	/* An object-like macro has no variable arguments to leave out. */
+	omitted = 0;
+
 	/* Finds the hide set of the replacement: the names that may not be replaced in it again. */
 	if (macro->function_like == 0) {
 		hide_set = pp_hide_set_add(pp, name->hide_set, macro->name_id);
 	} else {
-		status = collect_arguments(pp, macro, name, &arguments, &close_paren);
+		status = collect_arguments(pp, macro, name, &arguments, &close_paren, &omitted);
 
 		/* A name not followed by an open parenthesis stays what it is. */
 		if (status == 0) {
@@ -295,7 +299,7 @@ pp_expand(
 	pp_echo_use(pp, &name->loc, macro->name, macro);
 
 	/* Builds the replacement with the arguments put in. */
-	status = substitute(pp, macro, name, &arguments, hide_set, &result);
+	status = substitute(pp, macro, name, &arguments, omitted, hide_set, &result);
 	free_arguments(&arguments);
 	if (status < 0) {
 		zc_vec_free(&result);
@@ -769,6 +773,7 @@ define_from_line(
 	int status;
 	int same;
 	int different;
+	int holds_va_args;
 
 	tokens = line->items;
 	count = line->count;
@@ -871,24 +876,31 @@ define_from_line(
 						expect_name = 0;
 					}
 				} else if (is_ellipsis != 0) {
-					/* A variable argument list is not in C90. */
-					if (pp->options->standard == PP_STD_C89) {
-						zc_error(pp->diag, loc, "variadic macros need C99 or later");
-						failed = 1;
-					} else if (pp->options->traditional != 0) {
+					/* The traditional mode has no variable argument list. */
+					if (pp->options->traditional != 0) {
 						zc_error(pp->diag, loc, "the traditional mode has no variadic macros");
 						failed = 1;
 					} else {
 						/* Hands the parameters read so far to the macro, so that the "..." can be added to them. */
 						macro->params = params;
 						macro->param_count = param_count;
-						status = parse_variadic_params(pp, macro, line, index);
+						status = parse_variadic_params(pp, macro, line, index, 0);
 						if (status < 0) {
 							failed = 1;
 						} else {
 							/* The parameter list is the "..." and the parenthesis after it; both are used up. */
 							param_count = macro->param_count;
 							index++;
+						}
+
+						/* C90 has no dots in a parameter list; the definition is taken, and -pedantic says so. */
+						if (failed == 0 &&
+						    pp->options->standard == PP_STD_C89 &&
+						    pp->options->pedantic != 0) {
+							if (pp->options->pedantic_errors != 0)
+								zc_error(pp->diag, loc, "variadic macros need C99 or later");
+							else
+								zc_warning(pp->diag, loc, "variadic macros need C99 or later");
 						}
 						closed = 1;
 					}
@@ -900,6 +912,35 @@ define_from_line(
 				closed = 1;
 			} else if (is_comma != 0) {
 				expect_name = 1;
+			} else if (is_ellipsis != 0) {
+				/* Dots right after a name make it the variable parameter, "a..." (a GNU form that gcc and clang take in every standard). */
+				if (pp->options->traditional != 0) {
+					zc_error(pp->diag, loc, "the traditional mode has no variadic macros");
+					failed = 1;
+				} else {
+					/* Hands the parameters read so far to the macro, the named one among them. */
+					macro->params = params;
+					macro->param_count = param_count;
+					status = parse_variadic_params(pp, macro, line, index, 1);
+					if (status < 0) {
+						failed = 1;
+					} else {
+						/* The dots and the parenthesis after them are both used up. */
+						param_count = macro->param_count;
+						index++;
+					}
+
+					/* ISO C has no named form, which -pedantic says of a definition outside a system header. */
+					if (failed == 0 &&
+					    pp->options->pedantic != 0 &&
+					    (pp->source == NULL || pp->source->system == 0)) {
+						if (pp->options->pedantic_errors != 0)
+							zc_error(pp->diag, loc, "ISO C does not have named variable arguments in the macro \"%s\"", macro->name);
+						else
+							zc_warning(pp->diag, loc, "ISO C does not have named variable arguments in the macro \"%s\"", macro->name);
+					}
+					closed = 1;
+				}
 			} else {
 				zc_error(pp->diag, loc, "expected , or ) in the parameters of the macro \"%s\"", macro->name);
 				failed = 1;
@@ -971,8 +1012,13 @@ define_from_line(
 		}
 	}
 
-	/* __VA_ARGS__ may be used only in the replacement list of a variadic macro (C99 6.10.3 paragraph 5). */
-	if (pp->options->standard != PP_STD_C89 && macro->variadic == 0) {
+	/* A variadic macro names its variable arguments __VA_ARGS__ unless it gave them a name of its own. */
+	holds_va_args = 0;
+	if (macro->variadic != 0 && macro->params[macro->param_count - 1] == pp->name_va_args)
+		holds_va_args = 1;
+
+	/* __VA_ARGS__ may be used only in the replacement list of a variadic macro with "..." (C99 6.10.3 paragraph 5). */
+	if (pp->options->standard != PP_STD_C89 && holds_va_args == 0) {
 		for (other = body_start; other < count; other++) {
 			if (tokens[other].kind != PP_TOKEN_IDENTIFIER)
 				continue;
@@ -1181,14 +1227,20 @@ append_escaped(
 	}
 }
 
-/* Arguments: one struct zc_vec of tokens per argument; 1 ok, 0 not an invocation, -1 error. */
+/*
+ * Arguments: one struct zc_vec of tokens per argument; 1 ok, 0 not an invocation, -1 error.
+ *
+ * omitted is set to 1 when the call gave nothing for the variable parameter,
+ * which makes ", ## a" lose its comma.
+ */
 static int
 collect_arguments(
 	struct pp_state *pp,
 	const struct pp_macro *macro,
 	const struct pp_token *name,
 	struct zc_vec *arguments,
-	struct pp_token *close_paren)
+	struct pp_token *close_paren,
+	int *omitted)
 {
 	struct zc_vec *current;
 	struct pp_token token;
@@ -1205,6 +1257,9 @@ collect_arguments(
 	int splits;
 	int status;
 	unsigned long breaks;
+
+	/* Until the list is read, the variable arguments are not known to be left out. */
+	*omitted = 0;
 
 	/* Reads the token after the name. */
 	breaks = pp->lookahead_breaks;
@@ -1300,6 +1355,23 @@ collect_arguments(
 			zc_vec_free(current);
 			zc_vec_truncate(arguments, 0);
 		}
+	}
+
+	/*
+	 * The variable arguments are left out when the call ends at the named
+	 * ones.  A macro whose only parameter is variable cannot tell an empty
+	 * list from none, so its empty list counts as left out, except in ISO C
+	 * as named, which keeps the comma as gcc and clang do.
+	 */
+	if (macro->variadic != 0 && arguments->count + 1 == macro->param_count)
+		*omitted = 1;
+	if (macro->variadic != 0 &&
+	    macro->param_count == 1 &&
+	    arguments->count == 1 &&
+	    pp->options->strict_iso == 0) {
+		current = zc_vec_at(arguments, 0);
+		if (only_comments(current) != 0)
+			*omitted = 1;
 	}
 
 	/* A variadic macro called without an argument for its "..." gets an empty one (C99 6.10.3 paragraph 4). */
@@ -1628,6 +1700,7 @@ substitute(
 	const struct pp_macro *macro,
 	const struct pp_token *name,
 	struct zc_vec *arguments,
+	int omitted,
 	uint32_t hide_set,
 	struct zc_vec *result)
 {
@@ -1648,7 +1721,7 @@ substitute(
 
 	/* Walks the whole replacement list, putting each argument where its parameter stands. */
 	failed = 0;
-	status = substitute_list(pp, macro, name, arguments, expanded_cache, ready, 0, macro->body_count, result);
+	status = substitute_list(pp, macro, name, arguments, omitted, expanded_cache, ready, 0, macro->body_count, result);
 	if (status < 0)
 		failed = 1;
 
@@ -1698,7 +1771,8 @@ substitute(
  * string, and a __VA_OPT__ ( ... ) of a C23 variadic macro the tokens
  * substitute_va_opt makes.  The ## operators stay in the result, marked, for
  * paste_all.  expanded_cache and ready hold the arguments' expansions made
- * so far, one slot for each parameter.
+ * so far, one slot for each parameter.  omitted says that the call gave no
+ * variable argument at all, which drops the comma of ", ## a".
  */
 static int
 substitute_list(
@@ -1706,6 +1780,7 @@ substitute_list(
 	const struct pp_macro *macro,
 	const struct pp_token *name,
 	struct zc_vec *arguments,
+	int omitted,
 	struct zc_vec *expanded_cache,
 	int *ready,
 	size_t begin,
@@ -1732,6 +1807,7 @@ substitute_list(
 	int paste_after;
 	int status;
 	int failed;
+	int drops_comma;
 
 	/* Walks the replacement list, putting each argument where its parameter stands. */
 	failed = 0;
@@ -1836,6 +1912,41 @@ substitute_list(
 				paste_after = is_punctuator(&macro->body[index + 1], "##");
 
 			source_tokens = zc_vec_at(arguments, (size_t)param);
+
+			/* ", ## a" for the variable parameter is the comma that goes away with the arguments, not a join (a GNU form that gcc and clang take in every standard). */
+			drops_comma = 0;
+			if (macro->variadic != 0 &&
+			    (size_t)param + 1 == macro->param_count &&
+			    paste_before != 0 &&
+			    paste_after == 0 &&
+			    index >= begin + 2)
+				drops_comma = is_punctuator(&macro->body[index - 2], ",");
+			if (drops_comma != 0) {
+				/* Takes off the ## that was copied; the comma is the last token now. */
+				zc_vec_truncate(result, result->count - 1);
+
+				/* A call without variable arguments leaves the empty placeholder where the comma was, which a ## before the comma may join. */
+				if (omitted != 0) {
+					slot = zc_vec_at(result, result->count - 1);
+					slot->kind = PP_TOKEN_OTHER;
+					slot->spelling = pp_intern(pp, "", 0);
+					slot->length = 0;
+					slot->flags = PP_TOKEN_PLACEMARKER;
+					index++;
+					continue;
+				}
+
+				/* Otherwise the comma stays, and the argument follows it as written, to be expanded by the rescan. */
+				for (item = 0; item < source_tokens->count; item++) {
+					source_token = zc_vec_at(source_tokens, item);
+					slot = zc_vec_push(result);
+					*slot = *source_token;
+				}
+
+				index++;
+				continue;
+			}
+
 			first = result->count;
 			if (paste_before != 0 || paste_after != 0) {
 				/* Copies the argument's tokens as they were written, without the comments next to the operators. */
@@ -2084,12 +2195,14 @@ push_context(
 }
 
 /*
- * Reads the "..." parameter of a macro and ends its parameter list.
+ * Reads the "..." of a macro's parameter list and ends it.
  *
  * position is the index in line of the "...".  The token after it must be the
- * closing parenthesis.  The interned name __VA_ARGS__ is added as the last
- * parameter and the macro is marked variadic; macro->params must have room
- * for it and macro->param_count must count the parameters read before.
+ * closing parenthesis.  The macro is marked variadic.  When named is 0 the
+ * "..." stands alone, and the interned name __VA_ARGS__ is added as the last
+ * parameter; when named is 1 it follows the last parameter, which is then the
+ * variable one.  macro->params must have room for one more name and
+ * macro->param_count must count the parameters read before.
  * Returns 0, or -1 after a diagnostic.
  *
  * Procedure referenced: C99 6.10.3 paragraph 4 and paragraph 5.
@@ -2099,7 +2212,8 @@ parse_variadic_params(
 	struct pp_state *pp,
 	struct pp_macro *macro,
 	struct zc_vec *line,
-	size_t position)
+	size_t position,
+	int named)
 {
 	const struct pp_token *tokens;
 	int is_close;
@@ -2119,9 +2233,13 @@ parse_variadic_params(
 		return -1;
 	}
 
-	/* Adds __VA_ARGS__ as the name of the last parameter and marks the macro. */
-	macro->params[macro->param_count] = pp->name_va_args;
-	macro->param_count++;
+	/* A "..." that stands alone is the parameter __VA_ARGS__. */
+	if (named == 0) {
+		macro->params[macro->param_count] = pp->name_va_args;
+		macro->param_count++;
+	}
+
+	/* The last parameter takes the variable arguments. */
 	macro->variadic = 1;
 
 	/* Succeeded: the parameter list is complete. */
@@ -2133,8 +2251,9 @@ parse_variadic_params(
  *
  * The arguments for the "..." were joined, commas included, by
  * collect_arguments.  A call that ends right after the named arguments gets
- * an empty one here and is diagnosed as a constraint violation: always a
- * warning, an error with -pedantic-errors, before C23.  Returns 0.
+ * an empty one here.  It violates a constraint before C23, which -pedantic
+ * says as a warning and -pedantic-errors as an error; for a named variable
+ * parameter, not for a macro or a use in a system header.  Returns 0.
  *
  * Procedure referenced: C99 6.10.3 paragraph 4.
  */
@@ -2146,6 +2265,7 @@ collect_variadic_argument(
 	struct zc_vec *arguments)
 {
 	struct zc_vec *empty;
+	int diagnose;
 
 	/* A call with an argument for every parameter, "..." included, needs nothing. */
 	if (arguments->count >= macro->param_count)
@@ -2155,8 +2275,21 @@ collect_variadic_argument(
 	if (arguments->count + 1 != macro->param_count)
 		return 0;
 
-	/* Diagnoses the missing argument; C23 allows the call, whose variable arguments are then empty (C23 6.10.5 paragraph 4). */
-	if (pp->options->standard < PP_STD_C23) {
+	/* C23 allows the call, whose variable arguments are then empty (C23 6.10.5 paragraph 4); before it only -pedantic speaks of it. */
+	diagnose = 0;
+	if (pp->options->standard < PP_STD_C23 && pp->options->pedantic != 0)
+		diagnose = 1;
+
+	/* A named variable parameter is an extension already, so system headers that use it say nothing. */
+	if (diagnose != 0 && macro->params[macro->param_count - 1] != pp->name_va_args) {
+		if (macro->system != 0)
+			diagnose = 0;
+		else if (pp->source != NULL && pp->source->system != 0)
+			diagnose = 0;
+	}
+
+	/* Diagnoses the missing argument. */
+	if (diagnose != 0) {
 		if (pp->options->pedantic_errors != 0)
 			zc_error(pp->diag, &name->loc, "the macro \"%s\" requires at least one argument for \"...\"", macro->name);
 		else
@@ -2391,7 +2524,8 @@ substitute_va_opt(
 	/* Substitutes the tokens as a replacement list of the macro, then applies the ## operators among them. */
 	begin = (size_t)(tokens - macro->body);
 	zc_vec_init(&inner, sizeof(struct pp_token));
-	status = substitute_list(pp, macro, name, arguments, expanded_cache, ready, begin, begin + count, &inner);
+	/* A __VA_OPT__ gives its tokens only when there are variable arguments, so none are left out here. */
+	status = substitute_list(pp, macro, name, arguments, 0, expanded_cache, ready, begin, begin + count, &inner);
 	if (status < 0) {
 		zc_vec_free(&inner);
 		return -1;

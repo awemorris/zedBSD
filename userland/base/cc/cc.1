@@ -3031,6 +3031,24 @@ Before C23.
 In C89 a declaration after a label may stand after statements, and more
 declarations may follow it.
 .TP
+.B "variable arguments of a macro (...)"
+In C89.
+.B \-pedantic
+reports each such definition; before C23 it also reports a call that gives no
+argument for the
+.BR ... .
+.TP
+.B "a named variable parameter of a macro (name...)"
+.TQ
+.B ", ## before a variable parameter"
+In every revision, as in
+.BR gcc (1)
+and clang: the comma goes away when a call gives no variable argument (see
+.BR cpp (1)).
+.B \-pedantic
+reports each definition with a named parameter, and before C23 each call that
+gives it no argument, both outside system headers.
+.TP
 .B "imaginary constants"
 A floating constant with the suffix
 .BR i ,
