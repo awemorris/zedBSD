@@ -12,9 +12,10 @@
  * characters when either is a CJK ideograph, kana or hangul, except before
  * closing punctuation and small kana and after opening punctuation (the
  * basic Japanese kinsoku rules), and except beside a character that glues
- * its neighbors together (a no-break space, a word joiner); beside a dash; with
- * word-break: keep-all, not between two letters.  The full Line_Break classes come with the Unicode
- * tables (p010's follow-up).
+ * its neighbors together (a no-break space, a word joiner); after a hyphen,
+ * a dash and the like, and before an em dash; with word-break: keep-all,
+ * not between two letters.  The full Line_Break classes would come from the
+ * Unicode tables.
  */
 
 #include "text/text.h"

@@ -2815,8 +2815,8 @@ box_build_element(
 		box_append(parent, box);
 	}
 
-	/* A line break has no boxes below it, whatever a script put in the element or a rule generates there. */
-	if (kind == LAYOUT_LINE_BREAK) {
+	/* A line break and a break opportunity have no boxes below them, whatever a script put in the element or a rule generates there. */
+	if (kind == LAYOUT_LINE_BREAK || (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_WBR)) {
 		error = 0;
 		goto done;
 	}
@@ -5798,11 +5798,10 @@ box_append(
 }
 
 /*
- * Makes a flex container's children its items: each element
- * child a block-level box (an inline one, or an inline image, becomes a
- * block; a float stops floating), each run of text, line breaks and break
- * opportunities an anonymous block,
- * and whitespace alone dropped.
+ * Makes a flex container's children its items: each element child a
+ * block-level box (an inline one, or an inline image, becomes a block; a
+ * float stops floating), each run of text, line breaks and break
+ * opportunities an anonymous block, and whitespace alone dropped.
  */
 static int
 box_flex_items(
