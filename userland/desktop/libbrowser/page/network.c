@@ -137,16 +137,19 @@ page_window_fetch_now(
 	}
 
 	/* Through the loader, waited for, or at once from this thread for rules without one. */
-	memset(&send, 0, sizeof(send));
-	if (page->loader != NULL)
+	if (page->loader != NULL) {
+		memset(&send, 0, sizeof(send));
 		page_window_cookie_send(page, window, &send);
-	if (ruled) {
-		send.hop_check = bind_csp_hop_refused;
-		send.hop_rules = rules;
+		if (ruled) {
+			send.hop_check = bind_csp_hop_refused;
+			send.hop_rules = rules;
+		}
+		error = page_send_response_now(page, wb_buffer_string(&location), kind, &send, &response);
+	} else {
+		net_http_set_kind(kind);
+		error = net_http_fetch_ruled(page_cookies(page), wb_buffer_string(&location), bind_csp_hop_refused, rules, &response);
+		net_http_set_kind(NET_FETCH_DOCUMENT);
 	}
-	net_http_set_kind(kind);
-	error = page_send_response_now(page, wb_buffer_string(&location), kind, &send, &response);
-	net_http_set_kind(NET_FETCH_DOCUMENT);
 	wb_buffer_release(&location);
 	if (error != 0) {
 		/* A redirect the rules refused leaves the URL it was going to. */

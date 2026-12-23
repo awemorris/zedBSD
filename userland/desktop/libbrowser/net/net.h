@@ -419,6 +419,8 @@ int net_host_parse(const char *input, size_t length, int opaque, struct wb_buffe
 /* The cookies of a request go to and come from a jar (NULL for none). */
 int net_http_fetch(struct net_cookie_jar *jar, const char *url, struct net_response *response);
 int net_http_fetch_send(struct net_cookie_jar *jar, const char *url, const struct net_send *send, struct net_response *response);
+/* net_http_fetch whose redirects are asked of rules (net_send's hop_check and hop_rules) before they are followed. */
+int net_http_fetch_ruled(struct net_cookie_jar *jar, const char *url, int (*check)(const char *rules, const struct net_url *next), const char *rules, struct net_response *response);
 void net_http_set_kind(int kind);
 int net_http_request_text(struct net_cookie_jar *jar, const struct net_url *url, struct wb_buffer *request, int keep_alive, const char *extra);
 int net_http_request_text_kind(struct net_cookie_jar *jar, const struct net_url *url, struct wb_buffer *request, int keep_alive, const char *extra, int kind);
