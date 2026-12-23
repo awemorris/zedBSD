@@ -39,6 +39,7 @@ static int element_dir_set(struct vm_realm *realm, vm_value this_value, const vm
 static int element_keyword_match(const struct vm_string *value, const char *keyword);
 static struct dom_element *element_parent_or_host(const struct dom_element *element);
 static int element_inherited(const struct dom_element *element, const char *name, const char *on, const char *off);
+static int element_translated(const struct dom_element *element);
 static int element_keyword_index(const struct vm_string *value, const char *const *keywords);
 static int element_form_inheriting(const struct dom_element *element);
 static int element_input_type_is(const struct dom_element *element, const char *type);
@@ -1139,6 +1140,35 @@ element_inherited(
 	return 1;
 }
 
+/*
+ * Tells whether an element is to be translated: the nearest translate attribute of an HTML element decides.
+ * Unlike the other inherited states, an element of another namespace is passed over, and a shadow root ends the walk.
+ */
+static int
+element_translated(
+	const struct dom_element *element)
+{
+	const struct dom_node *node;
+	struct vm_string *value;
+
+	/* The nearest decided value wins. */
+	for (node = &element->node; node != NULL && node->type == DOM_ELEMENT; node = node->parent) {
+		element = (const struct dom_element *)node;
+		if (element->ns != DOM_NS_HTML)
+			continue;
+		value = dom_attribute_ascii(element, "translate");
+		if (value == NULL)
+			continue;
+		if (value->length == 0U || element_keyword_match(value, "yes"))
+			return 1;
+		if (element_keyword_match(value, "no"))
+			return 0;
+	}
+
+	/* Succeeded: nothing decided, which is on. */
+	return 1;
+}
+
 /* Finds the index of the keyword a value matches, or -1. */
 static int
 element_keyword_index(
@@ -1277,7 +1307,7 @@ element_translate_get(
 		return status;
 
 	/* Succeeded: the state is reported. */
-	*result = vm_value_boolean(element_inherited(element, "translate", "yes", "no"));
+	*result = vm_value_boolean(element_translated(element));
 	return 0;
 }
 
