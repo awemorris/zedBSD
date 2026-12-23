@@ -2277,6 +2277,32 @@ prelude_control_disabled(
 	return 0;
 }
 
+/* controlText(element): the value a form control holds as its own, as it was typed and before any sanitization ('' while it follows its default). */
+static int
+prelude_control_text(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct dom_element *element;
+	struct dom_node *node;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* Only an element has a control. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_ELEMENT)
+		return vm_throw_type_error(realm, "controlText: parameter 1 is not an element.");
+
+	/* Succeeded: the dirty value, or nothing. */
+	element = (struct dom_element *)node;
+	if (element->control == NULL || !element->control->dirty)
+		return bind_string(realm, "", result);
+	return bind_units(realm, element->control->value.data, element->control->value.length, result);
+}
+
 /* The form a native's argument is (NULL for anything else). */
 static struct dom_element *
 prelude_form_argument(
@@ -7829,6 +7855,10 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "controlDisabled", 1, prelude_control_disabled, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "controlDisabled", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "controlText", 1, prelude_control_text, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "controlText", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "documentBase", 1, prelude_document_base, NULL, &function);
 	if (status == 0)
