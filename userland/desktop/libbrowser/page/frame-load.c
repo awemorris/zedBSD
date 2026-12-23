@@ -1119,6 +1119,10 @@ frame_load_drain(
 			}
 		}
 
+		/* A frame the document's end started waits for the next task. */
+		if (current && load->ready && page->frames_held)
+			continue;
+
 		/* Removed, adopted, reinserted and superseded sources cannot activate a stale response. */
 		if (!current || load->ready) {
 			/* Remove the task's public slot before execution can cause another checkpoint. */

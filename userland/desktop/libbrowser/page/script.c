@@ -5073,6 +5073,14 @@ page_fire_load(
 	int present;
 	int error;
 
+	/*
+	 * On the clock, the frames started from here on (by this end or by its listeners' checkpoints) load in a later task,
+	 * after the timers next run, as a navigation's document comes after the task that started it: the first rendering
+	 * update, due at once, then comes before the window's load they hold.  Frames presented by a drawing thread load
+	 * on threads of their own already.
+	 */
+	page->frames_held = !page->frames_presented;
+
 	/* The document is interactive (an HTML one since its parse ended), and its DOMContentLoaded bubbles to the window. */
 	page->end_events = 1;
 	ends = page->stream_ends;
@@ -5450,7 +5458,8 @@ page_set_time(
 	if (error != 0)
 		return error;
 
-	/* Drain responses only outside loader callbacks, after the ordinary timers. */
+	/* Drain responses only outside loader callbacks, after the ordinary timers (the frames the document's end started among them). */
+	page->frames_held = 0;
 	error = page_frames_checkpoint(page);
 	if (error != 0)
 		return error;
@@ -5644,6 +5653,14 @@ script_settle_rounds(
 
 		/* A media's engine opening its file on its own thread is waited for within the bound too. */
 		opening = page_media_opening(page) && page->now < budget && network_waited < SCRIPT_SETTLE_NETWORK_MS;
+
+		/* The frames the document's end started load after the timers due now, in a round of their own with no wait. */
+		if (page->frames_held && page->frame_loads.count != 0) {
+			error = page_set_time(page, page->now);
+			if (error != 0)
+				return error;
+			continue;
+		}
 
 		/* Pending real responses need descriptor progress before the virtual clock can leap ahead. */
 		if (page->frame_loads.count != 0 || images || requests || opening) {
