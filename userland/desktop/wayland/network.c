@@ -714,6 +714,21 @@ kwl_network_key(
 }
 
 /*
+ * Tells whether the menu's key field is open: a network's passphrase is
+ * typed into it, and stays out of the log (input-secret.c).
+ */
+int
+kwl_network_secret(void)
+{
+	/* A menu that is shut has no field. */
+	if (!network_view.open)
+		return 0;
+
+	/* Succeeded: whether the field shows. */
+	return (int)network_view.key_open;
+}
+
+/*
  * Follows the pointer while the menu is open (the row under it is lit).
  * Returns 1 when the motion was the menu's.
  */

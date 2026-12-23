@@ -17,6 +17,7 @@
 #include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -510,6 +511,77 @@ wb_os_make_directories(
 		return error;
 
 	/* Succeeded: the directory exists. */
+	return 0;
+}
+
+/*
+ * Creates one directory whose name is not there yet.
+ */
+int
+wb_os_make_private_directory(
+	const char *path)
+{
+	wchar_t *wide;
+	int made;
+	int error;
+
+	/* Converts the path for the W functions; NULL, empty and badly encoded paths are refused. */
+	error = wb_os_wide_path(path, &wide);
+	if (error != 0)
+		return error;
+
+	/* Makes it: the call refuses a name that is there. */
+	made = CreateDirectoryW(wide, NULL);
+	if (made == 0)
+		error = os_file_error_here();
+	free(wide);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the directory is new. */
+	return 0;
+}
+
+/*
+ * Creates a file that is not there yet and opens it for writing.
+ *
+ * The C library creates it exclusively ("x"), in binary, and no child process
+ * inherits it ("N").
+ */
+int
+wb_os_file_create(
+	const char *path,
+	FILE **file)
+{
+	wchar_t *wide;
+	FILE *stream;
+	int error;
+
+	/* Refuses a call that names no place for the stream. */
+	if (file == NULL)
+		return EINVAL;
+	*file = NULL;
+
+	/* Converts the path for the W functions; NULL, empty and badly encoded paths are refused. */
+	error = wb_os_wide_path(path, &wide);
+	if (error != 0)
+		return error;
+
+	/* Creates the file, and refuses a name that is there. */
+	errno = 0;
+	stream = _wfopen(wide, L"wbxN");
+	error = errno;
+	free(wide);
+
+	/* Gives the C library's reason, or an I/O error when it gave none. */
+	if (stream == NULL) {
+		if (error == 0)
+			return EIO;
+		return error;
+	}
+
+	/* Succeeded: the caller writes to the new file. */
+	*file = stream;
 	return 0;
 }
 

@@ -524,8 +524,8 @@ rule_group(
  * Gives the recipe of a rule that has ended to the targets that receive
  * it.  An empty recipe (no lines and no ;) changes nothing.  A later
  * recipe replaces an earlier one, with a warning at the line of each unless
- * the earlier was built in.  A target named twice in the rule is reported at the rule's
- * line instead.
+ * the earlier was built in.  A target named twice in the rule is reported
+ * at the rule's line instead.
  */
 void
 rule_set_recipe(
@@ -755,6 +755,7 @@ rule_define_variable(
 	enum assign_kind kind,
 	enum variable_origin origin,
 	int export,
+	int private_word,
 	const struct expansion *context)
 {
 	struct variable_scope own;
@@ -779,11 +780,14 @@ rule_define_variable(
 		if (kind == ASSIGN_APPEND) {
 			own.set = target->variables;
 			own.parent = NULL;
+			own.of_function = 0;
 			variable = variable_lookup(&own, name, length);
 			if (variable == NULL) {
 				variable = variable_set_value(target->variables, name, value, FLAVOR_RECURSIVE, origin);
 				variable->append = 1;
 				variable->export_state = export;
+				if (private_word)
+					variable_set_private(target->variables, name, origin);
 				continue;
 			}
 		}
@@ -792,6 +796,10 @@ rule_define_variable(
 		variable_assign(target->variables, name, value, kind, origin, context);
 		if (export != 0)
 			variable_set_export(target->variables, name, export);
+
+		/* private keeps it from what the target needs. */
+		if (private_word)
+			variable_set_private(target->variables, name, origin);
 	}
 }
 

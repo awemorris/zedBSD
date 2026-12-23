@@ -30,6 +30,9 @@
 /* The most positions a case compares. */
 #define POSITIONS 10
 
+/* The most bytes that the uses of a long list in brackets take in all. */
+#define LIST_BYTES (64L * 1024 * 1024)
+
 /* The compilation flags of the table, by short names. */
 #define ERE REG_EXTENDED
 #define BRE 0
@@ -132,6 +135,42 @@ static const struct regex_case cases[] = {
 	{"(a|ab|b)*|x(y)\\2", ERE, "aab", 0, "(0,3)(1,3)(-1,-1)"},
 	{"\\(.\\)\\(.\\)\\2\\1", BRE, "xabba", 0, "(1,5)(1,2)(2,3)"},
 
+	/* The characters of a back reference, without regard to case, and what stands next to it. */
+	{"(a)\\1", ERE, "aA", 0, "none"},
+	{"(a)\\1", ERE | REG_ICASE, "xaA", 0, "(1,3)(1,2)"},
+	{"\\(ab*\\)-\\1$", BRE | REG_ICASE, "aBb-Abb", 0, "(0,7)(0,3)"},
+	{"(b\n?)\\1^c", ERE | REG_NEWLINE, "b\nb\nc", 0, "(0,5)(0,2)"},
+	{"(.b)\\1\\>", ERE, "-b-b", 0, "(0,4)(0,2)"},
+	{"x()\\1\\<a", ERE, "xa", 0, "none"},
+	{"-()\\1\\<a", ERE, "-a", 0, "(0,2)(1,1)"},
+
+	/* A back reference to an empty string: each path can take it, and none goes on for ever. */
+	{"(a*).?a?.\\1(aa)", ERE, "baaaa", 0, "(0,5)(0,0)(3,5)"},
+	{"(b*)(\\1a)*", ERE, "aa", 0, "(0,2)(0,0)(1,2)"},
+	{"(a?)(\\1)*b", ERE, "b", 0, "(0,1)(0,0)(0,0)"},
+	{"((b*)\\2)*a", ERE, "bbbba", 0, "(0,5)(0,4)(0,2)"},
+
+	/* Every start is tried, also after a path that went on to the end. */
+	{"(.+)\\1", ERE, "baa", 0, "(1,3)(1,2)"},
+	{"\\(.*\\)-\\1$", BRE, "xab-ab", 0, "(1,6)(1,3)"},
+	{"(..*)-\\1", ERE, "x-ab-ab", 0, "(2,7)(2,4)"},
+	{"(b*)\\1$", ERE, "ab", 0, "(2,2)(2,2)"},
+
+	/* A subexpression that took no part has no string that a back reference could match. */
+	{"(aa)?\\1$", ERE, "a", 0, "none"},
+	{"(a)*b\\1", ERE, "b", 0, "none"},
+	{"(a){0}b\\1", ERE, "b", 0, "none"},
+	{"(a)|b\\1", ERE, "b", 0, "none"},
+
+	/* The string is the last one matched, which can be in an earlier round than the one reported. */
+	{"(a|(b))*c\\2", ERE, "bacb", 0, "(0,4)(1,2)(-1,-1)"},
+	{"(a|(b))*c\\2", ERE, "bac", 0, "none"},
+	{"\\(x\\(a\\)*\\)*-\\2$", BRE, "xax-a", 0, "(0,5)(2,3)(-1,-1)"},
+	{"((ab?)c|d)*\\2$", ERE, "abcdab", 0, "(0,6)(3,4)(-1,-1)"},
+	{"(((a)|b)*x)*\\3$", ERE, "abxbxa", 0, "(0,6)(3,5)(3,4)(-1,-1)"},
+	{"(b(a*)|c)*d\\2", ERE, "bacbcd", 0, "(0,6)(4,5)(-1,-1)"},
+	{"((a|c)|b\\2)*x", ERE, "acbcx", 0, "(0,5)(2,4)(-1,-1)"},
+
 	/* Lines. */
 	{"^(a*)", ERE, "a", REG_NOTBOL, "none"},
 	{"(a*)$", ERE, "a", REG_NOTEOL, "none"},
@@ -146,6 +185,17 @@ static const struct regex_case cases[] = {
 	{"a(\303\251*)(\303\251x)*(x*)", ERE, "a\303\251xz", 0, "(0,4)(1,3)(-1,-1)(3,4)"},
 	{"(.)*([[:alpha:]])z", ERE, "\343\201\202\343\201\204z", 0, "(0,7)(0,3)(3,6)"},
 	{"([\343\201\202-\343\201\212]|a)+", ERE, "xa\343\201\204", 0, "(1,5)(2,5)"},
+	{"(\343\201\202)\\1", ERE, "\343\201\202\343\201\202", 0, "(0,6)(0,3)"},
+	{"(.+)-\\1b", ERE, "\303\251\343\201\202-\303\251\343\201\202b", 0, "(0,12)(0,5)"},
+	{"(\303\251|x)\\1", ERE | REG_ICASE, "x\303\251\303\211", 0, "(1,5)(1,3)"},
+
+	/* Ranges that overlap or touch, and those of the other case. */
+	{"([b-df-ga-c][e])+", ERE, "xaebefege", 0, "(1,9)(7,9)"},
+	{"[c-ea-b[:digit:]x-z]*", ERE, "abcde5xyzf", 0, "(0,9)"},
+	{"[^b-da-c[:digit:]]*", ERE, "ee-a", 0, "(0,3)"},
+	{"[^b-d]", ERE | REG_ICASE, "BCdA", 0, "(3,4)"},
+	{"[a-\343\201\202]*", ERE | REG_ICASE, "K\304\200\303\251\343\201\202\343\201\204", 0, "(0,8)"},
+	{"[^ -\343\201\202]", ERE | REG_ICASE, "K\304\200\343\201\202\343\201\204", 0, "(6,9)"},
 
 	/* With REG_MINIMAL a repetition takes the shortest string. */
 	{"a.*b", ERE | REG_MINIMAL, "abab", 0, "(0,2)"},
@@ -158,6 +208,7 @@ static int failures;
 
 int test_use_utf8(void);
 void test_fail_after(long count);
+void test_limit_bytes(long bytes);
 int __zed_collate_symbol(void *locale, const char *name, size_t length, uint32_t *sequence, size_t *count);
 int __zed_collate_equiv(void *locale, uint32_t character, uint32_t *out, size_t capacity);
 
@@ -168,7 +219,8 @@ static void check_random(int patterns, int length, unsigned long seed);
 static void check_reached(const struct regex_oracle_pattern *pattern, const char *text, const char *subject, const char *wanted, int reaches);
 static int empty_path(const struct regex_oracle_pattern *pattern, int number, int *reaches, int *asserts);
 static void check_long(void);
-static void check_memory(const char *pattern, int cflags, const char *subject, const char *wanted);
+static void check_lists(void);
+static void check_memory(const char *pattern, int cflags, const char *subject, int eflags, const char *wanted);
 
 /* The collation lookups a bracket expression makes; no case uses them. */
 int
@@ -226,9 +278,17 @@ main(int argc, char **argv)
 	/* A subject far longer than the oracle takes. */
 	check_long();
 
+	/* Long lists in brackets. */
+	check_lists();
+
 	/* Memory that runs out is reported, and nothing is lost. */
-	check_memory("((a|ab)(c|bcd)(d*)){1,3}", ERE, "abcdabcd", "(0,8)(4,8)(4,6)(6,7)(7,8)");
-	check_memory("\\(a*\\)\\(b*\\)\\1", BRE, "aabaa", "(0,5)(0,2)(2,3)");
+	check_memory("((a|ab)(c|bcd)(d*)){1,3}", ERE, "abcdabcd", 0, "(0,8)(4,8)(4,6)(6,7)(7,8)");
+	check_memory("\\(a*\\)\\(b*\\)\\1", BRE, "aabaa", 0, "(0,5)(0,2)(2,3)");
+	check_memory("(a*)b", ERE, "aab", REG_STARTEND, "(0,3)(0,2)");
+
+	/* With another length in front, another allocation is the one that needs a new block. */
+	for (i = 0; i < 8; i++)
+		check_memory(&"xxxxxxxa|b"[i], ERE, "-b", 0, "(1,2)");
 
 	if (failures != 0) {
 		printf("libc-regex-host-test: FAIL (%d)\n", failures);
@@ -287,7 +347,7 @@ check_case(
 	}
 }
 
-/* Writes the positions of a match as text, up to count of them. */
+/* Writes the positions of a match as text, up to count of them.  REG_STARTEND needs a count above 0. */
 static void
 find(
 	const char *pattern,
@@ -308,6 +368,10 @@ find(
 		sprintf(text, "regcomp error %d", error);
 		return;
 	}
+
+	/* With REG_STARTEND the whole subject is searched. */
+	match[0].rm_so = 0;
+	match[0].rm_eo = (regoff_t)strlen(subject);
 
 	/* Finds the match. */
 	error = regexec(&compiled, subject, count, match, eflags);
@@ -554,12 +618,39 @@ check_long(void)
 	check_case("((a)|(aa))*", REG_EXTENDED, subject, 0, "(0,20001)(20000,20001)(20000,20001)(-1,-1)");
 }
 
+/* Compiles long lists in brackets with the memory they need when their length counts once, not squared. */
+static void
+check_lists(void)
+{
+	static char list[3 * 4000 + 3];
+	int i;
+	int code;
+
+	/* A wide range has more than a thousand ranges of the other case. */
+	test_limit_bytes(LIST_BYTES);
+	check_case("([ -\343\201\202]{3,5}){3,5}", REG_EXTENDED | REG_ICASE, "aaaaaaaaa", 0, "(0,9)(6,9)");
+
+	/* Every second character of the ideographs, which are three bytes each. */
+	list[0] = '[';
+	for (i = 0; i < 4000; i++) {
+		code = 0x4e00 + 2 * i;
+		list[3 * i + 1] = (char)(0xe0 | (code >> 12));
+		list[3 * i + 2] = (char)(0x80 | ((code >> 6) & 0x3f));
+		list[3 * i + 3] = (char)(0x80 | (code & 0x3f));
+	}
+	list[3 * 4000 + 1] = ']';
+	test_limit_bytes(LIST_BYTES);
+	check_case(list, REG_EXTENDED, "\344\270\201\344\270\202", 0, "(3,6)");
+	test_limit_bytes(-1);
+}
+
 /* Makes each allocation of a case fail in turn; the answer is REG_ESPACE, until none is left to fail. */
 static void
 check_memory(
 	const char *pattern,
 	int cflags,
 	const char *subject,
+	int eflags,
 	const char *wanted)
 {
 	char espace_compile[32];
@@ -575,7 +666,7 @@ check_memory(
 	/* Lets one more allocation succeed each time. */
 	for (i = 0; i < 100000; i++) {
 		test_fail_after(i);
-		find(pattern, cflags, subject, 0, POSITIONS, found);
+		find(pattern, cflags, subject, eflags, POSITIONS, found);
 		test_fail_after(-1);
 
 		differs = strcmp(found, wanted);

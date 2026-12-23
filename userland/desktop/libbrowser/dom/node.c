@@ -1862,6 +1862,7 @@ element_finalize(
 	free(element->attributes);
 	free(element->child_initiator);
 	free(element->child_referrer);
+	free(element->child_rules);
 	free(element->frame_blank);
 	if (element->frame_session_free != NULL)
 		element->frame_session_free(element->frame_session);

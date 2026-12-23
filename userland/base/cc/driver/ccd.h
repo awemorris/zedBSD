@@ -73,7 +73,7 @@ enum ccd_language {
  */
 enum ccd_operand_kind {
 	CCD_OPERAND_FILE,		/* a path operand */
-	CCD_OPERAND_LIBRARY,		/* -l name, or -l:file */
+	CCD_OPERAND_LIBRARY,		/* -l name, or -l:file, of the driver or in -Wl or -Xlinker */
 	CCD_OPERAND_LINKER_ARGUMENT	/* one word of -Wl,a,b or -Xlinker a */
 };
 

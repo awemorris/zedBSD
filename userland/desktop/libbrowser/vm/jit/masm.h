@@ -48,6 +48,11 @@
 #if (defined(__x86_64__) || defined(_M_X64)) && !defined(_WIN32) && \
     (defined(__ZEDBSD__) || (defined(__linux__) && !defined(__ANDROID__)))
 #define VM_MASM_ARCH	VM_MASM_ARCH_X86_64_SYSV
+#elif defined(__aarch64__) && defined(__ZEDBSD__)
+#define VM_MASM_ARCH	VM_MASM_ARCH_ARM64
+#elif defined(__riscv) && defined(__riscv_xlen) && __riscv_xlen == 64 && \
+    defined(__ZEDBSD__)
+#define VM_MASM_ARCH	VM_MASM_ARCH_RISCV64
 #else
 #define VM_MASM_ARCH	VM_MASM_ARCH_NONE
 #endif
@@ -96,10 +101,7 @@ enum vm_masm_arg_kind {
 	VM_MASM_ARG_SCRATCH
 };
 
-/*
- * The double registers (lost at a C call).  The operations on them come with
- * the number templates.
- */
+/* The double registers (lost at a C call). */
 enum vm_masm_freg {
 	VM_MASM_F0,
 	VM_MASM_F1,
@@ -121,6 +123,21 @@ enum vm_masm_cond {
 	VM_MASM_GTU,
 	VM_MASM_GEU,
 	VM_MASM_COND_COUNT
+};
+
+/*
+ * The conditions of a comparison of two doubles.  A NaN on either side makes
+ * the first and the ordered ones false, and FNE and FUNORD true.
+ */
+enum vm_masm_fcond {
+	VM_MASM_FEQ,
+	VM_MASM_FNE,
+	VM_MASM_FLT,
+	VM_MASM_FLE,
+	VM_MASM_FGT,
+	VM_MASM_FGE,
+	VM_MASM_FUNORD,
+	VM_MASM_FCOND_COUNT
 };
 
 /* A place in the code that branches name before or after it is bound. */
@@ -165,12 +182,21 @@ struct vm_masm {
 	uint32_t fixup_count;
 	uint32_t fixup_capacity;
 	uint32_t saved;		/* the machine's bits of the callee-saved registers the entry pushes */
+	uint32_t far_labels;	/* the labels below this number may be far from the branches to them */
 };
 
 /* The assembler's management (masm.c). */
 void vm_masm_init(struct vm_masm *m, size_t size_max);
 void vm_masm_release(struct vm_masm *m);
 vm_masm_label vm_masm_label_new(struct vm_masm *m);
+
+/*
+ * Marks every label made so far as one that a conditional branch may name
+ * from far off (the compilers' instruction heads).  A machine whose
+ * conditional branches reach the whole of a unit's code takes no notice of it
+ * (x86_64, arm64); riscv64 writes the long form of such a branch.
+ */
+void vm_masm_far_labels(struct vm_masm *m);
 void vm_masm_bind(struct vm_masm *m, vm_masm_label label);
 size_t vm_masm_offset(const struct vm_masm *m);
 int vm_masm_finish(struct vm_masm *m);
@@ -272,6 +298,35 @@ void vm_masm_branch32(struct vm_masm *m, enum vm_masm_cond cond, enum vm_masm_re
 void vm_masm_branch_imm(struct vm_masm *m, enum vm_masm_cond cond, enum vm_masm_reg a, int32_t value, vm_masm_label label);
 void vm_masm_branch32_imm(struct vm_masm *m, enum vm_masm_cond cond, enum vm_masm_reg a, int32_t value, vm_masm_label label);
 void vm_masm_jump(struct vm_masm *m, vm_masm_label label);
+
+/*
+ * Doubles.  The moves copy the 64 bits as they are.  The arithmetic is IEEE
+ * 754's binary64, rounded to nearest; which NaN it gives is the machine's.
+ */
+void vm_masm_fmov_from(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_reg src);
+void vm_masm_fmov_to(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_freg src);
+void vm_masm_fadd(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_freg a, enum vm_masm_freg b);
+void vm_masm_fsub(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_freg a, enum vm_masm_freg b);
+void vm_masm_fmul(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_freg a, enum vm_masm_freg b);
+void vm_masm_fdiv(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_freg a, enum vm_masm_freg b);
+
+/* Turns the sign bit over, a NaN's too. */
+void vm_masm_fneg(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_freg a);
+
+/*
+ * Between a double and the int32 in a register's low 32 bits.  To an int32 it
+ * cuts the fraction off.  Of a NaN, and where what is left is no int32's
+ * value, it gives some int32 without a trap: which one differs between the
+ * machines.  The high 32 bits it leaves are not defined.
+ */
+void vm_masm_fcvt_from_i32(struct vm_masm *m, enum vm_masm_freg dst, enum vm_masm_reg src);
+void vm_masm_fcvt_to_i32(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_freg src);
+
+/* Loads the constant table's entry index (0 to INT32_MAX / 8; any other is EINVAL) as a double's bits. */
+void vm_masm_fload_const(struct vm_masm *m, enum vm_masm_freg dst, uint32_t index);
+
+/* Compares two doubles and branches. */
+void vm_masm_fbranch(struct vm_masm *m, enum vm_masm_fcond cond, enum vm_masm_freg a, enum vm_masm_freg b, vm_masm_label label);
 
 /*
  * Calls the function whose address is the constant table's entry index (0 to

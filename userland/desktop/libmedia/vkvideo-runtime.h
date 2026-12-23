@@ -56,6 +56,7 @@ struct vkvideo_job {
 	uint32_t height;
 	uint32_t crop_x;
 	uint32_t crop_y;
+	int64_t time_us;
 };
 
 struct vkvideo_runtime;
@@ -67,7 +68,7 @@ int media_vkvideo_runtime_gpu(const struct vkvideo_runtime *runtime);
 int media_vkvideo_runtime_parameters(struct vkvideo_runtime *runtime, const struct h264_stream *stream);
 int media_vkvideo_runtime_parameters_h265(struct vkvideo_runtime *runtime, const VkVideoDecodeH265SessionParametersAddInfoKHR *add);
 int media_vkvideo_runtime_reserve(struct vkvideo_runtime *runtime);
-int media_vkvideo_runtime_submit(struct vkvideo_runtime *runtime, const struct h264_stream *stream, const struct h264_picture *picture, const struct h264_dpb_plan *plan, struct media_picture *output, uint32_t *ticket);
+int media_vkvideo_runtime_submit(struct vkvideo_runtime *runtime, const struct h264_stream *stream, const struct h264_picture *picture, const struct h264_dpb_plan *plan, int64_t time_us, struct media_picture *output, uint32_t *ticket);
 int media_vkvideo_runtime_submit_h265(struct vkvideo_runtime *runtime, const struct vkvideo_job *job, struct media_picture *output, uint32_t *ticket);
 int media_vkvideo_runtime_finish(struct vkvideo_runtime *runtime, uint32_t ticket);
 void media_vkvideo_runtime_discard(struct vkvideo_runtime *runtime);
@@ -77,4 +78,6 @@ uint32_t media_vkvideo_runtime_flights(const struct vkvideo_runtime *runtime);
 int media_vkvideo_runtime_skips_failed(const struct vkvideo_runtime *runtime);
 void media_vkvideo_runtime_close(struct vkvideo_runtime *runtime);
 void media_vkvideo_runtime_reset(struct vkvideo_runtime *runtime);
+/* Pictures read back whose time is before before_us are not copied out; finish reports them with ECANCELED. */
+void media_vkvideo_runtime_unseen(struct vkvideo_runtime *runtime, int64_t before_us);
 #endif

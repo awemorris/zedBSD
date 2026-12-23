@@ -133,5 +133,6 @@ unsigned kwl_timers_take(struct kwl_timers *timers, uint64_t now_ms, void *conte
 uint64_t kwl_timers_next(const struct kwl_timers *timers);
 uint64_t kwl_timers_now(void);
 void kwl_timers_report(struct kwl_timers *timers);
+void kwl_timers_forget(struct kwl_timers *timers);
 
 #endif

@@ -217,15 +217,9 @@ struct process {
 	 * is attached, and the parent it displaced is kept here and put
 	 * back when it detaches.  trace_signal is what the tracer said to
 	 * deliver when it let the process go, or -1 for nothing.
-	 *
-	 * trace_attach_stop is set while the SIGSTOP that an attach sent has
-	 * not been taken yet.  A process stopped by an earlier trap (exec's)
-	 * still has it pending, and it would stop the process again once let
-	 * go, so a release drops it while this is set.
 	 */
 	unsigned traced;
 	unsigned trace_stopped;
-	unsigned trace_attach_stop;
 	struct process *trace_parent;
 	int trace_stop_kind;
 	int trace_signal;
@@ -237,11 +231,14 @@ struct process {
 	 * lock.  A request begins only while the process is stopped, and no
 	 * thread leaves the stop before the count is zero again, whatever
 	 * ended the stop: a request finds the address space it was allowed
-	 * on, and the threads that were not exiting, until it ends.
+	 * on until it ends.  The stop does not count a thread that is exiting
+	 * (exit_committed), and such a thread can be reaped meanwhile: a
+	 * request passes over it, and any other thread stays, with its task.
 	 *
 	 * trace_detached is set by a detach, under lock, for the request that
-	 * brings the count to zero: it withdraws the stepping and the debug
-	 * points of every thread before it lets them move.
+	 * brings the count to zero: it marks every thread to take back the
+	 * stepping and the debug points set on it before it returns to user
+	 * mode.
 	 */
 	unsigned trace_requests;
 	unsigned trace_detached;
@@ -549,12 +546,13 @@ process_trace_request_end(
 	struct process *process);
 
 /*
- * Drops the SIGSTOP an attach sent when it is still pending, so a process
- * let go does not stop again for it.  Called before the process is resumed.
+ * Takes back the stepping and the debug points of the calling thread when a
+ * tracer has let its process go, and drops a pending SIGTRAP that they made.
+ * Returns 1 when something was to be taken back and 0 otherwise.  The caller
+ * holds no lock.
  */
-void
-process_trace_drop_attach_stop(
-	struct process *process);
+int
+process_trace_withdraw_current(void);
 
 /*
  * Stops the calling process for its tracer and reports why.  Returns the

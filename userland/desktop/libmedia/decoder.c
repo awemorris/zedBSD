@@ -756,6 +756,32 @@ media_decoder_room(
 }
 
 /*
+ * Tells the back end the time before which no picture is looked at
+ * (media-private.h).
+ */
+int
+media_decoder_unseen(
+	struct media_decoder *decoder,
+	int64_t before_us,
+	unsigned *passed)
+{
+	int status;
+
+	/* A back end that does not tell them apart gives every picture. */
+	*passed = 0U;
+	if (decoder->ops->unseen == NULL)
+		return ENOTSUP;
+
+	/* The back end's. */
+	status = decoder->ops->unseen(decoder->state, before_us, passed);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the back end knows. */
+	return 0;
+}
+
+/*
  * Reports the pictures the GPU holds of a decoder (media-decoder.h).
  */
 void

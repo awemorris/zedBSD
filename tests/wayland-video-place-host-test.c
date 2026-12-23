@@ -137,6 +137,14 @@ kwl_glass_body_rect(
 	*height = body_height;
 }
 
+/* The presses' log is not under test: the option alone decides a frame's line. */
+int
+kwl_log_frames(
+	struct kwl_server *server)
+{
+	return server->log_frames != 0U;
+}
+
 /*
  * Runs every case and reports the count.
  */

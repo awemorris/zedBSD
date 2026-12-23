@@ -1788,6 +1788,7 @@ sema_ident(
 {
 	struct fe_expr *node;
 	struct fe_symbol *symbol;
+	struct fe_reference *reference;
 
 	symbol = fe_scope_lookup(ctx, expr->name);
 
@@ -1870,6 +1871,18 @@ sema_ident(
 	symbol->used = 1;
 	if (symbol->entity != NULL)
 		symbol->entity->used = 1;
+
+	/* A reference to a static function counts when the function it stands in is reached, and at file scope always. */
+	if (symbol->kind == FE_SYM_FUNCTION && symbol->linkage == FE_LINK_INTERNAL) {
+		if (ctx->function == NULL) {
+			symbol->entity->is_root = 1;
+		} else {
+			reference = zc_arena_alloc(&ctx->arena, sizeof(*reference), 8);
+			reference->entity = symbol->entity;
+			reference->next = ctx->function->references;
+			ctx->function->references = reference;
+		}
+	}
 
 	/* The first reference to an identifier with internal linkage from a function body is kept for the inline rules (C99 6.7.4p3). */
 	if (ctx->function != NULL &&

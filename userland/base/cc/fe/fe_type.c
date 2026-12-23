@@ -103,6 +103,8 @@ static enum zc_ctype bitint_container_ctype(unsigned width);
 static unsigned type_precision(struct fe_ctx *ctx, const struct fe_type *type);
 static unsigned rank_standard_order(enum fe_type_kind kind);
 static int type_size_status(struct fe_ctx *ctx, const struct fe_type *type, uint64_t *size);
+static unsigned type_natural_align(struct fe_ctx *ctx, const struct fe_type *type);
+static unsigned atomic_size_align(struct fe_ctx *ctx, const struct fe_type *type);
 static unsigned member_alignment(struct fe_ctx *ctx, const struct fe_member *member, int packed);
 static int member_packed(const struct fe_record *record, const struct fe_member *member);
 static const struct fe_record *record_holding(const struct fe_record *record, const struct fe_member *member);
@@ -162,6 +164,7 @@ fe_type_qualified(
 	struct fe_type *copy;
 	const struct fe_type *element;
 	unsigned merged;
+	unsigned atomic_align;
 
 	/* A function type cannot be qualified; it stays as it is. */
 	if (type->kind == FE_TY_FUNCTION)
@@ -196,6 +199,18 @@ fe_type_qualified(
 	*copy = *type;
 	copy->quals = merged;
 	copy->unqualified = type->unqualified;
+
+	/*
+	 * _Atomic gives the type its atomic alignment again when a typedef had
+	 * lowered it, as GCC and clang do, so that an instruction can do the
+	 * access; a higher alignment stays, and so does the one that a typedef of
+	 * the atomic type itself asks for.
+	 */
+	if (copy->forced_align != 0 && (type->quals & FE_QUAL_ATOMIC) == 0) {
+		atomic_align = atomic_size_align(ctx, copy);
+		if (atomic_align > copy->forced_align)
+			copy->forced_align = 0;
+	}
 
 	/* Succeeded: the qualified node. */
 	return copy;
@@ -803,18 +818,91 @@ fe_type_size(
 /*
  * Returns the alignment of type in bytes.
  *
- * A type of unknown size has the alignment 1; an alignment requested on the
- * type itself raises the result.
+ * A type of unknown size has the alignment 1.
  */
 unsigned
 fe_type_align(
 	struct fe_ctx *ctx,
 	const struct fe_type *type)
 {
-	uint64_t size;
+	unsigned align;
+
+	/* The alignment of a typedef's aligned attribute replaces the natural one, lower or higher. */
+	if (type->forced_align != 0)
+		return type->forced_align;
+
+	align = type_natural_align(ctx, type);
+
+	/* Succeeded: the alignment. */
+	return align;
+}
+
+/*
+ * Tells whether an atomic operation of size bytes on the object a pointer to type names is done by one instruction: 1 or 0.
+ *
+ * An instruction needs an object aligned to its size, and the type is all
+ * that is known of it.  An integer, a pointer or a floating object of that
+ * size is accepted with the alignment the ABI gives its type, which on i386
+ * is 4 for an 8 byte one; a typedef that lowers the alignment leaves it out,
+ * as a structure, a union, an array or a complex object less aligned than its
+ * size is left out.
+ *
+ * Values referenced: the GCC user documentation of __atomic_always_lock_free
+ * (the type of the pointer tells the alignment of the object), and what GCC
+ * 14 and clang 19 answer for such types on x86_64.
+ */
+int
+fe_type_atomic_is_inline(
+	struct fe_ctx *ctx,
+	const struct fe_type *type,
+	uint64_t size)
+{
+	uint64_t type_size;
+	unsigned align;
+	unsigned natural_align;
+	int is_single;
+	int status;
+
+	/* The instructions have the sizes of the integer types. */
+	if (size != 1 && size != 2 && size != 4 && size != 8)
+		return 0;
+
+	/* An object aligned to the size is accessed by one whatever it is. */
+	align = fe_type_align(ctx, type);
+	if (align >= size)
+		return 1;
+
+	/* A less aligned one has to be a single value of the size. */
+	is_single = fe_type_is_integer(type);
+	if (type->kind == FE_TY_POINTER || type->kind == FE_TY_NULLPTR ||
+	    type->kind == FE_TY_FLOAT || type->kind == FE_TY_DOUBLE || type->kind == FE_TY_LDOUBLE)
+		is_single = 1;
+
+	if (is_single == 0)
+		return 0;
+
+	status = type_size_status(ctx, type, &type_size);
+	if (status != SIZE_OK || type_size != size)
+		return 0;
+
+	/* The alignment of such a value is lower than the size only by the ABI, not by an attribute. */
+	natural_align = type_natural_align(ctx, type);
+	if (align < natural_align)
+		return 0;
+
+	/* Succeeded: an instruction does the operation. */
+	return 1;
+}
+
+/* Returns the alignment a type has by its kind and by _Atomic, without the aligned attribute of a typedef. */
+static unsigned
+type_natural_align(
+	struct fe_ctx *ctx,
+	const struct fe_type *type)
+{
 	enum zc_ctype ctype;
 	unsigned align;
-	int status;
+	unsigned atomic_align;
 
 	/* Takes the natural alignment of the kind. */
 	switch (type->kind) {
@@ -851,32 +939,52 @@ fe_type_align(
 		break;
 	}
 
-	/*
-	 * An atomic type of a size the target can access in one piece is aligned to
-	 * its size, so that the access cannot straddle a boundary; a target whose
-	 * atomic_align_to_size is 0 (m68k) keeps the alignment of the type.
-	 *
-	 * Values referenced: [C17] 6.2.5p27 (the size, representation and
-	 * alignment of an atomic type need not be those of the unqualified type).
-	 * The sizes 1, 2, 4, 8 and 16 are the ones the target accesses in one
-	 * piece; the alignment of any other size is that of its type, an
-	 * implementation-defined layout.
-	 */
-	if ((type->quals & FE_QUAL_ATOMIC) != 0 && type->kind != FE_TY_ARRAY &&
-	    ctx->target->atomic_align_to_size != 0) {
-		status = type_size_status(ctx, type, &size);
-		if (status == SIZE_OK &&
-		    (size == 1 || size == 2 || size == 4 || size == 8 || size == 16) &&
-		    size > align)
-			align = (unsigned)size;
-	}
+	/* An atomic type is aligned to its size at least, where it has to be. */
+	atomic_align = atomic_size_align(ctx, type);
+	if (atomic_align > align)
+		align = atomic_align;
 
-	/* The alignment of a typedef's aligned attribute replaces the natural one, lower or higher. */
-	if (type->forced_align != 0)
-		align = type->forced_align;
-
-	/* Succeeded: the alignment. */
+	/* Succeeded: the natural alignment. */
 	return align;
+}
+
+/*
+ * Returns the alignment _Atomic asks for by the size of the type, or 0 when
+ * it asks for none or the type is not atomic.
+ *
+ * An atomic type of a size the target can access in one piece is aligned to
+ * its size, so that the access cannot straddle a boundary; a target whose
+ * atomic_align_to_size is 0 (m68k) keeps the alignment of the type.
+ *
+ * Values referenced: [C17] 6.2.5p27 (the size, representation and
+ * alignment of an atomic type need not be those of the unqualified type).
+ * The sizes 1, 2, 4, 8 and 16 are the ones the target accesses in one
+ * piece; the alignment of any other size is that of its type, an
+ * implementation-defined layout.
+ */
+static unsigned
+atomic_size_align(
+	struct fe_ctx *ctx,
+	const struct fe_type *type)
+{
+	uint64_t size;
+	int status;
+
+	/* The qualifier of an array belongs to its elements. */
+	if ((type->quals & FE_QUAL_ATOMIC) == 0 || type->kind == FE_TY_ARRAY ||
+	    ctx->target->atomic_align_to_size == 0)
+		return 0;
+
+	/* Only the sizes of one access count. */
+	status = type_size_status(ctx, type, &size);
+	if (status != SIZE_OK)
+		return 0;
+
+	if (size != 1 && size != 2 && size != 4 && size != 8 && size != 16)
+		return 0;
+
+	/* Succeeded: the size is the alignment. */
+	return (unsigned)size;
 }
 
 /*

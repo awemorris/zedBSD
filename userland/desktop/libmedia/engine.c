@@ -31,7 +31,8 @@
  * and counted, but for one every ENGINE_LATE_SHOW_MS: a decoder that never
  * keeps up with the sound still shows the picture move.  Pictures that keep
  * coming late make the decoder's deblocking filter cheaper, step by step,
- * as Video Player's reader does.
+ * as Video Player's reader does.  In a feed's engine, a late H.264 packet
+ * whose picture no other is predicted from is not decoded at all.
  *
  * A seek drops what is decoded and queued, empties the sink, and starts
  * the clock again at the sound's first frame after the time sought.
@@ -122,6 +123,15 @@
 /* How long no picture may have gone into the ring before one that came late is shown and not dropped (ms). */
 #define ENGINE_LATE_SHOW_MS	100U
 
+/*
+ * How long no picture may have gone into the ring before the decoder is
+ * asked for the pixels of late pictures again (ms).  A picture comes out of
+ * the decoder some pictures after it was decoded (the reordering, and those
+ * in flight), so the asking goes ahead of ENGINE_LATE_SHOW_MS: a picture
+ * with its pixels is then there when one is due.
+ */
+#define ENGINE_LATE_COPY_MS	50U
+
 /* The rate of the inner sink (frames a second; the clock's reckoning does not depend on it). */
 #define ENGINE_INNER_RATE	48000U
 
@@ -187,7 +197,9 @@ struct engine_queued {
  * (sound_next_us, when sound_pts_valid) and how long a frame is, and the
  * frames of silence put in or taken out since the sound's start (the
  * decoder counts the sound it is given, so a gap between frames is made up
- * before them, sound_inserted).
+ * before them, sound_inserted).  nal_length is the bytes of the length
+ * before each NAL unit of the video decoder's H.264 packets (0 when they
+ * are not looked into).
  *
  * The presenting thread's own (media.h): the picture shown, its scaler,
  * and the size it was last scaled to.  Only media_engine_picture,
@@ -269,6 +281,7 @@ struct media_engine {
 	double stepped_back;
 	int deblock_fixed;
 	uint64_t placed_us;
+	unsigned nal_length;
 	uint64_t video_generation;
 	uint64_t sound_generation;
 	int video_wait;
@@ -431,7 +444,11 @@ static int engine_picture(struct media_engine *engine, struct media_frame *pictu
 static int engine_place(struct media_engine *engine);
 static int engine_picture_put(struct media_engine *engine, struct media_frame *picture, double time, int sought);
 static int engine_kept_put(struct media_engine *engine);
-static int engine_late_due(struct media_engine *engine);
+static int engine_late_due(struct media_engine *engine, unsigned quiet_ms);
+static void engine_unseen_tell(struct media_engine *engine);
+static unsigned engine_nal_length(const struct media_track *track);
+static int engine_late_skip(struct media_engine *engine, const struct media_packet *packet);
+static int engine_disposable(const struct media_packet *packet, unsigned nal_length);
 static int engine_video_pump(struct media_engine *engine);
 static int engine_video_pump_run(struct media_engine *engine, int *blocked);
 static int engine_gpu_is_active(struct media_engine *engine);
@@ -1670,6 +1687,7 @@ engine_open_track(
 		engine->gpu_hold = hold;
 		engine->gpu_readback = 0;
 		media_os_mutex_unlock(&engine->lock);
+		engine->nal_length = engine_nal_length(track);
 		if (managed)
 			media_log("MEDIA gpu on=%u hold=%u", options.gpu_hold != 0U ? 1U : 0U, options.gpu_hold);
 	}
@@ -3151,7 +3169,7 @@ engine_picture_put(
 	engine_deblock_follow(engine, time, clock, playing);
 
 	/* A picture whose time passed by more than its length is dropped now, unless no other was to be seen for a while. */
-	if (playing && time < clock - length && !engine_late_due(engine)) {
+	if (playing && time < clock - length && !engine_late_due(engine, ENGINE_LATE_SHOW_MS)) {
 		media_os_mutex_lock(&engine->lock);
 		engine->dropped++;
 		media_os_mutex_unlock(&engine->lock);
@@ -3171,13 +3189,15 @@ engine_picture_put(
 
 /*
  * Tells whether a picture that came late is to be shown all the same: none
- * waits in the ring, and none went into it for ENGINE_LATE_SHOW_MS.  A
- * decoder slower than the sound would otherwise show nothing for as long as
- * it stays behind.  Returns 1 or 0.
+ * waits in the ring, and none went into it for quiet_ms
+ * (ENGINE_LATE_SHOW_MS to show it, ENGINE_LATE_COPY_MS to have its pixels
+ * ready).  A decoder slower than the sound would otherwise show nothing for
+ * as long as it stays behind.  Returns 1 or 0.
  */
 static int
 engine_late_due(
-	struct media_engine *engine)
+	struct media_engine *engine,
+	unsigned quiet_ms)
 {
 	unsigned waiting;
 
@@ -3189,11 +3209,54 @@ engine_late_due(
 		return 0;
 
 	/* The last one is recent enough. */
-	if (engine_now_us() - engine->placed_us < (uint64_t)ENGINE_LATE_SHOW_MS * 1000U)
+	if (engine_now_us() - engine->placed_us < (uint64_t)quiet_ms * 1000U)
 		return 0;
 
 	/* It is due. */
 	return 1;
+}
+
+/*
+ * Tells the video decoder the time before which its pictures are not
+ * looked at: those engine_picture_put would drop as late (none while a
+ * seek looks for its picture, the engine does not play, or a late picture
+ * is soon due to be shown).  The pictures it left uncopied since the last time
+ * are counted as decoded and dropped.
+ */
+static void
+engine_unseen_tell(
+	struct media_engine *engine)
+{
+	double length;
+	double clock;
+	int64_t before_us;
+	unsigned passed;
+	int due;
+	int status;
+
+	/* The pictures that would be dropped as late, but for those that come out about when one is due. */
+	before_us = INT64_MIN;
+	due = engine_late_due(engine, ENGINE_LATE_COPY_MS);
+	if (!due && !engine->seek_keeping) {
+		length = (double)engine_frame_us(engine) / 1000000.0;
+		media_os_mutex_lock(&engine->lock);
+		if (engine->state == MEDIA_PLAYING && !engine->seek_wanted) {
+			clock = engine_clock(engine);
+			before_us = (int64_t)((clock - length) * 1000000.0);
+		}
+		media_os_mutex_unlock(&engine->lock);
+	}
+
+	/* A decoder that does not tell them apart gives every picture. */
+	status = media_decoder_unseen(engine->video, before_us, &passed);
+	if (status != 0 || passed == 0U)
+		return;
+
+	/* Those it left uncopied. */
+	media_os_mutex_lock(&engine->lock);
+	engine->decoded += passed;
+	engine->dropped += passed;
+	media_os_mutex_unlock(&engine->lock);
 }
 
 /*
@@ -3283,6 +3346,7 @@ engine_video_pump_run(
 	int tries;
 	int status;
 	int room;
+	int skip;
 
 	/* Without pictures there is nothing to decode. */
 	if (engine->video == NULL)
@@ -3297,6 +3361,9 @@ engine_video_pump_run(
 			return 0;
 		if (status != 0)
 			return status;
+
+		/* The decoder is told which of its pictures are too old to be seen. */
+		engine_unseen_tell(engine);
 
 		/* What the decoder has ready, until the ring is full again. */
 		status = engine_drain(engine, engine->video);
@@ -3342,6 +3409,18 @@ engine_video_pump_run(
 				return 0;
 			}
 		}
+
+		/* A picture that is late already and that no other is made from is not decoded: the decoder catches up. */
+		skip = 0;
+		if (packet != NULL)
+			skip = engine_late_skip(engine, packet);
+		if (skip) {
+			engine_dequeue(engine);
+			tries = 0;
+			continue;
+		}
+
+		/* The packet goes to the decoder. */
 		status = media_decoder_send(engine->video, packet);
 
 		/* A full decoder gives its pictures first, then takes the packet, once. */
@@ -3366,6 +3445,144 @@ engine_video_pump_run(
 		tries = 0;
 		head->sent = 1;
 	}
+}
+
+/*
+ * Reports how many bytes the length before each NAL unit of an H.264
+ * track's packets takes (the avcC record's), or 0 for another codec and
+ * for a byte stream, whose packets are not looked into.
+ */
+static unsigned
+engine_nal_length(
+	const struct media_track *track)
+{
+	unsigned length;
+
+	/* Only H.264 with an avcC record. */
+	if (track->codec != MEDIA_CODEC_H264)
+		return 0U;
+	if (track->private_data == NULL || track->private_size < 7U)
+		return 0U;
+
+	/* An avcC record is version 1 and tells the length's bytes less one. */
+	if (track->private_data[0] != 1U)
+		return 0U;
+	length = (track->private_data[4] & 3U) + 1U;
+
+	/* Succeeded: the bytes of each length. */
+	return length;
+}
+
+/*
+ * Tells whether a packet is passed over and not decoded: its picture would
+ * come late (its time passed by more than its length while the engine
+ * plays), no seek looks for its picture, and nothing is predicted from it.
+ * Only a feed's engine does so: its packets carry the times pictures are
+ * shown at, where a file may carry the order they are decoded in.  It is
+ * counted as a picture decoded late is.  Returns 1 or 0.
+ */
+static int
+engine_late_skip(
+	struct media_engine *engine,
+	const struct media_packet *packet)
+{
+	double time;
+	double length;
+	double clock;
+	int disposable;
+	int late;
+
+	/* Only a feed's pictures that can be told apart, and none while a seek looks for its picture. */
+	if (!engine->feed_mode ||
+	    engine->nal_length == 0U ||
+	    engine->seek_keeping)
+		return 0;
+
+	/* Late by the clock. */
+	time = (double)packet->pts_us / 1000000.0;
+	length = (double)engine_frame_us(engine) / 1000000.0;
+	late = 0;
+	media_os_mutex_lock(&engine->lock);
+	if (engine->state == MEDIA_PLAYING && !engine->seek_wanted) {
+		clock = engine_clock(engine);
+		if (time < clock - length)
+			late = 1;
+	}
+	media_os_mutex_unlock(&engine->lock);
+	if (!late)
+		return 0;
+
+	/* One nothing is predicted from. */
+	disposable = engine_disposable(packet, engine->nal_length);
+	if (!disposable)
+		return 0;
+
+	/* Passed over: the stream's pictures end no earlier than after it. */
+	if (time + length > engine->last_picture_end)
+		engine->last_picture_end = time + length;
+
+	/* It is counted as decoded and dropped. */
+	media_os_mutex_lock(&engine->lock);
+	engine->decoded++;
+	engine->dropped++;
+	media_os_mutex_unlock(&engine->lock);
+
+	/* Succeeded: the packet is not decoded. */
+	return 1;
+}
+
+/*
+ * Tells whether an H.264 packet, its NAL units each after a length of
+ * nal_length bytes (1 to 4), is a picture that no other picture is
+ * predicted from: every slice's nal_ref_idc is 0 (7.4.1), and beside them
+ * only units that say nothing of other pictures (SEI, an access unit's
+ * delimiter, filler).  Returns 1 or 0 (also for a packet that is broken).
+ */
+static int
+engine_disposable(
+	const struct media_packet *packet,
+	unsigned nal_length)
+{
+	const unsigned char *data;
+	size_t left;
+	size_t size;
+	unsigned index;
+	unsigned kind;
+	int slices;
+
+	/* Each unit, after its length. */
+	data = packet->data;
+	left = packet->size;
+	slices = 0;
+	while (left > 0U) {
+		/* The length, and a unit of at least its header. */
+		if (left <= nal_length)
+			return 0;
+		size = 0U;
+		for (index = 0U; index < nal_length; index++)
+			size = (size << 8) | data[index];
+		data += nal_length;
+		left -= nal_length;
+		if (size == 0U || size > left)
+			return 0;
+
+		/* A slice that others may be predicted from, or a unit of another kind, keeps the packet. */
+		kind = data[0] & 0x1fU;
+		if (kind == 1U) {
+			if ((data[0] & 0x60U) != 0U)
+				return 0;
+			slices = 1;
+		} else if (kind != 6U && kind != 9U && kind != 12U) {
+			return 0;
+		}
+
+		/* The next unit's length follows. */
+		data += size;
+		left -= size;
+	}
+
+	/* A packet without a slice is not a picture to pass over. */
+	return slices;
 }
 
 /* Tells whether the video decoder was opened for pictures the GPU holds. */

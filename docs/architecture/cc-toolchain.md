@@ -33,8 +33,8 @@ The `c17` program is the POSIX utility of that name; the others for later and
 earlier revisions are conveniences with the same shape. The six driver
 programs differ only in their `main`, which names the defaults to apply
 (`driver/ccd_c89.c` and its siblings). An argument `@file` of a driver
-program, and of `ar`, is replaced by the arguments written in the file, by
-the rules of GCC's response files; `cpp`, `as` and `ld` take no such
+program, and of `cpp` and `ar`, is replaced by the arguments written in the
+file, by the rules of GCC's response files; `as` and `ld` take no such
 arguments. When the file cannot be opened the argument stays an operand, and an
 operand that names no file is an error even in a command that would not use it
 (`cc -c @missing`), so that a build notices a response file that was not made.
@@ -59,8 +59,13 @@ them.
 together with the options and the inputs it hands to the linker, word by word,
 so the line is the link that is done: the words of `-Wl,` and `-Xlinker` stand
 in it where they stood among the operands, and `ld` makes the same output from
-it. Only an object that was compiled in the same command has no file to name;
-it is written `<memory:name>`.
+it. The driver looks up `-l` names itself, so it asks the linker's code, at each
+`-l`, whether the words before it (`-Bstatic`, `-Bdynamic`, `--push-state`,
+`--pop-state`) leave only an archive. Those words are about the libraries of
+the command: when `-Bstatic` is still in force after the last operand, the
+driver puts a `-Bdynamic` of its own in the link before the OpenMP runtime and
+the default libraries. Only an object that was compiled in the same command has
+no file to name; it is written `<memory:name>`.
 
 ## Structure
 
@@ -189,7 +194,9 @@ requires, and every object marks its stack as not executable.
 **What the linker reads.** `ld` takes relocatable objects, archives and
 shared objects. The linker indexes an archive by the symbols its members
 define: a member is taken when it defines a symbol that is still undefined
-and is referenced strongly (a weak undefined reference takes no member), and
+and is referenced strongly (a weak undefined reference takes no member; a
+name of hidden, internal or protected visibility is undefined although a
+shared object defines it, for the loader could not find it there), and
 the scan repeats until nothing more is taken, so archives need no particular
 order and may be put in a group. Of a shared object the linker reads the
 dynamic symbol table, and it records the object as a needed library; a shared
@@ -399,7 +406,14 @@ written for GCC and clang often use:
   that have the rule and a warning on the others, where it changes nothing;
   `gnu_inline` is an error only on a function that is not `static`, and `target`
   only with a word that takes the floating-point registers away from the one
-  function (`general-regs-only`, `no-sse`, `+nofp`). Any other
+  function (`general-regs-only`, `no-sse`, `+nofp`) and that no later word
+  takes back. `#pragma GCC target`, `push_options`, `pop_options` and
+  `reset_options` go from the preprocessor to the front end, which reads their
+  words with the same function and refuses the definition of a function under
+  such a word. Both are judged for a `static` function when the unit is
+  complete, and only when something reaches it (`mark_reached` in `fe_main.c`
+  follows the references of the function bodies), so a header may hold such
+  functions for units that do not call them. Any other
   name gives a warning and is skipped. `__attribute__((fallthrough));` and
   `__attribute__((assume(e)));` are statements in every edition (`e` is checked
   and never evaluated), and other attributes may follow a label or stand alone
@@ -464,13 +478,28 @@ written for GCC and clang often use:
   value of another pointer type or an integer mixed with a pointer with a
   warning, and take any scalar as the weak argument (one that is not an integer
   constant selects the strong exchange). Every operation calls the library for
-  an object no instruction accesses: a size other than 1, 2, 4 and 8 bytes, or
-  a structure, union or array less aligned than its size. An undeclared
+  an object no instruction accesses: a size other than 1, 2, 4 and 8 bytes, a
+  structure, union, array or complex object less aligned than its size, or a
+  type that a typedef's `aligned` attribute lowers below its natural
+  alignment. The `__sync_*` operations are the exception: they are instructions
+  whatever the alignment, as in GCC and clang, since code of both kinds on one
+  object would not exclude each other. One function,
+  `fe_type_atomic_is_inline`, decides this for the other
+  operations, for the operators on `_Atomic` objects and for
+  `__atomic_always_lock_free` and `__atomic_is_lock_free`, which look at the
+  type of their pointer (a null pointer asks about the size alone). Under every name
+  a compare-exchange reads and writes an expected value that is volatile, or
+  less aligned than the object, through a temporary, and writes it back only
+  when the exchange fails. The GNU fetch
+  operations and the `__sync_*` operations without a size in the name refuse a
+  `_BitInt` that does not fill its bytes. An undeclared
   `__sync_` name that is none of them is an ordinary function;
 - the builtins that the library headers use for `<stdatomic.h>`,
   `<complex.h>` and `<stddef.h>`: the `__zcc_atomic_*` operations (load, store, exchange,
   compare-exchange, the fetch operations, the fences and the lock-free
-  query), `__zcc_complex` and `__zcc_unreachable`. These names belong to this
+  query; an add or a subtract on a `_BitInt` that does not fill its bytes, and
+  every fetch operation on a 128-bit integer, is a compare-exchange loop, so
+  that the value wraps at the width of the type), `__zcc_complex` and `__zcc_unreachable`. These names belong to this
   compiler and are for those headers, not for programs.
 
 Each use is an extension only in the revisions whose standard does not have

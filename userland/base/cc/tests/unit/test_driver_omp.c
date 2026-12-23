@@ -39,7 +39,8 @@
  * 9. The ld line with -v and an empty libzomp.so and libzomp.a under -L:
  *    libzomp.so just before libc for dynamic and shared links, libzomp.a
  *    before the static group with -static, none with -nodefaultlibs,
- *    -nostdlib or -fno-openmp after -fopenmp.
+ *    -nostdlib or -fno-openmp after -fopenmp; a -Bstatic of the command line
+ *    does not reach it.
  * 10. -fopenmp with a sysroot that has no libzomp: nonzero status, "cannot
  *     find -lzomp", no ld line.
  * 11. -fopenmp -nodefaultlibs and -fopenmp -nostdlib with that sysroot: no
@@ -894,6 +895,12 @@ test_link_lines(void)
 	snprintf(arguments, sizeof(arguments), "-o %s/x.so %s/a.o", run_directory, run_directory);
 	link_pair("-fopenmp", "-shared", arguments, with_openmp, plain, sizeof(with_openmp));
 	CHECK(plain[0] != '\0');
+	expect_zomp_inserted(plain, with_openmp, marker, "libzomp.so");
+
+	/* A -Bstatic that lasts to the end of the command is taken back before the runtime, which stays a shared object. */
+	snprintf(arguments, sizeof(arguments), "-o %s/l4 %s/a.o -Wl,-Bstatic", run_directory, run_directory);
+	link_pair("-fopenmp", "", arguments, with_openmp, plain, sizeof(with_openmp));
+	CHECK(strstr(plain, " -Bstatic -Bdynamic ") != NULL);
 	expect_zomp_inserted(plain, with_openmp, marker, "libzomp.so");
 
 	/* Nothing is added with -nodefaultlibs, -nostdlib or a later -fno-openmp: the line is the line of the link without -fopenmp. */
