@@ -72,7 +72,7 @@ static int pointer_kept_moved(struct page_pointer_state *state, size_t level, st
 static int pointer_cross_in(struct page *page, struct page_pointer_state *state, size_t level, struct dom_node *inner, struct dom_node *old, struct dom_node *target, const struct page_pointer *input, int button, int kinds);
 static int pointer_cross(struct page *page, struct page_pointer_state *state, struct dom_node *old, struct dom_node *target, const struct page_pointer *input, int button, int kinds);
 static int pointer_exit(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int button, int kinds);
-static int pointer_move(struct page *page, struct page_pointer_state *state, const struct page_pointer *input);
+static int pointer_move(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int *canceled);
 static int pointer_press(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int *canceled);
 static int pointer_release(struct page *page, struct page_pointer_state *state, const struct page_pointer *input, int *canceled);
 static int pointer_leave(struct page *page, struct page_pointer_state *state, const struct page_pointer *input);
@@ -86,8 +86,9 @@ static int pointer_touch_prevented(const struct page *page, uint32_t contact);
 /*
  * The mouse does a thing (PAGE_POINTER_*) at the place of an input: the
  * pointer events and the mouse events of it are fired.  *canceled says
- * whether a listener canceled the mouse event of a press or a release
- * (mousedown, mouseup).
+ * whether a listener canceled the mouse event of a move, a press or a
+ * release (mousemove, mousedown, mouseup; a move fires none while a
+ * canceled pointerdown keeps them away, which counts as canceled).
  */
 int
 page_pointer_mouse(
@@ -104,7 +105,7 @@ page_pointer_mouse(
 	state = &page->pointers[0];
 	switch (what) {
 	case PAGE_POINTER_MOVE:
-		error = pointer_move(page, state, pointer);
+		error = pointer_move(page, state, pointer, canceled);
 		break;
 	case PAGE_POINTER_PRESS:
 		error = pointer_press(page, state, pointer, canceled);
@@ -994,11 +995,12 @@ static int
 pointer_move(
 	struct page *page,
 	struct page_pointer_state *state,
-	const struct page_pointer *input)
+	const struct page_pointer *input,
+	int *canceled)
 {
 	struct dom_node *target;
 	struct dom_node *old;
-	int canceled;
+	int pointer_canceled;
 	int blank;
 	int error;
 
@@ -1025,12 +1027,14 @@ pointer_move(
 	/* The move (none in a blank document, where nothing listens). */
 	if (blank)
 		return 0;
-	error = pointer_event(page, state, target, "pointermove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, -1, state->buttons, NULL, &canceled);
+	error = pointer_event(page, state, target, "pointermove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, -1, state->buttons, NULL, &pointer_canceled);
 	if (error != 0)
 		return error;
-	if (state->prevent_mouse)
+	if (state->prevent_mouse) {
+		*canceled = 1;
 		return 0;
-	error = pointer_mouse_event(page, target, "mousemove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, pointer_held_button(state->buttons), state->buttons, NULL, &canceled);
+	}
+	error = pointer_mouse_event(page, target, "mousemove", BIND_EVENT_BUBBLES | BIND_EVENT_CANCELABLE | BIND_EVENT_COMPOSED, input, pointer_held_button(state->buttons), state->buttons, NULL, canceled);
 	if (error != 0)
 		return error;
 

@@ -296,6 +296,9 @@ struct page_frame_calls {
  */
 #define PAGE_POINTERS_MAX 11U
 
+/* How often a list box scrolls while a drag from a press in it holds the pointer near or past its top or bottom (ms, about a frame). */
+#define PAGE_LIST_SCROLL_MS 16.0
+
 /* The most ancestors a pointer's boundary events walk, and the most of the element it is over that it keeps. */
 #define PAGE_POINTER_CHAIN_MAX 256U
 
@@ -694,9 +697,22 @@ struct page {
 	size_t autofocus_count;
 	int autofocus_done;
 	struct page_pointer_state pointers[PAGE_POINTERS_MAX];
-	/* The list box whose selection the main button's press changed (input and change follow its release), and the option a shift press extends from (roots of the heap; NULL: none). */
-	struct dom_element *list_changed;
+	/*
+	 * The list box the main button's press chose in (its drag goes on choosing, its release fires input and change when
+	 * the selection differs from the press's), and the option a shift press or the drag extends from (roots of the heap;
+	 * NULL: none); the selectedness the drag gives the options from that one to the one under the pointer, and whether
+	 * the others keep what they had at the press (a press with Ctrl) or lose it.  Once the drag reached the list box
+	 * (list_scrolling), the list box scrolls every PAGE_LIST_SCROLL_MS (list_scroll_due, the page's time; 0: none)
+	 * while the pointer (list_x, list_y, in the document) is near or past its top or bottom.
+	 */
+	struct dom_element *list_pressed;
 	struct dom_element *list_anchor;
+	int list_state;
+	int list_keep;
+	int list_scrolling;
+	int list_x;
+	int list_y;
+	double list_scroll_due;
 	int32_t next_pointer_id;
 	struct page_touch_prevent touch_prevents[PAGE_TOUCH_PREVENTS];
 	unsigned touch_prevent_next;
@@ -1049,6 +1065,8 @@ int page_focus_at(struct page *page, int x, int y);
 int page_focus_pressed(struct page *page, int x, int y);
 int page_list_box_press(struct page *page, const struct page_pointer *pointer);
 int page_list_box_release(struct page *page, int canceled);
+int page_list_box_drag(struct page *page, const struct page_pointer *pointer);
+int page_list_box_scroll(struct page *page);
 int page_focus_move(struct page *page, int backward);
 int page_focus_field(struct page *page, const char *token);
 int page_window_focus(struct page *page, int focused);
