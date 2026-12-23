@@ -855,6 +855,13 @@
         try { REFLECT_APPLY(replaceSync, self, [text]); resolve(self); } catch (e) { reject(e); }
       });
     });
+    // Only a sheet can be adopted (any other value throws error), and only one a script constructed for the root's document.
+    function checkAdoptable(root, sheet, error) {
+      var el = holders.get(sheet);
+      if (el && el.ownerDocument === (root.nodeType === 9 ? root : root.ownerDocument)) return;
+      if (!el) { try { native.ruleInfo(sheet, 0); } catch (e) { if (e instanceof TypeError) throw new TypeError(error); } }
+      throw new DOMException(el ? 'Sharing constructed stylesheets in multiple documents is not allowed' : "Can't adopt non-constructed stylesheets.", 'NotAllowedError');
+    }
     function adopt(root, list) {
       var els = [], i;
       for (i = 0; i < list.length; i++) els.push(holders.get(list[i]));
@@ -872,7 +879,7 @@
           view = new SAFE_PROXY(list, {
             __proto__: null,
             set: function (t, k, v) {
-              if (k !== 'length' && typeof k === 'string' && /^\d+$/.test(k) && !holders.has(v)) throw new TypeError("Failed to set an indexed property on 'ObservableArray': The provided value is not of type 'CSSStyleSheet'.");
+              if (k !== 'length' && typeof k === 'string' && /^\d+$/.test(k)) checkAdoptable(root, v, "Failed to set an indexed property on 'ObservableArray': The provided value is not of type 'CSSStyleSheet'.");
               t[k] = v;
               adopt(root, t);
               return true;
@@ -883,14 +890,17 @@
           return view;
         },
         set: function (v) {
-          var root = this, list = [], i, view = this.adoptedStyleSheets;
-          for (i = 0; i < v.length; i++) {
-            if (!holders.has(v[i])) throw new TypeError("Failed to set the 'adoptedStyleSheets' property: Failed to convert value to 'CSSStyleSheet'.");
-            list.push(v[i]);
+          var root = this, given = [...v], list = [], i, refused = null, view = this.adoptedStyleSheets;
+          // Any value that is not a sheet leaves the list as it was; one the document cannot adopt ends the new list.
+          for (i = 0; i < given.length; i++) {
+            try { checkAdoptable(root, given[i], "Failed to set the 'adoptedStyleSheets' property: Failed to convert value to 'CSSStyleSheet'."); }
+            catch (e) { if (e instanceof TypeError) throw e; refused = refused || e; }
+            if (!refused) list.push(given[i]);
           }
           store.get(root).length = 0;
           for (i = 0; i < list.length; i++) store.get(root).push(list[i]);
           adopt(root, store.get(root));
+          if (refused) throw refused;
         },
         configurable: true, enumerable: true
       });

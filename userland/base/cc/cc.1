@@ -294,6 +294,11 @@ Write to the standard error a line with the name and version of the compiler
 and the target, then a line for each stage as it starts (the preprocessing and
 the compiling of each source, the assembling of each source, and the link
 command with its inputs).
+The link command shows with
+.B \-L
+the directories where a
+.B \-l
+library is looked for, in the order of the search.
 The preprocessing of a source is followed by the list of the directories its
 .B #include
 lines search, in the form of other compilers: the lines
@@ -844,7 +849,12 @@ these as errors whether or not
 is given.
 .TP
 .B \-Werror
-Count every warning as an error, those of the assembler included.
+Count every warning about a source as an error: no output is written for that
+source.
+The warnings of the assembler and of the linker, and the one about a file that
+is not used because nothing is linked, stay warnings; for the assembler there
+is
+.BR \-Wa,\-\-fatal\-warnings .
 .TP
 .B \-Wunknown-pragmas
 Warn about each
@@ -1469,18 +1479,44 @@ takes that word back;
 .B \-msse
 alone does not, since the code needs both units.
 .TP
+.B \-mmmx
+.TQ
+.B \-mfxsr
+.TQ
+.B \-mfpmath=sse
+On x86_64, accepted with no effect: every such CPU has these units, and the
+floating point is that of SSE already.
+.TP
 .B \-mno-mmx
 .TQ
-.B \-mno-3dnow
+.BR \-mno-3dnow ", " \-mno-3dnowa
 .TQ
 .B \-mno-sse3
 .TQ
 .B \-mno-ssse3
 .TQ
-.B \-mno-sse4*
+.BR \-mno-sse4 ", " \-mno-sse4.1 ", " \-mno-sse4.2 ", " \-mno-sse4a
 .TQ
-.B \-mno-avx*
-On x86_64, accepted with no effect: the code uses none of these units.
+.BR \-mno-avx ", " \-mno-avx2
+.TQ
+.BI \-mno-avx512 set
+.TQ
+.BI \-mno-avx other
+On x86_64 and i386, accepted with no effect: the code uses none of these units.
+The
+.I set
+and
+.I other
+are the names that the GCC and Clang compilers have for the later AVX units
+.RB ( \-mno-avx512f ,
+.BR \-mno-avxvnni ,
+.BR \-mno-avx10.1 );
+any other name is an error.
+On i386
+.B \-mno-sse
+and
+.B \-mno-sse2
+are taken the same way.
 .TP
 .B \-mlong-double-64
 .TQ
@@ -1727,7 +1763,7 @@ written.
 .B 1
 A source or the link failed: an error was diagnosed while the files were
 processed.
-A warning counts as an error under
+A warning about a source counts as an error under
 .BR \-Werror .
 .TP
 .B 2
