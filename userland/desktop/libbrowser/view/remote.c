@@ -1723,7 +1723,7 @@ view_remotes_deliver(
 				bind_session_ask(element, up->replace);
 				error = page_remote_navigate(remote->page, element, &initiator, up->referrer, up->referrer_policy, up->url);
 			} else if (window != NULL)
-				error = bind_window_request_navigation(window, &initiator, up->referrer, up->referrer_policy, up->url, up->replace);
+				error = bind_window_request_navigation(window, &initiator, up->referrer, up->referrer_policy, up->url, up->replace, NULL);
 			break;
 		case REMOTE_UP_JOINT:
 			if (up->op == BIND_REMOTE_HISTORY_RECORD)
@@ -6500,6 +6500,7 @@ remote_script_navigation(
 	struct wb_buffer referrer;
 	struct bind_post *post;
 	char *location;
+	char *rules;
 	int foreign;
 	int given;
 	int replace;
@@ -6509,7 +6510,8 @@ remote_script_navigation(
 	foreign = bind_navigation_initiator(remote->own->window, &initiator);
 	wb_buffer_init(&referrer);
 	given = bind_navigation_referrer(remote->own->window, &referrer);
-	location = bind_take_navigation(remote->own->window, &replace, &policy, &post);
+	location = bind_take_navigation(remote->own->window, &replace, &policy, &post, &rules);
+	free(rules);
 
 	/* Nothing asked; a POST is not carried to the other agents, and does not go as a GET in its place. */
 	if (location == NULL || post != NULL) {

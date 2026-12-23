@@ -1294,7 +1294,7 @@ session_navigate(
 		status = navigator != window ? bind_window_referrer_url(navigator, &referrer) : 0;
 		if (status == 0)
 			status = bind_window_request_navigation(window, navigator != window ? bind_window_origin(navigator) : NULL,
-			    wb_buffer_string(&referrer), navigator != window ? bind_window_referrer_policy(navigator) : 0, url, 0);
+			    wb_buffer_string(&referrer), navigator != window ? bind_window_referrer_policy(navigator) : 0, url, 0, NULL);
 		wb_buffer_release(&referrer);
 		started = status == 0;
 	}

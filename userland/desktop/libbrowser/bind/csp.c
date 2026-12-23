@@ -215,6 +215,8 @@ static int csp_event_string(struct bind_window *window, struct csp_event_values 
 static void csp_event_trace(struct vm_heap *heap, void *context);
 static int csp_event_queue(struct csp_check *check, const struct bind_csp_policy *policy, const struct csp_kind *kind, const struct csp_entry *entry);
 static int csp_report(struct csp_check *check, const struct bind_csp_policy *policy, const struct csp_kind *kind, int position);
+static void csp_check_open(struct csp_check *check, struct bind_window *window, const struct bind_csp_request *request);
+static void csp_check_close(struct csp_check *check);
 
 /*
  * Reads the policies of one Content-Security-Policy header value into a window.
@@ -753,6 +755,179 @@ bind_csp_hop_refused(
 }
 
 /*
+ * Appends to a text the rules that a window's form-action policies give for the redirects of a form sent to a URL.
+ *
+ * A line "W <window> <policies>" names the sending window and how many policies it had at the send, a line "U <URL>"
+ * the URL the form was sent to as a violation shows it; then come the hop rules of the policies that enforce.  Nothing
+ * is added when no policy of the window, a reporting one included, has a form-action.  Returns 0, or ENOMEM.
+ */
+int
+bind_csp_form_rules(
+	const struct bind_window *window,
+	const char *url,
+	struct wb_buffer *out)
+{
+	struct bind_csp_request request;
+	struct csp_check check;
+	size_t index;
+	int position;
+	int picked;
+	int governed;
+	int error;
+
+	/* Finds whether any policy governs where the window's forms go. */
+	governed = 0;
+	for (index = 0; index < window->csp_count; index++) {
+		picked = csp_pick(window->csp[index], &csp_kinds[BIND_CSP_FORM], &position);
+		if (picked)
+			governed = 1;
+	}
+	if (!governed)
+		return 0;
+
+	/* The window and its policies at the send, then the URL it was sent to. */
+	error = wb_buffer_printf(out, "W %lu %lu\nU ", (unsigned long)window->number, (unsigned long)window->csp_count);
+	if (error != 0)
+		return error;
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_FORM;
+	request.url = url;
+	csp_check_open(&check, NULL, &request);
+	error = csp_form_uri(&check, out);
+	csp_check_close(&check);
+	if (error != 0)
+		return error;
+	error = wb_buffer_append_string(out, "\n");
+	if (error != 0)
+		return error;
+
+	/* What each hop is asked of. */
+	error = bind_csp_hop_rules(window, BIND_CSP_FORM, out);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the rules are in the text. */
+	return 0;
+}
+
+/*
+ * Tells the window that sent a form of a URL its redirects reached that its form-action policies do not allow.
+ *
+ * rules are those bind_csp_form_rules wrote (with other lines, perhaps), windows the head of the page's list of
+ * windows.  *told is 1 when the window that sent the form is among them; nothing is told of the URL the form was sent
+ * to, which the send's own check told of.  The violation is told of the URL the form was sent to.  Returns 0, or
+ * ENOMEM.
+ */
+int
+bind_csp_form_redirected(
+	struct bind_window *windows,
+	const char *rules,
+	const char *url,
+	int *told)
+{
+	struct bind_csp_request reached;
+	struct bind_csp_request sent;
+	struct csp_check decide;
+	struct csp_check report;
+	struct bind_window *window;
+	const struct bind_csp_policy *policy;
+	struct wb_buffer shown;
+	struct wb_buffer action;
+	const char *line;
+	const char *stop;
+	const char *number_text;
+	const char *action_text;
+	char *after;
+	unsigned long number;
+	unsigned long count;
+	size_t index;
+	size_t action_length;
+	int position;
+	int permitted;
+	int picked;
+	int differs;
+	int error;
+
+	/* The "W" and "U" lines of the rules. */
+	*told = 0;
+	number_text = NULL;
+	action_text = NULL;
+	action_length = 0;
+	for (line = rules; *line != '\0'; line = stop + 1) {
+		stop = strchr(line, '\n');
+		if (stop == NULL)
+			break;
+		if (line[0] == 'W' && line[1] == ' ') {
+			number_text = line + 2;
+		} else if (line[0] == 'U' && line[1] == ' ') {
+			action_text = line + 2;
+			action_length = (size_t)(stop - action_text);
+		}
+	}
+	if (number_text == NULL || action_text == NULL)
+		return 0;
+	number = strtoul(number_text, &after, 10);
+	count = strtoul(after, &after, 10);
+
+	/* The window that sent the form, unless it is gone. */
+	for (window = windows; window != NULL; window = window->list_next) {
+		if (!window->detached && (unsigned long)window->number == number)
+			break;
+	}
+	if (window == NULL)
+		return 0;
+	*told = 1;
+	if (count > window->csp_count)
+		count = (unsigned long)window->csp_count;
+
+	/* The URL reached decides; the URL the form was sent to is what a violation tells of. */
+	memset(&reached, 0, sizeof(reached));
+	reached.kind = BIND_CSP_FORM;
+	reached.url = url;
+	reached.redirected = 1;
+	csp_check_open(&decide, window, &reached);
+	wb_buffer_init(&shown);
+	wb_buffer_init(&action);
+	error = csp_form_uri(&decide, &shown);
+	if (error == 0)
+		error = wb_buffer_append(&action, action_text, action_length);
+
+	/* A URL no other than the one sent to was told of at the send. */
+	differs = 0;
+	if (error == 0)
+		differs = strcmp(wb_buffer_string(&shown), wb_buffer_string(&action));
+	wb_buffer_release(&shown);
+	if (error != 0 || differs == 0) {
+		wb_buffer_release(&action);
+		csp_check_close(&decide);
+		return error;
+	}
+	memset(&sent, 0, sizeof(sent));
+	sent.kind = BIND_CSP_FORM;
+	sent.url = wb_buffer_string(&action);
+	csp_check_open(&report, window, &sent);
+
+	/* Tells of each policy the window had at the send that the URL reached breaks. */
+	for (index = 0; index < count && error == 0; index++) {
+		policy = window->csp[index];
+		picked = csp_pick(policy, &csp_kinds[BIND_CSP_FORM], &position);
+		if (!picked)
+			continue;
+		error = csp_policy_decide(&decide, policy, &policy->entries[csp_kinds[BIND_CSP_FORM].chain[position]], &permitted);
+		if (error == 0 && !permitted)
+			error = csp_report(&report, policy, &csp_kinds[BIND_CSP_FORM], position);
+	}
+	csp_check_close(&report);
+	csp_check_close(&decide);
+	wb_buffer_release(&action);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the violations of the redirect are told. */
+	return 0;
+}
+
+/*
  * Checks a string that is about to be made into code (eval, Function, a timer's string).
  *
  * A policy that does not allow 'unsafe-eval' makes the call throw an EvalError.  Returns 0 to let the string
@@ -819,6 +994,33 @@ bind_csp_compile_strings(
 
 	/* Succeeded in refusing: the error is thrown. */
 	return error;
+}
+
+/* Prepares the state of a check of one request against a window's policies. */
+static void
+csp_check_open(
+	struct csp_check *check,
+	struct bind_window *window,
+	const struct bind_csp_request *request)
+{
+	/* Nothing is parsed or made until a policy needs it. */
+	memset(check, 0, sizeof(*check));
+	check->window = window;
+	check->request = request;
+	wb_buffer_init(&check->nonce);
+	wb_buffer_init(&check->utf8);
+}
+
+/* Releases what a check made. */
+static void
+csp_check_close(
+	struct csp_check *check)
+{
+	/* The URL parsed and the texts made. */
+	if (check->url_parsed)
+		net_url_release(&check->url);
+	wb_buffer_release(&check->nonce);
+	wb_buffer_release(&check->utf8);
 }
 
 /* Gives the ASCII lowercase of a byte. */

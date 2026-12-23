@@ -610,6 +610,14 @@ struct bind_window {
 	/* The Content-Security-Policies the document is under (policies of its response, of its meta elements and of its parent's), and how many. */
 	struct bind_csp_policy **csp;
 	size_t csp_count;
+	/* A number no other window of the process has, by which a form's navigation names the window that sends it. */
+	uint64_t number;
+	/*
+	 * The form-action rules of the form that navigates now and the URL it sends to (NULL otherwise): a navigation
+	 * to that URL that starts meanwhile carries them, and no other does.
+	 */
+	char *form_rules;
+	char *form_rules_url;
 	/* A top-level window's navigation to another document a script asked for, which the program carries out (NULL for none). */
 	char *top_navigation;
 	/* What that navigation posts (NULL: it is not a POST), owned until the program takes the navigation. */
@@ -624,6 +632,8 @@ struct bind_window {
 	int top_navigation_scripted;
 	/* That window's referrer URL when it was another's (NULL: the window's own document's; "": none). */
 	char *top_navigation_referrer;
+	/* The rules that go with the navigation, which its redirects are asked of (NULL: none). */
+	char *top_navigation_rules;
 	/* A top-level window's request for a new window, which the program carries out (NULL for none). */
 	struct bind_open_request *open_request;
 	/* The prelude's function that starts and stops the animation events of the page's elements (NULL until the prelude sets it). */
@@ -1206,6 +1216,7 @@ void bind_window_follow_page_clock(struct bind_window *window);
 struct bind_window *bind_window_frame_parent(struct bind_window *window);
 /* The generation of what the window's observers measure (its document's and those of the other documents their roots are in). */
 uint32_t bind_observer_generation(struct bind_window *window);
+const char *bind_form_rules(const struct bind_window *source, const char *url);
 int bind_frame_navigate(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *location, size_t length, int *started);
 /* What a name found among the frames: a window of this agent, or the element of a frame of another agent (neither: nothing). */
 struct bind_frame_found {
