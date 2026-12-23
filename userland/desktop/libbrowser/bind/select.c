@@ -13,6 +13,7 @@
 #include <stdint.h>
 
 static int select_add(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
+static int select_remove(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 
 static int option_default_get(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int option_default_set(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
@@ -31,6 +32,7 @@ static const struct bind_attribute select_attributes[] = {
 /* Typed addition leaves option selectedness and mutable collection setters to their own increment. */
 static const struct bind_operation select_operations[] = {
     {"add", 1, select_add},
+    {"remove", 0, select_remove},
     {NULL, 0, NULL}};
 
 /* Owned selection remains distinct from the independently reflected default attribute. */
@@ -137,6 +139,95 @@ select_add(
 
 	/* Succeeded: typed addition has no script result beyond its current DOM mutation. */
 	*result = VM_VALUE_UNDEFINED;
+	return 0;
+}
+
+/*
+ * Removes the option at an index (remove(index)); without an argument the
+ * select itself leaves its parent, as ChildNode's remove does.
+ */
+static int
+select_remove(
+	struct vm_realm *realm,
+	vm_value receiver,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_element *select;
+	struct dom_node *option;
+	struct vm_cell *roots[3];
+	vm_value argument;
+	int32_t index;
+	int32_t offset;
+	int cell;
+	int status;
+
+	/* The receiver must be an actual select whichever overload is chosen. */
+	*result = VM_VALUE_UNDEFINED;
+	status = select_this(realm, receiver, DOM_TAG_SELECT, &select);
+	if (status != 0)
+		return status;
+
+	/* Overloads are resolved by the argument count alone, so remove(undefined) takes index 0. */
+	if (count == 0) {
+		status = bind_remove(realm, receiver, args, count, result);
+
+		/* Reports the outcome of the select's own removal. */
+		return status;
+	}
+
+	/* The select and the argument are kept while valueOf can run script. */
+	argument = js_argument(args, count, 0);
+	roots[0] = &select->node.cell;
+	roots[1] = NULL;
+	roots[2] = NULL;
+	cell = vm_value_is_cell(argument);
+	if (cell)
+		roots[1] = vm_value_as_cell(argument);
+	for (offset = 0; offset < 3; offset++) {
+		status = vm_heap_add_root(realm->heap, &roots[offset]);
+		if (status != 0) {
+			select_unroot(realm->heap, roots, (unsigned)offset);
+			return status;
+		}
+	}
+	status = vm_to_int32(realm, argument, &index);
+	if (status != 0) {
+		select_unroot(realm->heap, roots, 3);
+		return status;
+	}
+
+	/* The current list is walked after conversion; an index outside it does nothing. */
+	option = NULL;
+	if (index >= 0) {
+		offset = 0;
+		option = dom_select_option_next(&select->node, NULL);
+		while (option != NULL && offset < index) {
+			option = dom_select_option_next(&select->node, option);
+			offset++;
+		}
+	}
+	if (option == NULL) {
+		select_unroot(realm->heap, roots, 3);
+
+		/* Succeeded: no option has the index, and nothing changes. */
+		return 0;
+	}
+
+	/* The option leaves its own parent (an optgroup or the select) as remove() would take it. */
+	roots[2] = &option->cell;
+	status = bind_frames_unload(option, 1);
+	if (status == 0) {
+		window = bind_window_of(realm);
+		status = bind_remove_node(window, option);
+	}
+	select_unroot(realm->heap, roots, 3);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the option at the index is out of the list. */
 	return 0;
 }
 

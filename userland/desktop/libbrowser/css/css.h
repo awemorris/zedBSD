@@ -1635,6 +1635,12 @@ struct css_style {
 	/* orphans and widows: the fewest lines of a block before a break and after it (1 or more; inherited). */
 	int orphans;
 	int widows;
+	/*
+	 * orphans and widows without the values running transitions show (the after-change values their own transitions go to): what
+	 * the cascade and the animations gave, or what an inherited value's parent has here.
+	 */
+	int orphans_target;
+	int widows_target;
 	int white_space;
 	int text_transform;
 	int text_overflow;
@@ -2034,7 +2040,8 @@ void css_motion_mask_join(struct css_motion_mask *mask, const struct css_motion_
  * The transitions of transform, translate, scale, opacity, flex-grow, flex-shrink, order, the lengths (width, height, their
  * minimums and maximums, margins, paddings, offsets, flex-basis, gaps, stroke-width, line-height, text-indent, letter-spacing and
  * word-spacing), the color and the background color, the widths, colors and offset of the border and the outline, z-index, the
- * color of the text decoration, the SVG paints, colors, opacities and miter limit, font-size, font-weight, orphans, widows, box-shadow, text-shadow and filter (css/motion.c).  A
+ * color of the text decoration, the SVG paints, colors, opacities and miter limit, font-size, font-weight, orphans, widows, column-count,
+ * box-shadow, text-shadow and filter (css/motion.c).  A
  * table of the elements that have one, which the page keeps for as long as its document: css_motions_apply changes a computed
  * style to the value a running transition has now, from the time of the clock the page runs on.
  */
@@ -2156,6 +2163,8 @@ struct css_record_flag {
  *    from another element's is)
  *  - font_inherited: the font size the element shows, measured from the size its parent shows, when that is not the size the
  *    parent goes to (a transition of the parent's runs); 0: the style's own
+ *  - font_animated: the font size the animations started from when they gave the element another (the size it shows without
+ *    them); 0: they did not
  */
 struct css_cascade_record {
 	struct css_record_flag flags[CSS_RECORD_FLAGS];
@@ -2166,6 +2175,7 @@ struct css_cascade_record {
 	int stop;
 	float em_size;
 	float font_inherited;
+	float font_animated;
 };
 
 /* What a cascade's parts took, filled in while set (css_engine_set_times, css_lane_set_times): nanoseconds and counts. */

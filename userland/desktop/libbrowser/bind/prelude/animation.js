@@ -846,9 +846,15 @@
       }
       return { t: 'kw', s: text };
     }
+    // An <integer> value is held in 32 bits as the engine holds it: a sum or a blend past the range stops at its end.
+    function integerOf(n) {
+      n = Math.round(n);
+      if (n !== n) return 0;
+      return n > 2147483647 ? 2147483647 : n < -2147483648 ? -2147483648 : n;
+    }
     function valueText(type, v) {
       var i, tracks;
-      if (v.t === 'num') return fmt(type === 'integer' ? Math.round(v.v) : type === 'number+' ? Math.max(0, v.v) : v.v);
+      if (v.t === 'num') return fmt(type === 'integer' ? integerOf(v.v) : type === 'number+' ? Math.max(0, v.v) : v.v);
       if (v.t === 'lp') return lpText(v, true);
       if (v.t === 'list') {
         tracks = [];

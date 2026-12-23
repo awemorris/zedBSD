@@ -36,7 +36,7 @@ static int reserved_name(const struct pp_state *pp, const char *name);
 static void free_arguments(struct zc_vec *arguments);
 static uint32_t hide_set_combine(struct pp_state *pp, uint32_t left, uint32_t right, int intersect);
 static int define_from_line(struct pp_state *pp, const struct zc_loc *loc, struct zc_vec *line);
-static int expand_tokens(struct pp_state *pp, const struct pp_token *tokens, size_t count, struct zc_vec *expanded);
+static int expand_tokens(struct pp_state *pp, const struct pp_token *tokens, size_t count, int operators, struct zc_vec *expanded);
 static void restore_contexts(struct pp_state *pp, struct pp_context *saved);
 static void append_escaped(struct zc_buf *text, const char *spelling, int escape);
 static int collect_arguments(struct pp_state *pp, const struct pp_macro *macro, const struct pp_token *name, struct zc_vec *arguments, struct pp_token *close_paren);
@@ -292,7 +292,7 @@ pp_expand_line(
 	zc_vec_init(result, sizeof(struct pp_token));
 
 	/* Expands the list as if it were all of the source. */
-	status = expand_tokens(pp, tokens, count, result);
+	status = expand_tokens(pp, tokens, count, 0, result);
 
 	/* Reports an expansion that had to stop. */
 	if (status < 0)
@@ -895,12 +895,19 @@ define_from_line(
 	return 0;
 }
 
-/* Expands tokens as if they were all the source and appends the result to expanded; 0, or -1 when the run is stopped. */
+/*
+ * Expands tokens as if they were all the source and appends the result to expanded; 0, or -1 when the run is stopped.
+ *
+ * When operators is not 0 an operator such as __has_builtin is replaced
+ * too, as in the text.  It is 0 for a directive line, where the operand of
+ * defined is a name and pp_eval_if replaces the operators itself.
+ */
 static int
 expand_tokens(
 	struct pp_state *pp,
 	const struct pp_token *tokens,
 	size_t count,
+	int operators,
 	struct zc_vec *expanded)
 {
 	struct pp_context *saved;
@@ -956,9 +963,15 @@ expand_tokens(
 		if (token.kind == PP_TOKEN_END)
 			break;
 
-		/* Replaces the invocation of a macro, unless its name is barred. */
+		/* Replaces the invocation of a macro, unless its name is barred, or an operator such as __has_builtin when asked. */
 		if (token.kind == PP_TOKEN_IDENTIFIER && (token.flags & PP_TOKEN_NO_EXPAND) == 0) {
 			macro = pp_macro_find(pp, token.spelling);
+			if (macro == NULL && operators != 0) {
+				replaced = pp_expand_has_operator(pp, &token);
+				if (replaced != 0)
+					continue;
+			}
+
 			if (macro != NULL) {
 				hidden = pp_hide_set_contains(pp, token.hide_set, macro->name_id);
 				if (hidden != 0) {
@@ -1221,7 +1234,7 @@ expand_argument(
 	int status;
 
 	/* Expands the argument's tokens as if they were all the source. */
-	status = expand_tokens(pp, argument->items, argument->count, expanded);
+	status = expand_tokens(pp, argument->items, argument->count, 1, expanded);
 
 	/* Reports an expansion that had to stop. */
 	if (status < 0)

@@ -925,9 +925,16 @@ pp_next(
 				zc_warning(pp->diag, &token->loc, "__VA_OPT__ can only appear in the expansion of a variadic macro");
 		}
 
+		/* A name that is no macro may be an operator such as __has_builtin, replaced in the text too; its value is read next. */
 		macro = pp_macro_find(pp, token->spelling);
-		if (macro == NULL)
-			return 1;
+		if (macro == NULL) {
+			expanded = pp_expand_has_operator(pp, token);
+			if (pp->stopped)
+				return -1;
+			if (expanded == 0)
+				return 1;
+			continue;
+		}
 
 		/* Marks a name its own expansion produced, so that it is never replaced again. */
 		hidden = pp_hide_set_contains(pp, token->hide_set, macro->name_id);

@@ -1585,6 +1585,7 @@ static int values_calc_product(struct wb_arena *arena, const struct css_token *t
 static int values_calc_value(struct wb_arena *arena, const struct css_token *tokens, size_t count, size_t *index, struct values_term *term);
 static int values_calc_unit(const struct css_token *token, struct css_calc_sum *sum);
 static void values_calc_scale(struct css_calc_sum *sum, float factor);
+static float values_calc_times(float field, float factor, int *held);
 static int values_calc_add(struct css_calc_sum *sum, const struct css_calc_sum *other, float sign);
 static int values_calc_has_percent(const struct css_calc *calc);
 /* The types a calculation can have while it is parsed. */
@@ -1592,10 +1593,13 @@ static int values_calc_has_percent(const struct css_calc *calc);
 #define VALUES_FIXED_PERCENT 1
 #define VALUES_FIXED_ANGLE 2
 #define VALUES_FIXED_TIME 3
-/* The value of such a calculation: its type, and its number (a percentage as its percent, an angle in degrees, a time in seconds). */
+/*
+ * The value of such a calculation: its type, and its number (a percentage as its percent, an angle in degrees, a time in
+ * seconds).  The number is a double, so that an integer above 2^24 (a z-index or an order) is not rounded.
+ */
 struct values_fixed {
 	int type;
-	float value;
+	double value;
 };
 static int values_fixed_calc(const struct css_token *tokens, size_t count, struct values_fixed *out);
 static int values_fixed_arguments(const struct css_token *tokens, size_t count, int operation, struct values_fixed *out);
@@ -1605,6 +1609,7 @@ static int values_fixed_value(const struct css_token *tokens, size_t count, size
 static int values_angle(const struct css_token *token, float *degrees);
 static int values_rotate_part(const struct values_part *part, int *kind, float *number);
 static size_t values_skip_space(const struct css_token *tokens, size_t count, size_t index);
+static int values_calc_constant(const struct css_token *token, float *number);
 static int values_border_radius(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_text_stroke(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
 static int values_corner_radius(struct css_parse *parse, int corner, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *made);
@@ -3218,7 +3223,7 @@ values_single(
 			return EINVAL;
 		if (property == CSS_PROP_Z_INDEX || property == CSS_PROP_ORDER || property == CSS_PROP_COLUMN_COUNT ||
 		    property == CSS_PROP_ORPHANS || property == CSS_PROP_WIDOWS)
-			fixed.value = floorf(fixed.value + 0.5f);
+			fixed.value = floor(fixed.value + 0.5);
 		if ((property == CSS_PROP_COLUMN_COUNT || property == CSS_PROP_ORPHANS || property == CSS_PROP_WIDOWS) && fixed.value < 1.0f)
 			fixed.value = 1.0f;
 		if (property == CSS_PROP_COLUMN_COUNT && fixed.value > 65535.0f)
@@ -3232,7 +3237,7 @@ values_single(
 		number_token = tokens[0];
 		number_token.type = CSS_TOKEN_NUMBER;
 		number_token.number = fixed.value;
-		number_token.integer = fixed.value == floorf(fixed.value);
+		number_token.integer = fixed.value == floor(fixed.value);
 		tokens = &number_token;
 		count = 1;
 	}
@@ -3344,6 +3349,12 @@ values_single(
 					return EINVAL;
 				value->number = value->calc->sums[0].percent / 100.0f;
 				value->kind = CSS_VALUE_NUMBER;
+
+				/* As a calculation of numbers: a NaN reads as zero (normal), an infinity as the greatest finite value. */
+				if (isnan(value->number))
+					value->number = 0;
+				else if (isinf(value->number))
+					value->number = value->number < 0 ? -FLT_MAX : FLT_MAX;
 			}
 			if (value->number < 0)
 				return EINVAL;
@@ -8409,8 +8420,17 @@ values_calc(
 	if (calc.count == 0) {
 		if (property == CSS_PROP_LINE_HEIGHT || property == CSS_PROP_ZOOM || property == CSS_PROP_FLEX_GROW || property == CSS_PROP_FLEX_SHRINK ||
 		    property == CSS_PROP_ORDER || property == CSS_PROP_TAB_SIZE) {
+			/* At the top level a NaN reads as zero and an infinity as the greatest finite value of its sign. */
 			value->kind = CSS_VALUE_NUMBER;
 			value->number = calc.sums[0].px;
+			if (isnan(value->number))
+				value->number = 0;
+			else if (isinf(value->number))
+				value->number = value->number < 0 ? -FLT_MAX : FLT_MAX;
+
+			/* line-height is not negative: a calculation below zero is held at zero. */
+			if (property == CSS_PROP_LINE_HEIGHT && value->number < 0)
+				value->number = 0;
 			return 0;
 		}
 
@@ -8456,6 +8476,7 @@ values_calc_arguments(
 	size_t made;
 	size_t each;
 	int numbers;
+	int any_nan;
 	int error;
 
 	/* Each argument in turn. */
@@ -8503,6 +8524,12 @@ values_calc_arguments(
 	/* A calculation of numbers alone is reported as its number: the one min(), max() or clamp() picks. */
 	calc->count = made;
 	if (numbers != 0) {
+		/* A NaN in any argument makes the result NaN: noted before the choice overwrites the first. */
+		any_nan = 0;
+		for (each = 0; each < made; each++) {
+			if (isnan(calc->sums[each].px))
+				any_nan = 1;
+		}
 		for (each = 1; each < made; each++) {
 			if ((operation == CSS_CALC_MIN && calc->sums[each].px < calc->sums[0].px) ||
 			    (operation == CSS_CALC_MAX && calc->sums[each].px > calc->sums[0].px))
@@ -8510,6 +8537,8 @@ values_calc_arguments(
 		}
 		if (operation == CSS_CALC_CLAMP)
 			calc->sums[0].px = fmaxf(calc->sums[0].px, fminf(calc->sums[1].px, calc->sums[2].px));
+		if (any_nan)
+			calc->sums[0].px = NAN;
 		calc->count = 0;
 	}
 
@@ -8593,6 +8622,7 @@ values_calc_product(
 	struct values_term *term)
 {
 	struct values_term right;
+	float factor;
 	int divide;
 	int error;
 
@@ -8618,14 +8648,20 @@ values_calc_product(
 		if (error != 0)
 			return error;
 
-		/* Division is by a number that is not zero. */
+		/* Division is by a number; by zero it multiplies by an infinity of the zero's sign (zero by zero is NaN). */
 		if (divide) {
-			if (!right.is_number || right.number == 0)
+			if (!right.is_number)
 				return EINVAL;
-			if (term->is_number) {
+			if (right.number != 0)
+				factor = 1.0f / right.number;
+			else
+				factor = signbit(right.number) != 0 ? -INFINITY : INFINITY;
+			if (term->is_number && right.number != 0) {
 				term->number /= right.number;
+			} else if (term->is_number) {
+				term->number *= factor;
 			} else {
-				values_calc_scale(&term->sum, 1.0f / right.number);
+				values_calc_scale(&term->sum, factor);
 			}
 
 			/* The quotient is the term now. */
@@ -8649,7 +8685,7 @@ values_calc_product(
 	return 0;
 }
 
-/* Reads one value: a number, a percentage, a length, or a sum in parentheses or calc(). */
+/* Reads one value: a number, a constant, a percentage, a length, or a sum in parentheses or calc(). */
 static int
 values_calc_value(
 	struct wb_arena *arena,
@@ -8676,6 +8712,15 @@ values_calc_value(
 	if (token->type == CSS_TOKEN_NUMBER) {
 		term->is_number = 1;
 		term->number = (float)token->number;
+		(*index)++;
+
+		/* Succeeded: the atomic calculation term is read. */
+		return 0;
+	}
+
+	/* A constant is a number. */
+	if (values_calc_constant(token, &term->number)) {
+		term->is_number = 1;
 		(*index)++;
 
 		/* Succeeded: the atomic calculation term is read. */
@@ -8858,29 +8903,54 @@ values_calc_unit(
 	return 0;
 }
 
-/* Multiplies every field of a sum by a factor. */
+/*
+ * Multiplies every field of a sum by a factor.  Only the units the sum
+ * holds are multiplied (a field of zero is a unit it lacks), so an
+ * infinity or NaN leaves the others zero; a sum of zero becomes zero
+ * times the factor.
+ */
 static void
 values_calc_scale(
 	struct css_calc_sum *sum,
 	float factor)
 {
-	/* Each kind of length. */
-	sum->px *= factor;
-	sum->percent *= factor;
-	sum->em *= factor;
-	sum->ex *= factor;
-	sum->rem *= factor;
-	sum->lh *= factor;
-	sum->rlh *= factor;
-	sum->vw *= factor;
-	sum->vh *= factor;
-	sum->vmin *= factor;
-	sum->vmax *= factor;
-	sum->cqw *= factor;
-	sum->cqh *= factor;
+	int held;
+
+	/* Each kind of length; a percentage kept at zero still counts. */
+	held = sum->nested != NULL || sum->has_percent;
+	if (sum->has_percent && sum->percent == 0)
+		sum->percent = 0 * factor;
+	sum->px = values_calc_times(sum->px, factor, &held);
+	sum->percent = values_calc_times(sum->percent, factor, &held);
+	sum->em = values_calc_times(sum->em, factor, &held);
+	sum->ex = values_calc_times(sum->ex, factor, &held);
+	sum->rem = values_calc_times(sum->rem, factor, &held);
+	sum->lh = values_calc_times(sum->lh, factor, &held);
+	sum->rlh = values_calc_times(sum->rlh, factor, &held);
+	sum->vw = values_calc_times(sum->vw, factor, &held);
+	sum->vh = values_calc_times(sum->vh, factor, &held);
+	sum->vmin = values_calc_times(sum->vmin, factor, &held);
+	sum->vmax = values_calc_times(sum->vmax, factor, &held);
+	sum->cqw = values_calc_times(sum->cqw, factor, &held);
+	sum->cqh = values_calc_times(sum->cqh, factor, &held);
+	if (!held)
+		sum->px = 0 * factor;
 
 	/* And the function's factor. */
 	sum->nested_factor *= factor;
+}
+
+/* Multiplies one field of a sum by a factor unless it is zero (a unit the sum lacks), noting a field it holds. */
+static float
+values_calc_times(
+	float field,
+	float factor,
+	int *held)
+{
+	if (field == 0)
+		return field;
+	*held = 1;
+	return field * factor;
 }
 
 /* Parses the columns shorthand: a column-width and a column-count in either order, each of which may be auto. */
@@ -9054,11 +9124,16 @@ values_fixed_calc(
 	if (error != 0)
 		return error;
 
-	/* At the top level a NaN reads as zero and an infinity as the greatest finite value of its sign. */
+	/*
+	 * At the top level a NaN reads as zero, and an infinity or a number past a float's range as the greatest finite
+	 * float of its sign (the callers keep the value in a float).
+	 */
 	if (isnan(out->value))
-		out->value = 0.0f;
-	else if (isinf(out->value))
-		out->value = out->value < 0.0f ? -FLT_MAX : FLT_MAX;
+		out->value = 0.0;
+	else if (out->value > FLT_MAX)
+		out->value = FLT_MAX;
+	else if (out->value < -FLT_MAX)
+		out->value = -FLT_MAX;
 	return 0;
 }
 
@@ -9078,7 +9153,7 @@ values_fixed_arguments(
 	size_t index;
 	size_t made;
 	size_t each;
-	float result;
+	double result;
 
 	/* Each argument in turn. */
 	index = 0;
@@ -9150,7 +9225,7 @@ values_fixed_sum(
 	struct values_fixed *out)
 {
 	struct values_fixed right;
-	float sign;
+	double sign;
 	int error;
 
 	/* The first product. */
@@ -9165,9 +9240,9 @@ values_fixed_sum(
 			break;
 		if (tokens[*index].delim != '+' && tokens[*index].delim != '-')
 			break;
-		sign = 1.0f;
+		sign = 1.0;
 		if (tokens[*index].delim == '-')
-			sign = -1.0f;
+			sign = -1.0;
 		(*index)++;
 		error = values_fixed_product(tokens, count, index, &right);
 		if (error != 0)
@@ -9243,7 +9318,11 @@ values_fixed_product(
 	return 0;
 }
 
-/* Reads one value: a number, a percentage, an angle, a time, or a sum in parentheses, calc(), min(), max() or clamp(). */
+/*
+ * Reads one value: a number, a constant (e, pi, infinity, -infinity or
+ * NaN), a percentage, an angle, a time, or a sum in parentheses, calc(),
+ * min(), max() or clamp().
+ */
 static int
 values_fixed_value(
 	const struct css_token *tokens,
@@ -9253,6 +9332,8 @@ values_fixed_value(
 {
 	const struct css_token *token;
 	size_t used;
+	float number;
+	float constant;
 	int operation;
 	int named;
 	int error;
@@ -9266,7 +9347,15 @@ values_fixed_value(
 	/* A plain number. */
 	if (token->type == CSS_TOKEN_NUMBER) {
 		out->type = VALUES_FIXED_NUMBER;
-		out->value = (float)token->number;
+		out->value = token->number;
+		(*index)++;
+		return 0;
+	}
+
+	/* A constant is a number. */
+	if (values_calc_constant(token, &constant)) {
+		out->type = VALUES_FIXED_NUMBER;
+		out->value = constant;
 		(*index)++;
 		return 0;
 	}
@@ -9274,22 +9363,24 @@ values_fixed_value(
 	/* A percentage. */
 	if (token->type == CSS_TOKEN_PERCENTAGE) {
 		out->type = VALUES_FIXED_PERCENT;
-		out->value = (float)token->number;
+		out->value = token->number;
 		(*index)++;
 		return 0;
 	}
 
 	/* An angle or a time; any other unit spoils the calculation. */
 	if (token->type == CSS_TOKEN_DIMENSION) {
-		if (values_time_token(token, &out->value)) {
+		if (values_time_token(token, &number)) {
 			out->type = VALUES_FIXED_TIME;
+			out->value = number;
 			(*index)++;
 			return 0;
 		}
-		error = values_angle(token, &out->value);
+		error = values_angle(token, &number);
 		if (error != 0)
 			return error;
 		out->type = VALUES_FIXED_ANGLE;
+		out->value = number;
 		(*index)++;
 		return 0;
 	}
@@ -9339,6 +9430,36 @@ values_fixed_value(
 
 	/* Succeeded: the value is read. */
 	return 0;
+}
+
+/*
+ * Reads the constant a math function's identifier names: e, pi,
+ * infinity, -infinity or NaN, in any ASCII case.  Returns whether the
+ * token is one.
+ */
+static int
+values_calc_constant(
+	const struct css_token *token,
+	float *number)
+{
+	/* Only an identifier names a constant. */
+	if (token->type != CSS_TOKEN_IDENT)
+		return 0;
+	if (css_ident_equal(token, "e"))
+		*number = 2.71828182845904523536f;
+	else if (css_ident_equal(token, "pi"))
+		*number = 3.14159265358979323846f;
+	else if (css_ident_equal(token, "infinity"))
+		*number = INFINITY;
+	else if (css_ident_equal(token, "-infinity"))
+		*number = -INFINITY;
+	else if (css_ident_equal(token, "nan"))
+		*number = NAN;
+	else
+		return 0;
+
+	/* Succeeded: the constant is read. */
+	return 1;
 }
 
 /* Skips whitespace tokens from index; returns the first other index (or count). */
@@ -14583,7 +14704,7 @@ values_computed_token(
 	token->length = length;
 }
 
-/* Rounds a number to six significant digits, as many as a computed value keeps (the calculations are made in single precision). */
+/* Rounds a number to six significant digits, as many as a computed value keeps (a property keeps its number in single precision). */
 static double
 values_computed_round(
 	double value)
@@ -14854,8 +14975,8 @@ values_computed_fixed(
 	if (fixed.type != type)
 		return 0;
 	if (syntax == CSS_SYNTAX_INTEGER) {
-		/* One number is taken at its own precision, so that a large integer is not changed by the float of the calculation. */
-		values_computed_token(&out[0], CSS_TOKEN_NUMBER, count == 1U ? floor(in[0].number + 0.5) : floor((double)fixed.value + 0.5), NULL, 0);
+		/* One number is taken as it is written, and a calculation at its double precision, so that a large integer is not rounded. */
+		values_computed_token(&out[0], CSS_TOKEN_NUMBER, count == 1U ? floor(in[0].number + 0.5) : floor(fixed.value + 0.5), NULL, 0);
 		out[0].integer = 1;
 	} else if (syntax == CSS_SYNTAX_NUMBER) {
 		/* An integer written as one is kept as it is; another number is rounded to six significant digits. */

@@ -1146,6 +1146,8 @@ enum fe_builtin {
 	FE_BUILTIN_CONSTANT_P,	/* __builtin_constant_p(e): folded by sema to the int 1 when e is a constant, else 0; e is never evaluated */
 	/* GNU stack and arithmetic builtins */
 	FE_BUILTIN_FRAME_ADDRESS, FE_BUILTIN_RETURN_ADDRESS, FE_BUILTIN_UNWIND_INIT, FE_BUILTIN_CLEAR_CACHE,
+	/* __builtin_extract_return_addr(p) and __builtin_frob_return_addr(p): the pointer p as a void pointer, since the return address of every target is the address as it is */
+	FE_BUILTIN_EXTRACT_RETURN_ADDR, FE_BUILTIN_FROB_RETURN_ADDR,
 	FE_BUILTIN_ADD_OVERFLOW, FE_BUILTIN_SUB_OVERFLOW, FE_BUILTIN_MUL_OVERFLOW,
 	/* C11 atomics for <stdatomic.h> */
 	FE_BUILTIN_ATOMIC_LOAD, FE_BUILTIN_ATOMIC_STORE, FE_BUILTIN_ATOMIC_EXCHANGE,

@@ -1057,11 +1057,11 @@ layout_content_width(
 		}
 		width += position_frame(child);
 
-		/* A percentage padding or margin is cyclic here and counts as zero: only its fixed part adds. */
+		/* A percentage padding or margin is cyclic here and counts as zero: only its fixed part adds (a padding not below zero). */
 		if (child->style->padding[CSS_LEFT].unit == CSS_UNIT_PERCENT)
-			width -= child->padding[CSS_LEFT] - layout_from_px(child->style->padding[CSS_LEFT].offset);
+			width -= child->padding[CSS_LEFT] - (child->style->padding[CSS_LEFT].offset > 0.0f ? layout_from_px(child->style->padding[CSS_LEFT].offset) : 0);
 		if (child->style->padding[CSS_RIGHT].unit == CSS_UNIT_PERCENT)
-			width -= child->padding[CSS_RIGHT] - layout_from_px(child->style->padding[CSS_RIGHT].offset);
+			width -= child->padding[CSS_RIGHT] - (child->style->padding[CSS_RIGHT].offset > 0.0f ? layout_from_px(child->style->padding[CSS_RIGHT].offset) : 0);
 		if (child->style->margin[CSS_RIGHT].unit != CSS_UNIT_AUTO)
 			width += child->style->margin[CSS_RIGHT].unit == CSS_UNIT_PERCENT ? layout_from_px(child->style->margin[CSS_RIGHT].offset) : child->margin[CSS_RIGHT];
 

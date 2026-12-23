@@ -5397,8 +5397,10 @@ page_set_time(
 	page_fonts_release_held(page);
 	page_fonts_periods(page);
 
-	/* The timers due by then. */
+	/* The timers due by then, and the step of a list box's scroll under a drag. */
 	error = bind_run_timers(page->window);
+	if (error == 0 && page->list_scroll_due != 0.0 && page->list_scroll_due <= page->now)
+		error = page_list_box_scroll(page);
 	if (error != 0)
 		return error;
 
@@ -5474,6 +5476,12 @@ page_next_timer(
 	/* A web font on its way changes what its text shows at the limits of its font-display. */
 	if (page_fonts_next_period(page, &font_due) && (!found || font_due < *due)) {
 		*due = font_due;
+		found = 1;
+	}
+
+	/* The next step of a list box's scroll under a drag. */
+	if (page->list_scroll_due != 0.0 && (!found || page->list_scroll_due < *due)) {
+		*due = page->list_scroll_due;
 		found = 1;
 	}
 

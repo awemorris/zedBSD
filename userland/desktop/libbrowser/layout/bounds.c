@@ -73,6 +73,7 @@ static int bounds_wbr_between(struct bounds_memo *memo, const struct layout_box 
 static void bounds_line_end(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, struct layout_rect *rect);
 static void bounds_list(struct layout_rect *rects, size_t max, size_t *count, const struct layout_rect *rect);
 static void bounds_empty_place(struct bounds_memo *memo, const struct layout_box *box, struct layout_rect *rects, size_t max, size_t *count);
+static layout_unit bounds_empty_shift(const struct layout_tree *tree, const struct layout_box *block, const struct layout_line *line, const struct layout_box *box);
 static void bounds_break_place(const struct layout_tree *tree, const struct layout_box *box, struct layout_rect *rects, size_t max, size_t *count);
 
 /*
@@ -581,9 +582,46 @@ bounds_empty_place(
 	rect.x = left + at_line->left + at->x;
 	if (end != (holder->style->direction == CSS_DIRECTION_RTL))
 		rect.x += at->width;
-	rect.y = top + at_line->y + at_line->baseline + at->shift - ascent;
+	rect.y = top + at_line->y + at_line->baseline + bounds_empty_shift(memo->tree, holder, at_line, box) - ascent;
 	rect.height = ascent + descent;
 	bounds_put(memo->tree, holder, at_line, box, &rect, rects, max, count);
+}
+
+/*
+ * Finds how far an inline box with no piece on a line has its baseline below the line's (negative: above): where the
+ * nearest box around it whose text or edges the line holds stands, moved by the vertical-align of each box between as
+ * the line put them (one at the line's top or bottom goes by the line), and by their relative offsets.
+ */
+static layout_unit
+bounds_empty_shift(
+	const struct layout_tree *tree,
+	const struct layout_box *block,
+	const struct layout_line *line,
+	const struct layout_box *box)
+{
+	const struct layout_fragment *fragment;
+	const struct layout_box *up;
+	layout_unit shift;
+	layout_unit dx;
+	layout_unit dy;
+	size_t item;
+	int edge;
+
+	/* The fragments' shifts hold the relative offsets of the boxes around them: those of the boxes between are added. */
+	layout_inline_offset(box, block, &dx, &shift);
+	for (up = box; up != NULL && up != block && up->kind == LAYOUT_INLINE; up = up->parent) {
+		for (item = 0; item < line->fragment_count; item++) {
+			fragment = &line->fragments[item];
+			if (fragment->box != NULL && (fragment->box == up || (fragment->box->kind == LAYOUT_TEXT && fragment->box->parent == up))) {
+				layout_inline_offset(up, block, &dx, &dy);
+				return shift + fragment->shift - dy;
+			}
+		}
+		shift += layout_inline_empty_shift(tree, line, up, &edge);
+		if (edge)
+			break;
+	}
+	return shift;
 }
 
 /* Lists the rectangle of a forced break's box: that of the break ending the line it ends (bounds_line_end). */
@@ -867,19 +905,18 @@ bounds_put(
 	size_t *count)
 {
 	const struct layout_fragment *fragment;
-	const struct layout_box *up;
 	layout_unit ascent;
 	layout_unit descent;
 	layout_unit above;
 	layout_unit shift;
-	layout_unit dx;
 	size_t item;
 	int pass;
 	int seen;
 
 	/*
-	 * The baseline the box is on: that of its text, else of its edges, else the line's when nothing around it moves it
-	 * (moved by the relative offsets of the box and the inline boxes around it, as its pieces are).
+	 * The baseline the box is on: that of its text, else of its edges, else the one the line painted it on, else the
+	 * one the boxes around it give it (each moved by the relative offsets of the box and the inline boxes around it, as
+	 * its pieces are).
 	 */
 	seen = 0;
 	shift = 0;
@@ -897,21 +934,18 @@ bounds_put(
 				}
 			}
 		}
-		if (!seen) {
-			seen = 1;
-			for (up = band; up != NULL && up != block && up->kind == LAYOUT_INLINE; up = up->parent) {
-				if (up->style->vertical_align != CSS_VALIGN_BASELINE)
-					seen = 0;
+		for (item = 0; item < line->decoration_count && !seen; item++) {
+			if (line->decorations[item].box == band) {
+				shift = line->decorations[item].shift;
+				seen = 1;
 			}
-			if (seen)
-				layout_inline_offset(band, block, &dx, &shift);
 		}
-		if (seen) {
-			layout_strut(tree, band->style, &ascent, &descent, &above);
-			rect->y = block->y + block->border[CSS_TOP] + block->padding[CSS_TOP] + line->y + line->baseline + shift - ascent -
-			    band->border[CSS_TOP] - band->padding[CSS_TOP];
-			rect->height = band->border[CSS_TOP] + band->padding[CSS_TOP] + ascent + descent + band->padding[CSS_BOTTOM] + band->border[CSS_BOTTOM];
-		}
+		if (!seen)
+			shift = bounds_empty_shift(tree, block, line, band);
+		layout_strut(tree, band->style, &ascent, &descent, &above);
+		rect->y = block->y + block->border[CSS_TOP] + block->padding[CSS_TOP] + line->y + line->baseline + shift - ascent -
+		    band->border[CSS_TOP] - band->padding[CSS_TOP];
+		rect->height = band->border[CSS_TOP] + band->padding[CSS_TOP] + ascent + descent + band->padding[CSS_BOTTOM] + band->border[CSS_BOTTOM];
 	}
 	bounds_list(rects, max, count, rect);
 }

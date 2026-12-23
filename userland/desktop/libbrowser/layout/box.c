@@ -4751,8 +4751,11 @@ box_fix_children(
 			has_inline = 1;
 	}
 
-	/* The parts of tables, and the anonymous table boxes they need. */
+	/* The parts of tables, and the anonymous table boxes they need; a table whose borders collapse resolves them. */
 	error = box_table_fix(tree, box);
+	if (error == 0 && (box->style->display == CSS_DISPLAY_TABLE || box->style->display == CSS_DISPLAY_INLINE_TABLE) &&
+	    box->style->border_collapse)
+		error = layout_table_collapse(tree, box);
 	if (error != 0)
 		return error;
 

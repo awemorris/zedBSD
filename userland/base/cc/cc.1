@@ -2769,19 +2769,127 @@ warning outside a system header.
 The functions of a program that is linked statically are not run by the C library.
 A static function with one of the two is kept even if nothing calls it.
 .PP
-The builtins
+The compiler accepts these builtins, in groups:
+.IP \(bu 3
+.BR __builtin_bswap16 ,
+.BR __builtin_bswap32 ,
+.BR __builtin_bswap64 ,
+and the infinity, huge value and NaN builtins
+.RB ( __builtin_inf ,
+.BR __builtin_huge_val
+and
+.BR __builtin_nan ,
+each with the
+.B f
+and
+.B l
+forms);
+.IP \(bu 3
+.BR __builtin_alloca ,
+.B __builtin_expect
+and
+.BR __builtin_constant_p ;
+.IP \(bu 3
+.BR __builtin_trap ,
+.B __builtin_unreachable
+and
+.BR __builtin_complex ;
+.IP \(bu 3
+.BR __builtin_expect_with_probability ,
+.BR __builtin_assume_aligned ,
+.BR __builtin_assume ,
+.BR __builtin_prefetch ,
+.BR __builtin_object_size ,
+.BR __builtin_dynamic_object_size ,
+.BR __builtin_cpu_init ,
+.B __builtin_cpu_supports
+and
+.BR __builtin_cpu_is ;
+.IP \(bu 3
 .BR __builtin_frame_address ,
 .BR __builtin_return_address ,
+.BR __builtin_extract_return_addr ,
+.BR __builtin_frob_return_addr ,
 .BR __builtin_unwind_init ,
 .B __builtin___clear_cache
 and the three
 .BR __builtin_add_overflow ,
 .B __builtin_sub_overflow
 and
-.B __builtin_mul_overflow
+.BR __builtin_mul_overflow ;
+.IP \(bu 3
+.BR __builtin_clz ,
+.BR __builtin_ctz ,
+.BR __builtin_popcount ,
+.B __builtin_parity
 and
-.B __builtin_constant_p
-are accepted, as are the alignment operators
+.BR __builtin_ffs ,
+each with the
+.B l
+and
+.B ll
+forms;
+.IP \(bu 3
+the builtins of the functions of
+.IR <string.h> :
+.BR __builtin_memcpy ,
+.BR __builtin_memmove ,
+.BR __builtin_memset ,
+.BR __builtin_memcmp ,
+.BR __builtin_memchr ,
+.BR __builtin_strlen ,
+.BR __builtin_strcmp ,
+.BR __builtin_strncmp ,
+.BR __builtin_strcpy ,
+.BR __builtin_strncpy ,
+.BR __builtin_strcat ,
+.BR __builtin_strncat ,
+.BR __builtin_strchr ,
+.BR __builtin_strrchr ,
+.BR __builtin_strstr ,
+.BR __builtin_strspn ,
+.B __builtin_strcspn
+and
+.BR __builtin_strpbrk ;
+.IP \(bu 3
+the builtins of the functions of
+.IR <math.h> ,
+the classification builtins
+.RB ( __builtin_isnan ,
+.BR __builtin_isinf ,
+.BR __builtin_isfinite ,
+.BR __builtin_isnormal ,
+.B __builtin_signbit
+with its
+.B f
+and
+.B l
+forms,
+.BR __builtin_isinf_sign ,
+.B __builtin_fpclassify
+and the six comparison builtins from
+.B __builtin_isgreater
+to
+.BR __builtin_isunordered ),
+.B __builtin_fabs
+and
+.B __builtin_copysign
+with their
+.B f
+and
+.B l
+forms,
+.B __builtin_types_compatible_p
+and
+.BR __builtin_choose_expr ;
+.IP \(bu 3
+the GNU spellings of the atomic operations,
+.BR __atomic_load_n ,
+.BR __atomic_store_n ,
+.BR __atomic_compare_exchange_n
+and the like.
+.PP
+The alignment operators
 .B __alignof__
 and
 .BR __alignof ,
@@ -2829,6 +2937,13 @@ riscv64; the other targets report an error).
 takes the level 0 only and gives the address the function returns to (x86_64, arm64 and
 riscv64; the other targets report an error).
 A function that uses it is not inlined.
+.B __builtin_extract_return_addr
+and
+.B __builtin_frob_return_addr
+take one pointer and give it back as a
+.BR "void *" ;
+on every target of the compiler the return address is the address as it is, so
+they change nothing.
 .B __builtin_unwind_init
 makes the prologue of the function save every register that a call preserves.
 .B __builtin___clear_cache
@@ -2850,6 +2965,40 @@ pointer, an integer converted to a pointer, or the address of a string literal) 
 otherwise, as GCC and clang do without optimization: the address of an object or a
 function, a variable and an expression with a side effect give 0.
 The operand is never evaluated, and the call is an integer constant expression.
+.B __builtin_expect_with_probability
+is typed as
+.B __builtin_expect
+and its probability must be a constant from 0.0 to 1.0; one outside that range, or not a
+number, is an error.
+.B __builtin_assume_aligned
+gives its pointer, as a
+.BR "void *" ,
+and the alignment is not used.
+.B __builtin_assume
+does not evaluate its operand.
+.B __builtin_prefetch
+evaluates its address and drops the hint.
+.B __builtin_object_size
+and
+.B __builtin_dynamic_object_size
+make no analysis and do not evaluate the pointer: they give the largest
+.B size_t
+for the kinds 0 and 1 and 0 for the kinds 2 and 3.
+.B __builtin_cpu_init
+generates no code, and
+.B __builtin_cpu_supports
+and
+.B __builtin_cpu_is
+give the
+.B int
+0.
+The first argument of
+.BR __builtin_prefetch ,
+.BR __builtin_assume_aligned ,
+.B __builtin_object_size
+and
+.B __builtin_dynamic_object_size
+may be a pointer or a null pointer constant.
 .PP
 .B \-pedantic
 also reports a lone semicolon outside a function or in a member list, the

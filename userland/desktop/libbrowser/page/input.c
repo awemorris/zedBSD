@@ -94,6 +94,7 @@ static const struct dom_node *input_box_node(const struct dom_element *element);
 static int input_tabindex(struct page *page, const struct dom_element *element, long *value);
 static int input_has_attribute(struct page *page, const struct dom_element *element, const char *name, struct dom_attribute **attribute);
 static int input_equal_folded(const struct vm_string *string, const char *ascii);
+static int input_picker(const struct dom_element *element);
 static int input_has_token(const struct vm_string *string, const char *token);
 static int input_shown_document(struct page *page, const struct dom_document *document, const struct dom_element *element);
 static int input_rendered(const struct layout_tree *tree, const struct dom_node *node);
@@ -2168,6 +2169,7 @@ input_activate_control(
 	int handled;
 	int canceled;
 	int pressable;
+	int picker;
 	int kind;
 	int error;
 	int ended;
@@ -2175,14 +2177,15 @@ input_activate_control(
 	/* A field submits its form as Enter in it does; so does Enter on a checkbox or a radio button, which does not change it. */
 	*found = 0;
 	kind = dom_control_kind(element);
-	if (kind == DOM_CONTROL_TEXT || kind == DOM_CONTROL_PASSWORD ||
+	picker = input_picker(element);
+	if (((kind == DOM_CONTROL_TEXT || kind == DOM_CONTROL_PASSWORD) && !picker) ||
 	    (!space && (kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO))) {
 		error = page_activate_control(page, element, 1, href, found, &handled);
 		return error;
 	}
 
-	/* Only the pressable controls are activated by the keyboard; a textarea or a select is not. */
-	pressable = page_focus_pressable(page);
+	/* Only the pressable controls are activated by the keyboard, and a color or a file input by Enter; a textarea or a select is not. */
+	pressable = page_focus_pressable(page) || (picker && !space);
 	if (!pressable)
 		return 0;
 
@@ -2234,8 +2237,8 @@ input_activate_control(
 	if (error != 0)
 		return error;
 
-	/* A submit or reset button with a form owner took the click's activation; another button leaves it to the link it is in. */
-	if (handled || ((kind == DOM_CONTROL_SUBMIT || kind == DOM_CONTROL_RESET) && dom_form_owner(element) != NULL))
+	/* A submit or reset button with a form owner, or a picker, took the click's activation; another button leaves it to the link it is in. */
+	if (handled || picker || ((kind == DOM_CONTROL_SUBMIT || kind == DOM_CONTROL_RESET) && dom_form_owner(element) != NULL))
 		return 0;
 	error = input_activate_link(page, element, href, found);
 	if (error != 0)
@@ -2970,6 +2973,21 @@ input_equal_folded(
 
 	/* The same word. */
 	return 1;
+}
+
+/* Tells whether an element is a color or a file input, whose activation is to show a picker (Enter does not submit from one). */
+static int
+input_picker(
+	const struct dom_element *element)
+{
+	struct vm_string *type;
+
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_INPUT)
+		return 0;
+	type = dom_attribute_ascii(element, "type");
+	if (type == NULL)
+		return 0;
+	return input_equal_folded(type, "color") || input_equal_folded(type, "file");
 }
 
 /* Tells whether a string's tokens (between ASCII spaces) hold a word, in any ASCII case (the word is in lower case). */
