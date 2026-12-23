@@ -1003,9 +1003,10 @@ static int cascade_write_token(struct wb_units *out, const struct css_token *tok
 static int cascade_comment_between(const struct css_token *left, const struct css_token *right);
 static int cascade_keep_tokens(struct css_engine *engine, const struct css_token *tokens, size_t count, const struct css_token **kept);
 static int cascade_resolve_pending(struct css_engine *engine, const struct css_style *style, struct wb_vector *list, struct wb_arena *scratch);
-static struct css_length cascade_calc(struct css_engine *engine, const struct css_calc *calc, float font_size);
-static float cascade_calc_pixels(struct css_engine *engine, const struct css_calc *calc, float font_size);
-static struct css_length cascade_calc_top(struct css_engine *engine, const struct css_calc *calc, float font_size);
+static struct css_length cascade_calc(struct css_engine *engine, const struct css_calc *calc, float font_size, float basis);
+static float cascade_calc_pixels(struct css_engine *engine, const struct css_calc *calc, float font_size, float basis);
+static float cascade_calc_percent_scale(struct css_engine *engine, float basis);
+static struct css_length cascade_calc_top(struct css_engine *engine, const struct css_calc *calc, float font_size, float basis);
 static void cascade_container(struct css_engine *engine, float *width, float *height);
 static int cascade_container_holds(struct css_engine *engine, const struct css_media *conditions);
 static int cascade_candidate_matches(struct css_engine *engine, struct dom_element *element, const struct css_selector *selector);
@@ -1122,6 +1123,7 @@ static void cascade_svg_target_own(const struct css_style *style, struct css_svg
 static void cascade_svg_target(struct css_style *style, const struct css_style *parent, int property);
 static struct css_length cascade_flex_basis(struct css_engine *engine, const struct css_value *value, float font_size);
 static struct css_length cascade_length(struct css_engine *engine, const struct css_value *value, float font_size);
+static struct css_length cascade_length_on(struct css_engine *engine, const struct css_value *value, float font_size, float basis);
 static struct css_length cascade_nonnegative(struct css_length length);
 static struct css_length cascade_zero_length(void);
 static void cascade_shape_far(const struct css_length *a, const struct css_length *b, struct css_length *side);
@@ -9169,15 +9171,18 @@ cascade_calc_term(
 }
 
 /*
- * Computes a calculated length: pixels, or a percentage with pixels added
- * (min(), max() and clamp() over percentages measure them against the
- * viewport's width, as the layout's containing block is not known here).
+ * Computes a calculated length: pixels, or a percentage with pixels added.
+ * min(), max() and clamp() over percentages measure them against basis
+ * (pixels) when the property's percentages are known here, as a font
+ * size's are; with a negative basis, against the viewport's width, as the
+ * layout's containing block is not known here.
  */
 static struct css_length
 cascade_calc(
 	struct css_engine *engine,
 	const struct css_calc *calc,
-	float font_size)
+	float font_size,
+	float basis)
 {
 	struct css_length length;
 	float values[CSS_CALC_ARGUMENTS];
@@ -9231,7 +9236,7 @@ cascade_calc(
 
 		/* A min(), max() or clamp() inside the sum. */
 		if (calc->sums[index].nested != NULL) {
-			nested_pixels = cascade_calc_pixels(engine, calc->sums[index].nested, font_size);
+			nested_pixels = cascade_calc_pixels(engine, calc->sums[index].nested, font_size, basis);
 			values[index] += calc->sums[index].nested_factor * nested_pixels;
 		}
 
@@ -9268,11 +9273,10 @@ cascade_calc(
 		return length;
 	}
 
-	/* The others compare pixels: a percentage is measured against the viewport's width. */
+	/* The others compare pixels: a percentage is measured against the basis, or the viewport's width without one. */
 	if (any_percent) {
-		/* Resolves each nonlinear argument using the existing viewport approximation. */
 		for (index = 0; index < calc->count; index++)
-			values[index] += percents[index] * engine->viewport_width * engine->base_zoom / 100.0f;
+			values[index] += cascade_calc_term(percents[index], cascade_calc_percent_scale(engine, basis));
 	}
 
 	/* min() takes the least, max() the greatest. */
@@ -9442,24 +9446,36 @@ cascade_container_holds(
 
 /*
  * Computes a min(), max() or clamp() inside a sum in pixels:
- * a percentage it leaves is measured against the viewport's width, as the
- * comparisons of cascade_calc are.
+ * a percentage it leaves is measured as the comparisons of cascade_calc
+ * measure it.
  */
 static float
 cascade_calc_pixels(
 	struct css_engine *engine,
 	const struct css_calc *calc,
-	float font_size)
+	float font_size,
+	float basis)
 {
 	struct css_length length;
 
 	/* The calculation, then its percentage in pixels. */
-	length = cascade_calc(engine, calc, font_size);
+	length = cascade_calc(engine, calc, font_size, basis);
 	if (length.unit == CSS_UNIT_PERCENT)
-		return length.value * engine->viewport_width * engine->base_zoom / 100.0f + length.offset;
+		return cascade_calc_term(length.value, cascade_calc_percent_scale(engine, basis)) + length.offset;
 
 	/* The pixels. */
 	return length.value;
+}
+
+/* The pixels one percent of a calculation stands for: of the basis, or of the viewport's width when it is negative. */
+static float
+cascade_calc_percent_scale(
+	struct css_engine *engine,
+	float basis)
+{
+	if (basis >= 0.0f)
+		return basis / 100.0f;
+	return engine->viewport_width * engine->base_zoom / 100.0f;
 }
 
 /*
@@ -9471,12 +9487,13 @@ static struct css_length
 cascade_calc_top(
 	struct css_engine *engine,
 	const struct css_calc *calc,
-	float font_size)
+	float font_size,
+	float basis)
 {
 	struct css_length length;
 
 	/* The calculation, then the values that are not finite. */
-	length = cascade_calc(engine, calc, font_size);
+	length = cascade_calc(engine, calc, font_size, basis);
 	if (isnan(length.value) || isnan(length.offset)) {
 		length.value = 0;
 		length.unit = CSS_UNIT_PX;
@@ -14816,7 +14833,8 @@ cascade_apply(
 			root_line = engine->root_line_px;
 			if (parent == NULL)
 				engine->root_line_px = CASCADE_DEFAULT_FONT_SIZE * 1.2f * engine->root_zoom;
-			style->line_height = cascade_length(engine, value, style->font_size);
+			/* The percentages are of the font size, which min(), max() and clamp() compare too. */
+			style->line_height = cascade_length_on(engine, value, style->font_size, style->font_size);
 			engine->root_line_px = root_line;
 			if (style->line_height.unit == CSS_UNIT_PERCENT) {
 				style->line_height.unit = CSS_UNIT_PX;
@@ -14837,11 +14855,11 @@ cascade_apply(
 		style->text_target.text_indent = style->text_indent;
 		break;
 	case CSS_PROP_LETTER_SPACING:
-		style->letter_spacing = cascade_length(engine, value, style->font_size);
+		style->letter_spacing = cascade_length_on(engine, value, style->font_size, style->font_size);
 		style->text_target.letter_spacing = style->letter_spacing;
 		break;
 	case CSS_PROP_WORD_SPACING:
-		style->word_spacing = cascade_length(engine, value, style->font_size);
+		style->word_spacing = cascade_length_on(engine, value, style->font_size, style->font_size);
 		style->text_target.word_spacing = style->word_spacing;
 		break;
 	case CSS_PROP_TAB_SIZE:
@@ -15101,7 +15119,7 @@ cascade_apply(
 	case CSS_PROP_TEXT_DECORATION_THICKNESS:
 		if (value->kind == CSS_VALUE_LENGTH) {
 			style->text_decoration_thickness_kind = 2;
-			style->text_decoration_thickness = cascade_length(engine, value, style->font_size);
+			style->text_decoration_thickness = cascade_length_on(engine, value, style->font_size, style->font_size);
 		} else {
 			style->text_decoration_thickness_kind = value->keyword;
 		}
@@ -21908,6 +21926,21 @@ cascade_length(
 	const struct css_value *value,
 	float font_size)
 {
+	/* The percentages are the layout's: min(), max() and clamp() cannot measure them here. */
+	return cascade_length_on(engine, value, font_size, -1.0f);
+}
+
+/*
+ * Converts a declared length to a computed one, as cascade_length does, for a property whose percentages are of
+ * basis (pixels), which min(), max() and clamp() in a calculation measure them against.
+ */
+static struct css_length
+cascade_length_on(
+	struct css_engine *engine,
+	const struct css_value *value,
+	float font_size,
+	float basis)
+{
 	struct css_length length;
 	float container_width;
 	float container_height;
@@ -21923,7 +21956,7 @@ cascade_length(
 
 	/* A calculation. */
 	if (value->unit == CSS_DUNIT_CALC && value->calc != NULL) {
-		length = cascade_calc_top(engine, value->calc, font_size);
+		length = cascade_calc_top(engine, value->calc, font_size, basis);
 		return length;
 	}
 
@@ -22078,7 +22111,7 @@ cascade_font_size(
 
 	/* So do a calculation's. */
 	if (value->kind == CSS_VALUE_LENGTH && value->unit == CSS_DUNIT_CALC && value->calc != NULL) {
-		length = cascade_calc_top(engine, value->calc, parent_size * engine->work.zoom_rel);
+		length = cascade_calc_top(engine, value->calc, parent_size * engine->work.zoom_rel, parent_size * engine->work.zoom_rel);
 		if (length.unit != CSS_UNIT_PERCENT)
 			return length.value < 0.0f ? 0.0f : length.value;
 
