@@ -3389,6 +3389,7 @@ geometry_unskipped_tree(
 	int height;
 	int same;
 	int whole;
+	const struct layout_box *apart;
 
 	if (page->gate_verifying || page->painting != 0 || page->laying_out || !page->laid_out)
 		return NULL;
@@ -3412,9 +3413,13 @@ geometry_unskipped_tree(
 		return &page->unskipped_tree;
 	if (same && page->unskipped_failed && page->unskipped_holder == holder)
 		return NULL;
+	/* A second holder asked for while the tree kept answers for one: the whole document's answers for any, so alternating between them makes it once. */
+	apart = holder;
+	if (same && page->unskipped_on && page->unskipped_holder != NULL && page->unskipped_holder != holder)
+		apart = NULL;
 	page_unskipped_release(page);
 	whole = 1;
-	if (page_lend_layout_unskipped(page, &page->unskipped_tree, holder, &whole) != 0) {
+	if (page_lend_layout_unskipped(page, &page->unskipped_tree, apart, &whole) != 0) {
 		page->unskipped_failed = 1;
 		page->unskipped_holder = holder;
 	} else {

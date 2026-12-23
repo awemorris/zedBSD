@@ -531,7 +531,7 @@ box_unskip_fits(
 		return 0;
 	display = holder->style->display;
 	if (display != CSS_DISPLAY_BLOCK && display != CSS_DISPLAY_INLINE_BLOCK && display != CSS_DISPLAY_FLEX && display != CSS_DISPLAY_INLINE_FLEX &&
-	    display != CSS_DISPLAY_GRID && display != CSS_DISPLAY_INLINE_GRID)
+	    display != CSS_DISPLAY_GRID)
 		return 0;
 	if (box_unskip_relative(&holder->style->height) || box_unskip_relative(&holder->style->min_height) ||
 	    box_unskip_relative(&holder->style->max_height))
