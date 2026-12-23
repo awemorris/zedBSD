@@ -2201,6 +2201,7 @@ int css_whole_split(const struct vm_string *shorthand, const struct vm_string *v
 int css_whole_set(struct css_whole *whole, const struct vm_string *longhand, const struct vm_string *value, int *known, int *changed);
 int css_whole_join(const struct css_whole *whole, struct wb_units *out, int *known);
 int css_whole_position(const struct css_whole *whole, struct wb_units *out, const char **name);
+int css_whole_size(const struct vm_string *value, struct wb_units *out, int *handled);
 int css_position_part(const struct vm_string *shorthand, const struct vm_string *value, const struct vm_string *longhand, struct wb_units *out, int *found);
 int css_anchor_canonical(struct vm_heap *heap, const struct vm_string *name, const struct vm_string *value, struct wb_units *out, int *handled);
 int css_position_visibility_serialize(int bits, struct wb_units *out);

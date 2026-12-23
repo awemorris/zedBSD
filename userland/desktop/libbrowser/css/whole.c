@@ -1294,3 +1294,64 @@ css_whole_position(
 		*name = NULL;
 	return error;
 }
+
+/*
+ * Writes the value of background-size or mask-size as other browsers do:
+ * each layer's length alone with auto for its height, and auto twice once.
+ * *handled is 0, with nothing written, for a CSS-wide keyword, a value made
+ * at run time and one that is not a list of layers.
+ */
+int
+css_whole_size(
+	const struct vm_string *value,
+	struct wb_units *out,
+	int *handled)
+{
+	struct wb_arena arena;
+	struct wb_units text;
+	struct wb_units item;
+	struct whole_layers layers;
+	struct css_token *tokens;
+	size_t count;
+	size_t index;
+	int error;
+
+	/* The value's text, which must say it as it is. */
+	*handled = 0;
+	wb_units_init(&text);
+	wb_units_init(&item);
+	wb_arena_init(&arena, 0);
+	error = vm_string_append_units(value, &text);
+	if (error == 0)
+		error = css_tokenize(&arena, text.data, text.length, &tokens, &count);
+	for (index = 0; error == 0 && index < count; index++) {
+		if (whole_word(&tokens[index], whole_wide) ||
+		    (tokens[index].type == CSS_TOKEN_FUNCTION && whole_named(&tokens[index], whole_dynamic)))
+			goto done;
+	}
+	if (error == 0)
+		error = whole_cut(&arena, &text, &layers);
+	if (error == EINVAL) {
+		error = 0;
+		goto done;
+	}
+
+	/* Each layer's size, after a comma but for the first. */
+	for (index = 0; error == 0 && index < layers.count; index++) {
+		item.length = 0;
+		error = wb_units_append(&item, text.data + layers.starts[index], layers.ends[index] - layers.starts[index]);
+		if (error == 0)
+			error = whole_tidy_size(&item);
+		if (error == 0 && index != 0)
+			error = whole_put(out, ", ");
+		if (error == 0)
+			error = wb_units_append(out, item.data, item.length);
+	}
+	*handled = error == 0 && layers.count != 0;
+
+done:
+	wb_arena_release(&arena);
+	wb_units_release(&item);
+	wb_units_release(&text);
+	return error;
+}
