@@ -9,20 +9,25 @@
  * The walk of a graph beside its unit's instructions.
  *
  * Nothing is computed: each register and each node holds a mark that says
- * which value it is, and both are moved along the same path, the registers by
- * the instructions' words and the nodes by the graph.  At every node, its
- * arguments, its state and the values kept at each block's end have to carry
- * the marks of the registers they stand for.  A wrong argument of a phi, an
- * old value used, a wrong move, two results in the wrong order, an old value
- * at the end of a loop and a register taken for dead are seen; a mistake of
- * the opcodes' table itself is not, for both sides read it.
+ * which value it is, and each register also the node whose value it holds now,
+ * moved by the instructions' words alone.  The marks and those names go along
+ * the same path, the registers by the instructions' words and the nodes by the
+ * graph.  At every node, its arguments, its state and the values kept at each
+ * block's end have to carry the marks of the registers they stand for and be
+ * the nodes those registers name.  Every edge has to lead where the
+ * instructions go.  A wrong argument of a phi, an old value used (one that
+ * differs only from a loop's second turn on too), a wrong move, two results in
+ * the wrong order, an old value at the end of a loop, a wrong edge and a
+ * register taken for dead are seen; a mistake of the opcodes' table itself is
+ * not, for both sides read it.
  *
  * The walk goes through every edge of the graph: each run starts at the entry,
  * goes by the shortest way to the first edge nothing has gone along and on
  * from there, taking at each branch the way taken less often.
  *
- * The graph must have passed the ids and edges of vm_jit_ir_verify: the walk
- * follows them.
+ * The graph must be one in which vm_jit_ir_verify counted nothing: the walk
+ * follows its ids and edges.  A unit with handlers has no graph, so no edge to
+ * a handler is walked.
  */
 
 #include "vm/jit/ir.h"
@@ -30,9 +35,6 @@
 
 #include <errno.h>
 #include <string.h>
-
-/* The registers of one word of a set. */
-#define IR_WALK_BITS		32U
 
 /* The instructions one run goes along at least, and as many of the graph's as that times this. */
 #define IR_WALK_RUN_LEAST	256U
@@ -62,6 +64,7 @@ struct ir_walk {
 	struct vm_jit_ir_report *report;
 	struct wb_arena arena;
 	uint64_t *registers;	/* by register: the mark it holds */
+	uint32_t *names;	/* by register: the node whose value it holds, else NONE */
 	uint64_t *values;	/* by node: the mark of its value */
 	uint64_t *phis;		/* the marks a block's phis take together */
 	uint32_t *passes;	/* by offset: how often the instruction has been passed */
@@ -82,6 +85,7 @@ static int ir_walk_room(struct ir_walk *walk);
 static void ir_walk_ways(struct ir_walk *walk);
 static int ir_walk_aim(struct ir_walk *walk);
 static void ir_walk_run(struct ir_walk *walk);
+static void ir_walk_path(struct ir_walk *walk, uint32_t came, uint32_t edge, uint32_t next);
 static void ir_walk_entry(struct ir_walk *walk);
 static uint32_t ir_walk_phis(struct ir_walk *walk, uint32_t block, uint32_t came, uint32_t edge);
 static uint32_t ir_walk_pred_place(const struct vm_jit_ir *graph, uint32_t block, uint32_t came, uint32_t edge);
@@ -91,15 +95,15 @@ static uint32_t ir_walk_instruction(struct ir_walk *walk, uint32_t block, uint32
 static uint32_t ir_walk_value_instruction(struct ir_walk *walk, uint32_t block, uint32_t pc, uint32_t node);
 static uint32_t ir_walk_general(struct ir_walk *walk, uint32_t block, uint32_t pc, uint32_t node, int listed);
 static uint32_t ir_walk_reads(const struct ir_walk *walk, uint32_t pc, uint32_t index);
-static uint32_t ir_walk_reads_count(const struct ir_walk *walk, uint32_t pc);
 static void ir_walk_uses(struct ir_walk *walk, uint32_t block, uint32_t pc, uint32_t node);
 static void ir_walk_state(struct ir_walk *walk, uint32_t block, uint32_t node);
 static void ir_walk_outs(struct ir_walk *walk, uint32_t block);
 static void ir_walk_kill(struct ir_walk *walk, const uint32_t *alive);
+static int ir_walk_agrees(const struct ir_walk *walk, uint32_t reg, uint32_t value);
 static int ir_walk_listed(struct ir_walk *walk, uint32_t block, uint32_t node, uint32_t op, uint32_t pc, uint32_t opcode);
 static uint64_t ir_walk_result(const struct ir_walk *walk, uint32_t pc, uint32_t result);
 static uint64_t ir_walk_value(uint32_t op, uint32_t aux);
-static void ir_walk_violation(struct ir_walk *walk, uint32_t rule, uint32_t block, uint32_t node, uint32_t pc);
+static int ir_walk_entered(const struct vm_jit_ir *graph);
 
 /*
  * Walks a graph as the builder made it, adding what does not agree to the
@@ -114,11 +118,19 @@ vm_jit_ir_walk(
 {
 	struct ir_walk walk;
 	int aimed;
+	int entered;
 	int error;
 
 	/* A changed graph no longer matches the instructions one for one. */
 	if (graph->fresh == 0U)
 		return 0;
+
+	/* The entry's edge is followed below without being asked again. */
+	entered = ir_walk_entered(graph);
+	if (!entered) {
+		vm_jit_ir_report_add(report, VM_JIT_IR_RULE_PATH, 0, VM_JIT_IR_NONE, graph->entry_pc);
+		return 0;
+	}
 
 	/* The walk's room. */
 	memset(&walk, 0, sizeof(walk));
@@ -174,6 +186,7 @@ ir_walk_room(
 	words = (size_t)walk->code->word_count;
 	rows = (size_t)walk->flow->insns_most * walk->flow->words + 1U;
 	walk->registers = wb_arena_alloc(&walk->arena, registers * sizeof(*walk->registers));
+	walk->names = wb_arena_alloc(&walk->arena, registers * sizeof(*walk->names));
 	walk->values = wb_arena_alloc(&walk->arena, nodes * sizeof(*walk->values));
 	walk->phis = wb_arena_alloc(&walk->arena, nodes * sizeof(*walk->phis));
 	walk->passes = wb_arena_alloc(&walk->arena, words * sizeof(*walk->passes));
@@ -183,7 +196,7 @@ ir_walk_room(
 	walk->queue = wb_arena_alloc(&walk->arena, blocks * sizeof(*walk->queue));
 	walk->forced = wb_arena_alloc(&walk->arena, blocks * sizeof(*walk->forced));
 	walk->rows = wb_arena_alloc(&walk->arena, rows * sizeof(*walk->rows));
-	if (walk->registers == NULL || walk->values == NULL || walk->phis == NULL || walk->passes == NULL ||
+	if (walk->registers == NULL || walk->names == NULL || walk->values == NULL || walk->phis == NULL || walk->passes == NULL ||
 	    walk->taken == NULL || walk->way_block == NULL || walk->way_edge == NULL || walk->queue == NULL ||
 	    walk->forced == NULL || walk->rows == NULL)
 		return ENOMEM;
@@ -334,6 +347,7 @@ ir_walk_run(
 		/* Into the next block: its phis together, then its instructions. */
 		came = current;
 		current = block->succ[edge];
+		ir_walk_path(walk, came, edge, current);
 		node = ir_walk_phis(walk, current, came, edge);
 		if (graph->blocks[current].kind == VM_JIT_IR_BLOCK_EDGE)
 			ir_walk_next_block(walk, current, node);
@@ -343,6 +357,50 @@ ir_walk_run(
 		/* The values its end keeps. */
 		ir_walk_outs(walk, current);
 	}
+}
+
+/*
+ * The rule PATH: the block an edge leads to is the one the instructions go to,
+ * found from the flow.  The walk goes on along the graph's edge either way.
+ */
+static void
+ir_walk_path(
+	struct ir_walk *walk,
+	uint32_t came,
+	uint32_t edge,
+	uint32_t next)
+{
+	const struct vm_jit_ir *graph;
+	const struct vm_jit_ir_block *from;
+	const struct vm_jit_ir_block *to;
+	const struct vm_jit_flow_block *bytes;
+	uint32_t kind;
+	uint32_t expected;
+	uint32_t stepped;
+
+	/* What the edge should lead to: from the entry, the entry's block. */
+	graph = walk->graph;
+	from = &graph->blocks[came];
+	to = &graph->blocks[next];
+	kind = VM_JIT_IR_BLOCK_BODY;
+	expected = VM_JIT_IR_NONE;
+	if (from->kind == VM_JIT_IR_BLOCK_ENTRY) {
+		expected = walk->flow->block_of[graph->entry_pc];
+	} else {
+		/* After a step that goes on, its edge's block; after any other block, the flow's successor. */
+		bytes = &walk->flow->blocks[from->flow];
+		stepped = vm_jit_ir_opcodes[walk->code->words[bytes->last]].flow;
+		if (from->kind == VM_JIT_IR_BLOCK_BODY && stepped == VM_JIT_FLOW_NEXT && edge == 0U) {
+			kind = VM_JIT_IR_BLOCK_EDGE;
+			expected = from->flow;
+		} else if (edge < bytes->succ_count) {
+			expected = bytes->succ[edge];
+		}
+	}
+
+	/* The graph's edge leads there. */
+	if (expected == VM_JIT_IR_NONE || to->kind != kind || to->flow != expected)
+		vm_jit_ir_report_add(walk->report, VM_JIT_IR_RULE_PATH, next, VM_JIT_IR_NONE, to->pc);
 }
 
 /*
@@ -356,20 +414,23 @@ ir_walk_entry(
 {
 	const struct vm_jit_ir *graph;
 	const struct vm_jit_ir_node *made;
+	const struct vm_jit_ir_entry *entry;
 	const struct vm_code *code;
 	const uint32_t *live;
 	uint32_t root;
 	uint32_t reg;
 	uint32_t node;
-	uint32_t alive;
+	uint32_t index;
+	int alive;
 	int parameter;
 	int single;
 
-	/* Every register dead and every value unknown. */
+	/* Every register dead, naming no node, and every value unknown. */
 	graph = walk->graph;
 	code = walk->code;
 	memset(walk->values, 0, (size_t)graph->node_count * sizeof(*walk->values));
 	memset(walk->registers, 0, (size_t)code->register_count * sizeof(*walk->registers));
+	memset(walk->names, 0xff, (size_t)code->register_count * sizeof(*walk->names));
 
 	/* Whether only the call enters the root. */
 	root = graph->blocks[0].succ[0];
@@ -380,8 +441,8 @@ ir_walk_entry(
 
 	/* What the frame holds there. */
 	for (reg = 0; reg < code->register_count; reg++) {
-		alive = live[reg / IR_WALK_BITS] & (1U << (reg % IR_WALK_BITS));
-		if (alive == 0U)
+		alive = vm_jit_ir_set_has(live, reg);
+		if (!alive)
 			continue;
 
 		/* A parameter, or the arguments object's register, is given by the call. */
@@ -405,7 +466,14 @@ ir_walk_entry(
 		else if (made->op == VM_JIT_IR_UNDEFINED)
 			walk->values[node] = IR_WALK_UNDEFINED;
 		else if (made->op != VM_JIT_IR_JUMP)
-			ir_walk_violation(walk, VM_JIT_IR_RULE_LIST, 0, node, made->pc);
+			vm_jit_ir_report_add(walk->report, VM_JIT_IR_RULE_LIST, 0, node, made->pc);
+	}
+
+	/* At the entry each register names the node the entry's end keeps for it. */
+	for (index = 0; index < graph->blocks[0].out_count; index++) {
+		entry = &graph->entries[graph->blocks[0].outs + index];
+		if (entry->reg < code->register_count)
+			walk->names[entry->reg] = entry->value;
 	}
 
 	/* The values its end keeps. */
@@ -429,7 +497,9 @@ ir_walk_phis(
 	uint32_t node;
 	uint32_t count;
 	uint32_t index;
+	uint32_t argument;
 	uint64_t mark;
+	int agreed;
 
 	/* Which argument comes along this edge. */
 	graph = walk->graph;
@@ -442,22 +512,30 @@ ir_walk_phis(
 		if (made->op != VM_JIT_IR_PHI)
 			break;
 
-		/* The value this edge brings. */
+		/* The value this edge brings, which its register holds. */
 		mark = IR_WALK_DEAD;
-		if (place < made->arg_count)
-			mark = walk->values[graph->args[made->args + place]];
+		agreed = 0;
+		if (place < made->arg_count) {
+			argument = graph->args[made->args + place];
+			mark = walk->values[argument];
+			agreed = ir_walk_agrees(walk, made->aux, argument);
+		}
+
+		/* The rule PHI. */
+		if (!agreed)
+			vm_jit_ir_report_add(walk->report, VM_JIT_IR_RULE_PHI, block, node, made->pc);
 		walk->phis[count] = mark;
 		count++;
 	}
 
-	/* Then every phi is written, and agrees with its register. */
+	/* Then every phi is written, and its register names it. */
 	index = 0;
 	for (node = graph->blocks[block].first; index < count; node = graph->nodes[node].next) {
 		made = &graph->nodes[node];
 		walk->values[node] = walk->phis[index];
 		index++;
-		if (made->aux >= walk->code->register_count || walk->registers[made->aux] != walk->values[node])
-			ir_walk_violation(walk, VM_JIT_IR_RULE_PHI, block, node, made->pc);
+		if (made->aux < walk->code->register_count)
+			walk->names[made->aux] = node;
 	}
 
 	return node;
@@ -517,26 +595,34 @@ ir_walk_next_block(
 	uint32_t reg;
 	uint64_t mark;
 
-	/* The step's next value goes into its register. */
+	/* The step is the flow block's last instruction, whatever the graph's block says. */
 	graph = walk->graph;
-	pc = graph->blocks[block].pc;
+	pc = walk->flow->blocks[graph->blocks[block].flow].last;
 	info = &vm_jit_ir_opcodes[walk->code->words[pc]];
+	if (info->flow != VM_JIT_FLOW_NEXT) {
+		vm_jit_ir_report_add(walk->report, VM_JIT_IR_RULE_PATH, block, node, pc);
+		return;
+	}
+
+	/* The step's next value goes into its register. */
 	reg = walk->code->words[pc + info->result];
 	mark = ir_walk_result(walk, pc, 0);
 	walk->registers[reg] = mark;
+	walk->names[reg] = VM_JIT_IR_NONE;
 
 	/* The value's node, there when the register is alive past here. */
 	if (node != VM_JIT_IR_NONE) {
 		made = &graph->nodes[node];
 		if (made->op == VM_JIT_IR_PROJ && made->aux == 0U) {
 			walk->values[node] = mark;
+			walk->names[reg] = node;
 			node = made->next;
 		}
 	}
 
 	/* Nothing but the jump is left. */
 	if (node == VM_JIT_IR_NONE || graph->nodes[node].op != VM_JIT_IR_JUMP)
-		ir_walk_violation(walk, VM_JIT_IR_RULE_LIST, block, node, pc);
+		vm_jit_ir_report_add(walk->report, VM_JIT_IR_RULE_LIST, block, node, pc);
 }
 
 /* Goes along a block's instructions, its nodes beside them, and the jump after one that falls into the next block. */
@@ -564,6 +650,9 @@ ir_walk_body(
 		walk->rows_of = flow_block;
 	}
 
+	/* What is dead before the first instruction came from the other way. */
+	ir_walk_kill(walk, &walk->rows[0]);
+
 	/* The instructions in their order. */
 	index = 0;
 	for (pc = bytes->start; pc < bytes->end; pc = next) {
@@ -587,7 +676,7 @@ ir_walk_body(
 	if (vm_jit_ir_opcodes[walk->code->words[bytes->last]].flow != VM_JIT_FLOW_STEP)
 		return;
 	if (node == VM_JIT_IR_NONE || walk->graph->nodes[node].op != VM_JIT_IR_JUMP)
-		ir_walk_violation(walk, VM_JIT_IR_RULE_LIST, block, node, bytes->last);
+		vm_jit_ir_report_add(walk->report, VM_JIT_IR_RULE_LIST, block, node, bytes->last);
 }
 
 /* One instruction, beside the node of it when it has one.  Returns the next node. */
@@ -608,17 +697,19 @@ ir_walk_instruction(
 	/* What it reads must be alive. */
 	words = walk->code->words;
 	info = &vm_jit_ir_opcodes[words[pc]];
-	count = ir_walk_reads_count(walk, pc);
+	count = vm_jit_ir_reads_count(walk->code, pc);
 	for (index = 0; index < count; index++) {
 		reg = ir_walk_reads(walk, pc, index);
 		if (walk->registers[reg] == IR_WALK_DEAD)
-			ir_walk_violation(walk, VM_JIT_IR_RULE_LIVE, block, node, pc);
+			vm_jit_ir_report_add(walk->report, VM_JIT_IR_RULE_LIVE, block, node, pc);
 	}
 
 	/* A move and a no-operation have no node. */
 	if (info->op == VM_JIT_IR_NOTHING) {
-		if (words[pc] == VM_OP_MOV)
+		if (words[pc] == VM_OP_MOV) {
 			walk->registers[words[pc + 1U]] = walk->registers[words[pc + 2U]];
+			walk->names[words[pc + 1U]] = walk->names[words[pc + 2U]];
+		}
 
 		return node;
 	}
@@ -644,6 +735,7 @@ ir_walk_value_instruction(
 	const struct vm_jit_ir_node *made;
 	const uint32_t *words;
 	uint32_t aux;
+	uint32_t reg;
 	int listed;
 
 	/* The register, from the words. */
@@ -652,7 +744,9 @@ ir_walk_value_instruction(
 	aux = 0;
 	if (info->op != VM_JIT_IR_EMPTY)
 		aux = words[pc + 2U];
-	walk->registers[words[pc + info->result]] = ir_walk_value(info->op, aux);
+	reg = words[pc + info->result];
+	walk->registers[reg] = ir_walk_value(info->op, aux);
+	walk->names[reg] = VM_JIT_IR_NONE;
 
 	/* The node, from what it says itself. */
 	listed = ir_walk_listed(walk, block, node, info->op, pc, words[pc]);
@@ -660,6 +754,7 @@ ir_walk_value_instruction(
 		return node;
 	made = &walk->graph->nodes[node];
 	walk->values[node] = ir_walk_value(made->op, made->aux);
+	walk->names[reg] = node;
 
 	return made->next;
 }
@@ -679,6 +774,7 @@ ir_walk_general(
 	const uint32_t *words;
 	uint32_t instruction;
 	uint32_t next;
+	uint32_t reg;
 	uint64_t mark;
 	int proj;
 
@@ -701,7 +797,9 @@ ir_walk_general(
 	/* The second result first, taken by a node of its own. */
 	if (info->second != 0U) {
 		mark = ir_walk_result(walk, pc, 1);
-		walk->registers[words[pc + info->second]] = mark;
+		reg = words[pc + info->second];
+		walk->registers[reg] = mark;
+		walk->names[reg] = VM_JIT_IR_NONE;
 
 		/* Whether the next node takes it of this one. */
 		proj = 0;
@@ -715,18 +813,23 @@ ir_walk_general(
 		/* Its value, or the node is missing. */
 		if (proj) {
 			walk->values[next] = mark;
+			walk->names[reg] = next;
 			next = graph->nodes[next].next;
 		} else {
-			ir_walk_violation(walk, VM_JIT_IR_RULE_LIST, block, next, pc);
+			vm_jit_ir_report_add(walk->report, VM_JIT_IR_RULE_LIST, block, next, pc);
 		}
 	}
 
 	/* The first result is the node's own value. */
 	if (info->result != 0U) {
 		mark = ir_walk_result(walk, pc, 0);
-		walk->registers[words[pc + info->result]] = mark;
-		if (listed)
+		reg = words[pc + info->result];
+		walk->registers[reg] = mark;
+		walk->names[reg] = VM_JIT_IR_NONE;
+		if (listed) {
 			walk->values[instruction] = mark;
+			walk->names[reg] = instruction;
+		}
 	}
 
 	return next;
@@ -758,31 +861,6 @@ ir_walk_reads(
 	return words[pc + info->range] + index;
 }
 
-/* Counts the registers an instruction reads. */
-static uint32_t
-ir_walk_reads_count(
-	const struct ir_walk *walk,
-	uint32_t pc)
-{
-	const struct vm_jit_ir_opcode *info;
-	uint32_t count;
-	uint32_t bits;
-
-	/* One for each operand read. */
-	info = &vm_jit_ir_opcodes[walk->code->words[pc]];
-	count = 0;
-	for (bits = info->reads; bits != 0U; bits >>= 1) {
-		if ((bits & 1U) != 0U)
-			count++;
-	}
-
-	/* And the range's length. */
-	if (info->range != 0U)
-		count += walk->code->words[pc + info->range + 1U];
-
-	return count;
-}
-
 /* The rule ARG: each argument is the value of the register its instruction reads there. */
 static void
 ir_walk_uses(
@@ -796,21 +874,25 @@ ir_walk_uses(
 	uint32_t count;
 	uint32_t index;
 	uint32_t reg;
+	int agreed;
 
 	/* As many arguments as reads. */
 	graph = walk->graph;
 	made = &graph->nodes[node];
-	count = ir_walk_reads_count(walk, pc);
+	count = vm_jit_ir_reads_count(walk->code, pc);
 	if (made->arg_count != count) {
-		ir_walk_violation(walk, VM_JIT_IR_RULE_ARG, block, node, pc);
+		vm_jit_ir_report_add(walk->report, VM_JIT_IR_RULE_ARG, block, node, pc);
 		return;
 	}
 
 	/* Each one its register's value; a dead register is LIVE's to count. */
 	for (index = 0; index < count; index++) {
 		reg = ir_walk_reads(walk, pc, index);
-		if (walk->registers[reg] != IR_WALK_DEAD && walk->values[graph->args[made->args + index]] != walk->registers[reg])
-			ir_walk_violation(walk, VM_JIT_IR_RULE_ARG, block, node, pc);
+		if (walk->registers[reg] == IR_WALK_DEAD)
+			continue;
+		agreed = ir_walk_agrees(walk, reg, graph->args[made->args + index]);
+		if (!agreed)
+			vm_jit_ir_report_add(walk->report, VM_JIT_IR_RULE_ARG, block, node, pc);
 	}
 }
 
@@ -826,6 +908,7 @@ ir_walk_state(
 	const struct vm_jit_ir_state *state;
 	const struct vm_jit_ir_entry *entry;
 	uint32_t index;
+	int agreed;
 
 	/* A node with no state cannot leave. */
 	graph = walk->graph;
@@ -837,8 +920,9 @@ ir_walk_state(
 	state = &graph->states[made->state];
 	for (index = 0; index < state->count; index++) {
 		entry = &graph->entries[state->first + index];
-		if (entry->reg >= walk->code->register_count || walk->registers[entry->reg] != walk->values[entry->value])
-			ir_walk_violation(walk, VM_JIT_IR_RULE_FRAME, block, node, made->pc);
+		agreed = ir_walk_agrees(walk, entry->reg, entry->value);
+		if (!agreed)
+			vm_jit_ir_report_add(walk->report, VM_JIT_IR_RULE_FRAME, block, node, made->pc);
 	}
 }
 
@@ -852,14 +936,16 @@ ir_walk_outs(
 	const struct vm_jit_ir_block *made;
 	const struct vm_jit_ir_entry *entry;
 	uint32_t index;
+	int agreed;
 
 	/* Each register the end keeps. */
 	graph = walk->graph;
 	made = &graph->blocks[block];
 	for (index = 0; index < made->out_count; index++) {
 		entry = &graph->entries[made->outs + index];
-		if (entry->reg >= walk->code->register_count || walk->registers[entry->reg] != walk->values[entry->value])
-			ir_walk_violation(walk, VM_JIT_IR_RULE_FRAME, block, entry->value, made->pc);
+		agreed = ir_walk_agrees(walk, entry->reg, entry->value);
+		if (!agreed)
+			vm_jit_ir_report_add(walk->report, VM_JIT_IR_RULE_FRAME, block, entry->value, made->pc);
 	}
 }
 
@@ -870,14 +956,33 @@ ir_walk_kill(
 	const uint32_t *alive)
 {
 	uint32_t reg;
-	uint32_t held;
+	int held;
 
 	/* Every register not in the set. */
 	for (reg = 0; reg < walk->code->register_count; reg++) {
-		held = alive[reg / IR_WALK_BITS] & (1U << (reg % IR_WALK_BITS));
-		if (held == 0U)
+		held = vm_jit_ir_set_has(alive, reg);
+		if (!held) {
 			walk->registers[reg] = IR_WALK_DEAD;
+			walk->names[reg] = VM_JIT_IR_NONE;
+		}
 	}
+}
+
+/* Tells whether a register holds a value: the value's mark, and the value's node its name. */
+static int
+ir_walk_agrees(
+	const struct ir_walk *walk,
+	uint32_t reg,
+	uint32_t value)
+{
+	if (reg >= walk->code->register_count)
+		return 0;
+	if (walk->registers[reg] != walk->values[value])
+		return 0;
+	if (walk->names[reg] != value)
+		return 0;
+
+	return 1;
 }
 
 /* The rule LIST: the next node is the instruction's. */
@@ -900,7 +1005,7 @@ ir_walk_listed(
 	}
 
 	/* Else it is missing. */
-	ir_walk_violation(walk, VM_JIT_IR_RULE_LIST, block, node, pc);
+	vm_jit_ir_report_add(walk->report, VM_JIT_IR_RULE_LIST, block, node, pc);
 
 	return 0;
 }
@@ -933,14 +1038,19 @@ ir_walk_value(
 	return IR_WALK_POOL | aux;
 }
 
-/* Counts a violation of a walk's rule. */
-static void
-ir_walk_violation(
-	struct ir_walk *walk,
-	uint32_t rule,
-	uint32_t block,
-	uint32_t node,
-	uint32_t pc)
+/* Tells whether the graph's first block leads to a block of the bytecode, as the walk takes it to. */
+static int
+ir_walk_entered(
+	const struct vm_jit_ir *graph)
 {
-	vm_jit_ir_report_add(walk->report, rule, block, node, pc);
+	uint32_t root;
+
+	/* The entry's block and the one after it, along its one edge. */
+	if (graph->block_count < 2U || graph->blocks[0].succ_count != 1U)
+		return 0;
+	root = graph->blocks[0].succ[0];
+	if (root >= graph->block_count || graph->blocks[root].kind != VM_JIT_IR_BLOCK_BODY)
+		return 0;
+
+	return 1;
 }
