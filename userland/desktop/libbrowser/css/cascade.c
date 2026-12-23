@@ -1219,6 +1219,7 @@ static struct cascade_name_walk *cascade_name_walk_find(struct css_engine *engin
 static struct cascade_name_walk *cascade_name_walk_make(struct css_engine *engine, const struct dom_element *element, uint32_t shape);
 static int cascade_name_known(const struct cascade_name_subjects *subjects, const struct cascade_name_subjects *walked);
 static int cascade_drop_slotted(struct css_engine *engine, struct dom_node *node, unsigned scope);
+static int cascade_reaches_slot(const struct dom_node *node, unsigned scope);
 static int cascade_name_mark_tree(struct css_engine *engine, struct dom_node *node, int shadow, const struct cascade_name_subjects *subjects, unsigned depth, size_t *visits);
 static int cascade_name_keyed(struct css_engine *engine, struct dom_element *element, const struct cascade_name_subjects *subjects, int deep_only, int *found);
 static int cascade_name_covered(const struct dom_node *node);
@@ -12843,10 +12844,20 @@ cascade_drop_slotted(
 	struct dom_element *slot;
 	struct dom_node *child;
 	int failed;
+	int slots;
+
+	/* Only a node of a shadow tree has a host whose children the slots are given. */
+	host = dom_shadow_host(dom_tree_root(node));
+	if (host == NULL)
+		return 0;
+
+	/* Without a slot in reach nothing is given (finding the slot of every child of the host would take far longer than the look). */
+	slots = cascade_reaches_slot(node, scope);
+	if (!slots)
+		return 0;
 
 	/* The children of the host, each by its slot. */
-	host = dom_shadow_host(dom_tree_root(node));
-	for (child = host != NULL ? host->node.first_child : NULL; child != NULL; child = child->next) {
+	for (child = host->node.first_child; child != NULL; child = child->next) {
 		slot = child->type == DOM_ELEMENT ? dom_slot_of(child) : NULL;
 		if (slot == NULL)
 			continue;
@@ -12868,6 +12879,49 @@ cascade_drop_slotted(
 		if (failed != 0)
 			return 1;
 	}
+	return 0;
+}
+
+/*
+ * Tells whether a node's tree holds a slot or, with CSS_RESTYLE_SIBLINGS in
+ * the scope, whether a following sibling's does.  The shadow trees inside are
+ * not looked at: their slots are given the children of their own hosts.
+ */
+static int
+cascade_reaches_slot(
+	const struct dom_node *node,
+	unsigned scope)
+{
+	const struct dom_node *inside;
+	int slot;
+
+	/* Looks at every node of the tree, in tree order, and then at the following siblings' trees. */
+	inside = node;
+	for (;;) {
+		slot = dom_element_is(inside, DOM_NS_HTML, DOM_TAG_SLOT);
+		if (slot)
+			return 1;
+
+		/* Goes down to the first child, when there is one. */
+		if (inside->first_child != NULL) {
+			inside = inside->first_child;
+			continue;
+		}
+
+		/* Else goes on after the node, or after the nearest one above it that has a next. */
+		while (inside->parent != node->parent && inside->next == NULL)
+			inside = inside->parent;
+
+		/* The climb came back to the node's own level: its tree, or a sibling's, is done. */
+		if (inside->parent == node->parent) {
+			if ((scope & CSS_RESTYLE_SIBLINGS) == 0U || inside->next == NULL)
+				break;
+		}
+
+		inside = inside->next;
+	}
+
+	/* Succeeded: no slot is in reach. */
 	return 0;
 }
 
