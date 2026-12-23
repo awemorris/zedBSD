@@ -21,6 +21,9 @@ syscall_restart_deadline_after(
 	uint64_t ticks,
 	uint64_t *deadline);
 
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* The system call layer's own calls, which only the kernel uses. */
+
 int
 syscall_restart_deadline_rearm(
 	uint64_t ticks,
@@ -40,5 +43,6 @@ syscall_restart_state_finish(
 
 void
 syscall_init(void);
+#endif
 
 #endif
