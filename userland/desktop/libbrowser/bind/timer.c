@@ -1329,6 +1329,7 @@ timer_run_frame(
 	int stopped;
 	int kept_any;
 	int moving;
+	int waiting;
 	int counted;
 	int status;
 	int rest;
@@ -1363,11 +1364,12 @@ timer_run_frame(
 	 */
 	if (first->id == 0U && first->callback == VM_VALUE_EMPTY)
 		window->rendering_requested = 0;
-	/* A scroll that moves by itself is brought to this frame's time first, and asks for the next frame while it goes on. */
+	/* A scroll that moves by itself is brought to this frame's time first (the next frame is asked for below). */
 	if (window->host.scroll_motion != NULL) {
+		window->scroll_motion_wanted = 0;
 		moving = window->host.scroll_motion(window->host.context, window->now);
 		if (moving)
-			(void)bind_rendering_request(window);
+			window->scroll_motion_wanted = 1;
 	}
 	steps_from = window->next_sequence;
 	steps_to = steps_from;
@@ -1433,6 +1435,15 @@ timer_run_frame(
 	/* The update that was asked for is this one (unless another one's frame is still queued). */
 	if (internal)
 		window->rendering_requested = 0;
+
+	/*
+	 * With the request of this update spent, the next is asked for when a scroll that moves by itself goes on (also
+	 * one a listener of the scroll steps began, which found this update already asked for) and when scroll events
+	 * still wait.
+	 */
+	waiting = bind_scroll_waiting(window);
+	if (window->scroll_motion_wanted || waiting)
+		(void)bind_rendering_request(window);
 	window->rendering_active = 1;
 
 	/* Each callback runs as a task of its own; a cancelled one is empty. */

@@ -206,7 +206,65 @@ function nested() {
 	outer.scrollTop = 0;
 	inner.scrollTop = 0;
 	target.scrollIntoView({behavior: 'smooth'});
-	setTimeout(function () { console.log('MO nested ' + inner.scrollTop + ' ' + outer.scrollTop); }, 900);
+	setTimeout(function () {
+		console.log('MO nested ' + inner.scrollTop + ' ' + outer.scrollTop);
+		framed();
+	}, 900);
+}
+// Puts both scrollers back at their top, and goes on once the events of that are past.
+function rested(next) {
+	feed.scrollTo(0, 0);
+	plain.scrollTo(0, 0);
+	setTimeout(next, 200);
+}
+// A page's one animation frame asked for just before a smooth scroll must not stop it.
+function framed() {
+	rested(function () {
+		watch(feed, 576, function (between, ends) {
+			console.log('MO framed ' + between + ' ' + ends + ' ' + feed.scrollTop);
+			repeated();
+		});
+		requestAnimationFrame(function () {});
+		document.getElementById('c1').scrollIntoView({behavior: 'smooth', block: 'nearest'});
+	});
+}
+// The same smooth scroll asked for again every 30 ms goes on, and arrives.
+function repeated() {
+	rested(function () {
+		var n = 0, again;
+		watch(feed, 576, function (between, ends, took) {
+			console.log('MO repeated ' + ends + ' ' + feed.scrollTop + ' ' + (took >= 380 && took < 800));
+			listened();
+		});
+		again = setInterval(function () {
+			if (++n === 30)
+				clearInterval(again);
+			document.getElementById('c1').scrollIntoView({behavior: 'smooth', block: 'nearest'});
+		}, 30);
+	});
+}
+// A smooth scroll a scroll listener starts takes its steps too.
+function listened() {
+	rested(function () {
+		watch(feed, 576, function (between, ends) {
+			console.log('MO listener ' + between + ' ' + ends + ' ' + feed.scrollTop);
+			shrunk();
+		});
+		plain.addEventListener('scroll', function () {
+			feed.scrollTo({top: 576, behavior: 'smooth'});
+		}, {once: true});
+		plain.scrollTo(0, 10);
+	});
+}
+// Content that shrinks under a smooth scroll ends it at the new end, with one scrollend.
+function shrunk() {
+	rested(function () {
+		watch(plain, 300, function (between, ends) {
+			console.log('MO shrunk ' + ends + ' ' + plain.scrollTop);
+		});
+		plain.scrollTo({top: 2000, behavior: 'smooth'});
+		setTimeout(function () { plain.firstElementChild.style.height = '900px'; }, 150);
+	});
 }
 into();
 </script>
@@ -370,9 +428,10 @@ expect script "SC to 100 0" "SC to 287 0" "SC to 289 576" "SC to 400 576" "SC to
     "SC into nearest 576" "SC into center 576" "SC into end 576" "SC focus 576" \
     "SC by 50 576" "SC by 1300 576" "SC by back 0" "SC added 100 0"
 
-run motion motion.html --settle-ms=4000
+run motion motion.html --settle-ms=9000
 expect motion "MO at-start 0" "MO into true 1 576 true" "MO plain true 1 400" "MO taken 1 0" \
-    "MO refused 0 TypeError" "MO refused 1 TypeError" "MO refused 2 no" "MO nested 600 500"
+    "MO refused 0 TypeError" "MO refused 1 TypeError" "MO refused 2 no" "MO nested 600 500" "MO framed true 1 576" \
+    "MO repeated 1 576 true" "MO listener true 1 576" "MO shrunk 1 300"
 
 run cases cases.html
 expect cases "CS type y" "CS align start/start end" "CS stop normal" \
@@ -468,6 +527,10 @@ run up "keys.html?from=1152" --threads --click=200,300 --key=ArrowUp,q
 expect up "AT 576"
 run ends keys.html --threads --click=200,300 --key=End,q,Home,q
 expect ends "AT 4584" "AT 0"
+
+# A held key repeats while the column moves: it goes on to the next card and from there to the one after.
+run held keys.html --threads --click=200,300 --key=hold+ArrowDown,q
+expect held "AT 1152"
 
 # The events of one wheel: scroll, the frames of the way to the position, and one scrollend at the end.
 run events "feed.html?events" --wheel=200,300,100 --key=q

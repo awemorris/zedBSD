@@ -84,7 +84,8 @@
  * --key=K[,K...] (--run) presses and lets go of each key in turn at the
  * focused element (after the --click), the page settling after each: a
  * name of main_key_names, Space, or one printable character, after any of
- * shift+, ctrl+, alt+ and meta+.
+ * shift+, ctrl+, alt+ and meta+, and hold+ for a key held down, which repeats
+ * MAIN_KEY_REPEATS times, 50 ms apart, before it is let go.
  */
 
 #include "browser-main.h"
@@ -135,6 +136,9 @@
 /* The most --wheel, --drag and --fling a run takes, and the time between the steps of one, in milliseconds. */
 #define MAIN_GESTURES		8U
 #define MAIN_GESTURE_STEP_MS	50L
+
+/* How many times a --key held down (hold+) repeats, a gesture's step apart. */
+#define MAIN_KEY_REPEATS	12U
 
 /* What one of them is. */
 #define MAIN_GESTURE_WHEEL	0
@@ -650,10 +654,19 @@ main_keys(
 	size_t length;
 	uint32_t modifiers;
 	unsigned index;
+	unsigned repeat;
 	int named;
+	int held;
+	int differs;
 
 	for (;;) {
-		/* The modifiers at the start of the word, each prefix taken while one is there. */
+		/* A key held down, then the modifiers at the start of the word, each prefix taken while one is there. */
+		held = 0;
+		differs = strncmp(list, "hold+", 5U);
+		if (differs == 0 && list[5] != '\0' && list[5] != ',') {
+			held = 1;
+			list += 5;
+		}
 		modifiers = 0U;
 		index = 0U;
 		while (index < 4U) {
@@ -704,9 +717,13 @@ main_keys(
 			return EINVAL;
 		}
 
-		/* Pressed and let go at the focused element, then the page settles. */
+		/* Pressed (and repeated while held) and let go at the focused element, then the page settles. */
 		if (page != NULL) {
 			(void)browser_view_key(page->view, key, code, text, 1, 0, modifiers);
+			for (repeat = 0U; held && repeat < MAIN_KEY_REPEATS; repeat++) {
+				main_pause(page);
+				(void)browser_view_key(page->view, key, code, text, 1, 1, modifiers);
+			}
 			(void)browser_view_key(page->view, key, code, text, 0, 0, modifiers);
 			if (main_settle(page, 0U) != 0)
 				return 1;

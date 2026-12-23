@@ -1620,8 +1620,6 @@ page_scroll_settle(
 	struct dom_element *element;
 	size_t index;
 
-	UNUSED_PARAMETER(page);
-
 	/* Each element the layout held. */
 	for (index = 0; index < tree->scroll_clamp_count; index++) {
 		clamp = &tree->scroll_clamps[index];
@@ -1632,7 +1630,12 @@ page_scroll_settle(
 			continue;
 		element->scroll_x = clamp->x;
 		element->scroll_y = clamp->y;
-		(void)bind_note_scroll_kept(&element->node);
+
+		/* One moving by itself is held on its way: its last step brings the one scrollend. */
+		if (page->motion.scroller == &element->node)
+			(void)bind_note_scroll(&element->node, 3);
+		else
+			(void)bind_note_scroll_kept(&element->node);
 
 		/* A box an anchor placed was put where the scroll stood before: the page is laid out again. */
 		if (tree->anchor_followed)

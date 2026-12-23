@@ -424,6 +424,8 @@ struct bind_window {
 	/* A rendering update is asked for (an animation timer without a callback is queued for it), and one is running. */
 	int rendering_requested;
 	int rendering_active;
+	/* A scroll that moves by itself goes on, so the update to come asks for the one after it. */
+	int scroll_motion_wanted;
 	/*
 	 * The count of presented frames when the last rendering update ran (rendered_known: it was counted), and the window's time then
 	 * (rendered_once: one has run).
@@ -1701,6 +1703,7 @@ int bind_viewport_steps_pending(const struct bind_window *window);
 int bind_viewport_steps(struct bind_window *window);
 /* The scroll events (geometry.c): fired in a rendering update, the user's scrollend once settled, and the listeners that ask for them. */
 int bind_scroll_steps(struct bind_window *window);
+int bind_scroll_waiting(const struct bind_window *window);
 int bind_scroll_settle(struct bind_window *window);
 int bind_scroll_settle_due(const struct bind_window *window, double *due);
 void bind_scroll_watch(struct bind_window *window, vm_value target, const struct vm_string *type);

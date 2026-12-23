@@ -24,6 +24,9 @@
 #define MOTION_OMEGA	16.0
 #define MOTION_NEAR	0.5
 
+/* The start of a motion whose first step has not come yet. */
+#define MOTION_NOT_STARTED	(-1.0)
+
 /* The longest a spring runs (seconds), and the pause (milliseconds) under which a wheel's next input is of the same run. */
 #define MOTION_LONGEST	2.0
 #define MOTION_SAME_RUN	100.0
@@ -33,6 +36,7 @@
 #define MOTION_PACE	60.0
 
 static struct dom_element *motion_element(struct page *page);
+static int motion_keep_in_range(struct page *page, const struct dom_element *element, double *x, double *y);
 static int motion_at(const struct page_scroll_motion *motion, double elapsed, double *x, double *y);
 static double motion_spring(double from, double to, double velocity, double elapsed);
 static void motion_write(struct page *page, struct dom_element *element, double x, double y, int user);
@@ -52,19 +56,36 @@ page_scroll_motion_to(
 	double input_at)
 {
 	struct page_scroll_motion *motion;
+	double start;
+	int under_way;
 
 	/* One at a time. */
 	motion = &page->motion;
 	if (motion->scroller != NULL && motion->scroller != &element->node)
 		motion_finish(page);
 
-	/* From where it is now, from this time on. */
+	/*
+	 * The same element to the same place by the same kind of motion goes on as it is: a page or a held key that asks
+	 * again and again does not start it over.
+	 */
+	under_way = motion->scroller == &element->node;
+	if (under_way && motion->kind == kind && motion->to_x == x && motion->to_y == y) {
+		bind_scroll_motion_begin(&element->node);
+		return;
+	}
+
+	/* A new motion's time starts with its first step; one under way that turns keeps counting from now. */
+	start = MOTION_NOT_STARTED;
+	if (under_way && motion->start != MOTION_NOT_STARTED)
+		start = page->now;
+
+	/* From where it is now. */
 	motion->scroller = &element->node;
 	motion->from_x = element->scroll_x;
 	motion->from_y = element->scroll_y;
 	motion->to_x = x;
 	motion->to_y = y;
-	motion->start = page->now;
+	motion->start = start;
 	motion->input_at = input_at;
 	motion->velocity_x = 0.0;
 	motion->velocity_y = 0.0;
@@ -159,11 +180,19 @@ page_scroll_motion_step(
 		return 0;
 	}
 
-	/* Where it is at this time. */
+	/* The first step starts the time, so that what held the page up before it does not eat the way. */
+	if (page->motion.start == MOTION_NOT_STARTED) {
+		page->motion.start = now;
+		return 1;
+	}
+
+	/* Where it is at this time, within what the scroller scrolls over now. */
 	elapsed = (now - page->motion.start) / 1000.0;
 	if (elapsed < 0.0)
 		elapsed = 0.0;
 	done = motion_at(&page->motion, elapsed, &x, &y);
+	if (motion_keep_in_range(page, element, &x, &y))
+		done = 1;
 	if (done)
 		page->motion.scroller = NULL;
 	motion_write(page, element, x, y, done ? 0 : 3);
@@ -246,6 +275,56 @@ motion_element(
 
 	/* Succeeded: the element. */
 	return (struct dom_element *)node;
+}
+
+/*
+ * Holds a step's place, and the destination, within what the element scrolls over (its content may have shrunk on
+ * the way).  Returns whether the destination was out of it, which ends the motion at its edge.
+ */
+static int
+motion_keep_in_range(
+	struct page *page,
+	const struct dom_element *element,
+	double *x,
+	double *y)
+{
+	struct page_scroll_motion *motion;
+	struct page_scroll_state state;
+	double to_x;
+	double to_y;
+	int ranged;
+	int out;
+
+	/* The range as it is laid out now; an element with none is left as it is. */
+	ranged = page_user_scroll_range(&page->layout, element, &state);
+	if (!ranged || !(state.zoom > 0.0))
+		return 0;
+
+	/* The destination, in the element's pixels (a part of a pixel out is the snap's rounding). */
+	motion = &page->motion;
+	to_x = motion->to_x;
+	to_y = motion->to_y;
+	page_scroll_clamp(&to_x, state.low_x / state.zoom, state.high_x / state.zoom);
+	page_scroll_clamp(&to_y, state.low_y / state.zoom, state.high_y / state.zoom);
+	out = 0;
+	if (fabs(to_x - motion->to_x) > MOTION_NEAR)
+		out = 1;
+	if (fabs(to_y - motion->to_y) > MOTION_NEAR)
+		out = 1;
+	if (out) {
+		motion->to_x = to_x;
+		motion->to_y = to_y;
+		*x = to_x;
+		*y = to_y;
+		return 1;
+	}
+
+	/* The way there stays inside too. */
+	page_scroll_clamp(x, state.low_x / state.zoom, state.high_x / state.zoom);
+	page_scroll_clamp(y, state.low_y / state.zoom, state.high_y / state.zoom);
+
+	/* The motion goes on. */
+	return 0;
 }
 
 /* Finds where a scroll under way is after a time (seconds); returns whether it has arrived. */

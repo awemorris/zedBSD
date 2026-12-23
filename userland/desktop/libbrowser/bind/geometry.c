@@ -3385,6 +3385,7 @@ bind_scroll_motion_begin(
 	settling = geometry_scroll_find(window, target, BIND_SCROLL_SETTLING, &index);
 	if (settling)
 		geometry_scroll_remove(window, index);
+	window->scroll_motion_wanted = 1;
 	(void)bind_rendering_request(window);
 }
 
@@ -3645,6 +3646,33 @@ bind_scroll_steps(
 		return status;
 
 	/* Succeeded: the events that waited were fired. */
+	return 0;
+}
+
+/* Tells whether a scroll event or a list box's row waits for the next rendering update (a settling scroll waits for its time). */
+int
+bind_scroll_waiting(
+	const struct bind_window *window)
+{
+	const struct bind_scroll_pending *item;
+	size_t index;
+	int wanted;
+
+	/* Each one that the next update's scroll steps would take up. */
+	for (index = 0; index < window->scroll_pending.count; index++) {
+		item = wb_vector_at(&window->scroll_pending, index);
+		if (item->kind == BIND_SCROLL_SETTLING)
+			continue;
+		if (item->kind == BIND_SCROLL_REVEAL)
+			return 1;
+
+		/* An event nothing may hear is dropped by the steps, and asks for no update. */
+		wanted = geometry_scroll_wanted(window, item->target);
+		if (wanted)
+			return 1;
+	}
+
+	/* None to fire. */
 	return 0;
 }
 

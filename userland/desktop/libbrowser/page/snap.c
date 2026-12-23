@@ -130,6 +130,12 @@ page_snap_release(
 	int flung;
 	int ranged;
 
+	/* A velocity that is no number is none (the program's, over the public API). */
+	if (!isfinite(vx))
+		vx = 0.0;
+	if (!isfinite(vy))
+		vy = 0.0;
+
 	/* The run under way of that scroller. */
 	if (page->snap.scroller == NULL || page->snap.scroller != scroller)
 		return 0;

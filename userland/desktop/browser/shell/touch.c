@@ -257,6 +257,8 @@ shell_touch_event(
 {
 	struct shell_touch_finger *finger;
 	uint64_t time;
+	double dx;
+	double dy;
 	int first;
 	int error;
 
@@ -319,6 +321,13 @@ shell_touch_event(
 		}
 		break;
 	case SHELL_TOUCH_UP:
+		/* The last finger of a drag that scrolls: a move that came in the same round as the lift counts too. */
+		if (touch->dragging && touch->pressed && touch->followed == 1U) {
+			error = kl_gesture_drag_offset(touch->gesture, event->arrival, &dx, &dy);
+			if (error == 0)
+				kl_scroller_drag(touch->scroller, dx - touch->base_x, dy - touch->base_y);
+		}
+
 		/* The last finger of a drag that waits for an answer: where the drag had come to is kept. */
 		if (touch->owner == SHELL_TOUCH_OWNER_WAITING && touch->followed == 1U &&
 		    kl_gesture_drag_offset(touch->gesture, event->arrival, &touch->lift_x, &touch->lift_y) != 0) {
