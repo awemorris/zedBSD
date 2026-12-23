@@ -1114,7 +1114,7 @@ static int cascade_svg_use(const struct dom_element *element);
 static unsigned cascade_change_scope(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void cascade_counted_mark(struct dom_element *element, unsigned features);
 static void cascade_form_mark(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
-static void cascade_form_ids(struct css_engine *engine, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
+static void cascade_form_ids(struct css_engine *engine, struct cascade_validity_pass *validity, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static int cascade_form_id_below(struct dom_node *root, const struct vm_string *id);
 static void cascade_form_peers(struct css_engine *engine, struct dom_node *root, const struct dom_element *changed, const struct dom_element *form, int any_form, const struct vm_string *name);
 static void cascade_form_restyle(struct css_engine *engine, struct dom_element *element);
@@ -13090,7 +13090,7 @@ cascade_change_scope(
 	/* What the controls of a form tell of each other (the default button, a group of radio buttons) is looked at from the elements in it. */
 	if ((features & CASCADE_FEATURE_FORM) != 0U) {
 		cascade_form_mark(engine, element, kind, attribute, child, old_value);
-		cascade_form_ids(engine, element, kind, attribute, child, old_value);
+		cascade_form_ids(engine, NULL, element, kind, attribute, child, old_value);
 	}
 
 	/* What a change can make valid or invalid is looked at from the forms and the fieldsets around it, too. */
@@ -13101,6 +13101,7 @@ cascade_change_scope(
 			validity.bits |= DOM_CHANGED_STYLE_SIBLINGS;
 		validity.all = 0;
 		cascade_validity_mark(&validity, element, kind, attribute, child, old_value);
+		cascade_form_ids(engine, &validity, element, kind, attribute, child, old_value);
 		if (validity.all)
 			return CSS_RESTYLE_ALL;
 	}
@@ -13332,10 +13333,13 @@ cascade_form_mark(
  * attribute) can have another form now, as the first element with the id is
  * the form.  The form it left is not known, so every submit button is looked
  * at when a submit button names the id, and the radio buttons by their name.
+ * With a pass (validity) it is their :valid and :invalid that are looked at:
+ * every form when any control names the id, and the radio buttons again.
  */
 static void
 cascade_form_ids(
 	struct css_engine *engine,
+	struct cascade_validity_pass *validity,
 	struct dom_element *element,
 	int kind,
 	const struct vm_string *attribute,
@@ -13353,6 +13357,7 @@ cascade_form_ids(
 	int control;
 	int named;
 	int submits;
+	int controls;
 	int unknown;
 
 	/* No control names its form in most documents. */
@@ -13383,6 +13388,7 @@ cascade_form_ids(
 	while (root->parent != NULL)
 		root = root->parent;
 	submits = 0;
+	controls = 0;
 	previous_name = NULL;
 	for (node = root; node != NULL; node = cascade_form_next(node, root)) {
 		if (node->type != DOM_ELEMENT)
@@ -13404,16 +13410,22 @@ cascade_form_ids(
 			continue;
 
 		/* A radio button's group, once for a run of buttons of one name. */
+		controls = 1;
 		control = dom_control_kind(x);
 		if (control == DOM_CONTROL_SUBMIT)
 			submits = 1;
 		name = dom_attribute_ascii(x, "name");
 		if (control == DOM_CONTROL_RADIO && name != NULL && (previous_name == NULL || !vm_string_equal(name, previous_name))) {
-			cascade_form_peers(engine, root, NULL, NULL, 0, name);
+			if (validity != NULL)
+				cascade_validity_group(validity, root, name);
+			else
+				cascade_form_peers(engine, root, NULL, NULL, 0, name);
 			previous_name = name;
 		}
 	}
-	if (submits)
+	if (controls && validity != NULL)
+		cascade_validity_forms(validity, root);
+	if (submits && validity == NULL)
 		cascade_form_peers(engine, root, NULL, NULL, 1, NULL);
 }
 
@@ -13639,12 +13651,8 @@ cascade_validity_mark(
 			return;
 		cascade_validity_named(pass, element);
 		break;
-	case DOM_TAG_FORM:
-		/* A control that names a form by its id may now name another. */
-		if (kind == DOM_CHANGE_ATTRIBUTE && (attribute == NULL || vm_string_equal_ascii(attribute, "id")))
-			cascade_validity_forms(pass, root);
-		return;
 	default:
+		/* The id of a form, which controls name it by, is looked at apart (cascade_form_ids). */
 		return;
 	}
 	cascade_validity_owners(pass, element);
@@ -13673,6 +13681,11 @@ cascade_validity_restyle(
 	int error;
 
 	dom_changes_mark_style(&element->node, pass->bits);
+
+	/* Its siblings, counted by a selector (:nth-child(of S)). */
+	cascade_counted_mark(element, cascade_features(pass->engine));
+
+	/* The elements a :has() around it is asked of. */
 	if (pass->engine->has_entry_count == 0)
 		return;
 	error = cascade_has_invalidate(pass->engine, element, DOM_CHANGE_STATE, NULL, NULL, NULL);
