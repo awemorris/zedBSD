@@ -6382,9 +6382,10 @@ list_caret_offset(
 }
 
 /*
- * Draws a textarea's value line by line from its content box's top,
- * clipped to the content box, and records its caret; its lines wrap at the
- * content box's width when its white-space lets them.
+ * Draws a textarea's value line by line from its content box's top, moved
+ * up and to the left by how far it is scrolled, clipped to the content box,
+ * and records its caret; its lines wrap at the content box's width when its
+ * white-space lets them.
  */
 static void
 list_textarea(
@@ -6403,6 +6404,8 @@ list_textarea(
 	struct layout_text_line row;
 	layout_unit caret_x;
 	layout_unit caret_top;
+	layout_unit shift_x;
+	layout_unit shift_y;
 	layout_unit y;
 	size_t caret;
 	int composing;
@@ -6453,12 +6456,16 @@ list_textarea(
 	}
 	caret = layout_shown_unit(&shown, caret);
 
+	/* How far it is scrolled: the element keeps its document's CSS pixels, the layout the document's zoom times them. */
+	shift_x = layout_from_px((float)(element->scroll_x * box->style->zoom_base));
+	shift_y = layout_from_px((float)(element->scroll_y * box->style->zoom_base));
+
 	/* Each line, and the caret on the line it is in. */
-	control->scroll_x = 0;
-	caret_x = content->x;
-	caret_top = content->y;
+	control->scroll_x = shift_x;
+	caret_x = content->x - shift_x;
+	caret_top = content->y - shift_y;
 	list_clip_rect(walk, content);
-	y = content->y;
+	y = content->y - shift_y;
 	layout_text_lines_begin(&lines, walk->text, box->style, content->width, shown.text.data, shown.text.length);
 	while (walk->error == 0) {
 		error = layout_text_lines_next(&lines, &row, &found);
@@ -6475,14 +6482,14 @@ list_textarea(
 			error = layout_units_width(walk->text, font, shown.text.data + row.start, caret - row.start, &caret_x);
 			if (error != 0)
 				walk->error = error;
-			caret_x += content->x;
+			caret_x += content->x - shift_x;
 			caret_top = y;
 		}
 
 		/* The line's text, with the composed text underlined when it is on it. */
-		list_text_run(walk, font, box->style->color, shown.text.data + row.start, row.end - row.start, content->x, y + ascent);
+		list_text_run(walk, font, box->style->color, shown.text.data + row.start, row.end - row.start, content->x - shift_x, y + ascent);
 		if (composing && on)
-			list_preedit_underline(walk, font, control, &shown, row.start, content->x, y + ascent, box->style->color);
+			list_preedit_underline(walk, font, control, &shown, row.start, content->x - shift_x, y + ascent, box->style->color);
 
 		/* The next line below it. */
 		y += line;
