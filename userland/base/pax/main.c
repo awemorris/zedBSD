@@ -434,6 +434,7 @@ static struct archived_time *archived_times;
 static struct copy_source *copy_sources;
 static int copy_source_directory = -1;
 
+static void hold_standard_descriptors(void);
 static int add_substitution(const char *argument);
 static int parse_block_size(const char *argument, size_t *size);
 static int check_option_modes(const unsigned char *given, int mode);
@@ -546,6 +547,9 @@ main(
 
 	/* The patterns follow the locale of the environment (XCU pax, LC_CTYPE and LC_COLLATE). */
 	(void)setlocale(LC_ALL, "");
+
+	/* The archive must not become standard input, output or error, where other data goes. */
+	hold_standard_descriptors();
 
 	/* The engine writes the names of -v to standard error unless the command says otherwise. */
 	verbose_stream = stderr;
@@ -918,6 +922,39 @@ main(
 
 	/* Returns the computed result. */
 	return exit_status;
+}
+
+/*
+ * Opens /dev/null on each of the descriptors 0, 1 and 2 that is closed, so
+ * that no file opened later takes its number.  An archive there would get the
+ * names of -v or the messages, or be replaced when gzip is given its input.
+ * It is opened for the direction the descriptor is not used in, so that
+ * using it still fails.
+ */
+static void
+hold_standard_descriptors(
+	void)
+{
+	int descriptor;
+	int flags;
+	int opened;
+
+	/* Opening takes the lowest number that is free, which is the one looked at. */
+	for (descriptor = STDIN_FILENO; descriptor <= STDERR_FILENO; descriptor++) {
+		flags = fcntl(descriptor, F_GETFD);
+		if (flags >= 0)
+			continue;
+
+		/* Standard input is the one that is read. */
+		if (descriptor == STDIN_FILENO)
+			opened = open("/dev/null", O_WRONLY);
+		else
+			opened = open("/dev/null", O_RDONLY);
+
+		/* Without /dev/null the command runs with what it was given. */
+		if (opened < 0)
+			return;
+	}
 }
 
 /* Supports the add substitution operation. */
