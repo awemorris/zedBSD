@@ -311,6 +311,12 @@ except at an end of an operand of
 .BR ## ,
 where it is dropped as white space so that the join is the same as without
 .BR \-C .
+An argument of comments alone is still empty, as without
+.BR \-C ,
+for the
+.B ()
+of a macro with no parameters and for
+.BR __VA_OPT__ .
 A
 .B //
 comment in the arguments of a call is written as a
