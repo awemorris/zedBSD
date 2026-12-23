@@ -31,6 +31,7 @@
 #include "compose.h"
 #include "extras.h"
 #include "menu.h"
+#include "userland/desktop/portable.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -145,7 +146,7 @@ static void overlay_forget(struct kwl_server *server, struct kwl_object *surface
 static void overlay_destroy_handles_in_list(VkSwapchainKHR swapchain, struct kwl_object *list, int retiring);
 static void overlay_schedule(struct kwl_server *server, const struct kl_backend_gpu_overlay_state *present, struct kwl_object *buffer, uint32_t surface);
 static void overlay_pending_drop(struct kwl_server *server);
-static int overlay_state_carried(const struct kwl_compose *compose);
+static int overlay_state_unpresented(struct kwl_compose *compose);
 static void overlay_caps_now(const struct kwl_server *server, unsigned available, struct kl_backend_gpu_overlay_caps *caps);
 static void overlay_caps_tell(struct kwl_client *client, struct kwl_object *factory, const struct kl_backend_gpu_overlay_caps *told);
 static void overlay_caps_tell_client(struct kwl_server *server, struct kwl_client *client);
@@ -1756,7 +1757,7 @@ overlay_hole_present(
 	VkResult res;
 	int same_geom;
 	int video_only;
-	int carried;
+	int unpresented;
 	int keep_partial;
 	int held_back;
 	int covers;
@@ -1820,14 +1821,18 @@ overlay_hole_present(
 
 	/*
 	 * A video frame that comes while a frame carrying an overlay state is
-	 * in flight waits for it, rather than drawing a frame of its own: each
-	 * such frame was still in flight when the next video frame came, so a
-	 * 60 fps video kept the compositor composing every frame.  The pass
-	 * after that frame's completion commits the newest video frame alone.
+	 * not presented yet waits, rather than drawing a frame of its own: a
+	 * commit now would reach the output before that state, which would then
+	 * show its older picture over it.  The retry asks again.  Once the
+	 * present is made, the output's library gives the newer picture to the
+	 * state or orders the commit after it.
 	 */
-	carried = overlay_state_carried(compose);
-	if (video_only && carried)
+	unpresented = overlay_state_unpresented(compose);
+	if (video_only && unpresented) {
+		server->perf.overlay_held++;
+		overlay_retry_not_ready(server);
 		return 1;
+	}
 
 	/* The new buffer is not taken while the list is full: the video alone is tried later, a frame shows the held one. */
 	if (held_back) {
@@ -2395,6 +2400,7 @@ kwl_overlay_frame_take(
 	slot->overlay_valid = 0U;
 	slot->overlay_buffer = NULL;
 	slot->overlay_surface = 0U;
+	slot->overlay_presented = 0U;
 	if (!compose->overlay_pending_valid)
 		return;
 
@@ -2496,26 +2502,33 @@ kwl_overlay_lost(
 }
 
 /*
- * Reports whether an overlay state waits for a frame or goes with a frame
- * in flight (its schedule is still to come).
+ * Reports whether an overlay state waits for a frame, or goes with a frame
+ * in flight whose present the render thread has not made yet (its schedule
+ * may still be to come).
  */
 static int
-overlay_state_carried(
-	const struct kwl_compose *compose)
+overlay_state_unpresented(
+	struct kwl_compose *compose)
 {
+	struct kwl_frame_slot *slot;
+	uint32_t presented;
 	unsigned index;
 
 	/* A state no frame took yet. */
 	if (compose->overlay_pending_valid)
 		return 1;
 
-	/* A frame in flight that carries one. */
+	/* A frame in flight that carries one and is not presented. */
 	for (index = 0U; index < KWL_FRAME_SLOTS; index++) {
-		if (compose->slots[index].flying && compose->slots[index].overlay_valid)
+		slot = &compose->slots[index];
+		if (!slot->flying || !slot->overlay_valid)
+			continue;
+		presented = portable_atomic_load(&slot->overlay_presented, PORTABLE_ACQUIRE);
+		if (presented == 0U)
 			return 1;
 	}
 
-	/* Succeeded: no state is still to be scheduled. */
+	/* Succeeded: every state is the output's library's. */
 	return 0;
 }
 
