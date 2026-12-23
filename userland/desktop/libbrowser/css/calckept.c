@@ -85,7 +85,7 @@ static unsigned int calc_kept_filled[CALC_KEPT_CHUNKS];
 /* How many holders hold each chunk (css_calc_holder); used under the lock only. */
 static unsigned int calc_kept_pins[CALC_KEPT_CHUNKS];
 
-/* The chunks the entries of each chunk nest (bit n: chunk n), which live while it does; used under the lock only. */
+/* The chunks of all the entries of each chunk nest, at every depth (bit n: chunk n), which live while it does; used under the lock only. */
 static uint64_t calc_kept_needs[CALC_KEPT_CHUNKS];
 
 /*
@@ -119,6 +119,7 @@ static float calc_kept_term(float coefficient, float scale);
 static float calc_kept_raw(const struct css_calc_kept *calc, float basis_px, float share);
 static float calc_kept_top(const struct css_calc_kept *calc, float basis_px, float share);
 static int calc_kept_argument(const struct css_length *length, struct css_calc_kept *calc, int index, int freeze, struct css_calc_holder *holder);
+static uint64_t calc_kept_reach(uint32_t entry, int limit);
 static int calc_kept_depth(uint32_t entry, int limit);
 static uint32_t calc_kept_hash(const struct css_calc_kept *calc);
 static uint32_t calc_kept_lookup(const struct css_calc_kept *calc, uint32_t hash);
@@ -146,7 +147,6 @@ css_calc_keep(
 	uint32_t hash;
 	uint32_t place;
 	uint32_t mask;
-	uint32_t nested_chunk;
 	int depth;
 	int inner_depth;
 	int index;
@@ -247,16 +247,14 @@ css_calc_keep(
 		}
 	}
 
-	/* Writes the entry; the chunks it nests live while its chunk does. */
+	/* Writes the entry; the chunks of all it nests, at every depth, live while its chunk does. */
 	place = calc_kept_filled[calc_kept_current];
 	calc_kept_chunks[calc_kept_current][place] = made;
 	number = (calc_kept_tags[calc_kept_current] << CALC_KEPT_TAG_SHIFT) | ((uint32_t)calc_kept_current << CALC_KEPT_CHUNK_SHIFT) | place;
 	for (index = 0; index < made.count; index++) {
 		if (made.nested[index] == 0)
 			continue;
-		nested_chunk = (made.nested[index] >> CALC_KEPT_CHUNK_SHIFT) & (CALC_KEPT_CHUNKS - 1U);
-		if (nested_chunk != (uint32_t)calc_kept_current)
-			calc_kept_needs[calc_kept_current] |= (uint64_t)1 << nested_chunk;
+		calc_kept_needs[calc_kept_current] |= calc_kept_reach(made.nested[index], CALC_KEPT_DEPTH);
 	}
 
 	/* Its place in the table of numbers. */
@@ -459,6 +457,29 @@ calc_kept_depth(
 			deepest = depth;
 	}
 	return deepest + 1;
+}
+
+/* Gives the chunks (bit n: chunk n) an entry and all it nests lie in, down to limit entries deep. */
+static uint64_t
+calc_kept_reach(
+	uint32_t entry,
+	int limit)
+{
+	const struct css_calc_kept *found;
+	uint64_t chunks;
+	int index;
+
+	found = calc_kept_find(entry);
+	if (found == NULL || limit <= 0)
+		return 0;
+	chunks = (uint64_t)1 << ((entry >> CALC_KEPT_CHUNK_SHIFT) & (CALC_KEPT_CHUNKS - 1U));
+	for (index = 0; index < found->count; index++) {
+		if (found->nested[index] != 0)
+			chunks |= calc_kept_reach(found->nested[index], limit - 1);
+	}
+
+	/* The chunks. */
+	return chunks;
 }
 
 /*
@@ -833,7 +854,7 @@ calc_kept_alive(
 	uint64_t extra)
 {
 	uint64_t alive;
-	uint64_t before;
+	uint64_t held;
 	uint32_t chunk;
 
 	alive = extra;
@@ -846,14 +867,16 @@ calc_kept_alive(
 			alive |= (uint64_t)1 << chunk;
 	}
 
-	/* What the living chunks nest lives too, until nothing more is added. */
-	do {
-		before = alive;
-		for (chunk = 0; chunk < CALC_KEPT_CHUNKS; chunk++) {
-			if ((alive & ((uint64_t)1 << chunk)) != 0)
-				alive |= calc_kept_needs[chunk];
-		}
-	} while (alive != before);
+	/*
+	 * What their entries nest lives too.  Their needs name it at every depth, so the needs of a chunk that lives only for
+	 * this are not followed: they are of its other entries, which nothing may hold, and following them would keep every
+	 * chunk of a table whose chunks each nest the one before.
+	 */
+	held = alive;
+	for (chunk = 0; chunk < CALC_KEPT_CHUNKS; chunk++) {
+		if ((held & ((uint64_t)1 << chunk)) != 0)
+			alive |= calc_kept_needs[chunk];
+	}
 
 	/* The living chunks. */
 	return alive;
