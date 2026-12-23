@@ -14660,6 +14660,10 @@ cascade_has_mark(
 		if (children && distance == 0 && (entry->flags & CSS_HAS_SIBLINGS_ONLY) != 0U &&
 		    (entry->flags & (CSS_HAS_TEXT | CSS_HAS_STRUCT | CSS_HAS_STATE | CSS_HAS_ANYATTR)) == 0U)
 			sibling = NULL;
+
+		/* An element an "of S" counts moves the places of its siblings: any of them, and itself, can be before the one the + or ~ reaches. */
+		if (!children && distance == 0 && (entry->flags & CSS_HAS_COUNTED) != 0U && node->parent != NULL)
+			sibling = node->parent->last_child;
 		for (; sibling != NULL; sibling = sibling->previous) {
 			run++;
 			if (run > CASCADE_HAS_RUN) {
