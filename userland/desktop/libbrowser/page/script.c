@@ -943,8 +943,8 @@ page_sheet_jobs_end(
 
 /*
  * Lets go the scripts prepared on a parse thread that nothing took, once the
- * window's load was fired: one that is used after all is parsed then, from
- * its bytes, which stay.  A script that comes later is not prepared.
+ * window's load was fired or the document's parse given up: one that is used
+ * after all is parsed then, from its bytes, which stay.  A script that comes later is not prepared.
  */
 void
 page_script_jobs_end(
@@ -5217,6 +5217,9 @@ page_scripts_abort(
 		entry->request = NULL;
 		script_complete(entry);
 	}
+
+	/* The window's load does not come, so the scripts prepared ahead go here. */
+	page_script_jobs_end(page);
 }
 
 /* Stops the parse of the window's document when it is the page's own: 1 when one was running. */

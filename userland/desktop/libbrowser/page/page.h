@@ -702,7 +702,7 @@ struct page {
 	struct wb_vector prefetch_coming;
 	/* Whether the parse of the document ended, after which no sheet fetched ahead has its parse begun on the parse thread (page_sheet_jobs_end). */
 	int sheet_jobs_ended;
-	/* Whether the window's load was fired, after which no script fetched ahead is prepared on a parse thread (page_script_jobs_end). */
+	/* Whether the window's load was fired or the document's parse given up, after which no script fetched ahead is prepared on a parse thread (page_script_jobs_end). */
 	int script_jobs_ended;
 	/* Pending child responses own temporary native roots until task completion. */
 	struct wb_vector frame_loads;
