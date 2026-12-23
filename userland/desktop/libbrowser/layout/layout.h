@@ -1369,6 +1369,12 @@ int layout_shape_build(struct layout_tree *tree, const struct layout_box *box, l
 int layout_shape_extent(const struct layout_shape *shape, layout_unit top, layout_unit bottom, layout_unit *left, layout_unit *right);
 /* clip-path (shape.c): the rectangle with round corners a box's painting is clipped to; 0 when it is not clipped. */
 int layout_clip_path_shape(const struct layout_tree *tree, const struct layout_box *box, struct layout_clip_shape *out);
+/*
+ * The path a shape() makes in a reference box (its top left and size in pixels), built into an initialized path; 0, or the
+ * error the path met.
+ */
+struct vec_path;
+int layout_shape_path(const struct css_shape *spec, float left, float top, float width, float height, struct vec_path *out);
 /* An inline box of a block's lines as one piece over the union of the spans it has on them (a copy of the box, placed); 0 when it has none. */
 int layout_inline_border_union(const struct layout_box *block, const struct layout_box *box, struct layout_box *placed);
 /* The clip-path rectangle of an inline box over those spans, in the page's pixels. */
