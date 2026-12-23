@@ -860,6 +860,10 @@ test_return_and_main_constraints(void)
 	CHECK_U64(count_errors("int main(void); inline int main(void);\n", FE_STD_C17), 1);
 	CHECK_U64(count_errors("int main(void) { return 0; }\n", FE_STD_C99), 0);
 	CHECK_U64(count_errors("inline int main(void) { return 0; }\n", FE_STD_C89), 0);
+
+	/* Only in a hosted environment: a freestanding one gives main no special meaning. */
+	CHECK_U64(count_errors_with("inline int main(void) { return 0; }\n", FE_STD_C99, FE_TEST_FREESTANDING, NULL, NULL, NULL), 0);
+	CHECK_U64(count_errors_with("int main(void); inline int main(void);\n", FE_STD_C23, FE_TEST_FREESTANDING, NULL, NULL, NULL), 0);
 }
 
 /*

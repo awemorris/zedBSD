@@ -1944,6 +1944,7 @@ box_build_element(
 	int list_value;
 	int atomic;
 	int kind;
+	int item;
 	int error;
 
 	/* What an svg's walk handed this element (whatever way the build goes on): taken at once, so that no other element gets it. */
@@ -2140,7 +2141,9 @@ box_build_element(
 	}
 
 	/* The content of a box with content-visibility hidden is skipped: the box has no children, as if it were size-contained. */
-	if (box->style->content_visibility == 2 && parent != NULL) {
+	item = parent != NULL && !out_of_flow && (parent->style->display == CSS_DISPLAY_FLEX || parent->style->display == CSS_DISPLAY_INLINE_FLEX ||
+	    parent->style->display == CSS_DISPLAY_GRID || parent->style->display == CSS_DISPLAY_INLINE_GRID);
+	if (layout_skips_content(kind, box->style, item) && parent != NULL) {
 		if (!tree->unskip) {
 			error = 0;
 			goto done;

@@ -439,6 +439,9 @@ struct layout_box {
 	layout_unit collapsed_top;
 	layout_unit collapsed_bottom;
 
+	/* Whether a child in the flow keeps the box's top and bottom margins apart (a child whose margins do not collapse through it). */
+	unsigned char margins_apart;
+
 	/* The lines of a block with inline children. */
 	struct layout_line *lines;
 	size_t line_count;
@@ -1148,7 +1151,10 @@ int layout_paint_map_plain(const struct layout_paint_map *map);
 int layout_layer_clips(const struct layout_box *layer, const struct layout_box **around, int max);
 void layout_inline_offset(const struct layout_box *box, const struct layout_box *block, layout_unit *dx, layout_unit *dy);
 int layout_contains_absolute(const struct layout_box *box);
-/* The containment of a box: its contain bits and what a container type adds (size 1, layout 2, style 8, inline-size 16). */
+/*
+ * The containment of a box: its contain bits and what a container type and content-visibility add (size 1, layout 2,
+ * paint 4, style 8, inline-size 16).  content-visibility auto brings layout, paint and style; hidden brings size too.
+ */
 static inline unsigned
 layout_containment(
 	const struct layout_box *box)
@@ -1160,9 +1166,31 @@ layout_containment(
 		bits |= 1U | 2U | 8U;
 	else if (box->style->container_type == CSS_CONTAINER_INLINE_SIZE)
 		bits |= 16U | 2U | 8U;
-	if (box->unskipped)
+	if (box->style->content_visibility != 0)
+		bits |= 2U | 4U | 8U;
+	if (box->style->content_visibility == 2 || box->unskipped)
 		bits |= 1U | 2U | 4U | 8U;
 	return bits;
+}
+
+/*
+ * Whether content-visibility hidden skips the content of a box of a kind (enum layout_box_kind) and a style; item is 1
+ * for an in-flow item of a flex or grid container, which is made a block whatever its display.  It applies where size
+ * containment can: not to an inline box that is not atomic, nor to a table's rows and row groups (css-contain-2).
+ */
+static inline int
+layout_skips_content(
+	int kind,
+	const struct css_style *style,
+	int item)
+{
+	if (style->content_visibility != 2)
+		return 0;
+	if (item)
+		return 1;
+	if (kind == LAYOUT_INLINE)
+		return 0;
+	return style->display != CSS_DISPLAY_TABLE_ROW && style->display != CSS_DISPLAY_TABLE_ROW_GROUP;
 }
 
 /* The density of the image a box shows (the image's pixels per CSS pixel; 1 unless the box's element named another). */

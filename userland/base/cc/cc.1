@@ -257,7 +257,9 @@ The values are
 .BR c ,
 .BR assembler ,
 .BR assembler-with-cpp ,
-.B c-cpp-output
+.B cpp-output
+(also written
+.BR c-cpp-output )
 and
 .BR none ;
 .B none
@@ -338,7 +340,7 @@ with quotes.
 A file that cannot be found is an error.
 The files are read in the order they are written.
 The argument is the next word.
-The option has no effect on a preprocessed source (\fB\-x c-cpp-output\fR).
+The option has no effect on a preprocessed source (\fB\-x cpp-output\fR).
 .TP
 .BI \-imacros " file"
 Read
@@ -408,7 +410,7 @@ The option has none on an assembly source of suffix
 .B .s
 or on a preprocessed source (suffix
 .B .i
-or \fB\-x c-cpp-output\fR), which has no headers to list.
+or \fB\-x cpp-output\fR), which has no headers to list.
 The name of the dependency file is the one given with
 .BR \-MF ,
 or else the name of the file the source makes with the suffix replaced by
@@ -678,7 +680,10 @@ The last of the two options wins.
 .B \-ffreestanding
 Compile for a freestanding implementation:
 .B __STDC_HOSTED__
-is 0 in place of 1.
+is 0 in place of 1, and
+.B main
+is an ordinary function, which may be declared
+.BR inline .
 Nothing else changes: the headers that are searched, the library that is
 linked and the code are those without the option, and
 .B \-nostdlibinc
@@ -1253,7 +1258,15 @@ C source.
 .B .i
 C source that is already preprocessed: line markers and
 .B #pragma
-lines are read, no macro is expanded, and any other directive is an error.
+lines are read,
+.B #define
+and
+.B #undef
+lines are passed over, no macro is expanded, and any other directive is an
+error.
+A
+.B #
+after white space is not a directive.
 .TP
 .B .s
 Assembly source.
