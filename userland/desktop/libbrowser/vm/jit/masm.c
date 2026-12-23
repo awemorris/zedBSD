@@ -97,6 +97,7 @@ vm_masm_release(
 	m->fixup_count = 0;
 	m->fixup_capacity = 0;
 	m->saved = 0;
+	m->far_labels = 0;
 }
 
 /*
@@ -137,6 +138,22 @@ vm_masm_label_new(
 	m->labels[label] = MASM_UNBOUND;
 	m->label_count++;
 	return label;
+}
+
+/*
+ * Marks every label made so far as one that may be far from a conditional
+ * branch to it (the machine's file decides what that changes).
+ */
+void
+vm_masm_far_labels(
+	struct vm_masm *m)
+{
+	/* A failed assembler marks nothing. */
+	if (m->error != 0)
+		return;
+
+	/* The labels made from here on are near. */
+	m->far_labels = m->label_count;
 }
 
 /*
