@@ -828,6 +828,8 @@ struct page {
 	void *script_time_context;
 	struct dom_document *focus_document;
 	struct dom_element *focused;
+	/* The element page_focus_drop took the focus from, which hears of it later (a root of the heap; NULL: none). */
+	struct dom_element *focus_dropped;
 	/*
 	 * The autofocus candidates (input.c): the elements with autofocus inserted into the document, oldest first, roots
 	 * of the heap; autofocus_done says the document's autofocus is settled (one was focused, or a focus or the URL's
@@ -1300,6 +1302,7 @@ int page_window_focus(struct page *page, int focused);
 int page_focus_frame(struct page *page, struct dom_element *element);
 int page_focus_leave_frame(struct page *page, struct dom_element *element, int backward);
 void page_focus_frame_gone(struct page *page, const struct dom_element *element);
+void page_focus_drop(struct page *page);
 int page_frame_focus(struct page *page, int held, int focused);
 int page_focus_fixup(struct page *page, int *moved);
 void page_autofocus_init(struct page *page);
