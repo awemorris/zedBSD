@@ -217,20 +217,30 @@ struct process {
 	 * is attached, and the parent it displaced is kept here and put
 	 * back when it detaches.  trace_signal is what the tracer said to
 	 * deliver when it let the process go, or -1 for nothing.
-	 *
-	 * trace_attach_stop is set while the SIGSTOP that an attach sent has
-	 * not been taken yet.  A process stopped by an earlier trap (exec's)
-	 * still has it pending, and it would stop the process again once let
-	 * go, so a release drops it while this is set.
 	 */
 	unsigned traced;
 	unsigned trace_stopped;
-	unsigned trace_attach_stop;
 	struct process *trace_parent;
 	int trace_stop_kind;
 	int trace_signal;
 	tid_t trace_thread;
 	siginfo_t trace_siginfo;
+
+	/*
+	 * How many ptrace requests are being served on this process, under
+	 * lock.  A request begins only while the process is stopped, and no
+	 * thread leaves the stop before the count is zero again, whatever
+	 * ended the stop: a request finds the address space it was allowed
+	 * on until it ends.  The stop does not count a thread that is exiting
+	 * (exit_committed), and such a thread can be reaped meanwhile: a
+	 * request passes over it, and any other thread stays, with its task.
+	 *
+	 * trace_detached is set by a detach, under lock, for the request that
+	 * brings the count to zero: it withdraws the stepping and the debug
+	 * points of every thread before it lets them move.
+	 */
+	unsigned trace_requests;
+	unsigned trace_detached;
 
 	/*
 	 * Where exec left the auxiliary vector on the initial stack, so a
@@ -245,8 +255,13 @@ struct process {
 	 * call changed its credential; cleared by an exec that changes
 	 * nothing.  A process with it set may only be traced by the
 	 * superuser (its memory may hold what its other identity read).
+	 *
+	 * exec_set_id says the same of an exec under way that will commit
+	 * with set_id set.  Exec publishes it in the step that finds the
+	 * process untraced, and clears it when it ends.  Both are under lock.
 	 */
 	unsigned set_id;
+	unsigned exec_set_id;
 
 	/*
 	 * The process's sandbox (ws168-p002): the calls it may make, set by
@@ -373,15 +388,6 @@ process_cred_commit(
 	struct ucred *replacement,
 	unsigned set_id);
 
-/*
- * Takes a reference to a process's credential together with its set_id,
- * read in one step so that a tracer sees a matching pair.
- */
-struct ucred *
-process_cred_ref_set_id(
-	struct process *process,
-	unsigned *set_id);
-
 struct thread *
 thread_find_ref(
 	tid_t tid);
@@ -506,7 +512,8 @@ process_stop_requested(
 
 /*
  * Tracing.  A process asks to be traced by its own parent; a tracer
- * attaches to another process and detaches from it again.
+ * attaches to another process, which its credential must allow, and
+ * detaches from it again.
  */
 int
 process_trace_self(void);
@@ -514,24 +521,27 @@ process_trace_self(void);
 int
 process_trace_attach(
 	struct process *process,
-	struct process *tracer);
+	struct process *tracer,
+	const struct ucred *tracer_cred);
 
 int
 process_trace_detach(
 	struct process *process,
 	struct process *tracer);
 
+/*
+ * Brackets one request a tracer makes about a stopped process.  Begin
+ * refuses with ESRCH a caller that is not the tracer and with EBUSY a
+ * process that is not stopped; after it succeeds the process stays where
+ * it stopped, even when it is continued or killed, until the matching end.
+ */
 int
-process_trace_is_tracer(
-	const struct process *process,
+process_trace_request_begin(
+	struct process *process,
 	const struct process *tracer);
 
-/*
- * Drops the SIGSTOP an attach sent when it is still pending, so a process
- * let go does not stop again for it.  Called before the process is resumed.
- */
 void
-process_trace_drop_attach_stop(
+process_trace_request_end(
 	struct process *process);
 
 /*

@@ -339,11 +339,13 @@ void hal_fatal(const char *file, int line, const char *message)
 	__asm__(".globl " #name "\n" #name ": ud2\n")
 UNUSED_STUB(clock_ticks_ceil);
 UNUSED_STUB(cred_alloc_root);
+UNUSED_STUB(cred_may_trace);
 UNUSED_STUB(cred_ref);
 UNUSED_STUB(cwdinfo_clone);
 UNUSED_STUB(filedesc_clone);
 UNUSED_STUB(filedesc_create);
 UNUSED_STUB(filedesc_set_limit);
+UNUSED_STUB(hal_task_set_debug_points);
 UNUSED_STUB(hal_irq_disable);
 UNUSED_STUB(hal_irq_enable);
 UNUSED_STUB(hal_task_destroy);

@@ -15,6 +15,7 @@ PROGS := cc c89 c99 c11 c17 c23 cpp as ld
 
 cc_SRCS := \
 	driver/ccd_main.c \
+	lib/zc_args.c \
 	lib/zc_diag.c \
 	lib/zc_elfr.c \
 	lib/zc_elfw.c \
@@ -146,6 +147,7 @@ cc_SRCS := \
 
 c89_SRCS := \
 	driver/ccd_c89.c \
+	lib/zc_args.c \
 	lib/zc_diag.c \
 	lib/zc_elfr.c \
 	lib/zc_elfw.c \
@@ -277,6 +279,7 @@ c89_SRCS := \
 
 c99_SRCS := \
 	driver/ccd_c99.c \
+	lib/zc_args.c \
 	lib/zc_diag.c \
 	lib/zc_elfr.c \
 	lib/zc_elfw.c \
@@ -408,6 +411,7 @@ c99_SRCS := \
 
 c17_SRCS := \
 	driver/ccd_c17.c \
+	lib/zc_args.c \
 	lib/zc_diag.c \
 	lib/zc_elfr.c \
 	lib/zc_elfw.c \
@@ -539,6 +543,7 @@ c17_SRCS := \
 
 c11_SRCS := \
 	driver/ccd_c11.c \
+	lib/zc_args.c \
 	lib/zc_diag.c \
 	lib/zc_elfr.c \
 	lib/zc_elfw.c \
@@ -670,6 +675,7 @@ c11_SRCS := \
 
 c23_SRCS := \
 	driver/ccd_c23.c \
+	lib/zc_args.c \
 	lib/zc_diag.c \
 	lib/zc_elfr.c \
 	lib/zc_elfw.c \
@@ -906,6 +912,7 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 #
 ZCC_DEFAULT_TARGET_FLAGS = $(strip $(shell sed -n 's/^ZCC_DEFAULT_TARGET_FLAGS *:= *//p' \
 	'$(REPO_ROOT)/mk/platform-$(PLATFORM)/defaults.mk' 2>/dev/null))
+STANDALONE_INPUTS += mk/platform-$(PLATFORM)/defaults.mk
 ifneq ($(ZCC_DEFAULT_TARGET_FLAGS),)
 STANDALONE_PROGRAM_CFLAGS += -DCCD_DEFAULT_MACHINE_FLAGS="\"$(ZCC_DEFAULT_TARGET_FLAGS)\""
 endif

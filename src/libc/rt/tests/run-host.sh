@@ -75,6 +75,20 @@ if ! diff "$work/names-rt-int64-div.txt" "$work/names-libc-int64.txt" > "$work/n
 	fail "rt-int64-div.o and libc int64.o define different names"
 fi
 
+# Either file can win a link, so the C library's file passes the same table as the runtime's: the table test is linked with
+# it in the place of the runtime's member.
+grep '^__\(div\|udiv\|mod\|umod\|mul\)di3 \|^__u\{0,1\}divmoddi4 \|^__\(ashl\|ashr\|lshr\)di3 ' "$here/vectors-int.txt" > "$work/vectors-libc-int64.txt"
+[ -s "$work/vectors-libc-int64.txt" ] || fail "no vectors for the 64-bit functions"
+objects=""
+for member in $members; do
+	if [ "$member" != rt-int64-div ]; then
+		objects="$objects $work/a/$member.o"
+	fi
+done
+$cc $cflags -o "$work/rt-test-libc" "$work/a/rt-test.o" "$work/libc-int64.o" $objects || fail "link with libc int64.o"
+out=$("$work/rt-test-libc" "$work/vectors-libc-int64.txt") || { echo "$out" | tail -20; fail "libc int64.c differs from the runtime"; }
+echo "libc int64.c: $out"
+
 # The floating-point members need no library function, libm included: they refer to nothing but the compiler's own instrumentation.
 for variant in a b c; do
 	for member in rt-complex rt-complex-xf rt-powi rt-powi-xf; do

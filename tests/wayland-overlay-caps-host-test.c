@@ -780,6 +780,18 @@ kwl_popup_box(
 	return 0;
 }
 
+int
+kwl_compose_cursor_box(
+	struct kwl_server *owner,
+	struct kwl_overlay_box *box)
+{
+	(void)owner;
+	(void)box;
+
+	/* Not shown. */
+	return 0;
+}
+
 /* Nothing covers the video. */
 int
 kwl_shot_waiting(
@@ -800,7 +812,7 @@ kwl_screenshot_waiting(
 
 /* Nothing covers the video. */
 int
-kwl_admin_ask_showing(
+kwl_system_dialog_showing(
 	void)
 {
 	/* Not shown. */

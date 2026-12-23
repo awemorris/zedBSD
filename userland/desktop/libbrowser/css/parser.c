@@ -74,6 +74,8 @@ struct parser_state {
 	int imports_state;
 	/* The @container conditions of the block being read (NULL outside one). */
 	const struct css_media *container;
+	/* The style rule whose nested at-rule is being read (NULL outside one). */
+	const struct parser_style *style;
 	/* Nonzero while the block of an @starting-style is read. */
 	int starting;
 	/* How many lists of rules, and nested groups of an @supports condition, are being read around the current one. */
@@ -85,6 +87,14 @@ struct parser_state {
 #define PARSER_IMPORTS_FIRST	0
 #define PARSER_IMPORTS_SEEN	1
 #define PARSER_IMPORTS_OVER	2
+
+/* A style rule whose block holds an at-rule that groups rules: that at-rule's block holds more of the rule, for its selectors. */
+struct parser_style {
+	const struct css_selector *selectors;
+	size_t selector_count;
+	/* How deep the rules nested in it are (parser_style_rule). */
+	int depth;
+};
 
 /*
  * The selectors of the style rule whose nested rules are being read: & in a nested selector stands for them
@@ -308,6 +318,7 @@ static int parser_declaration_value(struct token_range value);
 static size_t parser_skip_at_rule(const struct css_token *tokens, size_t count, size_t index);
 static int parser_rules(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
 static int parser_rules_list(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
+static int parser_group(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
 static int parser_at_rule(struct parser_state *state, const struct css_token *tokens, size_t count, const struct css_media *media);
 static int parser_keep_imports(struct parser_state *state);
 static int parser_supports(struct parser_state *state, const struct css_token *tokens, size_t count, int *status);
@@ -478,6 +489,7 @@ parser_sheet_back(
 	state.units = units;
 	state.scope = NULL;
 	state.container = NULL;
+	state.style = NULL;
 	state.layer = 0;
 	state.imports_state = PARSER_IMPORTS_FIRST;
 	state.starting = 0;
@@ -1369,6 +1381,41 @@ parser_rules(
 	return 0;
 }
 
+/*
+ * Reads the block of an at-rule that groups rules: a list of rules, or, for an at-rule nested in a style rule, more declarations
+ * and nested rules of that rule.  A block nested deeper than PARSER_RULES_DEPTH_MAX is dropped.
+ */
+static int
+parser_group(
+	struct parser_state *state,
+	const struct css_token *tokens,
+	size_t count,
+	const struct css_media *media)
+{
+	const struct parser_style *style;
+	struct token_range block;
+	int error;
+
+	/* A list of rules. */
+	style = state->style;
+	if (style == NULL) {
+		error = parser_rules(state, tokens, count, media);
+		return error;
+	}
+
+	/* Drops what is nested deeper than any sheet nests it. */
+	if (state->rules_depth >= PARSER_RULES_DEPTH_MAX)
+		return 0;
+
+	/* More of the style rule, one level deeper. */
+	block.tokens = tokens;
+	block.count = count;
+	state->rules_depth++;
+	error = parser_style_rule(state, style->selectors, style->selector_count, block, media, style->depth);
+	state->rules_depth--;
+	return error;
+}
+
 /* Reads the rules of a list for parser_rules(), which counts its level. */
 static int
 parser_rules_list(
@@ -1612,6 +1659,10 @@ parser_layer_names(
 		start = at + 1U;
 	}
 
+	/* A statement after an @import ends the place for more. */
+	if (state->imports_state == PARSER_IMPORTS_SEEN)
+		state->imports_state = PARSER_IMPORTS_OVER;
+
 	/* Names them in the order given. */
 	start = 0;
 	for (at = 0; at <= count; at++) {
@@ -1681,6 +1732,7 @@ parser_at_rule(
 {
 	struct css_media *nested;
 	struct token_range prelude;
+	struct token_range body;
 	size_t open;
 	size_t body_count;
 	int layer;
@@ -1733,16 +1785,27 @@ parser_at_rule(
 	while (open < count && tokens[open].type != CSS_TOKEN_OPEN_CURLY)
 		open++;
 	if (open >= count) {
-		/* @layer a, b; names the layers, in this order. */
-		if (is_layer) {
-			/* One after an @import ends the place for more. */
-			if (state->imports_state == PARSER_IMPORTS_SEEN)
-				state->imports_state = PARSER_IMPORTS_OVER;
+		/* @layer a, b; names the layers, in this order (none in a style rule, which holds only blocks). */
+		if (is_layer && state->style == NULL) {
 			error = parser_layer_names(state, tokens + 1, count - 1U, media);
 			if (error == ENOMEM)
 				return error;
 		}
 		return 0;
+	}
+
+	/* In a style rule only the blocks that group rules count. */
+	if (state->style != NULL && (is_font_face || is_keyframes || is_property || is_try))
+		return 0;
+
+	/* What is before the block.  An @layer block with a bad name is dropped, as if it were not there: an @import may still follow. */
+	prelude.tokens = tokens + 1;
+	prelude.count = open - 1U;
+	prelude = parser_trim(prelude);
+	if (is_layer && prelude.count != 0) {
+		valid = parser_layer_valid(prelude.tokens, prelude.count);
+		if (!valid)
+			return 0;
 	}
 
 	/* No @import may follow a block. */
@@ -1779,7 +1842,15 @@ parser_at_rule(
 		return error;
 	}
 
-	/* An @scope block's rules apply in its scope. */
+	/* An @scope block's rules apply in its scope, which is in the style rule's around it. */
+	if (is_scope && state->style != NULL) {
+		body.tokens = tokens + open + 1U;
+		body.count = body_count;
+		error = parser_nested_scope(state, state->style->selectors, state->style->selector_count, prelude, body, media);
+		return error;
+	}
+
+	/* One outside a style rule. */
 	if (is_scope) {
 		error = parser_scope(state, tokens + 1, open - 1U, tokens + open + 1U, body_count, media);
 		return error;
@@ -1795,7 +1866,7 @@ parser_at_rule(
 	if (is_starting) {
 		outer_starting = state->starting;
 		state->starting = 1;
-		error = parser_rules(state, tokens + open + 1U, body_count, media);
+		error = parser_group(state, tokens + open + 1U, body_count, media);
 		state->starting = outer_starting;
 		return error;
 	}
@@ -1805,7 +1876,7 @@ parser_at_rule(
 		error = css_media_parse(&state->sheet->arena, tokens + 1, open - 1U, media, &nested);
 		if (error != 0)
 			return error;
-		error = parser_rules(state, tokens + open + 1U, body_count, nested);
+		error = parser_group(state, tokens + open + 1U, body_count, nested);
 		return error;
 	}
 
@@ -1817,30 +1888,22 @@ parser_at_rule(
 			return error;
 		if (!holds)
 			return 0;
-		error = parser_rules(state, tokens + open + 1U, body_count, media);
+		error = parser_group(state, tokens + open + 1U, body_count, media);
 		return error;
 	}
 
-	/* An @layer block's rules are in the layer it names (or one of its own without a name); a block with a bad name is dropped. */
-	prelude.tokens = tokens + 1;
-	prelude.count = open - 1U;
-	prelude = parser_trim(prelude);
-	if (prelude.count == 0) {
+	/* An @layer block's rules are in the layer it names (or one of its own without a name). */
+	if (prelude.count == 0)
 		error = parser_layer_name(state, state->layer, NULL, media, &layer);
-	} else {
-		/* A block with a bad name is dropped. */
-		valid = parser_layer_valid(prelude.tokens, prelude.count);
-		if (!valid)
-			return 0;
+	else
 		error = parser_layer_path(state, prelude.tokens, prelude.count, media, &layer);
-	}
 	if (error != 0)
 		return error;
 
 	/* Reads its rules in the layer. */
 	outer_layer = state->layer;
 	state->layer = layer;
-	error = parser_rules(state, tokens + open + 1U, body_count, media);
+	error = parser_group(state, tokens + open + 1U, body_count, media);
 	state->layer = outer_layer;
 	if (error != 0)
 		return error;
@@ -2825,7 +2888,7 @@ parser_container(
 		return 0;
 	saved = state->container;
 	state->container = condition;
-	error = parser_rules(state, body, body_count, media);
+	error = parser_group(state, body, body_count, media);
 	state->container = saved;
 	return error;
 }
@@ -2847,16 +2910,20 @@ parser_best_specificity(
 	return best;
 }
 
-/* A part of a style rule's block: a nested style rule, or a nested group rule whose block holds more of the rule. */
+/* A part of a style rule's block after its first declarations (PARSER_NESTED_*); all of an at-rule and of declarations is in body. */
+#define PARSER_NESTED_STYLE		0
+#define PARSER_NESTED_AT		1
+#define PARSER_NESTED_DECLARATIONS	2
 struct parser_nested {
-	int group;
+	int kind;
 	struct token_range prelude;
 	struct token_range body;
 };
 
 /*
  * Adds a style rule from its selectors and its block, and the rules nested in the block (style rules, whose
- * selectors are relative to this rule's, and @media blocks, whose declarations and rules are this rule's).
+ * selectors are relative to this rule's, and at-rules that group rules, whose declarations and rules are this rule's).
+ * Declarations after a nested rule keep their place: they are a rule of their own after it.
  * https://drafts.csswg.org/css-nesting-1/
  */
 static int
@@ -2871,18 +2938,18 @@ parser_style_rule(
 	struct wb_vector nested;
 	struct parser_nested item;
 	struct parser_nested *items;
+	struct parser_style style;
+	const struct parser_style *outer;
 	struct css_rule rule;
 	struct token_range kept;
 	struct css_token *kept_tokens;
 	struct css_selector *list;
-	struct css_media *group_media;
 	size_t made;
 	size_t index;
 	size_t start;
 	size_t end;
 	size_t open;
 	size_t position;
-	int outer_starting;
 	int custom;
 	int error;
 
@@ -2903,27 +2970,16 @@ parser_style_rule(
 		}
 		start = index;
 
-		/* A nested @media; any other at-rule is dropped. */
+		/* A nested at-rule (parser_at_rule drops one that may not be here). */
 		if (block.tokens[index].type == CSS_TOKEN_AT_KEYWORD) {
 			end = parser_skip_at_rule(block.tokens, block.count, index);
-			open = start + 1U;
-			while (open < end && block.tokens[open].type != CSS_TOKEN_OPEN_CURLY)
-				open++;
-			if ((css_ident_equal(&block.tokens[start], "media") || css_ident_equal(&block.tokens[start], "scope") ||
-			    css_ident_equal(&block.tokens[start], "starting-style")) && open < end) {
-				item.group = css_ident_equal(&block.tokens[start], "media") ? 1 :
-				    css_ident_equal(&block.tokens[start], "scope") ? 2 : 3;
-				item.prelude.tokens = block.tokens + start + 1U;
-				item.prelude.count = open - start - 1U;
-				item.body.tokens = block.tokens + open + 1U;
-				item.body.count = end - open - 1U;
-				if (item.body.count > 0 && item.body.tokens[item.body.count - 1U].type == CSS_TOKEN_CLOSE_CURLY)
-					item.body.count--;
-				if (wb_vector_push(&nested, &item) != 0) {
-					free(kept_tokens);
-					wb_vector_release(&nested);
-					return ENOMEM;
-				}
+			item.kind = PARSER_NESTED_AT;
+			item.body.tokens = block.tokens + start;
+			item.body.count = end - start;
+			if (wb_vector_push(&nested, &item) != 0) {
+				free(kept_tokens);
+				wb_vector_release(&nested);
+				return ENOMEM;
 			}
 			index = end;
 			continue;
@@ -2948,7 +3004,7 @@ parser_style_rule(
 		}
 		if (open < block.count) {
 			end = parser_skip_block(block.tokens, block.count, open);
-			item.group = 0;
+			item.kind = PARSER_NESTED_STYLE;
 			item.prelude.tokens = block.tokens + start;
 			item.prelude.count = open - start;
 			item.body.tokens = block.tokens + open + 1U;
@@ -2964,8 +3020,31 @@ parser_style_rule(
 			continue;
 		}
 
-		/* A declaration, kept (with its semicolon). */
+		/* A declaration after a nested rule goes with those right before it. */
 		end = position < block.count ? position + 1U : position;
+		if (nested.count != 0) {
+			items = nested.items;
+			items += nested.count - 1U;
+			if (items->kind == PARSER_NESTED_DECLARATIONS) {
+				items->body.count = (size_t)(block.tokens + end - items->body.tokens);
+				index = end;
+				continue;
+			}
+
+			/* The first of them. */
+			item.kind = PARSER_NESTED_DECLARATIONS;
+			item.body.tokens = block.tokens + start;
+			item.body.count = end - start;
+			if (wb_vector_push(&nested, &item) != 0) {
+				free(kept_tokens);
+				wb_vector_release(&nested);
+				return ENOMEM;
+			}
+			index = end;
+			continue;
+		}
+
+		/* One before them is the rule's own, kept (with its semicolon). */
 		memcpy(kept_tokens + kept.count, block.tokens + start, (end - start) * sizeof(struct css_token));
 		kept.count += end - start;
 		index = end;
@@ -2998,25 +3077,23 @@ parser_style_rule(
 		}
 	}
 
-	/* The nested rules, after it (the later rule wins at equal specificity). */
+	/* Its nested at-rules hold more of it; the rules in them are nested in it once. */
+	style.selectors = selectors;
+	style.selector_count = selector_count;
+	style.depth = depth;
+	if (depth == 0)
+		style.depth = 1;
+
+	/* The nested rules and the declarations after them, in order (the later rule wins at equal specificity). */
 	items = nested.items;
 	for (made = 0; made < nested.count; made++) {
-		if (items[made].group == 2) {
-			error = parser_nested_scope(state, selectors, selector_count, items[made].prelude, items[made].body, media);
-		} else if (items[made].group == 3) {
-			outer_starting = state->starting;
-			state->starting = 1;
+		if (items[made].kind == PARSER_NESTED_AT) {
+			outer = state->style;
+			state->style = &style;
+			error = parser_at_rule(state, items[made].body.tokens, items[made].body.count, media);
+			state->style = outer;
+		} else if (items[made].kind == PARSER_NESTED_DECLARATIONS) {
 			error = parser_style_rule(state, selectors, selector_count, items[made].body, media, depth + 1);
-			state->starting = outer_starting;
-		} else if (items[made].group) {
-			error = css_media_parse(&state->sheet->arena, items[made].prelude.tokens, items[made].prelude.count, media, &group_media);
-			if (error == ENOMEM) {
-				wb_vector_release(&nested);
-				return error;
-			}
-			if (error != 0)
-				continue;
-			error = parser_style_rule(state, selectors, selector_count, items[made].body, group_media, depth + 1);
 		} else {
 			error = parser_nested_selectors(state, selectors, selector_count, items[made].prelude, &list, &position);
 			if (error == ENOMEM) {
@@ -3052,6 +3129,7 @@ parser_nested_scope(
 	const struct css_media *media)
 {
 	const struct css_scope *outer;
+	const struct parser_style *style;
 	struct css_scope *around;
 	size_t index;
 	int error;
@@ -3064,6 +3142,10 @@ parser_nested_scope(
 	around->root_count = selector_count;
 	outer = state->scope;
 	state->scope = around;
+
+	/* Its block is a list of rules of the scope, no more of the style rule. */
+	style = state->style;
+	state->style = NULL;
 	index = 0;
 	while (index < prelude.count && prelude.tokens[index].type == CSS_TOKEN_WHITESPACE)
 		index++;
@@ -3071,6 +3153,7 @@ parser_nested_scope(
 		error = parser_rules(state, body.tokens, body.count, media);
 	else
 		error = parser_scope(state, prelude.tokens, prelude.count, body.tokens, body.count, media);
+	state->style = style;
 	state->scope = outer;
 	return error;
 }

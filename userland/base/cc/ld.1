@@ -9,7 +9,7 @@ ld \- the linker
 .B ld
 .RB [ \-o
 .IR file ]
-.RB [ \-static " | " \-Bstatic " | " \-pie " | " \-shared " | " \-r ]
+.RB [ \-static " | " \-pie " | " \-shared " | " \-r ]
 .RB [ \-e
 .IR entry ]
 .RB [ \-L
@@ -29,6 +29,7 @@ ld \- the linker
 .IR file ...
 .RB [ \-l
 .IR name ]...
+.RB [ \-Bstatic " | " \-Bdynamic ]...
 .br
 .B ld
 .B \-\-version
@@ -55,7 +56,9 @@ that found the error, so that the errors of that stage are all shown.
 .TP
 .B "static executable"
 .RB ( \-static ,
-.BR \-Bstatic ).
+or
+.B \-Bstatic
+for every library).
 An executable file (ELF type
 .BR ET_EXEC )
 at a fixed address: 0x400000 on x86_64, arm64 and riscv64.
@@ -64,7 +67,6 @@ A shared object among the inputs is an error.
 .TP
 .B "position-independent executable"
 .RB ( \-pie ,
-.BR \-Bdynamic ,
 and the default).
 An ELF shared-object type file linked at address 0, started through a
 run-time loader whose path is in the file
@@ -136,6 +138,11 @@ dropped.
 Names are resolved by these rules: a strong definition wins over a weak one,
 and a weak one over a common symbol; of equal ones the first is kept; two
 strong definitions of one name are an error.
+A name with the unique binding of
+.BR g++ (1),
+which a process may have only once, is read as a strong one and written as a
+global name, in a relocatable object too: the run-time loader finds the
+definitions with the global and the weak binding.
 A group of sections of the COMDAT kind is kept once.
 Common symbols get their room in the zero-filled data.
 A name with a reference that is not weak and with no definition is an error
@@ -152,10 +159,15 @@ position-independent executable, too.
 A name that is only weakly referenced and not defined is zero in a static
 executable, and in a position-independent executable when no shared object is
 among the inputs.
+(In the second case
+.BR ld.lld (1)
+does the same, and the GNU linker leaves the weak import on some CPUs.)
 Otherwise it is left for the run-time loader as a weak import, which is zero
 when no object of the program defines the name.
-In a position-independent executable a name of hidden or protected visibility
-and a thread-local variable are still zero at the link.
+Such a name of hidden, internal or protected visibility is zero at the link in
+an executable and in a shared object, even when a shared object among the inputs
+defines it, and so is a thread-local variable in a position-independent
+executable.
 .SS "Sections and layout"
 The input sections are put into output sections by their kind, in this order
 in the file and in memory:
@@ -261,6 +273,9 @@ sections are padded with the byte the target pads code with, others with zero);
 the output section has the largest alignment of its parts.
 A section of a COMDAT group stays a section of its own, in a group of its own,
 and a group is kept once, as in any link.
+A group that is signed by a local symbol of the group section itself, as the
+groups of debugging information often are, is compared by the name of that symbol
+and keeps it.
 Every relocation of the inputs is written again for the new place of its
 section, against the new symbol; a relocation against a section symbol gets the
 place of the input section in the output section added to its addend.
@@ -451,25 +466,19 @@ The library takes the place of the option on the command line.
 A library that is not found is an error, and the link is not tried.
 .TP
 .B \-static
-.TQ
-.B \-Bstatic
 Make a static executable.
 With
 .B \-l
-only archives are looked for.
+only archives are looked for, wherever the word stands and whatever
+.B \-Bdynamic
+says.
 .TP
 .B \-shared
 Make a shared object.
 .TP
 .B \-pie
-.TQ
-.B \-Bdynamic
 Make a position-independent executable.
 This is the default.
-(The word
-.B \-Bdynamic
-chooses the kind of the output and does not turn anything on or off for the
-libraries that follow it.)
 .TP
 .BI \-m " emulation"
 .TQ
@@ -815,14 +824,49 @@ A name that is only weakly referenced and that a dropped shared object defines
 stays a weak import, which is zero unless the program has the object loaded for
 another reason.
 .TP
+.B \-Bstatic
+.TQ
+.B \-Bdynamic
+After
+.B \-Bstatic
+only archives are looked for with
+.BR \-l ,
+and a shared object is an error;
+.B \-Bdynamic
+allows shared objects again, which is how a link starts.
+Both may be given any number of times, and apply to the operands and the
+.B \-l
+words that stand after them.
+Other names of the two are
+.B \-dn
+and
+.BR \-non_shared ,
+and
+.B \-dy
+and
+.BR \-call_shared .
+.IP
+The words do not choose the kind of the output, with one exception: when none of
+.BR \-static ,
+.BR \-pie ,
+.B \-shared
+and
+.B \-r
+is given,
+.B \-Bstatic
+is in force at the end of the command line, and no
+.B \-l
+stands where shared objects are allowed, the output is a static executable.
+.TP
 .B \-\-push\-state
 .TQ
 .B \-\-pop\-state
 .B \-\-push\-state
 keeps what
-.B \-\-as\-needed
-and
+.BR \-\-as\-needed ,
 .B \-\-whole\-archive
+and
+.B \-Bstatic
 are set to, and
 .B \-\-pop\-state
 brings back what the last
@@ -835,12 +879,9 @@ without its
 .B \-\-push\-state
 is an error.
 So is
-.BR \-static ,
-.B \-Bstatic
-or
-.B \-Bdynamic
-between the two: here these words choose the kind of the whole output, not the
-libraries that follow them, and nothing could bring them back.
+.B \-static
+between the two: here the word chooses the kind of the whole output, not the
+libraries that follow it, and nothing could bring it back.
 .TP
 .B \-\-no\-undefined
 Make it an error for a shared object, too, to use a name that no input defines:

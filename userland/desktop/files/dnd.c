@@ -312,8 +312,8 @@ dnd_uris(
 
 /*
  * Reads a "text/uri-list" into paths: each file:// line (comments and other
- * schemes left out), its %XX bytes decoded.  Returns 0 with the paths, or
- * ENOMEM.
+ * schemes left out), its %XX bytes decoded and the slashes a folder's URI may
+ * end in taken off.  Returns 0 with the paths, or ENOMEM.
  */
 static int
 dnd_parse(
@@ -378,6 +378,13 @@ dnd_parse(
 
 			/* The end of the path. */
 			path[used] = '\0';
+
+			/* Takes the slashes off the end, so that the path ends in the item's name (the root stays "/"). */
+			used = strlen(path);
+			while (used > 1U && path[used - 1U] == '/') {
+				used--;
+				path[used] = '\0';
+			}
 
 			/* One more path. */
 			grown = realloc(*paths, (*count + 1U) * sizeof(*grown));

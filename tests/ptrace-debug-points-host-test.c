@@ -127,9 +127,11 @@ process_release(struct process *process)
 	CHECK(process == &tracee);
 }
 
-int process_trace_is_tracer(const struct process *process,
+void process_trace_request_end(struct process *process)
+{ (void)process; }
+int process_trace_request_begin(struct process *process,
     const struct process *who)
-{ return process == &tracee && who == &tracer; }
+{ return process == &tracee && who == &tracer ? 0 : ESRCH; }
 
 int
 hal_task_set_debug_points(hal_task_t task,
@@ -147,7 +149,6 @@ hal_task_set_debug_points(hal_task_t task,
 
 #define UNUSED_STUB(name)						\
 	__asm__(".globl " #name "\n" #name ": ud2\n")
-UNUSED_STUB(cred_may_trace);
 UNUSED_STUB(cred_process_ref);
 UNUSED_STUB(cred_release);
 UNUSED_STUB(hal_task_get_debug_points);
@@ -160,16 +161,20 @@ UNUSED_STUB(hal_task_set_user_gpregs);
 UNUSED_STUB(hal_task_set_user_vregs);
 UNUSED_STUB(kern_free);
 UNUSED_STUB(kern_malloc);
-UNUSED_STUB(process_cred_ref_set_id);
 UNUSED_STUB(process_continue);
 UNUSED_STUB(process_trace_attach);
 UNUSED_STUB(process_trace_detach);
-UNUSED_STUB(process_trace_drop_attach_stop);
 UNUSED_STUB(process_trace_self);
 UNUSED_STUB(vmspace_sync_instructions);
 UNUSED_STUB(signal_send_process);
-UNUSED_STUB(vmspace_find_region);
+UNUSED_STUB(vmspace_region_protection);
 UNUSED_STUB(vmspace_protect);
+
+/* The walk over the threads takes the traced process's lock; one CPU runs here. */
+unsigned long spin_lock_irqsave(struct spinlock *lock)
+{ (void)lock; return 0; }
+void spin_unlock_irqrestore(struct spinlock *lock, unsigned long irq)
+{ (void)lock; (void)irq; }
 
 static void
 world_init(void)

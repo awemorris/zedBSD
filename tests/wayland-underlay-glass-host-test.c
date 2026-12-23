@@ -7,13 +7,18 @@
 
 /*
  * The host check of what the compositor draws over a video below the
- * desktop (userland/desktop/wayland/glass.c, plain-bar.c), with lavapipe:
+ * desktop (userland/desktop/wayland/glass.c, plain-bar.c, compose.c), with
+ * lavapipe:
  * the display shows the desktop's picture over the video by its
  * premultiplied alpha, so a menu drawn over the punched hole (cleared to
  * nothing) must give, over the video, the same picture as the menu drawn
  * over the composed video; its glass samples the blurred wallpaper, not
  * what lies under it.  And the solid look's menu and the plain look's bar
- * and menu cover the hole wholly (alpha 1).
+ * and menu cover the hole wholly (alpha 1).  And the punch of a window's
+ * picture writes only the pixels its rounded box covers wholly, at 100 %
+ * and at 150 %, a sheet's top corners square.  And the box given for what
+ * is drawn at the pointer (a drag's icon or badge, its mark, the cursor) is
+ * the rectangle of the pixels its drawing writes.
  *
  * cc -std=gnu11 -D_GNU_SOURCE -Wall -Wextra -Werror -I. \
  *    -Iuserland/desktop/wayland -Iapps/keiland/include \
@@ -21,6 +26,11 @@
  *    tests/wayland-underlay-glass-host-test.c userland/desktop/wayland/shm.c \
  *    userland/desktop/wayland/compose-bind.c userland/desktop/wayland/draw-list.c \
  *    userland/desktop/wayland/batch.c userland/desktop/wayland/glass-map.c \
+ *    userland/desktop/wayland/shell.c userland/desktop/wayland/cursor.c \
+ *    userland/desktop/wayland/viewport.c userland/desktop/wayland/theme.c \
+ *    userland/desktop/wayland/bridge.c userland/desktop/wayland/overlay.c \
+ *    userland/desktop/wayland/overlay-state.c userland/desktop/wayland/objects.c \
+ *    userland/desktop/wayland/system-dialog.c \
  *    -lvulkan -lm -pthread -o <out> && <out>
  */
 
@@ -45,13 +55,50 @@
 /* What a check draws over the cleared target. */
 enum drawing {
 	DRAW_MENU,
-	DRAW_PLAIN_BAR
+	DRAW_PLAIN_BAR,
+	DRAW_PUNCH,
+	DRAW_POINTER
+};
+
+/* The punch a check draws: the window's place, its radius and raise, and the video's place. */
+struct punch {
+	int32_t x;
+	int32_t y;
+	uint32_t width;
+	uint32_t height;
+	float radius;
+	float raise;
+	int32_t video_x;
+	int32_t video_y;
+	uint32_t video_width;
+	uint32_t video_height;
+};
+
+/* What is at the pointer in a check: the pointer's place between units, the scale, and what is shown. */
+struct pointer_case {
+	const char *what;
+	int32_t x;
+	int32_t y;
+	int32_t fraction;
+	unsigned scale120;
+	unsigned glass;
+	unsigned dragging;
+	unsigned icon;
+	unsigned state;
+	unsigned cursor;
+	unsigned shape;
+	unsigned plane_shown;
+	unsigned exact;
 };
 
 /* The compositor's state the shapes are drawn with. */
 static struct kwl_server server;
 static struct kwl_compose compose;
 static struct kwl_glass glass;
+
+/* The punch drawn, and the image punched: every texel of one colour. */
+static const struct punch *punching;
+static struct kwl_import picture;
 
 /* The target drawn into: its pass, image, framebuffer, and the buffer the pixels are read through. */
 static VkRenderPass target_pass;
@@ -81,6 +128,12 @@ static const uint8_t *pixel(uint32_t x, uint32_t y);
 static void case_menu_over_hole(void);
 static void case_solid_covers(void);
 static void case_plain_covers(void);
+static void case_punch_corners(void);
+static void punch_case(const char *what, const struct punch *punch, unsigned scale120);
+static int punch_expected(const struct punch *punch, unsigned scale120, uint32_t x, uint32_t y);
+static float snapped(float logical, unsigned scale120);
+static void case_pointer_box(void);
+static void pointer_box(const struct pointer_case *pointer);
 
 /* The fence type the backend's frames use (glass.c's users do not reach it). */
 VkExternalFenceHandleTypeFlagBits
@@ -91,6 +144,26 @@ kl_backend_gpu_frame_fence_type(
 	return (VkExternalFenceHandleTypeFlagBits)0;
 }
 
+/* The admin action's dialog does not show. */
+int
+kwl_admin_ask_showing(
+	void)
+{
+	/* Not shown. */
+	return 0;
+}
+
+/* No game fills the output. */
+int
+kwl_scanout_cursor_hidden(
+	struct kwl_server *owner)
+{
+	(void)owner;
+
+	/* The cursor shows. */
+	return 0;
+}
+
 int
 main(
 	void)
@@ -99,6 +172,8 @@ main(
 	case_menu_over_hole();
 	case_solid_covers();
 	case_plain_covers();
+	case_punch_corners();
+	case_pointer_box();
 	printf("wayland-underlay-glass-host-test: %u checks, %u failures\n", checks, failures);
 	return failures != 0U;
 }
@@ -196,6 +271,271 @@ case_plain_covers(
 	glass.lite = 0U;
 }
 
+/* The punch keeps the window's rounded corners, at 100 % and 150 %, and a sheet's top ones square. */
+static void
+case_punch_corners(
+	void)
+{
+	static const struct punch window = { 8, 8, 48U, 44U, 14.0f, 0.0f, 0, 0, 64U, 64U };
+	static const struct punch sheet = { 8, 8, 48U, 44U, 14.0f, 28.0f, 0, 0, 64U, 64U };
+	static const struct punch part = { 8, 8, 48U, 44U, 14.0f, 0.0f, 10, 12, 20U, 48U };
+	static const struct punch square = { 8, 8, 48U, 44U, 0.0f, 0.0f, 0, 0, 64U, 64U };
+	static const struct punch scaled = { 4, 4, 34U, 30U, 9.0f, 0.0f, 0, 0, 64U, 64U };
+
+	punch_case("a window", &window, KWL_SCALE_ONE);
+	punch_case("a sheet", &sheet, KWL_SCALE_ONE);
+	punch_case("a video in part of a window", &part, KWL_SCALE_ONE);
+	punch_case("a square window", &square, KWL_SCALE_ONE);
+	punch_case("a window at 150 %", &scaled, 180U);
+	server.scale120 = 0U;
+	server.pixel_width = 0U;
+	server.pixel_height = 0U;
+	server.overlay_active = 0U;
+	server.overlay_below = 0U;
+}
+
+/* Every pixel of one punch over a red ground: the image where it is to be written, the ground elsewhere. */
+static void
+punch_case(
+	const char *what,
+	const struct punch *punch,
+	unsigned scale120)
+{
+	static const float red[4] = { 1.0f, 0.0f, 0.0f, 1.0f };
+	const uint8_t *out;
+	uint32_t x;
+	uint32_t y;
+	unsigned wrong;
+	unsigned written;
+	int wanted;
+	int got;
+	char name[160];
+
+	server.scale120 = scale120;
+	server.pixel_width = TARGET_SIZE;
+	server.pixel_height = TARGET_SIZE;
+	server.overlay_active = 1U;
+	server.overlay_below = 1U;
+	server.overlay_log_x = punch->video_x;
+	server.overlay_log_y = punch->video_y;
+	server.overlay_log_w = punch->video_width;
+	server.overlay_log_h = punch->video_height;
+	punching = punch;
+	draw(DRAW_PUNCH, red);
+
+	wrong = 0U;
+	written = 0U;
+	for (y = 0U; y < TARGET_SIZE; y++) {
+		for (x = 0U; x < TARGET_SIZE; x++) {
+			out = pixel(x, y);
+			got = out[0] == TEXEL_BLUE && out[1] == TEXEL_GREEN && out[2] == TEXEL_RED;
+			wanted = punch_expected(punch, scale120, x, y);
+			written += (unsigned)wanted;
+			if (got != wanted)
+				wrong++;
+		}
+	}
+	snprintf(name, sizeof(name), "the punch of %s: %u pixels wrong, %u to be written", what, wrong, written);
+	check(wrong == 0U && written > 0U, name);
+}
+
+/*
+ * Whether the punch writes a pixel: its centre in the window's place and
+ * the video's, and the window's rounded box covering it wholly (the shader's
+ * signed distance -0.5 or less).
+ */
+static int
+punch_expected(
+	const struct punch *punch,
+	unsigned scale120,
+	uint32_t x,
+	uint32_t y)
+{
+	float left;
+	float top;
+	float right;
+	float bottom;
+	float box_top;
+	float px;
+	float py;
+	float radius;
+	float half_width;
+	float half_height;
+	float qx;
+	float qy;
+	float distance;
+
+	px = (float)x + 0.5f;
+	py = (float)y + 0.5f;
+	left = snapped((float)punch->x, scale120);
+	right = snapped((float)(punch->x + (int32_t)punch->width), scale120);
+	top = snapped((float)punch->y, scale120);
+	bottom = snapped((float)(punch->y + (int32_t)punch->height), scale120);
+	box_top = snapped((float)punch->y - punch->raise, scale120);
+	if (px < left || px > right || py < top || py > bottom)
+		return 0;
+	if (px < snapped((float)punch->video_x, scale120) ||
+	    px > snapped((float)(punch->video_x + (int32_t)punch->video_width), scale120) ||
+	    py < snapped((float)punch->video_y, scale120) ||
+	    py > snapped((float)(punch->video_y + (int32_t)punch->video_height), scale120))
+		return 0;
+
+	radius = punch->radius * (float)scale120 / (float)KWL_SCALE_ONE;
+	half_width = (right - left) * 0.5f;
+	half_height = (bottom - box_top) * 0.5f;
+	qx = fabsf(px - (left + half_width)) - half_width + radius;
+	qy = fabsf(py - (box_top + half_height)) - half_height + radius;
+	distance = sqrtf(fmaxf(qx, 0.0f) * fmaxf(qx, 0.0f) + fmaxf(qy, 0.0f) * fmaxf(qy, 0.0f)) + fminf(fmaxf(qx, qy), 0.0f) - radius;
+
+	/* A pixel exactly at -0.5 is covered wholly. */
+	return distance <= -0.4999f;
+}
+
+/* The pixel a logical position is shown at. */
+static float
+snapped(
+	float logical,
+	unsigned scale120)
+{
+	return floorf(logical * (float)scale120 / (float)KWL_SCALE_ONE + 0.5f);
+}
+
+/* The box of what is drawn at the pointer, for each kind of it, against its drawing. */
+static void
+case_pointer_box(
+	void)
+{
+	static const struct pointer_case pointers[] = {
+		/* what, place, between units, scale, glass, dragging, icon, state, cursor (1 the arrow, 2 a client's), shape, plane shown, exact */
+		{ "the arrow", 20, 24, 0, KWL_SCALE_ONE, 1U, 0U, 0U, 0U, 1U, 0U, 0U, 1U },
+		{ "the arrow between units", 20, 24, 96, 180U, 1U, 0U, 0U, 0U, 1U, 0U, 0U, 0U },
+		{ "a shape with its hotspot", 40, 40, 0, KWL_SCALE_ONE, 1U, 0U, 0U, 0U, 1U, 1U, 0U, 1U },
+		{ "a client's cursor", 30, 30, 0, KWL_SCALE_ONE, 1U, 0U, 0U, 0U, 2U, 0U, 0U, 1U },
+		{ "a client's cursor on the plain look", 30, 30, 0, KWL_SCALE_ONE, 0U, 0U, 0U, 0U, 2U, 0U, 0U, 1U },
+		{ "a cursor on its plane", 30, 30, 0, KWL_SCALE_ONE, 1U, 0U, 0U, 0U, 1U, 0U, 1U, 1U },
+		{ "no cursor", 30, 30, 0, KWL_SCALE_ONE, 1U, 0U, 0U, 0U, 0U, 0U, 0U, 1U },
+		{ "a drag's badge", 10, 12, 0, KWL_SCALE_ONE, 1U, 1U, 0U, KWL_DND_STATE_MOVE, 0U, 0U, 0U, 1U },
+		{ "a drag's badge and the copy mark", 10, 12, 0, KWL_SCALE_ONE, 1U, 1U, 0U, KWL_DND_STATE_COPY, 0U, 0U, 0U, 1U },
+		{ "a drag's badge and arrow", 10, 12, 0, KWL_SCALE_ONE, 1U, 1U, 0U, KWL_DND_STATE_NEUTRAL, 1U, 0U, 0U, 1U },
+		{ "a drag's badge at 150 %", 6, 7, 0, 180U, 1U, 1U, 0U, KWL_DND_STATE_REFUSED, 0U, 0U, 0U, 0U },
+		{ "a drag's icon", 30, 30, 0, KWL_SCALE_ONE, 1U, 1U, 1U, KWL_DND_STATE_MOVE, 0U, 0U, 0U, 1U },
+		{ "a drag's icon and the ask mark", 20, 20, 0, KWL_SCALE_ONE, 1U, 1U, 1U, KWL_DND_STATE_ASK, 0U, 0U, 0U, 1U },
+		{ "a drag's icon and the refused mark", 20, 20, 0, KWL_SCALE_ONE, 1U, 1U, 1U, KWL_DND_STATE_REFUSED, 1U, 0U, 0U, 1U },
+		{ "a drag's icon on the plain look", 20, 20, 0, KWL_SCALE_ONE, 0U, 1U, 1U, KWL_DND_STATE_COPY, 0U, 0U, 0U, 1U },
+		{ "a drag without an icon on the plain look", 20, 20, 0, KWL_SCALE_ONE, 0U, 1U, 0U, KWL_DND_STATE_COPY, 0U, 0U, 0U, 1U }
+	};
+	size_t index;
+
+	for (index = 0U; index < sizeof(pointers) / sizeof(pointers[0]); index++)
+		pointer_box(&pointers[index]);
+}
+
+/*
+ * One kind of what is drawn at the pointer: every pixel its drawing writes
+ * lies in the box given, and at 100 % the box is no larger than they are.
+ */
+static void
+pointer_box(
+	const struct pointer_case *pointer)
+{
+	static const float clear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	static struct kwl_object cursor;
+	static struct kwl_object icon;
+	static struct kwl_object shown;
+	struct kwl_overlay_box box;
+	const uint8_t *out;
+	int32_t left;
+	int32_t top;
+	int32_t right;
+	int32_t bottom;
+	int32_t box_left;
+	int32_t box_top;
+	int32_t box_right;
+	int32_t box_bottom;
+	uint32_t x;
+	uint32_t y;
+	unsigned index;
+	int given;
+	int fits;
+	char name[200];
+
+	/* The clients' images: the icon moved by its attach offsets. */
+	memset(&shown, 0, sizeof(shown));
+	shown.import = &picture;
+	memset(&cursor, 0, sizeof(cursor));
+	cursor.current = &shown;
+	memset(&icon, 0, sizeof(icon));
+	icon.current = &shown;
+	icon.offset_x = -7;
+	icon.offset_y = -5;
+
+	/* The compositor's state. */
+	server.pointer_x = pointer->x;
+	server.pointer_y = pointer->y;
+	server.pointer_fraction_x = pointer->fraction;
+	server.pointer_fraction_y = pointer->fraction;
+	server.pointer_unmoved = 0U;
+	server.scale120 = pointer->scale120;
+	server.cursor_scale120 = pointer->scale120;
+	server.pixel_width = TARGET_SIZE;
+	server.pixel_height = TARGET_SIZE;
+	server.glass = pointer->glass;
+	server.dnd_active = pointer->dragging;
+	server.dnd_state = pointer->state;
+	server.dnd_icon = pointer->icon != 0U ? &icon : NULL;
+	server.arrow = &picture;
+	server.cursor_hidden = pointer->cursor == 0U;
+	server.cursor_surface = pointer->cursor == 2U ? &cursor : NULL;
+	server.cursor_hotspot_x = 3;
+	server.cursor_hotspot_y = 2;
+	server.cursor_shape = 0U;
+	for (index = 0U; index < KWL_CURSOR_IMAGES; index++)
+		server.cursor_images[index] = pointer->shape != 0U ? &picture : NULL;
+	if (pointer->shape != 0U)
+		server.cursor_shape = 9U;
+	compose.cursor_plane.shown = pointer->plane_shown;
+
+	/* The pixels the drawing writes. */
+	draw(DRAW_POINTER, clear);
+	left = (int32_t)TARGET_SIZE;
+	top = (int32_t)TARGET_SIZE;
+	right = 0;
+	bottom = 0;
+	for (y = 0U; y < TARGET_SIZE; y++) {
+		for (x = 0U; x < TARGET_SIZE; x++) {
+			out = pixel(x, y);
+			if (out[3] == 0U)
+				continue;
+			if ((int32_t)x < left)
+				left = (int32_t)x;
+			if ((int32_t)x + 1 > right)
+				right = (int32_t)x + 1;
+			if ((int32_t)y < top)
+				top = (int32_t)y;
+			if ((int32_t)y + 1 > bottom)
+				bottom = (int32_t)y + 1;
+		}
+	}
+
+	/* The box given, in pixels. */
+	given = kwl_compose_cursor_box(&server, &box);
+	box_left = (int32_t)snapped((float)box.x, pointer->scale120);
+	box_top = (int32_t)snapped((float)box.y, pointer->scale120);
+	box_right = (int32_t)snapped((float)(box.x + (int32_t)box.width), pointer->scale120);
+	box_bottom = (int32_t)snapped((float)(box.y + (int32_t)box.height), pointer->scale120);
+	if (right == 0) {
+		fits = given == 0;
+	} else if (pointer->exact != 0U) {
+		fits = given && box_left == left && box_top == top && box_right == right && box_bottom == bottom;
+	} else {
+		fits = given && box_left <= left && box_top <= top && box_right >= right && box_bottom >= bottom;
+	}
+	snprintf(name, sizeof(name), "the box of %s: drawn %d,%d-%d,%d, given %d %d,%d-%d,%d", pointer->what,
+	    (int)left, (int)top, (int)right, (int)bottom, given,
+	    (int)box_left, (int)box_top, (int)box_right, (int)box_bottom);
+	check(fits, name);
+}
+
 /* Draws one thing over the target cleared to the premultiplied ground, and copies the pixels out. */
 static void
 draw(
@@ -221,6 +561,11 @@ draw(
 		plain_bar_strip_colours(&server, strip, hairline);
 		glass_draw_solid(&server, &list, 0.0f, 0.0f, (float)TARGET_SIZE, (float)KWL_PLAIN_BAR_HEIGHT, 0.0f, strip);
 		glass_draw_solid(&server, &list, 0.0f, (float)(KWL_PLAIN_BAR_HEIGHT - 1), (float)TARGET_SIZE, 1.0f, 0.0f, hairline);
+	} else if (drawing == DRAW_PUNCH) {
+		kwl_compose_underlay_punch(&server, &list, &picture, punching->x, punching->y,
+		    punching->width, punching->height, NULL, punching->radius, punching->raise);
+	} else if (drawing == DRAW_POINTER) {
+		compose_cursor(&server, &list);
 	} else {
 		draw_menu(&list);
 	}
@@ -450,6 +795,7 @@ setup(
 	compose.glass_maps.failed = 1;
 	compose.glass = &glass;
 	make_image(&glass.blurred);
+	make_image(&picture);
 	make_image(&glass.atlas.image);
 }
 

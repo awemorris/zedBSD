@@ -1,7 +1,8 @@
 #!/bin/sh
 # Static checks of how a pending kill ends a stop: the shape of the code in
 # the files that have no host test harness (syscall.c and tty.c), and the
-# place of the checks and of the acknowledgement in process_stop_current().
+# place of the checks and of the acknowledgement in process_stop_locked(), the
+# body of process_stop_current().
 #
 #   sh tests/stop-kill-static-test.sh [ROOT]
 #
@@ -80,36 +81,36 @@ check(0 <= first < group < stop < second,
       "tty_background: a fatal check before the signal to the group and "
       "one after the stop")
 
-# process.c: process_stop_current() ends the stop at the entry and in the
+# process.c: process_stop_locked() ends the stop at the entry and in the
 # loop, and acknowledges inside the loop only.
 process = open(root + "/src/kern/proc/process.c").read()
-begin = process.index("\nprocess_stop_current(\n")
+begin = process.index("\nprocess_stop_locked(\n")
 body = process[begin:process.index("\n}\n", begin)]
 loop = body.find("while (process->stop_requested)")
-check(loop >= 0, "process_stop_current has the loop")
+check(loop >= 0, "process_stop_locked has the loop")
 check(body.count("signal_kill_pending_locked(curthread)") == 2,
-      "process_stop_current has two kill checks")
+      "process_stop_locked has two kill checks")
 entry = body.find("signal_kill_pending_locked(curthread)")
 inside = body.rfind("signal_kill_pending_locked(curthread)")
 first_block = body.find("if (!process->stop_requested) {")
 check(0 <= entry < first_block < loop < inside,
-      "process_stop_current: a kill check before the first arrival and one "
+      "process_stop_locked: a kill check before the first arrival and one "
       "in the loop")
 check(body.count("stop_ack_count++") == 1 and
       body.find("stop_ack_count++") > loop,
-      "process_stop_current acknowledges only in the loop")
+      "process_stop_locked acknowledges only in the loop")
 
 # process.c: the loop leaves for a thread that exec retires, after the kill
 # check and before the acknowledgement, without ending the stop.
 retire = body.find("curthread->terminate_requested", loop)
-check(retire >= 0, "process_stop_current tests terminate_requested in the loop")
+check(retire >= 0, "process_stop_locked tests terminate_requested in the loop")
 check(retire >= 0 and inside < retire < body.find("stop_ack_count++"),
-      "process_stop_current: the retire check is after the kill check and "
+      "process_stop_locked: the retire check is after the kill check and "
       "before the acknowledgement")
 if retire >= 0:
     after = body[retire:retire + 120].split("\n")
     check(after[1].strip() == "break;",
-          "process_stop_current: a retired thread breaks out of the loop")
+          "process_stop_locked: a retired thread breaks out of the loop")
 
 # signal.c: a thread that exec retires takes only a kill in the delivery, and
 # exits after it in the return-to-user handler.
@@ -166,7 +167,7 @@ body = ptrace[begin:ptrace.index("\n}\n", begin)]
 first = body.find("thread->tid == tid")
 fallback = body.find("requested == 0", first)
 live = body.find("exit_committed", fallback)
-done = body.find("return NULL;", live)
+done = body.find("return found;", live)
 check(0 <= first < fallback < live < done,
       "trace_thread: a request naming no thread falls back to a live thread "
       "after the search by identifier")
@@ -174,11 +175,11 @@ check(0 <= first < fallback < live < done,
 # process.c: a stop of a traced process that no trace stop joined records
 # what the tracer reads, in the block that completes the stop.
 process = open(root + "/src/kern/proc/process.c").read()
-begin = process.index("\nprocess_stop_current(\n")
+begin = process.index("\nprocess_stop_locked(\n")
 body = process[begin:process.index("\n}\n", begin)]
 done = body.find("process->state = PROCESS_STOPPED;")
 record = body.find("process->traced && !process->trace_stopped", done)
-check(0 <= done < record, "process_stop_current: the completion of a stop of "
+check(0 <= done < record, "process_stop_locked: the completion of a stop of "
       "a traced process, not joined by a trace stop, writes the trace record")
 if record >= 0:
     block = body[record:record + 600]
@@ -186,7 +187,7 @@ if record >= 0:
           "process->trace_stop_kind = PTRACE_STOP_SIGNAL;" in block and
           "process->trace_signal = -1;" in block and
           "process->trace_siginfo.si_signo =" in block,
-          "process_stop_current: the record names the thread, the kind, the "
+          "process_stop_locked: the record names the thread, the kind, the "
           "signal and the stop signal")
 
 print("stop-kill-static-test: " + ("FAIL" if failed else "PASS"))

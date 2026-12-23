@@ -1708,6 +1708,7 @@ int layout_grid(struct layout_tree *tree, struct layout_box *box);
 /* Resolves the lines of a grid container's children.  Returns 0 or ENOMEM. */
 int layout_grid_names(struct layout_tree *tree, struct layout_box *box);
 int layout_physical_mode(const struct layout_box *box);
+int layout_logical_across(const struct layout_box *box);
 /* Reorders four sides (top, right, bottom, left) of a box laid out in a writing mode's coordinates into physical ones. */
 void layout_sides_physical(const layout_unit logical[4], int mode, layout_unit physical[4]);
 /* A style's writing mode as position-area reads it (sideways-lr is the mode 3). */

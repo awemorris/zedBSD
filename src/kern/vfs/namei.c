@@ -493,10 +493,12 @@ namei_at(
 /*
  * Resolves the parent directory of a path and splits off the last name.
  *
- * The last component may not be dot or dot-dot, and trailing slashes are
- * ignored.  The name is copied into storage for the caller's component.
- * The last component itself is never looked up, so a symbolic link there
- * is not followed; an open that creates uses namei_path_create_at() instead.
+ * The last component may not be dot or dot-dot.  Trailing slashes are not
+ * part of the name; the component is marked COMPONENT_DIRECTORY when there
+ * were any, so that the operation can refuse what is not a directory.  The
+ * name is copied into storage for the caller's component.  The last
+ * component itself is never looked up, so a symbolic link there is not
+ * followed; an open that creates uses namei_path_create_at() instead.
  */
 int
 namei_parent_path_at(
@@ -538,6 +540,10 @@ namei_parent_path_at(
 	last->cn_nameptr = storage;
 	last->cn_namelen = length - start;
 	last->cn_flags = COMPONENT_LAST;
+
+	/* A slash that was trimmed says the name is meant as a directory. */
+	if (path[length] == '/')
+		last->cn_flags |= COMPONENT_DIRECTORY;
 
 	/* Takes the buffer the parent path is built in. */
 	prefix = kern_path_buffer_get();

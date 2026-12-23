@@ -999,8 +999,8 @@ tablet_target(
 	int bound;
 	int held;
 
-	/* No client hears the pen while the admin dialog shows (admin-ask.c). */
-	held = kwl_admin_ask_holds(server);
+	/* No client hears the pen while a system dialog holds the input (system-dialog.c). */
+	held = kwl_system_dialog_holds(server);
 	if (held)
 		return NULL;
 
