@@ -13,10 +13,17 @@
  *
  * The picture is kept as ~/Pictures/screenshot-DATE-TIME.png (in /tmp
  * without a HOME) and, for tools that want the latest one, as
- * /tmp/keiland-screenshot.png, which the next screenshot replaces.  It is
+ * /tmp/keiland-screenshot.png, which the next screenshot replaces.  A kept
+ * file never replaces another: when its name is taken, as by a screenshot of
+ * the same second, it gets a number (screenshot-DATE-TIME-2.png).  It is
  * the desktop's own display (the output the system bar is on); a further
  * display with a desktop of its own is not in it.  The lock screen and the
  * login screen take the key themselves, so neither can be captured.
+ *
+ * Both files are readable by their owner alone, since a picture of the
+ * screen shows whatever was on it: mail, messages, documents.  /tmp is
+ * everybody's, so the copy there is written under a name nobody can foresee
+ * and renamed into place, which follows no link another user left.
  *
  * A notification says how it went: the file it was saved as, or that it
  * was not saved and why.  Only the first file counts as saved; when only
@@ -39,6 +46,7 @@
 #include <keiland/keiland.h>
 
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,7 +61,14 @@
 #define SCREENSHOT_STORED_MAX	65535U
 #define SCREENSHOT_LATEST_DIRECTORY	"/tmp"
 #define SCREENSHOT_LATEST_PATH	"/tmp/keiland-screenshot.png"
-#define SCREENSHOT_LATEST_TMP	"/tmp/keiland-screenshot.png.tmp"
+#define SCREENSHOT_LATEST_TEMPLATE	"/tmp/keiland-screenshot.XXXXXX"
+
+/*
+ * The names tried for one kept file: the plain one, then -2 up to this.  It
+ * leaves room for a computer without a clock of its own, whose every start is
+ * at the same second.
+ */
+#define SCREENSHOT_NAMES_MAX	999U
 
 struct screenshot_state {
 	int stage;
@@ -66,10 +81,12 @@ struct screenshot_state {
 
 /*
  * One picture on its way to its files: the lane's job, the pixels copied
- * from the frame (freed once encoded), the directory and the file it is
- * kept as, and what the thread's work came to: the errno value of keeping
- * it (0: saved) and that of the latest copy in /tmp.  The main thread makes
- * it and frees it; the thread has it in between.
+ * from the frame (freed once encoded), the directory it is kept in, the
+ * file's name before its number and its .png, the whole path (the first name
+ * until the thread has made the file, then the name it got), and what the
+ * thread's work came to: the errno value of keeping it (0: saved) and that of
+ * the latest copy in /tmp.  The main thread makes it and frees it; the thread
+ * has it in between.
  */
 struct screenshot_job {
 	struct kwl_lane_job lane;
@@ -78,6 +95,7 @@ struct screenshot_job {
 	uint32_t height;
 	int bgr;
 	char directory[384];
+	char stem[64];
 	char path[512];
 	int error;
 	int latest_error;
@@ -95,6 +113,9 @@ static struct screenshot_state screenshot = {
  */
 static struct kwl_lane screenshot_lane;
 
+static int screenshot_name(struct screenshot_job *job, unsigned number);
+static int screenshot_create_kept(struct screenshot_job *job, int *out_descriptor);
+static int screenshot_write_latest(const struct screenshot_job *job, const uint8_t *stream, size_t stream_size);
 static void screenshot_run(struct kwl_lane_job *lane);
 static void screenshot_done(void *context, struct kwl_lane_job *lane);
 static void screenshot_drop(struct kwl_lane_job *lane);
@@ -241,8 +262,13 @@ screenshot_encode_png(
 	return 0;
 }
 
+/*
+ * Writes a picture to a file this thread has just made, and closes it.  The
+ * path is the file's own, which is removed when the picture does not fit.
+ */
 static int
 screenshot_write_file(
+	int descriptor,
 	const char *path,
 	uint32_t width,
 	uint32_t height,
@@ -254,9 +280,14 @@ screenshot_write_file(
 	FILE *file;
 	int error;
 
-	file = fopen(path, "wb");
-	if (file == NULL)
-		return errno;
+	/* The new file as a stream; without one it is not left behind empty. */
+	file = fdopen(descriptor, "wb");
+	if (file == NULL) {
+		error = errno;
+		(void)close(descriptor);
+		(void)unlink(path);
+		return error;
+	}
 
 	/* A short write leaves its reason (a full disk) in errno; EIO stands for one that left none. */
 	errno = 0;
@@ -289,6 +320,98 @@ screenshot_write_file(
 	return error;
 }
 
+/* Puts the path of the kept file's name of that number (1: without a number) in the job. */
+static int
+screenshot_name(
+	struct screenshot_job *job,
+	unsigned number)
+{
+	int length;
+
+	/* The number stands before the extension. */
+	if (number == 1U) {
+		length = snprintf(job->path, sizeof(job->path), "%s/%s.png", job->directory, job->stem);
+	} else {
+		length = snprintf(job->path, sizeof(job->path), "%s/%s-%u.png", job->directory, job->stem, number);
+	}
+
+	/* A path cut short is another file's. */
+	if (length < 0 || (size_t)length >= sizeof(job->path))
+		return ENAMETOOLONG;
+
+	/* Succeeded: the job has the path. */
+	return 0;
+}
+
+/* Makes the kept file under the first name not taken, which is left in the job, and opens it. */
+static int
+screenshot_create_kept(
+	struct screenshot_job *job,
+	int *out_descriptor)
+{
+	unsigned number;
+	int descriptor;
+	int error;
+
+	/* Tries the names in turn; O_EXCL makes a file or refuses, so no other file or link is ever written to. */
+	for (number = 1U; number <= SCREENSHOT_NAMES_MAX; number++) {
+		error = screenshot_name(job, number);
+		if (error != 0)
+			return error;
+
+		/* Only the owner may read it (the file's head says why). */
+		descriptor = open(job->path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+		if (descriptor >= 0) {
+			*out_descriptor = descriptor;
+			return 0;
+		}
+
+		/* Another name helps only against one that is taken. */
+		if (errno != EEXIST)
+			return errno;
+	}
+
+	/* Every name is taken. */
+	return EEXIST;
+}
+
+/* Writes the latest copy in /tmp, which replaces the one before it whole. */
+static int
+screenshot_write_latest(
+	const struct screenshot_job *job,
+	const uint8_t *stream,
+	size_t stream_size)
+{
+	char temporary[] = SCREENSHOT_LATEST_TEMPLATE;
+	int descriptor;
+	int renamed;
+	int error;
+
+	/* A new file of this thread's own, with mode 0600, whatever else is in /tmp. */
+	descriptor = mkstemp(temporary);
+	if (descriptor < 0)
+		return errno;
+
+	/* The programs the compositor starts do not get it. */
+	(void)fcntl(descriptor, F_SETFD, FD_CLOEXEC);
+
+	/* The picture; the file is gone when this fails. */
+	error = screenshot_write_file(descriptor, temporary, job->width, job->height, stream, stream_size);
+	if (error != 0)
+		return error;
+
+	/* Its name that never changes; a link of that name is replaced, not followed. */
+	renamed = rename(temporary, SCREENSHOT_LATEST_PATH);
+	if (renamed != 0) {
+		error = errno;
+		(void)unlink(temporary);
+		return error;
+	}
+
+	/* Succeeded: the copy is the latest picture. */
+	return 0;
+}
+
 /* Encodes a picture and writes both of its files, on the lane's thread. */
 static void
 screenshot_run(
@@ -298,6 +421,7 @@ screenshot_run(
 	uint8_t *stream;
 	size_t stream_size;
 	int directory_error;
+	int descriptor;
 	int error;
 
 	/* The picture as a PNG's data; its pixels are not needed after. */
@@ -313,13 +437,8 @@ screenshot_run(
 		return;
 	}
 
-	/* The latest copy, which replaces the one before it whole. */
-	error = screenshot_write_file(SCREENSHOT_LATEST_TMP, job->width, job->height, stream, stream_size);
-	if (error == 0 && rename(SCREENSHOT_LATEST_TMP, SCREENSHOT_LATEST_PATH) != 0) {
-		error = errno;
-		(void)unlink(SCREENSHOT_LATEST_TMP);
-	}
-	job->latest_error = error;
+	/* The latest copy, whose failure is only logged when the kept file is written. */
+	job->latest_error = screenshot_write_latest(job, stream, stream_size);
 
 	/* The directory of the kept file, made when it is missing. */
 	directory_error = 0;
@@ -328,7 +447,12 @@ screenshot_run(
 		directory_error = errno;
 
 	/* The kept file, which decides whether the screenshot is saved. */
-	job->error = screenshot_write_file(job->path, job->width, job->height, stream, stream_size);
+	descriptor = -1;
+	job->error = screenshot_create_kept(job, &descriptor);
+	if (job->error == 0)
+		job->error = screenshot_write_file(descriptor, job->path, job->width, job->height, stream, stream_size);
+
+	/* Both files are done with the picture's data. */
 	free(stream);
 
 	/* A directory still missing says why it could not be made, which is the reason a person can act on. */
@@ -621,7 +745,7 @@ screenshot_buffer(
 	return 0;
 }
 
-/* Names the directory and the file a picture is kept as: by the time now, in ~/Pictures, or in /tmp without a HOME. */
+/* Names the directory and the file a picture is to be kept as: by the time now, in ~/Pictures, or in /tmp without a HOME. */
 static void
 screenshot_build_path(
 	struct screenshot_job *job)
@@ -649,8 +773,9 @@ screenshot_build_path(
 		(void)snprintf(job->directory, sizeof(job->directory), SCREENSHOT_LATEST_DIRECTORY);
 	}
 
-	/* The file in it. */
-	(void)snprintf(job->path, sizeof(job->path), "%s/screenshot-%s.png", job->directory, stamp);
+	/* The file in it, by its first name; the thread adds a number when that one is taken. */
+	(void)snprintf(job->stem, sizeof(job->stem), "screenshot-%s", stamp);
+	(void)screenshot_name(job, 1U);
 }
 
 int
