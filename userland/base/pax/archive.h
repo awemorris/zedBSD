@@ -67,7 +67,7 @@ int tar_main(int argc, char **argv);
 /* Archives a file, and everything under it when it is a directory, under a stored name. */
 int write_tree(const char *filesystem_name, const char *stored_name);
 
-/* Reports the name a path is stored under: without its leading slashes and ./ parts. */
+/* Reports the name a path is stored under: without what is up to its last .. part, and its leading slashes and ./ parts. */
 const char *portable_name(const char *name);
 
 /* Ends an archive with its two zero blocks. */

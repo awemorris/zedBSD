@@ -1329,13 +1329,28 @@ write_operands(
 /*
  * Reports the name a path is stored under in an archive.
  *
- * The leading slashes and ./ parts are dropped, so the archive extracts
- * relative to wherever it is read; a path of only those is ".".
+ * Everything up to the last .. part, the leading slashes and the leading ./
+ * parts are dropped, so the archive extracts relative to wherever it is read;
+ * a path of only those is ".".
  */
 const char *
 portable_name(
 	const char *name)
 {
+	const char *part;
+	size_t length;
+
+	/* A name with .. in it would not be extracted; what follows the last one stays inside. */
+	part = name;
+	while (*part != '\0') {
+		length = strcspn(part, "/");
+		if (length == 2U && part[0] == '.' && part[1] == '.')
+			name = part + length;
+		part += length;
+		if (*part == '/')
+			part++;
+	}
+
 	/* Continue while the operation condition remains true. */
 	while (name[0] == '/' || (name[0] == '.' && name[1] == '/'))
 		name += name[0] == '/' ? 1 : 2;

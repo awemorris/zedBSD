@@ -171,6 +171,25 @@ report "pax -w: d/" "d d/x" "$(cd src && "$PAX" -w d/ | "$PAX" | LC_ALL=C sort |
 report "pax -w -x cpio: d/" "d d/x" "$(cd src && "$PAX" -w -x cpio d/ | "$PAX" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
 report "pax -w -s: d/" "e d/x" "$(cd src && "$PAX" -w -s ',^d$,e,' d/ | "$PAX" | tr '\n' ' ' | sed 's/ $//')"
 
+# What is up to the last .. of an operand is not stored, so that it can be
+# extracted; a name that only looks like .. is.
+report "names: ../src/d" "src/d src/d/x" "$(names ../src/d)"
+report "names: d/../a" "a" "$(names d/../a)"
+report "names: ../../run/src//d/" "run/src//d run/src//d/x" "$(names ../../run/src//d/)"
+report "names: d/..//./l" "l l/v" "$(names d/..//./l)"
+mkdir -p deep/inner
+report "names: .." ". ./inner" "$(names -C ../deep/inner ..)"
+echo dots >src/..a
+echo dots >src/a..
+report "names: ..a" "..a a.. ..a" "$(names ..a) $(names a..) $(names ./..a)"
+ln src/a src/hard
+names ../src/a d/../hard >/dev/null
+report "names: a hard link to a name with .." "src/a" "$("$TAR" -t -v -f names.tar | sed -n 's/.* link to //p')"
+mkdir -p hard
+report "-x: the hard link" "0: a a" "$(run "$TAR" -x -f names.tar -C hard)$(echo $(cat hard/src/a hard/hard))"
+mkdir -p up
+report "pax -rw ../src/d" "0: x" "$(cd deep/inner && run "$PAX" -rw ../../src/d ../../up)$(cat up/src/d/x)"
+
 # --no-recursion holds for the operands after it, until --recursion.
 report "--no-recursion: every operand" "a d l" "$(names --no-recursion a d l)"
 report "--no-recursion: after an operand" "d d/x l" "$(names d --no-recursion l)"
