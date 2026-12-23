@@ -1380,5 +1380,7 @@ void bind_performance_moment(struct bind_window *window, int moment);
 int bind_performance_navigation(struct bind_window *window, const struct bind_resource_timing *resource, const char *type);
 /* Ends the load event for the navigation entry and tells its observers.  Returns 0 or an errno value. */
 int bind_performance_loaded(struct bind_window *window);
+/* Records a change of the document's visibility, before its event, and tells the observers of it.  Returns 0 or an errno value. */
+int bind_performance_visibility(struct bind_window *window, int hidden);
 
 #endif

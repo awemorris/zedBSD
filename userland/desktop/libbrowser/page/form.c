@@ -77,7 +77,7 @@ static const struct form_key form_keys[] = {
  * implicit submission (as in Chromium).  Lower case, ending with NULL.
  */
 static const char *const form_widget_types[] = {
-	"range", "color", "file", "date", "month", "week", "time", "datetime-local", NULL
+	"color", "file", "date", "month", "week", "time", "datetime-local", NULL
 };
 
 static struct dom_element *form_editable(struct page *page);
@@ -253,7 +253,7 @@ page_activate_control(
 	submitter = NULL;
 	if (kind == DOM_CONTROL_SUBMIT)
 		submitter = element;
-	if (implicit && (kind == DOM_CONTROL_TEXT || kind == DOM_CONTROL_PASSWORD || kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO))
+	if (implicit && (kind == DOM_CONTROL_TEXT || kind == DOM_CONTROL_PASSWORD || kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO || kind == DOM_CONTROL_RANGE))
 		submitter = element;
 	if (submitter == NULL)
 		return 0;
@@ -268,8 +268,8 @@ page_activate_control(
 	 * A field submits through its form's default button: that button's click
 	 * is fired, and a form with no such button submits without one unless
 	 * it has more than one field that blocks implicit submission.  A
-	 * disabled default button submits nothing.  A checkbox, a radio button
-	 * or an input drawn as a field here only (a range, a date or a time)
+	 * disabled default button submits nothing.  A checkbox, a radio button,
+	 * a slider or an input drawn as a field here only (a date or a time)
 	 * submits through the first submit button that is not disabled, and
 	 * not without one.
 	 */
@@ -959,6 +959,9 @@ page_edit_commit(
 	if (same)
 		return 0;
 
+	/* The commit is the user's interaction with the control (:user-valid, :user-invalid), which the change listeners see. */
+	dom_control_set_user_validity(element, 1);
+
 	/* change, which bubbles and cannot be canceled. */
 	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "change", BIND_EVENT_BUBBLES, &canceled);
 	if (error != 0)
@@ -1035,7 +1038,7 @@ form_editable(
 	if (!text)
 		return NULL;
 
-	/* Not a widget that reads as a text field (a range, a color, a file, a date or a time). */
+	/* Not a widget that reads as a text field (a color, a file, a date or a time). */
 	widget = form_widget(element);
 	if (widget)
 		return NULL;
@@ -1724,6 +1727,9 @@ form_toggle(
 	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "input", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, &canceled);
 	if (error != 0)
 		return error;
+
+	/* The user's change is an interaction with the control (:user-valid, :user-invalid), which the change listeners see. */
+	dom_control_set_user_validity(element, 1);
 	error = bind_fire_event(page_input_window(page, &element->node), &element->node, "change", BIND_EVENT_BUBBLES, &canceled);
 	if (error != 0)
 		return error;
@@ -2335,8 +2341,11 @@ page_select_changed(
 		return error;
 	page->focus_generation++;
 	error = bind_fire_event(page_input_window(page, &select->node), &select->node, "input", BIND_EVENT_BUBBLES | BIND_EVENT_COMPOSED, &ignored);
-	if (error == 0 && dom_is_connected(&select->node))
+	if (error == 0 && dom_is_connected(&select->node)) {
+		/* The user's choice is an interaction with the select (:user-valid, :user-invalid), which the change listeners see. */
+		dom_control_set_user_validity(select, 1);
 		error = bind_fire_event(page_input_window(page, &select->node), &select->node, "change", BIND_EVENT_BUBBLES, &ignored);
+	}
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&select);
 	return error;
 }

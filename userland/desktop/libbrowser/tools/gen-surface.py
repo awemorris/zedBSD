@@ -56,7 +56,7 @@ LIBBROWSER = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file
 
 # The constructors that the prelude defines and that the table may name as a parent (R: global:) or as the
 # target of an alias.
-GLOBAL_PARENTS = ("Animation", "CSSRule", "Credential", "URL")
+GLOBAL_PARENTS = ("Animation", "CSSRule", "Credential", "MutationObserver", "URL")
 
 # The interfaces that a browser can make with new but whose objects this one never has: the engine sends no touch
 # events, so only the interfaces are given (a page that looks for them finds them), and new is refused.

@@ -394,8 +394,8 @@ installs them into `build/zcc/bin/`: `cc`, `cpp`, `as` and `ld` (from `userland/
 `USERLAND_TOOLCHAIN` (`llvm` by default, set in `mk/config.mk`) chooses the commands that build libc, the sysroot and the
 userland programs; the kernel is always built with LLVM. With `zcc`
 the top-level `Makefile` builds into `build/<platform>-zcc`, and `toolchain`, on which libc, the sysroot and the userland
-depend, builds zcc and does not ask for LLVM. A build that also makes the kernel (`vmunix`, `disk`) needs LLVM made
-first, with `make toolchain-cached` or with `make toolchain` without `USERLAND_TOOLCHAIN=zcc`. Only
+depend, builds zcc and does not ask for LLVM. The stages that need it, `vmunix` and `bootloader` (and so `disk`), depend
+on `toolchain-llvm`, which builds LLVM when `build/llvm` does not hold it (`make toolchain-cached` fetches it instead). Only
 `platform-x86_64`, `platform-vf2`, `platform-rpi4` and `platform-rpi5` define `toolchain-platform-zcc` for now; on the other platforms
 `make toolchain-zcc` stops with "No rule to make target". The make files that read `zcc.mk` are
 `mk/platform-x86_64/Makefile`, `mk/platform-vf2/Makefile`, `mk/platform-rpi4/Makefile`,

@@ -2446,7 +2446,7 @@ input_activate_control(
 	kind = dom_control_kind(element);
 	picker = input_picker(element);
 	if (((kind == DOM_CONTROL_TEXT || kind == DOM_CONTROL_PASSWORD) && !picker) ||
-	    (!space && (kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO))) {
+	    (!space && (kind == DOM_CONTROL_CHECKBOX || kind == DOM_CONTROL_RADIO || kind == DOM_CONTROL_RANGE))) {
 		/* Enter commits what was typed first, whether there is a form or not. */
 		error = page_edit_commit(page, element);
 		if (error != 0)
