@@ -44,6 +44,15 @@
 /* The most keys waiting for the next frame's widgets. */
 #define UI_KEYS			32U
 
+/*
+ * What text the focused widget takes from an input method (struct kl_ui's
+ * text_drawing and text_shown): none, ordinary text, or a secret field's,
+ * which nothing may compose or learn.
+ */
+#define UI_TEXT_NONE		0
+#define UI_TEXT_ORDINARY	1
+#define UI_TEXT_SECRET		2
+
 /* The evdev code of Tab, which moves the focus. */
 #define UI_KEY_TAB		15U
 
@@ -273,9 +282,10 @@ struct kl_ui {
 	struct ui_key preedit_target;
 
 	/*
-	 * Whether the focused widget of the frame being drawn, and of the frame
-	 * shown, takes text from an input method, and its caret's rectangle
-	 * (keiui_ui_text_caret); kl_ui_end moves the drawing's to the shown.
+	 * What text the focused widget of the frame being drawn, and of the
+	 * frame shown, takes from an input method (UI_TEXT_*), and its caret's
+	 * rectangle (keiui_ui_text_caret); kl_ui_end moves the drawing's to the
+	 * shown.
 	 */
 	int text_drawing;
 	struct kl_rect text_drawing_caret;
@@ -1063,7 +1073,7 @@ kl_ui_begin(
 
 	/* The frame being drawn records its parts from none, and no widget of it takes text yet. */
 	ui->drawing_count = 0;
-	ui->text_drawing = 0;
+	ui->text_drawing = UI_TEXT_NONE;
 
 	/* The fingers' selection's field has not been drawn in it yet. */
 	ui->select.drawn = 0;
@@ -1532,8 +1542,9 @@ kl_ui_text(
 }
 
 /*
- * Tells whether the focused widget of the frame shown takes text from an
- * input method (a text field), with its caret's rectangle in the window.
+ * Tells whether the focused widget of the frame shown takes ordinary text from
+ * an input method (a text field that is not secret), with its caret's
+ * rectangle in the window.
  *
  * The application asks for the window's text input while it does
  * (kl_window_text_input) and tells where the caret is
@@ -1549,8 +1560,8 @@ kl_ui_text_wanted(
 	if (!ui->focus.valid)
 		return 0;
 
-	/* The focused widget of the frame shown takes no text. */
-	if (!ui->text_shown)
+	/* The focused widget of the frame shown takes no ordinary text. */
+	if (ui->text_shown != UI_TEXT_ORDINARY)
 		return 0;
 
 	/* The caret, when the caller wants it. */
@@ -1558,6 +1569,35 @@ kl_ui_text_wanted(
 		*caret = ui->text_shown_caret;
 
 	/* Succeeded: the focused widget takes text. */
+	return 1;
+}
+
+/*
+ * Tells whether the focused widget of the frame shown is a secret field, with
+ * its caret's rectangle in the window.
+ *
+ * The application that asks for text there tells first that the field is
+ * secret (kl_window_text_context), so that nothing composes or learns what is
+ * typed.  caret may be NULL.
+ */
+int
+kl_ui_text_secret(
+	const struct kl_ui *ui,
+	struct kl_rect *caret)
+{
+	/* No widget has the focus any more. */
+	if (!ui->focus.valid)
+		return 0;
+
+	/* The focused widget of the frame shown is no secret field. */
+	if (ui->text_shown != UI_TEXT_SECRET)
+		return 0;
+
+	/* The caret, when the caller wants it. */
+	if (caret != NULL)
+		*caret = ui->text_shown_caret;
+
+	/* Succeeded: the focused widget is secret. */
 	return 1;
 }
 
@@ -2144,16 +2184,21 @@ keiui_ui_preedit(
 
 /*
  * Notes that the focused widget being drawn takes text from an input
- * method, with its caret's rectangle in the window (kl_ui_text_wanted
- * reports it once the frame is shown).
+ * method, with its caret's rectangle in the window, and whether it is secret
+ * (kl_ui_text_wanted or kl_ui_text_secret reports it once the frame is
+ * shown).
  */
 void
 keiui_ui_text_caret(
 	struct kl_ui *ui,
-	const struct kl_rect *caret)
+	const struct kl_rect *caret,
+	int secret)
 {
 	/* The frame being drawn has a widget that takes text, with its caret here. */
-	ui->text_drawing = 1;
+	ui->text_drawing = UI_TEXT_ORDINARY;
+	if (secret)
+		ui->text_drawing = UI_TEXT_SECRET;
+
 	ui->text_drawing_caret = *caret;
 }
 

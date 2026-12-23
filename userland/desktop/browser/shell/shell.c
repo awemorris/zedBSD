@@ -127,7 +127,8 @@
  * the image callback, starts the drag).
  *
  * text_session is the view's text input's session when the window's text
- * input was last asked for (browser_view_text_session, ws177-p019).
+ * input was last asked for (browser_view_text_session), and
+ * text_secret says the field asked for then was a password's.
  *
  * load_failure is the reason the view gave for the last load that failed
  * (empty when it gave none), which the page that says why the start page
@@ -190,6 +191,7 @@ struct shell_state {
 	int drag_press_y;
 	int drag_asked;
 	uint64_t text_session;
+	int text_secret;
 	enum browser_fullscreen fullscreen_told;
 	int fullscreen_asked;
 	int fullscreen_leaving;
@@ -1651,38 +1653,57 @@ shell_text_input(
 	unsigned hints;
 	int purpose;
 	int wanted;
+	int secret;
 	int known;
+
+	/* Whether the focus takes text, and whether it is a password's. */
+	wanted = browser_view_text_target(state->view, caret);
+	secret = 0;
+	if (wanted == BROWSER_TEXT_TARGET_SECRET)
+		secret = 1;
 
 	/*
 	 * Another field, another page, or a composing the page ended itself (a
-	 * click put it into the value, ws177-p019): the text input is turned
+	 * click put it into the value): the text input is turned
 	 * off first, so that the input method is deactivated and drops what it
 	 * was composing, and on again below for the field that has the focus.
+	 * Around a password field it is not turned off: the content type
+	 * replaces it, with no moment in which the field is taken for an
+	 * ordinary one.
 	 */
 	session = browser_view_text_session(state->view);
 	if (session != state->text_session) {
-		kl_window_text_input(state->window.kui, 0);
+		if (!secret && !state->text_secret)
+			kl_window_text_input(state->window.kui, 0);
 		state->text_session = session;
 	}
 
-	/* On while the focus is in a field or a textarea, off otherwise. */
-	wanted = browser_view_text_target(state->view, caret);
-	kl_window_text_input(state->window.kui, wanted);
-	if (!wanted)
+	/* Off while the focus is in no field. */
+	state->text_secret = secret;
+	if (!wanted) {
+		kl_window_text_input(state->window.kui, 0);
 		return;
-
-	/* Where its caret is, for the candidates and the on-screen keyboard. */
-	kl_window_text_cursor(state->window.kui, (int)caret[0], (int)caret[1], (int)caret[2], (int)caret[3]);
+	}
 
 	/*
-	 * Its text around the caret and what it is for (ws177-p019): the
-	 * browser's purposes and hints are text-input-v3's numbers, as
-	 * libkeiland's are.
+	 * Its text around the caret and what it is for, told
+	 * before the text input is on: the browser's purposes and hints are
+	 * text-input-v3's numbers, as libkeiland's are.  A password field is
+	 * told as one even when the rest could not be read, and another field
+	 * is then told as ordinary text (not the password's of a field before).
 	 */
 	known = browser_view_text_context(state->view, text, sizeof(text), &cursor, &purpose, &hints);
-	if (!known)
-		return;
-	kl_window_text_context(state->window.kui, text, cursor, cursor, hints, (unsigned)purpose);
+	if (known) {
+		kl_window_text_context(state->window.kui, text, cursor, cursor, hints, (unsigned)purpose);
+	} else if (secret) {
+		kl_window_text_context(state->window.kui, NULL, 0U, 0U, KL_TEXT_HINT_HIDDEN | KL_TEXT_HINT_SENSITIVE, KL_TEXT_PURPOSE_PASSWORD);
+	} else {
+		kl_window_text_context(state->window.kui, NULL, 0U, 0U, 0U, KL_TEXT_PURPOSE_NORMAL);
+	}
+
+	/* Where its caret is, for the candidates and the on-screen keyboard, and on. */
+	kl_window_text_cursor(state->window.kui, (int)caret[0], (int)caret[1], (int)caret[2], (int)caret[3]);
+	kl_window_text_input(state->window.kui, 1);
 }
 
 /*

@@ -674,9 +674,13 @@ fm_actions_release(
 {
 	int index;
 
-	/* The tasks, and the one held for a question. */
-	for (index = 0; index < app->task_count; index++)
+	/* The tasks, stopped first so that what they were replacing goes back, and the one held for a question. */
+	for (index = 0; index < app->task_count; index++) {
+		fm_task_cancel(app->tasks[index]);
 		fm_task_free(app->tasks[index]);
+	}
+
+	/* The queue is empty. */
 	app->task_count = 0;
 	fm_task_free(app->collision_task);
 	app->collision_task = NULL;
@@ -880,7 +884,9 @@ actions_finish(
 	const char *state;
 	const char *reason;
 	const char *name;
+	const char *stays;
 	char message[FM_PATH_MAX + 160];
+	char told[FM_PATH_MAX + 224];
 
 	/* The log line the tests wait for. */
 	state = "done";
@@ -889,10 +895,11 @@ actions_finish(
 	fm_log("TASK done id=%u kind=%s state=%s files=%llu bytes=%llu errors=%u", task->id, fm_task_verb(task->kind), state, (unsigned long long)task->files_done, (unsigned long long)task->bytes_done, task->error_count);
 
 	/*
-	 * A failure is told: what failed first and why, and how many failed; what
-	 * a move could not take stays where it was.  The count and the name come
-	 * first, since the message is short.
+	 * A failure is told: what failed first and why, and how many failures
+	 * there were; after a move, that what it did not move is where it was.
+	 * The count and the name come first, since the message is short.
 	 */
+	message[0] = '\0';
 	if (task->error != 0) {
 		reason = strerror(task->error);
 		if (task->error_changed != 0)
@@ -902,12 +909,29 @@ actions_finish(
 			name = task->error_path;
 		else
 			name++;
+
+		/* Only a move leaves something behind. */
+		stays = "";
+		if (task->kind == FM_TASK_MOVE || task->kind == FM_TASK_TRASH)
+			stays = ". What was not moved is still in its old place";
+
+		/* The words for one failure or several. */
 		if (task->error_count > 1U)
-			snprintf(message, sizeof(message), "Couldn't %s %u items, they stay where they were: first %s: %s", fm_task_verb(task->kind), task->error_count, name, reason);
+			snprintf(message, sizeof(message), "Couldn't finish: %u problems, first %s: %s%s", task->error_count, name, reason, stays);
 		else if (task->error_changed != 0)
-			snprintf(message, sizeof(message), "Couldn't %s %s: %s", fm_task_verb(task->kind), name, reason);
+			snprintf(message, sizeof(message), "Couldn't %s %s: %s%s", fm_task_verb(task->kind), name, reason, stays);
 		else
-			snprintf(message, sizeof(message), "Couldn't %s %s: %s", fm_task_verb(task->kind), task->error_path, reason);
+			snprintf(message, sizeof(message), "Couldn't %s %s: %s%s", fm_task_verb(task->kind), task->error_path, reason, stays);
+	}
+
+	/* A replaced item left in the trash is told first; then the failure. */
+	if (task->stranded != 0U) {
+		if (task->stranded == 1U)
+			snprintf(told, sizeof(told), "The replaced item is in the Trash. %s", message);
+		else
+			snprintf(told, sizeof(told), "%u replaced items are in the Trash. %s", task->stranded, message);
+		fm_ui_message(app, told);
+	} else if (message[0] != '\0') {
 		fm_ui_message(app, message);
 	}
 
@@ -1346,6 +1370,7 @@ fm_action_collision(
 	size_t next;
 	int collides;
 	int can_merge;
+	int doubled;
 
 	/* No question about names. */
 	task = app->collision_task;
@@ -1356,6 +1381,13 @@ fm_action_collision(
 	if (answer == FM_COLLISION_MERGE) {
 		can_merge = fm_task_can_merge(task, app->collision_index);
 		if (can_merge == 0)
+			answer = FM_COLLISION_KEEP_BOTH;
+	}
+
+	/* What an earlier item of the operation puts there cannot be replaced (only keep both or skip are offered). */
+	if (answer == FM_COLLISION_REPLACE) {
+		doubled = fm_task_doubled(task, app->collision_index);
+		if (doubled != 0)
 			answer = FM_COLLISION_KEEP_BOTH;
 	}
 
@@ -1375,18 +1407,32 @@ fm_action_collision(
 		return;
 	}
 
-	/* The source asked about, and with "apply to all" every later one whose name is taken. */
+	/*
+	 * The source asked about, and with "apply to all" every later one whose
+	 * name is taken.  Replace stops at one that an earlier item takes the
+	 * place of: that one is asked about by itself.
+	 */
 	task->collisions[app->collision_index] = (unsigned char)answer;
 	next = actions_collision_next(task, app->collision_index + 1U);
 	if (app->collision_all != 0) {
 		for (index = next; index < task->source_count; index++) {
 			collides = fm_task_collides(task, index);
-			if (collides != 0)
-				task->collisions[index] = (unsigned char)answer;
+			if (collides == 0)
+				continue;
+
+			/* One that cannot replace is left to its own question. */
+			doubled = 0;
+			if (answer == FM_COLLISION_REPLACE)
+				doubled = fm_task_doubled(task, index);
+			if (doubled != 0)
+				break;
+
+			/* The same answer for this one. */
+			task->collisions[index] = (unsigned char)answer;
 		}
 
-		/* Nothing is left to ask. */
-		next = task->source_count;
+		/* What is left to ask: the one that stopped it, or nothing. */
+		next = index;
 	}
 
 	/* The next question, or the operation. */

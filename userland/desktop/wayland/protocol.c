@@ -2201,7 +2201,7 @@ kwl_window_send_configure(
 		return error;
 
 	/* Succeeded. */
-	printf("KWL CONFIGURE client=%llu surface=%u serial=%u width=%u height=%u fullscreen=%u\n", (unsigned long long)surface->client->number, surface->id, surface->configure_serial, configure[0], configure[1], surface->fullscreen);
+	printf("KWL CONFIGURE client=%llu surface=%u width=%u height=%u fullscreen=%u\n", (unsigned long long)surface->client->number, surface->id, configure[0], configure[1], surface->fullscreen);
 	return 0;
 }
 

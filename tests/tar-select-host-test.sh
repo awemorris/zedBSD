@@ -196,6 +196,65 @@ for archive in names slash; do
 	done
 done
 
+# A name given more than once is found each time it was given, beside patterns
+# that match the same members, and a name no member has is still reported.
+report "a name twice and a pattern" "0: a c.c " "$(run "$TAR" -t -f all.tar a '[a]' a '*.c' a)"
+report "a directory twice and a name under it" "0: d d/sub d/sub/y d/x " "$(run "$TAR" -t -f all.tar d d/x d)"
+printf 'd\nd/x\nnosuch\n' >list3
+report "-T: only the name that is missing" "2: d d/sub d/sub/y d/x tar: nosuch: Not found in archive|" \
+    "$(run "$TAR" -t -f all.tar -T list3)"
+report "pax -c: names twice and a pattern" "0: b d d/sub d/sub/y d/x e e/z " "$(run "$PAX" -c -f all.tar a a 'c*')"
+report "pax -n: a name twice" "0: a " "$(run "$PAX" -n -f all.tar a a)"
+report "pax -n: a name twice and a file that is there twice" "0: d/x d/x " "$(run "$PAX" -n -f twice.tar d/x d/x)"
+
+# An empty pattern matches nothing.
+report "-t: an empty name" "2: a tar: : Not found in archive|" "$(run "$TAR" -t -f all.tar a '')"
+report "pax -c: an empty name leaves nothing out" "0: a b c.c d d/sub d/sub/y d/x e e/z " \
+    "$(run "$PAX" -c -f all.tar '')"
+
+# The slash is a directory above a name that begins with two of them.  These
+# archives are only listed.
+"$PAX" -w -s ',^a$,//a,' -f dslash.tar a b
+report "the names of dslash.tar" "0: //a b " "$(run "$TAR" -t -f dslash.tar)"
+report "-t: / and //a" "0: //a " "$(run "$TAR" -t -f dslash.tar /)"
+report "-t: //" "0: //a " "$(run "$TAR" -t -f dslash.tar //)"
+report "-t: [/] and //a" "0: //a " "$(run "$TAR" -t -f dslash.tar '[/]')"
+report "-t: the whole //a" "0: //a " "$(run "$TAR" -t -f dslash.tar //a)"
+report "-t: a is not //a" "2: tar: a: Not found in archive|" "$(run "$TAR" -t -f dslash.tar a)"
+report "pax -d: / does not select //a" "1: pax: /: Not found in archive|" "$(run "$PAX" -d -f dslash.tar /)"
+
+# Many names select exactly their members, whatever order they are given in.
+mkdir -p many
+awk 'BEGIN { for (i = 1; i <= 5000; i++) printf "many/f%05d\n", i }' >many.names
+xargs touch <many.names
+"$TAR" -c -f many.tar -T many.names
+LC_ALL=C sort -r many.names >many.reversed
+awk 'NR % 2 == 1' many.names >many.odd
+awk 'NR % 2 == 0' many.names >many.even
+
+# listed EXPECTED PROGRAM ARGUMENT...: PASS when the program succeeds, says
+# nothing on standard error and lists the lines of the file EXPECTED.
+listed() {
+	wanted=$1
+	shift
+	status=0
+	"$@" >out 2>err </dev/null || status=$?
+	LC_ALL=C sort out >out.sorted
+	differs=same
+	cmp -s "$wanted" out.sorted || differs=differs
+	echo "$status $differs $(wc -c <err | tr -d ' ')"
+}
+
+report "many names: -T" "0 same 0" "$(listed many.names "$TAR" -t -f many.tar -T many.reversed)"
+report "many names: every other one" "0 same 0" "$(listed many.even "$TAR" -t -f many.tar -T many.even)"
+report "many names: pax -c" "0 same 0" "$(listed many.odd "$PAX" -c -f many.tar $(cat many.even))"
+report "many names: pax -n" "0 same 0" "$(listed many.names "$PAX" -n -f many.tar $(cat many.reversed))"
+report "many names: pax -d" "0 same 0" "$(listed many.odd "$PAX" -d -f many.tar $(cat many.odd))"
+cp many.even many.missing
+echo nosuch >>many.missing
+report "many names: one that is missing" "2: $(tr '\n' ' ' <many.even)tar: nosuch: Not found in archive|" \
+    "$(run "$TAR" -t -f many.tar -T many.missing)"
+
 echo "----"
 if [ "$FAILED" -eq 0 ]; then
 	echo "RESULT: PASS"
