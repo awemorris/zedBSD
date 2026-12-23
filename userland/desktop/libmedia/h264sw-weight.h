@@ -46,14 +46,22 @@ struct h264sw_weights {
  * The factors of one prediction of one component (8.4.3 outputs): logWD,
  * w0, w1, o0, o1, and whether they apply (weighted 0: the default
  * prediction of 8.4.2.3.1).
+ *
+ * They take 8 bytes, as every prediction's factors are part of a
+ * macroblock's work.  The values of a slice fit: log_wd 0..7; the explicit
+ * weights -128..127 in the syntax and 2^logWD (up to 128) when a flag
+ * leaves them inferred; the implicit weights -64..128 (w1 is 64 - w0); the
+ * offsets -128..127 (the samples are of 8 bits, so they are not scaled).
+ *
+ * Values referenced: ITU-T H.264 (08/2021) 7.4.3.2, 8.4.2.3.
  */
 struct h264sw_weight_factors {
-	int weighted;
-	unsigned log_wd;
-	int w0;
-	int w1;
-	int o0;
-	int o1;
+	uint8_t weighted;
+	uint8_t log_wd;
+	int16_t w0;
+	int16_t w1;
+	int8_t o0;
+	int8_t o1;
 };
 
 /*
