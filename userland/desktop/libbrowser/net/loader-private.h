@@ -494,6 +494,9 @@ struct net_request {
 	/* Whether an image waits for a place behind the other images (net_send; the network thread clears it once urged). */
 	int background;
 	int asked_urge;
+	/* The time on the loader's clock by which it ends (0: none): as asked (under lock), and the network thread's copy (net_request_expire). */
+	uint64_t asked_expiry;
+	uint64_t expiry;
 	/* The urgency its HTTP/2 stream was last given (RFC 9218; the network thread's). */
 	unsigned urgency;
 	unsigned char *body;
@@ -610,7 +613,7 @@ struct net_loader_client {
  * Under lock, the clients' threads and the network thread meet: the
  * requests started and not yet taken by the network thread (incoming),
  * whether a cancel was asked of a running request (cancel_asked) and
- * whether an urge was (urge_asked), the
+ * whether an urge was (urge_asked), whether a time to end by was set (expiry_asked), the
  * clients (clients, the loader's own first; each with its requests ended
  * and not yet taken), whether net_loader_ring was called since the network
  * thread last looked (rung), and whether the network thread is to stop.
@@ -661,6 +664,7 @@ struct net_loader {
 	size_t client_count;
 	int cancel_asked;
 	int urge_asked;
+	int expiry_asked;
 	int rung;
 	int stopping;
 	struct wb_os_waker *control;

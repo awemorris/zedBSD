@@ -109,6 +109,13 @@ struct page_script {
  */
 #define SCRIPT_ORIGIN_MAX 512
 
+/*
+ * How long a request left behind by its page (one kept alive) may still take, in nanoseconds from when it was left, its
+ * later hops with it; and how many of one list may be on their way at once (the oldest past it end at once).
+ */
+#define SCRIPT_KEPT_NS 30000000000ULL
+#define SCRIPT_KEPT_MAX 16U
+
 /* The fewest bytes of a script worth preparing on a parse thread. */
 #define SCRIPT_PREPARE_MIN 16384U
 
@@ -153,6 +160,8 @@ struct script_access {
 	char origin[SCRIPT_ORIGIN_MAX];
 	/* The site for cookies of a frame's document that makes the request ("": the page's). */
 	char site[SCRIPT_ORIGIN_MAX];
+	/* The site for cookies a request kept alive sends once its page is gone ("": none). */
+	char kept_site[SCRIPT_ORIGIN_MAX];
 };
 
 /*
@@ -196,9 +205,12 @@ struct page_fetch_request {
 	/*
 	 * Whether the request goes on when its page or window goes (Fetch's keepalive).  A request left behind has no
 	 * page and no callbacks: it is on the list left of the thread that held the page, sends its next hops
-	 * through client, and takes what it sends from access alone.
+	 * through client (the one its current hop went through), takes what it sends from access alone, and ends by
+	 * expires (wb_os_monotonic_ns).  answered is set once the head of its last response has come.
 	 */
 	int keepalive;
+	int answered;
+	uint64_t expires;
 	struct net_loader_client *client;
 	struct script_left *left;
 	struct page_fetch_request *left_next;
@@ -2141,8 +2153,8 @@ script_access_cookie_send(
 		send->cookie_site = NULL;
 		send->cookie_initiator = NULL;
 		send->cookie_top_level = 0;
-		if (access->site[0] != '\0') {
-			send->cookie_site = access->site;
+		if (access->kept_site[0] != '\0') {
+			send->cookie_site = access->kept_site;
 			send->cookie_initiator = access->origin;
 		}
 		return;
@@ -2175,6 +2187,8 @@ script_access_keep(
 	struct script_access *access)
 {
 	struct wb_buffer origin;
+	struct wb_buffer site;
+	struct net_url url;
 	struct net_send send;
 	int error;
 
@@ -2191,15 +2205,30 @@ script_access_keep(
 			return 0;
 	}
 
-	/* The site for cookies of the page, when no frame's document gave its own (none for a page that is no web page). */
-	if (access->site[0] == '\0') {
-		memset(&send, 0, sizeof(send));
-		page_cookie_send(page, NULL, &send);
-		if (send.cookie_site != NULL && strlen(send.cookie_site) < sizeof(access->site))
-			strcpy(access->site, send.cookie_site);
-		else if (send.cookie_site != NULL)
-			strcpy(access->site, "null");
+	/* The site for cookies of a frame's document that gave its own. */
+	if (access->site[0] != '\0') {
+		strcpy(access->kept_site, access->site);
+		return 1;
 	}
+
+	/* A page that is no web page has none. */
+	memset(&send, 0, sizeof(send));
+	page_cookie_send(page, NULL, &send);
+	if (send.cookie_site == NULL)
+		return 1;
+
+	/* The page's is its location, which may be longer than the copy holds: its origin is of the same site. */
+	memset(&url, 0, sizeof(url));
+	wb_buffer_init(&site);
+	error = net_url_parse(send.cookie_site, strlen(send.cookie_site), NULL, &url);
+	if (error == 0)
+		error = net_url_component(&url, NET_URL_ORIGIN, &site);
+	if (error == 0 && site.length < sizeof(access->kept_site))
+		strcpy(access->kept_site, wb_buffer_string(&site));
+	else
+		strcpy(access->kept_site, "null");
+	wb_buffer_release(&site);
+	net_url_release(&url);
 
 	/* Succeeded: the access stands alone. */
 	return 1;
@@ -3899,8 +3928,17 @@ script_fetch_progress(
 	net_progress_init(&progress);
 	net_request_take_progress(request, &progress);
 
-	/* A request left behind by its page has no one to tell. */
+	/* The head that comes is of the last response. */
+	if (progress.head)
+		entry->answered = 1;
+
+	/* A request left behind waits for that head alone: its body, which may have no end, is not taken. */
 	if (page == NULL) {
+		if (progress.head) {
+			net_request_cancel(request);
+			entry->request = NULL;
+			script_fetch_left_drop(entry);
+		}
 		net_progress_release(&progress);
 		return;
 	}
@@ -3908,7 +3946,7 @@ script_fetch_progress(
 	/* A page put away holds the outcome whole (page_bring_back): what came meanwhile is not handed over, nor anything after it. */
 	if (page->put_away)
 		entry->progress_off = 1;
-	if (entry->progress_off || entry->hop.opaque_redirect) {
+	if (entry->progress_off || entry->hop.opaque_redirect || entry->head == NULL) {
 		net_progress_release(&progress);
 		return;
 	}
@@ -4102,11 +4140,14 @@ script_fetch_go(
 	int preflight;
 	int error;
 
-	/* A request left behind by its page goes through the client it had when it was left. */
+	/* A request left behind sends no hop past its time. */
+	if (entry->page == NULL && wb_os_monotonic_ns() >= entry->expires)
+		return ETIMEDOUT;
+
+	/* A request left behind by its page goes through the client of its hop before. */
 	if (entry->page != NULL)
-		client = page_client(entry->page);
-	else
-		client = entry->client;
+		entry->client = page_client(entry->page);
+	client = entry->client;
 
 	wb_buffer_init(&lines);
 	wb_buffer_init(&names);
@@ -4121,7 +4162,13 @@ script_fetch_go(
 			    script_preflight_arrived, entry, &entry->request);
 	} else if (error == 0) {
 		error = net_loader_client_send_progress(client, entry->hop.location, NET_FETCH_SCRIPT_API, &send,
-		    script_fetch_arrived, entry->head != NULL ? script_fetch_progress : NULL, entry, &entry->request);
+		    script_fetch_arrived, entry->head != NULL || entry->keepalive ? script_fetch_progress : NULL, entry, &entry->request);
+	}
+
+	/* A hop of a request left behind ends by its time, and nothing waits for it. */
+	if (error == 0 && entry->page == NULL) {
+		net_request_expire(entry->request, entry->expires);
+		net_request_uncount(entry->request);
 	}
 	wb_buffer_release(&asked);
 	wb_buffer_release(&names);
@@ -4154,10 +4201,11 @@ static void
 script_fetch_leave(
 	struct page_fetch_request *entry)
 {
-	/* One kept alive and still on its way goes on (one held has ended). */
+	/* One kept alive whose response has not come goes on (one held has ended). */
 	script_fetch_unlink(entry);
 	if (entry->keepalive &&
 	    entry->request != NULL &&
+	    !entry->answered &&
 	    entry->page->left != NULL) {
 		script_fetch_detach(entry);
 		return;
@@ -4173,8 +4221,11 @@ static void
 script_fetch_detach(
 	struct page_fetch_request *entry)
 {
-	/* The next hops go through the client the calling thread uses now. */
-	entry->client = page_client(entry->page);
+	struct page_fetch_request *other;
+	uint64_t now;
+	size_t count;
+
+	/* The list of the thread that held the page. */
 	entry->left = entry->page->left;
 
 	/* The callbacks belong to the page's windows, which go. */
@@ -4185,9 +4236,25 @@ script_fetch_detach(
 	entry->sent = NULL;
 	entry->page = NULL;
 
+	/* It has so long from here, and nothing waits for its end (settling the next page does not). */
+	now = wb_os_monotonic_ns();
+	entry->expires = now + SCRIPT_KEPT_NS;
+	net_request_expire(entry->request, entry->expires);
+	net_request_uncount(entry->request);
+
 	/* On the list until it ends. */
 	entry->left_next = entry->left->first;
 	entry->left->first = entry;
+
+	/* Past so many, the ones left longest ago end now (their callbacks take them off the list). */
+	count = 0;
+	for (other = entry->left->first; other != NULL; other = other->left_next) {
+		count++;
+		if (count <= SCRIPT_KEPT_MAX)
+			continue;
+		other->expires = now;
+		net_request_expire(other->request, now);
+	}
 }
 
 /* Takes a request that ended off the list of the ones left behind, and frees it. */
