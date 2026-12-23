@@ -5986,7 +5986,11 @@ prelude_script_animation(
 	window = bind_window_of(realm);
 	if (node->document != NULL && node->document->view != NULL)
 		window = node->document->view;
-	if (window->host.script_animation == NULL || window->detached)
+
+	/* One set in the page's document is ended in the page wherever its element went since (a frame's window keeps none). */
+	if (count < 12U && window->host.script_animation == NULL)
+		window = prelude_top_window(realm, window);
+	if (window == NULL || window->host.script_animation == NULL || window->detached)
 		return 0;
 	status = vm_to_uint32(realm, args[1], &id);
 	if (status != 0)

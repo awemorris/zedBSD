@@ -4089,6 +4089,7 @@ page_transition_report(
 	const struct css_style *taken;
 	const struct css_style *base;
 	struct page_transition_bases one;
+	double shorten;
 	unsigned char animated[CSS_STYLE_HELD_BYTES];
 	unsigned char declared[CSS_STYLE_HELD_BYTES];
 	size_t index;
@@ -4240,7 +4241,11 @@ page_transition_report(
 			record->born = pass->number;
 		if ((!changed && !started) || record->born == pass->number)
 			continue;
-		status = bind_transition_start(pass->page->window, element, entry->name, entry->property, entry->delay, entry->duration);
+
+		/* One that goes back takes a part of the time, and of a delay that begins it part of the way. */
+		shorten = css_motions_channel_shorten(pass->page->motions, element, entry->motion);
+		status = bind_transition_start(pass->page->window, element, entry->name, entry->property,
+		    entry->delay < 0.0 ? entry->delay * shorten : entry->delay, entry->duration * shorten);
 		if (status != 0)
 			break;
 	}
