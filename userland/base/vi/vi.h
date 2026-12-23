@@ -490,14 +490,9 @@ struct vi_key_queue {
 
 /*
  * A regular expression of ex, compiled from the text typed.
- *
- * leading_word is set when the expression starts with a word-boundary
- * assertion, which a match found in the middle of a line must be checked
- * against the real previous character.
  */
 struct ex_regex {
 	regex_t compiled;
-	int leading_word;
 };
 
 /*
