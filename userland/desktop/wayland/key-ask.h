@@ -1,0 +1,112 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * What the parts of the compositor's security key requests share: the record
+ * of a request and the calls between the request objects
+ * (key-ask-request.c), their progress with the engine (key-ask.c) and the
+ * dialog (key-ask-view.c).  Only those files include this header; the rest
+ * of the compositor calls the functions kwl.h declares.  Everything here
+ * runs on the event loop's thread.
+ */
+
+#ifndef KWL_KEY_ASK_H
+#define KWL_KEY_ASK_H
+
+#include "kwl.h"
+
+#include "userland/desktop/wayland/backend/keiland-backend-security-key.h"
+#include "userland/desktop/wayland/key-client-data.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* The base browser's program: every other program's dialog warns that it is not the web browser. */
+#define KWL_KEY_ASK_BROWSER	"/usr/bin/browser"
+
+/* Where a request is. */
+enum key_ask_stage {
+	/* Made and described by its client, not started. */
+	KEY_ASK_DESCRIBED,
+	/* Started: waits for its window to be in front. */
+	KEY_ASK_FRONT,
+	/* The engine looks at the relying party; nothing shows yet. */
+	KEY_ASK_CHECKING,
+	/* The dialog shows. */
+	KEY_ASK_SHOWN,
+	/* done or failed was sent, or nobody is left to tell. */
+	KEY_ASK_ENDED
+};
+
+/*
+ * One kl_security_key_request_v1 object's request, kept from the object's
+ * making to its going.  It owns every copy it holds.
+ */
+struct key_ask_request {
+	struct key_ask_request *next;
+	struct kwl_server *server;
+	struct kwl_object *object;
+
+	/* The window it is for; NULL with surface_gone set once it went. */
+	struct kwl_object *surface;
+	unsigned surface_gone;
+
+	unsigned operation;
+	enum key_ask_stage stage;
+
+	/* A copy could not be made: the start fails. */
+	unsigned no_memory;
+
+	/* What the client told; client_data holds what was read of it, client_data_bad that it was not client data. */
+	char *rp_id;
+	unsigned client_data_given;
+	unsigned client_data_bad;
+	struct kwl_key_client_data client_data;
+	uint8_t client_data_hash[32];
+	char *appid;
+	uint8_t user_id[64];
+	size_t user_id_size;
+	char *user_name;
+	char *user_display_name;
+
+	/* The options, as the wire numbers them (user verification preferred until set). */
+	unsigned user_verification;
+	unsigned resident_key;
+	unsigned attachment;
+	unsigned attestation;
+	uint32_t timeout_ms;
+
+	int32_t algorithms[32];
+	unsigned algorithm_count;
+
+	/* The credentials named; each id is its own allocation. */
+	struct kl_backend_security_key_credential *credentials;
+	size_t credential_count;
+
+	/* The end of the request's whole time, and of the wait of FRONT or CHECKING (kwl_milliseconds' clock). */
+	uint64_t due_ms;
+	uint64_t wait_ms;
+
+	/* The engine's operation of CHECKING and SHOWN; NULL when there is none. */
+	struct kl_backend_security_key *operation_engine;
+};
+
+/* The records of the request objects (key-ask.c). */
+void kwl_key_ask_add(struct key_ask_request *request);
+struct key_ask_request *kwl_key_ask_find(const struct kwl_object *object);
+unsigned kwl_key_ask_count(const struct kwl_client *client);
+
+/* Starts a described request (key-ask.c). */
+void kwl_key_ask_start(struct key_ask_request *request);
+
+/* The request's events and its copies (key-ask-request.c); each answer ends it. */
+void kwl_key_ask_emit_failed(struct key_ask_request *request, uint32_t reason);
+void kwl_key_ask_emit_asking(struct key_ask_request *request);
+void kwl_key_ask_emit_result(struct key_ask_request *request, const struct kl_backend_security_key_result *result);
+void kwl_key_ask_free(struct key_ask_request *request);
+
+#endif

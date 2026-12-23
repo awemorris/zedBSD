@@ -156,6 +156,10 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/bluetooth-ask.c \
 	userland/desktop/wayland/admin-ask.c \
 	userland/desktop/wayland/system-dialog.c \
+	userland/desktop/wayland/key-client-data.c \
+	userland/desktop/wayland/key-ask.c \
+	userland/desktop/wayland/key-ask-request.c \
+	userland/desktop/wayland/key-ask-rules.c \
 	userland/desktop/wayland/bluetooth-bar.c \
 	userland/desktop/wayland/status-panel.c \
 	userland/desktop/wayland/power-menu.c \

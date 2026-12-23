@@ -376,6 +376,9 @@ enum kwl_kind {
 	/* zxdg_output_manager_v1 and a wl_output's zxdg_output_v1, the output's logical place and size (protocol.c). */
 	KWL_XDG_OUTPUT_MANAGER,
 	KWL_XDG_OUTPUT,
+	/* kl_security_key_manager_v1 and its requests (key-ask-request.c, key-ask.c). */
+	KWL_SECURITY_KEY_MANAGER,
+	KWL_SECURITY_KEY_REQUEST,
 };
 
 /*
@@ -3186,6 +3189,12 @@ int kwl_admin_ask_key(struct kwl_server *server, uint32_t key, uint32_t state);
 int kwl_admin_ask_motion(struct kwl_server *server);
 int kwl_admin_ask_holds(struct kwl_server *server);
 void kwl_admin_ask_power(struct kwl_server *server);
+
+/* The security keys: the request objects, their progress and their dialog (key-ask-request.c, key-ask.c). */
+int kwl_key_ask_bind(struct kwl_object *object);
+int kwl_key_ask_object_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
+int kwl_key_ask_available(struct kwl_server *server);
+void kwl_key_ask_gone(struct kwl_object *object);
 
 /* The system dialogs, which take every input: whether one shows, and whether it holds the input (system-dialog.c). */
 int kwl_system_dialog_showing(void);

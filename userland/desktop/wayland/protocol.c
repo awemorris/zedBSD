@@ -419,6 +419,11 @@ kwl_dispatch(
 		/* The sound's playback streams (audio-stream.c, WS191). */
 		error = kwl_audio_request(object, opcode, bytes, size);
 		break;
+	case KWL_SECURITY_KEY_MANAGER:
+	case KWL_SECURITY_KEY_REQUEST:
+		/* The security keys' manager and requests (key-ask-request.c). */
+		error = kwl_key_ask_object_request(object, opcode, bytes, size);
+		break;
 	case KWL_SYSTEM_MONITOR:
 		/* Keiland's system extension: the monitor (sysmon.c, WS134 p012). */
 		error = kwl_sysmon_request(object, opcode, bytes, size);
@@ -1156,6 +1161,13 @@ bind_global(
 		/* KDE's server decoration manager tells the default mode at once: the compositor's. */
 		if (object->kind == KWL_KDE_DECORATION_MANAGER) {
 			error = kwl_decoration_kde_bind(object);
+			if (error != 0)
+				return error;
+		}
+
+		/* A security key manager learns what the keys can do here (key-ask-request.c). */
+		if (object->kind == KWL_SECURITY_KEY_MANAGER) {
+			error = kwl_key_ask_bind(object);
 			if (error != 0)
 				return error;
 		}
