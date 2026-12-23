@@ -2581,10 +2581,11 @@ shadow_append_dimension(
 }
 
 /*
- * Writes a text-shadow list in the canonical form its specified value serializes to: each shadow's color (as written)
- * first, then its lengths, a bare zero as 0px and a dimension's number written shortest (a math function as written).
- * A value it does not know (none, a CSS-wide keyword, var(), anything but a color and two or three lengths in a
- * shadow) is not handled, and the caller keeps it as written.
+ * Writes a text-shadow or box-shadow list in the canonical form its specified value serializes to: each shadow's
+ * color (as written) first, then its lengths, a bare zero as 0px and a dimension's number written shortest (a math
+ * function as written), and a box shadow's inset last.  A value it does not know (none, a CSS-wide keyword, var(),
+ * anything but a color, two or three lengths (four in a box shadow) and one inset at most in a shadow) is not
+ * handled, and the caller keeps it as written.
  */
 int
 css_shadow_canonical(
@@ -2604,15 +2605,20 @@ css_shadow_canonical(
 	size_t index;
 	size_t used;
 	int colors;
+	int insets;
 	int length_count;
+	int length_max;
 	int is_length;
+	int box;
 	int first;
 	int known;
 	int error;
 
 	*handled = 0;
-	if (!vm_string_equal_ascii(name, "text-shadow"))
+	box = vm_string_equal_ascii(name, "box-shadow");
+	if (!box && !vm_string_equal_ascii(name, "text-shadow"))
 		return 0;
+	length_max = box ? 4 : 3;
 
 	/* The value's tokens. */
 	wb_units_init(&units);
@@ -2632,6 +2638,7 @@ css_shadow_canonical(
 	index = 0;
 	while (known && error == 0 && index <= count) {
 		colors = 0;
+		insets = 0;
 		length_count = 0;
 		color_first = NULL;
 		color_last = NULL;
@@ -2640,6 +2647,12 @@ css_shadow_canonical(
 			token = &tokens[index];
 			used = 1;
 			if (token->type == CSS_TOKEN_WHITESPACE) {
+				index++;
+				continue;
+			}
+			/* A box shadow's inset, which goes last. */
+			if (box && token->type == CSS_TOKEN_IDENT && css_ident_equal(token, "inset")) {
+				insets++;
 				index++;
 				continue;
 			}
@@ -2683,8 +2696,8 @@ css_shadow_canonical(
 		if (error != 0 || !known)
 			break;
 
-		/* A shadow of a color at most and two or three lengths, the color first. */
-		if (colors > 1 || length_count < 2 || length_count > 3) {
+		/* A shadow of a color at most, two lengths or more and an inset at most: the color first, the inset last. */
+		if (colors > 1 || insets > 1 || length_count < 2 || length_count > length_max) {
 			known = 0;
 			break;
 		}
@@ -2698,6 +2711,8 @@ css_shadow_canonical(
 		}
 		if (error == 0)
 			error = wb_units_append(out, lengths.data, lengths.length);
+		if (error == 0 && insets != 0)
+			error = filter_append(out, " inset", 6U);
 
 		/* Past the comma. */
 		index++;
