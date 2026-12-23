@@ -352,3 +352,43 @@ css_color_hue_index(
 		return 2;
 	return -1;
 }
+
+/* Packs a color to 8-bit sRGB (0xAARRGGBB), each channel clipped to the gamut. */
+uint32_t
+css_color_pack(
+	const struct css_color *color)
+{
+	uint32_t packed;
+	double value;
+	int index;
+
+	if (color->current)
+		return CSS_CURRENT_COLOR;
+	packed = 0;
+	for (index = 0; index < 4; index++) {
+		value = index < 3 ? color->c[index] : color->alpha;
+		if (!isfinite(value) || value < 0.0)
+			value = 0.0;
+		if (value > 1.0)
+			value = 1.0;
+		packed |= (uint32_t)(value * 255.0 + 0.5) << (index < 3 ? 16 - 8 * index : 24);
+	}
+	return packed;
+}
+
+/* Unpacks 8-bit sRGB (0xAARRGGBB) to a color; CSS_CURRENT_COLOR is currentcolor. */
+void
+css_color_unpack(
+	uint32_t packed,
+	struct css_color *color)
+{
+	memset(color, 0, sizeof(*color));
+	if (packed == CSS_CURRENT_COLOR) {
+		color->current = 1;
+		return;
+	}
+	color->c[0] = ((packed >> 16) & 0xffU) / 255.0;
+	color->c[1] = ((packed >> 8) & 0xffU) / 255.0;
+	color->c[2] = (packed & 0xffU) / 255.0;
+	color->alpha = ((packed >> 24) & 0xffU) / 255.0;
+}

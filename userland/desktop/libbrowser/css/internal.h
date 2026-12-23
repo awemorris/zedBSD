@@ -1280,6 +1280,21 @@ void css_color_to_srgb(int space, double c[3]);
 /* Returns which component of a space is its hue (0 or 2), or -1 when it has none. */
 int css_color_hue_index(int space);
 
+/*
+ * A color before it is packed: its channels in encoded sRGB, not clipped to
+ * the gamut (a color of a wider space keeps its place outside it), its alpha
+ * from 0 to 1, and whether it is currentcolor (whose channels mean nothing).
+ */
+struct css_color {
+	double c[3];
+	double alpha;
+	int current;
+};
+
+/* Packs a color to 8-bit sRGB (0xAARRGGBB, each channel clipped to the gamut) and unpacks it; CSS_CURRENT_COLOR is currentcolor. */
+uint32_t css_color_pack(const struct css_color *color);
+void css_color_unpack(uint32_t packed, struct css_color *color);
+
 int css_gradient_function(const struct css_token *token);
 int css_gradient_parse(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_gradient **gradient);
 int css_parse_value_as(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
