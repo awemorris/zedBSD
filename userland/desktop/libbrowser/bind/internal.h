@@ -1350,6 +1350,7 @@ int bind_style_install(struct bind_window *window);
 int bind_get_computed_style(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_computed_element(vm_value value, struct dom_element **element);
 int bind_computed_value(struct vm_realm *realm, struct dom_element *element, const struct vm_string *name, vm_value *result);
+int bind_check_visibility(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_computed_held(struct vm_realm *realm, vm_value declaration, const char *name, int *held);
 void bind_computed_exact(int exact);
 int bind_computed_animation_elapsed(struct vm_realm *realm, vm_value declaration, int index, double *elapsed);
