@@ -95,7 +95,7 @@ static int gradient_center(struct css_parse *parse, const struct gradient_word *
 static int gradient_radial(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_gradient *made);
 static int gradient_conic(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_gradient *made);
 static int gradient_math(const struct css_token *token);
-static int gradient_declared(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_value **declared);
+static int gradient_declared(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value **declared);
 static float gradient_resolve(const struct css_gradient *gradient, const struct css_length *length, float whole);
 static int gradient_position(struct css_parse *parse, const struct css_token *tokens, size_t count, int kind, struct css_gradient_stop *stop);
 static int gradient_entry(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_gradient *made);
@@ -221,6 +221,8 @@ css_gradient_parse(
 				if (!made->legacy)
 					error = gradient_geometry(parse, tokens + start, span, made);
 			}
+			if (error == ENOMEM)
+				return error;
 			if (error == 0) {
 				start = index + 1U;
 				continue;
@@ -602,7 +604,11 @@ gradient_word_angle(
 	/* One token. */
 	if (word->count == 1U) {
 		error = gradient_angle_or_zero(word->tokens, degrees);
-		return error;
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the degrees the token says. */
+		return 0;
 	}
 
 	/* Otherwise a math function. */
@@ -610,7 +616,11 @@ gradient_word_angle(
 	if (!math)
 		return EINVAL;
 	error = css_parse_angle_component(word->tokens, word->count, degrees, NULL);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the degrees of the math function. */
+	return 0;
 }
 
 /* Reads a side keyword. */
@@ -800,6 +810,7 @@ gradient_legacy_shape(
 	size_t index;
 	int shape;
 	int sized;
+	int negative;
 	int error;
 
 	/* One or two words. */
@@ -816,12 +827,15 @@ gradient_legacy_shape(
 		if (error == 0)
 			error = gradient_length(parse, &words[1], &radii[1]);
 	}
+	if (error == ENOMEM)
+		return error;
 	if (error == 0) {
 		/* Neither radius is negative (a calculation's is held at zero when it is computed). */
 		for (index = 0; index < 2U; index++) {
 			if (radii[index].percent < 0.0f || radii[index].pixels < 0.0f || radii[index].ems < 0.0f)
 				return EINVAL;
-			if (gradient_negative(&words[index]))
+			negative = gradient_negative(&words[index]);
+			if (negative)
 				return EINVAL;
 		}
 		made->circle = 0;
@@ -896,6 +910,8 @@ gradient_legacy_radial(
 		error = gradient_words(tokens, count, words, &found);
 		if (error == 0 && (found == 1U || found == 2U)) {
 			error = gradient_center(parse, words, found, place);
+			if (error == ENOMEM)
+				return error;
 			if (error == 0) {
 				made->at[0] = place[0];
 				made->at[1] = place[1];
@@ -969,7 +985,6 @@ gradient_length(
 	struct css_gradient_length *length)
 {
 	const struct css_token *token;
-	struct css_value value;
 	struct css_value *declared;
 	struct css_calc *calc;
 	int math;
@@ -1004,12 +1019,12 @@ gradient_length(
 	}
 
 	/* Another unit or a math function. */
-	error = css_parse_length_component(parse, token, word->count, &value);
+	error = gradient_declared(parse, token, word->count, &declared);
 	if (error != 0)
 		return error;
 
 	/* A dimension of another unit is a sum of one term, so that every declared length is a calculation. */
-	if (value.unit != CSS_DUNIT_CALC) {
+	if (declared->unit != CSS_DUNIT_CALC) {
 		calc = wb_arena_alloc(parse->arena, sizeof(*calc));
 		if (calc == NULL)
 			return ENOMEM;
@@ -1019,16 +1034,10 @@ gradient_length(
 		error = css_calc_unit(token, &calc->sums[0]);
 		if (error != 0)
 			return error;
-		value.number = 0;
-		value.unit = CSS_DUNIT_CALC;
-		value.calc = calc;
+		declared->number = 0;
+		declared->unit = CSS_DUNIT_CALC;
+		declared->calc = calc;
 	}
-
-	/* A copy that lives as long as the gradient. */
-	declared = wb_arena_alloc(parse->arena, sizeof(*declared));
-	if (declared == NULL)
-		return ENOMEM;
-	*declared = value;
 
 	/* Succeeded: a length to compute. */
 	length->kept = 1;
@@ -1157,7 +1166,11 @@ gradient_offset(
 	memset(place, 0, sizeof(*place));
 	if (length->kept != 0) {
 		error = gradient_from_end(parse, length->held.declared, place);
-		return error;
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the calculation from the start. */
+		return 0;
 	}
 	place->percent = 100.0f - length->percent;
 	place->pixels = -length->pixels;
@@ -1275,7 +1288,11 @@ gradient_center(
 		if (keyword_a == 'c')
 			return 0;
 		error = gradient_length(parse, &words[0], &at[0]);
-		return error;
+		if (error != 0)
+			return error;
+
+		/* Succeeded: a length alone is the horizontal coordinate. */
+		return 0;
 	}
 
 	/* Two words: two keywords in either order, or the horizontal word and then the vertical one. */
@@ -1346,14 +1363,22 @@ gradient_center(
 		if (error != 0)
 			return error;
 		error = gradient_offset(parse, keyword_b, &length_b, &at[1]);
-		return error;
+		if (error != 0)
+			return error;
+
+		/* Succeeded: both offsets are placed. */
+		return 0;
 	}
 	if ((keyword_a == 't' || keyword_a == 'b') && (keyword_b == 'l' || keyword_b == 'r')) {
 		error = gradient_offset(parse, keyword_b, &length_b, &at[0]);
 		if (error != 0)
 			return error;
 		error = gradient_offset(parse, keyword_a, &length_a, &at[1]);
-		return error;
+		if (error != 0)
+			return error;
+
+		/* Succeeded: both offsets are placed. */
+		return 0;
 	}
 	return EINVAL;
 }
@@ -1381,6 +1406,8 @@ gradient_radial(
 	unsigned extent_count;
 	unsigned length_count;
 	int shape;
+	int negative;
+	int percentage;
 	int error;
 
 	/* The words of the argument. */
@@ -1433,7 +1460,8 @@ gradient_radial(
 		error = gradient_length(parse, &words[index], &lengths[length_count]);
 		if (error != 0)
 			return error;
-		if (gradient_negative(&words[index]))
+		negative = gradient_negative(&words[index]);
+		if (negative)
 			return EINVAL;
 		radius = &words[index];
 		length_count++;
@@ -1461,8 +1489,13 @@ gradient_radial(
 	}
 
 	/* A circle's radius is a length: a calculation with a percentage in it is none. */
-	if (shape == 1 && length_count == 1U && lengths[0].kept != 0 && gradient_percentage(radius))
-		return EINVAL;
+	if (shape == 1 &&
+	    length_count == 1U &&
+	    lengths[0].kept != 0) {
+		percentage = gradient_percentage(radius);
+		if (percentage)
+			return EINVAL;
+	}
 
 	/* The center after "at": a position and nothing more. */
 	memset(place, 0, sizeof(place));
@@ -1583,7 +1616,7 @@ gradient_declared(
 	struct css_parse *parse,
 	const struct css_token *tokens,
 	size_t count,
-	const struct css_value **declared)
+	struct css_value **declared)
 {
 	struct css_value value;
 	struct css_value *made;
@@ -1650,6 +1683,7 @@ gradient_position(
 	struct css_gradient_stop *stop)
 {
 	const struct css_token *token;
+	struct css_value *declared;
 	float degrees;
 	int math;
 	int percent;
@@ -1707,16 +1741,19 @@ gradient_position(
 			stop->unit = CSS_GRADIENT_AT_EM;
 			return 0;
 		}
-	} else if (!gradient_math(token)) {
-		return EINVAL;
+	} else {
+		math = gradient_math(token);
+		if (!math)
+			return EINVAL;
 	}
 
 	/* Another unit or a math function: the cascade computes it. */
-	error = gradient_declared(parse, tokens, count, &stop->held.declared);
+	error = gradient_declared(parse, tokens, count, &declared);
 	if (error != 0)
 		return error;
 
 	/* Succeeded: a length to compute. */
+	stop->held.declared = declared;
 	stop->unit = CSS_GRADIENT_AT_LENGTH;
 	return 0;
 }
