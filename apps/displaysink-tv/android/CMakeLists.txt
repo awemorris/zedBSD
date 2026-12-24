@@ -102,9 +102,7 @@ set(DISPSINK_SHARE
 	"licenses/zedBSD-LICENSE.txt=${DISPSINK_ROOT}/LICENSE"
 	"licenses/Mahora-LICENSE.txt=${DISPSINK_ROOT}/userland/desktop/fonts/mahora/LICENSE.txt"
 	"licenses/DroidSansFallback-LICENSE.txt=${DISPSINK_ROOT}/userland/desktop/fonts/droid-sans-fallback/LICENSE.txt"
-	"licenses/BearSSL-LICENSE.txt=${DISPSINK_ROOT}/userland/base/libcrypto/BearSSL-LICENSE"
-	"licenses/FreeType-FTL.txt=${DISPSINK_ROOT}/userland/desktop/libtruetype/FTL.TXT"
-	"licenses/FreeType-NOTICE.txt=${DISPSINK_ROOT}/userland/desktop/libtruetype/FreeType-NOTICE")
+	"licenses/BearSSL-LICENSE.txt=${DISPSINK_ROOT}/userland/base/libcrypto/BearSSL-LICENSE")
 set(DISPSINK_ASSETS_DIR ${CMAKE_BINARY_DIR}/assets)
 set(DISPSINK_SHARE_SOURCES "")
 # The arm64 code of the H.264 decoder includes the NDK clang's <arm_neon.h>, whose permission notice goes with it.
