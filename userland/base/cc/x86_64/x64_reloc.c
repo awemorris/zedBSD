@@ -479,6 +479,10 @@ x64_gotpcrelx_relaxable(
 	if (pic != 0 && absolute != 0)
 		return 0;
 
+	/* A linker script can put a name it assigns, or an absolute value, out of reach of a lea. */
+	if (ctx->script != NULL && (site->symbol->script_defined != 0 || absolute != 0))
+		return 0;
+
 	/* The two bytes before the field are the opcode and the ModRM byte of the load. */
 	inside = x64_field_in_section(ctx, site, 2, 4);
 	if (inside == 0)

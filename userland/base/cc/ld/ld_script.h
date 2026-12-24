@@ -32,6 +32,8 @@
 #include "lib/zc.h"
 #include "lib/zc_target.h"
 
+struct lk_ctx;
+struct lk_input_section;
 struct lk_output_section;
 struct lk_script_output;
 
@@ -139,6 +141,7 @@ struct lk_statement {
 	const char *name;
 	int provide;			/* PROVIDE or PROVIDE_HIDDEN */
 	int hidden;			/* HIDDEN or PROVIDE_HIDDEN */
+	int inactive;			/* ASSIGN: a PROVIDE that lost, which the layout does not evaluate */
 	struct lk_expr *value;		/* ASSIGN: the whole right side, "x op= y" as "x op y"; ASSERT: the condition */
 	const char *message;		/* ASSERT */
 
@@ -220,5 +223,26 @@ struct lk_script *lk_script_load(struct zc_arena *arena, const char *path, const
  * Releases the arrays of a script (not NULL); the arena still holds the rest.
  */
 void lk_script_free(struct lk_script *script);
+
+/*
+ * Makes the symbols the script assigns, before the common symbols are
+ * placed.  A plain assignment wins over the inputs' definitions; PROVIDE
+ * makes its name only when it is referenced and nothing defines it, and is
+ * marked inactive otherwise.  Returns 0.
+ */
+int lk_script_define_symbols(struct lk_ctx *ctx);
+
+/*
+ * Puts every input section into the output section the script names for it,
+ * or into an orphan section of the same name, and makes the output sections
+ * in the order the layout gives them.  Returns 0, or -1 after diagnostics.
+ */
+int lk_script_assign_sections(struct lk_ctx *ctx);
+
+/*
+ * After the scan: gives the script's global offset table its size, or takes
+ * it out when nothing needs it.  Returns 0, or -1 after a diagnostic.
+ */
+int lk_script_settle_got(struct lk_ctx *ctx);
 
 #endif

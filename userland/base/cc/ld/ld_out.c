@@ -503,7 +503,7 @@ put_headers(
 		phdr.flags = segment->flags;
 		phdr.offset = segment->offset;
 		phdr.vaddr = segment->vaddr;
-		phdr.paddr = segment->vaddr;
+		phdr.paddr = segment->paddr;
 		phdr.filesz = segment->file_size;
 		phdr.memsz = segment->memory_size;
 		phdr.align = segment->align;

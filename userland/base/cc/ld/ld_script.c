@@ -479,10 +479,10 @@ lk_script_free(
 	size_t index;
 	size_t item;
 
-	/* Each output section holds the arrays of its descriptions. */
+	/* Each output section, the orphans the layout added among them, holds the arrays of its descriptions. */
 	for (index = 0; index < script->statements.count; index++) {
 		statement = *(struct lk_statement **)zc_vec_at(&script->statements, index);
-		if (statement->kind != LK_STATEMENT_OUTPUT)
+		if (statement->kind != LK_STATEMENT_OUTPUT && statement->kind != LK_STATEMENT_ORPHAN)
 			continue;
 
 		/* The descriptions of the output section. */
