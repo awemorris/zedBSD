@@ -918,6 +918,7 @@ client_step(
 	int suspended;
 	int evict;
 	int drop;
+	int wanted;
 	int error;
 
 	/* What the page's side asks. */
@@ -972,7 +973,8 @@ client_step(
 
 	/* A helper, when one is wanted. */
 	if (client->child == NULL) {
-		if (client_wants_child(client, visible, suspended))
+		wanted = client_wants_child(client, visible, suspended);
+		if (wanted)
 			client_start(client);
 	}
 
@@ -1042,6 +1044,7 @@ client_settle(
 	uint32_t page;
 	int answered;
 	int failed;
+	int marked;
 
 	/* Each asked request, kept or answered. */
 	wb_mutex_lock(&client->lock);
@@ -1057,9 +1060,8 @@ client_settle(
 		if (!failed && client->opened) {
 			if (request->kind == PDFP_TILE) {
 				page = request->answer.tile.page;
-				if (page >= client->page_count)
-					failed = 1;
-				else if (client_page_failed(client, page))
+				marked = client_page_failed(client, page);
+				if (page >= client->page_count || marked)
 					failed = 1;
 			} else if (request->answer.first >= client->page_count) {
 				failed = 1;
