@@ -5761,7 +5761,7 @@ test_frame_limit_targets_end_to_end(void)
 		const char *target;
 		const char *lowered;
 	} cases[] = {
-		{ "x86_64", "/^\\tsubq\\t\\$/ { sub(/.*\\$/, \"\"); sub(/,.*/, \"\"); print $0 + 8; exit }" },
+		{ "x86_64", "/^\\tpushq\\t%/ { n += 8 } /^\\tsubq\\t\\$/ { sub(/.*\\$/, \"\"); sub(/,.*/, \"\"); print $0 + n; exit }" },
 		{ "i386", "/^\\tsubl\\t\\$/ { sub(/.*\\$/, \"\"); sub(/,.*/, \"\"); print $0 + 4; exit }" },
 		{ "arm64", "/^\\tsub\\tsp, sp, #/ { sub(/.*#/, \"\"); print; exit } /^\\tmovz\\tx15, #/ { sub(/.*#/, \"\"); v = $0 } /^\\tsub\\tsp, sp, x15/ { print v; exit }" },
 		{ "riscv64", "/^\\taddi\\tsp, sp, -/ { sub(/.*-/, \"\"); n += $0 } /^\\tlui\\tt4, / { u = $NF } /^\\taddiw\\tt4, t4, / { l = $NF } /^\\tsub\\tsp, sp, t4/ { n += u * 4096 + l } /^\\.L[0-9]*\\.1:/ { exit } END { print n }" },
