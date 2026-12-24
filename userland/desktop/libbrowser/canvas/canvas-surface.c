@@ -446,6 +446,32 @@ canvas_touch(
 	return 0;
 }
 
+/*
+ * Gets a surface ready for a drawing operation over the rectangle
+ * left..right, top..bottom, as canvas_touch does.  The drawing then goes out
+ * through canvas-emit.c.
+ */
+int
+canvas_begin(
+	struct canvas_surface *surface,
+	int left,
+	int top,
+	int right,
+	int bottom,
+	int whole,
+	int *note)
+{
+	int error;
+
+	/* Into pixels of the canvas's own. */
+	error = canvas_touch(surface, left, top, right, bottom, whole, note);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the drawing may go out. */
+	return 0;
+}
+
 /* Points the drawing's output at the whole of the bitmap, whose pixels are the canvas's own. */
 static void
 canvas_output_bitmap(

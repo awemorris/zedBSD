@@ -339,6 +339,20 @@ enum canvas_operation {
 	CANVAS_OPERATION_CLEAR
 };
 
+/*
+ * A drawing that goes into a picture of its own while the surface keeps a
+ * record (canvas-emit.c): the picture, its place on the canvas, and the
+ * output to give back.
+ */
+struct canvas_layer {
+	struct img_bitmap picture;
+	struct canvas_output saved;
+	int left;
+	int top;
+	/* Set while the drawing goes into the picture. */
+	int active;
+};
+
 /* Gives the color a pixel of a shape is painted with (0xAARRGGBB; none for an alpha of 0): the pixel's column and row. */
 typedef uint32_t (*canvas_shader)(void *context, int x, int y);
 
@@ -369,6 +383,7 @@ void canvas_spares_close(struct canvas_spares *spares);
 void canvas_spares_join(struct canvas_surface *surface, struct canvas_spares *spares);
 void canvas_spares_sweep(struct canvas_spares *spares, double now);
 int canvas_touch(struct canvas_surface *surface, int left, int top, int right, int bottom, int whole, int *note);
+int canvas_begin(struct canvas_surface *surface, int left, int top, int right, int bottom, int whole, int *note);
 void canvas_clip_release(struct canvas_clip *clip);
 struct canvas_filter *canvas_filter_create(const struct css_filter *functions, int count, const uint16_t *text, size_t text_length);
 void canvas_filter_retain(struct canvas_filter *filter);
@@ -388,6 +403,18 @@ uint32_t canvas_clear_pixel(uint32_t destination, unsigned coverage);
 uint32_t canvas_fade(uint32_t color, double alpha);
 int canvas_is_axis_aligned(const struct canvas_state *state);
 void canvas_composite_coverage(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, canvas_shader shader, void *shader_context, const struct vec_coverage *coverage, int *note);
+void canvas_composite_tiles(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, canvas_shader shader, void *shader_context, const struct vec_coverage *shape);
+void canvas_output_clip(struct canvas_surface *surface);
+
+/*
+ * The drawing's ways out (canvas-emit.c), each taken after canvas_begin:
+ * quads, a shape's coverage in one color, and a picture drawn apart (what a
+ * gradient, a pattern or a drawn image paints).
+ */
+void canvas_emit_quads(struct canvas_surface *surface, int kind, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks, size_t mask_count);
+void canvas_emit_coverage(struct canvas_surface *surface, int kind, uint32_t color, const struct vec_coverage *shape);
+int canvas_layer_begin(struct canvas_surface *surface, int left, int top, int right, int bottom, struct canvas_layer *layer);
+void canvas_layer_end(struct canvas_surface *surface, struct canvas_layer *layer);
 
 /*
  * The inverse of a transform in double precision: a canvas point (x, y) is

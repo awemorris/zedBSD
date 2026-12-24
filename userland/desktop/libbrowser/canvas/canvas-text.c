@@ -65,7 +65,7 @@ static double canvas_text_baseline(const struct vec_matrix *matrix, double basel
 static int canvas_text_place(struct canvas_spacer *spacer, struct text_system *system, const struct text_font *font, const uint32_t *code_points, size_t count, struct canvas_placed *placed, double *width);
 static int canvas_text_glyphs(struct canvas_surface *surface, struct text_system *system, const struct text_font *font, const uint32_t *code_points, size_t count, const struct canvas_placed *placed, double start, double baseline, int *handled, int *note);
 static size_t canvas_text_cut(struct canvas_quad *quads, size_t count, const int box[4]);
-static void canvas_text_paint(struct canvas_surface *surface, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks, int *note);
+static void canvas_text_paint(struct canvas_surface *surface, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks, size_t mask_count, int *note);
 static int canvas_text_overlaps(const struct canvas_quad *quads, size_t count, const struct canvas_quad *quad, struct canvas_mask *const *masks);
 static int canvas_text_outlines(struct canvas_surface *surface, struct text_system *system, const struct text_font *font, const uint32_t *code_points, size_t count, const struct canvas_placed *placed, double start, double baseline, int stroke, int *note);
 static void canvas_glyph_map_point(const struct canvas_glyph_map *map, const struct truetype_outline_point *point, double *x, double *y);
@@ -795,7 +795,7 @@ canvas_text_glyphs(
 	if (error == 0 && usable) {
 		*handled = 1;
 		painted = canvas_text_cut(quads, quad_count, box);
-		canvas_text_paint(surface, quads, painted, masks, note);
+		canvas_text_paint(surface, quads, painted, masks, quad_count, note);
 	}
 
 	/* The holds of the masks, and the lists. */
@@ -847,8 +847,8 @@ canvas_text_cut(
 }
 
 /*
- * Paints the quads of a text into the canvas's pixels, made its own once for
- * the rectangle that holds them all.  A canvas without pixels drops them.
+ * Paints the quads of a text, the canvas made ready once for the rectangle
+ * that holds them all.  A canvas without pixels drops them.
  */
 static void
 canvas_text_paint(
@@ -856,6 +856,7 @@ canvas_text_paint(
 	const struct canvas_quad *quads,
 	size_t count,
 	struct canvas_mask *const *masks,
+	size_t mask_count,
 	int *note)
 {
 	int bounds[4];
@@ -882,13 +883,13 @@ canvas_text_paint(
 			bounds[3] = quads[index].bottom;
 	}
 
-	/* The pixels, the canvas's own, and the quads over them. */
-	error = canvas_touch(surface, bounds[0], bounds[1], bounds[2], bounds[3], 0, note);
+	/* The canvas ready, and the quads over it. */
+	error = canvas_begin(surface, bounds[0], bounds[1], bounds[2], bounds[3], 0, note);
 	if (error != 0) {
 		*note = CANVAS_NOTE_NONE;
 		return;
 	}
-	canvas_quads_paint(&surface->out, CANVAS_RUN_OVER, quads, count, masks);
+	canvas_emit_quads(surface, CANVAS_RUN_OVER, quads, count, masks, mask_count);
 }
 
 /*
