@@ -46,6 +46,7 @@
  *   fat-stop-call      the file system's stop refuses the later writes
  *   fat-fsync-told     the next fsync of each open of a file tells a failed write of
  *                      it, once
+ *   fat-too-long       a write past what FAT records is refused and told to no fsync
  *
  * The volume stops only for its own sectors and the flush: the scenarios with
  * bad bytes of files check that no line says that it stopped.
@@ -88,6 +89,7 @@ static void scenario_fat_healed(void);
 static void scenario_fat_transient(void);
 static void scenario_fat_stop_call(void);
 static void scenario_fat_fsync_told(void);
+static void scenario_fat_too_long(void);
 static uint64_t entry_sector(void);
 static void stopped_ends(void);
 void __wrap_kern_logf(const char *format, ...);
@@ -130,7 +132,8 @@ static const struct scenario scenarios[] = {
 	{ "fat-healed", scenario_fat_healed },
 	{ "fat-transient", scenario_fat_transient },
 	{ "fat-stop-call", scenario_fat_stop_call },
-	{ "fat-fsync-told", scenario_fat_fsync_told }
+	{ "fat-fsync-told", scenario_fat_fsync_told },
+	{ "fat-too-long", scenario_fat_too_long }
 };
 
 /*
@@ -1162,4 +1165,35 @@ scenario_fat_fsync_told(void)
 	fat_done(other);
 	fat_done(a);
 	fat_done(b);
+}
+
+/*
+ * A write past the 32-bit size of a FAT file sends nothing to the disk: its
+ * writer is told, and no fsync of the file says so later.
+ */
+static void
+scenario_fat_too_long(void)
+{
+	struct io_context context;
+	struct file *a, *other;
+	uint8_t byte;
+	unsigned before;
+
+	volume_mount();
+	a = fat_open("a.dat", 1);
+	CHECK(fat_put(a, 100, 0xa1) == 0);
+	other = fat_open("a.dat", 0);
+	ANSWER(mount_sync_all(), 0);
+
+	kern_memset(&context, 0, sizeof(context));
+	context.flags = IO_CONTEXT_THROUGH;
+	byte = 0xa2;
+	before = write_requests;
+	CHECK(a->f_ops->pwrite_internal(a, &byte, 1, (off_t)0xffffffffU, 0, NULL, &context) == -EFBIG);
+	CHECK(write_requests == before);
+	ANSWER(file_fsync(a), 0);
+	ANSWER(file_fsync(other), 0);
+
+	fat_done(other);
+	fat_done(a);
 }

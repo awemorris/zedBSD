@@ -695,6 +695,7 @@ static FAT_MUTATION int fat_setattr_unlocked(struct inode *inode,
 	const struct stat *status, unsigned mask);
 static void fat_sync_inode_state(struct inode *inode,
 	const struct fat_file_state *file);
+static void fat_record_refused(struct file *file, int error);
 static ssize_t fat_pwrite_file_unlocked(struct file *file, const void *buffer,
 	size_t length, off_t offset);
 static int fat_readdir_unlocked(struct file *file, struct dirent *entry,
@@ -11019,6 +11020,21 @@ fat_read_file(
 	return count;
 }
 
+/*
+ * A write that the disk refused is not only the writer's: the cache may show
+ * bytes that are not on the disk, so the file's next fsync, through any open
+ * of it, is told once.  A request refused before any of it was sent leaves
+ * nothing to tell.
+ */
+static void
+fat_record_refused(
+	struct file *file,
+	int error)
+{
+	if ((error == EIO || error == EFBIG) && io_error_record != NULL)
+		io_error_record(&file->f_inode->i_write_error, error);
+}
+
 /* Writes at a position, with the mount lock held. */
 static ssize_t
 fat_pwrite_file_unlocked(
@@ -11056,6 +11072,8 @@ fat_pwrite_file_unlocked(
 	if (state->loop_map != NULL && file->f_backing_claim != NULL) {
 		transferred = fat_loop_transfer(file, state, (void *)buffer,
 						length, offset, 1);
+		if (transferred < 0)
+			fat_record_refused(file, (int)-transferred);
 
 		/* Reports how much of the run was moved. */
 		return transferred;
@@ -11063,8 +11081,12 @@ fat_pwrite_file_unlocked(
 
 	/* Writes the run through the file's cluster chain. */
 	result = fat_raw_write(state, (uint64_t)offset, buffer, count);
-	if (result != 0)
+	if (result != 0) {
+		fat_record_refused(file, result);
+
+		/* Failed. */
 		return -result;
+	}
 
 	fat_sync_inode_state(file->f_inode, state);
 
@@ -11131,14 +11153,6 @@ fat_pwrite_context(
 	state->write_context = previous;
 
 	mutex_unlock(&state->lock);
-
-	/*
-	 * A write that the disk refused is not only the writer's: the cache may
-	 * show bytes that are not on the disk, so the file's next fsync, through
-	 * any open of it, is told once.
-	 */
-	if ((count == -EIO || count == -EFBIG) && io_error_record != NULL)
-		io_error_record(&file->f_inode->i_write_error, (int)-count);
 
 	/* Reports how many bytes were moved. */
 	return count;
