@@ -107,6 +107,7 @@ names that begin with `js.jit.`.
 | `vm/jit/baseline-number.c` | Templates of arithmetic, bit operations, comparisons and tests. |
 | `vm/jit/masm.c`, `masm.h` | The macro assembler's part that is the same on every machine: buffer, labels, fixups, call sites. |
 | `vm/jit/masm-x86_64.c`, `masm-arm64.c`, `masm-riscv64.c` | Instruction encoding and register assignment of each machine. |
+| `vm/jit/abi.h` | `VM_JIT_ABI`, the calling convention between C and machine code, and what a C function that machine code calls may take and give. |
 | `vm/jit/masm-check.c` | The assembler's self-test: every operation run against C. |
 | `vm/jit/jit-region.c` | The code region: reserve, place, seal, flush, release. |
 | `vm/jit/jit-observe.c` | Dumps, the `perf` map and the histogram. |
@@ -231,6 +232,27 @@ of these (`vm_to_boolean`, `vm_strict_equals`, `jit_bl_enter`).
 
 `run->pc` is therefore current at every call that may look at it and at every
 exit, not after every instruction.
+
+### The calling convention
+
+Machine code follows the convention of the machine the macro assembler writes
+for. The C compiler uses the same one by default everywhere but for the
+x86_64 code of Windows, which a build may have to be told to use. So every
+function machine code calls, and every type C calls machine code by, carries
+`VM_JIT_ABI` (`vm/jit/abi.h`) between the type of the result and the name. It
+names that convention there and is empty in every other build.
+
+- Such a function takes at most four arguments, each a pointer or an integer
+  of 32 or 64 bits, and gives an `int`, a 64-bit integer, a pointer or
+  nothing. Doubles, structures, `bool` and variable arguments are not
+  allowed.
+- The high half of an `int` result is anything: compare it with
+  `vm_masm_branch32_imm`, or leave with it as the status.
+- The mark goes on the declaration, the definition and the table or union
+  member that holds the function. The compiler then refuses a function
+  without it, but only in an assignment; a cast hides the mistake. A
+  function's address therefore becomes a number in one place,
+  `vm_jit_bl_callee`, after an assignment to the member of its type.
 
 ### Calls and returns
 
@@ -464,8 +486,8 @@ NaN.
 1. `vm/bytecode.h`: the opcode, before `VM_OPCODE_COUNT`.
 2. `vm/code.c`: its row in `vm_opcodes[]` and any check of its operands.
 3. `js/compile.c`: emit it.
-4. `vm/interpreter.c`: `interpreter_step`; its function in
-   `interpreter_ops[]` (a unit using an opcode with neither a function nor a
+4. `vm/interpreter.c`: `interpreter_step`; its function, marked
+   `VM_JIT_ABI`, in `interpreter_ops[]` (a unit using an opcode with neither a function nor a
    template is not compiled, and a template's cold path needs the function);
    and `interpreter_loop` if it gets a quick case there, which must agree
    with the step.

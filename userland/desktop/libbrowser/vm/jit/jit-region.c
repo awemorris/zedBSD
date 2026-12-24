@@ -43,6 +43,7 @@
  */
 
 #include "vm/jit/jit.h"
+#include "vm/jit/abi.h"
 #include "vm/jit/masm.h"
 #include "vm/internal.h"
 #include "base/base.h"
@@ -90,7 +91,7 @@
 #define JIT_SELFTEST_MASM	5U	/* the macro assembler's code run and compared with C */
 
 /* The function the self-test's code is. */
-typedef int (*jit_selftest_function)(void);
+typedef int (VM_JIT_ABI *jit_selftest_function)(void);
 
 static size_t jit_round_up(size_t value, size_t unit);
 static size_t jit_round_down(size_t value, size_t unit);
