@@ -1161,6 +1161,14 @@ takes one;
 and
 .B cmn
 refuse it.
+Of the loads and stores only
+.B ldr
+and
+.B str
+of an x register take
+.B :got_lo12:
+and
+.BR :gottprel_lo12: .
 The immediate of an
 .B add
 with

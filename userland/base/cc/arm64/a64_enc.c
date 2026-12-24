@@ -4601,9 +4601,9 @@ a64_reloc_for(
 		return ZC_R_AARCH64_LDST128_ABS_LO12_NC;
 	}
 
-	/* The GOT entry and the initial-exec slot are 64-bit loads of a general register. */
+	/* The GOT entry and the initial-exec slot are 8 bytes: only ldr and str of an x register take them, not ldrsw and its kin. */
 	if (modifier == A64_MOD_GOT_LO12 || modifier == A64_MOD_GOTTPREL_LO12) {
-		if (form->operands[0] != A64F_X)
+		if (form->operands[0] != A64F_X || form->scale_log2 != 3)
 			return 0;
 		if (modifier == A64_MOD_GOT_LO12)
 			return ZC_R_AARCH64_LD64_GOT_LO12_NC;
