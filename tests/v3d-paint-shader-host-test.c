@@ -48,15 +48,12 @@ struct refusal {
 
 /*
  * The fragment shaders the compiler refuses, for which the browser draws the
- * group on the CPU: the loops of the blur, the blend and the mirrored edges,
- * and the filters' loop over their functions with the uniform block they read
- * by its index.
+ * group on the CPU: the loops of the blur, the blend and the mirrored edges.
  */
 static const struct refusal refusals[] = {
 	{"paint_blur_frag", TEST_V3D_42 | TEST_V3D_71},
 	{"paint_blend_frag", TEST_V3D_42 | TEST_V3D_71},
-	{"paint_mirror_frag", TEST_V3D_42},
-	{"paint_composite_frag", TEST_V3D_42 | TEST_V3D_71}
+	{"paint_mirror_frag", TEST_V3D_42}
 };
 
 static uint32_t *module_load(const char *directory, const char *name, size_t *count);

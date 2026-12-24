@@ -802,7 +802,7 @@ input_size_set(
 	if (status != 0)
 		return status;
 	if (number == 0U) {
-		status = bind_throw_dom(realm, "IndexSizeError", "Failed to set the 'size' property on 'HTMLInputElement': The value provided is 0, which is an invalid size.");
+		status = bind_throw_dom(realm, "IndexSizeError", "Failed to set the 'size' property on 'HTMLInputElement': A size of 0 is not allowed.");
 		return status;
 	}
 	if (number > (uint32_t)INT32_MAX)
@@ -2271,14 +2271,14 @@ input_step(
 
 	/* An input that takes no step says why. */
 	if (outcome == DOM_STEP_NOT_STEPPABLE) {
-		message = up ? "Failed to execute 'stepUp' on 'HTMLInputElement': This form element is not steppable." :
-		    "Failed to execute 'stepDown' on 'HTMLInputElement': This form element is not steppable.";
+		message = up ? "Failed to execute 'stepUp' on 'HTMLInputElement': An input of this type has no steps." :
+		    "Failed to execute 'stepDown' on 'HTMLInputElement': An input of this type has no steps.";
 		status = bind_throw_dom(realm, "InvalidStateError", message);
 		return status;
 	}
 	if (outcome == DOM_STEP_ANY) {
-		message = up ? "Failed to execute 'stepUp' on 'HTMLInputElement': This form element does not have an allowed value step." :
-		    "Failed to execute 'stepDown' on 'HTMLInputElement': This form element does not have an allowed value step.";
+		message = up ? "Failed to execute 'stepUp' on 'HTMLInputElement': This input allows any value, so it has no step to move by." :
+		    "Failed to execute 'stepDown' on 'HTMLInputElement': This input allows any value, so it has no step to move by.";
 		status = bind_throw_dom(realm, "InvalidStateError", message);
 		return status;
 	}
