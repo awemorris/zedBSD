@@ -890,6 +890,8 @@ struct dom_document {
 	/* Initial FontFaceSet.ready and its SameObject wrapper survive GC with this Document. */
 	struct vm_object *font_set;
 	struct vm_cell *font_ready;
+	/* The function the set is told with when a face of the document begins to be fetched (NULL: the set was not asked for). */
+	struct vm_cell *font_started;
 	int fonts_settled;
 	/* A frame's document the page laid out at least once (its fonts.ready waits for that layout). */
 	int fonts_laid_out;
