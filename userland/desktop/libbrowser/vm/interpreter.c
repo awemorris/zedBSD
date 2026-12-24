@@ -140,9 +140,11 @@ static int interpreter_call_native(struct interpreter *run, struct vm_function *
 static enum interpreter_callee interpreter_callee(const struct interpreter *run, vm_value callee, struct vm_function **function);
 static int interpreter_construct(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
 static int interpreter_not_constructor(struct vm_realm *realm, const struct vm_code *code, const uint32_t *words);
-static int interpreter_for_in_next(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
-static int interpreter_for_of_next(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
+static int interpreter_for_in_next(struct interpreter *run, const uint32_t *words, vm_value *registers);
+static int interpreter_for_of_next(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static int interpreter_return(struct interpreter *run, vm_value value);
+static PORTABLE_NOINLINE int interpreter_loop_head(struct interpreter *run);
+static int interpreter_throw(struct interpreter *run, vm_value value);
 static int interpreter_unwind(struct interpreter *run);
 static int interpreter_throw_error(struct vm_realm *realm, uint32_t kind, vm_value message);
 static PORTABLE_ALWAYS_INLINE int interpreter_spread_body(struct interpreter *run, uint32_t opcode, const uint32_t *words, vm_value *registers);
@@ -1201,6 +1203,7 @@ interpreter_loop(
 	int32_t whole;
 	uint32_t shifted;
 	uint32_t pc;
+	uint32_t asked;
 	int numbers;
 	int truth;
 	int native;
@@ -1279,29 +1282,27 @@ interpreter_loop(
 				pc += 1U;
 				continue;
 			case VM_OP_LOOP_HINT:
-				/* A loop's head: a task asked to end leaves here. */
-				status = vm_termination_poll(realm->heap);
-				if (status != 0) {
-					run->pc = pc;
-					slow = 0;
-					break;
+				/* A loop's head goes on at once while nobody asks for an end and the budget lasts (as the machine code does). */
+				asked = portable_atomic_load(&realm->heap->agent->terminate, PORTABLE_RELAXED);
+				if (asked == 0U && code->jit_budget > 0) {
+					code->jit_budget -= 1;
+					pc += 1U;
+					continue;
 				}
 
-				/* The head takes one from the code's budget; a budget run out goes to the compilers, which may say where to go on. */
-				code->jit_budget -= 1;
-				if (code->jit_budget < 0) {
-					run->pc = pc;
-					status = vm_jit_hot(realm, code, VM_JIT_HOT_LOOP, pc);
-					if (status != VM_JIT_HOT_GO_ON) {
-						status = 0;
-						slow = 0;
-						break;
-					}
+				/* Else it is looked at apart, with run->pc at it. */
+				run->pc = pc;
+				status = interpreter_loop_head(run);
+				if (status == 0) {
+					pc += 1U;
+					continue;
 				}
 
-				/* The next instruction. */
-				pc += 1U;
-				continue;
+				/* The frame is looked at again from its head (the compilers have code for it), or the run ends. */
+				if (status == INTERPRETER_AGAIN)
+					status = 0;
+				slow = 0;
+				break;
 			case VM_OP_MOV:
 				registers[op[1]] = registers[op[2]];
 				pc += 3U;
@@ -2480,22 +2481,8 @@ interpreter_step(
 		run->pc = next;
 		return 0;
 	case VM_OP_LOOP_HINT:
-		/* A loop's head: a task asked to end leaves here. */
-		status = vm_termination_poll(run->realm->heap);
-		if (status != 0)
-			return status;
-
-		/* The head takes one from the code's budget; a budget run out goes to the compilers, which may say where to go on (run->pc stays). */
-		run->code->jit_budget -= 1;
-		if (run->code->jit_budget < 0) {
-			status = vm_jit_hot(run->realm, run->code, VM_JIT_HOT_LOOP, run->pc);
-			if (status != VM_JIT_HOT_GO_ON)
-				return 0;
-		}
-
-		/* The next instruction. */
-		run->pc = next;
-		return 0;
+		status = interpreter_loop_head(run);
+		break;
 	case VM_OP_MOV:
 		registers[words[1]] = registers[words[2]];
 		run->pc = next;
@@ -2533,38 +2520,35 @@ interpreter_step(
 		return 0;
 	case VM_OP_CALL:
 		status = interpreter_call(run, words, registers, next);
-		return status;
+		break;
 	case VM_OP_CONSTRUCT:
 		status = interpreter_construct(run, words, registers, next);
-		return status;
+		break;
 	case VM_OP_FOR_IN_NEXT:
-		status = interpreter_for_in_next(run, words, registers, next);
-		return status;
+		status = interpreter_for_in_next(run, words, registers);
+		break;
 	case VM_OP_FOR_OF_NEXT:
-		status = interpreter_for_of_next(run, words, registers, next);
-		return status;
+		status = interpreter_for_of_next(run, words, registers);
+		break;
 	case VM_OP_RETURN:
 		status = interpreter_return(run, registers[words[1]]);
-		return status;
+		break;
 	case VM_OP_THROW:
-		/* An explicit new throw records its own frame even for the same primitive or undefined. */
-		run->realm->throw_value = VM_VALUE_UNDEFINED;
-		run->realm->throw_source = VM_VALUE_UNDEFINED;
-		run->realm->throw_line = 0;
-		run->realm->throw_column = 0;
-		status = vm_throw(run->realm, registers[words[1]]);
-		return status;
+		status = interpreter_throw(run, registers[words[1]]);
+		break;
 	case VM_OP_SUSPEND:
 	case VM_OP_SUSPEND_RESULT:
 	case VM_OP_AWAIT:
 		status = interpreter_suspend(run, words, registers, next);
-		return status;
-	default:
 		break;
-	}
+	default:
+		/* The Wasm instructions: br_if sets the pc itself when it jumps. */
+		if (words[0] >= VM_OP_I32_CONST) {
+			status = interpreter_step_wasm(run, words, registers);
+			return status;
+		}
 
-	/* The JavaScript instructions. */
-	if (words[0] < VM_OP_I32_CONST) {
+		/* The other JavaScript instructions, all of which go on at the next. */
 		status = interpreter_step_js(run, words, registers);
 		if (status != 0)
 			return status;
@@ -2572,12 +2556,18 @@ interpreter_step(
 		return 0;
 	}
 
-	/* The Wasm instructions. */
-	status = interpreter_step_wasm(run, words, registers);
+	/* The frame is another's, or the run goes on elsewhere in it. */
+	if (status == INTERPRETER_AGAIN)
+		return 0;
+	if (status == INTERPRETER_JUMP) {
+		run->pc += words[3];
+		return 0;
+	}
 	if (status != 0)
 		return status;
 
-	/* Succeeded: br_if set the pc itself when it jumped. */
+	/* The next instruction. */
+	run->pc = next;
 	return 0;
 }
 
@@ -3692,9 +3682,10 @@ interpreter_step_wasm(
 
 /*
  * Calls a function from bytecode: a bytecode callee gets a frame and runs
- * next; a native one runs now and its result goes to the register.  The
- * kinds of callee told apart here are interpreter_callee's too: look at it
- * when adding one.
+ * next, which INTERPRETER_AGAIN says; a native one runs now and its result
+ * goes to the register, which 0 says, and run->pc stays at the call for the
+ * caller to move.  The kinds of callee told apart here are
+ * interpreter_callee's too: look at it when adding one.
  */
 static int
 interpreter_call(
@@ -3727,7 +3718,6 @@ interpreter_call(
 		if (status != 0)
 			return status;
 		registers[words[1]] = value;
-		run->pc = next;
 
 		/* Succeeded: the exotic result is published before the caller resumes. */
 		return 0;
@@ -3755,7 +3745,6 @@ interpreter_call(
 
 		/* Continues the caller after the foreign stack has unwound. */
 		registers[words[1]] = value;
-		run->pc = next;
 		return 0;
 	}
 
@@ -3768,7 +3757,6 @@ interpreter_call(
 
 		/* The generator or the promise is in the register and the caller goes on. */
 		registers[words[1]] = value;
-		run->pc = next;
 		return 0;
 	}
 
@@ -3790,17 +3778,12 @@ interpreter_call(
 		run->base = base;
 		run->code = function->code;
 		run->pc = 0;
-		return 0;
+		return INTERPRETER_AGAIN;
 	}
 
 	/* A native of this realm. */
 	status = interpreter_call_native(run, function, words, registers);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the result is in the register and the caller goes on. */
-	run->pc = next;
-	return 0;
+	return status;
 }
 
 /* Calls a native function of this realm for a call instruction and puts its result in the instruction's register. */
@@ -3939,7 +3922,8 @@ interpreter_not_constructor(
 /*
  * Constructs with new from bytecode: the new object from the constructor's
  * prototype is the this value; a bytecode constructor gets a frame that
- * returns it unless it returns an object; a native one runs now.
+ * returns it unless it returns an object, which INTERPRETER_AGAIN says; a
+ * native one runs now, which 0 says, with run->pc left at the instruction.
  */
 static int
 interpreter_construct(
@@ -3972,7 +3956,6 @@ interpreter_construct(
 		if (status != 0)
 			return status;
 		registers[words[1]] = value;
-		run->pc = next;
 
 		/* Succeeded: the exotic result is published before the caller resumes. */
 		return 0;
@@ -3993,7 +3976,6 @@ interpreter_construct(
 
 		/* Continues the caller with the foreign constructor's object. */
 		registers[words[1]] = value;
-		run->pc = next;
 		return 0;
 	}
 
@@ -4024,7 +4006,7 @@ interpreter_construct(
 		run->base = base;
 		run->code = function->code;
 		run->pc = 0;
-		return 0;
+		return INTERPRETER_AGAIN;
 	}
 
 	/* A native constructor of this realm: the frame's registers keep it, new.target and the arguments. */
@@ -4040,17 +4022,15 @@ interpreter_construct(
 
 	/* Succeeded: the object is in the register and the caller goes on. */
 	registers[words[1]] = value;
-	run->pc = next;
 	return 0;
 }
 
-/* Moves a for-in loop to its next key, or jumps when the loop is over. */
+/* Moves a for-in loop to its next key (0), or says to take its jump when the loop is over (INTERPRETER_JUMP). */
 static int
 interpreter_for_in_next(
 	struct interpreter *run,
 	const uint32_t *words,
-	vm_value *registers,
-	uint32_t next)
+	vm_value *registers)
 {
 	vm_value key;
 	int done;
@@ -4062,24 +4042,20 @@ interpreter_for_in_next(
 		return status;
 
 	/* No key left: the loop ends. */
-	if (done) {
-		run->pc += words[3];
-		return 0;
-	}
+	if (done)
+		return INTERPRETER_JUMP;
 
 	/* Succeeded: the key in the register, and the body runs. */
 	registers[words[1]] = key;
-	run->pc = next;
 	return 0;
 }
 
-/* Moves a for-of loop to its iteration's next value, or jumps when the iteration has ended. */
+/* Moves a for-of loop to its iteration's next value (0), or says to take its jump when it has ended (INTERPRETER_JUMP). */
 static int
 interpreter_for_of_next(
 	struct interpreter *run,
 	const uint32_t *words,
-	vm_value *registers,
-	uint32_t next)
+	vm_value *registers)
 {
 	vm_value value;
 	int done;
@@ -4091,18 +4067,19 @@ interpreter_for_of_next(
 		return status;
 
 	/* No value left: the loop ends. */
-	if (done) {
-		run->pc += words[3];
-		return 0;
-	}
+	if (done)
+		return INTERPRETER_JUMP;
 
 	/* Succeeded: the value in the register, and the body runs. */
 	registers[words[1]] = value;
-	run->pc = next;
 	return 0;
 }
 
-/* Returns from the running frame: to its caller's register, or out of the run from the entry frame. */
+/*
+ * Returns from the running frame: to its caller's register, with run->pc
+ * after the caller's call (INTERPRETER_AGAIN), or out of the run from the
+ * entry frame (INTERPRETER_DONE).
+ */
 static int
 interpreter_return(
 	struct interpreter *run,
@@ -4163,7 +4140,58 @@ interpreter_return(
 	realm->stack[run->base + FRAME_HEADER + result_register] = value;
 
 	/* Succeeded: the caller runs next. */
+	return INTERPRETER_AGAIN;
+}
+
+/*
+ * A loop's head that the fast way did not pass: the task may have been asked
+ * to end, or the code's budget has run out.  run->pc is the instruction's.
+ * Gives 0 to go on at the next instruction, INTERPRETER_AGAIN to look at the
+ * frame again from its head (the compilers have code for it), or the status
+ * that ends the run.
+ */
+static PORTABLE_NOINLINE int
+interpreter_loop_head(
+	struct interpreter *run)
+{
+	struct vm_realm *realm;
+	struct vm_code *code;
+	int status;
+
+	/* A task asked to end leaves here. */
+	realm = run->realm;
+	status = vm_termination_poll(realm->heap);
+	if (status != 0)
+		return status;
+
+	/* The head takes one from the code's budget; a budget run out goes to the compilers, which may say where to go on (run->pc stays). */
+	code = run->code;
+	code->jit_budget -= 1;
+	if (code->jit_budget < 0) {
+		status = vm_jit_hot(realm, code, VM_JIT_HOT_LOOP, run->pc);
+		if (status != VM_JIT_HOT_GO_ON)
+			return INTERPRETER_AGAIN;
+	}
+
+	/* Succeeded: the run goes on at the next instruction. */
 	return 0;
+}
+
+/* Throws a value for a throw instruction: an explicit new throw records its own frame even for the same primitive or undefined. */
+static int
+interpreter_throw(
+	struct interpreter *run,
+	vm_value value)
+{
+	int status;
+
+	/* The place of an earlier exception is forgotten. */
+	run->realm->throw_value = VM_VALUE_UNDEFINED;
+	run->realm->throw_source = VM_VALUE_UNDEFINED;
+	run->realm->throw_line = 0;
+	run->realm->throw_column = 0;
+	status = vm_throw(run->realm, value);
+	return status;
 }
 
 /*

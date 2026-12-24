@@ -67,13 +67,28 @@
  */
 #define INTERPRETER_STEP	(-5)
 
+/*
+ * What an instruction that moves the frame or the pc itself reports instead
+ * of leaving run->pc to be moved past it.  AGAIN: the run goes on from the
+ * frame as it now is (a frame was pushed or popped, or the loop's head is to
+ * be looked at again).  JUMP: the instruction's jump is taken.
+ */
+#define INTERPRETER_AGAIN	(-6)
+#define INTERPRETER_JUMP	(-7)
+
 /* A status and what a helper gives instead are told apart by their numbers. */
 _Static_assert(INTERPRETER_SLOW != VM_THROWN && INTERPRETER_SLOW != VM_TERMINATED &&
     INTERPRETER_STEP != VM_THROWN && INTERPRETER_STEP != VM_TERMINATED &&
     INTERPRETER_DONE != VM_THROWN && INTERPRETER_DONE != VM_TERMINATED &&
     INTERPRETER_SLOW != INTERPRETER_STEP && INTERPRETER_SLOW != INTERPRETER_DONE &&
     INTERPRETER_STEP != INTERPRETER_DONE &&
-    INTERPRETER_SLOW < 0 && INTERPRETER_STEP < 0,
+    INTERPRETER_AGAIN != VM_THROWN && INTERPRETER_AGAIN != VM_TERMINATED &&
+    INTERPRETER_JUMP != VM_THROWN && INTERPRETER_JUMP != VM_TERMINATED &&
+    INTERPRETER_AGAIN != INTERPRETER_SLOW && INTERPRETER_AGAIN != INTERPRETER_STEP &&
+    INTERPRETER_AGAIN != INTERPRETER_DONE && INTERPRETER_JUMP != INTERPRETER_SLOW &&
+    INTERPRETER_JUMP != INTERPRETER_STEP && INTERPRETER_JUMP != INTERPRETER_DONE &&
+    INTERPRETER_AGAIN != INTERPRETER_JUMP &&
+    INTERPRETER_SLOW < 0 && INTERPRETER_STEP < 0 && INTERPRETER_AGAIN < 0 && INTERPRETER_JUMP < 0,
     "the interpreter's own values are no statuses and are each their own");
 
 /*

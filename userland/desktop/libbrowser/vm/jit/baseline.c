@@ -244,9 +244,10 @@ vm_jit_baseline_hot(
  * that may run.
  *
  * Returns 1 with what the code reported in *status (INTERPRETER_STEP with
- * run->pc at the instruction for the step, or a status that is not 0 of a
- * call it made), or 0, with *status and the run as they were, when the
- * interpreter is to run the frame.  It makes no cell and reads no clock.
+ * run->pc at the instruction for the step, 0 when a call it made moved the
+ * run to another frame or place, or the status that call failed with), or 0,
+ * with *status and the run as they were, when the interpreter is to run the
+ * frame.  It makes no cell and reads no clock.
  */
 PORTABLE_NO_SANITIZE_FUNCTION
 int
@@ -330,6 +331,10 @@ vm_jit_run(
 			vm_jit_observe_step(heap, run->code->words[run->pc]);
 		jit->counts.steps++;
 	}
+
+	/* A frame or place the code left the run at, the loop looks at again. */
+	if (reported == INTERPRETER_AGAIN)
+		reported = 0;
 
 	/* What it reported, to the loop. */
 	*status = reported;
