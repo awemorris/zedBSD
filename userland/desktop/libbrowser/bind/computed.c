@@ -2117,7 +2117,7 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
 #define COMPUTED_SHORTHAND_SLOTS	128U
 #define COMPUTED_GROUP_SLOTS	8U
 #define COMPUTED_SPECIAL_SLOTS	64U
-#define COMPUTED_SPECIAL_COUNT	24U
+#define COMPUTED_SPECIAL_COUNT	25U
 #define COMPUTED_NO_ENTRY	((size_t)-1)
 
 /*
@@ -2150,6 +2150,7 @@ static const struct computed_entry computed_specials[] = {
 	{ "container", COMPUTED_CONTAINER },
 	{ "text-emphasis", COMPUTED_TEXT_EMPHASIS },
 	{ "-webkit-mask-clip", COMPUTED_MASK_CLIP },
+	{ "-webkit-mask-origin", COMPUTED_MASK_ORIGIN },
 	{ "-webkit-mask-composite", COMPUTED_MASK_COMPOSITE },
 	{ NULL, 0 }
 };

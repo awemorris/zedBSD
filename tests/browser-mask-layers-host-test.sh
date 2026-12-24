@@ -2,7 +2,9 @@
 # Checks, on the Linux host, the computed values of the layers of a CSS mask:
 # the images of the layers and each layer's mask-origin, mask-clip,
 # mask-composite and mask-mode, written by the shorthand, by the longhands and
-# by their -webkit- forms.
+# by their -webkit- forms; and the declarations a script reads and writes, where
+# the -webkit- longhands with words of their own are kept under the standard
+# names and words.
 # Last line: browser-mask-layers-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-mask-layers-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -107,12 +109,104 @@ j mask-composite: subtract, add
 supports true false true true false
 TEXT
 
-timeout 60 "$browser" --run "$work/computed.html" > "$work/computed.log" 2> "$work/computed.err"
-if [ $? -ne 0 ]; then
-	echo "FAIL computed (run)"; status=1
-else
-	if diff "$work/expected" "$work/computed.log"; then echo "PASS computed"; else echo "FAIL computed"; status=1; fi
-fi
+cat > "$work/declarations.html" <<'HTML'
+<!DOCTYPE html><meta charset=utf-8><style id=st></style><div id=x></div>
+<script>
+var x = document.getElementById("x"), st = document.getElementById("st"), s = x.style;
+function clean(text) {
+  return String(text).replace(/url\("[^"]*\//g, 'url("');
+}
+function computed(name) {
+  return clean(getComputedStyle(x).getPropertyValue(name));
+}
+function list() {
+  var names = [];
+  for (var i = 0; i < s.length; i++) names.push(s[i]);
+  return s.length + " " + names.join(",") + " [" + clean(s.cssText) + "]";
+}
+// A shorthand or a longhand set after a -webkit- word takes its place.
+s.cssText = "mask:url(a),url(b)"; s.webkitMaskComposite = "xor"; s.mask = "url(c)";
+console.log("shorthand " + computed("mask-composite"));
+s.cssText = "mask:url(a),url(b)"; s.webkitMaskComposite = "xor"; s.mask = "";
+console.log("removed " + computed("mask-composite") + " [" + s.cssText + "]");
+s.cssText = ""; s.webkitMaskComposite = "xor"; s.maskComposite = "";
+console.log("emptied " + computed("mask-composite"));
+s.cssText = "mask-composite:subtract"; s.webkitMaskComposite = "xor"; s.maskComposite = "exclude";
+console.log("order " + computed("mask-composite"));
+s.maskComposite = "intersect";
+console.log("order " + computed("mask-composite"));
+s.cssText = ""; s.webkitMaskClip = "content"; s.mask = "none";
+console.log("clip " + computed("mask-clip") + " [" + s.cssText + "]");
+s.cssText = ""; st.textContent = "#x{mask:none;-webkit-mask-composite:xor}";
+st.sheet.cssRules[0].style.mask = "none";
+console.log("rule " + computed("mask-composite"));
+st.textContent = "";
+// The attribute written with the -webkit- names, read and written by the declarations.
+x.setAttribute("style", "-webkit-mask-composite:xor, source-in;-webkit-mask-clip:content;-webkit-mask-origin:padding");
+console.log("attribute " + computed("mask-composite") + " " + computed("mask-clip") + " " + computed("mask-origin"));
+console.log("list " + list());
+console.log("get " + [s.getPropertyValue("-webkit-mask-composite"), s.getPropertyValue("-webkit-mask-clip"),
+  s.webkitMaskOrigin, s.maskComposite].join(" | "));
+console.log("remove [" + s.removeProperty("-webkit-mask-composite") + "] " + list());
+s.setProperty("-webkit-mask-composite", "source-out", "important");
+console.log("priority " + s.getPropertyPriority("-webkit-mask-composite") + " " + list());
+s.setProperty("-webkit-mask-composite", "add");
+console.log("standard word " + s.getPropertyValue("-webkit-mask-composite"));
+s.cssText = "-webkit-mask-composite:var(--v);--v:xor";
+console.log("var " + list() + " " + computed("mask-composite"));
+s.cssText = "";
+st.textContent = "#x{-webkit-mask-composite:xor;-webkit-mask-clip:content;-webkit-mask-origin:border}";
+console.log("sheet " + st.sheet.cssRules[0].cssText);
+console.log("computed " + computed("-webkit-mask-composite") + " " + computed("-webkit-mask-clip") + " " +
+  computed("-webkit-mask-origin"));
+st.textContent = "";
+console.log("supports " + [["-webkit-mask-composite", "xor"], ["-webkit-mask-composite", "add"],
+  ["-webkit-mask-origin", "content"], ["mask-origin", "content"], ["-webkit-mask-clip", "padding"],
+  ["mask", "url(a) margin-box"]].map(function (p) { return CSS.supports(p[0], p[1]); }).join(" "));
+// A later layer's image function that is not read here is no image; a wrong gradient is no value.
+console.log("image " + ["url(a), -webkit-image-set(url(b) 1x)", "url(a), image-set(linear-gradient(red,blue) 1x)",
+  "url(a), -webkit-cross-fade(url(b), url(c), 50%)", "url(a), linear-gradient(bad)", "url(a), -webkit-image-set(bad)",
+  "url(a), element(#x)"].map(function (v) { return CSS.supports("mask-image", v) + "/" + CSS.supports("mask", v); }).join(" "));
+s.cssText = "mask-image:url(a), -webkit-image-set(url(b) 1x)";
+console.log("unread " + computed("mask-image"));
+s.cssText = "mask:url(a), paint(foo) exclude";
+console.log("unread " + computed("mask-image") + " " + computed("mask-composite"));
+</script>
+HTML
+
+cat > "$work/declarations.expected" <<'TEXT'
+shorthand add
+removed add []
+emptied add
+order exclude
+order intersect
+clip border-box [mask: none;]
+rule add
+attribute exclude content-box padding-box
+list 3 mask-composite,mask-clip,mask-origin [mask-composite: exclude, intersect; mask-clip: content-box; mask-origin: padding-box;]
+get exclude, intersect | content-box | padding-box | exclude, intersect
+remove [exclude, intersect] 2 mask-clip,mask-origin [mask-clip: content-box; mask-origin: padding-box;]
+priority important 3 mask-clip,mask-origin,mask-composite [mask-clip: content-box; mask-origin: padding-box; mask-composite: subtract !important;]
+standard word subtract
+var 2 mask-composite,--v [mask-composite: var(--v); --v: xor;] add
+sheet #x { mask-composite: exclude; mask-clip: content-box; mask-origin: border-box; }
+computed exclude content-box border-box
+supports true false true false true false
+image true/true true/true true/true false/false false/false false/false
+unread url("a"), none
+unread url("a"), none add, exclude
+TEXT
+
+for page in computed declarations; do
+	expected=$work/expected
+	[ "$page" = declarations ] && expected=$work/declarations.expected
+	timeout 60 "$browser" --run "$work/$page.html" > "$work/$page.log" 2> "$work/$page.err"
+	if [ $? -ne 0 ]; then
+		echo "FAIL $page (run)"; status=1
+	else
+		if diff "$expected" "$work/$page.log"; then echo "PASS $page"; else echo "FAIL $page"; status=1; fi
+	fi
+done
 
 [ "$status" -eq 0 ] && echo "$name: PASS" || echo "$name: FAIL"
 exit "$status"

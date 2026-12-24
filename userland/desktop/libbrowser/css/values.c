@@ -137,6 +137,7 @@ enum values_shorthand {
 	SHORT_MASK_POSITION,
 	SHORT_MASK_SIZE,
 	SHORT_WEBKIT_MASK_CLIP,
+	SHORT_WEBKIT_MASK_ORIGIN,
 	SHORT_WEBKIT_MASK_COMPOSITE,
 	SHORT_BORDER_IMAGE,
 	SHORT_OFFSET_POSITION,
@@ -196,11 +197,15 @@ struct values_bg_layer {
 	struct css_value mode;
 };
 
-/* What a layer being read belongs to: a background, a mask, or a mask that keeps nothing of it. */
+/*
+ * What a layer being read belongs to: a background, the first layer of a mask,
+ * or a later layer of a mask, where a function that makes an image and is not
+ * read here is a layer of no image.
+ */
 enum values_layer_kind {
 	VALUES_LAYER_BACKGROUND,
 	VALUES_LAYER_MASK,
-	VALUES_LAYER_CHECKED
+	VALUES_LAYER_MASK_LATER
 };
 
 /*
@@ -567,7 +572,7 @@ static const struct values_name values_names[] = {
 	{ "mask-clip", CSS_PROP_MASK_CLIP },
 	{ "-webkit-mask-clip", SHORT_WEBKIT_MASK_CLIP },
 	{ "mask-origin", CSS_PROP_MASK_ORIGIN },
-	{ "-webkit-mask-origin", CSS_PROP_MASK_ORIGIN },
+	{ "-webkit-mask-origin", SHORT_WEBKIT_MASK_ORIGIN },
 	{ "mask-composite", CSS_PROP_MASK_COMPOSITE },
 	{ "-webkit-mask-composite", SHORT_WEBKIT_MASK_COMPOSITE },
 	{ "mask-mode", CSS_PROP_MASK_MODE },
@@ -720,7 +725,6 @@ static const struct values_alias values_aliases[] = {
 	{ "-webkit-mask-repeat", "mask-repeat" },
 	{ "-webkit-mask-position", "mask-position" },
 	{ "-webkit-mask-size", "mask-size" },
-	{ "-webkit-mask-origin", "mask-origin" },
 	{ "-webkit-columns", "columns" },
 	{ "-webkit-column-count", "column-count" },
 	{ "-webkit-column-width", "column-width" },
@@ -1481,12 +1485,25 @@ static const struct values_keyword values_mask_webkit_clips[] = {
 	{ NULL, 0 }
 };
 
-/* The boxes of the mask shorthand, which also takes margin-box (the border box here). */
+/* The boxes of -webkit-mask-origin: those of mask-origin and the short words. */
+static const struct values_keyword values_mask_webkit_origins[] = {
+	{ "border-box", CSS_MASK_BORDER },
+	{ "padding-box", CSS_MASK_PADDING },
+	{ "content-box", CSS_MASK_CONTENT },
+	{ "fill-box", CSS_MASK_CONTENT },
+	{ "stroke-box", CSS_MASK_BORDER },
+	{ "view-box", CSS_MASK_BORDER },
+	{ "border", CSS_MASK_BORDER },
+	{ "padding", CSS_MASK_PADDING },
+	{ "content", CSS_MASK_CONTENT },
+	{ NULL, 0 }
+};
+
+/* The boxes of the mask shorthand. */
 static const struct values_keyword values_mask_shorthand_boxes[] = {
 	{ "border-box", CSS_MASK_BORDER },
 	{ "padding-box", CSS_MASK_PADDING },
 	{ "content-box", CSS_MASK_CONTENT },
-	{ "margin-box", CSS_MASK_BORDER },
 	{ "fill-box", CSS_MASK_CONTENT },
 	{ "stroke-box", CSS_MASK_BORDER },
 	{ "view-box", CSS_MASK_BORDER },
@@ -1874,7 +1891,7 @@ static int values_mask_property(int property);
 static int values_mask_word(const struct values_keyword *table, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_mask_word_list(struct css_parse *parse, int property, const struct values_keyword *table, const struct css_token *tokens,
     size_t count, struct css_declaration *out, size_t *made);
-static int values_image_named(const struct css_token *token);
+static int values_mask_unread_image(struct css_parse *parse, const struct css_token *tokens, size_t count);
 static int values_container_named(const struct css_token *tokens, size_t count);
 static int values_container_name(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 static int values_takes_length(int property);
@@ -2174,6 +2191,115 @@ css_property_standard_name(
 }
 
 /*
+ * Reports the standard longhand of a -webkit- longhand of a mask that takes
+ * words of its own (css_mask_legacy_words), or NULL for any other name.
+ */
+const char *
+css_mask_legacy_standard(
+	const struct vm_string *name)
+{
+	int matched;
+
+	/* The compositing operator, then the two boxes. */
+	matched = vm_string_equal_ascii(name, "-webkit-mask-composite");
+	if (matched)
+		return "mask-composite";
+	matched = vm_string_equal_ascii(name, "-webkit-mask-clip");
+	if (matched)
+		return "mask-clip";
+	matched = vm_string_equal_ascii(name, "-webkit-mask-origin");
+	if (matched)
+		return "mask-origin";
+
+	/* Not one of them. */
+	return NULL;
+}
+
+/*
+ * Writes a valid value of such a -webkit- longhand with the standard words in
+ * place of the old ones, a comma separated list of them.  A value with a
+ * function is written as it is, as its words are not known yet.
+ */
+int
+css_mask_legacy_words(
+	const uint16_t *units,
+	size_t length,
+	struct wb_units *out)
+{
+	static const char *const words[][2] = {
+		{ "source-over", "add" }, { "source-in", "intersect" }, { "source-out", "subtract" }, { "xor", "exclude" },
+		{ "border", "border-box" }, { "padding", "padding-box" }, { "content", "content-box" }
+	};
+	static const uint16_t separator[2] = { ',', ' ' };
+	struct wb_arena arena;
+	struct css_token *tokens;
+	const struct css_token *token;
+	const char *standard;
+	uint16_t unit;
+	size_t count;
+	size_t index;
+	size_t at;
+	size_t first;
+	size_t written;
+	size_t word;
+	size_t letter;
+	int is_function;
+	int matched;
+	int error;
+
+	/* The value's tokens. */
+	wb_arena_init(&arena, 0);
+	error = css_tokenize(&arena, units, length, &tokens, &count);
+	if (error != 0) {
+		wb_arena_release(&arena);
+		return error;
+	}
+
+	/* A value with a function, such as var(), is kept as it is written. */
+	is_function = 0;
+	for (index = 0; index < count; index++) {
+		if (tokens[index].type == CSS_TOKEN_FUNCTION)
+			is_function = 1;
+	}
+
+	/* Each identifier in its standard form, in lower case, the commas between them. */
+	first = out->length;
+	written = 0;
+	for (index = 0; index < count && !is_function && error == 0; index++) {
+		token = &tokens[index];
+		if (token->type != CSS_TOKEN_IDENT)
+			continue;
+		if (written != 0)
+			error = wb_units_append(out, separator, 2U);
+		standard = NULL;
+		for (word = 0; word < sizeof(words) / sizeof(words[0]); word++) {
+			matched = css_ident_equal(token, words[word][0]);
+			if (matched)
+				standard = words[word][1];
+		}
+		for (at = 0; standard != NULL && standard[at] != '\0' && error == 0; at++) {
+			unit = (uint16_t)(unsigned char)standard[at];
+			error = wb_units_append(out, &unit, 1U);
+		}
+		for (letter = 0; standard == NULL && letter < token->length && error == 0; letter++) {
+			unit = token->text[letter];
+			if (unit >= 'A' && unit <= 'Z')
+				unit = (uint16_t)(unit + 0x20U);
+			error = wb_units_append(out, &unit, 1U);
+		}
+		written++;
+	}
+	wb_arena_release(&arena);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: a value with no word is written as it is. */
+	if (out->length == first)
+		return wb_units_append(out, units, length);
+	return 0;
+}
+
+/*
  * Reads a CSS-wide keyword into a value (revert is told from unset by keyword 1 and revert-layer by keyword 2, as
  * css_parse_property tells them); 0 for any other token.
  */
@@ -2353,6 +2479,8 @@ css_parse_property(
 		return values_mask_pair(parse, tokens, count, property == SHORT_MASK_SIZE, out, out_count);
 	case SHORT_WEBKIT_MASK_CLIP:
 		return values_mask_word_list(parse, CSS_PROP_MASK_CLIP, values_mask_webkit_clips, tokens, count, out, out_count);
+	case SHORT_WEBKIT_MASK_ORIGIN:
+		return values_mask_word_list(parse, CSS_PROP_MASK_ORIGIN, values_mask_webkit_origins, tokens, count, out, out_count);
 	case SHORT_WEBKIT_MASK_COMPOSITE:
 		return values_mask_word_list(parse, CSS_PROP_MASK_COMPOSITE, values_mask_webkit_composites, tokens, count, out, out_count);
 	case SHORT_TEXT_DECORATION:
@@ -10373,6 +10501,9 @@ values_wide_keyword(
 	case SHORT_WEBKIT_MASK_CLIP:
 		values_add(out, made, CSS_PROP_MASK_CLIP, value);
 		return;
+	case SHORT_WEBKIT_MASK_ORIGIN:
+		values_add(out, made, CSS_PROP_MASK_ORIGIN, value);
+		return;
 	case SHORT_WEBKIT_MASK_COMPOSITE:
 		values_add(out, made, CSS_PROP_MASK_COMPOSITE, value);
 		return;
@@ -10623,8 +10754,8 @@ values_background_layer(
 
 /*
  * Reads one layer of the background shorthand, or of the mask shorthand (mask is not VALUES_LAYER_BACKGROUND): no color or
- * attachment, and its boxes, compositing operator and mode are read into the layer.  A layer that is only checked
- * (VALUES_LAYER_CHECKED) has an image function by its name alone, as its arguments may be ones that are not read here.
+ * attachment, and its boxes, compositing operator and mode are read into the layer.  A mask's layer past the first
+ * (VALUES_LAYER_MASK_LATER) has no image for a function that makes one and is not read here.
  */
 static int
 values_layer_of(
@@ -10751,13 +10882,18 @@ values_layer_of(
 			after_slash = 0;
 		}
 
-		/* An image function of a layer that is only checked. */
-		if (mask == VALUES_LAYER_CHECKED && values_image_named(&tokens[index])) {
-			if (image_seen)
-				return EINVAL;
-			image_seen = 1;
-			index += rest;
-			continue;
+		/* A function that makes an image and is not read here is a layer of no image past a mask's first. */
+		if (mask == VALUES_LAYER_MASK_LATER) {
+			error = values_mask_unread_image(parse, &tokens[index], rest);
+			if (error == ENOMEM)
+				return error;
+			if (error == 0) {
+				if (image_seen)
+					return EINVAL;
+				image_seen = 1;
+				index += rest;
+				continue;
+			}
 		}
 
 		/* A gradient is an image. */
@@ -10852,7 +10988,7 @@ values_layer_of(
 		}
 
 		/* The -webkit- form clips to the text, too. */
-		if (mask == VALUES_LAYER_CHECKED && tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "text")) {
+		if (mask == VALUES_LAYER_MASK_LATER && tokens[index].type == CSS_TOKEN_IDENT && css_ident_equal(&tokens[index], "text")) {
 			index += rest;
 			continue;
 		}
@@ -12830,6 +12966,7 @@ values_mask(
 	size_t entry;
 	size_t layers;
 	size_t at;
+	int kind;
 	int error;
 
 	/* The places of a layer's values, in the longhands' order. */
@@ -12858,11 +12995,10 @@ values_mask(
 	next = 0;
 	entry = 0;
 	while (values_list_next(tokens, count, &next, &start, &length)) {
-		error = values_layer_of(parse, tokens + start, length, 0, entry < CSS_BACKGROUND_LAYERS ? VALUES_LAYER_MASK : VALUES_LAYER_CHECKED, &layer);
-
-		/* A layer past the first whose image function is not read here is a layer of no image. */
-		if (error == EINVAL && entry > 0 && entry < CSS_BACKGROUND_LAYERS)
-			error = values_layer_of(parse, tokens + start, length, 0, VALUES_LAYER_CHECKED, &layer);
+		kind = VALUES_LAYER_MASK;
+		if (entry > 0)
+			kind = VALUES_LAYER_MASK_LATER;
+		error = values_layer_of(parse, tokens + start, length, 0, kind, &layer);
 		if (error != 0)
 			return error;
 
@@ -12924,6 +13060,101 @@ values_mask_word(
 	value->keyword = keyword;
 
 	/* Succeeded: the keyword. */
+	return 0;
+}
+
+/*
+ * Tells whether a component of a mask's image is a function that makes an image, is written as one and is not read here:
+ * -webkit-image-set(), -webkit-cross-fade(), paint(), light-dark(), image() and an image-set() that offers a gradient.
+ * A gradient is read here, so a wrong one is not of this kind.  Reports 0 when it is, EINVAL when it is not, or ENOMEM.
+ */
+static int
+values_mask_unread_image(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count)
+{
+	static const char *const names[] = { "image-set", "-webkit-image-set", "-webkit-cross-fade", "paint", "light-dark", "image" };
+	const struct css_gradient *gradient;
+	size_t name;
+	size_t at;
+	size_t rest;
+	int is_url;
+	int is_gradient;
+	int is_word;
+	int error;
+
+	/* The whitespace around the function. */
+	while (count > 0 && tokens[0].type == CSS_TOKEN_WHITESPACE) {
+		tokens++;
+		count--;
+	}
+	while (count > 0 && tokens[count - 1U].type == CSS_TOKEN_WHITESPACE)
+		count--;
+
+	/* The component is one function and nothing else. */
+	if (count == 0 || tokens[0].type != CSS_TOKEN_FUNCTION)
+		return EINVAL;
+	rest = values_function_length(tokens, count);
+	if (rest != count)
+		return EINVAL;
+
+	/* One of the functions that are not read here. */
+	for (name = 0; name < sizeof(names) / sizeof(names[0]); name++) {
+		if (css_ident_equal(&tokens[0], names[name]))
+			break;
+	}
+	if (name == sizeof(names) / sizeof(names[0]))
+		return EINVAL;
+
+	/* The first argument, which must be there. */
+	at = 1;
+	while (at < count && tokens[at].type == CSS_TOKEN_WHITESPACE)
+		at++;
+	if (at >= count || tokens[at].type == CSS_TOKEN_CLOSE_PAREN)
+		return EINVAL;
+
+	/* paint() names its painter. */
+	if (css_ident_equal(&tokens[0], "paint")) {
+		if (tokens[at].type != CSS_TOKEN_IDENT)
+			return EINVAL;
+		return 0;
+	}
+
+	/* A gradient offered to one of the others must be a right one. */
+	is_gradient = css_gradient_function(&tokens[at]);
+	if (is_gradient) {
+		rest = values_function_length(tokens + at, count - at);
+		error = css_gradient_parse(parse, tokens + at, rest, &gradient);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	/* image-set() with an address is read here, and so is not of this kind. */
+	if (css_ident_equal(&tokens[0], "image-set"))
+		return EINVAL;
+
+	/* An address: a URL token, a string or url(). */
+	is_url = 0;
+	if (tokens[at].type == CSS_TOKEN_URL || tokens[at].type == CSS_TOKEN_STRING)
+		is_url = 1;
+	else if (tokens[at].type == CSS_TOKEN_FUNCTION && css_ident_equal(&tokens[at], "url"))
+		is_url = 1;
+	if (is_url)
+		return 0;
+
+	/* light-dark() may also take none, and image() a color. */
+	is_word = 0;
+	if (css_ident_equal(&tokens[0], "light-dark") && css_ident_equal(&tokens[at], "none"))
+		is_word = 1;
+	else if (css_ident_equal(&tokens[0], "image") &&
+	    (tokens[at].type == CSS_TOKEN_IDENT || tokens[at].type == CSS_TOKEN_HASH || tokens[at].type == CSS_TOKEN_FUNCTION))
+		is_word = 1;
+	if (!is_word)
+		return EINVAL;
+
+	/* Succeeded: the function makes an image. */
 	return 0;
 }
 
@@ -13089,6 +13320,15 @@ values_background_list(
 		if (entry < CSS_BACKGROUND_LAYERS)
 			target = &list->items[entry];
 		error = values_single(parse, property, tokens + start, length, target);
+
+		/* A mask's image past the first that is a function not read here is no image, as in the shorthand. */
+		if (error == EINVAL && property == CSS_PROP_MASK_IMAGE && entry > 0) {
+			error = values_mask_unread_image(parse, tokens + start, length);
+			if (error == 0) {
+				memset(target, 0, sizeof(*target));
+				target->kind = CSS_VALUE_KEYWORD;
+			}
+		}
 		if (error != 0)
 			return error;
 		if (entry < CSS_BACKGROUND_LAYERS)
@@ -15314,27 +15554,6 @@ static const char *const values_content_images[] = {
 	"-webkit-repeating-radial-gradient",
 	"-webkit-gradient"
 };
-
-/* Tells whether a token starts a function that makes an image. */
-static int
-values_image_named(
-	const struct css_token *token)
-{
-	static const char *const others[] = { "-webkit-cross-fade", "paint", "light-dark" };
-	size_t entry;
-
-	if (token->type != CSS_TOKEN_FUNCTION)
-		return 0;
-	for (entry = 0; entry < sizeof(values_content_images) / sizeof(values_content_images[0]); entry++) {
-		if (css_ident_equal(token, values_content_images[entry]))
-			return 1;
-	}
-	for (entry = 0; entry < sizeof(others) / sizeof(others[0]); entry++) {
-		if (css_ident_equal(token, others[entry]))
-			return 1;
-	}
-	return 0;
-}
 
 /* The words that no counter or counter style is named. */
 static const char *const values_content_reserved[] = {
