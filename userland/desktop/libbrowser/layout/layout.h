@@ -32,6 +32,7 @@
 #include "css/css.h"
 #include "image/image.h"
 #include "text/text.h"
+#include "vector/vec-base.h"
 
 /* How many layout units make a pixel. */
 #define LAYOUT_UNIT		64
@@ -44,6 +45,9 @@
 
 /* A containing width at least this wide is the room a max-content width is measured in, less the frames around the box: a percentage of it has no basis. */
 #define LAYOUT_MEASURE_ROOM	((layout_unit)1 << 23)
+
+/* How many bytes the tree of a page's document may hold beyond twice what its last whole layout took before the next is made whole (layout_build_reusing's slack). */
+#define LAYOUT_REUSE_SLACK	((size_t)32 << 20)
 
 /*
  * A length in layout units.
@@ -407,7 +411,9 @@ struct layout_svg_fo_step {
  * What places the box of a foreignObject in its svg: its x, y, width and height as written (value and svg_unit),
  * the font size its em is of (user units), the transforms from it out to the svg (innermost first; NULL for none),
  * and the function of transform the box is made with (a pattern: box_new gives the box a copy of it, which the
- * layout of the svg writes).
+ * layout of the svg writes).  cover is set when a clip path, a mask or an opacity around it covers it: the box is
+ * then masked by what its svg's picture shows of it, cover_map (written by the layout of the svg) taking the svg's
+ * user space to the pixels of the box's border box.
  */
 struct layout_svg_fo {
 	float value[4];
@@ -415,6 +421,8 @@ struct layout_svg_fo {
 	float font_size;
 	const struct layout_svg_fo_step *step;
 	struct css_transform_op op;
+	int cover;
+	struct vec_matrix cover_map;
 };
 
 /*
@@ -631,6 +639,12 @@ struct layout_box {
 
 	/* The mask image the style names, decoded (NULL when there is none, or it could not be had). */
 	const struct img_bitmap *mask;
+
+	/*
+	 * Set when the mask is a <mask> element of the document: mask is then its picture's record, which has no size or
+	 * pixels, and the display list asks for a drawing of it at the size it covers.
+	 */
+	unsigned char mask_element;
 
 	/* The border image the style names, decoded (NULL when there is none, a gradient, or it could not be had). */
 	const struct img_bitmap *border_image;
@@ -1027,6 +1041,12 @@ struct layout_auto {
 	struct layout_box *box;
 };
 
+/* A box whose mask names a <mask> element of the document, or no picture now, in the list of its tree. */
+struct layout_mask_box {
+	struct layout_mask_box *next;
+	const struct layout_box *box;
+};
+
 /*
  * What a scroll container scrolls over (layout_scroll_measure): the size of its
  * content with the padding around it, in layout units, and whether each axis
@@ -1100,6 +1120,8 @@ struct layout_tree {
 	void *image_context;
 	/* The document the tree is built from, whose style URLs url_lookup is asked for (the tree does not keep it alive). */
 	const struct dom_document *document;
+	/* The engine the tree is built with, which image_lookup is asked with for a box's <mask> element (read only while the boxes are made; not kept alive). */
+	struct css_engine *css;
 	layout_image_variant image_variant;
 	int measuring;
 	/* The min-content measurements in progress (a break at overflow-wrap: break-word does not count in one). */
@@ -1150,6 +1172,9 @@ struct layout_tree {
 	/* The elements with a box of content-visibility auto that can skip its content (in the arena; for the page to judge): the ones the build made in tree order, then the ones of the boxes taken from the previous tree. */
 	struct layout_auto *auto_first;
 	struct layout_auto *auto_last;
+	/* The boxes whose masks may come, go or change with the document's elements (in the arena; the page marks them), listed as those of auto_first are. */
+	struct layout_mask_box *mask_first;
+	struct layout_mask_box *mask_last;
 	/* How many trees of boxes the arena holds besides its own (each one that a tree took boxes from). */
 	unsigned reuse_age;
 	/* The bytes the last tree built whole took, which the arena holds besides what its dead boxes keep. */
@@ -1224,9 +1249,11 @@ struct layout_context {
  * Lays a document out as layout_build does, taking the content of the blocks of previous (the last complete tree
  * of the same document, laid out for the same style engine, fonts, images and size; NULL: none) that did not
  * change since: the elements whose DOM_CHANGED_LAYOUT and DOM_CHANGED_LAYOUT_BELOW bits are clear, whose styles
- * and layout inputs are the same.  The tree is what layout_build makes; previous is only read.
+ * and layout inputs are the same.  The tree is what layout_build makes; previous is only read.  The tree takes the
+ * memory of the boxes left behind with the ones it takes: it is built whole once it holds more than twice what the last
+ * whole one took and slack bytes besides.
  */
-int layout_build_reusing(struct layout_tree *tree, struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
+int layout_build_reusing(struct layout_tree *tree, struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, size_t slack);
 /* Lays the document out with the content of the boxes with content-visibility hidden made too, for what a script asks of a node in skipped content (it is not painted). */
 int layout_build_unskipped(struct layout_tree *tree, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
 /*
@@ -1276,6 +1303,9 @@ int layout_replaced_ratio(const struct layout_box *box, float *ratio);
 int layout_replaced_fills(const struct layout_box *box);
 /* Builds the box of one element under a box, and of what is inside it (as the build of the children does): the boxes foreign.c makes of an svg's foreignObject elements. */
 int layout_build_element(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, const struct css_style *parent_style, struct layout_box *parent, int depth);
+/* The <mask> element of a document that a url() of a mask names by its fragment (NULL: none). */
+struct dom_element *layout_mask_element(struct dom_document *document, const struct vm_string *url);
+int layout_url_names_fragment(const struct vm_string *url);
 /*
  * Makes the boxes of the foreignObject elements of an svg whose picture the box shows (an absolute block each, under
  * the svg's box), and marks the box; element is the svg, style its style.
@@ -1758,7 +1788,7 @@ int layout_box_has_background(const struct layout_box *box);
 int layout_block(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 int layout_block_beside(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room);
 /* Taking boxes of the previous tree as they are, and recording what the blocks were laid out with (reuse.c). */
-int layout_reuse_open(struct layout_tree *tree, const struct layout_tree *previous);
+int layout_reuse_open(struct layout_tree *tree, const struct layout_tree *previous, size_t slack);
 void layout_reuse_close(struct layout_tree *tree);
 struct layout_box *layout_reuse_take(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *parent);
 void layout_reuse_expand(struct layout_tree *tree, const struct dom_node *node);

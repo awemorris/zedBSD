@@ -81,29 +81,31 @@ if ! run_test unmutated; then
 fi
 echo "unmutated: PASS"
 
-# The timeout is remembered as it is.
-mutate keep-timeout "$SCSI" 's/if \(error == ETIMEDOUT\)\n\t\treturn EIO;/if (error == ETIMEDOUT)\n\t\treturn error;/' \
-    bot:timed-out-flush uas:timed-out-flush uas:timed-out-write
-# Every error is remembered as EIO.
-mutate every-error "$SCSI" 's/if \(error == ETIMEDOUT\)\n\t\treturn EIO;/if (error != 0)\n\t\treturn EIO;/' \
-    bot:other-error uas:other-error
-# A timed out flush is not remembered at all.
-mutate forget-timeout "$SCSI" 's/if \(error == ETIMEDOUT\)\n\t\treturn EIO;/if (error == ETIMEDOUT)\n\t\treturn 0;/' \
-    bot:timed-out-flush uas:timed-out-flush uas:timed-out-write
-# A failed flush is remembered as it is, whatever the helper says.
-mutate raw-flush "$SCSI" 's/\*sticky_error = drv_usb_scsi_sticky_error\(error\)/*sticky_error = error/' \
-    bot:timed-out-flush uas:timed-out-flush
-# A failed UAS write is remembered as it is.
-mutate raw-write "$UAS" 's/owner->flush_error = drv_usb_scsi_sticky_error\(error\)/owner->flush_error = error/' \
+# A refused request answers the error that was kept.
+mutate refused-raw "$SCSI" 's/(if \(sticky_error == 0\)\n\t\treturn 0;\n\n[^\n]*\n\t)return EROFS;/$1return sticky_error;/' \
+    bot:timed-out-flush uas:timed-out-flush uas:timed-out-write bot:other-error uas:other-error bot:refusal uas:refusal uas:lost-transport
+# Nothing is refused after a failure.
+mutate refused-zero "$SCSI" 's/(if \(sticky_error == 0\)\n\t\treturn 0;\n\n[^\n]*\n\t)return EROFS;/$1return 0;/' \
+    bot:timed-out-flush uas:timed-out-flush uas:timed-out-write bot:other-error uas:other-error bot:refusal uas:refusal uas:lost-transport
+# A failed UAS write is not remembered.
+mutate forget-write "$UAS" 's/(owner->flush_error == 0\) \{\n)\t\towner->flush_error = error;\n/$1/' \
     uas:timed-out-write
+# The UAS transport is brought back before a remembered failure is looked at.
+mutate recover-first "$UAS" 's/(\t\/\*\n\t \* A disk that could not prove.*?goto done;\n\t\}\n\n)(\tif \(owner->transport\.stopped\) \{\n.*?\n\t\t\}\n\t\}\n)/$2$1/s' \
+    uas:lost-transport
 # The request that met the timeout answers EIO as well.
-mutate answer-eio-uas "$UAS" 's/owner->flush_error = drv_usb_scsi_sticky_error\(error\)/owner->flush_error = error = drv_usb_scsi_sticky_error(error)/' \
+mutate answer-eio-uas "$UAS" 's/(owner->flush_error = error;\n\t\tuas_log_refusal\(disk, error\);\n)(\t\}\n\ndone:)/$1\t\tif (error == ETIMEDOUT)\n\t\t\terror = EIO;\n$2/' \
     uas:timed-out-write
 mutate answer-eio-bot "$BOT" 's/([ \t]+&storage->flush_error\);\n)/$1\t\t\tif (error == ETIMEDOUT)\n\t\t\t\terror = EIO;\n/' \
     bot:timed-out-flush bot:new-medium
 # A new medium keeps the failure of the old one.
 mutate keep-over-medium-bot "$BOT" 's/\tstorage->flush_error = 0;\n//' bot:new-medium
 mutate keep-over-medium-uas "$UAS" 's/\towner->flush_error = 0;\n//' uas:new-medium
+# The line is logged also for a medium that is gone.
+mutate said-gone-uas "$UAS" 's/if \(gone != 0\)\n\t\treturn;/if (gone == -1)\n\t\treturn;/' \
+    uas:gone-flush
+mutate said-gone-bot "$BOT" 's/if \(gone == 0\) \{\n(\t+kern_logf\("usb-storage)/if (gone >= 0) {\n$1/' \
+    bot:gone-flush
 # A failed read is remembered too.
 mutate remember-read "$UAS" 's/error != 0 && bio->b_op == BIO_WRITE && owner/error != 0 \&\& owner/' \
     uas:timed-out-read

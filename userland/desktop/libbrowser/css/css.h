@@ -255,6 +255,20 @@ struct css_anchor_names {
 };
 
 /*
+ * A computed length: a value and its unit.  A percentage may carry pixels
+ * added to it (offset, from a calc() that mixes the two);
+ * the layout resolves the percentage and adds them.
+ */
+struct css_length {
+	float value;
+	int unit;
+	float offset;
+};
+
+/* A declared value (css/internal.h), which a gradient holds until the cascade computes it. */
+struct css_value;
+
+/*
  * The most entries of a gradient's stop list (its color stops and its
  * transition hints together; a stop with two positions is two entries), and
  * the directions of a linear gradient's "to" keywords (flags).
@@ -267,15 +281,18 @@ struct css_anchor_names {
 
 /*
  * Where a color stop is: not given, in pixels, a percentage of the gradient
- * line, in ems (until the font size is known), or an angle in degrees (a
- * conic gradient's stop).
+ * line, in ems (until the font size is known), an angle in degrees (a conic
+ * gradient's stop), or a length that only one of pixels and percentage cannot
+ * say (another unit or a math function).  Until the cascade computes it the
+ * latter is a declared value; after that it is a computed length.
  */
 enum css_gradient_unit {
 	CSS_GRADIENT_AT_AUTO,
 	CSS_GRADIENT_AT_PX,
 	CSS_GRADIENT_AT_PERCENT,
 	CSS_GRADIENT_AT_EM,
-	CSS_GRADIENT_AT_DEGREES
+	CSS_GRADIENT_AT_DEGREES,
+	CSS_GRADIENT_AT_LENGTH
 };
 
 /* The kinds of gradient. */
@@ -308,17 +325,26 @@ struct css_gradient_stop {
 	float position;
 	int unit;
 	int hint;
+	/* CSS_GRADIENT_AT_LENGTH only: the declared value until the cascade computes it (NULL afterwards), then the length. */
+	const struct css_value *declared;
+	struct css_length length;
 };
 
 /*
  * A length of a gradient's geometry as a sum: percent of the length it is
  * relative to, plus pixels, plus ems.  Parsing keeps the ems, and the cascade
- * turns them into pixels (ems 0 afterwards).
+ * turns them into pixels (ems 0 afterwards).  A length the sum cannot say
+ * (another unit or a math function) is kept in place of the sum: kept is 1
+ * and it is a declared calculation until the cascade computes it, then the
+ * computed length (kept 0 again when that is pixels or a percentage alone).
  */
 struct css_gradient_length {
 	float percent;
 	float pixels;
 	float ems;
+	int kept;
+	const struct css_value *declared;
+	struct css_length length;
 };
 
 /*
@@ -362,6 +388,11 @@ struct css_gradient {
 	 */
 	int space;
 	int hue;
+	/*
+	 * How many bitmap pixels one pixel of the lengths the cascade kept is, for a bitmap smaller than the area it covers
+	 * (0 means 1): the lengths that are only pixels are scaled themselves, the kept ones are scaled when they are read.
+	 */
+	float scale;
 };
 
 /*
@@ -369,6 +400,10 @@ struct css_gradient {
  * consumers that do not honor hints.  Returns the copy's stop count.
  */
 unsigned css_gradient_color_stops(const struct css_gradient *gradient, struct css_gradient *stripped);
+/* Where a stop is in pixels along a gradient line of so many pixels (its unit is CSS_GRADIENT_AT_LENGTH). */
+float css_gradient_stop_at(const struct css_gradient *gradient, const struct css_gradient_stop *stop, float line);
+/* A length of a gradient's geometry in the pixels of its bitmap against a whole of so many pixels. */
+float css_gradient_length_at(const struct css_gradient *gradient, const struct css_gradient_length *length, float whole);
 
 /* The colors from one stop to the next in a ramp of css_gradient_ramp. */
 #define CSS_GRADIENT_RAMP	256
@@ -665,6 +700,14 @@ enum css_cursor {
 	CSS_CURSOR_ZOOM_OUT
 };
 
+/* The keywords of user-select (the computed value: a selection leaves out only what is none and is not edited, and takes auto as it takes text). */
+enum css_user_select {
+	CSS_USER_SELECT_AUTO,
+	CSS_USER_SELECT_TEXT,
+	CSS_USER_SELECT_NONE,
+	CSS_USER_SELECT_ALL
+};
+
 /*
  * The keywords of transform-box: the box an SVG element's transform-origin and percentages are measured in.  Any but the
  * view box is taken as the element's bounding box.
@@ -938,17 +981,6 @@ enum css_language {
 	CSS_LANGUAGE_JAPANESE,
 	/* Chinese or Korean: the kanji take the forms of the general fallback. */
 	CSS_LANGUAGE_OTHER_HAN
-};
-
-/*
- * A computed length: a value and its unit.  A percentage may carry pixels
- * added to it (offset, from a calc() that mixes the two);
- * the layout resolves the percentage and adds them.
- */
-struct css_length {
-	float value;
-	int unit;
-	float offset;
 };
 
 /* The most arguments a min(), max() or clamp() keeps. */
@@ -2095,6 +2127,8 @@ struct css_style {
 	int cursor;
 	/* pointer-events: 0 auto (and the SVG values, which hit like it here), 1 none (the box is not the target of the pointer). */
 	int pointer_events;
+	/* user-select (css_user_select; inherited): whether the pointer and a copy take the text. */
+	int user_select;
 	/* Whether the element is inert (the inert attribute on it or above it, or a display a transition holds after the cascade gave none): no box of it is the target of the pointer. */
 	int inert;
 	/* image-rendering: 0 auto (and -webkit-optimize-contrast, which Chrome smooths like it), 1 pixelated, 2 crisp-edges (an image is scaled by its nearest texels), 3 -webkit-optimize-contrast (named apart only for the computed value). */
@@ -2596,6 +2630,8 @@ void css_style_svg_paint_take(struct css_style *style, const struct css_style *f
 int css_style_svg_paint_same(const struct css_style *style, const struct css_style *from);
 /* Tells whether two styles have the same transform (its functions, its origin and the individual transform properties). */
 int css_style_transform_same(const struct css_style *kept, const struct css_style *style);
+/* Tells whether a style cuts or fades what is drawn inside it as a whole: a clip-path, a mask or an opacity under one. */
+int css_style_covers(const struct css_style *style);
 /* Sets the function told, in place of the changed one, of an element whose style came out different only in what is painted of its box (NULL: changed is told). */
 void css_engine_set_painted(struct css_engine *engine, void (*painted)(void *context, struct dom_element *element), void *context);
 /* Sets the function told of an element whose style came out different from the one kept (or had none kept). */
@@ -2626,6 +2662,8 @@ uint64_t css_engine_detached_styles(const struct css_engine *engine);
 void css_engine_counts(const struct css_engine *engine, uint64_t *computed, uint64_t *hits, uint64_t *dropped);
 /* A value that stays while every style the engine keeps for an SVG element stays the same and current (no two engines give the same). */
 uint64_t css_engine_svg_epoch(const struct css_engine *engine);
+/* A value of the engine and its settings: it moves when the engine forgets every style, and no two engines give the same. */
+uint64_t css_engine_serial(const struct css_engine *engine);
 void css_engine_set_view_transition(struct css_engine *engine, int active, const struct vm_string *const *types, int count);
 
 /* The properties the table moves (css_motion_channel names them); css_motions_animation_apply's sets have a bit for each. */

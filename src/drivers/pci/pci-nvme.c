@@ -151,6 +151,7 @@ _Static_assert(NVME_IO_MAX_SLOTS <= 64U, "the free-slot hint is one 64-bit word"
 #if NVME_IO_PIPELINE_DEPTH < 1 || NVME_IO_PIPELINE_DEPTH > 16
 #error NVME_IO_PIPELINE_DEPTH must be between 1 and 16
 #endif
+#define NVME_PCI_VENDOR 0x00U
 #define NVME_PCI_COMMAND 0x04U
 #define NVME_PCI_COMMAND_ENABLE 0x0007U
 #define NVME_PCI_COMMAND_MEMORY 0x0002U
@@ -162,18 +163,45 @@ _Static_assert(NVME_IO_MAX_SLOTS <= 64U, "the free-slot hint is one 64-bit word"
 #define NVME_PCI_MSIX_ENABLE 0x8000U
 #define NVME_PCI_MSIX_FUNCTION_MASK 0x4000U
 #define NVME_PCI_COMMAND_INTX_DISABLE 0x0400U
+#define NVME_PCI_EXPRESS_CAPABILITY 0x10U
+#define NVME_PCI_DEVICE_STATUS 0x0aU
+#define NVME_PCI_TRANSACTIONS_PENDING 0x0020U
 
 /*
- * Controller enable happens during platform discovery, before the platform
- * enables interrupts.  The clock therefore cannot be the sole timeout
- * source for CSTS.RDY.  This secondary, policy-bounded MMIO-read budget keeps
- * an absent controller from hanging boot while the tick deadline remains the
- * authoritative limit once ticks advance.
+ * The bounds of nvme_dma_settle(): the least time the bus master stays off
+ * before an access of the controller counts as over, the most time the
+ * driver waits for the function to stop having requests of its own, and the
+ * most passes it makes over a clock that stands still.
+ */
+#define NVME_DMA_SETTLE_MS 100U
+#define NVME_DMA_SETTLE_LIMIT_MS 5000U
+#define NVME_DMA_SETTLE_SPINS 1000000U
+
+/*
+ * Controller enable first happens during platform discovery, in the boot's
+ * worker thread with interrupts enabled, and the tick deadline is the
+ * authoritative limit on CSTS.RDY once ticks advance.  This secondary,
+ * policy-bounded MMIO-read budget bounds a wait during which the clock has
+ * not moved, so that an absent controller cannot hang boot.
  */
 #define NVME_READY_SPINS_PER_MS 2000U
 #define NVME_READY_SPIN_LIMIT 100000000U
 #define NVME_IRQ_DRAIN_SPINS 1000000U
+
+/*
+ * How long CSTS.RDY is waited for.  CAP.TO, up to 127.5 seconds, is the
+ * controller's own worst time for it.
+ *
+ * The attach, a detach, a suspend and a shutdown wait at most
+ * NVME_TIMEOUT_POLICY_MAX_MS, so that a stuck controller does not hold them.
+ * The recovery of a failed queue waits the whole CAP.TO: giving up there
+ * takes the disk away for good.  The resume waits at most
+ * NVME_RESUME_READY_MAX_MS, because it waits twice (disable and enable) and
+ * the sleep watchdog (SLEEP_WATCH_MS in src/kern/power/sleep.c, 60 seconds)
+ * resets a machine whose wake takes too long.
+ */
 #define NVME_TIMEOUT_POLICY_MAX_MS 10000U
+#define NVME_RESUME_READY_MAX_MS 20000U
 
 /*
  * How long one command, admin or I/O, may stay outstanding before the
@@ -365,6 +393,9 @@ struct nvme_controller {
 	unsigned queue_depth;
 	unsigned ready_timeout_ms;
 	uint64_t ready_timeout_ticks;
+	/* The longer CSTS.RDY bounds of the recovery and of the resume. */
+	uint64_t reset_timeout_ticks;
+	uint64_t resume_timeout_ticks;
 	uint64_t command_timeout_ticks;
 	size_t submission_doorbell;
 	size_t completion_doorbell;
@@ -477,6 +508,8 @@ struct nvme_controller {
 	unsigned io_queue_ready;
 	unsigned io_recovery_needed;
 	unsigned io_recovery_busy;
+	/* The tick from which a failed recovery may be tried again.  Changed under command_lock. */
+	uint64_t io_recovery_retry;
 	int io_fault;
 
 	struct drv_pci_irq irq;
@@ -499,6 +532,8 @@ struct nvme_controller {
 	unsigned detach_busy;
 	unsigned stopping;
 	unsigned quarantined;
+	/* Set for good by the claim of a shutdown, so that no recovery starts the controller again. */
+	unsigned shut_down;
 
 	/*
 	 * suspended is set from the start of nvme_suspend() to the end of
@@ -539,7 +574,7 @@ static struct spinlock nvme_registry_lock;
 /*
  * Forward declaration
  */
-static int nvme_controller_enable(struct nvme_controller *controller);
+static int nvme_controller_enable(struct nvme_controller *controller, uint64_t timeout_ticks);
 static int nvme_io_dma_allocate(struct nvme_controller *controller);
 static int nvme_io_queue_create(struct nvme_controller *controller, int recovery_command);
 static int nvme_io_recover(struct nvme_controller *controller);
@@ -650,9 +685,10 @@ static uint64_t nvme_read64(const struct nvme_controller *controller, size_t off
 static void nvme_write32(struct nvme_controller *controller, size_t offset, uint32_t value);
 static void nvme_write64(struct nvme_controller *controller, size_t offset, uint64_t value);
 static uint64_t nvme_timeout_ticks(unsigned milliseconds);
-static int nvme_wait_ready(struct nvme_controller *controller, int expected_ready);
+static int nvme_wait_ready(struct nvme_controller *controller, int expected_ready, uint64_t timeout_ticks);
 static int nvme_wait_shutdown_complete(struct nvme_controller *controller);
 static int nvme_bus_master_disable(struct nvme_controller *controller);
+static int nvme_dma_settle(struct nvme_controller *controller);
 static int nvme_pci_quiesce(struct nvme_controller *controller);
 static int nvme_message_irq_mask(struct nvme_controller *controller);
 static int nvme_message_irq_save_and_mask(struct nvme_controller *controller);
@@ -661,7 +697,7 @@ static int nvme_runtime_irq_mask(struct nvme_controller *controller, unsigned *c
 static int nvme_runtime_irq_restore(struct nvme_controller *controller, unsigned capability, uint16_t control);
 static int nvme_runtime_intx_mask(struct nvme_controller *controller, unsigned *register_out, uint16_t *command_out);
 static int nvme_runtime_intx_restore(struct nvme_controller *controller, unsigned offset, uint16_t command);
-static int nvme_controller_disable(struct nvme_controller *controller);
+static int nvme_controller_disable(struct nvme_controller *controller, uint64_t timeout_ticks);
 static int nvme_controller_shutdown_normal(struct nvme_controller *controller);
 static int nvme_stop_admission(struct nvme_controller *controller);
 static void nvme_detach_release(struct nvme_controller *controller, int resume);
@@ -1711,6 +1747,8 @@ nvme_attach(
 	unsigned irq_count = 0;
 	unsigned index;
 	unsigned long registry_irq;
+	unsigned capability_timeout_ms;
+	unsigned resume_timeout_ms;
 	int cleanup_error;
 	int error;
 
@@ -1915,14 +1953,23 @@ nvme_attach(
 
 	controller->queue_depth = drv_nvme_selected_queue_depth(
 		controller->capability, NVME_ADMIN_QUEUE_REQUESTED_DEPTH);
-	controller->ready_timeout_ms =
-		drv_nvme_cap_timeout_ms(controller->capability);
+	capability_timeout_ms = drv_nvme_cap_timeout_ms(controller->capability);
+	controller->ready_timeout_ms = capability_timeout_ms;
 
 	/* Bounds the wait for CSTS.RDY, so that a stuck controller does not hold the boot. */
 	if (controller->ready_timeout_ms > NVME_TIMEOUT_POLICY_MAX_MS)
 		controller->ready_timeout_ms = NVME_TIMEOUT_POLICY_MAX_MS;
 	controller->ready_timeout_ticks =
 		nvme_timeout_ticks(controller->ready_timeout_ms);
+
+	/* The recovery waits the controller's own bound, the resume a part of it. */
+	controller->reset_timeout_ticks =
+		nvme_timeout_ticks(capability_timeout_ms);
+	resume_timeout_ms = capability_timeout_ms;
+	if (resume_timeout_ms > NVME_RESUME_READY_MAX_MS)
+		resume_timeout_ms = NVME_RESUME_READY_MAX_MS;
+	controller->resume_timeout_ticks =
+		nvme_timeout_ticks(resume_timeout_ms);
 
 	/* A command's bound is the driver's own, not the controller's CAP.TO. */
 	controller->command_timeout_ticks =
@@ -1967,7 +2014,7 @@ nvme_attach(
 	nvme_write32(controller, DRV_NVME_REG_INTMS, UINT32_MAX);
 
 	/* Checks the operation status. */
-	error = nvme_controller_disable(controller);
+	error = nvme_controller_disable(controller, controller->ready_timeout_ticks);
 	if (error != 0)
 		goto fail;
 	stage = "admin DMA";
@@ -2046,7 +2093,7 @@ nvme_attach(
 	stage = "controller enable";
 
 	/* Checks the operation status. */
-	error = nvme_controller_enable(controller);
+	error = nvme_controller_enable(controller, controller->ready_timeout_ticks);
 	if (error != 0)
 		goto fail;
 
@@ -2070,11 +2117,11 @@ nvme_attach(
 		irq_name = "INTx";
 
 	kern_logf("nvme: PCI controller %04x:%02x:%02x.%u version=%x queue=%u "
-		   "ready-timeout=%ums command-timeout=%ums %s\n",
+		   "ready-timeout=%ums reset-timeout=%ums command-timeout=%ums %s\n",
 		   address.segment, address.bus, address.device,
 		   address.function, controller->version,
 		   controller->queue_depth, controller->ready_timeout_ms,
-		   NVME_COMMAND_TIMEOUT_MS, irq_name);
+		   capability_timeout_ms, NVME_COMMAND_TIMEOUT_MS, irq_name);
 
 	/* Succeeded. */
 	return 0;
@@ -2504,7 +2551,7 @@ nvme_suspend_stop(
 		return error;
 
 	/* Disables it, which proves it no longer touches its queues. */
-	error = nvme_controller_disable(controller);
+	error = nvme_controller_disable(controller, controller->ready_timeout_ticks);
 	if (error != 0)
 		return error;
 
@@ -2561,7 +2608,7 @@ nvme_resume_steps(
 	int error;
 
 	/* Disables the controller, whatever the reset left. */
-	error = nvme_controller_disable(controller);
+	error = nvme_controller_disable(controller, controller->resume_timeout_ticks);
 	if (error != 0)
 		return error;
 
@@ -2581,7 +2628,7 @@ nvme_resume_steps(
 		return error;
 
 	/* Enables the controller, which also lets it on the bus. */
-	error = nvme_controller_enable(controller);
+	error = nvme_controller_enable(controller, controller->resume_timeout_ticks);
 	if (error != 0)
 		return error;
 
@@ -2696,13 +2743,13 @@ nvme_timeout_ticks(
 static int
 nvme_wait_ready(
 	struct nvme_controller *controller,
-	int expected_ready)
+	int expected_ready,
+	uint64_t timeout_ticks)
 {
 	uint32_t status;
 	enum drv_nvme_ready_state state;
 	uint64_t now;
 	uint64_t started = clock_ticks();
-	uint64_t deadline_ticks = controller->ready_timeout_ticks;
 	uint64_t spin_budget;
 	uint64_t spin = 0;
 	int clock_running = 0;
@@ -2744,12 +2791,16 @@ nvme_wait_ready(
 		/* Handles the clock running condition. */
 		if (clock_running) {
 			/* Handles the now condition. */
-			if (now - started >= deadline_ticks)
+			if (now - started >= timeout_ticks)
 				return ETIMEDOUT;
 		} else if (++spin >= spin_budget) {
 			/* Early attach can precede the first timer tick. */
 			return ETIMEDOUT;
 		}
+
+		/* Lets other threads run during a wait that can be long. */
+		if (clock_running)
+			kern_thread_yield();
 
 		kern_compiler_barrier();
 	}
@@ -2832,6 +2883,108 @@ nvme_bus_master_disable(
 
 	/* Returns the computed result. */
 	return (command & NVME_PCI_COMMAND_MASTER) == 0U ? 0 : EIO;
+}
+
+/*
+ * Waits until no access the controller started can still be on the way,
+ * after its bus master bit was cleared because it did not leave its ready
+ * state.  Called without command_lock.
+ *
+ * The PCI Express Base Specification 4.0 gives these facts: a function whose
+ * bus master bit is clear issues no new memory request (7.5.1.1.3); the
+ * completion of a configuration read does not pass a posted write of the same
+ * traffic class sent before it (2.4.1), but it may pass a read request
+ * (2.4.1); and Transactions Pending in Device Status is clear only when every
+ * non-posted request of the function has completed or timed out (7.5.3.5).
+ *
+ * This driver assumes further that a write still queued when the bit was
+ * cleared, which may still be sent (10.3.2), has left within
+ * NVME_DMA_SETTLE_MS; that the controller writes in traffic class 0; and
+ * that the order is kept inside the root complex and inside a Volume
+ * Management Device too.
+ *
+ * A read that arrives late would take what a reused page holds by then, and
+ * the controller would write it to the old blocks.  When none of this can be
+ * shown, the pages stay with the driver.
+ */
+static int
+nvme_dma_settle(
+	struct nvme_controller *controller)
+{
+	uint64_t started;
+	uint64_t now;
+	uint64_t minimum;
+	uint64_t limit;
+	uint32_t spins;
+	uint16_t vendor;
+	uint16_t expected_vendor;
+	uint16_t command;
+	uint16_t device_status;
+	unsigned capability;
+	int error;
+
+	/* Finds the PCI Express capability, which holds Device Status; without one nothing can be shown. */
+	error = drv_pci_device_find_capability(controller->pci, NVME_PCI_EXPRESS_CAPABILITY, &capability);
+	if (error != 0)
+		return error;
+
+	/* Learns who the function is, and starts the clock. */
+	expected_vendor = drv_pci_device_vendor(controller->pci);
+	minimum = nvme_timeout_ticks(NVME_DMA_SETTLE_MS);
+	limit = nvme_timeout_ticks(NVME_DMA_SETTLE_LIMIT_MS);
+	spins = 0;
+	started = clock_ticks();
+
+	/* Looks at the function until nothing of it is on the way, or the limit passes. */
+	for (;;) {
+		/* Takes the time before the reads, so that a pass only counts reads sent after it. */
+		now = clock_ticks();
+
+		/* Reads the vendor, which a function that no longer answers does not give. */
+		error = drv_pci_device_config_read16(controller->pci, NVME_PCI_VENDOR, &vendor);
+		if (error != 0)
+			return error;
+
+		/* A bridge that answers for the function with something else proves nothing. */
+		if (vendor != expected_vendor)
+			return EIO;
+
+		/* Reads the command register, to see the bus master bit still clear. */
+		error = drv_pci_device_config_read16(controller->pci, NVME_PCI_COMMAND, &command);
+		if (error != 0)
+			return error;
+
+		/* A bit set again lets new accesses start. */
+		if ((command & NVME_PCI_COMMAND_MASTER) != 0U)
+			return EIO;
+
+		/* Reads Device Status, which holds Transactions Pending. */
+		error = drv_pci_device_config_read16(controller->pci, capability + NVME_PCI_DEVICE_STATUS, &device_status);
+		if (error != 0)
+			return error;
+
+		/* No read of its own is outstanding, and its writes have had their time. */
+		if ((device_status & NVME_PCI_TRANSACTIONS_PENDING) == 0U &&
+		    now - started >= minimum)
+			break;
+
+		/* Gives up on a function that stays busy; a later recovery tries again. */
+		if (now - started >= limit)
+			return ETIMEDOUT;
+
+		/* A clock that stands still must not keep the loop for ever. */
+		if (now == started) {
+			spins++;
+			if (spins >= NVME_DMA_SETTLE_SPINS)
+				return ETIMEDOUT;
+		}
+
+		/* Lets other threads run while the function finishes. */
+		kern_thread_yield();
+	}
+
+	/* Succeeded: no access of the controller is left on the way. */
+	return 0;
 }
 
 /* Takes the controller off the bus and out of interrupt service. */
@@ -3282,10 +3435,11 @@ nvme_runtime_irq_restore(
 		       : EIO;
 }
 
-/* Takes the controller out of the enabled state. */
+/* Takes the controller out of the enabled state, waiting at most timeout_ticks. */
 static int
 nvme_controller_disable(
-	struct nvme_controller *controller)
+	struct nvme_controller *controller,
+	uint64_t timeout_ticks)
 {
 	uint32_t configuration;
 	int error;
@@ -3310,12 +3464,12 @@ nvme_controller_disable(
 		nvme_write32(controller, DRV_NVME_REG_CC, configuration);
 
 		/* Checks the operation status. */
-		error = nvme_wait_ready(controller, 0);
+		error = nvme_wait_ready(controller, 0, timeout_ticks);
 		if (error != 0)
 			return error;
 	} else {
 		/* Checks the operation status. */
-		error = nvme_wait_ready(controller, 0);
+		error = nvme_wait_ready(controller, 0, timeout_ticks);
 		if (error != 0)
 			return error;
 	}
@@ -3529,6 +3683,8 @@ nvme_shutdown_claim(
 
 	controller->detach_busy = 1;
 	controller->stopping = 1;
+	/* A recovery still running after the shutdown's wait must not start the controller again. */
+	controller->shut_down = 1;
 	waitq_wake_all(&controller->io_state_waitq);
 
 	spin_unlock_irqrestore(&controller->command_lock, irq);
@@ -3621,7 +3777,7 @@ nvme_shutdown_controller_disable(
 	}
 
 	/* Checks the operation status. */
-	error = nvme_controller_disable(controller);
+	error = nvme_controller_disable(controller, controller->ready_timeout_ticks);
 	if (error == 0) {
 		controller->lifecycle.controller_disabled = 1;
 		controller->lifecycle.controller_enabled = 0;
@@ -3817,10 +3973,11 @@ static int
 nvme_lifecycle_controller_disable(
 	void *context)
 {
+	struct nvme_controller *controller = context;
 	int error;
 
 	/* Obtains the nvme controller disable result. */
-	error = nvme_controller_disable(context);
+	error = nvme_controller_disable(controller, controller->ready_timeout_ticks);
 
 	/* Returns the computed result. */
 	return error;
@@ -4868,14 +5025,14 @@ nvme_io_wait_locked(
 	int error;
 
 	/*
-	 * Early VFS discovery runs in CPU0's idle thread.  An idle thread
-	 * cannot enter the ordinary wait-queue sleep path: when no other thread
-	 * is runnable the scheduler immediately selects the same idle context
-	 * while the irqsave state remains disabled.  A CPU0-targeted MSI (and
-	 * the timer which advances the deadline) would then remain pending
-	 * forever.  Poll like the boot-time admin path in that context,
-	 * restoring interrupts on every pass.  Once regular threads exist, use
-	 * the wait queue normally.
+	 * An idle thread cannot enter the ordinary wait-queue sleep path: when
+	 * no other thread is runnable the scheduler immediately selects the same
+	 * idle context while the irqsave state remains disabled.  An MSI aimed
+	 * at that CPU (and the timer which advances the deadline) would then
+	 * remain pending forever.  Poll like the boot-time admin path in that
+	 * context, restoring interrupts on every pass.  Discovery and mounting
+	 * run in the boot's worker thread, which uses the wait queue like any
+	 * other.
 	 */
 	if (!kern_thread_in_idle()) {
 		sequence = waitq_sequence(waitq);
@@ -4904,9 +5061,15 @@ nvme_io_ensure_online(
 	struct nvme_controller *controller)
 {
 	int function_result;
-	uint64_t deadline = clock_ticks() + controller->command_timeout_ticks;
+	uint64_t deadline;
 	unsigned long irq;
 	int error;
+
+	/*
+	 * A recovery waits the controller's whole CAP.TO, and it always ends and
+	 * wakes its waiters, so this bound is only a last resort.
+	 */
+	deadline = clock_ticks() + 3U * (controller->command_timeout_ticks + controller->reset_timeout_ticks);
 
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
@@ -4986,6 +5149,9 @@ nvme_io_begin_bio(
 		error = nvme_io_ensure_online(controller);
 		if (error != 0)
 			return error;
+
+		/* A recovery can outlast the bound taken above: the waits below start afresh. */
+		deadline = clock_ticks() + controller->command_timeout_ticks;
 		irq = spin_lock_irqsave(&controller->command_lock);
 	}
 
@@ -5364,7 +5530,7 @@ nvme_io_slot_wake(
  * the interrupt can wake it without command_lock.  The state is written
  * under command_lock and the wake follows under wait_lock, so a waiter that
  * saw ACTIVE under wait_lock and went to sleep is always woken.  An idle
- * thread (early discovery) polls as before and never sleeps on the slot.
+ * thread polls as before and never sleeps on the slot.
  */
 static int
 nvme_io_slot_wait(
@@ -5854,9 +6020,9 @@ nvme_io_bounce_pages(
  *
  * A command that failed while posted may still move data into or out of a
  * caller's pages; they are handed back only once no data can move.  If the
- * controller never stops (a quarantine that could not turn the bus master
- * off), the request keeps its pages and waits, as the bounce memory of
- * such a controller is kept.
+ * controller never stops (a quarantine that could not show that no access of
+ * it is left), the request keeps its pages and waits, as the bounce memory
+ * of such a controller is kept.
  */
 static void
 nvme_io_wait_dma_quiesced(
@@ -5864,6 +6030,7 @@ nvme_io_wait_dma_quiesced(
 	uint64_t fence)
 {
 	unsigned long irq;
+	uint64_t now;
 	uint64_t deadline;
 
 	irq = spin_lock_irqsave(&controller->command_lock);
@@ -5871,9 +6038,12 @@ nvme_io_wait_dma_quiesced(
 	/*
 	 * Sleeps a timeout at a time until the stop has been recorded, and
 	 * runs the recovery itself when it is needed and nobody has taken it.
+	 * A recovery that failed is tried again only a timeout later.
 	 */
 	while (controller->io_dma_quiesce_count == fence) {
-		if (controller->io_recovery_needed &&
+		now = clock_ticks();
+		if (now >= controller->io_recovery_retry &&
+		    controller->io_recovery_needed &&
 		    !controller->io_recovery_busy &&
 		    !controller->detach_busy) {
 			controller->io_recovery_busy = 1;
@@ -5883,7 +6053,7 @@ nvme_io_wait_dma_quiesced(
 			continue;
 		}
 
-		deadline = clock_ticks() + controller->command_timeout_ticks;
+		deadline = now + controller->command_timeout_ticks;
 		(void)nvme_io_wait_locked(controller,
 					  &controller->io_state_waitq,
 					  deadline, &irq);
@@ -6380,6 +6550,8 @@ nvme_probe_namespace(
 	struct disk *disk;
 	uint32_t namespace_id;
 	uint32_t reasons;
+	unsigned long irq;
+	unsigned quarantined;
 	int parsed;
 	int error;
 
@@ -6515,7 +6687,18 @@ nvme_probe_namespace(
 	error = disk_create(disk);
 	if (error != 0)
 		goto fail_disk;
+
+	/* Publishes the disk to the I/O path, which may have been given up since the disk was created. */
+	irq = spin_lock_irqsave(&controller->command_lock);
+
 	controller->namespace_disk = disk;
+	quarantined = controller->quarantined;
+
+	spin_unlock_irqrestore(&controller->command_lock, irq);
+
+	/* A quarantine that found no disk to tell leaves it to the probe. */
+	if (quarantined)
+		disk_media_gone(disk);
 	kern_logf("nvme: /dev/%s namespace=%u blocks=%08x:%08x block-size=%u "
 		   "writable max-transfer=%u\n",
 		   disk->d_name, namespace_id,
@@ -6955,10 +7138,11 @@ nvme_io_queue_create(
 	return 0;
 }
 
-/* Enables the controller and waits for it to be ready. */
+/* Enables the controller and waits at most timeout_ticks for it to be ready. */
 static int
 nvme_controller_enable(
-	struct nvme_controller *controller)
+	struct nvme_controller *controller,
+	uint64_t timeout_ticks)
 {
 	uint32_t configuration;
 	int error;
@@ -6986,7 +7170,7 @@ nvme_controller_enable(
 	controller->controller_enabled = 1;
 
 	/* Checks the operation status. */
-	error = nvme_wait_ready(controller, 1);
+	error = nvme_wait_ready(controller, 1, timeout_ticks);
 	if (error != 0)
 		return error;
 
@@ -7101,21 +7285,34 @@ nvme_io_lifecycles_quiesce(
 	return 0;
 }
 
-/* Marks the I/O path as no longer usable. */
+/*
+ * Marks the I/O path as no longer usable, for good, and tells the disk layer
+ * that the disk is gone, or its mounts would hold on to it for ever.  Called
+ * without command_lock, by a request of the disk or by the resume, which
+ * both keep the disk alive.
+ */
 static void
 nvme_io_quarantine(
 	struct nvme_controller *controller,
 	int error,
 	int dma_unsafe)
 {
+	struct disk *disk;
+	uint64_t retry = clock_ticks() + controller->command_timeout_ticks;
 	unsigned long irq = spin_lock_irqsave(&controller->command_lock);
 	unsigned index;
+	unsigned first;
+
+	/* Only the first quarantine is told; the disk is NULL until the probe has published it. */
+	first = !controller->quarantined;
+	disk = controller->namespace_disk;
 
 	/* Marks the I/O side faulted and closed to new work. */
 	controller->io_queue_ready = 0;
 	controller->io_fault = error != 0 ? error : EIO;
 	controller->io_recovery_needed = 1;
 	controller->io_recovery_busy = 0;
+	controller->io_recovery_retry = retry;
 	controller->stopping = 1;
 	controller->quarantined = 1;
 
@@ -7131,6 +7328,13 @@ nvme_io_quarantine(
 	waitq_wake_all(&controller->io_state_waitq);
 
 	spin_unlock_irqrestore(&controller->command_lock, irq);
+
+	/* Tells it once, with the lock let go, as the disk layer takes its own. */
+	if (first) {
+		kern_logf("nvme: I/O recovery failed (%d); disk unavailable\n",
+			   error);
+		disk_media_gone(disk);
+	}
 }
 
 /* Brings the I/O path back into service after a failure. */
@@ -7138,10 +7342,13 @@ static int
 nvme_io_recover(
 	struct nvme_controller *controller)
 {
-	int disable_error;
+	int disable_error = 0;
 	int master_error;
+	int settle_error;
 	int drain_error;
 	unsigned index_for;
+	unsigned quarantined;
+	unsigned shut_down;
 	uint64_t deadline = clock_ticks() + controller->command_timeout_ticks;
 	unsigned irq_capability = 0;
 	uint16_t irq_control = 0;
@@ -7194,9 +7401,11 @@ nvme_io_recover(
 	irq_masked = 1;
 
 	/* Checks the operation status. */
-	error = nvme_controller_disable(controller);
-	if (error != 0)
+	error = nvme_controller_disable(controller, controller->reset_timeout_ticks);
+	if (error != 0) {
+		disable_error = error;
 		goto fail;
+	}
 
 	/* Checks the operation status. */
 	error = nvme_bus_master_disable(controller);
@@ -7214,6 +7423,20 @@ nvme_io_recover(
 	if (error != 0)
 		goto fail;
 
+	/* Asks whether the controller was given up or shut down while this recovery waited. */
+	irq = spin_lock_irqsave(&controller->command_lock);
+
+	quarantined = controller->quarantined;
+	shut_down = controller->shut_down;
+
+	spin_unlock_irqrestore(&controller->command_lock, irq);
+
+	/* Such a controller is left stopped: its queue would only be refused, or a shutdown would be undone. */
+	if (quarantined || shut_down) {
+		error = ENXIO;
+		goto fail;
+	}
+
 	/* Checks the operation status. */
 	error = nvme_admin_queue_memory_reset(controller);
 	if (error != 0)
@@ -7228,7 +7451,7 @@ nvme_io_recover(
 	quiesced = 0;
 
 	/* Checks the operation status. */
-	error = nvme_controller_enable(controller);
+	error = nvme_controller_enable(controller, controller->reset_timeout_ticks);
 	if (error != 0)
 		goto fail;
 
@@ -7276,14 +7499,31 @@ fail:
 		    0)
 		irq_masked = 1;
 
-	/* Handles the controller condition. */
+	/*
+	 * Stops the controller.  One that does not leave its ready state may
+	 * still have accesses of its own on the way: taking it off the bus stops
+	 * new ones, and nvme_dma_settle() then waits until none is left before
+	 * the pages go back.  A controller that is gone reads as all ones, so the
+	 * bus master bit reads set and nothing is proven.  Only
+	 * nvme_controller_enable() sets the bit again, after a disable that
+	 * succeeded, so the old commands never run on.
+	 */
 	if (controller->controller_owned) {
-		disable_error = nvme_controller_disable(controller);
+		/* A disable that already failed is not waited for a second time. */
+		if (disable_error == 0)
+			disable_error = nvme_controller_disable(controller, controller->reset_timeout_ticks);
+
+		/* Takes it off the bus. */
 		master_error = nvme_bus_master_disable(controller);
+
+		/* A disable that failed shows nothing by itself; waits for the accesses to end. */
+		settle_error = 0;
+		if (disable_error != 0 && master_error == 0)
+			settle_error = nvme_dma_settle(controller);
 
 		/* Checks the operation status. */
 		drain_error = nvme_irq_drain(controller);
-		if (disable_error == 0 && master_error == 0 && drain_error == 0)
+		if (master_error == 0 && settle_error == 0 && drain_error == 0)
 			quiesced = 1;
 		else
 			quiesced = 0;
@@ -7293,9 +7533,6 @@ fail:
 	if (quiesced)
 		(void)nvme_io_lifecycles_quiesce(controller);
 	nvme_io_quarantine(controller, error, !quiesced);
-	kern_logf("nvme: I/O recovery failed (%d); disk unavailable, DMA "
-		   "retained\n",
-		   error);
 
 	/* Reports the failure. */
 	if (error != 0)

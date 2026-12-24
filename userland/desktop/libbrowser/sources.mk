@@ -122,6 +122,10 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/base/forkjoin.c \
 	$(LIBBROWSER_DIR)/base/media-type.c \
 	$(LIBBROWSER_DIR)/base/ranges.c \
+	$(LIBBROWSER_DIR)/pdf/pdf-client.c \
+	$(LIBBROWSER_DIR)/pdf/pdf-pages.c \
+	$(LIBBROWSER_DIR)/pdf/pdf-view.c \
+	userland/desktop/pdfhelper/protocol.c \
 	$(LIBBROWSER_DIR)/html/encoding.c \
 	$(LIBBROWSER_DIR)/html/input.c \
 	$(LIBBROWSER_DIR)/html/entities-table.c \
@@ -301,6 +305,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/scroll-motion.c \
 	$(LIBBROWSER_DIR)/page/form.c \
 	$(LIBBROWSER_DIR)/page/editing.c \
+	$(LIBBROWSER_DIR)/page/selecting.c \
 	$(LIBBROWSER_DIR)/page/clipboard.c \
 	$(LIBBROWSER_DIR)/page/watch.c \
 	$(LIBBROWSER_DIR)/page/word.c \
@@ -322,6 +327,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/canvas/canvas-log.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-glyph.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-draw.c \
+	$(LIBBROWSER_DIR)/canvas/canvas-emit.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-image.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-text.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-path.c \
@@ -334,11 +340,14 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/text/font.c \
 	$(LIBBROWSER_DIR)/text/linebreak.c \
 	$(LIBBROWSER_DIR)/text/ligature.c \
+	$(LIBBROWSER_DIR)/text/emoji.c \
+	$(LIBBROWSER_DIR)/text/shape.c \
 	$(LIBBROWSER_DIR)/text/grapheme.c \
 	$(LIBBROWSER_DIR)/text/grapheme-table.c \
 	$(LIBBROWSER_DIR)/text/orientation.c \
 	$(LIBBROWSER_DIR)/text/orientation-table.c \
 	$(LIBBROWSER_DIR)/text/woff.c \
+	userland/desktop/picture/color-glyph.c \
 	$(LIBBROWSER_DIR)/layout/box.c \
 	$(LIBBROWSER_DIR)/layout/transition.c \
 	$(LIBBROWSER_DIR)/layout/ruby.c \
@@ -399,6 +408,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/paint/layer-filter.c \
 	$(LIBBROWSER_DIR)/paint/layer.c \
 	$(LIBBROWSER_DIR)/paint/texture.c \
+	$(LIBBROWSER_DIR)/paint/canvas-gpu.c \
 	$(LIBBROWSER_DIR)/paint/diagnose.c \
 	$(LIBBROWSER_DIR)/paint/damage.c \
 	$(LIBBROWSER_DIR)/paint/vulkan.c

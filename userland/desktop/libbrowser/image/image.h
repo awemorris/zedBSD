@@ -10,7 +10,8 @@
  * first bytes, and its decoding into a bitmap the renderers draw.  JPEG
  * goes through libjpeg, PNG through libpng, GIF through
  * libgif (the first frame) and WebP through libwebp (still
- * images); the module depends on nothing of the browser but base.
+ * images, and an animation's first frame); the module depends on nothing
+ * of the browser but base.
  */
 
 #ifndef KEILAND_BROWSER_IMAGE_H
@@ -73,6 +74,11 @@ struct img_bitmap {
 	 */
 	uint64_t changed_since;
 	int changed[4];
+	/*
+	 * A foreignObject's cover (page_svg_cover): the row the picture of the shapes painted over the box starts at, the rows
+	 * above it being the mask.  0 when there is no such picture, and for every other bitmap.
+	 */
+	int front_row;
 	/* Set for a vector picture that has no size and no ratio of its own (the default size stands in). */
 	int no_ratio;
 	/* A vector picture whose width or height attribute is zero, or that is drawn smaller than its attributes' size, has that natural size apart from its bitmap's (has_natural). */

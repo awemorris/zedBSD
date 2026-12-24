@@ -15,6 +15,13 @@
  * derived by hand from XSH gettext and from the plural expression written in
  * the catalog; none is copied from an output of the code.
  *
+ * With the argument "missing" it checks instead that a catalog that was not
+ * there is not opened again until setlocale or bindtextdomain forgets it,
+ * that a relative path and a path too long are not remembered, that the 32
+ * remembered paths give way to newer ones, and that a lookup under way during
+ * a forget remembers nothing.  Those checks run in a process of their own, so
+ * that the cache is empty.
+ *
  * With the argument "nlspath" it runs the checks of NLSPATH instead: the
  * templates of NLSPATH in the gettext family and in catopen (which
  * src/libc/catalog.c and src/libc/locale.c share) and the default path of
@@ -23,7 +30,8 @@
  * only 16 files and never gives one up.
  *
  * It is built by tests/libc-gettext-host-test.sh, which gives the names the
- * library defines a zed_ prefix.
+ * library defines a zed_ prefix and renames the open of locale.c to
+ * zed_test_locale_open.
  */
 
 #include <errno.h>
@@ -68,6 +76,8 @@ int zed_catclose(void *);
  * sets and the flags it passes to open are the library's, not the host's.
  */
 #define ZED_ENOENT 6
+#define ZED_ENOTDIR 14
+#define ZED_EMFILE 46
 #define ZED_O_CLOEXEC 0x4000
 #define ZED_O_NOFOLLOW 0x40000
 
@@ -96,6 +106,50 @@ zed_test_open(const char *path, int flags)
 	if ((flags & ZED_O_NOFOLLOW) != 0)
 		host_flags |= O_NOFOLLOW;
 	return open(path, host_flags);
+}
+
+/* How many files locale.c tried to open since a check last set this to 0. */
+static unsigned test_opens;
+
+/* The errno every open of locale.c fails with, or 0 to open the file. */
+static int test_open_error;
+
+/*
+ * While a path that holds this is opened, a bindtextdomain forgets the missing
+ * paths before the open answers, as another thread may; NULL for none.
+ */
+static const char *test_forget_during;
+
+/*
+ * Opens a message catalog for locale.c, counting the tries and reporting a
+ * failure with the errno value of the library's ABI.  Only O_RDONLY, which is
+ * 0 in both, is passed.
+ */
+int zed_test_locale_open(const char *path, int flags, ...);
+
+int
+zed_test_locale_open(
+	const char *path,
+	int flags,
+	...)
+{
+	int descriptor;
+
+	test_opens++;
+	if (test_forget_during != NULL && strstr(path, test_forget_during) != NULL)
+		(void)zed_bindtextdomain("other", "/nowhere");
+	if (test_open_error != 0) {
+		errno = test_open_error;
+		return -1;
+	}
+
+	/* Reports the failure with the library's number. */
+	descriptor = open(path, flags);
+	if (descriptor < 0 && errno == ENOENT)
+		errno = ZED_ENOENT;
+	else if (descriptor < 0 && errno == ENOTDIR)
+		errno = ZED_ENOTDIR;
+	return descriptor;
 }
 
 /*
@@ -458,6 +512,126 @@ test_language_list(void)
 }
 
 static void
+check_opens(const char *what, unsigned expected)
+{
+	test_total++;
+	if (test_opens != expected) {
+		test_failures++;
+		printf("FAIL %s: %u opens, expected %u\n", what, test_opens,
+		       expected);
+	}
+	test_opens = 0;
+}
+
+/*
+ * The lookup of a domain in C.UTF-8 tries the catalogs of C.UTF-8 and of C, so
+ * a domain without one costs two opens the first time and none after it.
+ */
+static void
+test_missing_catalog(void)
+{
+	static const struct entry late[] = {ENTRY("hello", "LATE-hello")};
+	static const struct entry later[] = {ENTRY("hello", "LATER-hello")};
+	static const struct entry busy[] = {ENTRY("hello", "BUSY-hello")};
+	static const struct entry found[] = {ENTRY("hello", "XX-long")};
+	char long_directory[252];
+	char templates[1024];
+	char domain[16];
+	unsigned index;
+
+	zed_setlocale(CATEGORY_MESSAGES, "C.UTF-8");
+	zed_bindtextdomain("late", root);
+	test_opens = 0;
+	check_string("no catalog", zed_dgettext("late", "hello"), "hello");
+	check_opens("no catalog", 2);
+	check_string("no catalog again", zed_dgettext("late", "hello"), "hello");
+	check_opens("no catalog again", 0);
+
+	/* A catalog put in place later is seen only after a forget. */
+	write_catalog("C.UTF-8", "LC_MESSAGES", "late", late, 1);
+	check_string("catalog put in place later", zed_dgettext("late", "hello"),
+		     "hello");
+	(void)zed_setlocale(CATEGORY_MESSAGES, NULL);
+	check_string("a query does not forget", zed_dgettext("late", "hello"),
+		     "hello");
+	check_opens("a query does not forget", 0);
+	zed_bindtextdomain("late", root);
+	check_string("after bindtextdomain", zed_dgettext("late", "hello"),
+		     "LATE-hello");
+
+	/* A successful setlocale forgets too. */
+	zed_bindtextdomain("later", root);
+	check_string("no catalog yet", zed_dgettext("later", "hello"), "hello");
+	write_catalog("C.UTF-8", "LC_MESSAGES", "later", later, 1);
+	check_string("still remembered", zed_dgettext("later", "hello"), "hello");
+	zed_setlocale(CATEGORY_MESSAGES, "C.UTF-8");
+	check_string("after setlocale", zed_dgettext("later", "hello"),
+		     "LATER-hello");
+
+	/* A failure other than a missing file is not remembered. */
+	zed_bindtextdomain("busy", root);
+	write_catalog("C.UTF-8", "LC_MESSAGES", "busy", busy, 1);
+	test_open_error = ZED_EMFILE;
+	check_string("out of descriptors", zed_dgettext("busy", "hello"), "hello");
+	test_open_error = 0;
+	check_string("descriptors again", zed_dgettext("busy", "hello"),
+		     "BUSY-hello");
+
+	/* A relative path names another file after a chdir, so it is opened again. */
+	zed_bindtextdomain("near", "no-such-directory");
+	(void)zed_dgettext("near", "hello");
+	test_opens = 0;
+	(void)zed_dgettext("near", "hello");
+	check_opens("a relative path", 2);
+
+	/*
+	 * A path longer than the table keeps is opened again: the first
+	 * template of NLSPATH makes such a path and the second has the catalog,
+	 * which is cached once found.
+	 */
+	memset(long_directory, 'x', sizeof(long_directory) - 1U);
+	long_directory[0] = '/';
+	long_directory[sizeof(long_directory) - 1U] = '\0';
+	write_catalog("xx", "LC_MESSAGES", "long", found, 1);
+	snprintf(templates, sizeof(templates), "%s/%%N.mo:%s/xx/LC_MESSAGES/%%N.mo", long_directory, root);
+	setenv("NLSPATH", templates, 1);
+	check_string("after a long path", zed_dgettext("long", "hello"), "XX-long");
+	test_opens = 0;
+	check_string("after a long path again", zed_dgettext("long", "hello"), "XX-long");
+	check_opens("a long path", 1);
+	unsetenv("NLSPATH");
+
+	/*
+	 * The table keeps 32 paths, and each of these domains costs two: sixteen
+	 * fill it, and the next takes the place of the first.
+	 */
+	zed_setlocale(CATEGORY_MESSAGES, "C.UTF-8");
+	test_opens = 0;
+	for (index = 0; index < 16U; index++) {
+		snprintf(domain, sizeof(domain), "absent%02u", index);
+		(void)zed_dgettext(domain, "hello");
+	}
+	check_opens("sixteen domains without a catalog", 32);
+	(void)zed_dgettext("absent00", "hello");
+	check_opens("the first of a full table", 0);
+	(void)zed_dgettext("absent16", "hello");
+	check_opens("a seventeenth domain", 2);
+	(void)zed_dgettext("absent00", "hello");
+	check_opens("the first, replaced", 2);
+	(void)zed_dgettext("absent15", "hello");
+	check_opens("the sixteenth, still known", 0);
+
+	/* A lookup under way while the paths are forgotten remembers nothing. */
+	zed_setlocale(CATEGORY_MESSAGES, "C.UTF-8");
+	test_forget_during = "/raced.mo";
+	(void)zed_dgettext("raced", "hello");
+	test_forget_during = NULL;
+	test_opens = 0;
+	(void)zed_dgettext("raced", "hello");
+	check_opens("after a forget during the open", 2);
+}
+
+static void
 test_directory(void)
 {
 	char directory[1024];
@@ -554,6 +728,8 @@ test_errno(void)
 		printf("FAIL errno changed to %d by a translated message\n",
 		       errno);
 	}
+	/* A language not tried yet, so that the lookup opens a file and fails. */
+	language("q2:xx");
 	(void)zed_dgettext("dom", "missing");
 	test_total++;
 	if (errno != 1234) {
@@ -978,12 +1154,14 @@ main(int argc, char **argv)
 {
 	char resolved[PATH_MAX];
 	int nlspath_mode;
+	int missing_mode;
 
 	if (argc < 2) {
 		printf("usage: %s WORKDIR [nlspath]\n", argv[0]);
 		return 2;
 	}
 	nlspath_mode = argc >= 3 && strcmp(argv[2], "nlspath") == 0;
+	missing_mode = argc >= 3 && strcmp(argv[2], "missing") == 0;
 	if (realpath(argv[1], resolved) == NULL) {
 		/* The directory does not exist yet; make it, then resolve. */
 		make_directories(argv[1]);
@@ -999,6 +1177,12 @@ main(int argc, char **argv)
 		return 2;
 	unsetenv("LANGUAGE");
 	unsetenv("NLSPATH");
+	if (missing_mode) {
+		test_missing_catalog();
+		printf("libc-gettext-host-test: %u checks, %u failed\n",
+		       test_total, test_failures);
+		return test_failures == 0 ? 0 : 1;
+	}
 	write_catalogs();
 	zed_bindtextdomain("dom", root);
 	if (nlspath_mode) {

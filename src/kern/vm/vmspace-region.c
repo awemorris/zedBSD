@@ -426,59 +426,6 @@ vmspace_region_pages_join(
 }
 
 /*
- * Tells whether a region has a wired page in [start, end): 1 when it has,
- * 0 otherwise.  As vmspace_region_pages_move does, it looks the addresses
- * of a range shorter than the region's pages up in the index, and walks
- * the list otherwise.  The caller holds the VM lock.
- */
-int
-vmspace_region_range_wired(
-	struct vm_region *region,
-	uintptr_t start,
-	uintptr_t end)
-{
-	struct vm_page *page;
-	uintptr_t address;
-	size_t span;
-
-	/* Clips the range to the region. */
-	if (start < region->start)
-		start = region->start;
-	if (end > region->start + region->size)
-		end = region->start + region->size;
-	if (start >= end)
-		return 0;
-
-	/* Looks each address of a short range up in the index. */
-	span = (end - start) / PAGE_SIZE;
-	if (region->page_index != NULL && span < region->page_count) {
-		for (address = start; address < end; address += PAGE_SIZE) {
-			/* Looks at every page of the address's bucket that is at the address. */
-			for (page = region->page_index[(address / PAGE_SIZE) & (region->page_index_size - 1U)];
-			     page != NULL;
-			     page = page->index_next) {
-				if (page->address == address && page->wire_count != 0)
-					return 1;
-			}
-		}
-
-		/* Succeeded: no page of the range is wired. */
-		return 0;
-	}
-
-	/* Otherwise walks the list once. */
-	for (page = region->pages; page != NULL; page = page->next) {
-		if (page->address >= start &&
-		    page->address < end &&
-		    page->wire_count != 0)
-			return 1;
-	}
-
-	/* Succeeded: no page of the range is wired. */
-	return 0;
-}
-
-/*
  * Frees a region's page index; the pages stay on the list.
  */
 void

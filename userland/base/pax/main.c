@@ -47,6 +47,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "userland/base/common/multibyte.h"
 #include "userland/base/pax/archive.h"
 
 /* The largest extension header body this reader accepts. */
@@ -123,6 +124,16 @@ struct substitution {
 	int print;
 	int link_contents;
 	struct substitution *next;
+};
+
+/*
+ * The name a -s replacement is building: its bytes so far and the room for
+ * them.  It lives while one replacement is applied to one name.
+ */
+struct name_builder {
+	char *text;
+	size_t length;
+	size_t capacity;
 };
 
 /*
@@ -564,6 +575,7 @@ static int parse_octal(const char *field, size_t length, uint64_t *value);
 static char *archive_name(const struct tar_header *header);
 static char *transform_name(const char *name);
 static char *replace_once(const char *input, const struct substitution *rule, int *matched);
+static int name_append(struct name_builder *name, const char *bytes, size_t count);
 static size_t pattern_selects(const char *pattern, char *name);
 static int skip_payload(uint64_t length);
 static int skip_to(uint64_t position);
@@ -1782,6 +1794,9 @@ interactive_name(
 	line = NULL;
 	capacity = 0;
 	length = getline(&line, &capacity, terminal);
+
+	/* An end typed after some text ends this answer only. */
+	clearerr(terminal);
 	if (length < 0) {
 		fprintf(stderr, "%s: end of input on /dev/tty\n", program_name);
 		free(line);
@@ -4895,102 +4910,177 @@ apply_substitutions(
 	return current;
 }
 
-/* Supports the replace once operation. */
+/*
+ * Applies one replacement to a name and returns the new name, or NULL when
+ * there is no memory.  matched says whether there was a match.
+ *
+ * As in ed, ^ matches only at the start of the name, and with g an empty
+ * match right after the previous match is not one.
+ */
 static char *
 replace_once(
 	const char *input,
 	const struct substitution *rule,
 	int *matched)
 {
-	size_t group_length;
-	int group;
-	regmatch_t *whole;
-	const char *replacement;
-	size_t prefix;
+	struct name_builder name;
 	regmatch_t matches[10];
-	size_t capacity;
-	size_t length;
-	char *output;
-	const char *cursor;
+	const char *replacement;
+	size_t input_length;
+	size_t group_length;
+	size_t start;
+	size_t match_start;
+	size_t match_end;
+	size_t previous_end;
+	size_t next;
+	int have_previous;
+	int group;
+	int flags;
+	int error;
 
-	capacity = strlen(input) + strlen(rule->replacement) + 32;
-	length = 0;
-	output = malloc(capacity);
-	cursor = input;
-
-	/* Handles the output availability. */
-	if (output == NULL)
+	/* Room for the new name, which grows when the replacement needs it. */
+	input_length = strlen(input);
+	name.length = 0;
+	name.capacity = input_length + strlen(rule->replacement) + 32U;
+	name.text = malloc(name.capacity);
+	if (name.text == NULL)
 		return NULL;
+
+	/* Goes through the matches from the start of the name. */
 	*matched = 0;
-	do {
-		whole = &matches[0];
-
-		/* Handles a failed regexec operation. */
-		if (regexec(&rule->expression, cursor, 10, matches, 0) != 0)
+	start = 0;
+	previous_end = 0;
+	have_previous = 0;
+	for (;;) {
+		/* The whole name is given, so that the regex sees the character before start. */
+		flags = REG_STARTEND;
+		if (start > 0)
+			flags |= REG_NOTBOL;
+		matches[0].rm_so = (regoff_t)start;
+		matches[0].rm_eo = (regoff_t)input_length;
+		error = regexec(&rule->expression, input, 10, matches, flags);
+		if (error != 0)
 			break;
-		*matched = 1;
-		prefix = (size_t)whole->rm_so;
-#define ENSURE(extra)                                                          \
-	do {                                                                   \
-		if ((extra) > SIZE_MAX - length - 1) {                         \
-			free(output);                                          \
-			return NULL;                                           \
-		}                                                              \
-		if (length + (extra) + 1 > capacity) {                         \
-			size_t new_capacity = (length + (extra) + 1) * 2;      \
-			char *new_output = realloc(output, new_capacity);      \
-			if (new_output == NULL) {                              \
-				free(output);                                  \
-				return NULL;                                   \
-			}                                                      \
-			output = new_output;                                   \
-			capacity = new_capacity;                               \
-		}                                                              \
-	} while (0)
-		ENSURE(prefix);
-		memcpy(output + length, cursor, prefix);
-		length += prefix;
+		match_start = (size_t)matches[0].rm_so;
+		match_end = (size_t)matches[0].rm_eo;
 
-		/* Process each element required by the operation. */
-		for (replacement = rule->replacement; *replacement != '\0';
-		     replacement++) {
+		/* An empty match right after the previous one is skipped, and the character after it stays. */
+		if (match_start == match_end && have_previous && match_start == previous_end) {
+			if (match_start >= input_length)
+				break;
+			next = multibyte_next(input, input_length, match_start, NULL);
+			error = name_append(&name, input + match_start, next - match_start);
+			if (error != 0)
+				goto fail;
+			start = next;
+			continue;
+		}
+
+		/* The text before the match stays. */
+		*matched = 1;
+		have_previous = 1;
+		previous_end = match_end;
+		error = name_append(&name, input + start, match_start - start);
+		if (error != 0)
+			goto fail;
+
+		/* Writes the replacement, with & and \1 to \9 standing for what matched. */
+		for (replacement = rule->replacement; *replacement != '\0'; replacement++) {
 			group = -1;
 
-			/* Handles the replacement condition. */
-			if (*replacement == '&')
+			/* Which group the character stands for, if any; a backslash quotes others. */
+			if (*replacement == '&') {
 				group = 0;
-			else if (*replacement == '\\' &&
-				 replacement[1] >= '0' && replacement[1] <= '9')
-				group = *++replacement - '0';
-			else if (*replacement == '\\' && replacement[1] != '\0')
+			} else if (*replacement == '\\' && replacement[1] >= '0' && replacement[1] <= '9') {
 				replacement++;
-
-			/* Handles the group condition. */
-			if (group >= 0 && matches[group].rm_so >= 0) {
-				group_length = (size_t)(matches[group].rm_eo -
-			     matches[group].rm_so);
-				ENSURE(group_length);
-				memcpy(output + length,
-				       cursor + matches[group].rm_so,
-				       group_length);
-				length += group_length;
-			} else if (group < 0) {
-				ENSURE(1);
-				output[length++] = *replacement;
+				group = *replacement - '0';
+			} else if (*replacement == '\\' && replacement[1] != '\0') {
+				replacement++;
 			}
+
+			/* A character of the replacement itself. */
+			if (group < 0) {
+				error = name_append(&name, replacement, 1);
+				if (error != 0)
+					goto fail;
+				continue;
+			}
+
+			/* A group that took no part in the match adds nothing. */
+			if (matches[group].rm_so < 0)
+				continue;
+			group_length = (size_t)(matches[group].rm_eo - matches[group].rm_so);
+			error = name_append(&name, input + matches[group].rm_so, group_length);
+			if (error != 0)
+				goto fail;
 		}
-		cursor += whole->rm_eo;
+		start = match_end;
 
-		/* Handles the rule condition. */
-		if (!rule->global || whole->rm_so == whole->rm_eo)
+		/* Without g the first match is the only one. */
+		if (!rule->global)
 			break;
-	} while (*cursor != '\0');
-	ENSURE(strlen(cursor));
-	strcpy(output + length, cursor);
-#undef ENSURE
 
-	/* Returns the computed result. */
-	return output;
+		/* Past an empty match, the next one starts after the character it stood before. */
+		if (match_start == match_end) {
+			if (match_end >= input_length)
+				break;
+			next = multibyte_next(input, input_length, match_end, NULL);
+			error = name_append(&name, input + match_end, next - match_end);
+			if (error != 0)
+				goto fail;
+			start = next;
+		}
+	}
+
+	/* The rest of the name, and its end. */
+	error = name_append(&name, input + start, input_length - start);
+	if (error != 0)
+		goto fail;
+	name.text[name.length] = '\0';
+
+	/* Succeeded: the new name, which the caller frees. */
+	return name.text;
+
+fail:
+	free(name.text);
+	return NULL;
+}
+
+/*
+ * Appends bytes to a name being built, keeping room for its NUL.  Returns 0,
+ * or -1 when there is no memory.
+ */
+static int
+name_append(
+	struct name_builder *name,
+	const char *bytes,
+	size_t count)
+{
+	char *text;
+	size_t needed;
+	size_t capacity;
+
+	/* A name too long to measure cannot be made. */
+	if (count > SIZE_MAX - name->length - 1U)
+		return -1;
+
+	/* Grows the name when the bytes and the NUL do not fit. */
+	needed = name->length + count + 1U;
+	if (needed > name->capacity) {
+		capacity = needed;
+		if (needed <= SIZE_MAX / 2U)
+			capacity = needed * 2U;
+		text = realloc(name->text, capacity);
+		if (text == NULL)
+			return -1;
+		name->text = text;
+		name->capacity = capacity;
+	}
+
+	/* Succeeded: the bytes are at the end. */
+	memcpy(name->text + name->length, bytes, count);
+	name->length += count;
+	return 0;
 }
 
 /*

@@ -1202,6 +1202,8 @@ int browser_instance_create(const struct browser_instance_options *options, stru
 /*
  * Destroys an instance once its views are destroyed: writes what its
  * backend has not written yet, closes the backend and frees the rest.
+ * It may wait up to two seconds for the readers of PDF documents that
+ * views of the process have let go to end.
  * Returns 0, EBUSY (a view of it remains: nothing is done) or EINVAL
  * (NULL).
  */

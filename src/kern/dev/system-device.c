@@ -1016,20 +1016,24 @@ system_get_commit(
 {
 	struct vm_commit_statistics output;
 	struct vm_commit_stats cs;
+	uint64_t anonymous;
 	int error;
 
 	/* Samples the books. */
 	kern_memset(&output, 0, sizeof(output));
 	vm_commit_get_stats(&cs);
 
+	/* The locked anonymous pages are in the pinned total, so they leave the anonymous side. */
+	anonymous = cs.used_pages - cs.lock_anon_pages;
+
 	/* Assembles the report in bytes. */
 	output.version = VM_COMMIT_STATISTICS_VERSION;
 	output.swappable_limit = cs.limit_pages * VM_COMMIT_PAGE_SIZE;
 	output.swappable_used =
-	    (cs.used_pages + cs.pinned_used_pages) * VM_COMMIT_PAGE_SIZE;
+	    (anonymous + cs.pinned_used_pages) * VM_COMMIT_PAGE_SIZE;
 	output.swappable_available =
 	    vm_commit_available_pages(cs.limit_pages, cs.root_reserve_t_pages,
-	    cs.used_pages, cs.pinned_used_pages) * VM_COMMIT_PAGE_SIZE;
+	    anonymous, cs.pinned_used_pages) * VM_COMMIT_PAGE_SIZE;
 	output.pinned_limit = cs.pinned_limit_pages * VM_COMMIT_PAGE_SIZE;
 	output.pinned_used = cs.pinned_used_pages * VM_COMMIT_PAGE_SIZE;
 	output.pinned_available =
@@ -1039,7 +1043,8 @@ system_get_commit(
 	output.kernel_used =
 	    cs.pinned_kind_pages[VM_COMMIT_PIN_KERNEL] * VM_COMMIT_PAGE_SIZE;
 	output.pin_used =
-	    cs.pinned_kind_pages[VM_COMMIT_PIN_PIN] * VM_COMMIT_PAGE_SIZE;
+	    (cs.pinned_kind_pages[VM_COMMIT_PIN_PIN] +
+	    cs.pinned_kind_pages[VM_COMMIT_PIN_LOCK]) * VM_COMMIT_PAGE_SIZE;
 	output.pages_used =
 	    cs.pinned_kind_pages[VM_COMMIT_PIN_PAGES] * VM_COMMIT_PAGE_SIZE;
 	output.metadata_used =
@@ -1089,6 +1094,7 @@ system_get_vmstat(
 	struct vm_reclaim_stats vs;
 	struct vm_commit_stats cs;
 	struct swap_backend *swap;
+	uint64_t anonymous;
 	uint32_t swap_total;
 	uint32_t swap_free;
 	int error;
@@ -1139,9 +1145,12 @@ system_get_vmstat(
 	output.swap_extents = swap_fat_extent_count();
 	output.vm_commit_limit = cs.limit_pages * VM_COMMIT_PAGE_SIZE;
 	output.vm_commit_used = cs.used_pages * VM_COMMIT_PAGE_SIZE;
+
+	/* The room left does not count the locked anonymous pages twice. */
+	anonymous = cs.used_pages - cs.lock_anon_pages;
 	output.vm_commit_available =
 	    vm_commit_available_pages(cs.limit_pages, cs.root_reserve_t_pages,
-	    cs.used_pages, cs.pinned_used_pages) * VM_COMMIT_PAGE_SIZE;
+	    anonymous, cs.pinned_used_pages) * VM_COMMIT_PAGE_SIZE;
 
 	/* Copies the report to the caller. */
 
@@ -1396,6 +1405,10 @@ system_get_process(
  * cutting the power).  During the thermal emergency every request is a
  * power-off, and one that fails halts the machine here rather than going
  * back to init.  A preparation that fails is returned, so init tries again.
+ *
+ * A stop that cannot be carried out (the preparation fails, or the power
+ * cannot be cut, in the emergency too) shows the text console, which a quiet
+ * boot keeps undrawn, so what is written about it from then on can be read.
  */
 static int
 system_stop(
@@ -1435,6 +1448,10 @@ system_stop(
 	/* Writes the volumes out and stops the devices. */
 	error = system_shutdown_prepare();
 	if (error != 0) {
+		/* The machine stays up with data unwritten: the console tells it from now on, even after a quiet boot. */
+		kern_text_reveal();
+
+		/* Says why the request was not taken. */
 		kern_logf("system: the %s was not taken: the shutdown preparation failed (error %d)\n", what, error);
 		return error;
 	}
@@ -1448,6 +1465,9 @@ system_stop(
 	/* A power-off returns only when the platform could not cut its power. */
 	error = kern_platform_poweroff();
 	if (error != 0) {
+		/* The machine is halted next, here or by init: the console shows why, even after a quiet boot. */
+		kern_text_reveal();
+
 #if CONFIG_KERN_THERMAL
 		/* In the emergency the machine halts at once rather than waiting for init. */
 		if (emergency) {

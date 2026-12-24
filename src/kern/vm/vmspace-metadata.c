@@ -212,6 +212,10 @@ vm_page_free_metadata(
 	if ((slab->free_mask & (1U << slot)) != 0 || slab->used == 0)
 		HAL_FATAL("invalid VM page metadata free");
 
+	/* A wired page is unwired before its record goes. */
+	if (page->wire_count != 0)
+		HAL_FATAL("freeing a wired VM page");
+
 	/* Clears the slot. */
 	was_full = slab->free_mask == 0;
 	kern_memset(page, 0, sizeof(*page));

@@ -153,6 +153,12 @@ static const char *const stats_names[] = {
 	"gpu.backdrop.count",
 	"gpu.backdrop.hits.count",
 	"gpu.replay.count",
+	"gpu.canvas.passes.count",
+	"gpu.canvas.redraws.count",
+	"gpu.canvas.quads.count",
+	"gpu.canvas.upload.bytes",
+	"gpu.canvas.refused.count",
+	"gpu.canvases.count",
 	"paint.gradient.pixels",
 	"svg.raster.pixels",
 	"svg.record.count",
@@ -330,7 +336,11 @@ static const char *const stats_names[] = {
 	"paint.reframe.free.us",
 	"paint.reframe.bytes",
 	"paint.reframe.whole.count",
-	"style.frame.engines.count"
+	"style.frame.engines.count",
+	"canvas.records.count",
+	"canvas.settles.count",
+	"canvas.quads.count",
+	"canvas.record.bytes"
 };
 
 _Static_assert(sizeof(stats_names) / sizeof(stats_names[0]) == WB_STAT_COUNT, "every counter has a name, in the order of enum wb_stat");

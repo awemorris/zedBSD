@@ -4697,7 +4697,7 @@ grid_size_rows(
 
 /*
  * Lays a grid item out again at the area's definite cross size when it is
- * stretched, or when its percentage height can use the area.  Placement
+ * stretched, or when its percentage height or limits can use the area.  Placement
  * used to change only item->height, leaving its percentage descendants at
  * the intrinsic height from the first pass.
  */
@@ -4716,10 +4716,13 @@ grid_relay_item(
 	layout_unit ratio_width;
 	layout_unit ratio_height;
 	layout_unit minimum;
+	layout_unit minimum_height;
+	layout_unit maximum_height;
 	layout_unit side;
 	layout_unit sizing;
 	layout_unit bound;
 	int stretched;
+	int limited;
 	int justify;
 	int fit;
 	int error;
@@ -4727,6 +4730,7 @@ grid_relay_item(
 	/* The target content height: the whole area for a subgrid in rows, else from the percentage or the area's stretch. */
 	frame = item->border[CSS_TOP] + item->padding[CSS_TOP] +
 	    item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM];
+	limited = 0;
 	if (item->subgrid_row_span > 0) {
 		content = height - item->margin[CSS_TOP] - item->margin[CSS_BOTTOM] - frame;
 	} else if (css_length_relative(&item->style->height)) {
@@ -4735,6 +4739,13 @@ grid_relay_item(
 			content -= frame;
 	} else if (item->style->height.unit == CSS_UNIT_AUTO && align == CSS_ALIGN_STRETCH) {
 		content = height - item->margin[CSS_TOP] - item->margin[CSS_BOTTOM] - frame;
+	} else if (item->style->height.unit == CSS_UNIT_AUTO && !item->replaced && item->style->aspect_ratio <= 0.0f &&
+	    (css_length_relative(&item->style->min_height) || css_length_relative(&item->style->max_height))) {
+		/* The content's height, once a limit that is a percentage of the area changes it. */
+		content = grid_clamp_height(item, item->height, height, frame);
+		if (content == item->height)
+			return 0;
+		limited = 1;
 	} else {
 		return 0;
 	}
@@ -4756,6 +4767,10 @@ grid_relay_item(
 		if (error != 0)
 			return error;
 	}
+
+	/* The content heights the limits hold it between (no maximum leaves the greatest there is). */
+	minimum_height = grid_clamp_height(item, 0, height, frame);
+	maximum_height = grid_clamp_height(item, INT32_MAX, height, frame);
 
 	own = layout_style_w(tree, item);
 	if (own == NULL)
@@ -4848,6 +4863,18 @@ grid_relay_item(
 	own->min_height.unit = CSS_UNIT_PX;
 	own->min_height.value = 0;
 	own->max_height.unit = CSS_UNIT_NONE;
+
+	/* A height that only its limits hold stays automatic (percentages of it inside have no basis), between the limits in pixels. */
+	if (limited) {
+		own->height.unit = CSS_UNIT_AUTO;
+		own->min_height.value = layout_to_px(minimum_height);
+		own->min_height.offset = 0;
+		if (saved.max_height.unit != CSS_UNIT_NONE) {
+			own->max_height.unit = CSS_UNIT_PX;
+			own->max_height.value = layout_to_px(maximum_height);
+			own->max_height.offset = 0;
+		}
+	}
 	own->margin[CSS_LEFT].unit = CSS_UNIT_PX;
 	own->margin[CSS_LEFT].value = layout_to_px(item->margin[CSS_LEFT]);
 	own->margin[CSS_LEFT].offset = 0;

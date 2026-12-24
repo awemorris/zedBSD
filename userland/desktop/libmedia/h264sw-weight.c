@@ -11,6 +11,7 @@
  */
 
 #include "h264sw-weight.h"
+#include "h264sw-dsp.h"
 #include "userland/desktop/portable.h"
 
 #include <stddef.h>
@@ -60,6 +61,7 @@ static uint8_t weight_clip_sample(int64_t value);
 static int weight_implicit_w0(int32_t poc, const struct h264sw_ref *pic0, const struct h264sw_ref *pic1);
 static void weight_default_factors(struct h264sw_weight_factors *factors);
 static int weight_fits_fast(int value);
+static int weight_table_size(unsigned width, unsigned height);
 static void weight_copy(const uint8_t *source, size_t source_stride, unsigned width, unsigned height, uint8_t *out, size_t out_stride);
 static void weight_average(const uint8_t *p0, const uint8_t *p1, size_t p_stride, unsigned width, unsigned height, uint8_t *out, size_t out_stride);
 static void weight_copy_fast(const uint8_t *source, size_t source_stride, unsigned width, unsigned height, uint8_t * __restrict out, size_t out_stride);
@@ -262,8 +264,32 @@ h264sw_weights_of(
 /*
  * Combines the predictions of a block into the final prediction (8.4.2.3).
  *
- * A call that cannot describe a block (a missing factors or output, no
- * prediction, an empty block) writes nothing.  A logWD above 7 is
+ * The C code is the table it uses.
+ */
+void
+h264sw_weights_apply(
+	const struct h264sw_weight_factors *factors,
+	const uint8_t *p0,
+	const uint8_t *p1,
+	size_t p_stride,
+	unsigned width,
+	unsigned height,
+	uint8_t *out,
+	size_t out_stride)
+{
+	const struct h264sw_dsp *dsp;
+
+	/* Combines with the table of the C code. */
+	dsp = h264sw_dsp_c();
+	h264sw_weights_apply_with(dsp, factors, p0, p1, p_stride, width, height, out, out_stride);
+}
+
+/*
+ * Combines the predictions of a block into the final prediction with a table
+ * of sample operations (8.4.2.3).
+ *
+ * A call that cannot describe a block (a missing table, factors or output,
+ * no prediction, an empty block) writes nothing.  A logWD above 7 is
  * taken as 7, the largest the syntax allows.  The destination is a
  * source only as the same pointer as p0 or p1; a destination that
  * overlaps a source in any other way is not supported.  The samples are
@@ -272,7 +298,8 @@ h264sw_weights_of(
  * a defined result.
  */
 void
-h264sw_weights_apply(
+h264sw_weights_apply_with(
+	const struct h264sw_dsp *dsp,
 	const struct h264sw_weight_factors *factors,
 	const uint8_t *p0,
 	const uint8_t *p1,
@@ -286,10 +313,13 @@ h264sw_weights_apply(
 	unsigned log_wd;
 	int in_place;
 	int fast;
+	int table;
 	int weight;
 	int offset;
 
-	/* Refuses a call without factors, without a destination or without a block. */
+	/* Refuses a call without a table, factors, a destination or a block. */
+	if (dsp == NULL)
+		return;
 	if (factors == NULL)
 		return;
 	if (out == NULL)
@@ -306,6 +336,9 @@ h264sw_weights_apply(
 	if (log_wd > WEIGHT_MAX_LOG_WD)
 		log_wd = WEIGHT_MAX_LOG_WD;
 
+	/* Tells whether the table takes a block of this size. */
+	table = weight_table_size(width, height);
+
 	/* Tells whether the destination is a source, which the loops over whole rows of the fast forms must not be given. */
 	in_place = 0;
 	if (out == p0)
@@ -319,6 +352,8 @@ h264sw_weights_apply(
 		if (p0 != NULL && p1 != NULL) {
 			if (in_place)
 				weight_average(p0, p1, p_stride, width, height, out, out_stride);
+			else if (table)
+				dsp->average(p0, p1, p_stride, width, height, out, out_stride);
 			else
 				weight_average_fast(p0, p1, p_stride, width, height, out, out_stride);
 		} else {
@@ -347,10 +382,12 @@ h264sw_weights_apply(
 			fast = 0;
 		if (!weight_fits_fast(factors->o1))
 			fast = 0;
-		if (fast)
-			weight_bipred_fast(factors, p0, p1, p_stride, width, height, out, out_stride);
-		else
+		if (!fast)
 			weight_bipred(factors, p0, p1, p_stride, width, height, out, out_stride);
+		else if (table)
+			dsp->bipred(factors, p0, p1, p_stride, width, height, out, out_stride);
+		else
+			weight_bipred_fast(factors, p0, p1, p_stride, width, height, out, out_stride);
 
 		/* The weighted bi-prediction is complete. */
 		return;
@@ -372,10 +409,69 @@ h264sw_weights_apply(
 		fast = 0;
 	if (!weight_fits_fast(offset))
 		fast = 0;
-	if (fast)
-		weight_single_fast(source, p_stride, weight, offset, log_wd, width, height, out, out_stride);
-	else
+	if (!fast)
 		weight_single(source, p_stride, weight, offset, log_wd, width, height, out, out_stride);
+	else if (table)
+		dsp->single(source, p_stride, weight, offset, log_wd, width, height, out, out_stride);
+	else
+		weight_single_fast(source, p_stride, weight, offset, log_wd, width, height, out, out_stride);
+}
+
+/*
+ * Averages two predictions with upward rounding (8-273), as the C table's
+ * average entry (h264sw-dsp.h).
+ */
+void
+h264sw_weight_average_c(
+	const uint8_t *p0,
+	const uint8_t *p1,
+	size_t p_stride,
+	unsigned width,
+	unsigned height,
+	uint8_t *out,
+	size_t out_stride)
+{
+	/* The destination is no source, as the table's contract says. */
+	weight_average_fast(p0, p1, p_stride, width, height, out, out_stride);
+}
+
+/*
+ * Weights one prediction (8-274, 8-275) by a weight and an offset within
+ * weight_fits_fast, as the C table's single entry (h264sw-dsp.h).
+ */
+void
+h264sw_weight_single_c(
+	const uint8_t *source,
+	size_t source_stride,
+	int weight,
+	int offset,
+	unsigned log_wd,
+	unsigned width,
+	unsigned height,
+	uint8_t *out,
+	size_t out_stride)
+{
+	/* The destination is no source, as the table's contract says. */
+	weight_single_fast(source, source_stride, weight, offset, log_wd, width, height, out, out_stride);
+}
+
+/*
+ * Weights and combines two predictions (8-276) by weights and offsets within
+ * weight_fits_fast, as the C table's bipred entry (h264sw-dsp.h).
+ */
+void
+h264sw_weight_bipred_c(
+	const struct h264sw_weight_factors *factors,
+	const uint8_t *p0,
+	const uint8_t *p1,
+	size_t p_stride,
+	unsigned width,
+	unsigned height,
+	uint8_t *out,
+	size_t out_stride)
+{
+	/* The destination is no source, as the table's contract says. */
+	weight_bipred_fast(factors, p0, p1, p_stride, width, height, out, out_stride);
 }
 
 /*
@@ -529,6 +625,30 @@ weight_fits_fast(
 		return 0;
 
 	/* The value is within the range. */
+	return 1;
+}
+
+/* Tells whether a block's size is one the table of sample operations takes (h264sw-dsp.h). */
+static int
+weight_table_size(
+	unsigned width,
+	unsigned height)
+{
+	/* Refuses a width that no partition of either plane has. */
+	if (width != 2U &&
+	    width != 4U &&
+	    width != 8U &&
+	    width != 16U)
+		return 0;
+
+	/* Refuses a height that no partition of either plane has. */
+	if (height != 2U &&
+	    height != 4U &&
+	    height != 8U &&
+	    height != 16U)
+		return 0;
+
+	/* The table takes the block. */
 	return 1;
 }
 

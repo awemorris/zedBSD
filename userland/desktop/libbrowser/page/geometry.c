@@ -105,12 +105,10 @@ struct geometry_paint {
 	int error;
 };
 
-/* A layout of a frame's document lent to a reader: the page's kept one (kept), or one of the reader's own (own). */
+/* A layout of a frame's document lent to a reader: a reference to the record it is in, and its tree. */
 struct geometry_child_lease {
 	struct layout_tree *tree;
-	struct layout_tree own;
-	struct paint_frame *frame;
-	struct page_child_tree *kept;
+	struct page_child_tree *record;
 };
 
 /*
@@ -141,12 +139,20 @@ static void geometry_rect_unscale(struct bind_rect *rect, double zoom);
 static void geometry_margins_scale(const struct bind_margins *margins, double zoom, struct bind_margins *out);
 static int geometry_child_box(struct page *page, struct dom_node *node, int pseudo, struct bind_box *box, int scroll);
 static const struct layout_box *geometry_pseudo_child(const struct layout_box *first, int pseudo);
+static int geometry_grid_copy(const struct layout_box *box, int columns, struct wb_vector *sizes, int *leading, int *repeats, int *found);
 static int geometry_child_tree(struct page *page, struct bind_window *window, struct geometry_child_lease *lease, int *width, int *height, double *zoom);
 static int geometry_child_lend(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, double zoom, struct geometry_child_lease *lease);
-static int geometry_child_settle(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, double zoom, struct geometry_child_lease *lease, layout_unit *scroll_x, layout_unit *scroll_y, uint32_t *generation, uint64_t *epoch);
-static struct page_child_tree *geometry_child_kept(struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
-static struct page_child_tree *geometry_child_slot(struct page *page, const struct dom_document *document);
-static void geometry_child_drop(struct page_child_tree *kept);
+static int geometry_child_settle(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, double zoom, struct page_child_tree *record);
+static void geometry_child_laid(const struct page *page, const struct dom_document *document, const struct css_engine *engine, int width, int height, layout_unit scroll_x, layout_unit scroll_y, struct frame_laid *laid);
+static int geometry_child_same(const struct frame_laid *left, const struct frame_laid *right);
+static int geometry_child_keeps(const struct frame_laid *left, const struct frame_laid *right);
+static int geometry_child_current(const struct page_child_tree *record, const struct css_engine *engine, const struct dom_document *document, const struct frame_laid *laid);
+static void geometry_child_stand(struct page *page, struct page_child_tree *record, struct css_engine *engine, struct dom_document *document, const struct frame_laid *laid);
+static int geometry_child_build(struct page *page, struct page_child_tree *record, struct css_engine *engine, struct dom_document *document, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, int reuse, int cached, uint64_t *serial);
+static int geometry_child_enter(struct page *page, struct page_child_tree *record);
+static void geometry_child_trim(struct page *page);
+static void geometry_child_remove(struct page *page, size_t index);
+static void geometry_child_clear(struct page_child_tree *record);
 static void geometry_child_return(struct page *page, struct geometry_child_lease *lease);
 static const struct layout_box *geometry_lease_box(struct page *page, const struct geometry_child_lease *lease, const struct dom_node *node);
 static int geometry_child_size(const struct bind_window *window, double zoom, int *width, int *height);
@@ -1312,28 +1318,50 @@ page_grid_tracks(
 	int *found)
 {
 	struct page *page;
-	const struct layout_box *box;
-	const double *tracks;
-	int count;
-	int index;
+	struct geometry_child_lease lease;
+	int width;
+	int height;
+	double zoom;
 	int laid_out;
 	int error;
 
-	/* Child Documents use transient geometry trees and need a separate owned-copy path. */
 	page = page_of_document(context, node->document);
 	*found = 0;
 	*leading = 0;
 	*repeats = 0;
-	if (node->document != page->document)
-		return 0;
+
+	/* A frame's grid is read in the layout of its document, which is lent until its tracks are copied. */
+	if (node->document != page->document) {
+		if (node->document->view == NULL || !geometry_child_tree(page, node->document->view, &lease, &width, &height, &zoom))
+			return 0;
+		error = geometry_grid_copy(geometry_lease_box(page, &lease, node), columns, sizes, leading, repeats, found);
+		geometry_child_return(page, &lease);
+		return error;
+	}
 
 	/* Flush style and layout before reading the current generation's solver output. */
 	laid_out = geometry_layout(page);
 	if (!laid_out)
 		return 0;
+	return geometry_grid_copy(geometry_first_box(page, node), columns, sizes, leading, repeats, found);
+}
+
+/* Copies the used tracks of one axis of a grid's box; found stays as it is when the box (or none) has no used tracks. */
+static int
+geometry_grid_copy(
+	const struct layout_box *box,
+	int columns,
+	struct wb_vector *sizes,
+	int *leading,
+	int *repeats,
+	int *found)
+{
+	const double *tracks;
+	int count;
+	int index;
+	int error;
 
 	/* Only a real supported Grid snapshot supplies used rather than computed tracks. */
-	box = geometry_first_box(page, node);
 	if (box == NULL)
 		return 0;
 
@@ -1554,8 +1582,8 @@ geometry_anchor_find(
 			}
 		}
 
-		/* What a box clips moves with its own scroll, not the page's alone. */
-		if (layout_clip_axes(child) != 0U)
+		/* What a box of clipped overflow holds moves with its own scroll, not the page's alone (one only contained in its painting does not scroll). */
+		if (layout_clips(child))
 			continue;
 		ended = geometry_anchor_find(child, view, depth + 1, found);
 		if (ended)
@@ -3477,11 +3505,9 @@ geometry_child_tree(
 
 /*
  * Lends a reader a layout of a frame's document at a size and its scroll, styled with its engine, which it gives back with
- * geometry_child_return: the one the page kept when the document, the engine (its epoch tells it and every change of what
- * it was told: its viewport, zoom, screen, scheme), the size, the scroll and the page's images and fonts are as they were,
- * or a new one, which the page keeps in its place unless a reader holds that one.  A layout keeps no node alive: one
- * taken out of the document or freed makes the document's generation another, and the kept layout is not read again.
- * Reports 0 (lease->tree set) or the layout's error.
+ * geometry_child_return (page_child_tree_make).  One made now has its scrolls held within what it scrolls over.  A layout
+ * keeps no node alive: one taken out of the document or freed makes the document's generation another, and the kept layout
+ * is not read again.  Reports 0 (lease->tree set) or the layout's error.
  */
 static int
 geometry_child_lend(
@@ -3493,93 +3519,40 @@ geometry_child_lend(
 	double zoom,
 	struct geometry_child_lease *lease)
 {
-	struct page_child_tree *kept;
+	struct page_child_tree *record;
 	layout_unit scroll_x;
 	layout_unit scroll_y;
-	uint32_t generation;
-	uint64_t epoch;
-	uint32_t images;
-	uint32_t images_whole;
-	uint32_t fonts;
+	int built;
 	int status;
 
-	/* What the layout is made from, taken before it is made (what changes while it is made makes the next one again). */
+	/* The layout of the document as it is now. */
+	lease->tree = NULL;
+	lease->record = NULL;
 	scroll_x = layout_from_px((float)(document->scroll_x * zoom));
 	scroll_y = layout_from_px((float)(document->scroll_y * zoom));
-	generation = document->generation;
-	/*
-	 * The engine's svg epoch is named for SVG but moves whenever the engine forgets its styles (a viewport, zoom, screen,
-	 * scheme or scripting change), and a new engine starts at a value of its own: it stands for the engine and its settings.
-	 */
-	epoch = css_engine_svg_epoch(engine);
-	images = page->images_generation;
-	images_whole = page->images_whole_generation;
-	fonts = page->fonts_generation;
-	lease->tree = NULL;
-	lease->frame = NULL;
-	lease->kept = NULL;
-	memset(&lease->own, 0, sizeof(lease->own));
-
-	/* A kept one, made from all the same. */
-	kept = geometry_child_kept(page, document, epoch, width, height, scroll_x, scroll_y);
-	if (kept != NULL) {
-		kept->readers++;
-		kept->used = ++page->child_tree_clock;
-		lease->tree = &kept->tree;
-		lease->kept = kept;
-		return 0;
-	}
-
-	/* The tree of a frame the page painted of all the same. */
-	lease->frame = page_frame_laid_find(page, document, epoch, width, height, scroll_x, scroll_y);
-	if (lease->frame != NULL) {
-		lease->tree = lease->frame->tree;
-		return 0;
-	}
-
-	/* A new one. */
-	page_frame_why(page, document, epoch, width, height, scroll_x, scroll_y);
-	status = page_lend_layout(page, &lease->own, engine, document, width, height, scroll_x, scroll_y, NULL, &epoch);
-	if (status != 0) {
-		layout_release(&lease->own);
+	status = page_child_tree_make(page, document, engine, width, height, scroll_x, scroll_y, NULL, 0, &record, &built);
+	if (status != 0)
 		return status;
-	}
+
+	/* The reader keeps it from being made again in place. */
+	record->readers++;
 
 	/* The scrolls it now holds within what they scroll over are the document's and elements' now (it may be laid out again). */
-	status = geometry_child_settle(page, document, engine, width, height, zoom, lease, &scroll_x, &scroll_y, &generation, &epoch);
-	if (status != 0) {
-		layout_release(&lease->own);
-		return status;
+	if (built) {
+		status = geometry_child_settle(page, document, engine, width, height, zoom, record);
+		if (status != 0) {
+			record->readers--;
+			page_child_tree_unref(record);
+			return status;
+		}
+
+		/* What the document no longer needs keep for the layouts made before goes. */
+		page_frames_settle(page, document);
 	}
+	lease->record = record;
+	lease->tree = &record->tree;
 
-	/* A hit test in it clips to a clip-path's url() as a painted frame's tree does (frame_tree). */
-	lease->own.clip_lookup = page_svg_clip_shape;
-	lease->tree = &lease->own;
-
-	/* The page keeps it, unless readers hold every slot, or the document is of another heap (the page cannot keep it alive). */
-	if (document->heap != page->heap)
-		return 0;
-	kept = geometry_child_slot(page, document);
-	if (kept == NULL)
-		return 0;
-	geometry_child_drop(kept);
-	kept->tree = lease->own;
-	memset(&lease->own, 0, sizeof(lease->own));
-	kept->on = 1;
-	kept->document = document;
-	kept->generation = generation;
-	kept->epoch = epoch;
-	kept->width = width;
-	kept->height = height;
-	kept->scroll_x = scroll_x;
-	kept->scroll_y = scroll_y;
-	kept->images = images;
-	kept->images_whole = images_whole;
-	kept->fonts = fonts;
-	kept->used = ++page->child_tree_clock;
-	kept->readers++;
-	lease->tree = &kept->tree;
-	lease->kept = kept;
+	/* Succeeded: the reader has the tree. */
 	return 0;
 }
 
@@ -3587,9 +3560,9 @@ geometry_child_lend(
  * Holds the scroll of a frame's document, and of its elements, within what a
  * new layout of it scrolls over, as the frame's painting does (frame_tree):
  * the document's move lays it out once more, and their scroll events wait for
- * the next rendering update.  The scroll, the generation and the engine's epoch
+ * the next rendering update.  The scroll, the generation and the engine's serial
  * the layout is kept under become what they are after that.  Returns 0 or the
- * layout's error.
+ * layout's error (the record then has no tree).
  */
 static int
 geometry_child_settle(
@@ -3599,11 +3572,7 @@ geometry_child_settle(
 	int width,
 	int height,
 	double zoom,
-	struct geometry_child_lease *lease,
-	layout_unit *scroll_x,
-	layout_unit *scroll_y,
-	uint32_t *generation,
-	uint64_t *epoch)
+	struct page_child_tree *record)
 {
 	double low_x;
 	double high_x;
@@ -3613,7 +3582,10 @@ geometry_child_settle(
 	double y;
 	size_t index;
 	uint32_t before;
+	layout_unit scroll_x;
+	layout_unit scroll_y;
 	int moved;
+	int reuse;
 	int status;
 
 	/* A frame of no size shows nothing to scroll over: its places wait for it to have one. */
@@ -3624,104 +3596,59 @@ geometry_child_settle(
 	before = document->generation;
 
 	/* The document's scroll held within the range of the layout. */
-	page_scroll_limits(&lease->own, (double)width, (double)height, &low_x, &high_x, &low_y, &high_y);
+	page_scroll_limits(&record->tree, (double)width, (double)height, &low_x, &high_x, &low_y, &high_y);
 	x = document->scroll_x;
 	y = document->scroll_y;
 	page_scroll_clamp(&x, low_x / zoom, high_x / zoom);
 	page_scroll_clamp(&y, low_y / zoom, high_y / zoom);
 	moved = x != document->scroll_x || y != document->scroll_y;
 
-	/* A document that moved is laid out again at its new place. */
+	/* A document that moved is laid out again at its new place, taking what it can from the tree just made. */
 	if (moved) {
 		document->scroll_x = x;
 		document->scroll_y = y;
-		*scroll_x = layout_from_px((float)(x * zoom));
-		*scroll_y = layout_from_px((float)(y * zoom));
-		layout_release(&lease->own);
-		memset(&lease->own, 0, sizeof(lease->own));
+		scroll_x = layout_from_px((float)(x * zoom));
+		scroll_y = layout_from_px((float)(y * zoom));
+		reuse = record->restyled && record->laid.serial == css_engine_serial(engine) && document->change_full_layout == 0U &&
+		    !css_engine_container_unkept(engine);
 		page->frame_why = PAGE_FRAME_WHY_SCROLL;
-		status = page_lend_layout(page, &lease->own, engine, document, width, height, *scroll_x, *scroll_y, NULL, epoch);
+		status = geometry_child_build(page, record, engine, document, width, height, scroll_x, scroll_y, NULL, reuse, record->restyled, &record->laid.serial);
 		if (status != 0)
 			return status;
+		record->laid.scroll_x = scroll_x;
+		record->laid.scroll_y = scroll_y;
 		dom_note_change(&document->node, DOM_CHANGE_SCROLL, NULL, NULL);
 		(void)bind_note_scroll_kept(&document->node);
 	}
 
 	/* The elements the layout held, noted as changed too: this layout is not always followed by a painting. */
-	page_scroll_settle(page, &lease->own);
-	for (index = 0; index < lease->own.scroll_clamp_count; index++)
-		dom_note_change(&lease->own.scroll_clamps[index].element->node, DOM_CHANGE_SCROLL, NULL, NULL);
+	page_scroll_settle(page, &record->tree);
+	for (index = 0; index < record->tree.scroll_clamp_count; index++)
+		dom_note_change(&record->tree.scroll_clamps[index].element->node, DOM_CHANGE_SCROLL, NULL, NULL);
 
 	/* A box an anchor placed before a scroll was held is laid out again next time: this tree is not kept as current. */
-	if (lease->own.anchor_followed && lease->own.scroll_clamp_count != 0)
+	if (record->tree.anchor_followed && record->tree.scroll_clamp_count != 0)
 		return 0;
 
 	/* What was written back is part of what this layout was made from, unless something else changed the document while it was laid out. */
-	if ((moved || lease->own.scroll_clamp_count != 0) && before == *generation)
-		*generation = document->generation;
+	if ((moved || record->tree.scroll_clamp_count != 0) && before == record->laid.generation)
+		record->laid.generation = document->generation;
 
 	/* Succeeded: the scrolls are held. */
 	return 0;
 }
 
 /*
- * Chooses the slot a new layout of a document goes in, of those no reader holds: the one of an older layout of the
- * document, an empty one, or the one read longest ago.  Returns NULL when readers hold every one.
- */
-static struct page_child_tree *
-geometry_child_slot(
-	struct page *page,
-	const struct dom_document *document)
-{
-	struct page_child_tree *chosen;
-	struct page_child_tree *kept;
-	size_t index;
-
-	chosen = NULL;
-	for (index = 0; index < PAGE_CHILD_TREES; index++) {
-		kept = &page->child_trees[index];
-		if (kept->readers != 0)
-			continue;
-		if (kept->on && kept->document == document)
-			return kept;
-		if (chosen == NULL || (chosen->on && (!kept->on || kept->used < chosen->used)))
-			chosen = kept;
-	}
-	return chosen;
-}
-
-/* Finds the layout the page keeps of a frame's document that was made from all it would be made from now (NULL: none). */
-static struct page_child_tree *
-geometry_child_kept(
-	struct page *page,
-	const struct dom_document *document,
-	uint64_t epoch,
-	int width,
-	int height,
-	layout_unit scroll_x,
-	layout_unit scroll_y)
-{
-	struct page_child_tree *kept;
-	size_t index;
-
-	for (index = 0; index < PAGE_CHILD_TREES; index++) {
-		kept = &page->child_trees[index];
-		if (kept->on && kept->document == document && kept->generation == document->generation && kept->epoch == epoch &&
-		    kept->width == width && kept->height == height && kept->scroll_x == scroll_x && kept->scroll_y == scroll_y &&
-		    kept->images == page->images_generation && kept->images_whole == page->images_whole_generation &&
-		    kept->fonts == page->fonts_generation)
-			return kept;
-	}
-	return NULL;
-}
-
-/*
- * Gives a frame's painting the layout the page keeps of its document, when it was made from all the painting's would be
- * (the engine as it is now, the size and the scroll) and no reader holds it: the tree moves into the caller's, and the
- * page keeps none.  Returns 1 when it was given.
+ * Gives a reference to a layout of a frame's document at a size and scroll (page_child_tree_unref lets it go): the
+ * table's one of the document when it was made of all the same; otherwise, with the cache on, the styles are made current
+ * and the table's one stands when nothing that reaches a box changed; else one is made now, in the table's record when no
+ * reader holds it and the frame's painting is not held, taking the boxes of the unchanged blocks from the tree it
+ * replaces, and else in a new record that takes its place.  One made with a view transition, or apart (for a transition
+ * to be measured), or of a document of another heap, stays out of the table.  *built says it was made now.  Reports 0 or
+ * the layout's error.
  */
 int
-page_child_tree_take(
+page_child_tree_make(
 	struct page *page,
 	struct dom_document *document,
 	struct css_engine *engine,
@@ -3729,103 +3656,505 @@ page_child_tree_take(
 	int height,
 	layout_unit scroll_x,
 	layout_unit scroll_y,
-	struct layout_tree *tree)
+	const struct layout_transition *transition,
+	int apart,
+	struct page_child_tree **made,
+	int *built)
 {
-	struct page_child_tree *kept;
+	struct page_child_tree *record;
+	struct frame_laid laid;
+	const struct bind_window *window;
+	uint64_t stamp;
+	int readable;
+	int shared;
+	int cached;
+	int restyled;
+	int reuse;
+	int hold;
+	int same;
+	int status;
 
-	kept = geometry_child_kept(page, document, css_engine_svg_epoch(engine), width, height, scroll_x, scroll_y);
-	if (kept == NULL || kept->readers != 0)
+	/* What the layout is made from, taken before it is made (what changes while it is made makes the next one again). */
+	*made = NULL;
+	*built = 0;
+	geometry_child_laid(page, document, engine, width, height, scroll_x, scroll_y, &laid);
+
+	/* The table's one, made from all the same. */
+	shared = !apart && transition == NULL && document->heap == page->heap;
+	record = NULL;
+	if (shared)
+		record = page_child_tree_find(page, document);
+	same = record != NULL && record->on && geometry_child_same(&record->laid, &laid);
+	if (same) {
+		record->refs++;
+		record->used = ++page->child_tree_clock;
+		*made = record;
 		return 0;
-	*tree = kept->tree;
-	memset(&kept->tree, 0, sizeof(kept->tree));
-	kept->on = 0;
-	geometry_child_drop(kept);
+	}
+
+	/*
+	 * With the cache on, the styles of the document are made current first: the elements whose styles come out different
+	 * are marked then (and the ones a script asked for in between were), so the marks tell all that changed since the
+	 * table's tree was made.  An inline svg that names an element by id is marked when that may have changed.
+	 */
+	cached = shared && page_cache_mode() != PAGE_CACHE_OFF;
+	restyled = 0;
+	if (cached) {
+		restyled = page_lend_child_restyle(page, engine, document);
+
+		/* What the end of a lent work starts may have replaced or removed the table's record: it is found again. */
+		record = page_child_tree_find(page, document);
+
+		/* An inline svg that names an element by id, and the boxes of masks, are marked when what they draw may have changed. */
+		if (restyled && record != NULL && record->on)
+			page_svg_references_mark(document, &record->svg_reference_seen, &record->tree);
+	}
+
+	/* The table's tree stands when nothing that reaches a box changed. */
+	if (restyled && record != NULL && record->on && geometry_child_current(record, engine, document, &laid)) {
+		geometry_child_stand(page, record, engine, document, &laid);
+		*made = record;
+		return 0;
+	}
+
+	/* Why a new one is made, for the lines of BROWSER_WATCH (a caller may have said). */
+	if (page->frame_why == 0U)
+		page_frame_why(page, document, laid.serial, width, height, scroll_x, scroll_y);
+
+	/* The boxes of the table's tree may be taken when the marks tell all that changed and it was made for the same engine and resources. */
+	window = document->view;
+	hold = window != NULL && window->frame_hold;
+	reuse = restyled && record != NULL && record->on && record->readers == 0 && !hold && document->change_full_layout == 0U &&
+	    !css_engine_container_unkept(engine) && geometry_child_keeps(&record->laid, &laid);
+
+	/* The table's record made again in place, or a new one (a held painting's tree and one being read stay as they are). */
+	if (record != NULL && record->readers == 0 && !hold) {
+		record->refs++;
+	} else {
+		record = calloc(1, sizeof(*record));
+		if (record == NULL)
+			return ENOMEM;
+		record->refs = 1U;
+		record->document = document;
+		record->svg_reference_seen = document->svg_reference_generation;
+		if (shared)
+			(void)geometry_child_enter(page, record);
+	}
+
+	/* Its nodes are all alive from now on when the document keeps what is taken out of it. */
+	readable = record->readable;
+	stamp = record->stamp;
+	record->readable = document->keep_removed != 0;
+	record->stamp = record->readable ? dom_detach_serial() : 0U;
+
+	/* The layout (a reader of the record while it is made: nothing makes it again in place meanwhile). */
+	record->readers++;
+	status = geometry_child_build(page, record, engine, document, width, height, scroll_x, scroll_y, transition, reuse, cached, &laid.serial);
+	record->readers--;
+	if (status != 0) {
+		/* A tree that stayed is as it was. */
+		record->readable = readable;
+		record->stamp = stamp;
+		page_child_tree_unref(record);
+		return status;
+	}
+	record->restyled = restyled;
+	record->laid = laid;
+	record->used = ++page->child_tree_clock;
+	if (shared)
+		geometry_child_trim(page);
+
+	/* The table keeps this tree, which has all the document's marks in it: they go. */
+	if (cached && page_child_tree_find(page, document) == record)
+		dom_changes_clear_layout(document);
+	*made = record;
+	*built = 1;
+
+	/* Succeeded: the caller has the reference. */
+	return 0;
+}
+
+/* Finds the record the page's table keeps of a frame's document (NULL: none). */
+struct page_child_tree *
+page_child_tree_find(
+	const struct page *page,
+	const struct dom_document *document)
+{
+	struct page_child_tree *record;
+	size_t index;
+
+	for (index = 0; index < page->child_trees.count; index++) {
+		record = *(struct page_child_tree **)wb_vector_at(&page->child_trees, index);
+		if (record->document == document)
+			return record;
+	}
+	return NULL;
+}
+
+/* Lets go of a reference to a layout of a frame's document (NULL: none); the last frees it. */
+void
+page_child_tree_unref(
+	struct page_child_tree *record)
+{
+	if (record == NULL)
+		return;
+	record->refs--;
+	if (record->refs != 0U)
+		return;
+	geometry_child_clear(record);
+	free(record);
+}
+
+/* Reads what a layout of a frame's document would be made of now, at a size and a scroll in the pixels of its zoom. */
+static void
+geometry_child_laid(
+	const struct page *page,
+	const struct dom_document *document,
+	const struct css_engine *engine,
+	int width,
+	int height,
+	layout_unit scroll_x,
+	layout_unit scroll_y,
+	struct frame_laid *laid)
+{
+	laid->generation = document->generation;
+
+	/* The engine and its settings. */
+	laid->serial = css_engine_serial(engine);
+	laid->width = width;
+	laid->height = height;
+	laid->scroll_x = scroll_x;
+	laid->scroll_y = scroll_y;
+	laid->images = document->images_generation;
+	laid->images_whole = page->images_whole_generation;
+	laid->fonts = page->fonts_generation;
+	laid->fonts_hidden = page->fonts_hidden_generation;
+	laid->visits = page->visits_generation;
+}
+
+/* Tells whether two layouts of a frame's document were made of all the same. */
+static int
+geometry_child_same(
+	const struct frame_laid *left,
+	const struct frame_laid *right)
+{
+	int keeps;
+
+	keeps = geometry_child_keeps(left, right);
+	return keeps && left->generation == right->generation && left->width == right->width && left->height == right->height &&
+	    left->scroll_x == right->scroll_x && left->scroll_y == right->scroll_y && left->images == right->images;
+}
+
+/*
+ * Tells whether two layouts of a frame's document were made with the same engine and settings, pictures of the same
+ * sizes, fonts and visited links: the boxes of the one may then be taken for the other (the marks tell what else changed).
+ */
+static int
+geometry_child_keeps(
+	const struct frame_laid *left,
+	const struct frame_laid *right)
+{
+	return left->serial == right->serial && left->images_whole == right->images_whole && left->fonts == right->fonts &&
+	    left->fonts_hidden == right->fonts_hidden && left->visits == right->visits;
+}
+
+/*
+ * Tells whether the tree of a record is the one a layout made now would make, the styles of the document current: nothing
+ * it keeps changed, the size and the scroll are its own, no change of the document reaches a box or what is painted of one
+ * (its marks are all clear), and no style asked for the size of a query container that was not known.
+ */
+static int
+geometry_child_current(
+	const struct page_child_tree *record,
+	const struct css_engine *engine,
+	const struct dom_document *document,
+	const struct frame_laid *laid)
+{
+	const struct frame_laid *kept;
+	int keeps;
+
+	kept = &record->laid;
+	keeps = geometry_child_keeps(kept, laid);
+	if (!keeps || kept->width != laid->width || kept->height != laid->height || kept->scroll_x != laid->scroll_x || kept->scroll_y != laid->scroll_y)
+		return 0;
+	if (document->change_full_layout != 0U ||
+	    (document->node.change & (DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW | DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)) != 0U)
+		return 0;
+	if (css_engine_container_missed(engine))
+		return 0;
+
+	/* The tree stands. */
 	return 1;
 }
 
-/* Lets the kept layouts of frames' documents go once no frame shows their documents (and no reader holds them). */
+/*
+ * Gives a reference to a record whose tree stands for the document as it is now (what a layout made now would keep it
+ * under), and tells what waits for a layout of the document.
+ */
+static void
+geometry_child_stand(
+	struct page *page,
+	struct page_child_tree *record,
+	struct css_engine *engine,
+	struct dom_document *document,
+	const struct frame_laid *laid)
+{
+	dom_changes_clear_layout(document);
+	record->laid = *laid;
+	record->refs++;
+	record->used = ++page->child_tree_clock;
+	page->cache.frame_gated++;
+	page->frame_why = 0U;
+
+	/* Its nodes are all alive now: none that has a box left the document. */
+	if (document->keep_removed != 0) {
+		record->readable = 1;
+		record->stamp = dom_detach_serial();
+	}
+
+	/* Its document.fonts.ready may be resolved at the page's next turn, as after a layout. */
+	if (!document->fonts_settled) {
+		document->fonts_laid_out = 1;
+		page->frame_fonts_due = 1;
+	}
+
+	/* Verifying: the tree is compared with a whole one, painted as it is (the focus is set for each painting). */
+	if (page_cache_mode() == PAGE_CACHE_VERIFY) {
+		record->tree.focused = NULL;
+		record->tree.range_pressed = NULL;
+		page_child_verify(page, document, engine, &record->tree, laid->width, laid->height, laid->scroll_x, laid->scroll_y);
+	}
+
+	/* What the document no longer needs keep for the layouts made before goes. */
+	page_frames_settle(page, document);
+}
+
+/*
+ * Lays a frame's document out into a record's tree, which then asks what a painting asks (the same tree is painted and
+ * hit).  With reuse the new tree takes what it can from the one the record has.  Reports 0 or the layout's error: the
+ * record then keeps the tree it had when none of its boxes were taken, and else has none.
+ */
+static int
+geometry_child_build(
+	struct page *page,
+	struct page_child_tree *record,
+	struct css_engine *engine,
+	struct dom_document *document,
+	int width,
+	int height,
+	layout_unit scroll_x,
+	layout_unit scroll_y,
+	const struct layout_transition *transition,
+	int reuse,
+	int cached,
+	uint64_t *serial)
+{
+	struct layout_tree previous;
+	int took;
+	int status;
+
+	/* The tree the record has is moved aside to be taken from, or goes. */
+	memset(&previous, 0, sizeof(previous));
+	if (reuse && record->on) {
+		previous = record->tree;
+		memset(&record->tree, 0, sizeof(record->tree));
+		record->on = 0;
+	} else {
+		reuse = 0;
+	}
+	geometry_child_clear(record);
+
+	took = 0;
+	status = page_lend_layout(page, &record->tree, engine, document, width, height, scroll_x, scroll_y, transition, reuse ? &previous : NULL, cached, serial,
+	    &took);
+	if (status != 0) {
+		layout_release(&record->tree);
+		memset(&record->tree, 0, sizeof(record->tree));
+
+		/* The one before stays when the new one took none of its boxes. */
+		if (reuse && !took) {
+			record->tree = previous;
+			record->on = 1;
+		} else if (reuse) {
+			layout_release(&previous);
+		}
+		return status;
+	}
+	if (reuse) {
+		page->cache.frame_grafts += record->tree.reuse_grafts;
+		layout_release(&previous);
+	}
+	record->on = 1;
+	record->tree.image_variant = page_image_variant;
+	record->tree.frame_paint = page_frame_paint;
+	record->tree.frame_remote = page_frame_remote;
+	record->tree.clip_lookup = page_svg_clip_shape;
+	record->tree.overlay_lookup = page_media_overlay;
+
+	/* Succeeded: the tree is made. */
+	return 0;
+}
+
+/* Puts a record in the page's table, in place of the one it kept of the same document.  Returns 0 or ENOMEM. */
+static int
+geometry_child_enter(
+	struct page *page,
+	struct page_child_tree *record)
+{
+	struct page_child_tree **slot;
+	size_t index;
+
+	for (index = 0; index < page->child_trees.count; index++) {
+		slot = wb_vector_at(&page->child_trees, index);
+		if ((*slot)->document == record->document) {
+			page_child_tree_unref(*slot);
+			*slot = record;
+			record->refs++;
+			return 0;
+		}
+	}
+	if (wb_vector_push(&page->child_trees, &record) != 0)
+		return ENOMEM;
+	record->refs++;
+
+	/* Succeeded: the table has it. */
+	return 0;
+}
+
+/* Lets the table's records that nothing else holds go, but the PAGE_CHILD_TREES lent last. */
+static void
+geometry_child_trim(
+	struct page *page)
+{
+	struct page_child_tree *record;
+	uint64_t used;
+	size_t oldest;
+	size_t count;
+	size_t index;
+
+	for (;;) {
+		count = 0;
+		oldest = 0;
+		used = UINT64_MAX;
+		for (index = 0; index < page->child_trees.count; index++) {
+			record = *(struct page_child_tree **)wb_vector_at(&page->child_trees, index);
+			if (record->refs != 1U || record->readers != 0)
+				continue;
+			count++;
+			if (record->used < used) {
+				used = record->used;
+				oldest = index;
+			}
+		}
+		if (count <= PAGE_CHILD_TREES)
+			return;
+		geometry_child_remove(page, oldest);
+	}
+}
+
+/* Takes a record out of the page's table (the last takes its place). */
+static void
+geometry_child_remove(
+	struct page *page,
+	size_t index)
+{
+	struct page_child_tree **slot;
+	struct page_child_tree *record;
+
+	slot = wb_vector_at(&page->child_trees, index);
+	record = *slot;
+	*slot = *(struct page_child_tree **)wb_vector_at(&page->child_trees, page->child_trees.count - 1U);
+	wb_vector_pop(&page->child_trees);
+	page_child_tree_unref(record);
+}
+
+/* Lets the table's layouts of documents no frame shows go (those no reader holds), and the ones over its bound. */
 void
 page_child_tree_settle(
 	struct page *page)
 {
-	struct page_child_tree *kept;
+	struct page_child_tree *record;
 	struct dom_document *document;
 	size_t index;
 
-	for (index = 0; index < PAGE_CHILD_TREES; index++) {
-		kept = &page->child_trees[index];
-		document = kept->document;
-		if (!kept->on || kept->readers != 0)
+	for (index = page->child_trees.count; index > 0; index--) {
+		record = *(struct page_child_tree **)wb_vector_at(&page->child_trees, index - 1U);
+		document = record->document;
+		if (record->readers != 0)
 			continue;
-		if (document != NULL && document->view != NULL && bind_window_child_document(document->view) == document)
+		if (record->on && document != NULL && document->view != NULL && bind_window_child_document(document->view) == document)
 			continue;
-		geometry_child_drop(kept);
+		geometry_child_remove(page, index - 1U);
+
+		/* What the document kept for the layout goes, when no painted frame needs it. */
+		page_frames_settle(page, document);
 	}
+	geometry_child_trim(page);
 }
 
-/* Lets go of the layouts the page keeps of frames' documents (no reader holds them), and of the indexes of their boxes. */
+/* Lets go of the page's table of layouts of frames' documents (no reader holds them). */
 void
 page_child_tree_release(
 	struct page *page)
 {
 	size_t index;
 
-	for (index = 0; index < PAGE_CHILD_TREES; index++)
-		geometry_child_drop(&page->child_trees[index]);
+	for (index = 0; index < page->child_trees.count; index++)
+		page_child_tree_unref(*(struct page_child_tree **)wb_vector_at(&page->child_trees, index));
+	wb_vector_release(&page->child_trees);
 }
 
 /*
- * Marks the pictures the layouts the page keeps of frames' documents point at, for page_images_sweep: a frame's painting
- * may take one of them as it is (page_child_tree_take) after layouts of the page that looked up none of its pictures.
+ * Marks the pictures the layouts in the page's table point at, for page_images_sweep: a painting may take one of them as
+ * it is (page_child_tree_make) after layouts of the page that looked up none of its pictures.
  */
 void
 page_child_tree_mark_images(
 	struct page *page,
 	struct page_image_marks *marks)
 {
+	struct page_child_tree *record;
 	size_t index;
 
-	for (index = 0; index < PAGE_CHILD_TREES; index++) {
-		if (page->child_trees[index].on)
-			page_image_marks_tree(marks, &page->child_trees[index].tree);
+	for (index = 0; index < page->child_trees.count; index++) {
+		record = *(struct page_child_tree **)wb_vector_at(&page->child_trees, index);
+		if (record->on)
+			page_image_marks_tree(marks, &record->tree);
 	}
 }
 
-/* Lets go of a kept layout of a frame's document, and of the index of its boxes. */
+/* Lets go of a record's tree, and of the index of its boxes. */
 static void
-geometry_child_drop(
-	struct page_child_tree *kept)
+geometry_child_clear(
+	struct page_child_tree *record)
 {
-	if (kept->on)
-		layout_release(&kept->tree);
-	kept->on = 0;
-	kept->document = NULL;
-	free(kept->index);
-	kept->index = NULL;
-	kept->index_capacity = 0;
+	if (record->on)
+		layout_release(&record->tree);
+	memset(&record->tree, 0, sizeof(record->tree));
+	record->on = 0;
+	free(record->index);
+	record->index = NULL;
+	record->index_capacity = 0;
 }
 
-/* Gives back a layout geometry_child_lend lent (one of the reader's own goes, a frame's is let go of). */
+/* Gives back a layout geometry_child_lend lent. */
 static void
 geometry_child_return(
 	struct page *page,
 	struct geometry_child_lease *lease)
 {
 	UNUSED_PARAMETER(page);
-	if (lease->frame != NULL)
-		paint_frame_release(lease->frame);
-	else if (lease->kept != NULL)
-		lease->kept->readers--;
-	else if (lease->tree != NULL)
-		layout_release(&lease->own);
+	if (lease->record != NULL) {
+		lease->record->readers--;
+		page_child_tree_unref(lease->record);
+	}
 	lease->tree = NULL;
-	lease->frame = NULL;
-	lease->kept = NULL;
+	lease->record = NULL;
 }
 
 /*
- * Finds a node's first box (in tree order) in a layout geometry_child_lend lent: in the one the page keeps through the
- * index of its boxes, made when it is first asked; in a reader's own, or without memory for the index, by searching it.
+ * Finds a node's first box (in tree order) in a layout geometry_child_lend lent, through the index of its boxes, made when
+ * it is first asked; without memory for the index, by searching it.
  */
 static const struct layout_box *
 geometry_lease_box(
@@ -3833,17 +4162,15 @@ geometry_lease_box(
 	const struct geometry_child_lease *lease,
 	const struct dom_node *node)
 {
-	struct page_child_tree *kept;
+	struct page_child_tree *record;
 	size_t slot;
 
 	UNUSED_PARAMETER(page);
-	kept = lease->kept;
-	if (kept == NULL)
-		return layout_box_of(lease->tree, node);
-	if (kept->index == NULL && geometry_index_make(&kept->tree, &kept->index, &kept->index_capacity) != 0)
-		return layout_box_of(&kept->tree, node);
-	slot = geometry_slot_of(kept->index, kept->index_capacity, node);
-	return kept->index[slot].box;
+	record = lease->record;
+	if (record->index == NULL && geometry_index_make(&record->tree, &record->index, &record->index_capacity) != 0)
+		return layout_box_of(&record->tree, node);
+	slot = geometry_slot_of(record->index, record->index_capacity, node);
+	return record->index[slot].box;
 }
 
 /*

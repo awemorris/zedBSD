@@ -1,7 +1,7 @@
 # The wayland domain's texts in zh (mk/tools/tr.py update).
 # userland/desktop/locale/wayland.keys:3
 msg	Lock Screen	锁定屏幕
-# userland/desktop/locale/wayland.keys:4, userland/desktop/wayland/power-dialog.c:555
+# userland/desktop/locale/wayland.keys:4, userland/desktop/wayland/power-dialog.c:601
 msg	Log Out	注销
 # userland/desktop/locale/wayland.keys:7, userland/desktop/wayland/status-panel.c:1039
 msg	Network	网络
@@ -38,46 +38,60 @@ msg	Sent	已发送
 # userland/desktop/locale/wayland.keys:24
 msg	Looking for your security key...	正在查找您的安全密钥...
 # userland/desktop/locale/wayland.keys:25
-msg	Insert your security key into a USB port.	请将安全密钥插入 USB 端口。
+msg	Insert your key	请插入密钥
 # userland/desktop/locale/wayland.keys:26
-msg	A security key is connected, but you do not have permission to use it on this computer. Ask the administrator.	已连接安全密钥，但您无权在此计算机上使用它。请联系管理员。
-# userland/desktop/locale/wayland.keys:27, userland/desktop/wayland/greeter.c:1452
-msg	Touch your security key.	请轻触您的安全密钥。
+msg	Insert your key again	请重新插入密钥
+# userland/desktop/locale/wayland.keys:27
+msg	Insert your security key into a USB port.	请将安全密钥插入 USB 端口。
 # userland/desktop/locale/wayland.keys:28
-msg	Touch the security key you want to use. You may need to touch it twice.	请轻触要使用的安全密钥。可能需要轻触两次。
+msg	The key was removed. Insert it again to continue.	密钥已拔出。重新插入即可继续。
 # userland/desktop/locale/wayland.keys:29
-msg	Enter the PIN of your security key.	请输入您的安全密钥 PIN。
+msg	A security key is connected, but you do not have permission to use it on this computer. Ask the administrator.	已连接安全密钥，但您无权在此计算机上使用它。请联系管理员。
 # userland/desktop/locale/wayland.keys:30
-msg	Checking the PIN...	正在检查 PIN...
+msg	Touch your key	请轻触密钥
 # userland/desktop/locale/wayland.keys:31
-msg	Too many wrong PINs. Remove the key and insert it again.	PIN 错误次数过多。请拔出密钥后重新插入。
+msg	Touch the key you want to use	请轻触要使用的密钥
 # userland/desktop/locale/wayland.keys:32
-msg	This key is not registered with this site. Insert another key.	此密钥未在此网站注册。请插入其他密钥。
+msg	Put a finger on its metal part or button.	请用手指轻触金属部分或按钮。
 # userland/desktop/locale/wayland.keys:33
-msg	Choose an account. The names come from the key.	请选择账户。名称来自密钥。
+msg	You may need to touch it twice.	可能需要轻触两次。
 # userland/desktop/locale/wayland.keys:34
-msg	This key is already registered with this site.	此密钥已在此网站注册。
+msg	Enter your key's PIN	请输入密钥的 PIN
 # userland/desktop/locale/wayland.keys:35
-msg	This key is locked after too many wrong PINs. It must be reset, which erases its registrations.	此密钥因 PIN 错误次数过多已被锁定。必须重置，重置会清除其中的注册信息。
+msg	Checking the PIN...	正在检查 PIN...
 # userland/desktop/locale/wayland.keys:36
-msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Security Keys.	此网站需要带 PIN 的密钥，而此密钥没有 PIN。请在“设置 > 安全密钥”中设置。
+msg	Remove the key and insert it again	请拔出密钥后重新插入
 # userland/desktop/locale/wayland.keys:37
-msg	This site needs a key with a PIN, and this key has none. Set one with "fidoctl set-pin".	此网站需要带 PIN 的密钥，而此密钥没有 PIN。请使用“fidoctl set-pin”设置。
+msg	Too many wrong PINs.	PIN 错误次数过多。
 # userland/desktop/locale/wayland.keys:38
-msg	This key wants a new PIN before it can be used.	使用此密钥前需要设置新的 PIN。
+msg	Insert another key	请插入其他密钥
 # userland/desktop/locale/wayland.keys:39
-msg	This key cannot be used for this request.	此密钥无法用于此请求。
+msg	This key is not registered with this site.	此密钥未在此网站注册。
 # userland/desktop/locale/wayland.keys:40
-msg	This key has no room for another registration.	此密钥没有空间保存新的注册。
+msg	Choose an account. The names come from the key.	请选择账户。名称来自密钥。
 # userland/desktop/locale/wayland.keys:41
+msg	This key is already registered with this site.	此密钥已在此网站注册。
+# userland/desktop/locale/wayland.keys:42
+msg	This key is locked after too many wrong PINs. It must be reset, which erases its registrations.	此密钥因 PIN 错误次数过多已被锁定。必须重置，重置会清除其中的注册信息。
+# userland/desktop/locale/wayland.keys:43
+msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Security Keys.	此网站需要带 PIN 的密钥，而此密钥没有 PIN。请在“设置 > 安全密钥”中设置。
+# userland/desktop/locale/wayland.keys:44
+msg	This site needs a key with a PIN, and this key has none. Set one with "fidoctl set-pin".	此网站需要带 PIN 的密钥，而此密钥没有 PIN。请使用“fidoctl set-pin”设置。
+# userland/desktop/locale/wayland.keys:45
+msg	This key wants a new PIN before it can be used.	使用此密钥前需要设置新的 PIN。
+# userland/desktop/locale/wayland.keys:46
+msg	This key cannot be used for this request.	此密钥无法用于此请求。
+# userland/desktop/locale/wayland.keys:47
+msg	This key has no room for another registration.	此密钥没有空间保存新的注册。
+# userland/desktop/locale/wayland.keys:48
 msg	The security key could not be used.	无法使用安全密钥。
-# userland/desktop/wayland/admin-ask.c:919
+# userland/desktop/wayland/admin-ask.c:920
 msg	Administrator permission	管理员权限
-# userland/desktop/wayland/admin-ask.c:930, userland/desktop/wayland/bluetooth-ask.c:394, userland/desktop/wayland/key-ask-draw.c:444
+# userland/desktop/wayland/admin-ask.c:931, userland/desktop/wayland/bluetooth-ask.c:394, userland/desktop/wayland/key-ask-draw.c:344
 msg	Asked by {1}	由 {1} 请求
-# userland/desktop/wayland/admin-ask.c:1989
+# userland/desktop/wayland/admin-ask.c:1928
 msg	Allow	允许
-# userland/desktop/wayland/admin-ask.c:1999, userland/desktop/wayland/bluetooth-ask.c:614, userland/desktop/wayland/key-ask-draw.c:741
+# userland/desktop/wayland/admin-ask.c:1938, userland/desktop/wayland/bluetooth-ask.c:614, userland/desktop/wayland/key-ask-draw.c:1070
 msg	Cancel	取消
 # userland/desktop/wayland/bluetooth-ask.c:378
 msg	Pair with this device?	要与此设备配对吗？
@@ -115,119 +129,131 @@ msg	Bluetooth is not available	蓝牙不可用
 msg	Disconnect	断开连接
 # userland/desktop/wayland/bluetooth-bar.c:947
 msg	Connect	连接
-# userland/desktop/wayland/greeter.c:675, userland/desktop/wayland/power-dialog.c:553
+# userland/desktop/wayland/greeter.c:726, userland/desktop/wayland/power-dialog.c:599
 msg	Restart	重新启动
-# userland/desktop/wayland/greeter.c:676
+# userland/desktop/wayland/greeter.c:727
 msg	Shut Down	关机
-# userland/desktop/wayland/greeter.c:1450
+# userland/desktop/wayland/greeter.c:1519
 msg	Starting session...	正在启动会话...
-# userland/desktop/wayland/greeter.c:1454, userland/desktop/wayland/greeter.c:1519
+# userland/desktop/wayland/greeter.c:1521
+msg	Touch your security key.	请轻触您的安全密钥。
+# userland/desktop/wayland/greeter.c:1523, userland/desktop/wayland/greeter.c:1595
 msg	Checking...	正在检查...
-# userland/desktop/wayland/greeter.c:1469
+# userland/desktop/wayland/greeter.c:1545
 msg	Use your password	使用密码
-# userland/desktop/wayland/greeter.c:1471
+# userland/desktop/wayland/greeter.c:1547
 msg	Use your PIN	使用 PIN
-# userland/desktop/wayland/greeter.c:1473
+# userland/desktop/wayland/greeter.c:1549
 msg	Use a security key	使用安全密钥
-# userland/desktop/wayland/greeter.c:1512
+# userland/desktop/wayland/greeter.c:1588
 msg	Try again	重试
-# userland/desktop/wayland/greeter.c:1522
+# userland/desktop/wayland/greeter.c:1598
 msg	Checking your security key...	正在检查安全密钥...
-# userland/desktop/wayland/greeter.c:1524
+# userland/desktop/wayland/greeter.c:1600
 msg	Touch your security key	请轻触您的安全密钥
-# userland/desktop/wayland/greeter.c:1525
+# userland/desktop/wayland/greeter.c:1601
 msg	or hold it to the reader.	或将其靠近读卡器。
-# userland/desktop/wayland/greeter.c:1545, userland/desktop/wayland/greeter.c:2457
+# userland/desktop/wayland/greeter.c:1621, userland/desktop/wayland/greeter.c:2655
 msg	Password	密码
-# userland/desktop/wayland/greeter.c:1547, userland/desktop/wayland/greeter.c:2459
+# userland/desktop/wayland/greeter.c:1623, userland/desktop/wayland/greeter.c:2657
 msg	PIN	PIN 码
-# userland/desktop/wayland/greeter.c:1549, userland/desktop/wayland/key-ask-draw.c:574
+# userland/desktop/wayland/greeter.c:1625, userland/desktop/wayland/key-ask-draw.c:903
 msg	Security key PIN	安全密钥 PIN
-# userland/desktop/wayland/greeter.c:1750
+# userland/desktop/wayland/greeter.c:1826
 msg	Swipe up to unlock	向上滑动以解锁
-# userland/desktop/wayland/greeter.c:1933
+# userland/desktop/wayland/greeter.c:2009
 msg	A PIN has four to six digits.	PIN 码为 4 到 6 位数字。
-# userland/desktop/wayland/greeter.c:1940
+# userland/desktop/wayland/greeter.c:2016
 msg	A security key's PIN has at least four characters.	安全密钥 PIN 至少需要 4 个字符。
-# userland/desktop/wayland/greeter.c:2067
-msg	Shutting down...	正在关机...
-# userland/desktop/wayland/greeter.c:2070
-msg	Restarting...	正在重启...
-# userland/desktop/wayland/greeter.c:2172
+# userland/desktop/wayland/greeter.c:2161
+msg	The computer could not be turned off.	无法关闭电脑。
+# userland/desktop/wayland/greeter.c:2164
+msg	The computer could not be restarted.	无法重新启动电脑。
+# userland/desktop/wayland/greeter.c:2172, userland/desktop/wayland/greeter.c:2370, userland/desktop/wayland/power-dialog.c:347
 msg	Busy. Try again.	正忙，请重试。
-# userland/desktop/wayland/greeter.c:2174, userland/desktop/wayland/greeter.c:2218
+# userland/desktop/wayland/greeter.c:2175
+msg	To turn it off, press and hold the power button. Recent changes may be lost.	要关机，请长按电源键。最近的更改可能会丢失。
+# userland/desktop/wayland/greeter.c:2260
+msg	Shutting down...	正在关机...
+# userland/desktop/wayland/greeter.c:2263
+msg	Restarting...	正在重启...
+# userland/desktop/wayland/greeter.c:2372, userland/desktop/wayland/greeter.c:2416
 msg	The login failed.	登录失败。
-# userland/desktop/wayland/greeter.c:2196
+# userland/desktop/wayland/greeter.c:2394
 msg	Use your password.	请使用您的密码。
-# userland/desktop/wayland/greeter.c:2204, userland/desktop/wayland/greeter.c:2232
+# userland/desktop/wayland/greeter.c:2402, userland/desktop/wayland/greeter.c:2430
 msg	That way to sign in is turned off. Use another.	该登录方式已关闭，请使用其他方式。
-# userland/desktop/wayland/greeter.c:2211
+# userland/desktop/wayland/greeter.c:2409
 msg	This account is locked.	此账户已被锁定。
-# userland/desktop/wayland/greeter.c:2225
+# userland/desktop/wayland/greeter.c:2423
 msg	That took too long. Try again.	操作超时，请重试。
-# userland/desktop/wayland/greeter.c:2245
+# userland/desktop/wayland/greeter.c:2443
 msg	Wrong PIN. Try again.	PIN 码错误，请重试。
-# userland/desktop/wayland/greeter.c:2251
+# userland/desktop/wayland/greeter.c:2449
 msg	Wrong password. Try again.	密码错误，请重试。
-# userland/desktop/wayland/greeter.c:2461
+# userland/desktop/wayland/greeter.c:2659
 msg	Security Key	安全密钥
-# userland/desktop/wayland/greeter.c:2579
+# userland/desktop/wayland/greeter.c:2777
 msg	Wrong security key PIN. Try again.	安全密钥 PIN 错误，请重试。
-# userland/desktop/wayland/greeter.c:2582
+# userland/desktop/wayland/greeter.c:2780
 msg	No registered security key is plugged in.	未插入已注册的安全密钥。
-# userland/desktop/wayland/greeter.c:2587
+# userland/desktop/wayland/greeter.c:2785
 msg	The security key is locked.	安全密钥已被锁定。
-# userland/desktop/wayland/greeter.c:2592
+# userland/desktop/wayland/greeter.c:2790
 msg	The security key did not answer.	安全密钥未响应。
-# userland/desktop/wayland/greeter.c:2597
+# userland/desktop/wayland/greeter.c:2795
 msg	This security key cannot be used.	无法使用此安全密钥。
-# userland/desktop/wayland/greeter.c:2602
+# userland/desktop/wayland/greeter.c:2800
 msg	Enter your security key's PIN.	请输入您的安全密钥 PIN。
-# userland/desktop/wayland/greeter.c:2816
+# userland/desktop/wayland/greeter.c:3014
 msg	This security key is not registered here.	此安全密钥未在此处注册。
-# userland/desktop/wayland/key-ask-draw.c:265
-msg	This app is not the web browser. Continue only if you expected it to use this site.	此应用不是网页浏览器。仅当您预期它会使用此网站时才继续。
-# userland/desktop/wayland/key-ask-draw.c:271
-msg	The site also asks for the make and model of your key.	该网站还要求提供您密钥的厂商和型号。
-# userland/desktop/wayland/key-ask-draw.c:308
-msg	A PIN has at least 4 characters.	PIN 至少需要 4 个字符。
-# userland/desktop/wayland/key-ask-draw.c:314
-msg	The key did not answer. Enter the PIN again.	密钥未响应。请重新输入 PIN。
-# userland/desktop/wayland/key-ask-draw.c:316
-msg	Wrong PIN.	PIN 错误。
-# userland/desktop/wayland/key-ask-draw.c:323
-plural	{1} try left before the key is locked.	{1} tries left before the key is locked.	再输错 {1} 次密钥将被锁定。
-# userland/desktop/wayland/key-ask-draw.c:401, userland/desktop/wayland/key-ask.c:1025, userland/desktop/wayland/key-ask.c:1262
-msg	Keiland security	Keiland 安全
-# userland/desktop/wayland/key-ask-draw.c:412
+# userland/desktop/wayland/key-ask-draw.c:334
 msg	Sign in with a security key	使用安全密钥登录
-# userland/desktop/wayland/key-ask-draw.c:414
+# userland/desktop/wayland/key-ask-draw.c:336
 msg	Register a security key	注册安全密钥
-# userland/desktop/wayland/key-ask-draw.c:430
-msg	Page: {1}	页面：{1}
-# userland/desktop/wayland/key-ask-draw.c:435, userland/desktop/wayland/key-ask-draw.c:437
-msg	Embedded in {1}	嵌入在 {1} 中
-# userland/desktop/wayland/key-ask-draw.c:437
-msg	a page that cannot be identified	无法识别的页面
-# userland/desktop/wayland/key-ask-draw.c:448
+# userland/desktop/wayland/key-ask-draw.c:343
 msg	Unknown app	未知应用
-# userland/desktop/wayland/key-ask-draw.c:463
+# userland/desktop/wayland/key-ask-draw.c:350
+msg	This app is not the web browser. Continue only if you expected it to use this site.	此应用不是网页浏览器。仅当您预期它会使用此网站时才继续。
+# userland/desktop/wayland/key-ask-draw.c:356
+msg	The site also asks for the make and model of your key.	该网站还要求提供您密钥的厂商和型号。
+# userland/desktop/wayland/key-ask-draw.c:367
+msg	Less than {1} seconds left.	剩余时间不足 {1} 秒。
+# userland/desktop/wayland/key-ask-draw.c:411, userland/desktop/wayland/key-ask-draw.c:661
+msg	Page: {1}	页面：{1}
+# userland/desktop/wayland/key-ask-draw.c:500
+msg	A PIN has at least 4 characters.	PIN 至少需要 4 个字符。
+# userland/desktop/wayland/key-ask-draw.c:508
+msg	The key did not answer. Enter the PIN again.	密钥未响应。请重新输入 PIN。
+# userland/desktop/wayland/key-ask-draw.c:510
+msg	Wrong PIN.	PIN 错误。
+# userland/desktop/wayland/key-ask-draw.c:518
+plural	{1} try left before the key is locked.	{1} tries left before the key is locked.	再输错 {1} 次密钥将被锁定。
+# userland/desktop/wayland/key-ask-draw.c:520
+plural	{1} try left.	{1} tries left.	还可尝试 {1} 次。
+# userland/desktop/wayland/key-ask-draw.c:638, userland/desktop/wayland/key-ask.c:1040, userland/desktop/wayland/key-ask.c:1277
+msg	Keiland security	Keiland 安全
+# userland/desktop/wayland/key-ask-draw.c:668, userland/desktop/wayland/key-ask-draw.c:670
+msg	Embedded in {1}	嵌入在 {1} 中
+# userland/desktop/wayland/key-ask-draw.c:670
+msg	a page that cannot be identified	无法识别的页面
+# userland/desktop/wayland/key-ask-draw.c:689
 msg	Account: {1}	账户：{1}
-# userland/desktop/wayland/key-ask-draw.c:576
+# userland/desktop/wayland/key-ask-draw.c:905
 msg	Stop typing for a moment.	请暂时停止输入。
-# userland/desktop/wayland/key-ask-draw.c:647
+# userland/desktop/wayland/key-ask-draw.c:976
 msg	More accounts	更多账户
-# userland/desktop/wayland/key-ask-draw.c:692
+# userland/desktop/wayland/key-ask-draw.c:1021
 msg	Account {1}	账户 {1}
-# userland/desktop/wayland/key-ask-draw.c:743
+# userland/desktop/wayland/key-ask-draw.c:1072
 msg	Close	关闭
-# userland/desktop/wayland/key-ask-draw.c:777
+# userland/desktop/wayland/key-ask-draw.c:1106
 msg	OK	确定
-# userland/desktop/wayland/key-ask.c:1025
+# userland/desktop/wayland/key-ask.c:1040
 msg	The security key request was cancelled.	安全密钥请求已取消。
-# userland/desktop/wayland/key-ask.c:1262
+# userland/desktop/wayland/key-ask.c:1277
 msg	The security key request timed out.	安全密钥请求已超时。
-# userland/desktop/wayland/keyboard.c:2410
+# userland/desktop/wayland/keyboard.c:2412
 msg	Keyboard	键盘
 # userland/desktop/wayland/language.c:149
 ctx	long date	{1}, {2} {3}	{2}{3}日 {1}
@@ -389,7 +415,13 @@ msg	{1}% of the battery is left	电池剩余 {1}%
 msg	Battery critically low	电量严重不足
 # userland/desktop/wayland/notify-system.c:206
 msg	Battery low	电量不足
-# userland/desktop/wayland/power-dialog.c:551
+# userland/desktop/wayland/power-dialog.c:340
+msg	Could not turn off	无法关机
+# userland/desktop/wayland/power-dialog.c:342
+msg	Could not restart	无法重新启动
+# userland/desktop/wayland/power-dialog.c:345
+msg	Hold the power button to turn off. Recent changes may be lost.	要关机请长按电源键。最近的更改可能会丢失。
+# userland/desktop/wayland/power-dialog.c:597
 msg	Power Off	关机
 # userland/desktop/wayland/screenshot.c:489
 msg	{1} A copy is in {2}.	{1}副本位于 {2}。

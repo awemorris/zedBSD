@@ -1019,6 +1019,7 @@ kwl_output_size_set(
 	uint32_t height;
 	uint32_t pixel_width;
 	uint32_t pixel_height;
+	int resized;
 
 	/* The size in pixels: the mode on its side at a quarter turn. */
 	kwl_rotate_size(rotation, mode_width, mode_height, &pixel_width, &pixel_height);
@@ -1037,6 +1038,13 @@ kwl_output_size_set(
 		compose->mode_width = mode_width;
 		compose->mode_height = mode_height;
 		compose->rotation = rotation;
+	}
+
+	/* The security key and admin dialogs' places change with the desktop's size: no press is taken for the old ones. */
+	resized = width != server->width || height != server->height || scale120 != server->scale120;
+	if (resized) {
+		kwl_key_view_refit();
+		kwl_admin_ask_refit();
 	}
 
 	/* The desktop's size, which the windows, the plane and wl_output take, and the pixels it is shown on. */

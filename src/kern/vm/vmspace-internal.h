@@ -107,7 +107,6 @@ void vmspace_region_page_unlink(struct vm_region *region, struct vm_page *page);
 int vmspace_region_page_linked(const struct vm_region *region, const struct vm_page *page);
 void vmspace_region_pages_move(struct vm_region *from, struct vm_region *to, uintptr_t start, uintptr_t end);
 void vmspace_region_pages_join(struct vm_region *into, struct vm_region *from);
-int vmspace_region_range_wired(struct vm_region *region, uintptr_t start, uintptr_t end);
 void vmspace_region_page_index_free(struct vm_region *region);
 int vmspace_find_free_range_bounded_locked(struct vmspace *vm, uintptr_t minimum, uintptr_t maximum, size_t size, size_t alignment, uintptr_t *mapped);
 int vmspace_find_free_range_locked(struct vmspace *vm, uintptr_t hint, size_t size, size_t alignment, uintptr_t *mapped);
@@ -143,6 +142,23 @@ void vmspace_wait_faults_locked(struct vmspace *vm);
 int vmspace_prepare_cow_copy(struct vm_page *page, struct vm_private_page *old, struct vm_private_page **result);
 int vmspace_private_page_pinned_resident(struct vm_private_page *backing);
 void vmspace_fault_wake_locked(struct vmspace *vm);
+
+/*
+ * Defined in page-track.c, the wiring of a private page's mapping; the
+ * caller holds the metadata lock and the VM lock.
+ */
+void vm_page_wire(struct vm_page *page);
+void vm_page_unwire(struct vm_page *page);
+
+/*
+ * Defined in vmspace-lock.c, the locked ranges of an address space.
+ * vmspace_lock_covers() may be read with the metadata lock alone; destroy
+ * takes the locks itself, and the others are called with both held.
+ */
+int vmspace_lock_covers(const struct vmspace *vm, uintptr_t address);
+int vmspace_lock_reserve_locked(struct vmspace *vm, uintptr_t start, uintptr_t end, struct vm_lock_range **spare);
+void vmspace_lock_forget_locked(struct vmspace *vm, uintptr_t start, uintptr_t end, struct vm_lock_range **spare);
+void vmspace_lock_destroy(struct vmspace *vm);
 
 /*
  * Defined in vmspace-unmap.c, part of removal and change of mappings:

@@ -785,6 +785,8 @@ struct css_engine {
 	 * engine starts at a value no other starts at.
 	 */
 	uint64_t svg_epoch;
+	/* Grows each time every kept style is forgotten (css_engine_serial); an engine starts at a value no other starts at. */
+	uint64_t serial;
 	/* How many styles css_engine_restyle found current (they are not counted in stat_hits: the layout that follows counts its own). */
 	uint64_t stat_restyle_hits;
 	/* The bytes the engine took from its arena for what it keeps until it goes (custom properties, kept values, grid areas and names, shapes), not counting the tables that find them: css_engine_arena_bytes. */
@@ -1471,6 +1473,9 @@ static int cascade_motion_style_compose(struct css_engine *engine, int channel, 
 static const void *cascade_keep(struct css_engine *engine, const void *data, size_t size);
 static const struct css_anchor_expr *cascade_anchor_resolve(struct css_engine *engine, const struct css_style *style, const struct css_anchor_expr *expr);
 static const struct css_gradient *cascade_gradient(struct css_engine *engine, const struct css_gradient *gradient, float font_size);
+static void cascade_gradient_stop(struct css_engine *engine, struct css_gradient_stop *stop, float font_size);
+static void cascade_gradient_length(struct css_engine *engine, struct css_gradient_length *length, float font_size, float basis);
+static float cascade_gradient_held(float value);
 static const struct css_gradient *cascade_gradient_color(struct css_engine *engine, const struct css_gradient *gradient, uint32_t color);
 static void cascade_gradients_color(struct css_engine *engine, struct css_style *style);
 static void cascade_border_image_initial(struct css_border_image *image);
@@ -1704,6 +1709,7 @@ css_engine_create(
 	created->scripting = 1;
 	created->share_epoch = 1;
 	created->svg_epoch = (uint64_t)portable_atomic_fetch_add(&cascade_engine_serial, 1ULL, PORTABLE_RELAXED) << 32;
+	created->serial = created->svg_epoch;
 	created->root_line_px = CASCADE_DEFAULT_FONT_SIZE * 1.2f;
 	created->viewport_width = CASCADE_DEFAULT_VIEWPORT_WIDTH;
 	created->viewport_height = CASCADE_DEFAULT_VIEWPORT_HEIGHT;
@@ -2970,6 +2976,17 @@ css_engine_svg_epoch(
 }
 
 /*
+ * Tells the engine's serial: a number of the engine and of what every style it keeps was made under.  It differs between
+ * engines and moves only when the engine forgets all its styles (a viewport, zoom, screen, scheme or scripting change).
+ */
+uint64_t
+css_engine_serial(
+	const struct css_engine *engine)
+{
+	return engine->serial;
+}
+
+/*
  * Tells how many query containers' sizes the engine's styles were
  * computed with since the styles were last forgotten.
  */
@@ -4044,7 +4061,7 @@ css_engine_concurrent_begin(
 	}
 
 	/* The process's lock of the atoms. */
-	error = css_atom_concurrent_begin();
+	error = css_atom_concurrent_begin(engine->heap);
 	if (error != 0)
 		return ENOMEM;
 
@@ -4069,7 +4086,7 @@ css_engine_concurrent_end(
 	/* The lanes opened from now on take no lock; the lock itself stays for the next sharing. */
 	cascade_hints_give(engine);
 	engine->lanes_lock = NULL;
-	css_atom_concurrent_end();
+	css_atom_concurrent_end(engine->heap);
 
 	/* The texts the lanes parsed are parsed for the engine's tables, which nothing else uses now. */
 	cascade_hints_take(engine);
@@ -4655,6 +4672,25 @@ css_style_transform_same(
 	return 1;
 }
 
+/* Tells whether a style cuts or fades what is drawn inside it as a whole: a clip-path, a mask or an opacity under one. */
+int
+css_style_covers(
+	const struct css_style *style)
+{
+	/* A clip path, of a url() or a basic shape. */
+	if (style->clip_url != NULL || style->clip_shape != NULL)
+		return 1;
+
+	/* A mask, of an image or a gradient. */
+	if (style->mask_image != NULL || style->mask_gradient != NULL)
+		return 1;
+
+	/* An opacity under one. */
+	if (style->opacity < 1.0f)
+		return 1;
+	return 0;
+}
+
 /* Tells whether an element is the document's root (its parent is the document). */
 static int
 cascade_element_root(
@@ -4724,7 +4760,8 @@ cascade_svg_drawn(
 
 /*
  * Tells whether a new style of an element drawn in an inline svg's picture moves or hides the boxes of the
- * foreignObjects in it: its transform or its display changed and it holds one.  The svg's box is made again then.
+ * foreignObjects in it: its transform, its display or whether it covers what it holds changed and it holds one.  The
+ * svg's box is made again then (a cover's value that changes and stays a cover is drawn again with the picture).
  */
 static int
 cascade_svg_foreign_moved(
@@ -4733,6 +4770,8 @@ cascade_svg_foreign_moved(
 	const struct css_style *style)
 {
 	int same;
+	int covered;
+	int covers;
 
 	/* Only an SVG element with no box of its own. */
 	if (element->ns != DOM_NS_SVG || !element->node.document->svg_foreign_seen || !cascade_svg_drawn(element))
@@ -4740,7 +4779,9 @@ cascade_svg_foreign_moved(
 
 	/* What places the boxes below it. */
 	same = css_style_transform_same(kept, style);
-	if (same && kept->display == style->display)
+	covered = css_style_covers(kept);
+	covers = css_style_covers(style);
+	if (same && kept->display == style->display && covered == covers)
 		return 0;
 	return cascade_holds_foreign(&element->node, 0U);
 }
@@ -5925,6 +5966,7 @@ cascade_compute(
 		style->overflow_wrap = parent->overflow_wrap;
 		style->cursor = parent->cursor;
 		style->pointer_events = parent->pointer_events;
+		style->user_select = parent->user_select;
 		style->image_rendering = parent->image_rendering;
 		style->color_scheme = parent->color_scheme;
 		style->orphans = parent->orphans;
@@ -17827,6 +17869,7 @@ cascade_style_forget(
 	/* Nothing is kept for any element: the walk that brings styles current visits them all. */
 	engine->restyle_whole = 1;
 	engine->svg_epoch++;
+	engine->serial++;
 
 	/* The first time since the last layout, with someone told of the changes: the styles move aside, for what they change from. */
 	if (engine->restyling != NULL && engine->before_table == NULL && engine->style_count != 0) {
@@ -19575,6 +19618,7 @@ cascade_apply(
 		    property == CSS_PROP_TEXT_UNDERLINE_OFFSET ||
 		    property == CSS_PROP_CURSOR ||
 		    property == CSS_PROP_POINTER_EVENTS ||
+		    property == CSS_PROP_USER_SELECT ||
 		    property == CSS_PROP_IMAGE_RENDERING ||
 		    property == CSS_PROP_COLOR_SCHEME ||
 		    property == CSS_PROP_ORPHANS ||
@@ -20217,6 +20261,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_POINTER_EVENTS:
 		style->pointer_events = value->keyword;
+		break;
+	case CSS_PROP_USER_SELECT:
+		style->user_select = value->keyword;
 		break;
 	case CSS_PROP_IMAGE_RENDERING:
 		style->image_rendering = value->keyword;
@@ -21446,6 +21493,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_POINTER_EVENTS:
 		style->pointer_events = parent->pointer_events;
+		break;
+	case CSS_PROP_USER_SELECT:
+		style->user_select = parent->user_select;
 		break;
 	case CSS_PROP_IMAGE_RENDERING:
 		style->image_rendering = parent->image_rendering;
@@ -26631,7 +26681,8 @@ cascade_border_image_inherit(
 
 /*
  * Keeps a gradient in the engine's arena: its pixels scaled by the page zoom
- * as every length is, its ems turned to pixels by the font size.
+ * as every length is, its ems turned to pixels by the font size, and the
+ * lengths it kept declared computed.
  */
 static const struct css_gradient *
 cascade_gradient(
@@ -26641,7 +26692,6 @@ cascade_gradient(
 {
 	struct css_gradient resolved;
 	struct css_gradient_stop *stop;
-	struct css_gradient_length *length;
 	unsigned index;
 
 	/* A copy, with the padding of the original so that equal gradients keep equal bytes. */
@@ -26655,25 +26705,117 @@ cascade_gradient(
 			stop->unit = CSS_GRADIENT_AT_PX;
 		} else if (stop->unit == CSS_GRADIENT_AT_PX) {
 			stop->position *= engine->work.zoom_eff;
+		} else if (stop->unit == CSS_GRADIENT_AT_LENGTH) {
+			cascade_gradient_stop(engine, stop, font_size);
 		}
+		stop->position = cascade_gradient_held(stop->position);
 	}
 
-	/* Each radius: the pixels scaled, the ems added as pixels. */
-	for (index = 0; index < 2U; index++) {
-		length = &resolved.radius[index];
-		length->pixels = length->pixels * engine->work.zoom_eff + length->ems * font_size;
-		length->ems = 0.0f;
-	}
+	/* Each radius (a negative result of a calculation is zero). */
+	for (index = 0; index < 2U; index++)
+		cascade_gradient_length(engine, &resolved.radius[index], font_size, CASCADE_BASIS_LAYOUT_NONNEGATIVE);
 
-	/* Each coordinate of the center, the same way. */
-	for (index = 0; index < 2U; index++) {
-		length = &resolved.at[index];
-		length->pixels = length->pixels * engine->work.zoom_eff + length->ems * font_size;
-		length->ems = 0.0f;
-	}
+	/* Each coordinate of the center. */
+	for (index = 0; index < 2U; index++)
+		cascade_gradient_length(engine, &resolved.at[index], font_size, CASCADE_BASIS_LAYOUT);
 
 	/* The kept copy. */
 	return cascade_keep(engine, &resolved, sizeof(resolved));
+}
+
+/*
+ * Computes the position of a stop that was kept as a declared length: pixels
+ * (zoomed as a length is) or a percentage when one of them says it, else the
+ * computed length for the painting to measure against the gradient line.  The
+ * declared value is not kept (equal gradients must keep equal bytes).
+ */
+static void
+cascade_gradient_stop(
+	struct css_engine *engine,
+	struct css_gradient_stop *stop,
+	float font_size)
+{
+	struct css_length length;
+
+	/* The declared value as a width is computed, its percentages the layout's (here the gradient line's). */
+	length = cascade_length_on(engine, stop->declared, font_size, CASCADE_BASIS_LAYOUT);
+	stop->declared = NULL;
+
+	/* A position of one kind is the plain form of it. */
+	if (length.unit == CSS_UNIT_PX) {
+		stop->unit = CSS_GRADIENT_AT_PX;
+		stop->position = length.value;
+		return;
+	}
+	if (length.unit == CSS_UNIT_PERCENT && length.offset == 0.0f) {
+		stop->unit = CSS_GRADIENT_AT_PERCENT;
+		stop->position = length.value;
+		return;
+	}
+
+	/* Pixels and a percentage together, or a calculation the layout measures. */
+	stop->length = length;
+}
+
+/*
+ * Computes one length of a gradient's geometry, its pixels zoomed and its ems
+ * added as pixels.  A declared calculation becomes pixels or a percentage
+ * when one of them says it, else stays the computed length; the declared
+ * value is not kept.
+ */
+static void
+cascade_gradient_length(
+	struct css_engine *engine,
+	struct css_gradient_length *length,
+	float font_size,
+	float basis)
+{
+	struct css_length computed;
+
+	/* The pixels scaled, the ems added as pixels, when the sum says the length. */
+	if (length->kept == 0) {
+		length->pixels = cascade_gradient_held(length->pixels * engine->work.zoom_eff + length->ems * font_size);
+		length->percent = cascade_gradient_held(length->percent);
+		length->ems = 0.0f;
+		return;
+	}
+
+	/* The declared calculation. */
+	computed = cascade_length_on(engine, length->declared, font_size, basis);
+	length->declared = NULL;
+
+	/* A result of one kind is the plain form of it, held at zero where a negative one is zero. */
+	if (computed.unit == CSS_UNIT_PX) {
+		length->kept = 0;
+		length->pixels = cascade_gradient_held(computed.value);
+		if (basis == CASCADE_BASIS_LAYOUT_NONNEGATIVE && length->pixels < 0.0f)
+			length->pixels = 0.0f;
+		return;
+	}
+	if (computed.unit == CSS_UNIT_PERCENT && computed.offset == 0.0f) {
+		length->kept = 0;
+		length->percent = cascade_gradient_held(computed.value);
+		if (basis == CASCADE_BASIS_LAYOUT_NONNEGATIVE && length->percent < 0.0f)
+			length->percent = 0.0f;
+		return;
+	}
+
+	/* Pixels and a percentage together, or a calculation the layout measures. */
+	length->length = computed;
+}
+
+/* Holds a position or a length of a gradient to the range of a length, a NaN to zero, so that no infinity is computed with. */
+static float
+cascade_gradient_held(
+	float value)
+{
+	if (isnan(value))
+		return 0.0f;
+	if (value > CASCADE_LENGTH_MAX)
+		return CASCADE_LENGTH_MAX;
+	if (value < -CASCADE_LENGTH_MAX)
+		return -CASCADE_LENGTH_MAX;
+	return value;
 }
 
 /*

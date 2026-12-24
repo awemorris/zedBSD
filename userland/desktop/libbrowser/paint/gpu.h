@@ -73,6 +73,7 @@ struct paint_gpu_image;
 struct paint_gpu_group;
 struct paint_gpu_layers;
 struct paint_gpu_textures;
+struct paint_canvases;
 struct paint_diagnose;
 struct gpu_instance;
 
@@ -151,6 +152,10 @@ struct paint_gpu {
 	uint32_t atlas_size;
 	/* How many places the frame being staged was refused for lack of room (counted into the statistics when the frame is ready). */
 	uint32_t dropped;
+	/* How many times the texels of an image in the atlas are halved for the frame's images to fit it (0: a texel a pixel or more). */
+	uint32_t coarse;
+	/* Whether an image was refused a place for lack of room since the atlas last started over. */
+	int image_refused;
 
 	/*
 	 * The atlas's packing: glyphs go left to right on shelves as tall as
@@ -177,6 +182,8 @@ struct paint_gpu {
 	struct paint_gpu_layers *layers;
 	/* The textures of the large images, kept between frames (texture.h); NULL until the renderer is open. */
 	struct paint_gpu_textures *textures;
+	/* The pictures of canvases drawn from their records (canvas-gpu.h); NULL until the first is met. */
+	struct paint_canvases *canvases;
 	/* The number of the frame being staged, which the pictures' least-recently-used order counts in. */
 	uint64_t frame;
 	/* How many times the atlas was made or started over: the places of glyphs and images hold only while it stays. */
@@ -200,6 +207,8 @@ struct paint_gpu {
 	VkExtent2D replay_extent;
 	uint64_t replay_generation;
 	int replay_blocked;
+	/* Whether the frame staged last left a canvas out for want of memory: its group pictures are not kept. */
+	int image_missing;
 	struct wb_vector replay_images;
 	struct wb_vector replay_dirty;
 	int replayed;
@@ -268,6 +277,9 @@ void paint_gpu_frame_done(struct paint_gpu *gpu, int submitted);
 /* What paint_gpu_frame_done is told when the caller did not say whether the frame was submitted. */
 #define PAINT_GPU_UNREPORTED	(-1)
 void paint_gpu_close(struct paint_gpu *gpu);
+
+/* Moves the images made since the last frame out of the layout they were made in, in a submission of its own (vulkan.c). */
+VkResult paint_gpu_settle(struct paint_gpu *gpu);
 
 /* Whether a staged instance is one the short way draws (vulkan.c). */
 int paint_instance_flat(const struct gpu_instance *instance);

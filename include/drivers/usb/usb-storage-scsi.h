@@ -304,34 +304,34 @@ drv_usb_scsi_make_mode_sense6_cache_cdb(void *cdb, size_t length,
 }
 
 /*
- * The error a disk goes on refusing writes and flushes with after a write or
- * a flush failed with error.
+ * The error a disk refuses writes and flushes with, given the error of the
+ * write or flush it could not prove (0: none, and nothing is refused).
  *
- * A timeout becomes EIO.  ETIMEDOUT tells the caller that another try may
- * succeed, which holds for the request that met it and not for one refused
- * without being sent: the writeback keeps a page whose write answers
- * ETIMEDOUT and writes it again without an end, while it counts EIO and lets
- * the page go.
+ * The answer is EROFS: the disk takes no more writes, and the file system
+ * stops its volume.  The error that was kept is not answered again:
+ * ETIMEDOUT, say, tells the caller that another try may succeed, and the
+ * writeback keeps such a page and writes it again without an end.
  */
 static inline int
-drv_usb_scsi_sticky_error(
-	int error)
+drv_usb_scsi_refused_error(
+	int sticky_error)
 {
-	/* A refused request never waited for the device. */
-	if (error == ETIMEDOUT)
-		return EIO;
+	/* Nothing failed, so nothing is refused. */
+	if (sticky_error == 0)
+		return 0;
 
-	/* Every other error, and success, stays as it is. */
-	return error;
+	/* Every later write and flush is refused the same way. */
+	return EROFS;
 }
 
+/* Keeps the error of the first cache flush that failed. */
 static inline void
 drv_usb_scsi_record_flush_result(enum drv_usb_scsi_flush_policy policy,
 	int error, int *sticky_error)
 {
 	if (sticky_error != NULL && *sticky_error == 0 &&
 	    policy == DRV_USB_SCSI_FLUSH_SYNC_CACHE && error != 0)
-		*sticky_error = drv_usb_scsi_sticky_error(error);
+		*sticky_error = error;
 }
 
 static inline int

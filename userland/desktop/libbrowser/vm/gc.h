@@ -18,7 +18,9 @@
  *   (vm_pin_leave).  A native function the engine calls (vm_call, a script)
  *   may leave them to it, which puts the height back when the native
  *   returns, whatever it returns; C code that calls one by its pointer does
- *   not, so a native that is called so leaves none.
+ *   not, so a native that is called so leaves none.  A variable that never
+ *   holds a cell (a number, a boolean, undefined), or only one that is never
+ *   moved and is kept alive otherwise (an atom), needs no pin.
  * - a variable of the file's, or a slot of a structure that lives long, is
  *   a global pin (vm_pin_global) until it is taken off again.
  * - a structure with many slots gives a function that visits each of them
@@ -30,7 +32,12 @@
  * out anew after it.  A cell is therefore never known by its address: two
  * values are the same object when vm_same_object says so.
  *
- * vm/vm.h includes this file at its end; the bodies are in vm/heap-pin.c.
+ * A comment "gc-lint: RULE NAME reason" says why its line, or the line below
+ * it, is right although what it does with NAME (the variable, or another name
+ * that the checker's message gives) does not keep that rule.  gc-lint is a
+ * checker of these rules that is kept outside this tree.
+ *
+ * vm/vm.h includes this file at its end; what is not here is in vm/heap-pin.c.
  */
 
 #ifndef KEILAND_BROWSER_VM_GC_H
@@ -38,9 +45,15 @@
 
 #include "vm/vm.h"
 
+#include <assert.h>
 #include <stddef.h>
 
-/* A property's key: a string or a symbol. */
+/*
+ * A property's key: an atom, a symbol, or an array index as a number.  It is
+ * never moved, so it needs no pin.  A string that is no atom is not a key,
+ * and names no property if it is given as one: vm_key_from_string makes the
+ * key of a string, and vm_to_key that of any value.
+ */
 typedef vm_value vm_key;
 
 /*
@@ -68,17 +81,33 @@ struct vm_pin_vector {
 	const size_t *count;
 };
 
+/*
+ * One pin of a running C function: count values from address on, or, with
+ * one of the last two counts there are, the address of what says where the
+ * values are (heap-pin.c).
+ */
+struct vm_pin_entry {
+	void *address;
+	size_t count;
+};
+
+/* The cells whose layout only the engine's own files have (vm/bytecode.h, vm/internal.h). */
+struct vm_generator;
+struct vm_promise;
+struct vm_promise_job;
+
 /* The two constants in slots, for a parameter that takes a slot's address. */
 extern const vm_value vm_undefined_slot;
 extern const vm_value vm_null_slot;
 
-/* The pins of the running C functions, a stack. */
-size_t vm_pin_enter(const struct vm_heap *heap);
-void vm_pin_leave(struct vm_heap *heap, size_t mark);
-void vm_pin_local(struct vm_heap *heap, vm_value *slot);
-void vm_pin_local_values(struct vm_heap *heap, vm_value *first, size_t count);
+/* The pins of the running C functions, a stack: the ones below, and these. */
 void vm_pin_vector(struct vm_heap *heap, struct vm_pin_vector *pin, vm_value *const *first, const size_t *count);
+void vm_pin_wb_vector(struct vm_heap *heap, const struct wb_vector *vector);
 void vm_unpin_local(struct vm_heap *heap, size_t mark, const vm_value *slot);
+void vm_pin_grow(struct vm_heap *heap);
+
+/* The end of a round of the program's loop, where no C function that pins a slot is running. */
+void vm_pin_round_end(struct vm_heap *heap);
 
 /* Pins a parameter that was passed by value, which holds its value already; parameter is its address. */
 #define vm_pin_argument(heap, parameter)	vm_pin_local_values((heap), (parameter), 1U)
@@ -97,6 +126,104 @@ void vm_no_gc_end(struct vm_heap *heap);
 _Static_assert(offsetof(struct vm_descriptor, getter) == offsetof(struct vm_descriptor, value) + sizeof(vm_value) &&
 	       offsetof(struct vm_descriptor, setter) == offsetof(struct vm_descriptor, getter) + sizeof(vm_value),
 	       "the values of a descriptor follow one another");
+
+/*
+ * Reports the height of the stack of pins, for vm_pin_leave at the end of
+ * the function that asks.
+ */
+static __inline size_t
+vm_pin_enter(
+	const struct vm_heap *heap)
+{
+	const struct vm_heap_head *head;
+
+	/* The entries in use now, all of them callers'. */
+	head = (const struct vm_heap_head *)(const void *)heap;
+	return head->pin_count;
+}
+
+/* Takes off every pin made since vm_pin_enter reported mark. */
+static __inline void
+vm_pin_leave(
+	struct vm_heap *heap,
+	size_t mark)
+{
+	struct vm_heap_head *head;
+
+	/* A stack lower than the mark lost pins of a caller, which holds values nobody visits. */
+	head = (struct vm_heap_head *)(void *)heap;
+	assert(mark <= head->pin_count);
+
+	/* The entries above the mark are free again. */
+	head->pin_count = mark;
+}
+
+/* Puts an entry on the stack of pins, for the functions that pin something. */
+static __inline void
+vm_pin_push(
+	struct vm_heap *heap,
+	void *address,
+	size_t count)
+{
+	struct vm_heap_head *head;
+	struct vm_pin_entry *entry;
+
+	/* A full table grows, or ends the program. */
+	head = (struct vm_heap_head *)(void *)heap;
+	if (head->pin_count == head->pin_committed)
+		vm_pin_grow(heap);
+
+	/* The entry, which counts from here on. */
+	entry = &head->pins[head->pin_count];
+	entry->address = address;
+	entry->count = count;
+	head->pin_count++;
+}
+
+/* Pins a local variable that has no value yet: it is undefined afterwards. */
+static __inline void
+vm_pin_local(
+	struct vm_heap *heap,
+	vm_value *slot)
+{
+	/* The slot holds a value before the collector can look at it. */
+	*slot = VM_VALUE_UNDEFINED;
+	vm_pin_push(heap, slot, 1U);
+}
+
+/*
+ * Pins count values that follow one another, each of which holds a value
+ * already (count may be 0).  They must not move while they are pinned.
+ */
+static __inline void
+vm_pin_local_values(
+	struct vm_heap *heap,
+	vm_value *first,
+	size_t count)
+{
+	/* One entry stands for all of them. */
+	vm_pin_push(heap, first, count);
+}
+
+/*
+ * Keeps a cell that is never moved (a DOM node, a fixed string) alive in a
+ * pinned variable, until another value is stored there.  fixed is the
+ * address the cell begins at, never one inside it; NULL keeps nothing.
+ */
+static __inline void
+vm_keep(
+	vm_value *root,
+	const void *fixed)
+{
+	/* No cell: the variable has the empty value, which the collector passes over. */
+	if (fixed == NULL) {
+		*root = VM_VALUE_EMPTY;
+		return;
+	}
+
+	/* The cell as a value. */
+	*root = vm_value_cell(fixed);
+}
 
 /* Pins the three values of a descriptor, a local variable, as vm_pin_local_values does: they have been given values already. */
 static __inline void
@@ -181,6 +308,84 @@ vm_object_of(
 	return (struct vm_object *)(void *)vm_value_as_cell(value);
 }
 
+/*
+ * The cells of the other kinds, each of a value that is known to be of the
+ * kind, good until the next call that may collect.  Only a function and a
+ * promise are objects as well.
+ */
+
+/* Reports the function of a function's value. */
+static PORTABLE_ALWAYS_INLINE struct vm_function *
+vm_function_of(
+	vm_value value)
+{
+	/* The cell begins the structure. */
+	return (struct vm_function *)(void *)vm_value_as_cell(value);
+}
+
+/* Reports the promise of a promise's value. */
+static PORTABLE_ALWAYS_INLINE struct vm_promise *
+vm_promise_of(
+	vm_value value)
+{
+	/* The cell begins the structure. */
+	return (struct vm_promise *)(void *)vm_value_as_cell(value);
+}
+
+/* Reports the environment of an environment's value. */
+static PORTABLE_ALWAYS_INLINE struct vm_env *
+vm_env_of(
+	vm_value value)
+{
+	/* The cell begins the structure. */
+	return (struct vm_env *)(void *)vm_value_as_cell(value);
+}
+
+/* Reports the BigInt of a BigInt's value. */
+static PORTABLE_ALWAYS_INLINE struct vm_bigint *
+vm_bigint_of(
+	vm_value value)
+{
+	/* The cell begins the structure. */
+	return (struct vm_bigint *)(void *)vm_value_as_cell(value);
+}
+
+/* Reports the pair of functions of an accessor's value. */
+static PORTABLE_ALWAYS_INLINE struct vm_accessor *
+vm_accessor_of(
+	vm_value value)
+{
+	/* The cell begins the structure. */
+	return (struct vm_accessor *)(void *)vm_value_as_cell(value);
+}
+
+/* Reports the suspended run of a generator cell's value (the internal value of a generator object). */
+static PORTABLE_ALWAYS_INLINE struct vm_generator *
+vm_generator_of(
+	vm_value value)
+{
+	/* The cell begins the structure. */
+	return (struct vm_generator *)(void *)vm_value_as_cell(value);
+}
+
+/* Reports the job of a promise job's value. */
+static PORTABLE_ALWAYS_INLINE struct vm_promise_job *
+vm_promise_job_of(
+	vm_value value)
+{
+	/* The cell begins the structure. */
+	return (struct vm_promise_job *)(void *)vm_value_as_cell(value);
+}
+
+/* Reports the call stack of a stack trace's value. */
+static PORTABLE_ALWAYS_INLINE struct vm_stack_trace *
+vm_stack_trace_of(
+	vm_value value)
+{
+	/* The cell begins the structure. */
+	return (struct vm_stack_trace *)(void *)vm_value_as_cell(value);
+}
+
 /* Reports the object of a slot that holds one, and leaves in the slot the address it reports. */
 static PORTABLE_ALWAYS_INLINE struct vm_object *
 vm_object_fix(
@@ -190,7 +395,12 @@ vm_object_fix(
 	return vm_object_of(*slot);
 }
 
-/* Tells whether two objects' values are the same object. */
+/*
+ * Tells whether two values, of any kinds, are the same object.  Two that are
+ * no objects are the same when they are the same bits, so it is not the ===
+ * of numbers and strings: the caller knows that one of them is an object, or
+ * compares what the bits stand for itself.
+ */
 static PORTABLE_ALWAYS_INLINE int
 vm_same_object(
 	vm_value left,

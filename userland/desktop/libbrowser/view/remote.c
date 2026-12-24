@@ -4840,6 +4840,10 @@ cluster_run(
 		cluster_settle_owed(cluster);
 		cluster_set_current(cluster, NULL, 0);
 
+		/* The C code that pinned slots has returned (a cluster without pages has no heap). */
+		if (cluster->heap != NULL)
+			vm_pin_round_end(cluster->heap->heap);
+
 		/* The cells of the pages that went. */
 		cluster_collect(cluster);
 
@@ -5927,11 +5931,13 @@ remote_input(
 		canceled = 0;
 		pointer.contact = entry->contact;
 		if (entry->touch == VIEW_REMOTE_TAP_PRESS) {
+			if (pointer.button == BROWSER_BUTTON_PRIMARY)
+				page_selecting_forget(page);
 			(void)page_pointer_compat(page, PAGE_POINTER_PRESS, entry->contact, &pointer, &canceled);
 			if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY) {
 				(void)page_range_press(page, &pointer);
 				remote_focus_take(remote, REMOTE_FOCUS_PRESSED, entry->serial);
-				(void)page_focus_at(page, pointer.x, pointer.y);
+				(void)page_focus_at(page, &pointer);
 				(void)page_list_box_press(page, &pointer);
 			} else {
 				remote_focus_decline(remote, entry->serial);
@@ -5945,6 +5951,8 @@ remote_input(
 			(void)page_range_release(page);
 		}
 		remote_click(remote, &pointer);
+		if (pointer.button == BROWSER_BUTTON_PRIMARY)
+			(void)page_selecting_release(page, &pointer);
 		return;
 	}
 
@@ -5966,6 +5974,7 @@ remote_input(
 		remote->press_button = -1;
 		(void)page_pointer_mouse(page, PAGE_POINTER_LEAVE, &pointer, &canceled);
 		(void)page_range_release(page);
+		page_selecting_forget(page);
 		return;
 	}
 
@@ -5977,6 +5986,7 @@ remote_input(
 			(void)page_list_box_drag(page, &pointer);
 			(void)page_range_drag(page, &pointer);
 		}
+		(void)page_selecting_drag(page, &pointer);
 		return;
 	}
 
@@ -5987,10 +5997,12 @@ remote_input(
 		remote->press_button = pointer.button;
 		remote->press_x = pointer.client_x;
 		remote->press_y = pointer.client_y;
+		if (pointer.button == BROWSER_BUTTON_PRIMARY)
+			page_selecting_forget(page);
 		if (!canceled && pointer.button == BROWSER_BUTTON_PRIMARY) {
 			(void)page_range_press(page, &pointer);
 			remote_focus_take(remote, REMOTE_FOCUS_PRESSED, entry->serial);
-			(void)page_focus_at(page, pointer.x, pointer.y);
+			(void)page_focus_at(page, &pointer);
 			(void)page_list_box_press(page, &pointer);
 		} else {
 			remote_focus_decline(remote, entry->serial);
@@ -6019,6 +6031,8 @@ remote_input(
 		remote_click_captured(remote, &pointer);
 	else if (clicked)
 		remote_click(remote, &pointer);
+	if (pointer.button == BROWSER_BUTTON_PRIMARY)
+		(void)page_selecting_release(page, &pointer);
 }
 
 /*
