@@ -1945,6 +1945,31 @@ build_shadow(
 }
 
 /*
+ * Tells whether the passes of a filter list can be drawn on the device: a blur,
+ * or a shadow with a blur, needs the blur's pipeline.
+ */
+int
+layer_filters_ready(
+	const struct paint_gpu *gpu,
+	const struct css_filter *filters,
+	int count)
+{
+	const struct paint_gpu_layers *layers;
+	int index;
+
+	layers = gpu->layers;
+	if (layers == NULL || layers->blur != VK_NULL_HANDLE)
+		return 1;
+	for (index = 0; index < count && index < CSS_FILTERS; index++) {
+		if (filters[index].kind == CSS_FILTER_BLUR)
+			return 0;
+		if (filters[index].kind == CSS_FILTER_DROP_SHADOW && filters[index].blur > 0.0f)
+			return 0;
+	}
+	return 1;
+}
+
+/*
  * Makes the passes that give a filtered group's picture its filters (turned
  * says the group's map is not the identity).  The color functions the list
  * ends with are applied as the picture is composed
@@ -2024,12 +2049,8 @@ layer_filters(
 		return ENOTSUP;
 
 	/* Without the blur's pipeline, a list that blurs (a shadow with a blur too) is not drawn here. */
-	if (layers->blur == VK_NULL_HANDLE) {
-		for (index = 0; index < lead; index++) {
-			if (used[index]->kind == CSS_FILTER_BLUR || (used[index]->kind == CSS_FILTER_DROP_SHADOW && used[index]->blur > 0.0f))
-				return ENOTSUP;
-		}
-	}
+	if (!layer_filters_ready(gpu, filters, count))
+		return ENOTSUP;
 
 	/* The trailing functions: in a block of the uniform buffer, applied as the picture is composed. */
 	if (trail > 0) {

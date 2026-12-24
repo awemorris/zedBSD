@@ -2485,6 +2485,29 @@ gpu_group_holds_blend(
 }
 
 /*
+ * Reports whether a group of the page holds a group whose filters the device cannot draw (a blur without its
+ * pipeline).  Inside a picture such a group could not be drawn apart and would be left out, so the CPU renderer draws
+ * the group of the page around it whole.  The group of the page itself is not looked at: it is drawn apart on its own.
+ */
+static int
+gpu_group_holds_unready(
+	const struct paint_gpu *gpu,
+	const struct paint_list *list,
+	size_t start,
+	size_t end)
+{
+	const struct paint_item *item;
+	size_t index;
+
+	for (index = start + 1; index < end && index < list->items.count; index++) {
+		item = wb_vector_at(&list->items, index);
+		if (item->kind == PAINT_GROUP && !layer_filters_ready(gpu, item->filters, item->filter_count))
+			return 1;
+	}
+	return 0;
+}
+
+/*
  * What is done with a group no picture can be had for.  A group that only turns is drawn as it is (flat).  A
  * filtered group of the page is drawn apart by the CPU renderer, as when no picture is made; one inside a picture
  * cannot be (the picture is being drawn), and its items would show what the filters hide, so it is not drawn.
@@ -3801,7 +3824,8 @@ gpu_stage(
 		 * holds a video a layer shows (the layer is a hole in the page, which a picture cannot make), or that has no
 		 * room for a picture, is only its items.  A group of the page that holds a backdrop filter, or that is masked, is drawn apart by
 		 * the CPU renderer, which draws the page up to the backdrop inside it: a picture cannot.  So is a filtered group of
-		 * the page that no picture can be had for, and one that blends in a way the device cannot compose.
+		 * the page that no picture can be had for, one that blends in a way the device cannot compose, and one that holds a
+		 * group whose filters the device cannot draw.
 		 */
 		if (item->kind == PAINT_GROUP) {
 			if (!paint_group_draws(used))
@@ -3811,7 +3835,8 @@ gpu_stage(
 			holds = 0;
 			if (gpu->draw_mode != PAINT_DRAW_NO_BACKDROP)
 				holds = gpu_group_holds_backdrop(list, index, end + 1);
-			apart = stager.depth == 0 && (used->masked || holds || gpu_group_holds_blend(gpu, list, index, end + 1));
+			apart = stager.depth == 0 && (used->masked || holds || gpu_group_holds_blend(gpu, list, index, end + 1) ||
+			    gpu_group_holds_unready(gpu, list, index, end + 1));
 
 			/* Inside a picture a masked group is drawn by the CPU renderer too. */
 			if (used->masked && stager.depth > 0) {
