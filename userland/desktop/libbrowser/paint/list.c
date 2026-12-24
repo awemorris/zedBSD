@@ -596,7 +596,7 @@ static void list_pin_finish(struct list_walk *walk, uint32_t before);
 static void list_color(struct wb_buffer *out, uint32_t color);
 
 /*
- * Lets go of a reference to a painted frame: the last frees its list and the tree the list's items point into.
+ * Lets go of a reference to a painted frame: the last frees its list.
  */
 void
 paint_frame_release(
@@ -611,12 +611,8 @@ paint_frame_release(
 	if (refs != 0U)
 		return;
 
-	/* The last: its list and its laid out tree. */
+	/* The last: its list. */
 	paint_release(&frame->list);
-	if (frame->tree != NULL) {
-		layout_release(frame->tree);
-		free(frame->tree);
-	}
 	free(frame);
 }
 
@@ -6807,11 +6803,11 @@ list_frame_item(
 	/* An item of the frame, moved from its document's scroll to the content box. */
 	source = wb_vector_at(&frame->list.items, index);
 	*item = *source;
-	item->x += x - frame->tree->scroll_x;
-	item->y += y - frame->tree->scroll_y;
+	item->x += x - frame->scroll_x;
+	item->y += y - frame->scroll_y;
 	if (item->kind == PAINT_GROUP && item->transformed) {
-		item->map_x += x - frame->tree->scroll_x;
-		item->map_y += y - frame->tree->scroll_y;
+		item->map_x += x - frame->scroll_x;
+		item->map_y += y - frame->scroll_y;
 	}
 	item->turned_by = NULL;
 	if (!layers_ok)

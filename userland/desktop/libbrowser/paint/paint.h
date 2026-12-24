@@ -406,7 +406,7 @@ struct paint_list {
 	int canvas_set;
 	/* Whether a box painted is clipped by the shape of an element elsewhere (clip-path: url()), which a change to that element moves. */
 	int url_clips;
-	/* The documents of <iframe> elements painted into the items: each laid out tree and its list, which the items point into (struct paint_frame *). */
+	/* The documents of <iframe> elements painted into the items: each its list, which the items point into (struct paint_frame *). */
 	struct wb_vector frames;
 	/* Where each of them was painted into the items, in the items' order (struct paint_frame_slot). */
 	struct wb_vector slots;
@@ -434,11 +434,13 @@ struct paint_list {
 
 /* One frame's document painted into a list: kept as long as the list is. */
 struct paint_frame {
-	struct layout_tree *tree;
+	/* The scroll the document was laid out at when it was painted (its items are placed by it). */
+	layout_unit scroll_x;
+	layout_unit scroll_y;
 	struct paint_list list;
 	/* The lists and the page's cache that hold it; it is freed when the last lets go (changed atomically: a scene lets go on the drawing thread). */
 	unsigned refs;
-	/* Whether a box of tree has a touch-action other than auto or is a slider's (told once, as the frame is made: its boxes do not change). */
+	/* Whether a box painted has a touch-action other than auto or is a slider's (told once, as the frame is made: its boxes do not change). */
 	int touch_actions;
 };
 

@@ -228,9 +228,8 @@ struct page_image {
 	/*
 	 * Whether a box may show it for something else than an <img> watched for it (a style's URL, an <object>'s data), and
 	 * where it is in telling the layout it came (images_note_settled): 0 told (or never on its way with the loader), 1 on
-	 * its way with the loader, 2 come and among the ones being told now, 3 one of those told of: a watched element of the
-	 * page's document was marked for it, or an inline svg draws it (one left at 2 had neither, and every box is made again
-	 * for it).
+	 * its way with the loader, 2 come and among the ones being told now, 3 one of those told of: a watched element was
+	 * marked for it, or an inline svg draws it (one left at 2 had neither, and every box is made again for it).
 	 */
 	int unwatched_use;
 	int arriving;
@@ -323,6 +322,7 @@ static int images_frame(struct page *page, const struct bind_window *window, int
 static int images_collect(struct page *page, const struct dom_node *node, int depth);
 static int images_element(struct page *page, const struct dom_element *element, int depth, int known);
 static int images_list_current(const struct page *page);
+static int images_watch_holds(struct page *page, const struct dom_element *element, const struct page_image *image);
 static int images_env_same(const struct css_media_env *a, const struct css_media_env *b);
 static int images_base_moved(const struct page *page);
 static int images_source_text(struct page *page, const struct dom_element *element, const char *href, struct wb_buffer *location, int *found);
@@ -1054,6 +1054,7 @@ images_frame(
 	unsigned long epoch;
 	uint32_t shape;
 	int known;
+	int same;
 	int error;
 
 	/* What the document's sources resolve against now, and whether the last pass loaded them against the same. */
@@ -1070,8 +1071,21 @@ images_frame(
 	last.device_width = document->images_frame_device_width;
 	last.device_height = document->images_frame_device_height;
 	last.scripting = document->images_frame_scripting;
+	last.em = CSS_MEDIA_EM_PIXELS;
+	last.rem = CSS_MEDIA_EM_PIXELS;
 	known = document->images_frame_valid && document->images_frame_shape == shape && document->images_frame_epoch == epoch &&
 	    images_env_same(&last, &env);
+
+	/*
+	 * A window whose media changed may select another picture of a source set: the layout and the painting kept of the
+	 * document are not current then, and one that came already tells of no element, so every box that shows one is laid
+	 * out again.
+	 */
+	same = images_env_same(&last, &env);
+	if (document->images_frame_valid && !same) {
+		document->images_generation++;
+		dom_note_change(&document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+	}
 
 	/* Its elements, in tree order. */
 	document->images_frame_valid = 0;
@@ -2204,6 +2218,30 @@ images_initiator(
 	return "image";
 }
 
+/* Tells whether the watch of an element is for an image of the table. */
+static int
+images_watch_holds(
+	struct page *page,
+	const struct dom_element *element,
+	const struct page_image *image)
+{
+	const struct page_image_watch *watch;
+	const struct page_image *watched;
+	size_t index;
+
+	/* An element has one watch. */
+	for (index = 0; index < page->image_watches.count; index++) {
+		watch = *(struct page_image_watch **)wb_vector_at(&page->image_watches, index);
+		if (watch->element != element)
+			continue;
+		watched = images_find(page, watch->location, watch->mode, &watch->requester);
+		return watched == image;
+	}
+
+	/* None. */
+	return 0;
+}
+
 /*
  * Loads an element's image location into the table, unless it is there already: its
  * bytes fetched and decoded, or the failure remembered.
@@ -2219,6 +2257,8 @@ images_load(
 	int responsive;
 	int found;
 	int refused;
+	int on_way;
+	int holds;
 	int error;
 
 	/* The source's location (the picture the element selects); an element without one loads nothing. */
@@ -2249,9 +2289,20 @@ images_load(
 	if (error != 0)
 		return error;
 
-	/* An <object>'s picture has no watch to tell the layout of it. */
-	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG)
+	/*
+	 * An <object>'s picture has no watch to tell the layout of it.  Nor has one an <img> selects anew while it is watched
+	 * for another (a source set chosen again): the watch tells of the one it had.
+	 */
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG) {
 		known->unwatched_use = 1;
+	} else if (element->image_watched) {
+		on_way = images_on_way(known);
+		holds = 1;
+		if (on_way)
+			holds = images_watch_holds(page, element, known);
+		if (!holds)
+			known->unwatched_use = 1;
+	}
 
 	/* Succeeded: the image is in the table. */
 	return 0;
@@ -3576,8 +3627,10 @@ images_decode_arrived(
  * Lays the page out again with the images that came (or failed) since the last time: the boxes of the <img>
  * elements watched for them are made again, when those are all that may show them (the rest of the boxes may
  * be taken from the last layout); otherwise every box is (images_whole_generation), as for any other image
- * the layout may show without a watch.  marking is set when a layout that runs makes its boxes after this: one
- * that made them already clears the marks when it ends, and every box is made again then.
+ * the layout may show without a watch.  An element of a frame's document has its own document's layout made
+ * again (the document's images_generation), and the frame painted again; the page's boxes and the other
+ * frames' stay.  marking is set when a layout that runs makes its boxes after this: one that made them
+ * already clears the marks when it ends, and every box is made again then.
  */
 static void
 images_note_settled(
@@ -3586,6 +3639,7 @@ images_note_settled(
 {
 	struct page_image_watch *watch;
 	struct page_image *image;
+	struct dom_document *document;
 	size_t index;
 	size_t count;
 	int whole;
@@ -3618,18 +3672,29 @@ images_note_settled(
 			if (image == NULL || image->arriving < 2)
 				continue;
 
-			/* An element of a frame's document is not one whose box this page's layout is made of. */
-			if (watch->element->node.document != page->document) {
+			/*
+			 * A bitmap that changed its size may also be shown by an element whose watch is gone, so every box is made
+			 * again then.  An element of a frame's document is not one whose box this page's layout is made of: its
+			 * document alone is laid out again.
+			 */
+			document = watch->element->node.document;
+			if (image->resized) {
 				whole = 1;
+				continue;
+			}
+			if (document != page->document) {
+				image->arriving = 3;
+				document->images_generation++;
+				dom_note_change(&watch->element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
 				continue;
 			}
 			image->arriving = 3;
 
 			/*
 			 * An <img> that had no picture is given the one that came where its box stands, when that moves no box
-			 * (page_img_patchable); a bitmap that changed its size in place, and any other element, is laid out.
+			 * (page_img_patchable); any other element is laid out.
 			 */
-			if (!image->resized && dom_element_is(&watch->element->node, DOM_NS_HTML, DOM_TAG_IMG))
+			if (dom_element_is(&watch->element->node, DOM_NS_HTML, DOM_TAG_IMG))
 				dom_changes_mark_paint(&watch->element->node);
 			else
 				dom_note_change(&watch->element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
@@ -4115,7 +4180,7 @@ page_canvas_changed(
  * Lays an element's box out again for another picture: that box alone when
  * it is of the page's own document (none, when the element had no box in the
  * last layout: a layout that gives it one makes the box anew, with the
- * picture it has then).
+ * picture it has then), its document's layout when it is of a frame's.
  */
 static void
 images_box_changed(
@@ -4131,10 +4196,10 @@ images_box_changed(
 		return;
 	}
 
-	/* One of a frame's document, whose boxes this page's layout is not made of: every box that shows an image, as for one that arrived. */
+	/* One of a frame's document, whose boxes this page's layout is not made of: its document alone is laid out again. */
 	page->images_generation++;
-	page->images_whole_generation++;
-	dom_note_change(&page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+	element->node.document->images_generation++;
+	dom_note_change(&element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
 }
 
 /*
@@ -4225,8 +4290,14 @@ page_image_host(
 	known = images_find(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element)) != NULL;
 	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), bind_element_referrer_policy(element),
 	    images_element_window(page, element), "img", &image);
-	if (error == 0 && (restart || !element->image_watched))
+	if (error == 0 && (restart || !element->image_watched)) {
 		error = images_watch(page, element, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element));
+		/* A frame's element watched for a picture that is there already: the layout kept of its document may be without it. */
+		if (error == 0 && element->node.document != page->document && !images_on_way(image) && dom_is_connected(&element->node)) {
+			element->node.document->images_generation++;
+			dom_note_change(&element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+		}
+	}
 	wb_buffer_release(&location);
 	if (error != 0)
 		return error;
@@ -4235,7 +4306,7 @@ page_image_host(
 	 * A new source whose image is there shows it now: its box is laid out again, unless it shows that picture already (the
 	 * same source set again).  The recorder's scope, which ran when the source was set, did not see an image that came into
 	 * the table since: this call decoded it (data:, blob:, a page with no loader), or another element or a layout did.  In a
-	 * frame's document only the call that decodes it tells, which has every box laid out again.
+	 * frame's document only the call that decodes it tells, which has that document laid out again.
 	 */
 	if (restart && !image->failed && !images_on_way(image) && dom_is_connected(&element->node) &&
 	    (!known || (element->node.document == page->document && !page_node_shows(page, &element->node, &image->bitmap, density))))
