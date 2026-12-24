@@ -69,3 +69,15 @@ RFC7932-BSD-2-Clause.txt
     The Brotli decoder's static dictionary, word transformations and
     context tables (libbrotli), taken from RFC 7932: the BSD 2-Clause
     License of the IETF Trust.
+
+libjpeg-README.ijg.txt, libjpeg-LICENSE.md.txt
+    This software is based in part on the work of the Independent JPEG Group.
+    The JPEG decoder (libjpeg of this project) takes parts from
+    libjpeg-turbo 3.1.0, which comes from that group's software: the
+    Independent JPEG Group's license, and the description of
+    libjpeg-turbo's licenses.
+
+libwebp-COPYING.txt, libwebp-PATENTS.txt
+    The WebP decoder (libwebp of this project) takes values and decoding
+    steps from Google's libwebp 1.5.0: the BSD 3-Clause License, and the
+    patent grant that goes with that library.

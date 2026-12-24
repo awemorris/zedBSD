@@ -621,6 +621,7 @@ static int svg_parse_color(const char *text, uint32_t *color, int *none, int *cu
 static void svg_style_apply(struct svg_style *style, struct dom_document *document, const char *name, const char *value);
 static void svg_style_read(const struct dom_element *element, struct svg_style *style, int *hidden, int root);
 static int svg_root_skips(const char *name);
+static void svg_style_clip(const struct svg_run *run, struct svg_style *style);
 static void svg_family_parse(const char *value, int *monospace);
 static int svg_word_is(const uint16_t *units, size_t length, const char *word);
 static void svg_baseline_parse(const char *value, int alignment, enum svg_baseline *baseline);
@@ -1554,6 +1555,7 @@ svg_walk(
 		}
 		if (hidden)
 			continue;
+		svg_style_clip(canvas->run, &style);
 
 		/* Its transform, composed after the parent's. */
 		matrix = *parent;
@@ -2634,6 +2636,8 @@ svg_text_children(
 			svg_css_apply(&own, inner->node.document, computed, &hidden);
 		if (hidden)
 			continue;
+		svg_style_clip(text->canvas->run, &own);
+
 		/* A dominant-baseline of auto inside a text is the baseline of the element it is in. */
 		if (own.baseline == SVG_BASELINE_AUTO)
 			own.baseline = style->baseline;
@@ -4919,6 +4923,32 @@ svg_style_apply(
 		else if (strncmp(value, "hidden", 6) == 0 || strncmp(value, "collapse", 8) == 0)
 			style->invisible = 1;
 	}
+}
+
+/*
+ * Gives an element of a clip path's content the paints of its bare geometry:
+ * the clip is the area of its fill, whatever its fill, stroke and opacity
+ * are (CSS Masking 1 "The clipPath element"), so that a shape with fill="none"
+ * clips as a painted one does.  Whether it is displayed and visible still
+ * counts.  An element elsewhere, a mask's content too, keeps its paints.
+ */
+static void
+svg_style_clip(
+	const struct svg_run *run,
+	struct svg_style *style)
+{
+	/* Leaves what is not drawn for a clip path as it is. */
+	if (run->clip_count <= run->mask_count)
+		return;
+
+	/* The whole area of the fill, opaque, and no stroke around it. */
+	style->fill = 0xffffffffU;
+	style->fill_none = 0;
+	style->fill_current = 0;
+	style->fill_ref[0] = '\0';
+	style->fill_opacity = 1.0f;
+	style->opacity = 1.0f;
+	style->stroke_none = 1;
 }
 
 /* Reads one length of a dash pattern: a number with a unit, or a percentage (of the viewport's normalized diagonal); 0 when there is none. */
@@ -9996,6 +10026,7 @@ svg_draw_use(
 		svg_css_apply(&own, target->node.document, computed, &hidden);
 		own.opacity = computed->opacity;
 	}
+	svg_style_clip(canvas->run, &own);
 	placed = moved;
 	if (svg_transform_of(target, computed, own.font_size, &local))
 		svg_matrix_multiply(&placed, &moved, &local);

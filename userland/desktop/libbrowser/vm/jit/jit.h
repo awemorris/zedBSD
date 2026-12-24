@@ -358,8 +358,9 @@ void vm_jit_idle(struct vm_heap *heap);
  * The dispatcher, which interpreter_loop asks at a frame whose unit has a
  * state: 1 when machine code ran the frame from run->pc on, with what it
  * reported in *status (INTERPRETER_STEP with run->pc at the instruction for
- * the step, or the status, not 0, of a call it made), and 0, with *status and
- * the run as they were, when the interpreter is to run the frame (baseline.c).
+ * the step, 0 when the run moved to a frame or place whose code it could not
+ * enter, or the status of a call it made), and 0, with *status and the run as
+ * they were, when the interpreter is to run the frame (baseline.c).
  */
 int vm_jit_run(struct interpreter *run, int *status);
 

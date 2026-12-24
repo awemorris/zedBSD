@@ -17,10 +17,12 @@
 #include "userland/base/awk/awk.h"
 #include "userland/base/common/multibyte.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <wchar.h>
 
 /* The number of compiled regexes kept for strings. */
 #define REGEX_CACHE_SIZE	32
@@ -61,6 +63,7 @@ static void builtin_math(struct node *call, struct value *value);
 static void builtin_random(struct node *call, struct value *value);
 static void builtin_case(struct node *call, int upper, struct value *value);
 static void format_one(struct buffer *buffer, const char *specification, size_t specification_length, char conversion, const struct value *argument);
+static size_t encode_character(double number, char *encoded);
 static void format_text(struct buffer *buffer, const char *flags, size_t flags_length, long width, long precision, const char *text, size_t length);
 static void append_formatted(struct buffer *buffer, const char *format, double number, int kind);
 static const struct value *next_argument(struct value *arguments, size_t count, size_t *used);
@@ -503,13 +506,15 @@ builtin_length(
 {
 	struct value string;
 	struct cell *cell;
+	size_t count;
 
 	/* Without an argument, $0. */
 	memset(&string, 0, sizeof(string));
 	if (call->arguments == NULL) {
 		field_read(0, &string);
 		value_string(&string, 0, &string);
-		value_set_number(value, (double)string.length);
+		count = text_count(string.text, string.length);
+		value_set_number(value, (double)count);
 		value_free(&string);
 		return;
 	}
@@ -523,9 +528,10 @@ builtin_length(
 		return;
 	}
 
-	/* Succeeded: a string, by its bytes. */
+	/* Succeeded: a string, by its characters. */
 	string_argument(call->arguments, &string);
-	value_set_number(value, (double)string.length);
+	count = text_count(string.text, string.length);
+	value_set_number(value, (double)count);
 	value_free(&string);
 }
 
@@ -544,6 +550,10 @@ builtin_substr(
 	double length_number;
 	size_t start;
 	size_t length;
+	size_t first;
+	size_t end;
+	size_t passed;
+	int bytes;
 
 	/* The string and where to start. */
 	memset(&string, 0, sizeof(string));
@@ -553,7 +563,11 @@ builtin_substr(
 	if (!(start_number >= 1))
 		start_number = 1;
 
-	/* How many characters: the rest when no length is given. */
+	/*
+	 * How many characters: the rest when no length is given.  A string has
+	 * no more characters than bytes, so its length in bytes bounds them
+	 * without counting, and the range below stops at the end of the string.
+	 */
 	length = string.length;
 	if (call->arguments->next->next != NULL) {
 		length_number = number_argument(call->arguments->next->next);
@@ -576,6 +590,19 @@ builtin_substr(
 	if (length > string.length - start)
 		length = string.length - start;
 
+	/* The same range in bytes, when a character can be more than one. */
+	bytes = text_is_bytes(string.text, string.length);
+	if (!bytes) {
+		first = 0;
+		for (passed = 0; passed < start && first < string.length; passed++)
+			first = text_next(string.text, string.length, first);
+		end = first;
+		for (passed = 0; passed < length && end < string.length; passed++)
+			end = text_next(string.text, string.length, end);
+		start = first;
+		length = end - first;
+	}
+
 	/* Succeeded. */
 	value_set_text(value, string.text + start, length);
 	value_free(&string);
@@ -590,7 +617,9 @@ builtin_index(
 	struct value string;
 	struct value target;
 	size_t position;
+	size_t before;
 	int compare;
+	int bytes;
 
 	/* Both strings. */
 	memset(&string, 0, sizeof(string));
@@ -598,14 +627,23 @@ builtin_index(
 	string_argument(call->arguments, &string);
 	string_argument(call->arguments->next, &target);
 
-	/* Each position t fits at. */
+	/* Each position t fits at where a character starts. */
+	bytes = text_is_bytes(string.text, string.length);
 	value_set_number(value, 0);
-	for (position = 0; position + target.length <= string.length; position++) {
+	position = 0;
+	while (position + target.length <= string.length) {
 		compare = memcmp(string.text + position, target.text, target.length);
 		if (compare == 0) {
-			value_set_number(value, (double)(position + 1U));
+			before = text_count(string.text, position);
+			value_set_number(value, (double)(before + 1U));
 			break;
 		}
+
+		/* On to the next character; past the end there is none to decode. */
+		if (bytes || position >= string.length)
+			position++;
+		else
+			position = text_next(string.text, string.length, position);
 	}
 
 	/* Succeeded. */
@@ -843,6 +881,8 @@ builtin_match(
 	regex_t *regex;
 	size_t match_start;
 	size_t match_end;
+	size_t before;
+	size_t matched;
 	int found;
 
 	/* The string, then the regex. */
@@ -854,10 +894,12 @@ builtin_match(
 	regex = regex_of(call->arguments->next, &scratch);
 	found = regex_search(regex, string.text, string.length, 0, &match_start, &match_end);
 
-	/* Where it is, or 0 and -1. */
+	/* Where it is in characters, or 0 and -1. */
 	if (found) {
-		value_set_number(&start, (double)(match_start + 1U));
-		value_set_number(&length, (double)(match_end - match_start));
+		before = text_count(string.text, match_start);
+		matched = text_count(string.text + match_start, match_end - match_start);
+		value_set_number(&start, (double)(before + 1U));
+		value_set_number(&length, (double)matched);
 	} else {
 		value_set_number(&start, 0);
 		value_set_number(&length, -1);
@@ -869,7 +911,7 @@ builtin_match(
 
 	/* gawk's third argument: the array of the groups. */
 	if (call->argument_count == 3U)
-		gawk_match_groups(call->arguments->next->next, regex, string.text);
+		gawk_match_groups(call->arguments->next->next, regex, string.text, string.length);
 
 	/* Succeeded: RSTART is the value. */
 	value_copy(value, &start);
@@ -998,7 +1040,7 @@ builtin_random(
 	value_set_number(value, previous);
 }
 
-/* tolower and toupper, for ASCII letters. */
+/* tolower and toupper, for the letters of the locale. */
 static void
 builtin_case(
 	struct node *call,
@@ -1006,12 +1048,28 @@ builtin_case(
 	struct value *value)
 {
 	struct value string;
+	struct buffer changed;
 	size_t index;
 	char character;
+	int bytes;
 
-	/* The string, changed letter by letter. */
+	/* The string. */
 	memset(&string, 0, sizeof(string));
 	string_argument(call->arguments, &string);
+
+	/* Characters of several bytes can change length, so they go to a new string. */
+	bytes = text_is_bytes(string.text, string.length);
+	if (!bytes) {
+		memset(&changed, 0, sizeof(changed));
+		buffer_append(&changed, "", 0);
+		text_case(&changed, string.text, string.length, upper);
+		value_set_text(value, changed.data, changed.length);
+		free(changed.data);
+		value_free(&string);
+		return;
+	}
+
+	/* One byte to a character: changed in place, letter by letter. */
 	for (index = 0; index < string.length; index++) {
 		character = string.text[index];
 		if (upper && character >= 'a' && character <= 'z')
@@ -1042,13 +1100,14 @@ format_one(
 	const char *flags_end;
 	char *width_end;
 	char digits[32];
+	char encoded[MB_LEN_MAX];
 	double number;
 	double whole;
 	size_t flags_length;
 	size_t first_length;
+	size_t encoded_length;
 	long width;
 	long precision;
-	char character;
 	int numeric;
 	int flag;
 	int written;
@@ -1078,16 +1137,14 @@ format_one(
 			numeric = 1;
 		if (numeric) {
 			number = value_number(argument);
-			character = (char)(unsigned char)(long long)number;
-			format_text(buffer, specification + 1, flags_length, width, -1, &character, 1);
+			encoded_length = encode_character(number, encoded);
+			format_text(buffer, specification + 1, flags_length, width, -1, encoded, encoded_length);
 			return;
 		}
 
 		/* A string: its first character. */
 		value_string(argument, 0, &string);
-		first_length = 0;
-		if (string.length > 0)
-			first_length = 1;
+		first_length = text_offset(string.text, string.length, 1);
 		format_text(buffer, specification + 1, flags_length, width, -1, string.text, first_length);
 		value_free(&string);
 		return;
@@ -1146,7 +1203,42 @@ format_one(
 	free(format.data);
 }
 
-/* Appends text padded to a width, cut to a precision (-1 for none). */
+/*
+ * Writes the character of a code in the encoding of the locale, or the low
+ * byte of the code when there is none; returns the number of bytes.  encoded
+ * has room for MB_LEN_MAX bytes.
+ */
+static size_t
+encode_character(
+	double number,
+	char *encoded)
+{
+	mbstate_t state;
+	long long code;
+	size_t written;
+
+	/* The code as a whole number. */
+	code = (long long)number;
+
+	/* A character of several bytes; a code past Unicode has none. */
+	if (awk.multibyte &&
+	    code >= 0 &&
+	    code <= 0x10ffff) {
+		memset(&state, 0, sizeof(state));
+		written = wcrtomb(encoded, (wchar_t)code, &state);
+		if (written != (size_t)-1)
+			return written;
+	}
+
+	/* Succeeded: the low byte of the code. */
+	encoded[0] = (char)(unsigned char)code;
+	return 1;
+}
+
+/*
+ * Appends text padded to a width, cut to a precision (-1 for none), both
+ * counted in characters of the locale.
+ */
 static void
 format_text(
 	struct buffer *buffer,
@@ -1157,13 +1249,14 @@ format_text(
 	const char *text,
 	size_t length)
 {
+	size_t characters;
 	size_t padding;
 	size_t index;
 	int left;
 
-	/* The precision cuts the text. */
+	/* The precision cuts the text after that many characters. */
 	if (precision >= 0 && (size_t)precision < length)
-		length = (size_t)precision;
+		length = text_offset(text, length, (size_t)precision);
 
 	/* - puts the padding after the text. */
 	left = 0;
@@ -1172,10 +1265,15 @@ format_text(
 			left = 1;
 	}
 
-	/* The padding before, the text, the padding after. */
+	/* How much the width leaves to pad beside the text's characters. */
 	padding = 0;
-	if (width > 0 && (size_t)width > length)
-		padding = (size_t)width - length;
+	if (width > 0) {
+		characters = text_count(text, length);
+		if ((size_t)width > characters)
+			padding = (size_t)width - characters;
+	}
+
+	/* The padding before, the text, the padding after. */
 	if (!left) {
 		for (index = 0; index < padding; index++)
 			buffer_append_byte(buffer, ' ');

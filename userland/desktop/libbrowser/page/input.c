@@ -2332,6 +2332,10 @@ page_needs_paint(
 	if (page->painted_fonts_hidden != page->fonts_hidden_generation)
 		return 1;
 
+	/* A PDF viewer that needs other items since. */
+	if (page->painted_pdf != page->pdf_generation)
+		return 1;
+
 	/* The display list is up to date. */
 	return 0;
 }
@@ -2347,8 +2351,8 @@ int
 page_paint_pixels_only(
 	const struct page *page)
 {
-	/* Only a list painted and taken into a scene, whose frames and boxes stand. */
-	if (!page->painted || !page->paint_taken || page->paint_frames_stale || page_paint_moves(page))
+	/* Only a list painted and taken into a scene, whose frames and boxes stand, and whose PDF items serve. */
+	if (!page->painted || !page->paint_taken || page->paint_frames_stale || page_paint_moves(page) || page->painted_pdf != page->pdf_generation)
 		return 0;
 
 	/* Nothing else moved since. */
@@ -2374,8 +2378,8 @@ int
 page_paint_pixels_follow(
 	const struct page *page)
 {
-	/* Only a list painted and not taken into a scene. */
-	if (!page->painted || page->paint_taken)
+	/* Only a list painted and not taken into a scene, whose PDF items serve. */
+	if (!page->painted || page->paint_taken || page->painted_pdf != page->pdf_generation)
 		return 0;
 
 	/* Nothing else moved since (a video's picture may change the item that shows it). */
@@ -2399,8 +2403,8 @@ int
 page_paint_reframable(
 	const struct page *page)
 {
-	/* Only a list painted and taken into a scene, whose frames or boxes moved on. */
-	if (!page->painted || !page->paint_taken || (!page->paint_frames_stale && !page_paint_moves(page)))
+	/* Only a list painted and taken into a scene, whose frames or boxes moved on, and whose PDF items serve. */
+	if (!page->painted || !page->paint_taken || (!page->paint_frames_stale && !page_paint_moves(page)) || page->painted_pdf != page->pdf_generation)
 		return 0;
 
 	/* Nothing else moved since but the pixels of canvases and pictures, which the scene made again takes as they are now. */

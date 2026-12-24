@@ -416,6 +416,10 @@ for such a symbol and to the initial-exec form for a symbol of a shared object.
 On riscv64 the sequences are kept as they are.
 In a shared object the sequences are never rewritten.
 .PP
+The riscv64 objects of a link must all have the same floating-point ABI
+(soft, single, double or quad, as their headers say), which the output's header
+names; a mixture is an error, and so is an object for RV64E.
+.PP
 A load of an address through the global offset table that x86_64 code marks as
 relaxable
 .RB ( R_X86_64_GOTPCRELX

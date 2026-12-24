@@ -36,6 +36,10 @@
  * - A conditional branch goes to a label of the same instruction, to a head,
  *   or to a cold path's label; never to the exits themselves, which may be
  *   out of its reach.
+ *
+ * The code of one unit jumps into another's on a call and a return
+ * (INTERPRETER_AGAIN), so every unit's native frame has the same shape: the
+ * same registers saved, the same bytes and the same scratch slots.
  */
 
 #ifndef KEILAND_BROWSER_VM_JIT_BASELINE_H
@@ -52,6 +56,9 @@
 /* A pcmap entry at an instruction's head: the machine code's offset, shifted, and the marks. */
 #define VM_JIT_PC_STEP		0x1U	/* the template only leaves to the step: the step runs it without entering */
 #define VM_JIT_PC_SHIFT		2U
+
+/* A call and a return go on in the machine code of the next unit, without going back to the loop. */
+#define VM_JIT_BL_DIRECT	1
 
 /*
  * The indices of a unit's constant table: what every unit has, then the
@@ -158,6 +165,7 @@ struct vm_jit_bl {
 	uint32_t const_capacity;
 	vm_masm_label exit;		/* leaves with RET as the status */
 	vm_masm_label exit_step;	/* leaves to the step */
+	vm_masm_label enter;		/* goes on in another unit's code after the run moved */
 	vm_masm_label exit_ret;		/* the next island's branch to exit (VM_MASM_NO_LABEL while none goes there) */
 	uint32_t exit_ret_at;		/* the offset when exit_ret was made: no branch to it is earlier */
 	struct vm_jit_bl_slow *slows;	/* the cold paths not yet written */

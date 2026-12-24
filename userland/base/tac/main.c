@@ -19,6 +19,8 @@
  * does.
  */
 
+#include "userland/base/common/command.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,13 +49,16 @@ main(
 	int failed;
 	int error;
 	int dashes;
+	int status;
 
 	/* Standard input when no file is named. */
 	if (argc < 2) {
 		error = reverse_file("-");
+		failed = 0;
 		if (error != 0)
-			return 1;
-		return 0;
+			failed = 1;
+		status = command_finish_output(failed);
+		return status;
 	}
 
 	/* Each file in turn; -- ends the options. */
@@ -68,12 +73,11 @@ main(
 			failed = 1;
 	}
 
-	/* Some file could not be read. */
-	if (failed)
-		return 1;
+	/* A file that could not be read, or output that was lost, fails. */
+	status = command_finish_output(failed);
 
-	/* Succeeded. */
-	return 0;
+	/* Reports whether every file was written reversed. */
+	return status;
 }
 
 /* Writes the lines of one file in reverse order; returns 0 or -1. */

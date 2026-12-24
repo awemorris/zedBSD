@@ -18,6 +18,7 @@
  * is an option.
  */
 
+#include "userland/base/common/command.h"
 #include "userland/base/sh/shell.h"
 
 #include <stdio.h>
@@ -70,8 +71,8 @@ main(
 	/* -E: the operands as they are. */
 	if (!escapes) {
 		write_plain(argc, argv, index, newline);
-		fflush(stdout);
-		return 0;
+		status = command_finish_output(0);
+		return status;
 	}
 
 	/*
@@ -89,9 +90,9 @@ main(
 
 	/* The operands, with their escapes. */
 	status = sh_builtin_echo(argc - index, argv + index);
-	fflush(stdout);
+	status = command_finish_output(status);
 
-	/* Succeeded: the builtin's status. */
+	/* The builtin's status, or a failure when the output was lost. */
 	return status;
 }
 
