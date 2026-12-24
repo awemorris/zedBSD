@@ -18,6 +18,27 @@
 #include <uapi/errno.h>
 #include <drivers/kapi/kcrt.h>
 
+/*
+ * How long uas_super_transfer() yields before it sleeps between looks at its
+ * URBs.  A quick command answers within this and is not slowed by a sleep; a
+ * slow one, such as a cache flush, must not hold a CPU for its whole limit.
+ */
+#define UAS_SPIN_MS 20U
+
+/*
+ * The limit of one wait for a SuperSpeed stream URB.  The command's own
+ * deadline is kept by the loop of uas_super_transfer(), so a wait only ever
+ * follows the end of the URB or its cancellation, which must not be able to
+ * take as long as the command's whole limit again.
+ */
+#define UAS_CANCEL_WAIT_MS 1000U
+
+/*
+ * The limit of the SuperSpeed command IU.  That wait does not see a device
+ * being taken away, so it is held shorter than the limit of the command.
+ */
+#define UAS_COMMAND_IU_TIMEOUT_MS 5000U
+
 static int uas_stream_submit(struct drv_usb_uas_transport *, unsigned, unsigned, void *, size_t);
 static int uas_super_transfer(struct drv_usb_uas_transport *, struct drv_usb_uas_command *, uint8_t *, void *, size_t);
 static int uas_transfer(struct drv_usb_uas_transport *transport, unsigned pipe, void *buffer, size_t length, size_t *actual);
@@ -126,6 +147,8 @@ drv_usb_uas_transport_execute(
 	uint8_t status[512];
 	uint64_t now;
 	uint64_t ticks;
+	uint64_t deadline;
+	uint64_t iu_ticks;
 	size_t actual;
 	size_t sense_length;
 	unsigned pipe;
@@ -150,7 +173,14 @@ drv_usb_uas_transport_execute(
 	now = clock_ticks();
 	ticks = kern_ms_to_ticks(timeout_ms);
 	transport->deadline = UINT64_MAX - now < ticks ? UINT64_MAX : now + ticks;
+
+	/* Sends the command IU, on SuperSpeed within a limit of its own. */
+	deadline = transport->deadline;
+	iu_ticks = kern_ms_to_ticks(UAS_COMMAND_IU_TIMEOUT_MS);
+	if (transport->super_speed && deadline - now > iu_ticks)
+		transport->deadline = now + iu_ticks;
 	error = uas_transfer(transport, 0, wire, sizeof(wire), &actual);
+	transport->deadline = deadline;
 	if (error != 0)
 		goto fail;
 	if (actual != sizeof(wire)) {
@@ -325,21 +355,15 @@ uas_stream_submit(struct drv_usb_uas_transport *transport, unsigned pipe,
     unsigned stream, void *buffer, size_t length)
 {
 	uint64_t now;
-	uint64_t remaining;
-	unsigned timeout;
 	unsigned flags;
 	int error;
 
 	now = clock_ticks();
 	if (now >= transport->deadline)
 		return ETIMEDOUT;
-	remaining = kern_ticks_to_ms(transport->deadline - now);
-	if (remaining == 0)
-		remaining = 1;
-	timeout = remaining > UINT32_MAX ? UINT32_MAX : (unsigned)remaining;
 	flags = length <= DRV_USB_URB_RECLAIM_SAFE_MAX_SIZE ? DRV_USB_URB_RECLAIM_SAFE : 0;
 	error = drv_usb_urb_setup_stream(transport->urbs[pipe], stream, buffer,
-	    length, flags, timeout, NULL, NULL);
+	    length, flags, UAS_CANCEL_WAIT_MS, NULL, NULL);
 	if (error == 0)
 		error = drv_usb_urb_submit(transport->urbs[pipe]);
 	return error;
@@ -358,6 +382,11 @@ uas_super_transfer(struct drv_usb_uas_transport *transport,
 	int error;
 	size_t actual;
 	size_t transferred;
+	struct drv_usb_device *device;
+	int tearing_down;
+	uint64_t started;
+	uint64_t spin;
+	uint64_t now;
 
 	pipe = command->direction == DRV_USB_UAS_READ ? 2 : 3;
 	status_started = 0;
@@ -376,6 +405,10 @@ uas_super_transfer(struct drv_usb_uas_transport *transport,
 		data_started = 1;
 	}
 	command->data_seen = length != 0;
+
+	/* Waits for the status and the data, whichever ends first. */
+	started = clock_ticks();
+	spin = kern_ms_to_ticks(UAS_SPIN_MS);
 	while (!status_done || !data_done) {
 		if (!status_done && drv_usb_urb_status(transport->urbs[1]) != DRV_USB_URB_PENDING) {
 			error = drv_usb_urb_wait_reusable(transport->urbs[1]);
@@ -421,7 +454,25 @@ uas_super_transfer(struct drv_usb_uas_transport *transport,
 			error = ETIMEDOUT;
 			goto fail;
 		}
-		kern_thread_yield();
+
+		/*
+		 * Gives up on a device that is being taken away: the removal
+		 * waits for this command to end before it retires the URBs.
+		 */
+		device = drv_usb_urb_device(transport->urbs[1]);
+		tearing_down = drv_usb_device_is_tearing_down(device);
+		if (tearing_down) {
+			error = ENODEV;
+			goto fail;
+		}
+
+		/* Yields while a quick command may still answer, then sleeps. */
+		now = clock_ticks();
+		if (now - started < spin) {
+			kern_thread_yield();
+		} else {
+			kern_thread_sleep_until(now + kern_ms_to_ticks(1));
+		}
 	}
 	command->transferred = transferred;
 	return 0;

@@ -40,6 +40,10 @@ are those of
 .BR usb-storage (4).
 The driver reads and writes with the 16-byte forms of the SCSI commands.
 .PP
+A read or a write of a published disk is given 30 seconds and a cache flush 60
+seconds; one that runs past its limit fails like any other that could not be
+confirmed.
+.PP
 When the device reports a medium error for a write, such as a bad sector, only
 the blocks of that write are lost.
 The write fails with

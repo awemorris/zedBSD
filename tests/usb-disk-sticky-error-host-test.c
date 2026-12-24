@@ -50,6 +50,7 @@
  *                    more than its own blocks in doubt
  *   attention-write  (UAS) a write is told that the device was reset
  *   lost-transport   (UAS) the transport cannot be brought back for a write
+ *   time-limits      (UAS) the limit each command is given
  *
  * Build and run it with tests/usb-disk-sticky-error-host-test.sh.  The last
  * line of a scenario that passes is "NAME: PASS".
@@ -160,6 +161,10 @@ static struct uas_disk device_state;
 
 /* What bringing the transport back answers (0: it works). */
 static int recover_error;
+
+/* The limit, in milliseconds, the first and the last command of each opcode was given. */
+static unsigned first_limit[256];
+static unsigned last_limit[256];
 #else
 /* The stage of a Bulk-Only command the next bulk transfer carries. */
 enum bot_stage {
@@ -233,6 +238,7 @@ static void scenario_lost_recovery(void);
 static void scenario_uncertain_write(void);
 static void scenario_attention_write(void);
 static void scenario_lost_transport(void);
+static void scenario_time_limits(void);
 #endif
 static void setup(void);
 static int control_step(void);
@@ -264,6 +270,7 @@ static const struct scenario scenarios[] = {
 	{ "uncertain-write", scenario_uncertain_write, 0 },
 	{ "attention-write", scenario_attention_write, 0 },
 	{ "lost-transport", scenario_lost_transport, 0 },
+	{ "time-limits", scenario_time_limits, 0 },
 #endif
 };
 
@@ -754,6 +761,32 @@ scenario_lost_transport(void)
 	/* The log says so once. */
 	CHECK(refusals_said == 1U);
 }
+
+/* The limit each command of the UAS disk is given. */
+static void
+scenario_time_limits(void)
+{
+	int error;
+
+	/* The probe asked for the cache flush before the disk was published. */
+	CHECK(first_limit[TARGET_SYNC] == 5000U);
+
+	/* The reads, writes and flushes of the published disk. */
+	error = request(BIO_WRITE);
+	CHECK(error == 0);
+	error = request(BIO_FLUSH);
+	CHECK(error == 0);
+	error = request(BIO_READ);
+	CHECK(error == 0);
+	CHECK(last_limit[TARGET_WRITE16] == 30000U);
+	CHECK(last_limit[TARGET_READ16] == 30000U);
+	CHECK(last_limit[TARGET_SYNC] == 60000U);
+
+	/* The control worker's poll of the published disk is no media access. */
+	error = control_step();
+	CHECK(error == 0);
+	CHECK(last_limit[TARGET_READY] == 5000U);
+}
 #endif
 
 /* Publishes the device's disk through the driver's own control step and checks that it works. */
@@ -1235,6 +1268,7 @@ drv_usb_uas_transport_execute(
 	unsigned timeout_ms,
 	struct drv_usb_uas_result *result)
 {
+	unsigned opcode;
 	int check;
 	int error;
 
@@ -1243,6 +1277,12 @@ drv_usb_uas_transport_execute(
 	(void)direction;
 	CHECK(timeout_ms != 0);
 	kern_memset(result, 0, sizeof(*result));
+
+	/* Keeps the limit the command was given. */
+	opcode = ((const uint8_t *)cdb)[0];
+	if (first_limit[opcode] == 0)
+		first_limit[opcode] = timeout_ms;
+	last_limit[opcode] = timeout_ms;
 
 	/* Runs the command; a failed transfer stops the transport. */
 	error = target_run(cdb, buffer, length, &result->transferred, &check);

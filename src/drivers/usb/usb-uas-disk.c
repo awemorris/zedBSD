@@ -30,6 +30,15 @@
 #define UAS_CONTROL_POLL_MS 1000U
 #define UAS_CONTROL_STOP_MS 20000U
 
+/*
+ * How long a command may take.  Those of a disk that is being attached, and
+ * all that are no media access, get the short limit; the reads, writes and
+ * cache flushes of a published disk get what a Bulk-Only disk gets.
+ */
+#define UAS_COMMAND_TIMEOUT_MS 5000U
+#define UAS_RW_TIMEOUT_MS 30000U
+#define UAS_FLUSH_TIMEOUT_MS 60000U
+
 /* A completed probe description, separate from the published disk state. */
 struct uas_media {
 	uint8_t inquiry[36];
@@ -83,6 +92,7 @@ static int uas_media_transport_recover(struct uas_disk *);
 static void uas_control_worker(void *);
 static int uas_control_stop(struct uas_disk *);
 static uint32_t uas_be32(const uint8_t *);
+static unsigned uas_command_timeout(const struct uas_disk *, const void *);
 
 /* Static class matching excludes BOT. Attach checks speed before allocating. */
 static const struct drv_usb_id uas_ids[] = {
@@ -113,6 +123,41 @@ uas_be32(
 	    ((uint32_t)p[2] << 8) | p[3];
 }
 
+/*
+ * Says how long one command may take.  The probe after a reset of a published
+ * disk sends its SYNCHRONIZE CACHE with the limit of a flush, as the cache of
+ * the device may still hold writes.
+ */
+static unsigned
+uas_command_timeout(
+	const struct uas_disk *owner,
+	const void *cdb)
+{
+	const uint8_t *opcode;
+
+	/*
+	 * An attach holds the gate of the USB topology, where a removal is not
+	 * seen, so everything before the disk is published stays short.
+	 */
+	if (owner->disk == NULL)
+		return UAS_COMMAND_TIMEOUT_MS;
+
+	/* Gives the media access and the flush their own limits. */
+	opcode = cdb;
+	switch (opcode[0]) {
+	case 0x35:
+		return UAS_FLUSH_TIMEOUT_MS;
+	case 0x88:
+	case 0x8a:
+		return UAS_RW_TIMEOUT_MS;
+	default:
+		break;
+	}
+
+	/* Every other command keeps the short limit. */
+	return UAS_COMMAND_TIMEOUT_MS;
+}
+
 static int
 uas_command(
 	struct uas_disk *owner,
@@ -129,6 +174,7 @@ uas_command(
 	int owned_reset;
 	int lost;
 	int error;
+	unsigned timeout;
 
 	kern_memset(&decoded, 0, sizeof(decoded));
 	if (sense != NULL)
@@ -138,8 +184,9 @@ uas_command(
 		if (error != 0)
 			return error;
 	}
+	timeout = uas_command_timeout(owner, cdb);
 	error = drv_usb_uas_transport_execute(&owner->transport, 0, cdb,
-	    cdb_length, direction, buffer, length, 5000, result);
+	    cdb_length, direction, buffer, length, timeout, result);
 	if (error != 0) {
 		/* A reset cannot prove that a removable LUN still contains this medium. */
 		if (owner->removable && owner->transport.stopped) {

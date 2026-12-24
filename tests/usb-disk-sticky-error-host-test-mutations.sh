@@ -166,6 +166,13 @@ mutate said-attention-bot "$BOT" 's/if \(storage->disk != NULL && action == DRV_
 # A flush that brings a deferred error is logged twice.
 mutate said-twice-uas "$UAS" 's/if \(kept == 0 && owner/if (kept >= 0 \&\& owner/' uas:lost-write
 mutate said-twice-bot "$BOT" 's/if \(kept == 0 && storage/if (kept >= 0 \&\& storage/' bot:lost-write
+# A read, a write or a flush of a published disk gets the short limit.
+mutate short-read "$UAS" 's/\tcase 0x88:\n//' uas:time-limits
+mutate short-write "$UAS" 's/\tcase 0x8a:\n\t\treturn UAS_RW_TIMEOUT_MS;/\tcase 0x8a:\n\t\treturn UAS_COMMAND_TIMEOUT_MS;/' uas:time-limits
+mutate short-flush "$UAS" 's/UAS_FLUSH_TIMEOUT_MS 60000U/UAS_FLUSH_TIMEOUT_MS 5000U/' uas:time-limits
+# The commands before the disk is published get the long limits too.
+mutate long-before-publish "$UAS" 's/if \(owner->disk == NULL\)\n\t\treturn UAS_COMMAND_TIMEOUT_MS;/if (owner == NULL)\n\t\treturn UAS_COMMAND_TIMEOUT_MS;/' \
+    uas:time-limits
 # A flush goes on after a recovery that told of a lost write.
 mutate trust-recovery "$UAS" 's/if \(owner->flush_error != 0 && bio->b_op != BIO_READ\)/if (0)/' uas:lost-recovery
 
