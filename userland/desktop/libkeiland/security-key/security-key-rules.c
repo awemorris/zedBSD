@@ -7,14 +7,14 @@
 
 /*
  * The rules of a request of the security keys and of its answer
- * (security-key-client.h): what an application may ask, how a long name is
+ * (security-key-rules.h): what an application may ask, how a long name is
  * cut, and the attestation object made of a registration's parts.  Pure
  * functions, so the host tests run them alone.  The limits are those of the
  * public header and the wire's (kl-security-key-protocol.h), which the
  * compositor enforces by ending the client: nothing past them is ever sent.
  */
 
-#include "security-key-client.h"
+#include "security-key-rules.h"
 
 #include "kl-security-key-protocol.h"
 

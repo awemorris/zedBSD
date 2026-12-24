@@ -52,10 +52,39 @@
 #define ZEDBSD_VERSION "unknown"
 #endif
 
+/* The value of a macro as a string. */
+#define KERN_TEXT(token)	#token
+#define KERN_NUMBER(macro)	KERN_TEXT(macro)
+
+/*
+ * The compiler that built this file, and so the kernel, from the compiler's
+ * own macros: its name and version.  zcc's version has no patch level.  The
+ * name is left out for a compiler that defines none of these.
+ */
+#if defined(__ZCC__)
+#define KERN_COMPILER	"zcc-" KERN_NUMBER(__ZCC_MAJOR__) "." KERN_NUMBER(__ZCC_MINOR__)
+#elif defined(__clang__)
+#define KERN_COMPILER	"clang-" KERN_NUMBER(__clang_major__) "." KERN_NUMBER(__clang_minor__) "." KERN_NUMBER(__clang_patchlevel__)
+#elif defined(__GNUC__)
+#define KERN_COMPILER	"gcc-" KERN_NUMBER(__GNUC__) "." KERN_NUMBER(__GNUC_MINOR__) "." KERN_NUMBER(__GNUC_PATCHLEVEL__)
+#endif
+
 static const char kern_ostype[] = ZEDBSD_OS_NAME;
 static const char kern_osrelease[] = ZEDBSD_VERSION;
-#ifdef ZEDBSD_BUILD_ID
+
+/*
+ * kern.osversion, which uname reports as the version, cut to the 64 bytes it
+ * holds.  The commit and date come before the compiler, so a long
+ * ZEDBSD_VERSION cuts the compiler first.  sysinst finds this string in a
+ * kernel file by its shape: three words after the name, so no space joins the
+ * compiler to the date.
+ */
+#if defined(ZEDBSD_BUILD_ID) && defined(KERN_COMPILER)
+static const char kern_osversion[] = ZEDBSD_OS_NAME " " ZEDBSD_VERSION " (" ZEDBSD_BUILD_ID "/" KERN_COMPILER ")";
+#elif defined(ZEDBSD_BUILD_ID)
 static const char kern_osversion[] = ZEDBSD_OS_NAME " " ZEDBSD_VERSION " (" ZEDBSD_BUILD_ID ")";
+#elif defined(KERN_COMPILER)
+static const char kern_osversion[] = ZEDBSD_OS_NAME " " ZEDBSD_VERSION " (" KERN_COMPILER ")";
 #else
 static const char kern_osversion[] = ZEDBSD_OS_NAME " " ZEDBSD_VERSION;
 #endif

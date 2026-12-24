@@ -15,6 +15,7 @@
 
 #include "internal.h"
 
+#include <limits.h>
 #include <string.h>
 
 /* The panels' corners. */
@@ -44,7 +45,8 @@
 #define CARDS_DIALOG_PAD	20
 #define CARDS_TEXT_DIALOG	15U
 #define CARDS_TEXT_BODY		13U
-#define CARDS_DIALOG_LINES	3
+#define CARDS_DIALOG_LINES	8
+#define CARDS_DIALOG_MIN_LINES	3
 #define CARDS_DIALOG_GAP	8
 
 /* The body's lines: their distance, and the space more between the title and the first. */
@@ -64,6 +66,8 @@
 #define CARDS_PROGRESS_US	1400000U
 
 static int cards_dialog_key(uint32_t code, unsigned modifiers);
+static int cards_dialog_body(const struct kl_style *style, const char *body, int x, int baseline, int width, int draw);
+static int cards_dialog_place(const struct kl_style *style, const char *const *labels, int index, int room, int *width, int *end);
 
 /*
  * Draws a window's panel: the sidebar's (sidebar 1) or the content's, on
@@ -241,12 +245,12 @@ kl_dialog(
 	uint32_t code;
 	unsigned modifiers;
 	unsigned flags;
-	size_t done;
-	size_t length;
 	int chosen;
 	int lines;
+	int rows;
+	int room;
+	int end;
 	int index;
-	int right;
 	int taken;
 	int baseline;
 	int pressed;
@@ -264,11 +268,21 @@ kl_dialog(
 	if (!focused || focus_id != id)
 		kl_ui_set_focus(ui, id, CARDS_DIALOG_SELF);
 
-	/* The card's size: the title, up to three lines of body, and the buttons. */
+	/* The card widens to hold the buttons in one row, as far as the area allows; else they take more rows. */
+	(void)cards_dialog_place(style, labels, count - 1, INT_MAX, &button.width, &end);
 	card.width = CARDS_DIALOG_WIDTH;
+	if (card.width < end + 2 * CARDS_DIALOG_PAD - 4)
+		card.width = end + 2 * CARDS_DIALOG_PAD - 4;
 	if (card.width > area->width - 32)
 		card.width = area->width - 32;
-	card.height = CARDS_DIALOG_PAD + 16 + CARDS_BODY_GAP + CARDS_DIALOG_LINES * CARDS_BODY_LINE + 24 + theme->control_height + 16;
+	room = card.width - 2 * CARDS_DIALOG_PAD + 4;
+	rows = cards_dialog_place(style, labels, count - 1, room, &button.width, &end) + 1;
+
+	/* The card's height: the title, the body's lines (at least three lines' room) and the buttons' rows. */
+	lines = cards_dialog_body(style, body, 0, 0, card.width - 2 * CARDS_DIALOG_PAD, 0);
+	if (lines < CARDS_DIALOG_MIN_LINES)
+		lines = CARDS_DIALOG_MIN_LINES;
+	card.height = CARDS_DIALOG_PAD + 16 + CARDS_BODY_GAP + lines * CARDS_BODY_LINE + 24 + rows * (theme->control_height + CARDS_DIALOG_GAP) - CARDS_DIALOG_GAP + 16;
 	card.x = area->x + (area->width - card.width) / 2;
 	card.y = area->y + (area->height - card.height) / 2;
 
@@ -280,35 +294,21 @@ kl_dialog(
 	/* The question, bold, and its explanation broken into lines. */
 	baseline = card.y + CARDS_DIALOG_PAD + 16;
 	(void)kl_text_draw_fit(style->text, style->canvas, card.x + CARDS_DIALOG_PAD, baseline, title, CARDS_TEXT_DIALOG, 1, card.width - 2 * CARDS_DIALOG_PAD, theme->text);
-	done = 0;
-	for (lines = 0; body != NULL && body[done] != '\0' && lines < CARDS_DIALOG_LINES; lines++) {
-		length = kl_text_break(style->text, body + done, CARDS_TEXT_BODY, 0, card.width - 2 * CARDS_DIALOG_PAD);
-		if (length == 0U)
-			break;
-		baseline += CARDS_BODY_LINE;
-		if (lines == 0)
-			baseline += CARDS_BODY_GAP;
-		(void)kl_text_draw(style->text, style->canvas, card.x + CARDS_DIALOG_PAD, baseline, body + done, length, CARDS_TEXT_BODY, 0, theme->text_secondary);
-		done += length;
-		while (body[done] == ' ')
-			done++;
-	}
+	(void)cards_dialog_body(style, body, card.x + CARDS_DIALOG_PAD, baseline, card.width - 2 * CARDS_DIALOG_PAD, 1);
 
-	/* The buttons from the right: the main one first. */
+	/* The buttons from the right of the bottom row: the main one first. */
 	chosen = -1;
-	right = card.x + card.width - CARDS_DIALOG_PAD + 2;
 	for (index = 0; index < count; index++) {
-		button.width = kl_button_width(style, labels[index]);
+		rows = cards_dialog_place(style, labels, index, room, &button.width, &end);
 		button.height = theme->control_height;
-		button.x = right - button.width;
-		button.y = card.y + card.height - 16 - button.height;
+		button.x = card.x + card.width - CARDS_DIALOG_PAD + 2 - end;
+		button.y = card.y + card.height - 16 - button.height - rows * (button.height + CARDS_DIALOG_GAP);
 		flags = 0;
 		if (index == 0)
 			flags = KL_BUTTON_PRIMARY;
 		pressed = keiui_button(ui, style, id, (uint32_t)index, &button, labels[index], flags);
 		if (pressed)
 			chosen = index;
-		right = button.x - CARDS_DIALOG_GAP;
 	}
 
 	/* Enter (on none of the buttons) chooses the main button, Esc the last. */
@@ -389,6 +389,89 @@ kl_progress(
 	kl_canvas_clip_push(style->canvas, rect);
 	kl_canvas_round(style->canvas, start, (float)rect->y, span, (float)rect->height, radius, style->theme->accent);
 	kl_canvas_clip_pop(style->canvas);
+}
+
+/*
+ * Walks the dialog's body: each newline ends a line, and a long paragraph
+ * is broken to width.  Draws it under the title's baseline when draw is 1;
+ * returns the number of lines.
+ */
+static int
+cards_dialog_body(
+	const struct kl_style *style,
+	const char *body,
+	int x,
+	int baseline,
+	int width,
+	int draw)
+{
+	char paragraph[256];
+	size_t done;
+	size_t length;
+	int lines;
+
+	done = 0;
+	baseline += CARDS_BODY_GAP;
+	for (lines = 0; body != NULL && body[done] != '\0' && lines < CARDS_DIALOG_LINES; lines++) {
+		/* The paragraph's rest (only its start, which holds more than a line). */
+		length = strcspn(body + done, "\n");
+		if (length >= sizeof(paragraph))
+			length = sizeof(paragraph) - 1U;
+		memcpy(paragraph, body + done, length);
+		paragraph[length] = '\0';
+
+		/* The part of it that fits this line; an empty paragraph leaves the line blank. */
+		if (length != 0U)
+			length = kl_text_break(style->text, paragraph, CARDS_TEXT_BODY, 0, width);
+		baseline += CARDS_BODY_LINE;
+		if (draw && length != 0U)
+			(void)kl_text_draw(style->text, style->canvas, x, baseline, body + done, length, CARDS_TEXT_BODY, 0, style->theme->text_secondary);
+
+		/* Past the spaces and the newline that ended the line. */
+		done += length;
+		while (body[done] == ' ')
+			done++;
+		if (body[done] == '\n')
+			done++;
+	}
+
+	/* Reports the lines. */
+	return lines;
+}
+
+/*
+ * Places the dialog's button index after the ones before it, a new row
+ * starting when one does not fit in room: *width is its width, *end the
+ * row's width up to its left edge.  Returns its row (0 is the bottom one).
+ */
+static int
+cards_dialog_place(
+	const struct kl_style *style,
+	const char *const *labels,
+	int index,
+	int room,
+	int *width,
+	int *end)
+{
+	int row;
+	int i;
+
+	row = 0;
+	*width = 0;
+	*end = 0;
+	for (i = 0; i <= index; i++) {
+		*width = kl_button_width(style, labels[i]);
+		if (*end > 0 && *end + CARDS_DIALOG_GAP + *width > room) {
+			row++;
+			*end = 0;
+		}
+		if (*end > 0)
+			*end += CARDS_DIALOG_GAP;
+		*end += *width;
+	}
+
+	/* Reports the row. */
+	return row;
 }
 
 /* Tells whether a dialog takes a key: Enter and Esc. */

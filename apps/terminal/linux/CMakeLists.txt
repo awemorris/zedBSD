@@ -257,6 +257,8 @@ set(MIKUTERM_SHARE
 	"fonts/keiland-tibetan.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-serif-tibetan/NotoSerifTibetan-Regular.ttf"
 	"licenses/README.txt=${MIKUTERM_WIN32_DIR}/files/licenses-README.txt"
 	"licenses/zedBSD-LICENSE.txt=${MIKUTERM_ROOT}/LICENSE"
+	"licenses/bcrypt_pbkdf-LICENSE.txt=${MIKUTERM_ROOT}/userland/base/ssh/bcrypt_pbkdf-LICENSE"
+	"licenses/BearSSL-LICENSE.txt=${MIKUTERM_ROOT}/userland/base/libcrypto/BearSSL-LICENSE"
 	"licenses/Mahora-LICENSE.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/mahora/LICENSE.txt"
 	"licenses/JetBrainsMono-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/jetbrains-mono/LICENSE.txt"
 	"licenses/DroidSansFallback-LICENSE.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/droid-sans-fallback/LICENSE.txt"
@@ -281,6 +283,12 @@ set(MIKUTERM_SHARE
 list(APPEND MIKUTERM_SHARE
 	"fonts/keiland-emoji.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-color-emoji/NotoColorEmoji-2.047.ttf"
 	"fonts/unifont.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/unifont/unifont_jp-15.0.06.ttf")
+
+# On arm64 clang compiles the H.264 decoder's NEON code with its <arm_neon.h>, whose permission notice goes with it
+# (gcc's header asks for none).
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$" AND CMAKE_C_COMPILER_ID MATCHES "Clang")
+	list(APPEND MIKUTERM_SHARE "licenses/arm_neon-LICENSE.txt=${MIKUTERM_ROOT}/userland/desktop/libmedia/arm_neon-LICENSE")
+endif()
 
 # The data beside the program in the build directory (share/mikuterm), and installed the same way.
 set(MIKUTERM_DATA ${CMAKE_CURRENT_BINARY_DIR}/share/mikuterm)

@@ -182,7 +182,9 @@ struct keiui_win32_post {
  * is in the dark appearance, whether OLE was started on its thread
  * (for a drag, drag.c), and the primary selection: Windows has none, so
  * it is the application's own, the text its windows last selected (NULL
- * before any; clipboard.c), shared by its windows on its thread.
+ * before any; clipboard.c), shared by its windows on its thread; and the
+ * operations of the security keys not destroyed yet, and how many
+ * (security-key.c).
  */
 struct kl_app {
 	char *application;
@@ -202,6 +204,8 @@ struct kl_app {
 	int ole;
 	char *primary;
 	size_t primary_length;
+	struct kl_security_key *security_keys;
+	unsigned security_key_count;
 };
 
 /* What a paste is at (kl_window_paste_start, clipboard.c). */
@@ -269,8 +273,10 @@ struct keiui_win32_paste {
  * tab into sight), and the wheel's turn over the strip not yet a whole
  * notch (frame.c, keiui_win32_tab_wheel); the key
  * whose press went to the menu's shortcut or to the tabs or was a dead
- * key, so that its release is not given either (0 for none); and the
- * frame's style and placement before full screen.
+ * key, so that its release is not given either (0 for none); the frame's
+ * style and placement before full screen; and when the user last pressed a
+ * key or a button on it, on GetTickCount64's clock (0: not yet;
+ * security-key.c).
  */
 struct kl_window {
 	struct kl_app *app;
@@ -362,6 +368,7 @@ struct kl_window {
 	WINDOWPLACEMENT restore_place;
 	struct keiui_win32_paste pastes[KEIUI_WIN32_PASTES];
 	int32_t paste_number;
+	uint64_t input_ms;
 };
 
 /* app.c */
@@ -429,5 +436,11 @@ size_t keiui_win32_clipboard_get(struct kl_window *window, char *text, size_t si
 void keiui_win32_pastes_step(struct kl_app *app);
 DWORD keiui_win32_pastes_wait(const struct kl_app *app, DWORD wait);
 void keiui_win32_pastes_close(struct kl_window *window);
+
+/* security-key.c */
+void keiui_win32_keys_input(struct kl_window *window, UINT message, LPARAM lparam);
+void keiui_win32_keys_step(struct kl_app *app);
+void keiui_win32_keys_window_close(struct kl_window *window);
+void keiui_win32_keys_close(struct kl_app *app);
 
 #endif

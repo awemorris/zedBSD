@@ -6,8 +6,8 @@
 include $(dir $(lastword $(MAKEFILE_LIST)))sources.mk
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 
-# libz: zedBSD's own zlib interface for the base programs (plan/ws035/ws.md D1 to D6); no zlib code.
-# It decompresses (ws071-p010) and compresses (deflate.c, ws175-p006).
+# libz: zedBSD's own zlib interface for the base programs.
+# It decompresses (inflate.c) and compresses (deflate.c).
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 
 LIBZ_IMAGE_DATA := $(if $(TOPLEVEL_BUILD),/lib/libz.so=$(BUILD)/dynamic/libz.so)

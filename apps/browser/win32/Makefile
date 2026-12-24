@@ -61,7 +61,15 @@ WIN32_COMPAT_CFLAGS := $(WIN32_COMMON_CFLAGS)
 WIN32_VULKAN_LDFLAGS := -L$(MIKUSCAPE_WIN32_OBJ) -lvulkan-1
 WIN32_SYSTEM_LDFLAGS := -lws2_32 -liphlpapi -lbcrypt -lcrypt32 -ldwmapi -lshcore -limm32 -lshell32 -lole32 -luuid \
 	-lgdi32 -luser32 -ladvapi32
-WIN32_PROGRAM_LDFLAGS := -static $(WIN32_VULKAN_LDFLAGS) $(WIN32_SYSTEM_LDFLAGS)
+# The stack a program reserves for its main thread (and for each thread started without a size of its own), in
+# bytes: as much as the engine's script threads have, which its bounds on recursion count on.  The linker's own
+# default is 1 MiB.
+WIN32_STACK_RESERVE := 8388608
+ifeq ($(WIN32_ARCH),i386)
+WIN32_STACK_RESERVE := 2097152
+endif
+WIN32_STACK_LDFLAGS := -Wl,--stack,$(WIN32_STACK_RESERVE)
+WIN32_PROGRAM_LDFLAGS := -static $(WIN32_STACK_LDFLAGS) $(WIN32_VULKAN_LDFLAGS) $(WIN32_SYSTEM_LDFLAGS)
 
 # The operating-system layers: the Windows files and the files every system shares.
 MIKUSCAPE_WIN32_LAYER_SOURCES := \
@@ -118,6 +126,7 @@ LIBKEILAND_WIN32_COMMON_SOURCES := \
 	userland/desktop/settings-keys/settings-keys.c \
 	userland/desktop/libkeiland/translate-follow.c \
 	userland/desktop/libkeiland/system/system-monitor-rate.c \
+	userland/desktop/libkeiland/security-key/security-key-rules.c \
 	userland/desktop/libkeiland/ui/canvas.c \
 	userland/desktop/libkeiland/ui/drop-look.c \
 	userland/desktop/libkeiland/ui/icons.c \
@@ -144,6 +153,7 @@ LIBKEILAND_WIN32_COMMON_SOURCES := \
 	userland/desktop/libkeiland/ui/picker-view.c \
 	userland/desktop/picture/color-glyph.c
 
+# The last file is the client data's parser, the same as the compositor's.
 LIBKEILAND_WIN32_OWN_SOURCES := \
 	apps/libkeiland/win32/app.c \
 	apps/libkeiland/win32/window.c \
@@ -161,7 +171,10 @@ LIBKEILAND_WIN32_OWN_SOURCES := \
 	apps/libkeiland/win32/audio-pump.c \
 	apps/libkeiland/win32/audio-wasapi.c \
 	apps/libkeiland/win32/audio-clock.c \
-	apps/libkeiland/win32/audio-math.c
+	apps/libkeiland/win32/audio-math.c \
+	apps/libkeiland/win32/security-key.c \
+	apps/libkeiland/win32/security-key-call.c \
+	userland/desktop/wayland/key-client-data.c
 
 LIBKEILAND_WIN32_CRT_SOURCES := userland/desktop/libkeiland/ui/text.c
 LIBKEILAND_WIN32_STUB_SOURCES := apps/libkeiland/win32/unsupported.c
@@ -228,6 +241,8 @@ CA_CERTIFICATES_FILE := $(MIKUSCAPE_WIN32_SOURCES)/$(CA_CERTIFICATES_ARCHIVE)
 
 WIN32_TOOLCHAIN_ROOT := $(abspath $(dir $(shell command -v $(WIN32_CC) 2>/dev/null || echo $(WIN32_CC)))..)
 WIN32_MINGW_LICENSES := $(WIN32_TOOLCHAIN_ROOT)/$(WIN32_TRIPLE)/share/mingw32
+# The arm64 build (llvm-mingw's clang) compiles the H.264 decoder's NEON code with its <arm_neon.h>, whose permission
+# notice goes with it.
 MIKUSCAPE_LICENSES = \
 	README.txt=apps/browser/win32/resources/licenses-README.txt \
 	zedBSD-LICENSE.txt=LICENSE \
@@ -253,6 +268,9 @@ MIKUSCAPE_LICENSES = \
 	ca-certificates-MPL-2.0.txt=userland/base/ca-certificates/MPL-2.0.txt \
 	Public-Suffix-List-MPL-2.0.txt=userland/base/licenses/browser/Public-Suffix-List-MPL-2.0 \
 	RFC7932-BSD-2-Clause.txt=userland/desktop/libbrotli/RFC7932-BSD-2-Clause \
+	brotli-MIT.txt=userland/desktop/libbrotli/brotli-MIT \
+	BearSSL-LICENSE.txt=userland/base/libcrypto/BearSSL-LICENSE \
+	$(if $(filter aarch64,$(WIN32_ARCH)),arm_neon-LICENSE.txt=userland/desktop/libmedia/arm_neon-LICENSE) \
 	libjpeg-README.ijg.txt=userland/desktop/libjpeg/README.ijg \
 	libjpeg-LICENSE.md.txt=userland/desktop/libjpeg/LICENSE.md \
 	libwebp-COPYING.txt=userland/desktop/libwebp/libwebp-COPYING \
@@ -470,7 +488,7 @@ $(MIKUSCAPE_ZIP): dist apps/browser/win32/tools/make-zip.py
 # core's Windows layer starts no thread) and no Vulkan.
 $(SCRIPT_CORE_PROGRAM): $(SCRIPT_CORE_OBJECTS) $(LIBBROWSER_SCRIPT_ARCHIVE)
 	@mkdir -p $(dir $@)
-	$(WIN32_CC) -mconsole -o $@.new $(SCRIPT_CORE_OBJECTS) $(LIBBROWSER_SCRIPT_ARCHIVE) -static $(WIN32_SYSTEM_LDFLAGS)
+	$(WIN32_CC) -mconsole -o $@.new $(SCRIPT_CORE_OBJECTS) $(LIBBROWSER_SCRIPT_ARCHIVE) -static $(WIN32_STACK_LDFLAGS) $(WIN32_SYSTEM_LDFLAGS)
 	mv -f $@.new $@
 
 # A tarball, fetched once and checked against its SHA-256.

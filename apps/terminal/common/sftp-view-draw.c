@@ -25,6 +25,7 @@ static void draw_top_bar(struct sftp_view *view, const struct kl_style *style, i
 static void draw_status_banner(struct sftp_view *view, const struct kl_style *style, int width, int y, int h);
 static void draw_tree_pane(struct sftp_view *view, const struct kl_style *style, const struct kl_rect *rect, uint64_t now_us);
 static void draw_file_pane(struct sftp_view *view, const struct kl_style *style, const struct kl_rect *rect, uint64_t now_us);
+static void draw_list_row(struct sftp_view *view, const struct kl_style *style, uint32_t id, const struct kl_rect *rect, struct kl_list *list, size_t index, struct kl_rect *row, kl_color *ink);
 static void draw_transfer_area(struct sftp_view *view, const struct kl_style *style, int width, int bottom_y, uint64_t now_us);
 static void draw_modal_dialog(struct sftp_view *view, const struct kl_style *style, int width, int height);
 static void draw_context_menu(struct sftp_view *view, const struct kl_style *style);
@@ -102,6 +103,17 @@ sftp_view_draw_frame(
 		style.text = NULL;
 	style.theme = theme;
 	style.glass = 0;
+
+	/*
+	 * This frame shows every change so far.  What changes while it is drawn
+	 * (a click it carries out, the worker's news) marks the view again and
+	 * is shown by the next frame.
+	 */
+	kl_mutex_lock(&view->lock);
+
+	view->dirty = 0;
+
+	kl_mutex_unlock(&view->lock);
 
 	/* Begins the immediate-mode UI frame. */
 	now_us = kl_clock_us();
@@ -212,13 +224,14 @@ sftp_view_draw_frame(
 	if (view->ui != NULL)
 		moving = kl_ui_end(view->ui, now_us);
 
-	/* Updates the dirty flag under the view lock. */
-	kl_mutex_lock(&view->lock);
-	if (moving)
+	/* Asks for the next frame while something moves by itself. */
+	if (moving) {
+		kl_mutex_lock(&view->lock);
+
 		view->dirty = 1;
-	else
-		view->dirty = 0;
-	kl_mutex_unlock(&view->lock);
+
+		kl_mutex_unlock(&view->lock);
+	}
 
 	/* Succeeded: frame rendered into pixels. */
 	return 0;
@@ -569,7 +582,7 @@ draw_tree_pane(
 	kl_canvas_clip_push(style->canvas, rect);
 	for (i = first; i < last && i < view->tree_flat_count; i++) {
 		node = view->tree_flat[i];
-		(void)kl_list_row(view->ui, style, SFTP_UI_TREE_LIST, rect, &view->tree_list, i, &row, &ink);
+		draw_list_row(view, style, SFTP_UI_TREE_LIST, rect, &view->tree_list, i, &row, &ink);
 		state_bits = 0U;
 		cmp_cur = strcmp(node->path, view->current_path);
 		if (cmp_cur == 0)
@@ -705,7 +718,7 @@ draw_file_pane(
 	kl_canvas_clip_push(style->canvas, rect);
 	for (i = first; i < last && i < view->row_count; i++) {
 		r = &view->rows[i];
-		(void)kl_list_row(view->ui, style, SFTP_UI_FILE_LIST, rect, &view->file_list, i, &row, &ink);
+		draw_list_row(view, style, SFTP_UI_FILE_LIST, rect, &view->file_list, i, &row, &ink);
 		state_bits = 0U;
 		if (r->selected)
 			state_bits |= KL_ITEM_SELECTED | KL_ITEM_FOCUSED;
@@ -756,6 +769,35 @@ draw_file_pane(
 	/* Restores clipping and finishes the file list widget. */
 	kl_canvas_clip_pop(style->canvas);
 	kl_list_end(view->ui, style, rect, &view->file_list);
+}
+
+/*
+ * Takes a row of one of the view's lists without the list's own selection
+ * under it: the view draws what it has selected itself.  The list keeps its
+ * selection for the keys and the scroll.
+ */
+static void
+draw_list_row(
+	struct sftp_view *view,
+	const struct kl_style *style,
+	uint32_t id,
+	const struct kl_rect *rect,
+	struct kl_list *list,
+	size_t index,
+	struct kl_rect *row,
+	kl_color *ink)
+{
+	long selected;
+
+	selected = list->selected;
+	list->selected = -1;
+	(void)kl_list_row(view->ui, style, id, rect, list, index, row, ink);
+
+	/* A click chose this row: the next frame draws it without the list's ground. */
+	if (list->selected < 0)
+		list->selected = selected;
+	else
+		view->dirty = 1;
 }
 
 /* Draws the bottom transfer bar and optional expanded transfer queue. */
@@ -979,7 +1021,7 @@ draw_transfer_area(
 		kl_canvas_clip_push(style->canvas, &panel);
 		for (i = first; i < last && i < view->transfer_count; i++) {
 			t = &view->transfers[i];
-			(void)kl_list_row(view->ui, style, SFTP_UI_TRANSFER_LIST, &panel, &view->transfer_list, i, &row, &ink);
+			draw_list_row(view, style, SFTP_UI_TRANSFER_LIST, &panel, &view->transfer_list, i, &row, &ink);
 			kl_list_item(style, &row, 0U, &ink, &faint);
 			base = strrchr(t->remote_path, '/');
 			if (base != NULL)
