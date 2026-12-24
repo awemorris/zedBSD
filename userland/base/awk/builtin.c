@@ -17,10 +17,12 @@
 #include "userland/base/awk/awk.h"
 #include "userland/base/common/multibyte.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <wchar.h>
 
 /* The number of compiled regexes kept for strings. */
 #define REGEX_CACHE_SIZE	32
@@ -61,6 +63,7 @@ static void builtin_math(struct node *call, struct value *value);
 static void builtin_random(struct node *call, struct value *value);
 static void builtin_case(struct node *call, int upper, struct value *value);
 static void format_one(struct buffer *buffer, const char *specification, size_t specification_length, char conversion, const struct value *argument);
+static size_t encode_character(double number, char *encoded);
 static void format_text(struct buffer *buffer, const char *flags, size_t flags_length, long width, long precision, const char *text, size_t length);
 static void append_formatted(struct buffer *buffer, const char *format, double number, int kind);
 static const struct value *next_argument(struct value *arguments, size_t count, size_t *used);
@@ -1094,13 +1097,14 @@ format_one(
 	const char *flags_end;
 	char *width_end;
 	char digits[32];
+	char encoded[MB_LEN_MAX];
 	double number;
 	double whole;
 	size_t flags_length;
 	size_t first_length;
+	size_t encoded_length;
 	long width;
 	long precision;
-	char character;
 	int numeric;
 	int flag;
 	int written;
@@ -1130,16 +1134,14 @@ format_one(
 			numeric = 1;
 		if (numeric) {
 			number = value_number(argument);
-			character = (char)(unsigned char)(long long)number;
-			format_text(buffer, specification + 1, flags_length, width, -1, &character, 1);
+			encoded_length = encode_character(number, encoded);
+			format_text(buffer, specification + 1, flags_length, width, -1, encoded, encoded_length);
 			return;
 		}
 
 		/* A string: its first character. */
 		value_string(argument, 0, &string);
-		first_length = 0;
-		if (string.length > 0)
-			first_length = 1;
+		first_length = text_offset(string.text, string.length, 1);
 		format_text(buffer, specification + 1, flags_length, width, -1, string.text, first_length);
 		value_free(&string);
 		return;
@@ -1198,7 +1200,42 @@ format_one(
 	free(format.data);
 }
 
-/* Appends text padded to a width, cut to a precision (-1 for none). */
+/*
+ * Writes the character of a code in the encoding of the locale, or the low
+ * byte of the code when there is none; returns the number of bytes.  encoded
+ * has room for MB_LEN_MAX bytes.
+ */
+static size_t
+encode_character(
+	double number,
+	char *encoded)
+{
+	mbstate_t state;
+	long long code;
+	size_t written;
+
+	/* The code as a whole number. */
+	code = (long long)number;
+
+	/* A character of several bytes; a code past Unicode has none. */
+	if (awk.multibyte &&
+	    code >= 0 &&
+	    code <= 0x10ffff) {
+		memset(&state, 0, sizeof(state));
+		written = wcrtomb(encoded, (wchar_t)code, &state);
+		if (written != (size_t)-1)
+			return written;
+	}
+
+	/* Succeeded: the low byte of the code. */
+	encoded[0] = (char)(unsigned char)code;
+	return 1;
+}
+
+/*
+ * Appends text padded to a width, cut to a precision (-1 for none), both
+ * counted in characters of the locale.
+ */
 static void
 format_text(
 	struct buffer *buffer,
@@ -1209,13 +1246,14 @@ format_text(
 	const char *text,
 	size_t length)
 {
+	size_t characters;
 	size_t padding;
 	size_t index;
 	int left;
 
-	/* The precision cuts the text. */
+	/* The precision cuts the text after that many characters. */
 	if (precision >= 0 && (size_t)precision < length)
-		length = (size_t)precision;
+		length = text_offset(text, length, (size_t)precision);
 
 	/* - puts the padding after the text. */
 	left = 0;
@@ -1224,10 +1262,15 @@ format_text(
 			left = 1;
 	}
 
-	/* The padding before, the text, the padding after. */
+	/* How much the width leaves to pad beside the text's characters. */
 	padding = 0;
-	if (width > 0 && (size_t)width > length)
-		padding = (size_t)width - length;
+	if (width > 0) {
+		characters = text_count(text, length);
+		if ((size_t)width > characters)
+			padding = (size_t)width - characters;
+	}
+
+	/* The padding before, the text, the padding after. */
 	if (!left) {
 		for (index = 0; index < padding; index++)
 			buffer_append_byte(buffer, ' ');
