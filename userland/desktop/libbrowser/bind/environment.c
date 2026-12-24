@@ -8840,8 +8840,9 @@ environment_layout_collect(
 			return status;
 	}
 
-	/* The older observers are served first. */
-	qsort(window->layout_serving.items, window->layout_serving.count, sizeof(struct vm_cell *), environment_layout_compare);
+	/* The older observers are served first (a list that never had one has no storage to sort). */
+	if (window->layout_serving.count > 1U)
+		qsort(window->layout_serving.items, window->layout_serving.count, sizeof(struct vm_cell *), environment_layout_compare);
 
 	/* Succeeded: the observers to serve. */
 	return 0;
