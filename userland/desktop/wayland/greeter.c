@@ -200,10 +200,13 @@
 
 /*
  * The line under the field: room for a power failure's two texts, the lines
- * it is drawn on at most, and their step (pixels).
+ * it is drawn on at most, and their step (pixels).  Where the card with them
+ * would pass the output's foot or lie over the power buttons, the message is
+ * drawn on GREETER_MESSAGE_COVERED lines, each cut in its middle.
  */
 #define GREETER_MESSAGE_BYTES	384U
 #define GREETER_MESSAGE_LINES	4U
+#define GREETER_MESSAGE_COVERED	2U
 #define GREETER_MESSAGE_STEP	20
 
 /* The dots of the power screen's spinner, and the time one turn takes. */
@@ -298,8 +301,9 @@ struct greeter_lines {
  * (x, y, width, height), laid out again on every frame and press; on the
  * lock screen the styles offered side by side in the link's line, with
  * their KL_BACKEND_STYLE_* and how many (none while only the password is);
- * the keypad's keys while the field takes a PIN (none otherwise), and the
- * message line's baseline.  The avatar has no size where it is not shown.
+ * the keypad's keys while the field takes a PIN (none otherwise), the
+ * message line's baseline and the most lines the message is drawn on.  The
+ * avatar has no size where it is not shown.
  * column is the left edge and width of the column the avatar, the rows, the
  * field and what is under it stand in: the card's inside, or its left part
  * where the keypad is beside the field.
@@ -318,6 +322,7 @@ struct greeter_layout {
 	struct kwl_keypad_key keys[KWL_KEYPAD_KEYS];
 	size_t key_count;
 	int32_t message;
+	unsigned message_most;
 	int32_t restart[4];
 	int32_t poweroff[4];
 };
@@ -429,11 +434,12 @@ static int64_t greeter_lock_at;
 static unsigned greeter_lock_card;
 static struct kwl_lock_swipe greeter_swipe;
 
-static void greeter_message_break(struct kwl_server *server, struct greeter_lines *lines, int32_t limit);
+static void greeter_message_break(struct kwl_server *server, struct greeter_lines *lines, int32_t limit, unsigned most);
 static void greeter_read_users(void);
 static void greeter_add_user(const char *name, const char *gecos);
 static void greeter_layout(struct kwl_server *server, struct greeter_layout *layout);
 static int32_t greeter_card_top(int32_t height, int32_t base_height, int32_t card_height, int32_t buttons_top, int standing);
+static int greeter_card_covers(struct kwl_server *server, const struct greeter_layout *layout, int32_t top, int32_t card_height);
 static enum greeter_hit greeter_hit(struct kwl_server *server, const struct greeter_layout *layout, unsigned *user);
 static int32_t greeter_card_width(struct kwl_server *server);
 static int32_t greeter_button_width(struct kwl_server *server);
@@ -1361,13 +1367,8 @@ greeter_layout(
 	standing = low;
 	top = greeter_card_top(height, base_height, card_height, layout->poweroff[1], standing);
 
-	/* Crowded: the card would pass the output's foot, or lie over the power buttons (a lock screen has none). */
-	crowded = 0;
-	if (top + card_height > height) {
-		crowded = 1;
-	} else if (!server->locked && layout->card[0] + layout->card[2] > layout->restart[0] && top + card_height > layout->restart[1]) {
-		crowded = 1;
-	}
+	/* Crowded: the card would pass the output's foot, or lie over the power buttons. */
+	crowded = greeter_card_covers(server, layout, top, card_height);
 
 	/* A crowded card stands on the buttons: with the keypad beside the field where there is width, else without what a low one leaves out. */
 	beside = 0;
@@ -1421,9 +1422,19 @@ greeter_layout(
 
 	/* The message's lines past its first (a power failure's): the card grows downwards for them too. */
 	message_height = 0;
-	greeter_message_break(server, &lines, layout->column[1] + 16);
+	layout->message_most = GREETER_MESSAGE_LINES;
+	greeter_message_break(server, &lines, layout->column[1] + 16, layout->message_most);
 	if (lines.count > 1U)
 		message_height = (int32_t)(lines.count - 1U) * GREETER_MESSAGE_STEP;
+
+	/* A card those lines would take past the output's foot or over the power buttons shows the message on fewer. */
+	top = greeter_card_top(height, base_height, card_height + message_height, layout->poweroff[1], standing);
+	if (lines.count > GREETER_MESSAGE_COVERED &&
+	    greeter_card_covers(server, layout, top, card_height + message_height)) {
+		layout->message_most = GREETER_MESSAGE_COVERED;
+		greeter_message_break(server, &lines, layout->column[1] + 16, layout->message_most);
+		message_height = (int32_t)(lines.count - 1U) * GREETER_MESSAGE_STEP;
+	}
 
 	/* The card, as tall as its lines. */
 	card_height += message_height;
@@ -1518,6 +1529,33 @@ greeter_card_top(
 
 	/* Succeeded: the card's top. */
 	return top;
+}
+
+/*
+ * Says whether a card card_height tall with its top at top would pass the
+ * output's foot, or lie over the power buttons (a lock screen has none).
+ */
+static int
+greeter_card_covers(
+	struct kwl_server *server,
+	const struct greeter_layout *layout,
+	int32_t top,
+	int32_t card_height)
+{
+	/* Past the output's foot. */
+	if (top + card_height > (int32_t)server->height)
+		return 1;
+
+	/* A lock screen has no buttons to lie over. */
+	if (server->locked)
+		return 0;
+
+	/* Over Restart, the left one of the buttons. */
+	if (layout->card[0] + layout->card[2] > layout->restart[0] && top + card_height > layout->restart[1])
+		return 1;
+
+	/* Clear of both. */
+	return 0;
 }
 
 /* Gives the card's width: the usual one, or as much as a narrow output has room for. */
@@ -1772,7 +1810,7 @@ greeter_draw_card(
 		greeter_draw_centered(server, command, SIZE_TITLE, middle, baseline, kl_tr("Checking..."), limit, faint);
 	} else {
 		/* The message, on its lines. */
-		greeter_message_break(server, &lines, limit);
+		greeter_message_break(server, &lines, limit, layout->message_most);
 		for (index = 0U; index < lines.count; index++) {
 			memcpy(line, greeter_message + lines.start[index], lines.length[index]);
 			line[lines.length[index]] = '\0';
@@ -2476,7 +2514,8 @@ static void
 greeter_message_break(
 	struct kwl_server *server,
 	struct greeter_lines *lines,
-	int32_t limit)
+	int32_t limit,
+	unsigned most)
 {
 	char happened[GREETER_MESSAGE_BYTES];
 	const char *split;
@@ -2498,14 +2537,14 @@ greeter_message_break(
 		return;
 	}
 
-	/* The first text, on two lines at the most. */
+	/* The first text, on half of the lines at the most. */
 	(void)snprintf(happened, sizeof(happened), "%.*s", (int)(split - greeter_message), greeter_message);
-	lines->count = kwl_text_wrap(server, SIZE_TITLE, happened, limit, 2U, lines->start, lines->length);
+	lines->count = kwl_text_wrap(server, SIZE_TITLE, happened, limit, most / 2U, lines->start, lines->length);
 
 	/* The second wrapped below it, in the lines left. */
 	first = lines->count;
 	rest = (size_t)(split - greeter_message) + 1U;
-	lines->count += kwl_text_wrap(server, SIZE_TITLE, greeter_message + rest, limit, GREETER_MESSAGE_LINES - first,
+	lines->count += kwl_text_wrap(server, SIZE_TITLE, greeter_message + rest, limit, most - first,
 	    &lines->start[first], &lines->length[first]);
 
 	/* Its lines' places in the whole message. */
