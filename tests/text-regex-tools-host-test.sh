@@ -10,7 +10,8 @@
 # (tests/text-regex-tools-host-shim.c).  They run under AddressSanitizer and
 # UndefinedBehaviorSanitizer; SANITIZE=0 builds without them.  REGEX_SOURCES
 # names other regcomp and regexec sources (paths from the top of the tree) to
-# test with.  Each differing case is printed; the last line is
+# test with, and AWK_DIR another directory with awk's .c files.  The case of an
+# end typed at a terminal needs /usr/bin/python3.  Each differing case is printed; the last line is
 # `text-regex-tools-host-test: PASS` or a failure.  Exits 2 if it cannot build.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
@@ -36,8 +37,13 @@ for source in $REGEX_SOURCES; do
 done
 
 $CC $SAN $INCLUDES -c "$ROOT/tests/text-regex-tools-host-shim.c" -o "$WORK/shim.o" || exit 2
+AWK_DIR=${AWK_DIR:-$ROOT/userland/base/awk}
 for program in sed awk grep ed; do
-	$CC -std=c11 $SAN $INCLUDES $RENAME "$ROOT"/userland/base/$program/*.c "$ROOT/userland/base/common/command.c" "$ROOT/userland/base/common/multibyte.c" $REGEX "$WORK/shim.o" -o "$BIN/$program" -lm || exit 2
+	sources=$ROOT/userland/base/$program
+	if [ "$program" = awk ]; then
+		sources=$AWK_DIR
+	fi
+	$CC -std=c11 $SAN $INCLUDES $RENAME "$sources"/*.c "$ROOT/userland/base/common/command.c" "$ROOT/userland/base/common/multibyte.c" $REGEX "$WORK/shim.o" -o "$BIN/$program" -lm || exit 2
 done
 $CC -std=c17 $SAN $INCLUDES $RENAME "$ROOT"/userland/base/pax/*.c "$ROOT/userland/base/common/multibyte.c" $REGEX "$WORK/shim.o" -o "$BIN/pax" || exit 2
 
@@ -53,6 +59,11 @@ check() {
 		bad=$((bad + 1))
 		echo "DIFF $1: want [$2] got [$3]"
 	fi
+}
+
+# hex: writes the bytes it reads in hexadecimal, so that any byte can be compared.
+hex() {
+	od -An -tx1 | tr -d ' \n'
 }
 
 # run PROGRAM ARG...: runs a built program, with a time limit.
@@ -176,12 +187,56 @@ check sed-empty-backref '?<>' "$(printf '\377b\n' | run sed 's/\(x*\)\1b/<>/' | 
 check sed-empty-backref-apart 'a?<>' "$(printf 'a\377b\n' | run sed 's/\(x*\)y*\1b/<>/' | LC_ALL=C tr '\377' '?')"
 check sed-empty-backref-latin1 'caf?<>' "$(printf 'caf\351b\n' | run sed 's/\(x*\)\1b/<>/' | LC_ALL=C tr '\351' '?')"
 
+# awk's positions and lengths are in characters of the locale.
+chars() {
+	run awk "BEGIN{$1}"
+}
+check awk-length-substr-index '4 いう 3' "$(chars 'print length("あいうx"), substr("あいうx",2,2), index("あいうx","う")')"
+check awk-match '3 3 1' "$(chars 'r = match("あいうx",/う/); print r, RSTART, RLENGTH')"
+check awk-match-none '0 0 -1' "$(chars 'r = match("あいう",/x/); print r, RSTART, RLENGTH')"
+check awk-substr-before-start 'あい あいう' "$(chars 'print substr("あいう",0,2), substr("あいう",-1)')"
+check awk-substr-mixed 'bい|あbい||あ' "$(chars 'print substr("aあbい",3,2) "|" substr("aあbい",2) "|" substr("aあ",3) "|" substr("aあbい",2,1)')"
+check awk-width-precision '[  あ][あ  ][あい]' "$(chars 'printf "[%3s][%-3s][%.2s]", "あ", "あ", "あいう"')"
+check awk-width-mixed '[aあ  ][あい]' "$(chars 'printf "[%-4s][%.4s]", "aあ", "あい"')"
+check awk-c '漢あéĀ' "$(chars 'printf "%c%c%c%c", "漢字", 12354, 233, 256')"
+check awk-c-width '[  あ][    あ]' "$(chars 'printf "[%3c][%5.1s]", "あ", "あい"')"
+check awk-c-codes "$(printf '\304\254\000\377' | hex)" "$(chars 'printf "%c%c%c", 300, 1114112, -1' | hex)"
+check awk-case 'ÉAß éaā' "$(chars 'print toupper("éaß"), tolower("ÉAĀ")')"
+check awk-case-shorter 'ASB 3' "$(chars 's = toupper("aſb"); print s, length(s)')"
+check awk-case-bad-byte "$(printf 'A\377\303\211\n' | hex)" "$(chars 'print toupper("a\377é")' | hex)"
+check awk-fs-empty '2 2 い い' "$(echo 'あい' | run awk 'BEGIN{FS=""} {print split("あい",a,""), NF, a[2], $2}')"
+check awk-match-groups '3 1 2 2 い' "$(chars 'match("xあいy",/(あ)(い)/,m); print m[2,"start"], m[2,"length"], m[0,"start"], m[0,"length"], m[2]')"
+check awk-bad-byte-count '3 3' "$(chars 's = "a\377い"; print length(s), index(s,"い")')"
+check awk-cut-short-count 3 "$(chars 'print length("a\343\201")')"
+check awk-index-inside 0 "$(chars 'print index("aあ","\201")')"
+check awk-index-empty 1 "$(chars 'print index("あ","")')"
+check awk-length-record '2 2 2' "$(echo 'あい' | run awk '{print length, length(), length($0)}')"
+
 # The C locale has one byte to a character.
 export LC_ALL=C
 check c-sed-dot XXXXX "$(echo '漢é' | run sed 's/./X/g')"
 check c-grep-w '漢a' "$(echo '漢a' | run grep -w a)"
 check c-grep-w-after 'a漢' "$(echo 'a漢' | run grep -w a)"
 check c-sed-bad-byte 'caf? X b' "$(run sed 's/foo/X/' l1 | tr '\351' '?')"
+
+# awk counts bytes there.
+check c-awk-length-substr-index "$(printf '10 \201\202 7\n' | hex)" "$(chars 'print length("あいうx"), substr("あいうx",2,2), index("あいうx","う")' | hex)"
+check c-awk-match '7 7 3' "$(chars 'r = match("あいうx",/う/); print r, RSTART, RLENGTH')"
+check c-awk-substr-before-start "$(printf '\343\201 あいう\n' | hex)" "$(chars 'print substr("あいう",0,2), substr("あいう",-1)' | hex)"
+check c-awk-width-precision "$(printf '[あ][あ][\343\201]' | hex)" "$(chars 'printf "[%3s][%-3s][%.2s]", "あ", "あ", "あいう"' | hex)"
+check c-awk-c "$(printf '\346B\351\000' | hex)" "$(chars 'printf "%c%c%c%c", "漢字", 12354, 233, 256' | hex)"
+check c-awk-c-width "$(printf '[  \343][    \343]' | hex)" "$(chars 'printf "[%3c][%5.1s]", "あ", "あい"' | hex)"
+check c-awk-c-codes "$(printf ',\000\377' | hex)" "$(chars 'printf "%c%c%c", 300, 1114112, -1' | hex)"
+check c-awk-case "$(printf '\303\251A\303\237 \303\211a\304\200\n' | hex)" "$(chars 'print toupper("éaß"), tolower("ÉAĀ")' | hex)"
+check c-awk-fs-empty "$(printf '6 6 \201 \201\n' | hex)" "$(echo 'あい' | run awk 'BEGIN{FS=""} {print split("あい",a,""), NF, a[2], $2}' | hex)"
+check c-awk-match-groups '5 3 2 6 い' "$(chars 'match("xあいy",/(あ)(い)/,m); print m[2,"start"], m[2,"length"], m[0,"start"], m[0,"length"], m[2]')"
+check c-awk-bad-byte-count '5 3' "$(chars 's = "a\377い"; print length(s), index(s,"い")')"
+check c-awk-index-inside 3 "$(chars 'print index("aあ","\201")')"
+check c-awk-length-record '6 6 6' "$(echo 'あい' | run awk '{print length, length(), length($0)}')"
+
+# An end typed at a terminal is forgotten when awk closes its standard input.
+tty='BEGIN{while ((getline l < "-") > 0) print "1", l; close("-"); while ((getline l < "-") > 0) print "2", l}'
+check awk-tty-end '1 a|2 b|exit 0' "$(timeout 40 /usr/bin/python3 -I "$ROOT/tests/text-regex-tools-host-tty.py" "$BIN/awk" "$tty")"
 
 # A sanitizer report on any program's stderr is a failure too (see stderr.log).
 check sanitizer-reports 0 "$(grep -E -c 'runtime error|AddressSanitizer' "$WORK/stderr.log")"
