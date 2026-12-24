@@ -584,8 +584,8 @@ page_trace(
 	/* The autofocus candidates, and the documents of the kept layouts of frames. */
 	for (index = 0; index < PAGE_AUTOFOCUS_MAX; index++)
 		page_trace_slot(heap, (struct vm_cell **)&page->autofocus[index]);
-	for (index = 0; index < PAGE_CHILD_TREES; index++)
-		page_trace_slot(heap, (struct vm_cell **)&page->child_trees[index].document);
+	for (index = 0; index < page->child_trees.count; index++)
+		page_trace_slot(heap, (struct vm_cell **)&(*(struct page_child_tree **)wb_vector_at(&page->child_trees, index))->document);
 
 	/* The link and style elements whose load or error event waits: a script may have taken them out of the document since. */
 	events = page->link_events.items;
@@ -2648,6 +2648,7 @@ page_frame_why(
 	layout_unit scroll_y)
 {
 	const struct page_child_tree *kept;
+	const struct frame_laid *laid;
 	unsigned best;
 	unsigned bits;
 	size_t index;
@@ -2656,30 +2657,28 @@ page_frame_why(
 	if (!wb_watch_on())
 		return;
 
-	/* The layouts geometry kept of the document. */
+	/* The layouts the page's table keeps of the document. */
 	best = PAGE_FRAME_WHY_NONE;
-	for (index = 0; index < PAGE_CHILD_TREES; index++) {
-		kept = &page->child_trees[index];
+	for (index = 0; index < page->child_trees.count; index++) {
+		kept = *(const struct page_child_tree **)wb_vector_at(&page->child_trees, index);
 		if (!kept->on || kept->document != document)
 			continue;
+		laid = &kept->laid;
 		bits = 0U;
-		if (kept->generation != document->generation)
+		if (laid->generation != document->generation)
 			bits |= PAGE_FRAME_WHY_DOC;
-		if (kept->epoch != epoch)
+		if (laid->epoch != epoch || laid->visits != page->visits_generation)
 			bits |= PAGE_FRAME_WHY_ENGINE;
-		if (kept->width != width || kept->height != height)
+		if (laid->width != width || laid->height != height)
 			bits |= PAGE_FRAME_WHY_SIZE;
-		if (kept->scroll_x != scroll_x || kept->scroll_y != scroll_y)
+		if (laid->scroll_x != scroll_x || laid->scroll_y != scroll_y)
 			bits |= PAGE_FRAME_WHY_SCROLL;
-		if (kept->images != document->images_generation || kept->images_whole != page->images_whole_generation)
+		if (laid->images != document->images_generation || laid->images_whole != page->images_whole_generation)
 			bits |= PAGE_FRAME_WHY_IMAGES;
-		if (kept->fonts != page->fonts_generation)
+		if (laid->fonts != page->fonts_generation || laid->fonts_hidden != page->fonts_hidden_generation)
 			bits |= PAGE_FRAME_WHY_FONTS;
 		best = page_frame_why_better(bits, best);
 	}
-
-	/* And the ones of the painted frames. */
-	best = page_frame_laid_differs(page, document, epoch, width, height, scroll_x, scroll_y, best);
 
 	/* A kept one that differs in nothing is one this layout is not given: it counts as none. */
 	if (best == 0U)

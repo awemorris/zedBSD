@@ -544,19 +544,11 @@ struct page_base_mark {
 };
 
 /*
- * A layout geometry made of a frame's document (geometry.c), read again while nothing it was made from changed: the
- * document (a root while kept), its generation, the epoch of the engine it was styled with, the size and scroll it was
- * laid out at, its document's images and the page's fonts.  readers counts the readers of it on the stack: it is not let go of while
- * one reads it.  A frame's painting made of all the same takes it (page_child_tree_take), and a frame's painting's tree
- * made of all the same is read in its place (page_frame_laid_find).  The pictures its boxes show stay while it is kept
- * (page_child_tree_mark_images).  index is the index of its boxes (index_capacity
- * slots, as box_index), made when a reader first asks; used is the page's child_tree_clock when it was last read.
+ * What a layout of a frame's document was made of: the document's generation, the engine's epoch, the size and scroll,
+ * the document's images, the page's images the layout may show without a watch, the page's faces (and the ones hidden)
+ * and visited links.
  */
-struct page_child_tree {
-	struct dom_document *document;
-	struct layout_tree tree;
-	int on;
-	unsigned readers;
+struct frame_laid {
 	uint32_t generation;
 	uint64_t epoch;
 	int width;
@@ -566,12 +558,35 @@ struct page_child_tree {
 	uint32_t images;
 	uint32_t images_whole;
 	uint32_t fonts;
+	uint32_t fonts_hidden;
+	uint32_t visits;
+};
+
+/*
+ * A layout of a frame's document (geometry.c), read again while nothing it was made from changed (laid).  The page's
+ * table holds one a document (on: it has a tree), read by geometry, painted and hit; an entry of the frames the page
+ * painted holds the one it painted, and a reader on the stack the one it reads (refs counts them all).  readers counts
+ * those whose tree must not be made again in place.  A view transition's tree, or one of a document of another heap,
+ * is not in the table.  stamp is the dom_detach_serial at which all its nodes were last known to be alive, and
+ * readable says a hit test may read it (the document kept what was taken out of it since).  The pictures its boxes show
+ * stay while it is kept (page_child_tree_mark_images).  index is the index of its boxes (index_capacity slots, as
+ * box_index), made when a reader first asks; used is the page's child_tree_clock when it was last lent.
+ */
+struct page_child_tree {
+	unsigned refs;
+	unsigned readers;
+	int on;
+	struct dom_document *document;
+	struct layout_tree tree;
+	struct frame_laid laid;
+	int readable;
+	uint64_t stamp;
 	uint64_t used;
 	struct page_box_slot *index;
 	size_t index_capacity;
 };
 
-/* How many layouts of frames' documents a page keeps (a frame in a frame and its parent, and as many more). */
+/* How many layouts of frames' documents that no painted frame holds the page's table keeps (the ones lent last). */
 #define PAGE_CHILD_TREES	4
 
 /*
@@ -1166,12 +1181,11 @@ struct page {
 	double settle_base;
 	uint32_t layout_serial;
 	/*
-	 * The last layouts geometry made of frames' documents (geometry.c), one a document in each slot, read again while
-	 * nothing one was made from changed.  A frame inside a frame asks its parent's document's layout for its size at each
-	 * read of it, so the page keeps more than one; a new one goes in the place of an older one of its document, an empty
-	 * slot or the one read longest ago (child_tree_clock stamps the reads), of those no reader holds.
+	 * The layouts of frames' documents (geometry.c), one a document, read again while nothing one was made from
+	 * changed (struct page_child_tree *; child_tree_clock stamps the lends).  A frame inside a frame asks its parent's
+	 * document's layout for its size at each read of it, so the page keeps more than one.
 	 */
-	struct page_child_tree child_trees[PAGE_CHILD_TREES];
+	struct wb_vector child_trees;
 	uint64_t child_tree_clock;
 	/*
 	 * The layout geometry made with the content of the boxes with content-visibility hidden made too (geometry.c), to
@@ -1496,11 +1510,13 @@ int page_needs_layout_boxes(struct page *page);
 void page_child_tree_settle(struct page *page);
 void page_child_tree_release(struct page *page);
 void page_child_tree_mark_images(struct page *page, struct page_image_marks *marks);
-int page_child_tree_take(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, layout_unit scroll_x, layout_unit scroll_y, struct layout_tree *tree);
-struct paint_frame *page_frame_laid_find(struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
+int page_child_tree_make(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, layout_unit scroll_x, layout_unit scroll_y,
+    const struct layout_transition *transition, int apart, struct page_child_tree **made, int *built);
+struct page_child_tree *page_child_tree_find(const struct page *page, const struct dom_document *document);
+void page_child_tree_unref(struct page_child_tree *record);
+void page_frames_settle(struct page *page, struct dom_document *document);
 void page_frame_why(struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
 unsigned page_frame_why_better(unsigned bits, unsigned best);
-unsigned page_frame_laid_differs(struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y, unsigned best);
 void page_child_verify(struct page *page, struct dom_document *document, struct css_engine *engine, struct layout_tree *tree, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
 
 /* The user's input and the focus (input.c). */
