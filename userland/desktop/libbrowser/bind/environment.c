@@ -271,7 +271,7 @@ struct environment_layout_observer {
 	uint64_t sequence;
 	int type;
 	int listed;
-	struct bind_window *window;	/* the window that lists it (NULL while none does) */
+	struct bind_window *window;	/* the window that lists it, which counts its targets (NULL while none does) */
 	struct wb_vector previous;
 	struct wb_vector observations;
 	vm_value root;
@@ -1035,6 +1035,7 @@ bind_environment_trace(
 		if (observer->records.count != 0) {
 			vm_heap_visit(heap, &pending[index]);
 		} else {
+			/* The cell may not be marked yet: it may be handed over, as its clear runs before the sweep. */
 			vm_heap_add_weak(heap, pending[index], &environment_layout_weak_part);
 		}
 	}
@@ -8755,7 +8756,7 @@ environment_layout_observe(
 	}
 
 	/* A target the observer has already is kept; a ResizeObserver asked for another box of it watches that one anew. */
-	window = bind_window_of(realm);
+	window = observer->listed ? observer->window : bind_window_of(realm);
 	if (window->detached)
 		return 0;
 	position = environment_layout_find(observer, node);
@@ -8824,6 +8825,7 @@ environment_layout_unobserve(
 	vm_value *result)
 {
 	struct environment_layout_observer *observer;
+	struct bind_window *window;
 	struct dom_node *node;
 	size_t position;
 	int status;
@@ -8837,10 +8839,11 @@ environment_layout_unobserve(
 	if (status != 0)
 		return status;
 
-	/* The target leaves the ones that are watched. */
+	/* The target leaves the ones that are watched, and the count of the window that lists the observer. */
 	position = environment_layout_find(observer, node);
+	window = observer->listed ? observer->window : bind_window_of(realm);
 	if (position < observer->targets.count)
-		environment_layout_remove(bind_window_of(realm), observer, position);
+		environment_layout_remove(window, observer, position);
 
 	/* Succeeded: the target is not reported. */
 	return 0;
@@ -8868,8 +8871,8 @@ environment_layout_disconnect(
 	if (status != 0)
 		return status;
 
-	/* Nothing it watched is reported. */
-	window = bind_window_of(realm);
+	/* Nothing it watched is reported; the window that lists the observer counts its targets. */
+	window = observer->listed ? observer->window : bind_window_of(realm);
 	if (observer->type == 1) {
 		if (window->intersection_count >= observer->targets.count)
 			window->intersection_count -= observer->targets.count;

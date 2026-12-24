@@ -201,6 +201,25 @@ static const char page_frame[] =
     "steps.push(function () { p.remove(); q.remove(); p = q = null; });\n"
     "steps.push(function () { document.title = log.join(' '); });\n";
 
+/*
+ * A listed observer whose targets another window's functions name (the
+ * frame's): one the collector frees, one taken back, then all of them.
+ */
+static const char page_cross[] =
+    "function say(name) { return function (entries) { entries.forEach(function (e) { log.push(name + ':' + e.target.id + ':' + e.contentRect.width); }); }; }\n"
+    "var frame = document.createElement('iframe'), mine = new ResizeObserver(say('mine')), other, p;\n"
+    "root.appendChild(frame);\n"
+    "steps.push(function () {\n"
+    "  p = box('p', 20); root.append(p); mine.observe(p);\n"
+    "  other = frame.contentWindow.ResizeObserver.prototype;\n"
+    "  other.observe.call(mine, box('dead', 0));\n"
+    "});\n"
+    "steps.push(function () { junk(); });\n"
+    "steps.push(function () { p.style.width = '25px'; });\n"
+    "steps.push(function () { document.title = log.join(' '); });\n"
+    "steps.push(function () { other.unobserve.call(mine, p); });\n"
+    "steps.push(function () { mine.observe(p); other.disconnect.call(mine); });\n";
+
 /* Counts a check, and says one that failed. */
 static void
 check(int condition, const char *what)
@@ -471,6 +490,34 @@ test_frame(void)
 	browser_view_destroy(page.view);
 }
 
+/* The window that lists an observer counts its targets, whichever window's functions name them. */
+static void
+test_cross(void)
+{
+	struct test_page page;
+	struct bind_window *window;
+
+	if (open_page(&page, "cross", page_cross) != 0) {
+		check(0, "cross: the page was loaded");
+		return;
+	}
+	window = page_of(page.view)->window;
+	next_step(&page, 0);
+	check(window->resize_count == 2U, "cross: both targets are counted on the page's window");
+	collect(&page);
+	next_step(&page, 0);
+	collect(&page);
+	check(window->resize_count == 1U, "cross: the living target is still counted");
+	next_step(&page, 0);
+	next_step(&page, 0);
+	check_said(&page, "mine:p:25", "cross: the living target is told of");
+	next_step(&page, 0);
+	check(window->resize_count == 0U, "cross: a target taken back leaves the count");
+	next_step(&page, 0);
+	check(window->resize_count == 0U, "cross: a disconnection leaves no count");
+	browser_view_destroy(page.view);
+}
+
 int
 main(int argc, char **argv)
 {
@@ -483,7 +530,8 @@ main(int argc, char **argv)
 		{ "serving", test_serving },
 		{ "callback", test_callback },
 		{ "record", test_record },
-		{ "frame", test_frame }
+		{ "frame", test_frame },
+		{ "cross", test_cross }
 	};
 	unsigned index;
 	int error;
