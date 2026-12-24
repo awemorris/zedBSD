@@ -107,7 +107,8 @@ static void sweep_clear_between(struct zed_rx_bits *accept, size_t position, siz
  * thread at MATCH records the match.  Because the list stays in the order of
  * the starts, the first thread to claim an instruction is the one with the
  * leftmost start, and its future is the same as that of any later thread
- * there, so the later one is dropped.
+ * there, so the later one is dropped.  With ZED_RX_FIND_SHORTEST the first
+ * end found from the leftmost start is kept, not the longest.
  *
  * Procedure referenced: Ken Thompson, "Programming Techniques: Regular
  * expression search algorithm", Communications of the ACM 11(6), June 1968,
