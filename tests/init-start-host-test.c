@@ -1,0 +1,1280 @@
+/* -*- coding: utf-8; tab-width: 8; indent-tabs-mode: t; -*- */
+
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Host test of what init does with a halt, power-off or reboot asked for
+ * while it starts a service: userland/base/init/main.c, unchanged.
+ *
+ * Every call of main.c that would act on the host is replaced by a mock, and
+ * init's own main is never run.  The time is pretended: a wait of main.c moves
+ * it on, and what is planned for a moment (a signal, a request, a readiness
+ * record, the end of a process) happens when it is reached.  It is built and
+ * checked by tests/init-power-host-test.sh, which refuses to run an object
+ * that still refers to a call that acts on the host.
+ */
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <setjmp.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <sys/types.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#include <uapi/system.h>
+#include <uapi/thermal.h>
+
+/* The most calls, processes and plans of one kind a case has. */
+#define RECORD_MAX 32
+
+/* The descriptors the mocks give; no real descriptor has them. */
+#define SYSTEM_DESCRIPTOR 1000
+#define NOTIFY_READ_DESCRIPTOR 1001
+#define NOTIFY_WRITE_DESCRIPTOR 1002
+#define LISTENER_DESCRIPTOR 1003
+
+/*
+ * The process ids of the pretend services.  They are above the largest id a
+ * process can have, so they name no process even if a mock were lost.
+ */
+#define FIRST_PID 2000000001
+
+/* A moment that never comes. */
+#define NEVER UINT64_MAX
+
+/* The longest pretended time of a case, in milliseconds: past it init hangs. */
+#define CASE_LIMIT_MS 1000000U
+
+/* Writes the verdict of one check. */
+#define CHECK(condition, text) \
+	do { \
+		if (!(condition)) { \
+			printf("FAIL: %s (line %d)\n", (text), __LINE__); \
+			failures++; \
+		} \
+	} while (0)
+
+/* Runs one step of init that must come back; a wait without an end is a failed check. */
+#define RUN(step, text) \
+	do { \
+		if (setjmp(hung_here) == 0) { \
+			step; \
+		} else { \
+			printf("FAIL: %s: init does not come back (line %d)\n", (text), __LINE__); \
+			failures++; \
+		} \
+	} while (0)
+
+/* A signal handler, as signal() takes and returns it. */
+typedef void (*test_handler)(int);
+
+/* What is planned for a moment. */
+enum plan_kind {
+	PLAN_SIGNAL,
+	PLAN_REQUEST
+};
+
+/* One planned event: a signal to init, or a request on its control socket. */
+struct plan {
+	uint64_t when;
+	enum plan_kind kind;
+	int signal_number;
+	const char *request;
+	int done;
+};
+
+/* One pretend process. */
+struct process {
+	pid_t pid;
+	int status;
+	uint64_t ends_at;
+	uint64_t term_takes;
+	uint64_t kill_takes;
+	int collected;
+};
+
+/* How many checks failed. */
+static int failures;
+
+/* Where a wait without an end, and the end of a shutdown, return to. */
+static jmp_buf hung_here;
+static jmp_buf paused_here;
+
+/* The pretended time in milliseconds since the case began, and the host's clock at that moment. */
+static uint64_t now_ms;
+static uint64_t clock_base_ms;
+
+/* What the case planned. */
+static struct plan plans[RECORD_MAX];
+static int plan_count;
+
+/* The processes init started or the case gave it. */
+static struct process processes[RECORD_MAX];
+static int process_count;
+
+/* How long the processes started next live on after SIGTERM and after SIGKILL; NEVER ignores the signal. */
+static uint64_t next_term_takes;
+static uint64_t next_kill_takes;
+
+/* When the readiness record comes, what it says, and how much of it init has read. */
+static uint64_t record_at;
+static const char *record_text;
+static size_t record_read;
+
+/* When the service gives its end of the readiness pipe up without a record. */
+static uint64_t record_closed_at;
+
+/* The connections waiting for init, and the clients' ends of those made. */
+static int waiting_clients[RECORD_MAX];
+static int waiting_count;
+static int client_ends[RECORD_MAX];
+static int client_count;
+
+/* The calls of kill, in order. */
+static pid_t killed_pids[RECORD_MAX];
+static int killed_signals[RECORD_MAX];
+static int kill_count;
+
+/* The other calls counted. */
+static int fork_count;
+static int notify_closed;
+static int any_child_waits;
+static int poweroff_count;
+static int other_action_count;
+
+static uint64_t host_clock_ms(void);
+static void advance(uint64_t milliseconds, int signal_ends_it);
+static void take_plan(struct plan *plan);
+static void connect_client(const char *request);
+static struct process *process_of(pid_t pid);
+static int test_kill(pid_t pid, int number);
+static int test_open(const char *path, int flags, ...);
+static int test_ioctl(int descriptor, unsigned long request, ...);
+static int test_close(int descriptor);
+static void test_sync(void);
+static unsigned test_sleep(unsigned seconds);
+static int test_usleep(useconds_t microseconds);
+static int test_poll(struct pollfd *descriptors, nfds_t count, int milliseconds);
+static int test_clock_gettime(clockid_t clock, struct timespec *result);
+static int test_pause(void);
+static pid_t test_waitpid(pid_t pid, int *status, int options);
+static pid_t test_fork(void);
+static int test_execv(const char *path, char *const arguments[]);
+static int test_pipe2(int descriptors[2], int flags);
+static ssize_t test_read(int descriptor, void *buffer, size_t size);
+static int test_accept4(int descriptor, struct sockaddr *address, socklen_t *length, int flags);
+static test_handler test_signal(int number, test_handler handler);
+static int test_unlink(const char *path);
+static int test_mkdir(const char *path, mode_t mode);
+static void reset(void);
+static struct service *add_service(const char *name, int notify);
+static pid_t add_running(struct service *service);
+static void plan_signal(uint64_t when, int number);
+static void plan_request(uint64_t when, const char *request);
+static int answer_has(int client, const char *text);
+static void case_slow_ready(void);
+static void case_ready_timeout(void);
+static void case_ready_signal(void);
+static void case_ready_emergency(void);
+static void case_ready_request(void);
+static void case_ready_serves(void);
+static void case_ready_beside_action(void);
+static void case_ready_ended_beside_action(void);
+static void case_round_stops(void);
+static void case_abandoned_is_stopped(void);
+static void case_reap_restarts(void);
+static void case_reap_after_action(void);
+static void case_reap_signal_in_pause(void);
+static void case_reap_request_in_pause(void);
+static void case_replaced(void);
+static void case_start_refused(void);
+
+/* Reads the host's monotonic clock, which the control socket's own waits use. */
+static uint64_t
+host_clock_ms(
+	void)
+{
+	struct timespec now;
+
+	(void)clock_gettime(CLOCK_MONOTONIC, &now);
+	return (uint64_t)now.tv_sec * 1000U + (uint64_t)now.tv_nsec / 1000000U;
+}
+
+/* Moves the pretended time on, and lets what was planned happen on the way. */
+static void
+advance(
+	uint64_t milliseconds,
+	int signal_ends_it)
+{
+	struct plan *next;
+	uint64_t end;
+	int index;
+
+	end = now_ms + milliseconds;
+
+	/* Takes the plans that come due, the earliest first. */
+	for (;;) {
+		next = NULL;
+		for (index = 0; index < plan_count; index++) {
+			if (plans[index].done || plans[index].when > end)
+				continue;
+			if (next == NULL || plans[index].when < next->when)
+				next = &plans[index];
+		}
+
+		/* Nothing more is due: the whole wait passes. */
+		if (next == NULL)
+			break;
+
+		/* The event happens at its moment, and a signal ends the wait it came in. */
+		if (next->when > now_ms)
+			now_ms = next->when;
+		take_plan(next);
+		if (next->kind == PLAN_SIGNAL && signal_ends_it)
+			return;
+	}
+
+	now_ms = end;
+
+	/* A case never needs this long. */
+	if (now_ms > CASE_LIMIT_MS)
+		longjmp(hung_here, 1);
+}
+
+/* Lets one planned event happen; the signal's handler is defined with init's source below. */
+static void deliver(int number);
+static void
+take_plan(
+	struct plan *plan)
+{
+	plan->done = 1;
+	if (plan->kind == PLAN_SIGNAL)
+		deliver(plan->signal_number);
+	else
+		connect_client(plan->request);
+}
+
+/* Makes a connection that already carries its whole request. */
+static void
+connect_client(
+	const char *request)
+{
+	int ends[2];
+	int error;
+
+	/* A pair of sockets stands for the connection. */
+	error = socketpair(AF_UNIX, SOCK_STREAM, 0, ends);
+	if (error != 0) {
+		printf("FAIL: socketpair\n");
+		failures++;
+		return;
+	}
+
+	/* The client writes its request and closes its sending side. */
+	(void)write(ends[1], request, strlen(request));
+	(void)shutdown(ends[1], SHUT_WR);
+	waiting_clients[waiting_count] = ends[0];
+	waiting_count++;
+	client_ends[client_count] = ends[1];
+	client_count++;
+}
+
+/* Finds a pretend process that is not collected yet. */
+static struct process *
+process_of(
+	pid_t pid)
+{
+	int index;
+
+	/* Looks through the processes of the case. */
+	for (index = 0; index < process_count; index++) {
+		if (processes[index].pid == pid && !processes[index].collected)
+			return &processes[index];
+	}
+
+	/* No such process. */
+	return NULL;
+}
+
+/* Records a kill and lets the pretend process end as the case planned. */
+static int
+test_kill(
+	pid_t pid,
+	int number)
+{
+	struct process *process;
+	uint64_t takes;
+
+	/* Keeps the calls that fit the record; all of them are counted. */
+	if (kill_count < RECORD_MAX) {
+		killed_pids[kill_count] = pid;
+		killed_signals[kill_count] = number;
+	}
+	kill_count++;
+
+	/* A signal to no process of the case fails as in the kernel. */
+	process = process_of(pid);
+	if (process == NULL) {
+		errno = ESRCH;
+		return -1;
+	}
+
+	/* The process ends after its time for the signal, unless it ends sooner by itself. */
+	takes = NEVER;
+	if (number == SIGTERM)
+		takes = process->term_takes;
+	else if (number == SIGKILL)
+		takes = process->kill_takes;
+	if (takes != NEVER && process->ends_at > now_ms + takes) {
+		process->ends_at = now_ms + takes;
+		process->status = number;
+	}
+
+	/* Succeeded: the signal counts as delivered. */
+	return 0;
+}
+
+/* Opens the system's device alone. */
+static int
+test_open(
+	const char *path,
+	int flags,
+	...)
+{
+	int differs;
+
+	(void)flags;
+	differs = strcmp(path, "/dev/system");
+	if (differs == 0)
+		return SYSTEM_DESCRIPTOR;
+	errno = ENXIO;
+	return -1;
+}
+
+/* Lists no process and records the actions asked of the system. */
+static int
+test_ioctl(
+	int descriptor,
+	unsigned long request,
+	...)
+{
+	(void)descriptor;
+
+	/* There is no process to list, so none is signalled. */
+	if (request == (unsigned long)KERN_SYSTEM_GET_PROCESS) {
+		errno = ENOENT;
+		return -1;
+	}
+
+	/* Counts the power-off apart from any other action. */
+	if (request == (unsigned long)KERN_SYSTEM_POWEROFF)
+		poweroff_count++;
+	else
+		other_action_count++;
+
+	/* Succeeded: the kernel took the action. */
+	return 0;
+}
+
+/* Closes the connections, which are real, and counts the closes of the readiness pipe. */
+static int
+test_close(
+	int descriptor)
+{
+	if (descriptor == NOTIFY_READ_DESCRIPTOR)
+		notify_closed++;
+	if (descriptor >= SYSTEM_DESCRIPTOR)
+		return 0;
+	return close(descriptor);
+}
+
+/* Writes nothing out. */
+static void
+test_sync(
+	void)
+{
+}
+
+/* Passes the time; a signal ends the sleep. */
+static unsigned
+test_sleep(
+	unsigned seconds)
+{
+	advance((uint64_t)seconds * 1000U, 1);
+	return 0;
+}
+
+/* Passes the time; a signal ends the sleep. */
+static int
+test_usleep(
+	useconds_t microseconds)
+{
+	advance((uint64_t)microseconds / 1000U, 1);
+	return 0;
+}
+
+/* Passes the time, unless a connection waits; a signal ends the wait. */
+static int
+test_poll(
+	struct pollfd *descriptors,
+	nfds_t count,
+	int milliseconds)
+{
+	(void)descriptors;
+	(void)count;
+	if (waiting_count > 0)
+		return 1;
+	advance((uint64_t)milliseconds, 1);
+	return 0;
+}
+
+/* Tells the pretended time, on top of the host's clock at the start of the case. */
+static int
+test_clock_gettime(
+	clockid_t clock,
+	struct timespec *result)
+{
+	uint64_t milliseconds;
+
+	(void)clock;
+	milliseconds = clock_base_ms + now_ms;
+	result->tv_sec = (time_t)(milliseconds / 1000U);
+	result->tv_nsec = (long)(milliseconds % 1000U) * 1000000L;
+	return 0;
+}
+
+/* Ends the shutdown under test, which would otherwise pause for ever. */
+static int
+test_pause(
+	void)
+{
+	longjmp(paused_here, 1);
+}
+
+/* Collects a pretend process that has ended, or waits for its end. */
+static pid_t
+test_waitpid(
+	pid_t pid,
+	int *status,
+	int options)
+{
+	struct process *process;
+	int index;
+	int alive;
+
+	if (pid == -1)
+		any_child_waits++;
+
+	/* Looks until a process that was asked for has ended. */
+	for (;;) {
+		alive = 0;
+		for (index = 0; index < process_count; index++) {
+			process = &processes[index];
+			if (process->collected || (pid != -1 && process->pid != pid))
+				continue;
+			if (process->ends_at <= now_ms) {
+				process->collected = 1;
+				*status = process->status;
+				return process->pid;
+			}
+			alive = 1;
+		}
+
+		/* Without a process there is nothing to wait for. */
+		if (!alive) {
+			errno = ECHILD;
+			return -1;
+		}
+		if ((options & WNOHANG) != 0)
+			return 0;
+
+		/* The time passes; a wait for a process that never ends runs into the case's limit. */
+		advance(10U, 0);
+	}
+}
+
+/* Starts a pretend process and gives its id to init. */
+static pid_t
+test_fork(
+	void)
+{
+	struct process *process;
+
+	process = &processes[process_count];
+	process->pid = FIRST_PID + process_count;
+	process->status = 0;
+	process->ends_at = NEVER;
+	process->term_takes = next_term_takes;
+	process->kill_takes = next_kill_takes;
+	process->collected = 0;
+	process_count++;
+	fork_count++;
+
+	/* Succeeded: init is always the parent. */
+	return process->pid;
+}
+
+/* Starts no program; init's side of a fork never comes here. */
+static int
+test_execv(
+	const char *path,
+	char *const arguments[])
+{
+	(void)path;
+	(void)arguments;
+	errno = ENXIO;
+	return -1;
+}
+
+/* Gives the pretend readiness pipe. */
+static int
+test_pipe2(
+	int descriptors[2],
+	int flags)
+{
+	(void)flags;
+	descriptors[0] = NOTIFY_READ_DESCRIPTOR;
+	descriptors[1] = NOTIFY_WRITE_DESCRIPTOR;
+	return 0;
+}
+
+/* Reads the readiness record once its moment has come. */
+static ssize_t
+test_read(
+	int descriptor,
+	void *buffer,
+	size_t size)
+{
+	size_t left;
+
+	(void)descriptor;
+
+	/* The record, as far as init has not read it. */
+	if (record_at <= now_ms) {
+		left = strlen(record_text) - record_read;
+		if (left > size)
+			left = size;
+		if (left > 0) {
+			memcpy(buffer, record_text + record_read, left);
+			record_read += left;
+			return (ssize_t)left;
+		}
+	}
+
+	/* The end of the pipe, once the service gave its end up. */
+	if (record_closed_at <= now_ms)
+		return 0;
+
+	/* Nothing to read yet. */
+	errno = EAGAIN;
+	return -1;
+}
+
+/* Takes the oldest connection that waits. */
+static int
+test_accept4(
+	int descriptor,
+	struct sockaddr *address,
+	socklen_t *length,
+	int flags)
+{
+	int client;
+
+	(void)address;
+	(void)length;
+	(void)flags;
+
+	/* Only the listener has connections. */
+	if (descriptor != LISTENER_DESCRIPTOR) {
+		errno = EBADF;
+		return -1;
+	}
+	if (waiting_count == 0) {
+		errno = EAGAIN;
+		return -1;
+	}
+
+	/* The others move up. */
+	client = waiting_clients[0];
+	waiting_count--;
+	memmove(&waiting_clients[0], &waiting_clients[1], (size_t)waiting_count * sizeof(waiting_clients[0]));
+	return client;
+}
+
+/* Installs nothing. */
+static test_handler
+test_signal(
+	int number,
+	test_handler handler)
+{
+	(void)number;
+	return handler;
+}
+
+/* Removes nothing. */
+static int
+test_unlink(
+	const char *path)
+{
+	(void)path;
+	errno = ENXIO;
+	return -1;
+}
+
+/* Makes nothing. */
+static int
+test_mkdir(
+	const char *path,
+	mode_t mode)
+{
+	(void)path;
+	(void)mode;
+	errno = ENXIO;
+	return -1;
+}
+
+#define kill test_kill
+#define open test_open
+#define ioctl test_ioctl
+#define close test_close
+#define sync test_sync
+#define sleep test_sleep
+#define usleep test_usleep
+#define poll test_poll
+#define clock_gettime test_clock_gettime
+#define pause test_pause
+#define waitpid test_waitpid
+#define fork test_fork
+#define execv test_execv
+#define pipe2 test_pipe2
+#define read test_read
+#define accept4 test_accept4
+#define signal test_signal
+#define unlink test_unlink
+#define mkdir test_mkdir
+#define main init_main
+
+#ifndef INIT_MAIN_C
+#define INIT_MAIN_C "userland/base/init/main.c"
+#endif
+#include INIT_MAIN_C
+
+#undef main
+#undef read
+#undef close
+
+/* The boot parameters are not read by this test. */
+int
+sysctlbyname(
+	const char *name,
+	void *old_value,
+	size_t *old_length,
+	const void *new_value,
+	size_t new_length)
+{
+	(void)name;
+	(void)old_value;
+	(void)old_length;
+	(void)new_value;
+	(void)new_length;
+	return -1;
+}
+
+/* The root is not checked by this test. */
+void
+root_check(
+	void)
+{
+}
+
+/* Gives a planned signal to init's own handler. */
+static void
+deliver(
+	int number)
+{
+	signal_handler(number);
+}
+
+/* Puts init's state, the pretended time and the records back to their first values. */
+static void
+reset(
+	void)
+{
+	int index;
+
+	/* The connections of the case before. */
+	for (index = 0; index < client_count; index++)
+		(void)close(client_ends[index]);
+	for (index = 0; index < waiting_count; index++)
+		(void)close(waiting_clients[index]);
+	client_count = 0;
+	waiting_count = 0;
+
+	/* Init's state. */
+	action_requested = INIT_ACTION_NONE;
+	reload_requested = 0;
+	emergency_requested = 0;
+	emergency_noted = 0;
+	services_stopping = 0;
+	service_count = 0;
+	memset(services, 0, sizeof(services));
+	deferred_count = 0;
+	control_listener = LISTENER_DESCRIPTOR;
+
+	/* The pretended time and what is planned. */
+	now_ms = 0;
+	clock_base_ms = host_clock_ms();
+	plan_count = 0;
+	process_count = 0;
+	memset(processes, 0, sizeof(processes));
+	next_term_takes = 0;
+	next_kill_takes = 0;
+	record_at = NEVER;
+	record_text = "READY\n";
+	record_read = 0;
+	record_closed_at = NEVER;
+
+	/* The records. */
+	kill_count = 0;
+	fork_count = 0;
+	notify_closed = 0;
+	any_child_waits = 0;
+	poweroff_count = 0;
+	other_action_count = 0;
+}
+
+/* Adds an enabled service, with or without the readiness protocol. */
+static struct service *
+add_service(
+	const char *name,
+	int notify)
+{
+	struct service *service;
+
+	service = &services[service_count];
+	service_count++;
+	strcpy(service->name, name);
+	strcpy(service->command, "/no/such/program");
+	service->type = SERVICE_DAEMON;
+	service->state = SERVICE_STOPPED;
+	service->enabled = 1;
+	service->notify_fd3 = notify;
+	service->notify_timeout = 10;
+	return service;
+}
+
+/* Gives a service a process that runs. */
+static pid_t
+add_running(
+	struct service *service)
+{
+	service->pid = test_fork();
+	service->state = SERVICE_RUNNING;
+	service->started_once = 1;
+	fork_count = 0;
+	return service->pid;
+}
+
+/* Plans a signal to init. */
+static void
+plan_signal(
+	uint64_t when,
+	int number)
+{
+	struct plan *plan;
+
+	plan = &plans[plan_count];
+	plan_count++;
+	plan->when = when;
+	plan->kind = PLAN_SIGNAL;
+	plan->signal_number = number;
+	plan->request = NULL;
+	plan->done = 0;
+}
+
+/* Plans a request on init's control socket. */
+static void
+plan_request(
+	uint64_t when,
+	const char *request)
+{
+	struct plan *plan;
+
+	plan = &plans[plan_count];
+	plan_count++;
+	plan->when = when;
+	plan->kind = PLAN_REQUEST;
+	plan->signal_number = 0;
+	plan->request = request;
+	plan->done = 0;
+}
+
+/* Reports whether init's answer to a client, as far as it came, holds the text. */
+static int
+answer_has(
+	int client,
+	const char *text)
+{
+	char answer[4096];
+	ssize_t count;
+
+	/* No such client was made. */
+	if (client >= client_count)
+		return 0;
+
+	/* Reads what came without waiting for more. */
+	count = recv(client_ends[client], answer, sizeof(answer) - 1U, MSG_DONTWAIT);
+	if (count <= 0)
+		return 0;
+	answer[count] = '\0';
+	if (strstr(answer, text) == NULL)
+		return 0;
+
+	/* The text is in the answer. */
+	return 1;
+}
+
+/* A service that is slow to start, but within its time, is left alone. */
+static void
+case_slow_ready(
+	void)
+{
+	struct service *service;
+	int status;
+
+	reset();
+	service = add_service("slow", 1);
+	service->notify_timeout = 300;
+	record_at = 290000U;
+	status = -2;
+	RUN(status = spawn_service(service), "slow_ready");
+	CHECK(status == 0, "slow_ready: started");
+	CHECK(service->state == SERVICE_RUNNING, "slow_ready: running");
+	CHECK(service->pid == FIRST_PID, "slow_ready: its process");
+	CHECK(kill_count == 0, "slow_ready: no signal");
+	CHECK(notify_closed == 1, "slow_ready: the pipe closed once");
+}
+
+/* A service that is never ready is ended after its time and not before. */
+static void
+case_ready_timeout(
+	void)
+{
+	struct service *service;
+	int status;
+	int error;
+
+	reset();
+	service = add_service("silent", 1);
+	status = -2;
+	error = 0;
+	RUN(status = spawn_service(service); error = errno, "ready_timeout");
+	CHECK(status == -1, "ready_timeout: failed");
+	CHECK(error == ETIMEDOUT, "ready_timeout: the reason");
+	CHECK(now_ms >= 10000U, "ready_timeout: the whole time given");
+	CHECK(now_ms < 11000U, "ready_timeout: no more than the time");
+	CHECK(service->state == SERVICE_FAILED, "ready_timeout: failed state");
+	CHECK(service->pid == 0, "ready_timeout: no process on record");
+	CHECK(kill_count == 1 && killed_signals[0] == SIGTERM, "ready_timeout: one SIGTERM");
+	CHECK(processes[0].collected, "ready_timeout: collected");
+	CHECK(notify_closed == 1, "ready_timeout: the pipe closed once");
+}
+
+/* A signal that asks for the power ends the wait for the readiness. */
+static void
+case_ready_signal(
+	void)
+{
+	struct service *service;
+	int status;
+	int error;
+
+	reset();
+	service = add_service("slow", 1);
+	service->notify_timeout = 300;
+	plan_signal(1000U, SIGUSR1);
+	status = -2;
+	error = 0;
+	RUN(status = spawn_service(service); error = errno, "ready_signal");
+	CHECK(status == -1, "ready_signal: not started");
+	CHECK(error == ECANCELED, "ready_signal: the reason");
+	CHECK(now_ms < 1200U, "ready_signal: at once");
+	CHECK(action_requested == INIT_ACTION_POWEROFF, "ready_signal: power-off");
+
+	/* The process stays on record for the shutdown to stop, and the pipe is given back. */
+	CHECK(service->pid == FIRST_PID, "ready_signal: the process on record");
+	CHECK(kill_count == 0, "ready_signal: no signal yet");
+	CHECK(notify_closed == 1, "ready_signal: the pipe closed once");
+}
+
+/* The thermal emergency ends the wait for the readiness too. */
+static void
+case_ready_emergency(
+	void)
+{
+	struct service *service;
+
+	reset();
+	service = add_service("slow", 1);
+	service->notify_timeout = 300;
+	plan_signal(1000U, SIGUSR2);
+	RUN((void)spawn_service(service), "ready_emergency");
+	CHECK(now_ms < 1200U, "ready_emergency: at once");
+	CHECK(emergency_requested == 1, "ready_emergency: emergency");
+	CHECK(service->pid == FIRST_PID, "ready_emergency: the process on record");
+}
+
+/* A request on the control socket is answered during the wait, and ends it. */
+static void
+case_ready_request(
+	void)
+{
+	struct service *service;
+	int answered;
+
+	reset();
+	service = add_service("slow", 1);
+	service->notify_timeout = 300;
+	plan_request(1000U, "ZSV1 POWEROFF\n");
+	RUN((void)spawn_service(service), "ready_request");
+	answered = answer_has(0, "ZSV1 OK scheduled\n");
+	CHECK(answered, "ready_request: answered");
+	CHECK(action_requested == INIT_ACTION_POWEROFF, "ready_request: power-off");
+	CHECK(now_ms < 1200U, "ready_request: at once");
+	CHECK(service->pid == FIRST_PID, "ready_request: the process on record");
+	CHECK(kill_count == 0, "ready_request: no signal yet");
+}
+
+/* The other requests do not end the wait: one that reads is answered, one that starts is held. */
+static void
+case_ready_serves(
+	void)
+{
+	struct service *service;
+	int answered;
+	int status;
+
+	reset();
+	service = add_service("slow", 1);
+	plan_request(1000U, "ZSV1 LIST\n");
+	plan_request(2000U, "ZSV1 START slow\n");
+	record_at = 5000U;
+	status = -2;
+	RUN(status = spawn_service(service), "ready_serves");
+	CHECK(status == 0, "ready_serves: started");
+	CHECK(service->state == SERVICE_RUNNING, "ready_serves: running");
+	CHECK(kill_count == 0, "ready_serves: no signal");
+	answered = answer_has(0, "ZSV1 SERVICE slow starting 1 ");
+	CHECK(answered, "ready_serves: the list");
+	CHECK(deferred_count == 1, "ready_serves: the start held");
+	CHECK(fork_count == 1, "ready_serves: one process");
+}
+
+/* A readiness record that is there already counts, whatever was asked meanwhile. */
+static void
+case_ready_beside_action(
+	void)
+{
+	struct service *service;
+	int status;
+
+	reset();
+	service = add_service("quick", 1);
+	plan_signal(1000U, SIGTERM);
+	record_at = 1000U;
+	status = -2;
+	RUN(status = spawn_service(service), "ready_beside_action");
+	CHECK(status == 0, "ready_beside_action: started");
+	CHECK(service->state == SERVICE_RUNNING, "ready_beside_action: running");
+	CHECK(kill_count == 0, "ready_beside_action: no signal");
+}
+
+/* A service that ended without a record is collected, whatever was asked meanwhile. */
+static void
+case_ready_ended_beside_action(
+	void)
+{
+	struct service *service;
+
+	reset();
+	service = add_service("broken", 1);
+	plan_signal(1000U, SIGTERM);
+	record_closed_at = 1000U;
+	RUN((void)spawn_service(service), "ready_ended");
+	CHECK(service->state == SERVICE_FAILED, "ready_ended: failed state");
+	CHECK(service->pid == 0, "ready_ended: no process on record");
+	CHECK(processes[0].collected, "ready_ended: collected");
+}
+
+/* The services after the one that was waited for are not started. */
+static void
+case_round_stops(
+	void)
+{
+	struct service *first;
+	struct service *second;
+
+	reset();
+	first = add_service("first", 1);
+	second = add_service("second", 0);
+	plan_signal(1000U, SIGINT);
+	RUN(start_round(START_ROUND_ALL), "round_stops");
+	CHECK(first->pid == FIRST_PID, "round_stops: the first on record");
+	CHECK(second->pid == 0, "round_stops: the second not started");
+	CHECK(fork_count == 1, "round_stops: one process");
+	CHECK(now_ms < 1200U, "round_stops: at once");
+}
+
+/* The shutdown stops the service whose start was given up, and starts nothing. */
+static void
+case_abandoned_is_stopped(
+	void)
+{
+	struct service *service;
+
+	reset();
+	service = add_service("slow", 1);
+	service->restart_always = 1;
+	service->notify_timeout = 300;
+	plan_signal(1000U, SIGUSR1);
+	RUN((void)spawn_service(service), "abandoned");
+
+	/* The shutdown never returns; it ends in the mock of pause. */
+	if (setjmp(paused_here) == 0)
+		RUN(shutdown_system((enum init_action)action_requested), "abandoned");
+	CHECK(kill_count == 1, "abandoned: one signal");
+	CHECK(killed_pids[0] == FIRST_PID && killed_signals[0] == SIGTERM, "abandoned: SIGTERM to it");
+	CHECK(service->pid == 0, "abandoned: stopped");
+	CHECK(fork_count == 1, "abandoned: no second process");
+	CHECK(poweroff_count == 1 && other_action_count == 0, "abandoned: one power-off");
+}
+
+/* Without a request, a service that ended is started again after its pause. */
+static void
+case_reap_restarts(
+	void)
+{
+	struct service *service;
+
+	reset();
+	service = add_service("daemon", 0);
+	service->restart_always = 1;
+	(void)add_running(service);
+	processes[0].ends_at = 0;
+	RUN(reap_children(), "reap_restarts");
+	CHECK(fork_count == 1, "reap_restarts: started again");
+	CHECK(service->state == SERVICE_RUNNING, "reap_restarts: running");
+	CHECK(service->pid == FIRST_PID + 1, "reap_restarts: a new process");
+	CHECK(now_ms == 1000U, "reap_restarts: after a second");
+}
+
+/* After a request, the services that end are collected and not started again. */
+static void
+case_reap_after_action(
+	void)
+{
+	struct service *service;
+	int index;
+
+	reset();
+
+	/* Eight services that all end, as they do when their disk is gone. */
+	for (index = 0; index < 8; index++) {
+		service = add_service("daemon", 0);
+		service->restart_always = 1;
+		(void)add_running(service);
+		processes[index].ends_at = 0;
+	}
+
+	action_requested = INIT_ACTION_POWEROFF;
+	RUN(reap_children(), "reap_after_action");
+	CHECK(fork_count == 0, "reap_after_action: nothing started");
+	CHECK(now_ms == 0, "reap_after_action: no pause");
+
+	/* Every one was collected and written down. */
+	for (index = 0; index < 8; index++) {
+		CHECK(processes[index].collected, "reap_after_action: collected");
+		CHECK(services[index].pid == 0, "reap_after_action: no process on record");
+	}
+}
+
+/* A signal that comes in the pause before a restart cancels it and the ones behind it. */
+static void
+case_reap_signal_in_pause(
+	void)
+{
+	struct service *service;
+	int index;
+
+	reset();
+
+	/* Two services that end at once. */
+	for (index = 0; index < 2; index++) {
+		service = add_service("daemon", 0);
+		service->restart_always = 1;
+		(void)add_running(service);
+		processes[index].ends_at = 0;
+	}
+
+	plan_signal(500U, SIGUSR1);
+	RUN(reap_children(), "reap_signal");
+	CHECK(fork_count == 0, "reap_signal: nothing started");
+	CHECK(now_ms == 500U, "reap_signal: at once");
+	CHECK(processes[1].collected, "reap_signal: the other collected");
+}
+
+/* A request that comes in the pause is answered before the restart, and cancels it. */
+static void
+case_reap_request_in_pause(
+	void)
+{
+	struct service *service;
+	int answered;
+	int index;
+
+	reset();
+
+	/* Two services that end at once. */
+	for (index = 0; index < 2; index++) {
+		service = add_service("daemon", 0);
+		service->restart_always = 1;
+		(void)add_running(service);
+		processes[index].ends_at = 0;
+	}
+
+	plan_request(500U, "ZSV1 REBOOT\n");
+	RUN(reap_children(), "reap_request");
+	answered = answer_has(0, "ZSV1 OK scheduled\n");
+	CHECK(answered, "reap_request: answered");
+	CHECK(action_requested == INIT_ACTION_REBOOT, "reap_request: reboot");
+	CHECK(fork_count == 0, "reap_request: nothing started");
+	CHECK(now_ms <= 1000U, "reap_request: within the pause");
+}
+
+/* The service that another stood in for starts when that one ends, but not after a request. */
+static void
+case_replaced(
+	void)
+{
+	struct service *greeter;
+	struct service *getty;
+
+	/* Without a request the console's login comes. */
+	reset();
+	greeter = add_service("greeter", 0);
+	getty = add_service("getty", 0);
+	strcpy(greeter->replaces, "getty");
+	getty->state = SERVICE_SKIPPED;
+	(void)add_running(greeter);
+	processes[0].ends_at = 0;
+	RUN(reap_children(), "replaced");
+	CHECK(fork_count == 1, "replaced: started");
+	CHECK(getty->state == SERVICE_RUNNING, "replaced: running");
+
+	/* After a request it does not. */
+	reset();
+	greeter = add_service("greeter", 0);
+	getty = add_service("getty", 0);
+	strcpy(greeter->replaces, "getty");
+	getty->state = SERVICE_SKIPPED;
+	(void)add_running(greeter);
+	processes[0].ends_at = 0;
+	action_requested = INIT_ACTION_HALT;
+	RUN(reap_children(), "replaced_action");
+	CHECK(fork_count == 0, "replaced_action: nothing started");
+	CHECK(getty->state == SERVICE_SKIPPED, "replaced_action: still held back");
+}
+
+/* A start held behind the request is refused, and its client is told. */
+static void
+case_start_refused(
+	void)
+{
+	struct service *service;
+	struct zsv1_request request;
+	int answered;
+
+	reset();
+	service = add_service("later", 0);
+
+	/* One start is held, as while a oneshot service ran. */
+	connect_client("");
+	memset(&request, 0, sizeof(request));
+	request.command = ZSV1_COMMAND_START;
+	strcpy(request.service, "later");
+	deferred_requests[0].client = waiting_clients[0];
+	deferred_requests[0].request = request;
+	deferred_count = 1;
+	waiting_count = 0;
+
+	action_requested = INIT_ACTION_POWEROFF;
+	RUN(handle_deferred_requests(), "start_refused");
+	CHECK(fork_count == 0, "start_refused: nothing started");
+	CHECK(service->state == SERVICE_STOPPED, "start_refused: stopped");
+	answered = answer_has(0, " start-failed\n");
+	CHECK(answered, "start_refused: the client is told");
+}
+
+/*
+ * Runs every case and reports the verdict.
+ */
+int
+main(
+	void)
+{
+	uid_t user;
+
+	/* The test is never run with the right to signal the host's processes. */
+	user = geteuid();
+	if (user == 0) {
+		printf("FAIL: not to be run as root\n");
+		return 1;
+	}
+
+	/* Runs the cases; each starts from init's first state. */
+	case_slow_ready();
+	case_ready_timeout();
+	case_ready_signal();
+	case_ready_emergency();
+	case_ready_request();
+	case_ready_serves();
+	case_ready_beside_action();
+	case_ready_ended_beside_action();
+	case_round_stops();
+	case_abandoned_is_stopped();
+	case_reap_restarts();
+	case_reap_after_action();
+	case_reap_signal_in_pause();
+	case_reap_request_in_pause();
+	case_replaced();
+	case_start_refused();
+	reset();
+
+	/* Reports the failed checks. */
+	if (failures != 0) {
+		printf("FAIL (%d)\n", failures);
+		return 1;
+	}
+
+	/* Succeeded: every check passed. */
+	printf("PASS\n");
+	return 0;
+}

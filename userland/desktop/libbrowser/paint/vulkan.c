@@ -41,6 +41,7 @@
 #include "paint/layer.h"
 #include "paint/texture.h"
 #include "paint/shaders.h"
+#include "canvas/canvas-log.h"
 #include "vector/vec-rrect.h"
 
 #include "base/os-system.h"
@@ -3767,7 +3768,7 @@ gpu_replay(
 		if (!entry->live)
 			continue;
 		item = wb_vector_at(&list->items, entry->index);
-		pixels = item->image != NULL && item->image->pixels != NULL;
+		pixels = item->image != NULL && img_bitmap_drawn(item->image);
 		if (item->image != NULL && item->image->serial == entry->serial && pixels == entry->pixels)
 			continue;
 		if (entry->state == GPU_REPLAY_HELD || item->image == NULL || pixels != entry->pixels)
@@ -3831,7 +3832,7 @@ gpu_replay_note(
 	entry.index = index;
 	entry.staged = gpu->staged.count > staged ? staged : GPU_REPLAY_NONE;
 	entry.serial = item->image->serial;
-	entry.pixels = item->image->pixels != NULL;
+	entry.pixels = img_bitmap_drawn(item->image);
 	entry.live = item->live;
 	entry.state = entry.staged != GPU_REPLAY_NONE ? GPU_REPLAY_DRAWN : GPU_REPLAY_HIDDEN;
 	if (item->live)
@@ -3889,7 +3890,7 @@ gpu_replay_finish(
 		entry.staged = GPU_REPLAY_NONE;
 		entry.command = GPU_REPLAY_NONE;
 		entry.serial = item->image != NULL ? item->image->serial : 0U;
-		entry.pixels = item->image != NULL && item->image->pixels != NULL;
+		entry.pixels = item->image != NULL && img_bitmap_drawn(item->image);
 		entry.live = 1;
 		entry.state = item->kind == PAINT_IMAGE ? GPU_REPLAY_HIDDEN : GPU_REPLAY_HELD;
 		for (at = 0; at < gpu->jobs.count && entry.state == GPU_REPLAY_HIDDEN; at++) {
@@ -4925,6 +4926,8 @@ gpu_image_instance(
 	size_t *texture)
 {
 	struct gpu_instance instance;
+	struct paint_item shown_item;
+	struct img_bitmap shown;
 	uint32_t atlas_x;
 	uint32_t atlas_y;
 	uint32_t texel_x;
@@ -4934,10 +4937,28 @@ gpu_image_instance(
 	int texel_width;
 	int texel_height;
 	int placed;
+	int drawn;
+	int error;
 
 	/* The stand-in of a video has no pixels for the atlas. */
-	if (item->image->pixels == NULL)
+	drawn = img_bitmap_drawn(item->image);
+	if (!drawn)
 		return GPU_IMAGE_NONE;
+
+	/* A canvas's record or frame is drawn into pixels on the CPU first; the pictures cached of it are told apart by their serials as before. */
+	if (item->image->record != NULL || item->image->drawn != NULL) {
+		error = canvas_shown(item->image, &shown);
+		if (error != 0) {
+			/* The next frame tries again, rather than repeat this one without the picture. */
+			gpu->replay_blocked = 1;
+			return GPU_IMAGE_NONE;
+		}
+
+		/* The item, with those pixels. */
+		shown_item = *item;
+		shown_item.image = &shown;
+		item = &shown_item;
+	}
 
 	/* The texels stretched over the item: the whole image, or the rectangle of it the item names. */
 	texel_x = 0U;

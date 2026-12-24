@@ -176,7 +176,7 @@ view_stats_note_list(
 			if (inside)
 				has_text = 1;
 		}
-		if ((item->kind == PAINT_IMAGE && item->image != NULL && (item->image->pixels != NULL || item->image->layer != 0)) || item->kind == PAINT_VIDEO) {
+		if ((item->kind == PAINT_IMAGE && item->image != NULL && (img_bitmap_drawn(item->image) || item->image->layer != 0)) || item->kind == PAINT_VIDEO) {
 			inside = view_stats_in_viewport(item, top, bottom);
 			if (inside)
 				has_image = 1;

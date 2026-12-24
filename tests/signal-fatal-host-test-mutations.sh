@@ -1,5 +1,7 @@
 #!/bin/sh
-# Mutation check of tests/signal-fatal-host-test.c.
+# Mutation check of tests/signal-fatal-host-test.c.  Every copy is built and
+# checked by tests/signal-fatal-host-test.sh, so the same check of the object
+# guards each run.
 #
 #   sh tests/signal-fatal-host-test-mutations.sh [WORKDIR]
 #
@@ -13,7 +15,6 @@ set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
 SRC=$ROOT/src/kern/proc/signal.c
 WORK=${1:-${TMPDIR:-build/tmp}/signal-fatal-mut}
-CC=${CC:-clang}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 survived=0
@@ -21,14 +22,8 @@ n=0
 
 # build_run NAME SOURCE: builds the test against SOURCE and runs it.
 build_run() {
-	$CC -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
-		-isystem "$($CC -print-resource-dir)/include" -DKERN_UAPI_NATIVE \
-		-DKERN_TEST_CHECKPOINTS -DHAL_ARCH_X86_64 \
-		-DSIGNAL_FATAL_TEST_SOURCE="\"$2\"" -I"$ROOT/include" \
-		-I"$ROOT/include/libc" -I"$ROOT/src" \
-		"$ROOT/tests/signal-fatal-host-test.c" -o "$WORK/$1" \
-		>"$WORK/$1.log" 2>&1 || return 2
-	timeout 60 "$WORK/$1" >>"$WORK/$1.log" 2>&1
+	SIGNAL_FATAL_TEST_SOURCE=$2 sh "$ROOT/tests/signal-fatal-host-test.sh" \
+		"$WORK/$1.work" >"$WORK/$1.log" 2>&1
 }
 
 # mutate ID OLD NEW: replaces the first OLD (an exact string) with NEW in a
@@ -50,8 +45,8 @@ open(os.environ["OUT"], "w").write(s.replace(os.environ["OLD"], os.environ["NEW"
 	if build_run "$id" "$WORK/$id.c"; then
 		echo "$id: SURVIVED"
 		survived=$((survived + 1))
-	elif grep -q '^FAIL ' "$WORK/$id.log"; then
-		echo "$id: KILLED ($(grep -m1 '^FAIL ' "$WORK/$id.log"))"
+	elif grep -q '^FAIL [^(]*:[0-9]*: ' "$WORK/$id.log"; then
+		echo "$id: KILLED ($(grep -m1 '^FAIL [^(]*:[0-9]*: ' "$WORK/$id.log"))"
 	else
 		echo "$id: FAILED WITHOUT A CHECK"
 		survived=$((survived + 1))
@@ -104,6 +99,22 @@ mutate m9 '	if (pending != 0 && thread == curthread)' '	if (thread == curthread)
 mutate m10 '		curthread->signal_interrupted = 1;
 ' '		curthread->signal_interrupted = 0;
 '
+# m11: init's stack is read after all.
+mutate m11 'if (process->pid == 1)
+		return;
+
+	/* The words' 'if (0)
+		return;
+
+	/* The words'
+# m12: the stack of every process but init is skipped.
+mutate m12 'if (process->pid == 1)
+		return;
+
+	/* The words' 'if (process->pid != 1)
+		return;
+
+	/* The words'
 
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]

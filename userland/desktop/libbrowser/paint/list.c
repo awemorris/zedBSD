@@ -51,6 +51,7 @@
 
 #include "paint/paint.h"
 #include "base/stats.h"
+#include "canvas/canvas-log.h"
 #include "vector/vec-rrect.h"
 #include "userland/desktop/portable.h"
 
@@ -596,7 +597,7 @@ static void list_pin_finish(struct list_walk *walk, uint32_t before);
 static void list_color(struct wb_buffer *out, uint32_t color);
 
 /*
- * Lets go of a reference to a painted frame: the last frees its list and the tree the list's items point into.
+ * Lets go of a reference to a painted frame: the last frees its list.
  */
 void
 paint_frame_release(
@@ -611,12 +612,8 @@ paint_frame_release(
 	if (refs != 0U)
 		return;
 
-	/* The last: its list and its laid out tree. */
+	/* The last: its list. */
 	paint_release(&frame->list);
-	if (frame->tree != NULL) {
-		layout_release(frame->tree);
-		free(frame->tree);
-	}
 	free(frame);
 }
 
@@ -6807,11 +6804,11 @@ list_frame_item(
 	/* An item of the frame, moved from its document's scroll to the content box. */
 	source = wb_vector_at(&frame->list.items, index);
 	*item = *source;
-	item->x += x - frame->tree->scroll_x;
-	item->y += y - frame->tree->scroll_y;
+	item->x += x - frame->scroll_x;
+	item->y += y - frame->scroll_y;
 	if (item->kind == PAINT_GROUP && item->transformed) {
-		item->map_x += x - frame->tree->scroll_x;
-		item->map_y += y - frame->tree->scroll_y;
+		item->map_x += x - frame->scroll_x;
+		item->map_y += y - frame->scroll_y;
 	}
 	item->turned_by = NULL;
 	if (!layers_ok)
@@ -12721,8 +12718,13 @@ snapshot_image(
 {
 	int error;
 
+	/* A canvas's record takes a frame of itself, which is held in its place. */
+	error = canvas_present(bitmap);
+	if (error != 0)
+		return error;
 	if (bitmap->hold != NULL) {
 		*own = *bitmap;
+		own->record = NULL;
 		own->hold = img_hold_retain(bitmap);
 		return 0;
 	}
@@ -13506,6 +13508,11 @@ list_region_images(
 		if (item->image == NULL)
 			continue;
 
+		/* A canvas's record takes a frame of itself, which the region holds. */
+		error = canvas_present(item->image);
+		if (error != 0)
+			return error;
+
 		/* A picture of an arena stays as it is. */
 		if (item->image->hold == NULL && item->image->pixels != NULL)
 			continue;
@@ -13529,6 +13536,7 @@ list_region_images(
 		}
 		*copy = *source;
 		copy->hold = NULL;
+		copy->record = NULL;
 		item->image = copy;
 	}
 

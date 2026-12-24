@@ -12,7 +12,9 @@
  * thread_self(SET_ROBUST).  When the thread ends, by thread_exit() or by the
  * exit of its process, robust_release_current() walks that list in the
  * thread's own address space, marks each mutex it still holds as owner-died
- * and wakes one waiter of each.
+ * and wakes one waiter of each.  The end of init (process 1) is the exception
+ * and walks no list: the walk reads memory that may sit on a disk that is
+ * gone.
  */
 
 #include "kern/robust.h"
