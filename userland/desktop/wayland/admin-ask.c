@@ -194,6 +194,15 @@ struct admin_view {
 	int pressed;
 	int hover;
 	unsigned armed_drawn;
+
+	/*
+	 * The screen changed (refit: no frame has drawn the new places yet),
+	 * and when the first frame after it was drawn (0: none): a press is
+	 * taken only ADMIN_ARM_MS later.
+	 */
+	unsigned refit;
+	uint64_t settled_ms;
+
 	char who[KWL_TITLE_MAX];
 	unsigned wrapped;
 	unsigned line_count;
@@ -668,6 +677,7 @@ kwl_admin_ask_button(
 	uint32_t button,
 	uint32_t state)
 {
+	uint64_t now;
 	int choice;
 	int armed;
 	int hit;
@@ -696,6 +706,13 @@ kwl_admin_ask_button(
 	if (!armed)
 		return 1;
 
+	/* No press is taken before the places of a changed screen have been seen: it may be meant for what was there. */
+	now = kwl_milliseconds();
+	if (admin_state.view.refit)
+		return 1;
+	if (admin_state.view.settled_ms != 0U && now < admin_state.view.settled_ms + ADMIN_ARM_MS)
+		return 1;
+
 	/* A press on a button holds it. */
 	if (hit >= 0) {
 		admin_state.view.pressed = hit;
@@ -704,6 +721,28 @@ kwl_admin_ask_button(
 
 	/* Succeeded: the button was the dialog's. */
 	return 1;
+}
+
+/*
+ * The screen's size or turning changes: what is held is let go, and no press
+ * is taken until the new places have been seen for ADMIN_ARM_MS.  The keys
+ * go on.
+ */
+void
+kwl_admin_ask_refit(
+	void)
+{
+	/* Only a dialog that shows. */
+	if (!admin_state.view.open)
+		return;
+
+	/* Nothing held or lit over the change. */
+	admin_state.view.pressed = ADMIN_NONE;
+	admin_state.view.hover = ADMIN_NONE;
+
+	/* The time the new places count from is the next frame's. */
+	admin_state.view.refit = 1U;
+	admin_state.view.settled_ms = 0U;
 }
 
 /*
@@ -877,6 +916,12 @@ kwl_admin_ask_draw(
 	now = kwl_milliseconds();
 	if (admin_state.view.first_ms == 0U)
 		admin_state.view.first_ms = now;
+
+	/* The new places after a change of the screen count from here. */
+	if (admin_state.view.refit) {
+		admin_state.view.refit = 0U;
+		admin_state.view.settled_ms = now;
+	}
 
 	/* Drawn in the output's own places, over everything: nothing of a layer, a window's cover or a backdrop. */
 	server->layer_on = 0;

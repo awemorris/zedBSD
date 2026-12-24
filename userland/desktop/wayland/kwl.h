@@ -3214,6 +3214,8 @@ int kwl_admin_ask_button(struct kwl_server *server, uint32_t button, uint32_t st
 int kwl_admin_ask_key(struct kwl_server *server, uint32_t key, uint32_t state);
 int kwl_admin_ask_motion(struct kwl_server *server);
 int kwl_admin_ask_holds(struct kwl_server *server);
+/* The screen's size or turning changes: the admin dialog, if it shows, lets go of what is held (admin-ask.c). */
+void kwl_admin_ask_refit(void);
 void kwl_admin_ask_power(struct kwl_server *server);
 
 /* The security keys: the request objects, their progress and their dialog (key-ask-request.c, key-ask.c). */

@@ -536,14 +536,18 @@ insertion and the check. The mark, the site, the origin, the application and
 the warning are never left out; where the screen is too small, the key's model,
 the heading, the account's name, the top page and the line of explanation are.
 In two columns the site takes two lines, and the page two or (in a low card)
-three, before their left is cut, so that the end that names their owner stays;
-when even that does not fit, they go back to one line. A request long enough to
+three, before their left is cut, so that the end that names their owner stays.
+The site's second line starts after a '.' where that fills at least half of it.
+Where the left column would not keep the top page, the page and then the site
+give up their extra lines first. A request long enough to
 say that its time is nearly over keeps the line for it from the start, and an
 account or a button that moves for any reason while its state is on screen takes
-no press until it has been seen there for 500 ms.
+no press until it has been seen there for 500 ms. So does another list of
+accounts under the same state.
 When the screen's size, scale or turning changes, what is held is let go, the
 card is laid out again and no press is taken until the new places have been on
-screen for 500 ms; the keyboard, the typed PIN and the request go on.
+screen for 500 ms; the keyboard, the typed PIN and the request go on.  The
+administrator permission dialog lets go of its buttons the same way.
 
 ### 2. On Keiland's compositor for Linux and FreeBSD
 
