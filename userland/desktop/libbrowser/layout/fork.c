@@ -870,5 +870,5 @@ fork_memo_check(
 	if (!tree->memo_on || tree->reuse != NULL || tree->memo_live != 0U)
 		return;
 	for (box = container; box != NULL; box = box->parent)
-		assert(box->memo == NULL || !box->memo->valid);
+		assert(box->memo == NULL || !box->memo->current);
 }

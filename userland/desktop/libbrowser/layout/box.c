@@ -5845,7 +5845,7 @@ layout_box_patch_paint(
 	for (up = box; up != NULL; up = up->parent) {
 		up->reuse_recorded = 0;
 		if (up->memo != NULL)
-			up->memo->valid = 0;
+			up->memo->current = 0;
 	}
 
 	/* What a box left out of the document's height holds may have come into view. */

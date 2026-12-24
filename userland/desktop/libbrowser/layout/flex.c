@@ -152,9 +152,12 @@ static int flex_memo_length_free(const struct css_length *length);
 static int flex_memo_height_free(const struct layout_box *box, int depth);
 static int flex_definite_free(const struct layout_box *box, int depth, int forced);
 static int flex_table_definite_free(const struct layout_box *box, int depth);
-static int flex_memo_neutral(struct layout_memo *record, const struct layout_box *item);
+static int flex_memo_neutral(struct layout_memo_entry *entry, const struct layout_box *item);
 static int flex_memo_row_neutral(const struct layout_box *item);
-static int flex_memo_measured(struct layout_memo *record, const struct layout_box *item, uint64_t context, const struct flex_final *final);
+static int flex_memo_measured(struct layout_memo_entry *entry, const struct layout_box *item, uint64_t context, const struct flex_final *final);
+static struct layout_memo_entry *flex_memo_find(const struct layout_memo *record, uint64_t key);
+static void flex_memo_use(struct layout_memo *record, struct layout_memo_entry *entry);
+static struct layout_memo_entry *flex_memo_entry_for(struct layout_tree *tree, struct layout_memo *record, uint64_t key);
 static void flex_pack_add(struct flex_pack *pack, const void *data, size_t size);
 static void flex_pack_box(struct flex_pack *pack, const struct layout_box *box, const struct layout_box *top, int depth, int unrecorded);
 static void flex_pack_free(struct flex_pack *pack);
@@ -606,7 +609,7 @@ flex_table_definite_free(
  */
 static int
 flex_memo_neutral(
-	struct layout_memo *record,
+	struct layout_memo_entry *entry,
 	const struct layout_box *item)
 {
 	const struct layout_box *child;
@@ -615,9 +618,9 @@ flex_memo_neutral(
 	layout_unit gap;
 	layout_unit count;
 
-	if (record->neutral != 0)
-		return record->neutral == 1;
-	record->neutral = 2;
+	if (entry->neutral != 0)
+		return entry->neutral == 1;
+	entry->neutral = 2;
 
 	/* The item's own layout reads its height only for what a ratio and a containment make of it. */
 	if (item->style->aspect_ratio > 0.0f || item->style->column_count != 0 || layout_multicol_wanted(item))
@@ -627,7 +630,7 @@ flex_memo_neutral(
 			return 0;
 	}
 	if (item->style->display == CSS_DISPLAY_BLOCK || item->style->display == CSS_DISPLAY_LIST_ITEM) {
-		record->neutral = 1;
+		entry->neutral = 1;
 		return 1;
 	}
 
@@ -637,7 +640,7 @@ flex_memo_neutral(
 
 	/* A row of one line is as thick as its items, which is the height it was measured at. */
 	if (flex_memo_row_neutral(item)) {
-		record->neutral = 1;
+		entry->neutral = 1;
 		return 1;
 	}
 	if (item->style->flex_direction != CSS_FLEX_COLUMN || item->style->flex_wrap != CSS_FLEX_NOWRAP)
@@ -664,9 +667,9 @@ flex_memo_neutral(
 	}
 	if (count > 1)
 		used += gap * (count - 1);
-	if (used != record->height)
+	if (used != entry->out.height)
 		return 0;
-	record->neutral = 1;
+	entry->neutral = 1;
 	return 1;
 }
 
@@ -711,12 +714,12 @@ flex_memo_row_neutral(
  */
 static int
 flex_memo_measured(
-	struct layout_memo *record,
+	struct layout_memo_entry *entry,
 	const struct layout_box *item,
 	uint64_t context,
 	const struct flex_final *final)
 {
-	if (!record->measured || record->context != context)
+	if (!entry->measured || entry->context != context)
 		return 0;
 	if (item->table_wrapper_height != 0)
 		return 0;
@@ -726,15 +729,15 @@ flex_memo_measured(
 		if (item->style->height.unit != CSS_UNIT_AUTO || item->style->min_height.unit != CSS_UNIT_AUTO ||
 		    item->style->max_height.unit != CSS_UNIT_NONE)
 			return 0;
-		if (final->margin_start != record->margin_top || final->margin_end != record->margin_bottom)
+		if (final->margin_start != entry->out.margin[CSS_TOP] || final->margin_end != entry->out.margin[CSS_BOTTOM])
 			return 0;
-		return flex_memo_style(item->style, 1) == record->core;
+		return flex_memo_style(item->style, 1) == entry->core;
 	}
-	if (final->size != record->height || final->margin_start != record->margin_top || final->margin_end != record->margin_bottom)
+	if (final->size != entry->out.height || final->margin_start != entry->out.margin[CSS_TOP] || final->margin_end != entry->out.margin[CSS_BOTTOM])
 		return 0;
-	if (flex_memo_style(item->style, 1) != record->core)
+	if (flex_memo_style(item->style, 1) != entry->core)
 		return 0;
-	return flex_memo_neutral(record, item);
+	return flex_memo_neutral(entry, item);
 }
 
 /* A copy of an item and what is below it as the layout left it, to compare with what a layout it was left out for would make. */
@@ -1047,12 +1050,13 @@ flex_item_layout(
 	struct flex_pack before;
 	struct flex_pack after;
 	struct layout_memo *record;
+	struct layout_memo_entry *entry;
 	uint64_t context;
 	uint64_t key;
 	uint64_t style;
 	int measured;
 	int same;
-	int was_valid;
+	int was_current;
 	int lead;
 	int kept;
 	int error;
@@ -1062,7 +1066,7 @@ flex_item_layout(
 	tree->replay_lead = 0;
 
 	/* An item the record cannot hold is laid out as it is. */
-	was_valid = 0;
+	was_current = 0;
 	same = 0;
 	measured = 0;
 	key = 0;
@@ -1078,47 +1082,42 @@ flex_item_layout(
 
 		/* The record holds while nothing has touched what it is of (the item is hashed only when the rest could hold). */
 		record = child->memo;
-		was_valid = record != NULL && record->valid;
+		was_current = record != NULL && record->current;
 
 		/*
 		 * An item of an earlier tree that comes out of the same layout as its record has (in the layout it ended with,
 		 * or in the lead one before it) is put back as that layout left it, when what it is given and the item are what
 		 * they were.  What is below it is the earlier tree's, moved to where the item is by the final pass.
 		 */
-		if (was_valid && !tree->replay_off && !flex_memo_verifying() && layout_reuse_replayable(tree, child)) {
-			const struct layout_memo_out *out;
-			uint64_t want;
-
-			out = NULL;
-			want = 0;
-			if (record->key == key) {
-				out = &record->out;
-				want = record->state;
-			} else if (lead && record->lead_valid && record->lead_key == key) {
-				out = &record->lead_out;
-				want = record->lead_state;
-			}
-			if (out != NULL && (out->baselines & 4U) != 0U) {
-				flex_memo_out_apply(child, out);
-				if (flex_memo_state(child) == want && !(tidy && flex_item_tidy(child) != 0)) {
-					record->applied = out;
-					record->stale = out != &record->out;
+		if (was_current && !tree->replay_off && !flex_memo_verifying() && layout_reuse_replayable(tree, child)) {
+			entry = NULL;
+			if (record->last->key == key)
+				entry = record->last;
+			else if (lead && record->lead != NULL && record->lead->key == key)
+				entry = record->lead;
+			if (entry != NULL && (entry->out.baselines & 4U) != 0U) {
+				flex_memo_out_apply(child, &entry->out);
+				if (flex_memo_state(child) == entry->state && !(tidy && flex_item_tidy(child) != 0)) {
+					record->applied = entry;
+					record->stale = entry != record->last;
 					child->reuse_skipped = 1;
 					child->replayed = 1;
-					if (!record->stale)
+					if (!record->stale) {
 						record->epoch = tree->memo_epoch;
+						entry->epoch = tree->memo_epoch;
+					}
 					tree->memo_live++;
 					layout_trace_operation(tree, child, LAYOUT_TRACE_KEPT, room, FLEX_KEPT_REPLAY);
 					return 0;
 				}
 			}
 		}
-		if (record != NULL && record->valid && record->epoch == tree->memo_epoch &&
-		    (record->key == key || (final != NULL && record->measured && record->context == context)) &&
-		    flex_memo_state(child) == record->state) {
-			if (record->key == key) {
+		if (was_current && record->epoch == tree->memo_epoch) {
+			entry = record->last;
+			if (entry->key == key && flex_memo_state(child) == entry->state) {
 				same = 1;
-			} else if (flex_memo_measured(record, child, context, final)) {
+			} else if (final != NULL && entry->measured && entry->context == context && flex_memo_state(child) == entry->state &&
+			    flex_memo_measured(entry, child, context, final)) {
 				same = 1;
 				measured = 1;
 			}
@@ -1126,7 +1125,7 @@ flex_item_layout(
 		if (same) {
 			/* A layout left out leaves the margins across as the record had them, which the layout it stands in for makes zero when they are auto. */
 			if (tidy && flex_item_tidy(child) != 0)
-				record->valid = 0;
+				record->current = 0;
 			if (!flex_memo_verifying()) {
 				if (measured) {
 					tree->memo_measured++;
@@ -1167,7 +1166,7 @@ flex_item_layout(
 		return error;
 	if (error != 0) {
 		if (child->memo != NULL)
-			child->memo->valid = 0;
+			child->memo->current = 0;
 		return error;
 	}
 
@@ -1179,41 +1178,103 @@ flex_item_layout(
 			return 0;
 		child->memo = record;
 	}
+	entry = flex_memo_entry_for(tree, record, key);
+	if (entry == NULL) {
+		record->current = 0;
+		return 0;
+	}
 
 	/* A record of an earlier tree is this tree's from now on (its epochs are the tree's serial times 4 and more). */
 	if (record->epoch / 4 != tree->serial)
 		tree->memo_live++;
 	record->epoch = tree->memo_epoch;
-	record->key = key;
-	record->context = context;
-	record->state = flex_memo_state(child);
-	record->height = child->height;
-	record->margin_top = child->margin[CSS_TOP];
-	record->margin_bottom = child->margin[CSS_BOTTOM];
-	record->neutral = 0;
-
-	/* What the layout made of the item's own box, and, for the lead one of a row, as the layout before the last. */
-	flex_memo_out_take(tree, child, &record->out);
-	record->stale = 0;
-	record->applied = &record->out;
-	if (!was_valid)
-		record->lead_valid = 0;
-	if (lead) {
-		record->lead_key = key;
-		record->lead_state = record->state;
-		record->lead_out = record->out;
-		record->lead_valid = 1;
-	}
+	entry->epoch = tree->memo_epoch;
+	entry->context = context;
+	entry->state = flex_memo_state(child);
+	entry->neutral = 0;
+	flex_memo_out_take(tree, child, &entry->out);
 
 	/* Left to its content in height, the layout may stand in for the one at that height. */
-	record->measured = child->style->height.unit == CSS_UNIT_AUTO && child->style->min_height.unit == CSS_UNIT_AUTO &&
+	entry->measured = child->style->height.unit == CSS_UNIT_AUTO && child->style->min_height.unit == CSS_UNIT_AUTO &&
 	    child->style->max_height.unit == CSS_UNIT_NONE && child->style->margin[CSS_TOP].unit != CSS_UNIT_AUTO &&
 	    child->style->margin[CSS_BOTTOM].unit != CSS_UNIT_AUTO && child->height_indefinite == 0;
-	record->core = record->measured ? flex_memo_style(child->style, 1) : 0;
-	record->valid = 1;
+	entry->core = entry->measured ? flex_memo_style(child->style, 1) : 0;
+
+	/* The content is this layout's, and the lead one of a row is kept as the one before the last. */
+	record->last = entry;
+	record->applied = entry;
+	record->stale = 0;
+	if (!was_current)
+		record->lead = NULL;
+	if (lead)
+		record->lead = entry;
+	record->current = 1;
 	return 0;
 }
 
+/* Finds the entry of a key in an item's record (NULL for none). */
+static struct layout_memo_entry *
+flex_memo_find(
+	const struct layout_memo *record,
+	uint64_t key)
+{
+	int index;
+
+	for (index = 0; index < record->count; index++) {
+		if (record->entries[index]->key == key)
+			return record->entries[index];
+	}
+	return NULL;
+}
+
+/* Moves an entry of a record to the front of its entries, as the one used last. */
+static void
+flex_memo_use(
+	struct layout_memo *record,
+	struct layout_memo_entry *entry)
+{
+	int index;
+
+	for (index = 0; index < record->count && record->entries[index] != entry; index++)
+		;
+	for (; index > 0; index--)
+		record->entries[index] = record->entries[index - 1];
+	record->entries[0] = entry;
+}
+
+/*
+ * Gives the entry a layout under a key is kept in, and moves it to the front: the one of that key, a new one,
+ * or the one used longest ago of a full record.  NULL without memory and with none to take.
+ */
+static struct layout_memo_entry *
+flex_memo_entry_for(
+	struct layout_tree *tree,
+	struct layout_memo *record,
+	uint64_t key)
+{
+	struct layout_memo_entry *entry;
+
+	entry = flex_memo_find(record, key);
+	if (entry == NULL && record->count < LAYOUT_MEMO_ENTRIES) {
+		entry = wb_arena_zalloc(&tree->arena, sizeof(*entry));
+		if (entry != NULL) {
+			record->entries[record->count] = entry;
+			record->count++;
+		}
+	}
+	if (entry == NULL) {
+		if (record->count == 0)
+			return NULL;
+
+		/* The one used longest ago is taken over; a lead layout it was is forgotten. */
+		entry = record->entries[record->count - 1];
+		if (record->lead == entry)
+			record->lead = NULL;
+	}
+	entry->key = key;
+	flex_memo_use(record, entry);
+	return entry;
+}
 
 /* One flex line while the container's lines are being sized. */
 struct flex_line {
@@ -4700,8 +4761,8 @@ flex_relay_cross_item(
 	same = stretched && child->style->aspect_ratio <= 0.0f &&
 	    (child->style->min_height.unit == CSS_UNIT_AUTO || child->style->min_height.unit == CSS_UNIT_PX) &&
 	    (child->style->max_height.unit == CSS_UNIT_NONE || child->style->max_height.unit == CSS_UNIT_PX) &&
-	    height == child->height && flex_memo_usable(tree, child) && child->memo != NULL && child->memo->valid &&
-	    child->memo->epoch == tree->memo_epoch && child->memo->state == flex_memo_state(child) &&
+	    height == child->height && flex_memo_usable(tree, child) && child->memo != NULL && child->memo->current &&
+	    child->memo->epoch == tree->memo_epoch && child->memo->last->state == flex_memo_state(child) &&
 	    (child->style->display == CSS_DISPLAY_TABLE || child->style->display == CSS_DISPLAY_INLINE_TABLE ?
 	    child->width == item->size && flex_table_definite_free(child, 0) : flex_definite_free(child, 0, 0));
 	memset(&before, 0, sizeof(before));

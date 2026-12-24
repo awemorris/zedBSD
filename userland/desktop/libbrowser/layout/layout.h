@@ -288,45 +288,54 @@ struct layout_tall {
 	} kinds[4];
 };
 
-/*
- * What a flex container remembers of the last layout of one of its items (flex.c), so that measuring the item
- * again under the same things, or laying it out at the size it was measured at, leaves the item as the layout
- * did instead of laying out all below it again.  Within a tree it holds for one pass (epoch): a layout of any
- * box at or below the item ends it (layout_memo_touch), and so does the item being changed by anything but the
- * layout.  A later tree that takes the item's box from this one keeps the record with it, and may put back what
- * the layout made of the item (out, lead_out) when the item is given the same and is as it was (state); the
- * record lives in the arena of the tree that made it, which the later tree holds while it holds any box of it.
- */
-struct layout_memo {
-	/* The pass it was made in (layout_tree.memo_epoch), and whether nothing has touched the item or what is below it since. */
+/* What one layout of an item was given, and what it made of the item's own box (struct layout_memo). */
+struct layout_memo_entry {
+	/* The pass it was made in (layout_tree.memo_epoch). */
 	uint64_t epoch;
-	int valid;
 	/* What the layout was given: the call, and everything of the tree and the box it can read (key), the part of that not the item's style or its flag (context). */
 	uint64_t key;
 	uint64_t context;
 	/* The item's style with the sizes a flex container gives it left out; and the item as the layout left it. */
 	uint64_t core;
 	uint64_t state;
-	/* The item's content height and vertical margins then, and whether it was measured with its height left to the content. */
-	layout_unit height;
-	layout_unit margin_top;
-	layout_unit margin_bottom;
+	/* Whether it was measured with its height left to the content. */
 	int measured;
 	/* Whether laying the item out at its measured height is the same layout (0: not found out, 1: it is, 2: it is not). */
 	int neutral;
-	/*
-	 * What the layout made of the item's own box (out), and the same for the layout before it in a row of the
-	 * container (lead: a row item is laid out at its width, and again at the height the line gives it), with
-	 * the key and state of each, for another tree to put back; and which of the two the item has now.
-	 */
+	/* What the layout made of the item's own box. */
 	struct layout_memo_out out;
-	uint64_t lead_key;
-	uint64_t lead_state;
-	struct layout_memo_out lead_out;
-	int lead_valid;
-	/* Whether the item has what lead has (not out), and so is not what the layout at the height of the line makes. */
+};
+
+/* The most layouts of an item a record keeps. */
+#define LAYOUT_MEMO_ENTRIES	4
+
+/*
+ * What a flex container remembers of the layouts of one of its items (flex.c), so that measuring the item
+ * again under the same things, or laying it out at the size it was measured at, leaves the item as the layout
+ * did instead of laying out all below it again.  Within a tree it holds for one pass (epoch): a layout of any
+ * box at or below the item ends what it knows of the content (layout_memo_touch), and so does the item being
+ * changed by anything but the layout.  A later tree that takes the item's box from this one keeps the record
+ * with it, and may put back what the last layout or the lead one made of the item when the item is given the
+ * same and is as it was (state).  The record and its entries live in the arenas of the trees that made them,
+ * which a later tree holds while it holds any box of them.
+ */
+struct layout_memo {
+	/* The pass of the last layout, and whether nothing has touched the item or what is below it since (the content is then as that layout left it). */
+	uint64_t epoch;
+	int current;
+	/* The layouts kept, the most recently used first. */
+	struct layout_memo_entry *entries[LAYOUT_MEMO_ENTRIES];
+	int count;
+	/*
+	 * The layout the content is of (last); the layout before it in a row of the container (lead: a row item is
+	 * laid out at its width, and again at the height the line gives it; NULL for none), for another tree to put
+	 * back; and the one the item's own box has now (applied).
+	 */
+	struct layout_memo_entry *last;
+	struct layout_memo_entry *lead;
+	const struct layout_memo_entry *applied;
+	/* Whether the item has what lead made (not last), and so is not what the layout at the height of the line makes. */
 	int stale;
-	const struct layout_memo_out *applied;
 };
 
 /* The most columns a cell or a column element spans, and a table's column elements stand for. */
@@ -1555,7 +1564,7 @@ layout_memo_touch(
 		root = tree->task->root;
 	for (; box != NULL; box = box->parent) {
 		if (box->memo != NULL)
-			box->memo->valid = 0;
+			box->memo->current = 0;
 
 		/* A layout out of the flow does not change the size of what holds it in the flow. */
 		if (box->out_of_flow)
