@@ -143,11 +143,10 @@ has not yet arrived. Its properties are the ones other stages rely on.
 - The module has a text form for tests and a reference interpreter that
   executes it on the host. Neither is used by `cc` when it compiles.
 
-There is one level of optimization, and it is on by default: `cc` and the
-other driver programs compile as with `-O1` unless `-O0` is given. `-O0`
-runs no pass on the IR; every other level runs the same passes, which are
-control-flow simplification, promotion of scalar locals to registers,
-constant folding, copy propagation and removal of dead code. The passes
+Optimization is on by default: `cc` and the other driver programs compile as
+with `-O1` unless `-O0` is given. `-O0` runs no pass on the IR; every other
+level runs control-flow simplification, promotion of scalar locals to
+registers, constant folding, copy propagation and removal of dead code. The passes
 never remove or reorder an operation that has an effect, and never fold an
 operation that would trap at run time. The register allocator runs at every
 level; with the optimizer on it also chooses registers so that more copies
@@ -159,10 +158,14 @@ level gives a set of passes (`ir_passes_for`), `-fzcc-pass` and
 `-fno-zcc-pass` add and remove single ones, and before optimizing, each
 function gets its own copy of the set, or none when `-fzcc-opt-range`
 excludes it. The inliner follows the caller's set and the back ends read the
-set of the function they compile. No pass has a level yet, so every level above
-`-O0` makes the same code. `userland/base/cc/tests/opt-bisect.sh` uses the range
-and the single passes to find the file, function and pass that changes a
-program's behaviour.
+set of the function they compile. `-O2` adds `short-branch` (the two-byte forms
+of x86_64 jumps, chosen by the assembler, which always uses them for `.s` and
+`.S` files) and `push-saves` (x86_64 saves of the preserved registers by push
+and pop, at the places the moves used); `-Os` adds these, `size-inline`
+(smaller inlining limits) and `no-function-align` (no padding before a
+function). `-O1` runs none of them.
+`userland/base/cc/tests/opt-bisect.sh` uses the range and the single passes to
+find the file, function and pass that changes a program's behaviour.
 
 ## Targets
 
@@ -749,9 +752,8 @@ for the points that concern a user of the compiler.
   compiler chooses the registers of the operands that name no register, in
   the order its allocator takes them, and the assembler does not know every
   instruction a template may use.
-- There is one level of optimization, and the options that name more
-  (`-O2`, `-O3`, `-Os`) select that level. `-fopenmp` has no effect on the
-  code, and the OpenMP directives are not translated.
+- `-O2`, `-O3` and `-Os` add only a few passes to `-O1`. `-fopenmp` has no
+  effect on the code, and the OpenMP directives are not translated.
 - There is no link-time optimization. `-flto` gives a warning and ordinary
   objects, which link as they are: a program that asks for it can be built,
   while a build system that tries the option (CMake reads the text of the

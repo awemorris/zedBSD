@@ -346,19 +346,28 @@ static const struct {
 };
 
 /*
- * Returns the set of passes a level of optimization runs; no pass is switched
- * on for any level yet.
+ * Returns the set of passes a level of optimization runs, and -Os (size) adds
+ * the passes that only make the code smaller.
  */
 uint32_t
 ir_passes_for(
 	int level,
 	int size)
 {
-	ZC_UNUSED_PARAMETER(level);
-	ZC_UNUSED_PARAMETER(size);
+	uint32_t passes;
 
-	/* No level runs a pass of its own: every level above 0 is -O1. */
-	return 0;
+	/* -O0 and -O1 run no pass of their own. */
+	if (level < 2)
+		return 0;
+
+	/* The passes of -O2, which -Os runs too. */
+	passes = IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES;
+
+	/* -Os also copies less and leaves out the padding before a function. */
+	if (size != 0)
+		passes |= IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN;
+
+	return passes;
 }
 
 /*

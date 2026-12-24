@@ -1000,11 +1000,20 @@ the next word when that word is one of
 .B s
 and
 .BR z .
-There is one level of optimization, and it is on by default: every level except
+The optimizer is on by default, at
+.BR \-O1 ;
 .B \-O0
-is that level, and
-.B \-O0
-turns the optimizer off.
+turns it off.
+.B \-O2
+(also
+.B \-O3
+and
+.BR \-Ofast )
+adds a few passes, and
+.B \-Os
+(also
+.BR \-Oz )
+adds those and passes that make the code smaller.
 A lone
 .B \-O
 and an empty or unknown level are the same as
@@ -1034,7 +1043,20 @@ The names are
 .B address
 and
 .BR fold\-load ;
-no level runs any of them yet, and none of them does anything.
+.B \-O2
+runs
+.B short\-branch
+(the short forms of x86_64 jumps to a label)
+and
+.B push\-saves
+(x86_64 saves of the preserved registers by push and pop);
+.B \-Os
+also runs
+.B size\-inline
+(smaller inlining limits) and
+.B no\-function\-align
+(no padding before a function).
+No level runs the other passes yet, and they do nothing.
 .B \-fzcc\-opt\-range=
 gives the set only to the functions numbered
 .I a
