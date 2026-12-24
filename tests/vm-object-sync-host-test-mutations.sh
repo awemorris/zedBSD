@@ -1,11 +1,12 @@
 #!/bin/sh
-# Mutation check of tests/vm-object-sync-host-test.c.
+# Mutation check of tests/vm-object-sync-host-test.c, and of what
+# tests/vm-object-put-host-test.c checks of the barrier an object owes.
 #
 #   sh tests/vm-object-sync-host-test-mutations.sh [WORKDIR]
 #
-# Each mutation changes one thing in a copy of src/kern/vm/object-sync.c or
-# object-content.c; the test must FAIL for it (the copy is passed to the test
-# script as TREE).
+# Each mutation changes one thing in a copy of src/kern/vm/object-sync.c,
+# object-content.c or object.c; the test must FAIL for it (the copy is passed
+# to the test script as TREE).
 # Prints `Sn: KILLED` or `Sn: SURVIVED` and exits 1 if any mutation survived,
 # did not build or did not apply exactly once.  Nothing is removed: without a
 # WORKDIR a new directory is made under build/tmp each run.
@@ -25,7 +26,9 @@ root = sys.argv[1]
 work = sys.argv[2]
 SYNC = "src/kern/vm/object-sync.c"
 CONTENT = "src/kern/vm/object-content.c"
-TEST = "tests/vm-object-sync-host-test.c"
+OBJECT = "src/kern/vm/object.c"
+TEST = "tests/vm-object-sync-host-test"
+PUT_TEST = "tests/vm-object-put-host-test"
 
 GIVE_UP = "if (first_error == EROFS && (page->flags & VM_OBJECT_PAGE_DIRTY) != 0) {"
 TIMED = "\t\t\t\t*written_end = position;\n"
@@ -247,6 +250,23 @@ MUTATIONS = [
     ("S71", SYNC, "\t\t\t    error != ETIMEDOUT &&\n",
      "",
      "a device that does not answer is counted and narrows"),
+    ("S72", OBJECT, "\t\tobject->inode->i_vm_unsettled = 1;\n",
+     "\t\tobject->inode->i_vm_unsettled = 0;\n",
+     "the barrier an object owes is lost with the object"),
+    ("S73", OBJECT, "if (object->settled < object->unsettled)",
+     "if (object->settled <= object->unsettled)",
+     "an object that owes nothing leaves a barrier to the next one"),
+    ("S74", OBJECT, "\t\tobject->unsettled = 1;\n",
+     "",
+     "the next object does not take the barrier over"),
+    ("S75", OBJECT, "\t\tinode->i_vm_unsettled = 0;\n",
+     "",
+     "a barrier that was made is owed again by the next object"),
+    ("S76", OBJECT, "\tobject->generation = 1;\n\tobject->inode = inode;\n\n\t/* An optional",
+     "\tobject->generation = 1;\n\tobject->inode = inode;\n"
+     "\tobject->unsettled = inode->i_vm_unsettled;\n"
+     "\tinode->i_vm_unsettled = 0;\n\n\t/* An optional",
+     "an object that is never published takes the barrier with it"),
 ]
 
 bad = 0
@@ -258,8 +278,9 @@ for ident, source, old, new, what in MUTATIONS:
         if name.endswith(".h"):
             shutil.copy(os.path.join(root, "src/kern/vm", name),
                         os.path.join(tree, "src/kern/vm", name))
-    shutil.copy(os.path.join(root, TEST), os.path.join(tree, TEST))
-    for name in (SYNC, CONTENT):
+    test = PUT_TEST if source == OBJECT else TEST
+    shutil.copy(os.path.join(root, test + ".c"), os.path.join(tree, test + ".c"))
+    for name in (SYNC, CONTENT, OBJECT):
         shutil.copy(os.path.join(root, name), os.path.join(tree, name))
     with open(os.path.join(root, source)) as stream:
         text = stream.read()
@@ -271,7 +292,7 @@ for ident, source, old, new, what in MUTATIONS:
     with open(os.path.join(tree, source), "w") as stream:
         stream.write(text.replace(old, new, 1))
     run = subprocess.run(
-        ["sh", os.path.join(root, "tests/vm-object-sync-host-test.sh"),
+        ["sh", os.path.join(root, test + ".sh"),
          os.path.join(tree, "work")],
         env=dict(os.environ, TREE=tree), stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT, text=True, timeout=300)

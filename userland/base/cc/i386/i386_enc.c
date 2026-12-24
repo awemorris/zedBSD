@@ -1757,6 +1757,10 @@ i386_as_instruction(
 		fixup.size = encoded.fixups[fixup_index].size;
 		fixup.flags = encoded.fixups[fixup_index].flags;
 
+		/* The linker makes the GOT slot for the symbol, so a label of this object is named itself, not by its section and offset. */
+		if (fixup.reloc_type == ZC_R_386_GOT32)
+			fixup.flags |= AS_FIXUP_KEEP_SYMBOL;
+
 		/* A reference to the global offset table counts from the place, not from the symbol. */
 		i386_convert_got_fixup(ctx, &fixup, encoded.fixups[fixup_index].offset);
 

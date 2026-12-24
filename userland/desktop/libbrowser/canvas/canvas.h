@@ -25,11 +25,15 @@
  * The state also holds how a drawing is put on the canvas: its
  * compositing (globalCompositeOperation), its shadow and its filter.  A
  * filter is shared by the states that have it and counted, as a clip is.
+ *
+ * A text's glyphs are drawn from masks kept for the next drawing
+ * (canvas-glyph.c) when the state puts them on the canvas as they are.
  */
 
 #ifndef KEILAND_BROWSER_CANVAS_H
 #define KEILAND_BROWSER_CANVAS_H
 
+#include "canvas/canvas-log.h"
 #include "image/image.h"
 #include "text/text.h"
 #include "vector/vec-gradient.h"
@@ -38,6 +42,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <truetype/truetype.h>
 
 /* A filter function of css/css.h, which only the filter below and its maker look into. */
 struct css_filter;
@@ -206,10 +211,15 @@ struct canvas_paint {
 
 /*
  * A clipping region: the coverage the drawing is cut by, shared by the
- * saved states that have it (refs counts them).
+ * saved states that have it (refs counts them).  A region that is a rectangle
+ * of whole pixels (plain) is its box, left, top, right and bottom (all 0 when
+ * it holds no pixel), and its coverage is made only when a drawing has to
+ * meet it with another (canvas_clip_cover).
  */
 struct canvas_clip {
 	unsigned refs;
+	int box[4];
+	int plain;
 	struct vec_coverage cover;
 };
 
@@ -218,8 +228,9 @@ struct canvas_clip {
  * It never changes after it is made; the states that have it count it.
  */
 struct canvas_filter {
+	/* How many states hold it, changed on the page's thread only. */
 	unsigned refs;
-	/* The functions in order, none when count is 0; a drop-shadow's color may still be currentcolor's code. */
+	/* The functions in order, none when count is 0; a drop-shadow's color is the actual color (its maker resolves currentcolor before passing it here). */
 	struct css_filter *functions;
 	int count;
 	/* The text the page wrote (UTF-16 units), which the attribute reads back. */
@@ -239,7 +250,7 @@ struct canvas_state {
 	float shadow_blur;
 	float shadow_x;
 	float shadow_y;
-	/* The filter drawings go through, shared by the saved states that have it (NULL: none). */
+	/* The filter drawings go through, shared by the saved states that have it (none when NULL or its count is 0). */
 	struct canvas_filter *filter;
 	struct canvas_paint fill;
 	struct canvas_paint stroke;
@@ -267,19 +278,22 @@ struct canvas_state {
  * was made with alpha: false) keeps every pixel's alpha at 255.
  */
 /*
- * The surfaces of a page that have a spare (first).  The page and every
- * surface given the list hold it (holds), as a surface of a document that
- * a script keeps may outlive its page: from the page's end (closed) it
- * takes none.
+ * The surfaces of a page that have a spare (first), and the glyphs their
+ * texts have drawn (glyphs).  The page and every surface given the list hold
+ * it (holds), as a surface of a document that a script keeps may outlive its
+ * page: from the page's end (closed) it takes no spare.
  */
 struct canvas_spares {
 	struct canvas_surface *first;
+	struct canvas_glyphs *glyphs;
 	size_t holds;
 	int closed;
 };
 
 struct canvas_surface {
 	struct img_bitmap bitmap;
+	/* Where the drawing writes: the bitmap's pixels, set by canvas_touch for the drawing that follows it. */
+	struct canvas_output out;
 	/*
 	 * The pixels the canvas drew into before a committed frame took them (no pixels when there are none): once no frame
 	 * holds them they are drawn into again, made the picture by copying only the rectangle that differs (dirty: left,
@@ -360,6 +374,7 @@ struct canvas_filter *canvas_filter_create(const struct css_filter *functions, i
 void canvas_filter_retain(struct canvas_filter *filter);
 void canvas_filter_release(struct canvas_filter *filter);
 void canvas_save(struct canvas_surface *surface);
+int canvas_state_is_plain(const struct canvas_state *state);
 void canvas_restore(struct canvas_surface *surface);
 void canvas_read(const struct canvas_surface *surface, int64_t x, int64_t y, int64_t width, int64_t height, uint8_t *rgba);
 void canvas_write(struct canvas_surface *surface, const uint8_t *rgba, int64_t image_width, int64_t image_height, int64_t x, int64_t y, int64_t dirty_x, int64_t dirty_y, int64_t dirty_width, int64_t dirty_height, int *note);
@@ -369,6 +384,8 @@ void canvas_fill_rect(struct canvas_surface *surface, double x, double y, double
 void canvas_clear_rect(struct canvas_surface *surface, double x, double y, double width, double height, int *note);
 void canvas_stroke_rect(struct canvas_surface *surface, double x, double y, double width, double height, int *note);
 uint32_t canvas_composite_pixel(uint32_t destination, uint32_t color, unsigned coverage);
+uint32_t canvas_clear_pixel(uint32_t destination, unsigned coverage);
+uint32_t canvas_fade(uint32_t color, double alpha);
 int canvas_is_axis_aligned(const struct canvas_state *state);
 void canvas_composite_coverage(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, canvas_shader shader, void *shader_context, const struct vec_coverage *coverage, int *note);
 
@@ -413,6 +430,7 @@ void canvas_path_add(struct vec_path *path, const struct vec_path *from, const s
 const struct vec_path *canvas_path_place(struct canvas_surface *surface, const struct vec_path *from);
 void canvas_path_fill(struct canvas_surface *surface, const struct vec_path *path, enum vec_fill_rule rule, int *note);
 void canvas_path_clip(struct canvas_surface *surface, const struct vec_path *path, enum vec_fill_rule rule);
+int canvas_clip_cover(struct canvas_clip *clip);
 int canvas_path_contains(struct canvas_surface *surface, const struct vec_path *path, double x, double y, enum vec_fill_rule rule);
 void canvas_path_stroke(struct canvas_surface *surface, const struct vec_path *path, int *note);
 int canvas_path_stroke_contains(struct canvas_surface *surface, const struct vec_path *path, double x, double y);
@@ -434,6 +452,47 @@ uint32_t canvas_shading_color(void *context, int x, int y);
 
 /* A picture drawn onto the canvas (canvas-image.c). */
 void canvas_draw_image(struct canvas_surface *surface, const struct img_bitmap *source, double sx, double sy, double sw, double sh, double dx, double dy, double dw, double dh, int *note);
+
+/*
+ * The scratch the outlines of the glyphs are read into, grown to what the
+ * largest glyph read into it needs; its arrays are from realloc.
+ */
+struct canvas_glyph_scratch {
+	struct truetype_outline_point *points;
+	unsigned point_capacity;
+	unsigned *ends;
+	unsigned contour_capacity;
+};
+
+/* Where a glyph's design units go in the user's space: the pen's place, the scale and the baseline. */
+struct canvas_glyph_map {
+	double x;
+	double y;
+	double scale_x;
+	double scale_y;
+};
+
+/* The mask of a glyph as a drawing takes it, with the place of its top left from the pen's pixel. */
+struct canvas_glyph_image {
+	/* Held for the taker; NULL for a glyph without ink, or a large one. */
+	struct canvas_mask *mask;
+	int left;
+	int top;
+	/* Set for a glyph too large to be drawn as a mask. */
+	int large;
+};
+
+/* The cache of the glyphs' masks (canvas-glyph.c); only that file looks into it. */
+struct canvas_glyphs;
+
+int canvas_glyphs_create(struct canvas_glyphs **glyphs);
+void canvas_glyphs_clear(struct canvas_glyphs *glyphs);
+void canvas_glyphs_close(struct canvas_glyphs *glyphs);
+int canvas_glyph_take(struct canvas_glyphs *glyphs, struct text_system *system, const struct text_font *font, uint32_t code_point, const struct text_glyph *glyph, const float linear[4], unsigned phase_x, unsigned phase_y, struct canvas_glyph_image *image);
+
+/* A glyph's outline, read and added to a path (canvas-text.c). */
+int canvas_glyph_read(struct text_system *system, const struct text_font *font, uint32_t code_point, struct canvas_glyph_scratch *scratch, struct truetype_glyph_outline *outline, unsigned *units_per_em, int *face);
+void canvas_glyph_contour(struct vec_path *path, const struct vec_matrix *matrix, const struct canvas_glyph_map *map, const struct truetype_outline_point *points, unsigned count);
 
 /* Measuring and drawing text (canvas-text.c): the twelve numbers of a TextMetrics, in the order of its members; a text filled or stroked. */
 #define CANVAS_METRICS 12
