@@ -72,6 +72,10 @@ file may be impossible to write both as it is and as zeroes.
 The volume then stops taking writes, and every later write fails with
 .B EROFS
 until it is mounted again.
+A volume mounted with
+.B writethru
+can stop taking writes in the same way when the block that a new file takes has
+a bad sector.
 When data of a file that is already on the volume cannot be written there, only
 that file loses it.
 .PP

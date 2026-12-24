@@ -72,11 +72,13 @@
  *   through-slow      a barrier cut short by slow bad content fails its change
  *   edge-home         bad content beside directories on a volume off its lines
  *   edge-home-aligned the same on a volume that starts on a line
- *   lost-other        a loss is not told to a later file given the same number
+ *   lost-other        a loss is not told to a later file given the same number,
+ *                     and content of a file that cannot be told names none
  *   every-write       a new and an overwritten block each name their file
  *   tail-clear        a block a truncation writes through the cache names its file
  *   tail-log          a bad record of the tail journal is no file's loss
  *   snapshot-record   a bad record of a snapshot is no file's loss
+ *   fsync-other       another file's fsync succeeds beside bad content
  *
  * Build and run it with tests/ufs-bad-sector-host-test.sh.  The last line of
  * a scenario that passes is "NAME: PASS".
@@ -141,6 +143,7 @@ static void scenario_every_write(void);
 static void scenario_tail_clear(void);
 static void scenario_tail_log(void);
 static void scenario_snapshot_record(void);
+static void scenario_fsync_other(void);
 static uint64_t find_magic(const char *magic);
 static uint64_t block_sector(struct inode *inode, unsigned bytes);
 static void lose_content(void);
@@ -232,7 +235,8 @@ static const struct scenario scenarios[] = {
 	{ "every-write", scenario_every_write },
 	{ "tail-clear", scenario_tail_clear },
 	{ "tail-log", scenario_tail_log },
-	{ "snapshot-record", scenario_snapshot_record }
+	{ "snapshot-record", scenario_snapshot_record },
+	{ "fsync-other", scenario_fsync_other }
 };
 
 /*
@@ -2051,6 +2055,19 @@ scenario_lost_other(void)
 	}
 	ANSWER(mount_sync_all(), 0);
 	ANSWER(fsync_inode(a), 0);
+
+	/* Content whose file the cache could not keep track of. */
+	bad(sector, 0);
+	ANSWER(disk_write_context(volume_disk, sector + 16, 1, data, &context), 0);
+	context.content_owner = IO_CONTENT_UNKNOWN;
+	ANSWER(disk_write_context(volume_disk, sector + 32, 1, data, &context), 0);
+	bad(sector + 32, 1);
+	for (n = 0; n < 3; n++) {
+		pass_time(5000);
+		ANSWER(mount_sync_all(), EIO);
+	}
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(fsync_inode(a), 0);
 	inode_release(a);
 }
 
@@ -2212,5 +2229,44 @@ scenario_snapshot_record(void)
 		pass_time(5000);
 		ANSWER(mount_sync_all(), EIO);
 	}
+	inode_release(a);
+}
+
+/*
+ * On a volume without the batched journal a file's fsync syncs the volume.
+ * Another file's content that cannot be written fails that file's fsync and
+ * the volume's sync, not this one's.
+ */
+static void
+scenario_fsync_other(void)
+{
+	struct inode *a;
+	struct inode *d;
+	unsigned n;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	a = small_file("a", 8192, 1);
+	d = small_file("d", 8192, 2);
+	ANSWER(mount_sync_all(), 0);
+	bad(block_sector(a, 8192), 1);
+	ANSWER(small_write(a, 8192, 3), 0);
+
+	/* The block still waits: its own file and the volume say so, the other file not. */
+	pass_time(5000);
+	ANSWER(fsync_inode(d), 0);
+	ANSWER(fsync_inode(a), EIO);
+	ANSWER(mount_sync_all(), EIO);
+
+	/* The other file's syncs count the failures, and give the block up. */
+	for (n = 0; n < 2; n++) {
+		pass_time(5000);
+		ANSWER(fsync_inode(d), 0);
+	}
+	ANSWER(fsync_inode(a), EIO);
+
+	/* No sync of the volume saw the loss, so the next one says so. */
+	ANSWER(mount_sync_all(), EIO);
+	ANSWER(mount_sync_all(), 0);
+	inode_release(d);
 	inode_release(a);
 }

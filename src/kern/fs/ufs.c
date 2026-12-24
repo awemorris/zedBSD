@@ -1378,6 +1378,7 @@ static int ufs_buf_writeback_range(struct disk *disk, uint64_t sector, uint32_t 
 static int ufs_buf_writeback_cached(struct disk *disk, uint64_t sector, uint32_t count);
 static uint32_t ufs_buf_prefetch(struct disk *disk, uint64_t sector, uint32_t count);
 static int ufs_sync(struct mount *mountp);
+static int ufs_sync_volume(struct mount *mountp, int tell_content);
 static int ufs_sync_journal(struct ufs_mount_state *ms, struct mount *mountp);
 static int ufs_sync_commit(struct ufs_mount_state *ms, struct mount *mountp);
 static int journal_checkpoint_locked(struct mount *mountp);
@@ -4712,7 +4713,9 @@ content_lost(
 
 		/* The file is told only when it is still the one that wrote the blocks. */
 		inode = NULL;
-		error = inode_get(mountp, (ino_t)number, &inode);
+		error = ENOENT;
+		if (lost->owner != IO_CONTENT_UNKNOWN)
+			error = inode_get(mountp, (ino_t)number, &inode);
 		if (error == 0) {
 			/* A later file given the number is not told. */
 			if (info(inode)->generation == generation && io_error_record != NULL)
@@ -4725,6 +4728,16 @@ content_lost(
 		/* The volume is told too, so that the next sync of it says so. */
 		if (io_error_record != NULL)
 			io_error_record(&mountp->m_write_error, lost->error);
+
+		/* Content whose file could not be kept track of names no inode. */
+		if (lost->owner == IO_CONTENT_UNKNOWN) {
+			kern_logf("ufs: %s: %u blocks of a file that cannot be told, at block %llu of the device, given up, as they could not be written (error %d)\n",
+				  mountp->m_disk->d_name,
+				  (unsigned)lost->count,
+				  (unsigned long long)lost->block,
+				  lost->error);
+			continue;
+		}
 
 		/* Names what was given up. */
 		kern_logf("ufs: %s: %u blocks of inode %llu at block %llu of the device given up, as they could not be written (error %d)\n",
@@ -19605,6 +19618,7 @@ ufs_file_sync(
 	struct ufs_mount_state *ms;
 	int journaled;
 	int writable;
+	int own_error;
 	int error;
 
 	/* A call without a file has nothing to flush. */
@@ -19632,7 +19646,18 @@ ufs_file_sync(
 	 * that writes through has little left for it to write.
 	 */
 	if (!journaled) {
-		error = ufs_sync(mountp);
+		/*
+		 * The file's own blocks that wait in the cache are written
+		 * first, for its own answer: the volume's sync below does not
+		 * say whose content could not be written.
+		 */
+		mutex_lock(&inode->i_lock);
+
+		own_error = file_writeback_locked(inode);
+
+		mutex_unlock(&inode->i_lock);
+
+		error = ufs_sync_volume(mountp, 0);
 		if (error != 0)
 			return error;
 
@@ -19640,6 +19665,10 @@ ufs_file_sync(
 		writable = j3_writable(ms);
 		if (!writable && (mountp->m_flags & MOUNT_READ_ONLY) == 0)
 			return EROFS;
+
+		/* Reports why the file's blocks could not be written. */
+		if (own_error != 0)
+			return own_error;
 
 		/* Succeeded: the volume is durable, and the file with it. */
 		return 0;
@@ -22372,6 +22401,27 @@ static int
 ufs_sync(
 	struct mount *mountp)
 {
+	int error;
+
+	/* A sync of the volume answers for every file's content. */
+	error = ufs_sync_volume(mountp, 1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Writes out and flushes the whole volume.  tell_content is 0 for one file's
+ * sync, which answers for its own blocks itself: content of another file that
+ * could not be written is that file's and the next volume sync's to tell.
+ */
+static int
+ufs_sync_volume(
+	struct mount *mountp,
+	int tell_content)
+{
 	struct ufs_mount_state *ms;
 	struct disk_tries tries;
 	int stopped;
@@ -22426,8 +22476,8 @@ ufs_sync(
 	/* Tells the files, and the volume, of the content given up; no mount lock is held. */
 	content_lost(mountp, &tries);
 
-	/* Content that did not reach the disk fails the sync, though the rest went. */
-	if (error == 0)
+	/* Content that did not reach the disk fails a volume's sync, though the rest went. */
+	if (error == 0 && tell_content)
 		error = tries.content_error;
 
 	/* A sync cut short for the time its failures took has not written everything. */
