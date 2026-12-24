@@ -17,7 +17,9 @@
  * nothing for each element.  Where a helper takes a slot of an object, the
  * slot holds an object, never VM_VALUE_EMPTY or a value of another kind; a
  * slot of a function or of a this may hold any value, undefined for none.  A
- * new array is kept in the method's own result slot, which its caller holds.
+ * new array is made in the method's own result slot and not pinned: what calls
+ * a native keeps what is in its result slot for as long as the native runs
+ * (function_run_native in vm/function.c).
  */
 
 #define VM_SLOT_API 1
@@ -2780,12 +2782,16 @@ array_flatten(
 	}
 
 cleanup:
-	/* The target holds the elements now. */
+	/* The target holds the elements read so far. */
 	vm_pin_leave(realm->heap, mark);
-	return status;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: every element of the source is in the target. */
+	return 0;
 }
 
-/* Tells whether a value is an array object. */
+/* Tells whether concat spreads a value: as its Symbol.isConcatSpreadable says when it has one, else when it is an array. */
 static int
 array_is_concat_spreadable(
 	struct vm_realm *realm,

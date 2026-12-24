@@ -305,6 +305,7 @@ function_apply(
 	struct function_apply_args held;
 	vm_value *list;
 	vm_value array;
+	vm_value value;
 	size_t allocation_count;
 	uint32_t length;
 	uint32_t index;
@@ -355,11 +356,12 @@ function_apply(
 		goto cleanup;
 	tracer_registered = 1;
 	for (index = 0; index < length; index++) {
-		status = vm_get(realm, array, vm_value_int32((int32_t)index), &list[index]);
+		status = vm_get(realm, array, vm_value_int32((int32_t)index), &value);
 		if (status != 0)
 			goto cleanup;
 
-		/* The next getter may collect this previously returned cell. */
+		/* The list holds the value before the next getter, which may collect. */
+		list[index] = value;
 		held.filled = index + 1U;
 	}
 
