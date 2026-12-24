@@ -11,7 +11,8 @@
  *
  * A list is its previous list's number and one more character, so a list
  * of four takes four entries and lists that start alike share them.  The
- * table is filled as characters arrive and never emptied; it is only
+ * table is filled as characters arrive and never emptied; when it is full
+ * of entries it doubles, up to TERMINAL_MARKS_SETS of them.  It is only
  * touched by the run loop that writes the grid and draws it, so it needs
  * no lock.
  */
@@ -19,9 +20,11 @@
 #include "marks.h"
 
 #include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
 
-/* The places of the table a list is found by: twice the lists, so a probe always ends. */
-#define MARKS_PLACES		8192U
+/* The entries the table is first made with. */
+#define MARKS_FIRST		256U
 
 /* The kana's combining voicing and semi-voicing marks. */
 #define MARKS_VOICED		0x3099U
@@ -53,21 +56,26 @@ struct marks_set {
 };
 
 /*
- * The lists made so far, by number; number 0 is the empty list, which is
- * all zero, and numbers 1 to marks_used are lists.  An entry is written
- * once and kept for the process's life.
+ * The lists made so far, by number, in an array of marks_capacity entries
+ * (NULL until the first list); number 0 is the empty list, which is all
+ * zero, and numbers 1 to marks_used are lists.  An entry is written once
+ * and kept for the process's life.
  */
-static struct marks_set marks_sets[TERMINAL_MARKS_SETS];
+static struct marks_set *marks_sets;
+static unsigned marks_capacity;
 
 /* How many lists have been made (not counting the empty one). */
 static unsigned marks_used;
 
 /*
  * Where each list is found by its previous list and last character: an
- * open-addressing table of list numbers, 0 for an empty place.
+ * open-addressing table of list numbers, 0 for an empty place, with twice
+ * marks_capacity places so that a probe always ends.
  */
-static uint16_t marks_table[MARKS_PLACES];
+static uint16_t *marks_table;
 
+static unsigned marks_find(unsigned previous, uint32_t mark);
+static int marks_grow(void);
 static uint32_t marks_voiced(uint32_t base);
 static uint32_t marks_semi_voiced(uint32_t base);
 static uint32_t marks_hangul(uint32_t base, uint32_t mark);
@@ -75,46 +83,54 @@ static uint32_t marks_hangul(uint32_t base, uint32_t mark);
 /*
  * Returns the number of the list that is marks with mark added, making it
  * if the table has not got it.  A list of TERMINAL_MARKS_MAX characters, a
- * full table and a number that names no list keep marks as it is.
+ * full table, no memory for a larger one and a number that names no list
+ * keep marks as it is.
  */
 unsigned
 terminal_marks_add(
 	unsigned marks,
 	uint32_t mark)
 {
-	const struct marks_set *set;
+	unsigned length;
 	unsigned place;
 	unsigned number;
+	int grown;
 
 	/* A number that names no list is left as it is. */
 	if (marks > marks_used)
 		return marks;
 
-	/* A list that already holds the most characters takes no more. */
-	if (marks_sets[marks].length >= TERMINAL_MARKS_MAX)
+	/* A list that already holds the most characters takes no more (the empty list holds none, made or not). */
+	length = 0U;
+	if (marks != 0U)
+		length = marks_sets[marks].length;
+	if (length >= TERMINAL_MARKS_MAX)
 		return marks;
 
-	/* Probes from the pair's hash for the list, until it or an empty place. */
-	place = (unsigned)(((uint32_t)(mark * 2654435761U) + (uint32_t)marks * 40503U) % MARKS_PLACES);
-	while (marks_table[place] != 0U) {
-		/* The list made before for this pair. */
-		number = marks_table[place];
-		set = &marks_sets[number];
-		if (set->previous == marks && set->codepoint == mark)
-			return number;
-
-		/* Another list's place: the probe goes on to the next one. */
-		place = (place + 1U) % MARKS_PLACES;
+	/* The list made before for this pair. */
+	place = 0U;
+	if (marks_capacity != 0U) {
+		place = marks_find(marks, mark);
+		if (marks_table[place] != 0U)
+			return marks_table[place];
 	}
 
 	/* A full table keeps the list as it was. */
 	if (marks_used + 1U >= TERMINAL_MARKS_SETS)
 		return marks;
 
+	/* An array with no entry left grows first, which moves every place. */
+	if (marks_used + 1U >= marks_capacity) {
+		grown = marks_grow();
+		if (!grown)
+			return marks;
+		place = marks_find(marks, mark);
+	}
+
 	/* Records the new list and where it is found. */
 	number = marks_used + 1U;
 	marks_sets[number].previous = (uint16_t)marks;
-	marks_sets[number].length = (uint16_t)(marks_sets[marks].length + 1U);
+	marks_sets[number].length = (uint16_t)(length + 1U);
 	marks_sets[number].codepoint = mark;
 	marks_table[place] = (uint16_t)number;
 	marks_used = number;
@@ -181,6 +197,84 @@ terminal_marks_pair(
 
 	/* Succeeded: the syllable, or 0. */
 	return composed;
+}
+
+/*
+ * Returns the place of the table that holds the list of previous with mark
+ * added, or the empty place where it would go.  The table is there.
+ */
+static unsigned
+marks_find(
+	unsigned previous,
+	uint32_t mark)
+{
+	const struct marks_set *set;
+	unsigned places;
+	unsigned place;
+
+	/* Probes from the pair's hash, until the list or an empty place. */
+	places = marks_capacity * 2U;
+	place = (unsigned)(((uint32_t)(mark * 2654435761U) + (uint32_t)previous * 40503U) % places);
+	while (marks_table[place] != 0U) {
+		/* The list made before for this pair. */
+		set = &marks_sets[marks_table[place]];
+		if (set->previous == previous && set->codepoint == mark)
+			break;
+
+		/* Another list's place: the probe goes on to the next one. */
+		place = (place + 1U) % places;
+	}
+
+	/* Succeeded: the list's place, or the empty one. */
+	return place;
+}
+
+/*
+ * Makes the array of lists and its table twice as large, or the first ones,
+ * keeping every list's number.  Returns 0 and changes nothing when there is
+ * no memory for them.
+ */
+static int
+marks_grow(void)
+{
+	struct marks_set *sets;
+	uint16_t *table;
+	unsigned capacity;
+	unsigned number;
+	unsigned place;
+
+	/* The new sizes: the first ones, else twice what there is. */
+	capacity = marks_capacity * 2U;
+	if (capacity == 0U)
+		capacity = MARKS_FIRST;
+
+	/* The new array and table, empty. */
+	sets = calloc((size_t)capacity, sizeof(sets[0]));
+	if (sets == NULL)
+		return 0;
+	table = calloc((size_t)capacity * 2U, sizeof(table[0]));
+	if (table == NULL) {
+		free(sets);
+		return 0;
+	}
+
+	/* The lists so far go into the new array, in place of the old one. */
+	if (marks_capacity != 0U)
+		memcpy(sets, marks_sets, (size_t)marks_capacity * sizeof(sets[0]));
+	free(marks_sets);
+	free(marks_table);
+	marks_sets = sets;
+	marks_table = table;
+	marks_capacity = capacity;
+
+	/* Each list is found again in the new table. */
+	for (number = 1U; number <= marks_used; number++) {
+		place = marks_find(marks_sets[number].previous, marks_sets[number].codepoint);
+		marks_table[place] = (uint16_t)number;
+	}
+
+	/* Succeeded: the table has room. */
+	return 1;
 }
 
 /* Returns a kana with its voicing mark, or 0 when it has no voiced form. */

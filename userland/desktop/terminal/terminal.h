@@ -292,6 +292,9 @@ struct terminal_cell {
 	uint16_t marks;
 };
 
+/* A cell stays 16 bytes, as the grids and the scrollback hold very many: a larger one does not compile. */
+typedef char terminal_cell_size_check[sizeof(struct terminal_cell) == 16U ? 1 : -1];
+
 /*
  * The character grid and the state of the byte stream that fills it.
  *
@@ -548,6 +551,14 @@ struct terminal_font {
 	/* How many slots there are and how many are used. */
 	unsigned slots;
 	unsigned used;
+
+	/*
+	 * How many slots characters with combining characters have of their
+	 * own, and how many table entries of such characters share another
+	 * slot (terminal_font_cluster_slot keeps both to a part of the atlas).
+	 */
+	unsigned cluster_used;
+	unsigned shared_used;
 
 	/*
 	 * The first of the two slots side by side that hold the replacement

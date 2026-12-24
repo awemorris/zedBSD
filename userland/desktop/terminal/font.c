@@ -43,9 +43,11 @@
  * of its own: the base's glyph, then each combining character's glyph laid
  * over it, the larger coverage winning.  A mark with no advance is centred
  * over the base (Thai and Lao stay where the font puts them after the base)
- * and is moved up or down off the base and the marks before it.  Once the
- * atlas is half full no new such slot is made, and the base shows alone, so
- * that many combinations cannot use up the slots of plain characters.
+ * and is moved up or down off the base and the marks before it.  One with
+ * ink more than one and a half times as wide as the base's cells is not
+ * drawn.  Such slots take at most a quarter of the atlas; after that the
+ * base shows alone, so that many combinations cannot use up the slots of
+ * plain characters.
  */
 
 #include "terminal.h"
@@ -133,12 +135,20 @@ struct font_stack {
 	int below;
 };
 
+/*
+ * The coverage of the combining character's glyph rendered last
+ * (font_mark_render); only the run loop draws into the atlas.
+ */
+static uint8_t font_mark_bitmap[FONT_GLYPH_MAX * FONT_GLYPH_MAX];
+
 static int font_read(const char *path, void **data, size_t *size);
 static int font_measure(struct terminal_font *font, unsigned pixels);
 static unsigned font_lookup(struct terminal_font *font, uint64_t key, unsigned *slot);
 static unsigned font_outline_index(struct terminal_font *font, uint32_t codepoint, struct truetype_face **face);
 static int font_has(struct terminal_font *font, uint32_t codepoint);
 static int font_mark_hidden(uint32_t codepoint);
+static int font_mark_render(struct terminal_font *font, uint32_t mark, struct truetype_glyph *glyph);
+static unsigned font_shared_slot(struct terminal_font *font, uint64_t key, uint32_t codepoint, unsigned cells);
 static void font_draw(struct terminal_font *font, unsigned slot, uint32_t codepoint, unsigned cells, struct font_ink *ink);
 static void font_draw_mark(struct terminal_font *font, unsigned slot, uint32_t mark, unsigned cells, const struct font_ink *base, struct font_stack *stack);
 static unsigned font_base_slot(struct terminal_font *font, uint32_t codepoint, unsigned cells);
@@ -349,6 +359,8 @@ terminal_font_attach(
 	font->atlas_height = height;
 	font->slots = (width / font->cell_width) * (height / font->cell_height);
 	font->used = 3U;
+	font->cluster_used = 0U;
+	font->shared_used = 0U;
 	font->wide_replacement = 1U;
 
 	/* The table of drawn characters, twice as large as the slots so that it never fills. */
@@ -484,7 +496,8 @@ terminal_font_wide_slot(
  *
  * Pairs that compose are composed when a font has the composed character; a
  * character left with no combining characters to show is the plain one's
- * slot, and so is one that finds the atlas half full.
+ * slot.  Slots of its own are made only while they take at most a quarter of
+ * the atlas; after that it is the plain one's slot too.
  */
 unsigned
 terminal_font_cluster_slot(
@@ -495,6 +508,7 @@ terminal_font_cluster_slot(
 {
 	uint32_t list[TERMINAL_MARKS_MAX];
 	uint32_t rest[TERMINAL_MARKS_MAX];
+	struct truetype_glyph glyph;
 	struct font_ink ink;
 	struct font_stack stack;
 	uint32_t composed;
@@ -512,6 +526,17 @@ terminal_font_cluster_slot(
 	int has;
 	int colour;
 	int hidden;
+	int drawn;
+
+	/* A character drawn with these marks before keeps its slots, with no font looked at. */
+	key = codepoint;
+	if (cells == 2U)
+		key |= FONT_WIDE_KEY;
+	key |= (uint64_t)marks << 32;
+	place = font_lookup(font, key, &slot);
+	found = font->keys[place];
+	if (found == key)
+		return slot;
 
 	/* Composes the pairs that make one character, keeping the others. */
 	count = terminal_marks_read(marks, list);
@@ -538,14 +563,20 @@ terminal_font_cluster_slot(
 		}
 	}
 
-	/* The marks that draw something: not the invisible ones, and only those a font has. */
+	/*
+	 * The marks that draw something: not the invisible ones, only those a
+	 * font has, and not one whose ink is more than one and a half times as
+	 * wide as the cells, which would be cut and cover the base.
+	 */
 	shown = 0U;
 	for (index = 0U; index < rest_count; index++) {
 		hidden = font_mark_hidden(rest[index]);
 		if (hidden)
 			continue;
-		has = font_has(font, rest[index]);
-		if (!has)
+		drawn = font_mark_render(font, rest[index], &glyph);
+		if (!drawn)
+			continue;
+		if (glyph.width * 2U > cells * font->cell_width * 3U)
 			continue;
 		rest[shown] = rest[index];
 		shown++;
@@ -553,23 +584,13 @@ terminal_font_cluster_slot(
 
 	/* Nothing to lay over the base shares the plain (or composed) character's slot. */
 	if (shown == 0U) {
-		plain = font_base_slot(font, composed, cells);
+		plain = font_shared_slot(font, key, composed, cells);
 		return plain;
 	}
 
-	/* A character drawn with these marks before keeps its slots. */
-	key = codepoint;
-	if (cells == 2U)
-		key |= FONT_WIDE_KEY;
-	key |= (uint64_t)marks << 32;
-	place = font_lookup(font, key, &slot);
-	found = font->keys[place];
-	if (found == key)
-		return slot;
-
-	/* Past half the atlas only the base is shown, so that marks cannot use up the slots of plain characters. */
-	if (font->used >= font->slots / 2U) {
-		plain = font_base_slot(font, composed, cells);
+	/* Past a quarter of the atlas only the base is shown, so that marks cannot use up the slots of plain characters. */
+	if (font->cluster_used + cells > font->slots / 4U) {
+		plain = font_shared_slot(font, key, composed, cells);
 		return plain;
 	}
 
@@ -580,15 +601,16 @@ terminal_font_cluster_slot(
 			font->used++;
 	}
 
-	/* A very small atlas may have no room left even below half. */
+	/* The atlas may be full of plain characters. */
 	if (font->used + cells > font->slots) {
-		plain = font_base_slot(font, composed, cells);
+		plain = font_shared_slot(font, key, composed, cells);
 		return plain;
 	}
 
 	/* The new slots: the base, then each mark over it unless the base is a colour picture. */
 	slot = font->used;
 	font->used += cells;
+	font->cluster_used += cells;
 	font_draw(font, slot, composed, cells, &ink);
 	colour = terminal_font_colour(font, slot);
 	if (!colour) {
@@ -894,6 +916,73 @@ font_mark_hidden(
 	return 0;
 }
 
+/*
+ * Renders a combining character's glyph, from the same fonts as a base, into
+ * font_mark_bitmap and gives its measures in *glyph.  Returns 0 for a
+ * character no font has and for a glyph too large or empty, which draws
+ * nothing.
+ */
+static int
+font_mark_render(
+	struct terminal_font *font,
+	uint32_t mark,
+	struct truetype_glyph *glyph)
+{
+	struct truetype_face *face;
+	unsigned index;
+	int error;
+
+	/* The fonts in their order, then the one of signs and other scripts that has it. */
+	index = font_outline_index(font, mark, &face);
+	if (index == 0U)
+		index = font_script_index(font, truetype_script_last(mark), mark, &face);
+	if (index == 0U)
+		return 0;
+
+	/* The glyph's coverage. */
+	error = truetype_render_glyph(face, index, glyph, font_mark_bitmap, FONT_GLYPH_MAX, sizeof(font_mark_bitmap));
+	if (error != 0)
+		return 0;
+	if (glyph->width == 0U || glyph->height == 0U)
+		return 0;
+
+	/* Succeeded: the glyph is in the bitmap. */
+	return 1;
+}
+
+/*
+ * Returns the base's slot for a character whose combining characters get no
+ * slot of their own, and remembers it under the character's key while such
+ * entries are few, so that the table always has empty places.
+ */
+static unsigned
+font_shared_slot(
+	struct terminal_font *font,
+	uint64_t key,
+	uint32_t codepoint,
+	unsigned cells)
+{
+	unsigned place;
+	unsigned slot;
+	unsigned kept;
+
+	/* The base's own slot, drawn now if it has not been yet. */
+	slot = font_base_slot(font, codepoint, cells);
+
+	/* A quarter of the slots' number of these entries, beside each slot's own, leaves the table with room. */
+	if (font->shared_used >= font->slots / 4U)
+		return slot;
+
+	/* The base may have taken the key's place, so it is looked for again. */
+	place = font_lookup(font, key, &kept);
+	font->keys[place] = key;
+	font->values[place] = slot;
+	font->shared_used++;
+
+	/* Succeeded: the base's slot, remembered. */
+	return slot;
+}
+
 /* Returns the slot of a character with nothing over it, one cell wide or two. */
 static unsigned
 font_base_slot(
@@ -1050,14 +1139,11 @@ font_draw_mark(
 	const struct font_ink *base,
 	struct font_stack *stack)
 {
-	static uint8_t bitmap[FONT_GLYPH_MAX * FONT_GLYPH_MAX];
-	struct truetype_face *face;
 	struct truetype_glyph glyph;
 	uint32_t *row;
 	uint32_t value;
 	unsigned origin_x;
 	unsigned origin_y;
-	unsigned index;
 	unsigned x;
 	unsigned y;
 	int frame_width;
@@ -1072,20 +1158,11 @@ font_draw_mark(
 	int below;
 	int target_x;
 	int target_y;
-	int error;
+	int drawn;
 
-	/* The mark's glyph, from the same fonts as a base; a mark no font has draws nothing. */
-	index = font_outline_index(font, mark, &face);
-	if (index == 0U)
-		index = font_script_index(font, truetype_script_last(mark), mark, &face);
-	if (index == 0U)
-		return;
-
-	/* The glyph's coverage; one too large or empty draws nothing. */
-	error = truetype_render_glyph(face, index, &glyph, bitmap, FONT_GLYPH_MAX, sizeof(bitmap));
-	if (error != 0)
-		return;
-	if (glyph.width == 0U || glyph.height == 0U)
+	/* The mark's glyph and its coverage. */
+	drawn = font_mark_render(font, mark, &glyph);
+	if (!drawn)
 		return;
 
 	/* A Thai or Lao mark keeps the font's place across. */
@@ -1191,7 +1268,7 @@ font_draw_mark(
 			target_x = left + (int)x;
 			if (target_x < 0 || target_x >= frame_width)
 				continue;
-			value = bitmap[y * FONT_GLYPH_MAX + x];
+			value = font_mark_bitmap[y * FONT_GLYPH_MAX + x];
 			if (value > row[origin_x + (unsigned)target_x] >> 24)
 				row[origin_x + (unsigned)target_x] = (value << 24) | (value << 16) | (value << 8) | value;
 		}

@@ -57,7 +57,7 @@ static int test_first_row(const struct terminal_font *font, unsigned slot, unsig
 static int test_keeps(const struct terminal_font *font, unsigned plain, unsigned marked, unsigned cells);
 static void test_glyphs(unsigned char *atlas);
 static void test_glyphs_at(unsigned char *atlas, unsigned pixels);
-static void test_half_atlas(unsigned char *atlas);
+static void test_cluster_limit(unsigned char *atlas);
 static unsigned test_quad_slot(const struct terminal_build *build, const struct terminal_font *font, size_t quad);
 static void test_frames(unsigned char *atlas);
 
@@ -116,7 +116,7 @@ main(
 	test_search();
 	test_pairs();
 	test_glyphs(atlas);
-	test_half_atlas(atlas);
+	test_cluster_limit(atlas);
 	test_frames(atlas);
 
 	/* The full table comes last: it leaves the process's table with no room. */
@@ -309,6 +309,15 @@ test_editing(void)
 	test_write("a\xcc\x81");
 	terminal_screen_resize(&test_screen, 20U, 6U);
 	test_check("a resize keeps the mark", terminal_screen_cell(&test_screen, 0U, 0U)->marks != 0U && test_total_marks() == 1U);
+
+	/* The alternate screen starts blank, and leaving it brings nothing back. */
+	test_init(10U, 4U);
+	test_write("e\xcc\x81");
+	test_check("the mark is there before the alternate screen", test_total_marks() == 1U);
+	test_write("\x1b[?1049h");
+	test_check("switching to the alternate screen clears the marks", test_total_marks() == 0U);
+	test_write("\x1b[?1049l");
+	test_check("leaving the alternate screen brings no mark back", test_total_marks() == 0U);
 }
 
 /* The scrollback keeps marks, and a slot used again keeps none past a narrower grid. */
@@ -459,27 +468,48 @@ test_pairs(void)
 	test_check("latin is not composed", terminal_marks_pair('e', 0x301U) == 0U);
 }
 
-/* The lists' numbers once the table is full. */
+/* The lists' numbers as the table grows and once it is full. */
 static void
 test_table(void)
 {
+	static const char input[] = "e\xcc\x82\xcc\xa3\xcc\x81 o\xcc\x9b\xcc\x80";
 	uint32_t marks[16];
+	/* Room for whole rows: a row is written with its trailing spaces before they are cut. */
+	char text[512];
+	size_t length;
 	unsigned first;
+	unsigned second;
 	unsigned number;
+	unsigned count;
 	unsigned largest;
 	uint32_t mark;
 
+	/* Lists made before the table grows several times are found again and read the same. */
 	first = terminal_marks_add(0U, 0x10000U);
-	largest = first;
-	for (mark = 0x10001U; mark < 0x10001U + 5000U; mark++) {
+	second = terminal_marks_add(first, 0x301U);
+	for (mark = 0x10001U; mark < 0x10001U + 5000U; mark++)
+		(void)terminal_marks_add(0U, mark);
+	test_check("a list keeps its number as the table grows", terminal_marks_add(0U, 0x10000U) == first && terminal_marks_add(first, 0x301U) == second);
+	count = terminal_marks_read(second, marks);
+	test_check("and reads the same", count == 2U && marks[0] == 0x10000U && marks[1] == 0x301U);
+
+	/* A screen written after the table has grown copies every character. */
+	test_init(80U, 3U);
+	test_write(input);
+	length = terminal_screen_text(&test_screen, text, sizeof(text));
+	test_check("a new screen after the growth copies its marks", length == sizeof(input) - 1U && memcmp(text, input, length) == 0);
+
+	/* Up to the last number. */
+	largest = second;
+	for (mark = 0x20000U; mark < 0x20000U + 70000U; mark++) {
 		number = terminal_marks_add(0U, mark);
 		if (number > largest)
 			largest = number;
 	}
-	test_check("the numbers stop at 4095", largest == 4095U);
+	test_check("the numbers stop at 65535", largest == 65535U);
 	test_check("a list made before keeps its number", terminal_marks_add(0U, 0x10000U) == first);
-	test_check("a new list in a full table keeps the old number", terminal_marks_add(first, 0x20000U) == first);
-	test_check("a new list from none in a full table is none", terminal_marks_add(0U, 0x20000U) == 0U);
+	test_check("a new list in a full table keeps the old number", terminal_marks_add(first, 0x100000U) == first);
+	test_check("a new list from none in a full table is none", terminal_marks_add(0U, 0x100000U) == 0U);
 	test_check("a number that names no list reads nothing", terminal_marks_read(TERMINAL_MARKS_SETS, marks) == 0U);
 	test_check("a number that names no list is kept", terminal_marks_add(TERMINAL_MARKS_SETS, 0x301U) == TERMINAL_MARKS_SETS);
 }
@@ -634,6 +664,8 @@ test_glyphs_at(
 	static const uint32_t missing[1] = { 0x1affU };
 	static const uint32_t joiner[1] = { 0x200dU };
 	static const uint32_t selector[1] = { 0xfe0fU };
+	static const uint32_t keycap[2] = { 0xfe0fU, 0x20e3U };
+	static const uint32_t circle[1] = { 0x20ddU };
 	unsigned plain;
 	unsigned marked;
 	unsigned twice;
@@ -703,34 +735,103 @@ test_glyphs_at(
 	test_check("ZERO WIDTH JOINER", test_cluster(&font, 'a', joiner, 1U, 1U) == plain);
 	test_check("VARIATION SELECTOR-16", test_cluster(&font, 'a', selector, 1U, 1U) == plain);
 
+	/* A mark much wider than the cell is not drawn; in two cells it fits and is. */
+	plain = terminal_font_slot(&font, '1');
+	test_check("a keycap on 1 is 1's slot", test_cluster(&font, '1', keycap, 2U, 1U) == plain);
+	plain = terminal_font_slot(&font, 'a');
+	test_check("an enclosing circle on a is a's slot", test_cluster(&font, 'a', circle, 1U, 1U) == plain);
+	test_check("an accent on a has its own slot", test_cluster(&font, 'a', acute, 1U, 1U) != plain);
+	plain = terminal_font_wide_slot(&font, 0x3042U);
+	marked = test_cluster(&font, 0x3042U, circle, 1U, 2U);
+	added = test_added_rows(&font, plain, marked, 2U, &first, &last);
+	test_check("an enclosing circle round a wide kana is drawn", marked != plain && added > 0);
+
 	terminal_font_close(&font);
 }
 
-/* Past half the atlas no new cluster slot is made; plain characters are still drawn. */
+/*
+ * The slots of characters with marks are kept to a quarter of the atlas,
+ * whatever the plain characters take, and the table of drawn characters
+ * keeps empty places however many characters share a slot.
+ */
 static void
-test_half_atlas(
+test_cluster_limit(
 	unsigned char *atlas)
 {
 	struct terminal_font font;
-	static const uint32_t acute[1] = { 0x301U };
+	uint32_t marks[2];
 	unsigned plain;
 	unsigned slot;
+	unsigned again;
 	unsigned used;
+	unsigned shared;
+	unsigned index;
+	unsigned wide;
 	uint32_t codepoint;
+	int own;
+	int same;
 
 	test_font_open(&font, atlas, 16U, 10U * 10U, 22U * 4U);
 	test_check("a small atlas of 40 slots", font.slots == 40U);
+
+	/* Plain characters past half the atlas do not stop a marked character from having its slot. */
 	codepoint = 'a';
-	while (font.used < font.slots / 2U) {
+	while (font.used < 24U) {
 		(void)terminal_font_slot(&font, codepoint);
 		codepoint++;
 	}
 	plain = terminal_font_slot(&font, 'a');
+	marks[0] = 0x300U;
+	slot = test_cluster(&font, 'a', marks, 1U, 1U);
+	test_check("past half full of plain characters, a marked one has its own slot", slot != plain && font.cluster_used == 1U);
+
+	/* Nine slots of the ten that marked characters may have. */
+	own = 1;
+	for (index = 1U; index < 9U; index++) {
+		marks[0] = 0x300U + index;
+		slot = test_cluster(&font, 'a', marks, 1U, 1U);
+		if (slot == plain)
+			own = 0;
+	}
+	test_check("nine marked characters have slots", own == 1 && font.cluster_used == 9U);
+
+	/* A wide one would take two of the one left: it shows its base alone. */
+	wide = terminal_font_wide_slot(&font, 0x3042U);
 	used = font.used;
-	slot = test_cluster(&font, 'a', acute, 1U, 1U);
-	test_check("half full: the base's slot", slot == plain && font.used == used);
+	marks[0] = 0x301U;
+	slot = test_cluster(&font, 0x3042U, marks, 1U, 2U);
+	test_check("a wide one past the limit is the wide base's slot", slot == wide && font.used == used && font.cluster_used == 9U);
+
+	/* The tenth takes the last, and the eleventh is its base. */
+	marks[0] = 0x309U;
+	slot = test_cluster(&font, 'a', marks, 1U, 1U);
+	test_check("the tenth has its slot", slot != plain && font.cluster_used == 10U);
+	used = font.used;
+	marks[0] = 0x30aU;
+	slot = test_cluster(&font, 'a', marks, 1U, 1U);
+	test_check("the eleventh is the base's slot", slot == plain && font.used == used && font.cluster_used == 10U);
+	shared = font.shared_used;
+	again = test_cluster(&font, 'a', marks, 1U, 1U);
+	test_check("and is remembered", again == plain && font.shared_used == shared);
 	slot = terminal_font_slot(&font, 'Z');
-	test_check("half full: a new plain character is still drawn", slot == used && font.used == used + 1U);
+	test_check("a new plain character is still drawn", slot == used && font.used == used + 1U);
+
+	/* Many lists that share a slot (invisible marks, and ones past the limit) leave the table with room. */
+	same = 1;
+	for (index = 0U; index < 200U; index++) {
+		marks[0] = 0xfe00U + index / 16U;
+		marks[1] = 0xfe00U + index % 16U;
+		if (test_cluster(&font, 'a', marks, 2U, 1U) != plain)
+			same = 0;
+		marks[0] = 0x300U + index % 100U;
+		marks[1] = 0x300U + index / 100U;
+		if (index >= 10U && test_cluster(&font, 'a', marks, 2U, 1U) != plain)
+			same = 0;
+	}
+	test_check("every list that shares is the base's slot", same == 1);
+	test_check("shared entries stop at a quarter of the slots", font.shared_used == 10U);
+	slot = terminal_font_slot(&font, 'Y');
+	test_check("the table still finds and adds characters", slot == used + 1U && terminal_font_slot(&font, 'Y') == slot);
 
 	terminal_font_close(&font);
 }

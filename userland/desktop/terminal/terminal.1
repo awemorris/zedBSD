@@ -32,7 +32,10 @@ unless the setting described below changes it.
 A combining character is drawn over the character before it; one character
 takes at most four of them, and the ones past that are dropped, as is one at
 the start of a line.
+One much wider than the character it is drawn over is not drawn.
 Copy gives them back as they were written.
+A search for a precomposed accented letter does not find the same letter
+written as a plain letter and a combining character.
 An emoji sequence joined by ZERO WIDTH JOINER is shown as its separate emoji.
 .PP
 The terminal ends when its last shell exits or its window is closed.
