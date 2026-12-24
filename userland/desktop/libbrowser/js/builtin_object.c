@@ -36,6 +36,7 @@ static int object_call(struct vm_realm *realm, vm_value this_value, const vm_val
 static int object_construct(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int object_assign(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int object_create(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int object_define_all(struct vm_realm *realm, vm_value target, vm_value source);
 static int object_define_properties(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int object_define_property(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int object_entries(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -311,7 +312,7 @@ object_construct(
 	}
 
 	/* Otherwise as a call. */
-	status = object_call(realm, this_value, args, count, result);
+	status = vm_native_run(realm, object_call, this_value, args, count, result);
 	if (status != 0)
 		return status;
 
@@ -444,8 +445,6 @@ object_create(
 	struct vm_cell *made_root;
 	vm_value proto;
 	vm_value properties;
-	vm_value define_args[2];
-	vm_value ignored;
 	int is_object;
 	int status;
 
@@ -474,13 +473,11 @@ object_create(
 	properties = js_argument(args, count, 1);
 	if (properties == VM_VALUE_UNDEFINED)
 		return 0;
-	define_args[0] = *result;
-	define_args[1] = args[1];
 	made_root = &made->cell;
 	status = vm_heap_add_root(realm->heap, &made_root);
 	if (status != 0)
 		return status;
-	status = object_define_properties(realm, VM_VALUE_UNDEFINED, define_args, 2, &ignored);
+	status = object_define_all(realm, vm_value_cell(made), properties);
 	vm_heap_remove_root(realm->heap, &made_root);
 	if (status != 0)
 		return status;
@@ -498,11 +495,38 @@ object_define_properties(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_object *object;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The object, then its properties. */
+	status = object_require(realm, js_argument(args, count, 0), "Object.defineProperties called on non-object", &object);
+	if (status != 0)
+		return status;
+	status = object_define_all(realm, vm_value_cell(object), js_argument(args, count, 1));
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the object. */
+	*result = vm_value_cell(object);
+	return 0;
+}
+
+/*
+ * Defines on an object, target, what every own enumerable property of a
+ * value, source, describes (ObjectDefineProperties).  The caller keeps both.
+ */
+static int
+object_define_all(
+	struct vm_realm *realm,
+	vm_value target,
+	vm_value source)
+{
 	struct wb_vector keys;
 	struct wb_vector descriptors;
 	struct vm_descriptor descriptor;
 	struct vm_descriptor own;
-	struct vm_object *object;
 	struct vm_cell *properties_root;
 	vm_value properties;
 	vm_value key;
@@ -513,13 +537,8 @@ object_define_properties(
 	int descriptors_traced;
 	int status;
 
-	UNUSED_PARAMETER(this_value);
-
-	/* The object, and the properties as an object. */
-	status = object_require(realm, js_argument(args, count, 0), "Object.defineProperties called on non-object", &object);
-	if (status != 0)
-		return status;
-	status = vm_to_object(realm, js_argument(args, count, 1), &properties);
+	/* The properties as an object. */
+	status = vm_to_object(realm, source, &properties);
 	if (status != 0)
 		return status;
 	properties_root = vm_value_as_cell(properties);
@@ -571,7 +590,7 @@ object_define_properties(
 		descriptor = *(struct vm_descriptor *)wb_vector_at(&descriptors, item);
 		if (descriptor.has == 0xffffffffU)
 			continue;
-		status = object_define_or_throw(realm, object, key, &descriptor);
+		status = object_define_or_throw(realm, vm_object_of(target), key, &descriptor);
 	}
 
 cleanup:
@@ -586,8 +605,7 @@ cleanup:
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the object. */
-	*result = vm_value_cell(object);
+	/* Succeeded: every property is defined. */
 	return 0;
 }
 

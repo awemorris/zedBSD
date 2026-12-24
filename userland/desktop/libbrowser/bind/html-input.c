@@ -1615,8 +1615,6 @@ text_apply(
 	struct vm_function *function;
 	struct vm_cell *roots[2];
 	struct text_range now;
-	vm_value arguments[2];
-	vm_value timer_id;
 	size_t length;
 	unsigned registered;
 	int status;
@@ -1658,9 +1656,7 @@ text_apply(
 		goto cleanup;
 	registered++;
 	function->data = vm_value_cell(element);
-	arguments[0] = vm_value_cell(function);
-	arguments[1] = vm_value_int32(0);
-	status = bind_set_timeout(window->realm, VM_VALUE_UNDEFINED, arguments, 2U, &timer_id);
+	status = bind_timer_start(window->realm, vm_value_cell(function), 0.0, 0U);
 
 cleanup:
 	while (registered != 0U) {
