@@ -30,9 +30,6 @@
 #include <stdio.h>
 #include <string.h>
 
-/* The ratio of degrees to the half turn's radians, to convert rad. */
-#define GRADIENT_DEGREES_PER_RADIAN 57.29577951308232f
-
 /* The most words in the first argument of a radial or conic gradient: a shape, a size, "at" and a position. */
 #define GRADIENT_WORDS	12
 
@@ -82,6 +79,7 @@ static size_t gradient_component(const struct css_token *tokens, size_t count);
 static void gradient_trim(const struct css_token *tokens, size_t *start, size_t *end);
 static int gradient_angle(const struct css_token *token, float *degrees);
 static int gradient_angle_or_zero(const struct css_token *token, float *degrees);
+static int gradient_word_angle(const struct gradient_word *word, float *degrees);
 static int gradient_side(const struct css_token *token, unsigned *side);
 static int gradient_direction(const struct css_token *tokens, size_t count, struct css_gradient *made);
 static int gradient_words(const struct css_token *tokens, size_t count, struct gradient_word *words, size_t *found);
@@ -535,28 +533,19 @@ gradient_angle(
 	const struct css_token *token,
 	float *degrees)
 {
+	int error;
+
 	/* Only a dimension. */
 	if (token->type != CSS_TOKEN_DIMENSION)
 		return EINVAL;
 
-	/* Each unit. */
-	if (css_ident_equal(token, "deg")) {
-		*degrees = (float)token->number;
-		return 0;
-	}
-	if (css_ident_equal(token, "grad")) {
-		*degrees = (float)token->number * 0.9f;
-		return 0;
-	}
-	if (css_ident_equal(token, "rad")) {
-		*degrees = (float)token->number * GRADIENT_DEGREES_PER_RADIAN;
-		return 0;
-	}
-	if (css_ident_equal(token, "turn")) {
-		*degrees = (float)token->number * 360.0f;
-		return 0;
-	}
-	return EINVAL;
+	/* An angle's unit, its number held finite. */
+	error = css_parse_angle_component(token, 1U, degrees, NULL);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the degrees. */
+	return 0;
 }
 
 /* Reads an angle, or the unitless zero that the grammar allows in its place. */
@@ -573,6 +562,29 @@ gradient_angle_or_zero(
 
 	/* An angle with its unit. */
 	return gradient_angle(token, degrees);
+}
+
+/* Reads the angle one word says: an angle, the unitless zero, or a math function of angles. */
+static int
+gradient_word_angle(
+	const struct gradient_word *word,
+	float *degrees)
+{
+	int math;
+	int error;
+
+	/* One token. */
+	if (word->count == 1U) {
+		error = gradient_angle_or_zero(word->tokens, degrees);
+		return error;
+	}
+
+	/* Otherwise a math function. */
+	math = gradient_math(word->tokens);
+	if (!math)
+		return EINVAL;
+	error = css_parse_angle_component(word->tokens, word->count, degrees, NULL);
+	return error;
 }
 
 /* Reads a side keyword. */
@@ -610,6 +622,7 @@ gradient_direction(
 	size_t count,
 	struct css_gradient *made)
 {
+	struct gradient_word angle;
 	unsigned first;
 	unsigned second;
 	size_t index;
@@ -621,9 +634,11 @@ gradient_direction(
 	if (index >= count)
 		return EINVAL;
 
-	/* An angle alone, or the unitless zero. */
-	if (count - index == 1U) {
-		error = gradient_angle_or_zero(&tokens[index], &degrees);
+	/* An angle alone (a token or a math function), or the unitless zero. */
+	angle.tokens = &tokens[index];
+	angle.count = gradient_component(tokens + index, count - index);
+	if (angle.count == count - index) {
+		error = gradient_word_angle(&angle, &degrees);
 		if (error != 0)
 			return error;
 		made->angle = degrees;
@@ -710,7 +725,7 @@ gradient_legacy_direction(
 
 	/* An angle alone, or the unitless zero, turned to the standard form's. */
 	if (found == 1U) {
-		error = gradient_angle_or_zero(words[0].tokens, &degrees);
+		error = gradient_word_angle(&words[0], &degrees);
 		if (error == 0) {
 			made->angle = 90.0f - degrees;
 			made->corner = 0;
@@ -1460,7 +1475,7 @@ gradient_conic(
 	if (words[0].tokens->type == CSS_TOKEN_IDENT && css_ident_equal(words[0].tokens, "from")) {
 		if (found < 2U)
 			return EINVAL;
-		error = gradient_angle_or_zero(words[1].tokens, &degrees);
+		error = gradient_word_angle(&words[1], &degrees);
 		if (error != 0)
 			return error;
 		index = 2;
@@ -1586,13 +1601,27 @@ gradient_position(
 {
 	const struct css_token *token;
 	float degrees;
+	int math;
+	int percent;
 	int error;
 
 	/* A conic gradient's positions are angles or percentages of the turn. */
 	token = tokens;
 	if (kind == CSS_GRADIENT_CONIC) {
-		if (count != 1U)
-			return EINVAL;
+		if (count != 1U) {
+			/* A math function of angles, or of percentages alone. */
+			math = gradient_math(token);
+			if (!math)
+				return EINVAL;
+			error = css_parse_angle_component(tokens, count, &degrees, &percent);
+			if (error != 0)
+				return error;
+			stop->position = degrees;
+			stop->unit = CSS_GRADIENT_AT_DEGREES;
+			if (percent)
+				stop->unit = CSS_GRADIENT_AT_PERCENT;
+			return 0;
+		}
 		if (token->type == CSS_TOKEN_PERCENTAGE) {
 			stop->position = (float)token->number;
 			stop->unit = CSS_GRADIENT_AT_PERCENT;

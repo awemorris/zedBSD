@@ -1548,6 +1548,11 @@ int css_parse_color(const struct css_token *tokens, size_t count, uint32_t *colo
  * calculation in the parse's arena); EINVAL for another value, or ENOMEM.
  */
 int css_parse_length_component(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
+/*
+ * Reads one angle, a dimension or a math function of angles, in degrees; with percent not NULL a math function of
+ * percentages is read too, its number with *percent 1.  A NaN is zero and the result is held finite.  EINVAL for another value.
+ */
+int css_parse_angle_component(const struct css_token *tokens, size_t count, float *value, int *percent);
 /* Reads a list of filter functions (or none) as the filter property does, into the parse's arena; EINVAL for another value, or ENOMEM. */
 int css_parse_filters(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 /* Reads a system color's name (Canvas, CanvasText, ...) as its color in the dark scheme (dark nonzero) or the light one; EINVAL for another word. */
