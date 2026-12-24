@@ -1941,7 +1941,7 @@ bind_details_queue_toggle(
 		goto cleanup;
 	registered++;
 	function->data = vm_value_cell(element);
-	status = bind_timer_start(window->realm, vm_value_cell(function), 0.0, BIND_TIMER_OWN, NULL);
+	status = bind_timer_start(window->realm, vm_value_cell(function), 0.0, BIND_TIMER_OWN);
 	if (status == 0) {
 		element->toggle_pending = 1;
 		element->toggle_was_open = was_open;

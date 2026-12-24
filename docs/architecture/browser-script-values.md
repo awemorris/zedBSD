@@ -144,9 +144,11 @@ other one, through `vm_native_run`, which takes off what the other leaves:
 ```
 
 - The receiver need not be registered: `vm_native_run` holds it while the
-  native runs.
+  native runs. What it holds is its own copy: to use the receiver after the
+  call, register your variable.
 - The arguments are `args` as they were given, from any of them on
-  (`args + 1, count - 1U` when `count` is not 0), or a registered array.
+  (`args + 1, count - 1U` when `count` is not 0; with a count of 0 the native
+  reads none, so the address may be the one past the last).
 - The result is the function's own `result`, or a registered variable.
 - `js_builtin_callee` still gives the caller's function, and `new.target` is
   the caller's: a native that reads either is not run this way.

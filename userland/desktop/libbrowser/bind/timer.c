@@ -23,6 +23,7 @@
 #include "bind/internal.h"
 #include "base/stats.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <math.h>
 #include <stdlib.h>
@@ -1154,10 +1155,12 @@ timer_add(
 }
 
 /*
- * Starts a timer that calls a function, or runs a string as a script, with
- * no arguments, and gives its number unless id is NULL.
+ * Starts a timer that calls a function with no arguments.
  *
- * delay is in milliseconds.  flags: BIND_TIMER_OWN, BIND_TIMER_REPEAT.
+ * callback is a function, never a string: a string is a script that the
+ * page's policy may not allow, and only timer_add asks the policy.  delay is
+ * in milliseconds.  flags: BIND_TIMER_OWN, BIND_TIMER_REPEAT.
+ *
  * Returns 0, or ENOMEM (no timer is started).
  */
 int
@@ -1165,20 +1168,20 @@ bind_timer_start(
 	struct vm_realm *realm,
 	vm_value callback,
 	double delay,
-	unsigned flags,
-	uint32_t *id)
+	unsigned flags)
 {
-	uint32_t made;
+	uint32_t id;
 	int status;
 
+	/* A string would run without the page's policy being asked. */
+	assert(vm_value_is_callable(callback));
+
 	/* The timer. */
-	status = timer_queue(realm, callback, VM_VALUE_UNDEFINED, delay, flags, &made);
+	status = timer_queue(realm, callback, VM_VALUE_UNDEFINED, delay, flags, &id);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: its number, when it is asked for. */
-	if (id != NULL)
-		*id = made;
+	/* Succeeded: the timer is in the queue. */
 	return 0;
 }
 

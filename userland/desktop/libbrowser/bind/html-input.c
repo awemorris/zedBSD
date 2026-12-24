@@ -1656,7 +1656,7 @@ text_apply(
 		goto cleanup;
 	registered++;
 	function->data = vm_value_cell(element);
-	status = bind_timer_start(window->realm, vm_value_cell(function), 0.0, 0U, NULL);
+	status = bind_timer_start(window->realm, vm_value_cell(function), 0.0, 0U);
 
 cleanup:
 	while (registered != 0U) {

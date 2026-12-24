@@ -1455,7 +1455,7 @@ int vm_value_is_constructor(vm_value value);
 int vm_function_make_method(struct vm_heap *heap, struct vm_function *function);
 int vm_construct_this(struct vm_realm *realm, vm_value constructor, vm_value *object);
 int vm_construct_prototype(struct vm_realm *realm, vm_value new_target, struct vm_object *fallback, struct vm_object **prototype);
-/* Runs a native for C code, with args in pinned slots or as the code was given them, and takes off the pins the native leaves. */
+/* Runs a native for C code, with args as the code was itself given them, and takes off the pins the native leaves. */
 int vm_native_run(struct vm_realm *realm, vm_native native, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int vm_throw(struct vm_realm *realm, vm_value exception);
 int vm_throw_site(const struct vm_realm *realm, vm_value exception, uint32_t *line, uint32_t *column);

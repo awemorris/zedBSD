@@ -4020,7 +4020,7 @@ bind_window_post(
 	roots[3] = &deliver->object.cell;
 	deliver->data = event_value;
 	vm_heap_barrier_value(realm->heap, &deliver->object.cell, event_value);
-	status = bind_timer_start(window->realm, vm_value_cell(deliver), 0.0, 0U, NULL);
+	status = bind_timer_start(window->realm, vm_value_cell(deliver), 0.0, 0U);
 
 cleanup:
 	/* Release exactly the temporary roots registered by this call. */

@@ -1688,9 +1688,8 @@ cleanup:
 }
 
 /*
- * Runs a native function for C code, with arguments the code was itself
- * given or keeps in pinned slots, and a result that is a pinned slot or the
- * code's own result.
+ * Runs a native function for C code, with the arguments the code was itself
+ * given, and a result that is a pinned slot or the code's own result.
  *
  * A native may leave its pins to whoever calls it (vm/gc.h).  A call of a
  * script's comes through function_run_native, which takes them off, and so
@@ -1718,7 +1717,7 @@ vm_native_run(
 	mark = vm_pin_enter(heap);
 	vm_pin_argument(heap, &this_value);
 
-	/* The native itself, which has taken off its own pins at most. */
+	/* The native itself, which took off its own pins at most: without the receiver's, the receiver was in no slot meanwhile. */
 	status = native(realm, this_value, args, count, result);
 	assert(heap->head.pin_count > mark);
 
