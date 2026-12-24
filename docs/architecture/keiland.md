@@ -766,13 +766,14 @@ the parts below. For each, the CPU renderer draws the group of the page (the
 outermost one around it) and the result is shown as an image, so only speed is
 lost:
 
-- `blur` and a `drop-shadow` with a blur: the blur's shader is refused (both
-  GPUs), and a group that holds such a group, at any depth, is drawn by the
-  CPU;
+- `blur` and a `drop-shadow` with a blur of more than 0: the blur's shader is
+  refused (both GPUs), and a group that holds such a group, at any depth, is
+  drawn by the CPU;
 - `mix-blend-mode` other than `normal` and `plus-lighter`: the blend's shader
   is refused (both GPUs);
 - `backdrop-filter` on the Pi 4: the shader that reads the page under it is
-  refused there; the Pi 5 draws it on the GPU.
+  refused there; the Pi 5 draws it on the GPU. On the Pi 4 a backdrop filter
+  that is in no group has only its own rectangle drawn by the CPU.
 
 ### Checking the shaders and the drawing
 
