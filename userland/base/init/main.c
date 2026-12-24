@@ -1651,9 +1651,9 @@ wait_for_child(
  * the shutdown to stop; one that does not exit even after SIGKILL is left
  * behind so that the boot goes on.
  *
- * Only this child is collected.  The wait that stops a service would also
- * write down the others that ended meanwhile, and they would not be started
- * again.
+ * Only this child is collected here.  The wait that stops a service collects
+ * the others that end meanwhile as well, and leaves what becomes of them to
+ * be decided later; nothing here needs that.
  */
 static void
 end_unready_service(

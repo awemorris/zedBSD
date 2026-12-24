@@ -58,6 +58,9 @@
  */
 #define FIRST_PID 2000000001
 
+/* The wait status of a process that exited with 1. */
+#define EXITED_ONE 0x100
+
 /* A moment that never comes. */
 #define NEVER UINT64_MAX
 
@@ -241,6 +244,9 @@ static void case_held_start_ended(void);
 static void case_held_start_after_action(void);
 static void case_held_stop_after_up(void);
 static void case_desktop_wait_stop(void);
+static void case_stop_beside_failure(void);
+static void case_stop_beside_success(void);
+static void case_stop_beside_disabled(void);
 
 /* Reads the host's monotonic clock, which the control socket's own waits use. */
 static uint64_t
@@ -1943,6 +1949,71 @@ case_desktop_wait_stop(
 	CHECK(network->state == SERVICE_FAILED, "desktop_stop: the late service was tried");
 }
 
+/* One restarted on failure alone is started again when it failed during the stop. */
+static void
+case_stop_beside_failure(
+	void)
+{
+	struct service *slow;
+	struct service *other;
+
+	reset();
+	slow = add_slow_to_stop();
+	other = add_service("other", 0);
+	other->restart_failure = 1;
+	(void)add_running(other);
+	processes[1].ends_at = 500U;
+	processes[1].status = EXITED_ONE;
+	RUN((void)stop_service(slow), "stop_failure");
+	RUN(reap_children(), "stop_failure");
+	CHECK(fork_count == 1, "stop_failure: started again");
+	CHECK(other->state == SERVICE_RUNNING, "stop_failure: running");
+}
+
+/* One restarted on failure alone stays down when it ended well during the stop. */
+static void
+case_stop_beside_success(
+	void)
+{
+	struct service *slow;
+	struct service *other;
+
+	reset();
+	slow = add_slow_to_stop();
+	other = add_service("other", 0);
+	other->restart_failure = 1;
+	(void)add_running(other);
+	processes[1].ends_at = 500U;
+	RUN((void)stop_service(slow), "stop_success");
+	RUN(reap_children(), "stop_success");
+	CHECK(fork_count == 0, "stop_success: nothing started");
+	CHECK(other->state == SERVICE_STOPPED, "stop_success: stopped");
+}
+
+/* The end of a disabled one is decided once: enabling it later starts nothing. */
+static void
+case_stop_beside_disabled(
+	void)
+{
+	struct service *slow;
+	struct service *other;
+
+	reset();
+	slow = add_slow_to_stop();
+	other = add_service("other", 0);
+	other->restart_always = 1;
+	(void)add_running(other);
+	processes[1].ends_at = 500U;
+	RUN((void)stop_service(slow), "stop_disabled");
+	other->enabled = 0;
+	RUN(reap_children(), "stop_disabled");
+	CHECK(fork_count == 0, "stop_disabled: nothing started while disabled");
+	other->enabled = 1;
+	RUN(reap_children(), "stop_disabled");
+	CHECK(fork_count == 0, "stop_disabled: nothing started once enabled again");
+	CHECK(other->state == SERVICE_STOPPED, "stop_disabled: stopped");
+}
+
 /*
  * Runs every case and reports the verdict.
  */
@@ -2000,6 +2071,9 @@ main(
 	case_held_start_after_action();
 	case_held_stop_after_up();
 	case_desktop_wait_stop();
+	case_stop_beside_failure();
+	case_stop_beside_success();
+	case_stop_beside_disabled();
 	reset();
 
 	/* Reports the failed checks. */
