@@ -810,6 +810,17 @@ retry:
 		irq = spin_lock_irqsave(&page->private_page->state_lock);
 
 		page->private_page->flags |= VM_PAGE_RESIDENT;
+
+		/*
+		 * A page a program may store into counts as written from the
+		 * start.  Only its page table entry notes the store, and the
+		 * entry may go while the page stays: with an unmap or a copy
+		 * after a fork, with a protection change, or with a reclaim
+		 * that could not write the page out.  A later reclaim would
+		 * then drop the page as one that still matches the file.
+		 */
+		if ((new_reservation_prot & HAL_SPACE_WRITE) != 0)
+			page->private_page->flags |= VM_PAGE_DIRTY;
 		vm_reclaim_class_update_locked(page->private_page);
 
 		page->private_page->generation++;

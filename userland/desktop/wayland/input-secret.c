@@ -27,6 +27,7 @@
 
 #include "ime.h"
 #include "kwl.h"
+#include "key-ask.h"
 #include "userland/desktop/typed-log.h"
 
 /* Tells whether a secret is being typed now. */
@@ -42,6 +43,11 @@ kwl_input_secret(
 
 	/* So may a system dialog (system-dialog.c). */
 	showing = kwl_system_dialog_showing();
+	if (showing)
+		return 1;
+
+	/* The rest of a security key's PIN, kept from the window after its dialog went (key-ask-view.c). */
+	showing = kwl_key_view_draining(server);
 	if (showing)
 		return 1;
 
