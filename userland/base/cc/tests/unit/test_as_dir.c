@@ -1288,6 +1288,7 @@ static void
 test_dir_comm_lcomm(void)
 {
 	static const unsigned char one_nop[] = { 0 };
+	static const unsigned char two_longs[] = { 1, 0, 0, 0, 2, 0, 0, 0 };
 	struct run result;
 
 	/* A common symbol is global, with its alignment as the value; a local one takes room in .bss. */
@@ -1315,6 +1316,28 @@ test_dir_comm_lcomm(void)
 	CHECK_U64(run_section(&result, ".bss")->align, 8);
 	run_free(&result);
 
+	/* The section in use, and the one before it, stay the same across a local .comm. */
+	run_toy(&result, ".data\n.long 1\n.text\n.local s\n.comm s, 8, 8\nt.nop\n.previous\n.long 2\n");
+	CHECK_I64(result.status, 0);
+	expect_bytes(&result, ".text", one_nop, 1);
+	expect_bytes(&result, ".data", two_longs, sizeof(two_longs));
+	expect_symbol(&result, "s", ZC_STB_LOCAL, ZC_STT_OBJECT, ZC_STV_DEFAULT, 3, 0, 8);
+	CHECK_U64(run_section(&result, ".bss")->size, 8);
+	run_free(&result);
+
+	/* .local after the definition of a label is fine, and so is .weak after .comm. */
+	run_toy(&result, "x: t.nop\n.local x\n.comm w, 4, 4\n.weak w\n");
+	CHECK_I64(result.status, 0);
+	expect_symbol(&result, "x", ZC_STB_LOCAL, ZC_STT_NOTYPE, ZC_STV_DEFAULT, 1, 0, 0);
+	expect_symbol(&result, "w", ZC_STB_WEAK, ZC_STT_OBJECT, ZC_STV_DEFAULT, ZC_OBJ_COMMON, 4, 4);
+	run_free(&result);
+
+	/* A temporary name can be a local object, by .local and .comm or by .lcomm. */
+	run_toy(&result, ".local .Lt\n.comm .Lt, 4, 4\n.lcomm .Lu, 4, 4\n.data\n.long .Lt, .Lu\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(run_section(&result, ".bss")->size, 8);
+	run_free(&result);
+
 	/* A name .globl made global again is common. */
 	run_toy(&result, ".local s\n.globl s\n.comm s, 8, 8\n");
 	CHECK_I64(result.status, 0);
@@ -1324,6 +1347,8 @@ test_dir_comm_lcomm(void)
 	/* Faulty forms. */
 	expect_failure(".comm x, 8, 8\n.local x\n", "already common");
 	expect_failure(".local x\n.comm x, 8, 8\n.comm x, 8, 8\n", "already defined");
+	expect_failure(".comm .Lx, 8, 8\n", "temporary symbol '.Lx' cannot be common");
+	expect_failure(".weak x\n.comm x, 8, 8\n", "already weak");
 	expect_failure(".comm x, 8, 3\n", "not a power of two");
 	expect_failure(".comm x, -1\n", "negative");
 	expect_failure("x: t.nop\n.comm x, 4\n", "already defined");
