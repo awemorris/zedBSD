@@ -163,6 +163,7 @@ static struct vm_page *shared_page(struct vmspace *vm, uintptr_t address, struct
 static struct vm_object_page *object_page_new(void);
 static void log_expect(unsigned index, enum hal_call call, hal_space_t space, uintptr_t address, size_t size, uint32_t prot);
 static void log_start(void);
+static void run_protection_without_store(void);
 static void run_neighbour_nomem(void);
 static void run_write_only_neighbour(size_t pages);
 static void run_write_only_neighbour_small(void);
@@ -189,6 +190,7 @@ static void run_failed_fork_then_protect(void);
 
 /* The cases by the name the command line gives. */
 static const struct test_case cases[] = {
+	{ "protection-without-store", run_protection_without_store },
 	{ "neighbour-nomem", run_neighbour_nomem },
 	{ "write-only-neighbour-small", run_write_only_neighbour_small },
 	{ "write-only-neighbour-large", run_write_only_neighbour_large },
@@ -1032,6 +1034,41 @@ vm_object_page_map_done(
 	(void)page;
 	(void)attributes;
 	(void)stamp;
+}
+
+/*
+ * The protection without a store keeps the other rights, turns write alone
+ * into read, and keeps no rights as none.
+ */
+static void
+run_protection_without_store(
+	void)
+{
+	uint32_t prot;
+
+	/* No rights stay none. */
+	prot = vm_prot_without_store(0);
+	CHECK(prot == 0);
+
+	/* Read stays read. */
+	prot = vm_prot_without_store(HAL_SPACE_READ);
+	CHECK(prot == HAL_SPACE_READ);
+
+	/* Write alone becomes read. */
+	prot = vm_prot_without_store(HAL_SPACE_WRITE);
+	CHECK(prot == HAL_SPACE_READ);
+
+	/* Read and write lose write. */
+	prot = vm_prot_without_store(HAL_SPACE_READ | HAL_SPACE_WRITE);
+	CHECK(prot == HAL_SPACE_READ);
+
+	/* Write and execute keep execute alone. */
+	prot = vm_prot_without_store(HAL_SPACE_WRITE | HAL_SPACE_EXEC);
+	CHECK(prot == HAL_SPACE_EXEC);
+
+	/* All three keep read and execute. */
+	prot = vm_prot_without_store(RIGHTS);
+	CHECK(prot == (HAL_SPACE_READ | HAL_SPACE_EXEC));
 }
 
 /*

@@ -61,15 +61,60 @@ vm_page_effective_prot(
 {
 	uint32_t prot;
 
-	prot = page->region->prot;
-	if ((page->flags & VM_MAPPING_COW) != 0)
-		prot &= ~HAL_SPACE_WRITE;
+	/* Takes write from a page a store still has to fault on. */
+	prot = vm_mapping_prot(page, page->region->prot);
 
 	/* A visible device page preserves its backing cache policy and physical identity. */
 	if (prot != 0 && page->region->device != NULL)
 		prot |= vm_device_page_attributes(page->region->device);
 
 	return prot;
+}
+
+/*
+ * Reports the protection that a mapping with these rights gets while a
+ * store into it has to fault first.
+ */
+uint32_t
+vm_prot_without_store(
+	uint32_t prot)
+{
+	uint32_t readonly;
+
+	/* No rights at all stay none. */
+	if (prot == 0)
+		return 0;
+
+	/* Takes write away. */
+	readonly = prot & ~HAL_SPACE_WRITE;
+
+	/* A mapping with write alone becomes readable: the HAL takes no mapping without a right. */
+	if (readonly == 0)
+		readonly = HAL_SPACE_READ;
+
+	/* Reports the rights without a store. */
+	return readonly;
+}
+
+/*
+ * Reports the protection one page is mapped with when its region has prot.
+ */
+uint32_t
+vm_mapping_prot(
+	const struct vm_page *page,
+	uint32_t prot)
+{
+	uint32_t readonly;
+
+	/* A page no store faults on keeps every right. */
+	if ((page->flags & VM_MAPPING_COW) == 0)
+		return prot;
+
+	/* A copy-on-write page takes no store. */
+	readonly = vm_prot_without_store(prot);
+
+	/* Reports the rights of a copy-on-write mapping. */
+	return readonly;
 }
 
 /*
@@ -669,9 +714,7 @@ retry:
 
 		/* Maps the object page, read-only when it is copied on write. */
 		page->object_page = object_page;
-		map_attr = region->prot;
-		if (snapshot_cached)
-			map_attr &= ~HAL_SPACE_WRITE;
+		map_attr = vm_mapping_prot(page, region->prot);
 		map_attr = vm_object_page_map_attr(object_page, map_attr, &isync_stamp);
 		mapped = vm_space_map(vm->space,
 				      (void *)page_address,
@@ -1207,6 +1250,7 @@ vmspace_exec_cache_fault(
 	struct vm_private_page *fresh;
 	uintptr_t address;
 	uint32_t prot;
+	uint32_t readonly;
 	uint32_t map_attr;
 	unsigned isync_stamp;
 	unsigned long irq;
@@ -1312,8 +1356,8 @@ vmspace_exec_cache_fault(
 		if (status != HAL_OK)
 			error = ENOMEM;
 	} else if (error == 0) {
-		map_attr = vm_object_page_map_attr(source,
-		    prot & ~HAL_SPACE_WRITE, &isync_stamp);
+		readonly = vm_prot_without_store(prot);
+		map_attr = vm_object_page_map_attr(source, readonly, &isync_stamp);
 		status = vm_space_map(vm->space, (void *)address,
 		    source->pmem.paddr, PAGE_SIZE, map_attr, VM_PHYS_MAP_PAGES);
 		if (status != HAL_OK)
@@ -1403,7 +1447,7 @@ vmspace_fault_around_locked(
 	if (!copy_on_write && (prot & HAL_SPACE_WRITE) != 0)
 		return;
 	if (copy_on_write)
-		prot &= ~HAL_SPACE_WRITE;
+		prot = vm_prot_without_store(prot);
 	if ((prot & (HAL_SPACE_READ | HAL_SPACE_EXEC)) == 0)
 		return;
 
