@@ -437,7 +437,10 @@ canvas_jobs_stage(
 			}
 		}
 	}
-	wb_stats_add(WB_STAT_GPU_CANVAS_QUADS_COUNT, (int64_t)canvases->staged.count);
+
+	/* The quads are counted for a frame that keeps them; one that refused is staged again. */
+	if (refused == 0)
+		wb_stats_add(WB_STAT_GPU_CANVAS_QUADS_COUNT, (int64_t)canvases->staged.count);
 	return refused;
 }
 

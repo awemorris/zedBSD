@@ -373,6 +373,7 @@ canvas_surface_reset(
 {
 	int had;
 	int same;
+	int may;
 	int error;
 
 	/* Whether there is a picture now and whether the new size is the old. */
@@ -391,7 +392,10 @@ canvas_surface_reset(
 	 * down the wait after a settling, and a record starts once the waits are over.  A record that could not
 	 * start leaves the pixels, cleared below.
 	 */
-	if (same && surface->log == NULL && canvas_may_record(surface)) {
+	may = 0;
+	if (same && surface->log == NULL)
+		may = canvas_may_record(surface);
+	if (may) {
 		if (surface->wait > 0U)
 			surface->wait--;
 		else
@@ -428,7 +432,8 @@ canvas_surface_reset(
 	/* An opaque canvas is black from the start; it has a picture at once, a record from black where it may. */
 	if (surface->opaque && width > 0 && height > 0 && width <= CANVAS_SIDE_MAX && height <= CANVAS_SIDE_MAX) {
 		error = EAGAIN;
-		if (canvas_may_record(surface)) {
+		may = canvas_may_record(surface);
+		if (may) {
 			if (surface->wait > 0U)
 				surface->wait--;
 			else

@@ -541,8 +541,11 @@ gpu_prepare(
 		return VK_ERROR_OUT_OF_HOST_MEMORY;
 	}
 
-	/* Pictures drawn without what did not fit the atlas, or from halved images, are not kept as the pictures of their groups. */
-	if (gpu->full || gpu->coarse != 0U)
+	/*
+	 * Pictures drawn without what did not fit the atlas, from halved images, or without a canvas there was no memory
+	 * for, are not kept as the pictures of their groups.
+	 */
+	if (gpu->full || gpu->coarse != 0U || gpu->image_missing)
 		layer_frame_discard(gpu);
 
 	/* A staging that used an eighth of the atlas leaves room for four times the texels: the next one has more. */
@@ -628,7 +631,9 @@ gpu_stage_frame(
 
 	/* The frame's instances, with any new glyph copied into the atlas. */
 	fresh = gpu_atlas_empty(gpu);
-	gpu->replayed = replay && gpu_replay(gpu, list, scroll, extent, video);
+	gpu->replayed = 0;
+	if (replay)
+		gpu->replayed = gpu_replay(gpu, list, scroll, extent, video);
 	if (gpu->replayed) {
 		*status = 0;
 	} else {
@@ -3606,6 +3611,7 @@ gpu_stage(
 	gpu_jobs_release(gpu);
 	wb_vector_clear(&gpu->replay_images);
 	gpu->replay_blocked = 0;
+	gpu->image_missing = 0;
 	if (video != NULL)
 		video->count = 0;
 
@@ -5135,6 +5141,8 @@ gpu_image_instance(
 	int placed;
 	int drawn;
 	int taken;
+	int textured;
+	int wanted;
 	int error;
 	uint32_t dropped;
 
@@ -5197,13 +5205,16 @@ gpu_image_instance(
 		if (error != 0) {
 			/* The next frame tries again, rather than repeat this one without the picture. */
 			gpu->replay_blocked = 1;
+			gpu->image_missing = 1;
 			return GPU_IMAGE_NONE;
 		}
 		taken = canvas_target_take(gpu, item->image, texture);
 		if (!taken) {
 			error = canvas_shown(item->image, &shown);
 			if (error != 0) {
+				/* The pixels could not be made either: the frame is drawn without the canvas, and the next tries again. */
 				gpu->replay_blocked = 1;
+				gpu->image_missing = 1;
 				return GPU_IMAGE_NONE;
 			}
 			shown.changed_since = 0U;
@@ -5216,7 +5227,13 @@ gpu_image_instance(
 	}
 
 	/* A canvas's picture or a large image is drawn from a texture of its own: the shader reads the rectangle of texels from its first, in a texture of the size it is told. */
-	if (taken || (texture_wanted(gpu, item->image) && texture_take(gpu, item->image, texture))) {
+	textured = taken;
+	if (!textured) {
+		wanted = texture_wanted(gpu, item->image);
+		if (wanted)
+			textured = texture_take(gpu, item->image, texture);
+	}
+	if (textured) {
 		texture_size(gpu, *texture, &texture_width, &texture_height);
 		instance.atlas[0] = (float)texel_x;
 		instance.atlas[1] = (float)texel_y;
