@@ -1363,7 +1363,9 @@ static ssize_t pwrite_inode_context(struct inode *inode, const void *buffer, siz
 static int pwrite_retry_nospace(struct ufs_mount_state *ms, struct inode *inode, struct ufs_j3_op *op, int *op_held, uint64_t blocks_before);
 static ssize_t ufs_pwrite_context(struct file *file, const void *buffer, size_t length, off_t offset, unsigned flags, const struct ucred *credential, const struct io_context *context);
 static int write_sectors_impl(struct mount *mountp, uint64_t lba, uint32_t count, const void *buffer, const struct io_context *context, int content);
-static int write_content_sectors_context(struct mount *mountp, uint64_t lba, uint32_t count, const void *buffer, const struct io_context *context);
+static int write_content_sectors_context(struct mount *mountp, uint64_t lba, uint32_t count, const void *buffer, const struct io_context *context, uint64_t owner);
+static uint64_t content_owner(const struct inode *inode);
+static void content_lost(struct mount *mountp, const struct disk_tries *tries);
 static int write_sectors_context(struct mount *mountp, uint64_t lba, uint32_t count, const void *buffer, const struct io_context *context);
 static int write_sectors(struct mount *mountp, uint64_t lba, uint32_t count, const void *buffer);
 static int observed_disk_read(struct disk *disk, uint64_t block, uint32_t count, void *buffer);
@@ -1411,8 +1413,8 @@ static size_t content_run_bytes(struct inode *inode, uint64_t logical, uint64_t 
 static int bmap_memo(struct inode *inode, uint64_t logical, uint64_t *result, struct ufs_bmap_memo *memo);
 static int indirect_entry_memo(struct mount *mountp, uint64_t fragment, uint32_t index, uint64_t *result, struct ufs_bmap_memo *memo, unsigned level);
 static int read_content_block(struct mount *mountp, uint64_t fragment, void *buffer);
-static int write_content_block(struct mount *mountp, uint64_t fragment, const void *buffer);
-static int write_content_context(struct mount *mountp, uint64_t fragment, const void *buffer, const struct io_context *context);
+static int write_content_block(struct mount *mountp, uint64_t fragment, const void *buffer, uint64_t owner);
+static int write_content_context(struct mount *mountp, uint64_t fragment, const void *buffer, const struct io_context *context, uint64_t owner);
 static int bit_test(const uint8_t *map, uint32_t bit);
 static int cg_block_free(const uint8_t *map, uint32_t fragment, uint32_t frag);
 static uint32_t cg_free_blocks(const struct ufs_super *super, const uint8_t *map, uint32_t start, uint32_t end, uint32_t want, uint32_t *found);
@@ -4586,6 +4588,11 @@ write_sectors_context(
 	error = io_context_child(&child, context, IO_CONTEXT_ORDERED);
 	if (error != 0)
 		return error;
+
+	/* Metadata is no file's content, whatever context the caller passed. */
+	child.content_owner = 0;
+
+	/* Writes the sectors inside the mount's write epoch. */
 	io_epoch_begin(&mountp->m_write_epoch);
 	error = write_sectors_impl(mountp, lba, count, buffer, &child, 0);
 	io_epoch_end(&mountp->m_write_epoch);
@@ -4603,7 +4610,8 @@ write_sectors_context(
 
 /*
  * Writes file content, which a batched journal does not carry, in the
- * caller's ordering context.
+ * caller's ordering context.  owner names the file the bytes are of
+ * (content_owner()), or is 0 for bytes that are no file's content.
  */
 static int
 write_content_sectors_context(
@@ -4611,7 +4619,8 @@ write_content_sectors_context(
 	uint64_t lba,
 	uint32_t count,
 	const void *buffer,
-	const struct io_context *context)
+	const struct io_context *context,
+	uint64_t owner)
 {
 	struct io_context child;
 	int error;
@@ -4620,6 +4629,9 @@ write_content_sectors_context(
 	error = io_context_child(&child, context, IO_CONTEXT_ORDERED);
 	if (error != 0)
 		return error;
+
+	/* Tells the buffer cache whose content the bytes are. */
+	child.content_owner = owner;
 
 	/* Writes the sectors as content inside the mount's write epoch. */
 	io_epoch_begin(&mountp->m_write_epoch);
@@ -4650,6 +4662,75 @@ write_sectors(
 
 	/* Reports how the write went. */
 	return error;
+}
+
+/* Names a file to the buffer cache, so that a bad sector of its data is the file's own loss. */
+static uint64_t
+content_owner(
+	const struct inode *inode)
+{
+	uint64_t owner;
+
+	/*
+	 * A directory's or a symbolic link's blocks are the volume's own: they
+	 * have no owner, and a write that keeps failing is the volume's.
+	 */
+	if (inode->i_type != INODE_REG)
+		return 0;
+
+	/* The generation tells the file from a later one given the same number. */
+	owner = (uint64_t)info(inode)->generation << 32 | (uint32_t)inode->i_ino;
+
+	/* Succeeded: the file's name in the cache. */
+	return owner;
+}
+
+/*
+ * Records the content the buffer cache gave up against the files it was of,
+ * and against the volume.  It looks the inodes up, so no mount lock is held.
+ */
+static void
+content_lost(
+	struct mount *mountp,
+	const struct disk_tries *tries)
+{
+	const struct disk_lost *lost;
+	struct inode *inode;
+	uint32_t number;
+	uint32_t generation;
+	unsigned index;
+	int error;
+
+	/* Tells of each run of blocks given up. */
+	for (index = 0; index < tries->lost_count; index++) {
+		lost = &tries->lost[index];
+		number = (uint32_t)lost->owner;
+		generation = (uint32_t)(lost->owner >> 32);
+
+		/* The file is told only when it is still the one that wrote the blocks. */
+		inode = NULL;
+		error = inode_get(mountp, (ino_t)number, &inode);
+		if (error == 0) {
+			/* A later file given the number is not told. */
+			if (info(inode)->generation == generation && io_error_record != NULL)
+				io_error_record(&inode->i_write_error, lost->error);
+
+			/* Gives the inode back. */
+			inode_release(inode);
+		}
+
+		/* The volume is told too, so that the next sync of it says so. */
+		if (io_error_record != NULL)
+			io_error_record(&mountp->m_write_error, lost->error);
+
+		/* Names what was given up. */
+		kern_logf("ufs: %s: %u blocks of inode %llu at block %llu of the device given up, as they could not be written (error %d)\n",
+			  mountp->m_disk->d_name,
+			  (unsigned)lost->count,
+			  (unsigned long long)number,
+			  (unsigned long long)lost->block,
+			  lost->error);
+	}
 }
 
 /* Takes the private state this driver keeps beside a mount. */
@@ -4915,7 +4996,8 @@ static int
 write_content_block(
 	struct mount *mountp,
 	uint64_t fragment,
-	const void *buffer)
+	const void *buffer,
+	uint64_t owner)
 {
 	int error;
 	const struct ufs_super *s = &state(mountp)->super;
@@ -4935,7 +5017,8 @@ write_content_block(
 					      (uint64_t)fragment << s->fsbtodb,
 					      s->bsize / UFS_SECTOR_SIZE,
 					      buffer,
-					      NULL);
+					      NULL,
+					      owner);
 	if (error != 0)
 		return error;
 
@@ -4949,7 +5032,8 @@ write_content_context(
 	struct mount *mountp,
 	uint64_t fragment,
 	const void *buffer,
-	const struct io_context *context)
+	const struct io_context *context,
+	uint64_t owner)
 {
 	int error;
 	const struct ufs_super *super;
@@ -4970,7 +5054,8 @@ write_content_context(
 		fragment << super->fsbtodb,
 		super->bsize / UFS_SECTOR_SIZE,
 		buffer,
-		context);
+		context,
+		owner);
 	if (error != 0)
 		return error;
 
@@ -5799,8 +5884,8 @@ zero_block(
 	if (zero == NULL)
 		return ENOMEM;
 
-	/* Writes it over the new block. */
-	error = write_content_block(mountp, fragment, zero);
+	/* Writes it over the new block; zeroes are no file's content. */
+	error = write_content_block(mountp, fragment, zero, 0);
 
 	/* Gives the zeroes back, written or not. */
 	kern_free(zero);
@@ -9467,7 +9552,8 @@ allocation_write_run(
 					      run->first << ms->super.fsbtodb,
 					      (uint32_t)(bytes / UFS_SECTOR_SIZE),
 					      buffer,
-					      context);
+					      context,
+					      content_owner(inode));
 	}
 
 	/* Orders the run's new blocks before the commit that publishes them. */
@@ -10838,7 +10924,9 @@ pwrite_inode_context(
 				inode->i_mount,
 				(uint64_t)fragment << ms->super.fsbtodb,
 				(uint32_t)(amount / UFS_SECTOR_SIZE),
-				(const uint8_t *)buffer + done, context);
+				(const uint8_t *)buffer + done,
+				context,
+				content_owner(inode));
 		} else {
 			/*
 			 * Keeps the established allocation/zero and
@@ -10902,7 +10990,8 @@ pwrite_inode_context(
 			kern_memcpy(scratch + within, (const uint8_t *)buffer + done,
 			       amount);
 			error = write_content_context(inode->i_mount, fragment,
-						      scratch, context);
+						      scratch, context,
+						      content_owner(inode));
 		}
 		if (error != 0) {
 			final_error = error;
@@ -11774,7 +11863,7 @@ truncate_clear_tail(
 		kern_memset(block + size % ms->super.bsize,
 		       0,
 		       ms->super.bsize - size % ms->super.bsize);
-		error = write_content_block(inode->i_mount, fragment, block);
+		error = write_content_block(inode->i_mount, fragment, block, content_owner(inode));
 		if (error != 0)
 			return error;
 
@@ -22281,6 +22370,7 @@ ufs_sync(
 	struct mount *mountp)
 {
 	struct ufs_mount_state *ms;
+	struct disk_tries tries;
 	int stopped;
 	int writable;
 	int error;
@@ -22297,6 +22387,10 @@ ufs_sync(
 	/* Notes whether the volume had stopped before this sync, or never took writes. */
 	stopped = !j3_writable(ms);
 
+	/* Notes when this sync began: its steps count a failed write once between them. */
+	kern_memset(&tries, 0, sizeof(tries));
+	tries.started = clock_ticks();
+
 	/* Commits the running transaction, and again while a held home is owed. */
 	error = ufs_sync_journal(ms, mountp);
 
@@ -22306,14 +22400,17 @@ ufs_sync(
 	 * spans two blocks, and a transaction that pins one block's metadata
 	 * pins the other block's content with it, again and again while the
 	 * metadata keeps changing.  The content's own blocks are written
-	 * beneath the cache; the journaled ones wait for their commit
-	 * (ws073-p053, BUG-163).  On an aligned volume no pinned line holds
-	 * content, and nothing more is written.
+	 * beneath the cache; the journaled ones wait for their commit.  On an
+	 * aligned volume no pinned line holds content, and nothing more is
+	 * written.
+	 *
+	 * These steps write on past a block that cannot be written; content
+	 * that fails for good is given up and noted in tries.
 	 */
 	if (error == 0)
-		error = buf_sync(mountp->m_disk);
+		error = buf_sync_counted(mountp->m_disk, &tries);
 	if (error == 0)
-		error = buf_write_unjournaled(mountp->m_disk);
+		error = buf_write_unjournaled_counted(mountp->m_disk, &tries);
 
 	/*
 	 * The mount is only durable once the device has it.  The writes and the
@@ -22321,7 +22418,18 @@ ufs_sync(
 	 * slow flush the lock held every change of the volume for seconds).
 	 */
 	if (error == 0)
-		error = disk_sync(mountp->m_disk);
+		error = disk_sync_counted(mountp->m_disk, &tries);
+
+	/* Tells the files, and the volume, of the content given up; no mount lock is held. */
+	content_lost(mountp, &tries);
+
+	/* Content that did not reach the disk fails the sync, though the rest went. */
+	if (error == 0)
+		error = tries.content_error;
+
+	/* A sync cut short for the time its failures took has not written everything. */
+	if (error == 0 && tries.unfinished)
+		error = EIO;
 
 	/*
 	 * A disk that refuses writes takes none until it is mounted again: the
@@ -24132,14 +24240,28 @@ static int
 order_barrier(
 	struct mount *mountp)
 {
+	struct disk_tries tries;
 	int error;
 
 	/* Skips the barrier while the volume's writes are delayed. */
 	if ((mountp->m_disk->d_flags & DISK_WRITE_CACHED) != 0)
 		return 0;
 
+	/*
+	 * Keeps the content that cannot be written for a sync to judge, as the
+	 * barrier cannot tell its file: a bad sector of one file fails no change
+	 * of another.
+	 */
+	kern_memset(&tries, 0, sizeof(tries));
+	tries.started = clock_ticks();
+	tries.keep_content = 1;
+
 	/* Writes and flushes everything before the dependent write. */
-	error = disk_sync(mountp->m_disk);
+	error = disk_sync_counted(mountp->m_disk, &tries);
+
+	/* A barrier cut short has not made everything before it durable. */
+	if (error == 0 && tries.unfinished)
+		error = EIO;
 
 	/* Tells the recovery of an orphan that the device failed it. */
 	orphan_note_device_error(state(mountp), error);

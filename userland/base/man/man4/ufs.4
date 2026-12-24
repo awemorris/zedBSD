@@ -66,6 +66,19 @@ line is logged.
 .PP
 Every change that spans more than one sector goes through a journal, so a
 failure leaves either the whole change or none of it.
+.SS Write errors
+On a volume with the batched journal, mounted as usual, data newly written to a
+file may be impossible to write both as it is and as zeroes.
+The volume then stops taking writes, and every later write fails with
+.B EROFS
+until it is mounted again.
+When data of a file that is already on the volume cannot be written there, only
+that file loses it.
+.PP
+On a volume without a journal, because of
+.B nojournal
+or because it is too small to have one, a new file may show, after a crash or a
+failed write, what a former owner of its blocks had written there.
 .SS Quotas
 Quotas are set and read with
 .BR quotactl (2)

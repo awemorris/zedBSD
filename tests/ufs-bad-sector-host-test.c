@@ -12,9 +12,10 @@
  *
  * The sources and the harness are those of ufs-sync-stop-host-test.c; see
  * volume-host-harness.inc.  The image is a freshly formatted volume of
- * 63 MiB that nothing mounts: the scenarios write its blocks through the
- * cache themselves, each with the owner a file system would name (0 for
- * metadata).
+ * 63 MiB.  Most scenarios leave it unmounted and write its blocks through
+ * the cache themselves, each with the owner a file system would name (0 for
+ * metadata); the last ones mount it and write files and directories, whose
+ * blocks UFS names.
  *
  * The rules checked: a block whose bytes a write can still put on the disk
  * reaches it; content that fails three syncs apart is given up and told, and
@@ -65,6 +66,14 @@
  *   meanwhile         other operations on a line while it is written apart
  *   count-apart       two partitions' failures in one line are counted apart
  *   count-journaled   content and journaled metadata of one line are counted apart
+ *   tail-bad          a bad sector under a small file's bytes is that file's loss
+ *   through-bad       the same on a volume that writes through, without a journal
+ *   through-slow      a barrier cut short by slow bad content fails its change
+ *   edge-home         bad content beside directories on a volume off its lines
+ *   edge-home-aligned the same on a volume that starts on a line
+ *   lost-other        a loss is not told to a later file given the same number
+ *   every-write       a new and an overwritten block each name their file
+ *   tail-clear        a block a truncation writes through the cache names its file
  *
  * Build and run it with tests/ufs-bad-sector-host-test.sh.  The last line of
  * a scenario that passes is "NAME: PASS".
@@ -117,6 +126,25 @@ static void scenario_line_runs(void);
 static void scenario_meanwhile(void);
 static void scenario_count_apart(void);
 static void scenario_count_journaled(void);
+static void scenario_tail_bad(void);
+static void scenario_through_bad(void);
+static void scenario_through_slow(void);
+static void scenario_edge_home(void);
+static void scenario_edge_home_aligned(void);
+static void scenario_lost_other(void);
+static void scenario_every_write(void);
+static void scenario_tail_clear(void);
+static uint64_t block_sector(struct inode *inode, unsigned bytes);
+static void lose_content(void);
+static void edge_home(void);
+static void volume_mount(int flags);
+static void make_directory(struct inode *parent, const char *name, struct inode **made);
+static int have_directory(const char *name);
+static struct inode *small_file(const char *name, unsigned bytes, uint8_t value);
+static int small_write(struct inode *inode, unsigned bytes, uint8_t value);
+static uint64_t small_sector(struct inode *inode, unsigned bytes);
+static uint64_t find_value(uint8_t value);
+static int fsync_inode(struct inode *inode);
 static struct disk *partition(const char *name, uint64_t offset, uint64_t count);
 static int sync_of(struct disk *disk);
 static void put_on(struct disk *disk, uint64_t block, uint64_t owner, uint8_t value);
@@ -185,7 +213,15 @@ static const struct scenario scenarios[] = {
 	{ "line-runs", scenario_line_runs },
 	{ "meanwhile", scenario_meanwhile },
 	{ "count-apart", scenario_count_apart },
-	{ "count-journaled", scenario_count_journaled }
+	{ "count-journaled", scenario_count_journaled },
+	{ "tail-bad", scenario_tail_bad },
+	{ "through-bad", scenario_through_bad },
+	{ "through-slow", scenario_through_slow },
+	{ "edge-home", scenario_edge_home },
+	{ "edge-home-aligned", scenario_edge_home_aligned },
+	{ "lost-other", scenario_lost_other },
+	{ "every-write", scenario_every_write },
+	{ "tail-clear", scenario_tail_clear }
 };
 
 /*
@@ -198,8 +234,12 @@ main(
 {
 	int status;
 
-	/* One scenario's volume is a partition that begins inside a line. */
+	/* Three scenarios' volumes are partitions that begin inside a line. */
 	if (argc >= 2 && kern_strcmp(argv[1], "edge-start") == 0)
+		partition_shift = 4;
+	if (argc >= 2 && kern_strcmp(argv[1], "edge-home") == 0)
+		partition_shift = 4;
+	if (argc >= 2 && kern_strcmp(argv[1], "tail-clear") == 0)
 		partition_shift = 4;
 
 	/* The harness runs it. */
@@ -1588,4 +1628,475 @@ scenario_count_journaled(void)
 		CHECK(learnt.used_up == (n == 2 ? EIO : 0));
 	}
 	CHECK(learnt.lost[0].block == 800);
+}
+
+/* Mounts the volume on /vol. */
+static void
+volume_mount(
+	int flags)
+{
+	struct fat_mount_args args;
+	struct path directory;
+
+	/* Names the disk the volume is on. */
+	kern_memset(&args, 0, sizeof(args));
+	args.fspec = "sda";
+	if (partition_shift != 0)
+		args.fspec = "sda1";
+
+	/* Mounts it in the root of the namespace. */
+	path_set(&directory, mount_root_get_ref(), &root_inode);
+	mount_release(directory.p_mount);
+	ANSWER(mount_at("ufs", &directory, "vol", flags, &args, &volume), 0);
+	path_release(&directory);
+}
+
+/* Makes a directory in another; the caller releases it, or gives no place for it. */
+static void
+make_directory(
+	struct inode *parent,
+	const char *name,
+	struct inode **made)
+{
+	struct inode_creation_request request;
+	struct componentname component;
+	struct inode *directory;
+
+	component.cn_nameptr = name;
+	component.cn_namelen = kern_strlen(name);
+	component.cn_flags = 0;
+	CHECK(inode_creation_request_system(INODE_DIR, 0755, 0, 0, 0, &request) == 0);
+	ANSWER(inode_mkdir(parent, &component, &request, &directory), 0);
+
+	/* The caller that keeps it releases it. */
+	if (made != NULL) {
+		*made = directory;
+		return;
+	}
+	inode_release(directory);
+}
+
+/* Tells whether the volume's root has a directory. */
+static int
+have_directory(
+	const char *name)
+{
+	struct componentname component;
+	struct inode *found;
+	int error;
+
+	component.cn_nameptr = name;
+	component.cn_namelen = kern_strlen(name);
+	component.cn_flags = 0;
+	error = inode_lookup(volume->m_root, &component, &found);
+	CHECK(error == 0 || error == ENOENT);
+	if (error == 0)
+		inode_release(found);
+	return error == 0;
+}
+
+/* Writes a small file's bytes as the page cache's write-back does, and answers what the write did. */
+static int
+small_write(
+	struct inode *inode,
+	unsigned bytes,
+	uint8_t value)
+{
+	static uint8_t data[8192];
+	struct file file;
+	ssize_t count;
+
+	CHECK(bytes <= sizeof(data));
+	kern_memset(data, value, sizeof(data));
+	kern_memset(&file, 0, sizeof(file));
+	file.f_inode = inode;
+	file.f_ops = inode->i_fop;
+	count = file.f_ops->pwrite(&file, data, bytes, 0);
+	if (count < 0)
+		return (int)-count;
+	CHECK(count == (ssize_t)bytes);
+	return 0;
+}
+
+/* Makes a file of some bytes in the volume's root. */
+static struct inode *
+small_file(
+	const char *name,
+	unsigned bytes,
+	uint8_t value)
+{
+	struct inode_creation_request request;
+	struct componentname component;
+	struct inode *made;
+
+	component.cn_nameptr = name;
+	component.cn_namelen = kern_strlen(name);
+	component.cn_flags = 0;
+	CHECK(inode_creation_request_system(INODE_REG, 0644, 0, 0, 0, &request) == 0);
+	ANSWER(inode_create(volume->m_root, &component, &request, &made), 0);
+	ANSWER(small_write(made, bytes, value), 0);
+	return made;
+}
+
+/* The volume's sector where a small file's bytes are, which the buffer cache writes. */
+static uint64_t
+small_sector(
+	struct inode *inode,
+	unsigned bytes)
+{
+	struct inode_data_extent extent;
+
+	CHECK(inode->i_op->data_map(inode, 0, bytes, INODE_DATA_READ, NULL, &extent) == 0);
+	CHECK(extent.kind == INODE_DATA_MAPPED);
+	CHECK((extent.flags & INODE_DATA_SHARED_LINE) != 0);
+	return extent.sector;
+}
+
+/* The first volume sector that begins four sectors of one value. */
+static uint64_t
+find_value(
+	uint8_t value)
+{
+	uint64_t sector;
+	unsigned n;
+
+	for (sector = 200; sector < image_bytes / TEST_SECTOR; sector++) {
+		for (n = 0; n < 4 * TEST_SECTOR; n++) {
+			if (image[sector * TEST_SECTOR + n] != value)
+				break;
+		}
+		if (n == 4 * TEST_SECTOR)
+			return sector;
+	}
+	CHECK(!"the value is on the disk");
+	return 0;
+}
+
+/* Calls the kernel's fsync on an inode, through a description of its own. */
+static int
+fsync_inode(
+	struct inode *inode)
+{
+	static struct file file;
+	int error;
+
+	kern_memset(&file, 0, sizeof(file));
+	file.f_inode = inode;
+	file.f_vm_inode = inode;
+	file.f_ops = inode->i_fop;
+	error = file_fsync(&file);
+	return error;
+}
+
+/*
+ * A bad sector under a small file's old bytes: three syncs fail while the
+ * other file's bytes go, then the sector is given up, the file is told and
+ * the volume goes on.
+ */
+static void
+scenario_tail_bad(void)
+{
+	struct inode *a;
+	struct inode *b;
+	uint64_t sa;
+	uint64_t sb;
+	unsigned n;
+
+	volume_mount(0);
+	a = small_file("a", 3000, 1);
+	b = small_file("b", 3000, 1);
+	ANSWER(mount_sync_all(), 0);
+	sa = small_sector(a, 3000);
+	sb = small_sector(b, 3000);
+	ANSWER(small_write(a, 3000, 2), 0);
+	ANSWER(small_write(b, 3000, 2), 0);
+	bad(sa + 1, 1);
+	for (n = 0; n < 3; n++) {
+		pass_time(5000);
+		ANSWER(mount_sync_all(), EIO);
+		CHECK(image_byte(sb) == 2 && image_byte(sa) == 2);
+	}
+	pass_time(5000);
+	make_directory(volume->m_root, "later", NULL);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(fsync_inode(b), 0);
+	ANSWER(fsync_inode(a), EIO);
+	inode_release(a);
+	inode_release(b);
+	ANSWER(unmount("/vol", 0), 0);
+	volume_mount(0);
+	CHECK(have_directory("later"));
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/*
+ * On a volume that writes through, the bad sector of one file fails no
+ * change of another: barriers do not count the content they cannot write,
+ * and three syncs give it up.
+ */
+static void
+scenario_through_bad(void)
+{
+	struct inode *a;
+	struct inode *b;
+	struct inode *cut[3];
+	char name[3];
+	uint64_t sa;
+	unsigned n;
+
+	volume_mount(MOUNT_NO_JOURNAL | MOUNT_WRITE_THROUGH);
+	a = small_file("a", 3000, 1);
+	name[0] = 'x';
+	name[2] = 0;
+	for (n = 0; n < 3; n++) {
+		name[1] = (char)('a' + n);
+		cut[n] = small_file(name, 3000, (uint8_t)(100 + n));
+	}
+	ANSWER(mount_sync_all(), 0);
+	sa = find_value(1);
+	bad(sa + 1, 1);
+	ANSWER(small_write(a, 3000, 2), EIO);
+
+	/* Other changes go on. */
+	make_directory(volume->m_root, "d", NULL);
+	b = small_file("b", 3000, 3);
+
+	/* Changes that need a barrier, apart in time: each barrier meets the line again. */
+	for (n = 0; n < 3; n++) {
+		pass_time(5000);
+		ANSWER(cut[n]->i_op->truncate(cut[n], 0), 0);
+	}
+	make_directory(volume->m_root, "d2", NULL);
+
+	/* The syncs still see all of the content: no barrier gave it up. */
+	for (n = 0; n < 3; n++) {
+		pass_time(5000);
+		ANSWER(mount_sync_all(), EIO);
+	}
+	ANSWER(mount_sync_all(), 0);
+	make_directory(volume->m_root, "e", NULL);
+	ANSWER(fsync_inode(a), EIO);
+	inode_release(a);
+	inode_release(b);
+	for (n = 0; n < 3; n++)
+		inode_release(cut[n]);
+	ANSWER(unmount("/vol", 0), 0);
+	volume_mount(0);
+	CHECK(have_directory("d") && have_directory("d2") && have_directory("e"));
+}
+
+/*
+ * On a volume that writes through, slow bad content cuts a barrier short:
+ * the change that needs it fails instead of counting on what was not
+ * written.
+ */
+static void
+scenario_through_slow(void)
+{
+	struct inode *a;
+	struct inode *b;
+	struct inode *c;
+	uint64_t sa;
+	uint64_t sb;
+
+	volume_mount(MOUNT_NO_JOURNAL | MOUNT_WRITE_THROUGH);
+	a = small_file("a", 3000, 1);
+	b = small_file("b", 3000, 3);
+	c = small_file("c", 3000, 5);
+	ANSWER(mount_sync_all(), 0);
+	sa = find_value(1);
+	bad(sa + 1, 1);
+	ANSWER(small_write(a, 3000, 2), EIO);
+	sb = find_value(3);
+	bad(sb + 1, 1);
+	ANSWER(small_write(b, 3000, 4), EIO);
+
+	/*
+	 * Each failing request takes longer than a sync's time for failures, so
+	 * a barrier ends with the second line not tried.  Cutting a file frees
+	 * its block only once the new inode is on the disk.
+	 */
+	fail_cost = 12000;
+	ANSWER(c->i_op->truncate(c, 0), EIO);
+	inode_release(a);
+	inode_release(b);
+	inode_release(c);
+}
+
+/*
+ * Bad content beside directory blocks does not stop the volume: the journal
+ * writes the directories home by itself, and the content is given up.
+ */
+static void
+edge_home(void)
+{
+	struct inode *file[24];
+	struct inode *directory[24];
+	uint64_t sector;
+	char name[3];
+	unsigned n;
+
+	volume_mount(0);
+	name[2] = 0;
+	for (n = 0; n < 24; n++) {
+		name[0] = 'f';
+		name[1] = (char)('a' + n);
+		file[n] = small_file(name, 3000, (uint8_t)(100 + n));
+		name[0] = 'd';
+		make_directory(volume->m_root, name, &directory[n]);
+	}
+	ANSWER(mount_sync_all(), 0);
+	for (n = 0; n < 24; n++) {
+		sector = find_value((uint8_t)(100 + n));
+		bad(sector, 1);
+		ANSWER(small_write(file[n], 3000, 2), 0);
+	}
+	for (n = 0; n < 24; n++)
+		make_directory(directory[n], "sub", NULL);
+	for (n = 0; n < 4; n++) {
+		pass_time(5000);
+		(void)mount_sync_all();
+	}
+	make_directory(directory[0], "after", NULL);
+	for (n = 0; n < 4; n++) {
+		if (mount_sync_all() == 0)
+			break;
+		pass_time(5000);
+	}
+	ANSWER(mount_sync_all(), 0);
+}
+
+/* A volume that starts inside a line of its disk. */
+static void
+scenario_edge_home(void)
+{
+	edge_home();
+}
+
+/* The same on a volume that starts on a line. */
+static void
+scenario_edge_home_aligned(void)
+{
+	edge_home();
+}
+
+/*
+ * Content given up is told to the file that wrote it, not to a later one
+ * with the same inode number: the block here is one nobody has, under a
+ * number of the file "a" with a generation that is not its own.
+ */
+static void
+scenario_lost_other(void)
+{
+	static uint8_t data[TEST_SECTOR];
+	struct io_context context;
+	struct inode *a;
+	uint64_t sector;
+	unsigned n;
+
+	volume_mount(0);
+	a = small_file("a", 3000, 1);
+	ANSWER(mount_sync_all(), 0);
+
+	/* A sector near the end of the volume, which no file has. */
+	sector = image_bytes / TEST_SECTOR - 64;
+	kern_memset(data, 0x33, sizeof(data));
+	kern_memset(&context, 0, sizeof(context));
+	context.content_owner = UINT64_C(0xdeadbeef00000000) | (uint32_t)a->i_ino;
+	ANSWER(disk_write_context(volume_disk, sector, 1, data, &context), 0);
+	bad(sector, 1);
+	for (n = 0; n < 3; n++) {
+		pass_time(5000);
+		ANSWER(mount_sync_all(), EIO);
+	}
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(fsync_inode(a), 0);
+	inode_release(a);
+}
+
+/* The volume's sector where a file's first bytes are. */
+static uint64_t
+block_sector(
+	struct inode *inode,
+	unsigned bytes)
+{
+	struct inode_data_extent extent;
+
+	CHECK(inode->i_op->data_map(inode, 0, bytes, INODE_DATA_READ, NULL, &extent) == 0);
+	CHECK(extent.kind == INODE_DATA_MAPPED);
+	return extent.sector;
+}
+
+/* Fails three syncs of the volume over a bad sector of content, the third giving it up. */
+static void
+lose_content(void)
+{
+	unsigned n;
+
+	for (n = 0; n < 3; n++) {
+		pass_time(5000);
+		ANSWER(mount_sync_all(), EIO);
+	}
+	ANSWER(mount_sync_all(), 0);
+}
+
+/*
+ * A volume with no journal gives up content of each way a file's bytes are
+ * written: a block allocated for them and a whole block written over.  Each
+ * time the file is told, and no other one.
+ */
+static void
+scenario_every_write(void)
+{
+	struct inode *a;
+	struct inode *b;
+	struct inode *d;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	d = small_file("d", 3000, 1);
+	ANSWER(mount_sync_all(), 0);
+
+	/* A new block, not yet on the disk, goes bad. */
+	a = small_file("a", 8192, 2);
+	bad(block_sector(a, 8192), 1);
+	lose_content();
+	ANSWER(fsync_inode(a), EIO);
+	ANSWER(fsync_inode(d), 0);
+
+	/* A block written over goes bad. */
+	b = small_file("b", 8192, 3);
+	ANSWER(mount_sync_all(), 0);
+	bad(block_sector(b, 8192), 1);
+	ANSWER(small_write(b, 8192, 4), 0);
+	lose_content();
+	ANSWER(fsync_inode(b), EIO);
+	ANSWER(fsync_inode(d), 0);
+
+	inode_release(b);
+	inode_release(a);
+	inode_release(d);
+}
+
+/*
+ * The block a truncation clears the end of goes bad.  On a volume off the
+ * lines the truncation writes it through the buffer cache, as the file's
+ * content.
+ */
+static void
+scenario_tail_clear(void)
+{
+	struct inode *c;
+	struct inode *d;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	d = small_file("d", 3000, 1);
+	c = small_file("c", 8192, 5);
+	ANSWER(mount_sync_all(), 0);
+	bad(find_value(5), 1);
+	ANSWER(c->i_op->truncate(c, 5000), 0);
+	lose_content();
+	ANSWER(fsync_inode(c), EIO);
+	ANSWER(fsync_inode(d), 0);
+	inode_release(c);
+	inode_release(d);
 }
