@@ -47,7 +47,7 @@ jpeg_compat_memory_init(
 	/* The manager and the state, zeroed. */
 	memory = calloc(1, sizeof(*memory));
 	if (memory == NULL)
-		jpeg_compat_fail_number(cinfo, JERR_OUT_OF_MEMORY, 0, 0);
+		jpeg_compat_fail(cinfo, ZJPEG_NOTICE_NO_MEMORY);
 
 	/* The methods. */
 	memory->pub.alloc_small = jpeg_compat_alloc_small;
@@ -129,15 +129,15 @@ jpeg_compat_alloc_small(
 
 	/* A pool that does not exist, or a size that cannot be added to the block's header. */
 	if (pool_id < 0 || pool_id >= JPOOL_NUMPOOLS)
-		jpeg_compat_fail_number(cinfo, JERR_BAD_STATE, pool_id, 0);
+		jpeg_compat_fail_number(cinfo, ZJPEG_NOTICE_API_ORDER, pool_id, 0);
 	header = offsetof(struct jpeg_pool_block, align);
 	if (sizeofobject > SIZE_MAX - header)
-		jpeg_compat_fail_number(cinfo, JERR_OUT_OF_MEMORY, 1, 0);
+		jpeg_compat_fail(cinfo, ZJPEG_NOTICE_NO_MEMORY);
 
 	/* The block, at the front of its pool. */
 	block = malloc(header + sizeofobject);
 	if (block == NULL)
-		jpeg_compat_fail_number(cinfo, JERR_OUT_OF_MEMORY, 2, 0);
+		jpeg_compat_fail(cinfo, ZJPEG_NOTICE_NO_MEMORY);
 	master = jpeg_compat_master(cinfo);
 	block->next = master->pools[pool_id];
 	master->pools[pool_id] = block;
@@ -160,7 +160,7 @@ jpeg_compat_alloc_sarray(
 
 	/* The pointers and the samples. */
 	if (numrows != 0 && samplesperrow > SIZE_MAX / numrows)
-		jpeg_compat_fail_number(cinfo, JERR_OUT_OF_MEMORY, 3, 0);
+		jpeg_compat_fail(cinfo, ZJPEG_NOTICE_NO_MEMORY);
 	rows = jpeg_compat_alloc_small(cinfo, pool_id, (size_t)numrows * sizeof(JSAMPROW));
 	samples = jpeg_compat_alloc_small(cinfo, pool_id, (size_t)samplesperrow * numrows);
 
@@ -186,7 +186,7 @@ jpeg_compat_alloc_barray(
 
 	/* The pointers and the blocks. */
 	if (numrows != 0 && blocksperrow > SIZE_MAX / sizeof(JBLOCK) / numrows)
-		jpeg_compat_fail_number(cinfo, JERR_OUT_OF_MEMORY, 4, 0);
+		jpeg_compat_fail(cinfo, ZJPEG_NOTICE_NO_MEMORY);
 	rows = jpeg_compat_alloc_small(cinfo, pool_id, (size_t)numrows * sizeof(JBLOCKROW));
 	blocks = jpeg_compat_alloc_small(cinfo, pool_id, (size_t)blocksperrow * numrows * sizeof(JBLOCK));
 

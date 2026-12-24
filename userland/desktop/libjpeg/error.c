@@ -18,48 +18,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/*
- * The texts of the messages, by code (internal.h).  A text with "%s"
- * takes msg_parm.s, any other takes msg_parm.i.  The table is constant
- * for the life of the program.
- *
- * Values referenced: libjpeg-turbo 3.1.0 (IJG license, README.ijg)
- * src/jerror.h (the message strings): 20 of the 29 texts are that
- * library's, the others are written here.
- */
-static const char *const jpeg_compat_messages[] = {
-	"Bogus message code %d",
-	"Wrong JPEG library version: library is %d, caller expects %d",
-	"JPEG parameter struct mismatch: library thinks size is %d, caller expects %d",
-	"Improper call to JPEG library in state %d",
-	"Insufficient memory (case %d)",
-	"Not a JPEG file: starts with 0x%02x 0x%02x",
-	"JPEG datastream contains no image",
-	"No data source was set (jpeg_stdio_src or jpeg_mem_src)",
-	"Empty input file",
-	"Bogus marker length",
-	"Unsupported JPEG data precision %d",
-	"Empty JPEG image (DNL not supported)",
-	"Image too big to decode (%d x %d)",
-	"Unsupported number of components %d",
-	"Bogus sampling factors",
-	"Bogus table definition",
-	"Huffman or quantization table 0x%02x was not defined",
-	"Invalid SOS parameters",
-	"Invalid JPEG file structure: SOS before SOF",
-	"Arithmetic coding is not supported",
-	"Unsupported JPEG process: SOF type 0x%02x",
-	"Unsupported color conversion request",
-	"Application transferred too few scanlines",
-	"Unsupported marker type 0x%02x",
-	"Premature end of JPEG file",
-	"Corrupt JPEG data: %d extraneous bytes before marker 0x%02x",
-	"Corrupt JPEG data: bad Huffman code",
-	"Corrupt JPEG data: premature end of data segment",
-	"Corrupt JPEG data: found marker 0x%02x instead of RST%d",
-	NULL
-};
-
 static void jpeg_compat_error_exit(j_common_ptr cinfo);
 static void jpeg_compat_emit_message(j_common_ptr cinfo, int msg_level);
 static void jpeg_compat_output_message(j_common_ptr cinfo);
@@ -81,8 +39,8 @@ jpeg_std_error(
 	err->output_message = jpeg_compat_output_message;
 	err->format_message = jpeg_compat_format_message;
 	err->reset_error_mgr = jpeg_compat_reset_error_mgr;
-	err->jpeg_message_table = jpeg_compat_messages;
-	err->last_jpeg_message = (int)JMSG_LASTMSGCODE - 1;
+	err->jpeg_message_table = zjpeg_notice_text;
+	err->last_jpeg_message = (int)ZJPEG_NOTICE_COUNT - 1;
 	return err;
 }
 

@@ -14,7 +14,8 @@ KEILAND_PDF_SOURCES := \
 	$(wildcard $(REPO_ROOT)/userland/desktop/libpdf/*.c) \
 	$(wildcard $(REPO_ROOT)/userland/desktop/libtruetype/*.c) \
 	$(wildcard $(REPO_ROOT)/userland/base/libz/*.c) \
-	$(wildcard $(REPO_ROOT)/userland/desktop/libjpeg/*.c)
+	$(wildcard $(REPO_ROOT)/userland/desktop/libjpeg/*.c) \
+	$(wildcard $(REPO_ROOT)/userland/desktop/libjpeg/parts/*.c)
 
 # The sandbox opens no file, so libpdf reads no substitute font file; the fonts are in the program.
 STANDALONE_PROGRAM_CFLAGS += -DPDF_FONT_FILES=0

@@ -10,18 +10,19 @@
  * its defaults, decoding the image (at jpeg_start_decompress), and the
  * output rows.  The output may be scaled down by 1/2, 1/4 or 1/8
  * (scale_num / scale_denom, chosen as libjpeg chooses): each block is
- * then decoded smaller by the reduced inverse DCT (idct.c), and the
- * chroma of a subsampled image is decoded less reduced where that makes
- * its upsampling a whole ratio smaller, as libjpeg-turbo does.  Each
- * output row takes each component's row upsampled to the output's width
- * (libjpeg's triangle filter, "fancy upsampling", for
- * the 2:1 ratios by default) and converts its colour with libjpeg's
- * fixed-point tables, so that the samples match libjpeg's.  A CMYK image
- * is given as it is, and a YCCK one is made CMYK as libjpeg makes it
- * (neither becomes RGB: libjpeg does not convert them either).
+ * then decoded smaller by the reduced inverse DCT, and the chroma of a
+ * subsampled image is decoded less reduced where that makes its
+ * upsampling a whole ratio smaller.  Each output row takes each
+ * component's row upsampled to the output's width (parts/chroma_expand.c)
+ * and converts its colour (parts/color_convert.c), so that the samples
+ * match libjpeg's.  A CMYK image is given as it is, and a YCCK one is made
+ * CMYK (neither becomes RGB: libjpeg does not convert them either).
  */
 
 #include "internal.h"
+#include "parts/chroma_expand.h"
+#include "parts/color_convert.h"
+#include "parts/stream_rules.h"
 
 #include <string.h>
 
@@ -29,19 +30,13 @@
 #define COLOR_SCALEBITS		16
 #define COLOR_ONE_HALF		((int32_t)1 << (COLOR_SCALEBITS - 1))
 
-/* Where a value of 0 is in the clamp table (whose entries are -256 to 511). */
-#define COLOR_CLAMP_OFFSET	256
-
 /*
- * The colour constants: FIX(x) = x * 2^16, rounded.
+ * The weights of red, green and blue in a gray sample: FIX(x) = x * 2^16,
+ * rounded.
  *
  * Values referenced: libjpeg-turbo 3.1.0 (IJG license, README.ijg)
- * src/jdcolor.c (build_ycc_rgb_table, build_rgb_y_table).
+ * src/jdcolor.c (build_rgb_y_table).
  */
-#define FIX_1_40200		((int32_t)91881)
-#define FIX_1_77200		((int32_t)116130)
-#define FIX_0_71414		((int32_t)46802)
-#define FIX_0_34414		((int32_t)22554)
 #define FIX_0_29900		((int32_t)19595)
 #define FIX_0_58700		((int32_t)38470)
 #define FIX_0_11400		((int32_t)7471)
@@ -57,33 +52,18 @@ enum color_conversion {
 	COLOR_YCCK_CMYK
 };
 
-/*
- * Where red, green, blue and the filler (alpha, or X) go in an output
- * pixel, and its size; filler is -1 when there is none.
- */
-struct color_layout {
-	int red;
-	int green;
-	int blue;
-	int filler;
-	int size;
-};
-
 static void decompress_defaults(j_decompress_ptr cinfo);
+static void decompress_unknown_transform(j_decompress_ptr cinfo);
 static void decompress_geometry(j_decompress_ptr cinfo);
 static void decompress_color_space(j_decompress_ptr cinfo);
 static void decompress_scale(j_decompress_ptr cinfo);
 static void decompress_component_ratios(j_decompress_ptr cinfo, int index, JDIMENSION *ratio_h, JDIMENSION *ratio_v);
 static void decompress_start_image(j_decompress_ptr cinfo);
 static enum color_conversion decompress_conversion(j_decompress_ptr cinfo);
-static int decompress_layout(J_COLOR_SPACE space, struct color_layout *layout);
-static void decompress_tables(struct jpeg_decomp_master *master);
+static int decompress_layout(J_COLOR_SPACE space, struct zjpeg_pixel_layout *layout);
 static void decompress_row(j_decompress_ptr cinfo, JDIMENSION y, JSAMPROW out);
 static void decompress_upsample(j_decompress_ptr cinfo, int index, JDIMENSION y);
-static void decompress_h2v1(const JSAMPLE *in, JDIMENSION width, JSAMPLE *out);
-static void decompress_h2v2(const JSAMPLE *near, const JSAMPLE *far, JDIMENSION width, JSAMPLE *out);
 static void decompress_convert(j_decompress_ptr cinfo, JSAMPROW out);
-static JSAMPLE decompress_clamp(int value);
 static void decompress_state(j_decompress_ptr cinfo, int state);
 
 /*
@@ -102,9 +82,9 @@ jpeg_CreateDecompress(
 	/* The program must be built against this interface and this structure. */
 	cinfo->mem = NULL;
 	if (version != JPEG_LIB_VERSION)
-		jpeg_compat_fail_number((j_common_ptr)cinfo, JERR_BAD_LIB_VERSION, JPEG_LIB_VERSION, version);
+		jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_API_VERSION, JPEG_LIB_VERSION, version);
 	if (structsize != sizeof(*cinfo))
-		jpeg_compat_fail_number((j_common_ptr)cinfo, JERR_BAD_STRUCT_SIZE, (int)sizeof(*cinfo), (int)structsize);
+		jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_API_SIZE, (int)sizeof(*cinfo), (int)structsize);
 
 	/* Everything cleared but the error manager and the program's own pointer. */
 	err = cinfo->err;
@@ -157,9 +137,9 @@ jpeg_read_header(
 
 	/* Only a new object, or one whose last image ended. */
 	if (cinfo->global_state != JPEG_STATE_START)
-		jpeg_compat_fail_number((j_common_ptr)cinfo, JERR_BAD_STATE, cinfo->global_state, 0);
+		jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_API_ORDER, cinfo->global_state, 0);
 	if (cinfo->src == NULL)
-		jpeg_compat_fail((j_common_ptr)cinfo, JERR_NO_SOURCE);
+		jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_API_ORDER, cinfo->global_state, 0);
 
 	/* A clean image: no frame, no marker pending or kept, no JFIF or Adobe facts (the tables stay, as in libjpeg). */
 	master = cinfo->master;
@@ -180,7 +160,7 @@ jpeg_read_header(
 	marker = jpeg_compat_read_markers(cinfo, 0);
 	if (marker == JPEG_EOI) {
 		if (require_image)
-			jpeg_compat_fail((j_common_ptr)cinfo, JERR_NO_IMAGE);
+			jpeg_compat_fail((j_common_ptr)cinfo, ZJPEG_NOTICE_NO_SCAN);
 		jpeg_abort((j_common_ptr)cinfo);
 		return JPEG_HEADER_TABLES_ONLY;
 	}
@@ -207,7 +187,7 @@ jpeg_calc_output_dimensions(
 {
 	/* After the header, before the decoding. */
 	if (cinfo->global_state != JPEG_STATE_READY)
-		jpeg_compat_fail_number((j_common_ptr)cinfo, JERR_BAD_STATE, cinfo->global_state, 0);
+		jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_API_ORDER, cinfo->global_state, 0);
 
 	/* The scale, the size it gives, and the components of the colour space asked for. */
 	decompress_scale(cinfo);
@@ -228,7 +208,7 @@ jpeg_start_decompress(
 
 	/* After the header. */
 	if (cinfo->global_state != JPEG_STATE_READY)
-		jpeg_compat_fail_number((j_common_ptr)cinfo, JERR_BAD_STATE, cinfo->global_state, 0);
+		jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_API_ORDER, cinfo->global_state, 0);
 
 	/* The output's size and a conversion that exists, then the planes and rows. */
 	jpeg_calc_output_dimensions(cinfo);
@@ -267,7 +247,11 @@ jpeg_read_scanlines(
 
 	/* After jpeg_start_decompress. */
 	if (cinfo->global_state != JPEG_STATE_SCANNING)
-		jpeg_compat_fail_number((j_common_ptr)cinfo, JERR_BAD_STATE, cinfo->global_state, 0);
+		jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_API_ORDER, cinfo->global_state, 0);
+
+	/* Asking for rows once every row has been read is reported. */
+	if (max_lines > 0 && cinfo->output_scanline >= cinfo->output_height)
+		jpeg_compat_warn((j_common_ptr)cinfo, ZJPEG_NOTICE_READ_PAST_END);
 
 	/* Each row, while the image has rows. */
 	for (count = 0; count < max_lines && cinfo->output_scanline < cinfo->output_height; count++) {
@@ -289,9 +273,9 @@ jpeg_finish_decompress(
 {
 	/* Every row read. */
 	if (cinfo->global_state != JPEG_STATE_SCANNING)
-		jpeg_compat_fail_number((j_common_ptr)cinfo, JERR_BAD_STATE, cinfo->global_state, 0);
+		jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_API_ORDER, cinfo->global_state, 0);
 	if (cinfo->output_scanline < cinfo->output_height)
-		jpeg_compat_fail((j_common_ptr)cinfo, JERR_TOO_LITTLE_DATA);
+		jpeg_compat_fail((j_common_ptr)cinfo, ZJPEG_NOTICE_OUTPUT_INCOMPLETE);
 
 	/* The source's end, then the image's memory. */
 	cinfo->src->term_source(cinfo);
@@ -313,18 +297,24 @@ decompress_defaults(
 		cinfo->jpeg_color_space = JCS_GRAYSCALE;
 		cinfo->out_color_space = JCS_GRAYSCALE;
 	} else if (cinfo->num_components == 4) {
-		/* Adobe's transform 2 is YCCK; anything else is CMYK. */
+		/* Adobe's transform 0 is CMYK and 2 YCCK; another is read as YCCK. */
 		cinfo->jpeg_color_space = JCS_CMYK;
 		cinfo->out_color_space = JCS_CMYK;
-		if (cinfo->saw_Adobe_marker && cinfo->Adobe_transform == 2)
+		if (cinfo->saw_Adobe_marker && cinfo->Adobe_transform != 0) {
 			cinfo->jpeg_color_space = JCS_YCCK;
+			if (cinfo->Adobe_transform != 2)
+				decompress_unknown_transform(cinfo);
+		}
 	} else if (cinfo->saw_JFIF_marker) {
 		/* JFIF is YCbCr. */
 		cinfo->jpeg_color_space = JCS_YCbCr;
 	} else if (cinfo->saw_Adobe_marker) {
-		/* Adobe says: transform 0 is RGB, anything else YCbCr here. */
-		if (cinfo->Adobe_transform == 0)
+		/* Adobe says: transform 0 is RGB, 1 and any other YCbCr. */
+		if (cinfo->Adobe_transform == 0) {
 			cinfo->jpeg_color_space = JCS_RGB;
+		} else if (cinfo->Adobe_transform != 1) {
+			decompress_unknown_transform(cinfo);
+		}
 	} else if (cinfo->comp_info[0].component_id == 'R' && cinfo->comp_info[1].component_id == 'G' && cinfo->comp_info[2].component_id == 'B') {
 		/* Components named R, G and B are RGB. */
 		cinfo->jpeg_color_space = JCS_RGB;
@@ -349,12 +339,21 @@ decompress_defaults(
 	cinfo->enable_2pass_quant = FALSE;
 }
 
+/* Reports an Adobe colour transform this library does not know. */
+static void
+decompress_unknown_transform(
+	j_decompress_ptr cinfo)
+{
+	/* The number goes with the warning. */
+	cinfo->err->msg_parm.i[0] = cinfo->Adobe_transform;
+	jpeg_compat_warn((j_common_ptr)cinfo, ZJPEG_NOTICE_ADOBE_TRANSFORM);
+}
+
 /*
  * Works out the frame's geometry: the largest sampling factors, each
  * component's size in samples (unscaled; decompress_scale sets them at
  * the output's scale) and blocks, and the MCUs.  A lone component
- * is one block per MCU whatever its factors; the others must divide the
- * largest (libjpeg upsamples by whole ratios only).
+ * is one block per MCU whatever its factors.
  */
 static void
 decompress_geometry(
@@ -394,7 +393,7 @@ decompress_geometry(
 	cinfo->total_iMCU_rows = master->mcus_down;
 	cinfo->min_DCT_scaled_size = DCTSIZE;
 
-	/* Each component: its whole ratio, its size in samples and blocks. */
+	/* Each component: its size in samples and blocks. */
 	for (index = 0; index < cinfo->num_components; index++) {
 		component = &master->components[index];
 		h = (JDIMENSION)component->h_samp_factor;
@@ -404,9 +403,6 @@ decompress_geometry(
 			v = 1;
 		}
 
-		/* Its ratios to the largest factors must be whole. */
-		if (max_h % h != 0 || max_v % v != 0)
-			jpeg_compat_fail((j_common_ptr)cinfo, JERR_BAD_SAMPLING);
 		component->downsampled_width = (JDIMENSION)(((uint64_t)cinfo->image_width * h + max_h - 1U) / max_h);
 		component->downsampled_height = (JDIMENSION)(((uint64_t)cinfo->image_height * v + max_v - 1U) / max_v);
 		component->width_in_blocks = (component->downsampled_width + DCTSIZE - 1U) / DCTSIZE;
@@ -433,7 +429,7 @@ decompress_scale(
 	JDIMENSION h;
 	JDIMENSION v;
 	JDIMENSION scaled;
-	JDIMENSION size;
+	int size;
 	int index;
 
 	/* The scale: the smallest of 1/8, 1/4 and 1/2 that is not below the one asked, else 1. */
@@ -470,28 +466,15 @@ decompress_scale(
 			v = 1;
 		}
 
-		/*
-		 * Doubled while the upsampling across and down stays whole at
-		 * the doubled size.
-		 *
-		 * Procedure referenced: libjpeg-turbo 3.1.0 (IJG license,
-		 * README.ijg) src/jdmaster.c (jpeg_calc_output_dimensions): the
-		 * doubling of a component's block size, and the component's
-		 * size in samples worked out again after it.
-		 */
-		size = scaled;
-		while (size < DCTSIZE) {
-			if ((max_h * scaled) % (h * size * 2U) != 0)
-				break;
-			if ((max_v * scaled) % (v * size * 2U) != 0)
-				break;
-			size *= 2U;
-		}
+		/* The largest block that keeps the upsampling ratios whole; none means they are not whole at all. */
+		size = zjpeg_component_scale((int)scaled, (int)h, (int)v, (int)max_h, (int)max_v);
+		if (size < 0)
+			jpeg_compat_fail((j_common_ptr)cinfo, ZJPEG_NOTICE_SAMPLING_RATIO);
 
 		/* The block size, and the samples it gives across and down. */
-		component->DCT_scaled_size = (int)size;
-		component->downsampled_width = (JDIMENSION)(((uint64_t)cinfo->image_width * h * size + max_h * DCTSIZE - 1U) / (max_h * DCTSIZE));
-		component->downsampled_height = (JDIMENSION)(((uint64_t)cinfo->image_height * v * size + max_v * DCTSIZE - 1U) / (max_v * DCTSIZE));
+		component->DCT_scaled_size = size;
+		component->downsampled_width = (JDIMENSION)(((uint64_t)cinfo->image_width * h * (JDIMENSION)size + max_h * DCTSIZE - 1U) / (max_h * DCTSIZE));
+		component->downsampled_height = (JDIMENSION)(((uint64_t)cinfo->image_height * v * (JDIMENSION)size + max_v * DCTSIZE - 1U) / (max_v * DCTSIZE));
 	}
 }
 
@@ -500,7 +483,7 @@ static void
 decompress_color_space(
 	j_decompress_ptr cinfo)
 {
-	struct color_layout layout;
+	struct zjpeg_pixel_layout layout;
 	int known;
 
 	/* Gray is one component, the RGB orders their pixel's size, and a space kept as it is its components. */
@@ -560,7 +543,7 @@ decompress_start_image(
 			size += (uint64_t)plane->blocks_across * plane->blocks_down * DCTSIZE2 * sizeof(JCOEF);
 		total += size;
 		if (total > JPEG_SAMPLES_MAX)
-			jpeg_compat_fail_number((j_common_ptr)cinfo, JERR_IMAGE_TOO_BIG, (int)cinfo->image_width, (int)cinfo->image_height);
+			jpeg_compat_fail((j_common_ptr)cinfo, ZJPEG_NOTICE_NO_MEMORY);
 	}
 
 	/* The samples, and a row per component at the output's width (and a few more for the 2:1 filters). */
@@ -577,9 +560,6 @@ decompress_start_image(
 			memset(plane->coefficients, 0, (size_t)size);
 		}
 	}
-
-	/* The colour tables. */
-	decompress_tables(master);
 }
 
 /* Chooses how the colour is converted; a conversion libjpeg does not make is an error. */
@@ -587,7 +567,7 @@ static enum color_conversion
 decompress_conversion(
 	j_decompress_ptr cinfo)
 {
-	struct color_layout layout;
+	struct zjpeg_pixel_layout layout;
 	J_COLOR_SPACE in;
 	J_COLOR_SPACE out;
 	int rgb;
@@ -602,7 +582,7 @@ decompress_conversion(
 			return COLOR_YCC_GRAY;
 		if (in == JCS_RGB)
 			return COLOR_RGB_GRAY;
-		jpeg_compat_fail((j_common_ptr)cinfo, JERR_CONVERSION);
+		jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_COLOR_CONVERSION, (int)in, (int)out);
 	}
 
 	/* To an RGB order: from YCbCr, gray or RGB. */
@@ -614,7 +594,7 @@ decompress_conversion(
 			return COLOR_GRAY_RGB;
 		if (in == JCS_RGB)
 			return COLOR_RGB_RGB;
-		jpeg_compat_fail((j_common_ptr)cinfo, JERR_CONVERSION);
+		jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_COLOR_CONVERSION, (int)in, (int)out);
 	}
 
 	/* CMYK: from CMYK as it is, or from YCCK. */
@@ -623,13 +603,13 @@ decompress_conversion(
 			return COLOR_COPY;
 		if (in == JCS_YCCK)
 			return COLOR_YCCK_CMYK;
-		jpeg_compat_fail((j_common_ptr)cinfo, JERR_CONVERSION);
+		jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_COLOR_CONVERSION, (int)in, (int)out);
 	}
 
 	/* The file's own space, as it is. */
 	if (out == in)
 		return COLOR_COPY;
-	jpeg_compat_fail((j_common_ptr)cinfo, JERR_CONVERSION);
+	jpeg_compat_fail_number((j_common_ptr)cinfo, ZJPEG_NOTICE_COLOR_CONVERSION, (int)in, (int)out);
 	return COLOR_COPY;
 }
 
@@ -637,35 +617,37 @@ decompress_conversion(
 static int
 decompress_layout(
 	J_COLOR_SPACE space,
-	struct color_layout *layout)
+	struct zjpeg_pixel_layout *layout)
 {
 	/* RGB's positions unless the space says otherwise. */
-	*layout = (struct color_layout){ 0, 1, 2, -1, 3 };
+	*layout = (struct zjpeg_pixel_layout){ 3, 0, 1, 2, -1 };
 
-	/* The order's positions (libjpeg-turbo's JCS_EXT_* spaces; X is filled as alpha is). */
+	/*
+	 * The order's size and positions of red, green, blue and the filler
+	 * (libjpeg-turbo's JCS_EXT_* spaces; X is filled as alpha is).
+	 */
 	switch (space) {
 	case JCS_RGB:
 	case JCS_EXT_RGB:
-		*layout = (struct color_layout){ 0, 1, 2, -1, 3 };
 		return 1;
 	case JCS_EXT_RGBX:
 	case JCS_EXT_RGBA:
-		*layout = (struct color_layout){ 0, 1, 2, 3, 4 };
+		*layout = (struct zjpeg_pixel_layout){ 4, 0, 1, 2, 3 };
 		return 1;
 	case JCS_EXT_BGR:
-		*layout = (struct color_layout){ 2, 1, 0, -1, 3 };
+		*layout = (struct zjpeg_pixel_layout){ 3, 2, 1, 0, -1 };
 		return 1;
 	case JCS_EXT_BGRX:
 	case JCS_EXT_BGRA:
-		*layout = (struct color_layout){ 2, 1, 0, 3, 4 };
+		*layout = (struct zjpeg_pixel_layout){ 4, 2, 1, 0, 3 };
 		return 1;
 	case JCS_EXT_XBGR:
 	case JCS_EXT_ABGR:
-		*layout = (struct color_layout){ 3, 2, 1, 0, 4 };
+		*layout = (struct zjpeg_pixel_layout){ 4, 3, 2, 1, 0 };
 		return 1;
 	case JCS_EXT_XRGB:
 	case JCS_EXT_ARGB:
-		*layout = (struct color_layout){ 1, 2, 3, 0, 4 };
+		*layout = (struct zjpeg_pixel_layout){ 4, 1, 2, 3, 0 };
 		return 1;
 	default:
 		break;
@@ -673,34 +655,6 @@ decompress_layout(
 
 	/* Not an RGB order. */
 	return 0;
-}
-
-/*
- * Builds the YCbCr to RGB tables.
- *
- * Procedure referenced: libjpeg-turbo 3.1.0 (IJG license, README.ijg)
- * src/jdcolor.c (build_ycc_rgb_table): the four tables, and the rounding
- * of the green sum kept in one of its two tables.
- */
-static void
-decompress_tables(
-	struct jpeg_decomp_master *master)
-{
-	int32_t x;
-	int index;
-
-	/* Each chroma value, centred. */
-	for (index = 0; index <= MAXJSAMPLE; index++) {
-		x = (int32_t)index - CENTERJSAMPLE;
-		master->cr_r[index] = (int)((FIX_1_40200 * x + COLOR_ONE_HALF) >> COLOR_SCALEBITS);
-		master->cb_b[index] = (int)((FIX_1_77200 * x + COLOR_ONE_HALF) >> COLOR_SCALEBITS);
-		master->cr_g[index] = -FIX_0_71414 * x;
-		master->cb_g[index] = -FIX_0_34414 * x + COLOR_ONE_HALF;
-	}
-
-	/* The clamp of each sum the conversion can make. */
-	for (index = 0; index < (int)sizeof(master->clamp); index++)
-		master->clamp[index] = decompress_clamp(index - COLOR_CLAMP_OFFSET);
 }
 
 /* Makes one output row: each component upsampled, then the colour. */
@@ -722,11 +676,9 @@ decompress_row(
 
 /*
  * Upsamples one component's samples for output row y into its row
- * buffer: 1:1 copied, 2:1 across and 2:1 both ways with libjpeg's fancy
- * filters (when the component is wider than 2), 1:2 down with its
- * vertical filter, and any other whole ratio by replication.  The rows
- * above the first and below the last real row repeat them, as libjpeg's
- * context rows do.
+ * buffer, by the method parts/chroma_expand.c chooses for its ratios (the
+ * triangle filters for 2:1 by default, else repetition).  The rows above
+ * the first and below the last real row repeat them.
  */
 static void
 decompress_upsample(
@@ -737,6 +689,7 @@ decompress_upsample(
 	struct jpeg_decomp_master *master;
 	jpeg_component_info *component;
 	struct jpeg_plane *plane;
+	enum zjpeg_expand_method method;
 	const JSAMPLE *near;
 	const JSAMPLE *far;
 	JSAMPLE *out;
@@ -745,22 +698,16 @@ decompress_upsample(
 	JDIMENSION width;
 	JDIMENSION row;
 	JDIMENSION other;
-	JDIMENSION x;
 	int lower;
-	int bias;
-	int sum;
-	int fancy;
 
-	/* The component's ratios to the output, and whether the filters are used (not at 1/8, as in libjpeg). */
+	/* The component's ratios to the output, and the method they call for. */
 	master = cinfo->master;
 	component = &master->components[index];
 	plane = &master->planes[index];
 	out = master->upsampled[index];
 	width = component->downsampled_width;
 	decompress_component_ratios(cinfo, index, &ratio_h, &ratio_v);
-	fancy = 0;
-	if (cinfo->do_fancy_upsampling && cinfo->min_DCT_scaled_size > 1)
-		fancy = 1;
+	method = zjpeg_expand_choose((int)ratio_h, (int)ratio_v, width, cinfo->min_DCT_scaled_size, cinfo->do_fancy_upsampling);
 
 	/* The plane's row, and for a 1:2 ratio the neighbour the filter leans to (clamped to the real rows). */
 	row = y / ratio_v;
@@ -773,35 +720,20 @@ decompress_upsample(
 		other = row - 1U;
 	far = plane->samples + (size_t)other * plane->stride;
 
-	/* Decide by the ratios. */
-	if (ratio_h == 1 && ratio_v == 1) {
-		/* The same size. */
-		memcpy(out, near, cinfo->output_width);
-	} else if (ratio_h == 2 && ratio_v == 1 && fancy && width > 2U) {
-		/* 2:1 across: the triangle filter. */
-		decompress_h2v1(near, width, out);
-	} else if (ratio_h == 1 && ratio_v == 2 && fancy) {
-		/*
-		 * 1:2 down: 3/4 of the nearer row and 1/4 of the other.
-		 *
-		 * Procedure referenced: libjpeg-turbo 3.1.0 (IJG license,
-		 * README.ijg) src/jdsample.c (h1v2_fancy_upsample): the sum and
-		 * the rounding that alternates between the two rows.
-		 */
-		bias = 1;
-		if (lower)
-			bias = 2;
-		for (x = 0; x < width; x++) {
-			sum = near[x] * 3 + far[x];
-			out[x] = (JSAMPLE)((sum + bias) >> 2);
-		}
-	} else if (ratio_h == 2 && ratio_v == 2 && fancy && width > 2U) {
-		/* 2:1 both ways: the triangle filter in both directions. */
-		decompress_h2v2(near, far, width, out);
-	} else {
-		/* Any other whole ratio: each sample repeated. */
-		for (x = 0; x < cinfo->output_width; x++)
-			out[x] = near[x / ratio_h];
+	/* Decide by the method. */
+	switch (method) {
+	case ZJPEG_EXPAND_TRIANGLE_H:
+		zjpeg_expand_row_h(near, width, out);
+		break;
+	case ZJPEG_EXPAND_TRIANGLE_V:
+		zjpeg_expand_row_v(near, far, width, lower, out);
+		break;
+	case ZJPEG_EXPAND_TRIANGLE_HV:
+		zjpeg_expand_row_hv(near, far, width, out);
+		break;
+	default:
+		zjpeg_expand_row_repeat(near, width, (int)ratio_h, out);
+		break;
 	}
 }
 
@@ -835,83 +767,6 @@ decompress_component_ratios(
 	*ratio_v = ((JDIMENSION)cinfo->max_v_samp_factor * scaled) / ((JDIMENSION)component->v_samp_factor * size);
 }
 
-/*
- * Upsamples one row 2:1 across with the triangle filter: 3/4 of the
- * nearer sample and 1/4 of the further.
- *
- * Procedure referenced: libjpeg-turbo 3.1.0 (IJG license, README.ijg)
- * src/jdsample.c (h2v1_fancy_upsample): the first, the middle and the
- * last column, and their rounding.  Changed here: one row for each call.
- */
-static void
-decompress_h2v1(
-	const JSAMPLE *in,
-	JDIMENSION width,
-	JSAMPLE *out)
-{
-	JDIMENSION column;
-	int value;
-
-	/* The first column. */
-	out[0] = in[0];
-	out[1] = (JSAMPLE)((in[0] * 3 + in[1] + 2) >> 2);
-
-	/* The columns between. */
-	for (column = 1; column + 1U < width; column++) {
-		value = in[column] * 3;
-		out[column * 2U] = (JSAMPLE)((value + in[column - 1U] + 1) >> 2);
-		out[column * 2U + 1U] = (JSAMPLE)((value + in[column + 1U] + 2) >> 2);
-	}
-
-	/* The last column. */
-	out[column * 2U] = (JSAMPLE)((in[column] * 3 + in[column - 1U] + 1) >> 2);
-	out[column * 2U + 1U] = in[column];
-}
-
-/*
- * Upsamples one output row 2:1 both ways with the triangle filter: the
- * column sums of 3/4 of the nearer input row and 1/4 of the other, then
- * the same across, with a rounding that alternates.
- *
- * Procedure referenced: libjpeg-turbo 3.1.0 (IJG license, README.ijg)
- * src/jdsample.c (h2v2_fancy_upsample): the last, this and the next column
- * sum, the first, the middle and the last column, and their rounding.
- * Changed here: one output row for each call.
- */
-static void
-decompress_h2v2(
-	const JSAMPLE *near,
-	const JSAMPLE *far,
-	JDIMENSION width,
-	JSAMPLE *out)
-{
-	JDIMENSION column;
-	int this_sum;
-	int last_sum;
-	int next_sum;
-
-	/* The first column. */
-	this_sum = near[0] * 3 + far[0];
-	next_sum = near[1] * 3 + far[1];
-	out[0] = (JSAMPLE)((this_sum * 4 + 8) >> 4);
-	out[1] = (JSAMPLE)((this_sum * 3 + next_sum + 7) >> 4);
-	last_sum = this_sum;
-	this_sum = next_sum;
-
-	/* The columns between. */
-	for (column = 1; column + 1U < width; column++) {
-		next_sum = near[column + 1U] * 3 + far[column + 1U];
-		out[column * 2U] = (JSAMPLE)((this_sum * 3 + last_sum + 8) >> 4);
-		out[column * 2U + 1U] = (JSAMPLE)((this_sum * 3 + next_sum + 7) >> 4);
-		last_sum = this_sum;
-		this_sum = next_sum;
-	}
-
-	/* The last column. */
-	out[column * 2U] = (JSAMPLE)((this_sum * 3 + last_sum + 8) >> 4);
-	out[column * 2U + 1U] = (JSAMPLE)((this_sum * 4 + 7) >> 4);
-}
-
 /* Converts the upsampled components of a row into the output's colour and order. */
 static void
 decompress_convert(
@@ -919,25 +774,14 @@ decompress_convert(
 	JSAMPROW out)
 {
 	struct jpeg_decomp_master *master;
-	struct color_layout layout;
+	struct zjpeg_pixel_layout layout;
 	enum color_conversion conversion;
-	const JSAMPLE *luma_row;
-	const JSAMPLE *cb_row;
-	const JSAMPLE *cr_row;
-	const int *cr_r;
-	const int *cb_b;
-	const int32_t *cr_g;
-	const int32_t *cb_g;
-	const JSAMPLE *clamp;
 	JSAMPLE *pixel;
-	JDIMENSION width;
 	JDIMENSION x;
 	int luma;
-	int red;
-	int green;
-	int blue;
-	int cb;
-	int cr;
+	JSAMPLE red;
+	JSAMPLE green;
+	JSAMPLE blue;
 	int index;
 
 	/* The conversion and the output's order. */
@@ -973,77 +817,24 @@ decompress_convert(
 		return;
 	}
 
-	/*
-	 * YCCK to CMYK: the YCbCr part made RGB and inverted, K as it is.
-	 *
-	 * Procedure referenced: libjpeg-turbo 3.1.0 (IJG license, README.ijg)
-	 * src/jdcolor.c (ycck_cmyk_convert).
-	 */
+	/* YCCK to CMYK: the YCbCr part made RGB and inverted, K as it is. */
 	if (conversion == COLOR_YCCK_CMYK) {
-		for (x = 0; x < cinfo->output_width; x++) {
-			luma = master->upsampled[0][x];
-			cb = master->upsampled[1][x];
-			cr = master->upsampled[2][x];
-			pixel = out + (size_t)x * 4U;
-			pixel[0] = decompress_clamp(MAXJSAMPLE - (luma + master->cr_r[cr]));
-			pixel[1] = decompress_clamp(MAXJSAMPLE - (luma + (int)((master->cb_g[cb] + master->cr_g[cr]) >> COLOR_SCALEBITS)));
-			pixel[2] = decompress_clamp(MAXJSAMPLE - (luma + master->cb_b[cb]));
-			pixel[3] = master->upsampled[3][x];
-		}
-
-		/* Succeeded: the row is CMYK. */
+		zjpeg_color_ycck_to_cmyk(master->upsampled[0], master->upsampled[1], master->upsampled[2], master->upsampled[3], cinfo->output_width, out);
 		return;
 	}
 
-	/*
-	 * YCbCr to an RGB order, the common case, with everything it reads
-	 * held in locals (a sample store may alias anything, so the general
-	 * loop below reloads them for every pixel).
-	 */
+	/* YCbCr to an RGB order, the common case. */
 	if (conversion == COLOR_YCC_RGB) {
-		luma_row = master->upsampled[0];
-		cb_row = master->upsampled[1];
-		cr_row = master->upsampled[2];
-		cr_r = master->cr_r;
-		cb_b = master->cb_b;
-		cr_g = master->cr_g;
-		cb_g = master->cb_g;
-		clamp = master->clamp + COLOR_CLAMP_OFFSET;
-		width = cinfo->output_width;
-		pixel = out;
-		for (x = 0; x < width; x++) {
-			luma = luma_row[x];
-			cb = cb_row[x];
-			cr = cr_row[x];
-			red = luma + cr_r[cr];
-			green = luma + (int)((cb_g[cb] + cr_g[cr]) >> COLOR_SCALEBITS);
-			blue = luma + cb_b[cb];
-			pixel[layout.red] = clamp[red];
-			pixel[layout.green] = clamp[green];
-			pixel[layout.blue] = clamp[blue];
-			if (layout.filler >= 0)
-				pixel[layout.filler] = MAXJSAMPLE;
-			pixel += layout.size;
-		}
-
-		/* Succeeded: the row is in the output's order. */
+		zjpeg_color_ycc_to_rgb(master->upsampled[0], master->upsampled[1], master->upsampled[2], cinfo->output_width, &layout, out);
 		return;
 	}
 
 	/* Gray or RGB to an RGB order: each pixel's channels, and the filler opaque. */
 	for (x = 0; x < cinfo->output_width; x++) {
-		luma = master->upsampled[0][x];
-		red = luma;
-		green = luma;
-		blue = luma;
-		if (conversion == COLOR_YCC_RGB) {
-			/* libjpeg's YCbCr to RGB. */
-			cb = master->upsampled[1][x];
-			cr = master->upsampled[2][x];
-			red = luma + master->cr_r[cr];
-			green = luma + (int)((master->cb_g[cb] + master->cr_g[cr]) >> COLOR_SCALEBITS);
-			blue = luma + master->cb_b[cb];
-		} else if (conversion == COLOR_RGB_RGB) {
+		red = master->upsampled[0][x];
+		green = red;
+		blue = red;
+		if (conversion == COLOR_RGB_RGB) {
 			/* The file's RGB. */
 			green = master->upsampled[1][x];
 			blue = master->upsampled[2][x];
@@ -1051,27 +842,12 @@ decompress_convert(
 
 		/* The channels in the output's order. */
 		pixel = out + (size_t)x * (size_t)layout.size;
-		pixel[layout.red] = decompress_clamp(red);
-		pixel[layout.green] = decompress_clamp(green);
-		pixel[layout.blue] = decompress_clamp(blue);
+		pixel[layout.red] = red;
+		pixel[layout.green] = green;
+		pixel[layout.blue] = blue;
 		if (layout.filler >= 0)
 			pixel[layout.filler] = MAXJSAMPLE;
 	}
-}
-
-/* Clamps a value to a sample. */
-static JSAMPLE
-decompress_clamp(
-	int value)
-{
-	/* Below 0 and above 255 saturate. */
-	if (value < 0)
-		return 0;
-	if (value > MAXJSAMPLE)
-		return MAXJSAMPLE;
-
-	/* A value in range. */
-	return (JSAMPLE)value;
 }
 
 /* Moves the object to a state (the calls check it). */

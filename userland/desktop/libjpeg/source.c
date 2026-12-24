@@ -14,6 +14,7 @@
  */
 
 #include "internal.h"
+#include "parts/stream_rules.h"
 
 #include <string.h>
 
@@ -89,7 +90,7 @@ jpeg_mem_src(
 
 	/* No data at all is an error, as in libjpeg. */
 	if (inbuffer == NULL || insize == 0)
-		jpeg_compat_fail((j_common_ptr)cinfo, JERR_INPUT_EMPTY);
+		jpeg_compat_fail((j_common_ptr)cinfo, ZJPEG_NOTICE_NO_INPUT);
 
 	/* The manager, made once (a stdio source's is replaced). */
 	source = (struct jpeg_memory_source *)cinfo->src;
@@ -111,20 +112,44 @@ jpeg_mem_src(
 }
 
 /*
- * The default recovery when the restart marker found is not the one
- * expected: the decoder keeps going from where it is (the blocks up to
- * the next marker it meets are decoded as they come).  Returns TRUE: the
- * decoder may continue.
+ * The default recovery when the marker found is not the restart expected:
+ * each marker is judged by parts/stream_rules.c until one is taken as the
+ * restart (and used up) or one is left in place for what comes later.
+ * Every marker but the one due is reported.  Returns TRUE: the decoder may
+ * continue.
  */
 boolean
 jpeg_resync_to_restart(
 	j_decompress_ptr cinfo,
 	int desired)
 {
-	/* The mismatch is reported; the data after it is used as it is. */
-	cinfo->err->msg_parm.i[0] = cinfo->master->marker;
-	cinfo->err->msg_parm.i[1] = desired;
-	jpeg_compat_warn((j_common_ptr)cinfo, JWRN_MUST_RESYNC);
+	struct jpeg_decomp_master *master;
+	enum zjpeg_restart_action action;
+	int marker;
+
+	/* Markers that do not belong here are dropped, and the next one judged. */
+	master = cinfo->master;
+	marker = master->marker;
+	for (;;) {
+		if (marker != JPEG_RST0 + desired) {
+			cinfo->err->msg_parm.i[0] = marker;
+			cinfo->err->msg_parm.i[1] = desired;
+			jpeg_compat_warn((j_common_ptr)cinfo, ZJPEG_NOTICE_RESTART_MISMATCH);
+		}
+
+		/* The rules' answer for this marker. */
+		action = zjpeg_restart_decide(marker, desired);
+		if (action != ZJPEG_RESTART_DISCARD)
+			break;
+		marker = jpeg_compat_next_marker(cinfo);
+		master->marker = marker;
+	}
+
+	/* A marker taken as the restart is used up. */
+	if (action == ZJPEG_RESTART_ACCEPT)
+		master->marker = 0;
+
+	/* Succeeded: decoding goes on. */
 	return TRUE;
 }
 
@@ -145,7 +170,7 @@ jpeg_compat_fill_memory(
 
 	/* The cut data is reported, and EOI ends it. */
 	source = (struct jpeg_memory_source *)cinfo->src;
-	jpeg_compat_warn((j_common_ptr)cinfo, JWRN_JPEG_EOF);
+	jpeg_compat_warn((j_common_ptr)cinfo, ZJPEG_NOTICE_INPUT_ENDS);
 	source->pub.next_input_byte = source->eoi;
 	source->pub.bytes_in_buffer = sizeof(source->eoi);
 	return TRUE;
@@ -166,8 +191,8 @@ jpeg_compat_fill_stdio(
 	/* An empty file is an error; a cut one ends with a fake EOI. */
 	if (count == 0) {
 		if (source->start_of_file)
-			jpeg_compat_fail((j_common_ptr)cinfo, JERR_INPUT_EMPTY);
-		jpeg_compat_warn((j_common_ptr)cinfo, JWRN_JPEG_EOF);
+			jpeg_compat_fail((j_common_ptr)cinfo, ZJPEG_NOTICE_NO_INPUT);
+		jpeg_compat_warn((j_common_ptr)cinfo, ZJPEG_NOTICE_INPUT_ENDS);
 		source->buffer[0] = 0xFF;
 		source->buffer[1] = JPEG_EOI;
 		count = 2;

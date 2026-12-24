@@ -20,6 +20,7 @@ KEILAND_PREVIEW_SOURCES := \
 	$(wildcard $(REPO_ROOT)/userland/base/libz/*.c) \
 	$(wildcard $(REPO_ROOT)/userland/desktop/libpng/*.c) \
 	$(wildcard $(REPO_ROOT)/userland/desktop/libjpeg/*.c) \
+	$(wildcard $(REPO_ROOT)/userland/desktop/libjpeg/parts/*.c) \
 	$(wildcard $(REPO_ROOT)/userland/desktop/libgif/*.c)
 
 # libjpeg's and libtruetype's sources are compiled into the program, so their licenses and notices come with it.

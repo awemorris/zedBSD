@@ -8,8 +8,10 @@ CAMCHECK_SOURCES := userland/tests/camcheck/main.c userland/tests/camcheck/analy
 	userland/tests/camcommon/camcommon.c \
 	userland/desktop/libjpeg/error.c userland/desktop/libjpeg/memory.c \
 	userland/desktop/libjpeg/source.c userland/desktop/libjpeg/marker.c \
-	userland/desktop/libjpeg/huffman.c userland/desktop/libjpeg/idct.c \
-	userland/desktop/libjpeg/decompress.c
+	userland/desktop/libjpeg/huffman.c userland/desktop/libjpeg/decompress.c \
+	userland/desktop/libjpeg/parts/block_transform.c userland/desktop/libjpeg/parts/band_scan.c \
+	userland/desktop/libjpeg/parts/chroma_expand.c userland/desktop/libjpeg/parts/color_convert.c \
+	userland/desktop/libjpeg/parts/notice.c userland/desktop/libjpeg/parts/stream_rules.c
 
 # libjpeg's sources are compiled into the program, so its licenses come with it.
 CAMCHECK_DATA := \

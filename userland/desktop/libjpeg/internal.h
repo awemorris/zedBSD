@@ -7,7 +7,10 @@
 
 /*
  * libjpeg's private declarations: the decoder's state behind
- * cinfo->master, the message codes, and the functions the files share.
+ * cinfo->master and the functions the files share.  The rules of the
+ * format that need no decoder state are in parts/: the inverse DCT, the
+ * AC scans of a progressive image, upsampling, colour conversion, the
+ * messages and the markers.
  *
  * The decoder reads the whole image when jpeg_start_decompress is called:
  * each component's blocks go through the inverse DCT into a plane of
@@ -24,6 +27,9 @@
 #define KERN_LIBJPEG_INTERNAL_H
 
 #include <jpeglib.h>
+
+#include "parts/band_scan.h"
+#include "parts/notice.h"
 
 #include <stdint.h>
 
@@ -43,40 +49,6 @@
 
 /* The largest image decoded, in samples of all its planes. */
 #define JPEG_SAMPLES_MAX	((size_t)1024U * 1024U * 1024U)
-
-/* The messages (their texts are error.c's jpeg_compat_messages, in this order). */
-enum jpeg_compat_message {
-	JMSG_NOMESSAGE,
-	JERR_BAD_LIB_VERSION,
-	JERR_BAD_STRUCT_SIZE,
-	JERR_BAD_STATE,
-	JERR_OUT_OF_MEMORY,
-	JERR_NO_SOI,
-	JERR_NO_IMAGE,
-	JERR_NO_SOURCE,
-	JERR_INPUT_EMPTY,
-	JERR_BAD_LENGTH,
-	JERR_BAD_PRECISION,
-	JERR_BAD_SIZE,
-	JERR_IMAGE_TOO_BIG,
-	JERR_BAD_COMPONENTS,
-	JERR_BAD_SAMPLING,
-	JERR_BAD_TABLE,
-	JERR_NO_TABLE,
-	JERR_BAD_SCAN,
-	JERR_SOS_NO_SOF,
-	JERR_ARITHMETIC,
-	JERR_UNSUPPORTED_SOF,
-	JERR_CONVERSION,
-	JERR_TOO_LITTLE_DATA,
-	JERR_UNKNOWN_MARKER,
-	JWRN_JPEG_EOF,
-	JWRN_EXTRANEOUS_DATA,
-	JWRN_HUFF_BAD_CODE,
-	JWRN_HIT_MARKER,
-	JWRN_MUST_RESYNC,
-	JMSG_LASTMSGCODE
-};
 
 /*
  * A Huffman table ready for decoding: a lookup of the first
@@ -177,8 +149,21 @@ struct jpeg_decomp_master {
 	unsigned int restarts_left;
 	int next_restart;
 
-	/* The blocks a progressive AC scan still has to skip (an end-of-band run). */
-	unsigned int eobrun;
+	/*
+	 * The AC scan of a progressive image being read: what it covers (with
+	 * the blocks an end-of-band run still passes over), where its bits come
+	 * from, and its Huffman table.
+	 */
+	struct zjpeg_band band;
+	struct zjpeg_bit_source band_source;
+	const struct jpeg_huffman *band_table;
+
+	/*
+	 * For each coefficient of each component of a progressive frame, the
+	 * bit position the latest scan sent (-1 before any scan), so that a
+	 * scan out of order is reported.
+	 */
+	signed char coded_bits[JPEG_COMPONENTS_MAX][DCTSIZE2];
 
 	/*
 	 * How many bytes of each kind of marker jpeg_save_markers asked to
@@ -193,18 +178,6 @@ struct jpeg_decomp_master {
 
 	/* The rows of each component upsampled to the output's width, and the output's own colour. */
 	JSAMPLE *upsampled[JPEG_COMPONENTS_MAX];
-
-	/* The YCbCr to RGB tables (libjpeg's, 16 fraction bits). */
-	int cr_r[256];
-	int cb_b[256];
-	int32_t cr_g[256];
-	int32_t cb_g[256];
-
-	/*
-	 * A sample clamped from its value plus COLOR_CLAMP_OFFSET: the sums
-	 * of the colour conversion stay within -256..511.
-	 */
-	JSAMPLE clamp[3 * 256];
 };
 
 /* Errors and warnings (error.c). */
@@ -228,9 +201,5 @@ int jpeg_compat_next_marker(j_decompress_ptr cinfo);
 void jpeg_compat_build_huffman(j_decompress_ptr cinfo, const JHUFF_TBL *table, struct jpeg_huffman *huffman);
 void jpeg_compat_decode_scan(j_decompress_ptr cinfo);
 void jpeg_compat_finish_progressive(j_decompress_ptr cinfo);
-
-/* The inverse DCT (idct.c). */
-void jpeg_compat_idct(const JCOEF *coefficients, const UINT16 *quantization, JSAMPLE *out, size_t stride);
-void jpeg_compat_idct_reduced(const JCOEF *coefficients, const UINT16 *quantization, int size, JSAMPLE *out, size_t stride);
 
 #endif
