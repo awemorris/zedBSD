@@ -13,6 +13,8 @@ Without operands, \fBmount\fR writes the table of mounted file systems from the 
 With \fB\-t\fR, mount a file system of \fItype\fR at \fIdirectory\fR. The \fIdisk\fR operand is the device name, with or without the \fB/dev/\fR prefix; it may be left out for file systems that need none.
 .PP
 \fBumount\fR (the same program under another name) unmounts the file system mounted at \fIdirectory\fR.
+.PP
+The unmount of a file system that lost data because it stopped taking writes fails once, with an input/output error, and the next one succeeds. When a \fBsync\fR(2) was told of the loss before, the unmount succeeds at once; see \fBufs\fR(4).
 .SH OPTIONS
 .TP
 \fB\-t\fR \fItype\fR

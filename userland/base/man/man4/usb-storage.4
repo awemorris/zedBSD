@@ -42,6 +42,13 @@ device reports a write cache that supports the forced unit access bit on writes.
 When none of this holds, or the medium is write protected, the disk is
 published read-only.
 .PP
+When a cache flush fails, the driver cannot tell what reached the medium.
+The flush returns the error it met, and every later write and flush of the disk
+fails with
+.BR EROFS ,
+so that a file system on it stops writing, until the disk is published again:
+the medium is inserted again, or the device is attached again.
+.PP
 A thread of the driver asks the device once a second whether the medium is
 still there.
 When a medium is removed, the disk and its partitions are withdrawn.
@@ -90,6 +97,11 @@ A unit could not be used.
 .TP
 .B usb-storage: LUN 0 has no medium; reader attached without a disk
 The device is taken, and its disk will appear when a medium is inserted.
+.TP
+.BI "usb-storage: sd" X ": a cache flush failed (error " e "): the disk refuses writes until its medium is published again"
+Writes and flushes fail with
+.B EROFS
+from now on.
 .TP
 .BI "usb-storage: sd" X " op=" oo " lba=" l " blocks=" n " error=" e " sense=" k/a/q
 A read or write command failed.

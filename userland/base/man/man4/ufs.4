@@ -149,10 +149,29 @@ or
 .BR read-only .
 .TP
 .BI "ufs: " disk ": the volume refuses writes until it is mounted again: " reason " (error " e )
-The driver met an error that leaves the volume in an uncertain state; every later
-write fails with
+The driver met an error that leaves the volume in an uncertain state, or the disk
+refused a write or a cache flush with
+.BR EROFS ;
+every later write fails with
 .B EROFS
-until the volume is mounted again.
+until the volume is mounted again, and
+.BR fsync (2)
+on its files does so too.
+What the volume had not written is lost.
+This is reported once, by the
+.BR sync (2),
+the unmount or the shutdown that met the failure, or else by the next one, which
+fails with
+.BR EIO ;
+those after it succeed, so that the volume can be unmounted and the machine
+stopped.
+An
+.BR fsync (2)
+that failed since may make one more unmount fail.
+.BR sync (2)
+returns no status: when it is the one that was told, a later
+.B umount
+succeeds, and this message is what records the loss.
 .TP
 .BI "ufs: " disk ": the summary totals (...) differ from the cylinder groups' (...); the groups' are used"
 The totals in the superblock were wrong and were rebuilt.

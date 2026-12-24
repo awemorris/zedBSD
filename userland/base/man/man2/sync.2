@@ -22,6 +22,16 @@ memory).
 .PP
 If writing a file system fails, the path and type of the mount are logged by
 the kernel and the other file systems are still written.
+.PP
+A file system that stopped taking writes, such as a UFS volume (see
+.BR ufs (4)),
+reports the loss once, to one
+.BR sync ,
+unmount or shutdown; those after it succeed.
+Since
+.B sync
+does not report failure, a program that has to know that its data is safe uses
+.BR fsync (2).
 .SH RETURN VALUE
 .B sync
 does not return a value and does not report failure.
