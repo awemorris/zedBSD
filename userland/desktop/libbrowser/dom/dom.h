@@ -1431,6 +1431,7 @@ int dom_iframe_still(const struct dom_element *element);
 int dom_element_editable(const struct dom_element *element);
 int dom_element_edited(const struct dom_element *element);
 int dom_element_editing_host(const struct dom_element *element);
+int dom_element_editing_plain(const struct dom_element *element);
 struct dom_element *dom_editing_host_of(const struct dom_element *element);
 int dom_element_disabled(const struct dom_element *element);
 int dom_element_read_write(const struct dom_element *element);

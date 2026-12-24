@@ -6,6 +6,9 @@
   // DOM, and StaticRange, the target of an edit.  The engine fires the composition events, beforeinput, textInput and input around
   // the change (page/editing.c); this part says what an edit reaches and makes it, with the built-ins taken before any script of
   // the page ran.
+  // What the parts that split and join blocks (editing-blocks) and this part give each other; this part is read first, so they
+  // look up each name when they call it.  The separator is the element a new paragraph is made of where no block gives one.
+  var EDITING = { paragraph: null, lineBreak: null, separator: 'div' };
   if (typeof g.Range === 'function' && typeof g.AbstractRange === 'function' && typeof g.Node === 'function' && typeof g.getComputedStyle === 'function') (function () {
     function getter(proto, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, name).get); }
     var N = g.Node.prototype, R = g.Range.prototype, AR = g.AbstractRange.prototype, D = g.Document.prototype, CD = g.CharacterData.prototype;
@@ -21,7 +24,7 @@
     var STYLE = g.getComputedStyle;
     var BOUNDS = UNCURRY(g.Element.prototype.getBoundingClientRect);
     // The edits and the moves of the engine (BIND_EDIT_* and BIND_CARET_*) and what it asks (the target, the change, the move).
-    var INSERT = 0, BACKWARD = 1, FORWARD = 2, LEFT = 0, RIGHT = 1, HOME = 2;
+    var INSERT = 0, BACKWARD = 1, FORWARD = 2, PARAGRAPH = 3, LINE_BREAK = 4, LEFT = 0, RIGHT = 1, HOME = 2;
     var TARGET = 0, APPLY = 1, MOVE = 2, COMPOSE_TARGET = 3, COMPOSE = 4, AROUND_TARGET = 5, AROUND = 6;
     // The displays whose boxes an edit does not reach across (joining the blocks is not done).
     var BLOCKS = { __proto__: null, 'block': 1, 'flex': 1, 'grid': 1, 'list-item': 1, 'table': 1, 'table-caption': 1, 'table-cell': 1, 'table-row': 1, 'flow-root': 1, '-webkit-box': 1 };
@@ -36,7 +39,7 @@
     var WHOLE = /^\r\n$|^[\u{1F1E6}-\u{1F1FF}]{2}$|\u200D\p{Extended_Pictographic}|[\uFE00-\uFE0F\u20E3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\u{E0100}-\u{E01EF}]/u;
     var REGIONAL = /^[\u{1F1E6}-\u{1F1FF}]$/u;
     // The white space that runs together as it is drawn, a space as a key types it, and text of nothing but white space.
-    var COLLAPSED = /^[ \t\n\r\f]$/, SPACE = /^[ \u00A0]$/, BLANK = /^[ \t\n\r\f]*$/, KEPT = /^pre|^break/, NBSP = '\u00A0';
+    var COLLAPSED = /^[ \t\n\r\f]$/, SPACE = /^[ \u00A0]$/, BLANK = /^[ \t\n\r\f]*$/, KEPT = /^pre|^break/, LINE = /\n/, NBSP = '\u00A0';
     // The most characters looked at for one character's joiners.
     var WINDOW = 64;
 
@@ -75,6 +78,27 @@
       var r = OBJECT_CREATE(StaticRange.prototype);
       WEAK_MAP_SET(ENDS, r, t);
       return r;
+    }
+
+    // The only three functions of an edit that change the DOM, so that a record of the changes is kept here.  A node with a parent
+    // given to put is first taken out through pull.
+    // Puts a node into a parent before a child of it (at its end for null); false when the page's own code kept the node where it was.
+    function put(parent, node, before) {
+      if (PARENT(node)) pull(node);
+      if (PARENT(node)) return false;
+      if (before && PARENT(before) !== parent) before = null;
+      INSERT_BEFORE(parent, node, before);
+      return true;
+    }
+    // Takes a node out of its parent.
+    function pull(node) {
+      var parent = PARENT(node);
+      if (parent) REMOVE_CHILD(parent, node);
+    }
+    // Writes a string in place of the count of characters of a text from an offset.
+    function write(text, offset, count, string) {
+      if (count === 0) INSERT_DATA(text, offset, string);
+      else REPLACE_DATA(text, offset, count, string);
     }
 
     function isText(node) { var k = KIND(node); return k === 3 || k === 4; }
@@ -127,8 +151,9 @@
       }
     }
     // The first content after (before) a boundary without crossing a block's edge or entering what is not edited: a shown text,
-    // or an element deleted whole; null for none.
-    function adjacent(host, node, offset, forward) {
+    // or an element deleted whole; null for none.  With any, an element that is not edited is given too, so that null says that
+    // there is nothing to the block's edge (the rest of a text the boundary is in is not looked at).
+    function adjacent(host, node, offset, forward, any) {
       var cur, child;
       if (isText(node)) {
         cur = beside(host, node, forward);
@@ -146,12 +171,18 @@
           cur = beside(host, cur, forward);
           continue;
         }
-        if (isBlock(cur) || !isEditable(cur)) return null;
+        if (isBlock(cur)) return null;
+        if (!isEditable(cur)) return any ? cur : null;
         if (isUnit(cur)) return cur;
         child = forward ? FIRST(cur) : LAST(cur);
         cur = child ? child : beside(host, cur, forward);
       }
       return null;
+    }
+    // Whether there is nothing from a boundary to the block's edge in a direction.
+    function nothing(host, node, offset, forward) {
+      if (isText(node) && offset !== (forward ? length(node) : 0)) return false;
+      return adjacent(host, node, offset, forward, true) === null;
     }
     // The first child of a node from a child on (back) that is not text showing nothing.
     function shownFrom(child, forward) {
@@ -256,7 +287,7 @@
       if (!r) return;
       out = r.lead || r.trail ? '' : ' ';
       if (STRING_SLICE(DATA(node), r.s, r.e) === out) return;
-      REPLACE_DATA(node, r.s, r.e - r.s, out);
+      write(node, r.s, r.e - r.s, out);
       for (k = 0; k < 4; k += 2) {
         if (t[k] === node && t[k + 1] > r.s) t[k + 1] = t[k + 1] >= r.e ? t[k + 1] - (r.e - r.s) + out.length : r.s + out.length;
       }
@@ -335,15 +366,17 @@
         if (splits(DATA(at[0]), at[1])) at = [at[0], at[1] + 1];
         at = [at[0], represent(host, at[0], at[1])];
       }
-      if (kind === INSERT) return [at[0], at[1], at[0], at[1]];
+      if (kind === INSERT || kind === PARAGRAPH || kind === LINE_BREAK) return [at[0], at[1], at[0], at[1]];
       return deletion(host, at[0], at[1], kind === FORWARD);
     }
 
+    // Whether a text's line breaks are drawn as lines (they have no width, but the lines have their height).
+    function broken(node) { return REGEXP_TEST(KEPT, style(PARENT(node)).whiteSpace) && REGEXP_TEST(LINE, DATA(node)); }
     // Whether an element holds anything drawn.
     function filled(element) {
       var c;
       for (c = FIRST(element); c; c = NEXT(c)) {
-        if (isText(c)) { if (length(c) > 0 && drawn(c)) return true; continue; }
+        if (isText(c)) { if (length(c) > 0 && (drawn(c) || broken(c))) return true; continue; }
         if (isElement(c) && style(c).display !== 'none' && (isUnit(c) || filled(c))) return true;
       }
       return false;
@@ -362,7 +395,7 @@
         }
         parent = PARENT(node);
         i = index(node);
-        REMOVE_CHILD(parent, node);
+        pull(node);
         point = [parent, i];
         node = parent;
       }
@@ -370,17 +403,29 @@
     }
     // A line that lost all it held keeps its height with a line break, as does the empty line after one.
     function holdLine(host, node, offset) {
-      var block = isElement(node) ? node : PARENT(node), br, before, after;
+      var block = isElement(node) ? node : PARENT(node), br, before, after, text = null;
+      // A kept line break just before the boundary, with nothing after, opened a line that a line break must hold.
+      if (isText(node)) {
+        if (offset > 0 && DATA(node)[offset - 1] === '\n') text = node;
+      } else {
+        before = childAt(node, offset - 1);
+        if (before && isText(before) && DATA(before)[length(before) - 1] === '\n') text = before;
+      }
+      if (text && REGEXP_TEST(KEPT, style(PARENT(text)).whiteSpace) && nothing(host, node, offset, true)) {
+        br = CREATE_ELEMENT(OWNER(host), 'br');
+        put(PARENT(text), br, NEXT(text));
+        return [PARENT(text), index(text) + 1];
+      }
       while (block !== host && !isBlock(block)) block = PARENT(block);
       if (!filled(block)) {
         br = CREATE_ELEMENT(OWNER(host), 'br');
-        INSERT_BEFORE(block, br, null);
+        put(block, br, null);
         return [block, 0];
       }
       if (isElement(node)) {
         before = adjacent(host, node, offset, false);
         after = adjacent(host, node, offset, true);
-        if (isBreak(before) && !after) INSERT_BEFORE(node, CREATE_ELEMENT(OWNER(host), 'br'), childAt(node, offset));
+        if (isBreak(before) && !after) put(node, CREATE_ELEMENT(OWNER(host), 'br'), childAt(node, offset));
       }
       return [node, offset];
     }
@@ -415,7 +460,7 @@
       for (k = 0; k < count; k++) out += k % 2 === 0 ? NBSP : ' ';
       if (count === 1 && !first && !last) out = ' ';
       if (last) out = STRING_SLICE(out, 0, count - 1) + NBSP;
-      if (out !== STRING_SLICE(data, a, b)) REPLACE_DATA(node, a, count, out);
+      if (out !== STRING_SLICE(data, a, b)) write(node, a, count, out);
     }
     // Whether an element that shows no text still holds what keeps it: an element that is not edited, or one with a box of its
     // own, as an icon has.
@@ -449,44 +494,63 @@
         } else {
           if (!isElement(node) || isUnit(node) || !isEditable(node) || filled(node) || holds(node)) break;
           if (CELLS[style(node).display] === 1) {
-            INSERT_BEFORE(node, CREATE_ELEMENT(OWNER(host), 'br'), null);
+            put(node, CREATE_ELEMENT(OWNER(host), 'br'), null);
             break;
           }
         }
         parent = PARENT(node);
-        REMOVE_CHILD(parent, node);
+        pull(node);
         node = parent;
+      }
+    }
+    // The text a text put at a boundary of the host goes in: the one there, else the one beside it, else an empty one made there.
+    function textAt(host, node, offset) {
+      var near, made;
+      if (isText(node)) return [node, offset];
+      near = childAt(node, offset - 1);
+      if (near && isText(near)) return [near, length(near)];
+      near = childAt(node, offset);
+      if (near && isText(near)) return [near, 0];
+      made = CREATE_TEXT(OWNER(host), '');
+      put(node, made, near);
+      return [made, 0];
+    }
+    // Whether a text ends with a line break that is drawn as one.
+    function endsLine(node) {
+      return isText(node) && DATA(node)[length(node) - 1] === '\n' && broken(node);
+    }
+    // Whether the line at an offset of a text has only just been opened: at the block's start, after a line break, or after a
+    // kept line break.
+    function opened(host, node, offset) {
+      var near;
+      if (offset > 0) return DATA(node)[offset - 1] === '\n' && broken(node);
+      near = adjacent(host, node, 0, false);
+      return !near || isBreak(near) || endsLine(near);
+    }
+    // What held an empty line open goes now that the line has the text put up to an offset: the block's last line break, or the
+    // block's last kept line break.
+    function release(host, node, end) {
+      var br, near;
+      if (end === length(node)) {
+        br = NEXT(node);
+        if (isBreak(br) && nothing(host, PARENT(br), index(br) + 1, true)) pull(br);
+        else if (br && isText(br) && DATA(br) === '\n' && broken(br) && nothing(host, br, 1, true)) write(br, 0, 1, '');
+      } else if (length(node) === end + 1 && DATA(node)[end] === '\n' && broken(node) && nothing(host, node, end + 1, true)) {
+        write(node, end, 1, '');
       }
     }
     // Puts text at a boundary of the host, in a text there when there is one; gives the boundary after it.
     function insert(host, node, offset, text) {
-      var near, made, end, br, t;
-      if (!isText(node)) {
-        near = childAt(node, offset - 1);
-        if (near && isText(near)) { node = near; offset = length(near); }
-        else {
-          near = childAt(node, offset);
-          if (near && isText(near)) { node = near; offset = 0; }
-          else {
-            made = CREATE_TEXT(OWNER(host), '');
-            INSERT_BEFORE(node, made, near);
-            node = made;
-            offset = 0;
-          }
-        }
-      }
-      t = [node, offset, node, offset];
+      var at = textAt(host, node, offset), end, t, open;
+      node = at[0];
+      t = [node, at[1], node, at[1]];
       squeeze(host, t, 0);
       offset = t[1];
-      INSERT_DATA(node, offset, text);
+      open = opened(host, node, offset);
+      write(node, offset, 0, text);
       end = offset + text.length;
       rebalance(host, node, offset, end);
-      // The line break that held an empty line open goes now that the line has text.
-      br = NEXT(node);
-      if (offset === 0 && end === length(node) && isBreak(br) && !adjacent(host, PARENT(br), index(br) + 1, true)) {
-        near = adjacent(host, node, 0, false);
-        if (!near || isBreak(near)) REMOVE_CHILD(PARENT(br), br);
-      }
+      if (open) release(host, node, end);
       return [node, end];
     }
     // Takes a range out of the host: what stays around it keeps the white space it showed, and what it emptied goes.  The range's
@@ -520,18 +584,22 @@
       at = holdLine(host, at[0], at[1]);
       return canonical(host, at[0], at[1]);
     }
-    // Makes an edit: replaces what is selected (or what the key takes) with the text, keeps the line and places the caret;
-    // false when nothing changed.
+    // Makes an edit: replaces what is selected (or what the key takes) with the text, or splits the paragraph or breaks the line
+    // there, keeps the line and places the caret; false when nothing changed.
     function apply(host, kind, text) {
-      var t = plan(host, kind), at, collapsed;
+      var t = plan(host, kind), at, collapsed, split = kind === PARAGRAPH || kind === LINE_BREAK;
       placed = null;
       if (!t) return false;
       collapsed = t[0] === t[2] && t[1] === t[3];
-      if (collapsed && kind !== INSERT) return false;
+      if (collapsed && kind !== INSERT && !split) return false;
       if (!collapsed) erase(host, t, kind !== INSERT);
       at = held(host, t[0], t[1]);
       if (!at) return true;
-      if (kind === INSERT) placed = at = insert(host, at[0], at[1], text);
+      if (split) {
+        // A line emptied by taking out the selection gets its line break before it is split.
+        if (!collapsed) at = tidy(host, at[0], at[1]);
+        if (at) at = kind === PARAGRAPH ? EDITING.paragraph(host, at[0], at[1]) : EDITING.lineBreak(host, at[0], at[1]);
+      } else if (kind === INSERT) placed = at = insert(host, at[0], at[1], text);
       else at = tidy(host, at[0], at[1]);
       if (at) SELECTION.put(g.document, at[0], at[1]);
       return true;
@@ -612,7 +680,7 @@
     function replaceText(host, t, text) {
       var range, at, end;
       if (t[0] === t[2] && isText(t[0])) {
-        REPLACE_DATA(t[0], t[1], t[3] - t[1], text);
+        write(t[0], t[1], t[3] - t[1], text);
         rebalance(host, t[0], t[1], t[1] + text.length);
         return [t[0], t[1], t[0], t[1] + text.length];
       }
@@ -743,4 +811,15 @@
       t = what === COMPOSE_TARGET ? composingTarget(host, kind) : plan(host, kind);
       return t ? staticRange(t) : null;
     });
+    // What the part that splits and joins blocks uses of this one.
+    EDITING.isText = isText; EDITING.isElement = isElement; EDITING.isBlock = isBlock; EDITING.isUnit = isUnit;
+    EDITING.isBreak = isBreak; EDITING.index = index; EDITING.childAt = childAt; EDITING.within = within;
+    EDITING.style = style; EDITING.length = length; EDITING.drawn = drawn; EDITING.filled = filled; EDITING.holds = holds;
+    EDITING.adjacent = adjacent; EDITING.nothing = nothing; EDITING.canonical = canonical; EDITING.squeeze = squeeze;
+    EDITING.rebalance = rebalance; EDITING.holdLine = holdLine; EDITING.prune = prune; EDITING.clearEnd = clearEnd;
+    EDITING.held = held; EDITING.textAt = textAt; EDITING.put = put; EDITING.pull = pull; EDITING.write = write;
+    EDITING.KEPT = KEPT; EDITING.CELLS = CELLS;
+    EDITING.PARENT = PARENT; EDITING.FIRST = FIRST; EDITING.LAST = LAST; EDITING.NEXT = NEXT; EDITING.PREVIOUS = PREVIOUS;
+    EDITING.DATA = DATA; EDITING.NAME = NAME; EDITING.OWNER = OWNER; EDITING.CREATE_ELEMENT = CREATE_ELEMENT;
+    EDITING.CREATE_TEXT = CREATE_TEXT;
   })();

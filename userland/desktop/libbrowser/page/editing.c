@@ -12,11 +12,13 @@
  * when it is a host and nothing has the focus (an iframe's body editor).  A
  * form control keeps its own text (form.c).
  *
- * A key that types, Backspace and Delete change the DOM between beforeinput
- * (which can cancel it, with the range the edit reaches), textInput for a
- * text, and input; the arrows, Home and End move the selection.  The DOM's
- * side of an edit is the prelude's editing.js.  Enter, and joining blocks,
- * are not done.
+ * A key that types, Backspace, Delete and Enter change the DOM between
+ * beforeinput (which can cancel it, with the range the edit reaches, none for
+ * plain text), textInput for a text (a "\n" for Enter), and input; the
+ * arrows, Home and End move the selection.  Enter splits the paragraph, and
+ * breaks the line with Shift or in plain text.  The DOM's side of an edit is
+ * the prelude's editing.js and editing-blocks.js.  Joining blocks is not
+ * done.
  *
  * The page hears of what is composed and committed: a keydown of keyCode
  * 229 ("Process") and its keyup around it, compositionstart (with the
@@ -301,11 +303,14 @@ page_editing_commit(
 
 /*
  * Does what a key does in the focused editing host: types its text in place
- * of what is selected, deletes (Backspace, Delete) or moves the caret or,
- * with Shift, the selection's focus (the arrows, Home, End).  Enter, the
- * keys held with Control, Alt or Meta and the rest are not the host's.  A
- * composition of the input method ends before the key is carried out.
- * *handled says whether the key was.
+ * of what is selected, deletes (Backspace, Delete), splits the paragraph
+ * (Enter) or breaks the line (Shift+Enter, or Enter in plain text), or moves
+ * the caret or, with Shift, the selection's focus (the arrows, Home, End).
+ * The keys held with Control, Alt or Meta and the rest are not the host's.  A
+ * composition of the input method ends before the key is carried out, so an
+ * Enter that reaches the page during one keeps the composed text and then
+ * splits after it (an input method that takes Enter to commit passes none
+ * on).  *handled says whether the key was.
  */
 int
 page_editing_key(
@@ -319,6 +324,8 @@ page_editing_key(
 	struct wb_units typed;
 	unsigned held;
 	int typing;
+	int enter;
+	int plain;
 	int edit;
 	int move;
 	int moved;
@@ -339,9 +346,12 @@ page_editing_key(
 	typing = text != NULL && text[0] != '\0';
 	if (typing && ((unsigned char)text[0] < 0x20U || (unsigned char)text[0] == 0x7fU))
 		typing = 0;
+	enter = 0;
 	differs = strcmp(key, "Enter");
-	if (differs == 0)
+	if (differs == 0) {
+		enter = 1;
 		typing = 0;
+	}
 	differs = strcmp(key, "Tab");
 	if (differs == 0)
 		typing = 0;
@@ -356,6 +366,8 @@ page_editing_key(
 	differs = strcmp(key, "Delete");
 	if (!typing && differs == 0)
 		edit = BIND_EDIT_FORWARD;
+	if (enter)
+		edit = BIND_EDIT_PARAGRAPH;
 	move = -1;
 	if (edit < 0)
 		move = editing_move_of(key);
@@ -375,6 +387,11 @@ page_editing_key(
 		return 0;
 	}
 
+	/* Enter breaks the line, and does not split the paragraph, with Shift or in a host of plain text. */
+	plain = dom_element_editing_plain(host);
+	if (edit == BIND_EDIT_PARAGRAPH && ((modifiers & BIND_MOD_SHIFT) != 0U || plain))
+		edit = BIND_EDIT_LINE_BREAK;
+
 	/* The host is kept alive across the page's listeners. */
 	wb_units_init(&typed);
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&host);
@@ -390,6 +407,8 @@ page_editing_key(
 		*handled = 1;
 		if (typing)
 			error = page_text_units(text, 0, &typed);
+		else if (enter)
+			error = page_text_units("\n", 1, &typed);
 		if (error == 0)
 			error = editing_type(page, host, edit, &typed);
 	}
@@ -1545,8 +1564,9 @@ editing_insert(
 }
 
 /*
- * Carries out an edit a key makes in a host (a text typed, or a deletion):
- * beforeinput, textInput for a text, the DOM and input.  Nothing is told
+ * Carries out an edit a key makes in a host (a text typed, a deletion, or a
+ * paragraph or line break): beforeinput, textInput for a text or a break, the
+ * DOM and input.  Nothing is told
  * where the selection is not the host's.
  */
 static int
@@ -1583,8 +1603,8 @@ editing_type(
 	if (!takes)
 		return 0;
 
-	/* textInput, which offers a text about to go in. */
-	if (edit == BIND_EDIT_INSERT) {
+	/* textInput, which offers a text about to go in (the "\n" of a paragraph or line break). */
+	if (edit == BIND_EDIT_INSERT || edit == BIND_EDIT_PARAGRAPH || edit == BIND_EDIT_LINE_BREAK) {
 		error = editing_offer(page, host, text, &canceled);
 		if (error != 0)
 			return error;
@@ -1637,6 +1657,7 @@ editing_before(
 	struct bind_input input;
 	struct bind_window *window;
 	int skipped;
+	int plain;
 	int error;
 
 	/* Nobody to hear it is nobody to cancel it. */
@@ -1658,7 +1679,11 @@ editing_before(
 	}
 	input.composing = composing;
 	input.cancelable = !composing;
-	input.target_range = range;
+
+	/* A host of plain text is told no range, as the browsers report it. */
+	plain = dom_element_editing_plain(host);
+	if (!plain)
+		input.target_range = range;
 
 	/* The event. */
 	error = bind_fire_input_event(window, &host->node, &input, canceled);
@@ -1851,6 +1876,12 @@ editing_input_type(
 		return "deleteContentBackward";
 	if (edit == BIND_EDIT_FORWARD)
 		return "deleteContentForward";
+
+	/* A break of the paragraph or of the line. */
+	if (edit == BIND_EDIT_PARAGRAPH)
+		return "insertParagraph";
+	if (edit == BIND_EDIT_LINE_BREAK)
+		return "insertLineBreak";
 
 	/* A text, typed or composed. */
 	if (composing)
