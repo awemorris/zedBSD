@@ -15,18 +15,31 @@
  * from then on the controller can be sound, hung or gone.
  *
  * A request that carries the caller's own pages must not end before the
- * controller can no longer write to them, and a disk whose driver has given
+ * controller can no longer reach them, and a disk whose driver has given
  * its controller up must be told as gone, or its mounts never let go.
+ *
+ * A controller that does not leave its ready state is taken off the bus.
+ * Only a settle time, and a device status without a pending transaction,
+ * show that no access of it is still on the way.
  *
  * Without an argument the scenarios are listed:
  *
- *   one-timeout    one command is lost and the reset brings the queue back
- *   hung           the controller never leaves its ready state
- *   gone           registers and configuration space read as all ones
- *   gone-and-back  the same, and later the controller answers again
- *   busy-handler   a hung controller whose interrupt handler ends late
- *   resume-failed  the controller does not start after a suspend
- *   unpublished    the controller is given up while its disk is published
+ *   one-timeout       one command is lost and the reset brings the queue back
+ *   hung              the controller never leaves its ready state
+ *   gone              registers and configuration space read as all ones
+ *   gone-and-back     the same, and later the controller answers again
+ *   busy-handler      a hung controller whose interrupt handler ends late
+ *   resume-failed     the controller does not start after a suspend
+ *   unpublished       the controller is given up while its disk is published
+ *   pending-ends      a hung controller whose pending transactions end soon
+ *   pending-late      the same, only after many retries
+ *   pending-stays     the same, never
+ *   no-express        a function without a PCI Express capability
+ *   other-device      the configuration space reads as all zeros
+ *   master-returns    the bus master comes back while the driver waits
+ *   disable-worked    the controller stops but does not start again
+ *   owner-stuck       another request holds a slot longer than the recovery
+ *   suspend-refused   a suspend of a controller that was given up
  *
  * Build and run it with tests/nvme-lost-controller-host-test.sh.  The last
  * line of a scenario that passes is "NAME: PASS".
@@ -55,10 +68,21 @@ char *strstr(const char *, const char *);
 /* The time limits, in ticks, and when a scenario that still waits is looked at. */
 #define TEST_COMMAND_TICKS	300U
 #define TEST_READY_TICKS	50U
-#define TEST_LIMIT_TICKS	6000U
+#define TEST_LIMIT_TICKS	60000U
 
-/* The place of the message capability in the configuration space. */
+/* The least time the bus master stays off before an access can count as over. */
+#define TEST_SETTLE_TICKS	100U
+
+/* Pending transactions that never end. */
+#define TEST_PENDING_FOREVER	UINT64_MAX
+
+/* The places in the configuration space the driver may read, and what is in them. */
+#define TEST_VENDOR_OFFSET	0x00U
+#define TEST_VENDOR		0x1b36U
 #define TEST_CAPABILITY		0x50U
+#define TEST_EXPRESS_CAPABILITY	0x70U
+#define TEST_DEVICE_STATUS	(TEST_EXPRESS_CAPABILITY + 0x0aU)
+#define TEST_PENDING		0x0020U
 
 /* The register window of the model, in bytes. */
 #define TEST_WINDOW		0x2000U
@@ -102,6 +126,25 @@ static uint32_t registers[TEST_WINDOW / sizeof(uint32_t)];
 static uint16_t command_word;
 static uint16_t message_control;
 
+/* What a scenario changes in the model after the setup. */
+static uint64_t pending_ticks;
+static int no_express;
+static int config_zero;
+static int master_returns;
+static int never_ready;
+
+/* When another request's slot is given back, 0 without one. */
+static uint64_t owner_ends;
+
+/* When the bus master was first turned off, and what a request's end saw. */
+static uint64_t first_off;
+static uint64_t ticks_at_end;
+static int pending_at_end;
+
+/* How often the driver read the device status and turned the bus master on. */
+static unsigned status_reads;
+static unsigned master_ons;
+
 /* The driver's state of the controller, its disk, and the page a request moves. */
 static struct nvme_controller controller_state;
 static struct disk medium;
@@ -144,6 +187,17 @@ static void scenario_gone_and_back(void);
 static void scenario_busy_handler(void);
 static void scenario_resume_failed(void);
 static void scenario_unpublished(void);
+static void scenario_pending_ends(void);
+static void scenario_pending_late(void);
+static void scenario_pending_stays(void);
+static void scenario_no_express(void);
+static void scenario_other_device(void);
+static void scenario_master_returns(void);
+static void scenario_disable_worked(void);
+static void scenario_owner_stuck(void);
+static void scenario_suspend_refused(void);
+static void wait_forever(void);
+static int pending_now(void);
 static void still_gone(void);
 static void setup(void);
 static int request(void);
@@ -165,7 +219,16 @@ static const struct scenario scenarios[] = {
 	{ "gone-and-back", scenario_gone_and_back },
 	{ "busy-handler", scenario_busy_handler },
 	{ "resume-failed", scenario_resume_failed },
-	{ "unpublished", scenario_unpublished }
+	{ "unpublished", scenario_unpublished },
+	{ "pending-ends", scenario_pending_ends },
+	{ "pending-late", scenario_pending_late },
+	{ "pending-stays", scenario_pending_stays },
+	{ "no-express", scenario_no_express },
+	{ "other-device", scenario_other_device },
+	{ "master-returns", scenario_master_returns },
+	{ "disable-worked", scenario_disable_worked },
+	{ "owner-stuck", scenario_owner_stuck },
+	{ "suspend-refused", scenario_suspend_refused }
 };
 
 /* The name of the scenario that runs, for the line that says it passed. */
@@ -223,6 +286,9 @@ scenario_one_timeout(void)
 	error = request();
 	CHECK(error == 0);
 	CHECK(request_error == 0);
+
+	/* A reset that worked needed no look at the device status. */
+	CHECK(status_reads == 0);
 }
 
 /* A hung controller is cut off the bus, which ends the request, and its disk is told as gone. */
@@ -244,6 +310,9 @@ scenario_hung(void)
 	/* Its pages came back only once the controller could not write to them, and the disk was gone by then. */
 	CHECK(master_at_end == 0);
 	CHECK(revoked_at_end == 1);
+
+	/* Not before the bus master had been off for the settle time. */
+	CHECK(ticks_at_end - first_off >= TEST_SETTLE_TICKS);
 
 	/* The rest is refused, and nothing is told twice. */
 	expect_refused();
@@ -307,6 +376,9 @@ scenario_gone_and_back(void)
 	expect_refused();
 	CHECK(gone_told == 1);
 	CHECK(failures_logged == 1);
+
+	/* A controller that was given up is not started again. */
+	CHECK(master_ons == 0);
 }
 
 /* The proof takes the end of the interrupt handler as well as the bus master. */
@@ -364,6 +436,179 @@ scenario_unpublished(void)
 	expect_refused();
 }
 
+/* The request ends only once the pending transactions have ended. */
+static void
+scenario_pending_ends(void)
+{
+	int error;
+
+	setup();
+
+	/* They end a little after the settle time. */
+	model.drop = 1;
+	model.fate = FATE_HUNG;
+	pending_ticks = 120U;
+	error = request();
+	CHECK(error == 0);
+	CHECK(request_ended == 1);
+	CHECK(request_error == ETIMEDOUT);
+	CHECK(pending_at_end == 0);
+	CHECK(master_at_end == 0);
+	CHECK(ticks_at_end - first_off >= pending_ticks);
+
+	/* One wait, within one recovery, was enough. */
+	CHECK(master_offs == 1);
+	expect_refused();
+	CHECK(gone_told == 1);
+	CHECK(failures_logged == 1);
+}
+
+/* Pending transactions that outlast a recovery are waited for by a later one. */
+static void
+scenario_pending_late(void)
+{
+	int error;
+
+	setup();
+
+	/* They end after the first recoveries have given up. */
+	model.drop = 1;
+	model.fate = FATE_HUNG;
+	pending_ticks = 12000U;
+	error = request();
+	CHECK(error == 0);
+	CHECK(request_ended == 1);
+	CHECK(request_error == ETIMEDOUT);
+	CHECK(pending_at_end == 0);
+	CHECK(ticks_at_end - first_off >= pending_ticks);
+	CHECK(master_offs >= 2U);
+
+	/* The disk was told as gone once, and the failure logged once. */
+	expect_refused();
+	CHECK(gone_told == 1);
+	CHECK(failures_logged == 1);
+}
+
+/* Pending transactions that never end keep the request waiting. */
+static void
+scenario_pending_stays(void)
+{
+	setup();
+	pending_ticks = TEST_PENDING_FOREVER;
+	wait_forever();
+}
+
+/* Without the capability nothing shows that no access is on the way. */
+static void
+scenario_no_express(void)
+{
+	setup();
+	no_express = 1;
+	wait_forever();
+}
+
+/* A configuration space that does not name the device proves nothing. */
+static void
+scenario_other_device(void)
+{
+	setup();
+	config_zero = 1;
+	wait_forever();
+}
+
+/* A bus master that is on again takes the proof away. */
+static void
+scenario_master_returns(void)
+{
+	setup();
+	master_returns = 1;
+	wait_forever();
+}
+
+/* A controller that stops needs no look at the device status, though it does not start again. */
+static void
+scenario_disable_worked(void)
+{
+	int error;
+
+	setup();
+
+	/* The reset stops it, and the enable after it times out. */
+	model.drop = 1;
+	never_ready = 1;
+	error = request();
+	CHECK(error == 0);
+	CHECK(request_ended == 1);
+	CHECK(request_error == ETIMEDOUT);
+	CHECK(status_reads == 0);
+	CHECK(gone_told == 1);
+	CHECK(failures_logged == 1);
+}
+
+/* A recovery given up for another request's slot does not start the controller again. */
+static void
+scenario_owner_stuck(void)
+{
+	int error;
+
+	setup();
+
+	/* The other slot is given back a few command timeouts later. */
+	controller_state.io_owned++;
+	model.drop = 1;
+	owner_ends = ticks + 5U * TEST_COMMAND_TICKS;
+	error = request();
+	CHECK(error == 0);
+	CHECK(request_ended == 1);
+	CHECK(request_error == ETIMEDOUT);
+	CHECK(owner_ends == 0);
+	CHECK(master_ons == 0);
+	expect_refused();
+	CHECK(gone_told == 1);
+	CHECK(failures_logged == 1);
+}
+
+/* A suspend of a controller that was given up is refused and touches nothing. */
+static void
+scenario_suspend_refused(void)
+{
+	uint32_t configuration;
+	uint16_t command;
+	int error;
+
+	setup();
+
+	/* The hung controller is given up, as in the hung scenario. */
+	model.drop = 1;
+	model.fate = FATE_HUNG;
+	error = request();
+	CHECK(error == 0);
+	CHECK(request_ended == 1);
+	CHECK(request_error == ETIMEDOUT);
+
+	/* The suspend finds it through the registry. */
+	controller_state.pci = (struct drv_pci_device *)(void *)&model;
+	nvme_publish_controller(&controller_state);
+	configuration = *model_register(DRV_NVME_REG_CC);
+	command = command_word;
+	error = nvme_suspend(controller_state.pci);
+	CHECK(error == EBUSY);
+	CHECK(controller_state.suspended == 0);
+	CHECK(*model_register(DRV_NVME_REG_CC) == configuration);
+	CHECK(command_word == command);
+}
+
+/* Loses a command of a hung controller, and expects the request to wait for good. */
+static void
+wait_forever(void)
+{
+	model.drop = 1;
+	model.fate = FATE_HUNG;
+	at_limit = still_gone;
+	(void)request();
+	CHECK(!"a request ended without a proof that its pages are safe");
+}
+
 /* Brings the controller and its disk up through the driver's own probe. */
 static void
 setup(void)
@@ -409,6 +654,9 @@ setup(void)
 		CHECK(request_error == 0);
 		CHECK(gone_told == 0);
 		master_offs = 0;
+		master_ons = 0;
+		status_reads = 0;
+		first_off = 0;
 	}
 }
 
@@ -482,6 +730,14 @@ time_passes(
 		controller_state.irq_busy = 0;
 	}
 
+	/* The other request gives its slot back, while this one still waits. */
+	if (owner_ends != 0 && ticks >= owner_ends) {
+		owner_ends = 0;
+		CHECK(request_ended == 0);
+		controller_state.io_owned--;
+		waitq_wake_all(&controller_state.io_state_waitq);
+	}
+
 	/* The model runs where an interrupt could be taken. */
 	if (held != 0 || model_running)
 		return;
@@ -525,6 +781,10 @@ model_step(void)
 		model_reset();
 		return;
 	}
+
+	/* One that does not start again stays without its ready bit. */
+	if (never_ready && !model.enabled)
+		return;
 
 	/* The enable bit on starts it with the admin queue the registers name. */
 	if (!model.enabled) {
@@ -685,6 +945,21 @@ model_register(
 	return &registers[offset / sizeof(uint32_t)];
 }
 
+/* Says whether transactions of the function are still pending. */
+static int
+pending_now(void)
+{
+	/* A controller that leaves no command unanswered has none. */
+	if (pending_ticks == 0)
+		return 0;
+
+	/* They end that long after the bus master was first turned off. */
+	if (first_off == 0)
+		return 1;
+
+	return ticks - first_off < pending_ticks;
+}
+
 /*
  * The PCI bus: a controller that is gone reads as all ones and takes no write.
  */
@@ -696,13 +971,46 @@ drv_pci_device_config_read16(
 	uint16_t *value)
 {
 	(void)device;
+
+	/* Only these registers are the driver's to read. */
+	CHECK(offset == TEST_VENDOR_OFFSET ||
+	    offset == NVME_PCI_COMMAND ||
+	    offset == TEST_CAPABILITY + NVME_PCI_MESSAGE_CONTROL ||
+	    offset == TEST_DEVICE_STATUS);
+	if (offset == TEST_DEVICE_STATUS)
+		status_reads++;
+
 	if (model.state == FATE_GONE)
 		*value = UINT16_MAX;
+	else if (config_zero)
+		*value = 0;
+	else if (offset == TEST_VENDOR_OFFSET)
+		*value = TEST_VENDOR;
 	else if (offset == NVME_PCI_COMMAND)
 		*value = command_word;
+	else if (offset == TEST_DEVICE_STATUS)
+		*value = pending_now() ? TEST_PENDING : 0;
 	else
 		*value = message_control;
 
+	return 0;
+}
+
+uint16_t
+drv_pci_device_vendor(
+	const struct drv_pci_device *device)
+{
+	(void)device;
+	return TEST_VENDOR;
+}
+
+int
+drv_pci_device_set_driver_data(
+	struct drv_pci_device *device,
+	void *data)
+{
+	(void)device;
+	(void)data;
 	return 0;
 }
 
@@ -727,8 +1035,15 @@ drv_pci_device_find_capability(
 	unsigned *offset)
 {
 	(void)device;
-	CHECK(id == NVME_PCI_MSI_CAPABILITY);
-	*offset = TEST_CAPABILITY;
+	CHECK(id == NVME_PCI_MSI_CAPABILITY || id == 0x10U);
+	if (id == NVME_PCI_MSI_CAPABILITY) {
+		*offset = TEST_CAPABILITY;
+	} else {
+		if (no_express)
+			return ENOENT;
+		*offset = TEST_EXPRESS_CAPABILITY;
+	}
+
 	return model.state == FATE_GONE ? ENOENT : 0;
 }
 
@@ -738,8 +1053,13 @@ drv_pci_device_set_bus_master(
 	bool on)
 {
 	(void)device;
-	if (!on)
+	if (on) {
+		master_ons++;
+	} else {
 		master_offs++;
+		if (first_off == 0)
+			first_off = ticks;
+	}
 
 	/* A write to a controller that is gone is lost. */
 	if (model.state == FATE_GONE)
@@ -881,6 +1201,8 @@ bio_complete(
 	request_error = error;
 	master_at_end = (command_word & NVME_PCI_COMMAND_MASTER) != 0;
 	revoked_at_end = medium.d_media_revoked != 0;
+	ticks_at_end = ticks;
+	pending_at_end = pending_now();
 }
 
 /*
@@ -969,6 +1291,10 @@ kern_thread_in_idle(void)
 void
 kern_thread_yield(void)
 {
+	/* Something turns the bus master on again while the driver waits. */
+	if (master_returns && master_offs != 0)
+		command_word |= NVME_PCI_COMMAND_MASTER;
+
 	time_passes(1);
 }
 
