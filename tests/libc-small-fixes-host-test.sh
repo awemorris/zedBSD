@@ -79,7 +79,7 @@ for source in rx-base rx-set rx-tree rx-parse rx-prog rx-text rx-nfa rx-resolve 
 	cc $ZFLAGS $RENAME -Wno-unused-function -c "$SRC/regex/$source.c" -o "$WORK/$source.o" || exit 2
 	REGEX_OBJECTS="$REGEX_OBJECTS $WORK/$source.o"
 done
-cc $ZFLAGS $RENAME -Wno-unused-function -c "$ROOT/tests/libc-regfree-host-test.c" -o "$WORK/regfree-test.o" || exit 2
+cc $ZFLAGS $RENAME -Wno-unused-function -DREGFREE_WITHOUT_LOCALE -c "$ROOT/tests/libc-regfree-host-test.c" -o "$WORK/regfree-test.o" || exit 2
 cc $SAN -no-pie "$WORK/regfree-test.o" $REGEX_OBJECTS -o "$WORK/regfree-test" || exit 2
 "$WORK/regfree-test" || bad=1
 

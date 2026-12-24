@@ -42,12 +42,17 @@ __zed_collate_equiv(void *locale, uint32_t character, uint32_t *out, size_t capa
 	return -1;
 }
 
-/* What MB_CUR_MAX of the zedBSD headers calls; the patterns below are ASCII. */
+#ifdef REGFREE_WITHOUT_LOCALE
+/*
+ * What MB_CUR_MAX of the zedBSD headers calls, for a link without the library's
+ * locale.c; the patterns below are ASCII.
+ */
 size_t
 __libc_mb_cur_max(void)
 {
 	return 1;
 }
+#endif
 
 #define CHECK(cond)							\
 	do {								\
