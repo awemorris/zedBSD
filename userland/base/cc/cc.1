@@ -956,15 +956,27 @@ is not counted.
 The number is that of this compiler's layout, so it can differ from the one
 another compiler reports for the same function.
 Any other value, and the option without one, is an error.
-.B \-Werror=frame-larger-than
-is accepted and does nothing:
+.TP
+.BI \-Werror=frame-larger-than= bytes
+Set the same limit and make this warning an error; the other warnings stay
+warnings.
+.B \-Wno\-error
+and
+.B \-Wno\-error=frame\-larger\-than
+do not make it a warning again: the second is accepted and does nothing, under
 .B \-Werror
-makes the warning an error.
+too.
+.B \-Werror=frame\-larger\-than
+without a value is accepted and does nothing.
 .TP
 .B \-Wno-frame-larger-than
+.TQ
+.B \-Wno-frame-larger-than=
 Cancel an earlier
-.BR \-Wframe-larger-than= ;
-the last of the two wins.
+.B \-Wframe-larger-than=
+or
+.BR \-Werror=frame-larger-than= ;
+the last of these words wins.
 .TP
 .B \-fopenmp
 Accept the OpenMP option.
@@ -1160,13 +1172,20 @@ When
 .B \-fno\-pic
 or
 .B \-fno\-pie
-is the last word of its kind, it goes to
-.BR .rodata ,
-and a later
+is the last word of its kind and the command makes no dynamic output, it goes
+to
+.BR .rodata ;
+a later
 .B \-fPIC
 or
 .B \-fPIE
 brings it back.
+The object file of such a compilation, made with
+.BR \-c ,
+has to be linked with
+.BR \-static :
+a dynamic link would have to write its pointers in a read-only section, and
+the linker refuses that.
 A const object without pointers is always in
 .BR .rodata ,
 and an object with a section named by the program stays in that section.
@@ -3512,7 +3531,10 @@ A declaration at file scope of the form
 is assembler text: the text of the string (adjacent strings are joined, and it
 may not hold a zero byte) goes to the assembler as it is, after the code and
 the data of the translation unit and in the order the declarations are written.
-The text chooses its own section, for example with
+The first such text starts in
+.BR .text ,
+and each later one where the one before it ended; a text that wants another
+section chooses it, for example with
 .B .pushsection
 and
 .BR .popsection ;

@@ -138,7 +138,8 @@ enum value_action {
 	VALUE_ZCC_PASS,
 	VALUE_ZCC_NO_PASS,
 	VALUE_ZCC_OPT_RANGE,
-	VALUE_FRAME_LIMIT
+	VALUE_FRAME_LIMIT,
+	VALUE_FRAME_LIMIT_ERROR
 };
 
 /*
@@ -371,6 +372,7 @@ static const struct flag_entry flag_table[] = {
 	{ "-fno-data-sections", FLAG_NO_DATA_SECTIONS },
 	{ "-Wframe-larger-than", FLAG_FRAME_LIMIT_NO_VALUE },
 	{ "-Wno-frame-larger-than", FLAG_NO_FRAME_LIMIT },
+	{ "-Wno-frame-larger-than=", FLAG_NO_FRAME_LIMIT },
 	{ "-ffreestanding", FLAG_FREESTANDING },
 	{ "-fhosted", FLAG_HOSTED },
 	{ "-trigraphs", FLAG_TRIGRAPHS },
@@ -424,7 +426,8 @@ static const struct value_entry value_table[] = {
 	{ "-fzcc-pass=", FORM_ATTACHED, VALUE_ZCC_PASS },
 	{ "-fno-zcc-pass=", FORM_ATTACHED, VALUE_ZCC_NO_PASS },
 	{ "-fzcc-opt-range=", FORM_ATTACHED, VALUE_ZCC_OPT_RANGE },
-	{ "-Wframe-larger-than=", FORM_ATTACHED, VALUE_FRAME_LIMIT }
+	{ "-Wframe-larger-than=", FORM_ATTACHED, VALUE_FRAME_LIMIT },
+	{ "-Werror=frame-larger-than=", FORM_ATTACHED, VALUE_FRAME_LIMIT_ERROR }
 };
 
 static int parse_word(struct ccd_options *options, struct parse_state *state, int argc, char **argv, int *index, struct zc_diag *diag);
@@ -717,6 +720,11 @@ ccd_finish_options(
 		options->pic = 1;
 	if (options->pic_option < 0)
 		options->pic = 0;
+
+	/* A const object that holds pointers is read-only data only when the position was stated to be fixed and the command makes no output that the dynamic linker would write it in. */
+	options->fixed_address = 0;
+	if (options->pic_option < 0 && makes_dynamic == 0)
+		options->fixed_address = 1;
 
 	/* The code of i386 and ppc32 is only position independent when asked for, so a dynamic link cannot take code made without. */
 	if (options->target != NULL && makes_dynamic != 0 && options->pic == 0) {
@@ -2170,6 +2178,7 @@ apply_flag(
 		return -1;
 	case FLAG_NO_FRAME_LIMIT:
 		options->has_frame_limit = 0;
+		options->frame_limit_is_error = 0;
 		break;
 	case FLAG_FREESTANDING:
 		options->freestanding = 1;
@@ -2342,6 +2351,12 @@ apply_value(
 		return status;
 	case VALUE_FRAME_LIMIT:
 		status = parse_frame_limit(options, value, diag);
+		return status;
+	case VALUE_FRAME_LIMIT_ERROR:
+		/* The limit's warning is an error from here on, whatever -Werror says of the others. */
+		status = parse_frame_limit(options, value, diag);
+		if (status == 0)
+			options->frame_limit_is_error = 1;
 		return status;
 	}
 

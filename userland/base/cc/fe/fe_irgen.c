@@ -334,8 +334,8 @@ fe_irgen_string(
  * image.  The alignment is the type's preferred one (on i386, 8 for double,
  * long long and their arrays and complex types, as GCC places them), raised
  * by an alignment attribute and, on x86_64, to 16 for an array of 16 bytes or
- * more, as the psABI asks of an array variable.  The object is read only when its type is const and no
- * pointer in it needs a relocation.  Returns 0, or -1 after a diagnostic.
+ * more, as the psABI asks of an array variable.  The object is read only when its type is const; emission
+ * chooses the section of a const object that holds pointers.  Returns 0, or -1 after a diagnostic.
  */
 int
 fe_irgen_object(

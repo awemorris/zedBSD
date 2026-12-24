@@ -205,7 +205,14 @@ cg_compile_with(
 	/* Releases the marks. */
 	free(referenced);
 
-	/* Writes the file-scope asm texts as they are, in source order; each one chooses its own section. */
+	/*
+	 * Writes the file-scope asm texts as they are, in source order.  The first
+	 * starts in the code section, not in the one of the symbol written last;
+	 * each later one starts where the one before it ended.
+	 */
+	if (module->toplevel_asm.count != 0)
+		zc_buf_puts(out, "\t.text\n");
+
 	for (asm_number = 0;
 	     asm_number < module->toplevel_asm.count;
 	     asm_number++) {
@@ -241,6 +248,7 @@ compile_function(
 	struct cg_func machine;
 	struct zc_buf text;
 	unsigned class_number;
+	int warnings_are_errors;
 	int status;
 	int failed;
 
@@ -309,11 +317,17 @@ compile_function(
 			failed = 1;
 	}
 
-	/* Warns of a frame larger than -Wframe-larger-than= allows, before the function is written. */
+	/* Warns of a frame larger than -Wframe-larger-than= allows, before the function is written; -Werror=frame-larger-than= makes this warning an error. */
 	if (!failed &&
 	    module->has_frame_limit &&
-	    machine.frame_size > module->frame_limit)
+	    machine.frame_size > module->frame_limit) {
+		warnings_are_errors = diag->warnings_are_errors;
+		if (module->frame_limit_is_error)
+			diag->warnings_are_errors = 1;
+
 		zc_warning(diag, func_loc(entry->func), "%s: the stack frame of %lu bytes is larger than the limit of %lu", entry->name, (unsigned long)machine.frame_size, (unsigned long)module->frame_limit);
+		diag->warnings_are_errors = warnings_are_errors;
+	}
 
 	/* Writes the function: its opening lines, its body and its size. */
 	if (!failed) {

@@ -590,9 +590,7 @@ set_module_options(
 	/* The features start as the target's defaults; the options' are those with the -m words applied. */
 	module->features = options->features;
 	module->pic = options->pic;
-	module->fixed_address = 0;
-	if (options->pic_option < 0)
-		module->fixed_address = 1;
+	module->fixed_address = options->fixed_address;
 
 	module->openmp = openmp_in_effect(options);
 	module->no_inline = options->no_inline;
@@ -600,6 +598,7 @@ set_module_options(
 	module->data_sections = options->data_sections;
 	module->has_frame_limit = options->has_frame_limit;
 	module->frame_limit = options->frame_limit;
+	module->frame_limit_is_error = options->frame_limit_is_error;
 
 	/* The passes of the level and of -fzcc-pass, and the functions they are limited to. */
 	module->passes = options->passes;

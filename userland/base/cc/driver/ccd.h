@@ -154,6 +154,7 @@ struct ccd_options {
 	int data_sections;		/* -fdata-sections last (not cancelled by a later -fno-data-sections): each object has a section of its own; 0 by default */
 	int has_frame_limit;		/* -Wframe-larger-than= last (not cancelled by a later -Wno-frame-larger-than); 0 by default */
 	uint64_t frame_limit;		/* its value in bytes, when has_frame_limit */
+	int frame_limit_is_error;	/* -Werror=frame-larger-than= was given and not cancelled by a later -Wno-frame-larger-than; 0 by default */
 	const char *lto_word;		/* the last -flto or -flto=, which the command cannot do and warns about; NULL when none was given or a later -fno-lto took it back */
 	int debug;			/* -g: accepted; symbols are kept, no debugging sections are made */
 	int strip;			/* -s */
@@ -184,6 +185,7 @@ struct ccd_options {
 	struct zc_arena arena;		/* strings the parser builds (split -Wl words) */
 	int pic;			/* 1 when the code must be position independent: -fPIC and its kin, or an output that is dynamic; set by ccd_finish_options */
 	int pic_option;			/* 1 after the last of -fPIC -fpic -fPIE -fpie, -1 after the last of -fno-pic -fno-PIC -fno-pie -fno-PIE, 0 when none was given */
+	int fixed_address;		/* 1 when pic_option is -1 and the command makes no dynamic output, so a const object that holds pointers is read-only data; set by ccd_finish_options */
 	int link_kind_given;		/* 1 when -static, -shared, -pie or -B chose link_kind; 0 when it is the default */
 	const char *default_flags;	/* the platform's default target options (words separated by spaces), read before the command line; "" for none */
 	int openmp;			/* 1 after the last of -fopenmp and -fno-openmp was -fopenmp; 0 by default.  Passed on to the preprocessor, the front end, the module and the link only when the driver's OpenMP switch is on */
