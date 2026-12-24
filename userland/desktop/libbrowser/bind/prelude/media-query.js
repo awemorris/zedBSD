@@ -6,7 +6,7 @@
   // A list's text is tested by the native mediaMatches; the lists that have a change listener (or onchange) are asked
   // again, in the order they were made, when the window's viewport or color scheme changed (the native hook).
   var mqlState = new SAFE_WEAK_MAP();
-  var mqlSerial = 0, mqlLive = [];
+  var mqlSerial = 0, mqlLive = [], mqlSweepAt = 16;
   class MediaQueryListEvent extends Event {
     constructor(type, init = undefined) {
       if (arguments.length < 1) throw new TypeError("Failed to construct 'MediaQueryListEvent': 1 argument required, but only 0 present.");
@@ -18,16 +18,25 @@
   }
   tag(MediaQueryListEvent, 'MediaQueryListEvent');
   // Whether a list is asked about again is told by the list's own listeners (hasListeners), since a signal or once takes one away
-  // without this file hearing of it: the lists left with none are dropped as another is tracked.
-  function mqlTrack(m, st) {
+  // without this file hearing of it: the lists left with none are dropped now and then as another is tracked, when there are twice as
+  // many as the last time.
+  function mqlSweep() {
     var i;
-    if (st.live) return;
     for (i = mqlLive.length - 1; i >= 0; i--) {
       if (native.hasListeners(mqlLive[i])) continue;
       WEAK_MAP_GET(mqlState, mqlLive[i]).live = false;
       mqlLive.splice(i, 1);
     }
+    mqlSweepAt = mqlLive.length * 2;
+    if (mqlSweepAt < 16) mqlSweepAt = 16;
+  }
+  function mqlTrack(m, st) {
+    var i;
+    if (st.live) return;
+    if (mqlLive.length >= mqlSweepAt) mqlSweep();
+    // A list that was not asked about may have changed since it last was: what it says now is what a change is told from.
     st.live = true;
+    st.last = native.mediaMatches(st.media);
     for (i = mqlLive.length; i > 0 && WEAK_MAP_GET(mqlState, mqlLive[i - 1]).serial > st.serial; i--);
     mqlLive.splice(i, 0, m);
   }

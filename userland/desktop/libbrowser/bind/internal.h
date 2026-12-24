@@ -1277,13 +1277,6 @@ int bind_remote_ready(struct bind_window *window);
 struct bind_session;
 int bind_session_install(struct vm_realm *realm, struct vm_object *natives);
 int bind_compression_install(struct vm_realm *realm, struct vm_object *natives);
-
-/* AbortSignal's state and natives (abort.c). */
-int bind_abort_install(struct vm_realm *realm, struct vm_object *natives);
-struct bind_abort *bind_abort_of(struct vm_realm *realm, vm_value value);
-int bind_abort_watch(struct vm_heap *heap, struct bind_abort *state, struct bind_listeners *listeners);
-void bind_abort_unwatch(struct bind_abort *state, const struct bind_listeners *listeners);
-void bind_abort_listened(struct vm_heap *heap, struct bind_abort *state);
 void bind_session_reset(struct dom_element *element);
 struct bind_session *bind_session_share(struct dom_element *element);
 void bind_session_release(struct bind_session *session);
@@ -1297,6 +1290,13 @@ int bind_session_load(struct dom_element *element, const struct bind_origin *ini
 void bind_session_set_posted(struct bind_window *window, int posted);
 int bind_session_is_posted(struct bind_window *window);
 int bind_session_pending(const struct dom_element *element);
+
+/* AbortSignal's state and natives (abort.c). */
+int bind_abort_install(struct vm_realm *realm, struct vm_object *natives);
+struct bind_abort *bind_abort_of(struct vm_realm *realm, vm_value value);
+int bind_abort_watch(struct vm_heap *heap, struct bind_abort *state, struct bind_listeners *listeners);
+void bind_abort_unwatch(struct bind_abort *state, const struct bind_listeners *listeners);
+void bind_abort_listened(struct vm_heap *heap, struct bind_abort *state);
 int bind_remote_tape_write(struct vm_realm *realm, vm_value array, struct bind_tape *tape);
 int bind_remote_write(struct vm_realm *caller, struct bind_window *window, const vm_value *args, unsigned count, struct bind_tape *tape);
 int bind_remote_tape_read(struct vm_realm *realm, const struct bind_tape *tape, vm_value *array);

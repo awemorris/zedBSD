@@ -24,7 +24,6 @@
 #include "js/builtin.h"
 
 #include <errno.h>
-#include <string.h>
 
 static void abort_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void abort_finalize(struct vm_heap *heap, struct vm_cell *cell);
@@ -34,7 +33,6 @@ static void abort_weak_update(struct vm_heap *heap, struct vm_cell *cell);
 static struct vm_cell *abort_item(const struct wb_vector *vector, size_t index);
 static int abort_contains(const struct wb_vector *vector, const struct vm_cell *cell);
 static void abort_forget_unmarked(struct vm_heap *heap, struct wb_vector *vector);
-static struct bind_abort *abort_of(struct vm_realm *realm, vm_value value);
 static int abort_this(struct vm_realm *realm, vm_value value, struct bind_abort **state);
 static int abort_follow(struct vm_heap *heap, struct bind_abort *dependent, struct bind_abort *source);
 static void abort_set(struct vm_heap *heap, struct bind_abort *state, vm_value reason);
@@ -103,13 +101,16 @@ bind_abort_of(
 	struct vm_realm *realm,
 	vm_value value)
 {
-	struct bind_abort *state;
+	struct bind_listeners *listeners;
+	int status;
 
-	/* Looks at the set of listeners of the value, which only a signal's has a state on. */
-	state = abort_of(realm, value);
+	/* Only a target's set of listeners can carry a signal's state. */
+	status = bind_listeners_of(bind_window_of(realm), value, 0, &listeners);
+	if (status != 0 || listeners == NULL)
+		return NULL;
 
-	/* Reports the signal's state, or none. */
-	return state;
+	/* The signal's state, or NULL for another target. */
+	return listeners->abort;
 }
 
 /*
@@ -326,24 +327,6 @@ abort_forget_unmarked(
 	vector->count = kept;
 }
 
-/* Finds the state of the signal a value is, or NULL. */
-static struct bind_abort *
-abort_of(
-	struct vm_realm *realm,
-	vm_value value)
-{
-	struct bind_listeners *listeners;
-	int status;
-
-	/* Only a target's set of listeners can carry a signal's state. */
-	status = bind_listeners_of(bind_window_of(realm), value, 0, &listeners);
-	if (status != 0 || listeners == NULL)
-		return NULL;
-
-	/* The signal's state, or NULL for another target. */
-	return listeners->abort;
-}
-
 /* Finds the state of the signal a native was called with, throwing a TypeError otherwise. */
 static int
 abort_this(
@@ -354,7 +337,7 @@ abort_this(
 	int status;
 
 	/* The state, or the error of a method on the wrong object. */
-	*state = abort_of(realm, value);
+	*state = bind_abort_of(realm, value);
 	if (*state == NULL) {
 		status = bind_throw_illegal(realm);
 		return status;
@@ -538,7 +521,7 @@ abort_is_signal(
 	UNUSED_PARAMETER(this_value);
 
 	/* Looks for a signal's state. */
-	state = abort_of(realm, js_argument(args, count, 0));
+	state = bind_abort_of(realm, js_argument(args, count, 0));
 
 	/* Succeeded: whether there is one is reported. */
 	*result = vm_value_boolean(state != NULL);
