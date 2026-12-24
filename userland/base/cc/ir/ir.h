@@ -472,7 +472,7 @@ enum ir_pass {
 	IR_PASS_SHORT_BRANCH = 1 << 0,		/* "short-branch": the short form of a near branch */
 	IR_PASS_PUSH_SAVES = 1 << 1,		/* "push-saves": callee-saved registers saved by push and pop */
 	IR_PASS_SIZE_INLINE = 1 << 2,		/* "size-inline": the smaller inlining limits of -Os */
-	IR_PASS_NO_FUNCTION_ALIGN = 1 << 3,	/* "no-function-align": no padding before a function */
+	IR_PASS_NO_FUNCTION_ALIGN = 1 << 3,	/* "no-function-align": no padding of functions to 16 bytes */
 	IR_PASS_SLOT_SHARE = 1 << 4,		/* "slot-share": frame slots of different scopes share space */
 	IR_PASS_CONST_ARITH = 1 << 5,		/* "const-arith": multiplication and division by constants */
 	IR_PASS_COPY_TARGET = 1 << 6,		/* "copy-target": a value made straight in its variable's register */
