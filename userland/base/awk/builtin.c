@@ -875,6 +875,8 @@ builtin_match(
 	regex_t *regex;
 	size_t match_start;
 	size_t match_end;
+	size_t before;
+	size_t matched;
 	int found;
 
 	/* The string, then the regex. */
@@ -886,10 +888,12 @@ builtin_match(
 	regex = regex_of(call->arguments->next, &scratch);
 	found = regex_search(regex, string.text, string.length, 0, &match_start, &match_end);
 
-	/* Where it is, or 0 and -1. */
+	/* Where it is in characters, or 0 and -1. */
 	if (found) {
-		value_set_number(&start, (double)(match_start + 1U));
-		value_set_number(&length, (double)(match_end - match_start));
+		before = text_count(string.text, match_start);
+		matched = text_count(string.text + match_start, match_end - match_start);
+		value_set_number(&start, (double)(before + 1U));
+		value_set_number(&length, (double)matched);
 	} else {
 		value_set_number(&start, 0);
 		value_set_number(&length, -1);
@@ -901,7 +905,7 @@ builtin_match(
 
 	/* gawk's third argument: the array of the groups. */
 	if (call->argument_count == 3U)
-		gawk_match_groups(call->arguments->next->next, regex, string.text);
+		gawk_match_groups(call->arguments->next->next, regex, string.text, string.length);
 
 	/* Succeeded: RSTART is the value. */
 	value_copy(value, &start);

@@ -580,6 +580,6 @@ void text_case(struct buffer *out, const char *text, size_t length, int upper);
 
 /* gawk.c */
 void gawk_call(struct node *call, struct value *value);
-void gawk_match_groups(struct node *array_node, regex_t *regex, const char *text);
+void gawk_match_groups(struct node *array_node, regex_t *regex, const char *text, size_t length);
 
 #endif
