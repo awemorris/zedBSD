@@ -69,3 +69,8 @@ RFC7932-BSD-2-Clause.txt
     The Brotli decoder's static dictionary, word transformations and
     context tables (libbrotli), taken from RFC 7932: the BSD 2-Clause
     License of the IETF Trust.
+
+libwebp-COPYING.txt, libwebp-PATENTS.txt
+    The WebP decoder (libwebp of this project) takes values and decoding
+    steps from Google's libwebp 1.5.0: the BSD 3-Clause License, and the
+    patent grant that goes with that library.
