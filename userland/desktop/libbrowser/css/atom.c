@@ -34,11 +34,19 @@ static int css_atom_sharing;
 /* How many times the lock was taken, from the start of the process: it is counted only when it was taken, for css_atom_locks. */
 static uint64_t css_atom_taken;
 
+/* Whether the calling thread holds the lock (css_atom_enter). */
+static PORTABLE_THREAD_LOCAL int css_atom_mine;
+
+static int css_atom_held(void);
+
 /*
  * Counts one more shared engine, after making sure the lock can be taken.
+ * The heap checks from now on that who makes an atom in it, or a string
+ * that is never moved, holds the lock; it does not look at other cells.
  */
 int
-css_atom_concurrent_begin(void)
+css_atom_concurrent_begin(
+	struct vm_heap *heap)
 {
 	int error;
 
@@ -50,6 +58,7 @@ css_atom_concurrent_begin(void)
 
 	/* From now on the calls below take the lock. */
 	portable_atomic_fetch_add(&css_atom_sharing, 1, PORTABLE_ACQ_REL);
+	vm_heap_share_strings(heap, css_atom_held);
 
 	/* Succeeded: the atoms are shared. */
 	return 0;
@@ -59,9 +68,11 @@ css_atom_concurrent_begin(void)
  * Counts one fewer shared engine.
  */
 void
-css_atom_concurrent_end(void)
+css_atom_concurrent_end(
+	struct vm_heap *heap)
 {
 	/* The engine no longer needs the lock. */
+	vm_heap_share_strings(heap, NULL);
 	portable_atomic_fetch_sub(&css_atom_sharing, 1, PORTABLE_ACQ_REL);
 }
 
@@ -88,6 +99,7 @@ css_atom_enter(void)
 	portable_atomic_fetch_add(&css_atom_taken, 1U, PORTABLE_RELAXED);
 
 	/* The lock is held. */
+	css_atom_mine = 1;
 	return 1;
 }
 
@@ -101,6 +113,9 @@ css_atom_leave(
 	/* Nothing was taken. */
 	if (locked == 0)
 		return;
+
+	/* The next thread's turn. */
+	css_atom_mine = 0;
 	wb_static_mutex_unlock(&css_atom_mutex);
 }
 
@@ -183,4 +198,12 @@ css_atom_from_ascii(
 
 	/* The atom (NULL for no memory). */
 	return atom;
+}
+
+/* Tells whether the calling thread holds the lock, for the heap's check (vm_heap_share_strings). */
+static int
+css_atom_held(void)
+{
+	/* The thread's own mark, which no other one writes. */
+	return css_atom_mine;
 }

@@ -26,5 +26,8 @@ int zsv1_client_exchange_fd(int, const struct zsv1_request *,
 			    struct zsv1_response *, const struct timespec *);
 int zsv1_client_call(const char *, const struct zsv1_request *,
 		     struct zsv1_response *);
+/* The same with the caller's own deadline, in seconds. */
+int zsv1_client_call_within(const char *, const struct zsv1_request *,
+			    struct zsv1_response *, unsigned);
 
 #endif

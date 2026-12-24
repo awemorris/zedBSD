@@ -171,6 +171,20 @@ struct service {
 	 * the console) is not started again by the next round.
 	 */
 	int started_once;
+	/*
+	 * Set when the service's process ended while init waited for another
+	 * one to stop.  Whether it is started again, or the service it stands
+	 * in for is started, is then decided by reap_children; a start or a
+	 * stop of the service in the meantime settles it.
+	 */
+	int end_undecided;
+	/* Whether the process that ended in that way exited with success. */
+	int end_success;
+	/*
+	 * How often the service came up since init started.  A held START
+	 * compares it with its value when the request came.
+	 */
+	unsigned starts;
 };
 
 static struct service services[SERVICE_MAX];
@@ -212,6 +226,8 @@ static int control_listener = -1;
 struct deferred_request {
 	int client;
 	struct zsv1_request request;
+	/* How often the named service had come up when the request was held. */
+	unsigned starts;
 };
 
 static struct deferred_request deferred_requests[DEFERRED_MAX];
@@ -282,15 +298,19 @@ static struct service *replacer_of(const struct service *service);
 static void release_replaced(const struct service *service);
 static int terminal_state(enum service_state state);
 static int spawn_service(struct service *service);
-static int wait_for_oneshot(pid_t child, int *status);
+static int wait_for_child(pid_t child, int *status, unsigned milliseconds);
+static void end_unready_service(struct service *service);
 static void serve_while_waiting(void);
 static void handle_deferred_requests(void);
+static unsigned service_starts(const char *name);
+static int start_already_done(const struct deferred_request *deferred);
 static int wait_for_notification(struct service *service, int descriptor);
 static uint64_t monotonic_milliseconds(void);
 static int valid_failure_record(const char *record);
 static void note_service_ended(struct service *service, int success);
 static void collect_other_child(pid_t child, int status, void *context);
 static void reap_children(void);
+static void settle_ended_service(struct service *service, int success);
 static void shutdown_system(enum init_action action);
 static int stop_service(struct service *service);
 static int wait_for_exit(pid_t pid, unsigned milliseconds);
@@ -1056,8 +1076,11 @@ requirements_state(
  * The wait ends when the mark is there, when no desktop service is running
  * any more (it gave the screen back to the console), when the bound is
  * reached, or when a halt, power-off or reboot is asked for.  Meanwhile the
- * services that end are collected (a greeter that gave up lets the console's
- * getty start) and the control socket is answered.
+ * control socket is answered, and the services that ended are collected
+ * before the mark and the desktop are looked for, so that what an end calls
+ * for is done before the services this wait holds back, also for an end
+ * inside the stop a request asked for: a service is started again, and a
+ * greeter that gave up lets the console's getty start.
  */
 static void
 wait_for_desktop(
@@ -1076,6 +1099,9 @@ wait_for_desktop(
 		/* A system action is carried out by the loop. */
 		if (action_requested != 0)
 			return;
+
+		/* Collects the services that ended, and decides what a stop's wait left to decide. */
+		reap_children();
 
 		/* The desktop has taken the display. */
 		shown = access(KERN_INIT_DESKTOP_SHOWN, F_OK);
@@ -1098,8 +1124,7 @@ wait_for_desktop(
 			return;
 		}
 
-		/* Collects the services that ended, then answers a request or waits a little. */
-		reap_children();
+		/* Answers a request or waits a little. */
 		serve_one_request(DESKTOP_POLL_MS);
 	}
 }
@@ -1389,6 +1414,9 @@ spawn_service(
 		return -1;
 	}
 
+	/* A start settles an end that was still to be decided. */
+	service->end_undecided = 0;
+
 	/*
 	 * The program is named to itself by the path it was run from, not by
 	 * the name of the service.  A program that re-executes itself has
@@ -1484,16 +1512,17 @@ spawn_service(
 
 			close(notify_pipe[0]);
 
+			/* A service that broke is ended here; one given up for a system action is left to the shutdown. */
+			if (error_local1 != ECANCELED)
+				end_unready_service(service);
+
 			/* A system action came first: the process stays on record and is stopped with the others. */
-			if (error_local1 == ECANCELED) {
+			if (service->pid != 0) {
 				printf("init: %s still starting at the system action\n", service->name);
 				errno = ECANCELED;
 				return -1;
 			}
 
-			(void)kill(child, SIGTERM);
-			(void)waitpid(child, &status, 0);
-			service->pid = 0;
 			service->state = SERVICE_FAILED;
 			timeline_record("failed", service->name);
 			errno = error_local1;
@@ -1507,6 +1536,7 @@ spawn_service(
 	/* Handles the service condition. */
 	if (service->type != SERVICE_ONESHOT) {
 		service->state = SERVICE_RUNNING;
+		service->starts++;
 		printf("init: started %s pid %ld\n", service->name,
 		       (long)child);
 		timeline_record("running", service->name);
@@ -1516,7 +1546,7 @@ spawn_service(
 	}
 
 	/* Waits for the oneshot, serving the control socket meanwhile. */
-	waited = wait_for_oneshot(child, &status);
+	waited = wait_for_child(child, &status, 0);
 	if (waited > 0) {
 		/* A halt, power-off or reboot was asked for: the service is stopped with the others. */
 		printf("init: oneshot %s still running at the system action\n",
@@ -1561,19 +1591,24 @@ spawn_service(
 }
 
 /*
- * Waits for a oneshot service to end while serving the control socket.
- * Returns 0 when it ended (its status in *status), 1 when a halt, power-off or
- * reboot was asked for first, and -1 when the wait failed (errno).
+ * Waits for a service's process to end while serving the control socket, at
+ * most the given time; 0 gives no limit.  Returns 0 when it ended (its status
+ * in *status), 1 when a halt, power-off or reboot was asked for first, 2 when
+ * the time is up, and -1 when the wait failed (errno).
  */
 static int
-wait_for_oneshot(
+wait_for_child(
 	pid_t child,
-	int *status)
+	int *status,
+	unsigned milliseconds)
 {
 	struct pollfd listener;
+	uint64_t started;
+	uint64_t now;
 	pid_t reaped;
 
-	/* Looks at the service and the socket until one of them ends the wait. */
+	/* Looks at the service and the socket until one of them, or the time, ends the wait. */
+	started = monotonic_milliseconds();
 	for (;;) {
 		/* Collects the service when it has ended. */
 		reaped = waitpid(child, status, WNOHANG);
@@ -1587,6 +1622,13 @@ wait_for_oneshot(
 		/* A system action asked for meanwhile ends the wait: the action stops the service. */
 		if (action_requested != 0)
 			return 1;
+
+		/* Gives up once the time the caller allowed has passed. */
+		if (milliseconds != 0) {
+			now = monotonic_milliseconds();
+			if (now - started >= milliseconds)
+				return 2;
+		}
 
 		/* Answers the requests that came. */
 		serve_while_waiting();
@@ -1604,11 +1646,56 @@ wait_for_oneshot(
 }
 
 /*
+ * Ends a service that never was ready: SIGTERM, a grace period, then SIGKILL,
+ * serving the control socket and seeing a system action meanwhile.  Its
+ * process stays on record (service->pid) when such an action came first, for
+ * the shutdown to stop; one that does not exit even after SIGKILL is left
+ * behind so that the boot goes on.
+ *
+ * Only this child is collected here.  The wait that stops a service collects
+ * the others that end meanwhile as well, and leaves what becomes of them to
+ * be decided later; nothing here needs that.
+ */
+static void
+end_unready_service(
+	struct service *service)
+{
+	int status;
+	int waited;
+
+	/* Asks the service to stop; one that is already gone is collected all the same. */
+	(void)kill(service->pid, SIGTERM);
+	waited = wait_for_child(service->pid, &status, stop_grace_ms());
+
+	/* Ends one that is still there, and gives the kernel the same time to finish it. */
+	if (waited == 2) {
+		fprintf(stderr, "init: %s (pid %ld) did not stop; killing it\n",
+			service->name, (long)service->pid);
+		(void)kill(service->pid, SIGKILL);
+		waited = wait_for_child(service->pid, &status, stop_grace_ms());
+	}
+
+	/* A system action came first: the process stays on record for the shutdown to stop. */
+	if (waited == 1)
+		return;
+
+	/* A process stuck in the kernel is reported and left behind. */
+	if (waited == 2) {
+		fprintf(stderr, "init: %s (pid %ld) did not exit after SIGKILL; leaving it\n",
+			service->name, (long)service->pid);
+	}
+
+	/* The service has no process of its own any more. */
+	service->pid = 0;
+}
+
+/*
  * Serves the control socket while init waits for a service: a oneshot to end,
- * a readiness record, or the pause before a restart.  A system action
- * and the requests that only read are answered at once; one that starts or
- * stops services is held for init's loop (deferred_requests), or refused
- * when too many are held.
+ * a readiness record, the end of one that was never ready, or the pause
+ * before a restart.  A system action and the requests that only read are
+ * answered at once; one that starts or stops services is held for init's loop
+ * (deferred_requests), or refused when too many are held.  Once a system
+ * action was asked for, no more connections are taken.
  */
 static void
 serve_while_waiting(
@@ -1621,6 +1708,11 @@ serve_while_waiting(
 
 	/* Takes each connection waiting now. */
 	for (;;) {
+		/* The action goes ahead: a client that sends nothing is not waited for. */
+		if (action_requested != 0)
+			return;
+
+		/* Takes the next connection; without one the loop ends. */
 		client = accept4(control_listener, NULL, NULL, SOCK_CLOEXEC);
 		if (client < 0)
 			return;
@@ -1650,6 +1742,7 @@ serve_while_waiting(
 			if (deferred_count < DEFERRED_MAX) {
 				deferred_requests[deferred_count].client = client;
 				deferred_requests[deferred_count].request = request;
+				deferred_requests[deferred_count].starts = service_starts(request.service);
 				deferred_count++;
 			} else {
 				(void)zsv1_server_send_error_end_fd(client, EBUSY, "service-starting");
@@ -1667,6 +1760,7 @@ handle_deferred_requests(
 	void)
 {
 	struct deferred_request deferred;
+	int done;
 
 	/* Takes the oldest each time: carrying one out can hold new ones behind it. */
 	while (deferred_count > 0) {
@@ -1674,9 +1768,67 @@ handle_deferred_requests(
 		deferred_count--;
 		memmove(&deferred_requests[0], &deferred_requests[1],
 			deferred_count * sizeof(deferred_requests[0]));
-		dispatch_request(deferred.client, &deferred.request);
+
+		/* A start held while the service came up has what it asked for. */
+		done = start_already_done(&deferred);
+		if (done)
+			(void)zsv1_server_send_ok_end_fd(deferred.client, "started");
+		else
+			dispatch_request(deferred.client, &deferred.request);
 		close(deferred.client);
 	}
+}
+
+/* Tells how often the named service has come up; 0 when there is none by that name. */
+static unsigned
+service_starts(
+	const char *name)
+{
+	struct service *service;
+
+	/* A request can name a service that is not loaded. */
+	service = find_service(name);
+	if (service == NULL)
+		return 0;
+
+	/* Succeeded: the service's count. */
+	return service->starts;
+}
+
+/*
+ * Says whether a held START has been carried out already: the service came up
+ * after the request was held (the boot or a restart started it) and still
+ * runs.  Nothing counts once a halt, power-off or reboot was asked for.
+ */
+static int
+start_already_done(
+	const struct deferred_request *deferred)
+{
+	struct service *service;
+
+	/* Only a start can have been carried out by another one. */
+	if (deferred->request.command != ZSV1_COMMAND_START)
+		return 0;
+
+	/* After a system action every start is refused. */
+	if (action_requested != 0)
+		return 0;
+
+	/* An unknown name is answered by the dispatch. */
+	service = find_service(deferred->request.service);
+	if (service == NULL)
+		return 0;
+
+	/* One that does not run now is started as asked. */
+	if (service->state != SERVICE_RUNNING)
+		return 0;
+
+	/* One that has not come up since ran already when the request came: it is busy. */
+	if (service->starts == deferred->starts)
+		return 0;
+
+	/* Succeeded: the service is up, as the request asked. */
+	return 1;
 }
 
 /*
@@ -1870,7 +2022,8 @@ note_service_ended(
  * A process handed down to init has no record and is only collected.  A
  * service's process is written down as ended, as reap_children does, but it
  * is not started again here: the wait that found it is stopping something,
- * and the service's restart is not this wait's to decide.
+ * and a restart would make that wait sit out a pause and a readiness.  The
+ * service is marked, and reap_children decides once the stop is over.
  */
 static void
 collect_other_child(
@@ -1890,6 +2043,10 @@ collect_other_child(
 
 		success = WIFEXITED(status) && WEXITSTATUS(status) == 0;
 		note_service_ended(&services[index], success);
+
+		/* Leaves the restart, and the service stood in for, to reap_children. */
+		services[index].end_undecided = 1;
+		services[index].end_success = success;
 		return;
 	}
 }
@@ -1929,24 +2086,53 @@ reap_children(
 				fprintf(stderr, "init: %s changed state status=%d\n", service->name, status);
 #endif
 
-			/* Starts it again after a pause, unless a halt, power-off or reboot was asked for. */
-			if (action_requested == 0 &&
-			    service->enabled && service->failures < 5 &&
-			    (service->restart_always ||
-			     (service->restart_failure && !success))) {
-				service->failures++;
-				sleep(1);
-
-				/* A request that came in the pause is not held behind the restarts. */
-				serve_while_waiting();
-				(void)spawn_service(service);
-			} else {
-				/* Not started again: the service it stands in for starts now (replaces=). */
-				release_replaced(service);
-			}
-
+			/* Starts it again, or the service it stands in for. */
+			settle_ended_service(service, success);
 			break;
 		}
+	}
+
+	/* Decides the ends that the wait of a stop collected. */
+	for (index = 0; index < service_count; index++) {
+		service = &services[index];
+
+		/* Only an end that is still to be decided. */
+		if (!service->end_undecided)
+			continue;
+		service->end_undecided = 0;
+
+		/* A service that has a process again is left as it is. */
+		if (service->pid != 0)
+			continue;
+		settle_ended_service(service, service->end_success);
+	}
+}
+
+/*
+ * Decides what becomes of a service whose process has ended: it is started
+ * again after a pause when its restart says so, or else the service it stands
+ * in for is started (replaces=).  Nothing is started once a halt, power-off or
+ * reboot was asked for.
+ */
+static void
+settle_ended_service(
+	struct service *service,
+	int success)
+{
+	/* Starts it again after a pause, unless a halt, power-off or reboot was asked for. */
+	if (action_requested == 0 &&
+	    service->enabled && service->failures < 5 &&
+	    (service->restart_always ||
+	     (service->restart_failure && !success))) {
+		service->failures++;
+		sleep(1);
+
+		/* A request that came in the pause is not held behind the restarts. */
+		serve_while_waiting();
+		(void)spawn_service(service);
+	} else {
+		/* Not started again: the service it stands in for starts now (replaces=). */
+		release_replaced(service);
 	}
 }
 
@@ -2072,6 +2258,9 @@ stop_service(
 {
 	int exited;
 	int status;
+
+	/* A stop settles an end that was still to be decided: the service stays down. */
+	service->end_undecided = 0;
 
 	/* A service with no process is already stopped. */
 	if (service->pid <= 0) {

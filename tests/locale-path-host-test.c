@@ -166,8 +166,11 @@ main(int argc, char **argv)
 	join(path, sizeof(path), other, "rr");
 	write_record(path, "US-ASCII");
 
-	/* area/zz is a directory with no locale.zloc in it. */
-	join(path, sizeof(path), area, "zz");
+	/*
+	 * area/no-data is a directory with no locale.zloc in it.  The name has
+	 * a hyphen, so it is not one taken as a UTF-8 locale without a record.
+	 */
+	join(path, sizeof(path), area, "no-data");
 	make_directory(path);
 
 	/* LOCPATH naming the directory of a locale in the standard shape finds it. */
@@ -192,7 +195,7 @@ main(int argc, char **argv)
 	check(utf8 == 1, "area:other takes area/rr/locale.zloc (UTF-8) before the file other/rr");
 
 	/* A directory is not taken for the file: the search goes on to the standard place, where the locale is not. */
-	utf8 = load_utf8(area, "zz", &error);
+	utf8 = load_utf8(area, "no-data", &error);
 	check(utf8 == -1, "a directory without locale.zloc is not a locale");
 	check(error == ENOENT, "the failure comes from the standard place (ENOENT), not from a directory taken for a file (EINVAL)");
 

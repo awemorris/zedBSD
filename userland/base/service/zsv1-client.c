@@ -32,7 +32,7 @@ static int wait_ready(int descriptor, short events, const struct timespec *deadl
 static int remaining_milliseconds(const struct timespec *deadline);
 static int receive_response(int descriptor, struct zsv1_response *response, const struct timespec *deadline);
 static void restore_flags(int descriptor, int saved_flags, int *saved_errno);
-static int make_deadline(struct timespec *deadline);
+static int make_deadline(struct timespec *deadline, unsigned seconds);
 static int connect_until(int descriptor, const struct sockaddr_un *address, const struct timespec *deadline);
 
 /*
@@ -90,13 +90,34 @@ zsv1_client_exchange_fd(
 }
 
 /*
- * Implements the zsv1 client call operation.
+ * Asks the server at path one request and takes its whole answer, with one
+ * deadline of ZSV1_CLIENT_TIMEOUT_SECONDS for connecting, sending and
+ * receiving.
  */
 int
 zsv1_client_call(
 	const char *path,
 	const struct zsv1_request *request,
 	struct zsv1_response *response)
+{
+	int result;
+
+	/* The long deadline: a service may take as long as its readiness allows. */
+	result = zsv1_client_call_within(path, request, response, ZSV1_CLIENT_TIMEOUT_SECONDS);
+	return result;
+}
+
+/*
+ * Asks the server at path one request and takes its whole answer, with one
+ * deadline of the given seconds for connecting, sending and receiving, for
+ * a caller that must not wait long.  Returns 0, or -1 with errno.
+ */
+int
+zsv1_client_call_within(
+	const char *path,
+	const struct zsv1_request *request,
+	struct zsv1_response *response,
+	unsigned seconds)
 {
 	struct sockaddr_un address;
 	struct timespec deadline;
@@ -119,7 +140,7 @@ zsv1_client_call(
 	}
 
 	/* Handles a failed make deadline operation. */
-	if (make_deadline(&deadline) != 0)
+	if (make_deadline(&deadline, seconds) != 0)
 		return -1;
 	descriptor =
 	    socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
@@ -399,10 +420,11 @@ restore_flags(
 		*saved_errno = errno;
 }
 
-/* Supports the make deadline operation. */
+/* Sets the deadline the given seconds from now, on the monotonic clock. */
 static int
 make_deadline(
-	struct timespec *deadline)
+	struct timespec *deadline,
+	unsigned seconds)
 {
 	/* Handles a failed clock gettime operation. */
 	if (clock_gettime(CLOCK_MONOTONIC, deadline) != 0)
@@ -410,13 +432,13 @@ make_deadline(
 
 	/* Handles the uint64 t condition. */
 	if ((uint64_t)deadline->tv_sec >
-	    (uint64_t)INT64_MAX - ZSV1_CLIENT_TIMEOUT_SECONDS) {
+	    (uint64_t)INT64_MAX - seconds) {
 		errno = EOVERFLOW;
 
 		/* Reports operation failure. */
 		return -1;
 	}
-	deadline->tv_sec += ZSV1_CLIENT_TIMEOUT_SECONDS;
+	deadline->tv_sec += seconds;
 
 	/* Reports successful completion. */
 	return 0;

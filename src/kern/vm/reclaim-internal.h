@@ -83,8 +83,12 @@ struct vm_private_page;
 /* Counted as busy: tracked, and some I/O owner holds the page. */
 #define VM_STAT_BUSY			0x08U
 
+/* Counted as wired; only a resident backing carries this. */
+#define VM_STAT_WIRED			0x10U
+
 /*
- * Derives the statistics class of a backing from its flags.
+ * Derives the statistics class of a backing from its flags, whether it is
+ * file memory and how many of its mappings are wired.
  *
  * The result depends on nothing else, so the class kept in the backing
  * and the one a fresh derivation gives can always be compared.
@@ -92,7 +96,8 @@ struct vm_private_page;
 static __inline unsigned
 vm_reclaim_class_of(
 	unsigned flags,
-	unsigned stat_file)
+	unsigned stat_file,
+	unsigned wired_mappings)
 {
 	unsigned class;
 
@@ -114,6 +119,10 @@ vm_reclaim_class_of(
 		/* A file page is dirty once it has been written. */
 		if (stat_file != 0 && (flags & VM_PAGE_DIRTY) != 0)
 			class |= VM_STAT_DIRTY;
+
+		/* A page some mapping wires stays in memory. */
+		if (wired_mappings != 0)
+			class |= VM_STAT_WIRED;
 	}
 
 	/* Counts a tracked backing whose page is under I/O. */
@@ -146,9 +155,7 @@ vm_reclaim_class_move(
  * Applies the difference between two classes to the counters.
  *
  * The counters change atomically, so no lock other than the one that
- * orders the backing's own flag changes is needed.  The wired counter is
- * not touched: nothing wires a page yet, and the code that starts to must
- * count it here.
+ * orders the backing's own flag changes is needed.
  */
 static __inline void
 vm_reclaim_class_apply(
@@ -166,6 +173,8 @@ vm_reclaim_class_apply(
 	int is_clean;
 	int was_busy;
 	int is_busy;
+	int was_wired;
+	int is_wired;
 
 	/* Works out which counters the old class fed. */
 	was_anonymous = (old_class & VM_STAT_RESIDENT) != 0 && (old_class & VM_STAT_FILE) == 0;
@@ -173,6 +182,7 @@ vm_reclaim_class_apply(
 	was_dirty = (old_class & VM_STAT_RESIDENT) != 0 && (old_class & VM_STAT_DIRTY) != 0;
 	was_clean = (old_class & VM_STAT_RESIDENT) != 0 && (old_class & VM_STAT_DIRTY) == 0;
 	was_busy = (old_class & VM_STAT_BUSY) != 0;
+	was_wired = (old_class & VM_STAT_WIRED) != 0;
 
 	/* Works out which counters the new class feeds. */
 	is_anonymous = (new_class & VM_STAT_RESIDENT) != 0 && (new_class & VM_STAT_FILE) == 0;
@@ -180,6 +190,7 @@ vm_reclaim_class_apply(
 	is_dirty = (new_class & VM_STAT_RESIDENT) != 0 && (new_class & VM_STAT_DIRTY) != 0;
 	is_clean = (new_class & VM_STAT_RESIDENT) != 0 && (new_class & VM_STAT_DIRTY) == 0;
 	is_busy = (new_class & VM_STAT_BUSY) != 0;
+	is_wired = (new_class & VM_STAT_WIRED) != 0;
 
 	/* Moves each counter by the difference. */
 	vm_reclaim_class_move(&counters->anonymous_resident, was_anonymous, is_anonymous);
@@ -187,6 +198,7 @@ vm_reclaim_class_apply(
 	vm_reclaim_class_move(&counters->dirty, was_dirty, is_dirty);
 	vm_reclaim_class_move(&counters->clean, was_clean, is_clean);
 	vm_reclaim_class_move(&counters->busy, was_busy, is_busy);
+	vm_reclaim_class_move(&counters->wired, was_wired, is_wired);
 }
 
 /*
@@ -204,7 +216,8 @@ vm_reclaim_class_update(
 	unsigned new_class;
 
 	/* Derives the class the flags give now. */
-	new_class = vm_reclaim_class_of(backing->flags, backing->stat_file);
+	new_class = vm_reclaim_class_of(backing->flags, backing->stat_file,
+	    backing->wired_mappings);
 
 	/* Moves the counters by what changed, and remembers the new class. */
 	vm_reclaim_class_apply(counters, backing->stat_class, new_class);

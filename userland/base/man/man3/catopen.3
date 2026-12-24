@@ -60,8 +60,9 @@ for any other value of
 .I flag
 (including 0) it is the value of the environment variable
 .BR LANG .
-If it is not set or empty, it is
-.BR C .
+If it is not set or empty,
+.B %L
+and the parts of the name expand to nothing.
 .PP
 The file is read into memory completely and checked.
 It must be in the catalog format of zedBSD, which starts with the magic

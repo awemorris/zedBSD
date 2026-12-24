@@ -7,7 +7,8 @@
 
 /*
  * The reconstruction of one macroblock in the software H.264 decoder:
- * from its parsed syntax (ctx->syntax) to its samples in the current
+ * from its parsed syntax (ctx->syntax, and the levels in its work,
+ * ctx->job) to its samples in the current
  * frame (before deblocking) and its motion and modes in its struct
  * h264sw_mb entry.  It brings together the intra prediction
  * (h264sw-intra.h), the motion vectors (h264sw-mvpred.h,
@@ -63,8 +64,10 @@ struct media_threads;
 /*
  * Reconstructs the current macroblock (ctx->mb_addr, ctx->n, ctx->syntax).
  *
- * The work is built in ctx->own_job (ctx->job is NULL afterwards), also for
- * a picture with a ring, since the samples are written here and now.
+ * The macroblock must have been parsed (h264sw_macroblock_parse) with
+ * ctx->job set to &ctx->own_job, which holds its levels; else EINVAL.
+ * h264sw_recon_place chooses own_job for a picture without a ring.  The
+ * work is completed in ctx->own_job and ctx->job is NULL afterwards.
  *
  * The macroblock is at luma location ( 16 * n.x, 16 * n.y ) of
  * ctx->picture->frame.  By kind:
@@ -125,10 +128,10 @@ int h264sw_recon_mb(struct h264sw_slice_ctx *ctx);
  * Everything h264sw_recon_mb does but writing the samples: the motion
  * (and ctx->decoded_4x4), intra4x4_mode and nonzero of the entry, the
  * checks of the frame and of the references, and the concealment count
- * (at most 1 added to ctx->concealed for the macroblock).  job receives
- * the macroblock's work: its levels and the bits of the
- * blocks that have them, its I_PCM samples, its intra modes and the
- * neighbours an intra prediction may read (h264sw_intra_neighbours), and
+ * (at most 1 added to ctx->concealed for the macroblock).  job is the
+ * record the macroblock was parsed into: it already holds the levels,
+ * the bits of the blocks that have them and the I_PCM samples, and
+ * receives the intra modes and the neighbours an intra prediction may read (h264sw_intra_neighbours), and
  * for each 8x8 quadrant of an inter macroblock the frame of each list it
  * uses and the weight factors (h264sw_weights_of).  Returns 0, or the
  * error of h264sw_recon_mb (then job is not complete, and the samples
@@ -175,11 +178,12 @@ int h264sw_recon_place(struct h264sw_slice_ctx *ctx);
 /*
  * Puts the current macroblock through the stages of its picture.
  *
- * The macroblock is prepared (h264sw_recon_prepare) into the place
- * ctx->job (h264sw_recon_place, called here when the slice has none), the
- * next entry of the ring of ctx->picture, and ctx->job is NULL afterwards;
- * on an error nothing is added and the error is returned as
- * h264sw_recon_mb returns it.  Then the waiting
+ * The macroblock was parsed into the place ctx->job that
+ * h264sw_recon_place chose, the next entry of the ring of ctx->picture;
+ * with ctx->job NULL or &ctx->own_job this returns EINVAL.  The
+ * macroblock is prepared (h264sw_recon_prepare) there, and ctx->job is
+ * NULL afterwards; on an error nothing is added and the error is returned
+ * as h264sw_recon_mb returns it.  Then the waiting
  * work is reconstructed, each row whose macroblocks are all in place
  * counted, and the rows that can be deblocked are (when the picture's
  * filter is 1), in order.  The last row is left for

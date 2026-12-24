@@ -475,8 +475,7 @@ static int
 input_focus_node(
 	struct page *page,
 	struct dom_node *node,
-	int x,
-	int y)
+	const struct page_pointer *pointer)
 {
 	struct dom_document *document;
 	struct dom_document *shown;
@@ -509,7 +508,7 @@ input_focus_node(
 		if (node->type == DOM_ELEMENT) {
 			focusable = input_focusable(page, (struct dom_element *)node, &order);
 			if (focusable && input_made_summary_only(page, (struct dom_element *)node))
-				focusable = page_hit_made_summary(page, x, y) == node;
+				focusable = page_hit_made_summary(page, pointer->x, pointer->y) == node;
 			if (focusable)
 				break;
 
@@ -560,14 +559,14 @@ input_focus_node(
 		page->focus_visible = 1;
 		page->focus_generation++;
 		if (!delegated) {
-			error = page_place_caret(page, x, y);
+			error = page_place_caret(page, pointer->x, pointer->y);
 			if (error != 0)
 				return error;
 		}
 	}
 
-	/* The selection goes where the press landed, after the focus did (not on a control). */
-	error = page_editing_place(page, x, y, (const struct dom_element *)node);
+	/* The selection begins where the press landed, after the focus moved. */
+	error = page_selecting_press(page, pointer, (const struct dom_element *)node);
 	if (error != 0)
 		return error;
 
@@ -582,8 +581,7 @@ input_focus_node(
 int
 page_focus_at(
 	struct page *page,
-	int x,
-	int y)
+	const struct page_pointer *pointer)
 {
 	struct dom_node *node;
 	int offset_x;
@@ -591,8 +589,8 @@ page_focus_at(
 
 	/* The node under the point, in the document of the iframe it is in. */
 	page->focus_landed = 0;
-	node = page_hit_node(page, x, y, &offset_x, &offset_y);
-	return input_focus_node(page, node, x, y);
+	node = page_hit_node(page, pointer->x, pointer->y, &offset_x, &offset_y);
+	return input_focus_node(page, node, pointer);
 }
 
 /*
@@ -603,8 +601,7 @@ page_focus_at(
 int
 page_focus_pressed(
 	struct page *page,
-	int x,
-	int y)
+	const struct page_pointer *pointer)
 {
 	struct dom_node *node;
 
@@ -613,8 +610,8 @@ page_focus_pressed(
 	node = page->pointers[0].pressed;
 	page->pointers[0].pressed = NULL;
 	if (node == NULL || node->document == NULL || !dom_is_connected(node) || !input_shown_document(page, node->document, NULL))
-		return page_focus_at(page, x, y);
-	return input_focus_node(page, node, x, y);
+		return page_focus_at(page, pointer);
+	return input_focus_node(page, node, pointer);
 }
 
 /*

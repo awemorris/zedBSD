@@ -75,7 +75,6 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/jit/ir-verify.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir-walk.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir-mode.c \
-	$(LIBBROWSER_DIR)/vm/jit/baseline-element.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-number.c \
 	$(LIBBROWSER_DIR)/js/lexer.c \
 	$(LIBBROWSER_DIR)/js/parser.c \
@@ -123,6 +122,10 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/base/forkjoin.c \
 	$(LIBBROWSER_DIR)/base/media-type.c \
 	$(LIBBROWSER_DIR)/base/ranges.c \
+	$(LIBBROWSER_DIR)/pdf/pdf-client.c \
+	$(LIBBROWSER_DIR)/pdf/pdf-pages.c \
+	$(LIBBROWSER_DIR)/pdf/pdf-view.c \
+	userland/desktop/pdfhelper/protocol.c \
 	$(LIBBROWSER_DIR)/html/encoding.c \
 	$(LIBBROWSER_DIR)/html/input.c \
 	$(LIBBROWSER_DIR)/html/entities-table.c \
@@ -302,6 +305,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/scroll-motion.c \
 	$(LIBBROWSER_DIR)/page/form.c \
 	$(LIBBROWSER_DIR)/page/editing.c \
+	$(LIBBROWSER_DIR)/page/selecting.c \
 	$(LIBBROWSER_DIR)/page/clipboard.c \
 	$(LIBBROWSER_DIR)/page/watch.c \
 	$(LIBBROWSER_DIR)/page/word.c \
@@ -336,11 +340,14 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/text/font.c \
 	$(LIBBROWSER_DIR)/text/linebreak.c \
 	$(LIBBROWSER_DIR)/text/ligature.c \
+	$(LIBBROWSER_DIR)/text/emoji.c \
+	$(LIBBROWSER_DIR)/text/shape.c \
 	$(LIBBROWSER_DIR)/text/grapheme.c \
 	$(LIBBROWSER_DIR)/text/grapheme-table.c \
 	$(LIBBROWSER_DIR)/text/orientation.c \
 	$(LIBBROWSER_DIR)/text/orientation-table.c \
 	$(LIBBROWSER_DIR)/text/woff.c \
+	userland/desktop/picture/color-glyph.c \
 	$(LIBBROWSER_DIR)/layout/box.c \
 	$(LIBBROWSER_DIR)/layout/transition.c \
 	$(LIBBROWSER_DIR)/layout/ruby.c \

@@ -38,6 +38,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <truetype/truetype.h>
 
 #include "pace.h"
 #include "touch.h"
@@ -474,11 +475,15 @@ struct terminal_font {
 	/*
 	 * The fallback font, which draws the characters the face
 	 * has no glyph for (CJK): its file, kept in memory, and its face (NULL
-	 * without one).  It is drawn at the face's size.
+	 * without one).  It is drawn at the face's size.  fallback_chosen
+	 * is set when the user chose the file (not the one the fonts'
+	 * directory brings): it then draws its characters before the
+	 * scripts' fonts.
 	 */
 	void *fallback_data;
 	size_t fallback_size;
 	struct truetype_face *fallback_face;
+	int fallback_chosen;
 
 	/*
 	 * The colour emoji font, which draws in its own colours the characters
@@ -492,6 +497,18 @@ struct terminal_font {
 	void *emoji_data;
 	size_t emoji_size;
 	struct truetype_face *emoji_face;
+
+	/*
+	 * The fonts of other scripts and of signs (libtruetype's enum
+	 * truetype_script): the directory they are in (the caller's, set once
+	 * the font is open, NULL for none), the scripts tried (bit script - 1;
+	 * each is read the first time a character needs it), and for each its
+	 * file, kept in memory, and its face (NULL without one).
+	 */
+	const char *script_directory;
+	unsigned scripts_tried;
+	void *script_data[TRUETYPE_SCRIPTS];
+	struct truetype_face *script_faces[TRUETYPE_SCRIPTS];
 
 	/* The size glyphs are drawn at, in pixels. */
 	unsigned pixels_size;

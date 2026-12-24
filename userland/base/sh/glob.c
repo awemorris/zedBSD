@@ -828,6 +828,14 @@ sh_character_length(
 	mbstate_t state;
 	size_t step;
 
+	/*
+	 * Every character set of this library writes a character whose first
+	 * byte is ASCII as that byte alone, so it needs no decoding.  ${#x} and
+	 * substrings ask for every character of long values.
+	 */
+	if ((unsigned char)text[0] < 0x80U)
+		return 1;
+
 	/* Decodes one character from the start of the text. */
 	memset(&state, 0, sizeof(state));
 	step = mbrtowc(NULL, text, limit, &state);

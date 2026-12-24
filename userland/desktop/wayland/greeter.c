@@ -148,10 +148,24 @@
 /* The fewest characters of a security key's own PIN (CTAP 2.1). */
 #define GREETER_KEY_PIN_MIN	4U
 
-/* The power buttons' size, and their gap to the output's edge. */
+/* The power buttons' size (both the wide one where a word in the session's language needs it), and their gap to the output's edge. */
 #define GREETER_BUTTON_WIDTH	112
+#define GREETER_BUTTON_WIDE	132
 #define GREETER_BUTTON_HEIGHT	36
 #define GREETER_MARGIN		24
+
+/*
+ * An output lower than this (pixels) has no room for the card and the power
+ * buttons under it: its card leaves out these heights, the avatar (and with
+ * the users' rows the name too), its margin is smaller, and its buttons are
+ * the wide ones.  The time shows over a card whose top
+ * is at least as low as GREETER_LOW_CLOCK.
+ */
+#define GREETER_LOW_HEIGHT	432
+#define GREETER_LOW_LESS	100
+#define GREETER_LOW_LESS_ROWS	140
+#define GREETER_LOW_MARGIN	8
+#define GREETER_LOW_CLOCK	72
 
 /* The longest wait for the "Shutting down..." picture before the power request goes (ws099-p009). */
 #define GREETER_POWER_MS	1000U
@@ -264,7 +278,7 @@ struct greeter_lines {
  * lock screen the styles offered side by side in the link's line, with
  * their KL_BACKEND_STYLE_* and how many (none while only the password is);
  * the keypad's keys while the field takes a PIN (none otherwise), and the
- * message line's baseline.
+ * message line's baseline.  The avatar has no size where it is not shown.
  */
 struct greeter_layout {
 	int32_t card[4];
@@ -395,6 +409,7 @@ static void greeter_read_users(void);
 static void greeter_add_user(const char *name, const char *gecos);
 static void greeter_layout(struct kwl_server *server, struct greeter_layout *layout);
 static enum greeter_hit greeter_hit(struct kwl_server *server, const struct greeter_layout *layout, unsigned *user);
+static int32_t greeter_button_width(struct kwl_server *server);
 static int greeter_inside(const int32_t *rect, int32_t x, int32_t y);
 static void greeter_draw_card(struct kwl_server *server, struct kwl_list *command, const struct greeter_layout *layout);
 static void greeter_draw_field(struct kwl_server *server, struct kwl_list *command, const struct greeter_layout *layout);
@@ -1233,6 +1248,8 @@ greeter_layout(
 	int32_t link_margin;
 	int32_t keypad_height;
 	int32_t message_height;
+	int32_t less;
+	int32_t button_width;
 	int32_t x;
 	int32_t y;
 	unsigned index;
@@ -1247,6 +1264,12 @@ greeter_layout(
 	if (greeter_user_count > 1U)
 		rows = greeter_user_count;
 	base_height = 28 + GREETER_AVATAR + 48 + (int32_t)rows * GREETER_ROW + 12 + GREETER_FIELD + 40 + GREETER_LINK + GREETER_LINK_MARGIN;
+
+	/* A low output's card leaves out a part above the field. */
+	less = 0;
+	if (height < GREETER_LOW_HEIGHT)
+		less = rows == 0U ? GREETER_LOW_LESS : GREETER_LOW_LESS_ROWS;
+	base_height -= less;
 
 	/* The styles side by side (when sessiond offers more than the password) take a taller line, and the card grows downwards for them (BUG-283). */
 	link_height = GREETER_LINK;
@@ -1283,6 +1306,15 @@ greeter_layout(
 		layout->card[1] = height - GREETER_MARGIN - card_height;
 	if (layout->card[1] < GREETER_MARGIN)
 		layout->card[1] = GREETER_MARGIN;
+
+	/* A low output's card stands on the power buttons, or at the top when it leaves no room for the time. */
+	if (less != 0) {
+		layout->card[1] = height - 2 * GREETER_LOW_MARGIN - GREETER_BUTTON_HEIGHT - card_height;
+		if (layout->card[1] < GREETER_LOW_CLOCK)
+			layout->card[1] = GREETER_LOW_MARGIN;
+	}
+
+	/* The card's inside, from its top. */
 	x = layout->card[0];
 	y = layout->card[1] + 28;
 
@@ -1291,7 +1323,11 @@ greeter_layout(
 	layout->avatar[1] = y;
 	layout->avatar[2] = GREETER_AVATAR;
 	layout->avatar[3] = GREETER_AVATAR;
-	y += GREETER_AVATAR + 48;
+	y += GREETER_AVATAR + 48 - less;
+
+	/* A low output has none. */
+	if (less != 0)
+		layout->avatar[2] = 0;
 
 	/* One row a user when there is more than one. */
 	for (index = 0U; index < GREETER_USERS; index++) {
@@ -1335,14 +1371,46 @@ greeter_layout(
 	greeter_layout_styles(server, layout);
 
 	/* Restart and Shut Down at the bottom right. */
-	layout->poweroff[0] = width - GREETER_MARGIN - GREETER_BUTTON_WIDTH;
+	button_width = greeter_button_width(server);
+	layout->poweroff[0] = width - GREETER_MARGIN - button_width;
 	layout->poweroff[1] = height - GREETER_MARGIN - GREETER_BUTTON_HEIGHT;
-	layout->poweroff[2] = GREETER_BUTTON_WIDTH;
+	layout->poweroff[2] = button_width;
 	layout->poweroff[3] = GREETER_BUTTON_HEIGHT;
-	layout->restart[0] = layout->poweroff[0] - 12 - GREETER_BUTTON_WIDTH;
+	layout->restart[0] = layout->poweroff[0] - 12 - button_width;
 	layout->restart[1] = layout->poweroff[1];
-	layout->restart[2] = GREETER_BUTTON_WIDTH;
+	layout->restart[2] = button_width;
 	layout->restart[3] = GREETER_BUTTON_HEIGHT;
+
+	/* Nearer the corner on a low output. */
+	if (less != 0) {
+		layout->poweroff[0] = width - GREETER_LOW_MARGIN - button_width;
+		layout->poweroff[1] = height - GREETER_LOW_MARGIN - GREETER_BUTTON_HEIGHT;
+		layout->restart[0] = layout->poweroff[0] - 12 - button_width;
+		layout->restart[1] = layout->poweroff[1];
+	}
+}
+
+/* Gives the width of the two power buttons: the usual one, or the wide one on a low output and where either's word does not fit. */
+static int32_t
+greeter_button_width(
+	struct kwl_server *server)
+{
+	int32_t word;
+
+	/* A low output's. */
+	if ((int32_t)server->height < GREETER_LOW_HEIGHT)
+		return GREETER_BUTTON_WIDE;
+
+	/* A word wider than the usual button's inside. */
+	word = glass_text_width(server, SIZE_TITLE, kl_tr("Restart"));
+	if (word > GREETER_BUTTON_WIDTH - 8)
+		return GREETER_BUTTON_WIDE;
+	word = glass_text_width(server, SIZE_TITLE, kl_tr("Shut Down"));
+	if (word > GREETER_BUTTON_WIDTH - 8)
+		return GREETER_BUTTON_WIDE;
+
+	/* Both fit. */
+	return GREETER_BUTTON_WIDTH;
 }
 
 /* Says what the pointer is on, and which user's row when it is one. */
@@ -1457,6 +1525,7 @@ greeter_draw_card(
 	int32_t middle;
 	int32_t baseline;
 	unsigned index;
+	unsigned kept;
 	int inside;
 	int field;
 
@@ -1489,17 +1558,24 @@ greeter_draw_card(
 
 	/* The selected user's avatar: a circle with the first letter of the name. */
 	user = &greeter_users[greeter_selected];
-	glass_draw_solid(server, command, (float)layout->avatar[0], (float)layout->avatar[1], (float)GREETER_AVATAR, (float)GREETER_AVATAR, (float)GREETER_AVATAR / 2.0f, avatar);
+	if (layout->avatar[2] != 0)
+		glass_draw_solid(server, command, (float)layout->avatar[0], (float)layout->avatar[1], (float)GREETER_AVATAR, (float)GREETER_AVATAR, (float)GREETER_AVATAR / 2.0f, avatar);
 	letter[0] = user->shown[0];
 	if (letter[0] >= 'a' && letter[0] <= 'z')
 		letter[0] = (char)(letter[0] - 'a' + 'A');
 	letter[1] = '\0';
 	middle = layout->avatar[0] + GREETER_AVATAR / 2;
-	greeter_draw_centered(server, command, SIZE_ICON, middle, layout->avatar[1] + GREETER_AVATAR / 2 + 13, letter, GREETER_AVATAR, white);
+	if (layout->avatar[2] != 0) {
+		/* White on the blue in the dark appearance too, which turns a white over. */
+		kept = kwl_accent_as_is(server);
+		greeter_draw_centered(server, command, SIZE_ICON, middle, layout->avatar[1] + GREETER_AVATAR / 2 + 13, letter, GREETER_AVATAR, white);
+		kwl_accent_done(server, kept);
+	}
 
-	/* The name under it. */
-	baseline = layout->avatar[1] + GREETER_AVATAR + 32;
-	greeter_draw_centered(server, command, SIZE_SEARCH, middle, baseline, user->shown, GREETER_CARD_WIDTH - 32, ink);
+	/* The name under it, above the rows (which alone name the users where there is no avatar). */
+	baseline = layout->rows[0][1] - 16;
+	if (layout->avatar[2] != 0 || greeter_user_count <= 1U)
+		greeter_draw_centered(server, command, SIZE_SEARCH, middle, baseline, user->shown, GREETER_CARD_WIDTH - 32, ink);
 
 	/* The users' rows, the selected one lit, when there is more than one. */
 	for (index = 0U; greeter_user_count > 1U && index < greeter_user_count; index++) {
@@ -1662,6 +1738,7 @@ greeter_draw_button(
 	static const float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 	static const float slate[4] = { 0.17f, 0.23f, 0.31f, 1.0f };
 	struct glass_shape shape;
+	unsigned kept;
 	int inside;
 
 	/* Whether the pointer is on it. */
@@ -1675,8 +1752,10 @@ greeter_draw_button(
 			glass_draw_solid(server, command, (float)rect[0], (float)rect[1], (float)rect[2], (float)rect[3], 10.0f, blue);
 		}
 
-		/* Its label, white. */
+		/* Its label, white in the dark appearance too, which turns a white over. */
+		kept = kwl_accent_as_is(server);
 		greeter_draw_centered(server, command, SIZE_SEARCH, rect[0] + rect[2] / 2, rect[1] + rect[3] / 2 + 8, label, rect[2], white);
+		kwl_accent_done(server, kept);
 		return;
 	}
 
@@ -1712,6 +1791,8 @@ greeter_draw_brand(
 	/* The mark's square, level with the power buttons' foot. */
 	x = GREETER_MARGIN;
 	y = (int32_t)server->height - GREETER_MARGIN - GREETER_BRAND_MARK;
+	if ((int32_t)server->height < GREETER_LOW_HEIGHT)
+		y = (int32_t)server->height - GREETER_LOW_MARGIN - GREETER_BRAND_MARK;
 	glass_draw_mark(server, command, x, y, GREETER_BRAND_MARK, GLASS_MARK_SPLASH, 1.0f);
 
 	/* The name beside it, on the mark's lower part, in the boot screen's slate. */

@@ -332,6 +332,9 @@ tool_run(
 	if (dump_code == 0 && status == 0)
 		status = vm_run_jobs(realm, tool_report_job, NULL, NULL);
 
+	/* The C code that pinned slots has returned. */
+	vm_pin_round_end(heap);
+
 	/* The source is no longer needed; why the script did not run to its end is said. */
 	wb_units_release(&units);
 	exit_status = tool_report(realm, path, status, &error);

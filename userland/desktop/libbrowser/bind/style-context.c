@@ -51,6 +51,8 @@ struct bind_style_context {
 	/* The engine's size at the first change after it was made (one set of its styles; 0: not yet), and how far it has grown since. */
 	uint64_t arena_first;
 	uint64_t growth;
+	/* The next of the window's retired ones (style_retired). */
+	struct bind_style_context *next;
 };
 
 /* The growth of all the kept engines of the process's frames (the sum of their contexts' growth). */
@@ -88,6 +90,7 @@ static int style_context_create(struct bind_window *window, uint32_t sheets, str
 static void style_context_tell(struct bind_window *window, struct bind_style_context *context);
 static void style_context_told(const struct bind_style_context *old, const char *why, int64_t from_us);
 static void style_context_destroy(struct bind_style_context *context);
+static void style_context_retired_release(struct bind_window *window);
 static int style_context_control_validity(void *argument, struct dom_element *element);
 static int style_context_compute_for(struct bind_window *window, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style);
 static int style_context_compute_once(struct bind_window *window, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style, int *contained);
@@ -207,7 +210,14 @@ bind_style_context_engine(
 		old = window->style_context;
 		window->style_context = context;
 		style_context_told(old, why, started);
-		style_context_destroy(old);
+		if (old != NULL) {
+			old->next = window->style_retired;
+			window->style_retired = old;
+		}
+
+		/* It goes now, unless a caller still reads the styles it computed from it. */
+		if (window->style_holds == 0U)
+			style_context_retired_release(window);
 
 		/* A kept engine is told what each change reaches and what leaves the tree; the marks made before it are of no use to it. */
 		if (window->host.keep_styles) {
@@ -235,6 +245,38 @@ bind_style_context_engine(
 
 	/* Succeeded: the caller can query the child's current cascade. */
 	return 0;
+}
+
+/*
+ * Tells the engine a child window has now (NULL: none), as it stands: nothing
+ * is made, brought up to the Document or asked of the parent.
+ */
+struct css_engine *
+bind_style_context_current(
+	const struct bind_window *window)
+{
+	/* A window retired, or whose Document was not styled yet, has none. */
+	if (window == NULL || window->detached || window->style_context == NULL)
+		return NULL;
+	return window->style_context->engine;
+}
+
+/* Keeps the values a caller's computed styles point at until its bind_style_context_let_go: a cascade made again meanwhile is retired, not destroyed. */
+void
+bind_style_context_hold(
+	struct bind_window *window)
+{
+	window->style_holds++;
+}
+
+/* Ends a bind_style_context_hold: with the last one the retired cascades go. */
+void
+bind_style_context_let_go(
+	struct bind_window *window)
+{
+	window->style_holds--;
+	if (window->style_holds == 0U)
+		style_context_retired_release(window);
 }
 
 /*
@@ -416,8 +458,9 @@ style_context_follow(
 		return 0;
 	}
 
-	/* The values no kept style holds go, then the styles the changes reach. */
-	(void)css_engine_sweep_values(context->engine);
+	/* The values no kept style holds go (not while a caller holds a style, which need not be a kept one), then the styles the changes reach. */
+	if (window->style_holds == 0U)
+		(void)css_engine_sweep_values(context->engine);
 	css_engine_take_changes(context->engine, document);
 	context->generation = document->generation;
 
@@ -1007,6 +1050,7 @@ bind_style_context_release(
 	/* No permanent VM roots are registered by the C context. */
 	style_context_destroy(window->style_context);
 	window->style_context = NULL;
+	style_context_retired_release(window);
 	css_engine_destroy(window->query_css);
 	window->query_css = NULL;
 
@@ -1038,6 +1082,20 @@ style_context_control_validity(
 	if (context->sheets_generation != sheets)
 		return -1;
 	return css_engine_control_validity(context->engine, element);
+}
+
+/* Destroys the caches the window retired while their styles were held. */
+static void
+style_context_retired_release(
+	struct bind_window *window)
+{
+	struct bind_style_context *context;
+
+	while (window->style_retired != NULL) {
+		context = window->style_retired;
+		window->style_retired = context->next;
+		style_context_destroy(context);
+	}
 }
 
 /* Releases engine caches before the parsed sheets whose storage they borrow. */

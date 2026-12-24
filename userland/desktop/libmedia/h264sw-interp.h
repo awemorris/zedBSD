@@ -15,13 +15,17 @@
  *
  * The functions are pure (they read a reference frame's plane and write
  * a block); the prediction of a partition calls them once per list and
- * then weights the results (h264sw-weight.h).
+ * then weights the results (h264sw-weight.h).  The filtering of a block
+ * whose samples are at hand can come from a table of sample operations
+ * (h264sw-dsp.h).
  */
 
 #ifndef LIBMEDIA_H264SW_INTERP_H
 #define LIBMEDIA_H264SW_INTERP_H
 
 #include "h264sw.h"
+
+struct h264sw_dsp;
 
 /*
  * Predicts a block of luma samples from a reference plane (8.4.2.2.1).
@@ -57,5 +61,18 @@ void h264sw_interp_luma(const uint8_t *plane, size_t stride, unsigned plane_widt
  * 8 - yFracC ) * A + ... + 32 ) >> 6.  width and height are 2, 4 or 8.
  */
 void h264sw_interp_chroma(const uint8_t *plane, size_t stride, unsigned plane_width, unsigned plane_height, int x, int y, unsigned frac_x, unsigned frac_y, unsigned width, unsigned height, uint8_t *out, size_t out_stride);
+
+/*
+ * As h264sw_interp_luma and h264sw_interp_chroma, with the table of sample
+ * operations dsp (the two above use the C table).  The clamping of the
+ * positions outside the plane is the same for every table.  A NULL dsp
+ * writes nothing.
+ */
+void h264sw_interp_luma_with(const struct h264sw_dsp *dsp, const uint8_t *plane, size_t stride, unsigned plane_width, unsigned plane_height, int x, int y, unsigned frac_x, unsigned frac_y, unsigned width, unsigned height, uint8_t *out, size_t out_stride);
+void h264sw_interp_chroma_with(const struct h264sw_dsp *dsp, const uint8_t *plane, size_t stride, unsigned plane_width, unsigned plane_height, int x, int y, unsigned frac_x, unsigned frac_y, unsigned width, unsigned height, uint8_t *out, size_t out_stride);
+
+/* The C entries luma_inside and chroma_inside of the table (h264sw-dsp.h). */
+void h264sw_interp_luma_inside_c(const uint8_t *src, size_t src_stride, unsigned position, unsigned width, unsigned height, uint8_t *out, size_t out_stride);
+void h264sw_interp_chroma_inside_c(const uint8_t *src, size_t src_stride, const int *weight, unsigned width, unsigned height, uint8_t *out, size_t out_stride);
 
 #endif

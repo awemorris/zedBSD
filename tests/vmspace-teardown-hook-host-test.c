@@ -95,6 +95,19 @@ spin_unlock_irqrestore(struct spinlock *lock, unsigned long irq)
 	locks_held_count--;
 }
 
+/* The space's lock, which the limit of locked memory is set under; no case sets it. */
+void
+rwlock_wlock(struct rwlock *lock)
+{
+	(void)lock;
+}
+
+void
+rwlock_wunlock(struct rwlock *lock)
+{
+	(void)lock;
+}
+
 /* The metadata lock: entered and left in pairs, and not held at the end. */
 static unsigned metadata_depth;
 
@@ -149,6 +162,7 @@ kern_free(void *pointer)
 void vmspace_region_index_remove(struct vmspace *vm, struct vm_region *region)
 { (void)vm; (void)region; }
 void vmspace_detach_page(struct vm_page *page) { (void)page; }
+void vmspace_lock_destroy(struct vmspace *vm) { (void)vm; }
 void vmspace_release_detached_region_pages(struct vm_region *region)
 { (void)region; }
 void vmspace_region_page_index_free(struct vm_region *region) { (void)region; }

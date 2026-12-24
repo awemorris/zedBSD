@@ -1603,9 +1603,11 @@ computed_value_of(
 	if (element->node.document->view != NULL)
 		window = element->node.document->view;
 
-	/* The value's text. */
+	/* The value's text (the style it is written from stays while the layout is asked). */
 	wb_units_init(&units);
+	bind_style_context_hold(window);
 	status = computed_write(window, element, property, &units);
+	bind_style_context_let_go(window);
 	if (status != 0) {
 		wb_units_release(&units);
 		return status;

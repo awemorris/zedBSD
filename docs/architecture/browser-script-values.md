@@ -1,0 +1,257 @@
+# Script values in the browser's C code
+
+Status: design
+
+This document is for anyone who writes or changes C in the browser engine
+([libbrowser](../../userland/desktop/libbrowser/)) that touches a JavaScript
+value: a built-in function, a DOM interface, an event, a timer. It says how
+such code holds values so that the garbage collector can find them. The
+functions are declared in [vm/gc.h](../../userland/desktop/libbrowser/vm/gc.h)
+and [vm/core.h](../../userland/desktop/libbrowser/vm/core.h).
+
+## What moves and what does not
+
+The collector may **move** a cell, and it does not look at C variables. A C
+variable that refers to a movable cell is therefore either known to the
+collector, or out of date after the next collection.
+
+| Moves | Does not move |
+| --- | --- |
+| objects, arrays, functions, promises, proxies | DOM nodes and other bodies behind an object |
+| bigints, environments, accessors | realms, code, shapes |
+| strings made while a script runs | property keys (`vm_key`), symbols, the strings `vm_string_fix` returned |
+
+**Any call that allocates in the heap, reads or writes a property, converts a
+value or calls a function may collect.** When unsure, assume that it does.
+After such a call:
+
+- a `vm_value` in a registered slot is right: the collector updated it;
+- any other `vm_value` of a movable cell is wrong, and so is every pointer
+  taken from one (`struct vm_object *`, an element's address, the characters
+  of a string). Take the pointer again: `vm_object_of(value)`.
+
+A `struct vm_string *` alone does not say that the string stays: some
+functions still give out strings that move. Only an atom, or what
+`vm_string_fix` (or one of the `vm_string_fixed_` functions) returned, may be
+kept as a pointer, by a structure that keeps the cell alive as well.
+
+A variable that never holds a cell (a number, a boolean, `undefined`), or only
+one that does not move and is kept alive otherwise (an atom), needs no
+registration, and its address may be given where a slot is asked for.
+
+## Registering
+
+Register a variable at the head of the function, before it is used.
+
+```c
+static int
+pair_make(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	vm_value first;
+	vm_value pair;
+	vm_key key;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The receiver is read after calls that may collect. */
+	vm_pin_argument(realm->heap, &this_value);
+	vm_pin_local(realm->heap, &first);
+	vm_pin_local(realm->heap, &pair);
+
+	/* The receiver's first, whatever its getter does. */
+	key = vm_key_from_ascii(realm->heap, "first");
+	if (key == VM_VALUE_EMPTY)
+		return ENOMEM;
+	status = vm_property_get(realm, &this_value, key, &first);
+	if (status != 0)
+		return status;
+
+	/* A new object that holds it. */
+	status = vm_object_new(realm->heap, realm->object_prototype, &pair);
+	if (status != 0)
+		return status;
+	status = vm_property_put(realm, &pair, key, &first);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the object is the result. */
+	*result = pair;
+	return 0;
+}
+```
+
+- `vm_pin_local` writes `undefined` into the variable, so it comes before the
+  first assignment. `vm_pin_argument` keeps the value that is there.
+- `args` needs no registration: the caller holds it.
+- A parameter that is a `struct vm_object *` cannot be registered itself. Copy
+  it into a `vm_value` at the head of the function and use only the copy:
+  `kept = vm_value_cell(object); vm_pin_argument(heap, &kept);`.
+- What a function gives through a `struct vm_object **` is good only until the
+  next call that may collect. Put it into a registered variable at once.
+- A **native** function (the five parameters above) that the engine calls may
+  return without taking its registrations off. **Every other function** takes
+  them off on all its ways out:
+
+```c
+	vm_value made;
+	size_t mark;
+	int status;
+
+	mark = vm_pin_enter(heap);
+	vm_pin_local(heap, &made);
+	status = vm_array_new(heap, prototype, &made);
+	if (status != 0)
+		goto cleanup;
+	...
+	/* The result is written while made is still registered. */
+	*result = made;
+cleanup:
+	vm_pin_leave(heap, mark);
+	return status;
+```
+
+- C code does not call a native by its name, which would leave its
+  registrations behind. Share a helper with it.
+- A node or another shared body that a called script could drop is kept with
+  `vm_keep(&slot, node)` in a registered slot. The pointer is to the start of
+  the cell, never into it.
+
+### Bodies that an object owns
+
+A body that an object owns is freed with its object, and a pointer to the body
+does not keep the object. **Register the object for as long as the body, or
+anything taken out of it, is used.** Here `owner` is a parameter of a function
+that is no native:
+
+```c
+	/* The buffer and its bytes are freed with this object (made is registered as well). */
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &owner);
+	vm_pin_local(heap, &made);
+	bytes = typed_buffer_of(owner)->data;
+	status = vm_object_new(heap, prototype, &made);
+	if (status == 0)
+		bytes[0] = 0;
+	...
+	vm_pin_leave(heap, mark);
+```
+
+Without the registration of `owner` this may write to freed memory. Nothing
+reads `owner` after `bytes` is taken, so the compiler need not keep it, and a
+collection inside `vm_object_new` may then free the object with its bytes. The
+same holds for an object's own `elements` and `slots`. When the call between
+runs a script, take the pointer again as well: the script may have replaced
+what it points to. (The receiver and the `args` of a native are held by its
+caller; every other value is yours to register.)
+
+## Slots for input and results
+
+The core functions take the values they read as `const vm_value *` and write
+their result through a `vm_value *`. Such an address is one of:
+
+- a registered variable, or an element of a registered local array;
+- a variable that holds nothing the collector moves, as above (a number, an
+  atom that is kept alive otherwise);
+- a field of a local structure, when the field is registered;
+- a slot the function was itself given, passed on as it is: `result`, or
+  `args + n` when `n < count` (there is no slot past the last argument; pass
+  `&vm_undefined_slot` instead);
+- `&vm_undefined_slot` or `&vm_null_slot`.
+
+It is never the address of a field in a cell, in an object's body or in any
+other memory from malloc: the script that runs may change the field or free
+its owner. Copy the field into a registered variable first.
+
+```c
+	callback = timer->callback;			/* registered */
+	status = vm_function_call(realm, &callback, &vm_undefined_slot, NULL, 0, &ignored);
+```
+
+A result nobody reads is still written, so `ignored` is registered too. The
+result may share a variable with an input, but not with an element of `args`.
+
+### Keys
+
+A `vm_key` is an atom, a symbol, or an array index as a number. The functions
+compare it by its address, so another string names no property:
+`vm_key_from_string` makes the key of a string, and `vm_to_key` that of any
+value. A key never moves.
+
+### Characters
+
+The bytes or units given to a function that makes a string are read after its
+allocation, which may collect. They are not the characters of a string that may
+move, and not memory an object owns (the bytes of an `ArrayBuffer`) unless that
+object is registered.
+
+## Arrays from malloc
+
+Register where the array's address and its count are kept. Each collection
+reads both.
+
+```c
+	values = NULL;
+	filled = 0;
+	vm_pin_vector(heap, &pin, &values, &filled);	/* struct vm_pin_vector pin; size_t filled; */
+	...
+	values[filled] = item;				/* the value first, */
+	filled++;					/* then the count */
+	...
+	filled = 0;					/* nothing to read */
+	free(values);
+```
+
+An element of the array is not a result slot, even when it is registered: let
+the function write to a registered variable, then copy the value into the
+array and raise the count.
+
+**Set the count to 0 before the memory is freed.** A count left behind makes
+the next collection read freed memory. A `struct wb_vector` of values uses
+`vm_pin_wb_vector`, and `wb_vector_release` empties it.
+
+## Slots that outlive a call
+
+A `vm_value` in a file's variable or a long-lived structure uses
+`vm_pin_global` and `vm_unpin_global`. A structure with several slots gives
+the collector a function that visits them (`vm_root_add`, `vm_root_remove`).
+Take either off before the memory is freed.
+
+## Writing a field
+
+A store into a field of a cell or of a body that already exists tells the
+collector:
+
+```c
+	vm_write(heap, state, &state->next, value);
+```
+
+A cell that was just made may be filled by plain assignment until the next
+call that may collect. After copying many values, call `vm_write_range` once.
+
+## Never
+
+| Do not | Because |
+| --- | --- |
+| register a variable declared inside an inner block or a loop body | the variable ends before the registration; declare it at the head of the function |
+| register the same variable again on each pass of a loop | the registrations pile up; register once, before the loop |
+| register an array or a structure that has not been filled | the collector reads whatever is there; set every element first |
+| leave the function by `return` or `longjmp` between enter and leave | the registrations stay and name dead variables |
+| write `object->field = make(realm)` or `f(realm, value, make(realm))` | the address or the value may be taken before the call; use two statements |
+| compare two objects by address, or use an address as a hash | use `vm_same_object` |
+| keep the characters of a string over a call | keep the value registered and take `vm_text_of` again, or keep `vm_string_fix`'s string |
+
+## Files with the older functions
+
+A file that defines `VM_SLOT_API` before its first `#include` is written as
+this document says, and the older functions (`vm_get`, `vm_call`,
+`vm_object_create`, `vm_heap_add_root`, `vm_string_tenure` and the like) are
+not declared to it. A file without the definition still uses them. Follow the
+file you are in, do not mix the two within one, and define `VM_SLOT_API` in
+every new file.
