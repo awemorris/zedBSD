@@ -401,6 +401,10 @@ Then:
    firmware's preparation steps (on ACPI machines, without `_PTS`). If
    even that fails, it halts.
 
+Outside an emergency, root can signal `init` directly: `SIGUSR1` turns the
+power off, `SIGINT` restarts and `SIGTERM` halts, each through the ordinary
+shutdown with its ordinary grace periods. This path starts no program.
+
 On machines whose firmware protects itself (the Latitude 5330 has no
 critical zone; the processor's own thermal throttling and the firmware
 act), the emergency stop does not act. On the Raspberry Pi 5 it acts at
