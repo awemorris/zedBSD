@@ -128,7 +128,7 @@ static int document_named_has(struct vm_object *object, vm_value key);
 
 /* No raw realm or Window lifetime participates in collection reachability. */
 static const struct vm_cell_type collection_type = { "html-collection", collection_trace, NULL, VM_CELL_FIXED };
-static const struct vm_cell_type collection_nodes_type = { "static-node-list", collection_nodes_trace, NULL, VM_CELL_SIZED | VM_CELL_FIXED};
+static const struct vm_cell_type collection_nodes_type = { "static-node-list", collection_nodes_trace, NULL, VM_CELL_SIZED | VM_CELL_FIXED };
 
 /* Legacy data properties remain virtual and collection objects remain extensible. */
 static const struct vm_native_operations collection_native = {

@@ -2359,8 +2359,9 @@ vm_object_order_keys(
 		kept++;
 	}
 
-	/* The values, read once nothing more is made (a collection may have moved them). */
+	/* The values, read once nothing more is made and the slots are about to be more (a collection may have moved them). */
 	if (error == 0) {
+		VM_HEAP_GROW_POINT(heap, kept + 1U > object->slot_capacity, object->slot_capacity);
 		slots = calloc(kept + 1U, sizeof(*slots));
 		if (slots == NULL)
 			error = ENOMEM;

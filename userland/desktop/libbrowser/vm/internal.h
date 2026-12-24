@@ -299,6 +299,17 @@ struct vm_lazy_layout {
 	vm_value values[];
 };
 
+#if VM_GC_TEST_STACK
+/* How many threads may have a heap's tasks at once, each while the one before it waits. */
+#define VM_TEST_STACKS		16U
+
+/* The stack of a thread that runs the heap's tasks: where it ends, and the thread, by the address of a variable each has of its own. */
+struct vm_test_stack {
+	const void *base;
+	const void *thread;
+};
+#endif
+
 struct vm_heap {
 	/* The ranges of the write barrier (vm.h); first, so that the barrier's inline code reads them without the structure. */
 	struct vm_heap_head head;
@@ -635,12 +646,13 @@ struct vm_heap {
 	/*
 	 * Only in the programs of the test of moving: how many callers are
 	 * making a cell that is never to move whatever its type says
-	 * (vm_heap_alloc_old), and the thread that runs the heap's tasks, by the
-	 * address of a variable each thread has of its own (NULL before
-	 * vm_heap_set_stack_base).
+	 * (vm_heap_alloc_old), and whose stacks the heap was told to scan
+	 * (vm_heap_set_stack_base): the one its tasks run on is the last, and
+	 * those whose bases are to be put back are before it.
 	 */
 	unsigned test_making_fixed;
-	const void *test_thread;
+	unsigned test_stack_count;
+	struct vm_test_stack test_stacks[VM_TEST_STACKS];
 #endif
 };
 

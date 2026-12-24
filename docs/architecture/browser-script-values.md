@@ -267,12 +267,15 @@ its cells move, and C code holds them in registered slots only.
 ## The test build
 
 An engine built with `-DVM_GC_TEST_STACK=1` in every file finds what was not
-registered. It is the same engine until its environment has `VM_GC_MOVE=1`;
-then a collection moves every cell that may move, and
+registered. It collects as the ordinary engine does until its environment has
+`VM_GC_MOVE=1`; then a collection moves every cell that may move, and
 
 - `VM_GC_MOVE_STACK=5` makes the C stack keep nothing but the cells that never
   move, so that a local variable nobody registered refers to a dead cell,
-  whose bytes are overwritten (`VM_GC_MOVE_DEAD=1`);
+  whose bytes are overwritten (`VM_GC_MOVE_DEAD=1`). A forgotten `vm_keep` is
+  not found so, as the stack keeps what it should have kept;
+  `VM_GC_MOVE_STACK=7` makes the stack keep nothing at all, and stops code
+  that is right as long as the stack is scanned;
 - the heap collects only where a value has to be registered: where a cell that
   may move is made, and where an object or a table grows
   (`VM_HEAP_GROW_POINT`); never where a cell that does not move is made;

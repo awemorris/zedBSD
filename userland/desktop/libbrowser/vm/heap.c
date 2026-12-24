@@ -253,6 +253,7 @@ static int heap_parse_count(const char *name, size_t *count);
 static int heap_stack_blind(struct vm_heap *heap, uintptr_t word);
 static int heap_test_alloc(struct vm_heap *heap, const struct vm_cell_type *type);
 static void heap_test_point(const struct vm_heap *heap);
+static void heap_test_stack(struct vm_heap *heap, const void *base);
 static void heap_test_thread(const struct vm_heap *heap);
 static void heap_refuse_move(void);
 #endif
@@ -578,8 +579,8 @@ vm_heap_set_stack_base(
 	heap->stack_base = base;
 
 #if VM_GC_TEST_STACK
-	/* The heap's tasks run on this thread from now on. */
-	heap->test_thread = &heap_borrower;
+	/* The heap's tasks run on the thread this stack is of from now on. */
+	heap_test_stack(heap, base);
 #endif
 }
 
@@ -4435,7 +4436,9 @@ heap_stack_blind(
  *
  * It may not when the cell is never to move, by its type or because it is
  * made to stay (vm_heap_alloc_old): that is asked of a heap that moves its
- * cells, and of one in such a stretch.
+ * cells, and of one in such a stretch.  There an allocation of such a cell
+ * past the heap's limit fails at once, where it would collect first and try
+ * again without the test.
  */
 static int
 heap_test_alloc(
@@ -4486,6 +4489,38 @@ heap_test_point(
 }
 
 /*
+ * Notes the thread the heap's tasks run on from now on, by the base of its
+ * stack.  A base the heap had before is put back by the thread that ran the
+ * tasks meanwhile (vm_heap_stack_base), not by its own: the tasks are again
+ * its own thread's, and the threads that came after it are forgotten.  A new
+ * base is of the calling thread.
+ */
+static void
+heap_test_stack(
+	struct vm_heap *heap,
+	const void *base)
+{
+	unsigned index;
+
+	/* One put back, the one set last first. */
+	for (index = heap->test_stack_count; index > 0U; index--) {
+		if (heap->test_stacks[index - 1U].base == base) {
+			heap->test_stack_count = index;
+			return;
+		}
+	}
+
+	/* A new one, over those that wait. */
+	if (heap->test_stack_count == VM_TEST_STACKS) {
+		fprintf(stderr, "browser: gc: more than %u stack bases are to be put back\n", VM_TEST_STACKS);
+		abort();
+	}
+	heap->test_stacks[heap->test_stack_count].base = base;
+	heap->test_stacks[heap->test_stack_count].thread = &heap_borrower;
+	heap->test_stack_count++;
+}
+
+/*
  * Ends the program when a thread takes a cell that is never to move without
  * a turn at the heap.  The heap's own thread has it; so has one the heap is
  * lent to; and while several make strings in the heap, only the one whose
@@ -4502,7 +4537,7 @@ heap_test_thread(
 	if (heap->strings_held != NULL) {
 		/* Several threads share the heap. */
 		turn = heap->strings_held();
-	} else if (heap->test_thread == NULL || heap->test_thread == &heap_borrower) {
+	} else if (heap->test_stack_count == 0U || heap->test_stacks[heap->test_stack_count - 1U].thread == &heap_borrower) {
 		/* The heap's own thread, or a heap nobody named one for. */
 		turn = 1;
 	} else if (heap->lent != 0U && heap_borrower) {
