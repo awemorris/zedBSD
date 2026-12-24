@@ -111,6 +111,7 @@ char *fgetln(FILE *stream, size_t *length)
 	static size_t capacity;
 	size_t used = 0;
 	int character;
+	int ended;
 	if (!buffer && (buffer = malloc(BUFSIZ)) != NULL)
 		capacity = BUFSIZ;
 	if (!buffer)
@@ -127,6 +128,19 @@ char *fgetln(FILE *stream, size_t *length)
 		if (character == '\n')
 			break;
 	}
+
+	/*
+	 * A read that failed gives no line.  The end-of-file indicator tells that
+	 * apart from the last line of the input; the error indicator may be left
+	 * from before.
+	 */
+	if (character == EOF) {
+		ended = feof(stream);
+		if (ended == 0)
+			return NULL;
+	}
+
+	/* The input has ended and nothing was left of it. */
 	if (used == 0)
 		return NULL;
 	if (length)

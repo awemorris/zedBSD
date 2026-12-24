@@ -814,6 +814,8 @@ fgetwc(FILE *stream)
 {
 	mbstate_t state;
 	wchar_t result;
+	int initial;
+	int ended;
 	memset(&state, 0, sizeof(state));
 	if (stream == NULL || fwide(stream, 1) < 0)
 		return WEOF;
@@ -822,7 +824,13 @@ fgetwc(FILE *stream)
 		int value = fgetc(stream);
 		size_t status;
 		if (value == EOF) {
-			if (!mbsinit(&state))
+			/*
+			 * An input that ends inside a character is a bad sequence.  A read
+			 * that failed keeps the error it gave.
+			 */
+			initial = mbsinit(&state);
+			ended = feof(stream);
+			if (initial == 0 && ended != 0)
 				errno = EILSEQ;
 			return WEOF;
 		}

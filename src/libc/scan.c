@@ -2231,6 +2231,7 @@ scan_wide_one(
 	size_t used;
 	char byte;
 	int next;
+	int ended;
 
 	/* Feeds the bytes one by one until they make a character. */
 	byte = (char)first;
@@ -2250,7 +2251,16 @@ scan_wide_one(
 		/* The character goes on into the next byte. */
 		next = scan_get(source);
 		if (next == EOF) {
-			errno = EILSEQ;
+			/*
+			 * An input that ends inside a character is a bad sequence.  A read
+			 * of a stream that failed keeps the error it gave.
+			 */
+			ended = 1;
+			if (source->stream != NULL)
+				ended = feof(source->stream);
+			if (ended != 0)
+				errno = EILSEQ;
+
 			return SCAN_INPUT_FAILURE;
 		}
 

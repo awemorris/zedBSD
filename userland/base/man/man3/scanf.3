@@ -157,6 +157,16 @@ is a null pointer
 .BR ENOMEM ", " EILSEQ
 Internal failures while converting a very long number or a wide character set these.
 .PP
+A read of the stream that fails leaves the error of
+.BR read (2)
+in
+.IR errno ;
+it is
+.B EINTR
+when a signal whose action does not have
+.B SA_RESTART
+interrupted the read.
+.PP
 Otherwise
 .I errno
 is not set; the functions do not check the
