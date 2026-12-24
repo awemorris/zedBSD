@@ -70,6 +70,13 @@ enum sessiond_greeter_end {
 struct sessiond_account {
 	struct passwd passwd;
 	char buffer[SESSIOND_ACCOUNT_BUFFER];
+
+	/*
+	 * Set when the user was read to be in wheel as its session started, and
+	 * no read since showed otherwise: what POWER falls back on when the disk
+	 * of the group file is gone (power.c).
+	 */
+	int wheel_at_start;
 };
 
 /*
@@ -171,7 +178,8 @@ void sessiond_desktop_shown(void);
 struct sessiond_power_way;
 extern int sessiond_power_started;
 int sessiond_power_ask(const struct sessiond_power_way *way, const char *what, const char *from);
-void sessiond_power_session(const struct sessiond_account *account, int control, const char *what);
+void sessiond_power_account(struct sessiond_account *account);
+void sessiond_power_session(struct sessiond_account *account, int control, const char *what);
 
 /* The machine's sleep: POWER suspend and POWER cancel (sleep.c). */
 void sessiond_sleep_request(int control, const char *from);
