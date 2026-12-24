@@ -330,8 +330,9 @@ struct text_metrics {
  * One glyph as the layout and the painting use it: the face that has it,
  * its index, its advance (in whole pixels, and in 1/64 pixels from the
  * font's design units at the font's fractional size) and, once drawn, its
- * coverage bitmap (one byte a pixel, width by height, placed left and top
- * from the pen and baseline).  The box (width, height, left and top) is
+ * bitmap (width by height, placed left and top from the pen and baseline):
+ * one byte of coverage a pixel, or, for a glyph of a colour font (colored),
+ * one premultiplied 0xAARRGGBB word a pixel (rows of width words).  The box (width, height, left and top) is
  * known before the bitmap is drawn: width is the bitmap's stride, a pixel
  * wider than the ink (the outline, with the margin of a bold glyph drawn
  * without a bold face), and width and height are zero for a glyph without
@@ -352,6 +353,8 @@ struct text_glyph {
 	int left;
 	int top;
 	const uint8_t *bitmap;
+	/* Whether bitmap holds colour words rather than coverage bytes (nothing is drawn without a bitmap either way). */
+	int colored;
 };
 
 /* The glyphs a thread keeps of the shared text system it looks up in (text_glyph_l1), a power of two. */
