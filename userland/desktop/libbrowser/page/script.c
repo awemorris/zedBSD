@@ -6052,6 +6052,7 @@ script_finish(
 		if (error == 0) {
 			/* document.write is ignored while a file's script runs after the parse. */
 			entry->page->ignore_writes++;
+			window->ignore_writes++;
 			error = bind_window_enter_script(window, entry->element, &scope);
 			if (error == 0) {
 				/* What was prepared from its bytes, else its source. */
@@ -6061,6 +6062,7 @@ script_finish(
 					error = bind_run_script_external(window, entry->source.data, entry->source.length, wb_buffer_string(&url), entry->csp_trusted);
 				bind_window_leave_script(window, &scope);
 			}
+			window->ignore_writes--;
 			entry->page->ignore_writes--;
 		}
 		wb_buffer_release(&url);
@@ -8820,11 +8822,13 @@ page_deferred_run(
 			continue;
 		/* document.write is ignored while it runs: the parse is over. */
 		page->ignore_writes++;
+		page->window->ignore_writes++;
 		error = bind_window_enter_script(page->window, script, &scope);
 		if (error == 0) {
 			error = script_run_file(page, script, entry->src, &failed);
 			bind_window_leave_script(page->window, &scope);
 		}
+		page->window->ignore_writes--;
 		page->ignore_writes--;
 
 		/* One that opened the document stops the run (the end of that parse may have let the entries go). */
