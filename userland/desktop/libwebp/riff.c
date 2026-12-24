@@ -109,6 +109,9 @@ struct riff_chunk {
 	int payload_in_file;
 	int payload_held;
 
+	/* The padding byte of a payload of an odd size lies within File Size too. */
+	int padding_in_file;
+
 	/* What it is, the payload, the size field and the payload bytes present. */
 	enum riff_kind kind;
 	const uint8_t *payload;
@@ -132,8 +135,7 @@ struct riff_facts {
 	unsigned canvas_width;
 	unsigned canvas_height;
 
-	/* An ALPH chunk of an extended file was met, and its payload when whole. */
-	int alpha_seen;
+	/* The payload of a whole ALPH chunk of an extended file, or NULL. */
 	const uint8_t *alpha;
 	size_t alpha_size;
 
@@ -142,6 +144,9 @@ struct riff_facts {
 	const uint8_t *image;
 	size_t image_declared;
 	size_t image_held;
+
+	/* File Size leaves out the padding byte the bitstream's chunk needs. */
+	int image_unpadded;
 };
 
 /*
@@ -353,6 +358,10 @@ riff_read_chunk(
 	if (chunk->declared <= WEBPC_CHUNK_SIZE_MAX && chunk->declared <= in_file)
 		chunk->payload_in_file = 1;
 
+	/* And whether the file has the padding of an odd size as well. */
+	if (chunk->payload_in_file && (chunk->declared & 1U) <= in_file - chunk->declared)
+		chunk->padding_in_file = 1;
+
 	/* Counts the payload bytes the data holds. */
 	present -= CHUNK_HEADER_SIZE;
 	chunk->held = chunk->declared;
@@ -437,8 +446,7 @@ riff_take_chunk(
 		stop = riff_take_vp8x(facts, chunk);
 		return stop;
 	case RIFF_CHUNK_ALPH:
-		/* Only an extended file gets this far; the last whole one is the one kept. */
-		facts->alpha_seen = 1;
+		/* Only an extended file gets this far; a whole one counts, and the last is kept. */
 		if (chunk->payload_held) {
 			facts->alpha = chunk->payload;
 			facts->alpha_size = chunk->declared;
@@ -451,6 +459,8 @@ riff_take_chunk(
 		facts->image = chunk->payload;
 		facts->image_declared = chunk->declared;
 		facts->image_held = chunk->held;
+		if (!chunk->padding_in_file)
+			facts->image_unpadded = 1;
 		return RIFF_STOP_IMAGE;
 	default:
 		break;
@@ -559,9 +569,11 @@ riff_take_headerless(
 	/* Looks for a chunk header in front. */
 	kind = riff_kind_of(data);
 
-	/* An extended header needs the RIFF header around it. */
+	/* An extended header needs the RIFF header around it; until its chunk is all there, more is asked for. */
 	if (kind == RIFF_CHUNK_VP8X) {
 		facts->stop = RIFF_STOP_BROKEN;
+		if (size < CHUNK_HEADER_SIZE + VP8X_PAYLOAD_SIZE)
+			facts->stop = RIFF_STOP_DATA_END;
 		return;
 	}
 
@@ -631,24 +643,27 @@ riff_decide(
 			return error;
 		break;
 	case RIFF_STOP_ANIMATION:
+		/* Refusing to decode an animation is left to a caller that has the whole file. */
+		if (complete && facts->data_short)
+			return ENOBUFS;
 		break;
 	case RIFF_STOP_DATA_END:
-		/* The features of a file without its bitstream are those of its VP8X chunk. */
+	case RIFF_STOP_FILE_END:
+		/*
+		 * No bitstream, whether the data or File Size ended: the features
+		 * of an extended file are those of its VP8X chunk, and there is
+		 * not enough to decode.  Without VP8X only the data can end here.
+		 */
 		if (facts->extended && !complete)
 			break;
 		return ENOBUFS;
-	case RIFF_STOP_FILE_END:
-		/* So are those of a file whose File Size ends before any bitstream, which cannot be decoded. */
-		if (facts->extended && !complete)
-			break;
-		return EINVAL;
 	default:
 		/* A chunk is wrong. */
 		return EINVAL;
 	}
 
 	/* An alpha chunk makes the image one with transparency. */
-	if (facts->alpha_seen)
+	if (facts->alpha != NULL)
 		out->has_alpha = 1;
 
 	/* Succeeded: the description is complete as far as it can be. */
@@ -715,6 +730,10 @@ riff_decide_image(
 
 	/* Decoding needs every byte of the bitstream, and of the file that holds it. */
 	if (complete) {
+		/* An extended file's chunks lie in File Size with their padding (RFC 9649 2.3). */
+		if (facts->extended && facts->image_unpadded)
+			return EINVAL;
+
 		if (facts->image_held < facts->image_declared)
 			return ENOBUFS;
 		if (facts->data_short)
