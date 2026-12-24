@@ -156,9 +156,27 @@ vm_jit_observe_step_inside(
 }
 
 /*
+ * Counts an instruction whose own function the machine code calls: what code
+ * compiled with config.step_hist set calls before it, with run->pc at the
+ * instruction.
+ */
+void
+vm_jit_observe_inside(
+	struct interpreter *run)
+{
+	struct vm_heap *heap;
+
+	/* One more run within the code, unless the counts were given up. */
+	heap = run->realm->heap;
+	if (heap->jit.config.step_hist != 0U)
+		jit_observe_count(heap, &heap->jit.inside_hist, run->code->words[run->pc]);
+}
+
+/*
  * Writes the counts a heap made to standard error, a line for each
  * instruction that had one, and frees them: the exits to the step, then the
- * helper's runs within the machine code.
+ * runs within the machine code of the helper and of the instructions' own
+ * functions.
  */
 void
 vm_jit_observe_release(
