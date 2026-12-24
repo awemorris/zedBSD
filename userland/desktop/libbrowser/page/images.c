@@ -7001,6 +7001,10 @@ images_svg_draw_due(
 	page->images_svg_waiting = waiting;
 	page->images_svg_scroll = page->scroll_y;
 	page_publish_waiting(page);
+
+	/* The fonts these drawings met first are fetched now: the making of the display list, which fetches what it met, is over. */
+	if (drawn != 0)
+		page_fonts_fetch_wanted(page);
 	return drawn;
 }
 
