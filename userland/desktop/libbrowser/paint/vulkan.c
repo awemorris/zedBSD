@@ -5427,6 +5427,10 @@ gpu_image_instance(
 			wanted = texture_wanted(gpu, item->image, rect, step);
 		if (wanted)
 			textured = texture_take(gpu, item->image, rect, step, texture, &held);
+
+		/* A pixelated picture is never averaged: a shrunk copy taken for want of room is left for the atlas. */
+		if (textured && held > 1U && item->nearest)
+			textured = 0;
 	}
 	if (textured) {
 		texture_size(gpu, *texture, &texture_width, &texture_height);
