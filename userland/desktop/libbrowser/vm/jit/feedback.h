@@ -45,14 +45,20 @@ struct vm_code;
  * the bitwise operators, the comparisons, INC, DEC, NEG and BIT_NOT have one
  * slot each.  string and overflow are not written yet: a string is recorded
  * as other, and an overflow as result_double.
+ *
+ * A record by a template is of the path the operands took, not of each of
+ * them: an int32 beside a double on a template's number path sets double_
+ * alone, where the instruction's own function and the step set int32 too.
+ * STRICT_EQ's template has no path for doubles, so it records every pair but
+ * two int32s as other.
  */
 struct vm_jit_fb_arith {
 	uint8_t int32;			/* an operand was an int32 */
 	uint8_t double_;		/* an operand was a number that is no int32 */
 	uint8_t string;			/* not written */
-	uint8_t other;			/* an operand was no number */
+	uint8_t other;			/* an operand was no number (and STRICT_EQ's template: not two int32s) */
 	uint8_t overflow;		/* not written */
-	uint8_t result_double;		/* int32 operands whose result was no int32 */
+	uint8_t result_double;		/* int32 operands whose result was no int32 (MOD's -0 and NaN are not written) */
 	uint8_t reserved[2];
 };
 
