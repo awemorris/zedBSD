@@ -333,12 +333,18 @@ struct css_gradient_stop {
 /*
  * A length of a gradient's geometry as a sum: percent of the length it is
  * relative to, plus pixels, plus ems.  Parsing keeps the ems, and the cascade
- * turns them into pixels (ems 0 afterwards).
+ * turns them into pixels (ems 0 afterwards).  A length the sum cannot say
+ * (another unit or a math function) is kept in place of the sum: kept is 1
+ * and it is a declared calculation until the cascade computes it, then the
+ * computed length (kept 0 again when that is pixels or a percentage alone).
  */
 struct css_gradient_length {
 	float percent;
 	float pixels;
 	float ems;
+	int kept;
+	const struct css_value *declared;
+	struct css_length length;
 };
 
 /*
@@ -396,6 +402,8 @@ struct css_gradient {
 unsigned css_gradient_color_stops(const struct css_gradient *gradient, struct css_gradient *stripped);
 /* Where a stop is in pixels along a gradient line of so many pixels (its unit is CSS_GRADIENT_AT_LENGTH). */
 float css_gradient_stop_at(const struct css_gradient *gradient, const struct css_gradient_stop *stop, float line);
+/* A length of a gradient's geometry in the pixels of its bitmap against a whole of so many pixels. */
+float css_gradient_length_at(const struct css_gradient *gradient, const struct css_gradient_length *length, float whole);
 
 /* The colors from one stop to the next in a ramp of css_gradient_ramp. */
 #define CSS_GRADIENT_RAMP	256
