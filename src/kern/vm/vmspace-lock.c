@@ -285,12 +285,24 @@ vmspace_lock_destroy(
 {
 	struct vm_lock_range *spare;
 
+	/*
+	 * A space that never made room for a range has nothing to give back;
+	 * no other thread uses a space that is ending.
+	 */
+	if (vm->lock_table.ranges == NULL)
+		return;
+
 	vm_metadata_enter();
 	rwlock_wlock(&vm->lock);
 
 	/* A removal of everything cuts no record in two. */
 	spare = NULL;
 	vmspace_lock_forget_locked(vm, 0, UINTPTR_MAX, &spare);
+
+	/* An mlock that was refused may have left room with no range in it. */
+	kern_free(vm->lock_table.ranges);
+	vm->lock_table.ranges = NULL;
+	vm->lock_table.capacity = 0;
 
 	rwlock_wunlock(&vm->lock);
 	vm_metadata_leave();
@@ -431,11 +443,6 @@ lock_record_locked(
 		error = EAGAIN;
 		goto failed;
 	}
-	error = vm_lock_table_room(table, count);
-	if (error != 0) {
-		error = EAGAIN;
-		goto failed;
-	}
 
 	/* Holds the space to its limit. */
 	bytes = 0;
@@ -446,6 +453,13 @@ lock_record_locked(
 		room = vm->lock_limit - table->bytes;
 	if (!exempt && bytes > room) {
 		error = ENOMEM;
+		goto failed;
+	}
+
+	/* Makes room in the table before anything is counted. */
+	error = vm_lock_table_room(table, count);
+	if (error != 0) {
+		error = EAGAIN;
 		goto failed;
 	}
 

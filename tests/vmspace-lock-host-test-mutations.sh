@@ -212,6 +212,19 @@ MUTATIONS = [
      "\tcopy->lock_limit = source->lock_limit;\n",
      "",
      "a fork does not copy the lock limit"),
+    ("U14", LOCK,
+     "\tkern_free(vm->lock_table.ranges);\n",
+     "",
+     "the end of a space keeps the room a refused mlock made"),
+    ("U15", LOCK,
+     "if (!exempt && bytes > room) {\n\t\terror = ENOMEM;\n\t\tgoto failed;\n\t}\n\n"
+     "\t/* Makes room in the table before anything is counted. */\n"
+     "\terror = vm_lock_table_room(table, count);\n",
+     "if (!exempt && bytes > room) {\n\t\t(void)vm_lock_table_room(table, count);\n"
+     "\t\terror = ENOMEM;\n\t\tgoto failed;\n\t}\n\n"
+     "\t/* Makes room in the table before anything is counted. */\n"
+     "\terror = vm_lock_table_room(table, count);\n",
+     "a refusal by the lock limit makes room first"),
 ]
 
 

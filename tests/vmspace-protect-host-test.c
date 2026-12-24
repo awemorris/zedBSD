@@ -766,7 +766,6 @@ kern_calloc(
 	pointer = calloc(count, size);
 	return pointer;
 }
-#endif
 
 void
 kern_free(
@@ -775,7 +774,6 @@ kern_free(
 	free(pointer);
 }
 
-#ifndef VMSPACE_TEST_OWN_STUBS
 int
 vm_commit_reserve(
 	size_t bytes)

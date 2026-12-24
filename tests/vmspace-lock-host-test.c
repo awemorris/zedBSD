@@ -93,6 +93,13 @@ static unsigned watched_wakes;
 /* The reports that the statistics disagree with the pages. */
 static unsigned stats_disagreements;
 
+/* The memory whose release a case watches for, and how often it was released. */
+static const void *watched_memory;
+static unsigned watched_frees;
+
+/* The records of locked ranges allocated since a case began counting them. */
+static unsigned record_allocs;
+
 /* The space, the page and the backing the hooks work on. */
 static struct vmspace *hook_vm;
 static struct vm_page *hook_page;
@@ -288,8 +295,19 @@ kern_calloc(
 		}
 		calloc_fail_skip--;
 	}
+	if (count * size == sizeof(struct vm_lock_range))
+		record_allocs++;
 	pointer = calloc(count, size);
 	return pointer;
+}
+
+void
+kern_free(
+	void *pointer)
+{
+	if (pointer != NULL && pointer == watched_memory)
+		watched_frees++;
+	free(pointer);
 }
 
 int
@@ -333,6 +351,7 @@ vm_commit_lock(
 	CHECK(anon <= committed - locked_anon);
 	locked_pages += pages;
 	locked_anon += anon;
+	CHECK(locked_anon <= locked_pages);
 	return 0;
 }
 
@@ -341,10 +360,14 @@ vm_commit_unlock(
 	uint64_t pages,
 	uint64_t anon)
 {
+	CHECK(anon <= pages);
 	CHECK(pages <= locked_pages);
 	CHECK(anon <= locked_anon);
 	locked_pages -= pages;
 	locked_anon -= anon;
+
+	/* The locked anonymous pages stay some of the locked pages. */
+	CHECK(locked_anon <= locked_pages);
 }
 
 int
@@ -1744,6 +1767,34 @@ run_lock_limit(
 	CHECK(vm->lock_limit == 5U * PAGE_SIZE);
 }
 
+/* What a refused mlock leaves is given back when the space ends. */
+static void
+run_refused_destroy(
+	void)
+{
+	struct vmspace *vm;
+
+	/* Refused by the lock limit, before any room is made for it. */
+	vm = setup(4);
+	CHECK(vmspace_set_lock_limit(vm, PAGE_SIZE) == 0);
+	CHECK(lock_as_user(vm, 0, 4) == ENOMEM);
+	CHECK(vm->lock_table.count == 0);
+	CHECK(vm->lock_table.ranges == NULL);
+	CHECK_BOOKS(0, 0);
+	vmspace_put(vm);
+
+	/* Refused by the system-wide limit, after room was made. */
+	vm = setup(4);
+	commit_lock_refuse = 1;
+	CHECK(lock_as_user(vm, 0, 4) == EAGAIN);
+	CHECK(vm->lock_table.count == 0);
+	watched_memory = vm->lock_table.ranges;
+	CHECK(watched_memory != NULL);
+	vmspace_put(vm);
+	CHECK(watched_frees == 1);
+	CHECK_BOOKS(0, 0);
+}
+
 /* The model of the random case: one entry per page. */
 #define RANDOM_PAGES	64U
 #define RANDOM_STEPS	4000U
@@ -1752,6 +1803,12 @@ struct model {
 	unsigned char mapped;
 	unsigned char locked;
 	unsigned char none;
+	unsigned char writable;
+	unsigned char committed;	/* private memory the space committed */
+	unsigned char file;		/* a private mapping of the file */
+	unsigned char written;		/* a store made the file page private */
+	unsigned char charge;		/* what a locked page counts, when locked */
+	unsigned char anon;
 };
 
 static struct model model[RANDOM_PAGES];
@@ -1776,21 +1833,44 @@ random_check(
 	struct vm_region *region;
 	struct vm_page *page;
 	uint64_t count;
+	uint64_t pages;
+	uint64_t anon;
+	uint64_t held;
 	unsigned index;
 	size_t n;
 
 	count = 0;
+	pages = 0;
+	anon = 0;
+	held = 0;
 	for (index = 0; index < RANDOM_PAGES; index++) {
 		region = vmspace_find_region_locked(vm, AT(index), 1);
 		CHECK((region != NULL) == model[index].mapped);
 		page = page_at(vm, AT(index));
 		if (model[index].locked) {
 			count++;
-			if (page == NULL || page->wire_count != 1 ||
-			    (page->private_page->flags & VM_PAGE_RESIDENT) == 0) {
-				printf("step %u page %u: locked page not held\n",
-				    step, index);
-				CHECK(0);
+			pages += model[index].charge;
+			anon += model[index].anon;
+
+			/* A file page not written stays the file's; others are wired. */
+			if (model[index].file && !model[index].written) {
+				if (page == NULL || page->object_page == NULL ||
+				    page->private_page != NULL ||
+				    page->wire_count != 0) {
+					printf("step %u page %u: file page not held\n",
+					    step, index);
+					CHECK(0);
+				}
+			} else {
+				held++;
+				if (page == NULL || page->private_page == NULL ||
+				    page->wire_count != 1 ||
+				    (page->private_page->flags &
+				    VM_PAGE_RESIDENT) == 0) {
+					printf("step %u page %u: locked page not held\n",
+					    step, index);
+					CHECK(0);
+				}
 			}
 		} else {
 			CHECK(page == NULL || page->wire_count == 0);
@@ -1801,17 +1881,42 @@ random_check(
 	for (n = 0; n < vm->lock_table.count; n++)
 		CHECK(vm->lock_table.ranges[n]->flags == 0);
 	CHECK(vm->lock_table.bytes == count * PAGE_SIZE);
-	CHECK_BOOKS(count, count);
-	CHECK(stats_wired() == count);
+	CHECK_BOOKS(pages, anon);
+	CHECK(stats_wired() == held);
 }
 
-/* Random calls against a model. */
+/* A page of the model that is newly mapped: no lock and no store yet. */
+static void
+model_map(
+	unsigned index,
+	uint32_t prot,
+	int file)
+{
+	memset(&model[index], 0, sizeof(model[index]));
+	model[index].mapped = 1;
+	model[index].none = prot == 0;
+	model[index].writable = (prot & HAL_SPACE_WRITE) != 0;
+	model[index].file = file;
+
+	/* Private memory is committed once it can be used, a file's once written to. */
+	model[index].committed = file ? model[index].writable : prot != 0;
+}
+
+/*
+ * Random calls against a model: anonymous and private file mappings, with
+ * protections that commit memory after the mapping.
+ */
 static void
 run_random(
 	void)
 {
+	static const uint32_t prots[3] = {
+		HAL_SPACE_READ | HAL_SPACE_WRITE, HAL_SPACE_READ, 0
+	};
 	struct vmspace *vm;
 	struct vmspace *child;
+	struct vm_region *region;
+	unsigned char *source;
 	unsigned step;
 	unsigned first;
 	unsigned past;
@@ -1821,9 +1926,14 @@ run_random(
 	int refused;
 	int error;
 
+	source = frame_new();
+	file_page.owner = &file_object;
+	file_page.pmem.paddr = (hal_physaddr_t)(uintptr_t)source;
+	file_page.pmem.size = PAGE_SIZE;
+
 	vm = setup(RANDOM_PAGES);
 	for (index = 0; index < RANDOM_PAGES; index++)
-		model[index].mapped = 1;
+		model_map(index, HAL_SPACE_READ | HAL_SPACE_WRITE, 0);
 
 	for (step = 0; step < RANDOM_STEPS; step++) {
 		first = next_random(RANDOM_PAGES);
@@ -1837,13 +1947,19 @@ run_random(
 			if (!model[index].mapped || model[index].none)
 				refused = 1;
 		}
-		switch (next_random(8)) {
+		switch (next_random(9)) {
 		case 0:
 			error = lock_pages(vm, first, past);
 			CHECK(error == (refused ? ENOMEM : 0));
-			if (!refused)
-				for (index = first; index < past; index++)
-					model[index].locked = 1;
+			if (refused)
+				break;
+			for (index = first; index < past; index++) {
+				if (model[index].locked)
+					continue;
+				model[index].locked = 1;
+				model[index].charge = model[index].file ? 2 : 1;
+				model[index].anon = model[index].committed;
+			}
 			break;
 		case 1:
 			error = unlock_pages(vm, first, past);
@@ -1854,36 +1970,51 @@ run_random(
 			break;
 		case 2:
 			CHECK(unmap_pages(vm, first, past) == 0);
-			for (index = first; index < past; index++) {
-				model[index].mapped = 0;
-				model[index].locked = 0;
-				model[index].none = 0;
-			}
+			for (index = first; index < past; index++)
+				memset(&model[index], 0, sizeof(model[index]));
 			break;
 		case 3:
-			CHECK(fixed_pages(vm, first, past) == 0);
-			for (index = first; index < past; index++) {
-				model[index].mapped = 1;
-				model[index].locked = 0;
-				model[index].none = 0;
-			}
+			prot = prots[next_random(3)];
+			error = vmspace_map_anon_fixed(vm, AT(first),
+			    (size_t)(past - first) * PAGE_SIZE, prot, 0, &region);
+			CHECK(error == 0);
+			for (index = first; index < past; index++)
+				model_map(index, prot, 0);
 			break;
 		case 4:
-			prot = next_random(2) ?
-			    (HAL_SPACE_READ | HAL_SPACE_WRITE) : 0U;
+			prot = prots[next_random(3)];
 			error = protect_pages(vm, first, past, prot);
 			CHECK(error == (holes ? ENOMEM : 0));
-			if (!holes)
-				for (index = first; index < past; index++)
-					model[index].none = prot == 0;
+			if (holes)
+				break;
+			for (index = first; index < past; index++) {
+				model[index].none = prot == 0;
+				model[index].writable =
+				    (prot & HAL_SPACE_WRITE) != 0;
+				if (model[index].file ? model[index].writable :
+				    prot != 0)
+					model[index].committed = 1;
+			}
 			break;
 		case 5:
-			if (model[first].mapped && !model[first].none)
+			if (model[first].mapped && model[first].writable) {
 				fault(vm, AT(first), HAL_SPACE_WRITE);
+				if (model[first].file)
+					model[first].written = 1;
+			}
 			break;
 		case 6:
 			error = vm_reclaim_private_one(NULL);
 			CHECK(error == 0 || error == EAGAIN);
+			break;
+		case 7:
+			/* Each file mapping is one page: the fake file has one. */
+			prot = prots[next_random(2)];
+			CHECK(unmap_pages(vm, first, first + 1U) == 0);
+			error = vmspace_map_file(vm, AT(first), PAGE_SIZE, prot,
+			    &fake_file, 0, AT(first), PAGE_SIZE, &region);
+			CHECK(error == 0);
+			model_map(first, prot, 1);
 			break;
 		default:
 			child = tail_fork(vm);
@@ -1940,6 +2071,7 @@ static const struct test_case lock_cases[] = {
 	{ "drain", run_drain },
 	{ "lock_order", run_lock_order },
 	{ "lock_limit", run_lock_limit },
+	{ "refused_destroy", run_refused_destroy },
 	{ "random", run_random },
 };
 

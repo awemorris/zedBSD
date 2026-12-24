@@ -7,7 +7,7 @@
 
 /*
  * Runs the kernel's resource limits of a process on the host and checks the
- * stack limit (BUG-816).  It also checks the limit of locked memory: its
+ * stack limit.  It also checks the limit of locked memory: its
  * default, what reaches the address space, and who may raise it.
  *
  * The kernel source src/kern/proc/resource.c is included into this file, so the

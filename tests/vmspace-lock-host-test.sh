@@ -17,7 +17,7 @@ set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
 TREE=${TREE:-$ROOT}
 CC=${CC:-clang}
-CASES=${CASES:-queue_skips_wired two_mappings cow_moves_wire cow_unwired fork_child swapped_then_locked wire_swapped wire_backing_busy busy_not_read pinned_no_wait track_after_unlock fault_fails_untracked lock_twice rollback race_unlock race_unmap race_fixed race_protect race_unmap_then_fail busy_serializes kill_waiting kill_populating fork_during_lock rlimit system_limit ranges_max unmap_locked fixed_locked spare_nomem_unmap spare_nomem_fixed spare_nomem_unlock brk_shrink brk_shrink_middle destroy prot_none shared_file stack_deep ranges_args drain lock_order lock_limit random}
+CASES=${CASES:-queue_skips_wired two_mappings cow_moves_wire cow_unwired fork_child swapped_then_locked wire_swapped wire_backing_busy busy_not_read pinned_no_wait track_after_unlock fault_fails_untracked lock_twice rollback race_unlock race_unmap race_fixed race_protect race_unmap_then_fail busy_serializes kill_waiting kill_populating fork_during_lock rlimit system_limit ranges_max unmap_locked fixed_locked spare_nomem_unmap spare_nomem_fixed spare_nomem_unlock brk_shrink brk_shrink_middle destroy prot_none shared_file stack_deep ranges_args drain lock_order lock_limit refused_destroy random}
 VARIANTS=${VARIANTS:-plain verify}
 mkdir -p "$ROOT/build/tmp"
 WORK=${1:-$(mktemp -d "$ROOT/build/tmp/vmspace-lock.XXXXXX")}
