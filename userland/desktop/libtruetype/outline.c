@@ -945,11 +945,15 @@ emit_quadratic(
 
 	/* How far the control point sits from the chord's middle, which decides the segments. */
 	deviation = fabsf(control.x - (start.x + end.x) * 0.5f) + fabsf(control.y - (start.y + end.y) * 0.5f);
-	steps = (unsigned)(deviation * 0.5f) + 2U;
 
-	/* A curve is never worth more than sixteen segments. */
-	if (steps > 16U)
-		steps = 16U;
+	/*
+	 * A curve is never worth more than sixteen segments.  The distance is
+	 * compared before it becomes an integer: a damaged font's scales can
+	 * make one past what an unsigned holds.
+	 */
+	steps = 16U;
+	if (deviation < 28.0f)
+		steps = (unsigned)(deviation * 0.5f) + 2U;
 
 	/* Adds the end of each segment along the curve. */
 	for (step = 1; step <= steps; step++) {
