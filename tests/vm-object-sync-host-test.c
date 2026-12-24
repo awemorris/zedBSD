@@ -33,7 +33,10 @@
  *     from the disk, unless the failures take long, and a failure of the
  *     whole device ends the pass at once;
  *   - an msync() waits for a barrier over the bytes another pass wrote
- *     without one, and no other sync waits for more barriers for it.
+ *     without one, and no other sync waits for more barriers for it;
+ *   - a sync that invalidates does not sleep for a page that is only pinned:
+ *     it writes the page and leaves it cached and clean, as an exec's text
+ *     stays pinned while the program runs, but waits for any other holder.
  *
  * Build and run it with tests/vm-object-sync-host-test.sh.  The last line is
  * "vm-object-sync-host-test: PASS".
@@ -97,6 +100,10 @@ static uint64_t now;
 /* What runs while a barrier does, once, or NULL; and whether the last one ran under the file's I/O lock. */
 static void (*during_barrier)(void);
 static int barrier_locked;
+
+/* What runs when a sync sleeps for a page, once; a sleep with none here fails the test. */
+static void (*during_sleep)(void);
+static unsigned sleeps;
 
 /* What the volume saw. */
 static unsigned writes;
@@ -477,8 +484,43 @@ int vm_object_wait_registry_transition(struct vm_object *owner, uint64_t sequenc
 int vm_object_cache_read_missing(struct vm_object *owner, off_t offset, void *buffer, size_t length, ssize_t *result, int *handled, int *stop) { (void)owner; (void)offset; (void)buffer; (void)length; (void)result; (void)handled; (void)stop; unexpected(__func__); return 0; }
 int vm_object_fault(struct vm_object *owner, off_t offset, int store, struct vm_object_page **result) { (void)owner; (void)offset; (void)store; (void)result; unexpected(__func__); return 0; }
 size_t vm_object_prefetch_consume(struct vm_object_page *page, size_t start, size_t length) { (void)page; (void)start; (void)length; unexpected(__func__); return 0; }
-uint64_t waitq_sequence(const struct wait_queue *queue) { (void)queue; unexpected(__func__); return 0; }
-int waitq_sleep(struct wait_queue *queue, struct spinlock *lock, uint64_t observed, uint64_t deadline, unsigned flags) { (void)queue; (void)lock; (void)observed; (void)deadline; (void)flags; unexpected(__func__); return 0; }
+
+/* A sync that is about to sleep reads the sequence first. */
+uint64_t
+waitq_sequence(
+	const struct wait_queue *queue)
+{
+	CHECK(queue == &object.page_waitq);
+	return 0;
+}
+
+/* The sleep for a page: what lets the page go runs, or the sync would never end. */
+int
+waitq_sleep(
+	struct wait_queue *queue,
+	struct spinlock *lock,
+	uint64_t observed,
+	uint64_t deadline,
+	unsigned flags)
+{
+	void (*meanwhile)(void);
+
+	(void)observed;
+	(void)deadline;
+	(void)flags;
+	CHECK(queue == &object.page_waitq);
+	CHECK(lock == &object.lock);
+	CHECK(locks_held == 1);
+	if (during_sleep == NULL)
+		unexpected("waitq_sleep: the sync waits for a page nothing lets go");
+
+	/* Runs it once. */
+	sleeps++;
+	meanwhile = during_sleep;
+	during_sleep = NULL;
+	meanwhile();
+	return 0;
+}
 
 /* Lays the object out again with a number of pages, every one dirty, over a volume that works. */
 static void
@@ -499,6 +541,8 @@ lay_out(
 	writer.f_ops = &writer_ops;
 	reader.f_ops = &writer_ops;
 	during_barrier = NULL;
+	during_sleep = NULL;
+	sleeps = 0;
 
 	/* The object, published and unmapped. */
 	kern_memset(&object, 0, sizeof(object));
@@ -1515,6 +1559,102 @@ test_settle_passes(void)
 	CHECK(barriers == 1);
 }
 
+/* Checks which pages of the object are still cached: the one at an index, or none of them. */
+static void
+check_cached(
+	unsigned kept)
+{
+	unsigned index;
+
+	for (index = 0; index < TEST_PAGES; index++) {
+		if (index == kept)
+			CHECK(resident[index] == &pages[index]);
+		else
+			CHECK(resident[index] == NULL);
+	}
+}
+
+/* An invalidating sync writes a pinned page and keeps it, without a sleep; what the pin stores later is written too. */
+static void
+test_pinned_dirty(void)
+{
+	unsigned index;
+
+	setup(0);
+	pages[3].pin_count = 1;
+	pages[3].hold_count = 1;
+	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC | MS_INVALIDATE) == 0);
+	CHECK(sleeps == 0);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	CHECK(pages[3].pin_count == 1);
+	CHECK(pages[3].hold_count == 1);
+	for (index = 0; index < TEST_PAGES; index++)
+		CHECK(page_written[index] == 1);
+	check_cached(3);
+
+	/* A store through the pin is dirty again, and the next sync writes it. */
+	vm_object_page_store_mark(&pages[3]);
+	CHECK(dirty_pages(0, TEST_PAGES) == 1);
+	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC | MS_INVALIDATE) == 0);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	CHECK(page_written[3] == 2);
+	check_cached(3);
+
+	/* Without the pin the page leaves as the others did. */
+	pages[3].pin_count = 0;
+	pages[3].hold_count = 0;
+	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC | MS_INVALIDATE) == 0);
+	CHECK(page_written[3] == 2);
+	check_cached(TEST_PAGES);
+}
+
+/* The text of a running program is clean, mapped and pinned for as long as the program runs. */
+static void
+test_pinned_text(void)
+{
+	unsigned index;
+
+	setup(0);
+	locks_held++;
+	for (index = 0; index < TEST_PAGES; index++)
+		vm_object_clear_page_dirty_locked(&pages[index]);
+	locks_held--;
+	object.write_file = NULL;
+	pages[7].pin_count = 2;
+	pages[7].hold_count = 2;
+	pages[7].mapping_count = 2;
+	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC | MS_INVALIDATE) == 0);
+	CHECK(sleeps == 0);
+	CHECK(writes == 0);
+	CHECK(pages[7].mapping_count == 0);
+	CHECK(pages[7].pin_count == 2);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	check_cached(7);
+}
+
+/* The holder that is not a pin lets the page go. */
+static void
+release_hold(void)
+{
+	pages[5].hold_count--;
+}
+
+/* A page that a fault or a reader holds, pinned or not, is still waited for before it is taken. */
+static void
+test_held(
+	unsigned pins)
+{
+	setup(0);
+	pages[5].pin_count = pins;
+	pages[5].hold_count = pins + 1U;
+	during_sleep = release_hold;
+	CHECK(vm_object_sync_range(&object, 0, SIZE_MAX, MS_SYNC | MS_INVALIDATE) == 0);
+	CHECK(sleeps == 1);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	CHECK(page_written[5] == 1);
+	check_cached(pins != 0 ? 5 : TEST_PAGES);
+}
+
 int
 main(void)
 {
@@ -1584,6 +1724,12 @@ main(void)
 	test_settle_unoffered(EOPNOTSUPP);
 	test_settle_content();
 	test_settle_stopped();
+
+	/* A page something holds while a sync takes the pages out of the cache. */
+	test_pinned_text();
+	test_pinned_dirty();
+	test_held(0);
+	test_held(1);
 
 	printf("vm-object-sync-host-test: PASS\n");
 	return 0;

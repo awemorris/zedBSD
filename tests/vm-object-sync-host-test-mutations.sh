@@ -30,6 +30,7 @@ TEST = "tests/vm-object-sync-host-test.c"
 GIVE_UP = "if (first_error == EROFS && (page->flags & VM_OBJECT_PAGE_DIRTY) != 0) {"
 TIMED = "\t\t\t\t*written_end = position;\n"
 SETTLE = "if (error == EROFS &&\n\t\t    recorded &&\n\t\t    given_up)"
+HELD = "\t\t\tif (page->hold_count != page->pin_count) {\n"
 
 # (id, source file, text to find exactly once, replacement, what the mistake is)
 MUTATIONS = [
@@ -180,6 +181,24 @@ MUTATIONS = [
     ("S49", SYNC, "} else if (error != EINVAL &&\n\t    error != EBADF &&\n\t    error != EOPNOTSUPP) {",
      "} else {",
      "a barrier a file does not offer counts as a failure of the storage"),
+    ("S50", SYNC, HELD,
+     HELD.replace("(page", "((!resize_owner && (flags & MS_INVALIDATE) != 0 && page->pin_count != 0) || page"),
+     "an invalidating sync waits for a pin"),
+    ("S51", SYNC, HELD,
+     HELD.replace("page->pin_count", "0"),
+     "every sync waits for a pin"),
+    ("S52", SYNC, HELD,
+     "\t\t\tif (0) {\n",
+     "a page a fault holds is taken"),
+    ("S53", SYNC, HELD,
+     "\t\t\tif ((flags & MS_INVALIDATE) != 0 && page->pin_count != 0)\n\t\t\t\tcontinue;\n" + HELD,
+     "a pinned page is passed by, with its bytes unwritten"),
+    ("S54", SYNC, "\t\t\tif (page->pin_count != 0)\n\t\t\t\tcontinue;\n",
+     "",
+     "a pinned page is dropped from under its pin"),
+    ("S55", SYNC, "\t\t\tif (page->pin_count != 0)\n\t\t\t\tcontinue;\n",
+     "\t\t\tcontinue;\n",
+     "a page nothing pins stays cached"),
 ]
 
 bad = 0
