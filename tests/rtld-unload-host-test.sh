@@ -8,7 +8,9 @@
 # a reference of another object is bound to it, that it unloads one that nothing
 # uses any more, a cycle included, that a later dlopen() does not look again for
 # what a loaded library needs, and that a dlopen() that fails returns NULL and
-# leaves the process as it was.
+# leaves the process as it was.  Checks too that a library held for a
+# destructor still to run stays mapped, and that releasing the hold unloads
+# nothing by itself: the next dlclose() does.
 #
 # On an x86_64 Linux host the same libraries are also run under the host's
 # loader (tests/rtld-startup-host-peer.c), which must give the same answers.
@@ -95,6 +97,17 @@ caller() {
 # it and closes it again, and then writes ".".
 closer() {
 	printf '\t.text\ncall_hook:\tsubq $8, %%rsp\n\tleaq hook_name(%%rip), %%rdi\n\tcall hook@PLT\n\taddq $8, %%rsp\n\tmovl $1, %%eax\n\tmovl $3, %%edi\n\tleaq hook_mark(%%rip), %%rsi\n\tmovl $1, %%edx\n\tsyscall\n\tret\n\t.section .fini_array,"aw",@fini_array\n\t.quad call_hook\n\t.section .rodata\nhook_mark:\t.ascii "."\nhook_name:\t.asciz "%s"\n' "$1"
+}
+
+# stopper: a function stop() that has hook() end a thread and wait for it, and
+# then writes ".", which it can only while its library is mapped.
+stopper() {
+	printf '\t.text\n\t.globl stop\n\t.type stop,@function\nstop:\tsubq $8, %%rsp\n\tleaq stop_name(%%rip), %%rdi\n\tcall hook@PLT\n\taddq $8, %%rsp\n\tmovl $1, %%eax\n\tmovl $3, %%edi\n\tleaq stop_mark(%%rip), %%rsi\n\tmovl $1, %%edx\n\tsyscall\n\tret\n\t.section .rodata\nstop_mark:\t.ascii "."\nstop_name:\t.asciz "!"\n'
+}
+
+# finalizer: a __cxa_finalize(), which the loader calls for an object it unloads.
+finalizer() {
+	printf '\t.text\n\t.globl __cxa_finalize\n\t.type __cxa_finalize,@function\n__cxa_finalize:\tsubq $8, %%rsp\n\tleaq finalize_name(%%rip), %%rdi\n\tcall hook@PLT\n\taddq $8, %%rsp\n\tret\n\t.section .rodata\nfinalize_name:\t.asciz "%%"\n'
 }
 
 # writer FUNCTION OFFSET: a function that writes one of the object's two letters
@@ -221,6 +234,15 @@ caller init nowhere | library u
 # z's destructor closes the first library the program opened.
 closer '~' | library z
 
+# The destructor of 4 holds its own library, as one of a thread-local object
+# registered from a destructor does.
+closer '^' | library 4
+
+# 5 has an exit handler that ends its thread and waits for it.  6 stands for the
+# C library, whose __cxa_finalize() the loader calls.
+stopper | library 5
+finalizer | library 6
+
 # f needs 1.  lib1.so.new is another file with the name of lib1.so, which writes
 # 2; the commands hide, show, swap and unswap move these files about.
 { :; } | library 1
@@ -330,6 +352,43 @@ while [ $round -lt 21 ]; do
 done
 label="a cycle opened and closed over and over"
 one "open closed changed cycled same" "$cycles" "o$D/libx.so" c0 m "k$D/libx.so" m
+
+# A hold keeps a library mapped after its last handle, as a destructor of a
+# thread-local object that has not run keeps it.  The library goes with the next
+# dlclose() after the release, not with the release.
+label="a held library stays after dlclose() and after its release"
+one "open held closed ps dropped ps" spPS "o$D/libp.so" h0 c0 list u0 list
+label="a released library goes with the next dlclose() of another"
+one "open held closed dropped open psn closed " spnNPS "o$D/libp.so" h0 c0 u0 "o$D/libn.so" list c1 list
+label="a held library stays at the dlclose() of another"
+one "open held closed open closed ps" spnNPS "o$D/libp.so" h0 c0 "o$D/libn.so" c1 list
+label="two holds release one after the other"
+one "open held held closed dropped open closed ps dropped open closed " spnNnNPS "o$D/libp.so" h0 h0 c0 u0 \
+    "o$D/libn.so" c1 list u1 "o$D/libn.so" c2 list
+label="a held library is opened again and closed again"
+one "open held closed open closed ps dropped open closed " spPS "o$D/libp.so" h0 c0 "o$D/libp.so" c1 list u0 \
+    "o$D/libp.so" c2 list
+label="a hold released while the handle is open"
+one "open held dropped ps closed " spPS "o$D/libp.so" h0 u0 list c0 list
+label="a hold keeps what the library is bound to"
+one "open open held closed closed pse dropped open closed " speEPS "O$D/libp.so" "o$D/libe.so" h1 c0 c1 list u0 \
+    "o$D/libe.so" c2 list
+label="a library that is never unloaded needs no hold"
+one "open none closed i" iI "o$D/libi.so" h0 c0 list
+label="a hold that exit() finds is left"
+one "open held closed" spPS "o$D/libp.so" h0 c0
+label="a hold releases nothing of another error"
+one "open none held dropped undefined symbol: nowhere needed by \"$D/libu.so\"" spPS "o$D/libp.so" "o$D/libu.so" h0 u0 e
+label="a destructor that holds its own library"
+one "open +closed 4 dropped 4 open closed " 44.nN "o$D/lib4.so" c0 list u0 list "o$D/libn.so" c1 list
+
+# The exit handler of a library may wait for a thread that has the last hold of
+# it: the library must be there when the wait ends, and the thread that releases
+# the hold must not be the one that runs the handler.
+label="an exit handler that waits for the thread with the last hold"
+one "open open stop held closed 65 +exited 65" 65.56 "O$D/lib6.so" "o$D/lib5.so" s1 h1 c1 list x list
+label="a thread with the last hold that ends after dlclose()"
+one "open open stop held closed ended 65 open +closed 6" 65.56 "O$D/lib6.so" "o$D/lib5.so" s1 h1 c1 w list "o$D/lib5.so" c2 list
 
 # What a loaded library needs is looked for once: a later dlopen() neither fails
 # because that file has gone, nor maps another one put at its name.
