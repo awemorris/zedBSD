@@ -1136,8 +1136,6 @@ jit_bl_booleans(
 		vm_masm_jump(m, ways->when_false);
 }
 
-#endif
-
 /*
  * Gives the place, from the first slot of the unit's type feedback, of a
  * field (offsetof in struct vm_jit_fb_arith) of the slot of the instruction
@@ -1182,3 +1180,5 @@ jit_bl_note(
 	vm_masm_load64(&bl->masm, scratch, VM_MASM_CONSTS, (int32_t)(VM_JIT_K_FEEDBACK * 8U));
 	vm_masm_store8_imm(&bl->masm, scratch, (int32_t)place, 1U);
 }
+
+#endif
