@@ -97,7 +97,7 @@
    "paths": [
     "userland/desktop/libbrotli/dict.c"
    ],
-   "note": "Data only; libbrotli holds no code of the Brotli library."
+   "note": "The tables of dict.c, and in brotli.c the change of letters to upper case and the undoing of the move-to-front transform, come from RFC 7932."
   },
   {
    "id": "libjpeg-ijg",

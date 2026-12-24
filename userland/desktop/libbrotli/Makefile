@@ -6,9 +6,10 @@
 include $(dir $(lastword $(MAKEFILE_LIST)))sources.mk
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 
-# libbrotli: zedBSD's own Brotli decoder (RFC 7932) with the interface of the Brotli library's
-# <brotli/decode.h>; no code of the Brotli library.  dict.c is made from the RFC's text (tools/regenerate.sh);
-# the Simplified BSD License that goes with that data is installed with the library.
+# libbrotli: zedBSD's Brotli decoder (RFC 7932) with the interface of the Brotli library's
+# <brotli/decode.h>.  Its reading of a complex prefix code follows the Brotli library (MIT License,
+# brotli-MIT).  dict.c is made from the RFC's text (tools/regenerate.sh); that data and the code adapted
+# from the RFC are under the Simplified BSD License (RFC7932-BSD-2-Clause).
 LIBBROTLI_IMAGE_DATA := \
 	/usr/share/licenses/libbrotli/RFC7932-BSD-2-Clause=userland/desktop/libbrotli/RFC7932-BSD-2-Clause
 
