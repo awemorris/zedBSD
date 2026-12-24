@@ -240,6 +240,8 @@ canvas_log_quads(
 			canvas_log_give_up(log, batch, opened, quads_before, masks_before);
 			return ENOMEM;
 		}
+
+		/* The bounds grow to take the quad in. */
 		if (quad.left < bounds[0])
 			bounds[0] = quad.left;
 		if (quad.top < bounds[1])
