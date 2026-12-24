@@ -217,6 +217,16 @@ struct gpu_replay_image {
 	struct paint_clip clip;
 };
 
+/*
+ * Where an image is drawn (gpu_image_box): its rectangle in the target's
+ * pixels cut to the clip, and the uncut left and top with its texels to a
+ * pixel, which the shader finds the texel under a pixel by.
+ */
+struct gpu_image_box {
+	float rect[4];
+	float source[4];
+};
+
 /* No instance, or no command. */
 #define GPU_REPLAY_NONE		((size_t)-1)
 
@@ -291,6 +301,7 @@ static int gpu_replay_note(struct paint_gpu *gpu, size_t index, const struct pai
 static void gpu_replay_finish(struct paint_gpu *gpu, const struct paint_list *list, const struct paint_scroll *scroll, VkExtent2D extent, const struct paint_video_state *video);
 static int gpu_image_instance(struct paint_gpu *gpu, const struct paint_item *item, layout_unit scroll_y, VkExtent2D extent, const struct paint_clip *clip, struct gpu_instance *out, size_t *texture);
 static void gpu_image_finish(struct gpu_instance *instance, const struct paint_item *item, const struct paint_clip *clip);
+static int gpu_image_box(const struct paint_item *item, layout_unit scroll_y, VkExtent2D extent, const struct paint_clip *clip, int texel_width, int texel_height, struct gpu_image_box *box);
 static int gpu_stage_part(struct paint_gpu *gpu, const struct paint_item *item, VkExtent2D extent, struct gpu_instance *instance, uint32_t texel_x, uint32_t texel_y, uint32_t *x, uint32_t *y);
 static int gpu_shelf(struct paint_gpu *gpu, uint32_t width, uint32_t height, uint32_t *x, uint32_t *y);
 static struct paint_gpu_slot *gpu_slot(struct paint_gpu *gpu, const uint8_t *bitmap);
@@ -5292,6 +5303,54 @@ gpu_stage_image(
 }
 
 /*
+ * Measures where an image item whose texels are texel_width by texel_height
+ * is drawn in a target: its rectangle in pixels, scrolled, as the CPU
+ * renderer measures it, cut to the clip, and the uncut left and top with the
+ * texels to a pixel.  Reports whether any of it is drawn (0: none).
+ */
+static int
+gpu_image_box(
+	const struct paint_item *item,
+	layout_unit scroll_y,
+	VkExtent2D extent,
+	const struct paint_clip *clip,
+	int texel_width,
+	int texel_height,
+	struct gpu_image_box *box)
+{
+	/* The rectangle in pixels, scrolled, as the CPU renderer measures it. */
+	box->rect[0] = floorf(layout_to_px(item->x) + 0.5f);
+	box->rect[1] = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
+	box->rect[2] = floorf(layout_to_px(item->x + item->width) + 0.5f);
+	box->rect[3] = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f);
+
+	/* Where the image starts and its texels to a pixel, before the cut. */
+	box->source[0] = box->rect[0];
+	box->source[1] = box->rect[1];
+	box->source[2] = box->rect[2] > box->rect[0] ? (float)texel_width / (box->rect[2] - box->rect[0]) : 0.0f;
+	box->source[3] = box->rect[3] > box->rect[1] ? (float)texel_height / (box->rect[3] - box->rect[1]) : 0.0f;
+
+	/* Cut to the clip; an image outside it draws nothing. */
+	if (box->rect[0] < clip->left)
+		box->rect[0] = clip->left;
+	if (box->rect[1] < clip->top)
+		box->rect[1] = clip->top;
+	if (box->rect[2] > clip->right)
+		box->rect[2] = clip->right;
+	if (box->rect[3] > clip->bottom)
+		box->rect[3] = clip->bottom;
+	if (box->rect[2] <= box->rect[0] || box->rect[3] <= box->rect[1])
+		return 0;
+
+	/* An image above or below the target draws nothing. */
+	if (box->rect[3] <= 0.0f || box->rect[1] >= (float)extent.height)
+		return 0;
+
+	/* Succeeded: the image is drawn in the box. */
+	return 1;
+}
+
+/*
  * Makes the instance of an image item (an image shown smaller than it is is
  * drawn from a texture of the shown texels at fewer texels, a large image
  * without a texture of its own is placed in the atlas as every step-th texel of
@@ -5311,6 +5370,7 @@ gpu_image_instance(
 	size_t *texture)
 {
 	struct gpu_instance instance;
+	struct gpu_image_box box;
 	struct paint_item shown_item;
 	struct img_bitmap shown;
 	uint32_t atlas_x;
@@ -5330,6 +5390,7 @@ gpu_image_instance(
 	int taken;
 	int textured;
 	int wanted;
+	int visible;
 	int error;
 	uint32_t dropped;
 
@@ -5350,36 +5411,17 @@ gpu_image_instance(
 		texel_height = item->texel_height;
 	}
 
-	/* The rectangle in pixels, scrolled, as the CPU renderer measures it. */
-	memset(&instance, 0, sizeof(instance));
-	instance.rect[0] = floorf(layout_to_px(item->x) + 0.5f);
-	instance.rect[1] = floorf(layout_to_px(item->y - scroll_y) + 0.5f);
-	instance.rect[2] = floorf(layout_to_px(item->x + item->width) + 0.5f);
-	instance.rect[3] = floorf(layout_to_px(item->y - scroll_y + item->height) + 0.5f);
+	/* Where the image is drawn; one outside its clip or the target draws nothing. */
+	visible = gpu_image_box(item, scroll_y, extent, clip, texel_width, texel_height, &box);
+	if (!visible)
+		return GPU_IMAGE_NONE;
 
-	/* Where the image starts and its texels to a pixel, before the cut. */
-	instance.source[0] = instance.rect[0];
-	instance.source[1] = instance.rect[1];
-	instance.source[2] = instance.rect[2] > instance.rect[0] ? (float)texel_width / (instance.rect[2] - instance.rect[0]) : 0.0f;
-	instance.source[3] = instance.rect[3] > instance.rect[1] ? (float)texel_height / (instance.rect[3] - instance.rect[1]) : 0.0f;
+	/* The instance's rectangle, its start and step, and the texels it stretches. */
+	memset(&instance, 0, sizeof(instance));
+	memcpy(instance.rect, box.rect, sizeof(instance.rect));
+	memcpy(instance.source, box.source, sizeof(instance.source));
 	instance.texels[0] = (float)texel_width;
 	instance.texels[1] = (float)texel_height;
-
-	/* Cut to the clip; an image outside it draws nothing. */
-	if (instance.rect[0] < clip->left)
-		instance.rect[0] = clip->left;
-	if (instance.rect[1] < clip->top)
-		instance.rect[1] = clip->top;
-	if (instance.rect[2] > clip->right)
-		instance.rect[2] = clip->right;
-	if (instance.rect[3] > clip->bottom)
-		instance.rect[3] = clip->bottom;
-	if (instance.rect[2] <= instance.rect[0] || instance.rect[3] <= instance.rect[1])
-		return GPU_IMAGE_NONE;
-
-	/* An image above or below the target draws nothing. */
-	if (instance.rect[3] <= 0.0f || instance.rect[1] >= (float)extent.height)
-		return GPU_IMAGE_NONE;
 
 	/*
 	 * A canvas that keeps a record is drawn from a texture the GPU draws from it, its frame taken first so that the
