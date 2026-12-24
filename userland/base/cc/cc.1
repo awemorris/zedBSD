@@ -1608,8 +1608,22 @@ and a structure or union passed, returned or taken by
 that the calling convention puts in a floating-point register (on x86_64 an
 eightbyte of class SSE, or a long double result; on arm64 a homogeneous
 floating-point aggregate).
-A structure or union that only holds a floating-point member is not an error
-when the convention passes it in general registers or in memory.
+On x86_64, arm64 and i386 a structure or union that only holds a
+floating-point member is not an error when the convention passes it in
+general registers or in memory.
+On riscv64 a structure, union or
+.B _Complex
+value of at most 64 bytes with a
+.B float
+or
+.B double
+member, at any depth, is an error when it is passed, returned or taken by
+.BR va_arg ,
+a variable argument included, since
+.B lp64d
+puts such members in floating-point registers and there is no other
+convention to follow; a larger one travels by its address and is not.
+Passing the address of such an object, and having one, are not errors.
 An
 .B asm
 statement with an operand of a floating-point or vector constraint

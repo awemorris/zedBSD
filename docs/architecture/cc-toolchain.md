@@ -752,7 +752,11 @@ for the points that concern a user of the compiler.
   targets: the code is generated for the base of each architecture. `-m32`
   and `-msoft-float` are not supported for them. On riscv64 `-mabi=lp64`
   selects the soft-float ABI, under which a function that needs a
-  floating-point value is an error, as under `-mgeneral-regs-only`; the
+  floating-point value is an error, as under `-mgeneral-regs-only`. That
+  includes a structure, union or `_Complex` value of at most 64 bytes with a
+  `float` or `double` member passed, returned or taken by `va_arg`: the back
+  end has the `lp64d` convention only, which would put the member in a
+  floating-point register. The
   linker takes the output's floating-point ABI from its inputs, which must all
   have the same one.
 - The linker has no linker scripts (a version script that lists exported names

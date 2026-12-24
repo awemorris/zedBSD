@@ -617,6 +617,12 @@ verify_symbols(
  * long double is passed in memory but comes back in st(0); on arm64 only a
  * homogeneous floating-point aggregate goes to V registers.  i386 passes and
  * returns every aggregate in memory or in general registers.
+ *
+ * On riscv64 a float or double member alone does count.  The back end follows
+ * lp64d, which puts such members in floating registers, and code kept to the
+ * general registers, soft-float lp64 among it, has no other convention to
+ * follow.  An aggregate over 64 bytes has no leaves here and travels by its
+ * address in both conventions.
  */
 static int
 agg_needs_fp(
@@ -647,6 +653,13 @@ agg_needs_fp(
 	case ZC_ARCH_ARM64:
 		a64_classify(IR_BLK, agg, &a64);
 		return a64.kind == A64_ARG_HFA || a64.kind == A64_ARG_FPR;
+	case ZC_ARCH_RISCV64:
+		/* The leaves list the members of nested structs, arrays and unions too. */
+		for (index = 0; index < agg->leaf_count; index++) {
+			if (agg->leaves[index].type == IR_F32 || agg->leaves[index].type == IR_F64)
+				return 1;
+		}
+		return 0;
 	default:
 		return 0;
 	}
