@@ -9,7 +9,8 @@
  * The About page: the mark and the system's name, then two cards of
  * values, this computer (its name, processor, graphics and screen) and its
  * software (the system's version, the kernel, the architecture and how
- * long it has run).
+ * long it has run).  Its "Licenses" button shows the licenses of what is
+ * installed in place of the cards (page-licenses.c).
  */
 
 #include "settings.h"
@@ -42,6 +43,7 @@
 /* The space between two cards, and a button's height. */
 #define ABOUT_CARD_GAP		18
 #define ABOUT_BUTTON_HEIGHT	32
+#define ABOUT_BUTTON_GAP	10
 
 /*
  * One row of a card of values: its label and its value.  The rows of a
@@ -76,8 +78,15 @@ se_about_draw(
 	const char *system;
 	char memory[64];
 	char text[64];
+	int button;
 	int count;
 	int y;
+
+	/* The licenses take the page while they are shown. */
+	if (app->licenses.view != SE_LICENSES_ABOUT) {
+		y = se_licenses_draw(app, canvas, x, top, width);
+		return y;
+	}
 
 	/* The mark and the name. */
 	about = &app->about;
@@ -117,23 +126,35 @@ se_about_draw(
 	count = about_add(rows, count, kl_tr("Up for"), text);
 	y = about_card(app, canvas, x, y + ABOUT_CARD_GAP, width, kl_tr("Software"), rows, count);
 
-	/* The Welcome again (ws164-p002). */
+	/* The Welcome again (ws164-p002), and the licenses beside it. */
 	y += ABOUT_CARD_GAP;
-	(void)se_button_draw(app, canvas, x, y, kl_tr("Show Welcome again"), 0, 1, SE_ABOUT_WELCOME);
+	button = se_button_draw(app, canvas, x, y, kl_tr("Show Welcome again"), 0, 1, SE_ABOUT_WELCOME);
+	(void)se_button_draw(app, canvas, x + button + ABOUT_BUTTON_GAP, y, kl_tr("Licenses"), 0, 1, SE_LICENSES_OPEN);
 
-	/* The edge below the button. */
+	/* The edge below the buttons. */
 	return y + ABOUT_BUTTON_HEIGHT;
 }
 
 /*
  * Carries out a press of the About page's control: "Show Welcome again"
- * starts the Welcome in the window (ws164-p002).
+ * starts the Welcome in the window (ws164-p002), "Licenses" opens the
+ * licenses, and the licenses' own controls are theirs.
  */
 void
 se_about_press(
 	struct se_app *app,
 	int index)
 {
+	/* The licenses' button, and the controls of the view. */
+	if (index == SE_LICENSES_OPEN) {
+		se_licenses_open(app);
+		return;
+	}
+	if (app->licenses.view != SE_LICENSES_ABOUT) {
+		se_licenses_press(app, index);
+		return;
+	}
+
 	/* The Welcome. */
 	if (index == SE_ABOUT_WELCOME)
 		se_welcome_start(app);

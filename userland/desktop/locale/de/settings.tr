@@ -1,5 +1,5 @@
 # The settings domain's texts in de (mk/tools/tr.py update).
-# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:586
+# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:594
 msg	Settings	Einstellungen
 # userland/desktop/locale/settings.keys:4
 msg	Change how {1} looks and works.	Aussehen und Verhalten von {1} ändern.
@@ -39,7 +39,7 @@ msg	Choose which applications may notify you.	Wählen, welche Anwendungen benach
 msg	Sound	Ton
 # userland/desktop/locale/settings.keys:22
 msg	Volume and the sound output.	Lautstärke und Tonausgabe.
-# userland/desktop/locale/settings.keys:23, userland/desktop/settings/page-about.c:95
+# userland/desktop/locale/settings.keys:23, userland/desktop/settings/page-about.c:104
 msg	Display	Anzeige
 # userland/desktop/locale/settings.keys:24
 msg	Arrange the displays and set their resolution and brightness.	Bildschirme anordnen sowie Auflösung und Helligkeit einstellen.
@@ -323,7 +323,7 @@ msg	UTC	UTC
 msg	Cancel	Abbrechen
 # userland/desktop/settings/dialog.c:491, userland/desktop/settings/welcome.c:268
 msg	Close	Schließen
-# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/welcome.c:258
+# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/page-licenses.c:854
 msg	Back	Zurück
 # userland/desktop/settings/network.c:383, userland/desktop/settings/network.c:433, userland/desktop/settings/page-network.c:1400
 msg	Connecting to {1}...	Verbindung mit {1} wird hergestellt...
@@ -355,30 +355,32 @@ msg	Could not join {1} ({2}).	Beitritt zu {1} fehlgeschlagen ({2}).
 msg	Network settings are not available on this desktop.	Netzwerkeinstellungen sind auf diesem Desktop nicht verfügbar.
 # userland/desktop/settings/network.c:864
 msg	Wait for the network to answer, then try again.	Warten Sie auf die Antwort des Netzwerks und versuchen Sie es erneut.
-# userland/desktop/settings/page-about.c:88
+# userland/desktop/settings/page-about.c:97
 msg	Computer name	Computername
-# userland/desktop/settings/page-about.c:89
+# userland/desktop/settings/page-about.c:98
 msg	Processor	Prozessor
-# userland/desktop/settings/page-about.c:93
+# userland/desktop/settings/page-about.c:102
 msg	Processors	Prozessoren
-# userland/desktop/settings/page-about.c:94, userland/desktop/settings/page-display.c:820
+# userland/desktop/settings/page-about.c:103, userland/desktop/settings/page-display.c:820
 msg	Graphics	Grafik
-# userland/desktop/settings/page-about.c:99
+# userland/desktop/settings/page-about.c:108
 msg	Memory	Arbeitsspeicher
-# userland/desktop/settings/page-about.c:100
+# userland/desktop/settings/page-about.c:109
 msg	This computer	Dieser Computer
-# userland/desktop/settings/page-about.c:113
-msg	Operating system	Betriebssystem
-# userland/desktop/settings/page-about.c:114
-msg	Kernel	Kernel
-# userland/desktop/settings/page-about.c:115
-msg	Architecture	Architektur
-# userland/desktop/settings/page-about.c:117
-msg	Up for	Laufzeit
-# userland/desktop/settings/page-about.c:118
-msg	Software	Software
 # userland/desktop/settings/page-about.c:122
+msg	Operating system	Betriebssystem
+# userland/desktop/settings/page-about.c:123
+msg	Kernel	Kernel
+# userland/desktop/settings/page-about.c:124
+msg	Architecture	Architektur
+# userland/desktop/settings/page-about.c:126
+msg	Up for	Laufzeit
+# userland/desktop/settings/page-about.c:127
+msg	Software	Software
+# userland/desktop/settings/page-about.c:131
 msg	Show Welcome again	Willkommensbildschirm erneut anzeigen
+# userland/desktop/settings/page-about.c:132, userland/desktop/settings/page-licenses.c:661
+msg	Licenses	Lizenzen
 # userland/desktop/settings/page-bluetooth.c:111
 msg	This desktop has no Bluetooth.	Dieser Desktop hat kein Bluetooth.
 # userland/desktop/settings/page-bluetooth.c:386
@@ -761,6 +763,18 @@ msg	Only an administrator can change the login screen's language.	Nur ein Admini
 msg	Your password is wrong.	Ihr Passwort ist falsch.
 # userland/desktop/settings/page-languages.c:560, userland/desktop/settings/page-remote-desktop.c:297, userland/desktop/settings/page-remote-desktop.c:324
 msg	Another change is under way. Try again in a moment.	Eine andere Änderung läuft bereits. Bitte gleich erneut versuchen.
+# userland/desktop/settings/page-licenses.c:676
+msg	Added packages	Hinzugefügte Pakete
+# userland/desktop/settings/page-licenses.c:686, userland/desktop/settings/page-licenses.c:954
+msg	The license index has errors.	Der Lizenzindex enthält Fehler.
+# userland/desktop/settings/page-licenses.c:761, userland/desktop/settings/page-licenses.c:889, userland/desktop/settings/page-licenses.c:1084
+msg	{1} cannot be read.	{1} kann nicht gelesen werden.
+# userland/desktop/settings/page-licenses.c:769
+msg	{1} more are in {2}.	{1} weitere befinden sich in {2}.
+# userland/desktop/settings/page-licenses.c:1122
+msg	The rest is in {1}.	Der Rest steht in {1}.
+# userland/desktop/settings/page-licenses.c:1164
+msg	Other files	Weitere Dateien
 # userland/desktop/settings/page-look.c:127
 msg	Dark appearance	Dunkles Erscheinungsbild
 # userland/desktop/settings/page-look.c:129
@@ -1277,9 +1291,9 @@ msg	IPv6 link-local	IPv6 Link-Local
 msg	Static address	Statische Adresse
 # userland/desktop/settings/page-wired.c:443
 msg	Not known	Unbekannt
-# userland/desktop/settings/search.c:286
+# userland/desktop/settings/search.c:290
 msg	Nothing matches "{1}".	Keine Treffer für „{1}“.
-# userland/desktop/settings/search.c:530
+# userland/desktop/settings/search.c:534
 msg	Coming in a later version	Kommt in einer späteren Version
 # userland/desktop/settings/storage.c:48
 msg	There is no home folder to analyse.	Kein persönlicher Ordner zum Analysieren vorhanden.
@@ -1289,9 +1303,9 @@ msg	The folder could not be read ({1}).	Der Ordner konnte nicht gelesen werden (
 msg	The Trash could not be emptied ({1}).	Der Papierkorb konnte nicht geleert werden ({1}).
 # userland/desktop/settings/storage.c:167
 msg	Some items could not be removed from the Trash ({1}).	Einige Elemente konnten nicht aus dem Papierkorb entfernt werden ({1}).
-# userland/desktop/settings/titlebar.c:227
+# userland/desktop/settings/titlebar.c:231
 msg	Search settings	Einstellungen durchsuchen
-# userland/desktop/settings/ui.c:589
+# userland/desktop/settings/ui.c:597
 msg	Search	Suchen
 # userland/desktop/settings/welcome.c:171, userland/desktop/settings/welcome.c:172
 msg	Skip	Überspringen

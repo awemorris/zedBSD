@@ -1,5 +1,5 @@
 # The settings domain's texts in es (mk/tools/tr.py update).
-# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:586
+# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:594
 msg	Settings	Ajustes
 # userland/desktop/locale/settings.keys:4
 msg	Change how {1} looks and works.	Cambiar el aspecto y el funcionamiento de {1}.
@@ -39,7 +39,7 @@ msg	Choose which applications may notify you.	Elegir qué aplicaciones pueden en
 msg	Sound	Sonido
 # userland/desktop/locale/settings.keys:22
 msg	Volume and the sound output.	Volumen y salida de sonido.
-# userland/desktop/locale/settings.keys:23, userland/desktop/settings/page-about.c:95
+# userland/desktop/locale/settings.keys:23, userland/desktop/settings/page-about.c:104
 msg	Display	Pantalla
 # userland/desktop/locale/settings.keys:24
 msg	Arrange the displays and set their resolution and brightness.	Organizar las pantallas y ajustar su resolución y brillo.
@@ -323,7 +323,7 @@ msg	UTC	UTC
 msg	Cancel	Cancelar
 # userland/desktop/settings/dialog.c:491, userland/desktop/settings/welcome.c:268
 msg	Close	Cerrar
-# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/welcome.c:258
+# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/page-licenses.c:854
 msg	Back	Atrás
 # userland/desktop/settings/network.c:383, userland/desktop/settings/network.c:433, userland/desktop/settings/page-network.c:1400
 msg	Connecting to {1}...	Conectando a {1}...
@@ -355,30 +355,32 @@ msg	Could not join {1} ({2}).	No se pudo unir a {1} ({2}).
 msg	Network settings are not available on this desktop.	La configuración de red no está disponible en este escritorio.
 # userland/desktop/settings/network.c:864
 msg	Wait for the network to answer, then try again.	Espere a que responda la red e inténtelo de nuevo.
-# userland/desktop/settings/page-about.c:88
+# userland/desktop/settings/page-about.c:97
 msg	Computer name	Nombre del equipo
-# userland/desktop/settings/page-about.c:89
+# userland/desktop/settings/page-about.c:98
 msg	Processor	Procesador
-# userland/desktop/settings/page-about.c:93
+# userland/desktop/settings/page-about.c:102
 msg	Processors	Procesadores
-# userland/desktop/settings/page-about.c:94, userland/desktop/settings/page-display.c:820
+# userland/desktop/settings/page-about.c:103, userland/desktop/settings/page-display.c:820
 msg	Graphics	Gráficos
-# userland/desktop/settings/page-about.c:99
+# userland/desktop/settings/page-about.c:108
 msg	Memory	Memoria
-# userland/desktop/settings/page-about.c:100
+# userland/desktop/settings/page-about.c:109
 msg	This computer	Este equipo
-# userland/desktop/settings/page-about.c:113
-msg	Operating system	Sistema operativo
-# userland/desktop/settings/page-about.c:114
-msg	Kernel	Núcleo
-# userland/desktop/settings/page-about.c:115
-msg	Architecture	Arquitectura
-# userland/desktop/settings/page-about.c:117
-msg	Up for	Tiempo activo
-# userland/desktop/settings/page-about.c:118
-msg	Software	Software
 # userland/desktop/settings/page-about.c:122
+msg	Operating system	Sistema operativo
+# userland/desktop/settings/page-about.c:123
+msg	Kernel	Núcleo
+# userland/desktop/settings/page-about.c:124
+msg	Architecture	Arquitectura
+# userland/desktop/settings/page-about.c:126
+msg	Up for	Tiempo activo
+# userland/desktop/settings/page-about.c:127
+msg	Software	Software
+# userland/desktop/settings/page-about.c:131
 msg	Show Welcome again	Mostrar de nuevo la bienvenida
+# userland/desktop/settings/page-about.c:132, userland/desktop/settings/page-licenses.c:661
+msg	Licenses	Licencias
 # userland/desktop/settings/page-bluetooth.c:111
 msg	This desktop has no Bluetooth.	Este escritorio no tiene Bluetooth.
 # userland/desktop/settings/page-bluetooth.c:386
@@ -761,6 +763,18 @@ msg	Only an administrator can change the login screen's language.	Solo un admini
 msg	Your password is wrong.	Su contraseña es incorrecta.
 # userland/desktop/settings/page-languages.c:560, userland/desktop/settings/page-remote-desktop.c:297, userland/desktop/settings/page-remote-desktop.c:324
 msg	Another change is under way. Try again in a moment.	Hay otro cambio en curso. Inténtelo en un momento.
+# userland/desktop/settings/page-licenses.c:676
+msg	Added packages	Paquetes añadidos
+# userland/desktop/settings/page-licenses.c:686, userland/desktop/settings/page-licenses.c:954
+msg	The license index has errors.	El índice de licencias contiene errores.
+# userland/desktop/settings/page-licenses.c:761, userland/desktop/settings/page-licenses.c:889, userland/desktop/settings/page-licenses.c:1084
+msg	{1} cannot be read.	No se puede leer {1}.
+# userland/desktop/settings/page-licenses.c:769
+msg	{1} more are in {2}.	Hay {1} más en {2}.
+# userland/desktop/settings/page-licenses.c:1122
+msg	The rest is in {1}.	El resto está en {1}.
+# userland/desktop/settings/page-licenses.c:1164
+msg	Other files	Otros archivos
 # userland/desktop/settings/page-look.c:127
 msg	Dark appearance	Apariencia oscura
 # userland/desktop/settings/page-look.c:129
@@ -1277,9 +1291,9 @@ msg	IPv6 link-local	IPv6 enlace local
 msg	Static address	Dirección estática
 # userland/desktop/settings/page-wired.c:443
 msg	Not known	Desconocido
-# userland/desktop/settings/search.c:286
+# userland/desktop/settings/search.c:290
 msg	Nothing matches "{1}".	Nada coincide con "{1}".
-# userland/desktop/settings/search.c:530
+# userland/desktop/settings/search.c:534
 msg	Coming in a later version	Disponible en una versión posterior
 # userland/desktop/settings/storage.c:48
 msg	There is no home folder to analyse.	No hay carpeta personal que analizar.
@@ -1289,9 +1303,9 @@ msg	The folder could not be read ({1}).	No se pudo leer la carpeta ({1}).
 msg	The Trash could not be emptied ({1}).	No se pudo vaciar la papelera ({1}).
 # userland/desktop/settings/storage.c:167
 msg	Some items could not be removed from the Trash ({1}).	Algunos elementos no se pudieron eliminar de la papelera ({1}).
-# userland/desktop/settings/titlebar.c:227
+# userland/desktop/settings/titlebar.c:231
 msg	Search settings	Buscar en ajustes
-# userland/desktop/settings/ui.c:589
+# userland/desktop/settings/ui.c:597
 msg	Search	Buscar
 # userland/desktop/settings/welcome.c:171, userland/desktop/settings/welcome.c:172
 msg	Skip	Omitir

@@ -360,6 +360,12 @@ se_ui_go(
 	/* No swatch keeps the keyboard across pages (ws177-p004). */
 	app->look.accent_focus = 0;
 
+	/* About's licenses close when a page is chosen, About again too, which shows it from its top. */
+	if (app->licenses.view != SE_LICENSES_ABOUT) {
+		se_licenses_leave(app);
+		app->page_scroll = 0;
+	}
+
 	/* The page shown stays, without a new step (said again for whoever asked it). */
 	if (page == app->page) {
 		se_log("PAGE %s", se_pages[page].word);
@@ -575,8 +581,10 @@ se_ui_titlebar_state(
 	if (app->history_index > 0)
 		state->can_back = 1;
 
-	/* A search shown can always go back to its page. */
+	/* A search shown can always go back to its page, and About's licenses to About. */
 	if (app->search.active != 0)
+		state->can_back = 1;
+	if (app->page == SE_PAGE_ABOUT && app->licenses.view != SE_LICENSES_ABOUT)
 		state->can_back = 1;
 	state->can_forward = 0;
 	if (app->history_index + 1 < app->history_count)
@@ -672,6 +680,8 @@ se_ui_menu_state(
 
 	/* The history's steps, the list and the page. */
 	if (app->history_index > 0)
+		state->can_back = 1;
+	if (app->page == SE_PAGE_ABOUT && app->licenses.view != SE_LICENSES_ABOUT)
 		state->can_back = 1;
 	if (app->history_index + 1 < app->history_count)
 		state->can_forward = 1;
@@ -1693,10 +1703,19 @@ static void
 ui_back(
 	struct se_app *app)
 {
+	int stepped;
+
 	/* A search shown goes back to the page it covers. */
 	if (app->search.active != 0) {
 		se_search_end(app);
 		return;
+	}
+
+	/* About's licenses step back one view first. */
+	if (app->page == SE_PAGE_ABOUT) {
+		stepped = se_licenses_back(app);
+		if (stepped)
+			return;
 	}
 
 	/* The first step has nothing before it. */
@@ -1721,8 +1740,9 @@ ui_forward(
 	if (app->history_index + 1 >= app->history_count)
 		return;
 
-	/* A search shown gives way to the step after. */
+	/* A search shown gives way to the step after, and About's licenses close behind it. */
 	se_search_end(app);
+	se_licenses_leave(app);
 
 	/* The step after, from its top. */
 	app->history_index++;

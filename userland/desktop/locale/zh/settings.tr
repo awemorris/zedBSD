@@ -1,5 +1,5 @@
 # The settings domain's texts in zh (mk/tools/tr.py update).
-# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:586
+# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:594
 msg	Settings	设置
 # userland/desktop/locale/settings.keys:4
 msg	Change how {1} looks and works.	更改 {1} 的外观与工作方式。
@@ -39,7 +39,7 @@ msg	Choose which applications may notify you.	选择允许发送通知的应用�
 msg	Sound	声音
 # userland/desktop/locale/settings.keys:22
 msg	Volume and the sound output.	音量和音频输出。
-# userland/desktop/locale/settings.keys:23, userland/desktop/settings/page-about.c:95
+# userland/desktop/locale/settings.keys:23, userland/desktop/settings/page-about.c:104
 msg	Display	显示
 # userland/desktop/locale/settings.keys:24
 msg	Arrange the displays and set their resolution and brightness.	排列显示器并设置分辨率和亮度。
@@ -323,7 +323,7 @@ msg	UTC	UTC
 msg	Cancel	取消
 # userland/desktop/settings/dialog.c:491, userland/desktop/settings/welcome.c:268
 msg	Close	关闭
-# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/welcome.c:258
+# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/page-licenses.c:854
 msg	Back	返回
 # userland/desktop/settings/network.c:383, userland/desktop/settings/network.c:433, userland/desktop/settings/page-network.c:1400
 msg	Connecting to {1}...	正在连接到 {1}...
@@ -355,30 +355,32 @@ msg	Could not join {1} ({2}).	无法加入 {1}（{2}）。
 msg	Network settings are not available on this desktop.	此桌面环境中无法使用网络设置。
 # userland/desktop/settings/network.c:864
 msg	Wait for the network to answer, then try again.	请等待网络响应后重试。
-# userland/desktop/settings/page-about.c:88
+# userland/desktop/settings/page-about.c:97
 msg	Computer name	电脑名称
-# userland/desktop/settings/page-about.c:89
+# userland/desktop/settings/page-about.c:98
 msg	Processor	处理器
-# userland/desktop/settings/page-about.c:93
+# userland/desktop/settings/page-about.c:102
 msg	Processors	处理器数
-# userland/desktop/settings/page-about.c:94, userland/desktop/settings/page-display.c:820
+# userland/desktop/settings/page-about.c:103, userland/desktop/settings/page-display.c:820
 msg	Graphics	图形
-# userland/desktop/settings/page-about.c:99
+# userland/desktop/settings/page-about.c:108
 msg	Memory	内存
-# userland/desktop/settings/page-about.c:100
+# userland/desktop/settings/page-about.c:109
 msg	This computer	这台电脑
-# userland/desktop/settings/page-about.c:113
-msg	Operating system	操作系统
-# userland/desktop/settings/page-about.c:114
-msg	Kernel	内核
-# userland/desktop/settings/page-about.c:115
-msg	Architecture	架构
-# userland/desktop/settings/page-about.c:117
-msg	Up for	运行时间
-# userland/desktop/settings/page-about.c:118
-msg	Software	软件
 # userland/desktop/settings/page-about.c:122
+msg	Operating system	操作系统
+# userland/desktop/settings/page-about.c:123
+msg	Kernel	内核
+# userland/desktop/settings/page-about.c:124
+msg	Architecture	架构
+# userland/desktop/settings/page-about.c:126
+msg	Up for	运行时间
+# userland/desktop/settings/page-about.c:127
+msg	Software	软件
+# userland/desktop/settings/page-about.c:131
 msg	Show Welcome again	再次显示欢迎界面
+# userland/desktop/settings/page-about.c:132, userland/desktop/settings/page-licenses.c:661
+msg	Licenses	许可证
 # userland/desktop/settings/page-bluetooth.c:111
 msg	This desktop has no Bluetooth.	此桌面没有蓝牙。
 # userland/desktop/settings/page-bluetooth.c:386
@@ -761,6 +763,18 @@ msg	Only an administrator can change the login screen's language.	只有管理�
 msg	Your password is wrong.	密码错误。
 # userland/desktop/settings/page-languages.c:560, userland/desktop/settings/page-remote-desktop.c:297, userland/desktop/settings/page-remote-desktop.c:324
 msg	Another change is under way. Try again in a moment.	另一项更改正在进行中，请稍后重试。
+# userland/desktop/settings/page-licenses.c:676
+msg	Added packages	添加的软件包
+# userland/desktop/settings/page-licenses.c:686, userland/desktop/settings/page-licenses.c:954
+msg	The license index has errors.	许可证索引有错误。
+# userland/desktop/settings/page-licenses.c:761, userland/desktop/settings/page-licenses.c:889, userland/desktop/settings/page-licenses.c:1084
+msg	{1} cannot be read.	无法读取 {1}。
+# userland/desktop/settings/page-licenses.c:769
+msg	{1} more are in {2}.	另有 {1} 项位于 {2}。
+# userland/desktop/settings/page-licenses.c:1122
+msg	The rest is in {1}.	其余内容位于 {1}。
+# userland/desktop/settings/page-licenses.c:1164
+msg	Other files	其他文件
 # userland/desktop/settings/page-look.c:127
 msg	Dark appearance	深色外观
 # userland/desktop/settings/page-look.c:129
@@ -1277,9 +1291,9 @@ msg	IPv6 link-local	IPv6 链路本地
 msg	Static address	静态地址
 # userland/desktop/settings/page-wired.c:443
 msg	Not known	未知
-# userland/desktop/settings/search.c:286
+# userland/desktop/settings/search.c:290
 msg	Nothing matches "{1}".	没有与“{1}”匹配的结果。
-# userland/desktop/settings/search.c:530
+# userland/desktop/settings/search.c:534
 msg	Coming in a later version	将在后续版本中提供
 # userland/desktop/settings/storage.c:48
 msg	There is no home folder to analyse.	没有可分析的主文件夹。
@@ -1289,9 +1303,9 @@ msg	The folder could not be read ({1}).	无法读取文件夹（{1}）。
 msg	The Trash could not be emptied ({1}).	无法清空废纸篓（{1}）。
 # userland/desktop/settings/storage.c:167
 msg	Some items could not be removed from the Trash ({1}).	部分项目无法从废纸篓中移除（{1}）。
-# userland/desktop/settings/titlebar.c:227
+# userland/desktop/settings/titlebar.c:231
 msg	Search settings	搜索设置
-# userland/desktop/settings/ui.c:589
+# userland/desktop/settings/ui.c:597
 msg	Search	搜索
 # userland/desktop/settings/welcome.c:171, userland/desktop/settings/welcome.c:172
 msg	Skip	跳过
