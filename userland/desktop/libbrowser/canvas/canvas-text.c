@@ -20,6 +20,8 @@
  * or by a box of pixels, is drawn glyph by glyph from the masks kept for the
  * glyphs (canvas-glyph.c), each pen at a quarter of a pixel.  Any other, and
  * a text whose glyphs overlap, is drawn as one path of all its outlines.
+ * Either way, a filled text through a transform that neither turns nor
+ * slants it has its baseline on a whole pixel.
  */
 
 #include "canvas/canvas.h"
@@ -60,6 +62,7 @@ static int canvas_spacer_start(struct canvas_spacer *spacer, const struct canvas
 static double canvas_spacing_after(struct canvas_spacer *spacer, const uint32_t *points, size_t count, size_t index);
 static int canvas_invisible(uint32_t code_point);
 static void canvas_text_anchor(const struct canvas_state *state, int rtl, double ascent, double descent, double width, double *shift, double *offset);
+static double canvas_text_baseline(const struct vec_matrix *matrix, double baseline);
 static int canvas_text_place(struct canvas_spacer *spacer, struct text_system *system, const struct text_font *font, const uint32_t *code_points, size_t count, struct canvas_placed *placed, double *width);
 static int canvas_text_glyphs(struct canvas_surface *surface, struct text_system *system, const struct text_font *font, const uint32_t *code_points, size_t count, const struct canvas_placed *placed, double start, double baseline, int *handled, int *note);
 static void canvas_text_paint(struct canvas_surface *surface, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks, int *note);
@@ -520,6 +523,7 @@ canvas_draw_text(
 	double squeeze;
 	double shift;
 	double offset;
+	double baseline;
 	int handled;
 	int error;
 
@@ -560,16 +564,44 @@ canvas_draw_text(
 	if (squeeze != 1.0)
 		canvas_transform_multiply(surface, squeeze, 0.0, 0.0, 1.0, (x + shift) * (1.0 - squeeze), 0.0);
 
+	/* A filled text's baseline, which both ways of drawing it take; a stroked one stands where it is asked. */
+	baseline = y + offset;
+	if (!stroke)
+		baseline = canvas_text_baseline(&surface->state.matrix, baseline);
+
 	/* Glyph by glyph from the kept masks when the text can be drawn so; else its outlines as one path. */
 	handled = 0;
 	error = 0;
 	if (!stroke)
-		error = canvas_text_glyphs(surface, system, font, code_points, count, placed, x + shift, y + offset, &handled, note);
+		error = canvas_text_glyphs(surface, system, font, code_points, count, placed, x + shift, baseline, &handled, note);
 	if (error == 0 && !handled)
-		error = canvas_text_outlines(surface, system, font, code_points, count, placed, x + shift, y + offset, stroke, note);
+		error = canvas_text_outlines(surface, system, font, code_points, count, placed, x + shift, baseline, stroke, note);
 	surface->state.matrix = matrix;
 	free(placed);
 	return error == ENOMEM ? ENOMEM : 0;
+}
+
+/*
+ * Gives the baseline, in the user's space, of a filled text through a
+ * transform that neither turns nor slants it (flipped or not): the one that
+ * stands on a whole pixel of the canvas, half a pixel going down, so that
+ * the same rows of the glyphs are sharp wherever the text is put.  Another
+ * transform leaves the baseline as it is.
+ */
+static double
+canvas_text_baseline(
+	const struct vec_matrix *matrix,
+	double baseline)
+{
+	double device;
+
+	/* Turned, slanted or flattened: as asked. */
+	if (matrix->b != 0.0f || matrix->c != 0.0f || matrix->d == 0.0f)
+		return baseline;
+
+	/* The canvas's row nearest the baseline, taken back to the user's space. */
+	device = (double)matrix->d * baseline + (double)matrix->f;
+	return (floor(device + 0.5) - (double)matrix->f) / (double)matrix->d;
 }
 
 /*
