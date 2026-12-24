@@ -44,13 +44,14 @@
 #define MODEL_MAGIC_SIZE	8U
 #define MODEL_VERSION		1U
 
-/* The header's size, and where its fields lie: the version, the file's size, the header's size, the six counts and the ten part positions. */
+/* The header's size, and where its fields lie: the version, the file's size, the header's size, the six counts, the ten part positions and the end of the noun classes. */
 #define MODEL_HEADER_SIZE	128U
 #define MODEL_VERSION_AT	8U
 #define MODEL_FILE_SIZE_AT	12U
 #define MODEL_HEADER_SIZE_AT	16U
 #define MODEL_COUNTS_AT		24U
 #define MODEL_PARTS_AT		48U
+#define MODEL_NOUN_END_AT	92U
 
 /* The number of parts after the header. */
 #define MODEL_PARTS		10U
@@ -447,6 +448,40 @@ ja_model_class_kind(
 }
 
 /*
+ * Says whether a class is a noun's: one of the classes from the common
+ * noun's up to the end the table gives.  A number outside the table and a
+ * closed table have no nouns.
+ */
+bool
+ja_model_class_is_noun(
+	const struct ja_model *model,
+	uint32_t word_class)
+{
+	/* The classes before the common noun's are fixed ones that are not nouns. */
+	if (word_class < JA_MODEL_CLASS_NOUN)
+		return false;
+
+	/* The nouns end at the table's number, which is inside the table and is 0 in a closed one. */
+	if (word_class >= model->noun_end)
+		return false;
+
+	/* A noun. */
+	return true;
+}
+
+/*
+ * Gives how many classes the table has, so that a caller can make an array
+ * with a place for each; a closed table has none.
+ */
+uint32_t
+ja_model_class_count(
+	const struct ja_model *model)
+{
+	/* The number from the header, 0 in a closed table. */
+	return model->class_count;
+}
+
+/*
  * Gives what it costs for a word of one class to follow a word of another;
  * a number outside the table stands for the unknown word's class.
  */
@@ -792,6 +827,11 @@ model_check(
 
 	/* Refuses a table without the fixed classes, or with more than the format allows. */
 	if (model->class_count < MODEL_CLASS_MIN || model->class_count > MODEL_CLASS_MAX)
+		return EINVAL;
+
+	/* Refuses a range of nouns that leaves out the common noun or reaches past the classes. */
+	model->noun_end = model_read(model, MODEL_NOUN_END_AT, 4U);
+	if (model->noun_end <= JA_MODEL_CLASS_NOUN || model->noun_end > model->class_count)
 		return EINVAL;
 
 	/* Works out each part's size from the counts, in the order the parts lie. */

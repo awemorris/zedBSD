@@ -48,6 +48,9 @@
 #define JA_MODEL_WORD_UNKNOWN	1U
 #define JA_MODEL_CLASS_UNKNOWN	1U
 
+/* The class of the common noun, which is the first of every table's noun classes. */
+#define JA_MODEL_CLASS_NOUN	4U
+
 /*
  * What one character of a composition is.
  *
@@ -306,6 +309,9 @@ struct ja_model {
 	uint32_t bigram_count;
 	uint32_t string_size;
 
+	/* The class after the last noun: the nouns are the classes from JA_MODEL_CLASS_NOUN up to but not including it. */
+	uint32_t noun_end;
+
 	/* Where each part begins, in bytes from the start of the file. */
 	uint32_t label_offset;
 	uint32_t child_offset;
@@ -415,6 +421,8 @@ bool ja_model_word(const struct ja_model *model, uint32_t pair, struct ja_model_
 uint32_t ja_model_lexeme_class(const struct ja_model *model, uint32_t lexeme);
 uint32_t ja_model_lexeme_cost(const struct ja_model *model, uint32_t lexeme);
 uint32_t ja_model_class_kind(const struct ja_model *model, uint32_t word_class);
+bool ja_model_class_is_noun(const struct ja_model *model, uint32_t word_class);
+uint32_t ja_model_class_count(const struct ja_model *model);
 uint32_t ja_model_connect_class(const struct ja_model *model, uint32_t left_class, uint32_t right_class);
 uint32_t ja_model_connect(const struct ja_model *model, uint32_t left, uint32_t right);
 void ja_model_row(const struct ja_model *model, uint32_t left, uint32_t *first, uint32_t *end);
