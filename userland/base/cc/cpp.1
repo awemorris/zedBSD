@@ -58,9 +58,16 @@ The compiler driver
 .BR cc (1)
 runs the same preprocessor, and the places where the editions differ are
 noted below.
-In C90 a
+In C90 named as ISO C
+.RB ( \-std=c89 ,
+.BR \-ansi )
+a
 .B //
-is not a comment (except in assembler text, below), a
+is two division operators and not a comment (except in assembler text, below),
+which a warning says of the first one; without such an option and under
+.B \-std=gnu89
+it starts a comment.
+In C90 a
 .B _Pragma
 operator and the digraphs are not known, and the directives
 .BR #elifdef ,
@@ -507,7 +514,10 @@ output.
 .TP
 .B \-pedantic
 Warn about what the standard does not allow in C90 but the preprocessor
-accepts: an empty argument of a macro call, a
+accepts: a
+.B //
+comment (the first of a file and its headers), an empty argument of a macro
+call, a
 .B long long
 constant (\fB1LL\fR) in the expression of
 .B #if
@@ -1537,9 +1547,9 @@ The same is true in C90 of the
 .B _Pragma
 operator (C99 on), of
 .B __VA_OPT__
-(C23), and of the
+(C23), of the digraphs (C99 on) and, in C90 named as ISO C, of the
 .B //
-comments (C99 on; assembler text has them in C90 too) and the digraphs (C99 on).
+comments (assembler text has them there too).
 The variable argument lists of macros (C99 on) are taken in C90 as well.
 .SH ENVIRONMENT
 .TP

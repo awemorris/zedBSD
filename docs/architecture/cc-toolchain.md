@@ -454,7 +454,9 @@ The compiler reads the revisions of ISO C named by `-std=`:
 `-ansi` is `-std=c89`. The values `gnu89`, `gnu90`, `gnu99`, `gnu11`, `gnu1x`,
 `gnu17`, `gnu18`, `gnu23` and `gnu2x` select the same revisions without the
 restriction of the library headers, and only `cc` accepts them. Any other
-value is an error.
+value is an error. In `gnu89` and `gnu90` a `//` starts a comment; in C90 named
+as ISO C it is two division operators, as the standard has it, and the first
+one that no block comment follows is warned about.
 
 `cc` reads C17 when there is no `-std=`, and `c89`, `c99`, `c11`, `c17` and
 `c23` read their own revision. `-std=` with a value that names an ISO

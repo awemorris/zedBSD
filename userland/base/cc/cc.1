@@ -4625,7 +4625,9 @@ before C23, the directive
 .B #warning
 before C23, a binary constant in a
 .B #if
-line before C23, and (in C89) an empty argument of a macro call and a line number
+line before C23, and (in C89) a
+.B //
+comment, once, an empty argument of a macro call and a line number
 above 32767; with
 .B \-pedantic-errors
 these are errors.

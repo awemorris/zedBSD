@@ -57,6 +57,7 @@ struct run_config {
 	const char *system_dir;		/* searched as a system directory, as -isystem */
 	int pedantic;
 	int pedantic_errors;
+	int strict_iso;			/* ISO C as named, by -std=c89 and the like or -ansi */
 	int assembler;
 	int traditional;
 	int write_text;
@@ -97,6 +98,7 @@ static void test_long_long_in_if(void);
 static int define_option_status(enum pp_standard standard, const char *text);
 static void expect_every_standard(const char *source, const char *expected);
 static void test_named_variadic(void);
+static void test_line_comments_c90(void);
 
 /*
  * Runs config's text through the preprocessor and records what came out.
@@ -128,6 +130,7 @@ run_text(
 	options.standard = config->standard;
 	options.pedantic = config->pedantic;
 	options.pedantic_errors = config->pedantic_errors;
+	options.strict_iso = config->strict_iso;
 	options.assembler = config->assembler;
 	options.traditional = config->traditional;
 	options.freestanding = config->freestanding;
@@ -491,6 +494,13 @@ tree_setup(void)
 	error = zc_file_write(path, contents, strlen(contents), 0644);
 	CHECK_I64(error, 0);
 
+	/* A header with a line comment. */
+	strcpy(path, tree_root);
+	strcat(path, "/slashes.h");
+	contents = "A // b\n";
+	error = zc_file_write(path, contents, strlen(contents), 0644);
+	CHECK_I64(error, 0);
+
 	/* A header whose pragma is not once. */
 	strcpy(path, tree_root);
 	strcat(path, "/plain.h");
@@ -522,15 +532,11 @@ test_line_comments(void)
 	run_standard(PP_STD_C99, "x // c\n#define Y 1\nY", &result);
 	expect_text(&result, "x 1", 0, 0);
 
-	/* C90 has no such comment: the two slashes are two tokens. */
-	run_standard(PP_STD_C89, "a // b", &result);
-	expect_text(&result, "a / / b", 0, 0);
-
-	/* Two slashes written next to each other would start a comment in C99, so the output keeps them apart; C90 needs no space. */
+	/* Two slashes written next to each other would start a comment in C99 and in the GNU dialect of C90, so the output keeps them apart. */
 	run_output(PP_STD_C99, "#define f(x) x\nf(/)f(/)\n", &result);
 	expect_text(&result, "/ /\n", 0, 0);
 	run_output(PP_STD_C89, "#define f(x) x\nf(/)f(/)\n", &result);
-	expect_text(&result, "//\n", 0, 0);
+	expect_text(&result, "/ /\n", 0, 0);
 
 	/* In assembler input two slashes start a comment whatever the standard. */
 	memset(&config, 0, sizeof(config));
@@ -548,6 +554,101 @@ test_line_comments(void)
 	config.write_text = 1;
 	run_text(&config, &result);
 	expect_text(&result, "a // b\n", 0, 0);
+}
+
+/* Checks line comments under C90: the GNU dialect has them and ISO C90 does not. */
+static void
+test_line_comments_c90(void)
+{
+	static const char quotient[] = "a //**/ b\n+ c";
+	static const char twice[] = "a // b\nc // d";
+	static const char skipped[] = "#if 0\n// a\n#endif\nx";
+	struct run_result result;
+	struct run_config config;
+
+	/* The GNU dialect takes the comment on a text line, on a directive line and in a macro's definition. */
+	run_standard(PP_STD_C89, twice, &result);
+	expect_text(&result, "a c", 0, 0);
+	run_standard(PP_STD_C89, "#define N 3 // three\n#if N // yes\nN\n#endif // end", &result);
+	expect_text(&result, "3", 0, 0);
+	run_standard(PP_STD_C89, quotient, &result);
+	expect_text(&result, "a + c", 0, 0);
+
+	/* -pedantic mentions the first one, -pedantic-errors refuses it, and neither speaks of a skipped group. */
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C89;
+	config.pedantic = 1;
+	config.source = twice;
+	run_text(&config, &result);
+	expect_text(&result, "a c", 0, 1);
+	CHECK(strstr(result.first_diagnostic, "t.c:1:3: ") != NULL);
+	CHECK(strstr(result.first_diagnostic, "extension of ISO C90") != NULL);
+	config.source = skipped;
+	run_text(&config, &result);
+	expect_text(&result, "x", 0, 0);
+	config.pedantic_errors = 1;
+	config.source = twice;
+	run_text(&config, &result);
+	expect_text(&result, "a c", 1, 0);
+
+	/* A block comment that starts at the second slash is still part of a line comment there. */
+	config.pedantic_errors = 0;
+	config.source = quotient;
+	run_text(&config, &result);
+	expect_text(&result, "a + c", 0, 1);
+
+	/* ISO C90 divides by what follows the block comment, which is valid and not mentioned (C90 6.1.9). */
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C89;
+	config.strict_iso = 1;
+	config.source = quotient;
+	run_text(&config, &result);
+	expect_text(&result, "a / b + c", 0, 0);
+	config.pedantic = 1;
+	config.pedantic_errors = 1;
+	run_text(&config, &result);
+	expect_text(&result, "a / b + c", 0, 0);
+
+	/* Two slashes alone are two operators, and the first pair is mentioned. */
+	config.source = twice;
+	run_text(&config, &result);
+	expect_text(&result, "a / / b c / / d", 0, 1);
+	CHECK(strstr(result.first_diagnostic, "t.c:1:3: ") != NULL);
+	CHECK(strstr(result.first_diagnostic, "does not start a comment in ISO C90") != NULL);
+	config.source = skipped;
+	run_text(&config, &result);
+	expect_text(&result, "x", 0, 0);
+
+	/* The two operators of two macros need no space between them in the output, which says nothing of them. */
+	config.write_text = 1;
+	config.source = "#define f(x) x\nf(/)f(/)\n";
+	run_text(&config, &result);
+	expect_text(&result, "//\n", 0, 0);
+
+	/* A system header is not spoken of in either mode, and a header of the user's is. */
+	tree_setup();
+	config.write_text = 0;
+	config.pedantic_errors = 0;
+	config.source = "#include <slashes.h>\nx";
+	config.system_dir = tree_root;
+	run_text(&config, &result);
+	expect_text(&result, "A / / b x", 0, 0);
+	config.strict_iso = 0;
+	run_text(&config, &result);
+	expect_text(&result, "A x", 0, 0);
+	config.system_dir = NULL;
+	config.include_dir = tree_root;
+	run_text(&config, &result);
+	expect_text(&result, "A x", 0, 1);
+
+	/* An ISO name of a later standard has the comment. */
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C99;
+	config.strict_iso = 1;
+	config.pedantic = 1;
+	config.source = twice;
+	run_text(&config, &result);
+	expect_text(&result, "a c", 0, 0);
 }
 
 /* Checks digraphs. */
@@ -1587,6 +1688,7 @@ main(void)
 
 	/* Runs the tests in the order they are written. */
 	test_line_comments();
+	test_line_comments_c90();
 	test_digraphs();
 	test_ucn();
 	test_variadic_macros();

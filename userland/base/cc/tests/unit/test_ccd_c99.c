@@ -534,6 +534,21 @@ test_c99_program(void)
 	status = run_tool(host_bin, "c89", "--target x86_64 --sysroot /s -c q.c");
 	CHECK_I64(status, 1);
 	CHECK_I64(file_exists_in_run("q.o"), 0);
+
+	/* cc takes it in the GNU dialect of C89 and not in ISO C89, by either name. */
+	status = run_tool(host_bin, "cc", "-std=c89 --target x86_64 --sysroot /s -c q.c");
+	CHECK_I64(status, 1);
+	status = run_tool(host_bin, "cc", "-ansi --target x86_64 --sysroot /s -c q.c");
+	CHECK_I64(status, 1);
+	CHECK_I64(file_exists_in_run("q.o"), 0);
+	status = run_tool(host_bin, "cc", "-std=gnu89 --target x86_64 --sysroot /s -c -o r.o q.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(file_exists_in_run("r.o"), 1);
+	status = run_tool(host_bin, "cc", "-std=gnu89 -pedantic-errors --target x86_64 --sysroot /s -c q.c");
+	CHECK_I64(status, 1);
+	CHECK_I64(file_exists_in_run("q.o"), 0);
+
+	/* C99 has the comment. */
 	status = run_tool(host_bin, "c99", "--target x86_64 --sysroot /s -c q.c");
 	CHECK_I64(status, 0);
 	CHECK_I64(file_exists_in_run("q.o"), 1);
