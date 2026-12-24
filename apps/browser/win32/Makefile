@@ -233,6 +233,8 @@ CA_CERTIFICATES_FILE := $(MIKUSCAPE_WIN32_SOURCES)/$(CA_CERTIFICATES_ARCHIVE)
 
 WIN32_TOOLCHAIN_ROOT := $(abspath $(dir $(shell command -v $(WIN32_CC) 2>/dev/null || echo $(WIN32_CC)))..)
 WIN32_MINGW_LICENSES := $(WIN32_TOOLCHAIN_ROOT)/$(WIN32_TRIPLE)/share/mingw32
+# The arm64 build (llvm-mingw's clang) compiles the H.264 decoder's NEON code with its <arm_neon.h>, whose permission
+# notice goes with it.
 MIKUSCAPE_LICENSES = \
 	README.txt=apps/browser/win32/resources/licenses-README.txt \
 	zedBSD-LICENSE.txt=LICENSE \
@@ -259,6 +261,7 @@ MIKUSCAPE_LICENSES = \
 	Public-Suffix-List-MPL-2.0.txt=userland/base/licenses/browser/Public-Suffix-List-MPL-2.0 \
 	RFC7932-BSD-2-Clause.txt=userland/desktop/libbrotli/RFC7932-BSD-2-Clause \
 	brotli-MIT.txt=userland/desktop/libbrotli/brotli-MIT \
+	$(if $(filter aarch64,$(WIN32_ARCH)),arm_neon-LICENSE.txt=userland/desktop/libmedia/arm_neon-LICENSE) \
 	libjpeg-README.ijg.txt=userland/desktop/libjpeg/README.ijg \
 	libjpeg-LICENSE.md.txt=userland/desktop/libjpeg/LICENSE.md \
 	libwebp-COPYING.txt=userland/desktop/libwebp/libwebp-COPYING \
