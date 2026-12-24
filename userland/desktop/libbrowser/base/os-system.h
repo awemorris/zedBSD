@@ -178,9 +178,9 @@ int wb_os_code_seal(void *start, size_t size);
  * start, size: multiples of the page size; size more than 0.
  * Returns 0, EINVAL, ENOMEM (nothing changed: no memory, or the system held
  * the range for a moment; try again later).
- * zedBSD: mmap PROT_NONE, MAP_FIXED | MAP_ANON | MAP_PRIVATE | MAP_JIT over
- * the range (mprotect to PROT_NONE would keep the commit charge).
- * Linux: the same with MAP_NORESERVE in place of MAP_JIT.
+ * zedBSD: mmap PROT_NONE, MAP_FIXED | MAP_ANON | MAP_PRIVATE over the range
+ * (mprotect to PROT_NONE would keep the commit charge).
+ * Linux: the same with MAP_NORESERVE added.
  * Windows: VirtualFree MEM_DECOMMIT.
  */
 int wb_os_code_decommit(void *start, size_t size);

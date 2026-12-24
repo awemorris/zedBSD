@@ -1,0 +1,8 @@
+This software is based in part on the work of the Independent JPEG Group.
+
+zedBSD's libjpeg is a decoder written for zedBSD.  Its inverse DCT, the
+refinement of progressive AC coefficients, the "fancy" upsampling, the
+colour tables and the messages follow libjpeg-turbo 3.1.0, which comes from
+the Independent JPEG Group's software.  README.ijg holds the terms of that
+group's software, and LICENSE.md describes the licenses of libjpeg-turbo.
+Both are unchanged copies.

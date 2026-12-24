@@ -73,6 +73,18 @@
 /* The bytes of the scratch slots, at the bottom of the native frame. */
 #define A64_SCRATCH_BYTES	(8U * VM_MASM_SCRATCH_SLOTS)
 
+/* The entry's frame: x29 and x30, x19 to x22 and the scratch slots. */
+#define A64_FRAME_BYTES		(3U * 16U + A64_SCRATCH_BYTES)
+
+/*
+ * The most locals and the entry's frame stay below a page; their bytes, and
+ * the farthest local's offset, fit the 12 bits of an add immediate (and so of
+ * a scaled load and store).
+ */
+_Static_assert(8U * VM_MASM_LOCALS_MAX + A64_FRAME_BYTES < 4096U, "the locals and an entry's frame fit a page");
+_Static_assert(((8U * VM_MASM_LOCALS_MAX + 15U) & ~15U) <= 4095U, "the locals' bytes fit an immediate");
+_Static_assert(VM_MASM_LOCAL_AT(VM_MASM_LOCALS_MAX - 1U) <= 4095U, "a local's offset fits an immediate");
+
 /* The largest 12-bit unsigned immediate of an add or a subtraction. */
 #define A64_IMM12_MAX		4095
 
@@ -642,7 +654,7 @@ vm_masm_load_scratch(
 	}
 
 	/* ldr dst, [sp, 8 * slot]. */
-	a64_mem(m, A64_LDUR_X, 3U, d, A64_SP, (int64_t)(8U * slot));
+	a64_mem(m, A64_LDUR_X, 3U, d, A64_SP, (int64_t)VM_MASM_SCRATCH_AT(slot));
 }
 
 /*
@@ -666,7 +678,93 @@ vm_masm_store_scratch(
 	}
 
 	/* str src, [sp, 8 * slot]. */
-	a64_mem(m, A64_STUR_X, 3U, s, A64_SP, (int64_t)(8U * slot));
+	a64_mem(m, A64_STUR_X, 3U, s, A64_SP, (int64_t)VM_MASM_SCRATCH_AT(slot));
+}
+
+/*
+ * Takes the locals: moves sp down by their bytes, which fit the immediate.
+ */
+void
+vm_masm_frame_take(
+	struct vm_masm *m,
+	uint32_t slots)
+{
+	uint32_t bytes;
+
+	/* The bytes, a multiple of 16; none for no slot or a take that may not be made. */
+	bytes = vm_masm_locals_take(m, slots);
+	if (bytes == 0U)
+		return;
+
+	/* sub sp, sp, #bytes. */
+	a64_add_imm(m, A64_X, 1, 0, A64_SP, A64_SP, (int32_t)bytes);
+}
+
+/*
+ * Gives the locals back: moves sp up by their bytes.
+ */
+void
+vm_masm_frame_drop(
+	struct vm_masm *m,
+	uint32_t slots)
+{
+	uint32_t bytes;
+
+	/* The bytes the take moved sp by. */
+	bytes = vm_masm_locals_drop(m, slots);
+	if (bytes == 0U)
+		return;
+
+	/* add sp, sp, #bytes. */
+	a64_add_imm(m, A64_X, 0, 0, A64_SP, A64_SP, (int32_t)bytes);
+}
+
+/*
+ * Loads a local's slot.
+ */
+void
+vm_masm_load_local(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	uint32_t slot)
+{
+	unsigned d;
+	int taken;
+
+	/* The physical register. */
+	d = a64_reg(m, dst);
+
+	/* A slot the unit has not taken. */
+	taken = vm_masm_local_taken(m, (int64_t)slot);
+	if (!taken)
+		return;
+
+	/* ldr d, [sp, #local]. */
+	a64_mem(m, A64_LDUR_X, 3U, d, A64_SP, (int64_t)VM_MASM_LOCAL_AT(slot));
+}
+
+/*
+ * Stores a register in a local's slot.
+ */
+void
+vm_masm_store_local(
+	struct vm_masm *m,
+	enum vm_masm_reg src,
+	uint32_t slot)
+{
+	unsigned s;
+	int taken;
+
+	/* The physical register. */
+	s = a64_reg(m, src);
+
+	/* A slot the unit has not taken. */
+	taken = vm_masm_local_taken(m, (int64_t)slot);
+	if (!taken)
+		return;
+
+	/* str s, [sp, #local]. */
+	a64_mem(m, A64_STUR_X, 3U, s, A64_SP, (int64_t)VM_MASM_LOCAL_AT(slot));
 }
 
 /*
@@ -1554,6 +1652,7 @@ vm_masm_call(
 	uint32_t i;
 	uint32_t at;
 	int reaches;
+	int taken;
 
 	/* More arguments than the call takes, or no function. */
 	if (count > VM_MASM_ARGS_MAX || address == 0U) {
@@ -1570,7 +1669,7 @@ vm_masm_call(
 	/* Moves the registers' values first, as one parallel move. */
 	a64_arguments_move(m, count, args);
 
-	/* Then the constants and the scratch slots' addresses, which read no register. */
+	/* Then the constants and the slots' addresses, which read no register. */
 	for (i = 0; i < count; i++) {
 		if (args[i].kind == VM_MASM_ARG_IMM) {
 			/* The constant, sign-extended to 64 bits by its caller. */
@@ -1583,7 +1682,15 @@ vm_masm_call(
 			}
 
 			/* add xi, sp, 8 * slot. */
-			a64_add_imm(m, A64_X, 0, 0, i, A64_SP, (int32_t)(8 * args[i].value));
+			a64_add_imm(m, A64_X, 0, 0, i, A64_SP, (int32_t)VM_MASM_SCRATCH_AT((uint32_t)args[i].value));
+		} else if (args[i].kind == VM_MASM_ARG_LOCAL) {
+			/* A slot the unit has not taken. */
+			taken = vm_masm_local_taken(m, args[i].value);
+			if (!taken)
+				return;
+
+			/* add xi, sp, #local, which fits the immediate. */
+			a64_add_imm(m, A64_X, 0, 0, i, A64_SP, (int32_t)VM_MASM_LOCAL_AT((uint32_t)args[i].value));
 		}
 	}
 
@@ -1625,8 +1732,8 @@ vm_masm_enter_unit(
 	registers = a64_reg(m, VM_MASM_REGS);
 	consts = a64_reg(m, VM_MASM_CONSTS);
 	target = a64_reg(m, VM_MASM_RET);
-	a64_mem(m, A64_LDUR_X, 3U, registers, A64_SP, 0);
-	a64_mem(m, A64_LDUR_X, 3U, consts, A64_SP, 8);
+	a64_mem(m, A64_LDUR_X, 3U, registers, A64_SP, (int64_t)VM_MASM_SCRATCH_AT(0U));
+	a64_mem(m, A64_LDUR_X, 3U, consts, A64_SP, (int64_t)VM_MASM_SCRATCH_AT(1U));
 	a64_emit(m, 0xd61f0000U | (target << 5));
 }
 
@@ -2255,7 +2362,7 @@ a64_arguments_move(
 	/* Checks each argument's kind and writes the moves into x1 to x3. */
 	for (i = 0; i < count; i++) {
 		if (args[i].kind != VM_MASM_ARG_REG && args[i].kind != VM_MASM_ARG_IMM &&
-		    args[i].kind != VM_MASM_ARG_SCRATCH) {
+		    args[i].kind != VM_MASM_ARG_SCRATCH && args[i].kind != VM_MASM_ARG_LOCAL) {
 			/* Not a kind of argument. */
 			vm_masm_fail(m, EINVAL);
 			return;

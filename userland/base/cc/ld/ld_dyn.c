@@ -33,6 +33,7 @@
 #include "lib/zc_obj.h"
 #include "lib/zc_target.h"
 #include "ld/ld.h"
+#include "ld/ld_script.h"
 
 
 /*
@@ -108,6 +109,12 @@ lk_got_prepare(
 	struct lk_output_section *got;
 	struct lk_output_section *plt;
 
+	/* A linker script places the table as an input section of the linker's own; only its size is settled here, and a failure is reported. */
+	if (ctx->script != NULL) {
+		(void)lk_script_settle_got(ctx);
+		return;
+	}
+
 	/* The table exists when some slot is reserved, or when something names its start. */
 	if (ctx->got.count != 0 || ctx->got_referenced != 0) {
 		got = lk_output_section_get(ctx, ".got", ZC_SHT_PROGBITS, ZC_SHF_WRITE | ZC_SHF_ALLOC, LK_RANK_GOT);
@@ -144,7 +151,7 @@ lk_got_fill_static(
 	/* Without slots there is nothing to write. */
 	if (ctx->got.count == 0)
 		return;
-	if (ctx->s_got == NULL)
+	if (ctx->s_got == NULL && ctx->script_got == NULL)
 		zc_internal_error(__FILE__, __LINE__, "the GOT has slots but no .got");
 
 	/* Writes each slot where layout put it. */

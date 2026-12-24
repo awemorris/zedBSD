@@ -1945,6 +1945,21 @@ test_predefines(void)
 	run_text(&config, &result);
 	expect_text(&result, "__ARM_ARCH __ARM_FP __ARM_NEON __ARM_ARCH_ISA_A64", 0, 0);
 
+	/* The SSE macros: x86_64 marks only that its floating point is SSE's (no intrinsics); the other targets have none of the four. */
+	run_config_init(&config, "__SSE__ __SSE2__ __SSE_MATH__ __SSE2_MATH__\n");
+	config.target = &zc_target_x86_64;
+	run_text(&config, &result);
+	expect_text(&result, "__SSE__ __SSE2__ 1 1", 0, 0);
+	config.target = &zc_target_arm64;
+	run_text(&config, &result);
+	expect_text(&result, "__SSE__ __SSE2__ __SSE_MATH__ __SSE2_MATH__", 0, 0);
+	config.target = &zc_target_riscv64;
+	run_text(&config, &result);
+	expect_text(&result, "__SSE__ __SSE2__ __SSE_MATH__ __SSE2_MATH__", 0, 0);
+	config.target = &zc_target_i386;
+	run_text(&config, &result);
+	expect_text(&result, "__SSE__ __SSE2__ __SSE_MATH__ __SSE2_MATH__", 0, 0);
+
 	/* The wchar_t of each target: int on x86_64 and riscv64, unsigned int on arm64. */
 	run_config_init(&config, "__WCHAR_TYPE__ __WCHAR_MAX__\n");
 	config.target = &zc_target_x86_64;

@@ -41,6 +41,9 @@
 #         its debug information in <build>/Mikuscape.dbg)
 #   zip   <build>/Mikuscape-<version>-win64.zip (winarm64 on ARM64), the same files in the same
 #         order as the Makefile's zip
+#   jit-selftest  (x64 only) builds tests/script-core.exe, libbrowser's script core alone, and
+#         runs the self-tests of the just-in-time compilers with it (cmake/jit-selftest.cmake);
+#         the build of the program and the zip make none of it
 #
 # Files are fetched when the build is configured, each from the shared copy in
 # MIKUSCAPE_DISTFILES first and checked against its SHA-256: Vulkan's headers (or
@@ -485,11 +488,12 @@ set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT Mikuscape)
 
 # The program is static (it needs no DLL of the toolchain nor the C runtime's redistributable) and
 # starts at wWinMain.  Its manifest is the resource's: the linker makes none.
+# It reserves the Makefile's 8 MiB of stack for its main thread, which the engine's bounds on recursion count on.
 if(MIKUSCAPE_MSVC_STYLE)
-	target_link_options(Mikuscape PRIVATE /DEBUG /MANIFEST:NO
+	target_link_options(Mikuscape PRIVATE /DEBUG /MANIFEST:NO /STACK:8388608
 		$<$<NOT:$<CONFIG:Debug>>:/OPT:REF> $<$<NOT:$<CONFIG:Debug>>:/OPT:ICF>)
 else()
-	target_link_options(Mikuscape PRIVATE -static -municode)
+	target_link_options(Mikuscape PRIVATE -static -municode LINKER:--stack,8388608)
 endif()
 
 #
@@ -544,10 +548,19 @@ set(MIKUSCAPE_SHARE
 	"licenses/ca-certificates-MPL-2.0.txt=${MIKUSCAPE_ROOT}/userland/base/ca-certificates/MPL-2.0.txt"
 	"licenses/Public-Suffix-List-MPL-2.0.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/Public-Suffix-List-MPL-2.0"
 	"licenses/RFC7932-BSD-2-Clause.txt=${MIKUSCAPE_ROOT}/userland/desktop/libbrotli/RFC7932-BSD-2-Clause"
+	"licenses/brotli-MIT.txt=${MIKUSCAPE_ROOT}/userland/desktop/libbrotli/brotli-MIT"
+	"licenses/BearSSL-LICENSE.txt=${MIKUSCAPE_ROOT}/userland/base/libcrypto/BearSSL-LICENSE"
+	"licenses/libjpeg-README.ijg.txt=${MIKUSCAPE_ROOT}/userland/desktop/libjpeg/README.ijg"
+	"licenses/libjpeg-LICENSE.md.txt=${MIKUSCAPE_ROOT}/userland/desktop/libjpeg/LICENSE.md"
 	"licenses/libwebp-COPYING.txt=${MIKUSCAPE_ROOT}/userland/desktop/libwebp/libwebp-COPYING"
 	"licenses/libwebp-PATENTS.txt=${MIKUSCAPE_ROOT}/userland/desktop/libwebp/libwebp-PATENTS")
 set(MIKUSCAPE_STAGE ${MIKUSCAPE_BIN}/stage)
 set(MIKUSCAPE_STAGE_OUTPUTS)
+# On ARM64 clang compiles the H.264 decoder's NEON code with its <arm_neon.h>, whose permission notice goes with it
+# (MSVC's cl.exe does not compile that code).
+if(MIKUSCAPE_ARCH STREQUAL "aarch64" AND CMAKE_C_COMPILER_ID MATCHES "Clang")
+	list(APPEND MIKUSCAPE_SHARE "licenses/arm_neon-LICENSE.txt=${MIKUSCAPE_ROOT}/userland/desktop/libmedia/arm_neon-LICENSE")
+endif()
 foreach(pair IN LISTS MIKUSCAPE_SHARE)
 	string(REPLACE "=" ";" parts "${pair}")
 	list(GET parts 0 name)
@@ -594,4 +607,46 @@ if(Python3_Interpreter_FOUND)
 		COMMAND ${Python3_EXECUTABLE} -I ${MIKUSCAPE_DIR}/tools/make-zip.py ${MIKUSCAPE_DIST} ${MIKUSCAPE_ZIP}
 		VERBATIM)
 	add_dependencies(zip dist)
+endif()
+
+#
+# script-core.exe: libbrowser's script core (the base library, the virtual machine, JavaScript and
+# the operating-system layer) alone, the same files as the Makefile's libbrowser-script.a, in a
+# console program that links nothing else of the tree and no Vulkan.  It is not part of a build
+# that does not name it.
+#
+mikuscape_make_list(MIKUSCAPE_SCRIPT_SOURCES userland/desktop/libbrowser/sources.mk LIBBROWSER_SCRIPT_SOURCES)
+list(REMOVE_ITEM MIKUSCAPE_SCRIPT_SOURCES ${MIKUSCAPE_BROWSER_POSIX_SOURCES})
+set(MIKUSCAPE_SCRIPT_WIN32_SOURCES
+	userland/desktop/libbrowser/base/os-win32.c
+	userland/desktop/libbrowser/base/os-system-win32.c
+	userland/desktop/libbrowser/base/os-file-win32.c
+	userland/desktop/libbrowser/base/os-time-win32.c
+	userland/desktop/libbrowser/base/os-zones.c)
+list(TRANSFORM MIKUSCAPE_SCRIPT_WIN32_SOURCES PREPEND ${MIKUSCAPE_ROOT}/)
+add_library(mikuscape_script STATIC EXCLUDE_FROM_ALL ${MIKUSCAPE_SCRIPT_SOURCES} ${MIKUSCAPE_SCRIPT_WIN32_SOURCES})
+target_link_libraries(mikuscape_script PRIVATE mikuscape_strict)
+add_executable(script-core EXCLUDE_FROM_ALL ${MIKUSCAPE_DIR}/tools/script-core-main.c)
+target_link_libraries(script-core PRIVATE mikuscape_strict mikuscape_script ${MIKUSCAPE_SYSTEM_LIBRARIES})
+set_target_properties(script-core PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${MIKUSCAPE_BIN}/tests)
+
+# 8 MiB of stack for the main thread, which the engine's bounds on recursion count on (the linkers' default is 1 MiB).
+if(MIKUSCAPE_MSVC_STYLE)
+	target_link_options(script-core PRIVATE /STACK:8388608)
+else()
+	target_link_options(script-core PRIVATE -static LINKER:--stack,8388608)
+endif()
+
+#
+# The self-tests of the just-in-time compilers, run with script-core.exe (x64 only: the engine runs
+# no machine code on ARM64 Windows).  MIKUSCAPE_EXPECT_JIT says whether script-core.exe is to have
+# the compilers: the tests fail when the build is not what it says.
+#
+if(MIKUSCAPE_ARCH STREQUAL "x86_64")
+	set(MIKUSCAPE_EXPECT_JIT OFF)
+	add_custom_target(jit-selftest
+		COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:script-core> -DTESTS=${MIKUSCAPE_ROOT}/tests
+			-DEXPECT_JIT=${MIKUSCAPE_EXPECT_JIT} -P ${MIKUSCAPE_DIR}/cmake/jit-selftest.cmake
+		VERBATIM)
+	add_dependencies(jit-selftest script-core)
 endif()

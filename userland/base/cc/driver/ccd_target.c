@@ -301,10 +301,10 @@ ccd_add_feature_macros(
 		add_feature_macro(pp_options, entry->text);
 	}
 
-	/* x86_64 code without the vector registers has no SSE. */
+	/* x86_64 code without the vector registers does not compute with SSE. */
 	if (target->arch == ZC_ARCH_X86_64 && (features & ZC_FEAT_GENERAL_REGS_ONLY) != 0) {
-		remove_feature_macro(pp_options, "__SSE__");
-		remove_feature_macro(pp_options, "__SSE2__");
+		remove_feature_macro(pp_options, "__SSE_MATH__");
+		remove_feature_macro(pp_options, "__SSE2_MATH__");
 	}
 
 	/* arm64 code without the floating-point registers has no floating point. */

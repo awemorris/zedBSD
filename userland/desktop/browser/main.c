@@ -94,6 +94,7 @@
 #include "../libbrowser/base/os-error.h"
 
 #include <browser/browser.h>
+#include <keiland/keiland.h>
 
 #include "userland/desktop/paths.h"
 #include "userland/desktop/portable.h"
@@ -103,7 +104,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 /* The version the program reports. */
 #define MAIN_VERSION		"0.1 (ws074)"
@@ -135,7 +135,7 @@
 
 /* The most --wheel, --drag and --fling a run takes, and the time between the steps of one, in milliseconds. */
 #define MAIN_GESTURES		8U
-#define MAIN_GESTURE_STEP_MS	50L
+#define MAIN_GESTURE_STEP_MS	50U
 
 /* How many times a --key held down (hold+) repeats, a gesture's step apart. */
 #define MAIN_KEY_REPEATS	12U
@@ -829,16 +829,16 @@ static void
 main_pause(
 	struct main_page *page)
 {
-	struct timespec begin;
-	struct timespec now;
-	long passed;
+	uint64_t begin;
+	uint64_t now;
+	uint64_t passed;
 
 	/* The view runs until the time has passed. */
-	timespec_get(&begin, TIME_UTC);
+	begin = kl_clock_us();
 	do {
 		browser_view_process(page->view);
-		timespec_get(&now, TIME_UTC);
-		passed = (long)(now.tv_sec - begin.tv_sec) * 1000L + (now.tv_nsec - begin.tv_nsec) / 1000000L;
+		now = kl_clock_us();
+		passed = (now - begin) / 1000U;
 	} while (passed < MAIN_GESTURE_STEP_MS);
 }
 

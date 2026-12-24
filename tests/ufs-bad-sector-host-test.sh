@@ -25,7 +25,8 @@ WORK=${1:-$(mktemp -d "$ROOT/build/tmp/ufs-bad-sector.XXXXXX")}
 mkdir -p "$WORK"
 echo "work directory: $WORK"
 
-# The formatter and the volume: 63 MiB, with 1 KiB fragments.
+# The formatter and the volumes: 63 MiB, with 1 KiB fragments.  The second
+# has a tail journal and room for a snapshot.
 cat > "$WORK/format.c" <<'EOF'
 #include "ufs-format.h"
 #include <fcntl.h>
@@ -37,12 +38,15 @@ main(int argc, char **argv)
 	uint64_t bytes = UINT64_C(66060288);
 	int fd, error;
 
-	if (argc != 2)
+	if (argc != 2 && argc != 3)
 		return 2;
 	fd = open(argv[1], O_RDWR | O_CREAT | O_TRUNC, 0644);
 	if (fd < 0 || ftruncate(fd, (off_t)bytes) != 0)
 		return 1;
-	error = ufs_format_native_write(fd, bytes, 512);
+	if (argc == 3)
+		error = ufs_format_feature_write(fd, bytes);
+	else
+		error = ufs_format_native_write(fd, bytes, 512);
 	if (error != 0)
 		printf("format: error %d\n", error);
 	return error != 0;
@@ -56,6 +60,7 @@ if ! cc -std=gnu11 -O1 -w -I"$TREE" -I"$TREE/userland/base/mkfs" -I"$TREE/includ
 	exit 1
 fi
 "$WORK/format" "$WORK/volume.img" || exit 1
+"$WORK/format" "$WORK/journal.img" journal || exit 1
 
 if ! "$CC" -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
     -isystem "$("$CC" -print-resource-dir)/include" -DKERN_UAPI_NATIVE \
@@ -78,7 +83,11 @@ if [ -z "$names" ]; then
 fi
 failed=0
 for name in $names; do
-	if ASAN_OPTIONS=detect_leaks=0 timeout 120 "$WORK/test" "$name" "$WORK/volume.img" >"$WORK/$name.log" 2>&1; then
+	image=$WORK/volume.img
+	case $name in
+	tail-log | snapshot-record) image=$WORK/journal.img ;;
+	esac
+	if ASAN_OPTIONS=detect_leaks=0 timeout 120 "$WORK/test" "$name" "$image" >"$WORK/$name.log" 2>&1; then
 		tail -n 1 "$WORK/$name.log"
 	else
 		echo "$name: FAIL ($(grep -m 1 -E 'FAIL|ERROR|runtime error' "$WORK/$name.log"))"

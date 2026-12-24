@@ -99,7 +99,7 @@ jit_bl_load_const(
 	vm_jit_bl_store(bl, VM_MASM_T0, op[1]);
 }
 
-/* Writes JUMP_IF_TRUE or JUMP_IF_FALSE: every value has its truth, so none is the step's. */
+/* Writes JUMP_IF_TRUE or JUMP_IF_FALSE: every value has its truth, so there is no cold path. */
 static void
 jit_bl_jump_if(
 	struct vm_jit_bl *bl,
@@ -123,8 +123,9 @@ jit_bl_jump_if(
 
 /*
  * Writes LOOP_HINT: a task asked to end, or a budget that runs out, goes to
- * the step, which looks at the head again and takes the budget itself (it is
- * not written here then, so that the head takes one only).
+ * the cold path, where the instruction's own function looks at the head again
+ * and takes the budget itself (it is not written here then, so that the head
+ * takes one only).
  */
 static void
 jit_bl_loop_hint(

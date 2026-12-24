@@ -1493,6 +1493,8 @@ int bind_clipboard_fire(struct bind_window *window, struct dom_node *target, int
 #define BIND_EDIT_INSERT	0
 #define BIND_EDIT_BACKWARD	1
 #define BIND_EDIT_FORWARD	2
+#define BIND_EDIT_PARAGRAPH	3
+#define BIND_EDIT_LINE_BREAK	4
 #define BIND_CARET_LEFT		0
 #define BIND_CARET_RIGHT	1
 #define BIND_CARET_HOME		2

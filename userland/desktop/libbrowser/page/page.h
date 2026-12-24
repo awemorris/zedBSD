@@ -1567,6 +1567,7 @@ int page_fonts_pending_scope(const struct page *page, uint32_t scope);
 int page_fonts_unlaid(const struct page *page);
 int page_fonts_unlaid_scope(const struct page *page, uint32_t scope);
 int page_fonts_loading_scope(const struct page *page, uint32_t scope);
+int page_fonts_fetching(const struct page *page);
 int page_fonts_decoding(const struct page *page);
 void page_fonts_take(struct page *page);
 void page_fonts_wanted(void *owner, int entry);
