@@ -74,7 +74,10 @@
    "paths": [
     "userland/desktop/libbrowser/base/unicode-",
     "userland/desktop/libbrowser/base/encoding-table.c",
-    "userland/desktop/libbrowser/html/entities-table.c"
+    "userland/desktop/libbrowser/html/entities-table.c",
+    "userland/desktop/libbrowser/js/unicode-props",
+    "userland/desktop/libbrowser/text/grapheme-table.c",
+    "userland/desktop/libbrowser/text/orientation-table.c"
    ],
    "note": ""
   },

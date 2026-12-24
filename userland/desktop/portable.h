@@ -93,8 +93,16 @@ typedef SSIZE_T ssize_t;
 
 #else
 
-/* A function that takes printf's format (the diagnostic only). */
+/*
+ * A function that takes printf's format (the diagnostic only).  gcc for
+ * Windows reads __printf__ as the format of Microsoft's old C library, which
+ * has no %zu; the libraries it links with take the standard format.
+ */
+#if defined(__MINGW32__) && !defined(__clang__)
+#define PORTABLE_PRINTF(string, first)	__attribute__((__format__(__gnu_printf__, string, first)))
+#else
 #define PORTABLE_PRINTF(string, first)	__attribute__((__format__(__printf__, string, first)))
+#endif
 
 /* A function that does not return; written before the declaration. */
 #define PORTABLE_NORETURN	__attribute__((noreturn))

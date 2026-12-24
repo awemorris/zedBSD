@@ -38,7 +38,7 @@ main(
 	int argc,
 	char **argv)
 {
-	int function_result;
+	int status;
 	int allow_missing;
 	int index;
 	char *path;
@@ -80,11 +80,11 @@ main(
 	puts(path);
 	free(path);
 
-	/* Computes the function result. */
-	function_result = ferror(stdout) ? 1 : 0;
+	/* Writes the path out, reporting output that could not be written. */
+	status = command_finish_output(0);
 
-	/* Returns the computed result. */
-	return function_result;
+	/* Reports whether the path was written. */
+	return status;
 
 usage:
 	fprintf(stderr, "usage: realpath [-E|-e] file\n");
