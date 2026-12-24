@@ -503,13 +503,15 @@ builtin_length(
 {
 	struct value string;
 	struct cell *cell;
+	size_t count;
 
 	/* Without an argument, $0. */
 	memset(&string, 0, sizeof(string));
 	if (call->arguments == NULL) {
 		field_read(0, &string);
 		value_string(&string, 0, &string);
-		value_set_number(value, (double)string.length);
+		count = text_count(string.text, string.length);
+		value_set_number(value, (double)count);
 		value_free(&string);
 		return;
 	}
@@ -523,9 +525,10 @@ builtin_length(
 		return;
 	}
 
-	/* Succeeded: a string, by its bytes. */
+	/* Succeeded: a string, by its characters. */
 	string_argument(call->arguments, &string);
-	value_set_number(value, (double)string.length);
+	count = text_count(string.text, string.length);
+	value_set_number(value, (double)count);
 	value_free(&string);
 }
 
@@ -542,8 +545,12 @@ builtin_substr(
 	struct value string;
 	double start_number;
 	double length_number;
+	size_t total;
 	size_t start;
 	size_t length;
+	size_t first;
+	size_t end;
+	int bytes;
 
 	/* The string and where to start. */
 	memset(&string, 0, sizeof(string));
@@ -553,19 +560,25 @@ builtin_substr(
 	if (!(start_number >= 1))
 		start_number = 1;
 
+	/* How many characters the string has. */
+	bytes = text_is_bytes(string.text, string.length);
+	total = string.length;
+	if (!bytes)
+		total = text_count(string.text, string.length);
+
 	/* How many characters: the rest when no length is given. */
-	length = string.length;
+	length = total;
 	if (call->arguments->next->next != NULL) {
 		length_number = number_argument(call->arguments->next->next);
 		length_number = trunc(length_number);
 		if (!(length_number >= 1))
 			length_number = 0;
-		if (length_number < (double)string.length)
+		if (length_number < (double)total)
 			length = (size_t)length_number;
 	}
 
 	/* Nothing past the end. */
-	if (start_number > (double)string.length) {
+	if (start_number > (double)total) {
 		value_set_text(value, "", 0);
 		value_free(&string);
 		return;
@@ -573,8 +586,16 @@ builtin_substr(
 
 	/* The index of the first character, from 0. */
 	start = (size_t)start_number - 1U;
-	if (length > string.length - start)
-		length = string.length - start;
+	if (length > total - start)
+		length = total - start;
+
+	/* The same range in bytes. */
+	if (!bytes) {
+		first = text_offset(string.text, string.length, start);
+		end = first + text_offset(string.text + first, string.length - first, length);
+		start = first;
+		length = end - first;
+	}
 
 	/* Succeeded. */
 	value_set_text(value, string.text + start, length);
@@ -590,7 +611,9 @@ builtin_index(
 	struct value string;
 	struct value target;
 	size_t position;
+	size_t before;
 	int compare;
+	int bytes;
 
 	/* Both strings. */
 	memset(&string, 0, sizeof(string));
@@ -598,14 +621,23 @@ builtin_index(
 	string_argument(call->arguments, &string);
 	string_argument(call->arguments->next, &target);
 
-	/* Each position t fits at. */
+	/* Each position t fits at where a character starts. */
+	bytes = text_is_bytes(string.text, string.length);
 	value_set_number(value, 0);
-	for (position = 0; position + target.length <= string.length; position++) {
+	position = 0;
+	while (position + target.length <= string.length) {
 		compare = memcmp(string.text + position, target.text, target.length);
 		if (compare == 0) {
-			value_set_number(value, (double)(position + 1U));
+			before = text_count(string.text, position);
+			value_set_number(value, (double)(before + 1U));
 			break;
 		}
+
+		/* On to the next character; past the end there is none to decode. */
+		if (bytes || position >= string.length)
+			position++;
+		else
+			position = text_next(string.text, string.length, position);
 	}
 
 	/* Succeeded. */
