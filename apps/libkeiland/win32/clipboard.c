@@ -895,6 +895,9 @@ clipboard_work(
 			(void)PostMessageW(frame, KEIUI_WIN32_PASTE_MESSAGE, 0, 0);
 		}
 	}
+
+	/* The loop never ends: this only gives the thread's function the value a compiler asks for. */
+	return 0U;
 }
 
 /* Reads the clipboard's text into a job (the worker's thread). */
