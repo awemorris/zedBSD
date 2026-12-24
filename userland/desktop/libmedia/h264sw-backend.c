@@ -147,9 +147,9 @@ const struct media_decoder_ops media_h264sw_ops = {
  * Opens a decoder for a track: the bitstream conversion, the decoder and
  * the parameter sets of the track's private data.
  *
- * The decoder decodes each picture with as many threads as processors
- * online (at most H264SW_RECON_THREADS_MAX), the others made through
- * threads when given.  Answers MEDIA_PROBLEM_FORMAT for another codec
+ * The decoder decodes each picture with the number of threads it picks
+ * from the processors online (h264sw_decoder_create), the others made
+ * through threads when given.  Answers MEDIA_PROBLEM_FORMAT for another codec
  * and MEDIA_PROBLEM_PROFILE when a parameter set is outside the
  * decoder's range.
  */
