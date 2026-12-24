@@ -1530,11 +1530,28 @@ void bind_composition_clear(struct bind_window *window);
  * collapses it at a point (a press) or empties it (node NULL), and
  * bind_selection_text appends its text, both through the prelude.
  * bind_selection_drawn keeps what a paint drew of it (start NULL: nothing),
- * which a later change of the selection is compared with.
+ * which a later change of the selection is compared with.  bind_selection_point
+ * selects with the pointer at a point the engine found, hit being the node the
+ * press or the drag is on: how is BIND_SELECT_START (a press or the start of a
+ * drag: selectstart, then the caret there; with BIND_SELECT_KEEP, a point in the
+ * selection keeps it), BIND_SELECT_EXTEND (from the start to the point) or
+ * BIND_SELECT_DROP (the release of a press that kept the selection: emptied, or
+ * in an editing host the caret there), and *answer is a BIND_SELECT_* of what
+ * came of it.
  */
+#define BIND_SELECT_EXTEND	0x1
+#define BIND_SELECT_START	0x8
+#define BIND_SELECT_KEEP	0x10
+#define BIND_SELECT_DROP	0x20
+
+#define BIND_SELECT_DONE	0
+#define BIND_SELECT_REFUSED	1
+#define BIND_SELECT_KEPT	2
+
 int bind_selection_points(struct bind_window *window, struct dom_node **start, uint32_t *start_offset, struct dom_node **end, uint32_t *end_offset, int *backward);
 int bind_selection_place(struct bind_window *window, struct dom_node *node, uint32_t offset);
 int bind_selection_text(struct bind_window *window, struct wb_units *text);
+int bind_selection_point(struct bind_window *window, struct dom_node *node, uint32_t offset, struct dom_node *hit, int how, int *answer);
 void bind_selection_drawn(struct bind_window *window, const struct dom_node *start, uint32_t start_offset, const struct dom_node *end, uint32_t end_offset);
 
 /* Tells whether anybody would hear a paste event fired at target (as bind_clipboard_fire takes it). */
