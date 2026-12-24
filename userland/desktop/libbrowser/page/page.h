@@ -1168,6 +1168,13 @@ struct page {
 	/* The document's shape_generation at the last walk for new media, which met no iframe (media_walked: it still holds while the two agree). */
 	uint32_t media_walked_shape;
 	int media_walked;
+	/*
+	 * The layout_serial and paint_generation when the lost media records that still had their bitmap drawn were last
+	 * looked at (media.c), and whether a record was lost since (not looked at yet).
+	 */
+	uint32_t media_lost_layout;
+	uint64_t media_lost_paint;
+	int media_lost_new;
 	/* The number the last MediaSource was given (media-mse.c): numbers go up and are not used again. */
 	uint32_t media_next_source;
 	uint32_t media_generation;
@@ -2259,6 +2266,7 @@ void page_images_engine_moved(struct page *page, const struct css_engine *from, 
 void page_images_sweep(struct page *page);
 void page_image_marks_tree(struct page_image_marks *marks, const struct layout_tree *tree);
 void page_image_marks_list(struct page_image_marks *marks, const struct paint_list *list);
+int page_bitmaps_shown(struct page *page, const struct img_bitmap *const *bitmaps, int *shown, size_t count);
 int page_image_host(void *context, struct dom_element *element, int restart, struct bind_image *state);
 int page_images_inserted(struct page *page, struct dom_node *node);
 int page_image_parsed(void *context, struct dom_element *element);

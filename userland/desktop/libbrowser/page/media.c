@@ -26,10 +26,14 @@
  * is painted again.  The engines go with the page.
  *
  * The page also has the media of the documents of its frames of the same
- * agent; those are given up when the frame's window goes away.  Otherwise
- * an element's media are not given up when it leaves the document; one
- * that left it and was not put back is paused at the next round, after the
- * task that took it out.
+ * agent.  An element that left its document and was not put back is paused
+ * at the next round, after the task that took it out.  An element's media
+ * live as long as the element: while the media is busy (loading, seeking,
+ * playing) its record keeps the element, and otherwise holds it weakly
+ * (struct media_keep), so an element nothing else refers to is collected.
+ * The record of a collected element, and of a frame's document whose window
+ * went, is lost: its engine and fetching are given up at the next rounds,
+ * and it is freed once nothing draws its bitmap (media_lost_settle).
  */
 
 #include "page/media-private.h"
@@ -88,6 +92,9 @@
 #define MEDIA_STILL_NONE	0
 #define MEDIA_STILL_BOARD	2
 
+/* How long one round spends giving up the engines of lost records before the others wait for the next (microseconds). */
+#define MEDIA_LOST_BUDGET_US	4000
+
 /* What an element's preload attribute asks: nothing until played, the start (and the end where the index lies), or ahead too. */
 #define MEDIA_PRELOAD_NONE	0U
 #define MEDIA_PRELOAD_METADATA	1U
@@ -95,6 +102,10 @@
 
 static int media_thread_start(void *context, const char *name, void (*run)(void *argument), void *argument, void **thread);
 static void media_thread_join(void *context, void *thread);
+static void media_keep_trace(struct vm_heap *heap, struct vm_cell *cell);
+static void media_keep_visit(struct vm_heap *heap, struct vm_cell *cell);
+static void media_keep_clear(struct vm_heap *heap, struct vm_cell *cell);
+static void media_keep_update(struct vm_heap *heap, struct vm_cell *cell);
 
 /*
  * How the engines' threads are made: through the program's threads
@@ -109,12 +120,37 @@ static const struct media_threads media_threads = {
 };
 
 /*
+ * The cell type of a record's hold on its element: made old and never moved,
+ * as media->keep is a root the record removes by its address.  The table is
+ * constant and lives as long as the program.
+ */
+static const struct vm_cell_type media_keep_type = { "media-keep", media_keep_trace, NULL, VM_CELL_PRETENURE };
+
+/*
+ * The weak part of a record's cell: the heap's calls that keep the <source>
+ * the choice passed with its element and drop the element nothing reaches.
+ * The table is constant and lives as long as the program.
+ */
+static const struct vm_weak_type media_keep_weak = {
+	media_keep_visit, media_keep_clear, media_keep_update
+};
+
+/*
  * libmedia's log is the process's, read by every engine's thread: it is set
  * once, by the first page made, and the once orders that for the rest.
  */
 static struct wb_once media_log_once = WB_ONCE_INIT;
 
+static int media_busy(const struct page_media *media);
+static void media_lose(struct page *page, struct page_media *media);
+static void media_heavy_release(struct page *page, struct page_media *media);
 static void media_free(struct page *page, struct page_media *media);
+static void media_drop(struct page *page, size_t index);
+static void media_lost_settle(struct page *page);
+static int media_lost_drawn(const struct page_media *media);
+static void media_round(struct page *page, struct page_media *media);
+static void media_arrived_answer(struct page_media *media, struct net_request *request);
+static void media_range_answer(struct page_media *media, struct media_fetch *fetch, struct net_request *request);
 static int media_walk(struct page *page, struct dom_node *node, int depth, int *frames);
 static void media_resume_known(struct page *page);
 static int media_add(struct page *page, struct dom_element *element, struct page_media **added);
@@ -317,27 +353,363 @@ page_media_release(
 }
 
 /*
- * Ends a media's engine and frees it: its fetching and engine given up
- * (the block cache is stopped first so that the engine's thread does not
- * wait for the network; the engine's thread wakes the page, so it stops
- * before the page and its loader go), then the rest.
+ * Marks a record's element while its media is busy, and otherwise leaves it
+ * to the weak round.
  */
+static void
+media_keep_trace(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	const struct page_media *media;
+	int busy;
+
+	/* A cell that names no record, or a record that let its element go, holds nothing. */
+	media = ((const struct media_keep *)cell)->media;
+	if (media == NULL || media->element == NULL)
+		return;
+
+	/* A busy media keeps its element and the <source> the choice passed. */
+	busy = media_busy(media);
+	if (busy) {
+		vm_heap_mark(heap, &media->element->node.cell);
+		if (media->select_pointer != NULL)
+			vm_heap_mark(heap, &media->select_pointer->cell);
+		return;
+	}
+
+	/* An idle one holds them only while something else reaches the element. */
+	vm_heap_add_weak(heap, cell, &media_keep_weak);
+}
+
+/* Keeps the <source> the choice passed as long as the element is reached. */
+static void
+media_keep_visit(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	const struct page_media *media;
+
+	/* Nothing to keep without a record, an element and a child passed. */
+	media = ((const struct media_keep *)cell)->media;
+	if (media == NULL || media->element == NULL || media->select_pointer == NULL)
+		return;
+
+	/* The child waits on the element's mark. */
+	vm_heap_mark_ephemeron(heap, &media->element->node.cell, vm_value_cell(media->select_pointer));
+}
+
+/*
+ * Drops an element the collection is about to free.  The record is only
+ * marked lost by its NULL element: its engine and fetching are given up on
+ * the page's thread (media_lost_settle), never in a collection.
+ */
+static void
+media_keep_clear(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	struct page_media *media;
+	int marked;
+
+	/* Nothing to drop without a record and an element. */
+	media = ((const struct media_keep *)cell)->media;
+	if (media == NULL || media->element == NULL)
+		return;
+
+	/* An element that something reaches stays. */
+	marked = vm_heap_is_marked(heap, &media->element->node.cell);
+	if (marked)
+		return;
+	media->element = NULL;
+	media->select_pointer = NULL;
+}
+
+/* Writes nothing: every cell a record names (a DOM node) is never moved. */
+static void
+media_keep_update(
+	struct vm_heap *heap,
+	struct vm_cell *cell)
+{
+	UNUSED_PARAMETER(heap);
+	UNUSED_PARAMETER(cell);
+}
+
+/*
+ * Tells whether a media keeps its element alive on its own: work is under
+ * way on it, or something will still be told or heard of it (a load, a seek,
+ * playback).  A paused, ended or failed media, and one with nothing to load,
+ * is the element's alone: collecting it is not noticed.  Reads the record's
+ * values only, as the collector calls it.
+ */
+static int
+media_busy(
+	const struct page_media *media)
+{
+	int slot;
+
+	/* Work under way on the record (a round, an answer of the loader). */
+	if (media->held != 0U)
+		return 1;
+
+	/* A choice of a resource waits for the stable state. */
+	if (media->select_pending || media->select_next)
+		return 1;
+
+	/* A request of the resource is out. */
+	if (media->request != NULL)
+		return 1;
+	for (slot = 0; slot < MEDIA_RANGE_REQUESTS; slot++) {
+		if (media->fetches[slot].busy)
+			return 1;
+	}
+
+	/* A failed media tells nothing more. */
+	if (media->error != 0)
+		return 0;
+
+	/* A fetched resource is still loading (a MediaSource stays loading while it is paused, so it does not count). */
+	if (media->mse == NULL && media->network_state == BIND_MEDIA_NETWORK_LOADING)
+		return 1;
+
+	/* The engine has not told loadeddata, canplay and the start of an autoplay yet. */
+	if (media->mse == NULL && media->engine != NULL && !media->loaded_data)
+		return 1;
+
+	/* An engine still opening tells what it comes to. */
+	if (media->engine != NULL && media->status.state == MEDIA_OPENING)
+		return 1;
+
+	/* A seek tells seeked when the engine did it (without one, as after the last buffer of a MediaSource went, it never does). */
+	if (media->seeking && media->engine != NULL)
+		return 1;
+
+	/* A media that plays is heard, and tells ended. */
+	if (!media->paused && !media->ended_seen &&
+	    media->network_state != BIND_MEDIA_NETWORK_EMPTY && media->network_state != BIND_MEDIA_NETWORK_NO_SOURCE)
+		return 1;
+
+	/* Nothing more comes of it. */
+	return 0;
+}
+
+/*
+ * Takes a record off its element (the collector found it gone, or its
+ * frame's window went): the record is lost and waits for its engine to be
+ * given up and to be freed (media_lost_settle).  A second call changes
+ * nothing.
+ */
+static void
+media_lose(
+	struct page *page,
+	struct page_media *media)
+{
+	/* The cell no longer speaks for the record, and is garbage once it is no root. */
+	if (media->keep != NULL) {
+		media->keep->media = NULL;
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&media->keep);
+		media->keep = NULL;
+	}
+	media->element = NULL;
+	media->select_pointer = NULL;
+
+	/* What still draws the record's picture has not been looked at. */
+	page->media_lost_new = 1;
+}
+
+/*
+ * Gives up what a lost record holds besides its bitmap: its fetching and
+ * engine (the block cache is stopped first so that the engine's thread does
+ * not wait for the network; the engine's thread wakes the page, so it stops
+ * before the page and its loader go), its layer, and what the element kept.
+ */
+static void
+media_heavy_release(
+	struct page *page,
+	struct page_media *media)
+{
+	/* The stores of a MediaSource and the engine that reads them, then the engine of a file or a fetch. */
+	media_mse_release(media);
+	media_engine_stop(media);
+
+	/* The board's pictures of the layer go after the engine (media_engine_stop ends the layer by its number). */
+	if (media->board && page->video != NULL)
+		view_video_retire(page->video, media->layer_id);
+	media->board = 0;
+	media->layer_id = 0U;
+
+	/* What the fetching and the element's state kept. */
+	media_fetch_clear(media);
+	media_spares_release(media);
+	media_element_release(media);
+	media->released = 1;
+}
+
+/* Ends a record's media and frees it: its element is let go, what it holds is given up, then its bitmap. */
 static void
 media_free(
 	struct page *page,
 	struct page_media *media)
 {
-	media_mse_release(media);
-	media_engine_stop(media);
-	if (media->board && page->video != NULL)
-		view_video_retire(page->video, media->layer_id);
-	media_fetch_clear(media);
-	vm_heap_remove_root(page->heap, (struct vm_cell **)&media->select_pointer);
-	vm_heap_remove_root(page->heap, (struct vm_cell **)&media->element);
+	/* The element, then everything a record that was not lost still holds. */
+	media_lose(page, media);
+	if (!media->released)
+		media_heavy_release(page, media);
+
+	/* The picture and the record. */
 	img_bitmap_release(&media->bitmap);
-	media_spares_release(media);
-	media_element_release(media);
+	wb_stats_add(WB_STAT_MEDIA_ELEMENTS, -1);
 	free(media);
+}
+
+/* Takes a record out of the table (the last one moves into its place) and frees it. */
+static void
+media_drop(
+	struct page *page,
+	size_t index)
+{
+	struct page_media *media;
+
+	/* The table's last record takes the place. */
+	media = *(struct page_media **)wb_vector_at(&page->media, index);
+	*(struct page_media **)wb_vector_at(&page->media, index) = *(struct page_media **)wb_vector_at(&page->media, page->media.count - 1U);
+	wb_vector_pop(&page->media);
+	media_free(page, media);
+}
+
+/* Tells whether a lost record was released and may still have its bitmap drawn. */
+static int
+media_lost_drawn(
+	const struct page_media *media)
+{
+	int shown;
+
+	/* Only a released record whose element is gone. */
+	if (media->element != NULL || !media->released)
+		return 0;
+
+	/* The layout's threads store the mark. */
+	shown = portable_atomic_load(&media->shown, PORTABLE_RELAXED);
+	return shown;
+}
+
+/*
+ * Moves the lost records on: their engines and fetching are given up (an
+ * engine's end waits for its thread, so the time one round spends on engines
+ * is bounded), the ones the layout never saw are freed at once, and the
+ * others once nothing draws their bitmaps.  Those are looked for again only
+ * when a layout or a painting came since (or a record was lost), in one walk
+ * of the page's trees.
+ */
+static void
+media_lost_settle(
+	struct page *page)
+{
+	const struct img_bitmap **bitmaps;
+	struct page_media *media;
+	int *shown;
+	int64_t started;
+	int64_t now;
+	size_t index;
+	size_t count;
+	size_t at;
+	int with_engine;
+	int late;
+	int freed;
+	int drawn;
+	int error;
+
+	/* The engines, fetching and layers first; past the time given, the other engines wait for the next round. */
+	started = wb_stats_now_us();
+	late = 0;
+	for (index = 0; index < page->media.count; index++) {
+		media = *(struct page_media **)wb_vector_at(&page->media, index);
+		if (media->element != NULL || media->released)
+			continue;
+		with_engine = 0;
+		if (media->engine != NULL)
+			with_engine = 1;
+		if (with_engine && late)
+			continue;
+		media_lose(page, media);
+		media_heavy_release(page, media);
+		if (with_engine) {
+			now = wb_stats_now_us();
+			if (now - started >= MEDIA_LOST_BUDGET_US)
+				late = 1;
+		}
+	}
+
+	/* A record the layout never saw goes at once; the others are counted. */
+	count = 0;
+	index = 0;
+	while (index < page->media.count) {
+		media = *(struct page_media **)wb_vector_at(&page->media, index);
+		if (media->element != NULL || !media->released) {
+			index++;
+			continue;
+		}
+		drawn = media_lost_drawn(media);
+		if (drawn) {
+			count++;
+			index++;
+			continue;
+		}
+		media_drop(page, index);
+	}
+
+	/* Nothing waits, or nothing changed what draws since the last look, or the page's trees are lent or being walked. */
+	if (count == 0)
+		return;
+	if (!page->media_lost_new && page->layout_serial == page->media_lost_layout && page->paint_generation == page->media_lost_paint)
+		return;
+	if (page->lending != 0 || page->painting != 0 || page->gate_verifying || page->animations_syncing)
+		return;
+
+	/* The bitmaps in the order of the table, and whether each is drawn; without the memory to tell, the next change asks again. */
+	bitmaps = calloc(count, sizeof(*bitmaps));
+	shown = calloc(count, sizeof(*shown));
+	error = ENOMEM;
+	if (bitmaps != NULL && shown != NULL) {
+		at = 0;
+		for (index = 0; index < page->media.count; index++) {
+			media = *(struct page_media **)wb_vector_at(&page->media, index);
+			drawn = media_lost_drawn(media);
+			if (drawn) {
+				bitmaps[at] = &media->bitmap;
+				at++;
+			}
+		}
+		error = page_bitmaps_shown(page, bitmaps, shown, count);
+	}
+
+	/* The ones nothing draws are freed, from the last so that a record moved into a freed place was looked at already. */
+	freed = 0;
+	if (error == 0) {
+		at = count;
+		index = page->media.count;
+		while (index > 0) {
+			index--;
+			media = *(struct page_media **)wb_vector_at(&page->media, index);
+			drawn = media_lost_drawn(media);
+			if (!drawn)
+				continue;
+			at--;
+			if (shown[at])
+				continue;
+			media_drop(page, index);
+			freed = 1;
+		}
+	}
+	free(bitmaps);
+	free(shown);
+
+	/* A scene made before may refer to a freed bitmap, so it is not used again. */
+	if (freed)
+		page->media_generation++;
+	page->media_lost_layout = page->layout_serial;
+	page->media_lost_paint = page->paint_generation;
+	page->media_lost_new = 0;
 }
 
 /*
@@ -417,6 +789,9 @@ page_media_bitmap(
 	media = media_find(page, element);
 	if (media == NULL || (media->bitmap.pixels == NULL && media->bitmap.layer == 0))
 		return NULL;
+
+	/* The layout keeps the bitmap's address: a record lost later waits until nothing draws it (the layout's threads call this). */
+	portable_atomic_store(&media->shown, 1, PORTABLE_RELAXED);
 	return &media->bitmap;
 }
 
@@ -675,11 +1050,22 @@ page_media_timeout(
 	struct page_media *media;
 	size_t index;
 	int timeout;
+	int drawn;
 
 	/* A choice of a resource is made on the next round; a playing video's next picture comes at a frame's time; other playing media, their time's updates. */
 	timeout = -1;
 	for (index = 0; index < page->media.count; index++) {
 		media = *(struct page_media **)wb_vector_at(&page->media, index);
+
+		/* A lost record is moved on at the next round, or when a layout or a painting may have stopped drawing its bitmap. */
+		if (media->element == NULL) {
+			if (!media->released)
+				return 0;
+			drawn = media_lost_drawn(media);
+			if (drawn && (page->media_lost_new || page->layout_serial != page->media_lost_layout || page->paint_generation != page->media_lost_paint))
+				return 0;
+			continue;
+		}
 		if (media->select_pending || media->select_next)
 			return 0;
 		if (media->engine != NULL && media->seeking && media->status.seeked >= media->seeks_asked)
@@ -712,7 +1098,7 @@ page_media_opening(
 	/* The first engine still opening. */
 	for (index = 0; index < page->media.count; index++) {
 		media = *(struct page_media *const *)wb_vector_at(&page->media, index);
-		if (media->engine != NULL && media->mse == NULL && media->status.state == MEDIA_OPENING)
+		if (media->element != NULL && media->engine != NULL && media->mse == NULL && media->status.state == MEDIA_OPENING)
 			return 1;
 	}
 
@@ -731,7 +1117,7 @@ page_media_in_frames(
 	/* The first of a document other than the page's own. */
 	for (index = 0; index < page->media.count; index++) {
 		media = *(struct page_media *const *)wb_vector_at(&page->media, index);
-		if (media->element->node.document != page->document)
+		if (media->element != NULL && media->element->node.document != page->document)
 			return 1;
 	}
 
@@ -755,69 +1141,82 @@ page_media_process(
 	const struct bind_window *window;
 	struct dom_document *document;
 	struct page_media *media;
-	unsigned before;
-	unsigned events;
 	size_t index;
-	int connected;
-	int drawn;
 
-	/* Each media. */
-	index = 0;
-	while (index < page->media.count) {
+	/* Each media whose element is there. */
+	for (index = 0; index < page->media.count; index++) {
 		media = *(struct page_media **)wb_vector_at(&page->media, index);
-		index++;
+		if (media->element == NULL)
+			continue;
 
 		/* A media of a frame document whose window went (the frame was taken away, or shows another document) is given up. */
 		document = media->element->node.document;
 		window = document->view;
 		if (document != page->document && window != NULL && window->detached) {
-			index--;
-			*(struct page_media **)wb_vector_at(&page->media, index) = *(struct page_media **)wb_vector_at(&page->media, page->media.count - 1U);
-			wb_vector_pop(&page->media);
-			media_free(page, media);
+			media_lose(page, media);
 			continue;
 		}
 
-		/* One taken out of its document since the round before, and not put back, is paused (an element never in it is not). */
-		connected = dom_is_connected(&media->element->node);
-		if (media->connected && !connected)
-			media_element_pause_steps(media);
-		media->connected = connected;
-
-		/* A resource to choose, at this stable state. */
-		media_element_select_run(media);
-
-		/* The blocks the engine's reads asked for are fetched, before the engine is looked at. */
-		media_range_pump(media);
-		if (media->engine == NULL)
-			continue;
-
-		/* What the presenter did since the last round, read before the engine's state so that the state counts the pictures it tells of. */
-		events = 0U;
-		if (media->presenting)
-			events = view_video_source_events(page->video, media->engine);
-
-		/* The engine's state, the picture, and the element that follows. */
-		before = media->status.state;
-		media_engine_status(media->engine, &media->status);
-		if (media->mse != NULL)
-			media_mse_note(media, &media->status);
-		drawn = 0;
-		if (media->presenting)
-			drawn = media_present_events(media, events);
-		media_route_update(media);
-		if (media->presenting)
-			drawn |= media_present(media);
-		else
-			drawn = media_follow(media, before);
-		media_element_follow(media, before);
-		if (drawn)
-			page->media_picture_generation++;
-
-		/* The controls drawn over the picture moved: the page's list is made again (it draws them). */
-		if (media_overlay_moved(media))
-			page->media_generation++;
+		/* The element is kept while the round works on it. */
+		media->held++;
+		media_round(page, media);
+		media->held--;
 	}
+
+	/* The records whose elements are gone. */
+	media_lost_settle(page);
+}
+
+/* Follows one media in a round (page_media_process). */
+static void
+media_round(
+	struct page *page,
+	struct page_media *media)
+{
+	unsigned before;
+	unsigned events;
+	int connected;
+	int drawn;
+
+	/* One taken out of its document since the round before, and not put back, is paused (an element never in it is not). */
+	connected = dom_is_connected(&media->element->node);
+	if (media->connected && !connected)
+		media_element_pause_steps(media);
+	media->connected = connected;
+
+	/* A resource to choose, at this stable state. */
+	media_element_select_run(media);
+
+	/* The blocks the engine's reads asked for are fetched, before the engine is looked at. */
+	media_range_pump(media);
+	if (media->engine == NULL)
+		return;
+
+	/* What the presenter did since the last round, read before the engine's state so that the state counts the pictures it tells of. */
+	events = 0U;
+	if (media->presenting)
+		events = view_video_source_events(page->video, media->engine);
+
+	/* The engine's state, the picture, and the element that follows. */
+	before = media->status.state;
+	media_engine_status(media->engine, &media->status);
+	if (media->mse != NULL)
+		media_mse_note(media, &media->status);
+	drawn = 0;
+	if (media->presenting)
+		drawn = media_present_events(media, events);
+	media_route_update(media);
+	if (media->presenting)
+		drawn |= media_present(media);
+	else
+		drawn = media_follow(media, before);
+	media_element_follow(media, before);
+	if (drawn)
+		page->media_picture_generation++;
+
+	/* The controls drawn over the picture moved: the page's list is made again (it draws them). */
+	if (media_overlay_moved(media))
+		page->media_generation++;
 }
 
 /*
@@ -1177,6 +1576,7 @@ media_add(
 	struct page_media **added)
 {
 	struct page_media *media;
+	struct media_keep *keep;
 	int error;
 
 	/* Only a <video> or an <audio> has media. */
@@ -1198,18 +1598,20 @@ media_add(
 	/* The element's defaults. */
 	media_element_init(media);
 
-	/* The element is kept while the page lives (the engine's thread reports to it). */
-	error = vm_heap_add_root(page->heap, (struct vm_cell **)&media->element);
-	if (error != 0) {
+	/*
+	 * The cell that keeps the element.  It names the record only once the
+	 * record is in the table, so that a collection meanwhile reads nothing of
+	 * it; the element is the caller's until then.
+	 */
+	keep = vm_heap_alloc(page->heap, &media_keep_type, sizeof(*keep));
+	if (keep == NULL) {
 		media_element_release(media);
 		free(media);
-		return error;
+		return ENOMEM;
 	}
-
-	/* The <source> child the choice last passed is kept too (none yet). */
-	error = vm_heap_add_root(page->heap, (struct vm_cell **)&media->select_pointer);
+	media->keep = keep;
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&media->keep);
 	if (error != 0) {
-		vm_heap_remove_root(page->heap, (struct vm_cell **)&media->element);
 		media_element_release(media);
 		free(media);
 		return error;
@@ -1218,14 +1620,23 @@ media_add(
 	/* In the table. */
 	error = wb_vector_push(&page->media, &media);
 	if (error != 0) {
-		vm_heap_remove_root(page->heap, (struct vm_cell **)&media->select_pointer);
-		vm_heap_remove_root(page->heap, (struct vm_cell **)&media->element);
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&media->keep);
 		media_element_release(media);
 		free(media);
 		return error;
 	}
 
+	/*
+	 * The cell holds the element from here on.  A DOM node's cell is made old
+	 * and never moved, so a minor collection neither frees it nor looks at how
+	 * busy the media is, and a major one stops the page and reads that then:
+	 * a change of the media's state needs no barrier, only a new reference.
+	 */
+	keep->media = media;
+	vm_heap_barrier(page->heap, &keep->cell, element);
+
 	/* Succeeded: the entry. */
+	wb_stats_add(WB_STAT_MEDIA_ELEMENTS, 1);
 	*added = media;
 	return 0;
 }
@@ -1812,19 +2223,36 @@ media_note_origin_url(
 		media->foreign = 1;
 }
 
-/* The loader's callback for a media: its body played when it came (a failure, or a status other than 2xx, fails the element). */
+/* The loader's callback for a media: its answer is taken while the element is kept. */
 static void
 media_arrived(
 	void *context,
 	struct net_request *request)
 {
-	const struct net_response *response;
 	struct page_media *media;
-	int error;
 
 	/* The media, which waits no longer. */
 	media = context;
 	media->request = NULL;
+
+	/* A lost record takes no answer: its engine and fetching wait to be given up. */
+	if (media->element == NULL)
+		return;
+
+	/* The element is kept while the answer is taken. */
+	media->held++;
+	media_arrived_answer(media, request);
+	media->held--;
+}
+
+/* Plays a media's body when it came (a failure, or a status other than 2xx, fails the element). */
+static void
+media_arrived_answer(
+	struct page_media *media,
+	struct net_request *request)
+{
+	const struct net_response *response;
+	int error;
 
 	/* A response with the media's bytes. */
 	error = net_request_error(request);
@@ -2049,25 +2477,47 @@ media_range_send(
 }
 
 /*
- * The loader's callback for a request of a media's ranges: the first
- * answer tells how the media is read, the later ones deliver blocks; then
- * the blocks still wanted are sent.
+ * The loader's callback for a request of a media's ranges: its answer is
+ * taken while the element is kept.
  */
 static void
 media_range_arrived(
 	void *context,
 	struct net_request *request)
 {
-	const struct net_response *response;
 	struct media_fetch *fetch;
 	struct page_media *media;
-	int error;
 
 	/* The slot is free again, and the answer is the loader's to keep until this returns. */
 	fetch = context;
 	media = fetch->media;
 	fetch->busy = 0;
 	fetch->request = NULL;
+
+	/* A lost record takes no answer: its engine and fetching wait to be given up. */
+	if (media->element == NULL)
+		return;
+
+	/* The element is kept while the answer is taken. */
+	media->held++;
+	media_range_answer(media, fetch, request);
+	media->held--;
+}
+
+/*
+ * Takes an answer of a media's ranges: the first tells how the media is read,
+ * the later ones deliver blocks; then the blocks still wanted are sent.
+ */
+static void
+media_range_answer(
+	struct page_media *media,
+	struct media_fetch *fetch,
+	struct net_request *request)
+{
+	const struct net_response *response;
+	int error;
+
+	/* Reads the request's result, and the origin of an answer that came. */
 	error = net_request_error(request);
 	response = net_request_response(request);
 	if (error == 0)

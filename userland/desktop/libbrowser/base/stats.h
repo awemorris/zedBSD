@@ -347,6 +347,8 @@ enum wb_stat {
 	WB_STAT_CANVAS_SETTLES_COUNT,
 	WB_STAT_CANVAS_QUADS_COUNT,
 	WB_STAT_CANVAS_RECORD_BYTES,
+	/* The records of media elements the pages hold now. */
+	WB_STAT_MEDIA_ELEMENTS,
 	WB_STAT_COUNT
 };
 

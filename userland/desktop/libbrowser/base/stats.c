@@ -340,7 +340,8 @@ static const char *const stats_names[] = {
 	"canvas.records.count",
 	"canvas.settles.count",
 	"canvas.quads.count",
-	"canvas.record.bytes"
+	"canvas.record.bytes",
+	"media.elements"
 };
 
 _Static_assert(sizeof(stats_names) / sizeof(stats_names[0]) == WB_STAT_COUNT, "every counter has a name, in the order of enum wb_stat");
