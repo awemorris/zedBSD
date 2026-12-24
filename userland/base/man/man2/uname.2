@@ -41,7 +41,12 @@ The kernel version string returned by
 .BR sysctl (2)
 for
 .B kern.osversion
-.RB ( CTL_KERN ", " KERN_OSVERSION ).
+.RB ( CTL_KERN ", " KERN_OSVERSION ),
+cut to the size of the member.
+It reads
+.BI "zedBSD " "release " ( "commit date compiler version" ) \fR,
+where the compiler is the one that built the kernel; the commit and date
+come first, so a string that is cut loses the compiler.
 If the kernel does not provide it, the value of
 .B ZEDBSD_VERSION
 in
