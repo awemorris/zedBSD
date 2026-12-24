@@ -2584,6 +2584,7 @@ images_fetch_as(
 	char header[BIND_ORIGIN_TEXT_MAX + 16];
 	int64_t begun;
 	int borrower;
+	int inside;
 	int remote;
 	int refused;
 	int blob;
@@ -2602,20 +2603,25 @@ images_fetch_as(
 	borrower = vm_thread_is_borrower();
 	blob = strncmp(location, "blob:", 5U) == 0;
 
+	/* A work lent runs on the style thread, or on this one when the view has no such thread. */
+	inside = 0;
+	if (borrower || page->lending != 0)
+		inside = 1;
+
 	/*
 	 * A picture the window's img-src judges is judged once, as it enters the table: a refused one enters as failed and
-	 * nothing is asked for it.  The style thread cannot tell a violation, so it asks quietly and leaves a refused or reported
-	 * one for the page's thread to judge again and tell.
+	 * nothing is asked for it.  A work lent cannot tell a violation (the event's values are cells, and a collection would
+	 * not see those the work holds), so it asks quietly and leaves a refused or reported one to be judged again after it.
 	 */
 	refused = 0;
 	if (governed != 0) {
-		error = page_image_policy(page, asker, location, NULL, borrower, &refused);
+		error = page_image_policy(page, asker, location, NULL, inside, &refused);
 		if (error != 0)
 			return error;
 	}
 
 	/* The style thread starts no fetch: an http or https image it meets new waits for its lender's thread (not yet, for the layout). */
-	if ((borrower && refused) || (page->loader != NULL && remote && borrower) || (blob && borrower)) {
+	if ((inside && refused) || (page->loader != NULL && remote && borrower) || (blob && borrower)) {
 		error = images_defer(page, location, mode, policy, window, asker, governed, initiator);
 		if (error != 0)
 			return error;
@@ -2784,7 +2790,7 @@ images_fetch_as(
 	return 0;
 }
 
-/* Keeps a location for the page's thread to fetch once the work lent to this thread came back (once). */
+/* Keeps a location for the page's thread to fetch once the outermost work lent is done (once). */
 static int
 images_defer(
 	struct page *page,
