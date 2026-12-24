@@ -107,7 +107,12 @@ struct buf {
 	unsigned b_failures;
 	int b_failed_content;
 	uint64_t b_failed_at;
-	/* Blocks of another claim were left out, so the line is read again once clean. */
+	/*
+	 * Blocks of another claim were left out, and its owner may have written
+	 * them beneath the cache: until the line is clean only the blocks that
+	 * wait are written, and then the line is read again.  Under b_lock,
+	 * changed by the busy owner.
+	 */
 	int b_skipped;
 };
 

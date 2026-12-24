@@ -6081,7 +6081,8 @@ writeback_line(
 	 * blocks (a swap file's, a loop image's) beside the ones that were
 	 * changed (BUG-073).  Those blocks are written only by their owner,
 	 * straight to the device, so the line's copy of them is not the one
-	 * to write: such a line is written in runs that leave them out.
+	 * to write: such a line is written in runs that leave them out, and
+	 * goes on being written so once the claim is gone, until it is clean.
 	 */
 	foreign = NULL;
 	error = backing_claim_find_extent_owner(buffer->b_disk, buffer->b_block,
@@ -6090,9 +6091,9 @@ writeback_line(
 	if (error != 0)
 		foreign = NULL;
 
-	/* Writes the whole line, or the runs outside the other claims. */
+	/* Writes the whole line, or only the blocks that wait and are its own to write. */
 	stat_add(&stat_write_bios, 1);
-	if (foreign == NULL)
+	if (foreign == NULL && !buffer->b_skipped)
 		error = writeback_line_whole(buffer, &drain, delayed);
 	else
 		error = writeback_line_runs(buffer, &drain, writer);
@@ -6109,7 +6110,6 @@ writeback_line(
 		buffer->b_unjournaled = 0;
 		origin_clear_locked(buffer);
 		buffer->b_failures = 0;
-		buffer->b_skipped = 0;
 		dirty_clear(buffer);
 		stat_add(&cache_dirty_bytes,
 		    (uint64_t)-(int64_t)buffer->b_size);
@@ -6118,8 +6118,9 @@ writeback_line(
 		 * The skipped blocks may have changed on the device under
 		 * their owner, so the next reader reads the line again.
 		 */
-		if (foreign != NULL)
+		if (buffer->b_skipped)
 			buffer->b_flags &= ~BUF_VALID;
+		buffer->b_skipped = 0;
 	} else if (error != 0) {
 		buffer->b_flags |= BUF_ERROR | BUF_DIRTY | BUF_VALID;
 		stat_add(&stat_writeback_errors, 1);
@@ -6188,8 +6189,9 @@ dirty_limit_of(
 
 /*
  * Reports whether a line can go in a cluster: one whole page, dirty and
- * valid, pinned by no journal, not failed at its last write, and not being
- * read or written; b_lock is held.
+ * valid, pinned by no journal, not failed at its last write, holding no
+ * blocks a claim's owner may have written beneath it, and not being read or
+ * written; b_lock is held.
  */
 static int
 cluster_line_locked(
@@ -6201,6 +6203,7 @@ cluster_line_locked(
 	    buffer->b_memory.size != KERN_PAGE_SIZE ||
 	    (buffer->b_flags & (BUF_DIRTY | BUF_VALID | BUF_ERROR)) != (BUF_DIRTY | BUF_VALID) ||
 	    buffer->b_journal_pin != 0 ||
+	    buffer->b_skipped ||
 	    buffer->b_io_inflight)
 		return 0;
 
@@ -6880,8 +6883,14 @@ writeback_line_whole(
 }
 
 /*
- * Writes a line in runs of blocks, leaving out the blocks of claims other
- * than the writer's.
+ * Writes the blocks of a line that wait to be written, in runs, leaving out
+ * the blocks of claims other than the writer's.
+ *
+ * An owner writes its blocks beneath the cache, so the line's copy of them
+ * may be older than the disk's.  The line is marked first (b_skipped), and
+ * a block that waits for no write is not written either, since a claim that
+ * has just gone may have held it: whatever becomes of this write and of the
+ * claims, the line is written so until it is clean.
  *
  * Each run is written as the filesystem under a guard of its own, so the
  * claim registry still judges every block that is written: a run that
@@ -6895,60 +6904,65 @@ writeback_line_runs(
 {
 	struct backing_mutation_guard guard;
 	const struct backing_claim *owner;
-	const struct backing_claim *next_owner;
 	const uint8_t *data;
-	uint64_t start;
-	uint64_t end;
-	uint32_t block_size;
+	unsigned long irq;
+	uint32_t mine;
+	uint32_t block;
+	uint32_t first;
+	uint32_t run;
+	unsigned slot;
 	int error;
 
-	/* The line's data and its block size place each run in it. */
-	data = buffer->b_data;
-	block_size = buffer->b_disk->d_block_size;
-
-	/* Walks the line one run of blocks with the same kind of owner at a time. */
-	for (start = 0; start < buffer->b_block_count; start = end) {
-		/* Finds whether another claim owns the run's first block. */
+	/* Takes the blocks that wait, but for those of other claims, which are their owner's to write. */
+	mine = buffer->b_metadata | line_content(buffer) | buffer->b_unjournaled;
+	for (block = 0; block < buffer->b_block_count; block++) {
 		error = backing_claim_find_extent_owner(buffer->b_disk,
-							buffer->b_block + start,
+							buffer->b_block + block,
 							1, writer, &owner);
 		if (error != 0)
 			return error;
-
-		/* Extends the run while the blocks are owned the same way. */
-		for (end = start + 1; end < buffer->b_block_count; end++) {
-			error = backing_claim_find_extent_owner(buffer->b_disk,
-								buffer->b_block + end,
-								1, writer,
-								&next_owner);
-			if (error != 0)
-				return error;
-			if ((next_owner == NULL) != (owner == NULL))
-				break;
-		}
-
-		/* Another claim's blocks are its owner's to write. */
 		if (owner != NULL)
-			continue;
+			mine &= ~buf_unjournaled_bits(block, 1);
+	}
+
+	/* Marks the line, and forgets what waited in the claimed blocks. */
+	irq = spin_lock_irqsave(&buffer->b_lock);
+
+	buffer->b_skipped = 1;
+	buffer->b_unjournaled &= mine;
+	buffer->b_metadata &= mine;
+	for (slot = 0; slot < BUF_OWNERS; slot++)
+		buffer->b_owned[slot] &= mine;
+
+	spin_unlock_irqrestore(&buffer->b_lock, irq);
+
+	/* Writes each run in turn. */
+	first = 0;
+	for (;;) {
+		run = buf_unjournaled_next_run(mine, &first);
+		if (run == 0)
+			break;
 
 		/* Writes the run as the filesystem. */
 		error = backing_mutation_begin_disk_filesystem(buffer->b_disk,
-							       buffer->b_block + start,
-							       end - start,
+							       buffer->b_block + first,
+							       run,
 							       &guard);
 		if (error != 0)
 			return error;
+		data = (const uint8_t *)buffer->b_data + (size_t)first * buffer->b_disk->d_block_size;
 		error = disk_write_direct_context(buffer->b_disk,
-						  buffer->b_block + start,
-						  (uint32_t)(end - start),
-						  data + start * block_size,
+						  buffer->b_block + first,
+						  run,
+						  data,
 						  drain);
 		backing_mutation_end(&guard);
 		if (error != 0)
 			return error;
+		first += run;
 	}
 
-	/* Succeeded: every block outside the other claims was written. */
+	/* Succeeded: every block that is the line's to write was written. */
 	return 0;
 }
 

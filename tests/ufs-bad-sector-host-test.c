@@ -37,6 +37,10 @@
  *   edge-read-bad     the rest of a line stays readable after a block is lost
  *   suspect-once      the last failed line is tried first once in a sync
  *   claim-skip        a claimed block is not written, nor believed afterwards
+ *   claim-gone        what a claim's owner wrote outlives a line that kept failing
+ *   claim-gone-vector the same on a disk that takes page lists
+ *   claim-gone-error  the same after an error that ended the line's write
+ *   claim-going       a claim that goes while the line is being written
  *   lose-room         no block is given up without being told
  *   one-sync          the three steps of one sync count a failure once
  *   line-through      a write through answers for its own blocks
@@ -81,6 +85,11 @@ static void scenario_edge_range(void);
 static void scenario_edge_read_bad(void);
 static void scenario_suspect_once(void);
 static void scenario_claim_skip(void);
+static void scenario_claim_gone(void);
+static void scenario_claim_gone_vector(void);
+static void scenario_claim_gone_error(void);
+static void scenario_claim_going(void);
+static void claim_gone(void);
 static void scenario_lose_room(void);
 static void scenario_one_sync(void);
 static void scenario_line_through(void);
@@ -132,6 +141,10 @@ static const struct scenario scenarios[] = {
 	{ "edge-read-bad", scenario_edge_read_bad },
 	{ "suspect-once", scenario_suspect_once },
 	{ "claim-skip", scenario_claim_skip },
+	{ "claim-gone", scenario_claim_gone },
+	{ "claim-gone-vector", scenario_claim_gone_vector },
+	{ "claim-gone-error", scenario_claim_gone_error },
+	{ "claim-going", scenario_claim_going },
 	{ "lose-room", scenario_lose_room },
 	{ "one-sync", scenario_one_sync },
 	{ "line-through", scenario_line_through },
@@ -652,6 +665,94 @@ scenario_claim_skip(void)
 	claimed_block = UINT64_MAX;
 	bad(800, 0);
 	CHECK(disk_read(volume_disk, 802, 1, data) == 0 && data[0] == old);
+}
+
+/*
+ * A claim comes and goes while a line cannot be written for another block:
+ * the bytes the claim's owner put on the disk stay there, whether the cache
+ * only read the block before or waited to write it, and are what is read
+ * afterwards, and what others wrote in the line still reaches the disk.
+ */
+static void
+claim_gone(void)
+{
+	static uint8_t data[TEST_SECTOR];
+	unsigned waiting;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	for (waiting = 0; waiting < 2; waiting++) {
+		CHECK(image_byte(802) != 0x77);
+		if (waiting)
+			put_block(802, 0, 0x5a);
+		put_block(800, 0, (uint8_t)(11 + waiting));
+		put_block(804, 0, (uint8_t)(21 + waiting));
+		put_block(808, 0, (uint8_t)(31 + waiting));
+		claimed_block = 802;
+		bad(800, 1);
+		CHECK(disk_sync(volume_disk) == bad_errno);
+
+		/* The owner writes its block straight to the disk and lets go. */
+		kern_memset(image + 802 * TEST_SECTOR, 0x77, TEST_SECTOR);
+		claimed_block = UINT64_MAX;
+
+		/* The line fails once more, then its other blocks can be written. */
+		CHECK(disk_sync(volume_disk) == bad_errno);
+		CHECK(image_byte(802) == 0x77);
+		bad(800, 0);
+		put_block(805, 0, (uint8_t)(41 + waiting));
+		put_block(808, 0, (uint8_t)(51 + waiting));
+		CHECK(disk_sync(volume_disk) == 0);
+		CHECK(image_byte(802) == 0x77);
+		CHECK(image_byte(800) == 11 + waiting && image_byte(804) == 21 + waiting);
+		CHECK(image_byte(805) == 41 + waiting && image_byte(808) == 51 + waiting);
+		CHECK(!buf_range_dirty(volume_disk, 800, TEST_LINE_BLOCKS));
+		CHECK(disk_read(volume_disk, 802, 1, data) == 0 && data[0] == 0x77);
+
+		/* The line is an ordinary one again, written whole. */
+		put_block(802, 0, 0x33);
+		CHECK(disk_sync(volume_disk) == 0 && image_byte(802) == 0x33);
+		CHECK(write_log[(write_requests - 1U) % TEST_WRITE_LOG] == TEST_LINE);
+	}
+}
+
+/* The line is written by itself. */
+static void
+scenario_claim_gone(void)
+{
+	claim_gone();
+}
+
+/* The line may be written together with its neighbours. */
+static void
+scenario_claim_gone_vector(void)
+{
+	volume_disk->d_flags |= DISK_PAGE_VECTOR;
+	claim_gone();
+}
+
+/* The write ends at the bad block, before the claimed one is reached. */
+static void
+scenario_claim_gone_error(void)
+{
+	bad_errno = ETIMEDOUT;
+	claim_gone();
+}
+
+/* The claim is seen when the line's write begins, and is gone when its blocks are looked at. */
+static void
+scenario_claim_going(void)
+{
+	static uint8_t data[TEST_SECTOR];
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	put_block(804, 0, 21);
+	claimed_block = 802;
+	claim_answers = 1;
+	kern_memset(image + 802 * TEST_SECTOR, 0x77, TEST_SECTOR);
+	CHECK(disk_sync(volume_disk) == 0);
+	CHECK(claimed_block == UINT64_MAX);
+	CHECK(image_byte(802) == 0x77 && image_byte(804) == 21);
+	CHECK(disk_read(volume_disk, 802, 1, data) == 0 && data[0] == 0x77);
 }
 
 /*
