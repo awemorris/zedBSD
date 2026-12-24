@@ -66,6 +66,7 @@
 #include "extras.h"
 #include "popup.h"
 #include "tablet.h"
+#include "text-wrap.h"
 #include "touch.h"
 
 #include "userland/desktop/libkeiland/system/kl-system-protocol.h"
@@ -1885,10 +1886,8 @@ admin_hit(
 }
 
 /*
- * Finds where the message wraps to fit limit pixels: at its last space
- * that fits, else at the last character that fits (a text without spaces,
- * such as Japanese), at most ADMIN_LINES lines (the last one takes the
- * rest and is cut where it is drawn).
+ * Finds where the message wraps to fit limit pixels, at most ADMIN_LINES
+ * lines (text-wrap.c).
  */
 static void
 admin_wrap(
@@ -1897,71 +1896,11 @@ admin_wrap(
 	int32_t limit)
 {
 	struct admin_view *view;
-	char piece[KL_BACKEND_ADMIN_TEXT];
-	size_t length;
-	size_t start;
-	size_t end;
-	size_t next;
-	size_t space;
-	int32_t width;
 
-	/* No line yet. */
+	/* The lines are kept with the view until the message changes. */
 	view = &admin_state.view;
 	view->wrapped = 1U;
-	view->line_count = 0U;
-	length = strnlen(text, sizeof(piece) - 1U);
-
-	/* Each line from where the last one ended. */
-	start = 0U;
-	while (start < length && view->line_count < ADMIN_LINES) {
-		/* A line starts after the spaces that ended the last. */
-		while (start < length && text[start] == ' ')
-			start++;
-		if (start >= length)
-			break;
-
-		/* The last line takes the rest. */
-		if (view->line_count == ADMIN_LINES - 1U) {
-			view->line_start[view->line_count] = start;
-			view->line_length[view->line_count] = length - start;
-			view->line_count++;
-			break;
-		}
-
-		/* The line grows a character at a time while it fits, noting its last space. */
-		end = start;
-		space = 0U;
-		while (end < length) {
-			next = end + 1U;
-			while (next < length && ((unsigned char)text[next] & 0xC0U) == 0x80U)
-				next++;
-			memcpy(piece, text + start, next - start);
-			piece[next - start] = '\0';
-			width = glass_text_width(server, SIZE_BAR, piece);
-			if (width > limit)
-				break;
-			if (text[end] == ' ')
-				space = end;
-			end = next;
-		}
-
-		/* Cut inside the text: at its last space when there is one. */
-		if (end < length && space > start)
-			end = space;
-
-		/* A character wider than the line still takes a line of its own. */
-		if (end == start) {
-			end = start + 1U;
-			while (end < length && ((unsigned char)text[end] & 0xC0U) == 0x80U)
-				end++;
-		}
-
-		/* The line. */
-		view->line_start[view->line_count] = start;
-		view->line_length[view->line_count] = end - start;
-		view->line_count++;
-		start = end;
-	}
+	view->line_count = kwl_text_wrap(server, SIZE_BAR, text, limit, ADMIN_LINES, view->line_start, view->line_length);
 }
 
 /* Draws a button: Allow in the accent with its ink, Cancel white glass with dark words; lit a little brighter. */

@@ -4472,8 +4472,19 @@ input_autofocus_inserted(
 	if (page->autofocus_done)
 		return;
 
-	/* The HTML, SVG and MathML elements with autofocus, once the node is known to be in the document. */
+	/*
+	 * A node that brings others is looked through only when it comes into
+	 * the document: a tree put together outside it from its leaves up would
+	 * be gone through again at every step.
+	 */
 	connected = -1;
+	if (node->first_child != NULL) {
+		connected = node->document == page->document && dom_is_connected(node);
+		if (!connected)
+			return;
+	}
+
+	/* The HTML, SVG and MathML elements with autofocus; whether a lone node is in the document is asked once it has it. */
 	for (walk = node; walk != NULL; walk = input_next_including(walk, node)) {
 		if (walk->type != DOM_ELEMENT)
 			continue;

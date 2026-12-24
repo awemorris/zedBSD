@@ -153,6 +153,18 @@ msg	A security key's PIN has at least four characters.	Die PIN eines Sicherheits
 msg	Shutting down...	Herunterfahren...
 # userland/desktop/wayland/greeter.c:2070
 msg	Restarting...	Neustart...
+# userland/desktop/wayland/greeter.c:2161
+msg	The computer could not be turned off.	Der Computer ließ sich nicht ausschalten.
+# userland/desktop/wayland/greeter.c:2164
+msg	The computer could not be restarted.	Der Computer ließ sich nicht neu starten.
+# userland/desktop/wayland/greeter.c:2175
+msg	To turn it off, press and hold the power button. Recent changes may be lost.	Zum Ausschalten die Netztaste gedrückt halten. Letzte Änderungen können verloren gehen.
+# userland/desktop/wayland/power-dialog.c:340
+msg	Could not turn off	Nicht ausgeschaltet
+# userland/desktop/wayland/power-dialog.c:342
+msg	Could not restart	Kein Neustart
+# userland/desktop/wayland/power-dialog.c:345
+msg	Hold the power button to turn off. Recent changes may be lost.	Netztaste halten. Änderungen können verloren gehen.
 # userland/desktop/wayland/greeter.c:2172
 msg	Busy. Try again.	Beschäftigt. Erneut versuchen.
 # userland/desktop/wayland/greeter.c:2174, userland/desktop/wayland/greeter.c:2218

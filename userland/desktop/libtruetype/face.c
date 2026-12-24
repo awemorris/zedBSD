@@ -10,10 +10,11 @@
 /*
  * Opening a TrueType face and finding its tables.
  *
- * A TrueType file starts with a directory naming every table and where it
- * lies.  Only five are needed to draw text: head for the units per em and
- * the index format, maxp for the glyph count, hhea and hmtx for the advance
- * widths, loca and glyf for the outlines, and cmap for the character map.
+ * A TrueType or OpenType file starts with a directory naming every table and
+ * where it lies.  Only a few are needed to draw text: head for the units per
+ * em and the index format, maxp for the glyph count, hhea and hmtx for the
+ * advance widths, loca and glyf for the outlines (CFF for an "OTTO" font,
+ * cff.c), and cmap for the character map.
  *
  * Every table is range-checked once here, so the readers below may index
  * within a table knowing it is inside the file.  A font is a file from
@@ -34,6 +35,8 @@ static int read_hhea(struct truetype_face *face);
 static int open_face(const void *data, size_t size, unsigned index, int map_required, struct truetype_face **result);
 static int read_map(struct truetype_face *face, int map_required);
 static void read_color(struct truetype_face *face);
+static int read_cff(struct truetype_face *face);
+static int read_outlines(struct truetype_face *face);
 
 /*
  * Reads one big-endian value.  A font is big-endian whatever the machine is.
@@ -281,10 +284,9 @@ open_face(
 
 	/*
 	 * 0x00010000 is the original outline format and "true" is the same
-	 * thing as Apple spelled it.  "OTTO" holds CFF outlines, which this
-	 * does not read.
+	 * thing as Apple spelled it.  "OTTO" holds CFF outlines.
 	 */
-	if (version != 0x00010000U && version != TRUETYPE_TAG('t', 'r', 'u', 'e'))
+	if (version != 0x00010000U && version != TRUETYPE_TAG('t', 'r', 'u', 'e') && version != TRUETYPE_TAG('O', 'T', 'T', 'O'))
 		return ENOTSUP;
 	count = truetype_u16(bytes + directory - 8);
 
@@ -319,32 +321,22 @@ open_face(
 	if (error == 0)
 		read_color(face);
 
-	/* Handles the hmtx table failure. */
+	/* The outlines: CFF's in an "OTTO" font, glyf's in any other. */
 	if (error == 0) {
-		error = find_table(face, TRUETYPE_TAG('l', 'o', 'c', 'a'),
-				   &face->loca, &face->loca_size);
-
-		/* Handles the loca table failure. */
-		if (error == 0)
-			error = find_table(face, TRUETYPE_TAG('g', 'l', 'y', 'f'),
-					   &face->glyf, &face->glyf_size);
-
-		/* A face of colour bitmaps alone has no outlines: its glyphs are only its colour ones. */
-		if (error != 0 && face->cblc != NULL) {
-			face->loca = NULL;
-			face->loca_size = 0;
-			face->glyf = NULL;
-			face->glyf_size = 0;
-			error = 0;
+		if (version == TRUETYPE_TAG('O', 'T', 'T', 'O')) {
+			error = read_cff(face);
+		} else {
+			error = read_outlines(face);
 		}
 	}
 
-	/* Handles the glyf table failure. */
+	/* Handles the outline tables failure. */
 	if (error == 0)
 		error = read_map(face, map_required);
 
 	/* Reports the failure. */
 	if (error != 0) {
+		truetype_cff_close(face->cff);
 		free(face);
 		return error;
 	}
@@ -411,9 +403,10 @@ truetype_close(
 	if (face == NULL)
 		return;
 
-	/* The companions first (companion.c), then the bytes the face read itself, then the face. */
+	/* The companions first (companion.c), then the CFF reader, the bytes the face read itself, then the face. */
 	truetype_close(face->bold_face);
 	truetype_close(face->next);
+	truetype_cff_close(face->cff);
 	free(face->owned);
 	free(face);
 }
@@ -527,4 +520,63 @@ read_color(
 		face->cbdt = NULL;
 		face->cbdt_size = 0;
 	}
+}
+
+/*
+ * Finds the index into glyf and glyf itself.  A face of colour bitmaps
+ * alone has neither: its glyphs are only its colour ones.
+ */
+static int
+read_outlines(
+	struct truetype_face *face)
+{
+	int error;
+
+	/* The index to the glyphs. */
+	error = find_table(face, TRUETYPE_TAG('l', 'o', 'c', 'a'), &face->loca, &face->loca_size);
+
+	/* The glyphs themselves. */
+	if (error == 0)
+		error = find_table(face, TRUETYPE_TAG('g', 'l', 'y', 'f'), &face->glyf, &face->glyf_size);
+
+	/* A face of colour bitmaps alone has no outlines. */
+	if (error != 0 && face->cblc != NULL) {
+		face->loca = NULL;
+		face->loca_size = 0;
+		face->glyf = NULL;
+		face->glyf_size = 0;
+		return 0;
+	}
+
+	/* Reports the failure. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the outlines are found. */
+	return 0;
+}
+
+/* Opens the CFF outlines of an "OTTO" font; without a CFF table (CFF2's outlines) it is not read. */
+static int
+read_cff(
+	struct truetype_face *face)
+{
+	const uint8_t *table;
+	uint32_t size;
+	int error;
+
+	/* The table. */
+	error = find_table(face, TRUETYPE_TAG('C', 'F', 'F', ' '), &table, &size);
+	if (error == ENOENT)
+		return ENOTSUP;
+	if (error != 0)
+		return error;
+
+	/* Reads its structure. */
+	error = truetype_cff_open(table, size, face->units_per_em, &face->cff);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the glyphs are read through it. */
+	return 0;
 }

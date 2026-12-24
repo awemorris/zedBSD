@@ -1163,6 +1163,7 @@ editing_paint_text(
 	struct layout_rect local[EDITING_LINES];
 	struct layout_rect *rects;
 	const struct layout_box *box;
+	const struct dom_element *host;
 	struct layout_finder find;
 	struct paint_around around;
 	size_t capacity;
@@ -1181,6 +1182,13 @@ editing_paint_text(
 	seen = editing_shown(box);
 	if (!seen)
 		return 0;
+
+	/* Text the page keeps from being selected is not highlighted; what is edited is selected whatever its property says. */
+	if (box->style->user_select == CSS_USER_SELECT_NONE) {
+		host = editing_host_of_node(node);
+		if (host == NULL)
+			return 0;
+	}
 
 	/* The lines it covers, the room doubled until they all fit. */
 	rects = local;

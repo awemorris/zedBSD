@@ -118,6 +118,8 @@ The service is counted up when the line arrives, and failed when the time
 limit
 .RB ( notify\-timeout ,
 10 seconds by default) passes.
+When a halt, a power\-off or a reboot is asked for first, the system does not
+wait for the line, and stops the service with the others.
 .SS Order of the login and the late services
 When the kernel was not started with
 .B kmsg=console
@@ -150,7 +152,9 @@ reads the policy again,
 .B SIGINT
 reboots the system,
 .B SIGTERM
-halts it, and
+halts it,
+.B SIGUSR1
+turns the power off, and
 .B SIGUSR2
 is the kernel's report that the machine is overheating, on which the system
 is shut down with a shorter delay.

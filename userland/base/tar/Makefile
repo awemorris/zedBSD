@@ -12,6 +12,7 @@ TAR_SOURCES := \
 	userland/base/pax/cpio.c \
 	userland/base/pax/options.c \
 	userland/base/pax/listopt.c \
-	userland/base/pax/tar.c
+	userland/base/pax/tar.c \
+	userland/base/common/multibyte.c
 
 $(eval $(call USERLAND_PACKAGE,tar,tar,*,y,basic,$(TAR_SOURCES),y,base,))

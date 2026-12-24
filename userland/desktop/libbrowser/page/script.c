@@ -80,7 +80,7 @@ struct page_script {
 	int module;
 	int ordered;
 
-	/* A parser-inserted async external classic script: it runs once the parse ends, and the window's load waits for it. */
+	/* A parser-inserted async external classic script: it runs once the parse ends. */
 	int delays_load;
 
 	/* Why a failed entry failed (an errno value; 0 is not known), for the console. */
@@ -414,6 +414,7 @@ static int script_prepare_external(struct page *page, struct bind_window *window
 static int script_prepare_module(struct page *page, struct bind_window *window, struct dom_element *script, const struct dom_attribute *src);
 static int script_decode(struct page_script *entry, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static int script_run_ready(struct page *page);
+static void script_load_resume(struct page *page);
 static int script_finish(struct page_script *entry, struct bind_window *window);
 static struct bind_window *script_entry_window(struct page_script *entry);
 static int script_ordered_waits(struct page *page, size_t index, const struct dom_document *document);
@@ -1830,7 +1831,7 @@ page_prefetched_fill(
 	page = entry->page;
 	script_waiter_go(waiter, entry);
 	(void)script_run_ready(page);
-	(void)page_fire_load_resume(page);
+	script_load_resume(page);
 }
 
 /*
@@ -5877,45 +5878,55 @@ script_run_ready(
 	size_t index;
 	void *runner;
 	void *own;
+	int progress;
 	int error;
 
 	/* A script's checkpoint may recurse while this loop runs. */
 	if (page->scripts_running)
 		return 0;
 
-	/* Each ready entry runs once, in the table's insertion order. */
+	/*
+	 * Each ready entry runs once, in the table's insertion order.  One before the entry that runs may become ready
+	 * while it does (the nested call above returned at once), so the pass repeats while it ran or dropped any; one
+	 * left to another thread is not progress.
+	 */
 	own = bind_thread_runner();
 	page->scripts_running = 1;
 	error = 0;
-	for (index = 0; index < page->scripts.count && error == 0; index++) {
-		entry = *(struct page_script **)wb_vector_at(&page->scripts, index);
-		if (entry->done || !entry->ready)
-			continue;
+	do {
+		progress = 0;
+		for (index = 0; index < page->scripts.count && error == 0; index++) {
+			entry = *(struct page_script **)wb_vector_at(&page->scripts, index);
+			if (entry->done || !entry->ready)
+				continue;
 
-		/* A parser-inserted async script waits until the parse ends. */
-		if (entry->delays_load && entry->page->parser != NULL)
-			continue;
+			/* A parser-inserted async script waits until the parse ends. */
+			if (entry->delays_load && entry->page->parser != NULL)
+				continue;
 
-		/* A script whose window is gone is dropped without running. */
-		window = script_entry_window(entry);
-		if (window == NULL) {
-			script_complete(entry);
-			continue;
+			/* A script whose window is gone is dropped without running. */
+			window = script_entry_window(entry);
+			if (window == NULL) {
+				script_complete(entry);
+				progress = 1;
+				continue;
+			}
+
+			/* A script waits for the ordered ones before it in its own document; async entries pass it. */
+			if (entry->ordered && script_ordered_waits(page, index, entry->document))
+				continue;
+
+			/* Another thread's script is left to it. */
+			runner = bind_window_runner(window);
+			if (runner != own) {
+				script_ring(page, runner);
+				continue;
+			}
+			entry->ready = 0;
+			error = script_finish(entry, window);
+			progress = 1;
 		}
-
-		/* A script waits for the ordered ones before it in its own document; async entries pass it. */
-		if (entry->ordered && script_ordered_waits(page, index, entry->document))
-			continue;
-
-		/* Another thread's script is left to it. */
-		runner = bind_window_runner(window);
-		if (runner != own) {
-			script_ring(page, runner);
-			continue;
-		}
-		entry->ready = 0;
-		error = script_finish(entry, window);
-	}
+	} while (progress && error == 0);
 
 	/* Later checkpoints may drain entries that arrive afterwards. */
 	page->scripts_running = 0;
@@ -5984,6 +5995,21 @@ script_ring(
 {
 	if (page->frame_calls != NULL)
 		page->frame_calls->ring(page->frame_calls_context, runner);
+}
+
+/*
+ * Goes on with the loads that waited for a script: the frames' documents
+ * first, then the window's.
+ */
+static void
+script_load_resume(
+	struct page *page)
+{
+	/* A frame's document that waited for the script completes now. */
+	(void)page_frames_checkpoint(page);
+
+	/* So does the window's load, when nothing else holds it. */
+	(void)page_fire_load_resume(page);
 }
 
 /* Marks an entry done: its roots go and its source is released. */
@@ -6162,10 +6188,10 @@ script_arrived(
 	}
 	entry->ready = 1;
 
-	/* Loader callbacks are task boundaries; a load held back for an async script goes on once it ran. */
+	/* Loader callbacks are task boundaries; a load held back for the script goes on once it ran. */
 	page = entry->page;
 	(void)script_run_ready(page);
-	(void)page_fire_load_resume(page);
+	script_load_resume(page);
 }
 
 /* Runs the scripts that are ready: the parser-inserted async ones that waited for the parse to end. */
@@ -6254,20 +6280,41 @@ page_scripts_prepared(
 
 	/* They run in their order; a load held back for one of them goes on. */
 	(void)script_run_ready(page);
-	(void)page_fire_load_resume(page);
+	script_load_resume(page);
 }
 
-/* Tells whether a parser-inserted async script has not run yet (the window's load waits for it). */
+/*
+ * Tells whether a document still waits for one of its external scripts, or a
+ * module a script added, to run: its window's load waits for them.  Not once
+ * the document is complete, so that a script added from then on (a load
+ * listener, a frame that keeps adding them) holds back nothing.
+ */
 int
 page_scripts_pending(
-	const struct page *page)
+	const struct page *page,
+	const struct dom_document *document)
 {
 	const struct page_script *entry;
+	const struct bind_window *window;
 	size_t index;
+	int complete;
 
+	/* A document without a window waits for nothing. */
+	if (document == NULL)
+		return 0;
+	window = document->view;
+	if (window == NULL)
+		return 0;
+
+	/* Neither does one whose load has begun. */
+	complete = strcmp(window->ready_state, "complete");
+	if (complete == 0)
+		return 0;
+
+	/* Any script of it that has not run. */
 	for (index = 0; index < page->scripts.count; index++) {
-		entry = *(struct page_script **)wb_vector_at(&page->scripts, index);
-		if (entry->delays_load && !entry->done)
+		entry = *(struct page_script *const *)wb_vector_at(&page->scripts, index);
+		if (!entry->done && entry->document == document)
 			return 1;
 	}
 	return 0;
@@ -6468,6 +6515,13 @@ page_fire_load_resume(
 	int error;
 
 	/* Nothing waits. */
+	if (!page->load_pending)
+		return 0;
+
+	/* A script left ready and not run (one that came while another ran and failed) runs first; its listeners may fire the load. */
+	error = script_run_ready(page);
+	if (error != 0)
+		return error;
 	if (!page->load_pending)
 		return 0;
 

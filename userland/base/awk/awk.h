@@ -408,6 +408,24 @@ struct buffer {
 };
 
 /*
+ * Bytes read from a stream and given back, which are read again before the
+ * rest of it: those of bytes from position on.
+ */
+struct record_pushback {
+	struct buffer bytes;
+	size_t position;
+};
+
+/*
+ * What is kept from one record of a stream to the next: whether one was
+ * read, and the bytes given back.  All zero for a stream not read yet.
+ */
+struct record_reader {
+	int started;
+	struct record_pushback pushback;
+};
+
+/*
  * The state of the program being run.  It is filled by the parser and by
  * main, and lives until awk ends.
  */
@@ -427,9 +445,10 @@ struct awk_state {
 	size_t field_count;
 	size_t field_capacity;
 
-	/* The main input: the stream, and the next ARGV index to look at. */
+	/* The main input: the stream, what is kept between its records, and the next ARGV index to look at. */
 	FILE *input;
 	int input_is_stdin;
+	struct record_reader input_reader;
 	double argument_index;
 	int input_used_file;
 	int input_ended;
@@ -508,7 +527,7 @@ void record_set_value(const struct value *value);
 void record_set_field_count(size_t count);
 void field_read(size_t index, struct value *value);
 void field_write(size_t index, const struct value *value);
-int record_read(FILE *stream, struct buffer *buffer);
+int record_read(FILE *stream, struct buffer *buffer, struct record_reader *reader);
 int input_next(struct buffer *buffer);
 void input_skip_file(void);
 size_t split_text(const char *text, size_t length, const char *separator, size_t separator_length, regex_t *regex, struct array *array);
