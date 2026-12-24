@@ -539,6 +539,12 @@ const char *net_request_stopped(const struct net_request *request);
 void net_request_timing(const struct net_request *request, struct net_timing *timing);
 int net_request_error(const struct net_request *request);
 const struct net_response *net_request_response(const struct net_request *request);
+/*
+ * Moves a request's response body into the caller's buffer (the caller
+ * releases it); only its callback may, and the response's body is empty
+ * afterwards.  Bytes the callback was already given stay where they are.
+ */
+void net_request_take_body(struct net_request *request, struct wb_buffer *body);
 const char *net_request_reason(const struct net_request *request);
 size_t net_loader_pending(const struct net_loader *loader);
 void net_loader_wait(struct net_loader *loader, int timeout);

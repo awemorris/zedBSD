@@ -31,6 +31,15 @@
 #include "text/text.h"
 
 /*
+ * Whether a PDF a page is served or given is shown in the viewer (1), or is
+ * a file the browser cannot show (0).  The build sets it; a page or a user
+ * cannot.
+ */
+#ifndef WB_PDF_ENTRY
+#define WB_PDF_ENTRY	0
+#endif
+
+/*
  * A box of the page's layout that changed since the page's list was made:
  * whether its transform's map alone did (turned, the box standing where it
  * was), or it is painted again.

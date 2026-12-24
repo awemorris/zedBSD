@@ -6,6 +6,12 @@
 include $(dir $(lastword $(MAKEFILE_LIST)))sources.mk
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 
+# make WB_PDF_ENTRY=1 builds the engine with the PDF viewer as the way a PDF
+# is shown (page/page.h); it is off without it.
+ifeq ($(WB_PDF_ENTRY),1)
+STANDALONE_SHLIB_CFLAGS += -DWB_PDF_ENTRY=1
+endif
+
 LIBBROWSER_IMAGE_DATA := \
 	/usr/share/licenses/browser/WHATWG-entities=userland/base/licenses/browser/WHATWG-entities \
 	/usr/share/licenses/browser/WHATWG-encoding=userland/base/licenses/browser/WHATWG-encoding \
