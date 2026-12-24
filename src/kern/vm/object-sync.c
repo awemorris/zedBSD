@@ -105,6 +105,9 @@ static int sync_mount_pass(struct mount *mount, void *scratch, size_t capacity, 
 static int object_has_writeback_locked(struct vm_object *object);
 static void mark_write_failed(struct vm_object *object, uint64_t generation, uint64_t start, uint64_t end);
 static int drop_behind_wanted(void);
+static int run_barrier(struct vm_object *object, struct file *file);
+static int settle_written(struct vm_object *object);
+static void record_failure(struct vm_object *object, int error);
 static int write_dirty_pages(struct vm_object *object, uint64_t generation, uint64_t first, uint64_t last_end, off_t logical_size, int inode_io_owned, uint64_t failing_limit_ms, void *reserved_scratch, size_t reserved_capacity, uint64_t *written_end);
 static int write_page_run(struct vm_object *object, struct vm_object_page *first, uint64_t generation, off_t logical_size, unsigned io_flags, struct vm_object_page **pages, uint64_t *position);
 static ssize_t write_through_file(void *argument, off_t offset, const void *buffer, size_t length);
@@ -137,6 +140,10 @@ vm_object_sync_range(
 		return error;
 	error = vm_object_sync_range_internal(object, offset, size, flags, 0, 0,
 	    0);
+
+	/* Bytes another pass wrote may still lie in the device's cache. */
+	if (error == 0 && (flags & MS_SYNC) != 0)
+		error = settle_written(object);
 
 	/*
 	 * Takes a loss that an earlier pass left for a mapping.  A sync that
@@ -1022,14 +1029,7 @@ vm_object_record_writeback_error_locked(
 		object->writeback_error = error;
 
 	/* Keeps failed dirty ownership observable after another descriptor retries it. */
-	if (object->inode != NULL && io_error_record != NULL) {
-		/* Records the failure against the file itself. */
-		io_error_record(&object->inode->i_write_error, error);
-
-		/* And against the file system it belongs to. */
-		if (object->inode->i_mount != NULL)
-			io_error_record(&object->inode->i_mount->m_write_error, error);
-	}
+	record_failure(object, error);
 }
 
 /*
@@ -1286,6 +1286,7 @@ vm_object_sync_range_buffer(
 	int try_lock;
 	int recorded;
 	int given_up;
+	int durable;
 	int lean;
 	int store_mapped;
 	int yield;
@@ -1295,6 +1296,7 @@ vm_object_sync_range_buffer(
 	uint64_t taken_low;
 	uint64_t taken_high;
 	uint64_t written_end;
+	uint64_t settling;
 	uint32_t observed;
 	unsigned dropped;
 	int drop_behind;
@@ -1311,6 +1313,7 @@ vm_object_sync_range_buffer(
 	retired = NULL;
 	dropped = 0;
 	written_end = 0;
+	durable = 0;
 	waiting = 0;
 	wait_started = 0;
 	waited_offset = 0;
@@ -1707,10 +1710,12 @@ vm_object_sync_range_buffer(
 	/*
 	 * Notes an earlier failure the object is still carrying, and whether it
 	 * is all that is left: the volume stopped, that was recorded, and there
-	 * are no bytes left to write.
+	 * are no bytes left to write.  Notes as well, after the writes and before
+	 * the barrier, what the barrier will cover.
 	 */
 	irq = spin_lock_irqsave(&object->lock);
 
+	settling = object->unsettled;
 	retry_writeback = object->writeback_error != 0;
 	given_up = 0;
 	if (!selected_write &&
@@ -1742,17 +1747,13 @@ vm_object_sync_range_buffer(
 			 * pass wrote out cannot be made durable.
 			 */
 			error = EACCES;
-		} else if (object->write_file->f_ops != NULL && object->write_file->f_ops->fsync != NULL) {
-			/* The open file offers a barrier of its own. */
-			error = object->write_file->f_ops->fsync(object->write_file);
-		} else if (object->inode != NULL &&
-		    object->inode->i_op != NULL &&
-		    object->inode->i_op->sync != NULL) {
-			/* The file system offers one instead. */
-			error = object->inode->i_op->sync(object->inode);
 		} else {
-			/* Neither offers one, so the pass is already durable. */
-			error = 0;
+			/* Waits until the device holds what was written. */
+			error = run_barrier(object, object->write_file);
+
+			/* Only a barrier that went well covers what had gone clean. */
+			if (error == 0)
+				durable = 1;
 		}
 
 		/*
@@ -1791,6 +1792,10 @@ vm_object_sync_range_buffer(
 	if (first_error != 0)
 		vm_object_record_writeback_error_locked(object, first_error);
 
+	/* A barrier that went well covers what had gone clean before it. */
+	if (durable && object->settled < settling)
+		object->settled = settling;
+
 	/*
 	 * Walks the range once in offset order, releasing every page this
 	 * pass took and taking the ones that leave as orphans or retirements
@@ -1820,6 +1825,10 @@ vm_object_sync_range_buffer(
 		    page->dirty_generation == page->write_dirty_generation) {
 			vm_object_clear_page_dirty_locked(page);
 			page->write_failures = 0;
+
+			/* No barrier covers this write: the next msync() waits for one. */
+			if (!durable)
+				object->unsettled++;
 		}
 
 		/*
@@ -2484,6 +2493,122 @@ mark_write_failed(
 			page->flags |= VM_OBJECT_PAGE_WRITE_FAILED;
 	}
 	spin_unlock_irqrestore(&object->lock, irq);
+}
+
+/* Waits until the device holds what was written to an object, through one of its files. */
+static int
+run_barrier(
+	struct vm_object *object,
+	struct file *file)
+{
+	int error;
+
+	/* Where neither offers a barrier, what was written is already durable. */
+	error = 0;
+	if (file != NULL &&
+	    file->f_ops != NULL &&
+	    file->f_ops->fsync != NULL) {
+		/* The open file offers a barrier of its own. */
+		error = file->f_ops->fsync(file);
+	} else if (object->inode != NULL &&
+	    object->inode->i_op != NULL &&
+	    object->inode->i_op->sync != NULL) {
+		/* The file system offers one instead. */
+		error = object->inode->i_op->sync(object->inode);
+	}
+
+	/* Reports why the bytes may not be durable. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/*
+ * Makes the pages that went clean without a barrier durable, for an msync().
+ *
+ * It calls the file's barrier and not file_fsync(), which would write all of
+ * the object back once more and take the failures recorded for the
+ * descriptor (f_write_error_cursor) as read, so that a later fsync() would
+ * miss them.
+ *
+ * It runs without the inode's I/O lock, as the barrier of an fsync() does:
+ * a journal's commit can then write the file's other dirty pages before it
+ * settles for zeroes in their new blocks.  The caller's reference and its
+ * operation keep the object and both of its files meanwhile.  A failure
+ * goes to the records alone: an object without a writer could never retry
+ * one it carried.
+ */
+static int
+settle_written(
+	struct vm_object *object)
+{
+	struct file *file;
+	uint64_t settling;
+	unsigned long irq;
+	int pending;
+	int error;
+
+	/* Notes what the barrier will cover, before it starts. */
+	irq = spin_lock_irqsave(&object->lock);
+
+	settling = object->unsettled;
+	pending = 0;
+	if (object->settled < settling)
+		pending = 1;
+
+	spin_unlock_irqrestore(&object->lock, irq);
+
+	/* Has nothing to do when a barrier covered every page, or no file holds them. */
+	if (!pending || object->inode == NULL)
+		return 0;
+
+	/* Uses the file the pages are read through when nothing writes. */
+	file = object->write_file;
+	if (file == NULL)
+		file = object->file;
+	error = run_barrier(object, file);
+
+	/* Notes what is durable now; a failure leaves it for the next one. */
+	irq = spin_lock_irqsave(&object->lock);
+
+	if (error == 0) {
+		/* Never goes back behind what another msync() noted. */
+		if (object->settled < settling)
+			object->settled = settling;
+	} else if (error != EINVAL &&
+	    error != EBADF &&
+	    error != EOPNOTSUPP) {
+		/* Keeps an operation a file does not have out of the records, as fsync() does. */
+		record_failure(object, error);
+	}
+
+	spin_unlock_irqrestore(&object->lock, irq);
+
+	/* Reports why the bytes may not be durable. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Records a failure of an object's writes against its file and its mount. */
+static void
+record_failure(
+	struct vm_object *object,
+	int error)
+{
+	/* A kernel without the records, or an object without a file, has nowhere to put it. */
+	if (object->inode != NULL && io_error_record != NULL) {
+		/* Records the failure against the file itself. */
+		io_error_record(&object->inode->i_write_error, error);
+
+		/* And against the file system it belongs to. */
+		if (object->inode->i_mount != NULL)
+			io_error_record(&object->inode->i_mount->m_write_error, error);
+	}
 }
 
 /*
