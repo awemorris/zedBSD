@@ -98,7 +98,6 @@ static struct page_module_ahead module_ahead_failure;
 static struct bind_window *modules_window(const struct page_modules *m);
 static struct vm_realm *modules_realm(const struct page_modules *m);
 static int modules_base(const struct page_modules *m, struct wb_buffer *out);
-static int modules_of(struct page *page, struct bind_window *window, int create, struct page_modules **modules);
 static void modules_release(struct page_modules *m);
 static int modules_run(struct page *page, struct page_modules *m, size_t end);
 static int module_resolve(void *context, const char *base, const uint16_t *specifier,
@@ -157,8 +156,8 @@ page_modules_init(
 	page->modules.page = page;
 	wb_vector_init(&page->modules.scripts, sizeof(struct page_inline_module *));
 	wb_vector_init(&page->modules.ahead, sizeof(struct page_module_ahead *));
+	wb_vector_init(&page->modules.deferred, sizeof(void *));
 	wb_vector_init(&page->frame_modules, sizeof(struct page_modules *));
-	wb_vector_init(&page->deferred_scripts, sizeof(void *));
 }
 
 /* Gives the window a module state runs scripts in. */
@@ -238,9 +237,14 @@ modules_base(
 	return modules_base_text(&url, out);
 }
 
-/* Finds the module state of a window (the page's own for NULL or the page's window), making one for a frame when create is set; ENOENT: its window is detached. */
-static int
-modules_of(
+/*
+ * Finds the module state of a window (the page's own for NULL or the page's
+ * window), making one for a frame when create is set.
+ *
+ * ENOENT: a frame has none and none is made (create is 0, or it is detached).
+ */
+int
+page_modules_of(
 	struct page *page,
 	struct bind_window *window,
 	int create,
@@ -275,6 +279,7 @@ modules_of(
 	m->page = page;
 	m->window = window;
 	wb_vector_init(&m->scripts, sizeof(struct page_inline_module *));
+	wb_vector_init(&m->deferred, sizeof(void *));
 	wb_vector_init(&m->ahead, sizeof(struct page_module_ahead *));
 
 	/* The frame's realm is kept while this lives, so its window is not freed under the graph. */
@@ -303,6 +308,8 @@ modules_release(
 	struct page_inline_module *entry;
 	size_t index;
 
+	page_deferred_release(m);
+	wb_vector_release(&m->deferred);
 	module_ahead_clear(m);
 	wb_vector_release(&m->ahead);
 	js_module_graph_release(m->graph);
@@ -361,8 +368,6 @@ page_modules_release(
 	}
 	wb_vector_release(&page->frame_modules);
 	modules_release(&page->modules);
-	page_deferred_release(page);
-	wb_vector_release(&page->deferred_scripts);
 }
 
 /* Saves one inline parser script's source without running it during parsing. */
@@ -375,7 +380,7 @@ page_module_enqueue(
 	struct page_modules *m;
 	int status;
 
-	status = modules_of(page, window, 1, &m);
+	status = page_modules_of(page, window, 1, &m);
 	if (status == ENOENT)
 		return 0;
 	if (status != 0)
@@ -400,7 +405,7 @@ page_module_prepare(
 	int status;
 
 	*url = NULL;
-	status = modules_of(page, window, 1, &m);
+	status = page_modules_of(page, window, 1, &m);
 	if (status == ENOENT)
 		return 0;
 	if (status != 0)
@@ -663,7 +668,7 @@ page_modules_run(
 	struct page_modules *m;
 	int status;
 
-	status = modules_of(page, window, 0, &m);
+	status = page_modules_of(page, window, 0, &m);
 	if (status == ENOENT)
 		return 0;
 	if (status != 0)
@@ -672,15 +677,25 @@ page_modules_run(
 }
 
 /*
- * Runs the page's own parser-inserted modules among the first end of its list that have not run: a deferred
+ * Runs the parser-inserted modules of a window among the first end of its list that have not run: a deferred
  * script waits for the modules the parser queued before it, as both wait in one list in document order.
  */
 int
 page_modules_run_before(
 	struct page *page,
+	struct bind_window *window,
 	size_t end)
 {
-	return modules_run(page, &page->modules, end);
+	struct page_modules *m;
+	int status;
+
+	/* A frame with no module state queued none. */
+	status = page_modules_of(page, window, 0, &m);
+	if (status == ENOENT)
+		return 0;
+	if (status != 0)
+		return status;
+	return modules_run(page, m, end);
 }
 
 /* Runs the parser-inserted modules among the first end of a module state's list that have not run. */
@@ -782,7 +797,7 @@ page_module_run(
 	struct page_modules *m;
 	int status;
 
-	status = modules_of(page, window, 1, &m);
+	status = page_modules_of(page, window, 1, &m);
 	if (status == ENOENT)
 		return 0;
 	if (status != 0)
@@ -1086,7 +1101,7 @@ page_import_module(
 	/* A removed frame imports nothing, whether or not its module state is still kept. */
 	if (window != NULL && window != page->window && window->detached)
 		return vm_throw_error(window->realm, VM_ERROR_TYPE, "Failed to fetch dynamically imported module");
-	status = modules_of(page, window, 1, &m);
+	status = page_modules_of(page, window, 1, &m);
 	if (status == ENOENT)
 		return vm_throw_error(window != NULL ? window->realm : page->realm, VM_ERROR_TYPE, "Failed to fetch dynamically imported module");
 	if (status != 0)

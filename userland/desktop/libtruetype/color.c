@@ -227,7 +227,7 @@ color_locate(
 		break;
 	case 4:
 		/* A list of the glyphs present with their offsets (two bytes each), the last closing the one before it. */
-		if (size < 12U)
+		if (size < 16U)
 			return EINVAL;
 		count = truetype_u32(table + 8);
 		if (count > (size - 12U) / 4U - 1U)

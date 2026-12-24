@@ -128,7 +128,7 @@ truetype_rasterize(
 	size_t stride)
 {
 	struct crossing crossings[CROSSINGS_MAX];
-	float coverage[TRUETYPE_PIXELS_MAX];
+	float coverage[TRUETYPE_BOX_MAX];
 	const struct truetype_point *a, *b;
 	float y, x, value, weight;
 	float origin_x, origin_y;

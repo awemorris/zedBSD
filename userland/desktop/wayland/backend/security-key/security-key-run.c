@@ -1282,6 +1282,12 @@ sk_pin(
 				return SK_RESTART;
 			sk_rest(operation, &seen);
 		}
+
+		/* The person is told when the key gave no answer to the PIN before, though the key was chosen again since. */
+		if (*wrong == 0 && key->pin_silent)
+			*wrong = KL_BACKEND_SECURITY_KEY_PIN_UNANSWERED;
+
+		/* The PIN is asked, with what became of the one before. */
 		sk_state_push(operation, KL_BACKEND_SECURITY_KEY_STATE_PIN, 0U, retries, *wrong, 0U);
 
 		/* The answer; the keys are looked at while it is waited for. */
