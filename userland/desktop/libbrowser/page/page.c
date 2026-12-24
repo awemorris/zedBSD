@@ -191,6 +191,7 @@ static void page_leave_heap(struct page *page);
 static int page_gather_styles(struct page *page);
 static int page_layout_run(struct page *page, int width, int height);
 static void page_viewport_publish(struct page *page, int width, int height);
+static void page_viewport_engine(struct page *page);
 static int page_layout_work(void *argument);
 static int page_restyle_work(void *argument);
 static int page_child_restyle_work(void *argument);
@@ -1713,6 +1714,24 @@ page_viewport_publish(
 	page->viewport_height = height;
 	bind_window_set_viewport_exact(page->window, (int)lround((double)width / scale), (int)lround((double)height / scale),
 	    (double)width / scale, (double)height / scale);
+	page_viewport_engine(page);
+}
+
+/*
+ * Tells the page's style engine the viewport as the layout does: a style may be asked for before the page is laid out at
+ * that size (one that needs no layout), and its vw, vh and media queries measure the same viewport.
+ */
+static void
+page_viewport_engine(
+	struct page *page)
+{
+	float zoom;
+
+	/* Not before there is an engine and the view gave a size. */
+	if (page->css == NULL || page->viewport_width <= 0 || page->viewport_height <= 0)
+		return;
+	zoom = css_engine_base_zoom(page->css);
+	css_engine_set_viewport(page->css, (float)page->viewport_width / zoom, (float)page->viewport_height / zoom);
 }
 
 /*
@@ -9227,6 +9246,7 @@ page_gather_styles(
 	page_update_color_scheme(page);
 	css_engine_set_screen(page->css, (float)page->screen_width, (float)page->screen_height);
 	css_engine_set_base_zoom(page->css, (float)page->device_scale);
+	page_viewport_engine(page);
 	css_engine_set_restyling(page->css, page_style_restyling, page);
 	css_engine_set_marks(page->css, 1);
 	css_engine_set_previous(page->css, page->retired_css);
