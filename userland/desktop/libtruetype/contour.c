@@ -43,15 +43,6 @@
 #define COMPONENT_SCALED_OFFSET		0x0800U
 #define COMPONENT_UNSCALED_OFFSET	0x1000U
 
-/*
- * The most points one flattened glyph may have.
- *
- * A composite can name the same large component many times over and nest
- * that eight deep, so without a bound a small font could ask for an
- * outline of billions of points.  No real glyph comes near this.
- */
-#define CONTOUR_POINTS_MAX	65536U
-
 /* The most components one flattened glyph may visit, for the same reason. */
 #define CONTOUR_COMPONENTS_MAX	1024U
 
