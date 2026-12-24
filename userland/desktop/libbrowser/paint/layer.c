@@ -830,8 +830,9 @@ layer_sets(
 /*
  * Makes the layout the two pipelines share (a picture's set, the uniform
  * block's set and the push constants) and the two pipelines: the composition
- * (composite.vert with composite.frag) and one axis of a blur (composite.vert
- * with blur.frag).  The pipelines made are counted.
+ * (composite.vert with composite.frag) and, where the GPU's compiler takes
+ * them, one axis of a blur (composite.vert with blur.frag), the blends and the
+ * backdrop's blur.  The pipelines made are counted.
  */
 static VkResult
 layer_pipelines(
@@ -876,17 +877,18 @@ layer_pipelines(
 		vkDestroyShaderModule(gpu->device, vertex, NULL);
 		return error;
 	}
-	error = paint_gpu_module(gpu, paint_blur_frag, sizeof(paint_blur_frag), &blur);
-	if (error != VK_SUCCESS) {
-		vkDestroyShaderModule(gpu->device, composite, NULL);
-		vkDestroyShaderModule(gpu->device, vertex, NULL);
-		return error;
-	}
 
-	/* The composition's pipeline, and the blur's when it was made. */
+	/* The composition's pipeline: no picture is drawn without it. */
 	error = layer_pipeline(gpu, layers, vertex, composite, 0, &layers->composite);
-	if (error == VK_SUCCESS)
-		error = layer_pipeline(gpu, layers, vertex, blur, 0, &layers->blur);
+
+	/* The blur's is made after, and without it a group that blurs is drawn apart: the pictures stay. */
+	if (error == VK_SUCCESS && paint_gpu_module(gpu, paint_blur_frag, sizeof(paint_blur_frag), &blur) == VK_SUCCESS) {
+		if (layer_pipeline(gpu, layers, vertex, blur, 0, &layers->blur) == VK_SUCCESS)
+			wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 1);
+		else
+			layers->blur = VK_NULL_HANDLE;
+		vkDestroyShaderModule(gpu->device, blur, NULL);
+	}
 
 	/* The blends' are made after, and without them a group that blends is drawn apart: the pictures stay. */
 	if (error == VK_SUCCESS) {
@@ -913,14 +915,13 @@ layer_pipelines(
 	}
 
 	/* The modules are not needed once the pipelines are made. */
-	vkDestroyShaderModule(gpu->device, blur, NULL);
 	vkDestroyShaderModule(gpu->device, composite, NULL);
 	vkDestroyShaderModule(gpu->device, vertex, NULL);
 	if (error != VK_SUCCESS)
 		return error;
 
 	/* The pipelines made are counted. */
-	wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 2);
+	wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 1);
 
 	/* Succeeded: the pipelines. */
 	return VK_SUCCESS;
@@ -1955,8 +1956,10 @@ build_shadow(
  * has its passes done and needs only the functions.  The job's layer is the
  * one the result goes in, already taken.
  *
- * Returns 0, or ENOMEM and the like when a picture, block or quad could not
- * be had (everything this took is given back: the group is drawn without it).
+ * Returns 0, ENOTSUP when the passes cannot be drawn (no uniform block, or a
+ * blur without its pipeline; nothing is taken), or ENOMEM and the like when a
+ * picture, block or quad could not be had (everything this took is given back:
+ * the group is drawn without it).
  */
 int
 layer_filters(
@@ -2019,6 +2022,14 @@ layer_filters(
 	job->functions = 0;
 	if (layers->uniform_map == NULL)
 		return ENOTSUP;
+
+	/* Without the blur's pipeline, a list that blurs (a shadow with a blur too) is not drawn here. */
+	if (layers->blur == VK_NULL_HANDLE) {
+		for (index = 0; index < lead; index++) {
+			if (used[index]->kind == CSS_FILTER_BLUR || (used[index]->kind == CSS_FILTER_DROP_SHADOW && used[index]->blur > 0.0f))
+				return ENOTSUP;
+		}
+	}
 
 	/* The trailing functions: in a block of the uniform buffer, applied as the picture is composed. */
 	if (trail > 0) {

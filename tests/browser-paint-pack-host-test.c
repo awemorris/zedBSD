@@ -25,11 +25,17 @@
  * counted: no pixel drawn twice or left out, and none by the short way where a
  * rounded clip's corner is.
  *
+ * The composition of layers (paint/layer.c) is compared the same way: each
+ * cell a quad of a random mode, clip and place in the picture, with 0, 1, 2 or
+ * 8 filter functions, drawn by the shader that loops over its functions
+ * (tests/browser-paint-pack/old-composite.h) and by paint's.
+ *
  *   PROGRAM [--skew | --dim]
  *
  * --skew moves a corner's radius, a shadow's deviation and the texel a glyph
- * and an image read in the packed items after packing: the comparison must
- * then find pixels that differ by more.  --dim packs every red one 255th
+ * and an image read in the packed items after packing, and the red offset of
+ * each filter function paint's composition reads: each comparison must then
+ * find pixels that differ by more.  --dim packs every red one 255th
  * less: the pixels that differ by 1 must then be too many.
  */
 
@@ -45,6 +51,7 @@
 #include "paint/instance.h"
 #include "paint/shaders.h"
 #include "browser-paint-pack/old-display.h"
+#include "browser-paint-pack/old-composite.h"
 
 /* The side of the target and of the atlas in pixels, and of an item's cell. */
 #define TEST_SIDE		2048
@@ -68,6 +75,19 @@
 #define TEST_CUTS		20000
 #define TEST_CUT_WIDTH		320
 #define TEST_CUT_HEIGHT		240
+
+/*
+ * The composition's push constants and vertex, as paint/layer.c's (16 and 4
+ * vectors), the bytes of a uniform block of eight functions of four vectors
+ * each, and the frames drawn.
+ */
+#define TEST_PUSH_BYTES		128U
+#define TEST_PUSH_FLOATS	(TEST_PUSH_BYTES / sizeof(float))
+#define TEST_VERTEX_FLOATS	16U
+#define TEST_BLOCK_FLOATS	128U
+#define TEST_BLOCK_BYTES	(TEST_BLOCK_FLOATS * sizeof(float))
+#define TEST_COMPOSITE_FRAMES	4
+#define TEST_COUNTS		4
 
 /* What the negative controls change in the packed items. */
 #define TEST_CHANGE_NONE	0
@@ -136,6 +156,17 @@ struct harness {
 	VkCommandBuffer commands;
 };
 
+/* What the composition is compared with: its pipelines, the uniform block's set and the quads. */
+struct composition {
+	VkPipelineLayout layout;
+	VkPipeline pipelines[2];
+	VkDescriptorSet block_set;
+	VkBuffer block_buffer;
+	VkBuffer vertex_buffer;
+	void *block_map;
+	void *vertex_map;
+};
+
 /* The state of the random numbers. */
 static uint32_t random_state = 1U;
 
@@ -151,6 +182,17 @@ static long histogram[TEST_PASSES - 1][8];
 /* How many items the short pass drew each way, and how many in pieces. */
 static long ways[TEST_WAYS];
 static long pieced;
+
+/* The numbers of filter functions a composed cell has in mode 1. */
+static const int function_counts[TEST_COUNTS] = {0, 1, 2, 8};
+
+/* The frame's push constants of each composed cell, and the cells drawn with each number of functions. */
+static float pushes[TEST_ITEMS][TEST_PUSH_FLOATS];
+static long counted[TEST_COUNTS];
+
+/* The composition's largest difference and its pixels by difference. */
+static int composed_largest;
+static long composed_histogram[8];
 
 static void require(VkResult result, const char *what);
 static uint32_t random_word(void);
@@ -176,6 +218,14 @@ static void open_resources(struct harness *harness);
 static void write_picture_set(const struct harness *harness, VkDescriptorSet set, VkSampler sampler, VkImageView view);
 static void upload_picture(struct harness *harness, VkImage image, uint32_t width, uint32_t height);
 static void image_barrier(VkCommandBuffer commands, VkImage image, VkAccessFlags before, VkAccessFlags after, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags source, VkPipelineStageFlags target);
+static VkPipeline composite_pipeline(const struct harness *harness, VkPipelineLayout layout, const uint32_t *fragment, size_t fragment_size);
+static void open_composition(struct harness *harness, struct composition *composition);
+static void random_cell(struct composition *composition, int index, int change);
+static void open_target(struct harness *harness);
+static void read_target(struct harness *harness, int pass);
+static void draw_composition(struct harness *harness, const struct composition *composition, int pass);
+static void submit(struct harness *harness);
+static void compare_composition(const struct harness *harness);
 static void draw_pass(struct harness *harness, int pass);
 static void fill_vertices(struct harness *harness, int change);
 static void compare_frame(const struct harness *harness);
@@ -188,8 +238,8 @@ main(
 	char **argv)
 {
 	static struct harness harness;
+	static struct composition composition;
 	VkCommandBufferBeginInfo begin;
-	VkSubmitInfo submit;
 	VkResult result;
 	int frame;
 	int index;
@@ -216,6 +266,7 @@ main(
 	open_resources(&harness);
 	upload_picture(&harness, harness.atlas, TEST_SIDE, TEST_SIDE);
 	upload_picture(&harness, harness.texture, TEST_TEXTURE_WIDTH, TEST_TEXTURE_HEIGHT);
+	open_composition(&harness, &composition);
 
 	/* Each frame: random items, drawn three ways and compared. */
 	for (frame = 0; frame < TEST_FRAMES; frame++) {
@@ -230,20 +281,26 @@ main(
 		require(result, "vkBeginCommandBuffer");
 		for (pass = 0; pass < TEST_PASSES; pass++)
 			draw_pass(&harness, pass);
-		result = vkEndCommandBuffer(harness.commands);
-		require(result, "vkEndCommandBuffer");
-
-		/* Submits it and waits. */
-		memset(&submit, 0, sizeof(submit));
-		submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-		submit.commandBufferCount = 1U;
-		submit.pCommandBuffers = &harness.commands;
-		result = vkQueueSubmit(harness.queue, 1U, &submit, VK_NULL_HANDLE);
-		require(result, "vkQueueSubmit");
-		result = vkQueueWaitIdle(harness.queue);
-		require(result, "vkQueueWaitIdle");
+		submit(&harness);
 
 		compare_frame(&harness);
+	}
+
+	/* Each frame of the composition: random quads, drawn by the two shaders and compared. */
+	for (frame = 0; frame < TEST_COMPOSITE_FRAMES; frame++) {
+		for (index = 0; index < TEST_ITEMS; index++)
+			random_cell(&composition, index, change);
+
+		/* The passes of the frame, in one submission. */
+		memset(&begin, 0, sizeof(begin));
+		begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+		result = vkBeginCommandBuffer(harness.commands, &begin);
+		require(result, "vkBeginCommandBuffer");
+		for (pass = 0; pass < 2; pass++)
+			draw_composition(&harness, &composition, pass);
+		submit(&harness);
+
+		compare_composition(&harness);
 	}
 
 	/* The verdict. */
@@ -1498,22 +1555,333 @@ image_barrier(
 	vkCmdPipelineBarrier(commands, source, target, 0U, 0U, NULL, 0U, NULL, 1U, &barrier);
 }
 
-/* Records one pass of the frame's items and the copy of its pixels: 0 the old shaders, 1 the packed long ones, 2 with the short way. */
+/* Makes a pipeline of the composition, as paint/layer.c's: composite.vert with a fragment shader, premultiplied over the target. */
+static VkPipeline
+composite_pipeline(
+	const struct harness *harness,
+	VkPipelineLayout layout,
+	const uint32_t *fragment,
+	size_t fragment_size)
+{
+	VkPipelineShaderStageCreateInfo stages[2];
+	VkVertexInputBindingDescription binding;
+	VkVertexInputAttributeDescription attributes[4];
+	VkPipelineVertexInputStateCreateInfo input;
+	VkPipelineInputAssemblyStateCreateInfo assembly;
+	VkViewport viewport;
+	VkRect2D scissor;
+	VkPipelineViewportStateCreateInfo viewport_state;
+	VkPipelineRasterizationStateCreateInfo raster;
+	VkPipelineMultisampleStateCreateInfo multisample;
+	VkPipelineColorBlendAttachmentState attachment;
+	VkPipelineColorBlendStateCreateInfo blend_state;
+	VkGraphicsPipelineCreateInfo create;
+	VkPipeline pipeline;
+	VkResult result;
+	uint32_t index;
+
+	/* The two stages. */
+	memset(stages, 0, sizeof(stages));
+	stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+	stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+	stages[0].module = make_module(harness, paint_composite_vert, sizeof(paint_composite_vert));
+	stages[0].pName = "main";
+	stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+	stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+	stages[1].module = make_module(harness, fragment, fragment_size);
+	stages[1].pName = "main";
+
+	/* Four vectors a vertex, at locations 0 to 3. */
+	memset(&binding, 0, sizeof(binding));
+	binding.stride = TEST_VERTEX_FLOATS * (uint32_t)sizeof(float);
+	memset(attributes, 0, sizeof(attributes));
+	for (index = 0U; index < 4U; index++) {
+		attributes[index].location = index;
+		attributes[index].format = VK_FORMAT_R32G32B32A32_SFLOAT;
+		attributes[index].offset = index * 4U * (uint32_t)sizeof(float);
+	}
+	memset(&input, 0, sizeof(input));
+	input.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+	input.vertexBindingDescriptionCount = 1U;
+	input.pVertexBindingDescriptions = &binding;
+	input.vertexAttributeDescriptionCount = 4U;
+	input.pVertexAttributeDescriptions = attributes;
+
+	/* The fixed state: triangles over the whole target, premultiplied over it. */
+	memset(&assembly, 0, sizeof(assembly));
+	assembly.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+	assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+	memset(&viewport, 0, sizeof(viewport));
+	viewport.width = TEST_SIDE;
+	viewport.height = TEST_SIDE;
+	viewport.maxDepth = 1.0f;
+	memset(&scissor, 0, sizeof(scissor));
+	scissor.extent.width = TEST_SIDE;
+	scissor.extent.height = TEST_SIDE;
+	memset(&viewport_state, 0, sizeof(viewport_state));
+	viewport_state.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+	viewport_state.viewportCount = 1U;
+	viewport_state.pViewports = &viewport;
+	viewport_state.scissorCount = 1U;
+	viewport_state.pScissors = &scissor;
+	memset(&raster, 0, sizeof(raster));
+	raster.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+	raster.lineWidth = 1.0f;
+	memset(&multisample, 0, sizeof(multisample));
+	multisample.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+	multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+	memset(&attachment, 0, sizeof(attachment));
+	attachment.blendEnable = VK_TRUE;
+	attachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+	attachment.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+	attachment.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+	attachment.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+	attachment.colorWriteMask = 15U;
+	memset(&blend_state, 0, sizeof(blend_state));
+	blend_state.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+	blend_state.attachmentCount = 1U;
+	blend_state.pAttachments = &attachment;
+
+	/* The pipeline. */
+	memset(&create, 0, sizeof(create));
+	create.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+	create.stageCount = 2U;
+	create.pStages = stages;
+	create.pVertexInputState = &input;
+	create.pInputAssemblyState = &assembly;
+	create.pViewportState = &viewport_state;
+	create.pRasterizationState = &raster;
+	create.pMultisampleState = &multisample;
+	create.pColorBlendState = &blend_state;
+	create.layout = layout;
+	create.renderPass = harness->pass;
+	result = vkCreateGraphicsPipelines(harness->device, VK_NULL_HANDLE, 1U, &create, NULL, &pipeline);
+	require(result, "vkCreateGraphicsPipelines");
+
+	/* Succeeded: the pipeline. */
+	return pipeline;
+}
+
+/*
+ * Makes the composition's layout (the picture's set, the uniform block's set
+ * with a dynamic offset and the push constants), the two pipelines, the block's
+ * set and the buffers.  The picture composed is the atlas, and the sets of the
+ * picture are of the atlas's layout.
+ */
 static void
-draw_pass(
+open_composition(
 	struct harness *harness,
-	int pass)
+	struct composition *composition)
+{
+	VkDescriptorSetLayoutBinding binding;
+	VkDescriptorSetLayoutCreateInfo set_create;
+	VkDescriptorSetLayout set_layouts[2];
+	VkPushConstantRange push;
+	VkPipelineLayoutCreateInfo layout_create;
+	VkDescriptorPoolSize size;
+	VkDescriptorPoolCreateInfo pool_create;
+	VkDescriptorPool pool;
+	VkDescriptorSetAllocateInfo allocate;
+	VkDescriptorBufferInfo block;
+	VkWriteDescriptorSet write;
+	VkResult result;
+
+	/* The picture's set layout, as the atlas's. */
+	memset(&binding, 0, sizeof(binding));
+	binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	binding.descriptorCount = 1U;
+	binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+	memset(&set_create, 0, sizeof(set_create));
+	set_create.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+	set_create.bindingCount = 1U;
+	set_create.pBindings = &binding;
+	result = vkCreateDescriptorSetLayout(harness->device, &set_create, NULL, &set_layouts[0]);
+	require(result, "vkCreateDescriptorSetLayout");
+
+	/* The uniform block's set layout. */
+	binding.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+	result = vkCreateDescriptorSetLayout(harness->device, &set_create, NULL, &set_layouts[1]);
+	require(result, "vkCreateDescriptorSetLayout");
+
+	/* The pipeline layout and the two pipelines. */
+	memset(&push, 0, sizeof(push));
+	push.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+	push.size = TEST_PUSH_BYTES;
+	memset(&layout_create, 0, sizeof(layout_create));
+	layout_create.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+	layout_create.setLayoutCount = 2U;
+	layout_create.pSetLayouts = set_layouts;
+	layout_create.pushConstantRangeCount = 1U;
+	layout_create.pPushConstantRanges = &push;
+	result = vkCreatePipelineLayout(harness->device, &layout_create, NULL, &composition->layout);
+	require(result, "vkCreatePipelineLayout");
+	composition->pipelines[0] = composite_pipeline(harness, composition->layout, old_paint_composite_frag, sizeof(old_paint_composite_frag));
+	composition->pipelines[1] = composite_pipeline(harness, composition->layout, paint_composite_frag, sizeof(paint_composite_frag));
+
+	/* The blocks of each cell (the old shader's, then paint's), the quads, and the block's set. */
+	composition->block_buffer = make_buffer(harness, 2U * TEST_ITEMS * TEST_BLOCK_BYTES, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, &composition->block_map);
+	composition->vertex_buffer = make_buffer(harness, TEST_ITEMS * GPU_CORNERS * TEST_VERTEX_FLOATS * sizeof(float), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &composition->vertex_map);
+	memset(&size, 0, sizeof(size));
+	size.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+	size.descriptorCount = 1U;
+	memset(&pool_create, 0, sizeof(pool_create));
+	pool_create.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+	pool_create.maxSets = 1U;
+	pool_create.poolSizeCount = 1U;
+	pool_create.pPoolSizes = &size;
+	result = vkCreateDescriptorPool(harness->device, &pool_create, NULL, &pool);
+	require(result, "vkCreateDescriptorPool");
+	memset(&allocate, 0, sizeof(allocate));
+	allocate.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+	allocate.descriptorPool = pool;
+	allocate.descriptorSetCount = 1U;
+	allocate.pSetLayouts = &set_layouts[1];
+	result = vkAllocateDescriptorSets(harness->device, &allocate, &composition->block_set);
+	require(result, "vkAllocateDescriptorSets");
+	memset(&block, 0, sizeof(block));
+	block.buffer = composition->block_buffer;
+	block.range = TEST_BLOCK_BYTES;
+	memset(&write, 0, sizeof(write));
+	write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	write.dstSet = composition->block_set;
+	write.descriptorCount = 1U;
+	write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+	write.pBufferInfo = &block;
+	vkUpdateDescriptorSets(harness->device, 1U, &write, 0U, NULL);
+}
+
+/*
+ * Makes one cell's composition: a quad of a random part of the picture, its
+ * rounded clip and straight edges (each half the time), a mode, and in mode 1
+ * a number of functions with random rows and factors.  The skew shifts the red
+ * offset of the functions paint's shader reads.
+ */
+static void
+random_cell(
+	struct composition *composition,
+	int index,
+	int change)
+{
+	static const float corners[GPU_CORNERS][2] = {
+		{0.0f, 0.0f}, {1.0f, 0.0f}, {0.0f, 1.0f},
+		{1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}
+	};
+	float *push;
+	float *vertex;
+	float *block;
+	float *shifted;
+	float rect[4];
+	float part[4];
+	float clip[4];
+	float radius_x[4];
+	float radius_y[4];
+	float left;
+	float top;
+	int mode;
+	int count;
+	int function;
+	int at;
+	int corner;
+
+	/* A quad inside the cell at a fraction of a pixel, showing a part of the picture stretched a little. */
+	left = (float)(index % TEST_COLUMNS * TEST_CELL);
+	top = (float)(index / TEST_COLUMNS * TEST_CELL);
+	rect[0] = left + sixty_fourths(random_float(2.0f, 8.0f));
+	rect[1] = top + sixty_fourths(random_float(2.0f, 8.0f));
+	rect[2] = rect[0] + sixty_fourths(random_float(24.0f, 54.0f));
+	rect[3] = rect[1] + sixty_fourths(random_float(24.0f, 54.0f));
+	part[0] = random_float(0.0f, (float)TEST_SIDE - 80.0f);
+	part[1] = random_float(0.0f, (float)TEST_SIDE - 80.0f);
+	part[2] = part[0] + random_float(24.0f, 70.0f);
+	part[3] = part[1] + random_float(24.0f, 70.0f);
+
+	/* The rounded clip, or none. */
+	memset(clip, 0, sizeof(clip));
+	memset(radius_x, 0, sizeof(radius_x));
+	memset(radius_y, 0, sizeof(radius_y));
+	if (random_int(0, 1) == 0) {
+		clip[0] = sixty_fourths(rect[0] + random_float(-2.0f, 6.0f));
+		clip[1] = sixty_fourths(rect[1] + random_float(-2.0f, 6.0f));
+		clip[2] = sixty_fourths(rect[2] + random_float(-6.0f, 2.0f));
+		clip[3] = sixty_fourths(rect[3] + random_float(-6.0f, 2.0f));
+		random_radii(radius_x, radius_y, clip[2] - clip[0], clip[3] - clip[1]);
+	}
+
+	/* The six vertices. */
+	vertex = (float *)composition->vertex_map + (size_t)index * GPU_CORNERS * TEST_VERTEX_FLOATS;
+	for (corner = 0; corner < (int)GPU_CORNERS; corner++) {
+		vertex[0] = rect[0] + corners[corner][0] * (rect[2] - rect[0]);
+		vertex[1] = rect[1] + corners[corner][1] * (rect[3] - rect[1]);
+		vertex[2] = (part[0] + corners[corner][0] * (part[2] - part[0])) / (float)TEST_SIDE;
+		vertex[3] = (part[1] + corners[corner][1] * (part[3] - part[1])) / (float)TEST_SIDE;
+		memcpy(vertex + 4, clip, sizeof(clip));
+		memcpy(vertex + 8, radius_x, sizeof(radius_x));
+		memcpy(vertex + 12, radius_y, sizeof(radius_y));
+		vertex += TEST_VERTEX_FLOATS;
+	}
+
+	/* The push constants: the target, the mode, the opacity, a shadow's tint and the number of functions. */
+	push = pushes[index];
+	memset(push, 0, TEST_PUSH_BYTES);
+	mode = random_int(0, 3);
+	count = 0;
+	if (mode == 1) {
+		at = random_int(0, TEST_COUNTS - 1);
+		count = function_counts[at];
+		counted[at]++;
+	}
+	push[0] = TEST_SIDE;
+	push[1] = TEST_SIDE;
+	push[2] = (float)mode;
+	push[3] = random_float(0.2f, 1.0f);
+	push[4] = random_float(0.0f, 1.0f);
+	push[5] = random_float(0.0f, 1.0f);
+	push[6] = random_float(0.0f, 1.0f);
+	push[7] = random_float(0.0f, 1.0f);
+	push[8] = (float)count;
+
+	/* A backdrop's own shape, or the straight edges of the others' clip. */
+	if (mode == 3) {
+		memcpy(push + 12, rect, sizeof(rect));
+		random_radii(push + 16, push + 20, rect[2] - rect[0], rect[3] - rect[1]);
+	} else if (random_int(0, 1) == 0) {
+		push[24] = sixty_fourths(rect[0] + random_float(0.0f, 8.0f));
+		push[25] = sixty_fourths(rect[1] + random_float(0.0f, 8.0f));
+		push[26] = sixty_fourths(rect[2] - random_float(0.0f, 8.0f));
+		push[27] = sixty_fourths(rect[3] - random_float(0.0f, 8.0f));
+	}
+
+	/* The functions: each a row for red, green and blue with its offset, and the alpha's factor. */
+	block = (float *)composition->block_map + (size_t)index * TEST_BLOCK_FLOATS;
+	for (function = 0; function < 8; function++) {
+		for (at = 0; at < 12; at++)
+			block[function * 16 + at] = random_float(-0.3f, 0.7f);
+		block[function * 16 + 3] = random_float(-0.1f, 0.3f);
+		block[function * 16 + 7] = random_float(-0.1f, 0.3f);
+		block[function * 16 + 11] = random_float(-0.1f, 0.3f);
+		block[function * 16 + 12] = random_float(0.6f, 1.0f);
+		block[function * 16 + 13] = 0.0f;
+		block[function * 16 + 14] = 0.0f;
+		block[function * 16 + 15] = 0.0f;
+	}
+
+	/* Paint's shader reads a copy of the block, in the buffer's second half; the skew shifts its red offsets. */
+	shifted = block + (size_t)TEST_ITEMS * TEST_BLOCK_FLOATS;
+	memcpy(shifted, block, TEST_BLOCK_BYTES);
+	if (change == TEST_CHANGE_SKEW) {
+		for (function = 0; function < 8; function++)
+			shifted[function * 16 + 3] += 0.1f;
+	}
+}
+
+/* Records the start of a pass over a clear color that the blending shows through. */
+static void
+open_target(
+	struct harness *harness)
 {
 	VkRenderPassBeginInfo begin;
 	VkClearValue clear;
-	VkBuffer buffers[2];
-	VkDeviceSize offsets[2];
-	VkBufferImageCopy copy;
-	VkRect2D scissor;
-	float size[4];
-	int index;
 
-	/* The pass, over a clear color that the blending shows through. */
 	memset(&clear, 0, sizeof(clear));
 	clear.color.float32[0] = 0.8f;
 	clear.color.float32[1] = 0.6f;
@@ -1528,6 +1896,96 @@ draw_pass(
 	begin.clearValueCount = 1U;
 	begin.pClearValues = &clear;
 	vkCmdBeginRenderPass(harness->commands, &begin, VK_SUBPASS_CONTENTS_INLINE);
+}
+
+/* Records the end of a pass and the copy of its pixels into the pass's part of the read buffer. */
+static void
+read_target(
+	struct harness *harness,
+	int pass)
+{
+	VkBufferImageCopy copy;
+
+	vkCmdEndRenderPass(harness->commands);
+
+	/* The pass's pixels into the read buffer. */
+	image_barrier(harness->commands, harness->target, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+		      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+	memset(&copy, 0, sizeof(copy));
+	copy.bufferOffset = (VkDeviceSize)pass * TEST_SIDE * TEST_SIDE * 4U;
+	copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	copy.imageSubresource.layerCount = 1U;
+	copy.imageExtent.width = TEST_SIDE;
+	copy.imageExtent.height = TEST_SIDE;
+	copy.imageExtent.depth = 1U;
+	vkCmdCopyImageToBuffer(harness->commands, harness->target, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, harness->read_buffer, 1U, &copy);
+	image_barrier(harness->commands, harness->target, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+		      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+}
+
+/* Records one pass of the composed cells and the copy of its pixels: 0 the old shader, 1 paint's. */
+static void
+draw_composition(
+	struct harness *harness,
+	const struct composition *composition,
+	int pass)
+{
+	VkDescriptorSet sets[2];
+	VkDeviceSize offset;
+	uint32_t block;
+	int index;
+
+	open_target(harness);
+
+	/* Each cell with its own block and push constants, as paint/layer.c draws a composition. */
+	offset = 0U;
+	vkCmdBindPipeline(harness->commands, VK_PIPELINE_BIND_POINT_GRAPHICS, composition->pipelines[pass]);
+	vkCmdBindVertexBuffers(harness->commands, 0U, 1U, &composition->vertex_buffer, &offset);
+	sets[0] = harness->set;
+	sets[1] = composition->block_set;
+	for (index = 0; index < TEST_ITEMS; index++) {
+		block = (uint32_t)((size_t)(index + pass * TEST_ITEMS) * TEST_BLOCK_BYTES);
+		vkCmdBindDescriptorSets(harness->commands, VK_PIPELINE_BIND_POINT_GRAPHICS, composition->layout, 0U, 2U, sets, 1U, &block);
+		vkCmdPushConstants(harness->commands, composition->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0U, TEST_PUSH_BYTES, pushes[index]);
+		vkCmdDraw(harness->commands, GPU_CORNERS, 1U, (uint32_t)index * GPU_CORNERS, 0U);
+	}
+
+	read_target(harness, pass);
+}
+
+/* Ends the command buffer, submits it and waits. */
+static void
+submit(
+	struct harness *harness)
+{
+	VkSubmitInfo submitted;
+	VkResult result;
+
+	result = vkEndCommandBuffer(harness->commands);
+	require(result, "vkEndCommandBuffer");
+	memset(&submitted, 0, sizeof(submitted));
+	submitted.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+	submitted.commandBufferCount = 1U;
+	submitted.pCommandBuffers = &harness->commands;
+	result = vkQueueSubmit(harness->queue, 1U, &submitted, VK_NULL_HANDLE);
+	require(result, "vkQueueSubmit");
+	result = vkQueueWaitIdle(harness->queue);
+	require(result, "vkQueueWaitIdle");
+}
+
+/* Records one pass of the frame's items and the copy of its pixels: 0 the old shaders, 1 the packed long ones, 2 with the short way. */
+static void
+draw_pass(
+	struct harness *harness,
+	int pass)
+{
+	VkBuffer buffers[2];
+	VkDeviceSize offsets[2];
+	VkRect2D scissor;
+	float size[4];
+	int index;
+
+	open_target(harness);
 
 	/* The corners, and the staged or the packed items. */
 	buffers[0] = harness->vertex_buffer;
@@ -1550,21 +2008,7 @@ draw_pass(
 	/* The old shaders draw them item by item too, for an image of its own binds its texture. */
 	for (index = 0; index < TEST_ITEMS; index++)
 		draw_item(harness, index, pass);
-	vkCmdEndRenderPass(harness->commands);
-
-	/* The pass's pixels into the read buffer. */
-	image_barrier(harness->commands, harness->target, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-		      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
-	memset(&copy, 0, sizeof(copy));
-	copy.bufferOffset = (VkDeviceSize)pass * TEST_SIDE * TEST_SIDE * 4U;
-	copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-	copy.imageSubresource.layerCount = 1U;
-	copy.imageExtent.width = TEST_SIDE;
-	copy.imageExtent.height = TEST_SIDE;
-	copy.imageExtent.depth = 1U;
-	vkCmdCopyImageToBuffer(harness->commands, harness->target, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, harness->read_buffer, 1U, &copy);
-	image_barrier(harness->commands, harness->target, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-		      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+	read_target(harness, pass);
 }
 
 /* Writes the corners, the staged items and their packed forms into the vertex buffer; a control then changes the packed ones. */
@@ -1655,7 +2099,36 @@ compare_frame(
 	}
 }
 
-/* Prints the differences and tells whether every pixel was within 1 and every way was drawn. */
+/* Compares paint's composed pixels with the old shader's, channel by channel. */
+static void
+compare_composition(
+	const struct harness *harness)
+{
+	const uint8_t *old_pixels;
+	const uint8_t *new_pixels;
+	size_t at;
+	size_t pixels;
+	int channel;
+	int difference;
+	int most;
+
+	pixels = (size_t)TEST_SIDE * (size_t)TEST_SIDE;
+	old_pixels = harness->read_map;
+	new_pixels = old_pixels + pixels * 4U;
+	for (at = 0; at < pixels; at++) {
+		most = 0;
+		for (channel = 0; channel < 4; channel++) {
+			difference = abs((int)old_pixels[at * 4U + (size_t)channel] - (int)new_pixels[at * 4U + (size_t)channel]);
+			if (difference > most)
+				most = difference;
+		}
+		if (most > composed_largest)
+			composed_largest = most;
+		composed_histogram[most > 7 ? 7 : most]++;
+	}
+}
+
+/* Prints the differences and tells whether every pixel was within 1 and every way and number of functions was drawn. */
 static int
 report(void)
 {
@@ -1665,6 +2138,9 @@ report(void)
 	int difference;
 	int way;
 	int many;
+	int at;
+	long composed_beyond;
+	long composed_ones_max;
 
 	beyond = 0;
 	printf("%-16s %18s %18s\n", "kind", "long: max >1", "short: max >1");
@@ -1700,8 +2176,29 @@ report(void)
 			many = 1;
 		}
 	}
+
+	/* The composition: every number of functions drawn, and the same limits. */
+	composed_beyond = 0;
+	printf("composition pixels by difference 0..7+:");
+	for (difference = 0; difference < 8; difference++) {
+		printf(" %ld", composed_histogram[difference]);
+		if (difference > 1)
+			composed_beyond += composed_histogram[difference];
+	}
+	printf("\ncomposition cells by functions (0 1 2 8):");
+	for (at = 0; at < TEST_COUNTS; at++) {
+		printf(" %ld", counted[at]);
+		if (counted[at] == 0)
+			many = 1;
+	}
+	printf("\ncomposition: max %d, %ld pixels differ by more than 1\n", composed_largest, composed_beyond);
+	composed_ones_max = (long)TEST_COMPOSITE_FRAMES * TEST_SIDE * TEST_SIDE / 10000;
+	if (composed_histogram[1] > composed_ones_max) {
+		printf("composition: too many pixels differ by 1: %ld, over %ld\n", composed_histogram[1], composed_ones_max);
+		many = 1;
+	}
 	printf("%ld pixels differ by more than 1\n", beyond);
-	if (beyond != 0 || many)
+	if (beyond != 0 || composed_beyond != 0 || many)
 		return 1;
 
 	/* Succeeded: the packed shaders draw the old pixels. */
