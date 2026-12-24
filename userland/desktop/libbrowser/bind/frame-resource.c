@@ -636,6 +636,10 @@ bind_frame_install(
 		*window = made;
 	}
 
+	/* A window made for a context that is not published is retired while its realm is still held: no window goes before it is detached. */
+	if (error != 0 && made != NULL)
+		bind_window_detach(made);
+
 	/* Unwind only successfully registered temporary roots on every exit. */
 	wb_buffer_release(&base);
 
