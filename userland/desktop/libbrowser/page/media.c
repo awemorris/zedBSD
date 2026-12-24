@@ -382,21 +382,30 @@ media_keep_trace(
 	vm_heap_add_weak(heap, cell, &media_keep_weak);
 }
 
-/* Keeps the <source> the choice passed as long as the element is reached. */
+/* Keeps the <source> the choice passed as long as the element is reached, and names the element. */
 static void
 media_keep_visit(
 	struct vm_heap *heap,
 	struct vm_cell *cell)
 {
 	const struct page_media *media;
+	const struct dom_node *kept;
 
-	/* Nothing to keep without a record, an element and a child passed. */
+	/* Nothing to keep without a record and an element. */
 	media = ((const struct media_keep *)cell)->media;
-	if (media == NULL || media->element == NULL || media->select_pointer == NULL)
+	if (media == NULL || media->element == NULL)
 		return;
 
-	/* The child waits on the element's mark. */
-	vm_heap_mark_ephemeron(heap, &media->element->node.cell, vm_value_cell(media->select_pointer));
+	/*
+	 * The child waits on the element's mark.  Without a child the element
+	 * waits on its own, which keeps nothing: the element is given as the key
+	 * all the same, so that the check of the edges sees the cell refer to it
+	 * while the media is idle as it does while the media is busy.
+	 */
+	kept = &media->element->node;
+	if (media->select_pointer != NULL)
+		kept = media->select_pointer;
+	vm_heap_mark_ephemeron(heap, &media->element->node.cell, vm_value_cell(kept));
 }
 
 /*
