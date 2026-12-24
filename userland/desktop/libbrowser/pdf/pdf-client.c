@@ -2428,8 +2428,9 @@ table_join_finished(
 }
 
 /*
- * Takes a place among the helpers: 0; EAGAIN while a hidden one is being
- * ended for it; EBUSY when every place is held by a visible one.
+ * Takes a place among the helpers: 0; EAGAIN while one is being ended for
+ * it (or the document was hidden meanwhile); EBUSY when every place is held
+ * by a visible one.
  */
 static int
 table_take_slot(
@@ -2440,22 +2441,36 @@ table_take_slot(
 	unsigned live;
 	unsigned of_page;
 	unsigned ending;
+	unsigned ending_of_page;
 	int page_full;
 	int better;
 	int error;
 
-	/* Counts the running helpers. */
+	/* Refuses a document hidden since the thread last looked: it takes no one's place. */
 	error = table_lock();
 	if (error != 0)
 		return error;
+	if (!client->table_visible) {
+		table_unlock();
+		return EAGAIN;
+	}
+
+	/* Counts the running helpers, and those already asked to end. */
 	live = 0U;
 	of_page = 0U;
+	ending = 0U;
+	ending_of_page = 0U;
 	for (one = client_table.clients; one != NULL; one = one->table_next) {
 		if (!one->table_has_child)
 			continue;
 		live++;
-		if (one->owner == client->owner)
-			of_page++;
+		if (one->table_evict)
+			ending++;
+		if (one->owner != client->owner)
+			continue;
+		of_page++;
+		if (one->table_evict)
+			ending_of_page++;
 	}
 
 	/* A free place. */
@@ -2465,23 +2480,23 @@ table_take_slot(
 		table_unlock();
 		return 0;
 	}
+	client->table_waiting = 1;
+
+	/* Those already ending make room enough: no other is asked. */
+	if (live - ending < client_table.limits.children_max && of_page - ending_of_page < client_table.limits.page_children_max) {
+		table_unlock();
+		return EAGAIN;
+	}
 	page_full = 0;
 	if (of_page >= client_table.limits.page_children_max)
 		page_full = 1;
 
 	/* The hidden helper to end: one without a password before one with, and the longest hidden. */
 	victim = NULL;
-	ending = 0U;
 	for (one = client_table.clients; one != NULL; one = one->table_next) {
-		if (!one->table_has_child || one == client)
+		if (!one->table_has_child || one->table_evict || one->table_visible || one == client)
 			continue;
 		if (page_full && one->owner != client->owner)
-			continue;
-		if (one->table_evict) {
-			ending++;
-			continue;
-		}
-		if (one->table_visible)
 			continue;
 		better = 0;
 		if (victim == NULL)
@@ -2495,7 +2510,6 @@ table_take_slot(
 	}
 
 	/* Asks it to end. */
-	client->table_waiting = 1;
 	if (victim != NULL) {
 		victim->table_evict = 1;
 		wb_os_waker_ring(victim->waker);
