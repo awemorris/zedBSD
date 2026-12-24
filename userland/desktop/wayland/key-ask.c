@@ -79,6 +79,7 @@ static void key_ask_begin(struct kwl_server *server, struct key_ask_request *req
 static void key_ask_take(struct kwl_server *server);
 static void key_ask_checked(struct kwl_server *server, struct key_ask_request *request);
 static void key_ask_shown_state(struct kwl_server *server, struct key_ask_request *request, const struct kl_backend_security_key_event *event);
+static void key_ask_interrupted(struct kwl_server *server, unsigned end);
 static void key_ask_done(struct kwl_server *server, struct key_ask_request *request, const struct kl_backend_security_key_event *event);
 static int key_ask_in_front(struct kwl_server *server, const struct key_ask_request *request);
 static int key_ask_dialog_showing(struct kwl_server *server);
@@ -181,7 +182,7 @@ kwl_key_ask_start(
 	if (program == NULL)
 		program = "?";
 
-	/* Only the browser may name the website it asks for. */
+	/* Whether the program is the browser, for the log (the card warns of any other). */
 	differs = strcmp(program, KWL_KEY_ASK_BROWSER);
 	browser = 0;
 	if (differs == 0)
@@ -250,7 +251,7 @@ kwl_key_ask_start(
 	if (key_ask_state.current != NULL)
 		busy = 1U;
 
-	/* One dialog for each client at a time. */
+	/* A client with a request already waiting or shown has no second one. */
 	for (other = key_ask_state.requests; other != NULL; other = other->next) {
 		if (other != request &&
 		    other->object->client == client &&
@@ -258,7 +259,7 @@ kwl_key_ask_start(
 			busy = 1U;
 	}
 
-	/* A second request waits its turn elsewhere. */
+	/* Such a request is told that it is busy. */
 	if (busy) {
 		key_ask_end(server, request, KEY_ASK_END_BUSY, "busy");
 		return;
@@ -307,9 +308,9 @@ kwl_key_ask_tick(
 	key_ask_current(server, now);
 	key_ask_take(server);
 
-	/* A dialog that has been seen long enough is drawn again, armed. */
+	/* A dialog that has been seen long enough is drawn again, armed (nothing is drawn while the screen is off). */
 	view_due = kwl_key_view_due_ms();
-	if (view_due <= now)
+	if (view_due <= now && !server->screen_off)
 		server->dirty = 1;
 
 	/* The engine may ask for a touch once the dialog has been seen for a while. */
@@ -586,12 +587,18 @@ kwl_key_ask_showing(
 	return 1;
 }
 
-/* Tells whether the dialog holds the input: it is open and the screen is not locked. */
+/* Tells whether the dialog holds the input: it is open, or a PIN's typing is kept, and the screen is not locked. */
 int
 kwl_key_ask_holds(
 	struct kwl_server *server)
 {
 	int showing;
+	int drained;
+
+	/* The rest of a PIN's typing after the dialog went is held too. */
+	drained = kwl_key_view_draining(server);
+	if (drained)
+		return 1;
 
 	/* The lock screen has the input while it shows. */
 	showing = kwl_key_ask_showing();
@@ -795,7 +802,7 @@ key_ask_begin(
 	if (request->attestation != KL_SECURITY_KEY_WIRE_ATTESTATION_NONE)
 		engine_request.keep_attestation = 1;
 
-	/* A registration's account and algorithms. */
+	/* The time left of the request. */
 	engine_request.timeout_ms = (uint32_t)(request->due_ms - now);
 
 	/* A registration's account and algorithms. */
@@ -988,8 +995,29 @@ key_ask_done(
 	if (end == KWL_KEY_END_NONE || (end == KWL_KEY_END_RESULT && !shown))
 		end = KWL_KEY_END_FAILED;
 
-	/* Ends the request with what the key said. */
+	/* Ends the request with what the key said; a PIN being typed is not left to the window. */
+	state = kwl_key_view_state_now();
 	key_ask_end(server, request, end, "keys");
+	if (shown && state == KWL_KEY_STATE_PIN)
+		key_ask_interrupted(server, end);
+}
+
+/*
+ * The dialog went while a PIN was being typed and not by the person: the rest
+ * of the typing is kept from the window (key-ask-view.c), and the person is
+ * told that the request went (a time that ran out is told as it ends).
+ */
+static void
+key_ask_interrupted(
+	struct kwl_server *server,
+	unsigned end)
+{
+	/* Keeps what is still being typed. */
+	kwl_key_view_drain();
+
+	/* Says why the screen went. */
+	if (end != KWL_KEY_END_TIMED_OUT && end != KWL_KEY_END_SILENT_TIMED_OUT)
+		(void)kwl_notify_system_post(server, kl_tr("Keiland security"), kl_tr("The security key request was cancelled."), 0U, NULL);
 }
 
 /* Tells whether the request's window is the one the keyboard is in. */
@@ -1132,8 +1160,12 @@ key_ask_cancel(
 		if (end == KWL_KEY_END_NONE)
 			return;
 
-		/* Ends the request with the reason. */
+		/* Ends the request with the reason; a PIN being typed is not left to the window. */
 		key_ask_end(server, request, end, why);
+		if (state == KWL_KEY_STATE_PIN && cause != KWL_KEY_CLOSE_CANCEL && cause != KWL_KEY_CLOSE_LOCK)
+			key_ask_interrupted(server, end);
+
+		/* The dialog is gone. */
 		return;
 	}
 
@@ -1192,7 +1224,7 @@ key_ask_end(
 		if (!request->surface_gone)
 			key_ask_state.current = NULL;
 
-		/* Releases what the request held. */
+		/* Takes the dialog down, wiping the PIN's field and the names. */
 		kwl_key_view_close(server);
 	}
 
@@ -1215,7 +1247,7 @@ key_ask_end(
 		key_ask_state.touch_asked = 0U;
 	}
 
-	/* The person is told when the time ran out under the dialog. */
+	/* The record stays until its object goes. */
 	request->stage = KEY_ASK_ENDED;
 
 	/* The person is told when the time ran out under the dialog. */

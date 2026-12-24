@@ -362,9 +362,9 @@ keiui_security_keys_close(
 
 /*
  * Binds the compositor's manager and learns what it serves, once for an
- * application; a compositor without one is remembered.  It dispatches the
- * application's events in a roundtrip, so it is never called from a
- * listener.  Returns 0 or ENOMEM.
+ * application; a compositor without one is remembered.  The roundtrip waits
+ * on a queue of the manager's own, so that no event of the application is
+ * dispatched meanwhile.  Returns 0 or ENOMEM.
  */
 static int
 key_client_open(
@@ -372,6 +372,8 @@ key_client_open(
 {
 	struct keiui_security_keys *keys;
 	struct wl_registry *registry;
+	struct wl_registry *wrapper;
+	struct wl_event_queue *queue;
 	uint32_t name;
 	uint32_t version;
 	int status;
@@ -393,10 +395,31 @@ key_client_open(
 	if (registry == NULL || name == 0U)
 		return 0;
 
+	/* A queue of the manager's own, and the registry as seen from it, so that what is bound lives there. */
+	queue = wl_display_create_queue(app->display);
+	wrapper = NULL;
+	if (queue != NULL)
+		wrapper = wl_proxy_create_wrapper(registry);
+
+	/* Without them nothing is kept: the next call tries again. */
+	if (wrapper == NULL) {
+		if (queue != NULL)
+			wl_event_queue_destroy(queue);
+
+		/* Forgets the state, which holds nothing yet. */
+		free(keys);
+		app->security_keys = NULL;
+		return ENOMEM;
+	}
+
 	/* A compositor without the manager serves no keys. */
-	keys->manager = wl_registry_bind(registry, name, &kl_security_key_manager_v1_interface, KL_SECURITY_KEY_MANAGER_VERSION);
-	if (keys->manager == NULL)
+	wl_proxy_set_queue((struct wl_proxy *)wrapper, queue);
+	keys->manager = wl_registry_bind(wrapper, name, &kl_security_key_manager_v1_interface, KL_SECURITY_KEY_MANAGER_VERSION);
+	wl_proxy_wrapper_destroy(wrapper);
+	if (keys->manager == NULL) {
+		wl_event_queue_destroy(queue);
 		return 0;
+	}
 
 	/* What it serves. */
 	status = wl_proxy_add_listener(keys->manager, (void (**)(void))&key_manager_events, keys);
@@ -404,11 +427,14 @@ key_client_open(
 		(void)wl_proxy_marshal_flags(keys->manager, KL_SECURITY_KEY_WIRE_MANAGER_DESTROY, NULL,
 		    KL_SECURITY_KEY_MANAGER_VERSION, WL_MARSHAL_FLAG_DESTROY);
 		keys->manager = NULL;
+		wl_event_queue_destroy(queue);
 		return 0;
 	}
 
-	/* Waits for the capabilities. */
-	(void)wl_display_roundtrip(app->display);
+	/* Waits for the capabilities, then moves the manager to the application's default queue. */
+	(void)wl_display_roundtrip_queue(app->display, queue);
+	wl_proxy_set_queue(keys->manager, NULL);
+	wl_event_queue_destroy(queue);
 
 	/* Succeeded: asked. */
 	return 0;

@@ -81,6 +81,14 @@ struct kwl_key_view {
 	unsigned too_short;
 
 	/*
+	 * Whether a PIN has been asked for before in this dialog, and the last
+	 * key pressed while the first asking still waits for the typing to
+	 * pause (0: it no longer waits).
+	 */
+	unsigned pin_asked;
+	uint64_t typing_ms;
+
+	/*
 	 * What the card names, made fit to be drawn at the open: the site, its
 	 * page's origin when the host is not the site ("" otherwise), whether
 	 * the page is embedded and the embedding page ("" when it cannot be

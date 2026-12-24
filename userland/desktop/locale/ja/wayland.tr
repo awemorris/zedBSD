@@ -221,7 +221,9 @@ msg	Account {1}	アカウント {1}
 msg	Close	閉じる
 # userland/desktop/wayland/key-ask-draw.c:653
 msg	OK	OK
-# userland/desktop/wayland/key-ask.c:1110
+# userland/desktop/wayland/key-ask.c:1020
+msg	The security key request was cancelled.	セキュリティキーの要求は取り消されました。
+# userland/desktop/wayland/key-ask.c:1253
 msg	The security key request timed out.	セキュリティキーの要求は時間切れになりました。
 # userland/desktop/wayland/keyboard.c:2410
 msg	Keyboard	キーボード

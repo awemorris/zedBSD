@@ -13,10 +13,16 @@
  * The dialog takes every button, motion and key while it shows.  Whatever
  * accepts (the arrow, OK, an account, Enter and Space) waits until the state
  * has been on screen for KEY_VIEW_ARM_MS, so that a press or a key meant
- * for the screen before is never one of this one's; Cancel, Esc and the
- * PIN's characters act at once.  A point is read against the last drawn
- * frame, which is what the person saw.  A PIN is sent once per confirming,
- * never again by itself.
+ * for the screen before is never one of this one's; Cancel and Esc act at
+ * once.  The PIN's characters act at once too, but the first asking of a
+ * request takes none, and no Enter, until the typing has paused: what was
+ * being typed into the window is not the PIN.  A point is read against the
+ * last drawn frame, which is what the person saw.  A PIN is sent once per
+ * confirming, never again by itself.
+ *
+ * A dialog that goes for a reason other than the person's while a PIN is
+ * being typed keeps the rest of the typing and the presses from the window
+ * below until the typing pauses (kwl_key_view_drain).
  */
 
 #include "userland/desktop/wayland/key-ask.h"
@@ -38,6 +44,13 @@
 
 /* How long a state is on screen before what accepts may act (ms). */
 #define KEY_VIEW_ARM_MS		500U
+
+/* How long the typing has to pause before the first asking for a PIN takes it (ms). */
+#define KEY_VIEW_PAUSE_MS	500U
+
+/* What is kept after the dialog went under a PIN: how long after the last input, and at the most (ms). */
+#define KEY_VIEW_DRAIN_QUIET_MS	700U
+#define KEY_VIEW_DRAIN_MAX_MS	10000U
 
 /* The codes of the keys whose release still belongs to the dialog. */
 #define KEY_VIEW_KEYS		768U
@@ -61,9 +74,15 @@
 /* The most items the keys' choice moves among: the field, its arrow, the accounts' rows, OK and Cancel. */
 #define KEY_VIEW_CHOICES	(2U + KWL_KEY_ASK_ACCOUNT_ROWS + 2U)
 
-/* The dialog, and the keys pressed while it showed whose release is still its too. */
+/* The dialog, and the keys and buttons pressed on it whose release is still its too. */
 static struct kwl_key_view key_view;
 static uint8_t key_view_held[KEY_VIEW_KEYS / 8U];
+static uint32_t key_view_buttons;
+
+/* The rest of a PIN's typing after the dialog went: whether it is still kept, the latest time, and its last input. */
+static unsigned key_view_drain_on;
+static uint64_t key_view_drain_end_ms;
+static uint64_t key_view_drain_input_ms;
 
 static int key_view_row_shown(unsigned row);
 static int key_view_inside(const int32_t *rect, int32_t x, int32_t y);
@@ -75,6 +94,8 @@ static void key_view_confirm(struct kwl_server *server);
 static void key_view_choose(struct kwl_server *server, unsigned row);
 static void key_view_move(struct kwl_server *server, int back);
 static int key_view_type(struct kwl_server *server, uint32_t key);
+static int key_view_after_key(struct kwl_server *server, uint32_t key, uint32_t state, int held);
+static int key_view_guarded(uint32_t state);
 static void key_view_names(struct kwl_server *server, const struct key_ask_request *request);
 static void key_view_clean(char *out, size_t size, const char *text, size_t characters);
 
@@ -106,7 +127,8 @@ kwl_key_view_open(
 	kwl_touch_cancel(server, "key");
 	kwl_tablet_cancel(server);
 
-	/* The dialog from now, looking for keys, with Cancel chosen. */
+	/* The dialog from now, looking for keys, with Cancel chosen; it takes the input itself. */
+	key_view_drain_on = 0U;
 	memset(&key_view, 0, sizeof(key_view));
 	key_view.open = 1U;
 	key_view.opened_ms = kwl_milliseconds();
@@ -150,6 +172,53 @@ kwl_key_view_close(
 }
 
 /*
+ * Keeps the rest of what is being typed and pressed from the window below,
+ * after the dialog went under a PIN for a reason other than the person's:
+ * until the input pauses for KEY_VIEW_DRAIN_QUIET_MS or an Enter or Esc,
+ * and at most KEY_VIEW_DRAIN_MAX_MS.
+ */
+void
+kwl_key_view_drain(
+	void)
+{
+	uint64_t now;
+
+	/* From now. */
+	now = kwl_milliseconds();
+	key_view_drain_on = 1U;
+	key_view_drain_end_ms = now + KEY_VIEW_DRAIN_MAX_MS;
+	key_view_drain_input_ms = now;
+}
+
+/* Tells whether the rest of a PIN's typing is still kept from the window below. */
+int
+kwl_key_view_draining(
+	struct kwl_server *server)
+{
+	uint64_t now;
+
+	/* Nothing is kept. */
+	if (!key_view_drain_on)
+		return 0;
+
+	/* A new dialog, the lock screen and the login screen take the input themselves. */
+	if (key_view.open || server->locked || server->greeter) {
+		key_view_drain_on = 0U;
+		return 0;
+	}
+
+	/* The input paused, or it went on for as long as it may. */
+	now = kwl_milliseconds();
+	if (now >= key_view_drain_input_ms + KEY_VIEW_DRAIN_QUIET_MS || now >= key_view_drain_end_ms) {
+		key_view_drain_on = 0U;
+		return 0;
+	}
+
+	/* Succeeded: still kept. */
+	return 1;
+}
+
+/*
  * Shows a state the keys report, with its counts.  A new state empties the
  * field, starts the keypad over, moves the keys' choice to the field or
  * Cancel and waits to be seen again; the same state changes the counts alone.
@@ -188,6 +257,13 @@ kwl_key_view_state(
 	key_view.notice = notice;
 	key_view.too_short = 0U;
 	key_view.account_page = 0U;
+	key_view.typing_ms = 0U;
+	if (state == KWL_KEY_STATE_PIN && !key_view.pin_asked) {
+		key_view.pin_asked = 1U;
+		key_view.typing_ms = kwl_milliseconds();
+	}
+
+	/* A press on Cancel stays. */
 	if (key_view.pressed != KEY_VIEW_CANCEL)
 		key_view.pressed = KEY_VIEW_NONE;
 
@@ -292,7 +368,7 @@ kwl_key_view_armed(
 	if (!key_view.open || key_view.state_ms == 0U)
 		return 0;
 
-	/* The accounts are armed only after a moment. */
+	/* What accepts is armed only after a moment. */
 	if (now < key_view.state_ms + KEY_VIEW_ARM_MS)
 		return 0;
 
@@ -341,8 +417,9 @@ kwl_key_view_drawn(
 /*
  * Takes a button while the dialog shows: the keypad's keys act as they are
  * pressed, the rest as a press on them is let go there.  Returns 1 when the
- * button was the dialog's (every one while it shows and the screen is not
- * locked).
+ * button was the dialog's: every one while it shows and the screen is not
+ * locked, the release of one pressed on it, and a press while the rest of a
+ * PIN's typing is kept.
  */
 int
 kwl_key_ask_button(
@@ -350,16 +427,49 @@ kwl_key_ask_button(
 	uint32_t button,
 	uint32_t state)
 {
+	uint32_t bit;
+	int drained;
 	int choice;
 	int item;
 
-	/* Only while it shows; the lock screen has the buttons once the screen is locked. */
-	if (!key_view.open || server->locked)
+	/* The lock screen has the buttons once the screen is locked. */
+	if (server->locked)
 		return 0;
+
+	/* Without the dialog: the release of a button pressed on it, and a press while a PIN's typing is kept. */
+	bit = 1U << (button % 32U);
+	if (!key_view.open) {
+		if (state == 0U && (key_view_buttons & bit) != 0U) {
+			key_view_buttons &= ~bit;
+			return 1;
+		}
+
+		/* A release of a button the dialog never had is the window's. */
+		if (state == 0U)
+			return 0;
+
+		/* A press is the window's once nothing is kept. */
+		drained = kwl_key_view_draining(server);
+		if (!drained) {
+			key_view_buttons &= ~bit;
+			return 0;
+		}
+
+		/* The input goes on. */
+		key_view_buttons |= bit;
+		key_view_drain_input_ms = kwl_milliseconds();
+		return 1;
+	}
 
 	/* Lent input is no one's hand: it neither presses nor takes anything. */
 	if (server->input_lent)
 		return 1;
+
+	/* Its release is the dialog's even after the dialog goes. */
+	if (state != 0U)
+		key_view_buttons |= bit;
+	else
+		key_view_buttons &= ~bit;
 
 	/* Only the left button (a finger's tap and a pen's touch are one) acts. */
 	if (button != KWL_BUTTON_LEFT)
@@ -412,9 +522,9 @@ kwl_key_ask_motion(
  * Takes a key while the dialog shows: Esc cancels, Enter and Space take the
  * keys' choice once armed, Tab and the arrows move it, and in the PIN's
  * state the characters and Backspace write the field.  The release of a key
- * pressed while it showed is its too, after it closed.  Returns 1 when the
- * key was the dialog's (every one while it shows and the screen is not
- * locked).
+ * pressed while it showed is its too, after it closed, and so is what is
+ * typed while the rest of a PIN's typing is kept.  Returns 1 when the key
+ * was the dialog's (every one while it shows and the screen is not locked).
  */
 int
 kwl_key_ask_key(
@@ -424,11 +534,13 @@ kwl_key_ask_key(
 {
 	uint64_t now;
 	uint8_t bit;
+	int taken;
 	int held;
 	int armed;
 	int enter;
 	int pin;
 	int back;
+	int guarded;
 
 	/* Whether the dialog had the press of the key (only the codes it keeps). */
 	bit = (uint8_t)(1U << (key % 8U));
@@ -442,17 +554,26 @@ kwl_key_ask_key(
 		return 1;
 	}
 
-	/* Only while it shows; the lock screen has the keys once the screen is locked. */
-	if (!key_view.open || server->locked)
+	/* Without the dialog: what is kept after it went. */
+	if (!key_view.open) {
+		taken = key_view_after_key(server, key, state, held);
+		return taken;
+	}
+
+	/* The lock screen has the keys once the screen is locked. */
+	if (server->locked)
 		return 0;
 
 	/* A key pressed now is the dialog's until it is let go. */
 	if (state == 1U && key < KEY_VIEW_KEYS)
 		key_view_held[key / 8U] |= bit;
 
-	/* A repeating Backspace erases; nothing else repeats. */
+	/* The first asking for a PIN takes nothing until the typing pauses. */
 	pin = key_view.state == KWL_KEY_STATE_PIN;
-	if (state == 2U && key == KEY_VIEW_BACKSPACE && pin) {
+	guarded = key_view_guarded(state);
+
+	/* A repeating Backspace erases; nothing else repeats. */
+	if (state == 2U && key == KEY_VIEW_BACKSPACE && pin && !guarded) {
 		kwl_key_secret_erase();
 		key_view.too_short = 0U;
 		server->dirty = 1;
@@ -468,6 +589,10 @@ kwl_key_ask_key(
 		kwl_key_ask_close(server, KWL_KEY_CLOSE_CANCEL, "escape");
 		return 1;
 	}
+
+	/* Until the typing pauses, no character and no Enter; the keys that move the choice act. */
+	if (guarded && key != KEY_VIEW_TAB && key != KEY_VIEW_UP && key != KEY_VIEW_DOWN)
+		return 1;
 
 	/* Enter, and Space outside the field, take the keys' choice once armed. */
 	now = kwl_milliseconds();
@@ -508,6 +633,87 @@ kwl_key_ask_key(
 
 	/* Succeeded: typed, or nothing. */
 	(void)key_view_type(server, key);
+	return 1;
+}
+
+/*
+ * A key while the dialog is not open: a repeat of one it took is still its
+ * own, and while the rest of a PIN's typing is kept every press goes nowhere,
+ * an Enter or Esc ending that.  A release of a key pressed before is the
+ * window's.  Returns 1 when the key goes to no window.
+ */
+static int
+key_view_after_key(
+	struct kwl_server *server,
+	uint32_t key,
+	uint32_t state,
+	int held)
+{
+	uint8_t bit;
+	int drained;
+	int ends;
+
+	/* A held key of the dialog's repeats into no window. */
+	if (state == 2U && held)
+		return 1;
+
+	/* The release of a key the dialog never had is the window's. */
+	if (state == 0U)
+		return 0;
+
+	/* A press is the window's once nothing is kept. */
+	bit = (uint8_t)(1U << (key % 8U));
+	drained = kwl_key_view_draining(server);
+	if (!drained) {
+		if (state == 1U && key < KEY_VIEW_KEYS)
+			key_view_held[key / 8U] &= (uint8_t)~bit;
+
+		/* Not the dialog's. */
+		return 0;
+	}
+
+	/* The input goes on, and its release is kept too. */
+	if (state == 1U && key < KEY_VIEW_KEYS)
+		key_view_held[key / 8U] |= bit;
+
+	/* The pause is counted from here. */
+	key_view_drain_input_ms = kwl_milliseconds();
+
+	/* Enter or Esc ends what was being typed. */
+	ends = key == KEY_VIEW_ENTER || key == KEY_VIEW_KPENTER || key == KEY_VIEW_ESC;
+	if (state == 1U && ends)
+		key_view_drain_on = 0U;
+
+	/* Succeeded: kept. */
+	return 1;
+}
+
+/*
+ * Tells whether the PIN's screen still waits for the typing to pause, and
+ * starts the pause over at each key pressed or repeating meanwhile.
+ */
+static int
+key_view_guarded(
+	uint32_t state)
+{
+	uint64_t now;
+
+	/* Only the first asking of a PIN waits. */
+	if (key_view.typing_ms == 0U)
+		return 0;
+
+	/* The typing paused: the screen takes it from now. */
+	now = kwl_milliseconds();
+	if (now >= key_view.typing_ms + KEY_VIEW_PAUSE_MS) {
+		key_view.typing_ms = 0U;
+		return 0;
+	}
+
+	/* A release does not count. */
+	if (state != 0U)
+		key_view.typing_ms = now;
+
+	/* Succeeded: still waiting. */
 	return 1;
 }
 
@@ -903,7 +1109,7 @@ key_view_names(
 	if (request->rp_id != NULL)
 		key_view_clean(key_view.site, sizeof(key_view.site), request->rp_id, strlen(request->rp_id));
 
-	/* Warns when the page's host is not the site asked for. */
+	/* The page's origin is shown too when its host is not the site asked for. */
 	error = kwl_key_origin_host(data->origin, host, sizeof(host), NULL);
 	if (error == 0 && request->rp_id != NULL) {
 		differs = strcmp(host, request->rp_id);
@@ -915,7 +1121,7 @@ key_view_names(
 	if (data->has_top_origin || data->cross_origin)
 		key_view.framed = 1U;
 
-	/* Warns when the top page is another site. */
+	/* The embedding page is named when it is another site and can be told. */
 	if (data->has_top_origin) {
 		error = kwl_key_top_origin(data->top_origin, &kind);
 		if (error == 0 && kind == KWL_KEY_TOP_ORIGIN)

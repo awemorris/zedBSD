@@ -116,6 +116,8 @@ struct kwl_object *kwl_key_ask_root(struct kwl_object *surface);
  */
 int kwl_key_view_open(struct kwl_server *server, const struct key_ask_request *request);
 void kwl_key_view_close(struct kwl_server *server);
+void kwl_key_view_drain(void);
+int kwl_key_view_draining(struct kwl_server *server);
 void kwl_key_view_state(struct kwl_server *server, unsigned state, unsigned notice, unsigned keys, unsigned retries, int wrong, unsigned accounts);
 void kwl_key_view_account(unsigned index, const struct kl_backend_security_key_account *account);
 unsigned kwl_key_view_state_now(void);
