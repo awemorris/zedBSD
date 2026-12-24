@@ -1129,6 +1129,25 @@ or
 .BR \-G ,
 thread-local variables are reached by the general-dynamic access model whatever
 the other options say.
+.PP
+A const object that holds pointers, such as a table of string or function
+addresses, goes to the section
+.BR .data.rel.ro ,
+which the run-time loader writes and then makes read only.
+When
+.B \-fno\-pic
+or
+.B \-fno\-pie
+is the last word of its kind, it goes to
+.BR .rodata ,
+and a later
+.B \-fPIC
+or
+.B \-fPIE
+brings it back.
+A const object without pointers is always in
+.BR .rodata ,
+and an object with a section named by the program stays in that section.
 .TP
 .BI \-fvisibility= visibility
 Give the ELF visibility

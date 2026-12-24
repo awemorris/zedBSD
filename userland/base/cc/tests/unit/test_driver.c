@@ -4991,6 +4991,46 @@ test_lowered_typedef_passing_end_to_end(void)
 	}
 }
 
+/* Checks the section of a const pointer table: .rodata only when -fno-pic or -fno-pie is the last word of its kind. */
+static void
+test_fixed_address_end_to_end(void)
+{
+	static const char fixed[] = "grep -q '\\.section \\.rodata,\"a\"' fa.s && ! grep -q 'data\\.rel\\.ro' fa.s";
+	static const char relocated[] = "grep -q '\\.section \\.data\\.rel\\.ro,\"aw\"' fa.s && ! grep -q '\\.section \\.rodata,\"a\"' fa.s";
+	static const struct {
+		const char *words;
+		const char *check;
+	} cases[] = {
+		{ "-fno-pic", fixed },
+		{ "-fno-pie", fixed },
+		{ "-fno-pic -fPIC", relocated },
+		{ "", relocated },
+		{ "-static", relocated },
+		{ "-fPIC -fno-pic", fixed }
+	};
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_fixed_address_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	/* Each set of words compiles the same table and looks for the section it went to. */
+	write_file_in_run("fa.c", "static const char *const table[] = { \"a\", \"b\" };\nconst char *const *user(void) { return table; }\n");
+	for (index = 0; index < ZC_COUNTOF(cases); index++) {
+		snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -S --target x86_64 --sysroot /s -nostdinc %s -o fa.s fa.c > fa.out 2> fa.err && test ! -s fa.err && %s", run_directory, host_bin, cases[index].words, cases[index].check);
+		status = run_command(command);
+		if (status != 0)
+			printf("  `%s' failed with status %d\n", cases[index].words, status);
+		CHECK_I64(status, 0);
+	}
+}
+
 /* Checks the cc program with -pthread, -pipe, -g variants, -include, -Wp, (no files of the target are needed: nothing is linked and no header of the system is read). */
 static void
 test_extra_options_end_to_end(void)
@@ -6127,6 +6167,7 @@ main(void)
 	test_case_range_end_to_end();
 	test_zcc_list_end_to_end();
 	test_lowered_typedef_passing_end_to_end();
+	test_fixed_address_end_to_end();
 	test_extra_options_end_to_end();
 	test_relocatable_end_to_end();
 	test_assembler_words_end_to_end();

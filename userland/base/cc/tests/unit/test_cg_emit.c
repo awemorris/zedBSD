@@ -244,6 +244,59 @@ test_section_choice(void)
 	ir_module_free(&module);
 }
 
+/* Checks that a const object with pointers is in .rodata only when the position is stated to be fixed, and that a named section keeps its flags. */
+static void
+test_fixed_address_constants(void)
+{
+	struct ir_module module;
+	struct zc_diag diag;
+	struct zc_buf out;
+	struct ir_symbol *symbol;
+	struct ir_data *data;
+	static const unsigned char pointer[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
+	uint32_t target;
+	uint32_t number;
+	uint32_t named;
+
+	/* A const pointer table and one in a named section. */
+	start_module(&module, &diag, &zc_target_x86_64);
+	target = add_object(&module, "target", 8, 8, NULL);
+
+	number = add_object(&module, "ro_ptrs", 8, 8, pointer);
+	symbol = ir_symbol_at(&module, number);
+	symbol->read_only = 1;
+	data = symbol->data;
+	ir_data_add_reloc(&module, data, 0, target, 0);
+
+	named = add_object(&module, "named_ptrs", 8, 8, pointer);
+	symbol = ir_symbol_at(&module, named);
+	symbol->read_only = 1;
+	symbol->section = ".myro";
+	data = symbol->data;
+	ir_data_add_reloc(&module, data, 0, target, 0);
+
+	/* Without a fixed position the dynamic linker writes the pointer first. */
+	zc_buf_init(&out);
+	cg_emit_data(&module, number, &out);
+	zc_buf_putc(&out, 0);
+	CHECK(strstr((const char *)out.data, "\t.section .data.rel.ro,\"aw\",@progbits\n") != NULL);
+
+	/* With one, the pointer is a constant of the program. */
+	module.fixed_address = 1;
+	zc_buf_reset(&out);
+	cg_emit_data(&module, number, &out);
+	zc_buf_putc(&out, 0);
+	CHECK(strstr((const char *)out.data, "\t.section .rodata,\"a\",@progbits\n") != NULL);
+
+	/* A named section holds writable bytes either way, so one name never has two sets of flags. */
+	zc_buf_reset(&out);
+	cg_emit_data(&module, named, &out);
+	zc_buf_putc(&out, 0);
+	CHECK(strstr((const char *)out.data, "\t.section .myro,\"aw\",@progbits\n") != NULL);
+	zc_buf_free(&out);
+	ir_module_free(&module);
+}
+
 /* Checks tls type marker. */
 static void
 test_tls_type_marker(void)
@@ -746,6 +799,7 @@ main(void)
 
 	/* Runs the tests in the order they are written. */
 	test_section_choice();
+	test_fixed_address_constants();
 	test_tls_type_marker();
 	test_data_bytes_and_zero_runs();
 	test_data_relocs();

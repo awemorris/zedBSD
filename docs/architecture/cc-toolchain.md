@@ -206,6 +206,14 @@ is in the place the relocation patches; ppc32 and m68k use ELF32 and ppc64
 ELF64, all big endian. Symbols are ordered local first, as the ELF format
 requires, and every object marks its stack as not executable.
 
+**Where constants go.** A const object without pointers is in `.rodata`. One
+that holds pointers must be written by the loader before it is read only, so
+`cc` puts it in `.data.rel.ro`, which `ld` places in the part of a position
+independent output that `PT_GNU_RELRO` covers. Only when `-fno-pic` or
+`-fno-pie` is the last word of its kind, which says that the position is
+fixed, does it go to `.rodata`; an object with a section named by the program
+stays there, writable while it holds pointers.
+
 **What the linker reads.** `ld` takes relocatable objects, archives and
 shared objects. The linker indexes an archive by the symbols its members
 define: a member is taken when it defines a symbol that is still undefined

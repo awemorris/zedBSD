@@ -656,7 +656,7 @@ struct ir_symbol {
 	/* objects */
 	uint64_t size;
 	unsigned align;
-	int read_only;			/* const-qualified with no pointer relocations: .rodata */
+	int read_only;			/* const-qualified: .rodata, or .data.rel.ro when it holds pointers and the position is not stated to be fixed */
 	int string_literal;
 	struct ir_data *data;		/* NULL for an undefined object; bytes empty means .bss */
 	/* functions */
@@ -675,6 +675,7 @@ struct ir_module {
 	struct zc_diag *diag;
 	int may_be_shared;		/* the object may go into a shared object (-G, -shared, -fPIC): C17 TLS model choice */
 	int pic;			/* 1 when the code must be position independent (a dynamic link or -fPIC and its kin); x86_64, arm64 and riscv64 do not read it */
+	int fixed_address;		/* 1 when the position was stated to be fixed (-fno-pic or -fno-pie last), so a const object that holds pointers may be read-only data; 0 by default */
 	unsigned features;		/* ZC_FEAT_* in force; starts as the target's default_features */
 	int openmp;			/* the translation unit was compiled with -fopenmp: the outlining pass may run; 0 by default */
 	int omp_runtime_used;		/* 1 once an om_* builder emitted a call of the OpenMP runtime (__zomp_*); outlining then keeps a reference to the runtime's ABI mark; 0 by default */

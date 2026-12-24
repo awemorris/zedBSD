@@ -791,7 +791,7 @@ test_init_static_relocs(void)
 	check_relocs("x86_64", "static int arr[4];\nstatic long ll = (long)&arr[1];\n", "ll", wide, ZC_COUNTOF(wide));
 	check_relocs("x86_64", "struct T { char c; int v[2]; };\nstatic struct T t;\nstatic int *pm[2] = { &t.v[1], &t.v[0] - 1 };\n", "pm", members, ZC_COUNTOF(members));
 
-	/* A const pointer object holds a relocation, so it is not read only; a const array of const data is. */
+	/* A const object is read only whether or not it holds a relocation; the section that holds it is chosen at emission. */
 	status = fe_test_open(&unit, "x86_64", "static char *const cp = \"a\";\nstatic const char ca[2] = \"b\";\nstatic const char *const cc2[1] = { \"c\" };\n", 0);
 	CHECK_I64(status, 0);
 	if (status == 0) {
@@ -800,7 +800,7 @@ test_init_static_relocs(void)
 		symbol = find_object(&unit, "cp");
 		CHECK(symbol != NULL);
 		if (symbol != NULL)
-			CHECK_U64(symbol->read_only, 0);
+			CHECK_U64(symbol->read_only, 1);
 
 		symbol = find_object(&unit, "ca");
 		CHECK(symbol != NULL);
@@ -810,7 +810,7 @@ test_init_static_relocs(void)
 		symbol = find_object(&unit, "cc2");
 		CHECK(symbol != NULL);
 		if (symbol != NULL)
-			CHECK_U64(symbol->read_only, 0);
+			CHECK_U64(symbol->read_only, 1);
 
 		fe_test_close(&unit);
 	}

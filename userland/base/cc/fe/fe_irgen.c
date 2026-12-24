@@ -402,10 +402,14 @@ fe_irgen_object(
 			return -1;
 	}
 
-	/* A const object with no pointer to relocate lives in read-only data. */
+	/*
+	 * A const object lives in read-only data.  When it holds pointers to
+	 * relocate, the section that emission chooses lets the dynamic linker
+	 * write them first.
+	 */
 	is_const = is_const_object(type);
 	is_read_only = 0;
-	if (data->relocs.count == 0 && is_const != 0)
+	if (is_const != 0)
 		is_read_only = 1;
 
 	target->read_only = is_read_only;

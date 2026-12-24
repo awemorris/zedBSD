@@ -590,6 +590,10 @@ set_module_options(
 	/* The features start as the target's defaults; the options' are those with the -m words applied. */
 	module->features = options->features;
 	module->pic = options->pic;
+	module->fixed_address = 0;
+	if (options->pic_option < 0)
+		module->fixed_address = 1;
+
 	module->openmp = openmp_in_effect(options);
 	module->no_inline = options->no_inline;
 

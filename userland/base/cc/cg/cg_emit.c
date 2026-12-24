@@ -46,8 +46,8 @@
  */
 #define BYTES_PER_LINE		16U
 
-static const char *data_section(const struct ir_symbol *symbol);
-static unsigned data_kind(const struct ir_symbol *symbol);
+static const char *data_section(const struct ir_module *module, const struct ir_symbol *symbol);
+static unsigned data_kind(const struct ir_module *module, const struct ir_symbol *symbol);
 static void emit_section_switch(const struct ir_module *module, const char *section, unsigned kind, struct zc_buf *out);
 static void emit_linkage(const struct ir_module *module, const struct ir_symbol *symbol, const char *name, struct zc_buf *out);
 static void emit_visibility(const struct ir_symbol *symbol, const char *name, struct zc_buf *out);
@@ -187,8 +187,8 @@ cg_emit_data(
 
 	/* Chooses the section the object goes to and switches to it. */
 	entry = ir_symbol_at(module, symbol);
-	section = data_section(entry);
-	kind = data_kind(entry);
+	section = data_section(module, entry);
+	kind = data_kind(module, entry);
 	emit_section_switch(module, section, kind, out);
 	emit_linkage(module, entry, entry->name, out);
 
@@ -262,6 +262,7 @@ cg_emit_alias(
 /* Returns the kind of section an object goes to by its flags and data. */
 static unsigned
 data_kind(
+	const struct ir_module *module,
 	const struct ir_symbol *symbol)
 {
 	int is_empty;
@@ -298,8 +299,12 @@ data_kind(
 	if (is_empty)
 		return SECTION_BSS;
 
-	/* Constants without pointers are read only; constants with pointers need the dynamic linker to write them first. */
+	/* Constants without pointers are read only. */
 	if (symbol->read_only && !has_relocs)
+		return SECTION_RODATA;
+
+	/* Constants with pointers are read only too when the position is fixed; otherwise the dynamic linker writes them first. */
+	if (symbol->read_only && module->fixed_address)
 		return SECTION_RODATA;
 
 	/* Succeeded: ordinary writable data. */
@@ -309,6 +314,7 @@ data_kind(
 /* Returns the section an object goes to by its flags and data. */
 static const char *
 data_section(
+	const struct ir_module *module,
 	const struct ir_symbol *symbol)
 {
 	unsigned kind;
@@ -319,7 +325,7 @@ data_section(
 		return symbol->section;
 
 	/* The kind of section tells the standard name of it. */
-	kind = data_kind(symbol);
+	kind = data_kind(module, symbol);
 	if (kind == SECTION_TBSS)
 		return ".tbss";
 
