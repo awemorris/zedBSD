@@ -43,6 +43,15 @@ struct atfork_handler {
 	void (*child)(void);
 };
 
+/*
+ * The source of the tickets of the private conditions, one for the whole
+ * process.  The number is alone on its cache line, as every signal of a
+ * private condition takes from it.
+ */
+struct cond_tickets {
+	_Alignas(64) volatile uint32_t last;
+};
+
 struct pthread_tcb {
 	pthread_t tid;
 	void *stack;
@@ -110,6 +119,13 @@ static volatile uint32_t threads_created;
 static volatile uint32_t cancel_requested;
 static void (*key_destructor[KEY_MAX])(void *);
 
+/*
+ * The last ticket handed to a private condition of the process.  It only
+ * advances, by atomic increments, from the start of the process to its end; a
+ * child of fork goes on from its parent's number.
+ */
+static struct cond_tickets cond_tickets;
+
 static volatile uint32_t key_lock;
 static volatile uint32_t registry_lock;
 static volatile uint32_t heap_lock;
@@ -171,8 +187,18 @@ static int ensure_detached_reaper(void);
 static int usync_wait_word_absolute(volatile uint32_t *address, uint32_t value, const struct timespec *absolute, int pshared, int cancelable, clockid_t clock);
 static int cond_wait(pthread_cond_t *c, pthread_mutex_t *m, const struct timespec *absolute, clockid_t clock);
 static int mutex_is_robust(const pthread_mutex_t *m);
+static uint32_t cond_ticket(void);
 
-/* The top bit of a condition's sequence: a thread may be waiting on it. */
+/*
+ * The top bit of a condition's sequence: a thread may be waiting on it.
+ *
+ * While the mark is clear nobody waits.  While it is set, the low 31 bits
+ * change at every signal.  A private condition holds a ticket there, new among
+ * all the conditions of the process, so that a waiter which remembers one
+ * cannot match the next condition at the same address.  A shared condition
+ * counts signals and broadcasts instead: a ticket of one process could match
+ * one of another.
+ */
 #define COND_WAITERS 0x80000000U
 
 /*
@@ -2221,6 +2247,8 @@ pthread_cond_signal(
 	pthread_cond_t *c)
 {
 	uint32_t old;
+	uint32_t advanced;
+	int exchanged;
 	int pshared;
 
 	/* Handles the c availability. */
@@ -2230,18 +2258,29 @@ pthread_cond_signal(
 	/* Reads what the wake needs before the store that lets a waiter go. */
 	pshared = (int)c->pshared;
 
-	/* Advances the count, keeping the waiters mark for the rest. */
+	/* Moves the sequence, keeping the waiters mark for the other sleepers. */
 	old = __atomic_load_n(&c->sequence, __ATOMIC_RELAXED);
-	while (!__atomic_compare_exchange_n(&c->sequence, &old,
-	    (old & COND_WAITERS) | ((old + 1U) & ~COND_WAITERS), 0,
-	    __ATOMIC_RELEASE, __ATOMIC_RELAXED))
-		;
+	for (;;) {
+		/* Succeeded: without the mark nobody waits, and nothing is woken. */
+		if ((old & COND_WAITERS) == 0)
+			return 0;
 
-	/* Wakes one sleeper only when one may wait. */
-	if ((old & COND_WAITERS) != 0)
-		usync_wake_word_flags(&c->sequence, 1, pshared);
+		/* A shared condition counts on; a private one takes a ticket. */
+		if (pshared != 0)
+			advanced = COND_WAITERS | ((old + 1U) & ~COND_WAITERS);
+		else
+			advanced = cond_ticket();
 
-	/* Reports successful completion. */
+		/* Publishes the new value, or reads the word again after another change. */
+		exchanged = __atomic_compare_exchange_n(&c->sequence, &old, advanced, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+		if (exchanged)
+			break;
+	}
+
+	/* Wakes one sleeper. */
+	usync_wake_word_flags(&c->sequence, 1, pshared);
+
+	/* Succeeded: a waiter was let go. */
 	return 0;
 }
 
@@ -2253,6 +2292,8 @@ pthread_cond_broadcast(
 	pthread_cond_t *c)
 {
 	uint32_t old;
+	uint32_t advanced;
+	int exchanged;
 	int pshared;
 
 	/* Handles the c availability. */
@@ -2262,17 +2303,29 @@ pthread_cond_broadcast(
 	/* Reads what the wake needs before the store that lets a waiter go. */
 	pshared = (int)c->pshared;
 
-	/* Advances the count and clears the waiters mark: all will wake. */
+	/* Clears the waiters mark and moves the sequence: all will wake. */
 	old = __atomic_load_n(&c->sequence, __ATOMIC_RELAXED);
-	while (!__atomic_compare_exchange_n(&c->sequence, &old,
-	    (old + 1U) & ~COND_WAITERS, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED))
-		;
+	for (;;) {
+		/* Succeeded: without the mark nobody waits, and nothing is woken. */
+		if ((old & COND_WAITERS) == 0)
+			return 0;
 
-	/* Wakes every sleeper only when one may wait. */
-	if ((old & COND_WAITERS) != 0)
-		usync_wake_word_flags(&c->sequence, UINT32_MAX, pshared);
+		/* A shared condition counts on; a private one's next waiter takes a ticket. */
+		if (pshared != 0)
+			advanced = (old + 1U) & ~COND_WAITERS;
+		else
+			advanced = 0U;
 
-	/* Reports successful completion. */
+		/* Publishes the new value, or reads the word again after another change. */
+		exchanged = __atomic_compare_exchange_n(&c->sequence, &old, advanced, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+		if (exchanged)
+			break;
+	}
+
+	/* Wakes every sleeper. */
+	usync_wake_word_flags(&c->sequence, UINT32_MAX, pshared);
+
+	/* Succeeded: every waiter was let go. */
 	return 0;
 }
 
@@ -4043,6 +4096,20 @@ usync_wait_word_absolute(
 	return function_result;
 }
 
+/* Takes the next ticket for the sequence of a private condition, with the waiters mark. */
+static uint32_t
+cond_ticket(
+	void)
+{
+	uint32_t last;
+
+	/* Advances the counter; only the number matters, so no order is asked. */
+	last = __atomic_add_fetch(&cond_tickets.last, 1U, __ATOMIC_RELAXED);
+
+	/* The low bits name this ticket; the top bit is the waiters mark. */
+	return COND_WAITERS | (last & ~COND_WAITERS);
+}
+
 /* Supports the cond wait operation. */
 static int
 cond_wait(
@@ -4053,6 +4120,8 @@ cond_wait(
 {
 	int lock_error;
 	uint32_t sequence;
+	uint32_t marked;
+	int exchanged;
 	int pshared;
 	int error;
 
@@ -4062,13 +4131,28 @@ cond_wait(
 	pthread_testcancel();
 
 	/*
-	 * Marks the condition as waited on, so that a signal wakes the kernel.
-	 * Once the mutex is free, a broadcast may wake this thread and the
-	 * condition be destroyed, so only its address is used after that.
+	 * Marks the condition as waited on, so that a signal wakes the kernel,
+	 * and remembers the marked value.  A mark that is there stays: this
+	 * waiter writes nothing.  Once the mutex is free, a broadcast may wake
+	 * this thread and the condition be destroyed, so only its address is
+	 * used after that.
 	 */
 	pshared = (int)c->pshared;
-	sequence = __atomic_or_fetch(&c->sequence, COND_WAITERS,
-				     __ATOMIC_ACQ_REL);
+	sequence = __atomic_load_n(&c->sequence, __ATOMIC_RELAXED);
+	while ((sequence & COND_WAITERS) == 0) {
+		/* A shared condition keeps its count; a private one takes a ticket. */
+		if (pshared != 0)
+			marked = sequence | COND_WAITERS;
+		else
+			marked = cond_ticket();
+
+		/* Publishes the mark, or reads the word again after another change. */
+		exchanged = __atomic_compare_exchange_n(&c->sequence, &sequence, marked, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+		if (exchanged)
+			sequence = marked;
+	}
+
+	/* Frees the mutex; a signal from now on finds the mark. */
 	error = pthread_mutex_unlock(m);
 
 	/* Handles an operation failure. */
