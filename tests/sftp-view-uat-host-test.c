@@ -11,6 +11,9 @@
  * 2. Context menu card background uses ~95% opacity (alpha 0xf2).
  * 3. Pointer motion outside view bounds during drag triggers external OLE drag.
  * 4. Download transfer bar displays the local destination path.
+ * 5. The view is not drawn while nothing changes, and never keeps the main
+ *    loop from waiting (at rest, under a resting pointer, while the wheel
+ *    glides, while a transfer goes on, and in a tab that is not shown).
  */
 
 #include "sftp-view.h"
@@ -39,6 +42,45 @@ static int g_enqueue_download_calls;
 static char g_last_download_remote[512];
 static char g_last_download_local[512];
 
+/* Whether sftp_worker_start succeeds, and the callback of the worker it then stands for. */
+static int g_worker_starts;
+static void (*g_worker_notify)(void *data);
+static void *g_worker_notify_data;
+
+/* The transfer the worker reports while there is one. */
+static struct sftp_transfer_snapshot g_worker_transfer;
+static int g_worker_transferring;
+
+/* The wakeup posted to the application and not yet delivered. */
+static struct kl_app_event g_post;
+static int g_post_waits;
+
+/*
+ * The main loop's side of a view tab (run_loop's rounds and frames),
+ * played on the test's clock: whether the tab is the one shown, whether it
+ * is to be drawn, when it was drawn last, and how often each happened.
+ */
+struct loop {
+	struct terminal_connection *connection;
+	struct terminal_view_state state;
+	uint32_t *pixels;
+	int shown;
+	int changed;
+	uint64_t drawn_us;
+	uint64_t notify_us;
+	unsigned rounds;
+	unsigned draws;
+};
+
+/* The frame's time, the longest wait, and what a round costs. */
+#define LOOP_FRAME_US	16000ULL
+#define LOOP_WAIT_US	1000000ULL
+#define LOOP_ROUND_US	100ULL
+
+/* The size the played window is drawn at. */
+#define LOOP_WIDTH	800U
+#define LOOP_HEIGHT	600U
+
 #define CHECK(cond) do { \
 	checks++; \
 	if (!(cond)) { \
@@ -55,7 +97,7 @@ int kl_mutex_init(struct kl_mutex *m) { (void)m; return 0; }
 void kl_mutex_destroy(struct kl_mutex *m) { (void)m; }
 void kl_mutex_lock(struct kl_mutex *m) { (void)m; }
 void kl_mutex_unlock(struct kl_mutex *m) { (void)m; }
-int kl_app_post(struct kl_app *a, unsigned c, void *d) { (void)a; (void)c; (void)d; return 0; }
+int kl_app_post(struct kl_app *a, unsigned c, void *d) { (void)a; g_post.kind = KL_APP_POST; g_post.code = c; g_post.data = d; g_post_waits = 1; return 0; }
 int kl_text_open(struct kl_text *t, const char *p, const char *f) { (void)t; (void)p; (void)f; return 0; }
 void kl_text_close(struct kl_text *t) { (void)t; }
 
@@ -202,6 +244,7 @@ void kl_text_touch_init(struct kl_text_touch *t, const struct kl_text_view *v, v
 void kl_text_touch_tap(struct kl_text_touch *t, double x, double y, int tw) { (void)t; (void)x; (void)y; (void)tw; }
 void kl_text_touch_long_press(struct kl_text_touch *t, double x, double y) { (void)t; (void)x; (void)y; }
 int keiui_text_touch_hold(struct kl_text_touch *t, double x, double y) { (void)t; (void)x; (void)y; return 0; }
+void keiui_text_touch_long_press(struct kl_text_touch *t, double x, double y, double wx, double wy) { (void)t; (void)x; (void)y; (void)wx; (void)wy; }
 int keiui_text_touch_drag_begin(struct kl_text_touch *t, double x, double y) { (void)t; (void)x; (void)y; return 0; }
 void kl_text_touch_drag(struct kl_text_touch *t, double x, double y) { (void)t; (void)x; (void)y; }
 void kl_text_touch_drag_end(struct kl_text_touch *t) { (void)t; }
@@ -238,7 +281,18 @@ int mikuterm_file_replace(const char *p, const void *d, size_t s) { (void)p; (vo
 int mikuterm_conf_set(const char *t, size_t ts, const char *k, const char *v, char **o, size_t *os) { (void)t; (void)ts; (void)k; (void)v; (void)o; (void)os; return -1; }
 void mikuterm_session_detach_sftp(struct mikuterm_session *s, const struct terminal_connection *vc) { (void)s; (void)vc; }
 void terminal_clipboard_set(struct terminal_window *w, const char *s, size_t l) { (void)w; (void)s; (void)l; }
-int sftp_worker_start(struct sftp_link *l, int p, void (*cb)(void *), void *d, struct sftp_worker **out) { (void)l; (void)p; (void)cb; (void)d; *out = NULL; return -1; }
+int sftp_worker_start(struct sftp_link *l, int p, void (*cb)(void *), void *d, struct sftp_worker **out)
+{
+	(void)l;
+	(void)p;
+	g_worker_notify = cb;
+	g_worker_notify_data = d;
+	*out = NULL;
+	if (!g_worker_starts)
+		return -1;
+	*out = (struct sftp_worker *)&g_dummy_worker;
+	return 0;
+}
 void sftp_worker_stop(struct sftp_worker *w) { (void)w; }
 void sftp_worker_status(struct sftp_worker *w, enum sftp_worker_state *st, char *h, size_t hc, char *e, size_t ec) { (void)w; if (st) *st = SFTP_WORKER_READY; (void)h; (void)hc; (void)e; (void)ec; }
 int sftp_worker_list_dir(struct sftp_worker *w, const char *p, int f, struct sftp_dir_listing **o) { (void)w; (void)f; (void)o; if (p != NULL) (void)snprintf(g_navigated_path, sizeof(g_navigated_path), "%s", p); return -1; }
@@ -255,7 +309,19 @@ int sftp_worker_enqueue_download(struct sftp_worker *w, const char *r, const cha
 		(void)snprintf(g_last_download_local, sizeof(g_last_download_local), "%s", l);
 	return 0;
 }
-int sftp_worker_transfers(struct sftp_worker *w, struct sftp_transfer_snapshot **o, size_t *c, size_t *a) { (void)w; *o = NULL; *c = 0U; *a = 0U; return 0; }
+int sftp_worker_transfers(struct sftp_worker *w, struct sftp_transfer_snapshot **o, size_t *c, size_t *a)
+{
+	(void)w;
+	*o = NULL;
+	*c = 0U;
+	*a = 0U;
+	if (!g_worker_transferring)
+		return 0;
+	*o = &g_worker_transfer;
+	*c = 1U;
+	*a = 1U;
+	return 0;
+}
 void sftp_worker_transfers_free(struct sftp_transfer_snapshot *t) { (void)t; }
 void sftp_worker_retry(struct sftp_worker *w) { (void)w; }
 void sftp_worker_resolve_conflict(struct sftp_worker *w, uint64_t id, enum sftp_conflict_action a) { (void)w; (void)id; (void)a; }
@@ -300,6 +366,238 @@ has_captured_substring(const char *needle)
 
 	/* Not found. */
 	return 0;
+}
+
+/* Plays the main loop for a time; the worker has news every notify_every microseconds (0: none). */
+static void
+loop_run(
+	struct loop *loop,
+	uint64_t duration_us,
+	uint64_t notify_every)
+{
+	const struct terminal_connection_ops *ops;
+	unsigned char buffer[16];
+	uint64_t end;
+	uint64_t next;
+	uint64_t due;
+	unsigned pending;
+	unsigned ready;
+
+	/* Counts from here. */
+	ops = loop->connection->ops;
+	loop->rounds = 0U;
+	loop->draws = 0U;
+	loop->notify_us = g_now_us + notify_every;
+
+	/* A round at a time: the wait, what was told, and the frame. */
+	end = g_now_us + duration_us;
+	while (g_now_us < end) {
+		loop->rounds++;
+
+		/* The wait ends with the next frame's turn, or at once for a connection that has something. */
+		next = g_now_us + LOOP_WAIT_US;
+		due = loop->drawn_us + LOOP_FRAME_US;
+		if (loop->shown && loop->changed && due < next)
+			next = due;
+		pending = ops->pending(loop->connection);
+		if (pending != 0U)
+			next = g_now_us;
+		if (notify_every != 0U && loop->notify_us < next)
+			next = loop->notify_us;
+		if (next > g_now_us)
+			g_now_us = next;
+		g_now_us += LOOP_ROUND_US;
+
+		/* The worker's news wake the loop. */
+		if (notify_every != 0U && g_now_us >= loop->notify_us) {
+			loop->notify_us += notify_every;
+			g_worker_transfer.bytes_done += 4096ULL;
+			g_worker_notify(g_worker_notify_data);
+		}
+
+		/* What the tab told, and its news taken. */
+		ready = pending;
+		if (g_post_waits) {
+			g_post_waits = 0;
+			ready |= ops->event(loop->connection, &g_post);
+		}
+		if ((ready & TERMINAL_READY_OUTPUT) != 0U) {
+			loop->changed = 1;
+			(void)ops->read(loop->connection, buffer, sizeof(buffer));
+		}
+
+		/* The frame, of the tab shown, when the window takes one. */
+		if (!loop->shown || !loop->changed || g_now_us < loop->drawn_us + LOOP_FRAME_US)
+			continue;
+		loop->drawn_us = g_now_us;
+		loop->changed = 0;
+		loop->draws++;
+		CHECK(ops->view->draw(loop->connection, &loop->state, loop->pixels, LOOP_WIDTH, LOOP_HEIGHT) == 0);
+	}
+}
+
+/* Gives the view one of the window's inputs at a place, as the main loop does. */
+static void
+loop_input(
+	struct loop *loop,
+	unsigned kind,
+	uint32_t code,
+	int pressed,
+	int x,
+	int y)
+{
+	struct terminal_picture_event event;
+	unsigned pending;
+
+	/* The input. */
+	memset(&event, 0, sizeof(event));
+	event.kind = kind;
+	event.code = code;
+	event.pressed = pressed;
+	event.x = x;
+	event.y = y;
+	if (kind == TERMINAL_PICTURE_AXIS)
+		event.dy = 60.0;
+	loop->connection->ops->view->input(loop->connection, &event);
+
+	/* A view that changed is drawn. */
+	pending = loop->connection->ops->pending(loop->connection);
+	if ((pending & TERMINAL_READY_OUTPUT) != 0U)
+		loop->changed = 1;
+}
+
+/* Counts the frames and the rounds of a view tab in each state. */
+static void
+test_redraws(void)
+{
+	struct terminal_connection *connection;
+	struct sftp_view *view;
+	struct loop loop;
+	unsigned draws;
+	size_t i;
+	int x;
+	int y;
+	int error;
+
+	/* A view tab with a worker, shown, with a directory's rows. */
+	g_worker_starts = 1;
+	connection = NULL;
+	error = sftp_view_create((struct kl_app *)&g_dummy_worker, NULL, (struct sftp_link *)&g_dummy_worker, "host", 1, 1, NULL, NULL, &connection);
+	CHECK(error == 0 && connection != NULL);
+	if (error != 0 || connection == NULL)
+		return;
+	view = (struct sftp_view *)connection;
+	view->rows = calloc(60U, sizeof(view->rows[0]));
+	CHECK(view->rows != NULL);
+	if (view->rows == NULL)
+		return;
+	view->row_count = 60U;
+	for (i = 0U; i < view->row_count; i++)
+		(void)snprintf(view->rows[i].entry.name, sizeof(view->rows[i].entry.name), "file_%02zu.txt", i);
+	memset(&loop, 0, sizeof(loop));
+	loop.connection = connection;
+	loop.state.scale = KL_SCALE_BASE;
+	loop.pixels = calloc((size_t)LOOP_WIDTH * LOOP_HEIGHT, sizeof(uint32_t));
+	CHECK(loop.pixels != NULL);
+	if (loop.pixels == NULL)
+		return;
+	loop.shown = 1;
+	connection->ops->view->shown(connection, NULL, 1);
+	loop_run(&loop, 2000000ULL, 0ULL);
+	CHECK(loop.draws >= 1U);
+
+	/* At rest. */
+	loop_run(&loop, 10000000ULL, 0ULL);
+	printf("at rest, 10 s: draws %u rounds %u\n", loop.draws, loop.rounds);
+	CHECK(loop.draws == 0U);
+	CHECK(loop.rounds <= 12U);
+
+	/* The pointer comes onto a row, which is lit once, and rests there. */
+	x = view->rect_list.x + 40;
+	y = view->rect_list.y + 3 * SFTP_ROW_HEIGHT + 10;
+	loop_input(&loop, TERMINAL_PICTURE_MOTION, 0U, 0, x, y);
+	loop_run(&loop, 10000000ULL, 0ULL);
+	printf("pointer on a row, 10 s: draws %u rounds %u\n", loop.draws, loop.rounds);
+	CHECK(loop.draws >= 1U && loop.draws <= 2U);
+	CHECK(loop.rounds <= 16U);
+
+	/* The next row is lit. */
+	loop_input(&loop, TERMINAL_PICTURE_MOTION, 0U, 0, x, y + SFTP_ROW_HEIGHT);
+	loop_run(&loop, 100000ULL, 0ULL);
+	CHECK(loop.draws >= 1U && loop.draws <= 2U);
+
+	/* A held divider follows each move, and stops with it. */
+	loop_input(&loop, TERMINAL_PICTURE_BUTTON, 0x110U, 1, view->rect_splitter.x + 1, y);
+	draws = 0U;
+	for (i = 1U; i <= 20U; i++) {
+		loop_input(&loop, TERMINAL_PICTURE_MOTION, 0U, 0, view->split_drag_start_x + (int)i, y);
+		loop_run(&loop, 20000ULL, 0ULL);
+		draws += loop.draws;
+	}
+	CHECK(draws >= 20U);
+	loop_input(&loop, TERMINAL_PICTURE_BUTTON, 0x110U, 0, view->split_drag_start_x + 20, y);
+	loop_run(&loop, 1000000ULL, 0ULL);
+	loop_run(&loop, 10000000ULL, 0ULL);
+	CHECK(loop.draws == 0U);
+
+	/* The context menu lights the item under the pointer. */
+	loop_input(&loop, TERMINAL_PICTURE_BUTTON, 0x111U, 1, x + 100, y);
+	loop_run(&loop, 100000ULL, 0ULL);
+	CHECK(view->ctx_open);
+	loop_input(&loop, TERMINAL_PICTURE_MOTION, 0U, 0, view->rect_ctx.x + 20, view->rect_ctx.y + 4 + 26 + 10);
+	loop_run(&loop, 100000ULL, 0ULL);
+	CHECK(view->ctx_hover == 1);
+	CHECK(loop.draws >= 1U);
+	view->ctx_open = 0;
+
+	/* The wheel's glide and its bar draw each frame, the loop waiting between them, and end. */
+	loop_input(&loop, TERMINAL_PICTURE_MOTION, 0U, 0, view->rect_list.x + 40, y);
+	loop_input(&loop, TERMINAL_PICTURE_AXIS, 0U, 0, view->rect_list.x + 40, y);
+	loop_run(&loop, 10000000ULL, 0ULL);
+	printf("the wheel, 10 s: draws %u rounds %u\n", loop.draws, loop.rounds);
+	CHECK(view->file_list.scroll.y > 0.0);
+	CHECK(loop.draws >= 10U);
+	CHECK(loop.rounds <= 2U * loop.draws + 16U);
+	loop_run(&loop, 10000000ULL, 0ULL);
+	CHECK(loop.draws == 0U);
+
+	/* A transfer is drawn once for each news of the worker's. */
+	memset(&g_worker_transfer, 0, sizeof(g_worker_transfer));
+	g_worker_transfer.id = 1U;
+	g_worker_transfer.direction = SFTP_TRANSFER_DOWNLOAD;
+	g_worker_transfer.state = SFTP_TRANSFER_ACTIVE;
+	g_worker_transfer.bytes_total = 1048576ULL;
+	g_worker_transferring = 1;
+	loop_run(&loop, 10000000ULL, 100000ULL);
+	printf("a transfer, 10 s: draws %u rounds %u\n", loop.draws, loop.rounds);
+	CHECK(loop.draws >= 90U && loop.draws <= 110U);
+	CHECK(loop.rounds <= 400U);
+
+	/* A tab that is not shown (it loses the keyboard, then the window) draws nothing and lets the loop wait. */
+	loop_input(&loop, TERMINAL_PICTURE_FOCUS, 0U, 0, 0, 0);
+	connection->ops->view->shown(connection, NULL, 0);
+	loop.shown = 0;
+	loop_run(&loop, 10000000ULL, 100000ULL);
+	printf("a transfer in a tab not shown, 10 s: draws %u rounds %u\n", loop.draws, loop.rounds);
+	CHECK(loop.rounds <= 400U);
+	g_worker_transferring = 0;
+	loop_run(&loop, 1000000ULL, 0ULL);
+	loop_input(&loop, TERMINAL_PICTURE_FOCUS, 0U, 0, 0, 0);
+	loop_run(&loop, 10000000ULL, 0ULL);
+	printf("a tab not shown, 10 s: draws %u rounds %u\n", loop.draws, loop.rounds);
+	CHECK(loop.draws == 0U);
+	CHECK(loop.rounds <= 14U);
+
+	/* Shown again, it is drawn. */
+	loop.shown = 1;
+	connection->ops->view->shown(connection, NULL, 1);
+	loop_run(&loop, 1000000ULL, 0ULL);
+	CHECK(loop.draws >= 1U);
+
+	/* The tab closes. */
+	connection->ops->close(connection);
+	free(loop.pixels);
+	g_worker_starts = 0;
 }
 
 int
@@ -595,6 +893,9 @@ main(void)
 	kl_ui_destroy(view.ui);
 	free(rows);
 	free(pixels);
+
+	/* The frames and the main loop's rounds. */
+	test_redraws();
 
 	/* Reports test summary. */
 	printf("checks %d, failures %d\n", checks, failures);
