@@ -290,7 +290,8 @@ static VkPipeline gpu_way_pipeline(const struct paint_gpu *gpu, int way);
 static int gpu_image_splits(const struct paint_gpu *gpu, size_t index, VkExtent2D extent, unsigned switches, struct gpu_image_pieces *pieces);
 static void gpu_split_draw(struct paint_gpu *gpu, VkCommandBuffer commands, size_t index, const struct gpu_image_pieces *pieces, VkExtent2D extent);
 static void gpu_box_draw(struct paint_gpu *gpu, VkCommandBuffer commands, size_t index, const int32_t *box, int switched);
-static void gpu_level_chain(struct paint_gpu *gpu, struct gpu_level *level);
+static size_t gpu_level_chain(struct paint_gpu *gpu, struct gpu_level *level);
+static void gpu_levels_discard(struct gpu_stager *stager);
 static int gpu_region(const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, VkExtent2D extent, int *first_x, int *first_y, int *width, int *height);
 static int gpu_stage_backdrop(struct gpu_stager *stager, const struct paint_item *item, layout_unit item_scroll, const struct paint_clip *clip, int *outcome);
 static int gpu_span_away(const struct paint_list *list, const struct paint_span *span, const struct paint_scroll *scroll, float first, float last);
@@ -2532,8 +2533,10 @@ gpu_layer_smaller(
 	int *cut,
 	uint32_t *scale)
 {
-	/* A frame that has all the pictures it may take has no room for a smaller one either. */
-	if (gpu->layers != NULL && gpu->layers->taken >= PAINT_GPU_LAYERS_FRAME)
+	/* A frame that has all the pictures it may take, or all its filters may take, has no room for a smaller one either. */
+	if (gpu->layers != NULL &&
+	    (gpu->layers->taken >= PAINT_GPU_LAYERS_FRAME || gpu->layers->blocks >= LAYER_BLOCKS_MAX ||
+	     gpu->layers->temps >= LAYER_TEMPS_FRAME || gpu->layers->quads >= LAYER_STAGE_QUADS_MAX))
 		return 0;
 
 	/* The part that is seen looks the same. */
@@ -2673,8 +2676,9 @@ gpu_level_compose(
  * Gives the groups composed in a picture that blend by a mode that reads the picture's drawing so far the pictures they
  * read and leave: the drawing starts in a picture of the passes' and goes on in another after each such group, the last
  * being the picture's own (its source).  A group no picture is left for is composed as a normal one, and counted.
+ * Returns how many were so composed.
  */
-static void
+static size_t
 gpu_level_chain(
 	struct paint_gpu *gpu,
 	struct gpu_level *level)
@@ -2684,8 +2688,10 @@ gpu_level_chain(
 	struct paint_gpu_job *previous;
 	size_t picture;
 	size_t index;
+	size_t given_up;
 
 	previous = NULL;
+	given_up = 0;
 	for (index = 0; index < level->job.commands.count; index++) {
 		command = wb_vector_at(&level->job.commands, index);
 		if (command->kind != GPU_COMMAND_BLEND)
@@ -2695,6 +2701,7 @@ gpu_level_chain(
 			wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
 			blended->blend = 0;
 			command->kind = GPU_COMMAND_LAYER;
+			given_up++;
 			continue;
 		}
 
@@ -2716,6 +2723,24 @@ gpu_level_chain(
 	/* The last goes on in the picture's own. */
 	if (previous != NULL)
 		previous->next = level->job.source;
+
+	/* Succeeded: the pictures are given. */
+	return given_up;
+}
+
+/*
+ * Marks the pictures still open as not to be kept: something inside the innermost was drawn without its filter or its
+ * blend, and each of them holds it.  A later frame may have the room to draw it right.
+ */
+static void
+gpu_levels_discard(
+	struct gpu_stager *stager)
+{
+	size_t depth;
+
+	/* Each open level's picture. */
+	for (depth = 0; depth < stager->depth; depth++)
+		layer_discard(stager->gpu, stager->nested[depth].job.layer);
 }
 
 /* Ends the group drawn as a picture that was opened last: its drawing is complete, and its parent composes it. */
@@ -2726,6 +2751,7 @@ gpu_level_close(
 	struct gpu_level *level;
 	struct gpu_level *parent;
 	struct paint_gpu *gpu;
+	size_t given_up;
 	int error;
 
 	/* The instances left in the picture's last range. */
@@ -2735,8 +2761,10 @@ gpu_level_close(
 	if (error != 0)
 		return error;
 
-	/* The groups inside that blend with its drawing so far take the pictures the drawing goes on in. */
-	gpu_level_chain(gpu, level);
+	/* The groups inside that blend with its drawing so far take the pictures the drawing goes on in; a picture that holds one composed without its blend is not kept. */
+	given_up = gpu_level_chain(gpu, level);
+	if (given_up != 0)
+		gpu_levels_discard(stager);
 
 	/* The picture is closed; its job goes to the frame's. */
 	stager->depth--;
@@ -3854,6 +3882,12 @@ gpu_stage(
 				status = gpu_stage_group(gpu, level, list, text, scroll, index, whole, extent, paint_clips_top(&level->clips), video, &skipped);
 			if (status != 0)
 				goto failed;
+
+			/* In a picture, a group drawn without its filter (no memory to draw it apart) or its blend leaves the pictures around it not to be kept. */
+			if (stager.depth > 0 && (skipped || used->blend != 0)) {
+				wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
+				gpu_levels_discard(&stager);
+			}
 			if (!skipped)
 				index = whole;
 			continue;

@@ -621,6 +621,24 @@ layer_frame_discard(
 }
 
 /*
+ * Marks one picture the frame being staged reserved as drawn incomplete (an
+ * item inside it was drawn without what it asks for): it is not kept as the
+ * picture of its key, whether or not the frame is submitted.
+ */
+void
+layer_discard(
+	struct paint_gpu *gpu,
+	size_t index)
+{
+	struct paint_gpu_layer *layer;
+
+	/* The picture named, when the frame reserved it. */
+	layer = wb_vector_at(&gpu->layers->table, index);
+	if (layer->state == LAYER_RESERVED)
+		layer->discard = 1;
+}
+
+/*
  * Tells the pool how the frame that was staged ended (paint_gpu_frame_done):
  * submitted, its reserved pictures are drawn (they hold the pictures of their
  * keys, unless the frame drew them incomplete); not submitted (the frame failed

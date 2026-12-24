@@ -780,7 +780,8 @@ A group that no picture can be had for (pictures more than 8 deep, too many of
 them or of their passes in a frame, too large, or no memory for them) is drawn
 by the CPU alone in the same way, inside the pictures around it. When the CPU's
 picture has no memory either, or the group blends, its items are drawn without
-the filter or the blend.
+the filter or the blend, and the pictures around them are not kept: the next
+frame draws them again.
 
 ### Checking the shaders and the drawing
 
