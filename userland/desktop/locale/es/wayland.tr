@@ -38,21 +38,37 @@ msg	Sent	Enviado
 # userland/desktop/locale/wayland.keys:24
 msg	Looking for your security key...	Buscando su llave de seguridad...
 # userland/desktop/locale/wayland.keys:25
+msg	Insert your key	Inserte la llave
+# userland/desktop/locale/wayland.keys:26
+msg	Insert your key again	Vuelva a insertar la llave
+# userland/desktop/locale/wayland.keys:28
+msg	The key was removed. Insert it again to continue.	Se ha retirado la llave. Vuelva a insertarla para continuar.
+# userland/desktop/locale/wayland.keys:30
+msg	Touch your key	Toque la llave
+# userland/desktop/locale/wayland.keys:31
+msg	Touch the key you want to use	Toque la llave que quiera usar
+# userland/desktop/locale/wayland.keys:32
+msg	Put a finger on its metal part or button.	Ponga un dedo en la parte metálica o en el botón.
+# userland/desktop/locale/wayland.keys:33
+msg	You may need to touch it twice.	Puede que tenga que tocarla dos veces.
+# userland/desktop/locale/wayland.keys:34
+msg	Enter your key's PIN	Introduzca el PIN de la llave
+# userland/desktop/locale/wayland.keys:36
+msg	Remove the key and insert it again	Retire la llave y vuelva a insertarla
+# userland/desktop/locale/wayland.keys:37
+msg	Too many wrong PINs.	Demasiados PIN incorrectos.
+# userland/desktop/locale/wayland.keys:38
+msg	Insert another key	Inserte otra llave
+# userland/desktop/locale/wayland.keys:39
+msg	This key is not registered with this site.	Esta llave no está registrada en este sitio.
+# userland/desktop/locale/wayland.keys:25
 msg	Insert your security key into a USB port.	Inserte su llave de seguridad en un puerto USB.
 # userland/desktop/locale/wayland.keys:26
 msg	A security key is connected, but you do not have permission to use it on this computer. Ask the administrator.	Hay una llave de seguridad conectada, pero no tiene permiso para usarla en este equipo. Consulte al administrador.
 # userland/desktop/locale/wayland.keys:27, userland/desktop/wayland/greeter.c:1452
 msg	Touch your security key.	Toque su llave de seguridad.
-# userland/desktop/locale/wayland.keys:28
-msg	Touch the security key you want to use. You may need to touch it twice.	Toque la llave de seguridad que quiera usar. Puede que tenga que tocarla dos veces.
-# userland/desktop/locale/wayland.keys:29
-msg	Enter the PIN of your security key.	Introduzca el PIN de su llave de seguridad.
 # userland/desktop/locale/wayland.keys:30
 msg	Checking the PIN...	Comprobando el PIN...
-# userland/desktop/locale/wayland.keys:31
-msg	Too many wrong PINs. Remove the key and insert it again.	Demasiados PIN incorrectos. Retire la llave y vuelva a insertarla.
-# userland/desktop/locale/wayland.keys:32
-msg	This key is not registered with this site. Insert another key.	Esta llave no está registrada en este sitio. Inserte otra llave.
 # userland/desktop/locale/wayland.keys:33
 msg	Choose an account. The names come from the key.	Elija una cuenta. Los nombres proceden de la llave.
 # userland/desktop/locale/wayland.keys:34
@@ -209,6 +225,10 @@ msg	The key did not answer. Enter the PIN again.	La llave no respondió. Introdu
 msg	Wrong PIN.	PIN incorrecto.
 # userland/desktop/wayland/key-ask-draw.c:323
 plural	{1} try left before the key is locked.	{1} tries left before the key is locked.	Queda {1} intento antes de que se bloquee la llave.	Quedan {1} intentos antes de que se bloquee la llave.
+# userland/desktop/wayland/key-ask-draw.c
+plural	{1} try left.	{1} tries left.	Queda {1} intento.	Quedan {1} intentos.
+# userland/desktop/wayland/key-ask-draw.c
+msg	Less than {1} seconds left.	Quedan menos de {1} segundos.
 # userland/desktop/wayland/key-ask-draw.c:401, userland/desktop/wayland/key-ask.c:1025, userland/desktop/wayland/key-ask.c:1262
 msg	Keiland security	Seguridad de Keiland
 # userland/desktop/wayland/key-ask-draw.c:412

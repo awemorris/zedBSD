@@ -38,23 +38,39 @@ msg	Sent	送信
 # userland/desktop/locale/wayland.keys:24
 msg	Looking for your security key...	セキュリティキーを探しています...
 # userland/desktop/locale/wayland.keys:25
+msg	Insert your key	キーを差してください
+# userland/desktop/locale/wayland.keys:26
+msg	Insert your key again	キーを差し直してください
+# userland/desktop/locale/wayland.keys:28
+msg	The key was removed. Insert it again to continue.	キーが抜けました。差し直すと続けられます。
+# userland/desktop/locale/wayland.keys:30
+msg	Touch your key	キーに触れてください
+# userland/desktop/locale/wayland.keys:31
+msg	Touch the key you want to use	使うキーに触れてください
+# userland/desktop/locale/wayland.keys:32
+msg	Put a finger on its metal part or button.	金属の部分かボタンに、指で触れます。
+# userland/desktop/locale/wayland.keys:33
+msg	You may need to touch it twice.	2 回触れることがあります。
+# userland/desktop/locale/wayland.keys:34
+msg	Enter your key's PIN	PIN を入力してください
+# userland/desktop/locale/wayland.keys:36
+msg	Remove the key and insert it again	キーを抜いて、差し直してください
+# userland/desktop/locale/wayland.keys:37
+msg	Too many wrong PINs.	PIN の間違いが続きました。
+# userland/desktop/locale/wayland.keys:38
+msg	Insert another key	別のキーを差してください
+# userland/desktop/locale/wayland.keys:39
+msg	This key is not registered with this site.	このキーはこのサイトに登録されていません。
+# userland/desktop/locale/wayland.keys:25
 msg	Insert your security key into a USB port.	セキュリティキーを USB ポートに差してください。
 # userland/desktop/locale/wayland.keys:26
 msg	A security key is connected, but you do not have permission to use it on this computer. Ask the administrator.	セキュリティキーはつながっていますが、このコンピュータで使う権限がありません。管理者に相談してください。
 # userland/desktop/locale/wayland.keys:27, userland/desktop/wayland/greeter.c:1452
 msg	Touch your security key.	セキュリティキーに触れてください。
-# userland/desktop/locale/wayland.keys:28
-msg	Touch the security key you want to use. You may need to touch it twice.	使うセキュリティキーに触れてください。2 回触れることがあります。
-# userland/desktop/locale/wayland.keys:29
-msg	Enter the PIN of your security key.	セキュリティキーの PIN を入力してください。
 # userland/desktop/wayland/key-ask-draw.c
 msg	The key did not answer. Enter the PIN again.	キーが応えませんでした。再入力してください。
 # userland/desktop/locale/wayland.keys:30
 msg	Checking the PIN...	PIN を確かめています...
-# userland/desktop/locale/wayland.keys:31
-msg	Too many wrong PINs. Remove the key and insert it again.	PIN の間違いが続きました。キーを抜いて、もう一度差してください。
-# userland/desktop/locale/wayland.keys:32
-msg	This key is not registered with this site. Insert another key.	このキーはこのサイトに登録されていません。別のキーを差してください。
 # userland/desktop/locale/wayland.keys:33
 msg	Choose an account. The names come from the key.	アカウントを選んでください。名前はキーに保存されている物です。
 # userland/desktop/locale/wayland.keys:34
@@ -209,6 +225,10 @@ msg	A PIN has at least 4 characters.	PIN は 4 文字以上です。
 msg	Wrong PIN.	PIN が違います。
 # userland/desktop/wayland/key-ask-draw.c:286
 plural	{1} try left before the key is locked.	{1} tries left before the key is locked.	あと {1} 回間違えるとキーがロックされます。
+# userland/desktop/wayland/key-ask-draw.c
+plural	{1} try left.	{1} tries left.	残り {1} 回
+# userland/desktop/wayland/key-ask-draw.c
+msg	Less than {1} seconds left.	残り {1} 秒を切りました。
 # userland/desktop/wayland/key-ask-draw.c:356, userland/desktop/wayland/key-ask.c:1110
 msg	Keiland security	Keiland セキュリティ
 # userland/desktop/wayland/key-ask-draw.c:367

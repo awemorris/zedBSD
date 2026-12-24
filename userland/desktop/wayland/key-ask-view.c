@@ -22,6 +22,11 @@
  * is read against the last drawn frame, which is what the person saw.  A
  * PIN is sent once per confirming, never again by itself.
  *
+ * When the screen's size or turning changes, what is held is let go and the
+ * card is laid out again; no press is taken until the new places have been
+ * on screen for KEY_VIEW_ARM_MS, for a finger may be over something else
+ * than it meant.  The keyboard goes on, as its keys are not places.
+ *
  * A dialog that goes for a reason other than the person's while a PIN is
  * being typed keeps the rest of the typing and the presses from the window
  * below until the typing pauses (kwl_key_view_drain).
@@ -46,6 +51,10 @@
 
 /* How long a state is on screen before what accepts may act (ms). */
 #define KEY_VIEW_ARM_MS		500U
+
+/* The least a request's time for the card to say that it is nearly over, and how long before its end (ms). */
+#define KEY_VIEW_LATE_WHOLE_MS	60000U
+#define KEY_VIEW_LATE_LEFT_MS	(KWL_KEY_VIEW_LATE_SECONDS * 1000U)
 
 /* How long the typing has to pause before a PIN's field takes it, and how long a repeating key holds it back (ms). */
 #define KEY_VIEW_PAUSE_MS	500U
@@ -141,6 +150,10 @@ kwl_key_view_open(
 	key_view.hover = KEY_VIEW_NONE;
 	kwl_keypad_reset(&key_view.keypad, 0U);
 	key_view_names(server, request);
+
+	/* A request of a minute or more says once that half a minute is left. */
+	if (request->timeout_ms >= KEY_VIEW_LATE_WHOLE_MS)
+		key_view.late_ms = request->due_ms - KEY_VIEW_LATE_LEFT_MS;
 
 	/* No client has the keyboard or the pointer while it shows (seat.c), and the cursor is the compositor's arrow. */
 	kwl_seat_focus(server);
@@ -250,6 +263,22 @@ kwl_key_view_state(
 	key_view.wrong = wrong;
 	key_view.account_count = accounts;
 	server->dirty = 1;
+
+	/* A key that was there is asked for again when it goes; one that is not registered asks for another. */
+	switch (state) {
+	case KWL_KEY_STATE_TOUCH:
+	case KWL_KEY_STATE_PIN:
+	case KWL_KEY_STATE_CHECKING:
+	case KWL_KEY_STATE_REPLUG:
+		key_view.had_key = 1U;
+		break;
+	case KWL_KEY_STATE_WRONG_KEY:
+		key_view.had_key = 0U;
+		break;
+	default:
+		break;
+	}
+
 	if (state == key_view.state && notice == key_view.notice && state != KWL_KEY_STATE_PIN)
 		return;
 
@@ -350,25 +379,63 @@ kwl_key_view_first_ms(
 	return key_view.first_ms;
 }
 
-/* Gives when the dialog is to be drawn again because it becomes armed, or UINT64_MAX when it is not. */
+/*
+ * Gives when the dialog is to be drawn again, because it becomes armed or
+ * because its time is nearly over, or UINT64_MAX when it is not.
+ */
 uint64_t
 kwl_key_view_due_ms(
 	void)
 {
 	uint64_t until;
+	uint64_t late;
 
-	/* Nothing waits before the state was drawn, or once it was drawn armed. */
-	if (!key_view.open || key_view.state_ms == 0U || key_view.armed_drawn)
+	/* Nothing without a dialog. */
+	if (!key_view.open)
 		return UINT64_MAX;
 
-	/* While the PIN's field waits, the time it stops waiting. */
-	if (key_view.typing_ms != 0U) {
-		until = key_view.typing_ms + KEY_VIEW_PAUSE_MS;
-		return until;
-	}
+	/* The line saying that the time is nearly over, once. */
+	late = UINT64_MAX;
+	if (key_view.late_ms != 0U && !key_view.late_drawn)
+		late = key_view.late_ms;
 
-	/* Succeeded: the time it arms. */
-	return key_view.state_ms + KEY_VIEW_ARM_MS;
+	/* Nothing else waits before the state was drawn, or once it was drawn armed. */
+	if (key_view.state_ms == 0U || key_view.armed_drawn)
+		return late;
+
+	/* While the PIN's field waits, the time it stops waiting; else the time it arms. */
+	until = key_view.state_ms + KEY_VIEW_ARM_MS;
+	if (key_view.typing_ms != 0U)
+		until = key_view.typing_ms + KEY_VIEW_PAUSE_MS;
+
+	/* Succeeded: the sooner of the two. */
+	if (late < until)
+		return late;
+	return until;
+}
+
+/*
+ * Lets go of what is held and lays the card out again, for the screen's size
+ * or turning changes: the next frame draws the new places, and no press is
+ * taken until they have been seen for a moment.  The rest of the dialog, the
+ * PIN typed among it, stays.
+ */
+void
+kwl_key_view_refit(
+	void)
+{
+	/* Only a dialog that shows. */
+	if (!key_view.open)
+		return;
+
+	/* What a finger or the pointer is on may be somewhere else now. */
+	key_view.pressed = KEY_VIEW_NONE;
+	key_view.hover = KEY_VIEW_NONE;
+	key_view.laid_out = 0U;
+
+	/* The time the new places count from is the next frame's. */
+	key_view.refit = 1U;
+	key_view.settled_ms = 0U;
 }
 
 /* Gives the dialog's state to the drawing. */
@@ -458,6 +525,9 @@ kwl_key_view_place(
 	key_view.layout = *layout;
 	key_view.laid_out = 1U;
 
+	/* The side is kept for the next change of the screen. */
+	key_view.side = layout->space.side;
+
 	/* The keypad, when the card has one. */
 	key_view.pad_count = 0U;
 	if (layout->keypad[3] > 0) {
@@ -472,6 +542,16 @@ kwl_key_view_drawn(
 	uint64_t now)
 {
 	int armed;
+
+	/* The new places after a change of the screen count from here. */
+	if (key_view.refit) {
+		key_view.refit = 0U;
+		key_view.settled_ms = now;
+	}
+
+	/* The line saying that the time is nearly over is on screen. */
+	if (key_view.late_ms != 0U && now >= key_view.late_ms)
+		key_view.late_drawn = 1U;
 
 	/* Remembers when the dialog first showed. */
 	if (key_view.first_ms == 0U)
@@ -926,6 +1006,13 @@ key_view_press(
 	int guarded;
 	int armed;
 
+	/* No press is taken before the places of a changed screen have been seen: it may be meant for what was there. */
+	now = kwl_milliseconds();
+	if (key_view.refit)
+		return;
+	if (key_view.settled_ms != 0U && now < key_view.settled_ms + KEY_VIEW_ARM_MS)
+		return;
+
 	/* The keypad's key, lit while held; one tapped while the field waits is not the PIN's. */
 	if (item >= KEY_VIEW_KEYPAD) {
 		key_view.pin_input_ms = kwl_milliseconds();
@@ -952,7 +1039,6 @@ key_view_press(
 		return;
 
 	/* An unarmed item takes no press. */
-	now = kwl_milliseconds();
 	armed = kwl_key_view_armed(now);
 	if (item != KEY_VIEW_CANCEL && !armed)
 		return;

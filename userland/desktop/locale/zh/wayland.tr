@@ -38,21 +38,37 @@ msg	Sent	已发送
 # userland/desktop/locale/wayland.keys:24
 msg	Looking for your security key...	正在查找您的安全密钥...
 # userland/desktop/locale/wayland.keys:25
+msg	Insert your key	请插入密钥
+# userland/desktop/locale/wayland.keys:26
+msg	Insert your key again	请重新插入密钥
+# userland/desktop/locale/wayland.keys:28
+msg	The key was removed. Insert it again to continue.	密钥已拔出。重新插入即可继续。
+# userland/desktop/locale/wayland.keys:30
+msg	Touch your key	请轻触密钥
+# userland/desktop/locale/wayland.keys:31
+msg	Touch the key you want to use	请轻触要使用的密钥
+# userland/desktop/locale/wayland.keys:32
+msg	Put a finger on its metal part or button.	请用手指轻触金属部分或按钮。
+# userland/desktop/locale/wayland.keys:33
+msg	You may need to touch it twice.	可能需要轻触两次。
+# userland/desktop/locale/wayland.keys:34
+msg	Enter your key's PIN	请输入密钥的 PIN
+# userland/desktop/locale/wayland.keys:36
+msg	Remove the key and insert it again	请拔出密钥后重新插入
+# userland/desktop/locale/wayland.keys:37
+msg	Too many wrong PINs.	PIN 错误次数过多。
+# userland/desktop/locale/wayland.keys:38
+msg	Insert another key	请插入其他密钥
+# userland/desktop/locale/wayland.keys:39
+msg	This key is not registered with this site.	此密钥未在此网站注册。
+# userland/desktop/locale/wayland.keys:25
 msg	Insert your security key into a USB port.	请将安全密钥插入 USB 端口。
 # userland/desktop/locale/wayland.keys:26
 msg	A security key is connected, but you do not have permission to use it on this computer. Ask the administrator.	已连接安全密钥，但您无权在此计算机上使用它。请联系管理员。
 # userland/desktop/locale/wayland.keys:27, userland/desktop/wayland/greeter.c:1452
 msg	Touch your security key.	请轻触您的安全密钥。
-# userland/desktop/locale/wayland.keys:28
-msg	Touch the security key you want to use. You may need to touch it twice.	请轻触要使用的安全密钥。可能需要轻触两次。
-# userland/desktop/locale/wayland.keys:29
-msg	Enter the PIN of your security key.	请输入您的安全密钥 PIN。
 # userland/desktop/locale/wayland.keys:30
 msg	Checking the PIN...	正在检查 PIN...
-# userland/desktop/locale/wayland.keys:31
-msg	Too many wrong PINs. Remove the key and insert it again.	PIN 错误次数过多。请拔出密钥后重新插入。
-# userland/desktop/locale/wayland.keys:32
-msg	This key is not registered with this site. Insert another key.	此密钥未在此网站注册。请插入其他密钥。
 # userland/desktop/locale/wayland.keys:33
 msg	Choose an account. The names come from the key.	请选择账户。名称来自密钥。
 # userland/desktop/locale/wayland.keys:34
@@ -209,6 +225,10 @@ msg	The key did not answer. Enter the PIN again.	密钥未响应。请重新输�
 msg	Wrong PIN.	PIN 错误。
 # userland/desktop/wayland/key-ask-draw.c:323
 plural	{1} try left before the key is locked.	{1} tries left before the key is locked.	再输错 {1} 次密钥将被锁定。
+# userland/desktop/wayland/key-ask-draw.c
+plural	{1} try left.	{1} tries left.	还可尝试 {1} 次。
+# userland/desktop/wayland/key-ask-draw.c
+msg	Less than {1} seconds left.	剩余时间不足 {1} 秒。
 # userland/desktop/wayland/key-ask-draw.c:401, userland/desktop/wayland/key-ask.c:1025, userland/desktop/wayland/key-ask.c:1262
 msg	Keiland security	Keiland 安全
 # userland/desktop/wayland/key-ask-draw.c:412

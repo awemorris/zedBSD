@@ -33,52 +33,56 @@ struct state_row {
  */
 static const struct state_row state_rows[KWL_KEY_STATE_COUNT] = {
 	/* No state is numbered 0. */
-	{ 0U, { NULL, NULL, 0U, 0U } },
+	{ 0U, { NULL, NULL, NULL, NULL, KWL_KEY_PICTURE_NONE, 0U, 0U } },
 	/* WAIT: looking for keys. */
 	{ STATE_BIT(KWL_KEY_STATE_INSERT) | STATE_BIT(KWL_KEY_STATE_NO_ACCESS) | STATE_BIT(KWL_KEY_STATE_TOUCH) |
 		STATE_BIT(KWL_KEY_STATE_PIN) | STATE_BIT(KWL_KEY_STATE_REPLUG) | STATE_BIT(KWL_KEY_STATE_WRONG_KEY) |
 		STATE_BIT(KWL_KEY_STATE_NOTICE),
-		{ "Looking for your security key...", NULL, 0U, KWL_KEY_BUTTON_CANCEL } },
+		{ "Looking for your security key...", NULL, NULL, NULL, KWL_KEY_PICTURE_PLUGGED, 0U, KWL_KEY_BUTTON_CANCEL } },
 	/* INSERT: no key is there. */
 	{ STATE_BIT(KWL_KEY_STATE_WAIT) | STATE_BIT(KWL_KEY_STATE_NO_ACCESS) | STATE_BIT(KWL_KEY_STATE_NOTICE),
-		{ "Insert your security key into a USB port.", NULL, 0U, KWL_KEY_BUTTON_CANCEL } },
+		{ "Insert your key", "Insert your key again", "Insert your security key into a USB port.",
+		  "The key was removed. Insert it again to continue.", KWL_KEY_PICTURE_INSERT, 0U, KWL_KEY_BUTTON_CANCEL } },
 	/* NO_ACCESS: a key is there that may not be opened. */
 	{ STATE_BIT(KWL_KEY_STATE_WAIT) | STATE_BIT(KWL_KEY_STATE_INSERT),
 		{ "A security key is connected, but you do not have permission to use it on this computer. Ask the administrator.",
-		  NULL, 0U, KWL_KEY_BUTTON_CANCEL } },
+		  NULL, NULL, NULL, KWL_KEY_PICTURE_NONE, 0U, KWL_KEY_BUTTON_CANCEL } },
 	/* TOUCH: a key waits for the person's touch. */
 	{ STATE_BIT(KWL_KEY_STATE_INSERT) | STATE_BIT(KWL_KEY_STATE_PIN) | STATE_BIT(KWL_KEY_STATE_REPLUG) |
 		STATE_BIT(KWL_KEY_STATE_WRONG_KEY) | STATE_BIT(KWL_KEY_STATE_ACCOUNT) | STATE_BIT(KWL_KEY_STATE_EXCLUDED) |
 		STATE_BIT(KWL_KEY_STATE_NOTICE) | STATE_BIT(KWL_KEY_STATE_DONE),
-		{ "Touch your security key.", "Touch the security key you want to use. You may need to touch it twice.",
-		  0U, KWL_KEY_BUTTON_CANCEL } },
+		{ "Touch your key", "Touch the key you want to use", "Put a finger on its metal part or button.",
+		  "You may need to touch it twice.", KWL_KEY_PICTURE_TOUCH, 0U, KWL_KEY_BUTTON_CANCEL } },
 	/* PIN: the person types the key's PIN. */
 	{ STATE_BIT(KWL_KEY_STATE_INSERT) | STATE_BIT(KWL_KEY_STATE_TOUCH) | STATE_BIT(KWL_KEY_STATE_CHECKING) |
 		STATE_BIT(KWL_KEY_STATE_WRONG_KEY) | STATE_BIT(KWL_KEY_STATE_NOTICE),
-		{ "Enter the PIN of your security key.", NULL, KWL_KEY_FIELD_PIN,
+		{ "Enter your key's PIN", NULL, NULL, NULL, KWL_KEY_PICTURE_NONE, KWL_KEY_FIELD_PIN,
 		  KWL_KEY_BUTTON_CANCEL | KWL_KEY_BUTTON_OK } },
 	/* CHECKING: the key is asked with the PIN. */
 	{ STATE_BIT(KWL_KEY_STATE_INSERT) | STATE_BIT(KWL_KEY_STATE_TOUCH) | STATE_BIT(KWL_KEY_STATE_PIN) |
 		STATE_BIT(KWL_KEY_STATE_REPLUG) | STATE_BIT(KWL_KEY_STATE_WRONG_KEY) | STATE_BIT(KWL_KEY_STATE_NOTICE),
-		{ "Checking the PIN...", NULL, 0U, KWL_KEY_BUTTON_CANCEL } },
+		{ "Checking the PIN...", NULL, NULL, NULL, KWL_KEY_PICTURE_PLUGGED, 0U, KWL_KEY_BUTTON_CANCEL } },
 	/* REPLUG: the key asks to be taken out and put back. */
 	{ STATE_BIT(KWL_KEY_STATE_WAIT) | STATE_BIT(KWL_KEY_STATE_INSERT),
-		{ "Too many wrong PINs. Remove the key and insert it again.", NULL, 0U, KWL_KEY_BUTTON_CANCEL } },
+		{ "Remove the key and insert it again", NULL, "Too many wrong PINs.", NULL, KWL_KEY_PICTURE_REPLUG, 0U,
+		  KWL_KEY_BUTTON_CANCEL } },
 	/* WRONG_KEY: the key has no credential for the site; another may. */
 	{ STATE_BIT(KWL_KEY_STATE_WAIT) | STATE_BIT(KWL_KEY_STATE_INSERT) | STATE_BIT(KWL_KEY_STATE_TOUCH) |
 		STATE_BIT(KWL_KEY_STATE_PIN),
-		{ "This key is not registered with this site. Insert another key.", NULL, 0U, KWL_KEY_BUTTON_CANCEL } },
+		{ "Insert another key", NULL, "This key is not registered with this site.", NULL, KWL_KEY_PICTURE_INSERT, 0U,
+		  KWL_KEY_BUTTON_CANCEL } },
 	/* ACCOUNT: the person chooses a row, which answers; the answer is read already, so a key going changes nothing. */
 	{ STATE_BIT(KWL_KEY_STATE_DONE),
-		{ "Choose an account. The names come from the key.", NULL, KWL_KEY_FIELD_ACCOUNTS, KWL_KEY_BUTTON_CANCEL } },
+		{ "Choose an account. The names come from the key.", NULL, NULL, NULL, KWL_KEY_PICTURE_NONE,
+		  KWL_KEY_FIELD_ACCOUNTS, KWL_KEY_BUTTON_CANCEL } },
 	/* EXCLUDED: the touched key is registered with the site already. */
 	{ 0U,
-		{ "This key is already registered with this site.", NULL, 0U,
+		{ "This key is already registered with this site.", NULL, NULL, NULL, KWL_KEY_PICTURE_NONE, 0U,
 		  KWL_KEY_BUTTON_CANCEL | KWL_KEY_BUTTON_OK } },
 	/* NOTICE: the request cannot go on. */
-	{ 0U, { NULL, NULL, 0U, KWL_KEY_BUTTON_CLOSE } },
+	{ 0U, { NULL, NULL, NULL, NULL, KWL_KEY_PICTURE_NONE, 0U, KWL_KEY_BUTTON_CLOSE } },
 	/* DONE: answered; the dialog is gone. */
-	{ 0U, { NULL, NULL, 0U, 0U } },
+	{ 0U, { NULL, NULL, NULL, NULL, KWL_KEY_PICTURE_NONE, 0U, 0U } },
 };
 
 /* A NOTICE's text and its other wording, in the order of enum kwl_key_notice. */

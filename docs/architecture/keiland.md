@@ -488,6 +488,21 @@ user's program. Where the system has no keys to offer,
 `kl_security_key_capabilities` answers 0. The limits of this are in
 [Security](security.md#security-keys-for-applications).
 
+The dialog shows what to do largest, with a picture of the key and the hand
+where there is one. Who asks (the compositor's mark, the site, the origin, the
+application and any warning) comes before it: in a column on the left with the
+buttons under it on a wide screen, above it on a tall one. The shape follows the
+screen's aspect ratio: a square or wider screen has two columns, a taller one
+has one, and a screen keeps the shape it has until the other side is a tenth
+longer. A low screen packs the two columns closer. The card, the site and the
+buttons do not move while the dialog changes between the PIN, the touch, the
+insertion and the check. The mark, the site, the origin, the application and
+the warning are never left out; where the screen is too small, the key's model,
+the heading, the account's name, the top page and the line of explanation are.
+When the screen's size, scale or turning changes, what is held is let go, the
+card is laid out again and no press is taken until the new places have been on
+screen for 500 ms; the keyboard, the typed PIN and the request go on.
+
 ### 2. On Keiland's compositor for Linux and FreeBSD
 
 The Linux and FreeBSD builds ([apps/keiland/linux](../../apps/keiland/linux/),
