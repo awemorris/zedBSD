@@ -2561,7 +2561,7 @@ svg_text_chars(
 	/* Each glyph of them in turn. */
 	memset(&shape, 0, sizeof(shape));
 	error = 0;
-	text_shape_begin(&walk, system, &font, units, count, 0, count, 0U);
+	text_shape_begin(&walk, system, &font, units, count, 0, count, TEXT_SHAPE_NO_EMOJI);
 	while (error == 0) {
 		more = text_shape_next(&walk, &shaped);
 		if (more <= 0)

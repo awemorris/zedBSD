@@ -19,6 +19,9 @@
 #define IO_CONTEXT_ORDERED 0x04U
 #define IO_CONTEXT_DEPTH_MAX 16U
 
+/* The content_owner of a file's content whose file cannot be named. */
+#define IO_CONTENT_UNKNOWN UINT64_MAX
+
 struct inode;
 struct disk;
 struct backing_claim;
@@ -37,6 +40,13 @@ struct io_context {
 	uint64_t media_generation;
 	unsigned flags;
 	unsigned depth;
+	/*
+	 * Nonzero when the bytes written are a file's content: the number the
+	 * file system knows the file by.  Zero for metadata and anything else.
+	 * The buffer cache gives up content that keeps failing to be written and
+	 * names it by this number, while it keeps everything else.
+	 */
+	uint64_t content_owner;
 };
 
 #ifndef KERN_HEADER_DRIVER_ONLY
@@ -63,7 +73,7 @@ io_context_child(
 	const struct io_context *parent,
 	unsigned flags)
 {
-	struct io_context next = { NULL, NULL, NULL, 0, 0, 0, 0 };
+	struct io_context next = { NULL, NULL, NULL, 0, 0, 0, 0, 0 };
 	int error;
 
 	/* Rejects unsupported semantics before publishing a partially changed child. */

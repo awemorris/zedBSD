@@ -527,6 +527,7 @@ kwl_seat_motion_shell(
 {
 	int fullscreen;
 	int taken;
+	int calm;
 
 	/* The event's time, for whatever measures the pointer's speed (corner.c). */
 	server->input_time = time;
@@ -548,7 +549,17 @@ kwl_seat_motion_shell(
 	if (server->locked) {
 		/* Lets the lock screen follow a press being swiped. */
 		kwl_greeter_motion(server);
-		server->dirty = 1;
+
+		/*
+		 * Only what the pointer came onto or left is drawn again.  A far
+		 * viewer's motion is not followed by the cursor's own damage
+		 * (netdisp.c), so it draws the whole output.
+		 */
+		calm = 0;
+		if (!server->input_lent)
+			calm = kwl_hover_damage(server);
+		if (!calm)
+			server->dirty = 1;
 		return 1;
 	}
 

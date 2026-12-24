@@ -207,6 +207,8 @@ struct paint_gpu {
 	VkExtent2D replay_extent;
 	uint64_t replay_generation;
 	int replay_blocked;
+	/* Whether the frame staged last left a canvas out for want of memory: its group pictures are not kept. */
+	int image_missing;
 	struct wb_vector replay_images;
 	struct wb_vector replay_dirty;
 	int replayed;
