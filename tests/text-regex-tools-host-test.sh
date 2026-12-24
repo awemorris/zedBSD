@@ -180,6 +180,7 @@ check sed-empty-backref-latin1 'caf?<>' "$(printf 'caf\351b\n' | run sed 's/\(x*
 export LC_ALL=C
 check c-sed-dot XXXXX "$(echo '漢é' | run sed 's/./X/g')"
 check c-grep-w '漢a' "$(echo '漢a' | run grep -w a)"
+check c-grep-w-after 'a漢' "$(echo 'a漢' | run grep -w a)"
 check c-sed-bad-byte 'caf? X b' "$(run sed 's/foo/X/' l1 | tr '\351' '?')"
 
 # A sanitizer report on any program's stderr is a failure too (see stderr.log).
