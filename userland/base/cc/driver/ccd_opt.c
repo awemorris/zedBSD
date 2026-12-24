@@ -709,14 +709,16 @@ ccd_finish_options(
 			zc_error(diag, NULL, "a dynamic link needs position independent code: do not give -fno-pic or -fno-pie, or link with -static");
 	}
 
-	/* A program built for zedBSD finds the headers in the running system; a cross compiler must be told where the target's files are when it uses them. */
+#if defined(__ZEDBSD__)
+	/* The running system's files are the target's only when the target is the CPU it runs on. */
+	if (options->sysroot == NULL && options->target == zc_target_default())
+		options->sysroot = "";
+#endif
+
+	/* A cross compiler must be told where the target's files are when it needs them. */
 	if (options->sysroot == NULL && uses_target_files(options) != 0) {
 #if defined(__ZEDBSD__)
-		/* The running system's files are the target's only when the target is the CPU it runs on. */
-		if (options->target == zc_target_default())
-			options->sysroot = "";
-		else
-			zc_error(diag, NULL, "--sysroot is required: the target is not the CPU this system runs on, so its headers and libraries are not the target's");
+		zc_error(diag, NULL, "--sysroot is required: the target is not the CPU this system runs on, so its headers and libraries are not the target's");
 #else
 		zc_error(diag, NULL, "--sysroot is required: the headers and libraries of this system are not the target's");
 #endif
@@ -1423,9 +1425,9 @@ apply_preprocessor_list(
 }
 
 /*
- * Tells whether the command reads the target's own files under the sysroot:
- * the headers unless -nostdinc, and at a link the start files, the default
- * libraries and the directories -l searches; 1 or 0.
+ * Tells whether the command needs the target's own files under the sysroot:
+ * the headers unless -nostdinc or -nostdlibinc, and at a link the start
+ * files, the default libraries and the directories -l searches; 1 or 0.
  */
 static int
 uses_target_files(
@@ -1434,8 +1436,8 @@ uses_target_files(
 	const struct ccd_operand *operand;
 	size_t index;
 
-	/* The headers. */
-	if (options->no_standard_includes == 0)
+	/* The headers of the library; the freestanding ones that -nostdlibinc leaves are only read when a source names one. */
+	if (options->no_standard_includes == 0 && options->no_library_includes == 0)
 		return 1;
 
 	/* Nothing else before the link. */

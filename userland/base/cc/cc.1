@@ -113,10 +113,11 @@ are not those of the target.
 A command that reads none of the target's files needs no
 .BR \-\-sysroot :
 one that stops before the link with
-.BR \-nostdinc ,
-or that links with
 .B \-nostdinc
-and
+or
+.BR \-nostdlibinc ,
+or that links with
+one of these and
 .B \-nostdlib
 (or
 .B \-nostartfiles
@@ -513,9 +514,13 @@ A header named in any other way, such as
 is not found in the standard directory.
 .B \-nostdinc
 takes precedence.
-The option does not make
+These headers are read from the sysroot.
+Without
 .B \-\-sysroot
-unnecessary, because the headers are read from the sysroot.
+the command is accepted, but no header is found in a standard directory, a
+freestanding one included, unless
+.B cc
+runs on the target itself.
 .TP
 .B \-MD
 Write a make dependency rule for each C source operand and each assembly

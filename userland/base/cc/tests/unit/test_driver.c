@@ -1584,6 +1584,12 @@ test_sysroot_required(void)
 	expect_accepted(CCD_UTILITY_CC, "--target arm64 -nostdinc -c a.c");
 	expect_accepted(CCD_UTILITY_CC, "--target riscv64 -nostdinc -S a.c");
 	expect_accepted(CCD_UTILITY_CC, "--target x86_64 -nostdinc -nostdlib a.c -o a");
+	expect_accepted(CCD_UTILITY_CC, "--target riscv64 -nostdlibinc -c a.c");
+	expect_accepted(CCD_UTILITY_CC, "--target arm64 -nostdlibinc -S a.c");
+	expect_accepted(CCD_UTILITY_CC, "--target x86_64 -nostdlibinc -E a.c");
+	expect_accepted(CCD_UTILITY_CC, "--target x86_64 -nostdlibinc -nostdlib a.c -o a");
+	expect_usage_error(CCD_UTILITY_CC, "--target x86_64 -nostdlibinc a.c -o a", "--sysroot is required");
+	expect_usage_error(CCD_UTILITY_CC, "--target x86_64 -nostdlibinc -nostdlib a.c -lc -o a", "--sysroot is required");
 	expect_usage_error(CCD_UTILITY_CC, "--target x86_64 -nostdinc -nostartfiles a.c -o a", "--sysroot is required");
 	expect_usage_error(CCD_UTILITY_CC, "--target x86_64 -nostdinc -nodefaultlibs a.c -o a", "--sysroot is required");
 	expect_usage_error(CCD_UTILITY_CC, "--target x86_64 -nostdinc -nostdlib a.c -lc -o a", "--sysroot is required");

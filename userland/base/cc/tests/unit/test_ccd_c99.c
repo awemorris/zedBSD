@@ -598,6 +598,21 @@ test_c99_program(void)
 	status = run_tool(host_bin, "cc", "-std=gnu99 --target x86_64 --sysroot /s -c -o al-99.o al.c");
 	CHECK_I64(status, 1);
 
+#if !defined(__ZEDBSD__)
+	/* Without a sysroot -nostdlibinc compiles what names no header of the standard directory; the headers of the system that runs cc are not found, a freestanding one included. */
+	write_file_in_run("ns.c", "#include \"ns.h\"\nint n = N;\n");
+	write_file_in_run("ns.h", "#define N 3\n");
+	status = run_tool(host_bin, "cc", "--target riscv64 -nostdlibinc -I . -c ns.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(file_exists_in_run("ns.o"), 1);
+	write_file_in_run("ns-lib.c", "#include <stdio.h>\n");
+	status = run_tool(host_bin, "cc", "--target riscv64 -nostdlibinc -E ns-lib.c");
+	CHECK_I64(status, 1);
+	write_file_in_run("ns-free.c", "#if __has_include(<limits.h>) || __has_include(<stdint.h>) || __has_include(<stdio.h>)\n#error found\n#endif\n");
+	status = run_tool(host_bin, "cc", "--target riscv64 -nostdlibinc -E ns-free.c");
+	CHECK_I64(status, 0);
+#endif
+
 	/* C99 has the comment. */
 	status = run_tool(host_bin, "c99", "--target x86_64 --sysroot /s -c q.c");
 	CHECK_I64(status, 0);

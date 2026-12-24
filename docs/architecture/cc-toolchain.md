@@ -634,7 +634,11 @@ The compiler and the linker find the target's files under the sysroot given
 with `--sysroot`. A `cc` that runs on zedBSD may leave it out when the target
 is the CPU the system itself runs on, and the root directory of the running
 system is used. A `cc` built on another host, and a `cc` on zedBSD that makes
-code for another CPU, always needs `--sysroot`.
+code for another CPU, needs `--sysroot` for a command that uses those files. A
+command that stops before the link with `-nostdinc` or `-nostdlibinc` does not:
+the headers it names come from the `-I` and `-isystem` directories, and the
+standard directory, which also holds the headers of a freestanding
+implementation, is not searched without a sysroot.
 
 | File | Used for |
 | --- | --- |
