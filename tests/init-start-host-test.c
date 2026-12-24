@@ -106,6 +106,7 @@ struct plan {
 struct process {
 	pid_t pid;
 	int status;
+	uint64_t started_at;
 	uint64_t ends_at;
 	uint64_t term_takes;
 	uint64_t kill_takes;
@@ -190,6 +191,7 @@ static ssize_t test_read(int descriptor, void *buffer, size_t size);
 static int test_accept4(int descriptor, struct sockaddr *address, socklen_t *length, int flags);
 static test_handler test_signal(int number, test_handler handler);
 static int test_unlink(const char *path);
+static int test_access(const char *path, int mode);
 static int test_mkdir(const char *path, mode_t mode);
 static void reset(void);
 static struct service *add_service(const char *name, int notify);
@@ -238,6 +240,7 @@ static void case_held_start_done(void);
 static void case_held_start_ended(void);
 static void case_held_start_after_action(void);
 static void case_held_stop_after_up(void);
+static void case_desktop_wait_stop(void);
 
 /* Reads the host's monotonic clock, which the control socket's own waits use. */
 static uint64_t
@@ -553,6 +556,7 @@ test_fork(
 	process = &processes[process_count];
 	process->pid = FIRST_PID + process_count;
 	process->status = 0;
+	process->started_at = now_ms;
 	process->ends_at = NEVER;
 	if (next_ends_after != NEVER)
 		process->ends_at = now_ms + next_ends_after;
@@ -673,6 +677,18 @@ test_unlink(
 	return -1;
 }
 
+/* Finds nothing: the desktop never takes the display. */
+static int
+test_access(
+	const char *path,
+	int mode)
+{
+	(void)path;
+	(void)mode;
+	errno = ENOENT;
+	return -1;
+}
+
 /* Makes nothing. */
 static int
 test_mkdir(
@@ -701,6 +717,7 @@ test_mkdir(
 #define pipe2 test_pipe2
 #define read test_read
 #define accept4 test_accept4
+#define access test_access
 #define child_wake_reap test_child_wake_reap
 #define child_wake_wait test_child_wake_wait
 #define signal test_signal
@@ -825,6 +842,7 @@ reset(
 	service_count = 0;
 	memset(services, 0, sizeof(services));
 	deferred_count = 0;
+	login_first = 0;
 	control_listener = LISTENER_DESCRIPTOR;
 
 	/* The pretended time and what is planned. */
@@ -1887,6 +1905,44 @@ case_held_stop_after_up(
 	CHECK(kill_count == 1, "held_stop: one signal");
 }
 
+/* A greeter that ends inside a stop asked for during the desktop's wait gives the login at once. */
+static void
+case_desktop_wait_stop(
+	void)
+{
+	struct service *slow;
+	struct service *greeter;
+	struct service *getty;
+	struct service *network;
+	struct process *process;
+	int answered;
+
+	reset();
+	slow = add_slow_to_stop();
+	greeter = add_service("greeter", 0);
+	greeter->desktop = 1;
+	strcpy(greeter->replaces, "getty");
+	(void)add_running(greeter);
+	getty = add_service("getty", 0);
+	network = add_service("net", 1);
+	network->late = 1;
+	network->notify_timeout = 30;
+	login_first = 1;
+	plan_request(100U, "ZSV1 STOP slow_stop\n");
+	processes[1].ends_at = 600U;
+	RUN(start_enabled_services(), "desktop_stop");
+	answered = answer_has(0, "ZSV1 OK stopped\n");
+	CHECK(answered, "desktop_stop: stopped");
+	CHECK(slow->state == SERVICE_STOPPED, "desktop_stop: stopped state");
+	CHECK(greeter->pid == 0, "desktop_stop: the greeter ended");
+	CHECK(getty->state == SERVICE_RUNNING, "desktop_stop: the getty runs");
+	process = process_of(getty->pid);
+	CHECK(process != NULL, "desktop_stop: the getty's process");
+	if (process != NULL)
+		CHECK(process->started_at < 2000U, "desktop_stop: before the late service's readiness");
+	CHECK(network->state == SERVICE_FAILED, "desktop_stop: the late service was tried");
+}
+
 /*
  * Runs every case and reports the verdict.
  */
@@ -1943,6 +1999,7 @@ main(
 	case_held_start_ended();
 	case_held_start_after_action();
 	case_held_stop_after_up();
+	case_desktop_wait_stop();
 	reset();
 
 	/* Reports the failed checks. */

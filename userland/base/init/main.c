@@ -1076,8 +1076,10 @@ requirements_state(
  * The wait ends when the mark is there, when no desktop service is running
  * any more (it gave the screen back to the console), when the bound is
  * reached, or when a halt, power-off or reboot is asked for.  Meanwhile the
- * services that end are collected (a greeter that gave up lets the console's
- * getty start) and the control socket is answered.
+ * control socket is answered, and the services that ended are collected
+ * before the desktop is looked for: a greeter that gave up, also one that
+ * ended inside the stop a request asked for, lets the console's getty start
+ * before the services this wait holds back.
  */
 static void
 wait_for_desktop(
@@ -1104,6 +1106,9 @@ wait_for_desktop(
 			return;
 		}
 
+		/* Collects the services that ended, and decides what a stop's wait left to decide. */
+		reap_children();
+
 		/* No desktop runs (none is enabled, or it gave the screen to the console). */
 		running = desktop_running();
 		if (!running) {
@@ -1118,8 +1123,7 @@ wait_for_desktop(
 			return;
 		}
 
-		/* Collects the services that ended, then answers a request or waits a little. */
-		reap_children();
+		/* Answers a request or waits a little. */
 		serve_one_request(DESKTOP_POLL_MS);
 	}
 }

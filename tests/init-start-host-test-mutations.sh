@@ -132,6 +132,8 @@ mutate M35 's/(every start is refused\. \*\/\n\tif \()action_requested != 0/${1}
 mutate M36 's/if \(deferred->request\.command != ZSV1_COMMAND_START\)/if (0)/'
 # M37: the service is counted when its process is made, not when it comes up.
 mutate M37 's/service->starts\+\+;//; s/(service->started_once = 1;\n)/$1\tservice->starts++;\n/'
+# M38: the desktop's wait collects the ended services only after it looked for the desktop.
+mutate M38 's/(decides what a stop.s wait left to decide\. \*\/\n\t\t)reap_children\(\);/$1/; s/(\/\* Answers a request or waits a little\. \*\/\n\t\t)serve_one_request/$1reap_children();\n\t\tserve_one_request/'
 
 # G1: kill reaches the real call.
 gate_mutate G1 's/#define kill test_kill\n/#define kill(pid, number) ((void)test_kill, kill(pid, number))\n/'
