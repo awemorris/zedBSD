@@ -29,7 +29,7 @@ mkdir -p "$WORK/inc" "$WORK/data"
 ln -sfn "$ROOT/include/libc/brotli" "$WORK/inc/brotli"
 ln -sfn "$ROOT/include/libc/woff" "$WORK/inc/woff"
 BROTLI=$ROOT/userland/desktop/libbrotli
-SOURCES="$ROOT/tests/libwoff-host-test.c $ROOT/userland/desktop/libwoff/woff2.c $BROTLI/brotli.c $BROTLI/dict.c $BROTLI/decode.c"
+SOURCES="$ROOT/tests/libwoff-host-test.c $ROOT/userland/desktop/libwoff/woff2.c $BROTLI/brotli.c $BROTLI/dictionary.c $BROTLI/decode.c"
 INCLUDES="-I $WORK/inc -I $BROTLI"
 
 # 1. The builds.

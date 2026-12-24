@@ -17,10 +17,6 @@ The building and the reading of the Huffman tables in the zlib reader follow
 puff.c of zlib 1.3.1, Copyright (C) 2002-2013 Mark Adler, under the same
 zlib license.
 
-The derivation of the key of an encrypted private key file follows
-OpenBSD's bcrypt_pbkdf, Copyright (c) 2013 Ted Unangst
-(bcrypt_pbkdf-LICENSE.txt).
-
 The carry-less product in libcrypto's AES-GCM follows BearSSL 0.6,
 Copyright (c) 2016 Thomas Pornin, under the MIT License
 (BearSSL-LICENSE.txt).

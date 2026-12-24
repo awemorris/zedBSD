@@ -6,10 +6,11 @@
  */
 
 /*
- * What the OffscreenCanvas interface (offscreen.c) and the 2D context's
- * binding (canvas.c) share: the cell of an OffscreenCanvas, how the one
- * makes the other its context, and how a value is told to be an
- * OffscreenCanvas.  Only libbrowser's bindings include it.
+ * What the OffscreenCanvas interface (offscreen.c), createImageBitmap
+ * (image-bitmap.c) and the 2D context's binding (canvas.c) share: the cell
+ * of an OffscreenCanvas, how it gets its context and gives its picture, and
+ * how the picture of a source is found.  Only libbrowser's bindings include
+ * it.
  */
 
 #ifndef KEILAND_BROWSER_BIND_CANVAS_OFFSCREEN_H
@@ -49,5 +50,18 @@ int bind_canvas_offscreen_context(struct vm_realm *realm, struct canvas_offscree
 
 /* The canvas's width or height was set: its context starts again at the new size (canvas.c). */
 void bind_canvas_offscreen_resized(struct vm_realm *realm, struct canvas_offscreen *offscreen);
+
+/* The picture of an OffscreenCanvas with a context, taken off it, and whether it may be read (canvas.c). */
+int bind_canvas_offscreen_take(struct canvas_offscreen *offscreen, struct img_bitmap *taken, int *origin_clean);
+
+/* A new OffscreenCanvas of the same size, and the old one left without a size (structuredClone's transfer; offscreen.c). */
+int bind_canvas_offscreen_clone(struct vm_realm *realm, const struct canvas_offscreen *offscreen, vm_value *result);
+void bind_canvas_offscreen_detach(struct canvas_offscreen *offscreen);
+
+/* Whether a value is an <img>, <video> or <canvas> element, an OffscreenCanvas or an ImageBitmap (canvas.c). */
+int bind_canvas_is_picture(vm_value value);
+
+/* The picture createImageBitmap takes from an element or an OffscreenCanvas: NULL is a transparent one of the size; *sizeless says that a vector picture has no natural size (canvas.c). */
+int bind_canvas_picture(struct vm_realm *realm, vm_value value, const char *call, const struct img_bitmap **bitmap, unsigned *flags, int *width, int *height, int *sizeless);
 
 #endif
