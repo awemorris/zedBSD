@@ -16,8 +16,11 @@
  * the catalog; none is copied from an output of the code.
  *
  * With the argument "missing" it checks instead that a catalog that was not
- * there is not opened again until setlocale or bindtextdomain forgets it.
- * Those checks run in a process of their own, so that the cache is empty.
+ * there is not opened again until setlocale or bindtextdomain forgets it,
+ * that a relative path and a path too long are not remembered, that the 32
+ * remembered paths give way to newer ones, and that a lookup under way during
+ * a forget remembers nothing.  Those checks run in a process of their own, so
+ * that the cache is empty.
  *
  * With the argument "nlspath" it runs the checks of NLSPATH instead: the
  * templates of NLSPATH in the gettext family and in catopen (which
@@ -112,6 +115,12 @@ static unsigned test_opens;
 static int test_open_error;
 
 /*
+ * While a path that holds this is opened, a bindtextdomain forgets the missing
+ * paths before the open answers, as another thread may; NULL for none.
+ */
+static const char *test_forget_during;
+
+/*
  * Opens a message catalog for locale.c, counting the tries and reporting a
  * failure with the errno value of the library's ABI.  Only O_RDONLY, which is
  * 0 in both, is passed.
@@ -127,6 +136,8 @@ zed_test_locale_open(
 	int descriptor;
 
 	test_opens++;
+	if (test_forget_during != NULL && strstr(path, test_forget_during) != NULL)
+		(void)zed_bindtextdomain("other", "/nowhere");
 	if (test_open_error != 0) {
 		errno = test_open_error;
 		return -1;
@@ -522,6 +533,11 @@ test_missing_catalog(void)
 	static const struct entry late[] = {ENTRY("hello", "LATE-hello")};
 	static const struct entry later[] = {ENTRY("hello", "LATER-hello")};
 	static const struct entry busy[] = {ENTRY("hello", "BUSY-hello")};
+	static const struct entry found[] = {ENTRY("hello", "XX-long")};
+	char long_directory[252];
+	char templates[1024];
+	char domain[16];
+	unsigned index;
 
 	zed_setlocale(CATEGORY_MESSAGES, "C.UTF-8");
 	zed_bindtextdomain("late", root);
@@ -560,6 +576,59 @@ test_missing_catalog(void)
 	test_open_error = 0;
 	check_string("descriptors again", zed_dgettext("busy", "hello"),
 		     "BUSY-hello");
+
+	/* A relative path names another file after a chdir, so it is opened again. */
+	zed_bindtextdomain("near", "no-such-directory");
+	(void)zed_dgettext("near", "hello");
+	test_opens = 0;
+	(void)zed_dgettext("near", "hello");
+	check_opens("a relative path", 2);
+
+	/*
+	 * A path longer than the table keeps is opened again: the first
+	 * template of NLSPATH makes such a path and the second has the catalog,
+	 * which is cached once found.
+	 */
+	memset(long_directory, 'x', sizeof(long_directory) - 1U);
+	long_directory[0] = '/';
+	long_directory[sizeof(long_directory) - 1U] = '\0';
+	write_catalog("xx", "LC_MESSAGES", "long", found, 1);
+	snprintf(templates, sizeof(templates), "%s/%%N.mo:%s/xx/LC_MESSAGES/%%N.mo", long_directory, root);
+	setenv("NLSPATH", templates, 1);
+	check_string("after a long path", zed_dgettext("long", "hello"), "XX-long");
+	test_opens = 0;
+	check_string("after a long path again", zed_dgettext("long", "hello"), "XX-long");
+	check_opens("a long path", 1);
+	unsetenv("NLSPATH");
+
+	/*
+	 * The table keeps 32 paths, and each of these domains costs two: sixteen
+	 * fill it, and the next takes the place of the first.
+	 */
+	zed_setlocale(CATEGORY_MESSAGES, "C.UTF-8");
+	test_opens = 0;
+	for (index = 0; index < 16U; index++) {
+		snprintf(domain, sizeof(domain), "absent%02u", index);
+		(void)zed_dgettext(domain, "hello");
+	}
+	check_opens("sixteen domains without a catalog", 32);
+	(void)zed_dgettext("absent00", "hello");
+	check_opens("the first of a full table", 0);
+	(void)zed_dgettext("absent16", "hello");
+	check_opens("a seventeenth domain", 2);
+	(void)zed_dgettext("absent00", "hello");
+	check_opens("the first, replaced", 2);
+	(void)zed_dgettext("absent15", "hello");
+	check_opens("the sixteenth, still known", 0);
+
+	/* A lookup under way while the paths are forgotten remembers nothing. */
+	zed_setlocale(CATEGORY_MESSAGES, "C.UTF-8");
+	test_forget_during = "/raced.mo";
+	(void)zed_dgettext("raced", "hello");
+	test_forget_during = NULL;
+	test_opens = 0;
+	(void)zed_dgettext("raced", "hello");
+	check_opens("after a forget during the open", 2);
 }
 
 static void

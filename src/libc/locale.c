@@ -173,8 +173,8 @@ static char default_locale_directory[] = "/usr/share/locale";
  *
  * A lookup does not open such a path again, so a program that has no
  * catalog for its locale does not try the same files for every message.
- * Only a path the open refused with ENOENT or ENOTDIR and that fits is kept;
- * an empty entry is free.  locale_lock protects the entries, and a
+ * Only an absolute path the open refused with ENOENT or ENOTDIR and that fits
+ * is kept; an empty entry is free.  locale_lock protects the entries, and a
  * successful setlocale and a bindtextdomain that names a directory empty
  * them all.
  */
@@ -185,6 +185,13 @@ static char missing_catalogs[MISSING_CATALOG_COUNT][MISSING_CATALOG_LENGTH];
  * replaced when all are used.  locale_lock protects it.
  */
 static unsigned missing_catalog_next;
+
+/*
+ * Counts the times the entries of missing_catalogs were emptied, so that a
+ * lookup that began before the last one does not add its path.  locale_lock
+ * protects it.
+ */
+static unsigned missing_catalog_generation;
 
 extern const void *__pthread_locale_exchange(const void *, int)
     __attribute__((weak));
@@ -205,7 +212,7 @@ static int nlspath_append(char *result, size_t capacity, size_t *used, const cha
 static int nlspath_try_catalog(const char *path, void *context);
 static int message_lookup_nlspath(const char *domain, const char *locale_name, const char *identifier, unsigned long int number, int plural, const char **translated);
 static int missing_catalog_known_locked(const char *path);
-static void missing_catalog_add(const char *path);
+static void missing_catalog_add(const char *path, unsigned generation);
 static void missing_catalog_forget_locked(void);
 
 static void
@@ -1446,12 +1453,21 @@ missing_catalog_known_locked(
 	return 0;
 }
 
-/* Remembers that nothing was at a path, in place of the oldest entry. */
+/*
+ * Remembers that nothing was at a path, in place of the oldest entry.  The
+ * generation is the one read before the open; after a later emptying the path
+ * is not kept.
+ */
 static void
 missing_catalog_add(
-	const char *path)
+	const char *path,
+	unsigned generation)
 {
 	size_t length;
+
+	/* A relative path names another file after a chdir, so it is not kept. */
+	if (path[0] != '/')
+		return;
 
 	/* A path too long to keep is opened again the next time. */
 	length = strlen(path);
@@ -1461,8 +1477,10 @@ missing_catalog_add(
 	/* Takes the next entry and moves on to the one after it. */
 	locale_lock();
 
-	memcpy(missing_catalogs[missing_catalog_next], path, length + 1U);
-	missing_catalog_next = (missing_catalog_next + 1U) % MISSING_CATALOG_COUNT;
+	if (generation == missing_catalog_generation) {
+		memcpy(missing_catalogs[missing_catalog_next], path, length + 1U);
+		missing_catalog_next = (missing_catalog_next + 1U) % MISSING_CATALOG_COUNT;
+	}
 
 	locale_unlock();
 }
@@ -1472,6 +1490,17 @@ static void
 missing_catalog_forget_locked(void)
 {
 	unsigned index;
+
+	/* A lookup under way does not add what it did not find before this. */
+	missing_catalog_generation++;
+
+	/*
+	 * The entries are taken from the first on, so an empty first one means
+	 * there are none; writing them then would only dirty their pages in
+	 * every program that calls setlocale.
+	 */
+	if (missing_catalogs[0][0] == '\0')
+		return;
 
 	/* Frees every entry and starts again from the first. */
 	for (index = 0; index < MISSING_CATALOG_COUNT; index++)
@@ -1490,12 +1519,14 @@ catalog_load(const char *path)
 	unsigned index;
 	int descriptor;
 	int missing;
+	unsigned generation;
 
 	/* Takes a loaded catalog, or learns that the path has none. */
 	locale_lock();
 
 	catalog = catalog_cached_locked(path);
 	missing = missing_catalog_known_locked(path);
+	generation = missing_catalog_generation;
 
 	locale_unlock();
 
@@ -1512,7 +1543,7 @@ catalog_load(const char *path)
 	descriptor = open(path, O_RDONLY);
 	if (descriptor < 0) {
 		if (errno == ENOENT || errno == ENOTDIR)
-			missing_catalog_add(path);
+			missing_catalog_add(path, generation);
 		return NULL;
 	}
 	end = lseek(descriptor, 0, SEEK_END);

@@ -273,7 +273,10 @@ locale_list(
 	/* Process each remaining element. */
 	for (index = 0; index < sizeof(builtins) / sizeof(builtins[0]); index++)
 		puts(builtins[index]);
-	qsort(names, count, sizeof(*names), name_compare);
+
+	/* With no name there is no array to sort. */
+	if (count > 0)
+		qsort(names, count, sizeof(*names), name_compare);
 
 	/* Process each remaining element. */
 	for (index = 0; index < count; index++) {
@@ -341,7 +344,10 @@ has_locale_data(
 	return readable;
 }
 
-/* Tells whether path names a regular file the caller may read. */
+/*
+ * Tells whether path names a regular file the caller may read.  A symbolic
+ * link does not count, as the library does not open a record through one.
+ */
 static int
 is_readable_file(
 	const char *path)
@@ -350,7 +356,7 @@ is_readable_file(
 	int result;
 
 	/* Refuses anything but a regular file. */
-	result = stat(path, &status);
+	result = lstat(path, &status);
 	if (result != 0)
 		return 0;
 	if (!S_ISREG(status.st_mode))

@@ -129,6 +129,11 @@ does not exist.
 A name of another codeset, such as
 .BR ja_JP.eucJP ,
 or of another form fails.
+A locale file is found only under the exact name asked for, so data of
+.B ja_JP.UTF-8
+is not used for
+.BR ja_JP.utf8 ,
+which is then a locale of the usual name.
 The codeset of
 .B C.UTF-8
 may also be spelled in either case, with or without the hyphen, as in

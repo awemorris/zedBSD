@@ -87,11 +87,38 @@ or
 if there is none, and
 .I locale-name
 is the name of the locale for the category.
-The file is looked for also when the locale is
-.BR C .
+No catalog is looked for when the locale is
+.B C
+or
+.BR POSIX ;
+.BR C.UTF-8 ,
+the default, is not one of them.
+.PP
+Two environment variables add places that are looked in first.
+.BR NLSPATH ,
+unless it is empty or the program runs with the privilege of another user, is
+a colon separated list of path patterns, expanded as for
+.BR catopen (3)
+with the domain name for
+.B %N
+and the name of the locale for
+.BR %L ;
+the first pattern that names a valid catalog decides the lookup, whether or not
+that catalog holds the message.
+Then the names of
+.BR LANGUAGE ,
+a colon separated list of locale names, are tried in order before the locale's
+own name, and a name
+.B C
+or
+.B POSIX
+in the list ends the search with no translation.
+Each of these names, and the locale's own, is also tried without its codeset,
+territory or modifier.
+.PP
 Up to 16 catalogs are read once and cached; they are never released.
-The names of up to 32 files that were not there are remembered too and are
-not opened again, until
+The absolute names of up to 32 files that were not there, each shorter than 256
+bytes, are remembered too and are not opened again, until
 .BR setlocale (3)
 sets the locale or
 .BR bindtextdomain (3)
@@ -122,11 +149,12 @@ variants are extensions.
 A catalog is accepted if its magic number is of either byte order and its
 major revision is 1 or lower.
 Originals are found by a linear scan of the catalog.
-For plural forms, the second form is chosen when
-.I n
-is not 1 and the first when it is 1; the
+The plural form is chosen by the
 .I Plural-Forms
-header of the catalog is not read.
+header of the catalog.
+Without one, or when it cannot be read, the first form is chosen when
+.I n
+is 1 and the second otherwise.
 A message context
 .RI ( msgctxt )
 is not treated specially.

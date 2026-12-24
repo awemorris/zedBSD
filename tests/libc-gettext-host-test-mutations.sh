@@ -125,13 +125,21 @@ mutate M36 's/memchr\(locale, \x27\.\x27, \(size_t\)\(modifier - locale\)\)/memc
 # M37: catopen of an empty name fails with EINVAL.
 mutate_catalog M37 's/(\*name == \x27\\0\x27\) \{\n\t\terrno = )ENOENT;/${1}EINVAL;/'
 # M38: a catalog that could not be opened for another reason is remembered too.
-mutate M38 's/if \(errno == ENOENT \|\| errno == ENOTDIR\)\n\t\t\tmissing_catalog_add\(path\);/missing_catalog_add(path);/'
+mutate M38 's/if \(errno == ENOENT \|\| errno == ENOTDIR\)\n\t\t\tmissing_catalog_add\(path, generation\);/missing_catalog_add(path, generation);/'
 # M39: bindtextdomain does not forget the missing catalogs.
 mutate M39 's/(result = binding->directory;\n)\tmissing_catalog_forget_locked\(\);/$1/'
 # M40: setlocale does not forget the missing catalogs.
 mutate M40 's/(\n\t\tglobal_category\[i\] = locale;\n)\tmissing_catalog_forget_locked\(\);/$1/'
 # M41: a missing catalog is opened again every time.
 mutate M41 's/if \(missing\)\n\t\treturn NULL;/if (0)\n\t\treturn NULL;/'
+# M42: a relative path is remembered.
+mutate M42 's/if \(path\[0\] != \x27\/\x27\)\n\t\treturn;/if (0)\n\t\treturn;/'
+# M43: a path too long is copied into the table anyway.
+mutate M43 's/if \(length >= MISSING_CATALOG_LENGTH\)\n\t\treturn;/if (0)\n\t\treturn;/'
+# M44: the table does not start again from the first entry when it is full.
+mutate M44 's/\(missing_catalog_next \+ 1U\) % MISSING_CATALOG_COUNT/missing_catalog_next + 1U/'
+# M45: a lookup under way during a forget adds what it did not find.
+mutate M45 's/if \(generation == missing_catalog_generation\) \{/if (generation == generation) {/'
 
 if [ "$survived" -eq 0 ]; then
 	echo "mutations: all killed"
