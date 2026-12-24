@@ -10,8 +10,12 @@
 # (tests/text-regex-tools-host-shim.c).  They run under AddressSanitizer and
 # UndefinedBehaviorSanitizer; SANITIZE=0 builds without them.  REGEX_SOURCES
 # names other regcomp and regexec sources (paths from the top of the tree) to
-# test with.  Each differing case is printed; the last line is
-# `text-regex-tools-host-test: PASS` or a failure.  Exits 2 if it cannot build.
+# test with, and ED_SOURCE another main.c of ed.  A second ed, built with
+# tests/text-regex-tools-host-ed.c, gets signals and failures at chosen places.
+# tests/text-regex-tools-host-tty.py types at an ed on a pseudo terminal.
+# The cases that name /dev files are not run by root.  Each differing case is
+# printed; the last line is `text-regex-tools-host-test: PASS` or a failure.
+# Exits 2 if it cannot build.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
@@ -36,9 +40,18 @@ for source in $REGEX_SOURCES; do
 done
 
 $CC $SAN $INCLUDES -c "$ROOT/tests/text-regex-tools-host-shim.c" -o "$WORK/shim.o" || exit 2
-for program in sed awk grep ed; do
+for program in sed awk grep; do
 	$CC -std=c11 $SAN $INCLUDES $RENAME "$ROOT"/userland/base/$program/*.c "$ROOT/userland/base/common/command.c" "$ROOT/userland/base/common/multibyte.c" $REGEX "$WORK/shim.o" -o "$BIN/$program" -lm || exit 2
 done
+ED_SOURCE=${ED_SOURCE:-$ROOT/userland/base/ed/main.c}
+ED_OTHERS="$ROOT/userland/base/ed/buffer.c $ROOT/userland/base/common/command.c $ROOT/userland/base/common/multibyte.c"
+$CC -std=c11 $SAN $INCLUDES $RENAME "$ED_SOURCE" $ED_OTHERS $REGEX "$WORK/shim.o" -o "$BIN/ed" -lm || exit 2
+# The ed whose calls in main.c are the test's (see text-regex-tools-host-ed.c).
+STAND_IN="-Dopen=ed_test_open -Dlseek=ed_test_lseek -Dfcntl=ed_test_fcntl -Dfstat=ed_test_fstat"
+STAND_IN="$STAND_IN -Dftruncate=ed_test_ftruncate -Dfsync=ed_test_fsync -Dclose=ed_test_close -Dferror=ed_test_ferror"
+$CC -std=c11 $SAN $INCLUDES $RENAME $STAND_IN -c "$ED_SOURCE" -o "$WORK/ed-main.o" || exit 2
+$CC -std=c11 $SAN -D_GNU_SOURCE -c "$ROOT/tests/text-regex-tools-host-ed.c" -o "$WORK/ed-stand-in.o" || exit 2
+$CC -std=c11 $SAN $INCLUDES $RENAME "$WORK/ed-main.o" "$WORK/ed-stand-in.o" $ED_OTHERS $REGEX "$WORK/shim.o" -o "$BIN/ed-test" -lm || exit 2
 $CC -std=c17 $SAN $INCLUDES $RENAME "$ROOT"/userland/base/pax/*.c "$ROOT/userland/base/common/multibyte.c" $REGEX "$WORK/shim.o" -o "$BIN/pax" || exit 2
 
 cd "$WORK/files" || exit 2
@@ -60,6 +73,17 @@ run() {
 	program=$1
 	shift
 	timeout 20 "$BIN/$program" "$@"
+}
+
+# run_at PLACE SIGNAL ARG...: runs the ed with the test's calls, acting at PLACE.
+run_at() {
+	(
+		ED_TEST_PLACE=$1
+		ED_TEST_SIGNAL=$2
+		export ED_TEST_PLACE ED_TEST_SIGNAL
+		shift 2
+		run ed-test "$@"
+	)
 }
 
 export LC_ALL=C.UTF-8
@@ -153,6 +177,221 @@ check awk-bad-byte-gsub 'XcXaXfX?X' "$(printf 'caf\351\n' | run awk '{gsub(/x*/,
 check sed-empty-first-line x "$(printf '\n' | run sed 's/^$/x/')"
 check sed-empty-matches 'X漢XéX' "$(echo '漢é' | run sed 's/x*/X/g')"
 check ed-empty-matches 'X漢XéX' "$(printf 'a\n漢é\n.\ns/x*/X/g\np\nQ\n' | run ed -s)"
+
+# ed reports the bytes it read or wrote, not the characters, unless -s or - is given.
+printf 'ab\n漢é\n' >e1
+printf 'ab\ncd' >e2
+: >e3
+check ed-count-start 9 "$(echo q | run ed e1)"
+check ed-count-start-s '' "$(echo q | run ed -s e1)"
+check ed-count-start-dash '' "$(echo q | run ed - e1)"
+check ed-count-start-prompt '9
+*' "$(echo q | run ed -p '*' e1)"
+check ed-count-no-newline '5
+6' "$(printf 'w e4\nq\n' | run ed e2)"
+check ed-count-written 6 "$(wc -c <e4 | tr -d ' ')"
+check ed-count-empty 0 "$(echo q | run ed e3)"
+check ed-count-read '5
+9
+15' "$(printf 'r e1\nw e4\nq\n' | run ed e2)"
+check ed-count-read-s '' "$(printf 'r e1\nw e4\n1w e5\nq\n' | run ed -s e2)"
+check ed-count-range '9
+3
+6
+9' "$(printf '1w e4\n2w e4\n1,2w e4\nq\n' | run ed e1)"
+check ed-count-default-name '9
+9
+9
+e1' "$(printf 'w\nw\nf\nq\n' | run ed e1)"
+check ed-count-given-name '9
+9
+9
+e4' "$(printf 'w e4\nw\nf\nq\n' | run ed e1)"
+check ed-count-failed '9
+?
+?
+?' "$(printf 'r no/file\nw no/file\nr .\nQ\n' | run ed e1)"
+check ed-count-no-file '' "$(echo q | run ed no-file)"
+
+# A command in the place of the file is refused, and no file of that name is made.
+check ed-shell-command '9
+?
+?
+?
+ab
+漢é' "$(printf 'w !cat\n1w !cat\nr !cat\n1,2p\nq\n' | run ed e1)"
+check ed-shell-command-file '' "$(ls | grep '^!cat')"
+echo x >'!note'
+check ed-shell-command-read '9
+?
+2
+11' "$(printf 'r !note\nr ./!note\nw e4\nq\n' | run ed e1)"
+
+# w writes into the file itself: its mode and its links stay, a link is followed.
+# w1 starts longer than what is written, and is written twice.
+# The links are made again in every run, so that nothing of an earlier one is left.
+seq 100 >w1
+chmod 640 w1
+ln -f w1 w2
+ln -sf w1 w3
+check ed-write-in-place '9
+9
+9' "$(printf 'w w1\nw w3\nq\n' | run ed e1)"
+check ed-write-mode -rw-r----- "$(ls -l w1 | cut -c1-10)"
+check ed-write-hard-link "$(cat e1)" "$(cat w2)"
+check ed-write-one-file "$(ls -i w1 | cut -d' ' -f1)" "$(ls -i w2 | cut -d' ' -f1)"
+check ed-write-symlink l "$(ls -l w3 | cut -c1)"
+check ed-write-contents "$(cat e1)" "$(cat w1)"
+
+# A new file has the mode the umask allows; each run needs a name of its own.
+check ed-write-new '9
+9' "$(umask 027; printf 'w new.%s\nq\n' $$ | run ed e1)"
+check ed-write-new-mode -rw-r----- "$(ls -l new.$$ | cut -c1-10)"
+
+# A file that may not be written stays as it is.  Root may write any file.
+if [ "$(id -u)" != 0 ]; then
+	[ ! -e w4 ] || chmod 644 w4
+	echo old >w4
+	chmod 444 w4
+	check ed-write-refused '9
+?
+9' "$(printf 'w w4\nw w1\nq\n' | run ed e1)"
+	check ed-write-refused-file old "$(cat w4)"
+fi
+
+# After a write that fails the buffer is kept and still counts as changed, also
+# when it was unchanged before.  Root could replace a device, so is left out.
+if [ "$(id -u)" != 0 ] && [ -c /dev/full ]; then
+	check ed-write-failed '9
+?
+?
+6
+6
+e6' "$(printf '1d\nw /dev/full\nq\nw e5\nw e6\nf\nq\n' | run ed e1)"
+	check ed-write-after-failure 漢é "$(cat e6)"
+	check ed-write-failed-unchanged '9
+?
+?
+2' "$(printf 'w /dev/full\nq\n2=\nQ\n' | run ed e1)"
+fi
+if [ "$(id -u)" != 0 ]; then
+	check ed-write-device '9
+9' "$(printf 'w /dev/null\nq\n' | run ed e1)"
+	# What was printed comes before what is written to standard output.
+	check ed-write-stdout '9
+ab
+ab
+漢é
+9' "$(printf '1p\nw /dev/stdout\nq\n' | run ed e1)"
+	# A name that gives a descriptor held already is written where that stands.
+	printf '1p\nw /dev/stdout\nq\n' | run_at alias INT e1 >out
+	check ed-write-held '9
+ab
+ab
+漢é
+9' "$(cat out)"
+	echo old >log
+	printf 'w /dev/stdout\nq\n' | run_at alias INT -s e1 >>log
+	check ed-write-appending 'old
+ab
+漢é' "$(cat log)"
+fi
+
+# A call that fails before or after the writing fails the write.  Only a failure
+# before anything in the file changed leaves the buffer as unchanged.
+for call in lseek fcntl ftruncate; do
+	echo old >f5
+	check ed-fail-$call '9
+?
+?
+2' "$(printf 'w f5\nq\n2=\nQ\n' | run_at fail-$call INT e1)"
+	check ed-fail-$call-file old "$(cat f5)"
+done
+echo old >f5
+check ed-fail-fstat '9
+?' "$(printf 'w f5\nq\n2=\nQ\n' | run_at fail-fstat INT e1)"
+check ed-fail-fstat-file old "$(cat f5)"
+echo old >f5
+check ed-fail-close '9
+?
+?
+2' "$(printf 'w f5\nq\n2=\nQ\n' | run_at fail-close INT e1)"
+check ed-fail-close-file "$(cat e1)" "$(cat f5)"
+
+# The end of a terminal's input ends a, i and c, and commands follow it.
+check ed-input-ended-terminal one "$(/usr/bin/python3 -I "$ROOT/tests/text-regex-tools-host-tty.py" "$BIN/ed")"
+
+# A script from a pipe that ends inside a command ends ed, with or without a newline.
+check ed-input-ended-pipe 0 "$(printf 'a\none\n' | run ed; echo $?)"
+check ed-input-ended-partial 0 "$(printf 'a\none' | run ed; echo $?)"
+
+# wq is refused, and makes no file named q.
+wq_dir=$(mktemp -d "$WORK/files/wq.XXXXXX")
+check ed-wq '9
+?
+?
+9' "$(cd "$wq_dir" && printf 'wq\nwq e4\nw e4\nq\n' | run ed ../e1)"
+check ed-wq-file '' "$(ls "$wq_dir" | grep '^q$')"
+
+# A global command that matches no line leaves earlier changes unsaved.
+check ed-global-no-match '9
+?' "$(printf '1d\ng/zz/d\nq\nQ\n' | run ed e1)"
+
+# A read that fails closes its file, so that many of them use up no descriptor.
+check ed-read-closed 9 "$( (ulimit -n 20; { i=0; while [ $i -lt 40 ]; do echo 'r .'; i=$((i + 1)); done; echo 'r e1'; echo Q; } | run ed) | tail -n 1)"
+
+# The lines of a read that fails part way stay, and count as a change.
+check ed-read-failed '?
+?
+漢é' "$(printf 'r e1\nq\n2p\nQ\n' | run_at ferror INT)"
+
+# A pipe whose reader is gone fails the write and not ed; SIGPIPE is as it was after it.
+seq 20000 >big
+[ -p p1 ] || mkfifo p1
+timeout 20 head -c 1 p1 >head.out &
+check ed-write-fifo-closed '108894
+?
+2' "$(printf 'w p1\n2p\nQ\n' | run_at defaults INT big)"
+wait
+{
+	printf 'w w5\n1,$p\nQ\n' | run_at defaults INT -s big
+	echo $? >pipe.status
+} | true
+check ed-write-pipe-restored 141 "$(cat pipe.status)"
+
+# A write that passes the limit of the file size fails, and does not end ed.
+check ed-write-size-limit '108894
+?
+?
+2' "$( (ulimit -f 8; printf 'w big2\nq\n2=\nQ\n' | run_at defaults INT big) )"
+
+# SIGINT, SIGHUP and SIGTERM before the old contents go end ed at once; after
+# that they wait until the file is whole.
+for signal in INT HUP TERM; do
+	case $signal in
+	INT) status=130 ;;
+	HUP) status=129 ;;
+	TERM) status=143 ;;
+	esac
+	seq 100 >s1
+	got=$(printf 'w s1\nQ\n' | run_at fstat $signal e1; echo $?)
+	check ed-signal-before-$signal "9
+$status" "$got"
+	check ed-signal-before-file-$signal "$(seq 100)" "$(cat s1)"
+	seq 100 >s2
+	got=$(printf 'w s2\nQ\n' | run_at ftruncate $signal e1; echo $?)
+	check ed-signal-held-$signal "9
+$status" "$got"
+	check ed-signal-held-file-$signal "$(cat e1)" "$(cat s2)"
+done
+
+# Another kind of file does not hold them back.
+if [ "$(id -u)" != 0 ]; then
+	got=$(printf 'w /dev/null\nQ\n' | run_at fsync INT e1; echo $?)
+	check ed-signal-device '9
+130' "$got"
+fi
+
 check sed-dot 'XX' "$(echo '漢é' | run sed 's/./X/g')"
 check sed-word-edges 'X漢éX aX' "$(echo '漢é a' | run sed 's/\b/X/g;s/Xa/a/')"
 
