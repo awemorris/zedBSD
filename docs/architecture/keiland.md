@@ -351,7 +351,10 @@ it, canceling `mousemove` does not.
   outside the view is taken to the view's edge.
 - **Boundaries**: a selection stays in the document it began in. One that began
   in an editing host ends at the host's edge; one that began outside stops
-  before or after a host or a shadow host it would end in.
+  before or after a host or a shadow host it would end in. An island (an
+  element not edited inside the edited content, as a chip or a mention) is
+  taken whole or not at all: a drag from the content stops before or after it,
+  and one that began in it stops at its start or end.
 - **A press inside the selection** waits: a drag from it begins a new
   selection (there is no drag and drop of text), and a release without moving
   empties it, or puts the caret there in an editing host. A click handler that
