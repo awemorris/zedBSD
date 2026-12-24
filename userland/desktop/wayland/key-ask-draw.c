@@ -27,6 +27,7 @@
 #include "glass.h"
 #include "compose.h"
 #include "lock-keypad-draw.h"
+#include "text-wrap.h"
 
 #include "userland/desktop/wayland/key-ask-secret.h"
 #include "userland/desktop/wayland/key-ask-view.h"
@@ -843,9 +844,7 @@ key_draw_ring(
 }
 
 /*
- * Wraps a text to fit limit pixels: at its last space that fits, else at the
- * last character that fits (a text without spaces, such as Japanese), at
- * most most lines (the last one takes the rest and is cut where it is drawn).
+ * Wraps a text to fit limit pixels, at most most lines (text-wrap.c).
  */
 static void
 key_draw_wrap(
@@ -856,78 +855,9 @@ key_draw_wrap(
 	unsigned most,
 	struct key_draw_block *block)
 {
-	char piece[KEY_DRAW_PIECE];
-	size_t length;
-	size_t start;
-	size_t end;
-	size_t next;
-	size_t space;
-	int32_t width;
-
-	/* No line yet. */
+	/* The text and where its lines are. */
 	block->text = text;
-	block->count = 0U;
-	length = strnlen(text, sizeof(piece) - 1U);
-
-	/* Each line from where the last one ended. */
-	start = 0U;
-	while (start < length && block->count < most) {
-		/* A line starts after the spaces that ended the last. */
-		while (start < length && text[start] == ' ')
-			start++;
-
-		/* Stops when the text is used up. */
-		if (start >= length)
-			break;
-
-		/* The last line takes the rest. */
-		if (block->count == most - 1U) {
-			block->start[block->count] = start;
-			block->length[block->count] = length - start;
-			block->count++;
-			break;
-		}
-
-		/* The line grows a character at a time while it fits, noting its last space. */
-		end = start;
-		space = 0U;
-		while (end < length) {
-			next = end + 1U;
-			while (next < length && ((unsigned char)text[next] & 0xC0U) == 0x80U)
-				next++;
-
-			/* Measures the piece so far. */
-			memcpy(piece, text + start, next - start);
-			piece[next - start] = '\0';
-			width = glass_text_width(server, size, piece);
-			if (width > limit)
-				break;
-
-			/* A space is where a line may break. */
-			if (text[end] == ' ')
-				space = end;
-
-			/* Takes the character into the line. */
-			end = next;
-		}
-
-		/* Cut inside the text: at its last space when there is one. */
-		if (end < length && space > start)
-			end = space;
-
-		/* A character wider than the line still takes a line of its own. */
-		if (end == start) {
-			end = start + 1U;
-			while (end < length && ((unsigned char)text[end] & 0xC0U) == 0x80U)
-				end++;
-		}
-
-		/* The line. */
-		block->start[block->count] = start;
-		block->length[block->count] = end - start;
-		block->count++;
-		start = end;
-	}
+	block->count = kwl_text_wrap(server, size, text, limit, most, block->start, block->length);
 }
 
 /* Draws a wrapped text's lines, each centred. */
