@@ -16,6 +16,9 @@
 #include "vm/interpreter-run.h"
 #include "vm/internal.h"
 
+#include <assert.h>
+#include <stdlib.h>
+
 static vm_value opt_leave_value(const struct interpreter *run, const vm_value *registers,
 				const struct vm_jit_opt_value *value, const uint64_t *locals);
 static vm_value opt_leave_box(uint32_t operation, uint64_t bits);
@@ -39,8 +42,10 @@ vm_jit_leave(
 	vm_value *registers;
 	uint32_t index;
 
-	/* The exit's record, and the frame's registers. */
+	/* The exit's record, within the tables the version was made with, and the frame's registers. */
+	assert(exit < version->exit_count);
 	record = &version->exits[exit];
+	assert(record->count <= version->work_count);
 	registers = &run->realm->stack[run->base + FRAME_HEADER];
 
 	/* Every value, before any register changes. */
@@ -58,6 +63,7 @@ vm_jit_leave(
 	/* The interpreter does the instruction. */
 	run->pc = record->pc;
 
+	/* Succeeded: the frame is restored. */
 	return INTERPRETER_STEP;
 }
 
@@ -72,7 +78,6 @@ opt_leave_value(
 	vm_value result;
 
 	/* A slot's value is boxed, a register's or a constant is taken as it is. */
-	result = VM_VALUE_UNDEFINED;
 	switch (value->kind) {
 	case VM_JIT_OPT_FROM_INT32:
 		result = opt_leave_box(VM_JIT_IR_BOX_INT32, locals[value->where]);
@@ -92,13 +97,18 @@ opt_leave_value(
 	case VM_JIT_OPT_FROM_POOL:
 		result = run->code->constants[value->where];
 		break;
+	case VM_JIT_OPT_FROM_UNDEFINED:
+		result = VM_VALUE_UNDEFINED;
+		break;
 	case VM_JIT_OPT_FROM_EMPTY:
 		result = VM_VALUE_EMPTY;
 		break;
 	default:
-		break;
+		/* No plan makes another kind: the version's tables are broken. */
+		abort();
 	}
 
+	/* Gives the value for the register. */
 	return result;
 }
 
@@ -116,5 +126,6 @@ opt_leave_box(
 	result = VM_VALUE_UNDEFINED;
 	(void)typed->function(bits, 0, &result);
 
+	/* Gives the boxed value. */
 	return (vm_value)result;
 }

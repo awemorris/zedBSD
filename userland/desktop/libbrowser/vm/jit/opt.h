@@ -43,7 +43,9 @@
  *   second result register holds the second result and then its result
  *   register the result.  Its function writes no other register of the frame:
  *   scripts it runs have their own frames, and a collector changes addresses
- *   in place, so the values stay the same.
+ *   in place, so the values stay the same.  A function that fails may have
+ *   written the second result already.  A unit with handlers is not optimized
+ *   now; when it is, a handler's entry must take that register as not known.
  * - A for-in or for-of step writes its result register only on the way on.
  * - A typed operation, a loop's head, a jump and the constants' nodes write
  *   no register of the frame (a MOV is no node at all).
@@ -175,6 +177,12 @@ struct vm_jit_opt_exit {
  * vectors hold what they name.  The slots are the values' first
  * (value_slots), then the conversions' temporaries (temp_slots), then the
  * truth of a conditional jump.
+ *
+ * A node's result never takes the slot of one of its own operands, though the
+ * operand is used no more.  Giving it that slot would be right only as long
+ * as all three of these hold: a typed operation's function writes its result
+ * only when it does not leave, the code reads every operand before it writes
+ * the result, and a node's exit record does not read its result.
  */
 struct vm_jit_opt_plan {
 	uint32_t node_count;
@@ -205,9 +213,9 @@ void vm_jit_opt_plan_release(struct vm_jit_opt_plan *plan);
 /*
  * Puts copies that are to happen at once into an order that does the same one
  * at a time: each place is read before it is written over, and a cycle is
- * broken with the scratch register.  The places written are all different;
- * ordered has room for twice the copies.  Returns 0, ENOMEM, or EINVAL for a
- * write of a place that is no register or slot, or two writes of one place.
+ * broken with the scratch register.  The places written are all different,
+ * which the caller sees to; ordered has room for twice the copies.  Returns
+ * 0, ENOMEM, or EINVAL for a write of a place that is no register or slot.
  */
 int vm_jit_opt_copies(const struct vm_jit_opt_move *wanted, uint32_t count, struct vm_jit_opt_move *ordered, uint32_t *ordered_count);
 
@@ -215,7 +223,13 @@ int vm_jit_opt_copies(const struct vm_jit_opt_move *wanted, uint32_t count, stru
  * What vm_jit_leave reads of a version of a unit: its exit records, the
  * values they name, and room for the values of the record with the most.
  * The tables are the version's own and do not change once it is made; the
- * room is written by each exit and holds nothing between two.
+ * room is written by each exit and holds nothing between two, so a version is
+ * run by one thread at a time.
+ *
+ * work has room for work_count values, which is the largest count of all the
+ * exit records.  Whoever makes a version checks this once, and that every
+ * exit the code names is below exit_count: vm_jit_leave checks them by assert
+ * alone.
  */
 struct vm_jit_opt {
 	struct vm_jit_opt_exit *exits;

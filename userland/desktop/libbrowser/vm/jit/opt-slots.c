@@ -9,11 +9,14 @@
  * The plan of a specialized graph (opt.h).
  *
  * The typed values get slots first: the blocks and their nodes are numbered
- * one after the other, each typed value lives from its definition to the
+ * one after the other, and each typed value lives from its definition to the
  * last use of it (the arguments of a node, its state, a block's end, a phi's
- * argument at the end of the predecessor), and a value alive into a loop
- * lives to the loop's end.  A slot is given to the values whose lives do not
- * meet, as a linear scan with no machine register does.
+ * argument at the end of the predecessor).  A slot is given to the values
+ * whose lives do not meet, as a linear scan with no machine register does.
+ *
+ * No life is lengthened over a loop: a typed value used past its block is at
+ * the end of every block on the way, the latch of a loop it lives in too, and
+ * the checker's rule HELD (ir-verify.c) keeps that premise.
  *
  * Then the blocks are walked, each with what the registers of the frame hold
  * at its start, and the writes, the operands and the exit records of each
@@ -58,11 +61,9 @@ static int opt_constant(uint32_t op);
 static void opt_number(struct opt_making *making);
 static void opt_lives(struct opt_making *making);
 static void opt_use(struct opt_making *making, uint32_t value, uint32_t at);
-static void opt_loops(struct opt_making *making);
 static int opt_assign(struct opt_making *making);
 static int opt_walk(struct opt_making *making);
-static void opt_head(struct opt_making *making, uint32_t block);
-static uint32_t opt_out(const struct vm_jit_ir *graph, uint32_t block, uint32_t reg);
+static int opt_head(struct opt_making *making, uint32_t block);
 static int opt_node(struct opt_making *making, uint32_t block, uint32_t node);
 static int opt_typed_node(struct opt_making *making, uint32_t node);
 static int opt_done_generically(struct opt_making *making, uint32_t node);
@@ -122,7 +123,6 @@ vm_jit_opt_plan_make(
 	if (error == 0) {
 		opt_number(&making);
 		opt_lives(&making);
-		opt_loops(&making);
 		error = opt_assign(&making);
 	}
 
@@ -173,8 +173,9 @@ vm_jit_opt_plan_release(
  * dropped; a copy goes once nothing still to be done reads the place it
  * writes; what is left then is cycles, each broken by keeping one place's
  * value in the scratch register and reading it from there.  Returns 0,
- * ENOMEM, or EINVAL for a write of no register or slot or two of one place;
- * ordered has room for twice count.
+ * ENOMEM, or EINVAL for a write of no register or slot; the places written
+ * are all different, which the caller sees to, and ordered has room for twice
+ * count.
  */
 int
 vm_jit_opt_copies(
@@ -200,15 +201,10 @@ vm_jit_opt_copies(
 	if (count == 0U)
 		return 0;
 
-	/* Each written place is a register or a slot, and written once. */
+	/* Each written place is a register or a slot. */
 	for (index = 0; index < count; index++) {
 		if (wanted[index].to.kind != VM_JIT_OPT_PLACE_REGISTER && wanted[index].to.kind != VM_JIT_OPT_PLACE_SLOT)
 			return EINVAL;
-		for (other = 0; other < index; other++) {
-			same = opt_same_place(&wanted[other].to, &wanted[index].to);
-			if (same)
-				return EINVAL;
-		}
 	}
 
 	/* The work tables, one piece each. */
@@ -532,57 +528,6 @@ opt_use(
 }
 
 /*
- * Lets every value alive at a loop's head, defined before it, live to the
- * loop's end: the end of the block whose edge goes back to the head.  Passes
- * until nothing moves, for loops in loops.
- */
-static void
-opt_loops(
-	struct opt_making *making)
-{
-	const struct vm_jit_ir *graph;
-	uint32_t block;
-	uint32_t head;
-	uint32_t edge;
-	uint32_t node;
-	uint32_t start;
-	uint32_t end;
-	int typed;
-	int changed;
-
-	graph = making->graph;
-	changed = 1;
-	while (changed != 0) {
-		changed = 0;
-		for (block = 0; block < graph->block_count; block++) {
-			for (edge = 0; edge < graph->blocks[block].succ_count; edge++) {
-				/* Only an edge back. */
-				head = graph->blocks[block].succ[edge];
-				if (head > block)
-					continue;
-
-				/* Each value from before the head that is used at it or after. */
-				start = making->start[head];
-				end = making->end[block];
-				for (node = 0; node < graph->node_count; node++) {
-					if (graph->nodes[node].block == VM_JIT_IR_NONE)
-						continue;
-					typed = opt_typed(graph, node);
-					if (!typed)
-						continue;
-					if (making->position[node] >= start ||
-					    making->last[node] < start ||
-					    making->last[node] >= end)
-						continue;
-					making->last[node] = end;
-					changed = 1;
-				}
-			}
-		}
-	}
-}
-
-/*
  * Gives each typed value, in the order of the definitions, the lowest slot
  * whose value is not used at or after its definition.
  */
@@ -602,6 +547,8 @@ opt_assign(
 	graph = making->graph;
 	plan = making->plan;
 	used = 0;
+
+	/* The values in the order they are defined, block after block. */
 	for (block = 0; block < graph->block_count; block++) {
 		for (node = graph->blocks[block].first; node != VM_JIT_IR_NONE; node = graph->nodes[node].next) {
 			typed = opt_typed(graph, node);
@@ -637,10 +584,13 @@ opt_walk(
 	uint32_t node;
 	int error;
 
+	/* Each block, in the order of the ids. */
 	graph = making->graph;
 	for (block = 0; block < graph->block_count; block++) {
 		/* What the frame holds as the block starts, then what each node does with it. */
-		opt_head(making, block);
+		error = opt_head(making, block);
+		if (error != 0)
+			return error;
 		for (node = graph->blocks[block].first; node != VM_JIT_IR_NONE; node = graph->nodes[node].next) {
 			error = opt_node(making, block, node);
 			if (error != 0)
@@ -660,9 +610,10 @@ opt_walk(
 /*
  * Sets what each register holds at a block's start (opt.h's rules): the
  * values the predecessors agree on, a boxed phi, nothing known else.  The
- * entry block's registers come from its nodes.
+ * entry block's registers come from its nodes.  Returns 0, or EINVAL for a
+ * block on a loop's way on that does not take the loop's result first.
  */
-static void
+static int
 opt_head(
 	struct opt_making *making,
 	uint32_t block)
@@ -689,7 +640,7 @@ opt_head(
 	for (reg = 0; reg < making->registers; reg++)
 		making->holds[reg] = VM_JIT_IR_NONE;
 	if (owner->kind == VM_JIT_IR_BLOCK_ENTRY)
-		return;
+		return 0;
 
 	/* The registers alive here: the bytecode block's, or on an edge those of the block it goes on to. */
 	flow = owner->flow;
@@ -705,7 +656,7 @@ opt_head(
 		value = VM_JIT_IR_NONE;
 		for (index = 0; index < owner->pred_count; index++) {
 			pred = graph->preds[owner->preds + index];
-			other = opt_out(graph, pred, reg);
+			other = vm_jit_ir_out_value(graph, pred, reg);
 			if (index == 0U)
 				value = other;
 			if (other != value) {
@@ -727,44 +678,26 @@ opt_head(
 			making->holds[made->aux] = node;
 	}
 
-	/* The loop's function wrote the register of its result on the way here. */
-	if (owner->kind == VM_JIT_IR_BLOCK_EDGE) {
-		last = graph->blocks[graph->preds[owner->preds]].last;
-		step = &graph->nodes[last];
-		words = graph->flow->code->words;
-		reg = words[step->pc + vm_jit_ir_opcodes[step->opcode].result];
-		making->holds[reg] = VM_JIT_IR_NONE;
-	}
-}
+	/*
+	 * On a loop's way on, its function wrote the register of its result, so
+	 * what was found for it above is stale.  Its PROJ, the block's first
+	 * node, takes the new value before anything can ask.
+	 */
+	if (owner->kind != VM_JIT_IR_BLOCK_EDGE)
+		return 0;
+	last = graph->blocks[graph->preds[owner->preds]].last;
+	step = &graph->nodes[last];
+	words = graph->flow->code->words;
+	reg = words[step->pc + vm_jit_ir_opcodes[step->opcode].result];
+	alive = vm_jit_ir_set_has(live, reg);
+	if (!alive)
+		return 0;
+	node = owner->first;
+	if (node == VM_JIT_IR_NONE || graph->nodes[node].op != VM_JIT_IR_PROJ || graph->nodes[node].aux != 0U)
+		return EINVAL;
 
-/* Gives the value a block ends with in a register, NONE when the register is not alive there. */
-static uint32_t
-opt_out(
-	const struct vm_jit_ir *graph,
-	uint32_t block,
-	uint32_t reg)
-{
-	const struct vm_jit_ir_entry *entries;
-	uint32_t low;
-	uint32_t high;
-	uint32_t middle;
-
-	/* The list is in rising order of the registers. */
-	entries = &graph->entries[graph->blocks[block].outs];
-	low = 0;
-	high = graph->blocks[block].out_count;
-	while (low < high) {
-		middle = low + (high - low) / 2U;
-		if (entries[middle].reg == reg)
-			return entries[middle].value;
-		if (entries[middle].reg < reg)
-			low = middle + 1U;
-		else
-			high = middle;
-	}
-
-	/* The register is not in it. */
-	return VM_JIT_IR_NONE;
+	/* Succeeded: the head is set. */
+	return 0;
 }
 
 /* Plans one node and notes what it leaves in the registers. */
@@ -785,6 +718,8 @@ opt_node(
 	typed = vm_jit_typed_op(made->op);
 	if (typed != NULL) {
 		error = opt_typed_node(making, node);
+
+		/* Gives whether it was planned. */
 		return error;
 	}
 
@@ -890,6 +825,12 @@ opt_done_generically(
 	uint32_t reg;
 	int error;
 
+	/* A function that writes a result has a state: without one the frame would be left stale under it. */
+	made = &making->graph->nodes[node];
+	info = &vm_jit_ir_opcodes[made->opcode];
+	if ((info->result != 0U || info->second != 0U) && made->state == VM_JIT_IR_NONE)
+		return EINVAL;
+
 	/* What it reads and what its state keeps. */
 	error = opt_reads(making, node);
 	if (error != 0)
@@ -902,8 +843,6 @@ opt_done_generically(
 		return error;
 
 	/* The second result, its own node right after. */
-	made = &making->graph->nodes[node];
-	info = &vm_jit_ir_opcodes[made->opcode];
 	words = making->graph->flow->code->words;
 	if (info->second != 0U) {
 		next = made->next;
@@ -1081,8 +1020,10 @@ opt_end_wants(
 	uint32_t next;
 	int typed;
 	int boxed;
+	int phi;
 	int error;
 
+	/* Each value the end keeps. */
 	owner = &making->graph->blocks[block];
 	for (index = 0; index < owner->out_count; index++) {
 		entry = &making->graph->entries[owner->outs + index];
@@ -1093,7 +1034,8 @@ opt_end_wants(
 			boxed = 0;
 			for (edge = 0; edge < owner->succ_count; edge++) {
 				next = owner->succ[edge];
-				if (opt_boxed_phi(making->graph, next, entry->reg))
+				phi = opt_boxed_phi(making->graph, next, entry->reg);
+				if (phi)
 					boxed = 1;
 			}
 			if (!boxed)
@@ -1254,7 +1196,9 @@ opt_source(
 
 /*
  * Gives a register that holds a value, one the list being made does not
- * write when there is one, NONE when no register holds it.
+ * write when there is one, NONE when no register holds it.  Preferring one
+ * that is not written only spares moves: the order of the copies is right
+ * with any holder.
  */
 static uint32_t
 opt_holder(
@@ -1264,6 +1208,7 @@ opt_holder(
 	uint32_t reg;
 	uint32_t found;
 
+	/* The first that holds it and keeps it, else the first that holds it. */
 	found = VM_JIT_IR_NONE;
 	for (reg = 0; reg < making->registers; reg++) {
 		if (making->holds[reg] != value)
@@ -1305,7 +1250,9 @@ opt_immediate(
 
 /*
  * Gives the temporary a value is converted into in the list being made,
- * converting it once.  A list converts at most one value by register.
+ * converting it once.  A list converts at most one value by register.  The
+ * search for one converted already only spares calls and temporaries; the
+ * moves are right without it.
  */
 static int
 opt_convert(
@@ -1539,6 +1486,7 @@ opt_edges(
 	uint32_t edge;
 	int error;
 
+	/* Edge after edge, by successor. */
 	for (edge = 0; edge < making->graph->blocks[block].succ_count; edge++) {
 		error = opt_edge(making, block, edge);
 		if (error != 0)
@@ -1627,6 +1575,7 @@ opt_pred_index(
 		before--;
 	}
 
+	/* Gives its place. */
 	return index;
 }
 
