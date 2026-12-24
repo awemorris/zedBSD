@@ -1327,8 +1327,7 @@ flex_layout(
 	}
 
 	/* An auto-height, unwrapped column uses its minimum height for free-space placement. */
-	if (!row && !wrap && box->style->height.unit == CSS_UNIT_AUTO &&
-	    box->style->min_height.unit == CSS_UNIT_PX && box->style->max_height.unit == CSS_UNIT_NONE) {
+	if (!row && !wrap && box->style->height.unit == CSS_UNIT_AUTO && box->style->min_height.unit == CSS_UNIT_PX) {
 		sizing = 0;
 		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			sizing = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
@@ -1356,6 +1355,10 @@ flex_layout(
 			used += gap_main * (layout_unit)(count - 1U);
 		if (used > layout_from_px(box->style->max_height.value) - sizing) {
 			available = layout_from_px(box->style->max_height.value) - sizing;
+
+			/* The minimum wins over a smaller maximum. */
+			if (box->style->min_height.unit == CSS_UNIT_PX && available < layout_from_px(box->style->min_height.value) - sizing)
+				available = layout_from_px(box->style->min_height.value) - sizing;
 			if (available < 0)
 				available = 0;
 		}
