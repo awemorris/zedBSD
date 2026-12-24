@@ -1225,6 +1225,8 @@ int bind_csp_meta_parsed(void *context, struct dom_element *meta);
 void bind_csp_release(struct bind_window *window);
 int bind_refresh(struct bind_window *window, const char *content, size_t length);
 int bind_csp_list_matches(const char *list, size_t length, const struct net_url *url, const struct net_url *self, int redirected);
+/* The window's number when a policy of it has a directive for the kind (a reporting one too), else 0 (also for NULL). */
+uint64_t bind_csp_governs(const struct bind_window *window, enum bind_csp_kind kind);
 /* The rules a window's enforced policies give for a redirect of an action of a kind (a text for bind_csp_hop_refused; nothing is added when none governs it). */
 int bind_csp_hop_rules(const struct bind_window *window, enum bind_csp_kind kind, struct wb_buffer *out);
 /* Whether rules refuse a redirect's next URL; reads only its arguments, so it may run on the network thread. */

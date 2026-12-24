@@ -861,6 +861,35 @@ bind_csp_list_matches(
 }
 
 /*
+ * Tells what a picture or other resource of a kind is judged by in a window: the window's number when one of its
+ * policies (a reporting one too, which has to tell) has a directive for the kind, 0 when none has or there is no
+ * window.  A caller keeps what was judged for one window apart from another's by this.
+ */
+uint64_t
+bind_csp_governs(
+	const struct bind_window *window,
+	enum bind_csp_kind kind)
+{
+	size_t index;
+	int position;
+	int picked;
+
+	/* A window under no policy judges nothing. */
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+
+	/* The first policy with a directive that answers the kind is enough. */
+	for (index = 0; index < window->csp_count; index++) {
+		picked = csp_pick(window->csp[index], &csp_kinds[kind], &position);
+		if (picked)
+			return window->number;
+	}
+
+	/* Succeeded: no policy looks at the kind. */
+	return 0;
+}
+
+/*
  * Appends to a text the rules that a window's enforced policies give for a redirect of an action of a kind.
  *
  * A line "S <URL>" says what 'self' stands for in the "E <source list>" lines after it.  A policy that only reports
