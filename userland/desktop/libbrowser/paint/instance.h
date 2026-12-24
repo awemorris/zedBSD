@@ -10,7 +10,8 @@
  * gpu_instance as paint/vulkan.c stages it (paint/damage.c and
  * paint/diagnose.c read it), and struct gpu_item as the vertex shaders read
  * it, which gpu_item_pack makes of a staged one when the buffer is written.
- * Private to the GPU renderer.
+ * Also the cuts of a large rounded rectangle or image into pieces that the
+ * renderer and its pixel test draw alike.  Private to the GPU renderer.
  */
 
 #ifndef KEILAND_BROWSER_PAINT_INSTANCE_H
