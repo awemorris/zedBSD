@@ -5153,6 +5153,86 @@ test_size_passes_end_to_end(void)
 }
 
 /*
+ * Checks how -Os aligns functions: not to 16 bytes, but still to the
+ * instructions of the CPU where those are longer than one byte, so that
+ * bytes written before a function never leave it where it cannot run.
+ */
+static void
+test_function_alignment_end_to_end(void)
+{
+	static const char plain[] =
+		"__asm__(\".byte 0\");\n"
+		"int first(int a) { return a + 1; }\n"
+		"int second(int a) { return a + 2; }\n";
+	static const char odd[] =
+		"void first(void) { __asm__(\".byte 0\"); }\n"
+		"int second(void) { return 2; }\n";
+	static const struct {
+		const char *target;
+		unsigned power;		/* of the alignment -Os asks for; 0 is none */
+		int asm_byte;		/* asm statements there can leave a function short of an instruction */
+	} targets[] = {
+		{ "x86_64", 0, 0 },
+		{ "i386", 0, 0 },
+		{ "arm64", 2, 1 },
+		{ "riscv64", 1, 1 },
+		{ "ppc32", 2, 0 },
+		{ "ppc64", 2, 0 },
+		{ "m68k", 1, 0 }
+	};
+	static const char *const levels[] = { "-O1", "-Os" };
+	char command[PATH_MAX_TEST];
+	char wanted[32];
+	const char *host_bin;
+	unsigned expected;
+	unsigned count;
+	size_t index;
+	size_t level;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_function_alignment_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	write_file_in_run("al.c", plain);
+	write_file_in_run("ao.c", odd);
+	for (index = 0; index < ZC_COUNTOF(targets); index++) {
+		/* The file-scope asm is written after the functions; the object is made all the same. */
+		snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target %s --sysroot /s -nostdinc -S -Os -o al.s al.c && '%s/cc' --target %s --sysroot /s -nostdinc -c -Os -o al.o al.c 2> al.err", run_directory, host_bin, targets[index].target, host_bin, targets[index].target);
+		status = run_command(command);
+		CHECK_I64(status, 0);
+
+		/* Two functions, each with the alignment of the target and no other. */
+		expected = 0;
+		if (targets[index].power != 0)
+			expected = 2;
+
+		count = count_lines_in_run("al.s", "\t.p2align");
+		CHECK_U64(count, expected);
+		snprintf(wanted, sizeof(wanted), "\t.p2align %u", targets[index].power);
+		count = count_lines_in_run("al.s", wanted);
+		CHECK_U64(count, expected);
+
+		/*
+		 * One byte of inline asm in the function before: the assembler
+		 * cannot pad these CPUs from there, and says so at -Os as at -O1
+		 * instead of placing second at an odd address.
+		 */
+		if (!targets[index].asm_byte)
+			continue;
+
+		for (level = 0; level < ZC_COUNTOF(levels); level++) {
+			snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target %s --sysroot /s -nostdinc -c %s -o ao.o ao.c 2> ao.err; test $? -ne 0 && grep -q 'bytes of code padding' ao.err", run_directory, host_bin, targets[index].target, levels[level]);
+			status = run_command(command);
+			CHECK_I64(status, 0);
+		}
+	}
+}
+
+/*
  * Checks where the cc program passes a struct whose alignment a typedef
  * lowered: the calling conventions place it by the natural alignment of the
  * struct (16 here, 64 in the Microsoft convention cases), both at a call and
@@ -6402,6 +6482,7 @@ main(void)
 	test_branch_forms_end_to_end();
 	test_push_saves_end_to_end();
 	test_size_passes_end_to_end();
+	test_function_alignment_end_to_end();
 	test_lowered_typedef_passing_end_to_end();
 	test_extra_options_end_to_end();
 	test_relocatable_end_to_end();

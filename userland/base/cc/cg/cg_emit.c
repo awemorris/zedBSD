@@ -56,6 +56,7 @@ static void emit_reloc_word(const struct ir_module *module, const struct ir_data
 static unsigned pointer_size(const struct ir_module *module);
 static unsigned log2_align(unsigned align);
 static const char *type_marker(const struct ir_module *module);
+static void emit_instruction_alignment(const struct ir_module *module, struct zc_buf *out);
 static uint64_t zero_run_length(const unsigned char *bytes, uint64_t length);
 static void emit_object_body(const struct ir_symbol *symbol, const struct ir_module *module, struct zc_buf *out);
 
@@ -147,11 +148,15 @@ cg_emit_function_begin(
 	zc_buf_printf(out, "\t.type %s, %sfunction\n", entry->name, marker);
 
 	/*
-	 * Aligns the entry to 16 bytes, except with the no-function-align pass,
-	 * where the alignment the assembler gives instructions is enough.
+	 * Aligns the entry to 16 bytes.  With the no-function-align pass it is
+	 * aligned only as the instructions of the CPU need: the assembler does
+	 * not do that by itself after bytes of inline asm or of an object placed
+	 * in the same section.
 	 */
 	if (entry->func == NULL || (entry->func->passes & IR_PASS_NO_FUNCTION_ALIGN) == 0)
 		zc_buf_puts(out, "\t.p2align 4\n");
+	else
+		emit_instruction_alignment(module, out);
 
 	/* Puts the label of the function. */
 	zc_buf_printf(out, "%s:\n", entry->name);
@@ -608,6 +613,30 @@ type_marker(
 
 	/* Succeeded: the marker of the other targets. */
 	return "@";
+}
+
+/* Aligns to the instructions of the CPU: nothing on x86, where an instruction may begin at any address. */
+static void
+emit_instruction_alignment(
+	const struct ir_module *module,
+	struct zc_buf *out)
+{
+	/* The same smallest instructions as the assembler assumes for the target. */
+	switch (module->target->arch) {
+	case ZC_ARCH_ARM64:
+	case ZC_ARCH_PPC32:
+	case ZC_ARCH_PPC64:
+		zc_buf_puts(out, "\t.p2align 2\n");
+		break;
+
+	case ZC_ARCH_RISCV64:
+	case ZC_ARCH_M68K:
+		zc_buf_puts(out, "\t.p2align 1\n");
+		break;
+
+	default:
+		break;
+	}
 }
 
 /* Writes the contents of an object: zeros for an empty image, otherwise bytes and pointer words in offset order. */

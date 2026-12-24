@@ -162,8 +162,8 @@ set of the function they compile. `-O2` adds `short-branch` (the two-byte forms
 of x86_64 jumps, chosen by the assembler, which always uses them for `.s` and
 `.S` files) and `push-saves` (x86_64 saves of the preserved registers by push
 and pop, at the places the moves used); `-Os` adds these, `size-inline`
-(smaller inlining limits) and `no-function-align` (no padding before a
-function). `-O1` runs none of them.
+(smaller inlining limits) and `no-function-align` (functions not padded to
+16 bytes). `-O1` runs none of them.
 `userland/base/cc/tests/opt-bisect.sh` uses the range and the single passes to
 find the file, function and pass that changes a program's behaviour.
 
