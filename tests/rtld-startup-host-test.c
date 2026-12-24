@@ -39,10 +39,28 @@
  *             ask() hands RTLD_DEFAULT to dlsym() from inside its library
  *   rN        N rounds in which two threads open libt.so and libu.so at once,
  *             which both need libs.so
+ *   kNAME     opens NAME and closes it again, 20 times; "cycled" when every
+ *             open worked, "none" when every one failed, "mixed" otherwise
+ *   m         "same" when the process maps as many pages as at the last m,
+ *             "changed" otherwise
+ *   hide      renames lib1.so in the directory of the libraries to lib1.so.old
+ *   show      renames it back
+ *   swap      renames lib1.so to lib1.so.old and lib1.so.new, another file of
+ *             the same name, to lib1.so
+ *   unswap    renames both back
  *
- * A constructor of some objects calls hook(), which opens a library by name and
- * closes it; "+" is written when both worked, "?" when one did not.  Given an
- * empty name, hook() writes the foo of the global scope instead, as p does.
+ * The last four write "done", or "failed" when a rename did not work.
+ *
+ *   e         the message of dlerror(), or "-" when there is none
+ *   FN        makes the Nth mmap the loader asks for from now on fail, once,
+ *             and writes "set"
+ *   bN        "elf" when the base dladdr() gives for the get() of the Nth
+ *             object opened holds its ELF header, "lost" otherwise
+ *
+ * A constructor or destructor of some objects calls hook(), which opens a
+ * library by name and closes it; "+" is written when both worked, "?" when one
+ * did not.  Given an empty name, hook() writes the foo of the global scope
+ * instead, as p does; given "~", it closes the first object opened.
  *
  * The constructor of a scripted object, libX.so, calls hook("#X"), and its
  * destructor hook("~X"); both carry out what TEST_SCRIPT says for them.  A
@@ -59,11 +77,14 @@
  *   tN, jN    starts thread N, and waits for it to end
  *   W         waits until a thread waits for a constructor to end
  *   iX        waits until the constructor of libX.so has started
+ *   dX        waits until the destructor of libX.so has started
  *   nX        writes "unfinished:X " unless the constructor of libX.so ended
  *   h         holds the thread until the process ends
  *   z         sleeps a short while
  *   f         forks; the child goes on, and the parent waits for it, writes
  *             "parent" and ends
+ *   F         forks; the child goes on, and the parent waits for it, writes
+ *             "parent " and goes on too
  *   x         writes "exit", runs the destructors and ends the process
  *
  * A wait that does not come within two seconds writes "timeout ".  A
@@ -104,6 +125,7 @@
 #define HOST_SYS_ARCH_PRCTL	158
 #define HOST_SYS_GETTID		186
 #define HOST_SYS_FUTEX		202
+#define HOST_SYS_RENAME		82
 #define HOST_SYS_EXIT_GROUP	231
 
 /* The host's private futex operations, and the most one wake may ask for. */
@@ -128,6 +150,7 @@
 #define HOST_ARCH_SET_FS	0x1002
 #define HOST_ARCH_GET_FS	0x1003
 #define HOST_ENOENT		2
+#define HOST_ENOMEM		12
 
 /* The threads a script may start, numbered from 1, and the room of each stack. */
 #define TEST_THREADS		4
@@ -143,7 +166,10 @@
 #define HOST_STAT_SIZE		6
 
 /* The most objects one run opens. */
-#define TEST_HANDLES_MAX	8
+#define TEST_HANDLES_MAX	48
+
+/* How many times the command kNAME opens and closes. */
+#define TEST_CYCLES		20U
 
 /* The room of the program and of the interpreter, larger than either. */
 #define TEST_IMAGE_SIZE		(1024U * 1024U)
@@ -153,6 +179,9 @@ static void *test_handles[TEST_HANDLES_MAX];
 
 /* How many of test_handles are filled. */
 static unsigned test_handle_count;
+
+/* How many mmaps are left up to the one that FN makes fail, 0 when none. */
+static unsigned test_mmap_countdown;
 
 /*
  * The first thread pointer the loader set, zero before it does: until then a
@@ -170,6 +199,9 @@ static const char *test_directory;
 /* How often each constructor started, and whether it ended, by its letter. */
 static unsigned test_started[256];
 static unsigned test_ended[256];
+
+/* How often each destructor started, by its letter. */
+static unsigned test_destroyed[256];
 
 /* The stacks of the threads, and whether each has ended its part. */
 static unsigned char test_stacks[TEST_THREADS + 1][TEST_STACK_SIZE] __attribute__((aligned(64)));
@@ -205,6 +237,7 @@ static void test_get(void *handle);
 static void test_foo(void *handle);
 static void test_version(void *handle);
 static void test_ask(void *handle);
+static void test_base(void *handle);
 static void test_value(const int *foo);
 static void test_write(const char *text);
 static void test_write_number(int number);
@@ -221,9 +254,14 @@ static char test_object_letter(const struct rtld_object *object);
 static void test_event(const char *word, char letter);
 static void test_spawn(unsigned number);
 static void test_join(unsigned number);
-static void test_fork(void);
+static void test_fork(int goes_on);
 static void test_wait_for_waiter(void);
 static void test_wait_for_start(char letter);
+static void test_wait_for_destructor(char letter);
+static void test_cycle(const char *name);
+static void test_mapped(void);
+static int test_move_library(const char *command);
+static int test_rename(const char *from, const char *to);
 static void test_sleep(unsigned long microseconds);
 static int test_list_whole(void);
 static void test_stress(const char *count);
@@ -278,6 +316,13 @@ rtld_syscall6(
 	case KERN_SYS_mprotect:
 		return host_call(HOST_SYS_MPROTECT, a0, a1, a2, 0, 0, 0);
 	case KERN_SYS_mmap:
+		/* The call that FN asked to fail gets no memory, and only that one. */
+		if (test_mmap_countdown != 0) {
+			test_mmap_countdown--;
+			if (test_mmap_countdown == 0)
+				return -HOST_ENOMEM;
+		}
+
 		flags = 0;
 		if ((a3 & MAP_SHARED) != 0)
 			flags |= HOST_MAP_SHARED;
@@ -531,6 +576,17 @@ test_hook(
 	void *program;
 	int closed;
 
+	/* A destructor closes the first object the program opened. */
+	if (name[0] == '~' && name[1] == '\0') {
+		closed = __rtld_dlclose(test_handles[0]);
+		if (closed != 0) {
+			test_write("?");
+			return;
+		}
+		test_write("+");
+		return;
+	}
+
 	/* A scripted object's constructor or destructor. */
 	if (name[0] == '#') {
 		test_constructor(name[1]);
@@ -589,6 +645,9 @@ test_command(
 	const char *command)
 {
 	unsigned number;
+	unsigned countdown;
+	unsigned i;
+	const char *message;
 	void *program;
 	int flags;
 
@@ -615,9 +674,45 @@ test_command(
 		return;
 	}
 
+	/* Changes which file a library's name names. */
+	if (test_move_library(command))
+		return;
+
+	/* What dlerror() reports, or "-" when nothing failed. */
+	if (rtld_strcmp(command, "e") == 0) {
+		message = __rtld_dlerror();
+		if (message == NULL)
+			test_write("-");
+		else
+			test_write(message);
+		return;
+	}
+
+	/* Makes a later mmap fail. */
+	if (command[0] == 'F') {
+		countdown = 0;
+		for (i = 1; command[i] >= '0' && command[i] <= '9'; i++)
+			countdown = countdown * 10U + (unsigned)(command[i] - '0');
+		test_mmap_countdown = countdown;
+		test_write("set");
+		return;
+	}
+
 	/* The rounds of two threads that open at once. */
 	if (command[0] == 'r') {
 		test_stress(command + 1);
+		return;
+	}
+
+	/* Opens and closes one object over and over. */
+	if (command[0] == 'k') {
+		test_cycle(command + 1);
+		return;
+	}
+
+	/* Looks whether the mappings grew or shrank since the last look. */
+	if (rtld_strcmp(command, "m") == 0) {
+		test_mapped();
 		return;
 	}
 
@@ -645,6 +740,8 @@ test_command(
 		test_version(test_handles[number]);
 	} else if (command[0] == 'a') {
 		test_ask(test_handles[number]);
+	} else if (command[0] == 'b') {
+		test_base(test_handles[number]);
 	} else if (command[0] == 'c') {
 		if (__rtld_dlclose(test_handles[number]) == 0)
 			test_write("closed");
@@ -742,6 +839,40 @@ test_ask(
 
 	foo = ask(RTLD_DEFAULT);
 	test_value(foo);
+}
+
+/* Writes whether the base dladdr() gives for a handle's get() holds its ELF header. */
+static void
+test_base(
+	void *handle)
+{
+	static const unsigned char magic[4] = { 0x7f, 'E', 'L', 'F' };
+	const unsigned char *header;
+	Dl_info information;
+	void *get;
+	unsigned i;
+	int found;
+
+	get = __rtld_dlsym(handle, "get");
+	if (get == NULL) {
+		test_write("none");
+		return;
+	}
+	found = __rtld_dladdr(get, &information);
+	if (!found) {
+		test_write("lost");
+		return;
+	}
+
+	/* The header begins with the four bytes every ELF file begins with. */
+	header = information.dli_fbase;
+	for (i = 0; i < 4U; i++) {
+		if (header[i] != magic[i]) {
+			test_write("lost");
+			return;
+		}
+	}
+	test_write("elf");
 }
 
 /* Calls the get() a lookup finds and writes what it returns. */
@@ -844,6 +975,9 @@ static void
 test_destructor(
 	char letter)
 {
+	/* A thread may wait for the destructor to start. */
+	__atomic_fetch_add(&test_destroyed[(unsigned char)letter], 1U, __ATOMIC_SEQ_CST);
+
 	test_script_run((char)(letter - 'a' + 'A'));
 }
 
@@ -902,6 +1036,7 @@ test_script_argument(
 	case 't':
 	case 'j':
 	case 'i':
+	case 'd':
 	case 'n':
 		return 1;
 	default:
@@ -948,6 +1083,9 @@ test_script_op(
 	case 'i':
 		test_wait_for_start(argument);
 		break;
+	case 'd':
+		test_wait_for_destructor(argument);
+		break;
 	case 'n':
 		ended = __atomic_load_n(&test_ended[(unsigned char)argument], __ATOMIC_SEQ_CST);
 		if (!ended)
@@ -961,7 +1099,10 @@ test_script_op(
 		test_sleep(2000);
 		break;
 	case 'f':
-		test_fork();
+		test_fork(0);
+		break;
+	case 'F':
+		test_fork(1);
 		break;
 	case 'x':
 		test_write("exit ");
@@ -1152,11 +1293,12 @@ test_join(
 
 /*
  * Forks as the C library does.  The child goes on with the script; the parent
- * waits for it, writes "parent" and ends the process.
+ * waits for it and writes "parent", then ends the process, or goes on too when
+ * goes_on is set.
  */
 static void
 test_fork(
-	void)
+	int goes_on)
 {
 	unsigned status;
 	intptr_t child;
@@ -1179,6 +1321,10 @@ test_fork(
 
 	/* What the parent writes comes after all the child wrote. */
 	test_write("parent");
+	if (goes_on) {
+		test_write(" ");
+		return;
+	}
 
 	/* The threads of the parent, held ones among them, end with it. */
 	(void)host_call(HOST_SYS_EXIT_GROUP, 0, 0, 0, 0, 0, 0);
@@ -1219,6 +1365,157 @@ test_wait_for_start(
 		test_sleep(20);
 	}
 	test_write("timeout ");
+}
+
+/* Waits until the destructor of a library has started. */
+static void
+test_wait_for_destructor(
+	char letter)
+{
+	unsigned started;
+	int look;
+
+	/* Looks at the count the destructor raises as it starts. */
+	for (look = 0; look < TEST_WAIT_LOOKS; look++) {
+		started = __atomic_load_n(&test_destroyed[(unsigned char)letter], __ATOMIC_SEQ_CST);
+		if (started != 0)
+			return;
+		test_sleep(20);
+	}
+	test_write("timeout ");
+}
+
+/* Opens an object and closes it, TEST_CYCLES times, and writes how it went. */
+static void
+test_cycle(
+	const char *name)
+{
+	void *handle;
+	unsigned round;
+	unsigned opened;
+	int closed;
+
+	/* Counts the opens that worked; each of them is closed at once. */
+	opened = 0;
+	for (round = 0; round < TEST_CYCLES; round++) {
+		handle = __rtld_dlopen(name, RTLD_NOW);
+		if (handle == NULL)
+			continue;
+		opened++;
+
+		closed = __rtld_dlclose(handle);
+		if (closed != 0) {
+			test_write("not-closed");
+			return;
+		}
+	}
+
+	/* One word for all of them. */
+	if (opened == TEST_CYCLES)
+		test_write("cycled");
+	else if (opened == 0)
+		test_write("none");
+	else
+		test_write("mixed");
+}
+
+/* Writes whether the process maps as many pages as at the last call. */
+static void
+test_mapped(
+	void)
+{
+	static unsigned long last;
+	char text[128];
+	unsigned long pages;
+	intptr_t fd;
+	intptr_t length;
+	intptr_t i;
+
+	/* The first number of statm is the size of the address space, in pages. */
+	fd = host_call(HOST_SYS_OPEN, (uintptr_t)"/proc/self/statm", 0, 0, 0, 0, 0);
+	length = host_call(HOST_SYS_PREAD, (uintptr_t)fd, (uintptr_t)text, sizeof(text), 0, 0, 0);
+	(void)host_call(HOST_SYS_CLOSE, (uintptr_t)fd, 0, 0, 0, 0, 0);
+	if (length <= 0) {
+		test_write("no-statm");
+		return;
+	}
+
+	/* Reads the number, up to the space after it. */
+	pages = 0;
+	for (i = 0; i < length && text[i] >= '0' && text[i] <= '9'; i++)
+		pages = pages * 10UL + (unsigned long)(text[i] - '0');
+
+	/* Compares it with the last one, and keeps it. */
+	if (pages == last)
+		test_write("same");
+	else
+		test_write("changed");
+	last = pages;
+}
+
+/*
+ * Carries out a command that changes which file the name lib1.so names in the
+ * directory of the libraries, and writes its word.  Returns 0 when the command
+ * is none of these.
+ */
+static int
+test_move_library(
+	const char *command)
+{
+	int failed;
+
+	/* Each command moves fixed names, and can be taken back. */
+	if (rtld_strcmp(command, "hide") == 0) {
+		failed = test_rename("/lib1.so", "/lib1.so.old");
+	} else if (rtld_strcmp(command, "show") == 0) {
+		failed = test_rename("/lib1.so.old", "/lib1.so");
+	} else if (rtld_strcmp(command, "swap") == 0) {
+		failed = test_rename("/lib1.so", "/lib1.so.old");
+		failed |= test_rename("/lib1.so.new", "/lib1.so");
+	} else if (rtld_strcmp(command, "unswap") == 0) {
+		failed = test_rename("/lib1.so", "/lib1.so.new");
+		failed |= test_rename("/lib1.so.old", "/lib1.so");
+	} else {
+		return 0;
+	}
+
+	/* Says whether every rename worked. */
+	if (failed)
+		test_write("failed");
+	else
+		test_write("done");
+
+	/* The command was one of these. */
+	return 1;
+}
+
+/*
+ * Renames one name of the directory of the libraries to another, each given
+ * with its leading slash.  Returns 0, or 1 when that did not work.
+ */
+static int
+test_rename(
+	const char *from,
+	const char *to)
+{
+	char from_path[RTLD_PATH_MAX];
+	char to_path[RTLD_PATH_MAX];
+	size_t length;
+	intptr_t answer;
+
+	/* The directory, then the name. */
+	copy_path(from_path, test_directory);
+	length = rtld_strlen(from_path);
+	copy_path(from_path + length, from);
+	copy_path(to_path, test_directory);
+	copy_path(to_path + length, to);
+
+	answer = host_call(HOST_SYS_RENAME, (uintptr_t)from_path, (uintptr_t)to_path, 0, 0, 0, 0);
+	if (answer < 0)
+		return 1;
+
+	/* Succeeded: the file is known by the new name. */
+	return 0;
 }
 
 /* Sleeps for a time, without the host's C library. */

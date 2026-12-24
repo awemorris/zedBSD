@@ -1550,9 +1550,10 @@ inline_cut_text(
 	struct text_cluster before;
 	layout_unit letter;
 	layout_unit word;
-	uint32_t ligature;
+	struct text_shape_walk shape;
+	struct text_shaped shaped;
 	size_t ligature_end;
-	size_t ligature_units;
+	int more;
 	int inside;
 	int tab;
 	int apart;
@@ -1586,9 +1587,10 @@ inline_cut_text(
 	cutter->box = box;
 	cutter->font = font;
 
-	/* Walks the code points (none is inside a ligature yet). */
+	/* Walks the code points (none is inside a ligature yet), and the glyphs of the text beside them. */
 	offset = 0;
 	ligature_end = 0;
+	text_shape_begin(&shape, cutter->tree->text, &cutter->font, box->text, box->text_length, 0, box->text_length, 0);
 	while (offset < box->text_length && cutter->error == 0) {
 		used = wb_utf16_decode(box->text + offset, box->text_length - offset, &code_point);
 		space = text_is_space(code_point);
@@ -1708,12 +1710,13 @@ inline_cut_text(
 			cutter->word_width += inline_tab_interval(box->style, inline_advance(cutter, 0x20U));
 		} else if (inside) {
 			/* A character the ligature before it covers adds nothing. */
-		} else if (text_ligature(cutter->tree->text, &cutter->font, box->text, box->text_length, offset, &ligature, &ligature_units)) {
-			/* The face draws this character and the ones after it as one glyph. */
-			cutter->word_width += inline_advance(cutter, ligature);
-			ligature_end = offset + ligature_units;
 		} else {
-			cutter->word_width += inline_advance(cutter, code_point);
+			/* This character's glyph, past those of the characters skipped above (a ligature's is for those after it too). */
+			more = text_shape_next(&shape, &shaped);
+			while (more > 0 && shaped.offset < offset)
+				more = text_shape_next(&shape, &shaped);
+			cutter->word_width += inline_advance(cutter, shaped.code_point);
+			ligature_end = offset + shaped.units;
 		}
 
 		/* The letter-spacing follows each cluster (a ligature is one), counted from the word's start. */
@@ -2690,20 +2693,37 @@ inline_split_point(
 	layout_unit letter;
 	layout_unit word;
 	struct text_cluster walk;
+	struct text_shape_walk shape;
+	struct text_shaped shaped;
+	const uint16_t *text;
 	uint32_t last;
-	uint32_t ligature;
+	size_t length;
+	size_t base;
 	size_t fit;
 	size_t ligature_end;
-	size_t ligature_units;
 	layout_unit fit_width;
 	int letters;
 	int joined;
+	int covered;
+	int more;
 	int error;
 
 	/* A word that breaks between any letters still keeps closing punctuation off a line's start and opening punctuation off its end. */
 	letters = inline_breaks_all(tree, piece);
 	fit = 0;
 	fit_width = 0;
+
+	/* The glyphs are walked over the box's whole text where the piece is a part of it, else over the piece's own. */
+	text = piece->text;
+	length = piece->length;
+	base = 0;
+	if (piece->unit != SIZE_MAX) {
+		text = piece->box->text;
+		length = piece->box->text_length;
+		base = piece->unit;
+	}
+	text_shape_begin(&shape, tree->text, &piece->font, text, length, base, base + piece->length, 0);
+	more = text_shape_next(&shape, &shaped);
 
 	/* The walk goes on from the cluster the piece's first character may continue. */
 	letter = layout_letter_spacing(piece->box->style);
@@ -2714,20 +2734,24 @@ inline_split_point(
 	offset = 0;
 	whole = 0;
 	while (offset < piece->length) {
-		/* The cluster: this character and the ones that continue it (and those a ligature from it covers), and the letter-spacing after it. */
+		/* The cluster: this character and the ones that continue it (and those a ligature from them covers), and the letter-spacing after it. */
 		end = offset;
 		cluster = letter;
 		ligature_end = 0;
-		if (text_ligature(tree->text, &piece->font, piece->text, piece->length, offset, &ligature, &ligature_units))
-			ligature_end = offset + ligature_units;
 		for (;;) {
-			if (end == offset && ligature_end != 0)
-				code_point = ligature;
+			/* The glyph that starts here, when one does: a character a ligature covers takes no room. */
+			covered = 1;
+			if (more > 0 && shaped.offset == base + end) {
+				covered = 0;
+				code_point = shaped.code_point;
+				ligature_end = end + shaped.units;
+				more = text_shape_next(&shape, &shaped);
+			}
 			error = text_glyph(tree->text, &piece->font, code_point, 0, &glyph);
 			if (error != 0)
 				return error;
 			advance = (layout_unit)glyph.advance_units;
-			if (end > offset && end < ligature_end)
+			if (covered)
 				advance = 0;
 			if (code_point == 0x09U) {
 				error = text_glyph(tree->text, &piece->font, 0x20U, 0, &glyph);

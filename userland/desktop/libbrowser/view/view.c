@@ -761,6 +761,7 @@ static void view_pointer_at(const struct browser_view *view, float x, float y, i
 static unsigned view_bind_modifiers(uint32_t modifiers);
 static void view_changed(struct browser_view *view);
 static int view_click(struct browser_view *view, float x, float y, uint32_t modifiers, uint32_t contact);
+static int view_selecting_release(struct browser_view *view, float x, float y, int button, int pressed, uint32_t modifiers);
 static void view_follow_link(struct browser_view *view, const char *href, const char *referrer, int referrer_policy, const char *initiator, const struct bind_post *post);
 static int view_refuses_top_data(struct browser_view *view, const char *href);
 static int view_link_runs_script(const char *href);
@@ -2339,6 +2340,8 @@ browser_view_pointer_move(
 		error = page_list_box_drag(view->page, &pointer);
 	if (error == 0 && !canceled)
 		error = page_range_drag(view->page, &pointer);
+	if (error == 0)
+		error = page_selecting_drag(view->page, &pointer);
 	if (error != 0)
 		return error;
 
@@ -2569,6 +2572,10 @@ view_pointer_button_run(
 			clicked = 1;
 	}
 
+	/* A new press of the main button ends a selection's drag, even when its mousedown is canceled. */
+	if (pressed && button == BROWSER_BUTTON_PRIMARY && view->page != NULL)
+		page_selecting_forget(view->page);
+
 	/* A press remembers its button and place; any release ends the press. */
 	view->press_button = -1;
 	if (pressed) {
@@ -2621,9 +2628,9 @@ view_pointer_button_run(
 		if (error != 0)
 			return error;
 		if (contact == 0U)
-			error = page_focus_pressed(view->page, pointer.x, pointer.y);
+			error = page_focus_pressed(view->page, &pointer);
 		else
-			error = page_focus_at(view->page, pointer.x, pointer.y);
+			error = page_focus_at(view->page, &pointer);
 
 		/* The keys go where the press left the focus, whatever a frame says of a press before. */
 		if (view->front != NULL)
@@ -2673,13 +2680,18 @@ view_pointer_button_run(
 			clicked = 1;
 	}
 
-	/* A release that is not a click does nothing more (a canceled mouseup is still followed by its click). */
-	if (!clicked)
-		return 0;
+	/* A release that is not a click only ends a selection's drag (a canceled mouseup is still followed by its click). */
+	if (!clicked) {
+		error = view_selecting_release(view, x, y, button, pressed, modifiers);
+		return error;
+	}
 
-	/* The main button's click. */
+	/* The main button's click, then the end of the selection's drag. */
 	if (button == BROWSER_BUTTON_PRIMARY) {
 		error = view_click(view, x, y, modifiers, contact);
+		if (error != 0)
+			return error;
+		error = view_selecting_release(view, x, y, button, pressed, modifiers);
 		if (error != 0)
 			return error;
 		return 0;
@@ -2804,10 +2816,11 @@ browser_view_pointer_leave(
 		if (error != 0)
 			return error;
 
-		/* No release of a slider that was held will come. */
+		/* No release of a slider that was held will come, nor of a selection's drag. */
 		error = page_range_release(view->page);
 		if (error != 0)
 			return error;
+		page_selecting_forget(view->page);
 		view_changed(view);
 	}
 
@@ -10575,6 +10588,37 @@ view_click(
 	}
 	wb_buffer_release(&href);
 	return error;
+}
+
+/* Ends a selection's drag at the release of the main button, after its click (nothing for another button, or a press). */
+static int
+view_selecting_release(
+	struct browser_view *view,
+	float x,
+	float y,
+	int button,
+	int pressed,
+	uint32_t modifiers)
+{
+	struct page_pointer pointer;
+	int error;
+
+	/* Only the main button's release of a press that drags. */
+	if (pressed || button != BROWSER_BUTTON_PRIMARY || view->page == NULL || view->page->selecting.node == NULL)
+		return 0;
+
+	/* The selection where the release is, in the boxes the click left. */
+	error = view_update(view);
+	if (error != 0)
+		return error;
+	view_pointer_at(view, x, y, button, modifiers, &pointer);
+	error = page_selecting_release(view->page, &pointer);
+	if (error != 0)
+		return error;
+	view_changed(view);
+
+	/* Succeeded: the drag is over. */
+	return 0;
 }
 
 /*

@@ -4404,8 +4404,8 @@ list_fit_prefix(
 	layout_unit *width)
 {
 	struct text_glyph glyph;
-	uint32_t code_point;
-	uint32_t ligature;
+	struct text_shape_walk shape;
+	struct text_shaped shaped;
 	layout_unit whole;
 	layout_unit cluster;
 	layout_unit advance;
@@ -4413,52 +4413,45 @@ list_fit_prefix(
 	layout_unit word;
 	size_t offset;
 	size_t end;
-	size_t at;
-	size_t used;
-	size_t ligature_units;
+	int more;
 	int error;
 
-	/* Takes the characters one cluster at a time. */
+	/* Takes the glyphs one cluster at a time. */
 	letter = layout_letter_spacing(fragment->box->style);
 	word = layout_word_spacing(fragment->box->style);
 	offset = 0;
 	whole = 0;
+	text_shape_begin(&shape, walk->text, &fragment->font, fragment->text, fragment->length, 0, fragment->length, 0);
+	more = text_shape_next(&shape, &shaped);
 	while (offset < fragment->length) {
 		/* The cluster: a character and the ones that continue it, and the letter-spacing after it. */
 		end = text_cluster_end(fragment->text, fragment->length, offset);
 		cluster = letter;
-		at = offset;
 
-		/* A ligature from it is one glyph, the whole of the characters it covers. */
-		if (text_ligature(walk->text, &fragment->font, fragment->text, fragment->length, offset, &ligature, &ligature_units)) {
-			error = text_glyph(walk->text, &fragment->font, ligature, 0, &glyph);
-			if (error != 0)
-				return error;
-			cluster += (layout_unit)glyph.advance_units;
-			at = offset + ligature_units;
-			if (end < at)
-				end = at;
-		}
-		for (; at < end; at += used) {
-			used = wb_utf16_decode(fragment->text + at, fragment->length - at, &code_point);
+		/* Its glyphs; a ligature is the whole of the characters it covers. */
+		for (;
+		     more > 0 && shaped.offset < end;
+		     more = text_shape_next(&shape, &shaped)) {
+			if (end < shaped.offset + shaped.units)
+				end = shaped.offset + shaped.units;
 
 			/* A preserved tab is a fragment of its own, as wide as the line made it, its spacing included. */
-			if (code_point == 0x09U && fragment->length == used) {
+			if (shaped.code_point == 0x09U && fragment->length == shaped.units) {
 				cluster = fragment->width;
 				continue;
 			}
-			error = text_glyph(walk->text, &fragment->font, code_point, 0, &glyph);
+			error = text_glyph(walk->text, &fragment->font, shaped.code_point, 0, &glyph);
 			if (error != 0)
 				return error;
 			advance = (layout_unit)glyph.advance_units;
-			if (code_point == 0x09U) {
+			if (shaped.code_point == 0x09U) {
 				error = text_glyph(walk->text, &fragment->font, 0x20U, 0, &glyph);
 				if (error != 0)
 					return error;
 				advance = (layout_unit)glyph.advance_units * LIST_TAB_SPACES;
 			}
 			cluster += advance;
-			if (layout_word_separator(code_point))
+			if (layout_word_separator(shaped.code_point))
 				cluster += word;
 		}
 
@@ -5282,18 +5275,14 @@ list_fragment(
 	struct paint_item stroke;
 	struct paint_glyph *glyphs;
 	struct text_glyph glyph;
-	struct text_cluster cluster;
+	struct text_shape_walk shape;
+	struct text_shaped shaped;
 	uint32_t code_point;
-	uint32_t ligature;
 	layout_unit *ends;
 	layout_unit pen;
 	layout_unit letter;
 	layout_unit word;
 	size_t count;
-	size_t used;
-	size_t position;
-	size_t ligature_end;
-	size_t ligature_units;
 	size_t at;
 	float opacity;
 	float width;
@@ -5301,7 +5290,7 @@ list_fragment(
 	struct paint_item marks;
 	int marked;
 	int joined;
-	int inside;
+	int more;
 	int hidden;
 	int colored;
 	int error;
@@ -5351,30 +5340,19 @@ list_fragment(
 	 */
 	letter = layout_letter_spacing(fragment->box->style);
 	word = layout_word_spacing(fragment->box->style);
-	memset(&cluster, 0, sizeof(cluster));
 	count = 0;
 	pen = 0;
-	position = 0;
-	ligature_end = 0;
 	hidden = 0;
 	colored = 0;
-	while (position < fragment->length) {
-		used = wb_utf16_decode(fragment->text + position, fragment->length - position, &code_point);
-		inside = position < ligature_end;
-		if (letter != 0 && !text_cluster_add(&cluster, code_point) && position != 0 && !inside)
+	text_shape_begin(&shape, walk->text, &fragment->font, fragment->text, fragment->length, 0, fragment->length, 0);
+	for (more = text_shape_next(&shape, &shaped);
+	     more > 0;
+	     more = text_shape_next(&shape, &shaped)) {
+		if (letter != 0 && shaped.starts && shaped.offset != 0)
 			pen += letter;
 
-		/* A character a ligature covers draws nothing (the ligature's glyph is drawn at its first). */
-		if (inside) {
-			position += used;
-			continue;
-		}
-		if (code_point != 0x09U &&
-		    text_ligature(walk->text, &fragment->font, fragment->text, fragment->length, position, &ligature, &ligature_units)) {
-			code_point = ligature;
-			ligature_end = position + ligature_units;
-		}
-		position += used;
+		/* A ligature's glyph is drawn at its first character; the others it covers draw nothing. */
+		code_point = shaped.code_point;
 
 		/* A preserved tab is as wide as several spaces and draws nothing. */
 		if (code_point == 0x09U) {

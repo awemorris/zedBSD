@@ -3338,12 +3338,16 @@ glass_shape_split(
 		return 0;
 	glass_split_rect(left, top, right - left, bottom - top, &pieces[0]);
 
-	/* The quad's rest, whose outer edges are taken outward (nothing is drawn outside the quad). */
+	/*
+	 * The quad's rest, whose outer edges are taken outward (nothing is drawn
+	 * outside the quad).  It never reaches into the inside, however small
+	 * that is: what is seen through would be blended there twice.
+	 */
 	hole[0][0] = left;
 	hole[0][1] = top;
 	hole[0][2] = right - left;
 	hole[0][3] = bottom - top;
-	found = kwl_damage_rects_cut(quad, (const float (*)[4])hole, 1U, cuts);
+	found = kwl_damage_rects_cut(quad, (const float (*)[4])hole, 1U, 1, cuts);
 	for (index = 0U; index < found; index++)
 		glass_split_rect(cuts[index][0], cuts[index][1], cuts[index][2], cuts[index][3], &pieces[1U + index]);
 	*count = 1U + found;
@@ -3474,7 +3478,7 @@ glass_shape_draw_except(
 	/* The quad less the holes worth cutting; an empty quad has nothing to cut. */
 	if (shape->quad[2] <= 0.0f || shape->quad[3] <= 0.0f)
 		return;
-	count = kwl_damage_rects_cut(shape->quad, holes, hole_count, pieces);
+	count = kwl_damage_rects_cut(shape->quad, holes, hole_count, 0, pieces);
 
 	/* Each piece is the shape over a part of its quad. */
 	glass_shape_draw_pieces(server, command, shape, (const float (*)[4])pieces, count);
@@ -6732,11 +6736,13 @@ glass_ring_hollow(
 	struct kwl_list *command,
 	const struct glass_shape *shape)
 {
+	float pieces[KWL_CUT_PIECES][4];
 	float hole[1][4];
 	float left;
 	float top;
 	float right;
 	float bottom;
+	unsigned count;
 
 	/* An outline in its place on the output's plane. */
 	if (shape->mode != MODE_RING || server->layer_on || server->view_width != 0U)
@@ -6753,8 +6759,13 @@ glass_ring_hollow(
 	if (right <= left || bottom <= top || (right - left) * (bottom - top) < GLASS_SPLIT_AREA)
 		return 0;
 
-	/* Succeeded: the quad's pieces around the middle (each lies off it, so is drawn whole). */
-	glass_shape_draw_except(server, command, shape, (const float (*)[4])hole, 1U);
+	/* The quad's pieces around the middle, or the quad itself, which must not come back here. */
+	count = kwl_damage_rects_cut(shape->quad, (const float (*)[4])hole, 1U, 1, pieces);
+	if (count == 1U)
+		return 0;
+
+	/* Succeeded: each piece lies off the middle, so is drawn whole. */
+	glass_shape_draw_pieces(server, command, shape, (const float (*)[4])pieces, count);
 	return 1;
 }
 

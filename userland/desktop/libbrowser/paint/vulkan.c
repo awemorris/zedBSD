@@ -247,6 +247,7 @@ static void gpu_instances_free(struct paint_gpu *gpu);
 static VkResult gpu_pipeline(struct paint_gpu *gpu);
 static VkResult gpu_prepare(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, VkExtent2D extent, struct paint_video_state *video);
 static int gpu_stage_group(struct paint_gpu *gpu, struct gpu_level *level, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, size_t start, size_t end, VkExtent2D extent, const struct paint_clip *clip, const struct paint_video_state *video, int *skipped);
+static int gpu_stage_masked(struct gpu_stager *stager, size_t start, size_t end, int *skipped);
 static int gpu_stage_picture(struct paint_gpu *gpu, struct gpu_level *level, const struct img_bitmap *image, int x, int y, layout_unit group_scroll, VkExtent2D extent, const struct paint_clip *clip);
 static uint64_t gpu_group_hash(const uint32_t *pixels, size_t count);
 static uint64_t gpu_group_key(const struct paint_list *list, size_t start, size_t end, const struct paint_scroll *scroll, VkExtent2D extent, const struct paint_clip *clip, struct paint_group_picture *place);
@@ -2193,8 +2194,8 @@ gpu_group_holds_backdrop(
 
 /*
  * Reports whether a group of the page blends with what is under it, or holds one that does, in a way the device cannot
- * compose (the CPU renderer draws the group instead): a mode without its pipeline, or a group of the page itself that
- * blends by a mode that reads the pixels under it when the target cannot be copied out of.
+ * compose (the CPU renderer draws the group instead): a mode without its pipeline, a group of the page itself that
+ * blends by a mode that reads the pixels under it when the target cannot be copied out of, or a masked one inside.
  */
 static int
 gpu_group_holds_blend(
@@ -2210,7 +2211,7 @@ gpu_group_holds_blend(
 		item = wb_vector_at(&list->items, index);
 		if (item->kind != PAINT_GROUP || item->blend == 0)
 			continue;
-		if (!layer_blend_ready(gpu, item->blend))
+		if (!layer_blend_ready(gpu, item->blend) || (index > start && item->masked))
 			return 1;
 		if (index == start && item->blend != PAINT_BLEND_PLUS_LIGHTER && (!gpu->target_copy || gpu->split_first == VK_NULL_HANDLE))
 			return 1;
@@ -3546,9 +3547,15 @@ gpu_stage(
 				holds = gpu_group_holds_backdrop(list, index, end + 1);
 			apart = stager.depth == 0 && (used->masked || holds || gpu_group_holds_blend(gpu, list, index, end + 1));
 
-			/* Inside a picture a masked group is drawn without its mask. */
-			if (used->masked && stager.depth > 0)
-				wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
+			/* Inside a picture a masked group is drawn by the CPU renderer too. */
+			if (used->masked && stager.depth > 0) {
+				status = gpu_stage_masked(&stager, index, whole, &skipped);
+				if (status != 0)
+					goto failed;
+				if (!skipped)
+					index = whole;
+				continue;
+			}
 
 			/* A group that is not closed holds the items up to the list's last: the last one is not its end. */
 			if (!apart && ((const struct paint_item *)wb_vector_at(&list->items, end))->kind != PAINT_GROUP_END)
@@ -4237,6 +4244,52 @@ gpu_stage_group(
 	free(picture.pixels);
 	wb_stats_add(WB_STAT_GPU_GROUP_US, wb_stats_now_us() - started);
 	return status;
+}
+
+/*
+ * Stages a masked group inside a picture as gpu_stage_group does one of the page, from a copy of its items in the
+ * picture's coordinates.  One that blends is not here: the CPU draws the page's group around it whole (gpu_group_holds_blend).
+ */
+static int
+gpu_stage_masked(
+	struct gpu_stager *stager,
+	size_t start,
+	size_t end,
+	int *skipped)
+{
+	struct gpu_level *level;
+	struct paint_scroll still;
+	struct paint_list shifted;
+	struct paint_item item;
+	size_t index;
+	int error;
+
+	/* The group's items from the picture's top left, where nothing scrolls. */
+	level = gpu_level_top(stager);
+	memset(&still, 0, sizeof(still));
+	memset(&shifted, 0, sizeof(shifted));
+	wb_vector_init(&shifted.items, sizeof(struct paint_item));
+	error = 0;
+	for (index = start; index <= end && error == 0; index++) {
+		item = *(const struct paint_item *)wb_vector_at(&stager->list->items, index);
+		item.x -= level->shift_x;
+		item.y -= level->shift_y;
+		if (item.kind == PAINT_GROUP) {
+			item.map_x -= level->shift_x;
+			item.map_y -= level->shift_y;
+		}
+		error = wb_vector_push(&shifted.items, &item);
+	}
+
+	/* Drawn by the CPU, cut by the clips open in the picture. */
+	if (error == 0)
+		error = gpu_stage_group(stager->gpu, level, &shifted, stager->text, &still, 0, end - start, level->extent, paint_clips_top(&level->clips), level->video, skipped);
+	wb_vector_release(&shifted.items);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the group is staged, or skipped when there was no memory to draw it apart. */
+	return 0;
 }
 
 /* Stages the picture of a group the CPU drew at a place of the target, as an image (the place is scrolled already, so the group's scroll goes back in; the edges and corners of its clips are cut into it already). */

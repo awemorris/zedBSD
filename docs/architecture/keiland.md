@@ -327,6 +327,42 @@ keys of the clipboard do nothing and scripts are refused.
 - What is copied or pasted, and how long it is, is never written to a log, a
   trace or the statistics.
 
+#### Selecting with the pointer
+
+A press and a drag of the main button select the page's text, as a mousedown's
+default action; canceling `mousedown`, `pointerdown` or `selectstart` stops
+it, canceling `mousemove` does not.
+
+- **Layers**: [page/selecting.c](../../userland/desktop/libbrowser/page/selecting.c)
+  decides where a selection may begin, keeps the press and follows the drag;
+  `bind/prelude/selection-pointer.js` fires `selectstart` and applies the
+  places to the `Selection` (so `selectionchange`, the painting and the focus
+  rules are those of any selection); `layout/caret.c` finds the boundary point
+  under a point of the page.
+- **Where nothing begins**, the existing selection is kept: on a link, a
+  draggable element, an image, a canvas, a video, a control, an iframe's frame,
+  in a shadow tree, and on text whose own computed `user-select` is `none` outside an editing
+  host. A press on a text field empties the document's selection; the field
+  has its own. An editing host whose focus the page's listeners took away gets
+  no caret.
+- **The point**: a transform is undone; the lines of what the point is on are
+  looked at first, then those of what holds it, then the whole document. A
+  point above a line goes to its start and one below it to its end. A drag
+  outside the view is taken to the view's edge.
+- **Boundaries**: a selection stays in the document it began in. One that began
+  in an editing host ends at the host's edge; one that began outside stops
+  before or after a host or a shadow host it would end in. An island (an
+  element not edited inside the edited content, as a chip or a mention) is
+  taken whole or not at all: a drag from the content stops before or after it,
+  and one that began in it stops at its start or end.
+- **A press inside the selection** waits: a drag from it begins a new
+  selection (there is no drag and drop of text), and a release without moving
+  empties it, or puts the caret there in an editing host. A click handler that
+  selects something else keeps what it selected.
+- **Cost**: without a press held, a move adds no work; a view on its own
+  threads merges the moves that wait, so a drag changes the selection once for
+  them.
+
 ### Typed text in logs
 
 The lines the programs write go into the session's log, which every program of
@@ -734,7 +770,17 @@ behaves like the desktop. sessiond starts it like this:
    | `STYLES name` | `STYLES password[ pin][ fido2]`: the ways the account can log in now |
    | `AUTH name style`, then the secret on the next line | `TOUCH` while a security key waits to be touched, then `OK`, or `FAIL reason` after a delay |
    | `CANCEL` | stops a security key attempt under way (its answer is `FAIL timeout`) |
-   | `POWER poweroff` / `POWER reboot` | `OK`, then the machine ends |
+   | `POWER poweroff` / `POWER reboot` | `OK`, then the machine ends; `ERROR` when init could not be asked |
+
+   For `POWER poweroff` and `POWER reboot` sessiond starts no program: it asks
+   init on its control socket, waiting 3 seconds at most, and when that fails
+   sends init the signal that asks the same (`SIGUSR1` for power off, `SIGINT`
+   for restart), so a machine whose disk is gone can still be turned off. Once
+   init has answered on its socket that it scheduled a request, sessiond sends
+   nothing more and answers `OK`; when only the signal could be sent, it asks
+   again at the next request. It answers `ERROR busy` while it is stopping
+   itself. A session's `POWER` request is answered the same way, or
+   `FAIL wheel` for a user who is neither root nor in `wheel`.
 
    Anything else is answered `ERROR`, and a request that comes while another
    is answered (but `CANCEL`) is answered `ERROR busy`. The line after `AUTH`
