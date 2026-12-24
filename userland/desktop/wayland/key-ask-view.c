@@ -99,6 +99,7 @@ static uint64_t key_view_drain_input_ms;
 static int key_view_row_shown(unsigned row);
 static int key_view_inside(const int32_t *rect, int32_t x, int32_t y);
 static int key_view_hit(int32_t x, int32_t y);
+static void key_view_damage(struct kwl_server *server, int item);
 static void key_view_press(struct kwl_server *server, int item);
 static void key_view_pad_press(struct kwl_server *server, unsigned index);
 static void key_view_activate(struct kwl_server *server, int item, const char *why);
@@ -420,6 +421,10 @@ kwl_key_view_due_ms(
 	if (!key_view.open)
 		return UINT64_MAX;
 
+	/* The places of a changed screen are to be drawn whole at once: no press is taken until a frame showed them. */
+	if (key_view.refit)
+		return 0U;
+
 	/* The line saying that the time is nearly over, once. */
 	late = UINT64_MAX;
 	if (key_view.late_ms != 0U && !key_view.late_drawn)
@@ -704,10 +709,20 @@ kwl_key_ask_motion(
 	if (!key_view.open || server->locked)
 		return 0;
 
-	/* Only a change of what is under the pointer is drawn again. */
+	/*
+	 * Only a change of what is under the pointer is drawn again: the two
+	 * things alone once a whole frame showed the dialog armed, everything
+	 * before that or over a changed screen.
+	 */
 	item = key_view_hit(server->pointer_x, server->pointer_y);
-	if (item != key_view.hover)
-		server->dirty = 1;
+	if (item != key_view.hover) {
+		if (!key_view.armed_drawn || key_view.refit || !key_view.laid_out) {
+			server->dirty = 1;
+		} else {
+			key_view_damage(server, key_view.hover);
+			key_view_damage(server, item);
+		}
+	}
 
 	/* The motion is the dialog's. */
 	key_view.hover = item;
@@ -1031,6 +1046,44 @@ key_view_hit(
 
 	/* Nothing there. */
 	return KEY_VIEW_NONE;
+}
+
+/*
+ * Marks what an item (enum key_view_item) shows its hover on, a pixel around
+ * it, as damage for the next frame: nothing for none or the field.
+ */
+static void
+key_view_damage(
+	struct kwl_server *server,
+	int item)
+{
+	const int32_t *rect;
+	unsigned index;
+
+	/* The rectangle the drawing last placed it in. */
+	rect = NULL;
+	if (item == KEY_VIEW_CONFIRM) {
+		rect = key_view.layout.confirm;
+	} else if (item == KEY_VIEW_CANCEL) {
+		rect = key_view.layout.button[1];
+	} else if (item == KEY_VIEW_OK) {
+		rect = key_view.layout.button[0];
+	} else if (item >= KEY_VIEW_KEYPAD) {
+		index = (unsigned)(item - KEY_VIEW_KEYPAD);
+		if (index < key_view.pad_count)
+			rect = key_view.pad_keys[index].rect;
+	} else if (item >= KEY_VIEW_ACCOUNT) {
+		index = (unsigned)(item - KEY_VIEW_ACCOUNT);
+		if (index < key_view.layout.accounts)
+			rect = key_view.layout.account[index];
+	}
+
+	/* Nothing to draw for it. */
+	if (rect == NULL)
+		return;
+
+	/* Its rectangle. */
+	kwl_damage_rect(server, rect[0] - 1, rect[1] - 1, rect[0] + rect[2] + 1, rect[1] + rect[3] + 1);
 }
 
 /* A press: a keypad's key acts at once, the field takes the keys' choice, the rest is held until let go. */

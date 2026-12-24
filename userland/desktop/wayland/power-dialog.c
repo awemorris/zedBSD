@@ -42,6 +42,12 @@
 #define POWER_CLOSE_MS		150U
 #define POWER_DARK		0.55f
 
+/*
+ * The hover (struct kwl_power_dialog's) of a dialog not yet drawn whole and
+ * fully open: what is on screen is not to be drawn over in parts.
+ */
+#define POWER_HOVER_UNDRAWN	(-2)
+
 /* The modifiers' bit of Shift, which turns Tab back. */
 #define POWER_SHIFT		1U
 
@@ -56,6 +62,7 @@ static void power_logout(struct kwl_server *server);
 static void power_draw_button(struct kwl_server *server, struct kwl_list *command, const int32_t *rect, int choice, int lit, float progress);
 static const char *power_words(int choice);
 static int power_enabled(struct kwl_server *server, int choice);
+static void power_damage(struct kwl_server *server, int choice);
 
 /*
  * Opens the power dialog (App Home's Power Off, "home"; the power button,
@@ -103,7 +110,7 @@ kwl_power_dialog_open(
 	dialog->start_ms = kwl_milliseconds();
 	dialog->focus = KWL_POWER_CANCEL;
 	dialog->pressed = -1;
-	dialog->hover = -1;
+	dialog->hover = POWER_HOVER_UNDRAWN;
 	(void)snprintf(dialog->source, sizeof(dialog->source), "%s", source);
 	server->dirty = 1;
 	printf("KWL POWER dialog open source=%s poweroff=%u restart=%u\n", dialog->source, poweroff, restart);
@@ -257,8 +264,18 @@ kwl_power_dialog_motion(
 	kwl_power_layout((int32_t)server->width, (int32_t)server->height, &layout);
 	hit = kwl_power_hit(&layout, server->pointer_x, server->pointer_y);
 	hover = (hit >= 0) ? hit : -1;
-	if (hover != server->power_dialog.hover)
+	if (hover == server->power_dialog.hover)
+		return 1;
+
+	/* Before a whole frame showed it fully open everything is drawn; else the two buttons alone. */
+	if (server->power_dialog.hover == POWER_HOVER_UNDRAWN) {
 		server->dirty = 1;
+	} else {
+		power_damage(server, server->power_dialog.hover);
+		power_damage(server, hover);
+	}
+
+	/* Succeeded: the motion was the dialog's. */
 	return 1;
 }
 
@@ -400,7 +417,13 @@ kwl_power_dialog_draw(
 
 	/* The buttons, the one under the pointer (or pressed, or the keys' choice) lit. */
 	hover = kwl_power_hit(&layout, server->pointer_x, server->pointer_y);
-	dialog->hover = (hover >= 0) ? hover : -1;
+	if (server->dirty != 0 && progress < 1.0f) {
+		dialog->hover = POWER_HOVER_UNDRAWN;
+	} else if (server->dirty != 0 || dialog->hover != POWER_HOVER_UNDRAWN) {
+		dialog->hover = (hover >= 0) ? hover : -1;
+	}
+
+	/* Each button. */
 	for (choice = 0; choice < KWL_POWER_CHOICES; choice++) {
 		lit = 0;
 		if (choice == hover || choice == dialog->pressed || choice == dialog->focus)
@@ -612,6 +635,28 @@ power_words(
 	default:
 		return kl_tr("Cancel");
 	}
+}
+
+/*
+ * Marks a button (none for a choice below 0), a pixel around it, as damage
+ * for the next frame: its hover's light changed and nothing else did.
+ */
+static void
+power_damage(
+	struct kwl_server *server,
+	int choice)
+{
+	struct kwl_power_layout layout;
+	const int32_t *rect;
+
+	/* No button. */
+	if (choice < 0 || choice >= KWL_POWER_CHOICES)
+		return;
+
+	/* Its rectangle. */
+	kwl_power_layout((int32_t)server->width, (int32_t)server->height, &layout);
+	rect = layout.buttons[choice];
+	kwl_damage_rect(server, rect[0] - 1, rect[1] - 1, rect[0] + rect[2] + 1, rect[1] + rect[3] + 1);
 }
 
 /* Tells whether a choice may be taken now (a choice out of range may not). */
