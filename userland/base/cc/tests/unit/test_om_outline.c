@@ -157,6 +157,36 @@ static const char *const d2_input[] = { B_HEAD, B_REGION("nthreads 2 if - flags 
 static const char *const d3_input[] = { B_HEAD, B_REGION("nthreads - if 0 flags 1024"), B_BODY, NULL };
 static const char *const d4_input[] = { B_HEAD, B_REGION("nthreads - if 1 flags 196864"), B_BODY, NULL };
 
+/*
+ * A region whose private slot and call stand in a scope, with a call of the
+ * same scope after it: outlining drops the scopes of both functions.
+ */
+static const char *const scoped_input[] = {
+	"declare func $use\n",
+	"func $main global () -> i32 {\n",
+	"  scope 1 parent 0\n",
+	"  slot s0 size 4 align 4 local scope 1 \"a\"\n",
+	"  slot s1 size 4 align 4 local scope 1 \"p\"\n",
+	"  omp parallel r0 parent - blocks [b1,b3) slots [s1,s2) vregs [v2,v3) nthreads - if - flags 0\n",
+	"b0:\n",
+	"  v1 = slotaddr s0\n",
+	"  store.i32 [v1+0], 5 align 4\n",
+	"  br b1\n",
+	"b1:\n",
+	"  v2 = slotaddr s1\n",
+	"  store.i32 [v2+0], 1 align 4\n",
+	"  call.void $use() scope 1\n",
+	"  br b2\n",
+	"b2:\n",
+	"  br b3\n",
+	"b3:\n",
+	"  call.void $use() scope 1\n",
+	"  v3 = load.i32 [v1+0] align 4\n",
+	"  ret v3\n",
+	"}\n",
+	NULL
+};
+
 /* B with an object that already has the first child's name. */
 static const char *const l1_input[] = {
 	"object $main.region0 size 4 align 4 local zero\n",
@@ -3410,6 +3440,26 @@ main(void)
 	CHECK(child_aborts(ABORT_COPIES, "a function with a broken OpenMP region reached outlining"));
 
 	/* Prints the summary line the test runner reads. */
+	/* The scopes of the parent and of the child are gone, and every slot and call is in the root. */
+	join_lines(text, sizeof(text), scoped_input);
+	if (fixture_open(&f, &zc_target_x86_64, text)) {
+		if (fixture_outline(&f, NULL)) {
+			print_module(&f, &after_text);
+			CHECK(strstr((const char *)after_text.data, "scope") == NULL);
+			CHECK_U64(count_text((const char *)after_text.data, "call.void $use()"), 2);
+			zc_buf_free(&after_text);
+			number = ir_symbol_find(&f.module, "main.region0");
+			CHECK(number != IR_NONE);
+			if (number != IR_NONE)
+				CHECK_U64(ir_symbol_at(&f.module, number)->func->scopes.count, 1);
+
+			number = ir_symbol_find(&f.module, "main");
+			CHECK_U64(ir_symbol_at(&f.module, number)->func->scopes.count, 1);
+		}
+	}
+
+	fixture_close(&f);
+
 	status = check_report("test_om_outline");
 
 	/* Reports PASS, FAIL or TODO as the exit status. */

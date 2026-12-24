@@ -1933,7 +1933,7 @@ canvas_native_read(
 	 * have drawn one.
 	 */
 	if (!context->surface.origin_clean) {
-		status = bind_throw_dom(realm, "SecurityError", "Failed to execute 'getImageData' on 'CanvasRenderingContext2D': The canvas has been tainted by cross-origin data.");
+		status = bind_throw_dom(realm, "SecurityError", "Failed to execute 'getImageData' on 'CanvasRenderingContext2D': The canvas is tainted: it holds pixels of another origin, which cannot be read back.");
 		return status;
 	}
 
@@ -3334,7 +3334,7 @@ canvas_gradient_add_color_stop(
 	if (status != 0)
 		return status;
 	if (offset < 0.0 || offset > 1.0) {
-		status = bind_throw_dom(realm, "IndexSizeError", "Failed to execute 'addColorStop' on 'CanvasGradient': The provided value is outside the range (0.0, 1.0).");
+		status = bind_throw_dom(realm, "IndexSizeError", "Failed to execute 'addColorStop' on 'CanvasGradient': An offset of a color stop lies from 0 to 1, and this one does not.");
 		return status;
 	}
 
@@ -3350,7 +3350,7 @@ canvas_gradient_add_color_stop(
 	if (status == ENOMEM)
 		return status;
 	if (status != 0) {
-		status = bind_throw_dom(realm, "SyntaxError", "Failed to execute 'addColorStop' on 'CanvasGradient': The value provided could not be parsed as a color.");
+		status = bind_throw_dom(realm, "SyntaxError", "Failed to execute 'addColorStop' on 'CanvasGradient': The text given for the stop is not a CSS color.");
 		return status;
 	}
 	if (current)
@@ -3760,7 +3760,7 @@ canvas_native_encode(
 
 	/* Another origin's picture may not leave the page. */
 	if (context != NULL && !context->surface.origin_clean) {
-		status = bind_throw_dom(realm, "SecurityError", "Failed to execute 'toDataURL' on 'HTMLCanvasElement': Tainted canvases may not be exported.");
+		status = bind_throw_dom(realm, "SecurityError", "Failed to execute 'toDataURL' on 'HTMLCanvasElement': A tainted canvas cannot be exported, as it holds pixels of another origin.");
 		return status;
 	}
 
@@ -3806,7 +3806,7 @@ canvas_encode_offscreen(
 	if (offscreen->context != NULL)
 		context = (struct canvas_context *)vm_value_as_cell(offscreen->context->internal);
 	if (context != NULL && !context->surface.origin_clean) {
-		status = bind_throw_dom(realm, "SecurityError", "Failed to execute 'convertToBlob' on 'OffscreenCanvas': Tainted OffscreenCanvas may not be exported.");
+		status = bind_throw_dom(realm, "SecurityError", "Failed to execute 'convertToBlob' on 'OffscreenCanvas': A tainted OffscreenCanvas cannot be exported, as it holds pixels of another origin.");
 		return status;
 	}
 

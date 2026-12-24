@@ -202,6 +202,7 @@ cg_slot_new(
 	slot->align = align;
 	slot->offset = 0;
 	slot->is_spill = 0;
+	slot->scope = 0;
 
 	/* Succeeded: the number of the new slot. */
 	return (uint32_t)(func->slots.count - 1);

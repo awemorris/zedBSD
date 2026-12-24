@@ -15,7 +15,7 @@
       var s = String(this), r, out = [], m;
       if (typeof re === 'string') r = new RegExp(re, 'g');
       else {
-        if (re instanceof RegExp && !re.global) throw new TypeError('String.prototype.matchAll called with a non-global RegExp argument');
+        if (re instanceof RegExp && !re.global) throw new TypeError('String.prototype.matchAll needs a global RegExp, and this one has no g flag');
         r = new RegExp(re.source, re.flags); r.lastIndex = re.lastIndex;
       }
       while ((m = r.exec(s)) !== null) { out.push(m); if (m[0] === '') r.lastIndex++; }

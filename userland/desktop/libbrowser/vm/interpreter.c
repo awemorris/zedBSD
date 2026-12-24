@@ -3323,7 +3323,7 @@ interpreter_scope_body(
 		value = frame[FRAME_THIS];
 		if (value == VM_VALUE_EMPTY) {
 			status = vm_throw_reference_error(realm,
-			    "Must call super constructor in derived class before accessing 'this' or returning from derived constructor");
+			    "'this' has no value yet: a derived constructor has to call super() first");
 			return status;
 		}
 
@@ -3907,7 +3907,7 @@ interpreter_return(
 	if ((result_slot & FRAME_CONSTRUCT) != 0U) {
 		is_object = vm_value_is_object(value);
 		if (!is_object && value != VM_VALUE_UNDEFINED && (run->code->flags & VM_CODE_DERIVED) != 0U) {
-			status = vm_throw_type_error(realm, "Derived constructors may only return object or undefined");
+			status = vm_throw_type_error(realm, "The value that a derived constructor returned is neither an object nor undefined");
 			return status;
 		}
 
@@ -3918,7 +3918,7 @@ interpreter_return(
 		/* A derived class's constructor must have called super. */
 		if (value == VM_VALUE_EMPTY) {
 			status = vm_throw_reference_error(realm,
-			    "Must call super constructor in derived class before accessing 'this' or returning from derived constructor");
+			    "'this' has no value yet: a derived constructor has to call super() first");
 			return status;
 		}
 	}
@@ -4461,7 +4461,7 @@ interpreter_super_construct(
 
 	/* this is bound once. */
 	if (realm->stack[run->base + FRAME_THIS] != VM_VALUE_EMPTY) {
-		status = vm_throw_reference_error(realm, "Super constructor may only be called once");
+		status = vm_throw_reference_error(realm, "super() was called again in a constructor that had called it");
 		return status;
 	}
 

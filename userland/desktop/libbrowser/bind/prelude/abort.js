@@ -12,7 +12,7 @@
   function abort(signal, reason) {
     var list, i;
     if (SIGNAL_ABORTED(signal)) return;
-    list = SIGNAL_ABORT(signal, reason === undefined ? new SAFE_DOM_EXCEPTION('signal is aborted without reason', 'AbortError') : reason);
+    list = SIGNAL_ABORT(signal, reason === undefined ? new SAFE_DOM_EXCEPTION('the signal was aborted and gave no reason', 'AbortError') : reason);
     if (list === null) return;
     for (i = 0; i < list.length; i++) {
       SIGNAL_DETACH(list[i]);

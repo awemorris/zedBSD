@@ -1466,7 +1466,7 @@ error_throw_type_error(
 
 	/* Always the error. */
 	*result = VM_VALUE_UNDEFINED;
-	status = vm_throw_type_error(realm, "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them");
+	status = vm_throw_type_error(realm, "A strict mode function and its arguments object do not give out 'caller', 'callee' or 'arguments'");
 	return status;
 }
 

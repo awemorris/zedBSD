@@ -283,7 +283,7 @@ static int
 frame_view_refused(
 	struct vm_realm *realm)
 {
-	return bind_throw_dom(realm, "SecurityError", "Blocked a frame from accessing a cross-origin frame.");
+	return bind_throw_dom(realm, "SecurityError", "A frame may not reach into a cross-origin frame.");
 }
 
 /*
@@ -960,7 +960,7 @@ frame_navigation_refused(
 		if ((src != NULL ? vm_string_to_utf8(src, &to) : wb_buffer_append_string(&to, "about:blank")) != 0)
 			goto done;
 	}
-	if (wb_buffer_printf(&text, "Unsafe attempt to initiate navigation for frame with URL '%s' from frame with URL '%s'. The frame attempting navigation is neither same-origin with the target, nor is it the target's parent or opener.",
+	if (wb_buffer_printf(&text, "Navigation of the frame with URL '%s' was refused: the frame with URL '%s' that asked for it is of another origin, and is neither its parent nor its opener.",
 	    wb_buffer_string(&to), wb_buffer_string(&from)) != 0)
 		goto done;
 	bind_console(source, BIND_CONSOLE_ERROR, wb_buffer_string(&text));
