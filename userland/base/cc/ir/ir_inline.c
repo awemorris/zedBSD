@@ -145,6 +145,7 @@ static void expand_site(struct inline_state *state, struct ir_func *func, struct
 static void drop_body(struct inline_state *state, uint32_t symbol);
 static int is_runtime_name(const struct ir_module *module, const char *name);
 static void compact_vregs(struct ir_func *func);
+static void compact_scopes(struct ir_func *func);
 
 /*
  * Optimizes every function, callees first, copying callees into callers.
@@ -202,6 +203,9 @@ ir_inline_run(
 
 			compact_vregs(func);
 		}
+
+		/* The scopes nothing names any more would be copied again into every caller. */
+		compact_scopes(func);
 
 		/* The cost and the frame callers see are those of the finished body. */
 		state.cost[symbol] = func_cost(func);
@@ -288,16 +292,39 @@ func_cost(
 }
 
 /*
- * Returns the bytes the slots of a body take in its frame, each rounded up to its alignment.
+ * Returns the bytes the slots of a body take in its frame: where the slots of
+ * different scopes share bytes (IR_PASS_SLOT_SHARE), the end of the frame as
+ * ir_frame_place lays it out, and otherwise their sizes, each rounded up to
+ * its alignment.
  */
 static uint64_t
 func_frame(
 	const struct ir_func *func)
 {
 	const struct ir_slot *slot;
+	struct ir_frame_object *objects;
 	uint64_t total;
 	uint64_t align;
 	uint32_t slot_number;
+	unsigned largest_align;
+
+	if ((func->passes & IR_PASS_SLOT_SHARE) != 0) {
+		objects = zc_xcalloc((size_t)func->slots.count + 1, sizeof(*objects));
+		for (slot_number = 0;
+		     slot_number < func->slots.count;
+		     slot_number++) {
+			slot = ir_slot_at(func, slot_number);
+			objects[slot_number].size = slot->size;
+			objects[slot_number].align = slot->align == 0 ? 1 : slot->align;
+			objects[slot_number].scope = slot->scope;
+		}
+
+		total = ir_frame_place(objects, (uint32_t)func->slots.count, func->scopes.items, (uint32_t)func->scopes.count, 0, &largest_align);
+		free(objects);
+
+		/* Succeeded: the frame with its shared bytes counted once. */
+		return total;
+	}
 
 	total = 0;
 	for (slot_number = 0;
@@ -809,10 +836,13 @@ inline_calls(
 		budget = INLINE_MAX;
 
 	/*
-	 * The most its frame may take: the slots of the copies of different
-	 * callees do not share, and a recursive caller holds its frame once per
-	 * level.  The limits are those GCC calls large-stack-frame (256 bytes)
-	 * and large-stack-frame-growth (1000 percent).
+	 * The most its frame may take.  The copies of different callees are
+	 * counted as not sharing bytes, although where the slots of different
+	 * scopes share (IR_PASS_SLOT_SHARE) they can, and a recursive caller
+	 * holds its frame once per level.  The caller's own frame is counted as
+	 * its passes place it.  The limits are those GCC calls
+	 * large-stack-frame (256 bytes) and large-stack-frame-growth (1000
+	 * percent).
 	 */
 	frame_total = func_frame(func);
 	frame_limit = frame_total + frame_total * INLINE_FRAME_GROWTH;
@@ -885,7 +915,7 @@ inline_calls(
 		return 0;
 	}
 
-	/* Accepts the sites in order of kind and cost while the caller stays within its limits; the copies of one callee share their slots, so its frame counts once. */
+	/* Accepts the sites in order of kind and cost while the caller stays within its limits; the copies of one callee share their slots, or their bytes where slots are shared by scope, so its frame counts once. */
 	items = sites.items;
 	qsort(items, sites.count, sizeof(*items), site_compare);
 	total = before;
@@ -1475,6 +1505,109 @@ is_runtime_name(
 	}
 
 	return 0;
+}
+
+/*
+ * Drops the scopes of a function that no slot and no call names, and hangs the
+ * children of a dropped scope under the nearest scope kept above it.  The
+ * frame is placed the same, since a dropped scope held no object and so its
+ * children started where its parent ends.  Without this the copies of copies
+ * grow the tree at every level of inlining, though nothing is left in it.
+ */
+static void
+compact_scopes(
+	struct ir_func *func)
+{
+	struct ir_block *block;
+	struct ir_inst *inst;
+	struct ir_slot *slot;
+	const uint32_t *parents;
+	uint32_t *kept_parents;
+	uint32_t *number;
+	unsigned char *named;
+	uint32_t scope_count;
+	uint32_t kept;
+	uint32_t scope;
+	uint32_t slot_number;
+	uint32_t block_number;
+	uint32_t inst_number;
+
+	/* A tree of the root alone has nothing to drop. */
+	scope_count = (uint32_t)func->scopes.count;
+	if (scope_count <= 1)
+		return;
+
+	/* Marks the scopes a slot or a call names. */
+	named = zc_xcalloc(scope_count, sizeof(*named));
+	for (slot_number = 0;
+	     slot_number < func->slots.count;
+	     slot_number++) {
+		slot = ir_slot_at(func, slot_number);
+		named[slot->scope] = 1;
+	}
+
+	for (block_number = 0;
+	     block_number < ir_block_count(func);
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		for (inst_number = 0;
+		     inst_number < ir_inst_count(block);
+		     inst_number++) {
+			inst = ir_inst_at(block, inst_number);
+			if (inst->op == IR_CALL && inst->call != NULL)
+				named[inst->call->scope] = 1;
+		}
+	}
+
+	/*
+	 * Numbers the kept scopes in their order, so that a parent still comes
+	 * before its children.  number[s] is the new number of scope s, or for
+	 * a dropped s that of the nearest kept scope above it; the root, 0, is
+	 * always kept and is its own parent.
+	 */
+	number = zc_xcalloc(scope_count, sizeof(*number));
+	kept_parents = zc_xcalloc(scope_count, sizeof(*kept_parents));
+	parents = func->scopes.items;
+	kept = 1;
+	for (scope = 1;
+	     scope < scope_count;
+	     scope++) {
+		if (named[scope]) {
+			kept_parents[kept] = number[parents[scope]];
+			number[scope] = kept;
+			kept++;
+		} else {
+			number[scope] = number[parents[scope]];
+		}
+	}
+
+	/* The slots and calls take the new numbers. */
+	for (slot_number = 0;
+	     slot_number < func->slots.count;
+	     slot_number++) {
+		slot = ir_slot_at(func, slot_number);
+		slot->scope = number[slot->scope];
+	}
+
+	for (block_number = 0;
+	     block_number < ir_block_count(func);
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		for (inst_number = 0;
+		     inst_number < ir_inst_count(block);
+		     inst_number++) {
+			inst = ir_inst_at(block, inst_number);
+			if (inst->op == IR_CALL && inst->call != NULL)
+				inst->call->scope = number[inst->call->scope];
+		}
+	}
+
+	memcpy(func->scopes.items, kept_parents, (size_t)kept * sizeof(*kept_parents));
+	zc_vec_truncate(&func->scopes, kept);
+
+	free(named);
+	free(number);
+	free(kept_parents);
 }
 
 /*

@@ -74,6 +74,9 @@
 /* Offsets farther from zero than this are not compared, which keeps the range arithmetic far from overflow. */
 #define CSE_OFFSET_LIMIT ((int64_t)1 << 40)
 
+/* A register that holds the addresses of more than one slot. */
+#define SLOT_OWNER_SHARED 0xffffffffU
+
 /*
  * A set of registers or blocks as a bit array: the words and the number of
  * bits.  Freed by bitset_free.
@@ -248,6 +251,18 @@ struct cse_frame {
 	struct cse_scope scope;
 };
 
+/*
+ * What one look over a function finds about each of its slots: whether some
+ * instruction takes the slot's address, whether some use keeps the slot in
+ * memory, and the one type of its loads and stores (IR_VOID before the
+ * first).
+ */
+struct slot_use {
+	enum ir_type type;
+	unsigned char addressed;
+	unsigned char rejected;
+};
+
 static void optimize_function(struct ir_func *func, const struct ir_module *module);
 static void assign_passes(struct ir_module *module);
 static int last_constant_before_terminator(const struct ir_block *block, ir_vreg vreg, uint64_t *value);
@@ -283,6 +298,7 @@ static unsigned thread_empty_blocks(struct ir_func *func);
 static unsigned merge_straight_blocks(struct ir_func *func);
 static unsigned mark_slot_addresses(const struct ir_func *func, uint32_t slot, unsigned char *mark);
 static int slot_promotable(const struct ir_func *func, uint32_t slot, enum ir_type *type);
+static void find_slot_uses(const struct ir_func *func, struct slot_use *uses);
 static void promote_slot(struct ir_func *func, uint32_t slot, enum ir_type type);
 static int operand_constant(const struct ir_operand *operand, enum ir_type type, const uint64_t *known, const unsigned char *is_known, uint64_t *value);
 static int int_binary_value(enum ir_op op, enum ir_type type, uint64_t left, uint64_t right, uint64_t *value);
@@ -1269,18 +1285,17 @@ ir_opt_thread_constant(
 /*
  * Clears the address_taken mark of every slot that promotion could take once the mark is gone; returns the number of slots released.
  *
- * The front end marks a slot when its address is written with &, and a copy of a function body into its caller brings such marks along even when the address went nowhere.  The check that promotion uses (every use of the address is a whole, non-volatile load or store of one type) is run with the mark off; a slot that passes keeps the mark off, and the next promotion turns it into a register.  A slot whose address is passed to a call, accessed in part, or accessed with a volatile or atomic operation fails the check and keeps its mark.  A function that calls setjmp is left alone.
+ * The front end marks a slot when its address is written with &, and a copy of a function body into its caller brings such marks along even when the address went nowhere.  The rules of promotion (every use of the address is a whole, non-volatile load or store of one type) are checked for every slot in one look over the function; a marked slot that passes loses its mark, and the next promotion turns it into a register.  A slot whose address is passed to a call, accessed in part, or accessed with a volatile or atomic operation fails the check and keeps its mark.  A function that calls setjmp is left alone.
  */
 unsigned
 ir_opt_release_slots(
 	struct ir_func *func)
 {
 	struct ir_slot *slot;
-	enum ir_type type;
+	struct slot_use *uses;
 	uint32_t slot_count;
 	uint32_t slot_number;
 	unsigned released;
-	int promotable;
 
 	/* A slot kept in memory is what lets a value survive the second return from setjmp. */
 	if (func->calls_returns_twice)
@@ -1288,8 +1303,10 @@ ir_opt_release_slots(
 
 	released = 0;
 	slot_count = (uint32_t)func->slots.count;
+	uses = zc_xcalloc((size_t)slot_count + 1, sizeof(*uses));
+	find_slot_uses(func, uses);
 
-	/* Tries each marked slot with its mark off. */
+	/* Each marked slot that is loaded or stored, and only so, loses its mark. */
 	for (slot_number = 0;
 	     slot_number < slot_count;
 	     slot_number++) {
@@ -1297,15 +1314,14 @@ ir_opt_release_slots(
 		if (!slot->address_taken)
 			continue;
 
-		slot->address_taken = 0;
-		promotable = slot_promotable(func, slot_number, &type);
-		if (promotable) {
-			released++;
+		if (!uses[slot_number].addressed || uses[slot_number].rejected || uses[slot_number].type == IR_VOID)
 			continue;
-		}
 
-		slot->address_taken = 1;
+		slot->address_taken = 0;
+		released++;
 	}
+
+	free(uses);
 
 	/* Reports how many slots may now be promoted. */
 	return released;
@@ -2697,6 +2713,109 @@ mark_slot_addresses(
 
 	/* How many addresses of the slot were taken. */
 	return found;
+}
+
+/*
+ * Looks over a function once and judges every slot by the rules of
+ * slot_promotable, without the mark of its address: uses, one zeroed entry
+ * per slot, gets what each slot's address is used for.  A register that holds
+ * the addresses of two slots rejects both.
+ */
+static void
+find_slot_uses(
+	const struct ir_func *func,
+	struct slot_use *uses)
+{
+	const struct ir_param *param;
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	const struct ir_operand *operand;
+	struct slot_use *use;
+	uint32_t *owner;
+	uint32_t block_count;
+	uint32_t block_number;
+	uint32_t inst_count;
+	uint32_t inst_number;
+	unsigned operand_count;
+	unsigned operand_number;
+	size_t param_number;
+
+	/* owner[v] is one more than the slot whose address register v holds, 0 for none. */
+	owner = zc_xcalloc((size_t)func->vreg_count + 1, sizeof(*owner));
+	block_count = ir_block_count(func);
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		inst_count = ir_inst_count(block);
+		for (inst_number = 0;
+		     inst_number < inst_count;
+		     inst_number++) {
+			inst = ir_inst_at(block, inst_number);
+			if (inst->op != IR_SLOTADDR || inst->result == 0)
+				continue;
+
+			uses[inst->slot].addressed = 1;
+			if (owner[inst->result] == 0) {
+				owner[inst->result] = inst->slot + 1;
+			} else if (owner[inst->result] != inst->slot + 1) {
+				uses[inst->slot].rejected = 1;
+				if (owner[inst->result] != SLOT_OWNER_SHARED)
+					uses[owner[inst->result] - 1].rejected = 1;
+
+				owner[inst->result] = SLOT_OWNER_SHARED;
+			}
+		}
+	}
+
+	/* The back end fills the slot of an aggregate parameter, and a parameter register that holds an address would be assigned by the ABI too. */
+	for (param_number = 0;
+	     param_number < func->params.count;
+	     param_number++) {
+		param = ir_param_at(func, (uint32_t)param_number);
+		if (param->type == IR_BLK)
+			uses[param->slot].rejected = 1;
+		else if (owner[param->vreg] != 0 && owner[param->vreg] != SLOT_OWNER_SHARED)
+			uses[owner[param->vreg] - 1].rejected = 1;
+	}
+
+	/* An address register may be assigned only by slotaddr and read only as the address of a whole, non-volatile load or store of one type. */
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		inst_count = ir_inst_count(block);
+		for (inst_number = 0;
+		     inst_number < inst_count;
+		     inst_number++) {
+			inst = ir_inst_at(block, inst_number);
+			if (inst->result != 0 && inst->op != IR_SLOTADDR && owner[inst->result] != 0 && owner[inst->result] != SLOT_OWNER_SHARED)
+				uses[owner[inst->result] - 1].rejected = 1;
+
+			operand_count = ir_inst_operand_count(inst);
+			for (operand_number = 0;
+			     operand_number < operand_count;
+			     operand_number++) {
+				/* Reads the operand only; it is not changed. */
+				operand = ir_inst_operand_at((struct ir_inst *)inst, operand_number);
+				if (operand->kind != IR_OPD_VREG || owner[operand->u.vreg] == 0 || owner[operand->u.vreg] == SLOT_OWNER_SHARED)
+					continue;
+
+				use = &uses[owner[operand->u.vreg] - 1];
+				if (operand_number != 0 || (inst->op != IR_LOAD && inst->op != IR_STORE) ||
+				    inst->offset != 0 || (inst->flags & IR_FLAG_VOLATILE) != 0 ||
+				    inst->type == IR_VOID || inst->type == IR_BLK ||
+				    (use->type != IR_VOID && inst->type != use->type)) {
+					use->rejected = 1;
+					continue;
+				}
+
+				use->type = inst->type;
+			}
+		}
+	}
+
+	free(owner);
 }
 
 /* Tells whether a slot is accessed only by whole loads and stores of one type. */

@@ -243,6 +243,20 @@ static const char *const lines_values_of_statement_expressions_from_calls[] = {
 	NULL
 };
 
+/*
+ * The program of "deeply nested inlined calls": five levels, each calling the
+ * one below twice from blocks of their own, keep every level's objects apart
+ * while a deeper copy runs.
+ */
+static const char *const lines_deeply_nested_inlined_calls[] = {
+	"#define A static __attribute__((always_inline)) inline int\n",
+	"A d0(int v) { int r; { unsigned char a[16]; fill(a, 16, v); r = check(a, 16, v); } { unsigned char b[24]; fill(b, 24, v + 1); r |= check(b, 24, v + 1); } return r; }\n",
+	"#define D(n, p) A d##n(int v) { unsigned char k[16]; int r; fill(k, 16, v + n); { r = p(v + 2 * n); } { unsigned char m[8]; fill(m, 8, v); r |= p(v + 3 * n); r |= check(m, 8, v); } return r | check(k, 16, v + n); }\n",
+	"D(1, d0) D(2, d1) D(3, d2) D(4, d3) D(5, d4)\n",
+	"int main(void) { unsigned char keep[32]; fill(keep, 32, 60); if (d5(1) || d5(100) || check(keep, 32, 60)) return 1; return 0; }\n",
+	NULL
+};
+
 /* The programs. */
 static const struct scope_case cases[] = {
 	{"siblings and nesting", lines_siblings_and_nesting},
@@ -255,7 +269,8 @@ static const struct scope_case cases[] = {
 	{"arrays of variable length", lines_arrays_of_variable_length},
 	{"large alignment and for declarations", lines_large_alignment_and_for_declarations},
 	{"temporaries of one full expression", lines_temporaries_of_one_full_expression},
-	{"values of statement expressions from calls", lines_values_of_statement_expressions_from_calls}
+	{"values of statement expressions from calls", lines_values_of_statement_expressions_from_calls},
+	{"deeply nested inlined calls", lines_deeply_nested_inlined_calls}
 };
 
 static void join_lines(char *text, size_t size, const char *const *lines);
@@ -525,6 +540,67 @@ test_layout(void)
 }
 
 /*
+ * Checks that the scopes nothing names do not pile up through levels of
+ * inlining: ten levels of eight copies of an empty body leave every function
+ * with its root alone, and the named scopes stay.
+ */
+static void
+test_scope_compaction(void)
+{
+	static const char *const lines[] = {
+		"#define W static __attribute__((always_inline)) inline void\n",
+		"W e0(void) { { { } } }\n",
+		"#define E(n, p) W e##n(void) { p(); p(); p(); p(); p(); p(); p(); p(); }\n",
+		"E(1, e0) E(2, e1) E(3, e2) E(4, e3) E(5, e4) E(6, e5) E(7, e6) E(8, e7) E(9, e8) E(10, e9)\n",
+		"void (*const kept[])(void) = { e0, e1, e2, e3, e4, e5, e6, e7, e8, e9, e10 };\n",
+		"void top(void) { e10(); }\n",
+		"void use(unsigned char *p);\n",
+		"void three(void) { { { unsigned char a[64]; use(a); } } { { unsigned char b[64]; use(b); } } }\n",
+		NULL
+	};
+	static char text[4096];
+	struct fe_test_unit unit;
+	const struct ir_func *func;
+	char name[8];
+	unsigned level;
+	int status;
+
+	text[0] = '\0';
+	join_lines(text, sizeof(text), lines);
+	status = compile_c11(&unit, "x86_64", text);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	unit.module.passes = IR_PASS_SLOT_SHARE;
+	ir_opt_run(&unit.module, 2);
+	CHECK_I64(ir_verify(&unit.module, &unit.diag), 0);
+
+	for (level = 0; level <= 10; level++) {
+		(void)snprintf(name, sizeof(name), "e%u", level);
+		func = function_named(&unit.module, name);
+		CHECK(func != NULL);
+		if (func != NULL)
+			CHECK_U64(func->scopes.count, 1);
+	}
+
+	func = function_named(&unit.module, "top");
+	CHECK(func != NULL);
+	if (func != NULL)
+		CHECK_U64(func->scopes.count, 1);
+
+	/* The root, the two blocks of the arrays and the two statements that call use; the frame holds one array. */
+	func = function_named(&unit.module, "three");
+	CHECK(func != NULL);
+	if (func != NULL) {
+		CHECK_U64(func->scopes.count, 5);
+		CHECK_U64(frame_bytes(func), 64);
+	}
+
+	fe_test_close(&unit);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -534,6 +610,7 @@ main(void)
 
 	test_cases();
 	test_layout();
+	test_scope_compaction();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_fe_slot_share");
