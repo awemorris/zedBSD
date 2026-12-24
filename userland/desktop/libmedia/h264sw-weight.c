@@ -418,8 +418,8 @@ h264sw_weights_apply_with(
 }
 
 /*
- * The C entry of average (h264sw-dsp.h): the two predictions averaged with
- * upward rounding (8-273).
+ * Averages two predictions with upward rounding (8-273), as the C table's
+ * average entry (h264sw-dsp.h).
  */
 void
 h264sw_weight_average_c(
@@ -436,8 +436,8 @@ h264sw_weight_average_c(
 }
 
 /*
- * The C entry of single (h264sw-dsp.h): one prediction weighted (8-274,
- * 8-275) with a weight and an offset within weight_fits_fast.
+ * Weights one prediction (8-274, 8-275) by a weight and an offset within
+ * weight_fits_fast, as the C table's single entry (h264sw-dsp.h).
  */
 void
 h264sw_weight_single_c(
@@ -456,8 +456,8 @@ h264sw_weight_single_c(
 }
 
 /*
- * The C entry of bipred (h264sw-dsp.h): two predictions weighted and
- * combined (8-276) with weights and offsets within weight_fits_fast.
+ * Weights and combines two predictions (8-276) by weights and offsets within
+ * weight_fits_fast, as the C table's bipred entry (h264sw-dsp.h).
  */
 void
 h264sw_weight_bipred_c(
@@ -635,11 +635,17 @@ weight_table_size(
 	unsigned height)
 {
 	/* Refuses a width that no partition of either plane has. */
-	if (width != 2U && width != 4U && width != 8U && width != 16U)
+	if (width != 2U &&
+	    width != 4U &&
+	    width != 8U &&
+	    width != 16U)
 		return 0;
 
 	/* Refuses a height that no partition of either plane has. */
-	if (height != 2U && height != 4U && height != 8U && height != 16U)
+	if (height != 2U &&
+	    height != 4U &&
+	    height != 8U &&
+	    height != 16U)
 		return 0;
 
 	/* The table takes the block. */

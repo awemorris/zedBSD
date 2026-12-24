@@ -286,8 +286,8 @@ h264sw_interp_chroma_with(
 }
 
 /*
- * The C entry of luma_inside (h264sw-dsp.h): the samples of a block at one
- * fractional position.
+ * Interpolates a block at one fractional position in C, as the C table's
+ * luma_inside entry (h264sw-dsp.h).
  */
 void
 h264sw_interp_luma_inside_c(
@@ -304,8 +304,9 @@ h264sw_interp_luma_inside_c(
 }
 
 /*
- * The C entry of chroma_inside (h264sw-dsp.h): a chroma block whose samples
- * A, B, C and D all lie inside the plane (8-270 without a clamp).
+ * Interpolates a chroma block whose samples A, B, C and D all lie inside the
+ * plane (8-270 without a clamp), as the C table's chroma_inside entry
+ * (h264sw-dsp.h).
  *
  * weight holds the weights of A, B, C and D; the sum is at most 255 * 64
  * + 32, so it needs no clip.  When both fractions are 0 the weights of B, C
@@ -511,11 +512,15 @@ interp_table_luma(
 	unsigned height)
 {
 	/* Refuses a width that no luma partition has. */
-	if (width != 4U && width != 8U && width != 16U)
+	if (width != 4U &&
+	    width != 8U &&
+	    width != 16U)
 		return 0;
 
 	/* Refuses a height that no luma partition has. */
-	if (height != 4U && height != 8U && height != 16U)
+	if (height != 4U &&
+	    height != 8U &&
+	    height != 16U)
 		return 0;
 
 	/* The table takes the block. */
@@ -529,11 +534,15 @@ interp_table_chroma(
 	unsigned height)
 {
 	/* Refuses a width that no chroma partition has. */
-	if (width != 2U && width != 4U && width != 8U)
+	if (width != 2U &&
+	    width != 4U &&
+	    width != 8U)
 		return 0;
 
 	/* Refuses a height that no chroma partition has. */
-	if (height != 2U && height != 4U && height != 8U)
+	if (height != 2U &&
+	    height != 4U &&
+	    height != 8U)
 		return 0;
 
 	/* The table takes the block. */

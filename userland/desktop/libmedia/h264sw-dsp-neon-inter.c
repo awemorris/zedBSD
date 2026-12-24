@@ -68,8 +68,8 @@ static PORTABLE_ALWAYS_INLINE void neon_single_block(const uint8_t *source, size
 static PORTABLE_ALWAYS_INLINE void neon_bipred_block(const uint8_t *p0, const uint8_t *p1, size_t p_stride, int w0, int w1, int offset, unsigned log_wd, unsigned width, unsigned height, uint8_t *out, size_t out_stride);
 
 /*
- * The NEON entry of luma_inside: the samples of a block at one fractional
- * position (Table 8-12).
+ * Interpolates a luma block at one fractional position (Table 8-12) with
+ * NEON, as the table's luma_inside entry.
  */
 void
 h264sw_neon_luma_inside(
@@ -97,7 +97,8 @@ h264sw_neon_luma_inside(
 }
 
 /*
- * The NEON entry of chroma_inside: the bilinear combination of 8-270.
+ * Combines the four samples around each position of a chroma block (8-270)
+ * with NEON, as the table's chroma_inside entry.
  */
 void
 h264sw_neon_chroma_inside(
@@ -125,7 +126,8 @@ h264sw_neon_chroma_inside(
 }
 
 /*
- * The NEON entry of average: ( p0 + p1 + 1 ) >> 1 (8-273).
+ * Averages two predictions, ( p0 + p1 + 1 ) >> 1 (8-273), with NEON, as the
+ * table's average entry.
  */
 void
 h264sw_neon_average(
@@ -156,7 +158,8 @@ h264sw_neon_average(
 }
 
 /*
- * The NEON entry of single: one prediction weighted (8-274, 8-275).
+ * Weights one prediction (8-274, 8-275) with NEON, as the table's single
+ * entry.
  */
 void
 h264sw_neon_single(
@@ -189,7 +192,8 @@ h264sw_neon_single(
 }
 
 /*
- * The NEON entry of bipred: two predictions weighted and combined (8-276).
+ * Weights and combines two predictions (8-276) with NEON, as the table's
+ * bipred entry.
  */
 void
 h264sw_neon_bipred(
@@ -255,6 +259,8 @@ neon_load(
 		memcpy(&four, source, sizeof(four));
 		return vreinterpret_u8_u32(vdup_n_u32(four));
 	}
+
+	/* Reads the two bytes of the narrowest block and repeats them the same way. */
 	memcpy(&two, source, sizeof(two));
 
 	return vreinterpret_u8_u16(vdup_n_u16(two));
