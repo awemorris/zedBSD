@@ -341,6 +341,11 @@ static const char *const stats_names[] = {
 	"canvas.settles.count",
 	"canvas.quads.count",
 	"canvas.record.bytes",
+	"pdf.tiles.asked.count",
+	"pdf.tiles.applied.count",
+	"pdf.frame.max.bytes",
+	"pdf.work.max.us",
+	"pdf.client.max.us",
 	"media.elements"
 };
 

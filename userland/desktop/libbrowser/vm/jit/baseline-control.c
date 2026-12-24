@@ -123,8 +123,9 @@ jit_bl_jump_if(
 
 /*
  * Writes LOOP_HINT: a task asked to end, or a budget that runs out, goes to
- * the step, which looks at the head again and takes the budget itself (it is
- * not written here then, so that the head takes one only).
+ * the cold path, where the instruction's own function looks at the head again
+ * and takes the budget itself (it is not written here then, so that the head
+ * takes one only).
  */
 static void
 jit_bl_loop_hint(

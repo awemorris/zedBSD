@@ -329,6 +329,37 @@ enum truetype_script truetype_script_last(uint32_t code_point);
  */
 const char *truetype_script_font(enum truetype_script script);
 
+/*
+ * One axis of a variable font (the fvar table): its tag, the four letters
+ * in one 32-bit number with the first letter highest ('wght' is
+ * 0x77676874), and its range and default in user units.
+ */
+struct truetype_axis {
+	uint32_t tag;
+	float minimum;
+	float normal;
+	float maximum;
+};
+
+/*
+ * Finds one variation axis of a face.  Returns zero, ENOENT when the face
+ * has no such axis (or is not a variable font), or EINVAL.
+ */
+int truetype_find_axis(const struct truetype_face *face, uint32_t tag,
+		       struct truetype_axis *axis);
+
+/*
+ * Chooses the value of one variation axis, clamped to its range.  Every
+ * glyph read later is the instance so chosen (its outlines and advances).
+ *
+ * Call it just after the face is opened, before any other thread uses the
+ * face: it changes what the face holds.  A face it is never called on
+ * reads at the font's default instance.  The companions of a face are not
+ * changed.  Returns zero, ENOENT for an axis the face lacks, ENOTSUP for
+ * CFF outlines, ENOMEM or EINVAL.
+ */
+int truetype_set_axis(struct truetype_face *face, uint32_t tag, float value);
+
 #ifdef __cplusplus
 }
 #endif

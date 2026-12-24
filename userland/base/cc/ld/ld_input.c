@@ -80,6 +80,7 @@ lk_ctx_init(
 	target = options->target;
 	ctx->options = options;
 	ctx->target = target;
+	ctx->elf_flags = target->elf_flags;
 	ctx->diag = diag;
 	ctx->errors_at_start = diag->error_count;
 	ctx->tls_ld_index = LK_NONE;

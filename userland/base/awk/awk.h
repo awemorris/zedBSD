@@ -475,6 +475,12 @@ struct awk_state {
 	 * wait gives it, as POSIX has it, not gawk's exit status.
 	 */
 	int posix;
+
+	/*
+	 * Set when a character of the locale can take several bytes, so that
+	 * positions and lengths have to be counted in characters.
+	 */
+	int multibyte;
 };
 
 /* The state of the program being run, defined in main.c. */
@@ -565,8 +571,15 @@ regex_t *regex_compile(const char *text, size_t length, int cached);
 regex_t *regex_of(struct node *expression, struct value *scratch);
 int regex_search(regex_t *regex, const char *text, size_t length, size_t from, size_t *match_start, size_t *match_end);
 
+/* text.c */
+int text_is_bytes(const char *text, size_t length);
+size_t text_next(const char *text, size_t length, size_t position);
+size_t text_count(const char *text, size_t length);
+size_t text_offset(const char *text, size_t length, size_t characters);
+void text_case(struct buffer *out, const char *text, size_t length, int upper);
+
 /* gawk.c */
 void gawk_call(struct node *call, struct value *value);
-void gawk_match_groups(struct node *array_node, regex_t *regex, const char *text);
+void gawk_match_groups(struct node *array_node, regex_t *regex, const char *text, size_t length);
 
 #endif

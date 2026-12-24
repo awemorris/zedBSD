@@ -347,6 +347,16 @@ enum wb_stat {
 	WB_STAT_CANVAS_SETTLES_COUNT,
 	WB_STAT_CANVAS_QUADS_COUNT,
 	WB_STAT_CANVAS_RECORD_BYTES,
+	/*
+	 * The PDF viewer: tiles asked of the readers and put into their records, the most new pixels one put, the longest
+	 * run of the page's thread's work for it (its processor time where the system counts it) and the longest call into
+	 * a reader (its wait for the reader's mutex within).
+	 */
+	WB_STAT_PDF_TILES_ASKED_COUNT,
+	WB_STAT_PDF_TILES_APPLIED_COUNT,
+	WB_STAT_PDF_FRAME_MAX_BYTES,
+	WB_STAT_PDF_WORK_MAX_US,
+	WB_STAT_PDF_CLIENT_MAX_US,
 	/* The records of media elements the pages hold now. */
 	WB_STAT_MEDIA_ELEMENTS,
 	WB_STAT_COUNT

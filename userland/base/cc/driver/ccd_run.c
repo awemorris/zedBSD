@@ -593,6 +593,12 @@ set_module_options(
 	module->openmp = openmp_in_effect(options);
 	module->no_inline = options->no_inline;
 
+	/* The passes of the level and of -fzcc-pass, and the functions they are limited to. */
+	module->passes = options->passes;
+	module->opt_first = options->opt_first;
+	module->opt_last = options->opt_last;
+	module->opt_list = options->opt_list;
+
 	/* Code for a shared object (asked for by an option or by the kind of link) cannot assume it is in the executable. */
 	module->may_be_shared = options->shared_code;
 	if (options->link_kind == CCD_LINK_SHARED)
@@ -743,6 +749,7 @@ assemble_text(
 	struct zc_obj *obj,
 	struct zc_diag *diag)
 {
+	const struct zc_target *target;
 	const char *text;
 	int warnings_suppressed;
 	int warnings_are_errors;
@@ -763,9 +770,12 @@ assemble_text(
 	diag->warnings_suppressed = options->assembler.warnings_suppressed;
 	diag->warnings_are_errors = options->assembler.fatal_warnings;
 
+	/* The e_flags of the object name the floating-point ABI the features ask for. */
+	target = zc_target_for_features(options->target, options->features);
+
 	/* Assembles it for the target, with .incbin searching the -I directories; the object is freed again when the assembler reported errors. */
-	zc_obj_init(obj, options->target);
-	status = as_assemble_with_paths(name, text, assembly->length, options->target, (const char *const *)options->include_dirs.items, options->include_dirs.count, obj, diag);
+	zc_obj_init(obj, target);
+	status = as_assemble_with_paths(name, text, assembly->length, target, (const char *const *)options->include_dirs.items, options->include_dirs.count, obj, diag);
 
 	/* The compiler's own warnings of the next operand are not the assembler's. */
 	diag->warnings_suppressed = warnings_suppressed;

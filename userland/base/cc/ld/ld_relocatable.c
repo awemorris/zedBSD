@@ -127,7 +127,8 @@ lk_write_relocatable(
 	*(uint32_t *)zc_vec_push(&state.chain) = 0;
 	*(uint32_t *)zc_vec_push(&state.section_symbol) = 0;
 
-	/* The flags of the object are those of all the inputs. */
+	/* The flags of the object are those of all the inputs, with the floating ABI settled for the link. */
+	state.out.elf_flags = ctx->elf_flags;
 	for (index = 0; index < count; index++) {
 		file = *(struct lk_file **)zc_vec_at(&ctx->files, index);
 		is_input = is_input_object(ctx, file);

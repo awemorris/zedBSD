@@ -249,7 +249,25 @@ const struct zc_target zc_target_riscv64 = {
 	0, ZC_CT_INT, 1, ZC_FP_BINARY128, 16,
 	ZC_EM_RISCV, ZC_EF_RISCV_FLOAT_ABI_DOUBLE, 4096, 0x400000, "/lib/ld.so",
 	zc_binary128_runtime,
-	ZC_ELFCLASS64, 0, 0, ZC_CT_LONG, 0, 0,
+	ZC_ELFCLASS64, 0, 0, ZC_CT_LONG, 0, ZC_FEAT_SOFT_FLOAT | ZC_FEAT_GENERAL_REGS_ONLY,
+	1, 1
+};
+
+/*
+ * The riscv64 target of the soft-float ABI (-mabi=lp64): the table of
+ * riscv64 except that e_flags names no floating-point ABI.
+ *
+ * Values referenced: [RVPSABI] v1.0, "ELF Object Files", File Header (e_flags):
+ * EF_RISCV_FLOAT_ABI_SOFT 0.
+ */
+const struct zc_target zc_target_riscv64_soft = {
+	ZC_ARCH_RISCV64, "riscv64",
+	{ 1, 2, 4, 8, 8, 8, 4, 8, 16 },
+	{ 1, 2, 4, 8, 8, 8, 4, 8, 16 },
+	0, ZC_CT_INT, 1, ZC_FP_BINARY128, 16,
+	ZC_EM_RISCV, 0, 4096, 0x400000, "/lib/ld.so",
+	zc_binary128_runtime,
+	ZC_ELFCLASS64, 0, 0, ZC_CT_LONG, 0, ZC_FEAT_SOFT_FLOAT | ZC_FEAT_GENERAL_REGS_ONLY,
 	1, 1
 };
 
@@ -520,8 +538,8 @@ zc_target_for_machine(
 }
 
 /*
- * Returns the target whose type layout the front end and the preprocessor
- * use for the features.
+ * Returns the target the features ask for: its type layout is the one the
+ * front end and the preprocessor use, its e_flags the one the objects get.
  */
 const struct zc_target *
 zc_target_for_features(
@@ -531,6 +549,10 @@ zc_target_for_features(
 	/* The binary64 long double of x86_64 has a layout of its own. */
 	if (target != NULL && target->arch == ZC_ARCH_X86_64 && (features & ZC_FEAT_LONG_DOUBLE_64) != 0)
 		return &zc_target_x86_64_ld64;
+
+	/* The objects of the soft-float ABI of riscv64 say so in their e_flags. */
+	if (target != NULL && target->arch == ZC_ARCH_RISCV64 && (features & ZC_FEAT_SOFT_FLOAT) != 0)
+		return &zc_target_riscv64_soft;
 
 	/* Every other choice keeps the target. */
 	return target;

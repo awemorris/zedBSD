@@ -2,7 +2,7 @@
  * zedBSD
  * Copyright (C) 2026 Awe Morris
  *
- * SPDX-License-Identifier: Zlib
+ * SPDX-License-Identifier: Zlib AND IJG
  */
 
 /*
@@ -610,6 +610,11 @@ jpeg_compat_ac_first(
  * G.1.2.3): each coefficient already nonzero gets a correction bit, and a
  * new coefficient of +1 or -1 at that bit comes after a run of the zero
  * ones; inside an end-of-band run only the corrections come.
+ *
+ * Procedure referenced: libjpeg-turbo 3.1.0 (IJG license, README.ijg)
+ * src/jdphuff.c (decode_mcu_AC_refine): the loop over the band, the loop
+ * past the nonzero coefficients inside it, and the end-of-band run after
+ * them.  Changed here: there is no suspension, so nothing is undone.
  */
 static void
 jpeg_compat_ac_refine(
@@ -697,6 +702,10 @@ jpeg_compat_ac_refine(
 /*
  * Applies a correction bit to a nonzero AC coefficient: a 1 adds the
  * scan's bit to its magnitude, unless the coefficient has it already.
+ *
+ * Procedure referenced: libjpeg-turbo 3.1.0 (IJG license, README.ijg)
+ * src/jdphuff.c (decode_mcu_AC_refine): the correction of a coefficient
+ * and its test for a bit that is already set.
  */
 static void
 jpeg_compat_refine_bit(

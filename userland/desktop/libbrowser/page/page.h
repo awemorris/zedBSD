@@ -722,6 +722,9 @@ struct page {
 	struct bind_window *windows;
 	/* The viewers of the page's PDF documents and of its frames' (pdf/pdf-view.h). */
 	struct page_pdf *pdfs;
+	/* How many times a viewer wanted the display list painted again (page_pdf_frame), and the count when it was last made. */
+	uint32_t pdf_generation;
+	uint32_t painted_pdf;
 	/* Borrowed while page_load_html owns the live parser; NULL afterward. */
 	struct html_parser *parser;
 	/* The parser is reading text now (a feed or its end is under way), not waiting between feeds for what it is to read next. */
@@ -1353,8 +1356,13 @@ int page_load_html(struct page *page, const unsigned char *bytes, size_t length)
  * the caller releases what is left of it.  Returns 0, ENOMEM or EINVAL.
  */
 int page_load_pdf(struct page *page, struct wb_buffer *body, const char *location);
-/* Takes what the readers of the page's PDF documents answered. */
+/* Takes what the readers of the page's PDF documents answered, and puts at most one tile into the list's records. */
 void page_pdf_process(struct page *page);
+/*
+ * Brings the page's PDF viewers up to where the screen is, before the list is painted and after: the tiles asked,
+ * whether they show, and whether the list is to be painted again.
+ */
+void page_pdf_frame(struct page *page);
 /* Ends the helpers of a page put away, and lets its documents be read again as it is shown again. */
 void page_pdf_suspend(struct page *page);
 void page_pdf_resume(struct page *page);

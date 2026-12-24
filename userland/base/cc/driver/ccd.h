@@ -138,6 +138,14 @@ struct ccd_options {
 	int warnings_are_errors;	/* -Werror */
 	int no_warnings;		/* -w */
 	int optimize;			/* 0 (-O0) or 1 (default, -O, -O1 and every other level) */
+	int optimize_level;		/* the last -O: 0 (-O0), 1 (default, -O, -O1, -Og and any unknown word) or 2 (-O2, -O3, -Ofast, -Os, -Oz) */
+	int optimize_size;		/* 1 when the last -O was -Os or -Oz */
+	uint32_t passes;		/* the IR_PASS_* bits the level and the -fzcc-pass words choose; set by ccd_parse_options */
+	uint32_t passes_added;		/* the passes of -fzcc-pass=, added to the level's set whatever the order of the words */
+	uint32_t passes_removed;	/* the passes of -fno-zcc-pass=, taken out; of the two words for one pass the last wins */
+	uint32_t opt_first;		/* -fzcc-opt-range=: the first and last function numbers that get the passes; 1 and every number by default */
+	uint32_t opt_last;
+	int opt_list;			/* -fzcc-opt-list: each function's number and name are written to the standard error */
 	int freestanding;		/* 1 after the last of -ffreestanding and -fhosted was -ffreestanding: __STDC_HOSTED__ is 0; 0 by default */
 	int trigraphs;			/* 1 after the last of -trigraphs, -ftrigraphs and -fno-trigraphs was one of the first two, 0 after -fno-trigraphs; -1 by default and after a later -std= or -ansi: then trigraphs are replaced only in ISO C as named (strict_ansi) before C23 */
 	unsigned default_visibility;	/* the last -fvisibility=: the ZC_STV_* of the definitions with external linkage that name no visibility; ZC_STV_DEFAULT by default */
