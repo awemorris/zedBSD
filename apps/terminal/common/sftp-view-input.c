@@ -121,9 +121,8 @@ sftp_view_handle_input(
 	/* Dispatches view-level input handling. */
 	switch (event->kind) {
 	case TERMINAL_PICTURE_MOTION:
-		/* A held button's drag (the divider, the band, the rows) follows the pointer's place. */
-		if ((ux != view->pointer_x || uy != view->pointer_y) &&
-		    (view->dragging_splitter || view->band_active || view->drag_pending || view->drag_active))
+		/* A held button's drag (the divider, the band, the rows) follows the pointer, also over a scroll. */
+		if (view->dragging_splitter || view->band_active || view->drag_pending || view->drag_active)
 			redraw = 1;
 		view->pointer_x = ux;
 		view->pointer_y = uy;
