@@ -1247,6 +1247,9 @@ interpreter_loop(
 		 * instruction, counted first.  A unit with a state of the compilers
 		 * is offered to its machine code: what that leaves to the step the
 		 * step runs, and any other status goes to the tail as it is.
+		 * Machine code goes from one unit's code to another's, so once it
+		 * returned 1 the loop's code, words, constants, registers and pc
+		 * are the offered frame's: none is used until read from run again.
 		 * Otherwise the loop finishes instructions itself (own).
 		 */
 		slow = 1;
