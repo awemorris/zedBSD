@@ -88,6 +88,9 @@ License of the whole tree), DroidSansFallback (Apache License 2.0) and the zedBS
 outlines of libtruetype follow FreeType, whose license (FreeType Project License) and notice are
 packed there too.
 
+The carry-less product in libcrypto's AES-GCM follows BearSSL 0.6, whose MIT License is packed
+there too (`BearSSL-LICENSE.txt`).
+
 The arm64 code of the H.264 decoder includes clang's `<arm_neon.h>`, whose permission notice is
 packed there too (`arm_neon-LICENSE.txt`).
 

@@ -545,6 +545,7 @@ set(MIKUSCAPE_SHARE
 	"licenses/Public-Suffix-List-MPL-2.0.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/Public-Suffix-List-MPL-2.0"
 	"licenses/RFC7932-BSD-2-Clause.txt=${MIKUSCAPE_ROOT}/userland/desktop/libbrotli/RFC7932-BSD-2-Clause"
 	"licenses/brotli-MIT.txt=${MIKUSCAPE_ROOT}/userland/desktop/libbrotli/brotli-MIT"
+	"licenses/BearSSL-LICENSE.txt=${MIKUSCAPE_ROOT}/userland/base/libcrypto/BearSSL-LICENSE"
 	"licenses/libjpeg-README.ijg.txt=${MIKUSCAPE_ROOT}/userland/desktop/libjpeg/README.ijg"
 	"licenses/libjpeg-LICENSE.md.txt=${MIKUSCAPE_ROOT}/userland/desktop/libjpeg/LICENSE.md"
 	"licenses/libwebp-COPYING.txt=${MIKUSCAPE_ROOT}/userland/desktop/libwebp/libwebp-COPYING"

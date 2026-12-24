@@ -80,6 +80,10 @@ brotli-MIT.txt
     1.1.0 (Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors): the
     MIT License.
 
+BearSSL-LICENSE.txt
+    The carry-less product in libcrypto's AES-GCM follows BearSSL 0.6
+    (Copyright (c) 2016 Thomas Pornin): the MIT License.
+
 arm_neon-LICENSE.txt (in the ARM64 builds made with clang)
     The NEON intrinsics of LLVM's <arm_neon.h>, compiled into the H.264
     decoder (libmedia of this project): the permission notice of that

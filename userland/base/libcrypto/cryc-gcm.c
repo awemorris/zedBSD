@@ -685,8 +685,10 @@ gcm_reverse64(
  * Procedure referenced: the construction of a constant-time carry-less
  * multiplication from integer multiplications with holes in the
  * operands, as described in the notes of the BearSSL project on constant-
- * time GHASH (bearssl.org, "Constant-Time Crypto", section on GHASH).  The
- * algorithm is described there; no source from it is used.
+ * time GHASH (bearssl.org, "Constant-Time Crypto", section on GHASH), and
+ * src/hash/ghash_ctmul64.c of BearSSL 0.6, whose steps this product and
+ * gcm_absorb are close to: Copyright (c) 2016 Thomas Pornin, MIT License
+ * (BearSSL-LICENSE in this directory).
  */
 static uint64_t
 gcm_product_low64(
