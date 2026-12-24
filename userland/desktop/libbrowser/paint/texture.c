@@ -20,13 +20,25 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The most texels of an image read along each side of a step to make one texel of a shrunk texture. */
+#define TEXTURE_SAMPLES		4U
+
+/* How many times the step is doubled when there is no room for a texture at the one asked for. */
+#define TEXTURE_COARSER		3U
+
 static VkResult texture_create(struct paint_gpu *gpu, struct paint_gpu_textures *textures, uint32_t width, uint32_t height, struct paint_gpu_texture *texture);
 static void texture_destroy(struct paint_gpu *gpu, struct paint_gpu_textures *textures, struct paint_gpu_texture *texture);
 static int texture_slot(struct paint_gpu_textures *textures, size_t *index);
 static int texture_oldest(const struct paint_gpu_textures *textures, uint64_t before, size_t *index);
 static uint32_t texture_round(uint32_t value);
-static int texture_patchable(const struct paint_gpu_texture *texture, const struct img_bitmap *image);
-static void texture_fill(struct paint_gpu *gpu, struct paint_gpu_texture *texture, const struct img_bitmap *image, const int *part, int64_t now);
+static void texture_region(const struct img_bitmap *image, const int *rect, uint32_t step, int *region);
+static void texture_texels(const int *region, uint32_t step, uint32_t *across, uint32_t *down);
+static int texture_find(const struct paint_gpu_textures *textures, uint64_t serial, const int *region, uint32_t step, int finer, size_t *index);
+static int texture_make(struct paint_gpu *gpu, const struct img_bitmap *image, const int *rect, uint32_t step, int64_t now, size_t *index);
+static int texture_patchable(const struct paint_gpu_texture *texture, const struct img_bitmap *image, uint32_t step);
+static void texture_fill(struct paint_gpu *gpu, struct paint_gpu_texture *texture, const struct img_bitmap *image, const int *part, const int *region, uint32_t step, int64_t now);
+static void texture_shrink(struct paint_gpu_texture *texture, const struct img_bitmap *image, const int *region, uint32_t step);
+static uint32_t texture_mean(const uint32_t *samples, uint32_t count);
 
 /*
  * Makes the pool of textures for a renderer: the descriptor pool the textures'
@@ -51,6 +63,7 @@ texture_pool_open(
 	if (textures == NULL)
 		return VK_ERROR_OUT_OF_HOST_MEMORY;
 	wb_vector_init(&textures->table, sizeof(struct paint_gpu_texture));
+	textures->budget = PAINT_GPU_TEXTURE_BUDGET;
 	gpu->textures = textures;
 
 	/* The largest side the device takes for a linear sampled image of the texture's format, and the renderer's own limit. */
@@ -126,20 +139,57 @@ texture_pool_close(
 }
 
 /*
- * Says whether an image is drawn from a texture of its own: the pool is on,
- * the image has pixels and a serial to be known by, it has at least
- * PAINT_GPU_TEXTURE_TEXELS_MIN texels, and its texture (the sides rounded up)
- * fits the device's limit and half the budget.
+ * The step an image shown with step texels to a pixel is drawn at from a texture:
+ * that one, or 1 for a picture that is drawn again (a video's or a canvas's)
+ * while all its texels fit half the budget, so that only the changed ones are
+ * copied into it.
+ */
+uint32_t
+texture_step(
+	const struct paint_gpu *gpu,
+	const struct img_bitmap *image,
+	uint32_t step)
+{
+	const struct paint_gpu_textures *textures;
+	uint32_t width;
+	uint32_t height;
+
+	/* A picture that was never drawn again, or no pool: the step as it is. */
+	textures = gpu->textures;
+	if (textures == NULL || image->serial == image->lineage)
+		return step;
+
+	/* All its texels, when a texture of them fits. */
+	width = texture_round((uint32_t)image->width);
+	height = texture_round((uint32_t)image->height);
+	if (width <= textures->edge && height <= textures->edge && (size_t)width * (size_t)height * 4U <= textures->budget / 2U)
+		return 1U;
+
+	/* Succeeded: it is shrunk as any other picture. */
+	return step;
+}
+
+/*
+ * Says whether an image is drawn from a texture of its own at a step, rect
+ * being the rectangle of its texels that is shown (left, top, right, bottom):
+ * the pool is on, the image has pixels and a serial to be known by, the
+ * texture of the step has at least PAINT_GPU_TEXTURE_TEXELS_MIN texels, and it
+ * (the sides rounded up) fits the device's limit and half the budget.
  */
 int
 texture_wanted(
 	const struct paint_gpu *gpu,
-	const struct img_bitmap *image)
+	const struct img_bitmap *image,
+	const int *rect,
+	uint32_t step)
 {
 	const struct paint_gpu_textures *textures;
 	uint64_t texels;
+	uint32_t across;
+	uint32_t down;
 	uint32_t width;
 	uint32_t height;
+	int region[4];
 
 	/* No pool, or one that is off. */
 	textures = gpu->textures;
@@ -152,21 +202,23 @@ texture_wanted(
 	if (image->width <= 0 || image->height <= 0)
 		return 0;
 
-	/* A small image goes into the atlas. */
-	texels = (uint64_t)(uint32_t)image->width * (uint64_t)(uint32_t)image->height;
+	/* A small texture's picture goes into the atlas. */
+	texture_region(image, rect, step, region);
+	texture_texels(region, step, &across, &down);
+	texels = (uint64_t)across * (uint64_t)down;
 	if (texels < (uint64_t)PAINT_GPU_TEXTURE_TEXELS_MIN)
 		return 0;
 
 	/* A texture the device does not take. */
-	if ((uint32_t)image->width > textures->edge || (uint32_t)image->height > textures->edge)
+	if (across > textures->edge || down > textures->edge)
 		return 0;
-	width = texture_round((uint32_t)image->width);
-	height = texture_round((uint32_t)image->height);
+	width = texture_round(across);
+	height = texture_round(down);
 	if (width > textures->edge || height > textures->edge)
 		return 0;
 
 	/* A texture larger than half the budget would leave room for nothing else. */
-	if ((size_t)width * (size_t)height * 4U > PAINT_GPU_TEXTURE_BUDGET / 2U)
+	if ((size_t)width * (size_t)height * 4U > textures->budget / 2U)
 		return 0;
 
 	/* Succeeded: the image is drawn from a texture. */
@@ -174,109 +226,82 @@ texture_wanted(
 }
 
 /*
- * Finds the texture of an image, or makes it (copying the pixels in), for the
- * frame being staged: 1 when the image is drawn from the texture at *index, 0
- * when it goes to the atlas.  A texture of the same serial is the same pixels,
- * so it is used as it is, and one of an older serial of the image's lineage
- * holds a picture nobody draws again, which the new one takes the place of
- * (only the texels that may differ from it are copied when the image tells
- * which they are).
- * Room is made by giving up the least recently used texture that the frame
- * being staged has not drawn (a texture of the same size takes the new image
- * in place).
+ * Finds the texture of an image at a step, or makes it (copying the pixels in),
+ * for the frame being staged: 1 when the image is drawn from the texture at
+ * *index, which holds *held texels of the image on a side in each of its own
+ * (the whole image when *held is 1, otherwise the rectangle rect), 0 when it
+ * goes to the atlas.  A texture of the same serial and rectangle with the same
+ * step or a finer one is used, the coarsest of them, so that a picture shown
+ * smaller is not made anew.  When there is no room for one at the step, a
+ * coarser one is used, or one of the step doubled up to TEXTURE_COARSER times
+ * is made.
  */
 int
 texture_take(
 	struct paint_gpu *gpu,
 	const struct img_bitmap *image,
-	size_t *index)
+	const int *rect,
+	uint32_t step,
+	size_t *index,
+	uint32_t *held)
 {
 	struct paint_gpu_texture *texture;
 	struct paint_gpu_textures *textures;
-	size_t slot;
-	size_t victim;
-	size_t need;
+	uint32_t doubled;
 	size_t at;
-	uint32_t width;
-	uint32_t height;
+	size_t tries;
 	int64_t now;
-	int reused;
-	int patch;
-	VkResult error;
+	int region[4];
+	int found;
+	int made;
 
 	textures = gpu->textures;
 	now = wb_stats_now_us();
 
-	/* A texture made for this image before is the image. */
-	for (at = 0; at < textures->table.count; at++) {
+	/* A texture made for this image before that is fine enough. */
+	texture_region(image, rect, step, region);
+	found = texture_find(textures, image->serial, region, step, 1, &at);
+	if (found) {
 		texture = wb_vector_at(&textures->table, at);
-		if (!texture->live || texture->serial != image->serial)
-			continue;
 		texture->used = gpu->frame;
 		texture->stamp = now;
 		*index = at;
+		*held = texture->step;
 		return 1;
 	}
 
-	/* The texture's size, and the bytes it needs. */
-	width = texture_round((uint32_t)image->width);
-	height = texture_round((uint32_t)image->height);
-	need = (size_t)width * (size_t)height * 4U;
+	/* One made now at the step. */
+	made = texture_make(gpu, image, rect, step, now, index);
+	if (made) {
+		*held = step;
+		return 1;
+	}
 
-	/*
-	 * An older picture of the same bitmap (a video's or a canvas's, drawn again) that the frame being staged has not
-	 * drawn is not drawn again: its texture takes the new picture when it is of the size, and goes when it is not.
-	 */
-	slot = 0;
-	reused = 0;
-	patch = 0;
-	for (at = 0; image->lineage != 0U && at < textures->table.count; at++) {
+	/* No room: a coarser one there is. */
+	texture_region(image, rect, step * 2U, region);
+	found = texture_find(textures, image->serial, region, step, 0, &at);
+	if (found) {
 		texture = wb_vector_at(&textures->table, at);
-		if (!texture->live || texture->lineage != image->lineage || texture->used >= gpu->frame)
-			continue;
-		if (texture->canvas == NULL && texture->width == width && texture->height == height) {
-			slot = at;
-			reused = 1;
-			patch = texture_patchable(texture, image);
-			break;
-		}
-		texture_destroy(gpu, textures, texture);
+		texture->used = gpu->frame;
+		texture->stamp = now;
+		*index = at;
+		*held = texture->step;
+		return 1;
 	}
 
-	/* Room: the least recently used textures that no frame being staged has drawn go, until the table and the budget take one more. */
-	while (!reused && (textures->count >= PAINT_GPU_TEXTURES_MAX || textures->bytes + need > PAINT_GPU_TEXTURE_BUDGET)) {
-		if (!texture_oldest(textures, gpu->frame, &victim))
-			break;
-		texture = wb_vector_at(&textures->table, victim);
-
-		/* One of the size the image needs takes it in place of the one it held. */
-		if (texture->width == width && texture->height == height) {
-			slot = victim;
-			reused = 1;
-			break;
-		}
-		texture_destroy(gpu, textures, texture);
-	}
-
-	/* No texture to reuse: a new one, unless the frame alone has filled the table or twice the budget. */
-	if (!reused) {
-		if (textures->count >= PAINT_GPU_TEXTURES_MAX || textures->bytes + need > 2U * PAINT_GPU_TEXTURE_BUDGET)
-			return 0;
-		if (!texture_slot(textures, &slot))
-			return 0;
-		texture = wb_vector_at(&textures->table, slot);
-		error = texture_create(gpu, textures, width, height, texture);
-		if (error != VK_SUCCESS) {
-			texture_destroy(gpu, textures, texture);
-			return 0;
+	/* Or one with fewer texels. */
+	doubled = step;
+	for (tries = 0; tries < TEXTURE_COARSER; tries++) {
+		doubled *= 2U;
+		made = texture_make(gpu, image, rect, doubled, now, index);
+		if (made) {
+			*held = doubled;
+			return 1;
 		}
 	}
-	texture = wb_vector_at(&textures->table, slot);
 
-	/* The texture holds this image now (an older picture of it only where the two may differ), and the frame draws it. */
-	texture_fill(gpu, texture, image, patch ? image->changed : NULL, now);
-	*index = slot;
-	return 1;
+	/* No room at all: the atlas's way. */
+	return 0;
 }
 
 /*
@@ -284,13 +309,20 @@ texture_take(
  * differs from the image only where the image says its pixels changed since
  * the serial changed_since: the texture's picture is that one or a later one,
  * and older than the image's (the changes are counted from changed_since on,
- * so a picture between them differs from the image only there too).
+ * so a picture between them differs from the image only there too).  Only a
+ * texture of the whole image at step 1 (the step it is filled at now as well)
+ * can be patched: a shrunk one is written whole.
  */
 static int
 texture_patchable(
 	const struct paint_gpu_texture *texture,
-	const struct img_bitmap *image)
+	const struct img_bitmap *image,
+	uint32_t step)
 {
+	/* A shrunk texture, old or new, has no texel of the image's own. */
+	if (step != 1U || texture->step != 1U)
+		return 0;
+
 	/* Nothing known of what changed: every texel may differ. */
 	if (image->changed_since == 0U || image->lineage == 0U || texture->lineage != image->lineage)
 		return 0;
@@ -304,9 +336,9 @@ texture_patchable(
 }
 
 /*
- * Marks the texture an image has as wanted by the frame being staged, so that
- * nothing gives it up in this frame (the screen the page scrolls to is held
- * this way): 1 when the image has a texture, 0 when it has none.
+ * Marks every texture an image has as wanted by the frame being staged, so that
+ * nothing gives them up in this frame (the screen the page scrolls to is held
+ * this way): 1 when the image has one, 0 when it has none.
  */
 int
 texture_touch(
@@ -316,36 +348,112 @@ texture_touch(
 	struct paint_gpu_texture *texture;
 	struct paint_gpu_textures *textures;
 	size_t at;
+	int64_t now;
+	int found;
 
 	/* No pool, no texture. */
 	textures = gpu->textures;
 	if (textures == NULL)
 		return 0;
 
-	/* A texture made for this image before is the image. */
+	/* Each texture made for this image holds it, at its own step. */
+	now = wb_stats_now_us();
+	found = 0;
 	for (at = 0; at < textures->table.count; at++) {
 		texture = wb_vector_at(&textures->table, at);
 		if (!texture->live || texture->serial != image->serial)
 			continue;
 		texture->used = gpu->frame;
-		texture->stamp = wb_stats_now_us();
-		return 1;
+		texture->stamp = now;
+		found = 1;
 	}
-	return 0;
+
+	/* Succeeded: whether there was one. */
+	return found;
+}
+
+/*
+ * Marks the texture at an index, which a command of the last frame draws, as
+ * wanted by the frame being staged: 1 when it still holds the picture of the
+ * serial, 0 when it does not.
+ */
+int
+texture_touch_drawn(
+	struct paint_gpu *gpu,
+	size_t index,
+	uint64_t serial)
+{
+	struct paint_gpu_texture *texture;
+	struct paint_gpu_textures *textures;
+
+	/* No pool, no texture. */
+	textures = gpu->textures;
+	if (textures == NULL || index >= textures->table.count)
+		return 0;
+
+	/* The place holds another picture now, or none. */
+	texture = wb_vector_at(&textures->table, index);
+	if (!texture->live || texture->serial != serial)
+		return 0;
+
+	/* Succeeded: the frame draws it. */
+	texture->used = gpu->frame;
+	texture->stamp = wb_stats_now_us();
+	return 1;
+}
+
+/*
+ * Says whether a texture holds every texel of an image (step 1), marking it as
+ * wanted by the frame being staged: the image can then be staged without its
+ * pixels.  A shrunk copy does not do, since a finer one would be made from them.
+ */
+int
+texture_held(
+	struct paint_gpu *gpu,
+	const struct img_bitmap *image)
+{
+	struct paint_gpu_texture *texture;
+	struct paint_gpu_textures *textures;
+	int region[4];
+	size_t at;
+	int found;
+
+	/* No pool, no texture. */
+	textures = gpu->textures;
+	if (textures == NULL)
+		return 0;
+
+	/* The whole image at step 1. */
+	region[0] = 0;
+	region[1] = 0;
+	region[2] = image->width;
+	region[3] = image->height;
+	found = texture_find(textures, image->serial, region, 1U, 1, &at);
+	if (!found)
+		return 0;
+
+	/* Succeeded: the frame draws it. */
+	texture = wb_vector_at(&textures->table, at);
+	texture->used = gpu->frame;
+	texture->stamp = wb_stats_now_us();
+	return 1;
 }
 
 /*
  * Makes a texture of an image before any frame draws it, for the image the page
- * will scroll to: 1 when it was made, 0 when the image goes to the atlas, has
- * a texture already, would take the frame's uploads past limit bytes (the
- * first upload of a frame may pass it), or has no room.  Room is made by
- * giving up the least recently used textures that the frame being staged does
- * not draw, and only when they make enough room for the image.
+ * will scroll to (rect and step as texture_take's): 1 when it was made, 0 when
+ * the image goes to the atlas, has a texture fine enough already, would take the
+ * frame's uploads past limit bytes (the first upload of a frame may pass it),
+ * or has no room.  Room is made by giving up the least recently used textures
+ * that the frame being staged does not draw, and only when they make enough
+ * room for the image.
  */
 int
 texture_prefetch(
 	struct paint_gpu *gpu,
 	const struct img_bitmap *image,
+	const int *rect,
+	uint32_t step,
 	size_t limit)
 {
 	struct paint_gpu_texture *texture;
@@ -356,23 +464,36 @@ texture_prefetch(
 	size_t at;
 	size_t gone_count;
 	size_t gone_bytes;
+	uint32_t across;
+	uint32_t down;
+	int region[4];
+	int wanted;
+	int same;
 	int64_t now;
 	VkResult error;
 
 	/* An image the pool does not hold textures of. */
-	if (!texture_wanted(gpu, image))
+	wanted = texture_wanted(gpu, image, rect, step);
+	if (!wanted)
 		return 0;
 	textures = gpu->textures;
 
-	/* A texture made for this image before is the image. */
+	/* A texture made for this image before is the image, when it is fine enough (a canvas's picture is too). */
+	texture_region(image, rect, step, region);
 	for (at = 0; at < textures->table.count; at++) {
 		texture = wb_vector_at(&textures->table, at);
-		if (texture->live && texture->serial == image->serial)
+		if (!texture->live || texture->serial != image->serial)
+			continue;
+		if (texture->canvas != NULL)
+			return 0;
+		same = memcmp(texture->region, region, sizeof(texture->region));
+		if (same == 0 && texture->step <= step)
 			return 0;
 	}
 
 	/* The frame's uploads are held to the limit, except that its first may be larger. */
-	need = (size_t)texture_round((uint32_t)image->width) * (size_t)texture_round((uint32_t)image->height) * 4U;
+	texture_texels(region, step, &across, &down);
+	need = (size_t)texture_round(across) * (size_t)texture_round(down) * 4U;
 	if (textures->frame_bytes != 0 && textures->frame_bytes + need > limit)
 		return 0;
 
@@ -386,11 +507,11 @@ texture_prefetch(
 			gone_bytes += texture->memory_bytes;
 		}
 	}
-	if (textures->count - gone_count >= PAINT_GPU_TEXTURES_MAX || textures->bytes - gone_bytes + need > PAINT_GPU_TEXTURE_BUDGET)
+	if (textures->count - gone_count >= PAINT_GPU_TEXTURES_MAX || textures->bytes - gone_bytes + need > textures->budget)
 		return 0;
 
 	/* Room for one more in the table and the budget: the least recently used of them go. */
-	while (textures->count >= PAINT_GPU_TEXTURES_MAX || textures->bytes + need > PAINT_GPU_TEXTURE_BUDGET) {
+	while (textures->count >= PAINT_GPU_TEXTURES_MAX || textures->bytes + need > textures->budget) {
 		if (!texture_oldest(textures, gpu->frame, &victim))
 			return 0;
 		texture_destroy(gpu, textures, wb_vector_at(&textures->table, victim));
@@ -398,7 +519,7 @@ texture_prefetch(
 	if (!texture_slot(textures, &slot))
 		return 0;
 	texture = wb_vector_at(&textures->table, slot);
-	error = texture_create(gpu, textures, texture_round((uint32_t)image->width), texture_round((uint32_t)image->height), texture);
+	error = texture_create(gpu, textures, texture_round(across), texture_round(down), texture);
 	if (error != VK_SUCCESS) {
 		texture_destroy(gpu, textures, texture);
 		return 0;
@@ -406,15 +527,16 @@ texture_prefetch(
 
 	/* Succeeded: the texture holds the image, which the next frame to draw it finds. */
 	now = wb_stats_now_us();
-	texture_fill(gpu, texture, image, NULL, now);
+	texture_fill(gpu, texture, image, NULL, region, step, now);
 	return 1;
 }
 
 /*
  * Copies an image's pixels into a texture of its size and makes it the
- * texture of the image, drawn in the frame being staged: all of them, or
- * those of the rectangle part (left, top, right, bottom) when the texture
- * holds a picture that differs from the image only there.
+ * texture of the image, drawn in the frame being staged: at step 1 all of them
+ * (the region is the whole image), or those of the rectangle part (left, top,
+ * right, bottom) when the texture holds a picture that differs from the image
+ * only there; at a larger step the region shrunk.
  */
 static void
 texture_fill(
@@ -422,9 +544,14 @@ texture_fill(
 	struct paint_gpu_texture *texture,
 	const struct img_bitmap *image,
 	const int *part,
+	const int *region,
+	uint32_t step,
 	int64_t now)
 {
 	size_t row;
+	size_t copied;
+	uint32_t across;
+	uint32_t down;
 	int left;
 	int top;
 	int right;
@@ -441,33 +568,144 @@ texture_fill(
 	}
 
 	/* The pixels, 0xAARRGGBB, become the texture's B8G8R8A8 texels (their colors premultiplied by their alpha) as they lie in a little-endian memory; the rows' padding is not written (the shader never reads it). */
-	for (row = (size_t)top; row < (size_t)bottom; row++)
-		paint_gpu_premultiply_row((uint32_t *)(void *)(texture->map + row * texture->pitch) + left, image->pixels + row * (size_t)image->width + left, (size_t)(right - left));
-	wb_stats_add(WB_STAT_GPU_TEXTURE_UPLOAD_BYTES, (int64_t)(right - left) * (int64_t)(bottom - top) * 4);
-	gpu->textures->frame_bytes += part != NULL ? (size_t)(right - left) * (size_t)(bottom - top) * 4U : (size_t)texture->width * (size_t)texture->height * 4U;
-	if (bottom > top)
+	if (step == 1U) {
+		for (row = (size_t)top; row < (size_t)bottom; row++)
+			paint_gpu_premultiply_row((uint32_t *)(void *)(texture->map + row * texture->pitch) + left, image->pixels + row * (size_t)image->width + left, (size_t)(right - left));
+		copied = (size_t)(right - left) * (size_t)(bottom - top) * 4U;
+	} else {
+		texture_shrink(texture, image, region, step);
+		texture_texels(region, step, &across, &down);
+		copied = (size_t)across * (size_t)down * 4U;
+	}
+	wb_stats_add(WB_STAT_GPU_TEXTURE_UPLOAD_BYTES, (int64_t)copied);
+	gpu->textures->frame_bytes += part != NULL ? copied : (size_t)texture->width * (size_t)texture->height * 4U;
+	if (copied != 0U)
 		texture->written = 1;
+
+	/* What the texture holds now.  Only the whole image at step 1 has the image's texels, so only it tells what changed. */
 	texture->serial = image->serial;
 	texture->lineage = image->lineage;
-	texture->changed_since = image->changed_since;
-	memcpy(texture->changed, image->changed, sizeof(texture->changed));
+	texture->step = step;
+	memcpy(texture->region, region, sizeof(texture->region));
+	texture->changed_since = 0U;
+	memset(texture->changed, 0, sizeof(texture->changed));
+	if (step == 1U) {
+		texture->changed_since = image->changed_since;
+		memcpy(texture->changed, image->changed, sizeof(texture->changed));
+	}
 	texture->used = gpu->frame;
 	texture->stamp = now;
+}
+
+/*
+ * Writes a rectangle of an image into a texture with step texels of the image on
+ * a side made one: the mean of their premultiplied values, over at most
+ * TEXTURE_SAMPLES of them along each side, spread over the step.
+ */
+static void
+texture_shrink(
+	struct paint_gpu_texture *texture,
+	const struct img_bitmap *image,
+	const int *region,
+	uint32_t step)
+{
+	uint32_t samples[TEXTURE_SAMPLES * TEXTURE_SAMPLES];
+	const uint32_t *line;
+	uint32_t *out;
+	uint32_t columns;
+	uint32_t rows;
+	uint32_t column;
+	uint32_t row;
+	uint32_t first_x;
+	uint32_t first_y;
+	uint32_t width;
+	uint32_t height;
+	uint32_t across;
+	uint32_t down;
+	uint32_t at_x;
+	uint32_t at_y;
+	uint32_t count;
+
+	/* The texture's texels, a row at a time. */
+	texture_texels(region, step, &columns, &rows);
+	for (row = 0U; row < rows; row++) {
+		/* The step's rows of the image, fewer at the region's end. */
+		first_y = (uint32_t)region[1] + row * step;
+		height = (uint32_t)region[3] - first_y;
+		if (height > step)
+			height = step;
+		down = height;
+		if (down > TEXTURE_SAMPLES)
+			down = TEXTURE_SAMPLES;
+		out = (uint32_t *)(void *)(texture->map + (size_t)row * texture->pitch);
+
+		/* Each texel of the row from its own step's texels. */
+		for (column = 0U; column < columns; column++) {
+			first_x = (uint32_t)region[0] + column * step;
+			width = (uint32_t)region[2] - first_x;
+			if (width > step)
+				width = step;
+			across = width;
+			if (across > TEXTURE_SAMPLES)
+				across = TEXTURE_SAMPLES;
+
+			/* The texels read, the middle of each of the equal parts of the step. */
+			count = 0U;
+			for (at_y = 0U; at_y < down; at_y++) {
+				line = image->pixels + (size_t)(first_y + (2U * at_y + 1U) * height / (2U * down)) * (size_t)image->width;
+				for (at_x = 0U; at_x < across; at_x++)
+					samples[count++] = line[first_x + (2U * at_x + 1U) * width / (2U * across)];
+			}
+
+			/* Their mean, after their colors are premultiplied by their alpha. */
+			paint_gpu_premultiply_row(samples, samples, count);
+			out[column] = texture_mean(samples, count);
+		}
+	}
+}
+
+/* The mean of premultiplied texels, channel by channel, rounded to the nearest. */
+static uint32_t
+texture_mean(
+	const uint32_t *samples,
+	uint32_t count)
+{
+	uint32_t sum[4];
+	uint32_t mean;
+	uint32_t at;
+	uint32_t channel;
+
+	/* The sum of each channel. */
+	memset(sum, 0, sizeof(sum));
+	for (at = 0U; at < count; at++) {
+		for (channel = 0U; channel < 4U; channel++)
+			sum[channel] += (samples[at] >> (8U * channel)) & 0xffU;
+	}
+
+	/* The word of the means. */
+	mean = 0U;
+	for (channel = 0U; channel < 4U; channel++)
+		mean |= ((sum[channel] + count / 2U) / count) << (8U * channel);
+
+	/* Succeeded: the mean texel. */
+	return mean;
 }
 
 /*
  * Starts the next frame's staging, after the last frame's fence: the textures
  * nobody drew for a while nor in the last TEXTURE_IDLE_FRAMES frames go, and
  * then the least recently used ones, but not those the last frame drew, until
- * the textures are under their budget.  The count of textures kept is
- * published.
+ * the textures are under their budget, which the frame's target (extent) sets.
+ * The count of textures kept is published.
  */
 void
 texture_frame_begin(
-	struct paint_gpu *gpu)
+	struct paint_gpu *gpu,
+	VkExtent2D extent)
 {
 	struct paint_gpu_texture *texture;
 	struct paint_gpu_textures *textures;
+	uint64_t wanted;
 	size_t index;
 	int64_t now;
 
@@ -478,6 +716,16 @@ texture_frame_begin(
 
 	/* A new frame has uploaded nothing yet. */
 	textures->frame_bytes = 0;
+
+	/* The budget grows with the target: room for the pictures a screen shows at a texel a pixel, not on a small machine. */
+	wanted = (uint64_t)extent.width * (uint64_t)extent.height * 16U;
+	if (gpu->layers != NULL && gpu->layers->budget <= PAINT_GPU_LAYER_BUDGET_SMALL)
+		wanted = PAINT_GPU_TEXTURE_BUDGET;
+	if (wanted < PAINT_GPU_TEXTURE_BUDGET)
+		wanted = PAINT_GPU_TEXTURE_BUDGET;
+	if (wanted > PAINT_GPU_TEXTURE_BUDGET_MAX)
+		wanted = PAINT_GPU_TEXTURE_BUDGET_MAX;
+	textures->budget = (size_t)wanted;
 
 	/* The ones nobody wanted for a while, nor in the last frames (time alone passes while nothing is drawn). */
 	now = wb_stats_now_us();
@@ -490,7 +738,7 @@ texture_frame_begin(
 	}
 
 	/* Over the budget: the ones used longest ago go, but not the ones the last frame drew. */
-	while (textures->bytes > PAINT_GPU_TEXTURE_BUDGET) {
+	while (textures->bytes > textures->budget) {
 		if (gpu->frame < 1U || !texture_oldest(textures, gpu->frame - 1U, &index))
 			break;
 		texture = wb_vector_at(&textures->table, index);
@@ -886,4 +1134,188 @@ texture_round(
 	uint32_t value)
 {
 	return (value + PAINT_GPU_TEXTURE_STEP - 1U) / PAINT_GPU_TEXTURE_STEP * PAINT_GPU_TEXTURE_STEP;
+}
+
+/*
+ * The rectangle of an image's texels (left, top, right, bottom) a texture at a
+ * step holds: the whole image at step 1, the shown rectangle (rect) otherwise,
+ * so that no other picture of a sheet is mixed into its texels.
+ */
+static void
+texture_region(
+	const struct img_bitmap *image,
+	const int *rect,
+	uint32_t step,
+	int *region)
+{
+	/* A shrunk copy is of the shown texels alone. */
+	if (step != 1U) {
+		memcpy(region, rect, 4U * sizeof(region[0]));
+		return;
+	}
+
+	/* The whole image. */
+	region[0] = 0;
+	region[1] = 0;
+	region[2] = image->width;
+	region[3] = image->height;
+}
+
+/* The texels of a texture that holds a region with step texels of the image on a side in one (the last may stand for fewer). */
+static void
+texture_texels(
+	const int *region,
+	uint32_t step,
+	uint32_t *across,
+	uint32_t *down)
+{
+	*across = ((uint32_t)(region[2] - region[0]) + step - 1U) / step;
+	*down = ((uint32_t)(region[3] - region[1]) + step - 1U) / step;
+}
+
+/*
+ * Finds the live texture of an image (not a canvas's picture) of a serial and a
+ * region: with finer, the coarsest whose step is at most step, otherwise the
+ * finest whose step is larger; 0 when there is none.
+ */
+static int
+texture_find(
+	const struct paint_gpu_textures *textures,
+	uint64_t serial,
+	const int *region,
+	uint32_t step,
+	int finer,
+	size_t *index)
+{
+	const struct paint_gpu_texture *texture;
+	uint32_t best;
+	size_t at;
+	int same;
+	int found;
+
+	/* Every texture of the serial and region. */
+	found = 0;
+	best = 0U;
+	for (at = 0; at < textures->table.count; at++) {
+		texture = wb_vector_at(&textures->table, at);
+		if (!texture->live || texture->canvas != NULL || texture->serial != serial)
+			continue;
+		same = memcmp(texture->region, region, sizeof(texture->region));
+		if (same != 0)
+			continue;
+
+		/* The coarsest of those fine enough, or the finest of the coarser ones. */
+		if (finer != 0 && (texture->step > step || (found && texture->step <= best)))
+			continue;
+		if (finer == 0 && (texture->step <= step || (found && texture->step >= best)))
+			continue;
+		best = texture->step;
+		*index = at;
+		found = 1;
+	}
+
+	/* Succeeded: whether there was one. */
+	return found;
+}
+
+/*
+ * Makes the texture of an image at a step, for the frame being staged: 1 with
+ * its place, 0 when there is no room.  An older picture of the image's lineage
+ * that the frame has not drawn is not drawn again, and neither is a coarser copy
+ * of the same rectangle: a texture of the same size takes the new picture in
+ * place (only the texels that may differ from it are copied when the image tells
+ * which they are).  Room is made by giving up the least recently used texture
+ * that the frame being staged has not drawn.
+ */
+static int
+texture_make(
+	struct paint_gpu *gpu,
+	const struct img_bitmap *image,
+	const int *rect,
+	uint32_t step,
+	int64_t now,
+	size_t *index)
+{
+	struct paint_gpu_texture *texture;
+	struct paint_gpu_textures *textures;
+	size_t slot;
+	size_t victim;
+	size_t need;
+	size_t at;
+	uint32_t across;
+	uint32_t down;
+	uint32_t width;
+	uint32_t height;
+	int region[4];
+	int same;
+	int reused;
+	int patch;
+	VkResult error;
+
+	/* The texture's size, and the bytes it needs. */
+	textures = gpu->textures;
+	texture_region(image, rect, step, region);
+	texture_texels(region, step, &across, &down);
+	width = texture_round(across);
+	height = texture_round(down);
+	need = (size_t)width * (size_t)height * 4U;
+
+	/*
+	 * An older picture of the same bitmap (a video's or a canvas's, drawn again) that the frame being staged has not
+	 * drawn is not drawn again: its texture takes the new picture when it is of the size, and goes when it is not.
+	 * So does a copy of this rectangle of another step; a copy of another rectangle of this picture stays.
+	 */
+	slot = 0;
+	reused = 0;
+	patch = 0;
+	for (at = 0; image->lineage != 0U && at < textures->table.count; at++) {
+		texture = wb_vector_at(&textures->table, at);
+		if (!texture->live || texture->lineage != image->lineage || texture->used >= gpu->frame)
+			continue;
+		same = memcmp(texture->region, region, sizeof(texture->region));
+		if (texture->canvas == NULL && texture->serial == image->serial && same != 0)
+			continue;
+		if (texture->canvas == NULL && texture->width == width && texture->height == height) {
+			slot = at;
+			reused = 1;
+			patch = texture_patchable(texture, image, step);
+			break;
+		}
+		texture_destroy(gpu, textures, texture);
+	}
+
+	/* Room: the least recently used textures that no frame being staged has drawn go, until the table and the budget take one more. */
+	while (!reused && (textures->count >= PAINT_GPU_TEXTURES_MAX || textures->bytes + need > textures->budget)) {
+		if (!texture_oldest(textures, gpu->frame, &victim))
+			break;
+		texture = wb_vector_at(&textures->table, victim);
+
+		/* One of the size the image needs takes it in place of the one it held. */
+		if (texture->width == width && texture->height == height) {
+			slot = victim;
+			reused = 1;
+			break;
+		}
+		texture_destroy(gpu, textures, texture);
+	}
+
+	/* No texture to reuse: a new one, unless the frame alone has filled the table or twice the budget. */
+	if (!reused) {
+		if (textures->count >= PAINT_GPU_TEXTURES_MAX || textures->bytes + need > 2U * textures->budget)
+			return 0;
+		if (!texture_slot(textures, &slot))
+			return 0;
+		texture = wb_vector_at(&textures->table, slot);
+		error = texture_create(gpu, textures, width, height, texture);
+		if (error != VK_SUCCESS) {
+			texture_destroy(gpu, textures, texture);
+			return 0;
+		}
+	}
+	texture = wb_vector_at(&textures->table, slot);
+
+	/* The texture holds this image now (an older picture of it only where the two may differ), and the frame draws it. */
+	texture_fill(gpu, texture, image, patch ? image->changed : NULL, region, step, now);
+	*index = slot;
+	return 1;
 }
