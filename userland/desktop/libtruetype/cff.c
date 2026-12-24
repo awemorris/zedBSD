@@ -38,6 +38,13 @@
 
 /* The most operands a DICT operator takes, and the most characters of a real number there. */
 #define CFF_OPERANDS_MAX	48U
+
+/*
+ * The longest DICT read.  A DICT is a short list of values, and each of the
+ * font DICTs may name the same Private DICT, so its length is bounded to keep
+ * opening a font quick.
+ */
+#define CFF_DICT_BYTES_MAX	65536U
 #define CFF_REAL_MAX		64U
 
 /* The largest exponent of a DICT's real number that is kept. */
@@ -702,6 +709,10 @@ cff_dict_read(
 	unsigned byte;
 	unsigned operator;
 	int error;
+
+	/* Refuses a DICT far longer than any font needs. */
+	if (length > CFF_DICT_BYTES_MAX)
+		return EINVAL;
 
 	/* Nothing is given yet; charstrings are of Type 2 unless the DICT says otherwise. */
 	memset(dict, 0, sizeof(*dict));

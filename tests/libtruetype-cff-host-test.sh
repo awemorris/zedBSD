@@ -770,6 +770,26 @@ for label, extra in (("subroutines", {"subrs": [cs("return")]}), ("CID", {"cid":
     controls.append((label, code == 0 and out.split()[:4] == ["glyph", "0", "4", "1"], out.strip() + err[-300:]))
 report("4-0 the unbroken fonts read", all(ok for _, ok, _ in controls), "; ".join("%s: %s" % (l, d) for l, ok, d in controls if not ok))
 
+# A DICT longer than 64 KiB is refused, so 256 fonts naming one large Private DICT stay quick to open.
+def shared_private(size):
+    base = {"fds": [(None, ())], "select_format": 3, "select": [0, 0]}
+    at = 0
+    for _ in range(3):
+        fdarray = index([dict_bytes([(18, [size, at])])] * 256)
+        cff = build_cff([cs("endchar"), SQUARE], cid=base, patch={"fdarray_index": fdarray})
+        at = len(cff)
+    return cff + bytes(size)
+
+for label, size, wanted in (("65536 bytes are read", 65536, ["glyph", "0", "4", "1"]),
+                            ("65537 bytes are refused", 65537, ["open", str(errno.EINVAL)]),
+                            ("4 MiB are refused", 4 << 20, ["open", str(errno.EINVAL)])):
+    path = save("private-%d.otf" % size, font(shared_private(size), 2))
+    started = time.time()
+    code, out, err = run(["--expect", path, "1"], binary=tool, timeout=60)
+    spent = time.time() - started
+    report("4-2 a Private DICT shared by 256 fonts, %s within 1 s" % label,
+           code == 0 and out.split()[:len(wanted)] == wanted and spent < 1.0, "%.2f s %s" % (spent, out.strip().replace("\n", " ")))
+
 # Every length of the CFF table cut.
 cid = {"fds": [(["0.001", 0, 0, "0.001", 0, 0], sub0), (None, sub1)], "select_format": 3, "select": [0, 0, 1]}
 for label, content in (("plain", draws([cs("endchar"), call0, SQUARE], subrs=sub0)[0]), ("CID", draws([cs("endchar"), body, body], cid=cid)[0])):
