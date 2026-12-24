@@ -1134,11 +1134,11 @@ document_erase_listeners(
 	for (node = &window->document->node; node != NULL; node = dom_shadow_following(node, &window->document->node)) {
 		listeners = (struct bind_listeners *)node->listeners;
 		if (listeners != NULL)
-			listeners->count = 0;
+			bind_listeners_clear(listeners);
 	}
 	listeners = (struct bind_listeners *)window->listeners;
 	if (listeners != NULL)
-		listeners->count = 0;
+		bind_listeners_clear(listeners);
 }
 
 /* Replaces actual children only after checked parser allocation succeeds. */

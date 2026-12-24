@@ -814,6 +814,31 @@ struct bind_listener {
 	int passive;
 	uint32_t generation;
 	struct vm_realm *incumbent;
+	/* The signal of the option signal, whose abort takes the listener away (NULL for none). */
+	struct bind_abort *signal;
+};
+
+/*
+ * The state of an AbortSignal (abort.c).  It is kept by the signal's set of
+ * listeners, by every listener added with the signal and by the signals made
+ * to follow it, and is never moved.
+ */
+struct bind_abort {
+	struct vm_cell cell;
+	/* The signal's object, the target its abort event is fired at. */
+	struct vm_object *object;
+	/* The signal's own set of listeners. */
+	struct bind_listeners *events;
+	int aborted;
+	/* Nonzero while an abort gathers the dependents, which keeps all of them. */
+	int gathering;
+	vm_value reason;
+	/* The sets of listeners that hold a listener of this signal, each once (struct vm_cell *, weak). */
+	struct wb_vector targets;
+	/* The states of the signals this one follows (struct vm_cell *, strong). */
+	struct wb_vector sources;
+	/* The states of the signals that follow this one (struct vm_cell *, weak). */
+	struct wb_vector dependents;
 };
 
 /*
@@ -823,6 +848,8 @@ struct bind_listeners {
 	struct vm_cell cell;
 	/* The realm whose EventTarget made the target of its own these are the listeners of (NULL for a node's and a window's). */
 	struct vm_realm *home;
+	/* The state of the AbortSignal these are the listeners of (NULL for any other target). */
+	struct bind_abort *abort;
 	struct bind_listener *items;
 	size_t count;
 	size_t capacity;
@@ -1236,6 +1263,13 @@ int bind_remote_ready(struct bind_window *window);
 struct bind_session;
 int bind_session_install(struct vm_realm *realm, struct vm_object *natives);
 int bind_compression_install(struct vm_realm *realm, struct vm_object *natives);
+
+/* AbortSignal's state and natives (abort.c). */
+int bind_abort_install(struct vm_realm *realm, struct vm_object *natives);
+struct bind_abort *bind_abort_of(struct vm_realm *realm, vm_value value);
+int bind_abort_watch(struct vm_heap *heap, struct bind_abort *state, struct bind_listeners *listeners);
+void bind_abort_unwatch(struct bind_abort *state, const struct bind_listeners *listeners);
+void bind_abort_listened(struct vm_heap *heap, struct bind_abort *state);
 void bind_session_reset(struct dom_element *element);
 struct bind_session *bind_session_share(struct dom_element *element);
 void bind_session_release(struct bind_session *session);
@@ -1974,6 +2008,8 @@ int bind_listeners_find_handler(const struct bind_listeners *listeners, const st
 int bind_node_default_passive(const struct dom_node *node, const struct vm_string *type);
 int bind_default_passive(struct bind_window *window, vm_value target, const struct vm_string *type);
 void bind_listeners_remove(struct bind_listeners *listeners, size_t index);
+/* Takes every listener off a target's listeners. */
+void bind_listeners_clear(struct bind_listeners *listeners);
 
 /* Event handlers (handler.c). */
 int bind_define_handlers(struct bind_window *window, struct vm_object *prototype, int interface);
