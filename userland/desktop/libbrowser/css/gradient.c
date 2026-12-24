@@ -85,6 +85,7 @@ static int gradient_direction(const struct css_token *tokens, size_t count, stru
 static int gradient_words(const struct css_token *tokens, size_t count, struct gradient_word *words, size_t *found);
 static int gradient_length(struct css_parse *parse, const struct gradient_word *word, struct css_gradient_length *length);
 static int gradient_negative(const struct gradient_word *word);
+static int gradient_percentage(const struct gradient_word *word);
 static int gradient_keyword(const struct css_token *token);
 static int gradient_extent_keyword(const struct css_token *token, unsigned *extent);
 static void gradient_edge(int keyword, struct css_gradient_length *place);
@@ -1027,6 +1028,23 @@ gradient_negative(
 	return 1;
 }
 
+/* Tells whether a percentage is written anywhere in a word, inside a math function or alone. */
+static int
+gradient_percentage(
+	const struct gradient_word *word)
+{
+	size_t index;
+
+	/* Each token of the word. */
+	for (index = 0; index < word->count; index++) {
+		if (word->tokens[index].type == CSS_TOKEN_PERCENTAGE)
+			return 1;
+	}
+
+	/* None. */
+	return 0;
+}
+
 /* Reads a position keyword as its letter (l, r, t, b, or c for center); 0 when the token is not one. */
 static int
 gradient_keyword(
@@ -1329,6 +1347,7 @@ gradient_radial(
 	struct gradient_word words[GRADIENT_WORDS];
 	struct css_gradient_length lengths[2];
 	struct css_gradient_length place[2];
+	const struct gradient_word *radius;
 	unsigned extents[2];
 	size_t found;
 	size_t head;
@@ -1361,6 +1380,7 @@ gradient_radial(
 	length_count = 0;
 	extents[0] = 0;
 	extents[1] = 0;
+	radius = NULL;
 	memset(lengths, 0, sizeof(lengths));
 	for (index = 0; index < head; index++) {
 		if (words[index].tokens->type == CSS_TOKEN_IDENT && css_ident_equal(words[index].tokens, "circle")) {
@@ -1390,6 +1410,7 @@ gradient_radial(
 			return error;
 		if (gradient_negative(&words[index]))
 			return EINVAL;
+		radius = &words[index];
 		length_count++;
 	}
 
@@ -1413,6 +1434,10 @@ gradient_radial(
 		if (length_count == 1U)
 			shape = 1;
 	}
+
+	/* A circle's radius is a length: a calculation with a percentage in it is none. */
+	if (shape == 1 && length_count == 1U && lengths[0].kept != 0 && gradient_percentage(radius))
+		return EINVAL;
 
 	/* The center after "at": a position and nothing more. */
 	memset(place, 0, sizeof(place));
