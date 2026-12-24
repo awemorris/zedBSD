@@ -81,6 +81,11 @@ struct pthread_tcb {
 	 */
 	struct kern_robust_head robust_head;
 	unsigned robust_registered;
+	/*
+	 * The thread's C++ thread-local objects whose destructors are still to
+	 * run, the newest first.  Only the thread itself touches the list.
+	 */
+	struct cxa_thread_entry *thread_objects;
 };
 
 static struct pthread_tcb main_tcb;
@@ -150,6 +155,7 @@ static struct pthread_tcb *self_tcb(void);
 static void ensure_main(void);
 static void registry_add(struct pthread_tcb *tcb);
 static void run_destructors(struct pthread_tcb *tcb);
+void __pthread_run_thread_objects(void);
 static void detached_enqueue(struct pthread_tcb *tcb);
 static struct pthread_tcb *registry_find(pthread_t tid);
 static struct pthread_tcb *registry_remove(pthread_t tid);
@@ -3753,6 +3759,9 @@ run_destructors(
 	if (tcb == NULL)
 		return;
 
+	/* Destroys the thread-local objects while the keys still have their values. */
+	__pthread_run_thread_objects();
+
 	/* Process each element required by the operation. */
 	for (pass = 0; pass < DESTRUCTOR_ITERATIONS; pass++) {
 		/* Process each element required by the operation. */
@@ -3773,6 +3782,9 @@ run_destructors(
 		/* Handles the invoked condition. */
 		if (!invoked)
 			break;
+
+		/* Destroys the thread-local objects those destructors made. */
+		__pthread_run_thread_objects();
 	}
 }
 
@@ -4255,11 +4267,11 @@ c11_start(
  *
  * The C++ ABI has a compiler-generated initialiser register each such object
  * here as it is constructed, and expects the registered destructors to run in
- * reverse order when the thread ends.  The list lives in a thread-specific
- * key, so each thread destroys its own objects when it ends by returning or
- * by pthread_exit().  exit() does not run the key's destructors, so the
- * objects of the thread that calls it, the main thread's included, are not
- * destroyed by this list.
+ * reverse order when the thread ends.  The list hangs off the thread's control
+ * block, so it takes none of the program's keys.  Each thread destroys its own
+ * objects when it ends by returning or by pthread_exit(), and the thread that
+ * calls exit(), the main thread's return included, destroys its own before any
+ * atexit() function or static object's destructor runs.
  *
  * These are the Itanium C++ ABI's names, which every C++ implementation on
  * ELF emits calls to.  Nothing else in the C library uses them.
@@ -4273,24 +4285,26 @@ struct cxa_thread_entry {
 	void *library;
 };
 
-static pthread_key_t cxa_thread_key;
-static pthread_once_t cxa_thread_once = PTHREAD_ONCE_INIT;
-
 static void *cxa_library_hold(const void *address);
 static void cxa_library_drop(void *library);
 
-/* Supports the thread exit operation. */
-static void
-cxa_thread_run(
-	void *value)
+/*
+ * Destroys the thread-local objects of the calling thread, the newest first,
+ * when it ends or calls exit().
+ */
+void
+__pthread_run_thread_objects(
+	void)
 {
 	struct cxa_thread_entry *entry;
-	struct cxa_thread_entry *next;
+	struct pthread_tcb *tcb;
 	void *library;
 
-	/* Runs each destructor in the reverse of its registration order. */
-	for (entry = value; entry != NULL; entry = next) {
-		next = entry->next;
+	/* Takes the newest off the list, so that no exit() in its destructor runs it again. */
+	tcb = self_tcb();
+	while (tcb != NULL && tcb->thread_objects != NULL) {
+		entry = tcb->thread_objects;
+		tcb->thread_objects = entry->next;
 		library = entry->library;
 		entry->destructor(entry->object);
 		free(entry);
@@ -4298,14 +4312,6 @@ cxa_thread_run(
 		/* Only now: once released, a dlclose() elsewhere may unmap the destructor's code. */
 		cxa_library_drop(library);
 	}
-}
-
-/* Supports the key creation operation. */
-static void
-cxa_thread_setup(
-	void)
-{
-	(void)pthread_key_create(&cxa_thread_key, cxa_thread_run);
 }
 
 /*
@@ -4364,15 +4370,21 @@ int
 __cxa_thread_atexit_impl(void (*destructor)(void *), void *object, void *handle)
 {
 	struct cxa_thread_entry *entry;
+	struct pthread_tcb *tcb;
 	const void *address;
 
 	/* Rejects a registration with nothing to run. */
 	if (destructor == NULL)
 		return -1;
-	(void)pthread_once(&cxa_thread_once, cxa_thread_setup);
-	entry = malloc(sizeof(*entry));
+
+	/* Finds the calling thread's list. */
+	ensure_main();
+	tcb = self_tcb();
+	if (tcb == NULL)
+		return -1;
 
 	/* Reports an allocation failure to the caller. */
+	entry = malloc(sizeof(*entry));
 	if (entry == NULL)
 		return -1;
 
@@ -4387,16 +4399,10 @@ __cxa_thread_atexit_impl(void (*destructor)(void *), void *object, void *handle)
 	/* Pushes onto the front, which makes the run order the reverse. */
 	entry->destructor = destructor;
 	entry->object = object;
-	entry->next = pthread_getspecific(cxa_thread_key);
+	entry->next = tcb->thread_objects;
+	tcb->thread_objects = entry;
 
-	/* A registration that cannot be kept releases the library again. */
-	if (pthread_setspecific(cxa_thread_key, entry) != 0) {
-		cxa_library_drop(entry->library);
-		free(entry);
-		return -1;
-	}
-
-	/* Reports successful completion. */
+	/* Succeeded: the thread's end or its exit() destroys the object. */
 	return 0;
 }
 

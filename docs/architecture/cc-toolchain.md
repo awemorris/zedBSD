@@ -369,6 +369,13 @@ itself, for the program and for every shared object:
   `exit()` runs the destructors in the reverse of that order, leaving out an
   object whose constructors still run. In the child of a `fork()`, what
   another thread was starting counts as started and is not finalized.
+- `exit()`, which the return from `main` calls too, goes in this order: the
+  thread-local objects of the thread that calls it, the `atexit()` functions
+  and the destructors of static objects, then the fini functions. The C library
+  keeps each thread's list of thread-local objects in the thread's control
+  block, not under a thread-specific key, so a program that has used every key
+  loses none of them. A thread that ends destroys its objects before the values
+  of its keys. `quick_exit()` and `_exit()` destroy nothing.
 
 **Unloading.** The run-time loader decides what to unload by what can still
 reach an object, not by counting references:

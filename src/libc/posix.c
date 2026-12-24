@@ -102,6 +102,7 @@ extern int __pthread_wait_cancelable(void) __attribute__((weak));
 extern void __pthread_fork_prepare(void) __attribute__((weak));
 extern void __pthread_fork_parent(void) __attribute__((weak));
 extern void __pthread_fork_child(void) __attribute__((weak));
+extern void __pthread_run_thread_objects(void) __attribute__((weak));
 extern void __libc_sigev_fork_child(void) __attribute__((weak));
 
 /*
@@ -9161,6 +9162,12 @@ exit(
 	int status)
 {
 	extern void __libc_run_exit_handlers(void);
+
+	/* Destroys the caller's thread-local objects, which C++ puts before every static one. */
+	if (__pthread_run_thread_objects != NULL)
+		__pthread_run_thread_objects();
+
+	/* Runs the atexit() functions and the destructors of static objects. */
 	__libc_run_exit_handlers();
 #if defined(KERN_DYNAMIC_LIBC)
 	__rtld_exports.process_fini();
