@@ -645,6 +645,7 @@ key_draw_names(
 	int32_t top;
 	int32_t width;
 	int32_t left;
+	unsigned kept;
 
 	/* The mark and the dialog's name, together in the middle. */
 	middle = layout->text[0] + layout->text[1] / 2;
@@ -654,7 +655,11 @@ key_draw_names(
 		name = kl_tr("Keiland security");
 		width = (int32_t)KEY_DRAW_MARK + KEY_DRAW_MARK_GAP + glass_text_width(server, SIZE_BAR, name);
 		left = middle - width / 2;
+
+		/* The mark in its own colours: turned over for the dark appearance its pale petals would be black. */
+		kept = kwl_accent_as_is(server);
 		glass_draw_mark(server, command, left, top + 2, KEY_DRAW_MARK, GLASS_MARK_BAR, 1.0f);
+		kwl_accent_done(server, kept);
 		left += (int32_t)KEY_DRAW_MARK + KEY_DRAW_MARK_GAP;
 		glass_draw_text(server, command, SIZE_BAR, left, top + 2 + KEY_DRAW_BASE_BAR, name, limit, key_draw_soft);
 	}
