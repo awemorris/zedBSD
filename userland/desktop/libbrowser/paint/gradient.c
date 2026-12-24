@@ -311,9 +311,9 @@ gradient_center(
 	float *center_x,
 	float *center_y)
 {
-	/* A percentage of the box plus pixels, on each axis. */
-	*center_x = gradient->at[0].percent * (float)width / 100.0f + gradient->at[0].pixels;
-	*center_y = gradient->at[1].percent * (float)height / 100.0f + gradient->at[1].pixels;
+	/* A length or a percentage of the box, on each axis. */
+	*center_x = css_gradient_length_at(gradient, &gradient->at[0], (float)width);
+	*center_y = css_gradient_length_at(gradient, &gradient->at[1], (float)height);
 }
 
 /* Works out the radii of a radial gradient's ending shape; both are 0 or less when the shape has no size. */
@@ -341,8 +341,8 @@ gradient_radial_radii(
 
 	/* Explicit radii: a percentage is of the box's width for the horizontal one and of its height for the vertical one. */
 	if (gradient->extent[0] == CSS_GRADIENT_EXTENT_NONE) {
-		*radius_x = gradient->radius[0].percent * (float)width / 100.0f + gradient->radius[0].pixels;
-		*radius_y = gradient->radius[1].percent * (float)height / 100.0f + gradient->radius[1].pixels;
+		*radius_x = css_gradient_length_at(gradient, &gradient->radius[0], (float)width);
+		*radius_y = css_gradient_length_at(gradient, &gradient->radius[1], (float)height);
 		if (gradient->circle != 0)
 			*radius_y = *radius_x;
 		return;
@@ -412,6 +412,8 @@ gradient_positions(
 			at[index] = gradient->stops[index].position / line;
 		if (gradient->stops[index].unit == CSS_GRADIENT_AT_PERCENT)
 			at[index] = gradient->stops[index].position / 100.0f;
+		if (gradient->stops[index].unit == CSS_GRADIENT_AT_LENGTH)
+			at[index] = css_gradient_stop_at(gradient, &gradient->stops[index], line) / line;
 		if (gradient->stops[index].unit == CSS_GRADIENT_AT_DEGREES)
 			at[index] = gradient->stops[index].position / 360.0f;
 	}
