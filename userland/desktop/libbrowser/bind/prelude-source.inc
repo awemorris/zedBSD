@@ -12469,7 +12469,7 @@ static const char prelude_source_43[] =
 	"\n";
 static const char prelude_source_44[] =
 	"    // The transform, the state stack and the path: each method converts its arguments to numbers, ignores a call with one that is not finite, and hands the rest to one native by the numbers of its operations.  The path's methods are the context's and Path2D's alike.\n"
-	"    var OP = { save: 0, restore: 1, transform: 2, setTransform: 3, beginPath: 4, closePath: 5, moveTo: 6, lineTo: 7, quadraticCurveTo: 8, bezierCurveTo: 9, arcTo: 10, ellipse: 11, rect: 12, roundRect: 13, fill: 14, clip: 15, isPointInPath: 16, stroke: 17, isPointInStroke: 18, lineGet: 19, lineSet: 20, dashClear: 21, dashPush: 22, dashGet: 23, smoothingGet: 24, smoothingSet: 25, getTransform: 26 };\n"
+	"    var OP = { save: 0, restore: 1, transform: 2, setTransform: 3, beginPath: 4, closePath: 5, moveTo: 6, lineTo: 7, quadraticCurveTo: 8, bezierCurveTo: 9, arcTo: 10, ellipse: 11, rect: 12, roundRect: 13, fill: 14, clip: 15, isPointInPath: 16, stroke: 17, isPointInStroke: 18, lineGet: 19, lineSet: 20, dashClear: 21, dashPush: 22, dashGet: 23, smoothingGet: 24, smoothingSet: 25, getTransform: 26, reset: 27 };\n"
 	"    function argumentsRequired(method, required, given, owner) {\n"
 	"      return new TypeError(\"Failed to execute '\" + method + \"' on '\" + (owner || O) + \"': \" + required + (required === 1 ? ' argument' : ' arguments') + \" required, but only \" + given + \" present.\");\n"
 	"    }\n"
@@ -12609,6 +12609,9 @@ static const char prelude_source_44[] =
 	"    var drawing = {\n"
 	"      save() { native.canvasAttributes(this); call(this, OP.save, []); },\n"
 	"      restore() { native.canvasAttributes(this); call(this, OP.restore, []); },\n"
+	"      reset() { native.canvasAttributes(this); call(this, OP.reset, []); },\n"
+	"      // The pixels are memory of the page's own, so a context is never lost.\n"
+	"      isContextLost() { native.canvasAttributes(this); return false; },\n"
 	"      scale: numeric(O, contextCheck, 'scale', 2, function (self, v) { call(self, OP.transform, [v[0], 0, 0, v[1], 0, 0]); }),\n"
 	"      rotate: numeric(O, contextCheck, 'rotate', 1, function (self, v) { var c = Math.cos(v[0]), s = Math.sin(v[0]); call(self, OP.transform, [c, s, -s, c, 0, 0]); }),\n"
 	"      translate: numeric(O, contextCheck, 'translate', 2, function (self, v) { call(self, OP.transform, [1, 0, 0, 1, v[0], v[1]]); }),\n"
@@ -12727,13 +12730,13 @@ static const char prelude_source_44[] =
 	"\n"
 	"    // Path2D: the path's methods on the object's own path, and addPath, which appends another Path2D's, mapped by a DOMMatrix2DInit (nothing when it has a number that is not finite).\n"
 	"    if (typeof g.Path2D === 'function') (function () {\n"
-	"      function pathCheck(self) { if (!native.canvasIsPath(self)) illegal(); }\n"
+	"      function pathCheck(self) { if (!native.canvasIsPath(self)) illegal(); }\n";
+static const char prelude_source_45[] =
 	"      function pathBuild(self, code, list) { REFLECT_APPLY(native.canvasPathOp, null, [self, code].concat(list)); }\n"
 	"      var methods = pathMethods('Path2D', pathCheck, pathBuild);\n"
 	"      methods.addPath = { addPath: function addPath(path, transform = undefined) {\n"
 	"        var list;\n"
-	"        pathCheck(this);\n";
-static const char prelude_source_45[] =
+	"        pathCheck(this);\n"
 	"        if (arguments.length < 1) throw argumentsRequired('addPath', 1, arguments.length, 'Path2D');\n"
 	"        if (!native.canvasIsPath(path)) throw notPath('addPath', 'Path2D');\n"
 	"        list = matrixInit(transform, 'Path2D', false, 'addPath');\n"
@@ -12990,14 +12993,14 @@ static const char prelude_source_45[] =
 	"          shown = true;\n"
 	"          if (ask !== null && ask.element !== null) {\n"
 	"            running = null;\n"
-	"            why = refusal(ask.element);\n"
+	"            why = refusal(ask.element);\n";
+static const char prelude_source_46[] =
 	"            if (why === null) enter(ask);\n"
 	"            else fail(ask, why);\n"
 	"          }\n"
 	"          prune();\n"
 	"          if (running === null && stack.length === 0) native.askFullscreen(false);\n"
-	"        } else if (state === 3) {\n";
-static const char prelude_source_46[] =
+	"        } else if (state === 3) {\n"
 	"          if (ask !== null && ask.element !== null) { running = null; fail(ask, 'fullscreen error'); }\n"
 	"        } else {\n"
 	"          shown = false;\n"
@@ -13249,15 +13252,15 @@ static const char prelude_source_46[] =
 	"      promise = new SAFE_PROMISE(function (yes, no) { resolve = yes; reject = no; });\n"
 	"      function settle(why) { if (why === null) resolve(); else reject(refusal('writeText', why)); }\n"
 	"      why = native.clipboardWrite(data, settle);\n"
-	"      if (why !== null) settle(why === true ? null : why);\n"
+	"      if (why !== null) settle(why === true ? null : why);\n";
+static const char prelude_source_47[] =
 	"      return promise;\n"
 	"    });\n"
 	"    tag(Clipboard, 'Clipboard');\n"
 	"    def(g, 'Clipboard', Clipboard);\n"
 	"    OBJECT_DEFINE_PROPERTY(g.Navigator.prototype, 'clipboard', {\n"
 	"      __proto__: null,\n"
-	"      get: function clipboard_() {\n";
-static const char prelude_source_47[] =
+	"      get: function clipboard_() {\n"
 	"        navigatorState(this);\n"
 	"        if (!secureContext()) return undefined;\n"
 	"        if (clipboard === null) clipboard = OBJECT_CREATE(Clipboard.prototype);\n"
@@ -13557,11 +13560,11 @@ static const char prelude_source_47[] =
 	"      constructor(init) { hidden(this, '_hwm', strategyInit(init, 'CountQueuingStrategy')); brand(this, B_COUNT); }\n"
 	"      get highWaterMark() { checkBrand(this, B_COUNT); return this._hwm; }\n"
 	"      get size() { checkBrand(this, B_COUNT); return countSize; }\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_48[] =
 	"    tag(CountQueuingStrategy, 'CountQueuingStrategy');\n"
 	"    def(g, 'CountQueuingStrategy', CountQueuingStrategy);\n"
-	"    class ByteLengthQueuingStrategy {\n";
-static const char prelude_source_48[] =
+	"    class ByteLengthQueuingStrategy {\n"
 	"      constructor(init) { hidden(this, '_hwm', strategyInit(init, 'ByteLengthQueuingStrategy')); brand(this, B_BYTES); }\n"
 	"      get highWaterMark() { checkBrand(this, B_BYTES); return this._hwm; }\n"
 	"      get size() { checkBrand(this, B_BYTES); return byteLengthSize; }\n"
@@ -13873,10 +13876,10 @@ static const char prelude_source_48[] =
 	"          c._started = true;\n"
 	"          wsDealWithRejection(self, e);\n"
 	"        });\n"
-	"      }\n"
-	"      get locked() { checkBrand(this, B_WS); return this._writer !== null && this._writer !== undefined; }\n"
-	"      abort(reason = undefined) {\n";
+	"      }\n";
 static const char prelude_source_49[] =
+	"      get locked() { checkBrand(this, B_WS); return this._writer !== null && this._writer !== undefined; }\n"
+	"      abort(reason = undefined) {\n"
 	"        if (!isBrand(this, B_WS)) return brandReject();\n"
 	"        if (this._writer !== null) return rsReject(new TypeError(\"Failed to execute 'abort' on 'WritableStream': Cannot abort a locked stream\"));\n"
 	"        return wsAbort(this, reason);\n"
@@ -14179,10 +14182,10 @@ static const char prelude_source_49[] =
 	"    // Two branches that each get every chunk of the stream (the same objects); the stream is cancelled, with both reasons, when both are.\n"
 	"    function rsTee(stream) {\n"
 	"      var reader = new ReadableStreamDefaultReader(stream), reading = false, readAgain = false, canceled = [false, false],\n"
-	"          reasons = [undefined, undefined], cancelD = dNew(), branches = [], rcs = [];\n"
-	"      function settleCancel() { if (!canceled[0] || !canceled[1]) dResolve(cancelD, undefined); }\n"
-	"      function pull() {\n";
+	"          reasons = [undefined, undefined], cancelD = dNew(), branches = [], rcs = [];\n";
 static const char prelude_source_50[] =
+	"      function settleCancel() { if (!canceled[0] || !canceled[1]) dResolve(cancelD, undefined); }\n"
+	"      function pull() {\n"
 	"        if (reading) { readAgain = true; return PROMISE_RESOLVE(undefined); }\n"
 	"        reading = true;\n"
 	"        rsReadWith(reader, function (r) {\n"
@@ -14514,9 +14517,9 @@ static const char prelude_source_50[] =
 	"  var mediaPending = new WeakMap();\n"
 	"  var mediaSrcObjects = new WeakMap();\n"
 	"  var mediaErrors = new WeakMap();\n"
-	"  var mediaTextTracks = new WeakMap();\n"
-	"  // While a native of a MediaSource runs, the events the host queues wait here (a list of functions), to be posted after the\n";
+	"  var mediaTextTracks = new WeakMap();\n";
 static const char prelude_source_51[] =
+	"  // While a native of a MediaSource runs, the events the host queues wait here (a list of functions), to be posted after the\n"
 	"  // events of the script's side of the same step.\n"
 	"  var mediaHeld = null;\n"
 	"  var mediaObjectSelect = null;\n"
@@ -14807,12 +14810,12 @@ static const char prelude_source_51[] =
 	"    copy.framerate = Number(mediaCapRequired(video, 'framerate', 'VideoConfiguration'));\n"
 	"    if (!isFinite(copy.framerate) || copy.framerate <= 0) {\n"
 	"      throw new TypeError(\"Failed to execute 'decodingInfo' on 'MediaCapabilities': The framerate is not a finite number above 0.\");\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_52[] =
 	"    mediaCapType(copy.contentType, ['video', 'application'], 'video');\n"
 	"    return copy;\n"
 	"  }\n"
-	"  function mediaCapAudio(config) {\n";
-static const char prelude_source_52[] =
+	"  function mediaCapAudio(config) {\n"
 	"    var audio = mediaCapDictionary(config, 'audio'), copy = {};\n"
 	"    copy.contentType = String(mediaCapRequired(audio, 'contentType', 'AudioConfiguration'));\n"
 	"    if (audio.channels !== undefined) copy.channels = String(audio.channels);\n"
@@ -15107,13 +15110,13 @@ static const char prelude_source_52[] =
 	"        held = mediaHeld;\n"
 	"        mediaHeld = null;\n"
 	"        for (i = 0; i < held.length; i++) mediaPost(held[i]);\n"
-	"        throw e;\n"
+	"        throw e;\n";
+static const char prelude_source_53[] =
 	"      }\n"
 	"      held = mediaHeld;\n"
 	"      mediaHeld = null;\n"
 	"      operation = { cancelled: false };\n"
-	"      this._operation = operation;\n";
-static const char prelude_source_53[] =
+	"      this._operation = operation;\n"
 	"      this._updating = true;\n"
 	"      this._removing = true;\n"
 	"      mseFire(this, 'updatestart');\n"
@@ -15412,10 +15415,10 @@ static const char prelude_source_53[] =
 	"      blob = r.largeBlob = Object.assign({}, waDictionary(from.largeBlob, 'largeBlob'));\n"
 	"      if (blob.write !== undefined) blob.write = waDecode(blob.write, 'extensions.largeBlob.write');\n"
 	"    }\n"
-	"    if (from.prf !== undefined) {\n"
-	"      prf = waDictionary(from.prf, 'prf'); r.prf = {};\n"
-	"      if (prf.eval !== undefined) r.prf.eval = waPrfJSON(prf.eval, 'extensions.prf.eval');\n";
+	"    if (from.prf !== undefined) {\n";
 static const char prelude_source_54[] =
+	"      prf = waDictionary(from.prf, 'prf'); r.prf = {};\n"
+	"      if (prf.eval !== undefined) r.prf.eval = waPrfJSON(prf.eval, 'extensions.prf.eval');\n"
 	"      if (prf.evalByCredential !== undefined) {\n"
 	"        r.prf.evalByCredential = {};\n"
 	"        for (id of Object.keys(prf.evalByCredential)) r.prf.evalByCredential[id] = waPrfJSON(prf.evalByCredential[id], 'extensions.prf.evalByCredential');\n"
@@ -15710,9 +15713,9 @@ static const char prelude_source_54[] =
 	"      o.userVerification = j.userVerification === undefined ? 'preferred' : waText(j.userVerification);\n"
 	"      return waCommonJSON(j, o);\n"
 	"    }\n"
-	"    static signalUnknownCredential(options) { return waSignal(options, 'UnknownCredentialOptions', ['credentialId', 'rpId'], ['credentialId']); }\n"
-	"    static signalAllAcceptedCredentials(options) {\n";
+	"    static signalUnknownCredential(options) { return waSignal(options, 'UnknownCredentialOptions', ['credentialId', 'rpId'], ['credentialId']); }\n";
 static const char prelude_source_55[] =
+	"    static signalAllAcceptedCredentials(options) {\n"
 	"      return waSignal(options, 'AllAcceptedCredentialsOptions', ['allAcceptedCredentialIds', 'rpId', 'userId'], ['userId', 'allAcceptedCredentialIds']);\n"
 	"    }\n"
 	"    static signalCurrentUserDetails(options) { return waSignal(options, 'CurrentUserDetailsOptions', ['displayName', 'name', 'rpId', 'userId'], ['userId']); }\n"
