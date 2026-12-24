@@ -153,12 +153,16 @@ __zed_rx_leftmost(const struct zed_rx_pool *pool, size_t number,
 	if (position < subject->end)
 		size = __zed_rx_decode(subject->bytes + position, subject->end - position, &code);
 
-	/* Describes the first position. */
+	/* Describes the first position by the characters around it. */
 	context.previous = previous;
 	context.next = code;
+
+	/* Notes whether the position is the subject's start. */
 	context.at_start = 0;
 	if (position == subject->start)
 		context.at_start = 1;
+
+	/* Notes whether the position is the subject's end. */
 	context.at_end = 0;
 	if (position == subject->end)
 		context.at_end = 1;
@@ -204,6 +208,8 @@ __zed_rx_leftmost(const struct zed_rx_pool *pool, size_t number,
 		context.previous = previous;
 		context.next = code;
 		context.at_start = 0;
+
+		/* Notes whether the position is the subject's end. */
 		context.at_end = 0;
 		if (position == subject->end)
 			context.at_end = 1;
@@ -248,6 +254,8 @@ __zed_rx_leftmost(const struct zed_rx_pool *pool, size_t number,
 	/* Stores the match; at the subject's start there is no character before. */
 	*start = match.start;
 	*end = match.end;
+
+	/* The character before the match is given only past the subject's start. */
 	*before = match.before;
 	if (match.start == subject->start)
 		*before = ZED_RX_CODE_NONE;
@@ -557,6 +565,7 @@ inst_takes(const struct zed_rx_inst *inst, const struct zed_rx_set *sets,
 		if (inst->arg == 1 && code == (zed_rx_code)'\n')
 			return 0;
 
+		/* Any other character is taken. */
 		return 1;
 	case ZED_RX_OP_ANY_ALL:
 		/* Everything, bytes that begin no character included. */
@@ -678,10 +687,12 @@ window_context(const struct zed_rx_window *window,
 		const struct zed_rx_subject *subject, size_t position,
 		struct position_context *context)
 {
-	/* The window knows whether it begins or ends where the subject does. */
+	/* The window knows whether it begins where the subject does. */
 	context->at_start = 0;
 	if (position == 0 && window->at_start != 0)
 		context->at_start = 1;
+
+	/* It also knows whether it ends where the subject does. */
 	context->at_end = 0;
 	if (position == window->count && window->at_end != 0)
 		context->at_end = 1;
