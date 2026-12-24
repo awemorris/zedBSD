@@ -3701,6 +3701,7 @@ test_enc_upper_case(void)
 		{ "INB %DX, %AL", "inb %dx, %al" },
 		{ "PUSHQ %R15", "pushq %r15" },
 		{ "MOVSLQ %EAX, %RBX", "movslq %eax, %rbx" },
+		{ "MOVSXD %EAX, %RBX", "movsxd %eax, %rbx" },
 		{ "CQTO", "cqto" },
 		{ "STOSB", "stosb" },
 		{ "NOPW 0(%RAX,%RAX,1)", "nopw 0(%rax,%rax,1)" },
@@ -3718,7 +3719,7 @@ test_enc_upper_case(void)
 	};
 	static const char *const rejected[] = {
 		/* GNU as refuses es and ss as prefix words; a segment register alone is a prefix in lower case only. */
-		"ES MOVL (%RBX), %EAX", "SS MOVL (%RBX), %EAX", "ES NOP", "SS NOP", "ES", "SS", "CS", "DS", "FS", "GS", "MOVSXD %EAX, %RBX"
+		"ES MOVL (%RBX), %EAX", "SS MOVL (%RBX), %EAX", "ES NOP", "SS NOP", "ES", "SS", "CS", "DS", "FS", "GS"
 	};
 	static const struct x64_vector set_named = {
 		".set rax, 5\n\tmovq %RAX, %rbx", "48 89 C3", "MOV r/m64,r64 = REX.W 89 /r; reg=rax rm=rbx: ModRM 11 000 011"

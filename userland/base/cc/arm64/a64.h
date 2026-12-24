@@ -312,7 +312,8 @@ enum a64_operand_place_bits {
 	A64_PLACE_LITERAL = 1,		/* the literal a load reads, where an upper case word is a symbol */
 	A64_PLACE_CONDITION = 2,	/* a condition */
 	A64_PLACE_BARRIER = 4,		/* a barrier option */
-	A64_PLACE_NUMBER = 8		/* a number alone, as of svc, where no shift or extension is read */
+	A64_PLACE_NUMBER = 8,		/* a number alone, as of svc, where no shift or extension is read */
+	A64_PLACE_MOVE_WIDE = 16	/* the number of movz, movk and movn, where no register is read */
 };
 
 /*

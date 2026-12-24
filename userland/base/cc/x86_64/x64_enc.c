@@ -2216,8 +2216,8 @@ x64_parse_operand(
  * nothing after them are their bytes alone, which the next statement follows.
  *
  * The mnemonic and the prefix words are read in any case.  An upper case
- * segment register is a prefix only in front of an instruction, and es and ss
- * only in lower case, as GNU as refuses them otherwise.
+ * segment register is a prefix only in front of an instruction.  es and ss,
+ * which LLVM alone takes as prefixes, are so only in lower case.
  */
 static int
 x64_as_instruction(

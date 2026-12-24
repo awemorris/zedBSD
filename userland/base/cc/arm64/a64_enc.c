@@ -38,9 +38,11 @@
  * one is a symbol once so defined, or before an operator.  A shift, an
  * extension or msl is a symbol only where a number alone is taken, as by
  * svc; where LLVM would read the keyword and GNU as a symbol, the line is
- * refused.  A symbol's name is always case-sensitive.
+ * refused.  So is one with ip0 or ip1 once so defined, which GNU as reads as
+ * x16 or x17 and LLVM as the symbol, but for the number of movz, movk and
+ * movn.  A symbol's name is always case-sensitive.
  *
- * Operand syntax: x0..x30, w0..w30, sp, wsp, xzr, wzr, lr and the scalar
+ * Operand syntax: x0..x30, w0..w30, sp, wsp, xzr, wzr, fp, lr and the scalar
  * names b, h, s, d, q of the floating-point registers, the vector registers
  * with an arrangement ("v0.16b") or a lane ("v0.s[1]") and lists of them
  * ("{ v0.16b, v1.16b }", "{ v0.s, v1.s }[1]") and "msl #n" after the
@@ -1377,6 +1379,7 @@ static const struct a64_register_name a64_register_names[] = {
 	{ "x28", A64_X28, 8, 0 },
 	{ "x29", A64_X29, 8, 0 },
 	{ "x30", A64_X30, 8, 0 },
+	{ "fp", A64_X29, 8, 0 },
 	{ "lr", A64_X30, 8, 0 },
 	{ "sp", A64_SP, 8, 0 },
 	{ "xzr", A64_XZR, 8, 0 },
@@ -2071,6 +2074,7 @@ static int a64_is_modifier_token(const struct as_token *token);
 static int a64_follower(const struct as_lexer *lex, const struct as_token *token);
 static int a64_ends_operand(int follower);
 static int a64_names_set_symbol(struct as_ctx *ctx, const struct as_token *token);
+static int a64_is_set_ip_name(struct as_ctx *ctx, const struct as_lexer *lex, const struct as_token *token);
 static const struct a64_register_name *a64_register_token(const struct as_lexer *lex, const struct as_token *token);
 static int a64_reloc_is_pc_relative(uint32_t type);
 static int a64_wants_fixup(unsigned field_kind, const struct a64_asm_operand *operand);
@@ -2543,6 +2547,12 @@ a64_parse_operand(
 			operand->size = entry->size;
 			operand->is_fp = entry->is_fp;
 			return 0;
+		}
+
+		/* ip0 or ip1 that .set has defined is refused where GNU as reads the register and LLVM the symbol. */
+		if ((place & (A64_PLACE_LITERAL | A64_PLACE_MOVE_WIDE)) == 0 && a64_is_set_ip_name(ctx, lex, &token)) {
+			zc_error(as_diag(ctx), as_location(ctx), "'%.*s' is a reserved word here", (int)token.length, token.text);
+			return -1;
 		}
 
 		/*
@@ -5022,8 +5032,8 @@ a64_parse_memory(
 			if (status != 0)
 				return -1;
 		} else {
-			/* A shift or extension word alone: LLVM reads it as that keyword and GNU as a symbol, so it is refused. */
-			reserved = a64_is_modifier_token(&token);
+			/* A shift or extension word alone, or ip0 or ip1 that .set has defined: LLVM and GNU as read it differently, so it is refused. */
+			reserved = a64_is_modifier_token(&token) || a64_is_set_ip_name(ctx, lex, &token);
 			if (reserved) {
 				zc_error(as_diag(ctx), as_location(ctx), "'%.*s' is a reserved word here", (int)token.length, token.text);
 				return -1;
@@ -5077,6 +5087,11 @@ a64_parse_memory(
 				operand->mem_mode = A64_MEM_POST_REGISTER;
 				operand->index = entry->reg;
 				return 0;
+			}
+			reserved = a64_is_set_ip_name(ctx, lex, &token);
+			if (reserved) {
+				zc_error(as_diag(ctx), as_location(ctx), "'%.*s' is a reserved word here", (int)token.length, token.text);
+				return -1;
 			}
 		}
 		status = as_parse_expr(ctx, lex, &operand->expr);
@@ -5687,7 +5702,7 @@ static int
 a64_ends_operand(
 	int follower)
 {
-	return follower == 0 || follower == ',' || follower == ']' || follower == '!';
+	return follower == 0 || follower == ',' || follower == ']';
 }
 
 /*
@@ -5709,6 +5724,31 @@ a64_names_set_symbol(
 
 	/* Succeeded: whether the value came from an assignment. */
 	return symbol->assigned;
+}
+
+/*
+ * Tells whether a token that ends its operand is ip0 or ip1, in lower or all
+ * upper case, defined by .set, .equ or =.
+ */
+static int
+a64_is_set_ip_name(
+	struct as_ctx *ctx,
+	const struct as_lexer *lex,
+	const struct as_token *token)
+{
+	int different;
+
+	/* Compares with the two names. */
+	if (token->kind != AS_TOK_NAME || token->length != 3)
+		return 0;
+	different = memcmp(token->text, "ip", 2) != 0 && memcmp(token->text, "IP", 2) != 0;
+	if (different || (token->text[2] != '0' && token->text[2] != '1'))
+		return 0;
+	if (!a64_ends_operand(a64_follower(lex, token)))
+		return 0;
+
+	/* Succeeded: whether it is so defined. */
+	return a64_names_set_symbol(ctx, token);
 }
 
 /*
@@ -5761,7 +5801,7 @@ a64_amount_follows(
 /*
  * Tells what stands at one operand of a mnemonic, as a set of A64_PLACE_*
  * bits taken from its forms: a condition, a barrier option, a number alone,
- * or the literal a load reads.
+ * the number of movz, movk and movn, or the literal a load reads.
  */
 static unsigned
 a64_operand_place(
@@ -5792,6 +5832,8 @@ a64_operand_place(
 		field = form->fields[index];
 		if (field == A64FK_IMM16_SVC || field == A64FK_IMM16_LOW || field == A64FK_HINT || field == A64FK_CRM_IMM || field == A64FK_BITPOS)
 			place |= A64_PLACE_NUMBER;
+		if (field == A64FK_IMM16_HW)
+			place |= A64_PLACE_MOVE_WIDE;
 	}
 
 	/* dmb, dsb and isb take a number as well as a name, and LLVM reads the keywords there. */

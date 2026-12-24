@@ -436,13 +436,14 @@ and an immediate with a dollar sign
 In x86_64 and i386 code a register after the percent sign, a mnemonic and a
 prefix word are read in any case
 .RB ( "MOVL %EAX, %EBX" ).
-An upper case segment register is a prefix word only in front of an
-instruction, and
+The names of symbols keep their case.
+In x86_64 code a segment register is a prefix word too, in upper case only in
+front of an instruction;
 .B es
 and
-.B ss
-are prefix words only in lower case, as GNU as refuses them otherwise.
-The names of symbols keep their case.
+.BR ss ,
+which LLVM takes as prefix words and GNU as does not, are so only in lower
+case.
 .PP
 The mnemonic carries the operand size as a suffix
 .RB ( b ,
@@ -848,7 +849,8 @@ to
 .BR sp ,
 .BR wsp ,
 .BR xzr ,
-.B wzr
+.BR wzr ,
+.B fp
 and
 .BR lr ,
 and the scalar floating-point registers
@@ -1061,15 +1063,25 @@ The name of a register is the register even when
 or
 .B =
 has defined it.
+.B ip0
+and
+.B ip1
+are not registers here; an instruction that uses one so defined without a
+.B #
+is refused, as GNU as reads the register and LLVM the symbol, except as the
+number of
+.BR movz ,
+.B movk
+and
+.B movn
+and before an operator.
 Where a condition code or a barrier option stands, its name is that keyword
 whether or not it is so defined; elsewhere an upper case one is a symbol once
 defined.
-A shift, extension or
+An upper case shift or extension word, or
 .B msl
-word without its
-.B #
-amount, and a name defined that way, is a symbol only where a number alone is
-taken, as by
+in either case, that is so defined and has no amount after it is a symbol only
+where a number alone is taken, as by
 .BR svc ,
 .BR brk ,
 .BR hint ,
@@ -2127,6 +2139,8 @@ by the number of the macro expansions made so far, counted from 0; a
 that no parameter has is kept as it is.
 The name of a macro is matched exactly, and a macro is looked up before the
 directives and the instructions.
+A mnemonic written in another case than the macro of that name is the
+instruction, as in LLVM; GNU as calls the macro.
 A macro cannot be defined again while it is defined; the name of a macro is
 free again after
 .BR .purgem .
