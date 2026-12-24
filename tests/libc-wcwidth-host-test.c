@@ -8,7 +8,8 @@
 /*
  * Runs the widths of characters on the host, for every code point: wcwidth of
  * src/libc/wide.c, the classes that must agree with it, terminal's width.c,
- * the line editor's char_width and the pager's measure.
+ * the line editor's char_width and the pager's measure, and the erasing of a
+ * combining mark from a line typed in more.
  *
  * The expected widths are written down from the Unicode Character Database
  * 17.0.0: no column for Mn, Me, Default_Ignorable_Code_Point (but not U+00AD
@@ -40,6 +41,7 @@ int terminal_width_combining(uint32_t codepoint);
 /* The line editor's and the pager's. */
 size_t test_readline_width(const unsigned char *bytes, size_t size, size_t *used);
 void pager_measure_character(const unsigned char *bytes, size_t length, size_t at, size_t *used, unsigned *width);
+unsigned test_more_erase(void);
 
 /* What the library asks of the rest of the C library. */
 int __libc_mb_cur_max(void);
@@ -101,6 +103,7 @@ main(
 	check_values();
 	check_every_code_point(0);
 	check_pager();
+	test_failures += test_more_erase();
 	setenv("ZEDBSD_AMBIGUOUS_WIDE", "1", 1);
 	check_every_code_point(1);
 	unsetenv("ZEDBSD_AMBIGUOUS_WIDE");
