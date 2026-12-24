@@ -79,11 +79,15 @@ struct counts {
  *
  * It stands for one input while that input is counted.  A character cut
  * short at the end of the bytes is moved to their start when more are read.
+ * error is the errno of the last read that failed.  It is kept from one input
+ * to the next, so that standard input named twice is reported with the same
+ * reason both times.
  */
 struct input {
 	FILE *stream;
 	size_t position;
 	size_t end;
+	int error;
 	unsigned char bytes[INPUT_SIZE];
 };
 
@@ -196,7 +200,7 @@ main(
 		/* The counts of the file, and the total. */
 		ok = count_stream(stream, &options, &counts);
 		if (!ok) {
-			fprintf(stderr, "wc: %s: %s\n", name, strerror(errno));
+			fprintf(stderr, "wc: %s: %s\n", name, strerror(current_input.error));
 			status = 1;
 		}
 
@@ -377,6 +381,13 @@ read_more(
 	/* The next ones after them. */
 	count = fread(input->bytes + input->end, 1, sizeof(input->bytes) - input->end, input->stream);
 	input->end += count;
+
+	/* Why a read failed is kept now: decoding what it brought changes errno. */
+	failed = ferror(input->stream);
+	if (failed)
+		input->error = errno;
+
+	/* Nothing came: the input is over. */
 	if (count == 0)
 		return 0;
 

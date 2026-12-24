@@ -8,7 +8,8 @@
 #
 # The programs are compiled with the host's headers and use the host's UTF-8
 # decoding.  Their reads go through tests/text-character-tools-host-shim.c, which
-# reads an input again after it has ended, as not every C library refuses to.
+# reads an input again after it has ended, as not every C library refuses to,
+# and can make a read fail.
 # They run under AddressSanitizer and UndefinedBehaviorSanitizer; SANITIZE=0
 # builds without them.  WC_MAIN and CUT_MAIN name another main.c of wc or cut to
 # test with.  Each differing case is printed; the last line is
@@ -31,7 +32,7 @@ if [ "$SANITIZE" != 0 ]; then
 	SAN="$SAN -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
 fi
 FLAGS="-std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -I$ROOT"
-RENAME="-Dfread=zed_fread -Dgetc=zed_getc"
+RENAME="-Dfread=zed_fread -Dgetc=zed_getc -Dferror=zed_ferror"
 COMMON=$ROOT/userland/base/common
 
 $CC $SAN $FLAGS -c "$ROOT/tests/text-character-tools-host-shim.c" -o "$WORK/shim.o" || exit 2
@@ -105,11 +106,14 @@ check wc-overlong 2 "$(w '\300\200' -m)"
 # Words: white space of the locale, and a byte of no character is part of one.
 check wc-ideographic-space 2 "$(w 'あ\343\200\200い' -w)"
 check wc-bad-in-word 1 "$(w 'a\377b' -w)"
+check wc-next-line-m 4 "$(w 'a\302\205b\n' -m)"
 
 # The widest line: a wide character takes two columns, a combining one none.
 check wc-L-wide 5 "$(w 'あいx\nab\n' -L)"
 check wc-L-tab 9 "$(w 'あ\tx\n' -L)"
 check wc-L-combining 1 "$(w 'e\314\201\n' -L)"
+check wc-L-next-line 2 "$(w 'a\302\205b\n' -L)"
+check wc-L-ideographic-space 4 "$(w 'a\343\200\200b\n' -L)"
 
 # A character cut by the end of a read is put together with the next one.
 for n in 4094 4095 4096 8190 8191 32765 32766 32767 32768 65535; do
@@ -122,6 +126,11 @@ printf 'いう\n' >f2
 check wc-total '2 f1
 3 f2
 5 total' "$(timeout 20 "$BIN/wc" -m f1 f2 | sed 's/^ *//')"
+
+# A read that fails is reported with its own reason, whatever is decoded after it.
+printf 'a\377b\n' >failing
+check wc-read-error 'wc: failing: Input/output error
+1' "$(ZED_FAIL_READ=1 timeout 20 "$BIN/wc" -m failing 2>&1 >/dev/null; echo $?)"
 
 # An input that has ended is not read again.
 check wc-again 0 "$(again 'abc\n' -m)"
@@ -146,6 +155,7 @@ check cut-bn-whole あ "$(c 'あい\n' -nb1-5)"
 check cut-bn-both あい "$(c 'あい\n' -nb2-6)"
 check cut-bn-open い "$(c 'あい\n' -nb4-)"
 check cut-bn-end い "$(c 'あい\n' -nb5-6)"
+check cut-bn-two-ranges あ "$(c 'あい\n' -nb1-2,3)"
 check cut-bn-outdelim 'あ:う' "$(c 'あいう\n' -nb1-3,7-9 --output-delimiter=:)"
 
 # -f with a delimiter of several bytes, or of a byte that is part of no character.

@@ -68,6 +68,8 @@ mutate W9 WC_MAIN "$WC_SOURCE" 's/multibyte_input = 1;/multibyte_input = 0;/'
 mutate W10 WC_MAIN "$WC_SOURCE" 's/if \(options->words\) \{/if (options->words > 1) {/'
 # W11: the widest line is not followed when -L asks for it.
 mutate W11 WC_MAIN "$WC_SOURCE" 's/if \(options->longest\)\n\t\t\tcolumn/if (options->longest > 1)\n\t\t\tcolumn/'
+# W12: the reason of a failed read is what errno holds after the decoding.
+mutate W12 WC_MAIN "$WC_SOURCE" 's/strerror\(current_input\.error\)/strerror(errno)/'
 
 # C1: -b -n counts characters, not bytes.
 mutate C1 CUT_MAIN "$CUT_SOURCE" 's/if \(options->mode == MODE_BYTES\)\n\t\t\tposition = \(unsigned long\)end;\n\t\telse\n\t\t\tposition\+\+;/position++;/'

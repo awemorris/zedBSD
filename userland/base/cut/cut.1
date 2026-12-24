@@ -23,7 +23,7 @@ Select characters: a position counts one character, however many bytes it has.
 Select fields.
 .TP
 \fB\-d\fR \fIdelim\fR
-The field delimiter, one character of the locale, which may be several bytes.
+The field delimiter, one character of the locale, which may be several bytes. A \fIdelim\fR that is a byte of no character is looked for as a byte, so it is also found inside a character.
 .TP
 \fB\-s\fR
 Do not write lines that have no delimiter.
