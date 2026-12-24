@@ -356,6 +356,8 @@ static int images_text_units(const struct vm_string *value, struct wb_units *uni
 static int images_mode(const struct dom_element *element);
 static int images_object_refused(const struct dom_element *element, const char *url, int redirected, int *refused);
 static int images_policy_url(const char *url, struct wb_buffer *from_path, const char **named);
+static struct bind_window *images_governed_window(const struct page *page, uint64_t governed);
+static int images_judge_reached(const struct page_image *image, struct bind_window *asker, const char *reached, int error);
 static struct page_image *images_find(const struct page *page, const char *location, int mode, const struct bind_origin *requester, uint64_t governed);
 static int images_others(const struct page_image *image, const struct bind_origin *requester, uint64_t governed);
 static uint64_t images_document_governed(const struct page *page, const struct dom_document *document);
@@ -2111,6 +2113,58 @@ page_image_policy(
 	return error;
 }
 
+/* Finds the live window of the page that has the number a governed picture is kept by; NULL when it is gone. */
+static struct bind_window *
+images_governed_window(
+	const struct page *page,
+	uint64_t governed)
+{
+	struct bind_window *window;
+
+	/* The page's list has every window of its documents and frames. */
+	for (window = page->windows; window != NULL; window = window->list_next) {
+		if (!window->detached && window->number == governed)
+			break;
+	}
+	return window;
+}
+
+/*
+ * Judges where the redirects of a governed picture went (reached: the URL it ended at, or the one they were stopped
+ * at), telling the window that asked (asker; NULL: it is gone, nothing is told) of a violation.  error is how the
+ * fetch ended so far.  Returns EPERM when the URL is refused, the error of an asking that failed, else error.
+ */
+static int
+images_judge_reached(
+	const struct page_image *image,
+	struct bind_window *asker,
+	const char *reached,
+	int error)
+{
+	size_t asked_length;
+	size_t reached_length;
+	int refused;
+	int failed;
+
+	/* Only a fetch that reached a URL, or was stopped before one, went anywhere. */
+	if (asker == NULL || reached == NULL || reached[0] == '\0' || (error != 0 && error != EPERM))
+		return error;
+
+	/* The location asked for, its fragment aside, was judged before it was fetched. */
+	asked_length = strcspn(image->location, "#");
+	reached_length = strcspn(reached, "#");
+	if (asked_length == reached_length && memcmp(image->location, reached, asked_length) == 0)
+		return error;
+
+	/* Asks of the URL reached. */
+	failed = page_image_policy(image->page, asker, image->location, reached, 0, &refused);
+	if (failed != 0)
+		return failed;
+	if (refused)
+		return EPERM;
+	return error;
+}
+
 /*
  * Tells the CORS mode an element's crossorigin attribute asks for: none
  * without the attribute, use-credentials for that value in any case, and
@@ -2484,6 +2538,7 @@ images_fetch_as(
 	struct net_response response;
 	struct net_send send;
 	const struct net_send *with;
+	struct wb_buffer rules;
 	char header[BIND_ORIGIN_TEXT_MAX + 16];
 	int64_t begun;
 	int borrower;
@@ -2558,7 +2613,22 @@ images_fetch_as(
 			send.headers = header;
 		}
 	}
-	if (send.headers != NULL || send.credentials != NET_CREDENTIALS_INCLUDE)
+	/* A governed picture's redirects are asked of the policies before they are followed. */
+	wb_buffer_init(&rules);
+	if (governed != 0 && remote && !refused) {
+		error = bind_csp_hop_rules(asker != NULL ? asker : page->window, BIND_CSP_IMG, &rules);
+		if (error != 0) {
+			wb_buffer_release(&rules);
+			images_free(image);
+			return error;
+		}
+		if (rules.length != 0) {
+			send.hop_check = bind_csp_hop_refused;
+			send.hop_rules = wb_buffer_string(&rules);
+			send.keep_kind = 1;
+		}
+	}
+	if (send.headers != NULL || send.credentials != NET_CREDENTIALS_INCLUDE || send.hop_rules != NULL)
 		with = &send;
 	if (refused) {
 		image->failed = 1;
@@ -2616,6 +2686,8 @@ images_fetch_as(
 			page_resource_timing_sync(page, image->initiator, image->location, wb_buffer_string(&response.url), response.status,
 			    (const char *)response.headers.data, response.headers.length, (const char *)response.content_type.data,
 			    response.content_type.length, response.body.length, begun, 0);
+		if (governed != 0 && response.url.length != 0)
+			error = images_judge_reached(image, asker != NULL ? asker : page->window, wb_buffer_string(&response.url), error);
 		if (error == 0 && (response.status < 200 || response.status > 299))
 			error = EINVAL;
 		if (error == 0)
@@ -2644,6 +2716,9 @@ images_fetch_as(
 		if (error != 0)
 			image->failed = 1;
 	}
+
+	/* The request has its own copy of the rules. */
+	wb_buffer_release(&rules);
 
 	/* The entry goes into the table. */
 	error = wb_vector_push(&page->images, &image);
@@ -3599,6 +3674,8 @@ images_arrived(
 {
 	const struct net_response *response;
 	struct page_image *image;
+	struct bind_window *asker;
+	const char *reached;
 	size_t near_bytes;
 	int near;
 	int error;
@@ -3617,6 +3694,15 @@ images_arrived(
 	response = net_request_response(request);
 	if (image->timing_own)
 		page_resource_timing_request(image->page, image->initiator, image->location, request, 0);
+
+	/* A governed picture whose redirects went elsewhere is judged by where they went, or were stopped. */
+	if (image->governed != 0) {
+		reached = error == EPERM ? net_request_stopped(request) : NULL;
+		if (reached == NULL && response->url.length != 0)
+			reached = wb_buffer_string(&response->url);
+		asker = images_governed_window(image->page, image->governed);
+		error = images_judge_reached(image, asker, reached, error);
+	}
 	if (error == 0 && (response->status < 200 || response->status > 299))
 		error = EINVAL;
 
