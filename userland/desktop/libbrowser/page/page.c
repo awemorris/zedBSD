@@ -64,7 +64,7 @@
 /* The longest side a canvas may record its drawing at, which a drawing side can take as one target. */
 #define PAGE_CANVAS_RECORD_EDGE	4096U
 
-/* The side the canvases of a page that record may have (page_set_canvas_record). */
+/* The side the canvases of a page may record at where BROWSER_CANVAS asks for it, with or without a GPU (page_set_canvas_record). */
 static const unsigned page_canvas_record_edge = PAGE_CANVAS_RECORD_EDGE;
 
 /* The number of the last display list any page painted (page->paint_generation), changed atomically: pages of several views paint on their own threads. */
@@ -524,7 +524,7 @@ page_create_in(
 		return error;
 	}
 
-	/* The canvases record their drawing where the process asks for it. */
+	/* The canvases record their drawing where the process asks for it; a view sets the side its GPU takes. */
 	canvas = page_canvas_mode();
 	if (canvas == PAGE_CANVAS_RECORD)
 		page_set_canvas_record(created, &page_canvas_record_edge);
@@ -7322,13 +7322,25 @@ page_canvas_mode(
 /*
  * Lets the canvases of a page record their drawing at sides up to *edge,
  * which is read atomically as long as the page's spares live (NULL: none
- * records).
+ * records).  BROWSER_CANVAS overrides the caller: "cpu" records nothing,
+ * "record" records at the longest side whatever the caller's GPU takes, so
+ * that pages drawn without one record too.
  */
 void
 page_set_canvas_record(
 	struct page *page,
 	const unsigned *edge)
 {
+	enum page_canvas_mode mode;
+
+	/* "cpu": the canvases draw into pixels, whatever the caller gives. */
+	mode = page_canvas_mode();
+	if (mode == PAGE_CANVAS_CPU)
+		return;
+
+	/* "record": the longest side, without the caller's. */
+	if (mode == PAGE_CANVAS_RECORD)
+		edge = &page_canvas_record_edge;
 	page->canvas_spares->record_edge = edge;
 }
 

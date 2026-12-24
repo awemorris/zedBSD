@@ -660,6 +660,41 @@ mark is drawn at half the text's font size past the ascent, or under the
 descent, of the text's font, and the line moves down as it does for an
 annotation. A vertical line is not moved for its marks.
 
+## libbrowser: canvas 2D
+
+A 2D canvas draws in one of two ways (`userland/desktop/libbrowser/canvas/`).
+Into its own pixels, which the page then composes like an image; or as a
+record of what it drew, with no pixels: runs of quads of whole pixels, each a
+color, a coverage and perhaps a mask (glyphs and shapes), or a picture drawn
+apart (gradients, patterns, images). Every run is numbered from the start of
+the canvas, and a clear of the whole canvas drops the runs before it.
+
+The drawing thread draws a record on the GPU (`paint/canvas-gpu.c`) into the
+canvas's picture, only the runs after the number the picture already holds,
+before the page's own pass. The CPU draws the same record where no GPU does
+(a view without one, a picture the GPU side refused, a page read back), and
+gets the same pixels as drawing directly; the GPU's differ slightly, as it
+rounds as it blends.
+
+A canvas starts a record only where nothing under the drawing is kept: its
+first drawing, or one over the whole of it. A record is drawn into pixels
+(settled) when the script reads or writes pixels, draws the canvas into a
+canvas or a pattern, grows the record past its limits (the canvas's own bytes
+or at least 1 MiB, more to send than one picture, 2 MiB of glyph masks, 1 MiB
+of other masks, 8 MiB of pictures, a picture side over 2048), when the GPU
+refuses it, or when the device goes. After settling, the canvas draws into
+pixels for a growing number of drawings over the whole of it (1, 3, 7, up to
+63) before it records again. A context with `willReadFrequently` never
+records, nor does a canvas under 128 by 128 pixels or over 4096 on a side; the
+drawing side keeps at most 32 pictures and 128 MiB between frames.
+
+A canvas records by default where the view's GPU passes
+`paint_gpu_canvas_edge`: it blends into and samples the pictures, samples the
+linear places the masks and pictures are read from, takes targets 4096 on a
+side, and is an Intel, NVIDIA or AMD GPU or a device on the CPU. Other GPUs
+draw canvases into pixels. `BROWSER_CANVAS=cpu` turns records off;
+`BROWSER_CANVAS=record` records on any GPU, and without one.
+
 ## Touch input, on-screen keyboard and input method
 
 The on-screen keyboard is drawn and controlled by the compositor itself. A
