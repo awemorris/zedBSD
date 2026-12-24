@@ -284,14 +284,23 @@ bind_style_context_hold(
 	window->style_holds++;
 }
 
-/* Ends a bind_style_context_hold: with the last one the retired cascades go. */
+/* Ends a bind_style_context_hold: with the last one the retired cascades go, and the parsed sheets only they held. */
 void
 bind_style_context_let_go(
 	struct bind_window *window)
 {
+	/* Another caller still holds styles. */
 	window->style_holds--;
-	if (window->style_holds == 0U)
-		style_context_retired_release(window);
+	if (window->style_holds != 0U)
+		return;
+
+	/* Nothing was retired while they were held. */
+	if (window->style_retired == NULL)
+		return;
+
+	/* The retired cascades go, and the sheets no cascade holds any more with them. */
+	style_context_retired_release(window);
+	style_context_shared_trim(window);
 }
 
 /*
@@ -1471,6 +1480,7 @@ style_context_shared_trim(
 		shared[kept] = shared[index];
 		kept++;
 	}
+	/* The entries left are those still in use. */
 	window->shared_sheets.count = kept;
 }
 

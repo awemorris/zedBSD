@@ -1289,6 +1289,9 @@ static int cascade_custom_keyword(const struct css_token *tokens, size_t count);
 static int cascade_registry_add(struct css_engine *engine);
 static size_t cascade_pointer_place(uintptr_t value, size_t capacity);
 static int cascade_trees_make(struct css_engine *engine);
+static size_t cascade_table_capacity(size_t count);
+static int cascade_trees_group(const struct css_engine *engine, struct cascade_tree **trees, size_t *capacity, size_t **numbers, size_t *loose);
+static int cascade_distinct_make(const struct css_engine *engine, size_t **distinct, size_t *distinct_count);
 static const struct cascade_tree *cascade_trees_find(const struct css_engine *engine, const struct dom_node *scope);
 static size_t cascade_distinct(const struct css_engine *engine, const size_t **numbers);
 static int cascade_held_reserve(struct css_engine *engine);
@@ -1918,99 +1921,30 @@ static int
 cascade_trees_make(
 	struct css_engine *engine)
 {
-	const struct cascade_sheet *sheets;
 	struct cascade_tree *trees;
-	uintptr_t *pairs;
-	uintptr_t pair;
 	size_t *numbers;
 	size_t *distinct;
 	size_t distinct_count;
 	size_t capacity;
-	size_t count;
 	size_t loose;
-	size_t next;
-	size_t index;
-	size_t place;
-	int deep;
+	int error;
 
 	/* They stand. */
 	if (engine->trees_valid)
 		return 0;
 
-	/* Tables with room to spare: there are at most as many trees and pairs as sheets. */
-	count = engine->sheets.count;
-	capacity = 16U;
-	while (capacity < (count + 1U) * 2U)
-		capacity *= 2U;
-	trees = calloc(capacity, sizeof(*trees));
-	pairs = calloc(capacity, sizeof(*pairs));
-	numbers = malloc((count + 1U) * sizeof(*numbers));
-	distinct = malloc((count + 1U) * sizeof(*distinct));
-	if (trees == NULL || pairs == NULL || numbers == NULL || distinct == NULL) {
+	/* The sheets by their trees; neither this nor the list takes the place of the old until both are made. */
+	error = cascade_trees_group(engine, &trees, &capacity, &numbers, &loose);
+	if (error != 0)
+		return error;
+
+	/* The distinct ones. */
+	error = cascade_distinct_make(engine, &distinct, &distinct_count);
+	if (error != 0) {
 		free(trees);
-		free(pairs);
 		free(numbers);
-		free(distinct);
-		return ENOMEM;
+		return error;
 	}
-
-	/* How many sheets each tree has, and how many are of no tree (the user agent's). */
-	sheets = engine->sheets.items;
-	loose = 0;
-	for (index = 0; index < count; index++) {
-		if (sheets[index].sheet->origin != CSS_ORIGIN_AUTHOR) {
-			loose++;
-			continue;
-		}
-		place = cascade_pointer_place((uintptr_t)sheets[index].scope, capacity);
-		while (trees[place].count != 0 && trees[place].scope != sheets[index].scope)
-			place = (place + 1U) & (capacity - 1U);
-		trees[place].scope = sheets[index].scope;
-		trees[place].count++;
-	}
-
-	/* Each tree's numbers come after those of no tree. */
-	next = loose;
-	for (place = 0; place < capacity; place++) {
-		trees[place].start = next;
-		next += trees[place].count;
-	}
-
-	/* The numbers, ascending in each list. */
-	loose = 0;
-	for (index = 0; index < count; index++) {
-		if (sheets[index].sheet->origin != CSS_ORIGIN_AUTHOR) {
-			numbers[loose] = index;
-			loose++;
-			continue;
-		}
-		place = cascade_pointer_place((uintptr_t)sheets[index].scope, capacity);
-		while (trees[place].scope != sheets[index].scope || trees[place].count == 0)
-			place = (place + 1U) & (capacity - 1U);
-		numbers[trees[place].start + trees[place].filled] = index;
-		trees[place].filled++;
-	}
-
-	/*
-	 * Each pair of a sheet and its reach once: the selectors of an author's sheet of the document's tree stay out of the
-	 * shadow trees on a page that has them (cascade_name_scope).  A sheet's address has no low bit, so the reach takes it.
-	 */
-	distinct_count = 0;
-	for (index = 0; index < count; index++) {
-		deep = 1;
-		if (engine->shadow_scopes && sheets[index].sheet->origin == CSS_ORIGIN_AUTHOR && sheets[index].scope == NULL)
-			deep = 0;
-		pair = (uintptr_t)sheets[index].sheet | (uintptr_t)deep;
-		place = cascade_pointer_place(pair, capacity);
-		while (pairs[place] != 0 && pairs[place] != pair)
-			place = (place + 1U) & (capacity - 1U);
-		if (pairs[place] == pair)
-			continue;
-		pairs[place] = pair;
-		distinct[distinct_count] = index;
-		distinct_count++;
-	}
-	free(pairs);
 
 	/* They take the place of the ones made before. */
 	free(engine->trees);
@@ -2025,6 +1959,163 @@ cascade_trees_make(
 	engine->trees_valid = 1;
 
 	/* Succeeded: the tables stand until the sheets change. */
+	return 0;
+}
+
+/* The size of a table of open addressing that holds as many things as there are sheets with room to spare. */
+static size_t
+cascade_table_capacity(
+	size_t count)
+{
+	size_t capacity;
+
+	/* A power of two, more than twice as large. */
+	capacity = 16U;
+	while (capacity < (count + 1U) * 2U)
+		capacity *= 2U;
+
+	/* Succeeded: the size. */
+	return capacity;
+}
+
+/*
+ * Makes the table of the author's sheets' trees and the numbers of the sheets of no tree and of each tree, ascending
+ * (*trees of *capacity places, *numbers with the *loose of no tree first).  Returns 0 or ENOMEM.
+ */
+static int
+cascade_trees_group(
+	const struct css_engine *engine,
+	struct cascade_tree **trees,
+	size_t *capacity,
+	size_t **numbers,
+	size_t *loose)
+{
+	const struct cascade_sheet *sheets;
+	struct cascade_tree *made;
+	size_t *list;
+	size_t size;
+	size_t count;
+	size_t unscoped;
+	size_t next;
+	size_t index;
+	size_t place;
+
+	/* A table with room to spare: there are at most as many trees as sheets. */
+	count = engine->sheets.count;
+	size = cascade_table_capacity(count);
+	made = calloc(size, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+
+	/* One number for each sheet. */
+	list = malloc((count + 1U) * sizeof(*list));
+	if (list == NULL) {
+		free(made);
+		return ENOMEM;
+	}
+
+	/* How many sheets each tree has, and how many are of no tree (the user agent's). */
+	sheets = engine->sheets.items;
+	unscoped = 0;
+	for (index = 0; index < count; index++) {
+		if (sheets[index].sheet->origin != CSS_ORIGIN_AUTHOR) {
+			unscoped++;
+			continue;
+		}
+		place = cascade_pointer_place((uintptr_t)sheets[index].scope, size);
+		while (made[place].count != 0 && made[place].scope != sheets[index].scope)
+			place = (place + 1U) & (size - 1U);
+		made[place].scope = sheets[index].scope;
+		made[place].count++;
+	}
+
+	/* Each tree's numbers come after those of no tree. */
+	next = unscoped;
+	for (place = 0; place < size; place++) {
+		made[place].start = next;
+		next += made[place].count;
+	}
+
+	/* The numbers, ascending in each list. */
+	unscoped = 0;
+	for (index = 0; index < count; index++) {
+		if (sheets[index].sheet->origin != CSS_ORIGIN_AUTHOR) {
+			list[unscoped] = index;
+			unscoped++;
+			continue;
+		}
+		place = cascade_pointer_place((uintptr_t)sheets[index].scope, size);
+		while (made[place].scope != sheets[index].scope || made[place].count == 0)
+			place = (place + 1U) & (size - 1U);
+		list[made[place].start + made[place].filled] = index;
+		made[place].filled++;
+	}
+
+	/* Succeeded: the table and the numbers are the caller's. */
+	*trees = made;
+	*capacity = size;
+	*numbers = list;
+	*loose = unscoped;
+	return 0;
+}
+
+/*
+ * Lists a sheet's number once for each pair of a sheet and whether its selectors reach the shadow trees: the selectors of an
+ * author's sheet of the document's tree stay out of them on a page that has them (cascade_name_scope).  Returns 0 or ENOMEM.
+ */
+static int
+cascade_distinct_make(
+	const struct css_engine *engine,
+	size_t **distinct,
+	size_t *distinct_count)
+{
+	const struct cascade_sheet *sheets;
+	uintptr_t *pairs;
+	uintptr_t pair;
+	size_t *list;
+	size_t listed;
+	size_t capacity;
+	size_t count;
+	size_t index;
+	size_t place;
+	int deep;
+
+	/* A table of the pairs met, with room to spare. */
+	count = engine->sheets.count;
+	capacity = cascade_table_capacity(count);
+	pairs = calloc(capacity, sizeof(*pairs));
+	if (pairs == NULL)
+		return ENOMEM;
+
+	/* At most one number for each sheet. */
+	list = malloc((count + 1U) * sizeof(*list));
+	if (list == NULL) {
+		free(pairs);
+		return ENOMEM;
+	}
+
+	/* A sheet's address has no low bit, so the reach takes it. */
+	sheets = engine->sheets.items;
+	listed = 0;
+	for (index = 0; index < count; index++) {
+		deep = 1;
+		if (engine->shadow_scopes && sheets[index].sheet->origin == CSS_ORIGIN_AUTHOR && sheets[index].scope == NULL)
+			deep = 0;
+		pair = (uintptr_t)sheets[index].sheet | (uintptr_t)deep;
+		place = cascade_pointer_place(pair, capacity);
+		while (pairs[place] != 0 && pairs[place] != pair)
+			place = (place + 1U) & (capacity - 1U);
+		if (pairs[place] == pair)
+			continue;
+		pairs[place] = pair;
+		list[listed] = index;
+		listed++;
+	}
+	free(pairs);
+
+	/* Succeeded: the list is the caller's. */
+	*distinct = list;
+	*distinct_count = listed;
 	return 0;
 }
 
@@ -2062,6 +2153,8 @@ cascade_distinct(
 		*numbers = engine->distinct;
 		return engine->distinct_count;
 	}
+
+	/* No list: the caller goes by the sheets' own numbers. */
 	*numbers = NULL;
 
 	/* Succeeded: every sheet. */
@@ -2115,6 +2208,8 @@ cascade_held_reserve(
 		place = cascade_held_place(grown, capacity, engine->held[index].sheet);
 		grown[place] = engine->held[index];
 	}
+
+	/* The new one takes the old one's place. */
 	free(engine->held);
 	engine->held = grown;
 	engine->held_capacity = capacity;
@@ -2319,11 +2414,15 @@ css_engine_add_layered(
 		engine->share_epoch++;
 		error = wb_vector_push(&engine->sheets, &entry);
 	}
+
+	/* Its @property rules; a sheet they could not be noted of leaves the list again. */
 	if (error == 0) {
 		error = cascade_registry_add(engine);
 		if (error != 0)
 			wb_vector_pop(&engine->sheets);
 	}
+
+	/* The engine counts the place, and holds the sheet the first time. */
 	if (error == 0)
 		cascade_held_take(engine, sheet);
 
