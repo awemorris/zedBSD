@@ -20,10 +20,10 @@
  * the color is written as it is.
  *
  * That holds while the drawing is not turned: when the transform has no
- * rotation or skew, and there is no clip, the rectangle is mapped to the
- * canvas and drawn as it is.  Otherwise it is a shape of the path
- * (canvas-path.c) and its coverage is composited here too, cut by the
- * clip, with the global alpha.
+ * rotation or skew, and the clip is none or a rectangle of whole pixels, the
+ * rectangle is mapped to the canvas, cut by the clip's box, and drawn as it
+ * is.  Otherwise it is a shape of the path (canvas-path.c) and its coverage
+ * is composited here too, cut by the clip, with the global alpha.
  */
 
 #include "canvas/canvas.h"
@@ -45,11 +45,10 @@ static void canvas_draw_row(struct canvas_surface *surface, enum canvas_operatio
 static void canvas_draw_pixels(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, int row, int first, int last, const struct canvas_edges *outer, const struct canvas_edges *inner, double outer_row, double inner_row);
 static void canvas_draw_run(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, int row, int first, int last, double coverage);
 static uint32_t canvas_paint_pixel(uint32_t destination, uint32_t color, unsigned coverage);
-static uint32_t canvas_clear_pixel(uint32_t destination, unsigned coverage);
 static double canvas_overlap(double low, double high, int pixel);
 static double canvas_clamp(double value, double low, double high);
 static int canvas_rect_normalize(double *x, double *y, double *width, double *height);
-static uint32_t canvas_fade(uint32_t color, double alpha);
+static void canvas_clamp_box(struct canvas_edges *edges, const int box[4]);
 static void canvas_map_edges(const struct vec_matrix *matrix, const double rect[4], struct canvas_edges *edges);
 static void canvas_composite_pixels(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, canvas_shader shader, void *shader_context, int left, int top, int right, int bottom, const unsigned char *alpha, int stride);
 
@@ -254,6 +253,7 @@ canvas_draw_shape(
 {
 	struct canvas_edges clipped_outer;
 	struct canvas_edges clipped_inner;
+	const struct canvas_clip *clip;
 	int first_row;
 	int last_row;
 	int row;
@@ -272,6 +272,14 @@ canvas_draw_shape(
 		clipped_inner.bottom = canvas_clamp(inner->bottom, -1.0, (double)surface->height + 1.0);
 	}
 
+	/* A clip that is a rectangle of whole pixels (the only kind this way takes) cuts the edges to it. */
+	clip = surface->state.clip;
+	if (clip != NULL) {
+		canvas_clamp_box(&clipped_outer, clip->box);
+		if (inner != NULL)
+			canvas_clamp_box(&clipped_inner, clip->box);
+	}
+
 	/* The rows the outer rectangle touches on the canvas. */
 	first_row = (int)floor(clipped_outer.top);
 	if (first_row < 0)
@@ -286,10 +294,12 @@ canvas_draw_shape(
 
 	/*
 	 * The pixels, the canvas's own; a canvas without any draws nothing.  A clear, or an opaque paint, of a
-	 * rectangle without a hole that covers the canvas sets every pixel.
+	 * rectangle without a hole that covers the canvas sets every pixel, unless a clip keeps some of them.
 	 */
 	whole = inner == NULL && (operation == CANVAS_OPERATION_CLEAR || (color >> 24) == 0xffU) && outer->left <= 0.0 && outer->top <= 0.0 &&
 	    outer->right >= (double)surface->width && outer->bottom >= (double)surface->height;
+	if (clip != NULL && (clip->box[0] > 0 || clip->box[1] > 0 || clip->box[2] < surface->width || clip->box[3] < surface->height))
+		whole = 0;
 	error = canvas_touch(surface, (int)floor(clipped_outer.left), first_row, (int)ceil(clipped_outer.right), last_row, whole, note);
 	if (error != 0) {
 		*note = CANVAS_NOTE_NONE;
@@ -505,22 +515,6 @@ canvas_paint_pixel(
 	return (alpha << 24) | ((unsigned)(red + 0.5f) << 16) | ((unsigned)(green + 0.5f) << 8) | (unsigned)(blue + 0.5f);
 }
 
-/* Takes coverage (0 to 255) of a pixel's alpha away; a pixel left with none is transparent black. */
-static uint32_t
-canvas_clear_pixel(
-	uint32_t destination,
-	unsigned coverage)
-{
-	unsigned alpha;
-
-	/* What stays of the alpha. */
-	alpha = (destination >> 24) & 0xffU;
-	alpha = (alpha * (255U - coverage) + 127U) / 255U;
-	if (alpha == 0U)
-		return 0;
-	return (alpha << 24) | (destination & 0x00ffffffU);
-}
-
 /* Measures how much of the pixel starting at pixel (one unit long) a span from low to high covers: 0 to 1. */
 static double
 canvas_overlap(
@@ -605,31 +599,37 @@ canvas_composite_pixel(
 	return canvas_paint_pixel(destination, color, coverage);
 }
 
-/* Tells whether a drawing maps a rectangle to a rectangle on the canvas's axes with nothing to cut it: no rotation or skew, no clip. */
+/* Takes coverage (0 to 255) of a pixel's alpha away; a pixel left with none is transparent black. */
+uint32_t
+canvas_clear_pixel(
+	uint32_t destination,
+	unsigned coverage)
+{
+	unsigned alpha;
+
+	/* What stays of the alpha. */
+	alpha = (destination >> 24) & 0xffU;
+	alpha = (alpha * (255U - coverage) + 127U) / 255U;
+	if (alpha == 0U)
+		return 0;
+	return (alpha << 24) | (destination & 0x00ffffffU);
+}
+
+/*
+ * Tells whether a drawing maps a rectangle to a rectangle on the canvas's axes
+ * that only a box of whole pixels may cut: no rotation or skew, and no clip or
+ * one that is such a box.
+ */
 int
 canvas_is_axis_aligned(
 	const struct canvas_state *state)
 {
-	return state->clip == NULL && state->matrix.b == 0.0f && state->matrix.c == 0.0f;
-}
+	/* A clip of another shape cuts pixels by their coverage. */
+	if (state->clip != NULL && !state->clip->plain)
+		return 0;
 
-/* Gives a color whose alpha is scaled by a number from 0 to 1 (the global alpha). */
-static uint32_t
-canvas_fade(
-	uint32_t color,
-	double alpha)
-{
-	unsigned scaled;
-
-	/* Whole as it is. */
-	if (alpha >= 1.0)
-		return color;
-
-	/* The alpha, scaled and rounded. */
-	scaled = (unsigned)((double)(color >> 24) * alpha + 0.5);
-	if (scaled > 255U)
-		scaled = 255U;
-	return (scaled << 24) | (color & 0x00ffffffU);
+	/* Succeeded: whether the transform turns or skews the axes. */
+	return state->matrix.b == 0.0f && state->matrix.c == 0.0f;
 }
 
 /* Maps the rectangle left, top, right, bottom (an axis-aligned transform) to its edges on the canvas, the smaller first. */
@@ -655,6 +655,25 @@ canvas_map_edges(
 	edges->bottom = first < second ? second : first;
 }
 
+/* Gives a color whose alpha is scaled by a number from 0 to 1 (the global alpha). */
+uint32_t
+canvas_fade(
+	uint32_t color,
+	double alpha)
+{
+	unsigned scaled;
+
+	/* Whole as it is. */
+	if (alpha >= 1.0)
+		return color;
+
+	/* The alpha, scaled and rounded. */
+	scaled = (unsigned)((double)(color >> 24) * alpha + 0.5);
+	if (scaled > 255U)
+		scaled = 255U;
+	return (scaled << 24) | (color & 0x00ffffffU);
+}
+
 /*
  * Composites a shape's coverage onto the pixels: painted with a color (or
  * the colors a shader gives for each pixel), scaled by the global alpha
@@ -673,11 +692,16 @@ canvas_composite_coverage(
 	int *note)
 {
 	const struct vec_coverage *shape;
+	const struct canvas_clip *clip;
 	size_t index;
 	int32_t row;
 	int32_t column;
 	int32_t first;
 	int32_t last;
+	int32_t box_left;
+	int32_t box_top;
+	int32_t box_right;
+	int32_t box_bottom;
 	int error;
 
 	/* A shape that covers nothing changes nothing. */
@@ -685,14 +709,33 @@ canvas_composite_coverage(
 	if (coverage->bounds.right <= coverage->bounds.left || coverage->bounds.bottom <= coverage->bounds.top)
 		return;
 
-	/* The clip leaves of the shape what it covers too. */
+	/* A clip of another shape leaves of the shape what it covers too; a box of pixels cuts it below. */
 	shape = coverage;
-	if (surface->state.clip != NULL) {
-		error = vec_coverage_intersect(&surface->scratch, coverage, &surface->state.clip->cover);
+	clip = surface->state.clip;
+	if (clip != NULL && !clip->plain) {
+		error = vec_coverage_intersect(&surface->scratch, coverage, &clip->cover);
 		if (error != 0)
 			return;
 		shape = &surface->scratch;
 		if (shape->bounds.right <= shape->bounds.left || shape->bounds.bottom <= shape->bounds.top)
+			return;
+	}
+
+	/* The pixels the shape may change: its bounds, inside the clip's box. */
+	box_left = shape->bounds.left;
+	box_top = shape->bounds.top;
+	box_right = shape->bounds.right;
+	box_bottom = shape->bounds.bottom;
+	if (clip != NULL && clip->plain) {
+		if (box_left < clip->box[0])
+			box_left = clip->box[0];
+		if (box_top < clip->box[1])
+			box_top = clip->box[1];
+		if (box_right > clip->box[2])
+			box_right = clip->box[2];
+		if (box_bottom > clip->box[3])
+			box_bottom = clip->box[3];
+		if (box_right <= box_left || box_bottom <= box_top)
 			return;
 	}
 
@@ -707,10 +750,19 @@ canvas_composite_coverage(
 	}
 
 	/* The pixels, the canvas's own. */
-	error = canvas_touch(surface, shape->bounds.left, shape->bounds.top, shape->bounds.right, shape->bounds.bottom, 0, note);
+	error = canvas_touch(surface, box_left, box_top, box_right, box_bottom, 0, note);
 	if (error != 0) {
 		*note = CANVAS_NOTE_NONE;
 		return;
+	}
+
+	/* The output narrowed to the clip's box, which cuts the tiles. */
+	if (clip != NULL && clip->plain) {
+		surface->out.pixels += (size_t)box_top * (size_t)surface->out.stride + (size_t)box_left;
+		surface->out.left = box_left;
+		surface->out.top = box_top;
+		surface->out.right = box_right;
+		surface->out.bottom = box_bottom;
 	}
 
 	/* The full tiles, each as a block of its own pixels at the full coverage. */
@@ -730,9 +782,9 @@ canvas_composite_coverage(
 }
 
 /*
- * Composites the pixels of the block left..right, top..bottom (the part on
- * the canvas): by the alphas, stride to a row, of a partly covered tile,
- * or wholly (alpha NULL).
+ * Composites the pixels of the block left..right, top..bottom (the part in
+ * the drawing's output): by the alphas, stride to a row, of a partly covered
+ * tile, or wholly (alpha NULL).
  */
 static void
 canvas_composite_pixels(
@@ -748,6 +800,7 @@ canvas_composite_pixels(
 	const unsigned char *alpha,
 	int stride)
 {
+	const struct canvas_output *out;
 	uint32_t *pixels;
 	uint32_t source;
 	unsigned level;
@@ -756,17 +809,18 @@ canvas_composite_pixels(
 	int row;
 	int column;
 
-	/* The block, cut to the canvas; its alphas are indexed from its own corner. */
+	/* The block, cut to the output; its alphas are indexed from its own corner. */
+	out = &surface->out;
 	origin_left = left;
 	origin_top = top;
-	if (left < 0)
-		left = 0;
-	if (top < 0)
-		top = 0;
-	if (right > surface->width)
-		right = surface->width;
-	if (bottom > surface->height)
-		bottom = surface->height;
+	if (left < out->left)
+		left = out->left;
+	if (top < out->top)
+		top = out->top;
+	if (right > out->right)
+		right = out->right;
+	if (bottom > out->bottom)
+		bottom = out->bottom;
 	if (right <= left || bottom <= top)
 		return;
 
@@ -776,23 +830,23 @@ canvas_composite_pixels(
 	 */
 	if (alpha == NULL && operation == CANVAS_OPERATION_CLEAR) {
 		for (row = top; row < bottom; row++) {
-			pixels = surface->bitmap.pixels + (size_t)row * (size_t)surface->bitmap.width;
-			memset(pixels + left, 0, (size_t)(right - left) * sizeof(*pixels));
+			pixels = out->pixels + (size_t)(row - out->top) * (size_t)out->stride;
+			memset(pixels + (left - out->left), 0, (size_t)(right - left) * sizeof(*pixels));
 		}
 		return;
 	}
 	if (alpha == NULL && operation == CANVAS_OPERATION_PAINT && shader == NULL && (color >> 24) == 0xffU) {
 		for (row = top; row < bottom; row++) {
-			pixels = surface->bitmap.pixels + (size_t)row * (size_t)surface->bitmap.width;
+			pixels = out->pixels + (size_t)(row - out->top) * (size_t)out->stride;
 			for (column = left; column < right; column++)
-				pixels[column] = color;
+				pixels[column - out->left] = color;
 		}
 		return;
 	}
 
 	/* Otherwise each pixel, painted or cleared by its coverage; an opaque color covering one wholly replaces it. */
 	for (row = top; row < bottom; row++) {
-		pixels = surface->bitmap.pixels + (size_t)row * (size_t)surface->bitmap.width;
+		pixels = out->pixels + (size_t)(row - out->top) * (size_t)out->stride;
 		for (column = left; column < right; column++) {
 			level = 255U;
 			if (alpha != NULL)
@@ -800,7 +854,7 @@ canvas_composite_pixels(
 			if (level == 0U)
 				continue;
 			if (operation == CANVAS_OPERATION_CLEAR) {
-				pixels[column] = canvas_clear_pixel(pixels[column], level);
+				pixels[column - out->left] = canvas_clear_pixel(pixels[column - out->left], level);
 				continue;
 			}
 			source = color;
@@ -810,9 +864,22 @@ canvas_composite_pixels(
 					continue;
 			}
 			if (level == 255U && (source >> 24) == 0xffU)
-				pixels[column] = source;
+				pixels[column - out->left] = source;
 			else
-				pixels[column] = canvas_paint_pixel(pixels[column], source, level);
+				pixels[column - out->left] = canvas_paint_pixel(pixels[column - out->left], source, level);
 		}
 	}
+}
+
+/* Holds the edges of a rectangle inside a box of pixels (left, top, right, bottom). */
+static void
+canvas_clamp_box(
+	struct canvas_edges *edges,
+	const int box[4])
+{
+	/* Each side, which leaves a rectangle outside the box without area. */
+	edges->left = canvas_clamp(edges->left, (double)box[0], (double)box[2]);
+	edges->top = canvas_clamp(edges->top, (double)box[1], (double)box[3]);
+	edges->right = canvas_clamp(edges->right, (double)box[0], (double)box[2]);
+	edges->bottom = canvas_clamp(edges->bottom, (double)box[1], (double)box[3]);
 }

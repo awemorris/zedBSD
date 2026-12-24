@@ -4496,15 +4496,18 @@ grid_row_answer(
 		return bound + frame + item->margin[CSS_TOP] + item->margin[CSS_BOTTOM] + entry->extra;
 	}
 
-	/* A scroll container, or an item with another kind of minimum, has none from its content. */
-	if (!automatic || item->style->min_height.unit != CSS_UNIT_AUTO || layout_item_scrolls(item, 0))
-		return 0;
-
-	/* Otherwise the automatic minimum is its content's height, which a fixed maximum caps. */
-	*fixed = item->border[CSS_TOP] + item->padding[CSS_TOP] + item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM] +
+	/* What cannot shrink: the edges around the content. */
+	bound = item->border[CSS_TOP] + item->padding[CSS_TOP] + item->padding[CSS_BOTTOM] + item->border[CSS_BOTTOM] +
 	    item->margin[CSS_TOP] + item->margin[CSS_BOTTOM];
 	if (entry->extra > 0)
-		*fixed += entry->extra;
+		bound += entry->extra;
+
+	/* A scroll container, or an item with another kind of minimum, has nothing more from its content. */
+	if (!automatic || item->style->min_height.unit != CSS_UNIT_AUTO || layout_item_scrolls(item, 0))
+		return bound;
+
+	/* Otherwise the automatic minimum is its content's height, which a fixed maximum caps. */
+	*fixed = bound;
 	return outer;
 }
 
@@ -4656,7 +4659,7 @@ grid_size_rows(
 		input.items = items;
 		input.item_count = list.count;
 		input.gap = gap;
-		input.constraint = available >= 0 ? GRID_TRACK_DEFINITE : GRID_TRACK_MAX_CONSTRAINT;
+		input.constraint = available >= 0 ? GRID_TRACK_DEFINITE : GRID_TRACK_INDEFINITE;
 		input.available = available;
 		input.container_minimum = minimum;
 		input.container_maximum = maximum;

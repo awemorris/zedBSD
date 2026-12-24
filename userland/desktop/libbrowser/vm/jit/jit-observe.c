@@ -47,9 +47,6 @@
 /* The room of a file's path: the directory's and a name's. */
 #define JIT_OBSERVE_PATH_MAX	(VM_JIT_DUMP_MAX + 64U)
 
-/* The room of a function's name in the files; a longer one is cut. */
-#define JIT_OBSERVE_NAME_MAX	128U
-
 /* The most codes a process dumps, two files each: a long run's compiles after flushes would go on for ever. */
 #define JIT_OBSERVE_CODES_MAX	16384U
 
@@ -80,7 +77,6 @@ static int jit_observe_code(const char *directory, const struct vm_code *code, c
 static int jit_observe_bytes(uint32_t number, const struct vm_jit_baseline *baseline);
 static int jit_observe_text(uint32_t number, const struct vm_code *code, const struct vm_jit_baseline *baseline, const char *name);
 static int jit_observe_map(const struct vm_jit_baseline *baseline, const char *name);
-static void jit_observe_name(const struct vm_code *code, char *name);
 static void jit_observe_count(struct vm_heap *heap, uint64_t **hist, uint32_t opcode);
 static void jit_observe_write(const struct vm_heap *heap, const char *what, uint64_t **hist);
 
@@ -170,6 +166,41 @@ vm_jit_observe_release(
 }
 
 /*
+ * Gives a unit's name in ASCII in name, which has VM_JIT_OBSERVE_NAME_MAX
+ * bytes: a longer one is cut, and a character that is not printable ASCII is
+ * a question mark.
+ */
+void
+vm_jit_observe_name(
+	const struct vm_code *code,
+	char *name)
+{
+	uint16_t unit;
+	size_t length;
+	size_t index;
+
+	/* A unit without a name (a script's, or an anonymous function's). */
+	if (code->name == NULL || code->name->length == 0U) {
+		snprintf(name, VM_JIT_OBSERVE_NAME_MAX, "(anonymous)");
+		return;
+	}
+
+	/* As much of the name as there is room for. */
+	length = code->name->length;
+	if (length > VM_JIT_OBSERVE_NAME_MAX - 1U)
+		length = VM_JIT_OBSERVE_NAME_MAX - 1U;
+
+	/* Its characters. */
+	for (index = 0; index < length; index++) {
+		unit = vm_string_at(code->name, index);
+		if (unit < 0x20U || unit > 0x7eU)
+			unit = '?';
+		name[index] = (char)unit;
+	}
+	name[length] = '\0';
+}
+
+/*
  * Begins the process's dump in a directory: makes the codes' directory and
  * the map, neither of which may be there already.  Returns 0, or -1 with the
  * dump ended.
@@ -223,7 +254,7 @@ jit_observe_code(
 	const struct vm_code *code,
 	const struct vm_jit_baseline *baseline)
 {
-	char name[JIT_OBSERVE_NAME_MAX];
+	char name[VM_JIT_OBSERVE_NAME_MAX];
 	struct jit_observe_dump *dump;
 	uint32_t number;
 	int error;
@@ -249,7 +280,7 @@ jit_observe_code(
 	/* The files, one after the other. */
 	number = dump->next;
 	dump->next++;
-	jit_observe_name(code, name);
+	vm_jit_observe_name(code, name);
 	error = jit_observe_bytes(number, baseline);
 	if (error == 0)
 		error = jit_observe_text(number, code, baseline, name);
@@ -361,37 +392,6 @@ jit_observe_map(
 
 	/* Succeeded: the line is in the file. */
 	return 0;
-}
-
-/* Gives a unit's name in ASCII, cut to JIT_OBSERVE_NAME_MAX: a character that is not printable ASCII is a question mark. */
-static void
-jit_observe_name(
-	const struct vm_code *code,
-	char *name)
-{
-	uint16_t unit;
-	size_t length;
-	size_t index;
-
-	/* A unit without a name (a script's, or an anonymous function's). */
-	if (code->name == NULL || code->name->length == 0U) {
-		snprintf(name, JIT_OBSERVE_NAME_MAX, "(anonymous)");
-		return;
-	}
-
-	/* As much of the name as there is room for. */
-	length = code->name->length;
-	if (length > JIT_OBSERVE_NAME_MAX - 1U)
-		length = JIT_OBSERVE_NAME_MAX - 1U;
-
-	/* Its characters. */
-	for (index = 0; index < length; index++) {
-		unit = vm_string_at(code->name, index);
-		if (unit < 0x20U || unit > 0x7eU)
-			unit = '?';
-		name[index] = (char)unit;
-	}
-	name[length] = '\0';
 }
 
 /*
