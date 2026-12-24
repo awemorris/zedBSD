@@ -210,7 +210,7 @@ test_existing_rows(void)
 		CHECK(table[index]->rel_objects == 0);
 		CHECK_U64(table[index]->size_type, ZC_CT_LONG);
 		CHECK_U64(table[index]->default_features, 0);
-		CHECK_U64(table[index]->allowed_features, table[index]->arch == ZC_ARCH_RISCV64 ? 0 : table[index]->arch == ZC_ARCH_X86_64 ? ZC_FEAT_GENERAL_REGS_ONLY | ZC_FEAT_LONG_DOUBLE_64 : ZC_FEAT_GENERAL_REGS_ONLY);
+		CHECK_U64(table[index]->allowed_features, table[index]->arch == ZC_ARCH_RISCV64 ? ZC_FEAT_SOFT_FLOAT | ZC_FEAT_GENERAL_REGS_ONLY : table[index]->arch == ZC_ARCH_X86_64 ? ZC_FEAT_GENERAL_REGS_ONLY | ZC_FEAT_LONG_DOUBLE_64 : ZC_FEAT_GENERAL_REGS_ONLY);
 		CHECK_I64(table[index]->atomic_align_to_size, 1);
 	}
 }
@@ -264,11 +264,15 @@ test_long_double_64(void)
 	CHECK(zc_target_find_triple("x86_64_v9-unknown-zedbsd") == NULL);
 	CHECK(zc_target_find_triple("x86_64x86_64x86_64x86_64x86_64x86_64-zedbsd") == NULL);
 
-	/* The features choose the variant for x86_64 only. */
+	/* The features choose the variant of x86_64 and of riscv64. */
 	CHECK(zc_target_for_features(&zc_target_x86_64, ZC_FEAT_LONG_DOUBLE_64) == &zc_target_x86_64_ld64);
 	CHECK(zc_target_for_features(&zc_target_x86_64, 0) == &zc_target_x86_64);
 	CHECK(zc_target_for_features(&zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY) == &zc_target_x86_64);
 	CHECK(zc_target_for_features(&zc_target_arm64, ZC_FEAT_LONG_DOUBLE_64) == &zc_target_arm64);
+	CHECK(zc_target_for_features(&zc_target_riscv64, ZC_FEAT_SOFT_FLOAT | ZC_FEAT_GENERAL_REGS_ONLY) == &zc_target_riscv64_soft);
+	CHECK(zc_target_for_features(&zc_target_riscv64, ZC_FEAT_GENERAL_REGS_ONLY) == &zc_target_riscv64);
+	CHECK_U64(zc_target_riscv64_soft.arch, ZC_ARCH_RISCV64);
+	CHECK_U64(zc_target_riscv64_soft.elf_flags, 0);
 }
 
 /* Checks the run-time function lists: the shared 32-bit soft-float list and the ppc lists. */

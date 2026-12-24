@@ -27,7 +27,9 @@
  *
  * The page also has the media of the documents of its frames of the same
  * agent; those are given up when the frame's window goes away.  Otherwise
- * an element's media are not given up when it leaves the document.
+ * an element's media are not given up when it leaves the document; one
+ * that left it and was not put back is paused at the next round, after the
+ * task that took it out.
  */
 
 #include "page/media-private.h"
@@ -756,6 +758,7 @@ page_media_process(
 	unsigned before;
 	unsigned events;
 	size_t index;
+	int connected;
 	int drawn;
 
 	/* Each media. */
@@ -774,6 +777,12 @@ page_media_process(
 			media_free(page, media);
 			continue;
 		}
+
+		/* One taken out of its document since the round before, and not put back, is paused (an element never in it is not). */
+		connected = dom_is_connected(&media->element->node);
+		if (media->connected && !connected)
+			media_element_pause_steps(media);
+		media->connected = connected;
 
 		/* A resource to choose, at this stable state. */
 		media_element_select_run(media);
@@ -1180,6 +1189,7 @@ media_add(
 		return ENOMEM;
 	media->element = element;
 	media->page = page;
+	media->connected = dom_is_connected(&element->node);
 
 	/* A video the view can show in a layer has the layer's number. */
 	if (page->video != NULL && element->tag == DOM_TAG_VIDEO)

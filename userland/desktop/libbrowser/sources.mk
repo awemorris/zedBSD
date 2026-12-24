@@ -75,6 +75,10 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/jit/ir-verify.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir-walk.c \
 	$(LIBBROWSER_DIR)/vm/jit/ir-mode.c \
+	$(LIBBROWSER_DIR)/vm/jit/ir-type.c \
+	$(LIBBROWSER_DIR)/vm/jit/typed.c \
+	$(LIBBROWSER_DIR)/vm/jit/opt-slots.c \
+	$(LIBBROWSER_DIR)/vm/jit/opt-leave.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-number.c \
 	$(LIBBROWSER_DIR)/js/lexer.c \
 	$(LIBBROWSER_DIR)/js/parser.c \
@@ -124,6 +128,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/base/ranges.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-client.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-pages.c \
+	$(LIBBROWSER_DIR)/pdf/pdf-tiles.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-view.c \
 	userland/desktop/pdfhelper/protocol.c \
 	$(LIBBROWSER_DIR)/html/encoding.c \

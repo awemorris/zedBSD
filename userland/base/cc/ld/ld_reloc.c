@@ -385,12 +385,11 @@ lk_got_slot_address(
 	const struct lk_ctx *ctx,
 	uint32_t index)
 {
-	/* The slots live in .got; asking before it exists is a bug of the caller. */
-	if (ctx->s_got == NULL)
-		zc_internal_error(__FILE__, __LINE__, "a GOT slot address was asked for without a .got");
+	uint64_t start;
 
-	/* The table's start plus the slot's offset in it. */
-	return ctx->s_got->address + (uint64_t)index * lk_got_slot_size(ctx);
+	/* The table's start plus the slot's offset in it; asking before the table exists is a bug of the caller. */
+	start = lk_got_address(ctx);
+	return start + (uint64_t)index * lk_got_slot_size(ctx);
 }
 
 /*
@@ -505,6 +504,13 @@ uint64_t
 lk_got_address(
 	const struct lk_ctx *ctx)
 {
+	/* With a linker script the table is an input section of the linker's own, wherever the script puts it. */
+	if (ctx->script_got != NULL) {
+		if (ctx->script_got->output == NULL)
+			zc_internal_error(__FILE__, __LINE__, "the GOT address was asked for without a .got");
+		return ctx->script_got->output->address + ctx->script_got->offset;
+	}
+
 	/* The table's start is where .got was placed; asking before it exists is a bug of the caller. */
 	if (ctx->s_got == NULL)
 		zc_internal_error(__FILE__, __LINE__, "the GOT address was asked for without a .got");

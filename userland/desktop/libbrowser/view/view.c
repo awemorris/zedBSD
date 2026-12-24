@@ -47,6 +47,7 @@
 #include "canvas/canvas-log.h"
 #include "net/net.h"
 #include "page/page.h"
+#include "paint/canvas-gpu.h"
 #include "paint/gpu.h"
 #include "storage/instance.h"
 #include "storage/queue.h"
@@ -570,6 +571,11 @@ struct browser_view {
 	struct wb_mutex stats_lock;
 	/* The board of the video layers (NULL for a view of the caller's thread), made with the front and ended with the view. */
 	struct view_video *video;
+	/*
+	 * The longest side at which the canvases of the view's pages record their drawing for the GPU to draw
+	 * (paint_gpu_canvas_edge; 0 without a GPU that draws them), changed atomically: the pages' threads read it.
+	 */
+	unsigned canvas_edge;
 };
 
 /*
@@ -692,6 +698,7 @@ static int view_shown_timeout(const struct browser_view *view);
 static void view_commit_document(struct browser_view *view, const unsigned char *bytes, size_t length, const char *url, const char *mime, size_t mime_length);
 static int view_update(struct browser_view *view);
 static int view_update_page(struct browser_view *view);
+static int view_update_content(struct browser_view *view);
 static int view_renew_scene(struct browser_view *view);
 static int view_settle_network(struct browser_view *view, uint64_t deadline);
 static void view_take_scroll(struct browser_view *view);
@@ -4590,6 +4597,10 @@ browser_view_set_gpu(
 	struct browser_view *view,
 	const struct browser_gpu *gpu)
 {
+	enum page_canvas_mode mode;
+	unsigned edge;
+	int forced;
+
 	/* The drawing's calls take turns (in a view of its own threads, the drawing thread's). */
 	wb_mutex_lock(&view->render_lock);
 
@@ -4602,6 +4613,15 @@ browser_view_set_gpu(
 		view->device = *gpu;
 		view->has_device = 1;
 	}
+
+	/* The canvases of the pages record while the device draws them; without one they draw into pixels again. */
+	edge = 0U;
+	if (gpu != NULL) {
+		mode = page_canvas_mode();
+		forced = mode == PAGE_CANVAS_RECORD;
+		edge = paint_gpu_canvas_edge(gpu->physical, forced);
+	}
+	portable_atomic_store(&view->canvas_edge, edge, PORTABLE_RELAXED);
 
 	wb_mutex_unlock(&view->render_lock);
 }
@@ -6974,6 +6994,9 @@ view_make_page(
 	/* Its videos may be shown in the layers of the view's board. */
 	page_set_video(made, view->video, 1);
 
+	/* Its canvases record their drawing while the view's GPU draws them. */
+	page_set_canvas_record(made, &view->canvas_edge);
+
 	/* Succeeded: the page is empty. */
 	*page = made;
 	return 0;
@@ -7029,6 +7052,9 @@ view_make_remote_page(
 
 	/* Its videos' pictures are taken by the view's presenter and drawn by the view's drawing, not by its thread; no layer shows them. */
 	page_set_video(made, view->video, 0);
+
+	/* Its canvases record their drawing while the view's GPU draws them. */
+	page_set_canvas_record(made, &view->canvas_edge);
 
 	/* Succeeded: the page is empty. */
 	*page = made;
@@ -9461,9 +9487,36 @@ view_reframe_scene(
 	return 1;
 }
 
-/* Lays the page out at the view's size and paints it when it changed (view_update). */
+/*
+ * Lays the page out and paints it (view_update_content), with the page's PDF viewers brought up to the screen before
+ * (a list they need painted again is) and after (the tiles of a new list are asked).
+ */
 static int
 view_update_page(
+	struct browser_view *view)
+{
+	int error;
+
+	/* The viewers first, the page as it was. */
+	if (view->page != NULL)
+		page_pdf_frame(view->page);
+
+	/* The page laid out and painted. */
+	error = view_update_content(view);
+	if (error != 0)
+		return error;
+
+	/* Then the viewers again, over what was painted. */
+	if (view->page != NULL)
+		page_pdf_frame(view->page);
+
+	/* Succeeded: the page is ready to draw. */
+	return 0;
+}
+
+/* Lays the page out at the view's size and paints it when it changed (view_update). */
+static int
+view_update_content(
 	struct browser_view *view)
 {
 	int changed;

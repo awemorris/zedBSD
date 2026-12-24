@@ -25,6 +25,7 @@
 
 struct bind_window;
 struct dom_document;
+struct dom_element;
 
 /* The viewer of one document; a page keeps those of its documents in a list. */
 struct page_pdf;
@@ -48,6 +49,22 @@ int pdf_view_attach(struct bind_window *window, struct dom_document *document, s
 
 /* Takes what the readers answered and what the windows' sizes became, and writes them into the viewers. */
 void pdf_view_process(struct page_pdf *first);
+
+/*
+ * Puts at most one tile that came into its record, for one frame; returns 1
+ * when one did (the pictures of the list moved on).
+ */
+int pdf_view_apply(struct page_pdf *first);
+
+/*
+ * Brings the viewers up to where their screens are: whether each shows (for a
+ * frame's, seen(context, frame) says so), and the tiles it asks.  Returns 1
+ * when a list is to be painted again.
+ */
+int pdf_view_step(struct page_pdf *first, int (*seen)(void *context, const struct dom_element *frame), void *context);
+
+/* Whether a tile that came waits to be put into its record. */
+int pdf_view_waiting(const struct page_pdf *first);
 
 /* Ends the helpers of a page put away, keeping the bytes and the places. */
 void pdf_view_suspend(struct page_pdf *first);

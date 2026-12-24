@@ -27,8 +27,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int find_table(struct truetype_face *face, uint32_t tag,
-		      const uint8_t **table, uint32_t *size);
 static int read_head(struct truetype_face *face);
 static int read_maxp(struct truetype_face *face);
 static int read_hhea(struct truetype_face *face);
@@ -66,9 +64,9 @@ truetype_u32(
 /*
  * Finds one table in the directory and checks that it lies inside the file.
  */
-static int
-find_table(
-	struct truetype_face *face,
+int
+truetype_find_table(
+	const struct truetype_face *face,
 	uint32_t tag,
 	const uint8_t **table,
 	uint32_t *size)
@@ -110,7 +108,7 @@ read_head(
 	uint32_t size;
 	int error;
 
-	error = find_table(face, TRUETYPE_TAG('h', 'e', 'a', 'd'), &head, &size);
+	error = truetype_find_table(face, TRUETYPE_TAG('h', 'e', 'a', 'd'), &head, &size);
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -139,7 +137,7 @@ read_maxp(
 	uint32_t size;
 	int error;
 
-	error = find_table(face, TRUETYPE_TAG('m', 'a', 'x', 'p'), &maxp, &size);
+	error = truetype_find_table(face, TRUETYPE_TAG('m', 'a', 'x', 'p'), &maxp, &size);
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -163,7 +161,7 @@ read_hhea(
 	uint32_t size;
 	int error;
 
-	error = find_table(face, TRUETYPE_TAG('h', 'h', 'e', 'a'), &hhea, &size);
+	error = truetype_find_table(face, TRUETYPE_TAG('h', 'h', 'e', 'a'), &hhea, &size);
 
 	/* Reports the failure. */
 	if (error != 0)
@@ -314,8 +312,8 @@ open_face(
 
 	/* Handles the hhea table failure. */
 	if (error == 0)
-		error = find_table(face, TRUETYPE_TAG('h', 'm', 't', 'x'),
-				   &face->hmtx, &face->hmtx_size);
+		error = truetype_find_table(face, TRUETYPE_TAG('h', 'm', 't', 'x'),
+					    &face->hmtx, &face->hmtx_size);
 
 	/* The colour bitmaps, when the face has both of their tables. */
 	if (error == 0)
@@ -363,8 +361,8 @@ read_map(
 	int error;
 
 	/* Finds the cmap table. */
-	error = find_table(face, TRUETYPE_TAG('c', 'm', 'a', 'p'),
-			   &face->cmap, &face->cmap_size);
+	error = truetype_find_table(face, TRUETYPE_TAG('c', 'm', 'a', 'p'),
+				    &face->cmap, &face->cmap_size);
 	if (error == ENOENT && !map_required) {
 		/* An embedded face without a map is addressed by glyph number. */
 		face->cmap = NULL;
@@ -403,10 +401,11 @@ truetype_close(
 	if (face == NULL)
 		return;
 
-	/* The companions first (companion.c), then the CFF reader, the bytes the face read itself, then the face. */
+	/* The companions first (companion.c), then the CFF reader, the variation, the bytes the face read itself, then the face. */
 	truetype_close(face->bold_face);
 	truetype_close(face->next);
 	truetype_cff_close(face->cff);
+	free(face->variation);
 	free(face->owned);
 	free(face);
 }
@@ -505,7 +504,7 @@ read_color(
 	int error;
 
 	/* The index. */
-	error = find_table(face, TRUETYPE_TAG('C', 'B', 'L', 'C'), &face->cblc, &face->cblc_size);
+	error = truetype_find_table(face, TRUETYPE_TAG('C', 'B', 'L', 'C'), &face->cblc, &face->cblc_size);
 	if (error != 0) {
 		face->cblc = NULL;
 		face->cblc_size = 0;
@@ -513,7 +512,7 @@ read_color(
 	}
 
 	/* The images, without which the index is of no use. */
-	error = find_table(face, TRUETYPE_TAG('C', 'B', 'D', 'T'), &face->cbdt, &face->cbdt_size);
+	error = truetype_find_table(face, TRUETYPE_TAG('C', 'B', 'D', 'T'), &face->cbdt, &face->cbdt_size);
 	if (error != 0) {
 		face->cblc = NULL;
 		face->cblc_size = 0;
@@ -533,11 +532,11 @@ read_outlines(
 	int error;
 
 	/* The index to the glyphs. */
-	error = find_table(face, TRUETYPE_TAG('l', 'o', 'c', 'a'), &face->loca, &face->loca_size);
+	error = truetype_find_table(face, TRUETYPE_TAG('l', 'o', 'c', 'a'), &face->loca, &face->loca_size);
 
 	/* The glyphs themselves. */
 	if (error == 0)
-		error = find_table(face, TRUETYPE_TAG('g', 'l', 'y', 'f'), &face->glyf, &face->glyf_size);
+		error = truetype_find_table(face, TRUETYPE_TAG('g', 'l', 'y', 'f'), &face->glyf, &face->glyf_size);
 
 	/* A face of colour bitmaps alone has no outlines. */
 	if (error != 0 && face->cblc != NULL) {
@@ -566,7 +565,7 @@ read_cff(
 	int error;
 
 	/* The table. */
-	error = find_table(face, TRUETYPE_TAG('C', 'F', 'F', ' '), &table, &size);
+	error = truetype_find_table(face, TRUETYPE_TAG('C', 'F', 'F', ' '), &table, &size);
 	if (error == ENOENT)
 		return ENOTSUP;
 	if (error != 0)

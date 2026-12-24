@@ -185,6 +185,9 @@ static unsigned page_list_writes;
 static uint64_t claimed_block = UINT64_MAX;
 static int claimed_written;
 
+/* How many more questions find that claim before it goes (0: it stays). */
+static unsigned claim_answers;
+
 /*
  * Where volume_disk begins on the disk "sda", when it is a partition
  * "sda1" (0: volume_disk is "sda" itself); set before setup().
@@ -736,7 +739,7 @@ clock_realtime(
 /* The small services of the kernel, which do nothing here. */
 const struct file_ops fifo_file_ops;
 int backing_claim_check_mount(struct disk *disk, unsigned flags) { (void)disk; (void)flags; return 0; }
-int backing_claim_find_extent_owner(struct disk *disk, uint64_t block, uint64_t count, const struct backing_claim *self, const struct backing_claim **owner) { (void)disk; (void)self; *owner = claimed_block >= block && claimed_block - block < count ? (const struct backing_claim *)&claimed_block : NULL; return 0; }
+int backing_claim_find_extent_owner(struct disk *disk, uint64_t block, uint64_t count, const struct backing_claim *self, const struct backing_claim **owner) { (void)disk; (void)self; *owner = claimed_block >= block && claimed_block - block < count ? (const struct backing_claim *)&claimed_block : NULL; if (*owner != NULL && claim_answers != 0 && --claim_answers == 0) claimed_block = UINT64_MAX; return 0; }
 int backing_mutation_begin_disk(struct disk *disk, uint64_t block, uint64_t count, const struct backing_claim *claim, struct backing_mutation_guard *guard) { (void)disk; (void)block; (void)count; (void)claim; (void)guard; return 0; }
 int backing_mutation_begin_disk_filesystem(struct disk *disk, uint64_t block, uint64_t count, struct backing_mutation_guard *guard) { (void)disk; (void)guard; return claimed_block >= block && claimed_block - block < count ? EBUSY : 0; }
 void backing_mutation_end(struct backing_mutation_guard *guard) { (void)guard; }

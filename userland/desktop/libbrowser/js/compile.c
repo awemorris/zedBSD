@@ -178,7 +178,7 @@ static int module_namespace_prevent_extensions(struct vm_object *object, int *al
 static const struct module_namespace_entry *module_namespace_find(struct vm_object *object, vm_value key);
 
 /* A namespace object's table is a cell the object's internal value holds. */
-static const struct vm_cell_type module_namespace_type = { "module-namespace", module_namespace_trace, NULL, VM_CELL_SIZED };
+static const struct vm_cell_type module_namespace_type = { "module-namespace", module_namespace_trace, NULL, VM_CELL_SIZED | VM_CELL_FIXED };
 
 /* A namespace object shows its exports as writable, enumerable, unconfigurable data and refuses every change. */
 static const struct vm_native_operations module_namespace_native = {
@@ -1760,7 +1760,7 @@ module_namespace_trace(
 	table = (struct module_namespace_table *)cell;
 	for (index = 0; index < table->count; index++) {
 		vm_heap_mark_value(heap, table->entries[index].key);
-		vm_heap_mark(heap, &table->entries[index].env->cell);
+		VM_HEAP_TRACE_FIELD(heap, table->entries[index].env);
 	}
 }
 

@@ -74,8 +74,9 @@ struct range_extract_frame {
 };
 
 static int range_surround(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
-static int range_surround_native(struct vm_realm *realm, vm_value receiver, struct range_state *state, struct dom_node *parent, struct vm_cell **roots);
+static int range_surround_native(struct vm_realm *realm, struct range_state *state, struct dom_node *parent, struct vm_cell **roots);
 static int range_surround_partial(struct vm_realm *realm, struct range_state *state);
+static int range_extract(struct vm_realm *realm, struct range_state *state, vm_value *fragment);
 static int range_extract_contents(struct vm_realm *realm, vm_value receiver, const vm_value *args, unsigned count, vm_value *result);
 static int range_extract_interval(struct vm_realm *realm, struct range_state *state, struct range_point start, struct range_point end, struct dom_node *output, struct vm_cell **roots);
 static int range_extract_prepare(struct vm_realm *realm, struct range_point start, struct range_point end, struct dom_node *output, struct range_extract_frame *frame);
@@ -347,7 +348,7 @@ range_surround(
 	}
 
 	/* Output ownership stays separate from insertion scratch and current removed-child slots. */
-	status = range_surround_native(realm, receiver, state, parent, roots);
+	status = range_surround_native(realm, state, parent, roots);
 	range_unroot(realm->heap, roots, 8);
 	if (status != 0)
 		return status;
@@ -360,7 +361,6 @@ range_surround(
 static int
 range_surround_native(
 	struct vm_realm *realm,
-	vm_value receiver,
 	struct range_state *state,
 	struct dom_node *parent,
 	struct vm_cell **roots)
@@ -383,7 +383,7 @@ range_surround_native(
 	}
 
 	/* Extraction supplies actual moved identities and native live boundary repair. */
-	status = range_extract_contents(realm, receiver, NULL, 0, &extracted);
+	status = range_extract(realm, state, &extracted);
 	if (status != 0)
 		return status;
 	fragment = bind_node_of(extracted);
@@ -463,10 +463,6 @@ range_extract_contents(
 	vm_value *result)
 {
 	struct range_state *state;
-	struct dom_node *fragment;
-	struct vm_cell *roots[6];
-	struct bind_window *window;
-	unsigned index;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -476,6 +472,23 @@ range_extract_contents(
 	status = range_this(realm, receiver, &state);
 	if (status != 0)
 		return status;
+
+	/* Succeeded: the Fragment of the interval, or the failure to extract it. */
+	return range_extract(realm, state, result);
+}
+
+/* Moves what a Range selects into a new Fragment, and gives the Fragment's wrapper. */
+static int
+range_extract(
+	struct vm_realm *realm,
+	struct range_state *state,
+	vm_value *result)
+{
+	struct dom_node *fragment;
+	struct vm_cell *roots[6];
+	struct bind_window *window;
+	unsigned index;
+	int status;
 
 	/* Original endpoints survive collapse, and the complete source root owns unvisited nodes. */
 	roots[0] = &state->cell;

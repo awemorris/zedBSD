@@ -653,22 +653,40 @@ fonts_open_arrived(
 	return 0;
 }
 
-/* How far a face's weights are from a weight, as the text system's font matching measures it. */
-static int
-fonts_weight_distance(
-	const struct page_font *font,
-	int weight)
+/*
+ * Gives the fonts a canvas measures and draws its text with
+ * (bind_host.text_system; its context is the page), or NULL when the page has
+ * none.  A script may ask before the first layout, which would open them: they
+ * are opened here then, with the web fonts the document's sheets declare so
+ * far, so that the text asks for its web font and is measured with the
+ * fallback meanwhile.
+ */
+struct text_system *
+page_text_system(
+	void *context)
 {
-	if (weight >= font->weight_min && weight <= font->weight_max)
-		return 0;
-	if (weight >= 600) {
-		if (font->weight_min > weight)
-			return font->weight_min - weight;
-		return 1000 + weight - font->weight_max;
-	}
-	if (font->weight_max < weight)
-		return weight - font->weight_max;
-	return 1000 + font->weight_min - weight;
+	struct page *page;
+	int error;
+
+	/* The fonts a layout or an earlier text opened. */
+	page = context;
+	if (page->text_open)
+		return &page->text;
+
+	/* Opens them; a page whose view has given it no fonts yet has none. */
+	if (page->font_paths == NULL)
+		return NULL;
+	error = page_open_fonts(page, page->font_paths);
+	if (error != 0)
+		return NULL;
+
+	/* The web fonts of the sheets as they are now (without them the text takes the fallback, and the next layout declares them). */
+	error = page_update_styles(page);
+	if (error == 0)
+		(void)fonts_open_arrived(page, 1);
+
+	/* Succeeded: the fonts are open. */
+	return &page->text;
 }
 
 /* Tells whether a face's unicode-range covers one of a text's code points (one without ranges covers all). */
@@ -728,7 +746,7 @@ fonts_scan(
 			if (face->dropped || face->scope != document->font_scope || !fonts_family_units(face->family, font->family[index], font->family_length[index]))
 				continue;
 			if (best == NULL || (face->italic == font->italic && best->italic != font->italic) ||
-			    (face->italic == best->italic && fonts_weight_distance(face, font->weight) < fonts_weight_distance(best, font->weight)))
+			    (face->italic == best->italic && text_weight_distance(face->weight_min, face->weight_max, font->weight) < text_weight_distance(best->weight_min, best->weight_max, font->weight)))
 				best = face;
 		}
 		if (best == NULL)

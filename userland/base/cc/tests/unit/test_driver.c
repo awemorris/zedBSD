@@ -1281,7 +1281,7 @@ test_usage_errors(void)
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -mfoo a.c", "unknown option");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mabi=lp64d a.c", "ABI");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mabi=lp64d a.c", "ABI");
-	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mabi=lp64 a.c", "ABI");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mabi=lp64f a.c", "ABI");
 
 	/* A dynamic program is always position independent; -no-pie is allowed with -static in either order. */
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -no-pie a.c", "-no-pie");
@@ -2741,10 +2741,23 @@ test_machine_i386(void)
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mcmodel=medlow a.c", "-mcmodel=medany");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mcmodel=kernel a.c", "not supported");
 
-	/* -mgeneral-regs-only: x86_64 and arm64 take it; riscv64 has no such option. */
+	/* -mgeneral-regs-only: x86_64, arm64 and riscv64 take it. */
 	expect_features("--sysroot=/s --target x86_64 -mgeneral-regs-only a.c", &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY);
 	expect_features("--sysroot=/s --target arm64 -mgeneral-regs-only a.c", &zc_target_arm64, ZC_FEAT_GENERAL_REGS_ONLY);
-	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mgeneral-regs-only a.c", "not supported");
+	expect_features("--sysroot=/s --target riscv64 -mgeneral-regs-only a.c", &zc_target_riscv64, ZC_FEAT_GENERAL_REGS_ONLY);
+
+	/* riscv64 -mabi=lp64 is the soft-float ABI: no floating-point register, and no F or D is needed; the last -mabi= wins. */
+	expect_features("--sysroot=/s --target riscv64 -mabi=lp64 a.c", &zc_target_riscv64, ZC_FEAT_SOFT_FLOAT | ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_features("--sysroot=/s --target riscv64 -march=rv64imac_zicsr_zifencei -mabi=lp64 a.c", &zc_target_riscv64, ZC_FEAT_SOFT_FLOAT | ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_features("--sysroot=/s -mabi=lp64 -march=rv64imac --target riscv64 a.c", &zc_target_riscv64, ZC_FEAT_SOFT_FLOAT | ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_features("--sysroot=/s --target riscv64 -march=rv64gc -mabi=lp64 a.c", &zc_target_riscv64, ZC_FEAT_SOFT_FLOAT | ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_features("--sysroot=/s --target riscv64 -mabi=lp64d -mabi=lp64 a.c", &zc_target_riscv64, ZC_FEAT_SOFT_FLOAT | ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_features("--sysroot=/s --target riscv64 -mabi=lp64 -mabi=lp64d a.c", &zc_target_riscv64, 0);
+	expect_features("--sysroot=/s --target arm64 -mabi=lp64 a.c", &zc_target_arm64, 0);
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mabi=lp64 -march=rv64imc a.c", "extensions");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mabi=lp64 -march=rv64iac a.c", "extensions");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mabi=lp64d -march=rv64imac a.c", "extensions");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mabi=lp64 -mabi=lp64d -march=rv64imac a.c", "extensions");
 
 	/* x86_64: -mno-sse and -mno-sse2 keep out of the vector registers; the other units that are turned off change nothing. */
 	expect_features("--sysroot=/s --target x86_64 -mno-sse a.c", &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY);
@@ -3138,6 +3151,31 @@ test_machine_features(void)
 	CHECK_I64(define->undefine, 1);
 	different = strcmp(define->text, "__ARM_FP");
 	CHECK_I64(different, 0);
+	pp_options_free(&pp_options);
+
+	/* riscv64 soft float: the soft-float macro is defined and the two of the floating-point registers are removed. */
+	pp_options_init(&pp_options, &zc_target_riscv64);
+	base = pp_options.predefines.count;
+	ccd_add_feature_macros(&pp_options, &zc_target_riscv64, 0);
+	CHECK_U64(pp_options.predefines.count, base);
+	ccd_add_feature_macros(&pp_options, &zc_target_riscv64, ZC_FEAT_GENERAL_REGS_ONLY);
+	CHECK_U64(pp_options.predefines.count, base);
+	ccd_add_feature_macros(&pp_options, &zc_target_riscv64, ZC_FEAT_SOFT_FLOAT | ZC_FEAT_GENERAL_REGS_ONLY);
+	CHECK_U64(pp_options.predefines.count, base + 3);
+	found = 0;
+	for (index = base; index < pp_options.predefines.count; index++) {
+		define = zc_vec_at(&pp_options.predefines, index);
+		different = strcmp(define->text, "__riscv_float_abi_soft=1");
+		if (different == 0 && define->undefine == 0)
+			found++;
+		different = strcmp(define->text, "__riscv_flen");
+		if (different == 0 && define->undefine != 0)
+			found += 10;
+		different = strcmp(define->text, "__riscv_float_abi_double");
+		if (different == 0 && define->undefine != 0)
+			found += 100;
+	}
+	CHECK_U64(found, 111);
 	pp_options_free(&pp_options);
 
 	/* m68k: the default is the 68030 with the 68881; a 68040 has the 68040's only; soft float drops the 68881. */

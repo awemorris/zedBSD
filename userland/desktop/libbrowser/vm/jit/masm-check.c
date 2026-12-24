@@ -35,6 +35,12 @@
  * keeps, and the bits of its modes (check_lost).  Whether RET is another
  * name of a temporary is found by running a function first.
  *
+ * The locals of the native frame are tested with the scratch slots: a take, a
+ * C function given their addresses, one given a local's address beside
+ * registers' values, the loads and the drop, at counts and slots around the
+ * edges of the encodings.  Another unit's code is also gone
+ * on in after a take, a drop and a call that fills the scratch slots.
+ *
  * The groups, by the number vm_masm_check gives when one fails, are the
  * CHECK_GROUP_ constants.  Its detail is then, in decimal digits from the
  * right: 5 of the case's number in its group's list (the constant, the
@@ -111,7 +117,13 @@
 #define CHECK_CALLEE		1U
 #define CHECK_NEGATIVE_CALLEE	2U
 #define CHECK_INNER		3U
-#define CHECK_CALLEES		4U
+#define CHECK_AFTER_CALLEE	4U
+#define CHECK_ENTER_CALLEE	5U
+#define CHECK_MIXED_CALLEE	6U
+#define CHECK_CALLEES		7U
+
+/* The last slot's place in the list of a locals' case. */
+#define CHECK_FRAME_LAST	UINT32_MAX
 
 /* The constant table's entries that are doubles: a near one and one past a small displacement. */
 #define CHECK_CONST_DOUBLE	4U
@@ -274,6 +286,7 @@ enum masm_check_op {
 	CHECK_FIND_RESULT,	/* a constant to RET, to see which temporary it is */
 	CHECK_PLACES,		/* a function of two places the entry may go to */
 	CHECK_ENTER_UNIT,	/* machine code that goes on in other machine code (vm_masm_enter_unit) */
+	CHECK_FRAME,		/* the locals of the native frame, with the scratch slots */
 
 	/* The doubles. */
 	CHECK_FMOV_FROM,
@@ -340,6 +353,11 @@ struct masm_check_seen {
 	unsigned slots;				/* bit i: argument i is a scratch slot's address (set before the call) */
 	uint64_t arguments[VM_MASM_ARGS_MAX];
 	uint64_t contents[VM_MASM_ARGS_MAX];	/* the word at a slot's address, before the function writes there */
+	uint64_t mixed[VM_MASM_ARGS_MAX];	/* what a call of a local's address beside registers' values was given */
+	uint64_t after;				/* a scratch slot's address once the locals are given back */
+	uint64_t enter_registers;		/* what a unit's code is to be given before it goes on: */
+	uint64_t enter_consts;			/* REGS, CONSTS */
+	uint64_t enter_target;			/* and the code */
 };
 
 /* The guard: a unit's four arguments and its code.  The macro assembler's operations by their operands. */
@@ -581,6 +599,21 @@ static const int32_t check_statuses[] = { 0, 1, -1, INT32_MAX, INT32_MIN };
 /* The constants a call's argument may be: a C integer of 32 bits below 0, a small one, and one of 64 bits. */
 static const int64_t check_arguments[] = { -5, 7, INT64_C(0x123456789abcdef0) };
 
+/*
+ * The counts of slots a case takes (odd ones too, whose bytes are rounded up
+ * to 16), at the edges of the offsets' encodings and at the most; and the
+ * slots it puts its value in, where the count holds them.
+ */
+static const uint32_t check_frame_counts[] = {
+	0U, 1U, 2U, 3U, 13U, 14U, 15U, 16U, 17U, 31U, 33U, VM_MASM_LOCALS_MAX - 1U, VM_MASM_LOCALS_MAX
+};
+static const uint32_t check_frame_places[] = { 0U, 13U, 14U, CHECK_FRAME_LAST };
+
+/* The registers' values a call takes beside a local's address. */
+static const uint64_t check_mixed_words[VM_MASM_ARGS_MAX - 1U] = {
+	UINT64_C(0x1111222233334444), UINT64_C(0x5555666677778888), UINT64_C(0x9999aaaabbbbcccc)
+};
+
 /* The doubles at the edges, as their bits. */
 static const uint64_t check_double_edges[] = {
 	UINT64_C(0x0000000000000000),	/* 0 */
@@ -638,6 +671,7 @@ static int check_memory_indexed_far(struct masm_check *check);
 static int check_store_constants(struct masm_check *check);
 static int check_calls(struct masm_check *check);
 static int check_nested(struct masm_check *check);
+static int check_frames(struct masm_check *check);
 static int check_doubles(struct masm_check *check);
 static int check_double_moves(struct masm_check *check);
 static int check_far_doubles(struct masm_check *check);
@@ -660,6 +694,9 @@ static void check_write_control(struct vm_masm *m, const struct masm_check_case 
 static void check_write_far(struct vm_masm *m, const struct masm_check_case *c);
 static void check_write_memory(struct vm_masm *m, const struct masm_check_case *c);
 static void check_write_call(struct vm_masm *m, const struct masm_check_case *c);
+static void check_write_frame(struct vm_masm *m, const struct masm_check_case *c);
+static void check_write_spare(struct vm_masm *m, enum vm_masm_reg reg, unsigned word);
+static uint32_t check_frame_other(const struct masm_check_case *c);
 static void check_write_nested(struct masm_check *check, struct vm_masm *m);
 static void check_write_double(struct vm_masm *m, const struct masm_check_case *c);
 static void check_write_comparison(struct vm_masm *m, const struct masm_check_case *c);
@@ -676,6 +713,8 @@ static uint32_t check_model_branching(struct masm_check *check, const struct mas
 static uint32_t check_model_far(struct masm_check *check, const struct masm_check_case *c);
 static void check_model_memory(struct masm_check *check, const struct masm_check_case *c);
 static uint32_t check_model_call(struct masm_check *check, const struct masm_check_case *c);
+static uint32_t check_model_frame(struct masm_check *check, const struct masm_check_case *c);
+static int check_seen_frame(struct masm_check *check, const struct masm_check_case *c);
 static void check_model_double(struct masm_check *check, const struct masm_check_case *c);
 static double check_arithmetic(enum masm_check_op op, double a, double b);
 static int check_seen_arguments(struct masm_check *check, const struct masm_check_case *c);
@@ -699,6 +738,9 @@ static int check_fail_case(struct masm_check *check, const struct masm_check_cas
 static int check_fail_lost(struct masm_check *check, const struct masm_check_case *c, uint32_t input, unsigned lost);
 static uint64_t check_callee(uint64_t first, uint64_t second, uint64_t third, uint64_t fourth);
 static int check_callee_negative(void);
+static void check_frame_after(uint64_t address);
+static uint64_t check_enter_target(uint64_t *slots);
+static void check_mixed_callee(uint64_t *local, uint64_t first, uint64_t second, uint64_t third);
 
 #endif
 
@@ -793,6 +835,8 @@ vm_masm_check(
 		group = CHECK_GROUP_CALLS;
 		failed = check_calls(check);
 	}
+	if (failed == 0)
+		failed = check_frames(check);
 	if (failed == 0) {
 		group = CHECK_GROUP_NESTED;
 		failed = check_nested(check);
@@ -1355,7 +1399,10 @@ check_find_result(
 /*
  * Tests vm_masm_enter_unit: the code of one unit goes on in another's, which
  * finds the REGS and CONSTS put in the scratch slots and leaves through its
- * own exit to the caller of the first: 0, or 1 with the detail set.
+ * own exit to the caller of the first: 0, or 1 with the detail set.  Once the
+ * first puts them there itself; once, as a unit with locals does, it takes
+ * them, drops them, and calls a C function that fills the slots and gives the
+ * code to go on in.
  */
 static int
 check_enter_unit(
@@ -1363,7 +1410,10 @@ check_enter_unit(
 {
 	struct masm_check_case c;
 	struct vm_masm m;
+	struct vm_masm_arg args[1];
 	vm_masm_label exit;
+	uint32_t slot;
+	int variant;
 	void *unit;
 	size_t unit_body;
 	uint64_t consts;
@@ -1372,65 +1422,83 @@ check_enter_unit(
 	int different;
 	int error;
 
-	/* The unit gone on in: a mark at its REGS, its CONSTS after it, and the status. */
-	error = vm_jit_region_reserve(&check->region, CHECK_NOW);
-	if (error != 0)
-		return check_fail_error(check, error);
-	vm_masm_init(&m, CHECK_UNIT_MAX);
-	exit = vm_masm_label_new(&m);
-	vm_masm_prologue(&m);
-	unit_body = vm_masm_offset(&m);
-	vm_masm_mov_imm32(&m, VM_MASM_T0, CHECK_MARK);
-	vm_masm_store64(&m, VM_MASM_T0, VM_MASM_REGS, 0);
-	vm_masm_store64(&m, VM_MASM_CONSTS, VM_MASM_REGS, 8);
-	vm_masm_mov_imm32(&m, VM_MASM_RET, CHECK_STATUS);
-	vm_masm_epilogue(&m, exit);
-	error = check_place(check, &check->region, &m, &unit);
-	if (error != 0)
-		return check_fail_error(check, error);
+	for (variant = 0; variant < 2; variant++) {
+		/* The unit gone on in: a mark at its REGS, its CONSTS after it, and the status. */
+		error = vm_jit_region_reserve(&check->region, CHECK_NOW);
+		if (error != 0)
+			return check_fail_error(check, error);
+		vm_masm_init(&m, CHECK_UNIT_MAX);
+		exit = vm_masm_label_new(&m);
+		vm_masm_prologue(&m);
+		unit_body = vm_masm_offset(&m);
+		vm_masm_mov_imm32(&m, VM_MASM_T0, CHECK_MARK);
+		vm_masm_store64(&m, VM_MASM_T0, VM_MASM_REGS, 0);
+		vm_masm_store64(&m, VM_MASM_CONSTS, VM_MASM_REGS, 8);
+		vm_masm_mov_imm32(&m, VM_MASM_RET, CHECK_STATUS);
+		vm_masm_epilogue(&m, exit);
+		error = check_place(check, &check->region, &m, &unit);
+		if (error != 0)
+			return check_fail_error(check, error);
 
-	/* The unit that goes on in it, with what it sets for it. */
-	check_case_init(&c, CHECK_ENTER_UNIT, 1U);
-	consts = (uint64_t)(uintptr_t)&check->words[CHECK_CONSTS];
-	vm_masm_init(&m, CHECK_UNIT_MAX);
-	exit = vm_masm_label_new(&m);
-	vm_masm_prologue(&m);
-	c.body = vm_masm_offset(&m);
-	vm_masm_mov_imm(&m, VM_MASM_T0, (int64_t)(uintptr_t)&check->words[CHECK_SPARE]);
-	vm_masm_store_scratch(&m, VM_MASM_T0, 0U);
-	vm_masm_mov_imm(&m, VM_MASM_T0, (int64_t)consts);
-	vm_masm_store_scratch(&m, VM_MASM_T0, 1U);
-	vm_masm_mov_imm(&m, VM_MASM_RET, (int64_t)(uintptr_t)((const unsigned char *)unit + unit_body));
-	vm_masm_enter_unit(&m);
-	vm_masm_mov_imm32(&m, VM_MASM_RET, CHECK_STATUS_WRONG);
-	vm_masm_epilogue(&m, exit);
-	error = check_place(check, &check->region, &m, &c.place);
-	if (error == 0)
-		error = vm_jit_region_seal(&check->region, 1, CHECK_NOW);
-	if (error != 0)
-		return check_fail_error(check, error);
+		/* The unit that goes on in it, with what it sets for it. */
+		check_case_init(&c, CHECK_ENTER_UNIT, 1U);
+		consts = (uint64_t)(uintptr_t)&check->words[CHECK_CONSTS];
+		vm_masm_init(&m, CHECK_UNIT_MAX);
+		exit = vm_masm_label_new(&m);
+		vm_masm_prologue(&m);
+		c.body = vm_masm_offset(&m);
+		if (variant == 0) {
+			vm_masm_mov_imm(&m, VM_MASM_T0, (int64_t)(uintptr_t)&check->words[CHECK_SPARE]);
+			vm_masm_store_scratch(&m, VM_MASM_T0, 0U);
+			vm_masm_mov_imm(&m, VM_MASM_T0, (int64_t)consts);
+			vm_masm_store_scratch(&m, VM_MASM_T0, 1U);
+			vm_masm_mov_imm(&m, VM_MASM_RET, (int64_t)(uintptr_t)((const unsigned char *)unit + unit_body));
+		} else {
+			/* Locals written and given back, then the call that fills the slots and gives the code. */
+			vm_masm_frame_take(&m, 3U);
+			for (slot = 0; slot < 3U; slot++)
+				vm_masm_store_local(&m, VM_MASM_TAG, slot);
+			vm_masm_frame_drop(&m, 3U);
+			check_seen.enter_registers = (uint64_t)(uintptr_t)&check->words[CHECK_SPARE];
+			check_seen.enter_consts = consts;
+			check_seen.enter_target = (uint64_t)(uintptr_t)((const unsigned char *)unit + unit_body);
+			memset(args, 0, sizeof(args));
+			args[0].kind = VM_MASM_ARG_SCRATCH;
+			args[0].value = 0;
+			vm_masm_call(&m, CHECK_ENTER_CALLEE, (uint64_t)(uintptr_t)check_enter_target, 1U, args);
+		}
 
-	/* The run, and the memory the second unit's code is to have written. */
-	memcpy(check->expected, check->words, sizeof(check->expected));
-	check->expected[CHECK_SPARE] = CHECK_MARK;
-	check->expected[CHECK_SPARE + 1U] = consts;
-	status = check_enter(check, &c);
-	check->runs++;
+		vm_masm_enter_unit(&m);
+		vm_masm_mov_imm32(&m, VM_MASM_RET, CHECK_STATUS_WRONG);
+		vm_masm_epilogue(&m, exit);
+		error = check_place(check, &check->region, &m, &c.place);
+		if (error == 0)
+			error = vm_jit_region_seal(&check->region, 1, CHECK_NOW);
+		if (error != 0)
+			return check_fail_error(check, error);
 
-	/* The registers of C given back, the status and the memory. */
-	lost = check_lost(check);
-	if (lost != CHECK_LOST_NONE)
-		return check_fail_lost(check, &c, 0U, lost);
-	if (status != CHECK_STATUS)
-		return check_fail_case(check, &c, 0U);
-	different = memcmp(check->words, check->expected, sizeof(check->words));
-	if (different != 0)
-		return check_fail_case(check, &c, 0U);
+		/* The run, and the memory the second unit's code is to have written. */
+		memcpy(check->expected, check->words, sizeof(check->expected));
+		check->expected[CHECK_SPARE] = CHECK_MARK;
+		check->expected[CHECK_SPARE + 1U] = consts;
+		status = check_enter(check, &c);
+		check->runs++;
 
-	/* The region empty again. */
-	error = vm_jit_region_flush(&check->region, 1, CHECK_NOW);
-	if (error != 0)
-		return check_fail_error(check, error);
+		/* The registers of C given back, the status and the memory. */
+		lost = check_lost(check);
+		if (lost != CHECK_LOST_NONE)
+			return check_fail_lost(check, &c, 0U, lost);
+		if (status != CHECK_STATUS)
+			return check_fail_case(check, &c, 0U);
+		different = memcmp(check->words, check->expected, sizeof(check->words));
+		if (different != 0)
+			return check_fail_case(check, &c, 0U);
+
+		/* The region empty again. */
+		error = vm_jit_region_flush(&check->region, 1, CHECK_NOW);
+		if (error != 0)
+			return check_fail_error(check, error);
+	}
 
 	/* Succeeded: the second unit's code ran in the first's frame. */
 	return 0;
@@ -2103,6 +2171,61 @@ check_nested(
 }
 
 /*
+ * Tests the locals of the native frame: each count of slots, with the value in
+ * the first, the last and the slots at the edges of the offsets' encodings
+ * that the count holds, from and into every register in turn, with the calls
+ * reached straight and put in a register in turn.
+ */
+static int
+check_frames(
+	struct masm_check *check)
+{
+	struct masm_check_case c;
+	uint32_t number;
+	uint32_t slots;
+	uint32_t place;
+	unsigned s;
+	unsigned p;
+	int failed;
+
+	number = 0;
+	for (s = 0; s < CHECK_COUNT(check_frame_counts); s++) {
+		slots = check_frame_counts[s];
+		for (p = 0; p < CHECK_COUNT(check_frame_places); p++) {
+			/*
+			 * The place in this count, once each: a slot of the list
+			 * below the last, then the last; no slot gives one case.
+			 */
+			place = check_frame_places[p];
+			if (slots == 0U) {
+				if (p != 0U)
+					continue;
+			} else if (place == CHECK_FRAME_LAST) {
+				place = slots - 1U;
+			} else if (place >= slots - 1U) {
+				continue;
+			}
+
+			check_case_init(&c, CHECK_FRAME, 2U);
+			c.value = (int64_t)slots;
+			c.shift = place;
+			c.a = (enum vm_masm_reg)(number % (uint32_t)VM_MASM_REG_COUNT);
+			c.dst = (enum vm_masm_reg)((unsigned)VM_MASM_T0 + number % ((unsigned)VM_MASM_RET - (unsigned)VM_MASM_T0 + 1U));
+			c.far_call = (int)(number % 2U);
+			c.number = number;
+			number++;
+			failed = check_add(check, &c);
+			if (failed != 0)
+				return failed;
+		}
+	}
+
+	/* The functions that still wait. */
+	failed = check_run_all(check);
+	return failed;
+}
+
+/*
  * Tests the arithmetic of doubles in every overlap of its registers, and the
  * sign: 0, or 1 with the detail set.
  */
@@ -2568,10 +2691,13 @@ check_callees(
 	const struct masm_check *check,
 	uint64_t *addresses)
 {
-	/* None's number, then the two C functions. */
+	/* None's number, then the C functions. */
 	addresses[0] = 0;
 	addresses[CHECK_CALLEE] = (uint64_t)(uintptr_t)check_callee;
 	addresses[CHECK_NEGATIVE_CALLEE] = (uint64_t)(uintptr_t)check_callee_negative;
+	addresses[CHECK_AFTER_CALLEE] = (uint64_t)(uintptr_t)check_frame_after;
+	addresses[CHECK_ENTER_CALLEE] = (uint64_t)(uintptr_t)check_enter_target;
+	addresses[CHECK_MIXED_CALLEE] = (uint64_t)(uintptr_t)check_mixed_callee;
 
 	/* The inner machine code, once it is put. */
 	addresses[CHECK_INNER] = 0;
@@ -2643,6 +2769,8 @@ check_write_operation(
 		vm_masm_load_scratch(m, c->dst, c->shift);
 	} else if (c->op == CHECK_CALL) {
 		check_write_call(m, c);
+	} else if (c->op == CHECK_FRAME) {
+		check_write_frame(m, c);
 	} else if (c->op == CHECK_NESTED) {
 		check_write_nested(check, m);
 	} else if (c->op == CHECK_EXIT) {
@@ -2901,6 +3029,124 @@ check_write_call(
 	vm_masm_call(m, CHECK_CALLEE, (uint64_t)(uintptr_t)check_callee, c->shift, args);
 }
 
+/*
+ * Writes the locals' case: a take of the case's slots, values in the locals and
+ * the scratch slots, a C call given a local's address beside registers'
+ * values, one given their addresses, which reads and writes them, the loads
+ * afterwards, and the drop; then a scratch slot and a call given its address
+ * in the frame as the entry built it again.
+ */
+static void
+check_write_frame(
+	struct vm_masm *m,
+	const struct masm_check_case *c)
+{
+	struct vm_masm_arg args[VM_MASM_ARGS_MAX];
+	uint32_t slots;
+	uint32_t other;
+	uint32_t k;
+
+	/* The case's slots, its second local, and the take. */
+	slots = (uint32_t)c->value;
+	other = check_frame_other(c);
+	vm_masm_frame_take(m, slots);
+
+	/* The first and the last slot, then the other one and the one under test. */
+	if (slots != 0U) {
+		vm_masm_store_local(m, VM_MASM_TAG, 0U);
+		vm_masm_store_local(m, VM_MASM_TAG, slots - 1U);
+		vm_masm_store_local(m, VM_MASM_RUN, other);
+		vm_masm_store_local(m, c->a, c->shift);
+	}
+
+	vm_masm_store_scratch(m, VM_MASM_CONSTS, 0U);
+	vm_masm_store_scratch(m, VM_MASM_REGS, 1U);
+
+	/*
+	 * A local's address beside registers' values, one of which (T4 on
+	 * x86_64, RET on arm64 and riscv64) is in the register that the address
+	 * goes to.
+	 */
+	memset(args, 0, sizeof(args));
+	if (slots != 0U) {
+		vm_masm_mov_imm(m, VM_MASM_T4, (int64_t)check_mixed_words[0]);
+		vm_masm_mov_imm(m, VM_MASM_RET, (int64_t)check_mixed_words[1]);
+		vm_masm_mov_imm(m, VM_MASM_T1, (int64_t)check_mixed_words[2]);
+		args[0].kind = VM_MASM_ARG_LOCAL;
+		args[0].value = (int64_t)c->shift;
+		args[1].kind = VM_MASM_ARG_REG;
+		args[1].reg = VM_MASM_T4;
+		args[2].kind = VM_MASM_ARG_REG;
+		args[2].reg = VM_MASM_RET;
+		args[3].kind = VM_MASM_ARG_REG;
+		args[3].reg = VM_MASM_T1;
+		vm_masm_call(m, CHECK_MIXED_CALLEE, (uint64_t)(uintptr_t)check_mixed_callee, VM_MASM_ARGS_MAX, args);
+	}
+
+	/* The call: the two locals' addresses (the scratch slots' with no local), then the scratch slots'. */
+	memset(args, 0, sizeof(args));
+	for (k = 0; k < VM_MASM_ARGS_MAX; k++) {
+		args[k].kind = VM_MASM_ARG_SCRATCH;
+		args[k].value = (int64_t)(k % VM_MASM_SCRATCH_SLOTS);
+	}
+
+	if (slots != 0U) {
+		args[0].kind = VM_MASM_ARG_LOCAL;
+		args[0].value = (int64_t)c->shift;
+		args[1].kind = VM_MASM_ARG_LOCAL;
+		args[1].value = (int64_t)other;
+	}
+
+	vm_masm_call(m, CHECK_CALLEE, (uint64_t)(uintptr_t)check_callee, VM_MASM_ARGS_MAX, args);
+
+	/* What the locals and the scratch slots hold now, into the spare words. */
+	if (slots != 0U) {
+		vm_masm_load_local(m, c->dst, c->shift);
+		check_write_spare(m, c->dst, 0U);
+		vm_masm_load_local(m, c->dst, other);
+		check_write_spare(m, c->dst, 1U);
+	}
+
+	vm_masm_load_scratch(m, c->dst, 0U);
+	check_write_spare(m, c->dst, 2U);
+	vm_masm_load_scratch(m, c->dst, 1U);
+	check_write_spare(m, c->dst, 3U);
+	vm_masm_frame_drop(m, slots);
+
+	/* The frame of the entry again: a scratch slot, and its address to a C function. */
+	vm_masm_store_scratch(m, VM_MASM_RUN, 0U);
+	vm_masm_load_scratch(m, c->dst, 0U);
+	check_write_spare(m, c->dst, 4U);
+	args[0].kind = VM_MASM_ARG_SCRATCH;
+	args[0].value = 0;
+	vm_masm_call(m, CHECK_AFTER_CALLEE, (uint64_t)(uintptr_t)check_frame_after, 1U, args);
+}
+
+/* Writes a register into the spare word, through REGS. */
+static void
+check_write_spare(
+	struct vm_masm *m,
+	enum vm_masm_reg reg,
+	unsigned word)
+{
+	vm_masm_store64(m, reg, VM_MASM_REGS, CHECK_SPARE_DISP + (int32_t)(8U * word));
+}
+
+/* Gives the second local of a case: the first, or the last where the case's own is the first. */
+static uint32_t
+check_frame_other(
+	const struct masm_check_case *c)
+{
+	/* No local at all. */
+	if (c->value == 0)
+		return 0;
+
+	/* The other end. */
+	if (c->shift == 0U)
+		return (uint32_t)c->value - 1U;
+	return 0;
+}
+
 /* Writes a call of the inner machine code as its entry is called from C. */
 static void
 check_write_nested(
@@ -3103,6 +3349,11 @@ check_run(
 		if (wrong != 0)
 			return check_fail_case(check, c, input);
 	}
+	if (c->op == CHECK_FRAME) {
+		wrong = check_seen_frame(check, c);
+		if (wrong != 0)
+			return check_fail_case(check, c, input);
+	}
 
 	/* Succeeded: the code did what the model did. */
 	return 0;
@@ -3238,7 +3489,7 @@ check_set_inputs(
 			continue;
 
 		/* The value. */
-		if (c->op == CHECK_CALL) {
+		if (c->op == CHECK_CALL || c->op == CHECK_FRAME) {
 			value = check_random(check);
 		} else {
 			value = check_pick(check);
@@ -3482,6 +3733,8 @@ check_model(
 		check_set(check, c->dst, a);
 	} else if (c->op == CHECK_CALL) {
 		undefined = check_model_call(check, c);
+	} else if (c->op == CHECK_FRAME) {
+		undefined = check_model_frame(check, c);
 	} else if (c->op == CHECK_NESTED) {
 		/* The mark in the spare word, the slots as they were, the status in RET, and every temporary lost. */
 		mark = CHECK_MARK;
@@ -3699,6 +3952,114 @@ check_model_call(
 		undefined |= 1U << reg;
 	undefined |= 1U << (unsigned)check->result_home;
 	return undefined;
+}
+
+/*
+ * Does the locals' case in C: the slots' addresses are read by the function it
+ * calls, which writes CHECK_WRITTEN and its argument's number into each, and
+ * the loads afterwards see that.  Gives the registers left undefined.
+ */
+static uint32_t
+check_model_frame(
+	struct masm_check *check,
+	const struct masm_check_case *c)
+{
+	uint64_t *expected;
+	uint32_t undefined;
+	uint32_t other;
+	unsigned reg;
+
+	/* The function writes every slot it is given. */
+	memset(&check_seen, 0, sizeof(check_seen));
+	check_seen.slots = (1U << VM_MASM_ARGS_MAX) - 1U;
+
+	/* The spare words: the two locals, the scratch slots, the slot after the drop. */
+	expected = &check->expected[CHECK_SPARE];
+	if (c->value != 0) {
+		other = check_frame_other(c);
+		expected[0] = CHECK_WRITTEN + (other == c->shift ? 1U : 0U);
+		expected[1] = CHECK_WRITTEN + 1U;
+	}
+
+	expected[2] = CHECK_WRITTEN + 2U;
+	expected[3] = CHECK_WRITTEN + 3U;
+	expected[4] = check_get(check, VM_MASM_RUN);
+
+	/* Every temporary and RET are lost at the calls. */
+	undefined = 0;
+	for (reg = (unsigned)VM_MASM_T0; reg <= (unsigned)VM_MASM_T5; reg++)
+		undefined |= 1U << reg;
+	undefined |= 1U << (unsigned)check->result_home;
+	return undefined;
+}
+
+/*
+ * Tells whether the locals' case's C functions were given addresses and words
+ * as the frame is to have them: 0 when so.  The first scratch slot's address is
+ * aligned as the stack is, to 16 bytes, and local i is at 16 + 8 * i from it.
+ */
+static int
+check_seen_frame(
+	struct masm_check *check,
+	const struct masm_check_case *c)
+{
+	uint64_t scratch;
+	uint64_t want[VM_MASM_ARGS_MAX];
+	uint64_t contents[VM_MASM_ARGS_MAX];
+	uint32_t slots;
+	uint32_t other;
+	uint32_t bytes;
+	unsigned i;
+
+	/* The scratch slots, during the take. */
+	scratch = check_seen.arguments[2];
+	if ((scratch & (CHECK_ALIGN - 1U)) != 0U)
+		return 1;
+	want[2] = scratch;
+	want[3] = scratch + 8U;
+	contents[2] = check_get(check, VM_MASM_CONSTS);
+	contents[3] = check_get(check, VM_MASM_REGS);
+
+	/* The two locals, or with none the scratch slots again. */
+	slots = (uint32_t)c->value;
+	if (slots != 0U) {
+		other = check_frame_other(c);
+		want[0] = scratch + 16U + 8U * (uint64_t)c->shift;
+		want[1] = scratch + 16U + 8U * (uint64_t)other;
+		contents[0] = check_get(check, c->a);
+		contents[1] = check_get(check, VM_MASM_RUN);
+		if (other == c->shift)
+			contents[1] = contents[0];
+	} else {
+		want[0] = want[2];
+		want[1] = want[3];
+		contents[0] = contents[2];
+		contents[1] = contents[3];
+	}
+
+	/* What the function was given and found there. */
+	for (i = 0; i < VM_MASM_ARGS_MAX; i++) {
+		if (check_seen.arguments[i] != want[i] || check_seen.contents[i] != contents[i])
+			return 1;
+	}
+
+	/* The call of a local's address beside registers' values: the one under test, then the words in order. */
+	if (slots != 0U) {
+		if (check_seen.mixed[0] != scratch + 16U + 8U * (uint64_t)c->shift)
+			return 1;
+		for (i = 1; i < VM_MASM_ARGS_MAX; i++) {
+			if (check_seen.mixed[i] != check_mixed_words[i - 1U])
+				return 1;
+		}
+	}
+
+	/* The drop moved the stack pointer back by the take's bytes, a multiple of 16. */
+	bytes = (8U * slots + 15U) / 16U * 16U;
+	if (check_seen.after != scratch + bytes)
+		return 1;
+
+	/* The frame was as the case says. */
+	return 0;
 }
 
 /* Does an operation on doubles in C, on the model's registers and the expected memory. */
@@ -4350,6 +4711,42 @@ static int
 check_callee_negative(void)
 {
 	return CHECK_NEGATIVE;
+}
+
+/* Records a scratch slot's address once the locals are given back. */
+static void
+check_frame_after(
+	uint64_t address)
+{
+	check_seen.after = address;
+}
+
+/*
+ * What a unit's code calls before it goes on in another unit: it writes the
+ * other's registers and constant table into the two slots it is given, and
+ * gives its code.
+ */
+static uint64_t
+check_enter_target(
+	uint64_t *slots)
+{
+	slots[0] = check_seen.enter_registers;
+	slots[1] = check_seen.enter_consts;
+	return check_seen.enter_target;
+}
+
+/* Records what a call of a local's address beside registers' values was given. */
+static void
+check_mixed_callee(
+	uint64_t *local,
+	uint64_t first,
+	uint64_t second,
+	uint64_t third)
+{
+	check_seen.mixed[0] = (uint64_t)(uintptr_t)local;
+	check_seen.mixed[1] = first;
+	check_seen.mixed[2] = second;
+	check_seen.mixed[3] = third;
 }
 
 #endif

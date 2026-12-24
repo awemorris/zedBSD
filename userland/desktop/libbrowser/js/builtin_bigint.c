@@ -20,6 +20,7 @@
 static int bigint_call(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int bigint_as_int_n(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int bigint_as_uint_n(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int bigint_text(struct vm_realm *realm, vm_value value, unsigned radix, vm_value *result);
 static int bigint_to_string(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int bigint_to_locale_string(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int bigint_value_of(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -231,8 +232,6 @@ bigint_to_string(
 	vm_value *result)
 {
 	struct vm_bigint *big;
-	struct vm_string *string;
-	struct wb_buffer text;
 	vm_value radix_value;
 	double radix;
 	int status;
@@ -255,9 +254,25 @@ bigint_to_string(
 		return status;
 	}
 
+	/* Succeeded: the digits, or the failure to make them. */
+	return bigint_text(realm, vm_value_cell(big), (unsigned)radix, result);
+}
+
+/* Makes the string of a BigInt's digits in a radix from 2 to 36.  The value needs no pin: it is not read after the string's allocation. */
+static int
+bigint_text(
+	struct vm_realm *realm,
+	vm_value value,
+	unsigned radix,
+	vm_value *result)
+{
+	struct vm_string *string;
+	struct wb_buffer text;
+	int status;
+
 	/* The digits. */
 	wb_buffer_init(&text);
-	status = vm_bigint_to_text(big, (int)radix, &text);
+	status = vm_bigint_to_text(vm_bigint_of(value), (int)radix, &text);
 	if (status != 0) {
 		wb_buffer_release(&text);
 		return status;
@@ -279,9 +294,17 @@ bigint_to_locale_string(
 	unsigned count,
 	vm_value *result)
 {
+	struct vm_bigint *big;
+	int status;
+
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
-	return bigint_to_string(realm, this_value, NULL, 0, result);
+
+	/* As toString(). */
+	status = bigint_this(realm, this_value, &big);
+	if (status != 0)
+		return status;
+	return bigint_text(realm, vm_value_cell(big), 10U, result);
 }
 
 /* BigInt.prototype.valueOf(). */

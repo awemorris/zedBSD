@@ -477,7 +477,7 @@ put_headers(
 	ehdr.entry = ctx->entry;
 	ehdr.phoff = zc_elf_ehdr_size(&form);
 	ehdr.shoff = shoff;
-	ehdr.flags = ctx->target->elf_flags;
+	ehdr.flags = ctx->elf_flags;
 	ehdr.ehsize = (uint16_t)zc_elf_ehdr_size(&form);
 	ehdr.phentsize = (uint16_t)zc_elf_phdr_size(&form);
 	ehdr.phnum = (uint16_t)ctx->segments.count;
@@ -503,7 +503,7 @@ put_headers(
 		phdr.flags = segment->flags;
 		phdr.offset = segment->offset;
 		phdr.vaddr = segment->vaddr;
-		phdr.paddr = segment->vaddr;
+		phdr.paddr = segment->paddr;
 		phdr.filesz = segment->file_size;
 		phdr.memsz = segment->memory_size;
 		phdr.align = segment->align;

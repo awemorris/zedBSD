@@ -15,8 +15,8 @@
  * so either can go on where the other stopped.  Its compilers take the
  * offsets of the fields from this header, never from numbers of their own.
  *
- * The functions of interpreter.c that machine code calls (vm_jit_helper_* and
- * the instructions' own, vm_jit_op) are declared here too.
+ * The functions of interpreter.c that machine code calls (the instructions'
+ * own, vm_jit_op) are declared here too.
  */
 
 #ifndef KEILAND_BROWSER_VM_INTERPRETER_RUN_H
@@ -63,9 +63,17 @@
 /*
  * What machine code reports when it leaves the instruction at run->pc to
  * interpreter_step: the loop runs it there and goes on as after any step.
- * vm_jit_helper_step reports it too, for an instruction it will not run.
  */
 #define INTERPRETER_STEP	(-5)
+
+/*
+ * What an instruction that moves the frame or the pc itself reports instead
+ * of leaving run->pc to be moved past it.  AGAIN: the run goes on from the
+ * frame as it now is (a frame was pushed or popped, or the loop's head is to
+ * be looked at again).  JUMP: the instruction's jump is taken.
+ */
+#define INTERPRETER_AGAIN	(-6)
+#define INTERPRETER_JUMP	(-7)
 
 /* A status and what a helper gives instead are told apart by their numbers. */
 _Static_assert(INTERPRETER_SLOW != VM_THROWN && INTERPRETER_SLOW != VM_TERMINATED &&
@@ -73,7 +81,13 @@ _Static_assert(INTERPRETER_SLOW != VM_THROWN && INTERPRETER_SLOW != VM_TERMINATE
     INTERPRETER_DONE != VM_THROWN && INTERPRETER_DONE != VM_TERMINATED &&
     INTERPRETER_SLOW != INTERPRETER_STEP && INTERPRETER_SLOW != INTERPRETER_DONE &&
     INTERPRETER_STEP != INTERPRETER_DONE &&
-    INTERPRETER_SLOW < 0 && INTERPRETER_STEP < 0,
+    INTERPRETER_AGAIN != VM_THROWN && INTERPRETER_AGAIN != VM_TERMINATED &&
+    INTERPRETER_JUMP != VM_THROWN && INTERPRETER_JUMP != VM_TERMINATED &&
+    INTERPRETER_AGAIN != INTERPRETER_SLOW && INTERPRETER_AGAIN != INTERPRETER_STEP &&
+    INTERPRETER_AGAIN != INTERPRETER_DONE && INTERPRETER_JUMP != INTERPRETER_SLOW &&
+    INTERPRETER_JUMP != INTERPRETER_STEP && INTERPRETER_JUMP != INTERPRETER_DONE &&
+    INTERPRETER_AGAIN != INTERPRETER_JUMP &&
+    INTERPRETER_SLOW < 0 && INTERPRETER_STEP < 0 && INTERPRETER_AGAIN < 0 && INTERPRETER_JUMP < 0,
     "the interpreter's own values are no statuses and are each their own");
 
 /*
@@ -101,14 +115,6 @@ struct interpreter {
 	struct interpreter *outer;
 	struct interpreter *heap_outer;
 };
-
-/*
- * Whether the machine code leaves an instruction to the loop's step, and the
- * helper that runs for it any other instruction it does not finish itself
- * (interpreter.c).
- */
-int vm_jit_step_leaves(uint32_t opcode);
-int vm_jit_helper_step(struct interpreter *run);
 
 /*
  * The functions that run one instruction each for the machine code: gives the

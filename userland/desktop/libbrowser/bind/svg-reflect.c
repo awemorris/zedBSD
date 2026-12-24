@@ -951,11 +951,11 @@ svg_reflect_trace(
 
 	/* The wrappers made so far (a record is traced while it is being made). */
 	if (state->animated != NULL)
-		vm_heap_mark(heap, &state->animated->cell);
+		VM_HEAP_TRACE_FIELD(heap, state->animated);
 	if (state->base != NULL)
-		vm_heap_mark(heap, &state->base->cell);
+		VM_HEAP_TRACE_FIELD(heap, state->base);
 	if (state->animation != NULL)
-		vm_heap_mark(heap, &state->animation->cell);
+		VM_HEAP_TRACE_FIELD(heap, state->animation);
 }
 
 /* The one type of the records, by whose identity a wrapper's cell is told. */
@@ -964,7 +964,7 @@ svg_reflect_type(
 	void)
 {
 	/* The descriptor lives as long as the program. */
-	static const struct vm_cell_type type = { "svg-reflect", svg_reflect_trace, NULL, 0 };
+	static const struct vm_cell_type type = { "svg-reflect", svg_reflect_trace, NULL, VM_CELL_FIXED };
 
 	/* Succeeded: the descriptor. */
 	return &type;
