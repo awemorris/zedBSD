@@ -42,6 +42,17 @@
  *   line-through      a write through answers for its own blocks
  *   timeout-after     a sector that times out does not starve the lines past it
  *   timeout-suspect   a pass ended by the line tried first goes on where it was
+ *   part-start        a partition that begins in a line judges only its blocks
+ *   part-end          the same for one that ends in a line
+ *   cluster-after-bad one bad line leaves the others written together
+ *   suspect-pinned    the last failed line is remembered while a journal holds it
+ *   null-cut          a plain sync cut short says so
+ *   keep-content      content is kept when nobody can tell its file
+ *   whole-lost        a line given up whole is read from the disk again
+ *   third-owner       a third file in a line is told as nobody in particular
+ *   error-counts      which failures are counted, and a flush that restarts
+ *   line-runs         whole lines written together keep their file's number
+ *   meanwhile         other operations on a line while it is written apart
  *
  * Build and run it with tests/ufs-bad-sector-host-test.sh.  The last line of
  * a scenario that passes is "NAME: PASS".
@@ -75,6 +86,22 @@ static void scenario_one_sync(void);
 static void scenario_line_through(void);
 static void scenario_timeout_after(void);
 static void scenario_timeout_suspect(void);
+static void scenario_part_start(void);
+static void scenario_part_end(void);
+static void scenario_cluster_after_bad(void);
+static void scenario_suspect_pinned(void);
+static void scenario_null_cut(void);
+static void scenario_keep_content(void);
+static void scenario_whole_lost(void);
+static void scenario_third_owner(void);
+static void scenario_error_counts(void);
+static void scenario_line_runs(void);
+static void scenario_meanwhile(void);
+static struct disk *partition(const char *name, uint64_t offset, uint64_t count);
+static int sync_of(struct disk *disk);
+static void put_on(struct disk *disk, uint64_t block, uint64_t owner, uint8_t value);
+static void shared_line(uint64_t own_offset, uint64_t own_count, uint64_t other_offset, uint64_t other_count, uint64_t own_block);
+static void meanwhile(void);
 static void bad(uint64_t sector, int is);
 static void pass_time(uint64_t ms);
 static int put_answer(uint64_t block, uint64_t owner, uint8_t value);
@@ -109,7 +136,18 @@ static const struct scenario scenarios[] = {
 	{ "one-sync", scenario_one_sync },
 	{ "line-through", scenario_line_through },
 	{ "timeout-after", scenario_timeout_after },
-	{ "timeout-suspect", scenario_timeout_suspect }
+	{ "timeout-suspect", scenario_timeout_suspect },
+	{ "part-start", scenario_part_start },
+	{ "part-end", scenario_part_end },
+	{ "cluster-after-bad", scenario_cluster_after_bad },
+	{ "suspect-pinned", scenario_suspect_pinned },
+	{ "null-cut", scenario_null_cut },
+	{ "keep-content", scenario_keep_content },
+	{ "whole-lost", scenario_whole_lost },
+	{ "third-owner", scenario_third_owner },
+	{ "error-counts", scenario_error_counts },
+	{ "line-runs", scenario_line_runs },
+	{ "meanwhile", scenario_meanwhile }
 };
 
 /*
@@ -781,4 +819,406 @@ scenario_timeout_suspect(void)
 	/* The next one begins where the first stopped. */
 	CHECK(one_sync() == ETIMEDOUT);
 	CHECK(image_byte(808) == 5);
+}
+
+/* Makes a partition of volume_disk that writes through the cache as it does. */
+static struct disk *
+partition(
+	const char *name,
+	uint64_t offset,
+	uint64_t count)
+{
+	struct disk *part;
+
+	part = disk_alloc();
+	CHECK(part != NULL);
+	kern_strcpy(part->d_name, name);
+	part->d_block_size = TEST_SECTOR;
+	part->d_block_count = count;
+	part->d_max_transfer_blocks = 128;
+	part->d_ops = volume_disk->d_ops;
+	part->d_parent = volume_disk;
+	part->d_parent_offset = offset;
+	CHECK(disk_create(part) == 0);
+	part->d_flags |= DISK_WRITE_CACHED;
+	return part;
+}
+
+/* One sync of a disk, some seconds after the last; what it learnt is left in learnt. */
+static int
+sync_of(
+	struct disk *disk)
+{
+	int error;
+
+	pass_time(5000);
+	kern_memset(&learnt, 0, sizeof(learnt));
+	learnt.started = clock_ticks();
+	error = disk_sync_counted(disk, &learnt);
+	printf("sync %s %d content %d used up %d lost %u\n", disk->d_name, error, learnt.content_error,
+	    learnt.used_up, learnt.lost_count);
+	return error;
+}
+
+/* Writes one block of a disk, by its number on that disk, for an owner. */
+static void
+put_on(
+	struct disk *disk,
+	uint64_t block,
+	uint64_t owner,
+	uint8_t value)
+{
+	static uint8_t data[TEST_SECTOR];
+	struct io_context context;
+
+	kern_memset(data, value, sizeof(data));
+	kern_memset(&context, 0, sizeof(context));
+	context.content_owner = owner;
+	CHECK(disk_write_context(disk, block, 1, data, &context) == 0);
+}
+
+/*
+ * Two partitions share the line at block 800 of the disk under them.  The
+ * own one has own_block and the other one the block after it on its side
+ * and the one after that; bad blocks of the other are its own to judge.
+ */
+static void
+shared_line(
+	uint64_t own_offset,
+	uint64_t own_count,
+	uint64_t other_offset,
+	uint64_t other_count,
+	uint64_t own_block)
+{
+	struct disk_tries tries;
+	struct disk *other;
+	struct disk *own;
+	uint64_t content;
+	uint64_t meta;
+	unsigned n;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	own = partition("sda1", own_offset, own_count);
+	other = partition("sda2", other_offset, other_count);
+	meta = own_block < 804 ? 805 : 801;
+	content = meta + 1;
+
+	/* The other's bad metadata is not the own partition's failure. */
+	put_on(own, own_block - own_offset, 0, 31);
+	put_on(other, meta - other_offset, 0, 32);
+	bad(meta, 1);
+	for (n = 0; n < 3; n++) {
+		CHECK(sync_of(own) == 0 && learnt.used_up == 0 && learnt.content_error == 0);
+		CHECK(image_byte(own_block) == 31);
+		CHECK(sync_of(other) == EIO && learnt.used_up == (n == 2 ? EIO : 0));
+	}
+	bad(meta, 0);
+	CHECK(sync_of(other) == 0 && image_byte(meta) == 32);
+
+	/* Its bad content is given up by its own syncs, under its own number. */
+	put_on(own, own_block - own_offset, 0, 35);
+	put_on(other, content - other_offset, 6, 33);
+	bad(content, 1);
+	for (n = 0; n < 3; n++) {
+		CHECK(sync_of(own) == 0 && learnt.content_error == 0 && learnt.lost_count == 0);
+		CHECK(image_byte(own_block) == 35);
+		CHECK(sync_of(other) == 0 && learnt.content_error == EIO && learnt.lost_count == (n == 2));
+	}
+	CHECK(learnt.lost[0].block == content && learnt.lost[0].owner == 6);
+	bad(content, 0);
+
+	/* The pass beneath the cache judges the disk's own blocks too. */
+	put_on(own, own_block - own_offset, 5, 36);
+	put_on(other, meta - other_offset, 0, 40);
+	bad(own_block, 1);
+	bad(meta, 1);
+	pass_time(5000);
+	kern_memset(&tries, 0, sizeof(tries));
+	tries.started = clock_ticks();
+	CHECK(buf_write_unjournaled_counted(own, &tries) == 0);
+	CHECK(tries.content_error == EIO && tries.used_up == 0);
+	CHECK(image_byte(meta) == 32);
+}
+
+/* A partition that begins inside a line shares it with the one before it. */
+static void
+scenario_part_start(void)
+{
+	shared_line(804, 1000, 0, 804, 805);
+}
+
+/* A partition that ends inside a line shares it with the one behind it. */
+static void
+scenario_part_end(void)
+{
+	shared_line(0, 804, 804, 1000, 801);
+}
+
+/*
+ * On a disk that takes page lists, a bad line costs the rest of its run
+ * once, one line at a time; the next sync writes the others together again.
+ */
+static void
+scenario_cluster_after_bad(void)
+{
+	static uint8_t data[2048 * TEST_SECTOR];
+	unsigned count;
+	unsigned round;
+	unsigned n;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED | DISK_PAGE_VECTOR;
+	for (round = 0; round < 3; round++) {
+		kern_memset(data, 3 + round, sizeof(data));
+		if (round == 1)
+			bad(8192 + 100 * TEST_LINE_BLOCKS, 1);
+		for (n = 0; n < 4; n++)
+			CHECK(disk_write(volume_disk, 8192 + n * 2048U, 2048, data) == 0);
+		count = write_requests;
+		CHECK(disk_sync(volume_disk) == (round == 0 ? 0 : EIO));
+		printf("round %u: %u writes\n", round, write_requests - count);
+		CHECK(image_byte(8192) == 3 + round && image_byte(16383) == 3 + round);
+
+		/*
+		 * 4 MiB at 64 KiB a request.  The sync that first meets the bad
+		 * line writes the rest of its run of up to 256 lines one at a
+		 * time; the next one only keeps the bad line apart.
+		 */
+		if (round == 0)
+			CHECK(write_requests - count == 64);
+		else if (round == 1)
+			CHECK(write_requests - count <= 64 + 256);
+		else
+			CHECK(write_requests - count <= 64 + 16);
+	}
+}
+
+/* A line a journal holds is not met, so it stays the one to be tried first. */
+static void
+scenario_suspect_pinned(void)
+{
+	static uint8_t data[TEST_SECTOR];
+	struct disk_tries tries;
+	unsigned count;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	put_block(2400, 0, 1);
+	bad(2400, 1);
+	CHECK(one_sync() == EIO);
+	CHECK(volume_disk->d_sync_suspect == 2401);
+
+	CHECK(buf_write_pinned(volume_disk, 2401, 1, data, 7) == 0);
+	pass_time(5000);
+	kern_memset(&tries, 0, sizeof(tries));
+	tries.started = clock_ticks();
+	CHECK(buf_sync_counted(volume_disk, &tries) == 0);
+	CHECK(volume_disk->d_sync_suspect == 2401);
+	CHECK(buf_unpin(volume_disk, 2401, 1, 7, NULL) == 0);
+
+	put_block(1600, 0, 2);
+	count = write_requests;
+	CHECK(one_sync() == EIO);
+	CHECK(write_log[count % TEST_WRITE_LOG] == 2400);
+}
+
+/* A plain sync cut among lines that could be written after all still says it was cut. */
+static void
+scenario_null_cut(void)
+{
+	unsigned n;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	for (n = 0; n < 6; n++) {
+		put_block(1600 + n * TEST_LINE_BLOCKS, 0, (uint8_t)(n + 1));
+		bad(1601 + n * TEST_LINE_BLOCKS, 1);
+	}
+	fail_cost = 6000;
+	CHECK(buf_sync(volume_disk) == EIO);
+	CHECK(image_byte(1600) == 1 && image_byte(1640) != 6);
+	for (n = 0; n < 6 && buf_sync(volume_disk) != 0; n++)
+		continue;
+	CHECK(buf_sync(volume_disk) == 0);
+	for (n = 0; n < 6; n++)
+		CHECK(image_byte(1600 + n * TEST_LINE_BLOCKS) == n + 1);
+}
+
+/* A sync leaves a pinned line alone, and content kept for want of its file is never given up. */
+static void
+scenario_keep_content(void)
+{
+	static uint8_t data[TEST_SECTOR];
+	struct disk_tries tries;
+	unsigned n;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	kern_memset(data, 0x66, sizeof(data));
+	CHECK(buf_write_pinned(volume_disk, 1600, 1, data, 7) == 0);
+	CHECK(one_sync() == 0 && image_byte(1600) != 0x66);
+	CHECK(buf_unpin(volume_disk, 1600, 1, 7, NULL) == 0);
+	CHECK(one_sync() == 0 && image_byte(1600) == 0x66);
+
+	put_block(800, 5, 1);
+	bad(800, 1);
+	for (n = 0; n < 6; n++) {
+		pass_time(5000);
+		kern_memset(&tries, 0, sizeof(tries));
+		tries.started = clock_ticks();
+		tries.keep_content = 1;
+		CHECK(disk_sync_counted(volume_disk, &tries) == 0);
+		CHECK(tries.content_error == EIO && tries.lost_count == 0 && tries.used_up == 0);
+	}
+	bad(800, 0);
+	CHECK(one_sync() == 0 && image_byte(800) == 1);
+}
+
+/* A line given up whole is read from the disk again. */
+static void
+scenario_whole_lost(void)
+{
+	static uint8_t data[TEST_SECTOR];
+	uint8_t old;
+	unsigned n;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	old = image_byte(803);
+	CHECK(old != 0xa5);
+	for (n = 0; n < TEST_LINE_BLOCKS; n++) {
+		put_block(800 + n, 5, 0xa5);
+		bad(800 + n, 1);
+	}
+	for (n = 0; n < 3; n++)
+		CHECK(one_sync() == 0);
+	CHECK(learnt.lost_count == 1 && learnt.lost[0].count == TEST_LINE_BLOCKS);
+	CHECK(disk_read(volume_disk, 803, 1, data) == 0 && data[0] == old);
+}
+
+/* Three files in a line: the third is told as nobody in particular, and the second keeps its number. */
+static void
+scenario_third_owner(void)
+{
+	unsigned n;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	put_block(800, 5, 1);
+	put_block(802, 6, 2);
+	put_block(804, 7, 3);
+	bad(800, 1);
+	bad(802, 1);
+	bad(804, 1);
+	for (n = 0; n < 3; n++)
+		CHECK(one_sync() == 0);
+	CHECK(learnt.lost_count == 3);
+	for (n = 0; n < learnt.lost_count; n++)
+		CHECK(learnt.lost[n].owner == (learnt.lost[n].block == 802 ? 6 : IO_CONTENT_UNKNOWN));
+}
+
+/*
+ * The errors that say nothing of the bytes are not counted and end a pass at
+ * once, and a flush that succeeds starts the count of flushes over.
+ */
+static void
+scenario_error_counts(void)
+{
+	static const int passing[] = { EROFS, ENXIO, ENOMEM, EBUSY, ETIMEDOUT };
+	unsigned count;
+	unsigned k;
+	unsigned n;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	put_block(800, 0, 1);
+	put_block(1600, 0, 2);
+	for (k = 0; k < sizeof(passing) / sizeof(passing[0]); k++) {
+		for (n = 0; n < 4; n++) {
+			count = write_requests;
+			write_error = passing[k];
+			CHECK(one_sync() == passing[k] && learnt.used_up == 0);
+			CHECK(write_requests == count + 1);
+		}
+	}
+	write_error = 0;
+	flush_error = EIO;
+	CHECK(one_sync() == EIO && learnt.used_up == 0);
+	CHECK(one_sync() == EIO && learnt.used_up == 0);
+	flush_error = 0;
+	CHECK(one_sync() == 0);
+	flush_error = EIO;
+	CHECK(one_sync() == EIO && learnt.used_up == 0);
+	CHECK(one_sync() == EIO && learnt.used_up == 0);
+	CHECK(one_sync() == EIO && learnt.used_up == EIO);
+	flush_error = 0;
+}
+
+/* Whole lines written together carry their file's number, written through or delayed. */
+static void
+scenario_line_runs(void)
+{
+	static uint8_t data[16 * TEST_SECTOR];
+	struct io_context context;
+	unsigned round;
+	unsigned n;
+	int error;
+
+	for (round = 0; round < 2; round++) {
+		if (round == 1)
+			volume_disk->d_flags |= DISK_WRITE_CACHED;
+		kern_memset(data, 9 + round, sizeof(data));
+		kern_memset(&context, 0, sizeof(context));
+		context.content_owner = 5;
+		bad(801, 1);
+		error = disk_write_context(volume_disk, 800, 16, data, &context);
+		CHECK(error == (round == 0 ? EIO : 0));
+		for (n = 0; n < 3; n++)
+			CHECK(one_sync() == 0 && learnt.content_error == EIO && learnt.used_up == 0);
+		CHECK(learnt.lost_count == 1 && learnt.lost[0].owner == 5);
+		CHECK(learnt.lost[0].block == 801 && learnt.lost[0].count == 1);
+		CHECK(image_byte(800) == 9 + round && image_byte(815) == 9 + round);
+		bad(801, 0);
+	}
+}
+
+/* What other operations answered while a line was being written apart. */
+static int answers[5];
+
+/* Reads and writes another line, and tries to drop, reclaim and unpin this one. */
+static void
+meanwhile(void)
+{
+	static uint8_t data[TEST_SECTOR];
+
+	answers[0] = disk_read(volume_disk, 1600, 1, data);
+	answers[1] = put_answer(1600, 0, 55);
+	answers[2] = buf_invalidate(volume_disk, 800, 1, BUF_INVALIDATE_DISCARD);
+	answers[3] = (int)buf_reclaim(1U << 20, 0);
+	answers[4] = buf_unpin(volume_disk, 804, 1, 7, NULL);
+}
+
+/*
+ * Other operations meet a line while it is written again block by block: it
+ * cannot be dropped, and everything written still reaches the disk.
+ */
+static void
+scenario_meanwhile(void)
+{
+	static uint8_t data[TEST_SECTOR];
+	unsigned at;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	kern_memset(data, 0x44, sizeof(data));
+	for (at = 0; at < 6; at++) {
+		put_block(800, 0, (uint8_t)(100 + at));
+		put_block(801, 0, (uint8_t)(110 + at));
+		put_block(803, 6, (uint8_t)(120 + at));
+		CHECK(buf_write_pinned(volume_disk, 804, 1, data, 7) == 0);
+		bad(800, 1);
+		during_write = meanwhile;
+		(void)buf_write_unjournaled(volume_disk);
+		printf("read %d write %d discard %d reclaimed %d unpin %d\n", answers[0], answers[1], answers[2],
+		    answers[3], answers[4]);
+		CHECK(answers[0] == 0 && answers[1] == 0 && answers[2] == EBUSY && answers[4] == 0);
+		CHECK(buf_range_dirty(volume_disk, 800, TEST_LINE_BLOCKS));
+		bad(800, 0);
+		CHECK(disk_sync(volume_disk) == 0);
+		CHECK(image_byte(800) == 100 + at && image_byte(801) == 110 + at && image_byte(803) == 120 + at);
+		CHECK(image_byte(804) == 0x44);
+		CHECK(image_byte(1600) == 55);
+	}
 }

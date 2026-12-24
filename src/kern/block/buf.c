@@ -31,7 +31,8 @@
  * in all its steps.  A pass that ends for that with lines left dirty says
  * so.  The next pass goes on where a pass ended early, for time or for an
  * error that says nothing of the bytes, after trying first the line of
- * metadata the last one failed at.
+ * metadata the last one failed at.  A sync of a partition judges only its
+ * own blocks of a line it shares with its neighbour.
  */
 
 #include "kern/backing-claim.h"
@@ -215,7 +216,8 @@ struct buf_cluster {
  * sync's tries (NULL for a plain sync), the time its failed lines took
  * (in tries, or in alone_failing without them), the block after the first
  * line of metadata that failed (0: none), the first failure to report,
- * whether each line is written by itself, and whether any line failed.
+ * whether each line is written by itself, and the blocks of the disk
+ * synced, which a shared line holds more than.
  */
 struct buf_pass {
 	struct disk *leaf;
@@ -223,9 +225,10 @@ struct buf_pass {
 	uint64_t *failing;
 	uint64_t alone_failing;
 	uint64_t suspect;
+	uint64_t start;
+	uint64_t end;
 	int first_error;
 	int alone;
-	int failed;
 };
 
 /*
@@ -615,7 +618,8 @@ static int line_write_blocks(struct buf *buffer, uint32_t record, uint64_t until
 static int line_write_range(struct buf *buffer, uint64_t start, uint64_t end);
 static uint64_t failing_until(uint64_t failing, uint64_t began);
 static void line_lose(struct buf *buffer, struct disk_tries *tries, uint32_t lost, int error);
-static int line_failed(struct buf *buffer, struct disk *leaf, struct disk_tries *tries, uint32_t failed, uint64_t until);
+static uint32_t line_range_bits(const struct buf *buffer, uint64_t start, uint64_t end);
+static int line_failed(struct buf *buffer, struct disk *leaf, struct disk_tries *tries, uint32_t failed, uint32_t own, uint64_t until);
 static struct buf *dirty_next(struct disk *leaf, uint64_t after, uint64_t end);
 static int pass_line(struct buf_pass *pass, struct buf *buffer);
 static void dirty_clear(struct buf *buffer);
@@ -1530,6 +1534,8 @@ buf_sync_counted(
 	error = disk_cache_range(disk, &pass.leaf, &start, &end);
 	if (error != 0)
 		return error;
+	pass.start = start;
+	pass.end = end;
 
 	/* A disk may begin inside a line, which is found by its own first block. */
 	if (pass.leaf->d_block_size < KERN_PAGE_SIZE) {
@@ -1586,8 +1592,7 @@ buf_sync_counted(
 			alone = pass.alone;
 			pass.alone = 1;
 			error = pass_line(&pass, buffer);
-			if (!pass.failed)
-				pass.alone = alone;
+			pass.alone = alone;
 			*pass.failing = spent;
 		}
 	}
@@ -1650,7 +1655,7 @@ buf_sync_counted(
 	 * early, cut or by an error, goes on.
 	 */
 	keep = pass.suspect;
-	if (keep == 0 && !first && !met)
+	if (keep == 0 && !met)
 		keep = suspect;
 	irq = spin_lock_irqsave(&dirty_index_lock);
 
@@ -2233,7 +2238,8 @@ buf_write_unjournaled_counted(
 		/* A line that fails for its bytes is written apart and judged. */
 		if (error == EIO || error == EFBIG) {
 			until = failing_until(*failing, began);
-			error = line_failed(buffer, leaf, tries, buffer->b_unjournaled, until);
+			error = line_failed(buffer, leaf, tries, buffer->b_unjournaled,
+					    line_range_bits(buffer, start, end), until);
 			now = clock_ticks();
 			*failing += now - began;
 		}
@@ -5360,25 +5366,15 @@ line_write_range(
 {
 	uint64_t now;
 	uint64_t until;
-	uint64_t low;
-	uint64_t high;
 	uint32_t record;
 	uint32_t content;
 	uint32_t bad;
 	int error;
 
-	/* Places the range inside the line. */
-	low = 0;
-	if (start > buffer->b_block)
-		low = start - buffer->b_block;
-	high = buffer->b_block_count;
-	if (end < buffer->b_block + buffer->b_block_count)
-		high = end - buffer->b_block;
-
 	/* Takes the range's blocks that wait to be written. */
 	content = line_content(buffer);
 	record = buffer->b_metadata | content | buffer->b_unjournaled;
-	record &= buf_unjournaled_bits(low, high - low);
+	record &= line_range_bits(buffer, start, end);
 
 	/* Writes them, with the time a line may fail in. */
 	now = clock_ticks();
@@ -5472,10 +5468,35 @@ line_lose(
 	spin_unlock_irqrestore(&buffer->b_lock, irq);
 }
 
+/* Reports the bits of a line's blocks that lie from start to end on the leaf. */
+static uint32_t
+line_range_bits(
+	const struct buf *buffer,
+	uint64_t start,
+	uint64_t end)
+{
+	uint64_t low;
+	uint64_t high;
+
+	/* Places the range inside the line. */
+	low = 0;
+	if (start > buffer->b_block)
+		low = start - buffer->b_block;
+	high = buffer->b_block_count;
+	if (end < buffer->b_block + buffer->b_block_count)
+		high = end - buffer->b_block;
+
+	/* Succeeded: the range's blocks of the line. */
+	return buf_unjournaled_bits(low, high - low);
+}
+
 /*
  * Judges a line whose write failed for its bytes, for the blocks failed
- * names: writes its metadata and then its content apart, so that a file's
- * bad sector is not taken for the volume's, and counts the failure.
+ * names among own, the blocks of the disk being synced: writes its
+ * metadata and then its content apart, so that a file's bad sector is not
+ * taken for the volume's, and counts the failure.  The other blocks, which
+ * a neighbouring partition shares the line with, stay as they are for its
+ * syncs, and so does the count while they wait.
  *
  * Without tries the failure is only reported.  Content that used up its
  * tries is given up, only the blocks that failed when written by
@@ -5489,6 +5510,7 @@ line_failed(
 	struct disk *leaf,
 	struct disk_tries *tries,
 	uint32_t failed,
+	uint32_t own,
 	uint64_t until)
 {
 	unsigned long irq;
@@ -5501,6 +5523,7 @@ line_failed(
 	int error;
 
 	/* The bad block may be one nobody wrote, or another kind's: the metadata goes first. */
+	failed &= own;
 	bad = 0;
 	metadata_left = 0;
 	error = 0;
@@ -5525,7 +5548,8 @@ line_failed(
 		if (error == 0) {
 			irq = spin_lock_irqsave(&buffer->b_lock);
 
-			buffer->b_failures = 0;
+			if (((buffer->b_metadata | line_content(buffer)) & ~own) == 0)
+				buffer->b_failures = 0;
 			line_clean_locked(buffer, 0);
 
 			spin_unlock_irqrestore(&buffer->b_lock, irq);
@@ -5569,7 +5593,7 @@ line_failed(
 	line_lose(buffer, tries, bad, error);
 
 	/* What was not tested, or found no room, is given up at the next sync that fails it. */
-	content = line_content(buffer);
+	content = line_content(buffer) & failed;
 	if (content != 0)
 		buffer->b_failures = 2;
 	return 0;
@@ -5620,8 +5644,8 @@ dirty_next(
 
 /*
  * Writes one line of a pass and lets it go.  A line that fails for its bytes
- * is judged, its time added to the pass's failing time, and the lines after
- * it are written one at a time.  Returns an error that ends the pass, or 0.
+ * is judged, its blocks of the disk synced only, and its time added to the
+ * pass's failing time.  Returns an error that ends the pass, or 0.
  */
 static int
 pass_line(
@@ -5631,10 +5655,11 @@ pass_line(
 	uint64_t began;
 	uint64_t until;
 	uint64_t now;
+	uint32_t own;
 	int bytes_failed;
 	int error;
 
-	/* Writes the line as its busy owner, with its neighbours until a line has failed. */
+	/* Writes the line as its busy owner, with its neighbours unless one of them failed. */
 	began = clock_ticks();
 	bytes_failed = 0;
 	error = busy_acquire(buffer);
@@ -5645,10 +5670,8 @@ pass_line(
 			error = buf_writeback(buffer);
 
 			/* A run of lines fails as one: each line answers for itself. */
-			if (error == EIO || error == EFBIG) {
-				pass->alone = 1;
+			if (error == EIO || error == EFBIG)
 				error = writeback_line(buffer, NULL, 1);
-			}
 		}
 
 		/* A line that fails by itself is written apart and judged. */
@@ -5656,15 +5679,14 @@ pass_line(
 			bytes_failed = 1;
 	}
 	if (bytes_failed) {
-		pass->failed = 1;
-		pass->alone = 1;
+		own = line_range_bits(buffer, pass->start, pass->end);
 		until = failing_until(*pass->failing, began);
-		error = line_failed(buffer, pass->leaf, pass->tries, UINT32_MAX, until);
+		error = line_failed(buffer, pass->leaf, pass->tries, UINT32_MAX, own, until);
 		now = clock_ticks();
 		*pass->failing += now - began;
 
 		/* The first line of metadata that failed is tried first by the next sync. */
-		if ((error == EIO || error == EFBIG) && pass->suspect == 0 && buffer->b_metadata != 0)
+		if ((error == EIO || error == EFBIG) && pass->suspect == 0 && (buffer->b_metadata & own) != 0)
 			pass->suspect = buffer->b_block + 1U;
 	}
 	buf_release(buffer);
@@ -6166,8 +6188,8 @@ dirty_limit_of(
 
 /*
  * Reports whether a line can go in a cluster: one whole page, dirty and
- * valid, pinned by no journal, and not being read or written; b_lock is
- * held.
+ * valid, pinned by no journal, not failed at its last write, and not being
+ * read or written; b_lock is held.
  */
 static int
 cluster_line_locked(
@@ -6177,7 +6199,7 @@ cluster_line_locked(
 	/* A line of another shape, or one not ready to write, goes alone. */
 	if (buffer->b_block_count != line_blocks ||
 	    buffer->b_memory.size != KERN_PAGE_SIZE ||
-	    (buffer->b_flags & (BUF_DIRTY | BUF_VALID)) != (BUF_DIRTY | BUF_VALID) ||
+	    (buffer->b_flags & (BUF_DIRTY | BUF_VALID | BUF_ERROR)) != (BUF_DIRTY | BUF_VALID) ||
 	    buffer->b_journal_pin != 0 ||
 	    buffer->b_io_inflight)
 		return 0;
