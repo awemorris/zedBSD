@@ -397,6 +397,8 @@ struct bind_window {
 	int parser_aborted;
 	/* How many of the window's beforeunload, pagehide, visibilitychange (to hidden) and unload events are being dispatched (the document's unload counter). */
 	unsigned unload_depth;
+	/* How many of a frame's scripts that run after its parse are running: a write of theirs has no insertion point and is ignored. */
+	int ignore_writes;
 	struct vm_object *prototypes[BIND_INTERFACES];
 	struct vm_object *console;
 	struct vm_cell *listeners;

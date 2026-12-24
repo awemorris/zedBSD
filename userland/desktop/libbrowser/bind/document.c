@@ -673,6 +673,14 @@ document_write_text(
 		return 0;
 	}
 
+	/* A frame's script that runs after its parse has no insertion point: its write is ignored, as the page's own is. */
+	if (window->owned && window->document_parser == NULL && window->ignore_writes > 0) {
+		bind_console(window, BIND_CONSOLE_WARN, "document.write was ignored: a script that runs after the parse cannot write into the document");
+		wb_units_release(&text);
+		vm_heap_remove_root(realm->heap, &owner);
+		return 0;
+	}
+
 	/* Existing primary Page writes remain owned by the Page's active source parser, unless a script opened its stream. */
 	stream = window->owned || window->document_parser != NULL;
 	if (!stream) {
