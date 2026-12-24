@@ -177,7 +177,8 @@ vm_jit_ir_plan(
 /*
  * Adds the nodes of a planned instruction at a block's end: the checks and
  * conversions of its operands, then its operation, all leaving to state; gives
- * the node of its result.  Returns 0, ENOMEM or E2BIG.
+ * the node of its result.  Returns 0, ENOMEM or E2BIG (and EINVAL only were the
+ * table of checks too small, which its size rules out).
  */
 int
 vm_jit_ir_specialize(
@@ -204,7 +205,11 @@ vm_jit_ir_specialize(
 	/* NOT has no check: its operand is held as a number or a truth already. */
 	if (plan->operation == VM_JIT_IR_NOT_BOOL) {
 		error = ir_type_not(typing, block, pc, source, value);
-		return error;
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the negation is made. */
+		return 0;
 	}
 
 	/* The first operand, as the operation takes it. */
@@ -586,7 +591,11 @@ ir_type_wrapped(
 	    (check != VM_JIT_IR_NONE &&
 	     graph->nodes[check].repr == VM_JIT_REPR_INT32)) {
 		error = ir_type_operand(typing, block, pc, state, value, VM_JIT_REPR_INT32, operand);
-		return error;
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the int32 is made. */
+		return 0;
 	}
 
 	/* A double is wrapped. */
@@ -619,7 +628,11 @@ ir_type_checked(
 	return VM_JIT_IR_NONE;
 }
 
-/* Adds a check of a boxed value and remembers it for the rest of the block. */
+/*
+ * Adds a check of a boxed value and remembers it for the rest of the block.
+ * Returns 0, ENOMEM, E2BIG, or EINVAL when the table of checks is full, which
+ * its size rules out.
+ */
 static int
 ir_type_check(
 	struct vm_jit_ir_typing *typing,
@@ -859,10 +872,13 @@ ir_type_join(
 	uint32_t one,
 	uint32_t other)
 {
+	/* No value yet on one side: the other's kind holds them all. */
 	if (one == VM_JIT_REPR_NONE)
 		return other;
 	if (other == VM_JIT_REPR_NONE)
 		return one;
+
+	/* The same kind on both. */
 	if (one == other)
 		return one;
 
@@ -971,7 +987,11 @@ ir_type_fold(
 		ir_type_fold_check(graph, node, forward);
 	}
 
-	/* A check folded into its phi is read through. */
+	/*
+	 * A check folded into its phi is read through.  The builder puts no check
+	 * into a register, so no state or block's end holds one now; one that a
+	 * later pass puts there is read through too.
+	 */
 	for (index = 0; index < graph->arg_count; index++) {
 		if (graph->args[index] < node_count)
 			graph->args[index] = forward[graph->args[index]];

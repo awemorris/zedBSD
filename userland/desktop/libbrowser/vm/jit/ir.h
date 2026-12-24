@@ -357,6 +357,7 @@ struct vm_jit_ir {
 	uint32_t entry_pc;
 	uint32_t entry_kind;		/* VM_JIT_IR_ENTRY_CALL or VM_JIT_IR_ENTRY_LOOP */
 	uint32_t fresh;			/* as the builder made it: no pass has changed it; 0 for a graph made with types */
+	uint32_t specialized;		/* made with types: each generic instruction that writes a value has a state */
 	uint32_t checks_made;		/* the CHECK_* nodes made */
 	uint32_t checks_folded;		/* those a phi's kind made needless or turned into a conversion */
 	struct vm_jit_ir_block *blocks;	/* block 0 is the entry; every edge but a loop's goes to a greater id */

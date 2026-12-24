@@ -938,7 +938,11 @@ ir_verify_own_repr(
 	/* A phi is held as any kind, a constant int32 as itself too. */
 	if (node->op == VM_JIT_IR_PHI) {
 		held = ir_verify_held(node->repr);
-		return held;
+		if (!held)
+			return 0;
+
+		/* A kind a phi holds. */
+		return 1;
 	}
 	if (node->op == VM_JIT_IR_INT && node->repr == VM_JIT_REPR_INT32)
 		return 1;
@@ -1012,7 +1016,11 @@ ir_verify_argument_repr(
 	    (made->op >= VM_JIT_IR_GENERIC &&
 	     made->op <= VM_JIT_IR_LEAVE)) {
 		held = ir_verify_held(repr);
-		return held;
+		if (!held)
+			return 0;
+
+		/* A kind the frame's write can box. */
+		return 1;
 	}
 
 	/* The rest take what is boxed. */
@@ -1439,9 +1447,10 @@ ir_verify_states(
 }
 
 /*
- * The rule STATE: a node that may leave the compiled code has a state, and a
- * node's state is of its instruction, with exactly the registers alive before
- * it, in rising order.
+ * The rule STATE: a node that may leave the compiled code has a state, and in a
+ * specialized graph so has a generic instruction's node that writes a value;
+ * a node's state is of its instruction, with exactly the registers alive
+ * before it, in rising order.
  */
 static void
 ir_verify_state(
@@ -1454,13 +1463,24 @@ ir_verify_state(
 	const struct vm_jit_ir_state *state;
 	const uint32_t *set;
 	uint32_t marks;
+	int needed;
 	int good;
 
 	graph = verify->graph;
 	made = &graph->nodes[node];
 	if (made->state == VM_JIT_IR_NONE) {
+		needed = 0;
 		marks = vm_jit_ir_marks(made);
 		if ((marks & IR_VERIFY_LEAVES) != 0U)
+			needed = 1;
+
+		/* A specialized graph brings the frame up to a generic instruction's state before its write. */
+		if (graph->specialized != 0U &&
+		    made->op == VM_JIT_IR_GENERIC &&
+		    vm_jit_ir_opcodes[made->opcode].result != 0U)
+			needed = 1;
+
+		if (needed)
 			vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_STATE, block, node, made->pc);
 		return;
 	}
@@ -1594,9 +1614,12 @@ ir_verify_arity(
 }
 
 /*
- * The rule ORDER: once a node of an instruction has run a script, made a frame
- * or written memory, no later node of that instruction may leave the compiled
- * code, for the interpreter would do the effect again.
+ * The rule ORDER: a node that leaves hands the unit to the interpreter at its
+ * instruction, which runs that instruction and those after it.  So in a
+ * block's list a node that may leave comes after no effect of its instruction
+ * or of a later one, and no effect comes after a node that may leave for a
+ * later instruction: the interpreter would do the first effect again and never
+ * do the second.
  */
 static void
 ir_verify_order(
@@ -1606,14 +1629,19 @@ ir_verify_order(
 	const struct vm_jit_ir_node *made;
 	uint32_t id;
 	uint32_t node;
-	uint32_t effected;
+	uint32_t effect_end;
+	uint32_t leave_end;
 	uint32_t marks;
 	uint32_t writes;
+	int effect;
+	int wrong;
 
-	/* Each block's list: the instruction whose effect was done last. */
+	/* Each block's list is taken by itself. */
 	graph = verify->graph;
 	for (id = 0; id < graph->block_count; id++) {
-		effected = VM_JIT_IR_NONE;
+		/* One past the greatest offset of an effect and of a node that may leave; 0 before the first. */
+		effect_end = 0;
+		leave_end = 0;
 
 		/* Node by node. */
 		for (node = graph->blocks[id].first; node != VM_JIT_IR_NONE; node = graph->nodes[node].next) {
@@ -1621,11 +1649,28 @@ ir_verify_order(
 			if (made->pc == VM_JIT_IR_NONE)
 				continue;
 			marks = vm_jit_ir_marks(made);
-			if (made->pc == effected && (marks & VM_JIT_IR_EXIT) != 0U)
-				vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_ORDER, id, node, made->pc);
 			writes = vm_jit_ir_mem_writes(made);
+			effect = 0;
 			if ((marks & (VM_JIT_IR_SCRIPT | VM_JIT_IR_FRAME)) != 0U || writes != 0U)
-				effected = made->pc;
+				effect = 1;
+
+			/* A node that may leave: no effect of its instruction or of a later one is done. */
+			wrong = 0;
+			if ((marks & VM_JIT_IR_EXIT) != 0U && made->pc < effect_end)
+				wrong = 1;
+
+			/* An effect: none of a later instruction is done, and nothing may have left for a later one. */
+			if (effect &&
+			    (made->pc + 1U < effect_end || made->pc + 1U < leave_end))
+				wrong = 1;
+			if (wrong)
+				vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_ORDER, id, node, made->pc);
+
+			/* What the nodes after it are held to. */
+			if ((marks & VM_JIT_IR_EXIT) != 0U && made->pc >= leave_end)
+				leave_end = made->pc + 1U;
+			if (effect && made->pc >= effect_end)
+				effect_end = made->pc + 1U;
 		}
 	}
 }

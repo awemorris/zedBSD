@@ -132,6 +132,8 @@ vm_jit_ir_build(
 	/* Succeeded: the graph is as the builder made it, or specialized. */
 	if (types == NULL)
 		graph->fresh = 1;
+	else
+		graph->specialized = 1;
 	return 0;
 }
 
