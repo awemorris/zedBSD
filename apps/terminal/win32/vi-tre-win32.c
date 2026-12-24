@@ -8,7 +8,7 @@
  */
 
 /*
- * UTF-8 mbtowc and mbrtowc implementations for TRE regular expressions on
+ * UTF-8 mbtowc and mbrtowc implementations for the regular expressions on
  * Windows.
  */
 
