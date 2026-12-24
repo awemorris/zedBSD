@@ -1217,6 +1217,7 @@ images_document_governed(
 {
 	const struct bind_window *window;
 
+	/* The window whose policies judge what the document asks for. */
 	window = document->view;
 	if (document == page->document)
 		window = page->window;
@@ -1231,8 +1232,11 @@ images_element_governed(
 	const struct page *page,
 	const struct dom_element *element)
 {
+	/* An <object>'s data is object-src's. */
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT)
 		return 0;
+
+	/* Any other element's is its document's. */
 	return images_document_governed(page, element->node.document);
 }
 
@@ -2016,6 +2020,7 @@ images_object_refused(
 		return 0;
 	}
 
+	/* The request; a local file's path is named by its file: URL, as for a script. */
 	wb_buffer_init(&from_path);
 	memset(&request, 0, sizeof(request));
 	request.kind = BIND_CSP_OBJECT;
@@ -2555,7 +2560,7 @@ images_fetch_as(
 		return 0;
 	}
 
-	/* The style thread starts no fetch: an http or https image it meets new waits for its lender's thread (not yet, for the layout). */
+	/* How the location is read, and on which thread this runs. */
 	remote = net_loader_takes(location);
 	borrower = vm_thread_is_borrower();
 	blob = strncmp(location, "blob:", 5U) == 0;
@@ -2571,6 +2576,8 @@ images_fetch_as(
 		if (error != 0)
 			return error;
 	}
+
+	/* The style thread starts no fetch: an http or https image it meets new waits for its lender's thread (not yet, for the layout). */
 	if ((borrower && refused) || (page->loader != NULL && remote && borrower) || (blob && borrower)) {
 		error = images_defer(page, location, mode, policy, window, asker, governed, initiator);
 		if (error != 0)
@@ -2622,12 +2629,16 @@ images_fetch_as(
 			images_free(image);
 			return error;
 		}
+
+		/* Policies that only report give no rules.  A send keeps the fetch's kind (an image), which it would not by itself. */
 		if (rules.length != 0) {
 			send.hop_check = bind_csp_hop_refused;
 			send.hop_rules = wb_buffer_string(&rules);
 			send.keep_kind = 1;
 		}
 	}
+
+	/* A fetch with something of its own to send takes the send. */
 	if (send.headers != NULL || send.credentials != NET_CREDENTIALS_INCLUDE || send.hop_rules != NULL)
 		with = &send;
 	if (refused) {
@@ -2686,6 +2697,8 @@ images_fetch_as(
 			page_resource_timing_sync(page, image->initiator, image->location, wb_buffer_string(&response.url), response.status,
 			    (const char *)response.headers.data, response.headers.length, (const char *)response.content_type.data,
 			    response.content_type.length, response.body.length, begun, 0);
+
+		/* A governed picture is judged by where its redirects went, or were stopped. */
 		if (governed != 0 && response.url.length != 0)
 			error = images_judge_reached(image, asker != NULL ? asker : page->window, wb_buffer_string(&response.url), error);
 		if (error == 0 && (response.status < 200 || response.status > 299))

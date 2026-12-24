@@ -1264,6 +1264,8 @@ page_icon_start(
 	error = page_referrer_send(page, NULL, &referrer, &send);
 	if (error == 0 && page->window != NULL)
 		error = bind_csp_hop_rules(page->window, BIND_CSP_IMG, &rules);
+
+	/* Only a policy that enforces gives rules. */
 	if (rules.length != 0) {
 		send.hop_check = bind_csp_hop_refused;
 		send.hop_rules = wb_buffer_string(&rules);
