@@ -5768,8 +5768,8 @@ test_pass_selection(void)
 	/* -O0 and -O1 run no pass; -O2 runs the passes for speed and -Os adds those for size. */
 	CHECK_U64(ir_passes_for(0, 0), 0);
 	CHECK_U64(ir_passes_for(1, 0), 0);
-	CHECK_U64(ir_passes_for(2, 0), IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES);
-	CHECK_U64(ir_passes_for(2, 1), IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN);
+	CHECK_U64(ir_passes_for(2, 0), IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE);
+	CHECK_U64(ir_passes_for(2, 1), IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN);
 
 	/* Each name is one bit of its own, and any other word is none. */
 	for (index = 0; index < ZC_COUNTOF(passes); index++) {

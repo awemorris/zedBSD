@@ -1048,7 +1048,8 @@ turns it off.
 .B \-O3
 and
 .BR \-Ofast )
-adds a few passes, and
+adds a few passes, among them one that shares the stack frame between the
+local objects of blocks that are not inside each other, and
 .B \-Os
 (also
 .BR \-Oz )
@@ -1085,10 +1086,13 @@ and
 .B \-O2
 runs
 .B short\-branch
-(the short forms of x86_64 jumps to a label)
-and
+(the short forms of x86_64 jumps to a label),
 .B push\-saves
-(x86_64 saves of the preserved registers by push and pop);
+(x86_64 saves of the preserved registers by push and pop)
+and
+.B slot\-share
+(the local objects and temporaries of scopes that are not inside each other
+share their part of the stack frame);
 .B \-Os
 also runs
 .B size\-inline

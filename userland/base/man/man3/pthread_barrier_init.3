@@ -32,6 +32,10 @@ are not checked.
 .B pthread_barrier_destroy
 destroys the barrier.
 It fails if threads are waiting at the barrier.
+Otherwise it waits for the threads of the last round that are still on their way out of
+.BR pthread_barrier_wait (3),
+so that the barrier's memory may be released or used again once it has returned.
+It is not a cancellation point.
 Using the barrier after it has been destroyed is not checked.
 .SH RETURN VALUE
 Both functions return 0 on success and an error number on failure.
@@ -55,6 +59,43 @@ POSIX.1-2008.
 A barrier with the
 .B PTHREAD_PROCESS_SHARED
 attribute works between processes only if it is placed in memory mapped shared.
+.PP
+The memory of a barrier must not be released or reused without
+.BR pthread_barrier_destroy :
+a thread that has not yet left
+.BR pthread_barrier_wait (3)
+still writes to it.
+.PP
+Before a process unmaps its own view of a shared barrier, all of its threads
+must have returned from
+.BR pthread_barrier_wait (3).
+.PP
+A child forked while a thread is between the end of a round and its return, and a
+shared barrier whose process is killed at that moment, still count that thread,
+and
+.B pthread_barrier_destroy
+then does not return.
+.PP
+A thread that leaves
+.BR pthread_barrier_wait (3)
+from a signal handler, by
+.BR siglongjmp (3)
+or
+.BR pthread_exit (3),
+stays counted, and
+.B pthread_barrier_destroy
+then does not return.
+.PP
+While a process that shares a barrier is stopped on its way out of
+.BR pthread_barrier_wait (3),
+.B pthread_barrier_destroy
+waits for it.
+.PP
+Calling
+.B pthread_barrier_init
+again on the same memory without destroying the barrier first may keep a later
+.B pthread_barrier_destroy
+from returning.
 .SH SEE ALSO
 .BR pthread_barrier_wait (3),
 .BR pthread_barrierattr_init (3)

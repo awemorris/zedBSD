@@ -4805,6 +4805,7 @@ irgen_complex(
 	size = fe_type_size(gen->ctx, call->type, &call->loc);
 	align = fe_type_align(gen->ctx, call->type);
 	slot = ir_slot_new(gen->func, size, align, NULL);
+	ir_slot_at(gen->func, slot)->scope = gen->builder.scope;
 	address = ir_emit_slotaddr(&gen->builder, slot);
 
 	/* The imaginary part is known to be aligned as far as its offset allows. */
@@ -6124,6 +6125,7 @@ classify_spill(
 	size = fe_type_size(gen->ctx, type, loc);
 	*align = fe_type_align(gen->ctx, type);
 	slot = ir_slot_new(gen->func, size, *align, NULL);
+	ir_slot_at(gen->func, slot)->scope = gen->builder.scope;
 	address = ir_emit_slotaddr(&gen->builder, slot);
 	ir_emit_store(&gen->builder, fe_type_ir(gen->ctx, type), ir_opd_vreg(address), 0, number, *align, 0);
 	return ir_opd_vreg(address);
@@ -7794,6 +7796,7 @@ atomic_temporary(
 
 	/* The temporary is a slot of the frame. */
 	slot = ir_slot_new(gen->func, shape->size, shape->align, NULL);
+	ir_slot_at(gen->func, slot)->scope = gen->builder.scope;
 	address = ir_emit_slotaddr(&gen->builder, slot);
 
 	/* Succeeded: the address of the slot. */

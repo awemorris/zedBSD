@@ -7,8 +7,9 @@
 
 /*
  * Frame helpers the targets' frame layouts share: slot offsets in a
- * deterministic order (larger alignment first, then index) and the
- * rewriting of slot operands to frame-register addresses.
+ * deterministic order (by the tree of scopes when the function shares slots,
+ * then larger alignment first, then index) and the rewriting of slot operands
+ * to frame-register addresses.
  */
 
 #include <stdlib.h>
@@ -20,15 +21,15 @@
 #include "ir/ir.h"
 #include "cg/cg.h"
 
-static void order_slots(const struct cg_func *func, uint32_t *order);
-
 /*
  * Offsets upward from start; returns the end.
  *
- * Slots are placed larger alignment first and, among equal alignments, in
- * slot number order.  A slot of size zero is a marker the target places
- * itself and keeps its offset.  The end returned is the end of the last slot
- * placed, not rounded up.
+ * The slots are placed by ir_frame_place: a function whose scopes are given
+ * places a scope's slots above its parents' and lets scopes that do not hold
+ * one another share bytes.  Within one scope the larger alignment comes first
+ * and, among equal alignments, the lower slot number.  A slot of size zero is
+ * a marker the target places itself and keeps its offset.  The end returned
+ * is the end of the slot that reaches furthest, not rounded up.
  */
 uint64_t
 cg_frame_assign(
@@ -36,48 +37,49 @@ cg_frame_assign(
 	uint64_t start,
 	unsigned *max_align)
 {
-	uint32_t *order;
+	struct ir_frame_object *objects;
 	struct cg_slot *slot;
+	const uint32_t *parents;
+	uint32_t scope_count;
 	uint32_t slot_count;
-	uint32_t order_number;
-	uint64_t position;
-	uint64_t offset;
-	unsigned largest_align;
+	uint32_t slot_number;
+	uint64_t end;
 
-	/* Puts the slots in the order they are laid out in. */
+	/* Describes each slot to the placing. */
 	slot_count = cg_slot_count(func);
-	order = zc_xcalloc(slot_count + 1, sizeof(uint32_t));
-	order_slots(func, order);
-
-	/* Places each slot at the next offset that suits its alignment. */
-	position = start;
-	largest_align = 1;
-	for (order_number = 0;
-	     order_number < slot_count;
-	     order_number++) {
-		slot = cg_slot_at(func, order[order_number]);
-
-		/* A slot of size zero has no place in the frame of this function. */
-		if (slot->size == 0)
-			continue;
-
-		offset = cg_align_up(position, slot->align);
-		slot->offset = (int64_t)offset;
-		position = offset + slot->size;
-
-		if (slot->align > largest_align)
-			largest_align = slot->align;
+	objects = zc_xcalloc((size_t)slot_count + 1, sizeof(*objects));
+	for (slot_number = 0;
+	     slot_number < slot_count;
+	     slot_number++) {
+		slot = cg_slot_at(func, slot_number);
+		objects[slot_number].size = slot->size;
+		objects[slot_number].align = slot->align;
+		objects[slot_number].scope = slot->scope;
 	}
 
-	/* Hands the largest alignment to a caller that wants it. */
-	if (max_align != NULL)
-		*max_align = largest_align;
+	/* A function that does not share slots has no scopes here, and every slot gets its own bytes. */
+	parents = NULL;
+	scope_count = 0;
+	if (func->scopes != NULL) {
+		parents = func->scopes->items;
+		scope_count = (uint32_t)func->scopes->count;
+	}
 
-	/* Releases the order list. */
-	free(order);
+	end = ir_frame_place(objects, slot_count, parents, scope_count, start, max_align);
 
-	/* Succeeded: the end of the last slot. */
-	return position;
+	/* Gives each placed slot its offset. */
+	for (slot_number = 0;
+	     slot_number < slot_count;
+	     slot_number++) {
+		slot = cg_slot_at(func, slot_number);
+		if (slot->size != 0)
+			slot->offset = (int64_t)objects[slot_number].offset;
+	}
+
+	free(objects);
+
+	/* Succeeded: the end of the slot that reaches furthest. */
+	return end;
 }
 
 /*
@@ -157,39 +159,4 @@ cg_align_up(
 
 	/* Succeeded: the next multiple of the alignment. */
 	return (value + mask) & ~mask;
-}
-
-/* Insertion sort by (align desc, index) */
-static void
-order_slots(
-	const struct cg_func *func,
-	uint32_t *order)
-{
-	uint32_t slot_count;
-	uint32_t slot_number;
-	uint32_t sorted_count;
-	uint32_t scan_number;
-	uint32_t moving;
-
-	/* Starts from the slot numbers in order. */
-	slot_count = cg_slot_count(func);
-	for (slot_number = 0;
-	     slot_number < slot_count;
-	     slot_number++)
-		order[slot_number] = slot_number;
-
-	/* Inserts each slot behind the slots whose alignment is at least as large, which keeps equal alignments in number order. */
-	for (sorted_count = 1;
-	     sorted_count < slot_count;
-	     sorted_count++) {
-		moving = order[sorted_count];
-		scan_number = sorted_count;
-
-		while (scan_number > 0 && cg_slot_at(func, order[scan_number - 1])->align < cg_slot_at(func, moving)->align) {
-			order[scan_number] = order[scan_number - 1];
-			scan_number--;
-		}
-
-		order[scan_number] = moving;
-	}
 }
