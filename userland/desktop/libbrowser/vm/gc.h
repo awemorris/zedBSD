@@ -93,6 +93,21 @@ void vm_root_remove(struct vm_heap *heap, vm_root_visit visit, void *context);
 void vm_no_gc_begin(struct vm_heap *heap);
 void vm_no_gc_end(struct vm_heap *heap);
 
+/* The three values of a descriptor are one run of slots (vm_pin_descriptor). */
+_Static_assert(offsetof(struct vm_descriptor, getter) == offsetof(struct vm_descriptor, value) + sizeof(vm_value) &&
+	       offsetof(struct vm_descriptor, setter) == offsetof(struct vm_descriptor, getter) + sizeof(vm_value),
+	       "the values of a descriptor follow one another");
+
+/* Pins the three values of a descriptor, a local variable, as vm_pin_local_values does: they have been given values already. */
+static __inline void
+vm_pin_descriptor(
+	struct vm_heap *heap,
+	struct vm_descriptor *descriptor)
+{
+	/* The value, the getter and the setter, as one entry of the stack. */
+	vm_pin_local_values(heap, &descriptor->value, 3U);
+}
+
 /* Visits a slot: its cell, if it holds one, is kept, and the slot has the cell's address after the collection. */
 static __inline void
 vm_visit_value(
