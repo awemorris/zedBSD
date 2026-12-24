@@ -17,6 +17,7 @@
         SET_START = UNCURRY(R.setStart), SET_END = UNCURRY(R.setEnd), DELETE_CONTENTS = UNCURRY(R.deleteContents),
         START_NODE = getter(AR, 'startContainer'), START_OFFSET = getter(AR, 'startOffset');
     var STYLE = g.getComputedStyle;
+    var BOUNDS = UNCURRY(g.Element.prototype.getBoundingClientRect);
     // The edits and the moves of the engine (BIND_EDIT_* and BIND_CARET_*) and what it asks (the target, the change, the move).
     var INSERT = 0, BACKWARD = 1, FORWARD = 2, LEFT = 0, RIGHT = 1, HOME = 2;
     var TARGET = 0, APPLY = 1;
@@ -97,13 +98,16 @@
       var e = isElement(node) ? node : PARENT(node);
       return !!e && within(host, e) && isEditable(e);
     }
-    // Whether a text shows anything (white space alone may have collapsed to nothing).
-    function drawn(node) {
-      var data = DATA(node), list, i;
-      if (!REGEXP_TEST(BLANK, data)) return true;
-      list = native.textRects ? native.textRects(node, 0, data.length) : null;
+    // Whether a part of a text has a width where it is drawn.
+    function wide(node, from, to) {
+      var list = native.textRects ? native.textRects(node, from, to) : null, i;
       for (i = 0; list && i + 3 < list.length; i += 4) if (list[i + 2] > 0) return true;
       return false;
+    }
+    // Whether a text shows anything (white space alone may have collapsed to nothing).
+    function drawn(node) {
+      var data = DATA(node);
+      return !REGEXP_TEST(BLANK, data) || wide(node, 0, data.length);
     }
     // What follows a node (precedes it) in its block, climbing out of inline elements only; null at the block's edge.
     function beside(host, node, forward) {
@@ -170,7 +174,7 @@
       var near;
       // White space that is not drawn (the indentation of the markup) holds no caret: the boundary there does.
       if (isText(node) && !drawn(node) && !REGEXP_TEST(KEPT, style(PARENT(node)).whiteSpace)) {
-        offset = index(node);
+        offset = index(node) + (offset > 0 ? 1 : 0);
         node = PARENT(node);
       }
       if (isText(node) && offset > 0) return [node, offset];
@@ -227,6 +231,8 @@
         near = adjacent(host, node, e, true);
         trail = !near || isBreak(near);
       }
+      // Nothing is found past what is not edited or past an empty element, where the run is not at its line's end: it is drawn.
+      if ((lead || trail) && wide(node, s, e)) lead = trail = false;
       return { __proto__: null, s: s, e: e, lead: lead, trail: trail };
     }
     // The offset that stands for a caret in or beside a run, as all of them are drawn at one place.
@@ -405,6 +411,28 @@
       if (last) out = STRING_SLICE(out, 0, count - 1) + NBSP;
       if (out !== STRING_SLICE(data, a, b)) REPLACE_DATA(node, a, count, out);
     }
+    // Whether an element that shows no text still holds what keeps it: an element that is not edited, or one with a box of its
+    // own, as an icon has.
+    function holds(element) {
+      var c, box;
+      for (c = FIRST(element); c; c = NEXT(c)) {
+        if (!isElement(c)) continue;
+        if (!isEditable(c)) return true;
+        box = BOUNDS(c);
+        if (box.width > 0 || (style(c).display !== 'inline' && box.height > 0)) return true;
+        if (holds(c)) return true;
+      }
+      return false;
+    }
+    // A boundary after the page's own code ran during a change (a custom element's callback), its offset kept within the node;
+    // null when it is no longer in the host.
+    function held(host, node, offset) {
+      var size = 0, c;
+      if (!within(host, node)) return null;
+      if (isText(node)) size = length(node);
+      else for (c = FIRST(node); c; c = NEXT(c)) size++;
+      return [node, offset < size ? offset : size];
+    }
     // Takes out what a deletion emptied at the far end of a range: texts, inline elements and blocks, up to what holds its
     // start; a table cell keeps its line.
     function clearEnd(host, node, start) {
@@ -413,7 +441,7 @@
         if (isText(node)) {
           if (length(node) !== 0) break;
         } else {
-          if (!isElement(node) || isUnit(node) || !isEditable(node) || filled(node)) break;
+          if (!isElement(node) || isUnit(node) || !isEditable(node) || filled(node) || holds(node)) break;
           if (CELLS[style(node).display] === 1) {
             INSERT_BEFORE(node, CREATE_ELEMENT(OWNER(host), 'br'), null);
             break;
@@ -474,13 +502,15 @@
         if (!within(host, t[0])) {
           t[0] = START_NODE(range);
           t[1] = START_OFFSET(range);
-        } else if (isText(t[0]) && t[1] > length(t[0])) {
-          t[1] = length(t[0]);
         }
         clearEnd(host, last, t[0]);
+        // White space at the start of what is left after the range is drawn again where it now stands beside other space.
+        if (kind !== INSERT && last !== t[0] && within(host, last) && isText(last)) rebalance(host, last, 0, 0);
       }
-      node = t[0];
-      offset = t[1];
+      at = held(host, t[0], t[1]);
+      if (!at) return true;
+      node = at[0];
+      offset = at[1];
       if (kind === INSERT) {
         at = insert(host, node, offset, text);
         node = at[0];
@@ -488,8 +518,10 @@
       } else {
         point = prune(host, node);
         if (point) { node = point[0]; offset = point[1]; }
-        rebalance(host, node, offset, offset);
-        at = holdLine(host, node, offset);
+        at = held(host, node, offset);
+        if (!at) return true;
+        rebalance(host, at[0], at[1], at[1]);
+        at = holdLine(host, at[0], at[1]);
         at = canonical(host, at[0], at[1]);
         node = at[0];
         offset = at[1];
