@@ -64,6 +64,16 @@ def moved(before=""):
                    "<img src={A}/a-self.gif><img src={B}/a-other.gif>")
 
 
+def clicked_frame(url):
+    """A frame at the page's top left corner, where a click reaches it."""
+    return "<body style='margin:0'><iframe style='border:0;width:300px;height:200px' src='%s'></iframe>" % url
+
+
+def move_top_on_click(url):
+    """A page that moves the top-level window to a URL when it is clicked."""
+    return ("<body style='margin:0;height:200px' onclick=\"console.log('told click');top.location='%s'\">x" % url)
+
+
 def on_load(script):
     """A script that runs once the document has loaded."""
     return "<script>onload=()=>{%s}</script>" % script
@@ -108,6 +118,23 @@ PAGES = {
     "parent": (SELF, frame("/plain") + "<script>onload=()=>{frames[0].location="
                "'data:text/html,<img src={A}/a-self.gif><img src={B}/a-other.gif>'}</script>"),
     "plain": ({}, "<p>x</p>"),
+    # Navigations one agent asks another for (view/remote.c).  A window of the
+    # view's agent moves a frame of another agent (remote_navigate).
+    "remote-sibling": ({}, frame("{B}/plain") + frame("/remote-mover") + "<script>onload=()=>frames[1].go()</script>"),
+    "remote-mover": (NONE, "<script>function go(){parent.frames[0].location='%s'}</script>" % moved()),
+    # A link a frame's own agent follows (remote_navigate_own): a download link
+    # reached by the keyboard, which moves the frame here where Chromium
+    # downloads.
+    "remote-link": ({}, clicked_frame("{B}/downloader")),
+    "downloader": (NONE, "<body style='margin:0'><a download style='display:block;height:100px' href='%s'>x</a>" % moved()),
+    # A frame of another agent moves the top-level window after a click
+    # (child_navigate): a data: document is not shown there, a page of the
+    # network is.
+    "top-data": ({}, clicked_frame("{B}/top-data-mover")),
+    "top-data-mover": (NONE, move_top_on_click(moved())),
+    "top-network": ({}, clicked_frame("{B}/top-network-mover")),
+    "top-network-mover": (NONE, move_top_on_click("{A}/top-moved")),
+    "top-moved": ({}, "<script>console.log('told moved')</script><img src={A}/a-self.gif><img src={B}/a-other.gif>"),
     # A frame that moves itself is under the policies of its own document, the parent's not added.
     "own-none": ({}, frame("/self-none")),
     "own-self-none": (SELF, frame("/self-none")),
@@ -184,14 +211,17 @@ port=$(cat "$work/port")
 [ -n "$port" ] || { echo "browser-data-frame-policy-host-test: FAIL (server)"; exit 1; }
 
 # Shows a page and compares the pictures it asked for, and what its frame was told of, with what is expected.
-check() { # PAGE EXPECTED
+check() { # PAGE EXPECTED [OPTION...]
+	page=$1
+	expected=$2
+	shift 2
 	: > "$work/requests"
-	timeout 60 "$browser" --run --threads "http://127.0.0.1:$port/$1" > "$work/$1.out" 2>&1
-	seen=$( { sort "$work/requests"; grep -o 'told .*' "$work/$1.out" | sort -u; } | tr '\n' ' ')
-	if [ "$seen" = "$2" ]; then
-		echo "ok   $1: $seen"
+	timeout 60 "$browser" --run --threads "$@" "http://127.0.0.1:$port/$page" > "$work/$page.out" 2>&1
+	seen=$( { sort "$work/requests"; grep -o 'told .*' "$work/$page.out" | sort -u; } | tr '\n' ' ')
+	if [ "$seen" = "$expected" ]; then
+		echo "ok   $page: $seen"
 	else
-		echo "FAIL $1: $seen ($2expected)"
+		echo "FAIL $page: $seen (${expected}expected)"
 		failed=1
 	fi
 }
@@ -218,6 +248,10 @@ check odd "a-self told moved "
 check sandbox-back "told moved "
 check back-sibling "a1-self a2-self "
 check late-meta "a-other a-self told moved "
+check remote-sibling "told moved "
+check remote-link "told moved " --click=50,180 --key=Tab,Enter
+check top-data "told click " --follow=1 --click=50,50
+check top-network "a-other a-self told click told moved " --follow=1 --click=50,50
 if [ "$failed" -eq 0 ]; then
 	echo "browser-data-frame-policy-host-test: PASS"
 	exit 0
