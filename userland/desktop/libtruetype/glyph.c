@@ -31,6 +31,12 @@
 #define BOLD_ACROSS		(1.0f / 22.0f)
 #define BOLD_UPRIGHT		(1.0f / 36.0f)
 
+/*
+ * How far in pixels an outline may reach from the origin before its box is
+ * not turned into integers: 2^30, which only a damaged font's scales reach.
+ */
+#define MEASURE_REACH		1073741824.0f
+
 static int measure(struct truetype_face *face, unsigned glyph,
 		   struct truetype_outline *outline,
 		   struct truetype_glyph *metrics);
@@ -89,6 +95,11 @@ measure(
 	}
 	truetype_outline_bounds(outline, &minimum_x, &minimum_y,
 				&maximum_x, &maximum_y);
+
+	/* Handles an outline too far out for its box to be held in an int. */
+	if (minimum_x <= -MEASURE_REACH || maximum_x >= MEASURE_REACH ||
+	    minimum_y <= -MEASURE_REACH || maximum_y >= MEASURE_REACH)
+		return ENOTSUP;
 
 	/*
 	 * The box is the whole pixels the outline reaches into.  Growing it

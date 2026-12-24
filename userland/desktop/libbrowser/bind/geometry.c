@@ -148,7 +148,7 @@ static int geometry_rect_set(struct vm_realm *realm, vm_value this_value, const 
 static double geometry_rect_value(const struct geometry_rect *rect, int part);
 
 /* The state of a DOMRect, which refers to nothing. */
-static const struct vm_cell_type geometry_rect_type = { "dom-rect", NULL, NULL, 0 };
+static const struct vm_cell_type geometry_rect_type = { "dom-rect", NULL, NULL, VM_CELL_FIXED };
 
 /*
  * The members of a rectangle, in the order toJSON writes them: DOMRect has
@@ -1228,7 +1228,7 @@ bind_element_scroll_to(
 	}
 
 	/* Succeeded: the document scrolls. */
-	status = bind_window_scroll_to(realm, VM_VALUE_UNDEFINED, args, count, result);
+	status = vm_native_run(realm, bind_window_scroll_to, VM_VALUE_UNDEFINED, args, count, result);
 	return status;
 }
 
@@ -1274,7 +1274,7 @@ bind_element_scroll_by(
 	}
 
 	/* Succeeded: the document scrolls. */
-	status = bind_window_scroll_by(realm, VM_VALUE_UNDEFINED, args, count, result);
+	status = vm_native_run(realm, bind_window_scroll_by, VM_VALUE_UNDEFINED, args, count, result);
 	return status;
 }
 

@@ -193,6 +193,7 @@ struct paint_canvases {
 };
 
 /* The canvases' pictures (canvas-gpu.c). */
+unsigned paint_gpu_canvas_edge(VkPhysicalDevice physical, int forced);
 void canvas_pool_close(struct paint_gpu *gpu);
 void canvas_frame_begin(struct paint_gpu *gpu);
 int canvas_target_take(struct paint_gpu *gpu, const struct img_bitmap *image, size_t *index);

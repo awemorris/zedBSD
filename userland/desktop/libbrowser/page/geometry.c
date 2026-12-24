@@ -3986,6 +3986,7 @@ geometry_child_build(
 	}
 	record->on = 1;
 	record->tree.image_variant = page_image_variant;
+	record->tree.image_pending = page_image_url_pending;
 	record->tree.frame_paint = page_frame_paint;
 	record->tree.frame_remote = page_frame_remote;
 	record->tree.clip_lookup = page_svg_clip_shape;

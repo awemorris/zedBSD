@@ -41,6 +41,17 @@ void h264sw_neon_average(const uint8_t *p0, const uint8_t *p1, size_t p_stride, 
 void h264sw_neon_single(const uint8_t *source, size_t source_stride, int weight, int offset, unsigned log_wd, unsigned width, unsigned height, uint8_t *out, size_t out_stride);
 void h264sw_neon_bipred(const struct h264sw_weight_factors *factors, const uint8_t *p0, const uint8_t *p1, size_t p_stride, unsigned width, unsigned height, uint8_t *out, size_t out_stride);
 
+/*
+ * The NEON entries of luma_edge_across, luma_edge_down, chroma_edge_across
+ * and chroma_edge_down.  Each gives the same samples as the C entry and
+ * takes what the contract of h264sw-dsp.h allows.  None reads outside the
+ * samples that contract names.
+ */
+void h264sw_neon_luma_edge_across(uint8_t *q0, size_t stride, const struct h264sw_dsp_edge *edge);
+void h264sw_neon_luma_edge_down(uint8_t *q0, size_t stride, const struct h264sw_dsp_edge *edge);
+void h264sw_neon_chroma_edge_across(uint8_t *cb, uint8_t *cr, size_t cb_stride, size_t cr_stride, const struct h264sw_dsp_chroma_edge *edge);
+void h264sw_neon_chroma_edge_down(uint8_t *cb, uint8_t *cr, size_t cb_stride, size_t cr_stride, const struct h264sw_dsp_chroma_edge *edge);
+
 #endif
 
 #endif

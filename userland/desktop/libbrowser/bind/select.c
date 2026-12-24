@@ -182,7 +182,7 @@ bind_select_remove(
 
 	/* Overloads are resolved by the argument count alone, so remove(undefined) takes index 0. */
 	if (count == 0) {
-		status = bind_remove(realm, receiver, args, count, result);
+		status = vm_native_run(realm, bind_remove, receiver, args, count, result);
 
 		/* Reports the outcome of the select's own removal. */
 		return status;

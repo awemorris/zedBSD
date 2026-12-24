@@ -263,10 +263,12 @@ struct rtld_object {
 
 	/*
 	 * direct_refs counts the handles of the object and the holds that keep it
-	 * while its constructors run.  bindings lists the objects its references
-	 * are bound to beyond what it needs, and bound_last the object the last
-	 * reference recorded was bound to.  An object stays mapped while one that
-	 * is held or never unloaded reaches it through what each needs and binds.
+	 * while its constructors run, or until a destructor of one of its
+	 * thread-local objects has run at a thread's end.  bindings lists the
+	 * objects its references are bound to beyond what it needs, and
+	 * bound_last the object the last reference recorded was bound to.  An
+	 * object stays mapped while one that is held or never unloaded reaches it
+	 * through what each needs and binds.
 	 */
 	unsigned direct_refs;
 	struct rtld_binding *bindings;
@@ -811,6 +813,8 @@ debug_map_remove(
 }
 
 static void *rtld_dlsym_common(void *value, const char *name, const char *version, const void *caller);
+static void *rtld_object_hold(const void *address);
+static void rtld_object_drop(void *held);
 
 __attribute__((visibility("default")))
 const struct __rtld_exports __rtld_exports = {
@@ -834,6 +838,8 @@ const struct __rtld_exports __rtld_exports = {
     .dladdr = __rtld_dladdr,
     .dl_iterate_phdr = __rtld_dl_iterate_phdr,
     .dlsym_from = rtld_dlsym_common,
+    .object_hold = rtld_object_hold,
+    .object_drop = rtld_object_drop,
 };
 
 
@@ -891,6 +897,7 @@ static intptr_t open_dependency(const char *name, size_t name_length, const stru
 static intptr_t open_search_list(const char *list, const struct rtld_object *owner, const char *name, size_t name_length, char path[RTLD_PATH_MAX]);
 static intptr_t open_search_candidate(const char *directory, size_t directory_length, const char *name, size_t name_length, char path[RTLD_PATH_MAX]);
 static struct rtld_object *find_identity(const struct stat *status);
+static struct rtld_object *find_open_file(intptr_t fd);
 static struct rtld_object *new_object(const char *path);
 static void copy_path(char destination[RTLD_PATH_MAX], const char *source);
 static int absolute_path(char out[RTLD_PATH_MAX], const char *path);
@@ -1792,21 +1799,29 @@ __rtld_dlopen(
 		}
 	}
 
-	/* RTLD_NOLOAD asks only for an object already loaded, which this is not. */
-	if ((flags & RTLD_NOLOAD) != 0) {
-		set_loader_error("shared object not loaded");
-		loader_unlock();
-
-		/* Reports that no result is available. */
-		return NULL;
-	}
-
 	/* The file: at its path, or found where a DT_NEEDED name is (/lib, then /usr/lib for packages; BUG-083). */
 	if (names_file) {
 		copy_path(full_path, path);
 		fd = syscall6(KERN_SYS_open, (uintptr_t)full_path, O_RDONLY, 0, 0, 0, 0);
 	} else {
 		fd = open_dependency(name, length, NULL, full_path);
+	}
+
+	/*
+	 * RTLD_NOLOAD asks only for an object already loaded.  The path may name
+	 * one by another spelling or a link, so the file decides; it is not mapped.
+	 */
+	if ((flags & RTLD_NOLOAD) != 0) {
+		object = find_open_file(fd);
+		if (object == NULL) {
+			set_loader_error("shared object not loaded");
+			loader_unlock();
+
+			/* Reports that no result is available. */
+			return NULL;
+		}
+		present = 1;
+		goto loaded;
 	}
 
 	/* Handles an operation failure. */
@@ -4313,6 +4328,35 @@ find_identity(
 
 	/* Reports that no result is available. */
 	return NULL;
+}
+
+/*
+ * Finds the loaded object of a file just opened and closes the descriptor.
+ * Reports NULL when no object in the process is that file, or when fd is the
+ * error of an open that failed.
+ */
+static struct rtld_object *
+find_open_file(
+	intptr_t fd)
+{
+	struct stat status;
+	struct rtld_object *object;
+	intptr_t result;
+
+	/* No file was opened. */
+	if (raw_error(fd))
+		return NULL;
+
+	/* The file's identity, after which the descriptor is of no more use. */
+	result = syscall6(KERN_SYS_fstat, (uintptr_t)fd, (uintptr_t)&status, 0, 0, 0, 0);
+	(void)syscall6(KERN_SYS_close, (uintptr_t)fd, 0, 0, 0, 0, 0);
+	if (raw_error(result))
+		return NULL;
+
+	/* The object loaded from that file, if any. */
+	object = find_identity(&status);
+
+	return object;
 }
 
 /* Supports the new object operation. */
@@ -8279,6 +8323,83 @@ lookup_generation_next(
 			object_at(i)->lookup_mark = 0;
 		lookup_generation = 1;
 	}
+}
+
+/*
+ * Keeps the object whose segments hold an address loaded until
+ * rtld_object_drop() releases it, and answers it; NULL when no object holds
+ * the address or the object that does is never unloaded.  An object on its
+ * way out is held too: one of its destructors may register work in it.
+ */
+static void *
+rtld_object_hold(
+	const void *address)
+{
+	struct rtld_object *object;
+	struct rtld_object *holder;
+	int contains;
+	unsigned i;
+
+	holder = NULL;
+
+	/* Finds the object and counts the hold in one critical section. */
+	loader_lock();
+
+	/* Takes the object whose segments hold the address. */
+	for (i = 0; i < object_count; i++) {
+		/* A free slot holds nothing. */
+		object = object_at(i);
+		if (!object->active)
+			continue;
+
+		/* Stops at the first object that holds the address. */
+		contains = object_contains(object, (uintptr_t)address, 1, 0);
+		if (contains) {
+			holder = object;
+			break;
+		}
+	}
+
+	/* An object that is never unloaded needs no hold. */
+	if (holder != NULL && holder->permanent)
+		holder = NULL;
+
+	/* The hold counts as a handle does, so the object stays mapped. */
+	if (holder != NULL)
+		holder->direct_refs++;
+
+	loader_unlock();
+
+	/* The held object, or NULL when nothing has to be released. */
+	return holder;
+}
+
+/*
+ * Releases a hold of rtld_object_hold().  It unloads nothing: the caller is a
+ * thread that ends, and a library's destructors may wait for that very thread,
+ * or exit() may be running them in another one.  What nothing uses any more
+ * goes with the next dlclose() that leaves an object without a handle.
+ */
+static void
+rtld_object_drop(
+	void *held)
+{
+	struct rtld_object *object;
+
+	/* Nothing was held. */
+	if (held == NULL)
+		return;
+	object = held;
+
+	/* Gives up the hold alone; the object stays mapped. */
+	loader_lock();
+
+	/* A hold that is not counted breaks the loader's bookkeeping. */
+	if (object->direct_refs == 0)
+		rtld_fatal("invalid shared-object direct reference");
+	object->direct_refs--;
+
+	loader_unlock();
 }
 
 /* Supports the rtld dlsym common operation. */

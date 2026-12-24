@@ -51,8 +51,11 @@ truetype_glyph_design_advance(
 	int *advance)
 {
 	const struct truetype_face *drawn;
+	unsigned drawn_glyph;
 	unsigned index;
+	int units;
 	long scaled;
+	int error;
 
 	/* Refuses missing arguments. */
 	if (face == NULL || advance == NULL)
@@ -63,6 +66,7 @@ truetype_glyph_design_advance(
 	drawn = truetype_resolve_const(face, &index);
 	if (drawn->hmetric_count == 0)
 		return EINVAL;
+	drawn_glyph = index;
 
 	/* Glyphs past the long metrics share the last advance. */
 	if (index >= drawn->hmetric_count)
@@ -72,8 +76,14 @@ truetype_glyph_design_advance(
 	if ((uint32_t)index * 4U + 2U > drawn->hmtx_size)
 		return EINVAL;
 
-	/* The advance is the entry's first field, in the units of the face asked (a companion's em may be another). */
-	scaled = (long)truetype_u16(drawn->hmtx + (size_t)index * 4U);
+	/* The advance is the entry's first field, moved to the face's instance when it has one (variation.c). */
+	units = (int)truetype_u16(drawn->hmtx + (size_t)index * 4U);
+	error = truetype_vary_advance(drawn, drawn_glyph, &units);
+	if (error != 0)
+		return error;
+
+	/* In the units of the face asked (a companion's em may be another). */
+	scaled = (long)units;
 	if (drawn->units_per_em != face->units_per_em && drawn->units_per_em != 0U)
 		scaled = (scaled * (long)face->units_per_em + (long)drawn->units_per_em / 2L) / (long)drawn->units_per_em;
 

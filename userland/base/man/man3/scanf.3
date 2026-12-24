@@ -54,11 +54,28 @@ An ordinary character matches the same character in the input.
 matches a percent sign.
 .IP \(bu
 A conversion specification has the form
-.BR %[*][width][length]conversion .
+.BR %[*][width][m][length]conversion .
 A
 .B *
 suppresses the assignment: the input is converted but no pointer is used.
 The width is a decimal number giving the maximum number of characters to read.
+An
+.B m
+before
+.BR c ,
+.B s
+or
+.B [
+allocates the memory for the item: the argument is then a pointer to a pointer, and the caller frees the memory with
+.BR free (3).
+.IP
+.BI % n $
+in the place of
+.B %
+takes the pointer argument with the number
+.IR n ,
+counting from 1.
+The two forms cannot be mixed in one format.
 .PP
 The length modifiers are
 .BR hh ,
@@ -114,48 +131,88 @@ A null byte is appended.
 .TP
 .B n
 Stores the number of characters read so far.
+It reads nothing, so it works at the end of the input and after a failed read too.
 .PP
 .BR %ls ,
 .BR %lc ,
 and
 .B %l[
-convert to wide characters.
+convert to wide characters;
+.B %S
+and
+.B %C
+are the same as
+.B %ls
+and
+.BR %lc .
 White space is skipped before every conversion except
 .BR c ,
 .BR [ ,
 and
 .BR n .
 .PP
-Not supported: positional arguments
-.RB ( %n$ ),
-the GNU
-.B m
-modifier that allocates the result, the
+The
 .B q
-modifier,
-.B %S
-and
-.BR %C ,
-and the
+modifier and the
 .B '
-flag.
+flag are not supported.
 A conversion character that is not known ends the scan as a matching failure.
 .SH RETURN VALUE
 The number of items that were converted and assigned is returned.
 It is 0 when a matching failure happens before the first assignment, and the number assigned so far when it happens later.
-If the input ends or reading fails before the first assignment,
+If the input ends or reading fails before the first conversion is done,
 .B EOF
-is returned.
+is returned; after it, the number assigned so far.
+A suppressed item
+.RB ( %*d )
+is a conversion too, so that number can be 0;
+.B %n
+and
+.B %%
+are not.
+A format of nothing but white space returns 0 at the end of the input, and
+.B EOF
+when reading fails.
+.PP
+The end of the input ends a number or a string, which then counts.
+A read that fails does not: an item whose characters were being read, or whose end was not seen yet, is neither counted nor stored as a number, and an
+.B m
+item gives no memory.
+The characters that were read for it are lost.
+The array of a
+.BR %s ,
+.B %[
+or
+.B %c
+item that was cut may already hold some of them.
+An item that used up its width was whole before, and counts.
+After such a failure the call reads nothing more.
 .SH ERRORS
 .TP
 .B EINVAL
 .I stream
 is a null pointer
 .RB ( vfscanf ,
-.BR fscanf ).
+.BR fscanf ),
+or
+.I format
+mixes
+.BI % n $
+with plain conversions or names an argument outside 1 to
+.BR NL_ARGMAX .
 .TP
 .BR ENOMEM ", " EILSEQ
 Internal failures while converting a very long number or a wide character set these.
+.PP
+A read of the stream that fails leaves the error of
+.BR read (2)
+in
+.IR errno ;
+it is
+.B EINTR
+when a signal whose action does not have
+.B SA_RESTART
+interrupted the read.
 .PP
 Otherwise
 .I errno

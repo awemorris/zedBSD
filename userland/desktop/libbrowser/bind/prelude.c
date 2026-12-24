@@ -452,6 +452,7 @@ prelude_navigate_frame(
 	struct wb_buffer referrer;
 	struct wb_buffer token;
 	struct bind_post *post;
+	char *rules;
 	int policy;
 	int present;
 	int started;
@@ -521,22 +522,34 @@ prelude_navigate_frame(
 		free(post);
 		return status;
 	}
+
+	/* What the navigation carries of the source's document; without it nothing is navigated. */
+	status = bind_navigation_rules(source, wb_buffer_string(&location), &rules);
+	if (status != 0) {
+		wb_buffer_release(&referrer);
+		wb_buffer_release(&location);
+		free(post);
+		return status;
+	}
+
+	/* A frame of another agent asks its parent's agent to load it; one of this agent is pointed at it here. */
 	if (window->frame == NULL && window->remote_session != NULL && !window->detached) {
 		status = bind_window_request_navigation(window, navigator != window ? bind_window_origin(navigator) : NULL,
 		    wb_buffer_string(&referrer), policy, wb_buffer_string(&location), revalidate ? BIND_NAVIGATION_REVALIDATE : 0,
-		    bind_form_rules(source, wb_buffer_string(&location)), post);
+		    rules, post);
 		if (status == 0 && navigator == window)
 			window->top_navigation_policy = policy;
 		started = status == 0;
 	} else {
 		status = bind_frame_navigate(window, bind_window_origin(navigator), wb_buffer_string(&referrer), policy, wb_buffer_string(&location), location.length,
-		    bind_form_rules(source, wb_buffer_string(&location)), post, &started);
+		    rules, post, &started);
 		if (status == 0 && started)
 			window->frame->child_revalidate = revalidate;
 	}
 	wb_buffer_release(&referrer);
 	wb_buffer_release(&location);
 	free(post);
+	free(rules);
 	if (status != 0)
 		return status;
 
@@ -687,7 +700,6 @@ prelude_navigate_top(
 	struct wb_buffer policy;
 	struct wb_buffer referrer;
 	struct bind_post *post;
-	const char *carried;
 	char *copy;
 	char *rules;
 	int refused;
@@ -728,16 +740,12 @@ prelude_navigate_top(
 	if (source == NULL)
 		source = bind_window_incumbent(realm);
 
-	/* The rules of a form of that window that sends to this URL, copied before anything changes. */
-	rules = NULL;
-	carried = bind_form_rules(source, copy);
-	if (carried != NULL) {
-		rules = strdup(carried);
-		if (rules == NULL) {
-			free(copy);
-			free(post);
-			return ENOMEM;
-		}
+	/* What the navigation carries of that window's document, made before anything changes. */
+	status = bind_navigation_rules(source, copy, &rules);
+	if (status != 0) {
+		free(copy);
+		free(post);
+		return status;
 	}
 
 	/* The request, which the program takes (bind_take_navigation). */
@@ -3528,27 +3536,62 @@ prelude_post_through(
 }
 
 /*
- * Gives the form-action rules a navigation of a window carries: those of the
- * form that sends to the URL now, and NULL for any other navigation.
+ * Gives the rules a navigation of a window to a URL carries of the document that started it (source).
+ *
+ * A URL whose document takes that document's policies (bind_csp_url_inherits) carries them; such a URL has no
+ * redirect to ask a form's rules of.  Any other carries the form-action rules of the form that sends to it now.
+ * *rules is the caller's to free, and NULL when the navigation carries none.  Returns 0, or ENOMEM.
  */
-const char *
-bind_form_rules(
+int
+bind_navigation_rules(
 	const struct bind_window *source,
-	const char *url)
+	const char *url,
+	char **rules)
 {
+	struct wb_buffer carried;
+	int inherits;
 	int differs;
+	int error;
+
+	/* No document started it. */
+	*rules = NULL;
+	if (source == NULL)
+		return 0;
+
+	/* The policies the next document is under. */
+	inherits = bind_csp_url_inherits(url);
+	if (inherits) {
+		wb_buffer_init(&carried);
+		error = bind_csp_carry(source, &carried);
+		if (error == 0) {
+			*rules = strdup(wb_buffer_string(&carried));
+			if (*rules == NULL)
+				error = ENOMEM;
+		}
+		wb_buffer_release(&carried);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the navigation carries the policies. */
+		return 0;
+	}
 
 	/* No form of the window sends now. */
-	if (source == NULL || source->form_rules == NULL || source->form_rules_url == NULL)
-		return NULL;
+	if (source->form_rules == NULL || source->form_rules_url == NULL)
+		return 0;
 
 	/* A navigation elsewhere is not the form's. */
 	differs = strcmp(source->form_rules_url, url);
 	if (differs != 0)
-		return NULL;
+		return 0;
 
-	/* The form's rules. */
-	return source->form_rules;
+	/* A copy of the form's rules, which the form's send may outlive. */
+	*rules = strdup(source->form_rules);
+	if (*rules == NULL)
+		return ENOMEM;
+
+	/* Succeeded: the navigation carries the form's rules. */
+	return 0;
 }
 
 /*
@@ -4878,6 +4921,7 @@ prelude_frame_find(
 	struct wb_buffer location;
 	struct wb_buffer referrer;
 	vm_value name;
+	char *rules;
 	int present;
 	int started;
 	int status;
@@ -4910,10 +4954,14 @@ prelude_frame_find(
 	post = NULL;
 	if (status == 0 && present && bind_form_post_take(asker, wb_buffer_string(&location), &post)) {
 		wb_buffer_init(&referrer);
+		rules = NULL;
 		status = bind_window_referrer_url(asker, &referrer);
 		if (status == 0)
+			status = bind_navigation_rules(asker, wb_buffer_string(&location), &rules);
+		if (status == 0)
 			status = bind_frame_navigate(found.window, bind_window_origin(asker), wb_buffer_string(&referrer), bind_window_referrer_policy(asker),
-			    wb_buffer_string(&location), location.length, bind_form_rules(asker, wb_buffer_string(&location)), post, &started);
+			    wb_buffer_string(&location), location.length, rules, post, &started);
+		free(rules);
 		wb_buffer_release(&referrer);
 	}
 	free(post);
@@ -4954,6 +5002,7 @@ prelude_window_navigate(
 	const struct bind_window *saved_navigator;
 	const char *saved_origin;
 	const char *saved_url;
+	char *rules;
 	unsigned saved_sandbox;
 	int saved_activation;
 	int saved_activated;
@@ -4989,6 +5038,7 @@ prelude_window_navigate(
 	memset(&base_url, 0, sizeof(base_url));
 	memset(&place, 0, sizeof(place));
 	post = NULL;
+	rules = NULL;
 	status = prelude_utf8_argument(args, count, 1, &text, &present);
 	if (status == 0 && !present)
 		status = EINVAL;
@@ -5053,12 +5103,14 @@ prelude_window_navigate(
 	if (status == 0 && !bind_form_post_take(source, wb_buffer_string(&href), &post))
 		goto done;
 	if (status == 0)
+		status = bind_navigation_rules(source, wb_buffer_string(&href), &rules);
+	if (status == 0)
 		status = bind_window_request_navigation(target, bind_window_origin(source), wb_buffer_string(&referrer),
 		    source->navigation_referrer_policy != 0 ? source->navigation_referrer_policy : bind_window_referrer_policy(source),
-		    wb_buffer_string(&href), vm_to_boolean(js_argument(args, count, 2)), bind_form_rules(source, wb_buffer_string(&href)),
-		    post);
+		    wb_buffer_string(&href), vm_to_boolean(js_argument(args, count, 2)), rules, post);
 
 done:
+	free(rules);
 	free(post);
 	net_url_release(&place);
 	net_url_release(&base_url);
@@ -8503,7 +8555,7 @@ prelude_rule_info(
 	*result = VM_VALUE_UNDEFINED;
 	if (count < 2U)
 		return 0;
-	return bind_cssom_rule_info(realm, args[0], args + 1, count - 1U, result);
+	return vm_native_run(realm, bind_cssom_rule_info, args[0], args + 1, count - 1U, result);
 }
 
 /* sheetMedia(sheet): the media text of a sheet; sheetMediaSet(sheet, text) sets it. */
@@ -8519,7 +8571,7 @@ prelude_sheet_media(
 	*result = VM_VALUE_UNDEFINED;
 	if (count < 1U)
 		return 0;
-	return bind_cssom_media_text(realm, args[0], args + 1, count - 1U, result);
+	return vm_native_run(realm, bind_cssom_media_text, args[0], args + 1, count - 1U, result);
 }
 
 static int
@@ -8534,7 +8586,7 @@ prelude_sheet_media_set(
 	*result = VM_VALUE_UNDEFINED;
 	if (count < 2U)
 		return 0;
-	return bind_cssom_media_set(realm, args[0], args + 1, count - 1U, result);
+	return vm_native_run(realm, bind_cssom_media_set, args[0], args + 1, count - 1U, result);
 }
 
 /* ruleReplace(sheet, index, text): replaces a rule of a sheet and gives its new identity. */
@@ -8550,7 +8602,7 @@ prelude_rule_replace(
 	*result = VM_VALUE_UNDEFINED;
 	if (count < 3U)
 		return 0;
-	return bind_cssom_rule_replace(realm, args[0], args + 1, count - 1U, result);
+	return vm_native_run(realm, bind_cssom_rule_replace, args[0], args + 1, count - 1U, result);
 }
 
 /* setPopover(element, open, modal): whether the element is in the top layer, as a popover or as a modal dialog (the page is styled again). */

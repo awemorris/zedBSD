@@ -43,6 +43,14 @@
 uint64_t wb_os_monotonic_ns(void);
 
 /*
+ * Reports the processor time the calling thread has used, in nanoseconds,
+ * where the system counts it (POSIX: CLOCK_THREAD_CPUTIME_ID), and the
+ * monotonic time where it does not.  Only differences of one thread's two
+ * readings are meaningful.
+ */
+uint64_t wb_os_thread_ns(void);
+
+/*
  * Reports the wall clock: nanoseconds since 1970-01-01 00:00 UTC (negative
  * before; leap seconds are not counted).  POSIX:
  * clock_gettime(CLOCK_REALTIME).  Windows: GetSystemTimePreciseAsFileTime

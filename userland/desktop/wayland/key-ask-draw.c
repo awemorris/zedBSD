@@ -260,8 +260,9 @@ kwl_key_ask_draw(
 	key_draw_accounts(server, command, view, &layout, armed);
 	key_draw_buttons(server, command, view, &card, &layout, armed);
 
-	/* A frame was drawn. */
-	kwl_key_view_drawn(now);
+	/* A whole frame was drawn: the clocks the dialog is armed by do not count a frame of a part alone. */
+	if (server->dirty != 0)
+		kwl_key_view_drawn(now);
 }
 
 /*

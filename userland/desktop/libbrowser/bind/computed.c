@@ -254,6 +254,10 @@ enum computed_property {
 	COMPUTED_MASK_POSITION_Y,
 	COMPUTED_MASK_POSITION,
 	COMPUTED_MASK_SIZE,
+	COMPUTED_MASK_ORIGIN,
+	COMPUTED_MASK_CLIP,
+	COMPUTED_MASK_COMPOSITE,
+	COMPUTED_MASK_MODE,
 	COMPUTED_STOP_COLOR,
 	COMPUTED_STOP_OPACITY,
 	COMPUTED_FILL_OPACITY,
@@ -410,7 +414,8 @@ static int computed_write_url(const struct vm_string *url, struct wb_units *out)
 static int computed_background_image(const struct css_style *style, struct wb_units *out);
 static int computed_background_list(const struct css_style *style, int property, struct wb_units *out);
 static int computed_background_entry(const struct css_background_layer *layer, int property, struct wb_units *out);
-static int computed_mask_entry(const struct css_style *style, int property, struct wb_units *out);
+static int computed_mask_list(const struct css_style *style, int property, struct wb_units *out);
+static int computed_mask_entry(const struct css_mask_layer *layer, int property, struct wb_units *out);
 static int computed_shape_outside(const struct css_shape *shape, int omitted, struct wb_units *out);
 static int computed_offset_rotate(const struct css_style *style, struct wb_units *out);
 static int computed_offset_path(const struct css_offset_path *path, struct wb_units *out);
@@ -488,7 +493,7 @@ static int computed_backdrop_filter(const struct css_style *style, struct wb_uni
 static int computed_filter_list(const struct css_filter *filters, int count, unsigned current, struct wb_units *out);
 
 /* The state of a computed declaration, which marks its element's object. */
-static const struct vm_cell_type computed_ref_type = { "computed-style", computed_trace, NULL, 0 };
+static const struct vm_cell_type computed_ref_type = { "computed-style", computed_trace, NULL, VM_CELL_FIXED };
 
 /*
  * Properties the style engine does not read but the CSSOM still lists, with
@@ -527,11 +532,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	/* The engine places every background image in the padding box. */
 	{ "background-origin", "padding-box" },
 	{ "list-style-image", "none" },
-	/* The engine reads one mask layer, alpha from its image, in the border box. */
-	{ "mask-clip", "border-box" },
-	{ "mask-origin", "border-box" },
-	{ "mask-mode", "match-source" },
-	{ "mask-composite", "add" },
 	{ "mask-type", "luminance" },
 	{ "empty-cells", "show" },
 	/* The caret takes the text color (its value "auto" is currentcolor). */
@@ -544,9 +544,6 @@ static const struct computed_fallback computed_unlisted_fallbacks[] = {
 	{ "text-wrap", "wrap" },
 	{ "overscroll-behavior", "auto" },
 	{ "-webkit-text-size-adjust", "auto" },
-	{ "-webkit-mask-clip", "border-box" },
-	{ "-webkit-mask-origin", "border-box" },
-	{ "-webkit-mask-composite", "add" },
 	{ NULL, NULL }
 };
 
@@ -710,6 +707,10 @@ static const struct computed_entry computed_entries[] = {
 	{ "mask-repeat", COMPUTED_MASK_REPEAT },
 	{ "mask-position", COMPUTED_MASK_POSITION },
 	{ "mask-size", COMPUTED_MASK_SIZE },
+	{ "mask-origin", COMPUTED_MASK_ORIGIN },
+	{ "mask-clip", COMPUTED_MASK_CLIP },
+	{ "mask-composite", COMPUTED_MASK_COMPOSITE },
+	{ "mask-mode", COMPUTED_MASK_MODE },
 	{ "-webkit-mask-position-x", COMPUTED_MASK_POSITION_X },
 	{ "-webkit-mask-position-y", COMPUTED_MASK_POSITION_Y },
 	{ "opacity", COMPUTED_OPACITY },
@@ -864,6 +865,9 @@ static const char *const computed_attachments[] = { "scroll", "fixed" };
 
 /* The names of background-clip, by the style's number for it. */
 static const char *const computed_clips[] = { "border-box", "padding-box", "content-box", "text" };
+static const char *const computed_mask_boxes[] = { "border-box", "padding-box", "content-box", "no-clip" };
+static const char *const computed_mask_composites[] = { "add", "subtract", "intersect", "exclude" };
+static const char *const computed_mask_modes[] = { "match-source", "alpha", "luminance" };
 
 /* The names of the reference boxes of shape-outside and clip-path, by enum css_shape_box. */
 static const char *const computed_shape_boxes[] = {
@@ -2043,7 +2047,7 @@ computed_trace(
 
 	/* The element. */
 	ref = (struct computed_ref *)cell;
-	vm_heap_mark_value(heap, ref->element);
+	VM_HEAP_TRACE_VALUE(heap, ref->element);
 }
 
 /* A box shorthand a computed declaration reports: its name, whether it is four-sided (4), two-sided (2) or a border (3: width style color), and its longhands. */
@@ -2113,7 +2117,7 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
 #define COMPUTED_SHORTHAND_SLOTS	128U
 #define COMPUTED_GROUP_SLOTS	8U
 #define COMPUTED_SPECIAL_SLOTS	64U
-#define COMPUTED_SPECIAL_COUNT	22U
+#define COMPUTED_SPECIAL_COUNT	25U
 #define COMPUTED_NO_ENTRY	((size_t)-1)
 
 /*
@@ -2145,6 +2149,9 @@ static const struct computed_entry computed_specials[] = {
 	{ "column-rule", COMPUTED_COLUMN_RULE },
 	{ "container", COMPUTED_CONTAINER },
 	{ "text-emphasis", COMPUTED_TEXT_EMPHASIS },
+	{ "-webkit-mask-clip", COMPUTED_MASK_CLIP },
+	{ "-webkit-mask-origin", COMPUTED_MASK_ORIGIN },
+	{ "-webkit-mask-composite", COMPUTED_MASK_COMPOSITE },
 	{ NULL, 0 }
 };
 
@@ -4135,7 +4142,7 @@ bind_computed_smooth(
 		{ COMPUTED_TEXT_DECORATION_LINE, COMPUTED_TEXT_DECORATION_SKIP_INK }, { COMPUTED_WRITING_MODE, COMPUTED_UNICODE_BIDI },
 		{ COMPUTED_GRID_AUTO_FLOW, COMPUTED_GRID_AREA }, { COMPUTED_FLEX_FLOW, COMPUTED_MIX_BLEND_MODE },
 		{ COMPUTED_CONTENT, COMPUTED_TOUCH_ACTION }, { COMPUTED_BACKGROUND_REPEAT, COMPUTED_BACKGROUND_CLIP },
-		{ COMPUTED_MASK_REPEAT, COMPUTED_MASK_REPEAT }
+		{ COMPUTED_MASK_REPEAT, COMPUTED_MASK_REPEAT }, { COMPUTED_MASK_ORIGIN, COMPUTED_MASK_MODE }
 	};
 	struct css_background_layer layer;
 	const struct css_length *length;
@@ -4742,20 +4749,16 @@ computed_write_keyword(
 		error = computed_shape_outside(style->shape_outside, CSS_SHAPE_MARGIN_BOX, out);
 		break;
 	case COMPUTED_MASK_IMAGE:
-		/* The mask's first layer, the only one the engine keeps: a gradient, the URL in quotes, or none. */
-		if (style->mask_gradient != NULL)
-			error = computed_gradient(style->mask_gradient, out);
-		else if (style->mask_image != NULL)
-			error = computed_write_url(style->mask_image, out);
-		else
-			error = computed_ascii("none", out);
-		break;
 	case COMPUTED_MASK_REPEAT:
 	case COMPUTED_MASK_POSITION_X:
 	case COMPUTED_MASK_POSITION_Y:
 	case COMPUTED_MASK_POSITION:
 	case COMPUTED_MASK_SIZE:
-		error = computed_mask_entry(style, property, out);
+	case COMPUTED_MASK_ORIGIN:
+	case COMPUTED_MASK_CLIP:
+	case COMPUTED_MASK_COMPOSITE:
+	case COMPUTED_MASK_MODE:
+		error = computed_mask_list(style, property, out);
 		break;
 	case COMPUTED_BORDER_IMAGE_SOURCE:
 	case COMPUTED_BORDER_IMAGE_SLICE:
@@ -5945,15 +5948,63 @@ computed_background_entry(
 	return computed_length(&layer->size[1], out);
 }
 
-/* Writes a mask longhand of the first layer, the only one the engine keeps, as the background's longhand of a layer is written. */
+/* Writes a mask longhand that has an entry for each layer, with ", " between them. */
 static int
-computed_mask_entry(
+computed_mask_list(
 	const struct css_style *style,
 	int property,
 	struct wb_units *out)
 {
-	struct css_background_layer layer;
+	struct css_mask_layer layer;
+	int layers;
+	int index;
+	int error;
+
+	/* Each layer's entry, the lists cycled to the image list's length. */
+	layers = css_mask_layer_count(style);
+	for (index = 0; index < layers; index++) {
+		css_mask_layer(style, index, &layer);
+		if (index > 0) {
+			error = computed_ascii(", ", out);
+			if (error != 0)
+				return error;
+		}
+		error = computed_mask_entry(&layer, property, out);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: every layer is written. */
+	return 0;
+}
+
+/* Writes one layer's entry of a mask longhand, as the background's longhand of a layer is written for those it shares. */
+static int
+computed_mask_entry(
+	const struct css_mask_layer *layer,
+	int property,
+	struct wb_units *out)
+{
 	int background;
+
+	/* The image: a gradient, the URL in quotes, or none. */
+	if (property == COMPUTED_MASK_IMAGE) {
+		if (layer->base.gradient != NULL)
+			return computed_gradient(layer->base.gradient, out);
+		if (layer->base.image != NULL)
+			return computed_write_url(layer->base.image, out);
+		return computed_ascii("none", out);
+	}
+
+	/* The keywords of the mask's own. */
+	if (property == COMPUTED_MASK_ORIGIN)
+		return computed_name(computed_mask_boxes, 4, layer->origin, out);
+	if (property == COMPUTED_MASK_CLIP)
+		return computed_name(computed_mask_boxes, 4, layer->clip, out);
+	if (property == COMPUTED_MASK_COMPOSITE)
+		return computed_name(computed_mask_composites, 4, layer->composite, out);
+	if (property == COMPUTED_MASK_MODE)
+		return computed_name(computed_mask_modes, 3, layer->mode, out);
 
 	/* The background's longhand that writes the same field. */
 	if (property == COMPUTED_MASK_REPEAT)
@@ -5966,16 +6017,7 @@ computed_mask_entry(
 		background = COMPUTED_BACKGROUND_POSITION;
 	else
 		background = COMPUTED_BACKGROUND_SIZE;
-
-	/* The mask's fields as a layer. */
-	memset(&layer, 0, sizeof(layer));
-	layer.repeat = style->mask_repeat;
-	layer.position[0] = style->mask_position[0];
-	layer.position[1] = style->mask_position[1];
-	layer.size_keyword = style->mask_size_keyword;
-	layer.size[0] = style->mask_size[0];
-	layer.size[1] = style->mask_size[1];
-	return computed_background_entry(&layer, background, out);
+	return computed_background_entry(&layer->base, background, out);
 }
 
 /*
@@ -6993,7 +7035,8 @@ computed_gradient_length(
 
 	/* A computed length is written as the other lengths are. */
 	if (length->kept != 0) {
-		error = computed_length(&length->length, out);
+		sum = css_gradient_held_length(length->percent, &length->held);
+		error = computed_length(&sum, out);
 		return error;
 	}
 
@@ -7019,6 +7062,7 @@ computed_gradient_stop(
 	struct wb_units *out)
 {
 	const struct css_gradient_stop *stop;
+	struct css_length length;
 	int error;
 
 	/* The color of a color stop. */
@@ -7045,7 +7089,8 @@ computed_gradient_stop(
 
 	/* The position in its unit; a computed length is written as the other lengths are. */
 	if (stop->unit == CSS_GRADIENT_AT_LENGTH) {
-		error = computed_length(&stop->length, out);
+		length = css_gradient_held_length(stop->position, &stop->held);
+		error = computed_length(&length, out);
 		return error;
 	}
 	if (stop->unit == CSS_GRADIENT_AT_PERCENT) {

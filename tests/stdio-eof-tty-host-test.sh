@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds ex, mailx and pax for the host and runs
 # tests/stdio-eof-tty-host-test.py against them: an end of file typed at a
-# question answers that question only, and the program goes on.
+# question answers that question only, and the program goes on.  At the
+# questions of mailx the interrupt key is typed too.
 #
 #   sh tests/stdio-eof-tty-host-test.sh [WORKDIR]
 #

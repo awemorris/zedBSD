@@ -914,7 +914,7 @@ bind_output_default_value_get(
 		*result = vm_value_cell(&element->output_default->cell);
 		return 0;
 	}
-	return bind_output_value_get(realm, this_value, args, count, result);
+	return vm_native_run(realm, bind_output_value_get, this_value, args, count, result);
 }
 
 /* Sets an output's default value: its text while it has no saved one, else the saved one (defaultValue). */

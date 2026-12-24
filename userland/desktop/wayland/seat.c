@@ -1152,6 +1152,7 @@ kwl_seat_key(
 	uint32_t others;
 	int tapped;
 	int taken;
+	int confirmed;
 	int secret;
 	int hidden;
 	int shown;
@@ -1232,7 +1233,7 @@ kwl_seat_key(
 	}
 
 	/* A key typed commits the on-screen keyboard's reading first (keyboard.c, ws102-p026). */
-	kwl_keyboard_key_typed(server, state);
+	confirmed = kwl_keyboard_key_typed(server, key, state);
 
 	/*
 	 * The Windows key pressed alone opens or closes App Home (ws142-p002),
@@ -1381,6 +1382,12 @@ kwl_seat_key(
 		taken = kwl_plain_shell_key(server, time, key, state);
 		if (taken)
 			return;
+	}
+
+	/* An Enter that committed the on-screen keyboard's reading does nothing else. */
+	if (confirmed) {
+		seat_key_pressed(server, state);
+		return;
 	}
 
 	/* The input method takes the key while it serves a text input (input-method.c). */

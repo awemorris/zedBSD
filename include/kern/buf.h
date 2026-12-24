@@ -17,6 +17,7 @@
 #include <uapi/sysctl.h>
 
 struct disk;
+struct disk_tries;
 struct io_context;
 
 enum buf_io_state {
@@ -33,6 +34,9 @@ enum buf_io_state {
 
 #define BUF_INVALIDATE_DISCARD	0x0001U
 #define BUF_RECLAIM_WRITE	0x0001U
+
+/* The file owners a line's content record tells apart. */
+#define BUF_OWNERS		2U
 
 struct buf {
 	struct disk *b_disk;
@@ -88,6 +92,30 @@ struct buf {
 	 * Under b_lock, changed by the busy owner (ws073-p053, BUG-163).
 	 */
 	uint32_t b_unjournaled;
+	/*
+	 * Whose bytes wait to be written, a bit a block: b_metadata for what is
+	 * no file's content, and b_owned[n] for the content of b_owner[n].
+	 * Under b_lock, changed by the busy owner.
+	 */
+	uint32_t b_metadata;
+	uint32_t b_owned[BUF_OWNERS];
+	uint64_t b_owner[BUF_OWNERS];
+	/*
+	 * The counted failures of the line's write, whether the last one was of
+	 * content, and when it was.  The busy owner only.
+	 */
+	unsigned b_failures;
+	int b_failed_content;
+	uint64_t b_failed_at;
+	/*
+	 * A mask of the blocks whose copy in the line may be older than the
+	 * disk's: another claim's owner may have written them beneath the
+	 * cache.  They are never blocks that wait to be written (b_metadata,
+	 * b_owned, b_unjournaled).  While it is not zero the whole line is not
+	 * written, only the blocks that wait, and a line made clean loses
+	 * BUF_VALID.  Under b_lock, changed by the busy owner.
+	 */
+	uint32_t b_skipped;
 };
 
 /* Zero-initialize before first use. Pins common cache lines, never their busy state. */
@@ -245,6 +273,12 @@ buf_writeback(
 int
 buf_sync(
 	struct disk *disk);
+/*
+ * One pass of buf_sync() and of buf_write_unjournaled() as a step of a
+ * sync that counts what keeps failing (see struct disk_tries).
+ */
+int buf_sync_counted(struct disk *disk, struct disk_tries *tries);
+int buf_write_unjournaled_counted(struct disk *disk, struct disk_tries *tries);
 int
 buf_invalidate(
 	struct disk *disk,

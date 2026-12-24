@@ -193,7 +193,7 @@ promise_element_trace(
 	/* The shared state. */
 	element = (struct promise_element *)cell;
 	if (element->combinator != NULL)
-		vm_heap_mark(heap, &element->combinator->cell);
+		VM_HEAP_TRACE_FIELD(heap, element->combinator);
 }
 
 /* Promise(): only new may make a promise. */

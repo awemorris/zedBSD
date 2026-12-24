@@ -118,10 +118,40 @@ cleanup:
 ```
 
 - C code does not call a native by its name, which would leave its
-  registrations behind. Share a helper with it.
+  registrations behind. Share a helper with it, or run it through
+  `vm_native_run` (below).
 - A node or another shared body that a called script could drop is kept with
   `vm_keep(&slot, node)` in a registered slot. The pointer is to the start of
   the cell, never into it.
+
+### Running a native from C
+
+Two natives that do the same thing share a helper: an ordinary function that
+takes C values (an element, a number, a string's value), and takes its
+registrations off. Each native reads its own arguments and calls it.
+
+Only a native that passes on **the arguments it was itself given** runs the
+other one, through `vm_native_run`, which takes off what the other leaves:
+
+```c
+	vm_value number;
+	int status;
+
+	vm_pin_local(realm->heap, &number);
+	status = vm_native_run(realm, number_call, this_value, args, count, &number);
+	if (status != 0)
+		return status;
+```
+
+- The receiver need not be registered: `vm_native_run` holds it while the
+  native runs. What it holds is its own copy: to use the receiver after the
+  call, register your variable.
+- The arguments are `args` as they were given, from any of them on
+  (`args + 1, count - 1U` when `count` is not 0; with a count of 0 the native
+  reads none, so the address may be the one past the last).
+- The result is the function's own `result`, or a registered variable.
+- `js_builtin_callee` still gives the caller's function, and `new.target` is
+  the caller's: a native that reads either is not run this way.
 
 ### Bodies that an object owns
 
@@ -157,8 +187,9 @@ The core functions take the values they read as `const vm_value *` and write
 their result through a `vm_value *`. Such an address is one of:
 
 - a registered variable, or an element of a registered local array;
-- a variable that holds nothing the collector moves, as above (a number, an
-  atom that is kept alive otherwise);
+- for a value the function only reads, a variable that holds nothing the
+  collector moves, as above (a number, an atom that is kept alive otherwise);
+  never for a result;
 - a field of a local structure, when the field is registered;
 - a slot the function was itself given, passed on as it is: `result`, or
   `args + n` when `n < count` (there is no slot past the last argument; pass
@@ -255,3 +286,37 @@ this document says, and the older functions (`vm_get`, `vm_call`,
 not declared to it. A file without the definition still uses them. Follow the
 file you are in, do not mix the two within one, and define `VM_SLOT_API` in
 every new file.
+
+## A new type of cell
+
+A `struct vm_cell_type` says in its flags whether C code keeps its cells by
+their address. The state behind an object and anything else the first section
+calls never moved says `VM_CELL_FIXED` (or `VM_CELL_PRETENURE`, which also
+makes the cells old at once). A type with neither flag is one of the script's:
+its cells move, and C code holds them in registered slots only.
+
+## The test build
+
+An engine built with `-DVM_GC_TEST_STACK=1` in every file finds what was not
+registered. It collects as the ordinary engine does until its environment has
+`VM_GC_MOVE=1`; then a collection moves every cell that may move, and
+
+- `VM_GC_MOVE_STACK=5` makes the C stack keep nothing but the cells that never
+  move, so that a local variable nobody registered refers to a dead cell,
+  whose bytes are overwritten (`VM_GC_MOVE_DEAD=1`). A forgotten `vm_keep` is
+  not found so, as the stack keeps what it should have kept;
+  `VM_GC_MOVE_STACK=7` makes the stack keep nothing at all, and stops code
+  that is right as long as the stack is scanned;
+- the heap collects only where a value has to be registered: where a cell that
+  may move is made, and where an object or a table grows
+  (`VM_HEAP_GROW_POINT`); never where a cell that does not move is made;
+- `VM_GC_MOVE_FIRST=N` puts the first collection after N allocated bytes, and
+  without `VM_GC_MOVE_EVERY` a short script has only that one. Running a
+  script over many N meets many places; each N fails the same way every time.
+
+Such a build ends the program, with `VM_GC_MOVE` or without, when a place that
+may collect is reached between `vm_no_gc_begin` and `vm_no_gc_end`, and when a
+cell that never moves is made on a thread that has no turn at the heap. Build
+it with the address sanitizer as well: the report says where a dead cell was
+touched. What it finds is what the program ran while a collection came: a run
+without a failure says nothing of the other paths.

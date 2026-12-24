@@ -1,4 +1,5 @@
-# Types ends of file at the questions of ex, mailx and pax on a pseudo-terminal.
+# Types ends of file at the questions of ex, mailx and pax on a pseudo-terminal,
+# and interrupts at those of mailx.
 #
 #   stdio-eof-tty-host-test.py WORKDIR
 #
@@ -14,6 +15,7 @@ import sys
 import time
 
 END = "\x04"
+INTERRUPT = "\x03"
 failures = 0
 
 
@@ -30,13 +32,14 @@ def write(path, text):
         output.write(text)
 
 
-def run(work, program, arguments, typed):
+def run(work, program, arguments, typed, start="/dev/null"):
     """Runs a program on a terminal and types each text once it is quiet.
 
-    Gives what it wrote, how many texts were typed before it ended, and its
-    exit status, or None for a program that had to be stopped.
+    start is the start-up file of mailx.  Gives what it wrote, how many texts
+    were typed before it ended, and its exit status, or None for a program that
+    had to be stopped.
     """
-    environment = {"HOME": work, "MAILRC": "/dev/null", "TERM": "dumb", "PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+    environment = {"HOME": work, "MAILRC": start, "DEAD": os.path.join(work, "dead"), "TMPDIR": work, "TERM": "dumb", "PATH": "/usr/bin:/bin", "LC_ALL": "C"}
     pid, terminal = pty.fork()
     if pid == 0:
         os.chdir(work)
@@ -142,6 +145,92 @@ def test_mailx(work):
             check("Subject: " + subject in sent, case, "the subject was not sent", sent)
 
 
+def test_mailx_interrupt(work):
+    """The interrupt key at the questions mailx asks after the body."""
+    box = os.path.join(work, "box")
+    start = os.path.join(work, "start")
+    delivered = os.path.join(work, "delivered")
+    dead = os.path.join(work, "dead")
+    user = subprocess.run(["id", "-un"], capture_output=True, text=True).stdout.strip()
+    write(box, "From a@b Thu Dec 24 12:00:00 2026\nSubject: s\n\nhello\n\n")
+    once = "(Interrupt -- one more to kill letter)\n"
+    body = ["the subject\n", "the body\n"]
+    twice = body + [END, INTERRUPT, INTERRUPT]
+    name = user + "\n"
+
+    # Each case: its name, the start-up file, what is typed, whether the message is
+    # sent, whether it has a copy, whether it is saved, and a text that is written
+    # with the number of times.
+    cases = [
+        ("twice at Cc", "set askcc\n", twice, False, False, True, once, 1),
+        ("twice at Bcc", "set askbcc\n", twice, False, False, True, once, 1),
+        ("twice at Cc before Bcc", "set askcc\nset askbcc\n", twice, False, False, True, "Bcc: ", 0),
+        ("twice at Cc, not saved", "set askcc\nset nosave\n", twice, False, False, False, once, 1),
+        ("once at Cc", "set askcc\n", body + [END, INTERRUPT, name], True, True, False, once, 1),
+        ("once at Cc and once at Bcc", "set askcc\nset askbcc\n",
+         body + [END, INTERRUPT, "\n", INTERRUPT, "\n"], True, False, False, once, 2),
+        ("once in the body and once at Cc", "set askcc\n",
+         body + [INTERRUPT, END, INTERRUPT, name], True, True, False, once, 2),
+        ("an end at Cc", "set askcc\n", body + [END, END], True, False, False, once, 0),
+        ("ignored at Cc", "set askcc\nset ignore\n",
+         body + [END, INTERRUPT, INTERRUPT, name], True, True, False, "@\nCc: ", 2),
+        ("once at a question of ~h", "", body + ["~h\n", "\n", "\n", INTERRUPT, "\n", END], True, False, False, once, 0),
+    ]
+    for mode in ("receive", "send"):
+        for what, variables, answers, is_sent, has_copy, is_saved, text, times in cases:
+            case = "mailx, %s mode, %s" % (mode, what)
+            write(start, variables)
+            write(delivered, "")
+            write(dead, "old\n")
+            if mode == "receive":
+                arguments = ["-n", "-f", box]
+                typed = ["mail %s\n" % user] + answers + ["echo STILL-$((1+1))\n", "x\n"]
+                expected = 0
+            else:
+                arguments = ["-n", user]
+                typed = answers
+                expected = 0 if is_sent else 1
+            output, count, code = run(work, "mailx", arguments, typed, start)
+            with open(delivered) as message:
+                sent = message.read()
+            with open(dead) as message:
+                saved = message.read()
+            check(count == len(typed), case, "ended after %d of %d texts" % (count, len(typed)), output)
+            check(code == expected, case, "status %s" % code, output)
+            check(("the body" in sent) == is_sent, case, "sent or not", output + sent)
+            check(("Cc: " + user in sent) == has_copy, case, "the copy", output + sent)
+            check(("the body" in saved) == is_saved, case, "saved or not", output + saved)
+            check(is_saved or saved == "old\n", case, "the dead letter changed", saved)
+            check(output.count(text) == times, case, "%r not written %d times" % (text, times), output)
+            check(mode == "send" or "\nSTILL-" in output, case, "the prompt did not come back", output)
+
+    # The option i does what the variable ignore does.
+    write(start, "set askcc\n")
+    write(delivered, "")
+    typed = body + [END, INTERRUPT, INTERRUPT, name]
+    output, count, code = run(work, "mailx", ["-n", "-i", user], typed, start)
+    with open(delivered) as message:
+        sent = message.read()
+    check(code == 0 and "Cc: " + user in sent, "mailx -i", "status %s" % code, output + sent)
+    check(output.count("@\nCc: ") == 2, "mailx -i", "the question was not asked again", output)
+
+    # A message given up at a question leaves the one it was written in as it was.
+    case = "mailx, a message inside another given up at Cc"
+    write(delivered, "")
+    write(dead, "old\n")
+    inner = ["~:mail %s\n" % user, "inner\n", "inside\n", END, INTERRUPT, INTERRUPT]
+    typed = ["mail %s\n" % user] + body + inner + [END, name, "echo STILL-$((1+1))\n", "x\n"]
+    output, count, code = run(work, "mailx", ["-n", "-f", box], typed, start)
+    with open(delivered) as message:
+        sent = message.read()
+    with open(dead) as message:
+        saved = message.read()
+    check(count == len(typed) and code == 0, case, "%d of %d texts, status %s" % (count, len(typed), code), output)
+    check("the body" in sent and "Cc: " + user in sent and "inside" not in sent, case, "the outer message", output + sent)
+    check("inside" in saved, case, "the inner message was not saved", saved)
+    check(output.count(once) == 1, case, "the end was taken for an interrupt", output)
+
+
 def test_pax(work):
     """The new names pax -i asks for."""
     pax = os.path.join(work, "pax")
@@ -167,6 +256,7 @@ def main():
     test_ex(work)
     test_ex_script(work)
     test_mailx(work)
+    test_mailx_interrupt(work)
     test_pax(work)
     return 0 if failures == 0 else 1
 
