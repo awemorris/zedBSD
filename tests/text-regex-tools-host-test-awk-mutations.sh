@@ -76,7 +76,7 @@ mutate A15 text.c 's/buffer_append\(out, encoded, written\);/buffer_append(out, 
 # A16: the end of standard input is remembered after close.
 mutate A16 io.c 's/clearerr\(stdin\);/;/'
 # A17: every text is taken for one byte to a character.
-mutate A17 text.c 's/if \(byte >= 0x80U\)\n\t\t\treturn 0;/if (byte > 0xffU)\n\t\t\treturn 0;/'
+mutate A17 text.c 's/if \(seen >= 0x80U\)/if (seen > 0xffU)/'
 # A18: the locale is taken to have one byte to a character.
 mutate A18 main.c 's/awk\.multibyte = 1;/awk.multibyte = 0;/'
 

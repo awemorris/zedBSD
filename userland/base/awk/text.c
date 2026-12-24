@@ -32,18 +32,20 @@ text_is_bytes(
 	size_t length)
 {
 	size_t position;
-	unsigned char byte;
+	unsigned char seen;
 
 	/* A locale of one byte to a character. */
 	if (!awk.multibyte)
 		return 1;
 
-	/* Looks for a byte that is not ASCII. */
-	for (position = 0; position < length; position++) {
-		byte = (unsigned char)text[position];
-		if (byte >= 0x80U)
-			return 0;
-	}
+	/* Gathers the bits of every byte; with no early exit a compiler can take many bytes at once. */
+	seen = 0;
+	for (position = 0; position < length; position++)
+		seen |= (unsigned char)text[position];
+
+	/* A byte that is not ASCII has the top bit. */
+	if (seen >= 0x80U)
+		return 0;
 
 	/* Succeeded: one byte to a character. */
 	return 1;
