@@ -41,6 +41,10 @@
  *   owner-stuck       another request holds a slot longer than the recovery
  *   suspend-refused   a suspend of a controller that was given up
  *   stopped-clock     the settle wait with a clock that stands still
+ *   slow-stop         the ready bit drops later than the attach would wait
+ *   slow-start        the ready bit comes back later than the attach would wait
+ *   patient-waiter    another thread's recovery outlasts a command's timeout
+ *   after-shutdown    a recovery that runs after a shutdown claimed the controller
  *
  * Build and run it with tests/nvme-lost-controller-host-test.sh.  The last
  * line of a scenario that passes is "NAME: PASS".
@@ -69,6 +73,8 @@ char *strstr(const char *, const char *);
 /* The time limits, in ticks, and when a scenario that still waits is looked at. */
 #define TEST_COMMAND_TICKS	300U
 #define TEST_READY_TICKS	50U
+#define TEST_RESUME_TICKS	100U
+#define TEST_RESET_TICKS	200U
 #define TEST_LIMIT_TICKS	60000U
 
 /* The least time the bus master stays off before an access can count as over. */
@@ -134,8 +140,15 @@ static int config_zero;
 static int master_returns;
 static int never_ready;
 
-/* When another request's slot is given back, 0 without one. */
+/* How long after the enable bit changes the model lets the ready bit follow, and when it will. */
+static uint64_t stop_delay;
+static uint64_t start_delay;
+static uint64_t stop_at;
+static uint64_t start_at;
+
+/* When another request's slot is given back, and another thread's recovery ends; 0 without one. */
 static uint64_t owner_ends;
+static uint64_t recovery_ends;
 
 /* The tick a stopped clock stands at, 0 while it runs. */
 static uint64_t stopped_at;
@@ -201,6 +214,11 @@ static void scenario_disable_worked(void);
 static void scenario_owner_stuck(void);
 static void scenario_suspend_refused(void);
 static void scenario_stopped_clock(void);
+static void scenario_slow_stop(void);
+static void scenario_slow_start(void);
+static void scenario_patient_waiter(void);
+static void scenario_after_shutdown(void);
+static void expect_recovered(void);
 static void wait_forever(void);
 static int pending_now(void);
 static void still_gone(void);
@@ -234,7 +252,11 @@ static const struct scenario scenarios[] = {
 	{ "disable-worked", scenario_disable_worked },
 	{ "owner-stuck", scenario_owner_stuck },
 	{ "suspend-refused", scenario_suspend_refused },
-	{ "stopped-clock", scenario_stopped_clock }
+	{ "stopped-clock", scenario_stopped_clock },
+	{ "slow-stop", scenario_slow_stop },
+	{ "slow-start", scenario_slow_start },
+	{ "patient-waiter", scenario_patient_waiter },
+	{ "after-shutdown", scenario_after_shutdown }
 };
 
 /* The name of the scenario that runs, for the line that says it passed. */
@@ -319,6 +341,10 @@ scenario_hung(void)
 
 	/* Not before the bus master had been off for the settle time. */
 	CHECK(ticks_at_end - first_off >= TEST_SETTLE_TICKS);
+
+	/* The disable that failed was waited for once, not twice. */
+	CHECK(ticks_at_end - dropped_at <
+	    TEST_COMMAND_TICKS + TEST_RESET_TICKS + TEST_SETTLE_TICKS + 100U);
 
 	/* The rest is refused, and nothing is told twice. */
 	expect_refused();
@@ -417,14 +443,19 @@ scenario_busy_handler(void)
 static void
 scenario_resume_failed(void)
 {
+	uint64_t started;
 	int error;
 
 	setup();
 
 	/* The controller hangs in the suspend. */
 	model.state = FATE_HUNG;
+	started = ticks;
 	error = nvme_resume_start(&controller_state);
 	CHECK(error != 0);
+
+	/* The resume waited its own bound, not the recovery's. */
+	CHECK(ticks - started < TEST_RESUME_TICKS + 50U);
 
 	/* Its disk is told as gone. */
 	expect_refused();
@@ -620,6 +651,77 @@ scenario_stopped_clock(void)
 	CHECK(error == ETIMEDOUT);
 }
 
+/* A controller that stops slowly, within the recovery's bound, is brought back. */
+static void
+scenario_slow_stop(void)
+{
+	setup();
+	model.drop = 1;
+	stop_delay = 150U;
+	expect_recovered();
+}
+
+/* One that starts slowly is brought back too. */
+static void
+scenario_slow_start(void)
+{
+	setup();
+	model.drop = 1;
+	start_delay = 150U;
+	expect_recovered();
+}
+
+/* A request that waits for another thread's recovery outlasts a command's timeout. */
+static void
+scenario_patient_waiter(void)
+{
+	int error;
+
+	setup();
+
+	/* The other recovery ends a little after a command would have timed out. */
+	controller_state.io_recovery_needed = 1;
+	controller_state.io_recovery_busy = 1;
+	recovery_ends = ticks + 350U;
+	error = nvme_io_ensure_online(&controller_state);
+	CHECK(error == 0);
+	CHECK(recovery_ends == 0);
+}
+
+/* A recovery that runs after the shutdown claimed the controller leaves it stopped. */
+static void
+scenario_after_shutdown(void)
+{
+	int error;
+
+	setup();
+
+	/* The shutdown's claim is what the flag stands for. */
+	controller_state.shut_down = 1;
+	model.drop = 1;
+	error = request();
+	CHECK(error == 0);
+	CHECK(request_ended == 1);
+	CHECK(request_error == ETIMEDOUT);
+	CHECK(master_ons == 0);
+	CHECK((*model_register(DRV_NVME_REG_CC) & DRV_NVME_CC_ENABLE) == 0);
+}
+
+/* Expects one lost command to be recovered from, with nothing told as lost. */
+static void
+expect_recovered(void)
+{
+	int error;
+
+	error = request();
+	CHECK(error == 0);
+	CHECK(request_ended == 1);
+	CHECK(request_error == 0);
+	CHECK(gone_told == 0);
+	CHECK(failures_logged == 0);
+	CHECK(controller_state.quarantined == 0);
+}
+
 /* Loses a command of a hung controller, and expects the request to wait for good. */
 static void
 wait_forever(void)
@@ -651,6 +753,8 @@ setup(void)
 	controller->io_completion_doorbell = DRV_NVME_REG_DOORBELL_BASE + 12U;
 	controller->ready_timeout_ms = TEST_READY_TICKS;
 	controller->ready_timeout_ticks = TEST_READY_TICKS;
+	controller->resume_timeout_ticks = TEST_RESUME_TICKS;
+	controller->reset_timeout_ticks = TEST_RESET_TICKS;
 	controller->command_timeout_ticks = TEST_COMMAND_TICKS;
 	controller->irq_allocated = 1;
 	type = DRV_PCI_IRQ_MSI;
@@ -662,7 +766,7 @@ setup(void)
 	CHECK(error == 0);
 	error = nvme_admin_queue_memory_reset(controller);
 	CHECK(error == 0);
-	error = nvme_controller_enable(controller);
+	error = nvme_controller_enable(controller, controller->ready_timeout_ticks);
 	CHECK(error == 0);
 
 	/* Reads the namespace and publishes its disk. */
@@ -752,6 +856,14 @@ time_passes(
 		controller_state.irq_busy = 0;
 	}
 
+	/* The other thread's recovery ends and wakes the waiters. */
+	if (recovery_ends != 0 && ticks >= recovery_ends) {
+		recovery_ends = 0;
+		controller_state.io_recovery_busy = 0;
+		controller_state.io_recovery_needed = 0;
+		waitq_wake_all(&controller_state.io_state_waitq);
+	}
+
 	/* The other request gives its slot back, while this one still waits. */
 	if (owner_ends != 0 && ticks >= owner_ends) {
 		owner_ends = 0;
@@ -800,6 +912,15 @@ model_step(void)
 
 	/* The enable bit off resets it. */
 	if ((*model_register(DRV_NVME_REG_CC) & DRV_NVME_CC_ENABLE) == 0) {
+		/* One that is slow to stop keeps its ready bit a while. */
+		if (model.enabled && stop_delay != 0) {
+			if (stop_at == 0)
+				stop_at = ticks + stop_delay;
+			if (ticks < stop_at)
+				return;
+		}
+
+		stop_at = 0;
 		model_reset();
 		return;
 	}
@@ -807,6 +928,15 @@ model_step(void)
 	/* One that does not start again stays without its ready bit. */
 	if (never_ready && !model.enabled)
 		return;
+
+	/* One that is slow to start sets its ready bit a while later. */
+	if (!model.enabled && start_delay != 0) {
+		if (start_at == 0)
+			start_at = ticks + start_delay;
+		if (ticks < start_at)
+			return;
+		start_at = 0;
+	}
 
 	/* The enable bit on starts it with the admin queue the registers name. */
 	if (!model.enabled) {
