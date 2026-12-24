@@ -594,8 +594,10 @@ which gives the window and the input from the system and fills in the rest:
   program sees no PIN and no list of accounts there either. It calls the
   library from a worker thread, one call at a time in a process, and ends the
   operation in `kl_app_dispatch`; after a dialog that may have shown ended
-  without success, it refuses the next one until the person has used the window
-  (a rule for an honest program's pages, not a protection against a program
+  without success, it refuses the next one until the person has used the
+  window, and it refuses an operation whose window is not in front, without
+  waiting for it to come there as the compositor does
+  (rules for an honest program's pages, not a protection against a program
   that calls the library itself). A sign-in's answer does not tell how the
   authenticator was reached. The Android layer answers "not supported" and
   reports no capabilities.

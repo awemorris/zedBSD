@@ -16,7 +16,9 @@
  * success the next operation is refused until the user has used a window
  * again, which the window procedure records (keiui_win32_keys_input).
  * Windows does not say whether its dialog showed, so a job that was inside
- * the library counts as having shown it.  This is a rule for an honest
+ * the library counts as having shown it.  An operation of a window that is
+ * not in front is refused too, so that no dialog comes up over another
+ * program.  These are rules for an honest
  * program's pages, not a protection against a program that calls
  * webauthn.dll itself.
  *
@@ -77,6 +79,7 @@ struct kl_security_key {
 static uint64_t key_refused_ms;
 
 static int key_begin(struct kl_security_key *operation, const struct kl_security_key_request *request);
+static int key_in_front(const struct kl_window *window);
 static int key_agrees(const struct kl_security_key_request *request);
 static void key_stop(struct kl_security_key *operation);
 static void key_end(struct kl_security_key *operation, unsigned error);
@@ -114,6 +117,7 @@ kl_security_key_start(
 	struct kl_app *app;
 	unsigned version;
 	int agrees;
+	int front;
 	int error;
 
 	/* The request as far as the application filled it. */
@@ -156,6 +160,11 @@ kl_security_key_start(
 
 	/* Refused while the user has not used the window since a dialog ended without success. */
 	if (key_refused_ms != 0U && window->input_ms <= key_refused_ms)
+		made->waiting_error = KL_SECURITY_KEY_ERROR_NOT_ALLOWED;
+
+	/* Refused as well while the window is not in front. */
+	front = key_in_front(window);
+	if (!front)
 		made->waiting_error = KL_SECURITY_KEY_ERROR_NOT_ALLOWED;
 
 	/* A request whose relying party, client data and appid disagree is invalid. */
@@ -450,6 +459,22 @@ key_begin(
 	/* Succeeded: the operation holds the job. */
 	operation->job = job;
 	return 0;
+}
+
+/* Tells whether a window, or a dialog that belongs to it, is the one the user works in. */
+static int
+key_in_front(
+	const struct kl_window *window)
+{
+	HWND front;
+
+	/* The window in front, by the one that owns it (a window without an owner is its own); none while it changes. */
+	front = GetAncestor(GetForegroundWindow(), GA_ROOTOWNER);
+	if (front != window->frame)
+		return 0;
+
+	/* Succeeded: it is in front. */
+	return 1;
 }
 
 /*

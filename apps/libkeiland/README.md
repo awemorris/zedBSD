@@ -194,5 +194,7 @@ answers `KL_SECURITY_KEY_AVAILABLE | KL_SECURITY_KEY_PLATFORM`, and 0 without a 
 
 After a dialog that may have shown ended without success (refused, failed or cancelled),
 the next operation is refused until the person presses a key or a button, or puts a finger
-or a pen down, in the window it names.  A sign-in's answer does not tell how the
+or a pen down, in the window it names.  An operation whose window is not in front is
+refused at once (`KL_SECURITY_KEY_ERROR_NOT_ALLOWED`); it does not wait for the window to
+come to the front, as Keiland's compositor does.  A sign-in's answer does not tell how the
 authenticator was reached: its transports are 0 and its attachment is any.
