@@ -28,6 +28,7 @@
 #include "resolution.h"
 #include "updates-check.h"
 #include "timezone.h"
+#include "licenses-load.h"
 
 #include <keiland/keiland.h>
 
@@ -1385,6 +1386,65 @@ struct se_updates {
 	int warned;
 };
 
+/* What About shows: itself, the list of the licenses, or one license. */
+#define SE_LICENSES_ABOUT	0U
+#define SE_LICENSES_LIST	1U
+#define SE_LICENSES_TEXT	2U
+
+/*
+ * The licenses view's controls, numbered apart from the Welcome's: About's
+ * "Licenses" button, the view's Back, a row of the list (its index added)
+ * and a file of the shown license (its index added).
+ */
+#define SE_LICENSES_OPEN	9100
+#define SE_LICENSES_BACK	9101
+#define SE_LICENSES_ROW_BASE	10000
+#define SE_LICENSES_FILE_BASE	20000
+
+/* One line of the shown text: where it starts in the text and how long it is. */
+struct se_license_line {
+	size_t start;
+	size_t length;
+};
+
+/*
+ * About's Licenses view (page-licenses.c): which of its three views shows;
+ * the roots to read (NULL: the installed ones, set only by the host
+ * tests); the readings under way; the list, the row the keys chose and the
+ * scrolls kept to come back to; the shown row and file, their text and the
+ * lines cut from it; the width it was cut for, how far, and, after a width
+ * changed, the place in the text of the line that was at the top, to bring
+ * it back.
+ */
+struct se_licenses {
+	unsigned view;
+	const char *roots[SE_LICENSE_ROOTS];
+	struct se_license_job *list_job;
+	struct se_license_job *text_job;
+	struct se_license_list list;
+	int list_ready;
+	int selected;
+	int reveal;
+	int about_scroll;
+	int list_scroll;
+	size_t row;
+	size_t file;
+	struct se_license_text_read text;
+	int text_ready;
+	struct se_license_line *lines;
+	size_t line_count;
+	size_t line_room;
+	size_t wrap_next;
+	size_t wrap_reserve;
+	int wrap_width;
+	int wrap_done;
+	int anchored;
+	size_t anchor;
+	int anchor_offset;
+	int body_top;
+	int line_height;
+};
+
 /*
  * Settings in one window: the page shown and its history, the list's and
  * the page's scroll, what the last frame drew, and what the pointer is
@@ -1488,6 +1548,9 @@ struct se_app {
 
 	/* What About shows of the machine. */
 	struct se_about about;
+
+	/* About's Licenses view (page-licenses.c). */
+	struct se_licenses licenses;
 
 	/* The titlebar's search and what it found. */
 	struct se_search search;
@@ -1807,6 +1870,17 @@ int se_home_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, i
 int se_about_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
 void se_about_press(struct se_app *app, int index);
 void se_about_follow(struct se_app *app);
+
+/* About's Licenses view (page-licenses.c). */
+void se_licenses_open(struct se_app *app);
+int se_licenses_draw(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width);
+void se_licenses_press(struct se_app *app, int index);
+int se_licenses_key(struct se_app *app, const struct se_event *event);
+int se_licenses_back(struct se_app *app);
+void se_licenses_leave(struct se_app *app);
+void se_licenses_poll(struct se_app *app);
+int se_licenses_wait(const struct se_app *app);
+void se_licenses_close(struct se_app *app);
 
 /* The Welcome (welcome.c, ws164-p002). */
 void se_welcome_start(struct se_app *app);
