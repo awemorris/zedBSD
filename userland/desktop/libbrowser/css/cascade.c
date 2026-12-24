@@ -4289,11 +4289,14 @@ css_style_makes_context(
 	const struct css_style *style,
 	int contained)
 {
+	int masked;
+
 	/* The effects that paint the box and its content as one. */
+	masked = css_style_masked(style);
 	if (style->opacity < 1.0f || style->filter_count != 0 || style->backdrop_filter_count != 0 || style->clip_url != NULL ||
 	    style->clip_shape != NULL || style->transform_set || style->transform_own != 0 || style->isolation != 0 || style->mix_blend_mode != 0 ||
 	    style->perspective.unit != CSS_UNIT_NONE || (style->will_change_contains & CSS_WILL_CHANGE_CONTEXT) != 0 ||
-	    style->mask_image != NULL || style->mask_gradient != NULL)
+	    masked)
 		return 1;
 
 	/* Layout or paint containment, where it applies. */
@@ -26950,6 +26953,15 @@ css_style_masked(
 	struct css_mask_layer layer;
 	int layers;
 	int index;
+
+	/* One plain layer: its image and its gradient are the style's own fields (asked of many boxes, so nothing is copied). */
+	if (style->mask_more == NULL) {
+		if (style->mask_image != NULL || style->mask_gradient != NULL)
+			return 1;
+
+		/* The one layer is none. */
+		return 0;
+	}
 
 	/* Each layer, in order. */
 	layers = css_mask_layer_count(style);

@@ -2459,7 +2459,7 @@ list_group_mask(
 	}
 
 	/* A <mask> element's drawing covers the box, its shadows and outline, whatever the other mask properties say. */
-	if (box->mask_element) {
+	if ((box->mask_elements & 1U) != 0U) {
 		list_mask_element(walk, box);
 		return;
 	}
@@ -9410,7 +9410,7 @@ list_mask_solid(
 		return 0;
 
 	/* A <mask> element's drawing covers more than the color (it is not tiled into it). */
-	if (box->mask_element)
+	if ((box->mask_elements & 1U) != 0U)
 		return 0;
 	if (box->control != DOM_CONTROL_NONE || box->replaced || box->vt_old != NULL || box->vt_new != NULL)
 		return 0;

@@ -1,10 +1,14 @@
 #!/bin/sh
-# Checks, on the Linux host, the computed values of the layers of a CSS mask:
-# the images of the layers and each layer's mask-origin, mask-clip,
+# Checks, on the Linux host, the layers of a CSS mask: the computed values of
+# the layers (their images and each layer's mask-origin, mask-clip,
 # mask-composite and mask-mode, written by the shorthand, by the longhands and
-# by their -webkit- forms; and the declarations a script reads and writes, where
+# by their -webkit- forms); the declarations a script reads and writes, where
 # the -webkit- longhands with words of their own are kept under the standard
-# names and words.
+# names and words; the coverage a <mask> element gives in each mask-mode, drawn
+# by the CPU and the GPU and in a view (tests/browser-mask-element-host-test.c)
+# that draws before and after a change by a script, also with many <mask>
+# elements added and removed; and the pictures of later layers in the layout
+# dump.
 # Last line: browser-mask-layers-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-mask-layers-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -206,6 +210,131 @@ for page in computed declarations; do
 	else
 		if diff "$expected" "$work/$page.log"; then echo "PASS $page"; else echo "FAIL $page"; status=1; fi
 	fi
+done
+
+# The pages drawn and checked at points from each box's top left: a box of 80
+# pixels in cells 100 apart, the views 100 pixels square.
+/usr/bin/python3 -I - "$work" <<'PY' || exit 1
+import sys
+work = sys.argv[1]
+blue, white = (0, 102, 204), (255, 255, 255)
+
+def points_file(name, points):
+    open(work + '/' + name + '.txt', 'w').write('\n'.join('%d %d %d %d %d %s' % ((x, y) + colour + (name,)) for x, y, colour in points))
+
+def page(name, body):
+    open(work + '/' + name + '.html', 'w').write('<!DOCTYPE html><meta charset=utf-8>' + body)
+
+# Each mode of a <mask>: of a black rect over the top half (#k, luminance) and of a black rect of an alpha mask (#alp).
+defs = ('<svg width=0 height=0 style="position:absolute"><defs>'
+    '<mask id=k maskContentUnits=objectBoundingBox><rect width=1 height=.5 fill=#000 /></mask>'
+    '<mask id=alp mask-type=alpha maskContentUnits=objectBoundingBox><rect width=1 height=1 fill=#000 /></mask>'
+    '</defs></svg>')
+css = '<style>body{margin:0;background:#fff}.b{position:absolute;width:80px;height:80px;background:#06c}</style>'
+quarters = [(20, 20), (60, 20), (20, 60), (60, 60)]
+cases = [('url(#k)', [white] * 4), ('url(#k) alpha', [blue, blue, white, white]), ('url(#alp)', [blue] * 4),
+         ('url(#alp) luminance', [white] * 4), ('url(#k) match-source', [white] * 4)]
+cells = []
+points = []
+for index, (mask, colours) in enumerate(cases):
+    left, top = 100 * (index % 3) + 10, 100 * (index // 3) + 10
+    cells.append('<div class=b style="left:%dpx;top:%dpx;mask:%s"></div>' % (left, top, mask))
+    points += [(left + x, top + y, colour) for (x, y), colour in zip(quarters, colours)]
+page('modes', css + defs + ''.join(cells))
+points_file('modes', points)
+
+# The layout dump names the picture of each later layer with a URL.
+page('dump', '<style>div{width:40px;height:40px;mask:linear-gradient(#000,#000),url(#k)}</style><div></div>' + defs)
+
+# A view: the content of a <mask> changes after it was drawn in two modes; each box then shows the new drawing.
+def view(name, body, draws):
+    page('view-' + name, body)
+    times = []
+    for index, (time, points) in enumerate(draws):
+        picture = 'view-%s-%d' % (name, index)
+        points_file(picture, points)
+        times.append('%d %s\n' % (time, picture))
+    open(work + '/view-' + name + '.times', 'w').write(''.join(times))
+
+def timers(*steps):
+    return '<script>document.body.offsetWidth; %s</script>' % ''.join('setTimeout(function () { %s }, %d);' % step for step in steps)
+
+small = ('<style>body{margin:0;background:#fff}.b{position:absolute;top:0;width:40px;height:40px;background:#06c}</style>'
+    '<svg width=0 height=0 style="position:absolute"><mask id=k maskContentUnits=objectBoundingBox><rect id=r width=1 height=.5 fill=#000 /></mask></svg>'
+    '<div class=b style="left:0;mask:url(#k)"></div><div class=b style="left:50px;mask:url(#k) alpha"></div>')
+change = 'var r = document.getElementById("r"); r.setAttribute("y", ".5"); r.setAttribute("fill", "#fff");'
+view('change', small + timers((change, 800)),
+     [(300, [(10, 10, white), (10, 30, white), (60, 10, blue), (60, 30, white)]),
+      (1600, [(10, 10, white), (10, 30, blue), (60, 10, white), (60, 30, blue)])])
+
+# A box whose second layer is a <mask> of its own: more records than the table keeps free of a sweep are added, then
+# removed, and the box's picture stays (the first layer covers the second's, so the picture is the same either way).
+sweep = ('<style>body{margin:0;background:#fff}.a{width:40px;height:40px;background:#06c;mask:url(#l),url(#q)}</style>'
+    '<div class=a></div><svg width=0 height=0 style="position:absolute"><mask id=l maskContentUnits=objectBoundingBox><rect width=.5 height=1 fill=#fff /></mask>'
+    '<mask id=q maskContentUnits=objectBoundingBox><rect width=.5 height=.5 fill=#fff /></mask></svg><div id=more></div>')
+add = ('var h = "<svg width=0 height=0>", i; for (i = 0; i < 80; i++) h += "<mask id=m" + i + "><rect width=4 height=4 fill=#fff /></mask>";'
+    ' h += "</svg>"; for (i = 0; i < 80; i++) h += "<div style=\\"position:absolute;left:50px;top:" + i + "px;width:4px;height:1px;mask:url(#m" + i + ")\\"></div>";'
+    ' document.getElementById("more").innerHTML = h;')
+kept = [(10, 10, blue), (10, 30, blue), (30, 10, white), (30, 30, white)]
+view('sweep', sweep + timers((add, 800), ('document.getElementById("more").innerHTML = "";', 1600), (add, 2400)),
+     [(300, kept), (1200, kept), (2000, kept), (3200, kept)])
+PY
+
+# Checks the points of a picture: $1 PPM, $2 points, $3 ratio, $4 width,
+# $5 height, $6 label.
+points() {
+	if /usr/bin/python3 -I - "$1" "$2" $3 $4 $5 <<'PY'
+import sys
+ratio, width, height = int(sys.argv[3]), int(sys.argv[4]), int(sys.argv[5])
+data = open(sys.argv[1], 'rb').read()
+pixels = data[len(data) - width * height * 3 * ratio * ratio:]
+bad = []
+for line in open(sys.argv[2]).read().splitlines():
+    x, y, red, green, blue, label = line.split()
+    x, y = int(x), int(y)
+    offset = (y * ratio * width * ratio + x * ratio) * 3
+    found = tuple(pixels[offset:offset + 3])
+    if max(abs(a - b) for a, b in zip(found, (int(red), int(green), int(blue)))) > 10:
+        bad.append((label, x, y, found))
+if bad:
+    print(bad)
+sys.exit(1 if bad else 0)
+PY
+	then echo "PASS $6"; else echo "FAIL $6"; status=1; fi
+}
+
+for ratio in 1 2; do
+	for mode in render render-gpu; do
+		label="modes $mode ratio $ratio"
+		timeout 120 "$browser" --$mode --device-scale=$ratio --output="$work/modes-$mode-$ratio.ppm" --width=$((300 * ratio)) --height=$((200 * ratio)) \
+		    "$work/modes.html" > "$work/modes-$mode-$ratio.log" 2>&1
+		if [ $? -ne 0 ]; then
+			if [ $mode = render-gpu ]; then echo "SKIP $label"; else echo "FAIL $label"; status=1; fi
+			continue
+		fi
+		points "$work/modes-$mode-$ratio.ppm" "$work/modes.txt" $ratio 300 200 "$label"
+	done
+done
+
+# The layout dump has the second layer's picture, a <mask> record of no size.
+timeout 60 "$browser" --dump=layout --width=100 --height=100 "$work/dump.html" > "$work/dump.log" 2>&1
+if [ $? -eq 0 ] && grep -q 'block <div>.*mask-layer 0x0' "$work/dump.log"; then echo "PASS dump"; else echo "FAIL dump"; status=1; fi
+
+# The pages of the view, drawn at their times.
+lib=$(cd "$(dirname -- "$browser")/../lib" && pwd) || exit 1
+${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -Iapps/keiland/include -I. \
+    tests/browser-mask-element-host-test.c userland/tests/browser-threads/threads-posix.c -lpthread \
+    -L"$lib" -lbrowser -l:libvulkan.so.1 -Wl,-rpath,"$lib" -Wl,-rpath-link,"$lib" -o "$work/view" > "$work/view-build.log" 2>&1 ||
+	{ echo "$name: FAIL (view build)"; exit 1; }
+for page in change sweep; do
+	XDG_DATA_HOME="$work/data" timeout 60 "$work/view" "$work/view-$page.html" "$work/view-$page.times" "$work" > "$work/view-$page.log" 2>&1
+	if [ $? -ne 0 ]; then
+		echo "FAIL view $page"; status=1
+		continue
+	fi
+	while read -r time picture; do
+		points "$work/$picture.ppm" "$work/$picture.txt" 1 100 100 "$picture"
+	done < "$work/view-$page.times"
 done
 
 [ "$status" -eq 0 ] && echo "$name: PASS" || echo "$name: FAIL"

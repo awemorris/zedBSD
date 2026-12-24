@@ -8388,7 +8388,7 @@ page_paint_patch_box(
 	 */
 	if (page_svg_picture_box(box)) {
 		was = *box->image;
-		image = tree->image_lookup(tree->image_context, page->css, (const struct dom_element *)box->node, box->style, &density);
+		image = tree->image_lookup(tree->image_context, page->css, (const struct dom_element *)box->node, box->style, 0, &density);
 		if (image == NULL || image->width != was.width || image->height != was.height || image->no_ratio != was.no_ratio ||
 		    image->has_natural != was.has_natural || image->natural_width != was.natural_width || image->natural_height != was.natural_height)
 			return EAGAIN;
@@ -8397,7 +8397,7 @@ page_paint_patch_box(
 
 	/* An <img>'s picture, as a layout would find it now (page_img_patchable let one that moves no box differ). */
 	if (dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG) && box->replaced && tree->image_lookup != NULL) {
-		box->image = tree->image_lookup(tree->image_context, page->css, (const struct dom_element *)box->node, box->style, &density);
+		box->image = tree->image_lookup(tree->image_context, page->css, (const struct dom_element *)box->node, box->style, 0, &density);
 		box->image_density = density;
 	}
 
@@ -8425,7 +8425,7 @@ page_img_patchable(
 	/* Only an <img>'s box shows a picture its element finds. */
 	if (!dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG) || !box->replaced || tree->image_lookup == NULL)
 		return 1;
-	image = tree->image_lookup(tree->image_context, page->css, (const struct dom_element *)box->node, box->style, &density);
+	image = tree->image_lookup(tree->image_context, page->css, (const struct dom_element *)box->node, box->style, 0, &density);
 	if (image == box->image && !(density < box->image_density) && !(density > box->image_density))
 		return 1;
 

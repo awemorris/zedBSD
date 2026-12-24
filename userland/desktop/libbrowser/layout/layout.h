@@ -70,8 +70,12 @@ enum layout_box_kind {
  * Finds the decoded image an element shows (NULL when it has none); the
  * page supplies it, so that the layout needs no knowledge of loading.
  */
-/* density (never NULL) is set to the picture's pixels per CSS pixel (1 when the element has no picture, or for a kind of element that has none other than 1). */
-typedef const struct img_bitmap *(*layout_image_lookup)(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style, float *density);
+/*
+ * density (never NULL) is set to the picture's pixels per CSS pixel (1 when the element has no picture, or for a kind of
+ * element that has none other than 1).  mask_layer is the number of the style's mask layer a <mask> element is asked for
+ * (0 for any other element).
+ */
+typedef const struct img_bitmap *(*layout_image_lookup)(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style, int mask_layer, float *density);
 
 struct layout_box;
 
@@ -637,14 +641,20 @@ struct layout_box {
 	 */
 	const struct img_bitmap **background_layers;
 
-	/* The mask image the style names, decoded (NULL when there is none, or it could not be had). */
+	/* The picture of the mask's first layer, decoded (NULL when there is none, or it could not be had). */
 	const struct img_bitmap *mask;
 
 	/*
-	 * Set when the mask is a <mask> element of the document: mask is then its picture's record, which has no size or
-	 * pixels, and the display list asks for a drawing of it at the size it covers.
+	 * The pictures of every layer of a mask with several (in the tree's arena; one entry for each layer, NULL where the
+	 * layer has no URL or its picture is not there).  NULL when the mask has one layer.  Entry 0 is the same as mask.
 	 */
-	unsigned char mask_element;
+	const struct img_bitmap **mask_layers;
+
+	/*
+	 * Bit n is set when layer n of the mask is a <mask> element of the document: that layer's picture is then its
+	 * picture's record, which has no size or pixels, and the display list asks for a drawing of it at the size it covers.
+	 */
+	unsigned char mask_elements;
 
 	/* The border image the style names, decoded (NULL when there is none, a gradient, or it could not be had). */
 	const struct img_bitmap *border_image;
