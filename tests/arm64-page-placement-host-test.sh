@@ -70,24 +70,24 @@ mutate M2 's/if \(pmem_tables_live && error == HAL_ERR_NOMEM\)\n/if (error == HA
 mutate M3 's/first \+ count > low_free_end\)/0)/'
 # Freeing raises the end to the freed run's start only.
 mutate M4 's/low_free_end = first \+ count < PMEM_HIGH_FIRST_PAGE \? first \+ count/low_free_end = first < PMEM_HIGH_FIRST_PAGE ? first/'
-# Any search lowers the end, not only one for a single page.
-mutate M5 's/if \(need == 1U && align_pages == 1U\)/if (need != 0)/'
-# An aligned search for one page lowers the end.
-mutate M6 's/if \(need == 1U && align_pages == 1U\)/if (need == 1U)/'
+# A search does not lower the end to the highest free page first.
+mutate M5 's/\tlow_free_end = free_end\(low_free_end\);\n//'
+# A search lowers the end to the run it found.
+mutate M6 's/(claim_run\(start, need\);\n\tallocated_pages \+= need;\n\t\*block)/low_free_end = start;\n\t$1/'
 # The alignment is dropped.
-mutate M7 's/start -= start % align_pages;//'
-# A word with one free page is skipped.
-mutate M8 's/page_bitmap\[\(end >> 5\) - 1U\] == UINT32_MAX/(page_bitmap[(end >> 5) - 1U] | 1U) == UINT32_MAX/'
-# A word is skipped from an end that is not on a word.
-mutate M9 's/\(end & 31U\) == 0 && page_bitmap/page_bitmap/'
+mutate M7 's/start % align_pages/start % (align_pages \/ align_pages)/'
+# The search down passes over a word whose only free page is its lowest.
+mutate M8 's/(\nfree_end\(\n.*?)while \(word == UINT32_MAX\)/$1while ((word | 1U) == UINT32_MAX)/s'
+# Pages at and above the end are taken as free ones below it.
+mutate M9 's/ \| ~\(UINT32_MAX >> \(31U - \(\(end - 1U\) & 31U\)\)\)//'
 # The pages are not accounted for.
 mutate M10 's/(claim_run\(start, need\);\n)\tallocated_pages \+= need;\n(\t\*block)/$1$2/'
 # A run across the end of the first GiB is not looked for.
 mutate M11 's/(before the high RAM is mapped\. \*\/\n\tif \()error == HAL_ERR_NOMEM/$1!pmem_tables_live/'
 # The end is not set at boot.
 mutate M12 's/\tlow_free_end = PMEM_HIGH_FIRST_PAGE;\n\thal_printf/\thal_printf/'
-# The end never goes down.
-mutate M13 's/\t\tlow_free_end = end;/\t\t(void)end;/'
+# The page below the one found occupied is passed over.
+mutate M13 's/end = free_end\(occupied\);/end = free_end(occupied - 1U);/'
 # Freeing a run that starts below the GiB's end leaves the search above it alone.
 mutate M14 's/first \+ count > PMEM_HIGH_FIRST_PAGE\)/first >= PMEM_HIGH_FIRST_PAGE)/'
 

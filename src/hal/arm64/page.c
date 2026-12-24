@@ -76,8 +76,9 @@ static uint32_t first_free_high_candidate;
 
 /*
  * All pages from this one up to PMEM_HIGH_FIRST_BASE are occupied, so that
- * the search down the first GiB does not start at its top every time.
- * Freeing a page there raises it.  Kept under pmem_lock.
+ * the search down the first GiB does not start at its top every time.  Each
+ * such search first lowers it to just above the highest free page, and
+ * freeing a page there raises it.  Kept under pmem_lock.
  */
 static uint32_t low_free_end;
 
@@ -92,6 +93,7 @@ static volatile unsigned pmem_tables_live;
 static int alloc_ram(size_t size, size_t alignment, uint32_t floor, hal_physaddr_t max_paddr, size_t boundary, hal_physaddr_t *block);
 static int alloc_low_down(size_t size, size_t alignment, hal_physaddr_t *block);
 static void check_boot_reach(hal_physaddr_t block, size_t size);
+static uint32_t free_end(uint32_t end);
 static uint32_t next_free(uint32_t page, uint32_t end);
 static uint32_t next_occupied(uint32_t page, uint32_t end);
 static void claim_run(uint32_t first, uint32_t count);
@@ -320,28 +322,25 @@ alloc_low_down(
 	need = (uint32_t)((size + ARM64_PAGE_SIZE - 1) / ARM64_PAGE_SIZE);
 	align_pages = (uint32_t)(alignment / ARM64_PAGE_SIZE);
 
-	/* Lowers the end of the run until it fits; page 0 is always reserved. */
+	/* Drops the remembered end to the highest free page, whatever the request's length. */
+	low_free_end = free_end(low_free_end);
+
+	/* Moves the run down until it holds no occupied page; page 0 is always reserved. */
 	start = 0;
 	end = low_free_end;
 	while (end > need) {
-		/* Skips a whole occupied word below the end at once. */
-		if ((end & 31U) == 0 && page_bitmap[(end >> 5) - 1U] == UINT32_MAX) {
-			end -= 32U;
-			continue;
-		}
-
-		/* An occupied page in the run rules out every later end above that page. */
+		/* The highest aligned run that ends at or below the end. */
 		start = end - need;
 		start -= start % align_pages;
+
+		/* The run fits when it holds no occupied page. */
 		occupied = next_occupied(start, start + need);
 		if (occupied == start + need)
 			break;
-		end = occupied;
-	}
 
-	/* A search for one page has passed only occupied pages. */
-	if (need == 1U && align_pages == 1U)
-		low_free_end = end;
+		/* No run may hold the occupied page, so the next one ends at or below the free page next under it. */
+		end = free_end(occupied);
+	}
 
 	/* Reports exhaustion when no run remains. */
 	if (end <= need)
@@ -352,6 +351,38 @@ alloc_low_down(
 	allocated_pages += need;
 	*block = (hal_physaddr_t)start * ARM64_PAGE_SIZE;
 	return HAL_OK;
+}
+
+/*
+ * Finds the highest free page below end and reports the number of the page
+ * after it, or 0 when every page below end is occupied; whole occupied words
+ * are skipped at once.
+ */
+static uint32_t
+free_end(
+	uint32_t end)
+{
+	uint32_t word;
+	uint32_t base;
+
+	/* No page lies below page 0. */
+	if (end == 0)
+		return 0;
+
+	/* Bits at and above the end count as occupied in the word that holds the page below it. */
+	base = (end - 1U) & ~31U;
+	word = page_bitmap[base >> 5] | ~(UINT32_MAX >> (31U - ((end - 1U) & 31U)));
+
+	/* Skips whole occupied words down to page 0. */
+	while (word == UINT32_MAX) {
+		if (base == 0)
+			return 0;
+		base -= 32U;
+		word = page_bitmap[base >> 5];
+	}
+
+	/* Succeeded: the page after the highest clear bit. */
+	return base + 32U - (uint32_t)__builtin_clz(~word);
 }
 
 /* Finds the lowest free page in [page, end), or end; whole occupied words are skipped at once. */
