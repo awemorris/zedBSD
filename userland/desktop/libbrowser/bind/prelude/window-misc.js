@@ -400,8 +400,8 @@
           answer = ANSWERS[name];
           if (answer === undefined) throw contextTypeError(FAILED + READ_NAME, "The provided value '" + name + "' is not a valid enum value of type PermissionName.");
           if (typeof answer === 'string') throw contextTypeError(FAILED, answer);
-          if (name === 'push' && !permissionDesc.userVisibleOnly) throw new SAFE_DOM_EXCEPTION(FAILED + "Push Permission without userVisibleOnly:true isn't supported yet.", 'NotSupportedError');
-          if (name === 'fullscreen' && !permissionDesc.allowWithoutGesture) throw contextTypeError(FAILED, 'Fullscreen Permission only supports allowWithoutGesture:true.');
+          if (name === 'push' && !permissionDesc.userVisibleOnly) throw new SAFE_DOM_EXCEPTION(FAILED + 'The push permission is supported only with userVisibleOnly: true.', 'NotSupportedError');
+          if (name === 'fullscreen' && !permissionDesc.allowWithoutGesture) throw contextTypeError(FAILED, 'The fullscreen permission can be asked about only with allowWithoutGesture: true.');
           // The status is of the realm of the Permissions it is asked of (this), whichever realm's query is called.
           return new SAFE_PROMISE(function (resolve) { SET_TIMEOUT(function () { resolve(own.status(answer[0], answer[1])); }, 0); });
         } catch (e) {

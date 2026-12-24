@@ -53,6 +53,7 @@ static void define_statement(struct lk_ctx *ctx, struct lk_statement *statement,
 static int is_referenced_by_script(const struct lk_script *script, const char *name);
 static int collect_inputs(struct lk_ctx *ctx, struct zc_vec *inputs);
 static int check_input(struct lk_ctx *ctx, const struct lk_input_section *input);
+static int check_note(struct lk_ctx *ctx, const struct lk_input_section *input);
 static void match_inputs(struct lk_ctx *ctx, const struct zc_vec *inputs, unsigned char *taken);
 static void match_statement(struct lk_ctx *ctx, struct lk_statement *statement, int discard, const struct zc_vec *inputs, unsigned char *taken);
 static int pattern_takes(const struct lk_ctx *ctx, const struct lk_statement *statement, const struct lk_input_section *input);
@@ -62,7 +63,6 @@ static struct lk_statement *find_named_section(const struct zc_vec *statements, 
 static void append_member(struct lk_ctx *ctx, struct lk_statement *section, struct lk_input_section *input);
 static struct lk_statement *new_input_statement(struct lk_ctx *ctx, unsigned long line);
 static struct lk_statement *new_orphan(struct lk_ctx *ctx, const char *name);
-static int is_placed_section(const struct lk_statement *statement);
 static size_t summarize(const struct lk_script_output *output, uint32_t *type, uint64_t *flags, uint64_t *align, enum lk_section_rank *rank);
 static size_t orphan_position(const struct lk_ctx *ctx, const struct lk_statement *orphan);
 static size_t find_after_class(const struct lk_ctx *ctx, enum lk_section_rank wanted);
@@ -224,6 +224,26 @@ lk_script_settle_got(
 	return 0;
 }
 
+/*
+ * Tells whether a statement is an output section that the output can have, an
+ * orphan or a description other than /DISCARD/: 1 or 0.
+ */
+int
+lk_script_is_section(
+	const struct lk_statement *statement)
+{
+	/* Orphans are sections; so is every description but /DISCARD/. */
+	if (statement->kind == LK_STATEMENT_ORPHAN)
+		return 1;
+	if (statement->kind != LK_STATEMENT_OUTPUT)
+		return 0;
+	if (statement->output->discard != 0)
+		return 0;
+
+	/* A description of a section. */
+	return 1;
+}
+
 /* Makes the name of one assignment, on the pass of its kind: provide 0 takes the plain ones, 1 the PROVIDE ones. */
 static void
 define_statement(
@@ -323,6 +343,9 @@ collect_inputs(
 				continue;
 			}
 			if (status == 0) {
+				status = check_note(ctx, input);
+				if (status != 0)
+					failed = 1;
 				input->discarded = 1;
 				input->output = NULL;
 				continue;
@@ -369,6 +392,49 @@ collect_inputs(
 	return 0;
 }
 
+/* A note section is not kept, so a description other than /DISCARD/ that takes one is refused: 0, or -1 after a diagnostic. */
+static int
+check_note(
+	struct lk_ctx *ctx,
+	const struct lk_input_section *input)
+{
+	const struct lk_statement *statement;
+	const struct lk_statement *inner;
+	struct zc_loc loc;
+	size_t index;
+	size_t other;
+	int status;
+
+	/* Only notes are refused; the other sections left out are dropped as without a script. */
+	if (input->section->type != ZC_SHT_NOTE)
+		return 0;
+
+	/* The first description that takes it, in the order of the script, says whether it was meant to stay. */
+	for (index = 0; index < ctx->script->statements.count; index++) {
+		statement = *(struct lk_statement **)zc_vec_at(&ctx->script->statements, index);
+		if (statement->kind != LK_STATEMENT_OUTPUT)
+			continue;
+		for (other = 0; other < statement->output->statements.count; other++) {
+			inner = *(struct lk_statement **)zc_vec_at(&statement->output->statements, other);
+			if (inner->kind != LK_STATEMENT_INPUT)
+				continue;
+			status = pattern_takes(ctx, inner, input);
+			if (status == 0)
+				continue;
+			if (statement->output->discard != 0)
+				return 0;
+			loc.file = ctx->script->path;
+			loc.line = inner->line;
+			loc.column = 0;
+			zc_error(ctx->diag, &loc, "%s(%s): a note section is not kept; the script may only discard it", input->file->name, input->section->name);
+			return -1;
+		}
+	}
+
+	/* No description takes it: it is left out. */
+	return 0;
+}
+
 /* Refuses a section that a layout made by a script cannot place: 0, or -1 after a diagnostic. */
 static int
 check_input(
@@ -390,6 +456,12 @@ check_input(
 	/* The start-up and termination functions are found through names the layout does not make. */
 	if (section->type == ZC_SHT_PREINIT_ARRAY || section->type == ZC_SHT_INIT_ARRAY || section->type == ZC_SHT_FINI_ARRAY) {
 		zc_error(ctx->diag, NULL, "%s(%s): a table of start-up or termination functions cannot be placed by a linker script", file->name, section->name);
+		return -1;
+	}
+
+	/* Zero-filled memory that is not writable has no use. */
+	if (section->type == ZC_SHT_NOBITS && (section->flags & ZC_SHF_WRITE) == 0) {
+		zc_error(ctx->diag, NULL, "%s(%s): a zero-filled section that is not writable is not supported", file->name, section->name);
 		return -1;
 	}
 
@@ -601,7 +673,7 @@ find_named_section(
 	/* The names of the output sections are unique. */
 	for (index = 0; index < statements->count; index++) {
 		statement = *(struct lk_statement **)zc_vec_at(statements, index);
-		placed = is_placed_section(statement);
+		placed = lk_script_is_section(statement);
 		if (placed == 0)
 			continue;
 		status = strcmp(statement->output->name, name);
@@ -685,23 +757,6 @@ new_orphan(
 
 	/* Succeeded: the new section. */
 	return statement;
-}
-
-/* Tells whether a statement is an output section that the output can have: 1 or 0. */
-static int
-is_placed_section(
-	const struct lk_statement *statement)
-{
-	/* Orphans are sections; so is every description but /DISCARD/. */
-	if (statement->kind == LK_STATEMENT_ORPHAN)
-		return 1;
-	if (statement->kind != LK_STATEMENT_OUTPUT)
-		return 0;
-	if (statement->output->discard != 0)
-		return 0;
-
-	/* A description of a section. */
-	return 1;
 }
 
 /* Gives the type, flags, alignment and class of an output section from its members; returns their number. */
@@ -857,7 +912,7 @@ find_after_class(
 	after = 0;
 	for (index = 0; index < ctx->script->statements.count; index++) {
 		statement = *(struct lk_statement **)zc_vec_at(&ctx->script->statements, index);
-		placed = is_placed_section(statement);
+		placed = lk_script_is_section(statement);
 		if (placed == 0)
 			continue;
 		count = summarize(statement->output, &type, &flags, &align, &rank);
@@ -908,7 +963,7 @@ has_anchor(
 	/* ASSERTs and symbol assignments place nothing. */
 	for (; index < statements->count; index++) {
 		statement = *(struct lk_statement **)zc_vec_at(statements, index);
-		placed = is_placed_section(statement);
+		placed = lk_script_is_section(statement);
 		if (placed != 0)
 			return 1;
 		if (statement->kind != LK_STATEMENT_ASSIGN)
@@ -965,7 +1020,7 @@ check_noload(
 	failed = 0;
 	for (index = 0; index < ctx->script->statements.count; index++) {
 		section = *(struct lk_statement **)zc_vec_at(&ctx->script->statements, index);
-		placed = is_placed_section(section);
+		placed = lk_script_is_section(section);
 		if (placed == 0 || section->output->noload == 0)
 			continue;
 
@@ -1042,7 +1097,7 @@ make_outputs(
 	/* The order in which the sections are made is the order of the layout. */
 	for (index = 0; index < ctx->script->statements.count; index++) {
 		section = *(struct lk_statement **)zc_vec_at(&ctx->script->statements, index);
-		placed = is_placed_section(section);
+		placed = lk_script_is_section(section);
 		if (placed == 0)
 			continue;
 		(void)summarize(section->output, &type, &flags, &align, &rank);
@@ -1139,7 +1194,7 @@ remove_got(
 	/* Finds the statement of the section that holds it. */
 	for (index = 0; index < ctx->script->statements.count; index++) {
 		section = *(struct lk_statement **)zc_vec_at(&ctx->script->statements, index);
-		placed = is_placed_section(section);
+		placed = lk_script_is_section(section);
 		if (placed == 0 || section->output->section != output)
 			continue;
 

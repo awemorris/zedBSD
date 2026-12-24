@@ -420,5 +420,4 @@ confirmation.
 `mikuterm.exe` is under the zlib licence. The fonts in `share/fonts/` carry
 their authors' licences (SIL Open Font License 1.1, Apache License 2.0 and
 others), each in `share/licenses/`. The East Asian width table derives from
-the Unicode Character Database. The licence of BearSSL (the MIT License), which
-the carry-less product of its AES-GCM follows, is there too.
+the Unicode Character Database.

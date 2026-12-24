@@ -105,10 +105,13 @@ img_decode_jpeg(
 		cinfo.out_color_space = jpeg_image_order();
 	}
 
-	/* The decoding, and a bitmap of the picture's size: for 5 to 8 the sides change places. */
-	jpeg_start_decompress(&cinfo);
-	width = (int)cinfo.output_width;
-	height = (int)cinfo.output_height;
+	/*
+	 * A bitmap of the picture's size (for 5 to 8 the sides change places),
+	 * before the decoding: a size the browser does not take ends here, with
+	 * nothing of the picture decoded.
+	 */
+	width = (int)cinfo.image_width;
+	height = (int)cinfo.image_height;
 	if (orientation >= 5 && orientation <= 8)
 		status = img_bitmap_create(bitmap, height, width);
 	else
@@ -117,6 +120,9 @@ img_decode_jpeg(
 		jpeg_destroy_decompress(&cinfo);
 		return status;
 	}
+
+	/* The decoding, at the header's size. */
+	jpeg_start_decompress(&cinfo);
 
 	/* A band of stored rows when the sides change places, and a row of samples for CMYK. */
 	if (orientation >= 5 && orientation <= 8)

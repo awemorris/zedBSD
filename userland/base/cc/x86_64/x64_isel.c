@@ -927,6 +927,9 @@ x64_map_registers(
 			isel->slot_map[slot_number] = (int32_t)cg_slot_new(isel->out, ir_slot->size + ir_slot->align - X64_SLOT_ALIGN, X64_SLOT_ALIGN);
 		else
 			isel->slot_map[slot_number] = (int32_t)cg_slot_new(isel->out, ir_slot->size, ir_slot->align);
+
+		/* The object's scope decides which other slots may share its bytes. */
+		cg_slot_at(isel->out, (uint32_t)isel->slot_map[slot_number])->scope = ir_slot->scope;
 	}
 
 	/* The registers fill a by-value aggregate parameter's slot eight bytes at a time, so the slot must be a multiple of eight. */

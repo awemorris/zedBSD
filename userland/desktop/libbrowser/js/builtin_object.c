@@ -454,7 +454,7 @@ object_create(
 	proto = js_argument(args, count, 0);
 	is_object = vm_value_is_object(proto);
 	if (!is_object && proto != VM_VALUE_NULL) {
-		status = vm_throw_type_error(realm, "Object prototype may only be an Object or null");
+		status = vm_throw_type_error(realm, "A prototype is an object or null, and the value given is neither");
 		return status;
 	}
 
@@ -1331,7 +1331,7 @@ object_set_prototype_of(
 	/* The prototype must be an object or null. */
 	is_object = vm_value_is_object(proto);
 	if (!is_object && proto != VM_VALUE_NULL) {
-		status = vm_throw_type_error(realm, "Object prototype may only be an Object or null");
+		status = vm_throw_type_error(realm, "A prototype is an object or null, and the value given is neither");
 		return status;
 	}
 
@@ -2370,7 +2370,7 @@ object_accessor_half(
 	function = js_argument(args, count, 1);
 	callable = vm_value_is_callable(function);
 	if (!callable) {
-		status = vm_throw_type_error(realm, "Object.prototype.__defineGetter__: Expecting function");
+		status = vm_throw_type_error(realm, "The accessor given to __defineGetter__ or __defineSetter__ is not a function");
 		vm_heap_remove_root(realm->heap, &object_root);
 		return status;
 	}

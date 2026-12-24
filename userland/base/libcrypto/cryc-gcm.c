@@ -13,12 +13,19 @@
  *
  * The GHASH multiplication has two forms, with the same result.  On the
  * machines whose integer multiplication takes the same time for every
- * operand (x86-64, arm64, riscv64) it is a carry-less product made from
- * integer multiplications of numbers with holes in them, with Karatsuba's
- * splitting.  On every other machine it is Algorithm 1 written with 64-bit
- * halves, every "if" of the algorithm being a mask.  Either way no branch
- * and no address depends on the hash subkey or on the data.  The counter
- * mode is that of cryc-aes.h.  A tag is always 16 bytes (t = 128).
+ * operand (x86-64, arm64, riscv64) it is made of integer products: a block
+ * is read as a big-endian 128-bit integer, whose carry-less product with H
+ * read the same way holds the coefficients of the product in reverse
+ * order; the low 126 bits of H are cut into six 21-bit pieces and the data
+ * into pieces of 43, 43 and 42 bits, each split into the three classes of
+ * its bit positions modulo 3; the integer product of two classes keeps
+ * every column count below 8, so its parity bits are the carry-less
+ * product, and the 18 piece products, with the two top bits of H as masks,
+ * are combined with exclusive ors and reduced by the polynomial of 6.3.
+ * On every other machine it is Algorithm 1 written with 64-bit halves,
+ * every "if" of the algorithm being a mask.  Either way no branch and no
+ * address depends on the hash subkey or on the data.  The counter mode is
+ * that of cryc-aes.h.  A tag is always 16 bytes (t = 128).
  *
  * A key whose AES is in the AES-NI form (struct cryc_aes, impl) also takes
  * its GHASH from the PCLMULQDQ form of cryc-aes-x86.c.  Which form is
@@ -48,12 +55,15 @@
  * Whether the multiplication by integer products is used: a machine whose
  * 64-bit integer multiplication is known to take a time that does not
  * depend on its operands.  Others (the 486 and 68k, some PowerPC) keep
- * Algorithm 1 with masks.
+ * Algorithm 1 with masks.  A build of the tests may set GCM_PRODUCTS itself
+ * to choose the form.
  */
+#ifndef GCM_PRODUCTS
 #if defined(__x86_64__) || defined(_M_X64) || defined(__aarch64__) || defined(_M_ARM64) || (defined(__riscv) && defined(__riscv_xlen) && __riscv_xlen == 64)
 #define GCM_PRODUCTS		1
 #else
 #define GCM_PRODUCTS		0
+#endif
 #endif
 
 /*
@@ -66,25 +76,70 @@
 
 #if GCM_PRODUCTS
 
-/* The bits of a 64-bit word at the positions 4m, 4m + 1, 4m + 2 and 4m + 3: the four classes the multiplication by products splits its operands into. */
-#define GCM_CLASS0		CRYC_U64(0x11111111U, 0x11111111U)
-#define GCM_CLASS1		CRYC_U64(0x22222222U, 0x22222222U)
-#define GCM_CLASS2		CRYC_U64(0x44444444U, 0x44444444U)
-#define GCM_CLASS3		CRYC_U64(0x88888888U, 0x88888888U)
+/*
+ * The integer-product form reads a block as a big-endian 128-bit integer,
+ * held as two uint64_t with the low word first: word 1 is the first eight
+ * bytes and word 0 the last eight.  Bit t of that integer is the coefficient
+ * of u^(127 - t), the mirror of the order of 6.3, so no bit of a block has to
+ * be moved.  The carry-less product of two such integers holds in bit t the
+ * coefficient of u^(254 - t) of the polynomial product, and only the
+ * reduction by the modulus of 6.3 depends on that order.
+ */
+
+/* The bits of one word of a block integer. */
+#define GCM_WORD_BITS		64U
+
+/* The words of a block integer, 128 bits. */
+#define GCM_FIELD_WORDS		2U
 
 /*
- * The hash subkey as the words the multiplication by products uses: the
- * high and low halves of H as big-endian integers, their sum (the third
- * operand of Karatsuba's splitting), and the three words with their bits
- * in reverse order.
+ * The spacing of the bit positions of one class.  With 3, the column counts
+ * of an integer product of two classes fit the 3 bits up to the next column
+ * of the same class.
  */
-struct gcm_subkey {
-	uint64_t high;
-	uint64_t low;
-	uint64_t sum;
-	uint64_t high_reversed;
-	uint64_t low_reversed;
-	uint64_t sum_reversed;
+#define GCM_SPACING		3U
+
+/* The pieces the low 126 bits of H are cut into, 21 bits each (6 x 21 = 126). */
+#define GCM_KEY_PIECES		6U
+
+/*
+ * The bits of a piece of H.  Each class of a 21-bit piece has 7 bits, so a
+ * column of one integer product counts at most 7 bit pairs, which fits 3
+ * bits.  22 bits would allow 8 and lose the parity.
+ */
+#define GCM_KEY_PIECE_BITS	21U
+
+/* The mask of a piece of H. */
+#define GCM_KEY_PIECE_MASK	0x1fffffU
+
+/*
+ * The bits of a full piece of data (the third has 42).  A piece of 43 bits
+ * times a piece of 21 keeps an integer product of their classes within 64
+ * bits.
+ */
+#define GCM_DATA_PIECE_BITS	43U
+
+/* The mask of a full piece of data. */
+#define GCM_DATA_PIECE_MASK	CRYC_U64(0x7ffU, 0xffffffffU)
+
+/* The bit positions 0, 3, 6, ..., 63: those congruent to 0 modulo 3. */
+#define GCM_RESIDUE_0		CRYC_U64(0x92492492U, 0x49249249U)
+
+/* The bit positions congruent to 1 modulo 3. */
+#define GCM_RESIDUE_1		CRYC_U64(0x24924924U, 0x92492492U)
+
+/* The bit positions congruent to 2 modulo 3. */
+#define GCM_RESIDUE_2		CRYC_U64(0x49249249U, 0x24924924U)
+
+/*
+ * The hash subkey prepared for the multiplication: its low 126 bits, in the
+ * mirror order, cut into six 21-bit pieces, each split into the three
+ * classes of its bit positions modulo 3, and its two top bits, 126 and 127,
+ * as masks.  It lives for one GHASH call.
+ */
+struct gcm_spread_key {
+	uint64_t class_word[GCM_KEY_PIECES][GCM_SPACING];
+	uint64_t top_mask[2];
 };
 
 #endif
@@ -106,20 +161,17 @@ static void gcm_ghash(const struct cryc_gcm *gcm, uint8_t *y, const uint8_t *dat
 
 #if GCM_PRODUCTS
 
-/* Reverses the order of the 64 bits of a word. */
-static uint64_t gcm_reverse64(uint64_t word);
+/* Reads a 16-byte block as a big-endian 128-bit integer. */
+static void gcm_load_mirror(const uint8_t *block, uint64_t *mirror);
 
-/* Makes the low 64 bits of the carry-less product of x and y (the polynomial product, with the 64 coefficients of the lower degrees). */
-static uint64_t gcm_product_low64(uint64_t x, uint64_t y);
+/* Writes such an integer back as a 16-byte block. */
+static void gcm_store_mirror(const uint64_t *mirror, uint8_t *block);
 
-/* Makes the high 64 bits of the 128-bit carry-less product of x and y, from the reversed operands. */
-static uint64_t gcm_product_high64(uint64_t x_reversed, uint64_t y_reversed);
+/* Cuts and splits the hash subkey for the multiplication. */
+static void gcm_spread_key(const uint64_t *subkey, struct gcm_spread_key *key);
 
-/* Makes the words of the hash subkey h (16 bytes). */
-static void gcm_make_subkey(struct gcm_subkey *subkey, const uint8_t *h);
-
-/* Makes y = (y xor block) * H on the two halves of y, as 64-bit big-endian integers. */
-static void gcm_absorb(uint64_t *y_high, uint64_t *y_low, const struct gcm_subkey *subkey, uint64_t block_high, uint64_t block_low);
+/* Multiplies a block integer by the prepared hash subkey, in the field of 6.3. */
+static void gcm_mirror_multiply(const struct gcm_spread_key *key, const uint64_t *value, uint64_t *product);
 
 #endif
 
@@ -140,7 +192,7 @@ cryc_gcm_multiply(
 {
 	uint8_t state[GCM_BLOCK];
 
-	/* (0 xor x) * y. */
+	/* Absorbs the one block x into a zero state, (0 xor x) * y, and hands the state out. */
 	memset(state, 0, sizeof(state));
 	cryc_gcm_ghash(state, y, x, GCM_BLOCK);
 	memcpy(out, state, GCM_BLOCK);
@@ -150,7 +202,16 @@ cryc_gcm_multiply(
 /*
  * Absorbs size bytes into the GHASH state y with hash subkey h (6.4,
  * Algorithm 2): for each 16-byte block X_i, y = (y xor X_i) * h.  A last
- * partial block is padded with zeros on the right.
+ * partial block is padded with zeros on the right (7.1, step 5).
+ *
+ * data may be NULL only when size is 0.  Constant time in h, y and the
+ * data; the time depends on size.
+ *
+ * Procedure referenced: NIST SP 800-38D (November 2007) 6.4, Algorithm 2
+ * (GHASH): the data is taken as 128-bit blocks X_1 to X_m (the padding of
+ * 7.1, step 5, fills a short last one); Y starts at the caller's y (the
+ * zero block for a new hash); for each i, Y = (Y xor X_i) * H with the
+ * product of 6.3; the last Y is the result.
  */
 void
 cryc_gcm_ghash(
@@ -159,36 +220,50 @@ cryc_gcm_ghash(
 	const uint8_t *data,
 	size_t size)
 {
-	struct gcm_subkey subkey;
+	struct gcm_spread_key key;
+	uint64_t subkey[GCM_FIELD_WORDS];
+	uint64_t state[GCM_FIELD_WORDS];
+	uint64_t input[GCM_FIELD_WORDS];
 	uint8_t block[GCM_BLOCK];
-	uint64_t y_high;
-	uint64_t y_low;
 	size_t offset;
-	size_t take;
 
-	/* The subkey and the state as 64-bit big-endian halves. */
-	gcm_make_subkey(&subkey, h);
-	y_high = cryc_load_be64(y);
-	y_low = cryc_load_be64(y + 8);
+	/* No data leaves y unchanged, and data may then be NULL. */
+	if (size == 0)
+		return;
 
-	/* The whole blocks, straight from the data. */
-	for (offset = 0; size - offset >= GCM_BLOCK; offset += GCM_BLOCK)
-		gcm_absorb(&y_high, &y_low, &subkey, cryc_load_be64(data + offset), cryc_load_be64(data + offset + 8));
+	/* Prepares the hash subkey once for all the blocks. */
+	gcm_load_mirror(h, subkey);
+	gcm_spread_key(subkey, &key);
 
-	/* A last short block, padded with zeros on the right. */
-	take = size - offset;
-	if (take > 0) {
-		memset(block, 0, sizeof(block));
-		memcpy(block, data + offset, take);
-		gcm_absorb(&y_high, &y_low, &subkey, cryc_load_be64(block), cryc_load_be64(block + 8));
+	/* Takes the state into mirror order, where it stays until the last block is absorbed. */
+	gcm_load_mirror(y, state);
+
+	/* Each whole block, read straight from the data: state = (state xor X_i) * H. */
+	for (offset = 0; size - offset >= GCM_BLOCK; offset += GCM_BLOCK) {
+		gcm_load_mirror(data + offset, input);
+		state[0] ^= input[0];
+		state[1] ^= input[1];
+		gcm_mirror_multiply(&key, state, state);
 	}
 
-	/* Writes the state back. */
-	cryc_store_be64(y, y_high);
-	cryc_store_be64(y + 8, y_low);
+	/* A last partial block, padded with zeros on the right. */
+	if (offset < size) {
+		memset(block, 0, sizeof(block));
+		memcpy(block, data + offset, size - offset);
+		gcm_load_mirror(block, input);
+		state[0] ^= input[0];
+		state[1] ^= input[1];
+		gcm_mirror_multiply(&key, state, state);
+	}
 
-	/* The subkey is made from H and the block holds data. */
-	cryc_wipe(&subkey, sizeof(subkey));
+	/* Publishes the new state. */
+	gcm_store_mirror(state, y);
+
+	/* Every one of these holds H, the state or the data. */
+	cryc_wipe(&key, sizeof(key));
+	cryc_wipe(subkey, sizeof(subkey));
+	cryc_wipe(state, sizeof(state));
+	cryc_wipe(input, sizeof(input));
 	cryc_wipe(block, sizeof(block));
 }
 
@@ -506,20 +581,29 @@ gcm_check_sizes(
 	size_t aad_size,
 	size_t size)
 {
+	uint64_t iv_bytes;
+	uint64_t aad_bytes;
+	uint64_t text_bytes;
+
+	/* The sizes as 64-bit numbers, the type of the limits, also where size_t has 32 bits. */
+	iv_bytes = (uint64_t)iv_size;
+	aad_bytes = (uint64_t)aad_size;
+	text_bytes = (uint64_t)size;
+
 	/* An empty IV is refused (5.2.1.1: 1 <= len(IV)). */
 	if (iv_size == 0)
 		return EINVAL;
 
 	/* An IV whose length in bits does not fit 64 bits. */
-	if ((uint64_t)iv_size > GCM_LENGTH_MAX_BYTES)
+	if (iv_bytes > GCM_LENGTH_MAX_BYTES)
 		return EINVAL;
 
 	/* Additional data whose length in bits does not fit 64 bits. */
-	if ((uint64_t)aad_size > GCM_LENGTH_MAX_BYTES)
+	if (aad_bytes > GCM_LENGTH_MAX_BYTES)
 		return EINVAL;
 
 	/* A message over 2^32 - 2 blocks, where the counter would reach J0 again. */
-	if ((uint64_t)size > GCM_TEXT_MAX_BYTES)
+	if (text_bytes > GCM_TEXT_MAX_BYTES)
 		return EINVAL;
 
 	/* A message so long that its size plus the tag does not fit size_t. */
@@ -641,229 +725,334 @@ gcm_inc32(
 #if GCM_PRODUCTS
 
 /*
- * Reverses the order of the 64 bits of a word: swaps of neighbouring
- * fields of 1, 2, 4, 8, 16 and 32 bits.
- */
-static uint64_t
-gcm_reverse64(
-	uint64_t word)
-{
-	/* Neighbouring bits, pairs, nibbles, bytes and 16-bit fields change places. */
-	word = ((word & CRYC_U64(0x55555555U, 0x55555555U)) << 1) | ((word >> 1) & CRYC_U64(0x55555555U, 0x55555555U));
-	word = ((word & CRYC_U64(0x33333333U, 0x33333333U)) << 2) | ((word >> 2) & CRYC_U64(0x33333333U, 0x33333333U));
-	word = ((word & CRYC_U64(0x0f0f0f0fU, 0x0f0f0f0fU)) << 4) | ((word >> 4) & CRYC_U64(0x0f0f0f0fU, 0x0f0f0f0fU));
-	word = ((word & CRYC_U64(0x00ff00ffU, 0x00ff00ffU)) << 8) | ((word >> 8) & CRYC_U64(0x00ff00ffU, 0x00ff00ffU));
-	word = ((word & CRYC_U64(0x0000ffffU, 0x0000ffffU)) << 16) | ((word >> 16) & CRYC_U64(0x0000ffffU, 0x0000ffffU));
-
-	/* The two halves change places. */
-	return (word << 32) | (word >> 32);
-}
-
-/*
- * The low 64 bits of the carry-less product x * y (the product of the two
- * polynomials over GF(2) whose coefficients are the bits), made with
- * integer multiplications.
- *
- * Each operand is split into four parts by the position of its bits mod 4,
- * x0..x3 and y0..y3.  The integer product of two of them puts the
- * coefficient of the position p + q (p and q the positions of two bits)
- * as a sum with carries, and the carry-less product wants the same sum
- * without carries, that is its lowest bit.  A product of x_a and y_b has
- * its terms at positions that are congruent to a + b mod 4.  The number of
- * terms that fall on one position is at most 15 for the positions up to
- * 59, so the sum stays in the 4 bits that start at the position and does
- * not carry into the next position of the same class.  For the positions
- * 60 to 63 up to 16 terms fall on one position, and the carry of the sum
- * goes to bit 64 or higher, which a 64-bit product drops.  So the lowest
- * bit of every position up to 63 is right.  The products of the pairs
- * with the same class of the result are exclusive-ored (the sums are
- * added mod 2 there, which is what the lowest bit needs) and the bits
- * outside the class are then cleared.  This is the low half only: the high
- * half would collect carries into the wrong positions, so it is made by
- * gcm_product_high64 from the reversed operands.
- *
- * Procedure referenced: the construction of a constant-time carry-less
- * multiplication from integer multiplications with holes in the
- * operands, as described in the notes of the BearSSL project on constant-
- * time GHASH (bearssl.org, "Constant-Time Crypto", section on GHASH), and
- * src/hash/ghash_ctmul64.c of BearSSL 0.6, whose steps this product and
- * gcm_absorb are close to: Copyright (c) 2016 Thomas Pornin, MIT License
- * (BearSSL-LICENSE in this directory).
- */
-static uint64_t
-gcm_product_low64(
-	uint64_t x,
-	uint64_t y)
-{
-	uint64_t x0;
-	uint64_t x1;
-	uint64_t x2;
-	uint64_t x3;
-	uint64_t y0;
-	uint64_t y1;
-	uint64_t y2;
-	uint64_t y3;
-	uint64_t z0;
-	uint64_t z1;
-	uint64_t z2;
-	uint64_t z3;
-
-	/* The parts of the operands: the bits at the positions 0, 1, 2 and 3 mod 4. */
-	x0 = x & GCM_CLASS0;
-	x1 = x & GCM_CLASS1;
-	x2 = x & GCM_CLASS2;
-	x3 = x & GCM_CLASS3;
-	y0 = y & GCM_CLASS0;
-	y1 = y & GCM_CLASS1;
-	y2 = y & GCM_CLASS2;
-	y3 = y & GCM_CLASS3;
-
-	/* The pairs whose positions add to 0, 1, 2 and 3 mod 4. */
-	z0 = (x0 * y0) ^ (x1 * y3) ^ (x2 * y2) ^ (x3 * y1);
-	z1 = (x0 * y1) ^ (x1 * y0) ^ (x2 * y3) ^ (x3 * y2);
-	z2 = (x0 * y2) ^ (x1 * y1) ^ (x2 * y0) ^ (x3 * y3);
-	z3 = (x0 * y3) ^ (x1 * y2) ^ (x2 * y1) ^ (x3 * y0);
-
-	/* Keeps only the lowest bit of each sum, the bit of the class. */
-	z0 &= GCM_CLASS0;
-	z1 &= GCM_CLASS1;
-	z2 &= GCM_CLASS2;
-	z3 &= GCM_CLASS3;
-
-	/* The four classes are the product. */
-	return z0 | z1 | z2 | z3;
-}
-
-/*
- * The high 64 bits of the carry-less product of x and y, given the two
- * operands with their bits in reverse order.  The bit reversal of a
- * 128-bit carry-less product of two 64-bit operands is the product of the
- * reversed operands, shifted by one position (the reversal of 64 bits
- * puts the product of the two top coefficients at the position 0 of the
- * reversed product), so the high 64 bits of the product are the reversal
- * of the low 64 bits of the product of the reversed operands, shifted
- * right by one.  The high half is not taken from an integer
- * multiplication of the operands (the high half of a machine product or an
- * unsigned __int128 product): above the position 63 more than 15 terms
- * fall on one position and the sums would carry into the neighbouring
- * classes.
- */
-static uint64_t
-gcm_product_high64(
-	uint64_t x_reversed,
-	uint64_t y_reversed)
-{
-	/* The low half of the product of the reversed operands, reversed back. */
-	return gcm_reverse64(gcm_product_low64(x_reversed, y_reversed)) >> 1;
-}
-
-/*
- * Makes the words of the subkey: the halves of H, their sum and the
- * reversals.
+ * Reads a 16-byte block as a big-endian 128-bit integer, low word first.
  */
 static void
-gcm_make_subkey(
-	struct gcm_subkey *subkey,
-	const uint8_t *h)
+gcm_load_mirror(
+	const uint8_t *block,
+	uint64_t *mirror)
 {
-	/* The two halves of H as big-endian integers (the leftmost bit of h[0] is the highest bit). */
-	subkey->high = cryc_load_be64(h);
-	subkey->low = cryc_load_be64(h + 8);
-
-	/* The sum of the halves, for the middle product of Karatsuba's splitting. */
-	subkey->sum = subkey->high ^ subkey->low;
-
-	/* The reversals, for the high halves of the three products. */
-	subkey->high_reversed = gcm_reverse64(subkey->high);
-	subkey->low_reversed = gcm_reverse64(subkey->low);
-	subkey->sum_reversed = gcm_reverse64(subkey->sum);
+	/* The last eight bytes are the low word. */
+	mirror[0] = cryc_load_be64(block + 8);
+	mirror[1] = cryc_load_be64(block);
 }
 
 /*
- * y = (y xor block) * H.
- *
- * A 128-bit value is held as two big-endian 64-bit halves, so that the
- * coefficient of x^i of GCM's polynomial (the leftmost bit is x^0) is bit
- * 127 - i.  The product of two 128-bit values is made from three products
- * of 64-bit halves with Karatsuba's splitting (a1 b1, a0 b0 and (a1 + a0)
- * (b1 + b0)), each as a low and a high half.  The coefficient of x^d of
- * the 255-bit result then sits at bit 254 - d, so the 256-bit product
- * v3:v2:v1:v0 (v3 the most significant) is shifted left by one bit to put
- * x^d at bit 255 - d: the high 128 bits (v3:v2) hold the degrees below 128
- * and the low 128 bits (v1:v0), called L, the degrees from 128 up.  The
- * reduction modulo x^128 + x^7 + x^2 + x + 1 replaces x^(128 + k) by
- * x^(k + 7) + x^(k + 2) + x^(k + 1) + x^k: L shifted right by 0, 1, 2
- * and 7 bits is added to the high half.  The terms of L whose image has a
- * degree of 128 or more again (the last bits of L) are added into L first,
- * with the three left shifts by 127, 126 and 121 bits (L2 in the code).
- *
- * Procedure referenced: the splitting of Karatsuba, the reduction by
- * x^128 + x^7 + x^2 + x + 1 of NIST SP 800-38D 6.3, and the reflected
- * form of the product of S. Gueron and M. Kounavis, "Intel Carry-Less
- * Multiplication Instruction and its Usage for Computing the GCM Mode"
- * (Intel white paper, rev. 2.02, 2014), 5.1 to 5.3: the algorithm only.
+ * Writes a block integer back as 16 bytes, the reverse of gcm_load_mirror.
  */
 static void
-gcm_absorb(
-	uint64_t *y_high,
-	uint64_t *y_low,
-	const struct gcm_subkey *subkey,
-	uint64_t block_high,
-	uint64_t block_low)
+gcm_store_mirror(
+	const uint64_t *mirror,
+	uint8_t *block)
 {
-	uint64_t a1;
-	uint64_t a0;
-	uint64_t a2;
-	uint64_t low_low;
-	uint64_t low_high;
-	uint64_t high_low;
-	uint64_t high_high;
-	uint64_t mid_low;
-	uint64_t mid_high;
-	uint64_t v0;
-	uint64_t v1;
-	uint64_t v2;
-	uint64_t v3;
+	/* The high word first. */
+	cryc_store_be64(block, mirror[1]);
+	cryc_store_be64(block + 8, mirror[0]);
+}
 
-	/* The operand: the state with the block added, and the sum of its halves. */
-	a1 = *y_high ^ block_high;
-	a0 = *y_low ^ block_low;
-	a2 = a0 ^ a1;
+/*
+ * Prepares the hash subkey, given as a block integer: its low 126 bits as
+ * six pieces of 21 bits, each split into its three classes, and bits 126 and
+ * 127 as masks of all ones or zero.
+ */
+static void
+gcm_spread_key(
+	const uint64_t *subkey,
+	struct gcm_spread_key *key)
+{
+	uint64_t piece;
+	unsigned int piece_index;
+	unsigned int position;
+	unsigned int word;
+	unsigned int shift;
 
-	/* The three products of Karatsuba's splitting, each as its low and high 64 bits. */
-	low_low = gcm_product_low64(a0, subkey->low);
-	low_high = gcm_product_high64(gcm_reverse64(a0), subkey->low_reversed);
-	high_low = gcm_product_low64(a1, subkey->high);
-	high_high = gcm_product_high64(gcm_reverse64(a1), subkey->high_reversed);
-	mid_low = gcm_product_low64(a2, subkey->sum);
-	mid_high = gcm_product_high64(gcm_reverse64(a2), subkey->sum_reversed);
+	/* Piece i stands at bit 21 i; the one at bit 63 takes its upper bits from the next word. */
+	for (piece_index = 0; piece_index < GCM_KEY_PIECES; piece_index++) {
+		/* The word the piece starts in, and its bit there, moved down to bit 0. */
+		position = GCM_KEY_PIECE_BITS * piece_index;
+		word = position / GCM_WORD_BITS;
+		shift = position % GCM_WORD_BITS;
+		piece = subkey[word] >> shift;
 
-	/* The middle product without the two outer ones. */
-	mid_low ^= low_low ^ high_low;
-	mid_high ^= low_high ^ high_high;
+		/* A piece that runs past its word takes its upper bits from the next one (the choice depends on i only). */
+		if (shift > GCM_WORD_BITS - GCM_KEY_PIECE_BITS)
+			piece |= subkey[word + 1U] << (GCM_WORD_BITS - shift);
 
-	/* The 256-bit product v3:v2:v1:v0, v3 the most significant. */
-	v0 = low_low;
-	v1 = low_high ^ mid_low;
-	v2 = high_low ^ mid_high;
-	v3 = high_high;
+		/* The three classes of the piece. */
+		piece &= GCM_KEY_PIECE_MASK;
+		key->class_word[piece_index][0] = piece & GCM_RESIDUE_0;
+		key->class_word[piece_index][1] = piece & GCM_RESIDUE_1;
+		key->class_word[piece_index][2] = piece & GCM_RESIDUE_2;
+	}
 
-	/* The shift left by one bit. */
-	v3 = (v3 << 1) | (v2 >> 63);
-	v2 = (v2 << 1) | (v1 >> 63);
-	v1 = (v1 << 1) | (v0 >> 63);
-	v0 = v0 << 1;
+	/* The two top bits, each as a mask made without a branch. */
+	key->top_mask[0] = (uint64_t)0 - ((subkey[1] >> 62) & 1U);
+	key->top_mask[1] = (uint64_t)0 - (subkey[1] >> 63);
+}
 
-	/* L2 = L + L << 127 + L << 126 + L << 121, on the low 128 bits v1:v0 (only v1 changes). */
-	v1 ^= (v0 << 63) ^ (v0 << 62) ^ (v0 << 57);
+/*
+ * value * H in the field of 6.3, with value, H and the product held as
+ * big-endian block integers (the mirror order).  value is read before
+ * product is written, so they may be the same array.
+ *
+ * First the carry-less product of the two 128-bit integers, 255 bits in
+ * wide_0 to wide_3.  The data is cut into pieces of 43, 43 and 42 bits and
+ * the low 126 bits of H into six pieces of 21 bits.  A class of a data piece
+ * (the bits at positions congruent to it modulo 3) times a class of a piece
+ * of H is an ordinary integer product: the factors are below 2^43 and 2^21,
+ * so it is exact in 64 bits.  Its bits can only be at positions congruent to
+ * the sum of the two classes modulo 3, and the number of bit pairs that add
+ * up to one position is at most the size of a class of the 21-bit piece, 7.
+ * That count fits the 3 bits up to the next position of the class, so the
+ * integer carries never reach it and the bit at that position is the parity
+ * of the count, the coefficient of the carry-less product.  The three
+ * products whose classes add to r modulo 3 are XORed (not added, so the
+ * counts stay apart), only the positions of class r are kept, and the three
+ * classes together are the carry-less product of the two pieces.  Piece i of
+ * H times data piece k stands at offset 21 i + 43 k, at most 191, and has at
+ * most 63 bits.  Bits 126 and 127 of H are in no piece: the data shifted by
+ * 126 and 127 is added under a mask of each.  The 18 products are written
+ * out with constant shifts, so that no loop and no call is left among them.
+ *
+ * Then the reduction.  In the mirror order the terms of degree 0 to 127 of
+ * the polynomial product are wide >> 127, and those of degree 128 up, a
+ * polynomial of degree at most 126 to be multiplied by u^128, are the low
+ * 127 bits of wide shifted up by one.  Since u^128 = 1 + u + u^2 + u^7 and
+ * multiplying by u^k is a shift down by k here, they are XORed in at those
+ * four shifts.  The bits that leave the low end are terms of degree 128 up
+ * again, at most 6 of them, and are folded once more in the same way.
+ *
+ * The steps of this function, its own way of computing that product: (1)
+ * start the unreduced 255-bit product with the two top bits of H; (2) for
+ * each of the three pieces of the value, XOR in its carry-less product with
+ * each of the six pieces of H at the sum of their bit positions; (3) replace
+ * the terms of degree 128 up by their multiple of u^7 + u^2 + u + 1, twice.
+ *
+ * Procedure referenced: NIST SP 800-38D (November 2007) 6.3, the product
+ * X * H in GF(2^128) modulo u^128 + u^7 + u^2 + u + 1.
+ *
+ * Procedure referenced: the idea of making a carry-less product from
+ * integer multiplications of operands whose bits are spaced apart:
+ * T. Pornin, BearSSL 0.6, src/hash/ghash_ctmul64.c (bmul64), and
+ * src/hash/ghash_ctmul.c (the comment near the top of the file, on taking
+ * the bits three apart).
+ */
+static void
+gcm_mirror_multiply(
+	const struct gcm_spread_key *key,
+	const uint64_t *value,
+	uint64_t *product)
+{
+	uint64_t low;
+	uint64_t high;
+	uint64_t piece;
+	uint64_t data_0;
+	uint64_t data_1;
+	uint64_t data_2;
+	uint64_t class_0;
+	uint64_t class_1;
+	uint64_t class_2;
+	uint64_t part;
+	uint64_t wide_0;
+	uint64_t wide_1;
+	uint64_t wide_2;
+	uint64_t wide_3;
+	uint64_t above_0;
+	uint64_t above_1;
+	uint64_t below_0;
+	uint64_t below_1;
+	uint64_t folded_0;
+	uint64_t folded_1;
+	uint64_t overflow;
 
-	/* The high 128 bits take L2 + L2 >> 1 + L2 >> 2 + L2 >> 7. */
-	v2 ^= v0 ^ (v0 >> 1) ^ (v1 << 63) ^ (v0 >> 2) ^ (v1 << 62) ^ (v0 >> 7) ^ (v1 << 57);
-	v3 ^= v1 ^ (v1 >> 1) ^ (v1 >> 2) ^ (v1 >> 7);
+	/* The two words of the value. */
+	low = value[0];
+	high = value[1];
 
-	/* The new state. */
-	*y_high = v3;
-	*y_low = v2;
+	/* The unreduced product starts as the data times the top bits 126 and 127 of H. */
+	wide_0 = 0;
+	wide_1 = ((low << 62) & key->top_mask[0]) ^ ((low << 63) & key->top_mask[1]);
+	wide_2 = (((low >> 2) | (high << 62)) & key->top_mask[0]) ^ (((low >> 1) | (high << 63)) & key->top_mask[1]);
+	wide_3 = ((high >> 2) & key->top_mask[0]) ^ ((high >> 1) & key->top_mask[1]);
+
+	/* Data piece 0, bits 0 to 42, and its three classes. */
+	piece = low & GCM_DATA_PIECE_MASK;
+	data_0 = piece & GCM_RESIDUE_0;
+	data_1 = piece & GCM_RESIDUE_1;
+	data_2 = piece & GCM_RESIDUE_2;
+
+	/* Data piece 0 times piece 0 of H, at offset 0. */
+	class_0 = (key->class_word[0][0] * data_0) ^ (key->class_word[0][1] * data_2) ^ (key->class_word[0][2] * data_1);
+	class_1 = (key->class_word[0][0] * data_1) ^ (key->class_word[0][1] * data_0) ^ (key->class_word[0][2] * data_2);
+	class_2 = (key->class_word[0][0] * data_2) ^ (key->class_word[0][1] * data_1) ^ (key->class_word[0][2] * data_0);
+	part = (class_0 & GCM_RESIDUE_0) | (class_1 & GCM_RESIDUE_1) | (class_2 & GCM_RESIDUE_2);
+	wide_0 ^= part;
+
+	/* Data piece 0 times piece 1 of H, at offset 21. */
+	class_0 = (key->class_word[1][0] * data_0) ^ (key->class_word[1][1] * data_2) ^ (key->class_word[1][2] * data_1);
+	class_1 = (key->class_word[1][0] * data_1) ^ (key->class_word[1][1] * data_0) ^ (key->class_word[1][2] * data_2);
+	class_2 = (key->class_word[1][0] * data_2) ^ (key->class_word[1][1] * data_1) ^ (key->class_word[1][2] * data_0);
+	part = (class_0 & GCM_RESIDUE_0) | (class_1 & GCM_RESIDUE_1) | (class_2 & GCM_RESIDUE_2);
+	wide_0 ^= part << 21;
+	wide_1 ^= part >> 43;
+
+	/* Data piece 0 times piece 2 of H, at offset 42. */
+	class_0 = (key->class_word[2][0] * data_0) ^ (key->class_word[2][1] * data_2) ^ (key->class_word[2][2] * data_1);
+	class_1 = (key->class_word[2][0] * data_1) ^ (key->class_word[2][1] * data_0) ^ (key->class_word[2][2] * data_2);
+	class_2 = (key->class_word[2][0] * data_2) ^ (key->class_word[2][1] * data_1) ^ (key->class_word[2][2] * data_0);
+	part = (class_0 & GCM_RESIDUE_0) | (class_1 & GCM_RESIDUE_1) | (class_2 & GCM_RESIDUE_2);
+	wide_0 ^= part << 42;
+	wide_1 ^= part >> 22;
+
+	/* Data piece 0 times piece 3 of H, at offset 63. */
+	class_0 = (key->class_word[3][0] * data_0) ^ (key->class_word[3][1] * data_2) ^ (key->class_word[3][2] * data_1);
+	class_1 = (key->class_word[3][0] * data_1) ^ (key->class_word[3][1] * data_0) ^ (key->class_word[3][2] * data_2);
+	class_2 = (key->class_word[3][0] * data_2) ^ (key->class_word[3][1] * data_1) ^ (key->class_word[3][2] * data_0);
+	part = (class_0 & GCM_RESIDUE_0) | (class_1 & GCM_RESIDUE_1) | (class_2 & GCM_RESIDUE_2);
+	wide_0 ^= part << 63;
+	wide_1 ^= part >> 1;
+
+	/* Data piece 0 times piece 4 of H, at offset 84. */
+	class_0 = (key->class_word[4][0] * data_0) ^ (key->class_word[4][1] * data_2) ^ (key->class_word[4][2] * data_1);
+	class_1 = (key->class_word[4][0] * data_1) ^ (key->class_word[4][1] * data_0) ^ (key->class_word[4][2] * data_2);
+	class_2 = (key->class_word[4][0] * data_2) ^ (key->class_word[4][1] * data_1) ^ (key->class_word[4][2] * data_0);
+	part = (class_0 & GCM_RESIDUE_0) | (class_1 & GCM_RESIDUE_1) | (class_2 & GCM_RESIDUE_2);
+	wide_1 ^= part << 20;
+	wide_2 ^= part >> 44;
+
+	/* Data piece 0 times piece 5 of H, at offset 105. */
+	class_0 = (key->class_word[5][0] * data_0) ^ (key->class_word[5][1] * data_2) ^ (key->class_word[5][2] * data_1);
+	class_1 = (key->class_word[5][0] * data_1) ^ (key->class_word[5][1] * data_0) ^ (key->class_word[5][2] * data_2);
+	class_2 = (key->class_word[5][0] * data_2) ^ (key->class_word[5][1] * data_1) ^ (key->class_word[5][2] * data_0);
+	part = (class_0 & GCM_RESIDUE_0) | (class_1 & GCM_RESIDUE_1) | (class_2 & GCM_RESIDUE_2);
+	wide_1 ^= part << 41;
+	wide_2 ^= part >> 23;
+
+	/* Data piece 1, bits 43 to 85, and its three classes. */
+	piece = ((low >> GCM_DATA_PIECE_BITS) | (high << (GCM_WORD_BITS - GCM_DATA_PIECE_BITS))) & GCM_DATA_PIECE_MASK;
+	data_0 = piece & GCM_RESIDUE_0;
+	data_1 = piece & GCM_RESIDUE_1;
+	data_2 = piece & GCM_RESIDUE_2;
+
+	/* Data piece 1 times piece 0 of H, at offset 43. */
+	class_0 = (key->class_word[0][0] * data_0) ^ (key->class_word[0][1] * data_2) ^ (key->class_word[0][2] * data_1);
+	class_1 = (key->class_word[0][0] * data_1) ^ (key->class_word[0][1] * data_0) ^ (key->class_word[0][2] * data_2);
+	class_2 = (key->class_word[0][0] * data_2) ^ (key->class_word[0][1] * data_1) ^ (key->class_word[0][2] * data_0);
+	part = (class_0 & GCM_RESIDUE_0) | (class_1 & GCM_RESIDUE_1) | (class_2 & GCM_RESIDUE_2);
+	wide_0 ^= part << 43;
+	wide_1 ^= part >> 21;
+
+	/* Data piece 1 times piece 1 of H, at offset 64. */
+	class_0 = (key->class_word[1][0] * data_0) ^ (key->class_word[1][1] * data_2) ^ (key->class_word[1][2] * data_1);
+	class_1 = (key->class_word[1][0] * data_1) ^ (key->class_word[1][1] * data_0) ^ (key->class_word[1][2] * data_2);
+	class_2 = (key->class_word[1][0] * data_2) ^ (key->class_word[1][1] * data_1) ^ (key->class_word[1][2] * data_0);
+	part = (class_0 & GCM_RESIDUE_0) | (class_1 & GCM_RESIDUE_1) | (class_2 & GCM_RESIDUE_2);
+	wide_1 ^= part;
+
+	/* Data piece 1 times piece 2 of H, at offset 85. */
+	class_0 = (key->class_word[2][0] * data_0) ^ (key->class_word[2][1] * data_2) ^ (key->class_word[2][2] * data_1);
+	class_1 = (key->class_word[2][0] * data_1) ^ (key->class_word[2][1] * data_0) ^ (key->class_word[2][2] * data_2);
+	class_2 = (key->class_word[2][0] * data_2) ^ (key->class_word[2][1] * data_1) ^ (key->class_word[2][2] * data_0);
+	part = (class_0 & GCM_RESIDUE_0) | (class_1 & GCM_RESIDUE_1) | (class_2 & GCM_RESIDUE_2);
+	wide_1 ^= part << 21;
+	wide_2 ^= part >> 43;
+
+	/* Data piece 1 times piece 3 of H, at offset 106. */
+	class_0 = (key->class_word[3][0] * data_0) ^ (key->class_word[3][1] * data_2) ^ (key->class_word[3][2] * data_1);
+	class_1 = (key->class_word[3][0] * data_1) ^ (key->class_word[3][1] * data_0) ^ (key->class_word[3][2] * data_2);
+	class_2 = (key->class_word[3][0] * data_2) ^ (key->class_word[3][1] * data_1) ^ (key->class_word[3][2] * data_0);
+	part = (class_0 & GCM_RESIDUE_0) | (class_1 & GCM_RESIDUE_1) | (class_2 & GCM_RESIDUE_2);
+	wide_1 ^= part << 42;
+	wide_2 ^= part >> 22;
+
+	/* Data piece 1 times piece 4 of H, at offset 127. */
+	class_0 = (key->class_word[4][0] * data_0) ^ (key->class_word[4][1] * data_2) ^ (key->class_word[4][2] * data_1);
+	class_1 = (key->class_word[4][0] * data_1) ^ (key->class_word[4][1] * data_0) ^ (key->class_word[4][2] * data_2);
+	class_2 = (key->class_word[4][0] * data_2) ^ (key->class_word[4][1] * data_1) ^ (key->class_word[4][2] * data_0);
+	part = (class_0 & GCM_RESIDUE_0) | (class_1 & GCM_RESIDUE_1) | (class_2 & GCM_RESIDUE_2);
+	wide_1 ^= part << 63;
+	wide_2 ^= part >> 1;
+
+	/* Data piece 1 times piece 5 of H, at offset 148. */
+	class_0 = (key->class_word[5][0] * data_0) ^ (key->class_word[5][1] * data_2) ^ (key->class_word[5][2] * data_1);
+	class_1 = (key->class_word[5][0] * data_1) ^ (key->class_word[5][1] * data_0) ^ (key->class_word[5][2] * data_2);
+	class_2 = (key->class_word[5][0] * data_2) ^ (key->class_word[5][1] * data_1) ^ (key->class_word[5][2] * data_0);
+	part = (class_0 & GCM_RESIDUE_0) | (class_1 & GCM_RESIDUE_1) | (class_2 & GCM_RESIDUE_2);
+	wide_2 ^= part << 20;
+	wide_3 ^= part >> 44;
+
+	/* Data piece 2, the 42 bits from 86 up, and its three classes. */
+	piece = high >> (2U * GCM_DATA_PIECE_BITS - GCM_WORD_BITS);
+	data_0 = piece & GCM_RESIDUE_0;
+	data_1 = piece & GCM_RESIDUE_1;
+	data_2 = piece & GCM_RESIDUE_2;
+
+	/* Data piece 2 times piece 0 of H, at offset 86. */
+	class_0 = (key->class_word[0][0] * data_0) ^ (key->class_word[0][1] * data_2) ^ (key->class_word[0][2] * data_1);
+	class_1 = (key->class_word[0][0] * data_1) ^ (key->class_word[0][1] * data_0) ^ (key->class_word[0][2] * data_2);
+	class_2 = (key->class_word[0][0] * data_2) ^ (key->class_word[0][1] * data_1) ^ (key->class_word[0][2] * data_0);
+	part = (class_0 & GCM_RESIDUE_0) | (class_1 & GCM_RESIDUE_1) | (class_2 & GCM_RESIDUE_2);
+	wide_1 ^= part << 22;
+	wide_2 ^= part >> 42;
+
+	/* Data piece 2 times piece 1 of H, at offset 107. */
+	class_0 = (key->class_word[1][0] * data_0) ^ (key->class_word[1][1] * data_2) ^ (key->class_word[1][2] * data_1);
+	class_1 = (key->class_word[1][0] * data_1) ^ (key->class_word[1][1] * data_0) ^ (key->class_word[1][2] * data_2);
+	class_2 = (key->class_word[1][0] * data_2) ^ (key->class_word[1][1] * data_1) ^ (key->class_word[1][2] * data_0);
+	part = (class_0 & GCM_RESIDUE_0) | (class_1 & GCM_RESIDUE_1) | (class_2 & GCM_RESIDUE_2);
+	wide_1 ^= part << 43;
+	wide_2 ^= part >> 21;
+
+	/* Data piece 2 times piece 2 of H, at offset 128. */
+	class_0 = (key->class_word[2][0] * data_0) ^ (key->class_word[2][1] * data_2) ^ (key->class_word[2][2] * data_1);
+	class_1 = (key->class_word[2][0] * data_1) ^ (key->class_word[2][1] * data_0) ^ (key->class_word[2][2] * data_2);
+	class_2 = (key->class_word[2][0] * data_2) ^ (key->class_word[2][1] * data_1) ^ (key->class_word[2][2] * data_0);
+	part = (class_0 & GCM_RESIDUE_0) | (class_1 & GCM_RESIDUE_1) | (class_2 & GCM_RESIDUE_2);
+	wide_2 ^= part;
+
+	/* Data piece 2 times piece 3 of H, at offset 149. */
+	class_0 = (key->class_word[3][0] * data_0) ^ (key->class_word[3][1] * data_2) ^ (key->class_word[3][2] * data_1);
+	class_1 = (key->class_word[3][0] * data_1) ^ (key->class_word[3][1] * data_0) ^ (key->class_word[3][2] * data_2);
+	class_2 = (key->class_word[3][0] * data_2) ^ (key->class_word[3][1] * data_1) ^ (key->class_word[3][2] * data_0);
+	part = (class_0 & GCM_RESIDUE_0) | (class_1 & GCM_RESIDUE_1) | (class_2 & GCM_RESIDUE_2);
+	wide_2 ^= part << 21;
+	wide_3 ^= part >> 43;
+
+	/* Data piece 2 times piece 4 of H, at offset 170. */
+	class_0 = (key->class_word[4][0] * data_0) ^ (key->class_word[4][1] * data_2) ^ (key->class_word[4][2] * data_1);
+	class_1 = (key->class_word[4][0] * data_1) ^ (key->class_word[4][1] * data_0) ^ (key->class_word[4][2] * data_2);
+	class_2 = (key->class_word[4][0] * data_2) ^ (key->class_word[4][1] * data_1) ^ (key->class_word[4][2] * data_0);
+	part = (class_0 & GCM_RESIDUE_0) | (class_1 & GCM_RESIDUE_1) | (class_2 & GCM_RESIDUE_2);
+	wide_2 ^= part << 42;
+	wide_3 ^= part >> 22;
+
+	/* Data piece 2 times piece 5 of H, at offset 191. */
+	class_0 = (key->class_word[5][0] * data_0) ^ (key->class_word[5][1] * data_2) ^ (key->class_word[5][2] * data_1);
+	class_1 = (key->class_word[5][0] * data_1) ^ (key->class_word[5][1] * data_0) ^ (key->class_word[5][2] * data_2);
+	class_2 = (key->class_word[5][0] * data_2) ^ (key->class_word[5][1] * data_1) ^ (key->class_word[5][2] * data_0);
+	part = (class_0 & GCM_RESIDUE_0) | (class_1 & GCM_RESIDUE_1) | (class_2 & GCM_RESIDUE_2);
+	wide_2 ^= part << 63;
+	wide_3 ^= part >> 1;
+
+	/* The terms of degree 128 up, moved to the top of two words (the lowest bit is zero). */
+	above_0 = wide_0 << 1;
+	above_1 = (wide_1 << 1) | (wide_0 >> 63);
+
+	/* The terms below degree 128, which are bits 127 to 254 of the product. */
+	below_0 = (wide_1 >> 63) | (wide_2 << 1);
+	below_1 = (wide_2 >> 63) | (wide_3 << 1);
+
+	/* The higher terms times 1 + u + u^2 + u^7. */
+	folded_0 = above_0 ^ ((above_0 >> 1) | (above_1 << 63)) ^ ((above_0 >> 2) | (above_1 << 62)) ^ ((above_0 >> 7) | (above_1 << 57));
+	folded_1 = above_1 ^ (above_1 >> 1) ^ (above_1 >> 2) ^ (above_1 >> 7);
+
+	/* What fell off the low end is degree 128 up again, folded once more into the high word. */
+	overflow = (above_0 << 63) ^ (above_0 << 62) ^ (above_0 << 57);
+	overflow ^= (overflow >> 1) ^ (overflow >> 2) ^ (overflow >> 7);
+
+	/* The product in the field. */
+	product[0] = below_0 ^ folded_0;
+	product[1] = below_1 ^ folded_1 ^ overflow;
 }
 
 #endif

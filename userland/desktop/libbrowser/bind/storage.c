@@ -177,12 +177,12 @@ storage_refuse(
 	/* Why it has none. */
 	reason = "Access is denied for this document.";
 	if ((window->sandbox & BIND_SANDBOX_ORIGIN) != 0) {
-		reason = "The document is sandboxed and lacks the 'allow-same-origin' flag.";
+		reason = "This document is sandboxed without 'allow-same-origin'.";
 	} else if (window->document != NULL) {
 		wb_buffer_init(&url);
 		status = bind_document_url(window->document, 0, &url);
 		if (status == 0 && strncmp(wb_buffer_string(&url), "data:", 5U) == 0)
-			reason = "Storage is disabled inside 'data:' URLs.";
+			reason = "A document loaded from a 'data:' URL has no storage.";
 		wb_buffer_release(&url);
 		if (status != 0)
 			return status;
@@ -523,7 +523,7 @@ storage_set_item(
 
 	/* An item past the quota. */
 	if (status == ENOSPC) {
-		status = bind_throw_dom(realm, "QuotaExceededError", "Setting the value exceeded the quota.");
+		status = bind_throw_dom(realm, "QuotaExceededError", "The value was not stored: with it the storage would go over its quota.");
 		return status;
 	}
 
@@ -1026,7 +1026,7 @@ storage_native_define(
 	if (status == ENOSPC) {
 		status = 0;
 		if (realm != NULL)
-			status = bind_throw_dom(realm, "QuotaExceededError", "Setting the value exceeded the quota.");
+			status = bind_throw_dom(realm, "QuotaExceededError", "The value was not stored: with it the storage would go over its quota.");
 		goto cleanup;
 	}
 	if (status != 0)

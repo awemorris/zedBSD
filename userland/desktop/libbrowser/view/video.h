@@ -26,7 +26,10 @@
  * drawing thread scales it to the size its item is drawn at, when it draws
  * (view_video_cpu_picture, which the drawing's state gives the renderers),
  * so that the picture changes with the program's redraw (the board's
- * redraw call, view_video_set_redraw) and not with the page's frames.
+ * redraw call, view_video_set_redraw) and not with the page's frames.  A
+ * renderer may draw the picture from its planes instead
+ * (view_video_cpu_planes).  A layer takes its newest picture once in a
+ * drawing, so that a drawing shows one picture however often it asks.
  */
 
 #ifndef KEILAND_BROWSER_VIEW_VIDEO_H
@@ -113,6 +116,14 @@ void view_video_set_redraw(struct view_video *video, void (*redraw)(void *contex
  * the first picture (nothing is drawn), NULL for none of the CPU's.
  */
 const struct img_bitmap *view_video_cpu_picture(void *video, uint32_t layer, int width, int height);
+
+/*
+ * The drawing's own (paint_video_state.planes): the planes of the layer's
+ * newest picture in the CPU's memory with its serial, 1; or 0 when the
+ * renderer is to ask view_video_cpu_picture instead (no such picture, or one
+ * that has no planes).  The pointers live until the drawing ends.
+ */
+int view_video_cpu_planes(void *video, uint32_t layer, struct paint_video_planes *planes);
 
 /*
  * The presenter's table.  An engine is registered by the page's thread with

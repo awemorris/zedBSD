@@ -27,6 +27,7 @@ static int lk_stage_failed(const struct lk_ctx *ctx);
 static int parse_z_word(struct lk_options *options, const char *word, struct zc_diag *diag);
 static int parse_value_word(char **words, size_t count, size_t *index, const char *long_name, const char *short_name, const char **value, struct zc_diag *diag);
 static int is_option_name(const char *word, const char *name);
+static int is_segment_address_word(const char *word);
 static int is_unused_switch(const char *word);
 static int parse_state_word(struct zc_vec *inputs, const char *word);
 static int parse_level_word(char **words, size_t count, size_t *index, struct zc_diag *diag);
@@ -110,6 +111,7 @@ lk_options_parse_word(
 	int whole_end;
 	int group_start;
 	int group_end;
+	int address_word;
 
 	/* The word under examination. */
 	position = *index;
@@ -442,10 +444,39 @@ lk_options_parse_word(
 		return 0;
 	}
 
-	/* Linker scripts are not made use of. */
-	if (strncmp(word, "-T", 2) == 0) {
-		zc_error(diag, NULL, "the linker option `%s' is not supported (the layout is fixed)", word);
+	/* The default library directory is not searched. */
+	matched = is_option_name(word, "nostdlib");
+	if (matched != 0) {
+		options->no_standard_directories = 1;
+		*index = position + 1;
+		return 0;
+	}
+
+	/* The linker script, which lays a static executable out. */
+	matched = parse_value_word(words, count, &position, "-script", "-T", &value, diag);
+	if (matched < 0)
 		return -1;
+	if (matched == 0 && word[0] == '-' && word[1] == 'T' && word[2] != '\0') {
+		/* The words that set the address of one section are not made use of; any other names a script right behind -T. */
+		address_word = is_segment_address_word(word);
+		if (address_word != 0) {
+			zc_error(diag, NULL, "the linker option `%s' is not supported; set the address in a linker script", word);
+			return -1;
+		}
+		value = word + 2;
+		position++;
+		matched = 1;
+	}
+
+	/* One script lays the whole output out. */
+	if (matched > 0) {
+		if (options->script_file != NULL) {
+			zc_error(diag, NULL, "more than one linker script");
+			return -1;
+		}
+		options->script_file = value;
+		*index = position;
+		return 0;
 	}
 
 	/* Anything else is not an option the linker has. */
@@ -765,6 +796,28 @@ is_option_name(
 		return 1;
 
 	/* The word is another option. */
+	return 0;
+}
+
+/* Tells whether a word sets the address of one section: 1 or 0. */
+static int
+is_segment_address_word(
+	const char *word)
+{
+	static const char *const prefixes[] = { "-Ttext", "-Tdata", "-Tbss", "-Trodata-segment", "-Tldata-segment" };
+	size_t index;
+	size_t length;
+	int differs;
+
+	/* Each of them may have its address in the same word. */
+	for (index = 0; index < ZC_COUNTOF(prefixes); index++) {
+		length = strlen(prefixes[index]);
+		differs = strncmp(word, prefixes[index], length);
+		if (differs == 0)
+			return 1;
+	}
+
+	/* Another word. */
 	return 0;
 }
 

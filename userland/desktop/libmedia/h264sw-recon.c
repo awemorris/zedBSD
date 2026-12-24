@@ -25,15 +25,15 @@
 #include <string.h>
 
 /* The macroblocks a thread takes at once: few enough that the other threads find work beside it, enough to keep the mutex quiet. */
-#define RECON_TAKE_MAX 4U
+#define RECON_TAKE_MAX 8U
 
 /*
- * The macroblocks the parsing prepares before it hands them to the
- * threads; the end of a row and the end of the picture hand over the rest
- * as well, so the row is soon in place for its deblocking.  Each hand-over
- * may wake a worker, which costs the parsing thread a system call.
+ * The macroblocks not taken that are worth waking a worker for: a row's
+ * while the parsing goes on, and this many once the parsing thread takes
+ * work itself.  A wake for every few macroblocks would cost the parsing
+ * thread more than they do; the workers awake take them without one.
  */
-#define RECON_HAND_OVER 32U
+#define RECON_WAKE_LAST 32U
 
 /* The rows past the oldest entry not taken that a thread looks through for work its neighbours allow. */
 #define RECON_LOOK_ROWS 2U
@@ -59,12 +59,16 @@
  *
  * owner: the threads it serves.  thread or handle: the thread as the
  * system's threads or the caller's start made it; the record stays in
- * place until the thread is joined.
+ * place until the thread is joined.  work: the condition it alone waits
+ * for work on.  idle: 1 while it waits there and was not woken yet (under
+ * the owner's mutex).
  */
 struct recon_worker {
 	struct h264sw_recon_threads *owner;
 	struct media_os_thread thread;
 	void *handle;
+	struct media_os_cond work;
+	int idle;
 };
 
 /*
@@ -86,10 +90,10 @@ struct recon_task {
  * The threads of a decoder's stages, and the state they share.
  *
  * The parsing thread's own counts, which no other thread reads: written,
- * the entries prepared in the picture so far (in decoding order); handed,
- * those handed over; free_seen, the value of retired it saw last (retired
- * only grows, so the ring has at least the room it shows).  pad keeps
- * them off the cache line of the shared state.
+ * the entries prepared in the picture so far (in decoding order);
+ * free_seen, the value of retired it saw last (retired only grows, so the
+ * ring has at least the room it shows).  pad keeps them off the cache line
+ * of the shared state.
  *
  * Under lock (the mutex), with the picture's rows_done and deblock_row:
  * picture, the picture whose work the threads take, NULL once it is let
@@ -101,9 +105,9 @@ struct recon_task {
  * are in place (mb_done_capacity macroblocks); slice_count, the
  * picture's slices when the work was last handed over; deblocking, 1
  * while a thread deblocks a row; running, the threads doing taken work
- * outside the mutex (the picture is not let go before it is 0); idle, the
- * workers waiting on work; waiting, 1 while the parsing thread waits on
- * progress; quit, 1 when the workers are to end.
+ * outside the mutex (the picture is not let go before it is 0); waiting, 1
+ * while the parsing thread waits on progress; quit, 1 when the workers are
+ * to end.
  *
  * deblock_view: a copy of the picture made when its work is first handed
  * over (view_ready), which the thread deblocking a row uses alone, with
@@ -115,11 +119,9 @@ struct recon_task {
  */
 struct h264sw_recon_threads {
 	unsigned written;
-	unsigned handed;
 	unsigned free_seen;
 	unsigned char pad[RECON_CACHE_LINE];
 	struct media_os_mutex lock;
-	struct media_os_cond work;
 	struct media_os_cond progress;
 	struct h264sw_picture_ctx *picture;
 	unsigned published;
@@ -132,7 +134,6 @@ struct h264sw_recon_threads {
 	unsigned slice_count;
 	int deblocking;
 	unsigned running;
-	unsigned idle;
 	int waiting;
 	int quit;
 	struct h264sw_picture_ctx deblock_view;
@@ -164,7 +165,7 @@ static int recon_deblock_due(const struct h264sw_recon_threads *threads);
 static int recon_job_ready(const struct h264sw_recon_threads *threads, const struct h264sw_mb_job *job, unsigned first, unsigned count);
 static void recon_run(struct h264sw_recon_threads *threads, const struct recon_task *task);
 static void recon_finish(struct h264sw_recon_threads *threads, const struct recon_task *task);
-static void recon_wake(struct h264sw_recon_threads *threads);
+static struct recon_worker *recon_wake_choose(struct h264sw_recon_threads *threads, unsigned least);
 static void recon_worker_main(void *argument);
 
 /*
@@ -235,7 +236,6 @@ h264sw_recon_reset(
 
 	/* Nothing is prepared, handed over or taken, and no row is being deblocked or has a copy of the picture. */
 	threads->written = 0;
-	threads->handed = 0;
 	threads->free_seen = 0;
 	threads->published = 0;
 	threads->next_take = 0;
@@ -474,18 +474,9 @@ h264sw_recon_threads_start(
 		return 0;
 	}
 
-	/* Makes the condition the workers wait for work on. */
-	error = media_os_cond_init(&threads->work);
-	if (error != 0) {
-		media_os_mutex_destroy(&threads->lock);
-		free(threads);
-		return 0;
-	}
-
 	/* Makes the condition the parsing thread waits for progress on. */
 	error = media_os_cond_init(&threads->progress);
 	if (error != 0) {
-		media_os_cond_destroy(&threads->work);
 		media_os_mutex_destroy(&threads->lock);
 		free(threads);
 		return 0;
@@ -502,9 +493,14 @@ h264sw_recon_threads_start(
 	for (index = 0U;
 	     index + 1U < count;
 	     index++) {
-		/* Starts the worker with the caller's calls when given, else as a system thread. */
+		/* Makes the condition the worker waits for work on. */
 		worker = &threads->workers[index];
 		worker->owner = threads;
+		error = media_os_cond_init(&worker->work);
+		if (error != 0)
+			break;
+
+		/* Starts the worker with the caller's calls when given, else as a system thread. */
 		if (threads->given) {
 			error = threads->calls.start(threads->calls.context, recon_thread_names[index], recon_worker_main, worker, &worker->handle);
 		} else {
@@ -512,8 +508,10 @@ h264sw_recon_threads_start(
 		}
 
 		/* A worker that did not start ends the starting. */
-		if (error != 0)
+		if (error != 0) {
+			media_os_cond_destroy(&worker->work);
 			break;
+		}
 
 		/* The worker is running and is joined when the threads stop. */
 		threads->count++;
@@ -522,7 +520,6 @@ h264sw_recon_threads_start(
 	/* No worker started: the caller works alone. */
 	if (threads->count == 1U) {
 		media_os_cond_destroy(&threads->progress);
-		media_os_cond_destroy(&threads->work);
 		media_os_mutex_destroy(&threads->lock);
 		free(threads);
 		return 0;
@@ -553,7 +550,12 @@ h264sw_recon_threads_stop(
 	media_os_mutex_lock(&threads->lock);
 
 	threads->quit = 1;
-	media_os_cond_broadcast(&threads->work);
+
+	/* Wakes every worker, each on its own condition. */
+	for (index = 0U;
+	     index + 1U < threads->count;
+	     index++)
+		media_os_cond_signal(&threads->workers[index].work);
 
 	media_os_mutex_unlock(&threads->lock);
 
@@ -568,11 +570,13 @@ h264sw_recon_threads_stop(
 		} else {
 			media_os_thread_join(&worker->thread);
 		}
+
+		/* Frees the condition, which nothing waits on or signals any more. */
+		media_os_cond_destroy(&worker->work);
 	}
 
-	/* Frees the records, the conditions, the mutex and the state. */
+	/* Frees the condition, the mutex, the state and the records. */
 	media_os_cond_destroy(&threads->progress);
-	media_os_cond_destroy(&threads->work);
 	media_os_mutex_destroy(&threads->lock);
 	free(threads->state);
 	free(threads->mb_done);
@@ -691,7 +695,7 @@ recon_reset_counts(
 }
 
 /*
- * Prepares the current macroblock into the ring and hands the work over in groups.
+ * Prepares the current macroblock into the ring and hands the work over a row at a time.
  *
  * The place (h264sw_recon_place) is reused only once the entry that had
  * it has its samples in place.
@@ -703,6 +707,7 @@ recon_queue_threads(
 {
 	struct h264sw_picture_ctx *picture;
 	struct h264sw_mb_job *job;
+	struct recon_worker *worker;
 	int error;
 
 	/* Prepares the macroblock into its place; an error leaves the ring as it was. */
@@ -714,14 +719,18 @@ recon_queue_threads(
 		return error;
 	threads->written++;
 
-	/* Hands over the work prepared once a group is ready, or a row ends. */
-	if (threads->written - threads->handed >= RECON_HAND_OVER ||
-	    job->x + 1U == picture->width_mbs) {
+	/* Hands over the work prepared once a row ends; a worker is woken without the mutex, which it takes first. */
+	if (job->x + 1U == picture->width_mbs) {
 		media_os_mutex_lock(&threads->lock);
 
 		recon_hand_over(threads, picture);
+		worker = recon_wake_choose(threads, picture->width_mbs);
 
 		media_os_mutex_unlock(&threads->lock);
+
+		/* Wakes the worker chosen, if one waited. */
+		if (worker != NULL)
+			media_os_cond_signal(&worker->work);
 	}
 
 	/* Succeeded: the macroblock is in the ring. */
@@ -751,12 +760,8 @@ recon_hand_over(
 	 * takes the room the threads have freed.
 	 */
 	threads->published = threads->written;
-	threads->handed = threads->written;
 	threads->slice_count = picture->slice_count;
 	threads->free_seen = threads->retired;
-
-	/* Wakes a worker for the work. */
-	recon_wake(threads);
 }
 
 /*
@@ -774,6 +779,7 @@ recon_help(
 	int to_end)
 {
 	struct recon_task task;
+	struct recon_worker *worker;
 	int took;
 
 	/* Works beside the threads under the mutex, which the work itself is done outside of. */
@@ -789,11 +795,17 @@ recon_help(
 		    threads->written - threads->retired < picture->job_capacity)
 			break;
 
-		/* Does a piece of work outside the mutex, waking a worker for any more. */
+		/* Does a piece of work outside the mutex, first waking a worker when much more waits. */
 		took = recon_take(threads, &task);
 		if (took != 0) {
-			recon_wake(threads);
+			worker = recon_wake_choose(threads, RECON_WAKE_LAST);
 			media_os_mutex_unlock(&threads->lock);
+
+			/* Wakes the worker chosen, if one waited. */
+			if (worker != NULL)
+				media_os_cond_signal(&worker->work);
+
+			/* Does the work and records it. */
 			recon_run(threads, &task);
 			media_os_mutex_lock(&threads->lock);
 			recon_finish(threads, &task);
@@ -1137,40 +1149,40 @@ recon_finish(
 	/* Tells the parsing thread something moved, when it waits for that. */
 	if (threads->waiting != 0)
 		media_os_cond_signal(&threads->progress);
-
-	/* Wakes a worker for work the progress may have allowed. */
-	recon_wake(threads);
 }
 
 /*
- * Wakes one waiting worker when there may be work for it (the mutex held).
+ * Chooses the first waiting worker when least entries are not taken, else NULL (the mutex held).
  *
- * Work may be an entry not taken (whose neighbours may still keep it
- * waiting: the worker then waits again) or a row due.  Each worker that
- * takes work wakes the next in turn, so a group handed over wakes as many
- * workers as it keeps busy.
+ * The parsing thread, the only one that wakes workers, signals the
+ * worker's work once it let the mutex go.  A worker that finishes work
+ * looks for more itself.  The parsing thread does not once the ring has
+ * room: what its last piece allowed may then wait, if no worker is awake,
+ * until it hands over the next row or works beside the threads again.
  */
-static void
-recon_wake(
-	struct h264sw_recon_threads *threads)
+static struct recon_worker *
+recon_wake_choose(
+	struct h264sw_recon_threads *threads,
+	unsigned least)
 {
-	int due;
+	unsigned index;
 
-	/* No worker waits. */
-	if (threads->idle == 0U)
-		return;
+	/* Too little work waits. */
+	if (threads->published - threads->next_take < least)
+		return NULL;
 
-	/* Wakes one for an entry not taken. */
-	if (threads->picture != NULL &&
-	    threads->next_take < threads->published) {
-		media_os_cond_signal(&threads->work);
-		return;
+	/* Finds the first worker that waits, which is woken once. */
+	for (index = 0U;
+	     index + 1U < threads->count;
+	     index++) {
+		if (threads->workers[index].idle != 0) {
+			threads->workers[index].idle = 0;
+			return &threads->workers[index];
+		}
 	}
 
-	/* Wakes one for a row due. */
-	due = recon_deblock_due(threads);
-	if (due != 0)
-		media_os_cond_signal(&threads->work);
+	/* Every worker is awake. */
+	return NULL;
 }
 
 /*
@@ -1193,10 +1205,9 @@ recon_worker_main(
 	media_os_mutex_lock(&threads->lock);
 
 	while (threads->quit == 0) {
-		/* Does a piece of work outside the mutex, waking another worker for any more. */
+		/* Does a piece of work outside the mutex. */
 		took = recon_take(threads, &task);
 		if (took != 0) {
-			recon_wake(threads);
 			media_os_mutex_unlock(&threads->lock);
 			recon_run(threads, &task);
 			media_os_mutex_lock(&threads->lock);
@@ -1204,10 +1215,10 @@ recon_worker_main(
 			continue;
 		}
 
-		/* Waits for work, counted as idle so that it is woken for it. */
-		threads->idle++;
-		media_os_cond_wait(&threads->work, &threads->lock);
-		threads->idle--;
+		/* Waits for work, marked idle so that it is woken for it. */
+		worker->idle = 1;
+		media_os_cond_wait(&worker->work, &threads->lock);
+		worker->idle = 0;
 	}
 
 	media_os_mutex_unlock(&threads->lock);

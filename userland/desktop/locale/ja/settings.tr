@@ -1,5 +1,5 @@
 # Settings' texts in Japanese (domain settings, WS158 p004). mk/tools/tr.py update keeps the translations.
-# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:586
+# userland/desktop/locale/settings.keys:3, userland/desktop/settings/ui.c:594
 msg	Settings	設定
 # userland/desktop/locale/settings.keys:4
 msg	Change how {1} looks and works.	{1} の見た目と動きを変えます。
@@ -39,7 +39,7 @@ msg	Choose which applications may notify you.	通知してよいアプリケー�
 msg	Sound	サウンド
 # userland/desktop/locale/settings.keys:22
 msg	Volume and the sound output.	音量と音の出力。
-# userland/desktop/locale/settings.keys:23, userland/desktop/settings/page-about.c:95
+# userland/desktop/locale/settings.keys:23, userland/desktop/settings/page-about.c:104
 msg	Display	ディスプレイ
 # userland/desktop/locale/settings.keys:24
 msg	Arrange the displays and set their resolution and brightness.	ディスプレイを並べ、解像度と明るさを設定します。
@@ -323,7 +323,7 @@ msg	UTC	UTC
 msg	Cancel	キャンセル
 # userland/desktop/settings/dialog.c:491, userland/desktop/settings/welcome.c:268
 msg	Close	閉じる
-# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/welcome.c:258
+# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/page-licenses.c:886
 msg	Back	戻る
 # userland/desktop/settings/network.c:383, userland/desktop/settings/network.c:433, userland/desktop/settings/page-network.c:1400
 msg	Connecting to {1}...	{1} に接続中...
@@ -355,30 +355,32 @@ msg	Could not join {1} ({2}).	{1} に参加できませんでした ({2})。
 msg	Network settings are not available on this desktop.	このデスクトップではネットワーク設定を利用できません。
 # userland/desktop/settings/network.c:864
 msg	Wait for the network to answer, then try again.	ネットワークの応答を待ってからやり直してください。
-# userland/desktop/settings/page-about.c:88
+# userland/desktop/settings/page-about.c:97
 msg	Computer name	コンピューター名
-# userland/desktop/settings/page-about.c:89
+# userland/desktop/settings/page-about.c:98
 msg	Processor	プロセッサ
-# userland/desktop/settings/page-about.c:93
+# userland/desktop/settings/page-about.c:102
 msg	Processors	プロセッサ数
-# userland/desktop/settings/page-about.c:94, userland/desktop/settings/page-display.c:820
+# userland/desktop/settings/page-about.c:103, userland/desktop/settings/page-display.c:820
 msg	Graphics	グラフィックス
-# userland/desktop/settings/page-about.c:99
+# userland/desktop/settings/page-about.c:108
 msg	Memory	メモリ
-# userland/desktop/settings/page-about.c:100
+# userland/desktop/settings/page-about.c:109
 msg	This computer	このコンピューター
-# userland/desktop/settings/page-about.c:113
-msg	Operating system	OS
-# userland/desktop/settings/page-about.c:114
-msg	Kernel	カーネル
-# userland/desktop/settings/page-about.c:115
-msg	Architecture	アーキテクチャ
-# userland/desktop/settings/page-about.c:117
-msg	Up for	稼働時間
-# userland/desktop/settings/page-about.c:118
-msg	Software	ソフトウェア
 # userland/desktop/settings/page-about.c:122
+msg	Operating system	OS
+# userland/desktop/settings/page-about.c:123
+msg	Kernel	カーネル
+# userland/desktop/settings/page-about.c:124
+msg	Architecture	アーキテクチャ
+# userland/desktop/settings/page-about.c:126
+msg	Up for	稼働時間
+# userland/desktop/settings/page-about.c:127
+msg	Software	ソフトウェア
+# userland/desktop/settings/page-about.c:131
 msg	Show Welcome again	ようこそをもう一度見る
+# userland/desktop/settings/page-about.c:132, userland/desktop/settings/page-licenses.c:684
+msg	Licenses	ライセンス
 # userland/desktop/settings/page-bluetooth.c:111
 msg	This desktop has no Bluetooth.	このデスクトップには Bluetooth がありません。
 # userland/desktop/settings/page-bluetooth.c:386
@@ -761,6 +763,20 @@ msg	Only an administrator can change the login screen's language.	ログイン�
 msg	Your password is wrong.	パスワードが違います。
 # userland/desktop/settings/page-languages.c:560, userland/desktop/settings/page-remote-desktop.c:297, userland/desktop/settings/page-remote-desktop.c:324
 msg	Another change is under way. Try again in a moment.	ほかの変更が進行中です。少し待ってからやり直してください。
+# userland/desktop/settings/page-licenses.c:699
+msg	Added packages	追加したパッケージ
+# userland/desktop/settings/page-licenses.c:709, userland/desktop/settings/page-licenses.c:992
+msg	The license index has errors.	ライセンスの索引に誤りがあります。
+# userland/desktop/settings/page-licenses.c:786, userland/desktop/settings/page-licenses.c:927, userland/desktop/settings/page-licenses.c:1128
+msg	{1} cannot be read.	{1} を読めません。
+# userland/desktop/settings/page-licenses.c:793, userland/desktop/settings/page-licenses.c:921
+msg	Part of {1} could not be read.	{1} の一部を読めませんでした。
+# userland/desktop/settings/page-licenses.c:801
+msg	{1} more are in {2}.	あと {1} 件が {2} にあります。
+# userland/desktop/settings/page-licenses.c:1166
+msg	The rest is in {1}.	残りは {1} にあります。
+# userland/desktop/settings/page-licenses.c:1211
+msg	Other files	その他のファイル
 # userland/desktop/settings/page-look.c:127
 msg	Dark appearance	ダーク外観
 # userland/desktop/settings/page-look.c:129
@@ -1277,9 +1293,9 @@ msg	IPv6 link-local	IPv6 リンクローカル
 msg	Static address	固定アドレス
 # userland/desktop/settings/page-wired.c:443
 msg	Not known	不明
-# userland/desktop/settings/search.c:286
+# userland/desktop/settings/search.c:290
 msg	Nothing matches "{1}".	「{1}」に一致する項目はありません。
-# userland/desktop/settings/search.c:530
+# userland/desktop/settings/search.c:534
 msg	Coming in a later version	今後のバージョンで対応予定
 # userland/desktop/settings/storage.c:48
 msg	There is no home folder to analyse.	解析するホームフォルダーがありません。
@@ -1289,9 +1305,9 @@ msg	The folder could not be read ({1}).	フォルダーを読み取れません�
 msg	The Trash could not be emptied ({1}).	ゴミ箱を空にできませんでした ({1})。
 # userland/desktop/settings/storage.c:167
 msg	Some items could not be removed from the Trash ({1}).	ゴミ箱から一部の項目を削除できませんでした ({1})。
-# userland/desktop/settings/titlebar.c:227
+# userland/desktop/settings/titlebar.c:231
 msg	Search settings	設定を検索
-# userland/desktop/settings/ui.c:589
+# userland/desktop/settings/ui.c:597
 msg	Search	検索
 # userland/desktop/settings/welcome.c:171, userland/desktop/settings/welcome.c:172
 msg	Skip	スキップ

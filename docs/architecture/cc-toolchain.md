@@ -160,12 +160,28 @@ function gets its own copy of the set, or none when `-fzcc-opt-range`
 excludes it. The inliner follows the caller's set and the back ends read the
 set of the function they compile. `-O2` adds `short-branch` (the two-byte forms
 of x86_64 jumps, chosen by the assembler, which always uses them for `.s` and
-`.S` files) and `push-saves` (x86_64 saves of the preserved registers by push
-and pop, at the places the moves used); `-Os` adds these, `size-inline`
-(smaller inlining limits) and `no-function-align` (functions not padded to
-16 bytes). `-O1` runs none of them.
+`.S` files), `push-saves` (x86_64 saves of the preserved registers by push
+and pop, at the places the moves used) and `slot-share` (below); `-Os` adds
+these, `size-inline` (smaller inlining limits) and `no-function-align`
+(functions not padded to 16 bytes). `-O1` runs none of them.
 `userland/base/cc/tests/opt-bisect.sh` uses the range and the single passes to
 find the file, function and pass that changes a program's behaviour.
+
+`slot-share` lets the frame slots of different C scopes take the same bytes.
+The front end records a tree of scopes in each function: a compound statement,
+a `for` statement with a declaration, a statement expression, the initializer
+of a declaration, and the full expression of an expression statement or of the
+first and third clauses of a `for` open one, and each slot and each call names
+the scope it belongs to. The left operand of a comma and the operand of a cast
+to void open none, because their temporaries live to the end of the full
+expression (C11 6.2.4p8). `ir_frame_place` puts the slots of a scope above the
+end of its parent's, so only scopes that are not inside each other share; the
+code generators and the interpreter place frames with that one function. A
+function that calls `setjmp` or a function like it has no scopes, outlining an
+OpenMP region drops them, and the inliner gives each copy of a callee slots of
+its own in scopes below the scope of the call, dropping after each function the
+scopes no slot and no call names. A pass after the front end must therefore
+never move a store into a slot out of the slot's scope.
 
 Where the code may only use the general registers (`-mgeneral-regs-only`, and
 riscv64 `-mabi=lp64`), `ir_opt_run` does one more thing after the passes, at
@@ -294,7 +310,12 @@ shared object can be part of it, so `-l` finds archives only then, as in a
 static link. `-s` leaves the debugging sections and the local symbols that no
 relocation names out of it; every name other objects can refer to stays.
 
-The linker does not read linker scripts: the layout is fixed. The one script it
+The linker reads a linker script given with `-T` for a static executable such as
+the kernel; without one the layout is fixed. A script decides the whole layout:
+which input section goes to which output section (`ld_script_layout.c`), the
+addresses and load addresses, the program headers, the script's symbols and its
+`ASSERT`s (`ld_script_place.c`). It defines no symbol of its own but
+`_GLOBAL_OFFSET_TABLE_` and `__start_`/`__stop_` there. The other script it
 reads is a version script (`--version-script`), described next.
 
 **Symbol versions.** A version script says, with lists of names and shell
@@ -428,6 +449,24 @@ itself, for the program and for every shared object:
 - The creator holds the registry's lock from the system call that starts the
   thread until the thread is registered. The thread may run at once, and what
   looks for it, itself included, waits for the lock and finds it.
+- A mutex, a read-write lock and a semaphore may be destroyed, and their memory
+  given back, as soon as the word that frees them is stored, and a condition as
+  soon as it is broadcast. So the thread that releases one reads what it needs
+  before that store, and afterwards uses only the address, to wake a sleeper;
+  and a waiter leaves the condition's sequence to the kernel once it has freed
+  the mutex. The kernel takes a wake of any address: it reads no user memory for
+  it, and for a private object the worst outcome of such a late wake is one that
+  nobody asked for, after which every waiter looks at its own condition again. A
+  process-shared object is found through the caller's mapping instead, and a wake
+  without one is refused; so a process lets the call that releases the object
+  return before it unmaps its own view, or a sleeper in another process may be
+  left asleep.
+- A waiter of a private condition remembers a value that is new in the process
+  each time, so it is not held by the next condition at the same address; a
+  shared condition counts its signals and keeps that gap. A waiter of a
+  condition or a semaphore that is cancelled, or leaves a semaphore without a
+  count, hands the wake to the next one. Only a barrier's destroy waits, for the
+  threads still on their way out of the wait.
 
 **Unloading.** The run-time loader decides what to unload by what can still
 reach an object, not by counting references:
@@ -836,10 +875,11 @@ for the points that concern a user of the compiler.
   floating-point register. The
   linker takes the output's floating-point ABI from its inputs, which must all
   have the same one.
-- The linker has no linker scripts (a version script that lists exported names
-  is the exception), no garbage collection of sections and no
-  `DT_GNU_HASH`. Options that ask for what the output always does are
-  accepted and ignored.
+- The linker reads only part of the linker script language: no `MEMORY`,
+  `INCLUDE`, `SORT`, data statements, fill expressions or segments other than
+  `PT_LOAD`, and a script lays out a static executable only. It has no garbage
+  collection of sections and no `DT_GNU_HASH`. Options that ask for what the
+  output always does are accepted and ignored.
 - m68k has no dynamic link, and i386, ppc32 and ppc64 link statically unless
   `-pie` or `-shared` is given.
 - On riscv64 a static link fails if any of its objects uses the

@@ -368,7 +368,7 @@ bind_attach_shadow(
 	if (element->shadow_root != NULL) {
 		root = dom_shadow_of(element->shadow_root);
 		if (root == NULL || !root->declarative || root->closed != closed)
-			return bind_throw_dom(realm, "NotSupportedError", "Shadow root cannot be created on a host which already hosts a shadow tree.");
+			return bind_throw_dom(realm, "NotSupportedError", "The element has a shadow root already.");
 		status = bind_frames_unload(&root->node, 0);
 		if (status != 0)
 			return status;
@@ -381,7 +381,7 @@ bind_attach_shadow(
 
 	/* Not every element may host one. */
 	if (!dom_can_attach_shadow(element))
-		return bind_throw_dom(realm, "NotSupportedError", "This element does not support attachShadow");
+		return bind_throw_dom(realm, "NotSupportedError", "attachShadow is not supported on an element of this kind");
 	root = dom_shadow_attach(element, closed, delegates_focus);
 	if (root == NULL)
 		return ENOMEM;
