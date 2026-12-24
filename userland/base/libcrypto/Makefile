@@ -12,7 +12,5 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 # the build made.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 
-# The license is that of BearSSL, whose carry-less product cryc-gcm.c follows.
-LIBCRYPTO_IMAGE_DATA := $(if $(TOPLEVEL_BUILD),/lib/libcrypto.so=$(BUILD)/dynamic/libcrypto.so) \
-	/usr/share/licenses/libcrypto/BearSSL-LICENSE=userland/base/libcrypto/BearSSL-LICENSE
+LIBCRYPTO_IMAGE_DATA := $(if $(TOPLEVEL_BUILD),/lib/libcrypto.so=$(BUILD)/dynamic/libcrypto.so)
 $(eval $(call USERLAND_PACKAGE,libcrypto,libcrypto,*,n,library,$(LIBCRYPTO_SOURCES) $(LIBCRYPTO_POSIX_SOURCES),y,base,base/libcrypto,,,shared-library,$(LIBCRYPTO_IMAGE_DATA),,lib))

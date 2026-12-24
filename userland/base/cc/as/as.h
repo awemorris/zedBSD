@@ -47,6 +47,7 @@ struct as_expr {
 	int is_constant;		/* no symbols remain */
 	unsigned modifier;		/* target modifier such as @PLT, @GOTPCREL, :lo12:, %pcrel_hi; 0 none */
 	int layout_constant;		/* is_constant, and the value is a distance between two labels of one section, worked out when the expression was read: it depends on how long the instructions before it were made */
+	int layout_varies;		/* layout_constant, and something whose length the layout decides may lie between the labels, so the value may change from one pass to the next */
 };
 
 /*
@@ -345,6 +346,19 @@ uint32_t as_symbol_lookup(struct as_ctx *ctx, const char *name, size_t length);
 int as_symbol_define_here(struct as_ctx *ctx, uint32_t symbol);
 
 /*
+ * Notes an item of the current section whose length the layout may decide: a
+ * relax item, an alignment, .org, and an instruction or a space directive
+ * whose size comes from a distance that varies.  Two labels of a section
+ * with none of them between are a fixed distance apart.
+ */
+void as_note_varying(struct as_ctx *ctx);
+
+/*
+ * Returns how many items of varying length section has had so far.
+ */
+size_t as_varying_count(const struct as_ctx *ctx, uint32_t section);
+
+/*
  * Gives the symbol the value of .set, .equ or =; -1 when it cannot be set.
  */
 int as_symbol_assign(struct as_ctx *ctx, uint32_t symbol, const struct as_expr *expr);
@@ -424,6 +438,8 @@ struct as_symbol {
 	struct zc_loc defined_at;
 	unsigned char other;		/* st_other bits above the visibility, set by a target directive; 0 otherwise */
 	int layout_constant;		/* an absolute symbol set to a distance between two labels (as_expr.layout_constant) */
+	int layout_varies;		/* that distance may change between passes (as_expr.layout_varies) */
+	size_t varying_before;		/* a label: how many items of varying length its section had before it */
 };
 
 /*
@@ -526,6 +542,7 @@ struct as_ctx {
 	struct as_relax_state *relax;	/* the choices of the passes, or NULL when the CPU assembles in one pass */
 	size_t relax_cursor;		/* the number of relax items asked for so far in this pass */
 	struct zc_vec relax_seen;	/* struct as_relax_seen, in the order asked */
+	struct zc_vec varying;		/* size_t per zc_obj section: the items of varying length written to it so far */
 	unsigned long errors_before;	/* the diagnostic's error count when this pass began */
 	int relax_error_seen;		/* 1 once an item was asked for after the first error of this pass */
 	size_t relax_error_cursor;	/* the number of items asked for before that error: the items from here on may be numbered wrongly in this pass */

@@ -18,7 +18,7 @@
  * Three formats are made and read: "gzip", "deflate" (the zlib wrapper) and
  * "deflate-raw".  The base library's zlib knows the zlib wrapper and the raw
  * deflate data only, so the header and the trailer of gzip are made and read
- * here.  A fault in the data throws a TypeError of the words a browser uses.
+ * here.  A fault in the data throws a TypeError that says what is wrong.
  */
 
 #include "bind/internal.h"
@@ -99,7 +99,8 @@ static int compression_deflate(struct compression_stream *state, const unsigned 
 static int compression_inflate_feed(struct compression_stream *state, const unsigned char *input, size_t length, struct wb_buffer *out, char *message);
 static int compression_inflate_body(struct compression_stream *state, const unsigned char **input, size_t *length, struct wb_buffer *out, char *message);
 static int compression_gzip_header(const unsigned char *bytes, size_t length, size_t *header_length, char *message);
-static void compression_fault(char *message, const char *detail);
+static void compression_fault(char *message, const char *sentence);
+static const char *compression_zlib_sentence(int result, const char *detail);
 static uint32_t compression_read32(const unsigned char *bytes);
 static void compression_write32(unsigned char *bytes, uint32_t value);
 
@@ -373,7 +374,7 @@ compression_write(
 		compression_close(state);
 		wb_buffer_release(&out);
 		if (message[0] == '\0')
-			compression_fault(message, "invalid data");
+			compression_fault(message, "The data could not be compressed.");
 		status = vm_throw_type_error(realm, message);
 		return status;
 	}
@@ -417,7 +418,7 @@ compression_flush(
 	if (!state->compress) {
 		if (state->phase != COMPRESSION_PHASE_DONE) {
 			compression_close(state);
-			status = vm_throw_type_error(realm, "Compressed input was truncated.");
+			status = vm_throw_type_error(realm, "The compressed data ends before it is complete.");
 			return status;
 		}
 		compression_close(state);
@@ -640,12 +641,12 @@ compression_inflate_feed(
 		if (state->trailer_length == COMPRESSION_TRAILER_LENGTH) {
 			value = compression_read32(state->trailer);
 			if (value != state->crc) {
-				compression_fault(message, "incorrect data check");
+				compression_fault(message, "The checksum does not match the data.");
 				return EINVAL;
 			}
 			value = compression_read32(state->trailer + 4);
 			if (value != state->size) {
-				compression_fault(message, "incorrect length check");
+				compression_fault(message, "The stored length does not match the data.");
 				return EINVAL;
 			}
 			state->phase = COMPRESSION_PHASE_DONE;
@@ -654,7 +655,7 @@ compression_inflate_feed(
 
 	/* The end of the data: nothing may follow it. */
 	if (state->phase == COMPRESSION_PHASE_DONE && length > 0) {
-		snprintf(message, COMPRESSION_MESSAGE_LENGTH, "Junk found after end of compressed data.");
+		snprintf(message, COMPRESSION_MESSAGE_LENGTH, "There are extra bytes after the compressed data.");
 		return EINVAL;
 	}
 
@@ -706,7 +707,7 @@ compression_inflate_body(
 
 		/* A fault in the data. */
 		if (result == Z_DATA_ERROR || result == Z_NEED_DICT || result == Z_STREAM_ERROR || result == Z_MEM_ERROR) {
-			compression_fault(message, state->stream.msg != NULL ? state->stream.msg : "invalid data");
+			compression_fault(message, compression_zlib_sentence(result, state->stream.msg));
 			return result == Z_MEM_ERROR ? ENOMEM : EINVAL;
 		}
 
@@ -752,7 +753,7 @@ compression_gzip_header(
 	if (length < 2)
 		return 0;
 	if (bytes[0] != 0x1f || bytes[1] != 0x8b) {
-		compression_fault(message, "incorrect header check");
+		compression_fault(message, "The header is not one of this format.");
 		return -1;
 	}
 
@@ -760,7 +761,7 @@ compression_gzip_header(
 	if (length < 3)
 		return 0;
 	if (bytes[2] != 8) {
-		compression_fault(message, "unknown compression method");
+		compression_fault(message, "The header names a compression method that is not supported.");
 		return -1;
 	}
 
@@ -769,7 +770,7 @@ compression_gzip_header(
 		return 0;
 	flags = bytes[3];
 	if ((flags & 0xe0U) != 0) {
-		compression_fault(message, "unknown header flags set");
+		compression_fault(message, "The header has flags that are not supported.");
 		return -1;
 	}
 
@@ -810,7 +811,7 @@ compression_gzip_header(
 			return 0;
 		crc = crc32(0, bytes, (uInt)position);
 		if ((unsigned)(crc & 0xffffU) != (unsigned)bytes[position] + ((unsigned)bytes[position + 1] << 8)) {
-			compression_fault(message, "header crc mismatch");
+			compression_fault(message, "The checksum of the header does not match.");
 			return -1;
 		}
 		position += 2;
@@ -821,13 +822,47 @@ compression_gzip_header(
 	return 1;
 }
 
-/* Makes the words of a fault in the data from zlib's own detail of it. */
+/* Puts the words of a fault in the data, a whole sentence, into message. */
 static void
 compression_fault(
 	char *message,
+	const char *sentence)
+{
+	snprintf(message, COMPRESSION_MESSAGE_LENGTH, "%s", sentence);
+}
+
+/* Tells what is wrong with data zlib refused, from zlib's result and the detail it names the fault with. */
+static const char *
+compression_zlib_sentence(
+	int result,
 	const char *detail)
 {
-	snprintf(message, COMPRESSION_MESSAGE_LENGTH, "The compressed data was not valid: %s.", detail);
+	static const struct {
+		const char *detail;
+		const char *sentence;
+	} faults[] = {
+		{ "incorrect header check", "The header is not one of this format." },
+		{ "unknown compression method", "The header names a compression method that is not supported." },
+		{ "invalid window size", "The header names a window size that is not supported." },
+		{ "preset dictionary not supported", "The data needs a preset dictionary, which is not supported." },
+		{ "incorrect data check", "The checksum does not match the data." }
+	};
+	size_t index;
+	int differs;
+
+	/* A zlib that asks for the dictionary names no detail. */
+	if (result == Z_NEED_DICT)
+		return "The data needs a preset dictionary, which is not supported.";
+
+	/* The faults of the header and of the checksum, by zlib's name of them. */
+	for (index = 0; detail != NULL && index < sizeof(faults) / sizeof(faults[0]); index++) {
+		differs = strcmp(detail, faults[index].detail);
+		if (differs == 0)
+			return faults[index].sentence;
+	}
+
+	/* Every other fault is in the deflate data itself. */
+	return "The compressed data is damaged.";
 }
 
 /* Reads four bytes as a little endian number. */

@@ -2715,8 +2715,12 @@ As on i386, the expression of a conditional directive
 .RB ( .if )
 and the count of
 .B .rept
-on x86_64 must be a constant known before the layout, so a distance between two
-labels is an error there.
+on x86_64 must be a constant known before the layout: a distance between two
+labels is one only when nothing whose length the layout decides lies between
+them (a jump that may be shortened, an alignment,
+.BR .org ,
+or an instruction or a space whose size comes from such a distance), and is an
+error there otherwise.
 A distance between two labels that is read at once (as in
 .BR ".fill 8 \- (. \- start)" )
 is a constant to every CPU, so on x86_64 an immediate or displacement made of

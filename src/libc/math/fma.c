@@ -163,17 +163,24 @@ fmaf(
 	double partial;
 	uint64_t bits;
 	uint64_t magnitude;
+	uint64_t z_magnitude;
 	float narrowed;
 
 	/*
-	 * The product of two floats is exact in double.  A product that is
-	 * zero, infinite or NaN, or a zero addend, leaves one rounding in the
-	 * double sum below, which is exact there, and the narrowing is the
-	 * only rounding left.
+	 * The product of two floats is exact in double, and infinite only for
+	 * an infinite factor.  Infinities and NaNs have rules of their own,
+	 * and widening a float changes none of them.
 	 */
 	product = (double)x * (double)y;
 	magnitude = libm_bits(product) & LIBM_DOUBLE_MAGNITUDE;
-	if (magnitude >= LIBM_DOUBLE_INFINITY || magnitude == 0U || z == 0.0f)
+	z_magnitude = libm_bits((double)z) & LIBM_DOUBLE_MAGNITUDE;
+	if (magnitude >= LIBM_DOUBLE_INFINITY || z_magnitude >= LIBM_DOUBLE_INFINITY) {
+		sum = libm_fma_special((double)x, (double)y, (double)z);
+		return __libm_narrow(sum);
+	}
+
+	/* A zero product or addend makes the double sum exact, so that the narrowing is the only rounding. */
+	if (magnitude == 0U || z_magnitude == 0U)
 		return __libm_narrow(product + (double)z);
 
 	/* Adds z and recovers the rounding error of the addition (TwoSum). */

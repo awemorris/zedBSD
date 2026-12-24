@@ -23,42 +23,42 @@
 /* The bits of the bitwise operators' shift count. */
 #define TYPED_SHIFT_MASK	31U
 
-static int typed_check_int32(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_check_number(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_check_bool(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_int32_to_double(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_double_to_int32(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_wrap_int32(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_add_int32(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_sub_int32(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_mul_int32(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_mod_int32(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_neg_int32(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_add_double(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_sub_double(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_mul_double(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_div_double(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_mod_double(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_neg_double(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_and_int32(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_or_int32(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_xor_int32(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_shl_int32(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_sar_int32(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_shr_int32(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_not_int32(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_lt_int32(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_le_int32(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_eq_int32(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_lt_double(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_le_double(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_eq_double(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_not_bool(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_truth_int32(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_truth_double(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_box_int32(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_box_bool(uint64_t left, uint64_t right, uint64_t *result);
-static int typed_box_double(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_check_int32(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_check_number(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_check_bool(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_int32_to_double(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_double_to_int32(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_wrap_int32(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_add_int32(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_sub_int32(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_mul_int32(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_mod_int32(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_neg_int32(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_add_double(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_sub_double(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_mul_double(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_div_double(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_mod_double(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_neg_double(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_and_int32(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_or_int32(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_xor_int32(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_shl_int32(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_sar_int32(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_shr_int32(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_not_int32(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_lt_int32(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_le_int32(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_eq_int32(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_lt_double(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_le_double(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_eq_double(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_not_bool(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_truth_int32(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_truth_double(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_box_int32(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_box_bool(uint64_t left, uint64_t right, uint64_t *result);
+static int VM_JIT_ABI typed_box_double(uint64_t left, uint64_t right, uint64_t *result);
 
 /*
  * The typed operations, in the order of enum vm_jit_ir_op from
@@ -136,7 +136,7 @@ vm_jit_typed_op(
 }
 
 /* A value as an int32, when it is one. */
-static int
+static int VM_JIT_ABI
 typed_check_int32(
 	uint64_t left,
 	uint64_t right,
@@ -152,7 +152,7 @@ typed_check_int32(
 }
 
 /* A number's value as a double, an int32 one too. */
-static int
+static int VM_JIT_ABI
 typed_check_number(
 	uint64_t left,
 	uint64_t right,
@@ -173,7 +173,7 @@ typed_check_number(
 }
 
 /* A boolean's value as 0 or 1. */
-static int
+static int VM_JIT_ABI
 typed_check_bool(
 	uint64_t left,
 	uint64_t right,
@@ -198,7 +198,7 @@ typed_check_bool(
 }
 
 /* The double of an int32, which holds it exactly. */
-static int
+static int VM_JIT_ABI
 typed_int32_to_double(
 	uint64_t left,
 	uint64_t right,
@@ -212,7 +212,7 @@ typed_int32_to_double(
 }
 
 /* The int32 a double is, when it is exactly one (not -0, no fraction, in range). */
-static int
+static int VM_JIT_ABI
 typed_double_to_int32(
 	uint64_t left,
 	uint64_t right,
@@ -230,7 +230,7 @@ typed_double_to_int32(
 }
 
 /* ECMAScript's ToInt32 of a double: its whole part modulo 2^32, NaN and the infinities zero. */
-static int
+static int VM_JIT_ABI
 typed_wrap_int32(
 	uint64_t left,
 	uint64_t right,
@@ -257,7 +257,7 @@ typed_wrap_int32(
 }
 
 /* The sum of two int32s, when it is one. */
-static int
+static int VM_JIT_ABI
 typed_add_int32(
 	uint64_t left,
 	uint64_t right,
@@ -273,7 +273,7 @@ typed_add_int32(
 }
 
 /* The difference of two int32s, when it is one. */
-static int
+static int VM_JIT_ABI
 typed_sub_int32(
 	uint64_t left,
 	uint64_t right,
@@ -289,7 +289,7 @@ typed_sub_int32(
 }
 
 /* The product of two int32s, when it is one: not out of range and not -0 (a zero by a negative number). */
-static int
+static int VM_JIT_ABI
 typed_mul_int32(
 	uint64_t left,
 	uint64_t right,
@@ -305,7 +305,7 @@ typed_mul_int32(
 }
 
 /* The remainder of two int32s, when it is one: not NaN (a zero divisor) and not -0. */
-static int
+static int VM_JIT_ABI
 typed_mod_int32(
 	uint64_t left,
 	uint64_t right,
@@ -321,7 +321,7 @@ typed_mod_int32(
 }
 
 /* The negation of an int32, when it is one: not of zero (-0) and not of the smallest number. */
-static int
+static int VM_JIT_ABI
 typed_neg_int32(
 	uint64_t left,
 	uint64_t right,
@@ -339,7 +339,7 @@ typed_neg_int32(
 }
 
 /* The sum of two doubles. */
-static int
+static int VM_JIT_ABI
 typed_add_double(
 	uint64_t left,
 	uint64_t right,
@@ -351,7 +351,7 @@ typed_add_double(
 }
 
 /* The difference of two doubles. */
-static int
+static int VM_JIT_ABI
 typed_sub_double(
 	uint64_t left,
 	uint64_t right,
@@ -363,7 +363,7 @@ typed_sub_double(
 }
 
 /* The product of two doubles. */
-static int
+static int VM_JIT_ABI
 typed_mul_double(
 	uint64_t left,
 	uint64_t right,
@@ -375,7 +375,7 @@ typed_mul_double(
 }
 
 /* The quotient of two doubles. */
-static int
+static int VM_JIT_ABI
 typed_div_double(
 	uint64_t left,
 	uint64_t right,
@@ -387,7 +387,7 @@ typed_div_double(
 }
 
 /* The remainder of two doubles. */
-static int
+static int VM_JIT_ABI
 typed_mod_double(
 	uint64_t left,
 	uint64_t right,
@@ -399,7 +399,7 @@ typed_mod_double(
 }
 
 /* The negation of a double. */
-static int
+static int VM_JIT_ABI
 typed_neg_double(
 	uint64_t left,
 	uint64_t right,
@@ -413,7 +413,7 @@ typed_neg_double(
 }
 
 /* The bitwise and of two int32s. */
-static int
+static int VM_JIT_ABI
 typed_and_int32(
 	uint64_t left,
 	uint64_t right,
@@ -427,7 +427,7 @@ typed_and_int32(
 }
 
 /* The bitwise or of two int32s. */
-static int
+static int VM_JIT_ABI
 typed_or_int32(
 	uint64_t left,
 	uint64_t right,
@@ -441,7 +441,7 @@ typed_or_int32(
 }
 
 /* The bitwise exclusive or of two int32s. */
-static int
+static int VM_JIT_ABI
 typed_xor_int32(
 	uint64_t left,
 	uint64_t right,
@@ -455,7 +455,7 @@ typed_xor_int32(
 }
 
 /* An int32 shifted left by the right one's low five bits. */
-static int
+static int VM_JIT_ABI
 typed_shl_int32(
 	uint64_t left,
 	uint64_t right,
@@ -469,7 +469,7 @@ typed_shl_int32(
 }
 
 /* An int32 shifted right, its sign kept. */
-static int
+static int VM_JIT_ABI
 typed_sar_int32(
 	uint64_t left,
 	uint64_t right,
@@ -483,7 +483,7 @@ typed_sar_int32(
 }
 
 /* An int32 shifted right as a uint32, when the answer is an int32. */
-static int
+static int VM_JIT_ABI
 typed_shr_int32(
 	uint64_t left,
 	uint64_t right,
@@ -497,7 +497,7 @@ typed_shr_int32(
 }
 
 /* The bitwise not of an int32. */
-static int
+static int VM_JIT_ABI
 typed_not_int32(
 	uint64_t left,
 	uint64_t right,
@@ -511,7 +511,7 @@ typed_not_int32(
 }
 
 /* Whether one int32 is less than another. */
-static int
+static int VM_JIT_ABI
 typed_lt_int32(
 	uint64_t left,
 	uint64_t right,
@@ -531,7 +531,7 @@ typed_lt_int32(
 }
 
 /* Whether one int32 is less than or equal to another. */
-static int
+static int VM_JIT_ABI
 typed_le_int32(
 	uint64_t left,
 	uint64_t right,
@@ -551,7 +551,7 @@ typed_le_int32(
 }
 
 /* Whether two int32s are the same. */
-static int
+static int VM_JIT_ABI
 typed_eq_int32(
 	uint64_t left,
 	uint64_t right,
@@ -574,7 +574,7 @@ typed_eq_int32(
 }
 
 /* Whether one double is less than another; a NaN makes it false. */
-static int
+static int VM_JIT_ABI
 typed_lt_double(
 	uint64_t left,
 	uint64_t right,
@@ -594,7 +594,7 @@ typed_lt_double(
 }
 
 /* Whether one double is less than or equal to another; a NaN makes it false. */
-static int
+static int VM_JIT_ABI
 typed_le_double(
 	uint64_t left,
 	uint64_t right,
@@ -614,7 +614,7 @@ typed_le_double(
 }
 
 /* Whether two doubles are strictly equal: a NaN equals nothing, and +0 equals -0. */
-static int
+static int VM_JIT_ABI
 typed_eq_double(
 	uint64_t left,
 	uint64_t right,
@@ -637,7 +637,7 @@ typed_eq_double(
 }
 
 /* The other truth. */
-static int
+static int VM_JIT_ABI
 typed_not_bool(
 	uint64_t left,
 	uint64_t right,
@@ -658,7 +658,7 @@ typed_not_bool(
 }
 
 /* The truth of an int32: false for zero. */
-static int
+static int VM_JIT_ABI
 typed_truth_int32(
 	uint64_t left,
 	uint64_t right,
@@ -681,7 +681,7 @@ typed_truth_int32(
 }
 
 /* The truth of a double: false for +0, -0 and NaN. */
-static int
+static int VM_JIT_ABI
 typed_truth_double(
 	uint64_t left,
 	uint64_t right,
@@ -704,7 +704,7 @@ typed_truth_double(
 }
 
 /* The value of an int32. */
-static int
+static int VM_JIT_ABI
 typed_box_int32(
 	uint64_t left,
 	uint64_t right,
@@ -718,7 +718,7 @@ typed_box_int32(
 }
 
 /* The value of a truth. */
-static int
+static int VM_JIT_ABI
 typed_box_bool(
 	uint64_t left,
 	uint64_t right,
@@ -732,7 +732,7 @@ typed_box_bool(
 }
 
 /* The value of a double, as the interpreter gives a number: an int32 when it is one, else a double with one NaN. */
-static int
+static int VM_JIT_ABI
 typed_box_double(
 	uint64_t left,
 	uint64_t right,

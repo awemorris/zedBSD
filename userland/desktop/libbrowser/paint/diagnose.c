@@ -427,7 +427,7 @@ paint_check_begin(
 	gpu->target_image = diagnose->image;
 	*framebuffer = diagnose->framebuffer;
 
-	/* The second drawing takes every item by the long shader, which the first is compared with. */
+	/* The second drawing takes no short way: every item that has one takes the long shader, which the first is compared with. */
 	gpu->long_only = 1;
 
 	/* Succeeded: the frame is recorded again into *framebuffer. */

@@ -874,7 +874,7 @@ as_cond_expr(
 	 * value that depends on the layout could choose another branch in the
 	 * next pass, and change the numbers of the relax items with it.
 	 */
-	if (!expr.is_constant || (expr.layout_constant && ctx->relax != NULL)) {
+	if (!expr.is_constant || (expr.layout_varies && ctx->relax != NULL)) {
 		zc_error(ctx->diag, &ctx->loc, "the expression of '.%s' must be a constant known before the layout", entry->name);
 		return -1;
 	}
@@ -1753,7 +1753,7 @@ as_open_rept(
 		zc_error(ctx->diag, &ctx->loc, "the count of '.rept' must be a constant known before the layout");
 		return -1;
 	}
-	if (expr.layout_constant && ctx->relax != NULL) {
+	if (expr.layout_varies && ctx->relax != NULL) {
 		zc_error(ctx->diag, &ctx->loc, "the count of '.rept' must be a constant known before the layout");
 		return -1;
 	}
