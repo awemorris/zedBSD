@@ -22,6 +22,12 @@
  * finalized when an allocation takes the block, when the heap is idle
  * (vm_heap_idle_sweep), or just before the next collection marks.
  *
+ * The memory that cells own outside the heap is told of (vm_heap_external):
+ * it brings the next collection nearer as cells do, and is no part of the
+ * limit.  What an object gives up while a function may still hold its address
+ * is freed at the end of the round of the program's loop
+ * (vm_heap_free_later, vm_pin_round_end).
+ *
  * A collection may move a cell that it reached only through slots it was
  * given (vm_heap_visit): it marks first, with every cell reached by value
  * or by a stack word pinned, then copies the cells it moves, leaving each
@@ -1007,6 +1013,7 @@ heap_collect_end(
 		due = 0;
 	heap_collect_at(heap, due);
 	heap->allocated_since = 0;
+	heap->external_since = 0;
 	heap->collections++;
 	heap_young_start(heap);
 
@@ -1803,9 +1810,11 @@ vm_heap_find_cell(
  * What is added counts as allocated since the last collection, all of it (the
  * bound of heap_due_bytes is not for this side: with it large owners that
  * die would not bring a collection); what goes counts no longer, for it is
- * freed without a collection.  It never collects here: the next allocation
- * of a cell does, when one is due.  The heap's limit does not include it.
- * Only the heap's thread calls this, in a finalizer too.
+ * freed without a collection, but takes no more away than was added here
+ * since then: the cells made since are still to be collected.  It never
+ * collects here: the next allocation of a cell does, when one is due.  The
+ * heap's limit does not include it.  Only the heap's thread calls this, in a
+ * finalizer too.
  *
  * A type whose finalizer calls this is not VM_CELL_LAZY_SWEEP: owners that
  * the last collection found dead would be subtracted from what came after
@@ -1821,6 +1830,7 @@ vm_heap_external(
 	/* More bytes, which bring the next collection nearer. */
 	if (bytes >= 0) {
 		heap->external_bytes += (size_t)bytes;
+		heap->external_since += (size_t)bytes;
 		heap->allocated_since += (size_t)bytes;
 		return;
 	}
@@ -1830,9 +1840,10 @@ vm_heap_external(
 	assert(gone <= heap->external_bytes);
 	heap->external_bytes -= gone;
 
-	/* The count since the last collection is what the memory grew by; bytes older than that collection may take it to nothing. */
-	if (gone > heap->allocated_since)
-		gone = heap->allocated_since;
+	/* The count since the last collection loses what was added to it here, and nothing for the bytes that are older. */
+	if (gone > heap->external_since)
+		gone = heap->external_since;
+	heap->external_since -= gone;
 	heap->allocated_since -= gone;
 }
 
@@ -1856,7 +1867,7 @@ vm_heap_free_later(
 {
 	int error;
 
-	assert(!heap->collecting);
+	assert(!heap->collecting && !heap_borrower);
 
 	/* What waits is bounded, for the round of a script that runs for long does not end. */
 	if (bytes > HEAP_LATER_MAX - heap->later_bytes)

@@ -560,6 +560,20 @@ typed_view_length(
 	return view->length;
 }
 
+/* The address of the first byte a view reaches; for one that reaches none its buffer's, which may be too short for the offset. */
+static unsigned char *
+typed_view_bytes(
+	const struct typed_view *view)
+{
+	uint32_t length;
+
+	/* The offset is inside the bytes only when the view reaches some. */
+	length = typed_view_length(view);
+	if (length == 0U)
+		return view->buffer->data;
+	return view->buffer->data + view->offset;
+}
+
 /* Reports the view an object holds when it is a typed array. */
 static struct typed_view *
 typed_view_of(
@@ -815,7 +829,7 @@ js_typed_float_values(
 	/* The elements the view reaches now, none once it is detached. */
 	count = typed_view_length(view);
 	*length = count;
-	bytes = view->buffer->data + view->offset;
+	bytes = typed_view_bytes(view);
 	for (index = 0; index < count && index < limit; index++)
 		values[index] = typed_load_float(bytes + index * typed_sizes[type], (int)type);
 
@@ -836,7 +850,7 @@ js_typed_bytes(
 
 	view = typed_view_of(value);
 	if (view != NULL) {
-		*bytes = view->buffer->data + view->offset;
+		*bytes = typed_view_bytes(view);
 		*length = (size_t)typed_view_length(view) * typed_sizes[view->type];
 		return 1;
 	}
@@ -850,7 +864,7 @@ js_typed_bytes(
 		object = (struct vm_object *)vm_value_as_cell(value);
 		if (object->kind == VM_KIND_DATA_VIEW) {
 			view = (struct typed_view *)vm_value_as_cell(object->internal);
-			*bytes = view->buffer->data + view->offset;
+			*bytes = typed_view_bytes(view);
 			*length = typed_view_length(view);
 			return 1;
 		}
@@ -1038,6 +1052,12 @@ typed_alloc_buffer(
 	buffer->detached = 0;
 	buffer->resizable = resizable;
 	buffer->data = calloc(max_length == 0 ? 1U : max_length, 1U);
+
+	/* No memory: dead buffers may hold enough of it, so it collects and tries once more (the stack keeps the new buffer, as when its object is made below). */
+	if (buffer->data == NULL) {
+		vm_heap_collect(realm->heap);
+		buffer->data = calloc(max_length == 0 ? 1U : max_length, 1U);
+	}
 	if (buffer->data == NULL)
 		return ENOMEM;
 

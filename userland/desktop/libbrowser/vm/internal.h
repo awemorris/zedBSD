@@ -360,9 +360,12 @@ struct vm_heap {
 
 	/*
 	 * The bytes outside the heap that its cells own (vm_heap_external):
-	 * they count for when to collect, and not for the limit.
+	 * they count for when to collect, and not for the limit.  Of those told
+	 * of since the last collection external_since still count in
+	 * allocated_since.
 	 */
 	size_t external_bytes;
+	size_t external_since;
 
 	/* The bottom of the C stack the collector scans up to. */
 	const void *stack_base;
