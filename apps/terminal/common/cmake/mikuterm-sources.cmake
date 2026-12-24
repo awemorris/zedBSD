@@ -85,7 +85,7 @@ set(MIKUTERM_COMMON_NO_X11_SOURCES ${MIKUTERM_COMMON_DIR}/x11-none.c)
 
 # The terminal's core, its settings' tab, the drawing on the processor and the pacing by the clock.
 set(MIKUTERM_TERMINAL_NAMES
-	run screen width search keys font render-build render-cpu display-cpu frame-timer
+	run screen width marks search keys font render-build render-cpu display-cpu frame-timer
 	window menu tabs clipboard primary touch settings-page settings-key settings-hosts)
 list(TRANSFORM MIKUTERM_TERMINAL_NAMES PREPEND ${MIKUTERM_ROOT}/userland/desktop/terminal/ OUTPUT_VARIABLE MIKUTERM_TERMINAL_SOURCES)
 list(TRANSFORM MIKUTERM_TERMINAL_SOURCES APPEND .c)

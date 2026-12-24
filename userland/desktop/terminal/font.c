@@ -37,6 +37,15 @@
  * scaled to fit the cell or the two cells and centred in them, goes into
  * the slots as premultiplied colours, and the slots are marked as colour so
  * that the drawing shows them in their own colours over the background.
+ *
+ * A character with combining characters (marks.h) takes the composed
+ * character when there is one and a font has it.  Otherwise it has a slot
+ * of its own: the base's glyph, then each combining character's glyph laid
+ * over it, the larger coverage winning.  A mark with no advance is centred
+ * over the base (Thai and Lao stay where the font puts them after the base)
+ * and is moved up or down off the base and the marks before it.  Once the
+ * atlas is half full no new such slot is made, and the base shows alone, so
+ * that many combinations cannot use up the slots of plain characters.
  */
 
 #include "terminal.h"
@@ -67,7 +76,7 @@
 #define FONT_GLYPH_MAX		128U
 
 /* The mark of an empty place in the code point table. */
-#define FONT_EMPTY		0xffffffffU
+#define FONT_EMPTY		UINT64_MAX
 
 /* The bit that makes a code point the key of its glyph drawn two cells wide (no code point has it). */
 #define FONT_WIDE_KEY		0x80000000U
@@ -78,6 +87,14 @@
 
 /* The replacement character, shown for what cannot be drawn. */
 #define FONT_REPLACEMENT	0xfffdU
+
+/* The Thai and Lao characters, whose marks the fonts place themselves after the base. */
+#define FONT_THAI_FIRST		0x0e00U
+#define FONT_THAI_LAST		0x0effU
+
+/* The cedilla and the ogonek, which hang from the base and so are not moved below it. */
+#define FONT_CEDILLA		0x0327U
+#define FONT_OGONEK		0x0328U
 
 /*
  * The flags of a font file's open.  The Windows C runtime has no
@@ -92,10 +109,39 @@
 #define O_BINARY	0
 #endif
 
+/*
+ * Where a base character's glyph lies in its frame: how far right of the
+ * frame it is drawn, the advance the font gives it, and the top and bottom
+ * of its ink above the baseline (negative below).  All zero for a glyph not
+ * drawn.
+ */
+struct font_ink {
+	int shift;
+	int advance;
+	int top;
+	int bottom;
+};
+
+/*
+ * How far the marks over one base already reach: the top of the highest mark
+ * above and the bottom of the lowest mark below, each when there is one.
+ */
+struct font_stack {
+	int above_set;
+	int above;
+	int below_set;
+	int below;
+};
+
 static int font_read(const char *path, void **data, size_t *size);
 static int font_measure(struct terminal_font *font, unsigned pixels);
-static unsigned font_lookup(struct terminal_font *font, uint32_t key, unsigned *slot);
-static void font_draw(struct terminal_font *font, unsigned slot, uint32_t codepoint, unsigned cells);
+static unsigned font_lookup(struct terminal_font *font, uint64_t key, unsigned *slot);
+static unsigned font_outline_index(struct terminal_font *font, uint32_t codepoint, struct truetype_face **face);
+static int font_has(struct terminal_font *font, uint32_t codepoint);
+static int font_mark_hidden(uint32_t codepoint);
+static void font_draw(struct terminal_font *font, unsigned slot, uint32_t codepoint, unsigned cells, struct font_ink *ink);
+static void font_draw_mark(struct terminal_font *font, unsigned slot, uint32_t mark, unsigned cells, const struct font_ink *base, struct font_stack *stack);
+static unsigned font_base_slot(struct terminal_font *font, uint32_t codepoint, unsigned cells);
 static unsigned font_emoji_index(struct terminal_font *font, uint32_t codepoint);
 static unsigned font_script_index(struct terminal_font *font, enum truetype_script script, uint32_t codepoint, struct truetype_face **face);
 static unsigned font_fallback_index(struct terminal_font *font, uint32_t codepoint, struct truetype_face **face);
@@ -345,7 +391,7 @@ terminal_font_attach(
 	font_mark(font, 0U, 0U, width, font->cell_height);
 
 	/* Slots 1 and 2 are the replacement character two cells wide, for a wide character a full atlas cannot draw. */
-	font_draw(font, font->wide_replacement, FONT_REPLACEMENT, 2U);
+	font_draw(font, font->wide_replacement, FONT_REPLACEMENT, 2U, NULL);
 
 	/* Succeeded: characters can be drawn into the atlas. */
 	return 0;
@@ -362,7 +408,7 @@ terminal_font_slot(
 {
 	unsigned place;
 	unsigned slot;
-	unsigned found;
+	uint64_t found;
 
 	/* A character drawn before keeps its slot. */
 	place = font_lookup(font, codepoint, &slot);
@@ -381,7 +427,7 @@ terminal_font_slot(
 	/* A new slot for the character, drawn now and remembered. */
 	slot = font->used;
 	font->used++;
-	font_draw(font, slot, codepoint, 1U);
+	font_draw(font, slot, codepoint, 1U, NULL);
 	font->keys[place] = codepoint;
 	font->values[place] = slot;
 
@@ -401,8 +447,8 @@ terminal_font_wide_slot(
 	unsigned per_row;
 	unsigned place;
 	unsigned slot;
-	unsigned found;
-	unsigned key;
+	uint64_t found;
+	uint64_t key;
 
 	/* A character drawn wide before keeps its slots. */
 	key = codepoint | FONT_WIDE_KEY;
@@ -423,11 +469,139 @@ terminal_font_wide_slot(
 	/* Two new slots for the character, drawn now and remembered. */
 	slot = font->used;
 	font->used += 2U;
-	font_draw(font, slot, codepoint, 2U);
+	font_draw(font, slot, codepoint, 2U, NULL);
 	font->keys[place] = key;
 	font->values[place] = slot;
 
 	/* Succeeded: the first of the character's new slots. */
+	return slot;
+}
+
+/*
+ * Returns the first slot of a character with its combining characters (the
+ * list marks, marks.h), one cell wide or two, drawing it first if the atlas
+ * has not got it.
+ *
+ * Pairs that compose are composed when a font has the composed character; a
+ * character left with no combining characters to show is the plain one's
+ * slot, and so is one that finds the atlas half full.
+ */
+unsigned
+terminal_font_cluster_slot(
+	struct terminal_font *font,
+	uint32_t codepoint,
+	unsigned marks,
+	unsigned cells)
+{
+	uint32_t list[TERMINAL_MARKS_MAX];
+	uint32_t rest[TERMINAL_MARKS_MAX];
+	struct font_ink ink;
+	struct font_stack stack;
+	uint32_t composed;
+	uint32_t paired;
+	uint64_t key;
+	uint64_t found;
+	unsigned count;
+	unsigned rest_count;
+	unsigned index;
+	unsigned place;
+	unsigned slot;
+	unsigned per_row;
+	unsigned shown;
+	unsigned plain;
+	int has;
+	int colour;
+	int hidden;
+
+	/* Composes the pairs that make one character, keeping the others. */
+	count = terminal_marks_read(marks, list);
+	composed = codepoint;
+	rest_count = 0U;
+	for (index = 0U; index < count; index++) {
+		paired = terminal_marks_pair(composed, list[index]);
+		if (paired != 0U) {
+			composed = paired;
+		} else {
+			rest[rest_count] = list[index];
+			rest_count++;
+		}
+	}
+
+	/* A composed character no font has stays the base and its marks. */
+	if (composed != codepoint) {
+		has = font_has(font, composed);
+		if (!has) {
+			composed = codepoint;
+			for (index = 0U; index < count; index++)
+				rest[index] = list[index];
+			rest_count = count;
+		}
+	}
+
+	/* The marks that draw something: not the invisible ones, and only those a font has. */
+	shown = 0U;
+	for (index = 0U; index < rest_count; index++) {
+		hidden = font_mark_hidden(rest[index]);
+		if (hidden)
+			continue;
+		has = font_has(font, rest[index]);
+		if (!has)
+			continue;
+		rest[shown] = rest[index];
+		shown++;
+	}
+
+	/* Nothing to lay over the base shares the plain (or composed) character's slot. */
+	if (shown == 0U) {
+		plain = font_base_slot(font, composed, cells);
+		return plain;
+	}
+
+	/* A character drawn with these marks before keeps its slots. */
+	key = codepoint;
+	if (cells == 2U)
+		key |= FONT_WIDE_KEY;
+	key |= (uint64_t)marks << 32;
+	place = font_lookup(font, key, &slot);
+	found = font->keys[place];
+	if (found == key)
+		return slot;
+
+	/* Past half the atlas only the base is shown, so that marks cannot use up the slots of plain characters. */
+	if (font->used >= font->slots / 2U) {
+		plain = font_base_slot(font, composed, cells);
+		return plain;
+	}
+
+	/* Two slots side by side must be on one row of the atlas: a row's last slot is passed over. */
+	if (cells == 2U) {
+		per_row = font->atlas_width / font->cell_width;
+		if (font->used % per_row == per_row - 1U)
+			font->used++;
+	}
+
+	/* A very small atlas may have no room left even below half. */
+	if (font->used + cells > font->slots) {
+		plain = font_base_slot(font, composed, cells);
+		return plain;
+	}
+
+	/* The new slots: the base, then each mark over it unless the base is a colour picture. */
+	slot = font->used;
+	font->used += cells;
+	font_draw(font, slot, composed, cells, &ink);
+	colour = terminal_font_colour(font, slot);
+	if (!colour) {
+		memset(&stack, 0, sizeof(stack));
+		for (index = 0U; index < shown; index++)
+			font_draw_mark(font, slot, rest[index], cells, &ink, &stack);
+	}
+
+	/* Remembers the slots for this character and its marks. */
+	font->keys[place] = key;
+	font->values[place] = slot;
+
+	/* Succeeded: the first of the new slots. */
 	return slot;
 }
 
@@ -597,7 +771,7 @@ font_measure(
 static unsigned
 font_lookup(
 	struct terminal_font *font,
-	uint32_t key,
+	uint64_t key,
 	unsigned *slot)
 {
 	unsigned place;
@@ -606,7 +780,7 @@ font_lookup(
 	*slot = 0U;
 
 	/* The probe starts at the key's hash and stops at the key or at an empty place. */
-	place = (key * 2654435761U) % font->table_size;
+	place = (unsigned)(((uint32_t)key * 2654435761U + (uint32_t)(key >> 32) * 40503U) % font->table_size);
 	while (font->keys[place] != FONT_EMPTY) {
 		/* The key's own place. */
 		if (font->keys[place] == key) {
@@ -623,15 +797,135 @@ font_lookup(
 }
 
 /*
+ * Finds the glyph a character is drawn with in the fonts whose glyphs are
+ * outlines: the font's, else the chosen fallback's, else its script's, else
+ * the bundled fallback's.  Returns the glyph and names the face in *face, or
+ * returns 0 with *face the font's.
+ */
+static unsigned
+font_outline_index(
+	struct terminal_font *font,
+	uint32_t codepoint,
+	struct truetype_face **face)
+{
+	unsigned index;
+
+	/* Each in turn, until one has it. */
+	*face = font->face;
+	index = truetype_glyph_index(font->face, codepoint);
+	if (index == 0U && font->fallback_chosen)
+		index = font_fallback_index(font, codepoint, face);
+	if (index == 0U)
+		index = font_script_index(font, truetype_script_of(codepoint), codepoint, face);
+	if (index == 0U && !font->fallback_chosen)
+		index = font_fallback_index(font, codepoint, face);
+
+	/* Succeeded: the glyph, or 0. */
+	return index;
+}
+
+/* Tells whether a font that draws outlines has a character. */
+static int
+font_has(
+	struct terminal_font *font,
+	uint32_t codepoint)
+{
+	struct truetype_face *face;
+	unsigned index;
+
+	/* The fonts in their order, then the one of signs and other scripts that has it. */
+	index = font_outline_index(font, codepoint, &face);
+	if (index == 0U)
+		index = font_script_index(font, truetype_script_last(codepoint), codepoint, &face);
+
+	/* No font has it. */
+	if (index == 0U)
+		return 0;
+
+	/* Succeeded: a font has it. */
+	return 1;
+}
+
+/*
+ * Tells whether a combining character draws nothing: the joiners and the
+ * controls of direction, the variation selectors, the tags and the fillers.
+ */
+static int
+font_mark_hidden(
+	uint32_t codepoint)
+{
+	/* The grapheme joiner and the Arabic letter mark. */
+	if (codepoint == 0x034fU || codepoint == 0x061cU)
+		return 1;
+
+	/* The Hangul fillers of the jamo. */
+	if (codepoint >= 0x115fU && codepoint <= 0x1160U)
+		return 1;
+
+	/* The Khmer inherent vowels and the Mongolian selectors. */
+	if (codepoint >= 0x17b4U && codepoint <= 0x17b5U)
+		return 1;
+	if (codepoint >= 0x180bU && codepoint <= 0x180fU)
+		return 1;
+
+	/* The zero width space and joiners, the direction marks and the direction controls. */
+	if (codepoint >= 0x200bU && codepoint <= 0x200fU)
+		return 1;
+	if (codepoint >= 0x202aU && codepoint <= 0x202eU)
+		return 1;
+	if (codepoint >= 0x2060U && codepoint <= 0x206fU)
+		return 1;
+
+	/* The Hangul filler of compatibility jamo and its halfwidth form. */
+	if (codepoint == 0x3164U || codepoint == 0xffa0U)
+		return 1;
+
+	/* The variation selectors and the byte order mark. */
+	if (codepoint >= 0xfe00U && codepoint <= 0xfe0fU)
+		return 1;
+	if (codepoint == 0xfeffU)
+		return 1;
+
+	/* The tags and the supplementary variation selectors. */
+	if (codepoint >= 0xe0000U && codepoint <= 0xe0fffU)
+		return 1;
+
+	/* Any other combining character draws its glyph. */
+	return 0;
+}
+
+/* Returns the slot of a character with nothing over it, one cell wide or two. */
+static unsigned
+font_base_slot(
+	struct terminal_font *font,
+	uint32_t codepoint,
+	unsigned cells)
+{
+	unsigned slot;
+
+	/* Two slots side by side for two cells. */
+	if (cells == 2U) {
+		slot = terminal_font_wide_slot(font, codepoint);
+		return slot;
+	}
+
+	/* Succeeded: one slot. */
+	slot = terminal_font_slot(font, codepoint);
+	return slot;
+}
+
+/*
  * Draws a character's glyph into a frame of one cell or of two (two slots
- * side by side), on the baseline, as white coverage.
+ * side by side), on the baseline, as white coverage, and tells where it lies
+ * in *ink (NULL for no report).
  */
 static void
 font_draw(
 	struct terminal_font *font,
 	unsigned slot,
 	uint32_t codepoint,
-	unsigned cells)
+	unsigned cells,
+	struct font_ink *ink)
 {
 	static uint8_t bitmap[FONT_GLYPH_MAX * FONT_GLYPH_MAX];
 	struct truetype_face *face;
@@ -653,19 +947,16 @@ font_draw(
 	int target_y;
 	int error;
 
+	/* Nothing is drawn yet. */
+	if (ink != NULL)
+		memset(ink, 0, sizeof(*ink));
+
 	/* The slot's cells go to the GPU's image, drawn or left blank. */
 	font_slot_origin(font, slot, &origin_x, &origin_y);
 	font_mark(font, origin_x, origin_y, cells * font->cell_width, font->cell_height);
 
 	/* The font's glyph, else the chosen fallback's, else its script's, else the bundled fallback's. */
-	face = font->face;
-	index = truetype_glyph_index(font->face, codepoint);
-	if (index == 0U && font->fallback_chosen)
-		index = font_fallback_index(font, codepoint, &face);
-	if (index == 0U)
-		index = font_script_index(font, truetype_script_of(codepoint), codepoint, &face);
-	if (index == 0U && !font->fallback_chosen)
-		index = font_fallback_index(font, codepoint, &face);
+	index = font_outline_index(font, codepoint, &face);
 
 	/* Neither has it: the colour emoji font's glyph, drawn in its colours when it has one. */
 	if (index == 0U) {
@@ -710,6 +1001,14 @@ font_draw(
 	if (stretch)
 		copies = 2U;
 
+	/* Where the glyph lies, for the combining characters laid over it. */
+	if (ink != NULL) {
+		ink->shift = shift;
+		ink->advance = glyph.advance * (int)copies;
+		ink->top = glyph.top;
+		ink->bottom = glyph.top - (int)glyph.height;
+	}
+
 	/* Copies the coverage into the slot, clipped to the frame. */
 	font_slot_origin(font, slot, &origin_x, &origin_y);
 	for (y = 0U; y < glyph.height; y++) {
@@ -731,6 +1030,170 @@ font_draw(
 					continue;
 				row[origin_x + (unsigned)target_x] = (value << 24) | (value << 16) | (value << 8) | value;
 			}
+		}
+	}
+}
+
+/*
+ * Lays a combining character's glyph over the base in a frame, keeping the
+ * larger coverage of each pixel.  A character with an advance goes where the
+ * base does; one with none is centred on the base's advance (a Thai or Lao
+ * one goes after the base, where its font places it), and one above or below
+ * is moved off the base and the marks before it, within the cell.
+ */
+static void
+font_draw_mark(
+	struct terminal_font *font,
+	unsigned slot,
+	uint32_t mark,
+	unsigned cells,
+	const struct font_ink *base,
+	struct font_stack *stack)
+{
+	static uint8_t bitmap[FONT_GLYPH_MAX * FONT_GLYPH_MAX];
+	struct truetype_face *face;
+	struct truetype_glyph glyph;
+	uint32_t *row;
+	uint32_t value;
+	unsigned origin_x;
+	unsigned origin_y;
+	unsigned index;
+	unsigned x;
+	unsigned y;
+	int frame_width;
+	int pixels;
+	int left;
+	int top;
+	int bottom;
+	int limit;
+	int limited;
+	int thai;
+	int above;
+	int below;
+	int target_x;
+	int target_y;
+	int error;
+
+	/* The mark's glyph, from the same fonts as a base; a mark no font has draws nothing. */
+	index = font_outline_index(font, mark, &face);
+	if (index == 0U)
+		index = font_script_index(font, truetype_script_last(mark), mark, &face);
+	if (index == 0U)
+		return;
+
+	/* The glyph's coverage; one too large or empty draws nothing. */
+	error = truetype_render_glyph(face, index, &glyph, bitmap, FONT_GLYPH_MAX, sizeof(bitmap));
+	if (error != 0)
+		return;
+	if (glyph.width == 0U || glyph.height == 0U)
+		return;
+
+	/* A Thai or Lao mark keeps the font's place across. */
+	thai = 0;
+	if (mark >= FONT_THAI_FIRST && mark <= FONT_THAI_LAST)
+		thai = 1;
+
+	/* Across: at the base's origin, after it, or centred on its advance, within the frame. */
+	frame_width = (int)(cells * font->cell_width);
+	if (glyph.advance > 0) {
+		left = base->shift + glyph.left;
+	} else if (thai) {
+		left = base->shift + base->advance + glyph.left;
+	} else {
+		left = base->shift + (base->advance - (int)glyph.width) / 2;
+	}
+
+	if (left + (int)glyph.width > frame_width)
+		left = frame_width - (int)glyph.width;
+	if (left < 0)
+		left = 0;
+
+	/* Up and down: as the font places it, unless a mark with no advance has to move. */
+	top = glyph.top;
+	bottom = glyph.top - (int)glyph.height;
+	pixels = (int)font->pixels_size;
+	if (glyph.advance <= 0) {
+		/* A mark whose ink starts two fifths of the size up is above; one that ends a tenth up or lower is below. */
+		above = 0;
+		below = 0;
+		if (bottom * 5 >= pixels * 2)
+			above = 1;
+		else if (top * 10 <= pixels)
+			below = 1;
+
+		/* A mark above goes over the mark above before it, or else over the base, one pixel clear. */
+		if (above) {
+			limited = 0;
+			limit = 0;
+			if (stack->above_set) {
+				limited = 1;
+				limit = stack->above;
+			} else if (!thai) {
+				limited = 1;
+				limit = base->top;
+			}
+
+			if (limited && bottom < limit + 1) {
+				top += limit + 1 - bottom;
+				bottom = limit + 1;
+			}
+		} else if (below) {
+			/* A mark below goes under the mark below before it, or else under the base (the hanging ones stay). */
+			limited = 0;
+			limit = 0;
+			if (stack->below_set) {
+				limited = 1;
+				limit = stack->below;
+			} else if (!thai &&
+				   mark != FONT_CEDILLA &&
+				   mark != FONT_OGONEK) {
+				limited = 1;
+				limit = base->bottom;
+			}
+
+			if (limited && top > limit - 1) {
+				top = limit - 1;
+				bottom = top - (int)glyph.height;
+			}
+		}
+
+		/* The cell's top and bottom hold it. */
+		if (top > font->baseline) {
+			top = font->baseline;
+			bottom = top - (int)glyph.height;
+		}
+		if (bottom < font->baseline - (int)font->cell_height) {
+			bottom = font->baseline - (int)font->cell_height;
+			top = bottom + (int)glyph.height;
+		}
+
+		/* Where the next marks above or below start from. */
+		if (above) {
+			stack->above_set = 1;
+			stack->above = top;
+		} else if (below) {
+			stack->below_set = 1;
+			stack->below = bottom;
+		}
+	}
+
+	/* Lays the coverage over the slot's pixels, clipped to the frame, the larger one kept. */
+	font_slot_origin(font, slot, &origin_x, &origin_y);
+	for (y = 0U; y < glyph.height; y++) {
+		/* The row of the cell this glyph row lands on, if any. */
+		target_y = font->baseline - top + (int)y;
+		if (target_y < 0 || target_y >= (int)font->cell_height)
+			continue;
+		row = (uint32_t *)(font->pixels + (size_t)(origin_y + (unsigned)target_y) * font->row_pitch);
+
+		/* Each pixel of the glyph row where it lands in the frame. */
+		for (x = 0U; x < glyph.width; x++) {
+			target_x = left + (int)x;
+			if (target_x < 0 || target_x >= frame_width)
+				continue;
+			value = bitmap[y * FONT_GLYPH_MAX + x];
+			if (value > row[origin_x + (unsigned)target_x] >> 24)
+				row[origin_x + (unsigned)target_x] = (value << 24) | (value << 16) | (value << 8) | value;
 		}
 	}
 }

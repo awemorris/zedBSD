@@ -15,6 +15,9 @@
  * direct colours, and OSC strings added for the programs a shell runs:
  * OSC 0 and 2 set the title (the tab's), the others are
  * dropped.
+ *
+ * A combining character takes no cell: it is kept with the cell before the
+ * cursor (marks.c).
  */
 
 #include "terminal.h"
@@ -67,6 +70,8 @@ static void screen_clear_grid(struct terminal_screen *screen);
 static void screen_scroll_down(struct terminal_screen *screen, unsigned top, unsigned bottom, unsigned count);
 static void screen_utf8(struct terminal_screen *screen, unsigned char byte);
 static void screen_put(struct terminal_screen *screen, uint32_t codepoint);
+static void screen_mark(struct terminal_screen *screen, uint32_t codepoint);
+static size_t screen_encode(uint32_t codepoint, unsigned char *bytes);
 static void screen_move(struct terminal_screen *screen, unsigned column, unsigned row);
 static void screen_osc(struct terminal_screen *screen);
 
@@ -382,12 +387,15 @@ terminal_screen_text(
 {
 	struct terminal_cell *cell;
 	unsigned char bytes[4];
+	uint32_t marks[TERMINAL_MARKS_MAX];
 	uint32_t codepoint;
 	size_t length;
 	size_t kept;
 	size_t start;
 	size_t count;
 	unsigned column;
+	unsigned mark_count;
+	unsigned mark;
 	unsigned long line;
 	unsigned long first;
 	unsigned long last;
@@ -432,32 +440,22 @@ terminal_screen_text(
 			if (codepoint == 0U)
 				codepoint = ' ';
 
-			/* The character as UTF-8. */
-			if (codepoint < 0x80U) {
-				bytes[0] = (unsigned char)codepoint;
-				count = 1;
-			} else if (codepoint < 0x800U) {
-				bytes[0] = (unsigned char)(0xc0U | (codepoint >> 6));
-				bytes[1] = (unsigned char)(0x80U | (codepoint & 0x3fU));
-				count = 2;
-			} else if (codepoint < 0x10000U) {
-				bytes[0] = (unsigned char)(0xe0U | (codepoint >> 12));
-				bytes[1] = (unsigned char)(0x80U | ((codepoint >> 6) & 0x3fU));
-				bytes[2] = (unsigned char)(0x80U | (codepoint & 0x3fU));
-				count = 3;
-			} else {
-				bytes[0] = (unsigned char)(0xf0U | (codepoint >> 18));
-				bytes[1] = (unsigned char)(0x80U | ((codepoint >> 12) & 0x3fU));
-				bytes[2] = (unsigned char)(0x80U | ((codepoint >> 6) & 0x3fU));
-				bytes[3] = (unsigned char)(0x80U | (codepoint & 0x3fU));
-				count = 4;
-			}
-
-			/* Into the buffer while it has room. */
+			/* The character as UTF-8, into the buffer while it has room. */
+			count = screen_encode(codepoint, bytes);
 			if (length + count > size)
 				return kept;
 			memcpy(text + length, bytes, count);
 			length += count;
+
+			/* Then its combining characters, as they came. */
+			mark_count = terminal_marks_read(cell->marks, marks);
+			for (mark = 0U; mark < mark_count; mark++) {
+				count = screen_encode(marks[mark], bytes);
+				if (length + count > size)
+					return kept;
+				memcpy(text + length, bytes, count);
+				length += count;
+			}
 		}
 
 		/* The row's trailing spaces go (the row started after the last line break). */
@@ -495,6 +493,7 @@ screen_blank(
 	cell->foreground = screen->foreground;
 	cell->background = screen->background;
 	cell->continuation = 0;
+	cell->marks = 0U;
 }
 
 /* Blanks the cells of a row from first to last, inclusive and clipped to the grid. */
@@ -1186,6 +1185,7 @@ screen_keep_line(
 		kept[column].foreground = TERMINAL_FOREGROUND;
 		kept[column].background = TERMINAL_BACKGROUND;
 		kept[column].continuation = 0;
+		kept[column].marks = 0U;
 	}
 
 	/*
@@ -1330,11 +1330,15 @@ screen_put(
 	unsigned width;
 	uint32_t foreground;
 	uint32_t background;
+	int combining;
 	int wide;
 
 	/* Combining marks take no cell of their own and do not advance the cursor. */
-	if (terminal_width_combining(codepoint))
+	combining = terminal_width_combining(codepoint);
+	if (combining) {
+		screen_mark(screen, codepoint);
 		return;
+	}
 
 	/*
 	 * A wide character takes two cells, and so does an Ambiguous one while
@@ -1373,6 +1377,7 @@ screen_put(
 	cell->foreground = foreground;
 	cell->background = background;
 	cell->continuation = 0;
+	cell->marks = 0U;
 
 	/* The right half of a wide character. */
 	if (width == 2U) {
@@ -1381,6 +1386,7 @@ screen_put(
 		cell->foreground = foreground;
 		cell->background = background;
 		cell->continuation = 1;
+		cell->marks = 0U;
 	}
 
 	/*
@@ -1396,6 +1402,80 @@ screen_put(
 	} else {
 		screen->cursor_column += width;
 	}
+}
+
+/*
+ * Keeps a combining character with the cell before the cursor, or with the
+ * cursor's own while a wrap is pending there (the character it follows is
+ * in the last column).  At the start of a row there is no character for it,
+ * and it is dropped.  The cursor does not move and no wrap is done.
+ */
+static void
+screen_mark(
+	struct terminal_screen *screen,
+	uint32_t codepoint)
+{
+	struct terminal_cell *cell;
+	unsigned column;
+
+	/* The cell of the character written last: under the cursor with a wrap pending, else to its left. */
+	column = screen->cursor_column;
+	if (!screen->wrap_pending) {
+		if (column == 0U)
+			return;
+		column--;
+	}
+
+	/* The right half of a wide character belongs to its left half, the character itself. */
+	cell = terminal_screen_cell(screen, column, screen->cursor_row);
+	if (cell->continuation != 0 && column > 0U) {
+		column--;
+		cell = terminal_screen_cell(screen, column, screen->cursor_row);
+	}
+
+	/* A right half left with no character before it takes none. */
+	if (cell->continuation != 0)
+		return;
+
+	/* The cell's list with this one more, as far as a cell and the table take them. */
+	cell->marks = (uint16_t)terminal_marks_add(cell->marks, codepoint);
+}
+
+/* Writes a character as UTF-8 into bytes (room for four) and returns how many there are. */
+static size_t
+screen_encode(
+	uint32_t codepoint,
+	unsigned char *bytes)
+{
+	/* One byte for ASCII. */
+	if (codepoint < 0x80U) {
+		bytes[0] = (unsigned char)codepoint;
+		return 1U;
+	}
+
+	/* Two bytes up to U+07FF. */
+	if (codepoint < 0x800U) {
+		bytes[0] = (unsigned char)(0xc0U | (codepoint >> 6));
+		bytes[1] = (unsigned char)(0x80U | (codepoint & 0x3fU));
+		return 2U;
+	}
+
+	/* Three bytes up to U+FFFF. */
+	if (codepoint < 0x10000U) {
+		bytes[0] = (unsigned char)(0xe0U | (codepoint >> 12));
+		bytes[1] = (unsigned char)(0x80U | ((codepoint >> 6) & 0x3fU));
+		bytes[2] = (unsigned char)(0x80U | (codepoint & 0x3fU));
+		return 3U;
+	}
+
+	/* Four bytes past it. */
+	bytes[0] = (unsigned char)(0xf0U | (codepoint >> 18));
+	bytes[1] = (unsigned char)(0x80U | ((codepoint >> 12) & 0x3fU));
+	bytes[2] = (unsigned char)(0x80U | ((codepoint >> 6) & 0x3fU));
+	bytes[3] = (unsigned char)(0x80U | (codepoint & 0x3fU));
+
+	/* Succeeded: four bytes. */
+	return 4U;
 }
 
 /* Moves the cursor to a column and a row, clipped to the grid. */

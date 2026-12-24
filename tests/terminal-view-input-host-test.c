@@ -11,7 +11,7 @@
  * events queued for an active view tab are delivered to view->input and
  * trigger a redraw without being discarded by run_picture_inputs().
  *
- * cc -std=gnu11 -Wall -Wextra -fsanitize=address,undefined -I. -Iapps/keiland/include -Iuserland/desktop/terminal tests/terminal-view-input-host-test.c userland/desktop/terminal/run.c userland/desktop/terminal/window.c userland/desktop/terminal/screen.c userland/desktop/terminal/search.c userland/desktop/terminal/tabs.c userland/desktop/terminal/clipboard.c userland/desktop/terminal/primary.c userland/desktop/terminal/menu.c userland/desktop/terminal/keys.c userland/desktop/terminal/width.c -o <out> && <out>
+ * cc -std=gnu11 -Wall -Wextra -fsanitize=address,undefined -I. -Iapps/keiland/include -Iuserland/desktop/terminal tests/terminal-view-input-host-test.c userland/desktop/terminal/run.c userland/desktop/terminal/window.c userland/desktop/terminal/screen.c userland/desktop/terminal/search.c userland/desktop/terminal/tabs.c userland/desktop/terminal/clipboard.c userland/desktop/terminal/primary.c userland/desktop/terminal/menu.c userland/desktop/terminal/keys.c userland/desktop/terminal/width.c userland/desktop/terminal/marks.c -o <out> && <out>
  */
 
 #include "run.h"

@@ -29,6 +29,12 @@ set to
 .B xterm
 unless the setting described below changes it.
 .PP
+A combining character is drawn over the character before it; one character
+takes at most four of them, and the ones past that are dropped, as is one at
+the start of a line.
+Copy gives them back as they were written.
+An emoji sequence joined by ZERO WIDTH JOINER is shown as its separate emoji.
+.PP
 The terminal ends when its last shell exits or its window is closed.
 .PP
 Its menus offer, among others, New Window, New Tab, Open SFTP, Open File in

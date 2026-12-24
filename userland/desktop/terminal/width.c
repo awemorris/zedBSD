@@ -107,6 +107,10 @@ int
 terminal_width_combining(
 	uint32_t codepoint)
 {
+	/* Nothing below the first combining mark is one: ASCII and Latin text end here. */
+	if (codepoint < 0x0300U)
+		return 0;
+
 	/* Combining Diacritical Marks. */
 	if (codepoint >= 0x0300U && codepoint <= 0x036fU)
 		return 1;

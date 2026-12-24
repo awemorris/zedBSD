@@ -10,6 +10,7 @@
  *
  * screen.c keeps the character grid and interprets what the program on the
  * other end writes; width.c says how many cells a character takes;
+ * marks.c keeps the combining characters drawn over a cell's own;
  * settings.c keeps the terminal's settings between runs; keys.c turns the
  * window's key codes into the bytes a program reads; font.c draws the
  * glyphs of a monospaced TrueType font into an atlas; render-build.c
@@ -40,6 +41,7 @@
 #include <stdint.h>
 #include <truetype/truetype.h>
 
+#include "marks.h"
 #include "pace.h"
 #include "touch.h"
 #include "width.h"
@@ -272,7 +274,8 @@ struct terminal_settings {
  * One character cell of the grid.
  *
  * A wide character takes two cells; the second is a continuation with no
- * character of its own.
+ * character of its own.  Combining characters are kept with the cell of
+ * the character they follow.
  */
 struct terminal_cell {
 	/* The character shown, a Unicode code point. */
@@ -284,6 +287,9 @@ struct terminal_cell {
 
 	/* Nonzero for the right half of a wide character. */
 	uint8_t continuation;
+
+	/* The list of combining characters drawn over it (marks.h), 0 for none. */
+	uint16_t marks;
 };
 
 /*
@@ -463,8 +469,10 @@ struct terminal_view_state {
  * or two slots side by side for a character drawn two cells wide.
  *
  * The pixels live in an image the renderer owns; the atlas only decides
- * which slot holds which character and draws into the slot.  Slot 0 is a
- * solid block the cursor is drawn with.
+ * which slot holds which character and draws into the slot.  A character
+ * with combining characters that its font has no composed form of has a
+ * slot of its own, the characters drawn over the base.  Slot 0 is a solid
+ * block the cursor is drawn with.
  */
 struct terminal_font {
 	/* The font file, kept in memory for the face, and the face. */
@@ -553,8 +561,10 @@ struct terminal_font {
 	 * to slot.  A character drawn two cells wide is a key of its own (the
 	 * code point with FONT_WIDE_KEY), in the first of two slots side by
 	 * side, so that the same character can be in narrow and wide cells.
+	 * A character drawn with combining characters has the number of their
+	 * list (marks.h) in the key's upper 32 bits.
 	 */
-	uint32_t *keys;
+	uint64_t *keys;
 	uint32_t *values;
 	unsigned table_size;
 
@@ -913,6 +923,7 @@ void terminal_font_emoji(struct terminal_font *font, const char *path);
 int terminal_font_colour(const struct terminal_font *font, unsigned slot);
 unsigned terminal_font_slot(struct terminal_font *font, uint32_t codepoint);
 unsigned terminal_font_wide_slot(struct terminal_font *font, uint32_t codepoint);
+unsigned terminal_font_cluster_slot(struct terminal_font *font, uint32_t codepoint, unsigned marks, unsigned cells);
 void terminal_font_close(struct terminal_font *font);
 
 /* The quads of a frame (render-build.c). */
