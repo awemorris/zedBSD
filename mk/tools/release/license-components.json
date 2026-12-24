@@ -12,20 +12,7 @@
     "/usr/share/licenses/zedbsd/LICENSE"
    ],
    "paths": [],
-   "note": "The zlib license asks for no notice in binaries; the image carries the project's license (the zedbsd-license package, always selected) as the list's first entry."
-  },
-  {
-   "id": "llvm-runtime",
-   "name": "LLVM compiler-rt builtins (linked into every program)",
-   "when": "always",
-   "license": "Apache-2.0 WITH LLVM-exception",
-   "upstream": "build/llvm (toolchain)",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/llvm/LICENSE.TXT"
-   ],
-   "paths": [],
-   "note": ""
+   "note": "The zlib license asks for no notice in binaries; where the root is made (mk/rootfs.mk), the project's license is put in as the list's first entry."
   },
   {
    "id": "musl-regex",
@@ -40,7 +27,23 @@
    "paths": [
     "src/libc/regex/"
    ],
-   "note": "src/libc/regex/LICENSE holds TRE's BSD-2-Clause and musl's MIT texts; the zedbsd-license package installs it, as libc is in every image."
+   "note": "src/libc/regex/LICENSE holds TRE's BSD-2-Clause and musl's MIT texts; where the root is made (mk/rootfs.mk) it is put in, as libc is in every image."
+  },
+  {
+   "id": "unicode-data",
+   "name": "Unicode data (in the kernel's FAT file system and the terminal)",
+   "when": "always",
+   "license": "Unicode-3.0",
+   "upstream": "Unicode Character Database",
+   "version": "",
+   "notices": [
+    "/usr/share/licenses/unicode/Unicode-License-V3"
+   ],
+   "paths": [
+    "src/kern/fs/fat.c",
+    "userland/desktop/terminal/ambiguous.h"
+   ],
+   "note": "The case folding table of the FAT file system is made from the Unicode data; where the root is made (mk/rootfs.mk) the license is put in."
   },
   {
    "id": "khronos-headers",
@@ -156,11 +159,10 @@
     "/usr/share/licenses/keiland-fonts/NotoSansYi-OFL.txt",
     "/usr/share/licenses/keiland-fonts/NotoSansKannada-OFL.txt",
     "/usr/share/licenses/keiland-fonts/NotoSansCanadianAboriginal-OFL.txt",
-    "/usr/share/licenses/keiland-fonts/NotoSerifTibetan-OFL.txt",
-    "/usr/share/licenses/keiland-fonts/Apache-2.0.txt"
+    "/usr/share/licenses/keiland-fonts/NotoSerifTibetan-OFL.txt"
    ],
    "paths": [],
-   "note": ""
+   "note": "DroidSansFallback-LICENSE.txt holds the full text of the Apache License 2.0."
   },
   {
    "id": "keiland-public-suffix-list",
@@ -191,19 +193,6 @@
    "note": "Zlib asks for no notice in binaries. The clang resource headers in its tree are not installed."
   },
   {
-   "id": "emacs",
-   "name": "GNU Emacs (terminal-only)",
-   "when": "program:emacs",
-   "license": "GPL-3.0-or-later",
-   "upstream": "port (zedBSD-ports editors/emacs)",
-   "version": "ext:emacs",
-   "notices": [
-    "/usr/share/licenses/emacs/COPYING"
-   ],
-   "paths": [],
-   "note": "GPLv3+: port editors/emacs of zedBSD-ports (30.2, terminal-only)."
-  },
-  {
    "id": "ime-dict-ja",
    "name": "Japanese input dictionary (from the Remacs dictionary)",
    "when": "program:ime-dict-ja",
@@ -228,71 +217,6 @@
     "userland/desktop/ime/skk-dict/"
    ],
    "note": "Under the project's license file; no entry is copied from SKK-JISYO.L."
-  },
-  {
-   "id": "openssl",
-   "name": "OpenSSL",
-   "when": "program:openssl",
-   "license": "Apache-2.0",
-   "upstream": "openssl.org",
-   "version": "ext:openssl",
-   "notices": [
-    "/usr/share/licenses/openssl/LICENSE.txt"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "openssh",
-   "name": "OpenSSH",
-   "when": "program:openssh",
-   "license": "LicenseRef-OpenSSH (BSD-style)",
-   "upstream": "openssh.com",
-   "version": "ext:openssh",
-   "notices": [
-    "/usr/share/licenses/openssh/LICENCE"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "curl",
-   "name": "curl and libcurl",
-   "when": "program:curl",
-   "license": "curl",
-   "upstream": "curl.se",
-   "version": "ext:curl",
-   "notices": [
-    "/usr/share/licenses/curl/COPYING"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "expat",
-   "name": "Expat",
-   "when": "program:expat",
-   "license": "MIT",
-   "upstream": "libexpat",
-   "version": "ext:expat",
-   "notices": [
-    "/usr/share/licenses/expat/COPYING"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "zlib",
-   "name": "zlib",
-   "when": "program:zlib",
-   "license": "Zlib",
-   "upstream": "zlib.net",
-   "version": "ext:zlib",
-   "notices": [
-    "/usr/share/licenses/zlib/LICENSE"
-   ],
-   "paths": [],
-   "note": ""
   },
   {
    "id": "ca-certificates",
@@ -539,258 +463,6 @@
    ],
    "paths": [],
    "note": "Redistributed under the licence's open source exception (section 2.1.2): unmodified, for use on an operating system under an OSI-approved licence, with a copy of the licence; the licence forbids reverse engineering and translation and limits use to NVIDIA processors."
-  },
-  {
-   "id": "gtk4",
-   "name": "GTK 4",
-   "when": "program:gtk4",
-   "license": "LGPL-2.1-or-later",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:gtk4",
-   "notices": [
-    "/usr/share/licenses/gtk4/COPYING"
-   ],
-   "paths": [],
-   "note": "LGPL: outside the release image; adding it needs a decision by the project owner (the project keeps GPL-family code out of the release image).",
-   "status": "decision"
-  },
-  {
-   "id": "glib",
-   "name": "GLib",
-   "when": "program:glib",
-   "license": "LGPL-2.1-or-later",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:glib",
-   "notices": [
-    "/usr/share/licenses/glib/COPYING"
-   ],
-   "paths": [],
-   "note": "LGPL: outside the release image; adding it needs a decision by the project owner (the project keeps GPL-family code out of the release image).",
-   "status": "decision"
-  },
-  {
-   "id": "pango",
-   "name": "Pango",
-   "when": "program:pango",
-   "license": "LGPL-2.1-or-later",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:pango",
-   "notices": [
-    "/usr/share/licenses/pango/COPYING"
-   ],
-   "paths": [],
-   "note": "LGPL: outside the release image; adding it needs a decision by the project owner (the project keeps GPL-family code out of the release image).",
-   "status": "decision"
-  },
-  {
-   "id": "cairo",
-   "name": "cairo",
-   "when": "program:cairo",
-   "license": "LGPL-2.1-only OR MPL-1.1",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:cairo",
-   "notices": [],
-   "paths": [],
-   "note": "Its license files are chosen by the port's Makefile; LGPL: outside the release image; adding it needs a decision by the project owner (the project keeps GPL-family code out of the release image).",
-   "status": "decision"
-  },
-  {
-   "id": "fribidi",
-   "name": "GNU FriBidi",
-   "when": "program:fribidi",
-   "license": "LGPL-2.1-or-later",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:fribidi",
-   "notices": [
-    "/usr/share/licenses/fribidi/COPYING"
-   ],
-   "paths": [],
-   "note": "LGPL: outside the release image; adding it needs a decision by the project owner (the project keeps GPL-family code out of the release image).",
-   "status": "decision"
-  },
-  {
-   "id": "gdk-pixbuf",
-   "name": "GdkPixbuf",
-   "when": "program:gdk-pixbuf",
-   "license": "LGPL-2.1-or-later",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:gdk-pixbuf",
-   "notices": [
-    "/usr/share/licenses/gdk-pixbuf/COPYING"
-   ],
-   "paths": [],
-   "note": "LGPL: outside the release image; adding it needs a decision by the project owner (the project keeps GPL-family code out of the release image).",
-   "status": "decision"
-  },
-  {
-   "id": "harfbuzz",
-   "name": "HarfBuzz",
-   "when": "program:harfbuzz",
-   "license": "MIT-Modern-Variant",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:harfbuzz",
-   "notices": [
-    "/usr/share/licenses/harfbuzz/COPYING"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "freetype",
-   "name": "FreeType",
-   "when": "program:freetype",
-   "license": "FTL OR GPL-2.0-or-later (FTL taken)",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:freetype",
-   "notices": [
-    "/usr/share/licenses/freetype/FTL.TXT"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "fontconfig",
-   "name": "Fontconfig",
-   "when": "program:fontconfig",
-   "license": "HPND-sell-variant AND MIT",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:fontconfig",
-   "notices": [
-    "/usr/share/licenses/fontconfig/COPYING"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "pixman",
-   "name": "pixman",
-   "when": "program:pixman",
-   "license": "MIT",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:pixman",
-   "notices": [
-    "/usr/share/licenses/pixman/COPYING"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "libepoxy",
-   "name": "libepoxy",
-   "when": "program:libepoxy",
-   "license": "MIT",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:libepoxy",
-   "notices": [
-    "/usr/share/licenses/libepoxy/COPYING"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "graphene",
-   "name": "Graphene",
-   "when": "program:graphene",
-   "license": "MIT",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:graphene",
-   "notices": [
-    "/usr/share/licenses/graphene/LICENSE.txt"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "libffi",
-   "name": "libffi",
-   "when": "program:libffi",
-   "license": "MIT",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:libffi",
-   "notices": [
-    "/usr/share/licenses/libffi/LICENSE"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "pcre2",
-   "name": "PCRE2",
-   "when": "program:pcre2",
-   "license": "BSD-3-Clause WITH PCRE2-exception",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:pcre2",
-   "notices": [
-    "/usr/share/licenses/pcre2/LICENCE.md"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "libpng",
-   "name": "libpng",
-   "when": "program:libpng",
-   "license": "libpng-2.0",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:libpng",
-   "notices": [
-    "/usr/share/licenses/libpng/LICENSE"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "libjpeg-turbo",
-   "name": "libjpeg-turbo",
-   "when": "program:libjpeg-turbo",
-   "license": "IJG AND BSD-3-Clause AND Zlib",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:libjpeg-turbo",
-   "notices": [
-    "/usr/share/licenses/libjpeg-turbo/LICENSE.md",
-    "/usr/share/licenses/libjpeg-turbo/README.ijg"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "libtiff",
-   "name": "libtiff",
-   "when": "program:libtiff",
-   "license": "libtiff",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:libtiff",
-   "notices": [
-    "/usr/share/licenses/libtiff/LICENSE.md"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "libxkbcommon",
-   "name": "libxkbcommon",
-   "when": "program:libxkbcommon",
-   "license": "MIT",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:libxkbcommon",
-   "notices": [
-    "/usr/share/licenses/libxkbcommon/LICENSE"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "xkeyboard-config",
-   "name": "xkeyboard-config",
-   "when": "program:xkeyboard-config",
-   "license": "MIT AND HPND",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:xkeyboard-config",
-   "notices": [
-    "/usr/share/licenses/xkeyboard-config/COPYING"
-   ],
-   "paths": [],
-   "note": ""
   },
   {
    "id": "ffmpeg",
