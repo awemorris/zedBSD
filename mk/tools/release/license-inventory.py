@@ -69,6 +69,7 @@ zedbsd-license-platform:
 
 PACKAGE_DUMP = r"""
 zedbsd-license-package:
+	@printf 'target|%s\n' '$(STANDALONE_TARGET_TRIPLE)'
 	@$(foreach v,$(filter STANDALONE_SOURCES_%,$(.VARIABLES)),printf 'program|%s\n' '$(patsubst STANDALONE_SOURCES_%,%,$(v))';)
 	@$(foreach v,$(filter STANDALONE_SOURCES_%,$(.VARIABLES)),$(foreach s,$($(v)),printf 'source|%s|%s\n' '$(patsubst STANDALONE_SOURCES_%,%,$(v))' '$(s)';))
 	@$(foreach v,$(filter STANDALONE_DATA_OUTPUTS_%,$(.VARIABLES)),$(foreach f,$($(v)),printf 'file|%s|%s\n' '$(patsubst STANDALONE_DATA_OUTPUTS_%,%,$(v))' '$(patsubst $(STANDALONE_BUILD_DIR)%,%,$(f))';))
@@ -130,7 +131,7 @@ def make_dump(config, scratch, built=None):
 		+ shlex.split(top.get("export", "")) + ["zedbsd-license-platform"],
 		("platform.mk", PLATFORM_DUMP), scratch, "%s (platform %s)" % (config, platform))
 	image = {"programs": {}, "drivers": set(), "versions": {}, "archives": {}, "licenses": {}, "sources": {}, "kernel": set(),
-		 "libc": set()}
+		 "libc": set(), "targets": set()}
 	packages = []
 	directories = []
 	submake = []
@@ -165,7 +166,9 @@ def make_dump(config, scratch, built=None):
 		for line in run_make(["-C", os.path.join(ROOT, folder), "-f", "Makefile", "-f", "@FRAGMENT@"] + submake + ["zedbsd-license-package"],
 				     ("package.mk", PACKAGE_DUMP), scratch, folder):
 			fields = line.split("|")
-			if fields[0] == "program":
+			if fields[0] == "target":
+				image["targets"].add((fields[1].split("-")[0], name))
+			elif fields[0] == "program":
 				image["programs"][fields[1]] = name
 				found = True
 			elif fields[0] == "source":
@@ -192,7 +195,7 @@ def external_key(name):
 def merge(images):
 	"""The union of several images (the release is every configuration's packages)."""
 	union = {"programs": {}, "drivers": set(), "versions": {}, "archives": {}, "licenses": {}, "sources": {}, "kernel": set(),
-		 "libc": set()}
+		 "libc": set(), "targets": set()}
 	for image in images:
 		union["programs"].update(image["programs"])
 		union["drivers"] |= image["drivers"]
@@ -203,6 +206,7 @@ def merge(images):
 			union["sources"].setdefault(program, set()).update(sources)
 		union["kernel"] |= image["kernel"]
 		union["libc"] |= image["libc"]
+		union["targets"] |= image["targets"]
 	return union
 
 
@@ -213,7 +217,11 @@ def present(component, image):
 		return True
 	kind, _, name = when.partition(":")
 	if kind == "program":
-		return name in image["programs"]
+		if name not in image["programs"]:
+			return False
+		# A component of one architecture: the program's code for the others does not have it.
+		architecture = component.get("arch")
+		return architecture is None or (architecture, image["programs"][name]) in image["targets"]
 	if kind == "driver":
 		return name in image["drivers"]
 	return False

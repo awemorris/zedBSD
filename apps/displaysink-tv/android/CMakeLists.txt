@@ -104,6 +104,10 @@ set(DISPSINK_SHARE
 	"licenses/DroidSansFallback-LICENSE.txt=${DISPSINK_ROOT}/userland/desktop/fonts/droid-sans-fallback/LICENSE.txt")
 set(DISPSINK_ASSETS_DIR ${CMAKE_BINARY_DIR}/assets)
 set(DISPSINK_SHARE_SOURCES "")
+# The arm64 code of the H.264 decoder includes the NDK clang's <arm_neon.h>, whose permission notice goes with it.
+if("arm64-v8a" IN_LIST DISPSINK_ANDROID_ABIS)
+	list(APPEND DISPSINK_SHARE "licenses/arm_neon-LICENSE.txt=${DISPSINK_ROOT}/userland/desktop/libmedia/arm_neon-LICENSE")
+endif()
 foreach(pair IN LISTS DISPSINK_SHARE)
 	string(REGEX REPLACE "^[^=]*=" "" source "${pair}")
 	list(APPEND DISPSINK_SHARE_SOURCES ${source})

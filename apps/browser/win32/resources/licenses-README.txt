@@ -70,6 +70,11 @@ RFC7932-BSD-2-Clause.txt
     context tables (libbrotli), taken from RFC 7932: the BSD 2-Clause
     License of the IETF Trust.
 
+arm_neon-LICENSE.txt (in the ARM64 builds made with clang)
+    The NEON intrinsics of LLVM's <arm_neon.h>, compiled into the H.264
+    decoder (libmedia of this project): the permission notice of that
+    header.
+
 libjpeg-README.ijg.txt, libjpeg-LICENSE.md.txt
     This software is based in part on the work of the Independent JPEG Group.
     The JPEG decoder (libjpeg of this project) takes parts from

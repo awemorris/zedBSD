@@ -390,6 +390,12 @@ set(MIKUTERM_SHARE
 	"licenses/Unicode-License-V3.txt=${MIKUTERM_ROOT}/userland/base/licenses/browser/Unicode-License-V3"
 	"licenses/TRE-LICENSE.txt=${MIKUTERM_ROOT}/src/libc/regex/LICENSE")
 
+# On arm64 clang compiles the H.264 decoder's NEON code with its <arm_neon.h>, whose permission notice goes with it
+# (MSVC's cl.exe does not compile that code).
+if(MIKUTERM_ZIP_ARCH STREQUAL "arm64" AND CMAKE_C_COMPILER_ID MATCHES "Clang")
+	list(APPEND MIKUTERM_SHARE "licenses/arm_neon-LICENSE.txt=${MIKUTERM_ROOT}/userland/desktop/libmedia/arm_neon-LICENSE")
+endif()
+
 # The folder's own files: the guide, the samples a user edits, and where a user puts fonts.
 set(MIKUTERM_FOLDER_FILES
 	"README.txt=${MIKUTERM_DIR}/files/README.txt"

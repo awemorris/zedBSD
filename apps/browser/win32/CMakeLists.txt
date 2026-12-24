@@ -550,6 +550,11 @@ set(MIKUSCAPE_SHARE
 	"licenses/libwebp-PATENTS.txt=${MIKUSCAPE_ROOT}/userland/desktop/libwebp/libwebp-PATENTS")
 set(MIKUSCAPE_STAGE ${MIKUSCAPE_BIN}/stage)
 set(MIKUSCAPE_STAGE_OUTPUTS)
+# On ARM64 clang compiles the H.264 decoder's NEON code with its <arm_neon.h>, whose permission notice goes with it
+# (MSVC's cl.exe does not compile that code).
+if(MIKUSCAPE_ARCH STREQUAL "aarch64" AND CMAKE_C_COMPILER_ID MATCHES "Clang")
+	list(APPEND MIKUSCAPE_SHARE "licenses/arm_neon-LICENSE.txt=${MIKUSCAPE_ROOT}/userland/desktop/libmedia/arm_neon-LICENSE")
+endif()
 foreach(pair IN LISTS MIKUSCAPE_SHARE)
 	string(REPLACE "=" ";" parts "${pair}")
 	list(GET parts 0 name)

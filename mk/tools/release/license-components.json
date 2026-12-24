@@ -1,5 +1,5 @@
 {
- "comment": "The components of a zedBSD image and their licenses, read by tools/release/license-inventory.py. when: always, program:NAME (selected userland package) or driver:CONFIG_NAME (kernel option y). notices: the files under /usr/share/licenses/ the image must carry for the component (empty when the license asks for none in binaries). paths: source path prefixes whose non-Zlib SPDX lines this component's notices cover. version: a literal, ext:NAME (ZEDBSD_EXT_NAME_VERSION) or empty. status: ok, gap (a notice the image lacks), decision (a decision on the license is pending) or decided (decision: the recorded decision and its source).",
+ "comment": "The components of a zedBSD image and their licenses, read by tools/release/license-inventory.py. when: always, program:NAME (selected userland package) or driver:CONFIG_NAME (kernel option y). arch: given for a component that is compiled only for one processor architecture (the first word of the target triple); the component is then present only where that architecture's build holds the program. notices: the files under /usr/share/licenses/ the image must carry for the component (empty when the license asks for none in binaries). paths: source path prefixes whose non-Zlib SPDX lines this component's notices cover. version: a literal, ext:NAME (ZEDBSD_EXT_NAME_VERSION) or empty. status: ok, gap (a notice the image lacks), decision (a decision on the license is pending) or decided (decision: the recorded decision and its source).",
  "components": [
   {
    "id": "zedbsd",
@@ -256,6 +256,20 @@
    ],
    "paths": [],
    "note": "The Unicode mapping of the glyphs taken is from Kaloffl's Hershey-Unicode-Mapping (Unlicense)."
+  },
+  {
+   "id": "llvm-arm-neon",
+   "name": "NEON intrinsics of LLVM's <arm_neon.h> (compiled into libmedia's H.264 decoder)",
+   "when": "program:libmedia",
+   "arch": "aarch64",
+   "license": "MIT",
+   "upstream": "build/llvm (toolchain), lib/clang/include/arm_neon.h",
+   "version": "",
+   "notices": [
+    "/usr/share/licenses/libmedia/arm_neon-LICENSE"
+   ],
+   "paths": [],
+   "note": "The header's inline functions become part of the code. It carries the MIT permission notice with no exception for object code; the other compiler headers it includes are Apache-2.0 WITH LLVM-exception, which asks for none."
   },
   {
    "id": "i915-firmware",

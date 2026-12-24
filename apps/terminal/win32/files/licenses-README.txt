@@ -6,6 +6,10 @@ mikuterm.exe is Awe Morris's own work under the zlib license
 zlib readers, the SSH client and libcrypto.  Copyright (C) 2026
 Awe Morris.  mikuterm's icon is Awe Morris's too, under the same license.
 
+In the arm64 builds made with clang, the H.264 decoder's NEON code includes
+LLVM's <arm_neon.h>, under that header's permission notice
+(arm_neon-LICENSE.txt).
+
 The terminal's table of East Asian widths is derived from the Unicode
 Character Database (Unicode-License-V3.txt).
 

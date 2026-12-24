@@ -124,6 +124,16 @@ $(eval $(call KEILAND_LINUX_DATA,share/licenses/noto-color-emoji/OFL-1.1.txt,use
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/libwebp/libwebp-COPYING,userland/desktop/libwebp/libwebp-COPYING))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/libwebp/libwebp-PATENTS,userland/desktop/libwebp/libwebp-PATENTS))
 
+# On arm64 clang compiles the H.264 decoder's NEON code with its <arm_neon.h>, whose permission notice goes with it
+# (gcc's header asks for none).
+MIKUSCAPE_LINUX_NEON_LICENSE :=
+ifneq ($(MIKUSCAPE_LINUX_CC_IS_CLANG),)
+ifneq ($(filter aarch64-% arm64-%,$(shell $(CC) -dumpmachine 2>/dev/null)),)
+MIKUSCAPE_LINUX_NEON_LICENSE := libmedia/arm_neon-LICENSE
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/libmedia/arm_neon-LICENSE,userland/desktop/libmedia/arm_neon-LICENSE))
+endif
+endif
+
 # The list of libkeiland's own files, to see which the layer leaves out.
 include userland/desktop/libkeiland/sources.mk
 
@@ -201,7 +211,7 @@ MIKUSCAPE_LINUX_FONT_LICENSES := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/lice
 	$(MIKUSCAPE_LINUX_BUILD)/share/licenses/noto-color-emoji/OFL-1.1.txt
 MIKUSCAPE_LINUX_CODE_LICENSES := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/licenses/, \
 	libjpeg/README.ijg libjpeg/LICENSE.md libjpeg/NOTICE \
-	libwebp/libwebp-COPYING libwebp/libwebp-PATENTS)
+	libwebp/libwebp-COPYING libwebp/libwebp-PATENTS $(MIKUSCAPE_LINUX_NEON_LICENSE))
 
 .PHONY: all keiland browser keiland-objects flags print-keiland-excluded print-browser-excluded clean
 

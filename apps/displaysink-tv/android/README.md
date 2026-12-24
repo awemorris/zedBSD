@@ -86,6 +86,9 @@ What is in the app
 The fonts and their licenses are packed in the apk (`assets/licenses/`): Mahora (under the zlib
 License of the whole tree), DroidSansFallback (Apache License 2.0) and the zedBSD license.
 
+The arm64 code of the H.264 decoder includes clang's `<arm_neon.h>`, whose permission notice is
+packed there too (`arm_neon-LICENSE.txt`).
+
 The TV's banner
 ---------------
 
