@@ -1016,11 +1016,14 @@ images_frame(
 
 	/*
 	 * A window whose media changed may select another picture of a source set: the layout and the painting kept of the
-	 * document are not current then, and one that came already tells of no element.
+	 * document are not current then, and one that came already tells of no element, so every box that shows one is laid
+	 * out again.
 	 */
 	same = images_env_same(&last, &env);
-	if (document->images_frame_valid && !same)
+	if (document->images_frame_valid && !same) {
 		document->images_generation++;
+		dom_note_change(&document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+	}
 
 	/* Its elements, in tree order. */
 	document->images_frame_valid = 0;
@@ -4003,8 +4006,10 @@ page_image_host(
 	if (error == 0 && (restart || !element->image_watched)) {
 		error = images_watch(page, element, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element));
 		/* A frame's element watched for a picture that is there already: the layout kept of its document may be without it. */
-		if (error == 0 && element->node.document != page->document && !images_on_way(image) && dom_is_connected(&element->node))
+		if (error == 0 && element->node.document != page->document && !images_on_way(image) && dom_is_connected(&element->node)) {
 			element->node.document->images_generation++;
+			dom_note_change(&element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+		}
 	}
 	wb_buffer_release(&location);
 	if (error != 0)

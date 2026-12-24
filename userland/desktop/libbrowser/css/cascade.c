@@ -785,6 +785,8 @@ struct css_engine {
 	 * engine starts at a value no other starts at.
 	 */
 	uint64_t svg_epoch;
+	/* Grows each time every kept style is forgotten (css_engine_serial); an engine starts at a value no other starts at. */
+	uint64_t serial;
 	/* How many styles css_engine_restyle found current (they are not counted in stat_hits: the layout that follows counts its own). */
 	uint64_t stat_restyle_hits;
 	/* The bytes the engine took from its arena for what it keeps until it goes (custom properties, kept values, grid areas and names, shapes), not counting the tables that find them: css_engine_arena_bytes. */
@@ -1704,6 +1706,7 @@ css_engine_create(
 	created->scripting = 1;
 	created->share_epoch = 1;
 	created->svg_epoch = (uint64_t)portable_atomic_fetch_add(&cascade_engine_serial, 1ULL, PORTABLE_RELAXED) << 32;
+	created->serial = created->svg_epoch;
 	created->root_line_px = CASCADE_DEFAULT_FONT_SIZE * 1.2f;
 	created->viewport_width = CASCADE_DEFAULT_VIEWPORT_WIDTH;
 	created->viewport_height = CASCADE_DEFAULT_VIEWPORT_HEIGHT;
@@ -2967,6 +2970,17 @@ css_engine_svg_epoch(
 	const struct css_engine *engine)
 {
 	return engine->svg_epoch;
+}
+
+/*
+ * Tells the engine's serial: a number of the engine and of what every style it keeps was made under.  It differs between
+ * engines and moves only when the engine forgets all its styles (a viewport, zoom, screen, scheme or scripting change).
+ */
+uint64_t
+css_engine_serial(
+	const struct css_engine *engine)
+{
+	return engine->serial;
 }
 
 /*
@@ -17827,6 +17841,7 @@ cascade_style_forget(
 	/* Nothing is kept for any element: the walk that brings styles current visits them all. */
 	engine->restyle_whole = 1;
 	engine->svg_epoch++;
+	engine->serial++;
 
 	/* The first time since the last layout, with someone told of the changes: the styles move aside, for what they change from. */
 	if (engine->restyling != NULL && engine->before_table == NULL && engine->style_count != 0) {

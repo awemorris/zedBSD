@@ -269,6 +269,9 @@ struct page_cache_counts {
 	uint64_t frames;
 	uint64_t frame_verified;
 	uint64_t frame_mismatches;
+	/* The frames' layouts that stood as they were, and the boxes of theirs that kept what they had. */
+	uint64_t frame_gated;
+	uint64_t frame_grafts;
 };
 
 /*
@@ -550,7 +553,7 @@ struct page_base_mark {
  */
 struct frame_laid {
 	uint32_t generation;
-	uint64_t epoch;
+	uint64_t serial;
 	int width;
 	int height;
 	layout_unit scroll_x;
@@ -579,6 +582,10 @@ struct page_child_tree {
 	struct dom_document *document;
 	struct layout_tree tree;
 	struct frame_laid laid;
+	/* The styles of the document were made current before the tree was made: the marks since then tell all that changed. */
+	int restyled;
+	/* The document's svg_reference_generation its inline svg elements were last marked at (page_svg_references_mark). */
+	uint32_t svg_reference_seen;
 	int readable;
 	uint64_t stamp;
 	uint64_t used;
@@ -1304,7 +1311,10 @@ int page_layout(struct page *page, int width, int height);
 int page_lend(struct page *page, vm_lend_work work, void *argument);
 int page_lend_layout_unskipped(struct page *page, struct layout_tree *tree, const struct layout_box *holder, int *whole);
 int page_lend_layout(struct page *page, struct layout_tree *tree, struct css_engine *engine, struct dom_document *document, int width, int height,
-    layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, uint64_t *epoch);
+    layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, struct layout_tree *previous, int cached, uint64_t *serial,
+    int *took);
+int page_lend_child_restyle(struct page *page, struct css_engine *engine, struct dom_document *document);
+void page_svg_references_mark(struct dom_document *document, uint32_t *seen);
 int page_lend_paint(struct page *page, struct paint_list *list, const struct layout_tree *tree);
 int page_update_styles(struct page *page);
 uint32_t page_generation(const struct page *page);
@@ -1515,7 +1525,7 @@ int page_child_tree_make(struct page *page, struct dom_document *document, struc
 struct page_child_tree *page_child_tree_find(const struct page *page, const struct dom_document *document);
 void page_child_tree_unref(struct page_child_tree *record);
 void page_frames_settle(struct page *page, struct dom_document *document);
-void page_frame_why(struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
+void page_frame_why(struct page *page, const struct dom_document *document, uint64_t serial, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
 unsigned page_frame_why_better(unsigned bits, unsigned best);
 void page_child_verify(struct page *page, struct dom_document *document, struct css_engine *engine, struct layout_tree *tree, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
 

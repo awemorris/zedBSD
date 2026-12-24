@@ -62,6 +62,7 @@ static int style_context_base_moved(struct bind_window *window, const struct bin
 static int style_context_grown(struct bind_style_context *context);
 static unsigned style_context_change_scope(void *argument, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void style_context_change_removed(void *argument, struct dom_node *node);
+static void style_context_changed(void *context, struct dom_element *element);
 static int style_context_resolve_url(void *argument, const struct vm_string *url, struct vm_string **resolved);
 static float style_context_viewport(double exact, double scale);
 
@@ -211,6 +212,10 @@ bind_style_context_engine(
 		/* A kept engine is told what each change reaches and what leaves the tree; the marks made before it are of no use to it. */
 		if (window->host.keep_styles) {
 			(void)dom_changes_take_style(window->document, NULL, NULL);
+
+			/* The elements whose styles come out different are marked for a new layout, and the stale ones for a walk. */
+			css_engine_set_changed(context->engine, style_context_changed, NULL);
+			css_engine_set_marks(context->engine, 1);
 			window->document->change_scope = style_context_change_scope;
 			window->document->change_scope_context = window;
 			window->document->change_removed = style_context_change_removed;
@@ -1299,4 +1304,14 @@ style_context_viewport(
 	double scale)
 {
 	return (float)floor(exact * scale + STYLE_CONTEXT_PIXEL_SLACK) / (float)scale;
+}
+
+/* Marks the box of an element whose style came out different from the one kept of it, or that had none, for a new layout. */
+static void
+style_context_changed(
+	void *context,
+	struct dom_element *element)
+{
+	UNUSED_PARAMETER(context);
+	dom_changes_mark_layout(&element->node);
 }
