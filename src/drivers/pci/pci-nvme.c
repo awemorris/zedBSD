@@ -477,6 +477,8 @@ struct nvme_controller {
 	unsigned io_queue_ready;
 	unsigned io_recovery_needed;
 	unsigned io_recovery_busy;
+	/* The tick from which a failed recovery may be tried again.  Changed under command_lock. */
+	uint64_t io_recovery_retry;
 	int io_fault;
 
 	struct drv_pci_irq irq;
@@ -5864,6 +5866,7 @@ nvme_io_wait_dma_quiesced(
 	uint64_t fence)
 {
 	unsigned long irq;
+	uint64_t now;
 	uint64_t deadline;
 
 	irq = spin_lock_irqsave(&controller->command_lock);
@@ -5871,9 +5874,12 @@ nvme_io_wait_dma_quiesced(
 	/*
 	 * Sleeps a timeout at a time until the stop has been recorded, and
 	 * runs the recovery itself when it is needed and nobody has taken it.
+	 * A recovery that failed is tried again only a timeout later.
 	 */
 	while (controller->io_dma_quiesce_count == fence) {
-		if (controller->io_recovery_needed &&
+		now = clock_ticks();
+		if (now >= controller->io_recovery_retry &&
+		    controller->io_recovery_needed &&
 		    !controller->io_recovery_busy &&
 		    !controller->detach_busy) {
 			controller->io_recovery_busy = 1;
@@ -5883,7 +5889,7 @@ nvme_io_wait_dma_quiesced(
 			continue;
 		}
 
-		deadline = clock_ticks() + controller->command_timeout_ticks;
+		deadline = now + controller->command_timeout_ticks;
 		(void)nvme_io_wait_locked(controller,
 					  &controller->io_state_waitq,
 					  deadline, &irq);
@@ -6380,6 +6386,8 @@ nvme_probe_namespace(
 	struct disk *disk;
 	uint32_t namespace_id;
 	uint32_t reasons;
+	unsigned long irq;
+	unsigned quarantined;
 	int parsed;
 	int error;
 
@@ -6515,7 +6523,18 @@ nvme_probe_namespace(
 	error = disk_create(disk);
 	if (error != 0)
 		goto fail_disk;
+
+	/* Publishes the disk to the I/O path, which may have been given up since the disk was created. */
+	irq = spin_lock_irqsave(&controller->command_lock);
+
 	controller->namespace_disk = disk;
+	quarantined = controller->quarantined;
+
+	spin_unlock_irqrestore(&controller->command_lock, irq);
+
+	/* A quarantine that found no disk to tell leaves it to the probe. */
+	if (quarantined)
+		disk_media_gone(disk);
 	kern_logf("nvme: /dev/%s namespace=%u blocks=%08x:%08x block-size=%u "
 		   "writable max-transfer=%u\n",
 		   disk->d_name, namespace_id,
@@ -7101,21 +7120,34 @@ nvme_io_lifecycles_quiesce(
 	return 0;
 }
 
-/* Marks the I/O path as no longer usable. */
+/*
+ * Marks the I/O path as no longer usable, for good, and tells the disk layer
+ * that the disk is gone, or its mounts would hold on to it for ever.  Called
+ * without command_lock, by a request of the disk or by the resume, which
+ * both keep the disk alive.
+ */
 static void
 nvme_io_quarantine(
 	struct nvme_controller *controller,
 	int error,
 	int dma_unsafe)
 {
+	struct disk *disk;
+	uint64_t retry = clock_ticks() + controller->command_timeout_ticks;
 	unsigned long irq = spin_lock_irqsave(&controller->command_lock);
 	unsigned index;
+	unsigned first;
+
+	/* Only the first quarantine is told; the disk is NULL until the probe has published it. */
+	first = !controller->quarantined;
+	disk = controller->namespace_disk;
 
 	/* Marks the I/O side faulted and closed to new work. */
 	controller->io_queue_ready = 0;
 	controller->io_fault = error != 0 ? error : EIO;
 	controller->io_recovery_needed = 1;
 	controller->io_recovery_busy = 0;
+	controller->io_recovery_retry = retry;
 	controller->stopping = 1;
 	controller->quarantined = 1;
 
@@ -7131,6 +7163,14 @@ nvme_io_quarantine(
 	waitq_wake_all(&controller->io_state_waitq);
 
 	spin_unlock_irqrestore(&controller->command_lock, irq);
+
+	/* Tells it once, with the lock let go, as the disk layer takes its own. */
+	if (first) {
+		kern_logf("nvme: I/O recovery failed (%d); disk unavailable, DMA "
+			   "retained\n",
+			   error);
+		disk_media_gone(disk);
+	}
 }
 
 /* Brings the I/O path back into service after a failure. */
@@ -7138,7 +7178,6 @@ static int
 nvme_io_recover(
 	struct nvme_controller *controller)
 {
-	int disable_error;
 	int master_error;
 	int drain_error;
 	unsigned index_for;
@@ -7276,14 +7315,23 @@ fail:
 		    0)
 		irq_masked = 1;
 
-	/* Handles the controller condition. */
+	/*
+	 * Stops the controller.  One that does not leave its ready state has
+	 * still stopped its DMA once its bus master bit reads back clear: it
+	 * issues no new memory request, and the completion of that read cannot
+	 * pass the writes it had posted before.  A read of its own still on the
+	 * way changes no memory.  A controller that is gone reads as all ones,
+	 * so the bit reads set and nothing is proven.  Only
+	 * nvme_controller_enable() sets the bit again, after a disable that
+	 * succeeded, so the old commands never run on.
+	 */
 	if (controller->controller_owned) {
-		disable_error = nvme_controller_disable(controller);
+		(void)nvme_controller_disable(controller);
 		master_error = nvme_bus_master_disable(controller);
 
 		/* Checks the operation status. */
 		drain_error = nvme_irq_drain(controller);
-		if (disable_error == 0 && master_error == 0 && drain_error == 0)
+		if (master_error == 0 && drain_error == 0)
 			quiesced = 1;
 		else
 			quiesced = 0;
@@ -7293,9 +7341,6 @@ fail:
 	if (quiesced)
 		(void)nvme_io_lifecycles_quiesce(controller);
 	nvme_io_quarantine(controller, error, !quiesced);
-	kern_logf("nvme: I/O recovery failed (%d); disk unavailable, DMA "
-		   "retained\n",
-		   error);
 
 	/* Reports the failure. */
 	if (error != 0)
