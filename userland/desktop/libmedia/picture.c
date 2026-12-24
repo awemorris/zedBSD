@@ -53,6 +53,7 @@ static uint32_t picture_pixel(const struct media_picture *picture, uint32_t x, u
 static unsigned picture_clamp(int32_t value);
 static uint32_t picture_blend(uint32_t a, uint32_t b, unsigned fraction);
 static int picture_scaler_prepare(struct picture_scaler *scaler, uint32_t source_width, int width);
+static const uint32_t *picture_scaler_row(struct picture_scaler *scaler, const struct media_picture *picture, uint32_t y, uint32_t converted[2]);
 
 /*
  * Create a pool whose visible dimensions and even NV12 pitch are fixed for its lifetime.
@@ -558,6 +559,9 @@ media_picture_scale(
 	struct picture_scaler *scaler;
 	uint32_t y0;
 	uint32_t y1;
+	uint32_t converted[2];
+	const uint32_t *top_row;
+	const uint32_t *bottom_row;
 	unsigned fraction;
 	int y;
 	double coordinate;
@@ -612,6 +616,10 @@ media_picture_scale(
 	if (error != 0)
 		return error;
 
+	/* The row each cache slot holds, of this picture; no row has the number of the height, so both are empty. */
+	converted[0] = picture->height;
+	converted[1] = picture->height;
+
 	/* Centered bilinear mapping clamps the image's edges instead of accessing padding. */
 	for (y = 0; y < height; y++) {
 		coordinate = ((double)y + 0.5) * picture->height / height - 0.5;
@@ -625,13 +633,13 @@ media_picture_scale(
 			y1 = y0;
 		fraction = (unsigned)((coordinate - y0) * 65536.0 + 0.5);
 
-		/* Convert source rows once for all horizontal interpolation in this destination row. */
-		picture_convert_row(picture, y0, scaler->rows);
-		picture_convert_row(picture, y1, scaler->rows + picture->width);
+		/* Convert the two source rows, unless the destination rows before already did. */
+		top_row = picture_scaler_row(scaler, picture, y0, converted);
+		bottom_row = picture_scaler_row(scaler, picture, y1, converted);
 
 		/* Interpolate already converted colour with bounded integer weights. */
-		picture_blend_row(scaler->rows,
-				  scaler->rows + picture->width,
+		picture_blend_row(top_row,
+				  bottom_row,
 				  scaler->indices,
 				  scaler->fractions,
 				  fraction,
@@ -966,4 +974,34 @@ picture_scaler_prepare(
 	scaler->source_width = source_width;
 	scaler->width = width;
 	return 0;
+}
+
+/*
+ * Gives one source row converted to canvas pixels, from the cache slot of its
+ * parity; converted names the row each slot holds.  Two neighbouring rows are
+ * therefore held at once, and the lower of them stays for the next
+ * destination rows.
+ */
+static const uint32_t *
+picture_scaler_row(
+	struct picture_scaler *scaler,
+	const struct media_picture *picture,
+	uint32_t y,
+	uint32_t converted[2])
+{
+	uint32_t *row;
+	unsigned slot;
+
+	/* The slot and its storage. */
+	slot = y & 1U;
+	row = scaler->rows + (size_t)slot * picture->width;
+
+	/* Converts the row unless the slot already holds it. */
+	if (converted[slot] != y) {
+		picture_convert_row(picture, y, row);
+		converted[slot] = y;
+	}
+
+	/* Succeeded: the converted row. */
+	return row;
 }
