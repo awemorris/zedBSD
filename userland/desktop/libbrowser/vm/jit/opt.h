@@ -20,7 +20,8 @@
  * converted and moved into the frame before it, and how the frame is made
  * whole when it leaves (its exit record); and, for each edge, what is copied
  * into the typed phis it comes to.  Whoever writes the machine code emits
- * the plan and decides nothing again.
+ * the plan and decides nothing again.  Code that leaves calls vm_jit_leave
+ * (opt-leave.c), the one place that puts its values back into the frame.
  *
  * The plan follows what each register of the frame holds, node after node.
  * The frame is written only as said here, and the code must keep to it:
@@ -52,8 +53,11 @@
 #define KEILAND_BROWSER_VM_JIT_OPT_H
 
 #include "vm/jit/ir.h"
+#include "vm/vm.h"
 
 #include <stdint.h>
+
+struct interpreter;
 
 /* The most local slots a version has: the reach of a one-instruction load on riscv64. */
 #define VM_JIT_OPT_SLOTS_MAX	240U
@@ -206,5 +210,28 @@ void vm_jit_opt_plan_release(struct vm_jit_opt_plan *plan);
  * write of a place that is no register or slot, or two writes of one place.
  */
 int vm_jit_opt_copies(const struct vm_jit_opt_move *wanted, uint32_t count, struct vm_jit_opt_move *ordered, uint32_t *ordered_count);
+
+/*
+ * What vm_jit_leave reads of a version of a unit: its exit records, the
+ * values they name, and room for the values of the record with the most.
+ * The tables are the version's own and do not change once it is made; the
+ * room is written by each exit and holds nothing between two.
+ */
+struct vm_jit_opt {
+	struct vm_jit_opt_exit *exits;
+	uint32_t exit_count;
+	struct vm_jit_opt_value *values;
+	uint32_t value_count;
+	vm_value *work;
+	uint32_t work_count;
+};
+
+/*
+ * Leaves a version at its exit (opt-leave.c): restores the registers of the
+ * run's frame from the slots (locals), the other registers and the
+ * constants, sets run->pc and returns INTERPRETER_STEP.  It allocates
+ * nothing, runs nothing and cannot fail.
+ */
+int vm_jit_leave(struct interpreter *run, struct vm_jit_opt *version, uint32_t exit, const uint64_t *locals);
 
 #endif
