@@ -8,8 +8,9 @@
 #   the ink of the rendered picture (the outlines are the instance's, drawn by the drawing's own faces),
 # and that a static font declared at three weights stays one face while a variable font opens one a value.
 # Then, on pages of their own:
-#   after a script steps through more weights than may open faces, a weight takes the nearest open one (of two
-#     as near, the lighter), and a web font that arrives afterwards still opens,
+#   weights are set in steps of ten, so that a script moving one by one takes 81 faces from 100 to 900,
+#   past the most faces weights may open, a weight takes the nearest open one (of two as near, the lighter),
+#     and a web font that arrives afterwards still opens,
 #   weights outside the file's axis open no faces of their own,
 #   faces of a font-weight: auto and of a given weight that share a family both draw their characters, the auto
 #     one's variable font at the weight asked and the other's kept within its rule's.
@@ -66,6 +67,8 @@ def font(path, variable, advance=400, axis=(100, 400, 900)):
 
 font("v.ttf", True)
 font("s.ttf", False)
+font("v2.ttf", True)
+font("v3.ttf", True)
 font("narrow.ttf", True, axis=(300, 400, 700))
 font("late.ttf", False, advance=950)
 font("w750.ttf", False, advance=750)
@@ -204,30 +207,45 @@ def check(what, name, wanted):
     good = len(got) == len(wanted) and all(abs(g - v) <= 0.5 for g, v in zip(got, wanted))
     report(what, [] if good else ["%r != %r" % (got, wanted)])
 
-# Once the variable font has arrived, a script steps one span through weights and asks one more, then lets the
-# late font come and waits for the text in it to change.
-STEPPED = """var began = 0;
-function start() {
-if (w("a") !== "400.00") { setTimeout(start, 50); return; }
-var s = document.getElementById("a");
-for (var i = %d; i <= %d; i += %d) { s.style.fontWeight = i; w("a"); }
-s.style.fontWeight = %d; var asked = w("a"), before = w("z"), tries = 0;
+# Weights between the steps of ten take the nearest step.
+script_page("steps.html", "@font-face{font-family:V;src:url(v.ttf);font-weight:100 900}",
+            "".join('<div><span id="w%d" style="font-family:V;font-weight:%d">aaaaaaaaaa</span></div>' % (w, w) for w in (351, 355, 896)),
+            'onload = function () { document.fonts.ready.then(function () { setTimeout(function () {'
+            ' console.log("RES " + ["w351", "w355", "w896"].map(w).join(" ")); }, 500); }); };')
+check("weights are set in steps of ten", "steps.html", [350, 360, 900])
+
+# Once the variable fonts have arrived, a script steps spans through weights and asks more, then lets the late
+# font come and waits for the text in it to change.
+def stepped(steps, asks):
+    return """function start() {
+var ids = %s;
+if (!ids.every(function (id) { return w(id) === "400.00"; })) { setTimeout(start, 50); return; }
+function set(id, weight) { document.getElementById(id).style.fontWeight = weight; return w(id); }
+%s.forEach(function (step) { for (var i = step[1]; i <= step[2]; i += step[3]) set(step[0], i); });
+var asked = %s.map(function (ask) { return set(ask[0], ask[1]); }), before = w("z"), tries = 0;
 fetch("go");
 function wait() {
 if (w("z") === before && tries++ < 100) { setTimeout(wait, 50); return; }
-console.log("RES " + asked + " " + w("z")); }
+console.log("RES " + asked.join(" ") + " " + w("z")); }
 wait(); }
-setTimeout(start, 50);"""
-TEN = ('<div><span id="a" style="font-family:%s;font-weight:400">aaaaaaaaaa</span></div>'
-       '<div><span id="z" style="font-family:L;font-weight:400">aaaaaaaaaa</span></div>')
+setTimeout(start, 50);""" % (sorted(set(ask[0] for ask in asks)), [list(step) for step in steps], [list(ask) for ask in asks])
+
+def spans(families):
+    return "".join('<div><span id="%s" style="font-family:%s;font-weight:400">aaaaaaaaaa</span></div>' % (name, family)
+                   for name, family in families + [("z", "L")])
+
 LATE = "@font-face{font-family:L;src:url(late.ttf)}"
-# 100 to 354 open 128 faces; 353 is as far from 352 as from 354.
-script_page("limit.html", LATE + "@font-face{font-family:V;src:url(v.ttf);font-weight:100 900}", TEN % "V",
-            STEPPED % (100, 900, 2, 353))
-check("past the faces a weight takes the nearest one, and a later font opens", "limit.html", [352, 950])
+# 128 faces may open for weights.  b takes 40 (100 to 900 by 20) and a, moved one by one, 80 (100 to 900 by 10,
+# 400 open already), which leaves 8 for c (100 to 170).  b's 130 is then as far from 120 as from 140.
+css = LATE + "".join("@font-face{font-family:%s;src:url(%s);font-weight:100 900}" % pair for pair in
+                     (("V", "v.ttf"), ("U", "v2.ttf"), ("T", "v3.ttf")))
+script_page("limit.html", css, spans([("a", "V"), ("b", "U"), ("c", "T")]),
+            stepped([("b", 100, 900, 20), ("a", 100, 900, 1), ("c", 100, 170, 10)], [("a", 900), ("b", 130), ("c", 200)]))
+check("a weight moved one by one takes a face a step, past the faces the nearest one, and a later font opens",
+      "limit.html", [900, 120, 170, 950])
 go.clear()
-script_page("clamp.html", LATE + "@font-face{font-family:C;src:url(narrow.ttf);font-weight:1 1000}", TEN % "C",
-            STEPPED % (1, 299, 1, 500))
+script_page("clamp.html", LATE + "@font-face{font-family:C;src:url(narrow.ttf);font-weight:1 1000}", spans([("a", "C")]),
+            stepped([("a", 1, 299, 1)], [("a", 500)]))
 check("weights outside the axis open no faces", "clamp.html", [500, 950])
 
 # Faces of auto and of a given weight in one family: the characters of both are the family's.

@@ -59,6 +59,9 @@
 #define FONT_NORMAL_WEIGHT	400
 #define FONT_WEIGHT_AXIS	0x77676874U	/* 'wght' */
 
+/* The step a weight asked of a variable font is rounded to, so that a weight that moves takes only so many faces. */
+#define FONT_WEIGHT_STEP	10
+
 /* The widest half of a glyph's outline drawn, in 1/256 pixels (a wider one is drawn this wide). */
 #define FONT_STROKE_RADIUS_MAX	(32 << 8)
 
@@ -1045,15 +1048,17 @@ font_nearest_slot(
 }
 
 /*
- * The weight a composite's faces are looked up at for a weight asked: the one
- * asked when a member is auto (each other member keeps its own range), else
- * the nearest of the composite's range.
+ * The weight a composite's faces are looked up at for a weight asked, which is
+ * first rounded to the nearest step (halves up): that one when a member is
+ * auto (each other member keeps its own range), else the nearest of the
+ * composite's range, whose bounds stay as they are.
  */
 static int
 font_composite_weight(
 	const struct text_composite *composite,
 	int weight)
 {
+	weight = (weight + FONT_WEIGHT_STEP / 2) / FONT_WEIGHT_STEP * FONT_WEIGHT_STEP;
 	if (composite->any_auto)
 		return weight;
 

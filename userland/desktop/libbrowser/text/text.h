@@ -341,8 +341,9 @@ struct text_composite {
  * list names a generic family before a later family), and which of them
  * are drawn bold (bit n for the nth: a bold weight asked of a composite
  * lighter than bold; a variable font set to a bold weight is not drawn bold
- * again), and the weight each one's faces are looked up at (0 in a generic
- * family's place and past the count).
+ * again), and the weight each one's faces are looked up at (a step of ten or
+ * a bound of the composite's range; 0 in a generic family's place and past
+ * the count).
  */
 struct text_chain {
 	int count;
