@@ -51,12 +51,20 @@ otherwise.
 
 There is no build option. The target decides, at compile time, whether there
 is a macro assembler for it (`VM_MASM_ARCH` in `vm/jit/masm.h`): x86_64 on
-zedBSD and on Linux (not Android), arm64 on zedBSD and riscv64 on zedBSD.
-Every other target runs the interpreter whatever the variables say, and so
-does the browser on Windows; the one program there that has the compilers is
-the test program `script-core` of the CMake build for x64, which defines
-`VM_MASM_ARCH` itself. `vm_jit_supported()` also asks the operating system layer
-whether it can give executable memory.
+zedBSD, on Linux (not Android) and on Windows, arm64 on zedBSD and riscv64 on
+zedBSD. Every other target runs the interpreter whatever the variables say.
+`vm_jit_supported()` also asks the operating system layer whether it can give
+executable memory.
+
+On Windows the machine code's frames are not yet registered with the system's
+unwinder. With `BROWSER_JIT` set to anything but `0` there, a structured
+exception that has to pass script code cannot be relied on: the system reads
+words of those frames as return addresses, and it may run a handler that has
+nothing to do with the exception, return to a damaged caller, or end the
+process. A script chooses some of those words, so a page can influence which
+handler runs. Stacks shown by debuggers, profilers and crash reports are wrong
+as well. Until this paragraph is gone, set `BROWSER_JIT` on Windows only to test
+the compiler, and only with pages you trust.
 
 The variables are read once per process, and each heap copies the result
 when it is made. A value that cannot be read is ignored, and a number out of
@@ -393,6 +401,13 @@ compiled again when they become hot. A flush happens only when no script is
 running (the outermost exit of the interpreter, or idle time), because a
 frame further down the C stack may be inside the code. So a unit's code stays
 in place while any script runs, even after the unit is collected.
+
+On Windows nothing tells the system how to unwind through this memory: no
+unwind table is registered for it. The entry of a unit already has the order
+such a table can describe (see [Registers](#registers)), and the plan is for the
+code memory to register the table: an entry for each unit put into the region,
+all of them dropped with a flush. Until then a structured exception and a walk
+of the stack go wrong at a unit's frame, as [Turning it on](#turning-it-on) says.
 
 A failure that will not go away (no permission for executable memory) turns
 the compiler off for the heap and advances the generation. A passing shortage

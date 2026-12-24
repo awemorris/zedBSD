@@ -38,7 +38,8 @@
  * rel32 that leaves the unit or goes back to its first byte, nor a jmp to a
  * register with REX.W: the system's unwinder reads those three as the end of
  * an exit.  Code leaves a unit by a call, or by jmp rax without REX.W
- * (vm_masm_enter_unit).
+ * (vm_masm_enter_unit).  The table that describes the entry to the unwinder is
+ * not registered with the system yet.
  */
 
 #include "masm.h"
