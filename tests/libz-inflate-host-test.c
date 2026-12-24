@@ -769,9 +769,9 @@ test_code_limits(void)
 	test_hand_stream("287 literal/length codes", &writer, Z_DATA_ERROR, "");
 
 	/*
-	 * Three distance codes of two bits leave 11 without a code.  The stream
-	 * is not called corrupt before 15 bits are there to look at: with fewer
-	 * the decoder waits for input.
+	 * Three distance codes of two bits leave 11 without a code.  RFC 1951
+	 * 3.2.7 allows an unused code only for a single distance code of one bit,
+	 * so the set is refused with the block's code lengths, before any data.
 	 */
 	memset(distance_lengths, 0, sizeof(distance_lengths));
 	distance_lengths[0] = 2;
@@ -784,11 +784,7 @@ test_code_limits(void)
 	bits_huffman(&writer, 3, 2);
 	bits_huffman(&writer, 3, 2);
 	bits_flush(&writer);
-	test_hand_stream("distance code left over, input ends", &writer, Z_BUF_ERROR, "a");
-
-	/* With two bytes more there are 15 bits, and no code matches them. */
-	bits_put(&writer, 0, 16);
-	test_hand_stream("distance code left over, 15 bits", &writer, Z_DATA_ERROR, "a");
+	test_hand_stream("distance code left over", &writer, Z_DATA_ERROR, "");
 }
 
 /* The window: a distance of 32768 reaches back into a stored block, across the end of the window. */
