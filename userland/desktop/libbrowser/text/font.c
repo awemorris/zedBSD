@@ -1316,7 +1316,7 @@ font_want_point(
 
 	/* The emoji font's glyph of an emoji's picture, which a generic family's place gives way to. */
 	emoji = 0;
-	presentation = text_emoji_presentation(code_point);
+	presentation = text_emoji_default(code_point);
 	if (presentation)
 		emoji = font_emoji_index(system, code_point);
 
@@ -2205,6 +2205,61 @@ text_glyph_outline(
 	return error;
 }
 
+/*
+ * Finds the glyph of a code point in the colour emoji face, which opens when
+ * first needed (0 when it has none, or there is no emoji font).
+ */
+unsigned
+text_emoji_index(
+	struct text_system *system,
+	uint32_t code_point)
+{
+	unsigned index;
+
+	/* Looks the glyph up under the lock, which opening the face needs. */
+	font_lock(system);
+	index = font_emoji_index(system, code_point);
+	font_unlock(system);
+
+	/* Succeeded: the glyph's index, or 0. */
+	return index;
+}
+
+/*
+ * Tells whether the first character of an emoji sequence is drawn from the
+ * colour emoji face in a font.  selected says that the emoji presentation
+ * selector follows it.  Without it, a web font that has the character (or
+ * that it waits for) keeps it, so that the sequence is that font's.
+ */
+int
+text_emoji_draws(
+	struct text_system *system,
+	const struct text_font *font,
+	uint32_t code_point,
+	int selected)
+{
+	struct text_glyph glyph;
+	unsigned index;
+	int error;
+
+	/* A page's font that draws the character, or is on its way, keeps it. */
+	if (!selected) {
+		error = text_glyph(system, font, code_point, 0, &glyph);
+		if (error != 0)
+			return 0;
+		if (glyph.face >= TEXT_FACE_WEB || glyph.waiting != 0)
+			return 0;
+	}
+
+	/* The emoji face must have it. */
+	index = text_emoji_index(system, code_point);
+	if (index == 0)
+		return 0;
+
+	/* Succeeded: the sequence is the emoji face's. */
+	return 1;
+}
+
 /* Reads a glyph's outline for text_glyph_outline, with the system's lock held when it is shared. */
 static int
 font_glyph_outline(
@@ -2304,7 +2359,9 @@ font_bytes_count(
  * next face until it is (*waiting is that member's number plus one, 0 when
  * none waits).  A default ignorable code point is the font's own space
  * (font_measure takes its width away).  A pictograph no face has is taken
- * from the colour emoji face last.
+ * from the colour emoji face last.  A code point of TEXT_GLYPH_EMOJI's range
+ * is the emoji face's glyph by its number, and one of TEXT_GLYPH_PLAIN's is
+ * the character looked for with the emoji face not preferred.
  */
 static unsigned
 font_find(
@@ -2323,6 +2380,7 @@ font_find(
 	int presentation;
 	int pictographic;
 	int chained;
+	int plain;
 	int entry;
 
 	/* An upright glyph is the vertical form of the code point's glyph in the face that has it. */
@@ -2346,6 +2404,22 @@ font_find(
 		return index;
 	}
 
+	/* An emoji sequence's glyph by its number is the emoji face's, which opens now when it has not. */
+	if (TEXT_GLYPH_IS_EMOJI(code_point)) {
+		font_emoji_open(system);
+		if (!system->faces[TEXT_FACE_EMOJI].open)
+			return 0;
+		*face_index = TEXT_FACE_EMOJI;
+		return (code_point - TEXT_GLYPH_EMOJI) & 0xffffU;
+	}
+
+	/* A character in its text form is looked for as any, but the emoji face does not take it first. */
+	plain = 0;
+	if (TEXT_GLYPH_IS_PLAIN(code_point)) {
+		plain = 1;
+		code_point -= TEXT_GLYPH_PLAIN;
+	}
+
 	/* A glyph by its number (a ligature's) is the font's own face's. */
 	if (code_point >= TEXT_GLYPH_NUMBERED) {
 		if (font->face < 0 || font->face >= TEXT_FACES || !system->faces[font->face].open)
@@ -2362,8 +2436,8 @@ font_find(
 
 	/* The emoji font's glyph of an emoji's picture: it comes after the page's faces and before the default face. */
 	emoji = 0;
-	if (color) {
-		presentation = text_emoji_presentation(code_point);
+	if (color && !plain) {
+		presentation = text_emoji_default(code_point);
 		if (presentation)
 			emoji = font_emoji_index(system, code_point);
 	}
