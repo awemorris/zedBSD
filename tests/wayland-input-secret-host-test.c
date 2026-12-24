@@ -31,7 +31,8 @@
  *    userland/desktop/wayland/input-secret.c \
  *    userland/desktop/wayland/secret-log.c \
  *    userland/desktop/wayland/lock-keypad.c userland/desktop/wayland/edge.c \
- *    userland/desktop/libkeiland/motion.c -o <out> -lm && <out>
+ *    userland/desktop/libkeiland/motion.c \
+ *    userland/desktop/wayland/typed-character.c -o <out> -lm && <out>
  */
 
 #include "userland/desktop/wayland/touch.c"
