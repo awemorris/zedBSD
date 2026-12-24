@@ -81,6 +81,18 @@ struct drv_sdhci_card {
 };
 
 int drv_sdhci_attach(const struct drv_sdhci_config *config, struct disk **disk);
+
+/*
+ * Brings up the card in the slot of an attached unit as a new disk; the disk
+ * the unit published before must have been destroyed.
+ */
+int drv_sdhci_reattach(unsigned unit, struct disk **disk);
+
+/*
+ * Asks whether the card the unit published is still in: 0, ENXIO when it is
+ * gone for good and every later transfer fails, or ENODEV.
+ */
+int drv_sdhci_check(unsigned unit);
 int drv_sdhci_card_info(unsigned unit, struct drv_sdhci_card *card);
 
 #endif

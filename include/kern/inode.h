@@ -377,6 +377,14 @@ struct inode {
 	atomic_uint_t i_mapped_store;
 
 	/*
+	 * Nonzero while the file has no VM object and the last one left pages
+	 * that went clean with no barrier after their writes.  The next
+	 * object takes it over, so that its first msync() calls the barrier.
+	 * Protected by the VM object registry lock.
+	 */
+	unsigned i_vm_unsettled;
+
+	/*
 	 * What a permission check knows about the inode's access ACL.  Bit 0
 	 * set means the filesystem has reported that the inode has none, so
 	 * that a check judges by the mode bits alone and does not read the

@@ -9,6 +9,9 @@
 # these two cannot be started.
 include userland/base/libcrypto/sources.mk
 
+# The security keys' engine (kl_backend_security_key_*) and the files of libpasskey it speaks with.
+include userland/desktop/wayland/backend/security-key/sources.mk
+
 WAYLAND_FREEBSD_SOURCES := \
 	userland/desktop/wayland/main.c \
 	userland/desktop/wayland/wire.c \
@@ -141,6 +144,24 @@ WAYLAND_FREEBSD_SOURCES := \
 	userland/desktop/wayland/bluetooth-ask.c \
 	userland/desktop/wayland/admin-ask.c \
 	userland/desktop/wayland/system-dialog.c \
+	$(KL_BACKEND_SECURITY_KEY_SOURCES) \
+	userland/base/libpasskey/os-freebsd.c \
+	userland/base/libpasskey/os-no-card.c \
+	userland/desktop/website/webauthn-rules.c \
+	userland/desktop/website/psl.c \
+	userland/desktop/website/psl-table.c \
+	userland/desktop/wayland/key-client-data.c \
+	userland/desktop/wayland/key-rules.c \
+	userland/desktop/wayland/key-states.c \
+	userland/desktop/wayland/key-text.c \
+	userland/desktop/wayland/key-ask.c \
+	userland/desktop/wayland/key-ask-request.c \
+	userland/desktop/wayland/key-ask-rules.c \
+	userland/desktop/wayland/key-ask-view.c \
+	userland/desktop/wayland/key-ask-secret.c \
+	userland/desktop/wayland/key-ask-layout.c \
+	userland/desktop/wayland/key-ask-draw.c \
+	userland/desktop/wayland/typed-character.c \
 	userland/desktop/wayland/bluetooth-bar.c \
 	userland/desktop/wayland/status-panel.c \
 	userland/desktop/wayland/power-menu.c \
@@ -190,6 +211,7 @@ $(eval $(call KEILAND_FREEBSD_DATA,share/fonts/keiland-fallback.ttf,userland/des
 $(eval $(call KEILAND_FREEBSD_DATA,share/licenses/keiland-fonts/Mahora-LICENSE.txt,userland/desktop/fonts/mahora/LICENSE.txt))
 $(eval $(call KEILAND_FREEBSD_DATA,share/licenses/keiland-fonts/JetBrainsMono-OFL.txt,userland/desktop/fonts/jetbrains-mono/LICENSE.txt))
 $(eval $(call KEILAND_FREEBSD_DATA,share/licenses/keiland-fonts/DroidSansFallback-LICENSE.txt,userland/desktop/fonts/droid-sans-fallback/LICENSE.txt))
+$(eval $(call KEILAND_FREEBSD_DATA,share/licenses/keiland/Public-Suffix-List-MPL-2.0,userland/base/licenses/browser/Public-Suffix-List-MPL-2.0))
 
 # The emoji font is the file committed with its directory.
 KEILAND_FREEBSD_EMOJI := userland/desktop/fonts/noto-color-emoji/NotoColorEmoji-2.047.ttf

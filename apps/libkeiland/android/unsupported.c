@@ -1364,8 +1364,11 @@ kl_security_key_cancel(
 
 /* Not on Android. */
 unsigned
-kl_security_key_capabilities(void)
+kl_security_key_capabilities(
+	struct kl_app *app)
 {
+	(void)app;
+
 	/* Not on Android. */
 	return 0;
 }
@@ -1382,15 +1385,15 @@ kl_security_key_destroy(
 
 /* Not on Android. */
 int
-kl_security_key_pin(
+kl_security_key_finished(
 	struct kl_security_key *operation,
-	const char *pin)
+	unsigned *error)
 {
 	(void)operation;
-	(void)pin;
+	(void)error;
 
-	/* Not on Android. */
-	return ENOTSUP;
+	/* No operation ever starts here, so none has ended. */
+	return 0;
 }
 
 /* Not on Android. */
@@ -1412,19 +1415,6 @@ kl_security_key_start(
 {
 	(void)request;
 	(void)operation;
-
-	/* Not on Android. */
-	return ENOTSUP;
-}
-
-/* Not on Android. */
-int
-kl_security_key_take(
-	struct kl_security_key *operation,
-	struct kl_security_key_event *event)
-{
-	(void)operation;
-	(void)event;
 
 	/* Not on Android. */
 	return ENOTSUP;

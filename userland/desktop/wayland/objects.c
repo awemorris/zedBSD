@@ -25,6 +25,8 @@
 #include "tablet.h"
 #include "ime.h"
 #include "touch.h"
+#include "key-ask-rules.h"
+#include "userland/desktop/wayland/backend/keiland-backend.h"
 #include <unistd.h>
 #include <errno.h>
 #include <stdio.h>
@@ -517,6 +519,12 @@ kwl_object_destroy(
 	if (object->kind == KWL_SYSTEM_ADMIN)
 		kwl_admin_gone(object);
 
+	/* A security key request, or the window one asks for, goes (key-ask.c). */
+	if (object->kind == KWL_SECURITY_KEY_REQUEST ||
+	    object->kind == KWL_SURFACE ||
+	    object->kind == KWL_TOPLEVEL)
+		kwl_key_ask_gone(object);
+
 	/* A phone object's hearing, what it was owed and its sync waiting go (phone-shell.c, ws197-p004a). */
 	if (object->kind == KWL_SYSTEM_PHONE)
 		kwl_phone_gone(object);
@@ -662,6 +670,30 @@ kwl_object_destroy(
 }
 
 /*
+ * Copies the path of the program at the other end of the client's socket, as
+ * the system recorded it at the connection: a name to show the person, not a
+ * proof of who the program is.  NULL when it cannot be known.  The path is not
+ * logged.
+ */
+char *
+kwl_client_program(
+	struct kwl_client *client)
+{
+	char path[KWL_KEY_ASK_PROGRAM_SIZE];
+	char *program;
+	int error;
+
+	/* The system's record of the peer. */
+	error = kl_backend_peer_program(client->fd, path, sizeof(path));
+	if (error != 0)
+		return NULL;
+
+	/* Succeeded: the client keeps its own copy (NULL without memory, as unknown). */
+	program = strdup(path);
+	return program;
+}
+
+/*
  * Releases every connection-owned descriptor, protocol object and unsent event.
  */
 void
@@ -697,6 +729,9 @@ kwl_client_destroy(
 
 	/* What it was allowed of the admin actions goes (admin-ask.c). */
 	kwl_admin_client_gone(client);
+
+	/* Its security key requests end, with nothing sent (key-ask.c). */
+	kwl_key_ask_client_gone(client);
 
 	/* The cursor this client chose goes back to the arrow (BUG-118). */
 	if (server->cursor_client == client)
@@ -794,6 +829,7 @@ kwl_client_destroy(
 
 	/* The socket close also releases rights still unread in the kernel receive queue. */
 	close(client->fd);
+	free(client->program);
 	free(client);
 
 	/* Where the time went (BUG-239: 20 clients took 23 s to release in QEMU). */

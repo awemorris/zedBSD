@@ -15,7 +15,7 @@ set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
 TREE=${TREE:-$ROOT}
 CC=${CC:-clang}
-CASES=${CASES:-protection-without-store neighbour-nomem write-only-neighbour-small write-only-neighbour-large remove-access-unmap-fails cow-to-write-only-small cow-to-write-only-large revoke-cow revoke-write-only fork-write-only reclaim-clean reclaim-dirty reclaim-swap-fails reclaim-unmap-fails file-first-store usual-protections fork-then-protect failed-fork-then-protect}
+CASES=${CASES:-protection-without-store neighbour-nomem write-only-neighbour-small write-only-neighbour-large remove-access-unmap-fails cow-to-write-only-small cow-to-write-only-large revoke-cow revoke-write-only fork-write-only reclaim-clean reclaim-dirty reclaim-swap-fails reclaim-unmap-fails file-first-store usual-protections fork-then-protect failed-fork-then-protect file-tail-parent-unmaps file-tail-parent-stores file-tail-child-stores file-tail-no-access file-tail-swap-fails file-tail-no-swap file-tail-made-writable-small file-tail-made-writable-large file-tail-read-only}
 mkdir -p "$ROOT/build/tmp"
 WORK=${1:-$(mktemp -d "$ROOT/build/tmp/vmspace-protect.XXXXXX")}
 mkdir -p "$WORK"
