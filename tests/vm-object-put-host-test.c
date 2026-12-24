@@ -36,6 +36,10 @@
  * page seen while the sync's operation is still counted, and an object
  * without the mark are retained as before.
  *
+ * An object that leaves the registry owing a barrier (a page went clean with
+ * none after its write) hands that to the next object of the same file, so
+ * that the first msync() there still calls the barrier.
+ *
  * It counts the walks over an object's pages for a busy one.  An unmapped
  * object with no operation in flight is not walked, and a test kernel, built
  * with KERN_TEST_CHECKPOINTS, walks it to check that nothing is busy and
@@ -415,10 +419,8 @@ reset(void)
 	vm_object_set_retire_notify(count_retire_notify, NULL);
 	wait_object = NULL;
 	inode_next = 0;
-	for (unsigned index = 0; index < 8; index++) {
-		inodes[index].i_flags = 0;
-		inodes[index].i_mount = NULL;
-	}
+	for (unsigned index = 0; index < 8; index++)
+		inodes[index] = (struct inode){ 0 };
 	vm_inode_result = NULL;
 	open_calls = 0;
 	memory_type.fs_flags = FILESYSTEM_MEMORY_DATA;
@@ -2467,6 +2469,142 @@ test_rename_discards_replaced_cache(void)
 	CHECK(found);
 }
 
+/* Whether an msync() on the object would still have to call the barrier. */
+static int
+wants_barrier(struct vm_object *object)
+{
+	return object->settled < object->unsettled;
+}
+
+/* Drops a mapping of an idle clean object, and evicts the object from the cache. */
+static void
+put_and_evict(struct vm_object *object)
+{
+	vm_object_put(object);
+	CHECK(object->mapping_count == 0);
+	CHECK((object->flags & VM_OBJECT_CACHE_REFERENCE) != 0);
+	CHECK(vm_object_unlink_locked(object) == 1);
+	CHECK(refcount_put(&object->refs));
+	vm_object_destroy(object);
+	CHECK(freed_objects == 1);
+	CHECK(shared_objects == NULL);
+	freed_objects = 0;
+}
+
+/* Maps the file again, which makes a new object. */
+static struct vm_object *
+map_again(struct inode *inode)
+{
+	struct vm_object *object;
+
+	vm_inode_result = inode;
+	object = NULL;
+	CHECK(vm_object_get_shared_internal(&join_file, &object, 0) == 0);
+	CHECK(object != NULL && object->inode == inode);
+	CHECK(object->mapping_count == 1);
+	return object;
+}
+
+/*
+ * Pages went clean with no barrier after their writes, and the object that
+ * counted them left the cache.  The next object of the same file must still
+ * have its first msync() call the barrier, as must the one after it when no
+ * barrier came in between.
+ */
+static void
+test_unsettled_outlives_object(void)
+{
+	struct vm_object *object;
+	struct inode *inode;
+	unsigned round;
+
+	reset();
+	object = make_object(0, 0);
+	inode = object->inode;
+	object->unsettled = 5;
+	object->settled = 3;
+	for (round = 0; round < 3; round++) {
+		put_and_evict(object);
+		object = map_again(inode);
+		CHECK(wants_barrier(object));
+	}
+
+	/* Another file's object owes nothing. */
+	CHECK(!wants_barrier(map_again(&inodes[7])));
+}
+
+/* A barrier covered every write: the next object starts with nothing to settle. */
+static void
+test_settled_object_leaves_nothing(void)
+{
+	struct vm_object *object;
+	struct inode *inode;
+
+	/* Every write was covered before the object went. */
+	reset();
+	object = make_object(0, 0);
+	inode = object->inode;
+	object->unsettled = 5;
+	object->settled = 5;
+	put_and_evict(object);
+	object = map_again(inode);
+	CHECK(!wants_barrier(object));
+
+	/* The object that took a debt over settled it. */
+	reset();
+	object = make_object(0, 0);
+	inode = object->inode;
+	object->unsettled = 1;
+	put_and_evict(object);
+	object = map_again(inode);
+	object->settled = object->unsettled;
+	put_and_evict(object);
+	object = map_again(inode);
+	CHECK(!wants_barrier(object));
+}
+
+/* The object leaves by the end of its last operation instead, through the reaper. */
+static void
+test_unsettled_outlives_retired_object(void)
+{
+	struct vm_object *object;
+	struct inode *inode;
+
+	reset();
+	object = make_object(0, 1);
+	inode = object->inode;
+	inode->i_mount = &memory_mount;
+	object->unsettled = 1;
+	vm_object_put(object);
+	end_pin(object);
+	CHECK(vm_object_retire_pending() == 1);
+	CHECK(freed_objects == 1);
+	CHECK(wants_barrier(map_again(inode)));
+}
+
+/* An open that fails to publish its object takes nothing from the file. */
+static void
+test_unsettled_kept_by_failed_creation(void)
+{
+	struct vm_object *object;
+	struct inode *inode;
+	uint64_t generation;
+
+	reset();
+	object = make_object(0, 0);
+	inode = object->inode;
+	object->unsettled = 1;
+	put_and_evict(object);
+
+	/* No registry identity is left for the object. */
+	generation = object_registry_generation;
+	object_registry_generation = UINT64_MAX;
+	vm_inode_result = inode;
+	CHECK(vm_object_get_shared_internal(&join_file, &object, 0) == EOVERFLOW);
+	object_registry_generation = generation;
+	CHECK(wants_barrier(map_again(inode)));
+}
+
 int
 main(void)
 {
@@ -2527,6 +2665,10 @@ main(void)
 	test_memory_data_cached_last_put_destroyed();
 	test_named_cached_stays();
 	test_rename_discards_replaced_cache();
+	test_unsettled_outlives_object();
+	test_settled_object_leaves_nothing();
+	test_unsettled_outlives_retired_object();
+	test_unsettled_kept_by_failed_creation();
 #ifdef KERN_TEST_CHECKPOINTS
 	test_idle_busy_is_fatal();
 #endif
