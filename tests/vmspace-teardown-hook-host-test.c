@@ -95,6 +95,19 @@ spin_unlock_irqrestore(struct spinlock *lock, unsigned long irq)
 	locks_held_count--;
 }
 
+/* The space's lock, which the limit of locked memory is set under; no case sets it. */
+void
+rwlock_wlock(struct rwlock *lock)
+{
+	(void)lock;
+}
+
+void
+rwlock_wunlock(struct rwlock *lock)
+{
+	(void)lock;
+}
+
 /* The metadata lock: entered and left in pairs, and not held at the end. */
 static unsigned metadata_depth;
 

@@ -34,6 +34,7 @@ enum vm_commit_pin_kind {
 	VM_COMMIT_PIN_THREAD,
 	VM_COMMIT_PIN_HALFIX,
 	VM_COMMIT_PIN_PIN,
+	VM_COMMIT_PIN_LOCK,
 	VM_COMMIT_PIN_KIND_COUNT
 };
 
@@ -81,6 +82,9 @@ struct vm_commit_stats {
 	uint64_t swap_pages;
 	uint64_t limit_pages;
 	uint64_t used_pages;
+
+	/* Of used_pages, the pages that are locked and so counted in the pinned book too. */
+	uint64_t lock_anon_pages;
 
 	uint64_t pinned_limit_pages;
 	uint64_t pinned_used_pages;
@@ -197,6 +201,26 @@ vm_commit_pin_unchecked(
  */
 void
 vm_commit_forced_note(void);
+
+/*
+ * Counts locked memory: pages pinned pages, of which anon are already in
+ * the anonymous book.  A caller that is not exempt is also held to half of
+ * the pinned limit.  Returns 0, or ENOMEM with nothing counted.
+ */
+int
+vm_commit_lock(
+	uint64_t pages,
+	uint64_t anon,
+	int exempt);
+
+/*
+ * Gives locked pages back, with the anonymous ones among them.  Giving back
+ * more than is locked is a programming error and stops the kernel.
+ */
+void
+vm_commit_unlock(
+	uint64_t pages,
+	uint64_t anon);
 
 /*
  * Reads the generation of the attempts to start the books.  An attempt makes

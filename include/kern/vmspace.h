@@ -339,6 +339,12 @@ struct vmspace {
 	uint64_t data_limit;
 	uint64_t mapped_virtual_bytes;
 	uint64_t stack_limit;
+
+	/*
+	 * RLIMIT_MEMLOCK in bytes, UINT64_MAX for none; changed with the
+	 * metadata lock and the VM lock held.
+	 */
+	uint64_t lock_limit;
 };
 
 enum vmspace_pinned_page_kind {
@@ -880,6 +886,16 @@ vm_data_limit_allows(
  */
 int
 vmspace_set_stack_limit(
+	struct vmspace *vm,
+	uint64_t limit);
+
+/*
+ * Sets the most bytes of the space that may be locked in memory.  A lower
+ * limit keeps what is locked now.  Returns 0, or EINVAL for no space or the
+ * kernel's.
+ */
+int
+vmspace_set_lock_limit(
 	struct vmspace *vm,
 	uint64_t limit);
 

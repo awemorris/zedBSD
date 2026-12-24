@@ -27,7 +27,9 @@
  * the books hold, that a stall is logged at most once a minute and the
  * audit at most once in ten minutes, and that the frame floor follows what
  * the books publish, and that the statistics carry the counts of the
- * interrupt depth.  Every programming error stops the kernel; the stub
+ * interrupt depth.  Locked memory is counted in the pinned book, the
+ * anonymous part of it not twice against T, an ordinary user's share of it
+ * stops at half of P, and it cannot be given back before it is taken.  Every programming error stops the kernel; the stub
  * of the HAL's fatal stop jumps back to the check that expects it.
  *
  * Build and run from the top of the tree:
@@ -1324,6 +1326,229 @@ test_frame_floor(void)
 	check_quiet();
 }
 
+/* The books started on 200000 free pages: T is 198767 pages, P 182383, half of P 91191. */
+#define EXPECT_T	(200000ULL - EXPECT_RRES)
+#define EXPECT_P	(EXPECT_T - 16384ULL)
+#define EXPECT_HALF_P	(EXPECT_P / 2ULL)
+
+/* Starts the books on 200000 free pages, with no swap. */
+static void
+start_books(void)
+{
+	reset(200000);
+	CHECK(vm_commit_init() == 0);
+}
+
+/* A lock is counted in the pinned book and in the anonymous part of it, and leaves the commit as it was. */
+static void
+test_lock_books(void)
+{
+	struct vm_commit_stats stats;
+
+	start_books();
+	actor_kernel();
+	CHECK(vm_commit_reserve(10 * 4096) == 0);
+	CHECK(vm_commit_lock(10, 10, 0) == 0);
+	vm_commit_get_stats(&stats);
+	CHECK(stats.pinned_kind_pages[VM_COMMIT_PIN_LOCK] == 10);
+	CHECK(stats.pinned_used_pages == 10);
+	CHECK(stats.lock_anon_pages == 10);
+	CHECK(stats.used_pages == 10);
+
+	vm_commit_unlock(10, 10);
+	vm_commit_get_stats(&stats);
+	CHECK(stats.pinned_kind_pages[VM_COMMIT_PIN_LOCK] == 0);
+	CHECK(stats.pinned_used_pages == 0);
+	CHECK(stats.lock_anon_pages == 0);
+	CHECK(stats.used_pages == 10);
+
+	/* A lock of nothing is nothing. */
+	CHECK(vm_commit_lock(0, 0, 0) == 0);
+	check_quiet();
+}
+
+/* The committed memory that is locked is not counted twice against T. */
+static void
+test_lock_no_double(void)
+{
+	struct vm_commit_stats stats;
+	uint64_t user_room;
+
+	start_books();
+	actor_user();
+	user_room = EXPECT_T - 8192ULL;
+
+	/* With no room left the anonymous memory can still be locked, twice over. */
+	CHECK(vm_commit_reserve((size_t)user_room * 4096) == 0);
+	CHECK(vm_commit_reserve(4096) == ENOMEM);
+	CHECK(vm_commit_lock(1000, 1000, 0) == 0);
+	CHECK(vm_commit_lock(1000, 1000, 0) == 0);
+	CHECK(vm_commit_reserve(4096) == ENOMEM);
+
+	/* What is released is what a user can reserve again: the lock took no room. */
+	vm_commit_release(100 * 4096);
+	CHECK(vm_commit_reserve(101 * 4096) == ENOMEM);
+	CHECK(vm_commit_reserve(100 * 4096) == 0);
+	vm_commit_get_stats(&stats);
+	CHECK(stats.lock_anon_pages == 2000);
+	check_quiet();
+}
+
+/* Locked file pages are new pinned memory: they take that much of T. */
+static void
+test_lock_file_counts(void)
+{
+	struct vm_commit_stats stats;
+	uint64_t user_room;
+
+	start_books();
+	actor_user();
+	user_room = EXPECT_T - 8192ULL;
+	CHECK(vm_commit_lock(1000, 0, 0) == 0);
+	vm_commit_get_stats(&stats);
+	CHECK(stats.lock_anon_pages == 0);
+	CHECK(vm_commit_reserve((size_t)(user_room - 1000ULL + 1ULL) * 4096) == ENOMEM);
+	CHECK(vm_commit_reserve((size_t)(user_room - 1000ULL) * 4096) == 0);
+	check_quiet();
+}
+
+/* A caller that is not exempt locks up to half of P and not one page more. */
+static void
+test_lock_half(void)
+{
+	struct vm_commit_stats stats;
+
+	start_books();
+	actor_user();
+	CHECK(vm_commit_lock(EXPECT_HALF_P, 0, 0) == 0);
+	CHECK(vm_commit_lock(1, 0, 0) == ENOMEM);
+	vm_commit_get_stats(&stats);
+	CHECK(stats.pinned_kind_pages[VM_COMMIT_PIN_LOCK] == EXPECT_HALF_P);
+	CHECK(stats.user_refused == 1);
+
+	/* One page too many at once is refused too, with nothing counted. */
+	start_books();
+	actor_user();
+	CHECK(vm_commit_lock(EXPECT_HALF_P + 1ULL, 0, 0) == ENOMEM);
+	vm_commit_get_stats(&stats);
+	CHECK(stats.pinned_used_pages == 0);
+	CHECK(stats.lock_anon_pages == 0);
+	CHECK(stats.user_refused == 1);
+	check_quiet();
+}
+
+/* An exempt caller goes past half of P, and stops at P. */
+static void
+test_lock_exempt(void)
+{
+	struct vm_commit_stats stats;
+
+	start_books();
+	actor_kernel();
+	CHECK(vm_commit_lock(EXPECT_HALF_P + 1ULL, 0, 1) == 0);
+	CHECK(vm_commit_lock(EXPECT_P - EXPECT_HALF_P - 1ULL, 0, 1) == 0);
+	CHECK(vm_commit_lock(1, 0, 1) == ENOMEM);
+	vm_commit_get_stats(&stats);
+	CHECK(stats.pinned_used_pages == EXPECT_P);
+	CHECK(stats.user_refused == 0);
+	check_quiet();
+}
+
+/* The caller says whether it is exempt: the thread that asks does not decide. */
+static void
+test_lock_actor(void)
+{
+	start_books();
+	actor_user();
+
+	/* Past the part of P an ordinary user may take (182383 - 2048 = 180335): only an exempt one gets it. */
+	CHECK(vm_commit_lock(181000, 0, 1) == 0);
+
+	start_books();
+	actor_root();
+	CHECK(vm_commit_lock(EXPECT_HALF_P + 1ULL, 0, 0) == ENOMEM);
+	check_quiet();
+}
+
+/* The commit that is locked cannot be released before the lock is given back. */
+static void
+test_lock_release_order(void)
+{
+	struct vm_commit_stats stats;
+
+	start_books();
+	actor_kernel();
+	CHECK(vm_commit_reserve(10 * 4096) == 0);
+	CHECK(vm_commit_lock(10, 10, 1) == 0);
+	EXPECT_FATAL(vm_commit_release(10 * 4096), "VM commit accounting underflow");
+
+	vm_commit_unlock(10, 10);
+	vm_commit_release(10 * 4096);
+	vm_commit_get_stats(&stats);
+	CHECK(stats.used_pages == 0);
+	check_quiet();
+}
+
+/* Every mistake of a caller about locked memory stops the kernel and changes nothing. */
+static void
+test_lock_fatal(void)
+{
+	struct vm_commit_stats stats;
+
+	start_books();
+	actor_kernel();
+	CHECK(vm_commit_reserve(10 * 4096) == 0);
+	CHECK(vm_commit_lock(5, 5, 1) == 0);
+
+	/* More given back than was locked, of the pages or of the anonymous ones. */
+	EXPECT_FATAL(vm_commit_unlock(6, 5), "VM lock accounting underflow");
+	EXPECT_FATAL(vm_commit_unlock(5, 6), "VM lock accounting underflow");
+
+	/* More anonymous pages than pages, and more than is committed and not locked. */
+	EXPECT_FATAL((void)vm_commit_lock(1, 2, 1), "more anonymous");
+	EXPECT_FATAL((void)vm_commit_lock(6, 6, 1), "not committed");
+	CHECK(vm_commit_lock(5, 5, 1) == 0);
+	vm_commit_get_stats(&stats);
+	CHECK(stats.pinned_kind_pages[VM_COMMIT_PIN_LOCK] == 10);
+	CHECK(stats.lock_anon_pages == 10);
+	check_quiet();
+}
+
+/* The swap shrinks without seeing the locked anonymous memory twice. */
+static void
+test_lock_resize_swap(void)
+{
+	start_books();
+	stub_have_swap = 1;
+	CHECK(vm_commit_resize_swap(0, 1000) == 0);
+	actor_kernel();
+
+	/* 400 pages of the reservation are past physical memory; 200 of them are locked. */
+	CHECK(vm_commit_reserve((size_t)(EXPECT_T + 400ULL) * 4096) == 0);
+	CHECK(vm_commit_lock(200, 200, 1) == 0);
+	CHECK(vm_commit_resize_swap(1000, 399) == ENOMEM);
+	CHECK(vm_commit_resize_swap(1000, 400) == 0);
+	check_quiet();
+}
+
+/* Before the books start only memory that is not committed can be locked. */
+static void
+test_lock_before_start(void)
+{
+	struct vm_commit_stats stats;
+
+	reset(200000);
+	CHECK(vm_commit_lock(5, 0, 0) == 0);
+	vm_commit_get_stats(&stats);
+	CHECK(stats.pinned_kind_pages[VM_COMMIT_PIN_LOCK] == 5);
+	EXPECT_FATAL((void)vm_commit_lock(1, 1, 0), "before initialization");
+	vm_commit_unlock(5, 0);
+	vm_commit_get_stats(&stats);
+	CHECK(stats.pinned_used_pages == 0);
+	CHECK(stats.lock_anon_pages == 0);
+	check_quiet();
+}
+
 /* Each operation leaves the lock free and interrupts as they were, over a long random run. */
 static void
 test_random_run(void)
@@ -1412,6 +1637,16 @@ main(void)
 	test_init_generation();
 	test_pin_unchecked();
 	test_frame_floor();
+	test_lock_books();
+	test_lock_no_double();
+	test_lock_file_counts();
+	test_lock_half();
+	test_lock_exempt();
+	test_lock_actor();
+	test_lock_release_order();
+	test_lock_fatal();
+	test_lock_resize_swap();
+	test_lock_before_start();
 	test_random_run();
 
 	printf("%u programming errors stopped the kernel as expected\n",

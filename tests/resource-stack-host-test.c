@@ -7,7 +7,8 @@
 
 /*
  * Runs the kernel's resource limits of a process on the host and checks the
- * stack limit (BUG-816).
+ * stack limit (BUG-816).  It also checks the limit of locked memory: its
+ * default, what reaches the address space, and who may raise it.
  *
  * The kernel source src/kern/proc/resource.c is included into this file, so the
  * limit tables and resource_limit_set() run as they are built, over a process
@@ -54,6 +55,10 @@ static int caller_is_superuser;
 /* The soft stack limit last pushed to the address space, and how often. */
 static uint64_t pushed_stack_limit;
 static unsigned pushed_stack_count;
+
+/* The locked-memory limit last pushed to the address space, and how often. */
+static uint64_t pushed_lock_limit;
+static unsigned pushed_lock_count;
 
 /* What the address space answers to a stack limit (ENOMEM: no commit room). */
 static int stack_limit_error;
@@ -116,6 +121,16 @@ vmspace_set_stack_limit(struct vmspace *vm, uint64_t limit)
 		return stack_limit_error;
 	pushed_stack_limit = limit;
 	pushed_stack_count++;
+
+	return 0;
+}
+
+int
+vmspace_set_lock_limit(struct vmspace *vm, uint64_t limit)
+{
+	(void)vm;
+	pushed_lock_limit = limit;
+	pushed_lock_count++;
 
 	return 0;
 }
@@ -216,6 +231,31 @@ get_stack(void)
 	return record;
 }
 
+/* Sets the locked-memory limit of the subject and reports the error. */
+static int
+set_lock(uint64_t current, uint64_t maximum)
+{
+	struct rlimit_record request;
+
+	request.current = current;
+	request.maximum = maximum;
+
+	return resource_limit_set(&subject, RLIMIT_MEMLOCK, &request);
+}
+
+/* Reads the locked-memory limit of the subject. */
+static struct rlimit_record
+get_lock(void)
+{
+	struct rlimit_record record;
+
+	record.current = 0;
+	record.maximum = 0;
+	(void)resource_limit_get(&subject, RLIMIT_MEMLOCK, &record);
+
+	return record;
+}
+
 /* Starts the subject over with the default limits. */
 static void
 reset_subject(int superuser)
@@ -228,6 +268,8 @@ reset_subject(int superuser)
 	pushed_stack_limit = 0;
 	pushed_stack_count = 0;
 	stack_limit_error = 0;
+	pushed_lock_limit = 0;
+	pushed_lock_count = 0;
 }
 
 int
@@ -303,6 +345,31 @@ main(void)
 	stack_limit_error = ENOMEM;
 	check(resource_limit_apply_vm(&subject, &subject_vm) == ENOMEM, "apply reports ENOMEM");
 	stack_limit_error = 0;
+
+	/* A fresh process may lock 8 MiB, soft and hard. */
+	reset_subject(0);
+	record = get_lock();
+	check(record.current == 8 * MIB, "default soft locked limit is 8 MiB");
+	check(record.maximum == 8 * MIB, "default hard locked limit is 8 MiB");
+
+	/* What is set reaches the address space. */
+	check(set_lock(2 * MIB, 8 * MIB) == 0, "user lowers the soft locked limit");
+	check(pushed_lock_count == 1 && pushed_lock_limit == 2 * MIB, "2 MiB reached the address space");
+
+	/* A user cannot raise the hard limit; the superuser can, up to no limit. */
+	check(set_lock(2 * MIB, 16 * MIB) == EPERM, "user cannot raise the hard locked limit");
+	check(pushed_lock_count == 1, "a refused raise pushes no locked limit");
+	caller_is_superuser = 1;
+	check(set_lock(16 * MIB, RLIM_INFINITY) == 0, "root raises the locked limit to no limit");
+	check(pushed_lock_limit == 16 * MIB, "16 MiB reached the address space");
+
+	/* A new address space gets the soft limit. */
+	reset_subject(0);
+	check(set_lock(2 * MIB, 8 * MIB) == 0, "user lowers the soft locked limit before the apply");
+	pushed_lock_count = 0;
+	pushed_lock_limit = 0;
+	check(resource_limit_apply_vm(&subject, &subject_vm) == 0, "apply the locked limit to a new vm");
+	check(pushed_lock_count == 1 && pushed_lock_limit == 2 * MIB, "the new vm gets 2 MiB");
 
 	printf("%u checks, %u failed\n", checks, failures);
 	if (failures != 0) {
