@@ -393,6 +393,13 @@ test_numbers(void)
 	VALUE("18446744073709551615", 0xffffffffffffffffUL);
 	VALUE("0xffffffffffffffff", 0xffffffffffffffffUL);
 	VALUE("18014398509481983K", 0xfffffffffffffc00UL);
+	VALUE("0K", 0);
+
+	/* A leading zero, which linkers read as octal or as decimal. */
+	REFUSED("x = 010;", 1, "the number `010' starts with 0");
+	REFUSED("x = 00;", 1, "the number `00' starts with 0");
+	REFUSED("x = 010K;", 1, "the number `010K' starts with 0");
+	REFUSED("x = 08;", 1, "the number `08' starts with 0");
 
 	/* One past the largest, and a suffix that goes past it. */
 	REFUSED("x = 18446744073709551616;", 1, "the number `18446744073709551616' is too large");
@@ -519,6 +526,12 @@ test_assignments(void)
 
 	REFUSED("SECTIONS {\n a = 1\n}", 3, "expected `;', got `}'");
 	REFUSED("SECTIONS { PROVIDE(. = 1) }", 1, "expected `name', got `.'");
+
+	/* A quoted "." is not the location counter. */
+	REFUSED("\".\" = 1;", 1, "expected `name', got `.'");
+	REFUSED("SECTIONS { \".\" = 1; }", 1, "expected `name', got `.'");
+	REFUSED("SECTIONS { .a : { \".\" = 1; } }", 1, "expected `name', got `.'");
+	REFUSED("PROVIDE(\".\" = 1);", 1, "expected `name', got `.'");
 	REFUSED("SECTIONS { PROVIDE(a += 1) }", 1, "expected `=', got `+='");
 	REFUSED("SECTIONS { PROVIDE a = 1; }", 1, "expected `(', got `a'");
 }
@@ -665,6 +678,10 @@ test_phdrs(void)
 	REFUSED("PHDRS { t PT_LOAD FLAGS 5; }", 1, "expected `(', got `5'");
 	REFUSED("PHDRS { t PT_LOAD; ", 1, "expected `}', got `end of file'");
 	REFUSED("PHDRS t PT_LOAD;", 1, "expected `{', got `t'");
+
+	/* One PHDRS, and each segment once. */
+	REFUSED("PHDRS { }\nPHDRS { }\nSECTIONS {}", 2, "the linker script has more than one PHDRS");
+	REFUSED("PHDRS { t PT_LOAD;\n t PT_LOAD; }\nSECTIONS {}", 2, "the segment `t' is listed twice");
 }
 
 /* The header of an output section and what follows its brace. */
@@ -803,8 +820,9 @@ test_input(void)
 		"\t\t*(.text .text.*)\n"
 		"\t\tKEEP(*(.text.boot));\n"
 		"\t\tKEEP(*/hal/i386/locore.o(.text*))\n"
-		"\t\t*(EXCLUDE_FILE (*/hal/i386/locore.o) .bss*, COMMON)\n"
-		"\t\t*(.a EXCLUDE_FILE(x.o y.o) .b .c EXCLUDE_FILE(z.o) .d)\n"
+		"\t\t*(EXCLUDE_FILE (*/hal/i386/locore.o) .bss*)\n"
+		"\t\t*(COMMON)\n"
+		"\t\t*(.a EXCLUDE_FILE(x.o y.o) .b, EXCLUDE_FILE(z.o) .d)\n"
 		"\t\t\"my file.o\"(\".odd name\")\n"
 		"\t\t;\n"
 		"\t\tPROVIDE(__stop = .);\n"
@@ -819,7 +837,7 @@ test_input(void)
 		return;
 	}
 	output = statement_at(&script->statements, 0)->output;
-	CHECK_U64(output->statements.count, 9);
+	CHECK_U64(output->statements.count, 10);
 
 	/* The assignment before the input sections. */
 	statement = statement_at(&output->statements, 0);
@@ -849,39 +867,39 @@ test_input(void)
 	CHECK_STR(statement->file_pattern, "*/hal/i386/locore.o");
 	CHECK_STR(pattern_at(statement, 0)->section, ".text*");
 
-	/* The excluded files count for every pattern after them. */
+	/* The excluded files of the pattern right after EXCLUDE_FILE. */
 	statement = statement_at(&output->statements, 4);
-	CHECK_U64(statement->patterns.count, 2);
+	CHECK_U64(statement->patterns.count, 1);
 	pattern = pattern_at(statement, 0);
 	CHECK_STR(pattern->section, ".bss*");
 	CHECK_U64(pattern->excluded_count, 1);
 	CHECK_STR(pattern->excluded[0], "*/hal/i386/locore.o");
-	pattern = pattern_at(statement, 1);
-	CHECK_STR(pattern->section, "COMMON");
-	CHECK_U64(pattern->excluded_count, 1);
-
-	/* A later EXCLUDE_FILE takes the earlier one's place. */
 	statement = statement_at(&output->statements, 5);
-	CHECK_U64(statement->patterns.count, 4);
+	CHECK_U64(statement->patterns.count, 1);
+	CHECK_STR(pattern_at(statement, 0)->section, "COMMON");
+	CHECK_U64(pattern_at(statement, 0)->excluded_count, 0);
+
+	/* Each pattern takes only the EXCLUDE_FILE before it. */
+	statement = statement_at(&output->statements, 6);
+	CHECK_U64(statement->patterns.count, 3);
 	CHECK_U64(pattern_at(statement, 0)->excluded_count, 0);
 	CHECK_U64(pattern_at(statement, 1)->excluded_count, 2);
 	CHECK_STR(pattern_at(statement, 1)->excluded[0], "x.o");
 	CHECK_STR(pattern_at(statement, 1)->excluded[1], "y.o");
-	CHECK_U64(pattern_at(statement, 2)->excluded_count, 2);
-	CHECK_U64(pattern_at(statement, 3)->excluded_count, 1);
-	CHECK_STR(pattern_at(statement, 3)->excluded[0], "z.o");
+	CHECK_U64(pattern_at(statement, 2)->excluded_count, 1);
+	CHECK_STR(pattern_at(statement, 2)->excluded[0], "z.o");
 
 	/* Quoted patterns may hold blanks. */
-	statement = statement_at(&output->statements, 6);
+	statement = statement_at(&output->statements, 7);
 	CHECK_STR(statement->file_pattern, "my file.o");
 	CHECK_STR(pattern_at(statement, 0)->section, ".odd name");
 
 	/* The assignments after them. */
-	statement = statement_at(&output->statements, 7);
+	statement = statement_at(&output->statements, 8);
 	CHECK_U64(statement->kind, LK_STATEMENT_ASSIGN);
 	CHECK_STR(statement->name, "__stop");
 	CHECK_I64(statement->provide, 1);
-	statement = statement_at(&output->statements, 8);
+	statement = statement_at(&output->statements, 9);
 	CHECK_STR(statement->name, ".");
 	CHECK_U64(statement->value->kind, LK_EXPR_ALIGN);
 
@@ -914,6 +932,17 @@ test_input(void)
 	REFUSED("SECTIONS { .a : { KEEP(*(.x) *(.y)) } }", 1, "expected `)', got `*'");
 	REFUSED("SECTIONS { .a : { *(EXCLUDE_FILE() .x) } }", 1, "expected `name', got `)'");
 	REFUSED("SECTIONS { .a : { *(EXCLUDE_FILE x.o .x) } }", 1, "expected `(', got `x.o'");
+
+	/* EXCLUDE_FILE takes one pattern, and a description needs one. */
+	REFUSED("SECTIONS { .a : { *(EXCLUDE_FILE(a.o) .b .c) } }", 1, "EXCLUDE_FILE takes one section pattern after it");
+	REFUSED("SECTIONS { .a : { *(EXCLUDE_FILE(a.o)) } }", 1, "expected `name', got `)'");
+	REFUSED("SECTIONS { .a : { *(.b EXCLUDE_FILE(a.o)) } }", 1, "expected `name', got `)'");
+	REFUSED("SECTIONS { .a : { *() } }", 1, "expected `name', got `)'");
+	REFUSED("SECTIONS { .a : { *(EXCLUDE_FILE(a.o) EXCLUDE_FILE(b.o) .c) } }", 1, "expected `name', got `EXCLUDE_FILE'");
+
+	/* The "archive:member" form of a file pattern. */
+	REFUSED("SECTIONS { .a : { libc.a:stdio.o(.text) } }", 1, "`libc.a:stdio.o' in a linker script is not supported");
+	REFUSED("SECTIONS { .a : { *(EXCLUDE_FILE(libc.a:x.o) .text) } }", 1, "`libc.a:x.o' in a linker script is not supported");
 }
 
 /* The functions of expressions. */

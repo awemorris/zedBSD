@@ -364,6 +364,8 @@ static void take_token(struct reader *reader, const struct token *token);
 static int expect_punct(struct reader *reader, enum lex_mode mode, const char *text);
 static int token_is(const struct token *token, const char *text);
 static int token_is_name(const struct token *token);
+static int has_colon(const struct token *token);
+static int is_quoted_dot(const struct token *token);
 static int starts_assignment(const struct reader *reader, const struct token *name);
 static int is_unsupported(const struct reader *reader, const struct token *token);
 static int has_prefix(const struct token *token, const char *prefix);
@@ -733,8 +735,12 @@ read_phdrs(
 	struct token token;
 	int status;
 
-	/* The keyword and the brace. */
+	/* The keyword, which stands only once in a script, and the brace. */
 	peek_token(reader, MODE_EXPRESSION, &token);
+	if (reader->script->has_phdrs != 0) {
+		fail_line(reader, token.line, "the linker script has more than one PHDRS");
+		return -1;
+	}
 	take_token(reader, &token);
 	status = expect_punct(reader, MODE_EXPRESSION, "{");
 	if (status != 0)
@@ -769,12 +775,16 @@ read_phdr(
 	struct reader *reader)
 {
 	struct lk_script_segment *segment;
+	struct lk_script_segment *earlier;
 	struct token name;
 	struct token type;
 	struct token word;
 	struct lk_expr *flags;
+	const char *written;
+	size_t index;
 	int refused;
 	int status;
+	int same;
 
 	/* The name of the segment. */
 	peek_token(reader, MODE_EXPRESSION, &name);
@@ -784,6 +794,17 @@ read_phdr(
 		return -1;
 	}
 	take_token(reader, &name);
+	written = copy_name(reader, &name);
+
+	/* Each segment is listed once. */
+	for (index = 0; index < reader->script->segments.count; index++) {
+		earlier = zc_vec_at(&reader->script->segments, index);
+		same = strcmp(earlier->name, written);
+		if (same == 0) {
+			fail_name(reader, name.line, "the segment `", written, "' is listed twice");
+			return -1;
+		}
+	}
 
 	/* Only loadable segments are written from a script. */
 	peek_token(reader, MODE_EXPRESSION, &type);
@@ -832,7 +853,7 @@ read_phdr(
 
 	/* The header. */
 	segment = zc_vec_push(&reader->script->segments);
-	segment->name = copy_name(reader, &name);
+	segment->name = written;
 	segment->type = ZC_PT_LOAD;
 	segment->flags = flags;
 
@@ -967,6 +988,11 @@ read_assignment(
 
 	/* The name, then the operator that was seen ahead. */
 	peek_token(reader, MODE_EXPRESSION, &name);
+	status = is_quoted_dot(&name);
+	if (status != 0) {
+		fail_expected(reader, &name, "name");
+		return -1;
+	}
 	take_token(reader, &name);
 	peek_token(reader, MODE_EXPRESSION, &operator);
 	take_token(reader, &operator);
@@ -1054,6 +1080,8 @@ read_provide(
 	peek_token(reader, MODE_EXPRESSION, &name);
 	status = token_is_name(&name);
 	location_counter = token_is(&name, ".");
+	if (location_counter == 0)
+		location_counter = is_quoted_dot(&name);
 	if (status == 0 || location_counter != 0) {
 		fail_expected(reader, &name, "name");
 		return -1;
@@ -1548,6 +1576,13 @@ read_input(
 		fail_expected(reader, &word, "input section");
 		return -1;
 	}
+
+	/* The "archive:member" form is not taken. */
+	status = has_colon(&word);
+	if (status != 0) {
+		fail_unsupported(reader, word.line, word.start, word.length);
+		return -1;
+	}
 	take_token(reader, &word);
 
 	/* The description, listed before its patterns are read so that a failure frees it with the script. */
@@ -1580,17 +1615,29 @@ read_patterns(
 	struct token word;
 	struct token follower;
 	size_t count;
+	int after_excluding;
 	int sorted;
 	int status;
 
-	/* Each EXCLUDE_FILE counts for the patterns after it, until the next one. */
+	/*
+	 * EXCLUDE_FILE counts for the one pattern right after it.  The pattern
+	 * after that one needs its own EXCLUDE_FILE, since the linkers differ on
+	 * whether the first one reaches it.
+	 */
 	excluded = NULL;
 	count = 0;
+	after_excluding = 0;
 	for (;;) {
 		peek_token(reader, MODE_PATTERN, &word);
 		status = token_is(&word, ")");
-		if (status != 0)
+		if (status != 0) {
+			/* An EXCLUDE_FILE left without its pattern. */
+			if (excluded != NULL) {
+				fail_expected(reader, &word, "name");
+				return -1;
+			}
 			break;
+		}
 
 		/* A comma may stand between the patterns. */
 		status = token_is(&word, ",");
@@ -1606,13 +1653,18 @@ read_patterns(
 			return -1;
 		}
 
-		/* The files the patterns after it leave out. */
+		/* The files the next pattern leaves out. */
 		status = token_is(&word, "EXCLUDE_FILE");
 		if (status != 0) {
+			if (excluded != NULL) {
+				fail_expected(reader, &word, "name");
+				return -1;
+			}
 			take_token(reader, &word);
 			status = read_excluded(reader, &excluded, &count);
 			if (status != 0)
 				return -1;
+			after_excluding = 0;
 			continue;
 		}
 
@@ -1626,13 +1678,30 @@ read_patterns(
 				return -1;
 			}
 		}
+
+		/* Only one pattern takes an EXCLUDE_FILE. */
+		if (excluded == NULL && after_excluding != 0) {
+			fail_line(reader, word.line, "EXCLUDE_FILE takes one section pattern after it");
+			return -1;
+		}
 		take_token(reader, &word);
 
-		/* The pattern. */
+		/* The pattern, which uses up its EXCLUDE_FILE. */
 		pattern = zc_vec_push(&statement->patterns);
 		pattern->section = copy_name(reader, &word);
 		pattern->excluded = excluded;
 		pattern->excluded_count = count;
+		after_excluding = 0;
+		if (excluded != NULL)
+			after_excluding = 1;
+		excluded = NULL;
+		count = 0;
+	}
+
+	/* A description without any pattern takes nothing. */
+	if (statement->patterns.count == 0) {
+		fail_expected(reader, &word, "name");
+		return -1;
 	}
 	take_token(reader, &word);
 
@@ -1671,6 +1740,14 @@ read_excluded(
 		status = token_is_name(&word);
 		if (status == 0)
 			break;
+
+		/* The "archive:member" form is not taken here either. */
+		status = has_colon(&word);
+		if (status != 0) {
+			zc_vec_free(&names);
+			fail_unsupported(reader, word.line, word.start, word.length);
+			return -1;
+		}
 		take_token(reader, &word);
 		slot = zc_vec_push(&names);
 		*slot = copy_name(reader, &word);
@@ -2062,6 +2139,16 @@ read_number(
 	if (length > 2U && token->start[0] == '0' && (token->start[1] == 'x' || token->start[1] == 'X')) {
 		base = 16U;
 		index = 2;
+	}
+
+	/* A decimal number with a leading zero is refused: it is octal to some linkers and decimal to others. */
+	if (base == 10U && length >= 2U && token->start[0] == '0') {
+		digit = digit_value((unsigned char)token->start[1]);
+		if (digit >= 0 && digit < 10) {
+			set_location(reader, token->line, &loc);
+			zc_error(reader->diag, &loc, "the number `%.*s' starts with 0", (int)token->length, token->start);
+			return NULL;
+		}
 	}
 
 	/* The digits; the value must fit in 64 bits. */
@@ -2590,6 +2677,37 @@ token_is_name(
 
 	/* Not a name. */
 	return 0;
+}
+
+/* Tells whether a name holds a ':', which the "archive:member" form writes: 1 or 0. */
+static int
+has_colon(
+	const struct token *token)
+{
+	const char *found;
+
+	/* Looks through the bytes of the name. */
+	found = memchr(token->start, ':', token->length);
+	if (found == NULL)
+		return 0;
+
+	/* It does. */
+	return 1;
+}
+
+/* Tells whether a token is the quoted string ".", which would look like the location counter as a name: 1 or 0. */
+static int
+is_quoted_dot(
+	const struct token *token)
+{
+	/* A string of the one byte. */
+	if (token->kind != TOKEN_STRING || token->length != 1U)
+		return 0;
+	if (token->start[0] != '.')
+		return 0;
+
+	/* It is. */
+	return 1;
 }
 
 /* Tells whether an assignment operator follows the name: 1 or 0. */

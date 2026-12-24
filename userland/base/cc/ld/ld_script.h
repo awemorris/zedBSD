@@ -118,11 +118,12 @@ enum lk_statement_kind {
 
 /*
  * One section name pattern of an input description, with the file patterns
- * that the EXCLUDE_FILE before it in the description left out.
+ * that the EXCLUDE_FILE right before it left out.  An EXCLUDE_FILE counts
+ * for one pattern only.
  */
 struct lk_pattern {
 	const char *section;
-	const char **excluded;		/* NULL when excluded_count is 0; patterns of one EXCLUDE_FILE share the array */
+	const char **excluded;		/* NULL when excluded_count is 0 */
 	size_t excluded_count;
 };
 
