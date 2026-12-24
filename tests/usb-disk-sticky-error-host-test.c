@@ -9,10 +9,11 @@
  * What a USB disk answers after a write or a cache flush it could not prove.
  *
  * A driver of a USB disk remembers the failure and refuses every later write
- * and flush, since a later success cannot certify what was lost.  The error
- * it refuses them with must be one the writeback counts as a failure of the
- * medium: a page whose write answers ETIMEDOUT is kept and written again
- * without an end, so a remembered timeout would never let the pages go.
+ * and flush, since a later success cannot certify what was lost.  It refuses
+ * them with EROFS, whatever the failure was: the disk takes no more writes,
+ * so the file system stops its volume, and the writeback lets the pages go
+ * (it keeps a page whose write answers ETIMEDOUT and writes it again without
+ * an end).  The request that met the failure answers its own error.
  *
  * The driver is built as it is, included below: src/drivers/usb/usb-storage.c
  * (Bulk-Only Transport), or src/drivers/usb/usb-uas-disk.c when
@@ -27,6 +28,8 @@
  *   timed-out-read   a read times out once
  *   other-error      a flush fails with an error that is no timeout
  *   new-medium       the medium is replaced after a flush timed out
+ *   refusal          the error a disk refuses with, for each error it kept
+ *   lost-transport   (UAS) the transport cannot be brought back for a write
  *
  * Build and run it with tests/usb-disk-sticky-error-host-test.sh.  The last
  * line of a scenario that passes is "NAME: PASS".
@@ -117,6 +120,9 @@ struct target {
 #ifdef TEST_DRIVER_UAS
 /* The driver's state of the one device. */
 static struct uas_disk device_state;
+
+/* What bringing the transport back answers (0: it works). */
+static int recover_error;
 #else
 /* The stage of a Bulk-Only command the next bulk transfer carries. */
 enum bot_stage {
@@ -171,6 +177,10 @@ static void scenario_timed_out_write(void);
 static void scenario_timed_out_read(void);
 static void scenario_other_error(void);
 static void scenario_new_medium(void);
+static void scenario_refusal(void);
+#ifdef TEST_DRIVER_UAS
+static void scenario_lost_transport(void);
+#endif
 static void setup(void);
 static int control_step(void);
 static void arm(unsigned opcode, int error);
@@ -185,7 +195,11 @@ static const struct scenario scenarios[] = {
 	{ "timed-out-write", scenario_timed_out_write, 0 },
 	{ "timed-out-read", scenario_timed_out_read, 0 },
 	{ "other-error", scenario_other_error, 0 },
-	{ "new-medium", scenario_new_medium, 1 }
+	{ "new-medium", scenario_new_medium, 1 },
+	{ "refusal", scenario_refusal, 0 },
+#ifdef TEST_DRIVER_UAS
+	{ "lost-transport", scenario_lost_transport, 0 },
+#endif
 };
 
 /*
@@ -219,7 +233,7 @@ main(
 	return 0;
 }
 
-/* The flush that timed out answers so, and later writes and flushes fail as EIO. */
+/* The flush that timed out answers so, and later writes and flushes fail as EROFS. */
 static void
 scenario_timed_out_flush(void)
 {
@@ -230,11 +244,11 @@ scenario_timed_out_flush(void)
 	error = request(BIO_FLUSH);
 	CHECK(error == ETIMEDOUT);
 
-	/* What comes after is refused with an error that ends. */
-	expect_refused(EIO);
+	/* What comes after is refused as by a disk that takes no more writes. */
+	expect_refused(EROFS);
 }
 
-/* A write that timed out answers so; the driver that remembers it refuses later ones as EIO. */
+/* A write that timed out answers so; the driver that remembers it refuses later ones as EROFS. */
 static void
 scenario_timed_out_write(void)
 {
@@ -247,7 +261,7 @@ scenario_timed_out_write(void)
 
 #ifdef TEST_DRIVER_UAS
 	/* The UAS driver cannot tell what of the write reached the medium. */
-	expect_refused(EIO);
+	expect_refused(EROFS);
 #else
 	/* The Bulk-Only driver leaves a failed write to its writer and goes on. */
 	error = request(BIO_WRITE);
@@ -275,7 +289,7 @@ scenario_timed_out_read(void)
 	CHECK(error == 0);
 }
 
-/* An error that is no timeout is remembered as it is. */
+/* An error that is no timeout is refused the same way. */
 static void
 scenario_other_error(void)
 {
@@ -286,8 +300,8 @@ scenario_other_error(void)
 	error = request(BIO_FLUSH);
 	CHECK(error == ENODEV);
 
-	/* So does everything refused after it. */
-	expect_refused(ENODEV);
+	/* What comes after is refused as by a disk that takes no more writes. */
+	expect_refused(EROFS);
 }
 
 /* A new medium starts without the failure of the one before it. */
@@ -319,6 +333,58 @@ scenario_new_medium(void)
 	error = request(BIO_FLUSH);
 	CHECK(error == 0);
 }
+
+/* Nothing is refused while nothing failed; every error kept refuses with EROFS. */
+static void
+scenario_refusal(void)
+{
+	static const int kept[] = { ETIMEDOUT, EIO, ENODEV, EROFS };
+	size_t index;
+	int refused;
+
+	/* Nothing failed. */
+	refused = drv_usb_scsi_refused_error(0);
+	CHECK(refused == 0);
+
+	/* Each error the driver may have kept. */
+	for (index = 0; index < sizeof(kept) / sizeof(kept[0]); index++) {
+		refused = drv_usb_scsi_refused_error(kept[index]);
+		CHECK(refused == EROFS);
+	}
+}
+
+#ifdef TEST_DRIVER_UAS
+/*
+ * A transport that cannot be brought back for a write: that write answers why,
+ * and no later write or flush is taken, also once the transport works again.
+ */
+static void
+scenario_lost_transport(void)
+{
+	int error;
+
+	/* A read that timed out stops the transport, and nothing is remembered. */
+	arm(TEST_OPCODE_READ, ETIMEDOUT);
+	error = request(BIO_READ);
+	CHECK(error == ETIMEDOUT);
+	CHECK(device_state.flush_error == 0);
+
+	/* The write meets the recovery that fails, and answers its error. */
+	recover_error = ETIMEDOUT;
+	error = request(BIO_WRITE);
+	CHECK(error == ETIMEDOUT);
+
+	/* Writes and flushes are refused while the recovery still fails. */
+	error = request(BIO_WRITE);
+	CHECK(error == EROFS);
+	error = request(BIO_FLUSH);
+	CHECK(error == EROFS);
+
+	/* And after it works again, which serves the reads. */
+	recover_error = 0;
+	expect_refused(EROFS);
+}
+#endif
 
 /* Publishes the device's disk through the driver's own control step and checks that it works. */
 static void
@@ -751,6 +817,8 @@ drv_usb_uas_transport_recover(
 	unsigned timeout_ms)
 {
 	(void)timeout_ms;
+	if (recover_error != 0)
+		return recover_error;
 	transport->stopped = 0;
 	return 0;
 }
