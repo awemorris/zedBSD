@@ -181,6 +181,7 @@ struct cg_func {
 	int has_calls;
 	int needs_frame_pointer;
 	unsigned target_flags;	/* bits the target's lowering sets for its frame layout (x86_64: X64_FUNC_MS_ABI) */
+	uint32_t passes;	/* IR_PASS_* of the IR function; the back end makes the -O1 code for a bit that is clear */
 	struct zc_arena *arena;
 };
 
