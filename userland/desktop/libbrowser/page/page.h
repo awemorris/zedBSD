@@ -647,12 +647,15 @@ struct page_heap {
 /*
  * What an input method composes in an editing host (editing.c): the host, set
  * while composing is (the page was told compositionstart and is owed the
- * end), and the text last told.
+ * end), the text last told and its cursor, from cursor_begin to cursor, in
+ * units.
  */
 struct page_editing {
 	struct dom_element *host;
 	int composing;
 	struct wb_units composed;
+	size_t cursor_begin;
+	size_t cursor;
 };
 
 struct page {
@@ -1645,7 +1648,8 @@ int page_text_units(const char *text, int lines, struct wb_units *units);
 
 /* An input method in an editing host (editing.c). */
 struct dom_element *page_editing_host(struct page *page);
-int page_editing_compose(struct page *page, const char *text);
+int page_editing_compose(struct page *page, const char *text, int begin, int cursor);
+int page_editing_delete(struct page *page, uint32_t before, uint32_t after);
 int page_editing_commit(struct page *page, const char *text);
 int page_editing_end(struct page *page, int how);
 int page_editing_caret(struct page *page, struct layout_rect *rect, int *placed);

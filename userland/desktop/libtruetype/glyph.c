@@ -105,8 +105,8 @@ measure(
 	metrics->top = top;
 
 	/* Handles a glyph larger than this will draw. */
-	if (metrics->width > TRUETYPE_PIXELS_MAX * 2U ||
-	    metrics->height > TRUETYPE_PIXELS_MAX * 2U)
+	if (metrics->width > TRUETYPE_BOX_MAX ||
+	    metrics->height > TRUETYPE_BOX_MAX)
 		return ENOTSUP;
 
 	/* Succeeded. */
