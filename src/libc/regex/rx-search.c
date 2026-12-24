@@ -196,8 +196,8 @@ static int next_leaf(struct search *search, const struct zed_rx_goal *goal, size
 static int next_backref(struct search *search, const struct zed_rx_goal *goal, size_t position, struct search_cursor *cursor, struct search_way *way);
 static int next_end_first(struct search *search, const struct zed_rx_goal *goal, size_t position, struct search_cursor *cursor, struct search_way *way);
 static int next_alt(struct search *search, const struct zed_rx_goal *goal, size_t position, struct search_cursor *cursor, struct search_way *way);
-static int next_repeat(struct search *search, const struct zed_rx_goal *goal, size_t position, struct search_cursor *cursor, struct search_way *way);
-static int next_time(struct search *search, const struct zed_rx_goal *goal, size_t position, struct search_cursor *cursor, struct search_way *way);
+static int next_repeat(struct search *search, const struct zed_rx_goal *goal, size_t position, int probing, struct search_cursor *cursor, struct search_way *way);
+static int next_time(struct search *search, const struct zed_rx_goal *goal, size_t position, int probing, struct search_cursor *cursor, struct search_way *way);
 static int next_empty(struct search *search, const struct zed_rx_goal *goal, size_t position, struct search_way *way);
 static enum search_part repeat_part(const struct zed_rx_goal *goal, unsigned number);
 static const struct zed_rx_node *repeat_body(const struct zed_rx_node *node, const struct zed_rx_node **chain);
@@ -1363,7 +1363,7 @@ next_way(
 		status = next_rest(search, &goal, position, probing, cursor, way);
 		break;
 	case FORM_REPEAT:
-		status = next_repeat(search, &goal, position, cursor, way);
+		status = next_repeat(search, &goal, position, probing, cursor, way);
 		break;
 	case FORM_LEAF:
 		status = next_leaf(search, &goal, position, cursor, way);
@@ -1775,6 +1775,7 @@ next_repeat(
 	struct search *search,
 	const struct zed_rx_goal *goal,
 	size_t position,
+	int probing,
 	struct search_cursor *cursor,
 	struct search_way *way)
 {
@@ -1800,9 +1801,9 @@ next_repeat(
 		if (part == PART_NONE)
 			break;
 
-		/* One more time has a way for each end; it is left when they are gone. */
+		/* One more time has its ways; the part is left when they are gone. */
 		if (part == PART_TIME) {
-			status = next_time(search, goal, position, cursor, way);
+			status = next_time(search, goal, position, probing, cursor, way);
 			if (status != REG_NOMATCH)
 				return status;
 			cursor->part++;
@@ -1833,14 +1834,19 @@ next_repeat(
 
 /*
  * The ways of one more time of a repetition, not empty, from where the
- * repetition can go on: the longest end first where the body has no minimal
- * repetition, else one way that leaves the end to the body.
+ * repetition can go on.  The walk, for a body without a minimal repetition,
+ * takes the ends one by one, the longest first.  Else there is one way that
+ * leaves the end to the body: a minimal repetition decides it itself, and the
+ * probe asks only whether there is a way, so the order of the ends does not
+ * matter to it.  A goal for each end would multiply the states by the length
+ * of the text for each level of nested repetitions.
  */
 static int
 next_time(
 	struct search *search,
 	const struct zed_rx_goal *goal,
 	size_t position,
+	int probing,
 	struct search_cursor *cursor,
 	struct search_way *way)
 {
@@ -1855,7 +1861,7 @@ next_time(
 	size_t limit;
 	size_t end;
 	size_t chosen;
-	int minimal;
+	int body_end;
 	int empty;
 	int found;
 	int status;
@@ -1863,11 +1869,13 @@ next_time(
 	node = goal->node;
 	body = repeat_body(node, &chain);
 
-	/* A body that decides its own end gives one way only. */
-	minimal = 0;
+	/* The end is left to the body in a probe, and for a body with a minimal repetition. */
+	body_end = probing;
 	if ((body->flags & ZED_RX_NODE_HAS_MINIMAL) != 0)
-		minimal = 1;
-	if (minimal != 0 && cursor->end != ZED_RX_UNSET)
+		body_end = 1;
+
+	/* Then there is one way only, given already. */
+	if (body_end != 0 && cursor->end != ZED_RX_UNSET)
 		return REG_NOMATCH;
 
 	/* What comes after the time, and where the time may end so that it can go on. */
@@ -1907,9 +1915,9 @@ next_time(
 	if (found == 0)
 		return REG_NOMATCH;
 
-	/* A body without a minimal repetition ends where chosen; the last copy of a chain ends where the chain does. */
+	/* The end chosen, or left to the body; the last copy of a chain ends where the chain does. */
 	end = chosen;
-	if (minimal != 0) {
+	if (body_end != 0) {
 		if (node->kind == ZED_RX_OPT && chain == NULL && goal->end != ZED_RX_END_FREE) {
 			end = goal->end;
 		} else {

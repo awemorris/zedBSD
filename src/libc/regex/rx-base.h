@@ -50,10 +50,11 @@ typedef uint32_t zed_rx_code;
 #define ZED_RX_ELEMENTS_MAX 64U
 
 /*
- * The most bytes the search for back references keeps of the states it has
- * been in, and of the sets of positions it has worked out.  Past it they are
- * forgotten and the search goes on; the result is the same.  A test may give
- * another value on the command line.
+ * The most bytes the search for back references keeps of the sets of
+ * positions it has worked out.  Past it the older sets are forgotten and
+ * worked out again when asked for; the result is the same.  The states it has
+ * been in are not under this limit.  A test may give another value on the
+ * command line.
  */
 #ifndef ZED_RX_MEMO_BYTES_MAX
 #define ZED_RX_MEMO_BYTES_MAX 8388608UL

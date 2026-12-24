@@ -90,12 +90,12 @@ void __zed_rx_visited_init(struct zed_rx_visited *visited, size_t width);
 
 /*
  * Stores in known what is known of a state, and adds the state as TRIED when
- * that is NEW.  A set that would pass ZED_RX_MEMO_BYTES_MAX is emptied first.
+ * that is NEW.  The set forgets no state: it grows as long as memory lasts.
  * Returns REG_OK or REG_ESPACE.
  */
 int __zed_rx_visited_add(struct zed_rx_visited *visited, const uint32_t *state, enum zed_rx_known *known);
 
-/* Makes a state PASSES; a state that is no longer in the set is added as __zed_rx_visited_add does.  Returns REG_OK or REG_ESPACE. */
+/* Makes a state PASSES; a state that is not in the set is added as __zed_rx_visited_add does.  Returns REG_OK or REG_ESPACE. */
 int __zed_rx_visited_pass(struct zed_rx_visited *visited, const uint32_t *state);
 
 /* Removes every state. */
