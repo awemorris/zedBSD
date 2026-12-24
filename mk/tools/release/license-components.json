@@ -1,5 +1,5 @@
 {
- "comment": "The components of a zedBSD image and their licenses, read by tools/release/license-inventory.py. when: always, program:NAME (selected userland package) or driver:CONFIG_NAME (kernel option y). notices: the files under /usr/share/licenses/ the image must carry for the component (empty when the license asks for none in binaries). paths: source path prefixes whose non-Zlib SPDX lines this component's notices cover. version: a literal, ext:NAME (ZEDBSD_EXT_NAME_VERSION) or empty. status: ok, gap (a notice the image lacks), decision (a decision on the license is pending) or decided (decision: the recorded decision and its source).",
+ "comment": "The components of a zedBSD image and their licenses, read by tools/release/license-inventory.py. when: always, program:NAME (selected userland package) or driver:CONFIG_NAME (kernel option y). arch: given for a component that is compiled only for one processor architecture (the first word of the target triple); the component is then present only where that architecture's build holds the program. notices: the files under /usr/share/licenses/ the image must carry for the component (empty when the license asks for none in binaries). paths: source path prefixes whose non-Zlib SPDX lines this component's notices cover. version: a literal, ext:NAME (ZEDBSD_EXT_NAME_VERSION) or empty. status: ok, gap (a notice the image lacks), decision (a decision on the license is pending) or decided (decision: the recorded decision and its source).",
  "components": [
   {
    "id": "zedbsd",
@@ -12,20 +12,7 @@
     "/usr/share/licenses/zedbsd/LICENSE"
    ],
    "paths": [],
-   "note": "The zlib license asks for no notice in binaries; the image carries the project's license (the zedbsd-license package, always selected) as the list's first entry."
-  },
-  {
-   "id": "llvm-runtime",
-   "name": "LLVM compiler-rt builtins (linked into every program)",
-   "when": "always",
-   "license": "Apache-2.0 WITH LLVM-exception",
-   "upstream": "build/llvm (toolchain)",
-   "version": "",
-   "notices": [
-    "/usr/share/licenses/llvm/LICENSE.TXT"
-   ],
-   "paths": [],
-   "note": ""
+   "note": "The zlib license asks for no notice in binaries; where the root is made (mk/rootfs.mk), the project's license is put in as the list's first entry."
   },
   {
    "id": "musl-regex",
@@ -40,7 +27,24 @@
    "paths": [
     "src/libc/regex/"
    ],
-   "note": "src/libc/regex/LICENSE holds TRE's BSD-2-Clause and musl's MIT texts; the zedbsd-license package installs it, as libc is in every image."
+   "note": "src/libc/regex/LICENSE holds TRE's BSD-2-Clause and musl's MIT texts; where the root is made (mk/rootfs.mk) it is put in, as libc is in every image."
+  },
+  {
+   "id": "unicode-data",
+   "name": "Unicode data (in the kernel's FAT file system, libc and the terminal)",
+   "when": "always",
+   "license": "Unicode-3.0",
+   "upstream": "Unicode Character Database",
+   "version": "",
+   "notices": [
+    "/usr/share/licenses/unicode/Unicode-License-V3"
+   ],
+   "paths": [
+    "src/kern/fs/fat.c",
+    "src/libc/columns.h",
+    "userland/desktop/terminal/ambiguous.h"
+   ],
+   "note": "The case folding table of the FAT file system is made from the Unicode data; where the root is made (mk/rootfs.mk) the license is put in."
   },
   {
    "id": "khronos-headers",
@@ -83,7 +87,7 @@
   },
   {
    "id": "brotli-data",
-   "name": "Brotli static dictionary and tables (RFC 7932)",
+   "name": "Brotli static dictionary, tables and parts of the decoder (RFC 7932)",
    "when": "program:libbrotli",
    "license": "BSD-2-Clause",
    "upstream": "IETF Trust (RFC 7932)",
@@ -92,9 +96,25 @@
     "/usr/share/licenses/libbrotli/RFC7932-BSD-2-Clause"
    ],
    "paths": [
-    "userland/desktop/libbrotli/dict.c"
+    "userland/desktop/libbrotli/dict.c",
+    "userland/desktop/libbrotli/brotli.c"
    ],
-   "note": "Data only; libbrotli holds no code of the Brotli library."
+   "note": "The tables of dict.c, and in brotli.c the change of letters to upper case and the undoing of the move-to-front transform, come from RFC 7932."
+  },
+  {
+   "id": "brotli-mit",
+   "name": "Brotli prefix code reading steps (from the Brotli library)",
+   "when": "program:libbrotli",
+   "license": "MIT",
+   "upstream": "google/brotli",
+   "version": "1.1.0",
+   "notices": [
+    "/usr/share/licenses/libbrotli/brotli-MIT"
+   ],
+   "paths": [
+    "userland/desktop/libbrotli/brotli.c"
+   ],
+   "note": "The reading of the code lengths of a complex prefix code follows c/dec/decode.c of Brotli 1.1.0; the decoder is otherwise not the Brotli library's."
   },
   {
    "id": "libjpeg-ijg",
@@ -156,11 +176,10 @@
     "/usr/share/licenses/keiland-fonts/NotoSansYi-OFL.txt",
     "/usr/share/licenses/keiland-fonts/NotoSansKannada-OFL.txt",
     "/usr/share/licenses/keiland-fonts/NotoSansCanadianAboriginal-OFL.txt",
-    "/usr/share/licenses/keiland-fonts/NotoSerifTibetan-OFL.txt",
-    "/usr/share/licenses/keiland-fonts/Apache-2.0.txt"
+    "/usr/share/licenses/keiland-fonts/NotoSerifTibetan-OFL.txt"
    ],
    "paths": [],
-   "note": ""
+   "note": "DroidSansFallback-LICENSE.txt holds the full text of the Apache License 2.0."
   },
   {
    "id": "keiland-public-suffix-list",
@@ -191,19 +210,6 @@
    "note": "Zlib asks for no notice in binaries. The clang resource headers in its tree are not installed."
   },
   {
-   "id": "emacs",
-   "name": "GNU Emacs (terminal-only)",
-   "when": "program:emacs",
-   "license": "GPL-3.0-or-later",
-   "upstream": "port (zedBSD-ports editors/emacs)",
-   "version": "ext:emacs",
-   "notices": [
-    "/usr/share/licenses/emacs/COPYING"
-   ],
-   "paths": [],
-   "note": "GPLv3+: port editors/emacs of zedBSD-ports (30.2, terminal-only)."
-  },
-  {
    "id": "ime-dict-ja",
    "name": "Japanese input dictionary (from the Remacs dictionary)",
    "when": "program:ime-dict-ja",
@@ -230,69 +236,49 @@
    "note": "Under the project's license file; no entry is copied from SKK-JISYO.L."
   },
   {
-   "id": "openssl",
-   "name": "OpenSSL",
-   "when": "program:openssl",
-   "license": "Apache-2.0",
-   "upstream": "openssl.org",
-   "version": "ext:openssl",
-   "notices": [
-    "/usr/share/licenses/openssl/LICENSE.txt"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "openssh",
-   "name": "OpenSSH",
-   "when": "program:openssh",
-   "license": "LicenseRef-OpenSSH (BSD-style)",
-   "upstream": "openssh.com",
-   "version": "ext:openssh",
-   "notices": [
-    "/usr/share/licenses/openssh/LICENCE"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "curl",
-   "name": "curl and libcurl",
-   "when": "program:curl",
-   "license": "curl",
-   "upstream": "curl.se",
-   "version": "ext:curl",
-   "notices": [
-    "/usr/share/licenses/curl/COPYING"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "expat",
-   "name": "Expat",
-   "when": "program:expat",
+   "id": "libcrypto-bearssl",
+   "name": "Carry-less product steps of AES-GCM (from BearSSL)",
+   "when": "program:libcrypto",
    "license": "MIT",
-   "upstream": "libexpat",
-   "version": "ext:expat",
+   "upstream": "BearSSL, src/hash/ghash_ctmul64.c",
+   "version": "0.6",
    "notices": [
-    "/usr/share/licenses/expat/COPYING"
+    "/usr/share/licenses/libcrypto/BearSSL-LICENSE"
    ],
-   "paths": [],
-   "note": ""
+   "paths": [
+    "userland/base/libcrypto/cryc-gcm.c"
+   ],
+   "note": "The GHASH multiplication by integer products follows BearSSL's; the rest of libcrypto is written for zedBSD."
   },
   {
-   "id": "zlib",
-   "name": "zlib",
-   "when": "program:zlib",
-   "license": "Zlib",
-   "upstream": "zlib.net",
-   "version": "ext:zlib",
+   "id": "ssh-bcrypt",
+   "name": "bcrypt_pbkdf steps in the SSH programs (from OpenBSD)",
+   "when": "program:ssh",
+   "license": "ISC",
+   "upstream": "OpenBSD, by way of openssh-portable",
+   "version": "",
    "notices": [
-    "/usr/share/licenses/zlib/LICENSE"
+    "/usr/share/licenses/ssh/bcrypt_pbkdf-LICENSE"
    ],
-   "paths": [],
-   "note": ""
+   "paths": [
+    "userland/base/ssh/ssh-bcrypt.c"
+   ],
+   "note": "The key derivation of an encrypted private key file follows OpenBSD's bcrypt_pbkdf.c, named where it is used; the rest is written for zedBSD."
+  },
+  {
+   "id": "terminal-bcrypt",
+   "name": "bcrypt_pbkdf steps in the terminal (from OpenBSD)",
+   "when": "program:terminal",
+   "license": "ISC",
+   "upstream": "OpenBSD, by way of openssh-portable",
+   "version": "",
+   "notices": [
+    "/usr/share/licenses/ssh/bcrypt_pbkdf-LICENSE"
+   ],
+   "paths": [
+    "userland/base/ssh/ssh-bcrypt.c"
+   ],
+   "note": "The key derivation of an encrypted private key file follows OpenBSD's bcrypt_pbkdf.c, named where it is used; the rest is written for zedBSD."
   },
   {
    "id": "ca-certificates",
@@ -332,6 +318,20 @@
    ],
    "paths": [],
    "note": "The Unicode mapping of the glyphs taken is from Kaloffl's Hershey-Unicode-Mapping (Unlicense)."
+  },
+  {
+   "id": "llvm-arm-neon",
+   "name": "NEON intrinsics of LLVM's <arm_neon.h> (compiled into libmedia's H.264 decoder)",
+   "when": "program:libmedia",
+   "arch": "aarch64",
+   "license": "MIT",
+   "upstream": "build/llvm (toolchain), lib/clang/include/arm_neon.h",
+   "version": "",
+   "notices": [
+    "/usr/share/licenses/libmedia/arm_neon-LICENSE"
+   ],
+   "paths": [],
+   "note": "The header's inline functions become part of the code. It carries the MIT permission notice with no exception for object code; the other compiler headers it includes are Apache-2.0 WITH LLVM-exception, which asks for none."
   },
   {
    "id": "i915-firmware",
@@ -539,258 +539,6 @@
    ],
    "paths": [],
    "note": "Redistributed under the licence's open source exception (section 2.1.2): unmodified, for use on an operating system under an OSI-approved licence, with a copy of the licence; the licence forbids reverse engineering and translation and limits use to NVIDIA processors."
-  },
-  {
-   "id": "gtk4",
-   "name": "GTK 4",
-   "when": "program:gtk4",
-   "license": "LGPL-2.1-or-later",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:gtk4",
-   "notices": [
-    "/usr/share/licenses/gtk4/COPYING"
-   ],
-   "paths": [],
-   "note": "LGPL: outside the release image; adding it needs a decision by the project owner (the project keeps GPL-family code out of the release image).",
-   "status": "decision"
-  },
-  {
-   "id": "glib",
-   "name": "GLib",
-   "when": "program:glib",
-   "license": "LGPL-2.1-or-later",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:glib",
-   "notices": [
-    "/usr/share/licenses/glib/COPYING"
-   ],
-   "paths": [],
-   "note": "LGPL: outside the release image; adding it needs a decision by the project owner (the project keeps GPL-family code out of the release image).",
-   "status": "decision"
-  },
-  {
-   "id": "pango",
-   "name": "Pango",
-   "when": "program:pango",
-   "license": "LGPL-2.1-or-later",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:pango",
-   "notices": [
-    "/usr/share/licenses/pango/COPYING"
-   ],
-   "paths": [],
-   "note": "LGPL: outside the release image; adding it needs a decision by the project owner (the project keeps GPL-family code out of the release image).",
-   "status": "decision"
-  },
-  {
-   "id": "cairo",
-   "name": "cairo",
-   "when": "program:cairo",
-   "license": "LGPL-2.1-only OR MPL-1.1",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:cairo",
-   "notices": [],
-   "paths": [],
-   "note": "Its license files are chosen by the port's Makefile; LGPL: outside the release image; adding it needs a decision by the project owner (the project keeps GPL-family code out of the release image).",
-   "status": "decision"
-  },
-  {
-   "id": "fribidi",
-   "name": "GNU FriBidi",
-   "when": "program:fribidi",
-   "license": "LGPL-2.1-or-later",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:fribidi",
-   "notices": [
-    "/usr/share/licenses/fribidi/COPYING"
-   ],
-   "paths": [],
-   "note": "LGPL: outside the release image; adding it needs a decision by the project owner (the project keeps GPL-family code out of the release image).",
-   "status": "decision"
-  },
-  {
-   "id": "gdk-pixbuf",
-   "name": "GdkPixbuf",
-   "when": "program:gdk-pixbuf",
-   "license": "LGPL-2.1-or-later",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:gdk-pixbuf",
-   "notices": [
-    "/usr/share/licenses/gdk-pixbuf/COPYING"
-   ],
-   "paths": [],
-   "note": "LGPL: outside the release image; adding it needs a decision by the project owner (the project keeps GPL-family code out of the release image).",
-   "status": "decision"
-  },
-  {
-   "id": "harfbuzz",
-   "name": "HarfBuzz",
-   "when": "program:harfbuzz",
-   "license": "MIT-Modern-Variant",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:harfbuzz",
-   "notices": [
-    "/usr/share/licenses/harfbuzz/COPYING"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "freetype",
-   "name": "FreeType",
-   "when": "program:freetype",
-   "license": "FTL OR GPL-2.0-or-later (FTL taken)",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:freetype",
-   "notices": [
-    "/usr/share/licenses/freetype/FTL.TXT"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "fontconfig",
-   "name": "Fontconfig",
-   "when": "program:fontconfig",
-   "license": "HPND-sell-variant AND MIT",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:fontconfig",
-   "notices": [
-    "/usr/share/licenses/fontconfig/COPYING"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "pixman",
-   "name": "pixman",
-   "when": "program:pixman",
-   "license": "MIT",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:pixman",
-   "notices": [
-    "/usr/share/licenses/pixman/COPYING"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "libepoxy",
-   "name": "libepoxy",
-   "when": "program:libepoxy",
-   "license": "MIT",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:libepoxy",
-   "notices": [
-    "/usr/share/licenses/libepoxy/COPYING"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "graphene",
-   "name": "Graphene",
-   "when": "program:graphene",
-   "license": "MIT",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:graphene",
-   "notices": [
-    "/usr/share/licenses/graphene/LICENSE.txt"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "libffi",
-   "name": "libffi",
-   "when": "program:libffi",
-   "license": "MIT",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:libffi",
-   "notices": [
-    "/usr/share/licenses/libffi/LICENSE"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "pcre2",
-   "name": "PCRE2",
-   "when": "program:pcre2",
-   "license": "BSD-3-Clause WITH PCRE2-exception",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:pcre2",
-   "notices": [
-    "/usr/share/licenses/pcre2/LICENCE.md"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "libpng",
-   "name": "libpng",
-   "when": "program:libpng",
-   "license": "libpng-2.0",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:libpng",
-   "notices": [
-    "/usr/share/licenses/libpng/LICENSE"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "libjpeg-turbo",
-   "name": "libjpeg-turbo",
-   "when": "program:libjpeg-turbo",
-   "license": "IJG AND BSD-3-Clause AND Zlib",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:libjpeg-turbo",
-   "notices": [
-    "/usr/share/licenses/libjpeg-turbo/LICENSE.md",
-    "/usr/share/licenses/libjpeg-turbo/README.ijg"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "libtiff",
-   "name": "libtiff",
-   "when": "program:libtiff",
-   "license": "libtiff",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:libtiff",
-   "notices": [
-    "/usr/share/licenses/libtiff/LICENSE.md"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "libxkbcommon",
-   "name": "libxkbcommon",
-   "when": "program:libxkbcommon",
-   "license": "MIT",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:libxkbcommon",
-   "notices": [
-    "/usr/share/licenses/libxkbcommon/LICENSE"
-   ],
-   "paths": [],
-   "note": ""
-  },
-  {
-   "id": "xkeyboard-config",
-   "name": "xkeyboard-config",
-   "when": "program:xkeyboard-config",
-   "license": "MIT AND HPND",
-   "upstream": "port (zedBSD-ports)",
-   "version": "ext:xkeyboard-config",
-   "notices": [
-    "/usr/share/licenses/xkeyboard-config/COPYING"
-   ],
-   "paths": [],
-   "note": ""
   },
   {
    "id": "ffmpeg",

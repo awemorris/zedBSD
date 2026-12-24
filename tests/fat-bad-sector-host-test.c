@@ -1,0 +1,854 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Runs the kernel's FAT driver, buffer cache and disk layer on the host over
+ * a disk with bad sectors, and looks at what reaches the disk, what the
+ * writes and the syncs answer, and whether the volume goes on.
+ *
+ * The harness is volume-host-harness.inc.  The image is a freshly formatted
+ * FAT32 volume of 63 MiB with one sector to a cluster, so that a file's
+ * sectors and a directory's sit in the same eight-sector lines of the cache.
+ *
+ * The rules checked: a file's bytes that cannot be written are the file's
+ * loss alone, and fail its writer at once; a change of the tables goes on
+ * beside them; three syncs apart give them up, and each sync that could not
+ * write them says so once; a sync that ran out of time with lines left is not
+ * taken for a disk that holds them; nothing a former owner left on the disk is
+ * readable through a file; an fsync of a directory leaves the telling of a
+ * file's lost bytes to a sync of the volume; a sector of the tables is never
+ * given up, even one that failed under the write of a file; a cluster that a
+ * directory could not zero is passed over, and costs one failed call.
+ *
+ *   fat-data           a bad whole sector of a file
+ *   fat-tail           a bad last, partial sector of a file
+ *   fat-shared         a bad sector of a file beside a directory in one line
+ *   fat-stale-through  a new file over bad sectors, with old bytes all around
+ *   fat-slow           slow bad sectors that cut a table change's sync short
+ *   fat-append         a bad cluster added to a file at the end of its chain
+ *   fat-loop           a bad sector under a file written through its loop map
+ *   fat-directory      an fsync of a directory after a file's bytes failed
+ *   fat-table          a bad sector of the table met by the write of a file
+ *   fat-mkdir          a bad cluster taken for a new directory
+ *   fat-extend         a bad cluster taken to make a directory longer
+ *
+ * Build and run it with tests/fat-bad-sector-host-test.sh.  The last line of
+ * a scenario that passes is "NAME: PASS".
+ */
+
+#include <kern/fat.h>
+#include <uapi/fcntl.h>
+
+#define VOLUME_FILESYSTEM	fat_filesystem_type
+
+#include "volume-host-harness.inc"
+
+/* The blocks of a line of a 512-byte disk. */
+#define TEST_LINE_BLOCKS	8U
+
+/* The first sector of the first table, after the reserved ones. */
+#define TEST_TABLE_SECTOR	32U
+
+/* The sector where the data of the volume begins, past the tables. */
+#define TEST_DATA_SECTOR	2018U
+
+static void scenario_fat_data(void);
+static void scenario_fat_tail(void);
+static void scenario_fat_shared(void);
+static void scenario_fat_stale_through(void);
+static void scenario_fat_slow(void);
+static void scenario_fat_append(void);
+static void scenario_fat_loop(void);
+static void scenario_fat_directory(void);
+static void scenario_fat_table(void);
+static void scenario_fat_mkdir(void);
+static void scenario_fat_extend(void);
+void __wrap_kern_logf(const char *format, ...);
+static void volume_mount(void);
+static struct file *fat_open(const char *name, int make);
+static int fat_put(struct file *file, unsigned bytes, uint8_t value);
+static void fat_done(struct file *file);
+static uint64_t fat_find(uint8_t value);
+static int fat_mkdir(struct inode *parent, const char *name, struct inode **result);
+static void fat_make_directory(const char *name);
+static int fat_has_directory(const char *name);
+static void bad(uint64_t sector, int is);
+static void pass_time(uint64_t ms);
+static void told_until_given_up(uint64_t block);
+static void bad_file(unsigned bytes, unsigned which);
+static int directory_fsync(struct inode *inode);
+static int create_file(struct inode *parent, const char *name);
+
+/* How many times the driver said the cache gave sectors up, and the last place it named. */
+static unsigned given_up_said;
+static unsigned given_up_count;
+static uint64_t given_up_block;
+
+/* The scenarios by name. */
+static const struct scenario scenarios[] = {
+	{ "fat-data", scenario_fat_data },
+	{ "fat-tail", scenario_fat_tail },
+	{ "fat-shared", scenario_fat_shared },
+	{ "fat-stale-through", scenario_fat_stale_through },
+	{ "fat-slow", scenario_fat_slow },
+	{ "fat-append", scenario_fat_append },
+	{ "fat-loop", scenario_fat_loop },
+	{ "fat-directory", scenario_fat_directory },
+	{ "fat-table", scenario_fat_table },
+	{ "fat-mkdir", scenario_fat_mkdir },
+	{ "fat-extend", scenario_fat_extend }
+};
+
+/*
+ * Runs the scenario its first argument names on the image its second names.
+ */
+int
+main(
+	int argc,
+	char **argv)
+{
+	int status;
+
+	/* The harness runs it. */
+	status = run_scenarios(scenarios, sizeof(scenarios) / sizeof(scenarios[0]), argc, argv);
+	return status;
+}
+
+/*
+ * Prints what the kernel logs, and keeps what the driver says about sectors
+ * the cache gave up.
+ */
+void
+__wrap_kern_logf(
+	const char *format,
+	...)
+{
+	__builtin_va_list arguments;
+	const char *found;
+
+	/* Prints the line. */
+	__builtin_va_start(arguments, format);
+	(void)vprintf(format, arguments);
+	__builtin_va_end(arguments);
+
+	/* Only the line about sectors given up is kept. */
+	found = strstr(format, "given up");
+	if (found == NULL)
+		return;
+
+	/* Reads how many sectors and where, past the name of the disk. */
+	__builtin_va_start(arguments, format);
+	(void)__builtin_va_arg(arguments, const char *);
+	given_up_count = __builtin_va_arg(arguments, unsigned);
+	given_up_block = __builtin_va_arg(arguments, unsigned long long);
+	__builtin_va_end(arguments);
+
+	given_up_said++;
+}
+
+/* Mounts the volume, at /vol. */
+static void
+volume_mount(void)
+{
+	struct fat_mount_args args;
+	struct path directory;
+
+	kern_memset(&args, 0, sizeof(args));
+	args.fspec = "sda";
+	path_set(&directory, mount_root_get_ref(), &root_inode);
+	mount_release(directory.p_mount);
+	ANSWER(mount_at("fat", &directory, "vol", 0, &args, &volume), 0);
+	path_release(&directory);
+}
+
+/* Opens a file of the volume, made first when asked. */
+static struct file *
+fat_open(
+	const char *name,
+	int make)
+{
+	struct inode_creation_request request;
+	struct componentname component;
+	struct inode *inode;
+	struct file *file;
+
+	component.cn_nameptr = name;
+	component.cn_namelen = kern_strlen(name);
+	component.cn_flags = 0;
+	if (make) {
+		CHECK(inode_creation_request_system(INODE_REG, 0644, 0, 0, 0, &request) == 0);
+		CHECK(inode_create(volume->m_root, &component, &request, &inode) == 0);
+	} else {
+		CHECK(inode_lookup(volume->m_root, &component, &inode) == 0);
+	}
+
+	/* A descriptor of its own, as open(2) makes one. */
+	file = calloc(1, sizeof(*file));
+	CHECK(file != NULL);
+	refcount_init(&file->f_refs, 1);
+	mutex_init(&file->f_lock, LOCK_RANK_FILE, "test file");
+	file->f_inode = inode;
+	file->f_ops = inode->i_fop;
+	atomic_raw_store_release((unsigned *)&file->f_flags, O_RDWR);
+	CHECK(file->f_ops->open(file) == 0);
+	return file;
+}
+
+/* Writes bytes of one value over a file from its start, and answers the error. */
+static int
+fat_put(
+	struct file *file,
+	unsigned bytes,
+	uint8_t value)
+{
+	static uint8_t data[65536];
+	struct io_context context;
+	ssize_t count;
+
+	kern_memset(&context, 0, sizeof(context));
+	context.flags = IO_CONTEXT_THROUGH;
+	kern_memset(data, value, sizeof(data));
+	count = file->f_ops->pwrite_internal(file, data, bytes, 0, 0, NULL, &context);
+
+	/* A failed write answers the errno it gave. */
+	if (count < 0)
+		return (int)-count;
+
+	/* A short one is a failure too. */
+	if (count != (ssize_t)bytes)
+		return EIO;
+
+	return 0;
+}
+
+/* Closes a file and lets its inode go. */
+static void
+fat_done(
+	struct file *file)
+{
+	struct inode *inode;
+
+	inode = file->f_inode;
+	(void)file->f_ops->close(file);
+	inode_release(inode);
+	free(file);
+}
+
+/* The first sector of the data that holds 512 bytes of one value. */
+static uint64_t
+fat_find(
+	uint8_t value)
+{
+	uint64_t sector;
+	unsigned n;
+
+	for (sector = TEST_DATA_SECTOR; sector < image_bytes / TEST_SECTOR; sector++) {
+		for (n = 0; n < TEST_SECTOR; n++) {
+			if (image[sector * TEST_SECTOR + n] != value)
+				break;
+		}
+		if (n == TEST_SECTOR)
+			return sector;
+	}
+	CHECK(!"the bytes are not on the disk");
+	return 0;
+}
+
+/* Makes a directory, and answers the error. */
+static int
+fat_mkdir(
+	struct inode *parent,
+	const char *name,
+	struct inode **result)
+{
+	struct inode_creation_request request;
+	struct componentname component;
+	int error;
+
+	component.cn_nameptr = name;
+	component.cn_namelen = kern_strlen(name);
+	component.cn_flags = 0;
+	CHECK(inode_creation_request_system(INODE_DIR, 0755, 0, 0, 0, &request) == 0);
+	error = inode_mkdir(parent, &component, &request, result);
+	printf("mkdir %s: %d\n", name, error);
+	return error;
+}
+
+/* Makes a directory in the volume's root that is to succeed. */
+static void
+fat_make_directory(
+	const char *name)
+{
+	struct inode *made;
+
+	CHECK(fat_mkdir(volume->m_root, name, &made) == 0);
+	inode_release(made);
+}
+
+/* Tells whether the volume's root has a directory. */
+static int
+fat_has_directory(
+	const char *name)
+{
+	struct componentname component;
+	struct inode *found;
+	int error;
+
+	component.cn_nameptr = name;
+	component.cn_namelen = kern_strlen(name);
+	component.cn_flags = 0;
+	error = inode_lookup(volume->m_root, &component, &found);
+	CHECK(error == 0 || error == ENOENT);
+	if (error == 0)
+		inode_release(found);
+	return error == 0;
+}
+
+/* Marks a sector of the volume bad or good. */
+static void
+bad(
+	uint64_t sector,
+	int is)
+{
+	CHECK(sector < TEST_BAD_SECTORS);
+	bad_sectors[sector] = (uint8_t)is;
+}
+
+/* Lets time pass, as between two syncs a user asks for. */
+static void
+pass_time(
+	uint64_t ms)
+{
+	ticks += ms;
+}
+
+/*
+ * Syncs, seconds apart, after a failure the cache has counted once already or
+ * will count now: each of the three tells of the bytes it could not write, the
+ * third gives the one bad sector up, and the next has nothing left to tell.
+ */
+static void
+told_until_given_up(
+	uint64_t block)
+{
+	ANSWER(mount_sync_all(), EIO);
+	pass_time(5000);
+	ANSWER(mount_sync_all(), EIO);
+	CHECK(given_up_said == 0);
+	pass_time(5000);
+	ANSWER(mount_sync_all(), EIO);
+	CHECK(given_up_said == 1);
+	CHECK(given_up_count == 1);
+	CHECK(given_up_block == block);
+	pass_time(5000);
+	ANSWER(mount_sync_all(), 0);
+}
+
+/*
+ * The volume lives on through a bad sector of one file: the whole second one
+ * of six, or the last part of a shorter file.
+ */
+static void
+bad_file(
+	unsigned bytes,
+	unsigned which)
+{
+	struct file *a, *b;
+	uint8_t read_back[512];
+	ssize_t count;
+	uint64_t at;
+
+	volume_mount();
+	a = fat_open("a.dat", 1);
+	b = fat_open("b.dat", 1);
+	CHECK(fat_put(a, bytes, 0xa1) == 0);
+	CHECK(fat_put(b, 3000, 0xb1) == 0);
+	ANSWER(mount_sync_all(), 0);
+	at = fat_find(0xa1) + which;
+	printf("the bad sector is %llu, %llu in its line\n", (unsigned long long)at, (unsigned long long)(at % TEST_LINE_BLOCKS));
+	bad(at, 1);
+
+	/* The writer is told at once; the other file's bytes land. */
+	CHECK(fat_put(a, bytes, 0xa2) == EIO);
+	CHECK(fat_put(b, 3000, 0xb2) == 0);
+	CHECK(fat_find(0xb2) != 0);
+
+	/* A change of the tables meets the bad line, goes on, and counts the first try. */
+	fat_make_directory("early");
+
+	/* An fsync of another file does not tell what its writer heard. */
+	CHECK(b->f_ops->fsync(b) == 0);
+	CHECK(given_up_said == 0);
+
+	/* The sync just after counts nothing more, the two later ones do. */
+	told_until_given_up(at);
+	fat_make_directory("later");
+	fat_done(a);
+	fat_done(b);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(buf_invalidate_disk(volume_disk, 0) == 0);
+
+	/* What is read next comes from the disk. */
+	volume_mount();
+	CHECK(fat_has_directory("early"));
+	CHECK(fat_has_directory("later"));
+	b = fat_open("b.dat", 0);
+	count = b->f_ops->pread(b, read_back, sizeof(read_back), 0);
+	CHECK(count == (ssize_t)sizeof(read_back));
+	CHECK(read_back[0] == 0xb2 && read_back[511] == 0xb2);
+	fat_done(b);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* Syncs a directory as fsync(2) on a descriptor of it does, and answers the error. */
+static int
+directory_fsync(
+	struct inode *inode)
+{
+	struct file directory;
+	int error;
+
+	kern_memset(&directory, 0, sizeof(directory));
+	directory.f_inode = inode;
+	directory.f_ops = inode->i_fop;
+	error = directory.f_ops->fsync(&directory);
+	return error;
+}
+
+/* Makes an empty file in a directory, and answers the error. */
+static int
+create_file(
+	struct inode *parent,
+	const char *name)
+{
+	struct inode_creation_request request;
+	struct componentname component;
+	struct inode *made;
+	int error;
+
+	component.cn_nameptr = name;
+	component.cn_namelen = kern_strlen(name);
+	component.cn_flags = 0;
+	CHECK(inode_creation_request_system(INODE_REG, 0644, 0, 0, 0, &request) == 0);
+	error = inode_create(parent, &component, &request, &made);
+	if (error == 0)
+		inode_release(made);
+	return error;
+}
+
+/* A bad whole sector in the middle of a file. */
+static void
+scenario_fat_data(void)
+{
+	bad_file(3000, 1);
+}
+
+/* A bad last sector, of which the file fills a part. */
+static void
+scenario_fat_tail(void)
+{
+	bad_file(700, 1);
+}
+
+/* A file's bad sector and a directory share one line of the cache: the directory is written. */
+static void
+scenario_fat_shared(void)
+{
+	struct file *a;
+	struct inode *d, *made;
+	uint64_t at;
+	unsigned n;
+
+	volume_mount();
+	d = NULL;
+	a = fat_open("a.dat", 1);
+	CHECK(fat_put(a, 512, 0xa1) == 0);
+	CHECK(fat_mkdir(volume->m_root, "d", &d) == 0);
+	ANSWER(mount_sync_all(), 0);
+
+	/* The directory's first record is "."; it lies behind the file's sector in one line. */
+	at = fat_find(0xa1);
+	for (n = 1; n < TEST_LINE_BLOCKS - at % TEST_LINE_BLOCKS; n++) {
+		if (image[(at + n) * TEST_SECTOR] == '.')
+			break;
+	}
+	printf("the file is at %llu, the directory at %llu\n", (unsigned long long)at, (unsigned long long)(at + n));
+	CHECK(at / TEST_LINE_BLOCKS == (at + n) / TEST_LINE_BLOCKS);
+	CHECK(image[(at + n) * TEST_SECTOR] == '.');
+
+	/* The third record of the directory is empty so far. */
+	CHECK(image[(at + n) * TEST_SECTOR + 64] == 0);
+	bad(at, 1);
+	CHECK(fat_put(a, 512, 0xa2) == EIO);
+
+	/* The new record reaches the disk at once, though the line it is in failed. */
+	CHECK(fat_mkdir(d, "sub", &made) == 0);
+	inode_release(made);
+	CHECK(image[(at + n) * TEST_SECTOR + 64] != 0);
+
+	inode_release(d);
+	told_until_given_up(at);
+	fat_make_directory("later");
+	fat_done(a);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/*
+ * A new file's clusters are zeroed, written and only then linked: a bad sector
+ * among them leaves the file empty, and nothing old is readable.
+ */
+static void
+scenario_fat_stale_through(void)
+{
+	static uint8_t data[8192];
+	struct file *a, *b;
+	uint64_t at, s;
+	ssize_t count;
+	unsigned n, old;
+
+	volume_mount();
+	a = fat_open("a.dat", 1);
+	CHECK(fat_put(a, 3000, 0xa1) == 0);
+	ANSWER(mount_sync_all(), 0);
+	at = fat_find(0xa1);
+
+	/* Every empty sector beyond the file holds what a former owner left. */
+	old = 0;
+	for (s = at + 16; s < at + 512; s++) {
+		for (n = 0; n < TEST_SECTOR; n++) {
+			if (image[s * TEST_SECTOR + n] != 0)
+				break;
+		}
+		if (n == TEST_SECTOR) {
+			kern_memset(image + s * TEST_SECTOR, 0xaa, TEST_SECTOR);
+			old++;
+		}
+	}
+	printf("%u sectors hold old bytes\n", old);
+	CHECK(old != 0);
+	for (s = at + 16; s < at + 200; s++)
+		bad(s, s % TEST_LINE_BLOCKS == 3);
+
+	/* The new file's zeroes reach the first bad sector, and the write fails whole. */
+	b = fat_open("b.dat", 1);
+	CHECK(fat_put(b, sizeof(data), 0xb1) == EIO);
+	CHECK(b->f_inode->i_size == 0);
+
+	/* The first of these syncs is the first try: the writes of a file count none. */
+	CHECK((at + 16) % TEST_LINE_BLOCKS == 3);
+	told_until_given_up(at + 16);
+	fat_make_directory("later");
+	fat_done(a);
+	fat_done(b);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(buf_invalidate_disk(volume_disk, 0) == 0);
+
+	/* What is read next comes from the disk. */
+	volume_mount();
+	b = fat_open("b.dat", 0);
+	CHECK(b->f_inode->i_size == 0);
+	count = b->f_ops->pread(b, data, sizeof(data), 0);
+	CHECK(count == 0);
+	fat_done(b);
+	CHECK(fat_has_directory("later"));
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/*
+ * Three files' bad sectors in three lines, each request for one taking six
+ * seconds: the sync before a table change runs out of its ten after the first
+ * line, so the change must not go on as if the disk held everything.
+ */
+static void
+scenario_fat_slow(void)
+{
+	struct file *a, *b, *c;
+	struct inode *made;
+	uint64_t at_a, at_b, at_c;
+
+	volume_mount();
+	a = fat_open("a.dat", 1);
+	b = fat_open("b.dat", 1);
+	c = fat_open("c.dat", 1);
+	CHECK(fat_put(a, 4096, 0xa1) == 0);
+	CHECK(fat_put(b, 4096, 0xb1) == 0);
+	CHECK(fat_put(c, 4096, 0xc1) == 0);
+	ANSWER(mount_sync_all(), 0);
+	at_a = fat_find(0xa1) + 2;
+	at_b = fat_find(0xb1) + 5;
+	at_c = fat_find(0xc1) + 6;
+	CHECK(at_a / TEST_LINE_BLOCKS != at_b / TEST_LINE_BLOCKS);
+	CHECK(at_b / TEST_LINE_BLOCKS != at_c / TEST_LINE_BLOCKS);
+	CHECK(at_a / TEST_LINE_BLOCKS != at_c / TEST_LINE_BLOCKS);
+	bad(at_a, 1);
+	bad(at_b, 1);
+	bad(at_c, 1);
+	CHECK(fat_put(a, 4096, 0xa2) == EIO);
+	CHECK(fat_put(b, 4096, 0xb2) == EIO);
+	CHECK(fat_put(c, 4096, 0xc2) == EIO);
+
+	/* The change is refused, and the directory is not there. */
+	fail_cost = 6000;
+	CHECK(fat_mkdir(volume->m_root, "slow", &made) == EIO);
+	CHECK(!fat_has_directory("slow"));
+
+	/* The sectors heal: the failure met on the way is told once, and the volume goes on. */
+	fail_cost = 0;
+	bad(at_a, 0);
+	bad(at_b, 0);
+	bad(at_c, 0);
+	pass_time(5000);
+	ANSWER(mount_sync_all(), EIO);
+	ANSWER(mount_sync_all(), 0);
+	fat_make_directory("after");
+	fat_done(a);
+	fat_done(b);
+	fat_done(c);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/*
+ * The next free cluster is bad: a file that grows into it at the end of its
+ * chain is told at once, and the cluster's zeroes are given up as the file's
+ * bytes, so that the volume goes on.
+ */
+static void
+scenario_fat_append(void)
+{
+	static uint8_t data[512];
+	struct io_context context;
+	struct file *a;
+	ssize_t count;
+	uint64_t at;
+
+	volume_mount();
+	a = fat_open("a.dat", 1);
+	CHECK(fat_put(a, 512, 0xa1) == 0);
+	ANSWER(mount_sync_all(), 0);
+	at = fat_find(0xa1) + 1;
+	bad(at, 1);
+	kern_memset(&context, 0, sizeof(context));
+	context.flags = IO_CONTEXT_THROUGH;
+	kern_memset(data, 0xa2, sizeof(data));
+	count = a->f_ops->pwrite_internal(a, data, sizeof(data), 512, 0, NULL, &context);
+	CHECK(count == -EIO);
+
+	/* The volume takes new names, and the sector is given up in the end. */
+	fat_make_directory("early");
+	told_until_given_up(at);
+	fat_make_directory("later");
+	fat_done(a);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(buf_invalidate_disk(volume_disk, 0) == 0);
+
+	/* The file did not grow. */
+	volume_mount();
+	a = fat_open("a.dat", 0);
+	CHECK(a->f_inode->i_size == 512);
+	fat_done(a);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/*
+ * A file written as a loop device writes its image, straight to the sectors of
+ * its map: a bad one is the file's loss like any other of its bytes.
+ */
+static void
+scenario_fat_loop(void)
+{
+	static uint8_t data[512];
+	static int claim;
+	struct fat_loop_extent extent;
+	struct io_context context;
+	struct file *a;
+	ssize_t count;
+	uint64_t at;
+	unsigned n;
+
+	volume_mount();
+	a = fat_open("a.dat", 1);
+	CHECK(fat_put(a, 4096, 0xa1) == 0);
+	ANSWER(mount_sync_all(), 0);
+	at = fat_find(0xa1);
+
+	/* The file's eight sectors lie in a row. */
+	for (n = 0; n < 8; n++)
+		CHECK(image[(at + n) * TEST_SECTOR] == 0xa1);
+	a->f_backing_claim = (void *)&claim;
+	extent.file_block = 0;
+	extent.disk_block = at;
+	extent.count = 8;
+	CHECK(fat_file_set_loop_map(a, &extent, 1) == 0);
+
+	/* The loop device's context names no file. */
+	kern_memset(&context, 0, sizeof(context));
+	context.flags = IO_CONTEXT_THROUGH;
+	kern_memset(data, 0xa2, sizeof(data));
+	count = a->f_ops->pwrite_internal(a, data, sizeof(data), 512, 0, NULL, &context);
+	CHECK(count == (ssize_t)sizeof(data));
+	CHECK(image[(at + 1) * TEST_SECTOR] == 0xa2);
+	bad(at + 2, 1);
+	count = a->f_ops->pwrite_internal(a, data, sizeof(data), 1024, 0, NULL, &context);
+	CHECK(count == -EIO);
+	fat_make_directory("early");
+	told_until_given_up(at + 2);
+	fat_make_directory("later");
+	CHECK(fat_file_set_loop_map(a, NULL, 0) == 0);
+	a->f_backing_claim = NULL;
+	fat_done(a);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/*
+ * The sync an fsync of a directory makes meets a file's bytes that cannot be
+ * written: the directory is durable all the same, and the next sync of the
+ * volume still tells of the bytes, though the sector is good by then.
+ */
+static void
+scenario_fat_directory(void)
+{
+	struct file *a;
+	uint64_t at;
+
+	volume_mount();
+	a = fat_open("a.dat", 1);
+	CHECK(fat_put(a, 3000, 0xa1) == 0);
+	ANSWER(mount_sync_all(), 0);
+	at = fat_find(0xa1) + 1;
+	bad(at, 1);
+	CHECK(fat_put(a, 3000, 0xa2) == EIO);
+
+	CHECK(directory_fsync(volume->m_root) == 0);
+
+	bad(at, 0);
+	pass_time(5000);
+	ANSWER(mount_sync_all(), EIO);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(given_up_said == 0);
+	fat_done(a);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/*
+ * A file grows while the table's sector for its new cluster is bad: the
+ * sector is the volume's own, so no number of syncs gives it up.
+ */
+static void
+scenario_fat_table(void)
+{
+	static uint8_t data[512];
+	struct io_context context;
+	struct file *a;
+	ssize_t count;
+	unsigned n;
+
+	volume_mount();
+	a = fat_open("a.dat", 1);
+	CHECK(fat_put(a, 512, 0xa1) == 0);
+	ANSWER(mount_sync_all(), 0);
+	bad(TEST_TABLE_SECTOR, 1);
+	kern_memset(&context, 0, sizeof(context));
+	context.flags = IO_CONTEXT_THROUGH;
+	kern_memset(data, 0xa2, sizeof(data));
+	count = a->f_ops->pwrite_internal(a, data, sizeof(data), 512, 0, NULL, &context);
+	CHECK(count == -EIO);
+	for (n = 0; n < 6; n++) {
+		pass_time(5000);
+		(void)mount_sync_all();
+	}
+	CHECK(given_up_said == 0);
+	fat_done(a);
+}
+
+/*
+ * The cluster a new directory would take is bad: the first mkdir fails, the
+ * second takes the next cluster, and the zeroes left in the cache are given up
+ * like a file's bytes.  Syncs of the volume tell of them until then; an fsync
+ * of a directory does not.
+ */
+static void
+scenario_fat_mkdir(void)
+{
+	struct inode *made;
+	struct file *a;
+	uint64_t at;
+
+	volume_mount();
+	a = fat_open("a.dat", 1);
+	CHECK(fat_put(a, 512, 0xa1) == 0);
+	ANSWER(mount_sync_all(), 0);
+	at = fat_find(0xa1) + 1;
+	bad(at, 1);
+	CHECK(fat_mkdir(volume->m_root, "d", &made) == EIO);
+	CHECK(!fat_has_directory("d"));
+	fat_make_directory("d");
+	CHECK(directory_fsync(volume->m_root) == 0);
+	told_until_given_up(at);
+	CHECK(directory_fsync(volume->m_root) == 0);
+	fat_done(a);
+	ANSWER(unmount("/vol", 0), 0);
+	CHECK(buf_invalidate_disk(volume_disk, 0) == 0);
+	volume_mount();
+	CHECK(fat_has_directory("d"));
+	ANSWER(unmount("/vol", 0), 0);
+}
+
+/*
+ * The cluster a full directory would grow into is bad: the one create that
+ * needed it fails, and the next one takes the cluster after it.
+ */
+static void
+scenario_fat_extend(void)
+{
+	char name[4];
+	struct inode *d;
+	uint64_t at;
+	unsigned n;
+	int error;
+
+	volume_mount();
+	d = NULL;
+	CHECK(fat_mkdir(volume->m_root, "d", &d) == 0);
+	ANSWER(mount_sync_all(), 0);
+
+	/* The directory's cluster begins with its "." record, the next one is free. */
+	for (at = TEST_DATA_SECTOR + 1U; at < TEST_DATA_SECTOR + 64U; at++) {
+		if (kern_memcmp(image + at * TEST_SECTOR, ".          ", 11) == 0)
+			break;
+	}
+	CHECK(at < TEST_DATA_SECTOR + 64U);
+	at++;
+	bad(at, 1);
+
+	/* Empty files take records and no cluster, until one record too many. */
+	error = 0;
+	for (n = 0; n < 32U; n++) {
+		name[0] = 'f';
+		name[1] = (char)('a' + n / 8U);
+		name[2] = (char)('a' + n % 8U);
+		name[3] = 0;
+		error = create_file(d, name);
+		if (error != 0)
+			break;
+	}
+	printf("create %u answered %d\n", n, error);
+	CHECK(n != 0 && n < 32U);
+	CHECK(error == EIO);
+	CHECK(create_file(d, name) == 0);
+	CHECK(directory_fsync(d) == 0);
+	told_until_given_up(at);
+	CHECK(directory_fsync(d) == 0);
+	inode_release(d);
+	ANSWER(unmount("/vol", 0), 0);
+}

@@ -117,7 +117,11 @@ const struct media_encoder_ops media_h264sw_encoder_ops = {
 	enc_close
 };
 
-/* Zigzag scan order for 4x4 blocks. */
+/*
+ * Zigzag scan order for 4x4 blocks.
+ *
+ * Values referenced: ITU-T H.264 (08/2021) 8.5.6, the zig-zag scan.
+ */
 static const uint8_t zigzag4[16] = {
 	0U, 1U, 4U, 8U,
 	5U, 2U, 3U, 6U,
@@ -125,7 +129,22 @@ static const uint8_t zigzag4[16] = {
 	7U, 11U, 14U, 15U
 };
 
-/* Forward quantization scaling factors (mod 6) for H.264 4x4. */
+/*
+ * Forward quantization scaling factors (mod 6) for H.264 4x4, by qp % 6 and
+ * the position class of pos_class.
+ *
+ * The standard gives only the decoder's side, so these are computed from it:
+ * a coefficient that is quantized with factor / 2^(15 + qp / 6) and scaled
+ * back with dequant_v * 2^(qp / 6) must come out of the inverse transform,
+ * which divides by 2^6, as it went into the forward transform.  A forward
+ * basis row times its inverse row is 4 for the rows 0 and 2 and 5 for the
+ * rows 1 and 3, so a position's gain is g = 16 (class 0), 25 (class 1) or
+ * 20 (class 2), and the factor is 2^21 / (g * dequant_v), rounded to the
+ * nearest integer.
+ *
+ * Procedure referenced: ITU-T H.264 (08/2021) 8.5.12, the scaling and the
+ * inverse transform of residual 4x4 blocks.
+ */
 static const uint16_t quant_mf[6][3] = {
 	{ 13107U, 5243U, 8066U },
 	{ 11916U, 4660U, 7490U },
@@ -135,7 +154,12 @@ static const uint16_t quant_mf[6][3] = {
 	{  7282U, 2893U, 4559U }
 };
 
-/* Inverse quantization scaling factors (mod 6) for H.264 4x4. */
+/*
+ * Inverse quantization scaling factors (mod 6) for H.264 4x4.
+ *
+ * Values referenced: ITU-T H.264 (08/2021) 8.5.9, the matrix of the
+ * normAdjust4x4 function.
+ */
 static const uint16_t dequant_v[6][3] = {
 	{ 10U, 16U, 13U },
 	{ 11U, 18U, 14U },
@@ -145,7 +169,12 @@ static const uint16_t dequant_v[6][3] = {
 	{ 18U, 29U, 23U }
 };
 
-/* Position class (0=corner, 1=center, 2=other) in a 4x4 block. */
+/*
+ * Position class (0: even row and column, 1: odd row and column, 2: other) in
+ * a 4x4 block, which picks the column of the two tables above.
+ *
+ * Values referenced: ITU-T H.264 (08/2021) 8.5.9, normAdjust4x4.
+ */
 static const uint8_t pos_class[16] = {
 	0U, 2U, 0U, 2U,
 	2U, 1U, 2U, 1U,

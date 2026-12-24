@@ -40,6 +40,33 @@
       OBJECT_DEFINE_PROPERTY(P, name, { value: exports[name], writable: true, configurable: true, enumerable: true });
     });
   })();
+  // ---- OffscreenCanvas: convertToBlob gives the picture as a PNG Blob in a task of its own, and the handlers of the context's loss.
+  if (typeof g.OffscreenCanvas === 'function') (function () {
+    var P = g.OffscreenCanvas.prototype;
+    // The getter of width, which throws for a value that is no OffscreenCanvas.
+    var WIDTH = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(P, 'width').get);
+    def(P, 'convertToBlob', { convertToBlob: function convertToBlob(options = undefined) {
+      var buffer, quality, type;
+      // Every error rejects the promise.  Only PNG is made: any other type is PNG too.
+      try {
+        WIDTH(this);
+        if (options !== undefined && options !== null) {
+          if (typeof options !== 'object' && typeof options !== 'function') throw new TypeError("Failed to execute 'convertToBlob' on 'OffscreenCanvas': The provided value is not of type 'ImageEncodeOptions'.");
+          quality = options.quality;
+          if (quality !== undefined) quality = +quality;
+          type = options.type;
+          if (type !== undefined) type = `${type}`;
+        }
+        // The picture is taken now; the promise is resolved in a task of its own.
+        buffer = native.canvasEncode(this, 1);
+      } catch (e) { return PROMISE_REJECT(e); }
+      return new SAFE_PROMISE(function (resolve) {
+        SET_TIMEOUT(function () { resolve(new g.Blob([new Uint8Array(buffer)], { type: 'image/png' })); }, 0);
+      });
+    } }.convertToBlob);
+    handlerAttributes(g.OffscreenCanvas, ['contextlost', 'contextrestored']);
+  })();
+
   // ---- Image: crossOrigin reflects the crossorigin attribute (a picture asked for with it may be read back from a canvas when its server allows)
   if (typeof g.HTMLImageElement === 'function' && !('crossOrigin' in g.HTMLImageElement.prototype)) (function () {
     OBJECT_DEFINE_PROPERTY(g.HTMLImageElement.prototype, 'crossOrigin', {
@@ -160,6 +187,12 @@
     if (!g.TextMetrics) def(g, 'TextMetrics', TextMetrics);
 
     var O = 'CanvasRenderingContext2D';
+    // The 2D contexts of an element and of an OffscreenCanvas have every member in common: each is put on both prototypes.
+    var CONTEXT_PROTOTYPES = [g.CanvasRenderingContext2D.prototype];
+    if (typeof g.OffscreenCanvasRenderingContext2D === 'function') CONTEXT_PROTOTYPES.push(g.OffscreenCanvasRenderingContext2D.prototype);
+    function contextMember(name, descriptor) {
+      CONTEXT_PROTOTYPES.forEach(function (prototype) { OBJECT_DEFINE_PROPERTY(prototype, name, descriptor); });
+    }
     var methods = {
       getImageData(sx, sy, sw, sh, settings = undefined) {
         var m = 'getImageData', data;
@@ -222,7 +255,7 @@
       }
     };
     Object.keys(methods).forEach(function (name) {
-      OBJECT_DEFINE_PROPERTY(g.CanvasRenderingContext2D.prototype, name, { value: methods[name], writable: true, configurable: true, enumerable: true });
+      contextMember(name, { value: methods[name], writable: true, configurable: true, enumerable: true });
     });
 
     // The transform, the state stack and the path: each method converts its arguments to numbers, ignores a call with one that is not finite, and hands the rest to one native by the numbers of its operations.  The path's methods are the context's and Path2D's alike.
@@ -482,7 +515,7 @@
       }
     };
     Object.keys(drawing).forEach(function (name) {
-      OBJECT_DEFINE_PROPERTY(g.CanvasRenderingContext2D.prototype, name, { value: drawing[name], writable: true, configurable: true, enumerable: true });
+      contextMember(name, { value: drawing[name], writable: true, configurable: true, enumerable: true });
     });
 
     // Path2D: the path's methods on the object's own path, and addPath, which appends another Path2D's, mapped by a DOMMatrix2DInit (nothing when it has a number that is not finite).
@@ -524,7 +557,7 @@
       var d = Object.getOwnPropertyDescriptor(lineAttributes, name);
       d.enumerable = true;
       d.configurable = true;
-      OBJECT_DEFINE_PROPERTY(g.CanvasRenderingContext2D.prototype, name, d);
+      contextMember(name, d);
     });
 
     // Image smoothing: whether pictures drawn scaled are blended (on by default) and the quality asked of it (low, medium or high; low by default).  A value the attribute cannot take is ignored.
@@ -539,7 +572,7 @@
       var d = Object.getOwnPropertyDescriptor(smoothingAttributes, name);
       d.enumerable = true;
       d.configurable = true;
-      OBJECT_DEFINE_PROPERTY(g.CanvasRenderingContext2D.prototype, name, d);
+      contextMember(name, d);
     });
 
     // CanvasPattern's setTransform takes a DOMMatrix2DInit (the identity when none is given); a number that is not finite makes a pattern that paints nothing.

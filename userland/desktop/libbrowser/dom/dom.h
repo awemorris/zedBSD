@@ -505,6 +505,8 @@ struct dom_element {
 	uint32_t transition_touched;
 	/* Whether the element went out of the document since a layout last named its animation (named again, the animation starts anew). */
 	uint8_t animation_left;
+	/* Whether a <video> or <audio> went out of the document since its media was last looked at (back in and out within one task is seen). */
+	uint8_t media_left;
 	/* Whether a script gave the element an animation (Element.animate) that the page's motions keep: its style is computed alone, with them. */
 	uint8_t animation_scripted;
 	/* The states of the user's doings (DOM_USER_*) the page gave it (dom_element_set_user_state). */
@@ -965,6 +967,11 @@ struct dom_document {
 	 * painting; it does not wait for anything.
 	 */
 	int (*pdf_paint)(const struct dom_document *document, struct paint_list *list, const struct paint_box *box);
+	/*
+	 * Takes a fragment of the document's URL (with or without '#') as a place in the PDF: 1 when it names one, and
+	 * then no element is looked for; 0 otherwise (NULL: the document shows no PDF).
+	 */
+	int (*pdf_fragment)(struct dom_document *document, const char *fragment, size_t length);
 	/*
 	 * The canvas that stands for all the pages of that document, and its natural size in layout units before the
 	 * zoom, which the layout reads in place of the canvas's attributes (they cannot hold a size this large).  It is

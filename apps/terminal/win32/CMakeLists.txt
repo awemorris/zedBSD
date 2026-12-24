@@ -371,6 +371,8 @@ set(MIKUTERM_SHARE
 	"fonts/keiland-tibetan.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-serif-tibetan/NotoSerifTibetan-Regular.ttf"
 	"licenses/README.txt=${MIKUTERM_DIR}/files/licenses-README.txt"
 	"licenses/zedBSD-LICENSE.txt=${MIKUTERM_ROOT}/LICENSE"
+	"licenses/bcrypt_pbkdf-LICENSE.txt=${MIKUTERM_ROOT}/userland/base/ssh/bcrypt_pbkdf-LICENSE"
+	"licenses/BearSSL-LICENSE.txt=${MIKUTERM_ROOT}/userland/base/libcrypto/BearSSL-LICENSE"
 	"licenses/Mahora-LICENSE.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/mahora/LICENSE.txt"
 	"licenses/JetBrainsMono-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/jetbrains-mono/LICENSE.txt"
 	"licenses/DroidSansFallback-LICENSE.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/droid-sans-fallback/LICENSE.txt"
@@ -389,6 +391,12 @@ set(MIKUTERM_SHARE
 	"licenses/Unifont-OFL-1.1.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/unifont/LICENSE.txt"
 	"licenses/Unicode-License-V3.txt=${MIKUTERM_ROOT}/userland/base/licenses/browser/Unicode-License-V3"
 	"licenses/TRE-LICENSE.txt=${MIKUTERM_ROOT}/src/libc/regex/LICENSE")
+
+# On arm64 clang compiles the H.264 decoder's NEON code with its <arm_neon.h>, whose permission notice goes with it
+# (MSVC's cl.exe does not compile that code).
+if(MIKUTERM_ZIP_ARCH STREQUAL "arm64" AND CMAKE_C_COMPILER_ID MATCHES "Clang")
+	list(APPEND MIKUTERM_SHARE "licenses/arm_neon-LICENSE.txt=${MIKUTERM_ROOT}/userland/desktop/libmedia/arm_neon-LICENSE")
+endif()
 
 # The folder's own files: the guide, the samples a user edits, and where a user puts fonts.
 set(MIKUTERM_FOLDER_FILES

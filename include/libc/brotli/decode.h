@@ -6,9 +6,9 @@
  */
 
 /*
- * libbrotli: zedBSD's own implementation of the decoding part of
- * the Brotli library's interface (RFC 7932).  It holds no code of the
- * Brotli library; the names and types are those of its public
+ * libbrotli: zedBSD's implementation of the decoding part of
+ * the Brotli library's interface (RFC 7932).  This header holds no code of
+ * the Brotli library; the names and types are those of its public
  * <brotli/decode.h>, declared here anew.  Base programs include it as
  * <brotli/decode.h>; programs of the packages use the real library, whose
  * header is installed under /usr/local/include.

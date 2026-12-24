@@ -656,7 +656,7 @@ struct ir_symbol {
 	/* objects; align also holds what __attribute__((aligned)) asks of a function, 0 for none */
 	uint64_t size;
 	unsigned align;
-	int read_only;			/* const-qualified with no pointer relocations: .rodata */
+	int read_only;			/* const-qualified: .rodata, or .data.rel.ro when it holds pointers and the position is not stated to be fixed */
 	int string_literal;
 	struct ir_data *data;		/* NULL for an undefined object; bytes empty means .bss */
 	/* functions */
@@ -675,6 +675,12 @@ struct ir_module {
 	struct zc_diag *diag;
 	int may_be_shared;		/* the object may go into a shared object (-G, -shared, -fPIC): C17 TLS model choice */
 	int pic;			/* 1 when the code must be position independent (a dynamic link or -fPIC and its kin); x86_64, arm64 and riscv64 do not read it */
+	int fixed_address;		/* 1 when the position was stated to be fixed (-fno-pic or -fno-pie last, and no dynamic output is made), so a const object that holds pointers may be read-only data; 0 by default */
+	int function_sections;		/* -ffunction-sections: a function that names no section goes to one of its own name; 0 by default */
+	int data_sections;		/* -fdata-sections: an object that names no section goes to one of its own name (a string literal stays in the shared one); 0 by default */
+	int has_frame_limit;		/* -Wframe-larger-than= is in force; 0 by default */
+	uint64_t frame_limit;		/* the bytes a function's frame may reach without a warning, when has_frame_limit */
+	int frame_limit_is_error;	/* that warning is an error (-Werror=frame-larger-than=); 0 by default */
 	unsigned features;		/* ZC_FEAT_* in force; starts as the target's default_features */
 	int openmp;			/* the translation unit was compiled with -fopenmp: the outlining pass may run; 0 by default */
 	int omp_runtime_used;		/* 1 once an om_* builder emitted a call of the OpenMP runtime (__zomp_*); outlining then keeps a reference to the runtime's ABI mark; 0 by default */
@@ -1317,9 +1323,16 @@ uint32_t ir_pass_by_name(const char *name);
 /*
  * Optimizes every function of the module at level.
  *
- * Level 0 does nothing; level 1 runs the passes below to a fixed point, at
- * most 8 rounds.  At any level, the module's set of passes is first given to
- * every function with a body in its range (and written by opt_list).
+ * Level 0 does nothing but what the general-registers rule below needs;
+ * level 1 runs the passes below to a fixed point, at most 8 rounds.  At any
+ * level, the module's set of passes is first given to every function with a
+ * body in its range (and written by opt_list).
+ *
+ * Where the code may only use the general registers
+ * (ZC_FEAT_GENERAL_REGS_ONLY), at any level and after the passes, the
+ * floating constants of a block of a function with a floating value are
+ * folded, a float or double constant is stored as the integer of its bytes,
+ * and the dead code that leaves behind is removed.
  */
 void ir_opt_run(struct ir_module *module, int level);
 

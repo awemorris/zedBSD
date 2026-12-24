@@ -23,6 +23,9 @@ If
 .I destructor
 is not NULL, it is called with the value of the slot when a thread terminates and the value is not NULL.
 When a thread terminates, the destructors are called up to four times, repeating while destructors store new values.
+The thread's C++
+.B thread_local
+objects are destroyed before the values of its keys.
 .PP
 .B pthread_key_delete
 frees the key for reuse.

@@ -6,12 +6,12 @@
  */
 
 /*
- * libbrotli: zedBSD's own implementation of the decoding part of
- * the Brotli library's interface.  It holds no code of the Brotli library;
- * the names and types are those of its public <brotli/types.h>, declared
- * here anew.  Base programs include it as <brotli/types.h> (usually through
- * <brotli/decode.h>); programs of the packages use the real library, whose
- * header is installed under /usr/local/include.
+ * libbrotli: zedBSD's implementation of the decoding part of
+ * the Brotli library's interface.  This header holds no code of the Brotli
+ * library; the names and types are those of its public <brotli/types.h>,
+ * declared here anew.  Base programs include it as <brotli/types.h>
+ * (usually through <brotli/decode.h>); programs of the packages use the real
+ * library, whose header is installed under /usr/local/include.
  */
 
 #ifndef KERN_BROTLI_TYPES_H
