@@ -1253,8 +1253,10 @@ and
 and
 .BR at .
 .PP
-Of the Advanced SIMD (vector) instructions, these are known: the integer
-instructions that take registers of one shape (the additions, subtractions,
+The Advanced SIMD (vector) instructions of Armv8-A are known, but not the
+cryptographic, half-precision, dot product and later extensions.
+The integer instructions are those
+that take registers of one shape (the additions, subtractions,
 comparisons, shifts by a register, minima and maxima, absolute differences,
 multiplications, the logical instructions and
 .B mov
@@ -1302,7 +1304,7 @@ the permutations
 .B zip1
 and
 .BR zip2 );
-.B ext
+.BR ext ,
 the table lookups
 .B tbl
 and
@@ -1314,7 +1316,10 @@ and the instructions with an immediate operand
 .BR bic
 and
 .BR fmov ).
-The immediate of the last group is a number from 0 to 255, shifted left by
+.B fmov
+takes a floating-point immediate as the scalar
+.B fmov
+does; the immediate of the others is a number from 0 to 255, shifted left by
 .B "lsl #n"
 or
 .B "msl #n"
@@ -1324,6 +1329,21 @@ and
 .B d0
 .B movi
 takes a 64-bit value whose bytes are each 0 or 0xff.
+.PP
+The floating-point instructions of vectors are known as well: arithmetic,
+comparisons (with each other and with
+.BR #0.0 ),
+minima and maxima, conversions to and from integers and between the sizes,
+rounding, reciprocal estimates and reductions, such as
+.BR fadd ,
+.BR fcmgt ,
+.BR fcvtzs ,
+.BR fcvtl ,
+.B frintn
+and
+.BR fmaxv ,
+with elements of single and double precision, and the conversions to and from
+half precision.
 .PP
 The loads and stores of structures are known too:
 .BR ld1 ,
@@ -1348,6 +1368,7 @@ or by a register,
 .BR "[xn], xm" .
 A list of elements takes the index after the braces, as in
 .BR "{ v0.s, v1.s }[1]" .
+.PP
 A vector register is written with its arrangement, such as
 .B v0.16b
 or
@@ -1376,7 +1397,6 @@ works on the upper halves of the narrow side, whose register is then
 Where an instruction has a scalar form, it takes the scalar register names,
 as in
 .BR "add d0, d1, d2" .
-The other vector instructions are unknown.
 .PP
 The Scalable Vector Extension (SVE and SVE2) and the Scalable Matrix
 Extension (SME and SME2) are not supported.

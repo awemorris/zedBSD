@@ -100,7 +100,8 @@ enum a64_vec_shape {
 	A64VS_E2,		/* a lane of the element in each of 2 registers */
 	A64VS_E3,		/* a lane of the element in each of 3 registers */
 	A64VS_E4,		/* a lane of the element in each of 4 registers */
-	A64VS_MEM		/* [base], [base], #n or [base], xm; the last operand of its form */
+	A64VS_MEM,		/* [base], [base], #n or [base], xm; the last operand of its form */
+	A64VS_FZERO		/* #0.0 or #0, which the word does not hold */
 };
 
 /*
@@ -143,7 +144,9 @@ enum a64_vec_size {
 	A64VK_FP,		/* the size of a floating-point element in bit 22, Q and the scalar class */
 	A64VK_GEN,		/* Q in bit 30 and the element size as the lowest set bit of imm5 (dup from a register) */
 	A64VK_QBIT,		/* Q in bit 30 only, without the scalar class (movi of d0 and of v0.2d) */
-	A64VK_LDST		/* Q in bit 30 and the element size in bits 11:10 */
+	A64VK_LDST,		/* Q in bit 30 and the element size in bits 11:10 */
+	A64VK_FPW,		/* the size of the narrow side of a conversion in bit 22 (half or single), Q and the scalar class */
+	A64VK_FPONLY		/* the size of a floating-point element in bit 22, for a base that is a scalar form */
 };
 
 /* One form of a vector instruction. */
@@ -165,7 +168,10 @@ struct a64_vec_form {
  * different, vector by indexed element, shift by immediate, copy, permute,
  * extract and table lookup, the moves between a general register and the
  * upper half of a vector register, modified immediate, the loads and stores
- * of multiple and of single structures, and the scalar forms of them.  The compare instructions written with the second
+ * of multiple and of single structures, and the scalar forms of them; the
+ * floating-point forms of these.  A comparison with zero takes #0.0, and the
+ * comparisons written the other way round (fcmle, fcmlt, facle and faclt of
+ * two registers) are the aliases of fcmge, fcmgt, facge and facgt.  The compare instructions written with the second
  * source first (cmlt, cmlo, cmle and cmls of two registers) are the aliases
  * of cmgt, cmhi, cmge and cmhs, mov of a vector is orr of the source twice,
  * and sxtl and uxtl are sshll and ushll by 0.
@@ -410,6 +416,85 @@ static const struct a64_vec_form a64_vec_forms[] = {
 	{ "ld2r", { A64VS_L2, A64VS_MEM, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_R, A64VK_LDST, 0, 0x0D60C000U },
 	{ "ld3r", { A64VS_L3, A64VS_MEM, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_R, A64VK_LDST, 0, 0x0D40E000U },
 	{ "ld4r", { A64VS_L4, A64VS_MEM, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_R, A64VK_LDST, 0, 0x0D60E000U },
+	/* floating point three same */
+	{ "fmaxnm", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_F, A64VK_FP, 0, 0x0E20C400U },
+	{ "fmla", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_F, A64VK_FP, 0, 0x0E20CC00U },
+	{ "fadd", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_F, A64VK_FP, 0, 0x0E20D400U },
+	{ "fmulx", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x0E20DC00U },
+	{ "fcmeq", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x0E20E400U },
+	{ "fmax", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_F, A64VK_FP, 0, 0x0E20F400U },
+	{ "frecps", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x0E20FC00U },
+	{ "fminnm", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_F, A64VK_FP, 0, 0x0EA0C400U },
+	{ "fmls", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_F, A64VK_FP, 0, 0x0EA0CC00U },
+	{ "fsub", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_F, A64VK_FP, 0, 0x0EA0D400U },
+	{ "fmin", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_F, A64VK_FP, 0, 0x0EA0F400U },
+	{ "frsqrts", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x0EA0FC00U },
+	{ "fmaxnmp", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_F, A64VK_FP, 0, 0x2E20C400U },
+	{ "faddp", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_F, A64VK_FP, 0, 0x2E20D400U },
+	{ "fmul", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_F, A64VK_FP, 0, 0x2E20DC00U },
+	{ "fcmge", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x2E20E400U },
+	{ "facge", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x2E20EC00U },
+	{ "fmaxp", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_F, A64VK_FP, 0, 0x2E20F400U },
+	{ "fdiv", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_F, A64VK_FP, 0, 0x2E20FC00U },
+	{ "fminnmp", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_F, A64VK_FP, 0, 0x2EA0C400U },
+	{ "fabd", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x2EA0D400U },
+	{ "fcmgt", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x2EA0E400U },
+	{ "facgt", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x2EA0EC00U },
+	{ "fminp", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_F, A64VK_FP, 0, 0x2EA0F400U },
+	{ "fcmle", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RM, A64VF_RN, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x2E20E400U },
+	{ "fcmlt", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RM, A64VF_RN, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x2EA0E400U },
+	{ "facle", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RM, A64VF_RN, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x2E20EC00U },
+	{ "faclt", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RM, A64VF_RN, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x2EA0EC00U },
+	/* floating point two registers */
+	{ "fcmgt", { A64VS_T, A64VS_T, A64VS_FZERO, 0 }, { A64VF_RD, A64VF_RN, A64VF_NONE, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x0EA0C800U },
+	{ "fcmge", { A64VS_T, A64VS_T, A64VS_FZERO, 0 }, { A64VF_RD, A64VF_RN, A64VF_NONE, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x2EA0C800U },
+	{ "fcmeq", { A64VS_T, A64VS_T, A64VS_FZERO, 0 }, { A64VF_RD, A64VF_RN, A64VF_NONE, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x0EA0D800U },
+	{ "fcmle", { A64VS_T, A64VS_T, A64VS_FZERO, 0 }, { A64VF_RD, A64VF_RN, A64VF_NONE, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x2EA0D800U },
+	{ "fcmlt", { A64VS_T, A64VS_T, A64VS_FZERO, 0 }, { A64VF_RD, A64VF_RN, A64VF_NONE, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x0EA0E800U },
+	{ "fabs", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_F, A64VK_FP, 0, 0x0EA0F800U },
+	{ "fneg", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_F, A64VK_FP, 0, 0x2EA0F800U },
+	{ "fsqrt", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_F, A64VK_FP, 0, 0x2EA1F800U },
+	{ "fcvtn", { A64VS_T, A64VS_TW, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_NHS, A64VK_FPW, 1, 0x0E216800U },
+	{ "fcvtl", { A64VS_TW, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_NHS, A64VK_FPW, 1, 0x0E217800U },
+	{ "fcvtxn", { A64VS_T, A64VS_TW, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_2S | A64VA_SS, A64VK_FPW, 1, 0x2E216800U },
+	{ "frintn", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_F, A64VK_FP, 0, 0x0E218800U },
+	{ "frintm", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_F, A64VK_FP, 0, 0x0E219800U },
+	{ "frintp", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_F, A64VK_FP, 0, 0x0EA18800U },
+	{ "frintz", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_F, A64VK_FP, 0, 0x0EA19800U },
+	{ "frinta", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_F, A64VK_FP, 0, 0x2E218800U },
+	{ "frintx", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_F, A64VK_FP, 0, 0x2E219800U },
+	{ "frinti", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_F, A64VK_FP, 0, 0x2EA19800U },
+	{ "fcvtns", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x0E21A800U },
+	{ "fcvtnu", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x2E21A800U },
+	{ "fcvtms", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x0E21B800U },
+	{ "fcvtmu", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x2E21B800U },
+	{ "fcvtas", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x0E21C800U },
+	{ "fcvtau", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x2E21C800U },
+	{ "scvtf", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x0E21D800U },
+	{ "ucvtf", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x2E21D800U },
+	{ "fcvtps", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x0EA1A800U },
+	{ "fcvtpu", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x2EA1A800U },
+	{ "fcvtzs", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x0EA1B800U },
+	{ "fcvtzu", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x2EA1B800U },
+	{ "urecpe", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_2S | A64VA_4S, A64VK_FP, 0, 0x0EA1C800U },
+	{ "ursqrte", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_2S | A64VA_4S, A64VK_FP, 0, 0x2EA1C800U },
+	{ "frecpe", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x0EA1D800U },
+	{ "frsqrte", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x2EA1D800U },
+	{ "frecpx", { A64VS_T, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x0EA1F800U },
+	{ "scvtf", { A64VS_T, A64VS_T, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHR, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_Q, 0, 0x0F00E400U },
+	{ "ucvtf", { A64VS_T, A64VS_T, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHR, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_Q, 0, 0x2F00E400U },
+	{ "fcvtzs", { A64VS_T, A64VS_T, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHR, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_Q, 0, 0x0F00FC00U },
+	{ "fcvtzu", { A64VS_T, A64VS_T, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHR, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_Q, 0, 0x2F00FC00U },
+	/* floating point across lanes and the scalar pair */
+	{ "fmaxnmv", { A64VS_TE, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_4S, A64VK_FP, 0, 0x2E30C800U },
+	{ "fmaxv", { A64VS_TE, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_4S, A64VK_FP, 0, 0x2E30F800U },
+	{ "fminnmv", { A64VS_TE, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_4S, A64VK_FP, 0, 0x2EB0C800U },
+	{ "fminv", { A64VS_TE, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_4S, A64VK_FP, 0, 0x2EB0F800U },
+	{ "fmaxnmp", { A64VS_TE, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_2S | A64VA_2D, A64VK_FPONLY, 0, 0x7E30C800U },
+	{ "faddp", { A64VS_TE, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_2S | A64VA_2D, A64VK_FPONLY, 0, 0x7E30D800U },
+	{ "fmaxp", { A64VS_TE, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_2S | A64VA_2D, A64VK_FPONLY, 0, 0x7E30F800U },
+	{ "fminnmp", { A64VS_TE, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_2S | A64VA_2D, A64VK_FPONLY, 0, 0x7EB0C800U },
+	{ "fminp", { A64VS_TE, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_2S | A64VA_2D, A64VK_FPONLY, 0, 0x7EB0F800U },
 	{ NULL, { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, 0, 0, 0, 0 }
 };
 
@@ -767,6 +852,12 @@ a64_vec_shape_matches(
 			return 0;
 		return 1;
 
+	case A64VS_FZERO:
+		/* +0.0 has all its bits clear; an integer 0 is taken as below. */
+		if (operand->kind == A64_OPD_FIMM && operand->expr.value != 0)
+			return 0;
+		/* FALLTHROUGH */
+
 	case A64VS_FIMM:
 		if (operand->kind == A64_OPD_FIMM)
 			return 1;
@@ -780,7 +871,7 @@ a64_vec_shape_matches(
 		constant = a64_is_constant(&operand->expr);
 		if (!constant)
 			return 0;
-		if (shape == A64VS_ZERO && operand->expr.value != 0)
+		if ((shape == A64VS_ZERO || shape == A64VS_FZERO) && operand->expr.value != 0)
 			return 0;
 		return 1;
 
@@ -1047,6 +1138,10 @@ a64_vec_size_bits(
 		return 0;
 	}
 
+	/* The scalar pairs of floating-point elements have their class in the base. */
+	if (size_kind == A64VK_FPONLY)
+		return (uint32_t)(a64_vec_element(t) - 2) << 22;
+
 	/* Q for a 128-bit vector, or the scalar class. */
 	bits = 0;
 	if (t >= A64_VEC_SCALAR)
@@ -1063,6 +1158,8 @@ a64_vec_size_bits(
 		bits |= (8U << a64_vec_element(t)) << 16;
 	if (size_kind == A64VK_FP)
 		bits |= (uint32_t)(a64_vec_element(t) - 2) << 22;
+	if (size_kind == A64VK_FPW)
+		bits |= (uint32_t)(a64_vec_element(t) - 1) << 22;
 	if (size_kind == A64VK_GEN)
 		bits |= (1U << a64_vec_element(t)) << 16;
 	if (size_kind == A64VK_LDST)

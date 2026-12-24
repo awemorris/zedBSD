@@ -2332,6 +2332,199 @@ static const struct a64_vector vec_mem_vectors[] = {
 };
 
 /*
+ * The floating-point forms: three of a kind, two registers, the conversions between sizes, those with a fixed-point
+ * shift and the reductions.  sz (bit 22) is 1 for double precision.
+ */
+static const struct a64_vector vec_fp_vectors[] = {
+	{ "fmaxnm v5.2s, v16.2s, v3.2s", 0x0E23C605U, "FMAXNM: 0x0E20C400 | 5 | 16<<5 | 3<<16" },
+	{ "fmaxnm v6.2d, v17.2d, v4.2d", 0x4E64C626U, "FMAXNM: 0x0E20C400 | 6 | 17<<5 | 4<<16 | Q<<30 | 1<<22 (size)" },
+	{ "fmla v7.2s, v18.2s, v5.2s", 0x0E25CE47U, "FMLA: 0x0E20CC00 | 7 | 18<<5 | 5<<16" },
+	{ "fmla v8.2d, v19.2d, v6.2d", 0x4E66CE68U, "FMLA: 0x0E20CC00 | 8 | 19<<5 | 6<<16 | Q<<30 | 1<<22 (size)" },
+	{ "fadd v9.2s, v20.2s, v7.2s", 0x0E27D689U, "FADD: 0x0E20D400 | 9 | 20<<5 | 7<<16" },
+	{ "fadd v10.2d, v21.2d, v8.2d", 0x4E68D6AAU, "FADD: 0x0E20D400 | 10 | 21<<5 | 8<<16 | Q<<30 | 1<<22 (size)" },
+	{ "fmulx v11.2s, v22.2s, v9.2s", 0x0E29DECBU, "FMULX: 0x0E20DC00 | 11 | 22<<5 | 9<<16" },
+	{ "fmulx v12.2d, v23.2d, v10.2d", 0x4E6ADEECU, "FMULX: 0x0E20DC00 | 12 | 23<<5 | 10<<16 | Q<<30 | 1<<22 (size)" },
+	{ "fmulx d13, d24, d11", 0x5E6BDF0DU, "FMULX: 0x0E20DC00 | 0x50000000 (scalar) | 13 | 24<<5 | 11<<16 | 1<<22 (size)" },
+	{ "fcmeq v14.2s, v25.2s, v12.2s", 0x0E2CE72EU, "FCMEQ: 0x0E20E400 | 14 | 25<<5 | 12<<16" },
+	{ "fcmeq v15.2d, v26.2d, v13.2d", 0x4E6DE74FU, "FCMEQ: 0x0E20E400 | 15 | 26<<5 | 13<<16 | Q<<30 | 1<<22 (size)" },
+	{ "fcmeq d16, d27, d14", 0x5E6EE770U, "FCMEQ: 0x0E20E400 | 0x50000000 (scalar) | 16 | 27<<5 | 14<<16 | 1<<22 (size)" },
+	{ "fmax v17.2s, v28.2s, v15.2s", 0x0E2FF791U, "FMAX: 0x0E20F400 | 17 | 28<<5 | 15<<16" },
+	{ "fmax v18.2d, v29.2d, v0.2d", 0x4E60F7B2U, "FMAX: 0x0E20F400 | 18 | 29<<5 | 0<<16 | Q<<30 | 1<<22 (size)" },
+	{ "frecps v19.2s, v30.2s, v1.2s", 0x0E21FFD3U, "FRECPS: 0x0E20FC00 | 19 | 30<<5 | 1<<16" },
+	{ "frecps v20.2d, v31.2d, v2.2d", 0x4E62FFF4U, "FRECPS: 0x0E20FC00 | 20 | 31<<5 | 2<<16 | Q<<30 | 1<<22 (size)" },
+	{ "frecps d21, d0, d3", 0x5E63FC15U, "FRECPS: 0x0E20FC00 | 0x50000000 (scalar) | 21 | 0<<5 | 3<<16 | 1<<22 (size)" },
+	{ "fminnm v22.2s, v1.2s, v4.2s", 0x0EA4C436U, "FMINNM: 0x0EA0C400 | 22 | 1<<5 | 4<<16" },
+	{ "fminnm v23.2d, v2.2d, v5.2d", 0x4EE5C457U, "FMINNM: 0x0EA0C400 | 23 | 2<<5 | 5<<16 | Q<<30 | 1<<22 (size)" },
+	{ "fmls v24.2s, v3.2s, v6.2s", 0x0EA6CC78U, "FMLS: 0x0EA0CC00 | 24 | 3<<5 | 6<<16" },
+	{ "fmls v25.2d, v4.2d, v7.2d", 0x4EE7CC99U, "FMLS: 0x0EA0CC00 | 25 | 4<<5 | 7<<16 | Q<<30 | 1<<22 (size)" },
+	{ "fsub v26.2s, v5.2s, v8.2s", 0x0EA8D4BAU, "FSUB: 0x0EA0D400 | 26 | 5<<5 | 8<<16" },
+	{ "fsub v27.2d, v6.2d, v9.2d", 0x4EE9D4DBU, "FSUB: 0x0EA0D400 | 27 | 6<<5 | 9<<16 | Q<<30 | 1<<22 (size)" },
+	{ "fmin v28.2s, v7.2s, v10.2s", 0x0EAAF4FCU, "FMIN: 0x0EA0F400 | 28 | 7<<5 | 10<<16" },
+	{ "fmin v29.2d, v8.2d, v11.2d", 0x4EEBF51DU, "FMIN: 0x0EA0F400 | 29 | 8<<5 | 11<<16 | Q<<30 | 1<<22 (size)" },
+	{ "frsqrts v30.2s, v9.2s, v12.2s", 0x0EACFD3EU, "FRSQRTS: 0x0EA0FC00 | 30 | 9<<5 | 12<<16" },
+	{ "frsqrts v31.2d, v10.2d, v13.2d", 0x4EEDFD5FU, "FRSQRTS: 0x0EA0FC00 | 31 | 10<<5 | 13<<16 | Q<<30 | 1<<22 (size)" },
+	{ "frsqrts d0, d11, d14", 0x5EEEFD60U, "FRSQRTS: 0x0EA0FC00 | 0x50000000 (scalar) | 0 | 11<<5 | 14<<16 | 1<<22 (size)" },
+	{ "fmaxnmp v1.2s, v12.2s, v15.2s", 0x2E2FC581U, "FMAXNMP: 0x2E20C400 | 1 | 12<<5 | 15<<16" },
+	{ "fmaxnmp v2.2d, v13.2d, v0.2d", 0x6E60C5A2U, "FMAXNMP: 0x2E20C400 | 2 | 13<<5 | 0<<16 | Q<<30 | 1<<22 (size)" },
+	{ "faddp v3.2s, v14.2s, v1.2s", 0x2E21D5C3U, "FADDP: 0x2E20D400 | 3 | 14<<5 | 1<<16" },
+	{ "faddp v4.2d, v15.2d, v2.2d", 0x6E62D5E4U, "FADDP: 0x2E20D400 | 4 | 15<<5 | 2<<16 | Q<<30 | 1<<22 (size)" },
+	{ "fmul v5.2s, v16.2s, v3.2s", 0x2E23DE05U, "FMUL: 0x2E20DC00 | 5 | 16<<5 | 3<<16" },
+	{ "fmul v6.2d, v17.2d, v4.2d", 0x6E64DE26U, "FMUL: 0x2E20DC00 | 6 | 17<<5 | 4<<16 | Q<<30 | 1<<22 (size)" },
+	{ "fcmge v7.2s, v18.2s, v5.2s", 0x2E25E647U, "FCMGE: 0x2E20E400 | 7 | 18<<5 | 5<<16" },
+	{ "fcmge v8.2d, v19.2d, v6.2d", 0x6E66E668U, "FCMGE: 0x2E20E400 | 8 | 19<<5 | 6<<16 | Q<<30 | 1<<22 (size)" },
+	{ "fcmge d9, d20, d7", 0x7E67E689U, "FCMGE: 0x2E20E400 | 0x50000000 (scalar) | 9 | 20<<5 | 7<<16 | 1<<22 (size)" },
+	{ "facge v10.2s, v21.2s, v8.2s", 0x2E28EEAAU, "FACGE: 0x2E20EC00 | 10 | 21<<5 | 8<<16" },
+	{ "facge v11.2d, v22.2d, v9.2d", 0x6E69EECBU, "FACGE: 0x2E20EC00 | 11 | 22<<5 | 9<<16 | Q<<30 | 1<<22 (size)" },
+	{ "facge d12, d23, d10", 0x7E6AEEECU, "FACGE: 0x2E20EC00 | 0x50000000 (scalar) | 12 | 23<<5 | 10<<16 | 1<<22 (size)" },
+	{ "fmaxp v13.2s, v24.2s, v11.2s", 0x2E2BF70DU, "FMAXP: 0x2E20F400 | 13 | 24<<5 | 11<<16" },
+	{ "fmaxp v14.2d, v25.2d, v12.2d", 0x6E6CF72EU, "FMAXP: 0x2E20F400 | 14 | 25<<5 | 12<<16 | Q<<30 | 1<<22 (size)" },
+	{ "fdiv v15.2s, v26.2s, v13.2s", 0x2E2DFF4FU, "FDIV: 0x2E20FC00 | 15 | 26<<5 | 13<<16" },
+	{ "fdiv v16.2d, v27.2d, v14.2d", 0x6E6EFF70U, "FDIV: 0x2E20FC00 | 16 | 27<<5 | 14<<16 | Q<<30 | 1<<22 (size)" },
+	{ "fminnmp v17.2s, v28.2s, v15.2s", 0x2EAFC791U, "FMINNMP: 0x2EA0C400 | 17 | 28<<5 | 15<<16" },
+	{ "fminnmp v18.2d, v29.2d, v0.2d", 0x6EE0C7B2U, "FMINNMP: 0x2EA0C400 | 18 | 29<<5 | 0<<16 | Q<<30 | 1<<22 (size)" },
+	{ "fabd v19.2s, v30.2s, v1.2s", 0x2EA1D7D3U, "FABD: 0x2EA0D400 | 19 | 30<<5 | 1<<16" },
+	{ "fabd v20.2d, v31.2d, v2.2d", 0x6EE2D7F4U, "FABD: 0x2EA0D400 | 20 | 31<<5 | 2<<16 | Q<<30 | 1<<22 (size)" },
+	{ "fabd d21, d0, d3", 0x7EE3D415U, "FABD: 0x2EA0D400 | 0x50000000 (scalar) | 21 | 0<<5 | 3<<16 | 1<<22 (size)" },
+	{ "fcmgt v22.2s, v1.2s, v4.2s", 0x2EA4E436U, "FCMGT: 0x2EA0E400 | 22 | 1<<5 | 4<<16" },
+	{ "fcmgt v23.2d, v2.2d, v5.2d", 0x6EE5E457U, "FCMGT: 0x2EA0E400 | 23 | 2<<5 | 5<<16 | Q<<30 | 1<<22 (size)" },
+	{ "fcmgt d24, d3, d6", 0x7EE6E478U, "FCMGT: 0x2EA0E400 | 0x50000000 (scalar) | 24 | 3<<5 | 6<<16 | 1<<22 (size)" },
+	{ "facgt v25.2s, v4.2s, v7.2s", 0x2EA7EC99U, "FACGT: 0x2EA0EC00 | 25 | 4<<5 | 7<<16" },
+	{ "facgt v26.2d, v5.2d, v8.2d", 0x6EE8ECBAU, "FACGT: 0x2EA0EC00 | 26 | 5<<5 | 8<<16 | Q<<30 | 1<<22 (size)" },
+	{ "facgt d27, d6, d9", 0x7EE9ECDBU, "FACGT: 0x2EA0EC00 | 0x50000000 (scalar) | 27 | 6<<5 | 9<<16 | 1<<22 (size)" },
+	{ "fminp v28.2s, v7.2s, v10.2s", 0x2EAAF4FCU, "FMINP: 0x2EA0F400 | 28 | 7<<5 | 10<<16" },
+	{ "fminp v29.2d, v8.2d, v11.2d", 0x6EEBF51DU, "FMINP: 0x2EA0F400 | 29 | 8<<5 | 11<<16 | Q<<30 | 1<<22 (size)" },
+	{ "fcmle v30.2s, v9.2s, v12.2s", 0x2E29E59EU, "FCMLE: 0x2E20E400 | 30 | 9<<16 | 12<<5" },
+	{ "fcmle v31.2d, v10.2d, v13.2d", 0x6E6AE5BFU, "FCMLE: 0x2E20E400 | 31 | 10<<16 | 13<<5 | Q<<30 | 1<<22 (size)" },
+	{ "fcmle d0, d11, d14", 0x7E6BE5C0U, "FCMLE: 0x2E20E400 | 0x50000000 (scalar) | 0 | 11<<16 | 14<<5 | 1<<22 (size)" },
+	{ "fcmlt v1.2s, v12.2s, v15.2s", 0x2EACE5E1U, "FCMLT: 0x2EA0E400 | 1 | 12<<16 | 15<<5" },
+	{ "fcmlt v2.2d, v13.2d, v0.2d", 0x6EEDE402U, "FCMLT: 0x2EA0E400 | 2 | 13<<16 | 0<<5 | Q<<30 | 1<<22 (size)" },
+	{ "fcmlt d3, d14, d1", 0x7EEEE423U, "FCMLT: 0x2EA0E400 | 0x50000000 (scalar) | 3 | 14<<16 | 1<<5 | 1<<22 (size)" },
+	{ "facle v4.2s, v15.2s, v2.2s", 0x2E2FEC44U, "FACLE: 0x2E20EC00 | 4 | 15<<16 | 2<<5" },
+	{ "facle v5.2d, v16.2d, v3.2d", 0x6E70EC65U, "FACLE: 0x2E20EC00 | 5 | 16<<16 | 3<<5 | Q<<30 | 1<<22 (size)" },
+	{ "facle d6, d17, d4", 0x7E71EC86U, "FACLE: 0x2E20EC00 | 0x50000000 (scalar) | 6 | 17<<16 | 4<<5 | 1<<22 (size)" },
+	{ "faclt v7.2s, v18.2s, v5.2s", 0x2EB2ECA7U, "FACLT: 0x2EA0EC00 | 7 | 18<<16 | 5<<5" },
+	{ "faclt v8.2d, v19.2d, v6.2d", 0x6EF3ECC8U, "FACLT: 0x2EA0EC00 | 8 | 19<<16 | 6<<5 | Q<<30 | 1<<22 (size)" },
+	{ "faclt d9, d20, d7", 0x7EF4ECE9U, "FACLT: 0x2EA0EC00 | 0x50000000 (scalar) | 9 | 20<<16 | 7<<5 | 1<<22 (size)" },
+	{ "fcmgt v10.2s, v21.2s, #0.0", 0x0EA0CAAAU, "FCMGT: 0x0EA0C800 | 10 | 21<<5" },
+	{ "fcmgt v11.2d, v22.2d, #0.0", 0x4EE0CACBU, "FCMGT: 0x0EA0C800 | 11 | 22<<5 | Q<<30 | 1<<22 (size)" },
+	{ "fcmgt d12, d23, #0.0", 0x5EE0CAECU, "FCMGT: 0x0EA0C800 | 0x50000000 (scalar) | 12 | 23<<5 | 1<<22 (size)" },
+	{ "fcmge v13.2s, v24.2s, #0.0", 0x2EA0CB0DU, "FCMGE: 0x2EA0C800 | 13 | 24<<5" },
+	{ "fcmge v14.2d, v25.2d, #0.0", 0x6EE0CB2EU, "FCMGE: 0x2EA0C800 | 14 | 25<<5 | Q<<30 | 1<<22 (size)" },
+	{ "fcmge d15, d26, #0.0", 0x7EE0CB4FU, "FCMGE: 0x2EA0C800 | 0x50000000 (scalar) | 15 | 26<<5 | 1<<22 (size)" },
+	{ "fcmeq v16.2s, v27.2s, #0.0", 0x0EA0DB70U, "FCMEQ: 0x0EA0D800 | 16 | 27<<5" },
+	{ "fcmeq v17.2d, v28.2d, #0.0", 0x4EE0DB91U, "FCMEQ: 0x0EA0D800 | 17 | 28<<5 | Q<<30 | 1<<22 (size)" },
+	{ "fcmeq d18, d29, #0.0", 0x5EE0DBB2U, "FCMEQ: 0x0EA0D800 | 0x50000000 (scalar) | 18 | 29<<5 | 1<<22 (size)" },
+	{ "fcmle v19.2s, v30.2s, #0.0", 0x2EA0DBD3U, "FCMLE: 0x2EA0D800 | 19 | 30<<5" },
+	{ "fcmle v20.2d, v31.2d, #0.0", 0x6EE0DBF4U, "FCMLE: 0x2EA0D800 | 20 | 31<<5 | Q<<30 | 1<<22 (size)" },
+	{ "fcmle d21, d0, #0.0", 0x7EE0D815U, "FCMLE: 0x2EA0D800 | 0x50000000 (scalar) | 21 | 0<<5 | 1<<22 (size)" },
+	{ "fcmlt v22.2s, v1.2s, #0.0", 0x0EA0E836U, "FCMLT: 0x0EA0E800 | 22 | 1<<5" },
+	{ "fcmlt v23.2d, v2.2d, #0.0", 0x4EE0E857U, "FCMLT: 0x0EA0E800 | 23 | 2<<5 | Q<<30 | 1<<22 (size)" },
+	{ "fcmlt d24, d3, #0.0", 0x5EE0E878U, "FCMLT: 0x0EA0E800 | 0x50000000 (scalar) | 24 | 3<<5 | 1<<22 (size)" },
+	{ "fabs v25.2s, v4.2s", 0x0EA0F899U, "FABS: 0x0EA0F800 | 25 | 4<<5" },
+	{ "fabs v26.2d, v5.2d", 0x4EE0F8BAU, "FABS: 0x0EA0F800 | 26 | 5<<5 | Q<<30 | 1<<22 (size)" },
+	{ "fneg v27.2s, v6.2s", 0x2EA0F8DBU, "FNEG: 0x2EA0F800 | 27 | 6<<5" },
+	{ "fneg v28.2d, v7.2d", 0x6EE0F8FCU, "FNEG: 0x2EA0F800 | 28 | 7<<5 | Q<<30 | 1<<22 (size)" },
+	{ "fsqrt v29.2s, v8.2s", 0x2EA1F91DU, "FSQRT: 0x2EA1F800 | 29 | 8<<5" },
+	{ "fsqrt v30.2d, v9.2d", 0x6EE1F93EU, "FSQRT: 0x2EA1F800 | 30 | 9<<5 | Q<<30 | 1<<22 (size)" },
+	{ "fcvtn v31.4h, v10.4s", 0x0E21695FU, "FCVTN: 0x0E216800 | 31 | 10<<5" },
+	{ "fcvtn v0.2s, v11.2d", 0x0E616960U, "FCVTN: 0x0E216800 | 0 | 11<<5 | 1<<22 (size)" },
+	{ "fcvtn2 v1.4s, v12.2d", 0x4E616981U, "FCVTN2: 0x0E216800 | 1 | 12<<5 | Q<<30 | 1<<22 (size)" },
+	{ "fcvtl v2.4s, v13.4h", 0x0E2179A2U, "FCVTL: 0x0E217800 | 2 | 13<<5" },
+	{ "fcvtl v3.2d, v14.2s", 0x0E6179C3U, "FCVTL: 0x0E217800 | 3 | 14<<5 | 1<<22 (size)" },
+	{ "fcvtl2 v4.2d, v15.4s", 0x4E6179E4U, "FCVTL2: 0x0E217800 | 4 | 15<<5 | Q<<30 | 1<<22 (size)" },
+	{ "fcvtxn v5.2s, v16.2d", 0x2E616A05U, "FCVTXN: 0x2E216800 | 5 | 16<<5 | 1<<22 (size)" },
+	{ "fcvtxn2 v6.4s, v17.2d", 0x6E616A26U, "FCVTXN2: 0x2E216800 | 6 | 17<<5 | Q<<30 | 1<<22 (size)" },
+	{ "fcvtxn s7, d18", 0x7E616A47U, "FCVTXN: 0x2E216800 | 0x50000000 (scalar) | 7 | 18<<5 | 1<<22 (size)" },
+	{ "frintn v8.2s, v19.2s", 0x0E218A68U, "FRINTN: 0x0E218800 | 8 | 19<<5" },
+	{ "frintn v9.2d, v20.2d", 0x4E618A89U, "FRINTN: 0x0E218800 | 9 | 20<<5 | Q<<30 | 1<<22 (size)" },
+	{ "frintm v10.2s, v21.2s", 0x0E219AAAU, "FRINTM: 0x0E219800 | 10 | 21<<5" },
+	{ "frintm v11.2d, v22.2d", 0x4E619ACBU, "FRINTM: 0x0E219800 | 11 | 22<<5 | Q<<30 | 1<<22 (size)" },
+	{ "frintp v12.2s, v23.2s", 0x0EA18AECU, "FRINTP: 0x0EA18800 | 12 | 23<<5" },
+	{ "frintp v13.2d, v24.2d", 0x4EE18B0DU, "FRINTP: 0x0EA18800 | 13 | 24<<5 | Q<<30 | 1<<22 (size)" },
+	{ "frintz v14.2s, v25.2s", 0x0EA19B2EU, "FRINTZ: 0x0EA19800 | 14 | 25<<5" },
+	{ "frintz v15.2d, v26.2d", 0x4EE19B4FU, "FRINTZ: 0x0EA19800 | 15 | 26<<5 | Q<<30 | 1<<22 (size)" },
+	{ "frinta v16.2s, v27.2s", 0x2E218B70U, "FRINTA: 0x2E218800 | 16 | 27<<5" },
+	{ "frinta v17.2d, v28.2d", 0x6E618B91U, "FRINTA: 0x2E218800 | 17 | 28<<5 | Q<<30 | 1<<22 (size)" },
+	{ "frintx v18.2s, v29.2s", 0x2E219BB2U, "FRINTX: 0x2E219800 | 18 | 29<<5" },
+	{ "frintx v19.2d, v30.2d", 0x6E619BD3U, "FRINTX: 0x2E219800 | 19 | 30<<5 | Q<<30 | 1<<22 (size)" },
+	{ "frinti v20.2s, v31.2s", 0x2EA19BF4U, "FRINTI: 0x2EA19800 | 20 | 31<<5" },
+	{ "frinti v21.2d, v0.2d", 0x6EE19815U, "FRINTI: 0x2EA19800 | 21 | 0<<5 | Q<<30 | 1<<22 (size)" },
+	{ "fcvtns v22.2s, v1.2s", 0x0E21A836U, "FCVTNS: 0x0E21A800 | 22 | 1<<5" },
+	{ "fcvtns v23.2d, v2.2d", 0x4E61A857U, "FCVTNS: 0x0E21A800 | 23 | 2<<5 | Q<<30 | 1<<22 (size)" },
+	{ "fcvtns d24, d3", 0x5E61A878U, "FCVTNS: 0x0E21A800 | 0x50000000 (scalar) | 24 | 3<<5 | 1<<22 (size)" },
+	{ "fcvtnu v25.2s, v4.2s", 0x2E21A899U, "FCVTNU: 0x2E21A800 | 25 | 4<<5" },
+	{ "fcvtnu v26.2d, v5.2d", 0x6E61A8BAU, "FCVTNU: 0x2E21A800 | 26 | 5<<5 | Q<<30 | 1<<22 (size)" },
+	{ "fcvtnu d27, d6", 0x7E61A8DBU, "FCVTNU: 0x2E21A800 | 0x50000000 (scalar) | 27 | 6<<5 | 1<<22 (size)" },
+	{ "fcvtms v28.2s, v7.2s", 0x0E21B8FCU, "FCVTMS: 0x0E21B800 | 28 | 7<<5" },
+	{ "fcvtms v29.2d, v8.2d", 0x4E61B91DU, "FCVTMS: 0x0E21B800 | 29 | 8<<5 | Q<<30 | 1<<22 (size)" },
+	{ "fcvtms d30, d9", 0x5E61B93EU, "FCVTMS: 0x0E21B800 | 0x50000000 (scalar) | 30 | 9<<5 | 1<<22 (size)" },
+	{ "fcvtmu v31.2s, v10.2s", 0x2E21B95FU, "FCVTMU: 0x2E21B800 | 31 | 10<<5" },
+	{ "fcvtmu v0.2d, v11.2d", 0x6E61B960U, "FCVTMU: 0x2E21B800 | 0 | 11<<5 | Q<<30 | 1<<22 (size)" },
+	{ "fcvtmu d1, d12", 0x7E61B981U, "FCVTMU: 0x2E21B800 | 0x50000000 (scalar) | 1 | 12<<5 | 1<<22 (size)" },
+	{ "fcvtas v2.2s, v13.2s", 0x0E21C9A2U, "FCVTAS: 0x0E21C800 | 2 | 13<<5" },
+	{ "fcvtas v3.2d, v14.2d", 0x4E61C9C3U, "FCVTAS: 0x0E21C800 | 3 | 14<<5 | Q<<30 | 1<<22 (size)" },
+	{ "fcvtas d4, d15", 0x5E61C9E4U, "FCVTAS: 0x0E21C800 | 0x50000000 (scalar) | 4 | 15<<5 | 1<<22 (size)" },
+	{ "fcvtau v5.2s, v16.2s", 0x2E21CA05U, "FCVTAU: 0x2E21C800 | 5 | 16<<5" },
+	{ "fcvtau v6.2d, v17.2d", 0x6E61CA26U, "FCVTAU: 0x2E21C800 | 6 | 17<<5 | Q<<30 | 1<<22 (size)" },
+	{ "fcvtau d7, d18", 0x7E61CA47U, "FCVTAU: 0x2E21C800 | 0x50000000 (scalar) | 7 | 18<<5 | 1<<22 (size)" },
+	{ "scvtf v8.2s, v19.2s", 0x0E21DA68U, "SCVTF: 0x0E21D800 | 8 | 19<<5" },
+	{ "scvtf v9.2d, v20.2d", 0x4E61DA89U, "SCVTF: 0x0E21D800 | 9 | 20<<5 | Q<<30 | 1<<22 (size)" },
+	{ "scvtf d10, d21", 0x5E61DAAAU, "SCVTF: 0x0E21D800 | 0x50000000 (scalar) | 10 | 21<<5 | 1<<22 (size)" },
+	{ "ucvtf v11.2s, v22.2s", 0x2E21DACBU, "UCVTF: 0x2E21D800 | 11 | 22<<5" },
+	{ "ucvtf v12.2d, v23.2d", 0x6E61DAECU, "UCVTF: 0x2E21D800 | 12 | 23<<5 | Q<<30 | 1<<22 (size)" },
+	{ "ucvtf d13, d24", 0x7E61DB0DU, "UCVTF: 0x2E21D800 | 0x50000000 (scalar) | 13 | 24<<5 | 1<<22 (size)" },
+	{ "fcvtps v14.2s, v25.2s", 0x0EA1AB2EU, "FCVTPS: 0x0EA1A800 | 14 | 25<<5" },
+	{ "fcvtps v15.2d, v26.2d", 0x4EE1AB4FU, "FCVTPS: 0x0EA1A800 | 15 | 26<<5 | Q<<30 | 1<<22 (size)" },
+	{ "fcvtps d16, d27", 0x5EE1AB70U, "FCVTPS: 0x0EA1A800 | 0x50000000 (scalar) | 16 | 27<<5 | 1<<22 (size)" },
+	{ "fcvtpu v17.2s, v28.2s", 0x2EA1AB91U, "FCVTPU: 0x2EA1A800 | 17 | 28<<5" },
+	{ "fcvtpu v18.2d, v29.2d", 0x6EE1ABB2U, "FCVTPU: 0x2EA1A800 | 18 | 29<<5 | Q<<30 | 1<<22 (size)" },
+	{ "fcvtpu d19, d30", 0x7EE1ABD3U, "FCVTPU: 0x2EA1A800 | 0x50000000 (scalar) | 19 | 30<<5 | 1<<22 (size)" },
+	{ "fcvtzs v20.2s, v31.2s", 0x0EA1BBF4U, "FCVTZS: 0x0EA1B800 | 20 | 31<<5" },
+	{ "fcvtzs v21.2d, v0.2d", 0x4EE1B815U, "FCVTZS: 0x0EA1B800 | 21 | 0<<5 | Q<<30 | 1<<22 (size)" },
+	{ "fcvtzs d22, d1", 0x5EE1B836U, "FCVTZS: 0x0EA1B800 | 0x50000000 (scalar) | 22 | 1<<5 | 1<<22 (size)" },
+	{ "fcvtzu v23.2s, v2.2s", 0x2EA1B857U, "FCVTZU: 0x2EA1B800 | 23 | 2<<5" },
+	{ "fcvtzu v24.2d, v3.2d", 0x6EE1B878U, "FCVTZU: 0x2EA1B800 | 24 | 3<<5 | Q<<30 | 1<<22 (size)" },
+	{ "fcvtzu d25, d4", 0x7EE1B899U, "FCVTZU: 0x2EA1B800 | 0x50000000 (scalar) | 25 | 4<<5 | 1<<22 (size)" },
+	{ "urecpe v26.2s, v5.2s", 0x0EA1C8BAU, "URECPE: 0x0EA1C800 | 26 | 5<<5" },
+	{ "urecpe v27.4s, v6.4s", 0x4EA1C8DBU, "URECPE: 0x0EA1C800 | 27 | 6<<5 | Q<<30" },
+	{ "ursqrte v28.2s, v7.2s", 0x2EA1C8FCU, "URSQRTE: 0x2EA1C800 | 28 | 7<<5" },
+	{ "ursqrte v29.4s, v8.4s", 0x6EA1C91DU, "URSQRTE: 0x2EA1C800 | 29 | 8<<5 | Q<<30" },
+	{ "frecpe v30.2s, v9.2s", 0x0EA1D93EU, "FRECPE: 0x0EA1D800 | 30 | 9<<5" },
+	{ "frecpe v31.2d, v10.2d", 0x4EE1D95FU, "FRECPE: 0x0EA1D800 | 31 | 10<<5 | Q<<30 | 1<<22 (size)" },
+	{ "frecpe d0, d11", 0x5EE1D960U, "FRECPE: 0x0EA1D800 | 0x50000000 (scalar) | 0 | 11<<5 | 1<<22 (size)" },
+	{ "frsqrte v1.2s, v12.2s", 0x2EA1D981U, "FRSQRTE: 0x2EA1D800 | 1 | 12<<5" },
+	{ "frsqrte v2.2d, v13.2d", 0x6EE1D9A2U, "FRSQRTE: 0x2EA1D800 | 2 | 13<<5 | Q<<30 | 1<<22 (size)" },
+	{ "frsqrte d3, d14", 0x7EE1D9C3U, "FRSQRTE: 0x2EA1D800 | 0x50000000 (scalar) | 3 | 14<<5 | 1<<22 (size)" },
+	{ "frecpx d4, d15", 0x5EE1F9E4U, "FRECPX: 0x0EA1F800 | 0x50000000 (scalar) | 4 | 15<<5 | 1<<22 (size)" },
+	{ "scvtf v5.2s, v16.2s, #3", 0x0F3DE605U, "SCVTF: 0x0F00E400 | 5 | 16<<5 | 0x3D0000 (SHR)" },
+	{ "scvtf v6.2d, v17.2d, #3", 0x4F7DE626U, "SCVTF: 0x0F00E400 | 6 | 17<<5 | Q<<30 | 0x7D0000 (SHR)" },
+	{ "scvtf d7, d18, #3", 0x5F7DE647U, "SCVTF: 0x0F00E400 | 0x50000000 (scalar) | 7 | 18<<5 | 0x7D0000 (SHR)" },
+	{ "ucvtf v8.2s, v19.2s, #3", 0x2F3DE668U, "UCVTF: 0x2F00E400 | 8 | 19<<5 | 0x3D0000 (SHR)" },
+	{ "ucvtf v9.2d, v20.2d, #3", 0x6F7DE689U, "UCVTF: 0x2F00E400 | 9 | 20<<5 | Q<<30 | 0x7D0000 (SHR)" },
+	{ "ucvtf d10, d21, #3", 0x7F7DE6AAU, "UCVTF: 0x2F00E400 | 0x50000000 (scalar) | 10 | 21<<5 | 0x7D0000 (SHR)" },
+	{ "fcvtzs v11.2s, v22.2s, #3", 0x0F3DFECBU, "FCVTZS: 0x0F00FC00 | 11 | 22<<5 | 0x3D0000 (SHR)" },
+	{ "fcvtzs v12.2d, v23.2d, #3", 0x4F7DFEECU, "FCVTZS: 0x0F00FC00 | 12 | 23<<5 | Q<<30 | 0x7D0000 (SHR)" },
+	{ "fcvtzs d13, d24, #3", 0x5F7DFF0DU, "FCVTZS: 0x0F00FC00 | 0x50000000 (scalar) | 13 | 24<<5 | 0x7D0000 (SHR)" },
+	{ "fcvtzu v14.2s, v25.2s, #3", 0x2F3DFF2EU, "FCVTZU: 0x2F00FC00 | 14 | 25<<5 | 0x3D0000 (SHR)" },
+	{ "fcvtzu v15.2d, v26.2d, #3", 0x6F7DFF4FU, "FCVTZU: 0x2F00FC00 | 15 | 26<<5 | Q<<30 | 0x7D0000 (SHR)" },
+	{ "fcvtzu d16, d27, #3", 0x7F7DFF70U, "FCVTZU: 0x2F00FC00 | 0x50000000 (scalar) | 16 | 27<<5 | 0x7D0000 (SHR)" },
+	{ "fmaxnmv s17, v28.4s", 0x6E30CB91U, "FMAXNMV: 0x2E30C800 | 17 | 28<<5 | Q<<30" },
+	{ "fmaxv s18, v29.4s", 0x6E30FBB2U, "FMAXV: 0x2E30F800 | 18 | 29<<5 | Q<<30" },
+	{ "fminnmv s19, v30.4s", 0x6EB0CBD3U, "FMINNMV: 0x2EB0C800 | 19 | 30<<5 | Q<<30" },
+	{ "fminv s20, v31.4s", 0x6EB0FBF4U, "FMINV: 0x2EB0F800 | 20 | 31<<5 | Q<<30" },
+	{ "fmaxnmp s21, v0.2s", 0x7E30C815U, "FMAXNMP: 0x7E30C800 | 21 | 0<<5" },
+	{ "fmaxnmp d22, v1.2d", 0x7E70C836U, "FMAXNMP: 0x7E30C800 | 22 | 1<<5 | 1<<22 (size)" },
+	{ "faddp s23, v2.2s", 0x7E30D857U, "FADDP: 0x7E30D800 | 23 | 2<<5" },
+	{ "faddp d24, v3.2d", 0x7E70D878U, "FADDP: 0x7E30D800 | 24 | 3<<5 | 1<<22 (size)" },
+	{ "fmaxp s25, v4.2s", 0x7E30F899U, "FMAXP: 0x7E30F800 | 25 | 4<<5" },
+	{ "fmaxp d26, v5.2d", 0x7E70F8BAU, "FMAXP: 0x7E30F800 | 26 | 5<<5 | 1<<22 (size)" },
+	{ "fminnmp s27, v6.2s", 0x7EB0C8DBU, "FMINNMP: 0x7EB0C800 | 27 | 6<<5" },
+	{ "fminnmp d28, v7.2d", 0x7EF0C8FCU, "FMINNMP: 0x7EB0C800 | 28 | 7<<5 | 1<<22 (size)" },
+	{ "fminp s29, v8.2s", 0x7EB0F91DU, "FMINP: 0x7EB0F800 | 29 | 8<<5" },
+	{ "fminp d30, v9.2d", 0x7EF0F93EU, "FMINP: 0x7EB0F800 | 30 | 9<<5 | 1<<22 (size)" }
+};
+
+/*
  * The instructions that leave a relocation: branches, addresses, the low 12 bits of an address, the GOT and the thread-local storage.
  */
 static const struct a64_reloc_vector reloc_vectors[] = {
@@ -2600,7 +2793,7 @@ static const char *const rejected_texts[] = {
 	/* Operand sizes that do not agree, and registers of the wrong kind. */
 	"add w0, x1, #1", "add x0, w1, #1", "add x0, x1, w2", "mov x0, w1", "mov w0, x1", "mov x0, s1", "ldr x0, [w1]", "ldr w0, [x1, w2]",
 	"ldr q0, [x1, w2, lsl #4]", "sxtb x0, x1", "sxtw w0, w1", "uxtb x0, w1", "uxtw x0, w1", "rev w0, x1", "fmov s0, x1", "fmov d0, w1",
-	"fadd s0, d1, d2", "fadd s0, s1", "scvtf d0, d1", "fcvtzs x0, x1", "fcvt s0, s1", "fcvt d0, d1", "fneg x0, x1", "cmp w0, x1", "tst x0, w1",
+	"fadd s0, d1, d2", "fadd s0, s1", "fcvtzs x0, x1", "fcvt s0, s1", "fcvt d0, d1", "fneg x0, x1", "cmp w0, x1", "tst x0, w1",
 	"ldaxr x0, [x1, #8]", "ldar x0, [x1, x2]", "stlxr x0, x1, [x2]", "stlxr w0, [x1]", "ldp x0, w1, [sp]", "ldp s0, d1, [sp]", "mrs w0, tpidr_el0",
 
 	/* The stack pointer and the zero register in places that take only the other. */
@@ -2746,7 +2939,14 @@ static const char *const rejected_texts[] = {
 	"ld1 { v0.b, v1.h }[0], [x0]", "ld1 { v0.b, v1.b }, [x0]", "ld4r { v0.8b, v1.8b, v2.8b, v3.8b }, [x0], #16",
 	"ld1 { v0.8b }, [x0], #16", "st1 { v0.16b }, [x0, :lo12:foo]", "ld1 { v0.16b }, [x0], sp", "ld1 { v0.16b }, [w0]",
 	"ld1r { v0.b }[0], [x0]", "st1 { v0.1s }, [x0]", "ld1 { v0.16b }, [x0], #x1", "ld1 { v0.8b }, [x0], #x1",
-	"ld2 { v0.8b-v2.8b }, [x0]", "ld1 { v0.b }[0], [x0], #2", "ld1r { v0.8b }", "ld1 { v0.s }[0], [x0, #4]", "ldr x0, [x1], xzr"
+	"ld2 { v0.8b-v2.8b }, [x0]", "ld1 { v0.b }[0], [x0], #2", "ld1r { v0.8b }", "ld1 { v0.s }[0], [x0, #4]", "ldr x0, [x1], xzr",
+
+	/* The floating-point vector instructions: arrangements, immediates and registers that no form takes. */
+	"fadd v0.8b, v1.8b, v2.8b", "fcvtl v0.4s, v1.8h", "fcvtn v0.8h, v1.4s", "fcvtxn v0.4h, v1.4s", "scvtf v0.4s, v1.4s, #33",
+	"fcmgt v0.2s, v1.2s, #1.0", "fcmgt v0.2s, v1.2s, #-0.0", "fabs v0.2s, v1.4s", "fcvtn v0.2s, v1.2s", "fcvtl v0.2d, v1.4s",
+	"faddp s0, v1.4s", "fmaxv s0, v1.2s", "fmaxv d0, v1.2d", "scvtf v0.2s, v1.2s, #0", "fcvtxn v0.2s, v1.2s", "fcvtxn d0, s1",
+	"fcmle v0.2s, v1.2s, #1", "fadd v0.4h, v1.4h, v2.4h", "frecpx v0.2s, v1.2s", "urecpe v0.2d, v1.2d", "scvtf d0, s1",
+	"fcvtzs d0, d1, #65", "fmaxnmv s0, v1.2s"
 };
 
 static void open_diagnostic_stream(void);
@@ -3665,7 +3865,7 @@ test_a64_enc_fp(void)
 {
 	static const char *const refused[] = {
 		"fmov s0", "fmov s0, x1", "fmov d0, w1", "fmov x0, s1", "fmov w0, d1", "fmov h0, h1", "fadd s0, d1, d2", "fadd s0, s1", "fadd v0, v1, v2",
-		"fcmp s0", "fcmp s0, d1", "fcvt s0, s1", "fcvt d0, d1", "scvtf d0, d1", "scvtf s0, s1", "fcvtzs x0, x1", "fcvtzu w0, w1",
+		"fcmp s0", "fcmp s0, d1", "fcvt s0, s1", "fcvt d0, d1", "fcvtzs x0, x1", "fcvtzu w0, w1",
 		"fneg x0, x1", "fmov q0, q1", "fadd q0, q1, q2", "fabs s0, d1", "fsqrt d0, x1", "fcsel d0, d1, s2, eq"
 	};
 	unsigned number;
@@ -6028,8 +6228,8 @@ static void
 check_mnemonic_has_vector(
 	const char *name)
 {
-	const struct a64_vector *tables[18];
-	unsigned counts[18];
+	const struct a64_vector *tables[19];
+	unsigned counts[19];
 	unsigned table;
 	unsigned index;
 	int found;
@@ -6071,11 +6271,13 @@ check_mnemonic_has_vector(
 	counts[16] = sizeof(vec_imm_vectors) / sizeof(vec_imm_vectors[0]);
 	tables[17] = vec_mem_vectors;
 	counts[17] = sizeof(vec_mem_vectors) / sizeof(vec_mem_vectors[0]);
+	tables[18] = vec_fp_vectors;
+	counts[18] = sizeof(vec_fp_vectors) / sizeof(vec_fp_vectors[0]);
 
 	/* Looks for a row that starts with the name. */
 	found = 0;
 	for (table = 0;
-	     table < 18 && !found;
+	     table < 19 && !found;
 	     table++) {
 		for (index = 0;
 		     index < counts[table];
@@ -6140,7 +6342,10 @@ test_a64_enc_every_mnemonic_has_vector(void)
 		"sqrshrn2", "uqrshrn", "uqrshrn2", "sshll", "sshll2", "ushll", "ushll2", "sxtl", "sxtl2", "uxtl", "uxtl2",
 		"dup", "smov", "umov", "ins", "uzp1", "trn1", "zip1", "uzp2", "trn2", "zip2", "ext", "tbl", "tbx",
 		"movi", "mvni",
-		"ld1", "ld2", "ld3", "ld4", "st1", "st2", "st3", "st4", "ld1r", "ld2r", "ld3r", "ld4r"
+		"ld1", "ld2", "ld3", "ld4", "st1", "st2", "st3", "st4", "ld1r", "ld2r", "ld3r", "ld4r",
+		"fcmeq", "frecps", "frsqrts", "fmaxnmp", "faddp", "fcmge", "facge", "fmaxp", "fminnmp", "fabd", "fcmgt", "facgt", "fminp", "fcmle",
+		"fcmlt", "facle", "faclt", "fcvtn", "fcvtn2", "fcvtl", "fcvtl2", "fcvtxn", "fcvtxn2", "urecpe", "ursqrte", "frecpe", "frsqrte", "frecpx",
+		"fmaxnmv", "fmaxv", "fminnmv", "fminv"
 	};
 	unsigned index;
 
@@ -6255,6 +6460,9 @@ test_a64_enc_vector(void)
 
 	/* The loads and stores of structures. */
 	run_vectors(vec_mem_vectors, sizeof(vec_mem_vectors) / sizeof(vec_mem_vectors[0]));
+
+	/* The floating-point instructions. */
+	run_vectors(vec_fp_vectors, sizeof(vec_fp_vectors) / sizeof(vec_fp_vectors[0]));
 }
 /*
  * Runs every test of this program and reports the counts.
