@@ -101,6 +101,7 @@ static void report_conversion(struct fe_ctx *ctx, const struct zc_loc *loc, int 
 static void report_pointer_order(struct fe_ctx *ctx, const struct zc_loc *loc, const struct fe_type *left, const struct fe_type *right);
 static struct fe_symbol *declare_implicit(struct fe_ctx *ctx, const struct fe_expr *expr);
 static struct fe_expr *sema_builtin_call(struct fe_ctx *ctx, struct fe_expr *expr, enum fe_builtin builtin);
+static int is_builtin_alloca(const struct fe_ctx *ctx, const char *name);
 static int check_arguments(struct fe_ctx *ctx, struct fe_expr *call, const struct fe_type *function_type);
 static struct fe_expr *default_argument(struct fe_ctx *ctx, struct fe_expr *argument);
 static struct fe_expr *assign_to_pointer(struct fe_ctx *ctx, struct fe_expr *expr, const struct fe_type *target, const char *context);
@@ -1442,6 +1443,32 @@ sema_builtin_call(
 }
 
 /*
+ * Tells whether a call of name, which is not declared, means the builtin alloca: 1 or 0.
+ *
+ * The GNU dialect of C89 has it, in a hosted program.  ISO C leaves the name
+ * to the program, and from C99 on the missing declaration is an error.
+ */
+static int
+is_builtin_alloca(
+	const struct fe_ctx *ctx,
+	const char *name)
+{
+	int different;
+
+	/* Only the one name is meant. */
+	different = strcmp(name, "alloca");
+	if (different != 0)
+		return 0;
+
+	/* The dialect and the environment decide. */
+	if (ctx->options->standard != FE_STD_C89 || ctx->options->gnu_dialect == 0 || ctx->options->freestanding != 0)
+		return 0;
+
+	/* Reports the builtin. */
+	return 1;
+}
+
+/*
  * Converts the arguments of a call and checks their number (C90 6.3.2.2).
  *
  * A function with a prototype takes each argument as an assignment to the
@@ -1996,6 +2023,7 @@ sema_call(
 	int is_gnu_atomic_name;
 	int is_unreachable_name;
 	int is_sync_name;
+	int is_alloca_name;
 	int is_twice;
 	int status;
 
@@ -2010,6 +2038,20 @@ sema_call(
 		is_gnu_atomic_name = strncmp(callee->name, "__atomic_", 9);
 		is_unreachable_name = strcmp(callee->name, "__zcc_unreachable");
 		is_sync_name = strncmp(callee->name, "__sync_", 7);
+
+		/* The GNU dialect knows alloca without a declaration, which -Wall still misses. */
+		is_alloca_name = 0;
+		if (symbol == NULL)
+			is_alloca_name = is_builtin_alloca(ctx, callee->name);
+
+		if (is_alloca_name != 0) {
+			if (ctx->options->warn_all != 0)
+				zc_warning(ctx->diag, &callee->loc, "implicit declaration of function '%s'", callee->name);
+
+			callee->name = "__builtin_alloca";
+			node = sema_builtin_call(ctx, expr, FE_BUILTIN_ALLOCA);
+			return node;
+		}
 
 		/* An undeclared __sync_ operation is a builtin; any other __sync_ name is an ordinary function of the runtime. */
 		if (symbol == NULL && is_sync_name == 0) {

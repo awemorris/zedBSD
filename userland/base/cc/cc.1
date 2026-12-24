@@ -4506,6 +4506,20 @@ the GNU spellings of the atomic operations,
 .B __sync_fetch_and_add
 and the like.
 .PP
+In the GNU dialect of C89
+.RB ( \-std=gnu89 )
+a call of
+.BR alloca ,
+which the program does not declare, is
+.BR __builtin_alloca ,
+as if it had included
+.IR <alloca.h> ;
+.B \-Wall
+warns about the missing declaration.
+It is an ordinary function when the program declares it, with
+.B \-ffreestanding
+and in C89 named as ISO C.
+.PP
 The alignment operators
 .B __alignof__
 and

@@ -120,6 +120,7 @@ struct fe_options {
 	int pedantic_errors;	/* -pedantic-errors: every E1 extension is an error */
 	int allow_bool;		/* accept _Bool in C89 (an E1 extension); 1 by default */
 	int warn_all;		/* -Wall: implicit int, implicit function declaration, unused, etc. */
+	int gnu_dialect;	/* the GNU dialect of the standard (cc without an ISO name of -std= and without -ansi): in C89 a call of alloca without a declaration is the builtin; 0 by default */
 	int syntax_only;	/* tests: parse and scope only (no sema, no constants, no IR) */
 	int no_codegen;		/* tests: parse, sema, constants and initializers, but no IR */
 	void (*test_hook)(void *argument, const struct fe_expr *expr);	/* tests: called with every typed full expression */

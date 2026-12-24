@@ -42,6 +42,7 @@
 
 static int open_unit(struct fe_test_unit *unit, const char *target, const char *source, unsigned flags);
 static unsigned long errors_of(const char *target, const char *source, unsigned flags);
+static void check_undeclared_alloca(const char *source, unsigned flags, int is_builtin, unsigned long warnings);
 static unsigned long errors_of_c17(const char *target, const char *source);
 static unsigned long warnings_of(const char *target, const char *source, unsigned flags);
 static void diagnostics_of(const char *target, const char *source, unsigned flags, int pedantic_errors, unsigned long *errors, unsigned long *warnings);
@@ -759,6 +760,23 @@ test_builtin_functions(void)
 		CHECK_I64(function->function->calls_alloca, 0);
 
 	fe_test_close(&unit);
+
+	/* The GNU dialect takes a call of alloca without a declaration for the builtin, which only -Wall mentions; it is not declared by that, so a later definition has its own type. */
+	check_undeclared_alloca("void t(void) { char *p = alloca(16); p[0] = 1; }\n", FE_TEST_GNU, 1, 0);
+	check_undeclared_alloca("void t(void) { char *p = (alloca)(16); p[0] = 1; }\n", FE_TEST_GNU | FE_TEST_WALL, 1, 1);
+	check_undeclared_alloca("void t(void) { alloca(16); alloca(8); }\nstatic void *alloca(unsigned long n) { return (void *)n; }\nvoid *u(void) { return alloca(1); }\n", FE_TEST_GNU, 1, 0);
+
+	/* ISO C and a freestanding program have a function of that name, which gives an int; so does a program that declares it. */
+	check_undeclared_alloca("void t(void) { char *p = alloca(16); p[0] = 1; }\n", 0, 0, 1);
+	check_undeclared_alloca("void t(void) { char *p = alloca(16); p[0] = 1; }\n", FE_TEST_GNU | FE_TEST_FREESTANDING, 0, 1);
+	check_undeclared_alloca("void *alloca(unsigned long); void t(void) { char *p = alloca(16); p[0] = 1; }\n", FE_TEST_GNU, 0, 0);
+	check_undeclared_alloca("static void *alloca(unsigned long n) { return (void *)n; }\nvoid t(void) { char *p = alloca(16); p[0] = 1; }\n", FE_TEST_GNU, 0, 0);
+	check_undeclared_alloca("void t(void *(*alloca)(int)) { char *p = alloca(16); p[0] = 1; }\n", FE_TEST_GNU, 0, 0);
+	check_undeclared_alloca("void t(void) { char *p = alloca2(16); p[0] = 1; }\n", FE_TEST_GNU, 0, 1);
+
+	/* The name alone is not declared, and the builtin takes one argument. */
+	CHECK_U64(errors_of("x86_64", "void t(void) { (void)alloca; }\n", FE_TEST_NO_CODEGEN | FE_TEST_GNU), 1);
+	CHECK_U64(errors_of("x86_64", "void t(void) { alloca(); }\n", FE_TEST_NO_CODEGEN | FE_TEST_GNU), 1);
 
 	/* expect gives its first argument as a long; the first may be a pointer. */
 	check_expression_type("x86_64", "int x = 1;", "__builtin_expect(x, 0)", "long");
@@ -3193,6 +3211,37 @@ errors_of(
 
 	/* Reports the number of errors. */
 	return errors;
+}
+
+/*
+ * Reads a source under the flags and checks whether its function t calls the
+ * builtin alloca, that there is no error, and the number of warnings.
+ */
+static void
+check_undeclared_alloca(
+	const char *source,
+	unsigned flags,
+	int is_builtin,
+	unsigned long warnings)
+{
+	struct fe_test_unit unit;
+	const struct fe_symbol *function;
+	int status;
+
+	/* Reads the source up to the typing. */
+	status = open_unit(&unit, "x86_64", source, flags | FE_TEST_NO_CODEGEN);
+	CHECK_I64(status, 0);
+	fe_test_parse(&unit);
+	CHECK_U64(fe_test_error_count(&unit), 0);
+	CHECK_U64(unit.diag.warning_count, warnings);
+
+	/* The function remembers the builtin, which grows its stack. */
+	function = symbol_of(&unit, "t");
+	CHECK(function != NULL);
+	if (function != NULL && function->function != NULL)
+		CHECK_I64(function->function->calls_alloca, is_builtin);
+
+	fe_test_close(&unit);
 }
 
 /*

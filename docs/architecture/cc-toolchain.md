@@ -539,7 +539,8 @@ written for GCC and clang often use:
   `__has_c_attribute` is 0 before C23;
 - `__extension__`, the `__builtin_va_*` family that implements `<stdarg.h>`,
   `__builtin_offsetof`, the byte-swap, infinity and NaN builtins,
-  `__builtin_alloca`, `__builtin_expect` and `__builtin_trap` (the target's
+  `__builtin_alloca` (in the GNU dialect of C89 also a call of `alloca` that is
+  not declared, in a hosted program), `__builtin_expect` and `__builtin_trap` (the target's
   trapping instruction: `ud2` on x86, `brk #1` on arm64, `ebreak` on riscv64,
   `trap` on ppc, `illegal` on m68k; control never goes on after it);
   `__builtin_unreachable` and `__builtin_complex` (the same builtins as
