@@ -75,6 +75,7 @@ static unsigned test_failures;
 /* The fakes of the compositor's other parts that the path reaches. */
 int kwl_system_dialog_showing(void) { return 0; }
 int kwl_network_secret(void) { return 0; }
+int kwl_key_view_draining(struct kwl_server *server) { (void)server; return 0; }
 int kwl_home_field_state(struct kwl_server *server, char *text, size_t size, int32_t *cursor, int32_t *anchor, int32_t *rectangle) { (void)server; (void)text; (void)size; (void)cursor; (void)anchor; (void)rectangle; return 0; }
 struct kwl_object *kwl_titlebar_field_surface(struct kwl_server *server) { (void)server; return NULL; }
 uint32_t kwl_next_serial(struct kwl_server *server) { (void)server; return 1U; }

@@ -20,3 +20,22 @@ msg	MTU
 msg	Signal
 msg	Received
 msg	Sent
+# The security key dialog's screens (key-states.c's tables), drawn with kl_tr in key-ask-draw.c.
+msg	Looking for your security key...
+msg	Insert your security key into a USB port.
+msg	A security key is connected, but you do not have permission to use it on this computer. Ask the administrator.
+msg	Touch your security key.
+msg	Touch the security key you want to use. You may need to touch it twice.
+msg	Enter the PIN of your security key.
+msg	Checking the PIN...
+msg	Too many wrong PINs. Remove the key and insert it again.
+msg	This key is not registered with this site. Insert another key.
+msg	Choose an account. The names come from the key.
+msg	This key is already registered with this site.
+msg	This key is locked after too many wrong PINs. It must be reset, which erases its registrations.
+msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Security Keys.
+msg	This site needs a key with a PIN, and this key has none. Set one with "fidoctl set-pin".
+msg	This key wants a new PIN before it can be used.
+msg	This key cannot be used for this request.
+msg	This key has no room for another registration.
+msg	The security key could not be used.

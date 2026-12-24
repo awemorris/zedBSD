@@ -55,6 +55,7 @@ int kwl_system_dialog_showing(void) { return 0; }
 int kwl_text_input_secret(struct kwl_server *server) { (void)server; return 0; }
 int kwl_text_input_enabled(struct kwl_server *server) { (void)server; return test_enabled; }
 int kwl_network_secret(void) { return 0; }
+int kwl_key_view_draining(struct kwl_server *server) { (void)server; return 0; }
 int kwl_keyboard_at(int32_t x, int32_t y) { (void)x; return y >= TEST_KEYS_TOP; }
 int kwl_keyboard_showing(void) { return 1; }
 void kwl_seat_motion(struct kwl_server *server, uint32_t time) { (void)server; (void)time; }

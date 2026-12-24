@@ -370,7 +370,7 @@ uas_submit(struct disk *disk, struct bio *bio)
 		error = EIO;
 	/* A later successful abort or flush cannot certify an uncertain write. */
 	if (error != 0 && bio->b_op == BIO_WRITE && owner->flush_error == 0)
-		owner->flush_error = error;
+		owner->flush_error = drv_usb_scsi_sticky_error(error);
 
 done:
 	mutex_unlock(&owner->lock);

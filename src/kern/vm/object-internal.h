@@ -265,6 +265,13 @@ int vm_object_cache_read_missing(struct vm_object *object, off_t offset, void *b
  */
 #define VM_OBJECT_WRITE_FAILURES_MAX	3U
 
+/*
+ * The pages of a write that takes a page which failed once, and how many
+ * such writes may fail in a row before the writes grow again.
+ */
+#define VM_OBJECT_WRITE_NARROW_PAGES	16U
+#define VM_OBJECT_WRITE_NARROW_FAILURES	2U
+
 /* How many requests one write-back of object pages keeps in flight at once. */
 #define VM_OBJECT_IO_WRITE_DEPTH	8U
 
