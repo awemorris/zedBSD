@@ -63,13 +63,13 @@ mutate() {
 }
 
 # The first GiB is searched from its bottom, as before.
-mutate M1 's/if \(pmem_tables_live && error == HAL_ERR_NOMEM\)\n/if (0)\n/'
+mutate M1 's/alloc_low_down\(req_size, alignment, block\);/alloc_ram(req_size, alignment, 0, UINT64_MAX, 0, block) == HAL_OK ? HAL_OK : alloc_low_down(req_size, alignment, block);/'
 # The search down the first GiB starts before the final tables.
-mutate M2 's/if \(pmem_tables_live && error == HAL_ERR_NOMEM\)\n/if (error == HAL_ERR_NOMEM)\n/'
+mutate M2 's/alloc_ram\(req_size, alignment, 0, UINT64_MAX, 0, block\);\n\t\}/alloc_low_down(req_size, alignment, block);\n\t}/'
 # Freeing a page does not raise the end.
-mutate M3 's/first \+ count > low_free_end\)/0)/'
+mutate M3 's/low_free_end = low_end;/(void)low_end;/'
 # Freeing raises the end to the freed run's start only.
-mutate M4 's/low_free_end = first \+ count < PMEM_HIGH_FIRST_PAGE \? first \+ count/low_free_end = first < PMEM_HIGH_FIRST_PAGE ? first/'
+mutate M4 's/low_end = first \+ count;/low_end = first;/'
 # A search does not lower the end to the highest free page first.
 mutate M5 's/\tlow_free_end = free_end\(low_free_end\);\n//'
 # A search lowers the end to the run it found.
@@ -83,7 +83,7 @@ mutate M9 's/ \| ~\(UINT32_MAX >> \(31U - \(\(end - 1U\) & 31U\)\)\)//'
 # The pages are not accounted for.
 mutate M10 's/(claim_run\(start, need\);\n)\tallocated_pages \+= need;\n(\t\*block)/$1$2/'
 # A run across the end of the first GiB is not looked for.
-mutate M11 's/(before the high RAM is mapped\. \*\/\n\tif \()error == HAL_ERR_NOMEM/$1!pmem_tables_live/'
+mutate M11 's/if \(need <= 1U\)/if (need != 0U)/'
 # The end is not set at boot.
 mutate M12 's/\tlow_free_end = PMEM_HIGH_FIRST_PAGE;\n\thal_printf/\thal_printf/'
 # The page below the one found occupied is passed over.

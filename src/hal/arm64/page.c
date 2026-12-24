@@ -92,6 +92,7 @@ static volatile unsigned pmem_tables_live;
 
 static int alloc_ram(size_t size, size_t alignment, uint32_t floor, hal_physaddr_t max_paddr, size_t boundary, hal_physaddr_t *block);
 static int alloc_low_down(size_t size, size_t alignment, hal_physaddr_t *block);
+static int alloc_across(size_t size, size_t alignment, hal_physaddr_t *block);
 static void check_boot_reach(hal_physaddr_t block, size_t size);
 static uint32_t free_end(uint32_t end);
 static uint32_t next_free(uint32_t page, uint32_t end);
@@ -354,6 +355,45 @@ alloc_low_down(
 }
 
 /*
+ * Claims the lowest fitting run that lies across the first GiB's end; the
+ * caller holds pmem_lock, alloc_ram() has checked the request, and no run
+ * that lies wholly on one side of the end fits.
+ */
+static int
+alloc_across(
+	size_t size,
+	size_t alignment,
+	hal_physaddr_t *block)
+{
+	uint32_t need, floor;
+	uint64_t window_end;
+	hal_physaddr_t last;
+	int error;
+
+	/* Rounds the request as alloc_ram() does. */
+	need = (uint32_t)((size + ARM64_PAGE_SIZE - 1) / ARM64_PAGE_SIZE);
+
+	/* One page cannot lie on both sides. */
+	if (need <= 1U)
+		return HAL_ERR_NOMEM;
+
+	/* A run holding pages on both sides lies within need - 1 pages of the end, so only that window is searched. */
+	floor = 0;
+	if (need <= PMEM_HIGH_FIRST_PAGE)
+		floor = PMEM_HIGH_FIRST_PAGE - need + 1U;
+	window_end = (uint64_t)PMEM_HIGH_FIRST_PAGE + need - 1U;
+	last = (hal_physaddr_t)(window_end * ARM64_PAGE_SIZE - 1U);
+	error = alloc_ram(size, alignment, floor, last, 0, block);
+
+	/* Reports that no run across the end fits. */
+	if (error != HAL_OK)
+		return error;
+
+	/* Succeeded: the run is claimed and accounted for. */
+	return HAL_OK;
+}
+
+/*
  * Finds the highest free page below end and reports the number of the page
  * after it, or 0 when every page below end is occupied; whole occupied words
  * are skipped at once.
@@ -510,7 +550,7 @@ free_ram(
 	hal_physaddr_t *block,
 	size_t size)
 {
-	uint32_t first, count, i, high_first;
+	uint32_t first, count, i, high_first, low_end;
 	uint64_t state;
 
 	/* Rejects an empty or misaligned release. */
@@ -552,9 +592,14 @@ free_ram(
 			first_free_high_candidate = high_first;
 	}
 
-	/* The search down the first GiB must revisit them as well. */
-	if (first < PMEM_HIGH_FIRST_PAGE && first + count > low_free_end)
-		low_free_end = first + count < PMEM_HIGH_FIRST_PAGE ? first + count : PMEM_HIGH_FIRST_PAGE;
+	/* The search down the first GiB must revisit them as well, up to the GiB's end at most. */
+	if (first < PMEM_HIGH_FIRST_PAGE) {
+		low_end = first + count;
+		if (low_end > PMEM_HIGH_FIRST_PAGE)
+			low_end = PMEM_HIGH_FIRST_PAGE;
+		if (low_end > low_free_end)
+			low_free_end = low_end;
+	}
 	arm64_irq_restore(state);
 
 	/* Clears the caller address so a double free is visible. */
@@ -583,21 +628,22 @@ hal_pmem_alloc(
 	/* Allocates with no reachability or boundary constraint. */
 	enabled = arm64_spin_lock(&pmem_lock);
 
-	/*
-	 * Looks above the first GiB first, so that the first GiB stays for
-	 * devices, but only once the final tables map that RAM.
-	 */
-	error = HAL_ERR_NOMEM;
-	if (pmem_tables_live)
+	/* RAM above the first GiB is usable only once the final tables map it. */
+	if (pmem_tables_live) {
+		/* Looks above the first GiB first, so that the first GiB stays for devices. */
 		error = alloc_ram(req_size, alignment, PMEM_HIGH_FIRST_PAGE, UINT64_MAX, 0, block);
 
-	/* Then takes the top of the first GiB, away from the devices' runs at its bottom. */
-	if (pmem_tables_live && error == HAL_ERR_NOMEM)
-		error = alloc_low_down(req_size, alignment, block);
+		/* Then takes the top of the first GiB, away from the devices' runs at its bottom. */
+		if (error == HAL_ERR_NOMEM)
+			error = alloc_low_down(req_size, alignment, block);
 
-	/* Looks anywhere from the bottom for a run across the first GiB's end, or before the high RAM is mapped. */
-	if (error == HAL_ERR_NOMEM)
+		/* Looks last for a run across the GiB's end, the only kind not looked for yet. */
+		if (error == HAL_ERR_NOMEM)
+			error = alloc_across(req_size, alignment, block);
+	} else {
+		/* Only the boot map is there yet, so takes the lowest fitting run. */
 		error = alloc_ram(req_size, alignment, 0, UINT64_MAX, 0, block);
+	}
 
 	arm64_spin_unlock(&pmem_lock, enabled);
 
