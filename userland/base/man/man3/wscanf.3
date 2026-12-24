@@ -95,8 +95,8 @@ ISO C99 and POSIX.1-2008.
 .SH NOTES
 Widths and the
 .B %n
-conversion are counted in bytes of the narrow text, not in wide
-characters.
+conversion are counted in characters, as the format is wide, not in
+bytes of the narrow text.
 A
 .B %[
 conversion stores into a narrow buffer rather than into an array of
