@@ -1067,7 +1067,8 @@ jit_bl_box_number(
  * operand's register goes: to done, for the next instruction, or the ways of
  * a conditional jump on that register when one comes next.  The boolean is
  * written first (it may be read later), and the jump's own machine code is
- * there for the entries that begin at it.
+ * there for the entries that begin at it.  With bl->no_fuse set it always
+ * goes to the next instruction.
  */
 static void
 jit_bl_result_ways(
@@ -1084,6 +1085,8 @@ jit_bl_result_ways(
 	/* The next instruction, unless it is a conditional jump on this result, with something after it. */
 	ways->when_true = done;
 	ways->when_false = done;
+	if (bl->no_fuse != 0U)
+		return;
 	words = 1U + vm_opcodes[op[0]].operand_count;
 	if (bl->word_count - pc <= words + JIT_BL_JUMP_IF_WORDS)
 		return;

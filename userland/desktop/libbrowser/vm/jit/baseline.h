@@ -33,6 +33,14 @@
  *   that is not 0; one that does none of these with vm_jit_bl_helper_plain.
  *   After the first the values are read from the frame again.
  * - It falls through to the next instruction's head, or jumps to a head.
+ * - With bl->no_fuse set it jumps to no head but the next instruction's: the
+ *   optimizing compiler, which shares the templates, binds only that head and
+ *   writes the jumps' own code itself.  A template that would jump to another
+ *   head looks at no_fuse (jit_bl_result_ways).  Jumps, conditional jumps and
+ *   the steps of a for-in or for-of loop are never given to it there.
+ * - It asks for no cold path that leaves to the step: the values the
+ *   optimizing compiler's code keeps out of the frame would be lost.
+ * - It writes at most VM_JIT_BL_INSN_MAX bytes.
  * - A conditional branch goes to a label of the same instruction, to a head,
  *   or to a cold path's label; never to the exits themselves, which may be
  *   out of its reach.
@@ -183,6 +191,7 @@ struct vm_jit_bl {
 	uint32_t islands;		/* the islands written among the instructions */
 	uint32_t stress;		/* config.stress_exit (0 off) and its seed */
 	uint32_t stress_seed;
+	uint8_t no_fuse;		/* a comparison does not jump on through the conditional jump after it (the optimizing compiler's) */
 	const struct vm_jit_feedback *feedback;	/* the unit's table to record into, or NULL when the code records nothing */
 };
 
@@ -193,6 +202,30 @@ int vm_jit_baseline_compile(struct vm_heap *heap, struct vm_code *code, unsigned
 void vm_jit_observe_placed(struct vm_heap *heap, const struct vm_code *code, const struct vm_jit_baseline *baseline);
 void vm_jit_observe_step(struct vm_heap *heap, uint32_t opcode);
 void vm_jit_observe_inside(struct interpreter *run);
+
+/*
+ * The parts of a compile that the optimizing compiler shares (baseline.c).
+ * vm_jit_bl_refused tells whether the compiler never takes a unit (0 when it
+ * may).  vm_jit_bl_begin makes the tables, the labels at the instructions'
+ * heads and the exits' labels (on a failure the caller releases what was
+ * made), and vm_jit_bl_release gives back what a compile still holds.
+ * vm_jit_bl_template writes one instruction by its template, with no label at
+ * its head, no stress, no entry of the map and no island: VM_JIT_BL_STEP says
+ * that nothing was written and the instruction is its function's.
+ * vm_jit_bl_force_island is called before each thing of at most
+ * VM_JIT_BL_INSN_MAX bytes is written, and vm_jit_bl_flush_slows writes the
+ * cold paths that wait.  vm_jit_bl_emit_enter writes the way into another
+ * unit (baseline.c).  vm_jit_bl_callee gives the address of the C function
+ * that machine code calls by its number.
+ */
+int vm_jit_bl_refused(const struct vm_heap *heap, const struct vm_code *code);
+int vm_jit_bl_begin(struct vm_jit_bl *bl, struct vm_heap *heap, struct vm_code *code);
+void vm_jit_bl_release(struct vm_jit_bl *bl);
+int vm_jit_bl_template(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
+void vm_jit_bl_force_island(struct vm_jit_bl *bl);
+void vm_jit_bl_flush_slows(struct vm_jit_bl *bl);
+void vm_jit_bl_emit_enter(struct vm_jit_bl *bl, uint32_t slots, vm_masm_label bare);
+uint64_t vm_jit_bl_callee(uint32_t number);
 
 /* What the templates share (baseline.c). */
 
