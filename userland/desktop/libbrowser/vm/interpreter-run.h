@@ -124,4 +124,13 @@ struct interpreter {
 #define VM_JIT_OP_FUNCTIONS	1
 int vm_jit_op(uint32_t opcode, void (**function)(void), uint32_t *operands);
 
+/*
+ * The same functions for a unit that records what its numbers were (vm/jit/feedback.h):
+ * each notes the kinds of its operands, then runs the instruction.  They are
+ * found by a rank from 0 to VM_JIT_OP_NOTED_COUNT - 1, which gives the opcode
+ * and the function.
+ */
+#define VM_JIT_OP_NOTED_COUNT	20U
+int vm_jit_op_noted(uint32_t rank, uint32_t *opcode, void (**function)(void));
+
 #endif

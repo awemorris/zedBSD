@@ -83,6 +83,9 @@ enum jit_bl_at {
 /* TAG added to a double's value takes the offset off, and taken from its bits adds it: the two undo each other. */
 _Static_assert(VM_VALUE_INT32_TAG + VM_VALUE_DOUBLE_OFFSET == 0, "the doubles' offset is the int32s' tag, negated");
 
+/* The two words the entrance of a unit writes its answer into are two scratch slots. */
+_Static_assert(VM_MASM_SCRATCH_SLOTS >= 2U, "the entrance's answer fits the scratch slots");
+
 /* A relay of every function the code calls fits in the room a unit's code leaves for it. */
 _Static_assert((uint64_t)VM_JIT_C_COUNT * VM_MASM_RELAY_ENTRY_MAX <= VM_MASM_RELAY_ROOM, "the relay fits its room");
 
@@ -95,6 +98,7 @@ static int jit_bl_is_head(const struct vm_jit_bl *bl, uint32_t pc);
 static void jit_bl_common_consts(struct vm_jit_bl *bl);
 static void jit_bl_range(struct vm_jit_bl *bl);
 static uint64_t jit_bl_callee(uint32_t number);
+static uint32_t jit_bl_noted(uint32_t opcode);
 static uint32_t jit_bl_value_operands(uint32_t opcode);
 static void jit_bl_helper_jump(struct vm_jit_bl *bl, uint32_t pc, uint32_t index, uint32_t count, const struct vm_masm_arg *args, vm_masm_label jump);
 static int jit_bl_ends(uint32_t opcode);
@@ -321,7 +325,9 @@ vm_jit_run(
 		jit->counts.dirty = 1;
 		return 0;
 	case JIT_BL_AT_STEP:
-		/* The instruction the code only leaves to the step goes there at once. */
+		/* The instruction the code only leaves to the step goes there at once, with its operands recorded. */
+		if (jit->mode == VM_JIT_MODE_OPT)
+			vm_jit_feedback_note(run);
 		if (jit->config.step_hist != 0U)
 			vm_jit_observe_step(heap, run->code->words[run->pc]);
 		jit->counts.steps++;
@@ -347,6 +353,8 @@ vm_jit_run(
 	jit->counts.dirty = 1;
 	reported = baseline->entry(run, &run->realm->stack[run->base + FRAME_HEADER], baseline->consts, target);
 	if (reported == INTERPRETER_STEP) {
+		if (jit->mode == VM_JIT_MODE_OPT)
+			vm_jit_feedback_note(run);
 		if (jit->config.step_hist != 0U)
 			vm_jit_observe_step(heap, run->code->words[run->pc]);
 		jit->counts.steps++;
@@ -412,6 +420,8 @@ vm_jit_bl_step(
 	uint32_t operands;
 	uint32_t values;
 	uint32_t count;
+	uint32_t number;
+	uint32_t slot;
 	int own;
 
 	/* The run, which every one takes first. */
@@ -445,9 +455,13 @@ vm_jit_bl_step(
 	if (op[0] == VM_OP_FOR_IN_NEXT || op[0] == VM_OP_FOR_OF_NEXT)
 		jump = bl->heads[pc + op[3]];
 
-	/* The instruction's function, whose number is its opcode. */
+	/* The instruction's function, whose number is its opcode, or the one that records the operands for a unit that records them. */
+	number = op[0];
+	slot = vm_jit_feedback_slot(bl->feedback, pc);
+	if (slot != VM_JIT_FEEDBACK_NONE)
+		number = jit_bl_noted(op[0]);
 	count = jit_bl_op_args(op, operands, args);
-	jit_bl_helper_jump(bl, pc, op[0], count, args, jump);
+	jit_bl_helper_jump(bl, pc, number, count, args, jump);
 }
 
 /*
@@ -774,6 +788,10 @@ jit_bl_begin(
 	if (bl->island_reach == 0U)
 		bl->island_reach = vm_masm_island_reach();
 
+	/* The type feedback is recorded only in mode 2, into the table the unit was given (NULL when it has none). */
+	if (heap->jit.mode == VM_JIT_MODE_OPT && code->jit != NULL)
+		bl->feedback = code->jit->feedback;
+
 	/* Where the code will be decides the form of its calls. */
 	jit_bl_range(bl);
 
@@ -931,6 +949,10 @@ jit_bl_common_consts(
 
 	/* The unit's constants, read when an instruction runs. */
 	bl->consts[VM_JIT_K_CONSTANTS] = (uint64_t)(uintptr_t)bl->code->constants;
+
+	/* The slots the code records its numbers in, 0 when it records none. */
+	if (bl->feedback != NULL)
+		bl->consts[VM_JIT_K_FEEDBACK] = (uint64_t)(uintptr_t)bl->feedback->slots;
 }
 
 /*
@@ -968,6 +990,7 @@ jit_bl_callee(
 	void (*function)(void);
 	uint64_t address;
 	uint32_t operands;
+	uint32_t opcode;
 	int own;
 
 	/* Each function by its number. */
@@ -986,6 +1009,14 @@ jit_bl_callee(
 		address = (uint64_t)(uintptr_t)vm_jit_observe_inside;
 		break;
 	default:
+		/* The function of an instruction that records, by its rank. */
+		if (number >= VM_JIT_C_NOTED) {
+			own = vm_jit_op_noted(number - VM_JIT_C_NOTED, &opcode, &function);
+			if (own)
+				address = (uint64_t)(uintptr_t)function;
+			break;
+		}
+
 		/* An instruction's own function, by its opcode. */
 		if (number >= VM_OPCODE_COUNT)
 			break;
@@ -997,6 +1028,31 @@ jit_bl_callee(
 
 	/* What the call goes to. */
 	return address;
+}
+
+/*
+ * Gives the number of the function that records an instruction's operands and
+ * runs it, or the opcode itself (the function that does not record) for an
+ * instruction that has none.
+ */
+static uint32_t
+jit_bl_noted(
+	uint32_t opcode)
+{
+	void (*function)(void);
+	uint32_t noted;
+	uint32_t rank;
+	int own;
+
+	/* The rank of the instruction among those that record. */
+	for (rank = 0; rank < VM_JIT_OP_NOTED_COUNT; rank++) {
+		own = vm_jit_op_noted(rank, &noted, &function);
+		if (own && noted == opcode)
+			return VM_JIT_C_NOTED + rank;
+	}
+
+	/* None: the instruction's own. */
+	return opcode;
 }
 
 /* Gives the number of an instruction's operands that its own function takes: all but a jump's. */
@@ -1126,7 +1182,7 @@ jit_bl_emit_enter(
 	vm_masm_bind(&bl->masm, bl->enter);
 	vm_jit_bl_helper_plain(bl, VM_JIT_C_ENTER, 2U, args);
 
-	/* Code to go on in, or back to the loop. */
+	/* Code to go on in, or back to the loop (whose 0 status RET holds already, and is written again to say so). */
 	vm_masm_branch_imm(&bl->masm, VM_MASM_EQ, VM_MASM_RET, 0, stays);
 	vm_masm_enter_unit(&bl->masm);
 	vm_masm_bind(&bl->masm, stays);
@@ -1422,11 +1478,19 @@ jit_bl_flush_slows(
 	if ((uint64_t)bl->masm.size - bl->exit_ret_at > bl->island_reach)
 		vm_masm_fail(&bl->masm, E2BIG);
 	vm_masm_bind(&bl->masm, exit_ret);
+	start = vm_masm_offset(&bl->masm);
+
+	/* A run moved to another frame or place goes on in its code, any other status leaves. */
 	other = vm_masm_label_new(&bl->masm);
 	vm_masm_branch32_imm(&bl->masm, VM_MASM_NE, VM_MASM_RET, INTERPRETER_AGAIN, other);
 	vm_masm_jump(&bl->masm, bl->enter);
 	vm_masm_bind(&bl->masm, other);
 	vm_masm_jump(&bl->masm, bl->exit);
+
+	/* The island reckons this as one cold path, so it is no larger than one. */
+	end = vm_masm_offset(&bl->masm);
+	if (end - start > VM_JIT_BL_SLOW_MAX)
+		vm_masm_fail(&bl->masm, EINVAL);
 
 	/* Each cold path in the order its template asked for it. */
 	for (index = 0; index < bl->slow_count; index++) {
@@ -1573,6 +1637,10 @@ jit_bl_install(
 		jit_bl_unplaced(heap, code, state, retry, error);
 		return 0;
 	}
+
+	/* The unit's type feedback, made the first time it is compiled to record it; without the memory for it the code records nothing. */
+	if (jit->mode == VM_JIT_MODE_OPT && state->feedback == NULL)
+		state->feedback = vm_jit_feedback_new(code);
 
 	/* The machine code: no memory for it now is tried again later and later, any other error is the unit's. */
 	error = jit_bl_compile_timed(heap, code, &bytes, &size, &baseline);
