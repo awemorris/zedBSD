@@ -837,6 +837,12 @@ loop_submit(
 	if (error != 0)
 		return error;
 
+	/*
+	 * The number the file system above knows its file by means nothing to
+	 * the one that holds the image, whose bytes these are.
+	 */
+	context.content_owner = 0;
+
 	/* Handles the bio condition. */
 	if (bio->b_op == BIO_FLUSH) {
 		io_stats_record(IO_LOOP_FLUSH, 0);
