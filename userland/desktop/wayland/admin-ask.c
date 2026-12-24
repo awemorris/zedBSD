@@ -100,16 +100,22 @@
 /* How dark the dialog makes every display. */
 #define ADMIN_DARK		0.55f
 
-/* The card's size and corners, the buttons' size, gap and corners, the focus ring's width, and the text's inner margin. */
+/*
+ * The card's size (narrower where the output is) and corners, its least gap to
+ * the output's sides, the buttons' size (narrower with the card), gap and
+ * corners, the focus ring's width, and the text's inner margin as a share of
+ * the card's width (one part in so many).
+ */
 #define ADMIN_CARD_WIDTH	520
 #define ADMIN_CARD_HEIGHT	300
 #define ADMIN_CARD_RADIUS	24.0f
+#define ADMIN_CARD_GAP		8
 #define ADMIN_BUTTON_WIDTH	160
 #define ADMIN_BUTTON_HEIGHT	40
 #define ADMIN_BUTTON_GAP	16
 #define ADMIN_BUTTON_RADIUS	14.0f
 #define ADMIN_RING		3
-#define ADMIN_MARGIN		32
+#define ADMIN_MARGIN_SHARE	16
 
 /* The most lines the message wraps into, and the distance between two. */
 #define ADMIN_LINES		4U
@@ -183,7 +189,8 @@ struct admin_request {
  * (ADMIN_NONE for none), and armed_drawn whether a frame showed it armed.
  * who is the window that asked, as the dialog names it.  The message's
  * lines are where its text wraps (bytes from its start and their
- * lengths), found once at the first frame; logged is set once the
+ * lengths), found for wrap_width pixels (0 before the first frame) and
+ * again when the card's inside changes; logged is set once the
  * dialog's places were logged.
  */
 struct admin_view {
@@ -204,7 +211,7 @@ struct admin_view {
 	uint64_t settled_ms;
 
 	char who[KWL_TITLE_MAX];
-	unsigned wrapped;
+	int32_t wrap_width;
 	unsigned line_count;
 	size_t line_start[ADMIN_LINES];
 	size_t line_length[ADMIN_LINES];
@@ -892,6 +899,7 @@ kwl_admin_ask_draw(
 	int32_t card[4];
 	int32_t rect[4];
 	int32_t middle;
+	int32_t inside;
 	uint64_t now;
 	unsigned index;
 	float dark[4];
@@ -953,9 +961,10 @@ kwl_admin_ask_draw(
 	shape.opacity = progress;
 	glass_shape_draw(server, command, &shape);
 
-	/* The message's lines, found once the glyphs can be measured. */
-	if (!admin_state.view.wrapped)
-		admin_wrap(server, current->message, ADMIN_CARD_WIDTH - 2 * ADMIN_MARGIN);
+	/* The message's lines, found once the glyphs can be measured, and again for a card of another width. */
+	inside = card[2] - 2 * (card[2] / ADMIN_MARGIN_SHARE);
+	if (admin_state.view.wrap_width != inside)
+		admin_wrap(server, current->message, inside);
 
 	/* The inks, fading in with the card. */
 	memcpy(ink, dark_ink, sizeof(ink));
@@ -1877,17 +1886,21 @@ admin_progress(
 	return t;
 }
 
-/* Gives the card's rectangle (x, y, width, height), in the middle of the output. */
+/* Gives the card's rectangle (x, y, width, height), in the middle of the output and no wider than it. */
 static void
 admin_card(
 	const struct kwl_server *server,
 	int32_t *card)
 {
-	/* In the middle. */
-	card[0] = ((int32_t)server->width - ADMIN_CARD_WIDTH) / 2;
-	card[1] = ((int32_t)server->height - ADMIN_CARD_HEIGHT) / 2;
+	/* Its width, within the output's. */
 	card[2] = ADMIN_CARD_WIDTH;
+	if (card[2] > (int32_t)server->width - 2 * ADMIN_CARD_GAP)
+		card[2] = (int32_t)server->width - 2 * ADMIN_CARD_GAP;
+
+	/* In the middle. */
 	card[3] = ADMIN_CARD_HEIGHT;
+	card[0] = ((int32_t)server->width - card[2]) / 2;
+	card[1] = ((int32_t)server->height - card[3]) / 2;
 }
 
 /* Gives a button's rectangle: Allow at the left and Cancel at the right, under the words. */
@@ -1903,10 +1916,12 @@ admin_button_rect(
 	middle = card[0] + card[2] / 2;
 	rect[1] = card[1] + card[3] - 24 - ADMIN_BUTTON_HEIGHT;
 	rect[2] = ADMIN_BUTTON_WIDTH;
+	if (rect[2] > (card[2] - 3 * ADMIN_BUTTON_GAP) / 2)
+		rect[2] = (card[2] - 3 * ADMIN_BUTTON_GAP) / 2;
 	rect[3] = ADMIN_BUTTON_HEIGHT;
 
 	/* The two side by side. */
-	rect[0] = middle - ADMIN_BUTTON_GAP / 2 - ADMIN_BUTTON_WIDTH;
+	rect[0] = middle - ADMIN_BUTTON_GAP / 2 - rect[2];
 	if (choice == ADMIN_CANCEL)
 		rect[0] = middle + ADMIN_BUTTON_GAP / 2;
 }
@@ -1948,9 +1963,9 @@ admin_wrap(
 {
 	struct admin_view *view;
 
-	/* The lines are kept with the view until the message changes. */
+	/* The lines are kept with the view until the message or the width changes. */
 	view = &admin_state.view;
-	view->wrapped = 1U;
+	view->wrap_width = limit;
 	view->line_count = kwl_text_wrap(server, SIZE_BAR, text, limit, ADMIN_LINES, view->line_start, view->line_length);
 }
 
@@ -1967,6 +1982,7 @@ admin_draw_button(
 	float fill[4];
 	float ink[4];
 	const char *text;
+	enum glass_size size;
 	int32_t width;
 	unsigned kept;
 
@@ -1993,10 +2009,17 @@ admin_draw_button(
 	if (lit)
 		fill[3] = fill[3] + (opacity - fill[3]) * 0.45f;
 
-	/* The button and its words in its middle. */
+	/* The button and its words' width, in smaller letters where a narrower card's button has no room for them. */
 	glass_draw_solid(server, command, (float)rect[0], (float)rect[1], (float)rect[2], (float)rect[3], ADMIN_BUTTON_RADIUS, fill);
-	width = glass_text_width(server, SIZE_SEARCH, text);
-	glass_draw_text(server, command, SIZE_SEARCH, rect[0] + (rect[2] - width) / 2, rect[1] + rect[3] / 2 + 7, text, rect[2] - 24, ink);
+	size = SIZE_SEARCH;
+	width = glass_text_width(server, size, text);
+	if (width > rect[2] - 24) {
+		size = SIZE_TITLE;
+		width = glass_text_width(server, size, text);
+	}
+
+	/* Its words, in its middle. */
+	glass_draw_text(server, command, size, rect[0] + (rect[2] - width) / 2, rect[1] + rect[3] / 2 + 7, text, rect[2] - 24, ink);
 	kwl_accent_done(server, kept);
 }
 
@@ -2015,7 +2038,7 @@ admin_draw_middle(
 	int32_t limit;
 
 	/* Its width, no wider than the card's inside. */
-	limit = ADMIN_CARD_WIDTH - 2 * ADMIN_MARGIN;
+	limit = admin_state.view.wrap_width;
 	width = glass_text_width(server, size, text);
 	if (width > limit)
 		width = limit;
