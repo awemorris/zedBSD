@@ -32,25 +32,26 @@
  * Operand syntax: x0..x30, w0..w30, sp, wsp, xzr, wzr, lr and the scalar
  * names b, h, s, d, q of the floating-point registers, the vector registers
  * with an arrangement ("v0.16b") or a lane ("v0.s[1]") and lists of them
- * ("{ v0.16b, v1.16b }", "{ v0.s, v1.s }[1]") and "msl #n" after the immediate of movi and mvni,
- * all read by a64_vec.c; "#expr" for an immediate, or "#1.0", "#-0.125" and the like
- * (a point or an exponent) for a floating-point one (fmov takes a decimal integer of the same value too,
- * fcmp and fcmpe only "#0.0"); "[base]", "[base, #imm]", "[base, #imm]!", "[base], #imm",
- * "[base], xm" (the vector loads and stores), "[base, xm{, lsl|sxtx #n}]" and "[base, wm, uxtw|sxtw {#n}]" for memory,
- * a negative or unaligned offset from -256 to 255 making the load or store
- * the unscaled one (ldr is ldur); ":lo12:sym" and the other names listed
- * in a64_modifier_names in front of a symbol, with or without the "#";
- * "lsl #n", "lsr #n", "asr #n" and "ror #n" after a register, and the
- * extensions "uxtb", "uxth", "uxtw", "uxtx", "sxtb", "sxth", "sxtw" and
- * "sxtx" with an optional "#n" after the index of an extended register; the names of the
- * condition codes, of the system registers, of the barrier
- * options (or their numbers), of the operations of dc, ic, tlbi and at and
- * of the prefetch operations (pldl1keep and the others) as operands of their
- * own; a constant needs no "#".  The label of a branch, of cbz and cbnz,
- * of tbz and tbnz, of adr and of adrp is always a symbol, whatever its spelling;
- * ldr, ldrsw and prfm take a symbol too, and read a literal from it.
- * :tprel_hi12: in an add always shifts by 12, written with "lsl #12" or
- * without.
+ * ("{ v0.16b, v1.16b }", "{ v0.s, v1.s }[1]") and "msl #n" after the
+ * immediate of movi and mvni, all read by a64_vec.c; "#expr" for an
+ * immediate, or "#1.0", "#-0.125" and the like (a point or an exponent) for a
+ * floating-point one (fmov takes a decimal integer of the same value too,
+ * fcmp and fcmpe only "#0.0"); "[base]", "[base, #imm]", "[base, #imm]!",
+ * "[base], #imm", "[base], xm" (the vector loads and stores),
+ * "[base, xm{, lsl|sxtx #n}]" and "[base, wm, uxtw|sxtw {#n}]" for memory, a
+ * negative or unaligned offset from -256 to 255 making the load or store the
+ * unscaled one (ldr is ldur); ":lo12:sym" and the other names listed in
+ * a64_modifier_names in front of a symbol, with or without the "#"; "lsl #n",
+ * "lsr #n", "asr #n" and "ror #n" after a register, and the extensions
+ * "uxtb", "uxth", "uxtw", "uxtx", "sxtb", "sxth", "sxtw" and "sxtx" with an
+ * optional "#n" after the index of an extended register; the names of the
+ * condition codes, of the system registers, of the barrier options (or their
+ * numbers), of the operations of dc, ic, tlbi and at and of the prefetch
+ * operations (pldl1keep and the others) as operands of their own; a constant
+ * needs no "#".  The label of a branch, of cbz and cbnz, of tbz and tbnz, of
+ * adr and of adrp is always a symbol, whatever its spelling; ldr, ldrsw and
+ * prfm take a symbol too, and read a literal from it.  :tprel_hi12: in an add
+ * always shifts by 12, written with "lsl #12" or without.
  */
 
 #include <ctype.h>

@@ -2051,6 +2051,8 @@ static const struct a64_vector vec_elem_vectors[] = {
 	{ "sshr d25, d4, #3", 0x5F7D0499U, "SSHR: 0x0F000400 | 0x50000000 (scalar) | 25 | 4<<5 | 0x7D0000 (SHR)" },
 	{ "ushr v26.8b, v5.8b, #3", 0x2F0D04BAU, "USHR: 0x2F000400 | 26 | 5<<5 | 0xD0000 (SHR)" },
 	{ "ushr v27.2d, v6.2d, #3", 0x6F7D04DBU, "USHR: 0x2F000400 | 27 | 6<<5 | Q<<30 | 0x7D0000 (SHR)" },
+	{ "sshr v0.8b, v1.8b, #8", 0x0F080420U, "SSHR by the width: 0x0F000400 | 1<<5 | 0x80000 (SHR)" },
+	{ "ushr v0.2d, v1.2d, #64", 0x6F400420U, "USHR by the width: 0x2F000400 | 1<<5 | Q<<30 | 0x400000 (SHR)" },
 	{ "ushr d28, d7, #3", 0x7F7D04FCU, "USHR: 0x2F000400 | 0x50000000 (scalar) | 28 | 7<<5 | 0x7D0000 (SHR)" },
 	{ "ssra v29.8b, v8.8b, #3", 0x0F0D151DU, "SSRA: 0x0F001400 | 29 | 8<<5 | 0xD0000 (SHR)" },
 	{ "ssra v30.2d, v9.2d, #3", 0x4F7D153EU, "SSRA: 0x0F001400 | 30 | 9<<5 | Q<<30 | 0x7D0000 (SHR)" },
@@ -2519,6 +2521,7 @@ static const struct a64_vector vec_fp_vectors[] = {
 	{ "ucvtf d10, d21, #3", 0x7F7DE6AAU, "UCVTF: 0x2F00E400 | 0x50000000 (scalar) | 10 | 21<<5 | 0x7D0000 (SHR)" },
 	{ "fcvtzs v11.2s, v22.2s, #3", 0x0F3DFECBU, "FCVTZS: 0x0F00FC00 | 11 | 22<<5 | 0x3D0000 (SHR)" },
 	{ "fcvtzs v12.2d, v23.2d, #3", 0x4F7DFEECU, "FCVTZS: 0x0F00FC00 | 12 | 23<<5 | Q<<30 | 0x7D0000 (SHR)" },
+	{ "fcvtzs v0.4s, v1.4s, #32", 0x4F20FC20U, "FCVTZS by the width: 0x0F00FC00 | 1<<5 | Q<<30 | 0x200000 (SHR)" },
 	{ "fcvtzs d13, d24, #3", 0x5F7DFF0DU, "FCVTZS: 0x0F00FC00 | 0x50000000 (scalar) | 13 | 24<<5 | 0x7D0000 (SHR)" },
 	{ "fcvtzu v14.2s, v25.2s, #3", 0x2F3DFF2EU, "FCVTZU: 0x2F00FC00 | 14 | 25<<5 | 0x3D0000 (SHR)" },
 	{ "fcvtzu v15.2d, v26.2d, #3", 0x6F7DFF4FU, "FCVTZU: 0x2F00FC00 | 15 | 26<<5 | Q<<30 | 0x7D0000 (SHR)" },
@@ -2986,6 +2989,9 @@ static const char *const rejected_texts[] = {
 	"ldr x0, [x1, #8], #16", "ldr x0, [x1, #0], #16", "str x0, [x1, #8], #16", "ldp x0, x1, [x2, #16], #32",
 	"stp x0, x1, [x2, #16], #32", "ldpsw x0, x1, [x2, #8], #16", "ldrsb w0, [x1, #1], #2", "ldrsh w0, [x1, #2], #4",
 	"strh w0, [x1, #2], #4", "ldr x0, [x1, x2], #16", "ldr x0, [x1, #8]!, #16",
+
+	/* A range of registers does not begin and end at the same one. */
+	"tbl v0.8b, { v1.16b-v1.16b }, v2.8b", "ld1 { v0.16b-v0.16b }, [x0]", "ld1 { v31.b-v31.b }[0], [x0]",
 
 	/* The floating-point vector instructions: arrangements, immediates and registers that no form takes. */
 	"fadd v0.8b, v1.8b, v2.8b", "fcvtl v0.4s, v1.8h", "fcvtn v0.8h, v1.4s", "fcvtxn v0.4h, v1.4s", "scvtf v0.4s, v1.4s, #33",
