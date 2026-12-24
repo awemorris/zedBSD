@@ -31,7 +31,7 @@
   },
   {
    "id": "unicode-data",
-   "name": "Unicode data (in the kernel's FAT file system and the terminal)",
+   "name": "Unicode data (in the kernel's FAT file system, libc and the terminal)",
    "when": "always",
    "license": "Unicode-3.0",
    "upstream": "Unicode Character Database",
@@ -41,6 +41,7 @@
    ],
    "paths": [
     "src/kern/fs/fat.c",
+    "src/libc/columns.h",
     "userland/desktop/terminal/ambiguous.h"
    ],
    "note": "The case folding table of the FAT file system is made from the Unicode data; where the root is made (mk/rootfs.mk) the license is put in."
