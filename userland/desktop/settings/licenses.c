@@ -93,6 +93,7 @@ static int license_end_block(struct license_reader *reader);
 static int license_key_repeats(struct license_block *block);
 static int license_compare_key(const void *left, const void *right);
 static int license_take_item(struct license_reader *reader);
+static int license_value_blank(const char *value);
 static int license_take_names(struct license_reader *reader, char *value, struct se_license_entry **names, size_t *name_count);
 static int license_name_allowed(const char *name);
 static void license_mark_listed(struct license_reader *reader, const struct se_license_entry *names, size_t name_count);
@@ -371,6 +372,7 @@ license_read_table(
 		error = license_read_lines(reader, length);
 		if (error == E2BIG) {
 			license_drop_items(table);
+			table->dropped_count = 0;
 		} else if (error != 0) {
 			return error;
 		}
@@ -653,11 +655,19 @@ license_end_block(
 			block->faulty = 1;
 	}
 
-	/* Keeps the item of a block with no wrong line. */
-	if (!block->faulty) {
+	/* Keeps the item of a block with no wrong line; EINVAL says it is dropped. */
+	error = EINVAL;
+	if (!block->faulty)
 		error = license_take_item(reader);
-		if (error != 0)
-			return error;
+
+	/*
+	 * Counts a dropped item; the count stays within the limit on blocks
+	 * checked above.  Only a lack of memory stops the reading.
+	 */
+	if (error == EINVAL) {
+		reader->table->dropped_count++;
+	} else if (error != 0) {
+		return error;
 	}
 
 	/* Empties the block for the next item. */
@@ -716,7 +726,10 @@ license_compare_key(
 	return compared;
 }
 
-/* Puts the item of a block into the table, unless a key or a file of it is wrong. */
+/*
+ * Puts the item of a block into the table.  Returns EINVAL, adding nothing,
+ * when a key or a file of it is wrong, and ENOMEM.
+ */
 static int
 license_take_item(
 	struct license_reader *reader)
@@ -725,6 +738,7 @@ license_take_item(
 	struct se_license_table *table;
 	struct se_license_item item;
 	struct se_license_item *items;
+	int blank;
 	int error;
 
 	/* The block read, and the table that takes its item. */
@@ -735,11 +749,24 @@ license_take_item(
 	if (block->values[LICENSE_KEY_NAME] == NULL ||
 	    block->values[LICENSE_KEY_LICENSE] == NULL ||
 	    block->values[LICENSE_KEY_FILES] == NULL)
-		return 0;
+		return EINVAL;
 
-	/* The name and the license must say something. */
-	if (block->values[LICENSE_KEY_NAME][0] == '\0' || block->values[LICENSE_KEY_LICENSE][0] == '\0')
-		return 0;
+	/* The name must say something. */
+	blank = license_value_blank(block->values[LICENSE_KEY_NAME]);
+	if (blank)
+		return EINVAL;
+
+	/* The license must say something. */
+	blank = license_value_blank(block->values[LICENSE_KEY_LICENSE]);
+	if (blank)
+		return EINVAL;
+
+	/* A note may be left out, but one that is given must say something. */
+	if (block->values[LICENSE_KEY_NOTE] != NULL) {
+		blank = license_value_blank(block->values[LICENSE_KEY_NOTE]);
+		if (blank)
+			return EINVAL;
+	}
 
 	/* Fills the fields, with "" for those the index leaves out. */
 	memset(&item, 0, sizeof(item));
@@ -762,12 +789,10 @@ license_take_item(
 	if (error == 0 && block->values[LICENSE_KEY_EXTRA] != NULL)
 		error = license_take_names(reader, block->values[LICENSE_KEY_EXTRA], &item.extras, &item.extra_count);
 
-	/* A wrong name drops the item; only a lack of memory stops the reading. */
+	/* A wrong name or a lack of memory leaves nothing of the item. */
 	if (error != 0) {
 		free(item.files);
 		free(item.extras);
-		if (error == EINVAL)
-			return 0;
 		return error;
 	}
 
@@ -787,6 +812,24 @@ license_take_item(
 	license_mark_listed(reader, item.extras, item.extra_count);
 
 	/* Succeeded: the item is in the table. */
+	return 0;
+}
+
+/* Tells whether a value is empty or holds only spaces. */
+static int
+license_value_blank(
+	const char *value)
+{
+	size_t length;
+
+	/* Counts the spaces the value begins with. */
+	length = strspn(value, " ");
+
+	/* A value of nothing but spaces says nothing. */
+	if (value[length] == '\0')
+		return 1;
+
+	/* Reports that the value says something. */
 	return 0;
 }
 
@@ -814,7 +857,8 @@ license_take_names(
 	count = 0;
 	for (i = 0; value[i] != '\0'; i++) {
 		if (value[i] != ' ' &&
-		    (i == 0 || value[i - 1] == ' '))
+		    (i == 0 ||
+		     value[i - 1] == ' '))
 			count++;
 	}
 
@@ -928,6 +972,7 @@ license_drop_items(
 		free(table->items[i].extras);
 	}
 
+	/* Frees the array and leaves the table with no item. */
 	free(table->items);
 	table->items = NULL;
 	table->item_count = 0;
@@ -964,7 +1009,8 @@ license_collect_others(
 		seen = &reader->seen[i];
 		compared = strcmp(seen->entry->name, SE_LICENSE_INDEX_NAME);
 		if (table->indexed &&
-		    (seen->listed || compared == 0))
+		    (seen->listed ||
+		     compared == 0))
 			continue;
 		count++;
 		bytes += strlen(seen->entry->name) + 1;
@@ -990,7 +1036,8 @@ license_collect_others(
 		seen = &reader->seen[i];
 		compared = strcmp(seen->entry->name, SE_LICENSE_INDEX_NAME);
 		if (table->indexed &&
-		    (seen->listed || compared == 0))
+		    (seen->listed ||
+		     compared == 0))
 			continue;
 
 		/* Copies the name and what it is into the list. */

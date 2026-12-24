@@ -29,6 +29,9 @@ A line that begins with
 is a comment.
 An empty line ends an item; several empty lines are as one, and those at the
 start and the end of the file are passed over.
+A line that holds only spaces is not an empty line: it is a wrong line, which
+does not end an item, so that the lines before it and after it make one item,
+and that item is dropped.
 A block of lines that holds only comments is not an item.
 .PP
 Every other line has the form
@@ -52,7 +55,7 @@ The keys are:
 .TP
 .BI name= text
 The name shown to people.
-It must be given and must not be empty.
+It must be given and must not be empty or only spaces.
 .TP
 .BI version= text
 The version of the original work.
@@ -67,13 +70,15 @@ The license, as an SPDX license expression, with
 and parentheses.
 A license that SPDX does not name is written
 .RI \fBLicenseRef\-\fP name .
-It must be given and must not be empty.
+It must be given and must not be empty or only spaces.
 .TP
 .BI www= address
 The page of the original work.
 .TP
 .BI note= text
 One sentence that the license requires to be shown to people.
+It is left out when there is none; when it is given, it must not be empty or
+only spaces.
 .TP
 .BI files= names
 The files of the directory that hold the license texts, separated by spaces.
@@ -141,7 +146,9 @@ is missing, when
 .B name
 or
 .B license
-is empty, or when a name in
+is empty or only spaces, when a
+.B note
+is given that is empty or only spaces, or when a name in
 .B files
 or
 .B extra
@@ -159,8 +166,8 @@ A
 that is not a valid SPDX expression is shown as it is written.
 .IP \(bu 3
 A file, sub directory or link that no item names is shown as one of the
-other files of the directory, and so are the files that a dropped item
-named.
+other files of the directory; so is a file that was named only by items that
+are dropped.
 .SS Items shown once
 Items of different directories under the same root are shown as one when
 their

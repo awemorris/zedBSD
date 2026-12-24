@@ -4,8 +4,9 @@
 #
 #   sh tests/license-index-host-test.sh [WORKDIR]
 #
-# 1. The builds: the reader as C89 with GCC and with Clang, all warnings errors, and a build with AddressSanitizer
-#    and UndefinedBehaviorSanitizer.
+# 1. The builds: the reader as C89 with GCC and with Clang, all warnings errors, a build with AddressSanitizer
+#    and UndefinedBehaviorSanitizer, and a 32-bit one with both (left out where the compiler cannot make 32-bit
+#    programs).  The linker wraps malloc, calloc and realloc, so that the test can make them fail.
 # 2. Every build reads the examples of tests/license-index/ and those that generate.py writes (the limits and the
 #    files that cannot be opened) and compares with their expect, then runs the checks that have no example.
 #
@@ -31,13 +32,22 @@ build()
 	name=$2
 	shift 2
 	"$compiler" -std=c89 $WARN "$@" -c "$SETTINGS/licenses.c" -o "$WORK/$name.o"
-	"$compiler" -std=c11 -D_POSIX_C_SOURCE=200809L $WARN "$@" -I "$SETTINGS" -c "$ROOT/tests/license-index-host-test.c" -o "$WORK/$name-test.o"
-	"$compiler" "$@" "$WORK/$name.o" "$WORK/$name-test.o" -o "$WORK/$name"
+	"$compiler" -std=c11 -D_POSIX_C_SOURCE=200809L -D_FILE_OFFSET_BITS=64 $WARN "$@" -I "$SETTINGS" -c "$ROOT/tests/license-index-host-test.c" -o "$WORK/$name-test.o"
+	"$compiler" "$@" -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc "$WORK/$name.o" "$WORK/$name-test.o" -o "$WORK/$name"
 }
+SANITIZE="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all"
 build "$GCC" gcc -O2
 build "$CLANG" clang -O2
-build "$GCC" asan -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all
-echo "ok   builds (warning free: gcc, clang, sanitizers)"
+build "$GCC" asan $SANITIZE
+names="gcc clang asan"
+printf 'int main(void) { return 0; }\n' > "$WORK/probe.c"
+if "$GCC" -m32 $SANITIZE "$WORK/probe.c" -o "$WORK/probe" 2> "$WORK/probe.log"; then
+	build "$GCC" m32 -m32 $SANITIZE
+	names="$names m32"
+else
+	echo "skip the 32-bit build: $GCC cannot make 32-bit programs"
+fi
+echo "ok   builds (warning free: $names)"
 
 # 2. The examples.
 "$PY" -I "$ROOT/tests/license-index/generate.py" "$WORK/cases"
@@ -56,7 +66,7 @@ for expect in "$ROOT"/tests/license-index/*/expect "$WORK"/cases/*/expect; do
 done
 
 fail=0
-for name in gcc clang asan; do
+for name in $names; do
 	echo "== $name"
 	ASAN_OPTIONS=detect_leaks=1 "$WORK/$name" "$@" || fail=1
 	ASAN_OPTIONS=detect_leaks=1 "$WORK/$name" --unit || fail=1

@@ -77,13 +77,13 @@ def main():
     root = sys.argv[1]
 
     # A line of 1023 bytes is right; one of 1024 drops its item.
-    for name, length, check, extra_out in (
-            ("line-1023", LINE_MAX, "ok", ["item Long||Zlib", "file LICENSE"]),
-            ("long-line", LINE_MAX + 1, "error", [])):
+    for name, length, check, before, after in (
+            ("line-1023", LINE_MAX, "ok", ["item Long||Zlib", "file LICENSE"], []),
+            ("long-line", LINE_MAX + 1, "error", [], ["dropped 1"])):
         note = "note=" + "n" * (length - len("note="))
         assert len(note) == length
         index = lines(["name=Long", "license=Zlib", "files=LICENSE", note, ""] + GOOD)
-        case(root, name, {"+LICENSE": index, "LICENSE": TEXT}, check, extra_out + GOOD_OUT)
+        case(root, name, {"+LICENSE": index, "LICENSE": TEXT}, check, before + GOOD_OUT + after)
 
     # A comment line past the limit is passed over, and is an error to the check.
     index = lines(["#" + "c" * LINE_MAX] + GOOD)

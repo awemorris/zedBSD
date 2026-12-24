@@ -18,9 +18,17 @@
  * licenses.c alone (tests/license-index/ holds their examples).
  *
  * A fault of an index drops as little as can be and never hides a text.
- * A wrong item is dropped, and the files that it named are reported with
- * the files that no item names.  A directory with no usable index has no
- * items, and everything it holds is reported that way.
+ * A wrong item is dropped and counted; a file that only dropped items
+ * named is reported with the files that no item names.  A directory with
+ * no usable index has no items, and everything it holds is reported that
+ * way.
+ *
+ * The strings are not made safe to draw.  The names of others are the
+ * bytes the directory gave: they may hold newlines and other control
+ * characters, and bytes that are not UTF-8.  The strings of an item are
+ * UTF-8 with no byte below 0x20 and no 0x7f, but the C1 controls (U+0080
+ * to U+009F) and the controls of text direction pass.  Whoever draws any
+ * of them cleans them first.
  */
 
 #ifndef SETTINGS_LICENSES_H
@@ -79,8 +87,15 @@ struct se_license_item {
  * index; there are no items then.  others are the names that no item
  * names (every name of the directory, +LICENSE among them, when indexed is
  * 0), in the order of their bytes; an index that could not be read is
- * among them as SE_LICENSE_UNREADABLE.  text and names hold the strings
- * that the items and the others point to, and belong to the table.
+ * among them as SE_LICENSE_UNREADABLE.
+ *
+ * dropped_count is the number of items that a fault dropped, at most
+ * SE_LICENSE_ITEM_MAX.  It is not 0 with indexed 0 when every item was
+ * wrong, and it is 0 when the index could not be used as a whole.  An item
+ * whose files other items name too leaves no trace but this count.
+ *
+ * text and names hold the strings that the items and the others point to,
+ * and belong to the table.
  */
 struct se_license_table {
 	int indexed;
@@ -88,6 +103,7 @@ struct se_license_table {
 	size_t item_count;
 	struct se_license_entry *others;
 	size_t other_count;
+	size_t dropped_count;
 	char *text;
 	char *names;
 };

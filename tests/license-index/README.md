@@ -26,15 +26,17 @@ The first line is the verdict of a check of the index:
 The other lines are what a reader shows, in this order.
 
 1. `noindex`, when the directory has no usable index. There are no items
-   then, and every name of the directory follows as in 3, `+LICENSE` among
+   then, and every name of the directory follows as in 4, `+LICENSE` among
    them.
 2. For each item, in the order of the index:
    - `item NAME|VERSION|LICENSE` (VERSION empty when the index gives none);
    - one line for each name of `files`, in their order: `file NAME`;
    - one line for each name of `extra`, in their order: `extra NAME`.
-3. The names that no item holds, in the order of their bytes: `other NAME`.
+3. `dropped N`, when N items were dropped for a fault (no line when none
+   was, or when the index could not be used at all).
+4. The names that no item holds, in the order of their bytes: `other NAME`.
 
-In 2 and 3, a name that is not a file that can be opened is written
+In 2 and 4, a name that is not a file that can be opened is written
 `unreadable NAME` instead: a symbolic link, a file that may not be read, a
 special file, or a directory, which is written `unreadable NAME/`.
 

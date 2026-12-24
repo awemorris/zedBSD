@@ -14,7 +14,9 @@
  *                                     and compares with its expect
  *   license-index-host-test --unit    checks what the examples do not show
  *
- * tests/license-index-host-test.sh builds and runs both.
+ * tests/license-index-host-test.sh builds and runs both.  It links the
+ * program with ld --wrap for malloc, calloc and realloc, so that the unit
+ * checks can make an allocation fail.
  */
 
 #include <sys/stat.h>
@@ -48,6 +50,21 @@ static const char *const test_verdicts[] = {
 	"check error\n"
 };
 
+/*
+ * How many more allocations succeed before one fails, below 0 when none is
+ * made to fail, and whether a failure was given out since it was cleared.
+ */
+static long test_allocations_left = -1;
+static int test_allocation_failed;
+
+/* The C library's own allocators, under the names ld --wrap gives them. */
+void *__real_malloc(size_t size);
+void *__real_calloc(size_t count, size_t size);
+void *__real_realloc(void *old, size_t size);
+void *__wrap_malloc(size_t size);
+void *__wrap_calloc(size_t count, size_t size);
+void *__wrap_realloc(void *old, size_t size);
+
 /* The number of checks that failed, over the whole run. */
 static int test_failures;
 
@@ -66,7 +83,12 @@ static void test_unit_fields(void);
 static void test_unit_index(void);
 static void test_unit_utf8(void);
 static void test_unit_same(void);
+static int test_names_once(const struct se_license_table *table, const struct se_license_entry *entries, size_t entry_count);
 static void test_unit_random(void);
+static void test_unit_dropped(void);
+static int test_fail_each(const char *index, size_t length, size_t items, size_t dropped);
+static void test_unit_memory(void);
+static int test_fail_allocation(void);
 static int test_read_text(struct se_license_table *table, const char *text, const struct se_license_entry *entries, size_t entry_count);
 
 /*
@@ -96,6 +118,8 @@ main(
 		test_unit_utf8();
 		test_unit_same();
 		test_unit_random();
+		test_unit_dropped();
+		test_unit_memory();
 		printf("unit: %d failed\n", test_failures);
 		if (test_failures != 0)
 			return 1;
@@ -188,6 +212,7 @@ test_show_table(
 {
 	const struct se_license_item *item;
 	char heading[TEST_NAME_MAX * 4];
+	char dropped[32];
 	size_t i;
 	size_t j;
 
@@ -208,6 +233,12 @@ test_show_table(
 			test_show_entry("file", &item->files[j]);
 		for (j = 0; j < item->extra_count; j++)
 			test_show_entry("extra", &item->extras[j]);
+	}
+
+	/* Says how many items a fault dropped. */
+	if (table->dropped_count != 0) {
+		snprintf(dropped, sizeof(dropped), "%lu", (unsigned long)table->dropped_count);
+		test_show("dropped", dropped);
 	}
 
 	/* Shows the names that no item holds. */
@@ -375,6 +406,7 @@ test_case(
 	}
 	body++;
 	verdict_length = (size_t)(body - expect);
+
 	/* The verdict must be one of the three. */
 	agrees = 0;
 	for (i = 0; i < sizeof(test_verdicts) / sizeof(test_verdicts[0]); i++) {
@@ -459,6 +491,7 @@ test_unit_fields(void)
 	};
 	struct se_license_table table;
 	const struct se_license_item *item;
+	int compared;
 	int error;
 
 	/* One item with every field and one with only the required ones. */
@@ -468,18 +501,27 @@ test_unit_fields(void)
 	test_check(error == 0, "fields: read");
 	test_check(table.indexed == 1, "fields: indexed");
 	test_check(table.item_count == 2, "fields: two items");
+	test_check(table.dropped_count == 0, "fields: nothing dropped");
 	if (table.item_count == 2) {
 		item = &table.items[0];
-		test_check(strcmp(item->name, "JPEG parts") == 0, "fields: name");
-		test_check(strcmp(item->version, "3.1.0") == 0, "fields: version");
-		test_check(strcmp(item->license, "IJG") == 0, "fields: license");
-		test_check(strcmp(item->www, "https://libjpeg-turbo.org/") == 0, "fields: www");
-		test_check(strcmp(item->note, "This software is based in part on the work of the Independent JPEG Group.") == 0, "fields: note");
+		compared = strcmp(item->name, "JPEG parts");
+		test_check(compared == 0, "fields: name");
+		compared = strcmp(item->version, "3.1.0");
+		test_check(compared == 0, "fields: version");
+		compared = strcmp(item->license, "IJG");
+		test_check(compared == 0, "fields: license");
+		compared = strcmp(item->www, "https://libjpeg-turbo.org/");
+		test_check(compared == 0, "fields: www");
+		compared = strcmp(item->note, "This software is based in part on the work of the Independent JPEG Group.");
+		test_check(compared == 0, "fields: note");
 		test_check(item->file_count == 1, "fields: spaces around one name");
 		item = &table.items[1];
-		test_check(strcmp(item->version, "") == 0, "fields: no version");
-		test_check(strcmp(item->www, "") == 0, "fields: no www");
-		test_check(strcmp(item->note, "") == 0, "fields: no note");
+		compared = strcmp(item->version, "");
+		test_check(compared == 0, "fields: no version");
+		compared = strcmp(item->www, "");
+		test_check(compared == 0, "fields: no www");
+		compared = strcmp(item->note, "");
+		test_check(compared == 0, "fields: no note");
 		test_check(item->file_count == 0, "fields: no files");
 		test_check(item->extra_count == 0, "fields: no extra");
 	}
@@ -487,8 +529,10 @@ test_unit_fields(void)
 	/* The other names come in the order of their bytes, the index left out. */
 	test_check(table.other_count == 2, "fields: two others");
 	if (table.other_count == 2) {
-		test_check(strcmp(table.others[0].name, "a") == 0, "fields: first other");
-		test_check(strcmp(table.others[1].name, "b") == 0, "fields: second other");
+		compared = strcmp(table.others[0].name, "a");
+		test_check(compared == 0, "fields: first other");
+		compared = strcmp(table.others[1].name, "b");
+		test_check(compared == 0, "fields: second other");
 	}
 
 	/* Freeing twice is allowed. */
@@ -671,23 +715,117 @@ test_unit_same(void)
 	se_license_table_free(&table);
 }
 
+/* Tells whether every name of the directory is told once: by items, or as one other name. */
+static int
+test_names_once(
+	const struct se_license_table *table,
+	const struct se_license_entry *entries,
+	size_t entry_count)
+{
+	const struct se_license_item *item;
+	size_t named_total;
+	size_t listed_total;
+	size_t named;
+	size_t in_item;
+	size_t others;
+	size_t i;
+	size_t j;
+	size_t k;
+	int compared;
+	int is_index;
+
+	/* A table with no index has no items. */
+	if (!table->indexed && table->item_count != 0)
+		return 0;
+
+	/* Looks for each name among the items and the other names. */
+	named_total = 0;
+	for (k = 0; k < entry_count; k++) {
+		named = 0;
+		for (i = 0; i < table->item_count; i++) {
+			item = &table->items[i];
+			in_item = 0;
+			for (j = 0; j < item->file_count; j++) {
+				compared = strcmp(item->files[j].name, entries[k].name);
+				if (compared == 0 && item->files[j].kind == entries[k].kind)
+					in_item++;
+			}
+			for (j = 0; j < item->extra_count; j++) {
+				compared = strcmp(item->extras[j].name, entries[k].name);
+				if (compared == 0 && item->extras[j].kind == entries[k].kind)
+					in_item++;
+			}
+
+			/* One item names a file once. */
+			if (in_item > 1)
+				return 0;
+			named += in_item;
+		}
+		named_total += named;
+
+		others = 0;
+		for (i = 0; i < table->other_count; i++) {
+			compared = strcmp(table->others[i].name, entries[k].name);
+			if (compared == 0 && table->others[i].kind == entries[k].kind)
+				others++;
+		}
+
+		/* The index in use is told nowhere; a named file not among the others; the rest once there. */
+		compared = strcmp(entries[k].name, SE_LICENSE_INDEX_NAME);
+		is_index = 0;
+		if (compared == 0)
+			is_index = 1;
+		if (table->indexed && is_index) {
+			if (named != 0 || others != 0)
+				return 0;
+		} else if (named != 0) {
+			if (others != 0)
+				return 0;
+		} else if (others != 1) {
+			return 0;
+		}
+	}
+
+	/* The items name nothing that the directory does not hold. */
+	listed_total = 0;
+	for (i = 0; i < table->item_count; i++)
+		listed_total += table->items[i].file_count + table->items[i].extra_count;
+	if (listed_total != named_total)
+		return 0;
+
+	/* Succeeded: every name is told once. */
+	return 1;
+}
+
 /*
- * Reads indexes made of random pieces.  What they hold is not checked; the
- * sanitizers check that the reader stays within its bytes.
+ * Reads indexes made of random right items, right lines and wrong pieces,
+ * and checks that every name of the directory is told once.  The sanitizers
+ * check that the reader stays within its bytes.
  */
 static void
 test_unit_random(void)
 {
-	static const char *const pieces[] = {
-		"name=", "license=", "files=", "extra=", "version=", "www=", "note=",
-		"\n", "\n\n", " ", "=", "#", "a", "b", "..", "/", "+LICENSE", "\t", "\r",
-		"\xc2", "\xe6\x97\xa5"
+	static const char *const items[] = {
+		"name=A\nlicense=M\nfiles=a\n\n",
+		"name=B\nlicense=M\nfiles=a b\nextra=c\n\n",
+		"name=C\nlicense=M\nfiles=\n\n",
+		"name=D\nlicense=M\nfiles=ab\nnote=n\n\n"
+	};
+	static const char *const lines[] = {
+		"name=x\n", "license=y\n", "files=a\n", "files=a b\n", "files=c ab\n",
+		"extra=b\n", "extra=c\n", "note=n\n", "version=1\n", "\n", "# c\n"
+	};
+	static const char *const wrong[] = {
+		"name=", "files=", "extra=", "note= \n", "\n", " ", "  \n", "=", "#", "a",
+		"..", "/", "+LICENSE", "\t", "\r", "\xc2", "\xe6\x97\xa5"
 	};
 	static const struct se_license_entry entries[] = {
 		{ "a", SE_LICENSE_FILE },
 		{ "b", SE_LICENSE_UNREADABLE },
 		{ "+LICENSE", SE_LICENSE_FILE },
-		{ "ab", SE_LICENSE_DIRECTORY }
+		{ "ab", SE_LICENSE_DIRECTORY },
+		{ "c", SE_LICENSE_LINK },
+		{ "d", SE_LICENSE_SPECIAL }
 	};
 	struct se_license_table table;
 	const char *piece;
@@ -696,21 +834,35 @@ test_unit_random(void)
 	size_t length;
 	size_t piece_length;
 	unsigned long state;
+	unsigned long kind;
+	int with_items;
+	int with_dropped;
 	int round;
 	int steps;
 	int step;
 	int error;
+	int once;
 
 	/* A fixed seed makes every run read the same indexes. */
 	state = 1;
+	with_items = 0;
+	with_dropped = 0;
 	for (round = 0; round < TEST_MUTATIONS; round++) {
-		/* Strings pieces together, a few hundred at most. */
+		/* Strings pieces together: right items the most, wrong pieces the fewest. */
 		length = 0;
 		state = state * 1103515245UL + 12345UL;
-		steps = (int)((state >> 8) % 200UL);
+		steps = (int)((state >> 8) % 24UL);
 		for (step = 0; step < steps; step++) {
 			state = state * 1103515245UL + 12345UL;
-			piece = pieces[(state >> 8) % (sizeof(pieces) / sizeof(pieces[0]))];
+			kind = (state >> 8) % 20UL;
+			state = state * 1103515245UL + 12345UL;
+			if (kind < 10UL) {
+				piece = items[(state >> 8) % (sizeof(items) / sizeof(items[0]))];
+			} else if (kind < 18UL) {
+				piece = lines[(state >> 8) % (sizeof(lines) / sizeof(lines[0]))];
+			} else {
+				piece = wrong[(state >> 8) % (sizeof(wrong) / sizeof(wrong[0]))];
+			}
 			piece_length = strlen(piece);
 			if (length + piece_length > sizeof(text))
 				break;
@@ -725,9 +877,210 @@ test_unit_random(void)
 			return;
 		}
 		memcpy(exact, text, length);
-		error = se_license_table_read(&table, exact, length, entries, 4);
+		error = se_license_table_read(&table, exact, length, entries, 6);
 		free(exact);
 		test_check(error == 0, "random: read");
+
+		/* Every name must be told once, whatever the index held. */
+		once = test_names_once(&table, entries, 6);
+		test_check(once, "random: every name once");
+		test_check(table.dropped_count <= SE_LICENSE_ITEM_MAX, "random: dropped count");
+
+		/* Counts the rounds that reached the items and the drops. */
+		if (table.item_count != 0)
+			with_items++;
+		if (table.dropped_count != 0)
+			with_dropped++;
 		se_license_table_free(&table);
 	}
+
+	/* The mix must reach both, or the check above has checked little. */
+	printf("random: %d of %d with items, %d with dropped items\n", with_items, TEST_MUTATIONS, with_dropped);
+	test_check(with_items > TEST_MUTATIONS / 10, "random: rounds with items");
+	test_check(with_dropped > TEST_MUTATIONS / 10, "random: rounds with dropped items");
+}
+
+/* Checks the count of dropped items at the limit of items. */
+static void
+test_unit_dropped(void)
+{
+	char text[(SE_LICENSE_ITEM_MAX + 1) * 3 + 1];
+	struct se_license_table table;
+	size_t i;
+	int error;
+
+	/* One wrong item more than the limit, each of one line and an empty line. */
+	for (i = 0; i <= SE_LICENSE_ITEM_MAX; i++)
+		memcpy(text + i * 3, "x\n\n", 3);
+	text[(SE_LICENSE_ITEM_MAX + 1) * 3] = '\0';
+
+	/* Past the limit the index is not used, and nothing counts as dropped. */
+	error = test_read_text(&table, text, NULL, 0);
+	test_check(error == 0 && table.indexed == 0 && table.dropped_count == 0, "dropped: past the limit");
+	se_license_table_free(&table);
+
+	/* At the limit every one of them is counted. */
+	text[SE_LICENSE_ITEM_MAX * 3] = '\0';
+	error = test_read_text(&table, text, NULL, 0);
+	test_check(error == 0 && table.indexed == 0 && table.dropped_count == SE_LICENSE_ITEM_MAX, "dropped: at the limit");
+	se_license_table_free(&table);
+}
+
+/*
+ * Fails each allocation of a reading in turn: the reader must report ENOMEM
+ * and keep nothing, which the leak detector checks.  index is NULL to read
+ * a directory with no index.  Returns how many allocations were failed.
+ */
+static int
+test_fail_each(
+	const char *index,
+	size_t length,
+	size_t items,
+	size_t dropped)
+{
+	static const struct se_license_entry entries[] = {
+		{ "a", SE_LICENSE_FILE },
+		{ "b", SE_LICENSE_FILE },
+		{ "+LICENSE", SE_LICENSE_FILE },
+		{ "z", SE_LICENSE_FILE }
+	};
+	struct se_license_table table;
+	long turn;
+	int failed;
+	int error;
+	int empty;
+
+	/* Lets one more allocation succeed on every turn, until none fails. */
+	failed = 0;
+	for (turn = 0; turn < 64; turn++) {
+		test_allocation_failed = 0;
+		test_allocations_left = turn;
+		error = se_license_table_read(&table, index, length, entries, 4);
+		test_allocations_left = -1;
+
+		/* With no failure left the reading is whole. */
+		if (!test_allocation_failed) {
+			test_check(error == 0, "memory: whole reading");
+			test_check(table.item_count == items && table.dropped_count == dropped, "memory: whole table");
+			se_license_table_free(&table);
+			return failed;
+		}
+
+		/* A failed allocation is reported and leaves the table empty. */
+		empty = 0;
+		if (table.items == NULL &&
+		    table.others == NULL &&
+		    table.text == NULL &&
+		    table.names == NULL &&
+		    table.item_count == 0 &&
+		    table.other_count == 0)
+			empty = 1;
+		test_check(error == ENOMEM, "memory: reported");
+		test_check(empty, "memory: nothing kept");
+		se_license_table_free(&table);
+		failed++;
+	}
+
+	/* A reading never takes this many allocations. */
+	test_check(0, "memory: no end");
+	return failed;
+}
+
+/* Checks every way an allocation can fail. */
+static void
+test_unit_memory(void)
+{
+	static const char text[] =
+		"name=A\nlicense=M\nfiles=a\nextra=b\nk1=1\nk2=1\nk3=1\nk4=1\nk5=1\nk6=1\nk7=1\nk8=1\nk9=1\n\n"
+		"name=B\nlicense=M\nfiles=a b\nextra=absent\n\n"
+		"name=C\nlicense=M\nfiles=b a\n";
+	int failed;
+
+	/* Items with many keys and extra files, and one dropped after its texts were taken. */
+	failed = test_fail_each(text, sizeof(text) - 1, 2, 1);
+	test_check(failed >= 8, "memory: allocations of an index");
+	printf("memory: %d allocations of an index failed in turn\n", failed);
+
+	/* A directory with no index: its names are all that is allocated. */
+	failed = test_fail_each(NULL, 0, 0, 0);
+	test_check(failed >= 3, "memory: allocations without an index");
+	printf("memory: %d allocations without an index failed in turn\n", failed);
+}
+
+/* Fails the allocation whose turn has come; the linker sends every allocation here. */
+static int
+test_fail_allocation(void)
+{
+	/* Below 0 no allocation is made to fail. */
+	if (test_allocations_left < 0)
+		return 0;
+
+	/* Lets the allocations before the turn succeed. */
+	if (test_allocations_left > 0) {
+		test_allocations_left--;
+		return 0;
+	}
+
+	/* Records that a failure was given out. */
+	test_allocation_failed = 1;
+	return 1;
+}
+
+/* Stands for malloc (ld --wrap). */
+void *
+__wrap_malloc(
+	size_t size)
+{
+	int fails;
+	void *memory;
+
+	/* Gives NULL when this allocation is to fail. */
+	fails = test_fail_allocation();
+	if (fails)
+		return NULL;
+
+	memory = __real_malloc(size);
+
+	/* Reports what the C library gave. */
+	return memory;
+}
+
+/* Stands for calloc (ld --wrap). */
+void *
+__wrap_calloc(
+	size_t count,
+	size_t size)
+{
+	int fails;
+	void *memory;
+
+	/* Gives NULL when this allocation is to fail. */
+	fails = test_fail_allocation();
+	if (fails)
+		return NULL;
+
+	memory = __real_calloc(count, size);
+
+	/* Reports what the C library gave. */
+	return memory;
+}
+
+/* Stands for realloc (ld --wrap). */
+void *
+__wrap_realloc(
+	void *old,
+	size_t size)
+{
+	int fails;
+	void *memory;
+
+	/* Gives NULL, keeping the old memory, when this allocation is to fail. */
+	fails = test_fail_allocation();
+	if (fails)
+		return NULL;
+
+	memory = __real_realloc(old, size);
+
+	/* Reports what the C library gave. */
+	return memory;
 }
