@@ -46,9 +46,8 @@ struct bind_style_context {
 	int has_base;
 	/* The color schemes the Document's color-scheme meta asked for when it was last read (CSS_COLOR_SCHEME_ bits, 0: none). */
 	unsigned scheme_bits;
-	/* The Document it was made of (compared only), and its meta_generation the color scheme was read at. */
+	/* The Document it was made of (compared only). */
 	const struct dom_document *document;
-	unsigned long meta_generation;
 	/* The engine's size at the first change after it was made (one set of its styles; 0: not yet), and how far it has grown since. */
 	uint64_t arena_first;
 	uint64_t growth;
@@ -338,8 +337,7 @@ style_context_create(
 		return error;
 	}
 
-	/* The color scheme its meta asks for, read again when a meta element changes. */
-	context->meta_generation = window->document->meta_generation;
+	/* The color scheme its meta asks for (read again as the cache follows the Document). */
 	context->scheme_bits = bind_document_color_scheme(window->document);
 
 	/* Succeeded: the cache is the caller's. */
@@ -418,11 +416,11 @@ style_context_follow(
 	css_engine_take_changes(context->engine, document);
 	context->generation = document->generation;
 
-	/* A meta element that came, went or changed may ask for another color scheme. */
-	if (context->meta_generation != document->meta_generation) {
-		context->scheme_bits = bind_document_color_scheme(document);
-		context->meta_generation = document->meta_generation;
-	}
+	/*
+	 * Any change may have moved which meta element gives the color scheme (only the first head of the root element counts, so
+	 * one put before it changes the answer with no meta element changing): read again.
+	 */
+	context->scheme_bits = bind_document_color_scheme(document);
 
 	/* Succeeded: the cache follows the Document. */
 	return 0;
