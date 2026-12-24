@@ -51,7 +51,9 @@ on the new thread after creating it.
 terminates the calling thread.
 It runs, last in first out, the cleanup handlers pushed with
 .BR pthread_cleanup_push (3),
-then the destructors of the thread-specific data
+then the destructors of the thread's C++
+.B thread_local
+objects, then the destructors of the thread-specific data
 .RB ( pthread_key_create (3)),
 repeating the destructor pass up to four times while values remain,
 and then terminates the thread with
