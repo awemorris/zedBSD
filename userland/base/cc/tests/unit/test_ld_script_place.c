@@ -955,6 +955,12 @@ test_load_distance(
 	check_section(&fixture, ".r2", 0x20040, 3, output_named(&fixture, ".r1")->offset + 0x40, 0x20040);
 	CHECK_U64(fixture.ctx.segments.count, 1);
 	stop(&fixture);
+
+	/* AT() is evaluated once the section has its address, which the location counter then holds. */
+	accept(&fixture, "SECTIONS { .r1 0x20000 : AT(. + 0x4000) { *(.r1) } }", objects, 1);
+	CHECK_U64(output_named(&fixture, ".r1")->address, 0x20000);
+	CHECK_U64(section_statement(&fixture, ".r1")->output->load_address, 0x24000);
+	stop(&fixture);
 	free_objects(objects, 1);
 }
 
@@ -1154,6 +1160,9 @@ test_limits(
 	refuse("SECTIONS { .a : { *(.data) . += 0x80000000; } }", object, "the output section `.a' is too large: 0x80000008 bytes");
 	refuse("SECTIONS { .a 0x1000 : { *(.data) } .b 0x90001000 : { *(.d16) } }", object, "the output is too large: it spans 0x90000010 bytes");
 
+	/* The two share a segment whose first file offset is 0x1000, so the file ends 0x1000 past the span of 0x7fffff10. */
+	refuse("SECTIONS { .a 0x10000000 : { *(.data) } .b 0x8fffff00 : { *(.d16) } }", object, "the output file is too large: 0x80000f10 bytes");
+
 	/* An x86_64 script may place data above 2 GiB; its relocations are checked one by one. */
 	accept(&fixture, "SECTIONS { .a 0x80000000 : { *(.data) *(.d16) } }", objects, 1);
 	stop(&fixture);
@@ -1163,6 +1172,13 @@ test_limits(
 	objects[0] = new_object(&zc_target_i386);
 	add_section(objects[0], ".d16", ZC_SHT_PROGBITS, DATA, 8, 16);
 	start(&fixture, &zc_target_i386, "SECTIONS { .a 0xfffffff8 : { *(.d16) } }");
+	status = run(&fixture, objects, 1, STAGE_LAYOUT);
+	CHECK_I64(status, -1);
+	CHECK_I64(said(&fixture, "the output reaches address 0x100000008, above the 4 GiB of a 32-bit output"), 1);
+	stop(&fixture);
+
+	/* Nor a load address above it. */
+	start(&fixture, &zc_target_i386, "SECTIONS { .a 0x1000 : AT(0xfffffff8) { *(.d16) } }");
 	status = run(&fixture, objects, 1, STAGE_LAYOUT);
 	CHECK_I64(status, -1);
 	CHECK_I64(said(&fixture, "the output reaches address 0x100000008, above the 4 GiB of a 32-bit output"), 1);

@@ -176,8 +176,10 @@ void lk_options_free(struct lk_options *options);
  * --undefined add a name to undefined_names (-uNAME too, except a word that
  * holds '=' or begins with the name of another long option).  -z
  * max-page-size=N is accepted when N is the target's page size and an error
- * otherwise.  -T is refused as unsupported; other unknown words are "unknown
- * linker option".  Returns 0, or -1 with *index unchanged.
+ * otherwise.  -T FILE, -TFILE and --script FILE are kept in script_file (a
+ * second one is an error), and the words such as -Ttext that set one section's
+ * address are refused; -nostdlib sets no_standard_directories.  Other unknown
+ * words are "unknown linker option".  Returns 0, or -1 with *index unchanged.
  */
 int lk_options_parse_word(struct lk_options *options, struct zc_vec *inputs, char **words, size_t count, size_t *index, struct zc_diag *diag);
 

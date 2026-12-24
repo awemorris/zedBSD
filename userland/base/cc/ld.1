@@ -12,6 +12,9 @@ ld \- the linker
 .RB [ \-static " | " \-pie " | " \-shared " | " \-r ]
 .RB [ \-e
 .IR entry ]
+.RB [ \-T
+.IR script ]
+.RB [ \-nostdlib ]
 .RB [ \-u
 .IR symbol ]...
 .RB [ \-L
@@ -42,8 +45,9 @@ a static executable, a position-independent executable, a shared object, or
 (with
 .BR \-r )
 one relocatable object.
-It does what the command line says and nothing else: it reads no linker
-script, the layout of the output is fixed (see below), and it adds no start
+It does what the command line says and nothing else: without
+.B \-T
+the layout of the output is fixed (see below), and it adds no start
 file and no library of its own.
 The compiler driver
 .BR cc (1)
@@ -299,6 +303,155 @@ No segment is both writable and executable, and the stack is never executable.
 The output has section headers, and, unless
 .B \-s
 is given, a symbol table.
+.SS "Linker scripts"
+With
+.B \-T
+a linker script lays out a static executable, such as a kernel.
+A script with
+.BR \-pie ,
+.B \-shared
+or
+.B \-r
+is an error, and so is a script that would need a procedure linkage table.
+The script is a part of the language of the GNU linker:
+.PP
+.nf
+ENTRY(name)  OUTPUT_FORMAT(name)  OUTPUT_ARCH(name)
+PHDRS { name PT_LOAD [FLAGS(expr)] ; ... }
+SECTIONS {
+    symbol = expr;  . = expr;  ASSERT(expr, "message")
+    name [address] [(NOLOAD)] : [AT(expr)] [ALIGN(expr)] [SUBALIGN(expr)]
+    {
+        symbol = expr;  . += expr;
+        file-pattern(section-pattern ...)  KEEP(input)
+    } [:segment]
+}
+.fi
+.PP
+Comments are written
+.BR "/* */" .
+Assignments are
+.BR = ,
+.B +=
+and the other compound operators,
+.BR PROVIDE ,
+.B HIDDEN
+and
+.BR PROVIDE_HIDDEN ;
+a compound assignment to a name needs an earlier plain assignment of the
+script.
+Expressions have the operators of C (with
+.B ?:
+and the logical and bit operators), numbers (decimal or
+.BR 0x ,
+with the suffixes
+.B K
+and
+.BR M ),
+names,
+.BR . ,
+.BR SIZEOF_HEADERS ,
+.BR ADDR ,
+.BR LOADADDR ,
+.BR SIZEOF ,
+.BR ALIGNOF ,
+.BR ALIGN ,
+.BR ABSOLUTE ,
+.B MAX
+and
+.BR MIN .
+Values are unsigned: division and comparisons are unsigned, and a shift by 64
+or more gives 0.
+A number of more than one digit that begins with 0 is refused, since linkers
+disagree about its base.
+.PP
+The words
+.BR INSERT ,
+.BR MEMORY ,
+.BR OVERLAY ,
+.BR INCLUDE ,
+.BR INPUT ,
+.BR GROUP ,
+.BR REGION_ALIAS ,
+.BR VERSION ,
+.BR EXTERN ,
+the
+.B SORT
+functions, the data statements such as
+.BR LONG ,
+.BR FILL ,
+.BR DEFINED ,
+.BR CONSTANT ,
+memory regions, fill expressions,
+.BR AT> ,
+.BR :NONE ,
+.BR FILEHDR ,
+segment types other than
+.B PT_LOAD
+and file patterns that name an archive member with a colon are refused.
+.PP
+An input section goes to the first statement of the script whose file and
+section patterns match it, and the sections of one statement keep the order of
+the inputs.
+A file pattern is matched against the name of the input, and for a member of an
+archive against the whole name or the member's name.
+.B EXCLUDE_FILE
+applies to the one section pattern after it.
+The sections matched by
+.B /DISCARD/
+are left out of the output.
+The common symbols are one block named
+.BR COMMON ,
+and the global offset table is a section named
+.BR .got .
+A section that no statement matches goes after the output section of its name,
+or else into an output section of its own, placed after the last section of the
+same kind.
+Contents in a
+.B NOLOAD
+section, thread-local sections and the initialization and termination arrays are
+errors.
+.PP
+An output section starts at its address expression, which has to be a multiple
+of its alignment, or else at the location counter rounded up to its alignment.
+Its load address is
+.BR AT() ,
+or else keeps the distance between address and load address of the section
+before it.
+Inside an output section, the location counter may only move forward, and only
+to a value of that section.
+Without
+.BR PHDRS ,
+a new
+.B PT_LOAD
+header starts where the permissions change, at a section with
+.BR AT() ,
+where the distance between address and load address changes, and where a section
+with contents comes at a lower address than the one before it.
+With
+.BR PHDRS ,
+the first section needs
+.BR :segment ,
+a section without one stays in the segment of the section before it, the
+sections of a segment are in address order with one distance between address and
+load address, and a segment that was left cannot be used again.
+The ELF header and the program headers are not loaded.
+The gaps in an executable section are filled with the padding byte of the CPU
+(0xcc on x86_64), so a script does not reserve data there with
+.BR . .
+The linker defines only
+.BR _GLOBAL_OFFSET_TABLE_ ,
+.BI __start_ name
+and
+.BI __stop_ name
+with a script (see
+.BR "LINKER-DEFINED SYMBOLS" );
+the script defines the other names it needs.
+Archives are searched for the names the script uses before the script's
+assignments are made.
+The
+.B ASSERT
+commands are checked after the layout has settled, in the order of the script.
 .SS "Relocatable output"
 With
 .B \-r
@@ -448,8 +601,7 @@ takes it attached.
 An option that needs an argument and finds none is a usage error.
 A word that begins with a hyphen and is not described here or under
 .B "LINK OPTIONS"
-is a usage error, as is
-.BR \-T .
+is a usage error.
 The word
 .B \-
 alone and any word that does not begin with a hyphen are inputs.
@@ -531,7 +683,45 @@ Search the directory
 for the libraries of
 .BR \-l .
 The directories are searched in the order given, wherever on the command line
-the options stand, and the default directory is searched after them.
+the options stand, and the default directory is searched after them, unless
+.B \-nostdlib
+is given.
+.TP
+.B \-nostdlib
+.TQ
+.B \-\-nostdlib
+Search only the directories of
+.B \-L
+for the libraries of
+.BR \-l .
+.TP
+.BI \-T " script"
+.TQ
+.BI \-T script
+.TQ
+.BI \-\-script= script
+.TQ
+.BI \-\-script " script"
+Lay the output out as the linker script
+.I script
+says (see
+.B "Linker scripts"
+above).
+Without a word that names the kind of output, the output is a static
+executable.
+Only one script may be given.
+The words
+.BR \-Ttext ,
+.BR \-Tdata ,
+.BR \-Tbss ,
+.B \-Trodata\-segment
+and
+.B \-Tldata\-segment
+are refused: the script sets the addresses.
+The entry symbol of
+.B \-e
+wins over the script's
+.BR ENTRY .
 .TP
 .BI \-l name
 .TQ
@@ -1174,6 +1364,13 @@ only writes the line and succeeds.
 The linker defines these names when an input refers to one and no object
 defines it; its own definition replaces that of a shared object, since each
 output has its own.
+With a linker script
+.RB ( \-T )
+it defines only
+.BR _GLOBAL_OFFSET_TABLE_ ,
+.BI __start_ name
+and
+.BI __stop_ name .
 Each is global with hidden visibility, so that it is bound inside the output.
 .TP
 .B _GLOBAL_OFFSET_TABLE_
@@ -1289,7 +1486,10 @@ ld \-static \-o prog start.o main.o util.o \-L/usr/lib \-lc
 .BR ar (1)
 .SH BUGS
 .IP \(bu 2
-Linker scripts are not read; the layout cannot be changed.
+A linker script lays out a static executable only, and only the part of the
+language described under
+.B "Linker scripts"
+is read.
 .IP \(bu 2
 A relocatable output does not merge the contents of mergeable sections
 (strings are joined, not shared) and does not combine unwind tables.

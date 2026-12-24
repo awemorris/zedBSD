@@ -31,7 +31,9 @@
 #define LD_ELF_TYPE_END		18U
 
 static int parse_arguments(int argc, char **argv, struct lk_options *options, struct zc_vec *inputs, struct zc_vec *library_dirs, struct zc_diag *diag);
-static int find_library(const struct zc_vec *library_dirs, const char *name, int static_only, char **path);
+static int find_library(const struct zc_vec *library_dirs, int standard_directories, const char *name, int static_only, char **path);
+static int script_word(const char *word);
+static int is_nostdlib_word(const char *word);
 static int has_shared_operand(const struct zc_vec *inputs);
 static const struct zc_target *target_from_emulation(const char *emulation);
 static void usage(void);
@@ -181,11 +183,15 @@ parse_arguments(
 	int short_name;
 	int long_attached;
 	int long_alone;
+	int script_form;
+	int script_named;
+	int nostdlib;
 
 	/* The directories named with -L apply to every -l, wherever they stand, and the kind of output decides whether shared objects are looked for, so both are read first. */
 	static_link = 0;
 	relocatable = 0;
 	kind_named = 0;
+	script_named = 0;
 	for (position = 1; (int)position < argc; position++) {
 		word = argv[position];
 
@@ -199,6 +205,20 @@ parse_arguments(
 		differs = strcmp(word, "--library-path");
 		if (differs == 0)
 			word = "-L";
+
+		/* -nostdlib and a linker script change how every -l is looked for; the option reader checks their words in the second pass. */
+		nostdlib = is_nostdlib_word(word);
+		if (nostdlib != 0) {
+			options->no_standard_directories = 1;
+			continue;
+		}
+		script_form = script_word(word);
+		if (script_form != 0) {
+			script_named = 1;
+			if (script_form == 2)
+				position++;
+			continue;
+		}
 
 		/* A directory of -L, or a word that chooses the kind of output. */
 		if (strcmp(word, "-L") == 0 && (int)position + 1 < argc) {
@@ -224,6 +244,13 @@ parse_arguments(
 			relocatable = 1;
 			kind_named = 1;
 		}
+	}
+
+	/* A linker script lays out a static executable, unless a word names another kind, which the link then refuses. */
+	if (script_named != 0 && kind_named == 0) {
+		options->kind = LK_OUTPUT_EXEC;
+		kind_named = 1;
+		static_link = 1;
 	}
 
 	/* A relocatable output wins over the other kinds and cannot hold a shared object, so its libraries are archives only. */
@@ -330,7 +357,7 @@ parse_arguments(
 				shared_allowed = 1;
 			if (static_link != 0)
 				archives_only = 1;
-			status = find_library(library_dirs, name, archives_only, &path);
+			status = find_library(library_dirs, options->no_standard_directories == 0, name, archives_only, &path);
 			if (status != 0) {
 				zc_error(diag, NULL, "cannot find -l%s", name);
 				failed = 1;
@@ -372,10 +399,11 @@ parse_arguments(
 	return 0;
 }
 
-/* Finds -lname (libname.so, then libname.a) or -l:file in the -L directories, then /usr/lib; 0 with a malloc'd path, or -1. */
+/* Finds -lname (libname.so, then libname.a) or -l:file in the -L directories, then, unless -nostdlib, /usr/lib; 0 with a malloc'd path, or -1. */
 static int
 find_library(
 	const struct zc_vec *library_dirs,
+	int standard_directories,
 	const char *name,
 	int static_only,
 	char **path)
@@ -385,10 +413,16 @@ find_library(
 	char *candidate;
 	size_t length;
 	size_t index;
+	size_t directories;
 	int round;
 
+	/* The default directory comes after the -L ones, when it is searched at all. */
+	directories = library_dirs->count;
+	if (standard_directories != 0)
+		directories++;
+
 	/* Each directory in turn: the -L ones in the order given, then the default. */
-	for (index = 0; index <= library_dirs->count; index++) {
+	for (index = 0; index < directories; index++) {
 		if (index < library_dirs->count)
 			directory = *(const char **)zc_vec_at(library_dirs, index);
 		else
@@ -510,6 +544,53 @@ usage(void)
 	fprintf(stderr, "          [-r] [--whole-archive] [--no-whole-archive] [-Map file] [--export-dynamic-symbol-list file]\n");
 	fprintf(stderr, "          [--as-needed] [--no-as-needed] [--push-state] [--pop-state] [-Bstatic] [-Bdynamic]\n");
 	fprintf(stderr, "          [--no-undefined] [--fatal-warnings] [-O level] [-v] [--version]\n");
+	fprintf(stderr, "          [-T script] [-nostdlib]\n");
+}
+
+/* Tells whether a word turns the default library directory off: 1 or 0. */
+static int
+is_nostdlib_word(
+	const char *word)
+{
+	int differs;
+
+	/* With one dash or two. */
+	differs = strcmp(word, "-nostdlib");
+	if (differs == 0)
+		return 1;
+	differs = strcmp(word, "--nostdlib");
+	if (differs == 0)
+		return 1;
+
+	/* Another word. */
+	return 0;
+}
+
+/* Tells how a word names a linker script: 0 not at all, 1 with the file in the word, 2 with the file in the next word. */
+static int
+script_word(
+	const char *word)
+{
+	int differs;
+
+	/* The long name, with one dash or two, then the short one. */
+	differs = strcmp(word, "-T");
+	if (differs != 0)
+		differs = strcmp(word, "--script");
+	if (differs != 0)
+		differs = strcmp(word, "-script");
+	if (differs == 0)
+		return 2;
+	differs = strncmp(word, "--script=", 9);
+	if (differs != 0)
+		differs = strncmp(word, "-script=", 8);
+	if (differs != 0)
+		differs = strncmp(word, "-T", 2);
+	if (differs == 0)
+		return 1;
+
+	/* Another word. */
+	return 0;
 }
 
 /* Tells whether a word only chooses the kind of output (read before the options): 1 or 0. */
