@@ -2276,7 +2276,7 @@ signal_kill_all_selects(
  * program it was and its user stack: the stack pointer, the first
  * argument register, and the words at the stack pointer (where the
  * functions called on the way saved their return addresses), as far as
- * they can be read.
+ * they can be read.  Of init (process 1) only the registers are written.
  */
 static void
 signal_log_fault_context(
@@ -2297,6 +2297,13 @@ signal_log_fault_context(
 	kern_logf("kern: pid %ld tid %ld (%s) pc %p sp %p a0 %p\n",
 		  (long)process->pid, (long)thread->tid, process->command,
 		  (void *)pc, (void *)sp, (void *)argument);
+
+	/*
+	 * init's stack is not read: its end is the end of the system and must
+	 * not wait, as the copy may, for good, on a disk that is gone.
+	 */
+	if (process->pid == 1)
+		return;
 
 	/* The words at the stack pointer, when they can be read. */
 	kern_memset(words, 0, sizeof(words));
