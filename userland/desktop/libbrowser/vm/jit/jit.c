@@ -334,7 +334,8 @@ vm_jit_heap_init(
  * Called before the heap's first code unit is made: a unit made before keeps
  * the budget it was given.  A reservation no code went into is given back,
  * and the code region is made again from the configuration unless code went
- * into it.
+ * into it.  A heap left with the compilers on does not reserve again here:
+ * the next install does (vm_jit_prepare).
  */
 void
 vm_jit_heap_set_config(

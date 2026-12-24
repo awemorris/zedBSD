@@ -1322,6 +1322,13 @@ jit_bl_unplaced(
 		return;
 	}
 
+	/* A shortage of the program's own memory, which blocked nothing: waited out as a compile's, longer each time. */
+	if (error == ENOMEM && heap->jit.region.blocked == 0) {
+		heap->jit.counts.bl_retry++;
+		code->jit_budget = jit_bl_shortage(state, retry);
+		return;
+	}
+
 	/* A full or a blocked region: tried again later. */
 	heap->jit.counts.bl_retry++;
 	code->jit_budget = retry;

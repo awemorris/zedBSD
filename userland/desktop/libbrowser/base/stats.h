@@ -59,6 +59,8 @@ enum wb_memory {
  * to js.jit.baseline.ns ones are the machine code's: the entries into it, the instructions it left to the interpreter's
  * step, the units compiled, those never taken and those put off, their bytecode words and machine code's bytes, the loops
  * told to go on in it, the frames that found it not yet sealed or entered at no instruction, and the compiles' time.
+ * The js.jit.region.*, js.jit.call.* and js.jit.relay.* ones are the reservations of code memory and the calls and
+ * relays put in it, by their form.
  */
 enum wb_stat {
 	WB_STAT_JS_LIVE_BYTES,

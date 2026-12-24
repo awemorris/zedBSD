@@ -194,8 +194,8 @@ struct vm_jit_counts {
 	uint64_t bl_ns;			/* the baseline compiler's time (0 unless config.time) */
 	uint64_t region_near;		/* reservations within the calls' reach of the engine's code */
 	uint64_t region_far;		/* and those that are not */
-	uint64_t call_near;		/* calls of C functions placed as the machine's call of an offset */
-	uint64_t call_far;		/* and those placed with the address in the code */
+	uint64_t call_near;		/* calls of C functions placed as the machine's call of an offset (on riscv64 every call, to the relay, whose form is relay_near or relay_far) */
+	uint64_t call_far;		/* and those placed with the address in the code (none on riscv64) */
 	uint64_t relay_near;		/* relays of the calls put into the region, of the near form */
 	uint64_t relay_far;		/* and of the far form */
 };
@@ -250,6 +250,9 @@ struct vm_jit_heap {
 	struct vm_jit_region region;
 	struct vm_jit_counts counts;
 };
+
+/* A relay is made in a buffer of its own and then put, so that a shortage takes none of the region. */
+#define VM_JIT_RELAY_BUFFERED	1
 
 /*
  * What vm_jit_place links in a unit's code once it has its place: the calls
