@@ -1,0 +1,122 @@
+#!/bin/sh
+# Builds wc of the tree for the host and compares what it writes with expected
+# values worked out by hand from POSIX and from the way the program counts a
+# byte that is part of no character (one character, no width, part of a word).
+#
+#   sh tests/text-character-tools-host-test.sh [WORKDIR]
+#
+# The program is compiled with the host's headers and uses the host's UTF-8
+# decoding.  Its reads go through tests/text-character-tools-host-shim.c, which
+# reads an input again after it has ended, as not every C library refuses to.
+# It runs under AddressSanitizer and UndefinedBehaviorSanitizer; SANITIZE=0
+# builds without them.  WC_MAIN names another main.c of wc to test with.  Each
+# differing case is printed; the last line is
+# `text-character-tools-host-test: PASS` or a failure.  Exits 2 if it cannot
+# build.
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+WORK=${1:-$ROOT/build/tmp/text-character-tools}
+CC=${CC:-cc}
+SANITIZE=${SANITIZE:-1}
+WC_MAIN=${WC_MAIN:-$ROOT/userland/base/wc/main.c}
+mkdir -p "$WORK/bin" "$WORK/files" || exit 2
+WORK=$(cd "$WORK" && pwd) || exit 2
+BIN=$WORK/bin
+
+SAN="-g -O1"
+if [ "$SANITIZE" != 0 ]; then
+	SAN="$SAN -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+fi
+FLAGS="-std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -I$ROOT"
+RENAME="-Dfread=zed_fread"
+COMMON=$ROOT/userland/base/common
+
+$CC $SAN $FLAGS -c "$ROOT/tests/text-character-tools-host-shim.c" -o "$WORK/shim.o" || exit 2
+$CC $SAN $FLAGS $RENAME "$WC_MAIN" "$COMMON/command.c" "$WORK/shim.o" -o "$BIN/wc" || exit 2
+
+cd "$WORK/files" || exit 2
+export ASAN_OPTIONS=detect_leaks=0
+exec 2>"$WORK/stderr.log"
+bad=0
+all=0
+
+# check NAME WANT GOT: counts a case and prints it when GOT is not WANT.
+check() {
+	all=$((all + 1))
+	if [ "$2" != "$3" ]; then
+		bad=$((bad + 1))
+		echo "DIFF $1: want [$2] got [$3]"
+	fi
+}
+
+# w INPUT OPTIONS: the counts wc writes for INPUT (a printf format), with one space between them.
+w() {
+	printf "$1" | timeout 20 "$BIN/wc" $2 | tr -s ' ' | sed 's/^ //'
+}
+
+# again INPUT ARGS: how often wc reads an input again after it has ended.
+again() {
+	printf "$1" | timeout 20 "$BIN/wc" $2 >/dev/null 2>"$WORK/again.log"
+	cat "$WORK/again.log" >&2
+	grep -c read-after-end "$WORK/again.log"
+}
+
+export LC_ALL=C.UTF-8
+
+# Characters, bytes and both.
+check wc-m 4 "$(w 'あいう\n' -m)"
+check wc-c 10 "$(w 'あいう\n' -c)"
+check wc-mc '4 10' "$(w 'あいう\n' -mc)"
+check wc-default '1 1 10' "$(w 'あいう\n' '')"
+check wc-nul 3 "$(w 'a\0\303\251' -m)"
+check wc-4byte 1 "$(w '\360\237\230\200' -m)"
+
+# A byte that is part of no character is one character of its own.
+check wc-bad 3 "$(w 'a\377b' -m)"
+check wc-cut-short 3 "$(w 'a\343\201' -m)"
+check wc-short-then-ascii '4 2' "$(w 'a\343\201b' -mL)"
+check wc-short-then-char 3 "$(w '\343\201\343\201\202' -m)"
+check wc-surrogate 3 "$(w '\355\240\200' -m)"
+check wc-overlong 2 "$(w '\300\200' -m)"
+
+# Words: white space of the locale, and a byte of no character is part of one.
+check wc-ideographic-space 2 "$(w 'あ\343\200\200い' -w)"
+check wc-bad-in-word 1 "$(w 'a\377b' -w)"
+
+# The widest line: a wide character takes two columns, a combining one none.
+check wc-L-wide 5 "$(w 'あいx\nab\n' -L)"
+check wc-L-tab 9 "$(w 'あ\tx\n' -L)"
+check wc-L-combining 1 "$(w 'e\314\201\n' -L)"
+
+# A character cut by the end of a read is put together with the next one.
+for n in 4094 4095 4096 8190 8191 32765 32766 32767 32768 65535; do
+	check "wc-chunk-$n" "$((n + 2))" "$({ head -c "$n" /dev/zero | tr '\0' a; printf 'あ\n'; } | timeout 20 "$BIN/wc" -m)"
+done
+
+# Each file and the total.
+printf 'あ\n' >f1
+printf 'いう\n' >f2
+check wc-total '2 f1
+3 f2
+5 total' "$(timeout 20 "$BIN/wc" -m f1 f2 | sed 's/^ *//')"
+
+# An input that has ended is not read again.
+check wc-again 0 "$(again 'abc\n' -m)"
+check wc-again-short 0 "$(again 'a\343\201' -m)"
+check wc-again-twice 0 "$(again 'ab\n' '-c - -')"
+
+# The C locale has one byte to a character.
+export LC_ALL=C
+check c-wc-m 10 "$(w 'あいう\n' -m)"
+check c-wc-L 0 "$(w 'あいう\n' -L)"
+check c-wc-w 1 "$(w 'あ\343\200\200い' -w)"
+
+# A sanitizer report on the program's stderr is a failure too (see stderr.log).
+check sanitizer-reports 0 "$(grep -E -c 'runtime error|AddressSanitizer' "$WORK/stderr.log")"
+
+if [ "$bad" != 0 ]; then
+	echo "text-character-tools-host-test: FAIL ($bad of $all differ)"
+	exit 1
+fi
+echo "text-character-tools-host-test: PASS ($all cases)"

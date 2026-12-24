@@ -182,5 +182,9 @@ The utilities that order or compare text by the collating sequence of `LC_COLLAT
 
 Not changed, so still in byte order: `diff -r` (the order of the names in a directory), `asort` and `asorti` of `awk` (gawk extensions), and `make`'s `$(sort)`. `uniq` was not read against its reference page and is not changed. The shell reads `LANG` and `LC_*` once at start (see [shell.md](shell.md#pattern-matching-and-collation)).
 
+### Characters of the locale
+
+`wc` calls `setlocale(LC_CTYPE, "")` at start, so that `-m`, `-w` and `-L` take characters, white space and column widths from the locale named by `LANG` or `LC_*` (in the `C` locale a byte is a character). A byte that is part of no character counts as one character that takes no column and is not white space. Read in the source (userland/base/wc/main.c); run in a host test, not on a target.
+
 Programs of `userland/base` that the standard does not list (`ifconfig`, `mount`, `top`, ...) are zedBSD's own and are not part of this comparison.
 
