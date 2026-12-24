@@ -26,6 +26,7 @@
 #include "userland/base/common/command.h"
 
 #include <errno.h>
+#include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -102,6 +103,9 @@ main(
 	int sandbox;
 	int compiled;
 	int status;
+
+	/* Characters are those of the locale of the environment. */
+	(void)setlocale(LC_ALL, "");
 
 	/* The options and the script. */
 	memset(&script, 0, sizeof(script));

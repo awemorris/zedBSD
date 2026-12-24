@@ -37,6 +37,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <fnmatch.h>
+#include <locale.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -168,6 +169,9 @@ main(
 	int operands;
 	int index;
 	int ok;
+
+	/* Characters are those of the locale of the environment. */
+	(void)setlocale(LC_ALL, "");
 
 	/* The options, and the pattern list when no -e or -f gave one. */
 	memset(&options, 0, sizeof(options));
