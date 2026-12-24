@@ -628,8 +628,11 @@ video_place(
 }
 
 /*
- * Makes a layer's textures: when that fails, room is made by giving up idle
- * textures and it is tried once more, and after that the layer waits a second.
+ * Makes a layer's textures: when memory runs short, room is made by giving up
+ * idle textures and it is tried once more, and after that the layer waits a
+ * second.  A layer that ran short again after that makes no room until it has
+ * its textures, so that a machine short of memory does not lose the images'
+ * textures every second.
  */
 static int
 video_make(
@@ -641,6 +644,8 @@ video_make(
 {
 	uint32_t layer;
 	int64_t now;
+	int lasting;
+	int starved;
 	VkResult error;
 
 	/* Waiting after a failure. */
@@ -650,21 +655,29 @@ video_make(
 
 	/* The first try. */
 	layer = video->layer;
+	starved = video->starved;
 	error = video_create(gpu, videos, video, width, height);
-	if (error == VK_SUCCESS)
+	if (error == VK_SUCCESS) {
+		video->starved = 0;
 		return 1;
+	}
 
-	/* What was made goes, idle textures give up their memory, and it is tried again. */
+	/* What was made goes; short of memory for the first time, idle textures give up theirs and it is tried again. */
+	lasting = video_lasting(error);
 	video_destroy(gpu, videos, video);
 	video->layer = layer;
-	video_room(gpu, videos);
-	error = video_create(gpu, videos, video, width, height);
-	if (error == VK_SUCCESS)
-		return 1;
+	if (!lasting && !starved) {
+		video_room(gpu, videos);
+		error = video_create(gpu, videos, video, width, height);
+		if (error == VK_SUCCESS)
+			return 1;
+		lasting = video_lasting(error);
+		video_destroy(gpu, videos, video);
+		video->layer = layer;
+	}
 
 	/* Not now: the layer is drawn as an image, and tried again after a second. */
-	video_destroy(gpu, videos, video);
-	video->layer = layer;
+	video->starved = !lasting;
 	video->retry_us = now + VIDEO_RETRY_US;
 
 	/* The textures are not made. */

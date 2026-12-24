@@ -1095,7 +1095,7 @@ paint_gpu_settle(
 		gpu->atlas_fresh = 0;
 		texture_settled(gpu);
 		canvas_settled(gpu);
-	video_gpu_settled(gpu);
+		video_gpu_settled(gpu);
 	}
 	return error;
 }

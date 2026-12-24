@@ -35,7 +35,8 @@
  * where their rows are, the descriptor set, the luma's scale and offset and
  * the chroma coefficients of the picture's colours, the frame it was last
  * drawn in and the time of that, the time before which it is not made again
- * after memory ran short, and whether the images are still in the layout they
+ * after a failure, whether memory ran short the last time it was made (no room
+ * is made for it then), and whether the images are still in the layout they
  * were made in, were written since the last barrier and were all made.
  */
 struct paint_gpu_video {
@@ -55,6 +56,7 @@ struct paint_gpu_video {
 	uint64_t used;
 	int64_t stamp;
 	int64_t retry_us;
+	int starved;
 	int fresh;
 	int written;
 	int live;
