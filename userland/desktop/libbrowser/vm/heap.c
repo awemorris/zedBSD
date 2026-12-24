@@ -1800,11 +1800,16 @@ vm_heap_find_cell(
  * Tells the heap that its cells own bytes more outside it (an ArrayBuffer's),
  * or, with a negative count, that they own so many fewer.
  *
- * What is added counts as allocated since the last collection, so that dead
- * owners are collected in time; what goes counts no longer, for it is freed
- * without a collection.  It never collects here: the next allocation of a
- * cell does, when one is due.  The heap's limit does not include it.  Only
- * the heap's thread calls this, in a finalizer too.
+ * What is added counts as allocated since the last collection, all of it (the
+ * bound of heap_due_bytes is not for this side: with it large owners that
+ * die would not bring a collection); what goes counts no longer, for it is
+ * freed without a collection.  It never collects here: the next allocation
+ * of a cell does, when one is due.  The heap's limit does not include it.
+ * Only the heap's thread calls this, in a finalizer too.
+ *
+ * A type whose finalizer calls this is not VM_CELL_LAZY_SWEEP: owners that
+ * the last collection found dead would be subtracted from what came after
+ * it, and the next collection would be late.
  */
 void
 vm_heap_external(
