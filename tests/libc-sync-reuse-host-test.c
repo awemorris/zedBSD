@@ -15,7 +15,9 @@
  * again.  The word must then differ from the one the first waiter remembers.
  *
  * Also tests that a waiter of a condition or a semaphore which is cancelled,
- * or leaves without what it waited for, hands the wake on to the next one.
+ * or leaves without what it waited for, hands the wake on to the next one,
+ * and that a barrier may be destroyed and unmapped as soon as one of its
+ * threads returns.
  *
  * The functions are cut out of the C library by the shell script beside this
  * file and included here.  No thread is started: what the other threads do in
@@ -24,6 +26,8 @@
 
 #include <uapi/usync.h>
 #include <errno.h>
+#include <pthread.h>
+#include <sched.h>
 #include <semaphore.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -37,6 +41,12 @@
 /* The library's names for its marks. */
 #define COND_WAITERS		0x80000000U
 #define SEM_MAGIC		0x5a53454dU
+#define BARRIER_SHARED		1U
+#define BARRIER_DESTROYING	2U
+#define BARRIER_INSIDE		4U
+
+/* How often the two threads of the racing case meet. */
+#define ROUNDS			100000
 #undef SEM_VALUE_MAX
 #define SEM_VALUE_MAX		2147483647U
 
@@ -65,6 +75,16 @@ struct zed_sem {
 	uint32_t pshared;
 	uint32_t magic;
 };
+struct zed_barrier {
+	volatile uint32_t guard;
+	volatile uint32_t sequence;
+	unsigned count;
+	unsigned trip;
+	unsigned pshared;
+};
+struct zed_barrierattr {
+	unsigned pshared;
+};
 
 /* What the C library calls on its way through the included functions. */
 static intptr_t test_syscall(uintptr_t address, uintptr_t operation, uintptr_t value, uintptr_t timeout, uintptr_t count, uintptr_t flags);
@@ -91,6 +111,12 @@ static void __attribute__((unused)) sem_usync_wake(struct zed_sem *sem, int psha
 static int sem_usync_wait(struct zed_sem *sem, const struct timespec *timeout, clockid_t clock);
 static void sem_lock(struct zed_sem *sem);
 static void sem_unlock(struct zed_sem *sem);
+static int usync_wait_word_flags(volatile uint32_t *address, uint32_t value, const struct timespec *timeout, int pshared);
+static void lock_spin(volatile uint32_t *word);
+static unsigned __attribute__((unused)) test_fetch_sub(unsigned *word, unsigned value);
+int zed_barrier_init(struct zed_barrier *barrier, const struct zed_barrierattr *attr, unsigned count);
+int zed_barrier_destroy(struct zed_barrier *barrier);
+int zed_barrier_wait(struct zed_barrier *barrier);
 
 /* The host's C library has names and types of its own for these. */
 #define pthread_mutex_t			struct zed_mutex
@@ -106,8 +132,17 @@ static void sem_unlock(struct zed_sem *sem);
 #define __pthread_cancel_point		test_cancel_point
 #define sem_t				struct zed_sem
 #define sem_trywait			zed_sem_trywait
+#define pthread_barrier_t		struct zed_barrier
+#define pthread_barrierattr_t		struct zed_barrierattr
+#define pthread_barrier_init		zed_barrier_init
+#define pthread_barrier_destroy		zed_barrier_destroy
+#define pthread_barrier_wait		zed_barrier_wait
+#define __atomic_fetch_sub(word, value, order)	test_fetch_sub(word, value)
 #define __syscall6(number, a, b, c, d, e, f)	((void)(number), test_syscall(a, b, c, d, e, f))
 #include SECTION_INC
+#undef pthread_barrier_t
+#undef pthread_barrierattr_t
+#undef __atomic_fetch_sub
 #undef pthread_mutex_t
 #undef pthread_cond_t
 #undef pthread_condattr_t
@@ -144,6 +179,30 @@ static uint32_t cancel_waiters;
 
 /* The page that goes when the mutex is freed, or none. */
 static void *gone_page;
+
+/* The barrier of the case. */
+static struct zed_barrier *barrier;
+
+/* The page that goes when the last thread leaves the barrier, or none, and whether it went. */
+static void *barrier_page;
+static int barrier_page_taken;
+
+/* The results of the second thread's wait, run inside the first one's. */
+static int second_result;
+
+/* The flags of every system call of the case, or-ed together. */
+static uintptr_t flags_seen;
+
+/* Whether two real threads run, so that the stand-in only gives up the processor. */
+static int threaded;
+
+/* The barrier of the round of the racing case, and the rounds begun and finished. */
+static struct zed_barrier *race_barrier;
+static unsigned race_round;
+static unsigned race_done;
+
+/* How many destroys of the racing case have failed. */
+static unsigned race_errors;
 
 /* The value the latest wait was given: what that waiter remembers. */
 static uint32_t wait_value;
@@ -208,6 +267,14 @@ test_syscall(
 	int answer;
 
 	(void)timeout;
+
+	/* A wait that returns at once is a wake with nothing moved, which is allowed. */
+	if (threaded) {
+		(void)sched_yield();
+		return 0;
+	}
+
+	flags_seen |= flags;
 	if (operation == KERN_USYNC_WAIT) {
 		waits++;
 		wait_value = (uint32_t)value;
@@ -228,6 +295,34 @@ test_syscall(
 	wake_count = count;
 	wake_flags = flags;
 	return 0;
+}
+
+/* A barrier spins before it sleeps; no case needs it to. */
+static void
+lock_spin(
+	volatile uint32_t *word)
+{
+	(void)word;
+}
+
+/* Counts a thread out; the last one takes the barrier's page with it. */
+static unsigned
+test_fetch_sub(
+	unsigned *word,
+	unsigned value)
+{
+	unsigned old;
+	int error;
+
+	old = __atomic_fetch_sub(word, value, __ATOMIC_SEQ_CST);
+	if (barrier_page != NULL && (old - value) / BARRIER_INSIDE == 0U) {
+		error = mprotect(barrier_page, (size_t)sysconf(_SC_PAGESIZE), PROT_NONE);
+		check(error == 0, "the page is taken away");
+		barrier_page = NULL;
+		barrier_page_taken = 1;
+	}
+
+	return old;
 }
 
 /* Takes the error number out of a system call's answer. */
@@ -761,6 +856,270 @@ case_sem_nothing(
 	check(wakes == 0, "nobody is woken");
 }
 
+/* Maps a page and makes a barrier for a number of threads in it. */
+static void
+make_barrier(
+	unsigned trip,
+	unsigned pshared)
+{
+	struct zed_barrierattr attr;
+	int error;
+
+	barrier = mmap(NULL, (size_t)sysconf(_SC_PAGESIZE), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	check(barrier != MAP_FAILED, "a page");
+	attr.pshared = pshared;
+	error = zed_barrier_init(barrier, &attr, trip);
+	check(error == 0, "the barrier is made");
+}
+
+/* One thread, which completes the trip by itself and leaves the page to go. */
+static void
+case_barrier_one(
+	void)
+{
+	int result;
+
+	make_barrier(1U, 0U);
+	barrier_page = barrier;
+	result = zed_barrier_wait(barrier);
+	check(result == PTHREAD_BARRIER_SERIAL_THREAD, "the thread is the serial one");
+	check(barrier_page_taken, "the page went with the last thread");
+}
+
+/* In the first thread's wait: the second thread arrives. */
+static void
+hook_second(
+	void)
+{
+	second_result = zed_barrier_wait(barrier);
+}
+
+/* Two threads: the first leaves last and takes the page. */
+static void
+case_barrier_two(
+	void)
+{
+	int result;
+
+	make_barrier(2U, 0U);
+	barrier_page = barrier;
+	wait_hook = hook_second;
+	result = zed_barrier_wait(barrier);
+	check(second_result == PTHREAD_BARRIER_SERIAL_THREAD, "the second is the serial one");
+	check(result == 0, "the first is woken");
+	check(barrier_page_taken, "the page went with the last thread");
+}
+
+/* In the wait: the kernel cannot sleep. */
+static void
+hook_no_memory(
+	void)
+{
+	wait_answer = -ENOMEM;
+}
+
+/* A wait that fails before the trip leaves no trace of the thread. */
+static void
+case_barrier_error(
+	void)
+{
+	int result;
+
+	make_barrier(2U, 0U);
+	wait_hook = hook_no_memory;
+	result = zed_barrier_wait(barrier);
+	check(result == ENOMEM, "the error is reported");
+	check(barrier->count == 0U, "nobody is counted as waiting");
+	check(barrier->pshared == 0U, "nobody is counted as inside");
+}
+
+/* In the wait: the second thread completes the trip, then the wait fails. */
+static void
+hook_second_no_memory(
+	void)
+{
+	second_result = zed_barrier_wait(barrier);
+	wait_answer = -ENOMEM;
+}
+
+/* A failed wait of a trip that completed reports success. */
+static void
+case_barrier_late_error(
+	void)
+{
+	int result;
+
+	make_barrier(2U, 0U);
+	wait_hook = hook_second_no_memory;
+	result = zed_barrier_wait(barrier);
+	check(second_result == PTHREAD_BARRIER_SERIAL_THREAD, "the second is the serial one");
+	check(result == 0, "the first is not told of an error");
+	check(barrier->count == 0U, "nobody is counted as waiting");
+	check(barrier->pshared == 0U, "nobody is counted as inside");
+}
+
+/* In the wait: a destroy while the trip is under way. */
+static void
+hook_destroy_busy(
+	void)
+{
+	int error;
+
+	error = zed_barrier_destroy(barrier);
+	check(error == EBUSY, "a destroy while threads wait is refused");
+	check((barrier->pshared & BARRIER_DESTROYING) == 0U, "the barrier is not marked");
+
+	/* The next wait lets the trip complete. */
+	wait_hook = hook_second;
+}
+
+/* A destroy of a barrier with a waiter. */
+static void
+case_barrier_busy(
+	void)
+{
+	int result;
+
+	make_barrier(2U, 0U);
+	wait_hook = hook_destroy_busy;
+	result = zed_barrier_wait(barrier);
+	check(result == 0, "a wake without a trip is looked at again");
+	check(second_result == PTHREAD_BARRIER_SERIAL_THREAD, "the trip completes");
+}
+
+/* In the destroy's wait: the last thread inside leaves. */
+static void
+hook_leave(
+	void)
+{
+	uint32_t shared;
+
+	shared = barrier->pshared & BARRIER_SHARED;
+	check(wait_value == (BARRIER_INSIDE | BARRIER_DESTROYING | shared), "the destroy sleeps on the word it read");
+	forget();
+#ifdef HAVE_BARRIER_LEAVE
+	barrier_leave(barrier, (int)(barrier->pshared & BARRIER_SHARED));
+#endif
+}
+
+/* A destroy that sleeps for a thread is woken by the leave. */
+static void
+case_barrier_wake_destroy(
+	void)
+{
+	int result;
+
+#ifndef HAVE_BARRIER_LEAVE
+	check(0, "the library has no barrier_leave");
+	return;
+#endif
+	make_barrier(2U, 0U);
+	barrier->pshared += BARRIER_INSIDE;
+	wait_hook = hook_leave;
+	wakes = 0;
+	result = zed_barrier_destroy(barrier);
+	check(result == 0, "the destroy succeeds");
+	check(waits == 1, "the destroy sleeps once");
+	check(wakes == 1, "one wake");
+	check(wake_address == (uintptr_t)&barrier->pshared, "the destroy is woken");
+	check(wake_count == UINT32_MAX, "every sleeper is woken");
+}
+
+/* One side of the racing case: waits, and the serial thread destroys and unmaps. */
+static void
+race_wait(
+	struct zed_barrier *met)
+{
+	int result;
+	int error;
+
+	result = zed_barrier_wait(met);
+	if (result == PTHREAD_BARRIER_SERIAL_THREAD) {
+		error = zed_barrier_destroy(met);
+		if (error != 0)
+			__atomic_add_fetch(&race_errors, 1U, __ATOMIC_RELAXED);
+		(void)munmap(met, (size_t)sysconf(_SC_PAGESIZE));
+	} else if (result != 0) {
+		__atomic_add_fetch(&race_errors, 1U, __ATOMIC_RELAXED);
+	}
+}
+
+/* The second thread of the racing case. */
+static void *
+race_helper(
+	void *argument)
+{
+	unsigned round;
+
+	(void)argument;
+	for (round = 1U; round <= ROUNDS; round++) {
+		while (__atomic_load_n(&race_round, __ATOMIC_ACQUIRE) != round)
+			(void)sched_yield();
+		race_wait(race_barrier);
+		__atomic_store_n(&race_done, round, __ATOMIC_RELEASE);
+	}
+
+	return NULL;
+}
+
+/* Two threads meet, and the serial one destroys and unmaps at once. */
+static void
+case_barrier_race(
+	void)
+{
+	pthread_t helper;
+	unsigned round;
+	int error;
+
+	threaded = 1;
+	error = pthread_create(&helper, NULL, race_helper, NULL);
+	check(error == 0, "a second thread");
+	for (round = 1U; round <= ROUNDS; round++) {
+		make_barrier(2U, 0U);
+		race_barrier = barrier;
+		__atomic_store_n(&race_round, round, __ATOMIC_RELEASE);
+		race_wait(barrier);
+		while (__atomic_load_n(&race_done, __ATOMIC_ACQUIRE) != round)
+			(void)sched_yield();
+	}
+	error = pthread_join(helper, NULL);
+	check(error == 0, "the second thread ends");
+	check(race_errors == 0U, "every wait and destroy succeeds");
+}
+
+/* In the wait on the guard: the holder lets go, and the next wait is the second thread's. */
+static void
+hook_guard(
+	void)
+{
+	barrier->guard = 0U;
+	wait_hook = hook_second;
+}
+
+/* A shared barrier's waits and wakes are never private. */
+static void
+case_barrier_shared(
+	void)
+{
+	int result;
+
+	make_barrier(2U, 1U);
+	barrier->guard = 2U;
+	wait_hook = hook_guard;
+	flags_seen = 0U;
+	result = zed_barrier_wait(barrier);
+	check(result == 0, "the first is woken");
+	check(second_result == PTHREAD_BARRIER_SERIAL_THREAD, "the second is the serial one");
+#ifdef HAVE_BARRIER_LEAVE
+	barrier->pshared += BARRIER_INSIDE;
+	wait_hook = hook_leave;
+	result = zed_barrier_destroy(barrier);
+	check(result == 0, "the destroy succeeds");
+#endif
+	check(waits >= 2 && wakes >= 2, "the kernel was asked");
+	check((flags_seen & KERN_USYNC_PRIVATE) == 0U, "nothing is private");
+}
+
 /* Runs a case in a process of its own; reports whether it passed. */
 static int
 run_case(
@@ -817,6 +1176,14 @@ main(
 		{ "13 a wake of a semaphore with nothing to take", case_sem_spurious },
 		{ "14 a count left to the next waiter", case_sem_handed_on },
 		{ "15 no count to hand on", case_sem_nothing },
+		{ "16 a barrier of one thread", case_barrier_one },
+		{ "17 a barrier of two threads", case_barrier_two },
+		{ "18 a barrier wait that fails", case_barrier_error },
+		{ "19 a barrier wait that fails after the trip", case_barrier_late_error },
+		{ "20 a destroy of a barrier in use", case_barrier_busy },
+		{ "21 a destroy woken by the last thread", case_barrier_wake_destroy },
+		{ "22 a destroy right after the serial return", case_barrier_race },
+		{ "23 a shared barrier", case_barrier_shared },
 	};
 	size_t i;
 	int passed;

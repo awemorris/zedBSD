@@ -445,6 +445,12 @@ itself, for the program and for every shared object:
   without one is refused; so a process lets the call that releases the object
   return before it unmaps its own view, or a sleeper in another process may be
   left asleep.
+- A waiter of a private condition remembers a value that is new in the process
+  each time, so it is not held by the next condition at the same address; a
+  shared condition counts its signals and keeps that gap. A waiter of a
+  condition or a semaphore that is cancelled, or leaves a semaphore without a
+  count, hands the wake to the next one. Only a barrier's destroy waits, for the
+  threads still on their way out of the wait.
 
 **Unloading.** The run-time loader decides what to unload by what can still
 reach an object, not by counting references:

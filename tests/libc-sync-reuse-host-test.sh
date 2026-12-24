@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds tests/libc-sync-reuse-host-test.c over the functions that wait on a
-# condition or a semaphore, cut out of src/libc, and runs it.
+# condition, a semaphore or a barrier, cut out of src/libc, and runs it.
 #
 #   CC=gcc sh tests/libc-sync-reuse-host-test.sh [WORKDIR]
 #
@@ -40,8 +40,18 @@ if grep -q "^cond_ticket[(]$" "$SRC/pthread.c"; then
 fi
 
 for function in call usync_wake_word_flags usync_wait_word_flags_cancelable \
-    usync_wait_word_absolute cond_wait pthread_cond_init pthread_cond_destroy \
+    usync_wait_word_flags usync_wait_word_absolute cond_wait pthread_cond_init pthread_cond_destroy \
     pthread_cond_signal pthread_cond_broadcast; do
+	extract pthread.c $function >>"$WORK/section.inc" || exit 2
+done
+for function in barrier_guard_lock barrier_guard_unlock; do
+	extract pthread.c $function >>"$WORK/section.inc" || exit 2
+done
+if grep -q "^barrier_leave[(]$" "$SRC/pthread.c"; then
+	extract pthread.c barrier_leave >>"$WORK/section.inc" || exit 2
+	DEFINES="$DEFINES -DHAVE_BARRIER_LEAVE"
+fi
+for function in pthread_barrier_init pthread_barrier_destroy pthread_barrier_wait; do
 	extract pthread.c $function >>"$WORK/section.inc" || exit 2
 done
 for function in cancel_point cancelable_flag sem_usync_wake sem_usync_wait \
@@ -51,5 +61,5 @@ done
 
 "$CC" -std=gnu11 -O0 -g -Wall -Wextra -Werror -Wno-address -D_GNU_SOURCE $DEFINES \
 	-I"$ROOT" -idirafter "$ROOT/include" -DSECTION_INC="\"$WORK/section.inc\"" \
-	"$ROOT/tests/libc-sync-reuse-host-test.c" -o "$WORK/test" || exit 2
+	-pthread "$ROOT/tests/libc-sync-reuse-host-test.c" -o "$WORK/test" || exit 2
 timeout 60 "$WORK/test"
