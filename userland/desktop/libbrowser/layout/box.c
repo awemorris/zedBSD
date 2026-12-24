@@ -91,6 +91,7 @@ static void box_counters_leave(struct layout_tree *tree, int depth);
 static int box_build_children(struct layout_tree *tree, struct css_engine *css, struct dom_node *node, const struct css_style *style, struct layout_box *box, int depth);
 static int box_build_child(struct layout_tree *tree, struct css_engine *css, struct dom_node *child, const struct css_style *style, struct layout_box *box, int depth);
 static struct layout_box *box_new(struct layout_tree *tree, int kind, struct dom_node *node, const struct css_style *style, int writable);
+static int box_find_mask(struct layout_tree *tree, struct layout_box *box);
 static void box_append(struct layout_box *parent, struct layout_box *child);
 static int box_is_inline_level(const struct layout_box *box);
 static int box_is_whitespace(const struct layout_box *box);
@@ -201,6 +202,7 @@ box_tree_open(
 	tree->url_lookup = url_lookup;
 	tree->image_context = image_context;
 	tree->document = document;
+	tree->css = css;
 	tree->transition = transition;
 	tree->viewport_width = (layout_unit)width * LAYOUT_UNIT;
 	tree->viewport_height = (layout_unit)height * LAYOUT_UNIT;
@@ -4966,6 +4968,54 @@ box_build_children(
 	return 0;
 }
 
+/*
+ * Finds the mask a box's style names by URL.  A <mask> element of the document is a picture of the table's that is drawn
+ * at the size the box is painted at; any other URL names an image of its own.  A box whose mask is such an element, or no
+ * picture, is listed in its tree: the element may come, go or change.
+ */
+static int
+box_find_mask(
+	struct layout_tree *tree,
+	struct layout_box *box)
+{
+	const struct dom_element *mask;
+	struct layout_mask_box *listed;
+	float unused_density;
+
+	/* Looks the URL up as a <mask> element of the document, when the table can draw one. */
+	if (tree->image_lookup != NULL && tree->css != NULL && tree->document != NULL) {
+		mask = layout_mask_element((struct dom_document *)tree->document, box->style->mask_image);
+		if (mask != NULL) {
+			box->mask = tree->image_lookup(tree->image_context, tree->css, mask, box->style, &unused_density);
+			if (box->mask != NULL)
+				box->mask_element = 1;
+		}
+	}
+
+	/* Otherwise the URL is an image's (an .svg or a .png of its own). */
+	if (!box->mask_element && tree->url_lookup != NULL)
+		box->mask = tree->url_lookup(tree->image_context, tree->document, box->style->mask_image);
+
+	/* Succeeded: a picture of the URL's own stands whatever becomes of the document's elements. */
+	if (box->mask != NULL && !box->mask_element)
+		return 0;
+
+	/* The box is listed after the ones the tree has. */
+	listed = wb_arena_alloc(&tree->arena, sizeof(*listed));
+	if (listed == NULL)
+		return ENOMEM;
+	listed->next = NULL;
+	listed->box = box;
+	if (tree->mask_last != NULL)
+		tree->mask_last->next = listed;
+	else
+		tree->mask_first = listed;
+	tree->mask_last = listed;
+
+	/* Succeeded: the box is listed. */
+	return 0;
+}
+
 /* Allocates a box in the tree's arena, noting whether the layout writes its style (LAYOUT_WRITABLE_NO or _YES). */
 static struct layout_box *
 box_new(
@@ -5035,9 +5085,12 @@ box_new(
 	if (kind != LAYOUT_TEXT && style->background_image != NULL && tree->url_lookup != NULL)
 		box->background = tree->url_lookup(tree->image_context, tree->document, style->background_image);
 
-	/* An element's box finds the mask image its style names. */
-	if (kind != LAYOUT_TEXT && style->mask_image != NULL && tree->url_lookup != NULL)
-		box->mask = tree->url_lookup(tree->image_context, tree->document, style->mask_image);
+	/* An element's box finds the mask its style names: a <mask> element of the document, or a picture. */
+	if (kind != LAYOUT_TEXT && style->mask_image != NULL) {
+		error = box_find_mask(tree, box);
+		if (error != 0)
+			return NULL;
+	}
 
 	/* An element's box finds the border image its style names. */
 	if (kind != LAYOUT_TEXT && style->border_image != NULL && style->border_image->image != NULL && tree->url_lookup != NULL)

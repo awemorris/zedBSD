@@ -3681,8 +3681,10 @@ page_child_tree_make(
 
 		/* What the end of a lent work starts may have replaced or removed the table's record: it is found again. */
 		record = page_child_tree_find(page, document);
+
+		/* An inline svg that names an element by id, and the boxes of masks, are marked when what they draw may have changed. */
 		if (restyled && record != NULL && record->on)
-			page_svg_references_mark(document, &record->svg_reference_seen);
+			page_svg_references_mark(document, &record->svg_reference_seen, &record->tree);
 	}
 
 	/* The table's tree stands when nothing that reaches a box changed. */
