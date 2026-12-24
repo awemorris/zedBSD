@@ -152,10 +152,11 @@ su_kernel_swap_previous(
 
 /*
  * Finds the build identification in a kernel file: the string the kernel
- * reports as kern.osversion, "zedBSD VERSION (COMMIT DATE)" with the compiler
- * that built the kernel after the date.  rel is the file's path under the
- * root.  The identification is copied to id (size bytes with the NUL).  The
- * kernel is read whole, which is how large one is.
+ * reports as kern.osversion, "zedBSD VERSION (COMMIT DATE/COMPILER)", or
+ * "zedBSD VERSION (COMMIT DATE)" of a kernel that does not name its compiler.
+ * rel is the file's path under the root.  The identification is copied to id
+ * (size bytes with the NUL).  The kernel is read whole, which is how large one
+ * is.
  * Returns 0, ENOENT when the file has none, or an errno value.
  */
 int
@@ -537,7 +538,7 @@ kernel_copy(
 
 /*
  * Tells whether text starts with a build date, "YYYY-MM-DD" or "unknown",
- * followed by the space before the compiler or the closing parenthesis.
+ * followed by the slash before the compiler or the closing parenthesis.
  */
 static int
 kernel_id_dated(
@@ -551,7 +552,7 @@ kernel_id_dated(
 	/* A build with no date to give names it unknown. */
 	difference = strncmp(text, "unknown", 7U);
 	if (difference == 0)
-		return text[7] == ' ' || text[7] == ')';
+		return text[7] == '/' || text[7] == ')';
 
 	/* Each d is a digit and the rest are as written; a NUL ends the match. */
 	for (index = 0; pattern[index] != '\0'; index++) {
@@ -565,14 +566,14 @@ kernel_id_dated(
 	}
 
 	/* The date ends here. */
-	return text[index] == ' ' || text[index] == ')';
+	return text[index] == '/' || text[index] == ')';
 }
 
 /*
  * Tells whether a string is a kernel's build identification:
- * "zedBSD VERSION (COMMIT DATE)", or with the compiler after the date as
- * "(COMMIT DATE NAME VERSION)", all of them words.  The date tells it from
- * the names of drivers, which have the same outline.
+ * "zedBSD VERSION (COMMIT DATE)", or with the compiler joined to the date as
+ * "(COMMIT DATE/COMPILER)", the version, commit and date being words.  The
+ * date tells it from the names of drivers, which have the same outline.
  */
 static int
 kernel_id_shaped(
@@ -593,7 +594,7 @@ kernel_id_shaped(
 		return 0;
 	position = strlen(KERNEL_ID_PREFIX);
 
-	/* Every byte is printable, and the words are VERSION, "(COMMIT", "DATE" and the compiler's, if it is named. */
+	/* Every byte is printable, and the words are those of the pattern: VERSION, "(COMMIT", "DATE...)". */
 	words = 0;
 	word_length = 0;
 	for (; position < length; position++) {
@@ -612,7 +613,7 @@ kernel_id_shaped(
 	if (word_length == 0U)
 		return 0;
 	words++;
-	if (words < 3U || words > 5U)
+	if (words != 3U)
 		return 0;
 
 	/* The last byte closes the parenthesis that the second word opened. */
