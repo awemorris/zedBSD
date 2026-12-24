@@ -8,7 +8,8 @@
 # a reference of another object is bound to it, that it unloads one that nothing
 # uses any more, a cycle included, that a later dlopen() does not look again for
 # what a loaded library needs, and that a dlopen() that fails returns NULL and
-# leaves the process as it was.
+# leaves the process as it was.  Checks too that a library held for a
+# destructor still to run stays mapped until the hold is released.
 #
 # On an x86_64 Linux host the same libraries are also run under the host's
 # loader (tests/rtld-startup-host-peer.c), which must give the same answers.
@@ -221,6 +222,10 @@ caller init nowhere | library u
 # z's destructor closes the first library the program opened.
 closer '~' | library z
 
+# The destructor of 4 holds its own library, as one of a thread-local object
+# registered from a destructor does.
+closer '^' | library 4
+
 # f needs 1.  lib1.so.new is another file with the name of lib1.so, which writes
 # 2; the commands hide, show, swap and unswap move these files about.
 { :; } | library 1
@@ -330,6 +335,27 @@ while [ $round -lt 21 ]; do
 done
 label="a cycle opened and closed over and over"
 one "open closed changed cycled same" "$cycles" "o$D/libx.so" c0 m "k$D/libx.so" m
+
+# A hold keeps a library mapped after its last handle, as a destructor of a
+# thread-local object that has not run keeps it, until the hold is released.
+label="a held library stays after dlclose() until it is released"
+one "open held closed ps dropped " spPS "o$D/libp.so" h0 c0 list u0 list
+label="two holds release one after the other"
+one "open held held closed dropped ps dropped " spPS "o$D/libp.so" h0 h0 c0 u0 list u1 list
+label="a held library is opened again and closed again"
+one "open held closed open closed ps dropped " spPS "o$D/libp.so" h0 c0 "o$D/libp.so" c1 list u0 list
+label="a hold released while the handle is open"
+one "open held dropped ps closed " spPS "o$D/libp.so" h0 u0 list c0 list
+label="a hold keeps what the library is bound to"
+one "open open held closed closed pse dropped " speEPS "O$D/libp.so" "o$D/libe.so" h1 c0 c1 list u0 list
+label="a library that is never unloaded needs no hold"
+one "open none closed i" iI "o$D/libi.so" h0 c0 list
+label="a hold that exit() finds is left"
+one "open held closed" spPS "o$D/libp.so" h0 c0
+label="a hold releases nothing of another error"
+one "open none held dropped undefined symbol: nowhere needed by \"$D/libu.so\"" spPS "o$D/libp.so" "o$D/libu.so" h0 u0 e
+label="a destructor that holds its own library"
+one "open +closed 4 dropped " 44. "o$D/lib4.so" c0 list u0 list
 
 # What a loaded library needs is looked for once: a later dlopen() neither fails
 # because that file has gone, nor maps another one put at its name.

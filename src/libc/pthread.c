@@ -20,6 +20,7 @@
 #include <fenv.h>
 #include <limits.h>
 #include <pthread.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -957,6 +958,13 @@ __pthread_fork_child(
 		tcb_list = NULL;
 	}
 
+	/*
+	 * Releases the loader's lock, held for the forking thread under its old
+	 * number, before the handlers below run: one that registers a
+	 * thread-local destructor or calls dlsym() would wait for it forever.
+	 */
+	RTLD_CALL(fork_child)();
+
 	/* Forgets the commands of system() the parent runs: this process waits for none. */
 	if (__libc_system_fork_child != NULL)
 		__libc_system_fork_child();
@@ -974,7 +982,6 @@ __pthread_fork_child(
 	/* Handles the stdio fork child availability. */
 	if (__stdio_fork_child != NULL)
 		__stdio_fork_child();
-	RTLD_CALL(fork_child)();
 }
 
 /*
@@ -4241,8 +4248,10 @@ c11_start(
  * The C++ ABI has a compiler-generated initialiser register each such object
  * here as it is constructed, and expects the registered destructors to run in
  * reverse order when the thread ends.  The list lives in a thread-specific
- * key, so each thread destroys its own objects and the main thread's run at
- * exit like any other.
+ * key, so each thread destroys its own objects when it ends by returning or
+ * by pthread_exit().  exit() does not run the key's destructors, so the
+ * objects of the thread that calls it, the main thread's included, are not
+ * destroyed by this list.
  *
  * These are the Itanium C++ ABI's names, which every C++ implementation on
  * ELF emits calls to.  Nothing else in the C library uses them.
@@ -4252,10 +4261,15 @@ struct cxa_thread_entry {
 	struct cxa_thread_entry *next;
 	void (*destructor)(void *);
 	void *object;
+	/* The loader's hold on the library of the destructor, NULL when none. */
+	void *library;
 };
 
 static pthread_key_t cxa_thread_key;
 static pthread_once_t cxa_thread_once = PTHREAD_ONCE_INIT;
+
+static void *cxa_library_hold(const void *address);
+static void cxa_library_drop(void *library);
 
 /* Supports the thread exit operation. */
 static void
@@ -4264,12 +4278,17 @@ cxa_thread_run(
 {
 	struct cxa_thread_entry *entry;
 	struct cxa_thread_entry *next;
+	void *library;
 
 	/* Runs each destructor in the reverse of its registration order. */
 	for (entry = value; entry != NULL; entry = next) {
 		next = entry->next;
+		library = entry->library;
 		entry->destructor(entry->object);
 		free(entry);
+
+		/* Only now: releasing the library may unmap the destructor's code. */
+		cxa_library_drop(library);
 	}
 }
 
@@ -4282,19 +4301,62 @@ cxa_thread_setup(
 }
 
 /*
- * Implements the cxa thread atexit operation.
+ * Keeps the shared object that holds an address loaded, and answers what
+ * cxa_library_drop() takes to release it, NULL when nothing was held.
+ */
+static void *
+cxa_library_hold(
+	const void *address)
+{
+#if defined(KERN_DYNAMIC_LIBC)
+	size_t needed_size;
+	void *library;
+
+	/* A loader whose table ends before these entries keeps nothing. */
+	needed_size = offsetof(struct __rtld_exports, object_drop) + sizeof(__rtld_exports.object_drop);
+	if (__rtld_exports.struct_size < needed_size)
+		return NULL;
+
+	/* Asks the loader to keep the object. */
+	library = __rtld_exports.object_hold(address);
+
+	/* The hold, or NULL when the object needs none. */
+	return library;
+#else
+	(void)address;
+
+	/* A static program unloads nothing. */
+	return NULL;
+#endif
+}
+
+/* Releases what cxa_library_hold() answered. */
+static void
+cxa_library_drop(
+	void *library)
+{
+	/* Nothing was held. */
+	if (library == NULL)
+		return;
+
+#if defined(KERN_DYNAMIC_LIBC)
+	/* Lets the loader unload the object once nothing else keeps it. */
+	__rtld_exports.object_drop(library);
+#endif
+}
+
+/*
+ * Registers the destructor of a thread-local object of the calling thread.
  *
- * The handle names the shared object the object belongs to; it exists so a
- * library can be kept loaded until its thread-local objects are gone.  This
- * implementation does not unload libraries while a thread still holds such an
- * object, so the handle is not needed and the object is simply recorded.
+ * The handle names the shared object the object belongs to.  The loader is
+ * asked to keep that object loaded until the destructor has returned, so that
+ * dlclose() cannot unmap code or thread-local storage the destructor uses.
  */
 int
 __cxa_thread_atexit_impl(void (*destructor)(void *), void *object, void *handle)
 {
 	struct cxa_thread_entry *entry;
-
-	(void)handle;
+	const void *address;
 
 	/* Rejects a registration with nothing to run. */
 	if (destructor == NULL)
@@ -4306,13 +4368,22 @@ __cxa_thread_atexit_impl(void (*destructor)(void *), void *object, void *handle)
 	if (entry == NULL)
 		return -1;
 
+	/* Names the library by the handle, or by the destructor without one. */
+	address = handle;
+	if (address == NULL)
+		address = (const void *)(uintptr_t)destructor;
+
+	/* Keeps that library loaded until the destructor has run. */
+	entry->library = cxa_library_hold(address);
+
 	/* Pushes onto the front, which makes the run order the reverse. */
 	entry->destructor = destructor;
 	entry->object = object;
 	entry->next = pthread_getspecific(cxa_thread_key);
 
-	/* Handles a failed set specific operation. */
+	/* A registration that cannot be kept releases the library again. */
 	if (pthread_setspecific(cxa_thread_key, entry) != 0) {
+		cxa_library_drop(entry->library);
 		free(entry);
 		return -1;
 	}

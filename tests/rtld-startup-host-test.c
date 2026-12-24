@@ -56,11 +56,18 @@
  *             and writes "set"
  *   bN        "elf" when the base dladdr() gives for the get() of the Nth
  *             object opened holds its ELF header, "lost" otherwise
+ *   hN        holds the Nth object opened, as the C library does for a
+ *             thread-local destructor; "held", or "none" when nothing has
+ *             to be released
+ *   uN        releases the Nth hold, from 0, of hN or of hook("^");
+ *             "dropped"
  *
  * A constructor or destructor of some objects calls hook(), which opens a
  * library by name and closes it; "+" is written when both worked, "?" when one
  * did not.  Given an empty name, hook() writes the foo of the global scope
- * instead, as p does; given "~", it closes the first object opened.
+ * instead, as p does; given "~", it closes the first object opened; given "^",
+ * it holds the object that called it, and writes "+", or "?" when nothing was
+ * held.
  *
  * The constructor of a scripted object, libX.so, calls hook("#X"), and its
  * destructor hook("~X"); both carry out what TEST_SCRIPT says for them.  A
@@ -180,6 +187,15 @@ static void *test_handles[TEST_HANDLES_MAX];
 /* How many of test_handles are filled. */
 static unsigned test_handle_count;
 
+/*
+ * What object_hold() of the loader answered, in the order of the holds taken,
+ * NULL where nothing had to be released.  uN gives them back.
+ */
+static void *test_holds[TEST_HANDLES_MAX];
+
+/* How many of test_holds are filled. */
+static unsigned test_hold_count;
+
 /* How many mmaps are left up to the one that FN makes fail, 0 when none. */
 static unsigned test_mmap_countdown;
 
@@ -229,6 +245,8 @@ static uintptr_t test_map_file(const char *path);
 static void test_hook(const char *name);
 static void *test_dlsym(void *value, const char *name);
 static void test_command(const char *command);
+static void *test_hold(const void *address);
+static void test_hold_handle(void *value);
 static int test_open_flags(char command);
 static void test_list(void);
 static void test_scope(void);
@@ -587,6 +605,17 @@ test_hook(
 		return;
 	}
 
+	/* A destructor holds its own object, as a thread-local one does. */
+	if (name[0] == '^' && name[1] == '\0') {
+		handle = test_hold(__builtin_return_address(0));
+		if (handle == NULL) {
+			test_write("?");
+			return;
+		}
+		test_write("+");
+		return;
+	}
+
 	/* A scripted object's constructor or destructor. */
 	if (name[0] == '#') {
 		test_constructor(name[1]);
@@ -716,6 +745,18 @@ test_command(
 		return;
 	}
 
+	/* Releases a hold, counted apart from the opened objects. */
+	if (command[0] == 'u') {
+		number = (unsigned)(command[1] - '0');
+		if (number >= test_hold_count) {
+			test_write("bad-command");
+			return;
+		}
+		__rtld_exports.object_drop(test_holds[number]);
+		test_write("dropped");
+		return;
+	}
+
 	/* Opens an object. */
 	flags = test_open_flags(command[0]);
 	if (flags != 0 && test_handle_count < TEST_HANDLES_MAX) {
@@ -732,6 +773,8 @@ test_command(
 	number = (unsigned)(command[1] - '0');
 	if (number >= test_handle_count) {
 		test_write("bad-command");
+	} else if (command[0] == 'h') {
+		test_hold_handle(test_handles[number]);
 	} else if (command[0] == 'g') {
 		test_get(test_handles[number]);
 	} else if (command[0] == 'f') {
@@ -750,6 +793,50 @@ test_command(
 	} else {
 		test_write("bad-command");
 	}
+}
+
+/* Holds the object of an address and records what the loader answered. */
+static void *
+test_hold(
+	const void *address)
+{
+	void *held;
+
+	/* No room for another record: take no hold that could not be released. */
+	if (test_hold_count >= TEST_HANDLES_MAX)
+		return NULL;
+
+	/* Asks the loader as the C library does, and keeps the answer. */
+	held = __rtld_exports.object_hold(address);
+	test_holds[test_hold_count] = held;
+	test_hold_count++;
+
+	/* What the loader answered. */
+	return held;
+}
+
+/* Holds the object of an opened handle and writes the answer. */
+static void
+test_hold_handle(
+	void *value)
+{
+	struct rtld_handle *handle;
+	void *held;
+
+	/* A handle that was not opened or is closed names no object. */
+	handle = value;
+	if (handle == NULL || handle->object == NULL) {
+		test_write("bad-command");
+		return;
+	}
+
+	/* The address is that of the object's ELF header. */
+	held = test_hold((const void *)object_header_address(handle->object));
+	if (held == NULL) {
+		test_write("none");
+		return;
+	}
+	test_write("held");
 }
 
 /* Gives the flags of dlopen() that a command asks for, or 0 when it opens nothing. */
