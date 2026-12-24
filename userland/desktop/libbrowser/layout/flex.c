@@ -1503,6 +1503,24 @@ flex_layout(
 	}
 	if (!row)
 		cross_size = box->width;
+
+	/* A wrapping row of an auto height shares what its minimum adds to its lines, or its maximum takes from them. */
+	if (wrap && row && box->style->height.unit != CSS_UNIT_PX &&
+	    (box->style->min_height.unit == CSS_UNIT_PX || box->style->max_height.unit == CSS_UNIT_PX)) {
+		sizing = 0;
+		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
+			sizing = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+		used = 0;
+		for (index = 0; index < line_count; index++)
+			used += lines[index].cross + (index != 0 ? gap_cross : 0);
+		cross_size = used;
+		if (box->style->max_height.unit == CSS_UNIT_PX && cross_size > layout_from_px(box->style->max_height.value) - sizing)
+			cross_size = layout_from_px(box->style->max_height.value) - sizing;
+		if (box->style->min_height.unit == CSS_UNIT_PX && cross_size < layout_from_px(box->style->min_height.value) - sizing)
+			cross_size = layout_from_px(box->style->min_height.value) - sizing;
+		if (cross_size < 0)
+			cross_size = 0;
+	}
 	cross_cursor = 0;
 	line_gap_extra = 0;
 	if (wrap && cross_size >= 0 && line_count != 0) {
@@ -1523,7 +1541,7 @@ flex_layout(
 		    value == CSS_ALIGN_NORMAL))
 			value = CSS_ALIGN_START;
 		if (free_space < 0 && (value == CSS_ALIGN_SPACE_AROUND || value == CSS_ALIGN_SPACE_EVENLY))
-			value = CSS_ALIGN_START;
+			value = box->style->flex_wrap == CSS_FLEX_WRAP_REVERSE ? CSS_ALIGN_END : CSS_ALIGN_START;
 
 		/* A safe align-content that would overflow falls back to the start. */
 		if (free_space < 0 && (box->style->flex_keywords & 32u) != 0 && (value == CSS_ALIGN_END || value == CSS_ALIGN_CENTER))
