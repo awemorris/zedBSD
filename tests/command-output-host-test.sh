@@ -41,7 +41,7 @@ C=$B/common
 # The collation entry points that the tree's regcomp calls.
 $CC -std=c11 $SAN $INCLUDES -c "$ROOT/tests/text-regex-tools-host-shim.c" -o "$WORK/shim.o" || exit 2
 REGEX="$WORK/shim.o"
-for source in regcomp regexec regerror tre-mem; do
+for source in rx-base rx-set rx-tree rx-parse rx-prog rx-text rx-nfa rx-resolve rx-memo rx-search rx-api rx-error; do
 	$CC -std=c11 $SAN $INCLUDES -w -c "$TREE/src/libc/regex/$source.c" -o "$WORK/$source.o" || exit 2
 	REGEX="$REGEX $WORK/$source.o"
 done

@@ -6,14 +6,12 @@
  */
 
 /*
- * Host test of the limit on the size of a compiled expression.  regcomp counts
- * positions (one for each character of the expression as it is after the
- * repetitions are copied, and one for the end) and transitions between them,
- * and must refuse an expression with more than COUNT_MAX of the two together
- * instead of letting a count wrap.  Built with COUNT_MAX set to 1000 it checks
- * both sides of the limit; built without, it checks an expression whose
- * positions do not fit in an int, and one with a position whose transitions do
- * not.
+ * Host test of the limits on the size of a compiled expression.  regcomp
+ * refuses with REG_ESPACE an expression whose subexpressions and repetitions
+ * nest more than 255 deep, one whose tree has more than 262144 nodes after the
+ * bounded repetitions are copied out, and a bracket expression with more than
+ * 64 collating elements.  Each limit is checked on both sides, and an
+ * allocation that fails must give REG_ESPACE and lose nothing.
  */
 
 #include <regex.h>
@@ -23,18 +21,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The letters left out in each copy of the expression with the wide gaps. */
-#define GAP 66050
+/* The room for a pattern, the longest being the long row of letters. */
+#define PATTERN_ROOM 200000
 
-/* The characters of the wide bracket expression, and how often the choices after it double. */
-#define BRACKET_CHARACTERS 32768
-#define CHOICE_DEPTH 17
-
-/* The room for a pattern, the longest being the wide bracket, and for the subject it is matched with. */
-#define PATTERN_ROOM (4 * BRACKET_CHARACTERS + (4 << CHOICE_DEPTH) + 64)
+/* The length of the subject every expression that is taken is matched with. */
 #define SUBJECT_LENGTH 600
 
-/* The most allocations a refused expression is expected to make. */
+/* The letters of the long row, below the limit on the nodes of a tree. */
+#define ROW_LETTERS 100000
+
+/* The most allocations one expression is expected to make. */
 #define ALLOCATIONS_MAX 100000
 
 /* The pattern under test, which each check writes before it is compiled. */
@@ -46,24 +42,20 @@ static char subject[SUBJECT_LENGTH + 1];
 /* The checks that failed so far. */
 static int failures;
 
-int test_use_utf8(void);
 long test_fail_after(long count);
 int __zed_collate_symbol(void *locale, const char *name, size_t length, uint32_t *sequence, size_t *count);
 int __zed_collate_equiv(void *locale, uint32_t character, uint32_t *out, size_t capacity);
 
-#ifdef COUNT_MAX
-static void check_letters(int letters, int expected);
-static void check_choices(int letters, int expected);
+static void check_groups(int depth, int expected);
+static void check_stars(int stars, int expected);
+static void check_both(int levels, int expected);
+static void check_elements(int elements, int expected);
 static void check_failures(void);
-#else
-static void check_gaps(void);
-static void check_wide_bracket(void);
-static char *write_choice(char *end, int depth);
-#endif
-static void check(const char *name, int flags, int expected);
+static void check(const char *name, int expected, int found);
 
 /*
- * Finds a collating symbol.  The patterns here have none.
+ * Finds a collating symbol: a name of one character stands for itself and a
+ * name of two stands for the element of the two.
  */
 int
 __zed_collate_symbol(
@@ -73,11 +65,14 @@ __zed_collate_symbol(
 	uint32_t *sequence,
 	size_t *count)
 {
+	size_t i;
+
 	(void)locale;
-	(void)name;
-	(void)length;
-	(void)sequence;
-	(void)count;
+	if (length < 1 || length > 2)
+		return -1;
+	for (i = 0; i < length; i++)
+		sequence[i] = (uint32_t)(unsigned char)name[i];
+	*count = length;
 	return 0;
 }
 
@@ -99,7 +94,7 @@ __zed_collate_equiv(
 }
 
 /*
- * Runs the checks that belong to the limit the sources were built with.
+ * Runs every check.
  */
 int
 main(
@@ -108,32 +103,37 @@ main(
 	/* Every pattern is matched with a row of the letter a. */
 	memset(subject, 'a', SUBJECT_LENGTH);
 
-#ifdef COUNT_MAX
-	/* N letters in a row are N + 1 positions and N transitions. */
-	check_letters(499, 0);
-	check_letters(500, REG_ESPACE);
+	/* Subexpressions nest 255 deep and not one deeper. */
+	check_groups(255, 0);
+	check_groups(256, REG_ESPACE);
 
-	/* The same letters made by copies. */
-	strcpy(pattern, "a{255}a{244}");
-	check("499 copies", 0, 0);
-	strcpy(pattern, "a{255}a{245}");
-	check("500 copies", 0, REG_ESPACE);
+	/* Repetitions stacked on one another count one each. */
+	check_stars(255, 0);
+	check_stars(256, REG_ESPACE);
+
+	/* Each level of a subexpression under a repetition counts two. */
+	check_both(127, 0);
+	check_both(128, REG_ESPACE);
+
+	/* A long row of letters is within the limit on the nodes. */
+	memset(pattern, 'a', ROW_LETTERS);
+	pattern[ROW_LETTERS] = '\0';
+	check("a row of letters", 0, REG_NOMATCH);
+
+	/* The limit on the nodes is on the tree after the copies are made. */
 	strcpy(pattern, "(a{255}){255}");
-	check("copies of copies", 0, REG_ESPACE);
+	check("copies of copies", 0, REG_NOMATCH);
+	strcpy(pattern, "((a{255}){255}){5}");
+	check("too many copies", REG_ESPACE, 0);
+	strcpy(pattern, "(((a{255}){255}){255}){255}");
+	check("copies that overflow", REG_ESPACE, 0);
 
-	/* N repeated choices are N + 1 positions and N * N + N transitions. */
-	check_choices(30, 0);
-	check_choices(31, REG_ESPACE);
+	/* A bracket lists 64 elements of two characters and not one more. */
+	check_elements(64, 0);
+	check_elements(65, REG_ESPACE);
 
 	/* A refused expression frees what it made, whatever fails first. */
 	check_failures();
-#else
-	/* The positions wrap before the copies take much memory. */
-	check_gaps();
-
-	/* The transitions of one position wrap to 0, so their sum looks small. */
-	check_wide_bracket();
-#endif
 
 	/* Reports the result. */
 	if (failures != 0) {
@@ -146,42 +146,82 @@ main(
 	return 0;
 }
 
-#ifdef COUNT_MAX
-/* Checks a pattern of so many letters in a row. */
+/* Checks so many subexpressions one inside the other. */
 static void
-check_letters(
-	int letters,
+check_groups(
+	int depth,
 	int expected)
 {
-	/* Writes the letters out. */
-	memset(pattern, 'a', (size_t)letters);
-	pattern[letters] = '\0';
-	check("letters", 0, expected);
+	/* Writes the parentheses round one letter. */
+	memset(pattern, '(', (size_t)depth);
+	pattern[depth] = 'a';
+	memset(pattern + depth + 1, ')', (size_t)depth);
+	pattern[2 * depth + 1] = '\0';
+
+	/* The one letter matches the subject. */
+	check("nested subexpressions", expected, 0);
 }
 
-/* Checks a repeated choice between so many letters. */
+/* Checks a letter with so many stars after it. */
 static void
-check_choices(
-	int letters,
+check_stars(
+	int stars,
+	int expected)
+{
+	/* Writes the letter and the stars. */
+	pattern[0] = 'a';
+	memset(pattern + 1, '*', (size_t)stars);
+	pattern[stars + 1] = '\0';
+	check("stacked repetitions", expected, 0);
+}
+
+/* Checks so many levels of a subexpression with a star after it. */
+static void
+check_both(
+	int levels,
 	int expected)
 {
 	char *end;
 	int i;
 
-	/* Writes (a|a|...|a)*. */
-	end = pattern;
-	*end++ = '(';
-	for (i = 0; i < letters; i++) {
-		*end++ = 'a';
-		*end++ = '|';
+	/* Writes (((a)*)*)* and so on. */
+	memset(pattern, '(', (size_t)levels);
+	end = pattern + levels;
+	*end++ = 'a';
+	for (i = 0; i < levels; i++) {
+		*end++ = ')';
+		*end++ = '*';
 	}
-
-	/* The end takes the place of the last bar. */
-	strcpy(end - 1, ")*");
-	check("choices", 0, expected);
+	*end = '\0';
+	check("repeated subexpressions", expected, 0);
 }
 
-/* Makes each allocation of a refused expression fail in turn. */
+/* Checks a bracket expression of so many collating elements. */
+static void
+check_elements(
+	int elements,
+	int expected)
+{
+	char *end;
+	int i;
+
+	/* Writes [[.aa.][.ab.]...], a name of its own each time; the subject starts with the first. */
+	end = pattern;
+	*end++ = '[';
+	for (i = 0; i < elements; i++) {
+		*end++ = '[';
+		*end++ = '.';
+		*end++ = (char)('a' + i / 26);
+		*end++ = (char)('a' + i % 26);
+		*end++ = '.';
+		*end++ = ']';
+	}
+	*end++ = ']';
+	*end = '\0';
+	check("collating elements", expected, 0);
+}
+
+/* Makes each allocation of an expression fail in turn. */
 static void
 check_failures(
 	void)
@@ -190,105 +230,55 @@ check_failures(
 	long i, left;
 	int error;
 
-	/* Fails one allocation later each time, until all of them succeed. */
+	/* Fails one allocation later each time, until none is left to fail. */
 	strcpy(pattern, "(a{255}|(b)){2}");
-	left = 0;
-	for (i = 0; i < ALLOCATIONS_MAX && left <= 0; i++) {
+	for (i = 0; i < ALLOCATIONS_MAX; i++) {
 		test_fail_after(i);
 		error = regcomp(&compiled, pattern, REG_EXTENDED);
 		left = test_fail_after(-1);
+
+		/* No allocation failed: the expression is taken. */
+		if (left >= 0) {
+			if (error != 0) {
+				printf("FAIL: allocation %ld: no failure, but %d\n", i, error);
+				failures++;
+			} else {
+				regfree(&compiled);
+			}
+			return;
+		}
+
+		/* A failed allocation gives REG_ESPACE. */
 		if (error != REG_ESPACE) {
 			printf("FAIL: allocation %ld failing gives %d\n", i, error);
 			failures++;
+			if (error == 0)
+				regfree(&compiled);
 			return;
 		}
 	}
-}
-#else
-/* Checks copies whose positions run far apart, over letters that are left out. */
-static void
-check_gaps(
-	void)
-{
-	char *end;
 
-	/* Writes (x(aa...a){0}y){255}{255}: few copies, but 66052 positions in each. */
-	strcpy(pattern, "(x(");
-	end = pattern + strlen(pattern);
-	memset(end, 'a', GAP);
-	strcpy(end + GAP, "){0}y){255}{255}");
-	check("gaps", 0, REG_ESPACE);
+	/* Too many allocations for the loop to reach the end. */
+	printf("FAIL: more than %d allocations\n", ALLOCATIONS_MAX);
+	failures++;
 }
 
-/* Checks a bracket expression of many characters before many choices. */
-static void
-check_wide_bracket(
-	void)
-{
-	char *end;
-	int i, character;
-
-	/* The characters of the bracket expression need UTF-8. */
-	if (!test_use_utf8()) {
-		printf("FAIL: no UTF-8 locale\n");
-		failures++;
-		return;
-	}
-
-	/* Writes a bracket of every other character from U+10000, so that no two make a range. */
-	end = pattern;
-	*end++ = '[';
-	for (i = 0; i < BRACKET_CHARACTERS; i++) {
-		character = 0x10000 + 2 * i;
-		*end++ = (char)(0xf0 | (character >> 18));
-		*end++ = (char)(0x80 | (character >> 12 & 0x3f));
-		*end++ = (char)(0x80 | (character >> 6 & 0x3f));
-		*end++ = (char)(0x80 | (character & 0x3f));
-	}
-	*end++ = ']';
-
-	/* The one position of the bracket has 2^15 characters, each with 2^17 letters after it. */
-	end = write_choice(end, CHOICE_DEPTH);
-	*end = '\0';
-	check("wide bracket", REG_NOSUB, REG_ESPACE);
-}
-
-/* Writes a choice between 2^depth letters, in pairs, and gives where it ends. */
-static char *
-write_choice(
-	char *end,
-	int depth)
-{
-	/* One letter needs no choice. */
-	if (depth == 0) {
-		*end++ = 'a';
-		return end;
-	}
-
-	/* Writes both halves. */
-	*end++ = '(';
-	end = write_choice(end, depth - 1);
-	*end++ = '|';
-	end = write_choice(end, depth - 1);
-	*end++ = ')';
-
-	/* Reports the end. */
-	return end;
-}
-#endif
-
-/* Compiles the pattern as an extended one with the flags, checks what regcomp returns, and matches where it was taken. */
+/*
+ * Compiles the pattern as an extended one, checks that regcomp returns
+ * expected, and where the expression was taken matches it, expecting found
+ * from regexec.
+ */
 static void
 check(
 	const char *name,
-	int flags,
-	int expected)
+	int expected,
+	int found)
 {
 	regex_t compiled;
 	int error, matched;
 
 	/* Compiles it. */
-	error = regcomp(&compiled, pattern, REG_EXTENDED | flags);
+	error = regcomp(&compiled, pattern, REG_EXTENDED);
 	if (error != expected) {
 		printf("FAIL: %s, %lu characters: regcomp gives %d, not %d\n",
 		    name, (unsigned long)strlen(pattern), error, expected);
@@ -299,11 +289,11 @@ check(
 	if (error != 0)
 		return;
 
-	/* The largest expression taken still works. */
+	/* An expression that is taken still works. */
 	matched = regexec(&compiled, subject, 0, NULL, 0);
 	regfree(&compiled);
-	if (matched != 0) {
-		printf("FAIL: %s: regexec gives %d\n", name, matched);
+	if (matched != found) {
+		printf("FAIL: %s: regexec gives %d, not %d\n", name, matched, found);
 		failures++;
 	}
 }

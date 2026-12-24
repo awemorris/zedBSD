@@ -6,8 +6,8 @@
  */
 
 /*
- * Host test of regfree (src/libc/regex/regcomp.c).  The file is compiled
- * with regcomp and regfree renamed to zed_regcomp and zed_regfree over the
+ * Host test of regfree (src/libc/regex).  The sources are compiled with
+ * regcomp and regfree renamed to zed_regcomp and zed_regfree over the
  * zedBSD headers.  After regfree the compiled expression is empty, so a
  * second regfree frees nothing again; under AddressSanitizer a second free
  * of the same memory stops the run.
@@ -20,7 +20,7 @@
 
 static int failures;
 
-/* The collation lookups regcomp.c makes for [.x.] and [=x=], which the pattern below does not use. */
+/* The collation lookups regcomp makes for [.x.] and [=x=], which the pattern below does not use. */
 int
 __zed_collate_symbol(void *locale, const char *name, size_t length, uint32_t *sequence, size_t *count)
 {
@@ -40,6 +40,13 @@ __zed_collate_equiv(void *locale, uint32_t character, uint32_t *out, size_t capa
 	(void)out;
 	(void)capacity;
 	return -1;
+}
+
+/* What MB_CUR_MAX of the zedBSD headers calls; the patterns below are ASCII. */
+size_t
+__libc_mb_cur_max(void)
+{
+	return 1;
 }
 
 #define CHECK(cond)							\

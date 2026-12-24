@@ -6,10 +6,11 @@
  */
 
 /*
- * What tests/libc-regex-host-test.c and tests/libc-regex-backref-host-test.c
+ * What tests/libc-regex-host-test.c and tests/libc-regex-count-host-test.c
  * take from the host, compiled with the host's headers: the character classes,
- * whose type has another size there, a UTF-8 locale, an allocator that can be
- * told to fail, and a time limit that starts the program again.
+ * whose type has another size there, the length of its longest character, a
+ * UTF-8 locale, an allocator that can be told to fail, and a time limit that
+ * starts the program again.
  */
 
 #define _DEFAULT_SOURCE
@@ -17,6 +18,7 @@
 #include <locale.h>
 #include <signal.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -36,6 +38,7 @@ static long bytes_left = -1;
 static char *const *restart_command;
 
 int test_use_utf8(void);
+size_t __libc_mb_cur_max(void);
 long test_fail_after(long count);
 void test_limit_bytes(long bytes);
 void test_restart_after(long milliseconds, char *const *command);
@@ -67,6 +70,21 @@ test_use_utf8(void)
 
 	/* Succeeded: characters have several bytes now. */
 	return 1;
+}
+
+/*
+ * What MB_CUR_MAX of the zedBSD headers calls: the host's answer.
+ */
+size_t
+__libc_mb_cur_max(
+	void)
+{
+	size_t longest;
+
+	longest = (size_t)MB_CUR_MAX;
+
+	/* Reports the longest character of the host's locale. */
+	return longest;
 }
 
 /*
