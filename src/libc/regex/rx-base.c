@@ -346,8 +346,8 @@ __zed_rx_same(zed_rx_code left, zed_rx_code right, int icase)
 /*
  * Tells whether a character belongs to a word.
  *
- * Procedure referenced: POSIX.1-2024 XBD 9.3 (a word is letters, digits and
- * the underscore; the locale decides what a letter and a digit are).
+ * Taking a word character to be a letter, a digit or the underscore is our own
+ * extension; the locale decides what a letter and a digit are.
  */
 int
 __zed_rx_is_word(zed_rx_code code)
