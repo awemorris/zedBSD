@@ -2251,6 +2251,8 @@ struct kwl_server {
 	struct kwl_swipe pad_swipe;
 	/* App Home's Power Off dialog (power-dialog.c, ws099-p037): shown over everything while open. */
 	struct kwl_power_dialog power_dialog;
+	/* Whether the last Power Off or Restart sent to the session manager was a restart, for the words of a failure that comes later. */
+	unsigned power_restart;
 	/*
 	 * The system bar's docked layout (ws099-p034b): how far it is (0, a
 	 * floating window's: the status and the clock at the right end; 1, a
@@ -3096,7 +3098,7 @@ int kwl_power_dialog_key(struct kwl_server *server, uint32_t key, uint32_t state
 int kwl_power_dialog_motion(struct kwl_server *server);
 int kwl_power_dialog_swipe(struct kwl_server *server, int down);
 void kwl_power_dialog_tick(struct kwl_server *server);
-void kwl_power_failed_notify(struct kwl_server *server);
+void kwl_power_failed_notify(struct kwl_server *server, unsigned restart, int error);
 void kwl_switch_tick(struct kwl_server *server);
 void kwl_glass_place(struct kwl_server *server, struct kwl_object *surface, int32_t width, int32_t height, int32_t step);
 void kwl_glass_space(struct kwl_server *server, int32_t *width, int32_t *height);

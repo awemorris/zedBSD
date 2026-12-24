@@ -174,6 +174,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/key-ask-secret.c \
 	userland/desktop/wayland/key-ask-layout.c \
 	userland/desktop/wayland/key-ask-draw.c \
+	userland/desktop/wayland/text-wrap.c \
 	userland/desktop/wayland/typed-character.c \
 	userland/desktop/wayland/bluetooth-bar.c \
 	userland/desktop/wayland/status-panel.c \

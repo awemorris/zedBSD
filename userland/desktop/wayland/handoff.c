@@ -273,7 +273,7 @@ handoff_answer_route(
 	if (request == KL_BACKEND_SESSION_POWER) {
 		printf("KWL POWER answer error=%d\n", error);
 		if (error != 0)
-			kwl_power_failed_notify(server);
+			kwl_power_failed_notify(server, server->power_restart, error);
 		return;
 	}
 

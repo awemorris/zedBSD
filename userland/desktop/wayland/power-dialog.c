@@ -21,7 +21,8 @@
  * cancel; Tab and the arrows move the keys' choice, Enter and Space take
  * it.  While it shows it takes every key, button and motion.  A Power Off
  * or Restart that cannot be asked, or that sessiond does not carry out, is
- * said as a notification (kwl_power_failed_notify).
+ * said as a notification (kwl_power_failed_notify), in the words of the one
+ * that was asked.
  * Log: "KWL POWER dialog open source=S poweroff=0|1 restart=0|1" and
  * "KWL POWER choice=poweroff|restart|logout|cancel via=V error=E".
  */
@@ -32,6 +33,7 @@
 
 #include <keiland/keiland.h>
 
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -321,14 +323,29 @@ kwl_power_dialog_tick(
 /*
  * Says that the machine could not be turned off or restarted, as a
  * notification of the compositor's own (a locked screen shows nothing of
- * it, and it stays in the notification log).
+ * it, and it stays in the notification log).  A request held off by another
+ * one (error EBUSY) is to be tried again; any other leaves the power button,
+ * held, which loses what was not written.
  */
 void
 kwl_power_failed_notify(
-	struct kwl_server *server)
+	struct kwl_server *server,
+	unsigned restart,
+	int error)
 {
-	/* What happened, and what works without the system: the button held. */
-	(void)kwl_notify_post_system(server, kl_tr("Power"), kl_tr("Could not turn off. Hold the power button."), 0U);
+	const char *title;
+	const char *body;
+
+	/* What did not happen. */
+	title = kl_tr("Could not turn off");
+	if (restart)
+		title = kl_tr("Could not restart");
+
+	/* What to do next. */
+	body = kl_tr("Hold the power button to turn off. Recent changes may be lost.");
+	if (error == EBUSY)
+		body = kl_tr("Busy. Try again.");
+	(void)kwl_notify_post_system(server, title, body, 0U);
 }
 
 /*
@@ -440,6 +457,7 @@ power_choose(
 	int choice,
 	const char *via)
 {
+	unsigned restart;
 	int enabled;
 	int error;
 
@@ -471,8 +489,17 @@ power_choose(
 	printf("KWL POWER choice=%s via=%s error=%d\n", kwl_power_choice_name(choice), via, error);
 
 	/* A request that could not even be sent is said at once (sessiond's answer to one sent comes by handoff.c). */
-	if (error != 0)
-		kwl_power_failed_notify(server);
+	restart = 0U;
+	if (choice == KWL_POWER_RESTART)
+		restart = 1U;
+	if (error != 0) {
+		kwl_power_failed_notify(server, restart, error);
+		return;
+	}
+
+	/* One sent is kept in mind, for the words of its failure. */
+	if (choice == KWL_POWER_POWEROFF || choice == KWL_POWER_RESTART)
+		server->power_restart = restart;
 }
 
 /*
