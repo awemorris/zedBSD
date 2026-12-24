@@ -177,6 +177,7 @@ struct sk_key {
 	size_t reply_count;
 	struct pk_made_credential *made;
 	int sent_resident;
+	int pin_unanswered;
 
 	/* The worker's: the command given, when to give it again, and since and until when the key answered busy. */
 	enum sk_command issued;

@@ -102,13 +102,17 @@ struct kl_backend_security_key_request {
 #define KL_BACKEND_SECURITY_KEY_END_TIMEOUT	9U
 #define KL_BACKEND_SECURITY_KEY_END_FAILED	10U
 
+/* What became of the PIN before, when the PIN is asked again (an event's wrong). */
+#define KL_BACKEND_SECURITY_KEY_PIN_WRONG	1	/* the key says it is not its */
+#define KL_BACKEND_SECURITY_KEY_PIN_UNANSWERED	2	/* the key gave no answer to it */
+
 /* One event. */
 struct kl_backend_security_key_event {
 	unsigned kind;
 	unsigned state;
 	unsigned keys;
 	unsigned retries;	/* 0: the key did not say */
-	int wrong;		/* the PIN before was not the key's */
+	int wrong;		/* STATE_PIN: KL_BACKEND_SECURITY_KEY_PIN_*, or 0 */
 	unsigned accounts;
 	unsigned end;
 	unsigned question;	/* STATE_PIN: the engine's own number of this time of asking */

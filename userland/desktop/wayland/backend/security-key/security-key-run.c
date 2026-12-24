@@ -1330,7 +1330,14 @@ sk_pin(
 		if (key->error == 0) {
 			key->token_held = 1;
 			key->failures = 0U;
+			*wrong = 0;
 			return SK_GO;
+		}
+
+		/* The key gave no answer to the PIN: the person enters it again. */
+		if (key->pin_unanswered) {
+			*wrong = KL_BACKEND_SECURITY_KEY_PIN_UNANSWERED;
+			continue;
 		}
 		outcome = sk_failure(operation, key, wrong);
 		if (outcome != SK_GO)
@@ -1508,7 +1515,7 @@ sk_failure(
 		/* The key wants the PIN, which was wrong. */
 		sk_drop_token(operation, key);
 		key->pin_required = 1;
-		*wrong = 1;
+		*wrong = KL_BACKEND_SECURITY_KEY_PIN_WRONG;
 		return SK_GO;
 	case PK_FAILURE_PIN_TOKEN:
 		if (key->token_retried)

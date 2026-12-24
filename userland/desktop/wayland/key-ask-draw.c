@@ -305,8 +305,10 @@ key_draw_status(
 		return;
 	}
 
-	/* The first status line says the PIN was wrong. */
-	if (view->wrong != 0)
+	/* The first status line says what became of the PIN before. */
+	if (view->wrong == KL_BACKEND_SECURITY_KEY_PIN_UNANSWERED)
+		card->status_first = kl_tr("The key did not answer. Enter the PIN again.");
+	else if (view->wrong != 0)
 		card->status_first = kl_tr("Wrong PIN.");
 
 	/* The tries left, whenever the key told them. */

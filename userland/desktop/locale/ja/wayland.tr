@@ -47,6 +47,8 @@ msg	Touch your security key.	セキュリティキーに触れてください。
 msg	Touch the security key you want to use. You may need to touch it twice.	使うセキュリティキーに触れてください。2 回触れることがあります。
 # userland/desktop/locale/wayland.keys:29
 msg	Enter the PIN of your security key.	セキュリティキーの PIN を入力してください。
+# userland/desktop/wayland/key-ask-draw.c
+msg	The key did not answer. Enter the PIN again.	キーが応えませんでした。再入力してください。
 # userland/desktop/locale/wayland.keys:30
 msg	Checking the PIN...	PIN を確かめています...
 # userland/desktop/locale/wayland.keys:31
