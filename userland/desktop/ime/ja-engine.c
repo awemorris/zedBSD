@@ -49,6 +49,13 @@
 #define ENGINE_FULL_LAST	0xff5eU
 #define ENGINE_FULL_OFFSET	0xfee0U
 
+/*
+ * The ASCII marks kept in half width right after a digit, for times,
+ * percentages, dates, decimals and grouped digits (12:30, 50%, 12/25, 3.5,
+ * 1,000).
+ */
+#define ENGINE_NUMBER_MARKS	":%/.,"
+
 static bool engine_append_units(struct ja_core *core, const struct ja_romaji_result *result);
 static void engine_commit_conversion(struct ja_core *core, struct ime_output *out);
 static void engine_commit_composition(struct ja_core *core, struct ime_output *out);
@@ -57,6 +64,7 @@ static void engine_flush_romaji(struct ja_core *core);
 static void engine_fill_segment(struct ja_core *core, const struct ja_text *text, size_t index, size_t start, size_t end);
 static size_t engine_split_from(struct ja_core *core, const struct ja_text *text, size_t first, size_t start);
 static uint32_t engine_half_mark(uint32_t code);
+static bool engine_after_digit(const struct ja_core *core);
 static size_t engine_form_text(const struct ja_core *core, const struct ja_segment *segment, enum ja_form form, char *out, size_t size);
 static void engine_key(struct ime_engine *engine, const struct ime_key *key, struct ime_output *out);
 static void engine_reset(struct ime_engine *engine, bool commit, struct ime_output *out);
@@ -258,6 +266,8 @@ ja_core_type(
 	struct ja_romaji_result result;
 	struct ja_unit *last;
 	const char *mark;
+	const char *number;
+	bool digit;
 	bool appended;
 
 	/* A full composition takes no more. */
@@ -280,7 +290,8 @@ ja_core_type(
 		return true;
 	}
 
-	/* Otherwise the letter goes through the romaji rules. */
+	/* Otherwise the letter goes through the romaji rules, which settle the letters waiting before it. */
+	digit = engine_after_digit(core);
 	ja_romaji_feed(&core->romaji, letter, &result);
 
 	/* A mark the rules kept as typed, the last character made, goes in full width (the ' of n' made ん). */
@@ -289,6 +300,13 @@ ja_core_type(
 		last = &result.units[result.count - 1U];
 		if (last->code == (unsigned char)letter)
 			last->code = ja_to_full_ascii(last->code);
+	}
+
+	/* A mark of a number right after its digit stays as typed. */
+	number = strchr(ENGINE_NUMBER_MARKS, letter);
+	if (digit && number != NULL && result.count != 0U) {
+		last = &result.units[result.count - 1U];
+		last->code = (unsigned char)letter;
 	}
 
 	/* What the letter completed joins the composition. */
@@ -1008,6 +1026,37 @@ engine_half_mark(
 
 	/* The ASCII mark the same distance into its block. */
 	return code - ENGINE_FULL_OFFSET;
+}
+
+/*
+ * Tells whether the last thing typed into the composition is a half-width
+ * digit, with no letters waiting after it.
+ */
+static bool
+engine_after_digit(
+	const struct ja_core *core)
+{
+	uint32_t code;
+
+	/* Letters wait to become a kana after whatever is there. */
+	if (core->romaji.pending_length != 0U)
+		return false;
+
+	/* Nothing is composed. */
+	if (core->unit_count == 0U)
+		return false;
+
+	/* Below 0. */
+	code = core->units[core->unit_count - 1U].code;
+	if (code < '0')
+		return false;
+
+	/* Past 9. */
+	if (code > '9')
+		return false;
+
+	/* A digit. */
+	return true;
 }
 
 /*
