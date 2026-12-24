@@ -9,7 +9,7 @@
     function getter(proto, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, name).get); }
     var N = g.Node.prototype, R = g.Range.prototype, AR = g.AbstractRange.prototype, D = g.Document.prototype, CD = g.CharacterData.prototype;
     var KIND = getter(N, 'nodeType'), PARENT = getter(N, 'parentNode'), FIRST = getter(N, 'firstChild'), LAST = getter(N, 'lastChild'),
-        NEXT = getter(N, 'nextSibling'), PREVIOUS = getter(N, 'previousSibling');
+        NEXT = getter(N, 'nextSibling'), PREVIOUS = getter(N, 'previousSibling'), OWNER = getter(N, 'ownerDocument');
     var INSERT_BEFORE = UNCURRY(N.insertBefore), REMOVE_CHILD = UNCURRY(N.removeChild);
     var DATA = getter(CD, 'data'), INSERT_DATA = UNCURRY(CD.insertData), REPLACE_DATA = UNCURRY(CD.replaceData);
     var NAME = getter(g.Element.prototype, 'localName');
@@ -24,9 +24,16 @@
     var BLOCKS = { __proto__: null, 'block': 1, 'flex': 1, 'grid': 1, 'list-item': 1, 'table': 1, 'table-caption': 1, 'table-cell': 1, 'table-row': 1, 'flow-root': 1, '-webkit-box': 1 };
     // The elements deleted whole, as one character is.
     var UNITS = { __proto__: null, 'br': 1, 'img': 1, 'input': 1, 'textarea': 1, 'select': 1, 'button': 1, 'video': 1, 'audio': 1, 'canvas': 1, 'iframe': 1, 'svg': 1, 'progress': 1, 'meter': 1, 'hr': 1 };
-    // A character with what joins it (marks, joiners, variation selectors, skin tones and tags), and the white space of a run.
-    var CLUSTER = /\r\n|[^](?:[\p{M}\u200C\uFE00-\uFE0F\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\u{E0100}-\u{E01EF}]|\u200D[^])*/gu;
-    var SPACE = /^[ \u00A0]$/, BLANK = /^[ \t\n\r\f]*$/, KEPT = /^pre|^break/, NBSP = '\u00A0';
+    // The elements a deletion that emptied them leaves in place, as they hold the shape of a table.
+    var CELLS = { __proto__: null, 'table-cell': 1 };
+    // A character with what joins it (marks, joiners, variation selectors, skin tones and tags), a flag being two of the regional
+    // indicators.
+    var CLUSTER = /\r\n|[\u{1F1E6}-\u{1F1FF}]{2}|[^](?:[\p{M}\u200C\uFE00-\uFE0F\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\u{E0100}-\u{E01EF}]|\u200D[^])*/gu;
+    // What Backspace takes whole and not its last character alone: a CRLF, a flag, and characters joined into one picture.
+    var WHOLE = /^\r\n$|^[\u{1F1E6}-\u{1F1FF}]{2}$|\u200D\p{Extended_Pictographic}|[\uFE00-\uFE0F\u20E3\u{1F3FB}-\u{1F3FF}\u{E0020}-\u{E007F}\u{E0100}-\u{E01EF}]/u;
+    var REGIONAL = /^[\u{1F1E6}-\u{1F1FF}]$/u;
+    // The white space that runs together as it is drawn, a space as a key types it, and text of nothing but white space.
+    var COLLAPSED = /^[ \t\n\r\f]$/, SPACE = /^[ \u00A0]$/, BLANK = /^[ \t\n\r\f]*$/, KEPT = /^pre|^break/, NBSP = '\u00A0';
     // The most characters looked at for one character's joiners.
     var WINDOW = 64;
 
@@ -161,6 +168,11 @@
     // after, or in the block beside it.
     function canonical(host, node, offset) {
       var near;
+      // White space that is not drawn (the indentation of the markup) holds no caret: the boundary there does.
+      if (isText(node) && !drawn(node) && !REGEXP_TEST(KEPT, style(PARENT(node)).whiteSpace)) {
+        offset = index(node);
+        node = PARENT(node);
+      }
       if (isText(node) && offset > 0) return [node, offset];
       near = adjacent(host, node, offset, false);
       if (near && isText(near)) return [near, length(near)];
@@ -171,9 +183,17 @@
       }
       return [node, offset];
     }
+    // Whether an offset of a text is between the halves of a surrogate pair.
+    function splits(data, offset) {
+      return offset > 0 && offset < data.length && data[offset - 1] >= '\uD800' && data[offset - 1] <= '\uDBFF' && data[offset] >= '\uDC00' && data[offset] <= '\uDFFF';
+    }
     // The ends of the character before (after) an offset of a text.
     function clusterBefore(data, offset) {
-      var from = offset > WINDOW ? offset - WINDOW : 0, part = STRING_SLICE(data, from, offset), m, at = 0;
+      var from = offset > WINDOW ? offset - WINDOW : 0, part, m, at = 0;
+      // The characters looked at start at a whole one, and flags pair from the first of their run.
+      if (splits(data, from)) from--;
+      while (from >= 2 && REGEXP_TEST(REGIONAL, STRING_SLICE(data, from - 2, from))) from -= 2;
+      part = STRING_SLICE(data, from, offset);
       CLUSTER.lastIndex = 0;
       while ((m = REGEXP_EXEC(CLUSTER, part)) !== null) at = m.index;
       return from + at;
@@ -184,17 +204,72 @@
       m = REGEXP_EXEC(CLUSTER, STRING_SLICE(data, offset, offset + WINDOW));
       return offset + (m ? m[0].length : 0);
     }
+    // Where Backspace starts from an offset of a text: the last character alone, unless it is joined into one picture.
+    function backspaceStart(data, offset) {
+      var from = clusterBefore(data, offset);
+      if (REGEXP_TEST(WHOLE, STRING_SLICE(data, from, offset))) return from;
+      return offset - (splits(data, offset - 1) ? 2 : 1);
+    }
+    // The run of white space around an offset of a text, and whether it is drawn as nothing at the start (lead) or the end
+    // (trail) of its line rather than as one space; null for none, or in white space that is kept as written.
+    function run(host, node, offset) {
+      var data, s, e, near, lead = false, trail = false;
+      if (!isText(node) || REGEXP_TEST(KEPT, style(PARENT(node)).whiteSpace)) return null;
+      data = DATA(node);
+      for (s = offset; s > 0 && REGEXP_TEST(COLLAPSED, data[s - 1]); s--);
+      for (e = offset; e < data.length && REGEXP_TEST(COLLAPSED, data[e]); e++);
+      if (s === e) return null;
+      if (s === 0) {
+        near = adjacent(host, node, 0, false);
+        lead = !near || isBreak(near) || (isText(near) && REGEXP_TEST(COLLAPSED, DATA(near)[length(near) - 1]));
+      }
+      if (e === data.length) {
+        near = adjacent(host, node, e, true);
+        trail = !near || isBreak(near);
+      }
+      return { __proto__: null, s: s, e: e, lead: lead, trail: trail };
+    }
+    // The offset that stands for a caret in or beside a run, as all of them are drawn at one place.
+    function represent(host, node, offset) {
+      var r = run(host, node, offset);
+      if (!r) return offset;
+      if (r.lead) return r.e;
+      if (r.trail) return r.s;
+      return offset > r.s ? r.s + 1 : r.s;
+    }
+    // Writes the run of white space at one end of a range as it is drawn, so that an edit beside it shows what was there, and
+    // moves the range's ends with it.
+    function squeeze(host, t, i) {
+      var node = t[i], r = run(host, node, t[i + 1]), out, k;
+      if (!r) return;
+      out = r.lead || r.trail ? '' : ' ';
+      if (STRING_SLICE(DATA(node), r.s, r.e) === out) return;
+      REPLACE_DATA(node, r.s, r.e - r.s, out);
+      for (k = 0; k < 4; k += 2) {
+        if (t[k] === node && t[k + 1] > r.s) t[k + 1] = t[k + 1] >= r.e ? t[k + 1] - (r.e - r.s) + out.length : r.s + out.length;
+      }
+    }
+    // What Backspace (Delete) takes of a text at an offset: one character, or a run of white space as it is drawn; null when
+    // the text has nothing to give on that side.
+    function take(host, node, offset, forward) {
+      var data = DATA(node), r = run(host, node, offset);
+      if (r && (forward ? offset < r.e : offset > r.s)) {
+        // The space the run is drawn as is taken; a run drawn as nothing is passed over.
+        if (!r.lead && !r.trail && (!forward || offset === r.s)) return [node, r.s, node, r.s + 1];
+        offset = forward ? r.e : r.s;
+      }
+      if (forward) return offset < data.length ? [node, offset, node, clusterAfter(data, offset)] : null;
+      return offset > 0 ? [node, backspaceStart(data, offset), node, offset] : null;
+    }
     // The range Backspace (Delete) takes from a caret; collapsed when there is nothing to take.
     function deletion(host, node, offset, forward) {
-      var data, leaf, i, parent;
-      if (isText(node) && (forward ? offset < length(node) : offset > 0)) {
-        data = DATA(node);
-        return forward ? [node, offset, node, clusterAfter(data, offset)] : [node, clusterBefore(data, offset), node, offset];
-      }
+      var leaf, i, parent, found = null;
+      if (isText(node)) found = take(host, node, offset, forward);
+      if (found) return found;
       leaf = adjacent(host, node, offset, forward);
       if (leaf && isText(leaf)) {
-        data = DATA(leaf);
-        return forward ? [leaf, 0, leaf, clusterAfter(data, 0)] : [leaf, clusterBefore(data, data.length), leaf, data.length];
+        found = take(host, leaf, forward ? 0 : length(leaf), forward);
+        return found ? found : [node, offset, node, offset];
       }
       // A line break that ends its block holds its line open, so Delete leaves it.
       if (leaf && !(forward && isBreak(leaf) && !adjacent(host, PARENT(leaf), index(leaf) + 1, true))) {
@@ -204,14 +279,30 @@
       }
       return [node, offset, node, offset];
     }
-    // A range's ends moved into the text they stand beside, as the browsers report the target of a selection.
-    function deep(t) {
-      var child;
-      while (isElement(t[0]) && (child = childAt(t[0], t[1])) && !isUnit(child) && (isText(child) || FIRST(child))) { t[0] = child; t[1] = 0; }
-      while (isElement(t[2]) && (child = childAt(t[2], t[3] - 1)) && !isUnit(child) && (isText(child) || LAST(child))) {
+    // Whether a range's end may move into a child: a text, or an element with content that is edited.
+    function enters(child) {
+      if (!child || isUnit(child)) return false;
+      return isText(child) || (isElement(child) && !!FIRST(child) && isEditable(child));
+    }
+    // A range's ends moved into the text they stand beside, as the browsers report the target of a selection; white space that
+    // shows nothing is passed over, and what is not edited is left outside.
+    function deep(points) {
+      var t = [points[0], points[1], points[2], points[3]], child, range;
+      while (isElement(t[0]) && enters(child = shownFrom(childAt(t[0], t[1]), true))) { t[0] = child; t[1] = 0; }
+      while (isElement(t[2]) && enters(child = shownFrom(childAt(t[2], t[3] - 1), false))) {
         t[2] = child;
         t[3] = isText(child) ? length(child) : index(LAST(child)) + 1;
       }
+      // Ends that passed each other (a selection of white space alone) stay where they were.
+      range = CREATE_RANGE(OWNER(t[0]));
+      SET_START(range, t[0], t[1]);
+      SET_END(range, t[2], t[3]);
+      return START_NODE(range) === t[0] && START_OFFSET(range) === t[1] ? t : points;
+    }
+    // A range's ends moved out of the middle of a surrogate pair.
+    function whole(t) {
+      if (isText(t[0]) && splits(DATA(t[0]), t[1])) t[1]--;
+      if (isText(t[2]) && splits(DATA(t[2]), t[3])) t[3]++;
       return t;
     }
     // The range an edit of the host reaches, [start, offset, end, offset]; null when the selection is not the host's.
@@ -225,8 +316,13 @@
         if (!points) return null;
       }
       if (!editableAt(host, points[0]) || !editableAt(host, points[2])) return null;
-      if (points[0] !== points[2] || points[1] !== points[3]) return deep(points);
+      if (points[0] !== points[2] || points[1] !== points[3]) return whole(deep(points));
       at = canonical(host, points[0], points[1]);
+      // A caret in the middle of a surrogate pair goes after it, and one in a run of white space where the run is drawn.
+      if (isText(at[0])) {
+        if (splits(DATA(at[0]), at[1])) at = [at[0], at[1] + 1];
+        at = [at[0], represent(host, at[0], at[1])];
+      }
       if (kind === INSERT) return [at[0], at[1], at[0], at[1]];
       return deletion(host, at[0], at[1], kind === FORWARD);
     }
@@ -265,14 +361,14 @@
       var block = isElement(node) ? node : PARENT(node), br, before, after;
       while (block !== host && !isBlock(block)) block = PARENT(block);
       if (!filled(block)) {
-        br = CREATE_ELEMENT(host.ownerDocument, 'br');
+        br = CREATE_ELEMENT(OWNER(host), 'br');
         INSERT_BEFORE(block, br, null);
         return [block, 0];
       }
       if (isElement(node)) {
         before = adjacent(host, node, offset, false);
         after = adjacent(host, node, offset, true);
-        if (isBreak(before) && !after) INSERT_BEFORE(node, CREATE_ELEMENT(host.ownerDocument, 'br'), childAt(node, offset));
+        if (isBreak(before) && !after) INSERT_BEFORE(node, CREATE_ELEMENT(OWNER(host), 'br'), childAt(node, offset));
       }
       return [node, offset];
     }
@@ -309,9 +405,28 @@
       if (last) out = STRING_SLICE(out, 0, count - 1) + NBSP;
       if (out !== STRING_SLICE(data, a, b)) REPLACE_DATA(node, a, count, out);
     }
+    // Takes out what a deletion emptied at the far end of a range: texts, inline elements and blocks, up to what holds its
+    // start; a table cell keeps its line.
+    function clearEnd(host, node, start) {
+      var parent;
+      while (node !== host && within(host, node) && !within(node, start)) {
+        if (isText(node)) {
+          if (length(node) !== 0) break;
+        } else {
+          if (!isElement(node) || isUnit(node) || !isEditable(node) || filled(node)) break;
+          if (CELLS[style(node).display] === 1) {
+            INSERT_BEFORE(node, CREATE_ELEMENT(OWNER(host), 'br'), null);
+            break;
+          }
+        }
+        parent = PARENT(node);
+        REMOVE_CHILD(parent, node);
+        node = parent;
+      }
+    }
     // Puts text at a boundary of the host, in a text there when there is one; gives the boundary after it.
     function insert(host, node, offset, text) {
-      var near, made, end, br;
+      var near, made, end, br, t;
       if (!isText(node)) {
         near = childAt(node, offset - 1);
         if (near && isText(near)) { node = near; offset = length(near); }
@@ -319,13 +434,16 @@
           near = childAt(node, offset);
           if (near && isText(near)) { node = near; offset = 0; }
           else {
-            made = CREATE_TEXT(host.ownerDocument, '');
+            made = CREATE_TEXT(OWNER(host), '');
             INSERT_BEFORE(node, made, near);
             node = made;
             offset = 0;
           }
         }
       }
+      t = [node, offset, node, offset];
+      squeeze(host, t, 0);
+      offset = t[1];
       INSERT_DATA(node, offset, text);
       end = offset + text.length;
       rebalance(host, node, offset, end);
@@ -344,19 +462,25 @@
       if (!t) return false;
       collapsed = t[0] === t[2] && t[1] === t[3];
       if (collapsed && kind !== INSERT) return false;
-      node = t[0];
-      offset = t[1];
       if (!collapsed) {
+        squeeze(host, t, 2);
+        squeeze(host, t, 0);
         last = t[2];
-        range = CREATE_RANGE(host.ownerDocument);
+        range = CREATE_RANGE(OWNER(host));
         SET_START(range, t[0], t[1]);
         SET_END(range, t[2], t[3]);
         DELETE_CONTENTS(range);
-        node = START_NODE(range);
-        offset = START_OFFSET(range);
-        // What the deletion emptied at its far end goes too.
-        if (last !== node && !within(last, node)) prune(host, last);
+        // The edit goes on where the selection began, unless the page's own code took that out of the host meanwhile.
+        if (!within(host, t[0])) {
+          t[0] = START_NODE(range);
+          t[1] = START_OFFSET(range);
+        } else if (isText(t[0]) && t[1] > length(t[0])) {
+          t[1] = length(t[0]);
+        }
+        clearEnd(host, last, t[0]);
       }
+      node = t[0];
+      offset = t[1];
       if (kind === INSERT) {
         at = insert(host, node, offset, text);
         node = at[0];

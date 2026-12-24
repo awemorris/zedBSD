@@ -240,7 +240,8 @@ page_editing_commit(
  * Does what a key does in the focused editing host: types its text in place
  * of what is selected, deletes (Backspace, Delete) or moves the caret or,
  * with Shift, the selection's focus (the arrows, Home, End).  Enter, the
- * keys held with Control, Alt or Meta and the rest are not the host's.
+ * keys held with Control, Alt or Meta and the rest are not the host's.  A
+ * composition of the input method ends before the key is carried out.
  * *handled says whether the key was.
  */
 int
@@ -259,6 +260,7 @@ page_editing_key(
 	int move;
 	int moved;
 	int differs;
+	int composing;
 	int error;
 
 	/* Only an editing host takes keys, and none held with Control, Alt or Meta. */
@@ -296,6 +298,19 @@ page_editing_key(
 		move = editing_move_of(key);
 	if (edit < 0 && move < 0)
 		return 0;
+
+	/* What is composed ends first, as the key changes where its text stands; the input method drops it. */
+	composing = page->editing.composing;
+	error = page_editing_end(page, PAGE_EDITING_END);
+	if (error != 0)
+		return error;
+
+	/* A listener of compositionend may have taken the host away, which ends the key. */
+	host = page_editing_host(page);
+	if (host == NULL) {
+		*handled = composing;
+		return 0;
+	}
 
 	/* The host is kept alive across the page's listeners. */
 	wb_units_init(&typed);
