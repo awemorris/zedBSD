@@ -12,7 +12,7 @@
     "/usr/share/licenses/zedbsd/LICENSE"
    ],
    "paths": [],
-   "note": "The zlib license asks for no notice in binaries; the image carries the project's license (the zedbsd-license package) as the list's first entry."
+   "note": "The zlib license asks for no notice in binaries; where the root is made (mk/rootfs.mk), the project's license is put in as the list's first entry."
   },
   {
    "id": "musl-regex",
@@ -27,7 +27,23 @@
    "paths": [
     "src/libc/regex/"
    ],
-   "note": "src/libc/regex/LICENSE holds TRE's BSD-2-Clause and musl's MIT texts; the zedbsd-license package installs it, as libc is in every image."
+   "note": "src/libc/regex/LICENSE holds TRE's BSD-2-Clause and musl's MIT texts; where the root is made (mk/rootfs.mk) it is put in, as libc is in every image."
+  },
+  {
+   "id": "unicode-data",
+   "name": "Unicode data (in the kernel's FAT file system and the terminal)",
+   "when": "always",
+   "license": "Unicode-3.0",
+   "upstream": "Unicode Character Database",
+   "version": "",
+   "notices": [
+    "/usr/share/licenses/unicode/Unicode-License-V3"
+   ],
+   "paths": [
+    "src/kern/fs/fat.c",
+    "userland/desktop/terminal/ambiguous.h"
+   ],
+   "note": "The case folding table of the FAT file system is made from the Unicode data; where the root is made (mk/rootfs.mk) the license is put in."
   },
   {
    "id": "khronos-headers",

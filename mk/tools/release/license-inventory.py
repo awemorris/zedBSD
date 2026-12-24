@@ -3,9 +3,10 @@
 """The license inventory of a zedBSD image.
 
 For one or more image configurations (their union is the release), it asks make what the image holds -- the
-userland packages selected after dependencies, the kernel options, the license files each package puts under
-/usr/share/licenses/, the external packages' versions and the sources the kernel, the C library and the selected
-programs are built from -- and checks it against mk/tools/release/license-components.json:
+userland packages selected after dependencies, the kernel options, the license files each package and the
+root's own lists (mk/rootfs.mk) put under /usr/share/licenses/, the external packages' versions and the sources
+the kernel, the C library and the selected programs are built from -- and checks it against
+mk/tools/release/license-components.json:
 
   * every selected package is either the project's own (its sources say SPDX Zlib) or a listed component;
   * every non-Zlib SPDX line in the built sources lies under a component's paths;
@@ -60,6 +61,7 @@ zedbsd-license-platform:
 	@$(foreach d,$(PROGRAM_DIRS),printf 'package|%s\n' '$(d)';)
 	@printf 'directory|%s\n' $(ALL_PROGRAM_DIRS)
 	@$(foreach v,$(filter CONFIG_DRIVER_%,$(.VARIABLES)),$(if $(filter y,$($(v))),printf 'driver|%s\n' '$(v)';))
+	@printf 'root|%s\n' $(ROOTFS_FILES)
 	@printf 'kernel|%s\n' $(sort $(filter src/%,$(KERN_SOURCES)))
 	@printf 'libc|%s\n' $(sort $(filter src/libc/%,$(LIBC_SOURCES) $(LIBM_SOURCES) $(COMPILER_RT_SOURCES) $(RT_INT_SOURCES) $(RT_FP_SOURCES) $(CRT0_SRC) $(CRT1_SRC) $(CRT0_ASM) $(CRT1_ASM)))
 	@printf 'submake|%s\n' '$(SUBMAKE_CONFIG)'
@@ -132,6 +134,7 @@ def make_dump(config, scratch, built=None):
 	packages = []
 	directories = []
 	submake = []
+	root_words = []
 	for line in records:
 		kind, _, rest = line.partition("|")
 		if kind == "package" and rest:
@@ -140,12 +143,19 @@ def make_dump(config, scratch, built=None):
 			directories.append(rest)
 		elif kind == "driver":
 			image["drivers"].add(rest)
+		elif kind == "root" and rest:
+			root_words.append(rest)
 		elif kind == "kernel" and rest:
 			image["kernel"].add(rest)
 		elif kind == "libc" and rest:
 			image["libc"].add(rest)
 		elif kind == "submake":
 			submake = shlex.split(rest)
+	# The licenses the root takes from its own lists, whichever packages it holds.
+	for option, specification in zip(root_words, root_words[1:]):
+		path = specification.split("=", 1)[0]
+		if option == "--file" and path.startswith("/usr/share/licenses/"):
+			image["licenses"][path] = "mk/rootfs.mk"
 	if built:
 		packages += needed_packages(built, packages, directories)
 	for package in packages:
