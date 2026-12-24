@@ -53,6 +53,10 @@
 /* The same for a function declared inline. */
 #define INLINE_HINTED	80
 
+/* The same two limits for a caller compiled with the size-inline pass, which keeps copies from growing the code. */
+#define INLINE_SIZE_SMALL	8
+#define INLINE_SIZE_HINTED	40
+
 /* A callee this small is copied however often it is called. */
 #define INLINE_TINY	12
 
@@ -845,6 +849,9 @@ inline_calls(
 			/* The kind: the first reason that applies. */
 			found = 1;
 			limit = callee->func->inline_mode == IR_INLINE_HINT ? INLINE_HINTED : INLINE_SMALL;
+			if ((func->passes & IR_PASS_SIZE_INLINE) != 0)
+				limit = callee->func->inline_mode == IR_INLINE_HINT ? INLINE_SIZE_HINTED : INLINE_SIZE_SMALL;
+
 			site = zc_vec_push(&sites);
 			if (callee->func->inline_mode == IR_INLINE_ALWAYS) {
 				site->kind = INLINE_KIND_ALWAYS;

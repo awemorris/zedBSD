@@ -8,8 +8,11 @@
 /*
  * The width of a character in terminal's grid: one cell or two.
  *
- * East Asian wide and fullwidth characters, and the emoji the C library
- * gives two columns, always take two cells.  The
+ * East Asian wide and fullwidth characters (the emoji of wide presentation
+ * among them) always take two cells, and combining marks and the other
+ * characters of no width take none; both are the C library's tables
+ * (src/libc/columns.h), so that the grid places them where the programs
+ * expect them.  The
  * characters whose East Asian Width is Ambiguous (Greek, Cyrillic, circles,
  * box drawing and the like, which CJK fonts and programs draw full width)
  * take two only while the View menu's "Treat Ambiguous-Width Characters as
@@ -24,11 +27,12 @@
 #include <stddef.h>
 
 #include "ambiguous.h"
+#include "src/libc/columns.h"
 
 /* The first Ambiguous character (U+00A1); everything below it, ASCII included, is never Ambiguous. */
 #define WIDTH_AMBIGUOUS_FIRST	0x00a1U
 
-static int width_east_asian_wide(uint32_t codepoint);
+static int width_listed(const struct columns_range *table, size_t count, uint32_t codepoint);
 
 /*
  * Tells whether a character takes two cells: an East Asian wide or
@@ -44,7 +48,7 @@ terminal_width_wide(
 	int ambiguous;
 
 	/* Wide and fullwidth characters take two cells whatever the setting. */
-	wide = width_east_asian_wide(codepoint);
+	wide = width_listed(columns_wide, COLUMNS_WIDE_RANGES, codepoint);
 	if (wide)
 		return 1;
 
@@ -100,95 +104,60 @@ terminal_width_ambiguous(
 }
 
 /*
- * Tells whether a character is a combining mark or variation selector
- * that takes no cell of its own.
+ * Tells whether a character takes no cell of its own: a combining mark, a
+ * variation selector, a format character that shows nothing, a Hangul vowel
+ * or trailing consonant, and the like.
  */
 int
 terminal_width_combining(
 	uint32_t codepoint)
 {
+	int listed;
+
 	/* Nothing below the first combining mark is one: ASCII and Latin text end here. */
 	if (codepoint < 0x0300U)
 		return 0;
 
-	/* Combining Diacritical Marks. */
-	if (codepoint >= 0x0300U && codepoint <= 0x036fU)
-		return 1;
+	/* Looks the character up among those of no column. */
+	listed = width_listed(columns_zero, COLUMNS_ZERO_RANGES, codepoint);
 
-	/* Combining Diacritical Marks Extended. */
-	if (codepoint >= 0x1ab0U && codepoint <= 0x1affU)
-		return 1;
-
-	/* Combining Diacritical Marks Supplement. */
-	if (codepoint >= 0x1dc0U && codepoint <= 0x1dffU)
-		return 1;
-
-	/* Combining Diacritical Marks for Symbols. */
-	if (codepoint >= 0x20d0U && codepoint <= 0x20ffU)
-		return 1;
-
-	/* Variation Selectors. */
-	if (codepoint >= 0xfe00U && codepoint <= 0xfe0fU)
-		return 1;
-
-	/* Combining Half Marks. */
-	if (codepoint >= 0xfe20U && codepoint <= 0xfe2fU)
-		return 1;
-
-	/* Everything else takes at least one cell. */
-	return 0;
+	/* Succeeded: whether it takes no cell. */
+	return listed;
 }
 
-/* Tells whether a character is East Asian wide or fullwidth, or an emoji of two columns. */
+/* Tells whether one of the sorted ranges of a table of columns.h holds a character. */
 static int
-width_east_asian_wide(
+width_listed(
+	const struct columns_range *table,
+	size_t count,
 	uint32_t codepoint)
 {
-	/* Hangul Jamo, the leading consonants. */
-	if (codepoint >= 0x1100U && codepoint <= 0x115fU)
-		return 1;
+	size_t low;
+	size_t high;
+	size_t middle;
 
-	/* The angle brackets. */
-	if (codepoint == 0x2329U || codepoint == 0x232aU)
-		return 1;
+	/* Nothing below the first range is listed: ASCII ends here. */
+	if (codepoint < table[0].first)
+		return 0;
 
-	/* CJK radicals to Yi. */
-	if (codepoint >= 0x2e80U && codepoint <= 0xa4cfU)
-		return 1;
+	/* Halves the ranges still in question until one holds the character or none is left. */
+	low = 0U;
+	high = count;
+	while (low < high) {
+		/* Compares the character with the range in the middle of those left. */
+		middle = low + (high - low) / 2U;
+		if (codepoint < table[middle].first) {
+			/* The character is below this range. */
+			high = middle;
+		} else if (codepoint > table[middle].last) {
+			/* The character is above this range. */
+			low = middle + 1U;
+		} else {
+			/* The character is in this range. */
+			return 1;
+		}
+	}
 
-	/* Hangul syllables. */
-	if (codepoint >= 0xac00U && codepoint <= 0xd7a3U)
-		return 1;
-
-	/* CJK compatibility ideographs. */
-	if (codepoint >= 0xf900U && codepoint <= 0xfaffU)
-		return 1;
-
-	/* Vertical forms, CJK compatibility forms and small form variants. */
-	if (codepoint >= 0xfe10U && codepoint <= 0xfe6fU)
-		return 1;
-
-	/* Fullwidth forms. */
-	if (codepoint >= 0xff01U && codepoint <= 0xff60U)
-		return 1;
-
-	/* Fullwidth signs. */
-	if (codepoint >= 0xffe0U && codepoint <= 0xffe6U)
-		return 1;
-
-	/*
-	 * The pictographs and emoji of the supplementary plane (Miscellaneous
-	 * Symbols and Pictographs to Symbols and Pictographs Extended-A), the
-	 * range the C library's wcwidth gives two columns, so that the grid
-	 * places them where the programs expect them.
-	 */
-	if (codepoint >= 0x1f300U && codepoint <= 0x1faffU)
-		return 1;
-
-	/* The ideographs of the supplementary planes. */
-	if (codepoint >= 0x20000U && codepoint <= 0x3fffdU)
-		return 1;
-
-	/* Everything else is one cell. */
+	/* No range holds the character. */
 	return 0;
 }

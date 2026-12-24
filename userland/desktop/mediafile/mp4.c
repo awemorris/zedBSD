@@ -10,7 +10,8 @@
  * movie box (moov) is read whole; each track's sample table (stsd, stts,
  * ctts, stsc, stsz or stz2, stco or co64, stss) becomes one list of its
  * samples with their offsets, sizes, times and sync flags, and packets are
- * handed out in the order of their offsets in the file.  An edit list's
+ * handed out in the order of their offsets in the file, but for a track
+ * that this order would leave behind the others (mp4_read).  An edit list's
  * first edit shifts the presentation times (the delay B-frames bring, or
  * an empty edit at the start).
  *
@@ -43,6 +44,14 @@
  * in 64 bits whatever the track's timescale.
  */
 #define MP4_SECONDS_MAX		((int64_t)1 << 33)
+
+/*
+ * How far the sample the file's order gives may decode after the next one
+ * of another track (us).  A player writes a sound packet only while it is
+ * less than half a second ahead of what is heard (MEDIA_SOUND_AHEAD_MS in
+ * media.h), and reads no picture meanwhile, so this is well under that.
+ */
+#define MP4_SPREAD_US		200000U
 
 /* The samples a track's list first makes room for when fragments add to it. */
 #define MP4_SAMPLES_FIRST	256U
@@ -260,7 +269,10 @@ mp4_open(
 
 /*
  * Hands out the sample whose bytes come first in the file among the next
- * sample of each track.
+ * sample of each track, or the one that decodes first when the other
+ * decodes more than MP4_SPREAD_US after it.  Some files hold the sound of a
+ * time long before its pictures; read in the file's order alone, the
+ * pictures would come later and later than the sound.
  */
 static int
 mp4_read(
@@ -271,14 +283,23 @@ mp4_read(
 	struct mp4_track *track;
 	struct mp4_sample *sample;
 	struct mp4_sample *best;
+	struct mp4_sample *behind;
+	int64_t best_us;
+	int64_t behind_us;
+	int64_t dts_us;
 	unsigned best_track;
+	unsigned behind_track;
 	unsigned i;
 	int error;
 
-	/* The earliest next sample in the file. */
+	/* The next sample that comes first in the file, and the one that decodes first. */
 	state = file->state;
 	best = NULL;
+	best_us = 0;
 	best_track = 0;
+	behind = NULL;
+	behind_us = 0;
+	behind_track = 0;
 	for (i = 0; i < file->track_count; i++) {
 		/* A track with samples left. */
 		track = &state->tracks[i];
@@ -287,15 +308,30 @@ mp4_read(
 
 		/* Kept when it comes before the best so far. */
 		sample = &track->samples[track->next];
+		dts_us = sample_dts_us(track, sample);
 		if (best == NULL || sample->offset < best->offset) {
 			best = sample;
+			best_us = dts_us;
 			best_track = i;
+		}
+
+		/* Kept when it decodes before the earliest so far. */
+		if (behind == NULL || dts_us < behind_us) {
+			behind = sample;
+			behind_us = dts_us;
+			behind_track = i;
 		}
 	}
 
 	/* Every track is at its end. */
 	if (best == NULL)
 		return ENODATA;
+
+	/* A track left too far behind goes first. */
+	if ((uint64_t)best_us - (uint64_t)behind_us > MP4_SPREAD_US) {
+		best = behind;
+		best_track = behind_track;
+	}
 
 	/* Its bytes. */
 	error = mf_packet_room(file, best->size);
