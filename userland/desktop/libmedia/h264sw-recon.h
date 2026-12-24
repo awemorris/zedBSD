@@ -131,11 +131,11 @@ int h264sw_recon_mb(struct h264sw_slice_ctx *ctx);
  * (at most 1 added to ctx->concealed for the macroblock).  job is the
  * record the macroblock was parsed into: it already holds the levels,
  * the bits of the blocks that have them and the I_PCM samples, and
- * receives the intra modes and the neighbours an intra prediction may read (h264sw_intra_neighbours), and
- * for each 8x8 quadrant of an inter macroblock the frame of each list it
- * uses and the weight factors (h264sw_weights_of).  Returns 0, or the
- * error of h264sw_recon_mb (then job is not complete, and the samples
- * are not to be reconstructed).
+ * receives the intra modes and the neighbours an intra prediction may
+ * read (h264sw_intra_neighbours), and for each 8x8 quadrant of an inter
+ * macroblock the frame of each list it uses and the weight factors
+ * (h264sw_weights_of).  Returns 0, or the error of h264sw_recon_mb (then
+ * job is not complete, and the samples are not to be reconstructed).
  */
 int h264sw_recon_prepare(struct h264sw_slice_ctx *ctx, struct h264sw_mb_job *job);
 

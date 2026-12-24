@@ -73,11 +73,10 @@ struct h264sw_slice_params {
  * coded straight into the entry as it reads them.  Then
  * h264sw_recon_prepare fills the rest from the slice context, after it
  * has derived the macroblock's motion and modes into its struct h264sw_mb
- * and checked everything the samples depend on.  The
- * reconstruction (h264sw_recon_samples) reads only the entry, the
- * macroblock's struct h264sw_mb and the picture, and cannot fail.  An
- * entry holds no pointer into the slice context or its header, which the
- * next slice overwrites.
+ * and checked everything the samples depend on.  The reconstruction
+ * (h264sw_recon_samples) reads only the entry, the macroblock's struct
+ * h264sw_mb and the picture, and cannot fail.  An entry holds no pointer
+ * into the slice context or its header, which the next slice overwrites.
  *
  * mb: the macroblock's struct h264sw_mb entry in the picture, whose
  *   motion vectors an inter macroblock's samples read.  addr, x, y: its
