@@ -569,6 +569,12 @@ foreach(pair IN LISTS MIKUSCAPE_SHARE)
 		VERBATIM)
 	list(APPEND MIKUSCAPE_STAGE_OUTPUTS ${MIKUSCAPE_STAGE}/share/${name})
 endforeach()
+# What an earlier build of the directory left there and the list no longer has.
+file(GLOB MIKUSCAPE_STAGED_LICENSES ${MIKUSCAPE_STAGE}/share/licenses/*)
+list(REMOVE_ITEM MIKUSCAPE_STAGED_LICENSES ${MIKUSCAPE_STAGE_OUTPUTS})
+if(MIKUSCAPE_STAGED_LICENSES)
+	file(REMOVE ${MIKUSCAPE_STAGED_LICENSES})
+endif()
 add_custom_target(mikuscape_share DEPENDS ${MIKUSCAPE_STAGE_OUTPUTS})
 add_dependencies(Mikuscape mikuscape_share)
 add_custom_command(TARGET Mikuscape POST_BUILD
