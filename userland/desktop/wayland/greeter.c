@@ -148,8 +148,9 @@
 /* The fewest characters of a security key's own PIN (CTAP 2.1). */
 #define GREETER_KEY_PIN_MIN	4U
 
-/* The power buttons' size, and their gap to the output's edge. */
+/* The power buttons' size (both the wide one where a word in the session's language needs it), and their gap to the output's edge. */
 #define GREETER_BUTTON_WIDTH	112
+#define GREETER_BUTTON_WIDE	132
 #define GREETER_BUTTON_HEIGHT	36
 #define GREETER_MARGIN		24
 
@@ -157,14 +158,13 @@
  * An output lower than this (pixels) has no room for the card and the power
  * buttons under it: its card leaves out these heights, the avatar (and with
  * the users' rows the name too), its margin is smaller, and its buttons are
- * wide enough for their longest words.  The time shows over a card whose top
+ * the wide ones.  The time shows over a card whose top
  * is at least as low as GREETER_LOW_CLOCK.
  */
 #define GREETER_LOW_HEIGHT	432
 #define GREETER_LOW_LESS	100
 #define GREETER_LOW_LESS_ROWS	140
 #define GREETER_LOW_MARGIN	8
-#define GREETER_LOW_BUTTON	132
 #define GREETER_LOW_CLOCK	72
 
 /* The longest wait for the "Shutting down..." picture before the power request goes (ws099-p009). */
@@ -409,6 +409,7 @@ static void greeter_read_users(void);
 static void greeter_add_user(const char *name, const char *gecos);
 static void greeter_layout(struct kwl_server *server, struct greeter_layout *layout);
 static enum greeter_hit greeter_hit(struct kwl_server *server, const struct greeter_layout *layout, unsigned *user);
+static int32_t greeter_button_width(struct kwl_server *server);
 static int greeter_inside(const int32_t *rect, int32_t x, int32_t y);
 static void greeter_draw_card(struct kwl_server *server, struct kwl_list *command, const struct greeter_layout *layout);
 static void greeter_draw_field(struct kwl_server *server, struct kwl_list *command, const struct greeter_layout *layout);
@@ -1241,6 +1242,7 @@ greeter_layout(
 	int32_t keypad_height;
 	int32_t message_height;
 	int32_t less;
+	int32_t button_width;
 	int32_t x;
 	int32_t y;
 	unsigned index;
@@ -1362,24 +1364,46 @@ greeter_layout(
 	greeter_layout_styles(server, layout);
 
 	/* Restart and Shut Down at the bottom right. */
-	layout->poweroff[0] = width - GREETER_MARGIN - GREETER_BUTTON_WIDTH;
+	button_width = greeter_button_width(server);
+	layout->poweroff[0] = width - GREETER_MARGIN - button_width;
 	layout->poweroff[1] = height - GREETER_MARGIN - GREETER_BUTTON_HEIGHT;
-	layout->poweroff[2] = GREETER_BUTTON_WIDTH;
+	layout->poweroff[2] = button_width;
 	layout->poweroff[3] = GREETER_BUTTON_HEIGHT;
-	layout->restart[0] = layout->poweroff[0] - 12 - GREETER_BUTTON_WIDTH;
+	layout->restart[0] = layout->poweroff[0] - 12 - button_width;
 	layout->restart[1] = layout->poweroff[1];
-	layout->restart[2] = GREETER_BUTTON_WIDTH;
+	layout->restart[2] = button_width;
 	layout->restart[3] = GREETER_BUTTON_HEIGHT;
 
-	/* Wider and nearer the corner on a low output. */
+	/* Nearer the corner on a low output. */
 	if (less != 0) {
-		layout->poweroff[0] = width - GREETER_LOW_MARGIN - GREETER_LOW_BUTTON;
+		layout->poweroff[0] = width - GREETER_LOW_MARGIN - button_width;
 		layout->poweroff[1] = height - GREETER_LOW_MARGIN - GREETER_BUTTON_HEIGHT;
-		layout->poweroff[2] = GREETER_LOW_BUTTON;
-		layout->restart[0] = layout->poweroff[0] - 12 - GREETER_LOW_BUTTON;
+		layout->restart[0] = layout->poweroff[0] - 12 - button_width;
 		layout->restart[1] = layout->poweroff[1];
-		layout->restart[2] = GREETER_LOW_BUTTON;
 	}
+}
+
+/* Gives the width of the two power buttons: the usual one, or the wide one on a low output and where either's word does not fit. */
+static int32_t
+greeter_button_width(
+	struct kwl_server *server)
+{
+	int32_t word;
+
+	/* A low output's. */
+	if ((int32_t)server->height < GREETER_LOW_HEIGHT)
+		return GREETER_BUTTON_WIDE;
+
+	/* A word wider than the usual button's inside. */
+	word = glass_text_width(server, SIZE_TITLE, kl_tr("Restart"));
+	if (word > GREETER_BUTTON_WIDTH - 8)
+		return GREETER_BUTTON_WIDE;
+	word = glass_text_width(server, SIZE_TITLE, kl_tr("Shut Down"));
+	if (word > GREETER_BUTTON_WIDTH - 8)
+		return GREETER_BUTTON_WIDE;
+
+	/* Both fit. */
+	return GREETER_BUTTON_WIDTH;
 }
 
 /* Says what the pointer is on, and which user's row when it is one. */
