@@ -81,12 +81,13 @@ struct kwl_key_view {
 	unsigned too_short;
 
 	/*
-	 * Whether a PIN has been asked for before in this dialog, and the last
-	 * key pressed while the first asking still waits for the typing to
-	 * pause (0: it no longer waits).
+	 * While a PIN's field waits for the typing to pause: the latest input
+	 * it did not take (0: it waits no more), when it began to wait, and
+	 * whether anything was not taken.
 	 */
-	unsigned pin_asked;
 	uint64_t typing_ms;
+	uint64_t typing_since_ms;
+	unsigned typing_dropped;
 
 	/*
 	 * What the card names, made fit to be drawn at the open: the site, its
@@ -133,6 +134,7 @@ struct kwl_key_view {
 
 const struct kwl_key_view *kwl_key_view_get(void);
 unsigned kwl_key_view_rows(void);
+int kwl_key_view_waiting(uint64_t now);
 int kwl_key_view_armed(uint64_t now);
 void kwl_key_view_place(const struct kwl_key_ask_layout *layout);
 void kwl_key_view_drawn(uint64_t now);

@@ -215,6 +215,8 @@ msg	Unknown app	不明なアプリ
 msg	Account: {1}	アカウント: {1}
 # userland/desktop/wayland/key-ask-draw.c:548
 msg	More accounts	ほかのアカウント
+# userland/desktop/wayland/key-ask-draw.c:574
+msg	Stop typing for a moment.	少し入力を止めてください。
 # userland/desktop/wayland/key-ask-draw.c:588
 msg	Account {1}	アカウント {1}
 # userland/desktop/wayland/key-ask-draw.c:633

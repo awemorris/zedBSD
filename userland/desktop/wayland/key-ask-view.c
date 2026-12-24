@@ -14,11 +14,12 @@
  * accepts (the arrow, OK, an account, Enter and Space) waits until the state
  * has been on screen for KEY_VIEW_ARM_MS, so that a press or a key meant
  * for the screen before is never one of this one's; Cancel and Esc act at
- * once.  The PIN's characters act at once too, but the first asking of a
- * request takes none, and no Enter, until the typing has paused: what was
- * being typed into the window is not the PIN.  A point is read against the
- * last drawn frame, which is what the person saw.  A PIN is sent once per
- * confirming, never again by itself.
+ * once.  Each time a PIN is asked for, the field takes no character, no
+ * keypad press and no Enter until the typing has paused, at most
+ * KEY_VIEW_PAUSE_MAX_MS: what was being typed into the window, or for the
+ * key before, is not this PIN.  The field is drawn faint meanwhile.  A point
+ * is read against the last drawn frame, which is what the person saw.  A
+ * PIN is sent once per confirming, never again by itself.
  *
  * A dialog that goes for a reason other than the person's while a PIN is
  * being typed keeps the rest of the typing and the presses from the window
@@ -45,8 +46,9 @@
 /* How long a state is on screen before what accepts may act (ms). */
 #define KEY_VIEW_ARM_MS		500U
 
-/* How long the typing has to pause before the first asking for a PIN takes it (ms). */
+/* How long the typing has to pause before a PIN's field takes it, and the longest it waits for that (ms). */
 #define KEY_VIEW_PAUSE_MS	500U
+#define KEY_VIEW_PAUSE_MAX_MS	5000U
 
 /* What is kept after the dialog went under a PIN: how long after the last input, and at the most (ms). */
 #define KEY_VIEW_DRAIN_QUIET_MS	700U
@@ -95,7 +97,7 @@ static void key_view_choose(struct kwl_server *server, unsigned row);
 static void key_view_move(struct kwl_server *server, int back);
 static int key_view_type(struct kwl_server *server, uint32_t key);
 static int key_view_after_key(struct kwl_server *server, uint32_t key, uint32_t state, int held);
-static int key_view_guarded(uint32_t state);
+static int key_view_guarded(struct kwl_server *server, uint32_t state);
 static void key_view_names(struct kwl_server *server, const struct key_ask_request *request);
 static void key_view_clean(char *out, size_t size, const char *text, size_t characters);
 
@@ -247,10 +249,10 @@ kwl_key_view_state(
 	key_view.wrong = wrong;
 	key_view.account_count = accounts;
 	server->dirty = 1;
-	if (state == key_view.state && notice == key_view.notice)
+	if (state == key_view.state && notice == key_view.notice && state != KWL_KEY_STATE_PIN)
 		return;
 
-	/* A new screen: nothing typed or held carries over, and it is not armed until it has been seen. */
+	/* A new screen (each asking for a PIN is one): nothing typed or held carries over, and it is not armed until it has been seen. */
 	kwl_key_secret_wipe();
 	kwl_keypad_reset(&key_view.keypad, 0U);
 	key_view.state = state;
@@ -258,9 +260,10 @@ kwl_key_view_state(
 	key_view.too_short = 0U;
 	key_view.account_page = 0U;
 	key_view.typing_ms = 0U;
-	if (state == KWL_KEY_STATE_PIN && !key_view.pin_asked) {
-		key_view.pin_asked = 1U;
+	key_view.typing_dropped = 0U;
+	if (state == KWL_KEY_STATE_PIN) {
 		key_view.typing_ms = kwl_milliseconds();
+		key_view.typing_since_ms = key_view.typing_ms;
 	}
 
 	/* A press on Cancel stays. */
@@ -323,9 +326,21 @@ uint64_t
 kwl_key_view_due_ms(
 	void)
 {
+	uint64_t until;
+
 	/* Nothing waits before the state was drawn, or once it was drawn armed. */
 	if (!key_view.open || key_view.state_ms == 0U || key_view.armed_drawn)
 		return UINT64_MAX;
+
+	/* While the PIN's field waits, the time it stops waiting. */
+	if (key_view.typing_ms != 0U) {
+		until = key_view.typing_ms + KEY_VIEW_PAUSE_MS;
+		if (until > key_view.typing_since_ms + KEY_VIEW_PAUSE_MAX_MS)
+			until = key_view.typing_since_ms + KEY_VIEW_PAUSE_MAX_MS;
+
+		/* Succeeded: drawn again then. */
+		return until;
+	}
 
 	/* Succeeded: the time it arms. */
 	return key_view.state_ms + KEY_VIEW_ARM_MS;
@@ -360,12 +375,41 @@ kwl_key_view_rows(
 	return key_view.account_count;
 }
 
-/* Tells whether what accepts may act: the state has been on screen long enough. */
+/*
+ * Tells whether the PIN's field still waits at now for the typing to pause,
+ * and ends the waiting once it paused or went on for as long as it may.
+ */
+int
+kwl_key_view_waiting(
+	uint64_t now)
+{
+	if (!key_view.open || key_view.typing_ms == 0U)
+		return 0;
+
+	/* The typing paused, or the field waited its longest. */
+	if (now >= key_view.typing_ms + KEY_VIEW_PAUSE_MS || now >= key_view.typing_since_ms + KEY_VIEW_PAUSE_MAX_MS) {
+		key_view.typing_ms = 0U;
+		return 0;
+	}
+
+	/* Succeeded: still waiting. */
+	return 1;
+}
+
+/* Tells whether what accepts may act: the state has been on screen long enough, and the field waits no more. */
 int
 kwl_key_view_armed(
 	uint64_t now)
 {
-	if (!key_view.open || key_view.state_ms == 0U)
+	int waiting;
+
+	/* Nothing shows. */
+	if (!key_view.open)
+		return 0;
+
+	/* A PIN's field still waiting accepts nothing. */
+	waiting = kwl_key_view_waiting(now);
+	if (waiting || key_view.state_ms == 0U)
 		return 0;
 
 	/* What accepts is armed only after a moment. */
@@ -404,9 +448,14 @@ kwl_key_view_drawn(
 	if (key_view.first_ms == 0U)
 		key_view.first_ms = now;
 
-	/* Remembers when this state began. */
-	if (key_view.state_ms == 0U)
+	/* Remembers when this state began; the PIN's field waits from then. */
+	if (key_view.state_ms == 0U) {
 		key_view.state_ms = now;
+		if (key_view.typing_ms != 0U) {
+			key_view.typing_ms = now;
+			key_view.typing_since_ms = now;
+		}
+	}
 
 	/* Arms the buttons once they have shown long enough. */
 	armed = kwl_key_view_armed(now);
@@ -568,9 +617,9 @@ kwl_key_ask_key(
 	if (state == 1U && key < KEY_VIEW_KEYS)
 		key_view_held[key / 8U] |= bit;
 
-	/* The first asking for a PIN takes nothing until the typing pauses. */
+	/* A PIN's field takes nothing until the typing pauses. */
 	pin = key_view.state == KWL_KEY_STATE_PIN;
-	guarded = key_view_guarded(state);
+	guarded = key_view_guarded(server, state);
 
 	/* A repeating Backspace erases; nothing else repeats. */
 	if (state == 2U && key == KEY_VIEW_BACKSPACE && pin && !guarded) {
@@ -689,29 +738,30 @@ key_view_after_key(
 }
 
 /*
- * Tells whether the PIN's screen still waits for the typing to pause, and
- * starts the pause over at each key pressed or repeating meanwhile.
+ * Tells whether the PIN's field still waits for the typing to pause, and
+ * starts the pause over at each key pressed or repeating (or keypad key
+ * tapped) meanwhile, which the card then asks to stop.
  */
 static int
 key_view_guarded(
+	struct kwl_server *server,
 	uint32_t state)
 {
 	uint64_t now;
+	int waiting;
 
-	/* Only the first asking of a PIN waits. */
-	if (key_view.typing_ms == 0U)
-		return 0;
-
-	/* The typing paused: the screen takes it from now. */
+	/* Only a PIN's field waits. */
 	now = kwl_milliseconds();
-	if (now >= key_view.typing_ms + KEY_VIEW_PAUSE_MS) {
-		key_view.typing_ms = 0U;
+	waiting = kwl_key_view_waiting(now);
+	if (!waiting)
 		return 0;
-	}
 
 	/* A release does not count. */
-	if (state != 0U)
+	if (state != 0U) {
 		key_view.typing_ms = now;
+		key_view.typing_dropped = 1U;
+		server->dirty = 1;
+	}
 
 	/* Succeeded: still waiting. */
 	return 1;
@@ -833,10 +883,16 @@ key_view_press(
 	int item)
 {
 	uint64_t now;
+	int guarded;
 	int armed;
 
-	/* The keypad's key, lit while held. */
+	/* The keypad's key, lit while held; one tapped while the field waits is not the PIN's. */
 	if (item >= KEY_VIEW_KEYPAD) {
+		guarded = key_view_guarded(server, 1U);
+		if (guarded)
+			return;
+
+		/* Lit, and what it does. */
 		key_view.pressed = item;
 		server->dirty = 1;
 		key_view_pad_press(server, (unsigned)(item - KEY_VIEW_KEYPAD));

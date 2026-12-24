@@ -19,7 +19,8 @@
  * against the frame drawn.  A name too long for its line loses its left, so
  * that what names its owner stays.  The PIN is drawn as dots from its length
  * alone: no character of it is ever drawn.  What accepts is faint until the
- * dialog is armed; Cancel is not, since it acts at once.
+ * dialog is armed; Cancel is not, since it acts at once.  A PIN's field and
+ * keypad are faint too while the field waits for the typing to pause.
  */
 
 #include "kwl.h"
@@ -42,6 +43,9 @@
 #define KEY_DRAW_RADIUS		14.0f
 #define KEY_DRAW_FIELD_RADIUS	10.0f
 #define KEY_DRAW_RING		3
+
+/* How faint the field and its keypad are while the field waits for the typing to pause. */
+#define KEY_DRAW_WAITING	0.45f
 
 /* The mark beside the dialog's name, and the room between them. */
 #define KEY_DRAW_MARK		20U
@@ -510,7 +514,10 @@ key_draw_state(
 		key_draw_middle(server, command, SIZE_BAR, middle, baseline, card->status_second, layout->entry[1], ink);
 }
 
-/* Draws the PIN's field with a dot a character, the arrow beside it and the keypad. */
+/*
+ * Draws the PIN's field with a dot a character, the arrow beside it and the
+ * keypad; all faint while the field waits for the typing to pause.
+ */
 static void
 key_draw_pin(
 	struct kwl_server *server,
@@ -526,8 +533,11 @@ key_draw_pin(
 	const int32_t *rect;
 	float rim[4] = { 0.26f, 0.48f, 0.86f, 0.90f };
 	float fill[4];
+	float box[4];
 	float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 	float opacity;
+	float faint;
+	const char *empty;
 	float x;
 	float y;
 	unsigned length;
@@ -544,14 +554,29 @@ key_draw_pin(
 	if (view->focus != KEY_VIEW_FIELD)
 		rim[3] *= 0.5f;
 
+	/* A field that takes nothing yet is faint, and so is its keypad. */
+	faint = 1.0f;
+	if (view->typing_ms != 0U)
+		faint = KEY_DRAW_WAITING;
+
+	/* The white box and the rim, faint as that says. */
+	memcpy(box, field, sizeof(box));
+	box[3] *= faint;
+	rim[3] *= faint;
+
 	/* Frames the field. */
 	glass_draw_solid(server, command, (float)rect[0] - 2.0f, (float)rect[1] - 2.0f, (float)rect[2] + 4.0f, (float)rect[3] + 4.0f, KEY_DRAW_FIELD_RADIUS + 2.0f, rim);
-	glass_draw_solid(server, command, (float)rect[0], (float)rect[1], (float)rect[2], (float)rect[3], KEY_DRAW_FIELD_RADIUS, field);
+	glass_draw_solid(server, command, (float)rect[0], (float)rect[1], (float)rect[2], (float)rect[3], KEY_DRAW_FIELD_RADIUS, box);
 
-	/* The hint while it is empty, else a dot a character, as many as fit. */
+	/* The hint while it is empty (to stop typing, once something was not taken), else a dot a character. */
 	length = kwl_key_secret_length();
 	if (length == 0U) {
-		glass_draw_text(server, command, SIZE_TITLE, rect[0] + KEY_DRAW_FIELD_MARGIN, rect[1] + 28, kl_tr("Security key PIN"), rect[2] - 2 * KEY_DRAW_FIELD_MARGIN, hint);
+		empty = kl_tr("Security key PIN");
+		if (view->typing_ms != 0U && view->typing_dropped != 0U)
+			empty = kl_tr("Stop typing for a moment.");
+
+		/* Writes it where the dots go. */
+		glass_draw_text(server, command, SIZE_TITLE, rect[0] + KEY_DRAW_FIELD_MARGIN, rect[1] + 28, empty, rect[2] - 2 * KEY_DRAW_FIELD_MARGIN, hint);
 	}
 
 	/* No more dots than the field holds. */
@@ -590,7 +615,7 @@ key_draw_pin(
 
 	/* The keypad, when it fits. */
 	if (layout->keypad[3] > 0)
-		kwl_keypad_draw(server, command, &view->keypad, view->pad_keys, view->pad_count, 1.0f);
+		kwl_keypad_draw(server, command, &view->keypad, view->pad_keys, view->pad_count, faint);
 }
 
 /* Draws the rows of accounts of the page shown, and the row that turns it. */
