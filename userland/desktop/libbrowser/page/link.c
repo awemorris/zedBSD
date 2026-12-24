@@ -1216,7 +1216,8 @@ page_resolve_href(
  * origin.  The response is not kept; what it sets (its cookies) is the
  * network's.  Nothing waits for it: it is not among the loader's pending
  * requests that a headless view settles on.  A page without a loader, a
- * frame's page or a document of another scheme fetches nothing.
+ * frame's page or a document of another scheme fetches nothing, and neither
+ * does one whose img-src refuses the icon (its redirects are asked too).
  */
 int
 page_icon_start(
@@ -1224,7 +1225,9 @@ page_icon_start(
 {
 	struct wb_buffer location;
 	struct wb_buffer referrer;
+	struct wb_buffer rules;
 	struct net_send send;
+	int refused;
 	int error;
 
 	/* Once a page, top-level and fetched with a loader. */
@@ -1241,19 +1244,34 @@ page_icon_start(
 		return error;
 	}
 
+	/* One the page's img-src refuses is not fetched; it is asked before the instance notes the icon as tried. */
+	error = page_image_policy(page, NULL, wb_buffer_string(&location), NULL, 0, &refused);
+	if (error != 0 || refused) {
+		wb_buffer_release(&location);
+		return error;
+	}
+
 	/* An icon the instance fetched before is not fetched again. */
 	if (wb_instance_icon_tried(page_instance(page), wb_buffer_string(&location))) {
 		wb_buffer_release(&location);
 		return 0;
 	}
 
-	/* An image's request from the page's document: its referrer and its cookies. */
+	/* An image's request from the page's document: its referrer, its cookies and what its redirects are asked of. */
 	memset(&send, 0, sizeof(send));
 	wb_buffer_init(&referrer);
+	wb_buffer_init(&rules);
 	error = page_referrer_send(page, NULL, &referrer, &send);
+	if (error == 0 && page->window != NULL)
+		error = bind_csp_hop_rules(page->window, BIND_CSP_IMG, &rules);
+	if (rules.length != 0) {
+		send.hop_check = bind_csp_hop_refused;
+		send.hop_rules = wb_buffer_string(&rules);
+	}
 	if (error == 0)
 		error = net_loader_client_send(page_client(page), wb_buffer_string(&location), NET_FETCH_IMAGE, &send, link_icon_arrived, page, &page->icon_request);
 	wb_buffer_release(&referrer);
+	wb_buffer_release(&rules);
 	wb_buffer_release(&location);
 	if (error != 0) {
 		page->icon_request = NULL;
