@@ -17,8 +17,8 @@
  * plain text), textInput for a text (a "\n" for Enter), and input; the
  * arrows, Home and End move the selection.  Enter splits the paragraph, and
  * breaks the line with Shift or in plain text.  The DOM's side of an edit is
- * the prelude's editing.js and editing-blocks.js.  Joining blocks is not
- * done.
+ * the prelude's editing.js and editing-blocks.js, which also join the lines
+ * a deletion reaches across.
  *
  * The page hears of what is composed and committed: a keydown of keyCode
  * 229 ("Process") and its keyup around it, compositionstart (with the

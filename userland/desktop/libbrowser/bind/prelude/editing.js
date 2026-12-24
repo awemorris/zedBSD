@@ -18,7 +18,7 @@
     var DATA = getter(CD, 'data'), INSERT_DATA = UNCURRY(CD.insertData), REPLACE_DATA = UNCURRY(CD.replaceData);
     var NAME = getter(g.Element.prototype, 'localName');
     var CREATE_TEXT = UNCURRY(D.createTextNode), CREATE_ELEMENT = UNCURRY(D.createElement), CREATE_RANGE = UNCURRY(D.createRange),
-        SET_START = UNCURRY(R.setStart), SET_END = UNCURRY(R.setEnd), DELETE_CONTENTS = UNCURRY(R.deleteContents),
+        SET_START = UNCURRY(R.setStart), SET_END = UNCURRY(R.setEnd),
         START_NODE = getter(AR, 'startContainer'), START_OFFSET = getter(AR, 'startOffset'), END_NODE = getter(AR, 'endContainer'),
         END_OFFSET = getter(AR, 'endOffset'), RANGE_TEXT = UNCURRY(R.toString), TEXT_CONTENT = getter(N, 'textContent');
     var STYLE = g.getComputedStyle;
@@ -26,7 +26,10 @@
     // The edits and the moves of the engine (BIND_EDIT_* and BIND_CARET_*) and what it asks (the target, the change, the move).
     var INSERT = 0, BACKWARD = 1, FORWARD = 2, PARAGRAPH = 3, LINE_BREAK = 4, LEFT = 0, RIGHT = 1, HOME = 2;
     var TARGET = 0, APPLY = 1, MOVE = 2, COMPOSE_TARGET = 3, COMPOSE = 4, AROUND_TARGET = 5, AROUND = 6;
-    // The displays whose boxes an edit does not reach across (joining the blocks is not done).
+    // What a range a deletion takes is, in its fifth place (editing-blocks holds the same numbers): the empty paragraph after a
+    // table, or one thing taken whole, the caret then staying where the sixth and seventh places say.
+    var TABLE = 1, UNIT = 2;
+    // The displays of the blocks: a deletion at one's edge joins the lines.
     var BLOCKS = { __proto__: null, 'block': 1, 'flex': 1, 'grid': 1, 'list-item': 1, 'table': 1, 'table-caption': 1, 'table-cell': 1, 'table-row': 1, 'flow-root': 1, '-webkit-box': 1 };
     // The elements deleted whole, as one character is.
     var UNITS = { __proto__: null, 'br': 1, 'img': 1, 'input': 1, 'textarea': 1, 'select': 1, 'button': 1, 'video': 1, 'audio': 1, 'canvas': 1, 'iframe': 1, 'svg': 1, 'progress': 1, 'meter': 1, 'hr': 1 };
@@ -304,23 +307,35 @@
       if (forward) return offset < data.length ? [node, offset, node, clusterAfter(data, offset)] : null;
       return offset > 0 ? [node, backspaceStart(data, offset), node, offset] : null;
     }
-    // The range Backspace (Delete) takes from a caret; collapsed when there is nothing to take.
+    // Whether only a kept line break that holds the block's last line open comes after an offset of a text.
+    function heldBreak(host, node, offset) {
+      return length(node) === offset + 1 && DATA(node)[offset] === '\n' && broken(node) && adjacent(host, node, offset, true, true) === null;
+    }
+    // The range of one node alone.
+    function single(node) {
+      var parent = PARENT(node), i = index(node);
+      return [parent, i, parent, i + 1];
+    }
+    // The range Backspace (Delete) takes from a caret; collapsed when there is nothing to take.  At the block's edge it is what
+    // joins the lines (editing-blocks).
     function deletion(host, node, offset, forward) {
-      var leaf, i, parent, found = null;
-      if (isText(node)) found = take(host, node, offset, forward);
-      if (found) return found;
-      leaf = adjacent(host, node, offset, forward);
-      if (leaf && isText(leaf)) {
-        found = take(host, leaf, forward ? 0 : length(leaf), forward);
-        return found ? found : [node, offset, node, offset];
-      }
+      var leaf, near, range, found = null;
       // A line break that ends its block holds its line open, so Delete leaves it.
-      if (leaf && !(forward && isBreak(leaf) && !adjacent(host, PARENT(leaf), index(leaf) + 1, true))) {
-        parent = PARENT(leaf);
-        i = index(leaf);
-        return [parent, i, parent, i + 1];
+      if (!(forward && isText(node) && heldBreak(host, node, offset))) {
+        if (isText(node)) found = take(host, node, offset, forward);
+        if (found) return found;
+        leaf = adjacent(host, node, offset, forward);
+        if (leaf && isText(leaf)) {
+          found = take(host, leaf, forward ? 0 : length(leaf), forward);
+          return found ? found : [node, offset, node, offset];
+        }
+        if (leaf && !(forward && isBreak(leaf) && nothing(host, PARENT(leaf), index(leaf) + 1, true))) return single(leaf);
+        // An inline thing that is not edited is taken whole.
+        near = leaf ? null : adjacent(host, node, offset, forward, true);
+        if (near && isElement(near) && !isEditable(near)) return single(near);
       }
-      return [node, offset, node, offset];
+      range = EDITING.edge(host, node, offset, forward);
+      return range ? range : [node, offset, node, offset];
     }
     // Whether a range's end may move into a child: a text, or an element with content that is edited.
     function enters(child) {
@@ -553,25 +568,60 @@
       if (open) release(host, node, end);
       return [node, end];
     }
-    // Takes a range out of the host: what stays around it keeps the white space it showed, and what it emptied goes.  The range's
-    // start moves to where an edit goes on; joined says that what is left of the text after it is drawn beside other space now.
+    // Takes a range out of the host and joins the line after it to the line before it: what stays around it keeps the white
+    // space it showed, and what it emptied goes.  The range's start moves to where an edit goes on; joined says that what is
+    // left of the text after it is drawn beside other space now.
     function erase(host, t, joined) {
-      var last, range;
+      var last, end, a, b, cells, front, keep, up, display;
       squeeze(host, t, 2);
       squeeze(host, t, 0);
       last = t[2];
-      range = CREATE_RANGE(OWNER(host));
-      SET_START(range, t[0], t[1]);
-      SET_END(range, t[2], t[3]);
-      DELETE_CONTENTS(range);
+      // What is looked at before anything goes: the blocks of the two ends and which of them is to stay.
+      a = EDITING.blockOf(host, t[0]);
+      b = EDITING.blockOf(host, t[2]);
+      cells = t[4] === TABLE || EDITING.cellOf(host, t[0]) === EDITING.cellOf(host, t[2]);
+      front = nothing(host, t[0], t[1], false);
+      keep = !within(a, b) && !within(b, a) && !EDITING.marked(host, a, b) && EDITING.marked(host, b, a);
+      display = style(a).display;
+      if (t[4] === TABLE || CELLS[display] === 1 || display === 'table-caption') keep = false;
+      end = EDITING.clear(host, t);
+      // A thing taken whole joins nothing.
+      if (t[4] === UNIT) {
+        clearEnd(host, t[0], t[5]);
+        return;
+      }
       // The edit goes on where the selection began, unless the page's own code took that out of the host meanwhile.
       if (!within(host, t[0])) {
-        t[0] = START_NODE(range);
-        t[1] = START_OFFSET(range);
+        t[0] = end[0];
+        t[1] = end[1];
       }
-      clearEnd(host, last, t[0]);
-      // White space at the start of what is left after the range is drawn again where it now stands beside other space.
-      if (joined && last !== t[0] && within(host, last) && isText(last)) rebalance(host, last, 0, 0);
+      if (a === b || !cells || !within(host, a) || !within(host, b)) {
+        clearEnd(host, last, t[0]);
+        // White space at the start of what is left after the range is drawn again where it now stands beside other space.
+        if (joined && last !== t[0] && within(host, last) && isText(last)) rebalance(host, last, 0, 0);
+        return;
+      }
+      // Where the range began at its line's start and the line it ended in has something left, one block may stay whole.
+      end = held(host, end[0], end[1]);
+      if (end && front && t[4] !== TABLE && !nothing(host, end[0], end[1], true)) {
+        // A block that holds the other, or that has something of its own before the range, is not taken apart.
+        if (within(a, b) || filled(a) || holds(a)) prune(host, t[0]);
+        else if (keep) {
+          up = PARENT(a);
+          pull(a);
+          clearEnd(host, up, end[0]);
+        } else {
+          EDITING.join(host, t, a, b, last);
+          return;
+        }
+        end = held(host, end[0], end[1]);
+        if (end) {
+          t[0] = end[0];
+          t[1] = end[1];
+        }
+        return;
+      }
+      EDITING.join(host, t, a, b, last);
     }
     // What a deletion leaves at its boundary: the empty elements gone, the line kept; the caret's boundary, or null when the
     // page's own code took it out of the host.
@@ -591,8 +641,19 @@
       placed = null;
       if (!t) return false;
       collapsed = t[0] === t[2] && t[1] === t[3];
+      if (collapsed && kind === BACKWARD) {
+        at = EDITING.start(host, t[0], t[1]);
+        if (at) SELECTION.put(g.document, at[0], at[1]);
+        return at !== undefined;
+      }
       if (collapsed && kind !== INSERT && !split) return false;
       if (!collapsed) erase(host, t, kind !== INSERT);
+      if (!collapsed && t[4] === UNIT) {
+        // The caret stays where it was before the thing taken whole, which may have stood before it in its parent.
+        at = held(host, t[5], t[5] === t[0] && t[6] > t[1] ? t[6] - 1 : t[6]);
+        if (at) SELECTION.put(g.document, at[0], at[1]);
+        return true;
+      }
       at = held(host, t[0], t[1]);
       if (!at) return true;
       if (split) {
@@ -678,16 +739,15 @@
     }
     // Writes new composed text where the old stands; its ends, or null when the page's own code took the place away.
     function replaceText(host, t, text) {
-      var range, at, end;
+      var at, end;
       if (t[0] === t[2] && isText(t[0])) {
         write(t[0], t[1], t[3] - t[1], text);
         rebalance(host, t[0], t[1], t[1] + text.length);
         return [t[0], t[1], t[0], t[1] + text.length];
       }
       // The page split the text over several nodes.
-      range = rangeOf(host, t);
-      DELETE_CONTENTS(range);
-      at = held(host, START_NODE(range), START_OFFSET(range));
+      EDITING.clear(host, t);
+      at = held(host, t[0], t[1]);
       if (!at) return null;
       end = insert(host, at[0], at[1], text);
       return [end[0], end[1] - text.length, end[0], end[1]];

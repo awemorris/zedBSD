@@ -2,22 +2,24 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
-  // ---- The blocks of an editing host: what Enter splits into paragraphs and list items and what Shift+Enter breaks into lines.
-  // editing.js calls these through EDITING and gives them what they use of it.  The DOM is changed only through put, pull and
-  // write; a new element is put into the document empty and filled there, as an element outside it has no style and cannot be
-  // edited; the walks are collected before anything moves, and each move is checked, as a custom element's callback runs in
-  // between.
+  // ---- The blocks of an editing host: what Enter splits into paragraphs and list items and what Shift+Enter breaks into lines,
+  // and how the lines around a deletion join.  editing.js calls these through EDITING and gives them what they use of it.  The
+  // DOM is changed only through put, pull and write; a new element is put into the document empty and filled there, as an
+  // element outside it has no style and cannot be edited; the walks are collected before anything moves, and each move is
+  // checked, as a custom element's callback runs in between.
   if (EDITING.put) (function () {
     var isText = EDITING.isText, isElement = EDITING.isElement, isBlock = EDITING.isBlock, isUnit = EDITING.isUnit,
         isBreak = EDITING.isBreak, index = EDITING.index, childAt = EDITING.childAt, within = EDITING.within, style = EDITING.style,
         length = EDITING.length, drawn = EDITING.drawn, filled = EDITING.filled, adjacent = EDITING.adjacent,
         nothing = EDITING.nothing, squeeze = EDITING.squeeze, rebalance = EDITING.rebalance, holdLine = EDITING.holdLine,
         held = EDITING.held, textAt = EDITING.textAt, put = EDITING.put, pull = EDITING.pull, write = EDITING.write,
-        KEPT = EDITING.KEPT, CELLS = EDITING.CELLS;
-    var PARENT = EDITING.PARENT, FIRST = EDITING.FIRST, NEXT = EDITING.NEXT, PREVIOUS = EDITING.PREVIOUS, DATA = EDITING.DATA,
-        NAME = EDITING.NAME, OWNER = EDITING.OWNER, CREATE_ELEMENT = EDITING.CREATE_ELEMENT, CREATE_TEXT = EDITING.CREATE_TEXT;
+        KEPT = EDITING.KEPT, CELLS = EDITING.CELLS, clearEnd = EDITING.clearEnd;
+    var PARENT = EDITING.PARENT, FIRST = EDITING.FIRST, LAST = EDITING.LAST, NEXT = EDITING.NEXT, PREVIOUS = EDITING.PREVIOUS,
+        DATA = EDITING.DATA, NAME = EDITING.NAME, OWNER = EDITING.OWNER, CREATE_ELEMENT = EDITING.CREATE_ELEMENT, CREATE_TEXT = EDITING.CREATE_TEXT;
     var CLONE = UNCURRY(g.Node.prototype.cloneNode), REMOVE_ATTRIBUTE = UNCURRY(g.Element.prototype.removeAttribute);
     var LINE = /\n/;
+    // What a range a deletion takes is (in its fifth place): the empty paragraph after a table, or one thing taken whole.
+    var TABLE = 1, UNIT = 2;
     // The elements a paragraph is not split within, as a copy of them would break the table or the control; the headings.
     var WHOLE_BLOCKS = { __proto__: null, 'pre': 1, 'caption': 1, 'summary': 1, 'form': 1 };
     var HEADINGS = { __proto__: null, 'h1': 1, 'h2': 1, 'h3': 1, 'h4': 1, 'h5': 1, 'h6': 1 };
@@ -340,6 +342,258 @@
       return held(host, caret[0], caret[1]);
     }
 
+    // The table cell or caption a node is in, else the host.
+    function cellOf(host, node) {
+      var display;
+      for (; node && node !== host; node = PARENT(node)) {
+        if (!isElement(node)) continue;
+        display = style(node).display;
+        if (CELLS[display] === 1 || display === 'table-caption') return node;
+      }
+      return host;
+    }
+    // Whether a block, or one around it below the element that holds the other, is of a kind to keep when two are joined.
+    function marked(host, block, other) {
+      var e, name;
+      for (e = block; e !== host && !within(e, other); e = PARENT(e)) {
+        name = NAME(e);
+        if (HEADINGS[name] === 1 || name === 'li' || name === 'blockquote' || name === 'pre') return true;
+      }
+      return false;
+    }
+    // Takes out what a range covers, the start staying where it is: gives where the end is left.
+    function clear(host, t) {
+      var from = t[0], to = t[2], path = [], chain = [], nodes = [], common, c, e, first, stop, mark = null, i, k;
+      if (from === to && isText(from)) {
+        write(from, t[1], t[3] - t[1], '');
+        return [from, t[1]];
+      }
+      // Every node to take is collected first, as the page's own code runs while they go.
+      for (e = from; e; e = PARENT(e)) path[path.length] = e;
+      for (common = to; common; common = PARENT(common)) {
+        for (i = 0; i < path.length && path[i] !== common; i++);
+        if (i < path.length) break;
+      }
+      if (from !== common) {
+        if (!isText(from)) for (c = childAt(from, t[1]); c; c = NEXT(c)) nodes[nodes.length] = c;
+        for (e = from; PARENT(e) !== common; e = PARENT(e)) for (c = NEXT(e); c; c = NEXT(c)) nodes[nodes.length] = c;
+        first = NEXT(e);
+      } else first = childAt(common, t[1]);
+      for (e = to; e !== common; e = PARENT(e)) chain[chain.length] = e;
+      stop = chain.length ? chain[chain.length - 1] : childAt(common, t[3]);
+      for (c = first; c && c !== stop; c = NEXT(c)) nodes[nodes.length] = c;
+      for (i = chain.length - 2; i >= 0; i--) for (c = FIRST(chain[i + 1]); c && c !== chain[i]; c = NEXT(c)) nodes[nodes.length] = c;
+      if (to !== common && !isText(to)) for (c = FIRST(to), k = 0; c && k < t[3]; c = NEXT(c), k++) nodes[nodes.length] = c;
+      if (!isText(to)) mark = childAt(to, t[3]);
+      // The ends' texts lose what is in the range, then the nodes go.
+      if (isText(from) && t[1] < length(from)) write(from, t[1], length(from) - t[1], '');
+      if (isText(to) && t[3] > 0) write(to, 0, t[3], '');
+      for (i = 0; i < nodes.length; i++) if (within(host, nodes[i])) pull(nodes[i]);
+      if (isText(to)) return [to, 0];
+      if (mark && PARENT(mark) === to) return [to, index(mark)];
+      for (c = FIRST(to), k = 0; c; c = NEXT(c)) k++;
+      return [to, k];
+    }
+    // The node after (before) a node in the host's tree order, past what is inside it; null at the host's end.
+    function beyond(host, node, forward) {
+      var sibling;
+      for (; node && node !== host; node = PARENT(node)) {
+        sibling = forward ? NEXT(node) : PREVIOUS(node);
+        if (sibling) return sibling;
+      }
+      return null;
+    }
+    // The boundary at the end of the line after the last thing of it: before a line break (kept or not) that holds it open.
+    function lineEnd(node) {
+      var size;
+      if (isText(node)) {
+        size = length(node);
+        if (kept(node) && DATA(node)[size - 1] === '\n') size--;
+        return [node, size];
+      }
+      return [PARENT(node), isBreak(node) ? index(node) : index(node) + 1];
+    }
+    // The last thing shown inside an element; null for none.
+    function lastShown(element) {
+      var c, found;
+      for (c = LAST(element); c; c = PREVIOUS(c)) {
+        if (isText(c)) {
+          if (shows(c)) return c;
+          continue;
+        }
+        if (!isElement(c) || style(c).display === 'none') continue;
+        if (!isEditable(c) || isUnit(c)) return c;
+        found = lastShown(c);
+        if (found) return found;
+      }
+      return null;
+    }
+    // The last cell of a table, or of what is inside it; null for none.
+    function lastCell(element) {
+      var c, found;
+      for (c = LAST(element); c; c = PREVIOUS(c)) {
+        if (!isElement(c)) continue;
+        if (style(c).display === 'table-cell') return c;
+        found = lastCell(c);
+        if (found) return found;
+      }
+      return null;
+    }
+    // Whether a line break (or a kept one alone in a text) holds the last line of the block open.
+    function holds(host, block, node) {
+      if (!isBreak(node) && !(isText(node) && DATA(node) === '\n' && kept(node))) return false;
+      return blockOf(host, node) === block && nothing(host, PARENT(node), index(node) + 1, true);
+    }
+    // What Backspace (Delete) takes where the block's edge is next to the caret: from the end of the line before it (to the
+    // start of the line after it), a whole block such as a rule, or the empty paragraph after a table; null for nothing.
+    function edge(host, node, offset, forward) {
+      var block = blockOf(host, node), cell = cellOf(host, node), cur, child, display, at, last;
+      cur = isText(node) ? beyond(host, node, forward) : childAt(node, forward ? offset : offset - 1) || beyond(host, node, forward);
+      for (; cur; cur = child ? child : beyond(host, cur, forward)) {
+        child = null;
+        if (isElement(cur) && style(cur).display === 'none') continue;
+        if (!isText(cur) && !isElement(cur)) continue;
+        if (cellOf(host, cur) !== cell) return null;
+        if (isText(cur)) {
+          if (shows(cur) && !(forward && holds(host, block, cur))) break;
+          continue;
+        }
+        if (!isEditable(cur)) {
+          if (isBlock(cur)) return null;
+          break;
+        }
+        display = style(cur).display;
+        if (display === 'table' || display === 'inline-table') {
+          if (forward || !vacant(block)) return null;
+          last = lastCell(cur);
+          if (!last) return null;
+          child = lastShown(last);
+          at = child ? lineEnd(child) : [last, 0];
+          return [at[0], at[1], node, offset, TABLE];
+        }
+        if (isUnit(cur)) {
+          if (isBlock(cur)) return [PARENT(cur), index(cur), PARENT(cur), index(cur) + 1, UNIT, node, offset];
+          if (forward && holds(host, block, cur)) continue;
+          break;
+        }
+        child = forward ? FIRST(cur) : LAST(cur);
+      }
+      if (!cur) return null;
+      if (!forward) {
+        at = lineEnd(cur);
+        return [at[0], at[1], node, offset];
+      }
+      at = isText(cur) ? [cur, 0] : [PARENT(cur), index(cur)];
+      return [node, offset, at[0], at[1]];
+    }
+    // Whether anything shows after a boundary inside an element.
+    function follows(element, node, offset) {
+      var c;
+      for (;;) {
+        for (c = childAt(node, offset); c; c = NEXT(c)) if (shows(c)) return true;
+        if (node === element) return false;
+        offset = index(node) + 1;
+        node = PARENT(node);
+      }
+    }
+    // Ends a line at a kept "\n" of a text: the text after it goes into a text of its own, and the "\n" goes.  Gives the
+    // boundary after the line.
+    function cutText(node, at) {
+      var rest = STRING_SLICE(DATA(node), at + 1);
+      if (rest.length) put(PARENT(node), CREATE_TEXT(OWNER(node), rest), NEXT(node));
+      write(node, at, length(node) - at, '');
+      return [PARENT(node), index(node) + 1];
+    }
+    // Moves the first line of the block b into the block a, where the caret t stays; last is the node the range ended in.
+    function join(host, t, a, b, last) {
+      var e, c, cut = null, at, top = null, start, from, stop, moves = [], before, prior, i, first, prev, size;
+      var inside = within(a, b);
+      // The line starts at b's start, or after the part of b that holds a.
+      if (within(b, a)) {
+        for (e = a; PARENT(e) !== b; e = PARENT(e));
+        start = NEXT(e);
+      } else start = FIRST(b);
+      if (start) from = index(start);
+      // It ends before a block, at a line break or at a kept "\n".
+      for (c = start; c; c = c === b ? null : NEXT(c)) {
+        while (c) {
+          if (isElement(c) && isBlock(c)) cut = [PARENT(c), index(c)];
+          else if (isBreak(c)) {
+            cut = [PARENT(c), index(c)];
+            pull(c);
+          } else if (isText(c)) {
+            at = kept(c) ? STRING_INDEX_OF(DATA(c), '\n') : -1;
+            if (at >= 0) cut = cutText(c, at);
+          } else if (isElement(c) && style(c).display !== 'none' && isEditable(c) && !isUnit(c) && FIRST(c)) {
+            c = FIRST(c);
+            continue;
+          }
+          break;
+        }
+        if (cut) break;
+        while (c !== b && !NEXT(c)) c = PARENT(c);
+      }
+      // A line that ends inside inline elements takes them, the rest of them staying in copies in b.
+      if (cut && cut[0] !== b) {
+        for (top = cut[0]; PARENT(top) !== b; top = PARENT(top));
+        if (follows(top, cut[0], cut[1])) divide(host, top, cut[0], cut[1], function (element) { return shell(element, true); });
+      }
+      if (start) {
+        stop = cut && !top ? childAt(b, cut[1]) : null;
+        for (c = childAt(b, from); c && c !== stop; c = NEXT(c)) {
+          moves[moves.length] = c;
+          if (c === top) break;
+        }
+      }
+      // They go where the caret's inline elements end in a.
+      if (t[0] === a) before = childAt(a, t[1]);
+      else if (within(a, t[0])) {
+        for (e = t[0]; PARENT(e) !== a; e = PARENT(e));
+        before = NEXT(e);
+      } else before = null;
+      if (before) prior = PREVIOUS(before);
+      else for (prior = FIRST(a); prior && NEXT(prior); prior = NEXT(prior));
+      for (i = 0; i < moves.length; i++) if (!carry(host, moves[i], a, before)) break;
+      if (!within(host, t[0])) return;
+      clearEnd(host, within(host, last) ? last : b, t[0]);
+      clearEnd(host, b, t[0]);
+      // What was on a line of its own because b stood before it keeps that line.
+      if (inside && !within(host, b)) {
+        c = moves.length ? moves[moves.length - 1] : prior;
+        at = c && PARENT(c) === a ? index(c) + 1 : 0;
+        if (adjacent(host, a, at, true, true) !== null) put(a, CREATE_ELEMENT(OWNER(host), 'br'), childAt(a, at));
+      }
+      // Two texts that meet become one.
+      first = moves.length && PARENT(moves[0]) === a ? moves[0] : null;
+      prev = first && isText(first) ? PREVIOUS(first) : null;
+      if (prev && isText(prev)) {
+        size = length(prev);
+        if (t[0] === a && t[1] === index(first)) {
+          t[0] = prev;
+          t[1] = size;
+        }
+        write(prev, size, 0, DATA(first));
+        pull(first);
+        rebalance(host, prev, size, size);
+        return;
+      }
+      if (isText(t[0])) rebalance(host, t[0], t[1], t[1]);
+      if (first && isText(first)) rebalance(host, first, 0, 0);
+    }
+    // Backspace where nothing is before the caret: leaves a list from an empty item, or empties a host that holds one empty
+    // block alone.  Gives the caret's boundary (null when the page took it away), or undefined when nothing changes.
+    function start(host, node, offset) {
+      var item = itemOf(host, node), block, top, c;
+      if (item && vacant(item) && leaves(host, item)) return leaveList(host, item);
+      block = blockOf(host, node);
+      if (block === host) return undefined;
+      for (top = block; PARENT(top) !== host; top = PARENT(top));
+      if (!isBlock(top) || !vacant(top)) return undefined;
+      for (c = FIRST(host); c; c = NEXT(c)) if (c !== top && shows(c)) return undefined;
+      pull(top);
+      return held(host, host, 0);
+    }
+
     EDITING.paragraph = paragraph;
     EDITING.lineBreak = lineBreak;
     EDITING.blockOf = blockOf;
@@ -351,4 +605,10 @@
     EDITING.leaves = leaves;
     EDITING.leaveList = leaveList;
     EDITING.plain = plain;
+    EDITING.cellOf = cellOf;
+    EDITING.marked = marked;
+    EDITING.clear = clear;
+    EDITING.edge = edge;
+    EDITING.join = join;
+    EDITING.start = start;
   })();

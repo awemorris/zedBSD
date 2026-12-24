@@ -7,8 +7,9 @@
 
 /*
  * The host check of Enter and Shift+Enter in an editing host
- * (contenteditable): what becomes of the DOM, the selection and the events,
- * by the keys and by an input method's composition around them.
+ * (contenteditable), and of the joining of lines by a deletion that reaches
+ * across blocks: what becomes of the DOM, the selection and the events, by the
+ * keys and by an input method's composition around them.
  *
  *   browser-editing-blocks-host-test BUILD_DIR
  *
@@ -41,8 +42,9 @@
 /*
  * One case: the markup of the body, the script that places the selection once
  * the host has the focus, the actions ("key:Enter", "key:shift+Enter",
- * "key:x:x", "ime:TEXT", "commit:TEXT", joined by '|'), and the state shown
- * after them: the host's content, the selection and the events heard.
+ * "key:x:x", "key:Backspace", "ime:TEXT", "commit:TEXT", joined by '|'), and
+ * the state shown after them: the host's content, the selection and the events
+ * heard.
  */
 struct edit_case {
 	const char *name;
@@ -128,6 +130,57 @@ static const struct edit_case cases[] = {
 	{ "callback", HOST "<p id=a>ab<x-move>M</x-move>cd</p>" END "<div id=out></div>",
 	  "var moved=false;customElements.define('x-move',class extends HTMLElement{disconnectedCallback(){if(!moved){moved=true;document.getElementById('out').appendChild(this)}}});R(T('a'),2)",
 	  "key:Enter", "<p id='a'>abcd</p><p id='a'><br></p>|P@0|bP1 iP" },
+
+	/* Backspace at a block's start and Delete at its end join the lines. */
+	{ "joinback", HOST "<p>ab</p><p id=a>cd</p>" END, "R(T('a'),0)", "key:Backspace|key:x:x",
+	  "<p>abxcd</p>|'abxcd'@3|bB1 iB bt1 it" },
+	{ "joinforward", HOST "<p id=a>ab</p><p>cd</p>" END, "R(T('a'),2)", "key:Delete",
+	  "<p id='a'>abcd</p>|'abcd'@2|bF1 iF" },
+	{ "joinempty", HOST "<p><br></p><p id=a>cd</p>" END, "R(T('a'),0)", "key:Backspace",
+	  "<p>cd</p>|'cd'@0|bB1 iB" },
+	{ "joinheading", HOST "<h1>ab</h1><p id=a>cd</p>" END, "R(T('a'),0)", "key:Backspace",
+	  "<h1>abcd</h1>|'abcd'@2|bB1 iB" },
+	{ "keepheading", HOST "<p><br></p><h1 id=a>cd</h1>" END, "R(T('a'),0)", "key:Backspace",
+	  "<h1 id='a'>cd</h1>|'cd'@0|bB1 iB" },
+	{ "joinitem", HOST "<ul><li>ab</li><li id=a>cd</li></ul>" END, "R(T('a'),0)", "key:Backspace",
+	  "<ul><li>abcd</li></ul>|'abcd'@2|bB1 iB" },
+	{ "joinintolist", HOST "<ul><li>ab</li></ul><p id=a>cd</p>" END, "R(T('a'),0)", "key:Backspace",
+	  "<ul><li>abcd</li></ul>|'abcd'@2|bB1 iB" },
+	{ "joinnested", HOST "<div>ab<div>cd</div></div><div id=a>ef</div>" END, "R(T('a'),0)", "key:Backspace",
+	  "<div>ab<div>cdef</div></div>|'cdef'@2|bB1 iB" },
+	{ "joinbare", HOST "ab<p id=a>cd</p>ef" END, "R(T('a'),0)", "key:Backspace",
+	  "abcd<br>ef|'abcd'@2|bB1 iB" },
+	{ "joinouter", HOST "<div>ab<p>cd</p>ef</div>" END, "R(h.firstChild.firstChild,2)", "key:Delete",
+	  "<div>abcd<br>ef</div>|'abcd'@2|bF1 iF" },
+	{ "joinpre", HOST "<p id=a>ab</p><pre id=b>cd\n\n</pre>" END, "R(T('b'),0)", "key:Backspace",
+	  "<p id='a'>abcd</p><pre id='b'>\\n</pre>|'abcd'@2|bB1 iB" },
+	{ "joininline", HOST "<p>ab</p><p><i id=a>cd<br>ef</i>gh</p>" END, "R(T('a'),0)", "key:Backspace",
+	  "<p>ab<i id='a'>cd</i></p><p><i id='a'>ef</i>gh</p>|'ab'@2|bB1 iB" },
+	{ "rule", HOST "<p>z</p><hr><p id=a>cd</p>" END, "R(T('a'),0)", "key:Backspace|key:Backspace",
+	  "<p>zcd</p>|'zcd'@1|bB1 iB bB1 iB" },
+	{ "keepbefore", HOST "<div><p>zz</p>abcd</div><p id=b>efgh</p>" END, "R(h.firstChild.lastChild,0,T('b'),2)",
+	  "key:Backspace", "<div><p>zz</p></div><p id='b'>gh</p>|'gh'@0|bB1 iB" },
+	{ "across", HOST "<p id=a>abcd</p><p id=b>efgh</p>" END, "R(T('a'),2,T('b'),2)", "key:x:x",
+	  "<p id='a'>abxgh</p>|'abxgh'@3|bt1 it" },
+	{ "acrossenter", HOST "<p id=a>abcd</p><p id=b>efgh</p>" END, "R(T('a'),2,T('b'),2)", "key:Enter|key:x:x",
+	  "<p id='a'>ab</p><p id='a'>xgh</p>|'xgh'@1|bP1 iP bt1 it" },
+	{ "celledge", HOST "<table><tr><td>ab</td><td id=a>cd</td></tr></table>" END, "R(T('a'),0)", "key:Backspace",
+	  "<table><tbody><tr><td>ab</td><td id='a'>cd</td></tr></tbody></table>|'cd'@0|bB1" },
+	{ "aftertable", HOST "<table><tr><td>ab</td></tr></table><p id=a><br></p>" END, "R(E('a'),0)", "key:Backspace",
+	  "<table><tbody><tr><td>ab</td></tr></tbody></table>|'ab'@2|bB1 iB" },
+	{ "islandedge", HOST "<div contenteditable=false>ab</div><p id=a>cd</p>" END, "R(T('a'),0)", "key:Backspace",
+	  "<div contenteditable='false'>ab</div><p id='a'>cd</p>|'cd'@0|bB1" },
+	{ "onlyblock", HOST "<p><br></p>" END, "R(h.firstChild,0)", "key:Backspace|key:x:x",
+	  "x|'x'@1|bB1 iB bt1 it" },
+	{ "onlyitem", HOST "<ul><li><br></li></ul>" END, "R(h.firstChild.firstChild,0)", "key:Backspace|key:x:x",
+	  "<div>x</div>|'x'@1|bB1 iB bt1 it" },
+	{ "composedjoin", HOST "<p>ab</p><p id=a>cd</p>" END, "R(T('a'),0)", "ime:\xe3\x81\x8b|key:Backspace|key:Backspace",
+	  "<p>abcd</p>|'abcd'@2|bc1 ic bB1 iB bB1 iB" },
+	{ "composedempty", HOST "<p>ab</p><p id=a><br></p>" END, "R(E('a'),0)", "ime:\xe3\x81\x8b|ime:|key:Backspace",
+	  "<p>ab</p>|'ab'@2|bc1 ic bc1 ic bB1 iB" },
+	{ "joincallback", HOST "<div id=a>ab</div><div id=b>cd<x-move>M</x-move></div>" END "<div id=out></div>",
+	  "var moved=false;customElements.define('x-move',class extends HTMLElement{disconnectedCallback(){if(!moved){moved=true;document.getElementById('out').appendChild(this)}}});R(T('b'),0)",
+	  "key:Backspace", "<div id='a'>abcd</div>|'abcd'@2|bB1 iB" },
 };
 
 /* The page of a case around its markup and its setup. */
