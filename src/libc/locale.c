@@ -2515,6 +2515,16 @@ mbrtowc(wchar_t *result, const char *bytes, size_t count, mbstate_t *state)
 		memset(s, 0, sizeof(*s));
 		return 0;
 	}
+
+	/*
+	 * An ASCII character needs no look at the locale: every character set
+	 * of the library has them as single bytes at the start of a character.
+	 */
+	if (count != 0 && s->needed == 0 && (unsigned char)bytes[0] < 0x80U) {
+		if (result != NULL)
+			*result = (wchar_t)bytes[0];
+		return bytes[0] == 0 ? 0 : 1;
+	}
 	if (!zed_locale_record_utf8(effective_locale()->categories[LC_CTYPE])) {
 		unsigned char byte;
 		memset(s, 0, sizeof(*s));
