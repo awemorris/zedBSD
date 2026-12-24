@@ -4753,7 +4753,7 @@ a64_parse_memory(
 	/* An offset after the bracket is a post-index. */
 	accepted = as_lex_accept(lex, ',');
 	if (accepted) {
-		if (operand->mem_mode != A64_MEM_OFFSET) {
+		if (operand->mem_mode != A64_MEM_OFFSET || has_offset) {
 			zc_error(as_diag(ctx), as_location(ctx), "a post-index offset follows a bare base register");
 			return -1;
 		}

@@ -2961,6 +2961,11 @@ static const char *const rejected_texts[] = {
 	"ld2 { v0.s, v1.s }[1], [sp, #0]", "ld1 { v0.16b }, [x0, 0]", "ld1 { v0.16b }, [x0, #0], #16",
 	"ld3 { v0.8b, v1.8b, v2.8b }, [x0, #0], x2", "st1 { v0.d }[0], [x0, #8], #8",
 
+	/* A post-index follows a bare base register: an offset inside the brackets is refused, not dropped. */
+	"ldr x0, [x1, #8], #16", "ldr x0, [x1, #0], #16", "str x0, [x1, #8], #16", "ldp x0, x1, [x2, #16], #32",
+	"stp x0, x1, [x2, #16], #32", "ldpsw x0, x1, [x2, #8], #16", "ldrsb w0, [x1, #1], #2", "ldrsh w0, [x1, #2], #4",
+	"strh w0, [x1, #2], #4", "ldr x0, [x1, x2], #16", "ldr x0, [x1, #8]!, #16",
+
 	/* The floating-point vector instructions: arrangements, immediates and registers that no form takes. */
 	"fadd v0.8b, v1.8b, v2.8b", "fcvtl v0.4s, v1.8h", "fcvtn v0.8h, v1.4s", "fcvtxn v0.4h, v1.4s", "scvtf v0.4s, v1.4s, #33",
 	"fcmgt v0.2s, v1.2s, #1.0", "fcmgt v0.2s, v1.2s, #-0.0", "fabs v0.2s, v1.4s", "fcvtn v0.2s, v1.2s", "fcvtl v0.2d, v1.4s",
