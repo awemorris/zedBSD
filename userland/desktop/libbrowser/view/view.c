@@ -1802,6 +1802,8 @@ browser_view_process(
 
 	/* The round of work, then the navigation's marks the page reached in it. */
 	view_process_round(view);
+	if (view->page != NULL)
+		vm_pin_round_end(view->page->heap);
 	view_clipboard_expire(&view->clipboard, view, view->page, &view->callbacks);
 	view_stats_poll(view);
 
@@ -1832,6 +1834,11 @@ view_idle_collect(
 	/* No page, no heap. */
 	if (view->page == NULL)
 		return 0;
+
+	/* The C code that pinned slots has returned: what ran since the round is over too. */
+	vm_pin_round_end(view->page->heap);
+
+	/* The wait, in the heap's units. */
 	wait_us = -1;
 	if (wait_ms >= 0)
 		wait_us = (int64_t)wait_ms * 1000;
@@ -4307,6 +4314,10 @@ browser_view_settle(
 	/* Drains each task batch before laying out and releasing its font-ready reactions. */
 	settled = 0;
 	for (rounds = 0; rounds < VIEW_SETTLE_ROUNDS; rounds++) {
+		/* The C code of the pass before that pinned slots has returned. */
+		if (view->page != NULL)
+			vm_pin_round_end(view->page->heap);
+
 		/* The current page may change while queued native responses are delivered. */
 		error = view_settle_network(view, deadline);
 		if (error != 0)
