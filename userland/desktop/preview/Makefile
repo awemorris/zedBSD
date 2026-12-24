@@ -22,4 +22,9 @@ KEILAND_PREVIEW_SOURCES := \
 	$(wildcard $(REPO_ROOT)/userland/desktop/libjpeg/*.c) \
 	$(wildcard $(REPO_ROOT)/userland/desktop/libgif/*.c)
 
-$(eval $(call USERLAND_PACKAGE,keiland-preview,keiland-preview - Preview maker,x86_64,n,static,$(KEILAND_PREVIEW_SOURCES),y,desktop,desktop/preview,,0755,program,,,usr/libexec))
+# libtruetype's sources are compiled into the program, so the FreeType Project's license and notice come with it.
+KEILAND_PREVIEW_DATA := \
+	/usr/share/licenses/libtruetype/FTL.TXT=userland/desktop/libtruetype/FTL.TXT \
+	/usr/share/licenses/libtruetype/NOTICE=userland/desktop/libtruetype/FreeType-NOTICE
+
+$(eval $(call USERLAND_PACKAGE,keiland-preview,keiland-preview - Preview maker,x86_64,n,static,$(KEILAND_PREVIEW_SOURCES),y,desktop,desktop/preview,,0755,program,$(KEILAND_PREVIEW_DATA),,usr/libexec))

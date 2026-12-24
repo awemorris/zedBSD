@@ -19,4 +19,9 @@ KEILAND_PDF_SOURCES := \
 # The sandbox opens no file, so libpdf reads no substitute font file; the fonts are in the program.
 STANDALONE_PROGRAM_CFLAGS += -DPDF_FONT_FILES=0
 
-$(eval $(call USERLAND_PACKAGE,keiland-pdf,keiland-pdf - PDF helper,x86_64,n,static,$(KEILAND_PDF_SOURCES),y,desktop,desktop/pdfhelper,,0755,program,,,usr/libexec))
+# libtruetype's sources are compiled into the program, so the FreeType Project's license and notice come with it.
+KEILAND_PDF_DATA := \
+	/usr/share/licenses/libtruetype/FTL.TXT=userland/desktop/libtruetype/FTL.TXT \
+	/usr/share/licenses/libtruetype/NOTICE=userland/desktop/libtruetype/FreeType-NOTICE
+
+$(eval $(call USERLAND_PACKAGE,keiland-pdf,keiland-pdf - PDF helper,x86_64,n,static,$(KEILAND_PDF_SOURCES),y,desktop,desktop/pdfhelper,,0755,program,$(KEILAND_PDF_DATA),,usr/libexec))

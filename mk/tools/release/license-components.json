@@ -133,6 +133,38 @@
    "note": "The bold outlines follow FreeType's FT_Outline_EmboldenXY, named where it is used; the rest is written for zedBSD."
   },
   {
+   "id": "libtruetype-freetype-pdf",
+   "name": "Bold outline steps of libtruetype in the PDF helper (from FreeType)",
+   "when": "program:keiland-pdf",
+   "license": "FTL",
+   "upstream": "FreeType",
+   "version": "2.13.3",
+   "notices": [
+    "/usr/share/licenses/libtruetype/FTL.TXT",
+    "/usr/share/licenses/libtruetype/NOTICE"
+   ],
+   "paths": [
+    "userland/desktop/libtruetype/outline.c"
+   ],
+   "note": "The bold outlines follow FreeType's FT_Outline_EmboldenXY, named where it is used; the rest is written for zedBSD."
+  },
+  {
+   "id": "libtruetype-freetype-preview",
+   "name": "Bold outline steps of libtruetype in the preview maker (from FreeType)",
+   "when": "program:keiland-preview",
+   "license": "FTL",
+   "upstream": "FreeType",
+   "version": "2.13.3",
+   "notices": [
+    "/usr/share/licenses/libtruetype/FTL.TXT",
+    "/usr/share/licenses/libtruetype/NOTICE"
+   ],
+   "paths": [
+    "userland/desktop/libtruetype/outline.c"
+   ],
+   "note": "The bold outlines follow FreeType's FT_Outline_EmboldenXY, named where it is used; the rest is written for zedBSD."
+  },
+  {
    "id": "libwebp-values",
    "name": "WebP decoding values and steps (from libwebp)",
    "when": "program:libwebp",
