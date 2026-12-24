@@ -162,6 +162,7 @@ kern_free(void *pointer)
 void vmspace_region_index_remove(struct vmspace *vm, struct vm_region *region)
 { (void)vm; (void)region; }
 void vmspace_detach_page(struct vm_page *page) { (void)page; }
+void vmspace_lock_destroy(struct vmspace *vm) { (void)vm; }
 void vmspace_release_detached_region_pages(struct vm_region *region)
 { (void)region; }
 void vmspace_region_page_index_free(struct vm_region *region) { (void)region; }
