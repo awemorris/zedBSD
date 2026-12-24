@@ -487,7 +487,11 @@ ex_read_line(
 
 	UNUSED_PARAMETER(editor);
 
-	/* Reads up to the newline. */
+	/*
+	 * Reads up to the newline.  The end of the input does not set errno, so
+	 * an old EINTR has to go first.
+	 */
+	errno = 0;
 #ifndef _WIN32
 	count = getline(&ex_line_storage, &ex_line_capacity, stdin);
 #else
@@ -501,7 +505,12 @@ ex_read_line(
 			return EX_READ_SIGNAL;
 		}
 
-		/* The end of the input, or a read that cannot go on. */
+		/*
+		 * The end of the input, or a read that cannot go on.  An end
+		 * typed at a terminal answers this read only: the text or the
+		 * question it ends is followed by more commands.
+		 */
+		clearerr(stdin);
 		return EX_READ_END;
 	}
 

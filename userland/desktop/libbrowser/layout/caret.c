@@ -21,6 +21,7 @@
  */
 
 #include "layout/layout.h"
+#include "text/emoji.h"
 
 #include <string.h>
 
@@ -222,6 +223,8 @@ caret_advance(
 	layout_unit pen;
 	layout_unit letter;
 	layout_unit word;
+	size_t sequence;
+	int kind;
 	int more;
 
 	letter = layout_letter_spacing(fragment->box->style);
@@ -230,11 +233,22 @@ caret_advance(
 	if (count > fragment->length)
 		count = fragment->length;
 
-	/* Adds up the glyphs that start before the count (a ligature is one glyph, at its first unit). */
+	/*
+	 * Adds up the glyphs that start before the count (a ligature is one glyph,
+	 * at its first unit); a count inside an emoji's sequence is at the
+	 * sequence's left.
+	 */
 	text_shape_begin(&walk, tree->text, &fragment->font, fragment->text, fragment->length, 0, fragment->length, 0);
 	for (more = text_shape_next(&walk, &shaped);
 	     more > 0 && shaped.offset < count;
 	     more = text_shape_next(&walk, &shaped)) {
+		/* A sequence the count is inside of, drawn by one picture or several, is not passed. */
+		if (shaped.starts) {
+			kind = text_emoji_sequence(fragment->text, fragment->length, shaped.offset, &sequence);
+			if (kind != TEXT_EMOJI_NONE && shaped.offset + sequence > count)
+				break;
+		}
+
 		/* Each cluster begun before the count is followed by the letter-spacing (a ligature is one cluster). */
 		if (letter != 0 && shaped.starts)
 			pen += letter;
@@ -888,6 +902,7 @@ caret_pick_text(
 	layout_unit letter;
 	layout_unit word;
 	size_t position;
+	size_t covered;
 	int more;
 
 	*node = fragment->box->node;
@@ -905,36 +920,43 @@ caret_pick_text(
 		return 1;
 	}
 
-	/* The boundary before the first unit whose middle the point has not passed (a cluster's first unit holds the letter-spacing after it). */
+	/*
+	 * The boundary before the first cluster whose middle the point has not passed (a cluster's first glyph holds the
+	 * letter-spacing after it, and a caret never stands inside one).
+	 */
 	letter = layout_letter_spacing(fragment->box->style);
 	word = layout_word_spacing(fragment->box->style);
 	pen = 0;
 	position = 0;
 	text_shape_begin(&walk, tree->text, &fragment->font, fragment->text, fragment->length, 0, fragment->length, 0);
-	for (more = text_shape_next(&walk, &shaped);
-	     more > 0;
-	     more = text_shape_next(&walk, &shaped)) {
-		/* The glyph's room (the characters a ligature covers take none: its glyph is at its first). */
+	more = text_shape_next(&walk, &shaped);
+	while (more > 0) {
+		/* The cluster's room: its glyphs up to the one that starts the next (the characters a ligature covers take none). */
 		position = shaped.offset;
 		advance = 0;
-		if (letter != 0 && shaped.starts)
-			advance = letter;
-		if (shaped.code_point == 0x09U) {
-			if (fragment->length == shaped.units)
-				advance = fragment->width;
-			else if (text_glyph(tree->text, &fragment->font, 0x20U, 0, &glyph) == 0)
-				advance += (layout_unit)glyph.advance_units * 8;
-		} else if (text_glyph(tree->text, &fragment->font, shaped.code_point, 0, &glyph) == 0) {
-			advance += (layout_unit)glyph.advance_units;
-		}
-		if (layout_word_separator(shaped.code_point))
-			advance += word;
+		covered = 0;
+		do {
+			if (letter != 0 && shaped.starts)
+				advance += letter;
+			if (shaped.code_point == 0x09U) {
+				if (fragment->length == shaped.units)
+					advance = fragment->width;
+				else if (text_glyph(tree->text, &fragment->font, 0x20U, 0, &glyph) == 0)
+					advance += (layout_unit)glyph.advance_units * 8;
+			} else if (text_glyph(tree->text, &fragment->font, shaped.code_point, 0, &glyph) == 0) {
+				advance += (layout_unit)glyph.advance_units;
+			}
+			if (layout_word_separator(shaped.code_point))
+				advance += word;
+			covered += shaped.units;
+			more = text_shape_next(&walk, &shaped);
+		} while (more > 0 && !shaped.starts);
 
-		/* The point before the glyph's middle stands before it. */
+		/* The point before the cluster's middle stands before it. */
 		if (x - fragment->x < pen + advance / 2)
 			break;
 		pen += advance;
-		position += shaped.units;
+		position += covered;
 	}
 
 	/* Maps the unit in the fragment's text to the node's data: where the text was collapsed, to the start or end of the run. */
