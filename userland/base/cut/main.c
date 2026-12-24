@@ -258,12 +258,14 @@ apply_list(
 		exit(1);
 	}
 
-	/* Succeeded: -b selects bytes, -c characters, -f fields, from the list. */
+	/* -b selects bytes, -c characters, -f fields. */
 	options->mode = MODE_BYTES;
 	if (code == 'c')
 		options->mode = MODE_CHARACTERS;
-	if (code == 'f')
+	else if (code == 'f')
 		options->mode = MODE_FIELDS;
+
+	/* Succeeded: the positions the list selects. */
 	parse_list(options, list);
 }
 
@@ -392,10 +394,13 @@ set_highest(
 
 	/* The largest end, unless a range goes to the end of the line. */
 	for (index = 0; index < options->count; index++) {
+		/* A range without an end selects to the end of every line. */
 		if (options->ranges[index].last == 0) {
 			options->highest = 0;
 			return;
 		}
+
+		/* Keeps the largest end. */
 		if (options->ranges[index].last > options->highest)
 			options->highest = options->ranges[index].last;
 	}
@@ -534,13 +539,17 @@ cut_characters(
 			continue;
 		}
 
-		/* The bytes, after the string between the ranges. */
+		/* The string between the ranges goes before a new one. */
 		if (options->output_delimiter != NULL && written && parted)
 			fputs(options->output_delimiter, stdout);
+
+		/* The bytes of the character. */
 		if (end - start == 1U)
 			putchar(line->data[start]);
 		else
 			fwrite(line->data + start, 1, end - start, stdout);
+
+		/* Something is written, and nothing is left out after it yet. */
 		written = 1;
 		parted = 0;
 	}
@@ -562,12 +571,17 @@ find_delimiter(
 
 	/* Each place its first byte stands and the rest of it fits in. */
 	for (index = start; index + options->delimiter_length <= line->length; index++) {
+		/* The next place its first byte stands. */
 		found = memchr(line->data + index, options->delimiter[0], line->length - index);
 		if (found == NULL)
 			break;
+
+		/* The rest of it has to fit before the end of the line. */
 		index = (size_t)(found - line->data);
 		if (line->length - index < options->delimiter_length)
 			break;
+
+		/* Succeeded: the delimiter stands here. */
 		compare = memcmp(found, options->delimiter, options->delimiter_length);
 		if (compare == 0)
 			return index;

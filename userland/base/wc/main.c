@@ -315,6 +315,8 @@ count_stream(
 		current_input.position += size;
 		counts->bytes += size;
 		counts->characters++;
+
+		/* A newline ends a line. */
 		if (character == '\n')
 			counts->lines++;
 
