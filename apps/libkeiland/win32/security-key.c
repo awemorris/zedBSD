@@ -18,9 +18,8 @@
  * Windows does not say whether its dialog showed, so a job that was inside
  * the library counts as having shown it.  An operation of a window that is
  * not in front is refused too, so that no dialog comes up over another
- * program.  These are rules for an honest
- * program's pages, not a protection against a program that calls
- * webauthn.dll itself.
+ * program.  These are rules for an honest program's pages, not a protection
+ * against a program that calls webauthn.dll itself.
  *
  * Everything here runs on the application's thread.
  */
