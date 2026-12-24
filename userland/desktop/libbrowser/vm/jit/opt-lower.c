@@ -85,6 +85,7 @@ static void opt_lower_goto(struct opt_lower *lower, uint32_t block, uint32_t edg
 static uint32_t opt_lower_taken(const struct opt_lower *lower, uint32_t block);
 static vm_masm_label opt_lower_target(struct opt_lower *lower, uint32_t block, uint32_t edge);
 static void opt_lower_writes(struct opt_lower *lower, const struct vm_jit_opt_writes *writes);
+static int opt_lower_forced(const struct opt_lower *lower, uint32_t exit);
 static int opt_lower_within(size_t items, uint32_t first, uint32_t count);
 static void opt_lower_load(struct opt_lower *lower, enum vm_masm_reg reg, const struct vm_jit_opt_place *place);
 static void opt_lower_store(struct opt_lower *lower, const struct vm_jit_opt_place *place);
@@ -580,6 +581,7 @@ opt_lower_typed(
 	const struct vm_jit_opt_node *planned;
 	const struct vm_jit_opt_place *place;
 	struct vm_masm *m;
+	vm_masm_label out;
 	size_t start;
 	uint32_t slot;
 
@@ -606,10 +608,15 @@ opt_lower_typed(
 		vm_masm_mov_imm32(m, VM_MASM_T1, 0);
 	}
 
-	/* The function, and the exit when it leaves. */
+	/* The function, and the exit when it leaves, or always when the exit is forced. */
 	opt_lower_call(lower, lower->graph->nodes[node].op, slot);
-	if (planned->exit != VM_JIT_OPT_NONE)
-		vm_masm_branch32_imm(m, VM_MASM_NE, VM_MASM_RET, 0, opt_lower_out(lower, planned->exit));
+	if (planned->exit != VM_JIT_OPT_NONE) {
+		out = opt_lower_out(lower, planned->exit);
+		if (opt_lower_forced(lower, planned->exit))
+			vm_masm_jump(m, out);
+		else
+			vm_masm_branch32_imm(m, VM_MASM_NE, VM_MASM_RET, 0, out);
+	}
 	opt_lower_close(lower, start);
 }
 
@@ -625,11 +632,16 @@ opt_lower_loop(
 {
 	vm_masm_label out;
 	size_t start;
+	uint32_t exit;
 
-	/* The request. */
-	out = opt_lower_out(lower, lower->plan->nodes[node].exit);
+	/* The request, or the exit alone when it is forced. */
+	exit = lower->plan->nodes[node].exit;
+	out = opt_lower_out(lower, exit);
 	start = opt_lower_open(lower);
-	vm_jit_bl_branch_terminate(&lower->bl, out);
+	if (opt_lower_forced(lower, exit))
+		vm_masm_jump(&lower->bl.masm, out);
+	else
+		vm_jit_bl_branch_terminate(&lower->bl, out);
 	opt_lower_close(lower, start);
 }
 
@@ -878,6 +890,24 @@ opt_lower_writes(
 		opt_lower_store(lower, &move->to);
 		opt_lower_close(lower, start);
 	}
+}
+
+/* Tells whether an exit's record is forced. */
+static int
+opt_lower_forced(
+	const struct opt_lower *lower,
+	uint32_t exit)
+{
+	/* A number that is no exit is refused by its label, not here. */
+	if (exit >= lower->version->exit_count)
+		return 0;
+
+	/* The record's mark. */
+	if (lower->version->exits[exit].forced != 0U)
+		return 1;
+
+	/* Not forced. */
+	return 0;
 }
 
 /* Tells whether the count items from first are all within a table of items. */

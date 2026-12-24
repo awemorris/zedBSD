@@ -69,6 +69,9 @@ struct vm_masm_site;
 /* No slot, no exit. */
 #define VM_JIT_OPT_NONE		UINT32_MAX
 
+/* An exit record can be forced: vm_jit_opt_exit has the field forced. */
+#define VM_JIT_OPT_FORCIBLE	1
+
 /* Where a value is read from or written to. */
 enum vm_jit_opt_place_kind {
 	VM_JIT_OPT_PLACE_REGISTER,	/* where: a register of the frame */
@@ -165,6 +168,10 @@ enum vm_jit_opt_why {
  * registers written before it does, those whose frame does not already hold
  * their value.  All the values are read before any is written, so a record
  * may exchange registers.
+ *
+ * A record marked forced is always taken: its node's conditional branch to it
+ * is an unconditional one.  The plan is made with none; whoever makes a
+ * version may mark any of them before it lowers the plan.
  */
 struct vm_jit_opt_exit {
 	uint32_t pc;
@@ -172,6 +179,7 @@ struct vm_jit_opt_exit {
 	uint32_t count;
 	uint16_t why;		/* VM_JIT_OPT_WHY_* */
 	uint16_t note;		/* VM_JIT_TYPED_NOTE_*: what the type feedback of pc gets */
+	uint8_t forced;		/* 1 when the code always takes it */
 };
 
 /*
