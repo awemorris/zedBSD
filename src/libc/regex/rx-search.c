@@ -433,6 +433,7 @@ search_starts(
 
 	/* In a cut window the root may begin where only the text after it lets it go on. */
 	if (search->cut != 0) {
+		/* Tries the starts one by one, the first first. */
 		for (at = 0; at < count; at++) {
 			status = search_from(search, want, at, end);
 			if (status != REG_NOMATCH) {

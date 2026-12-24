@@ -541,6 +541,7 @@ match_in_parts(
 	size_t passed;
 	int status;
 
+	/* Searches longer and longer parts of the subject from *from, until one settles the answer. */
 	size = ZED_RX_PART_FIRST;
 	for (;;) {
 		/* A part that long costs about as much as the rest of the subject. */
