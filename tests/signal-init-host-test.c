@@ -408,23 +408,36 @@ test_unmaskable(void)
 static void
 test_fault(void)
 {
-	static const int signals[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP };
+	static const struct {
+		int signo;
+		int code;
+	} faults[] = {
+		{ SIGSEGV, SEGV_MAPERR }, { SIGSEGV, SEGV_ACCERR },
+		{ SIGBUS, BUS_ADRALN }, { SIGBUS, BUS_ADRERR },
+		{ SIGILL, ILL_ILLOPC },
+		{ SIGFPE, FPE_INTDIV }, { SIGFPE, FPE_FLTSUB },
+		{ SIGTRAP, TRAP_BRKPT }, { SIGTRAP, TRAP_TRACE },
+		{ SIGTRAP, TRAP_HWBKPT }
+	};
 	struct signal_info info;
 	unsigned i;
+	int signo;
 
-	for (i = 0; i < sizeof(signals) / sizeof(signals[0]); i++) {
-		/* F1: the first code of each of them is 1. */
+	for (i = 0; i < sizeof(faults) / sizeof(faults[0]); i++) {
+		signo = faults[i].signo;
+
+		/* F1: every code of a fault, the first and the last included. */
 		reset(1);
 		memset(&info, 0, sizeof(info));
-		info.code = 1;
-		CHECK(signal_send_fault_info(&thread, signals[i], &info) == 0);
-		CHECK(thread.signal_pending == SIGNAL_BIT(signals[i]));
-		CHECK(deliver() == signals[i]);
+		info.code = faults[i].code;
+		CHECK(signal_send_fault_info(&thread, signo, &info) == 0);
+		CHECK(thread.signal_pending == SIGNAL_BIT(signo));
+		CHECK(deliver() == signo);
 
 		/* F2: the same signal sent by a program is dropped. */
 		reset(1);
-		CHECK(send_code(signals[i], SI_USER) == 0);
-		check_dropped(signals[i]);
+		CHECK(send_code(signo, SI_USER) == 0);
+		check_dropped(signo);
 	}
 }
 

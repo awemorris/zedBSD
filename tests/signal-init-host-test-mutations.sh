@@ -88,6 +88,8 @@ mutate im14 '	if (signo == SIGKILL || signo == SIGSTOP) {
 		if (info->code'
 # im6: a fault is dropped.
 mutate im6 '	if (info->code > 0 && info->code != SI_KERNEL)' '	if (0)'
+# im15: only the first code of a fault is taken for one.
+mutate im15 '	if (info->code > 0 && info->code != SI_KERNEL)' '	if (info->code == 1)'
 # im7: what the kernel sends for a terminal or a pipe is taken for a fault.
 mutate im7 '	if (info->code > 0 && info->code != SI_KERNEL)' '	if (info->code > 0)'
 # im8: a blocked signal is dropped when it is sent.
