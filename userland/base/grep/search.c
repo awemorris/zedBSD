@@ -26,12 +26,15 @@
  */
 
 #include "userland/base/grep/grep.h"
+#include "userland/base/common/multibyte.h"
 
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <wchar.h>
+#include <wctype.h>
 
 /* How much is read from the input at a time. */
 #define READ_SIZE 32768U
@@ -126,7 +129,7 @@ static int plain_find(const struct grep_options *options, const struct grep_patt
 static int regex_find(const struct grep_pattern *pattern, const struct line *line, size_t start, size_t limit, size_t *match_start, size_t *match_end);
 static int fixed_find(const struct grep_options *options, const struct grep_pattern *pattern, const struct line *line, size_t start, size_t *match_start, size_t *match_end);
 static int word_bounded(const struct line *line, size_t match_start, size_t match_end);
-static int is_word_byte(int value);
+static int is_word_character(wchar_t character);
 static int same_text(const char *left, const char *right, size_t length, int ignore_case);
 static int lower(int value);
 static void write_selected(struct search *search);
@@ -512,6 +515,7 @@ whole_word_find(
 	size_t *match_start,
 	size_t *match_end)
 {
+	size_t shorter_limit;
 	size_t shorter_start;
 	size_t shorter_end;
 	size_t position;
@@ -539,9 +543,12 @@ whole_word_find(
 			if (*match_end == *match_start)
 				break;
 
-			/* The longest match from the same place, one byte shorter. */
+			/* The longest match from the same place, one character shorter. */
+			shorter_limit = multibyte_before(line->data, *match_end, NULL);
+			if (shorter_limit < *match_start)
+				break;
 			found = regex_find(pattern, line, *match_start,
-					   *match_end - 1U, &shorter_start,
+					   shorter_limit, &shorter_start,
 					   &shorter_end);
 			if (!found)
 				break;
@@ -553,7 +560,7 @@ whole_word_find(
 		}
 
 		/* The next match starts after this one's start. */
-		position = *match_start + 1U;
+		position = multibyte_next(line->data, line->length, *match_start, NULL);
 	}
 
 	/* No match is a word. */
@@ -678,25 +685,28 @@ fixed_find(
 	return 0;
 }
 
-/* Reports whether no word byte touches a match on either side. */
+/* Reports whether no word character touches a match on either side. */
 static int
 word_bounded(
 	const struct line *line,
 	size_t match_start,
 	size_t match_end)
 {
+	wchar_t character;
 	int word;
 
-	/* The byte before the match. */
+	/* The character before the match. */
 	if (match_start > 0) {
-		word = is_word_byte((unsigned char)line->data[match_start - 1U]);
+		(void)multibyte_before(line->data, match_start, &character);
+		word = is_word_character(character);
 		if (word)
 			return 0;
 	}
 
-	/* The byte after it. */
+	/* The character after it. */
 	if (match_end < line->length) {
-		word = is_word_byte((unsigned char)line->data[match_end]);
+		(void)multibyte_next(line->data, line->length, match_end, &character);
+		word = is_word_character(character);
 		if (word)
 			return 0;
 	}
@@ -705,19 +715,20 @@ word_bounded(
 	return 1;
 }
 
-/* Reports whether a byte is part of a word: a letter, a digit or _. */
+/* Reports whether a character is part of a word: a letter or a digit of the locale, or _. */
 static int
-is_word_byte(
-	int value)
+is_word_character(
+	wchar_t character)
 {
-	/* The ASCII letters and digits, and the underscore. */
-	if (value >= 'a' && value <= 'z')
+	int alphanumeric;
+
+	/* The underscore. */
+	if (character == L'_')
 		return 1;
-	if (value >= 'A' && value <= 'Z')
-		return 1;
-	if (value >= '0' && value <= '9')
-		return 1;
-	if (value == '_')
+
+	/* The letters and the digits, as the regex has them. */
+	alphanumeric = iswalnum((wint_t)character);
+	if (alphanumeric)
 		return 1;
 
 	/* Anything else ends a word. */
@@ -814,7 +825,7 @@ write_matches(
 
 		/* An empty match is passed over. */
 		if (match_end == match_start) {
-			position = match_start + 1U;
+			position = multibyte_next(line->data, line->length, match_start, NULL);
 			continue;
 		}
 
@@ -997,8 +1008,14 @@ read_line(
 
 	/* The bytes up to a separator, reading more until there is one. */
 	for (;;) {
-		found = memchr(input->data + input->start, separator,
-			       input->end - input->start);
+		/* There is no buffer to look in before the first bytes are read. */
+		found = NULL;
+		if (input->end > input->start) {
+			found = memchr(input->data + input->start, separator,
+				       input->end - input->start);
+		}
+
+		/* A separator, or the end of the input, ends the search. */
 		if (found != NULL)
 			break;
 		if (input->at_end)

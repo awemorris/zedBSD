@@ -31,6 +31,8 @@
 
 #include "paint/gpu.h"
 
+struct paint_canvas_target;
+
 /*
  * A texture nobody drew for this long (microseconds), nor in this many of the
  * last frames, is destroyed: a page that was not drawn for a while keeps the
@@ -51,6 +53,9 @@
  * fresh says it is still in the layout it was made in (texture_fresh lists
  * such textures, texture_settled tells they left it), written that the host
  * wrote it since the last barrier, and live that its objects were all made.
+ * canvas is the target of a canvas's picture drawn on the GPU (canvas-gpu.h;
+ * NULL for an image): such an entry is counted and given up by the canvases'
+ * pool, not by the textures' budget.
  */
 struct paint_gpu_texture {
 	uint64_t serial;
@@ -72,6 +77,7 @@ struct paint_gpu_texture {
 	int fresh;
 	int written;
 	int live;
+	struct paint_canvas_target *canvas;
 };
 
 /*
@@ -105,5 +111,7 @@ size_t texture_fresh(const struct paint_gpu *gpu, VkImage *images, size_t room);
 void texture_settled(struct paint_gpu *gpu);
 VkDescriptorSet texture_set(const struct paint_gpu *gpu, size_t index);
 void texture_size(const struct paint_gpu *gpu, size_t index, uint32_t *width, uint32_t *height);
+int texture_place(struct paint_gpu *gpu, size_t *index);
+void texture_drop(struct paint_gpu *gpu, size_t index);
 
 #endif

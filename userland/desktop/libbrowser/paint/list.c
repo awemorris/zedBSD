@@ -426,6 +426,7 @@ static int list_box_holds_blend(const struct layout_box *box);
 static void list_isolators_collect(struct list_walk *walk, const struct layout_box *root);
 static int list_mask_grouped(const struct layout_box *box);
 static void list_group_mask(struct list_walk *walk, const struct layout_box *box, size_t at);
+static void list_mask_cover(struct list_walk *walk, const struct layout_box *box, size_t at, const struct list_area *area);
 static void list_mask_layer(const struct layout_box *box, struct css_background_layer *layer);
 static int list_mask_solid(const struct layout_box *box);
 static const struct layout_box *list_group_open(const struct list_walk *walk);
@@ -2320,6 +2321,9 @@ static int
 list_mask_grouped(
 	const struct layout_box *box)
 {
+	/* A covered foreignObject's box is masked by its cover. */
+	if (box->svg_fo != NULL && box->svg_fo->cover)
+		return 1;
 	if (box->style->mask_image == NULL && box->style->mask_gradient == NULL)
 		return 0;
 	return box->parent != NULL && !list_mask_solid(box);
@@ -2363,6 +2367,12 @@ list_group_mask(
 	}
 	item = wb_vector_at(&walk->list->items, at);
 	item->masked = 1;
+
+	/* A covered foreignObject's box is masked by what its svg shows of it. */
+	if (box->svg_fo != NULL && box->svg_fo->cover) {
+		list_mask_cover(walk, box, at, &area);
+		return;
+	}
 	if (box->style->mask_gradient == NULL && box->mask == NULL)
 		return;
 
@@ -2377,6 +2387,54 @@ list_group_mask(
 		item = wb_vector_at(&walk->list->items, index);
 		item->masking = 1;
 	}
+}
+
+/*
+ * Pushes the mask of a covered foreignObject's box (its group at at): what its svg's picture shows of it, drawn at the
+ * size the box is shown at.  A cover that cannot be drawn leaves the group unmasked.
+ */
+static void
+list_mask_cover(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	size_t at,
+	const struct list_area *area)
+{
+	struct paint_item item;
+	struct paint_item *group;
+	const struct img_bitmap *cover;
+	float magnify;
+	int error;
+
+	/* The cover, asked for of the svg's picture at the box's size as its transform scales it. */
+	cover = NULL;
+	if (walk->source != NULL && walk->source->image_variant != NULL && box->parent->image != NULL) {
+		magnify = list_magnify(box);
+		cover = walk->source->image_variant(walk->source->image_context, box, box->parent->image,
+		    (int)(layout_to_px(area->width) * magnify + 0.5f), (int)(layout_to_px(area->height) * magnify + 0.5f), magnify);
+	}
+
+	/* Without one the box is painted unmasked. */
+	if (cover == NULL) {
+		group = wb_vector_at(&walk->list->items, at);
+		group->masked = 0;
+		return;
+	}
+
+	/* One white picture over the border box, whose alpha covers. */
+	memset(&item, 0, sizeof(item));
+	item.kind = PAINT_IMAGE;
+	item.color = 0xffffffffU;
+	item.x = area->x;
+	item.y = area->y;
+	item.width = area->width;
+	item.height = area->height;
+	item.image = cover;
+	item.tint = 1;
+	item.masking = 1;
+	error = wb_vector_push(&walk->list->items, &item);
+	if (error != 0)
+		walk->error = error;
 }
 
 /* Tells whether a box blends with what is under it (the boxes of a view transition's tree are composed by their own animation, not drawn apart). */
