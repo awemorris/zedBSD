@@ -1952,6 +1952,10 @@ system_power_request(
 	 */
 	error = kl_backend_power_action(object->client->server->backend, action);
 	printf("KWL SYSTEM power client=%llu action=%u error=%d\n", (unsigned long long)object->client->number, action, error);
+
+	/* A Power Off or Restart sent is kept in mind, for the words of its failure (handoff.c). */
+	if (error == 0 && action != KL_SYSTEM_POWER_SUSPEND)
+		object->client->server->power_restart = (action == KL_SYSTEM_POWER_REBOOT);
 	system_result(object, KL_SYSTEM_POWER_EVENT_RESULT, number, system_result_of(error));
 
 	/* Succeeded: the request is answered. */
