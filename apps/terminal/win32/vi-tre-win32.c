@@ -8,7 +8,8 @@
  */
 
 /*
- * UTF-8 mbtowc implementation for TRE regular expressions on Windows.
+ * UTF-8 mbtowc and mbrtowc implementations for TRE regular expressions on
+ * Windows.
  */
 
 #include "apps/terminal/win32/vi-tre-win32.h"
@@ -97,6 +98,33 @@ vi_tre_mbtowc(
 
 	/* Returns the UTF-8 byte length consumed. */
 	return (int)needed;
+}
+
+/*
+ * Decodes one UTF-8 character for callers that hold a conversion state.
+ *
+ * The state is not used: this conversion only takes characters that are
+ * complete in the bytes given, so nothing is carried between calls.  A cut
+ * character is reported as (size_t)-1, the same as an invalid one.
+ */
+size_t
+vi_tre_mbrtowc(
+	wchar_t *pwc,
+	const char *s,
+	size_t n,
+	mbstate_t *state)
+{
+	int used;
+
+	(void)state;
+
+	/* Converts the character with the stateless conversion. */
+	used = vi_tre_mbtowc(pwc, s, n);
+	if (used < 0)
+		return (size_t)-1;
+
+	/* Succeeded: reports the bytes the character took. */
+	return (size_t)used;
 }
 
 /*

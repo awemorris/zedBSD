@@ -376,40 +376,41 @@ __zed_rx_is_word(zed_rx_code code)
 /*
  * Reads one character from a subject or a pattern.
  *
- * Procedure referenced: POSIX.1-2024 XSH mbtowc (the conversion of a byte
- * sequence to a wide character, and the error for a sequence that begins no
- * character).
+ * Procedure referenced: POSIX.1-2024 XSH mbrtowc (the conversion of a byte
+ * sequence to a wide character from a conversion state the caller holds, and
+ * the error for a sequence that begins no character or is cut short).
  */
 size_t
 __zed_rx_decode(const char *bytes, size_t available, zed_rx_code *code)
 {
+	mbstate_t state;
 	wchar_t wide;
-	size_t room;
-	size_t longest;
-	int length;
+	size_t length;
+	unsigned char first;
 
-	/* Reads at most as many bytes as a character can have, and as are left. */
-	room = available;
-	longest = (size_t)MB_CUR_MAX;
-	if (longest < room)
-		room = longest;
-	if (room == 0)
-		room = 1;
-
-	/* Converts the bytes to one wide character. */
-	wide = 0;
-	length = mbtowc(&wide, bytes, room);
-
-	/* A NUL byte is the code 0, one byte long. */
-	if (length == 0) {
-		*code = 0;
+	/*
+	 * An ASCII byte is its own character, so that the common case calls no
+	 * conversion function.  This relies on every character set of this
+	 * library having an ASCII byte that begins a character as a character of
+	 * one byte.  A NUL byte is the code 0.
+	 */
+	first = (unsigned char)bytes[0];
+	if (first < 0x80) {
+		*code = (zed_rx_code)first;
 		return 1;
 	}
 
-	/* A byte that begins no character becomes a code of its own, and the conversion state is reset. */
-	if (length < 0 || (size_t)length > available) {
-		*code = ZED_RX_CODE_BAD | (zed_rx_code)(unsigned char)bytes[0];
-		(void)mbtowc(NULL, NULL, 0);
+	/* Converts the bytes with a state of its own, which threads do not share. */
+	memset(&state, 0, sizeof(state));
+	wide = 0;
+	length = mbrtowc(&wide, bytes, available, &state);
+
+	/* A byte that begins no character, or a character cut short, becomes a code of its own. */
+	if (length == (size_t)-1 ||
+	    length == (size_t)-2 ||
+	    length == 0 ||
+	    length > available) {
+		*code = ZED_RX_CODE_BAD | (zed_rx_code)first;
 		return 1;
 	}
 
@@ -417,7 +418,7 @@ __zed_rx_decode(const char *bytes, size_t available, zed_rx_code *code)
 	*code = (zed_rx_code)(unsigned long)wide;
 
 	/* Succeeded: reports how many bytes the character took. */
-	return (size_t)length;
+	return length;
 }
 
 /*
