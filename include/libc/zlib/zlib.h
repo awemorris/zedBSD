@@ -7,7 +7,7 @@
 
 /*
  * libz: zedBSD's own implementation of the parts of zlib's
- * interface its base programs use (plan/ws035/ws.md, D1 to D6).  It holds
+ * interface its base programs use.  It holds
  * no zlib code; the names and values are zlib's so that a program written
  * for zlib reads the same.  Programs of the packages use the real zlib
  * (/usr/include/zlib.h); base programs include <zlib/zlib.h>.
@@ -34,7 +34,7 @@
 extern "C" {
 #endif
 
-/* The version zlib's interface is named by (D1). */
+/* The version zlib's interface is named by. */
 #define ZLIB_VERSION		"1.3.2"
 #define ZLIB_VERNUM		0x1320
 
@@ -94,7 +94,7 @@ typedef z_stream *z_streamp;
 #define Z_BUF_ERROR		(-5)
 #define Z_VERSION_ERROR		(-6)
 
-/* The compression levels, strategy and method (for ws035-p040's deflate), and a null pointer. */
+/* The compression levels, strategy and method of deflate, and a null pointer. */
 #define Z_NO_COMPRESSION	0
 #define Z_BEST_SPEED		1
 #define Z_BEST_COMPRESSION	9

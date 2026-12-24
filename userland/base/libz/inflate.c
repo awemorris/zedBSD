@@ -52,10 +52,12 @@
 #include "inflate-huffman.h"
 
 /*
- * The distance codes that occur, the distance codes that take part in the
- * code construction (RFC 1951 3.2.6), and the symbols of the code that a
- * dynamic block writes its code lengths in (3.2.7).
+ * The most literal/length codes a dynamic block gives lengths for (RFC 1951
+ * 3.2.7), the distance codes that occur, the distance codes that take part in
+ * the code construction (3.2.6), and the symbols of the code that a dynamic
+ * block writes its code lengths in (3.2.7).
  */
+#define INFLATE_LITERAL_CODES		286
 #define INFLATE_DISTANCES		30
 #define INFLATE_DISTANCE_SYMBOLS	32
 #define INFLATE_CODE_LENGTHS		19
@@ -65,10 +67,14 @@
 #define INFLATE_WINDOW_MASK	32767U
 
 /*
- * The room for the code lengths of a block: at most 286 + 32 in a dynamic
- * block (RFC 1951 3.2.7), and 288 for the fixed literal/length code (3.2.6).
+ * The room for the code lengths of a block: the larger of what a dynamic block
+ * can give (both alphabets in one sequence, RFC 1951 3.2.7) and what the
+ * fixed literal/length code takes (3.2.6).
  */
-#define INFLATE_LENGTHS_MAX	320
+#define INFLATE_DYNAMIC_LENGTHS	(INFLATE_LITERAL_CODES + INFLATE_DISTANCE_SYMBOLS)
+#define INFLATE_LENGTHS_MAX	\
+	(INFLATE_DYNAMIC_LENGTHS > INFLATE_HUFFMAN_SYMBOLS ? \
+	 INFLATE_DYNAMIC_LENGTHS : INFLATE_HUFFMAN_SYMBOLS)
 
 /*
  * Where the decoder is in the stream.  Each mode is one step of RFC 1951
@@ -76,24 +82,24 @@
  * leaves the mode as it is.
  */
 enum inflate_mode {
-	INFLATE_MODE_HEAD,
-	INFLATE_MODE_BLOCK,
-	INFLATE_MODE_STORED_LEN,
-	INFLATE_MODE_STORED_NLEN,
-	INFLATE_MODE_STORED_COPY,
-	INFLATE_MODE_TABLE,
-	INFLATE_MODE_LENLENS,
-	INFLATE_MODE_CODELENS,
-	INFLATE_MODE_REPEAT,
-	INFLATE_MODE_SYMBOL,
-	INFLATE_MODE_LENEXT,
-	INFLATE_MODE_DIST,
-	INFLATE_MODE_DISTEXT,
-	INFLATE_MODE_COPY,
-	INFLATE_MODE_LITERAL,
-	INFLATE_MODE_CHECK,
-	INFLATE_MODE_DONE,
-	INFLATE_MODE_BAD
+	INFLATE_MODE_ZLIB_HEADER,
+	INFLATE_MODE_BLOCK_HEADER,
+	INFLATE_MODE_STORED_LENGTH,
+	INFLATE_MODE_STORED_LENGTH_COMPLEMENT,
+	INFLATE_MODE_STORED_BYTES,
+	INFLATE_MODE_DYNAMIC_CODE_COUNTS,
+	INFLATE_MODE_CODE_LENGTH_CODE_LENGTHS,
+	INFLATE_MODE_LITERAL_AND_DISTANCE_CODE_LENGTHS,
+	INFLATE_MODE_CODE_LENGTH_REPEAT_EXTRA_BITS,
+	INFLATE_MODE_LITERAL_OR_LENGTH_CODE,
+	INFLATE_MODE_LENGTH_EXTRA_BITS,
+	INFLATE_MODE_DISTANCE_CODE,
+	INFLATE_MODE_DISTANCE_EXTRA_BITS,
+	INFLATE_MODE_DUPLICATED_STRING_COPY,
+	INFLATE_MODE_LITERAL_BYTE_OUTPUT,
+	INFLATE_MODE_ADLER32_TRAILER,
+	INFLATE_MODE_STREAM_COMPLETE,
+	INFLATE_MODE_STREAM_INVALID
 };
 
 /* What a step reports to the loop of inflate(). */
@@ -115,8 +121,8 @@ struct internal_state {
 	int wrapped;
 	int mode;
 	int last;
-	uint32_t hold;
-	unsigned bits;
+	uint32_t held;
+	unsigned held_count;
 	unsigned char *window;
 	unsigned window_next;
 	unsigned window_filled;
@@ -439,14 +445,14 @@ inflate_restart(
 {
 	/* The first thing in the stream: the zlib header, or a block. */
 	if (state->wrapped)
-		state->mode = INFLATE_MODE_HEAD;
+		state->mode = INFLATE_MODE_ZLIB_HEADER;
 	else
-		state->mode = INFLATE_MODE_BLOCK;
+		state->mode = INFLATE_MODE_BLOCK_HEADER;
 
 	/* Nothing taken from the input, nothing in the window. */
 	state->last = 0;
-	state->hold = 0;
-	state->bits = 0;
+	state->held = 0;
+	state->held_count = 0;
 	state->window_next = 0;
 	state->window_filled = 0;
 	state->expected = 0;
@@ -491,55 +497,55 @@ inflate_step(
 
 	/* The step of the mode the stream is in. */
 	switch (state->mode) {
-	case INFLATE_MODE_HEAD:
+	case INFLATE_MODE_ZLIB_HEADER:
 		step = inflate_step_head(strm, state);
 		break;
-	case INFLATE_MODE_BLOCK:
+	case INFLATE_MODE_BLOCK_HEADER:
 		step = inflate_step_block(strm, state);
 		break;
-	case INFLATE_MODE_STORED_LEN:
+	case INFLATE_MODE_STORED_LENGTH:
 		step = inflate_step_stored_len(strm, state);
 		break;
-	case INFLATE_MODE_STORED_NLEN:
+	case INFLATE_MODE_STORED_LENGTH_COMPLEMENT:
 		step = inflate_step_stored_nlen(strm, state);
 		break;
-	case INFLATE_MODE_STORED_COPY:
+	case INFLATE_MODE_STORED_BYTES:
 		step = inflate_step_stored_copy(strm, state);
 		break;
-	case INFLATE_MODE_TABLE:
+	case INFLATE_MODE_DYNAMIC_CODE_COUNTS:
 		step = inflate_step_table(strm, state);
 		break;
-	case INFLATE_MODE_LENLENS:
+	case INFLATE_MODE_CODE_LENGTH_CODE_LENGTHS:
 		step = inflate_step_lenlens(strm, state);
 		break;
-	case INFLATE_MODE_CODELENS:
+	case INFLATE_MODE_LITERAL_AND_DISTANCE_CODE_LENGTHS:
 		step = inflate_step_codelens(strm, state);
 		break;
-	case INFLATE_MODE_REPEAT:
+	case INFLATE_MODE_CODE_LENGTH_REPEAT_EXTRA_BITS:
 		step = inflate_step_repeat(strm, state);
 		break;
-	case INFLATE_MODE_SYMBOL:
+	case INFLATE_MODE_LITERAL_OR_LENGTH_CODE:
 		step = inflate_step_symbol(strm, state);
 		break;
-	case INFLATE_MODE_LENEXT:
+	case INFLATE_MODE_LENGTH_EXTRA_BITS:
 		step = inflate_step_lenext(strm, state);
 		break;
-	case INFLATE_MODE_DIST:
+	case INFLATE_MODE_DISTANCE_CODE:
 		step = inflate_step_dist(strm, state);
 		break;
-	case INFLATE_MODE_DISTEXT:
+	case INFLATE_MODE_DISTANCE_EXTRA_BITS:
 		step = inflate_step_distext(strm, state);
 		break;
-	case INFLATE_MODE_COPY:
+	case INFLATE_MODE_DUPLICATED_STRING_COPY:
 		step = inflate_step_copy(strm, state);
 		break;
-	case INFLATE_MODE_LITERAL:
+	case INFLATE_MODE_LITERAL_BYTE_OUTPUT:
 		step = inflate_step_literal(strm, state);
 		break;
-	case INFLATE_MODE_CHECK:
+	case INFLATE_MODE_ADLER32_TRAILER:
 		step = inflate_step_check(strm, state);
 		break;
-	case INFLATE_MODE_DONE:
+	case INFLATE_MODE_STREAM_COMPLETE:
 		step = INFLATE_STEP_END;
 		break;
 	default:
@@ -559,7 +565,7 @@ inflate_fail(
 	const char *message)
 {
 	/* The stream stays invalid: later calls report the same error. */
-	state->mode = INFLATE_MODE_BAD;
+	state->mode = INFLATE_MODE_STREAM_INVALID;
 	strm->msg = message;
 
 	/* Reports the error to the loop. */
@@ -577,8 +583,8 @@ inflate_pull(
 		return 0;
 
 	/* The byte goes above the bits already held (the holder is filled from its low end). */
-	state->hold |= (uint32_t)*strm->next_in << state->bits;
-	state->bits += 8U;
+	state->held |= (uint32_t)*strm->next_in << state->held_count;
+	state->held_count += 8U;
 	strm->next_in++;
 	strm->avail_in--;
 	strm->total_in++;
@@ -597,7 +603,7 @@ inflate_need(
 	int pulled;
 
 	/* A byte at a time, until there are enough bits. */
-	while (state->bits < count) {
+	while (state->held_count < count) {
 		pulled = inflate_pull(strm, state);
 		if (!pulled)
 			return 0;
@@ -616,9 +622,9 @@ inflate_take(
 	uint32_t value;
 
 	/* The low bits, then the rest moved down. */
-	value = state->hold & ((1U << count) - 1U);
-	state->hold >>= count;
-	state->bits -= count;
+	value = state->held & ((1U << count) - 1U);
+	state->held >>= count;
+	state->held_count -= count;
 
 	/* The bits taken. */
 	return value;
@@ -663,8 +669,8 @@ inflate_read_symbol(
 	/* Looks the held bits up, taking one more byte each time they are too few. */
 	for (;;) {
 		result = inflate_huffman_find(table,
-					      state->hold,
-					      state->bits,
+					      state->held,
+					      state->held_count,
 					      symbol,
 					      &code_length);
 		if (result != INFLATE_HUFFMAN_SHORT)
@@ -723,7 +729,7 @@ inflate_step_head(
 		return inflate_fail(strm, state, "preset dictionary not supported");
 
 	/* The first block follows. */
-	state->mode = INFLATE_MODE_BLOCK;
+	state->mode = INFLATE_MODE_BLOCK_HEADER;
 
 	/* Goes on with the first block. */
 	return INFLATE_STEP_CONTINUE;
@@ -750,16 +756,16 @@ inflate_step_block(
 	/* The block by its type: stored, fixed or dynamic Huffman codes. */
 	if (type == 0U) {
 		/* A stored block starts at the next byte boundary: the rest of this byte is dropped. */
-		skip = state->bits & 7U;
+		skip = state->held_count & 7U;
 		(void)inflate_take(state, skip);
-		state->mode = INFLATE_MODE_STORED_LEN;
+		state->mode = INFLATE_MODE_STORED_LENGTH;
 	} else if (type == 1U) {
 		error = inflate_fixed_tables(state);
 		if (error != 0)
 			return inflate_fail(strm, state, "invalid fixed code");
-		state->mode = INFLATE_MODE_SYMBOL;
+		state->mode = INFLATE_MODE_LITERAL_OR_LENGTH_CODE;
 	} else if (type == 2U) {
-		state->mode = INFLATE_MODE_TABLE;
+		state->mode = INFLATE_MODE_DYNAMIC_CODE_COUNTS;
 	} else {
 		return inflate_fail(strm, state, "invalid block type");
 	}
@@ -781,7 +787,7 @@ inflate_step_stored_len(
 	if (!have)
 		return INFLATE_STEP_INPUT;
 	state->stored_left = inflate_take(state, 16U);
-	state->mode = INFLATE_MODE_STORED_NLEN;
+	state->mode = INFLATE_MODE_STORED_LENGTH_COMPLEMENT;
 
 	/* Goes on with the complement. */
 	return INFLATE_STEP_CONTINUE;
@@ -805,7 +811,7 @@ inflate_step_stored_nlen(
 	/* The two must be complements of each other. */
 	if ((state->stored_left ^ 0xffffU) != complement)
 		return inflate_fail(strm, state, "invalid stored block lengths");
-	state->mode = INFLATE_MODE_STORED_COPY;
+	state->mode = INFLATE_MODE_STORED_BYTES;
 
 	/* Goes on with the bytes. */
 	return INFLATE_STEP_CONTINUE;
@@ -894,14 +900,16 @@ inflate_step_table(
 	 * Refuses more than 286 literal/length codes before any length is read
 	 * (RFC 1951 3.2.7).  Every distance count the five bits can tell, 1 to
 	 * 32, is in range; codes 30 and 31 are refused if they are decoded.
+	 * So only the literal/length count is checked; the message still names
+	 * both counts, because callers of the interface can read it.
 	 */
-	if (state->literal_count > 286U)
+	if (state->literal_count > INFLATE_LITERAL_CODES)
 		return inflate_fail(strm, state, "too many length or distance symbols");
 
 	/* The code lengths' code lengths come next, all zero until read. */
 	memset(state->lengths, 0, sizeof(state->lengths));
 	state->index = 0;
-	state->mode = INFLATE_MODE_LENLENS;
+	state->mode = INFLATE_MODE_CODE_LENGTH_CODE_LENGTHS;
 
 	/* Goes on with them. */
 	return INFLATE_STEP_CONTINUE;
@@ -932,7 +940,7 @@ inflate_step_lenlens(
 
 	/* The lengths of the literal/length and distance codes come next. */
 	state->index = 0;
-	state->mode = INFLATE_MODE_CODELENS;
+	state->mode = INFLATE_MODE_LITERAL_AND_DISTANCE_CODE_LENGTHS;
 
 	/* Goes on with them. */
 	return INFLATE_STEP_CONTINUE;
@@ -961,7 +969,7 @@ inflate_step_codelens(
 		/* A symbol of 16 or more is a repeat, whose count is in extra bits that come next. */
 		if (symbol >= 16U) {
 			state->repeat_symbol = symbol;
-			state->mode = INFLATE_MODE_REPEAT;
+			state->mode = INFLATE_MODE_CODE_LENGTH_REPEAT_EXTRA_BITS;
 			return INFLATE_STEP_CONTINUE;
 		}
 
@@ -978,7 +986,7 @@ inflate_step_codelens(
 	error = inflate_dynamic_tables(state);
 	if (error != 0)
 		return inflate_fail(strm, state, "invalid literal/lengths or distances set");
-	state->mode = INFLATE_MODE_SYMBOL;
+	state->mode = INFLATE_MODE_LITERAL_OR_LENGTH_CODE;
 
 	/* Goes on with the block's data. */
 	return INFLATE_STEP_CONTINUE;
@@ -1033,7 +1041,7 @@ inflate_step_repeat(
 		state->index++;
 		repeat--;
 	}
-	state->mode = INFLATE_MODE_CODELENS;
+	state->mode = INFLATE_MODE_LITERAL_AND_DISTANCE_CODE_LENGTHS;
 
 	/* Goes on with the next length. */
 	return INFLATE_STEP_CONTINUE;
@@ -1065,7 +1073,7 @@ inflate_step_symbol(
 	/* A literal byte: written now, or kept until there is room. */
 	if (symbol < 256U) {
 		state->literal = symbol;
-		state->mode = INFLATE_MODE_LITERAL;
+		state->mode = INFLATE_MODE_LITERAL_BYTE_OUTPUT;
 		return INFLATE_STEP_CONTINUE;
 	}
 
@@ -1076,7 +1084,7 @@ inflate_step_symbol(
 
 	/* A length: its extra bits come next. */
 	state->length = symbol;
-	state->mode = INFLATE_MODE_LENEXT;
+	state->mode = INFLATE_MODE_LENGTH_EXTRA_BITS;
 
 	/* Goes on with the extra bits. */
 	return INFLATE_STEP_CONTINUE;
@@ -1099,7 +1107,7 @@ inflate_step_lenext(
 	state->length = inflate_length_base[state->length] + inflate_take(state, extra);
 
 	/* The distance code follows. */
-	state->mode = INFLATE_MODE_DIST;
+	state->mode = INFLATE_MODE_DISTANCE_CODE;
 
 	/* Goes on with the distance. */
 	return INFLATE_STEP_CONTINUE;
@@ -1127,7 +1135,7 @@ inflate_step_dist(
 
 	/* A distance code: its extra bits come next. */
 	state->distance = symbol;
-	state->mode = INFLATE_MODE_DISTEXT;
+	state->mode = INFLATE_MODE_DISTANCE_EXTRA_BITS;
 
 	/* Goes on with the extra bits. */
 	return INFLATE_STEP_CONTINUE;
@@ -1152,7 +1160,7 @@ inflate_step_distext(
 	/* A match cannot reach back beyond what has been produced (and the window still holds). */
 	if (state->distance > state->window_filled)
 		return inflate_fail(strm, state, "invalid distance too far back");
-	state->mode = INFLATE_MODE_COPY;
+	state->mode = INFLATE_MODE_DUPLICATED_STRING_COPY;
 
 	/* Goes on with the copy. */
 	return INFLATE_STEP_CONTINUE;
@@ -1170,7 +1178,7 @@ inflate_step_copy(
 
 	/* A match that is done: the next symbol needs no room for output. */
 	if (state->length == 0U) {
-		state->mode = INFLATE_MODE_SYMBOL;
+		state->mode = INFLATE_MODE_LITERAL_OR_LENGTH_CODE;
 		return INFLATE_STEP_CONTINUE;
 	}
 
@@ -1208,7 +1216,7 @@ inflate_step_literal(
 
 	/* The byte, then the next symbol. */
 	inflate_emit(strm, state, (unsigned char)state->literal);
-	state->mode = INFLATE_MODE_SYMBOL;
+	state->mode = INFLATE_MODE_LITERAL_OR_LENGTH_CODE;
 
 	/* Goes on with the next symbol. */
 	return INFLATE_STEP_CONTINUE;
@@ -1237,7 +1245,7 @@ inflate_step_check(
 		return inflate_fail(strm, state, "incorrect data check");
 
 	/* The stream is complete and checked. */
-	state->mode = INFLATE_MODE_DONE;
+	state->mode = INFLATE_MODE_STREAM_COMPLETE;
 
 	/* Goes on: the next step reports the end. */
 	return INFLATE_STEP_CONTINUE;
@@ -1267,7 +1275,7 @@ inflate_fixed_tables(
 	/* The distance code: 5 bits for each of its 32 symbols. */
 	for (index = 0; index < INFLATE_DISTANCE_SYMBOLS; index++)
 		state->lengths[index] = 5;
-	error = inflate_huffman_build(&state->distances, state->lengths, INFLATE_DISTANCE_SYMBOLS, 1);
+	error = inflate_huffman_build(&state->distances, state->lengths, INFLATE_DISTANCE_SYMBOLS, 0);
 	if (error != 0)
 		return -1;
 
@@ -1312,22 +1320,22 @@ inflate_block_end(
 
 	/* Another block follows a block that is not the last. */
 	if (!state->last) {
-		state->mode = INFLATE_MODE_BLOCK;
+		state->mode = INFLATE_MODE_BLOCK_HEADER;
 		return INFLATE_STEP_CONTINUE;
 	}
 
 	/* A raw stream ends with its last block. */
 	if (!state->wrapped) {
-		state->mode = INFLATE_MODE_DONE;
+		state->mode = INFLATE_MODE_STREAM_COMPLETE;
 		return INFLATE_STEP_CONTINUE;
 	}
 
 	/* The trailer starts at a byte boundary: the rest of the byte is dropped. */
-	skip = state->bits & 7U;
+	skip = state->held_count & 7U;
 	(void)inflate_take(state, skip);
 	state->index = 0;
 	state->expected = 0;
-	state->mode = INFLATE_MODE_CHECK;
+	state->mode = INFLATE_MODE_ADLER32_TRAILER;
 
 	/* Goes on with the trailer. */
 	return INFLATE_STEP_CONTINUE;

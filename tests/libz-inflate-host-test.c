@@ -86,6 +86,7 @@ static unsigned char *make_data(int kind, size_t *length);
 static void bits_put(struct bit_writer *writer, uint32_t value, unsigned count);
 static void bits_huffman(struct bit_writer *writer, uint32_t code, unsigned count);
 static void bits_fixed_symbol(struct bit_writer *writer, unsigned symbol);
+static void bits_dynamic_header(struct bit_writer *writer, const unsigned char *literal_lengths, unsigned literal_count, const unsigned char *distance_lengths, unsigned distance_count);
 static void bits_flush(struct bit_writer *writer);
 static void run_inflate(int window_bits, const unsigned char *input, size_t input_length, size_t input_chunk, size_t output_chunk, size_t output_limit, struct run_result *result);
 static unsigned char *compress_with_level(const unsigned char *data, size_t length, int level, int window_bits, size_t *compressed_length);
@@ -94,6 +95,8 @@ static void test_input_end(void);
 static void test_uncompress(void);
 static void test_truncated(void);
 static void test_corrupt(void);
+static void test_hand_stream(const char *name, const struct bit_writer *writer, int expected, const char *output);
+static void test_code_limits(void);
 static void test_window(void);
 static void test_misc(void);
 static void test_large(int large);
@@ -215,6 +218,44 @@ bits_fixed_symbol(
 		bits_huffman(writer, symbol - 256U, 7U);
 	else
 		bits_huffman(writer, 0xc0U + (symbol - 280U), 8U);
+}
+
+/*
+ * Puts the header of a last block with dynamic codes, and its code lengths one
+ * by one (RFC 1951 3.2.7).  The code length code gives each of the symbols 0 to
+ * 15 four bits, so the code of a length is the length itself.
+ */
+static void
+bits_dynamic_header(
+	struct bit_writer *writer,
+	const unsigned char *literal_lengths,
+	unsigned literal_count,
+	const unsigned char *distance_lengths,
+	unsigned distance_count)
+{
+	static const unsigned char order[19] = { 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };
+	unsigned index;
+
+	/* The last block, with dynamic codes, and the three counts. */
+	bits_put(writer, 1, 1);
+	bits_put(writer, 2, 2);
+	bits_put(writer, literal_count - 257U, 5);
+	bits_put(writer, distance_count - 1U, 5);
+	bits_put(writer, 19U - 4U, 4);
+
+	/* The lengths of the code length code, in the order of the format. */
+	for (index = 0; index < 19U; index++) {
+		if (order[index] < 16U)
+			bits_put(writer, 4, 3);
+		else
+			bits_put(writer, 0, 3);
+	}
+
+	/* The code lengths of the two alphabets. */
+	for (index = 0; index < literal_count; index++)
+		bits_huffman(writer, literal_lengths[index], 4);
+	for (index = 0; index < distance_count; index++)
+		bits_huffman(writer, distance_lengths[index], 4);
 }
 
 /* Pads the last byte with zero bits. */
@@ -638,6 +679,118 @@ test_corrupt(void)
 	free(data);
 }
 
+/* Runs a raw stream made by hand, a byte at a time and all at once, and checks how it ends and what it gave. */
+static void
+test_hand_stream(
+	const char *name,
+	const struct bit_writer *writer,
+	int expected,
+	const char *output)
+{
+	static const size_t input_chunks[2] = { 1, 100000 };
+	struct run_result result;
+	size_t output_length;
+	int chunk_index;
+
+	/* Both ways of giving the input end the same way. */
+	output_length = strlen(output);
+	for (chunk_index = 0; chunk_index < 2; chunk_index++) {
+		run_inflate(-MAX_WBITS, writer->buffer, writer->length, input_chunks[chunk_index], 100, 100, &result);
+		CHECK(result.last == expected, "%s, chunk %zu: result %d, expected %d", name, input_chunks[chunk_index], result.last, expected);
+		CHECK(result.output_length == output_length, "%s, chunk %zu: length %zu", name, input_chunks[chunk_index], result.output_length);
+		CHECK(memcmp(result.output, output, output_length) == 0, "%s, chunk %zu: data differs", name, input_chunks[chunk_index]);
+		free(result.output);
+	}
+}
+
+/*
+ * The limits of the codes (RFC 1951 3.2.6 and 3.2.7): how many codes a block
+ * may have, which codes never occur, and a distance code with codes left over.
+ */
+static void
+test_code_limits(void)
+{
+	static unsigned char literal_lengths[258];
+	static unsigned char distance_lengths[32];
+	struct bit_writer writer;
+	unsigned char buffer[512];
+	unsigned symbol;
+
+	/* 'a' has the code 0, the end of the block 10 and the length 3 (symbol 257) 11. */
+	literal_lengths['a'] = 1;
+	literal_lengths[256] = 2;
+	literal_lengths[257] = 2;
+
+	/* 32 distance codes, of which 0 (code 0) and 31 (code 1) are used: valid while 31 does not occur. */
+	distance_lengths[0] = 1;
+	distance_lengths[31] = 1;
+	memset(&writer, 0, sizeof(writer));
+	writer.buffer = buffer;
+	bits_dynamic_header(&writer, literal_lengths, 258, distance_lengths, 32);
+	bits_huffman(&writer, 0, 1);
+	bits_huffman(&writer, 3, 2);
+	bits_huffman(&writer, 0, 1);
+	bits_huffman(&writer, 2, 2);
+	bits_flush(&writer);
+	test_hand_stream("32 distance codes, 31 unused", &writer, Z_STREAM_END, "aaaa");
+
+	/* The same with the distance code 31, which never occurs. */
+	memset(&writer, 0, sizeof(writer));
+	writer.buffer = buffer;
+	bits_dynamic_header(&writer, literal_lengths, 258, distance_lengths, 32);
+	bits_huffman(&writer, 0, 1);
+	bits_huffman(&writer, 3, 2);
+	bits_huffman(&writer, 1, 1);
+	bits_flush(&writer);
+	test_hand_stream("32 distance codes, 31 used", &writer, Z_DATA_ERROR, "a");
+
+	/* The distance codes 30 and 31 of the fixed code never occur either. */
+	for (symbol = 30; symbol <= 31; symbol++) {
+		memset(&writer, 0, sizeof(writer));
+		writer.buffer = buffer;
+		bits_put(&writer, 1, 1);
+		bits_put(&writer, 1, 2);
+		bits_fixed_symbol(&writer, 'a');
+		bits_fixed_symbol(&writer, 257);
+		bits_huffman(&writer, symbol, 5);
+		bits_flush(&writer);
+		test_hand_stream("fixed distance code 30 or 31", &writer, Z_DATA_ERROR, "a");
+	}
+
+	/* 287 literal/length codes are too many: refused at the counts, before any length. */
+	memset(&writer, 0, sizeof(writer));
+	writer.buffer = buffer;
+	bits_put(&writer, 1, 1);
+	bits_put(&writer, 2, 2);
+	bits_put(&writer, 287U - 257U, 5);
+	bits_put(&writer, 0, 5);
+	bits_put(&writer, 0, 4);
+	bits_flush(&writer);
+	test_hand_stream("287 literal/length codes", &writer, Z_DATA_ERROR, "");
+
+	/*
+	 * Three distance codes of two bits leave 11 without a code.  The stream
+	 * is not called corrupt before 15 bits are there to look at: with fewer
+	 * the decoder waits for input.
+	 */
+	memset(distance_lengths, 0, sizeof(distance_lengths));
+	distance_lengths[0] = 2;
+	distance_lengths[1] = 2;
+	distance_lengths[2] = 2;
+	memset(&writer, 0, sizeof(writer));
+	writer.buffer = buffer;
+	bits_dynamic_header(&writer, literal_lengths, 258, distance_lengths, 3);
+	bits_huffman(&writer, 0, 1);
+	bits_huffman(&writer, 3, 2);
+	bits_huffman(&writer, 3, 2);
+	bits_flush(&writer);
+	test_hand_stream("distance code left over, input ends", &writer, Z_BUF_ERROR, "a");
+
+	/* With two bytes more there are 15 bits, and no code matches them. */
+	bits_put(&writer, 0, 16);
+	test_hand_stream("distance code left over, 15 bits", &writer, Z_DATA_ERROR, "a");
+}
+
 /* The window: a distance of 32768 reaches back into a stored block, across the end of the window. */
 static void
 test_window(void)
@@ -917,6 +1070,7 @@ main(
 	test_uncompress();
 	test_truncated();
 	test_corrupt();
+	test_code_limits();
 	test_window();
 	test_misc();
 	test_large(large);
