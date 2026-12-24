@@ -9,10 +9,11 @@
 # SRC is the directory of the sh sources (default userland/base/sh), WORKDIR is
 # where the shim headers, objects and the shell binary go (default
 # build/tmp/sh-locale).  Needs cc, libreadline and a host C library with the
-# C.UTF-8 locale.  The value of a script's locale when no variable is set is
+# C.UTF-8 locale.  The locale the shell starts with when no variable is set is
 # not checked: the host's C library chooses C there, not the library of the
-# tree.  The expected values are derived by hand: x is a, a Japanese letter of
-# three bytes (E3 81 82), and b, so it has 5 bytes and 3 characters.
+# tree.  The one it selects after a change leaves none set is its own and is
+# checked.  The expected values are derived by hand: x is a, a Japanese letter
+# of three bytes (E3 81 82), and b, so it has 5 bytes and 3 characters.
 # The last line is `sh-locale-host-test: PASS` or `FAIL`.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
@@ -122,6 +123,9 @@ check "T15 commands are read the same after a change" "[aあ　b][c d] \$é
 [aあ　b][c d] \$é
 [aあ　b][c d] \$é
 [aあ　b][c d] \$é" "$out"
+
+out=$(run C 'unset LANG; echo ${#x}')
+check "T16 with no locale variable left the locale is C.UTF-8" "3" "$out"
 
 if [ "$failures" -eq 0 ]; then
 	echo "sh-locale-host-test: PASS"

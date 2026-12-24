@@ -47,6 +47,8 @@ mutate M2 main.c 's/\(void\)setlocale\(LC_ALL, "C"\);\n\t\t\treturn;/return;/'
 mutate M3 main.c 's/value = all;/value = lang;/; s/value = lang;(\n\t\tif \(value == NULL \|\| value\[0\] == \x27\\0\x27\)\n\t\t\tvalue = "C\.UTF-8";)/value = all;$1/'
 # M4: a change of a locale variable is not followed.
 mutate M4 main.c 's/sh_var_hook\("LC_ALL", locale_changed\);/(void)0;/'
+# M5: with no locale variable set the shell selects C instead of C.UTF-8.
+mutate M5 main.c 's/value = "C\.UTF-8";/value = "C";/'
 
 if [ "$survived" -eq 0 ]; then
 	echo "mutations: all killed"
