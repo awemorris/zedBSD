@@ -228,3 +228,21 @@ jobs:
             artifacts/zedbsd-system-*.tar
             artifacts/zedbsd-kernel-*.tar
             artifacts/zedbsd-rootfs-*.tar
+
+      # The new release is out by now: a failure here is shown and the next run tries again.
+      - name: Delete the old nightly and UAT releases
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: |
+          gh release list --limit 1000 --json tagName,isPrerelease,publishedAt > releases-gh.json
+          python3 mk/tools/release/r2.py old-tags < releases-gh.json > old-tags
+          while read -r tag; do
+            gh release delete "$tag" --cleanup-tag --yes < /dev/null
+          done < old-tags
+          if [ -n "$R2_ACCESS_KEY_ID" ] && [ -n "$R2_SECRET_ACCESS_KEY" ]; then
+            python3 mk/tools/release/r2.py prune --github releases-gh.json
+          fi

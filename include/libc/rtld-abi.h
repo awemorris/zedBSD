@@ -82,6 +82,17 @@ struct __rtld_exports {
 	    void *);
 	/* dlsym(), or dlvsym() with a version, for the code at an address. */
 	void *(*dlsym_from)(void *, const char *, const char *, const void *);
+	/*
+	 * Keeps the object that holds an address loaded, for work that is
+	 * still to run in it, and answers what object_drop() takes; NULL when
+	 * no object holds the address or it is never unloaded.
+	 */
+	void *(*object_hold)(const void *);
+	/*
+	 * Releases what object_hold() answered; NULL releases nothing.  The
+	 * object is not unloaded here but by a later dlclose().
+	 */
+	void (*object_drop)(void *);
 };
 
 extern const struct __rtld_exports __rtld_exports;
