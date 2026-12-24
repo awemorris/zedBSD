@@ -38,13 +38,17 @@ static uint64_t img_next_serial = 1;
 
 /*
  * The pixels of a bitmap and how many hold them (the bitmap, and each
- * committed frame that draws it): the last to let go frees them.  refs is
- * changed atomically (frames are let go on other threads than the page's).
+ * committed frame that draws it): the last to let go frees them.  A hold may
+ * instead keep an owner (release is set, pixels NULL), which the last calls
+ * with it: a canvas's frame stands for pixels this way.  refs is changed
+ * atomically (frames are let go on other threads than the page's).
  */
 struct img_hold {
 	unsigned refs;
 	uint32_t *pixels;
 	size_t bytes;
+	void *owner;
+	void (*release)(void *owner);
 };
 
 static unsigned img_probe_be16(const unsigned char *bytes);
@@ -221,7 +225,8 @@ img_probe(
 }
 
 /*
- * Frees a bitmap's pixels.
+ * Frees a bitmap's pixels (or lets go of the frame that stands for them).
+ * A canvas's record is its surface's, which ends it before this.
  */
 void
 img_bitmap_release(
@@ -245,6 +250,52 @@ img_bitmap_create(
 	int width,
 	int height)
 {
+	struct img_hold *hold;
+	uint32_t *pixels;
+	size_t count;
+	int error;
+
+	/* The size and the serial, with no pixels yet. */
+	error = img_bitmap_shape(bitmap, width, height);
+	if (error != 0)
+		return error;
+
+	/* The pixels, cleared, and their hold; a failure leaves the bitmap empty. */
+	count = (size_t)width * (size_t)height;
+	hold = calloc(1, sizeof(*hold));
+	if (hold == NULL) {
+		memset(bitmap, 0, sizeof(*bitmap));
+		return ENOMEM;
+	}
+	pixels = calloc(count, sizeof(uint32_t));
+	if (pixels == NULL) {
+		free(hold);
+		memset(bitmap, 0, sizeof(*bitmap));
+		return ENOMEM;
+	}
+	hold->refs = 1U;
+	hold->pixels = pixels;
+	hold->bytes = count * sizeof(uint32_t);
+	wb_stats_memory_add(WB_MEMORY_IMAGE, (int64_t)hold->bytes);
+	wb_stats_add(WB_STAT_IMAGE_COUNT, 1);
+
+	/* Succeeded: the bitmap is transparent, and its pixels are its own. */
+	bitmap->pixels = pixels;
+	bitmap->hold = hold;
+	return 0;
+}
+
+/*
+ * Gives a bitmap a size, a serial no other bitmap has and its lineage, with
+ * no pixels and no hold; EINVAL for a size that is empty or larger than the
+ * decoders take.  Every other field is 0.
+ */
+int
+img_bitmap_shape(
+	struct img_bitmap *bitmap,
+	int width,
+	int height)
+{
 	size_t count;
 
 	/* A size with pixels, and not too many. */
@@ -255,28 +306,31 @@ img_bitmap_create(
 	if (count > IMG_PIXELS_MAX)
 		return EINVAL;
 
-	/* The pixels, cleared, and their hold. */
-	bitmap->hold = malloc(sizeof(*bitmap->hold));
-	if (bitmap->hold == NULL)
-		return ENOMEM;
-	bitmap->pixels = calloc(count, sizeof(uint32_t));
-	if (bitmap->pixels == NULL) {
-		free(bitmap->hold);
-		bitmap->hold = NULL;
-		return ENOMEM;
-	}
-	bitmap->hold->refs = 1U;
-	bitmap->hold->pixels = bitmap->pixels;
-	bitmap->hold->bytes = count * sizeof(uint32_t);
-	wb_stats_memory_add(WB_MEMORY_IMAGE, (int64_t)bitmap->hold->bytes);
-	wb_stats_add(WB_STAT_IMAGE_COUNT, 1);
-
-	/* Succeeded: the bitmap is transparent, with a serial no other bitmap has. */
+	/* Succeeded: the bitmap has its size and a new serial, which starts its lineage. */
 	bitmap->width = width;
 	bitmap->height = height;
 	bitmap->serial = portable_atomic_fetch_add(&img_next_serial, 1U, PORTABLE_RELAXED);
 	bitmap->lineage = bitmap->serial;
 	return 0;
+}
+
+/*
+ * Lets go of a bitmap's pixels and of the frame that stands for them: its
+ * size, its serial, its lineage and its changes stay.  The record of a canvas
+ * is its surface's and is not touched.
+ */
+void
+img_bitmap_drop_pixels(
+	struct img_bitmap *bitmap)
+{
+	/* Held pixels and frames go by their hold; an arena's bitmap without one is freed as img_bitmap_release frees it. */
+	if (bitmap->hold != NULL)
+		img_hold_release(bitmap->hold);
+	else
+		free(bitmap->pixels);
+	bitmap->pixels = NULL;
+	bitmap->hold = NULL;
+	bitmap->drawn = NULL;
 }
 
 /*
@@ -325,6 +379,8 @@ img_bitmap_writable(
 	hold->refs = 1U;
 	hold->pixels = pixels;
 	hold->bytes = count * sizeof(uint32_t);
+	hold->owner = NULL;
+	hold->release = NULL;
 	wb_stats_memory_add(WB_MEMORY_IMAGE, (int64_t)hold->bytes);
 	wb_stats_add(WB_STAT_IMAGE_COUNT, 1);
 
@@ -362,7 +418,31 @@ img_hold_retain(
 	return bitmap->hold;
 }
 
-/* Lets go of a hold on pixels (NULL is nothing); the last frees them. */
+/*
+ * Makes a hold on no pixels, held once by the caller, whose last holder to
+ * let go calls release with owner.  Returns NULL when memory is short (owner
+ * stays the caller's).
+ */
+struct img_hold *
+img_hold_owned(
+	void *owner,
+	void (*release)(void *owner))
+{
+	struct img_hold *hold;
+
+	/* The record of the hold; it holds no pixels and no bytes of them. */
+	hold = calloc(1, sizeof(*hold));
+	if (hold == NULL)
+		return NULL;
+	hold->refs = 1U;
+	hold->owner = owner;
+	hold->release = release;
+
+	/* Succeeded: the caller holds the owner through the hold. */
+	return hold;
+}
+
+/* Lets go of a hold on pixels or an owner (NULL is nothing); the last frees them. */
 void
 img_hold_release(
 	struct img_hold *hold)
@@ -378,7 +458,14 @@ img_hold_release(
 	if (refs != 0U)
 		return;
 
-	/* The last: the pixels go. */
+	/* The last: an owner goes its own way. */
+	if (hold->release != NULL) {
+		hold->release(hold->owner);
+		free(hold);
+		return;
+	}
+
+	/* The pixels go. */
 	wb_stats_memory_add(WB_MEMORY_IMAGE, -(int64_t)hold->bytes);
 	wb_stats_add(WB_STAT_IMAGE_COUNT, -1);
 	free(hold->pixels);
