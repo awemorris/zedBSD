@@ -93,8 +93,8 @@ What works is what the standard protocols carry:
 The security keys (`kl_security_key_*`) are not stubbed on Linux: libkeiland has the
 client of Keiland's `kl_security_key_manager_v1`, so they work on Keiland's compositor,
 which talks to the keys.  An ordinary Wayland compositor does not offer the global, and
-`kl_security_key_capabilities` answers 0 there, as it does on Windows and Android, whose
-layers stub them.
+`kl_security_key_capabilities` answers 0 there, as it does on Android, whose layer stubs
+them.  On Windows the system carries them out (below).
 
 Everything that is done by a Keiland extension, or by a device service of the Keiland
 compositor, is a stub.  The stub of a function that returns `int` returns `ENOTSUP`, a
@@ -180,3 +180,19 @@ uses.  What the sound is doing is printed on the standard error and to the debug
 lines that start with `keiland: sound:`.  The system's audio controls (`kl_system_audio_*`)
 are Windows' own settings and are stubs here.  The design is in
 [the audio architecture](../../docs/architecture/audio.md#63-libkeiland-without-a-keiland-compositor).
+
+### Security keys
+
+The calls of `<keiland/keiland_security_key.h>` work.  Windows itself carries an operation
+out, in its own dialog, through `webauthn.dll` (Windows 10 version 1903 and later), which
+`security-key-call.c` loads from the system directory only and calls from a worker thread;
+`security-key.c` checks the request and ends the operation in `kl_app_dispatch`.  The
+dialog asks for the PIN and lists the accounts, so the program sees neither, and it also
+offers Windows Hello and a phone where the system has them: `kl_security_key_capabilities`
+answers `KL_SECURITY_KEY_AVAILABLE | KL_SECURITY_KEY_PLATFORM`, and 0 without a usable
+`webauthn.dll`, where `kl_security_key_start` returns `ENOTSUP`.
+
+After a dialog that may have shown ended without success (refused, failed or cancelled),
+the next operation is refused until the person presses a key or a button, or puts a finger
+or a pen down, in the window it names.  A sign-in's answer does not tell how the
+authenticator was reached: its transports are 0 and its attachment is any.

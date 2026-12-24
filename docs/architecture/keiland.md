@@ -584,12 +584,21 @@ which gives the window and the input from the system and fills in the rest:
   [Audio, section 6.3](audio.md#63-libkeiland-without-a-keiland-compositor));
   the Windows and Android layers do not have it yet, and their audio calls
   are stubs.
-- **Security keys** are served by Keiland's compositor only. The Linux layer
-  has libkeiland's client of `kl_security_key_manager_v1`, which an ordinary
-  Wayland compositor does not offer, so `kl_security_key_capabilities` answers
-  0 there. The Windows and Android layers answer "not supported" and report no
-  capabilities (Windows can later put the system's own sheet behind
-  `KL_SECURITY_KEY_PLATFORM_UI`).
+- **Security keys** are served by Keiland's compositor or by the system. The
+  Linux layer has libkeiland's client of `kl_security_key_manager_v1`, which an
+  ordinary Wayland compositor does not offer, so
+  `kl_security_key_capabilities` answers 0 there. The Windows layer has
+  Windows' own dialog carry the operation out (`webauthn.dll`, Windows 10
+  version 1903 and later), which also offers Windows Hello and a phone
+  (`KL_SECURITY_KEY_PLATFORM`); without the library the capabilities are 0. The
+  program sees no PIN and no list of accounts there either. It calls the
+  library from a worker thread, one call at a time in a process, and ends the
+  operation in `kl_app_dispatch`; after a dialog that may have shown ended
+  without success, it refuses the next one until the person has used the window
+  (a rule for an honest program's pages, not a protection against a program
+  that calls the library itself). A sign-in's answer does not tell how the
+  authenticator was reached. The Android layer answers "not supported" and
+  reports no capabilities.
 - **Every other device area** (Bluetooth, Wi-Fi control, the phone, printers
   and so on) is answered "not supported". For each function of the public
   headers that the layer does not implement, `unsupported.c` has a stub: a
