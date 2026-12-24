@@ -173,6 +173,16 @@ mutate short-flush "$UAS" 's/UAS_FLUSH_TIMEOUT_MS 60000U/UAS_FLUSH_TIMEOUT_MS 50
 # The commands before the disk is published get the long limits too.
 mutate long-before-publish "$UAS" 's/if \(owner->disk == NULL\)\n\t\treturn UAS_COMMAND_TIMEOUT_MS;/if (owner == NULL)\n\t\treturn UAS_COMMAND_TIMEOUT_MS;/' \
     uas:time-limits
+# A block named below or just above the write is taken as its own.
+mutate block-no-lower "$UAS" 's/\(block < lba \|\|\n\t+ *block - lba >= count\)/(block >= lba + count)/' uas:named-block
+mutate block-upper-off "$UAS" 's/block - lba >= count/block - lba > count/' uas:named-block
+# A field that is not said to be valid is believed, in either format.
+mutate block-fixed-valid "$UAS" 's/\t\tif \(\(sense\[0\] & 0x80U\) == 0\)\n\t\t\treturn 0;\n//' uas:named-block
+mutate block-desc-valid "$UAS" 's/\tif \(\(sense\[offset \+ 2U\] & 0x80U\) == 0\)\n\t\treturn 0;\n//' uas:named-block
+# Only the first descriptor of a sense is looked at.
+mutate block-first-only "$UAS" 's/if \(sense\[offset\] == 0x00U\)\n\t\t\tbreak;/break;/' uas:named-block
+# A descriptor that the sense cuts short is read.
+mutate block-cut-read "$UAS" 's/\t\tif \(size > end - offset\)\n\t\t\treturn 0;\n//' uas:named-block
 # A flush goes on after a recovery that told of a lost write.
 mutate trust-recovery "$UAS" 's/if \(owner->flush_error != 0 && bio->b_op != BIO_READ\)/if (0)/' uas:lost-recovery
 

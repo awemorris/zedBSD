@@ -51,6 +51,7 @@
  *   attention-write  (UAS) a write is told that the device was reset
  *   lost-transport   (UAS) the transport cannot be brought back for a write
  *   time-limits      (UAS) the limit each command is given
+ *   named-block      (UAS) a refused write names a block in the sense
  *
  * Build and run it with tests/usb-disk-sticky-error-host-test.sh.  The last
  * line of a scenario that passes is "NAME: PASS".
@@ -64,6 +65,8 @@
 #include <stdio.h>
 
 void abort(void);
+void *malloc(size_t);
+void free(void *);
 int strcmp(const char *, const char *);
 char *strstr(const char *, const char *);
 
@@ -127,6 +130,8 @@ struct scenario {
 /*
  * How a command ends that the target answers but does not carry out: the SCSI
  * status, and the sense with it (response code 0: a sense that says nothing).
+ * The information field names block, and says whether it is valid; a block of
+ * 0 that is not valid leaves the field out.
  */
 struct refusal {
 	uint8_t status;
@@ -134,6 +139,15 @@ struct refusal {
 	uint8_t key;
 	uint8_t asc;
 	uint8_t ascq;
+	int block_valid;
+	uint64_t block;
+};
+
+/* How the descriptor format places the information descriptor. */
+enum sense_shape {
+	SENSE_PLAIN,
+	SENSE_AFTER_OTHER,
+	SENSE_CUT
 };
 
 /*
@@ -199,6 +213,10 @@ static char in_handle;
 static char out_handle;
 #endif
 
+/* The blocks of the next read or write, and where the descriptors of a sense stand. */
+static uint32_t request_blocks = 1U;
+static enum sense_shape sense_shape;
+
 /* The target, and the sense a refused command left for REQUEST SENSE. */
 static struct target target;
 static int sense_pending;
@@ -239,6 +257,8 @@ static void scenario_uncertain_write(void);
 static void scenario_attention_write(void);
 static void scenario_lost_transport(void);
 static void scenario_time_limits(void);
+static void scenario_named_block(void);
+static void name_block(uint8_t response, int block_valid, uint64_t block, int refused);
 #endif
 static void setup(void);
 static int control_step(void);
@@ -248,7 +268,7 @@ static int request(enum bio_op op);
 static int bring(unsigned opcode, const struct refusal *refusal);
 static void expect_refused(int error);
 static int target_run(const uint8_t *cdb, uint8_t *buffer, size_t length, size_t *moved, int *check);
-static void target_sense(uint8_t *sense);
+static size_t target_sense(uint8_t *sense);
 
 /* The scenarios by name. */
 static const struct scenario scenarios[] = {
@@ -271,6 +291,7 @@ static const struct scenario scenarios[] = {
 	{ "attention-write", scenario_attention_write, 0 },
 	{ "lost-transport", scenario_lost_transport, 0 },
 	{ "time-limits", scenario_time_limits, 0 },
+	{ "named-block", scenario_named_block, 0 },
 #endif
 };
 
@@ -455,9 +476,9 @@ static void
 scenario_bad_sector(void)
 {
 	static const struct refusal bad[] = {
-		{ 2U, 0x70U, 0x03U, 0x0cU, 0x00U },
-		{ 2U, 0x72U, 0x03U, 0x0cU, 0x02U },
-		{ 2U, 0x70U, 0x03U, 0x03U, 0x00U },
+		{ 2U, 0x70U, 0x03U, 0x0cU, 0x00U, 0, 0 },
+		{ 2U, 0x72U, 0x03U, 0x0cU, 0x02U, 0, 0 },
+		{ 2U, 0x70U, 0x03U, 0x03U, 0x00U, 0, 0 },
 	};
 	size_t index;
 	unsigned writes;
@@ -496,7 +517,7 @@ scenario_bad_sector(void)
 static void
 scenario_bad_sector_flush(void)
 {
-	static const struct refusal bad = { 2U, 0x70U, 0x03U, 0x0cU, 0x00U };
+	static const struct refusal bad = { 2U, 0x70U, 0x03U, 0x0cU, 0x00U, 0, 0 };
 	int error;
 
 	/* The flush reports its own error. */
@@ -518,10 +539,10 @@ scenario_lost_write(void)
 	};
 	static const struct refusal lost[] = {
 		/* MEDIUM ERROR in both formats, HARDWARE ERROR, and a key that says nothing. */
-		{ 2U, 0x71U, 0x03U, 0x0cU, 0x00U },
-		{ 2U, 0x73U, 0x03U, 0x0cU, 0x00U },
-		{ 2U, 0x71U, 0x04U, 0x44U, 0x00U },
-		{ 2U, 0x71U, 0x00U, 0x00U, 0x00U },
+		{ 2U, 0x71U, 0x03U, 0x0cU, 0x00U, 0, 0 },
+		{ 2U, 0x73U, 0x03U, 0x0cU, 0x00U, 0, 0 },
+		{ 2U, 0x71U, 0x04U, 0x44U, 0x00U, 0, 0 },
+		{ 2U, 0x71U, 0x00U, 0x00U, 0x00U, 0, 0 },
 	};
 	size_t opcode;
 	size_t index;
@@ -557,11 +578,11 @@ scenario_nothing_lost(void)
 	static const unsigned opcodes[] = { TEST_OPCODE_READ, TARGET_READY };
 	static const struct refusal kept[] = {
 		/* Current errors in both formats. */
-		{ 2U, 0x70U, 0x03U, 0x11U, 0x00U },
-		{ 2U, 0x72U, 0x03U, 0x11U, 0x00U },
+		{ 2U, 0x70U, 0x03U, 0x11U, 0x00U, 0, 0 },
+		{ 2U, 0x72U, 0x03U, 0x11U, 0x00U, 0, 0 },
 		/* Deferred, RECOVERED ERROR. */
-		{ 2U, 0x71U, 0x01U, 0x0cU, 0x01U },
-		{ 2U, 0x73U, 0x01U, 0x0cU, 0x01U },
+		{ 2U, 0x71U, 0x01U, 0x0cU, 0x01U, 0, 0 },
+		{ 2U, 0x73U, 0x01U, 0x0cU, 0x01U, 0, 0 },
 	};
 	size_t opcode;
 	size_t index;
@@ -589,7 +610,7 @@ scenario_nothing_lost(void)
 static void
 scenario_lost_attention(void)
 {
-	static const struct refusal attention = { 2U, 0x71U, 0x06U, 0x29U, 0x00U };
+	static const struct refusal attention = { 2U, 0x71U, 0x06U, 0x29U, 0x00U, 0, 0 };
 	int error;
 
 	error = bring(TARGET_READY, &attention);
@@ -606,7 +627,7 @@ scenario_lost_attention(void)
 static void
 scenario_lost_before(void)
 {
-	static const struct refusal lost = { 2U, 0x71U, 0x03U, 0x0cU, 0x00U };
+	static const struct refusal lost = { 2U, 0x71U, 0x03U, 0x0cU, 0x00U, 0, 0 };
 	struct disk *old;
 	unsigned step;
 	int error;
@@ -635,7 +656,7 @@ scenario_lost_before(void)
 static void
 scenario_lost_recovery(void)
 {
-	static const struct refusal lost = { 2U, 0x71U, 0x03U, 0x0cU, 0x00U };
+	static const struct refusal lost = { 2U, 0x71U, 0x03U, 0x0cU, 0x00U, 0, 0 };
 	int error;
 
 	/* A read that timed out stops a SuperSpeed transport. */
@@ -662,17 +683,17 @@ scenario_uncertain_write(void)
 {
 	static const struct refusal uncertain[] = {
 		/* Deferred errors: a write that had succeeded is lost. */
-		{ 2U, 0x71U, 0x03U, 0x0cU, 0x00U },
-		{ 2U, 0x73U, 0x03U, 0x0cU, 0x00U },
+		{ 2U, 0x71U, 0x03U, 0x0cU, 0x00U, 0, 0 },
+		{ 2U, 0x73U, 0x03U, 0x0cU, 0x00U, 0, 0 },
 		/* HARDWARE ERROR, ILLEGAL REQUEST, DATA PROTECT and ABORTED COMMAND. */
-		{ 2U, 0x70U, 0x04U, 0x44U, 0x00U },
-		{ 2U, 0x70U, 0x05U, 0x24U, 0x00U },
-		{ 2U, 0x70U, 0x07U, 0x27U, 0x00U },
-		{ 2U, 0x72U, 0x0bU, 0x47U, 0x00U },
+		{ 2U, 0x70U, 0x04U, 0x44U, 0x00U, 0, 0 },
+		{ 2U, 0x70U, 0x05U, 0x24U, 0x00U, 0, 0 },
+		{ 2U, 0x70U, 0x07U, 0x27U, 0x00U, 0, 0 },
+		{ 2U, 0x72U, 0x0bU, 0x47U, 0x00U, 0, 0 },
 		/* A sense that says nothing. */
-		{ 2U, 0x00U, 0x03U, 0x0cU, 0x00U },
+		{ 2U, 0x00U, 0x03U, 0x0cU, 0x00U, 0, 0 },
 		/* BUSY: only CHECK CONDITION has a sense. */
-		{ 8U, 0x70U, 0x03U, 0x0cU, 0x00U },
+		{ 8U, 0x70U, 0x03U, 0x0cU, 0x00U, 0, 0 },
 	};
 	struct drv_usb_scsi_sense sense;
 	size_t index;
@@ -712,7 +733,7 @@ scenario_uncertain_write(void)
 static void
 scenario_attention_write(void)
 {
-	static const struct refusal reset = { 2U, 0x70U, 0x06U, 0x29U, 0x00U };
+	static const struct refusal reset = { 2U, 0x70U, 0x06U, 0x29U, 0x00U, 0, 0 };
 	int error;
 
 	/* The write reports its failure, which closes the disk. */
@@ -786,6 +807,106 @@ scenario_time_limits(void)
 	error = control_step();
 	CHECK(error == 0);
 	CHECK(last_limit[TARGET_READY] == 5000U);
+}
+
+/*
+ * A write of the blocks 8 to 15 that meets a bad medium fails alone when the
+ * sense names one of them or none, and keeps the disk from writing when it
+ * names another.
+ */
+static void
+scenario_named_block(void)
+{
+	static const uint8_t formats[] = { 0x70U, 0x72U };
+	struct drv_usb_uas_result *result;
+	uint64_t block;
+	size_t index;
+	size_t offset;
+	int named;
+
+	request_blocks = 8U;
+
+	for (index = 0; index < sizeof(formats) / sizeof(formats[0]); index++) {
+		/* The first and the last block of the write are its own. */
+		name_block(formats[index], 1, 8U, 0);
+		name_block(formats[index], 1, 15U, 0);
+
+		/* The block before, the one after, a far one and the first of the disk are not. */
+		name_block(formats[index], 1, 7U, 1);
+		name_block(formats[index], 1, 16U, 1);
+		name_block(formats[index], 1, 4000U, 1);
+		name_block(formats[index], 1, 0U, 1);
+
+		/* A field that is not said to be valid names nothing. */
+		name_block(formats[index], 0, 4000U, 0);
+	}
+
+	/* The descriptor format holds 64 bits. */
+	name_block(0x72U, 1, ((uint64_t)1 << 32) + 8U, 1);
+
+	/* The information descriptor may follow another one. */
+	sense_shape = SENSE_AFTER_OTHER;
+	name_block(0x72U, 1, 4000U, 1);
+
+	/* A descriptor that the sense cuts short names nothing. */
+	sense_shape = SENSE_CUT;
+	name_block(0x72U, 1, 4000U, 0);
+	sense_shape = SENSE_PLAIN;
+
+	/* Descriptors that run to the end of the buffer are not read past it. */
+	result = malloc(sizeof(*result));
+	CHECK(result != NULL);
+	kern_memset(result, 0, sizeof(*result));
+	result->sense_length = sizeof(result->sense);
+	result->sense[0] = 0x72U;
+	result->sense[7] = 255U;
+	for (offset = 8; offset < 248U; offset += 12U) {
+		result->sense[offset] = 0x01U;
+		result->sense[offset + 1U] = 0x0aU;
+	}
+	result->sense[offset] = 0x00U;
+	result->sense[offset + 1U] = 0x0aU;
+	result->sense[offset + 2U] = 0x80U;
+	named = uas_sense_block(result, &block);
+	CHECK(named == 0);
+	free(result);
+}
+
+/* Refuses one write with a sense that names a block, and checks whether the disk goes on. */
+static void
+name_block(
+	uint8_t response,
+	int block_valid,
+	uint64_t block,
+	int refused)
+{
+	struct refusal bad = { 2U, 0x70U, 0x03U, 0x0cU, 0x00U, 0, 0 };
+	int error;
+
+	bad.response = response;
+	bad.block_valid = block_valid;
+	bad.block = block;
+
+	/* Starts as a disk published anew. */
+	device_state.flush_error = 0;
+	refusals_said = 0;
+
+	/* The write reports its failure either way. */
+	arm_refusal(TEST_OPCODE_WRITE, &bad);
+	error = request(BIO_WRITE);
+	CHECK(error == EIO);
+
+	/* What comes after depends on whose block it was. */
+	if (refused) {
+		expect_refused(EROFS);
+		CHECK(refusals_said == 1U);
+	} else {
+		error = request(BIO_WRITE);
+		CHECK(error == 0);
+		error = request(BIO_FLUSH);
+		CHECK(error == 0);
+		CHECK(refusals_said == 0U);
+	}
 }
 #endif
 
@@ -866,7 +987,7 @@ static int
 request(
 	enum bio_op op)
 {
-	static uint8_t block[TEST_BLOCK_SIZE];
+	static uint8_t block[TEST_BLOCK_SIZE * 8U];
 	struct bio bio;
 	int error;
 
@@ -876,7 +997,7 @@ request(
 	bio.b_disk = device_state.disk;
 	if (op != BIO_FLUSH) {
 		bio.b_mapped_block = 8U;
-		bio.b_block_count = 1U;
+		bio.b_block_count = request_blocks;
 		bio.b_data = block;
 	}
 
@@ -1003,8 +1124,7 @@ target_run(
 		break;
 	case TARGET_SENSE:
 		CHECK(length >= 18U);
-		target_sense(buffer);
-		*moved = 18U;
+		*moved = target_sense(buffer);
 		break;
 	case TARGET_INQUIRY:
 		/* A disk, whose medium can be removed or not. */
@@ -1050,11 +1170,21 @@ target_run(
 	return 0;
 }
 
-/* Writes the sense of the last refusal: what was armed, or the medium may have changed, or left, or nothing. */
-static void
+/*
+ * Writes the sense of the last refusal: what was armed, or the medium may have
+ * changed, or left, or nothing.  Returns its length, 18 bytes unless the
+ * descriptor format holds an information descriptor.
+ */
+static size_t
 target_sense(
 	uint8_t *sense)
 {
+	size_t length;
+	size_t offset;
+	unsigned i;
+	int has_block;
+
+	length = 18U;
 	kern_memset(sense, 0, 18U);
 	sense[0] = 0x70U;
 	sense[7] = 10U;
@@ -1062,15 +1192,53 @@ target_sense(
 	/* The sense that was armed, in the descriptor or in the fixed format. */
 	if (sense_refusal) {
 		sense[0] = target.refusal.response;
+		has_block = target.refusal.block_valid || target.refusal.block != 0;
 		if (target.refusal.response >= 0x72U) {
 			sense[1] = target.refusal.key;
 			sense[2] = target.refusal.asc;
 			sense[3] = target.refusal.ascq;
 			sense[7] = 0;
+
+			/* The information descriptor, perhaps after one of another type. */
+			if (has_block) {
+				offset = 8U;
+				if (sense_shape == SENSE_AFTER_OTHER)
+					offset += 12U;
+
+				kern_memset(sense, 0, offset + 12U);
+				sense[0] = target.refusal.response;
+				sense[1] = target.refusal.key;
+				sense[2] = target.refusal.asc;
+				sense[3] = target.refusal.ascq;
+				sense[7] = (uint8_t)(offset + 4U);
+				if (sense_shape == SENSE_AFTER_OTHER) {
+					sense[8] = 0x01U;
+					sense[9] = 0x0aU;
+				}
+
+				sense[offset] = 0x00U;
+				sense[offset + 1U] = 0x0aU;
+				if (target.refusal.block_valid)
+					sense[offset + 2U] = 0x80U;
+				for (i = 0; i < 8U; i++)
+					sense[offset + 4U + i] = (uint8_t)(target.refusal.block >> ((7U - i) * 8U));
+
+				length = offset + 12U;
+				if (sense_shape == SENSE_CUT)
+					length = offset + 8U;
+			}
 		} else {
 			sense[2] = target.refusal.key;
 			sense[12] = target.refusal.asc;
 			sense[13] = target.refusal.ascq;
+
+			/* The information field of the fixed format, four bytes from byte 3. */
+			if (has_block) {
+				if (target.refusal.block_valid)
+					sense[0] |= 0x80U;
+				for (i = 0; i < 4U; i++)
+					sense[3U + i] = (uint8_t)(target.refusal.block >> ((3U - i) * 8U));
+			}
 		}
 		sense_refusal = 0;
 	}
@@ -1088,6 +1256,9 @@ target_sense(
 		sense[12] = 0x3aU;
 		sense_absent = 0;
 	}
+
+	/* Reports how much of the sense there is. */
+	return length;
 }
 
 /*
@@ -1294,8 +1465,7 @@ drv_usb_uas_transport_execute(
 	/* A refused command brings its sense with it. */
 	if (check != 0) {
 		result->status = (uint8_t)check;
-		result->sense_length = 18U;
-		target_sense(result->sense);
+		result->sense_length = target_sense(result->sense);
 	}
 
 	/* Succeeded: the command has a status. */

@@ -49,6 +49,8 @@ the blocks of that write are lost.
 The write fails with
 .BR EIO ,
 and the disk takes later writes and flushes as before.
+A report that names a block outside the write is not of this kind, and is
+handled as below.
 .PP
 When a write fails in any other way, or a cache flush fails, or the transport
 cannot be brought back for one, the driver cannot tell what reached the medium.

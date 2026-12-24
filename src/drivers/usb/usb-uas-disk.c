@@ -82,6 +82,7 @@ static int uas_quiesce(struct drv_usb_interface *);
 static int uas_submit(struct disk *, struct bio *);
 static void uas_log_refusal(const struct disk *, int);
 static int uas_write_failed_alone(const struct drv_usb_scsi_sense *);
+static int uas_sense_block(const struct drv_usb_uas_result *, uint64_t *);
 static int uas_ioctl(struct disk *, unsigned long, void *);
 static int uas_probe(struct uas_disk *, struct uas_media *, int);
 static int uas_reset_recover(struct uas_disk *);
@@ -385,6 +386,8 @@ uas_log_refusal(
  *  - any other key: the device may have lost its cache (HARDWARE ERROR,
  *    ABORTED COMMAND, UNIT ATTENTION), or may take no write at all (DATA
  *    PROTECT, ILLEGAL REQUEST).
+ *
+ * The caller also checks a block the sense names; see uas_sense_block().
  */
 static int
 uas_write_failed_alone(
@@ -406,6 +409,79 @@ uas_write_failed_alone(
 	return 1;
 }
 
+/*
+ * Reads the block the information field of a sense names.  Returns 1 and sets
+ * the block when the sense is one this driver reads, says that the field is
+ * valid and holds all of it; 0 otherwise.
+ */
+static int
+uas_sense_block(
+	const struct drv_usb_uas_result *result,
+	uint64_t *block)
+{
+	const uint8_t *sense;
+	size_t length;
+	size_t end;
+	size_t offset;
+	size_t size;
+	unsigned response;
+
+	sense = result->sense;
+	length = result->sense_length;
+
+	/* A sense without a byte names nothing. */
+	if (length == 0)
+		return 0;
+
+	/* The fixed format keeps a 32-bit block at byte 3, with a valid bit. */
+	response = sense[0] & 0x7fU;
+	if (response == 0x70U) {
+		if (length < 7)
+			return 0;
+		if ((sense[0] & 0x80U) == 0)
+			return 0;
+		*block = uas_be32(sense + 3);
+
+		/* Succeeded: the sense names a block. */
+		return 1;
+	}
+
+	/* The descriptor format keeps the block in a descriptor of type 00h. */
+	if (response != 0x72U || length < 8)
+		return 0;
+
+	/* The descriptors end at the length the sense gives, or where it was cut. */
+	end = 8U + sense[7];
+	if (end > length)
+		end = length;
+
+	/* Finds the first information descriptor; each is 2 bytes and its length. */
+	for (offset = 8;
+	     offset + 2U <= end;
+	     offset += size) {
+		size = 2U + sense[offset + 1U];
+		if (size > end - offset)
+			return 0;
+		if (sense[offset] == 0x00U)
+			break;
+	}
+
+	/* None was found. */
+	if (offset + 2U > end)
+		return 0;
+
+	/* The descriptor must be long enough to hold the block, and say it is valid. */
+	if (sense[offset + 1U] < 0x0aU)
+		return 0;
+	if ((sense[offset + 2U] & 0x80U) == 0)
+		return 0;
+	*block = ((uint64_t)uas_be32(sense + offset + 4U) << 32) |
+	    uas_be32(sense + offset + 8U);
+
+	/* Succeeded: the sense names a block. */
+	return 1;
+}
+
 static int
 uas_submit(struct disk *disk, struct bio *bio)
 {
@@ -417,7 +493,9 @@ uas_submit(struct disk *disk, struct bio *bio)
 	uint32_t count;
 	size_t expected;
 	unsigned i;
+	uint64_t block;
 	int alone;
+	int named;
 	int kept;
 	int error;
 
@@ -515,6 +593,16 @@ uas_submit(struct disk *disk, struct bio *bio)
 	 */
 	if (error != 0 && bio->b_op == BIO_WRITE && owner->flush_error == 0) {
 		alone = uas_write_failed_alone(&sense);
+
+		/* A block named outside the write tells of another one. */
+		if (alone) {
+			named = uas_sense_block(&result, &block);
+			if (named &&
+			    (block < lba ||
+			     block - lba >= count))
+				alone = 0;
+		}
+
 		if (alone) {
 			kern_logf("usb-uas: %s: the medium did not take a write (lba=%llu blocks=%u sense=%02x/%02x/%02x)\n",
 				  disk->d_name,
