@@ -106,9 +106,12 @@ static vm_value interpreter_bitwise(uint32_t opcode, int32_t left, int32_t right
 static int interpreter_relation(uint32_t opcode, vm_value left, vm_value right);
 static int interpreter_step(struct interpreter *run);
 static int interpreter_step_js(struct interpreter *run, const uint32_t *words, vm_value *registers);
+static PORTABLE_ALWAYS_INLINE int interpreter_operator_body(struct vm_realm *realm, uint32_t opcode, int two, const uint32_t *words, const vm_value *registers, vm_value *value);
 static int interpreter_operator(struct vm_realm *realm, const uint32_t *words, const vm_value *registers, vm_value *value);
-static int interpreter_unary(struct vm_realm *realm, uint32_t opcode, vm_value operand, vm_value *value);
+static PORTABLE_ALWAYS_INLINE int interpreter_unary_body(struct vm_realm *realm, uint32_t opcode, vm_value operand, vm_value *value);
+static PORTABLE_ALWAYS_INLINE int interpreter_property_body(struct interpreter *run, uint32_t opcode, const uint32_t *words, vm_value *registers);
 static int interpreter_property(struct interpreter *run, const uint32_t *words, vm_value *registers);
+static PORTABLE_ALWAYS_INLINE int interpreter_scope_body(struct interpreter *run, uint32_t opcode, const uint32_t *words, vm_value *registers);
 static int interpreter_scope(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static int interpreter_env(vm_value value, uint32_t hops, uint32_t slot, vm_value **place, struct vm_env **owner);
 static int interpreter_step_wasm(struct interpreter *run, const uint32_t *words, vm_value *registers);
@@ -122,7 +125,9 @@ static int interpreter_for_of_next(struct interpreter *run, const uint32_t *word
 static int interpreter_return(struct interpreter *run, vm_value value);
 static int interpreter_unwind(struct interpreter *run);
 static int interpreter_throw_error(struct vm_realm *realm, uint32_t kind, vm_value message);
+static PORTABLE_ALWAYS_INLINE int interpreter_spread_body(struct interpreter *run, uint32_t opcode, const uint32_t *words, vm_value *registers);
 static int interpreter_spread(struct interpreter *run, const uint32_t *words, vm_value *registers);
+static PORTABLE_ALWAYS_INLINE int interpreter_class_body(struct interpreter *run, uint32_t opcode, const uint32_t *words, vm_value *registers);
 static int interpreter_class(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static int interpreter_super_construct(struct interpreter *run, const vm_value *args, unsigned count, vm_value *result);
 static int interpreter_super_construct_array(struct interpreter *run, vm_value array, vm_value *result);
@@ -2719,10 +2724,16 @@ interpreter_step_js(
 	return 0;
 }
 
-/* Computes an operator's value from its operand registers (interpreter_loop computes the same on int32s and numbers). */
-static int
-interpreter_operator(
+/*
+ * Computes an operator's value from its operand registers (interpreter_loop computes the same on int32s and numbers).
+ * The opcode and whether it has two operands (two) are constants where an
+ * instruction's own function calls it, so that only its case is left there.
+ */
+static PORTABLE_ALWAYS_INLINE int
+interpreter_operator_body(
 	struct vm_realm *realm,
+	uint32_t opcode,
+	int two,
 	const uint32_t *words,
 	const vm_value *registers,
 	vm_value *value)
@@ -2735,11 +2746,11 @@ interpreter_operator(
 	/* The operands (a unary operator has only the left). */
 	left = registers[words[2]];
 	right = VM_VALUE_UNDEFINED;
-	if (vm_opcodes[words[0]].operand_count == 3U)
+	if (two)
 		right = registers[words[3]];
 
 	/* The operator. */
-	switch (words[0]) {
+	switch (opcode) {
 	case VM_OP_ADD:
 		status = vm_add(realm, left, right, value);
 		break;
@@ -2804,7 +2815,7 @@ interpreter_operator(
 		status = vm_in(realm, left, right, value);
 		break;
 	default:
-		status = interpreter_unary(realm, words[0], left, value);
+		status = interpreter_unary_body(realm, opcode, left, value);
 		break;
 	}
 
@@ -2816,9 +2827,29 @@ interpreter_operator(
 	return 0;
 }
 
-/* Computes a unary operator's value. */
+/* The same for the step, which has the opcode in the instruction. */
 static int
-interpreter_unary(
+interpreter_operator(
+	struct vm_realm *realm,
+	const uint32_t *words,
+	const vm_value *registers,
+	vm_value *value)
+{
+	int two;
+	int status;
+
+	/* The body with the instruction's opcode and whether it has two operands. */
+	two = vm_opcodes[words[0]].operand_count == 3U;
+	status = interpreter_operator_body(realm, words[0], two, words, registers, value);
+	return status;
+}
+
+/*
+ * Computes a unary operator's value, inline so that the opcode of the
+ * operator's body is known here too.
+ */
+static PORTABLE_ALWAYS_INLINE int
+interpreter_unary_body(
 	struct vm_realm *realm,
 	uint32_t opcode,
 	vm_value operand,
@@ -2911,10 +2942,13 @@ interpreter_unary(
  * deleting, defining and enumerating.  interpreter_loop reads and writes an
  * array's element and goes through the property caches itself: a change here
  * to what those mean is made in the loop too.
+ * The opcode is a constant where an instruction's own function calls it, so
+ * that only its case is left there.
  */
-static int
-interpreter_property(
+static PORTABLE_ALWAYS_INLINE int
+interpreter_property_body(
 	struct interpreter *run,
+	uint32_t opcode,
 	const uint32_t *words,
 	vm_value *registers)
 {
@@ -2932,7 +2966,7 @@ interpreter_property(
 	/* Each instruction; one that computes a value writes it only when it succeeds. */
 	realm = run->realm;
 	strict = interpreter_is_strict(run);
-	switch (words[0]) {
+	switch (opcode) {
 	case VM_OP_NEW_OBJECT:
 		/* A plain object from Object.prototype. */
 		object = vm_object_create(realm->heap, realm->object_prototype);
@@ -2948,10 +2982,10 @@ interpreter_property(
 		registers[words[1]] = vm_value_cell(object);
 		return 0;
 	case VM_OP_GET_PROP:
-		status = vm_get_cached(realm, run->code, (uint32_t)(words - run->code->words), registers[words[2]], run->code->constants[words[3]], &value);
+		status = vm_get_cached(realm, run->code, run->pc, registers[words[2]], run->code->constants[words[3]], &value);
 		break;
 	case VM_OP_PUT_PROP:
-		status = vm_set_cached(realm, run->code, (uint32_t)(words - run->code->words), registers[words[1]], run->code->constants[words[2]], registers[words[3]], strict);
+		status = vm_set_cached(realm, run->code, run->pc, registers[words[1]], run->code->constants[words[2]], registers[words[3]], strict);
 		return status;
 	case VM_OP_GET_ELEM:
 		/* The base must have properties before the key is converted. */
@@ -2993,7 +3027,7 @@ interpreter_property(
 			status = vm_delete(realm, registers[words[2]], key, strict, &value);
 		break;
 	case VM_OP_DEFINE_PROP:
-		status = vm_define_data_cached(realm, run->code, (uint32_t)(words - run->code->words), registers[words[1]], run->code->constants[words[2]], registers[words[3]]);
+		status = vm_define_data_cached(realm, run->code, run->pc, registers[words[1]], run->code->constants[words[2]], registers[words[3]]);
 		return status;
 	case VM_OP_DEFINE_ELEM:
 	case VM_OP_DEFINE_GETTER:
@@ -3002,10 +3036,10 @@ interpreter_property(
 		status = vm_to_key(realm, registers[words[2]], &key);
 		if (status != 0)
 			return status;
-		if (words[0] == VM_OP_DEFINE_ELEM) {
+		if (opcode == VM_OP_DEFINE_ELEM) {
 			status = vm_define_data(realm, registers[words[1]], key, registers[words[3]]);
 		} else {
-			status = vm_define_accessor(realm, registers[words[1]], key, registers[words[3]], words[0] == VM_OP_DEFINE_SETTER);
+			status = vm_define_accessor(realm, registers[words[1]], key, registers[words[3]], opcode == VM_OP_DEFINE_SETTER);
 		}
 
 		/* Reports whether the definition succeeded. */
@@ -3087,6 +3121,20 @@ interpreter_property(
 	/* Succeeded: the value in the first operand's register. */
 	registers[words[1]] = value;
 	return 0;
+}
+
+/* The same for the step, which has the opcode in the instruction. */
+static int
+interpreter_property(
+	struct interpreter *run,
+	const uint32_t *words,
+	vm_value *registers)
+{
+	int status;
+
+	/* The body with the instruction's opcode. */
+	status = interpreter_property_body(run, words[0], words, registers);
+	return status;
 }
 
 /*
@@ -3243,10 +3291,15 @@ interpreter_nullish_element(
 	return status;
 }
 
-/* Runs one instruction on the scope: globals, environments, closures, this and the callee. */
-static int
-interpreter_scope(
+/*
+ * Runs one instruction on the scope: globals, environments, closures, this and the callee.
+ * The opcode is a constant where an instruction's own function calls it, so
+ * that only its case is left there.
+ */
+static PORTABLE_ALWAYS_INLINE int
+interpreter_scope_body(
 	struct interpreter *run,
+	uint32_t opcode,
 	const uint32_t *words,
 	vm_value *registers)
 {
@@ -3272,13 +3325,13 @@ interpreter_scope(
 	frame = &realm->stack[run->base];
 	function = interpreter_function(realm, run->base);
 	strict = interpreter_is_strict(run);
-	switch (words[0]) {
+	switch (opcode) {
 	case VM_OP_GET_GLOBAL:
 	case VM_OP_GET_GLOBAL_TYPEOF:
-		status = vm_get_global_cached(realm, run->code, (uint32_t)(words - run->code->words), run->code->constants[words[2]], words[0] == VM_OP_GET_GLOBAL_TYPEOF, &value);
+		status = vm_get_global_cached(realm, run->code, run->pc, run->code->constants[words[2]], opcode == VM_OP_GET_GLOBAL_TYPEOF, &value);
 		break;
 	case VM_OP_PUT_GLOBAL:
-		status = vm_put_global_cached(realm, run->code, (uint32_t)(words - run->code->words), run->code->constants[words[1]], registers[words[2]], strict);
+		status = vm_put_global_cached(realm, run->code, run->pc, run->code->constants[words[1]], registers[words[2]], strict);
 		return status;
 	case VM_OP_DEFINE_GLOBAL_VAR:
 		status = vm_define_global_var(realm, run->code->constants[words[1]]);
@@ -3454,6 +3507,20 @@ interpreter_scope(
 	/* Succeeded: the value in the first operand's register. */
 	registers[words[1]] = value;
 	return 0;
+}
+
+/* The same for the step, which has the opcode in the instruction. */
+static int
+interpreter_scope(
+	struct interpreter *run,
+	const uint32_t *words,
+	vm_value *registers)
+{
+	int status;
+
+	/* The body with the instruction's opcode. */
+	status = interpreter_scope_body(run, words[0], words, registers);
+	return status;
 }
 
 /*
@@ -4220,10 +4287,15 @@ interpreter_unwind(
 	}
 }
 
-/* Runs one instruction of spreading and destructuring. */
-static int
-interpreter_spread(
+/*
+ * Runs one instruction of spreading and destructuring.
+ * The opcode is a constant where an instruction's own function calls it, so
+ * that only its case is left there.
+ */
+static PORTABLE_ALWAYS_INLINE int
+interpreter_spread_body(
 	struct interpreter *run,
+	uint32_t opcode,
 	const uint32_t *words,
 	vm_value *registers)
 {
@@ -4236,7 +4308,7 @@ interpreter_spread(
 
 	/* Each instruction; one that computes a value writes it only when it succeeds. */
 	realm = run->realm;
-	switch (words[0]) {
+	switch (opcode) {
 	case VM_OP_DELEGATE_START:
 		status = vm_delegate_start(realm, registers[words[2]], &value);
 		break;
@@ -4348,10 +4420,29 @@ interpreter_spread(
 	return 0;
 }
 
-/* Runs one instruction of classes. */
+/* The same for the step, which has the opcode in the instruction. */
 static int
-interpreter_class(
+interpreter_spread(
 	struct interpreter *run,
+	const uint32_t *words,
+	vm_value *registers)
+{
+	int status;
+
+	/* The body with the instruction's opcode. */
+	status = interpreter_spread_body(run, words[0], words, registers);
+	return status;
+}
+
+/*
+ * Runs one instruction of classes.
+ * The opcode is a constant where an instruction's own function calls it, so
+ * that only its case is left there.
+ */
+static PORTABLE_ALWAYS_INLINE int
+interpreter_class_body(
+	struct interpreter *run,
+	uint32_t opcode,
 	const uint32_t *words,
 	vm_value *registers)
 {
@@ -4364,7 +4455,7 @@ interpreter_class(
 
 	/* Each instruction; one that computes a value writes it only when it succeeds. */
 	realm = run->realm;
-	switch (words[0]) {
+	switch (opcode) {
 	case VM_OP_LOAD_NEW_TARGET:
 		value = realm->stack[run->base + FRAME_NEW_TARGET];
 		status = 0;
@@ -4460,6 +4551,20 @@ interpreter_class(
 	/* Succeeded: the value in the first operand's register. */
 	registers[words[1]] = value;
 	return 0;
+}
+
+/* The same for the step, which has the opcode in the instruction. */
+static int
+interpreter_class(
+	struct interpreter *run,
+	const uint32_t *words,
+	vm_value *registers)
+{
+	int status;
+
+	/* The body with the instruction's opcode. */
+	status = interpreter_class_body(run, words[0], words, registers);
+	return status;
 }
 
 /*
