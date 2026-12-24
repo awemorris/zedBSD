@@ -1062,7 +1062,10 @@ ir_build_loop_phis(
 /*
  * Takes out the phis that stand for one value besides themselves, and writes
  * that value wherever they were used.  The phis are gone over from the front
- * and from the back in turn until nothing changes.
+ * and from the back in turn until nothing changes.  A phi whose one value is
+ * typed stays: the instructions that used it were specialized while it was
+ * boxed, and the typing of the phis gives it that value's kind and folds or
+ * converts their checks.
  */
 static int
 ir_build_trivial_phis(
@@ -1111,7 +1114,7 @@ ir_build_trivial_phis(
 			error = ir_build_phi_value(graph, forward, node, &value);
 			if (error != 0)
 				return error;
-			if (value == node)
+			if (value == node || graph->nodes[value].repr != VM_JIT_REPR_BOXED)
 				continue;
 			forward[node] = value;
 			vm_jit_ir_unlink(graph, node);
