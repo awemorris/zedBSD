@@ -519,13 +519,18 @@ enum css_property {
 	CSS_PROP_SCALE_Y,
 	CSS_PROP_SCALE_Z,
 	CSS_PROP_APPEARANCE,
-	/* The first layer of the mask: its image, repeat, position (x, y) and size (width, height), as the background's. */
+	/* The mask's image, repeat, position (x, y) and size (width, height), as the background's; a value each layer (the style's mask_* fields hold the first). */
 	CSS_PROP_MASK_IMAGE,
 	CSS_PROP_MASK_REPEAT,
 	CSS_PROP_MASK_POSITION_X,
 	CSS_PROP_MASK_POSITION_Y,
 	CSS_PROP_MASK_SIZE_WIDTH,
 	CSS_PROP_MASK_SIZE_HEIGHT,
+	/* The longhands of the mask's layers that have no field of their own in a style. */
+	CSS_PROP_MASK_CLIP,
+	CSS_PROP_MASK_ORIGIN,
+	CSS_PROP_MASK_COMPOSITE,
+	CSS_PROP_MASK_MODE,
 	CSS_PROP_LETTER_SPACING,
 	CSS_PROP_WORD_SPACING,
 	/* The border image's five longhands, in this order (the shorthand writes them as one run). */

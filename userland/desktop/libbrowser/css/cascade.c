@@ -539,6 +539,9 @@ struct cascade_work {
 	 */
 	struct css_background_more bg_work;
 	int bg_pending;
+	/* The same for the lists of the mask's layers (mask_pending). */
+	struct css_mask_more mask_work;
+	int mask_pending;
 	/* The same for the lists of the animations (anim_pending). */
 	struct css_animation_more anim_work;
 	int anim_pending;
@@ -1490,6 +1493,16 @@ static struct css_background_more *cascade_background_work(struct css_engine *en
 static void cascade_background_flush(struct css_engine *engine, struct css_style *style);
 static void cascade_background_copy(struct css_background_more *to, int to_slot, const struct css_background_more *from, int from_slot, int property);
 static int cascade_background_list(int property);
+static void cascade_mask_item(struct css_engine *engine, struct css_style *style, int property, const struct css_value *value);
+static void cascade_mask(struct css_engine *engine, struct css_style *style, int property, const struct css_value *value);
+static void cascade_mask_inherit(struct css_engine *engine, struct css_style *style, const struct css_style *parent, int property);
+static void cascade_mask_fields(const struct css_style *style, struct css_mask_more *more);
+static struct css_mask_more *cascade_mask_work(struct css_engine *engine, const struct css_style *style);
+static void cascade_mask_flush(struct css_engine *engine, struct css_style *style);
+static void cascade_mask_copy(struct css_mask_more *to, int to_slot, const struct css_mask_more *from, int from_slot, int property);
+static void cascade_mask_word_put(struct css_mask_more *more, int slot, int property, int word);
+static int cascade_mask_list(int property);
+static int cascade_mask_property(int property);
 static void cascade_animation_item(struct css_style *style, int property, const struct css_value *value);
 static void cascade_animation_list_apply(struct css_engine *engine, struct css_style *style, int property, const struct css_value *value);
 static void cascade_animation_inherit(struct css_engine *engine, struct css_style *style, const struct css_style *parent, int property);
@@ -4488,6 +4501,12 @@ css_style_paint_fits(
 	    kept->background_attachment != style->background_attachment)
 		return 0;
 
+	/* The mask's layers: the same, by their contents (the box has a copy of its own). */
+	if ((kept->mask_more == NULL) != (style->mask_more == NULL))
+		return 0;
+	if (kept->mask_more != NULL && memcmp(kept->mask_more, style->mask_more, sizeof(*kept->mask_more)) != 0)
+		return 0;
+
 	/* The lists of the layers. */
 	if (kept->background_more == NULL || style->background_more == NULL)
 		return kept->background_more == style->background_more;
@@ -5211,6 +5230,7 @@ css_engine_apply_text(
 		for (index = 0; index < count; index++)
 			cascade_apply(engine, style, parent, &declarations[index]);
 		cascade_background_flush(engine, style);
+		cascade_mask_flush(engine, style);
 		cascade_animation_flush(engine, style);
 	}
 	wb_arena_release(&arena);
@@ -5873,6 +5893,7 @@ cascade_compute(
 	/* Starts from the initial values, with the inherited ones from the parent. */
 	css_initial_style(style);
 	engine->work.bg_pending = 0;
+	engine->work.mask_pending = 0;
 	engine->work.anim_pending = 0;
 
 	/* A view transition group begins with the UA's transform, which the author's rules may replace. */
@@ -6289,8 +6310,9 @@ cascade_compute(
 			style->view_transition_class = NULL;
 	}
 
-	/* The style keeps the background layers the declarations made. */
+	/* The style keeps the background and mask layers the declarations made. */
 	cascade_background_flush(engine, style);
+	cascade_mask_flush(engine, style);
 	cascade_animation_flush(engine, style);
 	if (engine->work.times != NULL) {
 		now = cascade_clock(engine);
@@ -6788,6 +6810,7 @@ css_initial_style(
 	style->background_color = 0;
 	style->background_image = NULL;
 	style->background_more = NULL;
+	style->mask_more = NULL;
 	style->animation_more = NULL;
 	style->background_density = 1.0f;
 	style->background_repeat = CSS_REPEAT_BOTH;
@@ -19919,35 +19942,17 @@ cascade_apply(
 		cascade_background(engine, style, property, value);
 		break;
 	case CSS_PROP_MASK_IMAGE:
-		style->mask_image = NULL;
-		style->mask_gradient = NULL;
-		style->mask_density = 1.0f;
-		if (value->kind == CSS_VALUE_URL) {
-			style->mask_image = value->url;
-			if (value->number > 0.0f)
-				style->mask_density = value->number;
-		}
-		if (value->kind == CSS_VALUE_GRADIENT)
-			style->mask_gradient = cascade_gradient(engine, value->gradient, style->font_size);
-		break;
 	case CSS_PROP_MASK_REPEAT:
-		style->mask_repeat = value->keyword;
-		break;
 	case CSS_PROP_MASK_POSITION_X:
 	case CSS_PROP_MASK_POSITION_Y:
-		style->mask_position[property - CSS_PROP_MASK_POSITION_X] = cascade_length(engine, value, style->font_size);
-		break;
 	case CSS_PROP_MASK_SIZE_WIDTH:
-		style->mask_size_keyword = CSS_BACKGROUND_SIZE_LENGTHS;
-		if (value->kind == CSS_VALUE_KEYWORD && (value->keyword == CSS_BACKGROUND_SIZE_CONTAIN || value->keyword == CSS_BACKGROUND_SIZE_COVER)) {
-			style->mask_size_keyword = value->keyword;
-			style->mask_size[0].unit = CSS_UNIT_AUTO;
-			break;
-		}
-		style->mask_size[0] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
-		break;
 	case CSS_PROP_MASK_SIZE_HEIGHT:
-		style->mask_size[1] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+	case CSS_PROP_MASK_CLIP:
+	case CSS_PROP_MASK_ORIGIN:
+	case CSS_PROP_MASK_COMPOSITE:
+	case CSS_PROP_MASK_MODE:
+		/* Each of these has a value for every layer of the mask. */
+		cascade_mask(engine, style, property, value);
 		break;
 	case CSS_PROP_BORDER_IMAGE_SOURCE:
 	case CSS_PROP_BORDER_IMAGE_SLICE:
@@ -21261,20 +21266,31 @@ cascade_inherit(
 		style->mask_image = parent->mask_image;
 		style->mask_density = parent->mask_density;
 		style->mask_gradient = parent->mask_gradient;
+		cascade_mask_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_MASK_REPEAT:
 		style->mask_repeat = parent->mask_repeat;
+		cascade_mask_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_MASK_POSITION_X:
 	case CSS_PROP_MASK_POSITION_Y:
 		style->mask_position[property - CSS_PROP_MASK_POSITION_X] = parent->mask_position[property - CSS_PROP_MASK_POSITION_X];
+		cascade_mask_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_MASK_SIZE_WIDTH:
 		style->mask_size_keyword = parent->mask_size_keyword;
 		style->mask_size[0] = parent->mask_size[0];
+		cascade_mask_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_MASK_SIZE_HEIGHT:
 		style->mask_size[1] = parent->mask_size[1];
+		cascade_mask_inherit(engine, style, parent, property);
+		break;
+	case CSS_PROP_MASK_CLIP:
+	case CSS_PROP_MASK_ORIGIN:
+	case CSS_PROP_MASK_COMPOSITE:
+	case CSS_PROP_MASK_MODE:
+		cascade_mask_inherit(engine, style, parent, property);
 		break;
 	case CSS_PROP_BORDER_IMAGE_SOURCE:
 	case CSS_PROP_BORDER_IMAGE_SLICE:
@@ -24388,6 +24404,16 @@ cascade_animation_others(
 			work[0] = *style;
 			work[1] = *style;
 
+			/* A mask's longhands do not mix: the nearer keyframe's value is applied to the style itself, whose lists take it at once. */
+			if (cascade_mask_property(group)) {
+				chosen = share < 0.5f ? from_frame : to_frame;
+				if (chosen != NULL) {
+					(void)cascade_animation_group_frame(engine, style, parent, chosen, group, 1);
+					cascade_mask_flush(engine, style);
+				}
+				continue;
+			}
+
 			/* A background longhand mixes its list of the layers into the lists the animation ends with, which the style takes at the end. */
 			if (group >= CSS_PROP_BACKGROUND_IMAGE && group <= CSS_PROP_BACKGROUND_SIZE_HEIGHT) {
 				if (!layered) {
@@ -26099,6 +26125,363 @@ cascade_background_inherit(
 	more->count[list] = from.count[list];
 }
 
+/*
+ * Applies one entry of a mask longhand's value to the style's own field, for
+ * the longhands that have one: the value of the first layer.
+ */
+static void
+cascade_mask_item(
+	struct css_engine *engine,
+	struct css_style *style,
+	int property,
+	const struct css_value *value)
+{
+	/* The longhand's field or fields. */
+	switch (property) {
+	case CSS_PROP_MASK_IMAGE:
+		style->mask_image = NULL;
+		style->mask_gradient = NULL;
+		style->mask_density = 1.0f;
+		if (value->kind == CSS_VALUE_URL) {
+			style->mask_image = value->url;
+			if (value->number > 0.0f)
+				style->mask_density = value->number;
+		}
+		if (value->kind == CSS_VALUE_GRADIENT)
+			style->mask_gradient = cascade_gradient(engine, value->gradient, style->font_size);
+		break;
+	case CSS_PROP_MASK_REPEAT:
+		style->mask_repeat = value->keyword;
+		break;
+	case CSS_PROP_MASK_POSITION_X:
+	case CSS_PROP_MASK_POSITION_Y:
+		style->mask_position[property - CSS_PROP_MASK_POSITION_X] = cascade_length(engine, value, style->font_size);
+		break;
+	case CSS_PROP_MASK_SIZE_WIDTH:
+		/* contain and cover size both sides; otherwise the width. */
+		style->mask_size_keyword = CSS_BACKGROUND_SIZE_LENGTHS;
+		if (value->kind == CSS_VALUE_KEYWORD && (value->keyword == CSS_BACKGROUND_SIZE_CONTAIN || value->keyword == CSS_BACKGROUND_SIZE_COVER)) {
+			style->mask_size_keyword = value->keyword;
+			style->mask_size[0].unit = CSS_UNIT_AUTO;
+			break;
+		}
+
+		/* A width of lengths. */
+		style->mask_size[0] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		break;
+	case CSS_PROP_MASK_SIZE_HEIGHT:
+		style->mask_size[1] = cascade_nonnegative(cascade_length(engine, value, style->font_size));
+		break;
+	default:
+		break;
+	}
+}
+
+/*
+ * Applies a mask longhand's value, which has an entry for each layer when it
+ * is a list: the style's own fields end up with the first entry, and the
+ * lists with all of them.
+ */
+static void
+cascade_mask(
+	struct css_engine *engine,
+	struct css_style *style,
+	int property,
+	const struct css_value *value)
+{
+	struct css_mask_more *more;
+	struct css_mask_more entry;
+	static const struct css_mask_more none;
+	const struct css_value *item;
+	int layers;
+	int index;
+	int listed;
+
+	/* The four longhands the style has no field for are kept in the lists alone. */
+	listed = property >= CSS_PROP_MASK_CLIP;
+
+	/* One layer, with no list to keep: only the style's own field changes, and an initial value of a longhand with none changes nothing. */
+	if (value->kind != CSS_VALUE_LAYERS && style->mask_more == NULL && !engine->work.mask_pending) {
+		if (!listed) {
+			cascade_mask_item(engine, style, property, value);
+			return;
+		}
+		if (value->keyword == 0)
+			return;
+	}
+
+	/* The lists as they are now. */
+	more = cascade_mask_work(engine, style);
+
+	/* How many entries the value has. */
+	layers = 1;
+	if (value->kind == CSS_VALUE_LAYERS && value->layers != NULL && value->layers->count > 1) {
+		layers = (int)value->layers->count;
+		if (layers > CSS_BACKGROUND_LAYERS)
+			layers = CSS_BACKGROUND_LAYERS;
+	}
+
+	/* The last entry first, so that the style's fields end with the first one. */
+	for (index = layers - 1; index >= 0; index--) {
+		item = value;
+		if (value->kind == CSS_VALUE_LAYERS && value->layers != NULL)
+			item = &value->layers->items[index];
+		if (listed) {
+			cascade_mask_word_put(more, index, property, item->keyword);
+			continue;
+		}
+		cascade_mask_item(engine, style, property, item);
+		cascade_mask_fields(style, &entry);
+		cascade_mask_copy(more, index, &entry, 0, property);
+	}
+
+	/* The slots past the entries are empty. */
+	for (index = layers; index < CSS_BACKGROUND_LAYERS; index++)
+		cascade_mask_copy(more, index, &none, 0, property);
+	more->count[cascade_mask_list(property)] = layers;
+}
+
+/*
+ * Copies one mask longhand's list from another style (the longhand's own
+ * fields were copied already): the entries of every layer.
+ */
+static void
+cascade_mask_inherit(
+	struct css_engine *engine,
+	struct css_style *style,
+	const struct css_style *parent,
+	int property)
+{
+	struct css_mask_more *more;
+	struct css_mask_more from;
+	int list;
+	int index;
+
+	/* Neither has a list to keep: the fields copied are all there is, and the others are initial. */
+	if (style->mask_more == NULL && !engine->work.mask_pending && parent->mask_more == NULL)
+		return;
+
+	/* Both sets of lists. */
+	more = cascade_mask_work(engine, style);
+	if (parent->mask_more != NULL)
+		memcpy(&from, parent->mask_more, sizeof(from));
+	else
+		cascade_mask_fields(parent, &from);
+
+	/* The parent's entries replace the style's. */
+	list = cascade_mask_list(property);
+	for (index = 0; index < CSS_BACKGROUND_LAYERS; index++)
+		cascade_mask_copy(more, index, &from, index, property);
+	more->count[list] = from.count[list];
+}
+
+/*
+ * Makes lists of one entry each from a style's own mask fields (the longhands
+ * with no field have their initial values).
+ */
+static void
+cascade_mask_fields(
+	const struct css_style *style,
+	struct css_mask_more *more)
+{
+	int list;
+
+	/* One entry in every list. */
+	memset(more, 0, sizeof(*more));
+	for (list = 0; list < CSS_MASK_LISTS; list++)
+		more->count[list] = 1;
+	more->image[0] = style->mask_image;
+	more->density[0] = style->mask_density;
+	more->gradient[0] = style->mask_gradient;
+	more->repeat[0] = style->mask_repeat;
+	more->position[0][0] = style->mask_position[0];
+	more->position[1][0] = style->mask_position[1];
+	more->size_keyword[0] = style->mask_size_keyword;
+	more->size[0][0] = style->mask_size[0];
+	more->size[1][0] = style->mask_size[1];
+}
+
+/*
+ * Gives the lists of the mask's layers of the style being computed: the
+ * layers it keeps (or the one layer its own fields hold) on the first call
+ * while its declarations are applied, then the same lists, which each
+ * declaration changes in turn.  The style keeps them when the declarations
+ * end (cascade_mask_flush).
+ */
+static struct css_mask_more *
+cascade_mask_work(
+	struct css_engine *engine,
+	const struct css_style *style)
+{
+	/* The first call: the lists as the style has them now. */
+	if (!engine->work.mask_pending) {
+		if (style->mask_more != NULL)
+			memcpy(&engine->work.mask_work, style->mask_more, sizeof(engine->work.mask_work));
+		else
+			cascade_mask_fields(style, &engine->work.mask_work);
+		engine->work.mask_pending = 1;
+	}
+	return &engine->work.mask_work;
+}
+
+/*
+ * Makes the style keep the lists the declarations applied to it ended with
+ * (nothing happens when none touched them): none when every list has one
+ * entry and the longhands with no field are initial, otherwise the engine's
+ * copy of them (when memory runs out, only the first layer is kept).
+ */
+static void
+cascade_mask_flush(
+	struct css_engine *engine,
+	struct css_style *style)
+{
+	const struct css_mask_more *more;
+	int list;
+	int plain;
+
+	/* No declaration needed the lists. */
+	if (!engine->work.mask_pending)
+		return;
+	engine->work.mask_pending = 0;
+	more = &engine->work.mask_work;
+
+	/* Whether the style's own fields hold all of it. */
+	plain = 1;
+	for (list = 0; list < CSS_MASK_LISTS; list++) {
+		if (more->count[list] > 1)
+			plain = 0;
+	}
+	if (more->origin[0] != 0 || more->clip[0] != 0 || more->composite[0] != 0 || more->mode[0] != 0)
+		plain = 0;
+	style->mask_more = NULL;
+	if (plain)
+		return;
+
+	/* The engine keeps one copy for each different content. */
+	style->mask_more = cascade_keep(engine, more, sizeof(*more));
+}
+
+/*
+ * Copies one mask longhand's entry of one layer from a set of lists to
+ * another (the lists' counts are not touched).
+ */
+static void
+cascade_mask_copy(
+	struct css_mask_more *to,
+	int to_slot,
+	const struct css_mask_more *from,
+	int from_slot,
+	int property)
+{
+	/* The longhand's arrays. */
+	switch (property) {
+	case CSS_PROP_MASK_IMAGE:
+		to->image[to_slot] = from->image[from_slot];
+		to->density[to_slot] = from->density[from_slot];
+		to->gradient[to_slot] = from->gradient[from_slot];
+		break;
+	case CSS_PROP_MASK_REPEAT:
+		to->repeat[to_slot] = from->repeat[from_slot];
+		break;
+	case CSS_PROP_MASK_POSITION_X:
+		to->position[0][to_slot] = from->position[0][from_slot];
+		break;
+	case CSS_PROP_MASK_POSITION_Y:
+		to->position[1][to_slot] = from->position[1][from_slot];
+		break;
+	case CSS_PROP_MASK_SIZE_WIDTH:
+		to->size_keyword[to_slot] = from->size_keyword[from_slot];
+		to->size[0][to_slot] = from->size[0][from_slot];
+		break;
+	case CSS_PROP_MASK_SIZE_HEIGHT:
+		to->size[1][to_slot] = from->size[1][from_slot];
+		break;
+	case CSS_PROP_MASK_ORIGIN:
+		to->origin[to_slot] = from->origin[from_slot];
+		break;
+	case CSS_PROP_MASK_CLIP:
+		to->clip[to_slot] = from->clip[from_slot];
+		break;
+	case CSS_PROP_MASK_COMPOSITE:
+		to->composite[to_slot] = from->composite[from_slot];
+		break;
+	case CSS_PROP_MASK_MODE:
+		to->mode[to_slot] = from->mode[from_slot];
+		break;
+	default:
+		break;
+	}
+}
+
+/* Puts the keyword of a longhand with no field of the style's own in a layer's slot. */
+static void
+cascade_mask_word_put(
+	struct css_mask_more *more,
+	int slot,
+	int property,
+	int word)
+{
+	switch (property) {
+	case CSS_PROP_MASK_ORIGIN:
+		more->origin[slot] = (unsigned char)word;
+		break;
+	case CSS_PROP_MASK_CLIP:
+		more->clip[slot] = (unsigned char)word;
+		break;
+	case CSS_PROP_MASK_COMPOSITE:
+		more->composite[slot] = (unsigned char)word;
+		break;
+	case CSS_PROP_MASK_MODE:
+		more->mode[slot] = (unsigned char)word;
+		break;
+	default:
+		break;
+	}
+}
+
+/* Tells which of the mask's lists a longhand is. */
+static int
+cascade_mask_list(
+	int property)
+{
+	/* Each longhand has its own list. */
+	switch (property) {
+	case CSS_PROP_MASK_IMAGE:
+		return CSS_MASK_LIST_IMAGE;
+	case CSS_PROP_MASK_REPEAT:
+		return CSS_MASK_LIST_REPEAT;
+	case CSS_PROP_MASK_POSITION_X:
+		return CSS_MASK_LIST_POSITION_X;
+	case CSS_PROP_MASK_POSITION_Y:
+		return CSS_MASK_LIST_POSITION_Y;
+	case CSS_PROP_MASK_SIZE_WIDTH:
+		return CSS_MASK_LIST_SIZE_WIDTH;
+	case CSS_PROP_MASK_SIZE_HEIGHT:
+		return CSS_MASK_LIST_SIZE_HEIGHT;
+	case CSS_PROP_MASK_ORIGIN:
+		return CSS_MASK_LIST_ORIGIN;
+	case CSS_PROP_MASK_CLIP:
+		return CSS_MASK_LIST_CLIP;
+	case CSS_PROP_MASK_COMPOSITE:
+		return CSS_MASK_LIST_COMPOSITE;
+	default:
+		break;
+	}
+
+	/* The last one. */
+	return CSS_MASK_LIST_MODE;
+}
+
+/* Tells whether a property is one of the mask's longhands. */
+static int
+cascade_mask_property(
+	int property)
+{
+	if (property >= CSS_PROP_MASK_IMAGE && property <= CSS_PROP_MASK_MODE)
+		return 1;
+	return 0;
+}
+
 /* Applies one entry of an animation longhand's value to the style's own field: the value of the first animation. */
 static void
 cascade_animation_item(
@@ -26494,6 +26877,91 @@ css_background_layer(
 	layer->size[1] = more->size[1][index % more->count[CSS_BG_LIST_SIZE_HEIGHT]];
 }
 
+/* How many layers a style's mask has: the entries of its image list. */
+int
+css_mask_layer_count(
+	const struct css_style *style)
+{
+	/* One layer when no list has more than an entry. */
+	if (style->mask_more == NULL)
+		return 1;
+	return style->mask_more->count[CSS_MASK_LIST_IMAGE];
+}
+
+/*
+ * Resolves the entries of the lists for one layer of a mask: a list shorter
+ * than the image list repeats from its start, and a longer one is cut off.
+ */
+void
+css_mask_layer(
+	const struct css_style *style,
+	int index,
+	struct css_mask_layer *layer)
+{
+	const struct css_mask_more *more;
+	int slot;
+
+	/* One layer with the initial origin, clip, composite and mode: the style's own fields. */
+	memset(layer, 0, sizeof(*layer));
+	more = style->mask_more;
+	if (more == NULL) {
+		layer->base.image = style->mask_image;
+		layer->base.density = style->mask_density;
+		layer->base.gradient = style->mask_gradient;
+		layer->base.repeat = style->mask_repeat;
+		layer->base.position[0] = style->mask_position[0];
+		layer->base.position[1] = style->mask_position[1];
+		layer->base.size_keyword = style->mask_size_keyword;
+		layer->base.size[0] = style->mask_size[0];
+		layer->base.size[1] = style->mask_size[1];
+		return;
+	}
+
+	/* The image list. */
+	slot = index % more->count[CSS_MASK_LIST_IMAGE];
+	layer->base.image = more->image[slot];
+	layer->base.density = more->density[slot];
+	layer->base.gradient = more->gradient[slot];
+
+	/* The other lists, each cycled over its own length. */
+	layer->base.repeat = more->repeat[index % more->count[CSS_MASK_LIST_REPEAT]];
+	layer->base.position[0] = more->position[0][index % more->count[CSS_MASK_LIST_POSITION_X]];
+	layer->base.position[1] = more->position[1][index % more->count[CSS_MASK_LIST_POSITION_Y]];
+	slot = index % more->count[CSS_MASK_LIST_SIZE_WIDTH];
+	layer->base.size_keyword = more->size_keyword[slot];
+	layer->base.size[0] = more->size[0][slot];
+	layer->base.size[1] = more->size[1][index % more->count[CSS_MASK_LIST_SIZE_HEIGHT]];
+	layer->origin = more->origin[index % more->count[CSS_MASK_LIST_ORIGIN]];
+	layer->clip = more->clip[index % more->count[CSS_MASK_LIST_CLIP]];
+	layer->composite = more->composite[index % more->count[CSS_MASK_LIST_COMPOSITE]];
+	layer->mode = more->mode[index % more->count[CSS_MASK_LIST_MODE]];
+
+	/* The clip as a background's, which the painting of a layer reads; no-clip leaves the border box. */
+	if (layer->clip != CSS_MASK_NO_CLIP)
+		layer->base.clip = layer->clip;
+}
+
+/* Tells whether some layer of a style's mask has an image or a gradient. */
+int
+css_style_masked(
+	const struct css_style *style)
+{
+	struct css_mask_layer layer;
+	int layers;
+	int index;
+
+	/* Each layer, in order. */
+	layers = css_mask_layer_count(style);
+	for (index = 0; index < layers; index++) {
+		css_mask_layer(style, index, &layer);
+		if (layer.base.image != NULL || layer.base.gradient != NULL)
+			return 1;
+	}
+
+	/* Every layer is none. */
+	return 0;
+}
+
 /*
  * Resolves a style's border image: the initial values when the style has none.
  */
@@ -26864,6 +27332,7 @@ cascade_gradients_color(
 	struct css_style *style)
 {
 	struct css_background_more more;
+	struct css_mask_more mask;
 	struct css_border_image image;
 	struct css_shape shape;
 	const void *kept;
@@ -26888,6 +27357,22 @@ cascade_gradients_color(
 		kept = wants ? cascade_keep(engine, &more, sizeof(more)) : NULL;
 		if (kept != NULL)
 			style->background_more = kept;
+	}
+
+	/* The mask's layers likewise. */
+	if (style->mask_more != NULL) {
+		memcpy(&mask, style->mask_more, sizeof(mask));
+		wants = 0;
+		for (slot = 0; slot < CSS_BACKGROUND_LAYERS; slot++) {
+			kept = cascade_gradient_color(engine, mask.gradient[slot], style->color);
+			if (kept != mask.gradient[slot]) {
+				mask.gradient[slot] = kept;
+				wants = 1;
+			}
+		}
+		kept = wants ? cascade_keep(engine, &mask, sizeof(mask)) : NULL;
+		if (kept != NULL)
+			style->mask_more = kept;
 	}
 
 	/* The border image's. */
