@@ -38,6 +38,7 @@
 #include "vm/bytecode.h"
 #include "vm/internal.h"
 #include "vm/interpreter-run.h"
+#include "vm/jit/feedback.h"
 #include "base/stats.h"
 
 #include <errno.h>
@@ -89,6 +90,12 @@ struct interpreter_op {
 		int (*f4)(struct interpreter *run, uint32_t a, uint64_t cb, uint32_t d);
 		int (*f5)(struct interpreter *run, uint32_t a, uint64_t cb, uint64_t ed);
 	} function;
+};
+
+/* An instruction whose function records the operands, and that function. */
+struct interpreter_noted {
+	uint32_t opcode;
+	struct interpreter_op own;
 };
 
 static int interpreter_push(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint32_t caller, uint32_t return_pc, uint64_t result_slot, vm_value new_target, uint32_t *base);
@@ -5787,6 +5794,99 @@ interpreter_op_call(
 }
 
 /*
+ * The instructions' own functions of a unit that records what its numbers
+ * were (vm/jit/feedback.h): the kinds of the operands, which the record reads
+ * from the frame, then the instruction.  Nothing is held across the record,
+ * which makes no cell.
+ */
+
+/* The recording function of an instruction of one operand. */
+#define INTERPRETER_NOTED2(name) \
+static int interpreter_noted_##name(struct interpreter *run, uint32_t a, uint32_t b); \
+\
+static int \
+interpreter_noted_##name( \
+	struct interpreter *run, \
+	uint32_t a, \
+	uint32_t b) \
+{ \
+	int status; \
+\
+	/* The operand's kind first, then the instruction. */ \
+	vm_jit_feedback_note(run); \
+	status = interpreter_op_##name(run, a, b); \
+	return status; \
+}
+
+/* The same for an instruction of two operands. */
+#define INTERPRETER_NOTED3(name) \
+static int interpreter_noted_##name(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c); \
+\
+static int \
+interpreter_noted_##name( \
+	struct interpreter *run, \
+	uint32_t a, \
+	uint32_t b, \
+	uint32_t c) \
+{ \
+	int status; \
+\
+	/* The operands' kinds first, then the instruction. */ \
+	vm_jit_feedback_note(run); \
+	status = interpreter_op_##name(run, a, b, c); \
+	return status; \
+}
+
+INTERPRETER_NOTED3(add)
+INTERPRETER_NOTED3(sub)
+INTERPRETER_NOTED3(mul)
+INTERPRETER_NOTED3(div)
+INTERPRETER_NOTED3(mod)
+INTERPRETER_NOTED3(bit_and)
+INTERPRETER_NOTED3(bit_or)
+INTERPRETER_NOTED3(bit_xor)
+INTERPRETER_NOTED3(shl)
+INTERPRETER_NOTED3(sar)
+INTERPRETER_NOTED3(shr)
+INTERPRETER_NOTED3(less)
+INTERPRETER_NOTED3(less_eq)
+INTERPRETER_NOTED3(greater)
+INTERPRETER_NOTED3(greater_eq)
+INTERPRETER_NOTED3(loose_eq)
+INTERPRETER_NOTED2(inc)
+INTERPRETER_NOTED2(dec)
+INTERPRETER_NOTED2(neg)
+INTERPRETER_NOTED2(bit_not)
+
+/* The instructions that record, by the rank vm_jit_op_noted takes; it never changes. */
+static const struct interpreter_noted interpreter_noted_ops[] = {
+	{ VM_OP_ADD, { 3U, { .f3 = interpreter_noted_add } } },
+	{ VM_OP_SUB, { 3U, { .f3 = interpreter_noted_sub } } },
+	{ VM_OP_MUL, { 3U, { .f3 = interpreter_noted_mul } } },
+	{ VM_OP_DIV, { 3U, { .f3 = interpreter_noted_div } } },
+	{ VM_OP_MOD, { 3U, { .f3 = interpreter_noted_mod } } },
+	{ VM_OP_BIT_AND, { 3U, { .f3 = interpreter_noted_bit_and } } },
+	{ VM_OP_BIT_OR, { 3U, { .f3 = interpreter_noted_bit_or } } },
+	{ VM_OP_BIT_XOR, { 3U, { .f3 = interpreter_noted_bit_xor } } },
+	{ VM_OP_SHL, { 3U, { .f3 = interpreter_noted_shl } } },
+	{ VM_OP_SAR, { 3U, { .f3 = interpreter_noted_sar } } },
+	{ VM_OP_SHR, { 3U, { .f3 = interpreter_noted_shr } } },
+	{ VM_OP_LESS, { 3U, { .f3 = interpreter_noted_less } } },
+	{ VM_OP_LESS_EQ, { 3U, { .f3 = interpreter_noted_less_eq } } },
+	{ VM_OP_GREATER, { 3U, { .f3 = interpreter_noted_greater } } },
+	{ VM_OP_GREATER_EQ, { 3U, { .f3 = interpreter_noted_greater_eq } } },
+	{ VM_OP_LOOSE_EQ, { 3U, { .f3 = interpreter_noted_loose_eq } } },
+	{ VM_OP_INC, { 2U, { .f2 = interpreter_noted_inc } } },
+	{ VM_OP_DEC, { 2U, { .f2 = interpreter_noted_dec } } },
+	{ VM_OP_NEG, { 2U, { .f2 = interpreter_noted_neg } } },
+	{ VM_OP_BIT_NOT, { 2U, { .f2 = interpreter_noted_bit_not } } }
+};
+
+/* A rank for each instruction that records, and no more. */
+_Static_assert(sizeof(interpreter_noted_ops) / sizeof(interpreter_noted_ops[0]) == VM_JIT_OP_NOTED_COUNT,
+	       "a function for every rank");
+
+/*
  * The instructions that have a function of their own, by their opcodes, with
  * the number of operands each takes; the others' entries are empty.  It never
  * changes.
@@ -5935,5 +6035,25 @@ vm_jit_op(
 	/* Succeeded: the function and its operands. */
 	*function = entry->function.any;
 	*operands = entry->operands;
+	return 1;
+}
+
+/*
+ * Gives the instruction of a rank among those that record what their operands
+ * were, and its function: 1, or 0 past the last.
+ */
+int
+vm_jit_op_noted(
+	uint32_t rank,
+	uint32_t *opcode,
+	void (**function)(void))
+{
+	/* A rank past the table. */
+	if (rank >= VM_JIT_OP_NOTED_COUNT)
+		return 0;
+
+	/* Succeeded: the instruction and its function. */
+	*opcode = interpreter_noted_ops[rank].opcode;
+	*function = interpreter_noted_ops[rank].own.function.any;
 	return 1;
 }
