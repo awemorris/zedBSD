@@ -14,10 +14,31 @@
  * all, the browser goes on.
  *
  * Every function a page's thread calls (all but the thread's own work)
- * only puts something on a list or takes something off one, waits for
- * nothing and never touches the helper's pipes.  An answer is announced
- * by calling the wake function given at creation, under the client's mutex;
- * after wb_pdf_client_detach it is not called again.
+ * only puts something on a list or takes something off one and never
+ * touches the helper's pipes; none waits for the helper, and only
+ * wb_pdf_client_collect waits at all (it joins threads that have ended).
+ *
+ * What the caller has to keep to:
+ *
+ * - The wake function given at creation may be called before
+ *   wb_pdf_client_create returns, so its context has to be ready.  It is
+ *   called under the client's mutex: it calls no function of the client,
+ *   and no lock it takes is held while one of them is called.
+ * - One client is used by one thread only.  wb_pdf_client_detach is called
+ *   before the page goes away, and the client is not touched after it.
+ * - The OPEN state comes again (after a restart, after a wait for a place);
+ *   the page count does not change, so the zoom and the position are kept.
+ * - LOCKED may come after the document opened: a document with a password
+ *   asks for it again after a restart or being put away.
+ * - A failure of TOO_MANY may be followed by OPEN; after LOST the document
+ *   has to be loaded again.
+ * - A SIZES of count 0 and a TILE not drawn are failures: the same thing is
+ *   not asked again at once, since the answer would come back at once.
+ * - Only what is visible and about a screen beyond is asked; after a new
+ *   layout the tiles are cancelled and asked again.  When
+ *   wb_pdf_client_cancel returns 0, the answer still comes.
+ * - wb_pdf_client_take is called until it returns 0; only the last state is
+ *   kept.  An answer's arrays are freed with wb_pdf_answer_release.
  */
 
 #ifndef KEILAND_BROWSER_PDF_CLIENT_H
@@ -51,10 +72,11 @@ enum wb_pdf_failure {
 	WB_PDF_FAILURE_UNSUPPORTED,	/* a PDF the reader does not read */
 	WB_PDF_FAILURE_EMPTY,		/* a document of no page */
 	WB_PDF_FAILURE_TOO_LARGE,	/* too large for the helper */
-	WB_PDF_FAILURE_TOO_MANY,	/* too many documents at once (may recover) */
+	WB_PDF_FAILURE_TOO_MANY,	/* no helper is free for it (may recover: OPEN follows) */
 	WB_PDF_FAILURE_LOST,		/* its bytes were given up for other documents: it has to be loaded again */
 	WB_PDF_FAILURE_START,		/* the helper could not be started */
-	WB_PDF_FAILURE_CRASHED		/* the helper failed too often, or failed while opening */
+	WB_PDF_FAILURE_CRASHED,		/* the helper failed too often, or failed while opening */
+	WB_PDF_FAILURE_NO_ROOM		/* no room for its bytes beside the other documents' */
 };
 
 /* The kinds of answer. */
@@ -132,8 +154,9 @@ struct wb_pdf_statistics {
  * success; body is left empty).  owner names the page for the limit of
  * helpers a page may run; wake(context) is called when an answer waits.
  * Nothing is started until the document is visible.  Returns 0, EINVAL,
- * ENOTSUP (no isolated process here, or no threads), ENOMEM, EAGAIN, EMFILE
- * or EIO.
+ * ENOTSUP (no isolated process here, or no threads), ENOMEM, EAGAIN (the
+ * page or the process already has as many clients as it may, or no thread
+ * can be made), EMFILE or EIO.
  */
 int wb_pdf_client_create(struct wb_buffer *body, const void *owner, void (*wake)(void *context), void *context, struct wb_pdf_client **client);
 
@@ -158,7 +181,7 @@ int wb_pdf_client_take(struct wb_pdf_client *client, struct wb_pdf_answer *answe
 /* Frees the arrays of an answer taken and clears it. */
 void wb_pdf_answer_release(struct wb_pdf_answer *answer);
 
-/* Ends the helper and keeps the bytes and what is known (a page put away). */
+/* Ends the helper and keeps the bytes and what is known, but not a password typed (a page put away). */
 void wb_pdf_client_suspend(struct wb_pdf_client *client);
 
 /* Lets the document be shown again. */
@@ -167,7 +190,7 @@ void wb_pdf_client_resume(struct wb_pdf_client *client);
 /* Lets the client go: nothing is woken after, its thread ends the helper and frees all; *client becomes NULL. */
 void wb_pdf_client_detach(struct wb_pdf_client **client);
 
-/* Joins the threads of clients let go that have ended; returns how many clients are still not gone. */
+/* Joins the threads of clients let go that have ended; returns how many clients let go are still not gone. */
 unsigned wb_pdf_client_collect(void);
 
 /* The limits in force. */

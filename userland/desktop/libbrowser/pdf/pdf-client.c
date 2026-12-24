@@ -14,7 +14,9 @@
  * typed again).  The helper is started only while the document is visible.
  * A helper that fails or takes too long is ended; a document is restarted
  * twice, the page it was drawing shown plain, and then given up.  Whatever
- * the helper says is checked against what was asked (protocol.h).
+ * the helper says is checked against what was asked (protocol.h).  The
+ * number of clients is limited, for a page and for the process, since each
+ * holds a thread and descriptors even without a helper.
  *
  * The locks: a client's mutex guards what the page's threads and the
  * client's thread share (the requests asked, the answers, the password, the
@@ -60,6 +62,10 @@
 #define CLIENT_MEMORY_MIN	(256 * CLIENT_MIB)
 #define CLIENT_MEMORY_MAX	(1024 * CLIENT_MIB)
 #define CLIENT_BYTES_MAX	(512 * CLIENT_MIB)
+
+/* The most clients at once: of the process, and of one page. */
+#define CLIENT_COUNT_MAX	64U
+#define CLIENT_PAGE_COUNT_MAX	32U
 
 /* The other limits. */
 #define CLIENT_CHILDREN_MAX	4U
@@ -146,6 +152,7 @@ struct wb_pdf_client {
 	struct wb_pdf_client *table_next;
 	uint64_t table_counted;		/* the bytes counted in the table's total */
 	uint64_t table_hidden_at;	/* when it was last hidden, a sequence number */
+	uint64_t table_suspended_at;	/* when it was last put away, a sequence number */
 	int table_has_child;
 	int table_visible;
 	int table_suspended;
@@ -203,7 +210,7 @@ struct pdf_table {
 	struct wb_pdf_client *clients;		/* with a thread that runs */
 	struct wb_pdf_client *finished;		/* whose thread ended, not joined yet */
 	uint64_t bytes;				/* the documents' bytes of all clients */
-	uint64_t hidden_sequence;
+	uint64_t order_sequence;		/* orders the hidings and puttings away */
 	struct wb_pdf_limits limits;
 	int limits_ready;			/* 1 once limits are set */
 };
@@ -224,17 +231,20 @@ static unsigned long client_writes;
 static unsigned long client_waits;
 
 /* Forward declarations. */
+static void client_discard(struct wb_pdf_client *client);
 static void client_run(void *argument);
 static int client_step(struct wb_pdf_client *client);
 static void client_prepare(struct wb_pdf_client *client);
 static void client_finish(struct wb_pdf_client *client);
 static void client_settle(struct wb_pdf_client *client);
+static int client_request_settled(struct wb_pdf_client *client, struct pdf_request *request);
 static void client_start(struct wb_pdf_client *client);
 static int client_wants_child(struct wb_pdf_client *client, int visible, int suspended);
 static int client_launch(struct wb_pdf_client *client);
 static void client_send_requests(struct wb_pdf_client *client);
 static struct pdf_request *client_next_sendable(struct wb_pdf_client *client);
-static void client_wait(struct wb_pdf_client *client);
+static void client_wait(struct wb_pdf_client *client, int waiting);
+static void client_sleep(struct wb_pdf_client *client);
 static void client_write(struct wb_pdf_client *client);
 static void client_read(struct wb_pdf_client *client);
 static int client_message(struct wb_pdf_client *client);
@@ -258,10 +268,12 @@ static uint64_t client_now_ms(void);
 static void queue_push(struct pdf_queue *queue, struct pdf_request *request);
 static void queue_push_front(struct pdf_queue *queue, struct pdf_request *request);
 static struct pdf_request *queue_pop(struct pdf_queue *queue);
+static void queue_unlink(struct pdf_queue *queue, struct pdf_request *before, struct pdf_request *request);
 static void queue_free(struct pdf_queue *queue);
 static int table_lock(void);
 static void table_unlock(void);
 static void table_limits_locked(void);
+static int table_room_locked(const void *owner);
 static void table_add(struct wb_pdf_client *client, uint64_t counted);
 static void table_unlink(struct wb_pdf_client *client);
 static void table_finished(struct wb_pdf_client *client);
@@ -270,6 +282,7 @@ static int table_take_slot(struct wb_pdf_client *client);
 static void table_release_slot(struct wb_pdf_client *client);
 static void table_ring_waiting_locked(void);
 static int table_account(struct wb_pdf_client *client, uint64_t length);
+static struct wb_pdf_client *table_oldest_put_away_locked(const struct wb_pdf_client *client);
 static void table_drop_count(struct wb_pdf_client *client);
 
 /*
@@ -285,6 +298,7 @@ wb_pdf_client_create(
 {
 	struct wb_pdf_client *made;
 	int available;
+	int room;
 	int error;
 
 	/* Refuses a call that names no body or no place for the client. */
@@ -315,7 +329,7 @@ wb_pdf_client_create(
 		return ENOMEM;
 	}
 
-	/* The mutex, and the waker the thread waits on. */
+	/* The mutex that guards what the page's threads share with the thread. */
 	error = wb_mutex_init(&made->lock);
 	if (error != 0) {
 		free(made->payload);
@@ -323,23 +337,26 @@ wb_pdf_client_create(
 		return error;
 	}
 
-	/* The waker. */
+	/* The waker the thread waits on. */
 	error = wb_os_waker_open(&made->waker);
 	if (error != 0) {
-		wb_mutex_destroy(&made->lock);
-		free(made->payload);
-		free(made);
+		client_discard(made);
 		return error;
 	}
 
 	/* The table of the process. */
 	error = table_lock();
 	if (error != 0) {
-		wb_os_waker_close(made->waker);
-		wb_mutex_destroy(&made->lock);
-		free(made->payload);
-		free(made);
+		client_discard(made);
 		return error;
+	}
+
+	/* Refuses one more than the page or the process may have. */
+	room = table_room_locked(owner);
+	if (!room) {
+		table_unlock();
+		client_discard(made);
+		return EAGAIN;
 	}
 
 	/* Listed with its bytes counted as they stand, until the thread trims them. */
@@ -356,13 +373,12 @@ wb_pdf_client_create(
 	error = wb_thread_start("pdf-client", CLIENT_STACK_BYTES, client_run, made, &made->thread);
 	if (error != 0) {
 		(void)table_lock();
+
 		table_drop_count(made);
 		table_unlink(made);
+
 		table_unlock();
-		wb_os_waker_close(made->waker);
-		wb_mutex_destroy(&made->lock);
-		free(made->payload);
-		free(made);
+		client_discard(made);
 		return error;
 	}
 
@@ -402,17 +418,22 @@ wb_pdf_client_set_visible(
 	/* The table's view, for choosing which helper to end. */
 	error = table_lock();
 	if (error == 0) {
+		/* The order of hiding, for choosing the longest hidden. */
 		if (client->table_visible && !now) {
-			client_table.hidden_sequence++;
-			client->table_hidden_at = client_table.hidden_sequence;
+			client_table.order_sequence++;
+			client->table_hidden_at = client_table.order_sequence;
 		}
 
-		/* A visible one is no longer to end for another. */
+		/*
+		 * A visible one is no longer to end for another.  Those waiting
+		 * for a place look again, since a place that was coming free may
+		 * no longer be.
+		 */
 		client->table_visible = now;
 		if (now)
 			client->table_evict = 0;
-		else
-			table_ring_waiting_locked();
+		table_ring_waiting_locked();
+
 		table_unlock();
 	}
 
@@ -469,7 +490,9 @@ wb_pdf_client_ask_sizes(
 	/* Refuses no client, or a range the protocol cannot carry. */
 	if (client == NULL)
 		return EINVAL;
-	if (count == 0U || count > PDFP_SIZES_MAX || first >= PDFP_PAGES_MAX)
+	if (count == 0U ||
+	    count > PDFP_SIZES_MAX ||
+	    first >= PDFP_PAGES_MAX)
 		return EINVAL;
 
 	/* The request, which becomes the answer. */
@@ -565,14 +588,8 @@ wb_pdf_client_cancel(
 	}
 
 	/* Takes it out of the list. */
-	if (request != NULL) {
-		if (before == NULL)
-			client->asked.first = request->next;
-		else
-			before->next = request->next;
-		if (client->asked.last == request)
-			client->asked.last = before;
-	}
+	if (request != NULL)
+		queue_unlink(&client->asked, before, request);
 
 	wb_mutex_unlock(&client->lock);
 
@@ -667,7 +684,13 @@ wb_pdf_client_suspend(
 	/* The table may now give up its bytes for other documents. */
 	error = table_lock();
 	if (error == 0) {
+		/* When it was put away: those put away longest give their bytes up first. */
+		if (!client->table_suspended) {
+			client_table.order_sequence++;
+			client->table_suspended_at = client_table.order_sequence;
+		}
 		client->table_suspended = 1;
+
 		table_unlock();
 	}
 
@@ -692,6 +715,7 @@ wb_pdf_client_resume(
 	error = table_lock();
 	if (error == 0) {
 		client->table_suspended = 0;
+
 		table_unlock();
 	}
 
@@ -743,23 +767,29 @@ wb_pdf_client_collect(
 {
 	struct wb_pdf_client *one;
 	unsigned left;
+	int gone;
 	int error;
 
 	/* What can be joined. */
 	table_join_finished();
 
-	/* What is left. */
+	/* What was let go and is not gone yet: one still held by its page is not counted. */
 	error = table_lock();
 	if (error != 0)
 		return 0;
+
 	left = 0;
-	for (one = client_table.clients; one != NULL; one = one->table_next)
-		left++;
+	for (one = client_table.clients; one != NULL; one = one->table_next) {
+		gone = portable_atomic_load(&one->page_left, PORTABLE_ACQUIRE);
+		if (gone)
+			left++;
+	}
 	for (one = client_table.finished; one != NULL; one = one->table_next)
 		left++;
+
 	table_unlock();
 
-	/* Reports how many clients are still not gone. */
+	/* Reports how many clients let go are still not gone. */
 	return left;
 }
 
@@ -781,8 +811,10 @@ wb_pdf_client_limits(
 	error = table_lock();
 	if (error != 0)
 		return;
+
 	table_limits_locked();
 	*limits = client_table.limits;
+
 	table_unlock();
 }
 
@@ -803,8 +835,10 @@ wb_pdf_client_set_limits(
 	error = table_lock();
 	if (error != 0)
 		return;
+
 	client_table.limits = *limits;
 	client_table.limits_ready = 1;
+
 	table_unlock();
 }
 
@@ -830,13 +864,27 @@ wb_pdf_client_statistics(
 	error = table_lock();
 	if (error != 0)
 		return;
+
 	for (one = client_table.clients; one != NULL; one = one->table_next) {
 		statistics->clients++;
 		if (one->table_has_child)
 			statistics->children++;
 	}
 	statistics->bytes = client_table.bytes;
+
 	table_unlock();
+}
+
+/* Frees a record that never got its thread: the waker when it was made, the mutex and the room. */
+static void
+client_discard(
+	struct wb_pdf_client *client)
+{
+	/* Closing no waker does nothing. */
+	wb_os_waker_close(client->waker);
+	wb_mutex_destroy(&client->lock);
+	free(client->payload);
+	free(client);
 }
 
 /* The thread of one client: it lives until the client is let go. */
@@ -892,8 +940,10 @@ client_prepare(
 		client_terminal(client, WB_PDF_FAILURE_START);
 		return;
 	}
+
 	table_limits_locked();
 	client->limits = client_table.limits;
+
 	table_unlock();
 
 	/* A document larger than a helper takes. */
@@ -905,7 +955,7 @@ client_prepare(
 	/* The total, giving up the bytes of documents put away if it must. */
 	over = table_account(client, (uint64_t)client->length);
 	if (over)
-		client_terminal(client, WB_PDF_FAILURE_TOO_MANY);
+		client_terminal(client, WB_PDF_FAILURE_NO_ROOM);
 }
 
 /* One turn of a client's thread; 0 when the client was let go. */
@@ -919,6 +969,7 @@ client_step(
 	int evict;
 	int drop;
 	int wanted;
+	int waiting;
 	int error;
 
 	/* What the page's side asks. */
@@ -945,6 +996,12 @@ client_step(
 	if (detached)
 		return 0;
 
+	/* A password typed is not kept while the document is put away: it is asked again. */
+	if (suspended) {
+		client_wipe(client->secret, sizeof(client->secret));
+		client->secret_ready = 0;
+	}
+
 	/* What the other clients ask. */
 	evict = 0;
 	drop = 0;
@@ -953,6 +1010,7 @@ client_step(
 		evict = client->table_evict;
 		drop = client->table_drop_bytes;
 		client->table_drop_bytes = 0;
+
 		table_unlock();
 	}
 
@@ -964,18 +1022,22 @@ client_step(
 
 	/* Put away, or asked to make room: the helper ends and the requests wait. */
 	if (client->child != NULL) {
-		if (suspended || (evict && !visible))
+		if (suspended ||
+		    (evict && !visible))
 			client_stop_child(client, 1);
 	}
 
 	/* Requests that no helper is needed for. */
 	client_settle(client);
 
-	/* A helper, when one is wanted. */
+	/* A helper, when one is wanted; one still missing waits for a place. */
+	waiting = 0;
 	if (client->child == NULL) {
 		wanted = client_wants_child(client, visible, suspended);
 		if (wanted)
 			client_start(client);
+		if (wanted && client->child == NULL)
+			waiting = 1;
 	}
 
 	/* What is to be sent. */
@@ -983,7 +1045,7 @@ client_step(
 		client_send_requests(client);
 
 	/* Waits for something to do, then does it. */
-	client_wait(client);
+	client_wait(client, waiting);
 
 	/* Goes on. */
 	return 1;
@@ -1029,6 +1091,7 @@ client_finish(
 	error = table_lock();
 	if (error == 0) {
 		table_finished(client);
+
 		table_unlock();
 	}
 }
@@ -1041,10 +1104,8 @@ client_settle(
 	struct pdf_request *request;
 	struct pdf_request *next;
 	struct pdf_queue kept;
-	uint32_t page;
 	int answered;
-	int failed;
-	int marked;
+	int settled;
 
 	/* Each asked request, kept or answered. */
 	wb_mutex_lock(&client->lock);
@@ -1056,22 +1117,10 @@ client_settle(
 	while (request != NULL) {
 		next = request->next;
 		request->next = NULL;
-		failed = client->terminal;
-		if (!failed && client->opened) {
-			if (request->kind == PDFP_TILE) {
-				page = request->answer.tile.page;
-				marked = client_page_failed(client, page);
-				if (page >= client->page_count || marked)
-					failed = 1;
-			} else if (request->answer.first >= client->page_count) {
-				failed = 1;
-			} else if (request->answer.count > client->page_count - request->answer.first) {
-				request->answer.count = client->page_count - request->answer.first;
-			}
-		}
 
-		/* A failed one is answered with nothing; the rest wait. */
-		if (failed) {
+		/* A settled one is answered with nothing; the rest wait. */
+		settled = client_request_settled(client, request);
+		if (settled) {
 			if (request->kind == PDFP_SIZES)
 				request->answer.count = 0U;
 			queue_push(&client->answers, request);
@@ -1091,6 +1140,50 @@ client_settle(
 	wb_mutex_unlock(&client->lock);
 }
 
+/*
+ * Whether a request is answered with nothing and needs no helper (under the
+ * client's mutex).  A SIZES that runs past the last page is cut down to it
+ * here, so that no request beyond the document is ever sent to a helper.
+ */
+static int
+client_request_settled(
+	struct wb_pdf_client *client,
+	struct pdf_request *request)
+{
+	uint32_t page;
+	int marked;
+
+	/* After a failure for good nothing is read any more. */
+	if (client->terminal)
+		return 1;
+
+	/* Before the document opened its pages are not known. */
+	if (!client->opened)
+		return 0;
+
+	/* A tile past the last page, or of a page not to be asked again. */
+	if (request->kind == PDFP_TILE) {
+		page = request->answer.tile.page;
+		marked = client_page_failed(client, page);
+		if (page >= client->page_count || marked)
+			return 1;
+
+		/* A tile of a page the document has. */
+		return 0;
+	}
+
+	/* Sizes that start past the last page. */
+	if (request->answer.first >= client->page_count)
+		return 1;
+
+	/* Sizes that run past it, cut to the pages there are. */
+	if (request->answer.count > client->page_count - request->answer.first)
+		request->answer.count = client->page_count - request->answer.first;
+
+	/* Succeeded: a helper is asked. */
+	return 0;
+}
+
 /* Whether a helper is to be started now. */
 static int
 client_wants_child(
@@ -1101,13 +1194,17 @@ client_wants_child(
 	int asked;
 
 	/* Nothing to do it for. */
-	if (client->terminal || client->locked || !client->have_bytes)
+	if (client->terminal ||
+	    client->locked ||
+	    !client->have_bytes)
 		return 0;
 	if (!visible || suspended)
 		return 0;
 
 	/* A document not opened yet, one waiting for a helper, or a password to try. */
-	if (!client->opened || client->told_too_many || client->secret_ready)
+	if (!client->opened ||
+	    client->told_too_many ||
+	    client->secret_ready)
 		return 1;
 
 	/* An opened document is read again only for a request. */
@@ -1335,6 +1432,7 @@ client_next_sendable(
 	uint32_t used;
 	uint32_t slot;
 	int sizes;
+	int settled;
 
 	/* What is in flight. */
 	if (client->flight_count >= CLIENT_FLIGHT_MAX)
@@ -1360,22 +1458,20 @@ client_next_sendable(
 
 	before = NULL;
 	for (request = client->asked.first; request != NULL; request = request->next) {
-		if (request->kind == PDFP_SIZES && !sizes)
-			break;
-		if (request->kind == PDFP_TILE && slot < PDFP_SLOTS)
-			break;
+		/* One that needs no helper stays for the next settling; its asking rang the thread. */
+		settled = client_request_settled(client, request);
+		if (!settled) {
+			if (request->kind == PDFP_SIZES && !sizes)
+				break;
+			if (request->kind == PDFP_TILE && slot < PDFP_SLOTS)
+				break;
+		}
 		before = request;
 	}
 
-	/* Unlinked. */
+	/* Unlinked, with its slot. */
 	if (request != NULL) {
-		if (before == NULL)
-			client->asked.first = request->next;
-		else
-			before->next = request->next;
-		if (client->asked.last == request)
-			client->asked.last = before;
-		request->next = NULL;
+		queue_unlink(&client->asked, before, request);
 		request->slot = 0U;
 		if (request->kind == PDFP_TILE)
 			request->slot = slot;
@@ -1387,10 +1483,15 @@ client_next_sendable(
 	return request;
 }
 
-/* Waits for the helper or a ring, at most a second, then reads, writes and counts the time. */
+/*
+ * Waits for the helper or a ring, then reads, writes and counts the time.
+ * With a helper, or waiting for a place among the helpers, the wait is at
+ * most a second; with neither, it lasts until the ring.
+ */
 static void
 client_wait(
-	struct wb_pdf_client *client)
+	struct wb_pdf_client *client,
+	int waiting)
 {
 	struct wb_os_child_wait_item items[3];
 	size_t count;
@@ -1399,8 +1500,15 @@ client_wait(
 	uint32_t limit;
 	uint32_t remaining;
 	int writing;
+	int stuck;
 	int timeout;
 	int error;
+
+	/* With no helper and no wait for a place, nothing happens before a ring. */
+	if (client->child == NULL && !waiting) {
+		client_sleep(client);
+		return;
+	}
 
 	/* The waker first. */
 	memset(items, 0, sizeof(items));
@@ -1455,16 +1563,68 @@ client_wait(
 		wb_os_waker_drain(client->waker);
 
 	/* Writes what the helper's input takes. */
-	if (client->child != NULL && writing && items[request_item].found != 0U)
+	if (client->child != NULL &&
+	    writing &&
+	    items[request_item].found != 0U)
 		client_write(client);
 
 	/* Reads the answers there are. */
-	if (client->child != NULL && reply_item != 0U && items[reply_item].found != 0U)
+	if (client->child != NULL &&
+	    reply_item != 0U &&
+	    items[reply_item].found != 0U)
 		client_read(client);
+
+	/*
+	 * A helper that owes nothing but cannot be written to, having answered
+	 * without reading or stopped reading, would never be asked again.
+	 */
+	stuck = 0;
+	if (client->child != NULL &&
+	    !client->open_flight &&
+	    client->flight_count == 0U) {
+		if (client->writer_gone)
+			stuck = 1;
+		else if (client->out_done < client->out_length)
+			stuck = 1;
+	}
+
+	/* It is ended as one that failed. */
+	if (stuck)
+		client_child_ended(client, 1);
 
 	/* The time the oldest request has had. */
 	if (client->child != NULL)
 		client_tick(client);
+}
+
+/* Waits for a ring for as long as it takes, then takes it off. */
+static void
+client_sleep(
+	struct wb_pdf_client *client)
+{
+	struct wb_os_poll_item item;
+	size_t ready;
+	int error;
+
+	/* The waker alone. */
+	memset(&item, 0, sizeof(item));
+	item.socket = wb_os_waker_socket(client->waker);
+	item.wants = WB_OS_POLL_READABLE;
+
+	/* The wait, without end. */
+	(void)portable_atomic_fetch_add(&client_waits, 1UL, PORTABLE_RELAXED);
+	ready = 0U;
+	error = wb_os_poll(&item, 1U, -1, &ready);
+
+	/* A wait the system refused is not tried again at once. */
+	if (error != 0) {
+		(void)wb_os_child_wait(NULL, 0U, WB_OS_CHILD_WAIT_MS_MAX);
+		return;
+	}
+
+	/* The ring is taken off; the next turn looks at what was asked. */
+	if (item.found != 0U)
+		wb_os_waker_drain(client->waker);
 }
 
 /* Writes one piece of the output: the headers first, then the document's bytes. */
@@ -1644,7 +1804,13 @@ client_message(
 		error = client_sizes_message(client, request);
 	else
 		error = client_tile_message(client, request);
-	return error;
+
+	/* Reports an answer the helper must be ended for. */
+	if (error != 0)
+		return -1;
+
+	/* Succeeded: the answer is taken. */
+	return 0;
 }
 
 /* Takes the OPENED; 0, or -1 for a helper to be ended. */
@@ -1667,7 +1833,10 @@ client_opened_message(
 		return -1;
 
 	/* A document cannot open before all its bytes were written. */
-	if (client->reply.status == PDFP_OK && (client->body_pending || client->writer_gone || client->out_length != 0U))
+	if (client->reply.status == PDFP_OK &&
+	    (client->body_pending ||
+	     client->writer_gone ||
+	     client->out_length != 0U))
 		return -1;
 	client->open_flight = 0;
 	client->waited_ms = 0U;
@@ -1680,6 +1849,7 @@ client_opened_message(
 		error = table_lock();
 		if (error == 0) {
 			client->table_has_password = 1;
+
 			table_unlock();
 		}
 		client_publish(client, WB_PDF_STATE_LOCKED, WB_PDF_FAILURE_NONE, password_wrong);
@@ -1893,7 +2063,10 @@ client_child_ended(
 	else
 		cpu_line = (cpu_limit - 2U) * 1000U;
 	exhausted = 0;
-	if (!ours && !killed && end.signalled && end.cpu_ms >= cpu_line)
+	if (!ours &&
+	    !killed &&
+	    end.signalled &&
+	    end.cpu_ms >= cpu_line)
 		exhausted = 1;
 	if (exhausted) {
 		client_requeue(client);
@@ -1901,15 +2074,22 @@ client_child_ended(
 	}
 
 	/* The statuses that say it could not start. */
-	if (!ours && !killed && !end.signalled) {
-		if (end.code == PDFP_EXIT_USAGE || end.code == PDFP_EXIT_NO_SANDBOX || end.code == PDFP_EXIT_BAD_REQUEST || end.code == 127) {
+	if (!ours &&
+	    !killed &&
+	    !end.signalled) {
+		if (end.code == PDFP_EXIT_USAGE ||
+		    end.code == PDFP_EXIT_NO_SANDBOX ||
+		    end.code == PDFP_EXIT_BAD_REQUEST ||
+		    end.code == 127) {
 			client_terminal(client, WB_PDF_FAILURE_START);
 			return;
 		}
 	}
 
 	/* A helper that stopped reading the document and gave no answer never started. */
-	if (!ours && was_open && stopped_reading) {
+	if (!ours &&
+	    was_open &&
+	    stopped_reading) {
 		client_terminal(client, WB_PDF_FAILURE_START);
 		return;
 	}
@@ -1918,7 +2098,8 @@ client_child_ended(
 	head = NULL;
 	if (client->flight_count != 0U)
 		head = client->flight[0];
-	if (was_open || (head != NULL && head->kind == PDFP_SIZES)) {
+	if (was_open ||
+	    (head != NULL && head->kind == PDFP_SIZES)) {
 		client_terminal(client, WB_PDF_FAILURE_CRASHED);
 		return;
 	}
@@ -2106,6 +2287,7 @@ client_release_bytes(
 	error = table_lock();
 	if (error == 0) {
 		table_drop_count(client);
+
 		table_unlock();
 	}
 }
@@ -2248,6 +2430,23 @@ queue_pop(
 	return request;
 }
 
+/* Takes a request out of a list; before is the one ahead of it, NULL at the front. */
+static void
+queue_unlink(
+	struct pdf_queue *queue,
+	struct pdf_request *before,
+	struct pdf_request *request)
+{
+	/* The link that named it, and the end of the list. */
+	if (before == NULL)
+		queue->first = request->next;
+	else
+		before->next = request->next;
+	if (queue->last == request)
+		queue->last = before;
+	request->next = NULL;
+}
+
 /* Frees a list of requests and what their answers hold. */
 static void
 queue_free(
@@ -2274,7 +2473,11 @@ table_lock(
 
 	/* The static mutex, made at the first use. */
 	error = wb_static_mutex_lock(&client_table_lock);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the table is held. */
+	return 0;
 }
 
 /* Gives the table's mutex back. */
@@ -2343,6 +2546,36 @@ table_limits_locked(
 	client_table.limits_ready = 1;
 }
 
+/* Whether one more client may be made for a page (the table's mutex held). */
+static int
+table_room_locked(
+	const void *owner)
+{
+	struct wb_pdf_client *one;
+	unsigned total;
+	unsigned of_page;
+	int gone;
+
+	/* One its page let go counts for the process until its thread ends, but no longer for the page. */
+	total = 0U;
+	of_page = 0U;
+	for (one = client_table.clients; one != NULL; one = one->table_next) {
+		total++;
+		gone = portable_atomic_load(&one->page_left, PORTABLE_ACQUIRE);
+		if (!gone && one->owner == owner)
+			of_page++;
+	}
+
+	/* The process's limit, and the page's. */
+	if (total >= CLIENT_COUNT_MAX)
+		return 0;
+	if (of_page >= CLIENT_PAGE_COUNT_MAX)
+		return 0;
+
+	/* Succeeded: there is room for one. */
+	return 1;
+}
+
 /* Lists a new client with its bytes counted (the table's mutex held). */
 static void
 table_add(
@@ -2401,6 +2634,7 @@ table_join_finished(
 	error = table_lock();
 	if (error != 0)
 		return;
+
 	ready = NULL;
 	link = &client_table.finished;
 	while (*link != NULL) {
@@ -2414,6 +2648,7 @@ table_join_finished(
 		one->table_next = ready;
 		ready = one;
 	}
+
 	table_unlock();
 
 	/* Joins them outside the mutex. */
@@ -2450,6 +2685,7 @@ table_take_slot(
 	error = table_lock();
 	if (error != 0)
 		return error;
+
 	if (!client->table_visible) {
 		table_unlock();
 		return EAGAIN;
@@ -2494,7 +2730,10 @@ table_take_slot(
 	/* The hidden helper to end: one without a password before one with, and the longest hidden. */
 	victim = NULL;
 	for (one = client_table.clients; one != NULL; one = one->table_next) {
-		if (!one->table_has_child || one->table_evict || one->table_visible || one == client)
+		if (!one->table_has_child ||
+		    one->table_evict ||
+		    one->table_visible ||
+		    one == client)
 			continue;
 		if (page_full && one->owner != client->owner)
 			continue;
@@ -2516,6 +2755,7 @@ table_take_slot(
 		table_unlock();
 		return EAGAIN;
 	}
+
 	table_unlock();
 
 	/* One is already ending, or none can. */
@@ -2535,9 +2775,11 @@ table_release_slot(
 	error = table_lock();
 	if (error != 0)
 		return;
+
 	client->table_has_child = 0;
 	client->table_evict = 0;
 	table_ring_waiting_locked();
+
 	table_unlock();
 }
 
@@ -2556,8 +2798,9 @@ table_ring_waiting_locked(
 }
 
 /*
- * Counts a document at its length; when the total is over, the bytes of
- * documents put away are given up first.  Returns 1 when it is still over.
+ * Counts a document at its length.  When the total is over, the bytes of
+ * documents put away are given up, the longest put away first, but only
+ * when giving them up makes room enough.  Returns 1 when it does not fit.
  */
 static int
 table_account(
@@ -2565,6 +2808,8 @@ table_account(
 	uint64_t length)
 {
 	struct wb_pdf_client *one;
+	uint64_t releasable;
+	int fits;
 	int over;
 	int error;
 
@@ -2572,14 +2817,28 @@ table_account(
 	error = table_lock();
 	if (error != 0)
 		return 1;
+
 	client_table.bytes -= client->table_counted;
 	client->table_counted = length;
 	client_table.bytes += length;
 
-	/* Documents put away give theirs up. */
-	for (one = client_table.clients; one != NULL && client_table.bytes > client_table.limits.bytes_max; one = one->table_next) {
-		if (one == client || !one->table_suspended || one->table_counted == 0U)
-			continue;
+	/* What the documents put away could give up. */
+	releasable = 0U;
+	for (one = client_table.clients; one != NULL; one = one->table_next) {
+		if (one != client && one->table_suspended)
+			releasable += one->table_counted;
+	}
+
+	/* Giving them all up may not be enough: then none is touched. */
+	fits = 0;
+	if (client_table.bytes - releasable <= client_table.limits.bytes_max)
+		fits = 1;
+
+	/* They give theirs up, one at a time, until this one fits. */
+	while (fits && client_table.bytes > client_table.limits.bytes_max) {
+		one = table_oldest_put_away_locked(client);
+		if (one == NULL)
+			break;
 		client_table.bytes -= one->table_counted;
 		one->table_counted = 0U;
 		one->table_drop_bytes = 1;
@@ -2589,10 +2848,34 @@ table_account(
 	over = 0;
 	if (client_table.bytes > client_table.limits.bytes_max)
 		over = 1;
+
 	table_unlock();
 
 	/* Reports whether this document does not fit. */
 	return over;
+}
+
+/* The document put away longest, other than client, that still has bytes counted (the table's mutex held). */
+static struct wb_pdf_client *
+table_oldest_put_away_locked(
+	const struct wb_pdf_client *client)
+{
+	struct wb_pdf_client *one;
+	struct wb_pdf_client *oldest;
+
+	/* The earliest of those that have something to give. */
+	oldest = NULL;
+	for (one = client_table.clients; one != NULL; one = one->table_next) {
+		if (one == client ||
+		    !one->table_suspended ||
+		    one->table_counted == 0U)
+			continue;
+		if (oldest == NULL || one->table_suspended_at < oldest->table_suspended_at)
+			oldest = one;
+	}
+
+	/* The one to give up first, or none. */
+	return oldest;
 }
 
 /* Takes a client's bytes off the total (the table's mutex held). */
