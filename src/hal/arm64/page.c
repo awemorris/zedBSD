@@ -46,6 +46,15 @@
 /* The page number of PMEM_HIGH_FIRST_BASE. */
 #define PMEM_HIGH_FIRST_PAGE ((uint32_t)(PMEM_HIGH_FIRST_BASE / ARM64_PAGE_SIZE))
 
+/* The least time between two lines about a refused device placement. */
+#define LIMITED_REPORT_SECONDS 5U
+
+/* How many of those lines a machine without a counter prints at all. */
+#define LIMITED_REPORT_UNTIMED 32U
+
+/* The pages one hold of pmem_lock walks while that line counts the free runs. */
+#define LIMITED_WALK_PAGES 8192U
+
 extern char __kernel_vma_start[], __kernel_vma_end[];
 static uint32_t page_bitmap[BITMAP_WORDS];
 static uint32_t reserved_bitmap[BITMAP_WORDS];
@@ -65,6 +74,16 @@ static uint32_t first_free_candidate;
  * may allocate or free.  Zero when free.
  */
 static volatile unsigned pmem_lock;
+
+/*
+ * The state that spaces the lines about refused device placements: the
+ * counter value of the last line, how many lines were printed (zero before
+ * the first), and how many refusals were left out since the last one.  Kept
+ * under pmem_lock.
+ */
+static uint64_t limited_reported_at;
+static uint32_t limited_reports;
+static uint32_t limited_left_out;
 
 /*
  * All pages from PMEM_HIGH_FIRST_BASE below this candidate are occupied.
@@ -87,6 +106,9 @@ static void check_boot_reach(hal_physaddr_t block, size_t size);
 static uint32_t next_free(uint32_t page, uint32_t end);
 static uint32_t next_occupied(uint32_t page, uint32_t end);
 static void claim_run(uint32_t first, uint32_t count);
+static void limited_failure_report(size_t size, size_t alignment, hal_physaddr_t max_paddr);
+static bool limited_report_due(uint32_t *left_out);
+static void measure_free_runs(uint32_t end, uint32_t *free_pages, uint32_t *longest);
 
 static void
 release_range(uint64_t base, uint64_t size)
@@ -540,8 +562,12 @@ hal_pmem_alloc_limited(
 	arm64_spin_unlock(&pmem_lock, enabled);
 
 	/* Reports why the block could not be allocated. */
-	if (error != HAL_OK)
+	if (error != HAL_OK) {
+		/* A device placement that found no run says what was free below its limit. */
+		if (error == HAL_ERR_NOMEM)
+			limited_failure_report(req_size, alignment, max_paddr);
 		return error;
+	}
 
 	/* Stops on a block the boot tables cannot reach. */
 	check_boot_reach(*block, req_size);
@@ -634,4 +660,160 @@ hal_get_memstat(
 	/* Adds task-stack and page-table ownership counters. */
 	hal_arm64_task_memory_stats(&s->task_count, &s->task_stack_bytes);
 	hal_arm64_space_memory_stats(&s->space_count, &s->page_table_count);
+}
+
+/*
+ * Says why a device placement found no run: how much is free up to the
+ * caller's limit and how long the longest free run is.  The caller holds no
+ * lock of this file.
+ */
+static void
+limited_failure_report(
+	size_t size,
+	size_t alignment,
+	hal_physaddr_t max_paddr)
+{
+	uint64_t pages;
+	uint64_t limit;
+	uint32_t end;
+	uint32_t free_pages;
+	uint32_t longest;
+	uint32_t left_out;
+	bool due;
+
+	/* Spaces the lines out, so that a retrying caller does not flood the console. */
+	due = limited_report_due(&left_out);
+	if (!due)
+		return;
+
+	/* Counts up to the same end as alloc_ram() searched. */
+	end = phys_pages;
+	limit = (uint64_t)phys_pages * ARM64_PAGE_SIZE;
+	if (max_paddr < (hal_physaddr_t)limit)
+		end = (uint32_t)((max_paddr + 1U) / ARM64_PAGE_SIZE);
+	measure_free_runs(end, &free_pages, &longest);
+
+	/* Prints the line without a lock, the size rounded to pages as the search did. */
+	pages = ((uint64_t)size + ARM64_PAGE_SIZE - 1U) / ARM64_PAGE_SIZE;
+	hal_printf("hal: no run of %llu KiB aligned to %llu KiB up to 0x%llx: %llu KiB free, longest %llu KiB (%u more not shown)\n",
+	    (unsigned long long)(pages * ARM64_PAGE_SIZE / 1024U),
+	    (unsigned long long)(alignment / 1024U),
+	    (unsigned long long)max_paddr,
+	    (unsigned long long)free_pages * ARM64_PAGE_SIZE / 1024U,
+	    (unsigned long long)longest * ARM64_PAGE_SIZE / 1024U,
+	    left_out);
+
+	/* Succeeded: the refusal is on the console. */
+	return;
+}
+
+/*
+ * Decides whether this refusal prints a line.  A line is due at most once in
+ * LIMITED_REPORT_SECONDS, or, without a counter, for the first
+ * LIMITED_REPORT_UNTIMED refusals; a due line takes the count of the ones
+ * left out.
+ */
+static bool
+limited_report_due(
+	uint32_t *left_out)
+{
+	uint64_t counter;
+	uint64_t frequency;
+	bool available;
+	bool enabled;
+	bool due;
+
+	/* Samples the state and the counter together, so no other CPU can move the time back. */
+	enabled = arm64_spin_lock(&pmem_lock);
+
+	counter = 0;
+	frequency = 0;
+	available = hal_rtc_read_counter(&counter, &frequency);
+
+	/* The first line is always due; later ones wait for the time, or for the count without a counter. */
+	due = false;
+	if (available && frequency != 0U) {
+		if (limited_reports == 0 || counter - limited_reported_at >= LIMITED_REPORT_SECONDS * frequency)
+			due = true;
+	} else if (limited_reports < LIMITED_REPORT_UNTIMED) {
+		due = true;
+	}
+
+	/* A due line takes the left-out count with it; any other refusal adds to it. */
+	*left_out = 0;
+	if (due) {
+		limited_reports++;
+		limited_reported_at = counter;
+		*left_out = limited_left_out;
+		limited_left_out = 0;
+	} else {
+		limited_left_out++;
+	}
+
+	arm64_spin_unlock(&pmem_lock, enabled);
+
+	/* Reports the decision. */
+	return due;
+}
+
+/*
+ * Counts the free pages below end and the longest run of them.
+ *
+ * It walks LIMITED_WALK_PAGES at a time and takes pmem_lock again for each
+ * part, so that interrupts are not held off for the whole walk.  Pages may
+ * be taken and freed between parts, so the two figures are a sample, not one
+ * instant of the machine.
+ */
+static void
+measure_free_runs(
+	uint32_t end,
+	uint32_t *free_pages,
+	uint32_t *longest)
+{
+	uint32_t base;
+	uint32_t limit;
+	uint32_t page;
+	uint32_t start;
+	uint32_t stop;
+	uint32_t run;
+	uint32_t total;
+	uint32_t best;
+	bool enabled;
+
+	/* Walks the parts in order; a run that reaches the end of one goes on in the next. */
+	run = 0;
+	total = 0;
+	best = 0;
+	for (base = 0; base < end; base = limit) {
+		limit = end;
+		if (end - base > LIMITED_WALK_PAGES)
+			limit = base + LIMITED_WALK_PAGES;
+
+		/* Adds up the free runs of this part. */
+		enabled = arm64_spin_lock(&pmem_lock);
+
+		page = base;
+		while (page < limit) {
+			/* An occupied page before the next free one ends the run carried so far. */
+			start = next_free(page, limit);
+			if (start != page)
+				run = 0;
+			if (start == limit)
+				break;
+
+			/* The free run lasts to the next occupied page or to the end of the part. */
+			stop = next_occupied(start, limit);
+			run += stop - start;
+			total += stop - start;
+			if (run > best)
+				best = run;
+			page = stop;
+		}
+
+		arm64_spin_unlock(&pmem_lock, enabled);
+	}
+
+	/* Succeeded: both figures are filled. */
+	*free_pages = total;
+	*longest = best;
 }

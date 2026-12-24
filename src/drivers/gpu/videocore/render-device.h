@@ -89,6 +89,14 @@ struct bcm2711_render_device {
 	struct drv_gpu_recovery_ops recovery_operations;
 	/* Live Vulkan allocation declarations reserve this aggregate logical heap budget. */
 	uint64_t vulkan_memory_bytes;
+	/*
+	 * The state that spaces the lines about refused blob allocations, under the
+	 * mutex: the fine clock's time of the last line, how many lines were printed
+	 * and how many refusals were left out since the last one.
+	 */
+	uint64_t blob_refused_ns;
+	uint32_t blob_refused_lines;
+	uint32_t blob_refused_hidden;
 	/* Callback disposal transfers uncertain whole payloads here without dropping their pending primary or session. */
 	struct bcm2711_vulkan_native_job *quarantine;
 	/* Internally held closed descriptors do not count as live external sessions or prevent checked reset. */
