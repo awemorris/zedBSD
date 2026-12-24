@@ -482,6 +482,18 @@ ja_model_class_count(
 }
 
 /*
+ * Gives how many words the table has, numbered from 0, so that a caller can
+ * look at every one; a closed table has none.
+ */
+uint32_t
+ja_model_lexeme_count(
+	const struct ja_model *model)
+{
+	/* The number from the header, 0 in a closed table. */
+	return model->lexeme_count;
+}
+
+/*
  * Gives what it costs for a word of one class to follow a word of another;
  * a number outside the table stands for the unknown word's class.
  */

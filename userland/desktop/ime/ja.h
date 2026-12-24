@@ -13,9 +13,10 @@
  * dictionaries; ja-user.c keeps the choices the user made; ja-inflect.c
  * knows how verbs and adjectives end; ja-segment.c splits a reading into
  * segments and lists each one's candidates; ja-model.c reads the table of
- * words and of what it costs for one to follow another; ja-engine.c holds
- * what is being composed and the operations on it; ja-keys.c binds keys to
- * those operations.  Only ja-keys.c knows which key does what, so that
+ * words and of what it costs for one to follow another; ja-lattice.c splits
+ * and lists candidates through that table; ja-engine.c holds what is being
+ * composed and the operations on it; ja-keys.c binds keys to those
+ * operations.  Only ja-keys.c knows which key does what, so that
  * another way of converting can replace it alone.
  */
 
@@ -229,25 +230,62 @@ struct ja_lexicon {
 };
 
 /*
+ * What a candidate's words are, as far as the next segment and learning need
+ * to know.  The last word's writing reaches the end of the candidate, so
+ * that where it starts is enough to give it.  Only a conversion through the
+ * table of words fills them.
+ */
+struct ja_candidate_words {
+	/* The last word's number; 0 when the candidate ends a sentence. */
+	uint32_t last_lexeme;
+
+	/* Where the last word's writing starts in the candidate, in bytes. */
+	uint8_t last_start;
+
+	/* The candidate without the attached words at its end, in bytes. */
+	uint8_t content_bytes;
+
+	/* The characters of the reading which that part has. */
+	uint8_t content_units;
+};
+
+/*
  * One segment of a conversion: where it lies in the composition, its
- * candidates and the one chosen.
+ * candidates, what each one's words are, and the one chosen.
  */
 struct ja_segment {
 	size_t start;
 	size_t end;
 	char candidates[IME_CANDIDATES_MAX][IME_CANDIDATE_MAX];
+	struct ja_candidate_words words[IME_CANDIDATES_MAX];
 	size_t candidate_count;
 	size_t selected;
 	unsigned int presses;
 };
 
 /*
- * A span of a split, as the segmenter hands it back.
+ * A span of a split, as the segmenter hands it back.  A split through the
+ * table of words also gives the numbers of its first and last words.
  */
 struct ja_span {
 	size_t start;
 	size_t end;
+	uint32_t first_lexeme;
+	uint32_t last_lexeme;
 };
+
+/*
+ * The word left of a range that is converted: its number, and its writing for
+ * the user's own choices.  A NULL writing is the start of a sentence, and the
+ * number is then 0.
+ */
+struct ja_left {
+	uint32_t lexeme;
+	const char *surface;
+};
+
+/* The lattice of one table of words and its working memory; only ja-lattice.c sees inside. */
+struct ja_lattice;
 
 /*
  * How a word of the table is written: a string of the table, the reading
@@ -423,10 +461,18 @@ uint32_t ja_model_lexeme_cost(const struct ja_model *model, uint32_t lexeme);
 uint32_t ja_model_class_kind(const struct ja_model *model, uint32_t word_class);
 bool ja_model_class_is_noun(const struct ja_model *model, uint32_t word_class);
 uint32_t ja_model_class_count(const struct ja_model *model);
+uint32_t ja_model_lexeme_count(const struct ja_model *model);
 uint32_t ja_model_connect_class(const struct ja_model *model, uint32_t left_class, uint32_t right_class);
 uint32_t ja_model_connect(const struct ja_model *model, uint32_t left, uint32_t right);
 void ja_model_row(const struct ja_model *model, uint32_t left, uint32_t *first, uint32_t *end);
 bool ja_model_follower(const struct ja_model *model, uint32_t index, uint32_t *right, uint32_t *cost);
+
+/* ja-lattice.c: the table stays open while the lattice is used; spans has room for one span per character of the range. */
+int ja_lattice_create(struct ja_lattice **lattice, const struct ja_model *model);
+void ja_lattice_free(struct ja_lattice *lattice);
+bool ja_lattice_split(struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, const struct ja_left *left, struct ja_user *chosen, struct ja_span *spans, size_t *count);
+void ja_lattice_candidates(struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, const struct ja_left *left, uint32_t right, struct ja_user *chosen, struct ja_segment *segment);
+void ja_lattice_describe(const struct ja_lattice *lattice, const struct ja_text *text, struct ja_segment *segment, size_t index);
 
 /* ja-engine.c */
 int ja_core_open(struct ja_core *core, const struct ja_config *config);
