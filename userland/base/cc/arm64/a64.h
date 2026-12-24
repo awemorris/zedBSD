@@ -299,6 +299,7 @@ struct a64_asm_operand {
 	unsigned pstate;		/* PSTATE, or a SYSREG that msr #imm also writes: the encoded op1:CRn:op2 plus 1; 0 otherwise */
 	struct as_expr expr;		/* IMM value, MEM displacement, TARGET, LITERAL value */
 	int prefixed;			/* IMM: the number is written with 0x, 0b or a leading zero, which fmov does not take */
+	int offset_written;		/* MEM: an offset is written inside the brackets, which the loads and stores of structures do not take */
 	unsigned lane;			/* LANE and LIST_LANE: the index */
 	unsigned count;			/* LIST and LIST_LANE: the number of registers, the first of which is reg */
 };

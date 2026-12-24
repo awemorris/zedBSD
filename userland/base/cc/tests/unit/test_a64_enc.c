@@ -1645,7 +1645,17 @@ static const struct a64_vector atomic_vectors[] = {
 	{ "stsmax x1, [x3]", 0xF821407FU, "STSMAX 64-bit" },
 	{ "stsminlb w1, [x3]", 0x3861507FU, "STSMINLB" },
 	{ "stumaxh w1, [x3]", 0x7821607FU, "STUMAXH" },
-	{ "stuminl w1, [x3]", 0xB861707FU, "STUMINL 32-bit" }
+	{ "stuminl w1, [x3]", 0xB861707FU, "STUMINL 32-bit" },
+
+	/* A written offset of 0 is taken by these forms, though not by the loads and stores of structures; the word is the same. */
+	{ "ldar x3, [x4, #0]", 0xC8DFFC83U, "LDAR 64-bit with #0: 0xc8dffc00 | 4<<5 | 3" },
+	{ "ldxr x3, [x4, #0]", 0xC85F7C83U, "LDXR 64-bit with #0: 0xc85f7c00 | 4<<5 | 3" },
+	{ "stxr w2, x3, [x4, #0]", 0xC8027C83U, "STXR 64-bit with #0: 0xC8007C00 | 2<<16 | 4<<5 | 3" },
+	{ "ldaxp x1, x2, [x3, #0]", 0xC87F8861U, "LDAXP 64-bit with #0: 0xC87F8000 | 2<<10 | 3<<5 | 1" },
+	{ "ldadd w1, w2, [x3, #0]", 0xB8210062U, "LDADD 32-bit with #0: 0xB8200000 | 1<<16 | 3<<5 | 2" },
+	{ "swp x1, x2, [sp, #0]", 0xF82183E2U, "SWP 64-bit with #0: 0xF8208000 | 1<<16 | 31<<5 | 2" },
+	{ "stadd w1, [x3, #0]", 0xB821007FU, "STADD 32-bit with #0: 0xB8200000 | 1<<16 | 3<<5 | 31" },
+	{ "casp x0, x1, x2, x3, [x4, #0]", 0x48207C82U, "CASP 64-bit pair with #0: 0x48207C00 | 4<<5 | 2" }
 };
 
 /*
@@ -2945,6 +2955,11 @@ static const char *const rejected_texts[] = {
 	"ld1 { v0.8b }, [x0], #16", "st1 { v0.16b }, [x0, :lo12:foo]", "ld1 { v0.16b }, [x0], sp", "ld1 { v0.16b }, [w0]",
 	"ld1r { v0.b }[0], [x0]", "st1 { v0.1s }, [x0]", "ld1 { v0.16b }, [x0], #x1", "ld1 { v0.8b }, [x0], #x1",
 	"ld2 { v0.8b-v2.8b }, [x0]", "ld1 { v0.b }[0], [x0], #2", "ld1r { v0.8b }", "ld1 { v0.s }[0], [x0, #4]", "ldr x0, [x1], xzr",
+
+	/* The loads and stores of structures take no written offset, not even 0, before a post-index or without one. */
+	"ld1 { v0.16b }, [x0, #0]", "st4 { v0.4s, v1.4s, v2.4s, v3.4s }, [x0, #0]", "ld1r { v0.4s }, [x0, #0]",
+	"ld2 { v0.s, v1.s }[1], [sp, #0]", "ld1 { v0.16b }, [x0, 0]", "ld1 { v0.16b }, [x0, #0], #16",
+	"ld3 { v0.8b, v1.8b, v2.8b }, [x0, #0], x2", "st1 { v0.d }[0], [x0, #8], #8",
 
 	/* The floating-point vector instructions: arrangements, immediates and registers that no form takes. */
 	"fadd v0.8b, v1.8b, v2.8b", "fcvtl v0.4s, v1.8h", "fcvtn v0.8h, v1.4s", "fcvtxn v0.4h, v1.4s", "scvtf v0.4s, v1.4s, #33",

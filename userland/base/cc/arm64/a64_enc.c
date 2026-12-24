@@ -4728,6 +4728,7 @@ a64_parse_memory(
 			if (status != 0)
 				return -1;
 			has_offset = 1;
+			operand->offset_written = 1;
 		}
 	}
 

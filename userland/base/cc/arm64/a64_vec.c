@@ -840,6 +840,9 @@ a64_vec_shape_matches(
 		if (operand->mem_mode != A64_MEM_OFFSET && operand->mem_mode != A64_MEM_POST_INDEX &&
 		    operand->mem_mode != A64_MEM_POST_REGISTER)
 			return 0;
+		/* A written offset is refused even when it is 0. */
+		if (operand->offset_written)
+			return 0;
 		return 1;
 
 	case A64VS_LSL:
