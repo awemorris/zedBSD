@@ -2136,8 +2136,11 @@ list_group_begin(
 	list_filter_items(walk, box, filters, count, PAINT_GROUP);
 	if (walk->error != 0 || walk->list->items.count == at)
 		return;
-	if (list_mask_grouped(box))
+	if (list_mask_grouped(box)) {
+		/* The mask is scaled as what it covers is, which is painted after it and scaled at its end. */
 		list_group_mask(walk, box, at);
+		list_scale(walk, at + 1U, box);
+	}
 	if (walk->error != 0)
 		return;
 	item = wb_vector_at(&walk->list->items, at);
@@ -2536,8 +2539,8 @@ list_layer_groups(
 		if (walk->error != 0)
 			return;
 
-		/* The group of a box that turns what is in it is mapped as the scales around it map it. */
-		if (list_box_turns(chain[count]))
+		/* The group of a box that turns what is in it is mapped as the scales around it map it, and a mask is scaled by them. */
+		if (list_box_turns(chain[count]) || list_mask_grouped(chain[count]))
 			list_layer_scale(walk, walk->group_items[walk->group_depth], chain[count], NULL);
 		walk->groups[walk->group_depth++] = chain[count];
 	}

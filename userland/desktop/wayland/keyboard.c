@@ -131,6 +131,7 @@
 #include "extras.h"
 #include "glass.h"
 #include "ime.h"
+#include "key-ask.h"
 #include "keyboard.h"
 #include "menu.h"
 #include "titlebar.h"
@@ -710,6 +711,7 @@ static void keyboard_draw_hand(struct kwl_server *server, struct kwl_list *comma
 static void keyboard_send(struct kwl_server *server, const char *text);
 static int keyboard_send_key(struct kwl_server *server, unsigned code, int shift);
 static void keyboard_key_event(struct kwl_server *server, uint32_t time, unsigned code, uint32_t state);
+static void keyboard_key_pressed(struct kwl_server *server, uint32_t state);
 static int keyboard_send_commit(struct kwl_server *server, const char *text, uint32_t before);
 static void keyboard_voice(struct kwl_server *server);
 static void keyboard_flick_type(struct kwl_server *server, const char *text);
@@ -3110,6 +3112,17 @@ keyboard_send_key(
 	return 1;
 }
 
+/* Counts a press typed with the panel as the person's input in the focused window, as the keyboard's (key-ask.c). */
+static void
+keyboard_key_pressed(
+	struct kwl_server *server,
+	uint32_t state)
+{
+	/* Only a press, and only with a window to count it for. */
+	if (state == 1U && server->focus != NULL)
+		kwl_key_ask_pressed(server->focus);
+}
+
 /*
  * Gives one press or release of a key the panel typed to where a key of
  * the keyboard goes.  The QWERTY panel's keys go through the input method
@@ -3133,8 +3146,10 @@ keyboard_key_event(
 	/* The QWERTY panel's key: the input method's first (a release goes where its press went). */
 	if (keyboard.open == PANEL_QWERTY) {
 		taken = kwl_ime_key_early(server, time, code, state);
-		if (taken)
+		if (taken) {
+			keyboard_key_pressed(server, state);
 			return;
+		}
 
 		/* A secret field's key is never composed: the Wi-Fi passphrase's would go to the input method of the window under its menu. */
 		secret = keyboard_private();
@@ -3150,6 +3165,7 @@ keyboard_key_event(
 			}
 
 			/* The input method has it. */
+			keyboard_key_pressed(server, state);
 			return;
 		}
 	}
@@ -3158,7 +3174,8 @@ keyboard_key_event(
 	if (server->glass && kwl_network_key(server, code, state))
 		return;
 
-	/* The focused application hears it. */
+	/* The focused application hears it, as the person's input in its window. */
+	keyboard_key_pressed(server, state);
 	kwl_seat_key_deliver(server, time, code, state);
 }
 
@@ -3214,8 +3231,9 @@ keyboard_send_commit(
 		return 0;
 	}
 
-	/* The deletion and the commit, applied together. */
+	/* The deletion and the commit, applied together: the person's input in the window. */
 	kwl_text_input_deliver(input, NULL, 0, 0, text, before, 0U);
+	keyboard_key_pressed(server, 1U);
 
 	/* Succeeded: the field has the text (and its latency is measured). */
 	detailed = keyboard_detailed(server);

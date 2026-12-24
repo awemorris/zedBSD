@@ -52,6 +52,8 @@ struct gt_state {
 	int64_t *answer;
 	unsigned char *known;
 	int has_flex;
+	/* Whether the container's min-content or max-content size is being asked for, which an automatic height is not. */
+	int content_sized;
 };
 
 static int gt_allocate(struct gt_state *state);
@@ -123,6 +125,10 @@ grid_track_size(
 		if (input->tracks[index].maximum == GRID_TRACK_FLEX && !input->tracks[index].collapsed)
 			state.has_flex = 1;
 	}
+
+	/* Whether the sizing is for the container's own content size. */
+	if (input->constraint == GRID_TRACK_MIN_CONSTRAINT || input->constraint == GRID_TRACK_MAX_CONSTRAINT)
+		state.content_sized = 1;
 
 	/* The steps of the algorithm, in order. */
 	gt_initialize(&state);
@@ -664,7 +670,7 @@ gt_single_items(
 			if (value > state->base[index])
 				state->base[index] = value;
 		} else if (track->minimum == GRID_TRACK_AUTO) {
-			if (input->constraint != GRID_TRACK_DEFINITE)
+			if (state->content_sized)
 				value = gt_limited(state, item, GRID_CONTRIBUTION_MIN_CONTENT);
 			else
 				value = gt_answer(state, item, GRID_CONTRIBUTION_MINIMUM);
@@ -855,7 +861,7 @@ gt_pass(
 
 		/* The contribution the step accommodates. */
 		if (step == 0) {
-			if (input->constraint != GRID_TRACK_DEFINITE)
+			if (state->content_sized)
 				contribution = gt_limited(state, item, GRID_CONTRIBUTION_MIN_CONTENT);
 			else
 				contribution = gt_answer(state, item, GRID_CONTRIBUTION_MINIMUM);
@@ -953,7 +959,7 @@ gt_maximize(
 	int64_t sum;
 	int index;
 
-	/* The free space: the container's size less the tracks, none under a min-content constraint, endless under a max-content one. */
+	/* The free space: the container's size less the tracks, none under a min-content constraint, endless when nothing bounds it. */
 	input = state->input;
 	sum = gt_gaps(state, 0, input->count);
 	for (index = 0; index < input->count; index++)

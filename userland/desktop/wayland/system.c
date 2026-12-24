@@ -628,6 +628,9 @@ kwl_system_tick(
 	/* The admin actions: a window that came to the front, the lock, the end of a wait (admin-ask.c). */
 	kwl_admin_tick(server);
 
+	/* The security key requests: their waits, the engine's news and the dialog (key-ask.c). */
+	kwl_key_ask_tick(server);
+
 	/* The phone: the paired phone's news, the answers and the messages (phone-shell.c, ws197-p004a). */
 	kwl_phone_tick(server);
 
@@ -1399,6 +1402,7 @@ kwl_backend_keys_changed(
 	/* The compositor the backend was opened for. */
 	kwl_system_keys_changed(data);
 	kwl_greeter_keys_changed(data);
+	kwl_key_ask_keys_changed(data);
 }
 
 /* Finds the object that asked the change that waits, of at least version; NULL when it or its client went. */

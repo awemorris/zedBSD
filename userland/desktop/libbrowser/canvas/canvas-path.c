@@ -30,7 +30,9 @@
  * A path is filled by flattening it into polylines, rasterizing their
  * coverage under the fill rule over the canvas, and compositing that
  * coverage (canvas-draw.c).  A clip is such a coverage kept in the state,
- * met with the one the state had.
+ * met with the one the state had; a clip that is a rectangle of whole pixels
+ * is only its box, which the drawing cuts by (as is every meeting of two
+ * such), until another shape meets it.
  */
 
 #include "canvas/canvas.h"
@@ -43,6 +45,9 @@
 
 /* The ratio of a circle's circumference to its diameter. */
 #define CANVAS_PI 3.14159265358979323846
+
+/* How far from a whole pixel an edge of a clip's rectangle may be and still be taken for it. */
+#define CANVAS_PIXEL_SLACK (1.0 / 1024.0)
 
 static struct vec_point canvas_map(const struct vec_matrix *matrix, double x, double y);
 static double canvas_clamp_coordinate(double value);
@@ -59,6 +64,10 @@ static void canvas_stroke_paint(struct canvas_surface *surface, int *note);
 static void canvas_composite_paint(struct canvas_surface *surface, enum canvas_operation operation, const struct canvas_paint *paint, int *note);
 static void canvas_prune_lines(struct vec_lines *lines);
 static void canvas_push_rect(struct canvas_surface *surface, const double rect[4]);
+static int canvas_path_pixel_rect(const struct vec_path *path, double rect[4]);
+static int canvas_point_near(const struct vec_point *point, const struct vec_point *other);
+static int canvas_value_whole(double value);
+static void canvas_clip_plain(struct canvas_surface *surface, const double rect[4]);
 
 /*
  * Multiplies the transform by another one (transform, scale, rotate,
@@ -940,8 +949,17 @@ canvas_path_clip(
 {
 	struct canvas_clip *clip;
 	struct vec_coverage *region;
+	double rect[4];
 	int usable;
+	int plain;
 	int error;
+
+	/* A rectangle of whole pixels met with no clip, or with another such, is only its box. */
+	plain = canvas_path_pixel_rect(path, rect);
+	if (plain && (surface->state.clip == NULL || surface->state.clip->plain)) {
+		canvas_clip_plain(surface, rect);
+		return;
+	}
 
 	/* The region the path covers; none when the path has no area. */
 	vec_coverage_reset(&surface->cover);
@@ -955,8 +973,11 @@ canvas_path_clip(
 	}
 	region = &surface->cover;
 
-	/* Met with the clip there was. */
+	/* Met with the clip there was, whose coverage a box of pixels has not made yet. */
 	if (surface->state.clip != NULL) {
+		error = canvas_clip_cover(surface->state.clip);
+		if (error != 0)
+			return;
 		error = vec_coverage_intersect(&surface->scratch, region, &surface->state.clip->cover);
 		if (error != 0)
 			return;
@@ -964,12 +985,213 @@ canvas_path_clip(
 	}
 
 	/* The new clip takes the region's memory. */
-	clip = malloc(sizeof(*clip));
+	clip = calloc(1, sizeof(*clip));
 	if (clip == NULL)
 		return;
 	clip->refs = 1U;
 	clip->cover = *region;
 	vec_coverage_init(region);
+	canvas_clip_release(surface->state.clip);
+	surface->state.clip = clip;
+}
+
+/*
+ * Makes the coverage of a clip that is only a box of pixels, so that it can
+ * be met with another shape; a clip that has it already is left as it is.
+ * Returns 0, or ENOMEM (the clip has no coverage then).
+ */
+int
+canvas_clip_cover(
+	struct canvas_clip *clip)
+{
+	struct vec_lines lines;
+	float left;
+	float top;
+	float right;
+	float bottom;
+	int error;
+
+	/* A clip of another shape, one whose box holds nothing, or one that was asked before, needs nothing. */
+	if (!clip->plain || clip->box[2] <= clip->box[0] || clip->box[3] <= clip->box[1])
+		return 0;
+	if (clip->cover.tile_count != 0U || clip->cover.run_count != 0U)
+		return 0;
+
+	/* The box as one contour. */
+	left = (float)clip->box[0];
+	top = (float)clip->box[1];
+	right = (float)clip->box[2];
+	bottom = (float)clip->box[3];
+	vec_lines_init(&lines);
+	error = vec_lines_begin(&lines, left, top, VEC_VERTEX_CORNER);
+	if (error == 0)
+		error = vec_lines_add(&lines, right, top, VEC_VERTEX_CORNER);
+	if (error == 0)
+		error = vec_lines_add(&lines, right, bottom, VEC_VERTEX_CORNER);
+	if (error == 0)
+		error = vec_lines_add(&lines, left, bottom, VEC_VERTEX_CORNER);
+	if (error == 0)
+		vec_lines_close(&lines);
+
+	/* Its coverage, which is every pixel of the box. */
+	if (error == 0)
+		error = vec_rasterize(&lines, VEC_FILL_NONZERO, 0.0f, 0.0f, NULL, &clip->cover);
+	vec_lines_release(&lines);
+	if (error != 0)
+		return ENOMEM;
+
+	/* Succeeded: the clip has its coverage. */
+	return 0;
+}
+
+/*
+ * Tells whether a path of canvas pixels is one rectangle with its sides on
+ * the axes and its corners on whole pixels, and gives its left, top, right
+ * and bottom.  Lone moves around it (a rect() ends with one, which covers
+ * nothing) are passed over.
+ */
+static int
+canvas_path_pixel_rect(
+	const struct vec_path *path,
+	double rect[4])
+{
+	const struct vec_point *corner;
+	size_t verb;
+	size_t point;
+	size_t first;
+	size_t index;
+	int across;
+	int down;
+
+	/* A path that failed clips by what it has, which the long way takes. */
+	if (path->error != 0)
+		return 0;
+
+	/* The moves that start a subpath of one point, before the rectangle's. */
+	verb = 0;
+	point = 0;
+	while (verb + 1U < path->verb_count && path->verbs[verb] == VEC_VERB_MOVE && path->verbs[verb + 1U] == VEC_VERB_MOVE) {
+		verb++;
+		point++;
+	}
+
+	/* The rectangle: a move and three lines (a fourth may go back to the start), then a close or none. */
+	if (path->verb_count < verb + 4U || path->verbs[verb] != VEC_VERB_MOVE)
+		return 0;
+	for (index = 1U; index < 4U; index++) {
+		if (path->verbs[verb + index] != VEC_VERB_LINE)
+			return 0;
+	}
+	verb += 4U;
+	first = point;
+	point += 4U;
+	if (verb < path->verb_count && path->verbs[verb] == VEC_VERB_LINE) {
+		if (!canvas_point_near(&path->points[point], &path->points[first]))
+			return 0;
+		verb++;
+		point++;
+	}
+	if (verb < path->verb_count && path->verbs[verb] == VEC_VERB_CLOSE)
+		verb++;
+
+	/* Nothing after it but moves, which cover nothing. */
+	for (; verb < path->verb_count; verb++) {
+		if (path->verbs[verb] != VEC_VERB_MOVE)
+			return 0;
+	}
+
+	/* The sides run along the axes, across first or down first. */
+	corner = &path->points[first];
+	across = fabs((double)corner[0].y - (double)corner[1].y) <= CANVAS_PIXEL_SLACK &&
+	    fabs((double)corner[1].x - (double)corner[2].x) <= CANVAS_PIXEL_SLACK &&
+	    fabs((double)corner[2].y - (double)corner[3].y) <= CANVAS_PIXEL_SLACK &&
+	    fabs((double)corner[3].x - (double)corner[0].x) <= CANVAS_PIXEL_SLACK;
+	down = fabs((double)corner[0].x - (double)corner[1].x) <= CANVAS_PIXEL_SLACK &&
+	    fabs((double)corner[1].y - (double)corner[2].y) <= CANVAS_PIXEL_SLACK &&
+	    fabs((double)corner[2].x - (double)corner[3].x) <= CANVAS_PIXEL_SLACK &&
+	    fabs((double)corner[3].y - (double)corner[0].y) <= CANVAS_PIXEL_SLACK;
+	if (!across && !down)
+		return 0;
+
+	/* The corners on whole pixels. */
+	for (index = 0; index < 4U; index++) {
+		if (!canvas_value_whole((double)corner[index].x) || !canvas_value_whole((double)corner[index].y))
+			return 0;
+	}
+
+	/* The opposite corners give the box. */
+	rect[0] = floor(fmin((double)corner[0].x, (double)corner[2].x) + 0.5);
+	rect[1] = floor(fmin((double)corner[0].y, (double)corner[2].y) + 0.5);
+	rect[2] = floor(fmax((double)corner[0].x, (double)corner[2].x) + 0.5);
+	rect[3] = floor(fmax((double)corner[0].y, (double)corner[2].y) + 0.5);
+	return 1;
+}
+
+/* Tells whether two points are the same pixel corner within the slack. */
+static int
+canvas_point_near(
+	const struct vec_point *point,
+	const struct vec_point *other)
+{
+	if (fabs((double)point->x - (double)other->x) > CANVAS_PIXEL_SLACK)
+		return 0;
+	if (fabs((double)point->y - (double)other->y) > CANVAS_PIXEL_SLACK)
+		return 0;
+	return 1;
+}
+
+/* Tells whether a coordinate is a whole pixel within the slack. */
+static int
+canvas_value_whole(
+	double value)
+{
+	return fabs(value - floor(value + 0.5)) <= CANVAS_PIXEL_SLACK;
+}
+
+/*
+ * Puts a clip that is the box of a rectangle of whole pixels (left, top,
+ * right, bottom) on the state, met with the box the state had and cut to the
+ * canvas; one that holds nothing is the box of all zeros.
+ */
+static void
+canvas_clip_plain(
+	struct canvas_surface *surface,
+	const double rect[4])
+{
+	const struct canvas_clip *before;
+	struct canvas_clip *clip;
+	double left;
+	double top;
+	double right;
+	double bottom;
+
+	/* The rectangle, inside the canvas. */
+	left = fmax(rect[0], 0.0);
+	top = fmax(rect[1], 0.0);
+	right = fmin(rect[2], (double)surface->width);
+	bottom = fmin(rect[3], (double)surface->height);
+
+	/* Met with the box there was. */
+	before = surface->state.clip;
+	if (before != NULL) {
+		left = fmax(left, (double)before->box[0]);
+		top = fmax(top, (double)before->box[1]);
+		right = fmin(right, (double)before->box[2]);
+		bottom = fmin(bottom, (double)before->box[3]);
+	}
+
+	/* The new clip, its box all zeros when nothing is left. */
+	clip = calloc(1, sizeof(*clip));
+	if (clip == NULL)
+		return;
+	clip->refs = 1U;
+	clip->plain = 1;
+	if (right > left && bottom > top) {
+		clip->box[0] = (int)left;
+		clip->box[1] = (int)top;
+		clip->box[2] = (int)right;
+		clip->box[3] = (int)bottom;
+	}
 	canvas_clip_release(surface->state.clip);
 	surface->state.clip = clip;
 }

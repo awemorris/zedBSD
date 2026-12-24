@@ -206,7 +206,16 @@ struct rtld_object {
 	uintptr_t relocation_window_end;
 	unsigned relocating;
 	unsigned relocated;
-	unsigned initializing;
+
+	/*
+	 * initialized is set once the object's constructors have started, and
+	 * initializer is the number of the thread that runs them, 0 when none
+	 * does: they have ended when initialized is set and initializer is 0.
+	 * initialization_mark records the last walk that went into what the
+	 * object needs (initialize_object).
+	 */
+	uintptr_t initializer;
+	uint32_t initialization_mark;
 	unsigned initialized;
 	dev_t device;
 	ino_t inode;
@@ -256,6 +265,17 @@ struct rtld_object {
 	struct rtld_object *init_next;
 	uint32_t lookup_mark;
 	struct rtld_object *lookup_next;
+};
+
+/*
+ * A thread that sleeps until an object's constructors end.  It lives on that
+ * thread's stack and is on initialization_waiters while the thread sleeps, so
+ * that another thread can tell whether waiting for it would close a ring.
+ */
+struct rtld_initialization_waiter {
+	uintptr_t thread;
+	struct rtld_object *object;
+	struct rtld_initialization_waiter *next;
 };
 
 /* The C library's __cxa_finalize(), which runs one object's exit handlers. */
@@ -441,6 +461,33 @@ static uint32_t next_handle_generation = 1;
 static volatile uint32_t loader_lock_word;
 static uintptr_t loader_lock_owner;
 static unsigned loader_lock_depth;
+
+/*
+ * The threads that sleep until a constructor ends, newest first; empty when
+ * none does.  Under the loader lock only.
+ */
+static struct rtld_initialization_waiter *initialization_waiters;
+
+/*
+ * The word those threads sleep on.  It moves on when constructors end while a
+ * thread waits, and in the child of a fork; a waiter reads it under the loader
+ * lock, so a change after that reaches its wait.
+ */
+static volatile uint32_t initialization_sequence;
+
+/*
+ * The number of the last walk that started constructors (initialization_mark);
+ * under the loader lock only.
+ */
+static uint32_t initialization_walk;
+
+/*
+ * The number of the thread that starts the program, while it runs the
+ * constructors of the objects loaded with it, and 0 at every other time.
+ * Under the loader lock only.
+ */
+static uintptr_t startup_thread;
+
 static char loader_error[KERN_RTLD_DLERROR_SIZE];
 static unsigned loader_error_pending;
 
@@ -764,7 +811,11 @@ static void dtv_grow(struct __rtld_tcb *tcb, uintptr_t module);
 #if defined(HAL_ARCH_X86_64) || defined(RTLD_TLS_VARIANT_I)
 static uintptr_t static_tls_displacement(const struct rtld_object *owner);
 #endif
-static void initialize_object(struct rtld_object *object);
+static uint32_t initialization_walk_next(void);
+static void initialize_group(struct rtld_object *object);
+static int initialize_object(struct rtld_object *object, uint32_t walk);
+static int wait_for_initialization(struct rtld_object *object);
+static int initialization_may_wait(const struct rtld_object *object);
 static void clear_loader_error(void);
 static void set_loader_error(const char *message);
 static struct rtld_handle *allocate_handle(struct rtld_object *object, int main_scope);
@@ -1425,7 +1476,49 @@ __attribute__((visibility("default"))) void
 __rtld_fork_child(
 	void)
 {
-	loader_lock_owner = current_tid();
+	struct rtld_object *object;
+	uintptr_t parent;
+	uintptr_t child;
+	unsigned i;
+
+	/* The forking thread, under the number it had and the one it has now. */
+	parent = loader_lock_owner;
+	child = current_tid();
+
+	/*
+	 * The constructors the forking thread runs go on in the child.  Those
+	 * another thread ran never end here: their objects count as started,
+	 * and their destructors do not run.  An object no thread runs is not
+	 * written, so that its page stays shared.
+	 */
+	for (i = 0; i < object_count; i++) {
+		/* Leaves an object whose constructors no thread runs. */
+		object = object_at(i);
+		if (object->initializer == 0)
+			continue;
+
+		/* Renames the forking thread's; gives up another thread's. */
+		if (object->initializer == parent) {
+			object->initializer = child;
+		} else {
+			remove_initialization_record(object);
+			object->initializer = 0;
+		}
+	}
+
+	/* The same holds for the thread that starts the program. */
+	if (startup_thread != 0) {
+		if (startup_thread == parent)
+			startup_thread = child;
+		else
+			startup_thread = 0;
+	}
+
+	/* No thread of the child waits: the records were on other stacks. */
+	initialization_waiters = NULL;
+	initialization_sequence++;
+
+	loader_lock_owner = child;
 	loader_lock_depth = 1;
 	loader_lock_word = 1;
 	loader_unlock();
@@ -1439,6 +1532,7 @@ __rtld_startup_init(
 	void)
 {
 	struct rtld_object *object;
+	uint32_t walk;
 	size_t i;
 
 	/* Handles the startup initialized condition. */
@@ -1454,6 +1548,15 @@ __rtld_startup_init(
 	}
 
 	/*
+	 * Starts the constructors with the lock held, which each of them runs
+	 * without, and names this thread as the one that starts the program
+	 * (initialization_may_wait).
+	 */
+	loader_lock();
+
+	startup_thread = loader_lock_owner;
+
+	/*
 	 * The preloaded objects start before the program, after the
 	 * libraries they themselves need.  The program's dependencies do
 	 * not include them, so they would never start otherwise.
@@ -1461,10 +1564,19 @@ __rtld_startup_init(
 	for (i = 0; i < object_count; i++) {
 		/* A preloaded object is started with its dependencies. */
 		object = object_at(i);
-		if (object->active && object->preloaded)
-			initialize_object(object);
+		if (object->active && object->preloaded) {
+			walk = initialization_walk_next();
+			(void)initialize_object(object, walk);
+		}
 	}
-	initialize_object(main_object);
+
+	/* Starts the program's libraries, then the program. */
+	walk = initialization_walk_next();
+	(void)initialize_object(main_object, walk);
+
+	startup_thread = 0;
+
+	loader_unlock();
 }
 
 /*
@@ -1488,10 +1600,16 @@ __rtld_process_fini(
 	 */
 	process_finalized = 1;
 	for (;;) {
-		/* Takes the object initialized last off the list, if any is left. */
+		/*
+		 * Takes the object initialized last off the list, if any is left.
+		 * One whose constructors still run is left there: they may be what
+		 * called exit().
+		 */
 		loader_lock();
 
 		object = initialization_tail;
+		while (object != NULL && object->initializer != 0)
+			object = object->init_prev;
 		if (object == NULL) {
 			loader_unlock();
 			return;
@@ -1527,7 +1645,9 @@ __rtld_dlopen(
 	int same_path;
 	int same_name;
 	int names_file;
+	int present;
 
+	present = 0;
 	clear_loader_error();
 
 	/* Checks the active flags. */
@@ -1591,8 +1711,10 @@ __rtld_dlopen(
 		same_name = 0;
 		if (!names_file)
 			same_name = rtld_strcmp(loaded_name, name) == 0;
-		if (object->active && !object->unloading && (same_path || same_name))
+		if (object->active && !object->unloading && (same_path || same_name)) {
+			present = 1;
 			goto loaded;
+		}
 	}
 
 	/* RTLD_NOLOAD asks only for an object already loaded, which this is not. */
@@ -1639,6 +1761,10 @@ __rtld_dlopen(
 		object = load_object(name, NULL);
 	}
 
+	/* One relocated before is the file of an object loaded before, under another name. */
+	if (object->relocated)
+		present = 1;
+
 	/*
 	 * Maps what it needs, then binds the references of what was just loaded in
 	 * the global scope and after it in the group of this call.
@@ -1660,20 +1786,6 @@ __rtld_dlopen(
 		global_scope_add_group(object);
 	debug_map_publish();
 
-	/*
-	 * Constructors may call dlopen recursively, so do not hold the lock.
-	 * The extra direct reference keeps the object, and through its
-	 * dependency counts everything it needs, mapped while they run: a
-	 * constructor may open the object and close it again, or open a library
-	 * that needs it and close that, as another thread may.
-	 */
-	object->direct_refs++;
-	loader_unlock();
-	initialize_object(object);
-	loader_lock();
-
-	/* Drops that reference; the handle below counts the caller's own. */
-	object->direct_refs--;
 loaded:
 
 	/*
@@ -1682,6 +1794,14 @@ loaded:
 	 */
 	if ((flags & RTLD_GLOBAL) != 0)
 		global_scope_add_group(object);
+
+	/*
+	 * Runs the constructors that have not run and waits for those another
+	 * thread runs.  Once exit has started, an object whose destructors ran
+	 * counts as not started, so one loaded before is left as it is.
+	 */
+	if (!present || !process_finalized)
+		initialize_group(object);
 
 	/*
 	 * RTLD_NODELETE keeps the object, new or already loaded, past its last
@@ -2854,44 +2974,139 @@ static_tls_displacement(
 
 #endif
 
-/* Supports the initialize object operation. */
-static void
-initialize_object(
-	struct rtld_object *object)
+/*
+ * Starts a walk that runs constructors: the marks left by the walks before no
+ * longer equal it.  When the counter wraps, every mark is cleared so that a
+ * mark left long ago cannot pass for the new walk.  The loader lock is held.
+ */
+static uint32_t
+initialization_walk_next(
+	void)
 {
-	size_t i;
+	unsigned i;
 
-	/* Handles the object availability. */
-	if (object == NULL || object->initialized ||
-	    object == interpreter_object)
+	/* Advances to the next walk's number. */
+	initialization_walk++;
 
-		/* Returns the computed result. */
-		return;
+	/* Clears the old marks once the counter wraps to zero. */
+	if (initialization_walk == 0) {
+		for (i = 0; i < object_count; i++)
+			object_at(i)->initialization_mark = 0;
 
-	/* Checks the current object. */
-	if (object->initializing)
-		return;
-
-	/* Process each remaining element. */
-	object->initializing = 1;
-	for (i = 0; i < object->needed_count; i++)
-		initialize_object(object->needed[i]);
-	object->initialized = 1;
-
-	/* Checks the current object. */
-	if (object->init != 0)
-		((void (*)(void))object->init)();
-
-	/* Process each remaining element. */
-	for (i = 0; i < object->init_count; i++) {
-		/* Checks the current object. */
-		if (object->init_array[i] != 0)
-			((void (*)(void))object->init_array[i])();
+		/* Starts again from the first number that marks. */
+		initialization_walk = 1;
 	}
 
-	/* Appends the object to the initialization order (WS140 D4). */
-	loader_lock();
+	/* The number the caller marks with. */
+	return initialization_walk;
+}
 
+/*
+ * Runs the constructors of an object and of what it needs that have not run,
+ * and waits for those another thread runs, so that dlopen() hands back an
+ * object that is ready.  Entered and left with the loader lock held.
+ */
+static void
+initialize_group(
+	struct rtld_object *object)
+{
+	struct rtld_object *member;
+	uint32_t walk;
+	int released;
+
+	/*
+	 * The extra direct reference keeps the object, and through its
+	 * dependency counts everything it needs, mapped while constructors run:
+	 * one may open the object and close it again, or open a library that
+	 * needs it and close that, as another thread may.
+	 */
+	object->direct_refs++;
+
+	/*
+	 * Takes each object of the group, those a walk down the dependencies
+	 * does not reach past one that has started among them.  Once the lock
+	 * was let go the walk may be stale, so it starts again.
+	 */
+	do {
+		walk = initialization_walk_next();
+		lookup_group(object);
+		released = 0;
+		for (member = object; member != NULL; member = member->lookup_next) {
+			/* The program's constructors run at its start alone. */
+			if (member == main_object)
+				continue;
+
+			/* Starts over once the lock was let go. */
+			released = initialize_object(member, walk);
+			if (released)
+				break;
+		}
+	} while (released);
+
+	/* Drops that reference; the caller's handle counts its own. */
+	object->direct_refs--;
+}
+
+/*
+ * Runs the constructors of an object, after those of what it needs, unless they
+ * have started; one that another thread runs is waited for when that may be
+ * (initialization_may_wait).  walk (initialization_walk_next) keeps one walk
+ * from going into the same object twice, which ends a cycle.  Entered and left
+ * with the loader lock held, which is let go for a constructor and a wait; the
+ * answer is 1 when it was.
+ */
+static int
+initialize_object(
+	struct rtld_object *object,
+	uint32_t walk)
+{
+	size_t i;
+	int released;
+	int released_below;
+
+	/* Nobody starts the loader's own file. */
+	if (object == NULL || object == interpreter_object)
+		return 0;
+
+	/* The lock is held so far. */
+	released = 0;
+
+	/* Starts what the object needs first, unless the object has started. */
+	if (!object->initialized) {
+		/* This walk came this way already: a cycle of dependencies. */
+		if (object->initialization_mark == walk)
+			return 0;
+
+		/* Marks the object before what it needs, which may name it. */
+		object->initialization_mark = walk;
+
+		/* Takes each library it names, in the order it names them. */
+		for (i = 0; i < object->needed_count; i++) {
+			released_below = initialize_object(object->needed[i], walk);
+			if (released_below)
+				released = 1;
+		}
+	}
+
+	/*
+	 * Started before, or while the lock was let go above: only the end of
+	 * its constructors is left to wait for.
+	 */
+	if (object->initialized) {
+		released_below = wait_for_initialization(object);
+		if (released_below)
+			released = 1;
+
+		/* Tells the caller whether its walk still holds. */
+		return released;
+	}
+
+	/*
+	 * Puts the object in the initialization order before its constructors
+	 * run: what they open comes after it in the order, and so is finalized
+	 * before it.
+	 */
+	object->initialized = 1;
 	object->init_prev = initialization_tail;
 	object->init_next = NULL;
 
@@ -2904,10 +3119,144 @@ initialize_object(
 	/* Makes it the tail, which process_fini finalizes first. */
 	initialization_tail = object;
 
+	/* An object without constructors has ended already. */
+	if (object->init == 0 && object->init_count == 0)
+		return released;
+
+	/* Runs them without the lock, which they may take again. */
+	object->initializer = loader_lock_owner;
+
 	loader_unlock();
 
-	/* Done: a later call finds it initialized. */
-	object->initializing = 0;
+	/* The init function comes first. */
+	if (object->init != 0)
+		((void (*)(void))object->init)();
+
+	/* Then those of the array, in its order. */
+	for (i = 0; i < object->init_count; i++) {
+		/* An empty entry runs nothing. */
+		if (object->init_array[i] != 0)
+			((void (*)(void))object->init_array[i])();
+	}
+
+	loader_lock();
+
+	object->initializer = 0;
+
+	/* Wakes the threads that wait for a constructor to end. */
+	if (initialization_waiters != NULL) {
+		__atomic_store_n(&initialization_sequence, initialization_sequence + 1U, __ATOMIC_RELEASE);
+		(void)syscall6(KERN_SYS_usync, (uintptr_t)&initialization_sequence,
+			       KERN_USYNC_WAKE, 0, 0, UINT32_MAX,
+			       KERN_USYNC_PRIVATE);
+	}
+
+	/* The lock was let go. */
+	return 1;
+}
+
+/*
+ * Waits until no thread runs an object's constructors, unless waiting may
+ * not be.  Entered and left with the loader lock held, which it lets go to
+ * sleep; the answer is 1 when it did.
+ */
+static int
+wait_for_initialization(
+	struct rtld_object *object)
+{
+	struct rtld_initialization_waiter waiter;
+	struct rtld_initialization_waiter **link;
+	uint32_t sequence;
+	int may_wait;
+	int waited;
+
+	waited = 0;
+
+	/* Sleeps until the constructors end. */
+	while (object->initializer != 0) {
+		/* Goes on without them when waiting would never end. */
+		may_wait = initialization_may_wait(object);
+		if (!may_wait)
+			break;
+
+		/* Records what this thread waits for, for the rings of others. */
+		waiter.thread = loader_lock_owner;
+		waiter.object = object;
+		waiter.next = initialization_waiters;
+		initialization_waiters = &waiter;
+
+		/* Read under the lock: an end after this moves it on. */
+		sequence = initialization_sequence;
+
+		loader_unlock();
+
+		(void)syscall6(KERN_SYS_usync, (uintptr_t)&initialization_sequence,
+			       KERN_USYNC_WAIT, sequence, 0, 0,
+			       KERN_USYNC_PRIVATE);
+
+		loader_lock();
+
+		/* Takes the record back; the child of a fork has none. */
+		for (link = &initialization_waiters; *link != NULL; link = &(*link)->next) {
+			/* Unlinks the record from the one that points to it. */
+			if (*link == &waiter) {
+				*link = waiter.next;
+				break;
+			}
+		}
+		waited = 1;
+	}
+
+	/* Tells the caller whether its walk still holds. */
+	return waited;
+}
+
+/*
+ * Whether this thread may sleep until the constructors another thread runs
+ * end.  The loader lock is held, and object->initializer is not 0.
+ */
+static int
+initialization_may_wait(
+	const struct rtld_object *object)
+{
+	const struct rtld_initialization_waiter *waiter;
+	uintptr_t owner;
+
+	/* A lock held by an outer call, as in a fork handler, is not let go. */
+	if (loader_lock_depth != 1)
+		return 0;
+
+	/*
+	 * An object loaded with the program whose constructors the thread that
+	 * starts it runs: a constructor may wait for a thread that opens what
+	 * needs one, as it may elsewhere for an unrelated one.
+	 */
+	owner = object->initializer;
+	if (object->group == NULL && owner == startup_thread)
+		return 0;
+
+	/* Follows what each waits for; a ring back to the caller never ends. */
+	for (;;) {
+		/* The caller's own constructor, or a ring through it. */
+		if (owner == loader_lock_owner)
+			return 0;
+
+		/* Looks for what that thread waits for. */
+		for (waiter = initialization_waiters; waiter != NULL; waiter = waiter->next) {
+			if (waiter->thread == owner)
+				break;
+		}
+
+		/* It runs on, so its constructor ends. */
+		if (waiter == NULL)
+			break;
+
+		/* It waits too: goes on to the thread it waits for. */
+		owner = waiter->object->initializer;
+	}
+
+	/* Nothing waited for leads back to the caller. */
+	return 1;
 }
 
 /* Supports the clear loader error operation. */

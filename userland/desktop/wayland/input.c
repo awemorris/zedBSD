@@ -102,6 +102,7 @@ static int touchpad_node(const struct kl_backend_input_caps *capabilities);
 static int attach_touchpad(struct kwl_server *server, int descriptor, const char *path);
 static void apply_touchpad_actions(struct kwl_server *server, const struct kwl_input_pad *pad, uint32_t time);
 static void lock_pad_gesture(struct kwl_server *server, const struct kwl_touchpad_action *action);
+static int pad_drag_taken(struct kwl_server *server, const struct kwl_touchpad_action *action, uint32_t time);
 static void input_attach(struct kwl_server *server, struct kwl_input_device *device);
 static void input_detach(struct kwl_server *server, struct kwl_input_device *device);
 static int input_answer_later(struct kwl_server *server, struct kwl_input_device *device);
@@ -1014,6 +1015,45 @@ lock_pad_gesture(
 }
 
 /*
+ * Tells whether a tap drag's button goes nowhere: its press on the login or
+ * lock screen, a system dialog or the on-screen keyboard would type the key
+ * tapped before once more, when the finger only moves on to the next one.
+ * A touch there as short as a tap types once, as it lifts.
+ */
+static int
+pad_drag_taken(
+	struct kwl_server *server,
+	const struct kwl_touchpad_action *action,
+	uint32_t time)
+{
+	int typing;
+
+	/* Every other button, and the release of a press the seat had, are the seat's. */
+	if (action->drag == 0U)
+		return 0;
+	if (action->pressed == 0U && (server->buttons_down & 1U) != 0U)
+		return 0;
+
+	/* Whether a press types where the pointer is. */
+	typing = server->greeter || server->locked;
+	if (!typing)
+		typing = kwl_system_dialog_holds(server);
+	if (!typing)
+		typing = kwl_keyboard_at(server->pointer_x, server->pointer_y);
+	if (action->pressed != 0U)
+		return typing;
+
+	/* The release of a press left out: a short touch is pressed here, and the caller lets it go. */
+	if (typing && action->tapped != 0U) {
+		kwl_seat_button(server, time, action->button, 1U);
+		return 0;
+	}
+
+	/* Succeeded: a longer touch only moved the pointer. */
+	return 1;
+}
+
+/*
  * Carries out the actions of the touch pad layer on the seat, as a mouse's
  * report would; its motions are already in the cursor's box, and the main
  * thread's view of the pointer follows them.
@@ -1061,8 +1101,10 @@ apply_touchpad_actions(
 				activity = 1;
 			break;
 		case KWL_TOUCHPAD_BUTTON:
-			/* A button's press or release. */
-			kwl_seat_button(server, time, action->button, action->pressed);
+			/* A button's press or release, but not a tap drag's where a press types. */
+			taken = pad_drag_taken(server, action, time);
+			if (!taken)
+				kwl_seat_button(server, time, action->button, action->pressed);
 			activity = 1;
 			break;
 		case KWL_TOUCHPAD_SCROLL:
@@ -1708,6 +1750,7 @@ apply_detached(
 	struct kwl_input_device *device,
 	const struct kwl_input_detached *detached)
 {
+	uint64_t now;
 	int retained;
 
 	/*
@@ -1734,8 +1777,10 @@ apply_detached(
 		}
 	}
 
-	/* Any other end closes the device. */
-	printf("KWL INPUT_CLOSED device=%s kind=%s reason=%s errno=%d\n", device->path, input_kind_name(device), input_reason_name(detached->reason), detached->error);
+	/* Any other end closes the device; the line says when, as a key's lines do. */
+	now = kwl_milliseconds();
+	printf("KWL INPUT_CLOSED device=%s kind=%s reason=%s errno=%d ms=%llu\n", device->path, input_kind_name(device),
+	    input_reason_name(detached->reason), detached->error, (unsigned long long)now);
 	if (device->fd >= 0)
 		kwl_io_input_close(server, device->fd);
 	input_retire(server, device);

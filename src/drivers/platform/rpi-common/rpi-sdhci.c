@@ -17,7 +17,9 @@
 
 #include <stddef.h>
 
+#include <drivers/mmc/mmc-slot.h>
 #include <drivers/mmc/sdhci.h>
+#include <drivers/kapi/klog.h>
 #include <drivers/kapi/pmem.h>
 #include <drivers/kapi/disk.h>
 
@@ -50,6 +52,7 @@ drv_rpi_sdhci_init(
 	uint64_t base_clock_hz)
 {
 	struct drv_sdhci_config config;
+	struct mmc_slot_config slot;
 	struct disk *disk;
 	void *registers;
 	int error;
@@ -75,6 +78,16 @@ drv_rpi_sdhci_init(
 		(void)kern_device_unmap(registers, RPI_SDHCI_WINDOW);
 		return error;
 	}
+
+	/* Watches the slot for the card being taken out and put back; without a detect line the card is asked. */
+	slot.unit = RPI_SDHCI_UNIT;
+	slot.check = drv_sdhci_check;
+	slot.attach = drv_sdhci_reattach;
+	slot.card_present = NULL;
+	slot.context = NULL;
+	error = mmc_slot_register(&slot, disk);
+	if (error != 0)
+		kern_logf("sdhci: the slot is not watched (%d)\n", error);
 
 	/* Succeeded: the card is the board's SD disk. */
 	rpi_sdhci_disk = disk;

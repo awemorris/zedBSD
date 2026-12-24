@@ -1878,8 +1878,9 @@ heads_record_extended(
 		kwl_popup_draw(server, command);
 	}
 
-	/* The head darkened while the admin dialog shows on the output (admin-ask.c). */
+	/* The head darkened while a system dialog shows on the output (admin-ask.c, key-ask-draw.c). */
 	kwl_admin_ask_draw_head(server, command);
+	kwl_key_ask_draw_head(server, command);
 
 	/* The cursor where it reaches the head, and what the head shows kept for the next frame's choice. */
 	kwl_compose_cursor(server, command);

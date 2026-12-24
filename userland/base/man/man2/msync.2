@@ -42,9 +42,11 @@ With
 returns 0 only after the stores made through the mappings of the file in
 the range are on the device, including those the system had already
 written back by itself.
-This does not cover stores made through a mapping that was removed before
-the file was mapped again, nor data written with
-.BR write (2);
+Stores made through a mapping that was removed before the file was mapped
+again are covered only while the system has kept the file's inode in memory,
+and data written with
+.BR write (2)
+is not covered;
 use
 .BR fsync (2)
 for those.

@@ -405,6 +405,57 @@ test_sym_tls_label_keeps_name(void)
 	run_free(&result);
 }
 
+/* Checks sym mergeable label keeps its name when there is an addend. */
+static void
+test_sym_mergeable_label_keeps_name(void)
+{
+	struct run result;
+	uint32_t strings;
+
+	/* With an addend, which a PC-relative field always has, the relocation names the label; without one it names the section. */
+	run_toy(&result,
+		".section .rodata.str1.1,\"aMS\",@progbits,1\n.La: .asciz \"abc\"\n.Lb: .asciz \"xyz\"\nn: .asciz \"n\"\n.Lc: .asciz \"c\"\n.Lu: .asciz \"u\"\n"
+		".text\nt.rel32 .Lb\nt.abs32 .Lb+1\nt.abs32 .Lb\nt.abs32 n+1\nt.abs32 n\nt.abs32 .Lc\n");
+	CHECK_I64(result.status, 0);
+	strings = zc_obj_find_section(&result.obj, ".rodata.str1.1");
+	CHECK_U64(run_section(&result, ".text")->relocs.count, 6);
+	expect_reloc(&result, ".text", 0, 0, 102, ".Lb", -4);
+	expect_reloc(&result, ".text", 1, 4, 101, ".Lb", 1);
+	expect_reloc_section(&result, ".text", 2, 8, 101, ".rodata.str1.1", 4);
+	expect_reloc(&result, ".text", 3, 12, 101, "n", 1);
+	expect_reloc_section(&result, ".text", 4, 16, 101, ".rodata.str1.1", 8);
+	expect_reloc_section(&result, ".text", 5, 20, 101, ".rodata.str1.1", 10);
+	expect_symbol(&result, ".Lb", ZC_STB_LOCAL, strings, 4);
+	CHECK(run_symbol(&result, ".La") == NULL);
+	CHECK(run_symbol(&result, ".Lc") == NULL);
+	CHECK(run_symbol(&result, ".Lu") == NULL);
+	run_free(&result);
+
+	/* Mergeable constants are the same, whether the label comes before its use or after. */
+	run_toy(&result,
+		".text\nt.rel32 .Lk\n.section .rodata.cst4,\"aM\",@progbits,4\n.long 5\n.Lk: .long 6\n"
+		".data\n.long .Lk-.\n.long .Lk+4-.\n");
+	CHECK_I64(result.status, 0);
+	expect_reloc(&result, ".text", 0, 0, 102, ".Lk", -4);
+	CHECK_U64(run_section(&result, ".data")->relocs.count, 2);
+	expect_reloc_section(&result, ".data", 0, 0, 114, ".rodata.cst4", 4);
+	expect_reloc(&result, ".data", 1, 4, 114, ".Lk", 4);
+	run_free(&result);
+
+	/* A difference from a label before the place has the distance between them as its addend. */
+	run_toy(&result, ".section .rodata.cst4,\"aM\",@progbits,4\n.long 5\n.Lk: .long 6\n.data\n.Lo: .long 0\n.long .Lk-.Lo\n");
+	CHECK_I64(result.status, 0);
+	expect_reloc(&result, ".data", 0, 4, 114, ".Lk", 4);
+	run_free(&result);
+
+	/* A name set to a place in the section is named itself too. */
+	run_toy(&result,
+		".section .rodata.cst4,\"aM\",@progbits,4\n.long 5\n.Lk: .long 6\n.set .Ls, .Lk\n.text\nt.rel32 .Ls\n");
+	CHECK_I64(result.status, 0);
+	expect_reloc(&result, ".text", 0, 0, 102, ".Ls", -4);
+	run_free(&result);
+}
+
 /* Checks sym keep symbol. */
 static void
 test_sym_keep_symbol(void)
@@ -799,6 +850,7 @@ main(void)
 	test_sym_temporary_to_section_symbol();
 	test_sym_keep_symbol();
 	test_sym_tls_label_keeps_name();
+	test_sym_mergeable_label_keeps_name();
 	test_sym_local_fixup_kept_by_target();
 	test_sym_constant_fixup_range();
 	test_sym_numeric_labels();

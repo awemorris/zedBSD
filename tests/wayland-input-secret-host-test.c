@@ -31,7 +31,8 @@
  *    userland/desktop/wayland/input-secret.c \
  *    userland/desktop/wayland/secret-log.c \
  *    userland/desktop/wayland/lock-keypad.c userland/desktop/wayland/edge.c \
- *    userland/desktop/libkeiland/motion.c -o <out> -lm && <out>
+ *    userland/desktop/libkeiland/motion.c \
+ *    userland/desktop/wayland/typed-character.c -o <out> -lm && <out>
  */
 
 #include "userland/desktop/wayland/touch.c"
@@ -51,6 +52,9 @@ static struct kwl_server test_server;
 static int test_dialog;
 static int test_field;
 static int test_passphrase;
+
+/* Whether the rest of a security key's PIN is kept from the window. */
+static int test_draining;
 
 /* Whether the focused surface has an enabled text input, and where the faked on-screen keyboard begins (0: closed). */
 static int test_enabled = 1;
@@ -87,7 +91,14 @@ kl_backend_input_id(int descriptor, struct input_id *id)
 int kwl_system_dialog_showing(void) { return test_dialog; }
 int kwl_text_input_secret(struct kwl_server *server) { (void)server; return test_field; }
 int kwl_network_secret(void) { return test_passphrase; }
-int kwl_system_dialog_holds(struct kwl_server *server) { return test_dialog && !server->locked; }
+int kwl_system_dialog_holds(struct kwl_server *server) { return (test_dialog || test_draining) && !server->locked; }
+int kwl_key_view_draining(struct kwl_server *server) { (void)server; return test_draining; }
+int kwl_key_ask_showing(void) { return 0; }
+int kwl_key_ask_holds(struct kwl_server *server) { return test_draining && !server->locked; }
+int kwl_key_ask_key(struct kwl_server *server, uint32_t key, uint32_t state) { (void)key; (void)state; return test_draining && !server->locked; }
+int kwl_key_ask_button(struct kwl_server *server, uint32_t button, uint32_t state) { (void)button; (void)state; return test_draining && !server->locked; }
+int kwl_key_ask_motion(struct kwl_server *server) { (void)server; return 0; }
+void kwl_key_ask_pressed(struct kwl_object *surface) { (void)surface; }
 int kwl_admin_ask_holds(struct kwl_server *server) { return test_dialog && !server->locked; }
 int kwl_admin_ask_showing(void) { return test_dialog; }
 /* The key is taken once it has been logged, so that the rest of the seat stays faked. */
@@ -347,19 +358,20 @@ static void
 case_secret_screens(
 	struct kwl_input_device *input)
 {
-	static const char *const names[] = { "login", "lock", "system dialog", "password field", "passphrase field" };
+	static const char *const names[] = { "login", "lock", "system dialog", "password field", "passphrase field", "key PIN's rest" };
 	char what[96];
 	unsigned screen;
 	unsigned frames;
 	long before;
 
-	for (screen = 0U; screen < 5U; screen++) {
+	for (screen = 0U; screen < 6U; screen++) {
 		for (frames = 0U; frames < 2U; frames++) {
 			test_server.greeter = screen == 0U;
 			test_server.locked = screen == 1U;
 			test_dialog = screen == 2U;
 			test_field = screen == 3U;
 			test_passphrase = screen == 4U;
+			test_draining = screen == 5U;
 			test_server.log_frames = frames;
 			greeter_lock_card = screen == 1U;
 			greeter_waiting = 0U;
@@ -380,6 +392,7 @@ case_secret_screens(
 	test_dialog = 0;
 	test_field = 0;
 	test_passphrase = 0;
+	test_draining = 0;
 }
 
 /* What was pressed while locked and let go after the unlock stays out of the log. */

@@ -1001,7 +1001,7 @@ page_parse_abort(
 	page->parse_aborted = 1;
 
 	/* The deferred scripts never run, nor do the parser-inserted async ones still on their way. */
-	page_deferred_release(page);
+	page_deferred_release(&page->modules);
 	page_scripts_abort(page);
 	return 1;
 }
@@ -1290,7 +1290,7 @@ page_finish_html(
 	if (error == 0 && page->parse_aborted)
 		return page_gather_styles(page);
 	if (error == 0 && !page->end_dropped)
-		error = page_deferred_run(page);
+		error = page_deferred_run(page, page->window);
 	if (error == 0 && !page->end_dropped)
 		error = page_scripts_run_ready(page);
 	if (error == 0 && !page->end_dropped)
