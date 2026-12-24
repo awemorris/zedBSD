@@ -70,6 +70,7 @@ font("s.ttf", False)
 font("v2.ttf", True)
 font("v3.ttf", True)
 font("narrow.ttf", True, axis=(300, 400, 700))
+font("zero.ttf", True, axis=(0, 400, 1000))
 font("late.ttf", False, advance=950)
 font("w750.ttf", False, advance=750)
 font("w850.ttf", False, advance=850)
@@ -213,6 +214,13 @@ script_page("steps.html", "@font-face{font-family:V;src:url(v.ttf);font-weight:1
             'onload = function () { document.fonts.ready.then(function () { setTimeout(function () {'
             ' console.log("RES " + ["w351", "w355", "w896"].map(w).join(" ")); }, 500); }); };')
 check("weights are set in steps of ten", "steps.html", [350, 360, 900])
+
+# The least weight takes the first step, not none, on an axis that starts at 0.
+script_page("least.html", "@font-face{font-family:Z;src:url(zero.ttf)}",
+            "".join('<div><span id="w%d" style="font-family:Z;font-weight:%d">aaaaaaaaaa</span></div>' % (w, w) for w in (1, 700, 100)),
+            'onload = function () { document.fonts.ready.then(function () { setTimeout(function () {'
+            ' console.log("RES " + ["w1", "w700", "w100"].map(w).join(" ")); }, 500); }); };')
+check("the least weight is a weight of its own", "least.html", [10, 700, 100])
 
 # Once the variable fonts have arrived, a script steps spans through weights and asks more, then lets the late
 # font come and waits for the text in it to change.

@@ -1049,9 +1049,10 @@ font_nearest_slot(
 
 /*
  * The weight a composite's faces are looked up at for a weight asked, which is
- * first rounded to the nearest step (halves up): that one when a member is
- * auto (each other member keeps its own range), else the nearest of the
- * composite's range, whose bounds stay as they are.
+ * first rounded to the nearest step (halves up, and never to 0, which is no
+ * weight): that one when a member is auto (each other member keeps its own
+ * range), else the nearest of the composite's range, whose bounds stay as they
+ * are.
  */
 static int
 font_composite_weight(
@@ -1059,6 +1060,10 @@ font_composite_weight(
 	int weight)
 {
 	weight = (weight + FONT_WEIGHT_STEP / 2) / FONT_WEIGHT_STEP * FONT_WEIGHT_STEP;
+	if (weight < FONT_WEIGHT_STEP)
+		weight = FONT_WEIGHT_STEP;
+
+	/* An auto member takes the weight as it is. */
 	if (composite->any_auto)
 		return weight;
 
