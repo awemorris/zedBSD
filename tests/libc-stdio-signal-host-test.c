@@ -15,6 +15,7 @@
  * the first ones can be interrupted.
  */
 
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -104,6 +105,7 @@ ssize_t zed_getdelim(char **line, size_t *capacity, int delimiter, struct __stdi
 int zed_fscanf(struct __stdio_file *stream, const char *format, ...);
 int zed_sscanf(const char *string, const char *format, ...);
 int zed_fwscanf(struct __stdio_file *stream, const wchar_t *format, ...);
+int zed___libc_vfscanf_wide(struct __stdio_file *stream, const char *format, va_list arguments);
 int zed_ungetc(int character, struct __stdio_file *stream);
 wint_t zed_fgetwc(struct __stdio_file *stream);
 wint_t zed_getwc(struct __stdio_file *stream);
@@ -173,6 +175,9 @@ static size_t terminal_next;
 static char regular_data[64];
 static size_t regular_size;
 static int write_interrupts;
+
+/* How many bytes the longest character of the locale has. */
+static size_t longest_character = 2;
 
 /* How often the library has read and written. */
 static int read_calls;
@@ -299,11 +304,11 @@ pthread_setcancelstate(
 	return 0;
 }
 
-/* The locale of the cases has characters of one and of two bytes. */
+/* The longest character of the locale, which a case can make a single byte. */
 size_t
 zed_mb_cur_max(void)
 {
-	return 2;
+	return longest_character;
 }
 
 /* A state holds the first byte of a character that is half read, or 0. */
@@ -890,6 +895,63 @@ test_scan_wide_calls(void)
 	check_wide_call("a\xc3\xa9!", L"%2c", 1, "a\xc3\xa9", 3);
 }
 
+/* Where every byte is a character, no byte makes a wide-character call wait for another. */
+static void
+test_scan_single_bytes(void)
+{
+	/* A byte that begins a character of three bytes elsewhere. */
+	longest_character = 1;
+	case_name = "fwscanf %1s, single-byte locale";
+	check_wide_call("\xe9!", L"%1s", 1, "\xe9", 1);
+	check_wide_call("\xe9z", L"%1s", 1, "\xe9", 1);
+	case_name = "fwscanf %c, single-byte locale";
+	check_wide_call("\xe9!", L"%c", 1, "\xe9", 1);
+	check_wide_call("\xe9z", L"%c", 1, "\xe9", 1);
+	longest_character = 2;
+}
+
+/*
+ * Scans as fwscanf does, but takes the format as bytes: the host's C library
+ * turns wide formats into bytes here, and its locale has no other characters
+ * than ASCII.
+ */
+static int
+scan_wide_bytes(
+	struct __stdio_file *stream,
+	const char *format,
+	...)
+{
+	va_list arguments;
+	int result;
+
+	/* The call of the library below fwscanf. */
+	va_start(arguments, format);
+	result = zed___libc_vfscanf_wide(stream, format, arguments);
+	va_end(arguments);
+	return result;
+}
+
+/* A set that stops inside a character leaves the rest of it to the next conversion, whole. */
+static void
+test_scan_rest_of_character(void)
+{
+	struct __stdio_file *stream;
+	char run[16];
+	char rest[16];
+
+	/* U+2044 and U+3042 share a byte, at which the set (of bytes) stops. */
+	case_name = "a set that stops inside a character";
+	stream = open_scan("\xe2\x81\x84z");
+	memset(run, 0, sizeof(run));
+	memset(rest, 0, sizeof(rest));
+	check(scan_wide_bytes(stream, "%[^\xe3\x81\x82]%c", run, rest), 2, "the items");
+	check(memcmp(run, "\xe2", 2), 0, "the byte before the stop");
+	check(memcmp(rest, "\x81\x84", 3), 0, "the rest of the character");
+	check(read_calls, 3, "the reads");
+	check(zed_getc(stream), 'z', "what the stream holds after it");
+	zed_fclose(stream);
+}
+
 /* Three more ways a read is cut: after a byte given back, by a wait refused, and inside an element. */
 static void
 test_other_cuts(void)
@@ -1189,6 +1251,8 @@ main(void)
 		test_scan_floats();
 		test_scan_texts();
 		test_scan_wide_calls();
+		test_scan_single_bytes();
+		test_scan_rest_of_character();
 		test_other_cuts();
 		test_wide();
 		test_write();

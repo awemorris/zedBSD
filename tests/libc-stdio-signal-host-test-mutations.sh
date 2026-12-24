@@ -82,6 +82,11 @@ mutate M18 SCAN_C scan.c 's/source->characters == 0 \|\| source->tail == 0/sourc
 mutate M19 SCAN_C scan.c 's/source->characters != 0 && source->tail != 0/source->characters != 0/'
 # M20: the buffer of an item that was cut is not freed, which the sanitizer sees.
 mutate M20 SCAN_C scan.c 's/(if \(source->failed != 0\) \{\n)\t\tscan_sink_release\(&sink\);\n/$1/' gcc-san
+# M21: a byte given back inside a character is no longer still to come.
+mutate M21 SCAN_C scan.c 's/\} else \{\n\t\tsource->tail\+\+;\n\t\}/}/'
+# M22: a wide-character call waits for the rest of a character where every byte
+# is one.
+mutate M22 SCAN_C scan.c 's/source->characters != 0 && MB_CUR_MAX > 1/source->characters != 0/'
 
 if [ "$survived" -eq 0 ]; then
 	echo "mutations: all killed"

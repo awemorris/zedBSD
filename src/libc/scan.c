@@ -1058,7 +1058,9 @@ scan_get(
 	if (character != EOF) {
 		if (continuation == 0) {
 			source->consumed++;
-			source->tail = (character >= 0xc0) + (character >= 0xe0) + (character >= 0xf0);
+			source->tail = 0;
+			if (source->characters != 0 && MB_CUR_MAX > 1)
+				source->tail = (character >= 0xc0) + (character >= 0xe0) + (character >= 0xf0);
 		} else if (source->tail > 0) {
 			source->tail--;
 		}
@@ -1086,10 +1088,17 @@ scan_unget(
 	else
 		source->string--;
 
-	/* A continuation byte was never counted, so it is not uncounted. */
+	/*
+	 * A continuation byte was never counted, so it is not uncounted: it is
+	 * still to come again.
+	 */
 	continuation = scan_continuation(source, character);
-	if (continuation == 0)
+	if (continuation == 0) {
 		source->consumed--;
+		source->tail = 0;
+	} else {
+		source->tail++;
+	}
 }
 
 /* Takes the next character of an item, or EOF once its width is used up. */

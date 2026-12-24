@@ -168,6 +168,12 @@ A read that fails does not: an item whose characters were being read, or whose e
 .B m
 item gives no memory.
 The characters that were read for it are lost.
+The array of a
+.BR %s ,
+.B %[
+or
+.B %c
+item that was cut may already hold some of them.
 An item that used up its width was whole before, and counts.
 After such a failure the call reads nothing more.
 .SH ERRORS
