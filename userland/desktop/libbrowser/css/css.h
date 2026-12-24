@@ -3155,4 +3155,45 @@ struct css_canvas_font {
 /* Parses the font shorthand string a canvas's font attribute was given; relative and root are the pixel sizes an em and a rem stand for (canvas-values.c); EINVAL when it is not a font. */
 int css_canvas_font(const uint16_t *units, size_t length, float relative, float root, struct css_canvas_font *font);
 
+/*
+ * The units of a length a canvas's letterSpacing or wordSpacing was given.
+ * The first seven are absolute; what one of the others stands for is the
+ * caller's to say from the font it draws with (those from the lh on have
+ * no size a canvas knows).  The order is that of the table of names in
+ * canvas-values.c.
+ */
+enum css_canvas_unit {
+	CSS_CANVAS_UNIT_PX,
+	CSS_CANVAS_UNIT_PT,
+	CSS_CANVAS_UNIT_PC,
+	CSS_CANVAS_UNIT_IN,
+	CSS_CANVAS_UNIT_CM,
+	CSS_CANVAS_UNIT_MM,
+	CSS_CANVAS_UNIT_Q,
+	CSS_CANVAS_UNIT_EM,
+	CSS_CANVAS_UNIT_REM,
+	CSS_CANVAS_UNIT_EX,
+	CSS_CANVAS_UNIT_REX,
+	CSS_CANVAS_UNIT_CH,
+	CSS_CANVAS_UNIT_RCH,
+	CSS_CANVAS_UNIT_IC,
+	CSS_CANVAS_UNIT_RIC,
+	CSS_CANVAS_UNIT_CAP,
+	CSS_CANVAS_UNIT_RCAP,
+	CSS_CANVAS_UNIT_LH
+};
+
+/* A length as it was written: its number and unit (one of css_canvas_unit, or past it for the other units).  All zeros is 0px. */
+struct css_canvas_length {
+	float value;
+	int unit;
+};
+
+/* Parses the length string a canvas's letterSpacing or wordSpacing was given (canvas-values.c); EINVAL when it is not one length. */
+int css_canvas_length(const uint16_t *units, size_t length, struct css_canvas_length *out);
+
+/* The name of a unit, in small letters, and how many pixels one of an absolute unit is (0 for any other). */
+const char *css_canvas_unit_name(int unit);
+double css_canvas_unit_pixels(int unit);
+
 #endif

@@ -1302,7 +1302,28 @@ test_dir_comm_lcomm(void)
 	expect_bytes(&result, ".text", one_nop, 1);
 	run_free(&result);
 
+	/* .comm after .local is an object of this file alone in .bss, aligned, whose uses go through the section. */
+	run_toy(&result,
+		".bss\n.zero 3\n.local s\n.comm s, 12, 8\n.local h\n.hidden h\n.comm h, 1\n.type y, @object\n.local y\n.comm y, 4, 4\n"
+		".comm g, 8, 8\n.data\n.long s+4\n");
+	CHECK_I64(result.status, 0);
+	expect_symbol(&result, "s", ZC_STB_LOCAL, ZC_STT_OBJECT, ZC_STV_DEFAULT, 3, 8, 12);
+	expect_symbol(&result, "h", ZC_STB_LOCAL, ZC_STT_OBJECT, ZC_STV_HIDDEN, 3, 20, 1);
+	expect_symbol(&result, "y", ZC_STB_LOCAL, ZC_STT_OBJECT, ZC_STV_DEFAULT, 3, 24, 4);
+	expect_symbol(&result, "g", ZC_STB_GLOBAL, ZC_STT_OBJECT, ZC_STV_DEFAULT, ZC_OBJ_COMMON, 8, 8);
+	CHECK_U64(run_section(&result, ".bss")->size, 28);
+	CHECK_U64(run_section(&result, ".bss")->align, 8);
+	run_free(&result);
+
+	/* A name .globl made global again is common. */
+	run_toy(&result, ".local s\n.globl s\n.comm s, 8, 8\n");
+	CHECK_I64(result.status, 0);
+	expect_symbol(&result, "s", ZC_STB_GLOBAL, ZC_STT_OBJECT, ZC_STV_DEFAULT, ZC_OBJ_COMMON, 8, 8);
+	run_free(&result);
+
 	/* Faulty forms. */
+	expect_failure(".comm x, 8, 8\n.local x\n", "already common");
+	expect_failure(".local x\n.comm x, 8, 8\n.comm x, 8, 8\n", "already defined");
 	expect_failure(".comm x, 8, 3\n", "not a power of two");
 	expect_failure(".comm x, -1\n", "negative");
 	expect_failure("x: t.nop\n.comm x, 4\n", "already defined");

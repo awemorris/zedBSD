@@ -145,6 +145,7 @@ static int prelude_node_rect(struct vm_realm *realm, vm_value this_value, const 
 static int prelude_paint_candidates(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_focused(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_has_focus(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_caret_rect(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_position_at(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_text_rects(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -199,6 +200,8 @@ static int prelude_window_navigate(struct vm_realm *realm, vm_value this_value, 
 static int prelude_set_navigation_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_take_activation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_selection_changed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_selection_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_transition_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_transition_live(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_animation_tick(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -233,6 +236,9 @@ static int prelude_register_property(struct vm_realm *realm, vm_value this_value
 static int prelude_script_animation(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sheet_mark(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_sheet_adopt(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_fonts_declare(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_fonts_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_fonts_drop(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_rule_info(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_rule_replace(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_utf8_argument(const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
@@ -5915,6 +5921,170 @@ prelude_set_animation_hook(
 	return 0;
 }
 
+/*
+ * selectionChanged(range, backward, paint): the Range the document's
+ * selection holds now (null when it is empty), and whether what is painted
+ * of it changes.
+ */
+static int
+prelude_selection_changed(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value range;
+	int paint;
+
+	/* The range the selection holds, kept for the engine to read its points. */
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	range = js_argument(args, count, 0);
+	window->selection_range = NULL;
+	if (vm_value_is_object(range))
+		window->selection_range = vm_value_as_cell(range);
+	window->selection_backward = vm_to_boolean(js_argument(args, count, 1));
+
+	/* The page paints it again when what it shows of it changes. */
+	paint = vm_to_boolean(js_argument(args, count, 2));
+	if (paint && window->host.selection_changed != NULL)
+		window->host.selection_changed(window->host.context);
+	return 0;
+}
+
+/* setSelectionHook(function): the function bind_selection_place and bind_selection_text call (what, node, offset). */
+static int
+prelude_set_selection_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+
+	/* Only a function can be called later. */
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	if (!vm_value_is_callable(hook))
+		return vm_throw_type_error(realm, "setSelectionHook: parameter 1 is not a function.");
+	window = bind_window_of(realm);
+	window->selection_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
+/*
+ * The start and end of the window's selection, while both are in its
+ * document.
+ */
+int
+bind_selection_points(
+	struct bind_window *window,
+	struct dom_node **start,
+	uint32_t *start_offset,
+	struct dom_node **end,
+	uint32_t *end_offset,
+	int *backward)
+{
+	const struct dom_node *walk;
+	const struct dom_node *root;
+	int found;
+
+	/* A selection that holds a range. */
+	if (window == NULL || window->detached || window->selection_range == NULL || window->document == NULL)
+		return 0;
+	found = bind_range_points(window->selection_range, start, start_offset, end, end_offset);
+	if (!found)
+		return 0;
+
+	/* One a script moved out of the document no longer counts. */
+	root = NULL;
+	for (walk = *start; walk != NULL; walk = walk->parent)
+		root = walk;
+	if (root != &window->document->node)
+		return 0;
+	root = NULL;
+	for (walk = *end; walk != NULL; walk = walk->parent)
+		root = walk;
+	if (root != &window->document->node)
+		return 0;
+
+	/* Which end the focus is at. */
+	*backward = window->selection_backward;
+
+	/* Succeeded: the selection's ends. */
+	return 1;
+}
+
+/*
+ * Puts the caret of the window's selection at a point, or empties the
+ * selection (node NULL).
+ */
+int
+bind_selection_place(
+	struct bind_window *window,
+	struct dom_node *node,
+	uint32_t offset)
+{
+	vm_value arguments[3];
+	vm_value returned;
+	int status;
+
+	/* Without the prelude's hook there is no selection to move. */
+	if (window == NULL || window->detached || window->selection_hook == NULL)
+		return 0;
+
+	/* The point, as the hook takes it. */
+	arguments[0] = vm_value_int32(0);
+	arguments[1] = VM_VALUE_NULL;
+	if (node != NULL) {
+		status = bind_wrap(window, node, &arguments[1]);
+		if (status != 0)
+			return status;
+	}
+	arguments[2] = vm_value_number((double)offset);
+
+	/* The hook, and the microtasks its events left. */
+	status = vm_call(window->realm, vm_value_cell(window->selection_hook), VM_VALUE_UNDEFINED, arguments, 3U, &returned);
+	status = bind_callback_status(window, status, "the selection");
+	if (status != 0)
+		return status;
+	return bind_checkpoint(window);
+}
+
+/*
+ * Appends the text of the window's selection to text.
+ */
+int
+bind_selection_text(
+	struct bind_window *window,
+	struct wb_units *text)
+{
+	vm_value arguments[1];
+	vm_value returned;
+	int status;
+
+	/* Without the prelude's hook there is no text to give. */
+	if (window == NULL || window->detached || window->selection_hook == NULL)
+		return 0;
+
+	/* The hook's answer (one that threw is reported and gives nothing). */
+	arguments[0] = vm_value_int32(1);
+	status = vm_call(window->realm, vm_value_cell(window->selection_hook), VM_VALUE_UNDEFINED, arguments, 1U, &returned);
+	if (status != 0)
+		return bind_callback_status(window, status, "the selection");
+	if (!vm_value_is_string(returned))
+		return 0;
+
+	/* Succeeded: the text is appended. */
+	return vm_string_append_units((struct vm_string *)vm_value_as_cell(returned), text);
+}
+
 /* setTransitionHook(function): the function the transition events call (op, element, name, property, delay, duration). */
 static int
 prelude_set_transition_hook(
@@ -7782,6 +7952,132 @@ prelude_fonts_load(
 	return 0;
 }
 
+/*
+ * fontsDeclare(document, cssText, quiet): declares for the document the web
+ * face of one @font-face rule a script made (quiet: no page text names it).
+ * The number that drops it again, or 0 when the text names no face to fetch.
+ */
+static int
+prelude_fonts_declare(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	struct vm_string *string;
+	struct wb_units units;
+	uint32_t id;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	window = bind_window_of(realm);
+	*result = vm_value_number(0.0);
+
+	/* A document, and a host that keeps its faces. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_DOCUMENT || window->host.fonts_declare == NULL)
+		return 0;
+
+	/* The rule's text. */
+	status = bind_to_string(realm, js_argument(args, count, 1), &string);
+	if (status != 0)
+		return status;
+	wb_units_init(&units);
+	status = vm_string_append_units(string, &units);
+
+	/* The face, declared for the document. */
+	id = 0U;
+	if (status == 0)
+		status = window->host.fonts_declare(window->host.context, (struct dom_document *)node, units.data, units.length, js_argument(args, count, 2) == VM_VALUE_TRUE, &id);
+	wb_units_release(&units);
+
+	/* A text that names no face to fetch is told by the number 0. */
+	if (status == EINVAL)
+		return 0;
+	if (status != 0)
+		return status;
+	*result = vm_value_number((double)id);
+
+	/* Succeeded: the face's number. */
+	return 0;
+}
+
+/* fontsState(document, id): where the face of the document a script declared with a number is (enum bind_fonts_state). */
+static int
+prelude_fonts_state(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	double id;
+	int state;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	window = bind_window_of(realm);
+	*result = vm_value_number((double)BIND_FONTS_UNASKED);
+
+	/* A document, and a host that keeps its faces. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_DOCUMENT || window->host.fonts_state == NULL)
+		return 0;
+	status = vm_to_number(realm, js_argument(args, count, 1), &id);
+	if (status != 0)
+		return status;
+
+	/* Only a number a face can have. */
+	if (id >= 1.0 && id <= 4294967295.0) {
+		state = window->host.fonts_state(window->host.context, (struct dom_document *)node, (uint32_t)id);
+		*result = vm_value_number((double)state);
+	}
+
+	/* Succeeded: where the face is. */
+	return 0;
+}
+
+/* fontsDrop(document, id): takes away the face of the document a script declared with a number. */
+static int
+prelude_fonts_drop(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	double id;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+	window = bind_window_of(realm);
+	*result = VM_VALUE_UNDEFINED;
+
+	/* A document, and a host that keeps its faces. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_DOCUMENT || window->host.fonts_drop == NULL)
+		return 0;
+
+	/* The number, taken away. */
+	status = vm_to_number(realm, js_argument(args, count, 1), &id);
+	if (status != 0)
+		return status;
+
+	/* Only a number a face can have. */
+	if (id >= 1.0 && id <= 4294967295.0)
+		window->host.fonts_drop(window->host.context, (struct dom_document *)node, (uint32_t)id);
+
+	/* Succeeded: the face is gone. */
+	return 0;
+}
+
 /* ruleInfo(sheet, index): the rule of a sheet as "id type source", or undefined. */
 static int
 prelude_rule_info(
@@ -8180,6 +8476,41 @@ prelude_focus(
 		return status;
 
 	/* Succeeded: the page has done what was asked. */
+	return 0;
+}
+
+/*
+ * hasFocus(document): whether a document, or one of a frame in it, has the
+ * focus of the program's window (what a clipboard write asks too); a document
+ * no window shows has not.
+ */
+static int
+prelude_has_focus(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *home;
+	struct dom_node *node;
+	int focused;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* The window that shows the document now. */
+	*result = VM_VALUE_FALSE;
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_DOCUMENT)
+		return 0;
+	home = node->document->view;
+	if (home == NULL || home->detached || home->document != node->document || home->host.clipboard == NULL)
+		return 0;
+
+	/* Succeeded: the page knows where the focus is. */
+	focused = home->host.clipboard->focused(home->host.context, home);
+	*result = vm_value_boolean(focused);
 	return 0;
 }
 
@@ -10139,6 +10470,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "focused", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "hasFocus", 1, prelude_has_focus, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "hasFocus", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "caretRect", 2, prelude_caret_rect, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "caretRect", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -10238,6 +10573,18 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "fontsLoad", 4, prelude_fonts_load, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "fontsLoad", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "fontsDeclare", 3, prelude_fonts_declare, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "fontsDeclare", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "fontsDrop", 2, prelude_fonts_drop, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "fontsDrop", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "fontsState", 2, prelude_fonts_state, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "fontsState", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "ruleInfo", 2, prelude_rule_info, NULL, &function);
 	if (status == 0)
@@ -10398,6 +10745,14 @@ bind_install_prelude(
 		status = js_builtin_function(realm, "setAnimationHook", 1, prelude_set_animation_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setAnimationHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "selectionChanged", 3, prelude_selection_changed, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "selectionChanged", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setSelectionHook", 1, prelude_set_selection_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setSelectionHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
 		status = js_builtin_function(realm, "setTransitionHook", 1, prelude_set_transition_hook, NULL, &function);
 	if (status == 0)

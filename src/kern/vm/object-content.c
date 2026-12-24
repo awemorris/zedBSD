@@ -554,6 +554,9 @@ vm_object_content_prepare(
 		if (error == 0 && dirty &&
 		    page->dirty_generation == page->write_dirty_generation) {
 			vm_object_clear_page_dirty_locked(page);
+
+			/* No barrier covers this write: the next msync() waits for one. */
+			object->unsettled++;
 		} else if (error != 0) {
 			vm_object_record_writeback_error_locked(object, error);
 			first_error = error;

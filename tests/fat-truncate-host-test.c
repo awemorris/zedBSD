@@ -23,10 +23,17 @@
  * has to show one of the two lengths, with a chain that holds all of it, and
  * the clusters of the file must not have been given to another one.
  *
- * Renames are run with any two accesses of the disk that fail.  After a rename
+ * Renames are run with any two accesses of the disk that fail, both when a
+ * failed write has reached the volume and when it has not.  After a rename
  * that fails, a volume that still takes writes has the old name with all of its
  * file, and the new name as it was.  A volume that stopped taking writes shows
  * the file under one of the names, or under both, and refuses to remove one.
+ *
+ * A target put back only in the cached sector is written out later, also when
+ * a create and an unlink fail in between.  So is the dot-dot record of a moved
+ * directory, and the move is taken back.  When that record still cannot be
+ * written while a replaced name has to be put back, the volume stops and
+ * reports the loss once.
  *
  * tests/fat-truncate-host-test.sh builds and runs it on FAT16 and FAT32.
  * The last line is "fat-truncate-host-test: ok".
@@ -42,6 +49,7 @@
 #include "kern/file.h"
 #include "kern/inode.h"
 #include "kern/io-stats.h"
+#include "kern/klog.h"
 #include "kern/kmem.h"
 #include "kern/lock.h"
 #include "kern/mount.h"
@@ -106,6 +114,13 @@ static unsigned injected;
 static unsigned fail_later;
 static int count_reads;
 
+/*
+ * The writes of one chosen sector can be made to fail too: the sector, and how
+ * many of its writes fail from the next one on.
+ */
+static uint64_t failing_sector;
+static unsigned failing_sector_writes;
+
 /* What is tested now, and how many checks did not hold. */
 static const char *width;
 static unsigned failures;
@@ -138,6 +153,7 @@ int disk_sector_supported(const struct disk *disk) { (void)disk; return 0; }
 void io_stats_record(unsigned kind, uint64_t bytes) { (void)kind; (void)bytes; }
 void *kern_malloc(size_t size) { return malloc(size); }
 void kern_free(void *memory) { free(memory); }
+void kern_logf(const char *format, ...) { (void)format; }
 int mutex_init(struct mutex *mutex, enum lock_rank rank, const char *name) { (void)mutex; (void)rank; (void)name; return 0; }
 void mutex_lock(struct mutex *mutex) { (void)mutex; }
 void mutex_unlock(struct mutex *mutex) { (void)mutex; }
@@ -187,6 +203,13 @@ disk_sector_transfer(struct disk *disk, uint64_t sector, uint32_t count,
 		return 0;
 	}
 	fails = step_fails();
+
+	/* A write over the chosen sector fails as many times as asked. */
+	if (failing_sector_writes != 0 && sector <= failing_sector && failing_sector - sector < count) {
+		failing_sector_writes--;
+		injected++;
+		fails = 1;
+	}
 	if (!fails || fail_lands)
 		memcpy(image + sector * 512U, data, (size_t)count * 512U);
 	if (fails)
@@ -776,6 +799,7 @@ fail_steps(unsigned from, unsigned count, int lands)
 	injected = 0;
 	fail_later = 0;
 	count_reads = 0;
+	failing_sector_writes = 0;
 }
 
 /*
@@ -972,7 +996,7 @@ stored_name(const char *name)
  * left of the old name and of the new one.
  */
 static void
-failing_rename(const struct layout *layout, enum rename_kind kind)
+failing_rename(const struct layout *layout, enum rename_kind kind, int lands)
 {
 	struct inode_creation_request request;
 	struct componentname from;
@@ -1034,7 +1058,7 @@ failing_rename(const struct layout *layout, enum rename_kind kind)
 			if (kind == RENAME_DIRECTORY)
 				target = find(mounted, "sub");
 			source = find(mounted, from.cn_nameptr);
-			fail_steps(first, 1, 0);
+			fail_steps(first, 1, lands);
 			fail_later = second;
 			count_reads = 1;
 			error = mounted->m_root->i_op->rename(mounted->m_root, &from, target, &to, 0);
@@ -1089,7 +1113,7 @@ failing_rename(const struct layout *layout, enum rename_kind kind)
 				inode_release(target);
 			unmount_volume(mounted);
 			if (failures != before)
-				printf("  kind %u, accesses %u and %u failing\n", (unsigned)kind, first, second);
+				printf("  kind %u, accesses %u and %u failing, landing %d\n", (unsigned)kind, first, second, lands);
 		}
 	}
 
@@ -1103,9 +1127,14 @@ failing_rename(const struct layout *layout, enum rename_kind kind)
 static void
 test_failing_rename(const struct layout *layout)
 {
-	failing_rename(layout, RENAME_NEW);
-	failing_rename(layout, RENAME_OVER);
-	failing_rename(layout, RENAME_DIRECTORY);
+	int lands;
+
+	/* A failed write is first lost, then on the volume all the same. */
+	for (lands = 0; lands < 2; lands++) {
+		failing_rename(layout, RENAME_NEW, lands);
+		failing_rename(layout, RENAME_OVER, lands);
+		failing_rename(layout, RENAME_DIRECTORY, lands);
+	}
 
 	/* The caller takes a mount down. */
 	format(layout);
@@ -1113,11 +1142,11 @@ test_failing_rename(const struct layout *layout)
 }
 
 /*
- * A rename over a file whose target was put back in memory, but could not be
- * written, does not stop the volume: the next sync writes the target.
+ * Renames old.bin over new.bin on a disk that fails twice, so that the target
+ * is put back in the cached sector and cannot be written yet.
  */
 static void
-test_rename_put_back_later(const struct layout *layout)
+put_target_back_later(const struct layout *layout)
 {
 	struct componentname from;
 	struct componentname to;
@@ -1147,10 +1176,248 @@ test_rename_put_back_later(const struct layout *layout)
 	check_number("put back later: steps", steps, 6);
 	check_number("put back later: injected", injected, 2);
 	fail_steps(0, 0, 0);
+}
+
+/*
+ * A rename over a file whose target was put back in memory, but could not be
+ * written, does not stop the volume: the next sync writes the target.
+ */
+static void
+test_rename_put_back_later(const struct layout *layout)
+{
+	size_t unit;
+
+	unit = cluster_size(layout);
+	put_target_back_later(layout);
 
 	check_number("put back later: sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
 	check_number("put back later: old name", stored_size("old.bin"), unit + 1U);
 	check_number("put back later: target", stored_size("new.bin"), 2U * unit + 1U);
+}
+
+/*
+ * A create and an unlink that fail while the target waits in the cached sector
+ * do not lose it, and the volume takes both once the disk works.
+ */
+static void
+test_rename_put_back_then_changes(const struct layout *layout)
+{
+	struct inode_creation_request request;
+	struct componentname from;
+	struct componentname probe;
+	struct inode *root;
+	struct inode *made;
+	size_t unit;
+	int error;
+
+	unit = cluster_size(layout);
+	put_target_back_later(layout);
+	from = component("old.bin");
+	probe = component("probe.bin");
+	memset(&request, 0, sizeof(request));
+	request.origin = INODE_CREATION_USER;
+	request.type = INODE_REG;
+	request.mode = 0755;
+	root = mounted->m_root;
+
+	/* Neither change reaches a disk that takes no write. */
+	fail_steps(1, 100000, 0);
+	made = NULL;
+	error = root->i_op->create(root, &probe, &request, &made);
+	check_number("then changes: create", (uint64_t)error, EIO);
+	error = root->i_op->unlink(root, &from);
+	check_number("then changes: unlink", (uint64_t)error, EIO);
+	fail_steps(0, 0, 0);
+
+	/* The disk works again, and nothing has been lost. */
+	check_number("then changes: sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+	check_number("then changes: old name", stored_size("old.bin"), unit + 1U);
+	check_number("then changes: target", stored_size("new.bin"), 2U * unit + 1U);
+	check_number("then changes: no new file", (uint64_t)stored_name("probe.bin"), 0);
+
+	/* The volume still takes the same changes. */
+	made = NULL;
+	error = root->i_op->create(root, &probe, &request, &made);
+	check_number("then changes: create later", (uint64_t)error, 0);
+	if (made != NULL)
+		inode_release(made);
+	error = root->i_op->unlink(root, &from);
+	check_number("then changes: unlink later", (uint64_t)error, 0);
+	check_number("then changes: sync later", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+	check_number("then changes: removed", (uint64_t)stored_name("old.bin"), 0);
+	check_number("then changes: made", (uint64_t)stored_name("probe.bin"), 1);
+	check_number("then changes: target later", stored_size("new.bin"), 2U * unit + 1U);
+}
+
+/* Finds the sector with the dot records of the only directory there is. */
+static uint64_t
+dot_sector(const struct layout *layout)
+{
+	uint64_t sector;
+
+	/* Looks at every sector of the volume for the two records. */
+	for (sector = 0; sector < layout->sectors; sector++) {
+		if (memcmp(image + sector * 512U, ".          ", 11) == 0 &&
+		    memcmp(image + sector * 512U + 32U, "..         ", 11) == 0)
+			return sector;
+	}
+	must("find the dot records", ENOENT);
+	return 0;
+}
+
+/* Tells whether the next mount of the volume shows a name in a directory of the root. */
+static int
+stored_below(const char *directory, const char *name)
+{
+	struct componentname wanted;
+	struct mount *second;
+	struct inode *parent;
+	struct inode *inode;
+	int error;
+
+	second = mount_volume();
+	parent = find(second, directory);
+	wanted = component(name);
+	error = parent->i_op->lookup(parent, &wanted, &inode);
+	unmount_volume(second);
+	return error == 0;
+}
+
+/*
+ * Moves a directory to another one, over an empty directory there when asked,
+ * while the write of its dot-dot record and the write that undoes it fail.
+ * The record put back in the cached sector is written later, so the volume
+ * goes on, with the directory where it was and naming its parent.
+ */
+static void
+dotdot_put_back_later(const struct layout *layout, int over)
+{
+	struct inode_creation_request request;
+	struct componentname from;
+	struct componentname to;
+	struct componentname probe;
+	struct inode *root;
+	struct inode *sub;
+	struct inode *made;
+	uint64_t dots;
+	size_t length;
+	int error;
+
+	format(layout);
+	mounted = mount_volume();
+	make_directory("olddir");
+	dots = dot_sector(layout);
+	make_directory("sub");
+	root = mounted->m_root;
+	sub = find(mounted, "sub");
+	memset(&request, 0, sizeof(request));
+	request.origin = INODE_CREATION_USER;
+	request.type = INODE_DIR;
+	request.mode = 0755;
+	from = component("olddir");
+	to = component("newdir");
+	probe = component("probe");
+	if (over) {
+		made = NULL;
+		must("mkdir below", sub->i_op->mkdir(sub, &to, &request, &made));
+		inode_release(made);
+	}
+	must("sync", fat_filesystem_type.sync(mounted));
+
+	/* The dot-dot record can neither be written nor be put back. */
+	fail_steps(0, 0, 0);
+	failing_sector = dots;
+	failing_sector_writes = 2;
+	error = root->i_op->rename(root, &from, sub, &to, 0);
+	check_number("dot-dot later: rename", (uint64_t)error, EIO);
+	check_number("dot-dot later: injected", injected, 2);
+	fail_steps(0, 0, 0);
+
+	/* The volume still takes writes, and the move is taken back. */
+	check_number("dot-dot later: sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+	made = NULL;
+	error = root->i_op->mkdir(root, &probe, &request, &made);
+	check_number("dot-dot later: mkdir", (uint64_t)error, 0);
+	if (made != NULL)
+		inode_release(made);
+	check_number("dot-dot later: sync later", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+	check_number("dot-dot later: old name", (uint64_t)stored_name("olddir"), 1);
+	check_number("dot-dot later: new name", (uint64_t)stored_below("sub", "newdir"), (uint64_t)over);
+
+	/* Only the directory that was replaced names a parent below the root. */
+	length = (size_t)layout->sectors * 512U;
+	check_number("dot-dot later: parents", moved_directories(image, length), (uint64_t)over);
+	inode_release(sub);
+}
+
+/* A move of a directory whose dot-dot record is put back only in memory. */
+static void
+test_rename_dotdot_later(const struct layout *layout)
+{
+	dotdot_put_back_later(layout, 0);
+	unmount_volume(mounted);
+	mounted = NULL;
+	dotdot_put_back_later(layout, 1);
+}
+
+/*
+ * Moves a directory to another one, over an empty directory there, while a
+ * third write of the dot-dot record fails as well.  The replaced name cannot
+ * be put back, so the volume stops and reports the loss once.
+ */
+static void
+test_rename_dotdot_stops(const struct layout *layout)
+{
+	struct inode_creation_request request;
+	struct componentname from;
+	struct componentname to;
+	struct componentname probe;
+	struct inode *root;
+	struct inode *sub;
+	struct inode *made;
+	uint64_t dots;
+	int error;
+
+	format(layout);
+	mounted = mount_volume();
+	make_directory("olddir");
+	dots = dot_sector(layout);
+	make_directory("sub");
+	root = mounted->m_root;
+	sub = find(mounted, "sub");
+	memset(&request, 0, sizeof(request));
+	request.origin = INODE_CREATION_USER;
+	request.type = INODE_DIR;
+	request.mode = 0755;
+	from = component("olddir");
+	to = component("newdir");
+	probe = component("probe");
+	made = NULL;
+	must("mkdir below", sub->i_op->mkdir(sub, &to, &request, &made));
+	inode_release(made);
+	must("sync", fat_filesystem_type.sync(mounted));
+
+	/*
+	 * The dot-dot record can neither be written nor put back, nor be
+	 * written out when the cache is wanted for the replaced name.
+	 */
+	fail_steps(0, 0, 0);
+	failing_sector = dots;
+	failing_sector_writes = 3;
+	error = root->i_op->rename(root, &from, sub, &to, 0);
+	check_number("dot-dot stops: rename", (uint64_t)error, EIO);
+	check_number("dot-dot stops: injected", injected, 3);
+	fail_steps(0, 0, 0);
+
+	/* The volume takes no more writes, and says once that it lost some. */
+	made = NULL;
+	error = root->i_op->mkdir(root, &probe, &request, &made);
+	check_number("dot-dot stops: mkdir", (uint64_t)error, EROFS);
+	if (made != NULL)
+		inode_release(made);
+	check_number("dot-dot stops: sync", (uint64_t)fat_filesystem_type.sync(mounted), EIO);
+	check_number("dot-dot stops: second sync", (uint64_t)fat_filesystem_type.sync(mounted), 0);
+	inode_release(sub);
 }
 
 int
@@ -1163,6 +1430,9 @@ main(void)
 		test_failing_disk,
 		test_failing_rename,
 		test_rename_put_back_later,
+		test_rename_put_back_then_changes,
+		test_rename_dotdot_later,
+		test_rename_dotdot_stops,
 	};
 	size_t i;
 	size_t n;

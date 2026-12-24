@@ -251,6 +251,13 @@
 #define RESPONSE_DROPPED_BITS 8U
 
 /*
+ * The bits of the highest response word that belong to a long response,
+ * which has 120 bits.  The eight bits above keep what the register held
+ * before, such as a part of the answer to an automatic CMD12.
+ */
+#define RESPONSE_HIGH_WORD_MASK 0x00ffffffU
+
+/*
  * The fields of the CSD that give the card's size, as the CSD's own bit
  * positions and widths: the structure version (0 for a standard-capacity
  * card, 1 for a high-capacity one); for version 1 the read block length,
@@ -304,6 +311,13 @@ struct sdhci_unit {
 
 	/* What the attach found; card.rca is the card's address. */
 	struct drv_sdhci_card card;
+
+	/*
+	 * The identity (CID) of the card the attach brought up, as the four
+	 * response words without the bits above the answer.  A card
+	 * initialized again after an error must have the same one.
+	 */
+	uint32_t cid[RESPONSE_WORDS];
 
 	/* The published disk, or NULL before the attach finished. */
 	struct disk *disk;
@@ -766,6 +780,7 @@ static int
 controller_init(
 	struct sdhci_unit *unit)
 {
+	uint32_t cid[RESPONSE_WORDS];
 	uint32_t csd[RESPONSE_WORDS];
 	uint64_t deadline;
 	uint64_t blocks;
@@ -773,6 +788,7 @@ controller_init(
 	uint32_t response;
 	uint8_t host_control;
 	uint8_t pending;
+	int different;
 	int passed;
 	int error;
 
@@ -898,6 +914,25 @@ controller_init(
 		/* Failed: the card did not identify itself. */
 		return error;
 	}
+
+	/* Reads the card's identity, without the bits that are not the answer's. */
+	read_long_response(unit, cid);
+	cid[RESPONSE_WORDS - 1U] &= RESPONSE_HIGH_WORD_MASK;
+
+	/*
+	 * Refuses another card than the one the disk was published for: the
+	 * disk's requests would write the first card's data onto it.
+	 */
+	different = kern_memcmp(unit->cid, cid, sizeof(cid));
+	if (unit->disk != NULL && different != 0) {
+		kern_logf("sdhci: another card is in the slot of %s\n", unit->disk->d_name);
+
+		/* Failed: the disk's card was taken out. */
+		return ENXIO;
+	}
+
+	/* Keeps the identity, for the next time the card is initialized. */
+	kern_memcpy(unit->cid, cid, sizeof(cid));
 
 	/* Asks the card for its address on the bus. */
 	error = command(unit, 3, 0, CMD_RESP_SHORT | CMD_CRC | CMD_INDEX, &response);
@@ -1882,6 +1917,7 @@ sd_submit(
 	uint32_t run;
 	size_t transferred;
 	int write;
+	int gone;
 	int error;
 
 	/* Finds the unit behind the disk and the request's data. */
@@ -1894,6 +1930,7 @@ sd_submit(
 		write = 1;
 
 	/* Picks the requests the card serves. */
+	gone = 0;
 	error = 0;
 	if (bio->b_op == BIO_FLUSH) {
 		/* A flush has nothing left to write. */
@@ -1946,8 +1983,15 @@ sd_submit(
 							data + (size_t)done * SD_BLOCK_BYTES);
 		}
 
+		/* A card marked failed is taken as taken out of the slot. */
+		gone = unit->failed;
+
 		mutex_unlock(&unit->lock);
 	}
+
+	/* Closes the disk of a card that is gone, so that its mounts can be released. */
+	if (gone)
+		disk_media_gone(disk);
 
 	/* Reports a failed request with what it asked for. */
 	if (error != 0) {

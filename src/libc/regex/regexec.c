@@ -45,6 +45,7 @@
 static void tre_fill_pmatch(size_t nmatch, regmatch_t pmatch[], int cflags,
 			    const tre_tnfa_t *tnfa, regoff_t *tags,
 			    regoff_t match_eo);
+static tre_char_t tre_char_before(const char *string, regoff_t offset);
 
 /***********************************************************************
  from tre-match-utils.h
@@ -77,11 +78,9 @@ static void tre_fill_pmatch(size_t nmatch, regmatch_t pmatch[], int cflags,
 	 ((assertions & ASSERT_AT_EOW) &&                                      \
 	  (!IS_WORD_CHAR(prev_c) || IS_WORD_CHAR(next_c))) ||                  \
 	 ((assertions & ASSERT_AT_WB) &&                                       \
-	  (pos != 0 && next_c != L'\0' &&                                      \
-	   IS_WORD_CHAR(prev_c) == IS_WORD_CHAR(next_c))) ||                   \
+	  IS_WORD_CHAR(prev_c) == IS_WORD_CHAR(next_c)) ||                     \
 	 ((assertions & ASSERT_AT_WB_NEG) &&                                   \
-	  (pos == 0 || next_c == L'\0' ||                                      \
-	   IS_WORD_CHAR(prev_c) != IS_WORD_CHAR(next_c))))
+	  IS_WORD_CHAR(prev_c) != IS_WORD_CHAR(next_c)))
 
 #define CHECK_CHAR_CLASSES(trans_i, tnfa, eflags)                              \
 	(((trans_i->assertions & ASSERT_CHAR_CLASS) &&                         \
@@ -344,10 +343,10 @@ typedef struct {
 static reg_errcode_t
 tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
 		      regoff_t *match_tags, int num_tags, int eflags,
-		      regoff_t *match_end_ofs)
+		      regoff_t *match_end_ofs, tre_char_t before)
 {
-	/* State variables required by GET_NEXT_WCHAR. */
-	tre_char_t prev_c = 0, next_c = 0;
+	/* State variables required by GET_NEXT_WCHAR; before is the character in front of string. */
+	tre_char_t prev_c = 0, next_c = before;
 	const char *str_byte = string;
 	regoff_t pos = -1;
 	regoff_t pos_add_next = 1;
@@ -1436,10 +1435,10 @@ tre_memo_seen(
 static reg_errcode_t
 tre_tnfa_run_backtrack(const tre_tnfa_t *tnfa, const void *string,
 		       regoff_t *match_tags, int num_ordered, int eflags,
-		       regoff_t *match_end_ofs)
+		       regoff_t *match_end_ofs, tre_char_t before)
 {
-	/* State variables required by GET_NEXT_WCHAR. */
-	tre_char_t prev_c = 0, next_c = 0;
+	/* State variables required by GET_NEXT_WCHAR; before is the character in front of string. */
+	tre_char_t prev_c = 0, next_c = before;
 	const char *str_byte = string;
 	regoff_t pos = 0;
 	regoff_t pos_add_next = 1;
@@ -1896,6 +1895,33 @@ tre_fill_pmatch(size_t nmatch, regmatch_t pmatch[], int cflags,
 }
 
 /*
+ * Returns the character that ends at offset of string, or 0 when the bytes
+ * there make none, as at the start of the string.
+ */
+static tre_char_t
+tre_char_before(
+	const char *string,
+	regoff_t offset)
+{
+	wchar_t character;
+	int length;
+	int used;
+
+	/* Tries each length the character can have, the shortest first. */
+	for (length = 1; length <= MB_LEN_MAX && length <= offset; length++) {
+		used = mbtowc(&character, string + offset - length, (size_t)length);
+		if (used == length)
+			return character;
+
+		/* mbtowc may hold a part of a character, which the matcher must not go on from. */
+		(void)mbtowc(NULL, NULL, 0);
+	}
+
+	/* No character ends there, so nothing in front is a part of a word. */
+	return 0;
+}
+
+/*
   Wrapper functions for POSIX compatible regexp matching.
 */
 
@@ -1910,20 +1936,35 @@ regexec(const regex_t *restrict preg, const char *restrict string,
 	int num_tags;
 	char *bounded = NULL;
 	regoff_t base = 0;
+	tre_char_t before = 0;
+	size_t length;
 	if (eflags & REG_STARTEND) {
-		size_t length;
 		if (nmatch == 0 || pmatch == NULL || pmatch[0].rm_so < 0 ||
-		    pmatch[0].rm_eo < pmatch[0].rm_so ||
-		    (size_t)pmatch[0].rm_eo > strlen(string))
+		    pmatch[0].rm_eo < pmatch[0].rm_so)
 			return REG_NOMATCH;
 		base = pmatch[0].rm_so;
-		length = (size_t)(pmatch[0].rm_eo - pmatch[0].rm_so);
-		bounded = malloc(length + 1U);
-		if (bounded == NULL)
-			return REG_ESPACE;
-		memcpy(bounded, string + base, length);
-		bounded[length] = '\0';
-		string = bounded;
+
+		/* A start inside a line has a character before it, which the word assertions look at. */
+		if ((eflags & REG_NOTBOL) != 0)
+			before = tre_char_before(string, base);
+
+		/*
+		 * A part that ends where the string does is searched in place, so
+		 * that going through a long line match by match does not copy the
+		 * rest of it each time.  A part that ends early needs a copy with
+		 * an end of its own.
+		 */
+		if (string[pmatch[0].rm_eo] != '\0') {
+			length = (size_t)(pmatch[0].rm_eo - base);
+			bounded = malloc(length + 1U);
+			if (bounded == NULL)
+				return REG_ESPACE;
+			memcpy(bounded, string + base, length);
+			bounded[length] = '\0';
+			string = bounded;
+		} else {
+			string += base;
+		}
 		eflags &= ~REG_STARTEND;
 	}
 	if (tnfa->cflags & REG_NOSUB)
@@ -1947,12 +1988,12 @@ regexec(const regex_t *restrict preg, const char *restrict string,
 		/* The regex has back references, use the backtracking matcher.
 		 */
 		status = tre_tnfa_run_backtrack(tnfa, string, tags, num_tags,
-						eflags, &eo);
+						eflags, &eo, before);
 	} else {
 		/* Exact matching, no back references, use the parallel matcher.
 		 */
 		status = tre_tnfa_run_parallel(tnfa, string, tags, num_tags,
-					       eflags, &eo);
+					       eflags, &eo, before);
 	}
 
 	if (status == REG_OK) {

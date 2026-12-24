@@ -56,6 +56,14 @@ typedef struct {
 	int backref;
 } tre_pos_and_tags_t;
 
+/*
+ * The most positions and transitions together that a compiled expression can
+ * have.  One more still fits in an int.  A test sets a smaller number.
+ */
+#ifndef COUNT_MAX
+#define COUNT_MAX (INT_MAX - 1)
+#endif
+
 /***********************************************************************
  from tre-ast.c and tre-ast.h
 ***********************************************************************/
@@ -2391,6 +2399,18 @@ typedef enum { COPY_RECURSE, COPY_SET_RESULT_PTR } tre_copyast_symbol_t;
 #define COPY_REMOVE_TAGS 1
 #define COPY_MAXIMIZE_FIRST_TAG 2
 
+/* Adds `count' to a number of positions or transitions, unless it grows too large. */
+static reg_errcode_t
+tre_add_count(int *total, int count)
+{
+	/* An expression of a few characters can ask for any number, as ((a{255}){255}){255} does. */
+	if (count > COUNT_MAX - *total)
+		return REG_ESPACE;
+
+	*total += count;
+	return REG_OK;
+}
+
 static reg_errcode_t
 tre_copy_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast, int flags,
 	     int *pos_add, tre_tag_direction_t *tag_directions,
@@ -2429,7 +2449,9 @@ tre_copy_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast, int flags,
 						low = pos;
 					if (pos > high)
 						high = pos;
-					pos += *pos_add;
+					status = tre_add_count(&pos, *pos_add);
+					if (status != REG_OK)
+						break;
 				} else if (IS_TAG(lit) &&
 					   (flags & COPY_REMOVE_TAGS)) {
 					/* Change this tag to empty. */
@@ -2523,8 +2545,8 @@ tre_copy_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast, int flags,
 	/* The next copy starts after the last position of this one.  Counting
 	   nodes instead is wrong where the original has unused positions, as
 	   after a{0}. */
-	if (high >= 0)
-		*pos_add += high - low + 1;
+	if (status == REG_OK && high >= 0)
+		status = tre_add_count(pos_add, high - low + 1);
 	return status;
 }
 
@@ -2558,7 +2580,7 @@ tre_expand_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 			case LITERAL: {
 				tre_literal_t *lit = node->obj;
 				if (!IS_SPECIAL(lit) || IS_BACKREF(lit)) {
-					lit->position += pos_add;
+					status = tre_add_count(&lit->position, pos_add);
 					if (lit->position > max_pos)
 						max_pos = lit->position;
 				}
@@ -2713,7 +2735,10 @@ tre_expand_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 
 				/* What comes after moves past the last copy,
 				   and by what the operand has grown. */
-				pos_add = pos_add_save + pos_add_inside;
+				pos_add = pos_add_save;
+				status = tre_add_count(&pos_add, pos_add_inside);
+				if (status != REG_OK)
+					return status;
 				if (seq1 == NULL)
 					seq1 = seq2;
 				else if (seq2 != NULL)
@@ -2733,7 +2758,8 @@ tre_expand_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 		}
 	}
 
-	*position += pos_add;
+	if (status == REG_OK)
+		status = tre_add_count(position, pos_add);
 
 	/* `max_pos' should never be larger than `*position' if the above
 	   code works, but just an extra safeguard let's make sure
@@ -2890,6 +2916,7 @@ tre_set_union(tre_mem_t mem, const tre_tnfa_t *tnfa,
 	tre_pos_and_tags_t *new_set;
 	int *new_tags;
 	int num_tags, assertions;
+	unsigned long long room;
 
 	/* Counts the entries of each set. */
 	for (size1 = 0; set1[size1].position >= 0; size1++)
@@ -2898,7 +2925,10 @@ tre_set_union(tre_mem_t mem, const tre_tnfa_t *tnfa,
 		;
 
 	/* Allocates room for set1 once for each path, for set2 and for the end mark. */
-	new_set = tre_mem_calloc(mem, sizeof(*new_set) * ((size_t)num_paths * size1 + s2 + 1));
+	room = (unsigned long long)num_paths * size1 + s2 + 1;
+	if (room > INT_MAX / sizeof(*new_set))
+		return NULL;
+	new_set = tre_mem_calloc(mem, sizeof(*new_set) * (size_t)room);
 	if (!new_set)
 		return NULL;
 
@@ -3359,7 +3389,7 @@ tre_make_trans(const tre_tnfa_t *tnfa, tre_pos_and_tags_t *p1,
 {
 	tre_pos_and_tags_t *orig_p2 = p2;
 	tre_tnfa_transition_t *trans;
-	int i, j, l, prev_p2_pos, prev_p2_assertions;
+	int i, j, l, p2_entries, prev_p2_pos, prev_p2_assertions;
 
 	if (transitions != NULL)
 		while (p1->position >= 0) {
@@ -3471,17 +3501,15 @@ tre_make_trans(const tre_tnfa_t *tnfa, tre_pos_and_tags_t *p1,
 			}
 			p1++;
 		}
-	else
+	else {
 		/* Compute a maximum limit for the number of transitions leaving
 		   from each state. */
-		while (p1->position >= 0) {
-			p2 = orig_p2;
-			while (p2->position >= 0) {
-				counts[p1->position]++;
-				p2++;
-			}
-			p1++;
-		}
+		for (p2_entries = 0; p2[p2_entries].position >= 0; p2_entries++)
+			;
+		for (; p1->position >= 0; p1++)
+			if (tre_add_count(&counts[p1->position], p2_entries) != REG_OK)
+				return REG_ESPACE;
+	}
 	return REG_OK;
 }
 
@@ -3695,22 +3723,24 @@ regcomp(regex_t *restrict preg, const char *restrict regex, int cflags)
 	if (errcode != REG_OK)
 		ERROR_EXIT(errcode);
 
-	counts = xmalloc(sizeof(int) * parse_ctx.position);
+	counts = xcalloc(parse_ctx.position, sizeof(*counts));
 	if (counts == NULL)
 		ERROR_EXIT(REG_ESPACE);
 
-	offs = xmalloc(sizeof(int) * parse_ctx.position);
+	offs = xcalloc(parse_ctx.position, sizeof(*offs));
 	if (offs == NULL)
 		ERROR_EXIT(REG_ESPACE);
 
-	for (i = 0; i < parse_ctx.position; i++)
-		counts[i] = 0;
-	tre_ast_to_tnfa(tnfa, tree, NULL, counts, NULL);
+	errcode = tre_ast_to_tnfa(tnfa, tree, NULL, counts, NULL);
+	if (errcode != REG_OK)
+		ERROR_EXIT(errcode);
 
 	add = 0;
 	for (i = 0; i < parse_ctx.position; i++) {
 		offs[i] = add;
-		add += counts[i] + 1;
+		errcode = tre_add_count(&add, counts[i] + 1);
+		if (errcode != REG_OK)
+			ERROR_EXIT(errcode);
 		counts[i] = 0;
 	}
 	transitions = xcalloc((unsigned)add + 1, sizeof(*transitions));

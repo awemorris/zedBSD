@@ -197,6 +197,7 @@ $(BUILD)/packages/terminal/.stamp:    $(KEILAND_COMMON_DEPS)
 $(BUILD)/packages/displayctl/.stamp:  $(BUILD)/packages/libkeiland/.stamp
 $(BUILD)/packages/files/.stamp:       $(KEILAND_COMMON_DEPS) $(BUILD)/packages/preview/.stamp
 $(BUILD)/packages/browser/.stamp:     $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libbrowser/.stamp $(BUILD)/packages/libz/.stamp
+$(BUILD)/packages/browser/.stamp:     $(BUILD)/packages/pdfhelper/.stamp
 $(BUILD)/packages/imageview/.stamp:   $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libz/.stamp $(BUILD)/packages/libpng/.stamp $(BUILD)/packages/libjpeg/.stamp $(BUILD)/packages/libgif/.stamp
 $(BUILD)/packages/textedit/.stamp:    $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libpng/.stamp $(BUILD)/packages/libz/.stamp
 $(BUILD)/packages/pdfviewer/.stamp:   $(KEILAND_COMMON_DEPS) $(BUILD)/packages/libpdf/.stamp $(BUILD)/packages/libz/.stamp
@@ -254,6 +255,7 @@ $(BUILD)/packages/vkvideo-enc-probe/.stamp: $(BUILD)/packages/libmedia/.stamp
 $(BUILD)/packages/gpu-selftest/.stamp:     $(BUILD)/packages/vkcompute/.stamp $(BUILD)/packages/vkdemo/.stamp $(BUILD)/packages/vkimage/.stamp $(BUILD)/packages/vkstage/.stamp
 $(BUILD)/packages/glxtest/.stamp $(BUILD)/packages/zgears/.stamp: $(BUILD)/packages/xserver/.stamp
 $(BUILD)/packages/sandboxtest/.stamp:      $(BUILD)/packages/sandbox-child/.stamp
+$(BUILD)/packages/pdfhelpertest/.stamp:    $(BUILD)/packages/pdfhelper/.stamp
 $(BUILD)/packages/klsudo/.stamp:           $(BUILD)/packages/libkeiland/.stamp $(BUILD)/packages/libwayland/.stamp
 $(BUILD)/packages/gzip/.stamp $(BUILD)/packages/gunzip/.stamp $(BUILD)/packages/zcat/.stamp: $(BUILD)/packages/libz/.stamp
 $(BUILD)/packages/overlay-probe/.stamp:    $(BUILD)/packages/libvulkan/.stamp $(BUILD)/packages/libmedia/.stamp $(BUILD)/packages/libwayland/.stamp

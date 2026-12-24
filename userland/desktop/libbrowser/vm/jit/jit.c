@@ -235,6 +235,8 @@ vm_jit_config_parse(
 	jit_parse_choice(value, JIT_SWITCH, &config->step_hist);
 	value = lookup("BROWSER_JIT_TIME", context);
 	jit_parse_choice(value, JIT_SWITCH, &config->time);
+	value = lookup("BROWSER_JIT_CALL_FAR", context);
+	jit_parse_choice(value, JIT_SWITCH, &config->call_far);
 
 	/* When written code is sealed, and how often a full region is flushed. */
 	value = lookup("BROWSER_JIT_SEAL_BYTES", context);
@@ -291,9 +293,13 @@ vm_jit_region_init(
 
 /*
  * Gives a new heap its part of the compilers: the process's configuration,
- * the mode in effect, the budgets and an empty code region.
+ * the mode in effect, the budgets and the code region.
  *
- * It allocates nothing and calls no system function, so it does not fail.
+ * With the compilers on, it reserves the region's address space at once
+ * (vm_jit_prepare): later, the heap's own memory may have taken the addresses
+ * near the engine's code.  A reservation commits nothing, and its failure is
+ * the region's (it does not fail the heap).  With the compilers off it
+ * allocates nothing and calls no system function.
  */
 void
 vm_jit_heap_init(
@@ -317,20 +323,28 @@ vm_jit_heap_init(
 
 	/* The configuration and what follows from it. */
 	jit_heap_configure(&heap->jit, config);
+
+	/* The region's addresses now, near the engine's code. */
+	if (heap->jit.mode != VM_JIT_MODE_OFF)
+		(void)vm_jit_prepare(heap);
 }
 
 /*
  * Gives a heap a configuration of its own, for the tests and the tools.
  *
  * Called before the heap's first code unit is made: a unit made before keeps
- * the budget it was given.  The code region is made again from the
- * configuration while it has no reservation.
+ * the budget it was given.  A reservation no code went into is given back,
+ * and the code region is made again from the configuration unless code went
+ * into it.
  */
 void
 vm_jit_heap_set_config(
 	struct vm_heap *heap,
 	const struct vm_jit_config *config)
 {
+	/* A reservation no code used goes: the new configuration's limit is for the next one. */
+	vm_jit_region_release_unused(&heap->jit.region);
+
 	/* The configuration and what follows from it. */
 	jit_heap_configure(&heap->jit, config);
 }
@@ -613,6 +627,14 @@ vm_jit_flush_stats(
 	jit_stats_add(WB_STAT_JS_JIT_BASELINE_WORDS_COUNT, counts->bl_words);
 	jit_stats_add(WB_STAT_JS_JIT_BASELINE_BYTES, counts->bl_bytes);
 	jit_stats_add(WB_STAT_JS_JIT_BASELINE_NS, counts->bl_ns);
+
+	/* Where the region and its calls went. */
+	jit_stats_add(WB_STAT_JS_JIT_REGION_NEAR_COUNT, counts->region_near);
+	jit_stats_add(WB_STAT_JS_JIT_REGION_FAR_COUNT, counts->region_far);
+	jit_stats_add(WB_STAT_JS_JIT_CALL_NEAR_COUNT, counts->call_near);
+	jit_stats_add(WB_STAT_JS_JIT_CALL_FAR_COUNT, counts->call_far);
+	jit_stats_add(WB_STAT_JS_JIT_RELAY_NEAR_COUNT, counts->relay_near);
+	jit_stats_add(WB_STAT_JS_JIT_RELAY_FAR_COUNT, counts->relay_far);
 
 	/* The intermediate code alone. */
 	jit_stats_add(WB_STAT_JS_JIT_IR_UNIT_COUNT, counts->ir_unit);

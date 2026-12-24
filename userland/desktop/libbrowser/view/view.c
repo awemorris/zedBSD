@@ -4028,8 +4028,9 @@ browser_view_text_session(
 
 /*
  * Tells whether the focused element takes an input method's text: 1 for a
- * text field or a textarea that takes typing, BROWSER_TEXT_TARGET_SECRET
- * for a password field (it takes committed text and no composing), else 0.
+ * text field or a textarea that takes typing and for an editing host,
+ * BROWSER_TEXT_TARGET_SECRET for a password field (it takes committed text
+ * and no composing), else 0.
  * caret gets the caret's rectangle in the view's pixels as the last
  * drawing placed it (x, y, width, height; zero before the control is
  * drawn).
@@ -4040,12 +4041,15 @@ browser_view_text_target(
 	float caret[4])
 {
 	struct layout_tree *tree;
+	struct layout_rect rect;
 	struct dom_element *element;
 	struct dom_element *composes;
 	struct dom_control *control;
 	layout_unit frame_top;
 	layout_unit left;
 	layout_unit top;
+	int editing;
+	int placed;
 	int windowed;
 	const struct view_snapshot *shown;
 
@@ -4065,10 +4069,20 @@ browser_view_text_target(
 	if (view->page == NULL)
 		return 0;
 
-	/* The control that takes an input method's text, if the focus is in one. */
+	/* The control that takes an input method's text, if the focus is in one; else an editing host, whose caret is at its start. */
 	element = page_text_element(view->page);
-	if (element == NULL)
-		return 0;
+	if (element == NULL) {
+		editing = page_editing_caret(view->page, &rect, &placed);
+		if (!editing)
+			return 0;
+		if (placed) {
+			caret[0] = layout_to_px(rect.x);
+			caret[1] = layout_to_px(rect.y - view_drawn_scroll(view));
+			caret[2] = 1.0f;
+			caret[3] = layout_to_px(rect.height);
+		}
+		return 1;
+	}
 
 	/* Its caret where the display list drew it (an iframe's document is placed on the page apart), below the scroll the page is drawn at. */
 	control = element->control;
@@ -6851,6 +6865,9 @@ view_make_page(
 	page_set_instance(made, view->instance);
 	page_set_session_areas(made, &view->session_areas);
 
+	/* It begins with the focus of the view's program as the view has it, which is no change its scripts hear of. */
+	made->window_focused = view->has_focus;
+
 	/* Its videos may be shown in the layers of the view's board. */
 	page_set_video(made, view->video, 1);
 
@@ -7059,7 +7076,7 @@ view_show_page(
 	if (view->gpu_open)
 		paint_gpu_forget_layers(&view->gpu);
 
-	/* The new page has the focus of the view's program as the view has it (it has no focused element to tell yet). */
+	/* The new page has the focus of the view's program as the view has it now (its scripts hear of a change since it was made). */
 	(void)page_window_focus(page, view->has_focus);
 
 	/* The old document is left: the program's full screen goes with it, and so does a paste or a cut that waits, with the input held. */

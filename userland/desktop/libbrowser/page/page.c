@@ -16,6 +16,7 @@
 #include "base/os-file.h"
 #include "base/os-system.h"
 #include "base/stats.h"
+#include "base/watch.h"
 #include "bind/internal.h"
 #include "bind/webauthn-core.h"
 #include "canvas/canvas.h"
@@ -217,6 +218,7 @@ static int page_img_length(const struct css_length *length);
 static int page_img_bounded(const struct css_style *style);
 static void page_style_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after, int ticked);
 static int page_tree_work(void *argument);
+static void page_lend_told(struct page *page, vm_lend_work work, int64_t from_us, int64_t boxes);
 static int page_list_work(void *argument);
 static int page_paint_work(void *argument);
 static int page_sticky_work(void *argument);
@@ -228,7 +230,7 @@ static void page_turn_measure_ends(struct page *page, int64_t spent);
 static void page_transition_cache_release(struct page *page);
 static int page_load_xml(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_svg_fallback(struct page *page, const uint16_t *units, size_t length, struct dom_document **parsed);
-static int page_xhtml_inline_scripts(struct page *page);
+static int page_xhtml_scripts(struct page *page);
 static int page_xhtml_eligible(const struct dom_node *node, const struct dom_document *document);
 static int page_load_document(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static void page_file_choose(const char *mime, const unsigned char *bytes, size_t length, struct page_document_choice *choice);
@@ -425,6 +427,7 @@ page_create_in(
 	wb_vector_init(&created->visited_urls, sizeof(char *));
 	wb_vector_init(&created->containers, sizeof(struct css_container_size));
 	wb_vector_init(&created->base_marks, sizeof(struct page_base_mark));
+	wb_units_init(&created->editing.composed);
 
 	/* Keeps the cells the page's own fields refer to alive (none yet). */
 	error = vm_heap_add_tracer(created->heap, page_trace, created);
@@ -524,6 +527,7 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->focused);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_dropped);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_document);
+	page_trace_slot(heap, (struct vm_cell **)&page->editing.host);
 
 	/* What the input scrolls and presses. */
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_latch);
@@ -532,6 +536,7 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_shown);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_pressed);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_anchor);
+	page_trace_slot(heap, (struct vm_cell **)&page->list_end);
 	page_trace_slot(heap, (struct vm_cell **)&page->range_pressed);
 
 	/* The elements the mouse's :hover was given to. */
@@ -631,6 +636,7 @@ page_destroy(
 	page_images_release(page);
 	page_base_release(page);
 	wb_vector_release(&page->base_marks);
+	wb_units_release(&page->editing.composed);
 	page_icon_cancel(page);
 	page_transition_cache_release(page);
 	page_cache_report(page);
@@ -2431,13 +2437,19 @@ page_lend(
 	vm_lend_work work,
 	void *argument)
 {
+	int64_t started;
+	int64_t boxes;
 	int borrower;
 	int error;
 
 	/* The work, on the style thread while this one waits (on this one, without a lender). */
+	started = wb_stats_now_us();
+	boxes = wb_stats_get(WB_STAT_LAYOUT_BOXES_MADE_COUNT);
 	page->lending++;
 	error = vm_heap_lend(page->heap, work, argument);
 	page->lending--;
+	if (wb_watch_on())
+		page_lend_told(page, work, started, boxes);
 
 	/* The page's thread starts the fetches the works met once the outermost lend is back (a lend inside a lend, on the style thread or on this one without a lender, leaves them to the outer one). */
 	borrower = vm_thread_is_borrower();
@@ -2452,6 +2464,64 @@ page_lend(
 
 	/* Succeeded: the work ran. */
 	return 0;
+}
+
+/*
+ * Tells of a work the style thread ran (base/watch.h): a layout of the page
+ * (kind=page), of a frame's document (frame) or with the skipped content
+ * made (skipped), or another work of a millisecond or more; how many works
+ * it was inside of (in), and when a script runs (js=1) the native function
+ * it called and where it stands, without its script's query.
+ */
+static void
+page_lend_told(
+	struct page *page,
+	vm_lend_work work,
+	int64_t from_us,
+	int64_t boxes)
+{
+	const struct vm_script_source *source;
+	struct vm_function *function;
+	struct wb_buffer said[2];
+	const char *kind;
+	const char *path;
+	int64_t took;
+	uint32_t line;
+	uint32_t column;
+
+	/* What the work was; a short one that is no layout has no line. */
+	took = wb_stats_now_us() - from_us;
+	kind = "other";
+	if (work == page_layout_work)
+		kind = "page";
+	else if (work == page_tree_work)
+		kind = "frame";
+	else if (work == page_unskip_work)
+		kind = "skipped";
+	else if (took < 1000)
+		return;
+
+	/* The page's function that runs, its script, and the native function innermost in its realm. */
+	wb_buffer_init(&said[0]);
+	wb_buffer_init(&said[1]);
+	function = vm_incumbent_frame_position(page->heap, &line, &column);
+	if (function != NULL) {
+		source = vm_script_source_of(function->source);
+		if (source != NULL && source->url != NULL)
+			(void)vm_string_to_utf8(source->url, &said[0]);
+		if (function->realm != NULL && function->realm->natives != NULL)
+			(void)vm_string_to_utf8(vm_function_debug_name(page->heap, function->realm->natives->function), &said[1]);
+	}
+
+	/* The line, with the host and the path of the script's address (nothing of one that has no host). */
+	path = strstr(wb_buffer_string(&said[0]), "://");
+	if (path == NULL)
+		path = "://";
+	boxes = wb_stats_get(WB_STAT_LAYOUT_BOXES_MADE_COUNT) - boxes;
+	wb_watch_line("work at=%lld took=%lld kind=%s in=%u boxes=%lld js=%d by=%.*s:%u:%u native=%s", (long long)from_us, (long long)took, kind,
+	    page->lending, (long long)boxes, function != NULL, (int)strcspn(path + 3, "?#"), path + 3, (unsigned)line, (unsigned)column, wb_buffer_string(&said[1]));
+	wb_buffer_release(&said[0]);
+	wb_buffer_release(&said[1]);
 }
 
 /*
@@ -5989,6 +6059,11 @@ page_paint_work(
 	if (error != 0)
 		return error;
 
+	/* The selection's highlight, or an editing host's caret. */
+	error = page_paint_editing(page, &page->paint, &page->layout, page->document);
+	if (error != 0)
+		return error;
+
 	/* The place of the scroller the person moved last, over everything. */
 	error = page_paint_scroll_shown(page, &page->paint, &page->layout, page->document);
 	if (error != 0)
@@ -8282,8 +8357,8 @@ page_load_xml(
 	if (error != 0)
 		return error;
 
-	/* Validated connected classic inline scripts run before document completion events. */
-	error = page_xhtml_inline_scripts(page);
+	/* Validated connected classic scripts run as an HTML parser would run them, before document completion events. */
+	error = page_xhtml_scripts(page);
 	if (error != 0)
 		return error;
 
@@ -8291,17 +8366,14 @@ page_load_xml(
 	if (page->window->detached)
 		return 0;
 
-	/* Document readiness follows the supported inline source, as in the child XML path. */
-	error = page_fire_load(page);
+	/* The document is parsed: the deferred and async scripts, the load events and the style sheets follow, as after an HTML parse. */
+	error = bind_window_update_ready_state(page->window, "interactive");
+	if (error == 0)
+		error = page_finish_html(page, 0);
 	if (error != 0)
 		return error;
 
-	/* Inline mutations determine the source order seen by the ordinary style gatherer. */
-	error = page_gather_styles(page);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the validated XML graph and supported inline lifecycle are installed. */
+	/* Succeeded: the validated XML graph and the script lifecycle are installed. */
 	return 0;
 }
 
@@ -8365,12 +8437,12 @@ page_svg_fallback(
 }
 
 /*
- * Runs the inline scripts and gives the window the pragmas of the meta elements, in the document's order as a parser
- * would: a policy governs the scripts after it.  Goes by a stable snapshot, so that self-removal, later removal and
- * collection cannot corrupt the traversal.
+ * Runs the classic scripts, inline and external, and gives the window the pragmas of the meta elements, in the
+ * document's order as a parser would: a policy governs the scripts after it.  Goes by a stable snapshot, so that
+ * self-removal, later removal and collection cannot corrupt the traversal.
  */
 static int
-page_xhtml_inline_scripts(
+page_xhtml_scripts(
 	struct page *page)
 {
 	struct wb_vector scripts;
@@ -8383,6 +8455,7 @@ page_xhtml_inline_scripts(
 	size_t total;
 	int eligible;
 	int meta;
+	int module;
 	int error;
 
 	/* Snapshot collection uses only native allocation while the active Document owns its tree. */
@@ -8459,8 +8532,14 @@ page_xhtml_inline_scripts(
 				continue;
 			}
 
-			/* The shared inline backend excludes external/module/data source and accepts text or CDATA. */
-			error = bind_run_inline_script(window, (struct dom_element *)*entry);
+			/* A sandbox without allow-scripts runs and fetches none; a module is not run in an XML document. */
+			module = page_script_module((struct dom_element *)*entry);
+			if ((window->sandbox & BIND_SANDBOX_SCRIPTS) != 0 || module)
+				continue;
+
+			/* The script runs as one the HTML parser reached (which a policy asks): its file or text, a deferred or async one later. */
+			(*entry)->flags |= DOM_NODE_PARSER_CREATED;
+			error = page_run_script_element(page, (struct dom_element *)*entry, 1U, 1U);
 			if (error != 0)
 				break;
 		}

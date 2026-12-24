@@ -340,6 +340,21 @@ struct vm_object {
 
 	int writeback_error;
 
+	/*
+	 * Under the object lock: how many times a page went clean with no
+	 * barrier after its write, and how many of those a barrier has covered
+	 * since.  While they differ, an msync() may not call the bytes durable.
+	 */
+	uint64_t unsettled;
+	uint64_t settled;
+
+	/*
+	 * Under the object lock: why bytes were given up while a mapping could
+	 * have stored them, until an msync() reports it.  Only the first
+	 * msync() of all the mappings of the object is told.
+	 */
+	int lost_error;
+
 	/* The registry list: the next and previous published objects. */
 	struct vm_object *next;
 	struct vm_object *previous;

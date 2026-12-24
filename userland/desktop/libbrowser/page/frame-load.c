@@ -3576,8 +3576,8 @@ frame_load_inline(
 	}
 
 	/* A module waits in its window's graph until the document is parsed (a blank src is the graph's error). */
-	source = dom_attribute_ascii(script, "src");
-	if (page_script_module(script) && window->host.context != NULL) {
+	source = dom_script_source(script);
+	if (script->ns != DOM_NS_SVG && page_script_module(script) && window->host.context != NULL) {
 		struct dom_node *child;
 		int empty;
 
@@ -3602,8 +3602,8 @@ frame_load_inline(
 		return 0;
 	}
 
-	/* A classic script for browsers without modules does not run. */
-	if (dom_attribute_ascii(script, "nomodule") != NULL) {
+	/* A classic script for browsers without modules does not run (nomodule means nothing on an SVG one). */
+	if (script->ns != DOM_NS_SVG && dom_attribute_ascii(script, "nomodule") != NULL) {
 		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 		return 0;
 	}
@@ -3649,6 +3649,8 @@ frame_load_inline(
 		remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 		if (error == 0 && remote && page_cors_mode(script) != PAGE_CORS_NONE)
 			error = page_script_fetch_cors_now(page, window, script, page_cors_mode(script), wb_buffer_string(&location), &bytes, &final, &content_type, &status);
+		else if (error == 0 && strncmp(wb_buffer_string(&location), "blob:", 5U) == 0)
+			error = page_script_fetch_blob(page, window, wb_buffer_string(&location), &bytes, &final, &content_type, &status);
 		else if (error == 0)
 			error = page_window_fetch_now(page, window, wb_buffer_string(&location), NET_FETCH_SCRIPT, wb_buffer_string(&rules), &bytes, &final, &content_type, &status);
 
@@ -3715,7 +3717,7 @@ frame_load_inline(
 }
 
 /*
- * Runs only actual lowercase HTML-namespace scripts from the fully validated native XML tree, and gives the window the
+ * Runs only actual lowercase HTML-namespace classic scripts from the fully validated native XML tree, and gives the window the
  * pragmas of its meta elements, in the document's order as a parser would: a policy governs the scripts after it.
  */
 static int
@@ -3728,6 +3730,7 @@ frame_load_xml_scripts(
 	int script;
 	int meta;
 	int inert;
+	int module;
 	int error;
 
 	/* A saved traversal node remains precise while a preceding script mutates the tree. */
@@ -3748,6 +3751,10 @@ frame_load_xml_scripts(
 				script = vm_string_equal_ascii(element->local_name, "script");
 				meta = vm_string_equal_ascii(element->local_name, "meta");
 
+				/* One an earlier script inserted or moved here has been started already, and does not run again. */
+				if ((walk->flags & DOM_NODE_SCRIPT_STARTED) != 0U)
+					script = 0;
+
 				/* What a template holds is inert: goes on after its last descendant. */
 				inert = vm_string_equal_ascii(element->local_name, "template");
 				while (inert && walk->last_child != NULL)
@@ -3759,11 +3766,18 @@ frame_load_xml_scripts(
 		walk = bind_following(walk, &window->document->node);
 		if (walk != NULL)
 			root = &walk->cell;
-		error = 0;
+
+		/* A script runs as the HTML parser of a frame runs one (which a policy asks), its file or its text; a module does not run here. */
+		module = 0;
 		if (script)
-			error = bind_run_inline_script(window, element);
-		else if (meta)
+			module = page_script_module(element);
+		error = 0;
+		if (script && !module) {
+			element->node.flags |= DOM_NODE_PARSER_CREATED;
+			error = frame_load_inline(window, element, 1U, 1U);
+		} else if (meta) {
 			error = bind_csp_meta(window, element);
+		}
 		if (error != 0) {
 			vm_heap_remove_root(window->realm->heap, &root);
 			return error;
@@ -3773,7 +3787,7 @@ frame_load_xml_scripts(
 	/* The active realm root protects the current script; release traversal ownership after callbacks. */
 	vm_heap_remove_root(window->realm->heap, &root);
 
-	/* Succeeded: only validated namespace-eligible supported inline code executed. */
+	/* Succeeded: only validated namespace-eligible classic scripts executed. */
 	return 0;
 }
 

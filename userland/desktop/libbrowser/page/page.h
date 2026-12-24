@@ -557,7 +557,8 @@ struct page_child_tree {
 /*
  * The run of the person's input that moves one scroll container that snaps (page/snap.c), from its first move to when it
  * comes to rest on a snap position: where it started, how far it may go on each axis before a position that may not be
- * passed (-HUGE_VAL and HUGE_VAL where there is none), and when its last input came (the page's time).  The positions
+ * passed (-HUGE_VAL and HUGE_VAL where there is none), how much of its way a script took back by putting the scroller
+ * where the run started (page_snap_place), and when its last input came (the page's time).  The positions
  * are the layout's pixels.  The scroller is a root of the heap; NULL: no run is under way.
  */
 struct page_snap {
@@ -568,6 +569,8 @@ struct page_snap {
 	double high_x;
 	double low_y;
 	double high_y;
+	double lost_x;
+	double lost_y;
 	double input_at;
 };
 
@@ -612,6 +615,22 @@ struct page_heap {
 	struct wb_vector pages;
 	int owed;
 	int leaving;
+};
+
+/* How a composition in an editing host ends (page_editing_end): by the input method itself, by the page (which the input method hears of), or without events. */
+#define PAGE_EDITING_OVER	0
+#define PAGE_EDITING_END	1
+#define PAGE_EDITING_DROP	2
+
+/*
+ * What an input method composes in an editing host (editing.c): the host, set
+ * while composing is (the page was told compositionstart and is owed the
+ * end), and the text last told.
+ */
+struct page_editing {
+	struct dom_element *host;
+	int composing;
+	struct wb_units composed;
 };
 
 struct page {
@@ -968,6 +987,8 @@ struct page {
 	uint32_t painted_fonts_hidden;
 	/* The last number given to a document's web fonts. */
 	uint32_t font_scopes;
+	/* The last number given to a web font a script declared (document.fonts and FontFace). */
+	uint32_t fonts_script_id;
 	uint32_t laid_out_fonts;
 	/* A web font was read while a script ran and waits for the page's next turn. */
 	int fonts_held;
@@ -992,6 +1013,8 @@ struct page {
 	struct dom_element *focused;
 	/* The element page_focus_drop took the focus from, which hears of it later (a root of the heap; NULL: none). */
 	struct dom_element *focus_dropped;
+	/* What an input method composes in an editing host (its host a root of the heap). */
+	struct page_editing editing;
 	/*
 	 * The autofocus candidates (input.c): the elements with autofocus inserted into the document, oldest first, roots
 	 * of the heap; autofocus_done says the document's autofocus is settled (one was focused, or a focus or the URL's
@@ -1015,7 +1038,8 @@ struct page {
 	struct page_user_chain hover;
 	/*
 	 * The list box the main button's press chose in (its drag goes on choosing, its release fires input and change when
-	 * the selection differs from the press's), and the option a shift press or the drag extends from (roots of the heap;
+	 * the selection differs from the press's), the option a shift press, a shift key or the drag extends from, and the
+	 * one the last press, drag or key ended at, which the keys move from in a multiple list box (roots of the heap;
 	 * NULL: none); the selectedness the drag gives the options from that one to the one under the pointer, and whether
 	 * the others keep what they had at the press (a press with Ctrl) or lose it.  Once the drag reached the list box
 	 * (list_scrolling), the list box scrolls every PAGE_LIST_SCROLL_MS (list_scroll_due, the page's time; 0: none)
@@ -1023,6 +1047,7 @@ struct page {
 	 */
 	struct dom_element *list_pressed;
 	struct dom_element *list_anchor;
+	struct dom_element *list_end;
 	int list_state;
 	int list_keep;
 	int list_scrolling;
@@ -1423,6 +1448,9 @@ int page_fonts_loading_scope(const struct page *page, uint32_t scope);
 int page_fonts_decoding(const struct page *page);
 void page_fonts_take(struct page *page);
 void page_fonts_wanted(void *owner, int entry);
+int page_fonts_declare(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
+int page_fonts_state(void *context, struct dom_document *document, uint32_t id);
+void page_fonts_drop(void *context, struct dom_document *document, uint32_t id);
 void page_fonts_release(struct page *page);
 
 /* Scripts, events and time (script.c). */
@@ -1522,6 +1550,7 @@ void page_set_nested(struct page *page);
 struct dom_element *page_focused_host(void *context, struct dom_document *document);
 struct dom_element *page_focused_element(struct page *page);
 struct dom_document *page_focused_document(struct page *page);
+struct dom_element *page_document_body(const struct dom_document *document);
 uint32_t page_compose_session(struct page *page);
 int page_focus_host(void *context, struct dom_element *element, int how);
 int page_page_transition(struct page *page, const char *type, int persisted);
@@ -1575,6 +1604,17 @@ void page_compose_end(struct page *page, struct dom_element *element);
 int page_compose_commit(struct page *page, struct dom_element *element);
 int page_edit_commit(struct page *page, struct dom_element *element);
 int page_compose_settle(struct page *page);
+int page_text_units(const char *text, int lines, struct wb_units *units);
+
+/* An input method in an editing host (editing.c). */
+struct dom_element *page_editing_host(struct page *page);
+int page_editing_compose(struct page *page, const char *text);
+int page_editing_commit(struct page *page, const char *text);
+int page_editing_end(struct page *page, int how);
+int page_editing_caret(struct page *page, struct layout_rect *rect, int *placed);
+int page_editing_place(struct page *page, int x, int y, const struct dom_element *focus);
+int page_paint_editing(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
+void page_selection_changed(void *context);
 
 /* The words of a text, for the keys that edit by words (word.c). */
 size_t page_word_after(const struct wb_units *units, size_t offset);
@@ -2052,8 +2092,8 @@ const char *page_svg_href(const struct dom_element *element, struct wb_buffer *b
 const struct dom_document *page_svg_resource(struct page *page, const struct dom_element *use, const char *href, size_t length);
 const struct img_bitmap *page_image_variant(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height, float magnify);
 int page_image_svg_pixels(struct page *page, const struct layout_box *box);
-const struct img_bitmap *page_image_by_url(void *context, const struct vm_string *url);
-int page_image_url_pending(void *context, const struct vm_string *url);
+const struct img_bitmap *page_image_by_url(void *context, const struct dom_document *document, const struct vm_string *url);
+int page_image_url_pending(void *context, const struct dom_document *document, const struct vm_string *url);
 void page_images_release(struct page *page);
 void page_images_engine_moved(struct page *page, const struct css_engine *from, struct css_engine *to);
 void page_images_sweep(struct page *page);
@@ -2182,6 +2222,8 @@ int page_send_response_now(struct page *page, const char *location, int kind, co
 int page_script_cors_fill(const char *origin, int cors, const char *location, struct wb_buffer *header, struct net_send *send);
 /* A CORS classic script (its element's crossorigin attribute asked for it) fetched and waited for from a web URL, its response judged against the origin of window: the bytes, the URL they came from, the Content-Type and the status. */
 int page_script_fetch_cors_now(struct page *page, struct bind_window *window, struct dom_element *element, int cors, const char *location, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
+/* The Blob of an object URL (blob:...) as a classic script's response: its bytes, the URL, its type and the status. */
+int page_script_fetch_blob(struct page *page, struct bind_window *window, const char *url, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
 /* Declared MIME essence selects a supported native document kind; failures preserve content. */
 int page_document_content(const char *mime, size_t length, enum dom_document_content *content);
 /* Finds the essence of a declared Content-Type within it; EINVAL when it names no type (resource.c). */

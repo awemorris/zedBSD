@@ -142,7 +142,7 @@ uas_command(
 		if (owner->removable && owner->transport.stopped) {
 			owner->media_pending = 1;
 			if (owner->disk != NULL)
-				disk_media_revoke(owner->disk);
+				disk_media_gone(owner->disk);
 		}
 		return error;
 	}
@@ -159,7 +159,7 @@ uas_command(
 	owned_reset = owner->reset_probe && cdb_length != 0 &&
 	    ((const uint8_t *)cdb)[0] == 0 && action == DRV_USB_SCSI_RECOVERY_RESET;
 	if (owner->disk != NULL && action != DRV_USB_SCSI_RECOVERY_NONE && !owned_reset)
-		disk_media_revoke(owner->disk);
+		disk_media_gone(owner->disk);
 	return EIO;
 }
 
@@ -289,7 +289,7 @@ uas_reset_recover(struct uas_disk *owner)
 
 failed:
 	if (owner->disk != NULL)
-		disk_media_revoke(owner->disk);
+		disk_media_gone(owner->disk);
 	owner->transport.stopped = 1;
 	owner->transport.recovery_attempted = 1;
 	return error;
@@ -485,6 +485,14 @@ uas_control_step(struct uas_disk *owner)
 	struct drv_usb_uas_result result;
 	struct uas_media media;
 	int error;
+	int media_error;
+
+	/* A medium that was closed is told as gone, once, whatever closed it. */
+	if (owner->disk != NULL) {
+		media_error = disk_media_status(owner->disk);
+		if (media_error != 0)
+			disk_media_gone(owner->disk);
+	}
 
 	if (drv_usb_device_state(owner->device) != DRV_USB_STATE_CONFIGURED ||
 	    drv_usb_device_is_tearing_down(owner->device))
@@ -716,9 +724,9 @@ uas_detach(struct drv_usb_interface *interface, unsigned flags)
 		return error;
 	mutex_lock(&owner->control_lock);
 	if (owner->disk != NULL) {
-		/* Lost media cannot satisfy a flush during normal idle retirement. */
+		/* Lost media cannot satisfy a flush during normal idle retirement; the system is told it went. */
 		if (drv_usb_device_is_tearing_down(owner->device))
-			disk_media_revoke(owner->disk);
+			disk_media_gone(owner->disk);
 		if (!owner->retired) {
 			error = disk_media_status(owner->disk) != 0 ?
 			    partition_retire_media(owner->disk) : disk_gone_if_idle(owner->disk);
