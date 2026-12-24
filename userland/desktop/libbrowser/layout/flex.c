@@ -153,6 +153,7 @@ static int flex_memo_height_free(const struct layout_box *box, int depth);
 static int flex_definite_free(const struct layout_box *box, int depth, int forced);
 static int flex_table_definite_free(const struct layout_box *box, int depth);
 static int flex_memo_neutral(struct layout_memo *record, const struct layout_box *item);
+static int flex_memo_row_neutral(const struct layout_box *item);
 static int flex_memo_measured(struct layout_memo *record, const struct layout_box *item, uint64_t context, const struct flex_final *final);
 static void flex_pack_add(struct flex_pack *pack, const void *data, size_t size);
 static void flex_pack_box(struct flex_pack *pack, const struct layout_box *box, const struct layout_box *top, int depth, int unrecorded);
@@ -177,7 +178,8 @@ static int flex_item_layout(struct layout_tree *tree, struct layout_box *child, 
  * but what the container itself writes), is as that layout would leave it.  So
  * is one laid out at the height the same layout measured it at, when that
  * height is all the layout was not given: the height of the content, the
- * minimum and the maximum left out, the margins what they came out as.  The
+ * minimum and the maximum left out, the margins what they came out as; and one
+ * left at its own height with those margins is given all the measurement was.  The
  * record holds for the pass it was made in (the layout of the root, or the placing of the boxes out of the flow) and not beyond.
  * An item that a flex container stretches to the height it already has is left as it is as well, when nothing in it reads
  * the height it is given (flex_definite_free).
@@ -361,6 +363,9 @@ flex_memo_context(
 	uint64_t context;
 	layout_unit height;
 	int definite;
+	int measuring;
+	int narrow;
+	int narrowest_width;
 	int free_widths;
 
 	/* An indefinite containing height is never read, so its stale value must not split the records. */
@@ -369,9 +374,14 @@ flex_memo_context(
 	context = FLEX_MEMO_SEED;
 	context = flex_hash(context, &shrink, sizeof(shrink));
 	context = flex_hash(context, &room, sizeof(room));
-	context = flex_hash(context, &tree->measuring, sizeof(tree->measuring));
-	context = flex_hash(context, &tree->narrowest, sizeof(tree->narrowest));
-	context = flex_hash(context, &tree->narrowest_level, sizeof(tree->narrowest_level));
+
+	/* Of the depth of the measurements a layout reads only what these say, so the same layout at another depth keys alike. */
+	measuring = tree->measuring != 0;
+	narrow = tree->narrowest != 0;
+	narrowest_width = tree->narrowest_level != 0 && tree->measuring == tree->narrowest_level;
+	context = flex_hash(context, &measuring, sizeof(measuring));
+	context = flex_hash(context, &narrow, sizeof(narrow));
+	context = flex_hash(context, &narrowest_width, sizeof(narrowest_width));
 	context = flex_hash(context, &height, sizeof(height));
 	context = flex_hash(context, &definite, sizeof(definite));
 	context = flex_hash(context, &child->table_wrapper_height, sizeof(child->table_wrapper_height));
@@ -591,8 +601,8 @@ flex_table_definite_free(
 /*
  * Tells whether laying an item out at the height it was measured at (its container's main axis, the item's
  * height and minimum and maximum given as lengths and the container's main size not definite) comes out as the
- * measurement did.  That holds for an item that is a block, or a column of flex items that already fill
- * its height (no space to share), and has nothing below it that reads a height; it is found out once.
+ * measurement did.  That holds for an item that is a block, a row of one line, or a column of flex items that
+ * already fill its height (no space to share), and has nothing below it that reads a height; it is found out once.
  */
 static int
 flex_memo_neutral(
@@ -624,6 +634,12 @@ flex_memo_neutral(
 	/* A column of items that fill it, none of them sized by a percentage of it, in one line. */
 	if (item->style->display != CSS_DISPLAY_FLEX && item->style->display != CSS_DISPLAY_INLINE_FLEX)
 		return 0;
+
+	/* A row of one line is as thick as its items, which is the height it was measured at. */
+	if (flex_memo_row_neutral(item)) {
+		record->neutral = 1;
+		return 1;
+	}
 	if (item->style->flex_direction != CSS_FLEX_COLUMN || item->style->flex_wrap != CSS_FLEX_NOWRAP)
 		return 0;
 	if (!flex_memo_length_free(&item->style->row_gap) || !flex_memo_length_free(&item->style->column_gap))
@@ -655,10 +671,43 @@ flex_memo_neutral(
 }
 
 /*
+ * Tells whether a row item of one line comes out the same at the height it was measured at (see
+ * flex_memo_neutral, which has found nothing below it reading a height): its line is as thick as that height
+ * in both, so its items stretch alike.  A percentage limit of its own height, a percentage gap, a ratio of a
+ * child, or a picture child not sized in pixels both ways (which the definite height would resize) refuses it.
+ */
+static int
+flex_memo_row_neutral(
+	const struct layout_box *item)
+{
+	const struct layout_box *child;
+
+	/* A row that does not wrap, its own limits and gaps none that read a height. */
+	if (item->style->flex_direction != CSS_FLEX_ROW && item->style->flex_direction != CSS_FLEX_ROW_REVERSE)
+		return 0;
+	if (item->style->flex_wrap != CSS_FLEX_NOWRAP)
+		return 0;
+	if (!flex_memo_length_free(&item->style->min_height) || !flex_memo_length_free(&item->style->max_height))
+		return 0;
+	if (!flex_memo_length_free(&item->style->row_gap) || !flex_memo_length_free(&item->style->column_gap))
+		return 0;
+
+	/* No child whose width a stretched height would give it. */
+	for (child = item->first_child; child != NULL; child = child->next) {
+		if (child->style->aspect_ratio > 0.0f)
+			return 0;
+		if (child->replaced && (child->style->width.unit != CSS_UNIT_PX || child->style->height.unit != CSS_UNIT_PX))
+			return 0;
+	}
+	return 1;
+}
+
+/*
  * Tells whether an item laid out now at its flexed height is as it was left by the record's layout: the same
  * layout as far as the item is given the same (the context the key hashes without the style or flag), its style
- * the same but for the heights and the vertical margins, and those the record's, with the flexed height the one
- * the content had, and the main size not definite for what is below it.
+ * the same but for the heights and the vertical margins, and those the record's.  An item left at its own height
+ * with no flag is given all that the measurement was; one given the flexed height comes out the same when that
+ * height is the one the content had, the main size not definite for what is below it.
  */
 static int
 flex_memo_measured(
@@ -669,8 +718,18 @@ flex_memo_measured(
 {
 	if (!record->measured || record->context != context)
 		return 0;
-	if (!item->height_indefinite || item->table_wrapper_height != 0)
+	if (item->table_wrapper_height != 0)
 		return 0;
+
+	/* An item left at its own height and not made indefinite (while its column's width is measured) is given what the measurement was. */
+	if (!item->height_indefinite) {
+		if (item->style->height.unit != CSS_UNIT_AUTO || item->style->min_height.unit != CSS_UNIT_AUTO ||
+		    item->style->max_height.unit != CSS_UNIT_NONE)
+			return 0;
+		if (final->margin_start != record->margin_top || final->margin_end != record->margin_bottom)
+			return 0;
+		return flex_memo_style(item->style, 1) == record->core;
+	}
 	if (final->size != record->height || final->margin_start != record->margin_top || final->margin_end != record->margin_bottom)
 		return 0;
 	if (flex_memo_style(item->style, 1) != record->core)
@@ -1083,7 +1142,9 @@ flex_item_layout(
 		}
 	}
 
-	/* The layout. */
+	/* The layout (counted unless it is one made to check what would be left out). */
+	if (!same)
+		tree->memo_laid++;
 	error = shrink ? layout_shrink_to_fit(tree, child, room) : layout_block(tree, child, room);
 	if (error == 0 && tidy)
 		flex_item_tidy(child);

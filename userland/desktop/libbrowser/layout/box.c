@@ -364,9 +364,11 @@ box_build_tree(
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_SAME_COUNT, (int64_t)tree->memo_same);
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_MEASURED_COUNT, (int64_t)tree->memo_measured);
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_STRETCH_COUNT, (int64_t)tree->memo_stretch);
+	wb_stats_add(WB_STAT_LAYOUT_MEMO_LAID_COUNT, (int64_t)tree->memo_laid);
 	tree->memo_same = 0;
 	tree->memo_measured = 0;
 	tree->memo_stretch = 0;
+	tree->memo_laid = 0;
 	if (error != 0) {
 		layout_par_close(tree);
 		return error;
@@ -396,9 +398,11 @@ box_build_tree(
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_SAME_COUNT, (int64_t)tree->memo_same);
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_MEASURED_COUNT, (int64_t)tree->memo_measured);
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_STRETCH_COUNT, (int64_t)tree->memo_stretch);
+	wb_stats_add(WB_STAT_LAYOUT_MEMO_LAID_COUNT, (int64_t)tree->memo_laid);
 	tree->memo_same = 0;
 	tree->memo_measured = 0;
 	tree->memo_stretch = 0;
+	tree->memo_laid = 0;
 	if (error != 0)
 		return error;
 

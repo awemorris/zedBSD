@@ -1224,6 +1224,8 @@ struct layout_tree {
 	uint64_t memo_same;
 	uint64_t memo_measured;
 	uint64_t memo_stretch;
+	/* How many layouts of items the flex containers made (those not left out). */
+	uint64_t memo_laid;
 	/* Set around the layout of a row item at its width (it is the lead one), and while a record may not stand in for a layout. */
 	int replay_lead;
 	int replay_off;
