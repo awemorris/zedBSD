@@ -557,4 +557,12 @@ Combine them with the collector's stress variables (`VM_GC_MOVE`,
 `VM_GC_VERIFY` and their relatives) when a change touches values or objects.
 A change to an architecture file also needs the assembler's self-test, which
 the JavaScript test tool (`js/tool.c`) reaches through its `jitselftest()`
-function.
+function (`tests/browser-jit-selftest-masm.js`). It runs every operation and
+compares it with C, and enters the code through a guard that puts marks in the
+registers a C function gives back, so it sees a register or a mode that the
+code loses even when the C compiler keeps nothing there. In the Microsoft
+convention the C functions it calls are entered through a stub that fills the
+shadow space, so it sees code that leaves none. The engine's own tests see
+neither. The test counts its calls, and the count is the same on every
+machine. An x86_64 machine runs it for both conventions, whatever its system:
+`-DVM_MASM_ARCH=2` builds the engine for the Microsoft one.

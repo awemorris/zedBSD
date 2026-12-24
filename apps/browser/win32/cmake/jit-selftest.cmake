@@ -31,7 +31,10 @@ cmake_minimum_required(VERSION 3.21)
 # and one that compares two runs has in the place of the output
 #   CHECK_NAME_WITHOUT      the variables of the second run, which is to have no compiler on
 #
+# CHECKS are those of every build, and CHECKS_WITH_JIT those of one that is to have the compilers.
+#
 set(CHECKS region same)
+set(CHECKS_WITH_JIT masm)
 
 # The code memory: code put, sealed, run, flushed and put again, and the commit charge a flush gives back.
 set(CHECK_region_SCRIPT browser-jit-selftest-region.js)
@@ -42,6 +45,11 @@ set(CHECK_region_OUTPUT "region ok\ncommit ok\n")
 set(CHECK_same_SCRIPT browser-jit-same.js)
 set(CHECK_same_ENVIRONMENT BROWSER_JIT=1 BROWSER_JIT_EAGER=1)
 set(CHECK_same_WITHOUT BROWSER_JIT=0)
+
+# The machine code of each of the macro assembler's operations, run and compared with C.
+set(CHECK_masm_SCRIPT browser-jit-selftest-masm.js)
+set(CHECK_masm_ENVIRONMENT)
+set(CHECK_masm_OUTPUT "masm ok\n")
 
 # The seconds one check may take.
 set(CHECK_TIMEOUT 300)
@@ -65,6 +73,11 @@ else()
 	set(mode_with "^mode 0\n")
 endif()
 set(mode_without "^mode 0\n")
+
+# A build without the compilers has no macro assembler to test.
+if(EXPECT_JIT)
+	list(APPEND CHECKS ${CHECKS_WITH_JIT})
+endif()
 
 # A run that checks nothing does not pass.
 list(LENGTH CHECKS count)
