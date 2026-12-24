@@ -939,8 +939,26 @@ struct dom_document {
 	uint32_t svg_reference_generation;
 	/* Grows when the markup an inline svg's picture is drawn from may change: a node in or under an SVG element changes, goes in or out, or a subtree with an SVG element goes into the document (change.c). */
 	uint32_t svg_markup_generation;
+	/* Of a frame's document: grows when a picture one of its elements shows comes or changes (page/images.c); the layout and the painting kept of the document are made again then, and no other. */
+	uint32_t images_generation;
 	/* Set, and never cleared, once an SVG foreignObject was made in the document, or nodes came from a document where one had (dom_adopt): without it no svg has the boxes of one. */
 	int svg_foreign_seen;
+	/*
+	 * What a document that shows a PDF file holds for it (pdf/pdf-view.c; the DOM knows nothing of that module):
+	 * its state and the function that lets it go (NULL: the document shows none).  pdf_release is called when the
+	 * document's window is detached, when its page goes, and at last by the finalizer, so it waits for nothing and
+	 * touches no cell; it clears these fields, and a second call does nothing.
+	 */
+	void *pdf;
+	void (*pdf_release)(struct dom_document *document);
+	/*
+	 * The canvas that stands for all the pages of that document, and its natural size in layout units before the
+	 * zoom, which the layout reads in place of the canvas's attributes (they cannot hold a size this large).  It is
+	 * in 64 bits since a zoom below 1 lets it pass a layout_unit's range.  Only the engine writes them.  NULL: none.
+	 */
+	struct dom_element *pdf_box;
+	int64_t pdf_box_width;
+	int64_t pdf_box_height;
 	/* The document's designMode: the whole of it is edited, but what a contenteditable takes out. */
 	int design_mode;
 	/* Set, and never cleared, once an element of the document got a form attribute, or came with one from another document (dom_adopt): without it no control names its form by an id. */

@@ -118,6 +118,8 @@ The service is counted up when the line arrives, and failed when the time
 limit
 .RB ( notify\-timeout ,
 10 seconds by default) passes.
+When a halt, a power\-off or a reboot is asked for first, the system does not
+wait for the line, and stops the service with the others.
 .SS Order of the login and the late services
 When the kernel was not started with
 .B kmsg=console

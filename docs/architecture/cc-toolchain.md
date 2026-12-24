@@ -359,6 +359,45 @@ itself, for the program and for every shared object:
   object whose constructors still run. In the child of a `fork()`, what
   another thread was starting counts as started and is not finalized.
 
+**Unloading.** The run-time loader decides what to unload by what can still
+reach an object, not by counting references:
+
+- An object stays mapped while one that a handle holds, or one that is never
+  unloaded (loaded with the program, `DF_1_NODELETE` or `RTLD_NODELETE`),
+  reaches it through what each names (`DT_NEEDED`) and what its references are
+  bound to. A lookup with `dlsym()` and the global scope keep nothing, so a
+  cycle that nothing outside it uses goes as a whole.
+- A thread-local object of a library that has a destructor still to run keeps
+  the library mapped too. The C library asks the loader for a hold on it when
+  the destructor is registered (`__cxa_thread_atexit_impl`) and gives it back
+  after the destructor has returned. Giving a hold back unloads nothing: the
+  destructors of the library may join the thread that ends, or `exit()` may be
+  running them. The next `dlclose()` that leaves an object without a handle
+  unloads the library. A library that is never unloaded needs no hold. In the
+  child of a `fork()`, what another thread registered stays held.
+- The destructors of the unused objects run one at a time, the one initialized
+  last first, without the loader lock; what is used is found again after each,
+  and nothing is unmapped until all of them have ended. One thread does this at
+  a time, so a `dlclose()` from a destructor or from another thread only drops
+  its reference and leaves the object to it. Once `exit()` runs the
+  destructors, nothing is unmapped.
+- `fork()` takes the loader lock after the `pthread_atfork()` prepare handlers
+  and releases it before the parent and child handlers, so that a handler may
+  wait for a mutex whose holder calls into the loader.
+
+**Load failures.** What fails while `dlopen()` loads does not end the process:
+
+- The step that fails records the first message and returns; its callers check
+  before they go on, and `dlopen()` returns NULL with that message for
+  `dlerror()`. While the program starts, the same failure ends the process with
+  status 127.
+- What a `dlopen()` loads is marked as loading until it has succeeded. On a
+  failure all of it is unmapped: it never joins the global scope, none of its
+  constructors or destructors run, and `dl_iterate_phdr()` does not list it
+  before that.
+- There is no lazy binding, so every reference is bound before `dlopen()`
+  returns and an undefined symbol is a failure of the load.
+
 **Thread-local storage.** Thread-local variables are described by one
 `PT_TLS` segment, placed as [executable thread-local
 storage](../specs/executable-tls.md) specifies: variant II on x86_64 and

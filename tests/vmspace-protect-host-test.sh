@@ -15,7 +15,7 @@ set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
 TREE=${TREE:-$ROOT}
 CC=${CC:-clang}
-CASES=${CASES:-protection-without-store neighbour-nomem write-only-neighbour-small write-only-neighbour-large remove-access-unmap-fails cow-to-write-only-small cow-to-write-only-large revoke-cow revoke-write-only fork-write-only reclaim-clean reclaim-dirty reclaim-swap-fails reclaim-unmap-fails file-first-store usual-protections fork-then-protect failed-fork-then-protect file-tail-parent-unmaps file-tail-parent-stores file-tail-child-stores file-tail-no-access file-tail-swap-fails file-tail-no-swap file-tail-made-writable-small file-tail-made-writable-large file-tail-read-only unmap-wired fixed-over-wired}
+CASES=${CASES:-protection-without-store neighbour-nomem write-only-neighbour-small write-only-neighbour-large remove-access-unmap-fails cow-to-write-only-small cow-to-write-only-large revoke-cow revoke-write-only fork-write-only reclaim-clean reclaim-dirty reclaim-swap-fails reclaim-unmap-fails file-first-store usual-protections fork-then-protect failed-fork-then-protect file-tail-parent-unmaps file-tail-parent-stores file-tail-child-stores file-tail-no-access file-tail-swap-fails file-tail-no-swap file-tail-made-writable-small file-tail-made-writable-large file-tail-read-only unmap-wired fixed-over-wired shared-split-protect shared-split-key shared-split-unmap shared-split-fixed shared-split-file file-split-uncached shared-merge-offset shared-sync}
 mkdir -p "$ROOT/build/tmp"
 WORK=${1:-$(mktemp -d "$ROOT/build/tmp/vmspace-protect.XXXXXX")}
 mkdir -p "$WORK"
@@ -33,6 +33,7 @@ if ! "$CC" -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
     "$VM/vmspace-fault.c" "$VM/vmspace-fork.c" "$VM/vmspace-unmap.c" \
     "$VM/vmspace-metadata.c" "$VM/page-track.c" "$VM/private-page.c" \
     "$VM/reclaim.c" "$VM/vm-data-limit.c" \
+    "$VM/vmspace-lock.c" "$VM/vm-lock-table.c" "$VM/vmspace-copy.c" \
     -o "$WORK/test" >"$WORK/build.log" 2>&1; then
 	echo "BUILD FAILED (see $WORK/build.log)"
 	exit 1

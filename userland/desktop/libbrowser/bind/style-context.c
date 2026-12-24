@@ -46,12 +46,13 @@ struct bind_style_context {
 	int has_base;
 	/* The color schemes the Document's color-scheme meta asked for when it was last read (CSS_COLOR_SCHEME_ bits, 0: none). */
 	unsigned scheme_bits;
-	/* The Document it was made of (compared only), and its meta_generation the color scheme was read at. */
+	/* The Document it was made of (compared only). */
 	const struct dom_document *document;
-	unsigned long meta_generation;
 	/* The engine's size at the first change after it was made (one set of its styles; 0: not yet), and how far it has grown since. */
 	uint64_t arena_first;
 	uint64_t growth;
+	/* The next of the window's retired ones (style_retired). */
+	struct bind_style_context *next;
 };
 
 /* The growth of all the kept engines of the process's frames (the sum of their contexts' growth). */
@@ -63,6 +64,7 @@ static int style_context_base_moved(struct bind_window *window, const struct bin
 static int style_context_grown(struct bind_style_context *context);
 static unsigned style_context_change_scope(void *argument, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void style_context_change_removed(void *argument, struct dom_node *node);
+static void style_context_changed(void *context, struct dom_element *element);
 static int style_context_resolve_url(void *argument, const struct vm_string *url, struct vm_string **resolved);
 static float style_context_viewport(double exact, double scale);
 
@@ -88,6 +90,7 @@ static int style_context_create(struct bind_window *window, uint32_t sheets, str
 static void style_context_tell(struct bind_window *window, struct bind_style_context *context);
 static void style_context_told(const struct bind_style_context *old, const char *why, int64_t from_us);
 static void style_context_destroy(struct bind_style_context *context);
+static void style_context_retired_release(struct bind_window *window);
 static int style_context_control_validity(void *argument, struct dom_element *element);
 static int style_context_compute_for(struct bind_window *window, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style);
 static int style_context_compute_once(struct bind_window *window, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style, int *contained);
@@ -207,11 +210,22 @@ bind_style_context_engine(
 		old = window->style_context;
 		window->style_context = context;
 		style_context_told(old, why, started);
-		style_context_destroy(old);
+		if (old != NULL) {
+			old->next = window->style_retired;
+			window->style_retired = old;
+		}
+
+		/* It goes now, unless a caller still reads the styles it computed from it. */
+		if (window->style_holds == 0U)
+			style_context_retired_release(window);
 
 		/* A kept engine is told what each change reaches and what leaves the tree; the marks made before it are of no use to it. */
 		if (window->host.keep_styles) {
 			(void)dom_changes_take_style(window->document, NULL, NULL);
+
+			/* The elements whose styles come out different are marked for a new layout, and the stale ones for a walk. */
+			css_engine_set_changed(context->engine, style_context_changed, NULL);
+			css_engine_set_marks(context->engine, 1);
 			window->document->change_scope = style_context_change_scope;
 			window->document->change_scope_context = window;
 			window->document->change_removed = style_context_change_removed;
@@ -231,6 +245,38 @@ bind_style_context_engine(
 
 	/* Succeeded: the caller can query the child's current cascade. */
 	return 0;
+}
+
+/*
+ * Tells the engine a child window has now (NULL: none), as it stands: nothing
+ * is made, brought up to the Document or asked of the parent.
+ */
+struct css_engine *
+bind_style_context_current(
+	const struct bind_window *window)
+{
+	/* A window retired, or whose Document was not styled yet, has none. */
+	if (window == NULL || window->detached || window->style_context == NULL)
+		return NULL;
+	return window->style_context->engine;
+}
+
+/* Keeps the values a caller's computed styles point at until its bind_style_context_let_go: a cascade made again meanwhile is retired, not destroyed. */
+void
+bind_style_context_hold(
+	struct bind_window *window)
+{
+	window->style_holds++;
+}
+
+/* Ends a bind_style_context_hold: with the last one the retired cascades go. */
+void
+bind_style_context_let_go(
+	struct bind_window *window)
+{
+	window->style_holds--;
+	if (window->style_holds == 0U)
+		style_context_retired_release(window);
 }
 
 /*
@@ -338,8 +384,7 @@ style_context_create(
 		return error;
 	}
 
-	/* The color scheme its meta asks for, read again when a meta element changes. */
-	context->meta_generation = window->document->meta_generation;
+	/* The color scheme its meta asks for (read again as the cache follows the Document). */
 	context->scheme_bits = bind_document_color_scheme(window->document);
 
 	/* Succeeded: the cache is the caller's. */
@@ -413,16 +458,17 @@ style_context_follow(
 		return 0;
 	}
 
-	/* The values no kept style holds go, then the styles the changes reach. */
-	(void)css_engine_sweep_values(context->engine);
+	/* The values no kept style holds go (not while a caller holds a style, which need not be a kept one), then the styles the changes reach. */
+	if (window->style_holds == 0U)
+		(void)css_engine_sweep_values(context->engine);
 	css_engine_take_changes(context->engine, document);
 	context->generation = document->generation;
 
-	/* A meta element that came, went or changed may ask for another color scheme. */
-	if (context->meta_generation != document->meta_generation) {
-		context->scheme_bits = bind_document_color_scheme(document);
-		context->meta_generation = document->meta_generation;
-	}
+	/*
+	 * Any change may have moved which meta element gives the color scheme (only the first head of the root element counts, so
+	 * one put before it changes the answer with no meta element changing): read again.
+	 */
+	context->scheme_bits = bind_document_color_scheme(document);
 
 	/* Succeeded: the cache follows the Document. */
 	return 0;
@@ -1004,6 +1050,7 @@ bind_style_context_release(
 	/* No permanent VM roots are registered by the C context. */
 	style_context_destroy(window->style_context);
 	window->style_context = NULL;
+	style_context_retired_release(window);
 	css_engine_destroy(window->query_css);
 	window->query_css = NULL;
 
@@ -1035,6 +1082,20 @@ style_context_control_validity(
 	if (context->sheets_generation != sheets)
 		return -1;
 	return css_engine_control_validity(context->engine, element);
+}
+
+/* Destroys the caches the window retired while their styles were held. */
+static void
+style_context_retired_release(
+	struct bind_window *window)
+{
+	struct bind_style_context *context;
+
+	while (window->style_retired != NULL) {
+		context = window->style_retired;
+		window->style_retired = context->next;
+		style_context_destroy(context);
+	}
 }
 
 /* Releases engine caches before the parsed sheets whose storage they borrow. */
@@ -1301,4 +1362,14 @@ style_context_viewport(
 	double scale)
 {
 	return (float)floor(exact * scale + STYLE_CONTEXT_PIXEL_SLACK) / (float)scale;
+}
+
+/* Marks the box of an element whose style came out different from the one kept of it, or that had none, for a new layout. */
+static void
+style_context_changed(
+	void *context,
+	struct dom_element *element)
+{
+	UNUSED_PARAMETER(context);
+	dom_changes_mark_layout(&element->node);
 }

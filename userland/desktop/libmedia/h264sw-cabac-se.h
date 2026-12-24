@@ -170,13 +170,14 @@ unsigned h264sw_cabac_end_of_slice(struct h264sw_slice_ctx *ctx);
  * numDecodAbsLevelEq1, suffix bypass) and coeff_sign_flag (bypass), in
  * reverse scan order.
  *
- * levels receives coeffLevel[ 0..max_coeff - 1 ] in scan order (0 where
- * none); *coded receives coded_block_flag (1 for cat 5) and the caller
- * records it in the current macroblock's coded_flags.  Returns 0, or
- * EINVAL for a level outside -2^15 .. 2^15 - 1 or an Exp-Golomb suffix
+ * levels receives coeffLevel[ 0..max_coeff - 1 ] in scan order, but only
+ * at the positions that have a level that is not zero: the caller zeroes
+ * the block first.  *coded receives coded_block_flag (1 for cat 5), which
+ * is 1 exactly when a level was written, and the caller records it in the
+ * current macroblock's coded_flags.  Returns 0, or EINVAL for a level outside -2^15 .. 2^15 - 1 or an Exp-Golomb suffix
  * whose unary part has more than 24 bins.
  */
-int h264sw_cabac_residual_block(struct h264sw_slice_ctx *ctx, unsigned cat, unsigned blk, unsigned component, unsigned start, unsigned end, unsigned max_coeff, int32_t *levels, unsigned *coded);
+int h264sw_cabac_residual_block(struct h264sw_slice_ctx *ctx, unsigned cat, unsigned blk, unsigned component, unsigned start, unsigned end, unsigned max_coeff, int16_t *levels, unsigned *coded);
 
 
 /*

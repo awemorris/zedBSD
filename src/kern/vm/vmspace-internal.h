@@ -144,6 +144,23 @@ int vmspace_private_page_pinned_resident(struct vm_private_page *backing);
 void vmspace_fault_wake_locked(struct vmspace *vm);
 
 /*
+ * Defined in page-track.c, the wiring of a private page's mapping; the
+ * caller holds the metadata lock and the VM lock.
+ */
+void vm_page_wire(struct vm_page *page);
+void vm_page_unwire(struct vm_page *page);
+
+/*
+ * Defined in vmspace-lock.c, the locked ranges of an address space.
+ * vmspace_lock_covers() may be read with the metadata lock alone; destroy
+ * takes the locks itself, and the others are called with both held.
+ */
+int vmspace_lock_covers(const struct vmspace *vm, uintptr_t address);
+int vmspace_lock_reserve_locked(struct vmspace *vm, uintptr_t start, uintptr_t end, struct vm_lock_range **spare);
+void vmspace_lock_forget_locked(struct vmspace *vm, uintptr_t start, uintptr_t end, struct vm_lock_range **spare);
+void vmspace_lock_destroy(struct vmspace *vm);
+
+/*
  * Defined in vmspace-unmap.c, part of removal and change of mappings:
  * unmap, protect, brk, the address, data and stack limits, and the
  * revocation of object pages.

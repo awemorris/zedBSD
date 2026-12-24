@@ -175,7 +175,16 @@ struct paint_item {
 	uint8_t tint;
 	/* An image item scaled by the texel nearest each pixel's centre (image-rendering: pixelated or crisp-edges), not mixed from the four around it. */
 	uint8_t nearest;
-	/* An item of the mask of the group it is in (the run right after the group's PAINT_GROUP): its alpha covers what the group draws. */
+	/*
+	 * A text item that draws its colour glyphs (an emoji font's) in their own
+	 * colours (0: as a shadow or a fill, their shape in the item's colour).
+	 */
+	uint8_t colored;
+	/*
+	 * An item of the mask of the group it is in (the run right after the group's PAINT_GROUP).  1: its alpha covers what
+	 * the group draws.  2: a picture at the end of the run that is painted over the group's colors, the group's alpha
+	 * staying as it is.
+	 */
 	uint8_t masking;
 	/* A group that is masked by the run of masking items right after it (none: it shows nothing). */
 	uint8_t masked;
@@ -400,9 +409,9 @@ struct paint_list {
 	layout_unit height;
 	/* Whether the document gave the canvas a color of its own (the root's or the body's background). */
 	int canvas_set;
-	/* Whether a box painted is clipped by the shape of an element elsewhere (clip-path: url()), which a change to that element moves. */
+	/* Whether a box painted is clipped by the shape of an element elsewhere (clip-path: url()) or masked by a <mask> element (mask: url()), which a change to that element moves. */
 	int url_clips;
-	/* The documents of <iframe> elements painted into the items: each laid out tree and its list, which the items point into (struct paint_frame *). */
+	/* The documents of <iframe> elements painted into the items: each its list, which the items point into (struct paint_frame *). */
 	struct wb_vector frames;
 	/* Where each of them was painted into the items, in the items' order (struct paint_frame_slot). */
 	struct wb_vector slots;
@@ -430,11 +439,13 @@ struct paint_list {
 
 /* One frame's document painted into a list: kept as long as the list is. */
 struct paint_frame {
-	struct layout_tree *tree;
+	/* The scroll the document was laid out at when it was painted (its items are placed by it). */
+	layout_unit scroll_x;
+	layout_unit scroll_y;
 	struct paint_list list;
 	/* The lists and the page's cache that hold it; it is freed when the last lets go (changed atomically: a scene lets go on the drawing thread). */
 	unsigned refs;
-	/* Whether a box of tree has a touch-action other than auto or is a slider's (told once, as the frame is made: its boxes do not change). */
+	/* Whether a box painted has a touch-action other than auto or is a slider's (told once, as the frame is made: its boxes do not change). */
 	int touch_actions;
 };
 
@@ -729,6 +740,22 @@ struct paint_around {
 /* The display list (list.c) and its scenes (scene.c). */
 layout_unit paint_item_scroll(const struct paint_scroll *scroll, const struct paint_item *item);
 void paint_pin_items(struct paint_list *list, size_t first, uint32_t pin);
+/*
+ * The area a <mask> element's drawing covers for a box: its rectangle and the box's border box (an inline box's spans as
+ * one piece), in layout units where the box is.
+ */
+struct paint_mask_area {
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	layout_unit box_x;
+	layout_unit box_y;
+	layout_unit box_width;
+	layout_unit box_height;
+};
+/* Finds that area: the border box grown to where its shadows and outline reach; 0 for an inline box whose spans are not found. */
+int paint_mask_area(const struct layout_box *box, struct paint_mask_area *area);
 int paint_transition_capture(const struct layout_tree *tree, const struct layout_transition *transition, const struct layout_box *box, struct paint_snapshot **out);
 void paint_snapshot_release(struct paint_snapshot *snapshot);
 int paint_build(struct paint_list *list, const struct layout_tree *tree);

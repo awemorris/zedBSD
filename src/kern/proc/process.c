@@ -158,6 +158,7 @@ static void process_exit_cleanup(int thread_status) __attribute__((noreturn));
 static unsigned process_kill_others_locked(struct process *process);
 static void process_thread_exit_publish_locked(struct process *process, struct thread *thread);
 static int process_commit_thread_exit(struct thread *thread, int status);
+static bool process_other_thread_lives_locked(const struct process *process, const struct thread *excluded);
 static void __attribute__((noreturn)) process_exit_final(int thread_status, int wait_status);
 static uint64_t itimer_real_elapsed(struct process *process, uint64_t since, uint64_t now);
 static uint64_t itimer_real_nearest(struct process *process, uint64_t now, uint64_t nearest);
@@ -3345,6 +3346,51 @@ process_exit_if_last_thread(
 		process_exit_cleanup(status);
 }
 
+/*
+ * Tells whether init ends with the calling thread.
+ *
+ * It does when the calling thread belongs to process 1, and process 1 is
+ * exiting already or every other thread of it has committed its exit.
+ * Thread context, no lock held.
+ */
+bool
+process_ends_init(
+	void)
+{
+	struct thread *thread;
+	struct process *process;
+	unsigned long irq;
+	bool others;
+	bool ends;
+
+	/* Only a thread of init can end it. */
+	thread = curthread;
+	if (thread == NULL ||
+	    thread->proc == NULL ||
+	    thread->proc->pid != 1)
+		return false;
+
+	/* Reads init's state and its other threads under its lock. */
+	process = thread->proc;
+	ends = false;
+	irq = spin_lock_irqsave(&process->lock);
+
+	if (process->state == PROCESS_EXITING) {
+		/* Another thread owns the exit already. */
+		ends = true;
+	} else {
+		/* This thread is the last one that has yet to commit its exit. */
+		others = process_other_thread_lives_locked(process, thread);
+		if (!others)
+			ends = true;
+	}
+
+	spin_unlock_irqrestore(&process->lock, irq);
+
+	/* Succeeded: reports whether init ends with this thread. */
+	return ends;
+}
+
 #ifdef KERN_PROCESS_TEST
 /*
  * Commits a thread exit for a host test.
@@ -4427,9 +4473,9 @@ process_commit_thread_exit(
 	int status)
 {
 	struct process *process;
-	struct thread *member;
 	unsigned long process_irq;
 	unsigned long tree_irq;
+	bool others;
 	int owner;
 
 	if (thread != NULL)
@@ -4449,17 +4495,10 @@ process_commit_thread_exit(
 	process_thread_exit_publish_locked(process, thread);
 	if (process->state == PROCESS_RUNNING ||
 	    process->state == PROCESS_STOPPED) {
-		owner = 1;
-		for (member = process->threads; member != NULL;
-		     member = member->proc_next) {
-			if (!member->exit_committed &&
-			    member->state != THREAD_ZOMBIE &&
-			    member->state != THREAD_REAPING &&
-			    member->state != THREAD_DEAD) {
-				owner = 0;
-				break;
-			}
-		}
+		/* The committed thread counts itself out through its own mark. */
+		others = process_other_thread_lives_locked(process, NULL);
+		if (!others)
+			owner = 1;
 	}
 
 	if (owner) {
@@ -4475,6 +4514,30 @@ process_commit_thread_exit(
 
 	KERN_TEST_CHECKPOINT(KERN_TEST_THREAD_EXIT_COMMITTED, thread);
 	return owner;
+}
+
+/* Tells whether a thread but EXCLUDED has yet to commit its exit; the caller holds the process's lock. */
+static bool
+process_other_thread_lives_locked(
+	const struct process *process,
+	const struct thread *excluded)
+{
+	const struct thread *member;
+
+	/* Looks for a thread that still runs for the process. */
+	for (member = process->threads; member != NULL;
+	     member = member->proc_next) {
+		if (member == excluded)
+			continue;
+		if (!member->exit_committed &&
+		    member->state != THREAD_ZOMBIE &&
+		    member->state != THREAD_REAPING &&
+		    member->state != THREAD_DEAD)
+			return true;
+	}
+
+	/* Succeeded: every thread looked at has committed its exit or ended. */
+	return false;
 }
 
 /* Exits the calling process with a thread status and a wait status. */
@@ -4501,8 +4564,13 @@ process_exit_final(
 	 * thread of an exiting process passes here, the owner of the exit and
 	 * each thread it kills alike, while the address space is still in
 	 * place; the walk may fault and sleep, so it comes before the locks.
+	 *
+	 * init (process 1) is left out: its end is the end of the system, so
+	 * there is no one to hand them to, and reading its memory may wait for
+	 * good on a disk that is gone.
 	 */
-	robust_release_current();
+	if (process->pid != 1)
+		robust_release_current();
 
 	/* The first thread to exit the process owns the cleanup. */
 	tree_irq = spin_lock_irqsave(&process_tree_lock);

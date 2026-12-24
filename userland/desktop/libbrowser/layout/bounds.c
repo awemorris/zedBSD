@@ -54,6 +54,7 @@ static void bounds_lines(const struct layout_box *box, const struct dom_node *no
 static void bounds_add(struct layout_rect *rect, int *found, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
 static layout_unit bounds_hang_pulled(const struct layout_line *line);
 static layout_unit bounds_hang_step(const struct layout_fragment *fragment, layout_unit *pushed, layout_unit *pulled);
+static layout_unit bounds_edge_trim(const struct layout_fragment *fragment, const struct dom_node *node, int vertical, layout_unit *at);
 static layout_unit bounds_hang_x(const struct layout_line *line, const struct layout_fragment *fragment);
 static const struct layout_box *bounds_start(const struct layout_tree *tree, const struct layout_box *box, const struct dom_node *node);
 static const struct layout_box *bounds_find(const struct layout_box *box, const struct dom_node *node, int depth);
@@ -346,6 +347,7 @@ bounds_lines(
 	layout_unit shift;
 	layout_unit pushed;
 	layout_unit pulled;
+	layout_unit length;
 	size_t index;
 	size_t item;
 	int inside;
@@ -371,10 +373,11 @@ bounds_lines(
 				continue;
 
 			/* Vertical lines advance in physical y and occupy their line's physical x band. */
+			length = bounds_edge_trim(fragment, node, box->vertical_inline, &shift);
 			if (box->vertical_inline) {
 				x = left + line->y;
 				y = top + line->left + fragment->x + shift;
-				bounds_add(rect, found, x, y, line->height, fragment->width + fragment->hang);
+				bounds_add(rect, found, x, y, line->height, length);
 				continue;
 			}
 
@@ -390,7 +393,7 @@ bounds_lines(
 				    piece->border[CSS_TOP] + piece->padding[CSS_TOP] + piece->height + piece->padding[CSS_BOTTOM] + piece->border[CSS_BOTTOM]);
 				continue;
 			}
-			bounds_add(rect, found, x, y, fragment->width + fragment->hang, fragment->ascent + fragment->descent);
+			bounds_add(rect, found, x, y, length, fragment->ascent + fragment->descent);
 		}
 	}
 
@@ -502,6 +505,33 @@ bounds_hang_step(
 	else
 		*pushed += fragment->hang;
 	return *pushed - *pulled - fragment->hang;
+}
+
+/*
+ * Tells how long a fragment of a line is along it, without the margin when it is an edge of the node's own inline box
+ * (its rectangles are its border box's); a margin before the edge moves *at past it.
+ */
+static layout_unit
+bounds_edge_trim(
+	const struct layout_fragment *fragment,
+	const struct dom_node *node,
+	int vertical,
+	layout_unit *at)
+{
+	const struct layout_box *box;
+	int rtl;
+
+	/* Text, a replaced box, or the edge of another node's box, whose margin is inside the node's. */
+	box = fragment->box;
+	if ((fragment->edge != 1 && fragment->edge != 2) || box->node != node)
+		return fragment->width + fragment->hang;
+
+	/* The start edge comes first along the line, or last in a right-to-left box. */
+	rtl = box->style->direction == CSS_DIRECTION_RTL;
+	if ((fragment->edge == 1) == rtl)
+		return fragment->width + fragment->hang - box->margin[vertical ? CSS_BOTTOM : CSS_RIGHT];
+	*at += box->margin[vertical ? CSS_TOP : CSS_LEFT];
+	return fragment->width + fragment->hang - box->margin[vertical ? CSS_TOP : CSS_LEFT];
 }
 
 /* Tells where a fragment of a line starts when the white space hanging past the line's end takes its whole width (bounds_hang_step). */
@@ -1712,6 +1742,7 @@ bounds_line_walk(
 	layout_unit shift;
 	layout_unit pushed;
 	layout_unit pulled;
+	layout_unit length;
 	size_t index;
 	size_t item;
 	size_t next;
@@ -1768,15 +1799,16 @@ bounds_line_walk(
 					memset(&rect, 0, sizeof(rect));
 				}
 				previous = unit;
+				length = bounds_edge_trim(fragment, node, box->vertical_inline, &shift);
 				if (box->vertical_inline) {
 					x = left + line->y;
 					y = top + line->left + fragment->x + shift;
-					bounds_add(&rect, &found, x, y, line->height, fragment->width + fragment->hang);
+					bounds_add(&rect, &found, x, y, line->height, length);
 					continue;
 				}
 				x = left + line->left + fragment->x + shift;
 				y = top + line->y + line->baseline + fragment->shift - fragment->ascent;
-				bounds_add(&rect, &found, x, y, fragment->width + fragment->hang, fragment->ascent + fragment->descent);
+				bounds_add(&rect, &found, x, y, length, fragment->ascent + fragment->descent);
 			}
 			if (found != 0)
 				bounds_put(tree, box, line, culled ? previous : own, &rect, rects, max, count);

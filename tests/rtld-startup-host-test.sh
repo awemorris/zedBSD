@@ -281,6 +281,10 @@ asker | library 1
 	printf 'ask_at_end:\tsubq $8, %%rsp\n\tmovq given(%%rip), %%rdi\n\tleaq asked(%%rip), %%rsi\n\tcall dlsym@PLT\n\taddq $8, %%rsp\n\tleaq marks(%%rip), %%rsi\n\ttestq %%rax, %%rax\n\tjne 1f\n\tincq %%rsi\n1:\tmovl $1, %%eax\n\tmovl $3, %%edi\n\tmovl $1, %%edx\n\tsyscall\n\tret\n\t.section .fini_array,"aw",@fini_array\n\t.quad ask_at_end\n'
 } | library 7 "$D/libc.so"
 
+# 8 needs 9, and 9 needs 7: the root of their group is two steps from 7.
+{ :; } | library 9 "$D/lib7.so"
+{ :; } | library 8 "$D/lib9.so"
+
 # 4 names t twice among what it needs: it is linked with a stand-in libT.so
 # whose name is then made libt.so.
 mkdir -p "$WORK/gone"
@@ -348,18 +352,18 @@ run "a preloaded object the program needs too" va "$D/liba.so" "avc 1" cavVAC li
 
 # Objects opened while the program runs.
 run "opened" empty - "open qrtus 61" surtqQTRUS "o$D/libq.so" list g0
-run "opened and closed" empty - "open closed " surtqQRUTS "o$D/libq.so" c0 list
-run "opened again after a close" empty - "open closed open qrtus 61" surtqQRUTSsurtqQTRUS "o$D/libq.so" c0 "o$D/libq.so" list g1
+run "opened and closed" empty - "open closed " surtqQTRUS "o$D/libq.so" c0 list
+run "opened again after a close" empty - "open closed open qrtus 61" surtqQTRUSsurtqQTRUS "o$D/libq.so" c0 "o$D/libq.so" list g1
 run "opened, a needed library was open already" empty - "open open tsqru 61" sturqQRUTS "o$D/libt.so" "o$D/libq.so" list g1
 run "opened twice, closed once" empty - "open open closed qrtus 61" surtqQTRUS "o$D/libq.so" "o$D/libq.so" c0 list g1
-run "closed after another object was opened" empty - "open open closed p" surtqpQRUTSP "o$D/libq.so" "o$D/libp.so" c0 list
+run "closed after another object was opened" empty - "open open closed p" surtqpQTRUSP "o$D/libq.so" "o$D/libp.so" c0 list
 run "opened after a foo without versions" empty - "open open pv 1" pvVP "o$D/libp.so" "o$D/libv.so" list g1
 run "a cycle, opened" empty - "open xyv 1" vyxXYV "o$D/libx.so" list g0
 run "thread-local, opened" empty - "open open 1" hgwWGH "o$D/libg.so" "o$D/libw.so" g1
 
 # A name looked up in an object that was opened: the object, the libraries it
 # names, then the ones those name, whatever was opened before.
-run "a library that names another twice" empty - "open 4tus 61 none closed " stu44TUS "o$D/lib4.so" list f0 g0 c0 list
+run "a library that names another twice" empty - "open 4tus 61 none closed " stu44UTS "o$D/lib4.so" list f0 g0 c0 list
 run "looked up, two libraries define foo" empty - "open 61" surtqQTRUS "o$D/libq.so" f0
 run "looked up, the later definition was opened first" empty - "open open 60 61" surtqQTRUS "o$D/libu.so" "o$D/libq.so" f0 f1
 run "looked up, a library two steps away" empty - "open 1 1" vyxXYV "o$D/libx.so" f0 f0
@@ -436,6 +440,7 @@ scope "none" o2 o1 c0 oc a1
 
 # A destructor still reaches what its library needs.
 run "a destructor looks up what its library needs" empty - "open 60 closed" c77+C "o$D/lib7.so" a0 c0
+run "a destructor below two libraries looks up what its library needs" empty - "open 60 closed" c798897+C "o$D/lib8.so" a0 c0
 
 # A library loaded before keeps the group it came in with: 1, opened alone,
 # searches no more when 2, which needs it and c, is opened.  The host's glibc
@@ -447,9 +452,10 @@ result "a library loaded before keeps its group" "open open none" "$got"
 got=$(TEST_LIBRARY_PATH=$D timeout 60 "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" Old.so scope 2>&1 3>/dev/null)
 result "the loader opened as global stays out of the scope" "open " "$got"
 
-# A dependency that is not there ends the process, with its name in the text.
-got=$(TEST_LIBRARY_PATH=$D "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" "o$D/libm.so" list 2>&1 3>"$WORK/written")
-result "opened, a dependency is not there" 127 $?
+# A dependency that is not there fails the dlopen(), with its name in the text.
+got=$(TEST_LIBRARY_PATH=$D "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" "o$D/libm.so" e list 2>&1 3>"$WORK/written")
+result "opened, a dependency is not there" 0 $?
+result "opened, a dependency is not there, none" yes "$(printf '%s' "$got" | grep -q '^none ' && echo yes)"
 result "opened, a dependency is not there, its name" yes "$(printf '%s' "$got" | grep -q 'libz\.so' && echo yes)"
 result "opened, a dependency is not there, no constructor" "" "$(cat "$WORK/written")"
 
@@ -624,6 +630,31 @@ threaded "a library opened again by another name" empty \
 	"m:otOe" "end" stTS exact
 threaded "exit: a destructor opens a finalized library by another name" empty \
 	"m:ooot;O:Oe" "end" ostTSO exact
+
+# While dlclose() runs a destructor, a thread it waits for closes another
+# library: that close does not wait, and the library goes after the destructor.
+threaded "unload: a destructor waits for a thread that closes" empty \
+	"S:t1j1;1:kc" "end open closed" sScC exact "o$T/libs.so" c0 list
+
+# A fork inside a destructor: parent and child both go on unloading.
+threaded "unload: a destructor forks" empty \
+	"S:F" "end open open closed closed parent closed closed" wsSWW exact "o$T/libw.so" "o$T/libs.so" c1 c0 list
+
+# A fork while another thread runs a destructor: the child unloads what that
+# thread left, and what is closed later.
+threaded "unload: a fork while another thread runs a destructor" empty \
+	"m:t1dcf;1:kc;C:h" "end open closed parent" cCwW exact "o$T/libw.so" c0 list
+
+# A destructor that ends the process is not run again, nor is one another thread
+# runs.
+threaded "unload: a destructor ends the process" empty \
+	"S:x" "end open open exit" wsSW exact "o$T/libw.so" "o$T/libs.so" c1
+threaded "unload: exit while another thread runs a destructor" empty \
+	"m:owt1dcx;1:kc;C:h" "exit" wcCW exact
+
+# The destructor of x opens y, which needs x: y and what it needs stay.
+threaded "unload: a destructor opens the other half of its cycle" empty \
+	"X:Oy" "end open closed xyv" yvxXVY exact "o$T/libx.so" c0 list
 
 # Many rounds of two threads that open t and u at once, with a constructor of s
 # that lasts and with one that does not.

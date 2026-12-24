@@ -229,10 +229,16 @@ PY
 render_status=$?
 (cd "$work" && timeout 120 "$browser" --dump=paint --width=800 --height=800 slots.html > slots.dump 2>/dev/null)
 dump_status=$?
-"$python" -I - "$work" <<'PY'
+"$python" -I - "$work" "$root" <<'PY'
 import os, re, sys
-work = sys.argv[1]
+work, root = sys.argv[1], sys.argv[2]
 han = [int(c) for c in open(os.path.join(work, "han.txt")).read().split(",")]
+# The web faces are numbered after the default faces and the scripts' fonts (TEXT_FACE_WEB).
+def defined(path, name):
+	with open(os.path.join(root, path), encoding="utf-8") as source:
+		return int(re.search(r"^#define\s+%s\s+(\d+)\s*$" % name, source.read(), re.M).group(1))
+first = (defined("userland/desktop/libbrowser/text/text.h", "TEXT_FACE_SCRIPT")
+	+ defined("include/libc/truetype/truetype.h", "TRUETYPE_SCRIPTS"))
 faces = set()
 biggest = 0
 shown = ""
@@ -246,12 +252,12 @@ for line in open(os.path.join(work, "slots.dump"), encoding="utf-8", errors="rep
 	if m:
 		n = int(m.group(1))
 		biggest = max(biggest, n)
-		if n >= 3:
+		if n >= first:
 			faces.add(n)
 # The text the dump shows, run after run, is all of the 300 characters.
 every = "".join(chr(c) for c in han)
 print("slots: %d web faces, largest %d, %d of %d characters shown" % (len(faces), biggest, len(shown), len(every)))
-sys.exit(0 if len(faces) == 256 and biggest <= 258 and shown == every else 1)
+sys.exit(0 if len(faces) == 256 and biggest <= first + 255 and shown == every else 1)
 PY
 slot_status=$?
 if [ $render_status -eq 0 ] && [ $dump_status -eq 0 ] && [ $slot_status -eq 0 ]; then

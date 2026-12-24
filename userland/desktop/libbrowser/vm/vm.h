@@ -566,6 +566,9 @@ struct vm_weak_type {
 	void (*update)(struct vm_heap *heap, struct vm_cell *cell);
 };
 
+/* One pin of a running C function (vm/gc.h). */
+struct vm_pin_entry;
+
 /*
  * The ranges the write barrier compares with, at the start of every heap
  * (struct vm_heap begins with it): a value whose bits fall in the target
@@ -579,6 +582,9 @@ struct vm_weak_type {
  * reach range which cells it looks at: the young ones in a minor collection
  * (the marks and visits of any other return at one compare), else every
  * address but NULL.
+ *
+ * pins is the stack of the slots the running C functions told the collector
+ * of (vm/gc.h): pin_count entries, with room for pin_committed.
  */
 struct vm_heap_head {
 	uintptr_t target_base;
@@ -589,6 +595,9 @@ struct vm_heap_head {
 	unsigned gc_phase;
 	uintptr_t reach_base;
 	uintptr_t reach_size;
+	struct vm_pin_entry *pins;
+	size_t pin_count;
+	size_t pin_committed;
 };
 
 /*
@@ -1190,12 +1199,8 @@ void vm_heap_visit_slot_value(struct vm_heap *heap, vm_value *slot);
 void vm_heap_add_weak(struct vm_heap *heap, struct vm_cell *cell, const struct vm_weak_type *type);
 void vm_heap_mark_ephemeron(struct vm_heap *heap, struct vm_cell *key, vm_value value);
 int vm_heap_is_marked(struct vm_heap *heap, struct vm_cell *cell);
-int vm_heap_add_root(struct vm_heap *heap, struct vm_cell **slot);
 struct vm_code *vm_heap_kept_code(struct vm_heap *heap, const void *key);
 void vm_heap_keep_code(struct vm_heap *heap, const void *key, struct vm_code *code);
-void vm_heap_remove_root(struct vm_heap *heap, struct vm_cell **slot);
-int vm_heap_add_tracer(struct vm_heap *heap, vm_tracer tracer, void *context);
-void vm_heap_remove_tracer(struct vm_heap *heap, vm_tracer tracer, void *context);
 struct vm_cell *vm_heap_find_cell(struct vm_heap *heap, uintptr_t word);
 void vm_heap_stats(const struct vm_heap *heap, struct vm_heap_stats *stats);
 int vm_heap_has_room(struct vm_heap *heap, size_t size, int collect);
@@ -1267,9 +1272,14 @@ int vm_thread_is_borrower(void);
 unsigned long vm_borrower_slips(void);
 
 /* Strings (string.c). */
-/* Reports an old string with the same characters, for a C structure that keeps it for long: the string itself when it is not young. */
-struct vm_string *vm_string_tenure(struct vm_heap *heap, struct vm_string *string);
-/* The strings that are never moved: C code knows them by their address and keeps them as it keeps any cell (NULL without memory). */
+/*
+ * The strings that are never moved: C code knows them by their address and
+ * keeps them as it keeps any cell (NULL without memory).  Each of the four
+ * may collect.  The bytes and units given are in memory that no collection
+ * moves or frees while the string is made: not the characters of a string
+ * that may be moved, nor memory an object owns (an ArrayBuffer's bytes)
+ * unless the caller keeps that object in a slot the collector knows.
+ */
 struct vm_string *vm_string_fix(struct vm_heap *heap, vm_value string);
 struct vm_string *vm_string_fixed_latin1(struct vm_heap *heap, const unsigned char *bytes, size_t length);
 struct vm_string *vm_string_fixed_units(struct vm_heap *heap, const uint16_t *units, size_t length);
@@ -1290,6 +1300,9 @@ struct vm_string *vm_atom(struct vm_heap *heap, struct vm_string *string);
 struct vm_string *vm_atom_from_ascii(struct vm_heap *heap, const char *ascii);
 struct vm_string *vm_atom_from_units(struct vm_heap *heap, const uint16_t *units, size_t length);
 struct vm_string *vm_atom_find_units(struct vm_heap *heap, const uint16_t *units, size_t length);
+
+/* Says that several threads make atoms and strings in the heap from now on, each only while held says it may; NULL: one thread again. */
+void vm_heap_share_strings(struct vm_heap *heap, int (*held)(void));
 
 /* Values and keys (object.c). */
 
@@ -2107,9 +2120,10 @@ vm_heap_barrier(
 
 #ifndef VM_SLOT_API
 /*
- * The functions that take and give values outside slots.  A file that holds
- * its values in slots (VM_SLOT_API) does not have them: vm/core.h has the
- * same on slots.
+ * The functions that take and give values outside slots, and the older ways
+ * to keep one.  A file that holds its values in slots (VM_SLOT_API) does not
+ * have them: vm/core.h has the same on slots, and vm/gc.h tells the
+ * collector of them.
  */
 
 /* Properties of any value, and an object's own (access.c, spread.c, object.c). */
@@ -2142,6 +2156,15 @@ struct vm_string *vm_string_from_units(struct vm_heap *heap, const uint16_t *uni
 struct vm_string *vm_string_from_utf8(struct vm_heap *heap, const char *bytes, size_t length);
 struct vm_string *vm_string_from_unit(struct vm_heap *heap, uint16_t unit);
 struct vm_string *vm_string_concat(struct vm_heap *heap, const struct vm_string *left, const struct vm_string *right);
+
+/* Reports an old string with the same characters, for a C structure that keeps it for long: the string itself when it is not young.  It is not one that stays where it is (vm_string_fix). */
+struct vm_string *vm_string_tenure(struct vm_heap *heap, struct vm_string *string);
+
+/* The cells C code keeps, by the address of a pointer to one or by a function that marks them (heap.c). */
+int vm_heap_add_root(struct vm_heap *heap, struct vm_cell **slot);
+void vm_heap_remove_root(struct vm_heap *heap, struct vm_cell **slot);
+int vm_heap_add_tracer(struct vm_heap *heap, vm_tracer tracer, void *context);
+void vm_heap_remove_tracer(struct vm_heap *heap, vm_tracer tracer, void *context);
 #endif
 
 /* The slots of C code, and the writes and comparisons of values, which need what is above. */

@@ -319,6 +319,21 @@ wb_os_code_page_size(void)
 
 #ifdef OS_CODE_MAP_FLAG
 /*
+ * Tells the address the blocks near anchor are tried around: anchor rounded
+ * down to the granule of the tries.
+ */
+static uintptr_t
+os_code_center(
+	const void *anchor)
+{
+	uintptr_t granule;
+
+	/* The granule is some pages. */
+	granule = (uintptr_t)os_page_size() * OS_CODE_GRANULE_PAGES;
+	return (uintptr_t)anchor - (uintptr_t)anchor % granule;
+}
+
+/*
  * Tells whether a block lies within window of anchor, on both sides.
  */
 static int
@@ -407,6 +422,39 @@ os_code_map_near(
 #endif
 
 /*
+ * Tells whether a block of code memory is near enough to anchor for a call
+ * that reaches reach.
+ */
+int
+wb_os_code_near(
+	const void *block,
+	size_t size,
+	const void *anchor,
+	uint64_t reach)
+{
+#ifdef OS_CODE_MAP_FLAG
+	uintptr_t center;
+	int near_enough;
+
+	/* No anchor, or no reach beyond the margin. */
+	if (anchor == NULL || reach <= WB_OS_CODE_NEAR_MARGIN)
+		return 0;
+
+	/* The test the reservation takes a block by. */
+	center = os_code_center(anchor);
+	near_enough = os_code_near(block, size, center, reach - WB_OS_CODE_NEAR_MARGIN);
+	return near_enough;
+#else
+	/* The system has no code memory the layer knows. */
+	(void)block;
+	(void)size;
+	(void)anchor;
+	(void)reach;
+	return 0;
+#endif
+}
+
+/*
  * Reserves address space for code with no access, which carries no commit
  * charge.
  */
@@ -445,7 +493,7 @@ wb_os_code_reserve(
 		if (step < size)
 			step = size;
 		step = (step + granule - 1U) / granule * granule;
-		center = (uintptr_t)anchor - (uintptr_t)anchor % (uintptr_t)granule;
+		center = os_code_center(anchor);
 		block = os_code_map_near(size, center, step, reach - WB_OS_CODE_NEAR_MARGIN);
 		if (block != NULL) {
 			*memory = block;

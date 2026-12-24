@@ -13,8 +13,9 @@
  * the data of every table.  Most tables are stored as they are.  glyf, loca and
  * optionally hmtx are stored in a transformed form that is smaller: the outlines
  * are split into seven streams of numbers, the glyph index is dropped, and the
- * left side bearings that equal the glyphs' lowest points are left out.  This
- * file puts the tables back and writes the sfnt (TrueType) file around them.
+ * left side bearings that equal the glyphs' lowest points are left out.  A font
+ * of CFF outlines has its tables stored as they are.  This file puts the tables
+ * back and writes the sfnt (TrueType or OpenType) file around them.
  *
  * Every number read from the file goes through a reader that checks the end of
  * its data, so a damaged or hostile file ends in an error and never in a read
@@ -39,13 +40,14 @@
 #define WOFF2_FLAVOR_CFF	0x4F54544FU
 #define WOFF2_FLAVOR_COLLECTION	0x74746366U
 
-/* The tags of the tables this file has to treat on their own ("glyf", "loca", "hmtx", "head", "hhea", "maxp"). */
+/* The tags of the tables this file has to treat on their own ("glyf", "loca", "hmtx", "head", "hhea", "maxp", "CFF "). */
 #define WOFF2_TAG_GLYF		0x676C7966U
 #define WOFF2_TAG_LOCA		0x6C6F6361U
 #define WOFF2_TAG_HMTX		0x686D7478U
 #define WOFF2_TAG_HEAD		0x68656164U
 #define WOFF2_TAG_HHEA		0x68686561U
 #define WOFF2_TAG_MAXP		0x6D617870U
+#define WOFF2_TAG_CFF		0x43464620U
 
 /* The directory entry number that says the tag follows as four bytes, and how many tags have a number. */
 #define WOFF2_TAG_ESCAPE	63U
@@ -243,8 +245,8 @@ static int woff2_finish(struct woff2_job *job);
 /*
  * Decodes a WOFF 2.0 file into the sfnt (TrueType) file it carries.
  *
- * Only TrueType outlines are read: a file with CFF outlines or a collection of
- * fonts is reported as not supported, before any data is decompressed.  The
+ * TrueType and CFF outlines are read; a collection of fonts, or CFF2 outlines,
+ * is reported as not supported, before any data is decompressed.  The
  * sfnt is returned in memory from malloc() with one zero byte after it; limit
  * is the most the decompressed data and the sfnt may each take.
  */
@@ -743,7 +745,7 @@ woff2_run(
 
 /*
  * Reads the 48-byte header: it must say it is the whole file, and the font in
- * it must be one this reader writes (TrueType outlines).  What the header says
+ * it must be one this reader writes (TrueType or CFF outlines).  What the header says
  * of the sfnt's size, the font's version, the metadata and the private data is
  * not used.
  */
@@ -811,15 +813,15 @@ woff2_read_header(
 			return error;
 	}
 
-	/* A font with CFF outlines or a collection of fonts is not read; the answer is given before any work. */
-	if (job->flavor == WOFF2_FLAVOR_CFF || job->flavor == WOFF2_FLAVOR_COLLECTION)
+	/* A collection of fonts is not read; the answer is given before any work. */
+	if (job->flavor == WOFF2_FLAVOR_COLLECTION)
 		return ENOTSUP;
 
-	/* Any other flavor than TrueType's is not a font this reader knows. */
-	if (job->flavor != WOFF2_FLAVOR_TRUETYPE && job->flavor != WOFF2_FLAVOR_TRUE)
+	/* Any other flavor than TrueType's or CFF's is not a font this reader knows. */
+	if (job->flavor != WOFF2_FLAVOR_TRUETYPE && job->flavor != WOFF2_FLAVOR_TRUE && job->flavor != WOFF2_FLAVOR_CFF)
 		return EINVAL;
 
-	/* Succeeded: the font inside is TrueType and the file is whole. */
+	/* Succeeded: the font inside is one this reader writes and the file is whole. */
 	return 0;
 }
 
@@ -998,7 +1000,8 @@ woff2_find_table(
 
 /*
  * Puts the tables in the order of their tags, which is the order the sfnt keeps
- * them in, and checks that the tables the transforms need are there.
+ * them in, checks that the tables the transforms need are there, and that a font
+ * of CFF outlines has its CFF table.
  */
 static int
 woff2_check_tables(
@@ -1009,6 +1012,7 @@ woff2_check_tables(
 	struct woff2_table *hmtx;
 	struct woff2_table *head;
 	struct woff2_table *hhea;
+	struct woff2_table *cff;
 	uint32_t index;
 
 	/* Sorts the tables by tag. */
@@ -1053,6 +1057,13 @@ woff2_check_tables(
 			return EINVAL;
 		if (hhea->stream_length < 36U)
 			return EINVAL;
+	}
+
+	/* CFF outlines are in the CFF table; CFF2's, which the text reader does not read, are not passed on. */
+	if (job->flavor == WOFF2_FLAVOR_CFF) {
+		cff = woff2_find_table(job, WOFF2_TAG_CFF);
+		if (cff == NULL)
+			return ENOTSUP;
 	}
 
 	/* Succeeded: the tables fit together. */

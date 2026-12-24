@@ -62,7 +62,8 @@ struct canvas_output {
  * a drawing, the cache of the glyphs and the frames may hold it on their
  * own threads.  kept says the cache of the glyphs made it (others are drawn
  * once), and counted is the count of the record that counted it last (the
- * page's thread only).
+ * page's thread only); a record that draws the same kept masks in turns with
+ * another counts them again each time.
  */
 struct canvas_mask {
 	unsigned refs;
@@ -197,6 +198,7 @@ int canvas_log_quads(struct canvas_log *log, int kind, const struct canvas_quad 
 int canvas_log_picture(struct canvas_log *log, const struct img_bitmap *picture, int x, int y);
 int canvas_log_present(struct canvas_log *log);
 int canvas_present(const struct img_bitmap *bitmap);
+int canvas_shown(const struct img_bitmap *bitmap, struct img_bitmap *shown);
 int canvas_log_full(const struct canvas_log *log);
 int canvas_log_refused(const struct canvas_log *log);
 void canvas_log_paint(const struct canvas_log *log, struct canvas_output *out);
