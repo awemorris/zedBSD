@@ -53,18 +53,19 @@ $(ZCC_DIR)/.cc-stamp: $(if $(ZCC_CC_MISSING),zcc-force) $(ZCC_CC_SOURCES) $(REPO
 
 # ar, ranlib, nm, readelf, strip, objcopy and objdump are the userland's own programs, built for the host.
 # The source lists below must be kept in step with the *_SOURCES lists in
-# userland/base/<tool>/Makefile.
+# userland/base/<tool>/Makefile, with userland/base/common/command.c, which every
+# program there is linked with, for the tools that call it.
 ZCC_HOST_TOOLS := ar ranlib nm readelf strip objcopy objdump
 
-ZCC_HOST_SRCS_ar := userland/base/ar/main.c userland/base/cc/lib/zc_args.c userland/base/common/archive.c userland/base/common/archive_index.c userland/base/common/elf_symbols.c
+ZCC_HOST_SRCS_ar := userland/base/ar/main.c userland/base/cc/lib/zc_args.c userland/base/common/command.c userland/base/common/archive.c userland/base/common/archive_index.c userland/base/common/elf_symbols.c
 ZCC_HOST_SRCS_ranlib := userland/base/ranlib/main.c userland/base/common/archive.c userland/base/common/archive_index.c userland/base/common/elf_symbols.c
-ZCC_HOST_SRCS_nm := userland/base/nm/main.c userland/base/common/archive.c userland/base/common/elf_symbols.c
+ZCC_HOST_SRCS_nm := userland/base/nm/main.c userland/base/common/command.c userland/base/common/archive.c userland/base/common/elf_symbols.c
 ZCC_HOST_SRCS_readelf := userland/base/readelf/main.c userland/base/readelf/names.c userland/base/common/elf_file.c
 ZCC_HOST_SRCS_strip := userland/base/strip/main.c userland/base/common/archive.c userland/base/common/archive_index.c userland/base/common/elf_strip.c userland/base/common/elf_symbols.c
 ZCC_HOST_SRCS_objdump := userland/base/objdump/main.c userland/base/objdump/dis.c userland/base/objdump/dis-none.c userland/base/objdump/dis-x86_64.c userland/base/objdump/dis-x86_64-tables.c userland/base/objdump/dis-arm64.c userland/base/objdump/dis-arm64-tables.c userland/base/objdump/dis-riscv64.c userland/base/objdump/dis-riscv64-tables.c userland/base/readelf/names.c userland/base/common/elf_file.c
 ZCC_HOST_SRCS_objcopy := userland/base/objcopy/main.c userland/base/objcopy/binary.c userland/base/objcopy/rewrite.c userland/base/objcopy/pe.c userland/base/common/elf_file.c userland/base/common/elf_strip.c userland/base/common/elf_symbols.c
 
-ZCC_HOST_CFLAGS := -std=c11 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -O1 -Wall -Wextra -Werror -I$(REPO_ROOT)
+ZCC_HOST_CFLAGS := -std=c11 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -O1 -Wall -Wextra -Werror -I$(REPO_ROOT) -include $(REPO_ROOT)/tests/host-getprogname.h
 
 define ZCC_HOST_TOOL_RULE
 $$(ZCC_BIN)/$(1): $$(addprefix $$(REPO_ROOT)/,$$(ZCC_HOST_SRCS_$(1))) $$(wildcard $$(REPO_ROOT)/userland/base/common/*.h) $$(wildcard $$(REPO_ROOT)/userland/base/$(1)/*.h)
