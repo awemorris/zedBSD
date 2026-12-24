@@ -3634,6 +3634,7 @@ parse_attrs(
 {
 	int status;
 	char *copy;
+	uint64_t align;
 
 	/* Takes attribute words for as long as one is next. */
 	for (;;) {
@@ -3709,6 +3710,14 @@ parse_attrs(
 
 			copy = zc_arena_strndup(&state->module->arena, (const char *)state->string.data, state->string.length);
 			symbol->alias = copy;
+		} else if (at_word(state, "align")) {
+			/* The alignment an attribute asks of a function. */
+			expect_word(state, "align");
+			status = parse_uint(state, &align);
+			if (status != 0)
+				return status;
+
+			symbol->align = (unsigned)align;
 		} else {
 			break;
 		}

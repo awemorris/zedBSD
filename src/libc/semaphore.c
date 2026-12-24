@@ -33,7 +33,7 @@ static int sem_wait_common(sem_t *sem, clockid_t clock, const struct timespec *a
 static void cancel_point(void);
 static int sem_usync_wait(sem_t *sem, const struct timespec *timeout, clockid_t clock);
 static uintptr_t cancelable_flag(void);
-static void sem_usync_wake(sem_t *sem);
+static void sem_usync_wake(sem_t *sem, int pshared);
 static int named_sem_name(const char *name, char output[PATH_MAX]);
 
 /*
@@ -187,6 +187,9 @@ int
 sem_post(
 	sem_t *sem)
 {
+	uint32_t waiters;
+	int pshared;
+
 	/* Handles the sem availability. */
 	if (sem == NULL || sem->magic != SEM_MAGIC) {
 		errno = EINVAL;
@@ -205,11 +208,18 @@ sem_post(
 		return -1;
 	}
 	sem->value++;
-	sem_unlock(sem);
 
-	/* Handles a failed atomic load n operation. */
-	if (__atomic_load_n(&sem->waiters, __ATOMIC_RELAXED) != 0)
-		sem_usync_wake(sem);
+	/*
+	 * Looks for waiters before the guard is free: another thread may then
+	 * take the semaphore and destroy it.  The fence pairs with the one of a
+	 * waiter: either it sees the new value or it is seen here.
+	 */
+	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+	waiters = __atomic_load_n(&sem->waiters, __ATOMIC_RELAXED);
+	pshared = sem->pshared != 0;
+	sem_unlock(sem);
+	if (waiters != 0)
+		sem_usync_wake(sem, pshared);
 
 	/* Reports successful completion. */
 	return 0;
@@ -402,11 +412,14 @@ static void
 sem_unlock(
 	sem_t *sem)
 {
+	int pshared;
+
 	/* Frees the guard, waking one sleeper only when one may wait. */
+	pshared = sem->pshared != 0;
 	if (__atomic_exchange_n(&sem->guard, 0, __ATOMIC_RELEASE) == 2)
 		(void)__syscall6(KERN_SYS_usync, (uintptr_t)&sem->guard,
 				 KERN_USYNC_WAKE, 0, 0, 1,
-				 sem->pshared ? 0 : KERN_USYNC_PRIVATE);
+				 pshared ? 0 : KERN_USYNC_PRIVATE);
 }
 
 /* Supports the sem wait common operation. */
@@ -443,6 +456,7 @@ sem_wait_common(
 		if (errno != EAGAIN)
 			return -1;
 		__atomic_add_fetch(&sem->waiters, 1, __ATOMIC_RELAXED);
+		__atomic_thread_fence(__ATOMIC_SEQ_CST);
 
 		/* Handles a failed sem usync wait operation. */
 		if (sem_usync_wait(sem, absolute, clock) != 0) {
@@ -536,11 +550,12 @@ cancelable_flag(
 /* Supports the sem usync wake operation. */
 static void
 sem_usync_wake(
-	sem_t *sem)
+	sem_t *sem,
+	int pshared)
 {
 	(void)__syscall6(KERN_SYS_usync, (uintptr_t)&sem->value,
 			 KERN_USYNC_WAKE, 0, 0, 1,
-			 sem->pshared ? 0 : KERN_USYNC_PRIVATE);
+			 pshared ? 0 : KERN_USYNC_PRIVATE);
 }
 
 /* Supports the named sem name operation. */

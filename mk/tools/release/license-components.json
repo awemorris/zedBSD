@@ -221,21 +221,6 @@
    "note": "Under the project's license file; no entry is copied from SKK-JISYO.L."
   },
   {
-   "id": "libcrypto-bearssl",
-   "name": "Carry-less product steps of AES-GCM (from BearSSL)",
-   "when": "program:libcrypto",
-   "license": "MIT",
-   "upstream": "BearSSL, src/hash/ghash_ctmul64.c",
-   "version": "0.6",
-   "notices": [
-    "/usr/share/licenses/libcrypto/BearSSL-LICENSE"
-   ],
-   "paths": [
-    "userland/base/libcrypto/cryc-gcm.c"
-   ],
-   "note": "The GHASH multiplication by integer products follows BearSSL's; the rest of libcrypto is written for zedBSD."
-  },
-  {
    "id": "ca-certificates",
    "name": "Mozilla CA certificates",
    "when": "program:ca-certificates",

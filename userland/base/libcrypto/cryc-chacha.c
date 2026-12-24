@@ -10,10 +10,13 @@
  *
  * The section numbers in the comments of this file are those of RFC 8439
  * (June 2018).  ChaCha20 is additions, exclusive ors and fixed rotations
- * of 32-bit words.  Poly1305 keeps its accumulator in five limbs of 26
- * bits so that every product of two limbs, and the sum of five of them,
- * fits in an unsigned 64-bit integer; its last reduction and the
- * acceptance of a tag are done with masks.  No branch and no address
+ * of 32-bit words.  For Poly1305 the accumulator is five 32-bit digits;
+ * each block is added, multiplied by the clamped r into eight digits with
+ * 64-bit column sums, and folded at 2^130 by adding five times the high
+ * part; the final reduction subtracts p through a mask.  The products are
+ * of two 32-bit values into 64 bits, whose time does not depend on the
+ * values on the machines this is built for (some old ARM cores end such a
+ * multiplication early; they are not a target).  No branch and no address
  * depends on a key, a plaintext or an accumulator.
  */
 
@@ -30,14 +33,35 @@
 /* The index of the state word that holds the block counter, or its low half (2.3). */
 #define CHACHA_COUNTER_WORD	12U
 
-/* The mask of the low 26 bits, the width of a Poly1305 limb. */
-#define POLY1305_LIMB_MASK	0x03ffffffU
+/* The 32-bit digits of the accumulator h: four full ones and a small top one (2.5). */
+#define POLY1305_DIGITS		5U
+
+/* The 32-bit words of r and of s, 16 bytes each (2.5). */
+#define POLY1305_WORDS		4U
+
+/* The 32-bit digits of the product of h + m and r, which is below 2^255. */
+#define POLY1305_PRODUCT_DIGITS	8U
 
 /*
- * The value added to limb 4 of a full 16-byte block: the bit beyond the
- * block is 2^128 (2.5), and limb 4 starts at bit 104.
+ * The clamp of the first word of r: its top four bits are cleared (2.5).
+ *
+ * Values referenced: RFC 8439 (June 2018), section 2.5, the clamp of r.
  */
-#define POLY1305_FULL_BLOCK_BIT	(1U << 24)
+#define POLY1305_CLAMP_FIRST	0x0fffffffU
+
+/*
+ * The clamp of the other words of r: the top four bits and the low two are
+ * cleared (2.5).
+ *
+ * Values referenced: RFC 8439 (June 2018), section 2.5, the clamp of r.
+ */
+#define POLY1305_CLAMP_OTHER	0x0ffffffcU
+
+/* 2^130 modulo p = 2^130 - 5, the factor of the part folded back down (2.5). */
+#define POLY1305_FOLD		5U
+
+/* The bits of one 32-bit digit within a 64-bit sum. */
+#define POLY1305_DIGIT_MASK	0xffffffffU
 
 /* The size of a Poly1305 block in bytes (2.5). */
 #define POLY1305_BLOCK		16U
@@ -85,8 +109,17 @@ static void chacha_permute(const uint32_t *state, uint8_t *out);
 /* XORs size bytes with the keystream of consecutive blocks, keeping each result byte only where keep_mask has ones (2.4). */
 static void chacha_stream(uint32_t *state, int wide_counter, const uint8_t *in, uint8_t *out, size_t size, uint8_t keep_mask);
 
-/* Reduces the accumulator by one block multiplication: adds the block and multiplies by r (2.5). */
-static void poly1305_absorb_block(struct cryc_poly1305 *mac, const uint8_t *block, uint32_t high_bit);
+/* Absorbs whole 16-byte blocks into the accumulator; top is the 2^128 bit of each (2.5). */
+static void poly1305_absorb_blocks(struct cryc_poly1305 *mac, const uint8_t *blocks, size_t count, uint32_t top);
+
+/* Multiplies a five-digit value by the four words of r into eight digits. */
+static void poly1305_multiply(const uint32_t *value, const uint32_t *multiplier, uint32_t *digits);
+
+/* Folds an eight-digit product at 2^130 back into five digits, modulo p. */
+static void poly1305_fold(const uint32_t *digits, uint32_t *total);
+
+/* Reduces the accumulator modulo p, adds s and writes the tag. */
+static void poly1305_finish(const uint32_t *total, const uint32_t *pad, uint8_t *tag);
 
 /* Makes the Poly1305 key from block 0 of the keystream and computes the AEAD tag of the ciphertext (2.6, 2.8). */
 static void aead_compute_tag(const uint8_t *key, const uint8_t *nonce, const uint8_t *aad, size_t aad_size, const uint8_t *ciphertext, size_t size, uint8_t *tag);
@@ -224,62 +257,47 @@ cryc_chacha20_xor64(
 }
 
 /*
- * Starts Poly1305 with the 32-byte one-time key (r then s, 2.5).
+ * Starts Poly1305 with the 32-byte one-time key: r, which is clamped, then
+ * s (2.5).
+ *
+ * Procedure referenced: RFC 8439 (June 2018) 2.5 and 2.5.1, the start: (1)
+ * r is the first 16 bytes of the key as a little-endian number, with the
+ * clamp applied; (2) s is the last 16 bytes as a little-endian number; (3)
+ * the accumulator is zero.
  */
 void
 cryc_poly1305_init(
 	struct cryc_poly1305 *mac,
 	const uint8_t *key)
 {
-	uint8_t clamped[16];
+	uint32_t word;
 	unsigned int index;
 
-	/* Copies r so that the key itself stays untouched. */
-	memcpy(clamped, key, sizeof(clamped));
+	/* r is the first half of the key, little-endian, clamped word by word (2.5.1). */
+	word = cryc_load_le32(key);
+	mac->multiplier[0] = word & POLY1305_CLAMP_FIRST;
+	for (index = 1; index < POLY1305_WORDS; index++) {
+		word = cryc_load_le32(key + 4U * index);
+		mac->multiplier[index] = word & POLY1305_CLAMP_OTHER;
+	}
 
-	/*
-	 * Clamps r: the top four bits of bytes 3, 7, 11 and 15 and the bottom
-	 * two bits of bytes 4, 8 and 12 are cleared.
-	 */
-	clamped[3] &= 15U;
-	clamped[7] &= 15U;
-	clamped[11] &= 15U;
-	clamped[15] &= 15U;
-	clamped[4] &= 252U;
-	clamped[8] &= 252U;
-	clamped[12] &= 252U;
+	/* s is the second half. */
+	for (index = 0; index < POLY1305_WORDS; index++)
+		mac->pad[index] = cryc_load_le32(key + 16U + 4U * index);
 
-	/*
-	 * Splits r into five limbs of 26 bits.  Limb n starts at bit 26 * n,
-	 * which is bit (26 * n) mod 8 of byte (26 * n) / 8; the four bytes
-	 * read from there cover the 26 bits of limbs 0 to 3, and limb 4 is the
-	 * top 24 bits of the last four bytes.
-	 */
-	mac->r[0] = cryc_load_le32(clamped) & POLY1305_LIMB_MASK;
-	mac->r[1] = (cryc_load_le32(clamped + 3) >> 2) & POLY1305_LIMB_MASK;
-	mac->r[2] = (cryc_load_le32(clamped + 6) >> 4) & POLY1305_LIMB_MASK;
-	mac->r[3] = (cryc_load_le32(clamped + 9) >> 6) & POLY1305_LIMB_MASK;
-	mac->r[4] = cryc_load_le32(clamped + 12) >> 8;
+	/* The accumulator starts at zero, with no bytes waiting. */
+	memset(mac->total, 0, sizeof(mac->total));
+	memset(mac->held, 0, sizeof(mac->held));
+	mac->held_size = 0;
 
-	/* Takes s as four little-endian words. */
-	mac->s[0] = cryc_load_le32(key + 16);
-	mac->s[1] = cryc_load_le32(key + 20);
-	mac->s[2] = cryc_load_le32(key + 24);
-	mac->s[3] = cryc_load_le32(key + 28);
-
-	/* Starts with a zero accumulator and no pending bytes. */
-	for (index = 0; index < 5U; index++)
-		mac->accumulator[index] = 0;
-	memset(mac->buffer, 0, sizeof(mac->buffer));
-	mac->used = 0;
-
-	/* The copy of r is secret. */
-	cryc_wipe(clamped, sizeof(clamped));
+	/* The last key word read is part of r. */
+	cryc_wipe(&word, sizeof(word));
 }
 
 /*
- * Absorbs size bytes (each 16-byte block with its 0x01 byte appended,
- * 2.5); data may be NULL only when size is 0.
+ * Absorbs size bytes of the message, keeping the bytes of an incomplete
+ * block until more arrive, so any way of cutting the message gives the
+ * same tag.
  */
 void
 cryc_poly1305_update(
@@ -287,145 +305,67 @@ cryc_poly1305_update(
 	const uint8_t *data,
 	size_t size)
 {
-	size_t room;
 	size_t take;
+	size_t block_count;
 
-	/* With no bytes there is nothing to absorb, and data may be NULL. */
+	/* Nothing to absorb, and data may then be NULL (the AEAD pads with 0 bytes). */
 	if (size == 0)
 		return;
 
-	/* Completes the pending block first, when there is one. */
-	if (mac->used > 0U) {
-		room = POLY1305_BLOCK - mac->used;
-		take = size;
-		if (take > room)
-			take = room;
-		memcpy(mac->buffer + mac->used, data, take);
-		mac->used += take;
+	/* Completes a block left over from an earlier call first. */
+	if (mac->held_size > 0U) {
+		/* As much of the new data as the held block lacks. */
+		take = POLY1305_BLOCK - mac->held_size;
+		if (take > size)
+			take = size;
+		memcpy(mac->held + mac->held_size, data, take);
+		mac->held_size += (unsigned int)take;
 		data += take;
 		size -= take;
 
-		/* Waits for more bytes when the block is still not full. */
-		if (mac->used < POLY1305_BLOCK)
+		/* All the data is held when the block is still short. */
+		if (mac->held_size < POLY1305_BLOCK)
 			return;
 
-		/* Absorbs the completed block. */
-		poly1305_absorb_block(mac, mac->buffer, POLY1305_FULL_BLOCK_BIT);
-		mac->used = 0;
+		/* The held block is now whole. */
+		poly1305_absorb_blocks(mac, mac->held, 1, 1U);
+		mac->held_size = 0;
 	}
 
-	/* Absorbs every whole block straight from the caller's bytes. */
-	while (size >= POLY1305_BLOCK) {
-		poly1305_absorb_block(mac, data, POLY1305_FULL_BLOCK_BIT);
-		data += POLY1305_BLOCK;
-		size -= POLY1305_BLOCK;
-	}
+	/* The whole blocks straight from the data. */
+	block_count = size / POLY1305_BLOCK;
+	poly1305_absorb_blocks(mac, data, block_count, 1U);
+	data += block_count * POLY1305_BLOCK;
+	size -= block_count * POLY1305_BLOCK;
 
-	/* Keeps the rest, fewer than 16 bytes, for the next call or the end. */
-	if (size > 0) {
-		memcpy(mac->buffer, data, size);
-		mac->used = size;
-	}
+	/* The rest waits for more data or for the end. */
+	memcpy(mac->held, data, size);
+	mac->held_size = (unsigned int)size;
 }
 
 /*
- * Absorbs the last partial block, reduces modulo 2^130 - 5, adds s, writes
- * the 16-byte tag, and wipes *mac.
+ * Absorbs the last partial block, writes the 16-byte tag and wipes *mac.
  */
 void
 cryc_poly1305_final(
 	struct cryc_poly1305 *mac,
 	uint8_t *tag)
 {
-	uint32_t h[5];
-	uint32_t g[5];
-	uint32_t word[4];
-	uint32_t carry;
-	uint32_t take_g;
-	uint64_t sum;
-	unsigned int index;
+	uint8_t block[POLY1305_BLOCK];
 
-	/*
-	 * Absorbs the last partial block.  The byte after its data is 0x01 and
-	 * the rest of the 16 bytes zero, which already places the bit beyond
-	 * the block, so no further bit is added.
-	 */
-	if (mac->used > 0U) {
-		mac->buffer[mac->used] = 1;
-		for (index = (unsigned int)mac->used + 1U; index < POLY1305_BLOCK; index++)
-			mac->buffer[index] = 0;
-		poly1305_absorb_block(mac, mac->buffer, 0);
+	/* A short last block gets its 0x01 byte and zeros above it, and no 2^128 (2.5). */
+	if (mac->held_size > 0U) {
+		memset(block, 0, sizeof(block));
+		memcpy(block, mac->held, mac->held_size);
+		block[mac->held_size] = 0x01U;
+		poly1305_absorb_blocks(mac, block, 1, 0U);
 	}
 
-	/* Takes the accumulator. */
-	for (index = 0; index < 5U; index++)
-		h[index] = mac->accumulator[index];
+	/* Reduces the accumulator and adds s. */
+	poly1305_finish(mac->total, mac->pad, tag);
 
-	/*
-	 * Carries between the limbs so that each is below 2^26.  Only limb 1
-	 * can be above that when the last block was absorbed, by less than
-	 * 2^11, so the carries ripple at most once around: out of limb 4 they
-	 * return to limb 0 multiplied by 5, since 2^130 is 5 modulo 2^130 - 5.
-	 */
-	carry = h[1] >> 26;
-	h[1] &= POLY1305_LIMB_MASK;
-	h[2] += carry;
-	carry = h[2] >> 26;
-	h[2] &= POLY1305_LIMB_MASK;
-	h[3] += carry;
-	carry = h[3] >> 26;
-	h[3] &= POLY1305_LIMB_MASK;
-	h[4] += carry;
-	carry = h[4] >> 26;
-	h[4] &= POLY1305_LIMB_MASK;
-	h[0] += carry * 5U;
-	carry = h[0] >> 26;
-	h[0] &= POLY1305_LIMB_MASK;
-	h[1] += carry;
-
-	/*
-	 * Computes g = h + 5 - 2^130, which is h - (2^130 - 5) when h is at
-	 * least 2^130 - 5.  The carry out of limb 4 of h + 5 says which case it
-	 * is: it is 1 exactly when h + 5 reaches 2^130.
-	 */
-	carry = 5U;
-	for (index = 0; index < 5U; index++) {
-		g[index] = h[index] + carry;
-		carry = g[index] >> 26;
-		g[index] &= POLY1305_LIMB_MASK;
-	}
-
-	/* Takes g where the carry is 1 and h where it is 0, with a mask. */
-	take_g = 0U - carry;
-	for (index = 0; index < 5U; index++)
-		h[index] = (g[index] & take_g) | (h[index] & ~take_g);
-
-	/*
-	 * Packs the five limbs into four 32-bit words, dropping the bits
-	 * above 2^128: limb n starts at bit 26 * n.
-	 */
-	word[0] = h[0] | (h[1] << 26);
-	word[1] = (h[1] >> 6) | (h[2] << 20);
-	word[2] = (h[2] >> 12) | (h[3] << 14);
-	word[3] = (h[3] >> 18) | (h[4] << 8);
-
-	/* Adds s modulo 2^128, a word at a time with the carry. */
-	sum = 0;
-	for (index = 0; index < 4U; index++) {
-		sum = (uint64_t)word[index] + (uint64_t)mac->s[index] + (sum >> 32);
-		word[index] = (uint32_t)(sum & 0xffffffffU);
-	}
-
-	/* Writes the tag little-endian. */
-	cryc_store_le32(tag, word[0]);
-	cryc_store_le32(tag + 4, word[1]);
-	cryc_store_le32(tag + 8, word[2]);
-	cryc_store_le32(tag + 12, word[3]);
-
-	/* The accumulator, r and s are secret, and so are the copies here. */
-	cryc_wipe(h, sizeof(h));
-	cryc_wipe(g, sizeof(g));
-	cryc_wipe(word, sizeof(word));
+	/* The block and the whole state are secret. */
+	cryc_wipe(block, sizeof(block));
 	cryc_wipe(mac, sizeof(*mac));
 }
 
@@ -709,102 +649,225 @@ chacha_stream(
 }
 
 /*
- * Reduces the accumulator by one block multiplication: adds the block and
- * multiplies by r (2.5).
+ * Absorbs count 16-byte blocks: h = ((h + m) * r) mod p for each (2.5),
+ * where m is the block read little-endian plus top times 2^128.  top is 1
+ * for a whole block and 0 for the padded last one, whose 0x01 byte is in
+ * the block itself.
+ *
+ * Before and after each block h is below 37 * 2^125 (so below 2^131, with a
+ * top digit of at most 4), not necessarily below p.
+ *
+ * Procedure referenced: RFC 8439 (June 2018) 2.5, one block: (1) read the
+ * block as a little-endian number and set the bit above its last byte; (2)
+ * add it to the accumulator; (3) multiply the sum by r; (4) take the
+ * product modulo p = 2^130 - 5, here only as far as the bound above.
  */
 static void
-poly1305_absorb_block(
+poly1305_absorb_blocks(
 	struct cryc_poly1305 *mac,
-	const uint8_t *block,
-	uint32_t high_bit)
+	const uint8_t *blocks,
+	size_t count,
+	uint32_t top)
 {
-	uint32_t h0;
-	uint32_t h1;
-	uint32_t h2;
-	uint32_t h3;
-	uint32_t h4;
-	uint32_t r0;
-	uint32_t r1;
-	uint32_t r2;
-	uint32_t r3;
-	uint32_t r4;
-	uint32_t five_r1;
-	uint32_t five_r2;
-	uint32_t five_r3;
-	uint32_t five_r4;
-	uint64_t d0;
-	uint64_t d1;
-	uint64_t d2;
-	uint64_t d3;
-	uint64_t d4;
-	uint64_t carry;
+	uint32_t added[POLY1305_DIGITS];
+	uint32_t product[POLY1305_PRODUCT_DIGITS];
+	const uint8_t *block;
+	uint64_t sum;
+	uint32_t word;
+	size_t block_index;
+	unsigned int digit;
 
-	/*
-	 * Adds the block to the accumulator, limb by limb.  The block is read
-	 * as a 128-bit little-endian number split at bits 26, 52, 78 and 104;
-	 * high_bit is the bit beyond a full block.
-	 */
-	h0 = mac->accumulator[0] + (cryc_load_le32(block) & POLY1305_LIMB_MASK);
-	h1 = mac->accumulator[1] + ((cryc_load_le32(block + 3) >> 2) & POLY1305_LIMB_MASK);
-	h2 = mac->accumulator[2] + ((cryc_load_le32(block + 6) >> 4) & POLY1305_LIMB_MASK);
-	h3 = mac->accumulator[3] + ((cryc_load_le32(block + 9) >> 6) & POLY1305_LIMB_MASK);
-	h4 = mac->accumulator[4] + ((cryc_load_le32(block + 12) >> 8) | high_bit);
+	/* One step of the accumulator for each block. */
+	for (block_index = 0; block_index < count; block_index++) {
+		block = blocks + block_index * POLY1305_BLOCK;
 
-	/*
-	 * Takes r, and 5 times r for the products that reach 2^130: a limb
-	 * product of weight 2^(26 * n) with n at least 5 is 5 * 2^(26 * (n -
-	 * 5)) modulo 2^130 - 5.
-	 */
-	r0 = mac->r[0];
-	r1 = mac->r[1];
-	r2 = mac->r[2];
-	r3 = mac->r[3];
-	r4 = mac->r[4];
-	five_r1 = r1 * 5U;
-	five_r2 = r2 * 5U;
-	five_r3 = r3 * 5U;
-	five_r4 = r4 * 5U;
+		/* h + m in five digits: below 2^131 since h < 37 * 2^125 and m < 2^129, so the top digit is at most 6. */
+		sum = 0;
+		for (digit = 0; digit < POLY1305_WORDS; digit++) {
+			word = cryc_load_le32(block + 4U * digit);
+			sum += (uint64_t)mac->total[digit] + (uint64_t)word;
+			added[digit] = (uint32_t)(sum & POLY1305_DIGIT_MASK);
+			sum >>= 32;
+		}
+		added[4] = mac->total[4] + top + (uint32_t)sum;
 
-	/*
-	 * Multiplies, collecting the products of equal weight.  A limb of h is
-	 * below 2^27 and a limb of r or 5r below 2^29, so each sum of five
-	 * products is below 2^59.
-	 */
-	d0 = (uint64_t)h0 * r0 + (uint64_t)h1 * five_r4 + (uint64_t)h2 * five_r3 + (uint64_t)h3 * five_r2 + (uint64_t)h4 * five_r1;
-	d1 = (uint64_t)h0 * r1 + (uint64_t)h1 * r0 + (uint64_t)h2 * five_r4 + (uint64_t)h3 * five_r3 + (uint64_t)h4 * five_r2;
-	d2 = (uint64_t)h0 * r2 + (uint64_t)h1 * r1 + (uint64_t)h2 * r0 + (uint64_t)h3 * five_r4 + (uint64_t)h4 * five_r3;
-	d3 = (uint64_t)h0 * r3 + (uint64_t)h1 * r2 + (uint64_t)h2 * r1 + (uint64_t)h3 * r0 + (uint64_t)h4 * five_r4;
-	d4 = (uint64_t)h0 * r4 + (uint64_t)h1 * r3 + (uint64_t)h2 * r2 + (uint64_t)h3 * r1 + (uint64_t)h4 * r0;
+		/* Times r, then folded back to five digits. */
+		poly1305_multiply(added, mac->multiplier, product);
+		poly1305_fold(product, mac->total);
+	}
 
-	/*
-	 * Carries each sum into the next limb.  The carry out of limb 4 is of
-	 * weight 2^130, so it returns to limb 0 multiplied by 5.
-	 */
-	carry = d0 >> 26;
-	d0 &= POLY1305_LIMB_MASK;
-	d1 += carry;
-	carry = d1 >> 26;
-	d1 &= POLY1305_LIMB_MASK;
-	d2 += carry;
-	carry = d2 >> 26;
-	d2 &= POLY1305_LIMB_MASK;
-	d3 += carry;
-	carry = d3 >> 26;
-	d3 &= POLY1305_LIMB_MASK;
-	d4 += carry;
-	carry = d4 >> 26;
-	d4 &= POLY1305_LIMB_MASK;
-	d0 += carry * 5U;
-	carry = d0 >> 26;
-	d0 &= POLY1305_LIMB_MASK;
-	d1 += carry;
+	/* The sum and the product are made of the message and the accumulator. */
+	cryc_wipe(added, sizeof(added));
+	cryc_wipe(product, sizeof(product));
+}
 
-	/* Stores the accumulator: limb 1 may be a little above 2^26. */
-	mac->accumulator[0] = (uint32_t)d0;
-	mac->accumulator[1] = (uint32_t)d1;
-	mac->accumulator[2] = (uint32_t)d2;
-	mac->accumulator[3] = (uint32_t)d3;
-	mac->accumulator[4] = (uint32_t)d4;
+/*
+ * digits = value * multiplier, the schoolbook product of five digits by four
+ * words, one column at a time from the lowest.
+ *
+ * value[4] is below 2^4 and each word of multiplier below 2^28, so each
+ * product is below 2^60, a column of at most four products below 2^62, and
+ * the column plus the carry from the one below fits 64 bits.  The whole
+ * product is below 2^255, so eight digits hold it and nothing is carried out
+ * of the last.
+ */
+static void
+poly1305_multiply(
+	const uint32_t *value,
+	const uint32_t *multiplier,
+	uint32_t *digits)
+{
+	uint64_t column;
+
+	/* Column 0. */
+	column = (uint64_t)value[0] * (uint64_t)multiplier[0];
+	digits[0] = (uint32_t)(column & POLY1305_DIGIT_MASK);
+
+	/* Column 1, with the carry of column 0. */
+	column >>= 32;
+	column += (uint64_t)value[0] * (uint64_t)multiplier[1];
+	column += (uint64_t)value[1] * (uint64_t)multiplier[0];
+	digits[1] = (uint32_t)(column & POLY1305_DIGIT_MASK);
+
+	/* Column 2. */
+	column >>= 32;
+	column += (uint64_t)value[0] * (uint64_t)multiplier[2];
+	column += (uint64_t)value[1] * (uint64_t)multiplier[1];
+	column += (uint64_t)value[2] * (uint64_t)multiplier[0];
+	digits[2] = (uint32_t)(column & POLY1305_DIGIT_MASK);
+
+	/* Column 3. */
+	column >>= 32;
+	column += (uint64_t)value[0] * (uint64_t)multiplier[3];
+	column += (uint64_t)value[1] * (uint64_t)multiplier[2];
+	column += (uint64_t)value[2] * (uint64_t)multiplier[1];
+	column += (uint64_t)value[3] * (uint64_t)multiplier[0];
+	digits[3] = (uint32_t)(column & POLY1305_DIGIT_MASK);
+
+	/* Column 4. */
+	column >>= 32;
+	column += (uint64_t)value[1] * (uint64_t)multiplier[3];
+	column += (uint64_t)value[2] * (uint64_t)multiplier[2];
+	column += (uint64_t)value[3] * (uint64_t)multiplier[1];
+	column += (uint64_t)value[4] * (uint64_t)multiplier[0];
+	digits[4] = (uint32_t)(column & POLY1305_DIGIT_MASK);
+
+	/* Column 5. */
+	column >>= 32;
+	column += (uint64_t)value[2] * (uint64_t)multiplier[3];
+	column += (uint64_t)value[3] * (uint64_t)multiplier[2];
+	column += (uint64_t)value[4] * (uint64_t)multiplier[1];
+	digits[5] = (uint32_t)(column & POLY1305_DIGIT_MASK);
+
+	/* Column 6. */
+	column >>= 32;
+	column += (uint64_t)value[3] * (uint64_t)multiplier[3];
+	column += (uint64_t)value[4] * (uint64_t)multiplier[2];
+	digits[6] = (uint32_t)(column & POLY1305_DIGIT_MASK);
+
+	/* Column 7, the last one. */
+	column >>= 32;
+	column += (uint64_t)value[4] * (uint64_t)multiplier[3];
+	digits[7] = (uint32_t)(column & POLY1305_DIGIT_MASK);
+}
+
+/*
+ * total = L + 5 U, where the product T = L + 2^130 U is split at bit 130:
+ * since 2^130 = 5 modulo p, the result is congruent to T.  T is below
+ * 2^255, so U is below 2^125 and the result below 2^130 + 5 * 2^125 =
+ * 37 * 2^125.
+ */
+static void
+poly1305_fold(
+	const uint32_t *digits,
+	uint32_t *total)
+{
+	uint64_t sum;
+	uint32_t high;
+	unsigned int digit;
+
+	/* The four low digits of L with five times the same digits of U. */
+	sum = 0;
+	for (digit = 0; digit < POLY1305_WORDS; digit++) {
+		/* The digit of U = T >> 130 at 2^(32 digit), made of two digits of T. */
+		high = digits[POLY1305_WORDS + digit] >> 2;
+		if (digit + 1U < POLY1305_WORDS)
+			high |= digits[POLY1305_WORDS + digit + 1U] << 30;
+
+		/* The sum stays below 6 * 2^32. */
+		sum += (uint64_t)digits[digit] + (uint64_t)high * (uint64_t)POLY1305_FOLD;
+		total[digit] = (uint32_t)(sum & POLY1305_DIGIT_MASK);
+		sum >>= 32;
+	}
+
+	/* The two bits of L from 2^128 up, plus the carry. */
+	total[4] = (digits[4] & 3U) + (uint32_t)sum;
+}
+
+/*
+ * Writes the tag (h mod p + s) mod 2^128, little-endian, for h below 2^131
+ * (a top digit of at most 7), without a branch on h.
+ *
+ * The bits from 2^130 up are folded down once, giving e congruent to h and
+ * below 2^130 + 5 = p + 10.  Then e is at least p exactly when g = e + 5
+ * reaches 2^130, and in that case g - 2^130 = e - p, so a mask takes the
+ * low digits of g or those of e.
+ *
+ * Procedure referenced: RFC 8439 (June 2018) 2.5, the end: (1) take the
+ * accumulator to its least residue modulo p = 2^130 - 5; (2) add s; (3)
+ * write the low 128 bits of the sum, little-endian, as the tag.
+ */
+static void
+poly1305_finish(
+	const uint32_t *total,
+	const uint32_t *pad,
+	uint8_t *tag)
+{
+	uint32_t folded[POLY1305_DIGITS];
+	uint32_t raised[POLY1305_DIGITS];
+	uint32_t residue[POLY1305_WORDS];
+	uint32_t mask;
+	uint64_t sum;
+	unsigned int digit;
+
+	/* e = (h mod 2^130) + 5 (h >> 130). */
+	sum = (uint64_t)(total[4] >> 2) * (uint64_t)POLY1305_FOLD;
+	for (digit = 0; digit < POLY1305_WORDS; digit++) {
+		sum += (uint64_t)total[digit];
+		folded[digit] = (uint32_t)(sum & POLY1305_DIGIT_MASK);
+		sum >>= 32;
+	}
+	folded[4] = (total[4] & 3U) + (uint32_t)sum;
+
+	/* g = e + 5. */
+	sum = POLY1305_FOLD;
+	for (digit = 0; digit < POLY1305_WORDS; digit++) {
+		sum += (uint64_t)folded[digit];
+		raised[digit] = (uint32_t)(sum & POLY1305_DIGIT_MASK);
+		sum >>= 32;
+	}
+	raised[4] = folded[4] + (uint32_t)sum;
+
+	/* All ones when g reached 2^130, which is when e >= p. */
+	mask = (uint32_t)0 - (raised[4] >> 2);
+
+	/* h mod p is g - 2^130 under the mask and e otherwise; only its low 128 bits are needed. */
+	for (digit = 0; digit < POLY1305_WORDS; digit++)
+		residue[digit] = (folded[digit] & ~mask) | (raised[digit] & mask);
+
+	/* Adds s modulo 2^128 and writes the tag, the last carry dropped. */
+	sum = 0;
+	for (digit = 0; digit < POLY1305_WORDS; digit++) {
+		sum += (uint64_t)residue[digit] + (uint64_t)pad[digit];
+		cryc_store_le32(tag + 4U * digit, (uint32_t)(sum & POLY1305_DIGIT_MASK));
+		sum >>= 32;
+	}
+
+	/* The accumulator in its forms, and which one was chosen, are secret. */
+	cryc_wipe(folded, sizeof(folded));
+	cryc_wipe(raised, sizeof(raised));
+	cryc_wipe(residue, sizeof(residue));
+	cryc_wipe(&mask, sizeof(mask));
 }
 
 /*

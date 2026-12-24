@@ -5367,6 +5367,70 @@ test_function_alignment_end_to_end(void)
 }
 
 /*
+ * Checks the aligned attribute of functions: the largest of all the
+ * declarations of a name, never below what the level gives, on every target.
+ */
+static void
+test_aligned_functions_end_to_end(void)
+{
+	static const char source[] =
+		"__attribute__((aligned(64))) void f1(void) {}\n"
+		"void f2(void) __attribute__((aligned(32)));\n"
+		"void f2(void) {}\n"
+		"__attribute__((aligned(8))) void f3(void) {}\n"
+		"__attribute__((aligned(4))) void f4(void);\n"
+		"__attribute__((aligned(128))) void f4(void) {}\n"
+		"void f5(void) {}\n"
+		"void f5(void) __attribute__((aligned(256)));\n"
+		"static inline __attribute__((aligned(64))) int f6(void) { return 1; }\n"
+		"int (*keep)(void) = f6;\n"
+		"__attribute__((aligned)) void f7(void) {}\n"
+		"void f8(void) {}\n";
+	/* f3 asks for less than 16 bytes, f7 for the largest alignment of the target, f8 for nothing. */
+	static const struct {
+		const char *target;
+		const char *size;	/* at -Os, the other levels aligning each to 16 bytes at least */
+	} targets[] = {
+		{ "x86_64", "f1 6 f2 5 f3 3 f4 7 f5 8 f6 6 f7 4 f8  " },
+		{ "i386", "f1 6 f2 5 f3 3 f4 7 f5 8 f6 6 f7 4 f8  " },
+		{ "arm64", "f1 6 f2 5 f3 3 f4 7 f5 8 f6 6 f7 4 f8 2 " },
+		{ "riscv64", "f1 6 f2 5 f3 3 f4 7 f5 8 f6 6 f7 4 f8 1 " },
+		{ "ppc32", "f1 6 f2 5 f3 3 f4 7 f5 8 f6 6 f7 4 f8 2 " },
+		{ "ppc64", "f1 6 f2 5 f3 3 f4 7 f5 8 f6 6 f7 4 f8 2 " },
+		{ "m68k", "f1 6 f2 5 f3 3 f4 7 f5 8 f6 6 f7 1 f8 1 " }
+	};
+	static const char *const levels[] = { "-O0", "-O1", "-O2", "-Os" };
+	static const char usual[] = "f1 6 f2 5 f3 4 f4 7 f5 8 f6 6 f7 4 f8 4 ";
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	const char *wanted;
+	size_t index;
+	size_t level;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_aligned_functions_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	write_file_in_run("af.c", source);
+	for (index = 0; index < ZC_COUNTOF(targets); index++) {
+		for (level = 0; level < ZC_COUNTOF(levels); level++) {
+			wanted = usual;
+			if (strcmp(levels[level], "-Os") == 0)
+				wanted = targets[index].size;
+
+			/* The power of two each function's .p2align gives, as "name power", and the object is made. */
+			snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target %s --sysroot /s -nostdinc -S %s -o af.s af.c && '%s/cc' --target %s --sysroot /s -nostdinc -c %s -o af.o af.c && test \"$(awk '/^\\t\\.p2align/{p=$2; next} /^f[0-9]:$/{sub(/:/, \"\"); print $1 \" \" p} /:$/{p=\"\"}' af.s | sort | tr '\\n' ' ')\" = '%s'", run_directory, host_bin, targets[index].target, levels[level], host_bin, targets[index].target, levels[level], wanted);
+			status = run_command(command);
+			CHECK_I64(status, 0);
+		}
+	}
+}
+
+/*
  * Checks where the cc program passes a struct whose alignment a typedef
  * lowered: the calling conventions place it by the natural alignment of the
  * struct (16 here, 64 in the Microsoft convention cases), both at a call and
@@ -5697,7 +5761,7 @@ test_frame_limit_targets_end_to_end(void)
 		const char *target;
 		const char *lowered;
 	} cases[] = {
-		{ "x86_64", "/^\\tsubq\\t\\$/ { sub(/.*\\$/, \"\"); sub(/,.*/, \"\"); print $0 + 8; exit }" },
+		{ "x86_64", "/^\\tpushq\\t%/ { n += 8 } /^\\tsubq\\t\\$/ { sub(/.*\\$/, \"\"); sub(/,.*/, \"\"); print $0 + n; exit }" },
 		{ "i386", "/^\\tsubl\\t\\$/ { sub(/.*\\$/, \"\"); sub(/,.*/, \"\"); print $0 + 4; exit }" },
 		{ "arm64", "/^\\tsub\\tsp, sp, #/ { sub(/.*#/, \"\"); print; exit } /^\\tmovz\\tx15, #/ { sub(/.*#/, \"\"); v = $0 } /^\\tsub\\tsp, sp, x15/ { print v; exit }" },
 		{ "riscv64", "/^\\taddi\\tsp, sp, -/ { sub(/.*-/, \"\"); n += $0 } /^\\tlui\\tt4, / { u = $NF } /^\\taddiw\\tt4, t4, / { l = $NF } /^\\tsub\\tsp, sp, t4/ { n += u * 4096 + l } /^\\.L[0-9]*\\.1:/ { exit } END { print n }" },
@@ -6920,6 +6984,7 @@ main(void)
 	test_push_saves_end_to_end();
 	test_size_passes_end_to_end();
 	test_function_alignment_end_to_end();
+	test_aligned_functions_end_to_end();
 	test_lowered_typedef_passing_end_to_end();
 	test_fixed_address_end_to_end();
 	test_fixed_address_link_end_to_end();

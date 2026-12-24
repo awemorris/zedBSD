@@ -653,7 +653,7 @@ struct ir_symbol {
 	const char *alias;		/* __attribute__((alias)): the name of the symbol this one is another name of, or NULL */
 	int discardable;		/* internal and emitted only if referenced (static inline, C99 inline helpers) */
 	int thread_local;		/* C11 _Thread_local object: IR_GLOBALADDR of it is a TLS access */
-	/* objects */
+	/* objects; align also holds what __attribute__((aligned)) asks of a function, 0 for none */
 	uint64_t size;
 	unsigned align;
 	int read_only;			/* const-qualified: .rodata, or .data.rel.ro when it holds pointers and the position is not stated to be fixed */
