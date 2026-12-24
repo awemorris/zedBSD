@@ -362,23 +362,28 @@ static const struct {
 };
 
 /*
- * Returns the set of passes a level of optimization runs: -O2 and above,
- * -Os with them, share the frame slots of different scopes.
+ * Returns the set of passes a level of optimization runs, and -Os (size) adds
+ * the passes that only make the code smaller.
  */
 uint32_t
 ir_passes_for(
 	int level,
 	int size)
 {
-	/* Both forms of level 2 run the same passes so far. */
-	ZC_UNUSED_PARAMETER(size);
+	uint32_t passes;
 
 	/* -O0 and -O1 run no pass of their own. */
 	if (level < 2)
 		return 0;
 
-	/* Succeeded: the passes of level 2. */
-	return IR_PASS_SLOT_SHARE;
+	/* The passes of -O2, which -Os runs too. */
+	passes = IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE;
+
+	/* -Os also copies less and leaves out the padding before a function. */
+	if (size != 0)
+		passes |= IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN;
+
+	return passes;
 }
 
 /*

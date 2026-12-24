@@ -1020,11 +1020,8 @@ test_optimization_levels(void)
 		CHECK_I64(session.options.optimize_level, rows[index].level);
 		CHECK_I64(session.options.optimize_size, rows[index].size);
 
-		/* The levels from 2 up share frame slots; the others run no pass of their own. */
-		if (rows[index].level >= 2)
-			CHECK_U64(session.options.passes, IR_PASS_SLOT_SHARE);
-		else
-			CHECK_U64(session.options.passes, 0);
+		/* The passes are those of the level and the size flag. */
+		CHECK_U64(session.options.passes, ir_passes_for(rows[index].level, rows[index].size));
 		session_stop(&session);
 	}
 }
@@ -1037,11 +1034,19 @@ test_zcc_options(void)
 		const char *line;
 		uint32_t passes;
 	} rows[] = {
-		{ "-fzcc-pass=slot-share -O2 a.c", IR_PASS_SLOT_SHARE },
-		{ "-O2 -fzcc-pass=slot-share a.c", IR_PASS_SLOT_SHARE },
+		{ "-fzcc-pass=slot-share -O2 a.c", IR_PASS_SLOT_SHARE | IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES },
+		{ "-O2 -fzcc-pass=slot-share a.c", IR_PASS_SLOT_SHARE | IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES },
+		/* A pass of the level is taken out, wherever the option is. */
+		{ "-O1 a.c", 0 },
+		{ "-O2 -fno-zcc-pass=push-saves a.c", IR_PASS_SHORT_BRANCH | IR_PASS_SLOT_SHARE },
+		{ "-fno-zcc-pass=short-branch -O2 a.c", IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE },
+		{ "-O2 -fno-zcc-pass=short-branch -fno-zcc-pass=push-saves a.c", IR_PASS_SLOT_SHARE },
+		{ "-O2 -fno-zcc-pass=short-branch -fno-zcc-pass=push-saves -fno-zcc-pass=slot-share a.c", 0 },
+		{ "-Os a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN },
+		{ "-Os -fno-zcc-pass=size-inline -fno-zcc-pass=no-function-align a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE },
 		{ "-O0 -fzcc-pass=slot-share a.c", IR_PASS_SLOT_SHARE },
-		{ "-fno-zcc-pass=slot-share -O2 a.c", 0 },
-		{ "-Os -fno-zcc-pass=slot-share a.c", 0 },
+		{ "-fno-zcc-pass=slot-share -O2 a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES },
+		{ "-Os -fno-zcc-pass=slot-share a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN },
 		{ "-fzcc-pass=place -fzcc-pass=address a.c", IR_PASS_PLACE | IR_PASS_ADDRESS },
 		{ "-fzcc-pass=place -fno-zcc-pass=place a.c", 0 },
 		{ "-fno-zcc-pass=place -fzcc-pass=place a.c", IR_PASS_PLACE },
@@ -4922,6 +4927,352 @@ test_zcc_list_end_to_end(void)
 	zc_buf_free(&listed);
 }
 
+/* Returns the length of .text of an object in the run directory, or 0 after a failure. */
+static size_t
+text_length_in_run(
+	const char *name)
+{
+	char path[PATH_MAX_TEST];
+	struct zc_buf bytes;
+	struct zc_diag diag;
+	struct zc_obj obj;
+	uint32_t section;
+	size_t length;
+	int status;
+
+	CHECK(strlen(run_directory) + strlen(name) + 2 < sizeof(path));
+	snprintf(path, sizeof(path), "%s/%s", run_directory, name);
+	read_binary(path, &bytes);
+	zc_diag_init(&diag, "test", stderr);
+	zc_obj_init(&obj, NULL);
+	length = 0;
+	status = zc_elf_read(bytes.data, bytes.length, name, &zc_target_x86_64, &obj, &diag);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		section = zc_obj_find_section(&obj, ".text");
+		CHECK(section != ZC_OBJ_NONE);
+		if (section != ZC_OBJ_NONE)
+			length = zc_obj_section_at(&obj, section)->data.length;
+	}
+	zc_obj_free(&obj);
+	zc_buf_free(&bytes);
+
+	/* Succeeded: the number of bytes of code. */
+	return length;
+}
+
+/*
+ * Checks which code the assembler gets with its branches shortened: the .S of
+ * the user always, the compiler's text only with the short-branch pass for a
+ * function of it.
+ */
+static void
+test_branch_forms_end_to_end(void)
+{
+	static const char source[] =
+		"int sum(int n)\n"
+		"{\n"
+		"\tint s;\n"
+		"\ts = 0;\n"
+		"\twhile (n > 0) {\n"
+		"\t\tif (n & 1)\n"
+		"\t\t\ts += n;\n"
+		"\t\tn--;\n"
+		"\t}\n"
+		"\treturn s;\n"
+		"}\n";
+	static const char *const builds[] = {
+		"-c -O1 -o near.o bf.c",
+		"-c -O1 -fzcc-pass=short-branch -o short.o bf.c",
+		"-c -O1 -fzcc-pass=short-branch -fzcc-opt-range=1-0 -o range.o bf.c",
+		"-S -O1 -o bf.s bf.c",
+		"-c -o text.o bf.s",
+		"-c -O1 -o jump.o bj.S",
+		"-c -O2 -o two.o bf.c",
+		"-c -O1 -fzcc-pass=short-branch -fzcc-pass=push-saves -fzcc-pass=slot-share -o on.o bf.c",
+		"-c -O2 -fno-zcc-pass=short-branch -fno-zcc-pass=push-saves -fno-zcc-pass=slot-share -o off.o bf.c"
+	};
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	size_t near_length;
+	size_t short_length;
+	size_t text_length;
+	size_t jump_length;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_branch_forms_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	write_file_in_run("bf.c", source);
+	write_file_in_run("bj.S", "\t.text\nf:\tjmp 1f\n1:\tret\n");
+	for (index = 0; index < ZC_COUNTOF(builds); index++) {
+		snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /s -nostdinc %s > bf.out 2> bf.err", run_directory, host_bin, builds[index]);
+		status = run_command(command);
+		CHECK_I64(status, 0);
+	}
+
+	/* The pass shortens the branches of the loop, and a range without a function leaves every byte as -O1 makes it. */
+	near_length = text_length_in_run("near.o");
+	short_length = text_length_in_run("short.o");
+	CHECK(short_length < near_length);
+	snprintf(command, sizeof(command), "cmp -s '%s/near.o' '%s/range.o'", run_directory, run_directory);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+
+	/* -O2 is -O1 with its three passes, and taking them out gives -O1 again. */
+	snprintf(command, sizeof(command), "cmp -s '%s/two.o' '%s/on.o'", run_directory, run_directory);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "cmp -s '%s/near.o' '%s/off.o'", run_directory, run_directory);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+
+	/* The text of -S assembled as a .s has its branches short, as a .S always does: EB 00 C3 is three bytes. */
+	text_length = text_length_in_run("text.o");
+	CHECK_U64(text_length, short_length);
+	jump_length = text_length_in_run("jump.o");
+	CHECK_U64(jump_length, 3);
+}
+
+/* Counts the lines of a file of the run directory that begin with a text. */
+static unsigned
+count_lines_in_run(
+	const char *name,
+	const char *beginning)
+{
+	char path[PATH_MAX_TEST];
+	struct zc_buf text;
+	const char *line;
+	const char *next;
+	size_t length;
+	unsigned count;
+	int different;
+
+	CHECK(strlen(run_directory) + strlen(name) + 2 < sizeof(path));
+	snprintf(path, sizeof(path), "%s/%s", run_directory, name);
+	read_text(path, &text);
+	length = strlen(beginning);
+	count = 0;
+	line = (const char *)text.data;
+	while (line != NULL && *line != '\0') {
+		different = strncmp(line, beginning, length);
+		if (different == 0)
+			count++;
+
+		next = strchr(line, '\n');
+		if (next != NULL)
+			next++;
+
+		line = next;
+	}
+
+	zc_buf_free(&text);
+
+	/* Succeeded: the number of such lines. */
+	return count;
+}
+
+/*
+ * Checks the push-saves pass through the program: __builtin_unwind_init saves
+ * every callee-saved register by push, and a variable length array keeps the
+ * move of rsp at the return.
+ */
+static void
+test_push_saves_end_to_end(void)
+{
+	static const char unwind[] =
+		"void keep(void)\n"
+		"{\n"
+		"\t__builtin_unwind_init();\n"
+		"}\n";
+	static const char array[] =
+		"void use(char *p);\n"
+		"void vla(int n)\n"
+		"{\n"
+		"\tchar a[n];\n"
+		"\tuse(a);\n"
+		"}\n";
+	static const char *const builds[] = {
+		"-S -O1 -fzcc-pass=push-saves -o unwind.s unwind.c",
+		"-S -O1 -o unwind1.s unwind.c",
+		"-S -O1 -fzcc-pass=push-saves -o vla.s vla.c"
+	};
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	unsigned count;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_push_saves_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	write_file_in_run("unwind.c", unwind);
+	write_file_in_run("vla.c", array);
+	for (index = 0; index < ZC_COUNTOF(builds); index++) {
+		snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /s -nostdinc %s > ps.out 2> ps.err", run_directory, host_bin, builds[index]);
+		status = run_command(command);
+		CHECK_I64(status, 0);
+	}
+
+	/* rbp and the five registers are pushed with the pass, rbp alone without it. */
+	count = count_lines_in_run("unwind.s", "\tpushq");
+	CHECK_U64(count, 6);
+	count = count_lines_in_run("unwind1.s", "\tpushq");
+	CHECK_U64(count, 1);
+
+	/* The array moves rsp, so the return takes it back from rbp. */
+	count = count_lines_in_run("vla.s", "\tmovq\t%rbp, %rsp");
+	CHECK(count >= 1);
+}
+
+/*
+ * Checks the size-inline and no-function-align passes through the program: a
+ * callee called twice above the smaller limits stays a call, a tiny callee and
+ * a callee called once are still copied, and no function is padded.
+ */
+static void
+test_size_passes_end_to_end(void)
+{
+	static const char source[] =
+		"static int mix(int a, int b) { return a*b+a-b+(a^b)+(a&b)+(a|b); }\n"
+		"static int one(int a) { return a + 1; }\n"
+		"static int once(int a, int b) { return a*b+a-b+(a^b)+(a&b)+(a|b); }\n"
+		"static inline int big(int x, int y)\n"
+		"{\n"
+		"#define STEP x += y; x ^= x >> 3;\n"
+		"\tSTEP STEP STEP STEP STEP STEP STEP STEP\n"
+		"\tSTEP STEP STEP STEP STEP STEP STEP STEP\n"
+		"\treturn x;\n"
+		"}\n"
+		"int f(int a, int b) { return mix(a, b) + one(a) + big(a, b); }\n"
+		"int g(int a, int b) { return mix(b, a) + one(b) + once(a, b) + big(b, a); }\n";
+	static const char *const builds[] = {
+		"-S -O1 -o si1.s si.c",
+		"-S -O1 -fzcc-pass=size-inline -o si.s si.c",
+		"-S -O1 -fzcc-pass=no-function-align -o na.s si.c"
+	};
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	unsigned count;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_size_passes_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	write_file_in_run("si.c", source);
+	for (index = 0; index < ZC_COUNTOF(builds); index++) {
+		snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /s -nostdinc %s > si.out 2> si.err", run_directory, host_bin, builds[index]);
+		status = run_command(command);
+		CHECK_I64(status, 0);
+	}
+
+	/* -O1 copies every callee; the smaller limits keep the two calls of mix and of big. */
+	count = count_lines_in_run("si1.s", "\tcall");
+	CHECK_U64(count, 0);
+	count = count_lines_in_run("si.s", "\tcall");
+	CHECK_U64(count, 4);
+
+	/* f and g are padded to 16 bytes at -O1 and not with the pass. */
+	count = count_lines_in_run("si1.s", "\t.p2align 4");
+	CHECK_U64(count, 2);
+	count = count_lines_in_run("na.s", "\t.p2align 4");
+	CHECK_U64(count, 0);
+}
+
+/*
+ * Checks how -Os aligns functions: not to 16 bytes, but still to the
+ * instructions of the CPU where those are longer than one byte, so that
+ * bytes written before a function never leave it where it cannot run.
+ */
+static void
+test_function_alignment_end_to_end(void)
+{
+	static const char plain[] =
+		"__asm__(\".byte 0\");\n"
+		"int first(int a) { return a + 1; }\n"
+		"int second(int a) { return a + 2; }\n";
+	static const char odd[] =
+		"void first(void) { __asm__(\".byte 0\"); }\n"
+		"int second(void) { return 2; }\n";
+	static const struct {
+		const char *target;
+		unsigned power;		/* of the alignment -Os asks for; 0 is none */
+		int asm_byte;		/* asm statements there can leave a function short of an instruction */
+	} targets[] = {
+		{ "x86_64", 0, 0 },
+		{ "i386", 0, 0 },
+		{ "arm64", 2, 1 },
+		{ "riscv64", 1, 1 },
+		{ "ppc32", 2, 0 },
+		{ "ppc64", 2, 0 },
+		{ "m68k", 1, 0 }
+	};
+	static const char *const levels[] = { "-O1", "-Os" };
+	char command[PATH_MAX_TEST];
+	char wanted[32];
+	const char *host_bin;
+	unsigned expected;
+	unsigned count;
+	size_t index;
+	size_t level;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_function_alignment_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	write_file_in_run("al.c", plain);
+	write_file_in_run("ao.c", odd);
+	for (index = 0; index < ZC_COUNTOF(targets); index++) {
+		/* The file-scope asm is written after the functions; the object is made all the same. */
+		snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target %s --sysroot /s -nostdinc -S -Os -o al.s al.c && '%s/cc' --target %s --sysroot /s -nostdinc -c -Os -o al.o al.c 2> al.err", run_directory, host_bin, targets[index].target, host_bin, targets[index].target);
+		status = run_command(command);
+		CHECK_I64(status, 0);
+
+		/* Two functions, each with the alignment of the target and no other. */
+		expected = 0;
+		if (targets[index].power != 0)
+			expected = 2;
+
+		count = count_lines_in_run("al.s", "\t.p2align");
+		CHECK_U64(count, expected);
+		snprintf(wanted, sizeof(wanted), "\t.p2align %u", targets[index].power);
+		count = count_lines_in_run("al.s", wanted);
+		CHECK_U64(count, expected);
+
+		/*
+		 * One byte of inline asm in the function before: the assembler
+		 * cannot pad these CPUs from there, and says so at -Os as at -O1
+		 * instead of placing second at an odd address.
+		 */
+		if (!targets[index].asm_byte)
+			continue;
+
+		for (level = 0; level < ZC_COUNTOF(levels); level++) {
+			snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target %s --sysroot /s -nostdinc -c %s -o ao.o ao.c 2> ao.err; test $? -ne 0 && grep -q 'bytes of code padding' ao.err", run_directory, host_bin, targets[index].target, levels[level]);
+			status = run_command(command);
+			CHECK_I64(status, 0);
+		}
+	}
+}
+
 /*
  * Checks where the cc program passes a struct whose alignment a typedef
  * lowered: the calling conventions place it by the natural alignment of the
@@ -6169,6 +6520,10 @@ main(void)
 	test_overaligned_slots_end_to_end();
 	test_case_range_end_to_end();
 	test_zcc_list_end_to_end();
+	test_branch_forms_end_to_end();
+	test_push_saves_end_to_end();
+	test_size_passes_end_to_end();
+	test_function_alignment_end_to_end();
 	test_lowered_typedef_passing_end_to_end();
 	test_extra_options_end_to_end();
 	test_relocatable_end_to_end();
