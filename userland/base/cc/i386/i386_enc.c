@@ -1709,10 +1709,11 @@ i386_as_instruction(
 
 	/*
 	 * An immediate that may end up a constant of a signed byte takes the short form or the wide one as the layout
-	 * decides.  The 16-bit and 32-bit code of an x86_64 object, which is assembled in one pass, takes the wide one.
+	 * decides.  The 16-bit and 32-bit code of an x86_64 object takes the wide one, and the near form of a jump
+	 * below: its bytes do not change when its 64-bit code is relaxed.
 	 */
 	candidate = NULL;
-	if (ctx->relax != NULL && inst.operand_bits == 0 && inst.address_bits == 0)
+	if (ctx->relax != NULL && as_target(ctx)->arch != ZC_ARCH_X86_64 && inst.operand_bits == 0 && inst.address_bits == 0)
 		candidate = i386_relax_candidate(&inst);
 	if (candidate != NULL) {
 		memset(&request, 0, sizeof(request));
@@ -1721,9 +1722,9 @@ i386_as_instruction(
 		inst.relax_short = as_relax_item(ctx, &request);
 	}
 
-	/* A jump to a label takes the short form or the near one as the layout decides, or the near one in one pass or after a size prefix word. */
+	/* A jump to a label takes the short form or the near one as the layout decides, or the near one in one pass, in an x86_64 object or after a size prefix word. */
 	candidate = NULL;
-	if (ctx->relax != NULL && inst.operand_bits == 0 && inst.address_bits == 0)
+	if (ctx->relax != NULL && as_target(ctx)->arch != ZC_ARCH_X86_64 && inst.operand_bits == 0 && inst.address_bits == 0)
 		candidate = i386_branch_candidate(&inst);
 	if (candidate != NULL) {
 		memset(&request, 0, sizeof(request));

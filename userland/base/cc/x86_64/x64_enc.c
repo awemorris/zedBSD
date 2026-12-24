@@ -11,10 +11,12 @@
  * table of forms grouped by mnemonic (the shorter encoding first), and the
  * fixups of fields that hold symbols.
  *
- * Branches and calls are always rel32: the assembler does not relax.  Only
- * loop, jrcxz and jecxz, which have no longer form, are rel8.  The i386
- * encoder hands its 64-bit code (.code64) here, and then a field left to the
- * linker takes the i386 relocation that patches it in the same way.
+ * jmp and the conditional jumps to a label take the two-byte rel8 form when
+ * the assembler's relaxation says that it reaches, and the rel32 form
+ * otherwise; call is always rel32, and loop, jrcxz and jecxz, which have no
+ * longer form, are always rel8.  The i386 encoder hands its 64-bit code
+ * (.code64) here, where a branch keeps the rel32 form, and then a field left
+ * to the linker takes the i386 relocation that patches it in the same way.
  *
  * An instruction is written in this order: the prefix words data16, addr32 and
  * a segment register as they were written, a repeat prefix, a segment override,
@@ -74,6 +76,9 @@
 #define X64_PREFIX_ADDRESS_SIZE	0x67
 #define X64_PREFIX_OPERAND_SIZE	0x66
 #define X64_PREFIX_REX_W	0x48	/* the REX prefix with the W bit alone */
+
+/* The length of a jump in its short form: the opcode and the rel8 field. */
+#define X64_SHORT_BRANCH_LENGTH	2U
 
 /* The most prefix words one statement has: data16, addr32, a segment, rex64, and lock or a repeat prefix. */
 #define X64_PREFIX_WORDS	5
@@ -291,6 +296,7 @@ struct x64_modifier_name {
 };
 
 static int x64_as_instruction(struct as_ctx *ctx, const char *mnemonic, struct as_lexer *lex);
+static void x64_relax_branch(struct as_ctx *ctx, const struct x64_asm_inst *inst, struct x64_encoded *encoded);
 static int x64_reloc_uses_got(uint32_t type);
 static int x64_i386_fixup(struct as_ctx *ctx, struct as_fixup *fixup);
 static int x64_as_apply_fixup(struct as_ctx *ctx, const struct as_fixup *fixup, unsigned char *place, int64_t value);
@@ -1770,7 +1776,7 @@ const struct as_target_ops x64_as_target_ops = {
 	x64_as_directive,
 	x64_as_data_reloc,
 	x64_as_fill_code,
-	0,
+	1,
 	x64_as_fill_code_at
 };
 
@@ -2306,6 +2312,13 @@ x64_as_instruction(
 		return -1;
 	}
 
+	/*
+	 * A jump of an x86_64 object without a prefix word takes the short form when the layout lets it reach; a CPU
+	 * assembled in one pass, and the 64-bit code of an i386 object, keep the near form.
+	 */
+	if (ctx->relax != NULL && written_count == 0 && as_target(ctx)->arch == ZC_ARCH_X86_64)
+		x64_relax_branch(ctx, &inst, &encoded);
+
 	/* Appends the bytes to the current section. */
 	start = as_offset(ctx);
 	as_emit_bytes(ctx, encoded.bytes, encoded.length);
@@ -2338,6 +2351,74 @@ x64_as_instruction(
 
 	/* Succeeded: the instruction is in the section. */
 	return 0;
+}
+
+/*
+ * Rewrites a near jmp or conditional jump to a label into its two-byte form when the assembler says that it reaches.
+ *
+ * A call has no short form, and loop and jrcxz have no other.  A target with a relocation modifier (@PLT) keeps the
+ * form written.  The question is asked with the section offset still at the first byte of the instruction.
+ *
+ * Values referenced: [SDM2] Vol.2 JMP and Jcc instruction pages, Opcode table (E9 cd, EB cb, 0F 80 cd to 0F 8F cd,
+ * 70 cb to 7F cb).
+ */
+static void
+x64_relax_branch(
+	struct as_ctx *ctx,
+	const struct x64_asm_inst *inst,
+	struct x64_encoded *encoded)
+{
+	struct as_relax_request request;
+	struct x64_enc_fixup *fixup;
+	int near_jump;
+	int near_condition;
+	int short_form;
+
+	/* Only a single target that is written without '*' or a modifier can be shortened. */
+	if (inst->operand_count != 1)
+		return;
+	if (inst->op[0].kind != X64_OPD_TARGET || inst->op[0].indirect)
+		return;
+	if (inst->op[0].expr.modifier != 0)
+		return;
+
+	/* Only jmp rel32 (E9) and the conditional jumps (0F 80 to 0F 8F) have a two-byte form. */
+	near_jump = 0;
+	if (encoded->length == 5 && encoded->bytes[0] == 0xE9)
+		near_jump = 1;
+
+	near_condition = 0;
+	if (encoded->length == 6 && encoded->bytes[0] == 0x0F && (encoded->bytes[1] & 0xF0) == 0x80)
+		near_condition = 1;
+
+	if (near_jump == 0 && near_condition == 0)
+		return;
+
+	/* The assembler decides the form from the layout, counting the bytes the near form adds. */
+	memset(&request, 0, sizeof(request));
+	request.kind = AS_RELAX_BRANCH8;
+	request.expr = inst->op[0].expr;
+	request.short_length = X64_SHORT_BRANCH_LENGTH;
+	request.long_length = encoded->length;
+	short_form = as_relax_item(ctx, &request);
+	if (!short_form)
+		return;
+
+	/* The opcode becomes EB for jmp and 70+cc for a conditional jump, followed by the rel8 field. */
+	if (near_jump != 0)
+		encoded->bytes[0] = 0xEB;
+	else
+		encoded->bytes[0] = (unsigned char)(0x70 | (encoded->bytes[1] & 0x0F));
+
+	encoded->bytes[1] = 0;
+	encoded->length = X64_SHORT_BRANCH_LENGTH;
+
+	/* The one field moves behind the opcode, and counts from one byte before the end. */
+	fixup = &encoded->fixups[0];
+	fixup->offset = 1;
+	fixup->size = 1;
+	fixup->reloc_type = ZC_R_X86_64_PC8;
+	fixup->pc_bias = -1;
 }
 
 /*

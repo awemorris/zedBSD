@@ -4879,6 +4879,107 @@ test_zcc_list_end_to_end(void)
 	zc_buf_free(&listed);
 }
 
+/* Returns the length of .text of an object in the run directory, or 0 after a failure. */
+static size_t
+text_length_in_run(
+	const char *name)
+{
+	char path[PATH_MAX_TEST];
+	struct zc_buf bytes;
+	struct zc_diag diag;
+	struct zc_obj obj;
+	uint32_t section;
+	size_t length;
+	int status;
+
+	CHECK(strlen(run_directory) + strlen(name) + 2 < sizeof(path));
+	snprintf(path, sizeof(path), "%s/%s", run_directory, name);
+	read_binary(path, &bytes);
+	zc_diag_init(&diag, "test", stderr);
+	zc_obj_init(&obj, NULL);
+	length = 0;
+	status = zc_elf_read(bytes.data, bytes.length, name, &zc_target_x86_64, &obj, &diag);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		section = zc_obj_find_section(&obj, ".text");
+		CHECK(section != ZC_OBJ_NONE);
+		if (section != ZC_OBJ_NONE)
+			length = zc_obj_section_at(&obj, section)->data.length;
+	}
+	zc_obj_free(&obj);
+	zc_buf_free(&bytes);
+
+	/* Succeeded: the number of bytes of code. */
+	return length;
+}
+
+/*
+ * Checks which code the assembler gets with its branches shortened: the .S of
+ * the user always, the compiler's text only with the short-branch pass for a
+ * function of it.
+ */
+static void
+test_branch_forms_end_to_end(void)
+{
+	static const char source[] =
+		"int sum(int n)\n"
+		"{\n"
+		"\tint s;\n"
+		"\ts = 0;\n"
+		"\twhile (n > 0) {\n"
+		"\t\tif (n & 1)\n"
+		"\t\t\ts += n;\n"
+		"\t\tn--;\n"
+		"\t}\n"
+		"\treturn s;\n"
+		"}\n";
+	static const char *const builds[] = {
+		"-c -O1 -o near.o bf.c",
+		"-c -O1 -fzcc-pass=short-branch -o short.o bf.c",
+		"-c -O1 -fzcc-pass=short-branch -fzcc-opt-range=1-0 -o range.o bf.c",
+		"-S -O1 -o bf.s bf.c",
+		"-c -o text.o bf.s",
+		"-c -O1 -o jump.o bj.S"
+	};
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	size_t near_length;
+	size_t short_length;
+	size_t text_length;
+	size_t jump_length;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_branch_forms_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	write_file_in_run("bf.c", source);
+	write_file_in_run("bj.S", "\t.text\nf:\tjmp 1f\n1:\tret\n");
+	for (index = 0; index < ZC_COUNTOF(builds); index++) {
+		snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /s -nostdinc %s > bf.out 2> bf.err", run_directory, host_bin, builds[index]);
+		status = run_command(command);
+		CHECK_I64(status, 0);
+	}
+
+	/* The pass shortens the branches of the loop, and a range without a function leaves every byte as -O1 makes it. */
+	near_length = text_length_in_run("near.o");
+	short_length = text_length_in_run("short.o");
+	CHECK(short_length < near_length);
+	snprintf(command, sizeof(command), "cmp -s '%s/near.o' '%s/range.o'", run_directory, run_directory);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+
+	/* The text of -S assembled as a .s has its branches short, as a .S always does: EB 00 C3 is three bytes. */
+	text_length = text_length_in_run("text.o");
+	CHECK_U64(text_length, short_length);
+	jump_length = text_length_in_run("jump.o");
+	CHECK_U64(jump_length, 3);
+}
+
 /*
  * Checks where the cc program passes a struct whose alignment a typedef
  * lowered: the calling conventions place it by the natural alignment of the
@@ -6126,6 +6227,7 @@ main(void)
 	test_overaligned_slots_end_to_end();
 	test_case_range_end_to_end();
 	test_zcc_list_end_to_end();
+	test_branch_forms_end_to_end();
 	test_lowered_typedef_passing_end_to_end();
 	test_extra_options_end_to_end();
 	test_relocatable_end_to_end();

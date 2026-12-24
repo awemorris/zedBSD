@@ -7,12 +7,18 @@
 
 /*
  * Unit tests of the assembler's passes: instructions with a short and a long
- * form (the toy target's t.br and t.imm) whose forms the core chooses after
- * the layout is known.
+ * form (the toy target's t.br and t.imm, and the x86_64 jumps) whose forms
+ * the core chooses after the layout is known.
  *
  * The toy branch is 0xB0 and a signed byte, or 0xB1 and a 32-bit field; the
  * toy immediate is 0xB2 and a byte, or 0xB3 and a 32-bit field.  Every
  * distance below is worked out by hand from the lengths 2 and 5.
+ *
+ * The x86_64 jmp is EB and a signed byte, or E9 and a 32-bit field; a
+ * conditional jump (je is 74, jne 75) is 7x and a signed byte, or 0F 8x and
+ * a 32-bit field; call is E8 and a 32-bit field only (Intel SDM Vol. 2,
+ * JMP, Jcc, CALL).  The distances are worked out from the lengths 2, 5 and
+ * 6.
  */
 
 #include <stdio.h>
@@ -523,6 +529,241 @@ test_relax_plain(void)
 }
 
 /*
+ * Counts the instructions the passes read, so that a test can tell how many
+ * passes an assembly took.
+ */
+static unsigned long x64_instructions;
+
+/* Reads one x86_64 instruction and counts it. */
+static int
+counting_instruction(
+	struct as_ctx *ctx,
+	const char *mnemonic,
+	struct as_lexer *lex)
+{
+	const struct as_target_ops *ops;
+	int status;
+
+	x64_instructions++;
+	ops = as_target_ops_for(ZC_ARCH_X86_64);
+	status = ops->instruction(ctx, mnemonic, lex);
+
+	/* Succeeded or failed as the x86_64 encoder did. */
+	return status;
+}
+
+/* Assembles text with the x86_64 assembler, which has passes. */
+static void
+run_x64(
+	struct run *result,
+	const char *text)
+{
+	run_with(result, as_target_ops_for(ZC_ARCH_X86_64), text);
+}
+
+/* Checks the first bytes and the length of one section of an x86_64 assembly. */
+static void
+expect_x64(
+	const char *source,
+	const unsigned char *expected,
+	size_t count,
+	size_t total)
+{
+	struct run result;
+
+	run_x64(&result, source);
+	CHECK_I64(result.status, 0);
+	expect_head(&result, ".text", expected, count, total);
+	run_free(&result);
+}
+
+/* Checks the bytes at offset in .text of a finished run. */
+static void
+expect_at(
+	struct run *result,
+	size_t offset,
+	const unsigned char *expected,
+	size_t count)
+{
+	const struct zc_obj_section *section;
+
+	section = run_section(result, ".text");
+	CHECK(section != NULL);
+	if (section == NULL)
+		return;
+	CHECK(section->data.length >= offset + count);
+	if (section->data.length >= offset + count)
+		CHECK_MEM(section->data.data + offset, expected, count);
+}
+
+/* Checks x86_64 jumps: the edges of the signed byte, forward and backward. */
+static void
+test_x64_edges(void)
+{
+	static const unsigned char forward_last[] = { 0xeb, 0x7f };
+	static const unsigned char forward_over[] = { 0xe9, 0x80, 0x00, 0x00, 0x00 };
+	static const unsigned char back_last[] = { 0xeb, 0x80 };
+	static const unsigned char back_over[] = { 0xe9, 0x7c, 0xff, 0xff, 0xff };
+	static const unsigned char equal_last[] = { 0x74, 0x7f };
+	static const unsigned char unequal_over[] = { 0x0f, 0x85, 0x80, 0x00, 0x00, 0x00 };
+	struct run result;
+
+	/* 127 bytes after the short form reach; 128 do not. */
+	expect_x64(".text\njmp L\n.space 127\nL:\n", forward_last, 2, 129);
+	expect_x64(".text\njmp L\n.space 128\nL:\n", forward_over, 5, 133);
+
+	/* A jump at 126 ends at 128, 128 bytes after the start; one at 127 is out of reach. */
+	run_x64(&result, ".text\nL:\n.space 126\njmp L\n");
+	CHECK_I64(result.status, 0);
+	expect_at(&result, 126, back_last, 2);
+	run_free(&result);
+	run_x64(&result, ".text\nL:\n.space 127\njmp L\n");
+	CHECK_I64(result.status, 0);
+	expect_at(&result, 127, back_over, 5);
+	run_free(&result);
+
+	/* The conditional jumps have the same edges, and a near form of six bytes. */
+	expect_x64(".text\nje L\n.space 127\nL:\n", equal_last, 2, 129);
+	expect_x64(".text\njne L\n.space 128\nL:\n", unequal_over, 6, 134);
+}
+
+/* Checks that a jump made long pushes the jumps around it out of reach, in as few passes as the layout allows. */
+static void
+test_x64_chain(void)
+{
+	static const unsigned char first[] = { 0xe9, 0x81, 0x00, 0x00, 0x00 };
+	static const unsigned char second[] = { 0xe9, 0xc8, 0x00, 0x00, 0x00 };
+	static const unsigned char ahead[] = { 0xe9, 0x47, 0x01, 0x00, 0x00 };
+	static const unsigned char behind[] = { 0xe9, 0x7c, 0xff, 0xff, 0xff };
+	struct as_target_ops counting;
+	struct run result;
+
+	counting = *as_target_ops_for(ZC_ARCH_X86_64);
+	counting.instruction = counting_instruction;
+
+	/*
+	 * The first jump reaches L1 only while the second is short (126 bytes),
+	 * and the second does not reach L2: both are long (129 and 200 bytes).
+	 * The check after the first pass sees both, so two passes are enough.
+	 */
+	x64_instructions = 0;
+	run_with(&result, &counting, ".text\njmp L1\n.space 124\njmp L2\nL1:\n.space 200\nL2:\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(x64_instructions, 4);
+	expect_at(&result, 0, first, 5);
+	expect_at(&result, 129, second, 5);
+	CHECK_U64(run_section(&result, ".text")->data.length, 334);
+	run_free(&result);
+
+	/* A jump back over one that is made long counts its growth too: L0 is 129 bytes behind the end of the short form. */
+	x64_instructions = 0;
+	run_with(&result, &counting, ".text\nL0:\njmp L9\n.space 122\njmp L0\n.space 200\nL9:\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(x64_instructions, 4);
+	expect_at(&result, 0, ahead, 5);
+	expect_at(&result, 127, behind, 5);
+	CHECK_U64(run_section(&result, ".text")->data.length, 332);
+	run_free(&result);
+}
+
+/* Checks alignment between a jump and its target, and the sections' own jumps, which do not move one another. */
+static void
+test_x64_align_and_sections(void)
+{
+	static const unsigned char kept_long[] = { 0xe9, 0x7e, 0x00, 0x00, 0x00 };
+	static const unsigned char near_jump[] = { 0xeb, 0x7d };
+	static const unsigned char interleaved[] = { 0xe9, 0x81, 0x00, 0x00, 0x00 };
+	struct run result;
+
+	/* With the short form the label would be 129 bytes ahead; long, the padding swallows it and it is 126, but a jump once long stays long. */
+	expect_x64(".text\njmp L\n.space 10\n.p2align 4\n.space 115\nL:\n", kept_long, 5, 131);
+
+	/* A long jump of another section does not move the label of this one: 125 bytes ahead stays short. */
+	run_x64(&result, ".text\njmp L1\n.section .text.b,\"ax\"\njmp L2\n.space 200\nL2:\n.text\n.space 125\nL1:\n");
+	CHECK_I64(result.status, 0);
+	expect_head(&result, ".text", near_jump, 2, 127);
+	run_free(&result);
+
+	/* The chain of the sections' own jumps still counts when another section's jumps stand between them. */
+	run_x64(&result, ".text\njmp L1\n.section .text.b,\"ax\"\njmp L2\nL2:\n.text\n.space 124\njmp L3\nL1:\n.space 200\nL3:\n");
+	CHECK_I64(result.status, 0);
+	expect_head(&result, ".text", interleaved, 5, 334);
+	run_free(&result);
+}
+
+/* Checks which x86_64 branches have a short form. */
+static void
+test_x64_targets(void)
+{
+	static const unsigned char to_next[] = { 0xeb, 0x00 };
+	static const unsigned char global_form[] = { 0xe9 };
+	static const unsigned char plt_form[] = { 0xe9 };
+	static const unsigned char call_form[] = { 0xe8, 0x00, 0x00, 0x00, 0x00 };
+	static const unsigned char loop_form[] = { 0xe2, 0xfe };
+	static const unsigned char indirect_form[] = { 0xff, 0xe0 };
+	static const unsigned char prefixed_form[] = { 0x2e, 0xe9, 0x00, 0x00, 0x00, 0x00 };
+
+	expect_x64(".text\njmp L\nL:\n", to_next, 2, 2);
+	expect_x64(".text\njmp 1f\n1:\n", to_next, 2, 2);
+
+	/* A global label of the same section may be replaced at link time, and an undefined or far one is not known. */
+	expect_x64(".text\njmp G\nnop\n.globl G\nG:\n", global_form, 1, 6);
+	expect_x64(".text\njmp ext\n", global_form, 1, 5);
+	expect_x64(".text\njmp M\n.section .text.b,\"ax\"\nM:\n", global_form, 1, 5);
+
+	/* A modifier keeps the near form, and call, loop, an indirect jump and a prefixed jump have no short form. */
+	expect_x64(".text\njmp L@PLT\nL:\n", plt_form, 1, 5);
+	expect_x64(".text\ncall L\nL:\n", call_form, 5, 5);
+	expect_x64(".text\nL:\nloop L\n", loop_form, 2, 2);
+	expect_x64(".text\njmp *%rax\n", indirect_form, 2, 2);
+	expect_x64(".text\ncs jmp L\nL:\n", prefixed_form, 6, 6);
+}
+
+/* Checks that the 16-bit and 32-bit code of an x86_64 object, the 64-bit code of an i386 object and a text kept near are not shortened. */
+static void
+test_x64_not_shortened(void)
+{
+	static const unsigned char near32[] = { 0xe9, 0x00, 0x00, 0x00, 0x00 };
+	static const unsigned char wide_push[] = { 0x68, 0x01, 0x00, 0x00, 0x00 };
+	static const unsigned char both[] = { 0xe9, 0x00, 0x00, 0x00, 0x00, 0xeb, 0x00 };
+	static const unsigned char short_form[] = { 0xeb, 0x00 };
+	static const char source[] = ".text\njmp L\nL:\n";
+	const struct as_target_ops *ops;
+	struct run result;
+	int status;
+
+	/* .code32: neither the jump nor an immediate that could be a byte takes its short form. */
+	expect_x64(".text\n.code32\njmp L\nL:\n", near32, 5, 5);
+	expect_x64(".text\n.code32\npushl $(B - A)\nA:\nnop\nB:\n", wide_push, 5, 6);
+	expect_x64(".text\n.code32\njmp A\nA:\n.code64\njmp B\nB:\n", both, 7, 7);
+
+	/* An i386 object shortens its own jumps as before, and its 64-bit code keeps the near form. */
+	ops = as_target_ops_for(ZC_ARCH_I386);
+	run_with(&result, ops, ".text\njmp L\nL:\n.code64\njmp M\nM:\n");
+	CHECK_I64(result.status, 0);
+	expect_at(&result, 0, short_form, 2);
+	expect_at(&result, 2, near32, 5);
+	run_free(&result);
+
+	/* The compiler's text kept near is assembled with every jump near; otherwise it is shortened. */
+	result.stream = tmpfile();
+	zc_diag_init(&result.diag, "as", result.stream);
+	zc_obj_init(&result.obj, &zc_target_x86_64);
+	status = as_assemble_compiled("t.s", source, strlen(source), &zc_target_x86_64, NULL, 0, 1, &result.obj, &result.diag);
+	CHECK_I64(status, 0);
+	expect_head(&result, ".text", near32, 5, 5);
+	run_free(&result);
+
+	result.stream = tmpfile();
+	zc_diag_init(&result.diag, "as", result.stream);
+	zc_obj_init(&result.obj, &zc_target_x86_64);
+	status = as_assemble_compiled("t.s", source, strlen(source), &zc_target_x86_64, NULL, 0, 0, &result.obj, &result.diag);
+	CHECK_I64(status, 0);
+	expect_head(&result, ".text", short_form, 2, 2);
+	run_free(&result);
+}
+
+/*
  * Runs every test of this program and reports the counts.
  */
 int
@@ -541,6 +782,11 @@ main(void)
 	test_relax_late_errors();
 	test_relax_diagnostics();
 	test_relax_plain();
+	test_x64_edges();
+	test_x64_chain();
+	test_x64_align_and_sections();
+	test_x64_targets();
+	test_x64_not_shortened();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_as_relax");

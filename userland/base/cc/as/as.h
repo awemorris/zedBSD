@@ -16,9 +16,11 @@
  * as_relax_item: the core assembles the text in several passes until the
  * choices stop changing, starting with every instruction short and only
  * ever making one longer; the pass that changes nothing is kept as the
- * object unless it has something to say.  The other CPUs assemble in one pass: x86_64
- * branches and calls are always rel32, and the other CPUs have fixed-size
- * instructions.
+ * object unless it has something to say.  x86_64 asks for it for jmp and the
+ * conditional jumps of its 64-bit code, and i386 for those and for some
+ * immediates.  The other CPUs, whose instructions have a fixed size, assemble
+ * in one pass, as x86_64 does for a compiler text that keeps the near
+ * branches.
  * The part after "Internal to the assembler" is shared by the as_*.c files
  * and the CPU encoders.
  */
@@ -121,6 +123,7 @@ struct as_relax_request {
 	unsigned kind;			/* AS_RELAX_BRANCH8 or AS_RELAX_IMM8 */
 	struct as_expr expr;		/* the target of the branch, or the immediate */
 	unsigned short_length;		/* the length of the short form of the instruction (AS_RELAX_BRANCH8) */
+	unsigned long_length;		/* the length of the long form, or 0: the check of a pass then does not count the bytes a branch made long puts between another branch and its target */
 };
 
 /*
@@ -155,6 +158,14 @@ int as_assemble(const char *source_name, const char *text, size_t length, const 
  * current directory.  The directories are borrowed for the call.
  */
 int as_assemble_with_paths(const char *source_name, const char *text, size_t length, const struct zc_target *target, const char *const *include_dirs, size_t include_dir_count, struct zc_obj *obj, struct zc_diag *diag);
+
+/*
+ * Assembles like as_assemble_with_paths the text the compiler wrote.  With
+ * near_branches set the text is assembled in one pass, so that every branch
+ * takes its near form, as for a CPU without may_relax; the compiler asks for
+ * it on x86_64 when the pass that shortens the branches is off.
+ */
+int as_assemble_compiled(const char *source_name, const char *text, size_t length, const struct zc_target *target, const char *const *include_dirs, size_t include_dir_count, int near_branches, struct zc_obj *obj, struct zc_diag *diag);
 
 /*
  * The switches of the assembler: the options that name no file and no
@@ -463,6 +474,9 @@ struct as_relax_seen {
 	uint32_t section;
 	uint64_t start;			/* the section offset the instruction begins at */
 	struct zc_loc loc;
+	unsigned growth;		/* the bytes the check of this pass found the instruction gains when made long; 0 otherwise */
+	size_t previous;		/* 1 + the index of the question before this one in the same section, or 0; set by the check */
+	size_t next;			/* 1 + the index of the question after this one in the same section, or 0; set by the check */
 };
 
 /*
@@ -580,7 +594,8 @@ int as_cond_skip(struct as_ctx *ctx, const char *text, size_t length);
 /*
  * Ends a trial pass of a CPU with may_relax: asks every relax item asked for
  * in the pass whether its short form reaches in the layout the pass made,
- * and makes the ones that do not long (state.changed tells that some did).
+ * grown by the branches that are made long, and makes the ones that do not
+ * long (state.changed tells that some did).
  */
 void as_relax_check(struct as_ctx *ctx);
 
