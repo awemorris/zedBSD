@@ -165,10 +165,15 @@ Without a back-reference, the whole match is found by running all the states
 of the expression over the string at once, and the subexpressions are then
 worked out inside the match, so the time grows polynomially with the length
 of the string.
-With a back-reference the ways of the expression are searched and the places
-already tried are remembered; this can take a very long time for some
-expressions and strings, and the memory needed grows with the length of the
-string.
+With a back-reference, or a minimal repetition of more than single characters,
+the ways of the expression are searched and the places already tried are
+remembered.
+A match that is settled within a short part of the string takes time that
+follows that part, not the rest of the string, so finding one match after
+another in a long line takes time that grows with the length of the line.
+With a back-reference a search can still take a very long time for some
+expressions and strings, and the memory needed grows with the part of the
+string that has to be looked at.
 .PP
 .B regerror
 converts an error code returned by
