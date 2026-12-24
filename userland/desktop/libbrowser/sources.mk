@@ -338,6 +338,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/text/font.c \
 	$(LIBBROWSER_DIR)/text/linebreak.c \
 	$(LIBBROWSER_DIR)/text/ligature.c \
+	$(LIBBROWSER_DIR)/text/shape.c \
 	$(LIBBROWSER_DIR)/text/grapheme.c \
 	$(LIBBROWSER_DIR)/text/grapheme-table.c \
 	$(LIBBROWSER_DIR)/text/orientation.c \
