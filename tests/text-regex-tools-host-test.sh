@@ -10,8 +10,7 @@
 # (tests/text-regex-tools-host-shim.c).  They run under AddressSanitizer and
 # UndefinedBehaviorSanitizer; SANITIZE=0 builds without them.  REGEX_SOURCES
 # names other regcomp and regexec sources (paths from the top of the tree) to
-# test with, and AWK_DIR another directory with awk's .c files.  The case of an
-# end typed at a terminal needs /usr/bin/python3.  Each differing case is printed; the last line is
+# test with.  Each differing case is printed; the last line is
 # `text-regex-tools-host-test: PASS` or a failure.  Exits 2 if it cannot build.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
@@ -37,15 +36,14 @@ for source in $REGEX_SOURCES; do
 done
 
 $CC $SAN $INCLUDES -c "$ROOT/tests/text-regex-tools-host-shim.c" -o "$WORK/shim.o" || exit 2
-AWK_DIR=${AWK_DIR:-$ROOT/userland/base/awk}
 for program in sed awk grep ed; do
-	sources=$ROOT/userland/base/$program
-	if [ "$program" = awk ]; then
-		sources=$AWK_DIR
-	fi
-	$CC -std=c11 $SAN $INCLUDES $RENAME "$sources"/*.c "$ROOT/userland/base/common/command.c" "$ROOT/userland/base/common/multibyte.c" $REGEX "$WORK/shim.o" -o "$BIN/$program" -lm || exit 2
+	$CC -std=c11 $SAN $INCLUDES $RENAME "$ROOT"/userland/base/$program/*.c "$ROOT/userland/base/common/command.c" "$ROOT/userland/base/common/multibyte.c" $REGEX "$WORK/shim.o" -o "$BIN/$program" -lm || exit 2
 done
 $CC -std=c17 $SAN $INCLUDES $RENAME "$ROOT"/userland/base/pax/*.c "$ROOT/userland/base/common/multibyte.c" $REGEX "$WORK/shim.o" -o "$BIN/pax" || exit 2
+# AWK_DIR names another directory with awk's .c files, as the mutation check of awk does.
+if [ -n "${AWK_DIR:-}" ]; then
+	$CC -std=c11 $SAN $INCLUDES $RENAME "$AWK_DIR"/*.c "$ROOT/userland/base/common/command.c" "$ROOT/userland/base/common/multibyte.c" $REGEX "$WORK/shim.o" -o "$BIN/awk" -lm || exit 2
+fi
 
 cd "$WORK/files" || exit 2
 export ASAN_OPTIONS=detect_leaks=0
@@ -236,7 +234,7 @@ check c-awk-length-record '6 6 6' "$(echo 'あい' | run awk '{print length, len
 
 # An end typed at a terminal is forgotten when awk closes its standard input.
 tty='BEGIN{while ((getline l < "-") > 0) print "1", l; close("-"); while ((getline l < "-") > 0) print "2", l}'
-check awk-tty-end '1 a|2 b|exit 0' "$(timeout 40 /usr/bin/python3 -I "$ROOT/tests/text-regex-tools-host-tty.py" "$BIN/awk" "$tty")"
+check awk-tty-end '1 a|2 b|exit 0' "$(timeout 40 /usr/bin/python3 -I "$ROOT/tests/text-regex-tools-host-awk-tty.py" "$BIN/awk" "$tty")"
 
 # A sanitizer report on any program's stderr is a failure too (see stderr.log).
 check sanitizer-reports 0 "$(grep -E -c 'runtime error|AddressSanitizer' "$WORK/stderr.log")"

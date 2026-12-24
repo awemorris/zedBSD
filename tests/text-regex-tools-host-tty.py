@@ -1,60 +1,35 @@
-# Runs an awk program on a pseudo terminal and types at it: a line, the end of
-# input, another line and the end of input again.  Writes the lines awk printed
-# that start with "1 " or "2 ", then its exit status, with | between them.
+# Runs ed with a terminal as its standard input, types text input that ends with
+# the end-of-file character and then commands, and writes what ed printed.
 #
-#   /usr/bin/python3 -I tests/text-regex-tools-host-tty.py AWK PROGRAM
+#   /usr/bin/python3 -I tests/text-regex-tools-host-tty.py PROGRAM [ARG...]
 #
-# Used by tests/text-regex-tools-host-test.sh.
+# The end-of-file character ends the input of a command only at a terminal,
+# where ed is expected to read the commands that follow it.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
-
 import os
-import pty
-import select
-import signal
+import subprocess
 import sys
-import time
+import termios
 
-# The seconds the whole exchange may take.
-LIMIT = 20
+# "a", one line, the end-of-file character, then print that line and quit.
+TYPED = b"a\none\n\x041p\nQ\n"
 
+master, slave = os.openpty()
 
-def main():
-    awk = sys.argv[1]
-    program = sys.argv[2]
+# Nothing is echoed, so the terminal holds nothing that is not read.
+attributes = termios.tcgetattr(slave)
+attributes[3] &= ~termios.ECHO
+termios.tcsetattr(slave, termios.TCSANOW, attributes)
 
-    # The child is awk, with the pseudo terminal as its standard streams.
-    child, terminal = pty.fork()
-    if child == 0:
-        os.execv(awk, ['awk', program])
+editor = subprocess.Popen(sys.argv[1:], stdin=slave, stdout=subprocess.PIPE)
+os.close(slave)
+os.write(master, TYPED)
 
-    # The terminal hands the lines and the ends over one read at a time.
-    os.write(terminal, b'a\n\x04b\n\x04')
+try:
+    output, _ = editor.communicate(timeout=10)
+except subprocess.TimeoutExpired:
+    editor.kill()
+    output, _ = editor.communicate()
+    sys.exit("the editor did not end")
 
-    # Collects what comes back until the child closes the terminal.
-    output = b''
-    deadline = time.monotonic() + LIMIT
-    while True:
-        left = deadline - time.monotonic()
-        if left <= 0:
-            os.kill(child, signal.SIGKILL)
-            break
-        ready, _, _ = select.select([terminal], [], [], left)
-        if not ready:
-            continue
-        try:
-            data = os.read(terminal, 4096)
-        except OSError:
-            break
-        if not data:
-            break
-        output += data
-
-    # The lines of awk's two loops, without the echo of what was typed.
-    _, status = os.waitpid(child, 0)
-    lines = output.decode('utf-8', 'replace').replace('\r', '').split('\n')
-    found = [line for line in lines if line.startswith(('1 ', '2 '))]
-    found.append('exit %d' % os.waitstatus_to_exitcode(status))
-    print('|'.join(found))
-
-
-main()
+sys.stdout.buffer.write(output)
