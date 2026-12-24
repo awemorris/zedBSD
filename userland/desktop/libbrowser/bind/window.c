@@ -16,6 +16,7 @@
 #include "bind/webauthn-core.h"
 #include "html/html.h"
 #include "css/css.h"
+#include "js/builtin.h"
 #include "js/prepare.h"
 #include "net/net.h"
 #include "base/os-error.h"
@@ -3588,6 +3589,7 @@ window_console_write(
 	struct wb_buffer line;
 	struct vm_string *string;
 	struct vm_object *object;
+	struct vm_cell *cell;
 	vm_value key;
 	vm_value stack;
 	unsigned index;
@@ -3623,9 +3625,28 @@ window_console_write(
 			}
 		}
 
+		/* A symbol, which has no string of its own, by its description. */
+		if (vm_value_is_cell(args[index])) {
+			cell = vm_value_as_cell(args[index]);
+			if (cell->type == &vm_symbol_type) {
+				status = js_symbol_descriptive_string(realm, (struct vm_symbol *)cell, &key);
+				if (status == 0)
+					string = (struct vm_string *)vm_value_as_cell(key);
+			}
+		}
+
 		/* Any other argument, and an error without a stack, by its string. */
 		if (status == 0 && string == NULL)
 			status = vm_to_string(realm, args[index], &string);
+
+		/* An object without a string (one with no prototype, or whose toString throws) is written all the same: a line for the developer throws nothing at the page. */
+		if (status == VM_THROWN) {
+			realm->exception = VM_VALUE_UNDEFINED;
+			status = 0;
+			string = vm_string_from_utf8(realm->heap, "[object Object]", 15);
+			if (string == NULL)
+				status = ENOMEM;
+		}
 		if (status == 0 && index > 0)
 			status = wb_buffer_append_string(&line, " ");
 		if (status == 0 && line.length < WINDOW_CONSOLE_MAX)

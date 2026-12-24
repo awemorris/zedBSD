@@ -1,0 +1,28 @@
+.TH KEILAND-PDF 8
+.SH NAME
+keiland-pdf \- read one PDF document for a desktop application, in a sandbox
+.SH SYNOPSIS
+\fB/usr/libexec/keiland\-pdf\fR [\fIparent\fR]
+.SH DESCRIPTION
+\fBkeiland\-pdf\fR is a helper of the desktop applications that reads a PDF document in a process that can do nothing but compute, so that a document that attacks the reader reaches nothing of the program that shows it. It is not run by hand. The program starts one for each document with these descriptors only: a pipe of requests as descriptor 0, a pipe of answers as descriptor 1 and a shared file of two tile slots as descriptor 3; descriptor 2 is closed. On zedBSD it is started in a sandbox with no other descriptor, no path, no network and no new process. On Linux it confines itself before it reads a byte, and \fIparent\fR is the process number of the program that started it: the helper ends when that program does.
+.PP
+The first request carries the document, at most 256 MiB, and its password if it has one; the helper opens it once, then answers for the sizes of its pages and draws tiles of them, at most 1024 by 512 pixels each, into the shared file. It ends when the requests end. Nothing is written to the standard error.
+.SH EXIT STATUS
+.TP
+0
+The requests ended, or the document could not be opened (the answer says why).
+.TP
+1
+A request was not as the protocol says.
+.TP
+2
+A pipe or the shared file failed, or there was no memory to start.
+.TP
+64
+The descriptors or the argument are wrong.
+.TP
+70
+The confinement of the system could not be entered (Linux only).
+.SH SEE ALSO
+.BR keiland\-preview (8),
+.BR browser (1)

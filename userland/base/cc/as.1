@@ -1569,6 +1569,9 @@ A name already made weak is an error.
 .TP
 .BI .local " name" ", ..."
 Make each name a local symbol.
+A name
+.B .comm
+already made common is an error.
 .TP
 .BI .weak " name" ", ..."
 Make each name a weak symbol.
@@ -1735,6 +1738,11 @@ Write the bytes of each string and a zero byte after each.
 .BI .comm " name" ", \fIsize\fP, \fIalign\fP"
 Make the name a global common symbol of that size.
 Its value is the alignment in bytes, a power of two (1 when omitted).
+When
+.B .local
+named the symbol before, it is instead a local object of that size and
+alignment in
+.BR .bss .
 .TP
 .BI .lcomm " name" ", \fIsize\fP, \fIalign\fP"
 Make the name a local symbol that takes the room in

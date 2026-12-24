@@ -49,6 +49,7 @@
 #include "kern/file.h"
 #include "kern/inode.h"
 #include "kern/io-stats.h"
+#include "kern/klog.h"
 #include "kern/kmem.h"
 #include "kern/lock.h"
 #include "kern/mount.h"
@@ -152,6 +153,7 @@ int disk_sector_supported(const struct disk *disk) { (void)disk; return 0; }
 void io_stats_record(unsigned kind, uint64_t bytes) { (void)kind; (void)bytes; }
 void *kern_malloc(size_t size) { return malloc(size); }
 void kern_free(void *memory) { free(memory); }
+void kern_logf(const char *format, ...) { (void)format; }
 int mutex_init(struct mutex *mutex, enum lock_rank rank, const char *name) { (void)mutex; (void)rank; (void)name; return 0; }
 void mutex_lock(struct mutex *mutex) { (void)mutex; }
 void mutex_unlock(struct mutex *mutex) { (void)mutex; }
