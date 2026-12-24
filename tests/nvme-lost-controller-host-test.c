@@ -860,6 +860,10 @@ disk_media_gone(
 {
 	/* It takes locks of its own and posts events, so no spinlock may be held. */
 	CHECK(held == 0);
+
+	/* Without a disk there is nothing to do. */
+	if (disk == NULL)
+		return;
 	CHECK(disk == &medium);
 	disk->d_media_revoked = 1;
 	gone_told++;
