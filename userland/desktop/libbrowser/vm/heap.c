@@ -264,6 +264,7 @@ static int heap_clear_pins(struct vm_heap *heap);
 static int heap_alloc_pins(struct vm_block *block);
 static void heap_free_pins(struct vm_block *block);
 PORTABLE_NORETURN static void heap_report_stale(const struct vm_heap *heap, const struct vm_cell *cell, const char *what);
+static size_t heap_due_bytes(const struct vm_heap *heap);
 static void heap_collect_at(struct vm_heap *heap, size_t bytes);
 static void heap_reach_all(struct vm_heap *heap);
 static void heap_remember(struct vm_heap *heap, const struct vm_cell *owner);
@@ -994,9 +995,7 @@ heap_collect_end(
 	heap_sweep(heap);
 
 	/* The next collection comes when as much was allocated as is live, or when a test asks for it. */
-	due = heap->live_bytes;
-	if (due < HEAP_MIN_THRESHOLD)
-		due = HEAP_MIN_THRESHOLD;
+	due = heap_due_bytes(heap);
 	if (heap->verify_every != 0U)
 		due = heap->verify_every;
 	if (heap->move_every != 0U && (heap->verify_every == 0U || heap->move_every < due))
@@ -1024,6 +1023,22 @@ heap_collect_end(
 
 	/* The heap may allocate again. */
 	heap->collecting = 0;
+}
+
+/* Reports how many bytes may be allocated until the next collection: as many as are live, in the cells and outside, and no fewer than the least. */
+static size_t
+heap_due_bytes(
+	const struct vm_heap *heap)
+{
+	size_t due;
+
+	/* A collection costs what is live, so it comes when that much more was made. */
+	due = heap->live_bytes + heap->external_bytes;
+	if (due < HEAP_MIN_THRESHOLD)
+		due = HEAP_MIN_THRESHOLD;
+
+	/* The count from one collection to the next. */
+	return due;
 }
 
 /* Sets how many bytes are allocated from one collection to the next, which the allocations look at as well. */
@@ -1767,6 +1782,41 @@ vm_heap_find_cell(
 }
 
 /*
+ * Tells the heap that its cells own bytes more outside it (an ArrayBuffer's),
+ * or, with a negative count, that they own so many fewer.
+ *
+ * What is added counts as allocated since the last collection, so that dead
+ * owners are collected in time; what goes counts no longer, for it is freed
+ * without a collection.  It never collects here: the next allocation of a
+ * cell does, when one is due.  The heap's limit does not include it.  Only
+ * the heap's thread calls this, in a finalizer too.
+ */
+void
+vm_heap_external(
+	struct vm_heap *heap,
+	ptrdiff_t bytes)
+{
+	size_t gone;
+
+	/* More bytes, which bring the next collection nearer. */
+	if (bytes >= 0) {
+		heap->external_bytes += (size_t)bytes;
+		heap->allocated_since += (size_t)bytes;
+		return;
+	}
+
+	/* Fewer bytes than were told of before. */
+	gone = (size_t)0 - (size_t)bytes;
+	assert(gone <= heap->external_bytes);
+	heap->external_bytes -= gone;
+
+	/* The count since the last collection is what the memory grew by; bytes older than that collection may take it to nothing. */
+	if (gone > heap->allocated_since)
+		gone = heap->allocated_since;
+	heap->allocated_since -= gone;
+}
+
+/*
  * Takes memory of the C library's allocator that its object gives up before
  * it dies, to free it at the end of the round (vm_pin_round_end).
  *
@@ -1877,9 +1927,7 @@ vm_heap_set_stress(
 	}
 
 	/* Back to the usual threshold. */
-	due = heap->live_bytes;
-	if (due < HEAP_MIN_THRESHOLD)
-		due = HEAP_MIN_THRESHOLD;
+	due = heap_due_bytes(heap);
 	heap_collect_at(heap, due);
 }
 

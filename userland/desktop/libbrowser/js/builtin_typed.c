@@ -301,12 +301,14 @@ typed_buffer_finalize(
 {
 	struct typed_buffer *buffer;
 
-	UNUSED_PARAMETER(heap);
-
-	/* The place that stands for no bytes is no memory of the buffer's. */
+	/* A buffer that gave its bytes up, or got none when it was made, has none. */
 	buffer = (struct typed_buffer *)cell;
-	if (buffer->data != typed_no_bytes)
-		free(buffer->data);
+	if (buffer->data == NULL || buffer->data == typed_no_bytes)
+		return;
+
+	/* The bytes, which the heap was told of when they were made. */
+	free(buffer->data);
+	vm_heap_external(heap, -(ptrdiff_t)buffer->max_length);
 }
 
 /* The number a binary16 value (IEEE 754 half precision) stands for. */
@@ -625,6 +627,7 @@ js_typed_detach(
 	if (error != 0)
 		return;
 	buffer->data = typed_no_bytes;
+	vm_heap_external(heap, -(ptrdiff_t)buffer->max_length);
 }
 
 /* Tells whether a typed array has a detached buffer. */
@@ -1037,6 +1040,9 @@ typed_alloc_buffer(
 	buffer->data = calloc(max_length == 0 ? 1U : max_length, 1U);
 	if (buffer->data == NULL)
 		return ENOMEM;
+
+	/* The bytes count for the next collection: the cells alone say little of what a page's buffers take. */
+	vm_heap_external(realm->heap, (ptrdiff_t)max_length);
 	if (prototype == NULL)
 		prototype = realm->intrinsics[VM_INTRINSIC_ARRAY_BUFFER_PROTOTYPE];
 	object = vm_object_create(realm->heap, prototype);
