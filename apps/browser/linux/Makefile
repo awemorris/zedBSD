@@ -220,7 +220,7 @@ MIKUSCAPE_LINUX_CODE_LICENSES := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/lice
 	libjpeg/README.ijg libjpeg/LICENSE.md libjpeg/NOTICE \
 	libwebp/libwebp-COPYING libwebp/libwebp-PATENTS \
 	libbrotli/RFC7932-BSD-2-Clause libbrotli/brotli-MIT libcrypto/BearSSL-LICENSE \
-	libtruetype/FTL.TXT libtruetype/NOTICE $(MIKUSCAPE_LINUX_NEON_LICENSE))
+	$(MIKUSCAPE_LINUX_NEON_LICENSE))
 
 .PHONY: all keiland browser keiland-objects flags print-keiland-excluded print-browser-excluded clean
 

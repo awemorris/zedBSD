@@ -25,9 +25,6 @@ The carry-less product in libcrypto's AES-GCM follows BearSSL 0.6,
 Copyright (c) 2016 Thomas Pornin, under the MIT License
 (BearSSL-LICENSE.txt).
 
-The bold outlines of libtruetype follow FreeType 2.13.3, under the FreeType
-Project License (FreeType-FTL.txt, FreeType-NOTICE.txt).
-
 The fonts in share/fonts:
 
   keiland.ttf, keiland-bold.ttf, keiland-mono.ttf
