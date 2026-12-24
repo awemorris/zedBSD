@@ -6,7 +6,7 @@ wc \- count lines, words and bytes
 .SH DESCRIPTION
 Write the number of lines, words and bytes of each \fIfile\fR, or of standard input, followed by the file name, and a total line when there are several files. Without options the line, word and byte counts are written. The counts come in the order lines, words, characters, bytes, then the longest line.
 .PP
-A word is a run of non\-white\-space bytes. In the C locale characters are bytes. The counts are padded to a common width: the number of digits of the total size of the regular files counted, and at least 7 when one input is not a regular file such as a pipe. A single count of a single input is not padded.
+A word is a run of characters that are not white space. Characters are those of the locale; in the C locale they are bytes. A byte that is part of no character of the locale counts as one character that is not white space. The counts are padded to a common width: the number of digits of the total size of the regular files counted, and at least 7 when one input is not a regular file such as a pipe. A single count of a single input is not padded.
 .PP
 Options may follow operands unless the environment variable POSIXLY_CORRECT is set.
 .SH OPTIONS
@@ -21,11 +21,14 @@ Count words.
 Count bytes.
 .TP
 \fB\-m\fR
-Count characters (bytes in the C locale).
+Count characters (bytes in the C locale), each byte that is part of no character as one.
 .TP
 \fB\-L\fR
-Write the width of the longest line, after the other counts. A tab moves to the next multiple of 8 and a printable byte takes one column.
+Write the width of the longest line, after the other counts. A tab moves to the next multiple of 8, a printable character takes the columns it is shown in (two for a wide one), and any other takes none.
 .SH ENVIRONMENT
+.TP
+LC_ALL, LC_CTYPE, LANG
+The locale whose characters are counted.
 .TP
 POSIXLY_CORRECT
 If set, options after the first operand are operands.
