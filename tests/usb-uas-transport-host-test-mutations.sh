@@ -103,6 +103,10 @@ mutate remaining-wait "$CORE" 's/length, flags, UAS_CANCEL_WAIT_MS, NULL/length,
     stuck-cancel
 # The command IU may take as long as the command.
 mutate long-command-iu "$CORE" 's/if \(transport->super_speed && deadline - now > iu_ticks\)/if (iu_ticks == 0)/' silent-command
+# A command that is given up leaves its data URB with the controller.
+mutate left-data "$CORE" 's/if \(data_started\) \{/if (data_started > 1) {/' silent-write-super unplugged
+# A command that is given up leaves its status URB with the controller.
+mutate left-status "$CORE" 's/if \(status_started\) \{/if (status_started > 1) {/' silent-write-super unplugged
 
 echo "$((n - survived)) of $n mutations killed"
 if [ "$survived" -ne 0 ]; then

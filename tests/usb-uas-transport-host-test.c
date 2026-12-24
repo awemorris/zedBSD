@@ -184,6 +184,7 @@ static void device_step(void);
 static void step_super(void);
 static void step_high(void);
 static void expect_refused(void);
+static void expect_retired(void);
 
 /* The scenarios by name. */
 static const struct scenario scenarios[] = {
@@ -429,6 +430,7 @@ scenario_silent_write(void)
 	CHECK(error == ETIMEDOUT);
 	CHECK(now - before >= TEST_RW_LIMIT);
 	CHECK(now - before < TEST_RW_LIMIT + 6000U);
+	expect_retired();
 	expect_refused();
 }
 
@@ -473,6 +475,7 @@ scenario_unplugged(void)
 	CHECK(error == ENODEV);
 	CHECK(torn != 0);
 	CHECK(now - unplug_at < 1000U);
+	expect_retired();
 }
 
 /* Sets up a published disk over fake URBs of one speed. */
@@ -560,6 +563,19 @@ expect_refused(void)
 	CHECK(error == EROFS);
 	error = request(BIO_FLUSH, 0);
 	CHECK(error == EROFS);
+}
+
+/*
+ * Checks that the status and the data URB of a write that was given up are
+ * back from the controller.
+ */
+static void
+expect_retired(void)
+{
+	CHECK(fake_urbs[1].status != DRV_USB_URB_PENDING);
+	CHECK(fake_urbs[1].owned == 0);
+	CHECK(fake_urbs[3].status != DRV_USB_URB_PENDING);
+	CHECK(fake_urbs[3].owned == 0);
 }
 
 /* The behavior the device has for the command under way. */
