@@ -50,11 +50,22 @@ enum lock_step {
 	LOCK_STEP_FAULT		/* its page has to be brought in */
 };
 
+/* What the walk of an mlock over its range found that is not locked yet. */
+struct lock_gathered {
+	struct vm_lock_range *records;	/* in falling address order */
+	size_t count;			/* the gaps found */
+	size_t made;			/* the records made for them */
+	uint64_t bytes;			/* the sum of their sizes */
+	struct vm_lock_charge charge;	/* what their pages count */
+	size_t count_room;		/* the records the table can still take */
+	uint64_t byte_room;		/* the bytes the caller may still lock */
+};
+
 static int lock_round_range(uintptr_t start, size_t size, uintptr_t *first, uintptr_t *past);
 static int lock_begin(struct vmspace *vm, int exempt);
 static int lock_record_locked(struct vmspace *vm, uintptr_t start, uintptr_t end, int exempt);
 static int lock_region_allows(const struct vm_region *region, uintptr_t address);
-static int lock_gather(struct vm_lock_table *table, const struct vm_region *region, uintptr_t start, uintptr_t end, struct vm_lock_range **records, size_t *count, struct vm_lock_charge *charge);
+static int lock_gather(struct vm_lock_table *table, const struct vm_region *region, uintptr_t start, uintptr_t end, struct lock_gathered *gathered);
 static void lock_region_charge(const struct vm_region *region, unsigned *charge, unsigned *anon);
 static int lock_populate(struct vmspace *vm, uintptr_t start, uintptr_t end);
 static enum lock_step lock_page_step(struct vmspace *vm, uintptr_t address, uint32_t *access);
@@ -395,23 +406,33 @@ lock_record_locked(
 	int exempt)
 {
 	struct vm_lock_table *table;
-	struct vm_lock_range *records;
 	struct vm_lock_range *next;
-	struct vm_lock_charge charge;
+	struct lock_gathered gathered;
 	struct vm_region *region;
-	uint64_t bytes;
 	uint64_t room;
 	uintptr_t cursor;
 	uintptr_t stop;
-	size_t count;
 	int allowed;
 	int error;
 
 	table = &vm->lock_table;
-	records = NULL;
-	count = 0;
-	charge.pages = 0;
-	charge.anon = 0;
+
+	/* What the walk may find before the range is refused anyway. */
+	gathered.records = NULL;
+	gathered.count = 0;
+	gathered.made = 0;
+	gathered.bytes = 0;
+	gathered.charge.pages = 0;
+	gathered.charge.anon = 0;
+	gathered.count_room = 0;
+	if (table->count < VM_LOCK_RANGES_MAX)
+		gathered.count_room = VM_LOCK_RANGES_MAX - table->count;
+	room = 0;
+	if (vm->lock_limit > table->bytes)
+		room = vm->lock_limit - table->bytes;
+	gathered.byte_room = room;
+	if (exempt)
+		gathered.byte_room = UINT64_MAX;
 
 	/* Walks the regions of the range and gathers records for what is not locked. */
 	region = vmspace_region_from(vm, start);
@@ -430,8 +451,8 @@ lock_record_locked(
 
 		/* Device memory is always resident, so it is not recorded. */
 		if (region->backing != VM_BACKING_DEVICE) {
-			error = lock_gather(table, region, cursor, stop, &records,
-			    &count, &charge);
+			error = lock_gather(table, region, cursor, stop,
+			    &gathered);
 			if (error != 0)
 				goto failed;
 		}
@@ -439,54 +460,47 @@ lock_record_locked(
 	}
 
 	/* The table holds only so many records. */
-	if (table->count + count > VM_LOCK_RANGES_MAX) {
+	if (table->count + gathered.count > VM_LOCK_RANGES_MAX) {
 		error = EAGAIN;
 		goto failed;
 	}
 
 	/* Holds the space to its limit. */
-	bytes = 0;
-	for (next = records; next != NULL; next = next->next)
-		bytes += next->size;
-	room = 0;
-	if (vm->lock_limit > table->bytes)
-		room = vm->lock_limit - table->bytes;
-	if (!exempt && bytes > room) {
+	if (!exempt && gathered.bytes > room) {
 		error = ENOMEM;
 		goto failed;
 	}
 
+	/* Every gap has its record: a walk that stopped making them was refused above. */
+	HAL_ASSERT(gathered.made == gathered.count);
+
 	/* Makes room in the table before anything is counted. */
-	error = vm_lock_table_room(table, count);
+	error = vm_lock_table_room(table, gathered.count);
 	if (error != 0) {
 		error = EAGAIN;
 		goto failed;
 	}
 
 	/* Holds the system to its limit of locked memory. */
-	error = vm_commit_lock(charge.pages, charge.anon, exempt);
+	error = vm_commit_lock(gathered.charge.pages, gathered.charge.anon,
+	    exempt);
 	if (error != 0) {
 		error = EAGAIN;
 		goto failed;
 	}
 
 	/* Puts the records into the table; nothing fails from here. */
-	while (records != NULL) {
-		next = records->next;
-		records->next = NULL;
-		vm_lock_table_insert(table, records);
-		records = next;
-	}
+	vm_lock_table_insert(table, gathered.records);
 
 	/* Succeeded: the range is recorded and counted. */
 	return 0;
 
 failed:
 	/* Frees the records that were not put in. */
-	while (records != NULL) {
-		next = records->next;
-		kern_free(records);
-		records = next;
+	while (gathered.records != NULL) {
+		next = gathered.records->next;
+		kern_free(gathered.records);
+		gathered.records = next;
 	}
 
 	return error;
@@ -513,8 +527,11 @@ lock_region_allows(
 }
 
 /*
- * Makes a pending record for each part of [start, end), within one region,
- * that the table does not hold, and adds up what they count.
+ * Counts each part of [start, end), within one region, that the table does
+ * not hold, and makes a pending record for it while the range may still be
+ * accepted.  Once the records or the bytes found pass their room the range
+ * is refused, so only the counting goes on, and the caller sees the same
+ * refusal as if every record had been made.
  */
 static int
 lock_gather(
@@ -522,9 +539,7 @@ lock_gather(
 	const struct vm_region *region,
 	uintptr_t start,
 	uintptr_t end,
-	struct vm_lock_range **records,
-	size_t *count,
-	struct vm_lock_charge *charge)
+	struct lock_gathered *gathered)
 {
 	struct vm_lock_range *range;
 	struct vm_lock_range *record;
@@ -536,7 +551,7 @@ lock_gather(
 
 	lock_region_charge(region, &per_page, &anon);
 
-	/* Steps over what is locked and records the gaps. */
+	/* Steps over what is locked and counts the gaps. */
 	for (position = start; position < end; position = gap_end) {
 		range = vm_lock_table_from(table, position);
 		if (range != NULL && range->start <= position) {
@@ -547,6 +562,17 @@ lock_gather(
 		if (range != NULL && range->start < gap_end)
 			gap_end = range->start;
 
+		pages = (gap_end - position) / PAGE_SIZE;
+		gathered->count++;
+		gathered->bytes += gap_end - position;
+		gathered->charge.pages += pages * per_page;
+		gathered->charge.anon += pages * anon;
+
+		/* A range that is refused anyway needs no record. */
+		if (gathered->count > gathered->count_room ||
+		    gathered->bytes > gathered->byte_room)
+			continue;
+
 		record = kern_calloc(1, sizeof(*record));
 		if (record == NULL)
 			return EAGAIN;
@@ -555,16 +581,12 @@ lock_gather(
 		record->flags = VM_LOCK_RANGE_PENDING;
 		record->charge = per_page;
 		record->anon = anon;
-		record->next = *records;
-		*records = record;
-
-		pages = record->size / PAGE_SIZE;
-		charge->pages += pages * per_page;
-		charge->anon += pages * anon;
-		(*count)++;
+		record->next = gathered->records;
+		gathered->records = record;
+		gathered->made++;
 	}
 
-	/* Succeeded: the gaps of the region are recorded. */
+	/* Succeeded: the gaps of the region are counted. */
 	return 0;
 }
 

@@ -30,7 +30,7 @@ FILES = ("vm-lock-table.c", "vm-lock-table.h")
 MUTATIONS = [
     ("T1",
      "\t\t\tlock_table_place(table, index, right);\n",
-     "\t\t\tkern_free(right);\n",
+     "\t\t\t(void)lock_table_place;\n\t\t\tkern_free(right);\n",
      "a cut in the middle drops the right side"),
     ("T2",
      "if (range == NULL || range->start >= start)",
@@ -48,6 +48,15 @@ MUTATIONS = [
      "\t\ttable->bytes -= high - low;\n",
      "",
      "a removal leaves the byte count"),
+    ("T6",
+     "while (read > 0 && table->ranges[read - 1U]->start > record->start)",
+     "while (read > 0 && table->ranges[read - 1U]->start > record->start &&\n"
+     "\t\t    record == records)",
+     "only the first record of a list moves the ones above it"),
+    ("T7",
+     "if (above != NULL && above->start < record->start + record->size)",
+     "if (above != NULL && above->start < record->start)",
+     "records of a list may reach into each other"),
 ]
 
 bad = 0

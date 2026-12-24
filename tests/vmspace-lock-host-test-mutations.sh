@@ -114,8 +114,8 @@ MUTATIONS = [
      "(void)0;",
      "a successful mlock leaves its ranges pending"),
     ("V8", LOCK,
-     "if (!exempt && bytes > room) {",
-     "if (!exempt && bytes > room + PAGE_SIZE) {",
+     "\tgathered.byte_room = room;\n",
+     "\troom += room < UINT64_MAX - PAGE_SIZE ? PAGE_SIZE : 0;\n\tgathered.byte_room = room;\n",
      "the lock limit lets one page more"),
     ("V9", LOCK,
      "\t    WAITQ_KILLABLE);\n",
@@ -217,14 +217,24 @@ MUTATIONS = [
      "",
      "the end of a space keeps the room a refused mlock made"),
     ("U15", LOCK,
-     "if (!exempt && bytes > room) {\n\t\terror = ENOMEM;\n\t\tgoto failed;\n\t}\n\n"
-     "\t/* Makes room in the table before anything is counted. */\n"
-     "\terror = vm_lock_table_room(table, count);\n",
-     "if (!exempt && bytes > room) {\n\t\t(void)vm_lock_table_room(table, count);\n"
-     "\t\terror = ENOMEM;\n\t\tgoto failed;\n\t}\n\n"
-     "\t/* Makes room in the table before anything is counted. */\n"
-     "\terror = vm_lock_table_room(table, count);\n",
+     "\tif (!exempt && gathered.bytes > room) {\n\t\terror = ENOMEM;\n",
+     "\tif (!exempt && gathered.bytes > room) {\n"
+     "\t\t(void)vm_lock_table_room(table, gathered.count);\n"
+     "\t\terror = ENOMEM;\n",
      "a refusal by the lock limit makes room first"),
+    ("U16", LOCK,
+     "\t\tif (gathered->count > gathered->count_room ||\n"
+     "\t\t    gathered->bytes > gathered->byte_room)\n\t\t\tcontinue;\n",
+     "",
+     "records are made past the room there is for them"),
+    ("U17", LOCK,
+     "\t\t    gathered->bytes > gathered->byte_room)\n\t\t\tcontinue;\n",
+     "\t\t    gathered->bytes > gathered->byte_room)\n\t\t\treturn EAGAIN;\n",
+     "the walk ends at once past the room"),
+    ("U18", LOCK,
+     "if (table->count + gathered.count > VM_LOCK_RANGES_MAX) {",
+     "if (table->count > VM_LOCK_RANGES_MAX + 1U) {",
+     "a range with records left unmade is taken"),
 ]
 
 

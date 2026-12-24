@@ -1795,6 +1795,96 @@ run_refused_destroy(
 	CHECK_BOOKS(0, 0);
 }
 
+/* Fills a space's table with ranges far away that count nothing, up to a count. */
+static void
+fill_table(
+	struct vmspace *vm,
+	size_t count)
+{
+	struct vm_lock_range *range;
+	uintptr_t far;
+	size_t n;
+
+	far = (uintptr_t)0x700000000000U;
+	for (n = vm->lock_table.count; n < count; n++) {
+		CHECK(vm_lock_table_room(&vm->lock_table, 1) == 0);
+		range = kern_calloc(1, sizeof(*range));
+		CHECK(range != NULL);
+		range->start = far + (uintptr_t)n * 2U * PAGE_SIZE;
+		range->size = PAGE_SIZE;
+		vm_lock_table_insert(&vm->lock_table, range);
+	}
+}
+
+/*
+ * A range that the table or the limit cannot take is refused with the same
+ * error as if all of it had been recorded, and no more records are made than
+ * there is room for.
+ */
+static void
+run_over_room(
+	void)
+{
+	struct vmspace *vm;
+
+	/* Past the records of the table: a hole further on is still the answer. */
+	vm = setup(3);
+	CHECK(lock_pages(vm, 1, 2) == 0);
+	fill_table(vm, VM_LOCK_RANGES_MAX - 1U);
+	record_allocs = 0;
+	CHECK(lock_pages(vm, 0, 4) == ENOMEM);
+	CHECK(record_allocs == 1);
+	record_allocs = 0;
+	CHECK(lock_pages(vm, 0, 3) == EAGAIN);
+	CHECK(record_allocs == 1);
+
+	/* Past both the records and the limit, the records answer. */
+	CHECK(vmspace_set_lock_limit(vm, vm->lock_table.bytes + PAGE_SIZE) == 0);
+	record_allocs = 0;
+	CHECK(lock_as_user(vm, 0, 3) == EAGAIN);
+	CHECK(record_allocs == 1);
+	CHECK(vm->lock_table.count == VM_LOCK_RANGES_MAX - 1U);
+	CHECK(vm->lock_busy == 0);
+	CHECK_BOOKS(1, 1);
+	vmspace_put(vm);
+	CHECK_BOOKS(0, 0);
+
+	/* Room for exactly the gaps takes them all. */
+	vm = setup(3);
+	CHECK(lock_pages(vm, 1, 2) == 0);
+	fill_table(vm, VM_LOCK_RANGES_MAX - 2U);
+	record_allocs = 0;
+	CHECK(lock_pages(vm, 0, 3) == 0);
+	CHECK(record_allocs == 2);
+	CHECK(wired_count(vm) == 3);
+	CHECK_BOOKS(3, 3);
+	vmspace_put(vm);
+	CHECK_BOOKS(0, 0);
+
+	/* Past the limit: the records stop at the last page it allows. */
+	vm = setup(8);
+	CHECK(lock_pages(vm, 1, 2) == 0);
+	CHECK(lock_pages(vm, 3, 4) == 0);
+	CHECK(lock_pages(vm, 5, 6) == 0);
+	CHECK(lock_pages(vm, 7, 8) == 0);
+	CHECK(vmspace_set_lock_limit(vm, 6U * PAGE_SIZE) == 0);
+	record_allocs = 0;
+	CHECK(lock_as_user(vm, 0, 8) == ENOMEM);
+	CHECK(record_allocs == 2);
+	CHECK(vm->lock_table.count == 4);
+	CHECK_BOOKS(4, 4);
+
+	/* A limit with room for every gap takes them. */
+	CHECK(vmspace_set_lock_limit(vm, 8U * PAGE_SIZE) == 0);
+	record_allocs = 0;
+	CHECK(lock_as_user(vm, 0, 8) == 0);
+	CHECK(record_allocs == 4);
+	CHECK(wired_count(vm) == 8);
+	CHECK_BOOKS(8, 8);
+	vmspace_put(vm);
+	CHECK_BOOKS(0, 0);
+}
+
 /* The model of the random case: one entry per page. */
 #define RANDOM_PAGES	64U
 #define RANDOM_STEPS	4000U
@@ -2072,6 +2162,7 @@ static const struct test_case lock_cases[] = {
 	{ "lock_order", run_lock_order },
 	{ "lock_limit", run_lock_limit },
 	{ "refused_destroy", run_refused_destroy },
+	{ "over_room", run_over_room },
 	{ "random", run_random },
 };
 

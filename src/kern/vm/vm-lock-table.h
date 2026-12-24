@@ -66,11 +66,15 @@ vm_lock_table_room(
 	struct vm_lock_table *table,
 	size_t more);
 
-/* Puts a record into the table.  The caller made room; an overlap stops the kernel. */
+/*
+ * Puts records into the table, linked in falling address order (a single
+ * record is a list of one).  The caller made room; an overlap stops the
+ * kernel.
+ */
 void
 vm_lock_table_insert(
 	struct vm_lock_table *table,
-	struct vm_lock_range *range);
+	struct vm_lock_range *records);
 
 /* Whether one range holds [start, end) with something left on both sides. */
 int

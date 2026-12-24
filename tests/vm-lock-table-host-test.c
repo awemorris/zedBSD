@@ -244,6 +244,71 @@ check_insert_and_search(void)
 	empty(&table);
 }
 
+/* Several records go in together, each between the ones already there. */
+static void
+check_insert_list(void)
+{
+	struct vm_lock_table table = { 0 };
+	struct vm_lock_range *list;
+	struct vm_lock_range *range;
+	struct vm_lock_range *other;
+	size_t n;
+
+	add(&table, 4, 6, 0, 1, 0);
+	add(&table, 10, 12, 0, 1, 0);
+
+	/* In falling order: above, between, just above a record and below all. */
+	list = record(0, 1, 0, 1, 0);
+	range = record(6, 7, 0, 1, 0);
+	range->next = list;
+	list = range;
+	range = record(8, 9, 0, 1, 0);
+	range->next = list;
+	list = range;
+	range = record(14, 15, 0, 1, 0);
+	range->next = list;
+	list = range;
+	CHECK(vm_lock_table_room(&table, 4) == 0);
+	vm_lock_table_insert(&table, list);
+	CHECK(table.count == 6);
+	CHECK(table.bytes == 8U * KERN_PAGE_SIZE);
+	EXPECT(&table, 0, 0, 1);
+	EXPECT(&table, 1, 4, 6);
+	EXPECT(&table, 2, 6, 7);
+	EXPECT(&table, 3, 8, 9);
+	EXPECT(&table, 4, 10, 12);
+	EXPECT(&table, 5, 14, 15);
+	for (n = 0; n < table.count; n++)
+		CHECK(table.ranges[n]->next == NULL);
+
+	/* A list that overlaps itself, or rises, stops the kernel before anything moves. */
+	CHECK(vm_lock_table_room(&table, 2) == 0);
+	range = record(2, 4, 0, 1, 0);
+	other = record(1, 3, 0, 1, 0);
+	range->next = other;
+	CHECK_FATAL(vm_lock_table_insert(&table, range));
+	kern_free(range);
+	kern_free(other);
+	range = record(1, 2, 0, 1, 0);
+	other = record(2, 3, 0, 1, 0);
+	range->next = other;
+	CHECK_FATAL(vm_lock_table_insert(&table, range));
+	kern_free(range);
+	kern_free(other);
+
+	/* So does a later record of the list that reaches into one of the table. */
+	range = record(16, 17, 0, 1, 0);
+	other = record(11, 13, 0, 1, 0);
+	range->next = other;
+	CHECK_FATAL(vm_lock_table_insert(&table, range));
+	kern_free(range);
+	kern_free(other);
+	CHECK(table.count == 6);
+	CHECK(table.bytes == 8U * KERN_PAGE_SIZE);
+	EXPECT(&table, 4, 10, 12);
+	empty(&table);
+}
+
 static void
 check_settle(void)
 {
@@ -636,6 +701,7 @@ int
 main(void)
 {
 	check_insert_and_search();
+	check_insert_list();
 	check_settle();
 	check_remove();
 	check_splits();

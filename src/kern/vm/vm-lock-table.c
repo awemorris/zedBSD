@@ -106,24 +106,57 @@ vm_lock_table_room(
 }
 
 /*
- * Puts a record into its place by address.
+ * Puts records into their places by address, in one pass over the array.
+ *
+ * The list is in falling address order, so the records are merged from the
+ * top down and each record of the table moves at most once.
  */
 void
 vm_lock_table_insert(
 	struct vm_lock_table *table,
-	struct vm_lock_range *range)
+	struct vm_lock_range *records)
 {
+	struct vm_lock_range *record;
+	struct vm_lock_range *above;
+	struct vm_lock_range *next;
+	size_t total;
 	size_t index;
+	size_t read;
+	size_t write;
 
-	/* Finds the first record that ends past the start: the one it must not reach into. */
-	index = lock_table_index(table, range->start);
-	if (index < table->count &&
-	    table->ranges[index]->start < range->start + range->size)
-		HAL_FATAL("overlapping VM lock ranges");
+	/*
+	 * Before anything moves, checks that no record reaches into one of
+	 * the table or into the record before it in the list.
+	 */
+	total = 0;
+	above = NULL;
+	for (record = records; record != NULL; record = record->next) {
+		index = lock_table_index(table, record->start);
+		if (index < table->count &&
+		    table->ranges[index]->start < record->start + record->size)
+			HAL_FATAL("overlapping VM lock ranges");
+		if (above != NULL && above->start < record->start + record->size)
+			HAL_FATAL("overlapping or unordered VM lock ranges");
+		above = record;
+		total++;
+	}
+	if (table->count + total > table->capacity)
+		HAL_FATAL("VM lock table has no room");
 
-	/* Puts it there and counts its bytes. */
-	lock_table_place(table, index, range);
-	table->bytes += range->size;
+	/* The records below read have not moved; the slots from write up are filled. */
+	read = table->count;
+	write = table->count + total;
+	for (record = records; record != NULL; record = next) {
+		next = record->next;
+		record->next = NULL;
+
+		/* Moves up the records that start above this one, then puts it below them. */
+		while (read > 0 && table->ranges[read - 1U]->start > record->start)
+			table->ranges[--write] = table->ranges[--read];
+		table->ranges[--write] = record;
+		table->bytes += record->size;
+	}
+	table->count += total;
 }
 
 /*
