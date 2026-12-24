@@ -14,6 +14,11 @@
  * an empty cell as a space, so a text is found across the two cells of a
  * wide character but never inside one.  Letters of ASCII are found
  * whatever their case.  A text is not found across the end of a line.
+ *
+ * Combining characters that compose with their base (marks.h) read as the
+ * composed character, on the screen and in the text looked for; the other
+ * combining characters are not looked at, so a plain letter also finds the
+ * accented one written in two characters.
  */
 
 #include "terminal.h"
@@ -59,8 +64,6 @@ terminal_search_bar_column(
 	count = terminal_search_decode(text, length, query, TERMINAL_SEARCH_LENGTH);
 	column = 6U;
 	for (i = 0; i < count; i++) {
-		if (terminal_width_combining(query[i]))
-			continue;
 		wide = terminal_width_wide(query[i], ambiguous_wide);
 		column++;
 		if (wide)
@@ -74,8 +77,9 @@ terminal_search_bar_column(
 /*
  * Reads a text (UTF-8, length bytes) into the code points the search
  * looks for, ASCII letters folded to lower case; a byte that does not
- * start a whole character is left out.  Returns how many there are (at
- * most capacity).
+ * start a whole character is left out.  A combining character is joined to
+ * the character before it where the two compose, and left out where they do
+ * not.  Returns how many there are (at most capacity).
  */
 size_t
 terminal_search_decode(
@@ -86,16 +90,18 @@ terminal_search_decode(
 {
 	const unsigned char *bytes;
 	uint32_t codepoint;
+	uint32_t composed;
 	size_t at;
 	size_t count;
 	unsigned remaining;
 	unsigned index;
+	int combining;
 
 	/* Each character in turn while there is room. */
 	bytes = (const unsigned char *)text;
 	at = 0;
 	count = 0;
-	while (at < length && count < capacity) {
+	while (at < length) {
 		/* The first byte says how many follow. */
 		codepoint = bytes[at];
 		remaining = 0U;
@@ -123,6 +129,21 @@ terminal_search_decode(
 
 		/* A character cut short is left out. */
 		if (index < remaining)
+			break;
+
+		/* A combining character joins the one before where they compose, and is not counted. */
+		combining = terminal_width_combining(codepoint);
+		if (combining) {
+			composed = 0U;
+			if (count > 0)
+				composed = terminal_marks_pair(query[count - 1], codepoint);
+			if (composed != 0U)
+				query[count - 1] = composed;
+			continue;
+		}
+
+		/* A full query takes no more. */
+		if (count >= capacity)
 			break;
 
 		/* One more character to look for. */
@@ -329,8 +350,12 @@ search_read(
 {
 	const struct terminal_cell *cell;
 	const struct terminal_cell *next;
-	unsigned column;
+	uint32_t marks[TERMINAL_MARKS_MAX];
 	uint32_t codepoint;
+	uint32_t composed;
+	unsigned column;
+	unsigned mark_count;
+	unsigned mark;
 
 	/* Nothing read yet. */
 	text->count = 0;
@@ -349,6 +374,14 @@ search_read(
 		codepoint = cell->codepoint;
 		if (codepoint == 0U)
 			codepoint = ' ';
+
+		/* Its combining characters compose with it where they can; the others are not looked at. */
+		mark_count = terminal_marks_read(cell->marks, marks);
+		for (mark = 0U; mark < mark_count; mark++) {
+			composed = terminal_marks_pair(codepoint, marks[mark]);
+			if (composed != 0U)
+				codepoint = composed;
+		}
 
 		/* The character, where it starts, and its width (two when the next cell is its right half). */
 		text->codepoints[text->count] = search_fold(codepoint);
