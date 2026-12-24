@@ -9,9 +9,18 @@
 # that their checksum line and exit status agree.  The last line is
 # "run-diff: PASS <seeds>" or "run-diff: FAIL <seeds>".
 #
-# usage: sh run-diff.sh --seeds A-B [--size N] --modes interp-O0,interp-O1[,qemu-ARCH-O0,...] --out DIR [--tools DIR --sysroot DIR]
+# usage: sh run-diff.sh --seeds A-B [--size N] --modes interp-O0,interp-O1[,host-O2,clang-O1,qemu-ARCH-O0,...] --out DIR [--tools DIR --sysroot DIR]
 #
 # A mode is one of:
+#
+#   host-O0, host-O1, host-O2, host-Os: the program is compiled to an x86_64
+#     object by the cc in --tools DIR, linked with the host's C library by the
+#     host's C compiler (ZCC_HOST_CC, or cc) and run on the host, which must
+#     be x86_64.
+#
+#   clang-O0, clang-O1, clang-O2, clang-Os: the program is built by clang
+#     (ZCC_CLANG, or clang) for the host and run there, as a reference that
+#     shares no code with cc.
 #
 #   interp-O0, interp-O1 (optionally with a target, interp-O1-arm64): the
 #     program runs in the IR interpreter through ccrun, with or without the
@@ -38,7 +47,7 @@ set -u
 script_dir=$(cd "$(dirname "$0")" && pwd)
 tree=$(cd "$script_dir/../../../.." && pwd)
 
-usage="usage: sh run-diff.sh --seeds A-B [--size N] --modes interp-O0,interp-O1[,qemu-ARCH-O0,...] --out DIR [--tools DIR --sysroot DIR]"
+usage="usage: sh run-diff.sh --seeds A-B [--size N] --modes interp-O0,interp-O1[,host-O2,clang-O1,qemu-ARCH-O0,...] --out DIR [--tools DIR --sysroot DIR]"
 
 # Refuses a call without arguments with the usage line.
 if [ $# -eq 0 ]; then
@@ -105,6 +114,14 @@ for mode in $mode_list; do
 			exit 2
 		fi
 		;;
+	host-O0|host-O1|host-O2|host-Os)
+		if [ -z "$tools" ] || [ ! -x "$tools/cc" ]; then
+			echo "run-diff: mode $mode needs --tools DIR with a cc" >&2
+			exit 2
+		fi
+		;;
+	clang-O0|clang-O1|clang-O2|clang-Os)
+		;;
 	qemu-*-O0|qemu-*-O1)
 		if [ -z "$tools" ] || [ ! -x "$tools/cc" ]; then
 			echo "run-diff: mode $mode needs --tools DIR with a cc" >&2
@@ -132,6 +149,13 @@ fi
 
 work=$outdir/work
 mkdir -p "$work"
+
+# Runs a program built for the host and writes its output and status.
+run_built() {
+	timeout "$limit" "$1" > "$2" 2>&1
+	code=$?
+	echo "status $code" >> "$2"
+}
 
 # Runs one program in one mode and writes the result to the result file:
 # the program's output, then a last line "status N" (or "status none" when
@@ -166,6 +190,25 @@ run_mode() {
 			echo "status none" >> "$run_result"
 			;;
 		esac
+		;;
+	host-*)
+		level=${run_mode_name#host-}
+		if timeout "$limit" "$tools/cc" -std=c89 -$level -nostdinc --target x86_64 --sysroot "${sysroot:-/}" -c -o "$work/obj-$run_mode_name.o" "$run_program" > "$run_raw" 2>&1 &&
+		   timeout "$limit" "${ZCC_HOST_CC:-cc}" -no-pie -o "$work/prog-$run_mode_name" "$work/obj-$run_mode_name.o" >> "$run_raw" 2>&1; then
+			run_built "$work/prog-$run_mode_name" "$run_result"
+		else
+			cp "$run_raw" "$run_result"
+			echo "status none" >> "$run_result"
+		fi
+		;;
+	clang-*)
+		level=${run_mode_name#clang-}
+		if timeout "$limit" "${ZCC_CLANG:-clang}" -std=c89 -$level -w -o "$work/prog-$run_mode_name" "$run_program" > "$run_raw" 2>&1; then
+			run_built "$work/prog-$run_mode_name" "$run_result"
+		else
+			cp "$run_raw" "$run_result"
+			echo "status none" >> "$run_result"
+		fi
 		;;
 	qemu-*)
 		rest=${run_mode_name#qemu-}

@@ -666,6 +666,49 @@ test_x64_chain(void)
 	run_free(&result);
 }
 
+/*
+ * Checks the edge of the rel8 range after growth: a jump made long between a
+ * branch and its target can leave the distance at 127 or push it to 128, and
+ * one that begins at the target does not count.
+ */
+static void
+test_x64_stretched_edges(void)
+{
+	static const unsigned char reaches[] = { 0xeb, 0x7f };
+	static const unsigned char too_far[] = { 0xe9, 0x80, 0x00, 0x00, 0x00 };
+	static const unsigned char far_after_reaches[] = { 0xe9, 0x42, 0x01, 0x00, 0x00 };
+	static const unsigned char at_target[] = { 0xe9, 0xc8, 0x00, 0x00, 0x00 };
+	struct as_target_ops counting;
+	struct run result;
+
+	/* The jump inside grows from 2 to 5 bytes, taking the distance from 124 to 127: the outer one stays short. */
+	run_x64(&result, ".text\njmp L1\njmp F\n.space 122\nL1:\n.space 200\nF:\n");
+	CHECK_I64(result.status, 0);
+	expect_at(&result, 0, reaches, 2);
+	expect_at(&result, 2, far_after_reaches, 5);
+	CHECK_U64(run_section(&result, ".text")->data.length, 329);
+	run_free(&result);
+
+	/* One byte more and the growth takes it to 128: the outer one is long too, and the first check sees it, so two passes settle both. */
+	counting = *as_target_ops_for(ZC_ARCH_X86_64);
+	counting.instruction = counting_instruction;
+	x64_instructions = 0;
+	run_with(&result, &counting, ".text\njmp L1\njmp F\n.space 123\nL1:\n.space 200\nF:\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(x64_instructions, 4);
+	expect_at(&result, 0, too_far, 5);
+	CHECK_U64(run_section(&result, ".text")->data.length, 333);
+	run_free(&result);
+
+	/* A jump that begins at the target grows after the label, which stays 127 bytes ahead. */
+	run_x64(&result, ".text\njmp L1\n.space 127\nL1:\njmp F\n.space 200\nF:\n");
+	CHECK_I64(result.status, 0);
+	expect_at(&result, 0, reaches, 2);
+	expect_at(&result, 129, at_target, 5);
+	CHECK_U64(run_section(&result, ".text")->data.length, 334);
+	run_free(&result);
+}
+
 /* Checks alignment between a jump and its target, and the sections' own jumps, which do not move one another. */
 static void
 test_x64_align_and_sections(void)
@@ -784,6 +827,7 @@ main(void)
 	test_relax_plain();
 	test_x64_edges();
 	test_x64_chain();
+	test_x64_stretched_edges();
 	test_x64_align_and_sections();
 	test_x64_targets();
 	test_x64_not_shortened();
