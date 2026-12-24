@@ -24,8 +24,7 @@
 #include <stdint.h>
 #include <sys/types.h>
 #include <time.h>
-
-struct truetype_face;
+#include <truetype/truetype.h>
 
 /* The window's size until the compositor gives one. */
 #define TE_WIDTH		900U
@@ -212,11 +211,13 @@ struct te_text_face {
 };
 
 /*
- * How many faces a text has: the main font, a fallback, and the colour emoji
+ * How many faces a text has: the main font, a fallback, the colour emoji
  * font (opened the first time a character neither of the others has is
- * drawn, ws102-p019).
+ * drawn), then a face for each script's or signs' font (the face of a script
+ * is TE_TEXT_SCRIPT + enum truetype_script - 1).
  */
-#define TE_TEXT_FACES		3
+#define TE_TEXT_SCRIPT		3
+#define TE_TEXT_FACES		(TE_TEXT_SCRIPT + TRUETYPE_SCRIPTS)
 #define TE_TEXT_EMOJI		KEILAND_DATADIR "/fonts/keiland-emoji.ttf"
 
 /*
@@ -228,6 +229,8 @@ struct te_text {
 	struct te_text_face faces[TE_TEXT_FACES];
 	int face_count;
 	int emoji_tried;
+	/* The scripts' fonts tried (bit enum truetype_script - 1). */
+	unsigned scripts_tried;
 	struct te_glyph *cache;
 	unsigned cache_size;
 	unsigned cache_used;

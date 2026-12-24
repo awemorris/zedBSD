@@ -43,11 +43,13 @@ struct terminal_run_result {
  * (the monospaced font for the signs and the box drawing, NULL for none),
  * fallback (CJK, NULL for none) and emoji (the colour emoji font, read the
  * first time a character only it has is drawn, NULL for none) are font
- * files and last as long as the run; font_default is the font opened in
- * font's place when font cannot be (one the user kept that is gone; NULL:
- * the run then fails); pixels is the font's
- * size at 96 dots an inch (pixels_given when the user chose it, which
- * wins over the size kept), scale the screen's in 96ths (0 for 96).
+ * files, and scripts is the directory of the fonts of other scripts and of
+ * signs (read as a character needs them, NULL for none); all of these last as
+ * long as the run.  font_default is the font opened in font's place when
+ * font cannot be (one the user kept that is gone; NULL: the run then fails);
+ * pixels is the font's size at 96 dots an inch (pixels_given when the user
+ * chose it, which wins over the size kept), scale the screen's in 96ths (0
+ * for 96).
  * columns and rows are the grid the window opens with; timeout ends the
  * run after so many seconds (0 for none); token names the run in the log
  * lines; about is what Help > About writes on the screen (NULL for
@@ -80,6 +82,7 @@ struct terminal_run_options {
 	const char *companion;
 	const char *fallback;
 	const char *emoji;
+	const char *scripts;
 	unsigned pixels;
 	int pixels_given;
 	unsigned scale;
