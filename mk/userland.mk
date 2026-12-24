@@ -167,6 +167,11 @@ programs: $(PROGRAM_STAMPS)
 # Special Dependency Rules
 #
 
+# Every image carries the project's license and the notice the C library's
+# regular expressions ask for in binaries, whichever packages it selects:
+# each selected package needs zedbsd, so the root takes it with them.
+$(filter-out $(BUILD)/packages/zedbsd/.stamp,$(PROGRAM_STAMPS)): $(BUILD)/packages/zedbsd/.stamp
+
 # The single program is linked after every package that puts a program in it.
 $(BUILD)/packages/crunch/.stamp: $(filter $(foreach p,$(CONFIG_USERLAND_SINGLEBINARY),$(BUILD)/packages/$(p)/.stamp),$(PROGRAM_STAMPS))
 
