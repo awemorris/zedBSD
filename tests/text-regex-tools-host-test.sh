@@ -153,6 +153,33 @@ check awk-bad-byte-gsub 'XcXaXfX?X' "$(printf 'caf\351\n' | run awk '{gsub(/x*/,
 check sed-empty-first-line x "$(printf '\n' | run sed 's/^$/x/')"
 check sed-empty-matches 'X漢XéX' "$(echo '漢é' | run sed 's/x*/X/g')"
 check ed-empty-matches 'X漢XéX' "$(printf 'a\n漢é\n.\ns/x*/X/g\np\nQ\n' | run ed -s)"
+
+# ed reports the bytes it read or wrote, not the characters, unless -s or - is given.
+printf 'ab\n漢é\n' >e1
+printf 'ab\ncd' >e2
+: >e3
+check ed-count-start 9 "$(echo q | run ed e1)"
+check ed-count-start-s '' "$(echo q | run ed -s e1)"
+check ed-count-start-dash '' "$(echo q | run ed - e1)"
+check ed-count-start-prompt '9
+*' "$(echo q | run ed -p '*' e1)"
+check ed-count-no-newline '5
+6' "$(printf 'w e4\nq\n' | run ed e2)"
+check ed-count-written 6 "$(wc -c <e4 | tr -d ' ')"
+check ed-count-empty 0 "$(echo q | run ed e3)"
+check ed-count-read '5
+9
+15' "$(printf 'r e1\nw e4\nq\n' | run ed e2)"
+check ed-count-read-s '' "$(printf 'r e1\nw e4\n1w e5\nq\n' | run ed -s e2)"
+check ed-count-range '9
+3
+6
+9' "$(printf '1w e4\n2w e4\n1,2w e4\nq\n' | run ed e1)"
+check ed-count-failed '9
+?
+?
+?' "$(printf 'r no/file\nw no/file\nr .\nQ\n' | run ed e1)"
+check ed-count-no-file '' "$(echo q | run ed no-file)"
 check sed-dot 'XX' "$(echo '漢é' | run sed 's/./X/g')"
 check sed-word-edges 'X漢éX aX' "$(echo '漢é a' | run sed 's/\b/X/g;s/Xa/a/')"
 

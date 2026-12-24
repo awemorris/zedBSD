@@ -32,6 +32,7 @@ struct editor {
 	int modified;
 	int error;
 	int verbose;
+	int silent;
 	const char *prompt;
 	char *filename;
 };
@@ -50,6 +51,7 @@ struct text_builder {
 
 static void usage(void);
 static int read_file_at(struct editor *editor, const char *path, size_t position);
+static void print_byte_count(const struct editor *editor, size_t bytes);
 static int editor_loop(struct editor *editor, FILE *stream);
 static int execute_command(struct editor *editor, FILE *stream, char *line, int *quit);
 static int parse_range(struct editor *editor, const char **cursor, struct range *range);
@@ -99,9 +101,10 @@ main(
 
 		/* Handles the selected command-line operation. */
 		if (strcmp(argv[index], "-s") == 0 ||
-		    strcmp(argv[index], "-") == 0)
+		    strcmp(argv[index], "-") == 0) {
+			editor.silent = 1;
 			index++;
-		else if (strcmp(argv[index], "-p") == 0 && index + 1 < argc) {
+		} else if (strcmp(argv[index], "-p") == 0 && index + 1 < argc) {
 			editor.prompt = argv[index + 1];
 			index += 2;
 		} else {
@@ -168,12 +171,14 @@ read_file_at(
 	FILE *stream;
 	char *line;
 	size_t capacity;
+	size_t bytes;
 	long length;
 	int status;
 
 	stream = fopen(path, "r");
 	line = NULL;
 	capacity = 0;
+	bytes = 0;
 	status = 0;
 
 	/* Handles the stream availability. */
@@ -182,6 +187,9 @@ read_file_at(
 
 	/* Process each remaining element. */
 	while ((length = command_read_line(stream, &line, &capacity)) > 0) {
+		/* Counts what the file holds, its newlines included. */
+		bytes += (size_t)length;
+
 		/* Handles the line condition. */
 		if (line[length - 1] == '\n')
 			line[--length] = '\0';
@@ -198,8 +206,25 @@ read_file_at(
 		status = -1;
 	free(line);
 
+	/* Reports the size of a file that was read to its end. */
+	if (status == 0)
+		print_byte_count(editor, bytes);
+
 	/* Returns the computed result. */
 	return status;
+}
+
+/* Writes the number of bytes read or written, unless -s was given. */
+static void
+print_byte_count(
+	const struct editor *editor,
+	size_t bytes)
+{
+	/* With -s nothing is reported. */
+	if (editor->silent)
+		return;
+
+	printf("%zu\n", bytes);
 }
 
 /* Supports the editor loop operation. */
@@ -1216,9 +1241,12 @@ write_atomic(
 	char *temporary;
 	int descriptor;
 	size_t index;
+	size_t length;
+	size_t bytes;
 	int status;
 
 	path_length = strlen(path);
+	bytes = 0;
 	status = -1;
 
 	/* Handles the path length condition. */
@@ -1243,12 +1271,13 @@ write_atomic(
 
 	/* Process each remaining element. */
 	for (index = first; index <= last; index++) {
+		length = strlen(editor->buffer.line[index]);
+
 		/* Handles a failed command write all operation. */
-		if (command_write_all(descriptor, editor->buffer.line[index],
-				      strlen(editor->buffer.line[index])) !=
-			0 ||
+		if (command_write_all(descriptor, editor->buffer.line[index], length) != 0 ||
 		    command_write_all(descriptor, "\n", 1) != 0)
 			goto close_file;
+		bytes += length + 1;
 	}
 
 	/* Handles a failed fsync operation. */
@@ -1266,6 +1295,9 @@ write_atomic(
 	if (rename(temporary, path) != 0)
 		goto close_file;
 	status = 0;
+
+	/* The file is in place: reports its size. */
+	print_byte_count(editor, bytes);
 
 close_file:
 
