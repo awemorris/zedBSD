@@ -250,6 +250,7 @@ canvas_draw_image(
 		last_row = surface->height;
 	else
 		last_row = (int)ceil(bottom);
+
 	/* A clip that is a box of pixels cuts the columns and rows (the picture is read at the same points). */
 	clip = surface->state.clip;
 	if (clip != NULL) {

@@ -38,7 +38,6 @@
 /* What two coverages multiplied (in 0 to 255) must pass for two glyphs to overlap. */
 #define CANVAS_OVERLAP_LEVEL	24U
 
-
 /*
  * The spacing of a text being walked, code point by code point from its
  * first: the grapheme clusters so far, whether the one at hand shows
@@ -65,6 +64,7 @@ static void canvas_text_anchor(const struct canvas_state *state, int rtl, double
 static double canvas_text_baseline(const struct vec_matrix *matrix, double baseline);
 static int canvas_text_place(struct canvas_spacer *spacer, struct text_system *system, const struct text_font *font, const uint32_t *code_points, size_t count, struct canvas_placed *placed, double *width);
 static int canvas_text_glyphs(struct canvas_surface *surface, struct text_system *system, const struct text_font *font, const uint32_t *code_points, size_t count, const struct canvas_placed *placed, double start, double baseline, int *handled, int *note);
+static size_t canvas_text_cut(struct canvas_quad *quads, size_t count, const int box[4]);
 static void canvas_text_paint(struct canvas_surface *surface, const struct canvas_quad *quads, size_t count, struct canvas_mask *const *masks, int *note);
 static int canvas_text_overlaps(const struct canvas_quad *quads, size_t count, const struct canvas_quad *quad, struct canvas_mask *const *masks);
 static int canvas_text_outlines(struct canvas_surface *surface, struct text_system *system, const struct text_font *font, const uint32_t *code_points, size_t count, const struct canvas_placed *placed, double start, double baseline, int stroke, int *note);
@@ -679,6 +679,7 @@ canvas_text_glyphs(
 	unsigned phase_x;
 	unsigned phase_y;
 	size_t quad_count;
+	size_t painted;
 	size_t index;
 	int overlaps;
 	int usable;
@@ -728,7 +729,10 @@ canvas_text_glyphs(
 		return ENOMEM;
 	}
 
-	/* The quad of each glyph that reaches into the box, its pen at a quarter of a pixel. */
+	/*
+	 * The quad of each glyph with ink, whole, its pen at a quarter of a pixel; the box cuts
+	 * them after the overlaps are judged, so that a clip does not change how a text is drawn.
+	 */
 	linear[0] = state->matrix.a;
 	linear[1] = state->matrix.b;
 	linear[2] = state->matrix.c;
@@ -765,7 +769,7 @@ canvas_text_glyphs(
 		if (image.mask == NULL)
 			continue;
 
-		/* The mask's rectangle at the pen, cut to the box. */
+		/* The mask's rectangle at the pen. */
 		quad = &quads[quad_count];
 		quad->left = column + image.left;
 		quad->top = row + image.top;
@@ -775,22 +779,6 @@ canvas_text_glyphs(
 		quad->coverage = 255U;
 		quad->mask_x = 0;
 		quad->mask_y = 0;
-		if (quad->left < box[0]) {
-			quad->mask_x = box[0] - quad->left;
-			quad->left = box[0];
-		}
-		if (quad->top < box[1]) {
-			quad->mask_y = box[1] - quad->top;
-			quad->top = box[1];
-		}
-		if (quad->right > box[2])
-			quad->right = box[2];
-		if (quad->bottom > box[3])
-			quad->bottom = box[3];
-		if (quad->right <= quad->left || quad->bottom <= quad->top) {
-			canvas_mask_release(image.mask);
-			continue;
-		}
 		masks[quad_count] = image.mask;
 		quad->mask = (uint32_t)quad_count + 1U;
 		quad_count++;
@@ -806,7 +794,8 @@ canvas_text_glyphs(
 	/* The quads painted, the whole text at once. */
 	if (error == 0 && usable) {
 		*handled = 1;
-		canvas_text_paint(surface, quads, quad_count, masks, note);
+		painted = canvas_text_cut(quads, quad_count, box);
+		canvas_text_paint(surface, quads, painted, masks, note);
 	}
 
 	/* The holds of the masks, and the lists. */
@@ -815,6 +804,46 @@ canvas_text_glyphs(
 	free(masks);
 	free(quads);
 	return error == ENOMEM ? ENOMEM : 0;
+}
+
+/*
+ * Cuts the quads of a text to the box of pixels the drawing may change and
+ * drops those left empty, keeping their order; returns how many are left.
+ */
+static size_t
+canvas_text_cut(
+	struct canvas_quad *quads,
+	size_t count,
+	const int box[4])
+{
+	struct canvas_quad quad;
+	size_t kept;
+	size_t index;
+
+	/* Each quad, moved up over those dropped before it. */
+	kept = 0;
+	for (index = 0; index < count; index++) {
+		quad = quads[index];
+		if (quad.left < box[0]) {
+			quad.mask_x += box[0] - quad.left;
+			quad.left = box[0];
+		}
+		if (quad.top < box[1]) {
+			quad.mask_y += box[1] - quad.top;
+			quad.top = box[1];
+		}
+		if (quad.right > box[2])
+			quad.right = box[2];
+		if (quad.bottom > box[3])
+			quad.bottom = box[3];
+		if (quad.right <= quad.left || quad.bottom <= quad.top)
+			continue;
+		quads[kept] = quad;
+		kept++;
+	}
+
+	/* Succeeded: the quads left stand at the front. */
+	return kept;
 }
 
 /*
