@@ -2218,8 +2218,8 @@ static const struct a64_vector vec_imm_vectors[] = {
 
 /*
  * The loads and stores of structures.  Rn is the base, bit 23 the post-index with Rm in bits 20:16 (31 for the number of
- * bytes transferred).  The lane of a single structure is in Q, S and size.  The last three write a list as a range or
- * name x30 as lr.
+ * bytes transferred).  The lane of a single structure is in Q, S and size.  The last ones write a list as a range,
+ * name x30 as lr, and post-index by one element of each size.
  */
 static const struct a64_vector vec_mem_vectors[] = {
 	{ "ld1 { v17.8b }, [x9]", 0x0C407131U, "LD1: 0x0C407000 | 17 | 9<<5" },
@@ -2328,7 +2328,12 @@ static const struct a64_vector vec_mem_vectors[] = {
 	{ "ld4r { v4.2d, v5.2d, v6.2d, v7.2d }, [x9]", 0x4D60ED24U, "LD4R: 0x0D60E000 | 4 | 9<<5 | Q<<30 | 0xC00 (size)" },
 	{ "ld4 { v29.8b-v0.8b }, [x9]", 0x0C40013DU, "LD4: 0x0C400000 | 29 | 9<<5, a range over v31" },
 	{ "ld2 { v15.b-v16.b }[15], [x9]", 0x4D601D2FU, "LD2: 0x0D600000 | 9<<5 | Q<<30 | 0x1C0F (RD_LDLANE), a range" },
-	{ "ld1 { v17.8b }, [x9], lr", 0x0CDE7131U, "LD1: 0x0C407131 | 1<<23 | 30<<16, post-index by x30" }
+	{ "ld1 { v17.8b }, [x9], lr", 0x0CDE7131U, "LD1: 0x0C407131 | 1<<23 | 30<<16, post-index by x30" },
+	{ "ld1 { v1.h }[7], [x9], #2", 0x4DDF5921U, "LD1: 0x0D400000 | 9<<5 | 1 | Q<<30 | 0x5800 (RD_LDLANE) | 1<<23 | 31<<16" },
+	{ "ld2 { v2.s, v3.s }[3], [x9], #8", 0x4DFF9122U, "LD2: 0x0D600000 | 9<<5 | 2 | Q<<30 | 0x9000 (RD_LDLANE) | 1<<23 | 31<<16" },
+	{ "st4 { v4.d, v5.d, v6.d, v7.d }[1], [x9], #32", 0x4DBFA524U, "ST4: 0x0D202000 | 9<<5 | 4 | Q<<30 | 0x8400 (RD_LDLANE) | 1<<23 | 31<<16" },
+	{ "ld1r { v5.4s }, [x9], #4", 0x4DDFC925U, "LD1R: 0x0D40C000 | 9<<5 | 5 | Q<<30 | 2<<10 (size) | 1<<23 | 31<<16" },
+	{ "ld3r { v6.2d, v7.2d, v8.2d }, [x9], #24", 0x4DDFED26U, "LD3R: 0x0D40E000 | 9<<5 | 6 | Q<<30 | 3<<10 (size) | 1<<23 | 31<<16" }
 };
 
 /*
