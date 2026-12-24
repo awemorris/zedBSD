@@ -2004,6 +2004,12 @@ greeter_submit(
 	if (attempting)
 		greeter_erase();
 
+	/* Enter with no PIN typed asks nothing and says nothing; an empty password goes, for the account that has one. */
+	if (greeter_password_length == 0U && !attempting) {
+		if (greeter_style == KL_BACKEND_STYLE_PIN || greeter_style == KL_BACKEND_STYLE_KEY)
+			return;
+	}
+
 	/* A PIN is four to six digits; a shorter one is not sent (it would count as a wrong one). */
 	if (greeter_style == KL_BACKEND_STYLE_PIN && (greeter_password_length < GREETER_PIN_MIN || greeter_password_length > GREETER_PIN_MAX)) {
 		snprintf(greeter_message, sizeof(greeter_message), "%s", kl_tr("A PIN has four to six digits."));
