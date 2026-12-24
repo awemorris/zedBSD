@@ -55,6 +55,18 @@ enum zed_rx_assert {
 /* Set by __zed_rx_tree_finish: any of the three above; the resolver splits this node. */
 #define ZED_RX_NODE_RESOLVE 0x80U
 
+/*
+ * OPT, STAR: at least one time of the same repetition has taken part before
+ * this node, so it does not add an empty one.
+ */
+#define ZED_RX_NODE_TAIL 0x100U
+
+/*
+ * Set by __zed_rx_tree_finish: the node holds a BACKREF, or a GROUP that some
+ * BACKREF names (itself included).
+ */
+#define ZED_RX_NODE_LIVE 0x200U
+
 /* No program. */
 #define ZED_RX_NO_PROGRAM ((size_t)-1)
 
@@ -116,6 +128,9 @@ struct zed_rx_tree {
 	/* Set by __zed_rx_tree_finish from the root's flags. */
 	int has_backref;
 	int has_minimal;
+
+	/* Set by __zed_rx_tree_finish: bit g is 1 when a BACKREF names group g (1 .. 9). */
+	unsigned referenced;
 };
 
 /* Makes an empty tree. */
@@ -146,19 +161,20 @@ struct zed_rx_node *__zed_rx_node_copy(struct zed_rx_tree *tree, const struct ze
 
 /*
  * The repetition body{min,max} (max -1: no limit; 0 <= min <= 255, max -1 or
- * min <= max <= 255), expanded as in design 5.4: min copies one after another,
+ * min <= max <= 255), expanded: min copies one after another,
  * then max - min nested OPTs, or one STAR.  Each copy is marked ITERATION and,
- * with minimal, each OPT and STAR is marked MINIMAL.  body is used as the first
+ * with minimal, each OPT and STAR is marked MINIMAL.  An OPT or STAR that a
+ * copy of the body comes before is marked TAIL.  body is used as the first
  * copy.  max 0 gives an EMPTY node.  Returns the node, or NULL (REG_ESPACE).
  */
 struct zed_rx_node *__zed_rx_repeat(struct zed_rx_tree *tree, struct zed_rx_node *body, int min, int max, int minimal);
 
 /*
- * Sets the HAS_*, RESOLVE, group_low and group_high of every node under the
- * root, and has_backref and has_minimal of the tree; then, in every RESOLVE
- * CAT, puts each run of two or more children that are not RESOLVE under one
- * new CAT child (design 6.2).  Returns REG_OK, or REG_ESPACE when a new node
- * cannot be made (the tree still owns everything).
+ * Sets the HAS_*, RESOLVE, LIVE, group_low and group_high of every node under
+ * the root, and has_backref, has_minimal and referenced of the tree; then, in
+ * every RESOLVE CAT, puts each run of two or more children that are not
+ * RESOLVE under one new CAT child.  Returns REG_OK, or REG_ESPACE when a new
+ * node cannot be made (the tree still owns everything).
  */
 int __zed_rx_tree_finish(struct zed_rx_tree *tree);
 

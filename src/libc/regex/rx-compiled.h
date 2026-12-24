@@ -30,9 +30,10 @@ struct zed_rx_compiled {
 
 /*
  * The match of regexec over a subject: fills pmatch[0 .. nmatch - 1] as
- * design 3.2 and returns REG_OK, or returns REG_NOMATCH or REG_ESPACE with
- * pmatch unchanged.  nmatch is already 0 for REG_NOSUB.  force_search 1 uses
- * the search of design 6.6 even without back references (for tests).
+ * POSIX.1-2024 XSH regcomp describes and returns REG_OK, or returns
+ * REG_NOMATCH or REG_ESPACE with pmatch unchanged.  nmatch is already 0 for
+ * REG_NOSUB.  force_search 1 uses the search of rx-search.h even without back
+ * references (for tests).
  */
 int __zed_rx_match(const struct zed_rx_compiled *compiled, const struct zed_rx_subject *subject, size_t nmatch, regmatch_t *pmatch, int force_search);
 

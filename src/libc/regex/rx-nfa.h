@@ -25,7 +25,7 @@ enum zed_rx_find {
 
 /*
  * Runs program number over the subject, starting threads at every character
- * start from from (subject start <= from <= end) on, as design 6.3.  sets is
+ * start from from (subject start <= from <= end) on.  sets is
  * the tree's set table.  Stores the match's byte offsets and the character
  * before the start (ZED_RX_CODE_NONE at the subject's start).  Returns REG_OK,
  * REG_NOMATCH, or REG_ESPACE.  Time O(characters x instructions), memory
@@ -42,10 +42,8 @@ int __zed_rx_leftmost(const struct zed_rx_pool *pool, size_t number, const struc
  * thread is alive and no seed is left ahead; *reached is the last position
  * processed.  accept is cleared over low .. *reached (upward) or *reached ..
  * high (downward) only; the caller looks only there.  seeds and accept have
- * window count + 1 positions.  When work is not NULL, the sum over the
- * processed positions of the threads alive there is added to it (design
- * 6.6).  Returns REG_OK or REG_ESPACE.
+ * window count + 1 positions.  Returns REG_OK or REG_ESPACE.
  */
-int __zed_rx_sweep(const struct zed_rx_pool *pool, size_t number, size_t entry, size_t exit, const struct zed_rx_set *sets, const struct zed_rx_window *window, const struct zed_rx_subject *subject, const struct zed_rx_bits *seeds, size_t low, size_t high, struct zed_rx_bits *accept, size_t *reached, unsigned long *work);
+int __zed_rx_sweep(const struct zed_rx_pool *pool, size_t number, size_t entry, size_t exit, const struct zed_rx_set *sets, const struct zed_rx_window *window, const struct zed_rx_subject *subject, const struct zed_rx_bits *seeds, size_t low, size_t high, struct zed_rx_bits *accept, size_t *reached);
 
 #endif

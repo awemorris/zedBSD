@@ -1,0 +1,145 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * What the search for back references remembers: what is left to match, the
+ * states it has been in, and the sets of positions it has worked out.
+ */
+
+#ifndef SRC_LIBC_REGEX_RX_MEMO_H
+#define SRC_LIBC_REGEX_RX_MEMO_H
+
+#include "src/libc/regex/rx-resolve.h"
+
+/* What a goal asks for. */
+enum zed_rx_goal_kind {
+	ZED_RX_GOAL_NODE,    /* node matches from here to end */
+	ZED_RX_GOAL_REST,    /* the children child .. of the CAT node match from here to end */
+	ZED_RX_GOAL_LOOP,    /* the STAR node has gone round: again, or stop at end */
+	ZED_RX_GOAL_CLOSE    /* the GROUP node ends here */
+};
+
+/* The number of no goal: everything has matched. */
+#define ZED_RX_GOAL_DONE 0xffffffffU
+
+/* The end of a goal is not decided yet. */
+#define ZED_RX_END_FREE ((size_t)-1)
+
+/* One thing left to match, and the number of the goal after it. */
+struct zed_rx_goal {
+	enum zed_rx_goal_kind kind;
+	const struct zed_rx_node *node;
+
+	/* REST: the first child left; 0 in the others. */
+	size_t child;
+
+	/* The position where the goal ends, or ZED_RX_END_FREE. */
+	size_t end;
+
+	/* The next goal, or ZED_RX_GOAL_DONE. */
+	uint32_t next;
+};
+
+/* Every goal made; equal goals have one number. */
+struct zed_rx_goals {
+	/* The goals by number; owned. */
+	struct zed_rx_goal *goal;
+	size_t count;
+	size_t room;
+
+	/* Open addressing: goal numbers, or ZED_RX_GOAL_DONE for an empty place; bucket_count is 0 or a power of two; owned. */
+	uint32_t *bucket;
+	size_t bucket_count;
+};
+
+/* Makes an empty table. */
+void __zed_rx_goals_init(struct zed_rx_goals *goals);
+
+/* Stores the number of a goal, making it if there is none like it.  Returns REG_OK or REG_ESPACE. */
+int __zed_rx_goals_intern(struct zed_rx_goals *goals, const struct zed_rx_goal *goal, uint32_t *number);
+
+/* Frees the table; it is then empty. */
+void __zed_rx_goals_free(struct zed_rx_goals *goals);
+
+/* A set of states, each width words; the first word is never ZED_RX_GOAL_DONE. */
+struct zed_rx_visited {
+	/* room places of width words, open addressing; a first word ZED_RX_GOAL_DONE is an empty place; owned. */
+	uint32_t *key;
+	size_t width;
+	size_t count;
+
+	/* 0 or a power of two. */
+	size_t room;
+};
+
+/* Makes an empty set for states of width words (at least 1). */
+void __zed_rx_visited_init(struct zed_rx_visited *visited, size_t width);
+
+/*
+ * Adds a state and stores 1 in added, or 0 when it was there.  A set that
+ * would pass ZED_RX_MEMO_BYTES_MAX is emptied first.  Returns REG_OK or
+ * REG_ESPACE.
+ */
+int __zed_rx_visited_add(struct zed_rx_visited *visited, const uint32_t *state, int *added);
+
+/* Removes every state. */
+void __zed_rx_visited_clear(struct zed_rx_visited *visited);
+
+/* Frees the set; it is then empty. */
+void __zed_rx_visited_free(struct zed_rx_visited *visited);
+
+/* One set of positions that was worked out. */
+struct zed_rx_memo_entry {
+	const struct zed_rx_node *node;
+
+	/* ZED_RX_UNSET for ends; for starts the first child (0 for the whole node). */
+	size_t child;
+
+	/* For ends the start; for starts the end, or ZED_RX_END_FREE for any end. */
+	size_t position;
+
+	struct zed_rx_bits bits;
+
+	/* The next entry of the same place of the table. */
+	struct zed_rx_memo_entry *next;
+};
+
+/* The sets asked for lately, in two halves: when the new half is full the old one is freed and the new one becomes the old. */
+struct zed_rx_memo {
+	struct zed_rx_context *context;
+
+	/* half[0] is the new one; each has bucket_count places; owned. */
+	struct zed_rx_memo_entry **half[2];
+	size_t bucket_count;
+
+	/* The bytes of the entries of each half. */
+	size_t bytes[2];
+};
+
+/* Makes an empty memo for the window of the context.  Returns REG_OK or REG_ESPACE (the memo is then empty). */
+int __zed_rx_memo_init(struct zed_rx_memo *memo, struct zed_rx_context *context);
+
+/*
+ * Gives the positions where node, begun at start, can end (the back
+ * references in it taken as any string).  The set stays valid until the
+ * second call after this one of __zed_rx_memo_ends or __zed_rx_memo_starts.
+ * Returns REG_OK or REG_ESPACE.
+ */
+int __zed_rx_memo_ends(struct zed_rx_memo *memo, const struct zed_rx_node *node, size_t start, const struct zed_rx_bits **ends);
+
+/*
+ * Gives the positions from which node can match up to end, or up to any
+ * position when end is ZED_RX_END_FREE; for a CAT only its children child ..
+ * one after another (child 0 for any other node).  Valid as long as the
+ * result of __zed_rx_memo_ends.  Returns REG_OK or REG_ESPACE.
+ */
+int __zed_rx_memo_starts(struct zed_rx_memo *memo, const struct zed_rx_node *node, size_t child, size_t end, const struct zed_rx_bits **starts);
+
+/* Frees every set; the memo is then empty. */
+void __zed_rx_memo_free(struct zed_rx_memo *memo);
+
+#endif

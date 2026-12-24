@@ -78,7 +78,7 @@ void __zed_rx_pool_init(struct zed_rx_pool *pool);
  * a CAT in the opposite order), with relaxed every BACKREF as any string
  * (ANY_ALL repeated); a BACKREF without relaxed is a caller error.  Every
  * node's part ends in a JUMP, and the node's entry and exit for this direction
- * are stored in the node (design 6.2).  The program accepts exactly the
+ * are stored in the node.  The program accepts exactly the
  * strings the root matches (reversed when backward), with the assertions in
  * place; from a node's entry to its exit it accepts exactly what the node
  * matches.  Stores the program's number.  Returns REG_OK, or REG_ESPACE when
