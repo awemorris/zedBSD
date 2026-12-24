@@ -68,6 +68,8 @@ body.on .late{mask:url(#m14)}.early{clip-path:url(#c14)}body.on .early{clip-path
 <!-- 17 and 18: images. -->
 <img src="attribute.svg" style="left:50px;top:100px">
 <img src="sheet.svg" style="left:100px;top:100px">
+<!-- 19: a use's copy has a mask whose content a sheet styles. -->
+<svg style="left:150px;top:100px"><symbol id="s19"><mask id="m19"><rect class="w" width="20" height="40"/></mask><rect width="40" height="40" fill="#f00" mask="url(#m19)"/></symbol><use href="#s19"/></svg>
 <script>document.body.offsetWidth; setTimeout(function () { document.body.className = "on"; }, 50);</script>
 HTML
 
@@ -102,6 +104,7 @@ cells = {
     'script-remove': (0, 2, [(10, 10, red), (10, 30, red)]),
     'image-attribute': (1, 2, [(10, 20, blue), (30, 20, white)]),
     'image-sheet': (2, 2, [(10, 20, red), (30, 20, white)]),
+    'use-copy': (3, 2, [(10, 20, red), (30, 20, white)]),
 }
 bad = []
 for label, (column, row, points) in cells.items():

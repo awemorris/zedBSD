@@ -288,6 +288,8 @@ struct svg_run {
 	/* The element each of them draws, the top of its copy. */
 	const struct dom_element *targets[SVG_USE_DEPTH];
 	int use_count;
+	/* How many of them are outside the mask being drawn: its content is styled where it stands, not as part of their copies. */
+	int use_styled;
 	/* The clip paths and masks being drawn (each is not applied inside itself), and how many of them are masks. */
 	const struct dom_element *clips[SVG_CLIP_DEPTH];
 	int clip_count;
@@ -5119,7 +5121,7 @@ svg_css_of(
 	*kept = NULL;
 	if (run->css == NULL || run->scratch == NULL || run->clip_count > run->mask_count)
 		return NULL;
-	if (run->use_count > 0) {
+	if (run->use_count > run->use_styled) {
 		if (parent == NULL)
 			return NULL;
 		if (*copy == NULL)
@@ -7612,6 +7614,7 @@ svg_draw_clipped(
 	int regional;
 	int boxed;
 	int masks;
+	int styled;
 	int error;
 
 	/* Clip paths and masks nested too deep, or layers past the picture's share, draw nothing. */
@@ -7662,9 +7665,13 @@ svg_draw_clipped(
 		plain.stroke_opacity = 1.0f;
 		canvas->run->clips[canvas->run->clip_count++] = clip;
 		canvas->run->mask_count += masks;
-		if (masks)
+		styled = canvas->run->use_styled;
+		if (masks) {
+			canvas->run->use_styled = canvas->run->use_count;
 			svg_mask_start(canvas->run, clip, &plain);
+		}
 		error = svg_walk(&mask, &clip->node, &content, &plain, depth + 1);
+		canvas->run->use_styled = styled;
 		canvas->run->mask_count -= masks;
 		canvas->run->clip_count--;
 	}
