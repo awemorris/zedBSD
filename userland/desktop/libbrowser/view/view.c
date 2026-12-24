@@ -8229,6 +8229,7 @@ view_restore(
 	}
 	if (slot == view->kept_count || view->page == NULL)
 		return ENOENT;
+
 	/* A PDF whose bytes were given up for others has to be read again. */
 	lost = page_pdf_lost(view->kept[slot].page);
 	if (view->kept[slot].page->base == NULL || strcmp(view->kept[slot].page->base, view->history[index]) != 0 ||
