@@ -453,7 +453,7 @@ static const struct typing_case assign_cases[] = {
 	{ "v = p", "pointer to void", 0, 0 },
 	{ "v = cp", "pointer to void", 0, 1 },
 	{ "p = fn", "pointer to int", 0, 1 },
-	{ "v = fn", "pointer to void", 0, 1 },
+	{ "v = fn", "pointer to void", 0, 0 },
 	{ "fn = 0", "pointer to function(void) returning int", 0, 0 },
 	{ "fn = p", "pointer to function(void) returning int", 0, 1 },
 	{ "c = \"abc\"", "pointer to char", 0, 0 },
@@ -1668,7 +1668,14 @@ test_sema_pointer_qualifier_conversions(void)
 		/* const, volatile and the rest of the pair are still reported, with _Atomic or not. */
 		{ "void g(void *p); void f(const int *q) { g(q); }\n", 1, "discards a qualifier" },
 		{ "void g(void *p); void f(volatile int *q) { g(q); }\n", 1, "discards a qualifier" },
-		{ "void g(void *p); void f(const _Atomic int *q) { g(q); }\n", 1, "discards a qualifier" }
+		{ "void g(void *p); void f(const _Atomic int *q) { g(q); }\n", 1, "discards a qualifier" },
+		/* A pointer to a function and a pointer to void convert to each other. */
+		{ "void g(void *p); void f(void) { g(f); }\n", 0, NULL },
+		{ "void g(const void *p); void f(void) { g(&f); }\n", 0, NULL },
+		{ "void g(void (*p)(void)); void f(void *q) { g(q); }\n", 0, NULL },
+		/* A pointer to a function is no pointer to another type or to another function. */
+		{ "void g(int *p); void f(void) { g(f); }\n", 1, "incompatible pointer types" },
+		{ "void g(int (*p)(int)); void f(void) { g(f); }\n", 1, "incompatible pointer types" }
 	};
 	struct fe_test_unit unit;
 	size_t index;
@@ -1694,6 +1701,18 @@ test_sema_pointer_qualifier_conversions(void)
 
 		fe_test_close(&unit);
 	}
+
+	/* Under -pedantic the conversions between a pointer to a function and a pointer to void are reported, each time. */
+	status = fe_test_open(&unit, "x86_64", "void *g(void (*p)(void)) { return p; }\nvoid (*f(void *q))(void) { return q; }\n", FE_TEST_NO_CODEGEN | FE_TEST_PEDANTIC);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	fe_test_parse(&unit);
+	CHECK_U64(unit.diag.error_count, 0);
+	CHECK_U64(unit.diag.warning_count, 2);
+	CHECK_I64(fe_test_diag_contains(&unit, "incompatible pointer types"), 1);
+	fe_test_close(&unit);
 }
 
 /* Checks which expressions are null pointer constants (6.2.2.3). */

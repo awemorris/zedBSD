@@ -3326,6 +3326,13 @@ matter:
 .B 1...5
 is one preprocessing number.
 .TP
+.B "a function pointer and a pointer to void"
+Each converts to the other without a cast, as in
+.BR gcc (1)
+and clang.
+.B \-pedantic
+reports every such conversion.
+.TP
 .B "an enum type specifier"
 .RB \(lq "enum " "tag" " : " "type" \(rq
 names the underlying type of an enumeration, as in C23, with the same meaning
