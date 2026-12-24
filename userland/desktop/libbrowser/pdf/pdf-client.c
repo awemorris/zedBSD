@@ -399,6 +399,7 @@ wb_pdf_client_set_visible(
 	int visible)
 {
 	int now;
+	int same;
 	int error;
 
 	/* Refuses no client. */
@@ -411,9 +412,16 @@ wb_pdf_client_set_visible(
 	/* The thread's view of it. */
 	wb_mutex_lock(&client->lock);
 
+	same = 0;
+	if (client->visible == now)
+		same = 1;
 	client->visible = now;
 
 	wb_mutex_unlock(&client->lock);
+
+	/* Nothing changed, so nobody has to look again. */
+	if (same)
+		return;
 
 	/* The table's view, for choosing which helper to end. */
 	error = table_lock();
@@ -979,7 +987,12 @@ client_step(
 	visible = client->visible;
 	suspended = client->suspended;
 	if (client->password_given) {
-		if (client->locked) {
+		/*
+		 * One is taken when the document waits for it, and also while no
+		 * helper runs: the last one typed may have gone with a helper
+		 * that was ended, and the page still shows its question.
+		 */
+		if (client->locked || (client->child == NULL && !client->terminal)) {
 			memcpy(client->secret, client->password, sizeof(client->secret));
 			client->secret_ready = 1;
 			client->locked = 0;

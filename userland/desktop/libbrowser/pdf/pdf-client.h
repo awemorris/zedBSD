@@ -29,11 +29,14 @@
  * - The OPEN state comes again (after a restart, after a wait for a place);
  *   the page count does not change, so the zoom and the position are kept.
  * - LOCKED may come after the document opened: a document with a password
- *   asks for it again after a restart or being put away.
+ *   asks for it again after a restart or being put away.  It asks only when
+ *   something is wanted of it, so what is visible is asked again after
+ *   wb_pdf_client_resume.
  * - A failure of TOO_MANY may be followed by OPEN; after LOST the document
- *   has to be loaded again.
+ *   has to be loaded again, and so it has after NO_ROOM.
  * - A SIZES of count 0 and a TILE not drawn are failures: the same thing is
  *   not asked again at once, since the answer would come back at once.
+ *   A SIZES may also hold fewer pages than were asked.
  * - Only what is visible and about a screen beyond is asked; after a new
  *   layout the tiles are cancelled and asked again.  When
  *   wb_pdf_client_cancel returns 0, the answer still comes.
@@ -151,12 +154,14 @@ struct wb_pdf_statistics {
 
 /*
  * Makes the client of a document whose bytes are body's (taken over on
- * success; body is left empty).  owner names the page for the limit of
- * helpers a page may run; wake(context) is called when an answer waits.
+ * success and left empty; still the caller's on a failure).  owner names the
+ * page for the limits of clients and helpers a page may have: it is the top
+ * page, the same for all its frames, since a frame's own would escape them.
+ * wake(context) is called when an answer waits.
  * Nothing is started until the document is visible.  Returns 0, EINVAL,
  * ENOTSUP (no isolated process here, or no threads), ENOMEM, EAGAIN (the
  * page or the process already has as many clients as it may, or no thread
- * can be made), EMFILE or EIO.
+ * can be made; shown as TOO_MANY is), EMFILE or EIO.
  */
 int wb_pdf_client_create(struct wb_buffer *body, const void *owner, void (*wake)(void *context), void *context, struct wb_pdf_client **client);
 
