@@ -408,6 +408,29 @@ utf8_codeset_length(
 }
 
 /*
+ * Tells whether a name spells the built-in C.UTF-8 locale: "C." and then a
+ * codeset that spells UTF-8, and nothing after it.
+ */
+int
+zed_locale_name_is_c_utf8(
+	const char *name)
+{
+	size_t length;
+
+	/* Takes "C." in these letters only. */
+	if (name[0] != 'C' || name[1] != '.')
+		return 0;
+
+	/* The codeset must spell UTF-8 to the end of the name. */
+	length = utf8_codeset_length(name + 2);
+	if (length == 0 || name[2 + length] != '\0')
+		return 0;
+
+	/* Succeeded: the name is C.UTF-8. */
+	return 1;
+}
+
+/*
  * Tells whether name is a locale name that is taken as a UTF-8 locale with no
  * record of its own: a language of two or three small letters, then
  * optionally _ and a territory of two capital letters, . and a codeset that
@@ -523,8 +546,7 @@ zed_locale_record_load(const char *name)
 		return NULL;
 	if (strcmp(name, "C") == 0 || strcmp(name, "POSIX") == 0)
 		return &locale_c;
-	if (strcmp(name, "C.UTF-8") == 0 || strcmp(name, "C.utf8") == 0 ||
-	    strcmp(name, "UTF-8") == 0)
+	if (zed_locale_name_is_c_utf8(name) || strcmp(name, "UTF-8") == 0)
 		return &locale_utf8;
 	/*
 	 * A program that runs with the privilege of another user (AT_SECURE)

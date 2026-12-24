@@ -296,8 +296,7 @@ locale_named(const char *name)
 	}
 	if (!strcmp(name, "C") || !strcmp(name, "POSIX"))
 		return &locale_c;
-	if (!strcmp(name, "C.UTF-8") || !strcmp(name, "C.utf8") ||
-	    !strcmp(name, "UTF-8"))
+	if (zed_locale_name_is_c_utf8(name) || !strcmp(name, "UTF-8"))
 		return &locale_utf8;
 	record = zed_locale_record_load(name);
 	if (record == NULL)

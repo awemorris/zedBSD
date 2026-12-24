@@ -57,6 +57,12 @@ mutate_file M4 locale.c 's/(value = locale_environment_value\()locale_variable_n
 mutate_file M5 locale-db.c 's/memset\(&loaded, 0, sizeof\(loaded\)\);\n\t\t\(void\)strcpy\(loaded\.name, name\);/return &locale_utf8;\n\t\tmemset(&loaded, 0, sizeof(loaded));\n\t\t(void)strcpy(loaded.name, name);/'
 # M6: the end of a name is not checked.
 mutate_file M6 locale-db.c 's/if \(name\[0\] != \x27\\0\x27\)\n\t\treturn 0;/if (0)\n\t\treturn 0;/'
+# M7: setlocale takes only two spellings of C.UTF-8 as built in.
+mutate_file M7 locale.c 's/zed_locale_name_is_c_utf8\(name\) \|\|/!strcmp(name, "C.UTF-8") || !strcmp(name, "C.utf8") ||/'
+# M8: the record lookup takes only two spellings of C.UTF-8 as built in.
+mutate_file M8 locale-db.c 's/if \(zed_locale_name_is_c_utf8\(name\) \|\|/if (strcmp(name, "C.UTF-8") == 0 || strcmp(name, "C.utf8") == 0 ||/'
+# M9: a codeset of C.UTF-8 may be followed by more.
+mutate_file M9 locale-db.c 's/length == 0 \|\| name\[2 \+ length\] != \x27\\0\x27/length == 0/'
 
 if [ "$survived" -eq 0 ]; then
 	echo "mutations: all killed"

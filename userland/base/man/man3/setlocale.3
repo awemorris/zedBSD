@@ -98,8 +98,7 @@ The locales that exist are the built-in ones:
 and
 .B POSIX
 (ASCII) and
-.BR C.UTF-8 ,
-.B C.utf8
+.B C.UTF-8
 and
 .B UTF-8
 (UTF-8), the locales read from locale files whose character set is UTF-8
@@ -130,6 +129,12 @@ does not exist.
 A name of another codeset, such as
 .BR ja_JP.eucJP ,
 or of another form fails.
+The codeset of
+.B C.UTF-8
+may also be spelled in either case, with or without the hyphen, as in
+.BR C.utf8 ;
+the name returned is
+.BR C.UTF-8 .
 At most 16 named locales, and 16 cached locale records, can be in use.
 .PP
 A name that has a slash is the path of a locale file.

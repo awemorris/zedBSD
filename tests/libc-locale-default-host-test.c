@@ -69,6 +69,11 @@ int zed___libc_mb_cur_max(void);
 char *zed_nl_langinfo(int);
 int zed_test_locale_open(const char *path, int flags, ...);
 
+/* The record functions of locale-db.c, under the names the build gives them. */
+struct zed_locale_record;
+struct zed_locale_record *zed_zed_locale_record_load(const char *);
+const char *zed_zed_locale_record_name(const struct zed_locale_record *);
+
 /*
  * The values each of the three variables of the table takes; NULL means the
  * variable is unset.
@@ -97,6 +102,7 @@ static void test_other_categories(void);
 static void test_one_bad_category(void);
 static void test_names(void);
 static void test_names_kept_apart(void);
+static void test_c_utf8_spellings(void);
 
 int *
 __libc_errno_location(void)
@@ -154,6 +160,7 @@ main(void)
 	test_one_bad_category();
 	test_names();
 	test_names_kept_apart();
+	test_c_utf8_spellings();
 
 	printf("libc-locale-default-host-test: %u checks, %u failed\n", test_total, test_failures);
 	if (test_failures != 0) {
@@ -399,4 +406,49 @@ test_names_kept_apart(void)
 	check_string("mixed names", zed_setlocale(ZED_LC_ALL, ""), "en_US.UTF-8/C/ja_JP.UTF-8/C/C/C");
 	check_string("LC_CTYPE keeps its name", zed_setlocale(ZED_LC_CTYPE, NULL), "en_US.UTF-8");
 	check_string("LC_TIME keeps its name", zed_setlocale(ZED_LC_TIME, NULL), "ja_JP.UTF-8");
+}
+
+/*
+ * Every spelling of C.UTF-8 gives the built-in locale of that name, through
+ * setlocale, newlocale and the record lookup; near misses are refused.
+ */
+static void
+test_c_utf8_spellings(void)
+{
+	static const char *const accepted[] = {
+		"C.UTF-8", "C.utf8", "C.utf-8", "C.UTF8",
+	};
+	static const char *const refused[] = {
+		"C.UTF-8x", "C.UTF-8@x", "c.utf8",
+	};
+	struct zed_locale_record *record;
+	const char *name;
+	unsigned index;
+	void *object;
+
+	for (index = 0; index < sizeof(accepted) / sizeof(accepted[0]); index++) {
+		name = accepted[index];
+		reset();
+		check_string(name, zed_setlocale(ZED_LC_ALL, name), "C.UTF-8");
+		check_number(name, zed___libc_mb_cur_max(), 4);
+
+		object = zed_newlocale(ZED_LC_CTYPE_MASK, name, NULL);
+		check_string(name, object != NULL ? zed_getlocalename_l(ZED_LC_CTYPE, object) : NULL, "C.UTF-8");
+		if (object != NULL)
+			zed_freelocale(object);
+
+		record = zed_zed_locale_record_load(name);
+		check_string(name, record != NULL ? zed_zed_locale_record_name(record) : NULL, "C.UTF-8");
+	}
+
+	for (index = 0; index < sizeof(refused) / sizeof(refused[0]); index++) {
+		name = refused[index];
+		reset();
+		errno = 0;
+		check_string(name, zed_setlocale(ZED_LC_ALL, name), NULL);
+		check_number(name, errno, ZED_ENOENT);
+		object = zed_newlocale(ZED_LC_CTYPE_MASK, name, NULL);
+		check_number(name, object == NULL, 1);
+		check_number(name, zed_zed_locale_record_load(name) == NULL, 1);
+	}
 }
