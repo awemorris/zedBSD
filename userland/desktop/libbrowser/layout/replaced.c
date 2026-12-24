@@ -94,6 +94,13 @@ layout_replaced_size(
 			/* A box of a document's pages is too large for float's 24 bits: it is zoomed in double, and held within the limit. */
 			natural_width = wb_pdf_units((double)canvas_width * (double)box->style->zoom_eff);
 			natural_height = wb_pdf_units((double)canvas_height * (double)box->style->zoom_eff);
+
+			/*
+			 * The viewer gives a width of a whole number of device pixels, which the sixty-fourths before the
+			 * zoom only miss by a fraction: it is taken back to it, so that the box's edges cut no column of a
+			 * page in part.
+			 */
+			natural_width = (natural_width + LAYOUT_UNIT / 2) / LAYOUT_UNIT * LAYOUT_UNIT;
 		} else {
 			natural_width = (layout_unit)((float)canvas_width * box->style->zoom_eff);
 			natural_height = (layout_unit)((float)canvas_height * box->style->zoom_eff);

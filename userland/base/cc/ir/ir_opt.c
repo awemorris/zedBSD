@@ -47,6 +47,7 @@
  *   assigns it.
  */
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
@@ -248,6 +249,7 @@ struct cse_frame {
 };
 
 static void optimize_function(struct ir_func *func, const struct ir_module *module);
+static void assign_passes(struct ir_module *module);
 static int last_constant_before_terminator(const struct ir_block *block, ir_vreg vreg, uint64_t *value);
 static int module_has_omp_regions(const struct ir_module *module);
 static unsigned type_width(enum ir_type type);
@@ -322,6 +324,65 @@ static unsigned cse_load_inst(struct cse_state *state, const struct ir_func *fun
 static void cse_store_inst(struct cse_state *state, const struct ir_func *func, const struct ir_inst *inst);
 
 /*
+ * The name the command line gives each pass.  Kept in the order of the bits
+ * of ir_pass; tests/opt-bisect.sh lists the same names.
+ */
+static const struct {
+	const char *name;
+	uint32_t pass;
+} pass_names[] = {
+	{ "short-branch", IR_PASS_SHORT_BRANCH },
+	{ "push-saves", IR_PASS_PUSH_SAVES },
+	{ "size-inline", IR_PASS_SIZE_INLINE },
+	{ "no-function-align", IR_PASS_NO_FUNCTION_ALIGN },
+	{ "slot-share", IR_PASS_SLOT_SHARE },
+	{ "const-arith", IR_PASS_CONST_ARITH },
+	{ "copy-target", IR_PASS_COPY_TARGET },
+	{ "wide-copy", IR_PASS_WIDE_COPY },
+	{ "drop-extend", IR_PASS_DROP_EXTEND },
+	{ "place", IR_PASS_PLACE },
+	{ "address", IR_PASS_ADDRESS },
+	{ "fold-load", IR_PASS_FOLD_LOAD }
+};
+
+/*
+ * Returns the set of passes a level of optimization runs; no pass is switched
+ * on for any level yet.
+ */
+uint32_t
+ir_passes_for(
+	int level,
+	int size)
+{
+	ZC_UNUSED_PARAMETER(level);
+	ZC_UNUSED_PARAMETER(size);
+
+	/* No level runs a pass of its own: every level above 0 is -O1. */
+	return 0;
+}
+
+/*
+ * Returns the bit of the pass named name, or 0 for a name of no pass.
+ */
+uint32_t
+ir_pass_by_name(
+	const char *name)
+{
+	size_t index;
+	int comparison;
+
+	/* Looks the name up in the table. */
+	for (index = 0; index < ZC_COUNTOF(pass_names); index++) {
+		comparison = strcmp(name, pass_names[index].name);
+		if (comparison == 0)
+			return pass_names[index].pass;
+	}
+
+	/* No pass has that name. */
+	return 0;
+}
+
+/*
  * Optimizes every function of the module at level.
  */
 void
@@ -336,6 +397,9 @@ ir_opt_run(
 	/* A function with a region must have been outlined first; stopping here is better than making serial code. */
 	if (module_has_omp_regions(module))
 		zc_internal_error(__FILE__, __LINE__, "a function with an OpenMP region reached ir_opt_run before outlining");
+
+	/* Every function learns its set of passes first, so that the passes, the inliner and the back end read one place. */
+	assign_passes(module);
 
 	/* Level 0 keeps the program as the front end made it. */
 	if (level < 1)
@@ -357,6 +421,50 @@ ir_opt_run(
 			continue;
 
 		optimize_function(symbol->func, module);
+	}
+}
+
+/*
+ * Gives every function with a body the module's set of passes, or none when
+ * its number (counted from 1 in symbol order) is outside the module's range,
+ * and writes the number and name of each when the module asks for the list.
+ */
+static void
+assign_passes(
+	struct ir_module *module)
+{
+	struct ir_symbol *symbol;
+	uint32_t symbol_count;
+	uint32_t symbol_number;
+	uint32_t function_number;
+	int in_range;
+
+	/* Numbers the functions that have a body, in the order of the symbols. */
+	function_number = 0;
+	symbol_count = ir_symbol_count(module);
+	for (symbol_number = 0;
+	     symbol_number < symbol_count;
+	     symbol_number++) {
+		symbol = ir_symbol_at(module, symbol_number);
+		if (symbol->func == NULL)
+			continue;
+
+		function_number++;
+
+		/* A function outside the range is compiled as -O1 compiles it. */
+		in_range = 1;
+		if (function_number < module->opt_first)
+			in_range = 0;
+		else if (function_number > module->opt_last)
+			in_range = 0;
+
+		symbol->func->passes = 0;
+		if (in_range)
+			symbol->func->passes = module->passes;
+
+		/* The list lets a range be chosen by name. */
+		if (module->opt_list != 0)
+			fprintf(stderr, "%lu %s\n", (unsigned long)function_number, symbol->name);
 	}
 }
 

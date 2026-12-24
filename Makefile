@@ -87,6 +87,15 @@ else
 $(error USERLAND_TOOLCHAIN must be llvm or zcc)
 endif
 
+# The compiler of the kernel: llvm, or zcc (mk/toolchain-zcc/vmunix.mk).
+# The linker of the kernel is LLVM's in either case.
+KERNEL_TOOLCHAIN ?= llvm
+ifneq ($(KERNEL_TOOLCHAIN),llvm)
+ifneq ($(KERNEL_TOOLCHAIN),zcc)
+$(error KERNEL_TOOLCHAIN must be llvm or zcc)
+endif
+endif
+
 EXPORT_LIST := \
 	BUILD=$(abspath $(BUILD)) \
 	ZEDBSD_CONFIGMK=$(abspath $(CONFIGMK)) \
@@ -96,7 +105,8 @@ EXPORT_LIST := \
 	VERSION=$(VERSION) \
 	KERNEL_LTO=$(KERNEL_LTO) \
 	TOPLEVEL_BUILD=$(TOPLEVEL_BUILD) \
-	$(if $(filter-out llvm,$(USERLAND_TOOLCHAIN)),USERLAND_TOOLCHAIN=$(USERLAND_TOOLCHAIN))
+	$(if $(filter-out llvm,$(USERLAND_TOOLCHAIN)),USERLAND_TOOLCHAIN=$(USERLAND_TOOLCHAIN)) \
+	$(if $(filter-out llvm,$(KERNEL_TOOLCHAIN)),KERNEL_TOOLCHAIN=$(KERNEL_TOOLCHAIN))
 
 toolchain:
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile toolchain-platform $(EXPORT_LIST)
@@ -104,11 +114,11 @@ toolchain:
 toolchain-zcc:
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile toolchain-platform-zcc $(EXPORT_LIST)
 
-# The kernel and the bootloader are LLVM's also when the userland is zcc's,
-# whose toolchain target does not make LLVM.
-KERNEL_TOOLCHAIN :=
+# The bootloader and the kernel's linker are LLVM's also when the userland is
+# zcc's, whose toolchain target does not make LLVM.
+KERNEL_LOADER_LLVM :=
 ifeq ($(USERLAND_TOOLCHAIN),zcc)
-KERNEL_TOOLCHAIN := toolchain-llvm
+KERNEL_LOADER_LLVM := toolchain-llvm
 endif
 
 .PHONY: toolchain-llvm
@@ -118,7 +128,7 @@ toolchain-llvm:
 toolchain-cached:
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile toolchain-cached-platform $(EXPORT_LIST)
 
-bootloader: firmware $(KERNEL_TOOLCHAIN)
+bootloader: firmware $(KERNEL_LOADER_LLVM)
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile bootloader-platform $(EXPORT_LIST)
 
 firmware: toolchain
@@ -136,7 +146,7 @@ libc: toolchain
 sysroot: libc
 	$(MAKE) -f mk/platform-$(PLATFORM)/Makefile sysroot-platform $(EXPORT_LIST)
 
-vmunix: sysroot $(KERNEL_TOOLCHAIN)
+vmunix: sysroot $(KERNEL_LOADER_LLVM)
 	@mkdir -p $(BUILD)/gen $(BUILD)/sysroot/usr/include
 	@printf '#ifndef KERN_BUILD_ID_H\n#define KERN_BUILD_ID_H\n#define ZEDBSD_BUILD_ID "%s"\n#endif\n' "$(ZEDBSD_BUILD_ID)" > $(BUILD)/gen/kern-build-id.h.tmp
 	@if cmp -s $(BUILD)/gen/kern-build-id.h.tmp $(BUILD)/gen/kern-build-id.h 2>/dev/null; then \

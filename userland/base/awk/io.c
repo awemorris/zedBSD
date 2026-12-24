@@ -367,6 +367,10 @@ close_stream(
 	result = 0;
 	if (stream->standard) {
 		fflush(stream->file);
+
+		/* The end typed at a terminal is forgotten, so that a later getline reads on. */
+		if (stream->file == stdin)
+			clearerr(stdin);
 	} else if (stream->kind == STREAM_OUTPUT_PIPE || stream->kind == STREAM_INPUT_PIPE) {
 		status = pclose(stream->file);
 		if (status == -1)

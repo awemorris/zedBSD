@@ -1,8 +1,7 @@
 # The browser's JavaScript JIT
 
-Status: design. The baseline compiler and the intermediate code described
-here exist. No machine code is generated from the intermediate code: there
-is no optimizing code generator.
+Status: design. The baseline compiler and the intermediate code exist. No
+machine code is generated from the intermediate code.
 
 This document is for anyone about to change the just-in-time compiler of the
 browser engine. It says how a function comes to run as machine code, how that
@@ -25,9 +24,10 @@ bytecode instruction it writes either a short fixed sequence (a
       v
   vm_jit_hot  ->  baseline compiler  ->  code region (written, then sealed)
       |
-  interpreter loop  ->  vm_jit_run  ->  machine code
-      ^                                   |
-      |_______ status, run->pc ___________|
+  interpreter loop  ->  vm_jit_run  ->  machine code  <----+
+      ^                                   |    |           |  a call or a return
+      |                                   |    +-----------+  goes on in the next
+      |_______ status, run->pc ___________|                   unit's code
 ```
 
 The rule everything else serves: **with the compiler on, a script gives the
@@ -50,12 +50,8 @@ otherwise.
 | `2` | Meant to add the optimizing compiler; today it behaves as `1`. |
 
 There is no build option. The target decides, at compile time, whether there
-is a macro assembler for it (`VM_MASM_ARCH` in `vm/jit/masm.h`):
-
-- x86_64 on zedBSD and on Linux (not Android),
-- arm64 on zedBSD,
-- riscv64 on zedBSD.
-
+is a macro assembler for it (`VM_MASM_ARCH` in `vm/jit/masm.h`): x86_64 on
+zedBSD and on Linux (not Android), arm64 on zedBSD and riscv64 on zedBSD.
 Every other target, Windows included, runs the interpreter whatever the
 variables say. `vm_jit_supported()` also asks the operating system layer
 whether it can give executable memory.
@@ -106,7 +102,7 @@ names that begin with `js.jit.`.
 | File | Responsibility |
 |---|---|
 | `vm/jit/jit.c`, `jit.h` | Configuration, the per-heap and per-unit state, the budget, and `vm_jit_hot`, where a hot unit goes. |
-| `vm/jit/baseline.c`, `baseline.h` | The baseline compiler's driver, the dispatcher `vm_jit_run`, and the helpers templates are written with. |
+| `vm/jit/baseline.c`, `baseline.h` | The baseline compiler's driver, the dispatcher `vm_jit_run`, the way from one unit's code into another's, and the helpers templates are written with. |
 | `vm/jit/baseline-control.c` | Templates of moves, constants, jumps and the loop head. |
 | `vm/jit/baseline-number.c` | Templates of arithmetic, bit operations, comparisons and tests. |
 | `vm/jit/masm.c`, `masm.h` | The macro assembler's part that is the same on every machine: buffer, labels, fixups, call sites. |
@@ -118,10 +114,11 @@ names that begin with `js.jit.`.
 | `vm/jit/ir-ops.c` | One table of what each opcode reads, writes and may do. |
 | `vm/jit/ir-flow.c` | Basic blocks and liveness. |
 | `vm/jit/ir-build.c` | Builds a graph from a flow. |
+| `vm/jit/ir-type.c` | Specializes a graph by what the unit's numbers were seen to be. |
 | `vm/jit/ir-verify.c`, `ir-walk.c` | Check a flow and a graph. |
 | `vm/jit/ir-mode.c` | The modes of `BROWSER_JIT_IR_ONLY`. |
 | `vm/jit/ir-dump.c` | A flow and a graph as text. |
-| `vm/jit/typed.c`, `typed.h` | A table of typed operations and their C functions; no pass uses it yet. |
+| `vm/jit/typed.c`, `typed.h` | The typed operations: a table and a C function for each. The specialization and the verifier read the operands and the result of each from the table. |
 | `vm/interpreter.c`, `interpreter-run.h` | The interpreter, the function that runs each instruction on the machine code's behalf, and what the two share. |
 | `vm/arith.h` | Number operations shared by C code. |
 | `base/os-system.h` | The operating system calls for code memory (`wb_os_code_*`). |
@@ -150,9 +147,9 @@ compiled at a call may go on in the interpreter for a while. A unit whose
 loop is waiting has the region sealed at once.
 
 **Entering.** A function that has code is entered through `vm_jit_run` the
-next time the interpreter loop looks at its frame. A unit that became hot at
-a loop head moves into the machine code in the middle of that call
-(on-stack replacement).
+next time the loop looks at its frame, or straight from the machine code that
+calls or returns to it. A unit that became hot at a loop head moves into the
+machine code in the middle of that call (on-stack replacement).
 
 `vm_jit_hot` creates no cell, never starts a flush and never fails: whatever
 goes wrong, the interpreter can run on.
@@ -188,10 +185,18 @@ four is a cell of the heap.
 ### The dispatcher
 
 `vm_jit_run` decides, at the top of the interpreter loop, whether the current
-frame runs as machine code. It does not when the unit has no code, when its
-code belongs to a region that has since been flushed, or when the code is not
-sealed yet. Otherwise it looks up `run->pc` in the unit's map from
-instruction to code offset and calls the entry.
+frame runs as machine code. It asks `jit_bl_at`, which changes nothing, and
+acts on the answer (returning 0 leaves the run and the status as they were):
+
+| `jit_bl_at` finds | What `vm_jit_run` does |
+|---|---|
+| no code of the region's current generation | Returns 0: the interpreter runs the frame. |
+| code that went with a flush | Gives the unit the budget of a new one, clears the mark and returns 0. |
+| `run->pc` is not the start of an instruction (not expected) | Counts it and returns 0. |
+| code not sealed yet | Counts the miss (enough of them seal the region) and returns 0. |
+| an instruction the code only leaves to the step | Reports `INTERPRETER_STEP` without entering. |
+| an entry the stress of the tests refuses | Returns 0. |
+| code to run | Calls the entry at the offset the unit's map gives for `run->pc`. |
 
 ### Instruction functions
 
@@ -204,7 +209,7 @@ advance `run->pc`. What it returns decides what the machine code does:
 |---|---|
 | `0` | Done. Go on with the next instruction. |
 | `INTERPRETER_JUMP` | Done; take the instruction's jump (the `for`-`in` and `for`-`of` steps). |
-| `INTERPRETER_AGAIN` | The run is now in another frame or place. Leave; the loop reads it again. |
+| `INTERPRETER_AGAIN` | The run is now in another frame or place. Go on in the code of that frame, or leave with `0` when it has none to enter. |
 | anything else | Leave and hand the status to the loop. |
 
 Machine code can also leave with `INTERPRETER_STEP`, which asks the
@@ -222,18 +227,35 @@ with a status:
 A template that needs a C function uses `vm_jit_bl_helper` if the function
 may throw, collect or run script: it writes `run->pc` first and leaves on a
 non-zero status. `vm_jit_bl_helper_plain` is only for functions that do none
-of these (`vm_to_boolean`, `vm_strict_equals`).
+of these (`vm_to_boolean`, `vm_strict_equals`, `jit_bl_enter`).
 
 `run->pc` is therefore current at every call that may look at it and at every
 exit, not after every instruction.
 
 ### Calls and returns
 
-Machine code does not jump from one function to another. Call and return
-instructions run their functions. Where that pushes or pops a frame the
-function returns `INTERPRETER_AGAIN`: the code leaves, and the loop enters
-whatever the new current frame has, machine code or not. A call of a native
-function runs inside the instruction's function, and the code goes on.
+No template pushes or pops a frame: call, construct and return instructions
+run their functions. A function that pushes the frame of a bytecode function
+of the same realm, or returns to a caller's frame, reports
+`INTERPRETER_AGAIN`, and so does a loop head's when the compilers say to look
+at the frame again. The unit's way out for a status then goes, not back to the
+loop, but to its `enter` sequence. That asks `jit_bl_enter`, which asks
+`jit_bl_at` about the frame now running. When there is code to run,
+`vm_masm_enter_unit` loads `REGS` and `CONSTS` of that frame's unit (`RUN` and
+`TAG` are the same for all) and jumps to the machine code of `run->pc`. The
+native stack does not grow: whichever unit leaves last returns from the call
+`vm_jit_run` made into the first. Otherwise the code returns `0`, and the loop
+reads the frame and asks `vm_jit_run`, which gets the same answer and acts on
+it.
+
+So the code goes on directly only where the table above says "code to run"; a
+flush and a disabled heap both move the generation on. A callee compiled by
+this very call may not be sealed yet, and then the interpreter runs it.
+
+Native functions, functions of another realm, generator and async functions
+and exotic callables are called inside the instruction's function, which
+reports `0`. A return from the run's entry frame reports `INTERPRETER_DONE`,
+which leaves the code.
 
 ### Exceptions
 
@@ -249,7 +271,8 @@ The loop head's template looks at the agent's `terminate` request and at the
 budget. If a termination is asked for, or the budget would run out, it calls
 the instruction's function, which goes through `interpreter_loop_head`: that
 polls for termination and offers the unit to `vm_jit_hot`. A loop in machine
-code can therefore be stopped, like one in the interpreter.
+code can therefore be stopped, like one in the interpreter; so can calls that
+stay in machine code, since `interpreter_push` polls for termination.
 
 ## Templates and the macro assembler
 
@@ -306,17 +329,18 @@ When the region is full, or much of it belongs to units that are gone, it is
 keep their state, find that their code is of an old generation and are
 compiled again when they become hot. A flush happens only when no script is
 running (the outermost exit of the interpreter, or idle time), because a
-frame further down the C stack may be inside the code.
+frame further down the C stack may be inside the code. So a unit's code stays
+in place while any script runs, even after the unit is collected.
 
 A failure that will not go away (no permission for executable memory) turns
-the compiler off for the heap. A passing shortage of memory only blocks the
-region for a time.
+the compiler off for the heap and advances the generation. A passing shortage
+of memory only blocks the region for a time.
 
 ## Intermediate code and the verifier
 
-The intermediate code is the input prepared for an optimizing compiler. Today
-graphs are built only with `BROWSER_JIT_IR_ONLY=1`, checked if asked,
-counted and thrown away.
+The intermediate code is the input prepared for an optimizing compiler. The
+engine builds graphs only with `BROWSER_JIT_IR_ONLY=1`; they are checked if
+asked, counted and thrown away.
 
 - A **flow** is a unit's basic blocks, their order and the registers alive
   between them. It depends on the code alone.
@@ -336,14 +360,41 @@ counted and thrown away.
 Generator and async functions, units with exception handlers and a few
 instructions (direct `eval`, scope lookup by name and the like) are refused.
 
+### Specialization by the types of numbers
+
+`vm_jit_ir_build` takes an optional record of what a unit's numbers were seen
+to be (`struct vm_jit_ir_types`): for each instruction the bits of
+`enum vm_jit_ir_seen` (an operand was an int32, another number or no number;
+a result of int32s was no int32), and what to assume of an instruction with
+no record. **The engine records no types**: its only call of the builder
+(`ir-mode.c`) passes `NULL`, so the specialized graphs described here are
+made by tests alone.
+
+With a record, `ir-type.c` turns an arithmetic, bit, comparison or equality
+instruction on numbers alone, and `!` of its results, into **typed
+operations** (`typed.h`) on int32s, doubles and truths. A **check** takes a
+boxed value in, once in a block, and leaves compiled code at its state when
+the value is of another kind, as an int32 operation does when its answer is no
+int32. Phis are typed once all the blocks are made: int32 and double join into
+double, other mixes stay boxed, and a check on a typed phi is folded away or
+becomes a conversion. A typed node that nothing needs is taken out, but never
+a check of a boxed value for being unused: leaving there lets the interpreter
+run the value's conversion (`valueOf` and the like). Each typed operation has
+a C function in `typed.c` that says what it means; none has machine code yet.
+
+### The verifier
+
 The verifier does not trust the builder. `ir-verify.c` recomputes the
-liveness, the dominators and the representations, and `ir-walk.c` follows the
-instructions again to check that each state and argument is the value the
-register holds. Both read the opcode table, so neither sees a mistake in the
-table itself. A violation is counted, and the first one is printed to
-standard error. The rule list also names three rules that nothing checks yet:
-no exit after an effect, a pointer into a cell stays in its block, and a slot
-is touched only under a shape guard.
+liveness and the dominators, and checks the representations, the states, the
+number of each node's arguments, that no exit would have the interpreter
+repeat an effect or miss one, and that no check was taken out unless the
+typing of a phi made it needless. `ir-walk.c` follows the instructions again
+to check that each state and argument is the value the register holds, only
+for a graph as the builder made it, not a specialized one. Both read the
+opcode table, so neither sees a mistake in the table itself. A violation is
+counted, and the first one is printed to standard error. Two rules of the
+list are checked by nothing yet: a pointer into a cell stays in its block, and
+a slot is touched only under a shape guard.
 
 ## Rules to keep
 
@@ -380,6 +431,22 @@ those machine code calls.
 The comment in `ir.h` states the same rules for the lower-level nodes that
 later passes add.
 
+### Going from one unit to another
+
+- **The loop's locals are stale once machine code has run.** When
+  `vm_jit_run` returns 1, the `code`, `words`, `constants`, `registers` and
+  `pc` of `interpreter_loop` are those of the frame it offered. The run may
+  now be in another unit, and the first one may have been collected. Use none
+  of them until it is read from `run` again. For the same reason `vm_jit_run`
+  reads no `baseline` or `state` of the unit after it has entered the code.
+- **Nothing makes a cell between a frame's move and the jump.** After a
+  return, the code still running belongs to a unit whose frame is popped, and
+  it reads nothing of that unit's tables.
+- **Every unit's native frame has the same shape** (saved registers, size,
+  scratch slots), which the jumps need: a prologue change is one for all.
+- **Asking has no effect.** `jit_bl_at` writes nothing; whoever acts on its
+  answer counts it, once.
+
 ### The meaning of values and numbers
 
 The interpreter defines what an operator does. Shared helpers for it are in
@@ -403,12 +470,14 @@ NaN.
    and `interpreter_loop` if it gets a quick case there, which must agree
    with the step.
 5. If it moves `pc` or changes the frame, its function follows the
-   `INTERPRETER_AGAIN` and `INTERPRETER_JUMP` statuses above; if it never
-   goes on to the next instruction, `jit_bl_ends` in `baseline.c` says so.
+   `INTERPRETER_AGAIN` and `INTERPRETER_JUMP` statuses above, with `run->base`,
+   `run->code` and `run->pc` complete when it returns. If it never goes on to
+   the next instruction, `jit_bl_ends` in `baseline.c` says so.
 6. `vm/jit/ir-ops.c`: its row. Read the code before claiming less than
    "may do anything".
-7. Optionally a template: a case in `jit_bl_template` and a function in
-   `baseline-control.c` or `baseline-number.c`.
+7. Optionally a template (a case in `jit_bl_template`, a function in
+   `baseline-control.c` or `baseline-number.c`) and, for an instruction on
+   numbers, a row in `ir-type.c`.
 
 ## Checking a change
 
@@ -421,7 +490,7 @@ Correct means the same output, exceptions and side effects as with
 | `BROWSER_JIT=1 BROWSER_JIT_EAGER=1` | Every unit compiled at its first call. |
 | with `BROWSER_JIT_STRESS_EXIT=N` | Leaving and entering at many instructions. |
 | with `BROWSER_JIT_CALL_FAR=1` | The far form of calls. |
-| `BROWSER_JIT_IR_ONLY=1 BROWSER_JIT_VERIFY_IR=1` | Flows and graphs against the verifier. |
+| `BROWSER_JIT_IR_ONLY=1 BROWSER_JIT_VERIFY_IR=1` | Flows and unspecialized graphs against the verifier. |
 | `BROWSER_JIT_IR_ONLY=2` | That no register called dead at a loop head is read. |
 
 Combine them with the collector's stress variables (`VM_GC_MOVE`,

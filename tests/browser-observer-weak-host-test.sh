@@ -1,0 +1,50 @@
+#!/bin/sh
+# Builds the browser engine for the Linux host (apps/browser/linux/Makefile),
+# links tests/browser-observer-weak-host-test.c with the engine's objects and
+# runs it, from the top of the tree.  Last line: PASS or FAIL.
+#   sh tests/browser-observer-weak-host-test.sh [OUT_DIR]
+# BUILD is the engine's build directory (build/browser-linux); SANITIZE=address
+# builds with the sanitizer (give it a build directory of its own).
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+cd "$(dirname -- "$0")/.."
+out=${1:-build/tmp/browser-observer-weak}
+build=${BUILD:-build/browser-linux}
+sanitize=${SANITIZE:-}
+mkdir -p "$out"
+make -f apps/browser/linux/Makefile -j4 CC="${CC:-cc}" MIKUSCAPE_LINUX_BUILD="$build" \
+    MIKUSCAPE_LINUX_SANITIZE="$sanitize" browser >"$out/make.log" 2>&1 ||
+	{ echo "FAIL (engine build, see $out/make.log)"; exit 1; }
+extra=
+if [ -n "$sanitize" ]; then
+	extra="-fsanitize=$sanitize -fno-omit-frame-pointer"
+	case $(${CC:-cc} --version | head -n 1) in
+	*clang*)
+		# The shared runtime, which the engine's objects need, is beside the compiler.
+		extra="$extra -shared-libsan"
+		runtime=$(${CC:-cc} -print-file-name="libclang_rt.$([ "$sanitize" = address ] && echo asan || echo "$sanitize")-$(uname -m).so")
+		export LD_LIBRARY_PATH="$(dirname -- "$runtime")"
+		;;
+	esac
+	# The leaks of the libraries the engine links are not what this test is about.
+	export ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=0}"
+fi
+# The objects libbrowser.so is linked from, as the Makefile's own link command names them.
+objects=$(make -n -W userland/desktop/libbrowser/base/vector.c -f apps/browser/linux/Makefile CC="${CC:-cc}" \
+    MIKUSCAPE_LINUX_BUILD="$build" MIKUSCAPE_LINUX_SANITIZE="$sanitize" browser |
+    grep -- '-soname,libbrowser.so' | tr ' ' '\n' | grep '\.o$')
+[ -n "$objects" ] || { echo "FAIL (the engine's objects were not found)"; exit 1; }
+# The object list is split into words on purpose.
+${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror $extra \
+    -I. -Iapps/keiland/include -I"$build/include" -Iuserland/desktop/libbrowser -Iuserland/desktop/libmedia \
+    tests/browser-observer-weak-host-test.c userland/tests/browser-threads/threads-posix.c $objects \
+    -L"$build/lib" -ltruetype -ljpeg -lpng -lz -lgif -l:libvulkan.so.1 -Wl,-rpath,"$PWD/$build/lib" \
+    -Wl,-rpath-link,"$build/lib" -lm -ldl -lpthread -o "$out/test" 2>"$out/link.log" ||
+	{ echo "FAIL (build, see $out/link.log)"; exit 1; }
+timeout 600 "$out/test" "$out"
+status=$?
+# A run that ended without its own last line still says it failed.
+if [ "$status" -gt 1 ]; then
+	echo "FAIL (the test ended with status $status)"
+fi
+exit "$status"

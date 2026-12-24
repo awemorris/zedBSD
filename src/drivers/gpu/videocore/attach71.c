@@ -284,8 +284,10 @@ start_display(void)
 
 	/* Takes the firmware's list over. */
 	error = bcm2712_display_adopt(&attach_display);
-	if (error != 0)
+	if (error != 0) {
+		kern_logf("hvs6: display not taken over (%d)\n", error);
 		return error;
+	}
 
 	/* Measures the refresh from the vertical blanks; the display device needs it. */
 	error = bcm2712_display_vblank_test(&attach_display);
@@ -297,8 +299,10 @@ start_display(void)
 
 	/* Publishes the display device on the console list. */
 	error = bcm2712_display_attach_device(&attach_display);
-	if (error != 0)
+	if (error != 0) {
+		kern_logf("hvs6: display not published (%d)\n", error);
 		return error;
+	}
 
 	/* Succeeded: the display is up. */
 	return 0;

@@ -77,6 +77,28 @@ wb_os_monotonic_ns(
 }
 
 /*
+ * Reports the calling thread's processor time, or the monotonic time where
+ * the system does not count it.
+ */
+uint64_t
+wb_os_thread_ns(
+	void)
+{
+#ifdef CLOCK_THREAD_CPUTIME_ID
+	struct timespec now;
+	int status;
+
+	/* The thread's own clock, when the system has it. */
+	status = clock_gettime(CLOCK_THREAD_CPUTIME_ID, &now);
+	if (status == 0)
+		return (uint64_t)now.tv_sec * (uint64_t)OS_NANOSECONDS_PER_SECOND + (uint64_t)now.tv_nsec;
+#endif
+
+	/* Succeeded: the monotonic time stands in. */
+	return wb_os_monotonic_ns();
+}
+
+/*
  * Reports the wall clock in nanoseconds since 1970-01-01 00:00 UTC.
  *
  * A time too far from 1970 for 64 bits is the nearest value that fits; it is

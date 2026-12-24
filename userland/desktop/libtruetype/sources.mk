@@ -11,4 +11,5 @@ LIBTRUETYPE_SOURCES := userland/desktop/libtruetype/face.c \
 	userland/desktop/libtruetype/design.c \
 	userland/desktop/libtruetype/contour.c userland/desktop/libtruetype/color.c \
 	userland/desktop/libtruetype/companion.c userland/desktop/libtruetype/cff.c \
-	userland/desktop/libtruetype/script.c
+	userland/desktop/libtruetype/script.c \
+	userland/desktop/libtruetype/variation.c
