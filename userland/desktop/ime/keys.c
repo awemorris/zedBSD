@@ -23,6 +23,15 @@
 #define KEYS_SEAT_ALT		0x08U
 #define KEYS_SEAT_META		0x40U
 
+/* The seat's Num Lock bit, among the locked modifiers. */
+#define KEYS_SEAT_NUM_LOCK	0x10U
+
+/* The evdev codes of the numeric keypad: the asterisk, the block from 7 to the point, and the slash. */
+#define KEYS_KEYPAD_ASTERISK	55U
+#define KEYS_KEYPAD_FIRST	71U
+#define KEYS_KEYPAD_LAST	83U
+#define KEYS_KEYPAD_SLASH	98U
+
 /*
  * The character each key types without shift, by evdev code; 0 for a key
  * that types none.
@@ -40,6 +49,11 @@ static const char keys_shifted[KEYS_TABLE_SIZE] = {
 	'Q', 'W', 'E', 'R', 'T', 'Y', 'U', 'I', 'O', 'P', '{', '}', 0, 0,
 	'A', 'S', 'D', 'F', 'G', 'H', 'J', 'K', 'L', ':', '"', '~', 0, '|',
 	'Z', 'X', 'C', 'V', 'B', 'N', 'M', '<', '>', '?', 0, '*', 0, ' '
+};
+
+/* The character each key of the keypad's block types with Num Lock on, from KEYS_KEYPAD_FIRST. */
+static const char keys_keypad[KEYS_KEYPAD_LAST - KEYS_KEYPAD_FIRST + 1U] = {
+	'7', '8', '9', '-', '4', '5', '6', '+', '1', '2', '3', '0', '.'
 };
 
 /*
@@ -60,6 +74,66 @@ program_key_character(
 
 	/* The plain character. */
 	return (unsigned char)keys_plain[code];
+}
+
+/*
+ * Tells whether a key is one of the numeric keypad's that type a character
+ * (Enter is not one).
+ */
+int
+program_key_is_keypad(
+	uint32_t code)
+{
+	/* The asterisk and the slash stand apart from the block. */
+	if (code == KEYS_KEYPAD_ASTERISK || code == KEYS_KEYPAD_SLASH)
+		return 1;
+
+	/* The block from 7 to the point. */
+	if (code >= KEYS_KEYPAD_FIRST && code <= KEYS_KEYPAD_LAST)
+		return 1;
+
+	/* Any other key. */
+	return 0;
+}
+
+/*
+ * Gives the character a key of the numeric keypad types with the seat's
+ * modifiers held and locked, or 0: the digits and the point need Num Lock,
+ * which Shift turns round, as in the compositor's keymap.
+ */
+uint32_t
+program_keypad_character(
+	uint32_t code,
+	uint32_t modifiers,
+	uint32_t locked)
+{
+	uint32_t character;
+	int numbers;
+
+	/* The signs are typed whatever the locks. */
+	if (code == KEYS_KEYPAD_ASTERISK)
+		return '*';
+	if (code == KEYS_KEYPAD_SLASH)
+		return '/';
+
+	/* Any other key is not the keypad's. */
+	if (code < KEYS_KEYPAD_FIRST || code > KEYS_KEYPAD_LAST)
+		return 0;
+
+	/* The minus and the plus of the block are signs too. */
+	character = (unsigned char)keys_keypad[code - KEYS_KEYPAD_FIRST];
+	if (character == '-' || character == '+')
+		return character;
+
+	/* Without Num Lock the rest move the cursor. */
+	numbers = (locked & KEYS_SEAT_NUM_LOCK) != 0U;
+	if ((modifiers & KEYS_SEAT_SHIFT) != 0U)
+		numbers = !numbers;
+	if (!numbers)
+		return 0;
+
+	/* The digit or the point. */
+	return character;
 }
 
 /*
