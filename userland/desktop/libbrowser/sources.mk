@@ -320,6 +320,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/image/decode.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-surface.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-mask.c \
+	$(LIBBROWSER_DIR)/canvas/canvas-log.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-glyph.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-draw.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-image.c \
@@ -399,6 +400,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/paint/layer-filter.c \
 	$(LIBBROWSER_DIR)/paint/layer.c \
 	$(LIBBROWSER_DIR)/paint/texture.c \
+	$(LIBBROWSER_DIR)/paint/canvas-gpu.c \
 	$(LIBBROWSER_DIR)/paint/diagnose.c \
 	$(LIBBROWSER_DIR)/paint/damage.c \
 	$(LIBBROWSER_DIR)/paint/vulkan.c

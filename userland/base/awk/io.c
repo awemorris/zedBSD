@@ -30,7 +30,8 @@
 
 /*
  * A file or a command open by name.  standard is set for the standard
- * streams, which are named but never closed.
+ * streams, which are named but never closed; reader is what record_read
+ * keeps between its records.
  */
 struct stream {
 	char *name;
@@ -38,6 +39,7 @@ struct stream {
 	int kind;
 	FILE *file;
 	int standard;
+	struct record_reader reader;
 	struct stream *next;
 };
 
@@ -154,7 +156,7 @@ io_getline(
 	}
 
 	/* Succeeded: the record, or the end. */
-	read = record_read(stream->file, buffer);
+	read = record_read(stream->file, buffer, &stream->reader);
 	return read;
 }
 
@@ -345,6 +347,7 @@ add_stream(
 	stream->kind = kind;
 	stream->file = file;
 	stream->standard = standard;
+	memset(&stream->reader, 0, sizeof(stream->reader));
 	stream->next = streams;
 	streams = stream;
 
@@ -374,7 +377,8 @@ close_stream(
 			result = -1;
 	}
 
-	/* Succeeded: the stream goes. */
+	/* Succeeded: the stream goes, with what was read ahead of it. */
+	free(stream->reader.pushback.bytes.data);
 	free(stream->name);
 	free(stream);
 	return result;

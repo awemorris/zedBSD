@@ -10,7 +10,8 @@
  * first bytes, and its decoding into a bitmap the renderers draw.  JPEG
  * goes through libjpeg, PNG through libpng, GIF through
  * libgif (the first frame) and WebP through libwebp (still
- * images); the module depends on nothing of the browser but base.
+ * images, and an animation's first frame); the module depends on nothing
+ * of the browser but base.
  */
 
 #ifndef KEILAND_BROWSER_IMAGE_H
@@ -43,9 +44,16 @@ enum img_kind {
  * video's) is taken on the page's thread only: the drawer reads a count
  * of 1 as pixels nobody else can come to hold, and draws into them.
  * A bitmap whose pixels live in an arena has no hold.
+ *
+ * A canvas may keep a record of its drawing in place of pixels (record), and
+ * a frame of that record shows it (drawn): such a bitmap has no pixels, and
+ * its hold keeps the frame.  The record is the canvas's surface's, which
+ * ends it before it lets go of the bitmap (img_bitmap_release does not).
  */
 struct img_hold;
 struct wb_buffer;
+struct canvas_log;
+struct canvas_frame;
 
 struct img_bitmap {
 	uint32_t *pixels;
@@ -88,6 +96,10 @@ struct img_bitmap {
 	 * other bitmap.
 	 */
 	int waiting;
+	/* The record of a canvas's drawing, for a canvas that keeps one in place of pixels (NULL for any other; the canvas's own bitmap only, on the page's thread). */
+	struct canvas_log *record;
+	/* What a canvas showed when the record was last taken for a frame, in place of pixels (NULL for any other; the hold keeps it). */
+	const struct canvas_frame *drawn;
 };
 
 /* The size layout gives a picture: its natural size when it has one apart from its bitmap's. */
@@ -105,6 +117,21 @@ img_natural_height(
 	return bitmap->has_natural ? bitmap->natural_height : bitmap->height;
 }
 
+/* Tells whether a bitmap has a picture to draw: pixels, or a canvas's record of its drawing or a frame of it. */
+static inline int
+img_bitmap_drawn(
+	const struct img_bitmap *bitmap)
+{
+	/* Pixels, or the record or the frame that stand for them. */
+	if (bitmap->pixels != NULL)
+		return 1;
+	if (bitmap->record != NULL)
+		return 1;
+	if (bitmap->drawn != NULL)
+		return 1;
+	return 0;
+}
+
 /* The largest image decoded, in pixels (the decoders refuse more). */
 #define IMG_PIXELS_MAX		((size_t)64 * 1024U * 1024U)
 
@@ -115,11 +142,14 @@ int img_probe(const unsigned char *bytes, size_t length, int *width, int *height
 int img_probe_webp(const unsigned char *bytes, size_t length, int *width, int *height);
 void img_bitmap_release(struct img_bitmap *bitmap);
 int img_bitmap_create(struct img_bitmap *bitmap, int width, int height);
+int img_bitmap_shape(struct img_bitmap *bitmap, int width, int height);
+void img_bitmap_drop_pixels(struct img_bitmap *bitmap);
 void img_bitmap_renew(struct img_bitmap *bitmap);
 int img_bitmap_writable(struct img_bitmap *bitmap);
 int img_bitmap_shared(const struct img_bitmap *bitmap);
 struct img_hold *img_hold_retain(const struct img_bitmap *bitmap);
 void img_hold_release(struct img_hold *hold);
+struct img_hold *img_hold_owned(void *owner, void (*release)(void *owner));
 int img_png_encode(const uint32_t *pixels, int width, int height, struct wb_buffer *out);
 int img_decode_jpeg(const unsigned char *bytes, size_t length, struct img_bitmap *bitmap);
 int img_jpeg_orientation(const unsigned char *bytes, size_t length);

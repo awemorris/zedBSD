@@ -407,6 +407,7 @@ canvas_glyph_mask(
 	mask = canvas_mask_create(width, height);
 	if (mask == NULL)
 		return ENOMEM;
+	mask->kept = 1;
 
 	/* The runs of full tiles, cut to the box. */
 	for (index = 0; index < glyphs->cover.run_count; index++) {

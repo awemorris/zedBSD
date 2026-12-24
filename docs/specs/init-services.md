@@ -258,8 +258,12 @@ each. A service that is not started again releases the service it replaces.
 `halt`, `poweroff`, `reboot` and `shutdown` use the typed ZSV1 client. PID 1
 schedules the action only after the full `ZSV1 OK scheduled` and `ZSV1 END`
 response has been sent. Signals to PID 1: `SIGTERM` halts, `SIGINT` reboots,
-`SIGHUP` reloads the policy, and `SIGUSR2` (sent by the kernel on a thermal
-emergency) forces a power-off with shortened grace periods.
+`SIGUSR1` powers off, `SIGHUP` reloads the policy, and `SIGUSR2` (sent by the
+kernel on a thermal emergency) forces a power-off with shortened grace periods.
+Once the shutdown has begun, no other signal or request changes its action;
+only a thermal emergency turns it into a power-off.
+The `kill` built into the shell sends these, so an open root shell can stop the
+system when the disk that holds `poweroff` is gone.
 
 Init stops the services in the reverse of the loaded definition order (it is
 not a computed reverse dependency order), sending `SIGTERM`, waiting up to five

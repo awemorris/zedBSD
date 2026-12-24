@@ -16,7 +16,9 @@ SHADERS = [("display.vert", "paint_display_vert"), ("display.frag", "paint_displ
            ("composite.vert", "paint_composite_vert"), ("composite.frag", "paint_composite_frag"),
            ("blur.frag", "paint_blur_frag"),
            ("mirror.frag", "paint_mirror_frag"), ("blend.frag", "paint_blend_frag"),
-           ("flat.frag", "paint_flat_frag")]
+           ("flat.frag", "paint_flat_frag"),
+           ("canvas.vert", "paint_canvas_vert"), ("canvas-mask.frag", "paint_canvas_mask_frag"),
+           ("canvas-picture.frag", "paint_canvas_picture_frag")]
 
 
 def compile_shader(source):
