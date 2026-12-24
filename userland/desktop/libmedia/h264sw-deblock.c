@@ -32,11 +32,6 @@
 /* The most bytes a row of a plane may take: far beyond the widest picture the limits allow, it keeps row arithmetic inside ptrdiff_t. */
 #define DEBLOCK_STRIDE_MAX 1048576U
 
-/* The modes of a line of an edge: left alone (bS 0), the filter of bS 1 to 3 (8.7.2.3), the filter of bS 4 (8.7.2.4). */
-#define DEBLOCK_MODE_OFF 0
-#define DEBLOCK_MODE_NORMAL 1
-#define DEBLOCK_MODE_STRONG 2
-
 /* Added to a value before it is shifted right by 3 (resp. 1) and taken off after, so that a negative value rounds toward minus infinity with a shift of a non-negative number: a multiple of 8 (resp. 2) above the most negative value there is, 1271 (resp. 510). */
 #define DEBLOCK_BIAS_8 1280
 #define DEBLOCK_BIAS_2 512
@@ -129,42 +124,6 @@ static const uint8_t deblock_blk_at[4][4] = {
 };
 
 /*
- * What the filter loops need of one edge: the thresholds, and for each
- * line along the edge its mode and its tC0, so that a loop over the lines
- * reads plain arrays and decides nothing about the edge itself.
- *
- * active is 0 when no line of the edge can change (every bS is 0, or alpha
- * or beta is 0, which no sample difference is below).  normal is 1 when a
- * line has bS 1 to 3 and strong is 1 when a line has bS 4.  mode[line] is DEBLOCK_MODE_OFF, _NORMAL (bS 1 to 3) or
- * _STRONG (bS 4); tc0[line] is tC0 of Table 8-17 (0 for the other modes).
- * A luma edge has 16 lines and a chroma edge the first 8.
- */
-struct deblock_edge {
-	int active;
-	int normal;
-	int strong;
-	uint8_t alpha;
-	uint8_t beta;
-	uint8_t mode[16];
-	uint8_t tc0[16];
-};
-
-/*
- * The 16 lines of the chroma edges of Cb and Cr that one chroma filter
- * loop takes (lines 0 to 7 Cb's, 8 to 15 Cr's): the mode, tC0 and
- * thresholds of each line, which differ between the components, and
- * whether a line uses the normal filter (normal) or the strong one (strong).
- */
-struct deblock_chroma_edge {
-	int normal;
-	int strong;
-	uint8_t mode[16];
-	uint8_t tc0[16];
-	uint8_t alpha[16];
-	uint8_t beta[16];
-};
-
-/*
  * What is known of the macroblock being filtered, for the functions that
  * filter its planes.
  *
@@ -172,10 +131,12 @@ struct deblock_chroma_edge {
  * macroblock edges (NULL on the picture's border); slice is its slice's
  * parameters.  filter_left and filter_top are filterLeftMbEdgeFlag and
  * filterTopMbEdgeFlag.  vertical_bs and horizontal_bs are bS of each
- * segment of each edge (index edge, then segment).
+ * segment of each edge (index edge, then segment).  dsp is the table whose
+ * edge entries filter the planes.
  */
 struct deblock_mb {
 	const struct h264sw_picture_ctx *picture;
+	const struct h264sw_dsp *dsp;
 	const struct h264sw_mb *q_mb;
 	const struct h264sw_mb *left_mb;
 	const struct h264sw_mb *top_mb;
@@ -202,10 +163,11 @@ static int motion_differs(const struct h264sw_motion *p_motion, unsigned p_blk, 
 static int same_motion(const struct h264sw_motion *p_motion, unsigned p_blk, const struct h264sw_motion *q_motion, unsigned q_blk);
 static int segment_strength(const struct h264sw_mb *p_mb, const struct h264sw_mb *q_mb, unsigned p_blk, unsigned q_blk);
 static void edge_strengths(const struct h264sw_mb *p_mb, const struct h264sw_mb *q_mb, int p_intra, int q_intra, int vertical, unsigned edge, uint8_t *bs);
-static void edge_prepare(struct deblock_edge *edge, const uint8_t *bs, unsigned lines_per_segment, int qp_av, int offset_a, int offset_b);
-static void filter_luma_lines(uint8_t (*rows)[16], const struct deblock_edge *edge);
-static void chroma_pair(struct deblock_chroma_edge *pair, const struct deblock_edge *cb, const struct deblock_edge *cr);
-static void filter_chroma_lines(uint8_t (*rows)[16], const struct deblock_chroma_edge *edge);
+static void edge_prepare(struct h264sw_dsp_edge *edge, const uint8_t *bs, unsigned lines_per_segment, int qp_av, int offset_a, int offset_b);
+static void filter_luma_lines(uint8_t (*rows)[16], const struct h264sw_dsp_edge *edge);
+static void filter_luma_block(uint8_t *q0, ptrdiff_t across, ptrdiff_t along, const struct h264sw_dsp_edge *edge);
+static void chroma_pair(struct h264sw_dsp_chroma_edge *pair, const struct h264sw_dsp_edge *cb, const struct h264sw_dsp_edge *cr);
+static void filter_chroma_lines(uint8_t (*rows)[16], const struct h264sw_dsp_chroma_edge *edge);
 static int picture_is_usable(const struct h264sw_picture_ctx *picture);
 static int neighbour_is_filtered(const struct h264sw_picture_ctx *picture, const struct h264sw_mb *q_mb, const struct h264sw_mb *neighbour, unsigned idc);
 static int thresholds_close(int qp_av, int offset_a, int offset_b);
@@ -214,11 +176,12 @@ static int macroblock_is_quiet(const struct deblock_mb *mb);
 static void macroblock_strengths(struct deblock_mb *mb);
 static void filter_luma_row(uint8_t *q0_pointer, int mode, int alpha, int beta, int tc0);
 static void filter_chroma_row(uint8_t *q0_pointer, int mode, int alpha, int beta, int tc0);
+static int chroma_edges_prepare(const struct deblock_mb *mb, const struct h264sw_mb *p_mb, const uint8_t *bs, struct h264sw_dsp_chroma_edge *pair);
 static void deblock_luma_vertical(const struct deblock_mb *mb);
 static void deblock_luma_horizontal(const struct deblock_mb *mb);
 static void deblock_chroma_vertical(const struct deblock_mb *mb);
 static void deblock_chroma_horizontal(const struct deblock_mb *mb);
-static void deblock_macroblock(const struct h264sw_picture_ctx *picture, unsigned mb_addr);
+static void deblock_macroblock(const struct h264sw_picture_ctx *picture, const struct h264sw_dsp *dsp, unsigned mb_addr);
 
 /*
  * Filters a decoded picture in place (8.7).
@@ -253,6 +216,7 @@ h264sw_deblock_rows(
 	unsigned first_row,
 	unsigned end_row)
 {
+	const struct h264sw_dsp *dsp;
 	unsigned mb_addr;
 	unsigned end_addr;
 	int usable;
@@ -268,6 +232,11 @@ h264sw_deblock_rows(
 	if (first_row >= end_row)
 		return;
 
+	/* Takes the picture's table of sample operations, or the fastest one. */
+	dsp = picture->dsp;
+	if (dsp == NULL)
+		dsp = h264sw_dsp_best();
+
 	/* Finds the address after the last macroblock of the rows. */
 	end_addr = end_row * picture->width_mbs;
 
@@ -276,7 +245,7 @@ h264sw_deblock_rows(
 	     mb_addr < end_addr;
 	     mb_addr++) {
 		/* Filters the edges the macroblock controls. */
-		deblock_macroblock(picture, mb_addr);
+		deblock_macroblock(picture, dsp, mb_addr);
 	}
 }
 
@@ -379,11 +348,7 @@ h264sw_deblock_luma_edge(
 	int offset_a,
 	int offset_b)
 {
-	struct deblock_edge edge;
-	uint8_t block[8][16];
-	uint8_t *source;
-	unsigned row;
-	unsigned line;
+	struct h264sw_dsp_edge edge;
 
 	/* Refuses a missing picture or strength array. */
 	if (q0 == NULL)
@@ -398,55 +363,8 @@ h264sw_deblock_luma_edge(
 	if (edge.active == 0)
 		return;
 
-	/* Copies the lines of the edge into a block, row 0 being p3 and row 7 being q3; p3 and q3 only matter to bS 4. */
-	for (row = 0;
-	     row < 8U;
-	     row++) {
-		/* Leaves p3 and q3 out when no line has bS 4: they are given the value of the next sample inwards. */
-		if (row == 0U && edge.strong == 0)
-			continue;
-		if (row == 7U && edge.strong == 0)
-			continue;
-
-		/* Finds the first sample of this row: p3 is four samples before q0 across the edge. */
-		source = q0 + ((ptrdiff_t)row - 4) * across;
-
-		/* A row that lies along the picture's rows is copied whole, any other is gathered. */
-		if (along == 1) {
-			memcpy(block[row], source, 16);
-		} else {
-			for (line = 0;
-			     line < 16U;
-			     line++) {
-				block[row][line] = source[(ptrdiff_t)line * along];
-			}
-		}
-	}
-
-	/* Fills p3 and q3 for an edge without bS 4, where the filter ignores them. */
-	if (edge.strong == 0) {
-		memcpy(block[0], block[1], 16);
-		memcpy(block[7], block[6], 16);
-	}
-
-	/* Filters the 16 lines side by side. */
-	filter_luma_lines(block, &edge);
-
-	/* Writes the six rows the filter may change (p2 to q2) back. */
-	for (row = 1;
-	     row < 7U;
-	     row++) {
-		source = q0 + ((ptrdiff_t)row - 4) * across;
-		if (along == 1) {
-			memcpy(source, block[row], 16);
-		} else {
-			for (line = 0;
-			     line < 16U;
-			     line++) {
-				source[(ptrdiff_t)line * along] = block[row][line];
-			}
-		}
-	}
+	/* Filters the 16 lines of the edge. */
+	filter_luma_block(q0, across, along, &edge);
 }
 
 /*
@@ -464,8 +382,8 @@ h264sw_deblock_chroma_edge(
 	int offset_a,
 	int offset_b)
 {
-	struct deblock_edge edge;
-	struct deblock_chroma_edge pair;
+	struct h264sw_dsp_edge edge;
+	struct h264sw_dsp_chroma_edge pair;
 	uint8_t block[4][16];
 	uint8_t *target;
 	unsigned row;
@@ -524,6 +442,114 @@ h264sw_deblock_chroma_edge(
 				target[(ptrdiff_t)line * along] = block[row][line];
 			}
 		}
+	}
+}
+
+/*
+ * Filters the 16 lines of a vertical luma edge, as the table's
+ * luma_edge_across entry: each line of a segment with bS 1 to 4 is
+ * filtered where it lies in the picture's row.
+ */
+void
+h264sw_deblock_luma_across_c(
+	uint8_t *q0,
+	size_t stride,
+	const struct h264sw_dsp_edge *edge)
+{
+	unsigned line;
+
+	/* Filters the rows of the edge one by one. */
+	for (line = 0;
+	     line < 16U;
+	     line++) {
+		/* A line of a segment with bS 0 is left alone. */
+		if (edge->mode[line] == H264SW_DSP_LINE_OFF)
+			continue;
+
+		/* Filters the line. */
+		filter_luma_row(q0 + (size_t)line * stride, edge->mode[line], edge->alpha, edge->beta, edge->tc0[line]);
+	}
+}
+
+/*
+ * Filters the 16 columns of a horizontal luma edge, as the table's
+ * luma_edge_down entry.
+ */
+void
+h264sw_deblock_luma_down_c(
+	uint8_t *q0,
+	size_t stride,
+	const struct h264sw_dsp_edge *edge)
+{
+	/* The lines lie across the picture's rows, the edge along one of them. */
+	filter_luma_block(q0, (ptrdiff_t)stride, 1, edge);
+}
+
+/*
+ * Filters the 8 lines of the vertical chroma edges of Cb and Cr, as the
+ * table's chroma_edge_across entry: lines 0 to 7 of edge are Cb's, 8 to 15
+ * Cr's.
+ */
+void
+h264sw_deblock_chroma_across_c(
+	uint8_t *cb,
+	uint8_t *cr,
+	size_t cb_stride,
+	size_t cr_stride,
+	const struct h264sw_dsp_chroma_edge *edge)
+{
+	unsigned line;
+
+	/* Filters the rows of the Cb edge one by one, leaving those of bS 0 alone. */
+	for (line = 0;
+	     line < 8U;
+	     line++) {
+		if (edge->mode[line] != H264SW_DSP_LINE_OFF)
+			filter_chroma_row(cb + (size_t)line * cb_stride, edge->mode[line], edge->alpha[line], edge->beta[line], edge->tc0[line]);
+	}
+
+	/* Filters the rows of the Cr edge the same way. */
+	for (line = 0;
+	     line < 8U;
+	     line++) {
+		if (edge->mode[8U + line] != H264SW_DSP_LINE_OFF)
+			filter_chroma_row(cr + (size_t)line * cr_stride, edge->mode[8U + line], edge->alpha[8U + line], edge->beta[8U + line], edge->tc0[8U + line]);
+	}
+}
+
+/*
+ * Filters the 8 columns of the horizontal chroma edges of Cb and Cr, as the
+ * table's chroma_edge_down entry: the rows p1 to q1 of the two planes are
+ * copied side by side into one block of 16 lines.
+ */
+void
+h264sw_deblock_chroma_down_c(
+	uint8_t *cb,
+	uint8_t *cr,
+	size_t cb_stride,
+	size_t cr_stride,
+	const struct h264sw_dsp_chroma_edge *edge)
+{
+	uint8_t rows[4][16];
+	unsigned row;
+
+	/* Copies the four rows of each plane: rows[k] is the row k - 2 rows from the edge. */
+	for (row = 0;
+	     row < 4U;
+	     row++) {
+		memcpy(&rows[row][0], cb + ((ptrdiff_t)row - 2) * (ptrdiff_t)cb_stride, 8);
+		memcpy(&rows[row][8], cr + ((ptrdiff_t)row - 2) * (ptrdiff_t)cr_stride, 8);
+	}
+
+	/* Filters the 16 lines side by side. */
+	filter_chroma_lines(rows, edge);
+
+	/* Writes back the two rows the filter may change (p0 and q0). */
+	for (row = 1;
+	     row < 3U;
+	     row++) {
+		memcpy(cb + ((ptrdiff_t)row - 2) * (ptrdiff_t)cb_stride, &rows[row][0], 8);
+		memcpy(cr + ((ptrdiff_t)row - 2) * (ptrdiff_t)cr_stride, &rows[row][8], 8);
 	}
 }
 
@@ -992,7 +1018,7 @@ edge_strengths(
  */
 static void
 edge_prepare(
-	struct deblock_edge *edge,
+	struct h264sw_dsp_edge *edge,
 	const uint8_t *bs,
 	unsigned lines_per_segment,
 	int qp_av,
@@ -1037,16 +1063,16 @@ edge_prepare(
 			strength = DEBLOCK_BS_STRONG;
 
 		/* A segment with bS 0 is left alone. */
-		mode = DEBLOCK_MODE_OFF;
+		mode = H264SW_DSP_LINE_OFF;
 		tc0 = 0;
 		if (strength == DEBLOCK_BS_STRONG) {
 			/* The strength 4 uses the strong filter, which has no tC0. */
-			mode = DEBLOCK_MODE_STRONG;
+			mode = H264SW_DSP_LINE_STRONG;
 			edge->active = 1;
 			edge->strong = 1;
 		} else if (strength != 0) {
 			/* The strengths below 4 use the normal filter with tC0 of the table. */
-			mode = DEBLOCK_MODE_NORMAL;
+			mode = H264SW_DSP_LINE_NORMAL;
 			tc0 = deblock_tc0[strength - 1][index_a];
 			edge->active = 1;
 			edge->normal = 1;
@@ -1111,7 +1137,7 @@ clip_signed(
 static void
 filter_luma_lines(
 	uint8_t (*rows)[16],
-	const struct deblock_edge *edge)
+	const struct h264sw_dsp_edge *edge)
 {
 	uint8_t use_normal[16];
 	uint8_t use_strong[16];
@@ -1179,7 +1205,7 @@ filter_luma_lines(
 		p_slope = sample_distance(p1, p0);
 		q_slope = sample_distance(q1, q0);
 		on = 1;
-		if (mode == DEBLOCK_MODE_OFF)
+		if (mode == H264SW_DSP_LINE_OFF)
 			on = 0;
 		if (step >= alpha)
 			on = 0;
@@ -1200,10 +1226,10 @@ filter_luma_lines(
 
 		/* Takes the normal filter for bS 1 to 3 and the strong one for bS 4. */
 		use_normal[line] = 0;
-		if (on != 0 && mode == DEBLOCK_MODE_NORMAL)
+		if (on != 0 && mode == H264SW_DSP_LINE_NORMAL)
 			use_normal[line] = 1;
 		use_strong[line] = 0;
-		if (on != 0 && mode == DEBLOCK_MODE_STRONG)
+		if (on != 0 && mode == H264SW_DSP_LINE_STRONG)
 			use_strong[line] = 1;
 
 		/* The strong filter changes three samples of a side when that side is flat and the step is small (8-476, 8-483). */
@@ -1422,6 +1448,76 @@ filter_luma_lines(
 }
 
 /*
+ * Copies the 16 lines of an active luma edge into a block, filters them and
+ * writes back the samples that may change.
+ *
+ * q0, across and along are as for h264sw_deblock_luma_edge.  The samples p3
+ * and q3 are read only when a line has bS 4.
+ */
+static void
+filter_luma_block(
+	uint8_t *q0,
+	ptrdiff_t across,
+	ptrdiff_t along,
+	const struct h264sw_dsp_edge *edge)
+{
+	uint8_t block[8][16];
+	uint8_t *source;
+	unsigned row;
+	unsigned line;
+
+	/* Copies the lines of the edge into a block, row 0 being p3 and row 7 being q3; p3 and q3 only matter to bS 4. */
+	for (row = 0;
+	     row < 8U;
+	     row++) {
+		/* Leaves p3 and q3 out when no line has bS 4: they are given the value of the next sample inwards. */
+		if (row == 0U && edge->strong == 0)
+			continue;
+		if (row == 7U && edge->strong == 0)
+			continue;
+
+		/* Finds the first sample of this row: p3 is four samples before q0 across the edge. */
+		source = q0 + ((ptrdiff_t)row - 4) * across;
+
+		/* A row that lies along the picture's rows is copied whole, any other is gathered. */
+		if (along == 1) {
+			memcpy(block[row], source, 16);
+		} else {
+			for (line = 0;
+			     line < 16U;
+			     line++) {
+				block[row][line] = source[(ptrdiff_t)line * along];
+			}
+		}
+	}
+
+	/* Fills p3 and q3 for an edge without bS 4, where the filter ignores them. */
+	if (edge->strong == 0) {
+		memcpy(block[0], block[1], 16);
+		memcpy(block[7], block[6], 16);
+	}
+
+	/* Filters the 16 lines side by side. */
+	filter_luma_lines(block, edge);
+
+	/* Writes the six rows the filter may change (p2 to q2) back. */
+	for (row = 1;
+	     row < 7U;
+	     row++) {
+		source = q0 + ((ptrdiff_t)row - 4) * across;
+		if (along == 1) {
+			memcpy(source, block[row], 16);
+		} else {
+			for (line = 0;
+			     line < 16U;
+			     line++) {
+				source[(ptrdiff_t)line * along] = block[row][line];
+			}
+		}
+	}
+}
+
+/*
  * Puts the lines of the Cb edge and of the Cr edge side by side as the 16
  * lines of one chroma filter loop: lines 0 to 7 are Cb's, 8 to 15 Cr's.
  *
@@ -1432,13 +1528,13 @@ filter_luma_lines(
  */
 static void
 chroma_pair(
-	struct deblock_chroma_edge *pair,
-	const struct deblock_edge *cb,
-	const struct deblock_edge *cr)
+	struct h264sw_dsp_chroma_edge *pair,
+	const struct h264sw_dsp_edge *cb,
+	const struct h264sw_dsp_edge *cr)
 {
 	unsigned line;
 	unsigned half;
-	const struct deblock_edge *source;
+	const struct h264sw_dsp_edge *source;
 
 	/* Starts without lines for either filter. */
 	pair->normal = 0;
@@ -1458,7 +1554,7 @@ chroma_pair(
 			for (line = 0;
 			     line < 8U;
 			     line++) {
-				pair->mode[half * 8U + line] = DEBLOCK_MODE_OFF;
+				pair->mode[half * 8U + line] = H264SW_DSP_LINE_OFF;
 				pair->tc0[half * 8U + line] = 0;
 				pair->alpha[half * 8U + line] = 0;
 				pair->beta[half * 8U + line] = 0;
@@ -1493,7 +1589,7 @@ chroma_pair(
 static void
 filter_chroma_lines(
 	uint8_t (*rows)[16],
-	const struct deblock_chroma_edge *edge)
+	const struct h264sw_dsp_chroma_edge *edge)
 {
 	uint8_t use_normal[16];
 	uint8_t use_strong[16];
@@ -1533,7 +1629,7 @@ filter_chroma_lines(
 		p_slope = sample_distance(p1, p0);
 		q_slope = sample_distance(q1, q0);
 		on = 1;
-		if (mode == DEBLOCK_MODE_OFF)
+		if (mode == H264SW_DSP_LINE_OFF)
 			on = 0;
 		if (step >= edge->alpha[line])
 			on = 0;
@@ -1544,10 +1640,10 @@ filter_chroma_lines(
 
 		/* Takes the normal filter for bS 1 to 3 and the strong one for bS 4. */
 		use_normal[line] = 0;
-		if (on != 0 && mode == DEBLOCK_MODE_NORMAL)
+		if (on != 0 && mode == H264SW_DSP_LINE_NORMAL)
 			use_normal[line] = 1;
 		use_strong[line] = 0;
-		if (on != 0 && mode == DEBLOCK_MODE_STRONG)
+		if (on != 0 && mode == H264SW_DSP_LINE_STRONG)
 			use_strong[line] = 1;
 	}
 
@@ -1908,7 +2004,7 @@ macroblock_strengths(
  * being a row of the picture and the edge a column.
  *
  * q0_pointer points to the sample q0, the samples p3 to q3 being the eight
- * bytes from q0_pointer - 4.  mode is DEBLOCK_MODE_NORMAL (bS 1 to 3) or
+ * bytes from q0_pointer - 4.  mode is H264SW_DSP_LINE_NORMAL (bS 1 to 3) or
  * _STRONG (bS 4), alpha and beta the thresholds, tc0 the tC0 of the normal
  * filter.  A vertical edge's samples lie next to each other in the row, so
  * the line is filtered where it lies instead of being turned a quarter
@@ -1972,7 +2068,7 @@ filter_luma_row(
 	aq = absolute(q2 - q0);
 
 	/* Filters a line with bS 1 to 3 (8.7.2.3). */
-	if (mode == DEBLOCK_MODE_NORMAL) {
+	if (mode == H264SW_DSP_LINE_NORMAL) {
 		/* Widens the clip of the change by one for each flat side (8-465). */
 		tc = tc0;
 		if (ap < beta)
@@ -2049,27 +2145,22 @@ filter_luma_row(
  * Filters the four luma vertical edges of a macroblock (8.7, step 3.a).
  *
  * The edges at 0, 4, 8 and 12 samples go left to right, each reading what
- * the one before changed, and each line of an edge is filtered where it
- * lies in the picture's row (filter_luma_row).
+ * the one before changed, through the table's luma_edge_across entry.
  */
 static void
 deblock_luma_vertical(
 	const struct deblock_mb *mb)
 {
-	struct deblock_edge edge;
+	struct h264sw_dsp_edge edge;
 	const struct h264sw_frame *frame;
-	uint8_t *plane;
-	uint8_t *line_pointer;
+	uint8_t *edge_start;
 	size_t stride;
 	unsigned edge_index;
-	unsigned segment;
-	unsigned line;
 	int qp_av;
 	int qp_p;
 
 	/* Finds the plane and its row distance. */
 	frame = mb->picture->frame;
-	plane = frame->plane[0];
 	stride = frame->stride[0];
 
 	/* Filters the edges left to right. */
@@ -2095,125 +2186,60 @@ deblock_luma_vertical(
 		if (edge.active == 0)
 			continue;
 
-		/* Filters the 16 rows of the edge, the four rows of a segment sharing their strength. */
-		line_pointer = plane + (size_t)mb->mb_y * 16U * stride + (size_t)mb->mb_x * 16U + 4U * edge_index;
-		for (segment = 0;
-		     segment < 4U;
-		     segment++) {
-			/* A segment with bS 0 is left alone. */
-			if (edge.mode[segment * 4U] == DEBLOCK_MODE_OFF) {
-				line_pointer += 4U * stride;
-				continue;
-			}
-
-			/* Filters the four rows of the segment. */
-			for (line = 0;
-			     line < 4U;
-			     line++) {
-				filter_luma_row(line_pointer, edge.mode[segment * 4U], edge.alpha, edge.beta, edge.tc0[segment * 4U]);
-				line_pointer += stride;
-			}
-		}
+		/* Filters the 16 rows of the edge. */
+		edge_start = frame->plane[0] + (size_t)mb->mb_y * 16U * stride + (size_t)mb->mb_x * 16U + 4U * edge_index;
+		mb->dsp->luma_edge_across(edge_start, stride, &edge);
 	}
 }
 
 /*
  * Filters the four luma horizontal edges of a macroblock (8.7, step 3.b).
  *
- * The macroblock's 16 rows and the four rows above it are copied into 20
- * rows of 16 samples; each edge is 8 such rows (p3 to q3) filtered by
- * filter_luma_lines, the edges at 0, 4, 8 and 12 samples going top to
- * bottom in the same block, each reading what the one before changed.
+ * The edges at 0, 4, 8 and 12 samples go top to bottom, each reading what
+ * the one before changed, through the table's luma_edge_down entry.
  */
 static void
 deblock_luma_horizontal(
 	const struct deblock_mb *mb)
 {
-	struct deblock_edge edges[4];
-	uint8_t rows[20][16];
+	struct h264sw_dsp_edge edge;
 	const struct h264sw_frame *frame;
-	uint8_t *plane;
-	uint8_t *row_start;
+	uint8_t *edge_start;
 	size_t stride;
-	unsigned edge;
-	unsigned first;
-	unsigned end;
-	unsigned row;
-	int any;
+	unsigned edge_index;
 	int qp_av;
 	int qp_p;
 
 	/* Finds the plane and its row distance. */
 	frame = mb->picture->frame;
-	plane = frame->plane[0];
 	stride = frame->stride[0];
 
-	/* Prepares each edge: whether it is filtered, its thresholds, and the mode and tC0 of each line. */
-	any = 0;
-	for (edge = 0;
-	     edge < 4U;
-	     edge++) {
-		edges[edge].active = 0;
-
+	/* Filters the edges top to bottom. */
+	for (edge_index = 0;
+	     edge_index < 4U;
+	     edge_index++) {
 		/* The macroblock edge is filtered only when its flag allows it. */
-		if (edge == 0U && mb->filter_top == 0)
+		if (edge_index == 0U && mb->filter_top == 0)
 			continue;
 
 		/* The edges at 4 and 12 samples belong to 4x4 transform blocks only. */
-		if ((edge & 1U) != 0U && mb->q_mb->transform_8x8 != 0U)
+		if ((edge_index & 1U) != 0U && mb->q_mb->transform_8x8 != 0U)
 			continue;
 
 		/* Averages the quantization parameters of the macroblocks holding p0 and q0 (8-453): the macroblock's own for an internal edge. */
 		qp_p = luma_qp(mb->q_mb);
-		if (edge == 0U)
+		if (edge_index == 0U)
 			qp_p = luma_qp(mb->top_mb);
 		qp_av = (qp_p + luma_qp(mb->q_mb) + 1) >> 1;
 
-		/* Derives the edge with the offsets of the slice holding q0. */
-		edge_prepare(&edges[edge], mb->horizontal_bs[edge], 4U, qp_av, mb->slice->filter_offset_a, mb->slice->filter_offset_b);
-		if (edges[edge].active != 0)
-			any = 1;
-	}
-
-	/* Leaves a macroblock alone whose edges change nothing. */
-	if (any == 0)
-		return;
-
-	/* Takes only the rows the active edges need: edge n has p3 in row 4 * n and q3 in row 4 * n + 7. */
-	first = 20;
-	end = 0;
-	for (edge = 0;
-	     edge < 4U;
-	     edge++) {
-		if (edges[edge].active == 0)
+		/* Derives the edge with the offsets of the slice holding q0, and leaves it alone when no line can change. */
+		edge_prepare(&edge, mb->horizontal_bs[edge_index], 4U, qp_av, mb->slice->filter_offset_a, mb->slice->filter_offset_b);
+		if (edge.active == 0)
 			continue;
-		if (4U * edge < first)
-			first = 4U * edge;
-		end = 4U * edge + 8U;
-	}
 
-	/* Copies the rows: rows[k] is the row k - 4 rows from the macroblock's top edge. */
-	for (row = first;
-	     row < end;
-	     row++) {
-		row_start = plane + ((size_t)mb->mb_y * 16U + row - 4U) * stride + (size_t)mb->mb_x * 16U;
-		memcpy(rows[row], row_start, 16);
-	}
-
-	/* Filters the edges top to bottom; edge n has p3 in row 4 * n. */
-	for (edge = 0;
-	     edge < 4U;
-	     edge++) {
-		if (edges[edge].active != 0)
-			filter_luma_lines(&rows[4U * edge], &edges[edge]);
-	}
-
-	/* Copies the rows back. */
-	for (row = first;
-	     row < end;
-	     row++) {
-		row_start = plane + ((size_t)mb->mb_y * 16U + row - 4U) * stride + (size_t)mb->mb_x * 16U;
-		memcpy(row_start, rows[row], 16);
+		/* Filters the 16 columns of the edge. */
+		edge_start = frame->plane[0] + ((size_t)mb->mb_y * 16U + 4U * edge_index) * stride + (size_t)mb->mb_x * 16U;
+		mb->dsp->luma_edge_down(edge_start, stride, &edge);
 	}
 }
 
@@ -2266,7 +2292,7 @@ filter_chroma_row(
 	new_q0 = clip_sample((int16_t)(q0 - delta));
 
 	/* Works out the filter of bS 4 instead: the 3-tap averages (8-480, 8-487). */
-	if (mode != DEBLOCK_MODE_NORMAL) {
+	if (mode != H264SW_DSP_LINE_NORMAL) {
 		new_p0 = (2 * p1 + p0 + q1 + 2) >> 2;
 		new_q0 = (2 * q1 + q0 + p1 + 2) >> 2;
 	}
@@ -2277,193 +2303,149 @@ filter_chroma_row(
 }
 
 /*
+ * Derives the edges of Cb and Cr at one offset and puts their lines side by
+ * side.
+ *
+ * p_mb holds p0 (the neighbour for a macroblock edge, the macroblock itself
+ * inside) and bs are the strengths of the luma edge the chroma edges
+ * correspond to.  Returns 1 when a line of either component can change.
+ */
+static int
+chroma_edges_prepare(
+	const struct deblock_mb *mb,
+	const struct h264sw_mb *p_mb,
+	const uint8_t *bs,
+	struct h264sw_dsp_chroma_edge *pair)
+{
+	struct h264sw_dsp_edge edges[2];
+	unsigned component;
+	int qp_av;
+	int qp_p;
+	int qp_q;
+
+	/* Derives each component's edge with its own chroma quantization parameters (8-453) and the offsets of the slice holding q0. */
+	for (component = 0;
+	     component < 2U;
+	     component++) {
+		qp_q = chroma_qp(mb->picture, mb->q_mb, component);
+		qp_p = chroma_qp(mb->picture, p_mb, component);
+		qp_av = (qp_p + qp_q + 1) >> 1;
+		edge_prepare(&edges[component], bs, 2U, qp_av, mb->slice->filter_offset_a, mb->slice->filter_offset_b);
+	}
+
+	/* Puts Cb's and Cr's lines side by side. */
+	chroma_pair(pair, &edges[0], &edges[1]);
+
+	/* A line of either component can change. */
+	if (edges[0].active != 0)
+		return 1;
+	if (edges[1].active != 0)
+		return 1;
+
+	/* Succeeded: no line of either can. */
+	return 0;
+}
+
+/*
  * Filters the two vertical edges of Cb and Cr of a macroblock (8.7, step 3.e, 4:2:0).
  *
  * The chroma edges are at 0 and 4 samples; the one at 4 corresponds to the
  * luma edge at 8 samples and takes its strengths, and it is filtered
- * whatever transform_size_8x8_flag is.  Each line of an edge is filtered
- * where it lies in the picture's row (filter_chroma_row).
+ * whatever transform_size_8x8_flag is.  Cb and Cr never read each other's
+ * samples, so the two go through the table's chroma_edge_across entry
+ * together.
  */
 static void
 deblock_chroma_vertical(
 	const struct deblock_mb *mb)
 {
-	struct deblock_edge edge;
+	struct h264sw_dsp_chroma_edge pair;
 	const struct h264sw_frame *frame;
-	uint8_t *line_pointer;
-	size_t stride;
-	unsigned component;
+	const struct h264sw_mb *p_mb;
+	uint8_t *cb;
+	uint8_t *cr;
+	size_t cb_stride;
+	size_t cr_stride;
 	unsigned chroma_edge;
-	unsigned segment;
-	unsigned line;
-	int qp_av;
-	int qp_p;
-	int qp_q;
+	int active;
 
-	/* Filters each component's edges: Cb and Cr never read each other's samples. */
+	/* Finds the planes and their row distances. */
 	frame = mb->picture->frame;
-	for (component = 0;
-	     component < 2U;
-	     component++) {
-		/* Finds the plane's row distance and the chroma quantization parameter of the macroblock holding q0. */
-		stride = frame->stride[1U + component];
-		qp_q = chroma_qp(mb->picture, mb->q_mb, component);
+	cb_stride = frame->stride[1];
+	cr_stride = frame->stride[2];
 
-		/* Filters the edges left to right. */
-		for (chroma_edge = 0;
-		     chroma_edge < 2U;
-		     chroma_edge++) {
-			/* The macroblock edge is filtered only when its flag allows it. */
-			if (chroma_edge == 0U && mb->filter_left == 0)
-				continue;
+	/* Filters the edges left to right. */
+	for (chroma_edge = 0;
+	     chroma_edge < 2U;
+	     chroma_edge++) {
+		/* The macroblock edge is filtered only when its flag allows it. */
+		if (chroma_edge == 0U && mb->filter_left == 0)
+			continue;
 
-			/* Averages the chroma quantization parameters (8-453): the macroblock's own for the internal edge. */
-			qp_p = qp_q;
-			if (chroma_edge == 0U)
-				qp_p = chroma_qp(mb->picture, mb->left_mb, component);
-			qp_av = (qp_p + qp_q + 1) >> 1;
+		/* Finds the macroblock holding p0: the left one for the macroblock edge. */
+		p_mb = mb->q_mb;
+		if (chroma_edge == 0U)
+			p_mb = mb->left_mb;
 
-			/* Derives the edge from the strengths of the luma edge it corresponds to, with the offsets of the slice holding q0; leaves it alone when no line can change. */
-			edge_prepare(&edge, mb->vertical_bs[2U * chroma_edge], 2U, qp_av, mb->slice->filter_offset_a, mb->slice->filter_offset_b);
-			if (edge.active == 0)
-				continue;
+		/* Derives the edges from the strengths of the luma edge they correspond to; leaves them alone when no line can change. */
+		active = chroma_edges_prepare(mb, p_mb, mb->vertical_bs[2U * chroma_edge], &pair);
+		if (active == 0)
+			continue;
 
-			/* Filters the 8 rows of the edge, the two rows of a segment sharing their strength. */
-			line_pointer = frame->plane[1U + component] + (size_t)mb->mb_y * 8U * stride + (size_t)mb->mb_x * 8U + 4U * chroma_edge;
-			for (segment = 0;
-			     segment < 4U;
-			     segment++) {
-				/* A segment with bS 0 is left alone. */
-				if (edge.mode[segment * 2U] == DEBLOCK_MODE_OFF) {
-					line_pointer += 2U * stride;
-					continue;
-				}
-
-				/* Filters the two rows of the segment. */
-				for (line = 0;
-				     line < 2U;
-				     line++) {
-					filter_chroma_row(line_pointer, edge.mode[segment * 2U], edge.alpha, edge.beta, edge.tc0[segment * 2U]);
-					line_pointer += stride;
-				}
-			}
-		}
+		/* Filters the 8 rows of both edges. */
+		cb = frame->plane[1] + (size_t)mb->mb_y * 8U * cb_stride + (size_t)mb->mb_x * 8U + 4U * chroma_edge;
+		cr = frame->plane[2] + (size_t)mb->mb_y * 8U * cr_stride + (size_t)mb->mb_x * 8U + 4U * chroma_edge;
+		mb->dsp->chroma_edge_across(cb, cr, cb_stride, cr_stride, &pair);
 	}
 }
 
 /*
  * Filters the two horizontal edges of Cb and Cr of a macroblock (8.7, step 3.e, 4:2:0).
  *
- * As deblock_chroma_vertical with rows: the 8 rows of each component and
- * the two rows above the macroblock are copied into 10 rows of 16 samples
- * (Cb's columns 0 to 7, Cr's 8 to 15).
+ * As deblock_chroma_vertical with rows, through the table's
+ * chroma_edge_down entry.
  */
 static void
 deblock_chroma_horizontal(
 	const struct deblock_mb *mb)
 {
-	struct deblock_edge edges[2][2];
-	struct deblock_chroma_edge pairs[2];
-	uint8_t rows[10][16];
+	struct h264sw_dsp_chroma_edge pair;
 	const struct h264sw_frame *frame;
-	uint8_t *row_start;
-	size_t stride;
-	unsigned component;
+	const struct h264sw_mb *p_mb;
+	uint8_t *cb;
+	uint8_t *cr;
+	size_t cb_stride;
+	size_t cr_stride;
 	unsigned chroma_edge;
-	unsigned first;
-	unsigned end;
-	unsigned row;
-	int any;
-	int qp_av;
-	int qp_p;
-	int qp_q;
+	int active;
 
-	/* Prepares each edge of each component. */
+	/* Finds the planes and their row distances. */
 	frame = mb->picture->frame;
-	any = 0;
-	for (component = 0;
-	     component < 2U;
-	     component++) {
-		/* Finds the chroma quantization parameter of the macroblock holding q0. */
-		qp_q = chroma_qp(mb->picture, mb->q_mb, component);
-		for (chroma_edge = 0;
-		     chroma_edge < 2U;
-		     chroma_edge++) {
-			edges[component][chroma_edge].active = 0;
+	cb_stride = frame->stride[1];
+	cr_stride = frame->stride[2];
 
-			/* The macroblock edge is filtered only when its flag allows it. */
-			if (chroma_edge == 0U && mb->filter_top == 0)
-				continue;
-
-			/* Averages the chroma quantization parameters (8-453): the macroblock's own for the internal edge. */
-			qp_p = qp_q;
-			if (chroma_edge == 0U)
-				qp_p = chroma_qp(mb->picture, mb->top_mb, component);
-			qp_av = (qp_p + qp_q + 1) >> 1;
-
-			/* Derives the edge from the strengths of the luma edge it corresponds to, with the offsets of the slice holding q0. */
-			edge_prepare(&edges[component][chroma_edge], mb->horizontal_bs[2U * chroma_edge], 2U, qp_av, mb->slice->filter_offset_a, mb->slice->filter_offset_b);
-			if (edges[component][chroma_edge].active != 0)
-				any = 1;
-		}
-	}
-
-	/* Leaves a macroblock alone whose edges change nothing. */
-	if (any == 0)
-		return;
-
-	/* Puts Cb's and Cr's lines of each edge side by side. */
+	/* Filters the edges top to bottom. */
 	for (chroma_edge = 0;
 	     chroma_edge < 2U;
 	     chroma_edge++) {
-		chroma_pair(&pairs[chroma_edge], &edges[0][chroma_edge], &edges[1][chroma_edge]);
-	}
-
-	/* Takes only the rows the active edges need: the edge at 4 samples has p1 in row 4 and q1 in row 7. */
-	first = 10;
-	end = 0;
-	for (chroma_edge = 0;
-	     chroma_edge < 2U;
-	     chroma_edge++) {
-		if (edges[0][chroma_edge].active == 0 && edges[1][chroma_edge].active == 0)
+		/* The macroblock edge is filtered only when its flag allows it. */
+		if (chroma_edge == 0U && mb->filter_top == 0)
 			continue;
-		if (4U * chroma_edge < first)
-			first = 4U * chroma_edge;
-		end = 4U * chroma_edge + 4U;
-	}
 
-	/* Copies the rows of each component: rows[k] is the row k - 2 rows from the macroblock's top edge. */
-	for (component = 0;
-	     component < 2U;
-	     component++) {
-		stride = frame->stride[1U + component];
-		for (row = first;
-		     row < end;
-		     row++) {
-			row_start = frame->plane[1U + component] + ((size_t)mb->mb_y * 8U + row - 2U) * stride + (size_t)mb->mb_x * 8U;
-			memcpy(&rows[row][component * 8U], row_start, 8);
-		}
-	}
+		/* Finds the macroblock holding p0: the upper one for the macroblock edge. */
+		p_mb = mb->q_mb;
+		if (chroma_edge == 0U)
+			p_mb = mb->top_mb;
 
-	/* Filters the edges top to bottom; the edge at 4 samples has p1 in row 4. */
-	for (chroma_edge = 0;
-	     chroma_edge < 2U;
-	     chroma_edge++) {
-		if (edges[0][chroma_edge].active != 0 || edges[1][chroma_edge].active != 0)
-			filter_chroma_lines(&rows[4U * chroma_edge], &pairs[chroma_edge]);
-	}
+		/* Derives the edges from the strengths of the luma edge they correspond to; leaves them alone when no line can change. */
+		active = chroma_edges_prepare(mb, p_mb, mb->horizontal_bs[2U * chroma_edge], &pair);
+		if (active == 0)
+			continue;
 
-	/* Copies the rows back. */
-	for (component = 0;
-	     component < 2U;
-	     component++) {
-		stride = frame->stride[1U + component];
-		for (row = first;
-		     row < end;
-		     row++) {
-			row_start = frame->plane[1U + component] + ((size_t)mb->mb_y * 8U + row - 2U) * stride + (size_t)mb->mb_x * 8U;
-			memcpy(row_start, &rows[row][component * 8U], 8);
-		}
+		/* Filters the 8 columns of both edges. */
+		cb = frame->plane[1] + ((size_t)mb->mb_y * 8U + 4U * chroma_edge) * cb_stride + (size_t)mb->mb_x * 8U;
+		cr = frame->plane[2] + ((size_t)mb->mb_y * 8U + 4U * chroma_edge) * cr_stride + (size_t)mb->mb_x * 8U;
+		mb->dsp->chroma_edge_down(cb, cr, cb_stride, cr_stride, &pair);
 	}
 }
 
@@ -2478,6 +2460,7 @@ deblock_chroma_horizontal(
 static void
 deblock_macroblock(
 	const struct h264sw_picture_ctx *picture,
+	const struct h264sw_dsp *dsp,
 	unsigned mb_addr)
 {
 	struct deblock_mb mb;
@@ -2486,6 +2469,7 @@ deblock_macroblock(
 
 	/* Finds the macroblock and its position. */
 	mb.picture = picture;
+	mb.dsp = dsp;
 	mb.q_mb = &picture->mbs[mb_addr];
 	mb.mb_x = mb_addr % picture->width_mbs;
 	mb.mb_y = mb_addr / picture->width_mbs;

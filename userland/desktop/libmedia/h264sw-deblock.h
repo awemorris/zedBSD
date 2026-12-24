@@ -17,12 +17,17 @@
  * increasing macroblock address, each macroblock reading the samples its
  * left and upper neighbours already filtered.  The tables of alpha',
  * beta' and tC0' are data of the specification in h264sw-deblock.c.
+ *
+ * The filtering of an edge whose thresholds and modes are derived goes
+ * through the picture's table of sample operations (h264sw-dsp.h); the C
+ * entries of that table are declared here.
  */
 
 #ifndef LIBMEDIA_H264SW_DEBLOCK_H
 #define LIBMEDIA_H264SW_DEBLOCK_H
 
 #include "h264sw.h"
+#include "h264sw-dsp.h"
 
 struct h264sw_picture_ctx;
 
@@ -112,5 +117,11 @@ void h264sw_deblock_luma_edge(uint8_t *q0, ptrdiff_t across, ptrdiff_t along, co
  * for bS 4.
  */
 void h264sw_deblock_chroma_edge(uint8_t *q0, ptrdiff_t across, ptrdiff_t along, const uint8_t *bs, int qp_av, int offset_a, int offset_b);
+
+/* The C entries luma_edge_across, luma_edge_down, chroma_edge_across and chroma_edge_down of the table (h264sw-dsp.h). */
+void h264sw_deblock_luma_across_c(uint8_t *q0, size_t stride, const struct h264sw_dsp_edge *edge);
+void h264sw_deblock_luma_down_c(uint8_t *q0, size_t stride, const struct h264sw_dsp_edge *edge);
+void h264sw_deblock_chroma_across_c(uint8_t *cb, uint8_t *cr, size_t cb_stride, size_t cr_stride, const struct h264sw_dsp_chroma_edge *edge);
+void h264sw_deblock_chroma_down_c(uint8_t *cb, uint8_t *cr, size_t cb_stride, size_t cr_stride, const struct h264sw_dsp_chroma_edge *edge);
 
 #endif

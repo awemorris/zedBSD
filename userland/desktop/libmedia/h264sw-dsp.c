@@ -12,6 +12,7 @@
 
 #include "h264sw-dsp.h"
 #include "h264sw-dsp-neon.h"
+#include "h264sw-deblock.h"
 #include "h264sw-interp.h"
 
 #include <stddef.h>
@@ -28,10 +29,10 @@ static const struct h264sw_dsp dsp_c = {
 	h264sw_weight_bipred_c,		/* bipred */
 	NULL,				/* residual4x4 */
 	NULL,				/* residual8x8 */
-	NULL,				/* luma_edge_across */
-	NULL,				/* luma_edge_down */
-	NULL,				/* chroma_edge_across */
-	NULL				/* chroma_edge_down */
+	h264sw_deblock_luma_across_c,	/* luma_edge_across */
+	h264sw_deblock_luma_down_c,	/* luma_edge_down */
+	h264sw_deblock_chroma_across_c,	/* chroma_edge_across */
+	h264sw_deblock_chroma_down_c	/* chroma_edge_down */
 };
 
 #ifdef H264SW_DSP_NEON
@@ -48,10 +49,10 @@ static const struct h264sw_dsp dsp_neon = {
 	h264sw_neon_bipred,		/* bipred */
 	NULL,				/* residual4x4 */
 	NULL,				/* residual8x8 */
-	NULL,				/* luma_edge_across */
-	NULL,				/* luma_edge_down */
-	NULL,				/* chroma_edge_across */
-	NULL				/* chroma_edge_down */
+	h264sw_deblock_luma_across_c,	/* luma_edge_across */
+	h264sw_deblock_luma_down_c,	/* luma_edge_down */
+	h264sw_deblock_chroma_across_c,	/* chroma_edge_across */
+	h264sw_deblock_chroma_down_c	/* chroma_edge_down */
 };
 #endif
 
