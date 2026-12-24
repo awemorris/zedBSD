@@ -1266,6 +1266,10 @@ flex_layout(
 		row_basis = layout_from_px(box->style->height.value);
 		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
 			row_basis -= box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
+
+		/* The height held within its minimum and maximum, which the containing height of the box's own content already is. */
+		if (tree->containing_height_definite)
+			row_basis = tree->containing_height;
 		if (row_basis < 0)
 			row_basis = 0;
 	}
@@ -1274,16 +1278,7 @@ flex_layout(
 	if (!row) {
 		available = -1;
 		if (box->style->height.unit == CSS_UNIT_PX) {
-			sizing = 0;
-			if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
-				sizing = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-			available = layout_from_px(box->style->height.value) - sizing;
-
-			/* The height held within its minimum and maximum, which the containing height of the box's own content already is. */
-			if (tree->containing_height_definite && available < tree->containing_height)
-				available = tree->containing_height;
-			if (available < 0)
-				available = 0;
+			available = row_basis;
 		} else if (wrap && box->style->max_height.unit == CSS_UNIT_PX) {
 			/* A wrapping column breaks its lines at its maximum height. */
 			sizing = 0;
@@ -1461,12 +1456,8 @@ flex_layout(
 		}
 
 		/* A single line of a row fills a container of a height of its own; a column's line fills its width. */
-		if (!wrap && row && box->style->height.unit == CSS_UNIT_PX) {
-			sizing = 0;
-			if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
-				sizing = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-			line_cross = layout_from_px(box->style->height.value) - sizing;
-		}
+		if (!wrap && row && box->style->height.unit == CSS_UNIT_PX)
+			line_cross = row_basis;
 
 		/* A single line of a row in a container with a minimum or maximum height is held within it. */
 		if (!wrap && row && box->style->height.unit != CSS_UNIT_PX) {
@@ -1495,12 +1486,8 @@ flex_layout(
 	/* A wrapping container with a definite cross size shares its free space among the lines (align-content). */
 	layout_profile_shape(profile, line_count, 0);
 	cross_size = -1;
-	if (row && box->style->height.unit == CSS_UNIT_PX) {
-		sizing = 0;
-		if (box->style->box_sizing == CSS_BOX_SIZING_BORDER)
-			sizing = box->border[CSS_TOP] + box->padding[CSS_TOP] + box->padding[CSS_BOTTOM] + box->border[CSS_BOTTOM];
-		cross_size = layout_from_px(box->style->height.value) - sizing;
-	}
+	if (row && box->style->height.unit == CSS_UNIT_PX)
+		cross_size = row_basis;
 	if (!row)
 		cross_size = box->width;
 
@@ -4599,15 +4586,6 @@ flex_relay_cross_item(
 		stretched = 1;
 		height = line_cross - child->margin[CSS_TOP] - child->margin[CSS_BOTTOM] - frame;
 
-		/* A percentage limit of the container's definite height holds the stretch. */
-		if (percentage_basis >= 0 && css_length_relative(&child->style->max_height)) {
-			limit = flex_length(&child->style->max_height, percentage_basis);
-			if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
-				limit -= frame;
-			if (height > limit)
-				height = limit;
-		}
-
 		/* Preserve the ratio calculation's constrained definite cross size. */
 		if (!child->replaced) {
 			if (child->style->aspect_ratio > 0.0f) {
@@ -4626,6 +4604,22 @@ flex_relay_cross_item(
 		}
 	} else {
 		return 0;
+	}
+
+	/* Its maximum and then its minimum hold it (a percentage only of the container's definite height). */
+	if (child->style->max_height.unit == CSS_UNIT_PX || (percentage_basis >= 0 && css_length_relative(&child->style->max_height))) {
+		limit = flex_length(&child->style->max_height, percentage_basis);
+		if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
+			limit -= frame;
+		if (height > limit)
+			height = limit;
+	}
+	if (child->style->min_height.unit == CSS_UNIT_PX || (percentage_basis >= 0 && css_length_relative(&child->style->min_height))) {
+		limit = flex_length(&child->style->min_height, percentage_basis);
+		if (child->style->box_sizing == CSS_BOX_SIZING_BORDER)
+			limit -= frame;
+		if (height < limit)
+			height = limit;
 	}
 
 	/* No cross size is negative. */
