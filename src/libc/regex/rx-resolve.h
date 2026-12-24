@@ -28,6 +28,9 @@ struct zed_rx_context {
 	/* Window positions of each group 0 .. group_count (ZED_RX_UNSET when it did not take part); owned. */
 	size_t *group_start;
 	size_t *group_end;
+
+	/* The tables of every sweep of this match. */
+	struct zed_rx_sweep_work work;
 };
 
 /* Makes a context with every group unset.  Returns REG_OK or REG_ESPACE (the context is then empty). */

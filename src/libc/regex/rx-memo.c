@@ -67,12 +67,26 @@ __zed_rx_visited_init(struct zed_rx_visited *visited, size_t width)
  */
 int
 __zed_rx_visited_add(struct zed_rx_visited *visited, const uint32_t *state,
-		int *added)
+		enum zed_rx_known *known)
 {
 	/* The arguments are not used until the function is written. */
 	(void)visited;
 	(void)state;
-	(void)added;
+	(void)known;
+
+	/* Reports that the work cannot be done, as the function is not written yet. */
+	return REG_ESPACE;
+}
+
+/*
+ * Stands in for the function until it is written.
+ */
+int
+__zed_rx_visited_pass(struct zed_rx_visited *visited, const uint32_t *state)
+{
+	/* The arguments are not used until the function is written. */
+	(void)visited;
+	(void)state;
 
 	/* Reports that the work cannot be done, as the function is not written yet. */
 	return REG_ESPACE;
