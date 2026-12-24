@@ -176,6 +176,9 @@ static uint64_t fail_cost;
 static unsigned write_requests;
 static uint64_t write_log[TEST_WRITE_LOG];
 
+/* How many writes came as a list of pages. */
+static unsigned page_list_writes;
+
 /* The block a claim holds (UINT64_MAX: none), and whether a write reached it. */
 static uint64_t claimed_block = UINT64_MAX;
 static int claimed_written;
@@ -188,7 +191,6 @@ static uint32_t partition_shift;
 
 static int run_scenarios(const struct scenario *table, unsigned count, int argc, char **argv);
 static void setup(const char *path);
-static void disk_works(void);
 int __wrap_buf_flusher_hook(void (*function)(void *), void *argument, int add);
 static int image_submit(struct disk *disk, struct bio *bio);
 static int touches_bad(const struct bio *bio);
@@ -318,17 +320,6 @@ setup(
 	CHECK(disk_create(volume_disk) == 0);
 }
 
-/* Lets the disk work again. */
-static void
-disk_works(void)
-{
-	flush_error = 0;
-	write_error = 0;
-	refuse_after_flush = 0;
-	refused = 0;
-	writes_left = -1;
-}
-
 /* Whether a request moves a sector the table calls bad. */
 static int
 touches_bad(
@@ -360,11 +351,14 @@ transfer_data(
 	size_t part;
 	uint32_t index;
 
-	/* Where in the image it is. */
+	/*
+	 * Where in the image it is: a line may reach the sectors before a
+	 * partition, which are in the room before the image.
+	 */
 	bytes = (size_t)bio->b_block_count * TEST_SECTOR;
-	place = image + (bio->b_mapped_block - partition_shift) * TEST_SECTOR;
-	CHECK(bio->b_mapped_block >= partition_shift);
-	CHECK((bio->b_mapped_block - partition_shift) * TEST_SECTOR + bytes <= image_bytes);
+	place = image - (size_t)partition_shift * TEST_SECTOR;
+	place += bio->b_mapped_block * TEST_SECTOR;
+	CHECK(bio->b_mapped_block * TEST_SECTOR + bytes <= image_bytes + (size_t)partition_shift * TEST_SECTOR);
 
 	/* One buffer. */
 	if (bio->b_pages == NULL) {
@@ -424,6 +418,8 @@ image_submit(
 		sector = bio->b_mapped_block - partition_shift;
 		write_log[write_requests % TEST_WRITE_LOG] = sector;
 		write_requests++;
+		if (bio->b_pages != NULL)
+			page_list_writes++;
 		if (claimed_block >= sector && claimed_block < sector + bio->b_block_count)
 			claimed_written = 1;
 	}

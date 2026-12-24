@@ -103,6 +103,7 @@ static int fsync_inode(struct inode *inode);
 static void lose_directory(void);
 static void fail_directory(int landing);
 static void stop_volume(void);
+static void disk_works(void);
 
 /* The scenarios by name. */
 static const struct scenario scenarios[] = {
@@ -756,4 +757,15 @@ stop_volume(void)
 	fail_directory(1);
 	disk_works();
 	flush_error = EIO;
+}
+
+/* Lets the disk work again. */
+static void
+disk_works(void)
+{
+	flush_error = 0;
+	write_error = 0;
+	refuse_after_flush = 0;
+	refused = 0;
+	writes_left = -1;
 }
