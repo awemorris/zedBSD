@@ -217,7 +217,8 @@ kl_app_close(
 		}
 	}
 
-	/* The data device, the screens, the registry, the connection, then the record. */
+	/* The security keys, the data device, the screens, the registry, the connection, then the record. */
+	keiui_security_keys_close(app);
 	keiui_clipboard_device_close(&app->data);
 	keiui_outputs_destroy(&app->outputs);
 	if (app->registry != NULL)
