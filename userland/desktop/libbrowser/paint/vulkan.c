@@ -59,6 +59,16 @@
 /* How long a frame may take on the GPU, in nanoseconds. */
 #define GPU_TIMEOUT		10000000000ULL
 
+/*
+ * The most times the texels of the images of a frame that does not fit the
+ * atlas are halved, the most texels of an image one in the atlas stands for
+ * before that, and the grid, in texels of the atlas, that the part of a large
+ * image is widened to so that a small scroll finds the part placed before.
+ */
+#define GPU_COARSE_MAX		6U
+#define GPU_STEP_MAX		4096U
+#define GPU_PART_GRID		256U
+
 /* The bytes of the corners, which the instance buffer holds before the items. */
 #define GPU_CORNER_BYTES	(GPU_CORNERS * 4U * sizeof(float))
 
@@ -120,6 +130,9 @@ struct paint_gpu_image {
 	uint32_t crop_width;
 	uint32_t crop_height;
 	uint32_t step;
+	/* The image's texel past the last one the part stands for, on each axis: no texel from there on is read for it. */
+	uint32_t end_x;
+	uint32_t end_y;
 };
 
 /*
@@ -274,6 +287,11 @@ static int gpu_stage_part(struct paint_gpu *gpu, const struct paint_item *item, 
 static int gpu_shelf(struct paint_gpu *gpu, uint32_t width, uint32_t height, uint32_t *x, uint32_t *y);
 static struct paint_gpu_slot *gpu_slot(struct paint_gpu *gpu, const uint8_t *bitmap);
 static int gpu_slots_grow(struct paint_gpu *gpu);
+static uint32_t gpu_step(float across, float down);
+static uint32_t gpu_middle(uint32_t first, uint32_t step, uint32_t end);
+static void gpu_part_range(float texels, uint32_t step, uint32_t atlas_size, float *first, float *last);
+static void gpu_image_flat(const struct paint_item *item, VkExtent2D extent, const struct paint_clip *clip, uint32_t texel_x, uint32_t texel_y, struct gpu_instance *instance);
+static int gpu_stage_again(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, VkExtent2D extent, struct paint_video_state *video, const int64_t *counts);
 static void gpu_atlas_reset(struct paint_gpu *gpu);
 static int gpu_atlas_empty(const struct paint_gpu *gpu);
 static void gpu_color(uint32_t color, float *out);
@@ -486,15 +504,9 @@ gpu_prepare(
 		status = gpu_stage(gpu, list, text, scroll, extent, video);
 	}
 
-	/* The atlas filled up with earlier frames' glyphs: it starts over, and the frame is staged again from an empty atlas (the pictures it took are given back first). */
-	if (status == 0 && gpu->full && !fresh) {
-		gpu_atlas_reset(gpu);
-		layer_frame_reset(gpu);
-		for (count = 0; count < GPU_STAGE_COUNTS; count++)
-			wb_stats_set(gpu_stage_counts[count], counts[count]);
-		gpu->dropped = 0U;
-		status = gpu_stage(gpu, list, text, scroll, extent, video);
-	}
+	/* The atlas filled up with earlier frames' glyphs: the frame is staged again from an empty atlas. */
+	if (status == 0 && gpu->full && !fresh)
+		status = gpu_stage_again(gpu, list, text, scroll, extent, video, counts);
 
 	/* The frame alone needs more than the atlas: a larger one, when the device takes it, and the frame is staged again over it. */
 	while (status == 0 && gpu->full) {
@@ -503,24 +515,33 @@ gpu_prepare(
 			return error;
 		if (!grown)
 			break;
-		gpu_atlas_reset(gpu);
-		layer_frame_reset(gpu);
-		for (count = 0; count < GPU_STAGE_COUNTS; count++)
-			wb_stats_set(gpu_stage_counts[count], counts[count]);
-		gpu->dropped = 0U;
-		status = gpu_stage(gpu, list, text, scroll, extent, video);
+		status = gpu_stage_again(gpu, list, text, scroll, extent, video, counts);
 	}
 
-	/* Still full: the frame alone needs more than the atlas; what did not fit is left out, and the next frame starts over. */
+	/* Still full: the frame's images are staged with half the texels on a side, and half again, until they fit. */
+	while (status == 0 && gpu->full && gpu->coarse < GPU_COARSE_MAX) {
+		gpu->coarse++;
+		status = gpu_stage_again(gpu, list, text, scroll, extent, video, counts);
+	}
+
+	/* Staging failed; a frame still full leaves out or flattens what did not fit, and the next frame starts over. */
 	if (status != 0) {
 		gpu->operation = "staging the display list";
 		return VK_ERROR_OUT_OF_HOST_MEMORY;
 	}
 
-	/* What did not fit the atlas is left out of the pictures drawn in this frame: they are not kept as the pictures of their groups. */
-	if (gpu->full)
+	/* Pictures drawn without what did not fit the atlas, or from halved images, are not kept as the pictures of their groups. */
+	if (gpu->full || gpu->coarse != 0U)
 		layer_frame_discard(gpu);
-	if (gpu->dropped != 0U)
+
+	/* A staging that used an eighth of the atlas leaves room for four times the texels: the next one has more. */
+	if (gpu->coarse != 0U &&
+	    !gpu->full &&
+	    !gpu->replayed &&
+	    gpu->shelf_y + gpu->shelf_height <= gpu->atlas_size / 8U)
+		gpu->coarse--;
+
+	/* The places refused for lack of room are counted. */	if (gpu->dropped != 0U)
 		wb_stats_add(WB_STAT_GPU_ATLAS_DROPPED_COUNT, (int64_t)gpu->dropped);
 
 	/* The images of the screen the page is scrolling to get their textures while this frame has the time. */
@@ -562,6 +583,39 @@ gpu_prepare(
 
 	/* Succeeded: the frame can be recorded. */
 	return VK_SUCCESS;
+}
+
+/*
+ * Stages the frame over again from an empty atlas: the pictures it took are
+ * given back and its counts start over from those before the frame.
+ */
+static int
+gpu_stage_again(
+	struct paint_gpu *gpu,
+	const struct paint_list *list,
+	struct text_system *text,
+	const struct paint_scroll *scroll,
+	VkExtent2D extent,
+	struct paint_video_state *video,
+	const int64_t *counts)
+{
+	size_t count;
+	int status;
+
+	/* Gives back what the last staging took. */
+	gpu_atlas_reset(gpu);
+	layer_frame_reset(gpu);
+	for (count = 0; count < GPU_STAGE_COUNTS; count++)
+		wb_stats_set(gpu_stage_counts[count], counts[count]);
+	gpu->dropped = 0U;
+
+	/* Stages the list anew. */
+	status = gpu_stage(gpu, list, text, scroll, extent, video);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the frame is staged over the empty atlas. */
+	return 0;
 }
 
 /*
@@ -4053,27 +4107,43 @@ gpu_group_held(
 	const struct img_bitmap *image)
 {
 	const struct paint_gpu_image *known;
+	uint32_t width;
+	uint32_t height;
+	uint32_t step;
 	size_t index;
 	int wanted;
 	int held;
 
-	/* One large enough for a texture of its own is held when that texture is (which is then marked as the frame's). */
+	/* One large enough for a texture of its own is held when that texture is (which is then marked as the frame's); without it, staging would copy the pixels. */
 	wanted = texture_wanted(gpu, image);
 	if (wanted) {
 		held = texture_touch(gpu, image);
 		return held;
 	}
 
-	/* Of one larger than the atlas only the part seen is put there. */
-	if (image->width > (int)gpu->atlas_size || image->height > (int)gpu->atlas_size)
-		return 0;
+	/* What its staging would look for in the atlas (gpu_image_instance): the image as it is (step 0), or every step-th texel of the whole of it. */
+	width = (uint32_t)image->width;
+	height = (uint32_t)image->height;
+	step = 0U;
+	if (gpu->coarse != 0U || (uint64_t)width * (uint64_t)height >= PAINT_GPU_TEXTURE_TEXELS_MIN) {
+		step = 1U << gpu->coarse;
+		while (width > step * gpu->atlas_size || height > step * gpu->atlas_size)
+			step *= 2U;
+	}
 
-	/* One whose whole is in the atlas. */
+	/* One placed so: a part of the image, or a whole one of other texels, would be copied from the pixels again. */
 	for (index = 0; index < gpu->images.count; index++) {
 		known = wb_vector_at(&gpu->images, index);
-
-		/* The picture placed whole (a part of an image has a step). */
-		if (known->serial == image->serial && known->step == 0U)
+		if (known->serial != image->serial || known->step != step)
+			continue;
+		if (step == 0U)
+			return 1;
+		if (known->crop_x == 0U &&
+		    known->crop_y == 0U &&
+		    known->crop_width == (width + step - 1U) / step &&
+		    known->crop_height == (height + step - 1U) / step &&
+		    known->end_x == width &&
+		    known->end_y == height)
 			return 1;
 	}
 
@@ -4679,10 +4749,11 @@ gpu_stage_text(
 
 /*
  * Sets up the instance of a text item's glyphs that show an image: the
- * image's place in the atlas (every step-th texel of one larger than the
- * atlas), its size there, and the tile's top left on whole pixels with
- * the texels to a pixel, as the CPU renderer finds them.  0 when the image
- * has no pixels or the atlas no room (the glyphs are left out of this frame).
+ * image's place in the atlas (every step-th texel of a large one), its size
+ * there, and the tile's top left on whole pixels with the texels to a pixel,
+ * as the CPU renderer finds them.  0 when the image has no pixels or the
+ * atlas no room (the glyphs are left out of this frame); at the coarsest the
+ * glyphs take the image's middle color instead.
  */
 static int
 gpu_stage_fill(
@@ -4718,15 +4789,17 @@ gpu_stage_fill(
 	instance->texels[2] = period_x > 0.0f ? (float)image->width / period_x : 0.0f;
 	instance->texels[3] = period_y > 0.0f ? (float)image->height / period_y : 0.0f;
 
-	/* Its pixels in the atlas: the whole image, or every step-th texel of one larger than the atlas. */
-	if (image->width > (int)gpu->atlas_size || image->height > (int)gpu->atlas_size) {
+	/* Its pixels in the atlas: a small image whole, a large one (or any of a frame that does not fit) every step-th texel of the whole of it. */
+	if (gpu->coarse != 0U || (uint64_t)image->width * (uint64_t)image->height >= PAINT_GPU_TEXTURE_TEXELS_MIN) {
 		memset(&part, 0, sizeof(part));
 		part.serial = image->serial;
-		part.step = 1U;
+		part.step = gpu_step(instance->texels[2], instance->texels[3]) << gpu->coarse;
 		while ((uint32_t)image->width > part.step * gpu->atlas_size || (uint32_t)image->height > part.step * gpu->atlas_size)
-			part.step++;
+			part.step *= 2U;
 		part.crop_width = ((uint32_t)image->width + part.step - 1U) / part.step;
 		part.crop_height = ((uint32_t)image->height + part.step - 1U) / part.step;
+		part.end_x = (uint32_t)image->width;
+		part.end_y = (uint32_t)image->height;
 		placed = gpu_place_part(gpu, image, &part, &atlas_x, &atlas_y);
 		instance->texels[0] = (float)part.crop_width;
 		instance->texels[1] = (float)part.crop_height;
@@ -4735,8 +4808,14 @@ gpu_stage_fill(
 	} else {
 		placed = gpu_place_image(gpu, image, &atlas_x, &atlas_y);
 	}
-	if (!placed)
-		return 0;
+
+	/* No room even at the coarsest: the glyphs take the color of the image's middle texel. */
+	if (!placed) {
+		if (gpu->coarse != GPU_COARSE_MAX)
+			return 0;
+		gpu_color(image->pixels[(size_t)(image->height / 2) * (size_t)image->width + (size_t)(image->width / 2)], instance->color);
+		return 1;
+	}
 	instance->shape[0] = (float)atlas_x;
 	instance->shape[1] = (float)atlas_y;
 	instance->atlas[3] = 1.0f;
@@ -4851,10 +4930,12 @@ gpu_stage_image(
 }
 
 /*
- * Makes the instance of an image item (the part of an image larger than the
- * atlas that it shows is placed there): GPU_IMAGE_NONE when it draws
- * nothing (or does not fit the atlas), GPU_IMAGE_ATLAS when it reads the
- * atlas, GPU_IMAGE_TEXTURE when it reads the texture at *texture.
+ * Makes the instance of an image item (a large image without a texture of its
+ * own is placed in the atlas as every step-th texel of it, or of the part it
+ * shows): GPU_IMAGE_NONE when it draws nothing (or does not fit the atlas),
+ * GPU_IMAGE_ATLAS when it reads the atlas (or, when even the coarsest staging
+ * has no room for it, is a rectangle of its middle color), GPU_IMAGE_TEXTURE
+ * when it reads the texture at *texture.
  */
 static int
 gpu_image_instance(
@@ -4876,6 +4957,7 @@ gpu_image_instance(
 	int texel_width;
 	int texel_height;
 	int placed;
+	uint32_t dropped;
 
 	/* The stand-in of a video has no pixels for the atlas. */
 	if (item->image->pixels == NULL)
@@ -4938,18 +5020,26 @@ gpu_image_instance(
 
 	/*
 	 * Its pixels in the atlas (the shader reads the rectangle of texels from
-	 * its first); an image larger than the atlas puts there only the part the
-	 * cut shows.
+	 * its first): a small image goes there as it is, a large one (or any of a
+	 * frame that does not fit) as every step-th texel.
 	 */
-	if (item->image->width > (int)gpu->atlas_size || item->image->height > (int)gpu->atlas_size) {
+	dropped = gpu->dropped;
+	if (gpu->coarse != 0U || (uint64_t)item->image->width * (uint64_t)item->image->height >= PAINT_GPU_TEXTURE_TEXELS_MIN) {
 		placed = gpu_stage_part(gpu, item, extent, &instance, texel_x, texel_y, &atlas_x, &atlas_y);
 	} else {
 		placed = gpu_place_image(gpu, item->image, &atlas_x, &atlas_y);
 		atlas_x += texel_x;
 		atlas_y += texel_y;
 	}
-	if (!placed)
-		return GPU_IMAGE_NONE;
+
+	/* No room even at the coarsest: the image is a rectangle of its color, rather than nothing. */
+	if (!placed) {
+		if (gpu->coarse != GPU_COARSE_MAX || gpu->dropped == dropped)
+			return GPU_IMAGE_NONE;
+		gpu_image_flat(item, extent, clip, texel_x, texel_y, &instance);
+		*out = instance;
+		return GPU_IMAGE_ATLAS;
+	}
 	instance.atlas[0] = (float)atlas_x;
 	instance.atlas[1] = (float)atlas_y;
 	gpu_image_finish(&instance, item, clip);
@@ -4980,11 +5070,13 @@ gpu_image_finish(
 }
 
 /*
- * Places the part of an image larger than the atlas that an instance's
- * cut rectangle shows, of the rectangle of texels from (texel_x, texel_y)
- * the instance reads (every step-th texel when even that is larger), and
- * moves the instance's origin, scale and texel count to that part, so that
- * the shader finds the same texels in it.  0 when it does not fit.
+ * Places every step-th texel of an image, the step being the texels a pixel
+ * shows (a power of two, doubled for a frame that does not fit), of the
+ * rectangle of texels from (texel_x, texel_y) the instance reads: all of it
+ * when that is small, otherwise the part an instance's cut rectangle shows,
+ * widened to a grid.  Moves the instance's origin, scale and texel count to
+ * what is placed, so that the shader finds the same texels in it.  0 when it
+ * does not fit.
  */
 static int
 gpu_stage_part(
@@ -5029,18 +5121,37 @@ gpu_stage_part(
 	if (last_x < first_x || last_y < first_y)
 		return 0;
 
-	/* The part, taking every step-th texel when it is still larger than the atlas. */
+	/* A texel for each pixel at least, fewer when the frame's images do not fit. */
+	memset(&part, 0, sizeof(part));
+	part.step = gpu_step(instance->source[2], instance->source[3]) << gpu->coarse;
+
+	/* A rectangle small at that step is placed whole, for a scroll to find it as it is. */
+	if (instance->texels[0] <= (float)(part.step * (gpu->atlas_size / 2U)) && instance->texels[1] <= (float)(part.step * (gpu->atlas_size / 2U))) {
+		first_x = 0.0f;
+		first_y = 0.0f;
+		last_x = instance->texels[0] - 1.0f;
+		last_y = instance->texels[1] - 1.0f;
+	}
+
+	/* Fewer texels while what the cut shows, from a step's first texel, is larger than the atlas. */
+	while (last_x - floorf(first_x / (float)part.step) * (float)part.step >= (float)(part.step * gpu->atlas_size) ||
+	       last_y - floorf(first_y / (float)part.step) * (float)part.step >= (float)(part.step * gpu->atlas_size))
+		part.step *= 2U;
+
+	/* The part's edges go out to the grid, or to whole steps where the grid does not fit. */
+	gpu_part_range(instance->texels[0], part.step, gpu->atlas_size, &first_x, &last_x);
+	gpu_part_range(instance->texels[1], part.step, gpu->atlas_size, &first_y, &last_y);
+
+	/* What the part holds. */
 	width = (uint32_t)(last_x - first_x) + 1U;
 	height = (uint32_t)(last_y - first_y) + 1U;
-	memset(&part, 0, sizeof(part));
 	part.serial = item->image->serial;
 	part.crop_x = texel_x + (uint32_t)first_x;
 	part.crop_y = texel_y + (uint32_t)first_y;
-	part.step = 1U;
-	while (width > part.step * gpu->atlas_size || height > part.step * gpu->atlas_size)
-		part.step++;
 	part.crop_width = (width + part.step - 1U) / part.step;
 	part.crop_height = (height + part.step - 1U) / part.step;
+	part.end_x = part.crop_x + width;
+	part.end_y = part.crop_y + height;
 	if (!gpu_place_part(gpu, item->image, &part, x, y))
 		return 0;
 
@@ -5052,6 +5163,133 @@ gpu_stage_part(
 	instance->texels[0] = (float)part.crop_width;
 	instance->texels[1] = (float)part.crop_height;
 	return 1;
+}
+
+/*
+ * The texels of an image that one texel in the atlas stands for: the largest
+ * power of two that is no more than a pixel shows on either axis (1 for an
+ * image shown larger).
+ */
+static uint32_t
+gpu_step(
+	float across,
+	float down)
+{
+	float texels;
+	uint32_t step;
+
+	/* The axis with fewer texels to a pixel. */
+	texels = down;
+	if (across < down)
+		texels = across;
+
+	/* Doubles while the pixel still shows that many. */
+	step = 1U;
+	while (step < GPU_STEP_MAX && (float)(step * 2U) <= texels)
+		step *= 2U;
+
+	/* Succeeded: the step. */
+	return step;
+}
+
+/* The texel in the middle of the step that starts at a texel, before the end. */
+static uint32_t
+gpu_middle(
+	uint32_t first,
+	uint32_t step,
+	uint32_t end)
+{
+	/* The last step may be short: its middle is past the end. */
+	if (first + step / 2U >= end)
+		return end - 1U;
+
+	/* Succeeded: the middle texel. */
+	return first + step / 2U;
+}
+
+/*
+ * Widens the texels a cut shows on one axis (first to last, of texels) out to
+ * the grid of parts, or only to a step's first texel when the grid's part
+ * would be larger than the atlas.
+ */
+static void
+gpu_part_range(
+	float texels,
+	uint32_t step,
+	uint32_t atlas_size,
+	float *first,
+	float *last)
+{
+	float grid;
+	float low;
+	float high;
+
+	/* The grid's edges around the shown texels, cut to the image. */
+	grid = (float)(GPU_PART_GRID * step);
+	low = floorf(*first / grid) * grid;
+	high = floorf(*last / grid) * grid + grid - 1.0f;
+	if (high > texels - 1.0f)
+		high = texels - 1.0f;
+	if (high - low < (float)(step * atlas_size)) {
+		*first = low;
+		*last = high;
+		return;
+	}
+
+	/* Too large: from the step's first texel, so that a scroll samples the same ones. */
+	*first = floorf(*first / (float)step) * (float)step;
+}
+
+/*
+ * Turns the cut instance of an image item into a plain rectangle of the color
+ * of the middle texel of what it shows, with the item's alpha (a mask covers
+ * the item's color by the texel's).
+ */
+static void
+gpu_image_flat(
+	const struct paint_item *item,
+	VkExtent2D extent,
+	const struct paint_clip *clip,
+	uint32_t texel_x,
+	uint32_t texel_y,
+	struct gpu_instance *instance)
+{
+	struct gpu_instance flat;
+	float top;
+	float bottom;
+	float across;
+	float down;
+	float alpha;
+	uint32_t pixel;
+
+	/* The texel under the middle of the shown pixels, within the rectangle of texels. */
+	top = instance->rect[1];
+	if (top < 0.0f)
+		top = 0.0f;
+	bottom = instance->rect[3];
+	if (bottom > (float)extent.height)
+		bottom = (float)extent.height;
+	across = floorf(((instance->rect[0] + instance->rect[2]) * 0.5f - instance->source[0]) * instance->source[2]);
+	down = floorf(((top + bottom) * 0.5f - instance->source[1]) * instance->source[3]);
+	across = fminf(fmaxf(across, 0.0f), instance->texels[0] - 1.0f);
+	down = fminf(fmaxf(down, 0.0f), instance->texels[1] - 1.0f);
+	pixel = item->image->pixels[(size_t)(texel_y + (uint32_t)down) * (size_t)item->image->width + (size_t)(texel_x + (uint32_t)across)];
+
+	/* The rectangle of that color. */
+	memset(&flat, 0, sizeof(flat));
+	memcpy(flat.rect, instance->rect, sizeof(flat.rect));
+	gpu_color(pixel, flat.color);
+	alpha = flat.color[3];
+
+	/* A mask covers the item's color by the texel's alpha; any other picture keeps the texel's color with the item's alpha. */
+	if (item->tint)
+		gpu_color(item->color, flat.color);
+	else
+		flat.color[3] = (float)(item->color >> 24) / 255.0f;
+	flat.color[3] *= alpha;
+	flat.atlas[2] = GPU_KIND_RECT;
+	gpu_round(&flat, clip);
+	*instance = flat;
 }
 
 /*
@@ -5073,6 +5311,8 @@ gpu_place_part(
 	uint32_t *out;
 	uint32_t row;
 	uint32_t column;
+	uint32_t source_row;
+	uint32_t source_column;
 	size_t index;
 	int placed;
 	int error;
@@ -5081,7 +5321,8 @@ gpu_place_part(
 	for (index = 0; index < gpu->images.count; index++) {
 		known = wb_vector_at(&gpu->images, index);
 		if (known->serial == part->serial && known->step == part->step && known->crop_x == part->crop_x &&
-		    known->crop_y == part->crop_y && known->crop_width == part->crop_width && known->crop_height == part->crop_height) {
+		    known->crop_y == part->crop_y && known->crop_width == part->crop_width && known->crop_height == part->crop_height &&
+		    known->end_x == part->end_x && known->end_y == part->end_y) {
 			*x = known->x;
 			*y = known->y;
 			return 1;
@@ -5093,13 +5334,16 @@ gpu_place_part(
 	if (!placed)
 		return 0;
 
-	/* Its texels, every step-th of the image's from its first. */
+	/* Its texels, the middle one of every step of the image's from its first. */
 	wb_stats_add(WB_STAT_GPU_ATLAS_UPLOAD_BYTES, (int64_t)part->crop_width * (int64_t)part->crop_height * 4);
 	for (row = 0U; row < part->crop_height; row++) {
-		row_pixels = image->pixels + (size_t)(part->crop_y + row * part->step) * (size_t)image->width;
+		source_row = gpu_middle(part->crop_y + row * part->step, part->step, part->end_y);
+		row_pixels = image->pixels + (size_t)source_row * (size_t)image->width;
 		out = (uint32_t *)(void *)(gpu->atlas_map + (size_t)(*y + row) * gpu->atlas_pitch + (size_t)*x * 4U);
-		for (column = 0U; column < part->crop_width; column++)
-			paint_gpu_premultiply_row(&out[column], &row_pixels[part->crop_x + column * part->step], 1U);
+		for (column = 0U; column < part->crop_width; column++) {
+			source_column = gpu_middle(part->crop_x + column * part->step, part->step, part->end_x);
+			paint_gpu_premultiply_row(&out[column], &row_pixels[source_column], 1U);
+		}
 	}
 
 	/* Records the place. */
