@@ -116,15 +116,35 @@ enum kwl_key_end {
 #define KWL_KEY_BUTTON_OK		0x02U
 #define KWL_KEY_BUTTON_CLOSE		0x04U
 
+/* The picture of the key a state shows under its text (key-ask-picture.c). */
+enum kwl_key_picture {
+	KWL_KEY_PICTURE_NONE,
+	/* One key in its port, a finger on its disc. */
+	KWL_KEY_PICTURE_TOUCH,
+	/* Two keys in their ports, each with a ring: no finger, so that neither is the one asked for. */
+	KWL_KEY_PICTURE_TOUCH_MANY,
+	/* A key beside an empty port and an arrow into it. */
+	KWL_KEY_PICTURE_INSERT,
+	/* As INSERT: the key is to be taken out and put back. */
+	KWL_KEY_PICTURE_REPLUG,
+	/* A key in its port alone. */
+	KWL_KEY_PICTURE_PLUGGED
+};
+
 /*
  * What a state shows: its text (NULL when nothing is shown, in DONE); the
  * other wording of it (NULL: there is one only), which TOUCH takes when
- * there is more than one key and the NO_PIN notice when the system has no
- * settings page for keys; its fields and its buttons.
+ * there is more than one key, INSERT when the key was there before and the
+ * NO_PIN notice when the system has no settings page for keys; the note
+ * under the picture and its other wording (NULL: none), which go with the
+ * text's; the picture (enum kwl_key_picture); its fields and its buttons.
  */
 struct kwl_key_screen {
 	const char *text;
 	const char *other;
+	const char *note;
+	const char *other_note;
+	unsigned picture;
 	unsigned fields;
 	unsigned buttons;
 };

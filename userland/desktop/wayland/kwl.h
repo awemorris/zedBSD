@@ -3223,6 +3223,8 @@ int kwl_key_ask_available(struct kwl_server *server);
 void kwl_key_ask_tick(struct kwl_server *server);
 void kwl_key_ask_close(struct kwl_server *server, unsigned cause, const char *why);
 void kwl_key_ask_gone(struct kwl_object *object);
+/* The screen's size or turning changes: the security key dialog, if it shows, lays itself out again (key-ask-view.c). */
+void kwl_key_view_refit(void);
 void kwl_key_ask_client_gone(struct kwl_client *client);
 void kwl_key_ask_keys_changed(struct kwl_server *server);
 int kwl_key_ask_showing(void);
