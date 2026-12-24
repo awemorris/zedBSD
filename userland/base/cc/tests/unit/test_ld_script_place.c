@@ -1147,6 +1147,10 @@ test_overlaps(
 	       "error: the sections `.a' and `.b' overlap in load address");
 	accept(&fixture, "SECTIONS { .a 0x1000 : AT(0x5000) { *(.data) *(.d2) } .b 0x2000 (NOLOAD) : AT(0x5004) { *(.bss) } }", objects, 1);
 	stop(&fixture);
+
+	/* The two that overlap lie above the first one. */
+	refuse("SECTIONS { .a 0x1000 : { *(.data) } .b 0x2000 : { *(.d2) } .c 0x2004 : AT(0x5000) { *(.bss) } }", object,
+	       "error: the sections `.b' and `.c' overlap in address");
 	free_objects(objects, 1);
 }
 

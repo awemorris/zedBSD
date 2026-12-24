@@ -318,6 +318,7 @@ lk_output_section_get(
 {
 	struct lk_output_section *output;
 	struct lk_output_section **slot;
+	size_t length;
 
 	/* A section made earlier under the name is the one; the later inputs only add to what it asks for. */
 	output = find_output(ctx, name);
@@ -340,8 +341,10 @@ lk_output_section_get(
 	zc_vec_init(&output->members, sizeof(struct lk_input_section *));
 	zc_buf_init(&output->contents);
 
-	/* Adds it to the link's sections, in the order they were made. */
+	/* Adds it to the link's sections, in the order they were made, and to the table by its name. */
 	slot = zc_vec_push(&ctx->outputs);
+	length = strlen(output->name);
+	zc_hash_put(&ctx->output_names, output->name, length, output);
 	*slot = output;
 
 	/* Remembers the sections that the other parts of the linker look for by role. */
@@ -1057,17 +1060,14 @@ find_output(
 	const char *name)
 {
 	struct lk_output_section *output;
-	size_t index;
+	size_t length;
 
-	/* Looks through the sections made so far. */
-	for (index = 0; index < ctx->outputs.count; index++) {
-		output = *(struct lk_output_section **)zc_vec_at(&ctx->outputs, index);
-		if (strcmp(output->name, name) == 0)
-			return output;
-	}
+	/* The table holds every section by its name. */
+	length = strlen(name);
+	output = zc_hash_get(&ctx->output_names, name, length);
 
-	/* No section has the name. */
-	return NULL;
+	/* The section, or NULL when none has the name. */
+	return output;
 }
 
 /* Returns the first output section of a rank, or NULL. */

@@ -432,6 +432,7 @@ struct lk_ctx {
 	struct zc_hash comdat;			/* group signature -> struct lk_file * that kept it */
 	struct zc_obj common_object;		/* synthetic file "<common>" holding one NOBITS .bss for COMMON symbols */
 	struct zc_vec outputs;			/* struct lk_output_section *, layout order after lk_layout */
+	struct zc_hash output_names;		/* name -> struct lk_output_section *, the same sections */
 	struct zc_vec segments;			/* struct lk_segment */
 	struct zc_vec got;			/* struct lk_got_entry */
 	struct zc_vec plt;			/* struct lk_plt_entry */
