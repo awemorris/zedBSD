@@ -34,11 +34,7 @@ A finite product added to an infinite
 gives
 .IR z .
 .PP
-For
-.B fma
-and
-.BR fmal ,
-if
+If
 .I x
 and
 .I y
@@ -51,10 +47,7 @@ occurs.
 .SH ERRORS
 .TP
 .B EDOM
-.RB ( fma
-and
-.BR fmal ):
-the product of an infinity and a zero, or the sum of infinities of
+The product of an infinity and a zero, or the sum of infinities of
 opposite signs.
 .TP
 .B ERANGE
@@ -66,15 +59,6 @@ when the call succeeds.
 .SH STANDARDS
 C99, POSIX.1-2008.
 .SH NOTES
-.B fmaf
-does not set
-.B EDOM
-in the two domain cases; it returns the NaN that the arithmetic produces.
-It sets
-.B ERANGE
-when the result overflows the range of float or is a subnormal and
-inexact.
-.PP
 .B fmal
 computes
 .I "x * y + z"
