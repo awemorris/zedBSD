@@ -714,19 +714,19 @@ inflate_step_zlib_header(
 
 	/* The check bits make the header a multiple of 31. */
 	if (header % 31U != 0U)
-		return inflate_fail(strm, state, "incorrect header check");
+		return inflate_fail(strm, state, "the first two bytes are not a valid zlib header");
 
 	/* Only deflate (method 8) is defined. */
 	if ((method & 0x0fU) != 8U)
-		return inflate_fail(strm, state, "unknown compression method");
+		return inflate_fail(strm, state, "the data is compressed by a method other than deflate");
 
 	/* A window larger than 32 KiB cannot be what deflate writes. */
 	if ((method >> 4) > 7U)
-		return inflate_fail(strm, state, "invalid window size");
+		return inflate_fail(strm, state, "the header asks for a larger window than zlib allows");
 
 	/* A preset dictionary is not supported. */
 	if ((flags & 0x20U) != 0U)
-		return inflate_fail(strm, state, "preset dictionary not supported");
+		return inflate_fail(strm, state, "the data needs a preset dictionary, which is not supported");
 
 	/* The first block follows. */
 	state->mode = INFLATE_MODE_BLOCK_HEADER;
@@ -762,12 +762,12 @@ inflate_step_block_header(
 	} else if (type == 1U) {
 		error = inflate_fixed_tables(state);
 		if (error != 0)
-			return inflate_fail(strm, state, "invalid fixed code");
+			return inflate_fail(strm, state, "internal error: the fixed code tables could not be built");
 		state->mode = INFLATE_MODE_LITERAL_OR_LENGTH_CODE;
 	} else if (type == 2U) {
 		state->mode = INFLATE_MODE_DYNAMIC_CODE_COUNTS;
 	} else {
-		return inflate_fail(strm, state, "invalid block type");
+		return inflate_fail(strm, state, "a compressed block is of the reserved type");
 	}
 
 	/* Goes on with the block. */
@@ -810,7 +810,7 @@ inflate_step_stored_length_complement(
 
 	/* The two must be complements of each other. */
 	if ((state->stored_left ^ 0xffffU) != complement)
-		return inflate_fail(strm, state, "invalid stored block lengths");
+		return inflate_fail(strm, state, "an uncompressed block has a length that contradicts itself");
 	state->mode = INFLATE_MODE_STORED_BYTES;
 
 	/* Goes on with the bytes. */
@@ -900,11 +900,10 @@ inflate_step_dynamic_code_counts(
 	 * Refuses more than 286 literal/length codes before any length is read
 	 * (RFC 1951 3.2.7).  Every distance count the five bits can tell, 1 to
 	 * 32, is in range; codes 30 and 31 are refused if they are decoded.
-	 * So only the literal/length count is checked; the message still names
-	 * both counts, because callers of the interface can read it.
+	 * So only the literal/length count is checked.
 	 */
 	if (state->literal_count > INFLATE_LITERAL_CODES)
-		return inflate_fail(strm, state, "too many length or distance symbols");
+		return inflate_fail(strm, state, "a block declares more literal and length codes than exist");
 
 	/* The code lengths' code lengths come next, all zero until read. */
 	memset(state->lengths, 0, sizeof(state->lengths));
@@ -936,7 +935,7 @@ inflate_step_code_length_code_lengths(
 	/* That code. */
 	error = inflate_huffman_build(&state->lengths_code, state->lengths, INFLATE_CODE_LENGTHS, 0);
 	if (error != 0)
-		return inflate_fail(strm, state, "invalid code lengths set");
+		return inflate_fail(strm, state, "the table that describes a block's code lengths is broken");
 
 	/* The lengths of the literal/length and distance codes come next. */
 	state->index = 0;
@@ -964,7 +963,7 @@ inflate_step_literal_and_distance_code_lengths(
 		if (decoded == INFLATE_HUFFMAN_SHORT)
 			return INFLATE_STEP_INPUT;
 		if (decoded == INFLATE_HUFFMAN_NO_CODE)
-			return inflate_fail(strm, state, "invalid code lengths set");
+			return inflate_fail(strm, state, "the table that describes a block's code lengths is broken");
 
 		/* A symbol of 16 or more is a repeat, whose count is in extra bits that come next. */
 		if (symbol >= 16U) {
@@ -980,12 +979,12 @@ inflate_step_literal_and_distance_code_lengths(
 
 	/* A block must be able to end: the end-of-block code (256) needs a length. */
 	if (state->lengths[256] == 0U)
-		return inflate_fail(strm, state, "invalid code -- missing end-of-block");
+		return inflate_fail(strm, state, "a block has no code to mark where it ends");
 
 	/* The two codes of the block. */
 	error = inflate_dynamic_tables(state);
 	if (error != 0)
-		return inflate_fail(strm, state, "invalid literal/lengths or distances set");
+		return inflate_fail(strm, state, "the code lengths of a block do not make a usable code");
 	state->mode = INFLATE_MODE_LITERAL_OR_LENGTH_CODE;
 
 	/* Goes on with the block's data. */
@@ -1012,7 +1011,7 @@ inflate_step_code_length_repeat_extra_bits(
 	previous = 0;
 	if (state->repeat_symbol == 16U) {
 		if (state->index == 0U)
-			return inflate_fail(strm, state, "invalid bit length repeat");
+			return inflate_fail(strm, state, "a run of repeated code lengths has no start or is too long");
 		previous = state->lengths[state->index - 1U];
 		extra = 2U;
 		least = 3U;
@@ -1033,7 +1032,7 @@ inflate_step_code_length_repeat_extra_bits(
 	/* The repeat must stay inside the lengths. */
 	total = state->literal_count + state->distance_count;
 	if (state->index + repeat > total)
-		return inflate_fail(strm, state, "invalid bit length repeat");
+		return inflate_fail(strm, state, "a run of repeated code lengths has no start or is too long");
 
 	/* The length, repeated. */
 	while (repeat > 0U) {
@@ -1062,7 +1061,7 @@ inflate_step_literal_or_length_code(
 	if (decoded == INFLATE_HUFFMAN_SHORT)
 		return INFLATE_STEP_INPUT;
 	if (decoded == INFLATE_HUFFMAN_NO_CODE)
-		return inflate_fail(strm, state, "invalid literal/length code");
+		return inflate_fail(strm, state, "the data holds a code that stands for no byte or length");
 
 	/* The end of the block needs no room for output. */
 	if (symbol == 256U) {
@@ -1080,7 +1079,7 @@ inflate_step_literal_or_length_code(
 	/* The codes 286 and 287 never occur. */
 	symbol -= 257U;
 	if (symbol >= 29U)
-		return inflate_fail(strm, state, "invalid literal/length code");
+		return inflate_fail(strm, state, "the data holds a code that stands for no byte or length");
 
 	/* A length: its extra bits come next. */
 	state->length = symbol;
@@ -1127,11 +1126,11 @@ inflate_step_distance_code(
 	if (decoded == INFLATE_HUFFMAN_SHORT)
 		return INFLATE_STEP_INPUT;
 	if (decoded == INFLATE_HUFFMAN_NO_CODE)
-		return inflate_fail(strm, state, "invalid distance code");
+		return inflate_fail(strm, state, "the data holds a code that stands for no distance");
 
 	/* The codes 30 and 31 never occur. */
 	if (symbol >= INFLATE_DISTANCES)
-		return inflate_fail(strm, state, "invalid distance code");
+		return inflate_fail(strm, state, "the data holds a code that stands for no distance");
 
 	/* A distance code: its extra bits come next. */
 	state->distance = symbol;
@@ -1159,7 +1158,7 @@ inflate_step_distance_extra_bits(
 
 	/* A match cannot reach back beyond what has been produced (and the window still holds). */
 	if (state->distance > state->window_filled)
-		return inflate_fail(strm, state, "invalid distance too far back");
+		return inflate_fail(strm, state, "a copy reaches back to before the start of the data");
 	state->mode = INFLATE_MODE_DUPLICATED_STRING_COPY;
 
 	/* Goes on with the copy. */
@@ -1242,7 +1241,7 @@ inflate_step_adler32_trailer(
 	/* The Adler-32 up to the last byte of output must be counted before it is compared. */
 	inflate_account(strm, state);
 	if ((uint32_t)strm->adler != state->expected)
-		return inflate_fail(strm, state, "incorrect data check");
+		return inflate_fail(strm, state, "the checksum does not match, so the data is damaged");
 
 	/* The stream is complete and checked. */
 	state->mode = INFLATE_MODE_STREAM_COMPLETE;
