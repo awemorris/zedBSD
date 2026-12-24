@@ -65,7 +65,6 @@ struct vm_lock_table {
 #define VM_PAGE_DIRTY			0x0002U
 #define VM_PAGE_BUSY			0x0004U
 #define VM_PAGE_SWAPPED			0x0008U
-#define VM_PAGE_LOCKED			0x0010U
 
 #define VM_MAPPING_COW			0x0100U
 #define VM_MAPPING_MAPPED		0x0200U
@@ -154,10 +153,17 @@ struct vm_private_page {
 
 	/*
 	 * Which list the backing is on: the reclaim queue while its page is
-	 * resident, the swapped list while it is on swap, or none.  The
-	 * neighbours are kept so a backing leaves its list at once.
+	 * resident, the swapped list while it is on swap, the wired list
+	 * while a mapping of it is wired, or none.  The neighbours are kept
+	 * so a backing leaves its list at once.
 	 */
 	unsigned queue_kind;
+
+	/*
+	 * How many of the mappings are wired (locked in memory).  Changed
+	 * with the reclaim lock and the state lock held.
+	 */
+	unsigned wired_mappings;
 	struct vm_private_page *queue_next;
 	struct vm_private_page *queue_prev;
 
@@ -179,6 +185,7 @@ struct vm_private_page {
 #define VM_QUEUE_NONE		0U
 #define VM_QUEUE_RECLAIM	1U
 #define VM_QUEUE_SWAPPED	2U
+#define VM_QUEUE_WIRED		3U
 
 struct vm_page {
 	uintptr_t address;
@@ -856,14 +863,25 @@ vmspace_set_address_limit(
 	uint64_t limit);
 
 /*
- * Locks or unlocks a user virtual range in memory after faulting its pages in.
+ * Locks the pages of a user range in memory, rounded out to whole pages, and
+ * faults them in.  An exempt caller is not held to the space's lock limit.
  */
 int
-vmspace_lock_range(
+vmspace_lock(
 	struct vmspace *vm,
 	uintptr_t start,
 	size_t size,
-	int lock);
+	int exempt);
+
+/*
+ * Unlocks the pages of a user range, rounded out to whole pages.  Locking
+ * does not nest: one unlock removes any number of locks.
+ */
+int
+vmspace_unlock(
+	struct vmspace *vm,
+	uintptr_t start,
+	size_t size);
 
 /*
  * Reports per-page residency for a page-aligned chunk of a user address space.

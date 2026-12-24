@@ -589,6 +589,9 @@ vmspace_destroy(
 	/* A borrower ends its count before it drops its reference. */
 	HAL_ASSERT(atomic_load_acquire(&vm->borrowers) == 0U);
 
+	/* Gives back what is locked while the commit it is part of is still counted. */
+	vmspace_lock_destroy(vm);
+
 	/* Takes the regions off one at a time, freeing each outside the lock. */
 	(void)atomic_fetch_add_relaxed(&vmspace_destroy_active, 1U);
 	vm_metadata_enter();
