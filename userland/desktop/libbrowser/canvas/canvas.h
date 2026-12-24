@@ -22,6 +22,11 @@
  * large, or whose pixels could not be had, has no bitmap: drawing on it
  * does nothing and reading it gives transparent black.
  *
+ * A canvas whose page lets it may keep a record of its drawing
+ * (canvas-log.c) in place of pixels, from a drawing that starts where
+ * nothing under it is kept; reading it, writing pixels or a record grown
+ * too large settles it into pixels again (canvas_settle).
+ *
  * The state also holds how a drawing is put on the canvas: its
  * compositing (globalCompositeOperation), its shadow and its filter.  A
  * filter is shared by the states that have it and counted, as a clip is.
@@ -288,12 +293,26 @@ struct canvas_spares {
 	struct canvas_glyphs *glyphs;
 	size_t holds;
 	int closed;
+	/* The longest side a canvas of the page may record its drawing at, read atomically (NULL: none records). */
+	const unsigned *record_edge;
 };
 
 struct canvas_surface {
 	struct img_bitmap bitmap;
 	/* Where the drawing writes: the bitmap's pixels, set by canvas_touch for the drawing that follows it. */
 	struct canvas_output out;
+	/*
+	 * The record of the drawing in place of pixels (NULL for none), the number the next record starts after, whether
+	 * the script said the canvas is read often (it then keeps none), and the drawings over the whole canvas still to
+	 * come before a record starts again (wait), how many the next settling asks for (wait_step), and those recorded
+	 * since the last settling (calm).
+	 */
+	struct canvas_log *log;
+	uint64_t next_run;
+	int will_read;
+	unsigned wait;
+	unsigned wait_step;
+	unsigned calm;
 	/*
 	 * The pixels the canvas drew into before a committed frame took them (no pixels when there are none): once no frame
 	 * holds them they are drawn into again, made the picture by copying only the rectangle that differs (dirty: left,
@@ -384,6 +403,7 @@ void canvas_spares_join(struct canvas_surface *surface, struct canvas_spares *sp
 void canvas_spares_sweep(struct canvas_spares *spares, double now);
 int canvas_touch(struct canvas_surface *surface, int left, int top, int right, int bottom, int whole, int *note);
 int canvas_begin(struct canvas_surface *surface, int left, int top, int right, int bottom, int whole, int *note);
+int canvas_settle(struct canvas_surface *surface);
 void canvas_clip_release(struct canvas_clip *clip);
 struct canvas_filter *canvas_filter_create(const struct css_filter *functions, int count, const uint16_t *text, size_t text_length);
 void canvas_filter_retain(struct canvas_filter *filter);
@@ -391,7 +411,7 @@ void canvas_filter_release(struct canvas_filter *filter);
 void canvas_save(struct canvas_surface *surface);
 int canvas_state_is_plain(const struct canvas_state *state);
 void canvas_restore(struct canvas_surface *surface);
-void canvas_read(const struct canvas_surface *surface, int64_t x, int64_t y, int64_t width, int64_t height, uint8_t *rgba);
+void canvas_read(struct canvas_surface *surface, int64_t x, int64_t y, int64_t width, int64_t height, uint8_t *rgba);
 void canvas_write(struct canvas_surface *surface, const uint8_t *rgba, int64_t image_width, int64_t image_height, int64_t x, int64_t y, int64_t dirty_x, int64_t dirty_y, int64_t dirty_width, int64_t dirty_height, int *note);
 
 /* The drawing (canvas-draw.c). */

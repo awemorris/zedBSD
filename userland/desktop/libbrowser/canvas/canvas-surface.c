@@ -9,10 +9,17 @@
  * The canvas surface: making and ending its pixels, getting them ready to
  * be drawn into, and copying them to and from the 8-bit RGBA bytes of an
  * ImageData.
+ *
+ * Where its page lets it, a surface records its drawing in place of pixels
+ * (canvas_begin) and draws the record into pixels when something needs them
+ * (canvas_settle); it then waits longer each time before recording again.
  */
 
+#include "base/stats.h"
+#include "base/thread.h"
 #include "canvas/canvas.h"
 #include "css/css.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -20,6 +27,13 @@
 
 /* The color a canvas starts with and an opaque canvas clears to: opaque black. */
 #define CANVAS_BLACK 0xff000000U
+
+/* The fewest pixels of a canvas worth recording its drawing for. */
+#define CANVAS_RECORD_PIXELS_MIN	((int64_t)128 * 128)
+
+/* The most drawings over the whole canvas a settled canvas waits for, and how many recorded ones forgive the waits. */
+#define CANVAS_RECORD_WAIT_MAX		63U
+#define CANVAS_RECORD_CALM		64U
 
 static void canvas_fill_black(struct canvas_surface *surface);
 static void canvas_state_clear(struct canvas_surface *surface);
@@ -31,6 +45,10 @@ static void canvas_grow(int *rect, int left, int top, int right, int bottom);
 static void canvas_spares_release(struct canvas_spares *spares);
 static void canvas_spare_drop(struct canvas_surface *surface);
 static void canvas_output_bitmap(struct canvas_surface *surface);
+static int canvas_may_record(const struct canvas_surface *surface);
+static int canvas_record_start(struct canvas_surface *surface);
+static void canvas_record_changed(struct canvas_surface *surface, int left, int top, int right, int bottom, int whole);
+static void canvas_settled(struct canvas_surface *surface, int refused);
 
 /*
  * Puts a drawing state back to what a new canvas has: no transform and no
@@ -120,7 +138,9 @@ canvas_surface_release(
 	vec_coverage_release(&surface->cover);
 	vec_coverage_release(&surface->scratch);
 
-	/* The bitmap lets go of its pixels, and the spare of its. */
+	/* The record goes, the bitmap lets go of its pixels, and the spare of its. */
+	canvas_log_destroy(surface->log);
+	surface->log = NULL;
 	img_bitmap_release(&surface->bitmap);
 	canvas_spare_drop(surface);
 	canvas_spares_release(surface->spares);
@@ -355,8 +375,8 @@ canvas_surface_reset(
 	int same;
 	int error;
 
-	/* Whether pixels exist now and whether the new size is the old. */
-	had = surface->bitmap.pixels != NULL;
+	/* Whether there is a picture now and whether the new size is the old. */
+	had = img_bitmap_drawn(&surface->bitmap);
 	same = had && surface->bitmap.width == width && surface->bitmap.height == height;
 
 	/* The state starts again, whatever the pixels do, and nothing foreign is on the new picture. */
@@ -366,6 +386,13 @@ canvas_surface_reset(
 	surface->width = width;
 	surface->height = height;
 
+	/* A record of the same size is cleared, which every pixel of it changes by. */
+	if (same && surface->log != NULL) {
+		canvas_record_changed(surface, 0, 0, width, height, 1);
+		canvas_log_clear(surface->log, surface->opaque ? CANVAS_BLACK : 0U);
+		return CANVAS_NOTE_PAINT;
+	}
+
 	/* Pixels of the same size are cleared in place (the frame that holds them keeps the old). */
 	if (same) {
 		error = canvas_make_pixels(surface);
@@ -374,13 +401,25 @@ canvas_surface_reset(
 		return CANVAS_NOTE_PAINT;
 	}
 
+	/* A record of the old size goes, its numbers kept for the next one. */
+	if (surface->log != NULL) {
+		surface->next_run = surface->log->end;
+		canvas_log_destroy(surface->log);
+		surface->log = NULL;
+	}
+
 	/* Other pixels go, and the spare of the old size. */
 	if (had)
 		img_bitmap_release(&surface->bitmap);
 	canvas_spare_drop(surface);
 
-	/* An opaque canvas is black from the start; it has pixels at once. */
+	/* An opaque canvas is black from the start; it has a picture at once, a record from black where it may. */
 	if (surface->opaque && width > 0 && height > 0 && width <= CANVAS_SIDE_MAX && height <= CANVAS_SIDE_MAX) {
+		error = EAGAIN;
+		if (surface->wait == 0U && canvas_may_record(surface))
+			error = canvas_record_start(surface);
+		if (error == 0)
+			return CANVAS_NOTE_LAYOUT;
 		error = canvas_make_pixels(surface);
 		if (error == 0)
 			return CANVAS_NOTE_LAYOUT;
@@ -403,7 +442,8 @@ canvas_surface_reset(
  * Returns 0 with *note CANVAS_NOTE_LAYOUT when the pixels were made now or
  * CANVAS_NOTE_PAINT when they were drawn on before, or ENOENT when the
  * canvas has no bitmap (its size is empty or too large, or memory is
- * short): the drawing is then dropped.
+ * short): the drawing is then dropped.  A record is drawn into pixels
+ * first; the error of that (ENOMEM) is returned as it is, the record staying.
  */
 int
 canvas_touch(
@@ -423,6 +463,11 @@ canvas_touch(
 		return ENOENT;
 	if (surface->width > CANVAS_SIDE_MAX || surface->height > CANVAS_SIDE_MAX)
 		return ENOENT;
+
+	/* Pixels are written directly here, which a record has none of: one that cannot be drawn into them stays. */
+	error = canvas_settle(surface);
+	if (error != 0)
+		return error;
 
 	/* The first drawing makes the pixels, transparent (an opaque canvas has them already). */
 	if (surface->bitmap.pixels == NULL) {
@@ -448,8 +493,13 @@ canvas_touch(
 
 /*
  * Gets a surface ready for a drawing operation over the rectangle
- * left..right, top..bottom, as canvas_touch does.  The drawing then goes out
- * through canvas-emit.c.
+ * left..right, top..bottom (cut to the canvas), as canvas_touch does, for
+ * the drawing to go out through canvas-emit.c.  Where the canvas may and
+ * nothing under the drawing is kept (it is the first, or it sets every
+ * pixel), the surface starts a record in place of its pixels; one with a
+ * record goes on recording.
+ *
+ * Returns 0 with *note as canvas_touch gives it, or ENOENT.
  */
 int
 canvas_begin(
@@ -461,7 +511,44 @@ canvas_begin(
 	int whole,
 	int *note)
 {
+	int refused;
+	int had;
+	int may;
 	int error;
+
+	/* A canvas that has no size has no picture. */
+	*note = CANVAS_NOTE_NONE;
+	if (surface->width <= 0 || surface->height <= 0)
+		return ENOENT;
+	if (surface->width > CANVAS_SIDE_MAX || surface->height > CANVAS_SIDE_MAX)
+		return ENOENT;
+	may = canvas_may_record(surface);
+	had = img_bitmap_drawn(&surface->bitmap);
+
+	/* A record the canvas may keep no longer, or that the drawing side refused, is drawn into pixels. */
+	if (surface->log != NULL) {
+		refused = canvas_log_refused(surface->log);
+		if (!may || refused) {
+			error = canvas_settle(surface);
+			if (error == 0 && refused)
+				canvas_settled(surface, 1);
+		}
+	}
+
+	/* A record starts where nothing under it is kept, once the waits of the settlings are over. */
+	if (surface->log == NULL && may && (whole || !had)) {
+		if (surface->wait > 0U)
+			surface->wait--;
+		else
+			(void)canvas_record_start(surface);
+	}
+
+	/* A record takes the drawing. */
+	if (surface->log != NULL) {
+		canvas_record_changed(surface, left, top, right, bottom, whole);
+		*note = had ? CANVAS_NOTE_PAINT : CANVAS_NOTE_LAYOUT;
+		return 0;
+	}
 
 	/* Into pixels of the canvas's own. */
 	error = canvas_touch(surface, left, top, right, bottom, whole, note);
@@ -470,6 +557,215 @@ canvas_begin(
 
 	/* Succeeded: the drawing may go out. */
 	return 0;
+}
+
+/*
+ * Draws a surface's record into pixels, which it then has in its place (a
+ * surface without a record needs nothing).  The pixels are another picture
+ * to a GPU as a whole: its values differ a little from those it drew of the
+ * record.  Returns 0, or ENOMEM (the record stays).
+ */
+int
+canvas_settle(
+	struct canvas_surface *surface)
+{
+	struct img_bitmap fresh;
+	struct canvas_output out;
+	int error;
+
+	/* Pixels already. */
+	if (surface->log == NULL)
+		return 0;
+
+	/* The record drawn into new pixels. */
+	error = img_bitmap_create(&fresh, surface->bitmap.width, surface->bitmap.height);
+	if (error != 0)
+		return error;
+	out.pixels = fresh.pixels;
+	out.stride = fresh.width;
+	out.left = 0;
+	out.top = 0;
+	out.right = fresh.width;
+	out.bottom = fresh.height;
+	canvas_log_paint(surface->log, &out);
+
+	/* The record goes, its numbers kept for the next one. */
+	surface->next_run = surface->log->end;
+	canvas_log_destroy(surface->log);
+	surface->log = NULL;
+
+	/* The bitmap has the new pixels in place of its frame, all of them changed. */
+	img_bitmap_drop_pixels(&surface->bitmap);
+	surface->bitmap.pixels = fresh.pixels;
+	surface->bitmap.hold = fresh.hold;
+	img_bitmap_renew(&surface->bitmap);
+	surface->bitmap.changed_since = 0U;
+	memset(surface->bitmap.changed, 0, sizeof(surface->bitmap.changed));
+	memset(surface->dirty, 0, sizeof(surface->dirty));
+	canvas_output_bitmap(surface);
+	canvas_settled(surface, 0);
+	wb_stats_add(WB_STAT_CANVAS_SETTLES_COUNT, 1);
+
+	/* Succeeded: the surface draws into pixels. */
+	return 0;
+}
+
+/*
+ * Tells whether a surface may record its drawing: the program has threads
+ * (a frame of a record has a lock), its page allows sides as long as its own,
+ * it is large enough to be worth it, and the script did not say it reads the
+ * pixels often.
+ */
+static int
+canvas_may_record(
+	const struct canvas_surface *surface)
+{
+	unsigned edge;
+	int threads;
+
+	/* A program without threads makes no frame of a record. */
+	threads = wb_threads_ready();
+	if (!threads)
+		return 0;
+
+	/* A page that lets none, or a canvas read often. */
+	if (surface->spares == NULL || surface->spares->record_edge == NULL || surface->will_read)
+		return 0;
+
+	/* A side too long for the drawing side, or too few pixels. */
+	edge = portable_atomic_load(surface->spares->record_edge, PORTABLE_RELAXED);
+	if (surface->width <= 0 || surface->height <= 0)
+		return 0;
+	if ((unsigned)surface->width > edge || (unsigned)surface->height > edge)
+		return 0;
+	if ((int64_t)surface->width * (int64_t)surface->height < CANVAS_RECORD_PIXELS_MIN)
+		return 0;
+
+	/* Succeeded: it may. */
+	return 1;
+}
+
+/*
+ * Starts a record in place of a surface's pixels, from the canvas's ground
+ * (what it shows before any drawing).  The drawing that starts it keeps
+ * nothing of the pixels.  Returns 0, or ENOMEM (the surface is as it was).
+ */
+static int
+canvas_record_start(
+	struct canvas_surface *surface)
+{
+	uint32_t ground;
+	int shaped;
+	int error;
+
+	/* A canvas without a picture gets the size and the lineage of one. */
+	shaped = 0;
+	if (!img_bitmap_drawn(&surface->bitmap)) {
+		error = img_bitmap_shape(&surface->bitmap, surface->width, surface->height);
+		if (error != 0)
+			return error;
+		shaped = 1;
+	}
+
+	/* The record, numbered after what the canvas used. */
+	ground = surface->opaque ? CANVAS_BLACK : 0U;
+	error = canvas_log_create(&surface->log, &surface->bitmap, surface->opaque, ground, surface->next_run);
+	if (error != 0) {
+		if (shaped)
+			img_bitmap_release(&surface->bitmap);
+		return error;
+	}
+
+	/* The pixels and the spare go. */
+	img_bitmap_drop_pixels(&surface->bitmap);
+	canvas_spare_drop(surface);
+	memset(surface->dirty, 0, sizeof(surface->dirty));
+	surface->bitmap.changed_since = 0U;
+	memset(surface->bitmap.changed, 0, sizeof(surface->bitmap.changed));
+	wb_stats_add(WB_STAT_CANVAS_RECORDS_COUNT, 1);
+
+	/* Succeeded: the drawing is recorded. */
+	return 0;
+}
+
+/*
+ * Notes that the rectangle left..right, top..bottom (whole: every pixel) of
+ * a recording surface is about to be drawn: the changes of the bitmap are
+ * counted from the frame a committed frame still holds, and the bitmap is
+ * another picture.  Nothing is to be written to directly.
+ */
+static void
+canvas_record_changed(
+	struct canvas_surface *surface,
+	int left,
+	int top,
+	int right,
+	int bottom,
+	int whole)
+{
+	int shared;
+
+	/* The rectangle on the canvas. */
+	if (whole) {
+		left = 0;
+		top = 0;
+		right = surface->bitmap.width;
+		bottom = surface->bitmap.height;
+	}
+	if (left < 0)
+		left = 0;
+	if (top < 0)
+		top = 0;
+	if (right > surface->bitmap.width)
+		right = surface->bitmap.width;
+	if (bottom > surface->bitmap.height)
+		bottom = surface->bitmap.height;
+
+	/*
+	 * The first drawing after the frame a committed frame holds was taken counts from that frame; later ones add to
+	 * what differs from it.
+	 */
+	shared = img_bitmap_shared(&surface->bitmap);
+	if (shared && surface->log->current) {
+		surface->bitmap.changed_since = surface->bitmap.serial;
+		memset(surface->bitmap.changed, 0, sizeof(surface->bitmap.changed));
+	}
+	if (right > left && bottom > top)
+		canvas_grow(surface->bitmap.changed, left, top, right, bottom);
+	img_bitmap_renew(&surface->bitmap);
+
+	/* The pixels are drawn from the record. */
+	surface->out.pixels = NULL;
+	surface->out.stride = surface->bitmap.width;
+	surface->out.left = 0;
+	surface->out.top = 0;
+	surface->out.right = surface->bitmap.width;
+	surface->out.bottom = surface->bitmap.height;
+
+	/* A record that lasted through enough drawings over the whole canvas earns short waits again. */
+	if (whole && surface->calm < CANVAS_RECORD_CALM) {
+		surface->calm++;
+		if (surface->calm == CANVAS_RECORD_CALM)
+			surface->wait_step = 0;
+	}
+}
+
+/*
+ * Makes a surface that was settled wait for drawings over the whole canvas
+ * before it records again: one, then three, seven and so on; the most after
+ * the drawing side refused a record.
+ */
+static void
+canvas_settled(
+	struct canvas_surface *surface,
+	int refused)
+{
+	/* Each settling doubles the wait, up to the most. */
+	surface->wait_step = surface->wait_step * 2U + 1U;
+	if (surface->wait_step > CANVAS_RECORD_WAIT_MAX || refused)
+		surface->wait_step = CANVAS_RECORD_WAIT_MAX;
+	surface->wait = surface->wait_step;
+	surface->calm = 0;
 }
 
 /* Points the drawing's output at the whole of the bitmap, whose pixels are the canvas's own. */
@@ -710,6 +1006,9 @@ canvas_spares_close(
 	if (spares == NULL)
 		return;
 
+	/* No surface records from now on. */
+	spares->record_edge = NULL;
+
 	/* Every surface on it, each taken off as its spare goes. */
 	while (spares->first != NULL)
 		canvas_spare_drop(spares->first);
@@ -793,7 +1092,7 @@ canvas_spares_sweep(
  */
 void
 canvas_read(
-	const struct canvas_surface *surface,
+	struct canvas_surface *surface,
 	int64_t x,
 	int64_t y,
 	int64_t width,
@@ -808,6 +1107,9 @@ canvas_read(
 	int64_t first;
 	int64_t last;
 	uint32_t pixel;
+
+	/* A record is drawn into pixels first; one that cannot be reads as transparent black. */
+	(void)canvas_settle(surface);
 
 	/* Everything starts transparent black. */
 	memset(rgba, 0, (size_t)width * (size_t)height * 4U);

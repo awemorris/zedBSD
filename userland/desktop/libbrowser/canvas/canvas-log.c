@@ -30,6 +30,7 @@
 #include "base/stats.h"
 #include "userland/desktop/portable.h"
 
+#include <assert.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -129,6 +130,7 @@ canvas_log_destroy(
 		return;
 
 	/* The batches and the answer go with their last holder. */
+	wb_stats_add(WB_STAT_CANVAS_RECORD_BYTES, -(int64_t)log->bytes);
 	canvas_log_forget(log);
 	wb_vector_release(&log->batches);
 	canvas_answer_release(log->answer);
@@ -155,6 +157,7 @@ canvas_log_clear(
 	log->ground = ground;
 
 	/* Nothing is counted any more, and no frame shows the new ground. */
+	wb_stats_add(WB_STAT_CANVAS_RECORD_BYTES, -(int64_t)log->bytes);
 	log->bytes = 0;
 	log->fresh_bytes = 0;
 	log->glyph_bytes = 0;
@@ -187,6 +190,7 @@ canvas_log_quads(
 	uint32_t ground;
 	size_t quads_before;
 	size_t masks_before;
+	size_t counted_before;
 	size_t bytes;
 	size_t index;
 	int bounds[4];
@@ -291,11 +295,13 @@ canvas_log_quads(
 	if (!extends)
 		bytes += sizeof(struct canvas_run);
 	canvas_batch_account(batch, bytes);
+	counted_before = log->bytes;
 	log->bytes += bytes;
 
 	/* The masks' alphas and what the quads cost to send. */
 	for (index = 0; index < mask_count; index++)
 		canvas_log_count_mask(log, masks[index]);
+	wb_stats_add(WB_STAT_CANVAS_RECORD_BYTES, (int64_t)(log->bytes - counted_before));
 	log->fresh_bytes += count * CANVAS_LOG_INSTANCE_BYTES;
 	log->current = 0;
 
@@ -324,6 +330,9 @@ canvas_log_picture(
 	size_t bytes;
 	int opened;
 	int error;
+
+	/* A picture that keeps its pixels itself: a frame's or an arena's bitmap would be read as nothing later. */
+	assert(picture->pixels != NULL && picture->hold != NULL);
 
 	/* The batch that takes the new run. */
 	batch = canvas_log_open_batch(log, &opened);
@@ -372,6 +381,7 @@ canvas_log_picture(
 	bytes = sizeof(struct canvas_quad) + sizeof(struct canvas_run);
 	canvas_batch_account(batch, bytes);
 	log->bytes += bytes + pixels;
+	wb_stats_add(WB_STAT_CANVAS_RECORD_BYTES, (int64_t)(bytes + pixels));
 	log->picture_bytes += pixels;
 	log->fresh_bytes += pixels + CANVAS_LOG_INSTANCE_BYTES;
 	log->current = 0;
@@ -386,7 +396,8 @@ canvas_log_picture(
  * Makes the bitmap show a frame of everything recorded: the open batch is
  * closed, the closed ones are joined, and the bitmap holds the new frame in
  * place of the one before.  Nothing is done when the bitmap already shows
- * it all.  Returns 0, or ENOMEM (the bitmap is as it was).
+ * it all.  Returns 0, ENOMEM, or the threads' error for the frame's lock
+ * (the bitmap is as it was).
  */
 int
 canvas_log_present(
@@ -433,7 +444,7 @@ canvas_log_present(
 /*
  * Brings a bitmap's frame up to date with its record before a hold is taken
  * on it (the page's thread only); a bitmap without a record needs nothing.
- * Returns 0, or ENOMEM.
+ * Returns 0, or canvas_log_present's error.
  */
 int
 canvas_present(
@@ -775,7 +786,7 @@ canvas_log_join(
 		batches = log->batches.items;
 		earlier = batches[log->batches.count - 2U];
 		later = batches[log->batches.count - 1U];
-		if (earlier->bytes > later->bytes)
+		if (earlier->bytes / 2U > later->bytes)
 			return;
 
 		/* A new batch with both, as frames may hold the two. */

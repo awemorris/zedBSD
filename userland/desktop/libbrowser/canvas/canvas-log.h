@@ -62,7 +62,8 @@ struct canvas_output {
  * a drawing, the cache of the glyphs and the frames may hold it on their
  * own threads.  kept says the cache of the glyphs made it (others are drawn
  * once), and counted is the count of the record that counted it last (the
- * page's thread only).
+ * page's thread only); a record that draws the same kept masks in turns with
+ * another counts them again each time.
  */
 struct canvas_mask {
 	unsigned refs;
