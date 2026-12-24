@@ -22,6 +22,7 @@
  * navigator.sendBeacon is the prelude's (bind/prelude/net.js).
  */
 
+#include "bind/canvas-offscreen.h"
 #include "bind/internal.h"
 #include "bind/surface.h"
 #include "base/browser-agent.h"
@@ -1006,6 +1007,9 @@ static int environment_outer_size(struct vm_realm *realm, vm_value this_value, c
 static int environment_atob(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_btoa(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int environment_base64_value(uint16_t unit);
+static int environment_clone_transfer_kind(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_clone_transfer_copy(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int environment_clone_transfer_detach(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /*
  * Marks observer state retained by a window rather than by permanent roots.
@@ -1876,10 +1880,13 @@ environment_install_factory(
 
 /*
  * structuredClone (the clone of the plain data a page keeps): written in the page's own language.  It is a function of
- * the natives that detach an ArrayBuffer and tell whether one is detached.
+ * the natives that detach an ArrayBuffer and tell whether one is detached, and of those of the transferable platform
+ * objects: transferKind (0 for no such object, 1 for an ImageBitmap, 2 for an OffscreenCanvas, 3 for a closed or
+ * transferred one, 4 for an OffscreenCanvas with a context, 5 for an ImageBitmap of another origin), transferCopy and
+ * transferDetach.
  */
 static const char environment_structured_clone[] =
-	"(function (detach, detached) {\n"
+	"(function (detach, detached, transferKind, transferCopy, transferDetach) {\n"
 	"  function fail(what) { return new DOMException(what + ' could not be cloned.', 'DataCloneError'); }\n"
 	"  var AB = ArrayBuffer, DV = DataView, pre = \"Failed to execute 'structuredClone' on 'Window': \";\n"
 	"  var VIEWS = { Int8Array: typeof Int8Array === 'function' ? Int8Array : null, Uint8Array: typeof Uint8Array === 'function' ? Uint8Array : null,\n"
@@ -1897,6 +1904,14 @@ static const char environment_structured_clone[] =
 	"      if (typeof x === 'symbol') throw fail('Symbol()');\n"
 	"      if (Object(x) !== x) return x;\n"
 	"      if (seen.has(x)) return seen.get(x);\n"
+	"      // An ImageBitmap is copied; an OffscreenCanvas only goes where it is transferred.\n"
+	"      var kind = transferKind(x);\n"
+	"      if (kind !== 0) {\n"
+	"        if (kind === 3) throw new DOMException(pre + 'The object has been detached and could not be cloned.', 'DataCloneError');\n"
+	"        if (kind === 5) throw new DOMException(pre + 'The ImageBitmap is not origin-clean and could not be cloned.', 'DataCloneError');\n"
+	"        if (kind !== 1 && list.indexOf(x) < 0) throw fail('#<OffscreenCanvas>');\n"
+	"        r = transferCopy(x); seen.set(x, r); return r;\n"
+	"      }\n"
 	"      tag = Object.prototype.toString.call(x);\n"
 	"      if (Array.isArray(x)) {\n"
 	"        r = new Array(x.length); seen.set(x, r);\n"
@@ -1962,14 +1977,26 @@ static const char environment_structured_clone[] =
 	"        list = Array.from(t);\n"
 	"      }\n"
 	"    }\n"
-	"    for (i = 0; i < list.length; i++) {\n"
-	"      t = list[i];\n"
-	"      if (!(t instanceof AB)) throw new DOMException(pre + 'Value at index ' + i + ' does not have a transferable type.', 'DataCloneError');\n"
-	"      if (list.indexOf(t) !== i) throw new DOMException(pre + 'ArrayBuffer at index ' + i + ' is a duplicate of an earlier ArrayBuffer.', 'DataCloneError');\n"
-	"      if (detached(t)) throw new DOMException(pre + 'ArrayBuffer at index ' + i + ' is already detached.', 'DataCloneError');\n"
+	"    // What may not be transferred is refused before anything is copied, and again before anything is detached: a getter\n"
+	"    // the copying runs may close, transfer or give a context to what is listed.\n"
+	"    function check() {\n"
+	"    for (var i = 0; i < list.length; i++) {\n"
+	"      var item = list[i], kind = item instanceof AB ? -1 : transferKind(item);\n"
+	"      if (kind === 0) throw new DOMException(pre + 'Value at index ' + i + ' does not have a transferable type.', 'DataCloneError');\n"
+	"      if (list.indexOf(item) !== i) throw new DOMException(pre + (kind === -1 ? 'ArrayBuffer at index ' + i + ' is a duplicate of an earlier ArrayBuffer.' : 'Value at index ' + i + ' is a duplicate of an earlier one.'), 'DataCloneError');\n"
+	"      if (kind === -1 && detached(item)) throw new DOMException(pre + 'ArrayBuffer at index ' + i + ' is already detached.', 'DataCloneError');\n"
+	"      if (kind === 3) throw new DOMException(pre + 'Value at index ' + i + ' is already detached.', 'DataCloneError');\n"
+	"      if (kind === 4) throw new DOMException(pre + 'OffscreenCanvas at index ' + i + ' has a rendering context and cannot be transferred.', 'InvalidStateError');\n"
+	"      if (kind === 5) throw new DOMException(pre + 'ImageBitmap at index ' + i + ' is not origin-clean and cannot be transferred.', 'DataCloneError');\n"
 	"    }\n"
+	"    }\n"
+	"    check();\n"
 	"    t = copy(value);\n"
-	"    for (i = 0; i < list.length; i++) detach(list[i]);\n"
+	"    check();\n"
+	"    for (i = 0; i < list.length; i++) {\n"
+	"      if (list[i] instanceof AB) detach(list[i]);\n"
+	"      else transferDetach(list[i]);\n"
+	"    }\n"
 	"    return t;\n"
 	"  };\n"
 	"})";
@@ -2002,6 +2029,120 @@ environment_clone_detached(
 	UNUSED_PARAMETER(realm);
 	UNUSED_PARAMETER(this_value);
 	*result = js_typed_detached(js_argument(args, count, 0)) ? VM_VALUE_TRUE : VM_VALUE_FALSE;
+	return 0;
+}
+
+/* transferKind(value): what transferable platform object a value is, as environment_structured_clone's comment numbers them. */
+static int
+environment_clone_transfer_kind(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_image_bitmap *image;
+	struct canvas_offscreen *offscreen;
+	vm_value value;
+	int kind;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* An ImageBitmap, or an OffscreenCanvas, or neither. */
+	value = js_argument(args, count, 0);
+	image = bind_image_bitmap_of(value);
+	offscreen = bind_canvas_offscreen_of(value);
+	kind = 0;
+	if (image != NULL) {
+		kind = 1;
+		if (!image->origin_clean)
+			kind = 5;
+		if (image->detached)
+			kind = 3;
+	} else if (offscreen != NULL) {
+		kind = 2;
+		if (offscreen->context != NULL)
+			kind = 4;
+		if (offscreen->detached)
+			kind = 3;
+	}
+
+	/* Succeeded: the kind. */
+	*result = vm_value_int32(kind);
+	return 0;
+}
+
+/* transferCopy(value): the clone of an ImageBitmap (its picture again) or of an OffscreenCanvas (a new one of its size). */
+static int
+environment_clone_transfer_copy(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_image_bitmap *image;
+	struct canvas_offscreen *offscreen;
+	vm_value value;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The ImageBitmap's picture, which may only be copied when it is of the page's own origin. */
+	*result = VM_VALUE_UNDEFINED;
+	value = js_argument(args, count, 0);
+	image = bind_image_bitmap_of(value);
+	if (image != NULL && !image->origin_clean) {
+		status = bind_throw_dom(realm, "DataCloneError", "An ImageBitmap that is not origin-clean could not be cloned.");
+		return status;
+	}
+	if (image != NULL) {
+		status = bind_image_bitmap_clone(realm, image, result);
+		if (status != 0)
+			return status;
+		return 0;
+	}
+
+	/* The OffscreenCanvas's size. */
+	offscreen = bind_canvas_offscreen_of(value);
+	if (offscreen != NULL) {
+		status = bind_canvas_offscreen_clone(realm, offscreen, result);
+		if (status != 0)
+			return status;
+	}
+
+	/* Succeeded: the clone. */
+	return 0;
+}
+
+/* transferDetach(value): a transferred ImageBitmap has no picture and a transferred OffscreenCanvas no size. */
+static int
+environment_clone_transfer_detach(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_image_bitmap *image;
+	struct canvas_offscreen *offscreen;
+	vm_value value;
+
+	UNUSED_PARAMETER(realm);
+	UNUSED_PARAMETER(this_value);
+
+	/* The one it is. */
+	*result = VM_VALUE_UNDEFINED;
+	value = js_argument(args, count, 0);
+	image = bind_image_bitmap_of(value);
+	if (image != NULL)
+		bind_image_bitmap_detach(image);
+	offscreen = bind_canvas_offscreen_of(value);
+	if (offscreen != NULL)
+		bind_canvas_offscreen_detach(offscreen);
+
+	/* Succeeded: it is detached. */
 	return 0;
 }
 
@@ -2108,8 +2249,11 @@ environment_install_structured_clone(
 	struct vm_realm *realm;
 	struct vm_function *detach;
 	struct vm_function *detached;
+	struct vm_function *kind;
+	struct vm_function *copy;
+	struct vm_function *release;
 	vm_value maker;
-	vm_value arguments[2];
+	vm_value arguments[5];
 	vm_value function;
 	int status;
 
@@ -2126,13 +2270,22 @@ environment_install_structured_clone(
 	status = js_builtin_function(realm, "detach", 1, environment_clone_detach, NULL, &detach);
 	if (status == 0)
 		status = js_builtin_function(realm, "detached", 1, environment_clone_detached, NULL, &detached);
+	if (status == 0)
+		status = js_builtin_function(realm, "transferKind", 1, environment_clone_transfer_kind, NULL, &kind);
+	if (status == 0)
+		status = js_builtin_function(realm, "transferCopy", 1, environment_clone_transfer_copy, NULL, &copy);
+	if (status == 0)
+		status = js_builtin_function(realm, "transferDetach", 1, environment_clone_transfer_detach, NULL, &release);
 	if (status != 0)
 		return status;
 	arguments[0] = vm_value_cell(detach);
 	arguments[1] = vm_value_cell(detached);
+	arguments[2] = vm_value_cell(kind);
+	arguments[3] = vm_value_cell(copy);
+	arguments[4] = vm_value_cell(release);
 
 	/* The function the maker returns. */
-	status = vm_call(realm, maker, VM_VALUE_UNDEFINED, arguments, 2, &function);
+	status = vm_call(realm, maker, VM_VALUE_UNDEFINED, arguments, 5, &function);
 	if (status == VM_THROWN) {
 		realm->exception = VM_VALUE_UNDEFINED;
 		return 0;

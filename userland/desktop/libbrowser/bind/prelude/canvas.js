@@ -122,6 +122,8 @@
       return new Uint8ClampedArray(bytes);
     }
     function imageOf(value) { return imageState.get(value); }
+    // createImageBitmap (image-bitmap.js) reads an ImageData's pixels through this.
+    native.shared.imageDataOf = imageOf;
     class ImageData {
       constructor(first, second, ...rest) {
         var third = rest[0], fourth = rest[1];

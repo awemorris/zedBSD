@@ -197,6 +197,7 @@ enum bind_interface_index {
 	BIND_PATH_2D,
 	BIND_OFFSCREEN_CANVAS,
 	BIND_OFFSCREEN_CANVAS_RENDERING_CONTEXT_2D,
+	BIND_IMAGE_BITMAP,
 	BIND_INTERFACES
 };
 
@@ -867,6 +868,18 @@ struct bind_abort {
 };
 
 /*
+ * The cell of an ImageBitmap (image-bitmap.c): the picture it holds, which
+ * close() releases, and whether it may be read.
+ */
+struct bind_image_bitmap {
+	struct vm_cell cell;
+	struct img_bitmap bitmap;
+	int origin_clean;
+	/* Set once the picture was released (close, or a transfer). */
+	int detached;
+};
+
+/*
  * The cell of an event target's listeners.
  */
 struct bind_listeners {
@@ -1162,6 +1175,7 @@ extern const struct bind_interface bind_canvas_pattern_interface;
 extern const struct bind_interface bind_path_2d_interface;
 extern const struct bind_interface bind_offscreen_canvas_interface;
 extern const struct bind_interface bind_offscreen_canvas_rendering_context_2d_interface;
+extern const struct bind_interface bind_image_bitmap_interface;
 extern const struct bind_interface bind_performance_observer_entry_list_interface;
 extern const struct bind_interface bind_location_interface;
 extern const struct bind_interface bind_html_image_element_interface;
@@ -1924,6 +1938,11 @@ int bind_media_natives(struct vm_realm *realm, struct vm_object *natives);
 int bind_object_url_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Adds the canvas natives (canvasReset, canvasRead, ...) to the object the prelude is given (canvas.c). */
 int bind_canvas_natives(struct vm_realm *realm, struct vm_object *natives);
+struct bind_image_bitmap *bind_image_bitmap_of(vm_value value);
+int bind_image_bitmap_make(struct vm_realm *realm, struct img_bitmap *taken, int origin_clean, vm_value *result);
+int bind_image_bitmap_clone(struct vm_realm *realm, const struct bind_image_bitmap *image, vm_value *result);
+void bind_image_bitmap_detach(struct bind_image_bitmap *image);
+int bind_image_bitmap_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Adds the Media Source Extensions natives (mseAttach, mseAppend, ...) to the object the prelude is given (mse.c). */
 int bind_mse_natives(struct vm_realm *realm, struct vm_object *natives);
 /* Adds the clipboard's natives (setClipboardHook, clipboardWrite, clipboardCommand, clipboardSelected) to the object the prelude is given (clipboard.c). */
