@@ -12,6 +12,7 @@ WAYLAND_MAKEFILE_DIR := $(dir $(lastword $(MAKEFILE_LIST)))
 
 include $(WAYLAND_MAKEFILE_DIR)../package.mk
 include $(WAYLAND_MAKEFILE_DIR)backend/zedbsd/sources.mk
+include $(WAYLAND_MAKEFILE_DIR)backend/security-key/sources.mk
 
 KEILAND_SHOT_SOURCE := userland/desktop/wayland/shot-none.c
 
@@ -156,6 +157,24 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/bluetooth-ask.c \
 	userland/desktop/wayland/admin-ask.c \
 	userland/desktop/wayland/system-dialog.c \
+	$(KL_BACKEND_SECURITY_KEY_SOURCES) \
+	userland/base/libpasskey/os-zedbsd.c \
+	userland/base/libpasskey/transport-nfc.c \
+	userland/desktop/website/webauthn-rules.c \
+	userland/desktop/website/psl.c \
+	userland/desktop/website/psl-table.c \
+	userland/desktop/wayland/key-client-data.c \
+	userland/desktop/wayland/key-rules.c \
+	userland/desktop/wayland/key-states.c \
+	userland/desktop/wayland/key-text.c \
+	userland/desktop/wayland/key-ask.c \
+	userland/desktop/wayland/key-ask-request.c \
+	userland/desktop/wayland/key-ask-rules.c \
+	userland/desktop/wayland/key-ask-view.c \
+	userland/desktop/wayland/key-ask-secret.c \
+	userland/desktop/wayland/key-ask-layout.c \
+	userland/desktop/wayland/key-ask-draw.c \
+	userland/desktop/wayland/typed-character.c \
 	userland/desktop/wayland/bluetooth-bar.c \
 	userland/desktop/wayland/status-panel.c \
 	userland/desktop/wayland/power-menu.c \
@@ -205,6 +224,7 @@ KEILAND_FONT_DATA := \
 
 KEILAND_DATA := $(KEILAND_FONT_DATA) \
 	/usr/libexec/keiland-x11=userland/desktop/wayland/keiland-x11 \
-	/etc/keiland/apps.conf=userland/desktop/wayland/apps.conf
+	/etc/keiland/apps.conf=userland/desktop/wayland/apps.conf \
+	/usr/share/licenses/keiland/Public-Suffix-List-MPL-2.0=userland/base/licenses/browser/Public-Suffix-List-MPL-2.0
 
 $(eval $(call USERLAND_PACKAGE,wayland,wayland - Wayland compositor,x86_64,y,basic,$(KEILAND_SOURCES),y,desktop,desktop/wayland,desktop/libvulkan desktop/libtruetype desktop/libkeiland desktop/sessiond desktop/mediastorage desktop/libmedia desktop/libpng base/libz base/libcrypto desktop/libjpeg desktop/fonts/noto-color-emoji desktop/fonts/hand-hershey,0755,program,$(KEILAND_DATA),,usr/bin))

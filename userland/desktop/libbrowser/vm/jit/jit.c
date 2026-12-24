@@ -17,6 +17,7 @@
  * end; nothing is written about either.
  */
 
+#include "vm/jit/ir.h"
 #include "vm/jit/jit.h"
 #include "vm/jit/masm.h"
 #include "vm/bytecode.h"
@@ -60,6 +61,7 @@
 
 /* The choices of the switches (their values are 0 to the count less one). */
 #define JIT_MODES			3U
+#define JIT_IR_MODES			3U
 #define JIT_SWITCH			2U
 #define JIT_FAILS			6U
 
@@ -98,7 +100,6 @@ static int32_t jit_initial_budget(const struct vm_jit_heap *jit);
 static void jit_stats_add(enum wb_stat stat, uint64_t count);
 static struct vm_jit_measure *jit_measure_of(struct vm_heap *heap, struct vm_code *code);
 static uint32_t jit_measure_traits(const struct vm_jit_config *config, const struct vm_code *code);
-static int jit_measure_opt_words(const struct vm_code *code);
 static void jit_measure_reach(const struct vm_jit_config *config, struct vm_jit_measure *measure);
 
 /*
@@ -225,7 +226,7 @@ vm_jit_config_parse(
 	value = lookup("BROWSER_JIT_VERIFY_IR", context);
 	jit_parse_choice(value, JIT_SWITCH, &config->verify_ir);
 	value = lookup("BROWSER_JIT_IR_ONLY", context);
-	jit_parse_choice(value, JIT_SWITCH, &config->ir_only);
+	jit_parse_choice(value, JIT_IR_MODES, &config->ir_only);
 	value = lookup("BROWSER_JIT_DUMP", context);
 	jit_parse_dump(value, config->dump);
 	value = lookup("BROWSER_JIT_MEASURE", context);
@@ -435,6 +436,7 @@ vm_jit_code_free(
 	/* What it owns, then the state itself. */
 	free(state->measure);
 	vm_jit_baseline_free(state->baseline);
+	vm_jit_ir_dead_free(state->dead);
 	free(state);
 	code->jit = NULL;
 }
@@ -507,11 +509,9 @@ vm_jit_hot(
 		return VM_JIT_HOT_GO_ON;
 	}
 
-	/* The mode that only builds the intermediate code looks at each unit once. */
+	/* The modes of the intermediate code alone, which set the unit's budget themselves. */
 	if (jit->config.ir_only != 0U) {
-		jit->counts.hot++;
-		jit->counts.dirty = 1;
-		code->jit_budget = INT32_MAX;
+		vm_jit_ir_hot(realm, code, why, pc);
 		return VM_JIT_HOT_GO_ON;
 	}
 
@@ -636,6 +636,26 @@ vm_jit_flush_stats(
 	jit_stats_add(WB_STAT_JS_JIT_CALL_FAR_COUNT, counts->call_far);
 	jit_stats_add(WB_STAT_JS_JIT_RELAY_NEAR_COUNT, counts->relay_near);
 	jit_stats_add(WB_STAT_JS_JIT_RELAY_FAR_COUNT, counts->relay_far);
+
+	/* The intermediate code alone. */
+	jit_stats_add(WB_STAT_JS_JIT_IR_UNIT_COUNT, counts->ir_unit);
+	jit_stats_add(WB_STAT_JS_JIT_IR_GRAPH_COUNT, counts->ir_graph);
+	jit_stats_add(WB_STAT_JS_JIT_IR_REFUSED_COUNT, counts->ir_refused);
+	jit_stats_add(WB_STAT_JS_JIT_IR_FAIL_COUNT, counts->ir_fail);
+	jit_stats_add(WB_STAT_JS_JIT_IR_VIOLATION_COUNT, counts->ir_violation);
+	jit_stats_add(WB_STAT_JS_JIT_IR_NODE_COUNT, counts->ir_node);
+	jit_stats_add(WB_STAT_JS_JIT_IR_PHI_COUNT, counts->ir_phi);
+	jit_stats_add(WB_STAT_JS_JIT_IR_ENTRY_COUNT, counts->ir_entry);
+	jit_stats_add(WB_STAT_JS_JIT_IR_SPAN_COUNT, counts->ir_span);
+	jit_stats_add(WB_STAT_JS_JIT_IR_UNWALKED_COUNT, counts->ir_unwalked);
+	jit_stats_add(WB_STAT_JS_JIT_IR_UNWALKED_GRAPH_COUNT, counts->ir_unwalked_graph);
+	jit_stats_add(WB_STAT_JS_JIT_IR_POISON_COUNT, counts->ir_poison);
+	jit_stats_add(WB_STAT_JS_JIT_IR_POISON_MISS_COUNT, counts->ir_poison_miss);
+	jit_stats_add(WB_STAT_JS_JIT_IR_NS, counts->ir_ns);
+
+	/* The most of one graph is a largest value, not a sum. */
+	if (counts->ir_unwalked_max != 0U)
+		wb_stats_max(WB_STAT_JS_JIT_IR_UNWALKED_MAX, (int64_t)counts->ir_unwalked_max);
 
 	/* The heap counts from zero again. */
 	memset(counts, 0, sizeof(*counts));
@@ -1023,9 +1043,7 @@ jit_measure_of(
 /*
  * Tells what the measurement sorts a code unit's instructions by: Wasm's,
  * those the baseline compiler would take (not Wasm's, not too long), and
- * those the first optimizing compiler would take (no handlers, neither a
- * generator nor an async function, none of the instructions of arguments
- * objects, eval and with, and not too long).
+ * those the first optimizing compiler would take (vm_jit_ir_refusal).
  */
 static uint32_t
 jit_measure_traits(
@@ -1033,7 +1051,7 @@ jit_measure_traits(
 	const struct vm_code *code)
 {
 	uint32_t traits;
-	int plain;
+	uint32_t refusal;
 
 	/* Wasm's: neither compiler of the first versions takes it. */
 	if ((code->flags & VM_CODE_RAW) != 0U)
@@ -1044,59 +1062,12 @@ jit_measure_traits(
 	if (code->word_count <= config->max_words)
 		traits |= VM_JIT_TRAIT_BASE;
 
-	/* The optimizing compiler, a shorter unit of plain control and scopes. */
-	if (code->word_count > config->opt_max_words)
-		return traits;
-	if (code->handler_count != 0U)
-		return traits;
-	if ((code->flags & (VM_CODE_GENERATOR | VM_CODE_ASYNC)) != 0U)
-		return traits;
-	plain = jit_measure_opt_words(code);
-	if (plain)
+	/* The optimizing compiler takes what it does not refuse. */
+	refusal = vm_jit_ir_refusal(code, config->opt_max_words);
+	if (refusal == 0U)
 		traits |= VM_JIT_TRAIT_OPT;
 
 	return traits;
-}
-
-/*
- * Tells whether a code unit's instructions are all ones the first
- * optimizing compiler takes: none that makes an arguments object of mapped
- * parameters, runs a direct eval or looks a name up in a with statement's
- * or eval's scopes.
- */
-static int
-jit_measure_opt_words(
-	const struct vm_code *code)
-{
-	uint32_t pc;
-	uint32_t opcode;
-
-	/* Instruction after instruction, by each opcode's width. */
-	pc = 0;
-	while (pc < code->word_count) {
-		/* An opcode outside the table (a unit's check makes none). */
-		opcode = code->words[pc];
-		if (opcode >= VM_OPCODE_COUNT)
-			return 0;
-
-		/* The instructions the optimizing compiler leaves to the interpreter. */
-		switch (opcode) {
-		case VM_OP_MAP_ARGUMENTS:
-		case VM_OP_DIRECT_EVAL:
-		case VM_OP_FIND_SCOPE:
-		case VM_OP_HAS_BINDING:
-		case VM_OP_EVAL_VARS:
-		case VM_OP_IS_EVAL:
-			return 0;
-		default:
-			break;
-		}
-
-		/* The next instruction. */
-		pc += 1U + vm_opcodes[opcode].operand_count;
-	}
-
-	return 1;
 }
 
 /*

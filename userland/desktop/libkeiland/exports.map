@@ -634,8 +634,7 @@
 		kl_video_close;
 		kl_security_key_capabilities;
 		kl_security_key_start;
-		kl_security_key_take;
-		kl_security_key_pin;
+		kl_security_key_finished;
 		kl_security_key_result;
 		kl_security_key_cancel;
 		kl_security_key_destroy;

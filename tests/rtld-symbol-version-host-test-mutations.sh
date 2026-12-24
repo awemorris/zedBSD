@@ -92,9 +92,9 @@ mutate M19 's/(\t\t)(last = lookup_walk_extend\(current, last\);\n\t\})/$1if (cu
 # M20: it leaves out what an earlier lookup visited.
 mutate M20 's/\tlookup_generation\+\+;\n//'
 # M21: an object is not held while its constructors run.
-mutate M21 's/\tobject->direct_refs\+\+;\n\tloader_unlock\(\);/\tloader_unlock();/; s/\n\t\/\* Drops that reference[^\n]*\n\tobject->direct_refs--;//'
-# M22: RTLD_GLOBAL on a new object is left out.
-mutate M22 's/global_scope_add_group\(object\);\n\tdebug_map_publish/(void)0;\n\tdebug_map_publish/'
+mutate M21 's/\tobject->direct_refs\+\+;\n(\n\t\/\*\n\t \* Takes each object)/$1/; s/\tobject->direct_refs--;\n(\}\n\n\/\*\n \* Runs the constructors of an object,)/$1/'
+# M22: RTLD_GLOBAL puts a new object in the global scope only after its constructors.
+mutate M22 's/global_scope_add_group\(object\);\n(\tdebug_map_publish)/(void)0;\n$1/; s/(\tif \(\(flags & RTLD_GLOBAL\) != 0\)\n\t\tglobal_scope_add_group\(object\);\n)(\n\t\/\*\n\t \* Runs the constructors that have not run.*?\n\t\tinitialize_group\(object\);\n)/$2$1/s'
 # M23: RTLD_GLOBAL does not promote an object that was loaded before.
 mutate M23 's/loaded:\n(.*?)global_scope_add_group\(object\);/loaded:\n$1(void)0;/s'
 # M24: RTLD_GLOBAL promotes the object and not what it needs.
@@ -123,6 +123,37 @@ mutate M34 's/member->group = member;/(void)0;/'
 mutate M35 's/\tif \(global_last == object\)\n\t\tglobal_last = previous;\n//'
 # M36: a destructor's call is not taken to come from its object.
 mutate M36 's/if \(!object->active\)\n\t\t\tcontinue;\n\n\t\tcontains = object_contains\(object, \(uintptr_t\)caller/if (!object->active || object->unloading)\n\t\t\tcontinue;\n\n\t\tcontains = object_contains(object, (uintptr_t)caller/'
+
+# M37: a thread does not wait for the constructors another thread runs.
+mutate M37 's/while \(object->initializer != 0\) \{\n\t\t\/\* Goes on/while (0) {\n\t\t\/* Goes on/'
+# M38: the end of a constructor wakes nobody.
+mutate M38 's/\(void\)syscall6\(KERN_SYS_usync, \(uintptr_t\)&initialization_sequence,\s+KERN_USYNC_WAKE.*?;/(void)0;/s'
+# M39: a ring of threads that wait for each other is not seen.
+mutate M39 's/\t\towner = waiter->object->initializer;\n/\t\treturn 1;\n/'
+# M40: only the object asked for is taken, not its group.
+mutate M40 's/member = member->lookup_next\) \{\n\t\t\t\/\* The program/member = NULL) {\n\t\t\t\/* The program/'
+# M41: a member of the group that no thread runs is not looked at.
+mutate M41 's/(\t\t\tif \(member == main_object\)\n\t\t\t\tcontinue;\n)/$1\t\t\tif (member != object && member->initializer == 0)\n\t\t\t\tcontinue;\n/'
+# M42: a thread waits for the thread that starts the program.
+mutate M42 's/\tif \(object->group == NULL && owner == startup_thread\)\n\t\treturn 0;\n//'
+# M43: the child of a fork keeps the threads of the constructors as they were.
+mutate M43 's/if \(object->initializer == 0\)\n\t\t\tcontinue;\n/if (object != NULL)\n\t\t\tcontinue;\n/'
+# M44: a destructor at exit starts a finalized object again.
+mutate M44 's/if \(!present \|\| !process_finalized\)/if (present >= 0)/'
+# M45: a dlopen() of a loaded object starts nothing.
+mutate M45 's/if \(!present \|\| !process_finalized\)/if (!present)/'
+# M46: a thread claims an object before what it needs has started.
+mutate M46 's/(\t\/\* Starts what the object needs first[^\n]*\n\tif \(!object->initialized\) \{\n)/\tif (object->initializer != 0) {\n\t\treleased = wait_for_initialization(object);\n\t\treturn released;\n\t}\n$1/; s/(object->initialization_mark = walk;\n)/$1\t\tobject->initializer = loader_lock_owner;\n/; s/(if \(object->init == 0 && object->init_count == 0\))\n\t\treturn released;/$1 {\n\t\tobject->initializer = 0;\n\t\treturn released;\n\t}/'
+# M47: an object joins the initialization order after its constructors.
+mutate M47 's/(\tobject->init_prev = initialization_tail;\n.*?\tinitialization_tail = object;\n)(.*?if \(object->init == 0 && object->init_count == 0\))\n\t\treturn released;(.*?\tobject->initializer = 0;\n)/$2 {\n$1\t\treturn released;\n\t}$3$1/s'
+# M48: exit() finalizes an object whose constructors still run.
+mutate M48 's/\twhile \(object != NULL && object->initializer != 0\)\n\t\t\tobject = object->init_prev;\n//'
+# M49: the child of a fork finalizes what another thread had not started up.
+mutate M49 's/\t\t\tremove_initialization_record\(object\);\n\t\t\tobject->initializer = 0;/\t\t\tobject->initializer = 0;/'
+# M50: a dlopen() runs the program's constructors early.
+mutate M50 's/if \(member == main_object\)\n\t\t\t\tcontinue;/if (member == NULL)\n\t\t\t\tcontinue;/'
+# M51: an object found by its file under another name counts as new.
+mutate M51 's/\tif \(object->relocated\)\n\t\tpresent = 1;\n//'
 
 echo "$n mutations, $survived not killed"
 [ "$survived" -eq 0 ] || exit 1
