@@ -17,6 +17,7 @@
  * end; nothing is written about either.
  */
 
+#include "vm/jit/feedback.h"
 #include "vm/jit/ir.h"
 #include "vm/jit/jit.h"
 #include "vm/jit/masm.h"
@@ -435,9 +436,10 @@ vm_jit_code_free(
 	if (state->next != NULL)
 		state->next->prev = state->prev;
 
-	/* What it owns, then the state itself. */
+	/* What it owns, then the state itself: the type feedback lives as long as the state does, which a flush does not end. */
 	free(state->measure);
 	vm_jit_baseline_free(state->baseline);
+	vm_jit_feedback_free(state->feedback);
 	vm_jit_ir_dead_free(state->dead);
 	free(state);
 	code->jit = NULL;

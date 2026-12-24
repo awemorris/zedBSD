@@ -122,7 +122,13 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
             go.wait(30)
         super().do_GET()
 
-server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=work))
+# The browser may close a connection while a font is still sent.  That is not a failure, and a thread that reported it
+# on stderr while this process ends would abort the process.
+class QuietServer(http.server.ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        pass
+
+server = QuietServer(("127.0.0.1", 0), functools.partial(Quiet, directory=work))
 threading.Thread(target=server.serve_forever, daemon=True).start()
 url = "http://127.0.0.1:%d/page.html" % server.server_address[1]
 
@@ -270,6 +276,9 @@ script_page("mixed.html", css, body,
             'onload = function () { setTimeout(function () { console.log("RES " + ["Ma", "Mb", "Na", "Nb", "Oa", "Ob"].map(w).join(" ")); }, 1500); };')
 check("auto and a given weight in one family both draw", "mixed.html", [75, 85, 50, 85, 40, 85])
 
+go.set()
+server.shutdown()
+server.server_close()
 sys.exit(1 if failed else 0)
 PY
 status=$?

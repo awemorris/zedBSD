@@ -236,6 +236,8 @@ $(eval $(call KEILAND_FREEBSD_DATA,share/licenses/keiland-fonts/NotoSansKannada-
 $(eval $(call KEILAND_FREEBSD_DATA,share/licenses/keiland-fonts/NotoSansCanadianAboriginal-OFL.txt,userland/desktop/fonts/noto-sans-canadian-aboriginal/LICENSE.txt))
 $(eval $(call KEILAND_FREEBSD_DATA,share/licenses/keiland-fonts/NotoSerifTibetan-OFL.txt,userland/desktop/fonts/noto-serif-tibetan/LICENSE.txt))
 $(eval $(call KEILAND_FREEBSD_DATA,share/licenses/keiland/Public-Suffix-List-MPL-2.0,userland/base/licenses/browser/Public-Suffix-List-MPL-2.0))
+# The license of BearSSL, whose carry-less product libcrypto's AES-GCM follows; the terminal has that code too.
+$(eval $(call KEILAND_FREEBSD_DATA,share/licenses/libcrypto/BearSSL-LICENSE,userland/base/libcrypto/BearSSL-LICENSE))
 
 # The emoji font is the file committed with its directory.
 KEILAND_FREEBSD_EMOJI := userland/desktop/fonts/noto-color-emoji/NotoColorEmoji-2.047.ttf
