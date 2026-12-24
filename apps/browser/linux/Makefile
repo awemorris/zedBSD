@@ -201,7 +201,8 @@ MIKUSCAPE_LINUX_FONT_LICENSES := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/lice
 	$(MIKUSCAPE_LINUX_BUILD)/share/licenses/noto-color-emoji/OFL-1.1.txt
 MIKUSCAPE_LINUX_CODE_LICENSES := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/licenses/, \
 	libjpeg/README.ijg libjpeg/LICENSE.md libjpeg/NOTICE \
-	libwebp/libwebp-COPYING libwebp/libwebp-PATENTS)
+	libwebp/libwebp-COPYING libwebp/libwebp-PATENTS \
+	libtruetype/FTL.TXT libtruetype/NOTICE)
 
 .PHONY: all keiland browser keiland-objects flags print-keiland-excluded print-browser-excluded clean
 

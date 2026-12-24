@@ -23,7 +23,7 @@
  * floating-point or vector register, so it is built with
  * -mgeneral-regs-only.  Refuses a build without it.
  */
-#if defined(HAL_ARCH_X86_64) && defined(__SSE__)
+#if defined(HAL_ARCH_X86_64) && (defined(__SSE__) || defined(__SSE_MATH__))
 #error "the loader must be built without the vector registers"
 #endif
 #if defined(HAL_ARCH_ARM64) && defined(__ARM_FP)

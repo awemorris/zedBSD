@@ -1677,9 +1677,9 @@ floating-point argument registers, and a function of the Microsoft x64
 convention does not save xmm6 to xmm15; the code it calls is expected to keep
 to the general registers as well.
 On x86_64 the macros
-.B __SSE__
+.B __SSE_MATH__
 and
-.B __SSE2__
+.B __SSE2_MATH__
 are not defined, and on arm64
 .B __ARM_FP
 is not.

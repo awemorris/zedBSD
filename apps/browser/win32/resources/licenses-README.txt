@@ -9,6 +9,9 @@ zedBSD-LICENSE.txt
     (the browser's engine, its media, its text and pictures, the Keiland
     toolkit, and its TLS for https, libssl and libcrypto):
     the zlib licence.  Copyright (C) 2026 Awe Morris.
+    The building and the reading of the prefix codes in the zlib and Brotli
+    decoders follow puff.c of zlib 1.3.1, Copyright (C) 2002-2013 Mark
+    Adler, under the same licence.
 
 Mahora-LICENSE.txt
     The Mahora fonts (share/fonts/keiland.ttf, keiland-bold.ttf,
@@ -81,3 +84,8 @@ libwebp-COPYING.txt, libwebp-PATENTS.txt
     The WebP decoder (libwebp of this project) takes values and decoding
     steps from Google's libwebp 1.5.0: the BSD 3-Clause License, and the
     patent grant that goes with that library.
+
+FreeType-FTL.txt, FreeType-NOTICE.txt
+    The bold outlines of the text reader (libtruetype of this project)
+    follow FreeType 2.13.3: the FreeType Project License, and the notice it
+    asks for.

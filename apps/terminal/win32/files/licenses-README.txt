@@ -9,6 +9,17 @@ Awe Morris.  mikuterm's icon is Awe Morris's too, under the same license.
 The terminal's table of East Asian widths is derived from the Unicode
 Character Database (Unicode-License-V3.txt).
 
+The building and the reading of the Huffman tables in the zlib reader follow
+puff.c of zlib 1.3.1, Copyright (C) 2002-2013 Mark Adler, under the same
+zlib license.
+
+The derivation of the key of an encrypted private key file follows
+OpenBSD's bcrypt_pbkdf, Copyright (c) 2013 Ted Unangst
+(bcrypt_pbkdf-LICENSE.txt).
+
+The bold outlines of libtruetype follow FreeType 2.13.3, under the FreeType
+Project License (FreeType-FTL.txt, FreeType-NOTICE.txt).
+
 The fonts in share/fonts:
 
   keiland.ttf, keiland-bold.ttf, keiland-mono.ttf

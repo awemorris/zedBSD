@@ -28,6 +28,14 @@ struct sftp_link {
 	struct kl_cond worker_cond;
 	unsigned references;
 
+	/*
+	 * Something happened that the worker has not yet been told: set with
+	 * every signal and cleared when sftp_link_wait returns, so a signal the
+	 * worker was not waiting for is not lost, and one it has had wakes it
+	 * no more.
+	 */
+	int worker_news;
+
 	/* Incoming ring: bytes from the remote sftp-server for the worker. */
 	uint8_t *in_buf;
 	size_t in_start;
@@ -61,6 +69,7 @@ static void ring_pop(const uint8_t *buf, size_t cap, size_t *start, size_t *leng
 static void ring_peek_span(const uint8_t *buf, size_t cap, size_t start, size_t length, const uint8_t **span, size_t *span_size);
 static void ring_drop(size_t cap, size_t *start, size_t *length, size_t count);
 static void wake_network(struct sftp_link *link);
+static void wake_worker(struct sftp_link *link);
 
 /*
  * Creates a relay with reference count 1 and both byte rings allocated.
@@ -205,7 +214,7 @@ sftp_link_request_close(
 	link->open_wanted = 0;
 	if (link->channel_active)
 		link->close_wanted = 1;
-	kl_cond_broadcast(&link->worker_cond);
+	wake_worker(link);
 
 	kl_mutex_unlock(&link->lock);
 
@@ -319,9 +328,17 @@ sftp_link_wait(
 	struct sftp_link *link,
 	uint32_t timeout_ms)
 {
+	/*
+	 * Waits for news only.  The state itself (a reply that came, a closed
+	 * channel, an ended connection) lasts as long as the tab, and not
+	 * waiting for it would keep the worker running without end.
+	 */
 	kl_mutex_lock(&link->lock);
-	if (link->in_length == 0U && !link->channel_closed && !link->ended && !link->reply_ready)
+
+	if (!link->worker_news)
 		(void)kl_cond_wait_for(&link->worker_cond, &link->lock, timeout_ms);
+	link->worker_news = 0;
+
 	kl_mutex_unlock(&link->lock);
 }
 
@@ -331,7 +348,7 @@ sftp_link_wake_worker(
 	struct sftp_link *link)
 {
 	kl_mutex_lock(&link->lock);
-	kl_cond_broadcast(&link->worker_cond);
+	wake_worker(link);
 	kl_mutex_unlock(&link->lock);
 }
 
@@ -589,7 +606,7 @@ sftp_link_event(
 			}
 
 			/* Wakes the worker to observe the subsystem reply. */
-			kl_cond_broadcast(&link->worker_cond);
+			wake_worker(link);
 		}
 
 		/* Releases the lock after checking the subsystem reply. */
@@ -617,12 +634,12 @@ sftp_link_event(
 		overflow = event->size - copy_size;
 		if (overflow != 0U)
 			link->consumed += overflow;
-		kl_cond_broadcast(&link->worker_cond);
+		wake_worker(link);
 		break;
 	case SSH_ENGINE_CHANNEL_EOF:
 		*taken = 1;
 		link->eof_in = 1;
-		kl_cond_broadcast(&link->worker_cond);
+		wake_worker(link);
 		break;
 	case SSH_ENGINE_CHANNEL_CLOSED:
 		*taken = 1;
@@ -630,7 +647,7 @@ sftp_link_event(
 		link->open_in_flight = 0;
 		link->channel = 0U;
 		link->channel_closed = 1;
-		kl_cond_broadcast(&link->worker_cond);
+		wake_worker(link);
 		break;
 	default:
 		break;
@@ -655,7 +672,7 @@ sftp_link_end(
 	link->channel_active = 0;
 	link->channel = 0U;
 	link->channel_closed = 1;
-	kl_cond_broadcast(&link->worker_cond);
+	wake_worker(link);
 
 	kl_mutex_unlock(&link->lock);
 }
@@ -726,7 +743,7 @@ sftp_link_take_close(
 		link->channel_active = 0;
 		link->open_in_flight = 0;
 		link->channel_closed = 1;
-		kl_cond_broadcast(&link->worker_cond);
+		wake_worker(link);
 	}
 
 	kl_mutex_unlock(&link->lock);
@@ -767,7 +784,7 @@ sftp_link_push_reply(
 	}
 
 	/* Signals the worker thread that the reply is ready. */
-	kl_cond_broadcast(&link->worker_cond);
+	wake_worker(link);
 
 	kl_mutex_unlock(&link->lock);
 }
@@ -792,7 +809,7 @@ sftp_link_take_out(
 		take = link->out_length;
 	if (take != 0U) {
 		ring_pop(link->out_buf, SFTP_LINK_OUT_MAX, &link->out_start, &link->out_length, bytes, take);
-		kl_cond_broadcast(&link->worker_cond);
+		wake_worker(link);
 	}
 
 	kl_mutex_unlock(&link->lock);
@@ -823,9 +840,19 @@ sftp_link_push_in(
 		copy_size = room;
 	if (copy_size != 0U)
 		ring_push(link->in_buf, SFTP_LINK_IN_MAX, &link->in_start, &link->in_length, bytes, copy_size);
-	kl_cond_broadcast(&link->worker_cond);
+	wake_worker(link);
 
 	kl_mutex_unlock(&link->lock);
+}
+
+/* Tells the worker that something happened, whether or not it waits now (the caller holds the lock). */
+static void
+wake_worker(
+	struct sftp_link *link)
+{
+	/* Kept for the worker's next wait, and ends the one it is in. */
+	link->worker_news = 1;
+	kl_cond_broadcast(&link->worker_cond);
 }
 
 /* Appends count bytes to a ring buffer (caller ensures enough room). */

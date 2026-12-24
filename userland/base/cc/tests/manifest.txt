@@ -314,6 +314,7 @@ tests/check.h
 tests/elfdump.c
 tests/gen-expr.c
 tests/gen-i386-x86-vectors.sh
+tests/gen-prog.c
 tests/header-sweep-c89-skip.txt
 tests/header-sweep.sh
 tests/i386dec.c
@@ -424,11 +425,13 @@ tests/run-cmake.sh
 tests/run-diff.sh
 tests/run-host.sh
 tests/run-omp.sh
+tests/run-prog.sh
 tests/run-uefi-sweep.sh
 tests/rvdec.c
 tests/rvdec.h
 tests/selfhost-sources.txt
 tests/selfhost.sh
+tests/shrink-prog.sh
 tests/unit/as_toy.c
 tests/unit/as_toy.h
 tests/unit/cg_fake.c
