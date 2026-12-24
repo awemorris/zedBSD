@@ -398,6 +398,28 @@ struct paint_region {
 };
 
 /*
+ * Something the items of a list point into that the list holds (such as a
+ * tile of a PDF's pages): let go with the list, on the thread that frees it.
+ */
+struct paint_keep {
+	void *owner;
+	void (*release)(void *owner);
+};
+
+/*
+ * The content box of a replaced element for what draws its content itself
+ * (dom_document.pdf_paint): where it is in the list and how large, and the
+ * zoom of its styles.
+ */
+struct paint_box {
+	layout_unit x;
+	layout_unit y;
+	layout_unit width;
+	layout_unit height;
+	float zoom;
+};
+
+/*
  * A display list: the items in painting order, the arena their glyphs
  * live in, the color under everything and the size of the document.
  */
@@ -435,7 +457,26 @@ struct paint_list {
 	size_t live_count;
 	/* Where runs of it may be painted again alone (in the arena; NULL: it is painted again whole). */
 	struct paint_cuts *cuts;
+	/* What the items point into that the list holds (struct paint_keep), let go with it. */
+	struct wb_vector keeps;
 };
+
+/* Gives a list something to let go with it; 0 or ENOMEM (the caller then still holds it). */
+static inline int
+paint_keep_add(
+	struct paint_list *list,
+	void *owner,
+	void (*release)(void *owner))
+{
+	struct paint_keep keep;
+	int error;
+
+	/* The entry, at the end. */
+	keep.owner = owner;
+	keep.release = release;
+	error = wb_vector_push(&list->keeps, &keep);
+	return error;
+}
 
 /* One frame's document painted into a list: kept as long as the list is. */
 struct paint_frame {

@@ -522,6 +522,7 @@ static void list_text_decoration(struct list_walk *walk, const struct layout_fra
 static void list_replaced(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
 static void list_replaced_vertical(struct list_walk *walk, const struct layout_fragment *fragment, layout_unit baseline_x, layout_unit top);
 static void list_image(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
+static void list_pdf(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
 static int list_clip_content(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y);
 static void list_image_fit(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y, int clipped);
 static void list_image_shown(struct list_walk *walk, const struct layout_box *box, layout_unit x, layout_unit y, layout_unit width, layout_unit height);
@@ -880,7 +881,15 @@ paint_release(
 	struct paint_list *list)
 {
 	struct paint_frame **frame;
+	struct paint_keep *keep;
 	size_t index;
+
+	/* What the items point into that others keep (such as the tiles of a PDF's pages). */
+	for (index = 0; index < list->keeps.count; index++) {
+		keep = wb_vector_at(&list->keeps, index);
+		keep->release(keep->owner);
+	}
+	wb_vector_release(&list->keeps);
 
 	/* The frames' documents the items point into. */
 	for (index = 0; index < list->frames.count; index++) {
@@ -909,6 +918,7 @@ paint_list_init(
 	wb_vector_init(&list->items, sizeof(struct paint_item));
 	wb_vector_init(&list->frames, sizeof(struct paint_frame *));
 	wb_vector_init(&list->slots, sizeof(struct paint_frame_slot));
+	wb_vector_init(&list->keeps, sizeof(struct paint_keep));
 }
 
 /*
@@ -2933,6 +2943,7 @@ list_box_own(
 	/* A replaced block's image, or the document an <iframe> shows, fills its content box. */
 	if (own && box->replaced) {
 		list_image(walk, box, box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT], box->y + box->border[CSS_TOP] + box->padding[CSS_TOP]);
+		list_pdf(walk, box, box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT], box->y + box->border[CSS_TOP] + box->padding[CSS_TOP]);
 		list_frame(walk, box, box->x + box->border[CSS_LEFT] + box->padding[CSS_LEFT], box->y + box->border[CSS_TOP] + box->padding[CSS_TOP]);
 		return;
 	}
@@ -6594,6 +6605,7 @@ list_replaced(
 
 	/* The replaced image in the content box. */
 	list_image(walk, box, placed.x + box->border[CSS_LEFT] + box->padding[CSS_LEFT], placed.y + box->border[CSS_TOP] + box->padding[CSS_TOP]);
+	list_pdf(walk, box, placed.x + box->border[CSS_LEFT] + box->padding[CSS_LEFT], placed.y + box->border[CSS_TOP] + box->padding[CSS_TOP]);
 
 	/* The document an <iframe> shows. */
 	list_frame(walk, box, placed.x + box->border[CSS_LEFT] + box->padding[CSS_LEFT], placed.y + box->border[CSS_TOP] + box->padding[CSS_TOP]);
@@ -8521,6 +8533,50 @@ list_image(
 	list_image_fit(walk, box, x, y, clipped);
 	if (clipped)
 		list_unclip(walk);
+}
+
+/*
+ * Adds what the box of a PDF's pages shows over its content box, whose top
+ * left is at a point, cut to it: its viewer's to say (dom_document.pdf_paint).
+ */
+static void
+list_pdf(
+	struct list_walk *walk,
+	const struct layout_box *box,
+	layout_unit x,
+	layout_unit y)
+{
+	const struct dom_document *document;
+	struct list_area area;
+	struct paint_box place;
+	int clipped;
+	int error;
+
+	/* Only the box of the pages of a document that shows a PDF. */
+	if (walk->error != 0 || walk->source == NULL)
+		return;
+	document = walk->source->document;
+	if (document == NULL || document->pdf_paint == NULL || document->pdf_box == NULL || box->node != &document->pdf_box->node)
+		return;
+
+	/* The viewer's items, inside a clip of the content box. */
+	clipped = list_clip_content(walk, box, x, y);
+	if (!clipped) {
+		area.x = x;
+		area.y = y;
+		area.width = box->width;
+		area.height = box->height;
+		list_clip_rect(walk, &area);
+	}
+	place.x = x;
+	place.y = y;
+	place.width = box->width;
+	place.height = box->height;
+	place.zoom = box->style->zoom_eff;
+	error = document->pdf_paint(document, walk->list, &place);
+	if (error != 0 && walk->error == 0)
+		walk->error = error;
+	list_unclip(walk);
 }
 
 /*
