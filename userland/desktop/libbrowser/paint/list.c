@@ -439,6 +439,8 @@ static void list_group_mask(struct list_walk *walk, const struct layout_box *box
 static void list_mask_cover(struct list_walk *walk, const struct layout_box *box, size_t at, const struct list_area *area);
 static void list_mask_element(struct list_walk *walk, const struct layout_box *box, const struct img_bitmap *base);
 static void list_mask_layers(struct list_walk *walk, const struct layout_box *box, const struct list_area *area);
+static int list_mask_pending(const struct list_walk *walk, const struct layout_box *box);
+static const struct img_bitmap *list_mask_source(const struct layout_box *box, int index);
 static void list_mask_mark(struct list_walk *walk, const struct paint_mask_area *whole, int composite, int luminance);
 static void list_mask_origin(const struct layout_box *box, int origin, const struct list_area *area, struct list_area *placed);
 static int list_mask_border(const struct layout_box *box, struct list_area *area);
@@ -2592,8 +2594,9 @@ list_mask_element(
 /*
  * Pushes the mask of a box whose mask has several layers, or an operator, a clip, an origin or a mode of its own (the group
  * pushed last): each layer that has a picture or a gradient, from the bottom one (the last of the list), after a mark of
- * how it is read and joined onto those under it.  A layer of none, or of a picture that cannot be had, is left out of the
- * joining.  area is the border box, or an inline box's spans as one piece.
+ * how it is read and joined onto those under it.  A layer of none, of a picture that cannot be had, or that draws nothing
+ * (a size of zero) is left out of the joining.  While a picture a layer names is on its way, nothing is pushed, so the box
+ * shows nothing.  area is the border box, or an inline box's spans as one piece.
  */
 static void
 list_mask_layers(
@@ -2611,6 +2614,7 @@ list_mask_layers(
 	const struct img_bitmap *picture;
 	struct paint_item *item;
 	size_t first;
+	size_t marked;
 	size_t at;
 	uint32_t tint;
 	int layers;
@@ -2618,7 +2622,13 @@ list_mask_layers(
 	int composite;
 	int element;
 	int luminance;
+	int pending;
 	int found;
+
+	/* A box shows nothing while a picture its mask names is on its way: the layout is made again when it comes or fails. */
+	pending = list_mask_pending(walk, box);
+	if (pending)
+		return;
 
 	/* What a <mask> element's drawing and no-clip cover: the border box, its shadows and outline. */
 	found = paint_mask_area(box, &whole);
@@ -2638,11 +2648,7 @@ list_mask_layers(
 	layers = css_mask_layer_count(box->style);
 	for (index = layers - 1; index >= 0; index--) {
 		css_mask_layer(box->style, index, &layer);
-		picture = NULL;
-		if (index == 0)
-			picture = box->mask;
-		else if (box->mask_layers != NULL)
-			picture = box->mask_layers[index];
+		picture = list_mask_source(box, index);
 
 		/* A layer with nothing to show takes no part. */
 		if (layer.base.gradient == NULL && picture == NULL)
@@ -2662,6 +2668,7 @@ list_mask_layers(
 			luminance = 1;
 
 		/* The mark, then the layer's items. */
+		marked = walk->list->items.count;
 		list_mask_mark(walk, &whole, composite, luminance);
 		if (element) {
 			list_mask_element(walk, box, picture);
@@ -2683,6 +2690,10 @@ list_mask_layers(
 		if (luminance)
 			tint = 0U;
 		list_background_layer(walk, box, &layer.base, layer.base.gradient != NULL ? NULL : picture, &placed, painting, clip_box, tint);
+
+		/* A layer that drew nothing (a tile or a painting area of no size) takes no part: its mark goes with it. */
+		if (walk->list->items.count == marked + 1)
+			wb_vector_pop(&walk->list->items);
 	}
 
 	/* All that was pushed is the group's mask. */
@@ -2692,6 +2703,52 @@ list_mask_layers(
 		if (item->masking == 0)
 			item->masking = 1;
 	}
+}
+
+/* Tells whether a picture a layer of a box's mask names by URL is still on its way (a <mask> element is no picture). */
+static int
+list_mask_pending(
+	const struct list_walk *walk,
+	const struct layout_box *box)
+{
+	struct css_mask_layer layer;
+	const struct img_bitmap *picture;
+	int layers;
+	int index;
+	int pending;
+
+	/* Without a page that fetches the pictures none is waited for. */
+	if (walk->source == NULL || walk->source->image_pending == NULL || walk->source->document == NULL)
+		return 0;
+
+	/* Each layer that names a URL and has no picture of it. */
+	layers = css_mask_layer_count(box->style);
+	for (index = 0; index < layers; index++) {
+		css_mask_layer(box->style, index, &layer);
+		picture = list_mask_source(box, index);
+		if (layer.base.image == NULL || picture != NULL || (box->mask_elements & (1U << index)) != 0U)
+			continue;
+		pending = walk->source->image_pending(walk->source->image_context, walk->source->document, layer.base.image);
+		if (pending)
+			return 1;
+	}
+
+	/* Succeeded: every picture that will come has come. */
+	return 0;
+}
+
+/* Gives the picture the box has for a layer of its mask (a <mask> element's record, or a URL's image; NULL for none). */
+static const struct img_bitmap *
+list_mask_source(
+	const struct layout_box *box,
+	int index)
+{
+	/* The first layer's is kept apart. */
+	if (index == 0)
+		return box->mask;
+	if (box->mask_layers == NULL)
+		return NULL;
+	return box->mask_layers[index];
 }
 
 /* Pushes the mark that begins a layer of a mask: a masking rectangle of no color over the whole area, which draws nothing. */

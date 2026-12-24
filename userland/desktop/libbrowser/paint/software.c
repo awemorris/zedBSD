@@ -1653,7 +1653,7 @@ software_group_mask(
 
 /*
  * Joins the coverage of a mask's layer onto that of the layers under it (under), by the layer's operator (enum
- * css_mask_composite).  https://drafts.fxtf.org/css-masking-1/#the-mask-composite
+ * css_mask_composite).  https://drafts.csswg.org/css-masking-1/#the-mask-composite
  */
 static float
 software_mask_join(

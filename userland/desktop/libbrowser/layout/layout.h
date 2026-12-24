@@ -88,6 +88,13 @@ struct layout_box;
 typedef const struct img_bitmap *(*layout_image_variant)(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height, float magnify);
 
 /*
+ * Tells whether the image a style's URL names is still on its way (1), so
+ * that the painting leaves out what needs it until it comes or fails; the
+ * page supplies it for the painting.
+ */
+typedef int (*layout_image_pending)(void *context, const struct dom_document *document, const struct vm_string *url);
+
+/*
  * Finds the decoded image a style's URL names (a background image; NULL
  * when it cannot be had), for the page to supply likewise.
  */
@@ -1133,6 +1140,8 @@ struct layout_tree {
 	/* The engine the tree is built with, which image_lookup is asked with for a box's <mask> element (read only while the boxes are made; not kept alive). */
 	struct css_engine *css;
 	layout_image_variant image_variant;
+	/* Asked with a style's URL whose picture the tree has none of, for the painting (NULL: none is waited for). */
+	layout_image_pending image_pending;
 	int measuring;
 	/* The min-content measurements in progress (a break at overflow-wrap: break-word does not count in one). */
 	int narrowest;

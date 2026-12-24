@@ -371,6 +371,7 @@ static const struct bind_origin *images_element_origin(const struct page *page, 
 static struct bind_window *images_element_window(const struct page *page, const struct dom_element *element);
 static const struct bind_origin *images_document_origin(const struct page *page, const struct dom_document *document);
 static struct bind_window *images_document_window(const struct page *page, const struct dom_document *document);
+static const struct bind_origin *images_style_requester(const struct page *page, const struct dom_document *document, const char *location, struct bind_window **window);
 static int images_load(struct page *page, const struct dom_element *element);
 static int images_lazy_waits(const struct page *page, const struct dom_element *element, int update);
 static int images_has_source(const struct dom_element *element);
@@ -768,7 +769,6 @@ page_image_by_url(
 	struct wb_buffer text;
 	struct wb_buffer location;
 	int element_named;
-	int blob;
 	int error;
 
 	/* A page without a location resolves nothing. */
@@ -802,16 +802,8 @@ page_image_by_url(
 		return NULL;
 	}
 
-	/* An object URL is read by the origin of the document whose style names it; any other is asked for by the page. */
-	requester = &page->origin;
-	window = NULL;
-	blob = strncmp(wb_buffer_string(&location), "blob:", 5U) == 0;
-	if (blob) {
-		requester = images_document_origin(page, document);
-		window = images_document_window(page, document);
-	}
-
 	/* The image of that location, loaded now when it is new. */
+	requester = images_style_requester(page, document, wb_buffer_string(&location), &window);
 	error = images_fetch(page, wb_buffer_string(&location), IMAGES_MODE_NONE, requester, 0, window, "css", &image);
 	wb_buffer_release(&location);
 	if (error == 0)
@@ -836,6 +828,7 @@ page_image_url_pending(
 	struct page *page;
 	struct page_image *image;
 	const struct bind_origin *requester;
+	struct bind_window *window;
 	struct wb_buffer text;
 	struct wb_buffer location;
 	int error;
@@ -861,7 +854,7 @@ page_image_url_pending(
 	}
 
 	/* The image of that location, when the table has it, and whether its request is still on its way. */
-	requester = images_document_origin(page, document);
+	requester = images_style_requester(page, document, wb_buffer_string(&location), &window);
 	image = images_find(page, wb_buffer_string(&location), IMAGES_MODE_NONE, requester);
 	wb_buffer_release(&location);
 	pending = image != NULL && images_on_way(image);
@@ -1234,6 +1227,31 @@ images_document_window(
 	if (window == NULL || window->detached || document == page->document)
 		return NULL;
 	return window;
+}
+
+/*
+ * Tells who asks for the image a style's URL names, resolved to location: an object URL is read by the origin of the
+ * document whose style names it, through its window (*window, NULL for the page's own); any other is asked for by the
+ * page.
+ */
+static const struct bind_origin *
+images_style_requester(
+	const struct page *page,
+	const struct dom_document *document,
+	const char *location,
+	struct bind_window **window)
+{
+	int blob;
+
+	/* Any URL but an object URL. */
+	*window = NULL;
+	blob = strncmp(location, "blob:", 5U) == 0;
+	if (!blob)
+		return &page->origin;
+
+	/* An object URL's Blob is the document's. */
+	*window = images_document_window(page, document);
+	return images_document_origin(page, document);
 }
 
 /*

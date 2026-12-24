@@ -9,8 +9,9 @@
 # read by mask-mode, on the page, inside boxes drawn apart and scrolled, by the
 # CPU and the GPU (with the renderer's own check of its damage); the same in a
 # view (tests/browser-mask-element-host-test.c) that draws before and after a
-# change by a script, also with many <mask> elements added and removed; and the
-# layers in the layout and paint dumps.
+# change by a script, also with many <mask> elements added and removed, and while
+# a layer's picture is on its way, then come or failed; and the layers in the
+# layout and paint dumps.
 # Last line: browser-mask-layers-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-mask-layers-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -304,6 +305,8 @@ two = 'mask:%s,%s;mask-composite:' % (L, T)
 ring = [(5, 40, blue), (40, 40, white)]
 rounded = 'width:48px;height:48px;border:8px solid #06c;padding:8px;border-radius:24px;mask:%s;mask-clip:' % F
 placed = 'width:60px;height:60px;padding:10px;mask-origin:content-box;mask-image:'
+# A layer of no size, which draws nothing and so takes no part.
+nothing = '%s 0 0/0 0 no-repeat' % F
 shadowed = 'box-shadow:0 0 0 6px red;mask:%s;' % F
 layered = [
     (two + 'add', quarter('LT RT LB')),
@@ -318,6 +321,10 @@ layered = [
     ('mask:url(#missing),%s;mask-composite:intersect' % L, quarter('LT LB')),
     ('mask:url(nofile.png),%s;mask-composite:intersect' % L, quarter('LT LB')),
     ('mask:url(#e),%s;mask-composite:intersect' % L, quarter('')),
+    ('mask:%s,%s;mask-composite:intersect' % (nothing, L), quarter('LT LB')),
+    ('mask:%s 0 0/0 40px no-repeat,%s;mask-composite:intersect' % (F, L), quarter('LT LB')),
+    ('mask:%s,%s;mask-composite:subtract' % (L, nothing), quarter('LT LB')),
+    ('mask:%s,%s;mask-composite:intersect' % (L, nothing), quarter('')),
     ('mask:none,none', quarter('LT RT LB RB')),
     ('mask:url(#missing),url(nofile.png)', quarter('')),
     ('mask:%s intersect' % F, quarter('LT RT LB RB')),
@@ -406,6 +413,22 @@ beside = half + '<div class=q style="left:0;top:0"></div><div id=n style="positi
 view('own-beside', beside + timers(('document.getElementById("n").style.background = "#f00";', 800)),
      [(300, corners(0, 0, 'RT LB') + at(green, (60, 20))), (1600, corners(0, 0, 'RT LB') + at(red, (60, 20)))])
 
+# Pictures of layers that come late, or fail, from a server on 127.0.0.1 (PORT is put in when the server has one): the
+# boxes show nothing while one is on its way, then the layers joined, the failed one left out.  The failure comes first, so
+# that its box is drawn again while the others still wait.  The last box has no mask.
+late = 'url(http://127.0.0.1:PORT/slow.png)'
+gone = 'url(http://127.0.0.1:PORT/fail.png)'
+waiting = (quad + '<svg width=0 height=0 style="position:absolute"><mask id=k maskContentUnits=objectBoundingBox>'
+    '<rect width=1 height=.5 fill=#fff /></mask></svg>'
+    '<div class=q style="left:0;top:0;mask:%s,%s;mask-composite:intersect"></div>'
+    '<div class=q style="left:50px;top:0;mask:%s,%s;mask-composite:intersect"></div>'
+    '<div class=q style="left:0;top:50px;mask:%s,url(#k)"></div><div class=q style="left:50px;top:50px"></div>') % (late, T, gone, L, late)
+loading = corners(0, 0, '') + corners(50, 0, '') + corners(0, 50, '') + corners(50, 50, 'LT RT LB RB')
+failed = corners(0, 0, '') + corners(50, 0, 'LT LB') + corners(0, 50, '') + corners(50, 50, 'LT RT LB RB')
+loaded = corners(0, 0, 'LT') + corners(50, 0, 'LT LB') + corners(0, 50, 'LT RT LB') + corners(50, 50, 'LT RT LB RB')
+for name in ('pending', 'own-pending'):
+    view(name, waiting, [(1000, loading), (4000, failed), (9000, loaded)])
+
 # The paint dump marks each layer with the operator joining it (0 add at the bottom) and a luminance layer.
 page('paint', '<style>div{width:40px;height:40px;background:#06c;mask:%s,linear-gradient(#f00,#f00) luminance;mask-composite:exclude}</style><div></div>' % L)
 PY
@@ -448,7 +471,7 @@ done
 
 # The layered boxes, on the page and inside boxes drawn apart: $1 page, $2 width, $3 height; each drawing checked, and the
 # GPU's alike the CPU's.
-for spec in "layered 600 500" "turned 400 80"; do
+for spec in "layered 600 600" "turned 400 80"; do
 	set -- $spec
 	for ratio in 1 2; do
 		for mode in render render-gpu; do
@@ -524,6 +547,62 @@ for page in change sweep restyle own-restyle scroll own-beside; do
 		points "$work/$picture.ppm" "$work/$picture.txt" 1 100 100 "$picture"
 	done < "$work/view-$page.times"
 done
+
+# The late pictures' server: the left half of slow.png is opaque; it comes after 6 seconds, fail.png's 404 after 2.5.
+: > "$work/port"
+/usr/bin/python3 -I - > "$work/port" 2> "$work/server.log" <<'PY' &
+import http.server, os, struct, threading, time, zlib
+
+def chunk(kind, data):
+    return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data) & 0xffffffff)
+
+rows = b''.join(b'\x00' + b'\x00\x00\x00\xff' * 20 + b'\x00\x00\x00\x00' * 20 for row in range(40))
+picture = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 40, 40, 8, 6, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(rows)) + chunk(b'IEND', b'')
+
+class Late(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        found = self.path == '/slow.png'
+        time.sleep(6 if found else 2.5)
+        self.send_response(200 if found else 404)
+        self.send_header('Content-Type', 'image/png' if found else 'text/plain')
+        self.send_header('Content-Length', str(len(picture) if found else 0))
+        self.end_headers()
+        if found:
+            self.wfile.write(picture)
+
+# It ends by itself should the test not end it.
+threading.Timer(150, os._exit, [0]).start()
+server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Late)
+print(server.server_address[1], flush=True)
+server.serve_forever()
+PY
+server=$!
+tries=0
+while [ ! -s "$work/port" ] && [ "$tries" -lt 50 ]; do
+	sleep 0.1
+	tries=$((tries + 1))
+done
+port=$(cat "$work/port")
+if [ -z "$port" ]; then
+	echo "FAIL pictures' server"; status=1
+else
+	for page in pending own-pending; do
+		threads=loader
+		[ $page = own-pending ] && threads=own-loader
+		sed "s/PORT/$port/g" "$work/view-$page.html" > "$work/view-$page-served.html"
+		XDG_DATA_HOME="$work/data-$page" timeout 60 "$work/view" "$work/view-$page-served.html" "$work/view-$page.times" "$work" $threads \
+		    > "$work/view-$page.log" 2>&1
+		if [ $? -ne 0 ]; then
+			echo "FAIL view $page"; status=1
+			continue
+		fi
+		while read -r time picture; do
+			points "$work/$picture.ppm" "$work/$picture.txt" 1 100 100 "$picture"
+		done < "$work/view-$page.times"
+	done
+fi
+kill "$server" 2> /dev/null
+wait "$server" 2> /dev/null
 
 [ "$status" -eq 0 ] && echo "$name: PASS" || echo "$name: FAIL"
 exit "$status"
