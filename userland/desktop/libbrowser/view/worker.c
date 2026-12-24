@@ -773,12 +773,17 @@ workers_start_thread(
 	if (error == 0)
 		error = wb_thread_start("browser-worker", stack, worker_run, worker, &thread);
 	if (error == 0) {
+		/* Under the frames' lock too: once it is started and over, the page's thread may free it as soon as it has that lock. */
+		wb_mutex_lock(workers->lock);
 		wb_mutex_lock(&worker->lock);
+
 		worker->thread = thread;
 		worker->threaded = 1;
 		worker->started = 1;
 		wb_cond_signal(&worker->over);
+
 		wb_mutex_unlock(&worker->lock);
+		wb_mutex_unlock(workers->lock);
 		return 0;
 	}
 
@@ -789,13 +794,13 @@ workers_start_thread(
 	worker->failed = 1;
 	wb_mutex_unlock(&worker->lock);
 	worker_settle_ports(worker);
-
-	wb_mutex_unlock(workers->lock);
 	wb_mutex_lock(&worker->lock);
 	worker->started = 1;
 	worker->finished = 1;
 	wb_cond_signal(&worker->over);
 	wb_mutex_unlock(&worker->lock);
+
+	wb_mutex_unlock(workers->lock);
 	view_frames_ring(workers->frames, NULL);
 
 	/* Succeeded: the worker was taken, and ends. */

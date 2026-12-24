@@ -118,6 +118,9 @@ static void loader_free_queue(struct net_request *queue);
 static void loader_forget(struct net_request *request);
 static int loader_start(struct net_loader_client *client, const char *url, int kind, const struct net_send *send, int waited, net_request_done done, net_request_progress progress, void *context, struct net_request **request);
 static void loader_abort_marked(struct net_request *request);
+#ifdef WORKER_TEST_WAIT_DELAY_US
+static void loader_test_wait_delay(void);
+#endif
 static void loader_unlink_live(struct net_request *request);
 static int loader_locks(struct net_loader *loader);
 static void loader_locks_release(struct net_loader *loader);
@@ -554,6 +557,12 @@ loader_start(
 		loader_free(made);
 		return EPROTONOSUPPORT;
 	}
+
+#ifdef WORKER_TEST_WAIT_DELAY_US
+	/* A test build holds a request that is to be waited for apart from the refusal of its client. */
+	if (waited)
+		loader_test_wait_delay();
+#endif
 
 	/* Handed to the network thread, which begins it, and one of the client's live requests. */
 	wb_mutex_lock(&loader->lock);
@@ -3977,6 +3986,20 @@ loader_forget(
 
 	wb_mutex_unlock(&loader->lock);
 }
+
+#ifdef WORKER_TEST_WAIT_DELAY_US
+/* Sleeps for the test build's delay. */
+static void
+loader_test_wait_delay(void)
+{
+	struct timespec wait;
+
+	/* The delay. */
+	wait.tv_sec = 0;
+	wait.tv_nsec = (long)(WORKER_TEST_WAIT_DELAY_US) * 1000L;
+	(void)nanosleep(&wait, NULL);
+}
+#endif
 
 /* Marks a request aborted unless it finished (the caller holds the loader's lock and pokes the network thread). */
 static void
