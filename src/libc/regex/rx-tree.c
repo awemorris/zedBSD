@@ -52,6 +52,7 @@ static int node_grow_children(struct zed_rx_node *parent);
 static void collect_referenced(struct zed_rx_tree *tree, struct finish_frame *stack);
 static int finish_node(struct zed_rx_tree *tree, struct zed_rx_node *node);
 static int bundle_children(struct zed_rx_tree *tree, struct zed_rx_node *node);
+static int node_is_linear(const struct zed_rx_node *node);
 static struct zed_rx_node *optional_chain(struct zed_rx_tree *tree, struct zed_rx_node **copy, int min, int max, int minimal);
 
 /*
@@ -588,10 +589,11 @@ finish_node(struct zed_rx_tree *tree, struct zed_rx_node *node)
 	size_t low;
 	size_t high;
 	size_t i;
+	int linear;
 	int status;
 
 	/* Forgets what an earlier call said. */
-	node->flags &= ~(NODE_HAS_FLAGS | ZED_RX_NODE_RESOLVE | ZED_RX_NODE_LIVE);
+	node->flags &= ~(NODE_HAS_FLAGS | ZED_RX_NODE_RESOLVE | ZED_RX_NODE_LIVE | ZED_RX_NODE_LINEAR);
 
 	/* The groups under the node are low .. high - 1; the range is empty when low equals high. */
 	low = 0;
@@ -656,6 +658,11 @@ finish_node(struct zed_rx_tree *tree, struct zed_rx_node *node)
 	if ((node->flags & NODE_HAS_FLAGS) != 0)
 		node->flags |= ZED_RX_NODE_RESOLVE;
 
+	/* Marks a node whose preferred end is the lowest one; the children say it of themselves. */
+	linear = node_is_linear(node);
+	if (linear != 0)
+		node->flags |= ZED_RX_NODE_LINEAR;
+
 	/* Joins the leaves of a concatenation the resolver splits, so that a long literal is one leaf. */
 	if (node->kind == ZED_RX_CAT && (node->flags & ZED_RX_NODE_RESOLVE) != 0) {
 		status = bundle_children(tree, node);
@@ -665,6 +672,67 @@ finish_node(struct zed_rx_tree *tree, struct zed_rx_node *node)
 
 	/* Succeeded: the node is finished. */
 	return REG_OK;
+}
+
+/*
+ * Tells whether the only choices in a node are minimal repetitions of one
+ * character, so that the end the rules prefer is the lowest one from which the
+ * rest can go on.  The children of the node have been told already.
+ */
+static int
+node_is_linear(const struct zed_rx_node *node)
+{
+	const struct zed_rx_node *once;
+	const struct zed_rx_node *rest;
+	size_t i;
+
+	/* A node of one character or none ends in one way. */
+	switch (node->kind) {
+	case ZED_RX_EMPTY:
+	case ZED_RX_CHAR:
+	case ZED_RX_ANY:
+	case ZED_RX_SET:
+	case ZED_RX_ASSERT:
+		return 1;
+	case ZED_RX_GROUP:
+	case ZED_RX_CAT:
+		/* A group or a concatenation has only the choices of its children. */
+		for (i = 0;
+		     i < node->child_count;
+		     i++) {
+			if ((node->child[i]->flags & ZED_RX_NODE_LINEAR) == 0)
+				return 0;
+		}
+		return 1;
+	case ZED_RX_STAR:
+	case ZED_RX_OPT:
+		break;
+	default:
+		return 0;
+	}
+
+	/* A repetition that takes all it can prefers the highest end. */
+	if ((node->flags & ZED_RX_NODE_MINIMAL) == 0)
+		return 0;
+
+	/* The one time of a repetition: the child of a STAR or of the last OPT of a chain, or the first of a link. */
+	once = node->child[0];
+	rest = NULL;
+	if (node->kind == ZED_RX_OPT && (once->flags & ZED_RX_NODE_ITERATION) == 0) {
+		rest = once->child[1];
+		once = once->child[0];
+	}
+
+	/* Only one character per time leaves one way to each end. */
+	if (once->kind != ZED_RX_CHAR && once->kind != ZED_RX_ANY && once->kind != ZED_RX_SET)
+		return 0;
+
+	/* The copies after it have to be of the same kind. */
+	if (rest != NULL && (rest->flags & ZED_RX_NODE_LINEAR) == 0)
+		return 0;
+
+	/* Its only choices are how often the one character is taken. */
+	return 1;
 }
 
 /*
@@ -726,7 +794,8 @@ bundle_children(struct zed_rx_tree *tree, struct zed_rx_node *node)
 				goto failed;
 		}
 
-		/* The CAT takes the place of the run. */
+		/* The CAT takes the place of the run; it holds only leaves, so its ends need no choice. */
+		joined->flags |= ZED_RX_NODE_LINEAR;
 		node->child[write] = joined;
 		write++;
 		read = end;
