@@ -16,7 +16,19 @@
  * (D1, D2): it takes no signal but a kill, also when the retirement comes
  * while the thread is stopped (D3) or in a stop of the tracer (D4).
  *
- * A caught stop signal of the terminal is left for its handler (O3).
+ * A caught stop signal of the terminal is taken by the thread for its handler
+ * (O3).
+ *
+ * A signal sent to the process that ends a system call becomes the calling
+ * thread's: one thread alone is interrupted by it (T1), each instance of a
+ * queued signal goes to one thread (T2), and a timer notification is completed
+ * once (T4, T6).  It stays with the process when its action is the default
+ * (T3), when the thread has the same signal already (T5) or retires (T7,
+ * T10).  A stop taken in the same call comes first: the signal is looked at
+ * again after it (T6, T8, T9), and one that came only during the stop is left
+ * to the redispatched call (T11).  A signal another thread waits for with
+ * sigtimedwait() is left to it (T12), and a sigtimedwait() ended by another
+ * signal is noted as told of one (T13).
  *
  * What the two give process_stop_for_signal() is checked (C1): the SIGCONTs
  * counted when the signal was taken, read with the process lock held, and
@@ -72,6 +84,17 @@ static int continue_after_unlock;
 static struct process process;
 static struct thread thread;
 
+/* A second thread of the process, for the cases where two take signals. */
+static struct thread other;
+
+/* The thread that runs: what curthread answers. */
+static struct thread *current = &thread;
+
+/* The timer completions made, and what the last one named. */
+static unsigned timer_calls;
+static unsigned timer_slot;
+static uint32_t timer_generation;
+
 unsigned long
 spin_lock_irqsave(struct spinlock *lock)
 {
@@ -120,7 +143,6 @@ UNUSED_STUB(process_find_next_ref);
 UNUSED_STUB(process_release);
 UNUSED_STUB(process_stop_current);
 UNUSED_STUB(process_stop_requested);
-UNUSED_STUB(process_timer_notification_complete);
 /* Fails if run: only the return to user mode calls it, which no case here takes. */
 UNUSED_STUB(process_trace_withdraw_current);
 UNUSED_STUB(sched_accounting_kernel_enter);
@@ -134,7 +156,21 @@ UNUSED_STUB(thread_exit);
 struct thread *
 thread_current(void)
 {
-	return &thread;
+	return current;
+}
+
+/* Records a completion, which the kernel makes without the process lock. */
+void
+process_timer_notification_complete(
+	struct process *notified,
+	unsigned slot,
+	uint32_t generation)
+{
+	CHECK(notified == &process);
+	CHECK(held_lock == NULL);
+	timer_calls++;
+	timer_slot = slot;
+	timer_generation = generation;
 }
 
 /* A frame is never built for a retired thread. */
@@ -230,6 +266,11 @@ reset(void)
 {
 	memset(&process, 0, sizeof(process));
 	memset(&thread, 0, sizeof(thread));
+	memset(&other, 0, sizeof(other));
+	current = &thread;
+	timer_calls = 0;
+	timer_slot = 0;
+	timer_generation = 0;
 	process.state = PROCESS_RUNNING;
 	process.threads = &thread;
 	thread.proc = &process;
@@ -261,7 +302,7 @@ send_process(int signo)
 /* The stop signals of a terminal. */
 static const int terminal_stops[3] = { SIGTSTP, SIGTTIN, SIGTTOU };
 
-/* A caught stop signal of the terminal is left for its handler. */
+/* A caught stop signal of the terminal is taken for its handler. */
 static void
 test_caught(int signo)
 {
@@ -269,9 +310,229 @@ test_caught(int signo)
 	reset();
 	send_process(signo);
 	process.signal_actions[signo].handler = 0x1000U;
-	CHECK(signal_stop_before_return(&thread) == SIGNAL_STOP_RETURN_NONE);
+	CHECK(signal_stop_before_return(&thread) ==
+	    SIGNAL_STOP_RETURN_INTERRUPT);
 	CHECK(stop_calls == 0);
-	CHECK((process.signal_pending & SIGNAL_BIT(signo)) != 0);
+	CHECK((process.signal_pending & SIGNAL_BIT(signo)) == 0);
+	CHECK(thread.signal_pending == SIGNAL_BIT(signo));
+}
+
+/* Marks a caught signal pending for the process. */
+static void
+send_caught(int signo)
+{
+	send_process(signo);
+	process.signal_actions[signo].handler = 0x1000U;
+}
+
+/* Puts the second thread in the process. */
+static void
+add_other(void)
+{
+	thread.proc_next = &other;
+	other.proc = &process;
+}
+
+/* Runs the end of a call of one thread. */
+static enum signal_stop_return_result
+end_call(struct thread *caller)
+{
+	enum signal_stop_return_result result;
+
+	current = caller;
+	result = signal_stop_before_return(caller);
+	current = &thread;
+	CHECK(held_lock == NULL);
+
+	/* Reports what the call is told. */
+	return result;
+}
+
+/* A SIGCONT during the stop discards the pending stop signals. */
+static void
+hook_continue(void)
+{
+	process.signal_pending &= ~SIGNAL_BIT(SIGTSTP);
+	process.signal_unqueued_pending &= ~SIGNAL_BIT(SIGTSTP);
+	process.continue_sequence++;
+}
+
+/* The signal is still the process's during the stop, and no timer is done. */
+static void
+hook_look(void)
+{
+	CHECK((process.signal_pending & SIGNAL_BIT(SIGUSR1)) != 0);
+	CHECK((thread.signal_pending & SIGNAL_BIT(SIGUSR1)) == 0);
+	CHECK(timer_calls == 0);
+}
+
+/* Another thread takes the signal while the process is stopped. */
+static void
+hook_taken(void)
+{
+	hook_look();
+	process.signal_pending &= ~SIGNAL_BIT(SIGUSR1);
+	process.signal_unqueued_pending &= ~SIGNAL_BIT(SIGUSR1);
+}
+
+/* A signal is sent while the process is stopped. */
+static void
+hook_send(void)
+{
+	send_process(SIGUSR1);
+}
+
+/* A signal of the process that ends a call goes to one thread alone. */
+static void
+test_claim_one(void)
+{
+	/* T1: two threads, one SIGUSR1. */
+	reset();
+	add_other();
+	send_caught(SIGUSR1);
+	process.signal_info[SIGUSR1].pid = 77;
+	CHECK(end_call(&thread) == SIGNAL_STOP_RETURN_INTERRUPT);
+	CHECK(thread.signal_pending == SIGNAL_BIT(SIGUSR1));
+	CHECK(thread.signal_info[SIGUSR1].pid == 77);
+	CHECK(process.signal_pending == 0);
+	CHECK(end_call(&other) == SIGNAL_STOP_RETURN_NONE);
+	CHECK(end_call(&thread) == SIGNAL_STOP_RETURN_INTERRUPT);
+
+	/* T2: two instances of a queued signal, one for each thread. */
+	reset();
+	add_other();
+	process.signal_actions[SIGRTMIN].handler = 0x1000U;
+	process.signal_pending = SIGNAL_BIT(SIGRTMIN);
+	process.signal_queue_count = 2;
+	process.signal_queue[0].signo = SIGRTMIN;
+	process.signal_queue[0].info.value = 1U;
+	process.signal_queue[1].signo = SIGRTMIN;
+	process.signal_queue[1].info.value = 2U;
+	CHECK(end_call(&thread) == SIGNAL_STOP_RETURN_INTERRUPT);
+	CHECK(process.signal_pending == SIGNAL_BIT(SIGRTMIN));
+	CHECK(end_call(&other) == SIGNAL_STOP_RETURN_INTERRUPT);
+	CHECK(thread.signal_info[SIGRTMIN].value == 1U);
+	CHECK(other.signal_info[SIGRTMIN].value == 2U);
+	CHECK(process.signal_pending == 0);
+	CHECK(process.signal_queue_count == 0);
+
+	/* T3: a default action stays with the process. */
+	reset();
+	send_process(SIGTERM);
+	CHECK(end_call(&thread) == SIGNAL_STOP_RETURN_INTERRUPT);
+	CHECK(process.signal_pending == SIGNAL_BIT(SIGTERM));
+	CHECK(thread.signal_pending == 0);
+
+	/* T4: a timer notification is completed once, and not again. */
+	reset();
+	send_caught(SIGUSR1);
+	process.signal_info[SIGUSR1].code = SI_TIMER;
+	process.signal_info[SIGUSR1].timer_slot = 3;
+	process.signal_info[SIGUSR1].timer_generation = 9;
+	CHECK(end_call(&thread) == SIGNAL_STOP_RETURN_INTERRUPT);
+	CHECK(timer_calls == 1);
+	CHECK(timer_slot == 3);
+	CHECK(timer_generation == 9);
+	CHECK(thread.signal_info[SIGUSR1].code == SI_TIMER);
+	CHECK(thread.signal_info[SIGUSR1].timer_generation == 0);
+
+	/* T5: the thread has the signal already; neither record moves. */
+	reset();
+	send_caught(SIGUSR1);
+	process.signal_info[SIGUSR1].pid = 5;
+	thread.signal_pending = SIGNAL_BIT(SIGUSR1);
+	thread.signal_info[SIGUSR1].pid = 6;
+	CHECK(end_call(&thread) == SIGNAL_STOP_RETURN_INTERRUPT);
+	CHECK(thread.signal_info[SIGUSR1].pid == 6);
+	CHECK(process.signal_pending == SIGNAL_BIT(SIGUSR1));
+	CHECK(process.signal_info[SIGUSR1].pid == 5);
+
+	/* T7: a thread that exec retires leaves the signal. */
+	reset();
+	send_caught(SIGUSR1);
+	thread.terminate_requested = 1;
+	CHECK(end_call(&thread) == SIGNAL_STOP_RETURN_INTERRUPT);
+	CHECK(process.signal_pending == SIGNAL_BIT(SIGUSR1));
+	CHECK(thread.signal_pending == 0);
+}
+
+/* A stop taken in the same call comes before the signal is taken. */
+static void
+test_claim_after_stop(void)
+{
+	/* T6: the signal is taken after the stop, and completed once. */
+	reset();
+	send_process(SIGSTOP);
+	send_caught(SIGUSR1);
+	process.signal_info[SIGUSR1].code = SI_TIMER;
+	process.signal_info[SIGUSR1].timer_generation = 9;
+	stop_hook = hook_look;
+	CHECK(end_call(&thread) == SIGNAL_STOP_RETURN_INTERRUPT);
+	CHECK(stop_calls == 1);
+	CHECK(timer_calls == 1);
+	CHECK(thread.signal_pending == SIGNAL_BIT(SIGUSR1));
+	CHECK(process.signal_pending == 0);
+
+	/* T8: a SIGCONT discards the other stop signal during the stop. */
+	reset();
+	send_process(SIGSTOP);
+	send_caught(SIGTSTP);
+	stop_hook = hook_continue;
+	CHECK(end_call(&thread) == SIGNAL_STOP_RETURN_REDISPATCH);
+	CHECK(stop_calls == 1);
+	CHECK(stop_signo == SIGSTOP);
+	CHECK(thread.signal_pending == 0);
+
+	/* T9: another thread takes the signal during the stop. */
+	reset();
+	send_process(SIGSTOP);
+	send_caught(SIGUSR1);
+	stop_hook = hook_taken;
+	CHECK(end_call(&thread) == SIGNAL_STOP_RETURN_REDISPATCH);
+	CHECK(thread.signal_pending == 0);
+
+	/* T10: a retirement during the stop leaves the signal. */
+	reset();
+	send_process(SIGSTOP);
+	send_caught(SIGUSR1);
+	stop_hook = hook_retire;
+	CHECK(end_call(&thread) == SIGNAL_STOP_RETURN_INTERRUPT);
+	CHECK(process.signal_pending == SIGNAL_BIT(SIGUSR1));
+	CHECK(thread.signal_pending == 0);
+
+	/* T11: a signal that comes only during the stop is left. */
+	reset();
+	send_process(SIGSTOP);
+	process.signal_actions[SIGUSR1].handler = 0x1000U;
+	stop_hook = hook_send;
+	CHECK(end_call(&thread) == SIGNAL_STOP_RETURN_REDISPATCH);
+	CHECK(process.signal_pending == SIGNAL_BIT(SIGUSR1));
+	CHECK(thread.signal_pending == 0);
+}
+
+/* The signals sigtimedwait() waits for, and a wait another signal ends. */
+static void
+test_claim_waits(void)
+{
+	struct signal_info info;
+	int signo;
+
+	/* T12: another thread waits for the signal. */
+	reset();
+	add_other();
+	send_caught(SIGUSR1);
+	other.signal_waiting = 1;
+	other.signal_wait_set = SIGNAL_BIT(SIGUSR1);
+	CHECK(end_call(&thread) == SIGNAL_STOP_RETURN_NONE);
+	CHECK(process.signal_pending == SIGNAL_BIT(SIGUSR1));
+
+	/* T13: a wait for SIGUSR2 ends for SIGUSR1, and notes it. */
+	reset();
+	send_caught(SIGUSR1);
+	CHECK(signal_timedwait(&thread, SIGNAL_BIT(SIGUSR2), 0, 0, &info,
+	    &signo) == EINTR);
+	CHECK(thread.signal_interrupted == 1);
+	CHECK(held_lock == NULL);
 }
 
 /*
@@ -507,6 +768,11 @@ main(void)
 	/* C1 to C3: what the stop is asked for, and the mask of a wait. */
 	test_stop_given();
 	test_suspended_stop();
+
+	/* T1 to T13: who takes a signal of the process that ends a call. */
+	test_claim_one();
+	test_claim_after_stop();
+	test_claim_waits();
 
 	printf("signal-stop-kill-host-test: PASS\n");
 	return 0;

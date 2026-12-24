@@ -1922,7 +1922,10 @@ module_fetch_blob(
 {
 	struct bind_window *window;
 	struct wb_buffer origin;
+	struct wb_buffer own;
 	int given;
+	int differs;
+	int opaque;
 	int status;
 
 	window = modules_window(m);
@@ -1930,17 +1933,26 @@ module_fetch_blob(
 		return ENOENT;
 	status = bind_object_url_bytes(window, url, &response->body);
 
-	/* The page's own object URLs only for a frame that is of the page's origin. */
+	/* The page's object URLs are read only for a frame that is of the page's origin (an about:blank one takes it), as a script's are. */
 	if (status == ENOENT && m->window != NULL && m->page->window != NULL) {
 		wb_buffer_init(&origin);
+		wb_buffer_init(&own);
 		given = 0;
 		status = bind_window_request_origin(m->window, &origin, &given);
+		if (status == 0 && given) {
+			status = page_origin_text(m->page, &own);
+			if (status == 0) {
+				opaque = strcmp(wb_buffer_string(&origin), "null");
+				differs = strcmp(wb_buffer_string(&origin), wb_buffer_string(&own));
+				if (opaque == 0 || differs != 0)
+					status = ENOENT;
+			}
+		}
+		wb_buffer_release(&own);
 		wb_buffer_release(&origin);
-		if (status == 0 && !given) {
+		if (status == 0) {
 			window = m->page->window;
 			status = bind_object_url_bytes(window, url, &response->body);
-		} else if (status == 0) {
-			status = ENOENT;
 		}
 	}
 	if (status == 0)

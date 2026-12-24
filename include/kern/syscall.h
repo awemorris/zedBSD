@@ -14,12 +14,16 @@ struct thread;
 
 /*
  * Relative wait deadlines are computed once per syscall attempt and retained
- * only while STOP/CONT transparently redispatches that same attempt.
+ * only while the dispatcher redispatches that same attempt, after a
+ * transparent stop or for a signal that another thread took.
  */
 int
 syscall_restart_deadline_after(
 	uint64_t ticks,
 	uint64_t *deadline);
+
+#ifndef KERN_HEADER_DRIVER_ONLY
+/* The system call layer's own calls, which only the kernel uses. */
 
 int
 syscall_restart_deadline_rearm(
@@ -40,5 +44,6 @@ syscall_restart_state_finish(
 
 void
 syscall_init(void);
+#endif
 
 #endif

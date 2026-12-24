@@ -209,7 +209,10 @@ struct pdf_display_item {
  * anything of the page could not be drawn.
  *
  * It owns everything its items point at and lives from pdf_page_render()
- * to pdf_display_list_destroy(), independently of its document.
+ * to pdf_display_list_destroy(), independently of its document.  The library
+ * keeps more behind it than is declared here: only the pointer that
+ * pdf_page_render() or pdf_page_editor_render() gave may be rasterized or
+ * destroyed, never a copy of the structure or one the caller filled in.
  */
 struct pdf_display_list {
 	double width;
@@ -231,8 +234,9 @@ struct pdf_writer;
  * A document being read.
  *
  * It holds the file's bytes and every object read from them, and lives from
- * pdf_document_open() or pdf_document_open_memory() (or their password forms) to
- * pdf_document_close().  One document is not used by two threads at once.
+ * pdf_document_open() or pdf_document_open_memory() (or their password forms),
+ * or from pdf_document_open_owned(), to pdf_document_close().  One document is
+ * not used by two threads at once.
  */
 struct pdf_document;
 
@@ -336,6 +340,25 @@ int pdf_document_open(const char *path, struct pdf_document **document);
 int pdf_document_open_memory(const void *data, size_t size, struct pdf_document **document);
 int pdf_document_open_password(const char *path, const char *password, struct pdf_document **document);
 int pdf_document_open_memory_password(const void *data, size_t size, const char *password, struct pdf_document **document);
+
+/*
+ * A document opened from bytes it takes over, without a copy.
+ *
+ * data comes from the same C library's malloc(), calloc() or realloc(), and
+ * the document releases it with free().  Whatever this returns, data is no
+ * longer the caller's: on success and on every failure -- EINVAL (a NULL
+ * document included), EFBIG, ENOMEM, PDF_EFORMAT, PDF_EPASSWORD and
+ * ENOTSUP -- the library has freed it or keeps it; a failure frees it before
+ * returning.  data may be NULL only when size is 0 (the result is then
+ * PDF_EFORMAT); NULL with another size is EINVAL.  After success it is the
+ * document's until pdf_document_close(), and the caller neither writes nor
+ * reads it.  password may be NULL (the empty one); it is used during the call
+ * only and is not kept.  On failure *document is left as it was, and the
+ * bytes are gone, after PDF_EPASSWORD as after any other: a caller that means
+ * to try again (with another password, or with more memory) keeps a copy of
+ * its own, reads them again, or uses pdf_document_open_memory_password().
+ */
+int pdf_document_open_owned(void *data, size_t size, const char *password, struct pdf_document **document);
 void pdf_document_close(struct pdf_document *document);
 size_t pdf_document_page_count(const struct pdf_document *document);
 int pdf_document_page_box(struct pdf_document *document, size_t index, struct pdf_page_box *box);

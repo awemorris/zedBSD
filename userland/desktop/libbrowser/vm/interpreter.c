@@ -163,6 +163,7 @@ static const struct vm_native_operations interpreter_arguments_operations = {
 };
 static struct vm_function *interpreter_function(const struct vm_realm *realm, uint32_t base);
 static void interpreter_note_stack(const struct interpreter *run);
+static void interpreter_log_throw(struct vm_realm *realm, const char *path);
 static void interpreter_stack_trace_trace(struct vm_heap *heap, struct vm_cell *cell);
 static int interpreter_walk(struct vm_realm *realm, vm_value skip, uint32_t limit, struct vm_stack_trace *trace, uint32_t *count);
 struct interpreter_walker;
@@ -2166,7 +2167,7 @@ interpreter_intrinsic(
 		return 0;
 	}
 
-	/* Math.random: its native needs no frame (it reads no operand and no callee, and throws nothing). */
+	/* Math.random: its native needs no frame (it reads no operand and no callee, pins no slot, and throws nothing). */
 	if (callee == realm->intrinsics[VM_INTRINSIC_MATH_RANDOM]) {
 		function = (struct vm_function *)callee;
 		status = function->native(realm, registers[op[3]], &registers[op[4]], op[5], &value);
@@ -4970,6 +4971,73 @@ interpreter_note_stack(
 	}
 	if (getenv("BROWSER_STACK_ALL") != NULL)
 		fprintf(stderr, "throw: %s\n", realm->throw_stack);
+	if (getenv("BROWSER_THROW_LOG") != NULL)
+		interpreter_log_throw(realm, getenv("BROWSER_THROW_LOG"));
+}
+
+/*
+ * Appends an exception, caught or not, to a log: its script's file name (none for an address that is no .js or m=NAMES,
+ * as an inline script's), where its frames stand, and its text.  The text ends, with <the bytes left out>, at a word that
+ * may be the page's own: a long one, half a quotation, or one with a character an engine's message has not.
+ */
+static void
+interpreter_log_throw(
+	struct vm_realm *realm,
+	const char *path)
+{
+	static const char plain[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$.,:;()[]{}<>#'=+-*!?&|0123456789";
+	static unsigned lines;
+	const struct vm_script_source *source;
+	struct vm_string *string;
+	struct wb_buffer text;
+	vm_value exception;
+	const char *word;
+	size_t length;
+	size_t quote;
+	size_t start;
+	FILE *file;
+
+	/* A log that is long enough, or that does not open, takes nothing. */
+	file = NULL;
+	if (lines < 20000U)
+		file = fopen(path, "a");
+	if (file == NULL)
+		return;
+	lines++;
+
+	/* The end of the script's address, without the query, and the frames. */
+	wb_buffer_init(&text);
+	source = vm_script_source_of(realm->throw_source);
+	if (source != NULL && source->url != NULL)
+		(void)vm_string_to_utf8(source->url, &text);
+	word = wb_buffer_string(&text);
+	length = strcspn(word, "?#");
+	for (start = length; start > 0 && word[start - 1U] != '/'; start--)
+		continue;
+	if ((length < 3U || memcmp(word + length - 3U, ".js", 3) != 0) && strncmp(word + start, "m=", 2) != 0)
+		start = length;
+	fprintf(file, "%.*s %s ", (int)(length - start < 60U ? length - start : 60U), word + start, realm->throw_stack);
+
+	/* The exception as a string (it stays the pending one), up to the first word to leave out. */
+	wb_buffer_clear(&text);
+	exception = realm->exception;
+	if (vm_to_string(realm, exception, &string) == 0)
+		(void)vm_string_to_utf8(string, &text);
+	realm->exception = exception;
+	(void)wb_buffer_append_byte(&text, ' ');
+	for (start = 0; start < text.length && start < 200U; start += length + 1U) {
+		word = wb_buffer_string(&text) + start;
+		length = strcspn(word, " ");
+		quote = strcspn(word, "'");
+		if (length > 28U ||
+		    strspn(word, plain) < length ||
+		    (length > 12U && strcspn(word, "0123456789") < length) ||
+		    (quote < length && quote + 1U + strcspn(word + quote + 1U, "'") >= length))
+			break;
+	}
+	fprintf(file, "%.*s<%u>\n", (int)start, wb_buffer_string(&text), (unsigned)(text.length - start));
+	fclose(file);
+	wb_buffer_release(&text);
 }
 
 /*

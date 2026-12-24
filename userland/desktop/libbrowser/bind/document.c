@@ -481,6 +481,12 @@ bind_run_inline_script_at(
 
 	/* Mark parser preparation once, while treating external source as separate loading work. */
 	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+
+	/* The parser gives an SVG script only when it names a file, which is not this text path's work. */
+	if (script->ns == DOM_NS_SVG)
+		return 0;
+
+	/* Its type attribute may say it is not a classic script. */
 	runs = 1;
 	for (index = 0; index < script->attribute_count; index++) {
 		attribute = &script->attributes[index];

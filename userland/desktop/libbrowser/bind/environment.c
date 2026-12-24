@@ -518,7 +518,7 @@ const struct bind_interface bind_navigator_interface = {
  * by environment_install_screen).
  */
 const struct bind_interface bind_screen_interface = {
-	"Screen", BIND_NO_PARENT, 0, NULL, NULL, NULL, NULL
+	"Screen", BIND_EVENT_TARGET, 0, NULL, NULL, NULL, NULL
 };
 
 /* Observer payloads retain their actual callback, relevant timeline and pending records until collection. */
@@ -1685,6 +1685,11 @@ environment_install_screen(
 
 	/* The window's screen. */
 	error = environment_instance(window, BIND_SCREEN, "screen", 1, &screen);
+	if (error != 0)
+		return error;
+
+	/* It is an event target (its changes of size are not announced). */
+	error = bind_event_target_init(realm, screen);
 	if (error != 0)
 		return error;
 
