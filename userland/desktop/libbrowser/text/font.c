@@ -2630,6 +2630,7 @@ font_measure(
 	int advance;
 	int margin;
 	int bold;
+	int broken;
 	int error;
 
 	/* The face that has the glyph, its index there, and whether it is drawn bold. */
@@ -2655,18 +2656,33 @@ font_measure(
 	if (error != 0)
 		return error;
 	error = truetype_glyph_metrics(face->face, index, &measured);
-	if (error != 0)
+	if (error == ENOMEM)
 		return error;
 
-	/* The advance at the fractional size, from the design units. */
+	/*
+	 * A glyph the face cannot outline (a damaged one, or one too large to
+	 * draw) takes its advance and no ink, so that one glyph does not stop
+	 * the page.  It is cached as that, and not read again.
+	 */
+	broken = 0;
+	if (error != 0) {
+		memset(&measured, 0, sizeof(measured));
+		broken = 1;
+	}
+
+	/* The advance at the fractional size, from the design units (none when the face does not give the glyph one). */
 	error = truetype_design_metrics(face->face, &design);
 	if (error != 0)
 		return error;
 	error = truetype_glyph_design_advance(face->face, index, &design_advance);
-	if (error != 0)
+	if (error == ENOMEM)
 		return error;
+	if (error != 0)
+		design_advance = 0;
 	entry->glyph.advance_units = (int32_t)((float)design_advance * size * 64.0f / (float)design.units_per_em + 0.5f);
 	advance = measured.advance;
+	if (broken)
+		advance = (entry->glyph.advance_units + 32) / 64;
 
 	/* A space drawn as the face's space (it lacks the character) is as wide as the character is. */
 	space = font_space_of(code_point);
@@ -2755,7 +2771,9 @@ font_draw(
 		error = truetype_set_pixel_size(face->face, face_pixels);
 	if (error == 0)
 		error = truetype_render_glyph(face->face, entry->glyph.index, &measured, pixels + offset, stride, size - offset);
-	if (error != 0) {
+
+	/* A glyph that cannot be drawn keeps its box, with no ink (as font_measure's); only running out of memory fails. */
+	if (error == ENOMEM) {
 		free(pixels);
 		return error;
 	}

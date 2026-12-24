@@ -118,6 +118,9 @@
 /* The most pixels of layers one picture allocates, summed over all of them. */
 #define SVG_LAYER_PIXELS_MAX	(1UL << 28)
 
+/* The least part of a pixel the shapes painted over a foreignObject's box leave open for the pixel to tell the box's share. */
+#define SVG_COVER_OPEN		0.001f
+
 /* The most layers let go that are kept, clean, for the next ones (a clip takes two at a time). */
 #define SVG_SPARES		2
 
@@ -323,8 +326,14 @@ struct svg_run {
 	int computed;
 	/* The fonts text is drawn with (NULL: text draws nothing). */
 	struct text_system *text;
-	/* The foreignObject whose cover is drawn (page_svg_cover; NULL: the picture), and whether its white is being filled. */
+	/*
+	 * The foreignObject whose cover is drawn (page_svg_cover; NULL: the picture): whether the shapes painted after it are
+	 * being drawn alone in their colors (else it is white and they are black), whether the drawing has reached it, and
+	 * whether its white is being filled.
+	 */
 	const struct dom_element *cover;
+	int front;
+	int reached;
 	int covering;
 	/* The page whose SVG documents a use may name by URL (NULL: a use names an element of its own document only). */
 	struct page *page;
@@ -533,6 +542,8 @@ static int svg_needs_layer(const struct dom_element *element, const struct svg_s
 static int svg_draw_faded(struct svg_canvas *canvas, const struct dom_element *element, const struct dom_element *use, const struct dom_element *clip, const struct dom_element *mask, const struct svg_matrix *matrix, struct svg_style *style, float inherited, int depth);
 static int svg_draw_node(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
 static int svg_draw_cover(struct svg_canvas *canvas, const struct svg_style *style);
+static float svg_cover_share(const struct svg_canvas *whole, const struct svg_canvas *shapes, size_t index);
+static uint32_t svg_cover_texel(const float *pixel);
 static int svg_draw_clipped(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, const struct dom_element *clip, const struct dom_element *inner, float opacity, int depth);
 static const struct dom_element *svg_effect_of(const struct svg_run *run, const struct dom_element *element, const struct css_style *computed, const char *name, const char *kind);
 static const char *svg_style_declaration(const struct dom_element *element, const char *name, struct wb_buffer *buffer);
@@ -5201,10 +5212,11 @@ svg_composite_row(
 	int dark;
 
 	/*
-	 * A cover's other shapes are black, their coverage their own: what is painted after its foreignObject hides it.
-	 * What a clip path or a mask is made of keeps its colors.
+	 * A cover's other shapes are black on its drawing of the box, their coverage their own: what is painted after its
+	 * foreignObject hides it.  Drawn alone over the box they keep their colors, as does what a clip path or a mask is
+	 * made of.
 	 */
-	dark = canvas->run->cover != NULL && !canvas->run->covering && canvas->run->clip_count == 0;
+	dark = canvas->run->cover != NULL && !canvas->run->front && !canvas->run->covering && canvas->run->clip_count == 0;
 	red = (float)((color >> 16) & 0xffU) / 255.0f;
 	green = (float)((color >> 8) & 0xffU) / 255.0f;
 	blue = (float)(color & 0xffU) / 255.0f;
@@ -6733,6 +6745,13 @@ svg_draw_node(
 		return svg_draw_viewport(canvas, element, NULL, matrix, style, depth);
 	if (svg_name_is(element, "g") || svg_name_is(element, "a") || svg_name_is(element, "switch"))
 		return svg_walk(canvas, &element->node, matrix, style, depth + 1);
+
+	/*
+	 * What a cover's foreignObject is painted over is in neither of its drawings.  The content of a clip path or a mask
+	 * is drawn wherever it stands.
+	 */
+	if (canvas->run->cover != NULL && !canvas->run->reached && canvas->run->clip_count == 0 && !svg_name_is(element, "foreignObject"))
+		return 0;
 	if (svg_name_is(element, "use"))
 		return svg_draw_use(canvas, element, matrix, style, depth);
 	if (svg_name_is(element, "foreignObject")) {
@@ -6758,6 +6777,11 @@ svg_draw_cover(
 	struct svg_matrix identity;
 	int error;
 
+	/* What is drawn from here on is painted over the box; the drawing of those shapes alone leaves the box out. */
+	canvas->run->reached = 1;
+	if (canvas->run->front)
+		return 0;
+
 	/* A rectangle of the canvas's pixels. */
 	memset(&identity, 0, sizeof(identity));
 	identity.a = 1.0f;
@@ -6773,6 +6797,93 @@ svg_draw_cover(
 	}
 	free(shape.points);
 	return error;
+}
+
+/*
+ * The share of the box at a pixel of a cover: its white on the drawing of the box, over what the shapes painted after it
+ * leave open.  Where they leave nothing, the largest share of the eight pixels around is taken: the shapes hide the box
+ * there, and a box that reaches under their edges lets no background through when the pictures are stretched.
+ */
+static float
+svg_cover_share(
+	const struct svg_canvas *whole,
+	const struct svg_canvas *shapes,
+	size_t index)
+{
+	size_t around;
+	float open;
+	float share;
+	float largest;
+	int column;
+	int row;
+	int x;
+	int y;
+
+	/* The shapes leave the pixel open: the box's white over the part left. */
+	open = 1.0f - shapes->pixels[index * 4U + 3U];
+	if (open > SVG_COVER_OPEN) {
+		share = whole->pixels[index * 4U] / open;
+		if (share > 1.0f)
+			share = 1.0f;
+		return share;
+	}
+
+	/* Hidden by the shapes: the largest share around it (none when all around is hidden or outside the box). */
+	x = (int)(index % (size_t)whole->width);
+	y = (int)(index / (size_t)whole->width);
+	largest = 0.0f;
+	for (row = y - 1; row <= y + 1; row++) {
+		for (column = x - 1; column <= x + 1; column++) {
+			/* A neighbor past the bitmap's edge is none. */
+			if (row < 0 || column < 0 || row >= whole->height || column >= whole->width)
+				continue;
+
+			/* One the shapes hide too says nothing of the box. */
+			around = (size_t)row * (size_t)whole->width + (size_t)column;
+			open = 1.0f - shapes->pixels[around * 4U + 3U];
+			if (open <= SVG_COVER_OPEN)
+				continue;
+
+			share = whole->pixels[around * 4U] / open;
+			if (share > largest)
+				largest = share;
+		}
+	}
+	if (largest > 1.0f)
+		largest = 1.0f;
+	return largest;
+}
+
+/* The straight 0xAARRGGBB of a premultiplied pixel of the shapes painted over a cover's box. */
+static uint32_t
+svg_cover_texel(
+	const float *pixel)
+{
+	uint32_t red;
+	uint32_t green;
+	uint32_t blue;
+	uint32_t alpha_byte;
+	float alpha;
+
+	/* Nothing covers the pixel. */
+	alpha = pixel[3];
+	if (alpha <= 0.0f)
+		return 0U;
+	if (alpha > 1.0f)
+		alpha = 1.0f;
+
+	/* The colors without their alpha, each within a byte. */
+	red = (uint32_t)(pixel[0] / alpha * 255.0f + 0.5f);
+	green = (uint32_t)(pixel[1] / alpha * 255.0f + 0.5f);
+	blue = (uint32_t)(pixel[2] / alpha * 255.0f + 0.5f);
+	if (red > 255U)
+		red = 255U;
+	if (green > 255U)
+		green = 255U;
+	if (blue > 255U)
+		blue = 255U;
+	alpha_byte = (uint32_t)(alpha * 255.0f + 0.5f);
+	return (alpha_byte << 24) | (red << 16) | (green << 8) | blue;
 }
 
 /*
@@ -7730,9 +7841,15 @@ page_svg_record(
 
 /*
  * Draws what of a foreignObject's box its svg's picture shows: a bitmap of width by height pixels, white, its alpha the
- * part shown.  map takes the svg's user space to the box's pixels (box_width by box_height), and the svg is laid out
- * at svg_width by svg_height.  The clip paths, masks and opacities around the foreignObject cut and fade it, and the
- * shapes painted after it hide it.  A translucent shape painted after it ends up under the box, which covers it.
+ * share of the box shown.  map takes the svg's user space to the box's pixels (box_width by box_height), and the svg is
+ * laid out at svg_width by svg_height.  The clip paths, masks and opacities around the foreignObject cut and fade it,
+ * and the shapes painted after it hide it.
+ *
+ * When there are shapes painted after it, the bitmap is twice as tall: from row height (its front_row) are those shapes
+ * alone in their colors, which are painted over the box's colors (the box's alpha staying).  With S those shapes, s
+ * their alpha and w the box's white on the drawing where they are black, the share is w / (1 - s), and the box with S
+ * over it, laid over the svg's picture, gives what the whole svg drawn as one picture would: S stays on top of the box
+ * with no seam for the background to show through, however the two are stretched.
  *
  * Returns 0, or an errno value (EINVAL for an svg or a box with no area).
  */
@@ -7758,13 +7875,12 @@ page_svg_cover(
 	struct svg_style style;
 	float across;
 	float down;
-	float white;
-	float total;
-	float under;
 	float cover;
 	size_t count;
 	size_t index;
 	int apart;
+	int front;
+	int rows;
 	int error;
 
 	/* The viewport its percentage lengths are of (the box's size is checked for the map's scale). */
@@ -7776,11 +7892,6 @@ page_svg_cover(
 	svg_view_width = frame.view_width;
 	svg_view_height = frame.view_height;
 
-	/* The bitmap first, which refuses a size too large. */
-	error = img_bitmap_create(bitmap, width, height);
-	if (error != 0)
-		return error;
-
 	/* The user space to the box's pixels, then to the bitmap's. */
 	across = (float)width / box_width;
 	down = (float)height / box_height;
@@ -7791,7 +7902,7 @@ page_svg_cover(
 	matrix.e = map->e * across;
 	matrix.f = map->f * down;
 
-	/* The canvas the foreignObject is drawn white on, and everything else black. */
+	/* The canvas the foreignObject is drawn white on, and the shapes painted after it black. */
 	memset(&run, 0, sizeof(run));
 	run.text = paint != NULL ? paint->text : NULL;
 	run.cover = foreign;
@@ -7810,47 +7921,53 @@ page_svg_cover(
 	if (whole.pixels == NULL || whole.coverage == NULL) {
 		free(whole.pixels);
 		free(whole.coverage);
-		img_bitmap_release(bitmap);
 		return ENOMEM;
 	}
 
 	/* Both drawings start as the picture's does, the root's opacity being the box's own. */
 	svg_style_start(svg, paint, 0, &run, &style);
 	style.opacity = 1.0f;
-	error = svg_walk(&whole, &svg->node, &matrix, &style, 0);
 
-	/* The picture's shapes alone, on a second canvas: how much they cover under the box. */
+	/* The shapes painted after it alone, in their colors, on a second canvas. */
 	apart = 0;
+	error = svg_cpu_apart(&shapes, &whole);
+	if (error == 0)
+		apart = 1;
 	if (error == 0) {
-		error = svg_cpu_apart(&shapes, &whole);
-		if (error == 0)
-			apart = 1;
-	}
-	if (error == 0) {
-		run.cover = NULL;
-		run.visits = 0;
-		run.layer_pixels = 0;
+		run.front = 1;
 		error = svg_walk(&shapes, &svg->node, &matrix, &style, 0);
 	}
 
-	/*
-	 * A pixel's alpha is what the box laid over the shapes must be to give what the whole drawing covers (at a later
-	 * shape's edge the two coverages do not add up to the whole), and no less than what the whole shows of the box.
-	 */
+	/* Then the box with them black over it. */
 	if (error == 0) {
+		run.front = 0;
+		run.reached = 0;
+		run.visits = 0;
+		run.layer_pixels = 0;
+		error = svg_walk(&whole, &svg->node, &matrix, &style, 0);
+	}
+
+	/* The bitmap, twice as tall when the drawing of the shapes reached any of its pixels. */
+	front = 0;
+	rows = height;
+	if (error == 0) {
+		if (shapes.top < shapes.bottom && shapes.left < shapes.right) {
+			front = 1;
+			rows = height * 2;
+		}
+		error = img_bitmap_create(bitmap, width, rows);
+	}
+
+	/* The mask above, and the shapes painted over the box below it. */
+	if (error == 0) {
+		if (front)
+			bitmap->front_row = height;
 		count = (size_t)width * (size_t)height;
 		for (index = 0; index < count; index++) {
-			white = whole.pixels[index * 4U];
-			total = whole.pixels[index * 4U + 3U];
-			under = shapes.pixels[index * 4U + 3U];
-			cover = 0.0f;
-			if (under < 0.999f)
-				cover = (total - under) / (1.0f - under);
-			if (cover < white)
-				cover = white;
-			if (cover > 1.0f)
-				cover = 1.0f;
+			cover = svg_cover_share(&whole, &shapes, index);
 			bitmap->pixels[index] = ((uint32_t)(cover * 255.0f + 0.5f) << 24) | 0x00ffffffU;
+			if (front)
+				bitmap->pixels[count + index] = svg_cover_texel(&shapes.pixels[index * 4U]);
 		}
 	}
 
@@ -7866,13 +7983,9 @@ page_svg_cover(
 	}
 	free(whole.pixels);
 	free(whole.coverage);
-	if (error != 0) {
-		img_bitmap_release(bitmap);
-		return error;
-	}
 
-	/* Succeeded: the bitmap has the cover. */
-	return 0;
+	/* The bitmap has the cover, unless a drawing or the bitmap failed. */
+	return error;
 }
 
 /* Takes one more reference to a picture. */

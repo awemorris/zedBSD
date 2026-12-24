@@ -6,7 +6,7 @@
  */
 
 /*
- * Reading a TrueType font and drawing its glyphs.
+ * Reading a TrueType or CFF-based OpenType font and drawing its glyphs.
  *
  * This reads the tables a screen needs and no more: the character map, the
  * outlines, and the advance widths.  Hinting, kerning and layout are not
@@ -93,7 +93,7 @@ int truetype_set_pixel_size(struct truetype_face *face, unsigned pixels);
 
 /*
  * Makes every later glyph bold (nonzero) or regular (0), for a face that
- * comes in one weight (BUG-205).  A bold glyph's outline is widened as a
+ * comes in one weight.  A bold glyph's outline is widened as a
  * vector before it is drawn -- its strokes thicker across by a
  * twenty-second of the size and up and down by less, the way a bold
  * face's are -- and its advance grows by the widening, rounded to whole
@@ -102,7 +102,7 @@ int truetype_set_pixel_size(struct truetype_face *face, unsigned pixels);
  */
 int truetype_set_bold(struct truetype_face *face, int bold);
 /*
- * Opens a face's companions (ws090-p020), the files a desktop installs
+ * Opens a face's companions, the files a desktop installs
  * beside its font: bold_path holds the face's own glyphs, in the same
  * order, in a bold weight, and draws them while the face is bold (instead
  * of widening them); next_path is a face that draws the characters this
@@ -181,7 +181,8 @@ int truetype_glyph_design_advance(const struct truetype_face *face,
  * control point of a quadratic curve.  Two control points in a row imply an
  * on-curve point halfway between them, exactly as the glyf table stores it.
  * The coordinates are whole numbers for a simple glyph; a scaled or rotated
- * component of a composite glyph can make them fractional.
+ * component of a composite glyph can make them fractional.  A CFF glyph's
+ * cubic curves are given as quadratic ones, whose points are fractional.
  */
 struct truetype_outline_point {
 	float x;
@@ -198,8 +199,9 @@ struct truetype_outline_point {
  * back to its first point.
  *
  * advance and left_side_bearing come from hmtx; x_min to y_max are the box
- * the glyf entry records.  A glyph with no outline, such as a space, reports
- * no contours and a zero box.
+ * the glyf entry records; a CFF glyph records none, and has the box of its
+ * points.  A glyph with no outline, such as a space, reports no contours and
+ * a zero box.
  */
 struct truetype_glyph_outline {
 	struct truetype_outline_point *points;
@@ -217,11 +219,11 @@ struct truetype_glyph_outline {
 };
 
 /*
- * Reads one glyph's contours out of glyf, in design units.
+ * Reads one glyph's contours out of glyf or CFF, in design units.
  *
  * A composite glyph is flattened: each component's contours are appended
  * with the component's offset and scale or matrix applied.  Hinting
- * instructions are ignored.
+ * instructions and stem hints are ignored.
  *
  * When the arrays are too small, ENOSPC is returned and point_count and
  * contour_count still say how many the glyph needs, so that a caller can
@@ -243,7 +245,7 @@ int truetype_open_embedded(const void *data, size_t size,
 
 /*
  * A colour glyph kept as a bitmap (the CBDT and CBLC tables of a colour
- * emoji font, ws102-p019): its image as the PNG file the font stores
+ * emoji font): its image as the PNG file the font stores
  * (inside the font's memory; the caller decodes it), the image's size in
  * pixels, where its top-left corner sits from the pen (left, and top up
  * from the baseline) and how far the pen moves, all at the size of the

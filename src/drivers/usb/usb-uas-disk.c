@@ -71,6 +71,7 @@ static int uas_attach(struct drv_usb_interface *, const struct drv_usb_id *);
 static int uas_detach(struct drv_usb_interface *, unsigned);
 static int uas_quiesce(struct drv_usb_interface *);
 static int uas_submit(struct disk *, struct bio *);
+static void uas_log_refusal(const struct disk *, int);
 static int uas_ioctl(struct disk *, unsigned long, void *);
 static int uas_probe(struct uas_disk *, struct uas_media *, int);
 static int uas_reset_recover(struct uas_disk *);
@@ -295,6 +296,24 @@ failed:
 	return error;
 }
 
+/* Says why a disk takes no more writes, when it starts to refuse them. */
+static void
+uas_log_refusal(
+	const struct disk *disk,
+	int error)
+{
+	int gone;
+
+	/* A medium that is gone takes nothing anyway. */
+	gone = disk_media_status(disk);
+	if (gone != 0)
+		return;
+
+	kern_logf("usb-uas: %s: a write or a flush could not be proven (error %d): the disk refuses writes until its medium is published again\n",
+		  disk->d_name,
+		  error);
+}
+
 static int
 uas_submit(struct disk *disk, struct bio *bio)
 {
@@ -317,23 +336,42 @@ uas_submit(struct disk *disk, struct bio *bio)
 		if (error != 0)
 			goto done;
 	}
+
+	/*
+	 * A disk that could not prove a write or a flush takes none from then
+	 * on, whatever state its transport is in now.
+	 */
+	if (owner->flush_error != 0 &&
+	    (bio->b_op == BIO_WRITE || bio->b_op == BIO_FLUSH)) {
+		error = drv_usb_scsi_refused_error(owner->flush_error);
+		goto done;
+	}
+
 	if (owner->transport.stopped) {
 		if (owner->transport.super_speed)
 			error = uas_reset_recover(owner);
 		else
 			error = drv_usb_uas_transport_recover(&owner->transport, 5000);
-		if (error != 0)
+		if (error != 0) {
+			/* A transport that cannot be brought back proves no later write. */
+			if (bio->b_op == BIO_WRITE || bio->b_op == BIO_FLUSH) {
+				owner->flush_error = error;
+				uas_log_refusal(disk, error);
+			}
 			goto done;
+		}
 	}
 	if (bio->b_op == BIO_FLUSH) {
-		error = owner->flush_error;
-		if (error != 0)
-			goto done;
+		error = 0;
 		if (drv_usb_scsi_flush_policy_uses_sync_cache(owner->policy)) {
 			cdb[0] = 0x35;
 			error = uas_command(owner, cdb, 10, NULL, 0,
 			    DRV_USB_UAS_NO_DATA, &result, &sense);
 			drv_usb_scsi_record_flush_result(owner->policy, error, &owner->flush_error);
+
+			/* Says once why the disk takes no more writes. */
+			if (owner->flush_error != 0)
+				uas_log_refusal(disk, error);
 		} else if (!drv_usb_scsi_flush_policy_allows_write(owner->policy)) {
 			error = EOPNOTSUPP;
 		}
@@ -344,8 +382,8 @@ uas_submit(struct disk *disk, struct bio *bio)
 		goto done;
 	}
 	if (bio->b_op == BIO_WRITE && (owner->write_protected ||
-	    !drv_usb_scsi_flush_policy_allows_write(owner->policy) || owner->flush_error)) {
-		error = owner->flush_error ? owner->flush_error : EROFS;
+	    !drv_usb_scsi_flush_policy_allows_write(owner->policy))) {
+		error = EROFS;
 		goto done;
 	}
 	lba = bio->b_mapped_block;
@@ -369,8 +407,10 @@ uas_submit(struct disk *disk, struct bio *bio)
 	if (error == 0 && result.transferred != expected)
 		error = EIO;
 	/* A later successful abort or flush cannot certify an uncertain write. */
-	if (error != 0 && bio->b_op == BIO_WRITE && owner->flush_error == 0)
-		owner->flush_error = drv_usb_scsi_sticky_error(error);
+	if (error != 0 && bio->b_op == BIO_WRITE && owner->flush_error == 0) {
+		owner->flush_error = error;
+		uas_log_refusal(disk, error);
+	}
 
 done:
 	mutex_unlock(&owner->lock);

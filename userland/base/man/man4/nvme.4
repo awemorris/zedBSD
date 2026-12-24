@@ -115,8 +115,12 @@ The host memory buffer was given, or refused or not taken back.
 The result of
 .BR nvme.apst=on .
 .TP
-.BI "nvme: I/O recovery failed (" error "); disk unavailable, ..."
-The I/O queue could not be made again after a command timed out.
+.BI "nvme: I/O recovery failed (" error "); disk unavailable"
+The I/O queue could not be made again after a command timed out, or the
+controller did not start after a suspend.
+The disk counts as removed from then on: its requests fail with
+.BR ENXIO ,
+and it does not come back until the next boot.
 .SH BUGS
 Only the first and only active namespace of a controller is used.
 Namespaces with metadata and block sizes outside 512 to 4096 bytes are not
