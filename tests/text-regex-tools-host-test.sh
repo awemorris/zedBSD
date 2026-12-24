@@ -31,7 +31,7 @@ SAN="-g -O1"
 if [ "$SANITIZE" != 0 ]; then
 	SAN="$SAN -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
 fi
-INCLUDES="-D_GNU_SOURCE -I$WORK/inc -I$ROOT -I$ROOT/include -idirafter $ROOT/include/libc"
+INCLUDES="-D_GNU_SOURCE -I$WORK/inc -I$ROOT -I$ROOT/include -idirafter $ROOT/include/libc -include $ROOT/tests/host-getprogname.h"
 RENAME="-Dmbrtowc=zed_mbrtowc -Dmbtowc=zed_mbtowc"
 REGEX_SOURCES=${REGEX_SOURCES:-src/libc/regex/regcomp.c src/libc/regex/regexec.c src/libc/regex/regerror.c src/libc/regex/tre-mem.c}
 REGEX=

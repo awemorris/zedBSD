@@ -29,6 +29,7 @@ main(
 	size_t length;
 	char name[65];
 	int short_name;
+	int status;
 
 	short_name = 0;
 
@@ -53,9 +54,10 @@ main(
 		if (short_name && (dot = strchr(name, '.')) != NULL)
 			*dot = '\0';
 		puts(name);
+		status = command_finish_output(0);
 
-		/* Reports successful completion. */
-		return 0;
+		/* Reports whether the name was written. */
+		return status;
 	}
 
 	/* Validates the command-line arguments. */
