@@ -67,6 +67,15 @@
  */
 #define TRUETYPE_SAMPLES	4U
 
+/*
+ * The most work one walk of a glyph and its components may spend applying
+ * gvar, counted in glyphs, point numbers, points and axes visited.  A real
+ * glyph spends a few thousand; past the bound the glyph in hand and those
+ * still to be read keep their default shapes (a composite's earlier
+ * components stay varied), so a damaged font cannot stall a reader.
+ */
+#define TRUETYPE_VARY_WORK_MAX	(1UL << 20)
+
 /* One point of an outline, in font units scaled to the chosen size. */
 struct truetype_point {
 	float x;
@@ -127,6 +136,12 @@ struct truetype_cff {
 	uint32_t select_ranges;
 };
 
+/*
+ * The instance of a variable font a face was set to (variation.c): one
+ * block the face owns, written only by truetype_set_axis().
+ */
+struct truetype_variation;
+
 struct truetype_face {
 	const uint8_t *data;
 	size_t size;
@@ -158,6 +173,9 @@ struct truetype_face {
 
 	/* The CFF outlines of an "OTTO" font, read instead of loca and glyf; NULL for a glyf face. */
 	struct truetype_cff *cff;
+
+	/* The instance truetype_set_axis() chose; NULL at the default one. */
+	struct truetype_variation *variation;
 
 	/* The colour bitmaps (CBLC's index and CBDT's images); NULL in a face without them. */
 	const uint8_t *cblc;
@@ -192,6 +210,33 @@ int16_t truetype_s16(const uint8_t *bytes);
 uint32_t truetype_u32(const uint8_t *bytes);
 
 int truetype_cmap_select(struct truetype_face *face);
+
+/*
+ * Finds a table of the face's directory, checked to lie inside the file
+ * (face.c): ENOENT when the font has none, EINVAL when it does not fit.
+ */
+int truetype_find_table(const struct truetype_face *face, uint32_t tag,
+			const uint8_t **table, uint32_t *size);
+
+/*
+ * The variations of a face at its instance (variation.c): how far the
+ * points of a glyph, its components and phantom points move, and a
+ * glyph's advance in design units.
+ */
+int truetype_vary_points(const struct truetype_face *face, unsigned glyph,
+			 const struct truetype_outline_point *points,
+			 unsigned point_count, const unsigned *ends,
+			 unsigned contour_count, unsigned end_base,
+			 unsigned long *work, float *delta_x, float *delta_y);
+int truetype_vary_advance(const struct truetype_face *face, unsigned glyph,
+			  int *units);
+
+/*
+ * How many points gvar numbers for a glyph before its phantom points
+ * (contour.c): a simple glyph's points, or a composite's components.
+ */
+int truetype_contour_item_count(const struct truetype_face *face,
+				unsigned glyph, unsigned *count);
 
 /*
  * Finds the face that draws a glyph number among a face's companions

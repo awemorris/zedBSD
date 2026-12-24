@@ -1301,6 +1301,7 @@ int bind_session_load(struct dom_element *element, const struct bind_origin *ini
 void bind_session_set_posted(struct bind_window *window, int posted);
 int bind_session_is_posted(struct bind_window *window);
 int bind_session_pending(const struct dom_element *element);
+int bind_session_traversing(const struct dom_element *element);
 
 /* AbortSignal's state and natives (abort.c). */
 int bind_abort_install(struct vm_realm *realm, struct vm_object *natives);
@@ -1360,6 +1361,7 @@ int bind_navigation_rules(const struct bind_window *source, const char *url, cha
 int bind_form_post_take(struct bind_window *source, const char *url, struct bind_post **post);
 int bind_frame_navigate(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *location, size_t length, const char *rules,
     const struct bind_post *post, int *started);
+void bind_frame_navigation_drop(struct bind_window *window);
 /* What a name found among the frames: a window of this agent, or the element of a frame of another agent (neither: nothing). */
 struct bind_frame_found {
 	struct bind_window *window;

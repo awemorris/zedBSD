@@ -1,9 +1,11 @@
 #!/bin/sh
-# Checks the Content-Security-Policy of the data: document of an iframe
-# (page/frame-load.c) on the Linux host: it is under the policies of the
-# document that started its load, 'self' staying the origin of that one.  Each
-# frame has a picture of the page's origin and one of another, and the
-# requests the server saw are compared with those Chromium 156 makes.
+# Checks the Content-Security-Policy of the data: document of an iframe, and of
+# the about:blank one a script navigates it to (page/frame-load.c), on the Linux
+# host: each is under the policies of the document that started its load, 'self'
+# staying the origin of that one.  Each frame has a picture of the page's origin
+# and one of another, and the requests the server saw are compared with those
+# Chromium 156 makes.  Checks too that document.open() cancels the navigation
+# its frame waits to start.
 # Last line: browser-data-frame-policy-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-data-frame-policy-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -74,6 +76,22 @@ def move_top_on_click(url):
     return ("<body style='margin:0;height:200px' onclick=\"console.log('told click');top.location='%s'\">x" % url)
 
 
+def write_blank(window):
+    """A script that writes a picture of each origin into the document of a window and says so."""
+    return ("%s.document.body.innerHTML='<img src={A}/a-self.gif><img src={B}/a-other.gif>';console.log('told blank')" % window)
+
+
+def opened(frame_html, before, write="d.open();d.write('two');d.close()"):
+    """A page that moves its frame (before), writes into the frame's document at once and says what the frame shows later."""
+    return (frame_html + "<script>onload=()=>{const f=document.querySelector('iframe');%s;const d=f.contentDocument;%s;"
+            "setTimeout(()=>console.log('told body '+f.contentDocument.body.textContent),900)}</script>" % (before, write))
+
+
+# A page's script that writes pictures into its frame once that shows an about:blank document.
+WATCH_BLANK = ("<script>const f=document.querySelector('iframe');f.onload=()=>{if(f.contentDocument.URL!=='about:blank')return;"
+               "f.onload=null;" + write_blank("f.contentWindow") + "}</script>")
+
+
 def on_load(script):
     """A script that runs once the document has loaded."""
     return "<script>onload=()=>{%s}</script>" % script
@@ -135,6 +153,43 @@ PAGES = {
     "top-network": ({}, clicked_frame("{B}/top-network-mover")),
     "top-network-mover": (NONE, move_top_on_click("{A}/top-moved")),
     "top-moved": ({}, "<script>console.log('told moved')</script><img src={A}/a-self.gif><img src={B}/a-other.gif>"),
+    # A frame a script moves to about:blank is under the policies of the
+    # document that moved it: its own, not the parent's, or a sibling's.
+    "blank-none": ({}, frame("/blank-itself-none") + WATCH_BLANK),
+    "blank-self-none": (SELF, frame("/blank-itself-none") + WATCH_BLANK),
+    "blank-free": (SELF, frame("/blank-itself-free") + WATCH_BLANK),
+    "blank-itself-none": (NONE, on_load("location='about:blank'")),
+    "blank-itself-free": ({}, on_load("location='about:blank'")),
+    "blank-sibling": ({}, frame("/plain") + frame("/blank-mover") + "<script>onload=()=>frames[1].go()</script>"),
+    "blank-mover": (NONE, "<script>function go(){parent.frames[0].location='about:blank';setTimeout(()=>{%s},400)}</script>"
+                    % write_blank("parent.frames[0]")),
+    # A blocked picture of a blank document is told of once.
+    "blank-once": (NONE, frame("about:blank") + on_load(
+        "let n=0;frames[0].addEventListener('securitypolicyviolation',()=>n++);"
+        "frames[0].document.body.innerHTML='<img src={A}/a-self.gif>';setTimeout(()=>console.log('told count '+n),300)")),
+    "blank-moved-once": (NONE, frame("/plain") + on_load(
+        "const f=document.querySelector('iframe');f.onload=()=>{if(f.contentDocument.URL!=='about:blank')return;f.onload=null;"
+        "let n=0;f.contentWindow.addEventListener('securitypolicyviolation',()=>n++);"
+        "f.contentDocument.body.innerHTML='<img src={A}/a-self.gif>';setTimeout(()=>console.log('told count '+n),300)};"
+        "f.contentWindow.location='about:blank'")),
+    # What is written after document.open() stays: the navigation asked for is
+    # canceled, but a step back in the history is still taken.
+    "page-one": ({}, "<p>one</p>"),
+    "page-two": ({}, "<p>two</p>"),
+    "page-moved": ({}, "<p>moved</p>"),
+    "open-blank": ({}, opened("<iframe></iframe>", "f.contentWindow.location='about:blank'")),
+    "open-http": ({}, opened("<iframe></iframe>", "f.contentWindow.location='/page-moved'")),
+    "open-data": ({}, opened("<iframe></iframe>", "f.contentWindow.location='data:text/html,<p>moved</p>'")),
+    "write-http": ({}, opened("<iframe></iframe>", "f.contentWindow.location='/page-moved'", "d.write('two');d.close()")),
+    "open-page": ({}, opened(frame("/page-one"), "f.contentWindow.location='/page-moved'")),
+    "open-meta": ({}, opened("<iframe></iframe>",
+        "const m=f.contentDocument;m.open();m.write('<meta http-equiv=Content-Security-Policy content=\\'img-src http:\\'>');m.close();"
+        "f.contentWindow.location='about:blank'")),
+    "open-back": ({}, frame("/page-one") + on_load(
+        "const f=document.querySelector('iframe');f.onload=()=>{if(!f.contentDocument.URL.endsWith('/page-two'))return;f.onload=null;"
+        "f.contentWindow.history.back();const d=f.contentDocument;d.open();d.write('new');d.close();"
+        "setTimeout(()=>console.log('told body '+f.contentDocument.body.textContent),900)};"
+        "f.contentWindow.location='/page-two'")),
     # A frame that moves itself is under the policies of its own document, the parent's not added.
     "own-none": ({}, frame("/self-none")),
     "own-self-none": (SELF, frame("/self-none")),
@@ -252,6 +307,19 @@ check remote-sibling "told moved "
 check remote-link "told moved " --click=50,180 --key=Tab,Enter
 check top-data "told click " --follow=1 --click=50,50
 check top-network "a-other a-self told click told moved " --follow=1 --click=50,50
+check blank-none "told blank "
+check blank-self-none "told blank "
+check blank-free "a-other a-self told blank "
+check blank-sibling "told blank "
+check blank-once "told count 1 "
+check blank-moved-once "told count 1 "
+check open-blank "told body two "
+check open-http "told body two "
+check open-data "told body two "
+check write-http "told body two "
+check open-page "told body two "
+check open-meta "told body two "
+check open-back "told body one "
 if [ "$failed" -eq 0 ]; then
 	echo "browser-data-frame-policy-host-test: PASS"
 	exit 0

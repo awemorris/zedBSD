@@ -79,7 +79,7 @@ ${CC:-cc} -std=c11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$out/inc" -I. -I$d \
     $d/face.c $d/cmap.c $d/outline.c $d/render.c $d/glyph.c $d/design.c \
-    $d/contour.c $d/color.c $d/companion.c $d/cff.c \
+    $d/contour.c $d/color.c $d/companion.c $d/cff.c $d/variation.c \
     tests/libtruetype-bounds-host-test.c -lm -o "$out/test" ||
 	{ echo "FAIL (build)"; exit 1; }
 failed=0
