@@ -161,6 +161,7 @@ static int chroma_qp(const struct h264sw_picture_ctx *picture, const struct h264
 static int mv_differs(const int16_t *first, const int16_t *second);
 static int motion_differs(const struct h264sw_motion *p_motion, unsigned p_blk, const struct h264sw_motion *q_motion, unsigned q_blk);
 static int same_motion(const struct h264sw_motion *p_motion, unsigned p_blk, const struct h264sw_motion *q_motion, unsigned q_blk);
+static int motion_is_uniform(const struct h264sw_motion *motion);
 static int segment_strength(const struct h264sw_mb *p_mb, const struct h264sw_mb *q_mb, unsigned p_blk, unsigned q_blk);
 static void edge_strengths(const struct h264sw_mb *p_mb, const struct h264sw_mb *q_mb, int p_intra, int q_intra, int vertical, unsigned edge, uint8_t *bs);
 static void edge_prepare(struct h264sw_dsp_edge *edge, const uint8_t *bs, unsigned lines_per_segment, int qp_av, int offset_a, int offset_b);
@@ -904,6 +905,54 @@ same_motion(
 	}
 
 	/* Succeeded: the motion is the same. */
+	return 1;
+}
+
+/*
+ * Tells whether the sixteen 4x4 blocks of a macroblock have exactly the
+ * same motion, so that same_motion would answer 1 for any two of them:
+ * the same lists in use, the same reference picture and the same vector
+ * in each.
+ */
+static int
+motion_is_uniform(
+	const struct h264sw_motion *motion)
+{
+	unsigned list;
+	unsigned quad;
+	int unused;
+	int differs;
+
+	/* Compares each list: its use and reference picture per quadrant, its vector per block. */
+	for (list = 0;
+	     list < 2U;
+	     list++) {
+		unused = motion->ref_idx[list][0] < 0;
+
+		/* A list used by some quadrants only, or with two reference pictures, is not uniform. */
+		for (quad = 1;
+		     quad < 4U;
+		     quad++) {
+			/* The use of the list must be that of the first quadrant. */
+			if ((motion->ref_idx[list][quad] < 0) != unused)
+				return 0;
+
+			/* A list in use must name the picture of the first quadrant. */
+			if (unused == 0 && motion->ref_id[list][quad] != motion->ref_id[list][0])
+				return 0;
+		}
+
+		/* A list no quadrant uses has no vectors to compare. */
+		if (unused != 0)
+			continue;
+
+		/* Every vector equals the one before it exactly when all sixteen are the same. */
+		differs = memcmp(motion->mv[list][1], motion->mv[list][0], 15U * sizeof(motion->mv[list][0]));
+		if (differs != 0)
+			return 0;
+	}
+
+	/* Succeeded: one motion covers the whole macroblock. */
 	return 1;
 }
 
@@ -1964,6 +2013,7 @@ macroblock_strengths(
 	unsigned edge;
 	int q_intra;
 	int p_intra;
+	int uniform;
 
 	/* Starts from bS 0 everywhere. */
 	memset(mb->vertical_bs, 0, sizeof(mb->vertical_bs));
@@ -1983,6 +2033,13 @@ macroblock_strengths(
 	if (mb->filter_top != 0) {
 		p_intra = is_intra(mb->top_mb);
 		edge_strengths(mb->top_mb, q_mb, p_intra, q_intra, 0, 0U, mb->horizontal_bs[0]);
+	}
+
+	/* An inter macroblock with one motion and no coefficient has bS 0 on every internal edge. */
+	if (q_intra == 0 && q_mb->nonzero == 0U) {
+		uniform = motion_is_uniform(&q_mb->motion);
+		if (uniform != 0)
+			return;
 	}
 
 	/* Derives the internal edges; those at 4 and 12 samples exist only for 4x4 transform blocks. */
