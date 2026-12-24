@@ -186,6 +186,9 @@ parse_options(
 {
 	const char *argument;
 	char missing[64];
+	int separator;
+	int short_help;
+	int long_help;
 	int options_ended;
 	int taken;
 	int index;
@@ -200,7 +203,8 @@ parse_options(
 		argument = argv[index];
 
 		/* A lone "--" makes every later argument a header. */
-		if (!options_ended && strcmp(argument, "--") == 0) {
+		separator = strcmp(argument, "--");
+		if (!options_ended && separator == 0) {
 			options_ended = 1;
 			continue;
 		}
@@ -213,7 +217,9 @@ parse_options(
 		}
 
 		/* Asks for the usage line. */
-		if (strcmp(argument, "-h") == 0 || strcmp(argument, "--help") == 0) {
+		short_help = strcmp(argument, "-h");
+		long_help = strcmp(argument, "--help");
+		if (short_help == 0 || long_help == 0) {
 			options->help = 1;
 			return;
 		}
@@ -233,6 +239,7 @@ parse_options(
 		if (taken)
 			continue;
 
+		/* Refuses any other option. */
 		usage_error("unrecognized arguments: ", argument);
 	}
 
@@ -452,11 +459,13 @@ is_blank(
 {
 	unsigned char byte;
 	size_t index;
+	int space;
 
-	/* Looks for a character that is not white space. */
+	/* Looks for a character that is not white space; 0x1c to 0x1f count as white space too. */
 	for (index = 0; text[index] != '\0'; index++) {
 		byte = (unsigned char)text[index];
-		if (!isspace(byte) && (byte < 0x1c || byte > 0x1f))
+		space = isspace(byte);
+		if (!space && (byte < 0x1c || byte > 0x1f))
 			return 0;
 	}
 
@@ -540,6 +549,8 @@ resolve_path(
 	char *target;
 	int links;
 	int found;
+	int here;
+	int above;
 
 	/* Starts at the root, or at the current directory for a relative path. */
 	if (path[0] == '/')
@@ -562,11 +573,13 @@ resolve_path(
 		}
 
 		/* An empty part and "." stay where they are. */
-		if (name[0] == '\0' || strcmp(name, ".") == 0)
+		here = strcmp(name, ".");
+		if (name[0] == '\0' || here == 0)
 			continue;
 
 		/* ".." goes up, and stays at the root there. */
-		if (strcmp(name, "..") == 0) {
+		above = strcmp(name, "..");
+		if (above == 0) {
 			slash = strrchr(resolved, '/');
 			if (slash == resolved)
 				resolved[1] = '\0';
@@ -731,6 +744,7 @@ checked_build(
 	int build_blank;
 	int include_blank;
 	int differs;
+	int root;
 
 	/* Refuses an empty value, which would resolve to the current directory. */
 	build_blank = is_blank(build);
@@ -742,7 +756,8 @@ checked_build(
 
 	/* Refuses the root of the file system as a build directory. */
 	top = resolve_path(build, 1);
-	if (strcmp(top, "/") == 0) {
+	root = strcmp(top, "/");
+	if (root == 0) {
 		fprintf(stderr, "sysroot-headers: the build directory (%s) is the root of the file system\n", quoted(build));
 		exit(EXIT_REFUSED);
 	}
@@ -996,6 +1011,8 @@ read_names(
 	struct dirent *entry;
 	DIR *stream;
 	int copy;
+	int here;
+	int above;
 
 	/* Reads through a descriptor of its own, which closedir closes. */
 	copy = dup(directory);
@@ -1012,7 +1029,9 @@ read_names(
 		entry = readdir(stream);
 		if (entry == NULL)
 			break;
-		if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+		here = strcmp(entry->d_name, ".");
+		above = strcmp(entry->d_name, "..");
+		if (here == 0 || above == 0)
 			continue;
 		names_add(names, copy_string(entry->d_name));
 	}
