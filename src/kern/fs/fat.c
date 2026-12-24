@@ -229,10 +229,11 @@ struct fat_mount_state {
 	/*
 	 * What the buffer cache could not put on the disk for this volume.
 	 * content_error is the errno of a file's bytes that failed to be
-	 * written; the next sync that otherwise succeeds tells it and clears
-	 * it (0 when there is nothing to tell).  used_up is the errno of the
-	 * volume's own sectors, or of the flush, once they failed their last
-	 * try (0 when none has).  The mount lock protects both.
+	 * written; the next sync of the volume that otherwise succeeds tells
+	 * it and clears it, and an fsync leaves it (0 when there is nothing to
+	 * tell).  used_up is the errno of the volume's own sectors, or of the
+	 * flush, once they failed their last try (0 when none has).  The mount
+	 * lock protects both.
 	 */
 	int content_error;
 	int used_up;
@@ -578,9 +579,9 @@ static int fat_defer_orphan(struct fat_mount_state *filesystem,
 static int fat_raw_find_free_cluster(struct fat_mount_state *filesystem,
 	uint32_t *free_cluster);
 static int fat_raw_zero_cluster(struct fat_mount_state *filesystem,
-	uint32_t cluster);
+	uint32_t cluster, uint64_t owner);
 static int fat_raw_allocate_cluster(struct fat_mount_state *filesystem,
-	uint32_t *cluster);
+	uint32_t *cluster, uint64_t owner);
 static int fat_raw_directory_entry(struct fat_mount_state *filesystem,
 	const struct fat_directory *directory, uint32_t index,
 	uint32_t *entry_lba, uint16_t *entry_offset, const uint8_t **raw);
@@ -683,6 +684,7 @@ static void fat_copy_label(char *output, size_t capacity, const uint8_t *input,
 	size_t length);
 static int fat_identify(struct disk *disk, struct block_identity *identity);
 static int fat_mount_impl(struct mount *mountp);
+static int fat_sync_volume(struct mount *mountp, int tell_content);
 static int fat_sync_mount(struct mount *mountp);
 static void fat_unmount_impl(struct mount *mountp);
 static int fat_prepare_unmount_revoked(struct mount *mountp);
@@ -728,7 +730,7 @@ static void fat_chain_invalidate(struct fat_mount_state *state);
 static int fat_raw_get_cluster_copy(struct fat_mount_state *filesystem,
 	uint32_t cluster, unsigned copy, uint32_t *value);
 static int fat_raw_extend_cluster(struct fat_mount_state *filesystem,
-	uint32_t tail, uint32_t *added);
+	uint32_t tail, uint32_t *added, uint64_t owner);
 static int fat_raw_allocate_run(struct fat_mount_state *filesystem,
 	uint32_t tail, uint32_t wanted, uint32_t *first);
 static int fat_writeback_range(struct file *file, off_t offset, size_t length);
@@ -5163,16 +5165,20 @@ fat_raw_find_free_cluster(
 	return ENOSPC;
 }
 
-/* Fills a whole cluster with zero, as a new directory needs. */
+/*
+ * Fills a whole cluster with zero, for a directory or for a file.  The owner
+ * says which, as for one sector.
+ */
 static int
 fat_raw_zero_cluster(
 	struct fat_mount_state *filesystem,
-	uint32_t cluster)
+	uint32_t cluster,
+	uint64_t owner)
 {
 	int result;
 
 	/* The cluster is a run of one, cleared in a few writes (BUG-269). */
-	result = fat_raw_zero_clusters(filesystem, cluster, 1U, 0);
+	result = fat_raw_zero_clusters(filesystem, cluster, 1U, owner);
 	if (result != 0)
 		return result;
 
@@ -5234,7 +5240,8 @@ fat_raw_zero_clusters(
 static int
 fat_raw_allocate_cluster(
 	struct fat_mount_state *filesystem,
-	uint32_t *cluster)
+	uint32_t *cluster,
+	uint64_t owner)
 {
 	int error;
 	int result;
@@ -5245,7 +5252,7 @@ fat_raw_allocate_cluster(
 		return result;
 
 	/* A cluster handed out is zeroed before anything reads it. */
-	result = fat_raw_zero_cluster(filesystem, *cluster);
+	result = fat_raw_zero_cluster(filesystem, *cluster, owner);
 	if (result != 0)
 		return result;
 
@@ -5263,7 +5270,8 @@ static int
 fat_raw_extend_cluster(
 	struct fat_mount_state *filesystem,
 	uint32_t tail,
-	uint32_t *added)
+	uint32_t *added,
+	uint64_t owner)
 {
 	int error;
 
@@ -5277,7 +5285,7 @@ fat_raw_extend_cluster(
 		return error;
 
 	/* A cluster handed out is zeroed before anything reads it. */
-	error = fat_raw_zero_cluster(filesystem, *added);
+	error = fat_raw_zero_cluster(filesystem, *added, owner);
 	if (error != 0)
 		return error;
 
@@ -6186,7 +6194,8 @@ fat_raw_advance_cluster(
 			return EIO;
 
 		/* Grows the chain by one cluster past its old end. */
-		result = fat_raw_extend_cluster(file->mount, cluster, next);
+		result = fat_raw_extend_cluster(file->mount, cluster, next,
+						IO_CONTENT_UNKNOWN);
 		if (result != 0)
 			return result;
 	} else {
@@ -6234,7 +6243,8 @@ fat_raw_cluster_at(
 			return EIO;
 
 		/* Takes the first cluster of the file's own chain. */
-		result = fat_raw_allocate_cluster(file->mount, &cluster);
+		result = fat_raw_allocate_cluster(file->mount, &cluster,
+						  IO_CONTENT_UNKNOWN);
 		if (result != 0)
 			return result;
 
@@ -7175,7 +7185,7 @@ fat_raw_extend_directory(
 		return EIO;
 
 	/* Adds one zeroed cluster past the old last one. */
-	result = fat_raw_extend_cluster(filesystem, last, &added);
+	result = fat_raw_extend_cluster(filesystem, last, &added, 0);
 	if (result != 0)
 		return result;
 
@@ -7884,7 +7894,7 @@ fat_raw_mkdir(
 		return result;
 
 	/* A directory needs a cluster of its own before its name. */
-	result = fat_raw_allocate_cluster(filesystem, &cluster);
+	result = fat_raw_allocate_cluster(filesystem, &cluster, 0);
 	if (result != 0)
 		return result;
 
@@ -10998,6 +11008,9 @@ fat_pwrite_context(
 	if (error != 0)
 		return -error;
 
+	/* What a pwrite writes is a file's content, through a loop map too. */
+	child.content_owner = IO_CONTENT_UNKNOWN;
+
 	state = fat_mount_state(file->f_inode->i_mount);
 	mutex_lock(&state->lock);
 
@@ -11269,8 +11282,12 @@ fat_fsync_directory(
 	if (inode == NULL || inode->i_type != INODE_DIR)
 		return EINVAL;
 
-	/* Syncs the volume, which holds the directory's records. */
-	error = fat_sync_mount(inode->i_mount);
+	/*
+	 * Syncs the volume, which holds the directory's records.  Lost bytes
+	 * of files are no loss of the directory's, and are left for a sync of
+	 * the volume to tell.
+	 */
+	error = fat_sync_volume(inode->i_mount, 0);
 	if (error != 0)
 		return error;
 
@@ -12808,10 +12825,15 @@ fat_mount_impl(
 	return 0;
 }
 
-/* Makes everything this mount has written durable. */
+/*
+ * Makes everything this mount has written durable.  With tell_content, a
+ * file's bytes that could not be written are told of and then forgotten;
+ * without it they are kept for a later sync to tell.
+ */
 static int
-fat_sync_mount(
-	struct mount *mountp)
+fat_sync_volume(
+	struct mount *mountp,
+	int tell_content)
 {
 	struct fat_file_state *file;
 	struct inode *owner;
@@ -12910,12 +12932,29 @@ fat_sync_mount(
 		error = fat_report_loss(state, &state->lost_synced);
 
 	/* And of a file's bytes that could not be written, once. */
-	if (error == 0) {
+	if (error == 0 && tell_content) {
 		error = state->content_error;
 		state->content_error = 0;
 	}
 
 	mutex_unlock(&state->lock);
+
+	/* Reports the failure. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Syncs the mount and tells of everything it lost. */
+static int
+fat_sync_mount(
+	struct mount *mountp)
+{
+	int error;
+
+	error = fat_sync_volume(mountp, 1);
 
 	/* Reports the failure. */
 	if (error != 0)

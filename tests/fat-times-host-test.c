@@ -1303,11 +1303,14 @@ test_stopped_volume_pending(const struct layout *layout)
 	/* A look at another sector lets go of the one that waited in the cache. */
 	(void)shown("far.txt");
 
-	/* A write that needs a cluster can neither get it nor be put back. */
+	/*
+	 * A write that needs a cluster can neither get it nor be put back: the
+	 * writes of the table fail, the file's own sectors do not.
+	 */
 	memset(&context, 0, sizeof(context));
-	fail_all = 1;
+	fail_below = root_sector(layout);
 	count = grower->f_ops->pwrite_internal(grower, bytes, sizeof(bytes), 2000, 0, NULL, &context);
-	fail_all = 0;
+	fail_below = 0;
 	check_number("stopped, pending: write", (uint64_t)-count, EIO);
 	count = grower->f_ops->pwrite_internal(grower, bytes, sizeof(bytes), 2000, 0, NULL, &context);
 	check_number("stopped, pending: write after it", (uint64_t)-count, EROFS);
