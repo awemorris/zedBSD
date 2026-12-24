@@ -196,8 +196,9 @@ kwl_key_ask_start(
 	/* The path as a line of the log holds it: control characters in it cannot write a line of their own. */
 	program_length = strlen(program);
 	(void)kwl_key_text_clean(program_line, sizeof(program_line), program, program_length, KWL_KEY_ASK_PROGRAM_SIZE);
-	printf("KWL KEYASK ask client=%llu op=%s browser=%d program=%s\n", (unsigned long long)client->number, operation, browser,
-	    program_line);
+	now = kwl_milliseconds();
+	printf("KWL KEYASK ask client=%llu op=%s browser=%d ms=%llu program=%s\n", (unsigned long long)client->number, operation, browser,
+	    (unsigned long long)now, program_line);
 
 	/* A copy that could not be made. */
 	if (request->no_memory) {
@@ -895,6 +896,7 @@ key_ask_checked(
 	struct kwl_server *server,
 	struct key_ask_request *request)
 {
+	uint64_t now;
 	int front;
 	int showing;
 	int error;
@@ -925,7 +927,8 @@ key_ask_checked(
 	}
 
 	/* Tells the client it is being asked. */
-	printf("KWL KEYASK shown\n");
+	now = kwl_milliseconds();
+	printf("KWL KEYASK shown ms=%llu\n", (unsigned long long)now);
 	kwl_key_ask_emit_asking(request);
 }
 
@@ -938,6 +941,7 @@ key_ask_shown_state(
 {
 	struct kl_backend_security_key_account account;
 	const char *name;
+	uint64_t now;
 	unsigned index;
 	int error;
 
@@ -960,9 +964,11 @@ key_ask_shown_state(
 	if (event->state == KL_BACKEND_SECURITY_KEY_STATE_PIN)
 		kwl_key_secret_wipe();
 
-	/* The state, with its counts; no number of a key, no name. */
+	/* The state, with its counts and when it was taken; no number of a key, no name. */
 	name = key_ask_state_name(event->state);
-	printf("KWL KEYASK state=%s keys=%u retries=%u wrong=%d\n", name, event->keys, event->retries, event->wrong);
+	now = kwl_milliseconds();
+	printf("KWL KEYASK state=%s keys=%u retries=%u wrong=%d ms=%llu\n", name, event->keys, event->retries, event->wrong,
+	    (unsigned long long)now);
 	kwl_key_view_state(server, event->state, 0U, event->keys, event->retries, event->wrong, event->accounts);
 }
 
@@ -974,6 +980,7 @@ key_ask_done(
 	const struct kl_backend_security_key_event *event)
 {
 	const char *name;
+	uint64_t now;
 	unsigned state;
 	unsigned notice;
 	unsigned end;
@@ -993,7 +1000,8 @@ key_ask_done(
 	/* A screen of its own: the keys are let go of already, and the engine with them. */
 	if (end == KWL_KEY_END_NONE && shown) {
 		name = key_ask_state_name(state);
-		printf("KWL KEYASK state=%s keys=0 retries=0 wrong=0\n", name);
+		now = kwl_milliseconds();
+		printf("KWL KEYASK state=%s keys=0 retries=0 wrong=0 ms=%llu\n", name, (unsigned long long)now);
 		kwl_key_view_state(server, state, notice, 0U, 0U, 0, 0U);
 		key_ask_close_engine(request);
 		return;
@@ -1268,9 +1276,11 @@ key_ask_end(
 	if (shown && (end == KWL_KEY_END_TIMED_OUT || end == KWL_KEY_END_SILENT_TIMED_OUT))
 		(void)kwl_notify_system_post(server, kl_tr("Keiland security"), kl_tr("The security key request timed out."), 0U, NULL);
 
-	/* The end, in fixed words. */
+	/* The end, in fixed words, and when. */
 	name = key_ask_end_name(end);
-	printf("KWL KEYASK end client=%llu end=%s why=%s\n", (unsigned long long)client->number, name, why);
+	now = kwl_milliseconds();
+	printf("KWL KEYASK end client=%llu end=%s why=%s ms=%llu\n", (unsigned long long)client->number, name, why,
+	    (unsigned long long)now);
 }
 
 /* Sends the client what an end of a request tells it; after the dialog showed, never failed or invalid. */
