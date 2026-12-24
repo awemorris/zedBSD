@@ -120,6 +120,9 @@ struct kwl_key_view {
 	unsigned account_count;
 	unsigned account_page;
 
+	/* A name of the list changed since the last state (the list is another one then). */
+	unsigned relisted;
+
 	/*
 	 * Whether a key was there (the touch, the PIN or the replugging of it
 	 * was asked for): an empty port then asks for it again.  A key that is

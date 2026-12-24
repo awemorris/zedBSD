@@ -109,7 +109,9 @@ static int key_view_type(struct kwl_server *server, uint32_t key);
 static int key_view_after_key(struct kwl_server *server, uint32_t key, uint32_t state, int held);
 static int key_view_guarded(struct kwl_server *server, uint32_t state);
 static void key_view_names(struct kwl_server *server, const struct key_ask_request *request);
+static void key_view_relist(void);
 static void key_view_single_spaces(char *text);
+static size_t key_view_space(const char *text);
 static int key_view_moved(const struct kwl_key_ask_layout *layout);
 static void key_view_clean(char *out, size_t size, const char *text, size_t characters);
 
@@ -251,9 +253,17 @@ kwl_key_view_state(
 	int wrong,
 	unsigned accounts)
 {
+	unsigned before;
+	unsigned relisted;
+
 	/* Only a dialog that shows. */
 	if (!key_view.open)
 		return;
+
+	/* The list of accounts as it was, and whether a name of it changed. */
+	before = key_view.account_count;
+	relisted = key_view.relisted;
+	key_view.relisted = 0U;
 
 	/* The counts, of this state or the new one. */
 	if (accounts > KL_BACKEND_SECURITY_KEY_ACCOUNTS_MAX)
@@ -281,8 +291,12 @@ kwl_key_view_state(
 		break;
 	}
 
-	if (state == key_view.state && notice == key_view.notice && state != KWL_KEY_STATE_PIN)
+	if (state == key_view.state && notice == key_view.notice && state != KWL_KEY_STATE_PIN) {
+		/* Another list of accounts under the same state: what was held chose on the old one. */
+		if (state == KWL_KEY_STATE_ACCOUNT && (relisted != 0U || accounts != before))
+			key_view_relist();
 		return;
+	}
 
 	/* A new screen (each asking for a PIN is one): nothing typed or held carries over, and it is not armed until it has been seen. */
 	kwl_key_secret_wipe();
@@ -318,19 +332,29 @@ kwl_key_view_account(
 	const struct kl_backend_security_key_account *account)
 {
 	struct kwl_key_view_account *slot;
+	struct kwl_key_view_account kept;
 	size_t length;
+	int name_differs;
+	int display_differs;
 
 	/* Within the list. */
 	if (index >= KL_BACKEND_SECURITY_KEY_ACCOUNTS_MAX)
 		return;
 
 	/* The names, made fit to be drawn; the key may have left them unended. */
-	slot = &key_view.accounts[index];
 	length = strnlen(account->name, sizeof(account->name));
-	(void)kwl_key_text_clean(slot->name, sizeof(slot->name), account->name, length, KWL_KEY_VIEW_NAME_CHARACTERS);
+	(void)kwl_key_text_clean(kept.name, sizeof(kept.name), account->name, length, KWL_KEY_VIEW_NAME_CHARACTERS);
 	length = strnlen(account->display_name, sizeof(account->display_name));
-	(void)kwl_key_text_clean(slot->display_name, sizeof(slot->display_name), account->display_name, length,
+	(void)kwl_key_text_clean(kept.display_name, sizeof(kept.display_name), account->display_name, length,
 	    KWL_KEY_VIEW_NAME_CHARACTERS);
+
+	/* Another name in the row makes another list. */
+	slot = &key_view.accounts[index];
+	name_differs = strcmp(slot->name, kept.name);
+	display_differs = strcmp(slot->display_name, kept.display_name);
+	if (name_differs != 0 || display_differs != 0)
+		key_view.relisted = 1U;
+	*slot = kept;
 }
 
 /*
@@ -1355,25 +1379,85 @@ key_view_names(
 		key_view.model = 1U;
 }
 
-/* Leaves one space where a name has a run of them, so that no part of it stands apart as if it were a line of its own. */
+/* Lets go of what is held on the list of accounts, turns to its first page and waits for the new one to be seen. */
+static void
+key_view_relist(
+	void)
+{
+	/* A press on Cancel stays. */
+	if (key_view.pressed != KEY_VIEW_CANCEL)
+		key_view.pressed = KEY_VIEW_NONE;
+
+	/* Arms again from the next frame, as for a new state. */
+	key_view.hover = KEY_VIEW_NONE;
+	key_view.account_page = 0U;
+	key_view.focus = KEY_VIEW_CANCEL;
+	key_view.state_ms = 0U;
+	key_view.armed_drawn = 0U;
+}
+
+/*
+ * Leaves one space where a name has a run of any spaces, so that no part of it
+ * stands apart as if it were a line of its own.
+ */
 static void
 key_view_single_spaces(
 	char *text)
 {
 	size_t from;
 	size_t to;
+	size_t space;
 
-	/* Copies each byte but a space after a space. */
+	/* Copies each byte, and a space for a run of spaces of any kind. */
 	to = 0U;
-	for (from = 0U; text[from] != '\0'; from++) {
-		if (text[from] == ' ' && to > 0U && text[to - 1U] == ' ')
+	from = 0U;
+	while (text[from] != '\0') {
+		space = key_view_space(text + from);
+		if (space == 0U) {
+			text[to] = text[from];
+			to++;
+			from++;
 			continue;
-		text[to] = text[from];
-		to++;
+		}
+
+		/* One space, unless the last byte is one already. */
+		from += space;
+		if (to == 0U || text[to - 1U] != ' ') {
+			text[to] = ' ';
+			to++;
+		}
 	}
 
 	/* Ends the shorter name. */
 	text[to] = '\0';
+}
+
+/*
+ * Gives how many bytes the space at text takes, 0 when no space is there: the
+ * ASCII space, the no-break spaces U+00A0 and U+202F, the spaces U+2000 to
+ * U+200A, U+205F and the ideographic space U+3000.
+ */
+static size_t
+key_view_space(
+	const char *text)
+{
+	const unsigned char *at;
+
+	/* The one byte of ASCII, then those of two and three bytes. */
+	at = (const unsigned char *)text;
+	if (at[0] == ' ')
+		return 1U;
+	if (at[0] == 0xC2U && at[1] == 0xA0U)
+		return 2U;
+	if (at[0] == 0xE2U && at[1] == 0x80U && ((at[2] >= 0x80U && at[2] <= 0x8AU) || at[2] == 0xAFU))
+		return 3U;
+	if (at[0] == 0xE2U && at[1] == 0x81U && at[2] == 0x9FU)
+		return 3U;
+	if (at[0] == 0xE3U && at[1] == 0x80U && at[2] == 0x80U)
+		return 3U;
+
+	/* Succeeded: not a space. */
+	return 0U;
 }
 
 /* Tells whether an account or a button of the dialog, whose state is on screen, would be placed elsewhere. */

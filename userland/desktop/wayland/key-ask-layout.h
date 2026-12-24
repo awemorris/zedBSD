@@ -111,7 +111,7 @@ struct kwl_key_ask_wants {
  * (stage) and the picture's place in it (a height of 0: none), the size of
  * what to do (36, 24, 20 or 15; 0: none), the lines of the PIN's status,
  * whether the picture's note shows, the lines the site and the page have (a
- * column too tall even with every name left out gives their second lines up),
+ * column too tall to keep the embedding page gives their extra lines up),
  * the rectangles of the field, its arrow and
  * the keypad (a height of 0: none), of the rows of accounts and of the buttons
  * (0: OK, 1: Cancel or Close; one alone is 1).  The names and the buttons are

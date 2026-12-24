@@ -184,6 +184,8 @@ static void key_draw_value(struct kwl_server *server, struct kwl_list *command, 
 static void key_draw_fit(struct kwl_server *server, enum glass_size size, const char *pattern, const char *value, int32_t limit, unsigned most,
     char *out, size_t out_size, struct key_draw_block *block);
 static int key_draw_split(struct kwl_server *server, enum glass_size size, const char *text, int32_t limit, unsigned most, struct key_draw_block *block);
+static void key_draw_site(struct kwl_server *server, enum glass_size size, const char *site, int32_t limit, unsigned most, char *out,
+    size_t out_size, struct key_draw_block *block);
 static void key_draw_tail(struct kwl_server *server, enum glass_size size, const char *text, int32_t limit, char *out, size_t out_size);
 
 /*
@@ -411,7 +413,7 @@ key_draw_address(
 	most = 1U;
 	if (space->shape != KWL_KEY_SHAPE_TALL)
 		most = KEY_DRAW_SITE_LINES;
-	key_draw_fit(server, card->site_size, "{1}", view->site, space->text, most, line, sizeof(line), &block);
+	key_draw_site(server, card->site_size, view->site, space->text, most, line, sizeof(line), &block);
 	card->site_lines = block.count;
 
 	/* The page's, when the card names one. */
@@ -665,7 +667,7 @@ key_draw_names(
 	/* The site, keeping its end. */
 	top = layout->top[KWL_KEY_ROW_SITE];
 	if (top >= 0) {
-		key_draw_fit(server, card->site_size, "{1}", view->site, limit, layout->site_lines, line, sizeof(line), &block);
+		key_draw_site(server, card->site_size, view->site, limit, layout->site_lines, line, sizeof(line), &block);
 		key_draw_block(server, command, card->site_size, &block, middle, top + KEY_DRAW_BASE_SITE, KEY_DRAW_SITE_STEP, limit, key_draw_ink);
 	}
 
@@ -1491,4 +1493,71 @@ key_draw_split(
 	(void)snprintf(piece, sizeof(piece), "%.*s", (int)end, text);
 	width = glass_text_width(server, size, piece);
 	return width <= limit;
+}
+
+/*
+ * Breaks the site as key_draw_fit does, and two lines right after a '.' where
+ * one leaves the second line at least half full, so that the second line does
+ * not read as another name.  A site the lines hold whole is broken at a '.'
+ * only when the first line holds what is before it; one they cannot hold may
+ * lose a little more of its left.  The end is always kept.
+ */
+static void
+key_draw_site(
+	struct kwl_server *server,
+	enum glass_size size,
+	const char *site,
+	int32_t limit,
+	unsigned most,
+	char *out,
+	size_t out_size,
+	struct key_draw_block *block)
+{
+	char head[KEY_DRAW_TEXT];
+	char cut[KEY_DRAW_TEXT];
+	size_t length;
+	size_t at;
+	size_t first;
+	int32_t width;
+	int whole;
+	int differs;
+
+	/* Broken at characters. */
+	key_draw_fit(server, size, "{1}", site, limit, most, out, out_size, block);
+	if (block->count != 2U)
+		return;
+	differs = strncmp(out, "...", 3U);
+	whole = differs != 0;
+
+	/* The earliest '.' after which the rest fits one line, which makes the longest second line. */
+	length = strlen(site);
+	width = 0;
+	for (at = 1U; at < length; at++) {
+		if (site[at - 1U] != '.')
+			continue;
+		width = glass_text_width(server, size, site + at);
+		if (width <= limit)
+			break;
+	}
+
+	/* None, or too little after it. */
+	if (at >= length || 2 * width < limit)
+		return;
+
+	/* What comes before it: cut at its left only where the two lines could not hold the site anyway. */
+	(void)snprintf(head, sizeof(head), "%.*s", (int)at, site);
+	width = glass_text_width(server, size, head);
+	if (whole && width > limit)
+		return;
+	key_draw_tail(server, size, head, limit, cut, sizeof(cut));
+
+	/* The two lines, one after the other. */
+	first = strlen(cut);
+	(void)snprintf(out, out_size, "%s%s", cut, site + at);
+	block->text = out;
+	block->count = 2U;
+	block->start[0] = 0U;
+	block->length[0] = first;
+	block->start[1] = first;
+	block->length[1] = length - at;
 }

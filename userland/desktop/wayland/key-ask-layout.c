@@ -20,8 +20,9 @@
  *
  * What does not fit is made smaller or left out, in a fixed order.  Of the
  * names, the model, the heading, the account and the embedding page go, in
- * that order (in two columns only when the left column alone is too tall;
- * when it still is, the site and then the page go back to one line).
+ * that order (in two columns only when the left column alone is too tall, and
+ * before the embedding page goes, the page and then the site give up their
+ * extra lines: they lose only their left, it would be lost whole).
  * In a PIN's card what to do takes a smaller size, then the status one line,
  * and at last the keypad goes (a keyboard types the PIN).  A picture too
  * small takes the note with it, then goes.  The site, the program, the
@@ -348,7 +349,12 @@ layout_card_width(
 	return card;
 }
 
-/* Takes back the site's and then the page's second lines where the names' column is too tall even with all left out. */
+/*
+ * Takes back the page's and then the site's extra lines, one at a time, where
+ * the names' column is too tall to keep the embedding page with every other
+ * name left out.  (Where even one line each leaves no room for it, the column
+ * without it needs one line each too.)
+ */
 static void
 layout_fit_names(
 	struct kwl_key_ask_wants *wants,
@@ -357,16 +363,21 @@ layout_fit_names(
 	int32_t column;
 	unsigned omit;
 
-	/* The site's first. */
-	omit = layout_omissions[LAYOUT_OMISSIONS - 1U];
-	column = layout_column(wants, shape, omit);
-	if (column > wants->height && wants->lines[KWL_KEY_ROW_SITE] > 1U)
-		wants->lines[KWL_KEY_ROW_SITE] = 1U;
+	/* All but the embedding page left out. */
+	omit = layout_omissions[LAYOUT_OMISSIONS - 2U];
 
-	/* Then the page's. */
+	/* The page's lines first. */
 	column = layout_column(wants, shape, omit);
-	if (column > wants->height && wants->lines[KWL_KEY_ROW_ORIGIN] > 1U)
-		wants->lines[KWL_KEY_ROW_ORIGIN] = 1U;
+	while (column > wants->height && wants->lines[KWL_KEY_ROW_ORIGIN] > 1U) {
+		wants->lines[KWL_KEY_ROW_ORIGIN]--;
+		column = layout_column(wants, shape, omit);
+	}
+
+	/* Then the site's. */
+	while (column > wants->height && wants->lines[KWL_KEY_ROW_SITE] > 1U) {
+		wants->lines[KWL_KEY_ROW_SITE]--;
+		column = layout_column(wants, shape, omit);
+	}
 }
 
 /* Gives the height of the names' column of two with these names left out: its margins, the names, the gap and the buttons. */
