@@ -62,7 +62,7 @@ struct frame_load {
 	int referrer_policy;
 	/* A form's POST brought the response. */
 	int posted;
-	/* The policies a data: or blob: document takes from the document that started its load (bind_csp_carry's lines; NULL: it takes none here). */
+	/* The policies a data:, blob: or navigated blank document takes from the document that started its load (bind_csp_carry's lines; NULL: it takes none here). */
 	char *inherited;
 };
 
@@ -1886,7 +1886,9 @@ release_urls:
  * to give any, so its document is under those of the document that started the load: the parent for the element's
  * attribute, and for a script's navigation the ones the navigation carried.  One that carried none (a traversal of
  * the history) takes the parent's, and those of the frame's own document too when that has the initiator's origin and
- * the parent's is another: both are kept, so the document is never under less than either.  Returns 0, or ENOMEM.
+ * the parent's is another: both are kept, so the document is never under less than either.  A blank document a window
+ * navigated the frame to is the same, but takes only the parent's when nothing was carried; the element's blank and
+ * srcdoc documents take theirs when they are made.  Returns 0, or ENOMEM.
  */
 static int
 frame_load_note_policies(
@@ -1902,13 +1904,18 @@ frame_load_note_policies(
 	int same;
 	int error;
 
-	/* Any other document has a response, or takes its policies when it is made (a blank or srcdoc one has no URL here). */
+	/* Any other document has a response, or takes its policies when it is made (a blank one has no URL here). */
 	parent = load->element->node.document->view;
 	if (parent == NULL)
 		return 0;
-	inherits = bind_csp_url_inherits(location);
-	if (!inherits)
-		return 0;
+	if (load->blank) {
+		if (initiator == NULL)
+			return 0;
+	} else {
+		inherits = bind_csp_url_inherits(location);
+		if (!inherits)
+			return 0;
+	}
 
 	/* What a script's navigation carried: the policies its document had when it asked. */
 	rules = load->element->child_rules;
@@ -1925,7 +1932,7 @@ frame_load_note_policies(
 
 	/* A navigation of another origin than the parent's may be the frame's own document's. */
 	own = NULL;
-	if (error == 0 && initiator != NULL) {
+	if (error == 0 && initiator != NULL && !load->blank) {
 		same = bind_origin_same(initiator, bind_window_origin(parent));
 		if (!same)
 			own = bind_frame_child(&load->element->node);
@@ -2712,6 +2719,8 @@ frame_load_activate(
 	enum dom_document_content content;
 	struct page_document_choice choice;
 	const char *decided;
+	struct wb_buffer held;
+	int differs;
 	int error;
 
 	/*
@@ -2894,6 +2903,21 @@ frame_load_activate(
 	if (window != NULL && load->initiated && !bind_origin_same(&load->initiator, bind_window_origin(window)))
 		window = NULL;
 
+	/* Nor one under other policies than those the document that navigated it gives. */
+	if (window != NULL && load->initiated && load->inherited != NULL) {
+		wb_buffer_init(&held);
+		error = bind_csp_carry(window, &held);
+		if (error == 0) {
+			differs = strcmp(wb_buffer_string(&held), load->inherited);
+			if (differs != 0)
+				window = NULL;
+		}
+
+		wb_buffer_release(&held);
+		if (error != 0)
+			goto release_roots;
+	}
+
 	/* Nor, when the parent's attribute points the frame at about:blank, one that another origin's window made its own. */
 	if (window != NULL && !load->initiated && parent != NULL && (window->sandbox & BIND_SANDBOX_ORIGIN) == 0U && !bind_origin_same(bind_window_origin(window), bind_window_origin(parent)))
 		window = NULL;
@@ -2995,9 +3019,14 @@ frame_load_activate(
 		if (error != 0)
 			goto release_roots;
 
-		/* The policies a data: or blob: document takes from the one that started its load, before it is parsed for scripts. */
+		/* The policies a data:, blob: or navigated blank document takes from the one that started its load, before it is parsed for scripts. */
 		if (load->inherited != NULL) {
 			error = bind_csp_take(window, load->inherited);
+			if (error != 0)
+				goto release_roots;
+		} else if (load->initiated) {
+			/* A navigated blank document is never left under none: the parent's stand in. */
+			error = bind_csp_inherit(window, parent, parent->csp_count);
 			if (error != 0)
 				goto release_roots;
 		}

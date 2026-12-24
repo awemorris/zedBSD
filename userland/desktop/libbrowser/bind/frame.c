@@ -857,6 +857,42 @@ bind_frame_navigate(
 	return 0;
 }
 
+/*
+ * Cancels the navigation a connected frame waits to start, as its document's
+ * open() does.  A load that has started goes on, and a traversal of the
+ * history is not canceled.
+ */
+void
+bind_frame_navigation_drop(
+	struct bind_window *window)
+{
+	struct dom_element *element;
+	int traversing;
+
+	/* Only a connected frame of this agent waits for one. */
+	if (window->detached || window->frame == NULL)
+		return;
+
+	/* Nothing is asked for, or its load has started. */
+	element = window->frame;
+	if (element->child_navigation == NULL || element->child_navigation == element->child_source)
+		return;
+
+	/* A step in the history is still taken. */
+	traversing = bind_session_traversing(element);
+	if (traversing)
+		return;
+
+	/* The location and what would be posted to it are not loaded. */
+	element->child_navigation = NULL;
+	free(element->child_post);
+	element->child_post = NULL;
+	element->child_revalidate = 0;
+
+	/* Nor does the document leave for an entry of the history. */
+	bind_session_drop_pending(element);
+}
+
 /* The name a frame element gives the browsing context it holds: what the context holds once made, the name attribute before. */
 static struct vm_string *
 frame_element_name(
