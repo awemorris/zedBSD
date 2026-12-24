@@ -6,7 +6,8 @@
  */
 
 /*
- * POSIX regular expressions; TRE-compatible public layout.
+ * POSIX regular expressions.  The layout of the types and the values of
+ * the constants are part of the ABI.
  */
 
 #ifndef LIBC_REGEX_H

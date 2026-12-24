@@ -96,10 +96,18 @@ LIBC_SOURCES := \
 	src/libc/getlogin.c \
 	src/libc/atomic-runtime.c \
 	src/libc/resolv.c \
-	src/libc/regex/regcomp.c \
-	src/libc/regex/regexec.c \
-	src/libc/regex/regerror.c \
-	src/libc/regex/tre-mem.c \
+	src/libc/regex/rx-base.c \
+	src/libc/regex/rx-set.c \
+	src/libc/regex/rx-tree.c \
+	src/libc/regex/rx-parse.c \
+	src/libc/regex/rx-prog.c \
+	src/libc/regex/rx-text.c \
+	src/libc/regex/rx-nfa.c \
+	src/libc/regex/rx-resolve.c \
+	src/libc/regex/rx-memo.c \
+	src/libc/regex/rx-search.c \
+	src/libc/regex/rx-api.c \
+	src/libc/regex/rx-error.c \
 	src/libc/locale-ctype.c \
 	src/libc/locale-collate.c
 
