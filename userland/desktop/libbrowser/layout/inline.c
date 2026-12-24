@@ -39,6 +39,10 @@
 #define LAYOUT_STORE_ALIGN	16U
 #define LAYOUT_STORE_MIN	256U
 
+/* The bits of a word's faces outside its own: the fallback face, and the colour emoji face. */
+#define INLINE_USES_FALLBACK	1
+#define INLINE_USES_EMOJI	2
+
 /*
  * One piece of inline content: a word (or a run that cannot break), a
  * collapsed space, a forced line break, or a replaced box.  A collapsed
@@ -428,6 +432,7 @@ static void inline_line_height(const struct layout_tree *tree, const struct css_
 static layout_unit inline_tab_interval(const struct css_style *style, layout_unit space);
 static void inline_font_extent(const struct layout_tree *tree, const struct text_font *font, const struct css_style *style, layout_unit *above, layout_unit *below);
 static void inline_piece_extent(struct layout_tree *tree, const struct inline_piece *piece, layout_unit *above, layout_unit *below);
+static void inline_raise_extent(struct layout_tree *tree, const struct inline_piece *piece, int face, layout_unit *above, layout_unit *below);
 static int inline_vertical_absolute_grid(const struct layout_box *box);
 static void inline_collect_ruby(struct inline_cutter *cutter, struct layout_box *ruby);
 static void inline_ruby_space(struct inline_cutter *cutter, struct layout_box *box);
@@ -2184,8 +2189,11 @@ inline_advance(
 	}
 
 	/* A glyph the font's own face lacks came from the fallback face (a member of the font's composite is not a fallback). */
-	if (glyph.face != cutter->font.face && glyph.face < TEXT_FACE_WEB)
-		cutter->word_fallback = 1;
+	if (glyph.face == TEXT_FACE_EMOJI) {
+		cutter->word_fallback |= INLINE_USES_EMOJI;
+	} else if (glyph.face != cutter->font.face && glyph.face < TEXT_FACE_WEB) {
+		cutter->word_fallback |= INLINE_USES_FALLBACK;
+	}
 
 	/* Reports the advance in layout units. */
 	return (layout_unit)glyph.advance_units;
@@ -6253,9 +6261,9 @@ layout_strut(
 /*
  * Measures how far a piece's line reaches above and below the baseline.
  *
- * With line-height: normal, a word drawn partly in the fallback face also
- * reaches as far as that face's own line does, as in Chromium, where every
- * font a run uses counts toward a normal line's height.
+ * With line-height: normal, a word drawn partly in the fallback face or the
+ * colour emoji face also reaches as far as that face's own line does, as in
+ * Chromium, where every font a run uses counts toward a normal line's height.
  */
 static void
 inline_piece_extent(
@@ -6264,9 +6272,7 @@ inline_piece_extent(
 	layout_unit *above,
 	layout_unit *below)
 {
-	struct text_font fallback;
-	layout_unit fallback_above;
-	layout_unit fallback_below;
+	int face;
 
 	/* The line of the piece's own style. */
 	inline_line_height(tree, piece->box->style, above, below);
@@ -6280,16 +6286,40 @@ inline_piece_extent(
 		return;
 
 	/* The fallback face at the piece's size raises the extent where it reaches further. */
-	fallback = piece->font;
-	fallback.face = TEXT_FACE_FALLBACK;
-	if (piece->font.japanese && text_face_open(tree->text, TEXT_FACE_FALLBACK_JA))
-		fallback.face = TEXT_FACE_FALLBACK_JA;
-	fallback.composite = 0;
-	inline_font_extent(tree, &fallback, piece->box->style, &fallback_above, &fallback_below);
-	if (fallback_above > *above)
-		*above = fallback_above;
-	if (fallback_below > *below)
-		*below = fallback_below;
+	if ((piece->uses_fallback & INLINE_USES_FALLBACK) != 0) {
+		face = TEXT_FACE_FALLBACK;
+		if (piece->font.japanese && text_face_open(tree->text, TEXT_FACE_FALLBACK_JA))
+			face = TEXT_FACE_FALLBACK_JA;
+		inline_raise_extent(tree, piece, face, above, below);
+	}
+
+	/* The emoji face, the same way. */
+	if ((piece->uses_fallback & INLINE_USES_EMOJI) != 0)
+		inline_raise_extent(tree, piece, TEXT_FACE_EMOJI, above, below);
+}
+
+/* Raises a piece's reach above and below the baseline to that of a face's own line at the piece's size. */
+static void
+inline_raise_extent(
+	struct layout_tree *tree,
+	const struct inline_piece *piece,
+	int face,
+	layout_unit *above,
+	layout_unit *below)
+{
+	struct text_font other;
+	layout_unit other_above;
+	layout_unit other_below;
+
+	/* The piece's font, drawn from the face. */
+	other = piece->font;
+	other.face = face;
+	other.composite = 0;
+	inline_font_extent(tree, &other, piece->box->style, &other_above, &other_below);
+	if (other_above > *above)
+		*above = other_above;
+	if (other_below > *below)
+		*below = other_below;
 }
 
 /* Measures how far a font's line reaches above and below the baseline under a style's line-height. */
