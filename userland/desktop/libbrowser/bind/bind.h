@@ -1016,6 +1016,11 @@ struct bind_host {
 	 * called from the thread that runs the document's scripts only.  May be NULL: no link has a sheet.  0 or ENOMEM.
 	 */
 	int (*link_sheet_state)(void *context, struct dom_element *element, struct bind_link_state *state);
+	/*
+	 * A frame's cascade keeps its style engine over the changes of its document, dropping what they reach, instead of
+	 * making it again for each (0: made again; the cache of style and layout is off).
+	 */
+	int keep_styles;
 };
 
 /*
@@ -1328,6 +1333,10 @@ int bind_object_url_bytes(struct bind_window *window, const char *url, struct wb
 int bind_object_url_type(struct bind_window *window, const char *url, struct wb_buffer *out);
 /* Borrows active child cascade/viewport until its next DOM mutation; caller roots its Document. */
 int bind_window_child_styles(struct bind_window *window, struct css_engine **engine, int *width, int *height);
+/* A child's cascade made from nothing apart from its window's own, for a verification; the holder goes with bind_window_child_styles_discard. */
+struct bind_style_context;
+int bind_window_child_styles_fresh(struct bind_window *window, struct css_engine **engine, struct bind_style_context **holder);
+void bind_window_child_styles_discard(struct bind_style_context *holder);
 struct dom_document *bind_window_child_document(struct bind_window *window);
 /* Appends actual inline source for primary or managed-child rendering without DOM mutation. */
 int bind_style_sheet_source(struct dom_element *element, struct wb_units *units);
@@ -1470,15 +1479,41 @@ int bind_run_presented_frame(struct bind_window *window, int *ran);
 int bind_clipboard_fire(struct bind_window *window, struct dom_node *target, int command, const struct wb_units *text, struct wb_units *written_text, int *written, int *handled);
 
 /*
+ * The edits of an editing host and the moves of the caret in it (the prelude's editing.js holds the same numbers).
+ */
+#define BIND_EDIT_INSERT	0
+#define BIND_EDIT_BACKWARD	1
+#define BIND_EDIT_FORWARD	2
+#define BIND_CARET_LEFT		0
+#define BIND_CARET_RIGHT	1
+#define BIND_CARET_HOME		2
+#define BIND_CARET_END		3
+
+/*
+ * An editing host's edits, carried out in its window through the prelude.
+ * bind_editing_target gives the StaticRange an edit would reach in *range
+ * (left alone when the selection is not the host's; the caller keeps the
+ * slot a root), bind_editing_apply makes the edit (with the text of an
+ * insert) and says whether the document changed, and bind_editing_move
+ * moves the caret or, with extend, the selection's focus.
+ */
+int bind_editing_target(struct bind_window *window, struct dom_node *host, int edit, struct vm_cell **range);
+int bind_editing_apply(struct bind_window *window, struct dom_node *host, int edit, const uint16_t *data, size_t length, int *changed);
+int bind_editing_move(struct bind_window *window, struct dom_node *host, int move, int extend, int *moved);
+
+/*
  * The selection of a window's document.  bind_selection_points gives its
  * range's start and end and whether the focus is the start (backward),
  * returning 0 without a selection in the document; bind_selection_place
  * collapses it at a point (a press) or empties it (node NULL), and
  * bind_selection_text appends its text, both through the prelude.
+ * bind_selection_drawn keeps what a paint drew of it (start NULL: nothing),
+ * which a later change of the selection is compared with.
  */
 int bind_selection_points(struct bind_window *window, struct dom_node **start, uint32_t *start_offset, struct dom_node **end, uint32_t *end_offset, int *backward);
 int bind_selection_place(struct bind_window *window, struct dom_node *node, uint32_t offset);
 int bind_selection_text(struct bind_window *window, struct wb_units *text);
+void bind_selection_drawn(struct bind_window *window, const struct dom_node *start, uint32_t start_offset, const struct dom_node *end, uint32_t end_offset);
 
 /* Tells whether anybody would hear a paste event fired at target (as bind_clipboard_fire takes it). */
 int bind_clipboard_wants_paste(struct bind_window *window, struct dom_node *target, int *wants);
@@ -1491,7 +1526,8 @@ int bind_fire_event(struct bind_window *window, struct dom_node *target, const c
 int bind_fire_page_transition(struct bind_window *window, const char *type, int persisted);
 /*
  * An edit of the user's for bind_fire_input_event: beforeinput or input, its inputType, the text put in (UTF-16; NULL
- * for none), whether an input method composes it, and whether a listener can cancel it (a beforeinput only).
+ * for none), whether an input method composes it, whether a listener can cancel it (a beforeinput only), and the
+ * StaticRange the edit reaches (an editing host's beforeinput; NULL: none, kept alive by the caller).
  */
 struct bind_input {
 	const char *type;
@@ -1500,6 +1536,7 @@ struct bind_input {
 	size_t length;
 	int composing;
 	int cancelable;
+	struct vm_cell *target_range;
 };
 /* The events of a text control the user edits: beforeinput and input, textInput, and an input method's composition events (surface-event.c). */
 int bind_fire_input_event(struct bind_window *window, struct dom_node *target, const struct bind_input *input, int *canceled);

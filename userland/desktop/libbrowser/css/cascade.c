@@ -110,6 +110,17 @@ struct cascade_scope_memo {
 #define CASCADE_DIR_MEMO	1024U
 #define CASCADE_DIR_PATH	64U
 
+/*
+ * One walk over the changed nodes of a document (css_engine_take_changes):
+ * the node whose styles it retired last, and whether its following siblings
+ * (with theirs) went too.
+ */
+struct cascade_change_pass {
+	struct css_engine *engine;
+	const struct dom_node *covered;
+	int siblings;
+};
+
 /* One remembered directionality of an element in a document's tree, current while the document's generation is the one kept. */
 struct cascade_dir_memo {
 	const struct dom_element *element;
@@ -1360,6 +1371,8 @@ static struct cascade_cached *cascade_style_slot(struct css_engine *engine, cons
 static void cascade_style_keep(struct css_engine *engine, struct dom_element *element, const struct css_style *style, int contained, uint32_t contained_reach, uint64_t contained_key, int takes);
 static int cascade_style_grow(struct css_engine *engine);
 static void cascade_style_forget(struct css_engine *engine);
+static int cascade_change_visit(void *context, struct dom_node *node, unsigned bits);
+static int cascade_change_covered(const struct cascade_change_pass *pass, const struct dom_node *node);
 static void cascade_table_free(struct cascade_cached *table, size_t capacity);
 static const struct css_style *cascade_style_before(struct css_engine *engine, const struct dom_element *element);
 static void cascade_before_drop(struct css_engine *engine, const struct dom_element *element);
@@ -2875,6 +2888,21 @@ css_engine_calc_crowded(
 	const struct css_engine *engine)
 {
 	return css_calc_kept_crowded(&engine->home->calc_holder);
+}
+
+/*
+ * Tells whether the engine should be made again for the table of kept
+ * calculations: the table has few free chunks while the engine holds one.
+ */
+int
+css_engine_calc_short(
+	const struct css_engine *engine)
+{
+	int answer;
+
+	/* What the engine holds, against the table's room. */
+	answer = css_calc_kept_short(&engine->home->calc_holder);
+	return answer;
 }
 
 /* Tells how many styles the engine keeps now. */
@@ -15433,6 +15461,34 @@ cascade_features(
 	engine->features = features;
 	engine->features_valid = 1;
 	return features;
+}
+
+/*
+ * Drops from the kept styles what the changes recorded on a document reach,
+ * taking their marks (dom_changes_take_style); a change that asks for every
+ * style retires them all, each to be computed again and compared with the one
+ * kept.
+ */
+void
+css_engine_take_changes(
+	struct css_engine *engine,
+	struct dom_document *document)
+{
+	struct cascade_change_pass pass;
+	int everything;
+
+	/* Read before the walk, which clears it. */
+	everything = document->change_full_style != 0U;
+
+	/* Each changed node's reach. */
+	pass.engine = engine;
+	pass.covered = NULL;
+	pass.siblings = 0;
+	(void)dom_changes_take_style(document, cascade_change_visit, &pass);
+
+	/* Everything when a change asked for it. */
+	if (everything)
+		css_engine_invalidate(engine, NULL, CSS_RESTYLE_RETIRE_ALL);
 }
 
 /* The states of the user's doings (DOM_USER_*) the engine's sheets name. */
@@ -29759,6 +29815,93 @@ cascade_name_covered(
 	while (above != NULL) {
 		if ((above->change & DOM_CHANGED_STYLE_SUBTREE) != 0U)
 			return 1;
+		host = above->parent == NULL ? dom_shadow_host(above) : NULL;
+		above = host != NULL ? &host->node : above->parent;
+	}
+	return 0;
+}
+
+/*
+ * Drops the styles the engine kept for what a changed node reaches: the node
+ * alone for a style bit, and its subtree for a subtree bit (a node whose style
+ * comes out different tells the engine to retire the elements that inherit
+ * from it).  A node that an earlier one of the pass reached already is passed
+ * over: the nodes come in tree order, so what the last one reached (its
+ * subtree, and its following siblings' when they went too) is all that can
+ * hold the nodes after it.
+ */
+static int
+cascade_change_visit(
+	void *context,
+	struct dom_node *node,
+	unsigned bits)
+{
+	struct cascade_change_pass *pass;
+	unsigned scope;
+	int covered;
+
+	/* The document itself changed (its children): every style. */
+	pass = context;
+	if (node->type == DOM_DOCUMENT) {
+		css_engine_invalidate(pass->engine, NULL, CSS_RESTYLE_ALL);
+		pass->covered = node;
+		pass->siblings = 0;
+		return 0;
+	}
+
+	/* Only elements have styles, and the ones reached already are retired. */
+	if (node->type != DOM_ELEMENT)
+		return 0;
+	covered = cascade_change_covered(pass, node);
+	if (covered)
+		return 0;
+
+	/* An element whose animations or transitions alone moved. */
+	if ((bits & ~DOM_CHANGED_STYLE_TICK) == 0U) {
+		css_engine_invalidate(pass->engine, (struct dom_element *)node, CSS_RESTYLE_SELF | CSS_RESTYLE_TICK);
+		return 0;
+	}
+
+	/* The element, what is below it and its following siblings, as its bits say. */
+	scope = CSS_RESTYLE_SELF;
+	if ((bits & DOM_CHANGED_STYLE_SUBTREE) != 0U)
+		scope = CSS_RESTYLE_SUBTREE;
+	if ((bits & DOM_CHANGED_STYLE_SIBLINGS) != 0U)
+		scope |= CSS_RESTYLE_SIBLINGS;
+	css_engine_invalidate(pass->engine, (struct dom_element *)node, scope);
+
+	/* The node alone leaves its descendants unreached, so a later node below it is not covered. */
+	if ((scope & CSS_RESTYLE_SUBTREE) == 0U)
+		return 0;
+	pass->covered = node;
+	pass->siblings = (scope & CSS_RESTYLE_SIBLINGS) != 0U;
+	return 0;
+}
+
+/* Tells whether what the pass retired last holds a node: the node is in its subtree, or in a following sibling's when those went too. */
+static int
+cascade_change_covered(
+	const struct cascade_change_pass *pass,
+	const struct dom_node *node)
+{
+	const struct dom_node *covered;
+	const struct dom_node *above;
+	const struct dom_element *host;
+
+	/* Nothing retired yet. */
+	covered = pass->covered;
+	if (covered == NULL)
+		return 0;
+
+	/* The node or an ancestor of it is the one retired, or a sibling of it (one that comes later, as the node comes later). */
+	above = node;
+	while (above != NULL) {
+		if (above == covered)
+			return 1;
+		if (pass->siblings && covered->parent != NULL && above->parent == covered->parent)
+			return 1;
+
+		/* On to the parent, or from the root of a shadow tree to its host. */
 		host = above->parent == NULL ? dom_shadow_host(above) : NULL;
 		above = host != NULL ? &host->node : above->parent;
 	}

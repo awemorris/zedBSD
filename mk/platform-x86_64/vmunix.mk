@@ -124,6 +124,7 @@ ifneq ($(filter y,$(CONFIG_DRIVER_ACPI_SDHCI)),)
 KERN_CPPFLAGS += -DCONFIG_DRIVER_ACPI_SDHCI=1
 KERN_SOURCES += \
 	src/drivers/mmc/sdhci.c \
+	src/drivers/mmc/mmc-slot.c \
 	src/drivers/mmc/sdhci-acpi.c
 KERN_MANPAGES += sdhci
 endif

@@ -43,6 +43,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/shape.c \
 	$(LIBBROWSER_DIR)/vm/object.c \
 	$(LIBBROWSER_DIR)/vm/function.c \
+	$(LIBBROWSER_DIR)/vm/core.c \
 	$(LIBBROWSER_DIR)/vm/realm.c \
 	$(LIBBROWSER_DIR)/vm/code.c \
 	$(LIBBROWSER_DIR)/vm/template.c \

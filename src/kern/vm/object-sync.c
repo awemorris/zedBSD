@@ -1547,17 +1547,13 @@ vm_object_sync_range_buffer(
 				break;
 			}
 
-			/* Waits out a page a reader other than a pin still holds. */
-			if (page->hold_count != page->pin_count) {
-				wait_for_page = 1;
-				break;
-			}
-
 			/*
-			 * An invalidating sync also waits out a pinned page,
-			 * because it may not drop one out from under a pin.
+			 * Waits out a page a reader other than a pin still holds.
+			 * A pin is not waited for, by an invalidating sync
+			 * either: it may last as long as a program runs from
+			 * the page, or wait for the I/O lock this pass holds.
 			 */
-			if (!resize_owner && (flags & MS_INVALIDATE) != 0 && page->pin_count != 0) {
+			if (page->hold_count != page->pin_count) {
 				wait_for_page = 1;
 				break;
 			}
@@ -1904,11 +1900,15 @@ vm_object_sync_range_buffer(
 				HAL_FATAL("invalid VM invalidate retire candidate");
 
 			/*
-			 * A pin taken while this pass owned the page belongs to
-			 * a copy that waits for the write-back to end (a
-			 * copy-on-write fault does this), and the page may not
-			 * be dropped from under it.  The page has just been
-			 * written and stays in service, clean.
+			 * A pinned page may not be dropped from under its pin,
+			 * whether the pin was there before this pass or came
+			 * while the pass owned the page.  The page holds what
+			 * the file holds, as it is the file's one cached copy
+			 * and has just been written if it was dirty, so it
+			 * stays in service, clean.  A copy into it through the
+			 * pin waited for the busy state and the write-back,
+			 * under the object's lock held here, and makes the page
+			 * dirty again for the next sync.
 			 */
 			if (page->pin_count != 0)
 				continue;

@@ -106,6 +106,7 @@ KERN_SOURCES += \
 	src/drivers/platform/rpi5/rpi5-pcie.c \
 	src/drivers/platform/rpi5/rpi5-mip.c \
 	src/drivers/mmc/sdhci.c \
+	src/drivers/mmc/mmc-slot.c \
 	src/drivers/generic/fdt.c \
 	src/drivers/generic/dma.c \
 	src/drivers/pci/pci-brcmstb.c

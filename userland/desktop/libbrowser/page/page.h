@@ -262,7 +262,27 @@ struct page_cache_counts {
 	/* The scenes made again compared with the page painted whole (BROWSER_LAYOUT_CACHE=verify), and the groups let through with a larger rectangle (paint_scene_differs). */
 	uint64_t scenes;
 	uint64_t scene_grown;
+	/*
+	 * The layouts of frames' documents, the ones compared with a whole one made apart (BROWSER_LAYOUT_CACHE=verify),
+	 * and the differences and kept styles of elements no longer in their document that those found.
+	 */
+	uint64_t frames;
+	uint64_t frame_verified;
+	uint64_t frame_mismatches;
 };
+
+/*
+ * Why a layout of a frame's document was made instead of reading the one kept of it (page->frame_why, told on the
+ * lines of BROWSER_WATCH): none is kept, or the kept one was made of another document generation, engine, size, scroll,
+ * pictures or fonts.
+ */
+#define PAGE_FRAME_WHY_NONE	0x01U
+#define PAGE_FRAME_WHY_DOC	0x02U
+#define PAGE_FRAME_WHY_ENGINE	0x04U
+#define PAGE_FRAME_WHY_SIZE	0x08U
+#define PAGE_FRAME_WHY_SCROLL	0x10U
+#define PAGE_FRAME_WHY_IMAGES	0x20U
+#define PAGE_FRAME_WHY_FONTS	0x40U
 
 /*
  * A loaded page.
@@ -886,6 +906,11 @@ struct page {
 	uint32_t laid_out_gathered;
 	/* What the cache of style and layout did for this page (page_cache_report). */
 	struct page_cache_counts cache;
+	/*
+	 * Why the frame layout about to be made is made (PAGE_FRAME_WHY_ bits), set by its caller and told with it on the
+	 * lines of BROWSER_WATCH, which clear it.
+	 */
+	unsigned frame_why;
 	/* What the last complete layout was made with: the next one takes content from it only when these are all the same (page_layout_previous). */
 	const struct css_engine *reuse_engine;
 	uint32_t reuse_gathered;
@@ -1473,6 +1498,10 @@ void page_child_tree_release(struct page *page);
 void page_child_tree_mark_images(struct page *page, struct page_image_marks *marks);
 int page_child_tree_take(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, layout_unit scroll_x, layout_unit scroll_y, struct layout_tree *tree);
 struct paint_frame *page_frame_laid_find(struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
+void page_frame_why(struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
+unsigned page_frame_why_better(unsigned bits, unsigned best);
+unsigned page_frame_laid_differs(struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y, unsigned best);
+void page_child_verify(struct page *page, struct dom_document *document, struct css_engine *engine, struct layout_tree *tree, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
 
 /* The user's input and the focus (input.c). */
 int page_mouse_event(struct page *page, const char *type, const struct page_pointer *pointer, int *canceled);
@@ -1573,6 +1602,7 @@ int page_paint_focus(struct page *page);
 /* Forms (form.c). */
 int page_is_editing(struct page *page);
 int page_edit_key(struct page *page, const char *key, const char *text, unsigned modifiers, int *handled);
+int page_editing_key(struct page *page, const char *key, const char *text, unsigned modifiers, int *handled);
 int page_activate_control(struct page *page, struct dom_element *element, int implicit, struct wb_buffer *href, int *found, int *handled);
 int page_place_caret(struct page *page, int x, int y);
 int page_caret_to_end(struct page *page);
