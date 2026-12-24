@@ -4655,6 +4655,25 @@ css_style_transform_same(
 	return 1;
 }
 
+/* Tells whether a style cuts or fades what is drawn inside it as a whole: a clip-path, a mask or an opacity under one. */
+int
+css_style_covers(
+	const struct css_style *style)
+{
+	/* A clip path, of a url() or a basic shape. */
+	if (style->clip_url != NULL || style->clip_shape != NULL)
+		return 1;
+
+	/* A mask, of an image or a gradient. */
+	if (style->mask_image != NULL || style->mask_gradient != NULL)
+		return 1;
+
+	/* An opacity under one. */
+	if (style->opacity < 1.0f)
+		return 1;
+	return 0;
+}
+
 /* Tells whether an element is the document's root (its parent is the document). */
 static int
 cascade_element_root(
@@ -4724,7 +4743,8 @@ cascade_svg_drawn(
 
 /*
  * Tells whether a new style of an element drawn in an inline svg's picture moves or hides the boxes of the
- * foreignObjects in it: its transform or its display changed and it holds one.  The svg's box is made again then.
+ * foreignObjects in it: its transform, its display or whether it covers what it holds changed and it holds one.  The
+ * svg's box is made again then (a cover's value that changes and stays a cover is drawn again with the picture).
  */
 static int
 cascade_svg_foreign_moved(
@@ -4733,6 +4753,8 @@ cascade_svg_foreign_moved(
 	const struct css_style *style)
 {
 	int same;
+	int covered;
+	int covers;
 
 	/* Only an SVG element with no box of its own. */
 	if (element->ns != DOM_NS_SVG || !element->node.document->svg_foreign_seen || !cascade_svg_drawn(element))
@@ -4740,7 +4762,9 @@ cascade_svg_foreign_moved(
 
 	/* What places the boxes below it. */
 	same = css_style_transform_same(kept, style);
-	if (same && kept->display == style->display)
+	covered = css_style_covers(kept);
+	covers = css_style_covers(style);
+	if (same && kept->display == style->display && covered == covers)
 		return 0;
 	return cascade_holds_foreign(&element->node, 0U);
 }
@@ -5925,6 +5949,7 @@ cascade_compute(
 		style->overflow_wrap = parent->overflow_wrap;
 		style->cursor = parent->cursor;
 		style->pointer_events = parent->pointer_events;
+		style->user_select = parent->user_select;
 		style->image_rendering = parent->image_rendering;
 		style->color_scheme = parent->color_scheme;
 		style->orphans = parent->orphans;
@@ -19575,6 +19600,7 @@ cascade_apply(
 		    property == CSS_PROP_TEXT_UNDERLINE_OFFSET ||
 		    property == CSS_PROP_CURSOR ||
 		    property == CSS_PROP_POINTER_EVENTS ||
+		    property == CSS_PROP_USER_SELECT ||
 		    property == CSS_PROP_IMAGE_RENDERING ||
 		    property == CSS_PROP_COLOR_SCHEME ||
 		    property == CSS_PROP_ORPHANS ||
@@ -20217,6 +20243,9 @@ cascade_apply(
 		break;
 	case CSS_PROP_POINTER_EVENTS:
 		style->pointer_events = value->keyword;
+		break;
+	case CSS_PROP_USER_SELECT:
+		style->user_select = value->keyword;
 		break;
 	case CSS_PROP_IMAGE_RENDERING:
 		style->image_rendering = value->keyword;
@@ -21446,6 +21475,9 @@ cascade_inherit(
 		break;
 	case CSS_PROP_POINTER_EVENTS:
 		style->pointer_events = parent->pointer_events;
+		break;
+	case CSS_PROP_USER_SELECT:
+		style->user_select = parent->user_select;
 		break;
 	case CSS_PROP_IMAGE_RENDERING:
 		style->image_rendering = parent->image_rendering;

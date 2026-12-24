@@ -1396,6 +1396,10 @@ system_get_process(
  * cutting the power).  During the thermal emergency every request is a
  * power-off, and one that fails halts the machine here rather than going
  * back to init.  A preparation that fails is returned, so init tries again.
+ *
+ * A stop that cannot be carried out (the preparation fails, or the power
+ * cannot be cut, in the emergency too) shows the text console, which a quiet
+ * boot keeps undrawn, so what is written about it from then on can be read.
  */
 static int
 system_stop(
@@ -1435,6 +1439,10 @@ system_stop(
 	/* Writes the volumes out and stops the devices. */
 	error = system_shutdown_prepare();
 	if (error != 0) {
+		/* The machine stays up with data unwritten: the console tells it from now on, even after a quiet boot. */
+		kern_text_reveal();
+
+		/* Says why the request was not taken. */
 		kern_logf("system: the %s was not taken: the shutdown preparation failed (error %d)\n", what, error);
 		return error;
 	}
@@ -1448,6 +1456,9 @@ system_stop(
 	/* A power-off returns only when the platform could not cut its power. */
 	error = kern_platform_poweroff();
 	if (error != 0) {
+		/* The machine is halted next, here or by init: the console shows why, even after a quiet boot. */
+		kern_text_reveal();
+
 #if CONFIG_KERN_THERMAL
 		/* In the emergency the machine halts at once rather than waiting for init. */
 		if (emergency) {

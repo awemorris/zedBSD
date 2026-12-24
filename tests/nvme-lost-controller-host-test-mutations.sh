@@ -1,0 +1,151 @@
+#!/bin/sh
+# Mutation check of tests/nvme-lost-controller-host-test.c.
+#
+#   sh tests/nvme-lost-controller-host-test-mutations.sh [WORKDIR]
+#
+# Each mutation changes one thing in a copy of the driver; the scenarios
+# named for it must FAIL.  Prints `NAME: KILLED` or `NAME: SURVIVED` and a
+# last line with the count; exits 1 if any mutation survived or did not
+# apply.  The unmutated copy must PASS first.
+#
+# No file of the tree is changed and nothing is removed: without a WORKDIR a
+# new directory is made under build/tmp each run.  A WORKDIR given by name
+# must not exist yet.
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+mkdir -p "$ROOT/build/tmp"
+if [ $# -ge 1 ]; then
+	WORK=$1
+	mkdir "$WORK" || exit 1
+else
+	WORK=$(mktemp -d "$ROOT/build/tmp/nvme-lost-controller-mut.XXXXXX") || exit 1
+fi
+TREE=$WORK/tree
+NVME=src/drivers/pci/pci-nvme.c
+TEST=tests/nvme-lost-controller-host-test.c
+survived=0
+n=0
+
+# The copy the mutations are made in.
+mkdir -p "$TREE/src/drivers/pci" "$TREE/tests"
+cp -R "$ROOT/include" "$TREE/include"
+cp "$ROOT/$NVME" "$TREE/$NVME"
+cp "$ROOT/$TEST" "$TREE/$TEST"
+
+# run_test NAME: runs the whole test against the copy; its status is the test's.
+run_test() {
+	TREE=$TREE sh "$ROOT/tests/nvme-lost-controller-host-test.sh" "$WORK/$1" >"$WORK/$1.log" 2>&1
+}
+
+# mutate ID PERL-EXPRESSION SCENARIO...: applies the expression to the copy
+# of the driver, runs the test, and expects each SCENARIO to fail.
+mutate() {
+	id=$1
+	expr=$2
+	shift 2
+	n=$((n + 1))
+	perl -0pi -e "$expr" "$TREE/$NVME"
+	if cmp -s "$ROOT/$NVME" "$TREE/$NVME"; then
+		echo "$id: NOT APPLIED"
+		survived=$((survived + 1))
+		return
+	fi
+	run_test "$id"
+	missed=""
+	for name in "$@"; do
+		grep -q "^$name: FAIL" "$WORK/$id.log" || missed="$missed $name"
+	done
+	if grep -q "^BUILD FAILED" "$WORK/$id.log"; then
+		echo "$id: DID NOT BUILD"
+		survived=$((survived + 1))
+	elif [ -n "$missed" ]; then
+		echo "$id: SURVIVED (not failed:$missed)"
+		survived=$((survived + 1))
+	else
+		echo "$id: KILLED ($*)"
+	fi
+
+	# Puts the copy back for the next mutation.
+	cp "$ROOT/$NVME" "$TREE/$NVME"
+}
+
+if ! run_test unmutated; then
+	echo "the unmutated copy does not pass (see $WORK/unmutated.log)"
+	exit 1
+fi
+echo "unmutated: PASS"
+
+# The disk is not told as gone.
+mutate never-told 's/\n\t\tdisk_media_gone\(disk\);\n\t\}\n\}/\n\t\t(void)disk;\n\t}\n}/' \
+    hung gone gone-and-back busy-handler resume-failed
+# It is told with the lock held.
+mutate told-under-lock 's/(\n\twaitq_wake_all\(&controller->io_state_waitq\);\n)(\n\tspin_unlock_irqrestore\(&controller->command_lock, irq\);\n\n\t\/\* Tells it once)/$1\tif (first)\n\t\tdisk_media_gone(disk);\n$2/' \
+    hung gone resume-failed
+# It is told only after the request has ended.
+mutate told-late 's/\n\t\tdisk_media_gone\(disk\);\n\t\}\n\}/\n\t\t(void)disk;\n\t}\n}/; s/(\n\tbio_complete\(bio, [^;]*;\n)/$1\tif (controller->quarantined)\n\t\tdisk_media_gone(disk);\n/' \
+    hung
+# It is told after a recovery that worked.
+mutate told-after-recovery 's/(\tkern_logf\("nvme: I\/O queue recovered)/\tdisk_media_gone(controller->namespace_disk);\n$1/' \
+    one-timeout
+# It is told and logged at every try.
+mutate told-again 's/\n\tif \(first\) \{/\n\tif (first || 1) {/' gone gone-and-back busy-handler
+# The probe does not look for a quarantine that came first.
+mutate probe-blind 's/\n\tif \(quarantined\)\n/\n\tif (quarantined && 0)\n/' unpublished
+# The bus master off is no proof while the controller stays ready.
+mutate disable-needed 's/(master_error = nvme_bus_master_disable\(controller\);\n)(\n\t\t\/\* A disable that failed)/$1\t\tif (disable_error != 0)\n\t\t\tmaster_error = EIO;\n$2/' \
+    hung busy-handler
+# The bus master need not read back as off.
+mutate master-unproven 's/if \(master_error == 0 && settle_error == 0 && drain_error == 0\)/if ((master_error == 0 || 1) && settle_error == 0 && drain_error == 0)/' gone gone-and-back
+# The interrupt handler need not have ended.
+mutate handler-unproven 's/if \(master_error == 0 && settle_error == 0 && drain_error == 0\)/if (master_error == 0 && settle_error == 0 && (drain_error == 0 || 1))/' busy-handler
+# The accesses of the controller are not waited for.
+mutate no-settle 's/settle_error = nvme_dma_settle\(controller\);/settle_error = 0;/' \
+    hung pending-ends pending-stays no-express other-device
+# Pending transactions are not looked at.
+mutate pending-blind 's/\(device_status & NVME_PCI_TRANSACTIONS_PENDING\) == 0U &&\n\t\t    //' \
+    pending-ends pending-late pending-stays
+# The settle time is not waited out.
+mutate no-settle-time 's/now - started >= minimum\)/(now - started >= minimum || 1))/' hung
+# The function need not name itself.
+mutate vendor-blind 's/if \(vendor != expected_vendor\)/if (vendor != expected_vendor && 0)/' other-device
+# The bus master is not looked at again.
+mutate master-unwatched 's/if \(\(command & NVME_PCI_COMMAND_MASTER\) != 0U\)\n/if ((command & NVME_PCI_COMMAND_MASTER) != 0U && 0)\n/' \
+    master-returns
+# A function without the capability counts as quiet.
+mutate no-capability-proof 's/(NVME_PCI_EXPRESS_CAPABILITY, &capability\);\n\tif \(error != 0\)\n\t\treturn )error;/${1}0;/' \
+    no-express
+# A reset that stopped the controller is settled too.
+mutate settle-after-disable 's/disable_error != 0 && master_error == 0\)/(disable_error != 0 || 1) && master_error == 0)/' disable-worked
+# A controller that was given up is started again.
+mutate restart-after-give-up 's/if \(quarantined \|\| shut_down\) \{/if ((quarantined && 0) || shut_down) {/' gone-and-back owner-stuck
+# A controller that a shutdown claimed is started again.
+mutate restart-after-shutdown 's/if \(quarantined \|\| shut_down\) \{/if (quarantined || (shut_down && 0)) {/' after-shutdown
+# The recovery waits for the stop only as long as the attach would.
+mutate short-recovery-stop 's/nvme_controller_disable\(controller, controller->reset_timeout_ticks\)/nvme_controller_disable(controller, controller->ready_timeout_ticks)/g' \
+    slow-stop
+# The recovery waits for the start only as long as the attach would.
+mutate short-recovery-start 's/nvme_controller_enable\(controller, controller->reset_timeout_ticks\)/nvme_controller_enable(controller, controller->ready_timeout_ticks)/' \
+    slow-start
+# A disable that failed is waited for twice.
+mutate disable-twice 's/if \(disable_error == 0\)\n(\t\t\tdisable_error = nvme_controller_disable)/if (disable_error == 0 || 1)\n$1/' hung
+# A waiter gives up when a command would.
+mutate short-waiter 's/deadline = clock_ticks\(\) \+ 3U \* \(controller->command_timeout_ticks \+ controller->reset_timeout_ticks\);/deadline = clock_ticks() + controller->command_timeout_ticks;/' \
+    patient-waiter
+# The resume waits as long as a recovery.
+mutate long-resume 's/controller->resume_timeout_ticks\)/controller->reset_timeout_ticks)/g' resume-failed
+# A clock that stands still has no bound.
+mutate no-spin-limit 's/if \(spins >= NVME_DMA_SETTLE_SPINS\)/if (spins >= NVME_DMA_SETTLE_SPINS && 0)/' stopped-clock
+# A failed recovery is tried again at once.
+mutate no-patience 's/now >= controller->io_recovery_retry &&\n\t\t    //' gone busy-handler
+# It is never tried again.
+mutate no-second-try 's/controller->io_recovery_retry = retry;/controller->io_recovery_retry = retry + UINT32_MAX;/' \
+    gone gone-and-back busy-handler
+# The bound taken before waiting out a recovery is kept.
+mutate stale-admission-bound 's/\t\tdeadline = clock_ticks\(\) \+ controller->command_timeout_ticks;\n(\t\tirq = spin_lock_irqsave)/$1/' \
+    late-gate
+
+echo "$((n - survived)) of $n mutations killed"
+if [ "$survived" -ne 0 ]; then
+	exit 1
+fi

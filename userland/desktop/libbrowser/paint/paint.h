@@ -175,7 +175,11 @@ struct paint_item {
 	uint8_t tint;
 	/* An image item scaled by the texel nearest each pixel's centre (image-rendering: pixelated or crisp-edges), not mixed from the four around it. */
 	uint8_t nearest;
-	/* An item of the mask of the group it is in (the run right after the group's PAINT_GROUP): its alpha covers what the group draws. */
+	/*
+	 * An item of the mask of the group it is in (the run right after the group's PAINT_GROUP).  1: its alpha covers what
+	 * the group draws.  2: a picture at the end of the run that is painted over the group's colors, the group's alpha
+	 * staying as it is.
+	 */
 	uint8_t masking;
 	/* A group that is masked by the run of masking items right after it (none: it shows nothing). */
 	uint8_t masked;

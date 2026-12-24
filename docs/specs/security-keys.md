@@ -26,7 +26,11 @@ screen is never given them: a security-key login is done by `/usr/sbin/passkey`,
 which opens the nodes as root. Whoever can open a key's node can ask the key to
 sign; the key's own user presence (touch) and user verification (PIN) are what
 protect the user. Taking a node away does not revoke a descriptor that is
-already open.
+already open. An application does not open a key itself to sign in to a web
+site: it asks the compositor, which opens the nodes
+([Keiland](../architecture/keiland.md#1-on-zedbsd)), as `fidoctl`
+([`userland/base/fidoctl`](../../userland/base/fidoctl)) does for the key's own
+settings.
 
 Arrival and removal of a node are posted to `/dev/system`: as an input event
 (`KERN_SYSTEM_EVENT_INPUT`) with subject `hidrawN`, and as a USB event

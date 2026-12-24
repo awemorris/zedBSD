@@ -532,7 +532,9 @@ struct page_modules {
 	struct js_module_graph *graph;
 	/* struct page_inline_module * */
 	struct wb_vector scripts;
-	/* Graph calls under way: this is not released while it is nonzero. */
+	/* The parser-inserted deferred scripts of the window's document waiting for its parse to end (struct page_deferred *, script.c). */
+	struct wb_vector deferred;
+	/* Graph calls and deferred runs under way: this is not released while it is nonzero. */
 	unsigned busy;
 	/* Whether the modules the graph is loading now come from a script that a policy's nonce or its 'strict-dynamic' let in (the modules they import are then let in too). */
 	int loading_trusted;
@@ -655,12 +657,15 @@ struct page_heap {
 /*
  * What an input method composes in an editing host (editing.c): the host, set
  * while composing is (the page was told compositionstart and is owed the
- * end), and the text last told.
+ * end), the text last told and its cursor, from cursor_begin to cursor, in
+ * units.
  */
 struct page_editing {
 	struct dom_element *host;
 	int composing;
 	struct wb_units composed;
+	size_t cursor_begin;
+	size_t cursor;
 };
 
 struct page {
@@ -936,8 +941,6 @@ struct page {
 	/* The page's own module scripts and their retained URL graph, and those of its in-process frames (struct page_modules *). */
 	struct page_modules modules;
 	struct wb_vector frame_modules;
-	/* The parser-inserted deferred scripts waiting for the parse to end (struct page_deferred *, script.c). */
-	struct wb_vector deferred_scripts;
 	struct wb_vector fetches;
 	/* The parser-blocking scripts the view fetched before the document was parsed (struct page_prefetched *). */
 	struct wb_vector prefetched;
@@ -1378,8 +1381,10 @@ int page_module_enqueue(struct page *page, struct bind_window *window, struct do
 int page_module_prepare(struct page *page, struct bind_window *window, struct dom_element *script, char **url);
 int page_module_run(struct page *page, struct bind_window *window, const char *url, struct dom_element *element);
 int page_modules_run(struct page *page, struct bind_window *window);
-/* Runs the page's own parser-inserted modules among the first end of its list that have not run (module.c). */
-int page_modules_run_before(struct page *page, size_t end);
+/* Finds the module state of a window (the page's own for NULL or the page's window), making one for a frame when create is set; ENOENT: none (module.c). */
+int page_modules_of(struct page *page, struct bind_window *window, int create, struct page_modules **modules);
+/* Runs the parser-inserted modules of a window among the first end of its list that have not run (module.c). */
+int page_modules_run_before(struct page *page, struct bind_window *window, size_t end);
 /* Drops the page's own parser-inserted modules that have not run (module.c). */
 void page_modules_drop(struct page *page);
 void page_modules_prune(struct page *page);
@@ -1401,9 +1406,14 @@ int page_script_decode_text(const struct dom_element *element, const char *mime,
     const unsigned char *bytes, size_t length, struct wb_units *out);
 int page_integrity_matches(const char *metadata, const unsigned char *data, size_t length);
 int page_import_module(void *context, struct bind_window *window, const char *specifier, const char *base, int json, unsigned source_flags, vm_value *namespace_object);
-int page_deferred_run(struct page *page);
+/* Keeps a parser-inserted deferred script of a window, with its src, until the document is parsed (script.c). */
+int page_script_defer(struct page *page, struct bind_window *window, struct dom_element *script, struct vm_string *src);
+/* Runs a window's deferred scripts and parser-inserted modules, in document order, once its document is parsed (script.c). */
+int page_deferred_run(struct page *page, struct bind_window *window);
 /* Drops the deferred scripts still waiting, with their roots (script.c). */
-void page_deferred_release(struct page *page);
+void page_deferred_release(struct page_modules *m);
+/* Fetches and runs a frame's external classic script, in the script scope the caller entered (frame-load.c). */
+int page_frame_script_run(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int *failed);
 int page_parse_abort(struct page *page);
 void page_scripts_abort(struct page *page);
 /* Runs the parser-inserted async scripts that waited for the parse to end, and tells whether one has yet to run (script.c). */
@@ -1650,7 +1660,8 @@ int page_text_units(const char *text, int lines, struct wb_units *units);
 
 /* An input method in an editing host (editing.c). */
 struct dom_element *page_editing_host(struct page *page);
-int page_editing_compose(struct page *page, const char *text);
+int page_editing_compose(struct page *page, const char *text, int begin, int cursor);
+int page_editing_delete(struct page *page, uint32_t before, uint32_t after);
 int page_editing_commit(struct page *page, const char *text);
 int page_editing_end(struct page *page, int how);
 int page_editing_caret(struct page *page, struct layout_rect *rect, int *placed);
@@ -1974,6 +1985,8 @@ void page_set_script_time(struct page *page, page_script_time script_time, void 
 const char *page_failure_reason(const struct page *page);
 int page_image_current(void *context, struct dom_element *element, struct wb_buffer *location);
 const struct img_bitmap *page_image_of(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style, float *density);
+/* The picture an <image> of an svg draws, as page_load_images fetched it (images.c); NULL while it has no pixels. */
+const struct img_bitmap *page_svg_image(struct page *page, const struct dom_element *element);
 int page_image_source_moved(struct page *page, const struct dom_element *element, const struct vm_string *attribute, const struct vm_string *old_value);
 
 /* What an inline svg's root takes from the page's style: its color (for currentColor) and its fill and stroke (css_paint_kind and the color of each). */
@@ -2001,6 +2014,9 @@ uint64_t page_svg_markup_digest(const struct dom_element *svg);
 int page_svg_has_references(const struct dom_element *svg);
 int page_svg_clip_shape(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom, struct layout_clip_shape *out);
 int page_svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, int width, int height, const struct page_svg_paint *paint);
+/* The alpha of the part of a foreignObject's box its svg's picture shows, with the shapes painted over the box below it (page/svg.c). */
+int page_svg_cover(const struct dom_element *svg, const struct dom_element *foreign, struct img_bitmap *bitmap, int svg_width, int svg_height,
+    const struct vec_matrix *map, float box_width, float box_height, int width, int height, const struct page_svg_paint *paint);
 
 /* The most shapes, points and nested clips a recorded picture holds (more: it is not recorded). */
 #define PAGE_SVG_SHAPES_MAX	256

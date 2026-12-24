@@ -1332,11 +1332,19 @@ kwl_seat_key(
 		if (taken)
 			return;
 		taken = kwl_ime_field_key(server, time, key, state);
-		if (taken)
+		if (taken) {
+			seat_key_pressed(server, state);
 			return;
+		}
+
+		/* A titlebar's field with the keyboard is typed in as its window is. */
 		taken = kwl_titlebar_key(server, key, state);
-		if (taken)
+		if (taken) {
+			seat_key_pressed(server, state);
 			return;
+		}
+
+		/* The compositor's shortcuts (shell.c). */
 		taken = kwl_glass_key(server, key, state);
 		if (taken)
 			return;
@@ -1350,9 +1358,13 @@ kwl_seat_key(
 		taken = kwl_menu_key(server, key, state);
 		if (taken)
 			return;
+
+		/* A key of the window's tabs is the person's input there too. */
 		taken = kwl_titlebar_tab_key(server, key, state);
-		if (taken)
+		if (taken) {
+			seat_key_pressed(server, state);
 			return;
+		}
 	} else {
 		/* The plain look's open popups and App Home. */
 		taken = kwl_plain_shell_key(server, time, key, state);

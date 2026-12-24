@@ -765,7 +765,6 @@ vmspace_replace_prepared(
 	uintptr_t end;
 	size_t removed;
 	int error;
-	int wired;
 	uintptr_t overlap_start;
 	uintptr_t overlap_end;
 	struct vm_region *spares[2];
@@ -815,13 +814,6 @@ vmspace_replace_prepared(
 		}
 
 		if (region->hold_count != 0) {
-			error = EAGAIN;
-			goto out_locked;
-		}
-
-		/* Refuses the replacement while any page of the range is wired. */
-		wired = vmspace_region_range_wired(region, start, end);
-		if (wired) {
 			error = EAGAIN;
 			goto out_locked;
 		}
@@ -1539,7 +1531,6 @@ vmspace_unmap_locked(
 	struct vm_region *region;
 	uintptr_t end;
 	int error;
-	int wired;
 	unsigned splits;
 
 	/* Rejects a kernel space, a missing output, or a malformed range. */
@@ -1559,11 +1550,6 @@ vmspace_unmap_locked(
 	     region = region->next) {
 		if ((region->flags & VM_REGION_IMMUTABLE) != 0)
 			return EACCES;
-
-		/* Refuses to unmap while any page of the range is wired. */
-		wired = vmspace_region_range_wired(region, start, end);
-		if (wired)
-			return EBUSY;
 	}
 
 	/* Splits the regions that straddle either end of the range. */

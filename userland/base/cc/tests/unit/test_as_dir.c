@@ -614,7 +614,8 @@ static void
 test_dir_align_instructions(void)
 {
 	static const char source[] =
-		"t.nop\n.section .text.a,\"ax\"\nt.nop\n.section words,\"ax\"\n.byte 1\n.section more,\"ax\"\n.balign 16\nt.nop\n.data\n.byte 1\n";
+		"t.nop\n.section .text.a,\"ax\"\nt.nop\n.section words,\"ax\"\n.pushsection pushed,\"ax\"\nt.nop\n.popsection\n.byte 1\n"
+		".section more,\"ax\"\n.balign 16\nt.nop\n.data\n.byte 1\n";
 	static const struct {
 		const struct zc_target *target;
 		uint64_t align;
@@ -638,6 +639,7 @@ test_dir_align_instructions(void)
 		CHECK_I64(result.status, 0);
 		CHECK_U64(run_section(&result, ".text")->align, rows[index].align);
 		CHECK_U64(run_section(&result, ".text.a")->align, rows[index].align);
+		CHECK_U64(run_section(&result, "pushed")->align, rows[index].align);
 		CHECK_U64(run_section(&result, "words")->align, 1);
 		CHECK_U64(run_section(&result, "more")->align, 16);
 		CHECK_U64(run_section(&result, ".data")->align, 1);

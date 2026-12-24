@@ -258,8 +258,12 @@ each. A service that is not started again releases the service it replaces.
 `halt`, `poweroff`, `reboot` and `shutdown` use the typed ZSV1 client. PID 1
 schedules the action only after the full `ZSV1 OK scheduled` and `ZSV1 END`
 response has been sent. Signals to PID 1: `SIGTERM` halts, `SIGINT` reboots,
-`SIGHUP` reloads the policy, and `SIGUSR2` (sent by the kernel on a thermal
-emergency) forces a power-off with shortened grace periods.
+`SIGUSR1` powers off, `SIGHUP` reloads the policy, and `SIGUSR2` (sent by the
+kernel on a thermal emergency) forces a power-off with shortened grace periods.
+Once the shutdown has begun, no other signal or request changes its action;
+only a thermal emergency turns it into a power-off.
+The `kill` built into the shell sends these, so an open root shell can stop the
+system when the disk that holds `poweroff` is gone.
 
 Init stops the services in the reverse of the loaded definition order (it is
 not a computed reverse dependency order), sending `SIGTERM`, waiting up to five
@@ -269,7 +273,11 @@ the same way, calls `sync()` and asks `/dev/system` for the final action
 kernel cannot cut the power, init halts instead. If the kernel refuses the
 action because the volumes cannot be written, init retries (every 5 seconds,
 then every 60 seconds, with a warning) and never halts or resets with the data
-unwritten.
+unwritten. A shutdown preparation that fails, or a power cut that the platform
+cannot make, also shows the text console again, even after a quiet boot
+(`kmsg=quiet`), so that init's warning and the kernel's line can be read once
+the display has gone back to the console. A display that its driver cannot give
+back to the console shows neither.
 
 ## Diagnostics
 

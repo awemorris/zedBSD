@@ -245,6 +245,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/select.c \
 	$(LIBBROWSER_DIR)/bind/range.c \
 	$(LIBBROWSER_DIR)/bind/event.c \
+	$(LIBBROWSER_DIR)/bind/abort.c \
 	$(LIBBROWSER_DIR)/bind/handler.c \
 	$(LIBBROWSER_DIR)/bind/timer.c \
 	$(LIBBROWSER_DIR)/bind/input.c \

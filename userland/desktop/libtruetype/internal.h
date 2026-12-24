@@ -36,10 +36,27 @@
  */
 #define TRUETYPE_PIXELS_MAX	1024U
 
+/*
+ * The widest and tallest box one glyph may have, in pixels.  A glyph may reach
+ * past its em, so the box is allowed twice the largest size.  The rasteriser
+ * keeps one row of coverage this wide, so both take their bound from here.
+ */
+#define TRUETYPE_BOX_MAX	(TRUETYPE_PIXELS_MAX * 2U)
+
 /* How deep a composite glyph may nest before it is called a loop. */
 #define TRUETYPE_COMPOSITE_DEPTH 8U
 
-/* How many points and contours one glyph may have. */
+/*
+ * The most points one outline read as vectors may have.
+ *
+ * A composite can name the same large component many times over and nest
+ * that eight deep, and a CFF charstring can call a subroutine over and
+ * over, so without a bound a small font could ask for an outline of
+ * billions of points.  No real glyph comes near this.
+ */
+#define CONTOUR_POINTS_MAX	65536U
+
+/* How many points and contours one glyph may have when it is drawn as a bitmap. */
 #define TRUETYPE_POINTS_MAX	4096U
 #define TRUETYPE_CONTOURS_MAX	256U
 
@@ -63,6 +80,51 @@ struct truetype_outline {
 	unsigned ends[TRUETYPE_CONTOURS_MAX];
 	unsigned point_count;
 	unsigned contour_count;
+};
+
+/*
+ * An INDEX of a CFF table: count objects, whose offsets (offset_size bytes
+ * each) count from the byte before base, so that the first object's offset
+ * is 1.
+ */
+struct truetype_cff_index {
+	const uint8_t *offsets;
+	const uint8_t *base;
+	uint32_t count;
+	uint32_t offset_size;
+	uint32_t data_size;
+};
+
+/*
+ * What the glyphs of one font DICT are drawn with: the local subroutines,
+ * and the matrix from the charstrings' units to the face's design units.
+ */
+struct truetype_cff_private {
+	struct truetype_cff_index subrs;
+	double matrix[6];
+};
+
+/*
+ * A face's CFF table, checked: it points into the face's data.
+ *
+ * It is made by truetype_cff_open() and written no more afterwards, so
+ * any number of threads may read it.
+ */
+struct truetype_cff {
+	const uint8_t *data;
+	uint32_t size;
+	struct truetype_cff_index charstrings;
+	struct truetype_cff_index globals;
+	struct truetype_cff_private *privates;
+	uint32_t private_count;
+
+	/* How far, in design units, the quadratic pieces of a curve may stray from it. */
+	double tolerance;
+
+	/* The FDSelect after its format byte (NULL: every glyph is of the first font DICT), and how many ranges format 3 has. */
+	const uint8_t *select;
+	unsigned select_format;
+	uint32_t select_ranges;
 };
 
 struct truetype_face {
@@ -94,6 +156,9 @@ struct truetype_face {
 	const uint8_t *cmap;
 	uint32_t cmap_size;
 
+	/* The CFF outlines of an "OTTO" font, read instead of loca and glyf; NULL for a glyf face. */
+	struct truetype_cff *cff;
+
 	/* The colour bitmaps (CBLC's index and CBDT's images); NULL in a face without them. */
 	const uint8_t *cblc;
 	uint32_t cblc_size;
@@ -107,7 +172,7 @@ struct truetype_face {
 
 	unsigned pixels;
 
-	/* Whether the outlines are made bold (truetype_set_bold, BUG-205): widened as vectors before they are drawn. */
+	/* Whether the outlines are made bold (truetype_set_bold): widened as vectors before they are drawn. */
 	unsigned bold;
 
 	/*
@@ -139,6 +204,17 @@ const struct truetype_face *truetype_resolve_const(
 
 int truetype_glyph_range(const struct truetype_face *face, unsigned glyph,
 			uint32_t *offset, uint32_t *length);
+
+/*
+ * The CFF outlines (cff.c): opens the table of a face whose em is
+ * units_per_em, and reads one glyph's contours, in design units, under
+ * the contract of truetype_contour_points().
+ */
+int truetype_cff_open(const uint8_t *data, uint32_t size,
+		      unsigned units_per_em, struct truetype_cff **result);
+void truetype_cff_close(struct truetype_cff *cff);
+int truetype_cff_points(const struct truetype_cff *cff, unsigned glyph,
+			struct truetype_glyph_outline *outline);
 
 int truetype_outline_load(struct truetype_face *face, unsigned glyph,
 			  struct truetype_outline *outline, unsigned depth);

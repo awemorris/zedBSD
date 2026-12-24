@@ -21,6 +21,7 @@ must be a multiple of the page size.
 is rounded up to a whole number of pages and must not be 0.
 .PP
 Mappings that are only partly inside the range are split.
+The locks on the locked pages of the range are removed with the mappings.
 All checks are made before anything is removed, so on failure no part
 of the range has been unmapped.
 Removing a range that has no mappings is not an error.
@@ -33,9 +34,6 @@ is set.
 .TP
 .B EACCES
 The range includes a stack, guard or heap region.
-.TP
-.B EBUSY
-The range contains pages that are wired in memory.
 .TP
 .B EINVAL
 .I len

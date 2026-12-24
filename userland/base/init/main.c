@@ -305,6 +305,7 @@ static int receive_request(int client, struct zsv1_request *request);
 static int send_service(int client, const struct service *service);
 static enum zsv1_service_state zsv1_state(enum service_state state);
 static int send_dependencies(int client, const char *list, enum zsv1_record_type type);
+static void install_signals(void);
 static void signal_handler(int number);
 static unsigned stop_grace_ms(void);
 static void note_emergency(void);
@@ -330,10 +331,8 @@ main(
 		return 1;
 	}
 
-	(void)signal(SIGHUP, signal_handler);
-	(void)signal(SIGINT, signal_handler);
-	(void)signal(SIGTERM, signal_handler);
-	(void)signal(SIGUSR2, signal_handler);
+	/* Takes the signals init answers. */
+	install_signals();
 
 	/*
 	 * An end of a child wakes the loops (BUG-715): the processes handed down
@@ -2580,6 +2579,19 @@ send_dependencies(
 	return 0;
 }
 
+/* Takes the signals init answers: reload, reboot, halt, power-off and the thermal emergency. */
+static void
+install_signals(
+	void)
+{
+	/* One handler reads the signal's number. */
+	(void)signal(SIGHUP, signal_handler);
+	(void)signal(SIGINT, signal_handler);
+	(void)signal(SIGTERM, signal_handler);
+	(void)signal(SIGUSR1, signal_handler);
+	(void)signal(SIGUSR2, signal_handler);
+}
+
 /* Supports the signal handler operation. */
 static void
 signal_handler(
@@ -2596,13 +2608,15 @@ signal_handler(
 	if (emergency_requested)
 		return;
 
-	/* A reload, a reboot or a halt. */
+	/* A reload, a reboot, a halt or a power-off. */
 	if (number == SIGHUP)
 		reload_requested = 1;
 	else if (number == SIGINT)
 		action_requested = INIT_ACTION_REBOOT;
 	else if (number == SIGTERM)
 		action_requested = INIT_ACTION_HALT;
+	else if (number == SIGUSR1)
+		action_requested = INIT_ACTION_POWEROFF;
 }
 
 /* The grace a stopping process gets now: shorter once the thermal emergency began. */
