@@ -681,7 +681,7 @@ vm_commit_lock(
 			over_half = 1;
 	}
 
-	/* A request only the reserve or the half of the limit refused is counted once. */
+	/* A user refused by the reserve alone, or past the half whatever else refused, is counted once. */
 	if (refused || over_half)
 		commit_stats.user_refused++;
 

@@ -12,7 +12,9 @@
  * go to swap; the pinned book holds what never leaves RAM, by kind.  Both
  * are bounded by limits that follow from the physical memory and the swap,
  * and an ordinary user stops short of them by a reserve that the superuser
- * and the kernel may still use.
+ * and the kernel may still use.  A locked anonymous page is in both books,
+ * so the limit of the swappable book is held against its reservation less
+ * the locked part, plus the pinned book.
  */
 
 #ifndef KERN_KERN_VM_COMMIT_H
@@ -73,7 +75,9 @@ enum vm_stall_site {
  * The books, in pages unless a name says otherwise.
  *
  * limit_pages is the limit T of the swappable book and used_pages the
- * anonymous reservation in it (the pinned memory counts against T as well).
+ * anonymous reservation in it (the pinned memory counts against T as well,
+ * so T is compared with used_pages less lock_anon_pages plus the pinned
+ * total).
  * physical_pages is what physical memory gives to T: the memory the books
  * were started with less the reserve.
  */
