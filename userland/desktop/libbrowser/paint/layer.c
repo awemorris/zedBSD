@@ -1945,8 +1945,9 @@ build_shadow(
 }
 
 /*
- * Tells whether the passes of a filter list can be drawn on the device: a blur,
- * or a shadow with a blur, needs the blur's pipeline.
+ * Tells whether the passes of a filter list can be drawn on the device: a blur
+ * of more than 0, or a shadow with one, needs the blur's pipeline (a blur of 0
+ * makes no pass).
  */
 int
 layer_filters_ready(
@@ -1961,7 +1962,7 @@ layer_filters_ready(
 	if (layers == NULL || layers->blur != VK_NULL_HANDLE)
 		return 1;
 	for (index = 0; index < count && index < CSS_FILTERS; index++) {
-		if (filters[index].kind == CSS_FILTER_BLUR)
+		if (filters[index].kind == CSS_FILTER_BLUR && filters[index].amount > 0.0f)
 			return 0;
 		if (filters[index].kind == CSS_FILTER_DROP_SHADOW && filters[index].blur > 0.0f)
 			return 0;
