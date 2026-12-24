@@ -1813,7 +1813,7 @@ vm_define_data_cached(
 	if (!vm_value_is_string(key) || vm_value_is_array_index(key, &index))
 		goto general;
 
-	/* The general definition, which may allocate the shape (an object that has the key already keeps its count, so it is not remembered below). */
+	/* The general definition, which may allocate the shape (an object that has the key already lays out no further slot, so it is not remembered below). */
 	before = target->shape;
 	status = vm_define_data(realm, object, key, value);
 	if (status != 0)
@@ -1821,8 +1821,8 @@ vm_define_data_cached(
 
 	/* Remembers a definition that only added the key as a data property with every attribute (what is there after it, whichever way it came). */
 	after = target->shape;
-	slot = vm_shape_count(before);
-	if (after == before || vm_shape_count(after) != slot + 1U)
+	slot = vm_shape_slot_count(before);
+	if (after == before || vm_shape_slot_count(after) != slot + 1U)
 		return 0;
 	if (!vm_shape_find(after, key, &index, &attributes) || index != slot || attributes != VM_PROPERTY_DEFAULT)
 		return 0;

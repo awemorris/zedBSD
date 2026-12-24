@@ -376,6 +376,9 @@ enum kwl_kind {
 	/* zxdg_output_manager_v1 and a wl_output's zxdg_output_v1, the output's logical place and size (protocol.c). */
 	KWL_XDG_OUTPUT_MANAGER,
 	KWL_XDG_OUTPUT,
+	/* kl_security_key_manager_v1 and its requests (key-ask-request.c, key-ask.c). */
+	KWL_SECURITY_KEY_MANAGER,
+	KWL_SECURITY_KEY_REQUEST,
 };
 
 /*
@@ -617,6 +620,13 @@ struct kwl_object {
 	uint32_t overlay_rate_count;
 	uint32_t overlay_rate;
 	uint64_t overlay_rate_ms;
+	/*
+	 * A window's: when the person last pressed a button, a key or a finger
+	 * in it (kwl_milliseconds' clock; 0: never).  A program whose security
+	 * key dialog ended without success is shown another only after that
+	 * (key-ask.c).
+	 */
+	uint64_t key_pressed_ms;
 	/* The OS module retains buffer descriptors or protocol params until final object retirement. */
 	void *gpu_private;
 	/* A gone client's buffer waiting in the server's retiring list (objects.c, BUG-239): the next one. */
@@ -781,6 +791,8 @@ struct kwl_object {
 	/* When the queued fences were committed, and whether a pass found one still pending. */
 	uint64_t fence_ms;
 	unsigned fence_waited;
+	/* Whether this pass found the queued image's fences done (display.c's check_fences). */
+	int fence_done;
 	/*
 	 * The System Menu (menu.c): an xdg_menu_v1's model; a toplevel's
 	 * xdg_toplevel_menu_v1 (whose own top names the toplevel back); and the
@@ -1122,6 +1134,12 @@ struct kwl_client {
 	 * (admin-ask.c).
 	 */
 	uint64_t pressed_ms;
+	/*
+	 * The path of the program that connected, read once at the connection
+	 * (NULL: not known).  It is shown and told apart by, and is no proof of
+	 * anything: a program may run another after connecting.
+	 */
+	char *program;
 };
 
 /* The drawings one KWL PERF window keeps the times of (five seconds at 60 frames and the quiet pictures, with room). */
@@ -2707,6 +2725,12 @@ struct kwl_server {
 	uint64_t overlay_log_second_ms;
 	unsigned overlay_log_lines;
 	unsigned overlay_log_skipped;
+
+	/* Not 0 while input given to the seat is not the person's hand here: a remote viewer's (netdisp.c), a key sent for an edit (edit.c). */
+	unsigned input_lent;
+
+	/* A security key thread did not end with the service: the process leaves without its ordinary exit (main.c). */
+	unsigned keys_left;
 };
 
 /*
@@ -2839,6 +2863,7 @@ int kwl_greeter_starting(void);
 void kwl_greeter_say(struct kwl_server *server, const char *text);
 void kwl_greeter_answer(struct kwl_server *server, unsigned request, int error);
 void kwl_greeter_keys_changed(struct kwl_server *server);
+void kwl_greeter_key_released(struct kwl_server *server);
 void kwl_greeter_sleep(struct kwl_server *server);
 int kwl_emit(struct kwl_client *client, uint32_t object, uint32_t opcode, const void *payload, size_t size);
 int kwl_emit_fd(struct kwl_client *client, uint32_t object, uint32_t opcode, const void *payload, size_t size, int descriptor);
@@ -2851,6 +2876,7 @@ int kwl_error_code(struct kwl_client *client, uint32_t object, uint32_t code, co
 int kwl_take_fd(struct kwl_client *client);
 void kwl_delete_id(struct kwl_client *client, uint32_t id);
 void kwl_client_destroy(struct kwl_client *client);
+char *kwl_client_program(struct kwl_client *client);
 struct kwl_object *kwl_find(struct kwl_client *client, uint32_t id);
 struct kwl_object *kwl_create(struct kwl_client *client, uint32_t id, enum kwl_kind kind, uint32_t version);
 struct kwl_object *kwl_create_server(struct kwl_client *client, enum kwl_kind kind, uint32_t version);
@@ -3187,6 +3213,22 @@ int kwl_admin_ask_motion(struct kwl_server *server);
 int kwl_admin_ask_holds(struct kwl_server *server);
 void kwl_admin_ask_power(struct kwl_server *server);
 
+/* The security keys: the request objects, their progress and their dialog (key-ask-request.c, key-ask.c). */
+int kwl_key_ask_bind(struct kwl_object *object);
+int kwl_key_ask_object_request(struct kwl_object *object, uint32_t opcode, const unsigned char *bytes, size_t size);
+int kwl_key_ask_available(struct kwl_server *server);
+void kwl_key_ask_tick(struct kwl_server *server);
+void kwl_key_ask_close(struct kwl_server *server, unsigned cause, const char *why);
+void kwl_key_ask_gone(struct kwl_object *object);
+void kwl_key_ask_client_gone(struct kwl_client *client);
+void kwl_key_ask_keys_changed(struct kwl_server *server);
+int kwl_key_ask_showing(void);
+int kwl_key_ask_holds(struct kwl_server *server);
+void kwl_key_ask_pressed(struct kwl_object *surface);
+int kwl_key_ask_button(struct kwl_server *server, uint32_t button, uint32_t state);
+int kwl_key_ask_motion(struct kwl_server *server);
+int kwl_key_ask_key(struct kwl_server *server, uint32_t key, uint32_t state);
+
 /* The system dialogs, which take every input: whether one shows, and whether it holds the input (system-dialog.c). */
 int kwl_system_dialog_showing(void);
 int kwl_system_dialog_holds(struct kwl_server *server);
@@ -3279,6 +3321,7 @@ void kwl_home_tick(struct kwl_server *server);
 int kwl_home_axis(struct kwl_server *server, int32_t vertical, int32_t horizontal);
 int kwl_home_launched(struct kwl_server *server, int32_t *rect);
 int kwl_home_open_app(struct kwl_server *server, const char *name, const char *via, int *running);
+int kwl_home_app_named(struct kwl_server *server, const char *path, char *name, size_t size);
 void kwl_home_dismiss(struct kwl_server *server, const char *via);
 void kwl_home_toggle(struct kwl_server *server, const char *via);
 /* Draws App Home for the plain look: an opaque ground and the content, with no animation, floor, shadow, spotlight or reflection (home.c). */

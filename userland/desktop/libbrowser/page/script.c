@@ -1411,6 +1411,7 @@ script_prefetched_prepare(
 	struct page_prefetched *entry)
 {
 	int encoding;
+	int refused;
 
 	/* Only a script whose response is one a script runs. */
 	if (entry->kind != NET_FETCH_SCRIPT || entry->error != 0 || entry->status < 200 || entry->status > 299)
@@ -1420,6 +1421,11 @@ script_prefetched_prepare(
 	if (entry->bytes.length < SCRIPT_PREPARE_MIN || entry->cors != PAGE_CORS_NONE)
 		return;
 	if (entry->waiter != NULL || entry->page->script_jobs_ended || entry->script_job != NULL)
+		return;
+
+	/* Nor one whose type a response that forbids sniffing does not allow to run. */
+	refused = page_nosniff_refuses(NET_FETCH_SCRIPT, wb_buffer_string(&entry->mime), entry->mime.length, (const char *)entry->headers.data, entry->headers.length);
+	if (refused)
 		return;
 
 	/* Begun with the encoding known so far; without it the script is parsed where it runs. */
@@ -1964,6 +1970,7 @@ page_start_scripts(
 	host.caret_rect = page_caret_rect;
 	host.position_at = page_position_at;
 	host.text_rects = page_text_rects;
+	host.selection_changed = page_selection_changed;
 	host.grid_tracks = page_grid_tracks;
 	host.document_size = page_document_size;
 	host.scroll = page_scroll;
@@ -1975,6 +1982,8 @@ page_start_scripts(
 	host.scroll_reveal = page_auto_reveal;
 	host.snap_place = page_snap_place;
 	host.scroll_rest = page_snap_rest;
+	host.scroll_script = page_scroll_motion_script;
+	host.scroll_motion = page_scroll_motion_step;
 	host.rendering = page_rendering;
 	host.yield = page_yield;
 	host.frame_count = page_frame_count;
@@ -2020,6 +2029,9 @@ page_start_scripts(
 	host.view_transition_duration = page_view_transition_duration;
 	host.view_transition_style = page_view_transition_style;
 	host.fonts_load = page_fonts_load;
+	host.fonts_declare = page_fonts_declare;
+	host.fonts_drop = page_fonts_drop;
+	host.fonts_state = page_fonts_state;
 	host.view_transition_time = page_view_transition_time;
 	host.animation_tick = page_animation_tick;
 	host.animation_catch_up = page_animation_catch_up;
@@ -2034,6 +2046,9 @@ page_start_scripts(
 	host.link_sheet_state = page_sheets_link_state;
 	host.sheets_generation = page_sheets_frame_generation;
 	host.sheets_came = page_sheets_came;
+
+	/* A frame keeps its style engine as the page does, unless the cache of style and layout is off. */
+	host.keep_styles = page_cache_mode() != PAGE_CACHE_OFF;
 
 	/* The window's interfaces live as long as it does, so they are made among the old cells. */
 	vm_heap_pretenure_begin(page->heap);
@@ -3271,6 +3286,7 @@ page_script_fetch_cors_now(
 	struct wb_buffer header;
 	struct wb_buffer rules;
 	int policy;
+	int refused;
 	int failed;
 	int error;
 
@@ -3304,16 +3320,26 @@ page_script_fetch_cors_now(
 			error = failed;
 	}
 
-	/* Only an ok response is judged. */
-	*status = error == 0 ? response.status : 0;
-	if (error == 0 && response.status >= 200 && response.status <= 299)
-		error = script_cors_check(page, cors, wb_buffer_string(&origin), response.url.length != 0 ? wb_buffer_string(&response.url) : location, (const char *)response.headers.data, response.headers.length);
-	if (error == 0)
-		error = wb_buffer_append(bytes, response.body.data, response.body.length);
+	/* The URL the response came from is kept even for one refused below, whose redirect is still told of. */
 	if (error == 0) {
 		wb_buffer_clear(final_url);
 		error = wb_buffer_append(final_url, response.url.data, response.url.length);
 	}
+
+	/* Only an ok response is judged. */
+	*status = error == 0 ? response.status : 0;
+	if (error == 0 && response.status >= 200 && response.status <= 299)
+		error = script_cors_check(page, cors, wb_buffer_string(&origin), response.url.length != 0 ? wb_buffer_string(&response.url) : location, (const char *)response.headers.data, response.headers.length);
+
+	/* An ok response that forbids sniffing runs only as a JavaScript one. */
+	if (error == 0 && response.status >= 200 && response.status <= 299) {
+		refused = page_nosniff_judge(window, NET_FETCH_SCRIPT, response.url.length != 0 ? wb_buffer_string(&response.url) : location,
+		    wb_buffer_string(&response.content_type), response.content_type.length, (const char *)response.headers.data, response.headers.length);
+		if (refused)
+			error = EACCES;
+	}
+	if (error == 0)
+		error = wb_buffer_append(bytes, response.body.data, response.body.length);
 	if (error == 0) {
 		wb_buffer_clear(mime);
 		error = wb_buffer_append(mime, response.content_type.data, response.content_type.length);
@@ -4517,7 +4543,7 @@ page_run_script_element(
 	uint32_t column)
 {
 	struct page *page;
-	struct dom_attribute *src;
+	struct vm_string *src;
 	struct dom_attribute *defer;
 	struct dom_attribute *async;
 	struct dom_node *child;
@@ -4529,6 +4555,7 @@ page_run_script_element(
 	int runs;
 	int module;
 	int empty;
+	int svg;
 	int failed;
 	int canceled;
 	int allowed;
@@ -4539,7 +4566,9 @@ page_run_script_element(
 	page = context;
 	runs = page_script_classic(script);
 	module = !runs && page_script_module(script);
-	empty = dom_attribute_ascii(script, "src") == NULL;
+	svg = script->ns == DOM_NS_SVG;
+	src = dom_script_source(script);
+	empty = src == NULL;
 	for (child = script->node.first_child; empty && child != NULL; child = child->next) {
 		if ((child->type == DOM_TEXT || child->type == DOM_CDATA_SECTION) &&
 		    ((const struct dom_character_data *)child)->data.length != 0)
@@ -4550,25 +4579,33 @@ page_run_script_element(
 		return 0;
 	}
 
-	/* Modules wait until parsing ends; classic scripts keep parser order. */
+	/* Modules wait until parsing ends; classic scripts keep parser order.  An SVG module's file is not supported. */
 	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+	if (module && svg)
+		return 0;
 	if (module)
 		return page_module_enqueue(page, NULL, script);
 
-	/* A classic script for browsers without modules does not run. */
-	if (dom_attribute_ascii(script, "nomodule") != NULL)
+	/* A classic script for browsers without modules does not run (nomodule means nothing on an SVG one). */
+	if (!svg && dom_attribute_ascii(script, "nomodule") != NULL)
 		return 0;
 
-	/* Its src, and for an external one whether it is deferred or async. */
-	error = script_attribute(page, script, "src", &src);
-	if (error != 0)
-		return error;
+	/* For an external one whether it is deferred or async (an SVG one is never deferred). */
+	error = 0;
 	defer = NULL;
 	async = NULL;
 	if (src != NULL) {
-		error = script_attribute(page, script, "defer", &defer);
+		if (!svg)
+			error = script_attribute(page, script, "defer", &defer);
 		if (error == 0)
 			error = script_attribute(page, script, "async", &async);
+		if (error != 0)
+			return error;
+	}
+
+	/* The src is rooted until the script is through with it: a listener that runs in the wait for the sheets may change the attribute. */
+	if (src != NULL) {
+		error = vm_heap_add_root(page->heap, (struct vm_cell **)&src);
 		if (error != 0)
 			return error;
 	}
@@ -4576,32 +4613,44 @@ page_run_script_element(
 	/* The style sheets linked before it block a parser-blocking one (a deferred one waits for them after the parse, an async one for none). */
 	if (defer == NULL && async == NULL) {
 		error = page_wait_sheets(page);
-		if (error != 0)
+		if (error != 0) {
+			if (src != NULL)
+				vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
 			return error;
+		}
 	}
 
 	/* A script with a src runs the file. */
 	if (src != NULL) {
 		/* A parser-inserted external classic script with defer (and not async) waits until parsing ends. */
-		if (defer != NULL && async == NULL)
-			return script_defer(page, script, src->value);
+		if (defer != NULL && async == NULL) {
+			error = script_defer(page, script, src);
+			vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
+			return error;
+		}
 
 		/* A parser-inserted external classic script with async is fetched while the parse goes on and runs after it. */
-		if (async != NULL)
-			return script_prepare_external(page, page->window, script, src->value, 1);
+		if (async != NULL) {
+			error = script_prepare_external(page, page->window, script, src, 1);
+			vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
+			return error;
+		}
 
 		/* The element hears error when its script could not be fetched, otherwise load after it ran; it is rooted, as the script may remove it. A fatal external-script failure must also stop the parser. */
 		error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
-		if (error != 0)
+		if (error != 0) {
+			vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
 			return error;
+		}
 		error = bind_window_enter_script(page->window, script, &scope);
 		if (error == 0) {
-			error = script_run_file(page, script, src->value, &failed);
+			error = script_run_file(page, script, src, &failed);
 			bind_window_leave_script(page->window, &scope);
 		}
 		if (error == 0 && !page->window->detached)
 			error = bind_fire_event(page->window, &script->node, failed ? "error" : "load", 0, &canceled);
 		vm_heap_remove_root(page->heap, (struct vm_cell **)&script);
+		vm_heap_remove_root(page->heap, (struct vm_cell **)&src);
 		if (error != 0)
 			return error;
 
@@ -5239,6 +5288,10 @@ script_take_ahead(
 	    (const char *)ahead->headers.data, ahead->headers.length) != 0) {
 		entry->failed = 1;
 		entry->fail_error = EACCES;
+	} else if (page_nosniff_judge(script_entry_window(entry), NET_FETCH_SCRIPT, ahead->final_url != NULL ? ahead->final_url : entry->location,
+	    wb_buffer_string(&ahead->mime), ahead->mime.length, (const char *)ahead->headers.data, ahead->headers.length)) {
+		entry->failed = 1;
+		entry->fail_error = EACCES;
 	} else {
 		/* The script prepared from the bytes, or one begun from them now, else their text. */
 		entry->prepared = script_prefetched_prepared(ahead, entry->element);
@@ -5615,11 +5668,15 @@ script_prepare_external(
 		begun = wb_stats_now_us();
 		if (cors != PAGE_CORS_NONE && remote)
 			error = page_script_fetch_cors_now(page, window, script, cors, entry->location, &bytes, &final, &content_type, &status);
+		else if (strncmp(entry->location, "blob:", 5U) == 0)
+			error = page_script_fetch_blob(page, window, entry->location, &bytes, &final, &content_type, &status);
 		else
 			error = page_window_fetch_now(page, NULL, entry->location, NET_FETCH_SCRIPT, entry->rules, &bytes, &final, &content_type, &status);
 
-		/* A redirect the policies do not allow is a script they refused. */
-		if ((error == 0 || error == EPERM) && remote && final.length != 0) {
+		/* A redirect the policies do not allow is a script they refused; one its response fails still tells of its redirect. */
+		if ((error == 0 || error == EPERM || error == EACCES) &&
+		    remote &&
+		    final.length != 0) {
 			judged = bind_csp_script_redirected(window, script, entry->rules, entry->location, wb_buffer_string(&final), &refused);
 			if (judged != 0)
 				error = judged;
@@ -6039,6 +6096,7 @@ script_arrived(
 	const char *reached;
 	char *location;
 	int refused;
+	int sniffed;
 	int judged;
 	int begun;
 	int error;
@@ -6069,6 +6127,14 @@ script_arrived(
 	/* A crossorigin script is read only when its response lets its origin read it. */
 	if (error == 0 && entry->cors != PAGE_CORS_NONE)
 		error = script_cors_check(entry->page, entry->cors, entry->cors_origin, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location, (const char *)response->headers.data, response->headers.length);
+
+	/* A response that forbids sniffing its type runs only as a JavaScript one. */
+	if (error == 0) {
+		sniffed = page_nosniff_judge(script_entry_window(entry), NET_FETCH_SCRIPT, response->url.length != 0 ? wb_buffer_string(&response->url) : entry->location,
+		    wb_buffer_string(&response->content_type), response->content_type.length, (const char *)response->headers.data, response->headers.length);
+		if (sniffed)
+			error = EACCES;
+	}
 	if (error == 0) {
 		location = strdup(wb_buffer_string(&response->url));
 		if (location == NULL) {
@@ -7434,6 +7500,30 @@ script_kind(
 	return SCRIPT_KIND_NONE;
 }
 
+/*
+ * Tells whether a MIME essence is one of the JavaScript types, whatever its case.
+ */
+int
+page_script_mime_javascript(
+	const char *essence,
+	size_t length)
+{
+	size_t index;
+	int same;
+
+	/* Each of the types a classic script may have. */
+	for (index = 0; script_types[index] != NULL; index++) {
+		if (strlen(script_types[index]) != length)
+			continue;
+		same = script_scan_starts((const unsigned char *)essence, length, 0, script_types[index]);
+		if (same)
+			return 1;
+	}
+
+	/* Another type. */
+	return 0;
+}
+
 /* Tells whether a script asks for the module path. */
 int
 page_script_module(
@@ -7568,9 +7658,12 @@ script_run_file(
 	if (error == 0 && !blocked)
 		error = script_fetch_file(page, element, wb_buffer_string(&href), wb_buffer_string(&rules), &bytes, &location, &mime, &prepared);
 
-	/* A redirect the policies do not allow is a script they refused (only a web one is redirected). */
+	/* A redirect the policies do not allow is a script they refused (only a web one is redirected); one its response fails still tells of its redirect. */
 	remote = resolved.length != 0 && net_loader_takes(wb_buffer_string(&resolved));
-	if (!blocked && (error == 0 || error == EPERM) && remote && location.length != 0) {
+	if (!blocked &&
+	    (error == 0 || error == EPERM || error == EACCES) &&
+	    remote &&
+	    location.length != 0) {
 		status = bind_csp_script_redirected(page->window, element, wb_buffer_string(&rules), wb_buffer_string(&resolved), wb_buffer_string(&location), &refused);
 		if (status != 0) {
 			error = status;
@@ -7703,6 +7796,7 @@ script_fetch_file(
 	int status;
 	int given;
 	int cors;
+	int refused;
 	int error;
 
 	/* The script's location, resolved as the view resolved it when it fetched the scripts ahead, and what was fetched ahead in its mode. */
@@ -7730,6 +7824,13 @@ script_fetch_file(
 		}
 	}
 
+	/* An object URL names a Blob the script side holds, not a place to fetch from. */
+	if (error == 0 && entry == NULL && strncmp(wb_buffer_string(&location), "blob:", 5U) == 0) {
+		error = page_script_fetch_blob(page, page->window, wb_buffer_string(&location), bytes, final_url, mime, &status);
+		wb_buffer_release(&location);
+		return error;
+	}
+
 	/* A crossorigin script not fetched ahead is fetched now as the CORS request it is. */
 	if (error == 0 && entry == NULL && cors != PAGE_CORS_NONE && net_loader_takes(wb_buffer_string(&location))) {
 		error = page_script_fetch_cors_now(page, page->window, element, cors, wb_buffer_string(&location), bytes, final_url, mime, &status);
@@ -7741,7 +7842,10 @@ script_fetch_file(
 
 	/* A script fetched ahead ends as its fetch ended, without the network; a CORS one's ok response is judged as one fetched now is. */
 	if (entry != NULL) {
-		if (entry->error == 0 && entry->status >= 200 && entry->status <= 299 && cors != PAGE_CORS_NONE)
+		/* The URL the bytes came from, given for a response that is then refused too, whose redirect is still told of. */
+		if (entry->final_url != NULL)
+			error = wb_buffer_append_string(final_url, entry->final_url);
+		if (error == 0 && entry->error == 0 && entry->status >= 200 && entry->status <= 299 && cors != PAGE_CORS_NONE)
 			error = script_cors_check(page, cors, entry->cors_origin, entry->final_url != NULL ? entry->final_url : wb_buffer_string(&location),
 			    (const char *)entry->headers.data, entry->headers.length);
 		wb_buffer_release(&location);
@@ -7751,6 +7855,12 @@ script_fetch_file(
 			return entry->error;
 		if (entry->status < 200 || entry->status > 299)
 			return EINVAL;
+
+		/* A response that forbids sniffing its type runs only as a JavaScript one. */
+		refused = page_nosniff_judge(page->window, NET_FETCH_SCRIPT, entry->final_url != NULL ? entry->final_url : entry->location,
+		    wb_buffer_string(&entry->mime), entry->mime.length, (const char *)entry->headers.data, entry->headers.length);
+		if (refused)
+			return EACCES;
 
 		/* The script prepared from its bytes, or the bytes, copied for the caller, and their Content-Type. */
 		*prepared = script_prefetched_prepared(entry, element);
@@ -7762,13 +7872,6 @@ script_fetch_file(
 		error = wb_buffer_append(mime, entry->mime.data, entry->mime.length);
 		if (error != 0)
 			return error;
-
-		/* The URL they came from. */
-		if (entry->final_url != NULL) {
-			error = wb_buffer_append_string(final_url, entry->final_url);
-			if (error != 0)
-				return error;
-		}
 
 		/* Succeeded: the bytes fetched ahead. */
 		return 0;
@@ -7783,6 +7886,71 @@ script_fetch_file(
 		return EINVAL;
 
 	/* Succeeded: the bytes are read. */
+	return 0;
+}
+
+/*
+ * Reads the Blob an object URL (blob:...) names as a script's response: its
+ * bytes, its type as the Content-Type, the URL itself and status 200.  The
+ * table of the window asking is read first; a frame of the page's origin
+ * reads the page's own URLs too.  The bytes are copied now, so a URL revoked
+ * after the script asked for it still runs.  Returns 0, ENOENT (revoked,
+ * never made, a MediaSource's or another origin's), ENOMEM or EIO.
+ */
+int
+page_script_fetch_blob(
+	struct page *page,
+	struct bind_window *window,
+	const char *url,
+	struct wb_buffer *bytes,
+	struct wb_buffer *final_url,
+	struct wb_buffer *mime,
+	int *status)
+{
+	struct wb_buffer origin;
+	struct wb_buffer own;
+	int given;
+	int differs;
+	int opaque;
+	int error;
+
+	/* No status until the Blob is read; the window's own table first. */
+	*status = 0;
+	error = bind_object_url_bytes(window, url, bytes);
+
+	/* The page's object URLs are read only for a frame that is of the page's origin (an about:blank one takes it). */
+	if (error == ENOENT && window != page->window) {
+		wb_buffer_init(&origin);
+		wb_buffer_init(&own);
+		given = 0;
+		error = bind_window_request_origin(window, &origin, &given);
+		if (error == 0 && given) {
+			error = page_origin_text(page, &own);
+			if (error == 0) {
+				opaque = strcmp(wb_buffer_string(&origin), "null");
+				differs = strcmp(wb_buffer_string(&origin), wb_buffer_string(&own));
+				if (opaque == 0 || differs != 0)
+					error = ENOENT;
+			}
+		}
+		wb_buffer_release(&own);
+		wb_buffer_release(&origin);
+		if (error == 0) {
+			window = page->window;
+			error = bind_object_url_bytes(window, url, bytes);
+		}
+	}
+
+	/* The Blob's type, and the URL as the script's own. */
+	if (error == 0)
+		error = bind_object_url_type(window, url, mime);
+	if (error == 0)
+		error = wb_buffer_append_string(final_url, url);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the Blob answered as a response that is OK. */
+	*status = 200;
 	return 0;
 }
 

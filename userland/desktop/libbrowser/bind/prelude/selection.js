@@ -5,7 +5,9 @@
   // ---- Selection, getSelection() of Window and Document: the window's document has one selection, empty or holding one live Range (the object a
   // script gave to addRange, or one made here) and its direction; the Range's own repair keeps it right through the changes of the tree.
   // What clipboard.js asks of the selection of a document: the node its focus is in (or null), its text, and to select everything.
-  var SELECTION = { focus: function () { return null; }, text: function () { return ''; }, all: function () { }, rendered: null, modify: null };
+  // editing.js asks it too for the selection's ends, puts the caret where an edit left it and moves it for the keys.
+  var SELECTION = { focus: function () { return null; }, text: function () { return ''; }, all: function () { }, rendered: null, modify: null,
+                    points: function () { return null; }, put: function () { }, move: function () { } };
   if (typeof g.Range === 'function' && typeof g.AbstractRange === 'function' && typeof g.Document === 'function') (function () {
     var TOKEN = {}, AR = g.AbstractRange.prototype, R = g.Range.prototype, SAFE_RANGE = g.Range;
     function getter(proto, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, name).get); }
@@ -17,8 +19,9 @@
     var COMPARE_POINT = UNCURRY(R.comparePoint), INTERSECTS = UNCURRY(R.intersectsNode), DELETE_CONTENTS = UNCURRY(R.deleteContents),
         NODE_TYPE = getter(g.Node.prototype, 'nodeType'), PARENT_NODE = getter(g.Node.prototype, 'parentNode'),
         PREVIOUS_SIBLING = getter(g.Node.prototype, 'previousSibling'), DATA_LENGTH = getter(g.CharacterData.prototype, 'length');
-    // The state of each window's document: range (null when empty), backward, whether a selectionchange is queued, and the
-    // column the last move by lines or paragraphs kept (null, or its x and the selection it left).
+    // The state of each window's document: range (null when empty), backward, whether a selectionchange is queued, the
+    // column the last move by lines or paragraphs kept (null, or its x and the selection it left), and the ends it was last
+    // set with (a script may move the range itself, which these keep apart).
     var states = new SAFE_WEAK_MAP();
     function state(sel) {
       var st = WEAK_MAP_GET(states, sel);
@@ -48,13 +51,28 @@
       return backward ? [end[0], end[1], start[0], start[1]] : [start[0], start[1], end[0], end[1]];
     }
     function sameEnds(a, b) { return a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3]; }
-    function set(st, range, backward) {
+    // Whether a selection is painted: a range of text, or a caret in the host that has the focus.
+    function seen(st, r, backward) {
       var host;
+      if (!r) return false;
+      if (!COLLAPSED(r)) return true;
+      host = hostOf(backward ? START_NODE(r) : END_NODE(r));
+      return !!host && hostOf(st.doc.activeElement) === host;
+    }
+    function set(st, range, backward) {
+      var host, next, held, same, paint;
       // A selection that changes forgets the column (one set where it already is does not).
       if (st.column && (!range || !sameEnds(st.column.ends, ends(range, !!backward)))) st.column = null;
+      // A selection set where it already is (as it was last set, and as its range is now) changes nothing: no event, no paint.
+      next = range ? ends(range, !!backward) : null;
+      held = live(st);
+      same = range ? !!held && !!st.at && sameEnds(st.at, next) && sameEnds(ends(held, st.backward), next) : !held;
+      paint = !same && (seen(st, held, st.backward) || seen(st, range, !!backward));
       st.range = range;
       st.backward = !!backward;
-      changed(st);
+      st.at = next;
+      native.selectionChanged(range, st.backward, paint);
+      if (!same) changed(st);
       host = range ? hostOf(backward ? START_NODE(range) : END_NODE(range)) : null;
       if (host && ELEMENT_FOCUS && st.doc.activeElement !== host) ELEMENT_FOCUS(host);
     }
@@ -84,7 +102,7 @@
     function isNode(v) { try { NODE_TYPE(v); } catch (e) { return false; } return true; }
     function Selection(token = undefined, doc) {
       if (token !== TOKEN) throw new TypeError('Illegal constructor');
-      WEAK_MAP_SET(states, this, { doc: doc, range: null, backward: false, queued: false, column: null });
+      WEAK_MAP_SET(states, this, { doc: doc, range: null, backward: false, queued: false, column: null, at: null });
     }
     tag(Selection, 'Selection');
     function accessor(name, f) {
@@ -160,7 +178,7 @@
     var DIRECTIONS = { __proto__: null, 'forward': 1, 'backward': 1, 'left': 1, 'right': 1 };
     var GRANULARITIES = { __proto__: null, 'character': 1, 'word': 1, 'sentence': 1, 'line': 1, 'paragraph': 1, 'lineboundary': 1, 'sentenceboundary': 1, 'paragraphboundary': 1, 'documentboundary': 1 };
     function keyword(v) { return v === undefined ? '' : STRING_TO_LOWER_CASE(`${v}`); }
-    def(Selection.prototype, 'modify', function modify(alter = undefined, direction = undefined, granularity = undefined) {
+    var MODIFY = function modify(alter = undefined, direction = undefined, granularity = undefined) {
       var st = state(this), r, a = keyword(alter), d = keyword(direction), unit = keyword(granularity), move, b, to, at, column = null;
       r = live(st);
       if (!ALTERS[a] || !DIRECTIONS[d] || !GRANULARITIES[unit] || !r || !SELECTION.modify) return;
@@ -181,7 +199,8 @@
         set(st, b[0], b[1]);
       }
       if ((unit === 'line' || unit === 'paragraph') && st.range) st.column = { x: to.column, ends: ends(st.range, st.backward) };
-    });
+    };
+    def(Selection.prototype, 'modify', MODIFY);
     // containsNode(node, allowPartialContainment): whether the selection holds all of the node (both of its places in its parent lie
     // within the range, or for character data both ends of its characters do), or with allowPartialContainment any of it.
     def(Selection.prototype, 'containsNode', function containsNode(node, allowPartialContainment = false) {
@@ -225,6 +244,24 @@
     }
     def(g, 'getSelection', function getSelection() { return selectionOf(g.document); });
     def(g.Document.prototype, 'getSelection', function getSelection() { return selectionOf(this); });
+    // What the engine asks of the window's selection: put the caret where a press landed (0, a null node empties it), or give
+    // its text (1).
+    native.setSelectionHook(function (what, node, off) {
+      var s = selectionOf(g.document);
+      if (!s) return '';
+      if (what === 0) { collapse.call(s, node, off); return ''; }
+      return rendered(live(state(s)));
+    });
+    // The ends of the document's selection in tree order, or null.
+    SELECTION.points = function (doc) {
+      var s = selectionOf(doc), r = s && live(state(s));
+      return r ? [START_NODE(r), START_OFFSET(r), END_NODE(r), END_OFFSET(r)] : null;
+    };
+    SELECTION.put = function (doc, node, off) { var s = selectionOf(doc); if (s) REFLECT_APPLY(collapse, s, [node, off]); };
+    SELECTION.move = function (doc, alter, direction, granularity) {
+      var s = selectionOf(doc);
+      if (s) REFLECT_APPLY(MODIFY, s, [alter, direction, granularity]);
+    };
     SELECTION.focus = function (doc) { var s = selectionOf(doc), st = s && state(s), r = st && live(st); return !r ? null : st.backward ? START_NODE(r) : END_NODE(r); };
     SELECTION.text = function (doc) { var s = selectionOf(doc), r = s && live(state(s)); return rendered(r); };
     SELECTION.all = function (doc) {

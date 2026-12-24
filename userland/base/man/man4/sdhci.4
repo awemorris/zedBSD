@@ -29,9 +29,8 @@ programmed I/O and polls the interrupt status register; it uses no DMA and
 takes no interrupt.
 The registers are reached with 32-bit accesses only.
 .PP
-The card is brought up once, when the controller is attached during the boot.
-The kernel does not watch the slot after that, so a card that is inserted later
-is not found.
+The card is brought up when the controller is attached during the boot, and
+again when a card is put into a watched slot later (see below).
 The driver resets the controller, powers the bus at 3.3 V, or at 3.0 V or 1.8 V when the capabilities register
 lists only those, and identifies the card at 400 kHz.
 It reads the size of the card from its CSD, selects the card, and raises the
@@ -68,10 +67,31 @@ does not answer itself.
 .PP
 When a run fails, the driver brings the card back to the transfer state, and
 moves the run again one block at a time, with up to three tries for each block.
-A card that cannot be brought back is initialized again.
-When that fails too, the card is marked failed and every later request fails
-with
-.BR EIO .
+A card that cannot be brought back is initialized again, and goes on only when
+its identity (the CID) is the one the disk was published for.
+The initialization is tried up to three times, except when another card
+answers or no card powers up.
+When that fails too, or another card is in the slot, the card is taken as taken
+out: the disk is closed, every later request fails with
+.BR ENXIO ,
+and a mount of the disk can only be released by force.
+.SS Cards taken out and put in
+Once the root file system is mounted, the kernel watches the slot of each
+controller that had a card at the boot.
+No platform that uses the driver gives the watcher a card detect line, so
+every five seconds, unless a read or a write went through in the last five
+seconds, the card is asked for its status.
+A card that does not answer is asked twice more, and then initialized again
+with up to three tries; the same card goes on.
+A card that does not come back, or another card in the slot, is taken as taken
+out, as above.
+Once nothing holds the disk any more, such as after its mounts are released,
+the disk is destroyed.
+Then the slot is tried every five seconds, and a card found there is published
+as a new disk, whose partition table is read; it is never joined to the old
+disk.
+A slot that had no card at the boot is not watched, so a card put into it
+afterwards is not used until the next boot.
 .SS Raspberry Pi 4 and Raspberry Pi 5
 The platform takes the address of the controller from the boot handoff and
 attaches it at boot as unit 0.
@@ -166,6 +186,11 @@ The card did not power up in two seconds.
 .B sdhci: clock transfer %u
 The step of the initialization that failed, with its error number.
 .TP
+.B sdhci: another card is in the slot of %s
+The card initialized again after an error is not the one the disk was published
+for.
+Nothing is written to it.
+.TP
 .B sdhci: init error=%u status=%x present=%x
 The initialization failed and the controller was left without a disk.
 .TP
@@ -189,6 +214,21 @@ A transfer failed, or succeeded after a failure.
 .B sdhci: the card could not be initialized again (error %d); failing every later transfer
 The recovery after a failed transfer.
 The second message marks the card as failed.
+.TP
+.B sdhci: the card does not answer (error %d); failing every later transfer
+The check of a watched slot gave the card up.
+.TP
+.B mmc-slot: mmcblkN: the card is gone
+.TP
+.B mmc-slot: a card is in, published as %s
+A card was taken out of a watched slot, or put into it.
+.TP
+.B sdhci: the slot is not watched (%d)
+.TP
+.B sdhci-acpi: %s is not watched (%d)
+.TP
+.B mmc-slot: the slots are not watched (%d)
+The disk works, but a card taken out is not noticed until a transfer fails.
 .TP
 .B sdhci: op=%u lba=%llu count=%u error=%d
 A request failed.

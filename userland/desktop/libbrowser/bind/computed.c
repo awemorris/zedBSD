@@ -186,6 +186,7 @@ enum computed_property {
 	COMPUTED_ANIMATION_PLAY_STATE,
 	COMPUTED_ANIMATION_ITERATION_COUNT,
 	COMPUTED_ANIMATION_DIRECTION,
+	COMPUTED_TRANSFORM_BOX,
 	COMPUTED_ISOLATION,
 	COMPUTED_OVERLAY,
 	COMPUTED_ANIMATION_TIMING_FUNCTION,
@@ -777,6 +778,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "outline-offset", COMPUTED_OUTLINE_OFFSET },
 	{ "transform", COMPUTED_TRANSFORM },
 	{ "transform-origin", COMPUTED_TRANSFORM_ORIGIN },
+	{ "transform-box", COMPUTED_TRANSFORM_BOX },
 	{ "perspective", COMPUTED_PERSPECTIVE },
 	{ "offset-rotate", COMPUTED_OFFSET_ROTATE },
 	{ "offset-path", COMPUTED_OFFSET_PATH },
@@ -870,6 +872,9 @@ static const char *const computed_shape_boxes[] = {
 
 /* The names of object-fit, by enum css_object_fit. */
 static const char *const computed_object_fits[] = { "fill", "contain", "cover", "none", "scale-down" };
+
+/* The names of transform-box, by enum css_transform_box. */
+static const char *const computed_transform_boxes[] = { "view-box", "content-box", "border-box", "fill-box", "stroke-box" };
 
 /* The names of container-type, by enum css_container_type. */
 static const char *const computed_container_types[] = { "normal", "inline-size", "size" };
@@ -5058,6 +5063,9 @@ computed_write_keyword(
 	case COMPUTED_ANIMATION_ITERATION_COUNT:
 	case COMPUTED_ANIMATION_DIRECTION:
 		error = computed_animation_list(style, property, out);
+		break;
+	case COMPUTED_TRANSFORM_BOX:
+		error = computed_name(computed_transform_boxes, 5, style->transform_box, out);
 		break;
 	case COMPUTED_ISOLATION:
 		error = computed_ascii(style->isolation == 1 ? "isolate" : "auto", out);

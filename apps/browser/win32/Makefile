@@ -70,6 +70,7 @@ MIKUSCAPE_WIN32_LAYER_SOURCES := \
 	userland/desktop/libbrowser/base/os-file-win32.c \
 	userland/desktop/libbrowser/base/os-net-win32.c \
 	userland/desktop/libbrowser/base/os-time-win32.c \
+	userland/desktop/libbrowser/base/os-child-win32.c \
 	userland/desktop/libbrowser/base/os-zones.c \
 	userland/desktop/libbrowser/storage/records.c \
 	userland/desktop/libbrowser/storage/files.c \

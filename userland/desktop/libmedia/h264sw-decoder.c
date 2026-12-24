@@ -73,8 +73,8 @@ static unsigned decoder_job_count(const struct h264sw_decoder *decoder);
 /*
  * Makes a decoder in its start state.
  *
- * Every part starts empty: no parameter set, no sequence, no picture,
- * an empty DPB and output queue, waiting for a picture to start from.
+ * The specification is the comment of the declaration in
+ * h264sw-decoder.h.
  */
 int
 h264sw_decoder_create(
@@ -82,15 +82,52 @@ h264sw_decoder_create(
 	unsigned thread_count,
 	const struct media_threads *threads)
 {
-	struct h264sw_decoder *made;
+	struct h264sw_decoder_options options;
 	int error;
 
-	/* Nothing can be returned without the place to return it. */
+	/* Takes the threads asked for, no overlap and the fastest sample operations. */
+	options.thread_count = thread_count;
+	options.threads = threads;
+	options.overlap = 0U;
+	options.dsp = NULL;
+	error = h264sw_decoder_create_options(decoder, &options);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller owns the decoder. */
+	return 0;
+}
+
+/*
+ * Makes a decoder in its start state with the options given.
+ *
+ * Every part starts empty: no parameter set, no sequence, no picture,
+ * an empty DPB and output queue, waiting for a picture to start from.
+ */
+int
+h264sw_decoder_create_options(
+	struct h264sw_decoder **decoder,
+	const struct h264sw_decoder_options *options)
+{
+	struct h264sw_decoder *made;
+	unsigned thread_count;
+	unsigned overlap;
+	int error;
+
+	/* Nothing can be returned without the place to return it, and nothing made without the options. */
 	if (decoder == NULL)
 		return EINVAL;
 	*decoder = NULL;
+	if (options == NULL)
+		return EINVAL;
+
+	/* No more pictures at once than the most. */
+	overlap = options->overlap;
+	if (overlap > H264SW_OVERLAP_MAX)
+		overlap = H264SW_OVERLAP_MAX;
 
 	/* Without a number, as many threads as processors online, within the most. */
+	thread_count = options->thread_count;
 	if (thread_count == 0U)
 		thread_count = media_os_cpu_count();
 	if (thread_count > H264SW_RECON_THREADS_MAX)
@@ -112,8 +149,12 @@ h264sw_decoder_create(
 	/* The decoder waits for an IDR picture or an I slice. */
 	made->waiting = DECODER_WAITING;
 
+	/* Keeps what the pictures are to be decoded with. */
+	made->overlap = overlap;
+	made->dsp = options->dsp;
+
 	/* Starts the threads; those that cannot start leave the work to the others. */
-	error = h264sw_recon_threads_start(thread_count, threads, &made->threads);
+	error = h264sw_recon_threads_start(thread_count, options->threads, &made->threads);
 	if (error != 0) {
 		h264sw_decoder_destroy(made);
 		return error;
@@ -877,6 +918,7 @@ decoder_start_picture(
 	picture->job_capacity = decoder_job_count(decoder);
 	picture->rows_done = decoder->rows_done;
 	picture->threads = decoder->threads;
+	picture->dsp = decoder->dsp;
 	h264sw_recon_reset(picture);
 
 	/* Marks every macroblock as not decoded yet. */

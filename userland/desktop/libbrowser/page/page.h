@@ -262,7 +262,27 @@ struct page_cache_counts {
 	/* The scenes made again compared with the page painted whole (BROWSER_LAYOUT_CACHE=verify), and the groups let through with a larger rectangle (paint_scene_differs). */
 	uint64_t scenes;
 	uint64_t scene_grown;
+	/*
+	 * The layouts of frames' documents, the ones compared with a whole one made apart (BROWSER_LAYOUT_CACHE=verify),
+	 * and the differences and kept styles of elements no longer in their document that those found.
+	 */
+	uint64_t frames;
+	uint64_t frame_verified;
+	uint64_t frame_mismatches;
 };
+
+/*
+ * Why a layout of a frame's document was made instead of reading the one kept of it (page->frame_why, told on the
+ * lines of BROWSER_WATCH): none is kept, or the kept one was made of another document generation, engine, size, scroll,
+ * pictures or fonts.
+ */
+#define PAGE_FRAME_WHY_NONE	0x01U
+#define PAGE_FRAME_WHY_DOC	0x02U
+#define PAGE_FRAME_WHY_ENGINE	0x04U
+#define PAGE_FRAME_WHY_SIZE	0x08U
+#define PAGE_FRAME_WHY_SCROLL	0x10U
+#define PAGE_FRAME_WHY_IMAGES	0x20U
+#define PAGE_FRAME_WHY_FONTS	0x40U
 
 /*
  * A loaded page.
@@ -353,6 +373,8 @@ struct page_remote_response {
 	size_t headers_length;
 	/* The response's status code (0: none). */
 	int status;
+	/* A form's POST brought it (a redirect that turned into a GET did not). */
+	int posted;
 	/* The target name of the frame (its window.name), UTF-8 (NULL or empty: none). */
 	const char *name;
 	size_t name_length;
@@ -555,12 +577,10 @@ struct page_child_tree {
 /*
  * The run of the person's input that moves one scroll container that snaps (page/snap.c), from its first move to when it
  * comes to rest on a snap position: where it started, how far it may go on each axis before a position that may not be
- * passed (-HUGE_VAL and HUGE_VAL where there is none), and how it comes to rest (PAGE_SNAP_*).  The positions are the layout's pixels.  The scroller is a root of the
- * heap; NULL: no run is under way.
+ * passed (-HUGE_VAL and HUGE_VAL where there is none), how much of its way a script took back by putting the scroller
+ * where the run started (page_snap_place), and when its last input came (the page's time).  The positions
+ * are the layout's pixels.  The scroller is a root of the heap; NULL: no run is under way.
  */
-#define PAGE_SNAP_MOVED		0	/* to the next position when it moved far, else to the nearest */
-#define PAGE_SNAP_AHEAD		1	/* to the next position (a key) */
-#define PAGE_SNAP_NEAREST	2	/* to the nearest position, past every one that may not be passed (Home, End) */
 struct page_snap {
 	struct dom_node *scroller;
 	double from_x;
@@ -569,7 +589,32 @@ struct page_snap {
 	double high_x;
 	double low_y;
 	double high_y;
-	int way;
+	double lost_x;
+	double lost_y;
+	double input_at;
+};
+
+/*
+ * The one scroll under way that moves by itself (page/scroll-motion.c): the element (a root of the heap; NULL: none),
+ * where it started and where it goes (the element's pixels), when it started and when the person's input behind it came
+ * (the page's time), the velocity a spring starts with toward its place (the element's pixels a second), and its form
+ * (PAGE_MOTION_*).
+ */
+#define PAGE_MOTION_SETTLE	0	/* a spring that comes to rest, at the end of a person's run */
+#define PAGE_MOTION_SMOOTH	1	/* an eased curve over a time by the distance, a script's smooth scroll or a key */
+struct page_scroll_motion {
+	struct dom_node *scroller;
+	double from_x;
+	double from_y;
+	double to_x;
+	double to_y;
+	double start;
+	/* When a motion that has not stepped yet was asked for. */
+	double began;
+	double input_at;
+	double velocity_x;
+	double velocity_y;
+	int kind;
 };
 
 /*
@@ -590,6 +635,22 @@ struct page_heap {
 	struct wb_vector pages;
 	int owed;
 	int leaving;
+};
+
+/* How a composition in an editing host ends (page_editing_end): by the input method itself, by the page (which the input method hears of), or without events. */
+#define PAGE_EDITING_OVER	0
+#define PAGE_EDITING_END	1
+#define PAGE_EDITING_DROP	2
+
+/*
+ * What an input method composes in an editing host (editing.c): the host, set
+ * while composing is (the page was told compositionstart and is owed the
+ * end), and the text last told.
+ */
+struct page_editing {
+	struct dom_element *host;
+	int composing;
+	struct wb_units composed;
 };
 
 struct page {
@@ -845,6 +906,11 @@ struct page {
 	uint32_t laid_out_gathered;
 	/* What the cache of style and layout did for this page (page_cache_report). */
 	struct page_cache_counts cache;
+	/*
+	 * Why the frame layout about to be made is made (PAGE_FRAME_WHY_ bits), set by its caller and told with it on the
+	 * lines of BROWSER_WATCH, which clear it.
+	 */
+	unsigned frame_why;
 	/* What the last complete layout was made with: the next one takes content from it only when these are all the same (page_layout_previous). */
 	const struct css_engine *reuse_engine;
 	uint32_t reuse_gathered;
@@ -946,6 +1012,8 @@ struct page {
 	uint32_t painted_fonts_hidden;
 	/* The last number given to a document's web fonts. */
 	uint32_t font_scopes;
+	/* The last number given to a web font a script declared (document.fonts and FontFace). */
+	uint32_t fonts_script_id;
 	uint32_t laid_out_fonts;
 	/* A web font was read while a script ran and waits for the page's next turn. */
 	int fonts_held;
@@ -970,6 +1038,8 @@ struct page {
 	struct dom_element *focused;
 	/* The element page_focus_drop took the focus from, which hears of it later (a root of the heap; NULL: none). */
 	struct dom_element *focus_dropped;
+	/* What an input method composes in an editing host (its host a root of the heap). */
+	struct page_editing editing;
 	/*
 	 * The autofocus candidates (input.c): the elements with autofocus inserted into the document, oldest first, roots
 	 * of the heap; autofocus_done says the document's autofocus is settled (one was focused, or a focus or the URL's
@@ -981,6 +1051,8 @@ struct page {
 	uint32_t scroll_gesture;
 	/* The person's run on a scroller that snaps (snap.c). */
 	struct page_snap snap;
+	/* The scroll that moves by itself (scroll-motion.c). */
+	struct page_scroll_motion motion;
 	/* The scroller the person moved last (an element or a frame's document, a root of the heap; NULL: none), whose position the painting shows over it until scroll_shown_due (the page's time; 0: none). */
 	struct dom_node *scroll_shown;
 	double scroll_shown_due;
@@ -991,7 +1063,8 @@ struct page {
 	struct page_user_chain hover;
 	/*
 	 * The list box the main button's press chose in (its drag goes on choosing, its release fires input and change when
-	 * the selection differs from the press's), and the option a shift press or the drag extends from (roots of the heap;
+	 * the selection differs from the press's), the option a shift press, a shift key or the drag extends from, and the
+	 * one the last press, drag or key ended at, which the keys move from in a multiple list box (roots of the heap;
 	 * NULL: none); the selectedness the drag gives the options from that one to the one under the pointer, and whether
 	 * the others keep what they had at the press (a press with Ctrl) or lose it.  Once the drag reached the list box
 	 * (list_scrolling), the list box scrolls every PAGE_LIST_SCROLL_MS (list_scroll_due, the page's time; 0: none)
@@ -999,6 +1072,7 @@ struct page {
 	 */
 	struct dom_element *list_pressed;
 	struct dom_element *list_anchor;
+	struct dom_element *list_end;
 	int list_state;
 	int list_keep;
 	int list_scrolling;
@@ -1240,6 +1314,12 @@ unsigned page_policy_sandbox(const char *headers, size_t headers_length);
 int page_policy_attachment(const char *headers, size_t headers_length);
 /* Tells whether a response's X-Content-Type-Options forbids telling its type from its bytes (frame-policy.c). */
 int page_policy_nosniff(const char *headers, size_t headers_length);
+/* Notes the policies an <object>'s data is judged by, before a fetch of it, unless they are noted already (images.c). */
+void page_object_note_policies(struct dom_element *element);
+/* Tells whether a response that forbids sniffing is refused, for its declared type, to a classic script or a style sheet (frame-policy.c). */
+int page_nosniff_refuses(int kind, const char *type, size_t type_length, const char *headers, size_t headers_length);
+/* The same, saying on a window's console why one is refused (frame-policy.c). */
+int page_nosniff_judge(struct bind_window *window, int kind, const char *url, const char *type, size_t type_length, const char *headers, size_t headers_length);
 int page_origin_sandboxed(const struct page *page);
 /* Reads an HTTP date of the preferred form into seconds since 1970; 0 for another form (media.c). */
 int page_http_date(const char *text, size_t length, int64_t *seconds);
@@ -1269,7 +1349,8 @@ int page_frames_resume(struct page *page);
 uint64_t page_frame_remote(void *context, const struct dom_element *element, layout_unit width, layout_unit height, float zoom);
 void page_remote_loading(struct page *page, struct dom_element *element);
 int page_remote_loaded(struct page *page, struct dom_element *element, int fire);
-int page_remote_navigate(struct page *page, struct dom_element *element, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *url, const char *rules, int revalidate);
+int page_remote_navigate(struct page *page, struct dom_element *element, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *url, const char *rules,
+    const struct bind_post *post, int revalidate);
 int page_before_unload(struct page *page);
 
 /* Dynamic scripts (script.c). */
@@ -1392,6 +1473,9 @@ int page_fonts_loading_scope(const struct page *page, uint32_t scope);
 int page_fonts_decoding(const struct page *page);
 void page_fonts_take(struct page *page);
 void page_fonts_wanted(void *owner, int entry);
+int page_fonts_declare(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
+int page_fonts_state(void *context, struct dom_document *document, uint32_t id);
+void page_fonts_drop(void *context, struct dom_document *document, uint32_t id);
 void page_fonts_release(struct page *page);
 
 /* Scripts, events and time (script.c). */
@@ -1414,6 +1498,10 @@ void page_child_tree_release(struct page *page);
 void page_child_tree_mark_images(struct page *page, struct page_image_marks *marks);
 int page_child_tree_take(struct page *page, struct dom_document *document, struct css_engine *engine, int width, int height, layout_unit scroll_x, layout_unit scroll_y, struct layout_tree *tree);
 struct paint_frame *page_frame_laid_find(struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
+void page_frame_why(struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
+unsigned page_frame_why_better(unsigned bits, unsigned best);
+unsigned page_frame_laid_differs(struct page *page, const struct dom_document *document, uint64_t epoch, int width, int height, layout_unit scroll_x, layout_unit scroll_y, unsigned best);
+void page_child_verify(struct page *page, struct dom_document *document, struct css_engine *engine, struct layout_tree *tree, int width, int height, layout_unit scroll_x, layout_unit scroll_y);
 
 /* The user's input and the focus (input.c). */
 int page_mouse_event(struct page *page, const char *type, const struct page_pointer *pointer, int *canceled);
@@ -1491,6 +1579,7 @@ void page_set_nested(struct page *page);
 struct dom_element *page_focused_host(void *context, struct dom_document *document);
 struct dom_element *page_focused_element(struct page *page);
 struct dom_document *page_focused_document(struct page *page);
+struct dom_element *page_document_body(const struct dom_document *document);
 uint32_t page_compose_session(struct page *page);
 int page_focus_host(void *context, struct dom_element *element, int how);
 int page_page_transition(struct page *page, const char *type, int persisted);
@@ -1513,6 +1602,7 @@ int page_paint_focus(struct page *page);
 /* Forms (form.c). */
 int page_is_editing(struct page *page);
 int page_edit_key(struct page *page, const char *key, const char *text, unsigned modifiers, int *handled);
+int page_editing_key(struct page *page, const char *key, const char *text, unsigned modifiers, int *handled);
 int page_activate_control(struct page *page, struct dom_element *element, int implicit, struct wb_buffer *href, int *found, int *handled);
 int page_place_caret(struct page *page, int x, int y);
 int page_caret_to_end(struct page *page);
@@ -1544,6 +1634,17 @@ void page_compose_end(struct page *page, struct dom_element *element);
 int page_compose_commit(struct page *page, struct dom_element *element);
 int page_edit_commit(struct page *page, struct dom_element *element);
 int page_compose_settle(struct page *page);
+int page_text_units(const char *text, int lines, struct wb_units *units);
+
+/* An input method in an editing host (editing.c). */
+struct dom_element *page_editing_host(struct page *page);
+int page_editing_compose(struct page *page, const char *text);
+int page_editing_commit(struct page *page, const char *text);
+int page_editing_end(struct page *page, int how);
+int page_editing_caret(struct page *page, struct layout_rect *rect, int *placed);
+int page_editing_place(struct page *page, int x, int y, const struct dom_element *focus);
+int page_paint_editing(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
+void page_selection_changed(void *context);
 
 /* The words of a text, for the keys that edit by words (word.c). */
 size_t page_word_after(const struct wb_units *units, size_t offset);
@@ -1606,6 +1707,7 @@ int page_cookie_context(struct page *page, struct bind_window *window, const str
 /* The origins of the documents of a window and of those that embed it, nearest first, each ended by LF (frame-load.c). */
 int page_window_ancestor_origins(struct page *page, struct bind_window *window, struct wb_buffer *out);
 int page_referrer_send(struct page *page, struct bind_window *window, struct wb_buffer *text, struct net_send *send);
+int page_post_fill(struct net_send *send, struct wb_buffer *headers, const char *content_type, const unsigned char *body, size_t body_length, const char *origin);
 int page_set_referrer(struct page *page, const char *referrer, int policy, const char *url);
 int page_document_set_referrer(struct page *page, struct dom_document *document, const char *referrer, int policy, const char *url);
 int page_referrer_text(struct page *page, struct wb_buffer *text);
@@ -1756,12 +1858,21 @@ struct page_scroll_state {
 	double height;
 };
 int page_user_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
+int page_script_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state);
 /* CSS Scroll Snap (snap.c): the person's inputs held and put on a snap position, and a script's places put on one. */
 int page_snap_limit(struct page *page, struct dom_node *scroller, const struct page_scroll_state *state, double *next_x, double *next_y);
-void page_snap_range(struct page *page, struct dom_node *scroller, struct page_scroll_state *state);
-void page_snap_key(struct page *page, struct dom_node *scroller, int way);
+int page_snap_range(struct page *page, struct dom_node *scroller, struct page_scroll_state *state);
+int page_snap_release(struct page *page, struct dom_node *scroller, double vx, double vy);
+int page_snap_key(struct page *page, struct dom_node *scroller, double delta_x, double delta_y, int way);
 int page_snap_rest(void *context, struct dom_node *target);
 int page_snap_place(void *context, struct dom_element *scroller, double *x, double *y, unsigned axes, int relative);
+/* A scroll that moves by itself (scroll-motion.c): started, taken over by a script or the person's input, and stepped each frame. */
+void page_scroll_motion_to(struct page *page, struct dom_element *element, double x, double y, int kind, double input_at);
+void page_scroll_motion_velocity(struct page *page, double vx, double vy);
+int page_scroll_motion_script(void *context, struct dom_element *scroller, double x, double y, int smooth);
+int page_scroll_motion_step(void *context, double now);
+int page_scroll_motion_input(struct page *page, struct dom_node *node, double delta_x, double delta_y, int gesture);
+void page_scroll_motion_stop(struct page *page, struct dom_node *node);
 struct dom_node *page_scroll_find(struct page *page, struct dom_node *node, double delta_x, double delta_y, struct page_scroll_state *state);
 int page_scroll_move(struct page *page, struct dom_node *scroller, double delta_x, double delta_y, struct page_scroll_state *state);
 int page_scroll_chain_by(struct page *page, struct dom_node *node, double delta_x, double delta_y);
@@ -2011,8 +2122,8 @@ const char *page_svg_href(const struct dom_element *element, struct wb_buffer *b
 const struct dom_document *page_svg_resource(struct page *page, const struct dom_element *use, const char *href, size_t length);
 const struct img_bitmap *page_image_variant(void *context, const struct layout_box *box, const struct img_bitmap *image, int width, int height, float magnify);
 int page_image_svg_pixels(struct page *page, const struct layout_box *box);
-const struct img_bitmap *page_image_by_url(void *context, const struct vm_string *url);
-int page_image_url_pending(void *context, const struct vm_string *url);
+const struct img_bitmap *page_image_by_url(void *context, const struct dom_document *document, const struct vm_string *url);
+int page_image_url_pending(void *context, const struct dom_document *document, const struct vm_string *url);
 void page_images_release(struct page *page);
 void page_images_engine_moved(struct page *page, const struct css_engine *from, struct css_engine *to);
 void page_images_sweep(struct page *page);
@@ -2141,8 +2252,14 @@ int page_send_response_now(struct page *page, const char *location, int kind, co
 int page_script_cors_fill(const char *origin, int cors, const char *location, struct wb_buffer *header, struct net_send *send);
 /* A CORS classic script (its element's crossorigin attribute asked for it) fetched and waited for from a web URL, its response judged against the origin of window: the bytes, the URL they came from, the Content-Type and the status. */
 int page_script_fetch_cors_now(struct page *page, struct bind_window *window, struct dom_element *element, int cors, const char *location, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
+/* The Blob of an object URL (blob:...) as a classic script's response: its bytes, the URL, its type and the status. */
+int page_script_fetch_blob(struct page *page, struct bind_window *window, const char *url, struct wb_buffer *bytes, struct wb_buffer *final_url, struct wb_buffer *mime, int *status);
 /* Declared MIME essence selects a supported native document kind; failures preserve content. */
 int page_document_content(const char *mime, size_t length, enum dom_document_content *content);
+/* Finds the essence of a declared Content-Type within it; EINVAL when it names no type (resource.c). */
+int page_mime_essence(const char *mime, size_t length, size_t *start, size_t *end);
+/* Tells whether a MIME essence is one of the JavaScript types, in any case (script.c). */
+int page_script_mime_javascript(const char *essence, size_t length);
 /* The most bytes of a type's name page_document_choose gives back, its NUL included. */
 #define PAGE_DOCUMENT_TYPE_MAX	64
 

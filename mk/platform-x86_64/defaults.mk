@@ -331,6 +331,7 @@ CONFIG_USERLAND_PROGRAMS          += \
 	monitor \
 	music \
 	notes \
+	pdfhelper \
 	pdfviewer \
 	phone \
 	photos \

@@ -768,12 +768,10 @@ M	BarProp	visible	native:bind_window_bar_prop_visible
 M	External	AddSearchProvider	native:bind_window_external_ignore
 M	External	IsSearchProviderInstalled	native:bind_window_external_ignore
 
-# Interfaces only: no object of them is given (navigator.storage, screen.orientation and navigator.connection are not there).
+# Interfaces only: no object of them is given (navigator.storage and navigator.connection are not there).
 X	StorageManager	lazy	illegal	none
-X	ScreenOrientation	lazy	illegal	none
 X	NetworkInformation	lazy	illegal	none
 R	StorageManager	object
-R	ScreenOrientation	bind:BIND_EVENT_TARGET
 R	NetworkInformation	bind:BIND_EVENT_TARGET
 
 # Other names of interfaces (the same objects).

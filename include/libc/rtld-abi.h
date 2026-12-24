@@ -80,6 +80,8 @@ struct __rtld_exports {
 	int (*dladdr)(const void *, struct dl_info *);
 	int (*dl_iterate_phdr)(int (*)(struct dl_phdr_info *, size_t, void *),
 	    void *);
+	/* dlsym(), or dlvsym() with a version, for the code at an address. */
+	void *(*dlsym_from)(void *, const char *, const char *, const void *);
 };
 
 extern const struct __rtld_exports __rtld_exports;

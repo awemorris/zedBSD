@@ -137,8 +137,9 @@ struct rtld_tlsdesc_chunk {
  * Its dependencies likewise: RTLD_NEEDED_INLINE inside, else a mapping
  * (needed_mapping).  Its TLSDESC arguments: RTLD_TLSDESC_INLINE inside,
  * then pages linked from tlsdesc_chunks.  init_prev and init_next place it
- * in the list of initialized objects, and lookup_mark records the last
- * dlsym() walk that visited it; the loader lock guards both.
+ * in the list of initialized objects.  lookup_mark records the last walk over
+ * an object and what it needs that took it, and lookup_next the object that
+ * walk takes after it.  The loader lock guards all of these.
  */
 struct rtld_object {
 	char path[RTLD_PATH_MAX];
@@ -205,7 +206,16 @@ struct rtld_object {
 	uintptr_t relocation_window_end;
 	unsigned relocating;
 	unsigned relocated;
-	unsigned initializing;
+
+	/*
+	 * initialized is set once the object's constructors have started, and
+	 * initializer is the number of the thread that runs them, 0 when none
+	 * does: they have ended when initialized is set and initializer is 0.
+	 * initialization_mark records the last walk that went into what the
+	 * object needs (initialize_object).
+	 */
+	uintptr_t initializer;
+	uint32_t initialization_mark;
 	unsigned initialized;
 	dev_t device;
 	ino_t inode;
@@ -231,8 +241,19 @@ struct rtld_object {
 	 */
 	unsigned permanent;
 
-	/* Set for an object loaded at startup: lookup_for_reference() tells what it allows. */
-	unsigned startup;
+	/*
+	 * Set while the object is in the global scope; global_next is then the
+	 * object after it there.
+	 */
+	unsigned global;
+	struct rtld_object *global_next;
+
+	/*
+	 * The object dlopen() named when it first loaded this one, NULL for one
+	 * loaded at startup: RTLD_DEFAULT from the code of this object searches
+	 * that object's group after the global scope.
+	 */
+	struct rtld_object *group;
 	unsigned direct_refs;
 	unsigned dependency_refs;
 	uint32_t generation;
@@ -243,6 +264,18 @@ struct rtld_object {
 	struct rtld_object *init_prev;
 	struct rtld_object *init_next;
 	uint32_t lookup_mark;
+	struct rtld_object *lookup_next;
+};
+
+/*
+ * A thread that sleeps until an object's constructors end.  It lives on that
+ * thread's stack and is on initialization_waiters while the thread sleeps, so
+ * that another thread can tell whether waiting for it would close a ring.
+ */
+struct rtld_initialization_waiter {
+	uintptr_t thread;
+	struct rtld_object *object;
+	struct rtld_initialization_waiter *next;
 };
 
 /* The C library's __cxa_finalize(), which runs one object's exit handlers. */
@@ -389,8 +422,30 @@ static struct rtld_object *interpreter_object;
 static struct rtld_object *initialization_head;
 static struct rtld_object *initialization_tail;
 
-/* The number of the last dlsym() walk (lookup_mark); under the loader lock only. */
+/*
+ * The number of the last walk over an object and what it needs (lookup_mark);
+ * under the loader lock only.
+ */
 static uint32_t lookup_generation;
+
+/*
+ * The global scope, which a reference and a lookup in it search in this order:
+ * the program, the objects loaded with it, then those opened with RTLD_GLOBAL
+ * and what they need, in the order they joined.  An object joins at the end and
+ * leaves only when it is unloaded, so joining never changes what an earlier
+ * search found.  The loader itself is not in it.  Both are NULL until
+ * rtld_main() fills them; after that under the loader lock only.
+ */
+static struct rtld_object *global_first;
+static struct rtld_object *global_last;
+
+/*
+ * The object dlopen() named, while it binds the references of what that call
+ * loaded: lookup_group() has linked the group from it through lookup_next, and
+ * no other walk may start before it is NULL again.  It is NULL at startup and
+ * at every other time.  Under the loader lock only.
+ */
+static struct rtld_object *relocation_group;
 
 /* Program tables of objects gone, for reuse; under the loader lock only. */
 static struct rtld_program_table *program_tables_free;
@@ -406,6 +461,33 @@ static uint32_t next_handle_generation = 1;
 static volatile uint32_t loader_lock_word;
 static uintptr_t loader_lock_owner;
 static unsigned loader_lock_depth;
+
+/*
+ * The threads that sleep until a constructor ends, newest first; empty when
+ * none does.  Under the loader lock only.
+ */
+static struct rtld_initialization_waiter *initialization_waiters;
+
+/*
+ * The word those threads sleep on.  It moves on when constructors end while a
+ * thread waits, and in the child of a fork; a waiter reads it under the loader
+ * lock, so a change after that reaches its wait.
+ */
+static volatile uint32_t initialization_sequence;
+
+/*
+ * The number of the last walk that started constructors (initialization_mark);
+ * under the loader lock only.
+ */
+static uint32_t initialization_walk;
+
+/*
+ * The number of the thread that starts the program, while it runs the
+ * constructors of the objects loaded with it, and 0 at every other time.
+ * Under the loader lock only.
+ */
+static uintptr_t startup_thread;
+
 static char loader_error[KERN_RTLD_DLERROR_SIZE];
 static unsigned loader_error_pending;
 
@@ -674,6 +756,8 @@ debug_map_remove(
 	map->l_prev = NULL;
 }
 
+static void *rtld_dlsym_common(void *value, const char *name, const char *version, const void *caller);
+
 __attribute__((visibility("default")))
 const struct __rtld_exports __rtld_exports = {
     .abi_version = KERN_RTLD_ABI_VERSION,
@@ -695,6 +779,7 @@ const struct __rtld_exports __rtld_exports = {
     .tls_get_addr = __tls_get_addr,
     .dladdr = __rtld_dladdr,
     .dl_iterate_phdr = __rtld_dl_iterate_phdr,
+    .dlsym_from = rtld_dlsym_common,
 };
 
 
@@ -726,7 +811,11 @@ static void dtv_grow(struct __rtld_tcb *tcb, uintptr_t module);
 #if defined(HAL_ARCH_X86_64) || defined(RTLD_TLS_VARIANT_I)
 static uintptr_t static_tls_displacement(const struct rtld_object *owner);
 #endif
-static void initialize_object(struct rtld_object *object);
+static uint32_t initialization_walk_next(void);
+static void initialize_group(struct rtld_object *object);
+static int initialize_object(struct rtld_object *object, uint32_t walk);
+static int wait_for_initialization(struct rtld_object *object);
+static int initialization_may_wait(const struct rtld_object *object);
 static void clear_loader_error(void);
 static void set_loader_error(const char *message);
 static struct rtld_handle *allocate_handle(struct rtld_object *object, int main_scope);
@@ -856,10 +945,10 @@ static uintptr_t resolve_relocation_symbol(struct rtld_object *object, uint32_t 
 static uintptr_t symbol_value(struct rtld_object *object, const Elf_Sym *symbol);
 static uintptr_t lookup_symbol_version(const char *name, const char *required_version, int weak);
 static int reserved_loader_symbol(const char *name);
-static Elf_Sym *lookup_in_object_version(struct rtld_object *object, const char *name, const char *required_version);
 static Elf_Sym *lookup_in_object_hashed(struct rtld_object *object, struct rtld_symbol_name *symbol_name, const char *required_version);
 static Elf_Sym *lookup_gnu_hash(struct rtld_object *object, struct rtld_symbol_name *symbol_name, const char *required_version);
 static Elf_Sym *lookup_for_reference(struct rtld_object *object, struct rtld_symbol_name *symbol_name, const char *required_version);
+static Elf_Sym *lookup_for_request(struct rtld_object *object, struct rtld_symbol_name *symbol_name, const char *required_version);
 static int relocation_target_writable(struct rtld_object *object, uintptr_t address, size_t size);
 static void hash_symbol_name(struct rtld_symbol_name *symbol_name);
 static Elf_Sym *match_symbol(struct rtld_object *object, uint32_t index, struct rtld_symbol_name *wanted, const char *required_version);
@@ -874,8 +963,14 @@ static void finalize_object_unlocked(struct rtld_object *object);
 static uintptr_t object_header_address(const struct rtld_object *object);
 static rtld_exit_finalizer exit_handler_finalizer(void);
 static void lookup_generation_next(void);
-static void *rtld_dlsym_common(void *value, const char *name, const char *version);
+static void lookup_group(struct rtld_object *object);
+static struct rtld_object *lookup_walk_extend(struct rtld_object *current, struct rtld_object *last);
+static void global_scope_add(struct rtld_object *object);
+static void global_scope_add_group(struct rtld_object *object);
+static void global_scope_remove(struct rtld_object *object);
+static Elf_Sym *find_definition(struct rtld_symbol_name *symbol_name, const char *version, struct rtld_object **owner);
 static struct rtld_handle *validate_handle(void *value);
+static struct rtld_object *caller_group(const void *caller);
 static uintptr_t lookup_global_optional(const char *name, const char *version, int *found);
 static uintptr_t lookup_handle_graph(struct rtld_object *object, const char *name, const char *version, int *found);
 static int bootstrap_relative(uintptr_t base, const Elf_Phdr *phdr, unsigned phnum);
@@ -1381,7 +1476,49 @@ __attribute__((visibility("default"))) void
 __rtld_fork_child(
 	void)
 {
-	loader_lock_owner = current_tid();
+	struct rtld_object *object;
+	uintptr_t parent;
+	uintptr_t child;
+	unsigned i;
+
+	/* The forking thread, under the number it had and the one it has now. */
+	parent = loader_lock_owner;
+	child = current_tid();
+
+	/*
+	 * The constructors the forking thread runs go on in the child.  Those
+	 * another thread ran never end here: their objects count as started,
+	 * and their destructors do not run.  An object no thread runs is not
+	 * written, so that its page stays shared.
+	 */
+	for (i = 0; i < object_count; i++) {
+		/* Leaves an object whose constructors no thread runs. */
+		object = object_at(i);
+		if (object->initializer == 0)
+			continue;
+
+		/* Renames the forking thread's; gives up another thread's. */
+		if (object->initializer == parent) {
+			object->initializer = child;
+		} else {
+			remove_initialization_record(object);
+			object->initializer = 0;
+		}
+	}
+
+	/* The same holds for the thread that starts the program. */
+	if (startup_thread != 0) {
+		if (startup_thread == parent)
+			startup_thread = child;
+		else
+			startup_thread = 0;
+	}
+
+	/* No thread of the child waits: the records were on other stacks. */
+	initialization_waiters = NULL;
+	initialization_sequence++;
+
+	loader_lock_owner = child;
 	loader_lock_depth = 1;
 	loader_lock_word = 1;
 	loader_unlock();
@@ -1395,6 +1532,7 @@ __rtld_startup_init(
 	void)
 {
 	struct rtld_object *object;
+	uint32_t walk;
 	size_t i;
 
 	/* Handles the startup initialized condition. */
@@ -1410,6 +1548,15 @@ __rtld_startup_init(
 	}
 
 	/*
+	 * Starts the constructors with the lock held, which each of them runs
+	 * without, and names this thread as the one that starts the program
+	 * (initialization_may_wait).
+	 */
+	loader_lock();
+
+	startup_thread = loader_lock_owner;
+
+	/*
 	 * The preloaded objects start before the program, after the
 	 * libraries they themselves need.  The program's dependencies do
 	 * not include them, so they would never start otherwise.
@@ -1417,10 +1564,19 @@ __rtld_startup_init(
 	for (i = 0; i < object_count; i++) {
 		/* A preloaded object is started with its dependencies. */
 		object = object_at(i);
-		if (object->active && object->preloaded)
-			initialize_object(object);
+		if (object->active && object->preloaded) {
+			walk = initialization_walk_next();
+			(void)initialize_object(object, walk);
+		}
 	}
-	initialize_object(main_object);
+
+	/* Starts the program's libraries, then the program. */
+	walk = initialization_walk_next();
+	(void)initialize_object(main_object, walk);
+
+	startup_thread = 0;
+
+	loader_unlock();
 }
 
 /*
@@ -1444,10 +1600,16 @@ __rtld_process_fini(
 	 */
 	process_finalized = 1;
 	for (;;) {
-		/* Takes the object initialized last off the list, if any is left. */
+		/*
+		 * Takes the object initialized last off the list, if any is left.
+		 * One whose constructors still run is left there: they may be what
+		 * called exit().
+		 */
 		loader_lock();
 
 		object = initialization_tail;
+		while (object != NULL && object->initializer != 0)
+			object = object->init_prev;
 		if (object == NULL) {
 			loader_unlock();
 			return;
@@ -1472,6 +1634,7 @@ __rtld_dlopen(
 	int flags)
 {
 	struct rtld_object *object;
+	struct rtld_object *member;
 	struct rtld_handle *handle;
 	const char *name;
 	const char *loaded_name;
@@ -1482,7 +1645,9 @@ __rtld_dlopen(
 	int same_path;
 	int same_name;
 	int names_file;
+	int present;
 
+	present = 0;
 	clear_loader_error();
 
 	/* Checks the active flags. */
@@ -1546,8 +1711,10 @@ __rtld_dlopen(
 		same_name = 0;
 		if (!names_file)
 			same_name = rtld_strcmp(loaded_name, name) == 0;
-		if (object->active && !object->unloading && (same_path || same_name))
+		if (object->active && !object->unloading && (same_path || same_name)) {
+			present = 1;
 			goto loaded;
+		}
 	}
 
 	/* RTLD_NOLOAD asks only for an object already loaded, which this is not. */
@@ -1594,16 +1761,47 @@ __rtld_dlopen(
 		object = load_object(name, NULL);
 	}
 
-	/* Maps what it needs, then binds the references of all of them. */
+	/* One relocated before is the file of an object loaded before, under another name. */
+	if (object->relocated)
+		present = 1;
+
+	/*
+	 * Maps what it needs, then binds the references of what was just loaded in
+	 * the global scope and after it in the group of this call.
+	 */
 	load_dependencies();
+	lookup_group(object);
+
+	/* The members not yet relocated are the ones this call loaded. */
+	for (member = object; member != NULL; member = member->lookup_next) {
+		if (!member->relocated)
+			member->group = object;
+	}
+	relocation_group = object;
 	relocate_object(object);
+	relocation_group = NULL;
+
+	/* RTLD_GLOBAL puts the group in the global scope before a constructor looks a name up. */
+	if ((flags & RTLD_GLOBAL) != 0)
+		global_scope_add_group(object);
 	debug_map_publish();
 
-	/* Constructors may call dlopen recursively, so do not hold the lock. */
-	loader_unlock();
-	initialize_object(object);
-	loader_lock();
 loaded:
+
+	/*
+	 * RTLD_GLOBAL puts an object loaded before, and what it needs, in the
+	 * global scope too; what is there already keeps its place.
+	 */
+	if ((flags & RTLD_GLOBAL) != 0)
+		global_scope_add_group(object);
+
+	/*
+	 * Runs the constructors that have not run and waits for those another
+	 * thread runs.  Once exit has started, an object whose destructors ran
+	 * counts as not started, so one loaded before is left as it is.
+	 */
+	if (!present || !process_finalized)
+		initialize_group(object);
 
 	/*
 	 * RTLD_NODELETE keeps the object, new or already loaded, past its last
@@ -1637,7 +1835,7 @@ __rtld_dlsym(
 	void *function_result;
 
 	/* Obtains the rtld dlsym common result. */
-	function_result = rtld_dlsym_common(value, name, NULL);
+	function_result = rtld_dlsym_common(value, name, NULL, NULL);
 
 	/* Returns the computed result. */
 	return function_result;
@@ -1664,7 +1862,7 @@ __rtld_dlvsym(
 	}
 
 	/* Obtains the rtld dlsym common result. */
-	function_result = rtld_dlsym_common(value, name, version);
+	function_result = rtld_dlsym_common(value, name, version, NULL);
 
 	/* Returns the computed result. */
 	return function_result;
@@ -2114,12 +2312,21 @@ rtld_main(
 	debug_state_change(RT_ADD);
 	debug_map_add(main_object);
 
-	/* Process each remaining element. */
+	/*
+	 * Each object loaded at startup, the loader included, stays mapped until
+	 * the process ends; only an object dlopen() brings in may be unloaded.
+	 * They join the global scope in the order of their places: the program,
+	 * the preloaded objects, then what they and the program need, breadth
+	 * first.  All but the program join the debugger's list here too.
+	 */
 	for (i = 0; i < object_count; i++) {
-		/* Marks each object loaded at startup, and lists all but the program. */
 		object = object_at(i);
-		object->startup = 1;
-		if (object->active && object != main_object)
+		if (!object->active)
+			continue;
+
+		object->permanent = 1;
+		global_scope_add(object);
+		if (object != main_object)
 			debug_map_add(object);
 	}
 
@@ -2143,18 +2350,6 @@ rtld_main(
 			relocate_object(object);
 	}
 	populate_static_tls_template();
-
-	/*
- * The initial executable, interpreter, and DT_NEEDED closure remain
-	 * mapped until process termination.  Only later dlopen() objects are
-	 * candidates for physical unload. */
-	/* Process each remaining element. */
-	for (i = 0; i < object_count; i++) {
-		/* Keeps each object loaded at startup. */
-		object = object_at(i);
-		if (object->active)
-			object->permanent = 1;
-	}
 
 	/* Handles a failed rtld thread alloc operation. */
 	if (__rtld_thread_alloc(NULL, &initial_tcb) != 0)
@@ -2779,44 +2974,139 @@ static_tls_displacement(
 
 #endif
 
-/* Supports the initialize object operation. */
-static void
-initialize_object(
-	struct rtld_object *object)
+/*
+ * Starts a walk that runs constructors: the marks left by the walks before no
+ * longer equal it.  When the counter wraps, every mark is cleared so that a
+ * mark left long ago cannot pass for the new walk.  The loader lock is held.
+ */
+static uint32_t
+initialization_walk_next(
+	void)
 {
-	size_t i;
+	unsigned i;
 
-	/* Handles the object availability. */
-	if (object == NULL || object->initialized ||
-	    object == interpreter_object)
+	/* Advances to the next walk's number. */
+	initialization_walk++;
 
-		/* Returns the computed result. */
-		return;
+	/* Clears the old marks once the counter wraps to zero. */
+	if (initialization_walk == 0) {
+		for (i = 0; i < object_count; i++)
+			object_at(i)->initialization_mark = 0;
 
-	/* Checks the current object. */
-	if (object->initializing)
-		return;
-
-	/* Process each remaining element. */
-	object->initializing = 1;
-	for (i = 0; i < object->needed_count; i++)
-		initialize_object(object->needed[i]);
-	object->initialized = 1;
-
-	/* Checks the current object. */
-	if (object->init != 0)
-		((void (*)(void))object->init)();
-
-	/* Process each remaining element. */
-	for (i = 0; i < object->init_count; i++) {
-		/* Checks the current object. */
-		if (object->init_array[i] != 0)
-			((void (*)(void))object->init_array[i])();
+		/* Starts again from the first number that marks. */
+		initialization_walk = 1;
 	}
 
-	/* Appends the object to the initialization order (WS140 D4). */
-	loader_lock();
+	/* The number the caller marks with. */
+	return initialization_walk;
+}
 
+/*
+ * Runs the constructors of an object and of what it needs that have not run,
+ * and waits for those another thread runs, so that dlopen() hands back an
+ * object that is ready.  Entered and left with the loader lock held.
+ */
+static void
+initialize_group(
+	struct rtld_object *object)
+{
+	struct rtld_object *member;
+	uint32_t walk;
+	int released;
+
+	/*
+	 * The extra direct reference keeps the object, and through its
+	 * dependency counts everything it needs, mapped while constructors run:
+	 * one may open the object and close it again, or open a library that
+	 * needs it and close that, as another thread may.
+	 */
+	object->direct_refs++;
+
+	/*
+	 * Takes each object of the group, those a walk down the dependencies
+	 * does not reach past one that has started among them.  Once the lock
+	 * was let go the walk may be stale, so it starts again.
+	 */
+	do {
+		walk = initialization_walk_next();
+		lookup_group(object);
+		released = 0;
+		for (member = object; member != NULL; member = member->lookup_next) {
+			/* The program's constructors run at its start alone. */
+			if (member == main_object)
+				continue;
+
+			/* Starts over once the lock was let go. */
+			released = initialize_object(member, walk);
+			if (released)
+				break;
+		}
+	} while (released);
+
+	/* Drops that reference; the caller's handle counts its own. */
+	object->direct_refs--;
+}
+
+/*
+ * Runs the constructors of an object, after those of what it needs, unless they
+ * have started; one that another thread runs is waited for when that may be
+ * (initialization_may_wait).  walk (initialization_walk_next) keeps one walk
+ * from going into the same object twice, which ends a cycle.  Entered and left
+ * with the loader lock held, which is let go for a constructor and a wait; the
+ * answer is 1 when it was.
+ */
+static int
+initialize_object(
+	struct rtld_object *object,
+	uint32_t walk)
+{
+	size_t i;
+	int released;
+	int released_below;
+
+	/* Nobody starts the loader's own file. */
+	if (object == NULL || object == interpreter_object)
+		return 0;
+
+	/* The lock is held so far. */
+	released = 0;
+
+	/* Starts what the object needs first, unless the object has started. */
+	if (!object->initialized) {
+		/* This walk came this way already: a cycle of dependencies. */
+		if (object->initialization_mark == walk)
+			return 0;
+
+		/* Marks the object before what it needs, which may name it. */
+		object->initialization_mark = walk;
+
+		/* Takes each library it names, in the order it names them. */
+		for (i = 0; i < object->needed_count; i++) {
+			released_below = initialize_object(object->needed[i], walk);
+			if (released_below)
+				released = 1;
+		}
+	}
+
+	/*
+	 * Started before, or while the lock was let go above: only the end of
+	 * its constructors is left to wait for.
+	 */
+	if (object->initialized) {
+		released_below = wait_for_initialization(object);
+		if (released_below)
+			released = 1;
+
+		/* Tells the caller whether its walk still holds. */
+		return released;
+	}
+
+	/*
+	 * Puts the object in the initialization order before its constructors
+	 * run: what they open comes after it in the order, and so is finalized
+	 * before it.
+	 */
+	object->initialized = 1;
 	object->init_prev = initialization_tail;
 	object->init_next = NULL;
 
@@ -2829,10 +3119,144 @@ initialize_object(
 	/* Makes it the tail, which process_fini finalizes first. */
 	initialization_tail = object;
 
+	/* An object without constructors has ended already. */
+	if (object->init == 0 && object->init_count == 0)
+		return released;
+
+	/* Runs them without the lock, which they may take again. */
+	object->initializer = loader_lock_owner;
+
 	loader_unlock();
 
-	/* Done: a later call finds it initialized. */
-	object->initializing = 0;
+	/* The init function comes first. */
+	if (object->init != 0)
+		((void (*)(void))object->init)();
+
+	/* Then those of the array, in its order. */
+	for (i = 0; i < object->init_count; i++) {
+		/* An empty entry runs nothing. */
+		if (object->init_array[i] != 0)
+			((void (*)(void))object->init_array[i])();
+	}
+
+	loader_lock();
+
+	object->initializer = 0;
+
+	/* Wakes the threads that wait for a constructor to end. */
+	if (initialization_waiters != NULL) {
+		__atomic_store_n(&initialization_sequence, initialization_sequence + 1U, __ATOMIC_RELEASE);
+		(void)syscall6(KERN_SYS_usync, (uintptr_t)&initialization_sequence,
+			       KERN_USYNC_WAKE, 0, 0, UINT32_MAX,
+			       KERN_USYNC_PRIVATE);
+	}
+
+	/* The lock was let go. */
+	return 1;
+}
+
+/*
+ * Waits until no thread runs an object's constructors, unless waiting may
+ * not be.  Entered and left with the loader lock held, which it lets go to
+ * sleep; the answer is 1 when it did.
+ */
+static int
+wait_for_initialization(
+	struct rtld_object *object)
+{
+	struct rtld_initialization_waiter waiter;
+	struct rtld_initialization_waiter **link;
+	uint32_t sequence;
+	int may_wait;
+	int waited;
+
+	waited = 0;
+
+	/* Sleeps until the constructors end. */
+	while (object->initializer != 0) {
+		/* Goes on without them when waiting would never end. */
+		may_wait = initialization_may_wait(object);
+		if (!may_wait)
+			break;
+
+		/* Records what this thread waits for, for the rings of others. */
+		waiter.thread = loader_lock_owner;
+		waiter.object = object;
+		waiter.next = initialization_waiters;
+		initialization_waiters = &waiter;
+
+		/* Read under the lock: an end after this moves it on. */
+		sequence = initialization_sequence;
+
+		loader_unlock();
+
+		(void)syscall6(KERN_SYS_usync, (uintptr_t)&initialization_sequence,
+			       KERN_USYNC_WAIT, sequence, 0, 0,
+			       KERN_USYNC_PRIVATE);
+
+		loader_lock();
+
+		/* Takes the record back; the child of a fork has none. */
+		for (link = &initialization_waiters; *link != NULL; link = &(*link)->next) {
+			/* Unlinks the record from the one that points to it. */
+			if (*link == &waiter) {
+				*link = waiter.next;
+				break;
+			}
+		}
+		waited = 1;
+	}
+
+	/* Tells the caller whether its walk still holds. */
+	return waited;
+}
+
+/*
+ * Whether this thread may sleep until the constructors another thread runs
+ * end.  The loader lock is held, and object->initializer is not 0.
+ */
+static int
+initialization_may_wait(
+	const struct rtld_object *object)
+{
+	const struct rtld_initialization_waiter *waiter;
+	uintptr_t owner;
+
+	/* A lock held by an outer call, as in a fork handler, is not let go. */
+	if (loader_lock_depth != 1)
+		return 0;
+
+	/*
+	 * An object loaded with the program whose constructors the thread that
+	 * starts it runs: a constructor may wait for a thread that opens what
+	 * needs one, as it may elsewhere for an unrelated one.
+	 */
+	owner = object->initializer;
+	if (object->group == NULL && owner == startup_thread)
+		return 0;
+
+	/* Follows what each waits for; a ring back to the caller never ends. */
+	for (;;) {
+		/* The caller's own constructor, or a ring through it. */
+		if (owner == loader_lock_owner)
+			return 0;
+
+		/* Looks for what that thread waits for. */
+		for (waiter = initialization_waiters; waiter != NULL; waiter = waiter->next) {
+			if (waiter->thread == owner)
+				break;
+		}
+
+		/* It runs on, so its constructor ends. */
+		if (waiter == NULL)
+			break;
+
+		/* It waits too: goes on to the thread it waits for. */
+		owner = waiter->object->initializer;
+	}
+
+	/* Nothing waited for leads back to the caller. */
+	return 1;
 }
 
 /* Supports the clear loader error operation. */
@@ -6202,7 +6626,6 @@ lookup_symbol_version(
 	struct rtld_symbol_name symbol_name;
 	struct rtld_object *object;
 	Elf_Sym *symbol;
-	unsigned i;
 
 	symbol_name.name = name;
 	symbol_name.hashed = 0;
@@ -6227,36 +6650,17 @@ lookup_symbol_version(
 			return 0;
 		rtld_fatal("missing private loader symbol");
 	}
-	symbol = lookup_for_reference(main_object, &symbol_name, required_version);
 
-	/* Handles the symbol availability. */
+	/* A definition in the global scope, or in the group dlopen() is binding. */
+	symbol = find_definition(&symbol_name, required_version, &object);
 	if (symbol != NULL) {
-		/* Obtains the symbol value result. */
-		function_result = symbol_value(main_object, symbol);
+		function_result = symbol_value(object, symbol);
 
-		/* Returns the computed result. */
+		/* The address the reference binds to. */
 		return function_result;
 	}
 
-	/* Process each remaining element. */
-	for (i = 0; i < object_count; i++) {
-		object = object_at(i);
-
-		/* Checks the current object. */
-		if (!object->active || object->unloading ||
-		    object == main_object || object == interpreter_object)
-			continue;
-		symbol = lookup_for_reference(object, &symbol_name, required_version);
-
-		/* Handles the symbol availability. */
-		if (symbol != NULL) {
-			/* Obtains the symbol value result. */
-			function_result = symbol_value(object, symbol);
-
-			/* Returns the computed result. */
-			return function_result;
-		}
-	}
+	/* The loader's own definitions come after every scope. */
 	symbol = lookup_in_object_hashed(interpreter_object, &symbol_name,
 					  required_version);
 
@@ -6316,31 +6720,16 @@ reserved_loader_symbol(
 	return 0;
 }
 
-/* Supports the lookup in object version operation. */
-static Elf_Sym *
-lookup_in_object_version(
-	struct rtld_object *object,
-	const char *name,
-	const char *required_version)
-{
-	struct rtld_symbol_name symbol_name;
-
-	symbol_name.name = name;
-	symbol_name.hashed = 0;
-	symbol_name.unversioned = NULL;
-
-	return lookup_in_object_hashed(object, &symbol_name, required_version);
-}
-
 /*
  * Looks a name up in one object for a reference that is being bound.
  *
  * The version a reference carries tells apart the definitions of an object
  * that has versions.  A definition without a version serves every reference,
- * so that a program or a preloaded object replaces a library's function; the
- * definition of the version itself comes first in the same object.  Only an
- * object loaded at startup replaces one this way: the names of an object
- * dlopen() brought in are not meant for the libraries loaded after it.
+ * so that a program, a preloaded object or a library opened with RTLD_GLOBAL
+ * replaces a library's function; the definition of the version itself comes
+ * first in the same object.  Which objects are searched is the caller's
+ * choice: the names of an object dlopen() brought in without RTLD_GLOBAL are
+ * not in the global scope, so they do not reach the libraries loaded after it.
  */
 static Elf_Sym *
 lookup_for_reference(
@@ -6356,11 +6745,36 @@ lookup_for_reference(
 	if (symbol != NULL)
 		return symbol;
 
-	/* Leaves the reference to the objects after this one. */
-	if (!object->startup)
+	/* Takes the definition without a version, if there was one. */
+	return symbol_name->unversioned;
+}
+
+/*
+ * Looks a name up in one object for dlsym() or dlvsym().
+ *
+ * A request for a version also finds the definition of an object that has no
+ * table of versions at all, since none of its names has another version.  A
+ * definition without a version in an object that has a table is not found.
+ */
+static Elf_Sym *
+lookup_for_request(
+	struct rtld_object *object,
+	struct rtld_symbol_name *symbol_name,
+	const char *required_version)
+{
+	Elf_Sym *symbol;
+
+	/* Looks for the version, noting a definition without one on the way. */
+	symbol_name->unversioned = NULL;
+	symbol = lookup_in_object_hashed(object, symbol_name, required_version);
+	if (symbol != NULL)
+		return symbol;
+
+	/* Leaves a definition without a version in an object that has versions. */
+	if (object->versym != NULL)
 		return NULL;
 
-	/* Takes the definition without a version, if there was one. */
+	/* The definition of an object without versions, if there was one. */
 	return symbol_name->unversioned;
 }
 
@@ -6717,10 +7131,9 @@ resolve_tls_symbol(
 	struct rtld_object **owner)
 {
 	struct rtld_symbol_name symbol_name;
-	struct rtld_object *candidate;
 	Elf_Sym *symbol;
 	const char *name, *version;
-	unsigned binding, i;
+	unsigned binding;
 
 	/* Checks the current index. */
 	if (index == 0 || index >= object->symbol_count)
@@ -6743,32 +7156,11 @@ resolve_tls_symbol(
 	symbol_name.name = name;
 	symbol_name.hashed = 0;
 	symbol_name.unversioned = NULL;
-	symbol = lookup_for_reference(main_object, &symbol_name, version);
 
-	/* Handles the symbol availability. */
-	if (symbol != NULL) {
-		*owner = main_object;
-		/* Returns the computed result. */
+	/* A definition in the global scope, or in the group dlopen() is binding. */
+	symbol = find_definition(&symbol_name, version, owner);
+	if (symbol != NULL)
 		return symbol;
-	}
-
-	/* Process each remaining element. */
-	for (i = 0; i < object_count; i++) {
-		candidate = object_at(i);
-
-		/* Handles the candidate condition. */
-		if (!candidate->active || candidate->unloading ||
-		    candidate == main_object || candidate == interpreter_object)
-			continue;
-		symbol = lookup_for_reference(candidate, &symbol_name, version);
-
-		/* Handles the symbol availability. */
-		if (symbol != NULL) {
-			*owner = candidate;
-			/* Returns the computed result. */
-			return symbol;
-		}
-	}
 
 	/* Handles the binding condition. */
 	if (binding == STB_WEAK)
@@ -6893,6 +7285,7 @@ unload_object_locked(
 	struct rtld_object **dependencies;
 	struct rtld_object_tables tables;
 	struct rtld_tls_module *module;
+	struct rtld_object *member;
 	rtld_exit_finalizer finalizer;
 	uintptr_t handle_address;
 	unsigned i, dependency_count;
@@ -6907,6 +7300,9 @@ unload_object_locked(
 		/* Returns the computed result. */
 		return;
 	object->unloading = 1;
+
+	/* Out of the global scope before its slot is cleared, which would cut the list. */
+	global_scope_remove(object);
 
 	/*
 	 * A debugger is told before the object goes, while its name and
@@ -6992,6 +7388,16 @@ unload_object_locked(
 			    "invalid shared-object dependency reference");
 		}
 		dependencies[i]->dependency_refs--;
+	}
+
+	/*
+	 * An object loaded with this one and still mapped keeps a group of its
+	 * own, itself and what it needs, once this one's slot is gone.
+	 */
+	for (i = 0; i < object_count; i++) {
+		member = object_at(i);
+		if (member->active && member->group == object)
+			member->group = member;
 	}
 
 	/* Clears the slot, keeping its tables to release after the walk. */
@@ -7135,9 +7541,11 @@ static void *
 rtld_dlsym_common(
 	void *value,
 	const char *name,
-	const char *version)
+	const char *version,
+	const void *caller)
 {
 	struct rtld_handle *handle;
+	struct rtld_object *group;
 	uintptr_t result;
 	int found;
 
@@ -7158,6 +7566,16 @@ rtld_dlsym_common(
 	/* Searches the global symbol scope when RTLD_DEFAULT is given. */
 	if (value == RTLD_DEFAULT) {
 		result = lookup_global_optional(name, version, &found);
+
+		/* Then the group of the calling code, for a plug-in's own names. */
+		group = NULL;
+		if (!found)
+			group = caller_group(caller);
+		if (group != NULL) {
+			lookup_generation_next();
+			result = lookup_handle_graph(group, name, version, &found);
+		}
+
 		if (!found)
 			set_loader_error("symbol not found");
 	} else {
@@ -7227,6 +7645,38 @@ validate_handle(
 	return handle;
 }
 
+/*
+ * Finds the group of the code at an address: that of the object whose segments
+ * hold it, or NULL.  An object being unloaded counts, so that its destructors
+ * still reach what it needs.  The caller holds the loader lock.
+ */
+static struct rtld_object *
+caller_group(
+	const void *caller)
+{
+	struct rtld_object *object;
+	unsigned i;
+	int contains;
+
+	/* A call that does not say where it came from has no group. */
+	if (caller == NULL)
+		return NULL;
+
+	/* Looks for the object that holds the address. */
+	for (i = 0; i < object_count; i++) {
+		object = object_at(i);
+		if (!object->active)
+			continue;
+
+		contains = object_contains(object, (uintptr_t)caller, 1, 0);
+		if (contains)
+			return object->group;
+	}
+
+	/* The address is in no object. */
+	return NULL;
+}
+
 /* Supports the lookup global optional operation. */
 static uintptr_t
 lookup_global_optional(
@@ -7235,49 +7685,40 @@ lookup_global_optional(
 	int *found)
 {
 	uintptr_t function_result;
+	struct rtld_symbol_name symbol_name;
 	struct rtld_object *object;
 	Elf_Sym *symbol;
-	unsigned i;
 
 	*found = 0;
-	symbol = lookup_in_object_version(main_object, name, version);
+	symbol_name.name = name;
+	symbol_name.hashed = 0;
+	symbol_name.unversioned = NULL;
 
-	/* Handles the symbol availability. */
-	if (symbol != NULL) {
-		*found = 1;
-		/* Obtains the symbol value result. */
-		function_result = symbol_value(main_object, symbol);
-
-		/* Returns the computed result. */
-		return function_result;
-	}
-
-	/* Process each remaining element. */
-	for (i = 0; i < object_count; i++) {
-		object = object_at(i);
-
-		/* Checks the current object. */
-		if (!object->active || object->unloading ||
-		    object == main_object || object == interpreter_object)
-			continue;
-		symbol = lookup_in_object_version(object, name, version);
-
-		/* Handles the symbol availability. */
+	/* Takes the first definition in the global scope, in its order. */
+	for (object = global_first; object != NULL; object = object->global_next) {
+		symbol = lookup_for_request(object, &symbol_name, version);
 		if (symbol != NULL) {
 			*found = 1;
-			/* Obtains the symbol value result. */
 			function_result = symbol_value(object, symbol);
 
-			/* Returns the computed result. */
+			/* The address of the definition. */
 			return function_result;
 		}
 	}
 
-	/* Reports successful completion. */
+	/* No object of the global scope defines the name. */
 	return 0;
 }
 
-/* Supports the lookup handle graph operation. */
+/*
+ * Looks a name up in the object of a handle and in the objects it needs.
+ *
+ * POSIX asks dlsym() for dependency order, which is breadth first: the object,
+ * the libraries it names, and then the ones those name in turn.  Each object is
+ * searched when the walk reaches it and then puts what it names at the end, once
+ * however many objects name it.  The caller holds the loader lock and has
+ * started a new walk with lookup_generation_next().
+ */
 static uintptr_t
 lookup_handle_graph(
 	struct rtld_object *object,
@@ -7285,45 +7726,208 @@ lookup_handle_graph(
 	const char *version,
 	int *found)
 {
-	uintptr_t function_result;
-	uintptr_t value;
+	struct rtld_symbol_name symbol_name;
+	struct rtld_object *current;
+	struct rtld_object *last;
+	uintptr_t address;
 	Elf_Sym *symbol;
+
+	symbol_name.name = name;
+	symbol_name.hashed = 0;
+	symbol_name.unversioned = NULL;
+
+	/* The walk holds the object of the handle alone at first. */
+	object->lookup_mark = lookup_generation;
+	object->lookup_next = NULL;
+	last = object;
+
+	/* Takes each object of the walk, those added by the loop included. */
+	for (current = object; current != NULL; current = current->lookup_next) {
+		/* Stops at the first definition. */
+		symbol = lookup_for_request(current, &symbol_name, version);
+		if (symbol != NULL) {
+			*found = 1;
+			address = symbol_value(current, symbol);
+			return address;
+		}
+
+		/* Adds the libraries it names to the end of the walk. */
+		last = lookup_walk_extend(current, last);
+	}
+
+	/* None of them defines the name. */
+	return 0;
+}
+
+/*
+ * Puts the libraries an object names at the end of a walk, in the order it
+ * names them, once however many objects name one, and returns the walk's new
+ * end.
+ */
+static struct rtld_object *
+lookup_walk_extend(
+	struct rtld_object *current,
+	struct rtld_object *last)
+{
+	struct rtld_object *needed;
 	unsigned i;
 
-	/* Checks the current object. */
-	if (object == NULL || !object->active || object->unloading)
+	/* Takes each library the object names. */
+	for (i = 0; i < current->needed_count; i++) {
+		/* Passes over one that is in the walk already, or on its way out. */
+		needed = current->needed[i];
+		if (!needed->active ||
+		    needed->unloading ||
+		    needed->lookup_mark == lookup_generation)
+			continue;
 
-		/* Reports successful completion. */
-		return 0;
+		/* Puts it after the last one. */
+		needed->lookup_mark = lookup_generation;
+		needed->lookup_next = NULL;
+		last->lookup_next = needed;
+		last = needed;
+	}
 
-	/* Visits each object once in this walk (WS140 D5). */
-	if (object->lookup_mark == lookup_generation)
-		return 0;
+	/* The last object of the walk now. */
+	return last;
+}
+
+/*
+ * Links an object and everything it needs, breadth first, through lookup_next:
+ * the group of a dlopen() of the object.  The list holds until the next walk
+ * starts.  The caller holds the loader lock.
+ */
+static void
+lookup_group(
+	struct rtld_object *object)
+{
+	struct rtld_object *current;
+	struct rtld_object *last;
+
+	/* The walk holds the object alone at first. */
+	lookup_generation_next();
 	object->lookup_mark = lookup_generation;
-	symbol = lookup_in_object_version(object, name, version);
+	object->lookup_next = NULL;
+	last = object;
 
-	/* Handles the symbol availability. */
-	if (symbol != NULL) {
-		*found = 1;
-		/* Obtains the symbol value result. */
-		function_result = symbol_value(object, symbol);
+	/* Takes each object of the walk, those added by the loop included. */
+	for (current = object; current != NULL; current = current->lookup_next)
+		last = lookup_walk_extend(current, last);
+}
 
-		/* Returns the computed result. */
-		return function_result;
+/*
+ * Adds an object at the end of the global scope, unless it is there already.
+ * The loader is searched after every scope, never at a place in one.
+ */
+static void
+global_scope_add(
+	struct rtld_object *object)
+{
+	/* Leaves the loader out, even when a program opens it by name. */
+	if (object == interpreter_object)
+		return;
+
+	/* One already there keeps its place. */
+	if (object->global)
+		return;
+
+	/* Links it after the last one, or makes it the first. */
+	object->global = 1;
+	object->global_next = NULL;
+	if (global_last != NULL)
+		global_last->global_next = object;
+	else
+		global_first = object;
+	global_last = object;
+}
+
+/*
+ * Adds an object and what it needs to the global scope, breadth first.  It
+ * starts a walk, so it may not be called while relocation_group is set.
+ */
+static void
+global_scope_add_group(
+	struct rtld_object *object)
+{
+	struct rtld_object *member;
+
+	/* Links the group, then takes each object of it in order. */
+	lookup_group(object);
+	for (member = object; member != NULL; member = member->lookup_next)
+		global_scope_add(member);
+}
+
+/*
+ * Takes an object out of the global scope, if it is there.
+ */
+static void
+global_scope_remove(
+	struct rtld_object *object)
+{
+	struct rtld_object *current;
+	struct rtld_object *previous;
+
+	/* One that never joined has no place to leave. */
+	if (!object->global)
+		return;
+
+	/* Finds the object before it, none for the first. */
+	previous = NULL;
+	for (current = global_first; current != object; current = current->global_next)
+		previous = current;
+
+	/* Links the objects around it to each other. */
+	if (previous != NULL)
+		previous->global_next = object->global_next;
+	else
+		global_first = object->global_next;
+	if (global_last == object)
+		global_last = previous;
+
+	object->global = 0;
+	object->global_next = NULL;
+}
+
+/*
+ * Finds the definition a reference binds to: the first in the global scope,
+ * then, while dlopen() binds what it loaded, the first in its group.  The
+ * loader's own definitions are left to the caller.  *owner is set to the object
+ * of the definition when there is one.  The caller holds the loader lock, or no
+ * other thread exists yet.
+ */
+static Elf_Sym *
+find_definition(
+	struct rtld_symbol_name *symbol_name,
+	const char *version,
+	struct rtld_object **owner)
+{
+	struct rtld_object *object;
+	Elf_Sym *symbol;
+
+	/* The global scope, in its order. */
+	for (object = global_first; object != NULL; object = object->global_next) {
+		symbol = lookup_for_reference(object, symbol_name, version);
+		if (symbol != NULL) {
+			*owner = object;
+			return symbol;
+		}
 	}
 
-	/* Process each remaining element. */
-	for (i = 0; i < object->needed_count; i++) {
-		value = lookup_handle_graph(object->needed[i], name,
-				      version, found);
+	/* Then the group of the dlopen(), which is empty at any other time. */
+	for (object = relocation_group; object != NULL; object = object->lookup_next) {
+		/* The global scope was searched already, and the loader comes last. */
+		if (object->global || object == interpreter_object)
+			continue;
 
-		/* Handles the found condition. */
-		if (*found)
-			return value;
+		symbol = lookup_for_reference(object, symbol_name, version);
+		if (symbol != NULL) {
+			*owner = object;
+			return symbol;
+		}
 	}
 
-	/* Reports successful completion. */
-	return 0;
+	/* No object of the scopes defines it. */
+	return NULL;
 }
 
 /* Supports the bootstrap relative operation. */

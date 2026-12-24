@@ -13,8 +13,8 @@
  * Ownership: the decoder (h264sw-decoder.c) owns one picture context and
  * one slice context and fills them; the parsing (h264sw-macroblock.c,
  * h264sw-cavlc.c, h264sw-cabac-se.c), the reconstruction
- * (h264sw-recon.c with the intra, inter, transform and direct parts) and
- * the deblocking (h264sw-deblock.c) read them and write only the fields
+ * (h264sw-recon.c with its preparation and samples files and the intra,
+ * inter, transform and direct parts) and the deblocking (h264sw-deblock.c) read them and write only the fields
  * their comments name.  Nothing here allocates; the decoder sizes the
  * arrays.
  */
@@ -34,6 +34,7 @@
 #include "h264sw-transform.h"
 #include "h264sw-weight.h"
 
+struct h264sw_dsp;
 struct h264sw_recon_threads;
 
 /*
@@ -161,6 +162,9 @@ struct h264sw_mb_job {
  * NULL when the caller does it all; with them, rows_done and deblock_row
  * are kept under the threads' mutex, and job_head and job_count are not
  * used.
+ * dsp: the table of sample operations the decoder was made with, NULL for
+ * the fastest one there is.  Nothing reads it yet: there is only the C
+ * code.
  */
 struct h264sw_picture_ctx {
 	struct h264sw_frame *frame;
@@ -184,6 +188,7 @@ struct h264sw_picture_ctx {
 	unsigned deblock_row;
 	int filter;
 	struct h264sw_recon_threads *threads;
+	const struct h264sw_dsp *dsp;
 };
 
 /*
@@ -258,7 +263,7 @@ struct h264sw_mb_syntax {
  * (h264sw_mb_neighbours), n.current is the entry being written.
  * decoded_4x4: the bits (luma4x4BlkIdx) of the current macroblock's 4x4
  * blocks whose motion is already derived, for h264sw_mvpred; cleared by
- * h264sw_slice_data before each macroblock, set by the reconstruction.
+ * h264sw_slice_row before each macroblock, set by the reconstruction.
  * qp: QPY of the last macroblock (QPY,PREV of 7.4.5), first
  * SliceQPY.  prev_qp_delta_nonzero: whether the previous macroblock in
  * decoding order had a non-zero mb_qp_delta (the CABAC context of
@@ -271,6 +276,11 @@ struct h264sw_mb_syntax {
  * the CAVLC loop of 7.3.4).
  * concealed: the macroblocks of this slice decoded with errors.
  * syntax: the current macroblock's syntax.
+ * next_addr: the address h264sw_slice_row decodes next, first
+ * first_mb_in_slice (h264sw_slice_begin).
+ * job: where the current macroblock's work is built (h264sw_recon_place),
+ * NULL between macroblocks.  own_job: that record when the picture has no
+ * ring of work.
  */
 struct h264sw_slice_ctx {
 	struct h264sw_picture_ctx *picture;
@@ -295,6 +305,9 @@ struct h264sw_slice_ctx {
 	unsigned concealed;
 
 	struct h264sw_mb_syntax syntax;
+	unsigned next_addr;
+	struct h264sw_mb_job *job;
+	struct h264sw_mb_job own_job;
 };
 
 #endif

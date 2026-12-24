@@ -767,16 +767,21 @@ substitute(
 	have_previous = 0;
 	previous_end = 0;
 	while (start <= length) {
-		/* The next match; ^ matches only at the start of the space. */
-		flags = 0;
+		/*
+		 * The next match; ^ matches only at the start of the space.  The
+		 * whole space is given, so that the regex sees the character
+		 * before start.
+		 */
+		flags = REG_STARTEND;
 		if (start > 0)
-			flags = REG_NOTBOL;
-		matched = regex_match(state, s->regex, text + start, matches,
-				      flags);
+			flags |= REG_NOTBOL;
+		matches[0].rm_so = (regoff_t)start;
+		matches[0].rm_eo = (regoff_t)length;
+		matched = regex_match(state, s->regex, text, matches, flags);
 		if (!matched)
 			break;
-		match_start = start + (size_t)matches[0].rm_so;
-		match_end = start + (size_t)matches[0].rm_eo;
+		match_start = (size_t)matches[0].rm_so;
+		match_end = (size_t)matches[0].rm_eo;
 
 		/* An empty match right after the previous one is skipped. */
 		if (match_start == match_end && have_previous &&
@@ -792,8 +797,7 @@ substitute(
 		count++;
 		buffer_append(&out, text + start, match_start - start);
 		if (count == s->occurrence || (s->global && count > s->occurrence)) {
-			add_replacement(&out, s->replacement, text + start,
-					matches);
+			add_replacement(&out, s->replacement, text, matches);
 			replaced = 1;
 		} else {
 			buffer_append(&out, text + match_start,

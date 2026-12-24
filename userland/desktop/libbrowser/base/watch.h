@@ -15,7 +15,8 @@
  *
  * Every time (at, from, to and the steps of a request) is microseconds of
  * wb_stats_now_us, the clock of the item clock.now.us of the counters.  The
- * lines name hosts and media types, never a URL, a header or a body.
+ * lines name hosts, media types and the paths of scripts, never a query, a
+ * header or a body.
  *
  * With the variable not set the only cost is a test of an int at each place.
  */

@@ -268,7 +268,9 @@ shell_video_gpu_sent(
  * window's commit is known to be sent) and the layers that wait for a hole
  * (the swapchain is made premultiplied and holes are allowed, and *redraw
  * is set so the frame is drawn again), and gives the allowance back after a
- * while without a layer.  Returns 0, or 1 after saying why the swapchain
+ * while without a layer.  An allowance no layer has used yet is kept: its
+ * video is out of sight, and would ask again at once, each time with a
+ * swapchain made anew.  Returns 0, or 1 after saying why the swapchain
  * could not be made.
  */
 int
@@ -310,6 +312,7 @@ shell_video_gpu_step(
 				return 1;
 			}
 			video->allowed = 1;
+			video->fruitless = 1;
 			video->seen_us = kl_clock_us();
 			browser_view_video_allow(video->view, 1);
 		}
@@ -317,7 +320,7 @@ shell_video_gpu_step(
 	}
 
 	/* The allowance given back once no layer was shown for a while (the frame drawn again in the swapchain without alpha). */
-	if (video->allowed && !video->shown) {
+	if (video->allowed && !video->shown && !video->fruitless) {
 		now = kl_clock_us();
 		if (now - video->seen_us >= VIDEO_IDLE_US) {
 			video->allowed = 0;
@@ -348,8 +351,8 @@ shell_video_gpu_deadline(
 	uint64_t now;
 	uint64_t due;
 
-	/* Nothing is given back without a window's video, with no allowance, or while a layer is shown. */
-	if (video->kl == NULL || !video->allowed || video->shown)
+	/* Nothing is given back without a window's video, with no allowance, while a layer is shown, or before one was. */
+	if (video->kl == NULL || !video->allowed || video->shown || video->fruitless)
 		return -1;
 	now = kl_clock_us();
 	due = video->seen_us + VIDEO_IDLE_US;
@@ -612,6 +615,9 @@ video_place(
 		video->used = 1;
 		video->sync = 1;
 		video->place = place;
+
+		/* It was shown until now, however long ago a frame placed it: the allowance is kept from here. */
+		video->seen_us = kl_clock_us();
 		return 1;
 	}
 
@@ -641,7 +647,8 @@ video_place(
 		}
 	}
 
-	/* A layer is shown now: the allowance is kept. */
+	/* A layer is shown now: the allowance is kept, and is of use. */
+	video->fruitless = 0;
 	video->seen_us = kl_clock_us();
 	changed = !video->shown || !video_same(&place, &video->place);
 

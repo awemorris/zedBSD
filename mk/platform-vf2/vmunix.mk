@@ -94,6 +94,7 @@ KERN_SOURCES += \
 	src/drivers/platform/visionfive2/vf2-pinctrl.c \
 	src/drivers/platform/visionfive2/vf2-mmc.c \
 	src/drivers/mmc/dw-mmc.c \
+	src/drivers/mmc/mmc-slot.c \
 	src/drivers/disklabel/gpt.c \
 	src/drivers/disklabel/pcat.c \
 	src/drivers/disklabel/mbr.c \

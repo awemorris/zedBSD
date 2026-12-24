@@ -21,6 +21,10 @@
  * nobody draws on costs no memory.  A canvas whose size is empty or too
  * large, or whose pixels could not be had, has no bitmap: drawing on it
  * does nothing and reading it gives transparent black.
+ *
+ * The state also holds how a drawing is put on the canvas: its
+ * compositing (globalCompositeOperation), its shadow and its filter.  A
+ * filter is shared by the states that have it and counted, as a clip is.
  */
 
 #ifndef KEILAND_BROWSER_CANVAS_H
@@ -34,6 +38,9 @@
 
 #include <stddef.h>
 #include <stdint.h>
+
+/* A filter function of css/css.h, which only the filter below and its maker look into. */
+struct css_filter;
 
 /*
  * What the page must be told after a canvas changed: nothing, that its
@@ -83,10 +90,55 @@ enum canvas_direction {
 };
 
 /*
+ * How a drawing is put on the canvas: the values of
+ * globalCompositeOperation.  Source-over is where a state starts.
+ */
+enum canvas_composite {
+	CANVAS_COMPOSITE_SOURCE_OVER,
+	CANVAS_COMPOSITE_SOURCE_IN,
+	CANVAS_COMPOSITE_SOURCE_OUT,
+	CANVAS_COMPOSITE_SOURCE_ATOP,
+	CANVAS_COMPOSITE_DESTINATION_OVER,
+	CANVAS_COMPOSITE_DESTINATION_IN,
+	CANVAS_COMPOSITE_DESTINATION_OUT,
+	CANVAS_COMPOSITE_DESTINATION_ATOP,
+	CANVAS_COMPOSITE_LIGHTER,
+	CANVAS_COMPOSITE_COPY,
+	CANVAS_COMPOSITE_XOR,
+	CANVAS_COMPOSITE_MULTIPLY,
+	CANVAS_COMPOSITE_SCREEN,
+	CANVAS_COMPOSITE_OVERLAY,
+	CANVAS_COMPOSITE_DARKEN,
+	CANVAS_COMPOSITE_LIGHTEN,
+	CANVAS_COMPOSITE_COLOR_DODGE,
+	CANVAS_COMPOSITE_COLOR_BURN,
+	CANVAS_COMPOSITE_HARD_LIGHT,
+	CANVAS_COMPOSITE_SOFT_LIGHT,
+	CANVAS_COMPOSITE_DIFFERENCE,
+	CANVAS_COMPOSITE_EXCLUSION,
+	CANVAS_COMPOSITE_HUE,
+	CANVAS_COMPOSITE_SATURATION,
+	CANVAS_COMPOSITE_COLOR,
+	CANVAS_COMPOSITE_LUMINOSITY,
+	CANVAS_COMPOSITE_CLEAR
+};
+
+/*
+ * A space a context puts in a text, as it was written: the number and its
+ * unit (a css_canvas_unit of css/css.h, which is 0 for pixels).  It is made
+ * into pixels when a text is measured or drawn, by the font then.
+ */
+struct canvas_spacing {
+	float value;
+	int unit;
+};
+
+/*
  * The font a context measures text with: its size in pixels, its weight
  * and style, the family names (UTF-16, in order) and the text the font
  * attribute reads as.  monospace is set when the first family named that
- * the system has a face for is drawn with the monospace face.
+ * the system has a face for is drawn with the monospace face.  letter and
+ * word are the context's letterSpacing and wordSpacing (all zeros: none).
  */
 struct canvas_font {
 	float size;
@@ -99,6 +151,8 @@ struct canvas_font {
 	size_t family_length[CANVAS_FAMILIES_MAX];
 	uint16_t family[CANVAS_FAMILIES_MAX][CANVAS_FAMILY_UNITS];
 	char text[CANVAS_FONT_TEXT];
+	struct canvas_spacing letter;
+	struct canvas_spacing word;
 };
 
 /* The kinds of source a shape can be painted from besides a color. */
@@ -159,11 +213,34 @@ struct canvas_clip {
 	struct vec_coverage cover;
 };
 
+/*
+ * A filter as the page wrote it, with its functions in canvas pixels.
+ * It never changes after it is made; the states that have it count it.
+ */
+struct canvas_filter {
+	unsigned refs;
+	/* The functions in order, none when count is 0; a drop-shadow's color may still be currentcolor's code. */
+	struct css_filter *functions;
+	int count;
+	/* The text the page wrote (UTF-16 units), which the attribute reads back. */
+	uint16_t *text;
+	size_t text_length;
+};
+
 /* The state the drawing operations read: where and how fills and strokes are painted, and how text is measured. */
 struct canvas_state {
 	struct vec_matrix matrix;
 	struct canvas_clip *clip;
 	double global_alpha;
+	/* globalCompositeOperation (a canvas_composite). */
+	int composite;
+	/* The shadow: its color (0xAARRGGBB, straight alpha), shadowBlur and its offset, in canvas pixels. */
+	uint32_t shadow_color;
+	float shadow_blur;
+	float shadow_x;
+	float shadow_y;
+	/* The filter drawings go through, shared by the saved states that have it (NULL: none). */
+	struct canvas_filter *filter;
 	struct canvas_paint fill;
 	struct canvas_paint stroke;
 	float line_width;
@@ -234,6 +311,8 @@ struct canvas_surface {
 	size_t overflow;
 	/* The current path, in canvas pixels (each point was mapped by the transform when it was added), and the memory the drawing reuses. */
 	struct vec_path path;
+	/* A Path2D mapped to canvas pixels for one drawing; its memory is reused by the next. */
+	struct vec_path placed;
 	struct vec_lines lines;
 	struct vec_lines outline;
 	struct vec_coverage cover;
@@ -277,6 +356,9 @@ void canvas_spares_join(struct canvas_surface *surface, struct canvas_spares *sp
 void canvas_spares_sweep(struct canvas_spares *spares, double now);
 int canvas_touch(struct canvas_surface *surface, int left, int top, int right, int bottom, int whole, int *note);
 void canvas_clip_release(struct canvas_clip *clip);
+struct canvas_filter *canvas_filter_create(const struct css_filter *functions, int count, const uint16_t *text, size_t text_length);
+void canvas_filter_retain(struct canvas_filter *filter);
+void canvas_filter_release(struct canvas_filter *filter);
 void canvas_save(struct canvas_surface *surface);
 void canvas_restore(struct canvas_surface *surface);
 void canvas_read(const struct canvas_surface *surface, int64_t x, int64_t y, int64_t width, int64_t height, uint8_t *rgba);
@@ -290,24 +372,50 @@ uint32_t canvas_composite_pixel(uint32_t destination, uint32_t color, unsigned c
 int canvas_is_axis_aligned(const struct canvas_state *state);
 void canvas_composite_coverage(struct canvas_surface *surface, enum canvas_operation operation, uint32_t color, canvas_shader shader, void *shader_context, const struct vec_coverage *coverage, int *note);
 
-/* The transform and the path (canvas-path.c); the numbers are in the user's space, the arguments finite. */
+/*
+ * The inverse of a transform in double precision: a canvas point (x, y) is
+ * the user's point (a x + c y + e, b x + d y + f).  It is made wherever the
+ * drawing needs to go back to the user's space; a small scale with a large
+ * move, as a document editor's units give, is inverted like any other.
+ */
+struct canvas_inverse {
+	double a;
+	double b;
+	double c;
+	double d;
+	double e;
+	double f;
+};
+
+/*
+ * The transform and the path (canvas-path.c); the numbers are in the user's
+ * space, the arguments finite.  A function that builds a path takes the
+ * matrix its points are mapped by (the transform for the current path, the
+ * identity for a Path2D); one that uses a path takes it in canvas pixels, the
+ * current path or what canvas_path_place made of a Path2D.
+ */
 void canvas_transform_multiply(struct canvas_surface *surface, double a, double b, double c, double d, double e, double f);
 void canvas_transform_set(struct canvas_surface *surface, double a, double b, double c, double d, double e, double f);
-void canvas_path_begin(struct canvas_surface *surface);
-void canvas_path_close(struct canvas_surface *surface);
-void canvas_path_move_to(struct canvas_surface *surface, double x, double y);
-void canvas_path_line_to(struct canvas_surface *surface, double x, double y);
-void canvas_path_quad_to(struct canvas_surface *surface, double cx, double cy, double x, double y);
-void canvas_path_bezier_to(struct canvas_surface *surface, double c1x, double c1y, double c2x, double c2y, double x, double y);
-void canvas_path_arc_to(struct canvas_surface *surface, double x1, double y1, double x2, double y2, double radius);
-void canvas_path_ellipse(struct canvas_surface *surface, double x, double y, double radius_x, double radius_y, double rotation, double start, double end, int anticlockwise);
-void canvas_path_rect(struct canvas_surface *surface, double x, double y, double width, double height);
-void canvas_path_round_rect(struct canvas_surface *surface, double x, double y, double width, double height, const double radii[8]);
-void canvas_path_fill(struct canvas_surface *surface, enum vec_fill_rule rule, int *note);
-void canvas_path_clip(struct canvas_surface *surface, enum vec_fill_rule rule);
-int canvas_path_contains(struct canvas_surface *surface, double x, double y, enum vec_fill_rule rule);
-void canvas_path_stroke(struct canvas_surface *surface, int *note);
-int canvas_path_stroke_contains(struct canvas_surface *surface, double x, double y);
+int canvas_matrix_invert(struct canvas_inverse *inverse, const struct vec_matrix *matrix);
+int canvas_matrix_invert_single(struct vec_matrix *single, const struct vec_matrix *matrix, double scale);
+double canvas_matrix_scale(const struct vec_matrix *matrix);
+void canvas_path_begin(struct vec_path *path);
+void canvas_path_close(struct vec_path *path);
+void canvas_path_move_to(struct vec_path *path, const struct vec_matrix *matrix, double x, double y);
+void canvas_path_line_to(struct vec_path *path, const struct vec_matrix *matrix, double x, double y);
+void canvas_path_quad_to(struct vec_path *path, const struct vec_matrix *matrix, double cx, double cy, double x, double y);
+void canvas_path_bezier_to(struct vec_path *path, const struct vec_matrix *matrix, double c1x, double c1y, double c2x, double c2y, double x, double y);
+void canvas_path_arc_to(struct vec_path *path, const struct vec_matrix *matrix, double x1, double y1, double x2, double y2, double radius);
+void canvas_path_ellipse(struct vec_path *path, const struct vec_matrix *matrix, double x, double y, double radius_x, double radius_y, double rotation, double start, double end, int anticlockwise);
+void canvas_path_rect(struct vec_path *path, const struct vec_matrix *matrix, double x, double y, double width, double height);
+void canvas_path_round_rect(struct vec_path *path, const struct vec_matrix *matrix, double x, double y, double width, double height, const double radii[8]);
+void canvas_path_add(struct vec_path *path, const struct vec_path *from, const struct vec_matrix *matrix);
+const struct vec_path *canvas_path_place(struct canvas_surface *surface, const struct vec_path *from);
+void canvas_path_fill(struct canvas_surface *surface, const struct vec_path *path, enum vec_fill_rule rule, int *note);
+void canvas_path_clip(struct canvas_surface *surface, const struct vec_path *path, enum vec_fill_rule rule);
+int canvas_path_contains(struct canvas_surface *surface, const struct vec_path *path, double x, double y, enum vec_fill_rule rule);
+void canvas_path_stroke(struct canvas_surface *surface, const struct vec_path *path, int *note);
+int canvas_path_stroke_contains(struct canvas_surface *surface, const struct vec_path *path, double x, double y);
 void canvas_stroke_rect_shape(struct canvas_surface *surface, double x, double y, double width, double height, int *note);
 int canvas_stroke_is_plain(const struct canvas_state *state);
 int canvas_rects_coverage(struct canvas_surface *surface, const double outer[4], const double inner[4]);

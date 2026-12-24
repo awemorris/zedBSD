@@ -10,7 +10,7 @@
 
 include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 
-VOLUMED_SOURCES := userland/base/volumed/main.c userland/base/volumed/names.c
+VOLUMED_SOURCES := userland/base/volumed/main.c userland/base/volumed/names.c userland/base/volumed/lost.c
 VOLUMED_DATA := /etc/service.d/volumed=userland/base/volumed/volumed.service
 
 $(eval $(call USERLAND_PACKAGE,volumed,volumed,*,n,basic,$(VOLUMED_SOURCES),y,base,base/volumed,,0755,program,$(VOLUMED_DATA),,usr/sbin))

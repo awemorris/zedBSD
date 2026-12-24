@@ -890,6 +890,25 @@ uint32_t
 vm_page_effective_prot(
 	const struct vm_page *page);
 
+/*
+ * Reports the protection that a mapping with these rights gets while a
+ * store into it has to fault first: the same without write.  A mapping
+ * with write alone becomes readable, since the HAL takes no mapping
+ * without any right.  No rights at all stay none.
+ */
+uint32_t
+vm_prot_without_store(
+	uint32_t prot);
+
+/*
+ * Reports the protection one page is mapped with when its region has
+ * prot: without write while the page is marked VM_MAPPING_COW.
+ */
+uint32_t
+vm_mapping_prot(
+	const struct vm_page *page,
+	uint32_t prot);
+
 int
 vm_private_page_is_resident(
 	const struct vm_page *page);

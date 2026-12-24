@@ -4,7 +4,9 @@
 # EINTR when a signal is already deliverable, before the group is stopped and
 # again after the stop, so that the signal reaches user mode instead of the
 # thread stopping once more.  It counts the SIGCONTs before it reads the
-# foreground group, so that a SIGCONT that comes after ends the stop.
+# foreground group, so that a SIGCONT that comes after ends the stop.  The
+# branch for a caught stop signal asks for no deliverable signal, or the call
+# would be noted as told of one and run again.
 #
 #   sh tests/tty-background-signal-static-test.sh [ROOT [TTY.C]]
 #
@@ -61,6 +63,15 @@ check(0 <= fatal_before < before < group,
 check(0 <= stop < fatal_after < after < end,
       "tty_background: the check for a deliverable signal after the stop "
       "follows the stop and its fatal check")
+# The caught branch returns its decision with no check for a deliverable
+# signal.
+caught = body.find("if (decision != 0) {")
+caught_end = body.find("return decision;", caught)
+check(0 <= caught < caught_end and
+      "signal_pending_unblocked" not in body[caught:caught_end],
+      "tty_background: the caught branch has no check for a deliverable "
+      "signal")
+
 # Each check ends the call with EINTR.
 for name, at in (("before", before), ("after", after)):
     if at >= 0:

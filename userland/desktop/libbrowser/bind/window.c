@@ -16,6 +16,7 @@
 #include "bind/webauthn-core.h"
 #include "html/html.h"
 #include "css/css.h"
+#include "js/builtin.h"
 #include "js/prepare.h"
 #include "net/net.h"
 #include "base/os-error.h"
@@ -319,7 +320,8 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_canvas_pattern_interface,
 	&bind_mathml_element_interface,
 	&bind_html_all_collection_interface,
-	&bind_dom_rect_list_interface
+	&bind_dom_rect_list_interface,
+	&bind_path_2d_interface
 };
 
 static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, const char *name, int kind, int trusted, uint32_t line, uint32_t column);
@@ -3587,6 +3589,7 @@ window_console_write(
 	struct wb_buffer line;
 	struct vm_string *string;
 	struct vm_object *object;
+	struct vm_cell *cell;
 	vm_value key;
 	vm_value stack;
 	unsigned index;
@@ -3622,9 +3625,28 @@ window_console_write(
 			}
 		}
 
+		/* A symbol, which has no string of its own, by its description. */
+		if (vm_value_is_cell(args[index])) {
+			cell = vm_value_as_cell(args[index]);
+			if (cell->type == &vm_symbol_type) {
+				status = js_symbol_descriptive_string(realm, (struct vm_symbol *)cell, &key);
+				if (status == 0)
+					string = (struct vm_string *)vm_value_as_cell(key);
+			}
+		}
+
 		/* Any other argument, and an error without a stack, by its string. */
 		if (status == 0 && string == NULL)
 			status = vm_to_string(realm, args[index], &string);
+
+		/* An object without a string (one with no prototype, or whose toString throws) is written all the same: a line for the developer throws nothing at the page. */
+		if (status == VM_THROWN) {
+			realm->exception = VM_VALUE_UNDEFINED;
+			status = 0;
+			string = vm_string_from_utf8(realm->heap, "[object Object]", 15);
+			if (string == NULL)
+				status = ENOMEM;
+		}
 		if (status == 0 && index > 0)
 			status = wb_buffer_append_string(&line, " ");
 		if (status == 0 && line.length < WINDOW_CONSOLE_MAX)
@@ -4222,6 +4244,8 @@ window_release(
 	free(window->top_navigation_rules);
 	free(window->form_rules);
 	free(window->form_rules_url);
+	free(window->form_post);
+	free(window->form_post_url);
 	if (window->open_request != NULL) {
 		bind_open_request_release(window->open_request);
 		free(window->open_request);
@@ -4291,6 +4315,9 @@ window_trace(
 	vm_heap_visit(heap, &window->viewport_hook);
 	vm_heap_visit(heap, &window->fullscreen_hook);
 	vm_heap_visit(heap, &window->clipboard_hook);
+	vm_heap_visit(heap, &window->selection_range);
+	vm_heap_visit(heap, &window->editing_hook);
+	vm_heap_visit(heap, &window->selection_hook);
 	vm_heap_visit(heap, &window->window_wrapper);
 	vm_heap_visit(heap, &window->frame_proxy_maker);
 	vm_heap_visit(heap, &window->attribute_navigator);

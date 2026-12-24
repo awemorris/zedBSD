@@ -60,6 +60,8 @@ struct frame_load {
 	/* The URL of the document its request was sent from (allocated; NULL: none) and the referrer policy it was sent under, which document.referrer reads. */
 	char *referrer;
 	int referrer_policy;
+	/* A form's POST brought the response. */
+	int posted;
 };
 
 /*
@@ -175,6 +177,7 @@ static int frame_load_ask_unload(struct page *page, struct wb_vector *asked);
 static int frame_unload_collect(struct wb_vector *windows, struct wb_vector *remotes, struct bind_window *window, int with_root);
 static int frame_unload_fire(struct page *page, struct wb_vector *windows, struct wb_vector *remotes);
 static int frame_load_start(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator);
+static int frame_load_send(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator, const struct bind_post *post);
 static int frame_load_blank(const struct vm_string *source);
 static int frame_srcdoc_again(struct dom_element *element, const struct bind_origin *initiator);
 static int frame_path_blank(const char *path);
@@ -445,6 +448,8 @@ frame_threads_walk(
 			page->frame_calls->remote_close(page->frame_calls_context, element);
 			element->child_load_seen = 0;
 			element->child_navigation = NULL;
+			free(element->child_post);
+			element->child_post = NULL;
 		}
 
 		/* Ends the thread of the iframe's own frame. */
@@ -1296,6 +1301,7 @@ frame_load_done(
 
 	/* Copies actual response metadata while the loader still owns the borrowed bytes. */
 	net_request_timing(request, &load->timing);
+	load->posted = net_request_posted(request);
 	response = net_request_response(request);
 	load->response.status = response->status;
 	error = wb_buffer_append(&load->response.url, response->url.data, response->url.length);
@@ -1434,6 +1440,8 @@ frame_load_scan(
 			element->child_attribute = source;
 			dom_node_barrier(&element->node, source);
 			element->child_navigation = NULL;
+			free(element->child_post);
+			element->child_post = NULL;
 			bind_session_ask(element, 0);
 			error = frame_load_start(page, element, source, NULL);
 			if (error != 0)
@@ -1510,6 +1518,7 @@ frame_srcdoc_again(
  * complete URL.  initiator is the origin of the window that navigated the
  * frame to source (NULL: source is the element's attribute); such a source
  * is a URL, which loads the srcdoc text only when it is about:srcdoc.
+ * What a form posted with that navigation goes with this attempt alone.
  */
 static int
 frame_load_start(
@@ -1517,6 +1526,31 @@ frame_load_start(
 	struct dom_element *element,
 	struct vm_string *source,
 	const struct bind_origin *initiator)
+{
+	struct bind_post *post;
+	int error;
+
+	/* A navigation asked for while this one starts brings its own. */
+	post = NULL;
+	if (initiator != NULL) {
+		post = element->child_post;
+		element->child_post = NULL;
+	}
+
+	/* The loader copies what it sends. */
+	error = frame_load_send(page, element, source, initiator, post);
+	free(post);
+	return error;
+}
+
+/* Carries out frame_load_start, posting post (NULL: the source is fetched with GET). */
+static int
+frame_load_send(
+	struct page *page,
+	struct dom_element *element,
+	struct vm_string *source,
+	const struct bind_origin *initiator,
+	const struct bind_post *post)
 {
 	struct frame_load *load;
 	struct net_url base;
@@ -1738,13 +1772,17 @@ release_urls:
 		struct wb_buffer site;
 		struct wb_buffer parent;
 		struct wb_buffer rules;
+		struct wb_buffer headers;
+		char *judged;
 		int policy;
 
 		memset(&send, 0, sizeof(send));
+		judged = NULL;
 		wb_buffer_init(&origins);
 		wb_buffer_init(&site);
 		wb_buffer_init(&parent);
 		wb_buffer_init(&rules);
+		wb_buffer_init(&headers);
 
 		/*
 		 * The document that holds the frame is the referrer of a load its source attribute starts, under the
@@ -1761,6 +1799,15 @@ release_urls:
 			if (policy != 0)
 				send.referrer_policy = policy;
 		}
+
+		/*
+		 * A navigation's SameSite cookies and Sec-Fetch-Site are judged from the window that made it (a traversal or
+		 * reload of the history as that entry's load was), not from the one that holds the frame.
+		 */
+		if (error == 0)
+			error = bind_session_load(element, initiator, wb_buffer_string(&location), post != NULL, &judged);
+		if (judged != NULL && send.cookie_site != NULL)
+			send.cookie_initiator = judged;
 		send.frame = 1;
 		if (revalidate)
 			send.cache = NET_CACHE_NO_CACHE;
@@ -1792,18 +1839,24 @@ release_urls:
 			send.hop_check = bind_csp_hop_refused;
 			send.hop_rules = wb_buffer_string(&rules);
 		}
+
+		/* A form's post to the frame, from the origin of the window that submitted it. */
+		if (error == 0 && post != NULL)
+			error = page_post_fill(&send, &headers, post->content_type, post->body, post->length, initiator->text);
 		if (error == 0)
 			error = net_loader_client_send(page_client(page), wb_buffer_string(&location), NET_FETCH_DOCUMENT, &send, frame_load_done, load, &load->request);
+		free(judged);
 		wb_buffer_release(&origins);
 		wb_buffer_release(&site);
 		wb_buffer_release(&parent);
 		wb_buffer_release(&rules);
+		wb_buffer_release(&headers);
 		if (error != 0) {
 			wb_buffer_release(&location);
 			frame_load_release(load);
 			return error;
 		}
-	} else if (!remote) {
+	} else if (!remote && post == NULL) {
 		error = page_fetch_response(page_cookies(load->page), "about:blank", wb_buffer_string(&location), &load->response);
 		if (error != 0) {
 			/* A local resource refusal is the task outcome, not a setup failure. */
@@ -1814,6 +1867,7 @@ release_urls:
 		/* Local completion is consumed by the same outer task as network completion. */
 		load->ready = 1;
 	} else {
+		/* No loader for a web address, or a post to an address that is not one, which fetches nothing in its place. */
 		load->error = ENOTSUP;
 		load->ready = 1;
 	}
@@ -2262,6 +2316,10 @@ frame_load_csp(
 	if (parent == NULL || parent->detached)
 		return 0;
 
+	/* An object's picture is asked of the policies its load is first judged by (images.c). */
+	if (asked == NULL)
+		page_object_note_policies(element);
+
 	/* The embedding window's policies answer. */
 	memset(&request, 0, sizeof(request));
 	request.kind = element->tag == DOM_TAG_OBJECT ? BIND_CSP_OBJECT : BIND_CSP_FRAME;
@@ -2586,6 +2644,7 @@ frame_load_activate(
 	int waiting;
 	int told;
 	int nosniff;
+	int attachment;
 	enum dom_document_content content;
 	struct page_document_choice choice;
 	const char *decided;
@@ -2676,6 +2735,14 @@ frame_load_activate(
 
 		/* A 204 or 205 response says there is no document to show: a navigated frame keeps the one it has. */
 		if (load->element->tag != DOM_TAG_OBJECT && (load->response.status == 204 || load->response.status == 205)) {
+			frame_load_drop_handover(load);
+			return 0;
+		}
+
+		/* Nor is an attachment shown, which would be saved as a file. */
+		attachment = page_policy_attachment((const char *)load->response.headers.data, load->response.headers.length);
+		if (load->element->tag != DOM_TAG_OBJECT && attachment) {
+			bind_console(load->element->node.document->view, BIND_CONSOLE_WARN, "Downloads are not supported yet, so no file is saved.");
 			frame_load_drop_handover(load);
 			return 0;
 		}
@@ -2866,6 +2933,9 @@ frame_load_activate(
 
 		/* The sandbox its headers set joins its frame's, before its scripts run. */
 		bind_window_sandbox_add(window, policy);
+
+		/* The history entry the document took keeps whether a form's POST brought it. */
+		bind_session_set_posted(window, load->posted);
 
 		/* The Content-Security-Policies its headers carry, before its scripts run (a blank or srcdoc document has none of its own: it inherits its parent's). */
 		if (!load->blank && !load->srcdoc) {
@@ -3073,6 +3143,7 @@ frame_load_remote(
 	response.status = load->response.status;
 	response.referrer = load->referrer;
 	response.referrer_policy = load->referrer_policy;
+	response.posted = load->posted;
 
 	/* What the parent's document decides for the frame's, which its own agent cannot see. */
 	response.insecure = parent->insecure;
@@ -3190,7 +3261,8 @@ page_remote_loaded(
  * another agent or of its own as its origin says.  The navigation carries the
  * URL of the document that made it (referrer; NULL or empty: none) and the
  * referrer policy it gave (a NET_REFERRER_*; 0: none), and the form-action rules of a form that asked for it (rules;
- * NULL: none), and asks the server again when it is a reload (revalidate).  The page's tasks are held.
+ * NULL: none), what that form posts (post, copied; NULL: nothing), and asks the server again when it is a reload
+ * (revalidate).  The page's tasks are held.
  */
 int
 page_remote_navigate(
@@ -3201,10 +3273,12 @@ page_remote_navigate(
 	int referrer_policy,
 	const char *url,
 	const char *rules,
+	const struct bind_post *post,
 	int revalidate)
 {
 	struct vm_string *string;
 	struct bind_origin *copy;
+	struct bind_post *posted;
 	char *from;
 	char *carried;
 
@@ -3236,8 +3310,20 @@ page_remote_navigate(
 			return ENOMEM;
 		}
 	}
+	posted = NULL;
+	if (post != NULL) {
+		posted = bind_post_create(post->content_type, post->body, post->length);
+		if (posted == NULL) {
+			free(copy);
+			free(from);
+			free(carried);
+			return ENOMEM;
+		}
+	}
 	element->child_navigation = string;
 	dom_node_barrier(&element->node, string);
+	free(element->child_post);
+	element->child_post = posted;
 	free(element->child_rules);
 	element->child_rules = carried;
 	free(element->child_initiator);
@@ -3490,8 +3576,8 @@ frame_load_inline(
 	}
 
 	/* A module waits in its window's graph until the document is parsed (a blank src is the graph's error). */
-	source = dom_attribute_ascii(script, "src");
-	if (page_script_module(script) && window->host.context != NULL) {
+	source = dom_script_source(script);
+	if (script->ns != DOM_NS_SVG && page_script_module(script) && window->host.context != NULL) {
 		struct dom_node *child;
 		int empty;
 
@@ -3516,8 +3602,8 @@ frame_load_inline(
 		return 0;
 	}
 
-	/* A classic script for browsers without modules does not run. */
-	if (dom_attribute_ascii(script, "nomodule") != NULL) {
+	/* A classic script for browsers without modules does not run (nomodule means nothing on an SVG one). */
+	if (script->ns != DOM_NS_SVG && dom_attribute_ascii(script, "nomodule") != NULL) {
 		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
 		return 0;
 	}
@@ -3563,11 +3649,15 @@ frame_load_inline(
 		remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
 		if (error == 0 && remote && page_cors_mode(script) != PAGE_CORS_NONE)
 			error = page_script_fetch_cors_now(page, window, script, page_cors_mode(script), wb_buffer_string(&location), &bytes, &final, &content_type, &status);
+		else if (error == 0 && strncmp(wb_buffer_string(&location), "blob:", 5U) == 0)
+			error = page_script_fetch_blob(page, window, wb_buffer_string(&location), &bytes, &final, &content_type, &status);
 		else if (error == 0)
 			error = page_window_fetch_now(page, window, wb_buffer_string(&location), NET_FETCH_SCRIPT, wb_buffer_string(&rules), &bytes, &final, &content_type, &status);
 
-		/* A redirect the policies do not allow is a script they refused. */
-		if ((error == 0 || error == EPERM) && remote && final.length != 0) {
+		/* A redirect the policies do not allow is a script they refused; one its response fails still tells of its redirect. */
+		if ((error == 0 || error == EPERM || error == EACCES) &&
+		    remote &&
+		    final.length != 0) {
 			judged = bind_csp_script_redirected(window, script, wb_buffer_string(&rules), wb_buffer_string(&location), wb_buffer_string(&final), &refused);
 			if (judged != 0)
 				error = judged;
@@ -3627,7 +3717,7 @@ frame_load_inline(
 }
 
 /*
- * Runs only actual lowercase HTML-namespace scripts from the fully validated native XML tree, and gives the window the
+ * Runs only actual lowercase HTML-namespace classic scripts from the fully validated native XML tree, and gives the window the
  * pragmas of its meta elements, in the document's order as a parser would: a policy governs the scripts after it.
  */
 static int
@@ -3640,6 +3730,7 @@ frame_load_xml_scripts(
 	int script;
 	int meta;
 	int inert;
+	int module;
 	int error;
 
 	/* A saved traversal node remains precise while a preceding script mutates the tree. */
@@ -3660,6 +3751,10 @@ frame_load_xml_scripts(
 				script = vm_string_equal_ascii(element->local_name, "script");
 				meta = vm_string_equal_ascii(element->local_name, "meta");
 
+				/* One an earlier script inserted or moved here has been started already, and does not run again. */
+				if ((walk->flags & DOM_NODE_SCRIPT_STARTED) != 0U)
+					script = 0;
+
 				/* What a template holds is inert: goes on after its last descendant. */
 				inert = vm_string_equal_ascii(element->local_name, "template");
 				while (inert && walk->last_child != NULL)
@@ -3671,11 +3766,18 @@ frame_load_xml_scripts(
 		walk = bind_following(walk, &window->document->node);
 		if (walk != NULL)
 			root = &walk->cell;
-		error = 0;
+
+		/* A script runs as the HTML parser of a frame runs one (which a policy asks), its file or its text; a module does not run here. */
+		module = 0;
 		if (script)
-			error = bind_run_inline_script(window, element);
-		else if (meta)
+			module = page_script_module(element);
+		error = 0;
+		if (script && !module) {
+			element->node.flags |= DOM_NODE_PARSER_CREATED;
+			error = frame_load_inline(window, element, 1U, 1U);
+		} else if (meta) {
 			error = bind_csp_meta(window, element);
+		}
 		if (error != 0) {
 			vm_heap_remove_root(window->realm->heap, &root);
 			return error;
@@ -3685,7 +3787,7 @@ frame_load_xml_scripts(
 	/* The active realm root protects the current script; release traversal ownership after callbacks. */
 	vm_heap_remove_root(window->realm->heap, &root);
 
-	/* Succeeded: only validated namespace-eligible supported inline code executed. */
+	/* Succeeded: only validated namespace-eligible classic scripts executed. */
 	return 0;
 }
 
@@ -4427,6 +4529,7 @@ frame_tree(
 
 	/* The layout geometry kept of the document, when it was made of all this one is made of (no transition's is kept). */
 	frame_laid_read(page, document, engine, viewport_width, viewport_height, scroll_x * zoom, scroll_y * zoom, laid);
+	page_frame_why(page, document, laid->epoch, viewport_width, viewport_height, laid->scroll_x, laid->scroll_y);
 	if (transition == NULL && page_child_tree_take(page, document, engine, viewport_width, viewport_height,
 	    layout_from_px((float)(scroll_x * zoom)), layout_from_px((float)(scroll_y * zoom)), tree))
 		status = 0;
@@ -4447,6 +4550,7 @@ frame_tree(
 			layout_release(tree);
 			memset(tree, 0, sizeof(*tree));
 			frame_laid_read(page, document, engine, viewport_width, viewport_height, scroll_x * zoom, scroll_y * zoom, laid);
+			page->frame_why = PAGE_FRAME_WHY_SCROLL;
 			status = page_lend_layout(page, tree, engine, document, viewport_width, viewport_height, layout_from_px((float)(scroll_x * zoom)), layout_from_px((float)(scroll_y * zoom)), transition, &laid->epoch);
 		}
 	}
@@ -4565,6 +4669,53 @@ page_frame_laid_find(
 		return entry->frame;
 	}
 	return NULL;
+}
+
+/*
+ * Gives the differences of the painted frame of a document nearest to the
+ * layout asked (PAGE_FRAME_WHY_ bits), when fewer than best, for the lines of
+ * BROWSER_WATCH; a frame whose nodes may not be read is not counted.
+ */
+unsigned
+page_frame_laid_differs(
+	struct page *page,
+	const struct dom_document *document,
+	uint64_t epoch,
+	int width,
+	int height,
+	layout_unit scroll_x,
+	layout_unit scroll_y,
+	unsigned best)
+{
+	struct frame_cache_entry *entry;
+	const struct frame_laid *laid;
+	unsigned bits;
+	size_t index;
+
+	/* Each painted frame of the document that geometry could read. */
+	for (index = 0; index < page->frame_cache.count; index++) {
+		entry = frame_cache_at(page, index);
+		laid = &entry->laid;
+		if (entry->element == NULL || entry->document != document || !laid->on || frame_cache_tree(entry, entry->element) == NULL)
+			continue;
+
+		/* What it was laid out of that is not the same now. */
+		bits = 0U;
+		if (laid->generation != document->generation)
+			bits |= PAGE_FRAME_WHY_DOC;
+		if (laid->epoch != epoch)
+			bits |= PAGE_FRAME_WHY_ENGINE;
+		if (laid->width != width || laid->height != height)
+			bits |= PAGE_FRAME_WHY_SIZE;
+		if (laid->scroll_x != scroll_x || laid->scroll_y != scroll_y)
+			bits |= PAGE_FRAME_WHY_SCROLL;
+		if (laid->images != page->images_generation || laid->images_whole != page->images_whole_generation)
+			bits |= PAGE_FRAME_WHY_IMAGES;
+		if (laid->fonts != page->fonts_generation)
+			bits |= PAGE_FRAME_WHY_FONTS;
+		best = page_frame_why_better(bits, best);
+	}
+	return best;
 }
 
 /*
@@ -5678,6 +5829,8 @@ frame_scroller_move(
 	int user_y;
 	int held;
 	int user;
+	int gesture;
+	int dropped;
 
 	if (state == NULL)
 		state = &own;
@@ -5709,6 +5862,12 @@ frame_scroller_move(
 		if (next_x == state->x && next_y == state->y)
 			return 0;
 		if (apply) {
+			/* A scroll under way by itself is stopped where it is, unless this input is the tail of the run it ends. */
+			gesture = page->scroll_gesture != 0U && page->scroll_latch == node;
+			dropped = page_scroll_motion_input(page, node, delta_x, delta_y, gesture);
+			if (dropped)
+				return 1;
+
 			/* A scroller that snaps is held within the positions its run may not pass; held in place, the run still goes on. */
 			held = page_snap_limit(page, node, state, &next_x, &next_y);
 			if (held && next_x == state->x && next_y == state->y) {

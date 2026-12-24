@@ -1,0 +1,18 @@
+# zedBSD
+# Copyright (C) 2026 Awe Morris
+#
+# SPDX-License-Identifier: Zlib
+
+# keiland-linux-sync: skip userland/desktop/libpdf/*.c (Linux links the shared libpdf.so)
+# keiland-linux-sync: skip userland/desktop/libtruetype/*.c (Linux links the shared libtruetype.so)
+# keiland-linux-sync: skip userland/base/libz/*.c (Linux links the shared libz.so)
+# keiland-linux-sync: skip userland/desktop/libjpeg/*.c (Linux links the shared libjpeg.so)
+
+KEILAND_LINUX_PDF_HELPER_SOURCES := \
+	userland/desktop/pdfhelper/main.c \
+	userland/desktop/pdfhelper/serve.c \
+	userland/desktop/pdfhelper/protocol.c \
+	userland/desktop/pdfhelper/fonts.c \
+	userland/desktop/pdfhelper/linux/confine.c
+
+$(eval $(call KEILAND_LINUX_PROGRAM,keiland-pdf,libexec,$(KEILAND_LINUX_PDF_HELPER_SOURCES),libpdf.so libtruetype.so libjpeg.so libz.so libkeiland-compat.a,-lm))

@@ -313,6 +313,7 @@ static const struct values_name values_names[] = {
 	{ "object-position", SHORT_OBJECT_POSITION },
 	{ "transform-origin", SHORT_TRANSFORM_ORIGIN },
 	{ "-webkit-transform-origin", SHORT_TRANSFORM_ORIGIN },
+	{ "transform-box", CSS_PROP_TRANSFORM_BOX },
 	{ "overflow-x", CSS_PROP_OVERFLOW_X },
 	{ "overflow-y", CSS_PROP_OVERFLOW_Y },
 	{ "overflow-inline", CSS_PROP_OVERFLOW_INLINE },
@@ -1027,6 +1028,16 @@ static const struct values_keyword values_visibility[] = {
 	{ "visible", 0 },
 	{ "hidden", 1 },
 	{ "collapse", 1 },
+	{ NULL, 0 }
+};
+
+/* The keywords of transform-box, by enum css_transform_box. */
+static const struct values_keyword values_transform_box[] = {
+	{ "view-box", CSS_TRANSFORM_BOX_VIEW },
+	{ "content-box", CSS_TRANSFORM_BOX_CONTENT },
+	{ "border-box", CSS_TRANSFORM_BOX_BORDER },
+	{ "fill-box", CSS_TRANSFORM_BOX_FILL },
+	{ "stroke-box", CSS_TRANSFORM_BOX_STROKE },
 	{ NULL, 0 }
 };
 
@@ -3754,6 +3765,29 @@ css_parse_color(
 	if (error != 0)
 		return error;
 	*color = css_color_pack(&value);
+	return 0;
+}
+
+/*
+ * Parses the value of the filter property into the parse's arena: none, or
+ * a list of filter functions (values_filters()).  Returns 0, EINVAL for
+ * another value, or ENOMEM.
+ */
+int
+css_parse_filters(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	int error;
+
+	/* The same grammar the property takes. */
+	error = values_filters(parse, tokens, count, value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the functions are in the value. */
 	return 0;
 }
 
@@ -8429,6 +8463,9 @@ values_single(
 		break;
 	case CSS_PROP_IMAGE_RENDERING:
 		table = values_image_rendering;
+		break;
+	case CSS_PROP_TRANSFORM_BOX:
+		table = values_transform_box;
 		break;
 	case CSS_PROP_STROKE_LINECAP:
 		table = values_stroke_linecap;

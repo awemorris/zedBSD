@@ -2434,6 +2434,9 @@ style_set(
 	}
 
 write:
+	/* The property the lines of BROWSER_WATCH name for this change of the attribute. */
+	dom_changes_watch_style(element, name);
+
 	/* Succeeded: the attribute holds the declarations, which the element keeps unless another change came in between. */
 	earlier = NULL;
 	if (previous.text != NULL)
@@ -2592,6 +2595,9 @@ style_remove(
 			(void)style_cache_store(realm, element, &list, key, exact, NULL);
 		goto cleanup;
 	}
+
+	/* The property the lines of BROWSER_WATCH name for this change of the attribute. */
+	dom_changes_watch_style(element, name);
 
 	/* Succeeded: the attribute holds the rest, which the element keeps unless another change came in between. */
 	status = style_write(realm, element, &list, NULL, &starts, &written, &readback);

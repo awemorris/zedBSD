@@ -61,6 +61,8 @@
 #define TEXT_FACE_FALLBACK_JA	3
 #define TEXT_FACE_WEB		4
 #define TEXT_WEB_FACES		256
+/* The most web faces the faces scripts made open (text_script_face): the rest are the style sheets'. */
+#define TEXT_SCRIPT_WEB_FACES	192
 #define TEXT_FACES		(TEXT_FACE_WEB + TEXT_WEB_FACES)
 
 /* The most faces a text system holds declared (and composites, and chains): the glyph cache's key keeps a chain's number in 14 bits. */
@@ -252,6 +254,9 @@ struct text_family {
 	int drawn_hidden;
 	/* The measures the rule overrides, which the face takes when it opens. */
 	struct text_adjust adjust;
+	/* Whether a script made it (text_script_face), and whether a text was looked up in it once it was open (text_face_used). */
+	int script;
+	int used;
 };
 
 /*
@@ -402,8 +407,9 @@ struct text_system {
 	struct text_chain *chains;
 	int chain_count;
 	int chain_capacity;
-	/* How many web faces are open (the slots of faces used), and how many declared faces are wanted and not yet taken. */
+	/* How many web faces are open (the slots of faces used; script_web_count of them opened by script faces), and how many declared faces are wanted and not yet taken. */
 	int web_count;
+	int script_web_count;
 	int wanted;
 	struct text_glyph_entry **cache;
 	size_t cache_capacity;
@@ -451,6 +457,8 @@ void text_system_close(struct text_system *system);
 void text_select_font(const struct text_system *system, int monospace, float size, int weight, struct text_font *font);
 int text_declare_face(struct text_system *system, uint32_t scope, const void *family, int weight_min, int weight_max, int italic, const struct text_range *ranges, size_t range_count, int *entry);
 int text_adjust_face(struct text_system *system, int entry, const struct text_adjust *adjust);
+void text_script_face(struct text_system *system, int entry);
+int text_face_used(const struct text_system *system, int entry);
 void text_faces_declared(struct text_system *system);
 int text_load_face_bytes(struct text_system *system, int entry, struct text_bytes *bytes);
 int text_open_wanted(struct text_system *system, int entry, struct text_bytes *bytes);

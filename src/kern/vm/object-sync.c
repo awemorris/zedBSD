@@ -2102,11 +2102,9 @@ write_dirty_pages(
 			pages_written += (position - batch_start) / PAGE_SIZE;
 
 			/* A batch that was written ends a run of failed smaller writes. */
-			if (object->write_fail_run != 0) {
-				irq = spin_lock_irqsave(&object->lock);
-				object->write_fail_run = 0;
-				spin_unlock_irqrestore(&object->lock, irq);
-			}
+			irq = spin_lock_irqsave(&object->lock);
+			object->write_fail_run = 0;
+			spin_unlock_irqrestore(&object->lock, irq);
 		} else if (batch_open) {
 			/*
 			 * Notes the pages of the batch that failed, for the count of

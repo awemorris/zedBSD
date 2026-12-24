@@ -55,7 +55,10 @@ enum paint_kind {
 	 * A video that a layer below the window may show: its rectangle (after
 	 * the element's fit), the layer's number, the size of the video and
 	 * whether the page lets a layer show it (layer_ok).  A renderer paints
-	 * a hole (transparent) where a layer shows, and black where it does not.
+	 * a hole (transparent, by the item's opacity) where a layer shows, and
+	 * black where it does not.  It does not look at layer_ok: the page asks
+	 * for a layer and gives it up by that, and until the layer ended its
+	 * picture is the newest there is.
 	 */
 	PAINT_VIDEO
 };
@@ -586,8 +589,9 @@ struct paint_video_layer {
  * given no state paints every video black.
  *
  * picture (when set) gives the picture a layer shows that the CPU holds,
- * scaled to a size in pixels (NULL for none: the layer has no such picture
- * or it could not be scaled).  A video item whose layer has no hole in the
+ * scaled to a size in pixels (one without pixels for a video no picture has
+ * come for, which draws nothing; NULL for none: only the GPU holds the
+ * layer's picture, or it could not be scaled).  A video item whose layer has no hole in the
  * drawing is painted as an image of it; the bitmap it returns lives until
  * the drawing ends (and is read by the drawing's thread only).
  */
@@ -822,6 +826,8 @@ int paint_software(const struct paint_list *list, struct text_system *text, layo
 int paint_software_at(const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video);
 int paint_software_part(const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, struct paint_video_state *video, const struct paint_clip *part);
 int paint_video_hole(const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, struct paint_video_state *video, int *first_x, int *first_y, int *last_x, int *last_y);
+int paint_video_hole_meets(const struct paint_item *item, layout_unit scroll_y, const struct paint_video_state *video);
+int paint_group_shows_layer(const struct paint_list *list, size_t start, size_t end, const struct paint_video_state *video);
 const struct img_bitmap *paint_video_picture(const struct paint_item *item, layout_unit scroll_y, struct paint_video_state *video);
 int paint_group_draws(const struct paint_item *group);
 size_t paint_group_end(const struct paint_list *list, size_t start, size_t last);

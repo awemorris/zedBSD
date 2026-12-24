@@ -130,6 +130,7 @@ struct geometry_paint_run {
 static int geometry_node_box(struct page *page, struct dom_node *node, struct bind_box *box, int scroll);
 static int geometry_tree_box(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *node, struct bind_box *box, int scroll);
 static int geometry_tree_box_layout(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *node, struct bind_box *box, int scroll);
+static int geometry_scroll_range(const struct layout_tree *tree, const struct dom_element *element, struct page_scroll_state *state, int person);
 static struct dom_node *geometry_list_select(struct dom_node *node);
 static int geometry_list_row(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *select, struct dom_node *node, struct bind_box *box);
 static int geometry_list_inner(const struct layout_tree *tree, const struct layout_box *first, struct dom_node *select, double edges[4]);
@@ -1620,8 +1621,6 @@ page_scroll_settle(
 	struct dom_element *element;
 	size_t index;
 
-	UNUSED_PARAMETER(page);
-
 	/* Each element the layout held. */
 	for (index = 0; index < tree->scroll_clamp_count; index++) {
 		clamp = &tree->scroll_clamps[index];
@@ -1632,7 +1631,12 @@ page_scroll_settle(
 			continue;
 		element->scroll_x = clamp->x;
 		element->scroll_y = clamp->y;
-		(void)bind_note_scroll_kept(&element->node);
+
+		/* One moving by itself is held on its way: its last step brings the one scrollend. */
+		if (page->motion.scroller == &element->node)
+			(void)bind_note_scroll(&element->node, 3);
+		else
+			(void)bind_note_scroll_kept(&element->node);
 
 		/* A box an anchor placed was put where the scroll stood before: the page is laid out again. */
 		if (tree->anchor_followed)
@@ -2619,17 +2623,13 @@ geometry_user_axis(
 	return own == CSS_OVERFLOW_AUTO || own == CSS_OVERFLOW_SCROLL;
 }
 
-/*
- * Finds how far the person may scroll an element of a laid out tree (a wheel, a finger), in that tree's pixels: the
- * range of each axis from the scroll origin, as script scrolls it, and none on an axis its overflow keeps from the
- * person (hidden scrolls by script only).  Returns 0 when its box is not a scroll container (the root's and the body's
- * overflow are the viewport's).
- */
-int
-page_user_scroll_range(
+/* Finds an element's scroll range and place (person: an axis its overflow keeps from the person has none). */
+static int
+geometry_scroll_range(
 	const struct layout_tree *tree,
 	const struct dom_element *element,
-	struct page_scroll_state *state)
+	struct page_scroll_state *state,
+	int person)
 {
 	const struct layout_box *first;
 	struct bind_box box;
@@ -2640,6 +2640,8 @@ page_user_scroll_range(
 	int textarea;
 	int own_x;
 	int own_y;
+	int user_x;
+	int user_y;
 
 	memset(state, 0, sizeof(*state));
 	first = layout_box_of(tree, &element->node);
@@ -2662,9 +2664,15 @@ page_user_scroll_range(
 		own_x = CSS_OVERFLOW_AUTO;
 	if (textarea && own_y == CSS_OVERFLOW_VISIBLE)
 		own_y = CSS_OVERFLOW_AUTO;
-	if (range_x < 0.0 || list || !geometry_user_axis(own_x, own_y))
+	user_x = 1;
+	user_y = 1;
+	if (person) {
+		user_x = geometry_user_axis(own_x, own_y);
+		user_y = geometry_user_axis(own_y, own_x);
+	}
+	if (range_x < 0.0 || list || !user_x)
 		range_x = 0.0;
-	if (range_y < 0.0 || (!list && !geometry_user_axis(own_y, own_x)))
+	if (range_y < 0.0 || (!list && !user_y))
 		range_y = 0.0;
 	if (box.scroll_flip_x)
 		state->low_x = -range_x;
@@ -2680,7 +2688,46 @@ page_user_scroll_range(
 	state->y = element->scroll_y * zoom;
 	state->width = box.width - box.border_left - box.border_right;
 	state->height = box.height - box.border_top - box.border_bottom;
+
+	/* Succeeded: it scrolls. */
 	return 1;
+}
+
+/*
+ * Finds how far the person may scroll an element of a laid out tree (a wheel, a finger), in that tree's pixels: the
+ * range of each axis from the scroll origin, as script scrolls it, and none on an axis its overflow keeps from the
+ * person (hidden scrolls by script only).  Returns 0 when its box is not a scroll container (the root's and the body's
+ * overflow are the viewport's).
+ */
+int
+page_user_scroll_range(
+	const struct layout_tree *tree,
+	const struct dom_element *element,
+	struct page_scroll_state *state)
+{
+	int ranged;
+
+	/* The axes the person may move. */
+	ranged = geometry_scroll_range(tree, element, state, 1);
+
+	/* Reports whether it scrolls. */
+	return ranged;
+}
+
+/* Finds how far a script may scroll an element, as page_user_scroll_range does but with a hidden axis's range too. */
+int
+page_script_scroll_range(
+	const struct layout_tree *tree,
+	const struct dom_element *element,
+	struct page_scroll_state *state)
+{
+	int ranged;
+
+	/* Every axis that has a way to go. */
+	ranged = geometry_scroll_range(tree, element, state, 0);
+
+	/* Reports whether it scrolls. */
+	return ranged;
 }
 
 /*
@@ -3491,6 +3538,7 @@ geometry_child_lend(
 	}
 
 	/* A new one. */
+	page_frame_why(page, document, epoch, width, height, scroll_x, scroll_y);
 	status = page_lend_layout(page, &lease->own, engine, document, width, height, scroll_x, scroll_y, NULL, &epoch);
 	if (status != 0) {
 		layout_release(&lease->own);
@@ -3591,6 +3639,7 @@ geometry_child_settle(
 		*scroll_y = layout_from_px((float)(y * zoom));
 		layout_release(&lease->own);
 		memset(&lease->own, 0, sizeof(lease->own));
+		page->frame_why = PAGE_FRAME_WHY_SCROLL;
 		status = page_lend_layout(page, &lease->own, engine, document, width, height, *scroll_x, *scroll_y, NULL, epoch);
 		if (status != 0)
 			return status;
@@ -5263,7 +5312,7 @@ geometry_paint_background(
 	/* Its picture; one that is not decoded yet counts only while it is on its way. */
 	bitmap = index == 0 ? box->background : (box->background_layers != NULL ? box->background_layers[index] : NULL);
 	if (bitmap == NULL || bitmap->width <= 0 || bitmap->height <= 0) {
-		if (!page_image_url_pending(paint->page, layer.image))
+		if (!page_image_url_pending(paint->page, box->node->document, layer.image))
 			return;
 		bitmap = NULL;
 	}

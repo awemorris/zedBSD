@@ -55,13 +55,14 @@
 /* The shortages of memory in a row past which a unit's wait for the next compile no longer doubles. */
 #define JIT_BL_SHORTAGE_MAX		10U
 
-/* The bits of the doubles at the int32 values' ends and of 1. */
-#define JIT_BL_INT32_MIN_BITS		0xC1E0000000000000ULL
-#define JIT_BL_INT32_MAX_BITS		0x41DFFFFFFFC00000ULL
+/* The bits of the double 1.0. */
 #define JIT_BL_ONE_BITS			0x3FF0000000000000ULL
 
 /* TAG added to a double's value takes the offset off, and taken from its bits adds it: the two undo each other. */
 _Static_assert(VM_VALUE_INT32_TAG + VM_VALUE_DOUBLE_OFFSET == 0, "the doubles' offset is the int32s' tag, negated");
+
+/* A relay of every function the code calls fits in the room a unit's code leaves for it. */
+_Static_assert((uint64_t)VM_JIT_C_COUNT * VM_MASM_RELAY_ENTRY_MAX <= VM_MASM_RELAY_ROOM, "the relay fits its room");
 
 static int jit_bl_refused(const struct vm_heap *heap, const struct vm_code *code);
 static int jit_bl_begin(struct vm_jit_bl *bl, struct vm_heap *heap, struct vm_code *code);
@@ -70,6 +71,8 @@ static int jit_bl_heads(struct vm_jit_bl *bl);
 static int jit_bl_targets(const struct vm_jit_bl *bl);
 static int jit_bl_is_head(const struct vm_jit_bl *bl, uint32_t pc);
 static void jit_bl_common_consts(struct vm_jit_bl *bl);
+static void jit_bl_range(struct vm_jit_bl *bl);
+static uint64_t jit_bl_callee(const struct vm_heap *heap, uint32_t number);
 static void jit_bl_emit(struct vm_jit_bl *bl);
 static int jit_bl_instruction(struct vm_jit_bl *bl, uint32_t pc);
 static int jit_bl_template(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
@@ -81,6 +84,7 @@ static void jit_bl_flush_slows(struct vm_jit_bl *bl);
 static vm_masm_label jit_bl_cold(struct vm_jit_bl *bl, uint32_t pc, uint32_t kind);
 static int jit_bl_compile_timed(struct vm_heap *heap, struct vm_code *code, unsigned char **bytes, size_t *size, struct vm_jit_baseline **baseline);
 static int jit_bl_install(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state, int32_t retry);
+static void jit_bl_unplaced(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state, int32_t retry, int error);
 static int32_t jit_bl_shortage(struct vm_jit_code *state, int32_t retry);
 static void jit_bl_refuse(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state);
 static int jit_bl_installed(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state, unsigned why);
@@ -146,6 +150,14 @@ vm_jit_baseline_compile(
 	made->islands = bl.islands;
 	bl.pcmap = NULL;
 	bl.consts = NULL;
+
+	/* The calls to link when the code is placed. */
+	made->sites = bl.masm.sites;
+	made->site_count = bl.masm.site_count;
+	made->far_calls = bl.masm.far_calls;
+	bl.masm.sites = NULL;
+	bl.masm.site_count = 0;
+	bl.masm.site_capacity = 0;
 
 	/* The code goes to the caller. */
 	*bytes = bl.masm.bytes;
@@ -326,8 +338,65 @@ vm_jit_run(
 }
 
 /*
- * Makes a cold path that leaves the instruction at pc to the step, and gives
- * the label its template's branches go to.
+ * Calls a C function that may throw, collect or run script: run->pc is the
+ * instruction's before it (a trace and a handler read it), and a status other
+ * than 0 leaves the machine code.  The function is named by its number
+ * (VM_JIT_C_*).
+ */
+void
+vm_jit_bl_helper(
+	struct vm_jit_bl *bl,
+	uint32_t pc,
+	uint32_t index,
+	uint32_t count,
+	const struct vm_masm_arg *args)
+{
+	vm_masm_label exit_ret;
+
+	/* The instruction's offset, the call, and out with what it reported when that is not 0. */
+	vm_jit_bl_set_pc(bl, pc);
+	vm_jit_bl_helper_plain(bl, index, count, args);
+	exit_ret = vm_jit_bl_exit_ret(bl);
+	vm_masm_branch32_imm(&bl->masm, VM_MASM_NE, VM_MASM_RET, 0, exit_ret);
+}
+
+/*
+ * Calls a C function that throws, collects and runs nothing: its result is in
+ * RET, and run->pc is not written for it.  The function is named by its
+ * number (VM_JIT_C_*).
+ */
+void
+vm_jit_bl_helper_plain(
+	struct vm_jit_bl *bl,
+	uint32_t index,
+	uint32_t count,
+	const struct vm_masm_arg *args)
+{
+	uint64_t address;
+
+	/* The call alone, to the function's address. */
+	address = jit_bl_callee(bl->heap, index);
+	vm_masm_call(&bl->masm, index, address, count, args);
+}
+
+/* Has vm_jit_helper_step run the instruction at pc: the code goes on after it when it reports 0. */
+void
+vm_jit_bl_step(
+	struct vm_jit_bl *bl,
+	uint32_t pc)
+{
+	struct vm_masm_arg args[1];
+
+	/* The run is all the helper needs: it reads the instruction at run->pc. */
+	args[0].kind = VM_MASM_ARG_REG;
+	args[0].reg = VM_MASM_RUN;
+	args[0].value = 0;
+	vm_jit_bl_helper(bl, pc, VM_JIT_C_STEP, 1U, args);
+}
+
+/*
+ * Makes a cold path that has the helper run the instruction at pc and goes on
+ * at the next one, and gives the label its template's branches go to.
  */
 vm_masm_label
 vm_jit_bl_slow(
@@ -342,18 +411,20 @@ vm_jit_bl_slow(
 }
 
 /*
- * Makes a cold path that leaves the machine code with RET as the status, and
- * gives the label its template's branches go to.
+ * Gives the label that leaves the machine code with RET as the status: one
+ * for all the branches up to the next island, which writes its code (it is
+ * not in the cold paths' table, which the island reads while it writes).
  */
 vm_masm_label
 vm_jit_bl_exit_ret(
 	struct vm_jit_bl *bl)
 {
-	vm_masm_label label;
-
-	/* The cold path, written later. */
-	label = jit_bl_cold(bl, 0, VM_JIT_BL_SLOW_EXIT);
-	return label;
+	/* Made at the first branch to it since the last island. */
+	if (bl->exit_ret == VM_MASM_NO_LABEL) {
+		bl->exit_ret_at = (uint32_t)vm_masm_offset(&bl->masm);
+		bl->exit_ret = vm_masm_label_new(&bl->masm);
+	}
+	return bl->exit_ret;
 }
 
 /*
@@ -547,6 +618,9 @@ jit_bl_begin(
 	if (bl->island_reach == 0U)
 		bl->island_reach = vm_masm_island_reach();
 
+	/* Where the code will be decides the form of its calls. */
+	jit_bl_range(bl);
+
 	/* The labels and the map, one a word; the constant table with the common entries. */
 	bl->heads = malloc((size_t)bl->word_count * sizeof(*bl->heads));
 	bl->pcmap = calloc(bl->word_count, sizeof(*bl->pcmap));
@@ -569,6 +643,7 @@ jit_bl_begin(
 	/* The exits. */
 	bl->exit = vm_masm_label_new(&bl->masm);
 	bl->exit_step = vm_masm_label_new(&bl->masm);
+	bl->exit_ret = VM_MASM_NO_LABEL;
 	return bl->masm.error;
 }
 
@@ -694,18 +769,69 @@ jit_bl_common_consts(
 	bl->consts[VM_JIT_K_ENV_TYPE] = (uint64_t)(uintptr_t)&vm_env_type;
 
 	/* The numbers. */
-	bl->consts[VM_JIT_K_DOUBLE_OFFSET] = VM_VALUE_DOUBLE_OFFSET;
 	bl->consts[VM_JIT_K_NAN_VALUE] = VM_VALUE_NAN_BITS + VM_VALUE_DOUBLE_OFFSET;
-	bl->consts[VM_JIT_K_INT32_MIN_D] = JIT_BL_INT32_MIN_BITS;
-	bl->consts[VM_JIT_K_INT32_MAX_D] = JIT_BL_INT32_MAX_BITS;
 	bl->consts[VM_JIT_K_ONE_D] = JIT_BL_ONE_BITS;
-
-	/* The functions the templates call. */
-	bl->consts[VM_JIT_K_H_STRICT_EQ] = (uint64_t)(uintptr_t)vm_strict_equals;
-	bl->consts[VM_JIT_K_H_TRUTH] = (uint64_t)(uintptr_t)vm_to_boolean;
 
 	/* The unit's constants, read when an instruction runs. */
 	bl->consts[VM_JIT_K_CONSTANTS] = (uint64_t)(uintptr_t)bl->code->constants;
+}
+
+/*
+ * Tells the assembler where the code may be put, which it needs to know to
+ * write a call of a function that is near: the heap's region when it has one,
+ * anywhere for the tests' far calls, and nothing (every call goes through a
+ * register) when there is no region yet.
+ */
+static void
+jit_bl_range(
+	struct vm_jit_bl *bl)
+{
+	const struct vm_jit_heap *jit;
+	uint64_t low;
+
+	/* The tests' far calls: no function is near to every address. */
+	jit = &bl->heap->jit;
+	if (jit->config.call_far != 0U) {
+		vm_masm_place_range(&bl->masm, 0, UINT64_MAX);
+		return;
+	}
+
+	/* The whole of the region the code goes to. */
+	if (jit->region.base == NULL)
+		return;
+	low = (uint64_t)(uintptr_t)jit->region.base;
+	vm_masm_place_range(&bl->masm, low, low + jit->region.reserved);
+}
+
+/* Gives the address of a C function that machine code calls by its number, or 0 for one no template calls yet. */
+static uint64_t
+jit_bl_callee(
+	const struct vm_heap *heap,
+	uint32_t number)
+{
+	uint64_t address;
+
+	/* Each function by its number. */
+	address = 0;
+	switch (number) {
+	case VM_JIT_C_STEP:
+		/* The counting one when the exits are counted. */
+		address = (uint64_t)(uintptr_t)vm_jit_helper_step;
+		if (heap->jit.config.step_hist != 0U)
+			address = (uint64_t)(uintptr_t)vm_jit_observe_step_inside;
+		break;
+	case VM_JIT_C_TRUTH:
+		address = (uint64_t)(uintptr_t)vm_to_boolean;
+		break;
+	case VM_JIT_C_STRICT_EQ:
+		address = (uint64_t)(uintptr_t)vm_strict_equals;
+		break;
+	default:
+		break;
+	}
+
+	/* What the call goes to. */
+	return address;
 }
 
 /* Writes the unit's machine code: the entry, every instruction, the cold paths left and the exits. */
@@ -745,7 +871,8 @@ jit_bl_emit(
 /*
  * Writes one instruction's machine code and its entry of the map.  Returns
  * whether the code always goes elsewhere after it (nothing falls through to
- * what comes next).
+ * what comes next).  An instruction its template does not write is the
+ * helper's, or the step's when it moves the pc or changes the frame.
  */
 static int
 jit_bl_instruction(
@@ -756,6 +883,7 @@ jit_bl_instruction(
 	size_t end;
 	uint32_t marks;
 	int stressed;
+	int leaves;
 	int result;
 
 	/* Its head, which every instruction is entered at. */
@@ -768,12 +896,22 @@ jit_bl_instruction(
 	if (!stressed)
 		result = jit_bl_template(bl, pc, &bl->words[pc]);
 
-	/* An instruction of the step's: the code only leaves there. */
-	marks = 0;
+	/* What was not written is the step's when the stress chose it or it is the step's alone. */
+	leaves = 0;
 	if (result == VM_JIT_BL_STEP) {
+		leaves = stressed;
+		if (!leaves)
+			leaves = vm_jit_step_leaves(bl->words[pc]);
+	}
+
+	/* The step's: the code only leaves there.  The helper's: called, and the code goes on. */
+	marks = 0;
+	if (leaves) {
 		vm_jit_bl_set_pc(bl, pc);
 		vm_masm_jump(&bl->masm, bl->exit_step);
 		marks = VM_JIT_PC_STEP;
+	} else if (result == VM_JIT_BL_STEP) {
+		vm_jit_bl_step(bl, pc);
 	}
 
 	/* A template larger than the islands reckon with is wrong. */
@@ -784,8 +922,8 @@ jit_bl_instruction(
 	/* Where the dispatcher enters it. */
 	bl->pcmap[pc] = ((uint32_t)start << VM_JIT_PC_SHIFT) | marks;
 
-	/* What goes elsewhere: the step's instructions and a jump. */
-	if (result == VM_JIT_BL_STEP || bl->words[pc] == VM_OP_JUMP)
+	/* What goes elsewhere: the step's instructions and a jump (the helper's fall through). */
+	if (leaves || bl->words[pc] == VM_OP_JUMP)
 		return 1;
 	return 0;
 }
@@ -869,15 +1007,24 @@ jit_bl_stressed(
 	return 1;
 }
 
-/* Gives how far the end of the code is from the first branch that may go to a cold path not yet written. */
+/*
+ * Gives how far the end of the code is from the first branch that may go to
+ * a cold path or the exit with RET not yet written (one of them waits).
+ */
 static uint64_t
 jit_bl_distance(
 	const struct vm_jit_bl *bl)
 {
 	uint64_t distance;
+	uint32_t oldest;
 
-	/* The oldest cold path's label is the farthest. */
-	distance = (uint64_t)bl->masm.size - bl->slows[0].at;
+	/* The oldest label is the farthest: the exit with RET's, or the first cold path's. */
+	oldest = UINT32_MAX;
+	if (bl->exit_ret != VM_MASM_NO_LABEL)
+		oldest = bl->exit_ret_at;
+	if (bl->slow_count != 0U && bl->slows[0].at < oldest)
+		oldest = bl->slows[0].at;
+	distance = (uint64_t)bl->masm.size - oldest;
 	return distance;
 }
 
@@ -892,12 +1039,12 @@ jit_bl_force_island(
 	uint64_t farthest;
 	vm_masm_label over;
 
-	/* No cold path waits. */
-	if (bl->slow_count == 0U)
+	/* Nothing waits. */
+	if (bl->slow_count == 0U && bl->exit_ret == VM_MASM_NO_LABEL)
 		return;
 
-	/* Where the last cold path could end after the instruction. */
-	farthest = jit_bl_distance(bl) + VM_JIT_BL_INSN_MAX + (uint64_t)bl->slow_count * VM_JIT_BL_SLOW_MAX;
+	/* Where the last cold path could end after the instruction (one more for the exit with RET). */
+	farthest = jit_bl_distance(bl) + VM_JIT_BL_INSN_MAX + ((uint64_t)bl->slow_count + 1U) * VM_JIT_BL_SLOW_MAX;
 	if (farthest <= bl->island_reach)
 		return;
 
@@ -916,8 +1063,8 @@ jit_bl_natural_island(
 {
 	uint64_t distance;
 
-	/* No cold path waits. */
-	if (bl->slow_count == 0U)
+	/* Nothing waits. */
+	if (bl->slow_count == 0U && bl->exit_ret == VM_MASM_NO_LABEL)
 		return;
 
 	/* They are near enough to wait for a later place. */
@@ -930,32 +1077,57 @@ jit_bl_natural_island(
 	bl->islands++;
 }
 
-/* Writes the cold paths that wait.  One out of its branches' reach fails the unit (E2BIG), whatever the machine. */
+/*
+ * Writes the exit with RET and the cold paths that wait.  One out of its
+ * branches' reach fails the unit (E2BIG), whatever the machine.
+ */
 static void
 jit_bl_flush_slows(
 	struct vm_jit_bl *bl)
 {
-	const struct vm_jit_bl_slow *slow;
+	struct vm_jit_bl_slow slow;
+	vm_masm_label exit_ret;
 	uint32_t index;
+	uint32_t next;
 
-	/* Each in the order its template asked for it. */
+	/* Nothing waits. */
+	if (bl->slow_count == 0U && bl->exit_ret == VM_MASM_NO_LABEL)
+		return;
+
+	/* The exit with RET first, so that the cold paths' calls go back to it. */
+	exit_ret = vm_jit_bl_exit_ret(bl);
+	if ((uint64_t)bl->masm.size - bl->exit_ret_at > bl->island_reach)
+		vm_masm_fail(&bl->masm, E2BIG);
+	vm_masm_bind(&bl->masm, exit_ret);
+	vm_masm_jump(&bl->masm, bl->exit);
+
+	/* Each cold path in the order its template asked for it. */
 	for (index = 0; index < bl->slow_count; index++) {
-		slow = &bl->slows[index];
-		if ((uint64_t)bl->masm.size - slow->at > bl->island_reach)
-			vm_masm_fail(&bl->masm, E2BIG);
-		vm_masm_bind(&bl->masm, slow->label);
+		slow = bl->slows[index];
 
-		/* To the step at its instruction, or out with the status in RET. */
-		if (slow->kind == VM_JIT_BL_SLOW_STEP) {
-			vm_jit_bl_set_pc(bl, slow->pc);
-			vm_masm_jump(&bl->masm, bl->exit_step);
+		/* One kind of cold path is written here; any other fails the unit. */
+		if (slow.kind != VM_JIT_BL_SLOW_STEP)
+			vm_masm_fail(&bl->masm, EINVAL);
+
+		if ((uint64_t)bl->masm.size - slow.at > bl->island_reach)
+			vm_masm_fail(&bl->masm, E2BIG);
+		vm_masm_bind(&bl->masm, slow.label);
+
+		/* The helper runs the instruction, and the code goes on at the next one. */
+		vm_jit_bl_step(bl, slow.pc);
+		next = slow.pc + 1U + vm_opcodes[bl->words[slow.pc]].operand_count;
+		if (next < bl->word_count) {
+			vm_masm_jump(&bl->masm, bl->heads[next]);
 		} else {
+			/* No unit runs off its end; one that did would end its run with an error. */
+			vm_masm_mov_imm32(&bl->masm, VM_MASM_RET, EINVAL);
 			vm_masm_jump(&bl->masm, bl->exit);
 		}
 	}
 
-	/* None waits now. */
+	/* None waits now: the next branch to an exit with RET makes a label of its own. */
 	bl->slow_count = 0;
+	bl->exit_ret = VM_MASM_NO_LABEL;
 }
 
 /* Adds a cold path to be written later and gives its label (VM_MASM_NO_LABEL after a failure). */
@@ -1043,9 +1215,12 @@ jit_bl_install(
 {
 	struct vm_jit_baseline *baseline;
 	struct vm_jit_heap *jit;
+	struct vm_jit_calls calls;
+	uint64_t addresses[VM_JIT_C_COUNT];
 	unsigned char *bytes;
 	void *place;
 	size_t size;
+	uint32_t number;
 	int may;
 	int error;
 
@@ -1056,6 +1231,13 @@ jit_bl_install(
 		code->jit_budget = retry;
 		if (jit->mode == VM_JIT_MODE_OFF)
 			code->jit_budget = INT32_MAX;
+		return 0;
+	}
+
+	/* The region, before the compile: the calls' forms are chosen by where it is. */
+	error = vm_jit_prepare(heap);
+	if (error != 0) {
+		jit_bl_unplaced(heap, code, state, retry, error);
 		return 0;
 	}
 
@@ -1071,22 +1253,26 @@ jit_bl_install(
 		return 0;
 	}
 
-	/* Its place in the region. */
-	error = vm_jit_place(heap, bytes, size, JIT_BL_ALIGN, &place);
+	/* The functions the code calls, and where it was compiled to be. */
+	for (number = 0; number < VM_JIT_C_COUNT; number++)
+		addresses[number] = jit_bl_callee(heap, number);
+	calls.sites = baseline->sites;
+	calls.site_count = baseline->site_count;
+	calls.addresses = addresses;
+	calls.address_count = VM_JIT_C_COUNT;
+	calls.far_call = 0;
+	if (jit->config.call_far != 0U)
+		calls.far_call = 1;
+
+	/* Its place in the region, with the calls linked to it. */
+	error = vm_jit_place(heap, bytes, size, JIT_BL_ALIGN, &calls, &place);
 	free(bytes);
+	free(baseline->sites);
+	baseline->sites = NULL;
+	baseline->site_count = 0;
 	if (error != 0) {
 		vm_jit_baseline_free(baseline);
-		if (jit->mode == VM_JIT_MODE_OFF) {
-			/* The region failed for good and the compilers are off. */
-			code->jit_budget = INT32_MAX;
-		} else if (error == EFBIG || error == EINVAL) {
-			/* Code no region of the limit takes. */
-			jit_bl_refuse(heap, code, state);
-		} else {
-			/* A full or a blocked region. */
-			jit->counts.bl_retry++;
-			code->jit_budget = retry;
-		}
+		jit_bl_unplaced(heap, code, state, retry, error);
 		return 0;
 	}
 
@@ -1110,7 +1296,35 @@ jit_bl_install(
 	jit->counts.baseline++;
 	jit->counts.bl_words += code->word_count;
 	jit->counts.bl_bytes += size;
+	jit->counts.call_near += calls.site_count;
+	jit->counts.call_far += baseline->far_calls;
 	return 1;
+}
+
+/* Says when a unit whose code got no place in the region is compiled again, by the error that said so. */
+static void
+jit_bl_unplaced(
+	struct vm_heap *heap,
+	struct vm_code *code,
+	struct vm_jit_code *state,
+	int32_t retry,
+	int error)
+{
+	/* The region failed for good and the compilers are off. */
+	if (heap->jit.mode == VM_JIT_MODE_OFF) {
+		code->jit_budget = INT32_MAX;
+		return;
+	}
+
+	/* Code no region of the limit takes. */
+	if (error == EFBIG || error == EINVAL) {
+		jit_bl_refuse(heap, code, state);
+		return;
+	}
+
+	/* A full or a blocked region: tried again later. */
+	heap->jit.counts.bl_retry++;
+	code->jit_budget = retry;
 }
 
 /*
@@ -1261,8 +1475,9 @@ vm_jit_baseline_free(
 	if (baseline == NULL)
 		return;
 
-	/* The map and the constant table, then the record. */
+	/* The map, the constant table and the calls, then the record. */
 	free(baseline->pcmap);
 	free(baseline->consts);
+	free(baseline->sites);
 	free(baseline);
 }

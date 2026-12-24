@@ -39,6 +39,7 @@ static void foreign_any_other_end_tag(struct html_parser *p, const struct tb_tok
 static int foreign_name_matches(const struct dom_element *element, const struct html_token *raw);
 static const char *foreign_rename(const struct foreign_rename *table, const struct wb_units *name);
 static int foreign_add_attributes(struct html_parser *p, struct dom_element *element, const struct tb_token *token, int ns);
+static void foreign_run_script(struct html_parser *p, struct dom_element *script);
 
 /* The SVG element names with capitals. */
 static const struct foreign_rename foreign_svg_elements[] = {
@@ -294,6 +295,7 @@ tb_foreign_content(
 	if (token->type == HTML_TOKEN_END_TAG && token->tag == DOM_TAG_SCRIPT &&
 	    current != NULL && current->ns == DOM_NS_SVG && current->tag == DOM_TAG_SCRIPT) {
 		tb_pop(p);
+		foreign_run_script(p, current);
 		return;
 	}
 
@@ -347,8 +349,13 @@ tb_insert_foreign(
 	/* Inserts it; a self-closing tag is closed at once. */
 	tb_insert_node(p, &element->node, NULL);
 	tb_push(p, element);
-	if (token->raw->self_closing)
+	if (token->raw->self_closing) {
 		tb_pop(p);
+
+		/* A self-closing SVG script ends as its end tag would end it. */
+		if (ns == DOM_NS_SVG && element->tag == DOM_TAG_SCRIPT)
+			foreign_run_script(p, element);
+	}
 }
 
 /*
@@ -438,6 +445,20 @@ tb_is_mathml_text_integration_point(
 	default:
 		return 0;
 	}
+}
+
+/* Gives the parser's script hook a closed SVG script that names a file; its text does not run here. */
+static void
+foreign_run_script(
+	struct html_parser *p,
+	struct dom_element *script)
+{
+	struct vm_string *source;
+
+	/* Only one that names a file is run. */
+	source = dom_script_source(script);
+	if (source != NULL)
+		tb_run_script(p, script);
 }
 
 /* Tells whether a token is one of the HTML tags that break out of foreign content. */

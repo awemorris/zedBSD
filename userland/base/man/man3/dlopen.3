@@ -64,7 +64,36 @@ are not read.
 A path that contains a slash is opened as it is.
 An object that is already loaded (the same path, or for a name without a slash
 the same file name) is shared.
-A new object is checked, mapped and relocated, and its constructors are run.
+A new object is checked, mapped and relocated.
+.PP
+.B dlopen
+returns once the constructors of the object and of the objects it needs have
+run.
+It runs those not yet started, each object after what it needs, also for an
+object loaded with the program whose turn at the start has not come, and it
+waits for those that another thread runs.
+The program's own constructors run at its start alone.
+It does not wait for a constructor that the calling thread itself runs (a
+constructor may open its own library, or one that needs it), nor when
+threads would wait for each other, as when the constructors of two libraries
+open each other in two threads; the object can then come back before that
+constructor has ended.
+Once
+.BR exit (3)
+has started, opening an object loaded before runs no constructor.
+.PP
+A constructor must not wait for the end of a thread that may open a library:
+that thread may need the constructor to end, or may have taken over the
+constructors that the waiting thread needs, and then neither goes on.
+While the program starts, a thread does not wait for the constructors of an
+object loaded with the program that the starting thread runs, so such a thread
+can see that object before its constructors have ended; this does not cover
+every case of the rule above.
+A constructor that is left by
+.BR longjmp (3)
+or
+.BR pthread_exit (3)
+never ends, and other threads that open the object wait for it for ever.
 .PP
 .I flags
 must contain exactly one of
@@ -74,10 +103,18 @@ and
 and may in addition contain any of the following, ORed:
 .TP
 .B RTLD_GLOBAL
-Make the symbols of the object available to objects loaded later.
+Put the object and the objects it needs, breadth first, at the end of the global
+scope, where the references of objects loaded later and lookups with
+.B RTLD_DEFAULT
+find their symbols.
+Opening an object that is already loaded with this flag does the same.
+They stay in the global scope until they are unloaded.
 .TP
 .B RTLD_LOCAL
 The default, with the value 0.
+The symbols of the object and of the objects it needs are not made available to
+others.
+An object already in the global scope stays there.
 .TP
 .B RTLD_NODELETE
 The object is not unloaded by
@@ -85,6 +122,21 @@ The object is not unloaded by
 .TP
 .B RTLD_NOLOAD
 Do not load the object; succeed only if it is already loaded.
+With
+.BR RTLD_GLOBAL ,
+it puts the loaded object into the global scope.
+.PP
+The global scope is an ordered list: the program, the objects loaded with it
+(the preloaded ones and those the program needs, breadth first), and then each
+object opened with
+.B RTLD_GLOBAL
+and the objects it needs, in the order they joined.
+A reference of an object is bound to the first definition in the global scope,
+then in the objects of the
+.B dlopen
+that brought the object in (that object first, then what it needs, breadth
+first), and then in the loader itself.
+A definition without a version serves a reference to a version too.
 .PP
 .B dlsym
 returns the address of the symbol
@@ -92,11 +144,24 @@ returns the address of the symbol
 from the object
 .IR handle ,
 including the objects it depends on.
+Only those are searched, breadth first: the object itself, the objects it names,
+and then the ones those name in turn.
 If
 .I handle
-is
-.B RTLD_DEFAULT
-or the handle of the main program, the global scope is searched.
+is the handle of the main program, the global scope is searched.
+If it is
+.BR RTLD_DEFAULT ,
+the global scope is searched, and then the objects of the
+.B dlopen
+that brought in the object whose code made the call (that object first, then
+what it needs), so that a plug-in opened without
+.B RTLD_GLOBAL
+finds its own symbols.
+The loader takes the caller from the return address: a function that ends in
+.B return dlsym(RTLD_DEFAULT, ...)
+may be compiled to jump to
+.BR dlsym ,
+and the search is then made for the object that called that function.
 A symbol whose value is
 .B NULL
 is told from a failure by checking
@@ -110,7 +175,8 @@ but selects the symbol version
 which must not be
 .B NULL
 or empty.
-A definition without a version is not found.
+A definition without a version is found only in an object that has no versions
+at all.
 .PP
 .B dlclose
 drops one reference to

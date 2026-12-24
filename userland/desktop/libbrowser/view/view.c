@@ -728,6 +728,7 @@ static const struct paint_item *view_route_frame_item(const struct paint_list *l
 static int view_route_page_hits(struct browser_view *view, float x, float y, uint64_t frame);
 static int view_route_pointer(struct browser_view *view, float x, float y, const char *type, int button, uint32_t modifiers, float delta_x, float delta_y, int held, uint32_t contact);
 static int view_scroll_choose(struct browser_view *view, uint32_t gesture, float x, float y, float dx, float dy, int framed);
+static int view_scroll_finish(struct browser_view *view, uint32_t gesture, int released, float vx, float vy);
 static void view_scroll_answer_keep(struct browser_view *view, uint32_t gesture, const struct browser_scroll_target *target);
 static int view_scroll_frame_begin(struct browser_view *view, uint32_t gesture, float x, float y, float dx, float dy);
 static void view_scroll_frame_forget(struct browser_view *view);
@@ -3075,11 +3076,13 @@ view_scroll_choose(
 	int offset_y;
 	int blank;
 	int held;
+	int snaps;
 	int error;
 
 	/* The scroller under the place, on the page as it is now (none: the page's own). */
 	scroller = NULL;
 	held = 0;
+	snaps = 0;
 	memset(&state, 0, sizeof(state));
 	error = 0;
 	if (view->page != NULL) {
@@ -3108,9 +3111,11 @@ view_scroll_choose(
 		view->page->scroll_latch = scroller;
 		view->page->scroll_gesture = gesture;
 
-		/* A scroller that snaps takes the gesture as a run, which may not go past its stops. */
-		if (scroller != NULL && scroller->type == DOM_ELEMENT)
-			page_snap_range(view->page, scroller, &state);
+		/* A finger stops a scroll under way; a scroller that snaps takes the gesture as a run, which may not go past its stops. */
+		if (scroller != NULL && scroller->type == DOM_ELEMENT) {
+			page_scroll_motion_stop(view->page, scroller);
+			snaps = page_snap_range(view->page, scroller, &state);
+		}
 	}
 
 	/* The answer. */
@@ -3128,6 +3133,7 @@ view_scroll_choose(
 		answer.high_y = state.high_y;
 		answer.width = state.width;
 		answer.height = state.height;
+		answer.snaps = snaps;
 	}
 	view_scroll_answer_keep(view, gesture, &answer);
 	return error;
@@ -3363,8 +3369,38 @@ browser_view_scroll_end(
 	struct browser_view *view,
 	uint32_t gesture)
 {
+	int error;
+
+	error = view_scroll_finish(view, gesture, 0, 0.0f, 0.0f);
+	return error;
+}
+
+/* Ends the program's scroll gesture as the fingers lift at a velocity: a scroller that snaps goes on to where it comes to rest. */
+int
+browser_view_scroll_release(
+	struct browser_view *view,
+	uint32_t gesture,
+	float vx,
+	float vy)
+{
+	int error;
+
+	error = view_scroll_finish(view, gesture, 1, vx, vy);
+	return error;
+}
+
+/* Ends the program's scroll gesture (released: with the velocity of the fingers' lift). */
+static int
+view_scroll_finish(
+	struct browser_view *view,
+	uint32_t gesture,
+	int released,
+	float vx,
+	float vy)
+{
 	struct dom_node *scroller;
 	int moved;
+	int step;
 
 	if (gesture == 0U)
 		return EINVAL;
@@ -3372,8 +3408,10 @@ browser_view_scroll_end(
 	/* A frame of another agent has the gesture, or is asked whether it does. */
 	if (view->front != NULL && view_remotes_scroll_step(view_scroll_remotes(view), gesture, 1, 0.0, 0.0))
 		return 0;
-	if (view_front_window(view))
-		return view_front_scroll_gesture(view, 2, gesture, 0.0f, 0.0f, 0.0f, 0.0f);
+	if (view_front_window(view)) {
+		step = released ? 3 : 2;
+		return view_front_scroll_gesture(view, step, gesture, 0.0f, 0.0f, vx, vy);
+	}
 	if (view->scroll_frame != 0 && view->scroll_frame_gesture == gesture) {
 		view_scroll_frame_forget(view);
 		return 0;
@@ -3386,7 +3424,10 @@ browser_view_scroll_end(
 		/* A scroller that snaps comes to rest now that the gesture is over. */
 		if (scroller != NULL) {
 			view_page_time_sync(view);
-			moved = page_snap_rest(view->page, scroller);
+			if (released)
+				moved = page_snap_release(view->page, scroller, (double)vx, (double)vy);
+			else
+				moved = page_snap_rest(view->page, scroller);
 			if (moved)
 				view_changed(view);
 		}
@@ -3987,8 +4028,9 @@ browser_view_text_session(
 
 /*
  * Tells whether the focused element takes an input method's text: 1 for a
- * text field or a textarea that takes typing, BROWSER_TEXT_TARGET_SECRET
- * for a password field (it takes committed text and no composing), else 0.
+ * text field or a textarea that takes typing and for an editing host,
+ * BROWSER_TEXT_TARGET_SECRET for a password field (it takes committed text
+ * and no composing), else 0.
  * caret gets the caret's rectangle in the view's pixels as the last
  * drawing placed it (x, y, width, height; zero before the control is
  * drawn).
@@ -3999,12 +4041,15 @@ browser_view_text_target(
 	float caret[4])
 {
 	struct layout_tree *tree;
+	struct layout_rect rect;
 	struct dom_element *element;
 	struct dom_element *composes;
 	struct dom_control *control;
 	layout_unit frame_top;
 	layout_unit left;
 	layout_unit top;
+	int editing;
+	int placed;
 	int windowed;
 	const struct view_snapshot *shown;
 
@@ -4024,10 +4069,20 @@ browser_view_text_target(
 	if (view->page == NULL)
 		return 0;
 
-	/* The control that takes an input method's text, if the focus is in one. */
+	/* The control that takes an input method's text, if the focus is in one; else an editing host, whose caret is at its start. */
 	element = page_text_element(view->page);
-	if (element == NULL)
-		return 0;
+	if (element == NULL) {
+		editing = page_editing_caret(view->page, &rect, &placed);
+		if (!editing)
+			return 0;
+		if (placed) {
+			caret[0] = layout_to_px(rect.x);
+			caret[1] = layout_to_px(rect.y - view_drawn_scroll(view));
+			caret[2] = 1.0f;
+			caret[3] = layout_to_px(rect.height);
+		}
+		return 1;
+	}
 
 	/* Its caret where the display list drew it (an iframe's document is placed on the page apart), below the scroll the page is drawn at. */
 	control = element->control;
@@ -6810,6 +6865,9 @@ view_make_page(
 	page_set_instance(made, view->instance);
 	page_set_session_areas(made, &view->session_areas);
 
+	/* It begins with the focus of the view's program as the view has it, which is no change its scripts hear of. */
+	made->window_focused = view->has_focus;
+
 	/* Its videos may be shown in the layers of the view's board. */
 	page_set_video(made, view->video, 1);
 
@@ -7018,7 +7076,7 @@ view_show_page(
 	if (view->gpu_open)
 		paint_gpu_forget_layers(&view->gpu);
 
-	/* The new page has the focus of the view's program as the view has it (it has no focused element to tell yet). */
+	/* The new page has the focus of the view's program as the view has it now (its scripts hear of a change since it was made). */
 	(void)page_window_focus(page, view->has_focus);
 
 	/* The old document is left: the program's full screen goes with it, and so does a paste or a cut that waits, with the input held. */
@@ -7156,9 +7214,9 @@ view_start_request(
     const unsigned char *body,
     size_t body_length)
 {
-	static const unsigned char none[1] = { 0 };
 	struct net_send send;
 	struct wb_buffer headers;
+	const char *origin;
 	char *copy;
 	int web;
 	int error;
@@ -7210,12 +7268,8 @@ view_start_request(
 	wb_buffer_init(&headers);
 	error = 0;
 	if (method != NULL && strcmp(method, "POST") == 0) {
-		send.method = "POST";
-		send.body = body != NULL ? body : none;
-		send.body_length = body != NULL ? body_length : 0U;
-
 		/* It says where it was started from, "null" for a document with no web origin. */
-		send.origin = "null";
+		origin = "null";
 		web = 0;
 		if (initiator != NULL)
 			web = page_net_is_remote(initiator);
@@ -7226,20 +7280,11 @@ view_start_request(
 		 * policy hides where it comes from, and the origin is hidden with it.
 		 */
 		if (web && (referrer != NULL || policy != NET_REFERRER_UNSAFE_URL))
-			send.origin = initiator;
-
-		/* It goes to the server, never to a kept response, and reaches it at most once: it is not sent again when a connection is lost. */
-		send.cache = NET_CACHE_NO_CACHE;
-		send.once = 1;
+			origin = initiator;
 
 		/* What a secure page sends to an insecure address is told to the console. */
 		view_warn_insecure_post(view, initiator, path);
-
-		/* The body's type, as a header line. */
-		if (content_type != NULL && content_type[0] != '\0') {
-			error = wb_buffer_printf(&headers, "Content-Type: %s\r\n", content_type);
-			send.headers = wb_buffer_string(&headers);
-		}
+		error = page_post_fill(&send, &headers, content_type, body, body_length, origin);
 	}
 	if (error == 0)
 		error = page_net_fetch_send_progress(view->loader, path, NET_FETCH_DOCUMENT, &send, view_document_arrived, view_document_progress, view, &view->pending);
@@ -11170,6 +11215,8 @@ view_key_default(
 	int action;
 	int pressable;
 	int handled;
+	int step;
+	int moved;
 	int error;
 
 	/* The key among the ones with an action, and the modifiers held. */
@@ -11227,6 +11274,20 @@ view_key_default(
 	/* The keys that scroll are the editing's where they edit. */
 	if (named != VIEW_KEY_TAB && named != VIEW_KEY_ENTER && page_key_edits(view->page, key, shift))
 		return 0;
+
+	/* A scroller around what has the keys takes a key's scroll before the page does (not from a form field). */
+	step = page_scroll_key_step(view->page, key, shift);
+	if (step != PAGE_SCROLL_NONE) {
+		/* It is found on the page as it is laid out now. */
+		error = view_update(view);
+		if (error != 0)
+			return error;
+		moved = page_scroll_step(view->page, NULL, step);
+		if (moved) {
+			view_changed(view);
+			return 0;
+		}
+	}
 
 	/* The focus, the activation and scrolling. */
 	error = 0;

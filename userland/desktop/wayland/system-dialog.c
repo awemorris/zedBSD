@@ -8,7 +8,8 @@
 /*
  * The compositor's system dialogs: the dialogs it draws itself over
  * everything and that take every input, so that nothing a client draws can
- * cover them or pass for them (today the admin action's, admin-ask.c).
+ * cover them or pass for them (the admin action's, admin-ask.c, and the
+ * security key's, key-ask-view.c).
  *
  * The places that only need to know whether one shows ask here, so that a
  * dialog added later is named once for all of them; what draws a dialog
@@ -31,6 +32,11 @@ kwl_system_dialog_showing(
 	if (showing)
 		return 1;
 
+	/* The security key's dialog. */
+	showing = kwl_key_ask_showing();
+	if (showing)
+		return 1;
+
 	/* Succeeded: none shows. */
 	return 0;
 }
@@ -50,6 +56,11 @@ kwl_system_dialog_holds(
 
 	/* The admin action's dialog. */
 	held = kwl_admin_ask_holds(server);
+	if (held)
+		return 1;
+
+	/* The security key's dialog. */
+	held = kwl_key_ask_holds(server);
 	if (held)
 		return 1;
 

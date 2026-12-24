@@ -12,6 +12,7 @@
  */
 
 #include "canvas/canvas.h"
+#include "css/css.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -32,10 +33,10 @@ static void canvas_spare_drop(struct canvas_surface *surface);
 
 /*
  * Puts a drawing state back to what a new canvas has: no transform and no
- * clip, black fills and strokes, a line one pixel wide, and the text state
- * of ten pixel sans-serif placed from the start at the alphabetic
- * baseline.  A clip the state had is not let go of (the caller does that
- * first).
+ * clip, black fills and strokes, a line one pixel wide, source-over, no
+ * shadow and no filter, and the text state of ten pixel sans-serif placed
+ * from the start at the alphabetic baseline.  A clip or a filter the state
+ * had is not let go of (the caller does that first).
  */
 void
 canvas_state_reset(
@@ -47,6 +48,14 @@ canvas_state_reset(
 	vec_matrix_identity(&state->matrix);
 	state->clip = NULL;
 	state->global_alpha = 1.0;
+	state->composite = CANVAS_COMPOSITE_SOURCE_OVER;
+
+	/* A shadow of transparent black, not moved and not blurred, which casts none; and no filter. */
+	state->shadow_color = 0U;
+	state->shadow_blur = 0.0f;
+	state->shadow_x = 0.0f;
+	state->shadow_y = 0.0f;
+	state->filter = NULL;
 
 	/* The paints are opaque black, the width one pixel. */
 	state->fill.color = CANVAS_BLACK;
@@ -104,6 +113,7 @@ canvas_surface_release(
 	surface->stack = NULL;
 	surface->capacity = 0;
 	vec_path_release(&surface->path);
+	vec_path_release(&surface->placed);
 	vec_lines_release(&surface->lines);
 	vec_lines_release(&surface->outline);
 	vec_coverage_release(&surface->cover);
@@ -137,8 +147,84 @@ canvas_clip_release(
 }
 
 /*
- * Puts the drawing state back to its start: the saved states and the clips
- * are let go of, the current path is emptied.
+ * Makes a filter of its functions (count of them, which may be none) and
+ * of the text the page wrote, both copied, held once by the caller.
+ * Returns NULL when memory is short.
+ */
+struct canvas_filter *
+canvas_filter_create(
+	const struct css_filter *functions,
+	int count,
+	const uint16_t *text,
+	size_t text_length)
+{
+	struct canvas_filter *filter;
+
+	/* The filter itself, empty and held once. */
+	filter = calloc(1, sizeof(*filter));
+	if (filter == NULL)
+		return NULL;
+	filter->refs = 1U;
+
+	/* Its functions. */
+	if (count > 0) {
+		filter->functions = malloc((size_t)count * sizeof(*filter->functions));
+		if (filter->functions == NULL) {
+			canvas_filter_release(filter);
+			return NULL;
+		}
+		memcpy(filter->functions, functions, (size_t)count * sizeof(*filter->functions));
+		filter->count = count;
+	}
+
+	/* The text as it was written. */
+	if (text_length > 0U) {
+		filter->text = malloc(text_length * sizeof(*filter->text));
+		if (filter->text == NULL) {
+			canvas_filter_release(filter);
+			return NULL;
+		}
+		memcpy(filter->text, text, text_length * sizeof(*filter->text));
+		filter->text_length = text_length;
+	}
+
+	/* Succeeded: the caller holds the filter. */
+	return filter;
+}
+
+/* Counts one more state that has a filter (none when there is none). */
+void
+canvas_filter_retain(
+	struct canvas_filter *filter)
+{
+	/* No filter has nothing to count. */
+	if (filter == NULL)
+		return;
+	filter->refs++;
+}
+
+/* Lets go of a filter a state had: it goes with the last that holds it. */
+void
+canvas_filter_release(
+	struct canvas_filter *filter)
+{
+	/* Held by others still. */
+	if (filter == NULL)
+		return;
+	if (filter->refs > 1U) {
+		filter->refs--;
+		return;
+	}
+
+	/* The last. */
+	free(filter->functions);
+	free(filter->text);
+	free(filter);
+}
+
+/*
+ * Puts the drawing state back to its start: the saved states, their clips
+ * and filters are let go of, the current path is emptied.
  */
 static void
 canvas_state_clear(
@@ -146,21 +232,25 @@ canvas_state_clear(
 {
 	size_t index;
 
-	/* The clips of the states put away, and of the one in use. */
-	for (index = 0; index < surface->depth; index++)
+	/* The clips and filters of the states put away, and of the one in use. */
+	for (index = 0; index < surface->depth; index++) {
 		canvas_clip_release(surface->stack[index].clip);
+		canvas_filter_release(surface->stack[index].filter);
+	}
 	surface->depth = 0;
 	surface->overflow = 0;
 	canvas_clip_release(surface->state.clip);
 	surface->state.clip = NULL;
+	canvas_filter_release(surface->state.filter);
+	surface->state.filter = NULL;
 
 	/* No path. */
 	vec_path_reset(&surface->path);
 }
 
 /*
- * Puts the state of the drawing on the stack (save): a clip is shared, not
- * copied.  Past the limit the state is not kept, and the restore that
+ * Puts the state of the drawing on the stack (save): a clip and a filter
+ * are shared, not copied.  Past the limit the state is not kept, and the restore that
  * pairs with the save does nothing.
  */
 void
@@ -190,10 +280,11 @@ canvas_save(
 		surface->capacity = capacity;
 	}
 
-	/* The state, its clip shared. */
+	/* The state, its clip and filter shared. */
 	surface->stack[surface->depth] = surface->state;
 	if (surface->state.clip != NULL)
 		surface->state.clip->refs++;
+	canvas_filter_retain(surface->state.filter);
 	surface->depth++;
 }
 
@@ -212,6 +303,7 @@ canvas_restore(
 
 	/* The state in use goes, the one put away returns. */
 	canvas_clip_release(surface->state.clip);
+	canvas_filter_release(surface->state.filter);
 	surface->depth--;
 	surface->state = surface->stack[surface->depth];
 }

@@ -177,6 +177,14 @@ kl_backend_security_key_pin(
 		(void)pthread_mutex_unlock(&operation->lock);
 		return EAGAIN;
 	}
+
+	/* A question the event loop has not taken yet was never shown: the PIN was typed for another. */
+	if (operation->question_taken != operation->pin_question) {
+		(void)pthread_mutex_unlock(&operation->lock);
+		return EINVAL;
+	}
+
+	/* The worker takes it from the page. */
 	memcpy(operation->secret->pin, pin, length + 1U);
 	operation->pin_given = 1;
 	sk_signal_locked(operation);
@@ -263,6 +271,10 @@ kl_backend_security_key_take(
 	*event = operation->events[operation->event_first];
 	operation->event_first = (operation->event_first + 1U) % SK_EVENTS_MAX;
 	operation->event_count--;
+
+	/* The PIN asked for is now the one the person is shown. */
+	if (event->kind == KL_BACKEND_SECURITY_KEY_EVENT_STATE && event->state == KL_BACKEND_SECURITY_KEY_STATE_PIN)
+		operation->question_taken = event->question;
 
 	(void)pthread_mutex_unlock(&operation->lock);
 
@@ -515,12 +527,17 @@ sk_state_push(
 	event.wrong = wrong;
 	event.accounts = accounts;
 
-	/* The same state with the same numbers is not told twice. */
+	/* Told and remembered under the operation's lock. */
 	(void)pthread_mutex_lock(&operation->lock);
 
+	/* A PIN asked for again is another question, told even with the same numbers. */
+	if (state == KL_BACKEND_SECURITY_KEY_STATE_PIN)
+		event.question = operation->pin_question;
+
+	/* The same state with the same numbers is not told twice. */
 	last = &operation->last_state;
 	if (operation->state_told && last->state == state && last->keys == keys && last->retries == retries &&
-	    last->wrong == wrong && last->accounts == accounts) {
+	    last->wrong == wrong && last->accounts == accounts && last->question == event.question) {
 		(void)pthread_mutex_unlock(&operation->lock);
 		return;
 	}

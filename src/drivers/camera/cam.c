@@ -41,6 +41,7 @@
 #include <drivers/kapi/waitq.h>
 #include <drivers/kapi/atomic.h>
 #include <drivers/kapi/system-event.h>
+#include <drivers/kapi/syscall.h>
 #include <uapi/errno.h>
 #include <uapi/fcntl.h>
 #include <uapi/system.h>
@@ -1812,10 +1813,17 @@ cam_dequeue_buffer(
 	if (error != 0)
 		return error;
 
-	/* The deadline of the wait, and whether to wait at all. */
+	/*
+	 * The deadline of the wait, which a system call that runs again keeps,
+	 * and whether to wait at all.
+	 */
 	deadline = 0U;
-	if (buffer.timeout_ms != 0U)
-		deadline = clock_ticks() + kern_ms_to_ticks(buffer.timeout_ms);
+	if (buffer.timeout_ms != 0U) {
+		error = syscall_restart_deadline_after(kern_ms_to_ticks(buffer.timeout_ms), &deadline);
+		if (error != 0)
+			return error;
+	}
+
 	status = cdev_file_status_flags(file);
 	nonblocking = 0;
 	if ((status & O_NONBLOCK) != 0)

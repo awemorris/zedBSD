@@ -327,7 +327,8 @@ A name that begins with
 is a temporary label, and so are the numeric labels: they serve the
 assembler and are not written to the symbol table, except where the object
 needs the label by name (a label of a thread-local section that a relocation
-refers to, and the labels that the riscv64 pairs of relocations name).
+refers to, a label of a mergeable section that one refers to with an addend,
+and the labels that the riscv64 pairs of relocations name).
 A temporary label that is used and never defined is an error.
 .PP
 The name
@@ -860,13 +861,50 @@ to
 .BR q31 .
 An immediate begins with
 .BR # .
+A floating-point immediate has a point or an exponent
+.RB ( "#1.0" ,
+.BR "#-0.125" ,
+.BR "#1.0e+01" ).
+.B fmov
+takes one whose value is (16 to 31) / 16 times a power of two from 2^\-3 to 2^4, with either sign, written as a floating-point constant or as an integer, and
+.B fcmp
+and
+.B fcmpe
+compare with
+.BR "#0.0" .
+.BR scvtf ,
+.BR ucvtf ,
+.B fcvtzs
+and
+.B fcvtzu
+also take a number of fraction bits of a fixed-point number, from 1 to the width of the general register, as in
+.BR "scvtf d0, x1, #16" .
 A memory operand is
 .BR [base] ,
 .BR "[base, #imm]" ,
 .BR "[base, #imm]!" ,
-.B [base], #imm
+.BR "[base], #imm" ,
+.B "[base, xm{, lsl #n}]"
+.RB ( sxtx
+may stand for
+.BR lsl )
 or
-.BR "[base, xm{, lsl #n}]" .
+.BR "[base, wm, uxtw{ #n}]" ,
+where the 32-bit index takes
+.B uxtw
+or
+.BR sxtw ;
+.I n
+is the base-2 logarithm of the size of the access, or 0.
+The bytes and halfwords of the scalar floating-point registers
+.RB ( b
+and
+.BR h )
+are loaded and stored like the other registers.
+A load or store of a negative offset, or of one that is not a multiple of the size of the access, from \-256 to 255, is the unscaled form:
+.B "ldr x0, [x1, #-8]"
+is
+.BR "ldur x0, [x1, #-8]" .
 A register may be followed by
 .BR lsl ,
 .BR lsr ,
@@ -918,6 +956,27 @@ A conditional branch is written with the condition after a dot
 or without the dot
 .RB ( beq ,
 .BR bne ).
+The condition
+.B nv
+is
+.B al
+under another name, and like it is refused by
+.BR cset ,
+.BR csetm ,
+.BR cinc ,
+.B cinv
+and
+.BR cneg .
+.BR dmb ,
+.B dsb
+and
+.B clrex
+also take the number of an option, from 0 to 15
+.RB ( "dsb #11" ),
+and
+.B isb
+takes such a number or
+.BR sy .
 The condition codes, the options of the barrier instructions
 .RB ( sy ,
 .BR ish ,
@@ -972,13 +1031,38 @@ The operations of
 are
 .BR civac ,
 .BR cvac ,
-.B cvau
-and
+.BR cvau ,
 .BR zva ,
-and that of
+.BR ivac ,
+.BR isw ,
+.B csw
+and
+.BR cisw ,
+those of
 .B ic
-is
-.BR ivau ;
+are
+.BR ivau ,
+.B iallu
+and
+.BR ialluis ,
+those of
+.B tlbi
+are the operations of EL1, of stage 2, of EL2 and of EL3 (such as
+.BR vae1is ,
+.BR ipas2e1 ,
+.B vmalls12e1
+and
+.BR alle3 ),
+and those of
+.B at
+are the address translations from
+.B s1e0r
+to
+.B s1e3w
+and
+.B s12e0r
+to
+.BR s12e1w ;
 the target of
 .B bti
 is
@@ -1005,6 +1089,18 @@ The target of a branch and of
 and
 .B adrp
 is always a symbol, so a symbol with one of those names can be used there.
+.B ldr
+of a general register or of
+.BR s ,
+.B d
+or
+.BR q ,
+.B ldrsw
+and
+.B prfm
+also take a label within 1 MiB of the instruction, and read from it (a load
+from a literal), as in
+.BR "ldr d0, value" .
 .PP
 The immediate of
 .BR mov ,
@@ -1063,14 +1159,71 @@ A symbol operand may carry a relocation operator in front, with or without the
 .B :tlsgd:
 and
 .BR :tlsgd_lo12: .
+The immediate of an
+.B add
+with
+.B :tprel_hi12:
+is shifted by 12 whether
+.B lsl #12
+is written or not.
 A branch or address target that is a plain number is a byte distance from the
 instruction.
 .PP
 The instructions known are those the compiler writes and the system's
 assembly sources use: integer arithmetic and logic, loads and stores
-(including the exclusive and the acquire and release forms), branches, scalar
-floating-point arithmetic and conversions, barriers and a few system
-instructions:
+(including the exclusive, the acquire and release and the unprivileged forms,
+.BR ldtr ,
+.B sttr
+and the others), branches, scalar
+floating-point arithmetic and conversions, the atomic instructions of
+Armv8.1, barriers and a few system instructions.
+The atomic instructions are
+.BR ldadd ,
+.BR ldclr ,
+.BR ldeor ,
+.BR ldset ,
+.BR ldsmax ,
+.BR ldsmin ,
+.BR ldumax ,
+.B ldumin
+and
+.B swp
+(as in
+.BR "ldadd x0, x1, [x2]" ),
+.B cas
+and
+.BR casp ,
+each of them optionally followed by
+.B a
+(acquire), then
+.B l
+(release), then
+.B b
+or
+.B h
+for a byte or a halfword (not for
+.BR casp ),
+and the forms that do not keep the old value,
+.BR stadd ,
+.BR stclr ,
+.BR steor ,
+.BR stset ,
+.BR stsmax ,
+.BR stsmin ,
+.B stumax
+and
+.BR stumin ,
+each of them optionally followed by
+.BR l ,
+then
+.B b
+or
+.BR h .
+Each of the two register pairs of
+.B casp
+is an even register and the next one, as in
+.BR "casp x0, x1, x2, x3, [x4]" .
+The system instructions are
 .BR mrs ,
 .BR msr ,
 .BR isb ,
@@ -1095,10 +1248,47 @@ and the other pointer authentication hints,
 .B psb
 and
 .BR tsb ),
-.B dc
+.BR ssbb ,
+.BR pssbb ,
+.BR hlt ,
+.BR dcps1 ,
+.BR dcps2 ,
+.BR dcps3 ,
+.BR drps ,
+.BR udf ,
+.BR dc ,
+.BR ic ,
+.B tlbi
 and
-.BR ic .
+.BR at .
 Vector instructions are unknown.
+.PP
+The Scalable Vector Extension (SVE and SVE2) and the Scalable Matrix
+Extension (SME and SME2) are not supported.
+Their registers
+.RB ( z0
+to
+.BR z31 ,
+.B p0
+to
+.BR p15 ,
+.B za
+and
+.BR zt0 )
+are not registers to the assembler, and their instructions, such as
+.BR cntd ,
+.BR rdsvl ,
+.B smstart
+and
+.BR smstop ,
+are errors.
+An extension that names them in
+.B .arch
+(such as
+.BR armv8\-a+sve )
+is accepted like any other, and adds no instruction.
+A source that needs one of these instructions can give its word with
+.BR .inst .
 .SS "riscv64"
 Registers are
 .B x0
@@ -1380,6 +1570,12 @@ A name already made weak is an error.
 .TP
 .BI .local " name" ", ..."
 Make each name a local symbol.
+A name
+.B .comm
+already made common is an error: write
+.B .local
+before
+.BR .comm .
 .TP
 .BI .weak " name" ", ..."
 Make each name a weak symbol.
@@ -1546,6 +1742,14 @@ Write the bytes of each string and a zero byte after each.
 .BI .comm " name" ", \fIsize\fP, \fIalign\fP"
 Make the name a global common symbol of that size.
 Its value is the alignment in bytes, a power of two (1 when omitted).
+When
+.B .local
+named the symbol before, it is instead a local object of that size and
+alignment in
+.BR .bss .
+Without it, a temporary label is an error, and so is a name that
+.B .weak
+already made weak.
 .TP
 .BI .lcomm " name" ", \fIsize\fP, \fIalign\fP"
 Make the name a local symbol that takes the room in
@@ -1997,9 +2201,12 @@ are errors.
 .BI .arch " name"
 (arm64) Accepted when the name is
 .B armv8\-a
+or
+.BR armv8.1\-a ,
 with or without extensions after a plus sign (such as
-.BR armv8\-a+fp+simd );
-the extensions have no effect.
+.BR armv8\-a+fp+simd ).
+Neither the name nor the extensions have an effect: the atomic instructions of
+Armv8.1 are assembled whatever it says.
 Any other architecture is an error.
 .TP
 .BI .inst " value\fR, ..."
@@ -2024,11 +2231,28 @@ done and every instruction above is known whatever extensions
 .B arch
 names; other names are errors.
 .TP
-.BR .half ", " .dword
+.B .half
 (riscv64) The same as
-.B .short
-and
+.BR .short .
+.TP
+.B .dword
+(arm64 and riscv64) The same as
 .BR .quad .
+.TP
+.B .xword
+(arm64) The same as
+.BR .quad .
+.TP
+.BI .variant_pcs " name"
+(arm64) Mark the symbol
+.I name
+as one whose calls do not follow the base procedure call standard: its
+.B st_other
+field carries the
+.B STO_AARCH64_VARIANT_PCS
+bit.
+A symbol that is not defined in the file is written as a reference to one
+defined elsewhere.
 .TP
 .B .attribute
 (riscv64) Accepted, with the rest of the line, and dropped.

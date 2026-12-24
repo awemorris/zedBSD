@@ -46,6 +46,7 @@
 
 #include "dom/dom.h"
 #include "base/thread.h"
+#include "base/watch.h"
 #include "userland/desktop/portable.h"
 
 #include <stdio.h>
@@ -63,6 +64,10 @@
 #define CHANGE_CHAIN_STEPS	4
 
 static void change_note(struct dom_node *node, enum dom_change_kind kind, struct dom_node *child, const struct vm_string *attribute, int ns, const struct vm_string *old_value);
+static void change_record(struct dom_node *node, enum dom_change_kind kind, struct dom_node *child, const struct vm_string *attribute, int ns, const struct vm_string *old_value);
+static void change_watch_count(struct dom_node *node, enum dom_change_kind kind, const struct vm_string *attribute, int marked);
+static void change_watch_name(struct dom_document *document, const struct dom_node *node, const struct vm_string *attribute, const struct vm_string *property);
+static size_t change_watch_append(char *out, size_t length, const struct vm_string *string);
 static int change_attribute_direct(const struct dom_element *element, int ns, const struct vm_string *name);
 static int change_name_is(const struct vm_string *name, const char *ascii);
 static int change_is_named_kind(const struct dom_node *node);
@@ -182,6 +187,12 @@ dom_element_set_user_state(
 	/* With no style engine told of changes, the styles are made again when the generation grew. */
 	if (document->change_scope == NULL) {
 		document->generation++;
+
+		/* A change that marked nothing, for the lines of BROWSER_WATCH. */
+		if (wb_watch_on()) {
+			document->watch.states++;
+			document->watch.unmarked++;
+		}
 		return;
 	}
 
@@ -191,6 +202,10 @@ dom_element_set_user_state(
 	document->user_changing = 0U;
 	if (scope == DOM_RESTYLE_NONE)
 		return;
+
+	/* A change of a state, for the lines of BROWSER_WATCH. */
+	if (wb_watch_on())
+		document->watch.states++;
 
 	/* Something is to be computed again: the change counts, and past the limit every style is. */
 	document->generation++;
@@ -210,6 +225,42 @@ dom_element_set_user_state(
 		bits |= DOM_CHANGED_STYLE_SIBLINGS;
 	if (bits != 0U)
 		change_mark(&element->node, bits);
+}
+
+/*
+ * Names a style property about to be written to an element's style attribute,
+ * for the lines of BROWSER_WATCH; the change of the attribute that follows is
+ * then not named a second time.
+ */
+void
+dom_changes_watch_style(
+	struct dom_element *element,
+	const struct vm_string *property)
+{
+	struct dom_document *document;
+
+	/* Only while the lines are asked for. */
+	if (!wb_watch_on())
+		return;
+
+	/* The element and the property, and no value. */
+	document = element->node.document;
+	change_watch_name(document, &element->node, NULL, property);
+	document->watch.style_named = 1;
+}
+
+/*
+ * Gives what changed in a document since this was last asked (the counts and
+ * names of BROWSER_WATCH), and forgets it.
+ */
+void
+dom_changes_watch_take(
+	struct dom_document *document,
+	struct dom_change_watch *out)
+{
+	/* The counts as they are, then from nothing. */
+	*out = document->watch;
+	memset(&document->watch, 0, sizeof(document->watch));
 }
 
 /* Marks a node for a new style (its bits and the ancestors' that say something is below). */
@@ -235,9 +286,53 @@ change_is_html_style(
 	return element->ns == DOM_NS_HTML && element->tag == DOM_TAG_STYLE;
 }
 
-/* Records a change (dom_note_change); ns is the attribute's namespace, or -1 when it is not known. */
+/* Records a change (dom_note_change), and counts it for the lines of BROWSER_WATCH when they are asked for. */
 static void
 change_note(
+	struct dom_node *node,
+	enum dom_change_kind kind,
+	struct dom_node *child,
+	const struct vm_string *attribute,
+	int ns,
+	const struct vm_string *old_value)
+{
+	struct dom_document *document;
+	uint32_t marks;
+	uint32_t sheets;
+	int watching;
+	int marked;
+
+	/* Without the lines the change is recorded and no more. */
+	watching = wb_watch_on();
+	if (!watching) {
+		change_record(node, kind, child, attribute, ns, old_value);
+		return;
+	}
+
+	/* What tells afterwards whether the change marked anything. */
+	document = node->document;
+	marks = document->watch.marks;
+	sheets = document->change_sheets;
+	change_record(node, kind, child, attribute, ns, old_value);
+
+	/* A mark, a new set of sheets, a change of the whole document, or more changes than are told apart all mark something. */
+	marked = 0;
+	if (document->watch.marks != marks)
+		marked = 1;
+	else if (document->change_sheets != sheets)
+		marked = 1;
+	else if (kind == DOM_CHANGE_DOCUMENT || kind == DOM_CHANGE_SHEETS)
+		marked = 1;
+	else if (kind == DOM_CHANGE_RESOURCE && node->type == DOM_DOCUMENT)
+		marked = 1;
+	else if (document->change_count > DOM_CHANGE_LIMIT)
+		marked = 1;
+	change_watch_count(node, kind, attribute, marked);
+}
+
+/* Records a change (dom_note_change); ns is the attribute's namespace, or -1 when it is not known. */
+static void
+change_record(
 	struct dom_node *node,
 	enum dom_change_kind kind,
 	struct dom_node *child,
@@ -589,6 +684,132 @@ change_note(
 		document->change_full_layout = 1;
 		break;
 	}
+}
+
+/* Counts a change for the lines of BROWSER_WATCH: its kind, whether it marked anything, and a changed attribute's name. */
+static void
+change_watch_count(
+	struct dom_node *node,
+	enum dom_change_kind kind,
+	const struct vm_string *attribute,
+	int marked)
+{
+	struct dom_document *document;
+	int style;
+
+	/* The kind (a validity or a definition is a state as any other). */
+	document = node->document;
+	switch (kind) {
+	case DOM_CHANGE_CHILDREN:
+		document->watch.children++;
+		break;
+	case DOM_CHANGE_TEXT:
+		document->watch.text++;
+		break;
+	case DOM_CHANGE_ATTRIBUTE:
+		document->watch.attributes++;
+		break;
+	case DOM_CHANGE_STATE:
+	case DOM_CHANGE_VALIDITY:
+	case DOM_CHANGE_DEFINED:
+		document->watch.states++;
+		break;
+	case DOM_CHANGE_SCROLL:
+		document->watch.scrolls++;
+		break;
+	default:
+		document->watch.others++;
+		break;
+	}
+	if (!marked)
+		document->watch.unmarked++;
+
+	/* Only attributes of elements are named. */
+	if (kind != DOM_CHANGE_ATTRIBUTE || node->type != DOM_ELEMENT || attribute == NULL)
+		return;
+
+	/* The style attribute a property was named for is not named again. */
+	style = change_name_is(attribute, "style");
+	if (style && document->watch.style_named) {
+		document->watch.style_named = 0;
+		return;
+	}
+	change_watch_name(document, node, attribute, NULL);
+}
+
+/*
+ * Keeps the name "element.attribute", or "element.style:property" when a
+ * property is given, among the distinct names of the changes of a document
+ * (the first DOM_WATCH_NAMES of them).
+ */
+static void
+change_watch_name(
+	struct dom_document *document,
+	const struct dom_node *node,
+	const struct vm_string *attribute,
+	const struct vm_string *property)
+{
+	const struct dom_element *element;
+	const char *middle;
+	char name[DOM_WATCH_NAME_MAX];
+	size_t length;
+	size_t index;
+	uint32_t kept;
+
+	/* The element's name, then the attribute's or the style property's. */
+	element = (const struct dom_element *)node;
+	length = change_watch_append(name, 0, element->local_name);
+	middle = ".";
+	if (property != NULL)
+		middle = ".style:";
+	for (index = 0; middle[index] != '\0' && length + 1U < sizeof(name); index++) {
+		name[length] = middle[index];
+		length++;
+	}
+	if (property != NULL)
+		length = change_watch_append(name, length, property);
+	else
+		length = change_watch_append(name, length, attribute);
+	name[length] = '\0';
+
+	/* A name kept already is not kept twice. */
+	for (kept = 0; kept < document->watch.name_count; kept++) {
+		if (strcmp(document->watch.names[kept], name) == 0)
+			return;
+	}
+
+	/* The room is for the first names only. */
+	if (document->watch.name_count == DOM_WATCH_NAMES)
+		return;
+	memcpy(document->watch.names[document->watch.name_count], name, length + 1U);
+	document->watch.name_count++;
+}
+
+/* Appends a name's characters to a buffer of DOM_WATCH_NAME_MAX bytes, any other than a letter, digit, -, _ or : as ?; gives the new length. */
+static size_t
+change_watch_append(
+	char *out,
+	size_t length,
+	const struct vm_string *string)
+{
+	size_t index;
+	uint16_t unit;
+	int plain;
+
+	/* Each character that fits, with room for the NUL. */
+	for (index = 0; index < string->length && length + 1U < DOM_WATCH_NAME_MAX; index++) {
+		unit = vm_string_at(string, index);
+		plain = 0;
+		if ((unit >= 'a' && unit <= 'z') || (unit >= 'A' && unit <= 'Z') || (unit >= '0' && unit <= '9'))
+			plain = 1;
+		else if (unit == '-' || unit == '_' || unit == ':')
+			plain = 1;
+		if (!plain)
+			unit = '?';
+		out[length] = (char)unit;
+		length++;
+	}
+	return length;
 }
 
 /* Marks the <img> children of a <picture> for a new layout (the <source>s before them pick their picture). */
@@ -1025,6 +1246,10 @@ change_mark(
 	unsigned below;
 	unsigned was;
 
+	/* Every mark is counted, whether or not the node had the bits (the lines of BROWSER_WATCH tell the changes that marked none). */
+	if (bits != 0U)
+		node->document->watch.marks++;
+
 	/* The node's own bits (and its parent's count of children with bits). */
 	was = node->change;
 	node->change |= bits;
@@ -1071,6 +1296,7 @@ change_mark_restyle(
 
 	/* The node, and the one remembered: what is above it is marked. */
 	document = node->document;
+	document->watch.marks++;
 	node->change |= bits;
 	if (node == document->restyle_chain)
 		return;

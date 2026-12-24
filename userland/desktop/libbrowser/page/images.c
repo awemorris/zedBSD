@@ -324,7 +324,9 @@ static int images_type_supported(const char *type);
 static void images_media_env(const struct page *page, const struct dom_document *document, struct css_media_env *env);
 static int images_text_units(const struct vm_string *value, struct wb_units *units);
 static int images_mode(const struct dom_element *element);
+static int images_object_refused(const struct dom_element *element, const char *url, int redirected, int *refused);
 static struct page_image *images_find(const struct page *page, const char *location, int mode, const struct bind_origin *requester);
+static int images_others(const struct page_image *image, const struct bind_origin *requester);
 static uint32_t images_index_hash(const char *location, int mode);
 static void images_index_add(struct page *page, struct page_image *image);
 static void images_index_make(struct page *page);
@@ -332,6 +334,8 @@ static struct images_mark_slot *images_mark_slot(const struct page_image_marks *
 static void images_mark(struct page_image_marks *marks, const struct img_bitmap *bitmap);
 static const struct bind_origin *images_element_origin(const struct page *page, const struct dom_element *element);
 static struct bind_window *images_element_window(const struct page *page, const struct dom_element *element);
+static const struct bind_origin *images_document_origin(const struct page *page, const struct dom_document *document);
+static struct bind_window *images_document_window(const struct page *page, const struct dom_document *document);
 static int images_load(struct page *page, const struct dom_element *element);
 static int images_lazy_waits(const struct page *page, const struct dom_element *element, int update);
 static int images_has_source(const struct dom_element *element);
@@ -433,6 +437,7 @@ page_images_fetch_deferred(
 	struct page_image *image;
 	struct wb_vector taken;
 	struct images_deferred *deferred;
+	const struct bind_origin *requester;
 	size_t index;
 	int settled;
 	int error;
@@ -444,7 +449,12 @@ page_images_fetch_deferred(
 		wb_vector_init(&page->images_deferred, sizeof(struct images_deferred));
 		for (index = 0; index < taken.count; index++) {
 			deferred = wb_vector_at(&taken, index);
-			error = images_fetch(page, deferred->location, deferred->mode, &page->origin, deferred->policy, deferred->window, deferred->initiator, &image);
+
+			/* A frame's object URL (the one kind the style thread keeps a window for) is asked for by its document's origin. */
+			requester = &page->origin;
+			if (deferred->window != NULL)
+				requester = bind_window_origin(deferred->window);
+			error = images_fetch(page, deferred->location, deferred->mode, requester, deferred->policy, deferred->window, deferred->initiator, &image);
 			/* A style's URL (the style thread meets no other), which no watched <img> tells the layout of. */
 			if (error == 0)
 				image->unwatched_use = 1;
@@ -583,6 +593,7 @@ page_image_of(
 	float *density)
 {
 	struct page *page;
+	const struct vm_string *url;
 	const struct img_bitmap *bitmap;
 
 	/* A <video>'s picture is its media's (ws121-p004). */
@@ -598,6 +609,11 @@ page_image_of(
 	/* An inline <svg> is drawn once into a bitmap the table keeps (ws074-p228). */
 	if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
 		return images_svg(page, css, element, style);
+
+	/* An element whose style's content is a picture shows that one. */
+	url = layout_content_url(element, style);
+	if (url != NULL)
+		return page_image_by_url(page, element->node.document, url);
 
 	/* The image of the element's selected source or data, when it was decoded (not while it is fetched). */
 	if (images_picture(page, element, NULL, NULL, &bitmap, density) != 0)
@@ -652,12 +668,16 @@ page_image_source_moved(
 const struct img_bitmap *
 page_image_by_url(
 	void *context,
+	const struct dom_document *document,
 	const struct vm_string *url)
 {
 	struct page *page;
 	struct page_image *image;
+	const struct bind_origin *requester;
+	struct bind_window *window;
 	struct wb_buffer text;
 	struct wb_buffer location;
+	int blob;
 	int error;
 
 	/* A page without a location resolves nothing. */
@@ -686,8 +706,17 @@ page_image_by_url(
 		return NULL;
 	}
 
+	/* An object URL is read by the origin of the document whose style names it; any other is asked for by the page. */
+	requester = &page->origin;
+	window = NULL;
+	blob = strncmp(wb_buffer_string(&location), "blob:", 5U) == 0;
+	if (blob) {
+		requester = images_document_origin(page, document);
+		window = images_document_window(page, document);
+	}
+
 	/* The image of that location, loaded now when it is new. */
-	error = images_fetch(page, wb_buffer_string(&location), IMAGES_MODE_NONE, &page->origin, 0, NULL, "css", &image);
+	error = images_fetch(page, wb_buffer_string(&location), IMAGES_MODE_NONE, requester, 0, window, "css", &image);
 	wb_buffer_release(&location);
 	if (error == 0)
 		image->unwatched_use = 1;
@@ -705,10 +734,12 @@ page_image_by_url(
 int
 page_image_url_pending(
 	void *context,
+	const struct dom_document *document,
 	const struct vm_string *url)
 {
 	struct page *page;
 	struct page_image *image;
+	const struct bind_origin *requester;
 	struct wb_buffer text;
 	struct wb_buffer location;
 	int error;
@@ -734,7 +765,8 @@ page_image_url_pending(
 	}
 
 	/* The image of that location, when the table has it, and whether its request is still on its way. */
-	image = images_find(page, wb_buffer_string(&location), IMAGES_MODE_NONE, &page->origin);
+	requester = images_document_origin(page, document);
+	image = images_find(page, wb_buffer_string(&location), IMAGES_MODE_NONE, requester);
 	wb_buffer_release(&location);
 	pending = image != NULL && images_on_way(image);
 
@@ -1038,12 +1070,11 @@ images_element_origin(
 	const struct page *page,
 	const struct dom_element *element)
 {
-	const struct bind_window *window;
+	const struct bind_origin *origin;
 
-	window = element->node.document->view;
-	if (window == NULL || element->node.document == page->document)
-		return &page->origin;
-	return bind_window_origin(window);
+	/* The one of the element's document. */
+	origin = images_document_origin(page, element->node.document);
+	return origin;
 }
 
 /* Tells the window an element's document makes its requests from: a frame's, or NULL for the page's own document (or one without a live window). */
@@ -1054,8 +1085,35 @@ images_element_window(
 {
 	struct bind_window *window;
 
-	window = element->node.document->view;
-	if (window == NULL || window->detached || element->node.document == page->document)
+	/* The one of the element's document. */
+	window = images_document_window(page, element->node.document);
+	return window;
+}
+
+/* Tells the origin of a document: its window's, or the page's for the page's own document or one without a window. */
+static const struct bind_origin *
+images_document_origin(
+	const struct page *page,
+	const struct dom_document *document)
+{
+	const struct bind_window *window;
+
+	window = document->view;
+	if (window == NULL || document == page->document)
+		return &page->origin;
+	return bind_window_origin(window);
+}
+
+/* Tells the window a document makes its requests from: a frame's, or NULL for the page's own document (or one without a live window). */
+static struct bind_window *
+images_document_window(
+	const struct page *page,
+	const struct dom_document *document)
+{
+	struct bind_window *window;
+
+	window = document->view;
+	if (window == NULL || window->detached || document == page->document)
 		return NULL;
 	return window;
 }
@@ -1722,6 +1780,8 @@ images_picture(
 	struct page_image *image;
 	struct wb_buffer location;
 	int found;
+	int refused;
+	int moved;
 	int error;
 
 	*bitmap = NULL;
@@ -1733,8 +1793,28 @@ images_picture(
 		return error;
 	}
 	image = images_find(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element));
+	if (image == NULL || image->failed || images_on_way(image)) {
+		wb_buffer_release(&location);
+		return 0;
+	}
+
+	/*
+	 * An <object>'s data the policies refuse is not shown, even when an <img> of the same URL fetched it; after a
+	 * redirect, neither is the URL reached.
+	 */
+	error = images_object_refused(element, wb_buffer_string(&location), 0, &refused);
+	if (error == 0 && !refused) {
+		/* A URL reached that was not kept is taken as another, which is then not shown under a policy. */
+		moved = 1;
+		if (image->final_url != NULL)
+			moved = strcmp(image->final_url, wb_buffer_string(&location));
+		if (moved != 0)
+			error = images_object_refused(element, image->final_url, 1, &refused);
+	}
 	wb_buffer_release(&location);
-	if (image != NULL && !image->failed && !images_on_way(image))
+	if (error != 0)
+		return error;
+	if (!refused)
 		*bitmap = &image->bitmap;
 	return 0;
 }
@@ -1752,6 +1832,85 @@ images_mode(
 	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_IMG)
 		return IMAGES_MODE_NONE;
 	return page_cors_mode(element);
+}
+
+/*
+ * Asks whether the object-src policy of an HTML <object>'s document refuses a URL of its data, which the object shows as
+ * a picture.  redirected says the URL is where a redirect ended, and url may be NULL for one that could not be kept.
+ * Only the policies the data was judged by are asked (page_object_note_policies), for a policy added later takes nothing
+ * back.  Nothing is told: the object's document path says it once.  *refused is 0 for another element's picture, which
+ * these policies do not judge.  Returns 0, or ENOMEM.
+ */
+static int
+images_object_refused(
+	const struct dom_element *element,
+	const char *url,
+	int redirected,
+	int *refused)
+{
+	struct bind_csp_request request;
+	struct bind_window *window;
+	struct vm_string *data;
+	struct wb_buffer from_path;
+	size_t policies;
+	int noted;
+	int allowed;
+	int error;
+
+	/* Only an HTML <object> of a window under a policy is judged. */
+	*refused = 0;
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_OBJECT)
+		return 0;
+	window = element->node.document->view;
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+
+	/* The policies the data was judged by; all of them for data that never was. */
+	policies = 0;
+	noted = 0;
+	data = dom_attribute_ascii(element, "data");
+	if (data != NULL && element->object_data != NULL)
+		noted = vm_string_equal(data, element->object_data);
+	if (noted) {
+		/* Data judged when the window had no policy is refused by none. */
+		if (element->object_policies == 0)
+			return 0;
+		policies = element->object_policies;
+	}
+
+	/* A URL that could not be kept cannot be judged: it is not shown. */
+	if (url == NULL) {
+		*refused = 1;
+		return 0;
+	}
+
+	/* A local file's path is named by its file: URL, as for a script. */
+	wb_buffer_init(&from_path);
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_OBJECT;
+	request.url = url;
+	request.redirected = redirected;
+	request.quiet = 1;
+	request.policies = policies;
+	error = 0;
+	if (wb_os_path_is_absolute(url)) {
+		error = net_url_from_file_path(url, &from_path);
+		if (error == 0)
+			request.url = wb_buffer_string(&from_path);
+	}
+
+	/* Asks. */
+	allowed = 1;
+	if (error == 0)
+		error = bind_csp_check(window, &request, &allowed, NULL);
+	wb_buffer_release(&from_path);
+	if (error != 0)
+		return error;
+	if (!allowed)
+		*refused = 1;
+
+	/* Succeeded: refused says what the policies decided. */
+	return 0;
 }
 
 /*
@@ -1792,7 +1951,8 @@ page_cors_mode(
 
 /*
  * Finds an image of the table by its location and CORS mode, and for a CORS
- * mode by the origin that asks for it (its response answers that origin).
+ * mode or an object URL by the origin that asks for it (the response answers
+ * that origin, and another origin may not read an object URL).
  */
 static struct page_image *
 images_find(
@@ -1806,6 +1966,7 @@ images_find(
 	size_t mask;
 	uint32_t hash;
 	int differs;
+	int others;
 
 	/* By the index, when there is one: the first of the location's entries in the table is the first its slots meet. */
 	if (page->images_index != NULL) {
@@ -1815,7 +1976,8 @@ images_find(
 			image = page->images_index[index];
 			if (image->location_hash != hash || image->mode != mode || strcmp(image->location, location) != 0)
 				continue;
-			if (mode != IMAGES_MODE_NONE && (requester == NULL || strcmp(image->requester.text, requester->text) != 0))
+			others = images_others(image, requester);
+			if (others)
 				continue;
 			return image;
 		}
@@ -1828,13 +1990,44 @@ images_find(
 		differs = strcmp(image->location, location);
 		if (differs != 0 || image->mode != mode)
 			continue;
-		if (mode != IMAGES_MODE_NONE && (requester == NULL || strcmp(image->requester.text, requester->text) != 0))
+		others = images_others(image, requester);
+		if (others)
 			continue;
 		return image;
 	}
 
 	/* The location is not in the table. */
 	return NULL;
+}
+
+/*
+ * Tells whether an entry of the table, found by its location and mode, is another origin's than the one asking: an
+ * object URL's Blob is read only by its origin (opaque origins differ though all are written "null"), and a CORS
+ * mode's response answers one origin.  A web picture without a CORS mode is every origin's.
+ */
+static int
+images_others(
+	const struct page_image *image,
+	const struct bind_origin *requester)
+{
+	int blob;
+	int same;
+
+	/* An object URL's entry is its requester origin's, in every mode. */
+	blob = strncmp(image->location, "blob:", 5U) == 0;
+	if (blob) {
+		if (requester == NULL)
+			return 1;
+		same = bind_origin_same(&image->requester, requester);
+		return !same;
+	}
+
+	/* A CORS mode's entry is the asking origin's. */
+	if (image->mode != IMAGES_MODE_NONE && (requester == NULL || strcmp(image->requester.text, requester->text) != 0))
+		return 1;
+
+	/* Any other is every origin's. */
+	return 0;
 }
 
 /* Hashes a location (a long one by its length and its ends) and a CORS mode for the index. */
@@ -1962,6 +2155,7 @@ images_load(
 	float density;
 	int responsive;
 	int found;
+	int refused;
 	int error;
 
 	/* The source's location (the picture the element selects); an element without one loads nothing. */
@@ -1973,6 +2167,17 @@ images_load(
 	}
 	if (responsive)
 		page->images_responsive = 1;
+
+	/*
+	 * An <object> notes the policies its data is judged by; one whose data they refuse fetches no picture of it (its
+	 * document path tells the violation).
+	 */
+	page_object_note_policies((struct dom_element *)element);
+	error = images_object_refused(element, wb_buffer_string(&location), 0, &refused);
+	if (error != 0 || refused) {
+		wb_buffer_release(&location);
+		return error;
+	}
 
 	/* The location's image, fetched when it is new. */
 	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), bind_element_referrer_policy(element),
@@ -2035,6 +2240,7 @@ images_fetch_as(
 	int borrower;
 	int remote;
 	int blob;
+	int same;
 	int error;
 
 	/* A location loaded before, well or not, is not fetched again. */
@@ -2092,11 +2298,20 @@ images_fetch_as(
 	if (send.headers != NULL || send.credentials != NET_CREDENTIALS_INCLUDE)
 		with = &send;
 	if (blob) {
-		/* An object URL's Blob is the page's own: its bytes come from the script side, here on the page's thread (an unknown or revoked URL fails). */
+		/*
+		 * An object URL's Blob comes from the script side, here on the page's thread (an unknown or revoked URL fails): the
+		 * window asking reads its own table and its frames' of its origin, and a requester of the page's origin reads the
+		 * page's too.
+		 */
 		wb_buffer_init(&bytes);
 		error = ENOENT;
-		if (page->window != NULL)
-			error = bind_object_url_bytes(page->window, image->location, &bytes);
+		if (window != NULL)
+			error = bind_object_url_bytes(window, image->location, &bytes);
+		if (error == ENOENT && window != page->window && page->window != NULL) {
+			same = bind_origin_same(requester, bind_window_origin(page->window));
+			if (same)
+				error = bind_object_url_bytes(page->window, image->location, &bytes);
+		}
 		if (error == 0)
 			error = images_decode(page, image, bytes.data, bytes.length);
 		if (error == 0)
@@ -2194,13 +2409,15 @@ images_defer(
 	char *copy;
 	size_t index;
 	int order;
+	int blob;
 	int error;
 
-	/* A location kept already is kept once. */
+	/* A location kept already is kept once (an object URL's once for each window that asks, whose origins may differ). */
+	blob = strncmp(location, "blob:", 5U) == 0;
 	for (index = 0; index < page->images_deferred.count; index++) {
 		kept = wb_vector_at(&page->images_deferred, index);
 		order = strcmp(kept->location, location);
-		if (order == 0 && kept->mode == mode)
+		if (order == 0 && kept->mode == mode && (!blob || kept->window == window))
 			return 0;
 	}
 
@@ -3778,6 +3995,40 @@ page_image_current(
 		error = wb_buffer_append_string(location, wb_buffer_string(&chosen));
 	wb_buffer_release(&chosen);
 	return error;
+}
+
+/*
+ * Notes the policies an <object>'s data is judged by: the ones its window has now, for the data its attribute names now.
+ *
+ * The first of its document's load and its picture's fetch to judge that data notes them, and they stay until the data
+ * changes or the element leaves its document: a policy added later does not take back what was fetched before it.
+ * Another element is left alone.
+ */
+void
+page_object_note_policies(
+	struct dom_element *element)
+{
+	struct bind_window *window;
+	struct vm_string *data;
+	int noted;
+
+	/* Only an HTML <object>'s data that a window's policies can judge. */
+	if (element->ns != DOM_NS_HTML || element->tag != DOM_TAG_OBJECT)
+		return;
+	window = element->node.document->view;
+	data = dom_attribute_ascii(element, "data");
+	if (window == NULL || data == NULL)
+		return;
+
+	/* Data already judged keeps the policies it was judged by. */
+	noted = 0;
+	if (element->object_data != NULL)
+		noted = vm_string_equal(data, element->object_data);
+	if (noted)
+		return;
+	element->object_data = data;
+	dom_node_barrier(&element->node, data);
+	element->object_policies = window->csp_count;
 }
 
 /*

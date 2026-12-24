@@ -1,0 +1,116 @@
+#!/bin/sh
+# Mutation check of tests/vmspace-protect-host-test.c.
+#
+#   sh tests/vmspace-protect-host-test-mutations.sh [WORKDIR]
+#
+# Each mutation changes one thing in a copy of src/kern/vm; the test must FAIL
+# for it (the copy is passed to the test script as TREE).  Prints
+# `Mn: KILLED` or `Mn: SURVIVED` and exits 1 if any mutation survived, did not
+# build or did not apply exactly once.  Nothing is removed: without a WORKDIR a
+# new directory is made under build/tmp each run.
+#
+# The read branch of the executable cache fault is not mutated: the region's
+# protection always contains the requested access, so a region that may only be
+# written never takes that branch and taking write alone away there gives the
+# same result.
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+mkdir -p "$ROOT/build/tmp"
+WORK=${1:-$(mktemp -d "$ROOT/build/tmp/vmspace-protect-mut.XXXXXX")}
+mkdir -p "$WORK"
+exec /usr/bin/python3 - "$ROOT" "$WORK" <<'PYEOF'
+import os
+import shutil
+import subprocess
+import sys
+
+root = sys.argv[1]
+work = sys.argv[2]
+VM = "src/kern/vm"
+FAULT = "vmspace-fault.c"
+UNMAP = "vmspace-unmap.c"
+FORK = "vmspace-fork.c"
+RECLAIM = "reclaim.c"
+
+RUN_PATH = "page_prot = vm_mapping_prot(page, prot);\n\t\t\t\tif (run_size == 0)"
+LOOP_PATH = "page_prot = vm_mapping_prot(page, prot);\n\n\t\t\t/* Device identity"
+OLD_TERNARY = ("page_prot = (page->flags & VM_MAPPING_COW)\n"
+               "\t\t\t\t    ? (prot & ~HAL_SPACE_WRITE) : prot;")
+OLD_EFFECTIVE = ("\tprot = page->region->prot;\n"
+                 "\tif ((page->flags & VM_MAPPING_COW) != 0)\n"
+                 "\t\tprot &= ~HAL_SPACE_WRITE;\n")
+
+# (id, file, text to find exactly once, replacement, what the mistake is)
+MUTATIONS = [
+    ("M1", FAULT,
+     "\tif (readonly == 0)\n\t\treadonly = HAL_SPACE_READ;\n",
+     "",
+     "write alone without a store is left with no right"),
+    ("M2", FAULT,
+     "\tprot = vm_mapping_prot(page, page->region->prot);\n\n\t/* A visible",
+     OLD_EFFECTIVE + "\n\t/* A visible",
+     "the effective protection of a page takes write alone away"),
+    ("M3", UNMAP,
+     RUN_PATH,
+     OLD_TERNARY + "\n\t\t\t\tif (run_size == 0)",
+     "the run of a small mprotect takes write alone away"),
+    ("M4", UNMAP,
+     LOOP_PATH,
+     OLD_TERNARY + "\n\n\t\t\t/* Device identity",
+     "the page loop of an mprotect takes write alone away"),
+    ("M5", UNMAP,
+     "stores = (mapping->flags & VM_MAPPING_COW) == 0;",
+     "stores = 1;",
+     "a revoke does not look at the copy-on-write mark"),
+    ("M6", UNMAP,
+     "\t\t\tif (stores) {",
+     "\t\t\tif (stores && 0) {",
+     "a revoke never asks for the dirty state"),
+    ("M7", FORK,
+     "entry->cow_prot = vm_prot_without_store(source_region->prot);",
+     "entry->cow_prot = source_region->prot & ~HAL_SPACE_WRITE;",
+     "a fork takes write alone away"),
+    ("M8", RECLAIM,
+     "\tprot = vm_mapping_prot(page, page->region->prot);\n\n\treturn prot;",
+     "\tprot = page->region->prot;\n\tif (page->flags & VM_MAPPING_COW)\n"
+     "\t\tprot &= ~HAL_SPACE_WRITE;\n\n\treturn prot;",
+     "the reclaim gives a copy-on-write page no right"),
+]
+
+bad = 0
+for ident, source, old, new, what in MUTATIONS:
+    tree = os.path.join(work, ident)
+    os.makedirs(os.path.join(tree, VM), exist_ok=True)
+    for name in os.listdir(os.path.join(root, VM)):
+        path = os.path.join(root, VM, name)
+        if os.path.isfile(path):
+            shutil.copy(path, os.path.join(tree, VM, name))
+    with open(os.path.join(root, VM, source)) as stream:
+        text = stream.read()
+    count = text.count(old)
+    if count != 1:
+        print("%s: NOT APPLIED (found %d times) -- %s" % (ident, count, what))
+        bad += 1
+        continue
+    with open(os.path.join(tree, VM, source), "w") as stream:
+        stream.write(text.replace(old, new, 1))
+    run = subprocess.run(
+        ["sh", os.path.join(root, "tests/vmspace-protect-host-test.sh"),
+         os.path.join(tree, "work")],
+        env=dict(os.environ, TREE=tree), stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True, timeout=600)
+    if "BUILD FAILED" in run.stdout:
+        print("%s: DID NOT BUILD -- %s" % (ident, what))
+        bad += 1
+    elif run.returncode == 0:
+        print("%s: SURVIVED -- %s" % (ident, what))
+        bad += 1
+    else:
+        failed = [line.split(":")[0] for line in run.stdout.splitlines()
+                  if ": FAIL (" in line]
+        print("%s: KILLED -- %s (%s)" % (ident, what, " ".join(failed)))
+
+print("%d of %d mutations killed" % (len(MUTATIONS) - bad, len(MUTATIONS)))
+sys.exit(1 if bad else 0)
+PYEOF
