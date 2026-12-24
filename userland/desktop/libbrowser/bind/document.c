@@ -1194,6 +1194,9 @@ document_stream_open(
 		return status;
 	}
 
+	/* What the frame was about to be navigated to no longer replaces what is written. */
+	bind_frame_navigation_drop(window);
+
 	/* Succeeded: the preserved child Document now owns an empty HTML input stream. */
 	return 0;
 }

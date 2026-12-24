@@ -8,8 +8,8 @@
 /*
  * The riscv64 relocations of the linker: the U, I, S, B and J field
  * computations, CALL_PLT pairs, the PCREL_LO12 relocations that point at
- * their PCREL_HI20 partner, GOT and PLT, TLS for variant I, and the check
- * of the inputs' e_flags.  R_RISCV_ALIGN is refused (the inputs are built
+ * their PCREL_HI20 partner, GOT and PLT, TLS for variant I, the floating ABI
+ * the inputs must share and the check of their e_flags.  R_RISCV_ALIGN is refused (the inputs are built
  * without linker relaxation); R_RISCV_RELAX asks for an optimization the
  * linker does not make, so it is skipped.
  *
@@ -143,6 +143,7 @@ static char rv_unknown_name[32];
 static int rv_reloc_scan(struct lk_ctx *ctx, struct lk_reloc_site *site);
 static int rv_reloc_apply(struct lk_ctx *ctx, struct lk_reloc_site *site);
 static void rv_write_plt_entry(unsigned char *entry, uint64_t entry_address, uint64_t got_slot_address);
+static const char *rv_float_abi_name(uint32_t abi);
 
 /*
  * The relocation part of riscv64 for the linker.  The psABI has no GLOB_DAT: a GOT slot takes
@@ -171,6 +172,61 @@ const struct lk_target_ops rv_lk_target_ops = {
 	NULL,
 	0
 };
+
+/*
+ * Settles the floating ABI of a riscv64 output: the one of the first input
+ * object, which every other input object must have too.  The output's e_flags
+ * get it; 0, or -1 after a diagnostic for each object that differs.
+ *
+ * Values referenced: [RVPSABI] v1.0, "ELF Object Files", File Header (e_flags): the floating-point
+ * ABI is bits 1 and 2 (0 soft, 2 single, 4 double, 6 quad).
+ */
+int
+lk_riscv_settle_float_abi(
+	struct lk_ctx *ctx)
+{
+	struct lk_file *file;
+	uint32_t abi;
+	uint32_t first_abi;
+	size_t index;
+	int found;
+	int status;
+
+	/* Looks at every relocatable object of the link; the synthetic common file is none. */
+	found = 0;
+	first_abi = 0;
+	status = 0;
+	for (index = 0; index < ctx->files.count; index++) {
+		file = *(struct lk_file **)zc_vec_at(&ctx->files, index);
+		if (file->kind != LK_FILE_OBJECT || file->object == &ctx->common_object)
+			continue;
+		abi = file->object->elf_flags & ZC_EF_RISCV_FLOAT_ABI_MASK;
+
+		/* The first object names the ABI. */
+		if (found == 0) {
+			found = 1;
+			first_abi = abi;
+			continue;
+		}
+
+		/* A caller and a callee of two ABIs disagree about the registers. */
+		if (abi != first_abi) {
+			zc_error(ctx->diag, NULL, "%s: can't link %s-float modules with %s-float modules (e_flags 0x%lx)", file->name, rv_float_abi_name(abi), rv_float_abi_name(first_abi), (unsigned long)file->object->elf_flags);
+			status = -1;
+		}
+	}
+
+	/* Refuses the link after all its mismatches were said. */
+	if (status != 0)
+		return -1;
+
+	/* The output names the ABI of its inputs; a link with no object keeps the target's. */
+	if (found != 0)
+		ctx->elf_flags = (ctx->elf_flags & ~ZC_EF_RISCV_FLOAT_ABI_MASK) | first_abi;
+
+	/* Succeeded: the output has one ABI. */
+	return 0;
+}
 
 static int rv_split_hi_lo(int64_t value, uint32_t *hi20, int32_t *lo12);
 static uint32_t rv_put_u(uint32_t word, uint32_t hi20);
@@ -1017,12 +1073,13 @@ rv_apply_data(
 }
 
 /*
- * Checks an input's e_flags against the output's floating ABI.
+ * Checks an input's e_flags: the embedded register set is refused.
  *
- * The compressed bit of the inputs is merged into the output's flags when the file is written.
+ * The floating ABI was settled before the relocations were read (lk_riscv_settle_float_abi), and
+ * the compressed bit of the inputs is merged into the output's flags when the file is written.
  *
- * Values referenced: [RVPSABI] v1.0, "ELF Object Files", File Header (e_flags): the floating-point
- * ABI is bits 1 and 2 (double precision is 4) and EF_RISCV_RVE is 0x0008.
+ * Values referenced: [RVPSABI] v1.0, "ELF Object Files", File Header (e_flags): EF_RISCV_RVE is
+ * 0x0008.
  */
 static int
 rv_check_flags(
@@ -1030,20 +1087,41 @@ rv_check_flags(
 	const struct lk_reloc_site *site,
 	uint32_t e_flags)
 {
-	/* The tree's code passes floating-point arguments in registers as the double-precision ABI says. */
-	if ((e_flags & ZC_EF_RISCV_FLOAT_ABI_MASK) != ZC_EF_RISCV_FLOAT_ABI_DOUBLE) {
-		lk_reloc_error(ctx, site, "the object uses a floating-point ABI other than the double-precision one (e_flags 0x%lx)", (unsigned long)e_flags);
-		return -1;
-	}
-
 	/* The embedded register set has 16 registers; the tree's code uses all 32. */
 	if ((e_flags & RV_EF_RVE) != 0) {
 		lk_reloc_error(ctx, site, "the object is for the embedded register set (RV64E; e_flags 0x%lx)", (unsigned long)e_flags);
 		return -1;
 	}
 
-	/* Succeeded: the object has the ABI of the output. */
+	/* Succeeded: the object has the registers of the output. */
 	return 0;
+}
+
+/* The word of a floating ABI of e_flags, as the messages say it. */
+static const char *
+rv_float_abi_name(
+	uint32_t abi)
+{
+	/* The four values of the two bits. */
+	switch (abi) {
+	case 0x2U:
+		/* Arguments in single-precision registers. */
+		return "single";
+
+	case 0x4U:
+		/* Arguments in double-precision registers. */
+		return "double";
+
+	case 0x6U:
+		/* Arguments in quad-precision registers. */
+		return "quad";
+
+	default:
+		break;
+	}
+
+	/* Succeeded: no floating-point register carries an argument. */
+	return "soft";
 }
 
 /* "R_RISCV_CALL_PLT"; "R_RISCV_<n>" for others. */

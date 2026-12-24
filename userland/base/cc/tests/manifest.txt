@@ -415,6 +415,7 @@ tests/omp/hw/forkrace.c
 tests/omp/include/omptest.h
 tests/omprun.c
 tests/omprun_tls.c
+tests/opt-bisect.sh
 tests/ppcdec.c
 tests/ppcdec.h
 tests/run-c90.sh

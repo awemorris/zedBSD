@@ -15,6 +15,7 @@
 #include "base/encoding.h"
 #include "base/os-file.h"
 #include "base/os-system.h"
+#include "base/os-time.h"
 #include "base/stats.h"
 #include "base/watch.h"
 #include "bind/internal.h"
@@ -191,6 +192,8 @@ static void page_trace(struct vm_heap *heap, void *context);
 static void page_record_url(struct page *page);
 static void page_leave_heap(struct page *page);
 static void page_pdf_wake(void *context);
+static int page_pdf_seen(void *context, const struct dom_element *frame);
+static void page_pdf_timed(uint64_t began);
 static int page_gather_styles(struct page *page);
 static int page_layout_run(struct page *page, int width, int height);
 static void page_viewport_publish(struct page *page, int width, int height);
@@ -879,8 +882,50 @@ void
 page_pdf_process(
 	struct page *page)
 {
-	/* Each viewer of the page. */
+	uint64_t began;
+	int changed;
+
+	/* A page with no viewer has nothing to take. */
+	if (page->pdfs == NULL)
+		return;
+
+	/* Each viewer of the page; then one tile a frame: the next waits for the list or its scene to show the last one. */
+	began = wb_os_thread_ns();
 	pdf_view_process(page->pdfs);
+	if (!page->painted || page->painted_images_pixels == page->images_pixels_generation) {
+		changed = pdf_view_apply(page->pdfs);
+		if (changed)
+			page->images_pixels_generation++;
+	}
+	page_pdf_timed(began);
+}
+
+/*
+ * Brings the page's PDF viewers up to where the screen is.
+ */
+void
+page_pdf_frame(
+	struct page *page)
+{
+	uint64_t began;
+	int repaint;
+	int waiting;
+
+	/* A page with no viewer has nothing to bring up. */
+	if (page->pdfs == NULL)
+		return;
+	began = wb_os_thread_ns();
+
+	/* The tiles asked for the screen; a list that no longer serves it is painted again. */
+	repaint = pdf_view_step(page->pdfs, page_pdf_seen, page);
+	if (repaint)
+		page->pdf_generation++;
+
+	/* A tile still waiting for its frame asks for the next one, once the last shows. */
+	waiting = pdf_view_waiting(page->pdfs);
+	if (waiting && (!page->painted || page->painted_images_pixels == page->images_pixels_generation))
+		page_wake(page);
+	page_pdf_timed(began);
 }
 
 /*
@@ -903,6 +948,29 @@ page_pdf_resume(
 {
 	/* Each viewer may start a helper again. */
 	pdf_view_resume(page->pdfs);
+}
+
+/* Notes how long a run of the PDF viewers' work on the page's thread took. */
+static void
+page_pdf_timed(
+	uint64_t began)
+{
+	/* The longest so far. */
+	wb_stats_max(WB_STAT_PDF_WORK_MAX_US, (int64_t)((wb_os_thread_ns() - began) / 1000U));
+}
+
+/* Tells a PDF viewer whether the frame its document is in shows. */
+static int
+page_pdf_seen(
+	void *context,
+	const struct dom_element *frame)
+{
+	double edges[4];
+	int any;
+
+	/* What the top viewport shows of it. */
+	page_frame_seen(context, frame, edges, &any);
+	return any;
 }
 
 /* A reader's answer waits: the page's embedder is rung (called from the reader's thread). */
@@ -6835,6 +6903,7 @@ page_paint_work(
 	page->painted_canvas = page->canvas_generation;
 	page->painted_images_pixels = page->images_pixels_generation;
 	page->painted_fonts_hidden = page->fonts_hidden_generation;
+	page->painted_pdf = page->pdf_generation;
 
 	/* The focus ring over it, when the keyboard put the focus somewhere. */
 	error = page_paint_focus(page);

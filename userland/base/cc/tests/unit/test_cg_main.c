@@ -532,6 +532,74 @@ test_general_regs_only_aggregates(void)
 		"}",
 		NULL
 	};
+	static const char *const float_param[] = {
+		"agg A0 size 12 align 4 leaves 0:i32 4:i32 8:f32",
+		"func $f global (blk A0 s0) -> void {",
+		"  slot s0 size 12 align 4 taken",
+		"b0:",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const double_result[] = {
+		"agg A0 size 64 align 8 leaves 0:i64 8:i64 16:i64 24:i64 32:i64 40:i64 48:i64 56:f64",
+		"func $f global () -> blk A0 {",
+		"  slot s0 size 64 align 8 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  ret v1",
+		"}",
+		NULL
+	};
+	static const char *const complex_call[] = {
+		"agg A0 size 16 align 8 complex leaves 0:f64 8:f64",
+		"declare func $g",
+		"func $f global () -> void {",
+		"  slot s0 size 16 align 8 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  call.void $g(blk A0 v1)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const double_vaarg[] = {
+		"agg A0 size 16 align 8 leaves 0:f64 8:f64",
+		"func $f global () -> void {",
+		"  slot s0 size 8 align 8 taken",
+		"  slot s1 size 16 align 8 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  v2 = slotaddr s1",
+		"  vaarg.blk A0 [v1], [v2]",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const integer_call[] = {
+		"agg A0 size 16 align 8 leaves 0:i64 8:i32 12:i32",
+		"declare func $g",
+		"func $f global () -> void {",
+		"  slot s0 size 16 align 8 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  call.void $g(blk A0 v1)",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const long_double_call[] = {
+		"agg A0 size 16 align 16 leaves 0:f128",
+		"declare func $g",
+		"func $f global () -> void {",
+		"  slot s0 size 16 align 16 taken",
+		"b0:",
+		"  v1 = slotaddr s0",
+		"  call.void $g(blk A0 v1)",
+		"  ret",
+		"}",
+		NULL
+	};
 
 	/* x86_64: an SSE eightbyte is refused, but not in the Microsoft convention, nor an INTEGER union, nor a long double argument. */
 	CHECK(general_regs_refused(sse_call, &zc_target_x86_64));
@@ -549,6 +617,17 @@ test_general_regs_only_aggregates(void)
 	/* i386: no aggregate travels in a floating-point register. */
 	CHECK(!general_regs_refused(sse_call, &zc_target_i386));
 	CHECK(!general_regs_refused(hfa_call, &zc_target_i386));
+
+	/* riscv64: a float or double member at any place is refused, passed, returned or taken by va_arg; integers and long double are not. */
+	CHECK(general_regs_refused(sse_call, &zc_target_riscv64));
+	CHECK(general_regs_refused(union_call, &zc_target_riscv64));
+	CHECK(general_regs_refused(hfa_call, &zc_target_riscv64));
+	CHECK(general_regs_refused(float_param, &zc_target_riscv64));
+	CHECK(general_regs_refused(double_result, &zc_target_riscv64));
+	CHECK(general_regs_refused(complex_call, &zc_target_riscv64));
+	CHECK(general_regs_refused(double_vaarg, &zc_target_riscv64));
+	CHECK(!general_regs_refused(integer_call, &zc_target_riscv64));
+	CHECK(!general_regs_refused(long_double_call, &zc_target_riscv64));
 }
 
 /* Checks that an asm under -mgeneral-regs-only is refused when an operand or a clobber is a floating-point or vector register. */
@@ -589,6 +668,45 @@ test_general_regs_only_asm(void)
 		"}",
 		NULL
 	};
+	static const char *const ft_clobber[] = {
+		"func $f global () -> void {",
+		"b0:",
+		"  asm \"T\" () clobber(\"ft0\") !volatile",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const fs_clobber[] = {
+		"func $f global () -> void {",
+		"b0:",
+		"  asm \"T\" () clobber(\"fs11\") !volatile",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const fa_clobber[] = {
+		"func $f global () -> void {",
+		"b0:",
+		"  asm \"T\" () clobber(\"fa7\") !volatile",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const riscv_general_clobber[] = {
+		"func $f global () -> void {",
+		"b0:",
+		"  asm \"T\" () clobber(\"t0\", \"s1\", \"fp\") !volatile",
+		"  ret",
+		"}",
+		NULL
+	};
+	static const char *const double_value[] = {
+		"func $f global (f64 v1) -> f64 {",
+		"b0:",
+		"  ret v1",
+		"}",
+		NULL
+	};
 
 	/* x86_64: an xmm clobber and an operand of the letter x are refused, a general clobber is not. */
 	CHECK(general_regs_refused(xmm_clobber, &zc_target_x86_64));
@@ -597,6 +715,13 @@ test_general_regs_only_asm(void)
 
 	/* arm64: a v clobber is refused. */
 	CHECK(general_regs_refused(v_clobber, &zc_target_arm64));
+
+	/* riscv64: a floating-point register clobber, by either name, and a double are refused; a general clobber is not. */
+	CHECK(general_regs_refused(ft_clobber, &zc_target_riscv64));
+	CHECK(general_regs_refused(fs_clobber, &zc_target_riscv64));
+	CHECK(general_regs_refused(fa_clobber, &zc_target_riscv64));
+	CHECK(general_regs_refused(double_value, &zc_target_riscv64));
+	CHECK(!general_regs_refused(riscv_general_clobber, &zc_target_riscv64));
 }
 
 /*

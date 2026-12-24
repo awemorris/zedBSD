@@ -406,6 +406,7 @@ struct lk_dyn_reloc {
 struct lk_ctx {
 	const struct lk_options *options;
 	const struct zc_target *target;
+	uint32_t elf_flags;			/* e_flags of the output: the target's, with the floating ABI of the inputs on riscv64 */
 	const struct lk_target_ops *ops;
 	struct zc_diag *diag;
 	unsigned long errors_at_start;		/* diag->error_count when lk_link began */
@@ -901,6 +902,12 @@ struct lk_reloc_site *lk_reloc_site_at(struct lk_ctx *ctx, struct lk_input_secti
  * Returns the e_flags of the object an input section came from.
  */
 uint32_t lk_input_elf_flags(const struct lk_input_section *section);
+
+/*
+ * riscv64: gives the output the floating ABI of the first input object, which
+ * every input object must have; 0, or -1 after a diagnostic.
+ */
+int lk_riscv_settle_float_abi(struct lk_ctx *ctx);
 
 /*
  * Sizes .got (a pointer's size per reserved slot) and .plt (one entry size per

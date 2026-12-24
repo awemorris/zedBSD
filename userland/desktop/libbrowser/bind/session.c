@@ -50,6 +50,8 @@ struct session_entry {
 	char *id;
 	/* The origin the load that made its document was judged from for SameSite cookies (NULL: the embedding document's). */
 	char *initiator;
+	/* The policies its document took from the one that started its load (bind_csp_carry's lines; NULL: none). */
+	char *policies;
 	int manual;
 	int no_referrer;
 	/* Its document came by a form's POST, which a traversal or reload would have to send again. */
@@ -106,6 +108,7 @@ session_entry_release(
 	free(entry->key);
 	free(entry->id);
 	free(entry->initiator);
+	free(entry->policies);
 	if (entry->has_classic)
 		bind_tape_release(&entry->classic);
 	if (entry->has_state)
@@ -256,6 +259,23 @@ bind_session_pending(
 	pending = session->pending != SESSION_NONE;
 	wb_mutex_unlock(&session->lock);
 	return pending;
+}
+
+/* Tells whether the navigation that waits in the frame is a step in its history. */
+int
+bind_session_traversing(
+	const struct dom_element *element)
+{
+	struct bind_session *session;
+	int traversing;
+
+	session = element->frame_session;
+	if (session == NULL)
+		return 0;
+	wb_mutex_lock(&session->lock);
+	traversing = session->pending == SESSION_TRAVERSE;
+	wb_mutex_unlock(&session->lock);
+	return traversing;
 }
 
 static char *
@@ -1271,6 +1291,13 @@ session_leave(
 				if (items[index].entry.initiator == NULL)
 					status = ENOMEM;
 			}
+
+			/* It is under the policies that document took. */
+			if (status == 0 && session->entries[at].doc == window->session_doc && session->entries[at].policies != NULL) {
+				items[index].entry.policies = session_strdup(session->entries[at].policies, strlen(session->entries[at].policies));
+				if (items[index].entry.policies == NULL)
+					status = ENOMEM;
+			}
 		}
 	}
 	if (status != 0) {
@@ -1392,9 +1419,12 @@ session_navigate(
 	struct bind_session *session;
 	struct wb_buffer referrer;
 	char *url;
+	char *policies;
 	size_t at;
 	int found;
 	int posted;
+	int inherits;
+	int copied;
 	int started;
 	int status;
 
@@ -1406,11 +1436,20 @@ session_navigate(
 		return 0;
 	wb_mutex_lock(&session->lock);
 	url = NULL;
+	policies = NULL;
 	posted = 0;
+	copied = 1;
 	found = session_writer(window) != NULL && session_find(session, session_handle_of(js_argument(args, count, 0)), &at);
 	if (found) {
 		posted = session->entries[at].posted;
 		url = session_strdup(session->entries[at].url, strlen(session->entries[at].url));
+
+		/* A URL with no response of its own takes them again; an entry without any takes what the navigation gives. */
+		inherits = bind_csp_url_inherits(session->entries[at].url);
+		if (inherits && session->entries[at].policies != NULL) {
+			policies = session_strdup(session->entries[at].policies, strlen(session->entries[at].policies));
+			copied = policies != NULL;
+		}
 	}
 	wb_mutex_unlock(&session->lock);
 	if (!found)
@@ -1419,27 +1458,32 @@ session_navigate(
 	/* A form's POST would have to be sent again, which nothing asks the user about. */
 	if (posted) {
 		free(url);
+		free(policies);
 		bind_console(window, BIND_CONSOLE_WARN, "The page a form's POST brought is not asked for again.");
 		return 0;
 	}
-	if (url == NULL)
+	if (url == NULL || !copied) {
+		free(url);
+		free(policies);
 		return ENOMEM;
+	}
 	navigator = window;
 	if (window->navigation_depth != 0U && window->navigator != NULL)
 		navigator = window->navigator;
 	started = 0;
 	if (window->frame != NULL) {
-		status = bind_frame_navigate(window, bind_window_origin(navigator), NULL, 0, url, strlen(url), NULL, NULL, &started);
+		status = bind_frame_navigate(window, bind_window_origin(navigator), NULL, 0, url, strlen(url), policies, NULL, &started);
 	} else {
 		wb_buffer_init(&referrer);
 		status = navigator != window ? bind_window_referrer_url(navigator, &referrer) : 0;
 		if (status == 0)
 			status = bind_window_request_navigation(window, navigator != window ? bind_window_origin(navigator) : NULL,
-			    wb_buffer_string(&referrer), navigator != window ? bind_window_referrer_policy(navigator) : 0, url, 0, NULL, NULL);
+			    wb_buffer_string(&referrer), navigator != window ? bind_window_referrer_policy(navigator) : 0, url, 0, policies, NULL);
 		wb_buffer_release(&referrer);
 		started = status == 0;
 	}
 	free(url);
+	free(policies);
 	if (status != 0)
 		return status;
 	*result = vm_value_boolean(started);
@@ -1573,6 +1617,46 @@ bind_session_set_posted(
 	if (window->session_doc == session->live_doc && session->current < session->count)
 		session->entries[session->current].posted = posted;
 	wb_mutex_unlock(&session->lock);
+}
+
+/*
+ * Keeps, on the entry the window's document took, the policies that document
+ * took from the one that started its load (NULL: none), which a traversal back
+ * to it gives again.  Returns 0, or ENOMEM.
+ */
+int
+bind_session_set_policies(
+	struct bind_window *window,
+	const char *policies)
+{
+	struct bind_session *session;
+	char *copy;
+
+	/* A window without a history has no entry to keep them on. */
+	session = session_of(window);
+	if (session == NULL || window->session_doc == 0)
+		return 0;
+
+	/* The entry's own copy, made before the lock is taken. */
+	copy = NULL;
+	if (policies != NULL) {
+		copy = session_strdup(policies, strlen(policies));
+		if (copy == NULL)
+			return ENOMEM;
+	}
+
+	/* The entry the document took is the current one. */
+	wb_mutex_lock(&session->lock);
+	if (window->session_doc == session->live_doc && session->current < session->count) {
+		free(session->entries[session->current].policies);
+		session->entries[session->current].policies = copy;
+		copy = NULL;
+	}
+	wb_mutex_unlock(&session->lock);
+	free(copy);
+
+	/* Succeeded: the entry holds what its document is under. */
+	return 0;
 }
 
 /* Tells whether a form's POST brought the document of the window's current entry. */
