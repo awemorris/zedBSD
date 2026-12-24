@@ -116,6 +116,9 @@ PAGES = {
     "self-free": ({}, MOVE_SELF),
     "foreign-none": ({}, frame("{B}/self-none")),
     "foreign-free": (SELF, frame("{B}/self-free")),
+    # The same move with the scheme spelled in capitals.
+    "foreign-cased": ({}, frame("{B}/self-cased")),
+    "self-cased": (NONE, on_load("location='D%s'" % moved()[1:])),
     # A frame moved by a sibling (by its location, by a link, by a function of a frame taken out of the document).
     "sibling": ({}, TARGET + frame("/mover")),
     "mover": (NONE, on_load("parent.frames.t.location='%s'" % moved())),
@@ -123,7 +126,8 @@ PAGES = {
     "linker": (NONE, '<a id=a target=t href="%s">x</a>' % moved() + on_load("a.click()")),
     "removed": ({}, TARGET + frame("/keeper", "id=g") +
                 on_load("const go=g.contentWindow.go;g.remove();setTimeout(go,50)")),
-    "keeper": (NONE, "<script>const T=parent.frames.t;function go(){T.location='%s'}</script>" % moved()),
+    # The frame pointed at is asked of the parent when the function runs, once that frame has loaded.
+    "keeper": (NONE, "<script>const P=parent;function go(){P.frames.t.location='%s'}</script>" % moved()),
     # A meta element's policy with line breaks, tabs and a second policy behind a comma.
     "odd": ({}, "<head></head><script>" + add_policy("img-src\\n'self'\\t{B}, img-src {A}") +
             "const f=document.createElement('iframe');f.src='%s';document.documentElement.append(f)</script>" % moved()),
@@ -206,6 +210,7 @@ check own-self-none "told moved "
 check own-free "a-other a-self told moved "
 check foreign-none "told moved "
 check foreign-free "a-other a-self told moved "
+check foreign-cased "told moved "
 check sibling "told moved "
 check link "told moved "
 check removed "told moved "
