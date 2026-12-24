@@ -37,8 +37,9 @@
  *   TILE         20 page, 24 scale (float, pixels a point), 28 left and 32
  *                top of the tile in the page's pixels, 36 width, 40 height,
  *                44 slot
- *   TILE_REPLY   20 status, 24 the display list's flags, 28 blank, 32 slot,
- *                36 page
+ *   TILE_REPLY   20 status, 24 the display list's flags (PDFP_TILE_FLAGS_KNOWN),
+ *                28 blank, 32 slot, 36 page; flags and blank are 0 unless
+ *                the status is PDFP_OK
  *
  * A tile's pixels are width by height 32-bit values 0xffRRGGBB in the
  * machine's order, the top row first, with no padding, at slot times
@@ -86,6 +87,9 @@
 #define PDFP_SLOTS		2U
 #define PDFP_SLOT_BYTES		((size_t)PDFP_TILE_WIDTH_MAX * PDFP_TILE_HEIGHT_MAX * 4)
 #define PDFP_SLOT_FILE_BYTES	(PDFP_SLOT_BYTES * PDFP_SLOTS)
+
+/* The flags a tile's answer may carry: the reader's PDF_DISPLAY_SKIPPED, DAMAGED and LIMITED. */
+#define PDFP_TILE_FLAGS_KNOWN	0x7U
 
 /* The scales a tile may be asked at, in pixels a point. */
 #define PDFP_SCALE_MIN		0.01f

@@ -35,10 +35,12 @@
 #define SERVE_LISTS_MAX		((uint64_t)64 * 1024 * 1024)
 
 /*
- * The bytes one item of a display list is counted as, over what the public
- * fields show: the library keeps bounds and room to grow behind them.
+ * The bytes one item of a display list is counted as, besides its path and
+ * its picture: the item and the bounds and start the library keeps behind
+ * it are about 216 bytes (its arrays, which grow by doubling, may hold up
+ * to twice that; the limit of memory is what holds in the end).
  */
-#define SERVE_ITEM_BYTES	200U
+#define SERVE_ITEM_BYTES	256U
 
 /* A step that leaves the conversation going; any other value is the exit status. */
 #define SERVE_GO_ON		(-1)
@@ -389,7 +391,7 @@ serve_tile(
 	/* A tile all white is told so and not written. */
 	pixels = (size_t)request->width * (size_t)request->height;
 	if (error == 0) {
-		reply.flags = serve->flags;
+		reply.flags = serve->flags & PDFP_TILE_FLAGS_KNOWN;
 		reply.blank = (uint32_t)serve_blank(serve->tile, pixels);
 	}
 

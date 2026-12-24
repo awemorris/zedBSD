@@ -9,9 +9,12 @@
  * keiland-pdf's confinement on Linux: the process is told to end when the
  * thread that started it does (PR_SET_PDEATHSIG; if that thread's process
  * had ended before, the parent's number no longer matches and the helper
- * ends now), no core is made and no other process may look into it, no new
- * privileges, then a seccomp filter that lets it read and write the
- * descriptors it has, map anonymous memory that cannot run, read the clock
+ * ends now), no core is made and no other process may look into it, every
+ * descriptor past the shared file's is closed, the limits of memory,
+ * processor time and file size must be set (the program that starts the
+ * helper sets them), no new privileges, then a seccomp filter that lets it
+ * read and write the descriptors it has, map memory that cannot run (the
+ * shared file too: the other side copies the pixels out), read the clock
  * and random bytes and end; opening a file (openat, which the C library
  * uses) is refused with EACCES (the shared libpdf looks for a substitute
  * font file, which it then goes without) and any other system call ends the
@@ -20,6 +23,7 @@
  */
 
 #include "userland/desktop/pdfhelper/serve.h"
+#include "userland/desktop/pdfhelper/protocol.h"
 
 #include <errno.h>
 #include <linux/audit.h>
@@ -60,6 +64,7 @@
 
 /* Forward declarations. */
 static int confine_parent(const char *parent);
+static int confine_limited(int resource);
 static int confine_filter(void);
 
 /*
@@ -71,6 +76,7 @@ pdfh_confine(
 	const char *parent)
 {
 	struct rlimit none;
+	long closed;
 	int error;
 	int status;
 
@@ -88,6 +94,22 @@ pdfh_confine(
 	status = prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
 	if (status != 0)
 		return errno;
+
+	/* Only the descriptors of the protocol stay: the filter lets every open one be read. */
+	closed = syscall(__NR_close_range, (unsigned)(PDFP_FD_SLOTS + 1), ~0U, 0U);
+	if (closed != 0)
+		return errno;
+
+	/* The limits the process that started the helper must have set. */
+	error = confine_limited(RLIMIT_AS);
+	if (error != 0)
+		return error;
+	error = confine_limited(RLIMIT_CPU);
+	if (error != 0)
+		return error;
+	error = confine_limited(RLIMIT_FSIZE);
+	if (error != 0)
+		return error;
 
 	/* The filter. */
 	error = confine_filter();
@@ -127,6 +149,25 @@ confine_parent(
 		return ESRCH;
 
 	/* Succeeded: the helper ends with its parent. */
+	return 0;
+}
+
+/* Checks that a resource has a limit; 0, or an errno value. */
+static int
+confine_limited(
+	int resource)
+{
+	struct rlimit limit;
+	int status;
+
+	/* The limit in force. */
+	status = getrlimit(resource, &limit);
+	if (status != 0)
+		return errno;
+	if (limit.rlim_cur == RLIM_INFINITY)
+		return EPERM;
+
+	/* Succeeded: the resource is bounded. */
 	return 0;
 }
 

@@ -24,6 +24,9 @@ static uint32_t protocol_get32(const unsigned char *bytes);
 static void protocol_put_float(unsigned char *bytes, float value);
 static float protocol_get_float(const unsigned char *bytes);
 static int protocol_decode(const unsigned char *header, struct pdfp_message *message);
+static int protocol_check_header(const unsigned char *header, const struct pdfp_message *message);
+static int protocol_check_opened(const struct pdfp_message *message);
+static int protocol_check_tile_reply(const struct pdfp_message *message);
 static int protocol_check_open(const struct pdfp_message *message);
 static int protocol_check_range(const struct pdfp_message *message);
 static int protocol_check_tile(const struct pdfp_message *message);
@@ -133,8 +136,9 @@ pdfp_decode_request(
 	if (error != 0)
 		return -1;
 
-	/* The payload is what the kind carries. */
-	if (message->payload_length != pdfp_payload_length(message))
+	/* The payload is what the kind carries, and the unused bytes are zero. */
+	error = protocol_check_header(header, message);
+	if (error != 0)
 		return -1;
 
 	/* Succeeded: the request may be carried out. */
@@ -159,26 +163,26 @@ pdfp_decode_reply(
 	/* Only the answers of this version, each with its fields in range. */
 	switch (message->kind) {
 	case PDFP_OPENED:
-		if (message->status > PDFP_UNSUPPORTED || message->page_count > PDFP_PAGES_MAX)
-			return -1;
+		error = protocol_check_opened(message);
 		break;
 	case PDFP_SIZES_REPLY:
 		error = protocol_check_range(message);
-		if (error != 0)
-			return -1;
 		break;
 	case PDFP_TILE_REPLY:
-		if (message->status > PDFP_UNSUPPORTED || message->blank > 1U)
-			return -1;
-		if (message->slot >= PDFP_SLOTS || message->page >= PDFP_PAGES_MAX)
-			return -1;
+		error = protocol_check_tile_reply(message);
 		break;
 	default:
-		return -1;
+		error = -1;
+		break;
 	}
 
-	/* The payload is what the kind carries. */
-	if (message->payload_length != pdfp_payload_length(message))
+	/* Refuses an answer out of range. */
+	if (error != 0)
+		return -1;
+
+	/* The payload is what the kind carries, and the unused bytes are zero. */
+	error = protocol_check_header(header, message);
+	if (error != 0)
 		return -1;
 
 	/* Succeeded: the answer is well formed (pdfp_reply_matches says whether it is the one asked for). */
@@ -405,6 +409,64 @@ protocol_decode(
 	}
 
 	/* Succeeded: the caller checks the kind and its fields. */
+	return 0;
+}
+
+/*
+ * Checks that a header is the one its message encodes to, which holds when
+ * the unused bytes are zero and the payload length is the kind's; 0, or -1.
+ */
+static int
+protocol_check_header(
+	const unsigned char *header,
+	const struct pdfp_message *message)
+{
+	unsigned char expected[PDFP_HEADER_SIZE];
+	int difference;
+
+	/* The header this message is written as. */
+	pdfp_encode(message, expected);
+	difference = memcmp(header, expected, PDFP_HEADER_SIZE);
+	if (difference != 0)
+		return -1;
+
+	/* Succeeded: nothing is in the header that the message does not say. */
+	return 0;
+}
+
+/* Checks an OPENED's status and pages. */
+static int
+protocol_check_opened(
+	const struct pdfp_message *message)
+{
+	/* A status of this version, and pages a document can have. */
+	if (message->status > PDFP_UNSUPPORTED || message->page_count > PDFP_PAGES_MAX)
+		return -1;
+
+	/* A document that did not open has no pages. */
+	if (message->status != PDFP_OK && message->page_count != 0U)
+		return -1;
+	return 0;
+}
+
+/* Checks a TILE_REPLY's status, flags, blank, slot and page. */
+static int
+protocol_check_tile_reply(
+	const struct pdfp_message *message)
+{
+	/* A status of this version and flags it knows. */
+	if (message->status > PDFP_UNSUPPORTED || (message->flags & ~PDFP_TILE_FLAGS_KNOWN) != 0U)
+		return -1;
+
+	/* A tile that was not drawn says nothing of its pixels. */
+	if (message->blank > 1U)
+		return -1;
+	if (message->status != PDFP_OK && (message->blank != 0U || message->flags != 0U))
+		return -1;
+
+	/* A slot and a page there can be. */
+	if (message->slot >= PDFP_SLOTS || message->page >= PDFP_PAGES_MAX)
+		return -1;
 	return 0;
 }
 

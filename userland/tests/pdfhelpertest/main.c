@@ -19,6 +19,12 @@
  * 4. A page that takes longer than 2 s of processor time: the helper is
  *    ended by a signal, its time (wait4's rusage) between 1 and 4 s; the
  *    signal and the time are printed.
+ * 5. Text in fonts the document does not carry: in Helvetica it is drawn
+ *    with a font of the helper's (pixels that are not white); in Symbol,
+ *    which the helper has none for, the helper stays alive.
+ * 6. The helper started without a sandbox ends with status 70.
+ *
+ * A test that has not finished in TEST_TIMEOUT seconds fails.
  *
  * Each line is "PDFHELPER ..." on standard output; the last is
  * "PDFHELPER PASS" (status 0) or "PDFHELPER FAIL n of m" (status 1).
@@ -53,6 +59,9 @@
 #define TEST_CPU	600U
 #define TEST_CPU_SHORT	2U
 
+/* The seconds the whole test may take. */
+#define TEST_TIMEOUT	120U
+
 /* The padding of the large document, and the fills of the slow page. */
 #define TEST_PADDING	(8U * 1024U * 1024U)
 #define TEST_FILLS	200000U
@@ -84,10 +93,11 @@ static const char *test_path;
 static uint32_t test_sequence;
 
 int main(int argc, char **argv);
+static void test_timeout(int signal_number);
 static void test_check(int passed, const char *what);
 static void test_append(struct test_document *document, const void *bytes, size_t length);
 static void test_text(struct test_document *document, const char *text);
-static void test_make(struct test_document *document, unsigned width, unsigned height, const char *content, size_t length, size_t padding);
+static void test_make(struct test_document *document, unsigned width, unsigned height, const char *content, size_t length, const char *font, size_t padding);
 static int test_start(struct test_helper *helper, uint64_t memory, uint64_t cpu);
 static int test_send(int descriptor, const void *bytes, size_t length);
 static int test_receive(int descriptor, void *bytes, size_t length);
@@ -98,6 +108,9 @@ static void test_page(void);
 static void test_memory(void);
 static void test_large(void);
 static void test_processor(void);
+static void test_fonts(void);
+static void test_font(const char *font, int drawn);
+static void test_unconfined(void);
 
 /*
  * Runs every part and reports the result.
@@ -107,6 +120,13 @@ main(
 	int argc,
 	char **argv)
 {
+	/* Lines reach the output as they are made, even if the test is ended. */
+	(void)setvbuf(stdout, NULL, _IOLBF, 0);
+
+	/* A helper that does not answer must not stop the run without a line. */
+	(void)signal(SIGALRM, test_timeout);
+	(void)alarm(TEST_TIMEOUT);
+
 	/* The helper's image; a helper that ends early must not end the test by SIGPIPE. */
 	test_path = TEST_HELPER;
 	if (argc == 2)
@@ -123,6 +143,8 @@ main(
 	test_memory();
 	test_large();
 	test_processor();
+	test_fonts();
+	test_unconfined();
 	close(test_image);
 
 	/* A failure. */
@@ -134,6 +156,19 @@ main(
 	/* Succeeded: every check passed. */
 	printf("PDFHELPER PASS\n");
 	return 0;
+}
+
+/* Ends a test that took too long, saying so (only calls a signal may make). */
+static void
+test_timeout(
+	int signal_number)
+{
+	static const char line[] = "PDFHELPER FAIL timed out\n";
+
+	/* The line, then the end; the helper ends at the end of its pipes or of its time. */
+	(void)signal_number;
+	(void)write(1, line, sizeof(line) - 1U);
+	_exit(1);
 }
 
 /* Counts a check and says a failed one. */
@@ -189,7 +224,11 @@ test_text(
 	test_append(document, text, strlen(text));
 }
 
-/* Makes a one-page PDF of width by height points with a content stream, and an unused object of padding bytes. */
+/*
+ * Makes a one-page PDF of width by height points with a content stream, the
+ * font F1 (a Type 1 font of that name the document does not carry) when font
+ * is not NULL, and an unused object of padding bytes.
+ */
 static void
 test_make(
 	struct test_document *document,
@@ -197,11 +236,12 @@ test_make(
 	unsigned height,
 	const char *content,
 	size_t length,
+	const char *font,
 	size_t padding)
 {
 	char line[256];
 	char filler[4096];
-	size_t offsets[6];
+	size_t offsets[7];
 	size_t xref;
 	size_t left;
 	size_t piece;
@@ -217,7 +257,10 @@ test_make(
 	snprintf(line, sizeof(line), "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 %u %u] >>\nendobj\n", width, height);
 	test_text(document, line);
 	offsets[3] = document->length;
-	test_text(document, "3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << >> >>\nendobj\n");
+	if (font != NULL)
+		test_text(document, "3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n");
+	else
+		test_text(document, "3 0 obj\n<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << >> >>\nendobj\n");
 	offsets[4] = document->length;
 	snprintf(line, sizeof(line), "4 0 obj\n<< /Length %lu >>\nstream\n", (unsigned long)length);
 	test_text(document, line);
@@ -225,10 +268,19 @@ test_make(
 	test_text(document, "\nendstream\nendobj\n");
 	objects = 4U;
 
+	/* The font, one the document names and does not carry. */
+	if (font != NULL) {
+		objects++;
+		offsets[objects] = document->length;
+		snprintf(line, sizeof(line), "%u 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /%s >>\nendobj\n", objects, font);
+		test_text(document, line);
+	}
+
 	/* The padding, a stream nothing refers to. */
 	if (padding != 0U) {
-		offsets[5] = document->length;
-		snprintf(line, sizeof(line), "5 0 obj\n<< /Length %lu >>\nstream\n", (unsigned long)padding);
+		objects++;
+		offsets[objects] = document->length;
+		snprintf(line, sizeof(line), "%u 0 obj\n<< /Length %lu >>\nstream\n", objects, (unsigned long)padding);
 		test_text(document, line);
 		memset(filler, 'p', sizeof(filler));
 		for (left = padding; left != 0U; left -= piece) {
@@ -238,7 +290,6 @@ test_make(
 			test_append(document, filler, piece);
 		}
 		test_text(document, "\nendstream\nendobj\n");
-		objects = 5U;
 	}
 
 	/* The cross-reference table and the trailer. */
@@ -485,7 +536,7 @@ test_page(void)
 	int error;
 
 	/* The document and the helper. */
-	test_make(&document, 200U, 100U, content, sizeof(content) - 1U, 0U);
+	test_make(&document, 200U, 100U, content, sizeof(content) - 1U, NULL, 0U);
 	error = test_start(&helper, TEST_MEMORY, TEST_CPU);
 	test_check(error == 0, "start");
 	if (error != 0)
@@ -570,7 +621,7 @@ test_large(void)
 	int error;
 
 	/* The document and the helper. */
-	test_make(&document, 200U, 100U, content, sizeof(content) - 1U, TEST_PADDING);
+	test_make(&document, 200U, 100U, content, sizeof(content) - 1U, NULL, TEST_PADDING);
 	error = test_start(&helper, TEST_MEMORY, TEST_CPU);
 	test_check(error == 0, "start large");
 	if (error != 0)
@@ -608,7 +659,7 @@ test_processor(void)
 	memset(&content, 0, sizeof(content));
 	for (index = 0; index < TEST_FILLS; index++)
 		test_append(&content, fill, sizeof(fill) - 1U);
-	test_make(&document, 612U, 792U, content.bytes, content.length, 0U);
+	test_make(&document, 612U, 792U, content.bytes, content.length, NULL, 0U);
 	free(content.bytes);
 
 	/* The helper with 2 s of processor time. */
@@ -639,4 +690,136 @@ test_processor(void)
 	test_check(signal_number != 0, "ended by a signal");
 	test_check(milliseconds >= 1000UL && milliseconds <= 4000UL, "processor time between 1 and 4 s");
 	free(document.bytes);
+}
+
+/* Text in fonts a document does not carry. */
+static void
+test_fonts(void)
+{
+	/* Helvetica has a font of the helper's in its place; Symbol has none. */
+	test_font("Helvetica", 1);
+	test_font("Symbol", 0);
+}
+
+/*
+ * A page of text in one font the document does not carry: the helper
+ * answers, pixels are drawn when drawn is 1, and the helper ends as usual.
+ */
+static void
+test_font(
+	const char *font,
+	int drawn)
+{
+	static const char content[] = "BT /F1 48 Tf 0 g 10 30 Td (Hamburg) Tj ET\n";
+	struct test_document document;
+	struct test_helper helper;
+	struct pdfp_message request;
+	struct pdfp_message reply;
+	struct rusage usage;
+	uint32_t *pixels;
+	size_t count;
+	size_t index;
+	ssize_t got;
+	int painted;
+	int status;
+	int error;
+
+	/* The document and the helper. */
+	test_make(&document, 200U, 100U, content, sizeof(content) - 1U, font, 0U);
+	error = test_start(&helper, TEST_MEMORY, TEST_CPU);
+	test_check(error == 0, "start font");
+	if (error != 0)
+		return;
+	error = test_open(&helper, document.bytes, document.length, document.length, &reply);
+	test_check(error == 0 && reply.status == PDFP_OK, "open the text page");
+
+	/* A tile of the whole page. */
+	memset(&request, 0, sizeof(request));
+	request.kind = PDFP_TILE;
+	request.scale = 1.0f;
+	request.width = 200U;
+	request.height = 100U;
+	error = test_request(&helper, &request, &reply, NULL, 1U);
+	test_check(error == 0 && reply.status == PDFP_OK, "tile of the text");
+
+	/* The text drawn: pixels that are not white. */
+	if (drawn) {
+		count = 200U * 100U;
+		painted = 0;
+		pixels = malloc(count * sizeof(*pixels));
+		got = -1;
+		if (pixels != NULL)
+			got = pread(helper.slots, pixels, count * sizeof(*pixels), 0);
+		if (got == (ssize_t)(count * sizeof(*pixels))) {
+			for (index = 0; index < count; index++) {
+				if (pixels[index] != 0xffffffffU)
+					painted = 1;
+			}
+		}
+		test_check(error == 0 && reply.blank == 0U && painted, "the text is drawn");
+		free(pixels);
+	}
+
+	/* The helper ends at the end of the requests, not by a signal. */
+	test_end(&helper, &status, &usage);
+	test_check(WIFEXITED(status) && WEXITSTATUS(status) == PDFP_EXIT_OK, "ends after the text");
+	free(document.bytes);
+}
+
+/* The helper started without a sandbox, on the descriptors it expects, ends before it reads. */
+static void
+test_unconfined(void)
+{
+	char *argv[2];
+	int down[2];
+	int up[2];
+	int slots;
+	int status;
+	int error;
+	pid_t child;
+	pid_t collected;
+
+	/* The descriptors: two pipes and the shared file. */
+	slots = shm_open(TEST_SHM, O_RDWR | O_CREAT | O_EXCL, 0600);
+	test_check(slots >= 0, "shared file");
+	if (slots < 0)
+		return;
+	(void)shm_unlink(TEST_SHM);
+	error = ftruncate(slots, (off_t)PDFP_SLOT_FILE_BYTES);
+	test_check(error == 0, "shared file size");
+	error = pipe(down);
+	test_check(error == 0, "request pipe");
+	if (error != 0)
+		return;
+	error = pipe(up);
+	test_check(error == 0, "reply pipe");
+	if (error != 0)
+		return;
+
+	/* The helper, run as any program is, with fd 2 closed as it expects. */
+	argv[0] = (char *)test_path;
+	argv[1] = NULL;
+	child = fork();
+	test_check(child >= 0, "fork");
+	if (child < 0)
+		return;
+	if (child == 0) {
+		(void)dup2(down[0], PDFP_FD_REQUEST);
+		(void)dup2(up[1], PDFP_FD_REPLY);
+		(void)dup2(slots, PDFP_FD_SLOTS);
+		(void)fcntl(PDFP_FD_SLOTS, F_SETFD, 0);
+		(void)close(2);
+		(void)execv(test_path, argv);
+		_exit(127);
+	}
+
+	/* No request is sent: it ends on its own. */
+	close(down[0]);
+	close(up[1]);
+	close(down[1]);
+	collected = waitpid(child, &status, 0);
+	test_check(collected == child && WIFEXITED(status) && WEXITSTATUS(status) == PDFP_EXIT_NO_SANDBOX,
+		   "without a sandbox it ends with status 70");
+	close(up[0]);
+	close(slots);
 }
