@@ -2137,6 +2137,35 @@ bind_event_this(
 	return status;
 }
 
+/*
+ * Makes an object that has no state of its own (one no script has seen, and
+ * the caller keeps alive) an event target, with an empty set of listeners.
+ */
+int
+bind_event_target_init(
+	struct vm_realm *realm,
+	struct vm_object *object)
+{
+	struct vm_cell *listeners;
+
+	/* The empty set of listeners. */
+	listeners = vm_heap_alloc(realm->heap, &listeners_type, sizeof(struct bind_listeners));
+	if (listeners == NULL)
+		return ENOMEM;
+
+	/* They keep the realm they are of. */
+	((struct bind_listeners *)listeners)->home = realm;
+	vm_heap_barrier(realm->heap, listeners, realm);
+
+	/* The wrapper owns the listener cell through its internal slot. */
+	object->kind = VM_KIND_PLATFORM;
+	object->internal = vm_value_cell(listeners);
+	vm_heap_barrier(realm->heap, &object->cell, listeners);
+
+	/* Succeeded: the object is an event target. */
+	return 0;
+}
+
 /* Makes an event target of its own, with an empty set of listeners (new EventTarget()). */
 static int
 event_target_construct(
@@ -2149,44 +2178,31 @@ event_target_construct(
 	struct bind_window *window;
 	struct vm_object *object;
 	struct vm_object *prototype;
-	struct vm_cell *listeners;
-	struct vm_cell *listeners_root;
+	struct vm_cell *root;
 	int status;
 
 	UNUSED_PARAMETER(this_value);
 	UNUSED_PARAMETER(args);
 	UNUSED_PARAMETER(count);
 
-	/* The empty set of listeners. */
+	/* The object, of the prototype the construction asks for. */
 	window = bind_window_of(realm);
-	listeners = vm_heap_alloc(realm->heap, &listeners_type, sizeof(struct bind_listeners));
-	if (listeners == NULL)
-		return ENOMEM;
-
-	/* They keep the realm they are of. */
-	((struct bind_listeners *)listeners)->home = realm;
-	vm_heap_barrier(realm->heap, listeners, realm);
-
-	/* The object that holds them. */
-	listeners_root = listeners;
-	status = vm_heap_add_root(realm->heap, &listeners_root);
+	status = vm_construct_prototype(realm, realm->new_target, window->prototypes[BIND_EVENT_TARGET], &prototype);
 	if (status != 0)
 		return status;
-	status = vm_construct_prototype(realm, realm->new_target, window->prototypes[BIND_EVENT_TARGET], &prototype);
-	if (status != 0) {
-		vm_heap_remove_root(realm->heap, &listeners_root);
-		return status;
-	}
 	object = vm_object_create(realm->heap, prototype);
-	if (object == NULL) {
-		vm_heap_remove_root(realm->heap, &listeners_root);
+	if (object == NULL)
 		return ENOMEM;
-	}
 
-	/* The wrapper now owns the listener cell through its internal slot. */
-	object->kind = VM_KIND_PLATFORM;
-	object->internal = vm_value_cell(listeners);
-	vm_heap_remove_root(realm->heap, &listeners_root);
+	/* Its listeners, whose allocation may collect. */
+	root = &object->cell;
+	status = vm_heap_add_root(realm->heap, &root);
+	if (status != 0)
+		return status;
+	status = bind_event_target_init(realm, object);
+	vm_heap_remove_root(realm->heap, &root);
+	if (status != 0)
+		return status;
 
 	/* Succeeded: the target is made. */
 	*result = vm_value_cell(object);

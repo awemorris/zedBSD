@@ -431,3 +431,56 @@
       configurable: true, enumerable: true
     });
   }
+  // The console's methods beside its five levels.  They write lines through the native levels, kept before a page replaces them; what
+  // only a developer tool shows (the closing of a group, clearing, the marks of a profile and of a timeline) does nothing.
+  if (g.console) (function () {
+    var CONSOLE = g.console, LOG = CONSOLE.log, WARN = CONSOLE.warn, ERROR = CONSOLE.error, performanceObject = g.performance;
+    var counts = new SAFE_MAP(), timers = new SAFE_MAP();
+    function write(level, args) { REFLECT_APPLY(level, undefined, args); }
+    function labelOf(label) { return label === undefined ? 'default' : `${label}`; }
+    function now() { return PERFORMANCE_NOW !== null && performanceObject ? REFLECT_APPLY(PERFORMANCE_NOW, performanceObject, []) : 0; }
+    // The line of a timer: its label, the time since it started and the values given with it (data[0] is the label); returns the label.
+    function elapsed(data) {
+      var label = labelOf(data[0]), start = MAP_GET(timers, label);
+      if (start === undefined) { write(WARN, ["Timer '" + label + "' does not exist"]); return label; }
+      data[0] = label + ': ' + (now() - start) + ' ms';
+      write(LOG, data);
+      return label;
+    }
+    var methods = {
+      dir(...data) { write(LOG, [data[0]]); },
+      dirxml(...data) { write(LOG, data); },
+      table(...data) { write(LOG, [data[0]]); },
+      trace(...data) { write(LOG, data.length > 0 ? data : ['console.trace']); },
+      group(...data) { write(LOG, data.length > 0 ? data : ['console.group']); },
+      groupCollapsed(...data) { write(LOG, data.length > 0 ? data : ['console.groupCollapsed']); },
+      groupEnd() {},
+      clear() {},
+      count(...data) {
+        var label = labelOf(data[0]), n = (MAP_GET(counts, label) || 0) + 1;
+        MAP_SET(counts, label, n);
+        write(LOG, [label + ': ' + n]);
+      },
+      countReset(...data) {
+        var label = labelOf(data[0]);
+        if (MAP_HAS(counts, label)) MAP_DELETE(counts, label);
+        else write(WARN, ["Count for '" + label + "' does not exist"]);
+      },
+      assert(...data) {
+        if (data[0]) return;
+        data[0] = data.length > 1 ? 'Assertion failed:' : 'Assertion failed';
+        write(ERROR, data);
+      },
+      profile() {},
+      profileEnd() {},
+      time(...data) {
+        var label = labelOf(data[0]);
+        if (MAP_HAS(timers, label)) write(WARN, ["Timer '" + label + "' already exists"]);
+        else MAP_SET(timers, label, now());
+      },
+      timeLog(...data) { elapsed(data); },
+      timeEnd(...data) { MAP_DELETE(timers, elapsed(data)); },
+      timeStamp() {}
+    }, names = OBJECT_KEYS(methods), i;
+    for (i = 0; i < names.length; i++) def(CONSOLE, names[i], methods[names[i]]);
+  })();
