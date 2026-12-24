@@ -7732,7 +7732,7 @@ page_svg_record(
  * Draws what of a foreignObject's box its svg's picture shows: a bitmap of width by height pixels, white, its alpha the
  * part shown.  map takes the svg's user space to the box's pixels (box_width by box_height), and the svg is laid out
  * at svg_width by svg_height.  The clip paths, masks and opacities around the foreignObject cut and fade it, and the
- * shapes painted after it hide it.
+ * shapes painted after it hide it.  A translucent shape painted after it ends up under the box, which covers it.
  *
  * Returns 0, or an errno value (EINVAL for an svg or a box with no area).
  */

@@ -3132,6 +3132,15 @@ images_svg_cover(
 			place = variant;
 	}
 
+	/*
+	 * Its place before it is drawn: this box's stale record, else one no list asks for, else a new one while the
+	 * covers are few.  Without one nothing is drawn.
+	 */
+	if (place == NULL)
+		place = images_variant_spare(page, image);
+	if (place == NULL && covers >= IMAGES_COVERS)
+		return NULL;
+
 	/* Drawn now (not put off: a list that shows it is being made). */
 	images_svg_paint(page, &page->text, image->svg_css, box->parent->style, &paint);
 	paint.magnify = 1.0f;
@@ -3141,10 +3150,8 @@ images_svg_cover(
 	if (error != 0)
 		return NULL;
 
-	/* Kept in this box's stale record, else one no list asks for, else a new one while the covers are few. */
-	if (place == NULL)
-		place = images_variant_spare(page, image);
-	if (place == NULL && covers < IMAGES_COVERS) {
+	/* A new record when there is none to draw into. */
+	if (place == NULL) {
 		place = calloc(1, sizeof(*place));
 		grown = place != NULL ? realloc(image->variants, (image->variant_count + 1U) * sizeof(*grown)) : NULL;
 		if (grown == NULL) {
@@ -3155,10 +3162,8 @@ images_svg_cover(
 		image->variants = grown;
 		image->variants[image->variant_count++] = place;
 	}
-	if (place == NULL) {
-		img_bitmap_release(&drawn);
-		return NULL;
-	}
+
+	/* The drawing and what it was made of. */
 	img_bitmap_release(&place->bitmap);
 	place->bitmap = drawn;
 	place->width = width;
@@ -3198,12 +3203,12 @@ page_image_variant(
 	struct page_svg_paint paint;
 	const struct dom_element *element;
 	size_t index;
+	size_t drawings;
 	int key_width;
 	int key_height;
 	int shrunk;
 	int slack;
 	int error;
-	size_t drawings;
 
 	page = context;
 
