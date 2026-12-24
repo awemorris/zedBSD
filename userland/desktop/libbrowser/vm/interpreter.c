@@ -118,7 +118,7 @@ static vm_value interpreter_whole(int64_t number);
 static vm_value interpreter_bitwise(uint32_t opcode, int32_t left, int32_t right, uint32_t count);
 static int interpreter_relation(uint32_t opcode, vm_value left, vm_value right);
 static int interpreter_step(struct interpreter *run);
-static int interpreter_step_js(struct interpreter *run, const uint32_t *words, vm_value *registers);
+static PORTABLE_NOINLINE int interpreter_step_js(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static PORTABLE_ALWAYS_INLINE int interpreter_operator_body(struct vm_realm *realm, uint32_t opcode, int two, const uint32_t *words, const vm_value *registers, vm_value *value);
 static int interpreter_operator(struct vm_realm *realm, const uint32_t *words, const vm_value *registers, vm_value *value);
 static PORTABLE_ALWAYS_INLINE int interpreter_unary_body(struct vm_realm *realm, uint32_t opcode, vm_value operand, vm_value *value);
@@ -2569,9 +2569,10 @@ interpreter_step(
 
 /*
  * Runs one JavaScript instruction on boxed values; run->pc is not moved.  The
- * step moves it after.
+ * step moves it after.  It is kept out of line, or the loop takes the step in
+ * whole and grows until it is no longer inlined into interpreter_run.
  */
-static int
+static PORTABLE_NOINLINE int
 interpreter_step_js(
 	struct interpreter *run,
 	const uint32_t *words,
