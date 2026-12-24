@@ -207,6 +207,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/mutation.c \
 	$(LIBBROWSER_DIR)/bind/prelude.c \
 	$(LIBBROWSER_DIR)/bind/port.c \
+	$(LIBBROWSER_DIR)/bind/worker.c \
 	$(LIBBROWSER_DIR)/bind/query.c \
 	$(LIBBROWSER_DIR)/bind/geometry.c \
 	$(LIBBROWSER_DIR)/bind/style.c \
@@ -319,6 +320,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/view/frames.c \
 	$(LIBBROWSER_DIR)/view/remote.c \
 	$(LIBBROWSER_DIR)/view/ports.c \
+	$(LIBBROWSER_DIR)/view/worker.c \
 	$(LIBBROWSER_DIR)/view/front.c \
 	$(LIBBROWSER_DIR)/view/authenticate.c \
 	$(LIBBROWSER_DIR)/view/clipboard.c \

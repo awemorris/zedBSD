@@ -11338,6 +11338,8 @@ bind_install_prelude(
 	if (status == 0)
 		status = bind_port_natives(realm, natives);
 	if (status == 0)
+		status = bind_worker_natives(realm, natives);
+	if (status == 0)
 		status = bind_navigator_natives(realm, natives);
 	if (status == 0)
 		status = bind_implementation_natives(realm, natives);

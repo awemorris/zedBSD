@@ -706,6 +706,30 @@ side, and is an Intel, NVIDIA or AMD GPU or a device on the CPU. Other GPUs
 draw canvases into pixels. `BROWSER_CANVAS=cpu` turns records off;
 `BROWSER_CANVAS=record` records on any GPU, and without one.
 
+## libbrowser: dedicated workers
+
+A dedicated worker (`userland/desktop/libbrowser/view/worker.c`) is a thread
+with a heap, a page with an empty document (its global) and a loader client of
+its own. It and its owner (a window of the page's thread, of an iframe's thread
+or of another worker) talk over a hidden pair of message ports of the view's
+registry (`view/ports.c`); the owner's end stays with the `Worker` object, the
+other is at home in the worker's window. Workers are made only by a view of its
+own threads, and the `Worker` interface is shown only with `BROWSER_WORKER=1`.
+
+Two locks guard them: the frames' registry lock (the list, each worker's state,
+the registry) and each worker's own (its inbox and what other threads ask of
+it), taken in that order, then the loader's. A worker ends from outside
+(`terminate`, its owner's window going, its end of the pair being cut, the view
+ending) by being marked and interrupted, never waited for: it begins no task
+after the mark, its client waits for no request, and its thread destroys its
+page, tells its owner by a note after every message it sent, sends on what
+waited in its inbox, destroys its heap and is joined later by the page's
+thread. Its `close()` ends it the same way once the task is done.
+
+A view has at most 64 workers at once. A worker's heap has a limit of its own
+(512 MiB). `BROWSER_WORKER_LOG=1` says on standard error when each worker
+starts and ends.
+
 ## Touch input, on-screen keyboard and input method
 
 The on-screen keyboard is drawn and controlled by the compositor itself. A

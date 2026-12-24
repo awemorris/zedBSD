@@ -558,6 +558,18 @@ loader_start(
 	/* Handed to the network thread, which begins it, and one of the client's live requests. */
 	wb_mutex_lock(&loader->lock);
 
+	/*
+	 * A client whose thread is asked to end starts nothing to be waited for,
+	 * looked at under the same lock as the refusal is set, so no wait can
+	 * begin after it: the request is in no list yet, and goes at once.
+	 */
+	if (waited && client->waits_refused) {
+		wb_mutex_unlock(&loader->lock);
+
+		loader_free(made);
+		return ECANCELED;
+	}
+
 	if (loader->incoming_last != NULL)
 		loader->incoming_last->queue_next = made;
 	else
@@ -1087,6 +1099,34 @@ net_loader_client_abort_waited(
 	loader = client->loader;
 	wb_mutex_lock(&loader->lock);
 
+	for (request = client->live; request != NULL; request = request->live_next) {
+		if (request->waited)
+			loader_abort_marked(request);
+	}
+
+	wb_mutex_unlock(&loader->lock);
+
+	/* The network thread wakes to close them. */
+	loader_poke(loader);
+}
+
+/*
+ * From any thread: every request of the client that is waited for ends
+ * with ECANCELED, and no later one starts to be waited for, so a thread
+ * that is asked to end never stops at a wait again.
+ */
+void
+net_loader_client_refuse_waits(
+	struct net_loader_client *client)
+{
+	struct net_loader *loader;
+	struct net_request *request;
+
+	/* The mark and the aborts under the one lock a request is handed over under. */
+	loader = client->loader;
+	wb_mutex_lock(&loader->lock);
+
+	client->waits_refused = 1;
 	for (request = client->live; request != NULL; request = request->live_next) {
 		if (request->waited)
 			loader_abort_marked(request);

@@ -58,6 +58,7 @@
 #include "view/frames.h"
 #include "view/stats.h"
 #include "view/video.h"
+#include "view/worker.h"
 #include "userland/desktop/libmedia/media.h"
 #include "base/os-error.h"
 #include "userland/desktop/portable.h"
@@ -714,6 +715,7 @@ static void view_scroll(struct browser_view *view, layout_unit distance);
 static void view_redraw(struct browser_view *view);
 static void view_failed(struct browser_view *view, const char *url, int error, const char *reason);
 static void view_console(void *context, int level, const char *text, size_t length);
+static void view_share_page(struct browser_view *view, struct page *page);
 static int view_authenticator_available(void *context);
 static int view_authenticator_start(void *context, struct bind_window *window, struct browser_authenticator_request *request);
 static void view_authenticator_cancel(void *context, struct bind_window *window, uint64_t id);
@@ -1060,6 +1062,10 @@ browser_view_destroy(
 	/* The page shown hears that the view closes, while all it may use is still there. */
 	view_close_page(view);
 
+	/* The workers are all asked to end first, so that they end side by side while the pages go. */
+	if (view->front != NULL && view_front_frames(view->front) != NULL)
+		view_workers_end(view_remotes_workers(view_frames_remotes(view_front_frames(view->front))));
+
 	/* The renderer and the framebuffers on the caller's device, and the drawing's frame, text and lock. */
 	view_gpu_close(view);
 	view_commit_release(view->drawn);
@@ -1087,6 +1093,10 @@ browser_view_destroy(
 	while (view->kept_count != 0)
 		view_kept_remove(view, view->kept_count - 1U, 1);
 	page_destroy(view->page);
+
+	/* Their threads are over before the videos, the frames and the loader they use go. */
+	if (view->front != NULL && view_front_frames(view->front) != NULL)
+		view_workers_join(view_remotes_workers(view_frames_remotes(view_front_frames(view->front))));
 	while (view->authentications != NULL) {
 		struct view_authentication *left;
 
@@ -6933,6 +6943,8 @@ view_make_page(
 	int64_t began_us,
 	struct page **page)
 {
+	const struct bind_worker_calls *calls;
+	struct view_workers *workers;
 	struct page *made;
 	int error;
 
@@ -6943,6 +6955,19 @@ view_make_page(
 		return error;
 	if (view->front != NULL)
 		vm_heap_set_agent(made->heap, view_front_agent(view->front));
+
+	/* Only a view of its own threads has workers: elsewhere the window has no Worker. */
+	workers = NULL;
+	if (view->front != NULL)
+		workers = view_remotes_workers(view_frames_remotes(view_front_frames(view->front)));
+	calls = NULL;
+	if (workers != NULL)
+		calls = &view_worker_window_calls;
+	error = bind_window_set_worker(made->window, calls, workers);
+	if (error != 0) {
+		page_destroy(made);
+		return error;
+	}
 
 	/* In a view of its own threads its animation frames wait for the drawing thread's presents, and its iframes run on threads of their own. */
 	if (view->front != NULL) {
@@ -7003,6 +7028,53 @@ view_make_page(
 }
 
 /*
+ * Makes the page of a worker's window on its thread, in its heap: the view's
+ * fonts, console, loader and instance, and nothing that draws (its size is
+ * one pixel, and it has no storage of a tab, videos or canvases to record).
+ */
+int
+view_make_worker_page(
+	struct browser_view *view,
+	const void *stack_base,
+	struct page_heap *shared,
+	struct page **page)
+{
+	struct page *made;
+	int error;
+
+	/* The page. */
+	*page = NULL;
+	error = page_create_in(&made, stack_base, shared);
+	if (error != 0)
+		return error;
+
+	/* Its global has no document of its own to show. */
+	page_set_nested(made);
+	page_set_device_scale(made, 1.0);
+	page_set_viewport(made, 1, 1);
+	view_share_page(view, made);
+
+	/* Succeeded: the page is empty. */
+	*page = made;
+	return 0;
+}
+
+/* Gives a page of another thread of the view's what it sees of the view: its fonts, console, script times, loader and instance. */
+static void
+view_share_page(
+	struct browser_view *view,
+	struct page *page)
+{
+	/* The same for every page of the view's. */
+	page_set_fonts(page, &view->fonts);
+	page_set_font_companions(page, &view->companions);
+	page_set_console(page, view_console, view);
+	page_set_script_time(page, view_script_time, view);
+	page_set_loader(page, view->loader);
+	page_set_instance(page, view->instance);
+}
+
+/*
  * Makes the page of a frame of another agent on its thread: in the heap
  * shared with the frames of its agent (no frame calls: its iframes keep its
  * agent and its thread),
@@ -7040,12 +7112,7 @@ view_make_remote_page(
 	page_set_viewport(made, width, height);
 	page_set_color_scheme(made, dark);
 	page_set_screen(made, screen_width, screen_height);
-	page_set_fonts(made, &view->fonts);
-	page_set_font_companions(made, &view->companions);
-	page_set_console(made, view_console, view);
-	page_set_script_time(made, view_script_time, view);
-	page_set_loader(made, view->loader);
-	page_set_instance(made, view->instance);
+	view_share_page(view, made);
 	page_set_session_areas(made, &view->session_areas);
 	page_set_window_opener(made, view->callbacks.open_window != NULL);
 	page_set_program_fullscreen(made, view->callbacks.fullscreen != NULL);
