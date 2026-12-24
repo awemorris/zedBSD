@@ -200,16 +200,11 @@ struct cascade_name_walk {
 #define RANK_USER_AGENT_IMPORTANT	3
 
 /*
- * One sheet of an engine, in cascade order: the sheet, and the same sheet
- * again in owned when the engine parsed it itself (the user agent's, and
- * text added with css_engine_add_sheet) and frees it; a sheet lent by the
- * page (css_engine_add_parsed) has owned NULL and outlives the engine.
- * media are the lists the sheet applies under (its <link>'s and its
- * @import rules'), all of which must hold.
+ * One sheet of an engine, in cascade order.  The engine holds the sheet (struct cascade_held), so it lives at least as long as
+ * the engine.  media are the lists the sheet applies under (its <link>'s and its @import rules'), all of which must hold.
  */
 struct cascade_sheet {
 	const struct css_sheet *sheet;
-	struct css_sheet *owned;
 	const struct css_media *media[CSS_MEDIA_CHAIN_MAX];
 	size_t media_count;
 	/* The element whose sheet it is (a <style>; NULL for none), whose parent an implicit @scope's root is. */
@@ -218,6 +213,26 @@ struct cascade_sheet {
 	struct dom_node *scope;
 	/* The number from 1 of its layers' entry (struct cascade_layered); 0 for a sheet whose rules are in no layer. */
 	size_t layered;
+};
+
+/*
+ * A sheet the engine holds: one that was added to it at least once, held once whatever the count of its places, and let go only
+ * when the engine goes.  uses is how many places of the engine's list are the sheet now.  A free place of the table has no sheet.
+ */
+struct cascade_held {
+	struct css_sheet *sheet;
+	size_t uses;
+};
+
+/*
+ * The media list made for one text of a media attribute, so that the same text gets the same list and the engine's arena does
+ * not grow each time a sheet with it comes back.  The text and the list are in the engine's arena.
+ */
+struct cascade_media_text {
+	uint32_t hash;
+	const uint16_t *units;
+	size_t length;
+	const struct css_media *media;
 };
 
 /*
@@ -689,6 +704,12 @@ struct css_engine {
 	css_element_url_resolver element_url_resolve;
 	void *element_url_context;
 	struct wb_vector sheets;
+	/* The sheets the engine holds, a table of open addressing by their addresses (held_capacity places, a power of two; held_count taken). */
+	struct cascade_held *held;
+	size_t held_capacity;
+	size_t held_count;
+	/* The media lists made for the texts of media attributes (struct cascade_media_text). */
+	struct wb_vector media_texts;
 	struct vm_string *atom_id;
 	struct vm_string *atom_class;
 	struct vm_string *atom_style;
@@ -1238,6 +1259,9 @@ static const struct css_custom *cascade_custom_lookup(const struct css_custom *l
 static const struct css_custom *cascade_custom_first(struct css_engine *engine, const struct css_custom *list, const struct vm_string *atom);
 static int cascade_custom_keyword(const struct css_token *tokens, size_t count);
 static int cascade_registry_add(struct css_engine *engine);
+static int cascade_held_reserve(struct css_engine *engine);
+static void cascade_held_take(struct css_engine *engine, struct css_sheet *sheet);
+static size_t cascade_held_place(const struct cascade_held *held, size_t capacity, const struct css_sheet *sheet);
 static int cascade_registry_base(struct css_engine *engine, const struct css_custom **base);
 static void cascade_custom_unset(struct css_engine *engine, const struct css_property_rule *rule, const struct css_custom *inherited, struct css_custom *node);
 static const struct css_property_rule *cascade_registration_find(const struct css_engine *engine, const struct vm_string *name);
@@ -1728,6 +1752,7 @@ css_engine_create(
 	created->viewport_width = CASCADE_DEFAULT_VIEWPORT_WIDTH;
 	created->viewport_height = CASCADE_DEFAULT_VIEWPORT_HEIGHT;
 	wb_vector_init(&created->sheets, sizeof(struct cascade_sheet));
+	wb_vector_init(&created->media_texts, sizeof(struct cascade_media_text));
 	wb_vector_init(&created->registry, sizeof(struct cascade_registration));
 	wb_vector_init(&created->layered, sizeof(struct cascade_layered));
 	wb_vector_init(&created->layer_runs, sizeof(struct cascade_layer_run));
@@ -1787,20 +1812,15 @@ void
 css_engine_destroy(
 	struct css_engine *engine)
 {
-	struct cascade_sheet *sheets;
 	size_t index;
 
 	/* A NULL engine is nothing to destroy. */
 	if (engine == NULL)
 		return;
 
-	/* Frees every sheet the engine parsed itself (the lent ones are their lender's). */
-	sheets = engine->sheets.items;
-	for (index = 0; index < engine->sheets.count; index++)
-		css_sheet_destroy(sheets[index].owned);
-
 	/* Frees the lists, the buffers and the engine. */
 	wb_vector_release(&engine->sheets);
+	wb_vector_release(&engine->media_texts);
 	wb_vector_release(&engine->registry);
 	wb_vector_release(&engine->layered);
 	wb_vector_release(&engine->layer_runs);
@@ -1840,7 +1860,84 @@ css_engine_destroy(
 	}
 	wb_arena_release(&engine->home->arena);
 	css_calc_kept_release(&engine->home->calc_holder);
+
+	/* Lets the sheets go last, after the styles and the tables that point into them. */
+	for (index = 0; index < engine->held_capacity; index++)
+		css_sheet_destroy(engine->held[index].sheet);
+	free(engine->held);
 	free(engine);
+}
+
+/* The place of a sheet in a table of held ones, or the free place to put it in (the table has a free place). */
+static size_t
+cascade_held_place(
+	const struct cascade_held *held,
+	size_t capacity,
+	const struct css_sheet *sheet)
+{
+	size_t place;
+
+	/* Probes from the hash of the address until the sheet or a free place. */
+	place = (size_t)(((uint64_t)(uintptr_t)sheet * 11400714819323198485ULL) >> 32) & (capacity - 1U);
+	while (held[place].sheet != NULL && held[place].sheet != sheet)
+		place = (place + 1U) & (capacity - 1U);
+
+	/* Succeeded: the sheet's place, or where it goes. */
+	return place;
+}
+
+/* Makes room in the table of held sheets for one more, keeping it at most half full. */
+static int
+cascade_held_reserve(
+	struct css_engine *engine)
+{
+	struct cascade_held *grown;
+	size_t capacity;
+	size_t index;
+	size_t place;
+
+	/* The table has room. */
+	if ((engine->held_count + 1U) * 2U <= engine->held_capacity)
+		return 0;
+
+	/* A table twice as large (a power of two), whose size in bytes stays in range. */
+	capacity = engine->held_capacity == 0 ? 16U : engine->held_capacity * 2U;
+	if (capacity > SIZE_MAX / sizeof(*grown))
+		return ENOMEM;
+	grown = calloc(capacity, sizeof(*grown));
+	if (grown == NULL)
+		return ENOMEM;
+
+	/* Moves every held sheet to its place in the new one. */
+	for (index = 0; index < engine->held_capacity; index++) {
+		if (engine->held[index].sheet == NULL)
+			continue;
+		place = cascade_held_place(grown, capacity, engine->held[index].sheet);
+		grown[place] = engine->held[index];
+	}
+	free(engine->held);
+	engine->held = grown;
+	engine->held_capacity = capacity;
+
+	/* Succeeded: one more sheet has its place. */
+	return 0;
+}
+
+/* Counts a place of the engine's list that is a sheet, holding the sheet the first time (cascade_held_reserve made the room). */
+static void
+cascade_held_take(
+	struct css_engine *engine,
+	struct css_sheet *sheet)
+{
+	size_t place;
+
+	/* A sheet not seen before is held for as long as the engine lasts. */
+	place = cascade_held_place(engine->held, engine->held_capacity, sheet);
+	if (engine->held[place].sheet == NULL) {
+		engine->held[place].sheet = css_sheet_hold(sheet);
+		engine->held_count++;
+	}
+	engine->held[place].uses++;
 }
 
 /* Notes the @property rules of the sheet the engine added last; on an error none of them is noted. */
@@ -1939,7 +2036,6 @@ css_engine_add_sheet_origin(
 	size_t length,
 	int origin)
 {
-	struct cascade_sheet entry;
 	struct css_sheet *sheet;
 	int error;
 
@@ -1953,46 +2049,25 @@ css_engine_add_sheet_origin(
 		return error;
 	}
 
-	/* Appends it, owned by the engine, under no media list. */
-	memset(&entry, 0, sizeof(entry));
-	entry.sheet = sheet;
-	entry.owned = sheet;
-	error = cascade_layers_take(engine, sheet, NULL, 0, &entry.layered);
-	if (error != 0) {
-		css_engine_layers_drop(engine, entry.layered);
-		css_sheet_destroy(sheet);
+	/* Appends it under no media list; the engine holds it from here, so this holder goes either way. */
+	error = css_engine_add_layered(engine, sheet, NULL, 0, 0);
+	css_sheet_destroy(sheet);
+	if (error != 0)
 		return error;
-	}
-	engine->features_valid = 0;
-	engine->share_names_valid = 0;
-	engine->share_epoch++;
-	error = wb_vector_push(&engine->sheets, &entry);
-	if (error != 0) {
-		css_engine_layers_drop(engine, entry.layered);
-		css_sheet_destroy(sheet);
-		return error;
-	}
-	error = cascade_registry_add(engine);
-	if (error != 0) {
-		wb_vector_pop(&engine->sheets);
-		css_engine_layers_drop(engine, entry.layered);
-		css_sheet_destroy(sheet);
-		return error;
-	}
 
 	/* Succeeded: the sheet is the engine's last. */
 	return 0;
 }
 
 /*
- * Adds an author sheet the caller parsed (and keeps) after the ones added
- * before it, applying under every one of media_count media lists (NULL
- * ones hold); the engine only borrows the sheet and the lists.
+ * Adds an author sheet the caller parsed after the ones added before it,
+ * applying under every one of media_count media lists (NULL ones hold);
+ * the engine holds the sheet until it goes and only borrows the lists.
  */
 int
 css_engine_add_parsed(
 	struct css_engine *engine,
-	const struct css_sheet *sheet,
+	struct css_sheet *sheet,
 	const struct css_media *const *media,
 	size_t media_count)
 {
@@ -2007,7 +2082,7 @@ css_engine_add_parsed(
 int
 css_engine_add_layered(
 	struct css_engine *engine,
-	const struct css_sheet *sheet,
+	struct css_sheet *sheet,
 	const struct css_media *const *media,
 	size_t media_count,
 	size_t number)
@@ -2016,10 +2091,9 @@ css_engine_add_layered(
 	size_t index;
 	int error;
 
-	/* The lent sheet and every applicable media list. */
+	/* The sheet and every applicable media list. */
 	memset(&entry, 0, sizeof(entry));
 	entry.sheet = sheet;
-	entry.owned = NULL;
 	for (index = 0; index < media_count; index++) {
 		if (media[index] == NULL)
 			continue;
@@ -2029,9 +2103,13 @@ css_engine_add_layered(
 		entry.media_count++;
 	}
 
+	/* Room to hold the sheet is made first, so that nothing is left to fail once it is in the list. */
+	error = cascade_held_reserve(engine);
+
 	/* The layers it names that are not noted yet. */
 	entry.layered = number;
-	error = cascade_layers_take(engine, sheet, entry.media, entry.media_count, &entry.layered);
+	if (error == 0)
+		error = cascade_layers_take(engine, sheet, entry.media, entry.media_count, &entry.layered);
 
 	/* Appends it. */
 	if (error == 0) {
@@ -2045,6 +2123,8 @@ css_engine_add_layered(
 		if (error != 0)
 			wb_vector_pop(&engine->sheets);
 	}
+	if (error == 0)
+		cascade_held_take(engine, sheet);
 
 	/* A sheet not taken may be freed: what was noted here is forgotten (the caller forgets what it noted). */
 	if (error != 0) {
@@ -2060,8 +2140,8 @@ css_engine_add_layered(
 /*
  * Adds an author sheet the caller parsed after the ones added before it,
  * applying under every one of media_count media lists (NULL ones hold);
- * the engine takes the sheet and frees it with itself, and only borrows
- * the lists.  A sheet it did not take (an error) stays the caller's.
+ * the engine takes the caller's holder of the sheet and only borrows the
+ * lists.  A sheet it did not take (an error) stays the caller's.
  */
 int
 css_engine_add_owned(
@@ -2071,17 +2151,15 @@ css_engine_add_owned(
 	size_t media_count,
 	size_t number)
 {
-	struct cascade_sheet *sheets;
 	int error;
 
-	/* Appends it as a lent sheet. */
+	/* Appends it, which holds it for the engine. */
 	error = css_engine_add_layered(engine, sheet, media, media_count, number);
 	if (error != 0)
 		return error;
 
-	/* The engine frees it from here. */
-	sheets = engine->sheets.items;
-	sheets[engine->sheets.count - 1U].owned = sheet;
+	/* The caller's holder goes: the engine's keeps the sheet. */
+	css_sheet_destroy(sheet);
 
 	/* Succeeded: the sheet is the engine's. */
 	return 0;
@@ -2418,7 +2496,8 @@ css_engine_set_shadow_scopes(
 
 /*
  * Reads a media query list (a <link>'s media attribute) into the engine's
- * arena, for css_engine_add_parsed.
+ * arena, for css_engine_add_parsed.  An empty text is no list (NULL, which
+ * holds), and the same text is the same list.
  */
 int
 css_engine_parse_media(
@@ -2427,22 +2506,65 @@ css_engine_parse_media(
 	size_t length,
 	const struct css_media **media)
 {
+	const struct cascade_media_text *texts;
+	struct cascade_media_text made;
 	struct css_token *tokens;
 	struct css_media *parsed;
+	uint16_t *copy;
+	size_t before;
 	size_t count;
+	size_t index;
+	uint32_t hash;
+	int differs;
 	int error;
 
+	/* No text imposes no condition. */
+	if (length == 0) {
+		*media = NULL;
+		return 0;
+	}
+
+	/* The list made for the same text before. */
+	hash = wb_hash_units(units, length);
+	texts = engine->media_texts.items;
+	for (index = 0; index < engine->media_texts.count; index++) {
+		if (texts[index].hash != hash || texts[index].length != length)
+			continue;
+		differs = memcmp(texts[index].units, units, length * sizeof(*units));
+		if (differs != 0)
+			continue;
+		*media = texts[index].media;
+		return 0;
+	}
+
 	/* The attribute's tokens (without the end-of-file token). */
+	before = wb_arena_bytes(&engine->home->arena);
 	error = css_tokenize(&engine->home->arena, units, length, &tokens, &count);
 	if (error != 0)
 		return error;
 	if (count > 0)
 		count--;
 
-	/* The list. */
+	/* The list, and a copy of the text to find it by. */
 	error = css_media_parse(&engine->home->arena, tokens, count, NULL, CSS_MEDIA_FEATURES_PAGE, &parsed);
 	if (error != 0)
 		return error;
+	copy = wb_arena_alloc(&engine->home->arena, length * sizeof(*copy));
+	if (copy == NULL)
+		return ENOMEM;
+	memcpy(copy, units, length * sizeof(*copy));
+
+	/* What the arena grew by is kept until the engine goes, and counted with the other values so. */
+	engine->home->stat_arena += wb_arena_bytes(&engine->home->arena) - before;
+
+	/* Notes it under its text. */
+	made.hash = hash;
+	made.units = copy;
+	made.length = length;
+	made.media = parsed;
+	error = wb_vector_push(&engine->media_texts, &made);
+	if (error != 0)
+		return ENOMEM;
 
 	/* Succeeded: the list lives as long as the engine. */
 	*media = parsed;

@@ -2418,7 +2418,10 @@ int css_rule_model_replace(struct css_rule_model *model, const uint16_t *units, 
 
 /* Sheets (parser.c). */
 int css_sheet_create(struct css_sheet **sheet, struct vm_heap *heap, const uint16_t *units, size_t length);
+/* One more holder of a sheet; css_sheet_destroy lets one go, and the last one frees it. */
 void css_sheet_destroy(struct css_sheet *sheet);
+struct css_sheet *css_sheet_hold(struct css_sheet *sheet);
+unsigned css_sheet_holds(const struct css_sheet *sheet);
 int css_sheet_create_property(struct css_sheet **sheet, struct vm_heap *heap, const uint16_t *name, size_t name_length, const uint16_t *syntax, size_t syntax_length, int inherits, const uint16_t *initial, size_t initial_length);
 size_t css_sheet_import_count(const struct css_sheet *sheet);
 size_t css_sheet_font_face_count(const struct css_sheet *sheet);
@@ -2531,7 +2534,11 @@ void css_engine_destroy(struct css_engine *engine);
 int css_engine_add_sheet(struct css_engine *engine, const uint16_t *units, size_t length);
 int css_engine_orders_content(const struct css_engine *engine);
 int css_engine_add_sheet_origin(struct css_engine *engine, const uint16_t *units, size_t length, int origin);
-int css_engine_add_parsed(struct css_engine *engine, const struct css_sheet *sheet, const struct css_media *const *media, size_t media_count);
+/*
+ * An engine holds each sheet added to it (css_engine_add_parsed, css_engine_add_layered) until it goes, so its adder may let its
+ * own holder go at any time; css_engine_add_owned takes the caller's holder.  The media lists stay the adder's.
+ */
+int css_engine_add_parsed(struct css_engine *engine, struct css_sheet *sheet, const struct css_media *const *media, size_t media_count);
 int css_engine_add_owned(struct css_engine *engine, struct css_sheet *sheet, const struct css_media *const *media, size_t media_count, size_t number);
 
 /*
@@ -2543,7 +2550,7 @@ int css_engine_add_owned(struct css_engine *engine, struct css_sheet *sheet, con
  */
 int css_engine_layers_begin(struct css_engine *engine, const struct css_sheet *sheet, const struct css_media *const *media, size_t media_count, size_t within, size_t import, size_t *number);
 int css_engine_layers_import(struct css_engine *engine, size_t number, size_t import);
-int css_engine_add_layered(struct css_engine *engine, const struct css_sheet *sheet, const struct css_media *const *media, size_t media_count, size_t number);
+int css_engine_add_layered(struct css_engine *engine, struct css_sheet *sheet, const struct css_media *const *media, size_t media_count, size_t number);
 void css_engine_layers_drop(struct css_engine *engine, size_t number);
 void css_engine_set_owner(struct css_engine *engine, struct dom_element *owner);
 

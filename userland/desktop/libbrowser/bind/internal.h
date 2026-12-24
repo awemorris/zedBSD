@@ -280,6 +280,19 @@ struct bind_timer {
 /* Window-owned C style storage and parser/request state use private definitions. */
 struct bind_style_context;
 
+/*
+ * The sheet of a <style> element (or an adopted one) of a child Document, parsed once and shared by the window's cascades: the
+ * text it was parsed from and its hash, and the base URL its url() values were resolved against (NULL without one).  The table
+ * of them holds one holder of each sheet and frees the text and the base.
+ */
+struct bind_shared_sheet {
+	uint32_t hash;
+	uint16_t *text;
+	size_t length;
+	char *base;
+	struct css_sheet *sheet;
+};
+
 struct html_parser;
 
 struct bind_request_pending;
@@ -396,6 +409,8 @@ struct bind_window {
 	struct css_engine *query_css;
 	/* The sheets made for the custom properties a script registered (struct css_sheet *, owned), in the order they were registered. */
 	struct wb_vector registered_sheets;
+	/* The sheets parsed for the child Document's cascades, by their text and base URL (struct bind_shared_sheet). */
+	struct wb_vector shared_sheets;
 	/* The answers the style engine gave for declarations of inline style (style.c owns it), or NULL until the first. */
 	struct style_memo *style_memo;
 	/* A script-created parser is traced and destroyed only through its Window owner. */
