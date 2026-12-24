@@ -210,6 +210,9 @@ struct svg_style {
 	int stroke_fallback;
 	/* The element's computed style, for its children's: one the engine keeps, or the style of a <use>'s copy of the element (valid until the element is drawn) (NULL: none). */
 	const struct css_style *css;
+	/* An <image>'s x, y, width and height from its own computed style and the zoom they are under (0: it has no style). */
+	struct css_length image_box[4];
+	float image_zoom;
 };
 
 /* One point of a shape's outline; a point with begin set starts a new subpath. */
@@ -516,6 +519,8 @@ static void svg_matrix_multiply(struct svg_matrix *result, const struct svg_matr
 static int svg_walk(struct svg_canvas *canvas, const struct dom_node *node, const struct svg_matrix *parent, const struct svg_style *inherited, int depth);
 static const struct dom_node *svg_switch_choice(const struct dom_node *node);
 static int svg_draw_element(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
+static int svg_draw_image(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style);
+static int svg_image_reduce(const struct img_bitmap *bitmap, float wide, float tall, struct img_bitmap *reduced);
 static int svg_outline_of(const struct dom_element *element, const struct svg_matrix *matrix, float font_size, struct svg_shape *shape);
 static int svg_draw_use(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
 static int svg_draw_target(struct svg_canvas *canvas, const struct dom_element *element, const struct dom_element *use, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
@@ -1048,6 +1053,7 @@ svg_style_start(
 	style->stroke_current = 0;
 	style->font_size = 16.0f;
 	style->font_weight = 400;
+	style->image_zoom = 0.0f;
 	style->monospace = 0;
 	style->anchor = 0;
 	style->baseline = SVG_BASELINE_AUTO;
@@ -1389,6 +1395,7 @@ svg_walk(
 		style = *inherited;
 		/* Its opacity is its own: the inherited one is applied with it. */
 		style.opacity = 1.0f;
+		style.image_zoom = 0.0f;
 		hidden = 0;
 		svg_style_read(element, &style, &hidden, 0);
 		computed = svg_css_of(canvas->run, element, inherited->css, &copy, &style.css);
@@ -1507,6 +1514,218 @@ svg_outline_of(
 	if (error == 0 && shape->count > 0 && (svg_name_is(element, "rect") || svg_name_is(element, "circle") || svg_name_is(element, "ellipse")))
 		shape->points[0].closed = 1;
 	return error;
+}
+
+/*
+ * Draws an <image>: the picture its href names, as the page fetched it, in
+ * the rectangle of x, y, width and height (auto: the picture's size, or its
+ * ratio with the other side), placed there by preserveAspectRatio.  A picture
+ * of an <img> draws none: it has no page to fetch with.
+ */
+static int
+svg_draw_image(
+	struct svg_canvas *canvas,
+	const struct dom_element *element,
+	const struct svg_matrix *matrix,
+	const struct svg_style *style)
+{
+	static const char *const names[4] = { "x", "y", "width", "height" };
+	const struct img_bitmap *bitmap;
+	const struct css_length *length;
+	struct img_bitmap reduced;
+	struct svg_aspect aspect;
+	struct svg_source source;
+	struct svg_shape shape;
+	struct svg_matrix fit;
+	float box[4];
+	float natural[4];
+	float left;
+	float top;
+	float right;
+	float bottom;
+	float basis;
+	float wide;
+	float tall;
+	int covered;
+	int styled;
+	int relative;
+	int invertible;
+	int error;
+	int side;
+
+	/* Hidden, part of a clip path's geometry or of a picture that fetches nothing: not drawn. */
+	if (style->invisible ||
+	    canvas->run->page == NULL ||
+	    canvas->run->clip_count > canvas->run->mask_count)
+		return 0;
+
+	/* The rectangle: its style's lengths, else its attributes' (a negative size stands for auto). */
+	for (side = 0; side < 4; side++) {
+		basis = side % 2 == 0 ? svg_view_width : svg_view_height;
+		length = &style->image_box[side];
+		styled = 0;
+		if (style->image_zoom > 0.0f) {
+			relative = css_length_relative(length);
+			if (relative || length->unit == CSS_UNIT_PX)
+				styled = 1;
+		}
+		if (styled)
+			box[side] = css_length_at(length, basis * style->image_zoom) / style->image_zoom;
+		else
+			box[side] = svg_parse_attribute_number(element, names[side], style->font_size, side < 2 ? 0.0f : -1.0f);
+	}
+
+	/* The picture's own size (as a view box from its corner), and the sides that are auto taken from it. */
+	bitmap = page_svg_image(canvas->run->page, element);
+	natural[0] = 0.0f;
+	natural[1] = 0.0f;
+	natural[2] = 0.0f;
+	natural[3] = 0.0f;
+	if (bitmap != NULL) {
+		natural[2] = (float)(bitmap->has_natural ? bitmap->natural_width : bitmap->width);
+		natural[3] = (float)(bitmap->has_natural ? bitmap->natural_height : bitmap->height);
+	}
+	if (box[2] < 0.0f && box[3] < 0.0f) {
+		box[2] = natural[2];
+		box[3] = natural[3];
+	} else if (box[2] < 0.0f) {
+		box[2] = natural[3] > 0.0f ? box[3] * natural[2] / natural[3] : 0.0f;
+	} else if (box[3] < 0.0f) {
+		box[3] = natural[2] > 0.0f ? box[2] * natural[3] / natural[2] : 0.0f;
+	}
+	if (!(box[2] > 0.0f) || !(box[3] > 0.0f))
+		return 0;
+
+	/* A hit test finds the rectangle, whatever has come to be drawn there. */
+	memset(&shape, 0, sizeof(shape));
+	if (canvas->run->hit_mode) {
+		error = svg_shape_rect(&shape, matrix, box[0], box[1], box[2], box[3], 0.0f, 0.0f);
+		covered = 0;
+		if (error == 0)
+			covered = svg_shape_covers(&shape, canvas->run->hit_x, canvas->run->hit_y, SVG_NONZERO);
+		if (covered)
+			canvas->run->hit = canvas->run->use_count > 0 ? canvas->run->uses[0] : element;
+		free(shape.points);
+		return error;
+	}
+	if (bitmap == NULL ||
+	    !(natural[2] > 0.0f) ||
+	    !(natural[3] > 0.0f))
+		return 0;
+
+	/* Where preserveAspectRatio puts the picture, and the part of it inside the rectangle (slice cuts it). */
+	svg_aspect_read(element, &aspect);
+	svg_view_box_matrix(natural, box[2], box[3], &aspect, &fit);
+	memset(&source, 0, sizeof(source));
+	source.bitmap = bitmap;
+	source.x = box[0] + fit.e;
+	source.y = box[1] + fit.f;
+	source.width = natural[2] * fit.a;
+	source.height = natural[3] * fit.d;
+	left = source.x > box[0] ? source.x : box[0];
+	top = source.y > box[1] ? source.y : box[1];
+	right = source.x + source.width < box[0] + box[2] ? source.x + source.width : box[0] + box[2];
+	bottom = source.y + source.height < box[1] + box[3] ? source.y + source.height : box[1] + box[3];
+	invertible = svg_matrix_invert(matrix, &source.inverse);
+	if (!(right > left) ||
+	    !(bottom > top) ||
+	    !invertible)
+		return 0;
+
+	/* The nearest texel skips pixels of a picture shown much smaller than it is: averaged down to about its size first. */
+	memset(&reduced, 0, sizeof(reduced));
+	wide = source.width * sqrtf(matrix->a * matrix->a + matrix->b * matrix->b);
+	tall = source.height * sqrtf(matrix->c * matrix->c + matrix->d * matrix->d);
+	if ((float)bitmap->width > 2.0f * wide || (float)bitmap->height > 2.0f * tall) {
+		error = svg_image_reduce(bitmap, wide, tall, &reduced);
+		if (error != 0)
+			return error;
+		source.bitmap = &reduced;
+	}
+
+	/* The rectangle filled with the picture. */
+	error = svg_shape_rect(&shape, matrix, left, top, right - left, bottom - top, 0.0f, 0.0f);
+	if (error == 0)
+		error = svg_fill_source(canvas, &shape, 0xffffffffU, style->opacity, SVG_NONZERO, &source);
+	free(shape.points);
+	free(reduced.pixels);
+	return error;
+}
+
+/*
+ * Averages a picture down to about wide by tall pixels (never larger than it
+ * is), each the mean of the source pixels it stands for, their colors by
+ * their alpha.  Only the pixels and the size of the result are set; the
+ * caller frees the pixels.
+ */
+static int
+svg_image_reduce(
+	const struct img_bitmap *bitmap,
+	float wide,
+	float tall,
+	struct img_bitmap *reduced)
+{
+	uint64_t sum[4];
+	uint64_t count;
+	uint32_t texel;
+	uint32_t alpha;
+	uint32_t color;
+	size_t first;
+	size_t last;
+	size_t above;
+	size_t below;
+	size_t column;
+	size_t row;
+	size_t x;
+	size_t y;
+	int channel;
+
+	/* The size: at least one pixel, at most the picture's. */
+	reduced->width = bitmap->width;
+	reduced->height = bitmap->height;
+	if (wide < (float)bitmap->width)
+		reduced->width = wide > 1.0f ? (int)ceilf(wide) : 1;
+	if (tall < (float)bitmap->height)
+		reduced->height = tall > 1.0f ? (int)ceilf(tall) : 1;
+	reduced->pixels = malloc((size_t)reduced->width * (size_t)reduced->height * sizeof(*reduced->pixels));
+	if (reduced->pixels == NULL)
+		return ENOMEM;
+
+	/* Each pixel, of the block of the source it covers. */
+	for (row = 0; row < (size_t)reduced->height; row++) {
+		above = row * (size_t)bitmap->height / (size_t)reduced->height;
+		below = (row + 1U) * (size_t)bitmap->height / (size_t)reduced->height;
+		for (column = 0; column < (size_t)reduced->width; column++) {
+			first = column * (size_t)bitmap->width / (size_t)reduced->width;
+			last = (column + 1U) * (size_t)bitmap->width / (size_t)reduced->width;
+
+			/* The sums of the alpha, and of each color by the alpha. */
+			memset(sum, 0, sizeof(sum));
+			for (y = above; y < below; y++) {
+				for (x = first; x < last; x++) {
+					texel = bitmap->pixels[y * (size_t)bitmap->width + x];
+					alpha = texel >> 24;
+					sum[0] += alpha;
+					for (channel = 1; channel < 4; channel++)
+						sum[channel] += ((texel >> (24 - 8 * channel)) & 0xffU) * alpha;
+				}
+			}
+
+			/* Their means, the colors straight again. */
+			count = (uint64_t)(below - above) * (uint64_t)(last - first);
+			texel = (uint32_t)((sum[0] + count / 2U) / count) << 24;
+			for (channel = 1; channel < 4; channel++) {
+				color = 0;
+				if (sum[0] != 0)
+					color = (uint32_t)((sum[channel] + sum[0] / 2U) / sum[0]);
+				texel |= color << (24 - 8 * channel);
+			}
+			reduced->pixels[row * (size_t)reduced->width + column] = texel;
+		}
+	}
+
+	/* Succeeded: the smaller picture. */
+	return 0;
 }
 
 /* Draws one shape element. */
@@ -5224,6 +5443,11 @@ svg_css_apply(
 		style->font_weight = computed->font_weight;
 	style->monospace = computed->generic_family == CSS_FAMILY_MONOSPACE;
 	style->invisible = computed->visibility != 0;
+	style->image_box[0] = computed->svg_geometry[0];
+	style->image_box[1] = computed->svg_geometry[1];
+	style->image_box[2] = computed->width;
+	style->image_box[3] = computed->height;
+	style->image_zoom = zoom;
 	if (computed->display == CSS_DISPLAY_NONE)
 		*hidden = 1;
 }
@@ -5265,6 +5489,11 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->visibility, sizeof(computed->visibility));
 	hash = svg_hash_bytes(hash, &computed->stop_color, sizeof(computed->stop_color));
 	hash = svg_hash_bytes(hash, &computed->stop_opacity, sizeof(computed->stop_opacity));
+
+	/* Where an <image> is placed and how large it is. */
+	hash = svg_hash_bytes(hash, computed->svg_geometry, 2U * sizeof(computed->svg_geometry[0]));
+	hash = svg_hash_bytes(hash, &computed->width, sizeof(computed->width));
+	hash = svg_hash_bytes(hash, &computed->height, sizeof(computed->height));
 
 	/* The transform, by what its functions and properties are. */
 	hash = svg_hash_bytes(hash, &computed->transform_op_count, sizeof(computed->transform_op_count));
@@ -5403,9 +5632,18 @@ svg_references_of(
 	const struct dom_element *element)
 {
 	size_t index;
+	int picture;
+	int referring;
+	int href;
 
+	/* An <image>'s href names a picture, which is drawn once it comes. */
+	picture = element->ns == DOM_NS_SVG && element->tag == DOM_TAG_IMAGE;
 	for (index = 0; index < element->attribute_count; index++) {
-		if (svg_value_references(element->attributes[index].value, svg_same_name(element->attributes[index].name, "href")))
+		href = svg_same_name(element->attributes[index].name, "href");
+		if (href && picture)
+			return 1;
+		referring = svg_value_references(element->attributes[index].value, href);
+		if (referring)
 			return 1;
 	}
 	return 0;
@@ -6470,6 +6708,8 @@ svg_draw_node(
 		return 0;
 	if (svg_name_is(element, "text"))
 		return svg_draw_text(canvas, element, matrix, style);
+	if (svg_name_is(element, "image"))
+		return svg_draw_image(canvas, element, matrix, style);
 	return svg_draw_element(canvas, element, matrix, style);
 }
 
@@ -7716,6 +7956,7 @@ svg_mask_start(
 	style->stroke_miterlimit = 4.0f;
 	style->font_size = 16.0f;
 	style->font_weight = 400;
+	style->image_zoom = 0.0f;
 	hidden = 0;
 	svg_style_read(mask, style, &hidden, 0);
 
@@ -8019,6 +8260,7 @@ svg_draw_use(
 	/* The target's own style and transform, over the use's. */
 	own = *style;
 	own.opacity = 1.0f;
+	own.image_zoom = 0.0f;
 	hidden = 0;
 	svg_style_read(target, &own, &hidden, 0);
 	canvas->run->uses[canvas->run->use_count] = element;

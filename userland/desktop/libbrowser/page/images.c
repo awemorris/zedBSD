@@ -249,6 +249,11 @@ struct page_image {
 	struct vm_cell *svg_root;
 	/* Whether the URL the document ended at is of the page's origin: 0 not looked at yet, 1 it is (a use draws its elements), -1 it is not. */
 	int svg_origin;
+	/*
+	 * Set once an <image> of an inline svg names it.  No item of the display list stands for such an image, so it is
+	 * never taken for far from the viewport; and the svg is drawn again when the pixels come.
+	 */
+	int svg_drawn;
 };
 
 /* What an href of a <use> names before its fragment (page->svg_resources). */
@@ -386,6 +391,9 @@ static void images_svg_document(struct page *page, struct page_image *image, con
 static void images_svg_usable(struct page *page, struct page_image *image);
 static void images_unwatch(struct page *page, struct page_image_watch *watch);
 static void images_box_changed(struct page *page, struct dom_element *element);
+static int images_svg_location(struct page *page, const struct dom_element *element, struct wb_buffer *location, int *found);
+static int images_svg_picture(struct page *page, const struct dom_element *element);
+static void images_svg_pixels(struct page *page, struct page_image *image);
 
 /*
  * Starts a page's table of images empty.
@@ -473,6 +481,36 @@ page_images_fetch_deferred(
 		dom_note_change(&page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
 	}
 	return 0;
+}
+
+/*
+ * Gives the picture an <image> of an svg draws, fetched by page_load_images;
+ * NULL while it has no pixels (on its way, failed or named by nothing).
+ */
+const struct img_bitmap *
+page_svg_image(
+	struct page *page,
+	const struct dom_element *element)
+{
+	struct wb_buffer location;
+	struct page_image *image;
+	int found;
+	int error;
+
+	/* What the table has for the location its href names. */
+	wb_buffer_init(&location);
+	error = images_svg_location(page, element, &location, &found);
+	image = NULL;
+	if (error == 0 && found)
+		image = images_find(page, wb_buffer_string(&location), page_cors_mode(element), images_element_origin(page, element));
+	wb_buffer_release(&location);
+	if (image == NULL ||
+	    image->failed ||
+	    image->bitmap.pixels == NULL)
+		return NULL;
+
+	/* Succeeded: the picture's bitmap. */
+	return &image->bitmap;
 }
 
 /*
@@ -881,6 +919,7 @@ images_collect(
 		element = (const struct dom_element *)node;
 		if ((element->ns == DOM_NS_HTML &&
 		    (element->tag == DOM_TAG_IMG || element->tag == DOM_TAG_OBJECT || element->tag == DOM_TAG_IFRAME)) ||
+		    (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_IMAGE) ||
 		    (element->ns == DOM_NS_SVG && vm_string_equal_ascii(element->local_name, "use"))) {
 			error = wb_vector_push(&page->images_list, &element);
 			if (error != 0)
@@ -950,6 +989,13 @@ images_element(
 	/* An object tries its data as an image independently of an image before it. */
 	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT) {
 		error = images_load(page, element);
+		if (error != 0)
+			return error;
+	}
+
+	/* An SVG image loads the picture its href names. */
+	if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_IMAGE) {
+		error = images_svg_picture(page, element);
 		if (error != 0)
 			return error;
 	}
@@ -2579,6 +2625,91 @@ images_svg_resource(
 	return 0;
 }
 
+/* Writes the location an svg <image>'s href (or xlink:href) names; found is 0 when it names none. */
+static int
+images_svg_location(
+	struct page *page,
+	const struct dom_element *element,
+	struct wb_buffer *location,
+	int *found)
+{
+	struct wb_buffer buffer;
+	const struct vm_string *value;
+	const char *text;
+	int error;
+
+	/* An href of no namespace wins over xlink:href. */
+	*found = 0;
+	value = dom_attribute_ascii(element, "href");
+	if (value != NULL) {
+		error = images_source_value(page, element, value, location, found);
+		return error;
+	}
+	wb_buffer_init(&buffer);
+	text = page_svg_href(element, &buffer);
+	error = 0;
+	if (text != NULL)
+		error = images_source_text(page, element, text, location, found);
+	wb_buffer_release(&buffer);
+	return error;
+}
+
+/* Fetches the picture an <image> of an svg names, into the page's table. */
+static int
+images_svg_picture(
+	struct page *page,
+	const struct dom_element *element)
+{
+	struct wb_buffer location;
+	struct page_image *image;
+	int found;
+	int error;
+
+	/* The location; an element that names none loads nothing. */
+	wb_buffer_init(&location);
+	error = images_svg_location(page, element, &location, &found);
+	if (error != 0 || !found) {
+		wb_buffer_release(&location);
+		return error;
+	}
+
+	/* The location's image, fetched when it is new. */
+	error = images_fetch(page, wb_buffer_string(&location), page_cors_mode(element), images_element_origin(page, element), bind_element_referrer_policy(element),
+	    images_element_window(page, element), images_initiator(element), &image);
+	wb_buffer_release(&location);
+	if (error != 0)
+		return error;
+
+	/* No watch tells the layout of it; one held as far from the viewport before an svg named it is decoded now. */
+	image->unwatched_use = 1;
+	if (!image->svg_drawn) {
+		image->svg_drawn = 1;
+		if (image->held != NULL)
+			images_release(page, image, 0);
+	}
+
+	/* Succeeded: the image is in the table. */
+	return 0;
+}
+
+/*
+ * Takes note that pixels went into a bitmap the layout already had the size
+ * of: an inline svg that draws it was drawn without them, and is told as the
+ * images that come are (images_note_settled, when the page's thread next
+ * looks at the images).
+ */
+static void
+images_svg_pixels(
+	struct page *page,
+	struct page_image *image)
+{
+	/* Other pictures are shown by the display list, which follows the pixels by itself. */
+	if (!image->svg_drawn)
+		return;
+	image->arriving = 1;
+	page->images_late = 1;
+}
+
 /*
  * Finds the SVG document an href of a <use> names before its fragment (the
  * length bytes of href), when the page has it parsed: NULL for a use of
@@ -3324,6 +3455,10 @@ images_note_settled(
 		count++;
 		if (image->unwatched_use)
 			whole = 1;
+
+		/* An inline svg that draws it was drawn without it (page_svg_references_mark). */
+		if (image->svg_drawn)
+			page->document->svg_reference_generation++;
 	}
 
 	/* The boxes of the elements watched for them; one that came for no watched element may be shown by any box. */
@@ -5589,6 +5724,7 @@ images_take_job(
 	images_job_free(job);
 	if (same) {
 		page->images_pixels_generation++;
+		images_svg_pixels(page, image);
 		return 0;
 	}
 
@@ -5698,7 +5834,8 @@ images_tier_of(
 	const struct page *page,
 	const struct page_image *image)
 {
-	if (image->noted == 0U)
+	/* A picture an svg draws has no item of its own to tell where it is. */
+	if (image->noted == 0U || image->svg_drawn)
 		return IMAGES_TIER_UNKNOWN;
 	if (image->noted != page->images_note)
 		return IMAGES_TIER_FAR;
@@ -5842,6 +5979,7 @@ images_release(
 	image->bitmap = decoded;
 	if (same) {
 		page->images_pixels_generation++;
+		images_svg_pixels(page, image);
 		return;
 	}
 
@@ -6035,7 +6173,7 @@ images_urge(
 				image->background = 0;
 				continue;
 			}
-			if (!every) {
+			if (!every && !image->svg_drawn) {
 				tier = image->box_tier != IMAGES_TIER_NO_ELEMENT ? (int)image->box_tier : images_tier_of(page, image);
 				if (tier == IMAGES_TIER_FAR || (tier == IMAGES_TIER_NEAR && pass == 0)) {
 					waiting += pass == 1 ? 1U : 0U;

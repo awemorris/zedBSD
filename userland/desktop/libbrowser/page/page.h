@@ -1962,6 +1962,8 @@ void page_set_script_time(struct page *page, page_script_time script_time, void 
 const char *page_failure_reason(const struct page *page);
 int page_image_current(void *context, struct dom_element *element, struct wb_buffer *location);
 const struct img_bitmap *page_image_of(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style, float *density);
+/* The picture an <image> of an svg draws, as page_load_images fetched it (images.c); NULL while it has no pixels. */
+const struct img_bitmap *page_svg_image(struct page *page, const struct dom_element *element);
 int page_image_source_moved(struct page *page, const struct dom_element *element, const struct vm_string *attribute, const struct vm_string *old_value);
 
 /* What an inline svg's root takes from the page's style: its color (for currentColor) and its fill and stroke (css_paint_kind and the color of each). */
