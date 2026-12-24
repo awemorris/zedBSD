@@ -7,12 +7,15 @@
 
 /*
  * Tests that a waiter of a condition is not held by the next user of the
- * condition's memory.
+ * condition's memory, and that no wake is lost with a cancelled waiter.
  *
  * A waiter remembers the word of the condition, frees its mutex and only then
  * asks the kernel to compare the word and sleep.  In that gap the condition may
  * be broadcast, destroyed and made anew at the same address, and waited on
  * again.  The word must then differ from the one the first waiter remembers.
+ *
+ * Also tests that a waiter of a condition or a semaphore which is cancelled,
+ * or leaves without what it waited for, hands the wake on to the next one.
  *
  * The functions are cut out of the C library by the shell script beside this
  * file and included here.  No thread is started: what the other threads do in
@@ -21,16 +24,21 @@
 
 #include <uapi/usync.h>
 #include <errno.h>
+#include <semaphore.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
-/* The library's name for its mark. */
+/* The library's names for its marks. */
 #define COND_WAITERS		0x80000000U
+#define SEM_MAGIC		0x5a53454dU
+#undef SEM_VALUE_MAX
+#define SEM_VALUE_MAX		2147483647U
 
 /* The system call the included functions make. */
 #define KERN_SYS_usync		1
@@ -50,11 +58,19 @@ struct zed_condattr {
 	unsigned clock;
 	unsigned pshared;
 };
+struct zed_sem {
+	volatile uint32_t value;
+	volatile uint32_t waiters;
+	volatile uint32_t guard;
+	uint32_t pshared;
+	uint32_t magic;
+};
 
 /* What the C library calls on its way through the included functions. */
 static intptr_t test_syscall(uintptr_t address, uintptr_t operation, uintptr_t value, uintptr_t timeout, uintptr_t count, uintptr_t flags);
 static intptr_t syscall_result(intptr_t result);
 static void test_testcancel(void);
+static void test_cancel_point(void);
 static int test_unlock(struct zed_mutex *m);
 static int test_relock(struct zed_mutex *m);
 static int __pthread_cancel_enabled(void);
@@ -68,6 +84,13 @@ int zed_cond_init(struct zed_cond *c, const struct zed_condattr *a);
 int zed_cond_destroy(struct zed_cond *c);
 int zed_cond_signal(struct zed_cond *c);
 int zed_cond_broadcast(struct zed_cond *c);
+int zed_sem_trywait(struct zed_sem *sem);
+static void cancel_point(void);
+static uintptr_t cancelable_flag(void);
+static void __attribute__((unused)) sem_usync_wake(struct zed_sem *sem, int pshared);
+static int sem_usync_wait(struct zed_sem *sem, const struct timespec *timeout, clockid_t clock);
+static void sem_lock(struct zed_sem *sem);
+static void sem_unlock(struct zed_sem *sem);
 
 /* The host's C library has names and types of its own for these. */
 #define pthread_mutex_t			struct zed_mutex
@@ -80,11 +103,15 @@ int zed_cond_broadcast(struct zed_cond *c);
 #define pthread_cond_signal		zed_cond_signal
 #define pthread_cond_broadcast		zed_cond_broadcast
 #define pthread_testcancel		test_testcancel
+#define __pthread_cancel_point		test_cancel_point
+#define sem_t				struct zed_sem
+#define sem_trywait			zed_sem_trywait
 #define __syscall6(number, a, b, c, d, e, f)	((void)(number), test_syscall(a, b, c, d, e, f))
 #include SECTION_INC
 #undef pthread_mutex_t
 #undef pthread_cond_t
 #undef pthread_condattr_t
+#undef sem_t
 
 /* The name of the running case, and how many of its checks have failed. */
 static const char *case_name;
@@ -96,6 +123,27 @@ static struct zed_mutex mutex;
 
 /* What the next wait does before it returns; taken once. */
 static void (*wait_hook)(void);
+
+/* What the next wait answers; a hook may change it, and it is then zero again. */
+static int wait_answer;
+
+/* The semaphore of the case. */
+static struct zed_sem sem;
+
+/* Whether a cancel request is pending, as cancel_pending reports it. */
+static int cancel_answer;
+
+/* The steps of the case in order: w wait, L relock, W wake, T testcancel, C cancel point. */
+static char events[64];
+static int event_count;
+
+/* The word and count of the last wake, and the waiters counted at it and at the last cancel point. */
+static uintptr_t wake_address;
+static uint32_t wake_waiters;
+static uint32_t cancel_waiters;
+
+/* The page that goes when the mutex is freed, or none. */
+static void *gone_page;
 
 /* The value the latest wait was given: what that waiter remembers. */
 static uint32_t wait_value;
@@ -128,6 +176,24 @@ check(
 	}
 }
 
+/* Notes a step of the case. */
+static void
+record(
+	char event)
+{
+	if (event_count < (int)sizeof(events) - 1)
+		events[event_count++] = event;
+}
+
+/* Forgets the steps so far. */
+static void
+forget(
+	void)
+{
+	memset(events, 0, sizeof(events));
+	event_count = 0;
+}
+
 /* Stands for the kernel: a wait returns as woken, a wake is recorded. */
 static intptr_t
 test_syscall(
@@ -139,20 +205,26 @@ test_syscall(
 	uintptr_t flags)
 {
 	void (*hook)(void);
+	int answer;
 
-	(void)address;
 	(void)timeout;
 	if (operation == KERN_USYNC_WAIT) {
 		waits++;
 		wait_value = (uint32_t)value;
+		record('w');
 		hook = wait_hook;
 		wait_hook = NULL;
 		if (hook != NULL)
 			hook();
-		return 0;
+		answer = wait_answer;
+		wait_answer = 0;
+		return answer;
 	}
 
+	record('W');
 	wakes++;
+	wake_address = address;
+	wake_waiters = sem.waiters;
 	wake_count = count;
 	wake_flags = flags;
 	return 0;
@@ -171,11 +243,21 @@ syscall_result(
 	return result;
 }
 
-/* No case here cancels a thread. */
+/* A case that cancels only notes where the request would be acted on. */
 static void
 test_testcancel(
 	void)
 {
+	record('T');
+}
+
+/* The same for the cancellation points of the semaphore. */
+static void
+test_cancel_point(
+	void)
+{
+	record('C');
+	cancel_waiters = sem.waiters;
 }
 
 /* Frees the mutex for a wait. */
@@ -183,7 +265,14 @@ static int
 test_unlock(
 	struct zed_mutex *m)
 {
+	int error;
+
 	m->locked = 0U;
+	if (gone_page != NULL) {
+		error = mprotect(gone_page, (size_t)sysconf(_SC_PAGESIZE), PROT_NONE);
+		check(error == 0, "the page is taken away");
+	}
+
 	return 0;
 }
 
@@ -192,6 +281,7 @@ static int
 test_relock(
 	struct zed_mutex *m)
 {
+	record('L');
 	m->locked = 1U;
 	return 0;
 }
@@ -204,12 +294,12 @@ __pthread_cancel_enabled(
 	return 0;
 }
 
-/* Nor is there a request. */
+/* Whether a request is pending is the case's to say. */
 static int
 cancel_pending(
 	void)
 {
-	return 0;
+	return cancel_answer;
 }
 
 /* Sets the counter of the tickets, as another process has its own. */
@@ -489,6 +579,188 @@ case_shared_broadcast(
 	wait_once(hook_shared_broadcast);
 }
 
+/* In a wait: a cancel request arrives. */
+static void
+hook_cancel(
+	void)
+{
+	cancel_answer = 1;
+	forget();
+}
+
+/* In a wait: nothing is pending. */
+static void
+hook_quiet(
+	void)
+{
+	forget();
+}
+
+/* A cancelled waiter of a condition takes the mutex, hands the wake on and ends. */
+static void
+case_cond_cancelled(
+	void)
+{
+	make_cond(0U);
+	wait_once(hook_cancel);
+	check(strcmp(events, "LWT") == 0, "relock, then a wake, then the end");
+	check(wake_address == (uintptr_t)&cond.sequence, "the condition is woken");
+	check(wake_count == 1U, "one is woken");
+}
+
+/* A waiter with no request wakes nobody and is not tested again. */
+static void
+case_cond_quiet(
+	void)
+{
+	make_cond(0U);
+	wait_once(hook_quiet);
+	check(strcmp(events, "L") == 0, "only the mutex is taken again");
+}
+
+/* The same as the first, where the condition is gone once the mutex is free. */
+static void
+case_cond_cancelled_gone(
+	void)
+{
+	struct zed_cond *page_cond;
+	size_t page_size;
+	int error;
+
+	page_size = (size_t)sysconf(_SC_PAGESIZE);
+	page_cond = mmap(NULL, page_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	check(page_cond != MAP_FAILED, "a page");
+	page_cond->sequence = 0U;
+	page_cond->pshared = 0U;
+	page_cond->clock = CLOCK_REALTIME;
+	gone_page = page_cond;
+	cancel_answer = 1;
+	mutex.locked = 1U;
+	error = cond_wait(page_cond, &mutex, NULL, CLOCK_REALTIME);
+	check(error == 0, "a wait that was woken");
+	check(wake_address == (uintptr_t)&page_cond->sequence, "the address of the condition is woken");
+}
+
+/* Makes the case's semaphore with a value. */
+static void
+make_sem(
+	uint32_t value)
+{
+	sem.value = value;
+	sem.waiters = 0U;
+	sem.guard = 0U;
+	sem.pshared = 0U;
+	sem.magic = SEM_MAGIC;
+}
+
+/* A count that is there is taken, and a request after the entry is left. */
+static void
+case_sem_taken(
+	void)
+{
+	int result;
+
+	make_sem(1U);
+	result = sem_wait_common(&sem, CLOCK_REALTIME, NULL);
+	check(result == 0, "a wait that took the count");
+	check(sem.value == 0U, "the count is taken");
+	check(strcmp(events, "C") == 0, "the only cancellation point is at the entry");
+}
+
+/* In the second wait: the kernel reports an interruption. */
+static void
+hook_interrupt(
+	void)
+{
+	wait_answer = -EINTR;
+}
+
+/* In the first wait: the kernel reports a wake, with nothing to take. */
+static void
+hook_spurious(
+	void)
+{
+	wait_hook = hook_interrupt;
+}
+
+/* A wake with nothing to take waits again, and only the interruption is a point. */
+static void
+case_sem_spurious(
+	void)
+{
+	int result;
+
+	make_sem(0U);
+	wait_hook = hook_spurious;
+	result = sem_wait_common(&sem, CLOCK_REALTIME, NULL);
+	check(result == -1 && errno == EINTR, "the interruption is reported");
+	check(strcmp(events, "CwwC") == 0, "no point after the wake, one after the interruption");
+	check(cancel_waiters == 0U, "no waiter is counted at the point");
+}
+
+/* In a wait: a post arrives and the kernel reports an interruption. */
+static void
+hook_post_interrupt(
+	void)
+{
+	sem.value = 1U;
+	wait_answer = -EINTR;
+}
+
+/* In a wait: a post arrives and the kernel reports a time out. */
+static void
+hook_post_timeout(
+	void)
+{
+	sem.value = 1U;
+	wait_answer = -ETIMEDOUT;
+}
+
+/* A thread that leaves with a count present wakes the next waiter. */
+static void
+case_sem_handed_on(
+	void)
+{
+	struct timespec absolute;
+	int result;
+
+	make_sem(0U);
+	wait_hook = hook_post_interrupt;
+	result = sem_wait_common(&sem, CLOCK_REALTIME, NULL);
+	check(result == -1 && errno == EINTR, "the interruption is reported");
+	check(strcmp(events, "CwWC") == 0, "a wake before the cancellation point");
+	check(wake_address == (uintptr_t)&sem.value, "the semaphore is woken");
+	check(wake_count == 1U, "one is woken");
+	check(wake_waiters == 1U, "the thread is still counted at the wake");
+	check(sem.value == 1U, "the count is left");
+
+	forget();
+	make_sem(0U);
+	absolute.tv_sec = 1000;
+	absolute.tv_nsec = 0;
+	wakes = 0;
+	wait_hook = hook_post_timeout;
+	result = sem_wait_common(&sem, CLOCK_REALTIME, &absolute);
+	check(result == -1 && errno == ETIMEDOUT, "the time out is reported");
+	check(strcmp(events, "CwW") == 0, "a wake at the time out");
+	check(wakes == 1 && wake_address == (uintptr_t)&sem.value, "the semaphore is woken");
+}
+
+/* With no count there is nothing to hand on. */
+static void
+case_sem_nothing(
+	void)
+{
+	int result;
+
+	make_sem(0U);
+	wait_hook = hook_interrupt;
+	result = sem_wait_common(&sem, CLOCK_REALTIME, NULL);
+	check(result == -1 && errno == EINTR, "the interruption is reported");
+	check(strcmp(events, "CwC") == 0, "no wake");
+	check(wakes == 0, "nobody is woken");
+}
+
 /* Runs a case in a process of its own; reports whether it passed. */
 static int
 run_case(
@@ -538,6 +810,13 @@ main(
 		{ "6 two waiters", case_two_waiters },
 		{ "7 a signal of a shared condition", case_shared_signal },
 		{ "8 a broadcast of a shared condition", case_shared_broadcast },
+		{ "9 a cancelled waiter of a condition", case_cond_cancelled },
+		{ "10 a waiter with no request", case_cond_quiet },
+		{ "11 a cancelled waiter of a condition that is gone", case_cond_cancelled_gone },
+		{ "12 a semaphore with a count", case_sem_taken },
+		{ "13 a wake of a semaphore with nothing to take", case_sem_spurious },
+		{ "14 a count left to the next waiter", case_sem_handed_on },
+		{ "15 no count to hand on", case_sem_nothing },
 	};
 	size_t i;
 	int passed;

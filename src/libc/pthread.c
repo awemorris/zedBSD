@@ -4123,6 +4123,7 @@ cond_wait(
 	uint32_t marked;
 	int exchanged;
 	int pshared;
+	int pending;
 	int error;
 
 	/* Handles the c availability. */
@@ -4200,9 +4201,23 @@ cond_wait(
 
 	lock_error = pthread_mutex_lock(m);
 
-	/* Handles an operation failure. */
+	/* Looks for a cancel request once the mutex is held. */
+	pending = 0;
 	if (lock_error == 0)
+		pending = cancel_pending();
+
+	/*
+	 * A cancelled waiter hands the wake on before it ends: POSIX forbids it
+	 * to consume a signal while others wait on the condition, and whether a
+	 * signal woke this thread cannot be told.  Only the address is used, and
+	 * a wake too many only makes a waiter look at its predicate again.  A
+	 * request that comes after the look is acted on at the next cancellation
+	 * point.
+	 */
+	if (pending) {
+		usync_wake_word_flags(&c->sequence, 1, pshared);
 		pthread_testcancel();
+	}
 
 	/* Returns the computed result. */
 	return error != 0 ? error : lock_error;
@@ -4237,9 +4252,15 @@ cancel_pending(
 	void)
 {
 	intptr_t pending;
+	int enabled;
 
-	/* Handles a failed pthread cancel enabled operation. */
-	if (!__pthread_cancel_enabled())
+	/* Handles a process in which nothing was ever cancelled. */
+	if (__atomic_load_n(&cancel_requested, __ATOMIC_ACQUIRE) == 0)
+		return 0;
+
+	/* A thread that has disabled cancellation acts on no request. */
+	enabled = __pthread_cancel_enabled();
+	if (!enabled)
 		return 0;
 	pending = call(KERN_SYS_thread_cancel, 0, KERN_THREAD_CANCEL_TEST,
 		       0, 0, 0, 0);

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds tests/libc-sync-reuse-host-test.c over the condition functions, cut out
-# of src/libc, and runs it.
+# Builds tests/libc-sync-reuse-host-test.c over the functions that wait on a
+# condition or a semaphore, cut out of src/libc, and runs it.
 #
 #   CC=gcc sh tests/libc-sync-reuse-host-test.sh [WORKDIR]
 #
@@ -43,6 +43,10 @@ for function in call usync_wake_word_flags usync_wait_word_flags_cancelable \
     usync_wait_word_absolute cond_wait pthread_cond_init pthread_cond_destroy \
     pthread_cond_signal pthread_cond_broadcast; do
 	extract pthread.c $function >>"$WORK/section.inc" || exit 2
+done
+for function in cancel_point cancelable_flag sem_usync_wake sem_usync_wait \
+    sem_lock sem_unlock sem_trywait sem_wait_common; do
+	extract semaphore.c $function >>"$WORK/section.inc" || exit 2
 done
 
 "$CC" -std=gnu11 -O0 -g -Wall -Wextra -Werror -Wno-address -D_GNU_SOURCE $DEFINES \
