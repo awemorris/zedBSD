@@ -32,8 +32,9 @@
  * out anew after it.  A cell is therefore never known by its address: two
  * values are the same object when vm_same_object says so.
  *
- * A comment "gc-lint: RULE reason" says why its line, or the line below it,
- * is right although it does not keep the rule of that name.
+ * A comment that begins with the word gc-lint and a colon, then names a rule
+ * and the variable it is about, says why its line, or the line below it, is
+ * right although it does not keep that rule.
  *
  * vm/vm.h includes this file at its end; what is not here is in vm/heap-pin.c.
  */
