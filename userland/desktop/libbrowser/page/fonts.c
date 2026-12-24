@@ -1982,6 +1982,30 @@ fonts_free(
 }
 
 /*
+ * Tells whether a face of the page waits for its file from the network: its
+ * own request, the page's preload of it or another face's fetch of it.  The
+ * headless modes hold the page's clock to the real time meanwhile, so that a
+ * timer due after the file would come does not run before it.
+ */
+int
+page_fonts_fetching(
+	const struct page *page)
+{
+	const struct page_font *font;
+	size_t index;
+
+	/* Any face whose fetch started and has not ended. */
+	for (index = 0; index < page->fonts.count; index++) {
+		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
+		if (font->state == FONTS_FETCHING)
+			return 1;
+	}
+
+	/* None is on its way. */
+	return 0;
+}
+
+/*
  * Tells whether a face of the page is decoding and its file is still on
  * the font threads (one that came back waits only for the page's next
  * turn or layout to be taken in).
