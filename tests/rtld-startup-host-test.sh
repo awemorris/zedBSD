@@ -544,7 +544,7 @@ value 60 | scripted c
 { :; } | scripted y "$T/libx.so"
 { :; } | scripted x "$T/liby.so" "$T/libv.so"
 { :; } | scripted q "$T/libx.so"
-ln -sf libs.so "$T/libe.so"
+ln -s libs.so "$T/libe.so"
 
 # A program with a constructor of its own, r.
 { :; } | scripted_source r | assemble own_constructor
