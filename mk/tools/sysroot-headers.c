@@ -261,6 +261,7 @@ option_value(
 {
 	const char *argument;
 	const char *next;
+	char complaint[64];
 	size_t length;
 	int differs;
 
@@ -282,11 +283,12 @@ option_value(
 		return 0;
 
 	/* The value is the next argument, which is not an option itself. */
+	snprintf(complaint, sizeof(complaint), "%s: expected one argument", name);
 	if (*index + 1 >= argc)
-		usage_error("expected one argument after ", name);
+		usage_error("argument ", complaint);
 	next = argv[*index + 1];
 	if (next[0] == '-' && next[1] != '\0')
-		usage_error("expected one argument after ", name);
+		usage_error("argument ", complaint);
 
 	*index += 1;
 	*value = next;
