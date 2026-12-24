@@ -14,6 +14,7 @@
 
 #include <uapi/limits.h>
 #include <uapi/types.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <uapi/signal.h>
 #include <kern/signal.h>
@@ -645,6 +646,15 @@ process_thread_retired(
 void
 process_exit_if_last_thread(
 	int status);
+
+/*
+ * Tells whether init ends with the calling thread: it is a thread of
+ * process 1 that is exiting already, or whose other threads have all
+ * committed their exits.  Thread context, no lock held.
+ */
+bool
+process_ends_init(
+	void);
 
 void
 process_resource_count(
