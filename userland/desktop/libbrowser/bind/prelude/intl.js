@@ -1283,12 +1283,12 @@
       }
       hidden(Number.prototype, 'toLocaleString', function toLocaleString() {
         var value;
-        try { value = NUMBER_VALUE_OF(this); } catch (e) { throw new TypeError("Number.prototype.toLocaleString requires that 'this' be a Number"); }
+        try { value = NUMBER_VALUE_OF(this); } catch (e) { throw new TypeError("Number.prototype.toLocaleString works only on a number, and 'this' is not one"); }
         return numberToLocale(value, arguments[0], arguments[1]);
       });
       hidden(BigInt.prototype, 'toLocaleString', function toLocaleString() {
         var value;
-        try { value = BIGINT_VALUE_OF(this); } catch (e) { throw new TypeError("BigInt.prototype.toLocaleString requires that 'this' be a BigInt"); }
+        try { value = BIGINT_VALUE_OF(this); } catch (e) { throw new TypeError("BigInt.prototype.toLocaleString works only on a BigInt, and 'this' is not one"); }
         return numberToLocale(value, arguments[0], arguments[1]);
       });
 
