@@ -56,7 +56,7 @@ static int foreign_children(struct foreign_run *run, const struct dom_node *node
 static int foreign_visit(struct foreign_run *run, struct dom_element *element, const struct css_style *parent, const struct layout_svg_fo_step *steps, int cover, int depth);
 static int foreign_step(struct foreign_run *run, const struct dom_element *element, const struct css_style *style, const struct layout_svg_fo_step **steps);
 static int foreign_make(struct foreign_run *run, struct dom_element *element, const struct css_style *parent, const struct layout_svg_fo_step *steps, int cover, int depth);
-static int foreign_effect_attribute(const struct dom_element *element);
+static int foreign_url_attribute(const struct dom_element *element, const char *name);
 static int foreign_mask_element(struct dom_document *document, const struct vm_string *url);
 static const char *foreign_attribute(const struct dom_element *element, const char *name, struct wb_buffer *buffer);
 static int foreign_same_name(const struct vm_string *string, const char *name);
@@ -191,8 +191,10 @@ foreign_visit(
 		covers = css_style_covers(own);
 	}
 
-	/* An attribute of either counts for both, whatever it names. */
-	attribute = foreign_effect_attribute(element);
+	/* So does an attribute of either that names one by url() (none names nothing). */
+	attribute = foreign_url_attribute(element, "clip-path");
+	if (!attribute)
+		attribute = foreign_url_attribute(element, "mask");
 	if (covers || attribute)
 		cover = 1;
 
@@ -347,27 +349,30 @@ foreign_make(
 	return 0;
 }
 
-/* Tells whether an element has a clip-path or a mask attribute. */
+/* Tells whether an element's attribute of a name names something by url(), as the svg's drawing reads it. */
 static int
-foreign_effect_attribute(
-	const struct dom_element *element)
+foreign_url_attribute(
+	const struct dom_element *element,
+	const char *name)
 {
 	struct wb_buffer buffer;
-	const char *clip;
-	const char *mask;
-	int has;
+	const char *text;
+	int differs;
+	int named;
 
-	/* Either attribute, whatever it names. */
+	/* The value past its leading spaces. */
 	wb_buffer_init(&buffer);
-	clip = foreign_attribute(element, "clip-path", &buffer);
-	has = clip != NULL;
+	text = foreign_attribute(element, name, &buffer);
+	named = 0;
+	if (text != NULL) {
+		while (*text == ' ')
+			text++;
+		differs = strncmp(text, "url(", 4);
+		if (differs == 0)
+			named = 1;
+	}
 	wb_buffer_release(&buffer);
-	wb_buffer_init(&buffer);
-	mask = foreign_attribute(element, "mask", &buffer);
-	if (mask != NULL)
-		has = 1;
-	wb_buffer_release(&buffer);
-	return has;
+	return named;
 }
 
 /*

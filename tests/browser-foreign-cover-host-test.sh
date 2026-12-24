@@ -88,6 +88,8 @@ cell('<foreignObject width="24" height="24" style="clip-path:circle(50%)">' + DI
 # 19: and with a group's clip path over it: both cut.
 cell('<clipPath id="h19"><rect width="24" height="12"/></clipPath><g clip-path="url(#h19)"><foreignObject width="24" height="24" style="clip-path:circle(50%)">' +
      DIV + '</foreignObject></g>', [((12, 5), RED), ((1, 1), WHITE), ((12, 18), WHITE)])
+# 20: a clip-path attribute of none names nothing: the box stays above the later shape.
+cell('<g clip-path="none">' + PLAIN + RECT + '</g>', [((18, 14), RED), ((5, 5), RED)])
 
 html = ['<!DOCTYPE html><style>body{margin:0;background:#fff}svg{display:block}div.c{position:absolute;width:48px;height:48px}.k2{clip-path:url(#c2)}</style><body>']
 checks = []
