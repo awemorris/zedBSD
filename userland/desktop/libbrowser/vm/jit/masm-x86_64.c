@@ -656,7 +656,7 @@ vm_masm_load_scratch(
 	}
 
 	/* mov dst, qword ptr [rsp + 8 * slot]. */
-	x86_mem(m, 1, 0, 0x8bU, d, X86_RSP, X86_NO_INDEX, 0, (int32_t)(8U * slot));
+	x86_mem(m, 1, 0, 0x8bU, d, X86_RSP, X86_NO_INDEX, 0, (int32_t)VM_MASM_SCRATCH_AT(slot));
 }
 
 /*
@@ -680,7 +680,101 @@ vm_masm_store_scratch(
 	}
 
 	/* mov qword ptr [rsp + 8 * slot], src. */
-	x86_mem(m, 1, 0, 0x89U, s, X86_RSP, X86_NO_INDEX, 0, (int32_t)(8U * slot));
+	x86_mem(m, 1, 0, 0x89U, s, X86_RSP, X86_NO_INDEX, 0, (int32_t)VM_MASM_SCRATCH_AT(slot));
+}
+
+/*
+ * Takes the locals: moves rsp down by their bytes.
+ */
+void
+vm_masm_frame_take(
+	struct vm_masm *m,
+	uint32_t slots)
+{
+	uint32_t bytes;
+
+	/* The bytes, a multiple of 16; none for no slot or too many. */
+	bytes = vm_masm_locals_bytes(m, slots);
+	if (bytes == 0U)
+		return;
+
+	/*
+	 * sub rsp, bytes.
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (SUB, REX.W 83 /5 ib and 81 /5 id).
+	 */
+	x86_group1(m, 1, 5U, X86_RSP, (int32_t)bytes);
+}
+
+/*
+ * Gives the locals back: moves rsp up by their bytes.
+ */
+void
+vm_masm_frame_drop(
+	struct vm_masm *m,
+	uint32_t slots)
+{
+	uint32_t bytes;
+
+	/* The bytes the take moved rsp by. */
+	bytes = vm_masm_locals_bytes(m, slots);
+	if (bytes == 0U)
+		return;
+
+	/*
+	 * add rsp, bytes.
+	 * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
+	 * Manual (325462-093US), Volume 2 (ADD, REX.W 83 /0 ib and 81 /0 id).
+	 */
+	x86_group1(m, 1, 0U, X86_RSP, (int32_t)bytes);
+}
+
+/*
+ * Loads a local's slot.
+ */
+void
+vm_masm_load_local(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	uint32_t slot)
+{
+	unsigned d;
+
+	/* The physical register. */
+	d = x86_reg(m, dst);
+
+	/* A slot past the most. */
+	if (slot >= VM_MASM_LOCALS_MAX) {
+		vm_masm_fail(m, EINVAL);
+		return;
+	}
+
+	/* mov dst, qword ptr [rsp + local]. */
+	x86_mem(m, 1, 0, 0x8bU, d, X86_RSP, X86_NO_INDEX, 0, (int32_t)VM_MASM_LOCAL_AT(slot));
+}
+
+/*
+ * Stores a register in a local's slot.
+ */
+void
+vm_masm_store_local(
+	struct vm_masm *m,
+	enum vm_masm_reg src,
+	uint32_t slot)
+{
+	unsigned s;
+
+	/* The physical register. */
+	s = x86_reg(m, src);
+
+	/* A slot past the most. */
+	if (slot >= VM_MASM_LOCALS_MAX) {
+		vm_masm_fail(m, EINVAL);
+		return;
+	}
+
+	/* mov qword ptr [rsp + local], src. */
+	x86_mem(m, 1, 0, 0x89U, s, X86_RSP, X86_NO_INDEX, 0, (int32_t)VM_MASM_LOCAL_AT(slot));
 }
 
 /*
@@ -1618,7 +1712,7 @@ vm_masm_call(
 	/* Moves the registers' values first, as one parallel move. */
 	x86_arguments_move(m, count, args);
 
-	/* Then the constants and the scratch slots' addresses, which read no register. */
+	/* Then the constants and the slots' addresses, which read no register. */
 	for (i = 0; i < count; i++) {
 		d = x86_arguments[i];
 		if (args[i].kind == VM_MASM_ARG_IMM) {
@@ -1632,7 +1726,16 @@ vm_masm_call(
 			}
 
 			/* lea d, [rsp + 8 * slot]. */
-			x86_mem(m, 1, 0, 0x8dU, d, X86_RSP, X86_NO_INDEX, 0, (int32_t)(8 * args[i].value));
+			x86_mem(m, 1, 0, 0x8dU, d, X86_RSP, X86_NO_INDEX, 0, (int32_t)VM_MASM_SCRATCH_AT((uint32_t)args[i].value));
+		} else if (args[i].kind == VM_MASM_ARG_LOCAL) {
+			/* A slot past the most. */
+			if (args[i].value < 0 || args[i].value >= (int64_t)VM_MASM_LOCALS_MAX) {
+				vm_masm_fail(m, EINVAL);
+				return;
+			}
+
+			/* lea d, [rsp + local]. */
+			x86_mem(m, 1, 0, 0x8dU, d, X86_RSP, X86_NO_INDEX, 0, (int32_t)VM_MASM_LOCAL_AT((uint32_t)args[i].value));
 		}
 	}
 
@@ -1673,8 +1776,8 @@ vm_masm_enter_unit(
 	registers = x86_reg(m, VM_MASM_REGS);
 	consts = x86_reg(m, VM_MASM_CONSTS);
 	target = x86_reg(m, VM_MASM_RET);
-	x86_mem(m, 1, 0, 0x8bU, registers, X86_RSP, X86_NO_INDEX, 0, 0);
-	x86_mem(m, 1, 0, 0x8bU, consts, X86_RSP, X86_NO_INDEX, 0, 8);
+	x86_mem(m, 1, 0, 0x8bU, registers, X86_RSP, X86_NO_INDEX, 0, (int32_t)VM_MASM_SCRATCH_AT(0U));
+	x86_mem(m, 1, 0, 0x8bU, consts, X86_RSP, X86_NO_INDEX, 0, (int32_t)VM_MASM_SCRATCH_AT(1U));
 	x86_rr(m, 0, 0xffU, 4U, target);
 }
 
@@ -2361,7 +2464,8 @@ x86_arguments_move(
 			targets[pending] = x86_arguments[i];
 			if (sources[pending] != targets[pending])
 				pending++;
-		} else if (args[i].kind != VM_MASM_ARG_IMM && args[i].kind != VM_MASM_ARG_SCRATCH) {
+		} else if (args[i].kind != VM_MASM_ARG_IMM && args[i].kind != VM_MASM_ARG_SCRATCH &&
+		    args[i].kind != VM_MASM_ARG_LOCAL) {
 			/* Not a kind of argument. */
 			vm_masm_fail(m, EINVAL);
 			return;

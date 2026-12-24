@@ -257,6 +257,7 @@ static void riscv_branch_to(struct vm_masm *m, unsigned funct3, unsigned rs1, un
 static void riscv_compare(struct vm_masm *m, enum vm_masm_cond cond, unsigned rs1, unsigned rs2, vm_masm_label label);
 static void riscv_farith(struct vm_masm *m, unsigned funct7, enum vm_masm_freg dst, enum vm_masm_freg a, enum vm_masm_freg b);
 static int riscv_call_args(struct vm_masm *m, uint32_t count, const struct vm_masm_arg *args);
+static void riscv_local_address(struct vm_masm *m, unsigned rd, uint32_t slot);
 static int riscv_pair_reaches(uint64_t from, uint64_t to);
 static void riscv_relay_entry(struct vm_masm *m, uint64_t place, uint64_t address, int use_far);
 
@@ -750,7 +751,7 @@ vm_masm_load_scratch(
 	}
 
 	/* ld dst, 8 * slot(sp). */
-	riscv_i(m, RV_OP_LOAD, RV_F3_D, d, RV_SP, (int32_t)(8U * slot));
+	riscv_i(m, RV_OP_LOAD, RV_F3_D, d, RV_SP, (int32_t)VM_MASM_SCRATCH_AT(slot));
 }
 
 /*
@@ -774,7 +775,111 @@ vm_masm_store_scratch(
 	}
 
 	/* sd src, 8 * slot(sp). */
-	riscv_s(m, RV_OP_STORE, RV_F3_D, s, RV_SP, (int32_t)(8U * slot));
+	riscv_s(m, RV_OP_STORE, RV_F3_D, s, RV_SP, (int32_t)VM_MASM_SCRATCH_AT(slot));
+}
+
+/*
+ * Takes the locals: moves sp down by their bytes.
+ * Values referenced: The RISC-V Instruction Set Manual, Volume I, version
+ * 20240411 (RV64I ADDI, SUB; a 12-bit immediate).
+ */
+void
+vm_masm_frame_take(
+	struct vm_masm *m,
+	uint32_t slots)
+{
+	uint32_t bytes;
+	int fits;
+
+	/* The bytes, a multiple of 16; none for no slot or too many. */
+	bytes = vm_masm_locals_bytes(m, slots);
+	if (bytes == 0U)
+		return;
+
+	/* addi sp, sp, -bytes where it fits; else li t6, bytes; sub sp, sp, t6. */
+	fits = riscv_fits12(-(int64_t)bytes);
+	if (fits) {
+		riscv_i(m, RV_OP_IMM, RV_F3_ADD, RV_SP, RV_SP, -(int32_t)bytes);
+		return;
+	}
+	riscv_li(m, RV_T6, (int64_t)bytes);
+	riscv_r(m, RV_OP_REG, RV_F3_ADD, 0x20U, RV_SP, RV_SP, RV_T6);
+}
+
+/*
+ * Gives the locals back: moves sp up by their bytes.
+ * Values referenced: The RISC-V Instruction Set Manual, Volume I, version
+ * 20240411 (RV64I ADDI, ADD).
+ */
+void
+vm_masm_frame_drop(
+	struct vm_masm *m,
+	uint32_t slots)
+{
+	uint32_t bytes;
+	int fits;
+
+	/* The bytes the take moved sp by. */
+	bytes = vm_masm_locals_bytes(m, slots);
+	if (bytes == 0U)
+		return;
+
+	/* addi sp, sp, bytes where it fits; else li t6, bytes; add sp, sp, t6. */
+	fits = riscv_fits12((int64_t)bytes);
+	if (fits) {
+		riscv_i(m, RV_OP_IMM, RV_F3_ADD, RV_SP, RV_SP, (int32_t)bytes);
+		return;
+	}
+	riscv_li(m, RV_T6, (int64_t)bytes);
+	riscv_r(m, RV_OP_REG, RV_F3_ADD, 0, RV_SP, RV_SP, RV_T6);
+}
+
+/*
+ * Loads a local's slot.
+ */
+void
+vm_masm_load_local(
+	struct vm_masm *m,
+	enum vm_masm_reg dst,
+	uint32_t slot)
+{
+	unsigned d;
+
+	/* The physical register. */
+	d = riscv_reg(m, dst);
+
+	/* A slot past the most. */
+	if (slot >= VM_MASM_LOCALS_MAX) {
+		vm_masm_fail(m, EINVAL);
+		return;
+	}
+
+	/* ld d, local(sp), through t6 where the offset does not fit 12 bits. */
+	riscv_load(m, RV_OP_LOAD, RV_F3_D, d, RV_SP, (int32_t)VM_MASM_LOCAL_AT(slot));
+}
+
+/*
+ * Stores a register in a local's slot.
+ */
+void
+vm_masm_store_local(
+	struct vm_masm *m,
+	enum vm_masm_reg src,
+	uint32_t slot)
+{
+	unsigned s;
+
+	/* The physical register. */
+	s = riscv_reg(m, src);
+
+	/* A slot past the most. */
+	if (slot >= VM_MASM_LOCALS_MAX) {
+		vm_masm_fail(m, EINVAL);
+		return;
+	}
+
+	/* sd s, local(sp), through t6 where the offset does not fit 12 bits. */
+	riscv_store(m, RV_F3_D, s, RV_SP, (int32_t)VM_MASM_LOCAL_AT(slot));
 }
 
 /*
@@ -1587,8 +1692,8 @@ vm_masm_enter_unit(
 	registers = riscv_reg(m, VM_MASM_REGS);
 	consts = riscv_reg(m, VM_MASM_CONSTS);
 	target = riscv_reg(m, VM_MASM_RET);
-	riscv_load(m, RV_OP_LOAD, RV_F3_D, registers, RV_SP, 0);
-	riscv_load(m, RV_OP_LOAD, RV_F3_D, consts, RV_SP, 8);
+	riscv_load(m, RV_OP_LOAD, RV_F3_D, registers, RV_SP, (int32_t)VM_MASM_SCRATCH_AT(0U));
+	riscv_load(m, RV_OP_LOAD, RV_F3_D, consts, RV_SP, (int32_t)VM_MASM_SCRATCH_AT(1U));
 	riscv_i(m, RV_OP_JALR, 0, RV_ZERO, target, 0);
 }
 
@@ -2472,12 +2577,17 @@ riscv_call_args(
 	/* Every argument's kind and slot, before anything is written. */
 	for (i = 0; i < count; i++) {
 		arg = &args[i];
-		if ((unsigned)arg->kind > VM_MASM_ARG_SCRATCH) {
+		if ((unsigned)arg->kind > VM_MASM_ARG_LOCAL) {
 			vm_masm_fail(m, EINVAL);
 			return EINVAL;
 		}
 		if (arg->kind == VM_MASM_ARG_SCRATCH &&
 		    (arg->value < 0 || arg->value >= (int64_t)VM_MASM_SCRATCH_SLOTS)) {
+			vm_masm_fail(m, EINVAL);
+			return EINVAL;
+		}
+		if (arg->kind == VM_MASM_ARG_LOCAL &&
+		    (arg->value < 0 || arg->value >= (int64_t)VM_MASM_LOCALS_MAX)) {
 			vm_masm_fail(m, EINVAL);
 			return EINVAL;
 		}
@@ -2493,17 +2603,42 @@ riscv_call_args(
 			riscv_move(m, RV_A0 + i - 1U, source);
 	}
 
-	/* The constants (li a<i>) and the scratch slots' addresses (addi a<i>, sp, 8 * slot). */
+	/* The constants (li a<i>) and the slots' addresses (addi a<i>, sp, offset; li a<i> and add where it does not fit). */
 	for (i = 0; i < count; i++) {
 		arg = &args[i];
 		if (arg->kind == VM_MASM_ARG_IMM)
 			riscv_li(m, RV_A0 + i, arg->value);
 		if (arg->kind == VM_MASM_ARG_SCRATCH)
-			riscv_i(m, RV_OP_IMM, RV_F3_ADD, RV_A0 + i, RV_SP, (int32_t)(8 * arg->value));
+			riscv_i(m, RV_OP_IMM, RV_F3_ADD, RV_A0 + i, RV_SP, (int32_t)VM_MASM_SCRATCH_AT((uint32_t)arg->value));
+		if (arg->kind == VM_MASM_ARG_LOCAL)
+			riscv_local_address(m, RV_A0 + i, (uint32_t)arg->value);
 	}
 
 	/* Succeeded. */
 	return 0;
+}
+
+/* Writes the address of a local's slot into rd: addi rd, sp, offset, or li and add where it does not fit 12 bits. */
+static void
+riscv_local_address(
+	struct vm_masm *m,
+	unsigned rd,
+	uint32_t slot)
+{
+	int32_t offset;
+	int fits;
+
+	/* The offset the addi takes. */
+	offset = (int32_t)VM_MASM_LOCAL_AT(slot);
+	fits = riscv_fits12(offset);
+	if (fits) {
+		riscv_i(m, RV_OP_IMM, RV_F3_ADD, rd, RV_SP, offset);
+		return;
+	}
+
+	/* A farther one, built in rd first. */
+	riscv_li(m, rd, offset);
+	riscv_r(m, RV_OP_REG, RV_F3_ADD, 0, rd, rd, RV_SP);
 }
 
 #endif
