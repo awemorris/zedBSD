@@ -200,8 +200,9 @@ key_item(
 	origin_y = (uint32_t)input->origin_y * (uint32_t)LAYOUT_UNIT;
 	scroll_y = (uint32_t)input->scroll_y;
 
-	/* What the item is. */
-	hash = key_word(hash, (uint32_t)item->kind | (uint32_t)item->masking << 8);
+	/* What the item is, and what a mark of a mask's layer says of it. */
+	hash = key_word(hash, (uint32_t)item->kind | (uint32_t)item->masking << 8 | (uint32_t)item->mask_layer << 16 |
+	    (uint32_t)item->mask_luminance << 24);
 
 	/* The ends of a clip and of a group have no place of their own: their kind is all (a place read from them would change with the picture's origin). */
 	if (item->kind == PAINT_UNCLIP || item->kind == PAINT_GROUP_END)

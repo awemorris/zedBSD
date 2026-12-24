@@ -2830,6 +2830,7 @@ remote_navigate(
 	struct bind_post *post;
 	struct wb_buffer referrer;
 	struct page *page;
+	char *rules;
 	int error;
 
 	/* The frame (the view's agent is held: its element and page are the caller's to read). */
@@ -2851,14 +2852,20 @@ remote_navigate(
 		return 0;
 	wb_buffer_init(&referrer);
 	error = from != NULL ? bind_window_referrer_url(from, &referrer) : 0;
+
+	/* What it carries of the asking document, made before the history is told of anything. */
+	rules = NULL;
+	if (error == 0 && from != NULL)
+		error = bind_navigation_rules(from, url, &rules);
+
 	/* The kind first, before the load can start: the document it pages out reads it. */
 	if (error == 0) {
 		bind_session_ask(element, replace);
 		error = page_remote_navigate(page, element, from != NULL ? bind_window_origin(from) : NULL, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL,
-		    from != NULL ? bind_window_referrer_policy(from) : 0, url, from != NULL ? bind_form_rules(from, url) : NULL,
-		    post, 0);
+		    from != NULL ? bind_window_referrer_policy(from) : 0, url, rules, post, 0);
 	}
 	wb_buffer_release(&referrer);
+	free(rules);
 	free(post);
 	return error;
 }
@@ -3082,7 +3089,7 @@ child_navigate(
 	struct bind_post *post;
 	struct remote_up up;
 	struct wb_buffer referrer;
-	const char *rules;
+	int ruled;
 	int error;
 
 	UNUSED_PARAMETER(frame);
@@ -3107,12 +3114,12 @@ child_navigate(
 	up.referrer = error == 0 ? remote_strdup(wb_buffer_string(&referrer), referrer.length) : NULL;
 	wb_buffer_release(&referrer);
 	up.referrer_policy = from->navigation_referrer_policy != 0 ? from->navigation_referrer_policy : bind_window_referrer_policy(from);
-	rules = bind_form_rules(from, url);
-	if (rules != NULL)
-		up.rules = remote_strdup(rules, strlen(rules));
+
+	/* What it carries of the asking document, which the entry holds, and what it posts. */
+	ruled = bind_navigation_rules(from, url, &up.rules);
 	error = remote_up_post(&up, post);
 	free(post);
-	if (error != 0 || up.url == NULL || up.origin == NULL || up.referrer == NULL || (rules != NULL && up.rules == NULL)) {
+	if (error != 0 || ruled != 0 || up.url == NULL || up.origin == NULL || up.referrer == NULL) {
 		remote_up_free(&up);
 		return ENOMEM;
 	}
@@ -6654,21 +6661,42 @@ remote_navigate_own(
 	const char *url)
 {
 	struct wb_buffer referrer;
+	struct wb_buffer resolved;
+	char *rules;
 	int error;
 
+	/* The frame's own document is the referrer. */
 	wb_buffer_init(&referrer);
+	wb_buffer_init(&resolved);
+	rules = NULL;
 	error = bind_window_referrer_url(remote->own->window, &referrer);
+
+	/* The target as the request to the parent reads it, so that its scheme is told however the link spelled it. */
 	if (error == 0)
-		error = remote_navigate_self(remote, url, 0, NULL, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, bind_window_referrer_policy(remote->own->window), NULL, NULL);
+		error = page_resolve_document(remote->own->base, url, &resolved);
+	if (error == 0)
+		error = bind_navigation_rules(remote->own->window, wb_buffer_string(&resolved), &rules);
+	if (error == 0)
+		error = remote_navigate_self(remote, url, 0, NULL, referrer.length != 0 ? wb_buffer_string(&referrer) : NULL, bind_window_referrer_policy(remote->own->window), rules, NULL);
+
+	/* The copies go on either outcome. */
 	wb_buffer_release(&referrer);
-	return error;
+	wb_buffer_release(&resolved);
+	free(rules);
+
+	/* Reports why the parent was not asked, if it was not. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the request is queued for the parent. */
+	return 0;
 }
 
 /*
  * Asks the frame's parent to load a URL (resolved against the frame's page) into the iframe, as initiator's navigation
  * (NULL: the frame's page's own), with the URL of the document that started it as its referrer (NULL: none) under
- * referrer_policy (a NET_REFERRER_*; 0: none), with the form-action rules of a form that asked for it (NULL: none)
- * and what that form posts (NULL: nothing).
+ * referrer_policy (a NET_REFERRER_*; 0: none), with the rules it carries (bind_navigation_rules; NULL: none)
+ * and what a form posts with it (NULL: nothing).
  */
 static int
 remote_navigate_self(

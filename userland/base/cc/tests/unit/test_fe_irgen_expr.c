@@ -72,6 +72,7 @@ static int defining_op(const struct ir_func *func, const struct ir_operand *oper
 static void test_irgen_va_list_abi(void);
 static void test_irgen_packed_bitfield_volatile(void);
 static void test_irgen_bitfield_room_volatile(void);
+static void test_irgen_volatile_discarded(void);
 static void check_volatile_range(const struct ir_func *func, enum ir_op op, int64_t low, int64_t high, unsigned long expected);
 
 /*
@@ -1748,6 +1749,76 @@ test_irgen_packed_bitfields(void)
 	run_target_cases(cases, sizeof(cases) / sizeof(cases[0]));
 	test_irgen_packed_bitfield_volatile();
 	test_irgen_bitfield_room_volatile();
+	test_irgen_volatile_discarded();
+}
+
+/*
+ * Checks that a volatile object whose value is thrown away is read all the
+ * same: a scalar, a member and a bit-field by one load, a structure and a
+ * union by one copy, whether the value is dropped by a cast to void, by an
+ * expression statement or by a comma.  An object that is not volatile is not
+ * read, and an lvalue of an incomplete structure has no size to read.
+ */
+static void
+test_irgen_volatile_discarded(void)
+{
+	static const char source[] =
+	    "typedef volatile struct { int x[4]; } S; typedef volatile union { int a; char b; } U; typedef volatile int V;\n"
+	    "typedef struct { V m; } M; typedef volatile struct { unsigned a:3; } B; struct I;\n"
+	    "void a(V *p) { (void)*p; } void b(V *p) { *p; } int c(V *p) { return (void)*p, 3; } void d(M *p) { (void)p->m; } void e(B *p) { (void)p->a; }\n"
+	    "void f(S *p) { (void)*p; } void g(S *p) { *p; } void h(U *p) { (void)*p; }\n"
+	    "void i(int *p) { (void)*p; } void j(M *p) { (void)*p; } void k(volatile struct I *p) { (void)*p; }\n";
+	static const struct {
+		const char *name;
+		unsigned long loads;
+		unsigned long copies;
+	} expected[] = {
+		{"a", 1, 0},
+		{"b", 1, 0},
+		{"c", 1, 0},
+		{"d", 1, 0},
+		{"e", 1, 0},
+		{"f", 0, 1},
+		{"g", 0, 1},
+		{"h", 0, 1},
+		{"i", 0, 0},
+		{"j", 0, 0},
+		{"k", 0, 0}
+	};
+	struct fe_test_unit unit;
+	const struct fe_symbol *symbol;
+	const struct ir_func *func;
+	unsigned index;
+	int status;
+
+	status = fe_test_open(&unit, "x86_64", source, 0);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	status = fe_test_parse(&unit);
+	CHECK_I64(status, 0);
+	for (index = 0;
+	     status == 0 && index < sizeof(expected) / sizeof(expected[0]);
+	     index++) {
+		symbol = find_function(&unit, expected[index].name);
+		CHECK(symbol != NULL);
+		if (symbol == NULL)
+			break;
+
+		status = fe_irgen_function(&unit.ctx, (struct fe_symbol *)symbol, symbol->function);
+		CHECK_I64(status, 0);
+		if (status != 0)
+			break;
+
+		/* No copy but the ones of the volatile objects is made. */
+		func = ir_symbol_at(&unit.module, symbol->ir_symbol - 1)->func;
+		CHECK_U64(count_accesses(func, IR_LOAD, IR_FLAG_VOLATILE), expected[index].loads);
+		CHECK_U64(count_accesses(func, IR_MEMCPY, IR_FLAG_VOLATILE), expected[index].copies);
+		CHECK_U64(count_accesses(func, IR_MEMCPY, 0), expected[index].copies);
+	}
+
+	fe_test_close(&unit);
 }
 
 /*

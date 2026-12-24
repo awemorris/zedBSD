@@ -72,11 +72,12 @@
 #define CHANNEL_D0_STATUS		0x18U
 #define CHANNEL_D0_DL			0x1cU
 
-/* The channel bits: enabled, the status's mode field and "running", and the list-head field. */
+/* The channel bits: enabled, the status's mode field with "running" and "end of frame", and the list-head field. */
 #define CHANNEL_ENABLED			0x80000000U
 #define CHANNEL_MODE_SHIFT		13U
 #define CHANNEL_MODE_MASK		3U
 #define CHANNEL_MODE_RUN		2U
+#define CHANNEL_MODE_EOF		3U
 #define CHANNEL_HEAD_MASK		0xfffU
 
 /* The display list memory: from 0x4000 in the window, the first 32 words the boot loader's. */
@@ -119,6 +120,7 @@ static uint32_t channel_register(const struct bcm2712_display *display, uint32_t
 static uint32_t list_read(const struct bcm2712_display *display, uint32_t word);
 static void list_write(struct bcm2712_display *display, uint32_t word, uint32_t value);
 static int decode_list(struct bcm2712_display *display, uint32_t head);
+static bool list_shows_screen(const struct bcm2712_display *display);
 static int switch_list(struct bcm2712_display *display, uint32_t head, uint32_t *waited_us);
 static bool valve_service(void *owner);
 static uint64_t median_frame(const uint64_t *counters);
@@ -179,9 +181,12 @@ bcm2712_display_discover(
 /*
  * Reads the compositor and the firmware's list.
  *
- * Only reads.  Picks the channel the firmware shows (enabled and running)
- * and decodes its list.  Returns ENOTSUP for an unknown layout and ENODEV
- * when no channel runs.
+ * Only reads.  Picks the channel the firmware shows the console on and
+ * decodes its list.  The firmware also runs a port without a monitor, with
+ * a list that holds no plane, so a running channel is taken only when its
+ * list shows a plane, and one that shows the boot framebuffer before any
+ * other.  Returns ENOTSUP for an unknown layout and ENODEV when no running
+ * channel shows a plane.
  */
 int
 bcm2712_display_readout(
@@ -192,7 +197,9 @@ bcm2712_display_readout(
 	uint32_t control0;
 	uint32_t status;
 	uint32_t mode;
+	uint32_t head;
 	bool found;
+	bool console;
 	int error;
 
 	/* Needs the compositor discovery found. */
@@ -216,29 +223,50 @@ bcm2712_display_readout(
 	/* Reads the list memory's size; the list memory is addressed by a 12-bit head. */
 	display->list_words = kern_mmio_read32(hvs + HVS_LIST_SIZE);
 
-	/* Picks the first enabled, running channel. */
+	/* Picks the running channel that shows the console, or else the first that shows a plane. */
 	found = false;
 	for (channel = 0; channel < BCM2712_HVS_CHANNELS; channel++) {
 		/* Reads the channel's control and status. */
 		control0 = kern_mmio_read32(hvs + channel_register(display, channel, CHANNEL_CTRL0, CHANNEL_CTRL0));
 		status = kern_mmio_read32(hvs + channel_register(display, channel, CHANNEL_C0_STATUS, CHANNEL_D0_STATUS));
 
-		/* Takes the first channel that is enabled and running. */
+		/* Passes over a channel that is not enabled or does not run; one between two frames runs. */
 		mode = (status >> CHANNEL_MODE_SHIFT) & CHANNEL_MODE_MASK;
-		if (!found && (control0 & CHANNEL_ENABLED) != 0 && mode == CHANNEL_MODE_RUN) {
+		if ((control0 & CHANNEL_ENABLED) == 0 || (mode != CHANNEL_MODE_RUN && mode != CHANNEL_MODE_EOF))
+			continue;
+
+		/* Passes over a channel whose list does not decode. */
+		head = kern_mmio_read32(hvs + channel_register(display, channel, CHANNEL_C0_LPTRS, CHANNEL_D0_LPTRS)) & CHANNEL_HEAD_MASK;
+		error = decode_list(display, head);
+		if (error != 0) {
+			kern_logf("hvs6: firmware list of channel %u unreadable (%d)\n", channel, error);
+			continue;
+		}
+
+		/* Passes over a channel that shows nothing: a port without a monitor. */
+		if (display->plane_count == 0)
+			continue;
+
+		/* Takes the first channel that shows a plane, unless a later one shows the console. */
+		console = list_shows_screen(display);
+		if (!found || console) {
 			display->channel = channel;
+			display->firmware_head = head;
 			found = true;
 		}
+
+		/* The console's channel is the one. */
+		if (console)
+			break;
 	}
 
 	/* Refuses a display the firmware does not show on any channel. */
 	if (!found) {
-		kern_logf("hvs6: no running channel\n");
+		kern_logf("hvs6: no running channel shows a picture\n");
 		return ENODEV;
 	}
 
-	/* Decodes the channel's list. */
-	display->firmware_head = kern_mmio_read32(hvs + channel_register(display, display->channel, CHANNEL_C0_LPTRS, CHANNEL_D0_LPTRS)) & CHANNEL_HEAD_MASK;
+	/* Decodes the chosen channel's list again: the last one read may be another's. */
 	error = decode_list(display, display->firmware_head);
 	if (error != 0) {
 		kern_logf("hvs6: firmware list of channel %u unreadable (%d)\n", display->channel, error);
@@ -712,6 +740,30 @@ decode_list(
 	/* Refuses a list that ran off the memory. */
 	display->plane_count = count;
 	return EINVAL;
+}
+
+/* Reports whether a plane of the decoded list shows the boot framebuffer. */
+static bool
+list_shows_screen(
+	const struct bcm2712_display *display)
+{
+	uint64_t address;
+	uint32_t plane;
+
+	/* Nothing to compare with when the boot named no framebuffer. */
+	if (!display->screen_known)
+		return false;
+
+	/* Looks for a plane that reads its pixels from the framebuffer's memory. */
+	for (plane = 0; plane < display->plane_count; plane++) {
+		address = display->planes[plane].address;
+		if (address >= display->screen.physical_base &&
+		    address - display->screen.physical_base < display->screen.size)
+			return true;
+	}
+
+	/* No plane shows it. */
+	return false;
 }
 
 /* Points the channel at a list and waits until the hardware reports it as current. */

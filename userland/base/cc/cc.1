@@ -2280,9 +2280,15 @@ An enumeration may name its underlying type,
 it then has that type, and its constants have the enumeration type.
 This is part of C23, and an extension in the earlier revisions, with the same
 meaning there.
-Before C23 a constant of any other enumeration must fit an
-.BR int ,
-and such an enumeration type is an
+Any other enumeration whose values all fit an
+.B int
+is an
+.B "unsigned int"
+when none of them is negative and an
+.B int
+when one is, as in GCC and clang; its constants are
+.BR int .
+Before C23 every constant must fit an
 .BR int .
 From C23 on, an enumeration with no underlying type of its own whose values do
 not all fit an
@@ -2610,8 +2616,10 @@ The value of a bit-field of a
 type is converted to that type itself, whatever the width.
 .PP
 Before C23 an enumeration type is
-.BR int
-unless it is packed or names its underlying type:
+.B "unsigned int"
+when no enumeration constant is negative and
+.B int
+otherwise, unless it is packed or names its underlying type:
 its size is 4 and its enumeration constants have the type
 .BR int .
 From C23 on it may be another type, as the section on integers says.
@@ -3317,6 +3325,13 @@ The spaces around
 matter:
 .B 1...5
 is one preprocessing number.
+.TP
+.B "a function pointer and a pointer to void"
+Each converts to the other without a cast, as in
+.BR gcc (1)
+and clang.
+.B \-pedantic
+reports every such conversion.
 .TP
 .B "an enum type specifier"
 .RB \(lq "enum " "tag" " : " "type" \(rq
