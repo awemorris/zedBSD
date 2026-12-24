@@ -62,12 +62,14 @@ zed_fread(
 
 /*
  * Reads one byte as getc does, but forgets that the stream has ended, and
- * notes each read made after the end on stderr.
+ * notes each read made after the end on stderr.  With ZED_FAIL_READ set, the
+ * read that finds the end fails with EIO instead.
  */
 int
 zed_getc(
 	FILE *stream)
 {
+	const char *failing;
 	int value;
 	int ended;
 
@@ -80,6 +82,13 @@ zed_getc(
 
 	/* Reads what the host reads. */
 	value = fgetc(stream);
+
+	/* Fails the read, when the test asks for it. */
+	failing = getenv("ZED_FAIL_READ");
+	if (failing != NULL && value == EOF) {
+		failed_stream = stream;
+		errno = EIO;
+	}
 
 	/* Succeeded: what the host reports. */
 	return value;
