@@ -2432,7 +2432,22 @@ list_mask_cover(
 	item.image = cover;
 	item.tint = 1;
 	item.masking = 1;
+
+	/* A cover with shapes painted over the box has the mask in its upper rows. */
+	if (cover->front_row > 0) {
+		item.texel_width = cover->width;
+		item.texel_height = cover->front_row;
+	}
 	error = wb_vector_push(&walk->list->items, &item);
+
+	/* Then those shapes, its lower rows, in their colors over the same area. */
+	if (error == 0 && cover->front_row > 0) {
+		item.tint = 0;
+		item.masking = 2;
+		item.texel_y = cover->front_row;
+		item.texel_height = cover->height - cover->front_row;
+		error = wb_vector_push(&walk->list->items, &item);
+	}
 	if (error != 0)
 		walk->error = error;
 }
