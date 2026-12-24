@@ -55,7 +55,7 @@
 #define PAINT_GPU_LAYER_BUDGET_SMALL	((size_t)32U * 1024U * 1024U)
 #define PAINT_GPU_LAYER_BUDGET_DEFAULT	((size_t)64U * 1024U * 1024U)
 
-/* An image of at least this many texels is drawn from a texture of its own (a smaller one, or a glyph's fill, goes into the atlas). */
+/* An image whose texture would hold at least this many texels is drawn from a texture of its own (a smaller one, or a glyph's fill, goes into the atlas). */
 #define PAINT_GPU_TEXTURE_TEXELS_MIN	(128U * 128U)
 
 /* The most textures of images kept at once (and so the most descriptor sets their pool makes). */
@@ -65,8 +65,13 @@
 #define PAINT_GPU_TEXTURE_STEP		16U
 #define PAINT_GPU_TEXTURE_EDGE		4096U
 
-/* The bytes of textures kept between frames (a frame that draws more may hold up to twice as many). */
+/*
+ * The bytes of textures kept between frames: four times those of the target's pixels, at least PAINT_GPU_TEXTURE_BUDGET
+ * (all a small machine keeps) and at most PAINT_GPU_TEXTURE_BUDGET_MAX (a frame that draws more may hold up to twice
+ * as many).
+ */
 #define PAINT_GPU_TEXTURE_BUDGET	((size_t)32U * 1024U * 1024U)
+#define PAINT_GPU_TEXTURE_BUDGET_MAX	((size_t)128U * 1024U * 1024U)
 
 struct paint_gpu_slot;
 struct paint_gpu_image;

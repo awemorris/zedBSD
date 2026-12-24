@@ -62,6 +62,9 @@ struct frame_load {
 	int referrer_policy;
 	/* A form's POST brought the response. */
 	int posted;
+	/* A data: or blob: document is under the first policies of its parent's (own: of the document it takes the place of), as many as that had when the load started. */
+	size_t policies;
+	int policies_own;
 };
 
 /*
@@ -158,10 +161,10 @@ static int frame_load_ask_unload(struct page *page, struct wb_vector *asked);
 static int frame_unload_collect(struct wb_vector *windows, struct wb_vector *remotes, struct bind_window *window, int with_root);
 static int frame_unload_fire(struct page *page, struct wb_vector *windows, struct wb_vector *remotes);
 static int frame_load_start(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator);
+static void frame_load_note_policies(struct frame_load *load, const char *location, const struct bind_origin *initiator);
 static int frame_load_send(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator, const struct bind_post *post);
 static int frame_load_blank(const struct vm_string *source);
 static int frame_srcdoc_again(struct dom_element *element, const struct bind_origin *initiator);
-static int frame_path_blank(const char *path);
 static int frame_source_blank(struct dom_element *element, struct vm_string *source, int *blank);
 static int frame_iframe_inserted(struct page *page, struct dom_element *element);
 static int frame_load_allowed(struct dom_document *document, const struct wb_buffer *location, int foreign, int *allowed);
@@ -935,9 +938,9 @@ page_frames_fonts_settle(
 	return bind_checkpoint(page->window);
 }
 
-/* Tells whether a URL path is blank, ignoring case, or blank followed by a slash. */
-static int
-frame_path_blank(
+/* Tells whether the path of an about: URL is about:blank's: blank, ignoring case, or blank followed by a slash. */
+int
+page_path_blank(
 	const char *path)
 {
 	static const char word[] = "blank";
@@ -990,7 +993,7 @@ frame_source_blank(
 	if (error == 0)
 		error = net_url_parse(wb_buffer_string(&raw), raw.length, &base, &parsed);
 	if (error == 0 && parsed.scheme != NULL && strcmp(parsed.scheme, "about") == 0 && parsed.host == NULL && (parsed.fragment == NULL || parsed.query != NULL))
-		*blank = frame_path_blank(parsed.path);
+		*blank = page_path_blank(parsed.path);
 
 	/* Only exhaustion is an error; an unparsable source is not blank. */
 	net_url_release(&base);
@@ -1693,6 +1696,7 @@ release_urls:
 	load->epoch = element->child_epoch;
 	load->blank = blank;
 	load->srcdoc = srcdoc;
+	frame_load_note_policies(load, wb_buffer_string(&location), initiator);
 	if (blank && initiator != NULL) {
 		load->initiator = *initiator;
 		load->initiated = 1;
@@ -1866,6 +1870,47 @@ release_urls:
 
 	/* Succeeded: the actual response will be consumed at an outer checkpoint. */
 	return 0;
+}
+
+/*
+ * Notes whose policies the document of a load is under.  A data: or blob: URL has no response to give any, so its
+ * document takes those of the document that started the load: the parent for the element's attribute, and for a
+ * script's navigation the parent or the frame's own document, whichever has the initiator's origin (the parent when
+ * both do).  Any other initiator gives none.
+ */
+static void
+frame_load_note_policies(
+	struct frame_load *load,
+	const char *location,
+	const struct bind_origin *initiator)
+{
+	struct bind_window *parent;
+	struct bind_window *own;
+	int same;
+
+	/* Any other document has a response, or takes its policies when it is made. */
+	parent = load->element->node.document->view;
+	if (parent == NULL || (strncmp(location, "data:", 5U) != 0 && strncmp(location, "blob:", 5U) != 0))
+		return;
+
+	/* The parent's, those it has now: one it gets later is not the frame's. */
+	same = 1;
+	if (initiator != NULL)
+		same = bind_origin_same(initiator, bind_window_origin(parent));
+	if (same) {
+		load->policies = parent->csp_count;
+		return;
+	}
+
+	/* The frame's own document's, when that navigated it. */
+	own = bind_frame_child(&load->element->node);
+	if (own == NULL)
+		return;
+	same = bind_origin_same(initiator, bind_window_origin(own));
+	if (same) {
+		load->policies = own->csp_count;
+		load->policies_own = 1;
+	}
 }
 
 /*
@@ -2905,11 +2950,22 @@ frame_load_activate(
 			current = frame_load_current(load);
 			if (!current)
 				goto release_roots;
+
+			/* Its policies may be the next document's too, so it stays until they are copied. */
+			roots[1] = &realm->cell;
 		}
 
 		/* Installs the actual parsed graph, never an earlier blank substitute; a sandbox its headers set without allow-same-origin makes its origin opaque from the start, before the prelude runs. */
 		error = bind_frame_install(parent, load->element, document, load->initiated ? &load->initiator : NULL,
 		    load->blocked || (policy & BIND_SANDBOX_ORIGIN) != 0, &window);
+		if (error != 0)
+			goto release_roots;
+
+		/* The policies a data: or blob: document takes from the one that started its load (a refused one shows nothing they could stop). */
+		if (load->policies_own && leaving != NULL)
+			error = bind_csp_inherit(window, leaving, load->policies);
+		else
+			error = bind_csp_inherit(window, parent, load->policies);
 		if (error != 0)
 			goto release_roots;
 

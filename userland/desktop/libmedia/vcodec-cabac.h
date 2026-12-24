@@ -48,14 +48,44 @@
 #define VCODEC_CABAC_RANGE_RENORM 256U
 
 /*
- * A byte is read ahead when fewer than this many bits are left.  One
- * decoded bin consumes at most 6 bits (the smallest codIRangeLPS of a
- * context is 6), so a read-ahead of at least this many covers a bin.
+ * Bytes are read ahead when fewer than this many bits are left.  It covers
+ * the most bits one bin consumes, which is 7: the renormalization after a
+ * least probable symbol of pStateIdx 63 (codIRangeLPS 2), a state that no
+ * initialization gives but a context byte may hold; the states 0 to 62
+ * take at most 6 (codIRangeLPS 6).  A most probable symbol takes at most
+ * 1 while codIRange is 256 to 510; after a terminate bin of 1 left it at
+ * 254 or 255, at most 5 (the loop of the inline DecodeDecision for a small
+ * codIRange); an engine that did not start (codIRange 0) takes none or a
+ * least probable symbol's.  A bypass or a terminate bin takes at most 1.
  */
 #define VCODEC_CABAC_AHEAD_MIN 8
 
 /* The bits of one byte, which is the unit of the read-ahead. */
 #define VCODEC_CABAC_BYTE_BITS 8
+
+/* The bits codIOffset and codIRange take in the clauses (9.3.1.2). */
+#define VCODEC_CABAC_CODE_BITS 9
+
+/*
+ * The register that holds codIOffset and the bits read ahead of it: 64
+ * bits where a pointer has 64, else 32.  codIOffset stays below codIRange,
+ * so it and ( codIRange << bits_left ) fit while
+ * VCODEC_CABAC_CODE_BITS + bits_left is at most the register's bits.
+ *
+ * With 64 bits a refill takes as many whole bytes as still fit above the
+ * most bits left before it (VCODEC_CABAC_AHEAD_MIN - 1): ( 64 - 9 - 7 ) /
+ * 8 = 6 bytes, and bits_left is then at most 55.  With 32 bits it takes
+ * one byte, and bits_left is at most 15.
+ */
+#if UINTPTR_MAX > 0xffffffffU
+typedef uint64_t vcodec_cabac_window;
+#define VCODEC_CABAC_WINDOW_BITS 64
+#define VCODEC_CABAC_REFILL_BYTES ((unsigned)(VCODEC_CABAC_WINDOW_BITS - VCODEC_CABAC_CODE_BITS - (VCODEC_CABAC_AHEAD_MIN - 1)) / VCODEC_CABAC_BYTE_BITS)
+#else
+typedef uint32_t vcodec_cabac_window;
+#define VCODEC_CABAC_WINDOW_BITS 32
+#define VCODEC_CABAC_REFILL_BYTES 1U
+#endif
 
 /*
  * rangeTabLPS: codIRangeLPS for each pStateIdx (rows) and qCodIRangeIdx
@@ -84,7 +114,8 @@ extern const uint8_t vcodec_cabac_next_state[2][128];
  * the clause's terms; an implementation may keep offset scaled with more
  * bits read ahead, as long as the decoded bins are the same).  bits_left
  * belongs to such an implementation (the read-ahead bits not yet
- * consumed).
+ * consumed).  position counts the bytes read, the zero bytes past the end
+ * among them.
  *
  * When the 9-bit model of the clauses would read a bit beyond the end
  * of data, zero bits are supplied and error is set (a conforming slice
@@ -98,7 +129,7 @@ struct vcodec_cabac {
 	size_t size;
 	size_t position;
 	uint32_t range;
-	uint32_t offset;
+	vcodec_cabac_window offset;
 	int bits_left;
 	int error;
 };
@@ -180,6 +211,51 @@ int vcodec_cabac_pcm(struct vcodec_cabac *engine, uint8_t *samples, size_t count
  * into codIOffset only lowers bits_left.
  */
 
+#if UINTPTR_MAX > 0xffffffffU
+/*
+ * Reads VCODEC_CABAC_REFILL_BYTES more bytes ahead when fewer than
+ * VCODEC_CABAC_AHEAD_MIN bits are left.
+ *
+ * Past the end of the data the bytes are zeros.  position counts those
+ * padding bytes too, so that the bits the model has consumed can still be
+ * told from the bits only read ahead.  Most bins find enough bits left, so
+ * this branch is one a decoder predicts well.  The bytes are put together
+ * one by one, so neither their alignment nor the host's byte order
+ * matters.
+ */
+static __inline void
+vcodec_cabac_ahead(
+	struct vcodec_cabac *engine)
+{
+	const uint8_t *bytes;
+	vcodec_cabac_window next;
+	unsigned index;
+
+	/* The bits left cover the next bin. */
+	if (engine->bits_left >= VCODEC_CABAC_AHEAD_MIN)
+		return;
+
+	/* Takes the bytes of one refill, without a check of each, while all of them lie inside the data. */
+	next = 0U;
+	if (engine->position <= engine->size && engine->size - engine->position >= VCODEC_CABAC_REFILL_BYTES) {
+		bytes = engine->data + engine->position;
+		for (index = 0U; index < VCODEC_CABAC_REFILL_BYTES; index++)
+			next = (next << VCODEC_CABAC_BYTE_BITS) | bytes[index];
+	} else {
+		/* Near the end each byte is checked, and a zero stands for each one past the end. */
+		for (index = 0U; index < VCODEC_CABAC_REFILL_BYTES; index++) {
+			next <<= VCODEC_CABAC_BYTE_BITS;
+			if (engine->position + index < engine->size)
+				next |= engine->data[engine->position + index];
+		}
+	}
+
+	/* Appends the bytes below the bits already read ahead. */
+	engine->offset = (engine->offset << (VCODEC_CABAC_REFILL_BYTES * VCODEC_CABAC_BYTE_BITS)) | next;
+	engine->position += VCODEC_CABAC_REFILL_BYTES;
+	engine->bits_left += (int)(VCODEC_CABAC_REFILL_BYTES * VCODEC_CABAC_BYTE_BITS);
+}
+#else
 /*
  * Reads one more byte ahead when fewer than VCODEC_CABAC_AHEAD_MIN bits are left.
  *
@@ -213,6 +289,7 @@ vcodec_cabac_ahead(
 	engine->position += wanted;
 	engine->bits_left += (int)(VCODEC_CABAC_BYTE_BITS & wanted_mask);
 }
+#endif
 
 /*
  * Sets error when the 9-bit model of the clauses has consumed a bit past
@@ -275,8 +352,8 @@ vcodec_cabac_decision_nocheck(
 	uint32_t range_lps;
 	uint32_t range_mps;
 	uint32_t range;
-	uint32_t range_scaled;
-	uint32_t offset;
+	vcodec_cabac_window range_scaled;
+	vcodec_cabac_window offset;
 	int bits_left;
 
 	/* Reads the context variable: pStateIdx in bits 0..5, valMPS in bit 6. */
@@ -293,7 +370,7 @@ vcodec_cabac_decision_nocheck(
 	quantized = (range >> 6) & 3U;
 	range_lps = vcodec_cabac_range_lps[state_idx][quantized];
 	range_mps = range - range_lps;
-	range_scaled = range_mps << bits_left;
+	range_scaled = (vcodec_cabac_window)range_mps << bits_left;
 
 	/* The least probable symbol takes the upper part of the interval: codIOffset at or above the most probable part. */
 	lps = 0U;
@@ -308,7 +385,7 @@ vcodec_cabac_decision_nocheck(
 	 * at its part.
 	 */
 	lps_mask = 0U - lps;
-	offset -= range_scaled & lps_mask;
+	offset -= range_scaled & (0U - (vcodec_cabac_window)lps);
 	range = range_mps ^ ((range_mps ^ range_lps) & lps_mask);
 	bin = (packed >> VCODEC_CABAC_MPS_SHIFT) ^ lps;
 	*context = vcodec_cabac_next_state[lps][packed];
@@ -381,14 +458,14 @@ vcodec_cabac_bypass_nocheck(
 	struct vcodec_cabac *engine)
 {
 	unsigned bin;
-	uint32_t range_scaled;
+	vcodec_cabac_window range_scaled;
 
 	/* Makes sure the bit this bin consumes is already read ahead. */
 	vcodec_cabac_ahead(engine);
 
 	/* Shifts one bit into codIOffset: that only lowers the read-ahead count. */
 	engine->bits_left--;
-	range_scaled = engine->range << engine->bits_left;
+	range_scaled = (vcodec_cabac_window)engine->range << engine->bits_left;
 
 	/* Decides the bin by comparing codIOffset with codIRange. */
 	bin = 0U;

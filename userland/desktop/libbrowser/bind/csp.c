@@ -219,7 +219,7 @@ static int csp_policy_decide(struct csp_check *check, const struct bind_csp_poli
 static int csp_pick(const struct bind_csp_policy *policy, const struct csp_kind *kind, int *position);
 static int csp_message(struct csp_check *check, const struct bind_csp_policy *policy, const struct csp_kind *kind, int position, struct wb_buffer *message);
 static int csp_blocked_uri(struct csp_check *check, struct wb_buffer *out);
-static int csp_form_uri(struct csp_check *check, struct wb_buffer *out);
+static int csp_report_uri(struct csp_check *check, struct wb_buffer *out);
 static int csp_frame_uri(struct csp_check *check, int console, struct wb_buffer *out);
 static int csp_event_string(struct bind_window *window, struct csp_event_values *event, const char *text, size_t length);
 static void csp_event_trace(struct vm_heap *heap, void *context);
@@ -736,6 +736,10 @@ csp_check_run(
 		if (trusted != NULL && !policy->report_only)
 			*trusted = 0;
 
+		/* The one asking may have to ask again where the violation can be told. */
+		if (request->violated != NULL)
+			*request->violated = 1;
+
 		/* A violation is told to the console and to the page, unless the request asks quietly. */
 		if (!request->quiet) {
 			error = csp_report(&check, policy, kind, position);
@@ -857,6 +861,35 @@ bind_csp_list_matches(
 	}
 
 	/* Failed: no expression covered the URL, or the list was empty. */
+	return 0;
+}
+
+/*
+ * Tells what a picture or other resource of a kind is judged by in a window: the window's number when one of its
+ * policies (a reporting one too, which has to tell) has a directive for the kind, 0 when none has or there is no
+ * window.  A caller keeps what was judged for one window apart from another's by this.
+ */
+uint64_t
+bind_csp_governs(
+	const struct bind_window *window,
+	enum bind_csp_kind kind)
+{
+	size_t index;
+	int position;
+	int picked;
+
+	/* A window under no policy judges nothing. */
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+
+	/* The first policy with a directive that answers the kind is enough. */
+	for (index = 0; index < window->csp_count; index++) {
+		picked = csp_pick(window->csp[index], &csp_kinds[kind], &position);
+		if (picked)
+			return window->number;
+	}
+
+	/* Succeeded: no policy looks at the kind. */
 	return 0;
 }
 
@@ -1146,7 +1179,7 @@ bind_csp_form_rules(
 	request.kind = BIND_CSP_FORM;
 	request.url = url;
 	csp_check_open(&check, NULL, &request);
-	error = csp_form_uri(&check, out);
+	error = csp_report_uri(&check, out);
 	csp_check_close(&check);
 	if (error != 0)
 		return error;
@@ -1271,7 +1304,7 @@ bind_csp_form_redirected(
 	csp_check_open(&decide, window, &reached);
 	wb_buffer_init(&shown);
 	wb_buffer_init(&action);
-	error = csp_form_uri(&decide, &shown);
+	error = csp_report_uri(&decide, &shown);
 	if (error == 0)
 		error = wb_buffer_append(&action, action_text, action_length);
 
@@ -2823,10 +2856,13 @@ csp_message(
 		else if (action == BIND_CSP_FRAME)
 			what = "Framing";
 
-		/* A frame's URL is shown as its event shows it (with a slash after an origin). */
+		/* A URL is shown as its event shows it (a frame's with a slash after an origin), but a form's, which is told whole. */
 		wb_buffer_init(&shown);
-		if (action == BIND_CSP_FRAME) {
-			error = csp_frame_uri(check, 1, &shown);
+		if (action != BIND_CSP_FORM) {
+			if (action == BIND_CSP_FRAME)
+				error = csp_frame_uri(check, 1, &shown);
+			else
+				error = csp_report_uri(check, &shown);
 			if (error != 0) {
 				wb_buffer_release(&shown);
 				return error;
@@ -2864,7 +2900,7 @@ csp_message(
 	return 0;
 }
 
-/* Gives what the event's blockedURI says: inline, eval, the origin of a frame's URL, or the URL. */
+/* Gives what the event's blockedURI says: inline, eval, the origin of a frame's URL, or the URL as a report may show it. */
 static int
 csp_blocked_uri(
 	struct csp_check *check,
@@ -2890,14 +2926,8 @@ csp_blocked_uri(
 		return error;
 	}
 
-	/* A form's URL is shown without what it may carry that names its user. */
-	if (check->request->kind == BIND_CSP_FORM) {
-		error = csp_form_uri(check, out);
-		return error;
-	}
-
-	/* Anything else shows its URL, the one asked for when it was redirected. */
-	error = wb_buffer_append_string(out, check->request->asked != NULL ? check->request->asked : check->request->url);
+	/* Any other URL is shown without what it may carry that names its user. */
+	error = csp_report_uri(check, out);
 	if (error != 0)
 		return error;
 
@@ -2906,19 +2936,32 @@ csp_blocked_uri(
 }
 
 /*
- * Gives what a form's violation shows of its URL: a web URL without its
- * credentials and fragment, and only the scheme of any other (javascript:,
- * data:, mailto:).
+ * Gives what the violation of an action that has a URL shows of it (CSP 3 5.4): a web URL without
+ * its credentials and fragment, and only the scheme of any other (javascript:, data:, mailto:).  A redirected action
+ * shows the URL it asked for: the one reached may tell the page what another origin answered.
  */
 static int
-csp_form_uri(
+csp_report_uri(
 	struct csp_check *check,
 	struct wb_buffer *out)
 {
+	struct csp_check asked;
+	struct bind_csp_request request;
 	struct net_url shown;
 	char empty[1];
 	int web;
 	int error;
+
+	/* A redirected action's is the URL it asked for. */
+	if (check->request->asked != NULL) {
+		request = *check->request;
+		request.url = request.asked;
+		request.asked = NULL;
+		csp_check_open(&asked, check->window, &request);
+		error = csp_report_uri(&asked, out);
+		csp_check_close(&asked);
+		return error;
+	}
 
 	/* A URL that cannot be read shows nothing. */
 	error = csp_request_url(check);
@@ -2976,7 +3019,7 @@ csp_frame_uri(
 		if (console)
 			error = wb_buffer_append_string(out, check->request->url);
 		else
-			error = csp_form_uri(check, out);
+			error = csp_report_uri(check, out);
 		return error;
 	}
 

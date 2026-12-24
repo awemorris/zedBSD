@@ -3910,8 +3910,6 @@ bind_window_post(
 	vm_value option;
 	vm_value event_value;
 	vm_value source;
-	vm_value timer_args[2];
-	vm_value ignored;
 	int present;
 	int is_object;
 	int option_cell;
@@ -4026,9 +4024,7 @@ bind_window_post(
 	roots[3] = &deliver->object.cell;
 	deliver->data = event_value;
 	vm_heap_barrier_value(realm->heap, &deliver->object.cell, event_value);
-	timer_args[0] = vm_value_cell(deliver);
-	timer_args[1] = vm_value_int32(0);
-	status = bind_set_timeout(window->realm, vm_value_cell(window->realm->global), timer_args, 2, &ignored);
+	status = bind_timer_start(window->realm, vm_value_cell(deliver), 0.0, 0U);
 
 cleanup:
 	/* Release exactly the temporary roots registered by this call. */

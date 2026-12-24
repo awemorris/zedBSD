@@ -1274,7 +1274,7 @@ node_text_content_get(
 	    node->type == DOM_PROCESSING_INSTRUCTION ||
 	    node->type == DOM_COMMENT ||
 	    node->type == DOM_ATTRIBUTE) {
-		status = node_value_get(realm, this_value, args, count, result);
+		status = vm_native_run(realm, node_value_get, this_value, args, count, result);
 		return status;
 	}
 
@@ -1367,7 +1367,7 @@ node_text_content_set(
 	    node->type == DOM_PROCESSING_INSTRUCTION ||
 	    node->type == DOM_COMMENT ||
 	    node->type == DOM_ATTRIBUTE) {
-		status = node_value_set(realm, this_value, args, count, result);
+		status = vm_native_run(realm, node_value_set, this_value, args, count, result);
 		return status;
 	}
 

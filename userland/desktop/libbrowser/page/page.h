@@ -204,11 +204,11 @@ struct page_scan {
 
 /* How a page's canvases draw (BROWSER_CANVAS, read once for the process). */
 enum page_canvas_mode {
-	/* As the program decides: today their own pixels. */
+	/* A record where the view's GPU draws it (paint_gpu_canvas_edge), else their own pixels. */
 	PAGE_CANVAS_AUTO,
 	/* Into their own pixels. */
 	PAGE_CANVAS_CPU,
-	/* A record of the drawing in place of pixels, where it may. */
+	/* A record of the drawing in place of pixels, where it may, with or without a GPU. */
 	PAGE_CANVAS_RECORD
 };
 
@@ -1353,6 +1353,8 @@ void page_pdf_suspend(struct page *page);
 void page_pdf_resume(struct page *page);
 int page_load_file(struct page *page, const char *path);
 int page_load_location(struct page *page, const char *location);
+/* Tells whether the path of an about: URL is about:blank's. */
+int page_path_blank(const char *path);
 int page_dump_dom(const struct page *page, struct wb_buffer *out);
 int page_dump_style(struct page *page, struct wb_buffer *out);
 int page_open_fonts(struct page *page, const struct text_font_paths *paths);
@@ -1387,6 +1389,13 @@ unsigned page_policy_sandbox(const char *headers, size_t headers_length);
 int page_policy_attachment(const char *headers, size_t headers_length);
 /* Tells whether a response's X-Content-Type-Options forbids telling its type from its bytes (frame-policy.c). */
 int page_policy_nosniff(const char *headers, size_t headers_length);
+/*
+ * Asks the img-src policy of a window (asker; NULL: the page's) whether it refuses a picture's location, or the URL
+ * redirects reached from it (reached; NULL: none), and tells the violation unless quiet is set.  *refused is 1 when it
+ * does, and when it cannot be asked; with quiet set it is 1 for the violation of a policy that only reports too, which is
+ * told by asking again without quiet.  Returns 0, or an error number (images.c).
+ */
+int page_image_policy(struct page *page, struct bind_window *asker, const char *location, const char *reached, int quiet, int *refused);
 /* Notes the policies an <object>'s data is judged by, before a fetch of it, unless they are noted already (images.c). */
 void page_object_note_policies(struct dom_element *element);
 /* Tells whether a response that forbids sniffing is refused, for its declared type, to a classic script or a style sheet (frame-policy.c). */
@@ -1557,6 +1566,7 @@ int page_fonts_declare(void *context, struct dom_document *document, const uint1
 int page_fonts_state(void *context, struct dom_document *document, uint32_t id);
 void page_fonts_drop(void *context, struct dom_document *document, uint32_t id);
 void page_fonts_release(struct page *page);
+struct text_system *page_text_system(void *context);
 
 /* Scripts, events and time (script.c). */
 int page_start_scripts(struct page *page);
@@ -2264,7 +2274,6 @@ void page_paint_pixels_taken(struct page *page);
 int page_paint_pixels_follow(const struct page *page);
 void page_paint_pixels_same(struct page *page);
 const struct img_bitmap *page_element_bitmap(void *context, struct dom_element *element, unsigned *flags);
-struct text_system *page_text_system(void *context);
 int page_images_checkpoint(struct page *page);
 int page_images_waiting(const struct page *page);
 

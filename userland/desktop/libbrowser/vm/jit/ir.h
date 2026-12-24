@@ -136,6 +136,49 @@ enum vm_jit_ir_op {
 	VM_JIT_IR_THROWS,
 	VM_JIT_IR_LEAVE,	/* an instruction that always throws */
 	VM_JIT_IR_EXITS,	/* leaves to the baseline code at its state (a later pass makes it) */
+
+	/*
+	 * The typed operations (typed.h, which says what each does), in the
+	 * order of typed.c's table: a later pass makes them of the
+	 * instructions' nodes.  Their marks come from the nodes' table, not
+	 * from an opcode's row; they read and write no memory.
+	 */
+	VM_JIT_IR_CHECK_INT32,
+	VM_JIT_IR_CHECK_NUMBER,
+	VM_JIT_IR_CHECK_BOOL,
+	VM_JIT_IR_INT32_TO_DOUBLE,
+	VM_JIT_IR_DOUBLE_TO_INT32,
+	VM_JIT_IR_WRAP_INT32,
+	VM_JIT_IR_ADD_INT32,
+	VM_JIT_IR_SUB_INT32,
+	VM_JIT_IR_MUL_INT32,
+	VM_JIT_IR_MOD_INT32,
+	VM_JIT_IR_NEG_INT32,
+	VM_JIT_IR_ADD_DOUBLE,
+	VM_JIT_IR_SUB_DOUBLE,
+	VM_JIT_IR_MUL_DOUBLE,
+	VM_JIT_IR_DIV_DOUBLE,
+	VM_JIT_IR_MOD_DOUBLE,
+	VM_JIT_IR_NEG_DOUBLE,
+	VM_JIT_IR_AND_INT32,
+	VM_JIT_IR_OR_INT32,
+	VM_JIT_IR_XOR_INT32,
+	VM_JIT_IR_SHL_INT32,
+	VM_JIT_IR_SAR_INT32,
+	VM_JIT_IR_SHR_INT32,
+	VM_JIT_IR_NOT_INT32,
+	VM_JIT_IR_LT_INT32,
+	VM_JIT_IR_LE_INT32,
+	VM_JIT_IR_EQ_INT32,
+	VM_JIT_IR_LT_DOUBLE,
+	VM_JIT_IR_LE_DOUBLE,
+	VM_JIT_IR_EQ_DOUBLE,
+	VM_JIT_IR_NOT_BOOL,
+	VM_JIT_IR_TRUTH_INT32,
+	VM_JIT_IR_TRUTH_DOUBLE,
+	VM_JIT_IR_BOX_INT32,
+	VM_JIT_IR_BOX_BOOL,
+	VM_JIT_IR_BOX_DOUBLE,
 	VM_JIT_IR_OP_COUNT
 };
 

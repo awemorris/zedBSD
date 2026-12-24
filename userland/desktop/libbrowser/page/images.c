@@ -173,6 +173,11 @@ struct page_image_variant {
 struct page_image {
 	char *location;
 	int mode;
+	/*
+	 * The number of the window whose img-src the picture was asked under, which keeps it apart from other windows'
+	 * (bind_csp_governs; 0: no policy judges it, and every window under none shares it).
+	 */
+	uint64_t governed;
 	/* The hash of the location and mode the index finds the image by. */
 	uint32_t location_hash;
 	struct img_bitmap bitmap;
@@ -327,14 +332,20 @@ struct page_image_watch {
 	char *location;
 	int mode;
 	struct bind_origin requester;
+	uint64_t governed;
 };
 
-/* A location and CORS mode a work lent to the style thread met new, for the page's thread to fetch, and the window of the document that asked (NULL: the page's). */
+/*
+ * A location and CORS mode a work lent to the style thread met new, for the page's thread to fetch, the window of the
+ * document that asked (NULL: the page's), and the window that judges it with its number in the table (asker NULL: the page's).
+ */
 struct images_deferred {
 	char *location;
 	int mode;
 	int policy;
 	struct bind_window *window;
+	struct bind_window *asker;
+	uint64_t governed;
 	const char *initiator;
 };
 
@@ -360,8 +371,14 @@ static void images_media_env(const struct page *page, const struct dom_document 
 static int images_text_units(const struct vm_string *value, struct wb_units *units);
 static int images_mode(const struct dom_element *element);
 static int images_object_refused(const struct dom_element *element, const char *url, int redirected, int *refused);
-static struct page_image *images_find(const struct page *page, const char *location, int mode, const struct bind_origin *requester);
-static int images_others(const struct page_image *image, const struct bind_origin *requester);
+static int images_policy_url(const char *url, struct wb_buffer *from_path, const char **named);
+static struct bind_window *images_governed_window(const struct page *page, uint64_t governed);
+static int images_judge_reached(const struct page_image *image, struct bind_window *asker, const char *reached, int error);
+static struct page_image *images_find(const struct page *page, const char *location, int mode, const struct bind_origin *requester, uint64_t governed);
+static int images_others(const struct page_image *image, const struct bind_origin *requester, uint64_t governed);
+static uint64_t images_document_governed(const struct page *page, const struct dom_document *document);
+static uint64_t images_element_governed(const struct page *page, const struct dom_element *element);
+static uint64_t images_kept_governed(const struct page *page, const struct dom_element *element, const char *location);
 static uint32_t images_index_hash(const char *location, int mode);
 static void images_index_add(struct page *page, struct page_image *image);
 static void images_index_make(struct page *page);
@@ -376,7 +393,8 @@ static int images_load(struct page *page, const struct dom_element *element);
 static int images_lazy_waits(const struct page *page, const struct dom_element *element, int update);
 static int images_has_source(const struct dom_element *element);
 static const struct img_bitmap *images_svg(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
-static int images_fetch(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window, const char *initiator, struct page_image **loaded);
+static int images_fetch(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window,
+    struct bind_window *asker, uint64_t governed, const char *initiator, struct page_image **loaded);
 static void images_origin_record(struct page_image *image, const char *final_url, const char *headers, size_t headers_length);
 static int images_origin_text(const char *url, int *web, struct wb_buffer *origin);
 static void images_svg_paint(struct page *page, const struct dom_element *element, struct text_system *text, struct css_engine *css, const struct css_style *style, struct page_svg_paint *paint);
@@ -384,7 +402,7 @@ static const char *images_header_value(const char *headers, size_t length, const
 static int images_clean(const struct page_image *image, const struct bind_origin *origin);
 static void images_cors_check(struct page *page, struct page_image *image);
 static struct page_image *images_of_element(struct page *page, const struct dom_element *element);
-static int images_defer(struct page *page, const char *location, int mode, int policy, struct bind_window *window, const char *initiator);
+static int images_defer(struct page *page, const char *location, int mode, int policy, struct bind_window *window, struct bind_window *asker, uint64_t governed, const char *initiator);
 static void images_arrived(void *context, struct net_request *request);
 static int images_on_way(const struct page_image *image);
 static int images_probe_size(struct page_image *image, const unsigned char *bytes, size_t length);
@@ -421,8 +439,9 @@ static const struct img_bitmap *images_svg_mask(struct page *page, struct css_en
 static void images_svg_mask_refresh(struct page *page, struct page_image *image, const struct dom_element *element);
 static const struct img_bitmap *images_svg_mask_draw(struct page *page, struct page_image *image, const struct layout_box *box, int width, int height);
 static const struct dom_element *images_svg_mask_names(const struct page_image *image, struct dom_document *document, const struct css_style *style);
-static int images_watch(struct page *page, struct dom_element *element, const char *location, int mode, const struct bind_origin *requester);
-static int images_fetch_as(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window, int resource, const char *initiator, struct page_image **loaded);
+static int images_watch(struct page *page, struct dom_element *element, const char *location, int mode, const struct bind_origin *requester, uint64_t governed);
+static int images_fetch_as(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window,
+    struct bind_window *asker, uint64_t governed, int resource, const char *initiator, struct page_image **loaded);
 static int images_svg_resource(struct page *page, const struct dom_element *use);
 static void images_svg_document(struct page *page, struct page_image *image, const unsigned char *bytes, size_t length);
 static void images_svg_usable(struct page *page, struct page_image *image);
@@ -499,7 +518,8 @@ page_images_fetch_deferred(
 			requester = &page->origin;
 			if (deferred->window != NULL)
 				requester = bind_window_origin(deferred->window);
-			error = images_fetch(page, deferred->location, deferred->mode, requester, deferred->policy, deferred->window, deferred->initiator, &image);
+			error = images_fetch(page, deferred->location, deferred->mode, requester, deferred->policy, deferred->window, deferred->asker, deferred->governed,
+			    deferred->initiator, &image);
 			/* A style's URL (the style thread meets no other), which no watched <img> tells the layout of. */
 			if (error == 0)
 				image->unwatched_use = 1;
@@ -539,7 +559,7 @@ page_svg_image(
 	error = images_svg_location(page, element, &location, &found);
 	image = NULL;
 	if (error == 0 && found)
-		image = images_find(page, wb_buffer_string(&location), page_cors_mode(element), images_element_origin(page, element));
+		image = images_find(page, wb_buffer_string(&location), page_cors_mode(element), images_element_origin(page, element), images_element_governed(page, element));
 	wb_buffer_release(&location);
 	if (image == NULL ||
 	    image->failed ||
@@ -802,9 +822,10 @@ page_image_by_url(
 		return NULL;
 	}
 
-	/* The image of that location, loaded now when it is new. */
+	/* The image of that location, loaded now when it is new.  The document's policies judge it. */
 	requester = images_style_requester(page, document, wb_buffer_string(&location), &window);
-	error = images_fetch(page, wb_buffer_string(&location), IMAGES_MODE_NONE, requester, 0, window, "css", &image);
+	error = images_fetch(page, wb_buffer_string(&location), IMAGES_MODE_NONE, requester, 0, window, images_document_window(page, document),
+	    images_document_governed(page, document), "css", &image);
 	wb_buffer_release(&location);
 	if (error == 0)
 		image->unwatched_use = 1;
@@ -855,7 +876,7 @@ page_image_url_pending(
 
 	/* The image of that location, when the table has it, and whether its request is still on its way. */
 	requester = images_style_requester(page, document, wb_buffer_string(&location), &window);
-	image = images_find(page, wb_buffer_string(&location), IMAGES_MODE_NONE, requester);
+	image = images_find(page, wb_buffer_string(&location), IMAGES_MODE_NONE, requester, images_document_governed(page, document));
 	wb_buffer_release(&location);
 	pending = image != NULL && images_on_way(image);
 
@@ -1213,6 +1234,73 @@ images_document_origin(
 	if (window == NULL || document == page->document)
 		return &page->origin;
 	return bind_window_origin(window);
+}
+
+/*
+ * Tells what the table keeps the pictures a document asks for apart by: its window's number when a policy of it judges
+ * images (the page's window for the page's own document), else 0 (a document with no live window is judged by none).
+ */
+static uint64_t
+images_document_governed(
+	const struct page *page,
+	const struct dom_document *document)
+{
+	const struct bind_window *window;
+
+	/* The window whose policies judge what the document asks for. */
+	window = document->view;
+	if (document == page->document)
+		window = page->window;
+	else if (window != NULL && window->detached)
+		window = NULL;
+	return bind_csp_governs(window, BIND_CSP_IMG);
+}
+
+/* The same for an element's picture; an HTML <object>'s is judged by object-src (images_object_refused), not by img-src. */
+static uint64_t
+images_element_governed(
+	const struct page *page,
+	const struct dom_element *element)
+{
+	/* An <object>'s data is object-src's. */
+	if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_OBJECT)
+		return 0;
+
+	/* Any other element's is its document's. */
+	return images_document_governed(page, element->node.document);
+}
+
+/*
+ * Tells what the table keeps the picture an element shows under: what governs its document (images_element_governed),
+ * or 0 for an <img> whose picture was taken before a policy came to its document, for a policy takes back nothing that
+ * was loaded.  A picture under a 0 this gives in place of the document's is in the table already, so that nothing is
+ * fetched unjudged.
+ */
+static uint64_t
+images_kept_governed(
+	const struct page *page,
+	const struct dom_element *element,
+	const char *location)
+{
+	const struct page_image *image;
+	uint64_t governed;
+	uint32_t hash;
+
+	/* No policy governs the document, or the element took nothing before one did. */
+	governed = images_element_governed(page, element);
+	if (governed == 0 || !element->image_watched || element->image_ungoverned == 0)
+		return governed;
+
+	/* Another location than the one it took is judged. */
+	hash = images_index_hash(location, images_mode(element));
+	if (hash != element->image_ungoverned)
+		return governed;
+
+	/* The picture taken before. */
+	image = images_find(page, location, images_mode(element), images_element_origin(page, element), 0);
+	if (image != NULL)
+		return 0;
+	return governed;
 }
 
 /* Tells the window a document makes its requests from: a frame's, or NULL for the page's own document (or one without a live window). */
@@ -1928,7 +2016,7 @@ images_picture(
 		wb_buffer_release(&location);
 		return error;
 	}
-	image = images_find(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element));
+	image = images_find(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), images_kept_governed(page, element, wb_buffer_string(&location)));
 	if (image == NULL || image->failed || images_on_way(image)) {
 		wb_buffer_release(&location);
 		return 0;
@@ -2020,20 +2108,14 @@ images_object_refused(
 		return 0;
 	}
 
-	/* A local file's path is named by its file: URL, as for a script. */
+	/* The request; a local file's path is named by its file: URL, as for a script. */
 	wb_buffer_init(&from_path);
 	memset(&request, 0, sizeof(request));
 	request.kind = BIND_CSP_OBJECT;
-	request.url = url;
 	request.redirected = redirected;
 	request.quiet = 1;
 	request.policies = policies;
-	error = 0;
-	if (wb_os_path_is_absolute(url)) {
-		error = net_url_from_file_path(url, &from_path);
-		if (error == 0)
-			request.url = wb_buffer_string(&from_path);
-	}
+	error = images_policy_url(url, &from_path, &request.url);
 
 	/* Asks. */
 	allowed = 1;
@@ -2047,6 +2129,138 @@ images_object_refused(
 
 	/* Succeeded: refused says what the policies decided. */
 	return 0;
+}
+
+/* Names a URL as the policies see it: a local file's path is its file: URL, as for a script.  Returns 0, or an error number. */
+static int
+images_policy_url(
+	const char *url,
+	struct wb_buffer *from_path,
+	const char **named)
+{
+	int error;
+
+	/* Anything but a path is named as it is. */
+	*named = url;
+	if (!wb_os_path_is_absolute(url))
+		return 0;
+
+	/* A path is named by its file: URL. */
+	error = net_url_from_file_path(url, from_path);
+	if (error == 0)
+		*named = wb_buffer_string(from_path);
+	return error;
+}
+
+/*
+ * Asks the img-src policy of a window whether it refuses a picture: see page.h.  A redirected one is asked of the URL
+ * reached, and the violation shows the location asked for.  A quiet asking takes a policy that only reports for one that
+ * refuses, so that the violation is told by asking again.
+ */
+int
+page_image_policy(
+	struct page *page,
+	struct bind_window *asker,
+	const char *location,
+	const char *reached,
+	int quiet,
+	int *refused)
+{
+	struct bind_csp_request request;
+	struct bind_window *window;
+	struct wb_buffer asked_path;
+	struct wb_buffer reached_path;
+	int allowed;
+	int violated;
+	int error;
+
+	/* A window under no policy refuses nothing. */
+	*refused = 0;
+	window = asker;
+	if (window == NULL)
+		window = page->window;
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+
+	/* The request: the location, or the URL it was redirected to. */
+	wb_buffer_init(&asked_path);
+	wb_buffer_init(&reached_path);
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_IMG;
+	request.quiet = quiet;
+	violated = 0;
+	if (quiet)
+		request.violated = &violated;
+	error = images_policy_url(location, &asked_path, &request.url);
+	if (error == 0 && reached != NULL) {
+		request.asked = request.url;
+		request.redirected = 1;
+		error = images_policy_url(reached, &reached_path, &request.url);
+	}
+
+	/* Asks; what cannot be asked is refused. */
+	allowed = 0;
+	if (error == 0)
+		error = bind_csp_check(window, &request, &allowed, NULL);
+	wb_buffer_release(&asked_path);
+	wb_buffer_release(&reached_path);
+	if (error != 0 || !allowed || violated)
+		*refused = 1;
+
+	/* Succeeded or failed as the asking does. */
+	return error;
+}
+
+/* Finds the live window of the page that has the number a governed picture is kept by; NULL when it is gone. */
+static struct bind_window *
+images_governed_window(
+	const struct page *page,
+	uint64_t governed)
+{
+	struct bind_window *window;
+
+	/* The page's list has every window of its documents and frames. */
+	for (window = page->windows; window != NULL; window = window->list_next) {
+		if (!window->detached && window->number == governed)
+			break;
+	}
+	return window;
+}
+
+/*
+ * Judges where the redirects of a governed picture went (reached: the URL it ended at, or the one they were stopped
+ * at), telling the window that asked (asker; NULL: it is gone, nothing is told) of a violation.  error is how the
+ * fetch ended so far.  Returns EPERM when the URL is refused, the error of an asking that failed, else error.
+ */
+static int
+images_judge_reached(
+	const struct page_image *image,
+	struct bind_window *asker,
+	const char *reached,
+	int error)
+{
+	size_t asked_length;
+	size_t reached_length;
+	int refused;
+	int failed;
+
+	/* Only a fetch that reached a URL, or was stopped before one, went anywhere. */
+	if (asker == NULL || reached == NULL || reached[0] == '\0' || (error != 0 && error != EPERM))
+		return error;
+
+	/* The location asked for, its fragment aside, was judged before it was fetched. */
+	asked_length = strcspn(image->location, "#");
+	reached_length = strcspn(reached, "#");
+	if (asked_length == reached_length && memcmp(image->location, reached, asked_length) == 0)
+		return error;
+
+	/* Asks of the URL reached. */
+	failed = page_image_policy(image->page, asker, image->location, reached, 0, &refused);
+	if (failed != 0)
+		return failed;
+	if (refused)
+		return EPERM;
+	return error;
 }
 
 /*
@@ -2088,14 +2302,16 @@ page_cors_mode(
 /*
  * Finds an image of the table by its location and CORS mode, and for a CORS
  * mode or an object URL by the origin that asks for it (the response answers
- * that origin, and another origin may not read an object URL).
+ * that origin, and another origin may not read an object URL).  Only one asked
+ * under the same window's img-src (governed) answers.
  */
 static struct page_image *
 images_find(
 	const struct page *page,
 	const char *location,
 	int mode,
-	const struct bind_origin *requester)
+	const struct bind_origin *requester,
+	uint64_t governed)
 {
 	struct page_image *image;
 	size_t index;
@@ -2112,7 +2328,7 @@ images_find(
 			image = page->images_index[index];
 			if (image->location_hash != hash || image->mode != mode || strcmp(image->location, location) != 0)
 				continue;
-			others = images_others(image, requester);
+			others = images_others(image, requester, governed);
 			if (others)
 				continue;
 			return image;
@@ -2126,7 +2342,7 @@ images_find(
 		differs = strcmp(image->location, location);
 		if (differs != 0 || image->mode != mode)
 			continue;
-		others = images_others(image, requester);
+		others = images_others(image, requester, governed);
 		if (others)
 			continue;
 		return image;
@@ -2137,17 +2353,23 @@ images_find(
 }
 
 /*
- * Tells whether an entry of the table, found by its location and mode, is another origin's than the one asking: an
- * object URL's Blob is read only by its origin (opaque origins differ though all are written "null"), and a CORS
- * mode's response answers one origin.  A web picture without a CORS mode is every origin's.
+ * Tells whether an entry of the table, found by its location and mode, is another's than the one asking: one asked
+ * under another window's img-src (governed), an object URL's Blob is read only by its origin (opaque origins differ
+ * though all are written "null"), and a CORS mode's response answers one origin.  A web picture without a CORS mode
+ * that no policy judged is every origin's.
  */
 static int
 images_others(
 	const struct page_image *image,
-	const struct bind_origin *requester)
+	const struct bind_origin *requester,
+	uint64_t governed)
 {
 	int blob;
 	int same;
+
+	/* What one window's policies judged is that window's. */
+	if (image->governed != governed)
+		return 1;
 
 	/* An object URL's entry is its requester origin's, in every mode. */
 	blob = strncmp(image->location, "blob:", 5U) == 0;
@@ -2293,7 +2515,7 @@ images_watch_holds(
 		watch = *(struct page_image_watch **)wb_vector_at(&page->image_watches, index);
 		if (watch->element != element)
 			continue;
-		watched = images_find(page, watch->location, watch->mode, &watch->requester);
+		watched = images_find(page, watch->location, watch->mode, &watch->requester, watch->governed);
 		return watched == image;
 	}
 
@@ -2312,6 +2534,7 @@ images_load(
 {
 	struct wb_buffer location;
 	struct page_image *known;
+	uint64_t governed;
 	float density;
 	int responsive;
 	int found;
@@ -2342,8 +2565,13 @@ images_load(
 	}
 
 	/* The location's image, fetched when it is new. */
+	governed = images_kept_governed(page, element, wb_buffer_string(&location));
 	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), bind_element_referrer_policy(element),
-	    images_element_window(page, element), images_initiator(element), &known);
+	    images_element_window(page, element), images_element_window(page, element), governed, images_initiator(element), &known);
+
+	/* A source chosen again under no policy is what the element took last. */
+	if (error == 0 && governed == 0 && element->image_watched)
+		((struct dom_element *)element)->image_ungoverned = images_index_hash(wb_buffer_string(&location), images_mode(element));
 	wb_buffer_release(&location);
 	if (error != 0)
 		return error;
@@ -2373,6 +2601,8 @@ images_load(
  * policy is the referrer policy its element names (a NET_REFERRER_*; 0:
  * the document's), and window that of the document that asks (NULL: the
  * page's), its referrer, which only the first fetch of a location uses.
+ * asker is the window whose img-src judges the picture (NULL: the page's)
+ * and governed its number in the table (0: no policy judges it).
  */
 static int
 images_fetch(
@@ -2382,10 +2612,12 @@ images_fetch(
 	const struct bind_origin *requester,
 	int policy,
 	struct bind_window *window,
+	struct bind_window *asker,
+	uint64_t governed,
 	const char *initiator,
 	struct page_image **loaded)
 {
-	return images_fetch_as(page, location, mode, requester, policy, window, 0, initiator, loaded);
+	return images_fetch_as(page, location, mode, requester, policy, window, asker, governed, 0, initiator, loaded);
 }
 
 /* Does images_fetch's work; resource tells that a <use> names an element of the document (svg_resource). */
@@ -2397,6 +2629,8 @@ images_fetch_as(
 	const struct bind_origin *requester,
 	int policy,
 	struct bind_window *window,
+	struct bind_window *asker,
+	uint64_t governed,
 	int resource,
 	const char *initiator,
 	struct page_image **loaded)
@@ -2408,27 +2642,49 @@ images_fetch_as(
 	struct net_response response;
 	struct net_send send;
 	const struct net_send *with;
+	struct wb_buffer rules;
 	char header[BIND_ORIGIN_TEXT_MAX + 16];
 	int64_t begun;
 	int borrower;
+	int inside;
 	int remote;
+	int refused;
 	int blob;
 	int same;
 	int error;
 
 	/* A location loaded before, well or not, is not fetched again. */
-	known = images_find(page, location, mode, requester);
+	known = images_find(page, location, mode, requester, governed);
 	if (known != NULL) {
 		*loaded = known;
 		return 0;
 	}
 
-	/* The style thread starts no fetch: an http or https image it meets new waits for its lender's thread (not yet, for the layout). */
+	/* How the location is read, and on which thread this runs. */
 	remote = net_loader_takes(location);
 	borrower = vm_thread_is_borrower();
 	blob = strncmp(location, "blob:", 5U) == 0;
-	if ((page->loader != NULL && remote && borrower) || (blob && borrower)) {
-		error = images_defer(page, location, mode, policy, window, initiator);
+
+	/* A work lent runs on the style thread, or on this one when the view has no such thread. */
+	inside = 0;
+	if (borrower || page->lending != 0)
+		inside = 1;
+
+	/*
+	 * A picture the window's img-src judges is judged once, as it enters the table: a refused one enters as failed and
+	 * nothing is asked for it.  A work lent cannot tell a violation (the event's values are cells, and a collection would
+	 * not see those the work holds), so it asks quietly and leaves a refused or reported one to be judged again after it.
+	 */
+	refused = 0;
+	if (governed != 0) {
+		error = page_image_policy(page, asker, location, NULL, inside, &refused);
+		if (error != 0)
+			return error;
+	}
+
+	/* The style thread starts no fetch: an http or https image it meets new waits for its lender's thread (not yet, for the layout). */
+	if ((inside && refused) || (page->loader != NULL && remote && borrower) || (blob && borrower)) {
+		error = images_defer(page, location, mode, policy, window, asker, governed, initiator);
 		if (error != 0)
 			return error;
 		return EAGAIN;
@@ -2449,6 +2705,7 @@ images_fetch_as(
 	/* An http or https image with a loader is fetched without blocking; it waits in the table meanwhile. */
 	image->page = page;
 	image->mode = mode;
+	image->governed = governed;
 	image->svg_resource = resource;
 	image->requester = *requester;
 	image->initiator = initiator;
@@ -2468,9 +2725,30 @@ images_fetch_as(
 			send.headers = header;
 		}
 	}
-	if (send.headers != NULL || send.credentials != NET_CREDENTIALS_INCLUDE)
+	/* A governed picture's redirects are asked of the policies before they are followed. */
+	wb_buffer_init(&rules);
+	if (governed != 0 && remote && !refused) {
+		error = bind_csp_hop_rules(asker != NULL ? asker : page->window, BIND_CSP_IMG, &rules);
+		if (error != 0) {
+			wb_buffer_release(&rules);
+			images_free(image);
+			return error;
+		}
+
+		/* Policies that only report give no rules.  A send keeps the fetch's kind (an image), which it would not by itself. */
+		if (rules.length != 0) {
+			send.hop_check = bind_csp_hop_refused;
+			send.hop_rules = wb_buffer_string(&rules);
+			send.keep_kind = 1;
+		}
+	}
+
+	/* A fetch with something of its own to send takes the send. */
+	if (send.headers != NULL || send.credentials != NET_CREDENTIALS_INCLUDE || send.hop_rules != NULL)
 		with = &send;
-	if (blob) {
+	if (refused) {
+		image->failed = 1;
+	} else if (blob) {
 		/*
 		 * An object URL's Blob comes from the script side, here on the page's thread (an unknown or revoked URL fails): the
 		 * window asking reads its own table and its frames' of its origin, and a requester of the page's origin reads the
@@ -2524,6 +2802,10 @@ images_fetch_as(
 			page_resource_timing_sync(page, image->initiator, image->location, wb_buffer_string(&response.url), response.status,
 			    (const char *)response.headers.data, response.headers.length, (const char *)response.content_type.data,
 			    response.content_type.length, response.body.length, begun, 0);
+
+		/* A governed picture is judged by where its redirects went, or were stopped. */
+		if (governed != 0 && response.url.length != 0)
+			error = images_judge_reached(image, asker != NULL ? asker : page->window, wb_buffer_string(&response.url), error);
 		if (error == 0 && (response.status < 200 || response.status > 299))
 			error = EINVAL;
 		if (error == 0)
@@ -2553,6 +2835,9 @@ images_fetch_as(
 			image->failed = 1;
 	}
 
+	/* The request has its own copy of the rules. */
+	wb_buffer_release(&rules);
+
 	/* The entry goes into the table. */
 	error = wb_vector_push(&page->images, &image);
 	if (error != 0) {
@@ -2567,7 +2852,7 @@ images_fetch_as(
 	return 0;
 }
 
-/* Keeps a location for the page's thread to fetch once the work lent to this thread came back (once). */
+/* Keeps a location for the page's thread to fetch once the outermost work lent is done (once). */
 static int
 images_defer(
 	struct page *page,
@@ -2575,6 +2860,8 @@ images_defer(
 	int mode,
 	int policy,
 	struct bind_window *window,
+	struct bind_window *asker,
+	uint64_t governed,
 	const char *initiator)
 {
 	struct images_deferred *kept;
@@ -2585,12 +2872,12 @@ images_defer(
 	int blob;
 	int error;
 
-	/* A location kept already is kept once (an object URL's once for each window that asks, whose origins may differ). */
+	/* A location kept already is kept once (an object URL's once for each window that asks, whose origins may differ; a judged one once for each window that judges). */
 	blob = strncmp(location, "blob:", 5U) == 0;
 	for (index = 0; index < page->images_deferred.count; index++) {
 		kept = wb_vector_at(&page->images_deferred, index);
 		order = strcmp(kept->location, location);
-		if (order == 0 && kept->mode == mode && (!blob || kept->window == window))
+		if (order == 0 && kept->mode == mode && kept->governed == governed && (!blob || kept->window == window))
 			return 0;
 	}
 
@@ -2602,6 +2889,8 @@ images_defer(
 	entry.mode = mode;
 	entry.policy = policy;
 	entry.window = window;
+	entry.asker = asker;
+	entry.governed = governed;
 	entry.initiator = initiator;
 	error = wb_vector_push(&page->images_deferred, &entry);
 	if (error != 0) {
@@ -2710,7 +2999,8 @@ images_svg_resource(
 	error = images_source_text(page, use, href, &location, &found);
 	image = NULL;
 	if (error == 0 && found && bind_origin_owns_url(&page->origin, wb_buffer_string(&location))) {
-		error = images_fetch_as(page, wb_buffer_string(&location), IMAGES_MODE_NONE, &page->origin, 0, NULL, 1, "other", &image);
+		error = images_fetch_as(page, wb_buffer_string(&location), IMAGES_MODE_NONE, &page->origin, 0, NULL, NULL,
+		    images_document_governed(page, page->document), 1, "other", &image);
 		if (error == 0 && !image->svg_resource) {
 			/* A picture known before: its markup, when it was an SVG document, is the document's. */
 			image->svg_resource = 1;
@@ -2802,7 +3092,7 @@ images_svg_picture(
 
 	/* The location's image, fetched when it is new. */
 	error = images_fetch(page, wb_buffer_string(&location), page_cors_mode(element), images_element_origin(page, element), bind_element_referrer_policy(element),
-	    images_element_window(page, element), images_initiator(element), &image);
+	    images_element_window(page, element), images_element_window(page, element), images_element_governed(page, element), images_initiator(element), &image);
 	wb_buffer_release(&location);
 	if (error != 0)
 		return error;
@@ -3509,6 +3799,8 @@ images_arrived(
 {
 	const struct net_response *response;
 	struct page_image *image;
+	struct bind_window *asker;
+	const char *reached;
 	size_t near_bytes;
 	int near;
 	int error;
@@ -3527,6 +3819,15 @@ images_arrived(
 	response = net_request_response(request);
 	if (image->timing_own)
 		page_resource_timing_request(image->page, image->initiator, image->location, request, 0);
+
+	/* A governed picture whose redirects went elsewhere is judged by where they went, or were stopped. */
+	if (image->governed != 0) {
+		reached = error == EPERM ? net_request_stopped(request) : NULL;
+		if (reached == NULL && response->url.length != 0)
+			reached = wb_buffer_string(&response->url);
+		asker = images_governed_window(image->page, image->governed);
+		error = images_judge_reached(image, asker, reached, error);
+	}
 	if (error == 0 && (response->status < 200 || response->status > 299))
 		error = EINVAL;
 
@@ -3734,7 +4035,7 @@ images_note_settled(
 	if (!whole && count != 0) {
 		for (index = 0; index < page->image_watches.count; index++) {
 			watch = *(struct page_image_watch **)wb_vector_at(&page->image_watches, index);
-			image = images_find(page, watch->location, watch->mode, &watch->requester);
+			image = images_find(page, watch->location, watch->mode, &watch->requester, watch->governed);
 			if (image == NULL || image->arriving < 2)
 				continue;
 
@@ -3969,7 +4270,7 @@ images_svg(
 	snprintf(location, sizeof(location), " svg:%p:%08x:%08x:%08x:%d:%d:%g:%d:%d:%g", (const void *)element, (unsigned)paint.color,
 	    (unsigned)paint.fill, (unsigned)paint.stroke, paint.fill_kind, paint.stroke_kind, (double)paint.font_size, paint.font_weight,
 	    paint.monospace, style != NULL ? (double)style->zoom_eff : 1.0);
-	image = images_find(page, location, IMAGES_MODE_NONE, NULL);
+	image = images_find(page, location, IMAGES_MODE_NONE, NULL, 0);
 	document = element->node.document;
 
 	/*
@@ -4160,7 +4461,7 @@ images_svg_mask(
 
 	/* The key starts with a space, which no resolved URL does, so a URL lookup never finds the record. */
 	snprintf(location, sizeof(location), " mask:%p:%d", (const void *)element, layer.mode);
-	image = images_find(page, location, IMAGES_MODE_NONE, NULL);
+	image = images_find(page, location, IMAGES_MODE_NONE, NULL, 0);
 
 	/* A new entry, of no size. */
 	if (image == NULL) {
@@ -4697,6 +4998,7 @@ page_image_host(
 	struct wb_buffer location;
 	size_t index;
 	float density;
+	uint64_t governed;
 	int responsive;
 	int known;
 	int found;
@@ -4750,7 +5052,7 @@ page_image_host(
 		if ((dom_attribute_ascii(element, "src") != NULL || dom_attribute_ascii(element, "srcset") != NULL ||
 		    (element->node.parent != NULL && dom_element_is(element->node.parent, DOM_NS_HTML, DOM_TAG_PICTURE))) && page->base != NULL) {
 			if (restart || !element->image_watched)
-				error = images_watch(page, element, IMAGES_NO_LOCATION, IMAGES_MODE_NONE, images_element_origin(page, element));
+				error = images_watch(page, element, IMAGES_NO_LOCATION, IMAGES_MODE_NONE, images_element_origin(page, element), images_element_governed(page, element));
 			if (error == 0 && state != NULL)
 				state->state = BIND_IMAGE_BROKEN;
 		}
@@ -4762,12 +5064,15 @@ page_image_host(
 		return error;
 	}
 
-	/* Its image, fetched when it is new. */
-	known = images_find(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element)) != NULL;
+	/* Its image, fetched when it is new (and judged by the policies of now when its source is taken up again). */
+	governed = images_element_governed(page, element);
+	if (!restart)
+		governed = images_kept_governed(page, element, wb_buffer_string(&location));
+	known = images_find(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), governed) != NULL;
 	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), bind_element_referrer_policy(element),
-	    images_element_window(page, element), "img", &image);
+	    images_element_window(page, element), images_element_window(page, element), governed, "img", &image);
 	if (error == 0 && (restart || !element->image_watched)) {
-		error = images_watch(page, element, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element));
+		error = images_watch(page, element, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), governed);
 		/* A frame's element watched for a picture that is there already: the layout kept of its document may be without it. */
 		if (error == 0 && element->node.document != page->document && !images_on_way(image) && dom_is_connected(&element->node)) {
 			element->node.document->images_generation++;
@@ -4946,7 +5251,7 @@ page_images_checkpoint(
 	framed = 0;
 	while (index < page->image_watches.count) {
 		watch = *(struct page_image_watch **)wb_vector_at(&page->image_watches, index);
-		image = images_find(page, watch->location, watch->mode, &watch->requester);
+		image = images_find(page, watch->location, watch->mode, &watch->requester, watch->governed);
 		if (image != NULL && images_on_way(image)) {
 			index++;
 			continue;
@@ -5102,7 +5407,7 @@ page_images_waiting(
 	/* Any watched element whose image is fetched. */
 	for (index = 0; index < page->image_watches.count; index++) {
 		watch = *(struct page_image_watch **)wb_vector_at(&page->image_watches, index);
-		image = images_find(page, watch->location, watch->mode, &watch->requester);
+		image = images_find(page, watch->location, watch->mode, &watch->requester, watch->governed);
 		if (image != NULL && images_on_way(image))
 			return 1;
 	}
@@ -5129,7 +5434,7 @@ page_images_ready(
 	decoding = 0;
 	for (index = 0; index < page->image_watches.count; index++) {
 		watch = *(struct page_image_watch **)wb_vector_at(&page->image_watches, index);
-		image = images_find(page, watch->location, watch->mode, &watch->requester);
+		image = images_find(page, watch->location, watch->mode, &watch->requester, watch->governed);
 		if (image == NULL)
 			return 1;
 		if (image->request != NULL)
@@ -5156,7 +5461,8 @@ images_watch(
 	struct dom_element *element,
 	const char *location,
 	int mode,
-	const struct bind_origin *requester)
+	const struct bind_origin *requester,
+	uint64_t governed)
 {
 	struct page_image_watch *watch;
 	char *copy;
@@ -5169,6 +5475,11 @@ images_watch(
 		return ENOMEM;
 	element->image_watched = 1;
 
+	/* What it takes under no policy stays its own when one comes later. */
+	element->image_ungoverned = 0;
+	if (governed == 0)
+		element->image_ungoverned = images_index_hash(location, mode);
+
 	/* An element watched already waits for the new location instead. */
 	for (index = 0; index < page->image_watches.count; index++) {
 		watch = *(struct page_image_watch **)wb_vector_at(&page->image_watches, index);
@@ -5177,6 +5488,7 @@ images_watch(
 			watch->location = copy;
 			watch->mode = mode;
 			watch->requester = *requester;
+			watch->governed = governed;
 			return 0;
 		}
 	}
@@ -5191,6 +5503,7 @@ images_watch(
 	watch->location = copy;
 	watch->mode = mode;
 	watch->requester = *requester;
+	watch->governed = governed;
 	error = vm_heap_add_root(page->heap, (struct vm_cell **)&watch->element);
 	if (error == 0) {
 		error = wb_vector_push(&page->image_watches, &watch);
@@ -5648,7 +5961,7 @@ images_of_element(
 		wb_buffer_release(&location);
 		return NULL;
 	}
-	image = images_find(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element));
+	image = images_find(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), images_kept_governed(page, element, wb_buffer_string(&location)));
 	wb_buffer_release(&location);
 	return image;
 }
@@ -5704,17 +6017,6 @@ page_element_bitmap(
 	if (!images_clean(image, images_element_origin(page, element)))
 		*flags |= BIND_PICTURE_TAINTED;
 	return &image->bitmap;
-}
-
-/* Gives the fonts a canvas measures its text with (bind_host.text_system; its context is the page). */
-struct text_system *
-page_text_system(
-	void *context)
-{
-	struct page *page;
-
-	page = context;
-	return &page->text;
 }
 
 /* The most numbers of an area's coords the hit test reads (a polygon's points two by two). */

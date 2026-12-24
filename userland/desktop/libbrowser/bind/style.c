@@ -671,12 +671,13 @@ bind_style_set(
 	int status;
 
 	/* The element's declaration. */
-	status = bind_style(realm, this_value, args, count, &declaration);
+	vm_pin_local(realm->heap, &declaration);
+	status = vm_native_run(realm, bind_style, this_value, args, count, &declaration);
 	if (status != 0)
 		return status;
 
 	/* Succeeded: its text is set. */
-	status = style_css_text_set(realm, declaration, args, count, result);
+	status = vm_native_run(realm, style_css_text_set, declaration, args, count, result);
 	if (status != 0)
 		return status;
 	return 0;

@@ -1240,6 +1240,8 @@ mb_residual_luma(
 		error = mb_residual_block(ctx, H264SW_CAT_LUMA_DC, 0U, 0U, 16U, job->luma_dc, &has_level);
 		if (error != 0)
 			return error;
+
+		/* Marks the DC block when it has a level. */
 		if (has_level != 0U)
 			job->coded = job->coded | ((uint32_t)1U << H264SW_JOB_LUMA_DC);
 	}
@@ -1257,6 +1259,8 @@ mb_residual_luma(
 			error = mb_residual_block(ctx, H264SW_CAT_LUMA_8X8, quadrant, 0U, 64U, block, &has_level);
 			if (error != 0)
 				return error;
+
+			/* Marks the block when it has a level. */
 			if (has_level != 0U)
 				job->coded = job->coded | ((uint32_t)1U << quadrant);
 			continue;
@@ -1277,6 +1281,8 @@ mb_residual_luma(
 				error = mb_residual_block(ctx, H264SW_CAT_LUMA_AC, blk, 0U, 15U, &block[1], &has_level);
 				if (error != 0)
 					return error;
+
+				/* Marks the block when it has a level. */
 				if (has_level != 0U)
 					job->coded = job->coded | ((uint32_t)1U << blk);
 				continue;
@@ -1288,10 +1294,16 @@ mb_residual_luma(
 				error = mb_residual_block(ctx, H264SW_CAT_LUMA_4X4, blk, 0U, 16U, list, &has_level);
 				if (error != 0)
 					return error;
+
+				/* A list with no level leaves its positions zero. */
 				if (has_level == 0U)
 					continue;
+
+				/* Puts the list's levels at their places and marks the quadrant. */
 				for (index = 0; index < 16U; index++)
 					job->u.luma[64U * quadrant + 4U * index + part] = list[index];
+
+				/* The quadrant has a level. */
 				job->coded = job->coded | ((uint32_t)1U << quadrant);
 				continue;
 			}
@@ -1302,6 +1314,8 @@ mb_residual_luma(
 			error = mb_residual_block(ctx, H264SW_CAT_LUMA_4X4, blk, 0U, 16U, block, &has_level);
 			if (error != 0)
 				return error;
+
+			/* Marks the block when it has a level. */
 			if (has_level != 0U)
 				job->coded = job->coded | ((uint32_t)1U << blk);
 		}
@@ -1343,6 +1357,8 @@ mb_residual_chroma(
 			error = mb_residual_block(ctx, H264SW_CAT_CHROMA_DC, 0U, component + 1U, 4U, job->chroma_dc[component], &has_level);
 			if (error != 0)
 				return error;
+
+			/* Marks the component when it has a level. */
 			if (has_level != 0U)
 				job->coded = job->coded | ((uint32_t)1U << (H264SW_JOB_CHROMA + component));
 		}
@@ -1357,8 +1373,12 @@ mb_residual_chroma(
 				error = mb_residual_block(ctx, H264SW_CAT_CHROMA_AC, blk, component + 1U, 15U, &block[1], &has_level);
 				if (error != 0)
 					return error;
+
+				/* A block with no level marks nothing. */
 				if (has_level == 0U)
 					continue;
+
+				/* Marks the block and its component. */
 				job->coded = job->coded | ((uint32_t)1U << (H264SW_JOB_CHROMA_AC + 4U * component + blk));
 				job->coded = job->coded | ((uint32_t)1U << (H264SW_JOB_CHROMA + component));
 			}

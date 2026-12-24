@@ -46,6 +46,11 @@
 #define CANVAS_GLYPHS_FULL	1
 #define CANVAS_REFUSED		2
 
+/* The PCI vendors whose GPUs draw the canvases of a page without being asked to (BROWSER_CANVAS). */
+#define CANVAS_VENDOR_INTEL	0x8086U
+#define CANVAS_VENDOR_NVIDIA	0x10deU
+#define CANVAS_VENDOR_AMD	0x1002U
+
 /*
  * Where one mask of the batch being staged was placed: whether it has a
  * place, and where.
@@ -68,6 +73,7 @@ static const float canvas_corners[CANVAS_CORNERS][4] = {
 static struct paint_canvases *canvas_pool_open(struct paint_gpu *gpu);
 static VkResult canvas_pool_objects(struct paint_gpu *gpu, struct paint_canvases *canvases);
 static int canvas_pool_supported(const struct paint_gpu *gpu, struct paint_canvases *canvases);
+static int canvas_store_fits(VkPhysicalDevice physical, VkFormat format, uint32_t width, uint32_t height);
 static VkResult canvas_pass_make(struct paint_gpu *gpu, VkAttachmentLoadOp load, VkImageLayout initial, VkRenderPass *pass);
 static VkResult canvas_pipelines_make(struct paint_gpu *gpu, struct paint_canvases *canvases);
 static void canvas_refuse(const struct canvas_frame *frame);
@@ -103,6 +109,61 @@ static VkResult canvas_instances_make(struct paint_gpu *gpu, struct paint_canvas
 static void canvas_instances_free(struct paint_gpu *gpu, struct paint_canvases *canvases);
 static void canvas_store_barrier(VkCommandBuffer commands, struct paint_canvas_store *store);
 static void canvas_job_record(struct paint_gpu *gpu, struct paint_canvases *canvases, VkCommandBuffer commands, struct paint_canvas_job *job);
+
+/*
+ * Tells the longest side at which the canvases of a page may record their
+ * drawing on a device: PAINT_GPU_TEXTURE_EDGE where it blends into and
+ * samples the pictures, samples the places the masks and pictures are read
+ * from, takes a picture that large as a target, and is a machine whose GPU
+ * draws canvases without being asked to (forced: whatever machine it is);
+ * 0 where the canvases are drawn into pixels.
+ */
+unsigned
+paint_gpu_canvas_edge(
+	VkPhysicalDevice physical,
+	int forced)
+{
+	VkPhysicalDeviceProperties device;
+	VkFormatProperties format;
+	VkFormatFeatureFlags wanted;
+	int fits;
+
+	/* A picture is blended into and sampled. */
+	vkGetPhysicalDeviceFormatProperties(physical, VK_FORMAT_B8G8R8A8_UNORM, &format);
+	wanted = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+	if ((format.optimalTilingFeatures & wanted) != wanted)
+		return 0U;
+
+	/* The places of the masks and of the pictures are linear images the host writes and the shaders sample. */
+	fits = canvas_store_fits(physical, VK_FORMAT_R8_UNORM, PAINT_GPU_CANVAS_MASKS_WIDTH, PAINT_GPU_CANVAS_MASKS_HEIGHT);
+	if (!fits)
+		return 0U;
+	fits = canvas_store_fits(physical, VK_FORMAT_B8G8R8A8_UNORM, PAINT_GPU_CANVAS_SHEET_SIDE, PAINT_GPU_CANVAS_SHEET_SIDE);
+	if (!fits)
+		return 0U;
+
+	/* A picture as long as the longest side that records is a target. */
+	vkGetPhysicalDeviceProperties(physical, &device);
+	if (device.limits.maxImageDimension2D < PAINT_GPU_TEXTURE_EDGE ||
+	    device.limits.maxFramebufferWidth < PAINT_GPU_TEXTURE_EDGE ||
+	    device.limits.maxFramebufferHeight < PAINT_GPU_TEXTURE_EDGE)
+		return 0U;
+
+	/*
+	 * Without being asked to, only the machines whose drawing was looked at: the GPUs of Intel, NVIDIA and AMD, and
+	 * a device on the CPU (llvmpipe, which the tests use).  Other GPUs load a picture and draw a part of it, and
+	 * sample linear R8, in ways nobody has checked on them.
+	 */
+	if (!forced &&
+	    device.vendorID != CANVAS_VENDOR_INTEL &&
+	    device.vendorID != CANVAS_VENDOR_NVIDIA &&
+	    device.vendorID != CANVAS_VENDOR_AMD &&
+	    device.deviceType != VK_PHYSICAL_DEVICE_TYPE_CPU)
+		return 0U;
+
+	/* Succeeded: the canvases record. */
+	return PAINT_GPU_TEXTURE_EDGE;
+}
 
 /*
  * Destroys everything made for the canvases' pictures, once the device has
@@ -715,6 +776,29 @@ canvas_pool_supported(
 	canvases->edge = edge;
 
 	/* Succeeded: the device draws canvases. */
+	return 1;
+}
+
+/* Tells whether a device takes a linear image of a format and size the shaders sample. */
+static int
+canvas_store_fits(
+	VkPhysicalDevice physical,
+	VkFormat format,
+	uint32_t width,
+	uint32_t height)
+{
+	VkImageFormatProperties properties;
+	VkResult error;
+
+	/* A combination the device does not take, or one whose images are smaller, does not fit. */
+	memset(&properties, 0, sizeof(properties));
+	error = vkGetPhysicalDeviceImageFormatProperties(physical, format, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_LINEAR, VK_IMAGE_USAGE_SAMPLED_BIT, 0U, &properties);
+	if (error != VK_SUCCESS)
+		return 0;
+	if (properties.maxExtent.width < width || properties.maxExtent.height < height)
+		return 0;
+
+	/* Succeeded: it fits. */
 	return 1;
 }
 
