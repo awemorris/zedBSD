@@ -926,10 +926,18 @@ void vm_jobs_release(struct vm_heap *heap);
 void vm_jobs_trace(struct vm_heap *heap);
 int vm_jobs_add_rejection(struct vm_realm *realm, vm_value promise);
 
+/* Says which check failed and where, and ends the program (atom.c). */
+void vm_heap_strings_unheld(const char *file, int line);
+
 /* Checks, while several threads make strings in the heap (vm_heap_share_strings), that the turn is the calling one's. */
+#define heap_strings_check(heap)	heap_strings_check_at((heap), __FILE__, __LINE__)
+
+/* The check, for the place in the source that the message of a failure names. */
 static __inline void
-heap_strings_check(
-	const struct vm_heap *heap)
+heap_strings_check_at(
+	const struct vm_heap *heap,
+	const char *file,
+	int line)
 {
 	int held;
 
@@ -939,8 +947,8 @@ heap_strings_check(
 
 	/* Another thread may be changing the same lists now. */
 	held = heap->strings_held();
-	assert(held);
-	(void)held;
+	if (!held)
+		vm_heap_strings_unheld(file, line);
 }
 
 /* The atom table (atom.c). */
