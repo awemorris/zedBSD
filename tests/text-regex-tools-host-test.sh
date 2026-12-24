@@ -140,6 +140,11 @@ check sed-bad-byte-empty 'XcXaXfX?X' "$(printf 'caf\351\n' | run sed 's/x*/X/g' 
 check grep-bad-byte 1 "$(run grep -c foo l1)"
 check grep-bad-byte-word 'caf? foo b' "$(run grep -w foo l1 | LC_ALL=C tr '\351' '?')"
 
+# An empty back reference reads no character, also right after such a byte.
+check sed-empty-backref '?<>' "$(printf '\377b\n' | run sed 's/\(x*\)\1b/<>/' | LC_ALL=C tr '\377' '?')"
+check sed-empty-backref-apart 'a?<>' "$(printf 'a\377b\n' | run sed 's/\(x*\)y*\1b/<>/' | LC_ALL=C tr '\377' '?')"
+check sed-empty-backref-latin1 'caf?<>' "$(printf 'caf\351b\n' | run sed 's/\(x*\)\1b/<>/' | LC_ALL=C tr '\351' '?')"
+
 # The C locale has one byte to a character.
 export LC_ALL=C
 check c-sed-dot XXXXX "$(echo '漢é' | run sed 's/./X/g')"

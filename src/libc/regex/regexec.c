@@ -1730,9 +1730,15 @@ restart:
 
 		next_state = NULL;
 		for (trans_i = state; trans_i->state; trans_i++) {
-			if (prev_c != BAD_CHARACTER &&
-			    trans_i->code_min <= (tre_cint_t)prev_c &&
-			    trans_i->code_max >= (tre_cint_t)prev_c) {
+			/*
+			 * A transition after a back reference reads no
+			 * character of its own.  After an empty one, the
+			 * character before may be one that nothing matches.
+			 */
+			if ((trans_i->assertions & ASSERT_BACKREF) != 0 ||
+			    (prev_c != BAD_CHARACTER &&
+			     trans_i->code_min <= (tre_cint_t)prev_c &&
+			     trans_i->code_max >= (tre_cint_t)prev_c)) {
 				if (trans_i->assertions &&
 				    (CHECK_ASSERTIONS(trans_i->assertions) ||
 				     CHECK_CHAR_CLASSES(trans_i, tnfa,

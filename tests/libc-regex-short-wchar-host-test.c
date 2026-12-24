@@ -44,6 +44,9 @@ main(void)
 	check("\\(.\\)\\1", 0, "\377abc", "none");
 	check("\\(.\\)\\1", 0, "\377aa", "(1,3)");
 
+	/* The transition after an empty back reference reads no character. */
+	check("\\(x*\\)\\1b", 0, "\377b", "(1,2)");
+
 	/* Reports the outcome. */
 	if (failures != 0) {
 		printf("short wchar_t: %d cases differ\n", failures);
