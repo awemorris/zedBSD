@@ -267,6 +267,46 @@ wb_os_code_page_size(void)
 }
 
 /*
+ * Tells the address the blocks near anchor are tried around: anchor rounded
+ * down to the granule of the tries.
+ */
+static uintptr_t
+os_code_center(
+	const void *anchor)
+{
+	uintptr_t granule;
+
+	/* The granule is some pages. */
+	granule = (uintptr_t)os_page_size() * OS_CODE_GRANULE_PAGES;
+	return (uintptr_t)anchor - (uintptr_t)anchor % granule;
+}
+
+/* Tells whether a block lies within window of anchor, on both sides. */
+static int
+os_code_near(
+	const void *block,
+	size_t size,
+	uintptr_t anchor,
+	uint64_t window)
+{
+	uintptr_t start;
+	uintptr_t end;
+
+	/* The block's ends. */
+	start = (uintptr_t)block;
+	end = start + size;
+
+	/* Not too far below, nor too far above. */
+	if (start < anchor && anchor - start > window)
+		return 0;
+	if (end > anchor && end - anchor > window)
+		return 0;
+
+	/* Succeeded: every byte of it is near enough. */
+	return 1;
+}
+
+/*
  * Reserves a code memory block within window of anchor, trying the addresses on
  * both sides at steps of step bytes: NULL when none gave one.
  */
@@ -279,11 +319,10 @@ os_code_reserve_near(
 {
 	uint64_t distance;
 	uintptr_t hint;
-	uintptr_t start;
-	uintptr_t end;
 	void *block;
 	unsigned side;
 	unsigned n;
+	int near_enough;
 
 	/* Nearer first, above near and then below it. */
 	for (n = 1U; n <= WB_OS_CODE_NEAR_TRIES; n++) {
@@ -318,9 +357,8 @@ os_code_reserve_near(
 				continue;
 
 			/* A block that lies near enough on both sides is taken. */
-			start = (uintptr_t)block;
-			end = start + size;
-			if ((start >= anchor || anchor - start <= window) && (end <= anchor || end - anchor <= window))
+			near_enough = os_code_near(block, size, anchor, window);
+			if (near_enough)
 				return block;
 			(void)VirtualFree(block, 0, MEM_RELEASE);
 		}
@@ -328,6 +366,30 @@ os_code_reserve_near(
 
 	/* None of them. */
 	return NULL;
+}
+
+/*
+ * Tells whether a block of code memory is near enough to anchor for a call
+ * that reaches reach.
+ */
+int
+wb_os_code_near(
+	const void *block,
+	size_t size,
+	const void *anchor,
+	uint64_t reach)
+{
+	uintptr_t center;
+	int near_enough;
+
+	/* No anchor, or no reach beyond the margin. */
+	if (anchor == NULL || reach <= WB_OS_CODE_NEAR_MARGIN)
+		return 0;
+
+	/* The test the reservation takes a block by. */
+	center = os_code_center(anchor);
+	near_enough = os_code_near(block, size, center, reach - WB_OS_CODE_NEAR_MARGIN);
+	return near_enough;
 }
 
 /*
@@ -364,7 +426,7 @@ wb_os_code_reserve(
 		if (step < size)
 			step = size;
 		step = (step + granule - 1U) / granule * granule;
-		center = (uintptr_t)anchor - (uintptr_t)anchor % (uintptr_t)granule;
+		center = os_code_center(anchor);
 		block = os_code_reserve_near(size, center, step, reach - WB_OS_CODE_NEAR_MARGIN);
 		if (block != NULL) {
 			*memory = block;

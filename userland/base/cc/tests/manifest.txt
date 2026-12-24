@@ -7,6 +7,7 @@ arm64/a64_enc.c
 arm64/a64_fp.c
 arm64/a64_isel.c
 arm64/a64_reloc.c
+arm64/a64_vec.c
 as.1
 as/as.h
 as/as_dir.c

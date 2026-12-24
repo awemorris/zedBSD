@@ -15,9 +15,9 @@
  * or a member of wheel only (sessiond/session.c, power.c): a session of
  * another user is offered no action.  The request is one short line
  * written whole.  sessiond's answer (OK, FAIL wheel,
- * ERROR) comes back on the same descriptor as its answers to the other
- * requests, and the session (session-zedbsd.c) reads them all; a refusal
- * lets the action be asked again.
+ * ERROR busy, ERROR) comes back on the same descriptor as its answers to
+ * the other requests, and the session (session-zedbsd.c) reads them all; a
+ * refusal lets the action be asked again.
  *
  * A sleep: "POWER suspend" on either descriptor, any user's,
  * when the kernel says the machine can sleep (KERN_SYSTEM_POWER_FLAG_CAN_SLEEP);
@@ -42,6 +42,7 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <pwd.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -54,9 +55,17 @@
 
 static unsigned power_actions(const struct kl_backend *backend, unsigned can_sleep);
 static int power_administrator(void);
+static int power_administrator_unread(int error);
 static void power_read(struct kl_backend_power_state *state);
 static int power_sleep(struct kl_backend *backend);
 static void power_strategy_save(unsigned strategy);
+
+/*
+ * Whether the account files last read showed the compositor's user in wheel,
+ * what stands when the disk that holds them is gone.  Read from the main
+ * thread and the device I/O thread, so atomic.
+ */
+static atomic_int power_wheel_last;
 
 /*
  * Copies the power's state: the source and the charge the kernel knows,
@@ -392,8 +401,10 @@ power_sleep(
 
 /*
  * Tells whether the compositor's user is root or a member of wheel (its
- * primary group, or named in the group), as sessiond decides (the
- * groups file is read each time: a change shows at the next look).
+ * primary group, or named in the group), so that the power actions are
+ * offered; sessiond decides for good.  The account files are read each time
+ * (a change shows at the next look); when the disk that holds them is gone,
+ * the last answer read stands.
  */
 static int
 power_administrator(void)
@@ -402,7 +413,9 @@ power_administrator(void)
 	struct group *wheel;
 	unsigned index;
 	uid_t uid;
+	int member;
 	int same;
+	int answer;
 
 	/* Root may. */
 	uid = getuid();
@@ -410,25 +423,50 @@ power_administrator(void)
 		return 1;
 
 	/* The user and the wheel group, both known. */
+	errno = 0;
 	user = getpwuid(uid);
-	if (user == NULL)
-		return 0;
+	if (user == NULL) {
+		answer = power_administrator_unread(errno);
+		return answer;
+	}
+	errno = 0;
 	wheel = getgrnam("wheel");
-	if (wheel == NULL)
-		return 0;
-
-	/* Wheel as the primary group. */
-	if (wheel->gr_gid == user->pw_gid)
-		return 1;
-
-	/* Or a member by name. */
-	for (index = 0U; wheel->gr_mem != NULL && wheel->gr_mem[index] != NULL; index++) {
-		same = strcmp(wheel->gr_mem[index], user->pw_name);
-		if (same == 0)
-			return 1;
+	if (wheel == NULL) {
+		answer = power_administrator_unread(errno);
+		return answer;
 	}
 
-	/* Not in it. */
+	/* Wheel as the primary group, or a member by name. */
+	member = wheel->gr_gid == user->pw_gid;
+	for (index = 0U; !member && wheel->gr_mem != NULL && wheel->gr_mem[index] != NULL; index++) {
+		same = strcmp(wheel->gr_mem[index], user->pw_name);
+		if (same == 0)
+			member = 1;
+	}
+
+	/* Succeeded: read, and remembered. */
+	atomic_store(&power_wheel_last, member);
+	return member;
+}
+
+/* Answers when the account files gave no user or group, by the errno of the read (0 for none there). */
+static int
+power_administrator_unread(
+	int error)
+{
+	int last;
+
+	/* The disk is gone: what was read last. */
+	if (error == ENXIO || error == EIO) {
+		last = atomic_load(&power_wheel_last);
+		return last;
+	}
+
+	/* Not there: no, and no longer remembered as yes. */
+	if (error == 0 || error == ENOENT)
+		atomic_store(&power_wheel_last, 0);
+
+	/* A failure that may pass keeps what was read last, for another time. */
 	return 0;
 }
 

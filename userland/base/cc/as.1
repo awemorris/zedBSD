@@ -866,7 +866,7 @@ A floating-point immediate has a point or an exponent
 .BR "#-0.125" ,
 .BR "#1.0e+01" ).
 .B fmov
-takes one whose value is (16 to 31) / 16 times a power of two from 2^\-3 to 2^4, with either sign, written as a floating-point constant or as an integer, and
+takes one whose value is (16 to 31) / 16 times a power of two from 2^\-3 to 2^4, with either sign, written as a floating-point constant or as a decimal integer (not with 0x, 0b or a leading zero), and
 .B fcmp
 and
 .B fcmpe
@@ -1062,8 +1062,25 @@ to
 and
 .B s12e0r
 to
-.BR s12e1w ;
-the target of
+.BR s12e1w .
+.BR iallu ,
+.B ialluis
+and the
+.B tlbi
+operations whose names begin with
+.BR alle ,
+.B vmalle
+or
+.B vmalls
+take no register after the name; every other operation of
+.BR dc ,
+.BR ic ,
+.B tlbi
+and
+.B at
+takes one, and the instruction without it, or with one the operation does not
+take, is refused.
+The target of
 .B bti
 is
 .BR c ,
@@ -1156,9 +1173,57 @@ A symbol operand may carry a relocation operator in front, with or without the
 .BR :tprel_lo12_nc: ,
 .BR :gottprel: ,
 .BR :gottprel_lo12: ,
-.B :tlsgd:
+.BR :tlsgd: ,
+.BR :tlsgd_lo12: ,
+.BR :tlsdesc: ,
+.BR :tlsdesc_lo12: ,
+.BR :tprel_lo12: ,
+.B :dtprel_lo12:
 and
-.BR :tlsgd_lo12: .
+.B :abs_g0:
+to
+.BR :abs_g3: ,
+all but the last with a
+.B _nc
+form as well
+.RB ( :abs_g0_nc:
+and so on).
+In an immediate only
+.B add
+takes one;
+.BR adds ,
+.BR sub ,
+.BR subs ,
+.B cmp
+and
+.B cmn
+refuse it.
+Of the loads and stores only
+.B ldr
+and
+.B str
+of an x register take
+.B :got_lo12:
+and
+.BR :gottprel_lo12: ,
+and
+.B ldr
+of a d register takes
+.B :got_lo12:
+as well.
+Only
+.B ldr
+of an x register takes
+.BR :tlsdesc_lo12: .
+A linker that relaxes a thread\-local sequence rewrites these loads into
+moves of an x register, so the other registers and the stores are refused.
+The
+.B :tprel_lo12:
+and
+.B :dtprel_lo12:
+offsets apply to
+.B add
+and to loads and stores of up to 8 bytes.
 The immediate of an
 .B add
 with
@@ -1166,8 +1231,40 @@ with
 is shifted by 12 whether
 .B lsl #12
 is written or not.
-A branch or address target that is a plain number is a byte distance from the
-instruction.
+.PP
+The
+.B :abs_g\fIn\fB:
+operators, taken by
+.BR movz ,
+.B movk
+and
+.BR movn ,
+name bits 16\fIn\fR+15 to 16\fIn\fR of an address, and place them at
+.BI "lsl #16" n\fR,
+so no shift is written beside them.
+Without
+.B _nc
+the address must have no bits above these, and a w register has only the
+groups 0 and 1.
+They may also stand before a number; a difference of labels is refused.
+.PP
+.B :tlsdesc: ,
+.BR :tlsdesc_lo12: ,
+.B :tprel_lo12:
+and
+.B :dtprel_lo12:
+take a symbol, not a number, and so does
+.B :got_lo12:
+on a d register.
+Not every linker resolves the relocations these operators make;
+.BR ld (1)
+refuses those of
+.B :abs_g\fIn\fB:
+and
+.BR :dtprel_lo12: ,
+and a TLS descriptor with an addend.
+.PP
+A branch or address target is a symbol; a plain number in its place is refused.
 .PP
 The instructions known are those the compiler writes and the system's
 assembly sources use: integer arithmetic and logic, loads and stores
@@ -1261,7 +1358,155 @@ and
 .B tlbi
 and
 .BR at .
-Vector instructions are unknown.
+.PP
+The Advanced SIMD (vector) instructions of Armv8-A are known, but not the
+cryptographic, half-precision, dot product and later extensions.
+The integer instructions are those
+that take registers of one shape (the additions, subtractions,
+comparisons, shifts by a register, minima and maxima, absolute differences,
+multiplications, the logical instructions and
+.B mov
+of a vector, the instructions of one source register, among them the
+narrowing
+.BR xtn ,
+.BR sqxtn ,
+.BR uqxtn
+and
+.BR sqxtun ,
+and
+.BR shll ,
+and the reductions across a vector); the long, wide and high-narrowing
+instructions of two registers (such as
+.BR saddl ,
+.BR uaddw ,
+.BR addhn ,
+.B smull
+and
+.BR pmull );
+the multiplications by one element of a register, integer and
+floating-point (such as
+.B mla
+and
+.BR fmla );
+the shifts by an immediate, with
+.B sxtl
+and
+.BR uxtl ;
+the moves of one element
+.RB ( dup ,
+.BR smov ,
+.BR umov ,
+.B ins
+and their
+.B mov
+forms, and
+.B fmov
+between a general register and the upper doubleword of a vector register);
+the permutations
+.RB ( uzp1 ,
+.BR uzp2 ,
+.BR trn1 ,
+.BR trn2 ,
+.B zip1
+and
+.BR zip2 );
+.BR ext ,
+the table lookups
+.B tbl
+and
+.BR tbx ;
+and the instructions with an immediate operand
+.RB ( movi ,
+.BR mvni ,
+.BR orr ,
+.BR bic
+and
+.BR fmov ).
+.B fmov
+takes a floating-point immediate as the scalar
+.B fmov
+does; the immediate of the others is a number from 0 to 255, shifted left by
+.B "lsl #n"
+or
+.B "msl #n"
+where the instruction has that shift; with
+.B v0.2d
+and
+.B d0
+.B movi
+takes a 64-bit value whose bytes are each 0 or 0xff.
+.PP
+The floating-point instructions of vectors are known as well: arithmetic,
+comparisons (with each other and with
+.BR #0.0 ),
+minima and maxima, conversions to and from integers and between the sizes,
+rounding, reciprocal estimates and reductions, such as
+.BR fadd ,
+.BR fcmgt ,
+.BR fcvtzs ,
+.BR fcvtl ,
+.B frintn
+and
+.BR fmaxv ,
+with elements of single and double precision, and the conversions to and from
+half precision.
+.PP
+The loads and stores of structures are known too:
+.BR ld1 ,
+.BR ld2 ,
+.BR ld3 ,
+.BR ld4 ,
+.BR st1 ,
+.BR st2 ,
+.BR st3 ,
+.BR st4 ,
+of whole registers or of one element of each, and
+.BR ld1r ,
+.BR ld2r ,
+.B ld3r
+and
+.BR ld4r .
+Their address is
+.BR [xn] ,
+or a post\-index by the number of bytes transferred,
+.BR "[xn], #n" ,
+or by a register,
+.BR "[xn], xm" .
+No offset is written inside the brackets, not even
+.BR #0 .
+A list of elements takes the index after the braces, as in
+.BR "{ v0.s, v1.s }[1]" .
+.PP
+A vector register is written with its arrangement, such as
+.B v0.16b
+or
+.BR v1.2s ;
+the arrangements are 8b, 16b, 4h, 8h, 2s, 4s, 1d and 2d.
+One element of a register is written with its letter (b, h, s or d) and its
+index, as in
+.BR v2.s[1] ;
+the multiplications by a halfword element take
+.B v0
+to
+.B v15
+only.
+A list of 1 to 4 registers that follow one another is written in braces, with
+commas or as a range, as in
+.B "{ v0.16b, v1.16b }"
+or
+.BR "{ v0.16b\-v3.16b }" ;
+.B v0
+follows
+.BR v31 .
+The first and the last register of a range differ, so that a list of one
+register is written without a range.
+A mnemonic with a 2 appended, such as
+.BR xtn2 ,
+works on the upper halves of the narrow side, whose register is then
+128 bits wide.
+Where an instruction has a scalar form, it takes the scalar register names,
+as in
+.BR "add d0, d1, d2" .
 .PP
 The Scalable Vector Extension (SVE and SVE2) and the Scalable Matrix
 Extension (SME and SME2) are not supported.
@@ -2218,6 +2463,18 @@ Any other architecture is an error.
 (arm64) Write each value as an instruction word, for an instruction the
 assembler does not know.
 A value is a constant of 32 bits; a symbol and a larger number are errors.
+.TP
+.BI .tlsdesccall " name"
+(arm64) Record that the next instruction is the call of the TLS descriptor of
+.IR name ,
+so that the linker may rewrite it with the rest of the sequence.
+The directive writes no bytes.
+The next byte of the section has to begin an instruction (or a word of
+.BR .inst ):
+data at that place, or no instruction there at all, is an error.
+Other sections may be written in between.
+An alignment directive right after it is an error even where it would add
+nothing.
 .TP
 .BI .option " name"
 (riscv64) The names

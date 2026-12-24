@@ -22,7 +22,6 @@
 
 #include <errno.h>
 #include <stddef.h>
-#include <string.h>
 
 /* The decoded_4x4 value of a macroblock whose sixteen 4x4 blocks all have their motion. */
 #define RECON_DECODED_ALL 0xffffU
@@ -42,18 +41,13 @@
 static int recon_check(const struct h264sw_slice_ctx *ctx);
 static int recon_wrap_vector(int value);
 static int recon_qp(const struct h264sw_mb *mb);
-static int recon_has_level(const int32_t *levels, unsigned count);
 static int recon_uses_list(unsigned pred, unsigned list);
-static void recon_store4x4(const int32_t *levels, int16_t *out);
-static void recon_store8x8(const int32_t *levels, int16_t *out);
-static int recon_prepare_pcm(struct h264sw_slice_ctx *ctx, struct h264sw_mb_job *job);
+static int recon_prepare_pcm(struct h264sw_slice_ctx *ctx);
 static int recon_prepare_intra(struct h264sw_slice_ctx *ctx, struct h264sw_mb_job *job);
 static void recon_prepare_intra4x4(struct h264sw_slice_ctx *ctx, struct h264sw_mb_job *job);
 static void recon_prepare_intra8x8(struct h264sw_slice_ctx *ctx, struct h264sw_mb_job *job);
 static void recon_prepare_intra16x16(struct h264sw_slice_ctx *ctx, struct h264sw_mb_job *job);
-static void recon_prepare_luma4x4(struct h264sw_slice_ctx *ctx, struct h264sw_mb_job *job);
-static void recon_prepare_luma8x8(struct h264sw_slice_ctx *ctx, struct h264sw_mb_job *job);
-static void recon_prepare_chroma(struct h264sw_slice_ctx *ctx, struct h264sw_mb_job *job);
+static void recon_prepare_nonzero(struct h264sw_mb *mb, const struct h264sw_mb_job *job);
 static int recon_prepare_inter(struct h264sw_slice_ctx *ctx, struct h264sw_mb_job *job);
 static int recon_prepare_refs(struct h264sw_slice_ctx *ctx, struct h264sw_mb_job *job);
 static int recon_prepare_quadrant(struct h264sw_slice_ctx *ctx, struct h264sw_mb_job *job, unsigned quadrant, unsigned blocks);
@@ -95,8 +89,7 @@ h264sw_recon_prepare(
 	/* Remembers how many macroblocks were concealed, so that this one adds at most one however many of its steps fall back. */
 	concealed_before = ctx->concealed;
 
-	/* Starts the record with no coded block, no intra neighbour and no inter layout. */
-	job->coded = 0;
+	/* Starts the record with no intra neighbour and no inter layout; the parsing left its levels and coded there. */
 	job->neighbours = 0;
 	job->layout = 0;
 
@@ -104,7 +97,7 @@ h264sw_recon_prepare(
 	kind = ctx->syntax.type.kind;
 	switch (kind) {
 	case H264SW_MB_I_PCM:
-		error = recon_prepare_pcm(ctx, job);
+		error = recon_prepare_pcm(ctx);
 		break;
 	case H264SW_MB_I_4X4:
 	case H264SW_MB_I_8X8:
@@ -130,6 +123,9 @@ h264sw_recon_prepare(
 	/* Reports a macroblock that cannot be built at all. */
 	if (error != 0)
 		return error;
+
+	/* Notes the blocks with coefficients for the deblocking filter; I_PCM and intra DC have their own rule. */
+	recon_prepare_nonzero(ctx->n.current, job);
 
 	/* Counts the macroblock once if any of its steps used a stand-in. */
 	if (ctx->concealed > concealed_before)
@@ -244,30 +240,6 @@ recon_qp(
 	return qp;
 }
 
-/* Tells whether any of count levels is not zero. */
-static int
-recon_has_level(
-	const int32_t *levels,
-	unsigned count)
-{
-	uint32_t bits;
-	unsigned index;
-
-	/* Gathers the bits of every level, without a branch per level; most blocks are all zero. */
-	bits = 0;
-
-	/* Visits each level once. */
-	for (index = 0; index < count; index++)
-		bits = bits | (uint32_t)levels[index];
-
-	/* A level that is not zero left a bit. */
-	if (bits != 0U)
-		return 1;
-
-	/* Every level is zero. */
-	return 0;
-}
-
 /* Tells whether a partition's prediction mode uses a reference list. */
 static int
 recon_uses_list(
@@ -290,53 +262,23 @@ recon_uses_list(
 	return 0;
 }
 
-/* Narrows a 4x4 block's 16 levels into the record, in scan order; the parser kept each within int16_t. */
-static void
-recon_store4x4(
-	const int32_t *levels,
-	int16_t *out)
-{
-	unsigned index;
-
-	/* Copies each level into its 16 bits. */
-	for (index = 0; index < 16U; index++)
-		out[index] = (int16_t)levels[index];
-}
-
-/* Narrows an 8x8 block's 64 levels into the record, in scan order; the parser kept each within int16_t. */
-static void
-recon_store8x8(
-	const int32_t *levels,
-	int16_t *out)
-{
-	unsigned index;
-
-	/* Copies each level into its 16 bits. */
-	for (index = 0; index < 64U; index++)
-		out[index] = (int16_t)levels[index];
-}
-
-/* Prepares an I_PCM macroblock: its samples go into the record (8.3.5). */
+/* Prepares an I_PCM macroblock, whose samples the parsing put in the record (8.3.5). */
 static int
 recon_prepare_pcm(
-	struct h264sw_slice_ctx *ctx,
-	struct h264sw_mb_job *job)
+	struct h264sw_slice_ctx *ctx)
 {
 	struct h264sw_mb *mb;
-
-	/* Keeps the 384 samples the parser read: 256 luma, then 64 Cb and 64 Cr, each in raster order. */
-	memcpy(job->u.pcm, ctx->syntax.pcm, sizeof(job->u.pcm));
 
 	/* Records the motion of an intra macroblock, and that every block counts as having coefficients for the deblocking filter. */
 	mb = ctx->n.current;
 	mb->motion.intra = 1;
 	mb->nonzero = (uint16_t)RECON_NONZERO_ALL;
 
-	/* Succeeded: the samples are recorded. */
+	/* Succeeded: the macroblock's work is recorded. */
 	return 0;
 }
 
-/* Prepares an Intra_4x4, Intra_8x8 or Intra_16x16 macroblock: its modes, its levels and the neighbours its prediction reads (8.3, 8.5). */
+/* Prepares an Intra_4x4, Intra_8x8 or Intra_16x16 macroblock: its modes and the neighbours its prediction reads (8.3). */
 static int
 recon_prepare_intra(
 	struct h264sw_slice_ctx *ctx,
@@ -353,26 +295,19 @@ recon_prepare_intra(
 	/* Finds the neighbouring macroblocks the prediction may read. */
 	job->neighbours = (uint8_t)h264sw_intra_neighbours(ctx);
 
-	/* Derives the luma modes and records the luma levels by the macroblock's intra kind. */
-	if (ctx->syntax.type.kind == H264SW_MB_I_4X4) {
+	/* Derives the luma modes by the macroblock's intra kind. */
+	if (ctx->syntax.type.kind == H264SW_MB_I_4X4)
 		recon_prepare_intra4x4(ctx, job);
-		recon_prepare_luma4x4(ctx, job);
-	} else if (ctx->syntax.type.kind == H264SW_MB_I_8X8) {
+	else if (ctx->syntax.type.kind == H264SW_MB_I_8X8)
 		recon_prepare_intra8x8(ctx, job);
-		recon_prepare_luma8x8(ctx, job);
-	} else {
+	else
 		recon_prepare_intra16x16(ctx, job);
-		recon_prepare_luma4x4(ctx, job);
-	}
 
 	/* A chroma mode whose samples are not available gives a flat prediction; the stream is broken. */
 	parts = h264sw_intra_parts(job->neighbours, 16U, 0U);
 	usable = h264sw_intra_usable(H264SW_INTRA_CHROMA, mb->chroma_pred_mode, parts);
 	if (usable == 0)
 		ctx->concealed++;
-
-	/* Records the chroma levels. */
-	recon_prepare_chroma(ctx, job);
 
 	/* Succeeded: the macroblock's work is recorded. */
 	return 0;
@@ -447,20 +382,17 @@ recon_prepare_intra8x8(
 	}
 }
 
-/* Checks the mode of an Intra_16x16 macroblock and records its DC levels (8.3.3, 8.5.2). */
+/* Checks the mode of an Intra_16x16 macroblock (8.3.3). */
 static void
 recon_prepare_intra16x16(
 	struct h264sw_slice_ctx *ctx,
 	struct h264sw_mb_job *job)
 {
-	struct h264sw_mb *mb;
 	const struct h264sw_mb_syntax *syntax;
 	unsigned parts;
 	int usable;
-	int has_dc;
 
-	/* Takes the entry being written and the syntax. */
-	mb = ctx->n.current;
+	/* Takes the syntax. */
 	syntax = &ctx->syntax;
 
 	/* A mode whose samples are not available gives a flat prediction; the stream is broken. */
@@ -468,111 +400,41 @@ recon_prepare_intra16x16(
 	usable = h264sw_intra_usable(H264SW_INTRA_16X16, syntax->type.intra16x16_mode, parts);
 	if (usable == 0)
 		ctx->concealed++;
+}
 
-	/* A DC level that is not zero counts for every block's boundary strength; the levels go into the record. */
-	has_dc = recon_has_level(syntax->luma_dc, 16U);
-	if (has_dc != 0) {
+/*
+ * Notes which 4x4 luma blocks count as having coefficients for the
+ * boundary strength (struct h264sw_mb's nonzero, 8.7.2.1), from the
+ * blocks the parsing marked in the record: an Intra_16x16 DC level counts
+ * for every block, and an 8x8 transform block for its four.
+ */
+static void
+recon_prepare_nonzero(
+	struct h264sw_mb *mb,
+	const struct h264sw_mb_job *job)
+{
+	unsigned quadrant;
+
+	/* A DC level of Intra_16x16 is part of every block. */
+	if ((job->coded & ((uint32_t)1U << H264SW_JOB_LUMA_DC)) != 0U) {
 		mb->nonzero = (uint16_t)RECON_NONZERO_ALL;
-		recon_store4x4(syntax->luma_dc, job->luma_dc);
-		job->coded = job->coded | ((uint32_t)1U << H264SW_JOB_LUMA_DC);
+		return;
 	}
-}
 
-/* Records the levels of each luma 4x4 block that has one, and notes the block as having coefficients (8.5.1, 8.5.2, 8.7.2.1). */
-static void
-recon_prepare_luma4x4(
-	struct h264sw_slice_ctx *ctx,
-	struct h264sw_mb_job *job)
-{
-	struct h264sw_mb *mb;
-	const struct h264sw_mb_syntax *syntax;
-	unsigned blk;
-	int has_level;
-
-	/* Takes the entry being written and the syntax. */
-	mb = ctx->n.current;
-	syntax = &ctx->syntax;
-
-	/* Visits the sixteen blocks; a block without a level adds nothing. */
-	for (blk = 0; blk < 16U; blk++) {
-		has_level = recon_has_level(syntax->luma[blk], 16U);
-		if (has_level == 0)
-			continue;
-		recon_store4x4(syntax->luma[blk], &job->u.luma[16U * blk]);
-		job->coded = job->coded | ((uint32_t)1U << blk);
-		mb->nonzero = (uint16_t)(mb->nonzero | (1U << blk));
-	}
-}
-
-/* Records the levels of each luma 8x8 block that has one, and notes its four 4x4 blocks as having coefficients (8.5.3, 8.7.2.1). */
-static void
-recon_prepare_luma8x8(
-	struct h264sw_slice_ctx *ctx,
-	struct h264sw_mb_job *job)
-{
-	struct h264sw_mb *mb;
-	const struct h264sw_mb_syntax *syntax;
-	unsigned blk;
-	int has_level;
-
-	/* Takes the entry being written and the syntax. */
-	mb = ctx->n.current;
-	syntax = &ctx->syntax;
-
-	/* Visits the four blocks; a block without a level adds nothing. */
-	for (blk = 0; blk < 4U; blk++) {
-		has_level = recon_has_level(syntax->luma8x8[blk], 64U);
-		if (has_level == 0)
-			continue;
-		recon_store8x8(syntax->luma8x8[blk], &job->u.luma[64U * blk]);
-		job->coded = job->coded | ((uint32_t)1U << blk);
-		mb->nonzero = (uint16_t)(mb->nonzero | (0xfU << (4U * blk)));
-	}
-}
-
-/* Records the chroma levels of both components: the DC of a component with any level, and each AC block that has one (8.5.4). */
-static void
-recon_prepare_chroma(
-	struct h264sw_slice_ctx *ctx,
-	struct h264sw_mb_job *job)
-{
-	const struct h264sw_mb_syntax *syntax;
-	unsigned component;
-	unsigned blk;
-	unsigned index;
-	unsigned bit;
-	int any;
-	int has_level;
-
-	/* Takes the syntax. */
-	syntax = &ctx->syntax;
-
-	/* Each component has its own DC block and four AC blocks. */
-	for (component = 0; component < 2U; component++) {
-		/* Records each AC block that has a level. */
-		any = recon_has_level(syntax->chroma_dc[component], 4U);
-		for (blk = 0; blk < 4U; blk++) {
-			has_level = recon_has_level(syntax->chroma_ac[component][blk], 16U);
-			if (has_level == 0)
-				continue;
-			any = 1;
-			recon_store4x4(syntax->chroma_ac[component][blk], job->chroma_ac[component][blk]);
-			bit = H264SW_JOB_CHROMA_AC + 4U * component + blk;
-			job->coded = job->coded | ((uint32_t)1U << bit);
+	/* With an 8x8 transform bit q marks quadrant q, whose four 4x4 blocks all count. */
+	if (mb->transform_8x8 != 0) {
+		for (quadrant = 0; quadrant < 4U; quadrant++) {
+			if ((job->coded & ((uint32_t)1U << quadrant)) != 0U)
+				mb->nonzero = (uint16_t)(mb->nonzero | (0xfU << (4U * quadrant)));
 		}
-
-		/* A component whose levels are all zero adds nothing to the prediction. */
-		if (any == 0)
-			continue;
-
-		/* Records the component and its four DC levels, a 2x2 matrix in raster order (8.5.11). */
-		job->coded = job->coded | ((uint32_t)1U << (H264SW_JOB_CHROMA + component));
-		for (index = 0; index < 4U; index++)
-			job->chroma_dc[component][index] = (int16_t)syntax->chroma_dc[component][index];
+		return;
 	}
+
+	/* With 4x4 transforms (Intra_16x16 AC included) bit blk marks block blk. */
+	mb->nonzero = (uint16_t)(mb->nonzero | (job->coded & RECON_NONZERO_ALL));
 }
 
-/* Prepares an inter macroblock: its motion, the references of its predicted blocks, then its levels (8.4, 8.5). */
+/* Prepares an inter macroblock: its motion, then the references of its predicted blocks (8.4). */
 static int
 recon_prepare_inter(
 	struct h264sw_slice_ctx *ctx,
@@ -589,15 +451,6 @@ recon_prepare_inter(
 	error = recon_prepare_refs(ctx, job);
 	if (error != 0)
 		return error;
-
-	/* Records the luma levels by the transform size. */
-	if (ctx->n.current->transform_8x8 != 0)
-		recon_prepare_luma8x8(ctx, job);
-	else
-		recon_prepare_luma4x4(ctx, job);
-
-	/* Records the chroma levels. */
-	recon_prepare_chroma(ctx, job);
 
 	/* Succeeded: the macroblock's work is recorded. */
 	return 0;

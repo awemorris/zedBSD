@@ -184,6 +184,7 @@ vmspace_fork_locked(
 	copy->address_limit = source->address_limit;
 	copy->data_limit = source->data_limit;
 	copy->stack_limit = source->stack_limit;
+	copy->lock_limit = source->lock_limit;
 
 	/* Copies each region, then shares each of its private pages. */
 	for (source_region = source->regions;

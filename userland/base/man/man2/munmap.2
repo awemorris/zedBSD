@@ -42,7 +42,9 @@ is 0 or too large, or
 is not page aligned, or the range is outside user space.
 .TP
 .B ENOMEM
-A record for a split mapping could not be allocated.
+A record for a split mapping, or for a split range of locked pages (see
+.BR mlock (2)),
+could not be allocated.
 .SH STANDARDS
 POSIX.1-2008.
 .SH SEE ALSO

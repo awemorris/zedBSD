@@ -31,6 +31,7 @@
 #include "userland/base/sh/glob.h"
 
 #include <ctype.h>
+#include <limits.h>
 #include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -146,8 +147,7 @@ static char expand_message[512];
 int sh_expand_fatal;
 
 static int expand_process(struct expander *x, const struct sh_token *token, struct xbuf *out);
-static size_t character_count(struct expander *x, const char *value);
-static int locale_is_utf8(struct expander *x);
+static size_t character_count(const char *value);
 static int expand_token(struct expander *x, const struct sh_token *token, struct xbuf *out);
 static int expand_text(struct expander *x, const char *text, size_t length, int in_double, int quoted, int mode, struct xbuf *out);
 static int expand_next(struct expander *x, struct reader *reader, struct xbuf *out);
@@ -192,8 +192,6 @@ static void append_value(struct xbuf *out, const char *value, int quoted);
 static void append_positionals(struct expander *x, char which, int quoted, struct xbuf *out);
 static void append_list(struct expander *x, char which, const char *const *values, int count, int quoted, struct xbuf *out);
 static int brace_is_indirect(const char *text, size_t length);
-static int codeset_is_utf8(const char *name);
-static int utf8_at(const char *text);
 static int indirect_parameter(struct expander *x, struct brace *brace);
 static int brace_substring(struct expander *x, const struct brace *brace, int quoted, struct xbuf *out);
 static int substring_positionals(struct expander *x, const struct brace *brace, const struct substring *bounds, int quoted, struct xbuf *out);
@@ -211,7 +209,7 @@ static void append_replacement(struct xbuf *out, const char *with, const unsigne
 static char *change_case(const char *value, const char *op, const char *text, const unsigned char *marks);
 static char changed_case(char value, int upper);
 static size_t split_replacement(const char *word, size_t length);
-static size_t character_offset(struct expander *x, const char *value, size_t characters);
+static size_t character_offset(const char *value, size_t characters);
 static const char **positional_slice(struct expander *x, const struct substring *bounds, int *count);
 static void append_char(struct xbuf *out, char value, unsigned char attr);
 static void append_mark(struct xbuf *out, unsigned char mark);
@@ -1211,106 +1209,22 @@ brace_is_indirect(
 }
 
 /*
- * Reports whether the shell's locale for characters is UTF-8: the first
- * of LC_ALL, LC_CTYPE and LANG that is set names it.
- */
-static int
-locale_is_utf8(
-	struct expander *x)
-{
-	static const char *const names[] = { "LC_ALL", "LC_CTYPE", "LANG" };
-	const char *value;
-	size_t index;
-	int utf8;
-
-	/* The first of the variables that is set decides. */
-	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
-		value = NULL;
-		if (x->context->lookup != NULL) {
-			value = x->context->lookup(x->context->lookup_context,
-						   names[index]);
-		}
-
-		/* A variable that is unset or empty leaves it to the next. */
-		if (value == NULL || value[0] == '\0')
-			continue;
-
-		/* Reports whether the locale's name has a UTF-8 codeset. */
-		utf8 = codeset_is_utf8(value);
-		return utf8;
-	}
-
-	/* Nothing is set: the POSIX locale, whose characters are bytes. */
-	return 0;
-}
-
-/* Reports whether a locale's name holds UTF-8 or utf8, in any case. */
-static int
-codeset_is_utf8(
-	const char *name)
-{
-	const char *cursor;
-	int found;
-
-	/* Looks for the codeset at every place of the name. */
-	for (cursor = name; *cursor != '\0'; cursor++) {
-		found = utf8_at(cursor);
-		if (found)
-			return 1;
-	}
-
-	/* The name has another codeset, or none. */
-	return 0;
-}
-
-/* Reports whether a text starts with UTF-8 or UTF8, in any case. */
-static int
-utf8_at(
-	const char *text)
-{
-	/* Refuses anything but U, T and F first, in either case. */
-	if (text[0] != 'U' && text[0] != 'u')
-		return 0;
-	if (text[1] != 'T' && text[1] != 't')
-		return 0;
-	if (text[2] != 'F' && text[2] != 'f')
-		return 0;
-
-	/* UTF8 and UTF-8 are both the codeset. */
-	if (text[3] == '8')
-		return 1;
-	if (text[3] == '-' && text[4] == '8')
-		return 1;
-
-	/* Anything else after UTF is not. */
-	return 0;
-}
-
-/*
- * Counts the characters of a value (XCU 2.6.2, ${#parameter}): bytes,
- * or in a UTF-8 locale the bytes that start a character.
+ * Counts the characters of a value in the locale of the shell (XCU 2.6.2,
+ * ${#parameter}), as the patterns of the shell count them.
  */
 static size_t
 character_count(
-	struct expander *x,
 	const char *value)
 {
-	const unsigned char *cursor;
 	size_t count;
-	int utf8;
+	size_t step;
 
-	/* Outside a UTF-8 locale a character is a byte. */
-	utf8 = locale_is_utf8(x);
-	if (!utf8) {
-		count = strlen(value);
-		return count;
-	}
-
-	/* Each byte that is not a continuation byte starts a character. */
+	/* Walks the value one character at a time. */
 	count = 0;
-	for (cursor = (const unsigned char *)value; *cursor != '\0'; cursor++) {
-		if ((*cursor & 0xc0U) != 0x80U)
-			count++;
+	while (*value != '\0') {
+		step = sh_character_length(value, MB_LEN_MAX);
+		value += step;
+		count++;
 	}
 
 	/* Succeeded: the number of characters. */
@@ -1335,7 +1249,7 @@ brace_length(
 		/* An unset parameter is a fault under set -u. */
 		if (!brace->set && x->context->unset_is_error)
 			return unset_error(x, brace->name, brace->name_length);
-		count = character_count(x, brace->value);
+		count = character_count(brace->value);
 	}
 
 	/* Succeeded: the number. */
@@ -2328,7 +2242,7 @@ substring_positionals(
 
 /*
  * Adds the characters of a value that ${name:offset:length} selects,
- * counted in characters in a UTF-8 locale.
+ * counted in characters in the locale of the shell.
  */
 static int
 substring_value(
@@ -2346,7 +2260,7 @@ substring_value(
 	size_t end_byte;
 
 	/* Counts the characters; a negative offset counts from the end. */
-	characters = (long)character_count(x, brace->value);
+	characters = (long)character_count(brace->value);
 	offset = bounds->offset;
 	if (offset < 0)
 		offset += characters;
@@ -2373,8 +2287,8 @@ substring_value(
 	}
 
 	/* Copies the characters out. */
-	start_byte = character_offset(x, brace->value, (size_t)offset);
-	end_byte = character_offset(x, brace->value, (size_t)end);
+	start_byte = character_offset(brace->value, (size_t)offset);
+	end_byte = character_offset(brace->value, (size_t)end);
 	part = sh_strndup(brace->value + start_byte, end_byte - start_byte);
 
 	/* Adds them; quoted, the field exists even when it is empty. */
@@ -2569,38 +2483,28 @@ positional_slice(
 	return values;
 }
 
-/* Returns the byte offset of a character of a value (UTF-8 aware). */
+/*
+ * Returns the byte offset of a character of a value in the locale of the
+ * shell, or the length of the value when it has no more characters.
+ */
 static size_t
 character_offset(
-	struct expander *x,
 	const char *value,
 	size_t characters)
 {
-	const unsigned char *cursor;
-	size_t seen;
-	int utf8;
+	size_t offset;
+	size_t step;
 
-	/* Outside a UTF-8 locale a character is a byte, up to the end. */
-	utf8 = locale_is_utf8(x);
-	if (!utf8) {
-		seen = strlen(value);
-		if (characters < seen)
-			return characters;
-		return seen;
-	}
-
-	/* Finds the byte where the character begins. */
-	seen = 0;
-	for (cursor = (const unsigned char *)value; *cursor != '\0'; cursor++) {
-		if ((*cursor & 0xc0U) != 0x80U) {
-			if (seen == characters)
-				break;
-			seen++;
-		}
+	/* Steps over the characters before the one asked for. */
+	offset = 0;
+	while (characters > 0 && value[offset] != '\0') {
+		step = sh_character_length(value + offset, MB_LEN_MAX);
+		offset += step;
+		characters--;
 	}
 
 	/* Succeeded: the byte offset, or the end of the value. */
-	return (size_t)(cursor - (const unsigned char *)value);
+	return offset;
 }
 
 /*

@@ -168,6 +168,10 @@ reason has no control characters. Extra records, malformed or oversized text,
 early EOF or a timeout fail the start; init terminates and reaps the child and
 any `requires` dependents are skipped. This is separate from ZSV1.
 
+A child that has not ended is sent `SIGTERM`, and `SIGKILL` five seconds
+later. A process that has not exited five seconds after that is left behind,
+and the boot goes on.
+
 The wait ends early when a halt, power-off or reboot is asked for. A service
 that was still starting is then neither ready nor failed: its process stays on
 record and the shutdown stops it with the others. A record that is already in
@@ -193,10 +197,16 @@ ZSV1 REBOOT
 
 A client sends one request, calls `shutdown(SHUT_WR)` and reads the response.
 PID 1 waits for EOF before acting and applies a five-second receive deadline.
-While PID 1 waits for a service (a oneshot to end, a readiness record, or the
-pause before a restart) it answers `LIST`, `SHOW`, `RELOAD`, `HALT`, `POWEROFF`
-and `REBOOT`; it holds up to eight other requests until the wait is over and
-refuses more with `EBUSY` (`service-starting`).
+While PID 1 waits for a service (a oneshot to end, a readiness record, the end
+of a service whose readiness failed, or the pause before a restart) it answers
+`LIST`, `SHOW`, `RELOAD`, `HALT`, `POWEROFF` and `REBOOT`; it holds up to eight
+other requests until the wait is over and refuses more with `EBUSY`
+(`service-starting`). A held `START` of a service that has come up since the
+request was held, and still runs, is answered `OK started`; a `START` of a
+service that was running already is refused as before (`EBUSY`,
+`start-failed`). A oneshot is not counted as coming up: a `START` of it that
+arrives while it runs starts it again after it has ended. Once a halt,
+power-off or reboot was asked for, it takes no more connections.
 Response lines are at most 512 bytes and the response ends exactly once with
 `ZSV1 END`:
 
@@ -214,7 +224,9 @@ parse display text. A service is in one of six states: `stopped`, `starting`,
 from one coherent snapshot. The shared client
 ([source](../../userland/base/service/zsv1-client.c)) uses one 310-second
 monotonic deadline for connecting, sending and receiving, and validates record
-types, success tokens, names, counts and sizes before accepting a result.
+types, success tokens, names, counts and sizes before accepting a result. A
+caller that must not wait long passes its own deadline; the power request of
+sessiond (the graphical login's session manager) waits 3 seconds.
 
 ## `/sbin/service`
 
@@ -265,6 +277,12 @@ Once a halt, power-off or reboot was asked for, nothing is started: neither the
 service that ended nor the one it replaces, nor one that a held request asks
 for (`ECANCELED`, `start-failed`).
 
+A child that ends while init stops another service (for a `STOP` or `RESTART`
+request) is collected by that stop, and nothing is started inside it. Once the
+stop is over, init treats that service as it treats any other that ended: it
+is restarted, or releases the service it replaces. A `STOP` or `START` of it
+carried out before then settles it instead.
+
 ## Shutdown
 
 `halt`, `poweroff`, `reboot` and `shutdown` use the typed ZSV1 client. PID 1
@@ -284,7 +302,7 @@ for bounds how late it begins:
 | --- | --- | --- |
 | `/sbin/mount`, `/sbin/swapon` and `fsck` at the start of the boot | none | Seen when the command has ended; the control socket does not exist yet |
 | The readiness record of a service | `notify-timeout` | Ends the wait at once |
-| The end of a service whose readiness failed, after `SIGTERM` | none | Seen when the process has ended |
+| The end of a service whose readiness failed | 5 seconds after `SIGTERM`, 5 more after `SIGKILL` | Ends the wait at once |
 | The end of a oneshot | none | Ends the wait at once |
 | The desktop taking the display | 30 seconds | Ends the wait at once |
 | The pause before a restart | 1 second | A signal ends it; a request is answered after it |

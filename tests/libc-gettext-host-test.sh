@@ -7,9 +7,10 @@
 # LOCALE_C and CATALOG_C can be given (the mutation check does) and default to
 # the tree's files.  Every public name the three files define is changed to
 # zed_<name> so that the host's C library is left alone.  The test program runs
-# twice, once for the gettext family and once for NLSPATH (the cache of message
-# catalogs in locale.c holds 16 files, too few for both sets); the checks and the
-# failures of the two runs are added.  The last line is
+# three times: for the gettext family, for NLSPATH (the cache of message
+# catalogs in locale.c holds 16 files, too few for both sets) and for the
+# catalogs that are not there, with a directory of catalogs of its own for each
+# run of the script; the checks and the failures of the runs are added.  The last line is
 # `libc-gettext-host-test: PASS` or `FAIL`; exits 2 if it cannot build.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
@@ -31,7 +32,8 @@ defs=
 for name in $(nm --defined-only -g "$WORK/locale-plain.o" "$WORK/locale-db-plain.o" "$WORK/catalog-plain.o" | awk 'NF == 3 { print $3 }' | sort -u); do
 	defs="$defs -D$name=zed_$name"
 done
-cc $CFLAGS $defs -c "$LOCALE_C" -o "$WORK/locale.o" || exit 2
+# The test counts the catalogs locale.c tries to open.
+cc $CFLAGS $defs -Dopen=zed_test_locale_open -c "$LOCALE_C" -o "$WORK/locale.o" || exit 2
 # locale-db.c asks fstat whether a record is a regular file; the host's struct stat is not the library's.
 cc $CFLAGS $defs -Dfstat=zed_test_fstat -c "$LOCALE_DB_C" -o "$WORK/locale-db.o" || exit 2
 cc $CFLAGS -c "$ROOT/tests/libc-gettext-host-stub.c" -o "$WORK/stub.o" || exit 2
@@ -44,9 +46,11 @@ cc -no-pie "$WORK/test.o" "$WORK/stub.o" "$WORK/locale.o" "$WORK/locale-db.o" "$
 status=0
 checks=0
 failed=0
-for mode in gettext nlspath; do
+for mode in gettext nlspath missing; do
 	if [ "$mode" = gettext ]; then
 		"$WORK/test" "$WORK/catalogs" > "$WORK/run-$mode.log" 2>&1
+	elif [ "$mode" = missing ]; then
+		"$WORK/test" "$WORK/missing.$$" missing > "$WORK/run-$mode.log" 2>&1
 	else
 		"$WORK/test" "$WORK/catalogs" nlspath > "$WORK/run-$mode.log" 2>&1
 	fi

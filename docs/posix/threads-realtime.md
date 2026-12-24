@@ -30,7 +30,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `cnd_timedwait` | threads.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:3122`) |
 | `cnd_wait` | threads.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:3140`) |
 | `lio_listio` | aio.h | Base | partial | R | src/libc/aio.c: each entry is submitted as `aio_read()` or `aio_write()` submits it (a `LIO_NOP` or null entry is skipped) and announced with its own `sigevent`, so the limits of `aio_read()` hold. With `LIO_NOWAIT` the `sigevent` of the call (`SIGEV_SIGNAL` or `SIGEV_THREAD`) is announced after the last entry, and is checked before any entry starts; with `LIO_WAIT` it is ignored. A refused or unknown entry, or with `LIO_WAIT` a transfer that failed, makes the call fail with `EIO` after the other entries have run |
-| `mlock` | sys/mman.h | MLR | supported | R | src/kern/vm/vmspace-unmap.c pins the pages; but `_POSIX_MEMLOCK_RANGE` is -1, so the option is implemented and not advertised |
+| `mlock` | sys/mman.h | MLR | supported | R | src/kern/vm/vmspace-lock.c keeps the pages out of swap, within `RLIMIT_MEMLOCK` and a system-wide limit; unwritten pages of file mappings can still leave the cache, and `_POSIX_MEMLOCK_RANGE` is -1, so the option is implemented and not advertised |
 | `mlockall` | sys/mman.h | ML | n/a | P | not declared and not defined; the option is reported unsupported (`_POSIX_MEMLOCK` is -1) |
 | `mq_close` | mqueue.h | MSG | supported | R | src/libc/mqueue.c and `posix_mq_file_ops` in src/kern/ipc/posix-mq.c: probes the descriptor with a `getattr` (`EBADF` when it is not a queue), forgets a `SIGEV_THREAD` registration made through it, then closes the file descriptor (not a cancellation point); the kernel removes a notification registration that was made through the file when the registering process closes a descriptor of it, and the queue lives on while another descriptor or its name holds it |
 | `mq_getattr` | mqueue.h | MSG | supported | R | src/libc/mqueue.c and `mq_getattr` in src/kern/ipc/posix-mq.c: `mq_flags` is `O_NONBLOCK` of the open description or 0, `mq_maxmsg` and `mq_msgsize` are the creation values, `mq_curmsgs` counts a message that a sender is still copying in; a null `attr` is `EINVAL` here |
@@ -48,7 +48,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `mtx_timedlock` | threads.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:3218`) |
 | `mtx_trylock` | threads.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:3235`) |
 | `mtx_unlock` | threads.h | Base | supported | P | declared, defined in libc (`src/libc/pthread.c:3251`) |
-| `munlock` | sys/mman.h | MLR | supported | R | src/kern/vm/vmspace-unmap.c; see `mlock()` |
+| `munlock` | sys/mman.h | MLR | supported | R | src/kern/vm/vmspace-lock.c; see `mlock()` |
 | `munlockall` | sys/mman.h | ML | n/a | P | not declared and not defined; the option is reported unsupported (`_POSIX_MEMLOCK` is -1) |
 | `posix_mem_offset` | sys/mman.h | TYM | n/a | P | not declared and not defined; the option is reported unsupported (`_POSIX_TYPED_MEMORY_OBJECTS` is -1) |
 | `posix_typed_mem_get_info` | sys/mman.h | TYM | n/a | P | not declared and not defined; the option is reported unsupported (`_POSIX_TYPED_MEMORY_OBJECTS` is -1) |

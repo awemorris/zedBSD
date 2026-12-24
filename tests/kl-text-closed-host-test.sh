@@ -12,11 +12,12 @@ mkdir -p "$out"
 d=userland/desktop
 ${CC:-cc} -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -I$d/libkeiland/ui -I$d/include -I$d -I. \
+    -I$d/libkeiland/ui -I$d/include -I$d -I. -idirafter include/libc \
     ${KL_TEXT_C:-$d/libkeiland/ui/text.c} $d/libkeiland/ui/canvas.c \
     $d/libtruetype/face.c $d/libtruetype/cmap.c $d/libtruetype/outline.c \
     $d/libtruetype/render.c $d/libtruetype/glyph.c $d/libtruetype/design.c \
     $d/libtruetype/contour.c $d/libtruetype/color.c $d/libtruetype/companion.c $d/libtruetype/cff.c \
+    $d/libtruetype/script.c \
     tests/kl-text-closed-host-test.c -lm -o "$out/test" ||
 	{ echo "FAIL (build)"; exit 1; }
 timeout 60 "$out/test"

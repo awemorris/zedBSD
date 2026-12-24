@@ -1665,6 +1665,12 @@ as_resolve_fixup(
 	fixup = &pending->fixup;
 	section = zc_obj_section_at(ctx->obj, pending->section);
 
+	/* A fixup still waiting for its instruction has none, whatever bytes stand at its place. */
+	if ((fixup->flags & AS_FIXUP_FOLLOWED) != 0) {
+		zc_error(ctx->diag, &pending->loc, "an instruction must follow .tlsdesccall");
+		return -1;
+	}
+
 	/* A fixup must lie inside the bytes already written. */
 	if (fixup->offset + fixup->size > section->data.length)
 		zc_internal_error(__FILE__, __LINE__, "fixup is outside its section");

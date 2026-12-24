@@ -60,6 +60,12 @@
 /* How deep the trees of shadow roots inside one another are followed when a subtree leaves the document. */
 #define PAGE_SHADOW_DEPTH_MAX	64U
 
+/* The longest side a canvas may record its drawing at, which a drawing side can take as one target. */
+#define PAGE_CANVAS_RECORD_EDGE	4096U
+
+/* The side the canvases of a page that record may have (page_set_canvas_record). */
+static const unsigned page_canvas_record_edge = PAGE_CANVAS_RECORD_EDGE;
+
 /* The number of the last display list any page painted (page->paint_generation), changed atomically: pages of several views paint on their own threads. */
 static uint64_t page_paint_next;
 
@@ -430,6 +436,7 @@ page_create_in(
 	struct page_heap *shared)
 {
 	struct page *created;
+	enum page_canvas_mode canvas;
 	int error;
 
 	/* How the layout may use threads is read (and with it whether the trees trace their boxes) before any tree is built. */
@@ -511,6 +518,11 @@ page_create_in(
 		return error;
 	}
 
+	/* The canvases record their drawing where the process asks for it. */
+	canvas = page_canvas_mode();
+	if (canvas == PAGE_CANVAS_RECORD)
+		page_set_canvas_record(created, &page_canvas_record_edge);
+
 	/* The realm whose global object is the document's window. */
 	error = page_start_scripts(created);
 	if (error != 0) {
@@ -565,6 +577,7 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_dropped);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_document);
 	page_trace_slot(heap, (struct vm_cell **)&page->editing.host);
+	page_trace_slot(heap, (struct vm_cell **)&page->selecting.node);
 
 	/* What the input scrolls and presses. */
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_latch);
@@ -7064,6 +7077,46 @@ page_cache_mode(
 		made = PAGE_CACHE_VERIFY;
 	portable_atomic_store(&mode, made, PORTABLE_RELAXED);
 	return (enum page_cache_mode)made;
+}
+
+/*
+ * Tells how the canvases of a page draw for this process: the value of
+ * BROWSER_CANVAS ("record" or "cpu"), read once; any other value, and none,
+ * leaves it to the program.
+ */
+enum page_canvas_mode
+page_canvas_mode(
+	void)
+{
+	static int mode = -1;
+	const char *value;
+	int made;
+
+	/* Read once (a race writes the same value). */
+	made = portable_atomic_load(&mode, PORTABLE_RELAXED);
+	if (made >= 0)
+		return (enum page_canvas_mode)made;
+	made = PAGE_CANVAS_AUTO;
+	value = getenv("BROWSER_CANVAS");
+	if (value != NULL && strcmp(value, "record") == 0)
+		made = PAGE_CANVAS_RECORD;
+	else if (value != NULL && strcmp(value, "cpu") == 0)
+		made = PAGE_CANVAS_CPU;
+	portable_atomic_store(&mode, made, PORTABLE_RELAXED);
+	return (enum page_canvas_mode)made;
+}
+
+/*
+ * Lets the canvases of a page record their drawing at sides up to *edge,
+ * which is read atomically as long as the page's spares live (NULL: none
+ * records).
+ */
+void
+page_set_canvas_record(
+	struct page *page,
+	const unsigned *edge)
+{
+	page->canvas_spares->record_edge = edge;
 }
 
 /*

@@ -143,6 +143,15 @@ size_t wb_os_code_page_size(void);
  */
 int wb_os_code_reserve(size_t size, const void *anchor, uint64_t reach, void **memory);
 
+/*
+ * Tells whether a block of code memory lies near enough to anchor for a call
+ * that reaches reach: every byte within reach less WB_OS_CODE_NEAR_MARGIN of
+ * anchor, rounded down to the granule the addresses are tried at, the test
+ * wb_os_code_reserve takes a block near anchor by.  0 also for no anchor and
+ * for a reach the margin takes.
+ */
+int wb_os_code_near(const void *block, size_t size, const void *anchor, uint64_t reach);
+
 /* How much less than a call's reach the block near an address lies, and the tries each side. */
 #define WB_OS_CODE_NEAR_MARGIN	(32U * 1024U * 1024U)
 #define WB_OS_CODE_NEAR_TRIES	7U

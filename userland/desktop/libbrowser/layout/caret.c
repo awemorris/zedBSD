@@ -24,6 +24,9 @@
 
 #include <string.h>
 
+/* An advance past either end of any line, where the point above or below one is taken. */
+#define CARET_FAR (1 << 28)
+
 /* Where a search for the line under a point has got to. */
 struct caret_best {
 	const struct layout_box *block;
@@ -214,54 +217,38 @@ caret_advance(
 	size_t count)
 {
 	struct text_glyph glyph;
-	struct text_cluster cluster;
-	uint32_t code_point;
-	uint32_t ligature;
+	struct text_shape_walk walk;
+	struct text_shaped shaped;
 	layout_unit pen;
 	layout_unit letter;
 	layout_unit word;
-	size_t position;
-	size_t used;
-	size_t ligature_end;
-	size_t ligature_units;
-	int inside;
+	int more;
 
 	letter = layout_letter_spacing(fragment->box->style);
 	word = layout_word_spacing(fragment->box->style);
-	memset(&cluster, 0, sizeof(cluster));
 	pen = 0;
-	position = 0;
-	ligature_end = 0;
 	if (count > fragment->length)
 		count = fragment->length;
-	while (position < count) {
-		used = wb_utf16_decode(fragment->text + position, fragment->length - position, &code_point);
 
+	/* Adds up the glyphs that start before the count (a ligature is one glyph, at its first unit). */
+	text_shape_begin(&walk, tree->text, &fragment->font, fragment->text, fragment->length, 0, fragment->length, 0);
+	for (more = text_shape_next(&walk, &shaped);
+	     more > 0 && shaped.offset < count;
+	     more = text_shape_next(&walk, &shaped)) {
 		/* Each cluster begun before the count is followed by the letter-spacing (a ligature is one cluster). */
-		inside = position < ligature_end;
-		if (letter != 0 && !text_cluster_add(&cluster, code_point) && !inside)
+		if (letter != 0 && shaped.starts)
 			pen += letter;
-
-		/* A ligature's glyph is its first character's; the others it covers take no room. */
-		if (!inside && code_point != 0x09U &&
-		    text_ligature(tree->text, &fragment->font, fragment->text, fragment->length, position, &ligature, &ligature_units)) {
-			ligature_end = position + ligature_units;
-			code_point = ligature;
-		}
-		position += used;
-		if (inside)
-			continue;
-		if (code_point == 0x09U) {
+		if (shaped.code_point == 0x09U) {
 			/* A preserved tab is a fragment of its own, as wide as the line made it. */
-			if (fragment->length == used)
+			if (fragment->length == shaped.units)
 				pen = fragment->width;
 			else if (text_glyph(tree->text, &fragment->font, 0x20U, 0, &glyph) == 0)
 				pen += (layout_unit)glyph.advance_units * 8;
 			continue;
 		}
-		if (text_glyph(tree->text, &fragment->font, code_point, 0, &glyph) == 0)
+		if (text_glyph(tree->text, &fragment->font, shaped.code_point, 0, &glyph) == 0)
 			pen += (layout_unit)glyph.advance_units;
-		if (layout_word_separator(code_point))
+		if (layout_word_separator(shaped.code_point))
 			pen += word;
 	}
 	return pen;
@@ -894,18 +881,14 @@ caret_pick_text(
 	size_t *offset)
 {
 	struct text_glyph glyph;
-	struct text_cluster cluster;
-	uint32_t code_point;
-	uint32_t ligature;
+	struct text_shape_walk walk;
+	struct text_shaped shaped;
 	layout_unit pen;
 	layout_unit advance;
 	layout_unit letter;
 	layout_unit word;
 	size_t position;
-	size_t used;
-	size_t ligature_end;
-	size_t ligature_units;
-	int inside;
+	int more;
 
 	*node = fragment->box->node;
 
@@ -925,37 +908,33 @@ caret_pick_text(
 	/* The boundary before the first unit whose middle the point has not passed (a cluster's first unit holds the letter-spacing after it). */
 	letter = layout_letter_spacing(fragment->box->style);
 	word = layout_word_spacing(fragment->box->style);
-	memset(&cluster, 0, sizeof(cluster));
 	pen = 0;
 	position = 0;
-	ligature_end = 0;
-	while (position < fragment->length) {
-		used = wb_utf16_decode(fragment->text + position, fragment->length - position, &code_point);
+	text_shape_begin(&walk, tree->text, &fragment->font, fragment->text, fragment->length, 0, fragment->length, 0);
+	for (more = text_shape_next(&walk, &shaped);
+	     more > 0;
+	     more = text_shape_next(&walk, &shaped)) {
+		/* The glyph's room (the characters a ligature covers take none: its glyph is at its first). */
+		position = shaped.offset;
 		advance = 0;
-		inside = position < ligature_end;
-		if (letter != 0 && !text_cluster_add(&cluster, code_point) && !inside)
+		if (letter != 0 && shaped.starts)
 			advance = letter;
-		if (!inside && code_point != 0x09U &&
-		    text_ligature(tree->text, &fragment->font, fragment->text, fragment->length, position, &ligature, &ligature_units)) {
-			ligature_end = position + ligature_units;
-			code_point = ligature;
-		}
-		if (inside) {
-			/* A character a ligature covers takes no room: the ligature's glyph is at its first. */
-		} else if (code_point == 0x09U) {
-			if (fragment->length == used)
+		if (shaped.code_point == 0x09U) {
+			if (fragment->length == shaped.units)
 				advance = fragment->width;
 			else if (text_glyph(tree->text, &fragment->font, 0x20U, 0, &glyph) == 0)
 				advance += (layout_unit)glyph.advance_units * 8;
-		} else if (text_glyph(tree->text, &fragment->font, code_point, 0, &glyph) == 0) {
+		} else if (text_glyph(tree->text, &fragment->font, shaped.code_point, 0, &glyph) == 0) {
 			advance += (layout_unit)glyph.advance_units;
 		}
-		if (!inside && layout_word_separator(code_point))
+		if (layout_word_separator(shaped.code_point))
 			advance += word;
-		if (!inside && x - fragment->x < pen + advance / 2)
+
+		/* The point before the glyph's middle stands before it. */
+		if (x - fragment->x < pen + advance / 2)
 			break;
 		pen += advance;
-		position += used;
+		position += shaped.units;
 	}
 
 	/* Maps the unit in the fragment's text to the node's data: where the text was collapsed, to the start or end of the run. */
@@ -1037,7 +1016,10 @@ caret_pick(
  * Finds the boundary point nearest a point (document coordinates in layout
  * units), the one a click there puts a caret at: the line of the text under
  * the point, else the nearest line by its height and then its distance
- * across; the fragment on it; the boundary of the units in it.  Only the
+ * across, looked for inside what the point is on first and then ever further
+ * out; the fragment on it; the boundary of the units in it (a point above the
+ * line goes to its start, one below it to its end).  A point on a box
+ * a transform moves is taken back to where the box is laid out.  Only the
  * boxes inside the root node are looked at (all, when it is NULL).  A line
  * of nothing but a <br> is the point before the <br>, and a block of no lines
  * is its start.  Returns 0 when the page has no line there.
@@ -1054,10 +1036,15 @@ layout_position_at(
 	struct caret_best best;
 	const struct layout_box *box;
 	const struct layout_box *block;
+	const struct layout_box *around;
 	const struct layout_line *line;
 	struct dom_node *hit;
 	layout_unit left;
 	layout_unit top;
+	layout_unit laid_x;
+	layout_unit laid_y;
+	int found;
+	int rtl;
 
 	if (tree->root == NULL)
 		return 0;
@@ -1068,6 +1055,19 @@ layout_position_at(
 	box = NULL;
 	if (hit != NULL && (root == NULL || dom_is_inclusive_ancestor(root, hit)))
 		box = layout_box_of(tree, hit);
+
+	/* What a transform moved is laid out elsewhere than it is drawn: the point is taken back to where it is laid out. */
+	laid_x = x;
+	laid_y = y;
+	found = 0;
+	if (box != NULL)
+		found = layout_point_into(box, &laid_x, &laid_y);
+	if (found) {
+		x = laid_x;
+		y = laid_y;
+	}
+
+	/* The block whose lines the point is on, or the place beside a box that stands for itself. */
 	if (box != NULL) {
 		if (box->kind == LAYOUT_TEXT || box->kind == LAYOUT_REPLACED || box->kind == LAYOUT_INLINE || box->kind == LAYOUT_LINE_BREAK) {
 			block = caret_block_of(box);
@@ -1091,11 +1091,20 @@ layout_position_at(
 	if (block != NULL && (block->line_count == 0 || block->vertical_inline || !caret_inside(root, block)))
 		block = NULL;
 
-	/* A point on no line of its own: the nearest line of the boxes inside the root. */
+	/*
+	 * A point on no line of its own: the nearest line inside what it is on, else inside what holds that, out to the
+	 * whole tree (a box far away, fixed to the view, is not taken before the ones around the point).
+	 */
 	line = NULL;
 	if (block == NULL) {
 		memset(&best, 0, sizeof(best));
-		caret_scan(tree->root, root, x, y, &best, 0);
+		around = box;
+		if (around == NULL && root != NULL)
+			around = layout_box_of(tree, root);
+		for (; around != NULL && !best.found; around = around->parent)
+			caret_scan(around, root, x, y, &best, 0);
+		if (!best.found)
+			caret_scan(tree->root, root, x, y, &best, 0);
 		if (!best.found)
 			return 0;
 		block = best.block;
@@ -1106,7 +1115,17 @@ layout_position_at(
 	if (line == NULL)
 		return 0;
 
-	/* The place across the line, from the content box's left edge less the line's own left. */
+	/*
+	 * The place across the line, from the content box's left edge less the line's own left.  A point above the line
+	 * goes to its start and one below it to its end (as browsers on Unix take them); the line's left is its end where
+	 * the base direction is right to left.
+	 */
 	caret_origin(block, &left, &top);
-	return caret_pick(tree, block, line, x - left - line->left, node, offset);
+	x -= left + line->left;
+	rtl = block->style != NULL && block->style->direction == CSS_DIRECTION_RTL;
+	if (y < top + line->y)
+		x = rtl ? CARET_FAR : -CARET_FAR;
+	else if (y >= top + line->y + line->height)
+		x = rtl ? -CARET_FAR : CARET_FAR;
+	return caret_pick(tree, block, line, x, node, offset);
 }

@@ -688,13 +688,16 @@ kwl_glass_draw(
 	int anim_pictures;
 	float home;
 	float position;
+	unsigned kept;
 
 	/* Nothing covers what is drawn until the windows' holes are worked out for this frame (ws270-p007). */
 	server->cover_count = 0U;
 
-	/* A screen the closed lid put out is black (backend-host.c, ws132-p008). */
+	/* A screen the closed lid put out is black, in the dark appearance too (backend-host.c, ws132-p008). */
 	if (server->screen_off) {
+		kept = kwl_accent_as_is(server);
 		glass_draw_solid(server, command, 0.0f, 0.0f, (float)server->width, (float)server->height, 0.0f, screen_black);
+		kwl_accent_done(server, kept);
 		return;
 	}
 
@@ -7559,6 +7562,7 @@ draw_centred_cover(
 {
 	static const float shade[4] = { 0.02f, 0.03f, 0.06f, 0.32f };
 	struct glass_shape shape;
+	unsigned kept;
 
 	/* The blurred scene over the whole output, where the output is (not with a desktop's layer). */
 	server->layer_on = 0;
@@ -7567,8 +7571,10 @@ draw_centred_cover(
 	shape.opacity = 1.0f;
 	glass_shape_draw(server, command, &shape);
 
-	/* Darker, so that the window in the middle stands out. */
+	/* Darker, in either appearance, so that the window in the middle stands out. */
+	kept = kwl_accent_as_is(server);
 	glass_draw_solid(server, command, 0.0f, 0.0f, (float)server->width, (float)server->height, 0.0f, shade);
+	kwl_accent_done(server, kept);
 }
 
 /*
@@ -8950,14 +8956,17 @@ wiseview_wall_picture(
 	struct kwl_list *command)
 {
 	struct glass_shape shape;
+	unsigned kept;
 
-	/* The sharp wallpaper, then the shade. */
+	/* The sharp wallpaper, then the shade, dark in either appearance. */
 	glass_shape_init(&shape, 0.0f, 0.0f, (float)server->width, (float)server->height);
 	shape.mode = MODE_IMAGE;
 	shape.opaque = 1.0f;
 	shape.set = glass_wallpaper_set(server);
 	glass_shape_draw(server, command, &shape);
+	kept = kwl_accent_as_is(server);
 	glass_draw_solid(server, command, 0.0f, 0.0f, (float)server->width, (float)server->height, 0.0f, wiseview_shade);
+	kwl_accent_done(server, kept);
 }
 
 /* Draws Wiseview's glass at full opacity under its shade into its picture. */
@@ -8978,13 +8987,16 @@ wiseview_glass(
 	float opacity)
 {
 	struct glass_shape shape;
+	unsigned kept;
 
-	/* The blurred wallpaper over the sharp one, and a little darker. */
+	/* The blurred wallpaper over the sharp one, and a little darker in either appearance. */
 	glass_shape_init(&shape, 0.0f, 0.0f, (float)server->width, (float)server->height);
 	shape.mode = MODE_GLASS;
 	shape.opacity = opacity;
 	glass_shape_draw(server, command, &shape);
+	kept = kwl_accent_as_is(server);
 	glass_draw_solid(server, command, 0.0f, 0.0f, (float)server->width, (float)server->height, 0.0f, wiseview_shade);
+	kwl_accent_done(server, kept);
 }
 
 /*

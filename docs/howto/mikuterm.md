@@ -82,6 +82,12 @@ A full path for `Font` and `FontFallback` starts at a drive (`C:/...`) or a
 server (`//server/share/...`). Anything else, including a path from the root
 of the current drive, is a name in `fonts/` or `share/fonts/`.
 
+Arabic, Hebrew, Thai and Hangul characters that `Font` lacks are drawn from the
+program's fonts of those scripts in `share/fonts/`, then from `FontFallback`;
+a `FontFallback` of your own (not the program's `keiland-fallback.ttf`) comes
+first. Signs and other letters neither has are drawn from the program's other
+fonts.
+
 `config/state.conf` has the same form and keeps what the View menu, the
 settings tab and the SFTP tab choose at once: `FontSize`, `Theme`,
 `AmbiguousWide`, `CopyOnSelect`, `SftpShowHidden`, `HideX11Keyboard` and

@@ -702,8 +702,9 @@ h264sw_cabac_end_of_slice(
  * not have (the Cb and Cr of cats 3 and 4 are components 1 and 2, the
  * other cats are component 0), a max_coeff that is not the category's,
  * and start above end or end at max_coeff or more return EINVAL without
- * reading and without touching levels.  A level out of range returns
- * EINVAL with levels holding what was read until it, the rest zero.
+ * reading and without touching levels.  Only the positions with a level
+ * are written; a level out of range returns EINVAL with levels holding
+ * what was read until it, the rest as the caller left it.
  */
 int
 h264sw_cabac_residual_block(
@@ -714,7 +715,7 @@ h264sw_cabac_residual_block(
 	unsigned start,
 	unsigned end,
 	unsigned max_coeff,
-	int32_t *levels,
+	int16_t *levels,
 	unsigned *coded)
 {
 	struct vcodec_cabac engine;
@@ -742,10 +743,6 @@ h264sw_cabac_residual_block(
 	if (error != 0)
 		return error;
 
-	/* Zeroes every level, so that the positions with no coefficient are 0. */
-	for (index = 0; index < max_coeff; index++)
-		levels[index] = 0;
-
 	/*
 	 * Decodes the block with a copy of the engine, which the compiler
 	 * keeps in registers: no store to a context's byte can reach it.
@@ -766,7 +763,7 @@ h264sw_cabac_residual_block(
 		flag = vcodec_cabac_decision_nocheck(&engine, &ctx->cabac.state[flag_ctx]);
 	}
 
-	/* A block with no coefficient has all levels 0. */
+	/* A block with no coefficient has no level to write. */
 	if (flag == 0U) {
 		vcodec_cabac_overrun_check(&engine);
 		ctx->cabac.engine = engine;
@@ -854,14 +851,14 @@ h264sw_cabac_residual_block(
 				ctx->cabac.engine = engine;
 				return EINVAL;
 			}
-			levels[position] = (int32_t)abs_level;
+			levels[position] = (int16_t)abs_level;
 		} else {
 			if (abs_level > SE_LEVEL_MIN_ABS) {
 				vcodec_cabac_overrun_check(&engine);
 				ctx->cabac.engine = engine;
 				return EINVAL;
 			}
-			levels[position] = -(int32_t)abs_level;
+			levels[position] = (int16_t)(-(int32_t)abs_level);
 		}
 	}
 

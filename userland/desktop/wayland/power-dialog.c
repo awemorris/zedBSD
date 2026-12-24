@@ -366,20 +366,23 @@ kwl_power_dialog_draw(
 	int hover;
 	int choice;
 	int lit;
+	unsigned kept;
 
 	/* Only while it shows. */
 	dialog = &server->power_dialog;
 	if (!dialog->open)
 		return;
 
-	/* The desktop darkened, as far as the dialog has opened. */
+	/* The desktop darkened, as far as the dialog has opened: black in the dark appearance too. */
 	progress = power_progress(server);
 	server->layer_on = 0;
 	dark[0] = 0.0f;
 	dark[1] = 0.0f;
 	dark[2] = 0.0f;
 	dark[3] = POWER_DARK * progress;
+	kept = kwl_accent_as_is(server);
 	glass_draw_solid(server, command, 0.0f, 0.0f, (float)server->width, (float)server->height, 0.0f, dark);
+	kwl_accent_done(server, kept);
 
 	/* The card's frosted glass in the middle. */
 	kwl_power_layout((int32_t)server->width, (int32_t)server->height, &layout);
@@ -539,6 +542,7 @@ power_draw_button(
 	float alpha;
 	const char *text;
 	int32_t width;
+	unsigned kept;
 	int enabled;
 
 	/* A choice that may not be taken is faint. */
@@ -577,6 +581,11 @@ power_draw_button(
 		}
 	}
 
+	/* The white words on the red stay white in the dark appearance too, which turns a white over. */
+	kept = server->keep_colours;
+	if (choice == KWL_POWER_POWEROFF)
+		kept = kwl_accent_as_is(server);
+
 	/* The button. */
 	glass_draw_solid(server, command, (float)rect[0], (float)rect[1], (float)rect[2], (float)rect[3], POWER_BUTTON_RADIUS, fill);
 
@@ -584,6 +593,7 @@ power_draw_button(
 	text = power_words(choice);
 	width = glass_text_width(server, SIZE_SEARCH, text);
 	glass_draw_text(server, command, SIZE_SEARCH, rect[0] + (rect[2] - width) / 2, rect[1] + rect[3] / 2 + 7, text, rect[2] - 24, ink);
+	kwl_accent_done(server, kept);
 }
 
 /* Gives a choice's words in the session's language. */

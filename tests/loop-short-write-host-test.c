@@ -22,7 +22,8 @@
  *     told, and EIO when it is short as well or moves nothing;
  *   - a write that moved nothing is not made again;
  *   - a short read is EIO and is not made again;
- *   - a device that is detaching takes no bio.
+ *   - a device that is being detached still takes a bio, and one that is not
+ *     attached takes none.
  *
  * Build and run it with tests/loop-short-write-host-test.sh.  The last line is
  * "loop-short-write-host-test: PASS".
@@ -225,8 +226,12 @@ main(void)
 	submit(BIO_READ, 512, 0, 1, EIO, 512);
 	submit(BIO_READ, -EIO, 0, 1, EIO, 0);
 
-	/* A device that is detaching takes no bio. */
+	/* The buffers of a device that is being detached are written through it. */
 	loops[0].detaching = true;
+	submit(BIO_WRITE, BIO_BYTES, 0, 1, 0, BIO_BYTES);
+
+	/* A device that is not attached takes no bio. */
+	loops[0].attached = false;
 	completions = 0;
 	CHECK(loop_submit(&disk, &bio) == ENXIO);
 	CHECK(completions == 0);

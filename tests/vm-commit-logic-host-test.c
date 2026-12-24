@@ -2803,13 +2803,13 @@ test_pinned(void)
 	     kind < VM_PINNED_KIND_COUNT;
 	     kind++)
 		check_u64("kind value", book.kind[kind], 10U + kind);
-	check_u64("total of 9 kinds", vm_pinned_total(&book), 9 * 10 + 36);
+	check_u64("total of 10 kinds", vm_pinned_total(&book), 10 * 10 + 45);
 
 	/* Giving back exactly what a kind holds empties it and leaves the others. */
 	check_u64("sub exact", vm_pinned_sub(&book, VM_PINNED_PT, 14), 0);
 	check_u64("pt empty", book.kind[VM_PINNED_PT], 0);
 	check_u64("meta kept", book.kind[VM_PINNED_META], 13);
-	check_u64("total after sub", vm_pinned_total(&book), 9 * 10 + 36 - 14);
+	check_u64("total after sub", vm_pinned_total(&book), 10 * 10 + 45 - 14);
 
 	/* Giving back more than a kind holds is refused and changes nothing, even when another kind could cover it. */
 	check_u64("sub one over", vm_pinned_sub(&book, VM_PINNED_PT, 1), -1);
@@ -2823,7 +2823,7 @@ test_pinned(void)
 	/* A kind that does not exist is refused, and adding to it does nothing. */
 	check_u64("sub no kind", vm_pinned_sub(&book, VM_PINNED_KIND_COUNT, 0), -1);
 	vm_pinned_add(&book, VM_PINNED_KIND_COUNT, 5);
-	check_u64("total unchanged by no kind", vm_pinned_total(&book), 9 * 10 + 36 - 14 - 13);
+	check_u64("total unchanged by no kind", vm_pinned_total(&book), 10 * 10 + 45 - 14 - 13);
 
 	/* Sums that do not fit stop at the maximum. */
 	vm_pinned_add(&book, VM_PINNED_KERNEL, UINT64_MAX);
