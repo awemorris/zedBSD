@@ -11,6 +11,8 @@
  * Implements the zedBSD tsort userland command.
  */
 
+#include "userland/base/common/command.h"
+
 #include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
@@ -64,6 +66,7 @@ main(
 	int count_cycles;
 	int index;
 	int status;
+	int output_status;
 	size_t emitted;
 
 	input = stdin;
@@ -179,12 +182,14 @@ main(
 		}
 	}
 
-	/* Handles an operation failure. */
-	if (ferror(stdout))
-		status = 125;
-	else if (cycles != 0)
+	/* A cycle makes the status the number of cycles (-w) or 1. */
+	if (cycles != 0)
 		status = count_cycles ? (int)cycles : 1;
 done:
+	/* Output that could not be written is an error. */
+	output_status = command_finish_output(0);
+	if (output_status != 0)
+		status = 125;
 
 	/* Handles a failed fclose operation. */
 	if (input != stdin && fclose(input) != 0 && status == 0)

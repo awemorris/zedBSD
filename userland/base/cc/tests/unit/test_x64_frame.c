@@ -773,6 +773,212 @@ print_instruction_list(
 	zc_buf_putc(out, 0);
 }
 
+/* Checks the frames of the push-saves pass: the saves are pushed right after rbp and popped before it. */
+static void
+test_frame_push_saves(void)
+{
+	static const char *const nothing[] = {
+		"0: PUSH %rbp.8",
+		"0: MOV %rbp.8, %rsp.8",
+		"0: MOV %rax.4, $7",
+		"0: POP %rbp.8",
+		"0: RET $1",
+		NULL
+	};
+	static const char *const slot_only[] = {
+		"0: PUSH %rbp.8",
+		"0: MOV %rbp.8, %rsp.8",
+		"0: SUB %rsp.8, $16",
+		"0: MOV [%rbp-8].8, %rax.8",
+		"0: MOV %rsp.8, %rbp.8",
+		"0: POP %rbp.8",
+		"0: RET $0",
+		NULL
+	};
+	static const char *const alloca_only[] = {
+		"0: PUSH %rbp.8",
+		"0: MOV %rbp.8, %rsp.8",
+		"0: SUB %rsp.8, %rcx.8",
+		"0: LEA %rdx.8, [%rsp+0].8",
+		"0: MOV %rsp.8, %rbp.8",
+		"0: POP %rbp.8",
+		"0: RET $0",
+		NULL
+	};
+	static const char *const one[] = {
+		"0: PUSH %rbp.8",
+		"0: MOV %rbp.8, %rsp.8",
+		"0: PUSH %rbx.8",
+		"0: SUB %rsp.8, $8",
+		"0: MOV %rbx.8, [%rbp-8].8",
+		"0: MOV %rsp.8, %rbp.8",
+		"0: POP %rbp.8",
+		"0: RET $0",
+		NULL
+	};
+	static const char *const two_and_slot[] = {
+		"0: PUSH %rbp.8",
+		"0: MOV %rbp.8, %rsp.8",
+		"0: PUSH %rbx.8",
+		"0: PUSH %r12.8",
+		"0: SUB %rsp.8, $16",
+		"0: MOV [%rbp-24].8, %rax.8",
+		"0: LEA %rsp.8, [%rbp-16].8",
+		"0: POP %r12.8",
+		"0: POP %rbx.8",
+		"0: POP %rbp.8",
+		"0: RET $0",
+		NULL
+	};
+	static const char *const two_and_alloca[] = {
+		"0: PUSH %rbp.8",
+		"0: MOV %rbp.8, %rsp.8",
+		"0: PUSH %rbx.8",
+		"0: PUSH %r12.8",
+		"0: SUB %rsp.8, %rcx.8",
+		"0: LEA %rdx.8, [%rsp+0].8",
+		"0: LEA %rsp.8, [%rbp-16].8",
+		"0: POP %r12.8",
+		"0: POP %rbx.8",
+		"0: POP %rbp.8",
+		"0: RET $0",
+		NULL
+	};
+	static const char *const five_two_returns[] = {
+		"0: PUSH %rbp.8",
+		"0: MOV %rbp.8, %rsp.8",
+		"0: PUSH %rbx.8",
+		"0: PUSH %r12.8",
+		"0: PUSH %r13.8",
+		"0: PUSH %r14.8",
+		"0: PUSH %r15.8",
+		"0: SUB %rsp.8, $8",
+		"0: CMP %rax.4, $0",
+		"0: JCC $5, b1",
+		"0: JMP b2",
+		"1: LEA %rsp.8, [%rbp-40].8",
+		"1: POP %r15.8",
+		"1: POP %r14.8",
+		"1: POP %r13.8",
+		"1: POP %r12.8",
+		"1: POP %rbx.8",
+		"1: POP %rbp.8",
+		"1: RET $1",
+		"2: LEA %rsp.8, [%rbp-40].8",
+		"2: POP %r15.8",
+		"2: POP %r14.8",
+		"2: POP %r13.8",
+		"2: POP %r12.8",
+		"2: POP %rbx.8",
+		"2: POP %rbp.8",
+		"2: RET $1",
+		NULL
+	};
+	static const char *const ms_general_only[] = {
+		"0: PUSH %rbp.8",
+		"0: MOV %rbp.8, %rsp.8",
+		"0: SUB %rsp.8, $16",
+		"0: MOV [%rbp-8].8, %rsi.8",
+		"0: MOV [%rbp-16].8, %rdi.8",
+		"0: MOV %rsi.8, [%rbp-8].8",
+		"0: MOV %rdi.8, [%rbp-16].8",
+		"0: MOV %rsp.8, %rbp.8",
+		"0: POP %rbp.8",
+		"0: RET $0",
+		NULL
+	};
+	struct frame_fixture fx;
+	struct cg_block *block;
+	struct cg_block *second;
+	struct cg_block *third;
+	uint32_t slot;
+
+	/* Nothing saved, reserved or allocated: rsp is still rbp at the return, so no move back. */
+	fixture_open(&fx);
+	fx.func.passes = IR_PASS_PUSH_SAVES;
+	block = cg_block_new(&fx.func);
+	add2(block, X64_MOV, cg_opd_reg(X64_RAX, 4), cg_opd_imm(7, 4));
+	add1(block, X64_RET, cg_opd_imm(1, 4));
+	expect_frame("push, nothing", &fx, nothing);
+	fixture_close(&fx);
+
+	/* A slot and nothing saved: 8 bytes round up to 16, and rsp moves back. */
+	fixture_open(&fx);
+	fx.func.passes = IR_PASS_PUSH_SAVES;
+	slot = cg_slot_new(&fx.func, 8, 8);
+	block = cg_block_new(&fx.func);
+	add2(block, X64_MOV, cg_opd_slot(slot, 0, 8), cg_opd_reg(X64_RAX, 8));
+	add1(block, X64_RET, cg_opd_imm(0, 4));
+	expect_frame("push, slot", &fx, slot_only);
+	fixture_close(&fx);
+
+	/* An allocation with an empty frame still needs rsp moved back. */
+	fixture_open(&fx);
+	fx.func.passes = IR_PASS_PUSH_SAVES;
+	block = cg_block_new(&fx.func);
+	add2(block, X64_SUB, cg_opd_reg(X64_RSP, 8), cg_opd_reg(X64_RCX, 8));
+	add1(block, X64_ALLOCA_ADDR, cg_opd_reg(X64_RDX, 8));
+	add1(block, X64_RET, cg_opd_imm(0, 4));
+	expect_frame("push, alloca", &fx, alloca_only);
+	fixture_close(&fx);
+
+	/* One register: pushed, moved back from its slot; the frame of 16 leaves 8 to reserve. */
+	fixture_open(&fx);
+	fx.func.passes = IR_PASS_PUSH_SAVES;
+	fx.func.used_callee_saved = (uint64_t)1 << X64_RBX;
+	block = cg_block_new(&fx.func);
+	add1(block, X64_RET, cg_opd_imm(0, 4));
+	expect_frame("push, one", &fx, one);
+	fixture_close(&fx);
+
+	/* Two registers and a slot: saves 16, slot to 24, frame 32, so 16 to reserve; rsp is set to the last push. */
+	fixture_open(&fx);
+	fx.func.passes = IR_PASS_PUSH_SAVES;
+	fx.func.used_callee_saved = ((uint64_t)1 << X64_RBX) | ((uint64_t)1 << X64_R12);
+	slot = cg_slot_new(&fx.func, 8, 8);
+	block = cg_block_new(&fx.func);
+	add2(block, X64_MOV, cg_opd_slot(slot, 0, 8), cg_opd_reg(X64_RAX, 8));
+	add1(block, X64_RET, cg_opd_imm(0, 4));
+	expect_frame("push, two and a slot", &fx, two_and_slot);
+	fixture_close(&fx);
+
+	/* Two registers and an allocation: the frame is the saves, and the lea skips the allocation. */
+	fixture_open(&fx);
+	fx.func.passes = IR_PASS_PUSH_SAVES;
+	fx.func.used_callee_saved = ((uint64_t)1 << X64_RBX) | ((uint64_t)1 << X64_R12);
+	block = cg_block_new(&fx.func);
+	add2(block, X64_SUB, cg_opd_reg(X64_RSP, 8), cg_opd_reg(X64_RCX, 8));
+	add1(block, X64_ALLOCA_ADDR, cg_opd_reg(X64_RDX, 8));
+	add1(block, X64_RET, cg_opd_imm(0, 4));
+	expect_frame("push, two and alloca", &fx, two_and_alloca);
+	fixture_close(&fx);
+
+	/* All five, as __builtin_unwind_init asks: 40 bytes round up to 48, and each return pops in reverse. */
+	fixture_open(&fx);
+	fx.func.passes = IR_PASS_PUSH_SAVES;
+	fx.func.used_callee_saved = ((uint64_t)1 << X64_RBX) | ((uint64_t)1 << X64_R12) | ((uint64_t)1 << X64_R13)
+		| ((uint64_t)1 << X64_R14) | ((uint64_t)1 << X64_R15);
+	block = cg_block_new(&fx.func);
+	second = cg_block_new(&fx.func);
+	third = cg_block_new(&fx.func);
+	add2(block, X64_CMP, cg_opd_reg(X64_RAX, 4), cg_opd_imm(0, 4));
+	add2(block, X64_JCC, cg_opd_imm(X64_CC_NE, 4), cg_opd_block(1));
+	add1(block, X64_JMP, cg_opd_block(2));
+	add1(second, X64_RET, cg_opd_imm(1, 4));
+	add1(third, X64_RET, cg_opd_imm(1, 4));
+	expect_frame("push, five", &fx, five_two_returns);
+	fixture_close(&fx);
+
+	/* A function of the Microsoft convention keeps the moves. */
+	fixture_open(&fx);
+	fx.func.passes = IR_PASS_PUSH_SAVES;
+	fx.func.target_flags = X64_FUNC_MS_ABI | X64_FUNC_GENERAL_REGS_ONLY;
+	block = cg_block_new(&fx.func);
+	add1(block, X64_RET, cg_opd_imm(0, 4));
+	expect_frame("push, ms_abi", &fx, ms_general_only);
+	fixture_close(&fx);
+}
+
 /* Checks spill code gpr xmm. */
 static void
 test_spill_code_gpr_xmm(void)
@@ -877,6 +1083,7 @@ main(void)
 	test_frame_later_blocks();
 	test_frame_varargs_save_area();
 	test_frame_ms_abi();
+	test_frame_push_saves();
 	test_spill_code_gpr_xmm();
 
 	/* Prints the summary line the test runner reads. */

@@ -115,6 +115,9 @@ set(MIKUTERM_SHARE
 	"fonts/keiland-canadian.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-sans-canadian-aboriginal/NotoSansCanadianAboriginal-Regular.ttf"
 	"fonts/keiland-tibetan.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-serif-tibetan/NotoSerifTibetan-Regular.ttf"
 	"licenses/zedBSD-LICENSE.txt=${MIKUTERM_ROOT}/LICENSE"
+	"licenses/bcrypt_pbkdf-LICENSE.txt=${MIKUTERM_ROOT}/userland/base/ssh/bcrypt_pbkdf-LICENSE"
+	"licenses/BearSSL-LICENSE.txt=${MIKUTERM_ROOT}/userland/base/libcrypto/BearSSL-LICENSE"
+	"licenses/Unicode-License-V3.txt=${MIKUTERM_ROOT}/userland/base/licenses/browser/Unicode-License-V3"
 	"licenses/Mahora-LICENSE.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/mahora/LICENSE.txt"
 	"licenses/JetBrainsMono-OFL.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/jetbrains-mono/LICENSE.txt"
 	"licenses/DroidSansFallback-LICENSE.txt=${MIKUTERM_ROOT}/userland/desktop/fonts/droid-sans-fallback/LICENSE.txt"
@@ -135,6 +138,10 @@ set(MIKUTERM_SHARE
 list(APPEND MIKUTERM_SHARE "fonts/unifont.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/unifont/unifont_jp-15.0.06.ttf")
 set(MIKUTERM_ASSETS_DIR ${CMAKE_BINARY_DIR}/assets)
 set(MIKUTERM_SHARE_SOURCES "")
+# The arm64 code of the H.264 decoder includes the NDK clang's <arm_neon.h>, whose permission notice goes with it.
+if("arm64-v8a" IN_LIST MIKUTERM_ANDROID_ABIS)
+	list(APPEND MIKUTERM_SHARE "licenses/arm_neon-LICENSE.txt=${MIKUTERM_ROOT}/userland/desktop/libmedia/arm_neon-LICENSE")
+endif()
 foreach(pair IN LISTS MIKUTERM_SHARE)
 	string(REGEX REPLACE "^[^=]*=" "" source "${pair}")
 	list(APPEND MIKUTERM_SHARE_SOURCES ${source})

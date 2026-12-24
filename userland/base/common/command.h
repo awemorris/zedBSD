@@ -87,6 +87,7 @@ int command_copy_fd(int input, int output);
 int command_parse_ull(const char *text, unsigned long long *result);
 int command_parse_mode(const char *text, unsigned *result);
 void command_error(const char *command, const char *operand);
+int command_finish_output(int status);
 long command_read_line(FILE *stream, char **line, size_t *capacity);
 int command_exec(const char *name, char *const argv[]);
 

@@ -10,6 +10,7 @@
  */
 
 #include "userland/base/common/archive.h"
+#include "userland/base/common/command.h"
 #include "userland/base/cc/lib/zc_args.h"
 
 #include <errno.h>
@@ -99,6 +100,7 @@ run_ar(
 	int index_status;
 	int argi;
 	int dashed;
+	int output_status;
 
 	operation = 0;
 	position_name = NULL;
@@ -161,9 +163,10 @@ run_ar(
 				break;
 			case 'V':
 				puts(ZEDBSD_OS_NAME " ar 1");
+				output_status = command_finish_output(0);
 
-				/* Reports successful completion. */
-				return 0;
+				/* Reports whether the version was written. */
+				return output_status;
 			case 's':
 				/* Validates the selected operation. */
 				if (!operation)
@@ -296,8 +299,15 @@ run_ar(
 		free(taken);
 		archive_free(&archive);
 
-		/* Returns the computed result. */
-		return failed;
+		/* A failure, the write of a member included, was reported already. */
+		if (failed)
+			return failed;
+
+		/* Writes the list out, reporting output that could not be written. */
+		output_status = command_finish_output(0);
+
+		/* Reports whether the output was written. */
+		return output_status;
 	}
 
 	/*
@@ -424,6 +434,9 @@ run_ar(
 		failed = 1;
 	}
 	archive_free(&archive);
+
+	/* Writes the notes of -v out, reporting output that could not be written. */
+	failed = command_finish_output(failed);
 
 	/* Returns the computed result. */
 	return failed;

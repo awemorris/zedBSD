@@ -9,6 +9,7 @@
 #include <drivers/kapi/atomic.h>
 #include <drivers/kapi/clock.h>
 #include <drivers/kapi/kcrt.h>
+#include <drivers/kapi/klog.h>
 #include <drivers/kapi/kmem.h>
 #include <drivers/kapi/sysctl.h>
 #include <drivers/kapi/lock.h>
@@ -33,6 +34,12 @@
 
 /* Hertz in a megahertz, for hw.gputelemetry's frequencies. */
 #define RENDER_HZ_PER_MHZ 1000000U
+
+/* The least time between two lines about a refused blob allocation. */
+#define RENDER_REFUSAL_GAP_NS (5ULL * RENDER_NS_PER_SECOND)
+
+/* How many of those lines a machine without a counter prints at all. */
+#define RENDER_REFUSAL_UNTIMED 32U
 
 /* The node, operation tables and native VA owner persist for the kernel lifetime. */
 static struct bcm2711_render_device render_controller;
@@ -59,6 +66,7 @@ static void render_fault(void *opaque, int error);
 static int render_reset(void *opaque);
 static int allocate_resource(struct bcm2711_render_device *controller, struct bcm2711_render_session *session, const struct gpu_blob_create *request, const struct gpu_placement *placement, bool blob, void **result, uint32_t *identifier);
 static int import_buffer(struct bcm2711_render_device *controller, struct bcm2711_render_session *session, struct bcm2711_buffer *buffer, bool blob, bool mappable, bool shareable, void **result, uint32_t *identifier);
+static void blob_refused(struct bcm2711_render_device *controller, const struct bcm2711_render_session *session, const struct gpu_blob_create *request, const char *stage, int error);
 static bool render_ready(struct bcm2711_render_device *controller);
 static bool session_ready(struct bcm2711_render_session *session);
 static void bind_render(struct bcm2711_render_device *controller);
@@ -842,6 +850,9 @@ allocate_resource(
 	if (error != 0) {
 		/* A lazy Vulkan backing map can fail after native translation publication became uncertain. */
 		ready = render_ready(controller);
+
+		/* Says which step ran out of memory or room, while the counts are still those of the failure. */
+		blob_refused(controller, session, request, "allocation", error);
 		bcm2711_render_map_unlock(controller);
 		if (!ready)
 			bcm2711_render_fail(controller, error);
@@ -858,6 +869,10 @@ allocate_resource(
 	error = import_buffer(controller, session, buffer, blob, mappable, shareable, result, identifier);
 	bcm2711_buffer_release(buffer);
 	ready = render_ready(controller);
+
+	/* A refused descriptor or view says so in the same line. */
+	if (error != 0)
+		blob_refused(controller, session, request, "import", error);
 
 	bcm2711_render_map_unlock(controller);
 
@@ -922,6 +937,68 @@ import_buffer(
 
 	/* Succeeded: this retained session owns exactly one mapped resource descriptor. */
 	return 0;
+}
+
+/*
+ * Logs a blob allocation that ran out of memory (ENOMEM) or room (ENOSPC), at
+ * most once in RENDER_REFUSAL_GAP_NS; the next line carries how many were left
+ * out.  Other errors come from the caller's arguments and stay quiet.  The
+ * caller holds the controller mutex.
+ */
+static void
+blob_refused(
+	struct bcm2711_render_device *controller,
+	const struct bcm2711_render_session *session,
+	const struct gpu_blob_create *request,
+	const char *stage,
+	int error)
+{
+	uint64_t now;
+	uint64_t kib;
+	uint64_t held;
+	bool due;
+
+	/* Only a shortage is worth a line. */
+	if (error != ENOMEM && error != ENOSPC)
+		return;
+
+	/* The first line is always due; later ones wait for the time, or for the count without a counter. */
+	now = bcm2711_v3d_busy_clock();
+	due = false;
+	if (now != 0U) {
+		if (controller->blob_refused_lines == 0 || now - controller->blob_refused_ns >= RENDER_REFUSAL_GAP_NS)
+			due = true;
+	} else if (controller->blob_refused_lines < RENDER_REFUSAL_UNTIMED) {
+		due = true;
+	}
+
+	/* A refusal that is not due only adds to the count the next line carries. */
+	if (!due) {
+		controller->blob_refused_hidden++;
+		return;
+	}
+
+	/* The size rounded to pages, as the allocator's own line gives it. */
+	kib = (request->bytes + 4095U) / 4096U * 4U;
+	held = atomic_u64_load_acquire(&controller->vulkan_memory_bytes);
+	kern_logf(
+		"v3d: blob refused at %s (%d): kib=%llu flags=%x resources=%u/%u memory_kib=%llu (%u more not shown)\n",
+		stage,
+		error,
+		(unsigned long long)kib,
+		request->flags,
+		session->count,
+		RENDER_RESOURCE_COUNT,
+		(unsigned long long)(held / 1024U),
+		controller->blob_refused_hidden);
+
+	/* This line has told of the ones left out. */
+	controller->blob_refused_lines++;
+	controller->blob_refused_ns = now;
+	controller->blob_refused_hidden = 0;
+
+	/* Succeeded: the refusal is in the log. */
+	return;
 }
 
 /* Samples native admission under the IRQ owner's persistent fault guard. */

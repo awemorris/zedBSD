@@ -31,7 +31,7 @@ SAN="-g -O1"
 if [ "$SANITIZE" != 0 ]; then
 	SAN="$SAN -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
 fi
-FLAGS="-std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -I$ROOT"
+FLAGS="-std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -I$ROOT -include $ROOT/tests/host-getprogname.h"
 RENAME="-Dfread=zed_fread -Dgetc=zed_getc -Dferror=zed_ferror"
 COMMON=$ROOT/userland/base/common
 
@@ -182,6 +182,21 @@ check cut-c-outdelim 'あ:う' "$(c 'あいう\n' -c1,3 --output-delimiter=:)"
 check cut-c-bad ff0a "$(c 'a\377b\n' -c2 | hx)"
 check cut-c-short 810a "$(c 'a\343\201\n' -c3 | hx)"
 check cut-c-nul-lines 'い え ' "$(c 'あい\0うえ\0' -z -c2 | tr '\0' ' ')"
+
+# A list whose range ends at 0, or a dash with no number, selects nothing and
+# is refused.
+check cut-end-zero 'cut: fields and positions are numbered from 1
+1' "$(c 'abc\n' -c3-0 2>&1; echo $?)"
+check cut-open-end-zero 'cut: fields and positions are numbered from 1
+1' "$(c 'abc\n' -c-0 2>&1; echo $?)"
+check cut-dash 'cut: invalid byte, character or field list
+1' "$(c 'abc\n' -c- 2>&1; echo $?)"
+check cut-dash-later 'cut: invalid byte, character or field list
+1' "$(c 'abc\n' -c1,- 2>&1; echo $?)"
+check cut-dash-field 'cut: invalid byte, character or field list
+1' "$(c 'a\tb\n' -f- 2>&1; echo $?)"
+check cut-open-start ab "$(c 'abc\n' -c-2)"
+check cut-same-ends b "$(c 'abc\n' -c2-2)"
 
 # -b cuts bytes; with -n a character goes where its last byte goes.
 check cut-b e30a "$(c 'あ\n' -b1 | hx)"

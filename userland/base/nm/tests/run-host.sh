@@ -39,10 +39,10 @@ fi
 "$zcc/as" -o "$work/syms.o" "$script_dir/fixtures/syms.s" || fail "assembling the fixture"
 
 # Builds the command.
-cflags="-std=c11 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -I $root"
+cflags="-std=c11 -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -Wall -Wextra -Werror -g -fsanitize=address,undefined -fno-sanitize-recover=undefined -I $root -include $root/tests/host-getprogname.h"
 common=$root/userland/base/common
 gcc $cflags -o "$work/nm" "$root/userland/base/nm/main.c" "$common/archive.c" \
-	"$common/elf_symbols.c" || fail "building nm"
+	"$common/elf_symbols.c" "$common/command.c" || fail "building nm"
 nm=$work/nm
 cli=$work/cli
 checks=0

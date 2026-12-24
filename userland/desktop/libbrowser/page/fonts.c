@@ -96,6 +96,7 @@ struct page_font {
 	struct vm_string *family;
 	int weight_min;
 	int weight_max;
+	int weight_auto;
 	int italic;
 	struct text_range *ranges;
 	size_t range_count;
@@ -594,6 +595,8 @@ fonts_open_arrived(
 				fonts_settle_followers(font);
 			} else {
 				declared = 1;
+				if (font->weight_auto)
+					text_auto_weight(&page->text, font->entry);
 				(void)text_adjust_face(&page->text, font->entry, &font->adjust);
 				if (font->script_id != 0)
 					text_script_face(&page->text, font->entry);
@@ -1088,11 +1091,13 @@ fonts_add_face(
 	font->family = face->family;
 	font->weight_min = face->weight_min;
 	font->weight_max = face->weight_max;
+	font->weight_auto = face->weight_auto;
 	font->italic = face->italic;
 	font->adjust.ascent = face->ascent_override;
 	font->adjust.descent = face->descent_override;
 	font->adjust.line_gap = face->line_gap_override;
 	font->adjust.size = face->size_adjust;
+	font->adjust.weight = 0.0f;
 	font->page = page;
 	font->state = FONTS_DECLARED;
 	font->entry = -1;
@@ -1365,6 +1370,8 @@ fonts_same(
 	if (left->scope != right->scope || !page_fonts_family_same(left->family, right->family) || left->italic != right->italic)
 		return 0;
 	if (left->weight_min != right->weight_min || left->weight_max != right->weight_max)
+		return 0;
+	if (left->weight_auto != right->weight_auto)
 		return 0;
 	if (left->range_count != right->range_count)
 		return 0;
@@ -1972,6 +1979,30 @@ fonts_free(
 	free(font->referrer);
 	free(font->initiator);
 	free(font);
+}
+
+/*
+ * Tells whether a face of the page waits for its file from the network: its
+ * own request, the page's preload of it or another face's fetch of it.  The
+ * headless modes hold the page's clock to the real time meanwhile, so that a
+ * timer due after the file would come does not run before it.
+ */
+int
+page_fonts_fetching(
+	const struct page *page)
+{
+	const struct page_font *font;
+	size_t index;
+
+	/* Any face whose fetch started and has not ended. */
+	for (index = 0; index < page->fonts.count; index++) {
+		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
+		if (font->state == FONTS_FETCHING)
+			return 1;
+	}
+
+	/* None is on its way. */
+	return 0;
 }
 
 /*

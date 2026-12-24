@@ -343,6 +343,7 @@ parse_list(
 	struct range range;
 	const char *cursor;
 	size_t capacity;
+	int named;
 
 	/* Each range of the list. */
 	capacity = 0;
@@ -351,12 +352,24 @@ parse_list(
 		/* A position or range: N, N-M, -M or N-. */
 		range.first = 1;
 		range.last = 0;
-		if (*cursor != '-')
+		named = 0;
+		if (*cursor != '-') {
 			cursor = parse_position(cursor, &range.first);
+			named = 1;
+		}
 		if (*cursor == '-') {
 			cursor++;
-			if (*cursor >= '0' && *cursor <= '9')
+			if (*cursor >= '0' && *cursor <= '9') {
+				/* An end of 0 would mean "no end" further on. */
 				cursor = parse_position(cursor, &range.last);
+				if (range.last == 0)
+					list_error("fields and positions are numbered from 1");
+				named = 1;
+			}
+
+			/* A dash on its own names no position. */
+			if (!named)
+				list_error("invalid byte, character or field list");
 		} else {
 			range.last = range.first;
 		}

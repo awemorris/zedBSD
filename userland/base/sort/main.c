@@ -207,6 +207,7 @@ main(
 	int index;
 	int compare;
 	int status;
+	int output_status;
 
 	/* The locale, whose collating sequence orders the text. */
 	(void)setlocale(LC_ALL, "");
@@ -251,6 +252,13 @@ main(
 	/* Succeeded: sorted and written. */
 	qsort(sort.lines, sort.line_count, sizeof(*sort.lines), compare_lines);
 	write_output(&sort);
+
+	/* Output that could not be written is an error, which sort reports as 2. */
+	output_status = command_finish_output(0);
+	if (output_status != 0)
+		return 2;
+
+	/* Succeeded. */
 	return 0;
 }
 
@@ -298,6 +306,7 @@ apply_option(
 	const char *value)
 {
 	int flag;
+	int output_status;
 
 	/* The modifiers that apply to every key. */
 	flag = modifier_flag((char)code);
@@ -346,6 +355,9 @@ apply_option(
 		break;
 	case OPTION_VERSION:
 		printf("sort (" ZEDBSD_OS_NAME ") 1.0\n");
+		output_status = command_finish_output(0);
+		if (output_status != 0)
+			exit(2);
 		exit(0);
 	case OPTION_HELP:
 		usage();

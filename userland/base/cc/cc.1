@@ -113,10 +113,11 @@ are not those of the target.
 A command that reads none of the target's files needs no
 .BR \-\-sysroot :
 one that stops before the link with
-.BR \-nostdinc ,
-or that links with
 .B \-nostdinc
-and
+or
+.BR \-nostdlibinc ,
+or that links with
+one of these and
 .B \-nostdlib
 (or
 .B \-nostartfiles
@@ -513,9 +514,13 @@ A header named in any other way, such as
 is not found in the standard directory.
 .B \-nostdinc
 takes precedence.
-The option does not make
+These headers are read from the sysroot.
+Without
 .B \-\-sysroot
-unnecessary, because the headers are read from the sysroot.
+the command is accepted, but no header is found in a standard directory, a
+freestanding one included, unless
+.B cc
+runs on the target itself.
 .TP
 .B \-MD
 Write a make dependency rule for each C source operand and each assembly
@@ -944,6 +949,40 @@ The last of the two options wins.
 .B \-Wno-unknown-pragmas
 Do not warn about unknown pragma lines.
 .TP
+.BI \-Wframe-larger-than= bytes
+Warn about each function whose stack frame is larger than
+.IR bytes ,
+a decimal number (0 is allowed).
+The frame is all that the function lowers the stack by, the saved registers
+and the frame pointer included and the return address not.
+The space of variable length arrays and of
+.B alloca
+is not counted.
+The number is that of this compiler's layout, so it can differ from the one
+another compiler reports for the same function.
+Any other value, and the option without one, is an error.
+.TP
+.BI \-Werror=frame-larger-than= bytes
+Set the same limit and make this warning an error; the other warnings stay
+warnings.
+.B \-Wno\-error
+and
+.B \-Wno\-error=frame\-larger\-than
+do not make it a warning again: the second is accepted and does nothing, under
+.B \-Werror
+too.
+.B \-Werror=frame\-larger\-than
+without a value is accepted and does nothing.
+.TP
+.B \-Wno-frame-larger-than
+.TQ
+.B \-Wno-frame-larger-than=
+Cancel an earlier
+.B \-Wframe-larger-than=
+or
+.BR \-Werror=frame-larger-than= ;
+the last of these words wins.
+.TP
 .B \-fopenmp
 Accept the OpenMP option.
 The OpenMP directives are not translated, and the program is compiled as
@@ -1000,11 +1039,20 @@ the next word when that word is one of
 .B s
 and
 .BR z .
-There is one level of optimization, and it is on by default: every level except
+The optimizer is on by default, at
+.BR \-O1 ;
 .B \-O0
-is that level, and
-.B \-O0
-turns the optimizer off.
+turns it off.
+.B \-O2
+(also
+.B \-O3
+and
+.BR \-Ofast )
+adds a few passes, and
+.B \-Os
+(also
+.BR \-Oz )
+adds those and passes that make the code smaller.
 A lone
 .B \-O
 and an empty or unknown level are the same as
@@ -1034,7 +1082,20 @@ The names are
 .B address
 and
 .BR fold\-load ;
-no level runs any of them yet, and none of them does anything.
+.B \-O2
+runs
+.B short\-branch
+(the short forms of x86_64 jumps to a label)
+and
+.B push\-saves
+(x86_64 saves of the preserved registers by push and pop);
+.B \-Os
+also runs
+.B size\-inline
+(smaller inlining limits) and
+.B no\-function\-align
+(functions are not padded to 16 bytes).
+No level runs the other passes yet, and they do nothing.
 .B \-fzcc\-opt\-range=
 gives the set only to the functions numbered
 .I a
@@ -1129,6 +1190,32 @@ or
 .BR \-G ,
 thread-local variables are reached by the general-dynamic access model whatever
 the other options say.
+.PP
+A const object that holds pointers, such as a table of string or function
+addresses, goes to the section
+.BR .data.rel.ro ,
+which the run-time loader writes and then makes read only.
+When
+.B \-fno\-pic
+or
+.B \-fno\-pie
+is the last word of its kind and the command makes no dynamic output, it goes
+to
+.BR .rodata ;
+a later
+.B \-fPIC
+or
+.B \-fPIE
+brings it back.
+The object file of such a compilation, made with
+.BR \-c ,
+has to be linked with
+.BR \-static :
+a dynamic link would have to write its pointers in a read-only section, and
+the linker refuses that.
+A const object without pointers is always in
+.BR .rodata ,
+and an object with a section named by the program stays in that section.
 .TP
 .BI \-fvisibility= visibility
 Give the ELF visibility
@@ -1159,6 +1246,35 @@ matching
 .BR "#pragma GCC visibility pop" :
 see the pragmas in
 .BR "Preprocessing directives" .
+.TP
+.B \-ffunction\-sections
+.TQ
+.B \-fdata\-sections
+Put each function, or each object, that names no section of its own in a
+section of its own name:
+.BI .text. name
+for a function, and
+.BI .data. name \fR,
+.BI .bss. name \fR,
+.BI .rodata. name \fR,
+.BI .data.rel.ro. name \fR,
+.BI .tdata. name
+or
+.BI .tbss. name
+for an object, so that a linker that drops unused sections can drop them one
+by one.
+String literals stay together in
+.BR .rodata.str ,
+and a section the program names keeps its name.
+.TP
+.B \-fno\-function\-sections
+.TQ
+.B \-fno\-data\-sections
+Cancel an earlier
+.B \-ffunction\-sections
+or
+.BR \-fdata\-sections ;
+the last word of each pair wins.
 .SS Assembling
 .TP
 .BI \-Wa, list
@@ -1645,6 +1761,25 @@ and a structure or union passed, returned or taken by
 that the calling convention puts in a floating-point register (on x86_64 an
 eightbyte of class SSE, or a long double result; on arm64 a homogeneous
 floating-point aggregate).
+Work on floating constants alone is not such a need, at any level, when the
+constants are used in the same straight run of code that writes them:
+arithmetic, conversions and comparisons of them are done by the compiler, and a
+.B float
+or
+.B double
+constant put in memory is put there with the general registers, so that an
+initializer of a floating member compiles.
+It is still an error when the result of the arithmetic would be a NaN, when the
+constant is a
+.B long double
+in the x87 or the 128-bit format, when a
+.B float
+or
+.B double
+object is read (to copy it, or a local variable that
+.B \-O0
+keeps in memory), and when the constant is chosen by a branch, as in
+.IR "c ? 1.5 : 2.0" .
 On x86_64, arm64 and i386 a structure or union that only holds a
 floating-point member is not an error when the convention passes it in
 general registers or in memory.
@@ -1677,9 +1812,9 @@ floating-point argument registers, and a function of the Microsoft x64
 convention does not save xmm6 to xmm15; the code it calls is expected to keep
 to the general registers as well.
 On x86_64 the macros
-.B __SSE__
+.B __SSE_MATH__
 and
-.B __SSE2__
+.B __SSE2_MATH__
 are not defined, and on arm64
 .B __ARM_FP
 is not.
@@ -3421,6 +3556,19 @@ Each converts to the other without a cast, as in
 and clang.
 .B \-pedantic
 reports every such conversion.
+The two may also be compared with
+.B ==
+and
+.BR != ,
+and be the two results of
+.BR ?: ,
+which is then a pointer to
+.BR void .
+ISO C forbids both, and
+.B \-pedantic
+reports them too;
+.B \-pedantic\-errors
+makes them errors.
 .TP
 .B "an enum type specifier"
 .RB \(lq "enum " "tag" " : " "type" \(rq
@@ -3442,7 +3590,10 @@ A declaration at file scope of the form
 is assembler text: the text of the string (adjacent strings are joined, and it
 may not hold a zero byte) goes to the assembler as it is, after the code and
 the data of the translation unit and in the order the declarations are written.
-The text chooses its own section, for example with
+The first such text starts in
+.BR .text ,
+and each later one where the one before it ended; a text that wants another
+section chooses it, for example with
 .B .pushsection
 and
 .BR .popsection ;
@@ -4506,6 +4657,24 @@ the GNU spellings of the atomic operations,
 .B __sync_fetch_and_add
 and the like.
 .PP
+In the GNU dialect of C89
+.RB ( \-std=gnu89 )
+a call of
+.BR alloca ,
+which the program does not declare, is
+.BR __builtin_alloca ,
+as if it had included
+.IR <alloca.h> ;
+.B \-Wall
+warns about the missing declaration.
+It is an ordinary function when the program declares it, with
+.B \-ffreestanding
+and in C89 named as ISO C;
+.B \-fno\-builtin
+and
+.B \-fno\-builtin\-alloca
+do not change it.
+.PP
 The alignment operators
 .B __alignof__
 and
@@ -4625,7 +4794,9 @@ before C23, the directive
 .B #warning
 before C23, a binary constant in a
 .B #if
-line before C23, and (in C89) an empty argument of a macro call and a line number
+line before C23, and (in C89) a
+.B //
+comment, once, an empty argument of a macro call and a line number
 above 32767; with
 .B \-pedantic-errors
 these are errors.

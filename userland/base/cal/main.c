@@ -9,6 +9,8 @@
  * Implements the zedBSD cal userland command.
  */
 
+#include "userland/base/common/command.h"
+
 #include <errno.h>
 #include <locale.h>
 #include <stdio.h>
@@ -32,7 +34,7 @@ main(
 	int argc,
 	char **argv)
 {
-	int function_result;
+	int status;
 	time_t now;
 	struct tm *current;
 	int month;
@@ -109,11 +111,11 @@ main(
 		}
 	}
 
-	/* Computes the function result. */
-	function_result = ferror(stdout) ? 1 : 0;
+	/* Writes the calendar out, reporting output that could not be written. */
+	status = command_finish_output(0);
 
-	/* Returns the computed result. */
-	return function_result;
+	/* Reports whether the calendar was written. */
+	return status;
 }
 
 /* Supports the parse number operation. */

@@ -13,9 +13,8 @@
  * (userland/base/sh/printf.c), so they behave alike.
  */
 
+#include "userland/base/common/command.h"
 #include "userland/base/sh/shell.h"
-
-#include <stdio.h>
 
 /*
  * Runs the command.
@@ -27,10 +26,10 @@ main(
 {
 	int status;
 
-	/* The builtin, then its output flushed. */
+	/* The builtin, then its output written out. */
 	status = sh_builtin_printf(argc, argv);
-	fflush(stdout);
+	status = command_finish_output(status);
 
-	/* Succeeded: the builtin's status. */
+	/* The builtin's status, or a failure when the output was lost. */
 	return status;
 }

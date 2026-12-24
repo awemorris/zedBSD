@@ -143,11 +143,10 @@ has not yet arrived. Its properties are the ones other stages rely on.
 - The module has a text form for tests and a reference interpreter that
   executes it on the host. Neither is used by `cc` when it compiles.
 
-There is one level of optimization, and it is on by default: `cc` and the
-other driver programs compile as with `-O1` unless `-O0` is given. `-O0`
-runs no pass on the IR; every other level runs the same passes, which are
-control-flow simplification, promotion of scalar locals to registers,
-constant folding, copy propagation and removal of dead code. The passes
+Optimization is on by default: `cc` and the other driver programs compile as
+with `-O1` unless `-O0` is given. `-O0` runs no pass on the IR; every other
+level runs control-flow simplification, promotion of scalar locals to
+registers, constant folding, copy propagation and removal of dead code. The passes
 never remove or reorder an operation that has an effect, and never fold an
 operation that would trap at run time. The register allocator runs at every
 level; with the optimizer on it also chooses registers so that more copies
@@ -159,10 +158,24 @@ level gives a set of passes (`ir_passes_for`), `-fzcc-pass` and
 `-fno-zcc-pass` add and remove single ones, and before optimizing, each
 function gets its own copy of the set, or none when `-fzcc-opt-range`
 excludes it. The inliner follows the caller's set and the back ends read the
-set of the function they compile. No pass has a level yet, so every level above
-`-O0` makes the same code. `userland/base/cc/tests/opt-bisect.sh` uses the range
-and the single passes to find the file, function and pass that changes a
-program's behaviour.
+set of the function they compile. `-O2` adds `short-branch` (the two-byte forms
+of x86_64 jumps, chosen by the assembler, which always uses them for `.s` and
+`.S` files) and `push-saves` (x86_64 saves of the preserved registers by push
+and pop, at the places the moves used); `-Os` adds these, `size-inline`
+(smaller inlining limits) and `no-function-align` (functions not padded to
+16 bytes). `-O1` runs none of them.
+`userland/base/cc/tests/opt-bisect.sh` uses the range and the single passes to
+find the file, function and pass that changes a program's behaviour.
+
+Where the code may only use the general registers (`-mgeneral-regs-only`, and
+riscv64 `-mabi=lp64`), `ir_opt_run` does one more thing after the passes, at
+every level, `-O0` included. The back end refuses any floating-typed
+instruction, so for each function that has one, constants are folded inside each
+block, a `float` or `double` constant that is stored is turned into a store of
+the integer with the same bytes (as an initializer of a floating member needs),
+and the dead code left behind is removed. It runs after the passes because a
+store of an integer would no longer match the floating loads that promotion
+pairs it with. A function without a floating instruction is not touched.
 
 ## Targets
 
@@ -205,6 +218,21 @@ The three 64-bit targets use ELF64, little endian, and RELA relocations
 is in the place the relocation patches; ppc32 and m68k use ELF32 and ppc64
 ELF64, all big endian. Symbols are ordered local first, as the ELF format
 requires, and every object marks its stack as not executable.
+
+**Where constants go.** A const object without pointers is in `.rodata`. One
+that holds pointers must be written by the loader before it is read only, so
+`cc` puts it in `.data.rel.ro`, which `ld` places in the part of a position
+independent output that `PT_GNU_RELRO` covers. Only when `-fno-pic` or
+`-fno-pie` is the last word of its kind, which says that the position is
+fixed, does it go to `.rodata`; an object with a section named by the program
+stays there, writable while it holds pointers.
+
+With `-ffunction-sections` or `-fdata-sections`, a function or an object that
+names no section goes to one of its own name (`.text.f`, `.data.x`,
+`.rodata.x` and so on), so that a linker can drop the unused ones one by one.
+String literals stay together in `.rodata.str`. Note that a function called
+`boot` or `entry` then lands in `.text.boot` or `.text.entry`, names that a
+kernel's linker script may place first.
 
 **What the linker reads.** `ld` takes relocatable objects, archives and
 shared objects. The linker indexes an archive by the symbols its members
@@ -369,6 +397,37 @@ itself, for the program and for every shared object:
   `exit()` runs the destructors in the reverse of that order, leaving out an
   object whose constructors still run. In the child of a `fork()`, what
   another thread was starting counts as started and is not finalized.
+- `exit()`, which the return from `main` calls too, goes in this order: the
+  thread-local objects of the thread that calls it, the `atexit()` functions
+  and the destructors of static objects, then the fini functions. The C library
+  keeps each thread's list of thread-local objects in the thread's control
+  block, not under a thread-specific key, so a program that has used every key
+  loses none of them. A thread that ends destroys its objects before the values
+  of its keys. `quick_exit()` and `_exit()` destroy nothing.
+- The end of the program's last thread is an `exit(0)` that this thread calls
+  after its own objects and keys are gone, whichever thread it is. The C library
+  counts the threads of the program for this; the kernel ends a process whose
+  last thread goes without running anything of it. The library's thread that
+  joins detached threads takes itself out of the count when it starts, so it
+  keeps no process alive. The one behind `SIGEV_THREAD` stays in it: a program
+  that has asked for such notifications gets them after its own threads have
+  ended, and ends by `exit()` or `SIGKILL`: the threads that are left block
+  every other signal.
+- A thread blocks every signal before it leaves the count. A handler that ended
+  the thread again would otherwise take it out twice, and `exit(0)` would end
+  the process under a thread that still runs.
+- One party at a time owns a thread's control block, stack and thread-local
+  storage. The creator has them until the thread is in the registry, or, when
+  it creates the thread detached, until it queues it. A joinable thread belongs
+  to whoever joins or detaches it. A detached one belongs to the library's
+  joining thread from the moment it is queued, which only the call that made it
+  detached does. A thread never frees or queues itself: its last act in the
+  library is to mark its block as ended, and the joining thread takes only
+  marked blocks, waits for the kernel to end the thread and frees them. So a
+  detached thread that runs for long holds back no other.
+- The creator holds the registry's lock from the system call that starts the
+  thread until the thread is registered. The thread may run at once, and what
+  looks for it, itself included, waits for the lock and finds it.
 
 **Unloading.** The run-time loader decides what to unload by what can still
 reach an object, not by counting references:
@@ -454,7 +513,9 @@ The compiler reads the revisions of ISO C named by `-std=`:
 `-ansi` is `-std=c89`. The values `gnu89`, `gnu90`, `gnu99`, `gnu11`, `gnu1x`,
 `gnu17`, `gnu18`, `gnu23` and `gnu2x` select the same revisions without the
 restriction of the library headers, and only `cc` accepts them. Any other
-value is an error.
+value is an error. In `gnu89` and `gnu90` a `//` starts a comment; in C90 named
+as ISO C it is two division operators, as the standard has it, and the first
+one that no block comment follows is warned about.
 
 `cc` reads C17 when there is no `-std=`, and `c89`, `c99`, `c11`, `c17` and
 `c23` read their own revision. `-std=` with a value that names an ISO
@@ -537,7 +598,8 @@ written for GCC and clang often use:
   `__has_c_attribute` is 0 before C23;
 - `__extension__`, the `__builtin_va_*` family that implements `<stdarg.h>`,
   `__builtin_offsetof`, the byte-swap, infinity and NaN builtins,
-  `__builtin_alloca`, `__builtin_expect` and `__builtin_trap` (the target's
+  `__builtin_alloca` (in the GNU dialect of C89 also a call of `alloca` that is
+  not declared, in a hosted program), `__builtin_expect` and `__builtin_trap` (the target's
   trapping instruction: `ud2` on x86, `brk #1` on arm64, `ebreak` on riscv64,
   `trap` on ppc, `illegal` on m68k; control never goes on after it);
   `__builtin_unreachable` and `__builtin_complex` (the same builtins as
@@ -631,7 +693,11 @@ The compiler and the linker find the target's files under the sysroot given
 with `--sysroot`. A `cc` that runs on zedBSD may leave it out when the target
 is the CPU the system itself runs on, and the root directory of the running
 system is used. A `cc` built on another host, and a `cc` on zedBSD that makes
-code for another CPU, always needs `--sysroot`.
+code for another CPU, needs `--sysroot` for a command that uses those files. A
+command that stops before the link with `-nostdinc` or `-nostdlibinc` does not:
+the headers it names come from the `-I` and `-isystem` directories, and the
+standard directory, which also holds the headers of a freestanding
+implementation, is not searched without a sysroot.
 
 | File | Used for |
 | --- | --- |
@@ -749,9 +815,8 @@ for the points that concern a user of the compiler.
   compiler chooses the registers of the operands that name no register, in
   the order its allocator takes them, and the assembler does not know every
   instruction a template may use.
-- There is one level of optimization, and the options that name more
-  (`-O2`, `-O3`, `-Os`) select that level. `-fopenmp` has no effect on the
-  code, and the OpenMP directives are not translated.
+- `-O2`, `-O3` and `-Os` add only a few passes to `-O1`. `-fopenmp` has no
+  effect on the code, and the OpenMP directives are not translated.
 - There is no link-time optimization. `-flto` gives a warning and ordinary
   objects, which link as they are: a program that asks for it can be built,
   while a build system that tries the option (CMake reads the text of the
@@ -763,8 +828,9 @@ for the points that concern a user of the compiler.
   targets: the code is generated for the base of each architecture. `-m32`
   and `-msoft-float` are not supported for them. On riscv64 `-mabi=lp64`
   selects the soft-float ABI, under which a function that needs a
-  floating-point value is an error, as under `-mgeneral-regs-only`. That
-  includes a structure, union or `_Complex` value of at most 64 bytes with a
+  floating-point value is an error, as under `-mgeneral-regs-only` (work on
+  floating constants alone is not such a need: see the end of the
+  optimization section). That includes a structure, union or `_Complex` value of at most 64 bytes with a
   `float` or `double` member passed, returned or taken by `va_arg`: the back
   end has the `lp64d` convention only, which would put the member in a
   floating-point register. The
@@ -780,8 +846,10 @@ for the points that concern a user of the compiler.
   general-dynamic thread-local model, which is what `-fPIC` selects; compile
   such code without `-fPIC`, or link it dynamically.
 - The compiler translates C only. It has no vector types and no SIMD
-  intrinsics, no `_Imaginary` types, no bounds-checking functions of Annex K,
-  and makes no claim for Annex F.
+  intrinsics, so it defines neither `__SSE__`, `__SSE2__` nor `__ARM_NEON`
+  (on x86_64 it defines `__SSE_MATH__` and `__SSE2_MATH__`: its scalar
+  floating point is SSE's). It has no `_Imaginary` types, no bounds-checking
+  functions of Annex K, and makes no claim for Annex F.
 - `cc` must be told the target and sysroot when it makes code for a CPU other
   than the one it runs on, and a `cc` built for a CPU that has no back end
   cannot make code without `--target`.

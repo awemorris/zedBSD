@@ -280,6 +280,9 @@ kl_window_close(
 		}
 	}
 
+	/* The window's operations of the security keys end while its HWND is there. */
+	keiui_win32_keys_window_close(window);
+
 	/* The input method's TSF, the drop target and the touch pad's DirectManipulation stop while the HWNDs are there. */
 	keiui_win32_drop_close(window);
 	keiui_win32_manipulation_close(window);
@@ -848,6 +851,9 @@ keiui_win32_window_procedure(
 		result = DefWindowProcW(handle, message, wparam, lparam);
 		return result;
 	}
+
+	/* The user's inputs on either HWND, which the security keys wait for after a refusal. */
+	keiui_win32_keys_input(window, message, lparam);
 
 	/* The content's messages. */
 	if (handle == window->content) {

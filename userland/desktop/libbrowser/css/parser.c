@@ -5273,6 +5273,7 @@ parser_font_face(
 	memset(&face, 0, sizeof(face));
 	face.weight_min = 400;
 	face.weight_max = 400;
+	face.weight_auto = 1;
 
 	/* Its measures are its file's, and its glyphs are not scaled, until a descriptor says otherwise. */
 	face.ascent_override = -1.0f;
@@ -5329,6 +5330,7 @@ parser_font_descriptor(
 	size_t second;
 	int is_family;
 	int is_weight;
+	int is_auto;
 	int is_style;
 	int is_src;
 	int is_range;
@@ -5356,12 +5358,22 @@ parser_font_descriptor(
 		return error;
 	}
 
-	/* font-weight: a weight, or two for a range. */
+	/* font-weight: auto, a weight, or two for a range. */
 	is_weight = css_ident_equal(name, "font-weight");
 	if (is_weight) {
+		is_auto = 0;
+		if (tokens[0].type == CSS_TOKEN_IDENT)
+			is_auto = css_ident_equal(&tokens[0], "auto");
+		if (is_auto && count == 1U) {
+			face->weight_auto = 1;
+			face->weight_min = 400;
+			face->weight_max = 400;
+			return 0;
+		}
 		error = parser_font_weight(&tokens[0], &face->weight_min);
 		if (error != 0)
 			return 0;
+		face->weight_auto = 0;
 		face->weight_max = face->weight_min;
 
 		/* The second weight of a range. */

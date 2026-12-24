@@ -22,6 +22,7 @@
 #include "lib/zc_obj.h"
 #include "lib/zc_target.h"
 #include "ld/ld.h"
+#include "ld/ld_script.h"
 
 /*
  * The first bytes of an archive and of an ELF file: the files are told
@@ -74,6 +75,7 @@ lk_ctx_init(
 	struct lk_file *common_file;
 	const struct zc_target *target;
 	uint32_t bss;
+	uint32_t got;
 
 	/* Starts from an all-zero link, so every field a later stage fills reads as "not made yet". */
 	memset(ctx, 0, sizeof(*ctx));
@@ -85,9 +87,9 @@ lk_ctx_init(
 	ctx->errors_at_start = diag->error_count;
 	ctx->tls_ld_index = LK_NONE;
 
-	/* A static executable is placed at the target's base; the others are position independent and start at 0. */
+	/* A static executable is placed at the target's base, one a linker script lays out where the script says; the others are position independent and start at 0. */
 	ctx->base = 0;
-	if (options->kind == LK_OUTPUT_EXEC)
+	if (options->kind == LK_OUTPUT_EXEC && options->script_file == NULL)
 		ctx->base = target->static_base;
 
 	/* Prepares the arena and the tables, so the link can be freed from any point after this. */
@@ -112,9 +114,18 @@ lk_ctx_init(
 	bss = zc_obj_add_section(&ctx->common_object, ".bss", ZC_SHT_NOBITS, ZC_SHF_WRITE | ZC_SHF_ALLOC, 1, 0);
 	if (bss != 1)
 		zc_internal_error(__FILE__, __LINE__, "the common section is not the first real section");
+
+	/* With a linker script the global offset table is a section of this file, so that the script can place it; added before the file takes its sections. */
+	if (options->script_file != NULL) {
+		got = zc_obj_add_section(&ctx->common_object, ".got", ZC_SHT_PROGBITS, ZC_SHF_WRITE | ZC_SHF_ALLOC, 1, 0);
+		if (got != 2)
+			zc_internal_error(__FILE__, __LINE__, "the GOT section is not the second real section");
+	}
 	common_file = add_file(ctx, LK_FILE_OBJECT, &ctx->common_object, "<common>", 0);
 	if (common_file == NULL)
 		zc_internal_error(__FILE__, __LINE__, "the common file was not made");
+	if (options->script_file != NULL)
+		ctx->script_got = &common_file->sections[2];
 
 	/* The part of the linker that knows the target's relocations (the caller may supply its own). */
 	ctx->ops = options->ops;
@@ -123,6 +134,17 @@ lk_ctx_init(
 	if (ctx->ops == NULL) {
 		zc_error(diag, NULL, "the linker has no support for the target %s", target->name);
 		return -1;
+	}
+
+	/* A linker script makes a static executable only, and is read now so that its names are known before the archives are searched. */
+	if (options->script_file != NULL) {
+		if (options->kind != LK_OUTPUT_EXEC) {
+			zc_error(diag, NULL, "a linker script makes a static executable only");
+			return -1;
+		}
+		ctx->script = lk_script_load(&ctx->arena, options->script_file, target, diag);
+		if (ctx->script == NULL)
+			return -1;
 	}
 
 	/* Succeeded: an empty link, with the "<common>" file as its first file. */
@@ -169,6 +191,10 @@ lk_ctx_free(
 		zc_vec_free(&output->members);
 		zc_buf_free(&output->contents);
 	}
+
+	/* Frees the arrays of the linker script; the script itself is in the arena. */
+	if (ctx->script != NULL)
+		lk_script_free(ctx->script);
 
 	/* Frees the tables, the "<common>" object, the arena and the image. */
 	zc_vec_free(&ctx->files);

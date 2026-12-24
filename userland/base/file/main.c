@@ -74,6 +74,9 @@ main(
 			failed = 1;
 	}
 
+	/* Writes the descriptions out, reporting output that could not be written. */
+	failed = command_finish_output(failed);
+
 	/* Returns the computed result. */
 	return failed;
 }

@@ -255,7 +255,8 @@ How to write the package side is described in `userland/base/package.mk` (`PROG`
 object lists and flags that the platform's files define).
 
 - The sysroot follows the list of the public headers: a header taken away from `include/` is taken away from the sysroot
-  (`mk/tools/sysroot-headers.py`, which removes nothing outside the build's own `sysroot/usr/include`).
+  (`mk/tools/sysroot-headers.c`, built with `$(HOST_CC)` as `$(BUILD)/sysroot-headers-host`, which removes nothing
+  outside the build's own `sysroot/usr/include`).
 - Kernel objects follow a flag stamp (`$(BUILD)/.kernel-flags`) and the header dependencies the compiler writes
   (`-MMD -MP`). On the platforms that read `mk/toolchain-zcc/vmunix.mk`, they also follow the record of the kernel's
   compiler (`$(BUILD)/.kernel-toolchain`, written by that file), so changing `KERNEL_TOOLCHAIN` makes them all again.
@@ -451,7 +452,7 @@ parentheses.
 | `make-rpi4-hdd-image.py`, `make-rpi4-ufs-root-hdd-image.py` | The MBR/FAT32 SD image for Raspberry Pi 4 and 5, and adding the UFS root and swap to it |
 | `make-mac68k-image.py`, `make-macppc32-image.py` | Apple partition map disks (mac68k, macppc32, macppc64) |
 | `rootfs-packages.py` | Copies the files that the records of the packages list into the root tree |
-| `sysroot-headers.py` | Takes the headers the tree no longer has out of the sysroot |
+| `sysroot-headers.c` | A C program that takes the headers the tree no longer has out of the sysroot |
 | `make-rootfs.py`, `zedimage-host.c`, `zedimage.py`, `ufs_format.py` | Build a UFS image from the root tree. `zedimage-host.c` is the C program that writes the image, `zedimage.py` is a helper that calls it, and `ufs_format.py` is a Python UFS writer |
 | `make-swapfile.py`, `make-data-image.py`, `overlay_journal_format.py` | The swap file, the data image that an overlay writes to, and the initial form of its journal |
 | `hfs.py`, `apm.py`, `apm-driver-dump.py` | An HFS volume, the Apple partition map, and a development helper that extracts the driver from an Apple disk |

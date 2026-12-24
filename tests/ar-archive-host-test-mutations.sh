@@ -31,7 +31,9 @@ FILES = (A, I, S, N, R, "userland/base/common/archive.h",
          "userland/base/common/elf_symbols.c",
          "userland/base/common/elf_symbols.h",
          "userland/base/common/elf_strip.c",
-         "userland/base/common/elf_strip.h")
+         "userland/base/common/elf_strip.h",
+         "userland/base/common/command.c",
+         "userland/base/common/command.h")
 
 # (id, file, text to find exactly once, replacement, what the mistake is)
 MUTATIONS = [

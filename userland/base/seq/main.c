@@ -19,6 +19,8 @@
  * output).
  */
 
+#include "userland/base/common/command.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -57,6 +59,7 @@ main(
 	int length;
 	int count;
 	int index;
+	int status;
 
 	/* The options, then one to three numbers. */
 	memset(&options, 0, sizeof(options));
@@ -123,10 +126,15 @@ main(
 		printf(format, value);
 	}
 
-	/* Succeeded: a newline ends a non-empty output. */
+	/* A newline ends a non-empty output. */
 	if (step > 0)
 		putchar('\n');
-	return 0;
+
+	/* Writes the numbers out, reporting output that could not be written. */
+	status = command_finish_output(0);
+
+	/* Reports whether the output was written. */
+	return status;
 }
 
 /* Reads the options; returns the index of the first number. */

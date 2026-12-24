@@ -8,9 +8,7 @@
 /*
  * The Brotli decoder: a whole stream of RFC 7932 decoded into a buffer the
  * caller holds.  The buffer is also the history the stream's backward
- * references read, so no window of its own is kept.  The prefix codes are
- * decoded with a table indexed by their first bits, and a code longer than the
- * table is finished one bit at a time along the canonical code (RFC 3.2).
+ * references read, so no window of its own is kept.
  *
  * Every number read from the stream is checked before it is used as an index
  * or a length, and every failure is EINVAL (an allocation that fails is
@@ -42,17 +40,30 @@
 /* The longest code of a prefix code (RFC 3.5). */
 #define BROTLI_CODE_LENGTH_MAX		15U
 
-/* The bits of a code that a prefix code's table is indexed by. */
-#define BROTLI_TABLE_BITS		8U
+/* The bits a code's table is indexed with: a symbol whose code is no longer is found in one step. */
+#define BROTLI_ROOT_BITS		9U
+
+/* The size of the code space: a code of L bits takes this shifted right by L (RFC 3.5). */
+#define BROTLI_CODE_SPACE		32768U
+
+/* Stands for no symbol at the end of a list of symbols. */
+#define BROTLI_NO_SYMBOL		0xffffU
+
+/* The entries that are always enough for the table of a code over an alphabet. */
+#define BROTLI_TABLE_ROOM(alphabet)	((1U << BROTLI_ROOT_BITS) + (alphabet))
+
+/* The entries of the tables of the two small codes, whose longest codes have 5 and 4 bits. */
+#define BROTLI_LENGTH_ROOM		32U
+#define BROTLI_DEPTH_ROOM		16U
+
+/* The symbols of the code the lengths of the code length alphabet's codes are written in: 0 to 5. */
+#define BROTLI_DEPTH_ALPHABET		6U
 
 /* The three categories of block types: literals, insert-and-copy lengths and distances. */
 #define BROTLI_BLOCK_LITERAL		0U
 #define BROTLI_BLOCK_INSERT		1U
 #define BROTLI_BLOCK_DISTANCE		2U
 
-/* The sum a complete prefix code's lengths make: 32 for the code length code, 32768 for the others. */
-#define BROTLI_SPACE_LENGTH_CODE	32
-#define BROTLI_SPACE_CODE		32768
 
 /*
  * The bits of the input, taken from the least significant bit of each byte
@@ -69,25 +80,34 @@ struct brotli_bits {
 };
 
 /*
- * A canonical prefix code ready to decode with.  count[n] is how many symbols
- * have a code of n bits, and symbols lists the symbols ordered by length and,
- * within one length, by value, which is the order their codes are assigned in.
- * A code of a single symbol takes no bits (is_single).
- *
- * table is indexed by the next BROTLI_TABLE_BITS bits of the input, the first
- * bit read being the least significant.  An entry holds the symbol shifted up
- * by four and the length of its code below, or zero when the code is longer
- * than the table.  A longer code goes on from long_first, the first code of
- * BROTLI_TABLE_BITS + 1 bits, and long_index, where its symbols start.
+ * The code lengths gathered while a prefix code is being read: for every
+ * length the symbols that have it, listed from the largest down, and how much
+ * of the code space they fill.  One instance lives in the decoder's state and
+ * is used again for every code.
+ */
+struct brotli_lengths {
+	uint32_t taken;
+	unsigned used;
+	unsigned longest;
+	uint16_t highest[BROTLI_CODE_LENGTH_MAX + 1U];
+	uint16_t below[BROTLI_ALPHABET_MAX];
+};
+
+/*
+ * A prefix code ready for reading (RFC 3.2).  The code is seen as a filling
+ * of a space of 32768 places: a code of L bits owns a run of 32768 >> L
+ * places, and the runs follow one another in the order of the length and then
+ * of the symbol, which is the order of canonical prefix codes.  Codes of up to
+ * BROTLI_ROOT_BITS bits are found in the table at once; a longer one is found
+ * by comparing with the place where the runs of each length end.  The table
+ * belongs to whoever built the code and lives as long as the code.
  */
 struct brotli_code {
-	uint16_t count[16];
-	uint16_t *symbols;
-	unsigned single;
-	int is_single;
-	int long_first;
-	int long_index;
-	uint16_t table[1U << BROTLI_TABLE_BITS];
+	const uint16_t *table;
+	unsigned mask;
+	unsigned size;
+	uint16_t end[BROTLI_CODE_LENGTH_MAX + 1U];
+	uint16_t rank[BROTLI_CODE_LENGTH_MAX + 1U];
 };
 
 /*
@@ -102,8 +122,17 @@ struct brotli_block {
 	uint32_t remaining;
 	struct brotli_code type_code;
 	struct brotli_code count_code;
-	uint16_t type_symbols[BROTLI_TYPE_ALPHABET_MAX];
-	uint16_t count_symbols[BROTLI_COUNT_ALPHABET];
+	uint16_t type_table[BROTLI_TABLE_ROOM(BROTLI_TYPE_ALPHABET_MAX)];
+	uint16_t count_table[BROTLI_TABLE_ROOM(BROTLI_COUNT_ALPHABET)];
+};
+
+/*
+ * A punctuation byte whose class as the byte before a literal is not the
+ * common one of punctuation, in the UTF8 context mode.
+ */
+struct brotli_mark {
+	unsigned char byte;
+	unsigned char value;
 };
 
 /*
@@ -111,7 +140,10 @@ struct brotli_block {
  * come, the last distances, the block categories of the meta-block being
  * decoded, its context maps and its prefix codes.  It lives from the start of
  * brotli_decode to its end; the prefix codes (literal_codes, insert_codes,
- * distance_codes and the pool their symbols are in) live for one meta-block.
+ * distance_codes and the pool their tables are in) live for one meta-block.
+ * The other codes and their tables are inside the structure, and are built
+ * again for each use; only the depth code is built once for the stream.
+ * The three context tables are filled once, at the start of the stream.
  */
 struct brotli_state {
 	struct brotli_bits bits;
@@ -126,6 +158,9 @@ struct brotli_state {
 	unsigned literal_trees;
 	unsigned distance_trees;
 	unsigned char context_mode[256];
+	unsigned char utf8_last[256];
+	unsigned char utf8_before[256];
+	unsigned char signed_class[256];
 	unsigned char literal_map[64 * 256];
 	unsigned char distance_map[4 * 256];
 	struct brotli_code *literal_codes;
@@ -134,86 +169,151 @@ struct brotli_state {
 	uint16_t *pool;
 	size_t pool_used;
 	struct brotli_code map_code;
-	uint16_t map_symbols[BROTLI_MAP_ALPHABET_MAX];
+	uint16_t map_table[BROTLI_TABLE_ROOM(BROTLI_MAP_ALPHABET_MAX)];
 	struct brotli_code length_code;
-	uint16_t length_symbols[BROTLI_LENGTH_ALPHABET];
-	unsigned char lengths[BROTLI_ALPHABET_MAX];
+	uint16_t length_table[BROTLI_LENGTH_ROOM];
+	struct brotli_code depth_code;
+	uint16_t depth_table[BROTLI_DEPTH_ROOM];
+	struct brotli_lengths lengths;
 };
 
 /*
- * The order the code lengths of the code length alphabet are written in
- * (RFC 3.5).
+ * The order the code lengths of the code length alphabet are written in.
+ *
+ * Values referenced: RFC 7932, section 3.5.
  */
 static const unsigned char brotli_length_order[BROTLI_LENGTH_ALPHABET] = {
 	1, 2, 3, 4, 0, 5, 17, 6, 16, 7, 8, 9, 10, 11, 12, 13, 14, 15
 };
 
-/* How many extra bits follow a block count code (RFC 6). */
+/*
+ * The lengths of the codes of the values 0 to 5 in which the code lengths of
+ * the code length alphabet are written (the variable-length code).
+ *
+ * Values referenced: RFC 7932, section 3.5.
+ */
+static const unsigned char brotli_depth_lengths[BROTLI_DEPTH_ALPHABET] = {
+	2, 4, 3, 2, 2, 4
+};
+
+/*
+ * The punctuation marks whose class in the UTF8 context mode differs from 12,
+ * when the mark is the byte just before the literal (the classes behind the
+ * RFC's Lut0).
+ *
+ * Values referenced: RFC 7932, section 7.1.
+ */
+static const struct brotli_mark brotli_marks[] = {
+	{ '"', 16 }, { '\'', 16 }, { '%', 20 },
+	{ '(', 24 }, { '<', 24 }, { '[', 24 }, { '{', 24 },
+	{ ')', 28 }, { '>', 28 }, { ']', 28 }, { '}', 28 },
+	{ ',', 32 }, { ':', 32 }, { ';', 32 },
+	{ '.', 36 }, { '=', 40 }
+};
+
+/*
+ * How many extra bits follow a block count code.
+ *
+ * Values referenced: RFC 7932, section 6.
+ */
 static const unsigned char brotli_count_extra[BROTLI_COUNT_ALPHABET] = {
 	2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 6, 6, 7, 8, 9, 10, 11, 12, 13, 24
 };
 
-/* The smallest block count each block count code stands for (RFC 6). */
+/*
+ * The smallest block count each block count code stands for.
+ *
+ * Values referenced: RFC 7932, section 6.
+ */
 static const uint32_t brotli_count_base[BROTLI_COUNT_ALPHABET] = {
 	1, 5, 9, 13, 17, 25, 33, 41, 49, 65, 81, 97, 113, 145, 177, 209, 241, 305, 369, 497, 753, 1265, 2289, 4337,
 	8433, 16625
 };
 
-/* How many extra bits follow an insert length code (RFC 5). */
+/*
+ * How many extra bits follow an insert length code.
+ *
+ * Values referenced: RFC 7932, section 5.
+ */
 static const unsigned char brotli_insert_extra[24] = {
 	0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 12, 14, 24
 };
 
-/* The smallest insert length each insert length code stands for (RFC 5). */
+/*
+ * The smallest insert length each insert length code stands for.
+ *
+ * Values referenced: RFC 7932, section 5.
+ */
 static const uint32_t brotli_insert_base[24] = {
 	0, 1, 2, 3, 4, 5, 6, 8, 10, 14, 18, 26, 34, 50, 66, 98, 130, 194, 322, 578, 1090, 2114, 6210, 22594
 };
 
-/* How many extra bits follow a copy length code (RFC 5). */
+/*
+ * How many extra bits follow a copy length code.
+ *
+ * Values referenced: RFC 7932, section 5.
+ */
 static const unsigned char brotli_copy_extra[24] = {
 	0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24
 };
 
-/* The smallest copy length each copy length code stands for (RFC 5). */
+/*
+ * The smallest copy length each copy length code stands for.
+ *
+ * Values referenced: RFC 7932, section 5.
+ */
 static const uint32_t brotli_copy_base[24] = {
 	2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54, 70, 102, 134, 198, 326, 582, 1094, 2118
 };
 
 /*
  * Where an insert-and-copy length code puts the insert length code: each
- * cell of 64 codes (RFC 5) has the first insert code of its range of eight.
- * The first two cells also stand for a distance of zero.
+ * cell of 64 codes has the first insert code of its range of eight.  The
+ * first two cells also stand for a distance of zero.
+ *
+ * Values referenced: RFC 7932, section 5.
  */
 static const unsigned char brotli_cell_insert[11] = {
 	0, 0, 0, 0, 8, 8, 0, 16, 8, 16, 16
 };
 
-/* The same for the first copy code of the cell's range of eight. */
+/*
+ * The same for the first copy code of the cell's range of eight.
+ *
+ * Values referenced: RFC 7932, section 5.
+ */
 static const unsigned char brotli_cell_copy[11] = {
 	0, 8, 0, 8, 0, 8, 16, 0, 16, 8, 16
 };
 
 static void brotli_bits_init(struct brotli_bits *bits, const unsigned char *in, size_t size);
+static void brotli_bits_fill(struct brotli_bits *bits);
 static uint32_t brotli_bits_read(struct brotli_bits *bits, unsigned count);
 static size_t brotli_bits_consumed(const struct brotli_bits *bits);
 static int brotli_bits_align(struct brotli_bits *bits);
 static void brotli_bits_take(struct brotli_bits *bits, unsigned char *destination, size_t length);
-static int brotli_code_build(struct brotli_code *code, const unsigned char *lengths, unsigned alphabet, uint16_t *storage);
+static unsigned brotli_code_order(unsigned value);
+static void brotli_lengths_begin(struct brotli_lengths *lengths);
+static void brotli_lengths_add(struct brotli_lengths *lengths, unsigned symbol, unsigned length);
+static void brotli_code_single(struct brotli_code *code, unsigned symbol, uint16_t *table);
+static int brotli_code_build(struct brotli_code *code, const struct brotli_lengths *lengths, uint16_t *table);
 static int brotli_read_symbol(struct brotli_bits *bits, const struct brotli_code *code);
 static unsigned brotli_alphabet_bits(unsigned alphabet);
-static int brotli_read_simple_code(struct brotli_state *state, struct brotli_code *code, unsigned alphabet, uint16_t *storage);
+static int brotli_read_simple_code(struct brotli_state *state, struct brotli_code *code, unsigned alphabet, uint16_t *table);
 static int brotli_read_length_code(struct brotli_state *state, unsigned skipped);
-static int brotli_read_complex_code(struct brotli_state *state, unsigned skipped, struct brotli_code *code, unsigned alphabet, uint16_t *storage);
-static int brotli_read_code(struct brotli_state *state, struct brotli_code *code, unsigned alphabet, uint16_t *storage);
+static int brotli_read_complex_code(struct brotli_state *state, unsigned skipped, struct brotli_code *code, unsigned alphabet, uint16_t *table);
+static int brotli_read_code(struct brotli_state *state, struct brotli_code *code, unsigned alphabet, uint16_t *table);
 static unsigned brotli_read_number(struct brotli_bits *bits);
 static unsigned brotli_read_window_bits(struct brotli_bits *bits);
 static int brotli_read_block_count(struct brotli_bits *bits, const struct brotli_code *code, uint32_t *count);
 static int brotli_read_block_header(struct brotli_state *state, unsigned category);
 static int brotli_block_switch(struct brotli_bits *bits, struct brotli_block *block);
 static int brotli_read_context_map(struct brotli_state *state, unsigned trees, size_t size, unsigned char *map);
+static void brotli_restore_recency(unsigned char *map, size_t size, unsigned trees);
 static int brotli_read_distance(struct brotli_state *state, unsigned symbol, size_t *distance);
 static int brotli_copy_word(struct brotli_state *state, unsigned length, size_t word_id, size_t room);
-static void brotli_ferment(unsigned char *word, size_t length, int whole);
+static void brotli_capitalize(unsigned char *word, size_t length, int every);
+static void brotli_fill_contexts(struct brotli_state *state);
 static int brotli_decode_commands(struct brotli_state *state, size_t length);
 static int brotli_read_prefix_codes(struct brotli_state *state);
 static int brotli_compressed_block(struct brotli_state *state, size_t length);
@@ -238,6 +338,7 @@ brotli_decode(
 {
 	struct brotli_state *state;
 	size_t consumed;
+	unsigned value;
 	int error;
 
 	/* Gets the decoder's tables. */
@@ -260,8 +361,18 @@ brotli_decode(
 	state->ring[2] = 15;
 	state->ring[3] = 16;
 
-	/* Decodes the stream. */
-	error = brotli_stream(state);
+	/* Builds the code the lengths of the code length codes are read with. */
+	brotli_lengths_begin(&state->lengths);
+	for (value = 0; value < BROTLI_DEPTH_ALPHABET; value++)
+		brotli_lengths_add(&state->lengths, value, brotli_depth_lengths[value]);
+	error = brotli_code_build(&state->depth_code, &state->lengths, state->depth_table);
+
+	/* Fills the tables the literal context modes look up. */
+	brotli_fill_contexts(state);
+
+	/* Decodes the stream; the code above fails only if the table of lengths is wrong. */
+	if (error == 0)
+		error = brotli_stream(state);
 
 	/* Reports how much was written and read when the stream was good. */
 	if (error == 0) {
@@ -302,6 +413,21 @@ brotli_bits_init(
 }
 
 /*
+ * Adds whole bytes of the input to the accumulator while it has room for one.
+ */
+static void
+brotli_bits_fill(
+	struct brotli_bits *bits)
+{
+	/* Puts each byte above the bits already held. */
+	while (bits->count <= 56U && bits->pos < bits->size) {
+		bits->acc |= (uint64_t)bits->in[bits->pos] << bits->count;
+		bits->pos++;
+		bits->count += 8U;
+	}
+}
+
+/*
  * Reads a number of bits (up to 32) as an integer, the first bit read being
  * the least significant.  Past the end of the input it sets overrun and
  * gives zero.
@@ -317,12 +443,8 @@ brotli_bits_read(
 	if (count == 0)
 		return 0;
 
-	/* Fills the accumulator with whole bytes while there is room for one. */
-	while (bits->count <= 56U && bits->pos < bits->size) {
-		bits->acc |= (uint64_t)bits->in[bits->pos] << bits->count;
-		bits->pos++;
-		bits->count += 8U;
-	}
+	/* Fills the accumulator from the input. */
+	brotli_bits_fill(bits);
 
 	/* Reports the end of the input: what was asked for is not there. */
 	if (bits->count < count) {
@@ -418,154 +540,235 @@ brotli_bits_take(
 }
 
 /*
- * Builds a prefix code from the length of the code of each symbol (0 for a
- * symbol with none): the symbols are listed by length and value in storage.
+ * Reverses the order of the 15 bits of a number: a place in the code space
+ * gives the bits of the stream that lead to it, and the other way round.
+ * The codes of the format are packed with their most significant bit first
+ * (RFC 1.5.1), and the stream is read from the least significant bit.
+ */
+static unsigned
+brotli_code_order(
+	unsigned value)
+{
+	unsigned swapped;
+
+	/* Swaps neighbouring bits, then pairs, then groups of four, then the two bytes. */
+	swapped = ((value & 0x5555U) << 1) | ((value >> 1) & 0x5555U);
+	swapped = ((swapped & 0x3333U) << 2) | ((swapped >> 2) & 0x3333U);
+	swapped = ((swapped & 0x0f0fU) << 4) | ((swapped >> 4) & 0x0f0fU);
+	swapped = ((swapped & 0x00ffU) << 8) | ((swapped >> 8) & 0x00ffU);
+
+	/* Succeeded: the 16 bits are reversed, and the lowest one, which was never set, is dropped. */
+	return swapped >> 1;
+}
+
+/*
+ * Empties the gathered code lengths.
+ */
+static void
+brotli_lengths_begin(
+	struct brotli_lengths *lengths)
+{
+	unsigned length;
+
+	/* Nothing fills the code space yet. */
+	lengths->taken = 0;
+	lengths->used = 0;
+	lengths->longest = 0;
+
+	/* Starts an empty list of symbols for every length. */
+	for (length = 0; length <= BROTLI_CODE_LENGTH_MAX; length++)
+		lengths->highest[length] = BROTLI_NO_SYMBOL;
+}
+
+/*
+ * Notes that a symbol of the alphabet, not noted before, has a code of
+ * length bits (1 to 15).  The list of each length runs from the largest
+ * symbol down, which adding symbols in rising order gives at once.
+ */
+static void
+brotli_lengths_add(
+	struct brotli_lengths *lengths,
+	unsigned symbol,
+	unsigned length)
+{
+	unsigned above;
+	unsigned head;
+
+	/* Counts the part of the code space the symbol's code takes (RFC 3.5). */
+	lengths->taken += BROTLI_CODE_SPACE >> length;
+	lengths->used++;
+
+	/* Keeps the longest length seen. */
+	if (length > lengths->longest)
+		lengths->longest = length;
+
+	/* A symbol larger than every other of its length becomes the head of the list. */
+	head = lengths->highest[length];
+	if (head == BROTLI_NO_SYMBOL || head < symbol) {
+		lengths->below[symbol] = (uint16_t)head;
+		lengths->highest[length] = (uint16_t)symbol;
+		return;
+	}
+
+	/* Walks down to the last symbol larger than the new one. */
+	above = head;
+	while (lengths->below[above] != BROTLI_NO_SYMBOL && lengths->below[above] > symbol)
+		above = lengths->below[above];
+
+	/* Puts the new symbol after it. */
+	lengths->below[symbol] = lengths->below[above];
+	lengths->below[above] = (uint16_t)symbol;
+}
+
+/*
+ * Makes the code that has one symbol and reads no bits (RFC 3.4, 3.5): its
+ * table has one entry, of width 0.
+ */
+static void
+brotli_code_single(
+	struct brotli_code *code,
+	unsigned symbol,
+	uint16_t *table)
+{
+	/* Writes the entry: the symbol above a width of 0 bits. */
+	table[0] = (uint16_t)(symbol << 4);
+
+	/* A mask of 0 makes every look at the table find that entry. */
+	memset(code, 0, sizeof(*code));
+	code->table = table;
+	code->size = 1;
+}
+
+/*
+ * Builds the table of a canonical prefix code (RFC 3.2) from the gathered
+ * code lengths.  table has BROTLI_TABLE_ROOM entries for the alphabet.
+ *
+ * Each entry is a width in its low 4 bits and a value above them.  A width of
+ * up to BROTLI_ROOT_BITS gives the symbol (the value) and the bits its code
+ * has.  A larger width is the shortest length of the codes that start at that
+ * entry, and the code is then found by its place in the code space, in the
+ * list of symbols that follows the table's first part.  That list holds the
+ * symbols with longer codes from the top of the code space down.
+ *
+ * Procedure referenced: finding a long code by the ranges of its length, from
+ * A. Moffat and A. Turpin, "On the Implementation of Minimum Redundancy
+ * Prefix Codes", IEEE Transactions on Communications 45(10), 1997.
+ *
+ * Returns EINVAL unless the lengths fill the code space exactly.
  */
 static int
 brotli_code_build(
 	struct brotli_code *code,
-	const unsigned char *lengths,
-	unsigned alphabet,
-	uint16_t *storage)
+	const struct brotli_lengths *lengths,
+	uint16_t *table)
 {
-	unsigned offsets[17];
-	unsigned symbol;
+	unsigned root;
+	unsigned next;
+	unsigned position;
 	unsigned length;
-	unsigned first;
+	unsigned symbol;
 	unsigned index;
-	unsigned reversed;
-	unsigned bit;
-	unsigned slot;
-	unsigned n;
+	unsigned at;
 
-	/* Starts with no symbol of any length. */
+	/* Refuses lengths that leave part of the code space free, or take more than there is. */
+	if (lengths->taken != BROTLI_CODE_SPACE)
+		return EINVAL;
+
+	/* The first part of the table is indexed by as many bits as the longest code, up to the root bits. */
+	root = lengths->longest;
+	if (root > BROTLI_ROOT_BITS)
+		root = BROTLI_ROOT_BITS;
 	memset(code, 0, sizeof(*code));
-	code->symbols = storage;
-
-	/* Counts the symbols of each length. */
-	for (symbol = 0; symbol < alphabet; symbol++) {
-		if (lengths[symbol] != 0)
-			code->count[lengths[symbol]]++;
-	}
-
-	/* Works out where the symbols of each length start in the list. */
-	offsets[1] = 0;
-	for (length = 1; length < 16U; length++)
-		offsets[length + 1] = offsets[length] + code->count[length];
-
-	/* Lists the symbols, the smaller values first within a length. */
-	for (symbol = 0; symbol < alphabet; symbol++) {
-		length = lengths[symbol];
-		if (length != 0) {
-			storage[offsets[length]] = (uint16_t)symbol;
-			offsets[length]++;
-		}
-	}
+	code->table = table;
+	code->mask = (1U << root) - 1U;
+	next = 1U << root;
 
 	/*
-	 * Fills the table with the codes that fit it: a code of n bits takes every
-	 * entry whose low n bits are the code read in the order of the input.  A
-	 * code past the last of its length (lengths that overfill the space, which
-	 * the callers refuse) is left out, as the walk bit by bit never finds it.
+	 * Hands out the code space from its top down, the longest codes and the largest symbols first.
+	 * A short code is written into every entry whose low bits are the code; a longer one marks its
+	 * entry with its length (the shortest code of an entry comes last, so its length stays) and is
+	 * listed after the first part of the table.
 	 */
-	first = 0;
-	index = 0;
-	for (length = 1; length <= BROTLI_TABLE_BITS; length++) {
-		for (n = 0; n < code->count[length]; n++) {
-			if (first + n >= (1U << length))
-				break;
-			reversed = 0;
-			for (bit = 0; bit < length; bit++)
-				reversed |= (((first + n) >> bit) & 1U) << (length - 1U - bit);
-			for (slot = reversed; slot < (1U << BROTLI_TABLE_BITS); slot += 1U << length)
-				code->table[slot] = (uint16_t)((storage[index + n] << 4) | length);
-		}
-		index += code->count[length];
-		first = (first + code->count[length]) << 1;
-	}
-	code->long_first = (int)first;
-	code->long_index = (int)index;
+	position = BROTLI_CODE_SPACE;
+	for (length = lengths->longest; length > 0; length--) {
+		code->end[length] = (uint16_t)position;
+		code->rank[length] = (uint16_t)next;
 
-	/* Succeeded: the code is ready to decode with. */
+		/* Places each symbol of this length. */
+		for (symbol = lengths->highest[length]; symbol != BROTLI_NO_SYMBOL; symbol = lengths->below[symbol]) {
+			/* Takes the symbol's run of places; the stream bits of its start are its code. */
+			position -= BROTLI_CODE_SPACE >> length;
+			index = brotli_code_order(position);
+
+			/* Writes the symbol where its length calls for. */
+			if (length <= BROTLI_ROOT_BITS) {
+				/* Fills every entry whose low bits are the code. */
+				for (at = index; at <= code->mask; at += 1U << length)
+					table[at] = (uint16_t)((symbol << 4) | length);
+			} else {
+				table[index & code->mask] = (uint16_t)length;
+				table[next] = (uint16_t)symbol;
+				next++;
+			}
+		}
+	}
+
+	/* Succeeded: the code is ready, and size says how much of the table it took. */
+	code->size = next;
 	return 0;
 }
 
 /*
- * Decodes one symbol: a code that fits the table is looked up by the next
- * bits, and a longer one is read on bit by bit, the code being found by
- * counting along the symbols of each length (RFC 3.2).  Returns the symbol,
- * or -1 for the end of the input or a code no symbol has.
+ * Reads one symbol written with a code.  Returns the symbol, or -1 when the
+ * input ended inside its code.
  */
 static int
 brotli_read_symbol(
 	struct brotli_bits *bits,
 	const struct brotli_code *code)
 {
-	unsigned length;
 	unsigned entry;
-	int value;
-	int first;
-	int index;
-	int number;
+	unsigned width;
+	unsigned symbol;
+	unsigned window;
+	unsigned place;
 
-	/* Takes no bits for a code of one symbol. */
-	if (code->is_single != 0)
-		return (int)code->single;
+	/* Gets as many bits as the longest code has, as far as the input goes. */
+	if (bits->count < BROTLI_CODE_LENGTH_MAX)
+		brotli_bits_fill(bits);
 
-	/* Fills the accumulator once, so that the loop below needs not. */
-	while (bits->count <= 56U && bits->pos < bits->size) {
-		bits->acc |= (uint64_t)bits->in[bits->pos] << bits->count;
-		bits->pos++;
-		bits->count += 8U;
+	/* Looks up the next bits; those the input does not have are read as zeros. */
+	entry = code->table[(unsigned)bits->acc & code->mask];
+	width = entry & 0xfU;
+	symbol = entry >> 4;
+
+	/* A longer code is found by the run of places its bits lie in. */
+	if (width > BROTLI_ROOT_BITS) {
+		window = brotli_code_order((unsigned)bits->acc & 0x7fffU);
+
+		/* Passes the lengths whose runs all lie below the bits. */
+		while (window >= code->end[width])
+			width++;
+
+		/* The symbol's place in the list is its distance below the end of its length's run. */
+		place = code->rank[width] + ((code->end[width] - 1U - window) >> (BROTLI_CODE_LENGTH_MAX - width));
+		symbol = code->table[place];
 	}
 
-	/* Looks the code up when the accumulator holds the bits the table is indexed by. */
-	value = 0;
-	first = 0;
-	index = 0;
-	length = 1;
-	if (bits->count >= BROTLI_TABLE_BITS) {
-		entry = code->table[bits->acc & ((1U << BROTLI_TABLE_BITS) - 1U)];
-		if (entry != 0) {
-			bits->acc >>= entry & 15U;
-			bits->count -= entry & 15U;
-			return (int)(entry >> 4);
-		}
-
-		/* A longer code: its first bits are no code, so they are taken as they are, and the walk goes on after them. */
-		for (length = 1; length <= BROTLI_TABLE_BITS; length++) {
-			value = (value << 1) | (int)(bits->acc & 1U);
-			bits->acc >>= 1;
-		}
-		bits->count -= BROTLI_TABLE_BITS;
-		first = code->long_first;
-		index = code->long_index;
+	/* Reports the end of the input when the code needs bits that are not there. */
+	if (width > bits->count) {
+		bits->overrun = 1;
+		bits->acc = 0;
+		bits->count = 0;
+		return -1;
 	}
 
-	/* Walks the lengths from 1 bit up, tracking the first code of each length. */
-	for (; length <= BROTLI_CODE_LENGTH_MAX; length++) {
-		/* Takes the next bit of the code, as the less significant end of the value so far. */
-		if (bits->count == 0) {
-			bits->overrun = 1;
-			return -1;
-		}
-		value = (value << 1) | (int)(bits->acc & 1U);
-		bits->acc >>= 1;
-		bits->count--;
+	/* Takes the code's bits. */
+	bits->acc >>= width;
+	bits->count -= width;
 
-		/* Finishes when the value is one of the codes of this length. */
-		number = (int)code->count[length];
-		if (value - number < first)
-			return (int)code->symbols[index + (value - first)];
-
-		/* Moves on to the codes of the next length. */
-		index += number;
-		first += number;
-		first <<= 1;
-	}
-
-	/* Refuses a code no symbol has. */
-	return -1;
+	/* Succeeded: the symbol. */
+	return (int)symbol;
 }
 
 /*
@@ -600,7 +803,7 @@ brotli_read_simple_code(
 	struct brotli_state *state,
 	struct brotli_code *code,
 	unsigned alphabet,
-	uint16_t *storage)
+	uint16_t *table)
 {
 	static const unsigned char lengths_two[2] = { 1, 1 };
 	static const unsigned char lengths_three[3] = { 1, 2, 2 };
@@ -643,10 +846,7 @@ brotli_read_simple_code(
 
 	/* A single symbol is a code of no bits. */
 	if (count == 1U) {
-		memset(code, 0, sizeof(*code));
-		code->symbols = storage;
-		code->is_single = 1;
-		code->single = symbols[0];
+		brotli_code_single(code, symbols[0], table);
 		return 0;
 	}
 
@@ -662,10 +862,10 @@ brotli_read_simple_code(
 	}
 
 	/* Gives each symbol its length and builds the code from them. */
-	memset(state->lengths, 0, alphabet);
+	brotli_lengths_begin(&state->lengths);
 	for (i = 0; i < count; i++)
-		state->lengths[symbols[i]] = shape[i];
-	error = brotli_code_build(code, state->lengths, alphabet, storage);
+		brotli_lengths_add(&state->lengths, symbols[i], shape[i]);
+	error = brotli_code_build(code, &state->lengths, table);
 	if (error != 0)
 		return error;
 
@@ -674,89 +874,61 @@ brotli_read_simple_code(
 }
 
 /*
- * Reads the code that the code lengths of a complex prefix code are written
- * in (RFC 3.5): the length of the code of each of the 18 symbols, in the
- * fixed order, with the first few left out.  Leaves the result in
- * state->length_code.
+ * Reads the code the code lengths of a complex prefix code are written in
+ * (RFC 3.5): the lengths of the 18 code length symbols' codes, in the order
+ * the format gives them, without the first skipped ones.  The code is left
+ * in state->length_code.
  */
 static int
 brotli_read_length_code(
 	struct brotli_state *state,
 	unsigned skipped)
 {
-	unsigned char lengths[BROTLI_LENGTH_ALPHABET];
 	unsigned i;
-	unsigned length;
-	unsigned bit;
-	unsigned used;
-	unsigned only;
-	int space;
+	unsigned symbol;
+	int length;
 	int error;
 
-	/* Starts with every symbol unused. */
-	memset(lengths, 0, sizeof(lengths));
+	/* Reads the lengths until they fill the code space, or all of them are read. */
+	brotli_lengths_begin(&state->lengths);
+	for (i = skipped; i < BROTLI_LENGTH_ALPHABET; i++) {
+		length = brotli_read_symbol(&state->bits, &state->depth_code);
+		if (length < 0)
+			return EINVAL;
 
-	/* Reads the lengths until the codes fill the space (a sum of 32). */
-	space = BROTLI_SPACE_LENGTH_CODE;
-	used = 0;
-	only = 0;
-	for (i = skipped; i < BROTLI_LENGTH_ALPHABET && space > 0; i++) {
-		/* Reads one length in its own variable-length code: 00, 0111, 011, 10, 01, 1111 for 0 to 5. */
-		length = brotli_bits_read(&state->bits, 2);
-		if (length == 0) {
-			length = 0;
-		} else if (length == 1U) {
-			length = 4;
-		} else if (length == 2U) {
-			length = 3;
-		} else {
-			bit = brotli_bits_read(&state->bits, 1);
-			if (bit == 0) {
-				length = 2;
-			} else {
-				bit = brotli_bits_read(&state->bits, 1);
-				if (bit == 0) {
-					length = 1;
-				} else {
-					length = 5;
-				}
-			}
-		}
+		/* A length of 0 leaves the symbol out of the code. */
+		if (length != 0)
+			brotli_lengths_add(&state->lengths, brotli_length_order[i], (unsigned)length);
 
-		/* Counts the symbol when it has a code, and the space its code takes. */
-		lengths[brotli_length_order[i]] = (unsigned char)length;
-		if (length != 0) {
-			space -= BROTLI_SPACE_LENGTH_CODE >> length;
-			used++;
-			only = brotli_length_order[i];
-		}
+		/* Refuses lengths that take more than the code space has. */
+		if (state->lengths.taken > BROTLI_CODE_SPACE)
+			return EINVAL;
+
+		/* A full space ends the list: the zeros after it are not written. */
+		if (state->lengths.taken == BROTLI_CODE_SPACE)
+			break;
 	}
 
-	/* Refuses an input that ended. */
-	if (state->bits.overrun != 0)
-		return EINVAL;
+	/* A code of one symbol reads no bits, whatever length was written for it. */
+	if (state->lengths.used == 1U) {
+		symbol = state->lengths.highest[state->lengths.longest];
+		brotli_code_single(&state->length_code, symbol, state->length_table);
+		return 0;
+	}
 
-	/* Refuses codes that do not fill the space, unless there is only one symbol. */
-	if (used != 1U && space != 0)
-		return EINVAL;
-
-	/* Builds the code, which takes no bits when it has one symbol. */
-	error = brotli_code_build(&state->length_code, lengths, BROTLI_LENGTH_ALPHABET, state->length_symbols);
+	/* Builds the code, which refuses none and lengths that leave room in the space. */
+	error = brotli_code_build(&state->length_code, &state->lengths, state->length_table);
 	if (error != 0)
 		return error;
-	if (used == 1U) {
-		state->length_code.is_single = 1;
-		state->length_code.single = only;
-	}
 
-	/* Succeeded: the code of the code lengths is ready. */
+	/* Succeeded: the code lengths can be read. */
 	return 0;
 }
 
 /*
- * Reads a complex prefix code (RFC 3.5): the code length code, then the
- * length of the code of each symbol of the alphabet, written with it and with
- * repeats of the last length (symbol 16) or of zero (symbol 17).
+ * Reads a complex prefix code (RFC 3.5): the lengths of the codes of the
+ * alphabet's symbols, written with a code of their own, in which 16 repeats
+ * the last nonzero length and 17 repeats a length of zero.
  */
 static int
 brotli_read_complex_code(
@@ -764,116 +936,106 @@ brotli_read_complex_code(
 	unsigned skipped,
 	struct brotli_code *code,
 	unsigned alphabet,
-	uint16_t *storage)
+	uint16_t *table)
 {
 	unsigned symbol;
 	unsigned previous;
-	unsigned repeat;
-	unsigned repeat_symbol;
-	unsigned old_repeat;
-	unsigned extra;
-	unsigned delta;
-	unsigned fill;
-	unsigned new_length;
-	int space;
-	int length_symbol;
+	unsigned running;
+	unsigned width;
+	unsigned i;
+	uint32_t tally;
+	uint32_t before;
+	uint32_t grow;
+	uint32_t extra;
+	int read;
 	int error;
 
-	/* Reads the code the lengths are written in. */
+	/* Reads the code of the code lengths, and then gathers the lengths anew. */
 	error = brotli_read_length_code(state, skipped);
 	if (error != 0)
 		return error;
+	brotli_lengths_begin(&state->lengths);
 
-	/* Reads the lengths, starting from the first symbol, with 8 as the last length there has been. */
-	memset(state->lengths, 0, alphabet);
+	/*
+	 * Reads lengths until the code space is full or every symbol has one.
+	 * previous is the last nonzero length (8 before there is one), running
+	 * the repeat code just read, and tally the repeat count of the run of
+	 * that code, less 2.
+	 */
 	symbol = 0;
 	previous = 8;
-	repeat = 0;
-	repeat_symbol = 0;
-	space = BROTLI_SPACE_CODE;
-	while (symbol < alphabet && space > 0) {
-		/* Reads the next symbol of the code length code. */
-		length_symbol = brotli_read_symbol(&state->bits, &state->length_code);
-		if (length_symbol < 0)
+	running = 0;
+	tally = 0;
+	while (symbol < alphabet && state->lengths.taken < BROTLI_CODE_SPACE) {
+		read = brotli_read_symbol(&state->bits, &state->length_code);
+		if (read < 0)
 			return EINVAL;
 
-		/* A length from 0 to 15 is that symbol's, and ends any run of repeats. */
-		if (length_symbol < 16) {
-			state->lengths[symbol] = (unsigned char)length_symbol;
+		/* A symbol below 16 is the length of one symbol; 16 and 17 repeat. */
+		if (read == 0) {
 			symbol++;
-			repeat = 0;
-			repeat_symbol = 0;
-			if (length_symbol != 0) {
-				previous = (unsigned)length_symbol;
-				space -= BROTLI_SPACE_CODE >> length_symbol;
+			running = 0;
+		} else if (read < 16) {
+			brotli_lengths_add(&state->lengths, symbol, (unsigned)read);
+			previous = (unsigned)read;
+			symbol++;
+			running = 0;
+		} else {
+			/* 16 has 2 extra bits and 17 has 3. */
+			width = 2;
+			if (read == 17)
+				width = 3;
+			extra = brotli_bits_read(&state->bits, width);
+			if (state->bits.overrun != 0)
+				return EINVAL;
+
+			/* A repeat code just like the one before it enlarges that run's count instead of starting a new one. */
+			if (running != (unsigned)read)
+				tally = 0;
+			before = tally;
+			tally = (tally << width) + 1U + extra;
+
+			/* The symbols added are the growth of the run's count; a new run has its whole count. */
+			if (running == (unsigned)read) {
+				grow = tally - before;
+			} else {
+				grow = tally + 2U;
 			}
-			continue;
+
+			/* Refuses a repeat that passes the end of the alphabet. */
+			if (grow > alphabet - symbol)
+				return EINVAL;
+
+			/* A 16 gives the last nonzero length to the symbols, and a 17 leaves them out. */
+			if (read == 16) {
+				for (i = 0; i < grow; i++)
+					brotli_lengths_add(&state->lengths, symbol + i, previous);
+			}
+			symbol += grow;
+			running = (unsigned)read;
 		}
-
-		/*
-		 * Symbol 16 repeats the last length (3 to 6 times, 2 extra bits) and
-		 * 17 repeats zero (3 to 10 times, 3 extra bits).  The same symbol
-		 * straight after itself makes the repeat count bigger instead of
-		 * starting a new one (RFC 3.5).
-		 */
-		extra = 3;
-		new_length = 0;
-		if (length_symbol == 16) {
-			extra = 2;
-			new_length = previous;
-		}
-		if (repeat_symbol != (unsigned)length_symbol) {
-			repeat = 0;
-			repeat_symbol = (unsigned)length_symbol;
-		}
-		old_repeat = repeat;
-		if (repeat > 0)
-			repeat = (repeat - 2U) << extra;
-		repeat += brotli_bits_read(&state->bits, extra) + 3U;
-		delta = repeat - old_repeat;
-
-		/* Refuses a repeat that goes past the alphabet. */
-		if (symbol + delta > alphabet)
-			return EINVAL;
-
-		/* Writes the repeated length over the next symbols. */
-		for (fill = 0; fill < delta; fill++)
-			state->lengths[symbol + fill] = (unsigned char)new_length;
-		symbol += delta;
-		if (new_length != 0)
-			space -= (int)(delta << (15U - new_length));
-
-		/* Refuses an input that ended in the middle of it. */
-		if (state->bits.overrun != 0)
-			return EINVAL;
 	}
 
-	/* Refuses an input that ended, and codes that do not fill the space exactly. */
-	if (state->bits.overrun != 0)
-		return EINVAL;
-	if (space != 0)
-		return EINVAL;
-
-	/* Builds the code from the lengths. */
-	error = brotli_code_build(code, state->lengths, alphabet, storage);
+	/* Builds the code, which refuses lengths that do not fill the code space exactly. */
+	error = brotli_code_build(code, &state->lengths, table);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the code is built. */
+	/* Succeeded: the code is ready. */
 	return 0;
 }
 
 /*
  * Reads a prefix code over an alphabet, simple or complex as its first two
- * bits say (RFC 3.4, 3.5).  The code's symbols are listed in storage, which
- * holds the alphabet's size.
+ * bits say (RFC 3.4, 3.5).  The code's table goes into table, which holds
+ * BROTLI_TABLE_ROOM entries for the alphabet.
  */
 static int
 brotli_read_code(
 	struct brotli_state *state,
 	struct brotli_code *code,
 	unsigned alphabet,
-	uint16_t *storage)
+	uint16_t *table)
 {
 	unsigned selector;
 	int error;
@@ -885,9 +1047,9 @@ brotli_read_code(
 
 	/* A 1 in the selector is a simple code, and 0, 2 or 3 is a complex code that skips that many lengths. */
 	if (selector == 1U) {
-		error = brotli_read_simple_code(state, code, alphabet, storage);
+		error = brotli_read_simple_code(state, code, alphabet, table);
 	} else {
-		error = brotli_read_complex_code(state, selector, code, alphabet, storage);
+		error = brotli_read_complex_code(state, selector, code, alphabet, table);
 	}
 
 	/* Reports whether the code was read. */
@@ -1014,10 +1176,10 @@ brotli_read_block_header(
 		return 0;
 
 	/* Reads the code the new types are written in, and the code of the block counts. */
-	error = brotli_read_code(state, &block->type_code, block->types + 2U, block->type_symbols);
+	error = brotli_read_code(state, &block->type_code, block->types + 2U, block->type_table);
 	if (error != 0)
 		return error;
-	error = brotli_read_code(state, &block->count_code, BROTLI_COUNT_ALPHABET, block->count_symbols);
+	error = brotli_read_code(state, &block->count_code, BROTLI_COUNT_ALPHABET, block->count_table);
 	if (error != 0)
 		return error;
 
@@ -1072,9 +1234,9 @@ brotli_block_switch(
 }
 
 /*
- * Reads a context map (RFC 7.3): a prefix code over the values and the runs
- * of zeros, the values written with it, and the inverse move-to-front
- * transform when the stream asks for it.
+ * Reads a context map (RFC 7.3): size numbers of trees, each below trees,
+ * written with a prefix code of their own, in which some symbols stand for
+ * runs of zeros, and then optionally turned back from move-to-front form.
  */
 static int
 brotli_read_context_map(
@@ -1083,92 +1245,122 @@ brotli_read_context_map(
 	size_t size,
 	unsigned char *map)
 {
-	unsigned char recent[256];
-	unsigned run_max;
+	size_t filled;
+	size_t run;
+	unsigned runs;
 	unsigned flag;
-	unsigned alphabet;
-	unsigned run;
-	unsigned index;
-	unsigned char value;
-	size_t i;
-	size_t fill;
+	uint32_t extra;
 	int symbol;
 	int error;
 
-	/* Reads how many run lengths the code has: 0 for none, or 1 to 16. */
-	run_max = 0;
+	/* Reads how many symbols stand for runs: none, or 1 to 16. */
+	runs = 0;
 	flag = brotli_bits_read(&state->bits, 1);
 	if (flag != 0)
-		run_max = brotli_bits_read(&state->bits, 4) + 1U;
+		runs = brotli_bits_read(&state->bits, 4) + 1U;
 
-	/* Reads the code of the values and runs. */
-	alphabet = trees + run_max;
-	error = brotli_read_code(state, &state->map_code, alphabet, state->map_symbols);
+	/* Refuses a map that ran out of input. */
+	if (state->bits.overrun != 0)
+		return EINVAL;
+
+	/* Reads the code of the map: the value 0, the runs, and the values 1 to trees - 1. */
+	error = brotli_read_code(state, &state->map_code, trees + runs, state->map_table);
 	if (error != 0)
 		return error;
 
-	/* Reads the values: a symbol is a value, or a run of zeros. */
-	i = 0;
-	while (i < size) {
+	/* Fills the map. */
+	filled = 0;
+	while (filled < size) {
 		symbol = brotli_read_symbol(&state->bits, &state->map_code);
 		if (symbol < 0)
 			return EINVAL;
 
-		/* A zero is one zero. */
+		/* A symbol is a single zero, a run of zeros, or a nonzero value. */
 		if (symbol == 0) {
-			map[i] = 0;
-			i++;
-			continue;
-		}
-
-		/* A symbol up to the largest run is a run of zeros, as long as 2 to its power plus the bits that follow. */
-		if ((unsigned)symbol <= run_max) {
-			run = (1U << symbol) + brotli_bits_read(&state->bits, (unsigned)symbol);
+			map[filled] = 0;
+			filled++;
+		} else if ((unsigned)symbol <= runs) {
+			/* Run symbol S stands for 2 to the S zeros, and S bits more. */
+			extra = brotli_bits_read(&state->bits, (unsigned)symbol);
 			if (state->bits.overrun != 0)
 				return EINVAL;
 
-			/* Refuses a run that goes past the end of the map. */
-			if (run > size - i)
+			/* Refuses a run that passes the end of the map. */
+			run = ((size_t)1 << symbol) + extra;
+			if (run > size - filled)
 				return EINVAL;
 
-			for (fill = 0; fill < run; fill++)
-				map[i + fill] = 0;
-			i += run;
-			continue;
+			/* Writes the zeros. */
+			memset(map + filled, 0, run);
+			filled += run;
+		} else {
+			map[filled] = (unsigned char)((unsigned)symbol - runs);
+			filled++;
 		}
-
-		/* The others are the values from 1 on. */
-		map[i] = (unsigned char)((unsigned)symbol - run_max);
-		i++;
 	}
 
-	/* Refuses an input that ended. */
-	if (state->bits.overrun != 0)
-		return EINVAL;
-
-	/* Reads whether the values are move-to-front positions. */
+	/* Reads whether the values are positions in a move-to-front list. */
 	flag = brotli_bits_read(&state->bits, 1);
 	if (state->bits.overrun != 0)
 		return EINVAL;
+	if (flag != 0)
+		brotli_restore_recency(map, size, trees);
 
-	/* Undoes the move-to-front transform: each value is a position in a list of the values last used. */
-	if (flag != 0) {
-		for (index = 0; index < 256U; index++)
-			recent[index] = (unsigned char)index;
-		for (i = 0; i < size; i++) {
-			index = map[i];
-			value = recent[index];
-			map[i] = value;
-			while (index > 0) {
-				recent[index] = recent[index - 1U];
-				index--;
-			}
-			recent[0] = value;
-		}
-	}
-
-	/* Succeeded: the map is read. */
+	/* Succeeded: the map names a tree below trees for every place. */
 	return 0;
+}
+
+/*
+ * Turns the numbers of a context map that are positions in a list of the
+ * trees, most recently used first, back into the trees (RFC 7.3).  Every
+ * number is below trees.
+ *
+ * Procedure referenced: move-to-front, from J. L. Bentley, D. D. Sleator,
+ * R. E. Tarjan and V. K. Wei, "A Locally Adaptive Data Compression Scheme",
+ * Communications of the ACM 29(4), 1986.
+ */
+static void
+brotli_restore_recency(
+	unsigned char *map,
+	size_t size,
+	unsigned trees)
+{
+	unsigned char next[256];
+	unsigned front;
+	unsigned before;
+	unsigned chosen;
+	unsigned position;
+	unsigned step;
+	unsigned value;
+	size_t i;
+
+	/* The list starts in the order of the values; the last one's link is never followed. */
+	for (value = 0; value < trees; value++)
+		next[value] = (unsigned char)(value + 1U);
+	front = 0;
+
+	/* Replaces each position by the tree at it, and brings that tree to the front. */
+	for (i = 0; i < size; i++) {
+		position = map[i];
+
+		/* The front tree stays where it is. */
+		if (position == 0) {
+			map[i] = (unsigned char)front;
+			continue;
+		}
+
+		/* Walks to the tree before the one asked for. */
+		before = front;
+		for (step = 1; step < position; step++)
+			before = next[before];
+
+		/* Takes the tree out of its place and links it ahead of the front. */
+		chosen = next[before];
+		next[before] = next[chosen];
+		next[chosen] = (unsigned char)front;
+		front = chosen;
+		map[i] = (unsigned char)chosen;
+	}
 }
 
 /*
@@ -1240,7 +1432,12 @@ brotli_read_distance(
 	if (state->bits.overrun != 0)
 		return EINVAL;
 
-	/* Puts the range's start, the extra bits, the low bits of the symbol and the direct distances together. */
+	/*
+	 * Puts the range's start, the extra bits, the low bits of the symbol and the direct distances together.
+	 * The ranges come in pairs of one width: the first of width w has 2 to the w + 1, less 4, places
+	 * before it, and the second follows it 2 to the w further on.  The low npostfix bits of the symbol
+	 * are kept apart, as the lowest bits of the distance.
+	 */
 	value = (int64_t)(((2U + (high & 1U)) << width) - 4U);
 	value = ((value + (int64_t)extra) << state->npostfix) + (int64_t)low + (int64_t)state->ndirect + 1;
 
@@ -1326,9 +1523,9 @@ brotli_copy_word(
 	start += transform->prefix_length;
 	memcpy(start, word + skipped, kept);
 	if (transform->kind == 1U) {
-		brotli_ferment(start, kept, 0);
+		brotli_capitalize(start, kept, 0);
 	} else if (transform->kind == 2U) {
-		brotli_ferment(start, kept, 1);
+		brotli_capitalize(start, kept, 1);
 	}
 	start += kept;
 	memcpy(start, transform->suffix, transform->suffix_length);
@@ -1339,44 +1536,148 @@ brotli_copy_word(
 }
 
 /*
- * Turns the first letter of a word, or every letter of it, to upper case
- * the way the format defines (RFC 8): a lower case ASCII letter is changed, and
- * the letter of a UTF-8 sequence is changed in the byte or two that follow its
- * first byte.
+ * Turns the first character of a dictionary word, or every one, to upper case
+ * (RFC 8, FermentFirst and FermentAll).  A character is told from its first
+ * byte to take 1, 2 or 3 bytes, and its last byte is the one changed: an
+ * ASCII small letter or a second byte loses or gains bit 5, and a third byte
+ * is changed by 5.  A character cut off by the end of the word is left as it
+ * is; the bytes are not checked to be valid UTF-8.
  */
 static void
-brotli_ferment(
+brotli_capitalize(
 	unsigned char *word,
 	size_t length,
-	int whole)
+	int every)
 {
-	size_t i;
-	unsigned char lead;
+	size_t at;
+	size_t width;
+	unsigned flip;
 
-	/* Goes over the letters of the word, one only unless the whole word is asked for. */
-	i = 0;
-	while (i < length) {
-		lead = word[i];
-		if (lead < 192U) {
-			/* An ASCII letter. */
-			if (lead >= 97U && lead <= 122U)
-				word[i] = (unsigned char)(lead ^ 32U);
-			i += 1U;
-		} else if (lead < 224U) {
-			/* A UTF-8 sequence of two bytes. */
-			if (i + 1U < length)
-				word[i + 1U] = (unsigned char)(word[i + 1U] ^ 32U);
-			i += 2U;
+	/* Goes through the word a character at a time. */
+	at = 0;
+	while (at < length) {
+		/* The first byte tells the width, and what the changed byte is changed by. */
+		if (word[at] < 0xc0U) {
+			width = 1;
+			flip = 0;
+			if (word[at] >= 0x61U && word[at] <= 0x7aU)
+				flip = 0x20U;
+		} else if (word[at] < 0xe0U) {
+			width = 2;
+			flip = 0x20U;
 		} else {
-			/* A UTF-8 sequence of three bytes or more. */
-			if (i + 2U < length)
-				word[i + 2U] = (unsigned char)(word[i + 2U] ^ 5U);
-			i += 3U;
+			width = 3;
+			flip = 0x05U;
 		}
 
-		/* Stops after the first letter when only that is asked for. */
-		if (whole == 0)
+		/* Changes the last byte of a whole character. */
+		if (width <= length - at)
+			word[at + width - 1U] ^= (unsigned char)flip;
+
+		/* Stops after the first character when only that one is asked for. */
+		at += width;
+		if (every == 0)
 			break;
+	}
+}
+
+/*
+ * Fills the tables that give the context of a literal in the UTF8 and Signed
+ * modes (RFC 7.1) from the class of each byte: utf8_last and utf8_before for
+ * the last byte and the one before it, and signed_class for either of them.
+ * They are the classes behind the RFC's Lut0, Lut1 and Lut2.
+ */
+static void
+brotli_fill_contexts(
+	struct brotli_state *state)
+{
+	unsigned byte;
+	unsigned last;
+	unsigned before;
+	unsigned magnitude;
+	unsigned folded;
+	size_t i;
+
+	/* Works out the three classes of every byte value. */
+	for (byte = 0; byte < 256U; byte++) {
+		/*
+		 * The UTF8 mode takes a class from the range the byte lies in: from the top, the lead
+		 * bytes of longer characters and of two byte ones, continuation bytes, control bytes,
+		 * the space, digits, capital letters, small letters, and the punctuation marks between.
+		 */
+		if (byte >= 0xe0U) {
+			last = 2U + (byte & 1U);
+			before = 2;
+		} else if (byte >= 0xc0U) {
+			last = 2U + (byte & 1U);
+			before = 0;
+		} else if (byte >= 0x80U) {
+			last = byte & 1U;
+			before = 0;
+		} else if (byte < 0x20U || byte == 0x7fU) {
+			last = 0;
+			before = 0;
+		} else if (byte == 0x20U) {
+			last = 8;
+			before = 0;
+		} else if (byte >= 0x30U && byte <= 0x39U) {
+			last = 44;
+			before = 2;
+		} else if (byte >= 0x41U && byte <= 0x5aU) {
+			last = 52;
+			before = 2;
+		} else if (byte >= 0x61U && byte <= 0x7aU) {
+			last = 60;
+			before = 3;
+		} else {
+			last = 12;
+			before = 1;
+		}
+
+		/* Tab, line feed and carriage return count as white space. */
+		if (byte == 0x09U || byte == 0x0aU || byte == 0x0dU)
+			last = 4;
+
+		/* A vowel has the class 4 below that of the other letters of its case. */
+		if (last == 52U || last == 60U) {
+			folded = byte | 0x20U;
+			if (folded == 'a' ||
+			    folded == 'e' ||
+			    folded == 'i' ||
+			    folded == 'o' ||
+			    folded == 'u')
+				last -= 4U;
+		}
+
+		/* Some marks have a class of their own. */
+		for (i = 0; i < sizeof(brotli_marks) / sizeof(brotli_marks[0]); i++) {
+			if (brotli_marks[i].byte == byte)
+				last = brotli_marks[i].value;
+		}
+
+		/* The Signed mode sorts bytes by their size as a signed number, from 0 to 7. */
+		if (byte == 0) {
+			magnitude = 0;
+		} else if (byte < 16U) {
+			magnitude = 1;
+		} else if (byte < 64U) {
+			magnitude = 2;
+		} else if (byte < 128U) {
+			magnitude = 3;
+		} else if (byte < 192U) {
+			magnitude = 4;
+		} else if (byte < 240U) {
+			magnitude = 5;
+		} else if (byte < 255U) {
+			magnitude = 6;
+		} else {
+			magnitude = 7;
+		}
+
+		/* Records the classes of the byte. */
+		state->utf8_last[byte] = (unsigned char)last;
+		state->utf8_before[byte] = (unsigned char)before;
+		state->signed_class[byte] = (unsigned char)magnitude;
 	}
 }
 
@@ -1486,9 +1787,9 @@ brotli_decode_commands(
 			} else if (mode == 1U) {
 				context = previous >> 2;
 			} else if (mode == 2U) {
-				context = brotli_context_lut[0][previous] | brotli_context_lut[1][before_previous];
+				context = state->utf8_last[previous] | state->utf8_before[before_previous];
 			} else {
-				context = (unsigned)(brotli_context_lut[2][previous] << 3) | brotli_context_lut[2][before_previous];
+				context = ((unsigned)state->signed_class[previous] << 3) | state->signed_class[before_previous];
 			}
 
 			/* Reads the literal with the tree the context map names. */
@@ -1592,7 +1893,7 @@ brotli_decode_commands(
 
 /*
  * Reads the prefix codes of a meta-block: the literal codes, the insert-and-
- * copy length codes and the distance codes (RFC 9.2).  They are listed in a
+ * copy length codes and the distance codes (RFC 9.2).  Their tables are in a
  * pool of memory that lasts until the meta-block is done.
  */
 static int
@@ -1607,14 +1908,16 @@ brotli_read_prefix_codes(
 	size_t i;
 	int error;
 
-	/* Works out how many codes of each kind there are, and how many symbols the pool needs. */
+	/* Works out how many codes of each kind there are, and how many entries the pool needs at most. */
 	literal_count = state->literal_trees;
 	insert_count = state->block[BROTLI_BLOCK_INSERT].types;
 	distance_count = state->distance_trees;
 	distance_alphabet = 16U + (size_t)state->ndirect + ((size_t)48 << state->npostfix);
-	pool_size = literal_count * 256U + insert_count * 704U + distance_count * distance_alphabet;
+	pool_size = literal_count * BROTLI_TABLE_ROOM((size_t)256U) +
+		    insert_count * BROTLI_TABLE_ROOM((size_t)704U) +
+		    distance_count * BROTLI_TABLE_ROOM(distance_alphabet);
 
-	/* Gets the array of codes and the pool their symbols are listed in. */
+	/* Gets the array of codes and the pool their tables are in. */
 	state->literal_codes = malloc((literal_count + insert_count + distance_count) * sizeof(*state->literal_codes));
 	if (state->literal_codes == NULL)
 		return ENOMEM;
@@ -1630,7 +1933,7 @@ brotli_read_prefix_codes(
 		error = brotli_read_code(state, &state->literal_codes[i], 256, state->pool + state->pool_used);
 		if (error != 0)
 			return error;
-		state->pool_used += 256U;
+		state->pool_used += state->literal_codes[i].size;
 	}
 
 	/* Reads the insert-and-copy length codes. */
@@ -1638,7 +1941,7 @@ brotli_read_prefix_codes(
 		error = brotli_read_code(state, &state->insert_codes[i], 704, state->pool + state->pool_used);
 		if (error != 0)
 			return error;
-		state->pool_used += 704U;
+		state->pool_used += state->insert_codes[i].size;
 	}
 
 	/* Reads the distance codes. */
@@ -1646,7 +1949,7 @@ brotli_read_prefix_codes(
 		error = brotli_read_code(state, &state->distance_codes[i], (unsigned)distance_alphabet, state->pool + state->pool_used);
 		if (error != 0)
 			return error;
-		state->pool_used += distance_alphabet;
+		state->pool_used += state->distance_codes[i].size;
 	}
 
 	/* Succeeded: the codes are ready. */

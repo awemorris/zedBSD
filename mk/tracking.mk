@@ -89,10 +89,19 @@ SYSROOT_HEADERS := kern-build-id.h \
 	$(patsubst include/libc/%,%,$(filter include/libc/%,$(PUBLIC_HEADERS))) \
 	$(patsubst include/%,%,$(filter include/uapi/%,$(PUBLIC_HEADERS)))
 
+# The tool runs on the machine that builds.  The kernel's make and the
+# packages' make may make it at the same time, so each compiles a file of its
+# own and moves it into place.
+SYSROOT_HEADERS_TOOL := $(BUILD)/sysroot-headers-host
+
+$(SYSROOT_HEADERS_TOOL): mk/tools/sysroot-headers.c
+	@mkdir -p $(dir $@)
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror $< -o $@.tmp.$$$$ && mv -f $@.tmp.$$$$ $@
+
 .PHONY: FORCE_SYSROOT_HEADERS
 FORCE_SYSROOT_HEADERS:
-$(SYSROOT_HEADERS_LIST): FORCE_SYSROOT_HEADERS
-	@$(PYTHON) -I mk/tools/sysroot-headers.py --build '$(BUILD)' --include '$(SYSROOT_INC)' --list '$@' $(SYSROOT_HEADERS)
+$(SYSROOT_HEADERS_LIST): $(SYSROOT_HEADERS_TOOL) FORCE_SYSROOT_HEADERS
+	@$(SYSROOT_HEADERS_TOOL) --build '$(BUILD)' --include '$(SYSROOT_INC)' --list '$@' $(SYSROOT_HEADERS)
 
 $(HEADERS_INSTALLED_STAMP): $(SYSROOT_HEADERS_LIST)
 

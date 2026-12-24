@@ -350,6 +350,54 @@ command_error(
 }
 
 /*
+ * Writes out standard output and reports a write to it that failed.
+ *
+ * A command calls this after the last thing it writes, so that output the
+ * system could not take does not end in success.  The message names the
+ * command, and the reason when this flush failed and so told one.
+ *
+ * Returns status, but 1 in the place of 0 when the output was not written.  A
+ * command whose errors have another status calls this with 0 and takes a
+ * return that is not 0 as that error.
+ */
+int
+command_finish_output(
+	int status)
+{
+	const char *program;
+	int flushed;
+	int reason;
+	int failed;
+
+	/* Writes out what is held; only a flush that fails here leaves a reason. */
+	reason = 0;
+	errno = 0;
+	flushed = fflush(stdout);
+	if (flushed != 0)
+		reason = errno;
+
+	/* An earlier write may have failed although this flush did not. */
+	failed = ferror(stdout);
+	if (flushed == 0 && failed == 0)
+		return status;
+
+	/* Names the command, with the reason when there is one. */
+	program = getprogname();
+	if (reason != 0) {
+		fprintf(stderr, "%s: standard output: %s\n", program, strerror(reason));
+	} else {
+		fprintf(stderr, "%s: standard output: write error\n", program);
+	}
+
+	/* A command that had succeeded has now failed. */
+	if (status == 0)
+		return 1;
+
+	/* Reports the failure the command already had. */
+	return status;
+}
+
+/*
  * Reads one arbitrarily sized line from a stream.
  */
 long

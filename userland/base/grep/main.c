@@ -169,6 +169,7 @@ main(
 	int operands;
 	int index;
 	int ok;
+	int output_status;
 
 	/* Characters are those of the locale of the environment. */
 	(void)setlocale(LC_ALL, "");
@@ -219,13 +220,17 @@ main(
 		index++;
 	}
 
+	/* Writes out what is still held, and reports output that could not be written. */
+	output_status = command_finish_output(0);
+
 	/* A selected line with -q hides an error. */
-	fflush(stdout);
 	if (walk.selected && options.output == GREP_OUTPUT_QUIET)
 		return 0;
 
-	/* An error. */
+	/* An error, in the output included. */
 	if (walk.error)
+		return 2;
+	if (output_status != 0)
 		return 2;
 
 	/* No line selected. */
@@ -1097,8 +1102,13 @@ static void
 version(
 	void)
 {
+	int output_status;
+
 	/* The name and where it comes from. */
 	printf("grep (" ZEDBSD_OS_NAME ") 1.0\n");
+	output_status = command_finish_output(0);
+	if (output_status != 0)
+		exit(2);
 	exit(0);
 }
 
@@ -1108,6 +1118,7 @@ usage(
 	int status)
 {
 	FILE *stream;
+	int output_status;
 
 	/* --help writes to standard output and succeeds. */
 	stream = stderr;
@@ -1121,5 +1132,12 @@ usage(
 		"[--exclude-dir=glob] [--label=name]\n"
 		"            -e pattern_list [-f pattern_file] [file...]\n"
 		"       grep [options] pattern_list [file...]\n");
+
+	/* --help fails when its text cannot be written. */
+	if (status == 0) {
+		output_status = command_finish_output(0);
+		if (output_status != 0)
+			status = 2;
+	}
 	exit(status);
 }

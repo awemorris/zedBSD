@@ -1020,8 +1020,8 @@ test_optimization_levels(void)
 		CHECK_I64(session.options.optimize_level, rows[index].level);
 		CHECK_I64(session.options.optimize_size, rows[index].size);
 
-		/* No level has a pass of its own yet. */
-		CHECK_U64(session.options.passes, 0);
+		/* The passes are those of the level and the size flag. */
+		CHECK_U64(session.options.passes, ir_passes_for(rows[index].level, rows[index].size));
 		session_stop(&session);
 	}
 }
@@ -1034,8 +1034,15 @@ test_zcc_options(void)
 		const char *line;
 		uint32_t passes;
 	} rows[] = {
-		{ "-fzcc-pass=slot-share -O2 a.c", IR_PASS_SLOT_SHARE },
-		{ "-O2 -fzcc-pass=slot-share a.c", IR_PASS_SLOT_SHARE },
+		{ "-fzcc-pass=slot-share -O2 a.c", IR_PASS_SLOT_SHARE | IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES },
+		{ "-O2 -fzcc-pass=slot-share a.c", IR_PASS_SLOT_SHARE | IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES },
+		/* A pass of the level is taken out, wherever the option is. */
+		{ "-O1 a.c", 0 },
+		{ "-O2 -fno-zcc-pass=push-saves a.c", IR_PASS_SHORT_BRANCH },
+		{ "-fno-zcc-pass=short-branch -O2 a.c", IR_PASS_PUSH_SAVES },
+		{ "-O2 -fno-zcc-pass=short-branch -fno-zcc-pass=push-saves a.c", 0 },
+		{ "-Os a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN },
+		{ "-Os -fno-zcc-pass=size-inline -fno-zcc-pass=no-function-align a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES },
 		{ "-O0 -fzcc-pass=slot-share a.c", IR_PASS_SLOT_SHARE },
 		{ "-fzcc-pass=place -fzcc-pass=address a.c", IR_PASS_PLACE | IR_PASS_ADDRESS },
 		{ "-fzcc-pass=place -fno-zcc-pass=place a.c", 0 },
@@ -1167,6 +1174,96 @@ test_visibility_option(void)
 	/* Any other value is refused. */
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fvisibility=bogus a.c", "unknown visibility");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -fvisibility= a.c", "unknown visibility");
+}
+
+/* Checks -ffunction-sections and -fdata-sections and their -fno- words: off by default, the last word of a pair wins, each pair alone. */
+static void
+test_section_options(void)
+{
+	static const struct {
+		const char *line;
+		int functions;
+		int data;
+	} cases[] = {
+		{ "--sysroot=/s a.c", 0, 0 },
+		{ "--sysroot=/s -ffunction-sections a.c", 1, 0 },
+		{ "--sysroot=/s -fdata-sections a.c", 0, 1 },
+		{ "--sysroot=/s -ffunction-sections -fdata-sections a.c", 1, 1 },
+		{ "--sysroot=/s -ffunction-sections -fno-function-sections a.c", 0, 0 },
+		{ "--sysroot=/s -fdata-sections -fno-data-sections a.c", 0, 0 },
+		{ "--sysroot=/s -fno-function-sections -ffunction-sections a.c", 1, 0 },
+		{ "--sysroot=/s -fno-data-sections -fdata-sections a.c", 0, 1 }
+	};
+	struct session session;
+	size_t index;
+	int status;
+
+	/* Each line is parsed and the two switches are read. */
+	for (index = 0; index < ZC_COUNTOF(cases); index++) {
+		session_start(&session, CCD_UTILITY_CC);
+		status = session_parse(&session, cases[index].line);
+		CHECK_I64(status, 0);
+		if (session.options.function_sections != cases[index].functions || session.options.data_sections != cases[index].data)
+			printf("  `%s' gives %d %d\n", cases[index].line, session.options.function_sections, session.options.data_sections);
+		CHECK_I64(session.options.function_sections, cases[index].functions);
+		CHECK_I64(session.options.data_sections, cases[index].data);
+		session_stop(&session);
+	}
+}
+
+/* Checks -Wframe-larger-than=: a decimal number of bytes, the last word wins against -Wno-frame-larger-than, anything else refused. */
+static void
+test_frame_limit_option(void)
+{
+	static const struct {
+		const char *line;
+		int given;
+		uint64_t limit;
+		int error;
+	} cases[] = {
+		{ "--sysroot=/s a.c", 0, 0, 0 },
+		{ "--sysroot=/s -Wframe-larger-than=0 a.c", 1, 0, 0 },
+		{ "--sysroot=/s -Wframe-larger-than=8192 a.c", 1, 8192, 0 },
+		{ "--sysroot=/s -Wframe-larger-than=18446744073709551615 a.c", 1, ~(uint64_t)0, 0 },
+		{ "--sysroot=/s -Wframe-larger-than=8 -Wframe-larger-than=16 a.c", 1, 16, 0 },
+		{ "--sysroot=/s -Wframe-larger-than=8 -Wno-frame-larger-than a.c", 0, 0, 0 },
+		{ "--sysroot=/s -Wno-frame-larger-than -Wframe-larger-than=8 a.c", 1, 8, 0 },
+		{ "--sysroot=/s -Wframe-larger-than=8 -Wno-frame-larger-than= a.c", 0, 0, 0 },
+		{ "--sysroot=/s -Werror=frame-larger-than=64 a.c", 1, 64, 1 },
+		{ "--sysroot=/s -Werror=frame-larger-than=64 -Wframe-larger-than=128 -Wno-error a.c", 1, 128, 1 },
+		{ "--sysroot=/s -Werror=frame-larger-than=64 -Wno-frame-larger-than a.c", 0, 0, 0 },
+		{ "--sysroot=/s -Werror=frame-larger-than=64 -Wno-frame-larger-than= -Wframe-larger-than=8 a.c", 1, 8, 0 }
+	};
+	static const char *const refused[] = {
+		"--sysroot=/s -Wframe-larger-than= a.c",
+		"--sysroot=/s -Wframe-larger-than=abc a.c",
+		"--sysroot=/s -Wframe-larger-than=0x10 a.c",
+		"--sysroot=/s -Wframe-larger-than=8k a.c",
+		"--sysroot=/s -Wframe-larger-than=-1 a.c",
+		"--sysroot=/s -Wframe-larger-than=18446744073709551616 a.c",
+		"--sysroot=/s -Werror=frame-larger-than= a.c",
+		"--sysroot=/s -Werror=frame-larger-than=abc a.c"
+	};
+	struct session session;
+	size_t index;
+	int status;
+
+	/* Each line is parsed and the limit is read. */
+	for (index = 0; index < ZC_COUNTOF(cases); index++) {
+		session_start(&session, CCD_UTILITY_CC);
+		status = session_parse(&session, cases[index].line);
+		CHECK_I64(status, 0);
+		CHECK_I64(session.options.has_frame_limit, cases[index].given);
+		if (cases[index].given)
+			CHECK_U64(session.options.frame_limit, cases[index].limit);
+		CHECK_I64(session.options.frame_limit_is_error, cases[index].error);
+		session_stop(&session);
+	}
+
+	/* A value that is not a number of bytes is refused, and so is the option without one. */
+	for (index = 0; index < ZC_COUNTOF(refused); index++)
+		expect_usage_error(CCD_UTILITY_CC, refused[index], "bad value");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -Wframe-larger-than a.c", "needs a number");
 }
 
 /* Checks the command lines that are refused. */
@@ -1584,6 +1681,12 @@ test_sysroot_required(void)
 	expect_accepted(CCD_UTILITY_CC, "--target arm64 -nostdinc -c a.c");
 	expect_accepted(CCD_UTILITY_CC, "--target riscv64 -nostdinc -S a.c");
 	expect_accepted(CCD_UTILITY_CC, "--target x86_64 -nostdinc -nostdlib a.c -o a");
+	expect_accepted(CCD_UTILITY_CC, "--target riscv64 -nostdlibinc -c a.c");
+	expect_accepted(CCD_UTILITY_CC, "--target arm64 -nostdlibinc -S a.c");
+	expect_accepted(CCD_UTILITY_CC, "--target x86_64 -nostdlibinc -E a.c");
+	expect_accepted(CCD_UTILITY_CC, "--target x86_64 -nostdlibinc -nostdlib a.c -o a");
+	expect_usage_error(CCD_UTILITY_CC, "--target x86_64 -nostdlibinc a.c -o a", "--sysroot is required");
+	expect_usage_error(CCD_UTILITY_CC, "--target x86_64 -nostdlibinc -nostdlib a.c -lc -o a", "--sysroot is required");
 	expect_usage_error(CCD_UTILITY_CC, "--target x86_64 -nostdinc -nostartfiles a.c -o a", "--sysroot is required");
 	expect_usage_error(CCD_UTILITY_CC, "--target x86_64 -nostdinc -nodefaultlibs a.c -o a", "--sysroot is required");
 	expect_usage_error(CCD_UTILITY_CC, "--target x86_64 -nostdinc -nostdlib a.c -lc -o a", "--sysroot is required");
@@ -3038,7 +3141,7 @@ test_machine_features(void)
 	CHECK_U64(found, 3);
 	pp_options_free(&pp_options);
 
-	/* x86_64 without the vector registers has no SSE: the two macros are removed, and only then. */
+	/* x86_64 without the vector registers does not compute with SSE: the two macros are removed, and only then. */
 	pp_options_init(&pp_options, &zc_target_x86_64);
 	base = pp_options.predefines.count;
 	ccd_add_feature_macros(&pp_options, &zc_target_x86_64, 0);
@@ -3049,10 +3152,10 @@ test_machine_features(void)
 	for (index = base; index < pp_options.predefines.count; index++) {
 		define = zc_vec_at(&pp_options.predefines, index);
 		CHECK_I64(define->undefine, 1);
-		different = strcmp(define->text, "__SSE__");
+		different = strcmp(define->text, "__SSE_MATH__");
 		if (different == 0)
 			found++;
-		different = strcmp(define->text, "__SSE2__");
+		different = strcmp(define->text, "__SSE2_MATH__");
 		if (different == 0)
 			found += 10;
 	}
@@ -4917,6 +5020,352 @@ test_zcc_list_end_to_end(void)
 	zc_buf_free(&listed);
 }
 
+/* Returns the length of .text of an object in the run directory, or 0 after a failure. */
+static size_t
+text_length_in_run(
+	const char *name)
+{
+	char path[PATH_MAX_TEST];
+	struct zc_buf bytes;
+	struct zc_diag diag;
+	struct zc_obj obj;
+	uint32_t section;
+	size_t length;
+	int status;
+
+	CHECK(strlen(run_directory) + strlen(name) + 2 < sizeof(path));
+	snprintf(path, sizeof(path), "%s/%s", run_directory, name);
+	read_binary(path, &bytes);
+	zc_diag_init(&diag, "test", stderr);
+	zc_obj_init(&obj, NULL);
+	length = 0;
+	status = zc_elf_read(bytes.data, bytes.length, name, &zc_target_x86_64, &obj, &diag);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		section = zc_obj_find_section(&obj, ".text");
+		CHECK(section != ZC_OBJ_NONE);
+		if (section != ZC_OBJ_NONE)
+			length = zc_obj_section_at(&obj, section)->data.length;
+	}
+	zc_obj_free(&obj);
+	zc_buf_free(&bytes);
+
+	/* Succeeded: the number of bytes of code. */
+	return length;
+}
+
+/*
+ * Checks which code the assembler gets with its branches shortened: the .S of
+ * the user always, the compiler's text only with the short-branch pass for a
+ * function of it.
+ */
+static void
+test_branch_forms_end_to_end(void)
+{
+	static const char source[] =
+		"int sum(int n)\n"
+		"{\n"
+		"\tint s;\n"
+		"\ts = 0;\n"
+		"\twhile (n > 0) {\n"
+		"\t\tif (n & 1)\n"
+		"\t\t\ts += n;\n"
+		"\t\tn--;\n"
+		"\t}\n"
+		"\treturn s;\n"
+		"}\n";
+	static const char *const builds[] = {
+		"-c -O1 -o near.o bf.c",
+		"-c -O1 -fzcc-pass=short-branch -o short.o bf.c",
+		"-c -O1 -fzcc-pass=short-branch -fzcc-opt-range=1-0 -o range.o bf.c",
+		"-S -O1 -o bf.s bf.c",
+		"-c -o text.o bf.s",
+		"-c -O1 -o jump.o bj.S",
+		"-c -O2 -o two.o bf.c",
+		"-c -O1 -fzcc-pass=short-branch -fzcc-pass=push-saves -o on.o bf.c",
+		"-c -O2 -fno-zcc-pass=short-branch -fno-zcc-pass=push-saves -o off.o bf.c"
+	};
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	size_t near_length;
+	size_t short_length;
+	size_t text_length;
+	size_t jump_length;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_branch_forms_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	write_file_in_run("bf.c", source);
+	write_file_in_run("bj.S", "\t.text\nf:\tjmp 1f\n1:\tret\n");
+	for (index = 0; index < ZC_COUNTOF(builds); index++) {
+		snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /s -nostdinc %s > bf.out 2> bf.err", run_directory, host_bin, builds[index]);
+		status = run_command(command);
+		CHECK_I64(status, 0);
+	}
+
+	/* The pass shortens the branches of the loop, and a range without a function leaves every byte as -O1 makes it. */
+	near_length = text_length_in_run("near.o");
+	short_length = text_length_in_run("short.o");
+	CHECK(short_length < near_length);
+	snprintf(command, sizeof(command), "cmp -s '%s/near.o' '%s/range.o'", run_directory, run_directory);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+
+	/* -O2 is -O1 with its two passes, and taking them out gives -O1 again. */
+	snprintf(command, sizeof(command), "cmp -s '%s/two.o' '%s/on.o'", run_directory, run_directory);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "cmp -s '%s/near.o' '%s/off.o'", run_directory, run_directory);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+
+	/* The text of -S assembled as a .s has its branches short, as a .S always does: EB 00 C3 is three bytes. */
+	text_length = text_length_in_run("text.o");
+	CHECK_U64(text_length, short_length);
+	jump_length = text_length_in_run("jump.o");
+	CHECK_U64(jump_length, 3);
+}
+
+/* Counts the lines of a file of the run directory that begin with a text. */
+static unsigned
+count_lines_in_run(
+	const char *name,
+	const char *beginning)
+{
+	char path[PATH_MAX_TEST];
+	struct zc_buf text;
+	const char *line;
+	const char *next;
+	size_t length;
+	unsigned count;
+	int different;
+
+	CHECK(strlen(run_directory) + strlen(name) + 2 < sizeof(path));
+	snprintf(path, sizeof(path), "%s/%s", run_directory, name);
+	read_text(path, &text);
+	length = strlen(beginning);
+	count = 0;
+	line = (const char *)text.data;
+	while (line != NULL && *line != '\0') {
+		different = strncmp(line, beginning, length);
+		if (different == 0)
+			count++;
+
+		next = strchr(line, '\n');
+		if (next != NULL)
+			next++;
+
+		line = next;
+	}
+
+	zc_buf_free(&text);
+
+	/* Succeeded: the number of such lines. */
+	return count;
+}
+
+/*
+ * Checks the push-saves pass through the program: __builtin_unwind_init saves
+ * every callee-saved register by push, and a variable length array keeps the
+ * move of rsp at the return.
+ */
+static void
+test_push_saves_end_to_end(void)
+{
+	static const char unwind[] =
+		"void keep(void)\n"
+		"{\n"
+		"\t__builtin_unwind_init();\n"
+		"}\n";
+	static const char array[] =
+		"void use(char *p);\n"
+		"void vla(int n)\n"
+		"{\n"
+		"\tchar a[n];\n"
+		"\tuse(a);\n"
+		"}\n";
+	static const char *const builds[] = {
+		"-S -O1 -fzcc-pass=push-saves -o unwind.s unwind.c",
+		"-S -O1 -o unwind1.s unwind.c",
+		"-S -O1 -fzcc-pass=push-saves -o vla.s vla.c"
+	};
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	unsigned count;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_push_saves_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	write_file_in_run("unwind.c", unwind);
+	write_file_in_run("vla.c", array);
+	for (index = 0; index < ZC_COUNTOF(builds); index++) {
+		snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /s -nostdinc %s > ps.out 2> ps.err", run_directory, host_bin, builds[index]);
+		status = run_command(command);
+		CHECK_I64(status, 0);
+	}
+
+	/* rbp and the five registers are pushed with the pass, rbp alone without it. */
+	count = count_lines_in_run("unwind.s", "\tpushq");
+	CHECK_U64(count, 6);
+	count = count_lines_in_run("unwind1.s", "\tpushq");
+	CHECK_U64(count, 1);
+
+	/* The array moves rsp, so the return takes it back from rbp. */
+	count = count_lines_in_run("vla.s", "\tmovq\t%rbp, %rsp");
+	CHECK(count >= 1);
+}
+
+/*
+ * Checks the size-inline and no-function-align passes through the program: a
+ * callee called twice above the smaller limits stays a call, a tiny callee and
+ * a callee called once are still copied, and no function is padded.
+ */
+static void
+test_size_passes_end_to_end(void)
+{
+	static const char source[] =
+		"static int mix(int a, int b) { return a*b+a-b+(a^b)+(a&b)+(a|b); }\n"
+		"static int one(int a) { return a + 1; }\n"
+		"static int once(int a, int b) { return a*b+a-b+(a^b)+(a&b)+(a|b); }\n"
+		"static inline int big(int x, int y)\n"
+		"{\n"
+		"#define STEP x += y; x ^= x >> 3;\n"
+		"\tSTEP STEP STEP STEP STEP STEP STEP STEP\n"
+		"\tSTEP STEP STEP STEP STEP STEP STEP STEP\n"
+		"\treturn x;\n"
+		"}\n"
+		"int f(int a, int b) { return mix(a, b) + one(a) + big(a, b); }\n"
+		"int g(int a, int b) { return mix(b, a) + one(b) + once(a, b) + big(b, a); }\n";
+	static const char *const builds[] = {
+		"-S -O1 -o si1.s si.c",
+		"-S -O1 -fzcc-pass=size-inline -o si.s si.c",
+		"-S -O1 -fzcc-pass=no-function-align -o na.s si.c"
+	};
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	unsigned count;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_size_passes_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	write_file_in_run("si.c", source);
+	for (index = 0; index < ZC_COUNTOF(builds); index++) {
+		snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /s -nostdinc %s > si.out 2> si.err", run_directory, host_bin, builds[index]);
+		status = run_command(command);
+		CHECK_I64(status, 0);
+	}
+
+	/* -O1 copies every callee; the smaller limits keep the two calls of mix and of big. */
+	count = count_lines_in_run("si1.s", "\tcall");
+	CHECK_U64(count, 0);
+	count = count_lines_in_run("si.s", "\tcall");
+	CHECK_U64(count, 4);
+
+	/* f and g are padded to 16 bytes at -O1 and not with the pass. */
+	count = count_lines_in_run("si1.s", "\t.p2align 4");
+	CHECK_U64(count, 2);
+	count = count_lines_in_run("na.s", "\t.p2align 4");
+	CHECK_U64(count, 0);
+}
+
+/*
+ * Checks how -Os aligns functions: not to 16 bytes, but still to the
+ * instructions of the CPU where those are longer than one byte, so that
+ * bytes written before a function never leave it where it cannot run.
+ */
+static void
+test_function_alignment_end_to_end(void)
+{
+	static const char plain[] =
+		"__asm__(\".byte 0\");\n"
+		"int first(int a) { return a + 1; }\n"
+		"int second(int a) { return a + 2; }\n";
+	static const char odd[] =
+		"void first(void) { __asm__(\".byte 0\"); }\n"
+		"int second(void) { return 2; }\n";
+	static const struct {
+		const char *target;
+		unsigned power;		/* of the alignment -Os asks for; 0 is none */
+		int asm_byte;		/* asm statements there can leave a function short of an instruction */
+	} targets[] = {
+		{ "x86_64", 0, 0 },
+		{ "i386", 0, 0 },
+		{ "arm64", 2, 1 },
+		{ "riscv64", 1, 1 },
+		{ "ppc32", 2, 0 },
+		{ "ppc64", 2, 0 },
+		{ "m68k", 1, 0 }
+	};
+	static const char *const levels[] = { "-O1", "-Os" };
+	char command[PATH_MAX_TEST];
+	char wanted[32];
+	const char *host_bin;
+	unsigned expected;
+	unsigned count;
+	size_t index;
+	size_t level;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_function_alignment_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	write_file_in_run("al.c", plain);
+	write_file_in_run("ao.c", odd);
+	for (index = 0; index < ZC_COUNTOF(targets); index++) {
+		/* The file-scope asm is written after the functions; the object is made all the same. */
+		snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target %s --sysroot /s -nostdinc -S -Os -o al.s al.c && '%s/cc' --target %s --sysroot /s -nostdinc -c -Os -o al.o al.c 2> al.err", run_directory, host_bin, targets[index].target, host_bin, targets[index].target);
+		status = run_command(command);
+		CHECK_I64(status, 0);
+
+		/* Two functions, each with the alignment of the target and no other. */
+		expected = 0;
+		if (targets[index].power != 0)
+			expected = 2;
+
+		count = count_lines_in_run("al.s", "\t.p2align");
+		CHECK_U64(count, expected);
+		snprintf(wanted, sizeof(wanted), "\t.p2align %u", targets[index].power);
+		count = count_lines_in_run("al.s", wanted);
+		CHECK_U64(count, expected);
+
+		/*
+		 * One byte of inline asm in the function before: the assembler
+		 * cannot pad these CPUs from there, and says so at -Os as at -O1
+		 * instead of placing second at an odd address.
+		 */
+		if (!targets[index].asm_byte)
+			continue;
+
+		for (level = 0; level < ZC_COUNTOF(levels); level++) {
+			snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target %s --sysroot /s -nostdinc -c %s -o ao.o ao.c 2> ao.err; test $? -ne 0 && grep -q 'bytes of code padding' ao.err", run_directory, host_bin, targets[index].target, levels[level]);
+			status = run_command(command);
+			CHECK_I64(status, 0);
+		}
+	}
+}
+
 /*
  * Checks where the cc program passes a struct whose alignment a typedef
  * lowered: the calling conventions place it by the natural alignment of the
@@ -5025,6 +5474,307 @@ test_lowered_typedef_passing_end_to_end(void)
 		status = run_command(command);
 		if (status != 0)
 			printf("  %s case %u failed with status %d\n", cases[index].target, (unsigned)index, status);
+		CHECK_I64(status, 0);
+	}
+}
+
+/* Checks the section of a const pointer table: .rodata only when -fno-pic or -fno-pie is the last word of its kind. */
+static void
+test_fixed_address_end_to_end(void)
+{
+	static const char fixed[] = "grep -q '\\.section \\.rodata,\"a\"' fa.s && ! grep -q 'data\\.rel\\.ro' fa.s";
+	static const char relocated[] = "grep -q '\\.section \\.data\\.rel\\.ro,\"aw\"' fa.s && ! grep -q '\\.section \\.rodata,\"a\"' fa.s";
+	static const struct {
+		const char *words;
+		const char *check;
+	} cases[] = {
+		{ "-fno-pic", fixed },
+		{ "-fno-pie", fixed },
+		{ "-fno-pic -fPIC", relocated },
+		{ "", relocated },
+		{ "-static", relocated },
+		{ "-fPIC -fno-pic", fixed }
+	};
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_fixed_address_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	/* Each set of words compiles the same table and looks for the section it went to. */
+	write_file_in_run("fa.c", "static const char *const table[] = { \"a\", \"b\" };\nconst char *const *user(void) { return table; }\n");
+	for (index = 0; index < ZC_COUNTOF(cases); index++) {
+		snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -S --target x86_64 --sysroot /s -nostdinc %s -o fa.s fa.c > fa.out 2> fa.err && test ! -s fa.err && %s", run_directory, host_bin, cases[index].words, cases[index].check);
+		status = run_command(command);
+		if (status != 0)
+			printf("  `%s' failed with status %d\n", cases[index].words, status);
+		CHECK_I64(status, 0);
+	}
+}
+
+/* Checks that a link with -fno-pic or -fno-pie takes a const table of pointers: in .data.rel.ro of a dynamic output, in .rodata of a static one. */
+static void
+test_fixed_address_link_end_to_end(void)
+{
+	static const char *const targets[] = { "x86_64", "aarch64-unknown-zedbsd", "riscv64-unknown-zedbsd" };
+	static const struct {
+		const char *words;
+		int relocated;
+	} cases[] = {
+		{ "", 1 },
+		{ "-fno-pic", 1 },
+		{ "-fno-pie", 1 },
+		{ "-shared -fno-pic", 1 },
+		{ "-static", 1 },
+		{ "-static -fno-pic", 0 }
+	};
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	size_t target;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_fixed_address_link_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	/* The program needs no file of the target: its own _start, no libraries. */
+	write_file_in_run("fl.c", "static const char *const table[] = { \"a\", \"b\" };\nconst char *const *user(void) { return table; }\nvoid _start(void) { user(); }\n");
+	for (target = 0; target < ZC_COUNTOF(targets); target++) {
+		for (index = 0; index < ZC_COUNTOF(cases); index++) {
+			snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target %s --sysroot /s -nostdinc -nostdlib %s fl.c -o fl 2> fl.err && test ! -s fl.err && '%s/elfdump' -S fl > fl.sec && %s grep -q '\\.data\\.rel\\.ro ' fl.sec", run_directory, host_bin, targets[target], cases[index].words, host_bin, cases[index].relocated ? "" : "!");
+			status = run_command(command);
+			if (status != 0)
+				printf("  %s `%s' failed with status %d\n", targets[target], cases[index].words, status);
+			CHECK_I64(status, 0);
+		}
+	}
+}
+
+/* Runs commands that build a program in the run's directory, then runs it on an x86_64 Linux host and checks its exit status. */
+static void
+expect_program_status(
+	const char *name,
+	const char *build,
+	const char *program,
+	int wanted)
+{
+	char command[PATH_MAX_TEST];
+	int status;
+
+	/* The build. */
+	snprintf(command, sizeof(command), "cd '%s' && %s", run_directory, build);
+	status = run_command(command);
+	if (status != 0)
+		printf("  %s: the build failed with status %d\n", name, status);
+	CHECK_I64(status, 0);
+
+#if defined(__linux__) && defined(__x86_64__)
+	/* The program exits with the value it computed. */
+	snprintf(command, sizeof(command), "cd '%s' && ./%s", run_directory, program);
+	status = run_command(command);
+	if (status != wanted)
+		printf("  %s: the program exited with %d\n", name, status);
+	CHECK_I64(status, wanted);
+#else
+	(void)program;
+	(void)wanted;
+#endif
+}
+
+/* Checks the programs linked from a file-scope asm after data, and from functions and objects in sections of their own. */
+static void
+test_linked_programs_end_to_end(void)
+{
+	static const char first[] =
+		"static const char *const names[] = { \"a\", \"bb\", \"ccc\" };\n"
+		"static int op_one(int x) { return x + 1; }\n"
+		"static int op_two(int x) { return x * 2; }\n"
+		"static int (*const ops[])(int) = { op_one, op_two };\n"
+		"static int counter(void) { static int n = 10; return ++n; }\n"
+		"int unused_function(void) { return 99; }\n"
+		"int first(void) { return ops[1](ops[0](0)) + counter() - 10 + names[2][0] - 'c'; }\n";
+	static const char second[] =
+		"static int op_one(int x) { return x + 100; }\n"
+		"static int counter(void) { static int n = 20; return ++n; }\n"
+		"static int pick(int n) { switch (n) { case 0: return 1; case 1: return 2; case 2: return 3; case 3: return 4; case 4: return 5; case 5: return 6; default: return 0; } }\n"
+		"int second(void) { return op_one(0) - 90 + counter() - 20 + pick(3) - 4; }\n";
+	char build[PATH_MAX_TEST];
+	const char *host_bin;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_linked_programs_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	/* The programs start at their own _start, which gives run()'s value to the host's exit system call. */
+	write_file_in_run("lp-start.c", "__asm__(\".globl _start\\n_start:\\n\\tcall run\\n\\tmovl %eax, %edi\\n\\tmovl $60, %eax\\n\\tsyscall\\n\");\n");
+
+	/* An asm after a data object is in the code all the same. */
+	write_file_in_run("lp-asm.c", "__asm__(\".globl asmfn\\nasmfn:\\n\\tmovl $42, %eax\\n\\tret\\n\");\nint tail = 5;\n");
+	write_file_in_run("lp-run.c", "int asmfn(void);\nint run(void) { return asmfn(); }\n");
+	snprintf(build, sizeof(build), "'%s/cc' --target x86_64 --sysroot /s -nostdinc -nostdlib -static lp-start.c lp-asm.c lp-run.c -o lp-a", host_bin);
+	expect_program_status("asm after data", build, "lp-a", 42);
+	snprintf(build, sizeof(build), "'%s/cc' --target x86_64 --sysroot /s -nostdinc -nostdlib -static -ffunction-sections -fdata-sections lp-start.c lp-asm.c lp-run.c -o lp-b", host_bin);
+	expect_program_status("asm after data in sections", build, "lp-b", 42);
+
+	/* Sections of their own, with the same names of static things in two files, linked with --gc-sections. */
+	write_file_in_run("lp-first.c", first);
+	write_file_in_run("lp-second.c", second);
+	write_file_in_run("lp-both.c", "int first(void);\nint second(void);\nint run(void) { return first() * 16 + second(); }\n");
+	snprintf(build, sizeof(build), "'%s/cc' --target x86_64 --sysroot /s -nostdinc -nostdlib -static -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections lp-start.c lp-first.c lp-second.c lp-both.c -o lp-c", host_bin);
+	expect_program_status("gc-sections", build, "lp-c", 59);
+}
+
+/* Checks that -ffunction-sections and -fdata-sections reach the assembly, with a switch's table in the function's own section. */
+static void
+test_section_options_end_to_end(void)
+{
+	static const char source[] =
+		"int counter;\n"
+		"const int constant = 3;\n"
+		"int pick(int n) { switch (n) { case 0: return 5; case 1: return 7; case 2: return 9; case 3: return 11; case 4: return 13; case 5: return 15; default: return counter + constant; } }\n"
+		"static int helper(void) { return pick(2); }\n"
+		"int user(void) { return helper() + pick(counter); }\n";
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_section_options_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	write_file_in_run("so.c", source);
+
+	/* Both options: a section for each function and each object; the text still assembles. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -S -O2 --target x86_64 --sysroot /s -nostdinc -fno-inline -ffunction-sections -fdata-sections -o so.s so.c > so.out 2> so.err && test ! -s so.err && '%s/cc' -c --target x86_64 --sysroot /s -o so.o so.s", run_directory, host_bin, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "cd '%s' && grep -q '\\.section \\.text\\.pick,' so.s && grep -q '\\.section \\.text\\.helper,' so.s && grep -q '\\.section \\.text\\.user,' so.s", run_directory);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "cd '%s' && grep -q '\\.section \\.bss\\.counter,' so.s && grep -q '\\.section \\.rodata\\.constant,' so.s", run_directory);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+
+	/* The body of a function, with its jump table, does not leave the function's section. */
+	snprintf(command, sizeof(command), "cd '%s' && ! awk '/^\\t\\.type pick,/ { f = 1 } /^\\t\\.size pick,/ { f = 0 } f && /^\\t\\.(section|text|data|bss)/ { found = 1 } END { exit !found }' so.s", run_directory);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	snprintf(command, sizeof(command), "cd '%s' && awk '/^\\t\\.type pick,/ { f = 1 } /^\\t\\.size pick,/ { f = 0 } f && /^\\tjmp\\t\\*%%/ { jump = 1 } f && /^\\t\\.long\\t\\.L/ { table = 1 } END { exit !(jump && table) }' so.s", run_directory);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+
+	/* Without them the text is in the one code section. */
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -S -O2 --target x86_64 --sysroot /s -nostdinc -fno-inline -o so.s so.c > so.out 2> so.err && test ! -s so.err && ! grep -q '\\.section \\.text\\.' so.s && ! grep -q '\\.section \\.bss\\.' so.s", run_directory, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+}
+
+/* Checks that the size -Wframe-larger-than= reports is what the prologue lowers the stack by, on every target, for a small frame, a variadic function and a frame past 4 KiB. */
+static void
+test_frame_limit_targets_end_to_end(void)
+{
+	static const char *const sources[] = {
+		"void use(char *p);\nvoid f(int a, int b) { char buffer[200]; use(buffer); use(buffer + a + b); }\n",
+		"void use(char *p);\nvoid f(int a, ...) { __builtin_va_list ap; char buffer[200]; __builtin_va_start(ap, a); use(buffer); use(__builtin_va_arg(ap, char *)); __builtin_va_end(ap); }\n",
+		"void use(char *p);\nvoid f(int a, int b) { char buffer[5000]; use(buffer); use(buffer + a + b); }\n"
+	};
+	static const struct {
+		const char *target;
+		const char *lowered;
+	} cases[] = {
+		{ "x86_64", "/^\\tsubq\\t\\$/ { sub(/.*\\$/, \"\"); sub(/,.*/, \"\"); print $0 + 8; exit }" },
+		{ "i386", "/^\\tsubl\\t\\$/ { sub(/.*\\$/, \"\"); sub(/,.*/, \"\"); print $0 + 4; exit }" },
+		{ "arm64", "/^\\tsub\\tsp, sp, #/ { sub(/.*#/, \"\"); print; exit } /^\\tmovz\\tx15, #/ { sub(/.*#/, \"\"); v = $0 } /^\\tsub\\tsp, sp, x15/ { print v; exit }" },
+		{ "riscv64", "/^\\taddi\\tsp, sp, -/ { sub(/.*-/, \"\"); n += $0 } /^\\tlui\\tt4, / { u = $NF } /^\\taddiw\\tt4, t4, / { l = $NF } /^\\tsub\\tsp, sp, t4/ { n += u * 4096 + l } /^\\.L[0-9]*\\.1:/ { exit } END { print n }" },
+		{ "ppc32", "/^\\tstwu\\t%r1, -/ { sub(/.*-/, \"\"); sub(/\\(.*/, \"\"); print; exit }" },
+		{ "ppc64", "/^\\tstdu\\t%r1, -/ { sub(/.*-/, \"\"); sub(/\\(.*/, \"\"); print; exit }" },
+		{ "m68k", "/^\\tlink\\.w\\t%a6, #-/ { sub(/.*-/, \"\"); print $0 + 4; exit }" }
+	};
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	size_t source;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_frame_limit_targets_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	/* The number in the warning is compared with the sum the prologue subtracts. */
+	for (source = 0; source < ZC_COUNTOF(sources); source++) {
+		write_file_in_run("fr.c", sources[source]);
+		for (index = 0; index < ZC_COUNTOF(cases); index++) {
+			snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -S -O2 --target %s --sysroot /s -nostdinc -Wframe-larger-than=0 -o fr.s fr.c 2> fr.err && awk '%s' fr.s > fr.lowered", run_directory, host_bin, cases[index].target, cases[index].lowered);
+			status = run_command(command);
+			CHECK_I64(status, 0);
+			snprintf(command, sizeof(command), "cd '%s' && test -s fr.lowered && test \"$(sed -n 's/.*stack frame of \\([0-9]*\\) bytes.*/\\1/p' fr.err)\" = \"$(cat fr.lowered)\"", run_directory);
+			status = run_command(command);
+			if (status != 0)
+				printf("  %s, source %u: the warning and the prologue differ\n", cases[index].target, (unsigned)source);
+			CHECK_I64(status, 0);
+		}
+	}
+}
+
+/* Checks when -Wframe-larger-than= warns: only past the limit, for every function, never with -w or after -Wno-frame-larger-than, and as an error with -Werror. */
+static void
+test_frame_limit_warning_end_to_end(void)
+{
+	static const char *const steps[] = {
+		"\"$CC\" -c -o wa.o -Wframe-larger-than=$n wa.c 2> wa.err && test ! -s wa.err",
+		"\"$CC\" -c -o wa.o -Wframe-larger-than=$((n - 1)) wa.c 2> wa.err && test \"$(grep -c 'stack frame' wa.err)\" = 1 && grep -q 'warning: large:' wa.err",
+		"\"$CC\" -c -o wa.o -w -Wframe-larger-than=0 wa.c 2> wa.err && test ! -s wa.err",
+		"\"$CC\" -c -o wa.o -Wframe-larger-than=0 -Wno-frame-larger-than wa.c 2> wa.err && test ! -s wa.err",
+		"! \"$CC\" -c -o we.o -Werror -Wframe-larger-than=$((n - 1)) wa.c 2> wa.err && grep -q 'error:' wa.err && test ! -e we.o",
+		"\"$CC\" -c -o wb.o -Werror=frame-larger-than=$n wb.c 2> wb.err && grep -q 'warning:' wb.err && ! grep -q 'error:' wb.err",
+		"! \"$CC\" -c -o we.o -Werror=frame-larger-than=$((n - 1)) wb.c 2> wb.err && grep -q 'error: large:' wb.err && grep -q 'warning:' wb.err && test ! -e we.o",
+		"! \"$CC\" -c -o we.o -Werror=frame-larger-than=$((n - 1)) -Wno-error -Wno-error=frame-larger-than wa.c 2> wa.err && grep -q 'error: large:' wa.err",
+		"\"$CC\" -c -o wa.o -Werror=frame-larger-than=$((n - 1)) -Wframe-larger-than=$n wa.c 2> wa.err && test ! -s wa.err",
+		"\"$CC\" -c -o wa.o -Werror=frame-larger-than=0 -Wno-frame-larger-than= wa.c 2> wa.err && test ! -s wa.err"
+	};
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_frame_limit_warning_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+	write_file_in_run("wa.c", "void use(char *p);\nvoid small(void) { char buffer[8]; use(buffer); }\nvoid large(void) { char buffer[200]; use(buffer); }\n");
+	write_file_in_run("wb.c", "#warning another\nvoid use(char *p);\nvoid large(void) { char buffer[200]; use(buffer); }\n");
+
+	/* A script stands for cc with the target's words, so that each step is short. */
+	snprintf(command, sizeof(command), "cd '%s' && printf '#!/bin/sh\\nexec %s/cc --target x86_64 --sysroot /s -nostdinc \"$@\"\\n' > wacc && chmod +x wacc", run_directory, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+
+	/* n is the size of the large frame, read from its warning; every step is judged against it. */
+	for (index = 0; index < ZC_COUNTOF(steps); index++) {
+		snprintf(command, sizeof(command), "cd '%s' && CC=./wacc && n=$(\"$CC\" -S -o wa.s -Wframe-larger-than=0 wa.c 2>&1 | sed -n 's/.*large: the stack frame of \\([0-9]*\\) .*/\\1/p') && test -n \"$n\" && %s", run_directory, steps[index]);
+		status = run_command(command);
+		if (status != 0)
+			printf("  frame limit step %u failed with status %d\n", (unsigned)index, status);
 		CHECK_I64(status, 0);
 	}
 }
@@ -6137,6 +6887,8 @@ main(void)
 	test_tool_versions();
 	test_meaning_options();
 	test_visibility_option();
+	test_section_options();
+	test_frame_limit_option();
 	test_optimization_levels();
 	test_zcc_options();
 	test_cpu_options();
@@ -6164,7 +6916,17 @@ main(void)
 	test_overaligned_slots_end_to_end();
 	test_case_range_end_to_end();
 	test_zcc_list_end_to_end();
+	test_branch_forms_end_to_end();
+	test_push_saves_end_to_end();
+	test_size_passes_end_to_end();
+	test_function_alignment_end_to_end();
 	test_lowered_typedef_passing_end_to_end();
+	test_fixed_address_end_to_end();
+	test_fixed_address_link_end_to_end();
+	test_section_options_end_to_end();
+	test_linked_programs_end_to_end();
+	test_frame_limit_targets_end_to_end();
+	test_frame_limit_warning_end_to_end();
 	test_extra_options_end_to_end();
 	test_relocatable_end_to_end();
 	test_assembler_words_end_to_end();

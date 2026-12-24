@@ -68,8 +68,14 @@ struct pthread_tcb {
 	 * block from being freed meanwhile.
 	 */
 	char name[THREAD_NAME_MAX];
+	/*
+	 * Who frees the thread: its joiner, or the reaper once detached is set.
+	 * Only the call that sets detached queues the thread, and from then on the
+	 * block is the reaper's.  The thread itself sets ended as the last thing
+	 * it does here, and the reaper takes only threads that have.
+	 */
 	unsigned detached;
-	unsigned detached_queued;
+	unsigned ended;
 	unsigned owns_stack;
 	struct pthread_tcb *next;
 	struct pthread_tcb *detached_next;
@@ -81,6 +87,11 @@ struct pthread_tcb {
 	 */
 	struct kern_robust_head robust_head;
 	unsigned robust_registered;
+	/*
+	 * The thread's C++ thread-local objects whose destructors are still to
+	 * run, the newest first.  Only the thread itself touches the list.
+	 */
+	struct cxa_thread_entry *thread_objects;
 };
 
 static struct pthread_tcb main_tcb;
@@ -106,7 +117,6 @@ static volatile uint32_t environment_lock;
 static volatile uint32_t detached_lock;
 static volatile uint32_t detached_generation;
 static struct pthread_tcb *detached_head;
-static struct pthread_tcb *detached_tail;
 static pthread_t detached_reaper_tid;
 static unsigned detached_reaper_started;
 static volatile uint32_t atfork_lock;
@@ -126,6 +136,7 @@ static volatile uint32_t system_lock;
 void (*__libc_system_fork_child)(void);
 
 extern void __stdio_fork_child(void) __attribute__((weak));
+extern volatile uint32_t __libc_program_threads __attribute__((visibility("hidden")));
 
 #if defined(KERN_DYNAMIC_LIBC)
 #define RTLD_CALL(name) (__rtld_exports.name)
@@ -148,8 +159,10 @@ static void usync_wake_word(volatile uint32_t *a, unsigned n);
 static void usync_wake_word_flags(volatile uint32_t *address, unsigned count, int pshared);
 static struct pthread_tcb *self_tcb(void);
 static void ensure_main(void);
-static void registry_add(struct pthread_tcb *tcb);
+static void registry_add_locked(struct pthread_tcb *tcb);
 static void run_destructors(struct pthread_tcb *tcb);
+void __pthread_run_thread_objects(void);
+static int leave_program(void);
 static void detached_enqueue(struct pthread_tcb *tcb);
 static struct pthread_tcb *registry_find(pthread_t tid);
 static struct pthread_tcb *registry_remove(pthread_t tid);
@@ -558,12 +571,22 @@ pthread_create(
 	size_t guard = attributes != NULL ? attributes->guardsize : 4096U;
 	size_t mapping_size;
 	int owns_stack;
+	int detached;
 	int error;
 
 	/* Handles the result availability. */
 	if (result == NULL || start == NULL || size < PTHREAD_STACK_MIN)
 		return EINVAL;
 	ensure_main();
+
+	/* A detached thread needs the reaper, without which it is not created. */
+	detached = 0;
+	if (attributes != NULL && attributes->detachstate == PTHREAD_CREATE_DETACHED) {
+		detached = 1;
+		error = ensure_detached_reaper();
+		if (error != 0)
+			return error;
+	}
 
 	/* Handles the attributes availability. */
 	if (attributes != NULL && attributes->stackset) {
@@ -618,6 +641,7 @@ pthread_create(
 	if (attributes != NULL)
 		tcb->schedparam = attributes->schedparam;
 	tcb->owns_stack = (unsigned)owns_stack;
+	tcb->detached = (unsigned)detached;
 	tcb->start = start;
 	tcb->argument = argument;
 
@@ -661,20 +685,36 @@ pthread_create(
 
 	/* From here on the calling thread is no longer the only one. */
 	__atomic_store_n(&threads_created, 1U, __ATOMIC_SEQ_CST);
+	(void)__atomic_add_fetch(&__libc_program_threads, 1U, __ATOMIC_ACQ_REL);
 
-	/* Starts the trampoline with its architecture's ordinary function-entry stack. */
+	/*
+	 * Starts the trampoline with its architecture's ordinary function-entry
+	 * stack.  The lock keeps the thread, which may run at once, and everyone
+	 * it tells its number from looking for it before it is registered.  A
+	 * joinable thread may be detached and freed as soon as the lock is given
+	 * back.
+	 */
+	word_lock(&registry_lock);
+
 	error =
 	    (int)call(KERN_SYS_thread_create, (uintptr_t)thread_trampoline,
 		      initial_stack, 0,
 		      (uintptr_t)tcb->runtime_tcb, 0, (uintptr_t)&tcb->tid);
+	if (error < 0) {
+		error = errno;
+	} else {
+		registry_add_locked(tcb);
+		*result = tcb->tid;
+	}
+
+	word_unlock(&registry_lock);
 
 	/*
 	 * Undoes the creation the kernel refused.  A kernel out of memory
 	 * for the thread is the lack of resources that pthread_create()
 	 * reports as EAGAIN.
 	 */
-	if (error < 0) {
-		error = errno;
+	if (error != 0) {
 		if (error == ENOMEM)
 			error = EAGAIN;
 		RTLD_CALL(thread_free)(tcb->runtime_tcb);
@@ -683,21 +723,16 @@ pthread_create(
 		/* Handles the owns stack condition. */
 		if (owns_stack)
 			(void)munmap(stack, mapping_size);
+		if (leave_program())
+			exit(0);
 
 		/* Returns the computed result. */
 		return error;
 	}
-	registry_add(tcb);
-	*result = tcb->tid;
-	/* Handles the attributes availability. */
-	if (attributes != NULL &&
-	    attributes->detachstate == PTHREAD_CREATE_DETACHED) {
-		error = pthread_detach(tcb->tid);
 
-		/* Handles an operation failure. */
-		if (error != 0)
-			return error;
-	}
+	/* A thread created detached is the creator's until it is queued here. */
+	if (detached)
+		detached_enqueue(tcb);
 
 	/* Reports successful completion. */
 	return 0;
@@ -712,6 +747,8 @@ pthread_exit(
 {
 	struct __pthread_cleanup *cleanup;
 	struct pthread_tcb *tcb;
+	sigset_t blocked;
+	sigset_t saved;
 
 	/* Continue while the operation condition remains true. */
 	tcb = self_tcb();
@@ -722,18 +759,72 @@ pthread_exit(
 	}
 	run_destructors(tcb);
 
+	/*
+	 * Blocks every signal until the thread is gone.  A handler that called
+	 * pthread_exit() after the thread has left the count would leave it again
+	 * in the place of a thread that still runs.
+	 */
+	blocked = ~(sigset_t)0;
+	(void)__syscall6(KERN_SYS_sigprocmask, SIG_BLOCK, (uintptr_t)&blocked, (uintptr_t)&saved, 0, 0, 0);
+
+	/* The program's last thread ends the process instead, with its own signals again. */
+	if (leave_program()) {
+		(void)__syscall6(KERN_SYS_sigprocmask, SIG_SETMASK, (uintptr_t)&saved, 0, 0, 0, 0);
+		exit(0);
+	}
+
 	/* Gives the thread's cached small heap blocks back before it goes. */
 	__libc_heap_thread_exit();
 
-	/* Handles the tcb availability. */
-	if (tcb != NULL && tcb->detached)
-		detached_enqueue(tcb);
+	/*
+	 * Tells the reaper that a detached thread is about to end.  A detach that
+	 * is not seen here queues the thread after ended is set, and wakes the
+	 * reaper itself.  The block stays until the kernel has ended the thread.
+	 */
+	if (tcb != NULL) {
+		__atomic_store_n(&tcb->ended, 1U, __ATOMIC_SEQ_CST);
+		if (__atomic_load_n(&tcb->detached, __ATOMIC_SEQ_CST) != 0U) {
+			__atomic_add_fetch(&detached_generation, 1, __ATOMIC_RELEASE);
+			usync_wake_word(&detached_generation, 1);
+		}
+	}
+
+	/* Ends the thread. */
 	(void)__syscall6(KERN_SYS_thread_exit, (uintptr_t)value, 0, 0, 0, 0,
 			 0);
 
 	/* Continue until the operation reaches a terminal state. */
 	for (;;)
 		;
+}
+
+/*
+ * Takes a thread out of the program's threads: the calling one as it ends or
+ * begins to serve the library, or one that could not be created.
+ *
+ * Reports 0 while the program has another thread.  Reports 1 for the last one,
+ * whose caller ends the process with exit(0).  That one stays counted: a thread
+ * that an atexit() function starts is then not the last, and an atexit()
+ * function that calls pthread_exit() goes on with what exit() has left.
+ */
+static int
+leave_program(
+	void)
+{
+	uint32_t count;
+	int taken;
+
+	/* Tries again when another thread has changed the count meanwhile. */
+	count = __atomic_load_n(&__libc_program_threads, __ATOMIC_ACQUIRE);
+	do {
+		if (count == 1U)
+			return 1;
+		taken = __atomic_compare_exchange_n(&__libc_program_threads, &count, count - 1U, 0,
+						    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+	} while (!taken);
+
+	/* Another thread of the program is left. */
+	return 0;
 }
 
 /*
@@ -827,12 +918,13 @@ pthread_detach(
 		/* Returns the computed result. */
 		return EINVAL;
 	}
-	tcb->detached = 1;
+	__atomic_store_n(&tcb->detached, 1U, __ATOMIC_SEQ_CST);
 	word_unlock(&registry_lock);
 
 	/*
- * The reaper may wait before the target reaches thread_exit().  Queuing
-	 * here also covers the race where the target is already a zombie. */
+	 * Queues the thread, whether it still runs or has ended: the reaper frees
+	 * the control block after its end, and nothing may touch it from here on.
+	 */
 	detached_enqueue(tcb);
 
 	/* Reports successful completion. */
@@ -949,7 +1041,7 @@ __pthread_fork_child(
 	key_lock = 0;
 	detached_lock = 0;
 	detached_generation = 0;
-	detached_head = detached_tail = NULL;
+	detached_head = NULL;
 	detached_reaper_started = 0;
 	detached_reaper_tid = 0;
 
@@ -959,7 +1051,6 @@ __pthread_fork_child(
 		self->tid = (pthread_t)call(KERN_SYS_thread_self, 0, 0, 0, 0, 0, 0);
 		self->next = NULL;
 		self->detached_next = NULL;
-		self->detached_queued = 0;
 		self->detached = 0;
 		tcb_list = self;
 	} else {
@@ -3728,15 +3819,13 @@ ensure_main(
 	__atomic_store_n(&main_attached, 1U, __ATOMIC_RELEASE);
 }
 
-/* Supports the registry add operation. */
+/* Adds a thread to the registry, whose lock the caller holds. */
 static void
-registry_add(
+registry_add_locked(
 	struct pthread_tcb *tcb)
 {
-	word_lock(&registry_lock);
 	tcb->next = tcb_list;
 	tcb_list = tcb;
-	word_unlock(&registry_lock);
 }
 
 /* Supports the run destructors operation. */
@@ -3752,6 +3841,9 @@ run_destructors(
 	/* Handles the tcb availability. */
 	if (tcb == NULL)
 		return;
+
+	/* Destroys the thread-local objects while the keys still have their values. */
+	__pthread_run_thread_objects();
 
 	/* Process each element required by the operation. */
 	for (pass = 0; pass < DESTRUCTOR_ITERATIONS; pass++) {
@@ -3773,6 +3865,9 @@ run_destructors(
 		/* Handles the invoked condition. */
 		if (!invoked)
 			break;
+
+		/* Destroys the thread-local objects those destructors made. */
+		__pthread_run_thread_objects();
 	}
 }
 
@@ -3782,20 +3877,9 @@ detached_enqueue(
 	struct pthread_tcb *tcb)
 {
 	word_lock(&detached_lock);
-
-	/* Handles the tcb condition. */
-	if (!tcb->detached_queued) {
-		tcb->detached_queued = 1;
-		tcb->detached_next = NULL;
-
-		/* Handles the detached tail availability. */
-		if (detached_tail != NULL)
-			detached_tail->detached_next = tcb;
-		else
-			detached_head = tcb;
-		detached_tail = tcb;
-		__atomic_add_fetch(&detached_generation, 1, __ATOMIC_RELEASE);
-	}
+	tcb->detached_next = detached_head;
+	detached_head = tcb;
+	__atomic_add_fetch(&detached_generation, 1, __ATOMIC_RELEASE);
 	word_unlock(&detached_lock);
 	usync_wake_word(&detached_generation, 1);
 }
@@ -4173,27 +4257,34 @@ static void *
 detached_reaper(
 	void *argument)
 {
+	struct pthread_tcb **link;
 	struct pthread_tcb *tcb;
 	uint32_t generation;
 
 	(void)argument;
 
+	/* The reaper does not keep a process alive whose program has ended. */
+	if (leave_program())
+		exit(0);
+
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
+		/*
+		 * Takes a thread that has ended, past those that still run.  The
+		 * generation is read first: a thread that ends after it was looked
+		 * at changes it, and the wait below returns at once.
+		 */
 		word_lock(&detached_lock);
-		tcb = detached_head;
 
-		/* Handles the tcb availability. */
-		if (tcb != NULL) {
-			detached_head = tcb->detached_next;
-
-			/* Handles the detached head availability. */
-			if (detached_head == NULL)
-				detached_tail = NULL;
-			tcb->detached_next = NULL;
-		}
 		generation =
 		    __atomic_load_n(&detached_generation, __ATOMIC_ACQUIRE);
+		link = &detached_head;
+		while (*link != NULL && __atomic_load_n(&(*link)->ended, __ATOMIC_SEQ_CST) == 0U)
+			link = &(*link)->detached_next;
+		tcb = *link;
+		if (tcb != NULL)
+			*link = tcb->detached_next;
+
 		word_unlock(&detached_lock);
 
 		/* Handles the tcb availability. */
@@ -4255,11 +4346,11 @@ c11_start(
  *
  * The C++ ABI has a compiler-generated initialiser register each such object
  * here as it is constructed, and expects the registered destructors to run in
- * reverse order when the thread ends.  The list lives in a thread-specific
- * key, so each thread destroys its own objects when it ends by returning or
- * by pthread_exit().  exit() does not run the key's destructors, so the
- * objects of the thread that calls it, the main thread's included, are not
- * destroyed by this list.
+ * reverse order when the thread ends.  The list hangs off the thread's control
+ * block, so it takes none of the program's keys.  Each thread destroys its own
+ * objects when it ends by returning or by pthread_exit(), and the thread that
+ * calls exit(), the main thread's return included, destroys its own before any
+ * atexit() function or static object's destructor runs.
  *
  * These are the Itanium C++ ABI's names, which every C++ implementation on
  * ELF emits calls to.  Nothing else in the C library uses them.
@@ -4273,24 +4364,38 @@ struct cxa_thread_entry {
 	void *library;
 };
 
-static pthread_key_t cxa_thread_key;
-static pthread_once_t cxa_thread_once = PTHREAD_ONCE_INIT;
-
 static void *cxa_library_hold(const void *address);
 static void cxa_library_drop(void *library);
 
-/* Supports the thread exit operation. */
-static void
-cxa_thread_run(
-	void *value)
+/*
+ * Destroys the thread-local objects of the calling thread, the newest first,
+ * when it ends or calls exit().
+ */
+void
+__pthread_run_thread_objects(
+	void)
 {
 	struct cxa_thread_entry *entry;
-	struct cxa_thread_entry *next;
+	struct pthread_tcb *tcb;
 	void *library;
 
-	/* Runs each destructor in the reverse of its registration order. */
-	for (entry = value; entry != NULL; entry = next) {
-		next = entry->next;
+	/* A thread the library does not know has no objects. */
+	tcb = self_tcb();
+	if (tcb == NULL)
+		return;
+
+	/*
+	 * Nothing cancels the thread from here on, whether it has objects or not.
+	 * A destructor or an atexit() function that reached a cancellation point
+	 * would otherwise turn exit() into the end of this thread alone, or change
+	 * the value the thread ends with.
+	 */
+	tcb->cancel_state = PTHREAD_CANCEL_DISABLE;
+
+	/* Takes the newest off the list, so that no exit() in its destructor runs it again. */
+	while (tcb->thread_objects != NULL) {
+		entry = tcb->thread_objects;
+		tcb->thread_objects = entry->next;
 		library = entry->library;
 		entry->destructor(entry->object);
 		free(entry);
@@ -4298,14 +4403,6 @@ cxa_thread_run(
 		/* Only now: once released, a dlclose() elsewhere may unmap the destructor's code. */
 		cxa_library_drop(library);
 	}
-}
-
-/* Supports the key creation operation. */
-static void
-cxa_thread_setup(
-	void)
-{
-	(void)pthread_key_create(&cxa_thread_key, cxa_thread_run);
 }
 
 /*
@@ -4364,15 +4461,21 @@ int
 __cxa_thread_atexit_impl(void (*destructor)(void *), void *object, void *handle)
 {
 	struct cxa_thread_entry *entry;
+	struct pthread_tcb *tcb;
 	const void *address;
 
 	/* Rejects a registration with nothing to run. */
 	if (destructor == NULL)
 		return -1;
-	(void)pthread_once(&cxa_thread_once, cxa_thread_setup);
-	entry = malloc(sizeof(*entry));
+
+	/* Finds the calling thread's list. */
+	ensure_main();
+	tcb = self_tcb();
+	if (tcb == NULL)
+		return -1;
 
 	/* Reports an allocation failure to the caller. */
+	entry = malloc(sizeof(*entry));
 	if (entry == NULL)
 		return -1;
 
@@ -4387,16 +4490,10 @@ __cxa_thread_atexit_impl(void (*destructor)(void *), void *object, void *handle)
 	/* Pushes onto the front, which makes the run order the reverse. */
 	entry->destructor = destructor;
 	entry->object = object;
-	entry->next = pthread_getspecific(cxa_thread_key);
+	entry->next = tcb->thread_objects;
+	tcb->thread_objects = entry;
 
-	/* A registration that cannot be kept releases the library again. */
-	if (pthread_setspecific(cxa_thread_key, entry) != 0) {
-		cxa_library_drop(entry->library);
-		free(entry);
-		return -1;
-	}
-
-	/* Reports successful completion. */
+	/* Succeeded: the thread's end or its exit() destroys the object. */
 	return 0;
 }
 

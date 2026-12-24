@@ -6,7 +6,7 @@ cal \- print a calendar
 .SH DESCRIPTION
 Print a calendar. With no operands, print the current month. With one operand, a \fIyear\fR from 1 to 9999, print every month of that year. With two, a \fImonth\fR from 1 to 12 and a \fIyear\fR, print that month.
 .SH EXIT STATUS
-0 on success, 1 on an invalid operand or if the current date cannot be determined.
+0 on success, 1 on an invalid operand, if the current date cannot be determined or if the output could not be written.
 .SH EXAMPLES
 Print December 2026:
 .RS

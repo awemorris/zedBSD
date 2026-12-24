@@ -29,7 +29,9 @@ static int more_pattern_set(struct more_state *state, const char *text, char *me
 static int more_search_run(struct more_state *state, int reverse, unsigned long count);
 static int more_line_matches(struct more_state *state, size_t line);
 static void more_input_lead(struct more_state *state, const char *lead);
-static void more_input_erase(struct more_state *state, char *buffer, size_t *used);
+static void more_input_erase(struct more_state *state, const char *lead, char *buffer, size_t *used);
+static void more_input_redraw(struct more_state *state, const char *lead, const char *buffer, size_t used);
+static int more_input_rows(struct more_state *state, const char *text, size_t length, unsigned *column, size_t *row);
 
 /*
  * Reads a line of text typed after a command key, writing the key and the
@@ -74,7 +76,7 @@ more_line_input(
 				return 0;
 
 			/* Erases the last character. */
-			more_input_erase(state, buffer, &used);
+			more_input_erase(state, lead, buffer, &used);
 			continue;
 		}
 
@@ -536,11 +538,13 @@ more_input_lead(
 
 /*
  * Erases the last character of a typed line, a whole character when it is
- * made of several bytes, and takes it off the last row.
+ * made of several bytes, and takes it off the last row.  A character that has
+ * no column, such as a combining mark, is taken off by drawing the row again.
  */
 static void
 more_input_erase(
 	struct more_state *state,
+	const char *lead,
 	char *buffer,
 	size_t *used)
 {
@@ -556,8 +560,6 @@ more_input_erase(
 
 	/* Measures it, to erase as many columns as it took. */
 	pager_measure_character((const unsigned char *)buffer, *used, start, &taken, &width);
-	if (width == 0)
-		width = 1;
 
 	/* The character is gone from the line. */
 	*used = start;
@@ -567,7 +569,83 @@ more_input_erase(
 	if (state->queue_active)
 		return;
 
+	/* A character with no column is drawn on another one: there is nothing to back over. */
+	if (width == 0) {
+		more_input_redraw(state, lead, buffer, *used);
+		return;
+	}
+
 	/* Backs over each column the character took. */
 	for (column = 0; column < width; column++)
 		command_write_all(state->screen.input, "\b \b", 3);
+}
+
+/*
+ * Draws the last row of a typed line again, from the character the row
+ * begins with.  The rows above it stay as they are on the screen.
+ */
+static void
+more_input_redraw(
+	struct more_state *state,
+	const char *lead,
+	const char *buffer,
+	size_t used)
+{
+	size_t lead_row;
+	size_t buffer_row;
+	unsigned column;
+	int in_buffer;
+
+	/* Finds where the last row begins, in the prompt or in what was typed. */
+	column = 0;
+	lead_row = 0;
+	buffer_row = 0;
+	more_input_rows(state, lead, strlen(lead), &column, &lead_row);
+	in_buffer = more_input_rows(state, buffer, used, &column, &buffer_row);
+
+	/* A last row that begins in what was typed has none of the prompt. */
+	if (in_buffer)
+		more_input_lead(state, "");
+	else
+		more_input_lead(state, lead + lead_row);
+	command_write_all(state->screen.input, buffer + buffer_row, used - buffer_row);
+}
+
+/*
+ * Follows a part of a typed line across the rows of the screen: *column is the
+ * column the part begins at, and comes out as the column after it.  Gives 1,
+ * with *row set to where the last row begins, when the part goes on to another
+ * row, and 0 otherwise.
+ */
+static int
+more_input_rows(
+	struct more_state *state,
+	const char *text,
+	size_t length,
+	unsigned *column,
+	size_t *row)
+{
+	size_t at;
+	size_t taken;
+	unsigned width;
+	int wrapped;
+
+	/* Takes the part a character at a time. */
+	wrapped = 0;
+	for (at = 0; at < length; at += taken) {
+		pager_measure_character((const unsigned char *)text, length, at, &taken, &width);
+
+		/* A character that does not fit in what is left of a row begins the next one. */
+		if (width != 0 && *column + width > state->screen.columns) {
+			*column = 0;
+			*row = at;
+			wrapped = 1;
+		}
+
+		/* It takes its columns on the row it is on. */
+		*column += width;
+	}
+
+	/* Succeeded: whether another row was begun. */
+	return wrapped;
 }

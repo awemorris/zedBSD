@@ -90,6 +90,9 @@ main(
 		++i;
 	} while (i < argc);
 
+	/* Writes the text out, reporting output that could not be written. */
+	status = command_finish_output(status);
+
 	/* Returns the computed result. */
 	return status;
 }

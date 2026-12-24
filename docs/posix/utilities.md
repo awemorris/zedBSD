@@ -188,5 +188,7 @@ Not changed, so still in byte order: `diff -r` (the order of the names in a dire
 
 `cut` calls `setlocale(LC_CTYPE, "")` too: `-c` counts characters, `-b -n` writes a character whole when its last byte is selected, and `-d` takes one character of several bytes. A byte that is part of no character is a character of its own. Read in the source (userland/base/wc/main.c, userland/base/cut/main.c); run in a host test (tests/text-character-tools-host-test.sh), not on a target.
 
+`awk` calls `setlocale(LC_ALL, "")` at start: `length`, `substr`, `index`, `match` (with `RSTART`, `RLENGTH` and the positions of its array), the width and precision of `printf`, `%c` and an empty `FS` take characters of the locale, and `toupper` and `tolower` change its letters. A byte that is part of no character is a character of its own. Values stay byte strings, and only these functions count characters (userland/base/awk/text.c). Run in a host test (tests/text-regex-tools-host-test.sh), not on a target; the test takes the case mapping of the host, while in `C.UTF-8` without a locale table the C library of zedBSD changes the case of ASCII and Latin-1 letters only (read in src/libc/wide.c).
+
 Programs of `userland/base` that the standard does not list (`ifconfig`, `mount`, `top`, ...) are zedBSD's own and are not part of this comparison.
 

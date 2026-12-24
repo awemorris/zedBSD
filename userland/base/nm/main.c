@@ -12,6 +12,7 @@
  */
 
 #include "userland/base/common/archive.h"
+#include "userland/base/common/command.h"
 #include "userland/base/common/elf_symbols.h"
 
 #include <errno.h>
@@ -127,6 +128,7 @@ main(
 	if (optind == argc) {
 		/* Obtains the process file result. */
 		function_result = process_file("a.out", 0);
+		function_result = command_finish_output(function_result);
 
 		/* Returns the computed result. */
 		return function_result;
@@ -135,6 +137,9 @@ main(
 	/* Process each remaining command-line operand. */
 	for (i_index_for = optind; i_index_for < argc; i_index_for++)
 		failed |= process_file(argv[i_index_for], argc - optind > 1);
+
+	/* Writes the symbols out, reporting output that could not be written. */
+	failed = command_finish_output(failed);
 
 	/* Returns the computed result. */
 	return failed;

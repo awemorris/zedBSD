@@ -24,6 +24,7 @@
  * cc -std=c99 -D_DEFAULT_SOURCE -O1 -Wall -Wextra -Werror -Dmain=top_main \
  *    -Wno-format-truncation -Itests/top-host-stubs -Iinclude -I. \
  *    -fsanitize=address,undefined -fno-sanitize-recover=all \
+ *    -include tests/host-getprogname.h \
  *    tests/top-process-host-test.c userland/base/common/command.c \
  *    -o <out> && <out>
  *

@@ -25,7 +25,7 @@ export TMPDIR
 TZ=UTC
 export TZ
 B=$TREE/userland/base
-FLAGS="-std=gnu11 -O1 -g -Wall -Wextra -Werror -I$TREE -I$ROOT -D_GNU_SOURCE"
+FLAGS="-std=gnu11 -O1 -g -Wall -Wextra -Werror -I$TREE -I$ROOT -D_GNU_SOURCE -include $ROOT/tests/host-getprogname.h"
 
 FAILED=0
 check() {
@@ -43,9 +43,9 @@ check() {
 
 # Builds the three programs under test.
 $CC $FLAGS -include time.h -o "$WORK/zar" "$B/ar/main.c" \
-    "$B/cc/lib/zc_args.c" "$B/common/archive.c" "$B/common/archive_index.c" \
+    "$B/cc/lib/zc_args.c" "$B/common/archive.c" "$B/common/archive_index.c" "$B/common/command.c" \
     "$B/common/elf_symbols.c" >"$WORK/build.log" 2>&1 &&
-$CC $FLAGS -o "$WORK/znm" "$B/nm/main.c" "$B/common/archive.c" \
+$CC $FLAGS -o "$WORK/znm" "$B/nm/main.c" "$B/common/archive.c" "$B/common/command.c" \
     "$B/common/elf_symbols.c" >>"$WORK/build.log" 2>&1 &&
 $CC $FLAGS -o "$WORK/zstrip" "$B/strip/main.c" "$B/common/archive.c" \
     "$B/common/archive_index.c" "$B/common/elf_strip.c" \

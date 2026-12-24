@@ -1111,6 +1111,7 @@ text_date(
 	uint32_t mtime;
 	uint64_t age;
 	int recent;
+	int failed;
 
 	/* Takes the modification time, which is 0 when the attributes do not have it. */
 	mtime = 0;
@@ -1129,9 +1130,19 @@ text_date(
 			recent = 1;
 	}
 
-	/* Splits the time into its calendar fields in local time; a time that cannot be split is shown as the epoch. */
+	/* Splits the time into its calendar fields in local time. */
 	seconds = (time_t)mtime;
-	if (localtime_r(&seconds, &calendar) == NULL) {
+#ifdef _WIN32
+	/* The Windows C runtime has no localtime_r: its localtime_s takes the result first and returns 0 or an error number. */
+	failed = localtime_s(&calendar, &seconds);
+#else
+	failed = 0;
+	if (localtime_r(&seconds, &calendar) == NULL)
+		failed = 1;
+#endif
+
+	/* Shows the epoch for a time that cannot be split. */
+	if (failed != 0) {
 		memset(&calendar, 0, sizeof(calendar));
 		calendar.tm_mday = 1;
 		calendar.tm_year = 70;

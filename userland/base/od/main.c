@@ -29,6 +29,8 @@
  * out between the fields, so that the lines of the types line up.
  */
 
+#include "userland/base/common/command.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -103,6 +105,7 @@ main(
 	int same;
 	int starred;
 	int have_previous;
+	int status;
 
 	/* The options, the types (o2 by default) and their layout. */
 	dump.address_base = 'o';
@@ -161,8 +164,11 @@ main(
 		putchar('\n');
 	}
 
-	/* Succeeded: whether every file could be read. */
-	return dump.status;
+	/* Writes the dump out, reporting output that could not be written. */
+	status = command_finish_output(dump.status);
+
+	/* Reports whether every file was read and the dump written. */
+	return status;
 }
 
 /* Reads the options; returns the index of the first file. */

@@ -1,0 +1,7 @@
+name=Bad	name
+license=Zlib
+files=LICENSE
+
+name=Good
+license=Zlib
+files=LICENSE

@@ -107,6 +107,7 @@ main(
 	int read;
 	int same;
 	int compare;
+	int status;
 
 	/* The options and at most two operands, which follow argv[0]. */
 	memset(&options, 0, sizeof(options));
@@ -163,12 +164,17 @@ main(
 		size = 1;
 	}
 
-	/* Succeeded. */
+	/* The buffers and the output file are done with. */
 	free(previous.data);
 	free(current.data);
 	if (output != stdout)
 		fclose(output);
-	return 0;
+
+	/* Writes standard output out, reporting output that could not be written. */
+	status = command_finish_output(0);
+
+	/* Reports whether the output was written. */
+	return status;
 }
 
 /*
@@ -183,6 +189,7 @@ read_options(
 {
 	struct command_options scan;
 	int code;
+	int status;
 
 	/* The scan of the command line. */
 	memset(&scan, 0, sizeof(scan));
@@ -226,7 +233,8 @@ read_options(
 			break;
 		case OPTION_VERSION:
 			printf("uniq (" ZEDBSD_OS_NAME ") 1.0\n");
-			exit(0);
+			status = command_finish_output(0);
+			exit(status);
 		default:
 			usage();
 		}

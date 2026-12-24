@@ -735,6 +735,7 @@ split_string(
 {
 	struct buffer combined;
 	size_t index;
+	size_t next;
 
 	/* No pieces in an empty string. */
 	split_pieces.count = 0;
@@ -759,10 +760,14 @@ split_string(
 		return;
 	}
 
-	/* Each character. */
+	/* Each character of the locale. */
 	if (separator_length == 0) {
-		for (index = 0; index < length; index++)
-			add_piece(index, 1);
+		for (index = 0; index < length; index = next) {
+			next = text_next(text, length, index);
+			add_piece(index, next - index);
+		}
+
+		/* Every character is a piece. */
 		return;
 	}
 

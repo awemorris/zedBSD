@@ -104,7 +104,8 @@ main(
 		if (options.headers == HEADERS_ALWAYS)
 			printf("==> standard input <==\n");
 		copy_start(stdin, &options);
-		return 0;
+		status = command_finish_output(0);
+		return status;
 	}
 
 	/* Nothing written yet; a header for each file when there are several. */
@@ -147,7 +148,10 @@ main(
 			fclose(stream);
 	}
 
-	/* Succeeded. */
+	/* Writes the lines out, reporting output that could not be written. */
+	status = command_finish_output(status);
+
+	/* Reports whether every file was read and written. */
 	return status;
 }
 
@@ -163,6 +167,7 @@ read_options(
 {
 	struct command_options scan;
 	int code;
+	int status;
 
 	/* Ten lines unless -n or -c says otherwise. */
 	memset(options, 0, sizeof(*options));
@@ -205,7 +210,8 @@ read_options(
 			break;
 		case OPTION_VERSION:
 			printf("head (" ZEDBSD_OS_NAME ") 1.0\n");
-			exit(0);
+			status = command_finish_output(0);
+			exit(status);
 		default:
 			usage();
 		}

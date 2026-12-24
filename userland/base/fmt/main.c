@@ -25,7 +25,7 @@ main(
 	int argc,
 	char **argv)
 {
-	int function_result;
+	int status;
 	FILE *f;
 	int d;
 	unsigned long long width, col;
@@ -111,9 +111,9 @@ main(
 	if (col)
 		putchar('\n');
 
-	/* Obtains the ferror result. */
-	function_result = ferror(stdout);
+	/* Writes the text out, reporting output that could not be written. */
+	status = command_finish_output(0);
 
-	/* Returns the computed result. */
-	return function_result;
+	/* Reports whether the text was written. */
+	return status;
 }

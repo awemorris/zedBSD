@@ -16,10 +16,14 @@ Standard C Library (libc)
 .SH DESCRIPTION
 .B exit
 ends the calling process normally.
-It first runs the functions registered with
+It first destroys the
+.B thread_local
+objects of C++ programs that belong to the calling thread, the most recently
+constructed first; those of other threads are not destroyed.
+It then runs the functions registered with
 .BR atexit ,
 and the static destructors of C++ programs, in the reverse order of their registration.
-It then flushes all open output streams as
+After that it flushes all open output streams as
 .B fflush(NULL)
 does, and ends the process with
 .BR _exit (2)

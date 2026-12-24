@@ -11,6 +11,8 @@
  * Implements the zedBSD locale userland command.
  */
 
+#include "userland/base/common/command.h"
+
 #include <dirent.h>
 #include <errno.h>
 #include <langinfo.h>
@@ -71,7 +73,7 @@ main(
 	int argc,
 	char **argv)
 {
-	int function_result;
+	int status;
 	const char *option;
 	int category;
 	const struct key_metadata *key;
@@ -86,10 +88,11 @@ main(
 	/* Handles the selected command-line operation. */
 	if (index < argc && strcmp(argv[index], "-a") == 0) {
 		/* Computes the function result. */
-		function_result = index + 1 == argc ? locale_list() : 2;
+		status = index + 1 == argc ? locale_list() : 2;
+		status = command_finish_output(status);
 
-		/* Returns the computed result. */
-		return function_result;
+		/* Reports whether the names were written. */
+		return status;
 	}
 
 	/* Handles the selected command-line operation. */
@@ -99,9 +102,10 @@ main(
 			return 2;
 		puts("US-ASCII");
 		puts("UTF-8");
+		status = command_finish_output(0);
 
-		/* Reports successful completion. */
-		return 0;
+		/* Reports whether the charmaps were written. */
+		return status;
 	}
 	while (index < argc && argv[index][0] == '-' &&
 	       argv[index][1] != '\0') {
@@ -140,12 +144,10 @@ main(
 		if (include_category || include_keyword)
 			goto usage;
 		print_environment();
+		status = command_finish_output(0);
 
-		/* Computes the function result. */
-		function_result = ferror(stdout) ? 1 : 0;
-
-		/* Returns the computed result. */
-		return function_result;
+		/* Reports whether the environment was written. */
+		return status;
 	}
 
 	/* Process each remaining command-line operand. */
@@ -156,10 +158,12 @@ main(
 		if (category >= 0) {
 			/* Handles a failed print category operation. */
 			if (print_category(category, include_category,
-					   include_keyword) != 0)
+					   include_keyword) != 0) {
+				status = command_finish_output(1);
 
-				/* Reports operation failure. */
-				return 1;
+				/* Reports the output that could not be written. */
+				return status;
+			}
 			continue;
 		}
 		key = keyword_find(argv[index]);
@@ -180,11 +184,11 @@ main(
 		print_value(key, include_keyword);
 	}
 
-	/* Computes the function result. */
-	function_result = ferror(stdout) ? 1 : 0;
+	/* Writes the values out, reporting output that could not be written. */
+	status = command_finish_output(0);
 
-	/* Returns the computed result. */
-	return function_result;
+	/* Reports whether the values were written. */
+	return status;
 
 usage:
 	fprintf(stderr, "usage: locale [-a|-m] | locale [-ck] [name ...]\n");

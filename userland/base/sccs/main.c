@@ -11,6 +11,7 @@
  * Implements the zedBSD sccs userland command.
  */
 
+#include "userland/base/common/command.h"
 #include "userland/base/common/sccs.h"
 
 #include <errno.h>
@@ -819,6 +820,9 @@ what_main(
 		}
 		free(data);
 	}
+
+	/* Writes the strings out, reporting output that could not be written. */
+	failed = command_finish_output(failed);
 
 	/* Returns the computed result. */
 	return failed;

@@ -16,6 +16,8 @@
  * (the token as a string, even when it is an operator or a keyword).
  */
 
+#include "userland/base/common/command.h"
+
 #include <limits.h>
 #include <locale.h>
 #include <regex.h>
@@ -70,7 +72,7 @@ main(
 	int argc,
 	char **argv)
 {
-	int function_result;
+	int output_status;
 	struct parser parser;
 	struct value result;
 	int status;
@@ -104,11 +106,13 @@ main(
 	status = is_true(&result) ? 0 : 1;
 	free(result.text);
 
-	/* Computes the function result. */
-	function_result = ferror(stdout) ? 3 : status;
+	/* A value that could not be written is an error, not a null value. */
+	output_status = command_finish_output(0);
+	if (output_status != 0)
+		return 3;
 
-	/* Returns the computed result. */
-	return function_result;
+	/* Reports whether the value is null or zero. */
+	return status;
 }
 
 /* Supports the parse or operation. */

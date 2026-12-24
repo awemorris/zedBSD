@@ -25,7 +25,7 @@ MV=$WORK/mv
 # renameat2 and its flag are declared only with _GNU_SOURCE on the host.
 if ! timeout 300 "${CC:-cc}" -std=c17 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror \
     -fsanitize=address,undefined -fno-sanitize-recover=all -I. \
-    -Drename=mv_test_rename -Drenameat2=mv_test_renameat2 \
+    -Drename=mv_test_rename -Drenameat2=mv_test_renameat2 -include tests/host-getprogname.h \
     "$SOURCE" userland/base/cp/copy.c userland/base/common/command.c \
     tests/mv-cross-device-host-rename.c -o "$MV" >"$WORK/build.log" 2>&1; then
 	tail -n 20 "$WORK/build.log"
