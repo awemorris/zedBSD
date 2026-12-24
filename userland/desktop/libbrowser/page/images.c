@@ -2098,7 +2098,8 @@ images_policy_url(
 
 /*
  * Asks the img-src policy of a window whether it refuses a picture: see page.h.  A redirected one is asked of the URL
- * reached, and the violation shows the location asked for.
+ * reached, and the violation shows the location asked for.  A quiet asking takes a policy that only reports for one that
+ * refuses, so that the violation is told by asking again.
  */
 int
 page_image_policy(
@@ -2114,6 +2115,7 @@ page_image_policy(
 	struct wb_buffer asked_path;
 	struct wb_buffer reached_path;
 	int allowed;
+	int violated;
 	int error;
 
 	/* A window under no policy refuses nothing. */
@@ -2130,6 +2132,9 @@ page_image_policy(
 	memset(&request, 0, sizeof(request));
 	request.kind = BIND_CSP_IMG;
 	request.quiet = quiet;
+	violated = 0;
+	if (quiet)
+		request.violated = &violated;
 	error = images_policy_url(location, &asked_path, &request.url);
 	if (error == 0 && reached != NULL) {
 		request.asked = request.url;
@@ -2143,7 +2148,7 @@ page_image_policy(
 		error = bind_csp_check(window, &request, &allowed, NULL);
 	wb_buffer_release(&asked_path);
 	wb_buffer_release(&reached_path);
-	if (error != 0 || !allowed)
+	if (error != 0 || !allowed || violated)
 		*refused = 1;
 
 	/* Succeeded or failed as the asking does. */
@@ -2599,8 +2604,8 @@ images_fetch_as(
 
 	/*
 	 * A picture the window's img-src judges is judged once, as it enters the table: a refused one enters as failed and
-	 * nothing is asked for it.  The style thread cannot tell a violation, so it asks quietly and leaves a refused one for
-	 * the page's thread to judge again and tell.
+	 * nothing is asked for it.  The style thread cannot tell a violation, so it asks quietly and leaves a refused or reported
+	 * one for the page's thread to judge again and tell.
 	 */
 	refused = 0;
 	if (governed != 0) {

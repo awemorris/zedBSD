@@ -736,6 +736,10 @@ csp_check_run(
 		if (trusted != NULL && !policy->report_only)
 			*trusted = 0;
 
+		/* The one asking may have to ask again where the violation can be told. */
+		if (request->violated != NULL)
+			*request->violated = 1;
+
 		/* A violation is told to the console and to the page, unless the request asks quietly. */
 		if (!request->quiet) {
 			error = csp_report(&check, policy, kind, position);

@@ -1196,6 +1196,7 @@ enum bind_csp_kind {
  * policy may name, and the element that asks (its nonce, whether the parser made it, the target of the event), or NULL.
  * asked is the URL a redirected request was made for, which a violation's blockedURI shows (NULL: url is).
  * quiet answers without telling a violation to the console or the page (it is told where the action is first asked).
+ * violated, when given, is set to 1 when some policy refuses the action, one that only reports included.
  * policies asks only the first so many of the window's policies, the ones it had when the action was judged (0: all).
  */
 struct bind_csp_request {
@@ -1207,6 +1208,7 @@ struct bind_csp_request {
 	struct dom_element *element;
 	const char *asked;
 	int quiet;
+	int *violated;
 	size_t policies;
 };
 
