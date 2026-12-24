@@ -1851,6 +1851,11 @@ test_irgen_volatile_chosen(void)
 	    "void d(int n, N *p, N *q) { (void)(n ? *p : *q); n, *p; } int e(int n, S *p, S *q) { return (n ? *p : *q).x[1]; }\n"
 	    "void f(int n, N *o, S *p, S *q) { *o = n ? *p : *q; } void g(int n, S *p, S *q) { n ? (n + 1 ? *p : *q) : (n, *q); }\n"
 	    "void h(int n, N *o, S *p) { *o = (n, *p); }\n";
+	static const char plain_source[] =
+	    "typedef struct { int x[4]; } N; typedef volatile N S; typedef volatile double _Complex C;\n"
+	    "void a(C *p) { (void)*p; } void b(C *p) { *p; } void c(int n, C *p, C *q) { (void)(n ? *p : *q); } void d(int n, C *p) { (void)(n, *p); }\n"
+	    "void e(double _Complex *p) { (void)*p; } void f(int n, double _Complex *p, double _Complex *q) { (void)(n ? *p : *q); }\n"
+	    "void g(N *o, S *p) { *o = *p; } void h(S *o, N *p) { *o = *p; } void i(S *p) { N o = *p; (void)o; } void j(N *o, N *p) { *o = *p; }\n";
 	static const struct volatile_case cases[] = {
 		{ "a", 0, 2, 2 },
 		{ "b", 0, 1, 1 },
@@ -1861,9 +1866,24 @@ test_irgen_volatile_chosen(void)
 		{ "g", 0, 3, 3 },
 		{ "h", 0, 1, 2 }
 	};
+	static const struct volatile_case plain_cases[] = {
+		{ "a", 0, 1, 1 },
+		{ "b", 0, 1, 1 },
+		{ "c", 0, 2, 2 },
+		{ "d", 0, 1, 1 },
+		{ "e", 0, 0, 0 },
+		{ "f", 0, 0, 0 },
+		{ "g", 0, 1, 1 },
+		{ "h", 0, 1, 1 },
+		{ "i", 0, 1, 1 },
+		{ "j", 0, 0, 1 }
+	};
 
 	/* The assignment copies the value once more, out of the temporary. */
 	check_volatile_reads(source, cases, ZC_COUNTOF(cases));
+
+	/* A complex number is read the same way, and the copy of an assignment or an initialization is marked when either side is volatile. */
+	check_volatile_reads(plain_source, plain_cases, ZC_COUNTOF(plain_cases));
 }
 
 /* Generates the functions the cases name and checks how many volatile loads and copies each of them makes. */
@@ -1884,6 +1904,11 @@ check_volatile_reads(
 	CHECK_I64(status, 0);
 	if (status != 0)
 		return;
+
+	/* The unit is C17, which has the complex types, so the keyword table is built again after the options change. */
+	unit.options.standard = FE_STD_C17;
+	unit.pp_options.standard = PP_STD_C17;
+	fe_lexer_init(&unit.ctx.lexer, unit.pp, &unit.ctx.arena, unit.target, &unit.options, &unit.diag);
 
 	status = fe_test_parse(&unit);
 	CHECK_I64(status, 0);

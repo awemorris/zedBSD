@@ -195,6 +195,24 @@ read_text_in_run(
 	text->length--;
 }
 
+/* Checks that two files of the run's directory hold the same text, which is not empty. */
+static void
+check_same_text_in_run(
+	const char *left_name,
+	const char *right_name)
+{
+	struct zc_buf left;
+	struct zc_buf right;
+
+	/* Compares the two texts as strings. */
+	read_text_in_run(left_name, &left);
+	read_text_in_run(right_name, &right);
+	CHECK(left.length != 0);
+	CHECK_STR((const char *)left.data, (const char *)right.data);
+	zc_buf_free(&left);
+	zc_buf_free(&right);
+}
+
 /* Returns the ZCC_HOST_BIN directory, or NULL (with a SKIP line for test) when the tools were not built. */
 static const char *
 host_binaries(
@@ -597,6 +615,31 @@ test_c99_program(void)
 	CHECK_I64(object_has_symbol_in_run("al-iso.o", "alloca"), 1);
 	status = run_tool(host_bin, "cc", "-std=gnu99 --target x86_64 --sysroot /s -c -o al-99.o al.c");
 	CHECK_I64(status, 1);
+
+	/* Among the arguments of a call, some of them on the stack, it gives the code of the builtin called by its own name. */
+	write_file_in_run("al2.c", "int h(int, int, int, int, int, int, int, char *, int);\nint g(int n)\n{\n\treturn h(1, 2, 3, 4, 5, 6, 7, alloca(n), 9);\n}\n");
+	status = run_tool(host_bin, "cc", "-std=gnu89 --target x86_64 --sysroot /s -O2 -S -o al2.s al2.c");
+	CHECK_I64(status, 0);
+	status = run_tool(host_bin, "cc", "-std=gnu89 -Dalloca=__builtin_alloca --target x86_64 --sysroot /s -O2 -S -o al3.s al2.c");
+	CHECK_I64(status, 0);
+	check_same_text_in_run("al2.s", "al3.s");
+
+	/* An assembler source is no C of any revision: its '//' stays a comment under every -std=. */
+	write_file_in_run("as.S", "\tnop // a comment\n#define V 1 // one\n\t.long V /* two */ // three\n");
+	status = run_tool(host_bin, "cc", "-std=gnu17 --target arm64 --sysroot /s -E -o as17.i as.S");
+	CHECK_I64(status, 0);
+	status = run_tool(host_bin, "cc", "-std=c89 --target arm64 --sysroot /s -E -o as89.i as.S");
+	CHECK_I64(status, 0);
+	status = run_tool(host_bin, "cc", "-std=gnu89 --target arm64 --sysroot /s -E -o asgnu.i as.S");
+	CHECK_I64(status, 0);
+	check_same_text_in_run("as17.i", "as89.i");
+	check_same_text_in_run("as17.i", "asgnu.i");
+
+	/* A volatile atomic structure whose value is thrown away is read by an atomic load. */
+	write_file_in_run("va.c", "struct s { long a, b; };\nvoid f(volatile _Atomic struct s *p)\n{\n\t*p;\n}\n");
+	status = run_tool(host_bin, "cc", "--target x86_64 --sysroot /s -c va.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(object_has_symbol_in_run("va.o", "__atomic_load"), 1);
 
 #if !defined(__ZEDBSD__)
 	/* Without a sysroot -nostdlibinc compiles what names no header of the standard directory; the headers of the system that runs cc are not found, a freestanding one included. */

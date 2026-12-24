@@ -61,6 +61,7 @@ struct run_config {
 	int assembler;
 	int traditional;
 	int write_text;
+	int keep_comments;		/* -C, for write_text */
 	int freestanding;
 };
 
@@ -133,6 +134,7 @@ run_text(
 	options.strict_iso = config->strict_iso;
 	options.assembler = config->assembler;
 	options.traditional = config->traditional;
+	options.keep_comments = config->keep_comments;
 	options.freestanding = config->freestanding;
 	if (config->include_dir != NULL) {
 		directory = zc_vec_push(&options.include_dirs);
@@ -573,6 +575,17 @@ test_line_comments_c90(void)
 	expect_text(&result, "3", 0, 0);
 	run_standard(PP_STD_C89, quotient, &result);
 	expect_text(&result, "a + c", 0, 0);
+
+	/* A spliced line goes on with the comment, and so do slashes that a splice parts; -C keeps the comment. */
+	run_standard(PP_STD_C89, "a // b\\\nc\nd /\\\n/ e\nf", &result);
+	expect_text(&result, "a d f", 0, 0);
+	memset(&config, 0, sizeof(config));
+	config.standard = PP_STD_C89;
+	config.write_text = 1;
+	config.keep_comments = 1;
+	config.source = "a // b\nc\n";
+	run_text(&config, &result);
+	expect_text(&result, "a // b\nc\n", 0, 0);
 
 	/* -pedantic mentions the first one, -pedantic-errors refuses it, and neither speaks of a skipped group. */
 	memset(&config, 0, sizeof(config));
