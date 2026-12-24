@@ -7,7 +7,8 @@
 
 /*
  * Runs the locale selection of src/libc/locale.c and src/libc/locale-db.c on
- * the host: the default of an empty name and the order of the variables.
+ * the host: the default of an empty name, the order of the variables and the
+ * names that are taken as UTF-8 locales with no record of their own.
  *
  * Every expected value is derived by hand:
  * - A program that does not call setlocale is in the POSIX locale
@@ -16,12 +17,18 @@
  *   of the category and LANG that is set and not empty (XBD 8.2); when there
  *   is none, the library's default, C.UTF-8.
  * - "C" and "POSIX" name the POSIX locale, whose characters are bytes
- *   (MB_CUR_MAX 1); this library names it "C".  C.UTF-8 is a UTF-8 locale
- *   (MB_CUR_MAX 4).
+ *   (MB_CUR_MAX 1); this library names it "C".  C.UTF-8 and en_US.UTF-8 are
+ *   UTF-8 locales (MB_CUR_MAX 4).
+ * - A language of two or three small letters, with an optional territory of
+ *   two capitals, an optional codeset that spells UTF-8 and an optional
+ *   modifier, is a UTF-8 locale that keeps the name asked for; its other
+ *   values are those of the C locale.  Another codeset or form is not.
  *
  * It is built by tests/libc-locale-default-host-test.sh, which gives the names
  * the library defines a zed_ prefix.
  */
+
+#include "include/libc/locale-format.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -51,7 +58,7 @@
 
 #define GLOBAL_LOCALE ((void *)(intptr_t)-1)
 
-#define VALUE_COUNT 5
+#define VALUE_COUNT 6
 
 char *zed_setlocale(int, const char *);
 void *zed_newlocale(int, const char *, void *);
@@ -59,6 +66,7 @@ const char *zed_getlocalename_l(int, void *);
 void *zed_uselocale(void *);
 void zed_freelocale(void *);
 int zed___libc_mb_cur_max(void);
+char *zed_nl_langinfo(int);
 int zed_test_locale_open(const char *path, int flags, ...);
 
 /*
@@ -71,6 +79,7 @@ static const char *const values[VALUE_COUNT] = {
 	"C",
 	"POSIX",
 	"C.UTF-8",
+	"en_US.UTF-8",
 };
 
 /* How many checks ran and how many failed. */
@@ -86,6 +95,8 @@ static void test_table(void);
 static void test_table_entry(const char *all, const char *ctype, const char *lang);
 static void test_other_categories(void);
 static void test_one_bad_category(void);
+static void test_names(void);
+static void test_names_kept_apart(void);
 
 int *
 __libc_errno_location(void)
@@ -141,6 +152,8 @@ main(void)
 	test_table();
 	test_other_categories();
 	test_one_bad_category();
+	test_names();
+	test_names_kept_apart();
 
 	printf("libc-locale-default-host-test: %u checks, %u failed\n", test_total, test_failures);
 	if (test_failures != 0) {
@@ -336,4 +349,54 @@ test_one_bad_category(void)
 	check_string("bad LC_TIME", zed_setlocale(ZED_LC_ALL, ""), NULL);
 	check_number("bad LC_TIME errno", errno, ZED_ENOENT);
 	check_string("bad LC_TIME unchanged", zed_setlocale(ZED_LC_ALL, NULL), "C");
+}
+
+/* The names taken as UTF-8 locales, and those that are refused. */
+static void
+test_names(void)
+{
+	static const char *const accepted[] = {
+		"en_US.UTF-8", "en_US.utf8", "en_US.UTF8", "en_US.utf-8", "en_US",
+		"ja", "ja_JP.UTF-8", "fil", "sr@latin", "ca_ES.UTF-8@valencia",
+		"en.UTF-8",
+	};
+	static const char *const refused[] = {
+		"ja_JP.eucJP", "en_US.ISO8859-1", "ja_JP.UTF-8x", "en_USA",
+		"english", "es_419", "../ja", "e", "en_us", "en_US.", "en_US@",
+		"en-US", "xx_XX.nosuch", "no-such-locale",
+	};
+	unsigned index;
+	const char *name;
+
+	for (index = 0; index < sizeof(accepted) / sizeof(accepted[0]); index++) {
+		name = accepted[index];
+		reset();
+		check_string(name, zed_setlocale(ZED_LC_ALL, name), name);
+		check_number(name, zed___libc_mb_cur_max(), 4);
+		check_string(name, zed_nl_langinfo(KERN_LOCALE_KEY_CODESET), "UTF-8");
+
+		/* The date and time format stays that of the C locale. */
+		check_string(name, zed_nl_langinfo(KERN_LOCALE_KEY_D_T_FMT), "%a %b %e %H:%M:%S %Y");
+	}
+
+	for (index = 0; index < sizeof(refused) / sizeof(refused[0]); index++) {
+		name = refused[index];
+		reset();
+		errno = 0;
+		check_string(name, zed_setlocale(ZED_LC_ALL, name), NULL);
+		check_string(name, zed_setlocale(ZED_LC_ALL, NULL), "C");
+	}
+}
+
+/* Each name keeps a locale of its own. */
+static void
+test_names_kept_apart(void)
+{
+	reset();
+	set_variable("LC_CTYPE", "en_US.UTF-8");
+	set_variable("LC_TIME", "ja_JP.UTF-8");
+	set_variable("LANG", "C");
+	check_string("mixed names", zed_setlocale(ZED_LC_ALL, ""), "en_US.UTF-8/C/ja_JP.UTF-8/C/C/C");
+	check_string("LC_CTYPE keeps its name", zed_setlocale(ZED_LC_CTYPE, NULL), "en_US.UTF-8");
+	check_string("LC_TIME keeps its name", zed_setlocale(ZED_LC_TIME, NULL), "ja_JP.UTF-8");
 }

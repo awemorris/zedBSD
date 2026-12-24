@@ -78,6 +78,10 @@ static struct zed_locale_record locale_utf8 = {
     .utf8 = 1,
 };
 
+static size_t utf8_codeset_length(const char *text);
+static int name_is_utf8_language(const char *name);
+static struct zed_locale_record *record_keep(struct zed_locale_record *loaded);
+
 static void
 cache_lock(void)
 {
@@ -377,6 +381,132 @@ record_find_locked(const char *name)
 	return NULL;
 }
 
+/*
+ * Returns how many characters at the start of a text spell the UTF-8 codeset
+ * (utf8 in any case, with or without a hyphen before the 8), or 0.
+ */
+static size_t
+utf8_codeset_length(
+	const char *text)
+{
+	/* Refuses anything but the letters U, T and F first, in either case. */
+	if (text[0] != 'U' && text[0] != 'u')
+		return 0;
+	if (text[1] != 'T' && text[1] != 't')
+		return 0;
+	if (text[2] != 'F' && text[2] != 'f')
+		return 0;
+
+	/* The 8 follows, with or without a hyphen. */
+	if (text[3] == '8')
+		return 4;
+	if (text[3] == '-' && text[4] == '8')
+		return 5;
+
+	/* Anything else is another codeset. */
+	return 0;
+}
+
+/*
+ * Tells whether name is a locale name that is taken as a UTF-8 locale with no
+ * record of its own: a language of two or three small letters, then
+ * optionally _ and a territory of two capital letters, . and a codeset that
+ * spells UTF-8, and @ and a modifier of small letters and digits.  A name
+ * without a codeset is taken as UTF-8, a choice XBD 8.2 leaves to the
+ * implementation.
+ */
+static int
+name_is_utf8_language(
+	const char *name)
+{
+	size_t length;
+
+	/* Takes the language. */
+	length = 0;
+	while (name[length] >= 'a' && name[length] <= 'z')
+		length++;
+	if (length < 2 || length > 3)
+		return 0;
+	name += length;
+
+	/* Takes the territory. */
+	if (name[0] == '_') {
+		if (name[1] < 'A' || name[1] > 'Z')
+			return 0;
+		if (name[2] < 'A' || name[2] > 'Z')
+			return 0;
+		name += 3;
+	}
+
+	/* Takes the codeset, which must be UTF-8. */
+	if (name[0] == '.') {
+		length = utf8_codeset_length(name + 1);
+		if (length == 0)
+			return 0;
+		name += length + 1;
+	}
+
+	/* Takes the modifier. */
+	if (name[0] == '@') {
+		length = 1;
+		while ((name[length] >= 'a' && name[length] <= 'z') ||
+		       (name[length] >= '0' && name[length] <= '9'))
+			length++;
+		if (length == 1)
+			return 0;
+		name += length;
+	}
+
+	/* Refuses anything after the parts. */
+	if (name[0] != '\0')
+		return 0;
+
+	/* Succeeded: the name has the form. */
+	return 1;
+}
+
+/*
+ * Puts a loaded record in the cache and returns the cached record of its
+ * name.  The cache takes over the data of loaded; it is freed when another
+ * load of the name came first or when the cache is full, which returns NULL
+ * with ENOMEM.
+ */
+static struct zed_locale_record *
+record_keep(
+	struct zed_locale_record *loaded)
+{
+	struct zed_locale_record *record;
+	unsigned index;
+
+	/* Takes a free entry unless the name is cached already. */
+	cache_lock();
+
+	record = record_find_locked(loaded->name);
+	if (record == NULL) {
+		for (index = 0; index < LOCALE_CACHE_COUNT; index++) {
+			if (!locale_cache[index].used) {
+				record = &locale_cache[index];
+				*record = *loaded;
+				record->used = 1;
+				break;
+			}
+		}
+	}
+
+	cache_unlock();
+
+	/* The data of a record that was not kept is freed. */
+	if (record != NULL && record->data != loaded->data)
+		free(loaded->data);
+	if (record == NULL) {
+		free(loaded->data);
+		errno = ENOMEM;
+	}
+
+	/* Succeeded, or NULL for a full cache: the cached record. */
+	return record;
+}
+
 struct zed_locale_record *
 zed_locale_record_load(const char *name)
 {
@@ -386,8 +516,8 @@ zed_locale_record_load(const char *name)
 	char path[PATH_MAX + 1U];
 	off_t end;
 	size_t done = 0;
-	unsigned index;
 	int descriptor;
+	int known;
 
 	if (name == NULL)
 		return NULL;
@@ -420,8 +550,25 @@ zed_locale_record_load(const char *name)
 	/* O_NONBLOCK and O_NOCTTY so that opening a FIFO or a terminal does not wait. */
 	descriptor = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK |
 				    O_NOCTTY);
-	if (descriptor < 0)
-		return NULL;
+	if (descriptor < 0) {
+		/* Only a record that is not there may be replaced by the name. */
+		if (errno != ENOENT)
+			return NULL;
+		known = name_is_utf8_language(name);
+		if (!known)
+			return NULL;
+
+		/*
+		 * A usual locale name is a UTF-8 locale whose other values are
+		 * those of the C locale.  It gets a record of its own, so the
+		 * locale keeps the name it was asked for.
+		 */
+		memset(&loaded, 0, sizeof(loaded));
+		(void)strcpy(loaded.name, name);
+		loaded.utf8 = 1;
+		record = record_keep(&loaded);
+		return record;
+	}
 	memset(&loaded, 0, sizeof(loaded));
 	if (fstat(descriptor, &status) != 0 || !S_ISREG(status.st_mode))
 		goto invalid;
@@ -455,23 +602,7 @@ zed_locale_record_load(const char *name)
 			 KERN_LOCALE_BLOB_FIRST] != NULL)
 		__atomic_store_n(&zed_locale_ctype_tables, 1U,
 				 __ATOMIC_RELEASE);
-	cache_lock();
-	record = record_find_locked(name);
-	if (record == NULL)
-		for (index = 0; index < LOCALE_CACHE_COUNT; index++)
-			if (!locale_cache[index].used) {
-				record = &locale_cache[index];
-				*record = loaded;
-				record->used = 1;
-				break;
-			}
-	cache_unlock();
-	if (record != NULL && record->data != loaded.data)
-		free(loaded.data);
-	if (record == NULL) {
-		free(loaded.data);
-		errno = ENOMEM;
-	}
+	record = record_keep(&loaded);
 	return record;
 
 invalid:

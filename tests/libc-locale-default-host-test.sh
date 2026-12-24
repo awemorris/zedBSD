@@ -30,7 +30,7 @@ cc $CFLAGS $defs -Dopen=zed_test_locale_open -c "$LOCALE_C" -o "$WORK/locale.o" 
 cc $CFLAGS $defs -Dopen=zed_test_locale_open -Dfstat=zed_test_fstat -c "$LOCALE_DB_C" -o "$WORK/locale-db.o" || exit 2
 cc $CFLAGS -c "$ROOT/tests/libc-gettext-host-stub.c" -o "$WORK/stub.o" || exit 2
 # The test itself uses the host's headers.
-cc -std=gnu11 -O1 -g -Wall -Wextra -c "$ROOT/tests/libc-locale-default-host-test.c" -o "$WORK/test.o" || exit 2
+cc -std=gnu11 -O1 -g -Wall -Wextra -I"$ROOT" -c "$ROOT/tests/libc-locale-default-host-test.c" -o "$WORK/test.o" || exit 2
 cc -no-pie "$WORK/test.o" "$WORK/stub.o" "$WORK/locale.o" "$WORK/locale-db.o" -Wl,--unresolved-symbols=ignore-all -o "$WORK/test" || exit 2
 
 timeout 60 "$WORK/test"

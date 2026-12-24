@@ -53,6 +53,10 @@ mutate_file M2 locale.c 's/return value != NULL && value\[0\] != \x27\\0\x27 \? 
 mutate_file M3 locale.c 's/\|\| !strcmp\(name, "POSIX"\)\)\n\t\treturn &locale_c;/)\n\t\treturn &locale_c;\n\tif (!strcmp(name, "POSIX"))\n\t\treturn &locale_utf8;/'
 # M4: LANG is read before the variable of the category.
 mutate_file M4 locale.c 's/(value = locale_environment_value\()locale_variable_names\[category\](\);\n\tif \(value == NULL\)\n\t\tvalue = locale_environment_value\()"LANG"/$1"LANG"$2locale_variable_names[category]/'
+# M5: a usual name is the built-in UTF-8 record, not one of its own.
+mutate_file M5 locale-db.c 's/memset\(&loaded, 0, sizeof\(loaded\)\);\n\t\t\(void\)strcpy\(loaded\.name, name\);/return &locale_utf8;\n\t\tmemset(&loaded, 0, sizeof(loaded));\n\t\t(void)strcpy(loaded.name, name);/'
+# M6: the end of a name is not checked.
+mutate_file M6 locale-db.c 's/if \(name\[0\] != \x27\\0\x27\)\n\t\treturn 0;/if (0)\n\t\treturn 0;/'
 
 if [ "$survived" -eq 0 ]; then
 	echo "mutations: all killed"
