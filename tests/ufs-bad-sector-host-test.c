@@ -535,6 +535,15 @@ scenario_suspect_once(void)
 	unsigned count;
 
 	volume_disk->d_flags |= DISK_WRITE_CACHED;
+
+	/* A line of content that failed is not what the next sync tries first. */
+	put_block(800, 5, 9);
+	bad(800, 1);
+	CHECK(buf_sync(volume_disk) == EIO);
+	CHECK(volume_disk->d_sync_suspect == 0);
+	bad(800, 0);
+	CHECK(buf_sync(volume_disk) == 0);
+
 	put_block(2400, 0, 1);
 	bad(2400, 1);
 	pass_time(5000);
