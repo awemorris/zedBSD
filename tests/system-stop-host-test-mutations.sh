@@ -71,9 +71,11 @@ mutate no-reveal-not-taken 's/kern_text_reveal\(\);(\n\n\t\t\/\* Says why the re
 # The console is shown only after the line that says why.
 mutate reveal-after-not-taken 's/kern_text_reveal\(\);(\n\n\t\t\/\* Says why[^\n]*\n\t\tkern_logf\([^\n]*\n)/;$1\t\tkern_text_reveal();\n/' "preparation fails"
 # A power-off that cannot be made leaves the console as it was.
-mutate no-reveal-power-off 's/kern_text_reveal\(\);(\n\n\t\t\/\* A platform that could not)/;$1/' "power-off fails"
+mutate no-reveal-power-off 's/kern_text_reveal\(\);(\n\n#if CONFIG_KERN_THERMAL\n\t\t\/\* In the emergency)/;$1/' "power-off fails"
 # The console is shown only after the line that says why.
-mutate reveal-after-power-off 's/kern_text_reveal\(\);(\n\n\t\t\/\* A platform that could not[^\n]*\n\t\tkern_logf\([^\n]*\n)/;$1\t\tkern_text_reveal();\n/' "power-off fails"
+mutate reveal-after-power-off 's/\t\tkern_text_reveal\(\);\n(\n#if CONFIG_KERN_THERMAL\n\t\t\/\* In the emergency.*?halting instead\\n", error\);\n)/$1\t\tkern_text_reveal();\n/s' "power-off fails"
+# The console is shown only on the way back to init: the emergency halts in the dark.
+mutate reveal-after-emergency 's/(\t\t\/\* The machine is halted next[^\n]*\n\t\tkern_text_reveal\(\);\n\n)(#if CONFIG_KERN_THERMAL\n.*?#endif\n\n)/$2$1/s' "emergency power-off fails"
 
 echo "$n mutations, $survived survived"
 [ "$survived" -eq 0 ]

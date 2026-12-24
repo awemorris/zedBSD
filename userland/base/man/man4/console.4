@@ -170,10 +170,10 @@ A logo and a spinner may be shown instead until
 (see
 .BR system (4))
 or a program that reads the console gives the screen back.
-When a halt, power-off or restart that init asked for returns to init
-without stopping the machine (the shutdown preparation failed, or the
-platform could not cut the power), the kernel shows its log on the console
-again and the console draws what it kept, so that the failure can be read.
+When a halt, power-off or restart that init asked for cannot be carried out
+(the shutdown preparation failed, or the platform could not cut the power),
+the kernel shows its log on the console again and the console draws what it
+kept, so that the failure can be read.
 A screen that a graphical display took shows them once the display has been
 given back to the console.
 .SH BUGS

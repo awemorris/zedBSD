@@ -19,7 +19,8 @@
  *
  * Checked: a preparation that fails shows the console once, before it says
  * why, and returns the error to init; a preparation that works shows nothing;
- * a power-off the platform cannot make shows the console before it says so;
+ * a power-off the platform cannot make shows the console before it says so,
+ * once, also in a thermal emergency, where the machine is halted after it;
  * and a caller that is not init is refused without touching anything.
  *
  * Build and run from the top of the tree with tests/system-stop-host-test.sh.
@@ -68,9 +69,10 @@ struct event {
 static struct event events[EVENT_MAX];
 static unsigned event_count;
 
-/* What the shutdown preparation and the platform's power-off answer. */
+/* What the shutdown preparation and the platform's power-off answer, and whether it is too hot. */
 static int prepare_error;
 static int poweroff_error;
+static bool thermal_emergency;
 
 /* The process that asks, and its one thread, which thread_current() reports. */
 static struct process caller_process;
@@ -90,6 +92,7 @@ static void run_stop(unsigned long request, int *result);
 static void test_preparation_fails(void);
 static void test_preparation_succeeds(void);
 static void test_power_off_fails(void);
+static void test_emergency_power_off_fails(void);
 static void test_not_init(void);
 
 /* Runs every case. */
@@ -101,6 +104,7 @@ main(
 	test_preparation_fails();
 	test_preparation_succeeds();
 	test_power_off_fails();
+	test_emergency_power_off_fails();
 	test_not_init();
 
 	printf("system-stop-host-test: PASS\n");
@@ -126,12 +130,12 @@ kern_thermal_shutdown_claim(
 	return 0;
 }
 
-/* There is no thermal emergency. */
+/* The thermal emergency is what the case asks. */
 bool
 kern_thermal_emergency_active(
 	void)
 {
-	return false;
+	return thermal_emergency;
 }
 
 /* The shutdown preparation answers what the case asks. */
@@ -207,6 +211,7 @@ world_init(
 	event_count = 0;
 	prepare_error = 0;
 	poweroff_error = 0;
+	thermal_emergency = false;
 	caller_process.pid = pid;
 	caller_thread.proc = &caller_process;
 }
@@ -353,6 +358,27 @@ test_power_off_fails(
 	CHECK(index_of_log("halting instead") >= 0);
 	CHECK(index_of(EVENT_REVEAL) < index_of_log("halting instead"));
 	CHECK(index_of_log("was not taken") < 0);
+}
+
+/* In the emergency the console is shown once, then the kernel says why and halts. */
+static void
+test_emergency_power_off_fails(
+	void)
+{
+	int result;
+
+	case_name = "emergency power-off fails";
+	world_init(1);
+	thermal_emergency = true;
+	poweroff_error = EIO;
+	run_stop(KERN_SYSTEM_POWEROFF, &result);
+
+	CHECK(count_of(EVENT_REVEAL) == 1);
+	CHECK(index_of_log("power-off failed") >= 0);
+	CHECK(index_of_log("halting instead") < 0);
+	CHECK(count_of(EVENT_HALT) == 1);
+	CHECK(index_of(EVENT_REVEAL) < index_of_log("power-off failed"));
+	CHECK(index_of_log("power-off failed") < index_of(EVENT_HALT));
 }
 
 /* A caller that is not init is refused without touching anything. */
