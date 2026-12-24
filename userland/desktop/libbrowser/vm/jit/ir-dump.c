@@ -18,7 +18,8 @@
  * The values are numbered v0 on in the order of the blocks and their nodes,
  * whatever their ids, so that the text does not move when the making of a
  * graph changes its ids; a node with no value has no number.  A node that
- * may leave the compiled code is followed by its state.
+ * may leave the compiled code is followed by its state.  A phi or an int32
+ * constant that a specialized graph holds unboxed says as what.
  */
 
 #include "vm/jit/ir.h"
@@ -37,6 +38,7 @@ static int dump_block(const struct vm_jit_ir *graph, uint32_t id, const uint32_t
 static int dump_edges(const struct vm_jit_ir *graph, uint32_t id, struct wb_buffer *out);
 static int dump_node(const struct vm_jit_ir *graph, uint32_t node, const uint32_t *values, struct wb_buffer *out);
 static const char *dump_name(const struct vm_jit_ir_node *node);
+static const char *dump_kind(const struct vm_jit_ir_node *node);
 static int dump_attributes(const struct vm_jit_ir_node *node, struct wb_buffer *out);
 static int dump_arguments(const struct vm_jit_ir *graph, const struct vm_jit_ir_node *node, const uint32_t *values, struct wb_buffer *out);
 static int dump_state(const struct vm_jit_ir *graph, uint32_t state, const uint32_t *values, struct wb_buffer *out);
@@ -371,12 +373,40 @@ dump_name(
 	return vm_jit_ir_op_name(node->op);
 }
 
+/*
+ * Gives the word for how a phi or a constant is held, or NULL for one held
+ * boxed and for every other node, whose name says it.
+ */
+static const char *
+dump_kind(
+	const struct vm_jit_ir_node *node)
+{
+	if (node->op != VM_JIT_IR_PHI && node->op != VM_JIT_IR_INT)
+		return NULL;
+
+	/* The kinds there are. */
+	switch (node->repr) {
+	case VM_JIT_REPR_INT32:
+		return "int32";
+	case VM_JIT_REPR_DOUBLE:
+		return "double";
+	case VM_JIT_REPR_BOOL:
+		return "bool";
+	default:
+		break;
+	}
+
+	/* Boxed: nothing to say. */
+	return NULL;
+}
+
 /* Writes a node's register, immediate, constant or kind of result, and its instruction's offset. */
 static int
 dump_attributes(
 	const struct vm_jit_ir_node *node,
 	struct wb_buffer *out)
 {
+	const char *kind;
 	int error;
 
 	error = 0;
@@ -402,6 +432,11 @@ dump_attributes(
 	default:
 		break;
 	}
+
+	/* How it is held, when not boxed. */
+	kind = dump_kind(node);
+	if (error == 0 && kind != NULL)
+		error = wb_buffer_printf(out, " %s", kind);
 
 	/* Its instruction's offset. */
 	if (error == 0 && node->pc != VM_JIT_IR_NONE)
