@@ -23,7 +23,9 @@
  * the luminance of its color as coverage (the alpha with mask-type alpha).
  * Only an element with an outline of its own has a bounding box here: on a
  * group a mask's region in the units of the box is not applied, and a mask
- * whose content is in those units does not apply at all.  The style sheets' rules
+ * whose content is in those units does not apply at all.  A mask-type of a
+ * class is not looked at (the style attribute's and the attribute are).  The
+ * style sheets' rules
  * reach the svg's descendants (their color, fill, stroke, opacity, display,
  * font-size, font-weight and a gradient stop's color and opacity); an element
  * drawn for a <use> is styled as the use's copy of it.
@@ -103,7 +105,7 @@
 #define SVG_POINT_BEGIN		1
 #define SVG_POINT_SMOOTH	2
 
-/* The most nested <use> elements drawn, and the most clip paths drawn at once. */
+/* The most nested <use> elements drawn, and the most clip paths and masks drawn at once. */
 #define SVG_USE_DEPTH		16
 #define SVG_CLIP_DEPTH		16
 
@@ -5349,6 +5351,7 @@ svg_css_of(
 	const struct css_style **kept)
 {
 	const struct css_style *got;
+	int error;
 
 	*kept = NULL;
 	if (run->css == NULL || run->scratch == NULL || run->clip_count > run->mask_count)
@@ -5370,8 +5373,13 @@ svg_css_of(
 		return got;
 	}
 	run->computed = 1;
-	if (svg_css_style(run, (struct dom_element *)element, run->scratch, &got) != 0)
+	error = svg_css_style(run, (struct dom_element *)element, run->scratch, &got);
+	if (error != 0)
 		return NULL;
+
+	/* One the engine keeps is also what the element's children, and a use drawn in it, are styled from. */
+	if (got != &run->scratch[0] && got != &run->scratch[1])
+		*kept = got;
 	return got;
 }
 
@@ -6749,7 +6757,7 @@ svg_effect_of(
 			url = computed->clip_url;
 	}
 
-	/* The value as text: the computed url, or else the style attribute's declaration or the attribute. */
+	/* The value as text: the computed url, or else the style attribute's declaration (none too) or the attribute. */
 	found = NULL;
 	text = NULL;
 	wb_buffer_init(&buffer);
@@ -6759,7 +6767,7 @@ svg_effect_of(
 			error = vm_string_to_utf8(url, &buffer);
 		if (error == 0)
 			text = wb_buffer_string(&buffer);
-	} else if (computed == NULL) {
+	} else {
 		text = svg_style_declaration(element, name, &buffer);
 	}
 	if (url == NULL && text == NULL)
@@ -7866,12 +7874,36 @@ svg_draw_clipped(
 	const float *covered;
 	int regional;
 	int boxed;
+	unsigned long cost;
+	int allowed;
 	int masks;
 	int styled;
 	int error;
 
-	/* Clip paths and masks nested too deep, or layers past the picture's share, draw nothing. */
-	if (canvas->run->clip_count >= SVG_CLIP_DEPTH || !svg_layers_allowed(canvas, 2))
+	/* Clip paths and masks nested too deep draw nothing. */
+	if (canvas->run->clip_count >= SVG_CLIP_DEPTH)
+		return 0;
+
+	/*
+	 * A mask past the picture's share of layers (its own two and the two of the clip path under it) is left out: what it
+	 * would cover is drawn whole, still clipped, rather than not at all.
+	 */
+	masks = svg_name_is(clip, "mask");
+	if (masks) {
+		cost = (inner != NULL ? 4UL : 2UL) * (unsigned long)canvas->width * (unsigned long)canvas->height;
+		if (cost > SVG_LAYER_PIXELS_MAX ||
+		    canvas->run->layer_pixels > SVG_LAYER_PIXELS_MAX - cost) {
+			if (inner != NULL)
+				return svg_draw_clipped(canvas, element, matrix, style, inner, NULL, opacity, depth);
+			plain = *style;
+			plain.opacity *= opacity;
+			return svg_draw_node(canvas, element, matrix, &plain, depth);
+		}
+	}
+
+	/* A clip path past the share draws nothing. */
+	allowed = svg_layers_allowed(canvas, 2);
+	if (!allowed)
 		return 0;
 	error = canvas->sink->apart(&layer, canvas);
 	if (error != 0)
@@ -7881,13 +7913,14 @@ svg_draw_clipped(
 		canvas->sink->drop(&layer);
 		return error;
 	}
+
+	/* What is covered, under its own clip path first when there is a mask over it. */
 	if (inner != NULL)
 		error = svg_draw_clipped(&layer, element, matrix, style, inner, NULL, 1.0f, depth);
 	else
 		error = svg_draw_node(&layer, element, matrix, style, depth);
 
 	/* A mask's region and the matrix of its content, which can be in the units of the element's box. */
-	masks = svg_name_is(clip, "mask");
 	covered = NULL;
 	content = *matrix;
 	if (masks) {
@@ -7907,6 +7940,8 @@ svg_draw_clipped(
 			svg_matrix_multiply(&content, matrix, &unit);
 		}
 	}
+
+	/* The clip path's or the mask's content, drawn from initial values of its own. */
 	if (error == 0) {
 		memset(&plain, 0, sizeof(plain));
 		plain.fill = 0xffffffffU;
@@ -7946,9 +7981,12 @@ svg_mask_start(
 	const struct dom_element *mask,
 	struct svg_style *style)
 {
+	const struct dom_element *chain[SVG_DEPTH];
 	const struct css_style *computed;
+	const struct dom_node *up;
 	struct css_style *copy;
 	int hidden;
+	int count;
 
 	/* The initial values that differ from a clip path's; whether the mask itself is displayed does not matter. */
 	style->fill = 0xff000000U;
@@ -7958,6 +7996,21 @@ svg_mask_start(
 	style->font_weight = 400;
 	style->image_zoom = 0.0f;
 	hidden = 0;
+
+	/* Without an engine, the attributes of the mask's ancestors are inherited too, the outermost's read first. */
+	count = 0;
+	if (run->css == NULL) {
+		for (up = mask->node.parent;
+		    up != NULL && up->type == DOM_ELEMENT && count < SVG_DEPTH;
+		    up = up->parent) {
+			chain[count] = (const struct dom_element *)up;
+			count++;
+		}
+	}
+	while (count > 0) {
+		count--;
+		svg_style_read(chain[count], style, &hidden, 0);
+	}
 	svg_style_read(mask, style, &hidden, 0);
 
 	/* The page's style of the mask, worked out from the root's down. */
@@ -7965,7 +8018,6 @@ svg_mask_start(
 	computed = svg_css_of(run, mask, NULL, &copy, &style->css);
 	if (computed != NULL)
 		svg_css_apply(style, mask->node.document, computed, &hidden);
-	style->css = NULL;
 	style->opacity = 1.0f;
 	free(copy);
 }
@@ -8345,6 +8397,8 @@ svg_draw_faded(
 		style->opacity = 1.0f;
 		return svg_draw_clipped(canvas, element, matrix, style, mask, clip, opacity, depth);
 	}
+
+	/* A clip path alone, then the opacity. */
 	if (clip != NULL) {
 		style->opacity = 1.0f;
 		return svg_draw_clipped(canvas, element, matrix, style, clip, NULL, opacity, depth);
