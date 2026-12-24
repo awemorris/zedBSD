@@ -3537,7 +3537,7 @@ geometry_child_lend(
  * Holds the scroll of a frame's document, and of its elements, within what a
  * new layout of it scrolls over, as the frame's painting does (frame_tree):
  * the document's move lays it out once more, and their scroll events wait for
- * the next rendering update.  The scroll, the generation and the engine's epoch
+ * the next rendering update.  The scroll, the generation and the engine's serial
  * the layout is kept under become what they are after that.  Returns 0 or the
  * layout's error (the record then has no tree).
  */
@@ -3647,7 +3647,6 @@ page_child_tree_make(
 	int cached;
 	int restyled;
 	int reuse;
-	int entered;
 	int hold;
 	int same;
 	int status;
@@ -3679,6 +3678,9 @@ page_child_tree_make(
 	restyled = 0;
 	if (cached) {
 		restyled = page_lend_child_restyle(page, engine, document);
+
+		/* What the end of a lent work starts may have replaced or removed the table's record: it is found again. */
+		record = page_child_tree_find(page, document);
 		if (restyled && record != NULL && record->on)
 			page_svg_references_mark(document, &record->svg_reference_seen);
 	}
@@ -3701,10 +3703,8 @@ page_child_tree_make(
 	    !css_engine_container_unkept(engine) && geometry_child_keeps(&record->laid, &laid);
 
 	/* The table's record made again in place, or a new one (a held painting's tree and one being read stay as they are). */
-	entered = 0;
 	if (record != NULL && record->readers == 0 && !hold) {
 		record->refs++;
-		entered = 1;
 	} else {
 		record = calloc(1, sizeof(*record));
 		if (record == NULL)
@@ -3713,7 +3713,7 @@ page_child_tree_make(
 		record->document = document;
 		record->svg_reference_seen = document->svg_reference_generation;
 		if (shared)
-			entered = geometry_child_enter(page, record) == 0;
+			(void)geometry_child_enter(page, record);
 	}
 
 	/* Its nodes are all alive from now on when the document keeps what is taken out of it. */
@@ -3740,7 +3740,7 @@ page_child_tree_make(
 		geometry_child_trim(page);
 
 	/* The table keeps this tree, which has all the document's marks in it: they go. */
-	if (cached && entered)
+	if (cached && page_child_tree_find(page, document) == record)
 		dom_changes_clear_layout(document);
 	*made = record;
 	*built = 1;

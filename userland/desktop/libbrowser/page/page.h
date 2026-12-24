@@ -547,7 +547,7 @@ struct page_base_mark {
 };
 
 /*
- * What a layout of a frame's document was made of: the document's generation, the engine's epoch, the size and scroll,
+ * What a layout of a frame's document was made of: the document's generation, the engine's serial, the size and scroll,
  * the document's images, the page's images the layout may show without a watch, the page's faces (and the ones hidden)
  * and visited links.
  */
