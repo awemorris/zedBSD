@@ -11,6 +11,7 @@
  */
 
 #include "h264sw-dsp.h"
+#include "h264sw-dsp-neon.h"
 #include "h264sw-interp.h"
 
 #include <stddef.h>
@@ -33,6 +34,27 @@ static const struct h264sw_dsp dsp_c = {
 	NULL				/* chroma_edge_down */
 };
 
+#ifdef H264SW_DSP_NEON
+/*
+ * The table of the AArch64 NEON code (h264sw-dsp-neon.h).  The entries
+ * NEON does not have are NULL, as in the C table.  It is constant and
+ * shared by every decoder.
+ */
+static const struct h264sw_dsp dsp_neon = {
+	h264sw_neon_luma_inside,	/* luma_inside */
+	h264sw_neon_chroma_inside,	/* chroma_inside */
+	h264sw_neon_average,		/* average */
+	h264sw_neon_single,		/* single */
+	h264sw_neon_bipred,		/* bipred */
+	NULL,				/* residual4x4 */
+	NULL,				/* residual8x8 */
+	NULL,				/* luma_edge_across */
+	NULL,				/* luma_edge_down */
+	NULL,				/* chroma_edge_across */
+	NULL				/* chroma_edge_down */
+};
+#endif
+
 /*
  * Gives the table of the C code.
  *
@@ -49,12 +71,18 @@ h264sw_dsp_c(
 /*
  * Gives the fastest table this build has.
  *
- * No build has a faster table than the C one yet.
+ * It is chosen when the decoder is built: the NEON table where the build
+ * has it, the C table otherwise.
  */
 const struct h264sw_dsp *
 h264sw_dsp_best(
 	void)
 {
+#ifdef H264SW_DSP_NEON
+	/* AArch64 with NEON. */
+	return &dsp_neon;
+#else
 	/* The C table is the only one. */
 	return &dsp_c;
+#endif
 }
