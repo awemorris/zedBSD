@@ -24,9 +24,7 @@
 
 #include <stddef.h>
 
-static size_t column_before(size_t column);
-static size_t column_after(size_t column, uint32_t width);
-static unsigned int column_sum(const uint8_t *near_row, const uint8_t *far_row, size_t column);
+static inline unsigned int column_sum(const uint8_t *near_row, const uint8_t *far_row, size_t column);
 
 /*
  * Chooses the method for one component.
@@ -73,8 +71,10 @@ zjpeg_expand_choose(
 /*
  * Doubles one row to the side.
  *
- * Each sample gives two outputs, one leaning to its left neighbour and one to
- * its right neighbour.
+ * Between two neighbouring samples lie two outputs, one leaning to each of
+ * them, and they are made together.  The first and the last output have no
+ * neighbour on their outer side; with the edge sample standing in for it, both
+ * formulas give back the sample itself.
  */
 void
 zjpeg_expand_row_h(
@@ -83,21 +83,28 @@ zjpeg_expand_row_h(
 	uint8_t *output)
 {
 	size_t column;
-	size_t left;
-	size_t right;
-	unsigned int weighted;
+	unsigned int left;
+	unsigned int right;
 
-	/* Writes the two outputs of every sample of the row. */
-	for (column = 0; column < width; column++) {
-		/* Finds the neighbours, staying inside the row. */
-		left = column_before(column);
-		right = column_after(column, width);
+	/* A row without samples has no outputs. */
+	if (width == 0)
+		return;
 
-		/* Mixes the sample with each neighbour in the proportion 3 to 1. */
-		weighted = 3U * input[column];
-		output[2 * column] = (uint8_t)((weighted + input[left] + 1U) >> 2);
-		output[2 * column + 1] = (uint8_t)((weighted + input[right] + 2U) >> 2);
+	/* The first output is the first sample. */
+	output[0] = input[0];
+
+	/* Writes the two outputs between each pair of neighbours. */
+	for (column = 0; column + 1 < width; column++) {
+		left = input[column];
+		right = input[column + 1];
+
+		/* The right output of the left sample and the left one of the right. */
+		output[2 * column + 1] = (uint8_t)((3U * left + right + 2U) >> 2);
+		output[2 * column + 2] = (uint8_t)((3U * right + left + 1U) >> 2);
 	}
+
+	/* The last output is the last sample. */
+	output[2 * column + 1] = input[column];
 }
 
 /*
@@ -131,7 +138,9 @@ zjpeg_expand_row_v(
  * Makes one output row of a component halved in both directions.
  *
  * The rows are first mixed downwards without rounding, then the column sums are
- * mixed to the side, so the result is rounded only once.
+ * mixed to the side, so the result is rounded only once.  Each column is summed
+ * once, and the sums of the previous, this and the next column are carried
+ * along the row.
  */
 void
 zjpeg_expand_row_hv(
@@ -141,27 +150,34 @@ zjpeg_expand_row_hv(
 	uint8_t *output)
 {
 	size_t column;
-	size_t left;
-	size_t right;
-	unsigned int left_sum;
-	unsigned int middle_sum;
-	unsigned int right_sum;
+	unsigned int previous;
+	unsigned int current;
+	unsigned int next;
 
-	/* Writes the two outputs of every column of the row. */
-	for (column = 0; column < width; column++) {
-		/* Finds the neighbours, staying inside the row. */
-		left = column_before(column);
-		right = column_after(column, width);
+	/* A row without samples has no outputs. */
+	if (width == 0)
+		return;
 
-		/* Mixes downwards in this column and in the two beside it. */
-		left_sum = column_sum(near_row, far_row, left);
-		middle_sum = column_sum(near_row, far_row, column);
-		right_sum = column_sum(near_row, far_row, right);
+	/* Before the first column stands its own sum. */
+	current = column_sum(near_row, far_row, 0);
+	previous = current;
+
+	/* Writes the columns that have a right neighbour. */
+	for (column = 0; column + 1 < width; column++) {
+		next = column_sum(near_row, far_row, column + 1);
 
 		/* Mixes the sums to the side; the two outputs round differently. */
-		output[2 * column] = (uint8_t)((3U * middle_sum + left_sum + 8U) >> 4);
-		output[2 * column + 1] = (uint8_t)((3U * middle_sum + right_sum + 7U) >> 4);
+		output[2 * column] = (uint8_t)((3U * current + previous + 8U) >> 4);
+		output[2 * column + 1] = (uint8_t)((3U * current + next + 7U) >> 4);
+
+		/* Moves on by one column. */
+		previous = current;
+		current = next;
 	}
+
+	/* The last column takes its own sum for the missing right neighbour. */
+	output[2 * column] = (uint8_t)((3U * current + previous + 8U) >> 4);
+	output[2 * column + 1] = (uint8_t)((4U * current + 7U) >> 4);
 }
 
 /*
@@ -190,35 +206,8 @@ zjpeg_expand_row_repeat(
 	}
 }
 
-/* Gives the column left of `column`, or `column` itself at the left edge. */
-static size_t
-column_before(
-	size_t column)
-{
-	/* The first sample stands in for its missing neighbour. */
-	if (column == 0)
-		return column;
-
-	/* The neighbour inside the row. */
-	return column - 1;
-}
-
-/* Gives the column right of `column`, or `column` itself at the right edge. */
-static size_t
-column_after(
-	size_t column,
-	uint32_t width)
-{
-	/* The last sample stands in for its missing neighbour. */
-	if (column + 1 >= width)
-		return column;
-
-	/* The neighbour inside the row. */
-	return column + 1;
-}
-
 /* Mixes one column of two rows 3 to 1 without rounding, giving 0 to 1020. */
-static unsigned int
+static inline unsigned int
 column_sum(
 	const uint8_t *near_row,
 	const uint8_t *far_row,

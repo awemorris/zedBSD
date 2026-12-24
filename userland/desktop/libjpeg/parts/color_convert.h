@@ -64,4 +64,15 @@ void zjpeg_color_ycc_to_rgb(const uint8_t *y, const uint8_t *cb, const uint8_t *
  */
 void zjpeg_color_ycck_to_cmyk(const uint8_t *y, const uint8_t *cb, const uint8_t *cr, const uint8_t *k, uint32_t width, uint8_t *output);
 
+/*
+ * Converts one row from RGB to gray.
+ *
+ * Output: width bytes, each
+ *
+ *	(19595 * red + 38470 * green + 7471 * blue + 32768) >> 16
+ *
+ * The three factors add up to 65536, so every result is a sample as it is.
+ */
+void zjpeg_color_rgb_to_gray(const uint8_t *red, const uint8_t *green, const uint8_t *blue, uint32_t width, uint8_t *output);
+
 #endif

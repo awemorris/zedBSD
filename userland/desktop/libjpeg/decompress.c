@@ -26,21 +26,6 @@
 
 #include <string.h>
 
-/* The fraction bits of the colour tables, and a half in them. */
-#define COLOR_SCALEBITS		16
-#define COLOR_ONE_HALF		((int32_t)1 << (COLOR_SCALEBITS - 1))
-
-/*
- * The weights of red, green and blue in a gray sample: FIX(x) = x * 2^16,
- * rounded.
- *
- * Values referenced: libjpeg-turbo 3.1.0 (IJG license, README.ijg)
- * src/jdcolor.c (build_rgb_y_table).
- */
-#define FIX_0_29900		((int32_t)19595)
-#define FIX_0_58700		((int32_t)38470)
-#define FIX_0_11400		((int32_t)7471)
-
 /* How a row's colour is made from the components. */
 enum color_conversion {
 	COLOR_COPY,
@@ -784,7 +769,6 @@ decompress_convert(
 	enum color_conversion conversion;
 	JSAMPLE *pixel;
 	JDIMENSION x;
-	int luma;
 	JSAMPLE red;
 	JSAMPLE green;
 	JSAMPLE blue;
@@ -806,7 +790,7 @@ decompress_convert(
 		return;
 	}
 
-	/* Gray from Y, or from RGB with libjpeg's weights. */
+	/* Gray from Y. */
 	if (conversion == COLOR_YCC_GRAY) {
 		memcpy(out, master->upsampled[0], cinfo->output_width);
 		return;
@@ -814,12 +798,7 @@ decompress_convert(
 
 	/* Gray from RGB, weighted. */
 	if (conversion == COLOR_RGB_GRAY) {
-		for (x = 0; x < cinfo->output_width; x++) {
-			luma = (int)((FIX_0_29900 * master->upsampled[0][x] + FIX_0_58700 * master->upsampled[1][x] + FIX_0_11400 * master->upsampled[2][x] + COLOR_ONE_HALF) >> COLOR_SCALEBITS);
-			out[x] = (JSAMPLE)luma;
-		}
-
-		/* Succeeded: the row is gray. */
+		zjpeg_color_rgb_to_gray(master->upsampled[0], master->upsampled[1], master->upsampled[2], cinfo->output_width, out);
 		return;
 	}
 

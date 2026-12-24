@@ -12,7 +12,11 @@
  * fixed point with 16 fraction bits.  The corrections that the two color
  * differences make to Y are worked out for every pixel and rounded to whole
  * numbers, halves upwards, then added to Y and limited to the range of a
- * sample.
+ * sample.  The shape of an output pixel does not change along a row, so it is
+ * looked at once and not for every pixel.
+ *
+ * The other direction, red, green and blue to the Y of the same clause, is
+ * used to make a gray picture of a file that holds red, green and blue.
  */
 
 #include "color_convert.h"
@@ -39,23 +43,52 @@
 #define SAMPLE_MAX 255
 
 /*
- * The red, green and blue of one pixel, before they are put where an output
- * format wants them.
+ * A number larger than any correction in either direction (at most 227),
+ * added to a correction before its shift and taken off Y first, so that
+ * nothing negative is shifted.
  */
-struct rgb_samples {
-	uint8_t red;
-	uint8_t green;
-	uint8_t blue;
+#define CORRECTION_LIFT 256
+
+/*
+ * Each correction gathered into one constant and the products of the two
+ * differences as they are stored, 0 to 255: the factors times -128, one half
+ * and the lift in units of 1/65536.  For every Cb and Cr the sum of the
+ * constant and the products is positive and below 2^31.
+ */
+#define RED_BIAS (FRACTION_HALF - RED_FROM_CR * CHROMA_CENTER + (CORRECTION_LIFT << FRACTION_BITS))
+#define GREEN_BIAS (FRACTION_HALF + (GREEN_FROM_CB + GREEN_FROM_CR) * CHROMA_CENTER + (CORRECTION_LIFT << FRACTION_BITS))
+#define BLUE_BIAS (FRACTION_HALF - BLUE_FROM_CB * CHROMA_CENTER + (CORRECTION_LIFT << FRACTION_BITS))
+
+/*
+ * The weights of red, green and blue in Y (ITU-T T.871 (05/2011) clause 7,
+ * the weights of ITU-R BT.601) times 65536, rounded to whole numbers.  They
+ * add up to 65536.
+ */
+#define GRAY_FROM_RED 19595U	/* 0.299 */
+#define GRAY_FROM_GREEN 38470U	/* 0.587 */
+#define GRAY_FROM_BLUE 7471U	/* 0.114 */
+
+/*
+ * The red, green and blue of one pixel, already limited to the range of a
+ * sample, before they are put where an output format wants them.  Before the
+ * limit a level lies between -227 and 480, so 16 bits hold it; the narrow
+ * type lets a compiler work on more pixels of a row at once.
+ */
+struct rgb_levels {
+	int16_t red;
+	int16_t green;
+	int16_t blue;
 };
 
-static void convert_pixel(uint8_t y, uint8_t cb, uint8_t cr, struct rgb_samples *rgb);
-static uint8_t add_correction(uint8_t y, int32_t scaled);
-static int32_t floor_shift(int32_t value);
+static inline void convert_pixel(uint8_t y, uint8_t cb, uint8_t cr, struct rgb_levels *rgb);
+static inline int16_t limit_level(int16_t level);
 
 /*
  * Converts one row from YCbCr to RGB.
  *
- * Only the bytes the layout names are written in each pixel.
+ * Only the bytes the layout names are written in each pixel.  The pixel has 3
+ * bytes, or 4 with or without a byte that carries no color; each of the three
+ * has its own loop with a fixed step.
  */
 void
 zjpeg_color_ycc_to_rgb(
@@ -66,27 +99,49 @@ zjpeg_color_ycc_to_rgb(
 	const struct zjpeg_pixel_layout *layout,
 	uint8_t *output)
 {
-	struct rgb_samples rgb;
-	uint8_t *pixel;
+	struct rgb_levels rgb;
+	uint8_t *red;
+	uint8_t *green;
+	uint8_t *blue;
+	uint8_t *filler;
 	size_t column;
 
-	/* Converts each pixel and places its samples as the layout says. */
-	pixel = output;
-	for (column = 0; column < width; column++) {
-		/* Converts the three samples of this column. */
-		convert_pixel(y[column], cb[column], cr[column], &rgb);
+	/* An empty row needs no positions inside the output. */
+	if (width == 0)
+		return;
 
-		/* Stores the colors at their positions in the pixel. */
-		pixel[layout->red] = rgb.red;
-		pixel[layout->green] = rgb.green;
-		pixel[layout->blue] = rgb.blue;
+	/* The place of each color in the first pixel; later pixels are indexed. */
+	red = output + layout->red;
+	green = output + layout->green;
+	blue = output + layout->blue;
 
-		/* Makes the byte without color opaque, when the format has one. */
-		if (layout->filler >= 0)
-			pixel[layout->filler] = SAMPLE_MAX;
-
-		/* Moves to the next pixel. */
-		pixel += layout->size;
+	/* Picks the loop of the shape of the pixel. */
+	if (layout->size == 3) {
+		/* Converts each pixel of three colors. */
+		for (column = 0; column < width; column++) {
+			convert_pixel(y[column], cb[column], cr[column], &rgb);
+			red[3 * column] = (uint8_t)rgb.red;
+			green[3 * column] = (uint8_t)rgb.green;
+			blue[3 * column] = (uint8_t)rgb.blue;
+		}
+	} else if (layout->filler >= 0) {
+		/* Converts each pixel and makes its fourth byte opaque. */
+		filler = output + layout->filler;
+		for (column = 0; column < width; column++) {
+			convert_pixel(y[column], cb[column], cr[column], &rgb);
+			red[4 * column] = (uint8_t)rgb.red;
+			green[4 * column] = (uint8_t)rgb.green;
+			blue[4 * column] = (uint8_t)rgb.blue;
+			filler[4 * column] = SAMPLE_MAX;
+		}
+	} else {
+		/* Converts each pixel and leaves its fourth byte as it is. */
+		for (column = 0; column < width; column++) {
+			convert_pixel(y[column], cb[column], cr[column], &rgb);
+			red[4 * column] = (uint8_t)rgb.red;
+			green[4 * column] = (uint8_t)rgb.green;
+			blue[4 * column] = (uint8_t)rgb.blue;
+		}
 	}
 }
 
@@ -105,86 +160,94 @@ zjpeg_color_ycck_to_cmyk(
 	uint32_t width,
 	uint8_t *output)
 {
-	struct rgb_samples rgb;
-	uint8_t *pixel;
+	struct rgb_levels rgb;
 	size_t column;
 
 	/* Converts each pixel into four bytes in the order C, M, Y, K. */
-	pixel = output;
 	for (column = 0; column < width; column++) {
 		/* Converts the three color samples of this column. */
 		convert_pixel(y[column], cb[column], cr[column], &rgb);
 
 		/* Stores the complements of the colors and copies K. */
-		pixel[0] = (uint8_t)(SAMPLE_MAX - rgb.red);
-		pixel[1] = (uint8_t)(SAMPLE_MAX - rgb.green);
-		pixel[2] = (uint8_t)(SAMPLE_MAX - rgb.blue);
-		pixel[3] = k[column];
+		output[4 * column] = (uint8_t)(SAMPLE_MAX - rgb.red);
+		output[4 * column + 1] = (uint8_t)(SAMPLE_MAX - rgb.green);
+		output[4 * column + 2] = (uint8_t)(SAMPLE_MAX - rgb.blue);
+		output[4 * column + 3] = k[column];
+	}
+}
 
-		/* Moves to the next pixel. */
-		pixel += 4;
+/*
+ * Converts one row from RGB to gray.
+ */
+void
+zjpeg_color_rgb_to_gray(
+	const uint8_t *red,
+	const uint8_t *green,
+	const uint8_t *blue,
+	uint32_t width,
+	uint8_t *output)
+{
+	uint32_t weighted;
+	size_t column;
+
+	/*
+	 * Weighs the three samples and rounds.  The weights add up to 65536, so
+	 * the result never leaves the range of a sample.
+	 */
+	for (column = 0; column < width; column++) {
+		weighted = GRAY_FROM_RED * red[column] + GRAY_FROM_GREEN * green[column] + GRAY_FROM_BLUE * blue[column];
+		output[column] = (uint8_t)((weighted + FRACTION_HALF) >> FRACTION_BITS);
 	}
 }
 
 /* Converts one YCbCr sample triple to red, green and blue. */
-static void
+static inline void
 convert_pixel(
 	uint8_t y,
 	uint8_t cb,
 	uint8_t cr,
-	struct rgb_samples *rgb)
+	struct rgb_levels *rgb)
 {
-	int32_t u;
-	int32_t v;
+	int32_t base;
 
-	/* Takes the center off the color differences. */
-	u = (int32_t)cb - CHROMA_CENTER;
-	v = (int32_t)cr - CHROMA_CENTER;
+	/* Y with the lift of the corrections taken off. */
+	base = (int32_t)y - CORRECTION_LIFT;
 
-	/* Red depends on the red difference alone. */
-	rgb->red = add_correction(y, (int32_t)RED_FROM_CR * v);
+	/*
+	 * Red depends on the red difference alone, blue on the blue one, and
+	 * green adds both products first, so that it is rounded only once.  The
+	 * sums are positive, so the shifts round down on every compiler.
+	 */
+	rgb->red = (int16_t)(base + ((RED_FROM_CR * (int32_t)cr + RED_BIAS) >> FRACTION_BITS));
+	rgb->green = (int16_t)(base + ((GREEN_BIAS - GREEN_FROM_CB * (int32_t)cb - GREEN_FROM_CR * (int32_t)cr) >> FRACTION_BITS));
+	rgb->blue = (int16_t)(base + ((BLUE_FROM_CB * (int32_t)cb + BLUE_BIAS) >> FRACTION_BITS));
 
-	/* Green adds both products first, so that it is rounded only once. */
-	rgb->green = add_correction(y, -(int32_t)GREEN_FROM_CB * u - (int32_t)GREEN_FROM_CR * v);
-
-	/* Blue depends on the blue difference alone. */
-	rgb->blue = add_correction(y, (int32_t)BLUE_FROM_CB * u);
+	/*
+	 * Most pixels need no limit, which one test finds: converted to unsigned
+	 * 16-bit numbers, a level below 0 has its top bits set and one above 255
+	 * has a bit set above the eighth, so the OR of the three is above 255
+	 * exactly when one of them is out of range.
+	 */
+	if (((uint16_t)rgb->red | (uint16_t)rgb->green | (uint16_t)rgb->blue) > SAMPLE_MAX) {
+		rgb->red = limit_level(rgb->red);
+		rgb->green = limit_level(rgb->green);
+		rgb->blue = limit_level(rgb->blue);
+	}
 }
 
-/* Adds a correction in units of 1/65536 to Y and limits the sum to a sample. */
-static uint8_t
-add_correction(
-	uint8_t y,
-	int32_t scaled)
+/* Limits a level to the range of a sample. */
+static inline int16_t
+limit_level(
+	int16_t level)
 {
-	int32_t correction;
-	int32_t sample;
-
-	/* Rounds the correction to a whole number. */
-	correction = floor_shift(scaled + FRACTION_HALF);
-	sample = (int32_t)y + correction;
-
-	/* Limits a sum below the range of a sample. */
-	if (sample < 0)
+	/* Black below the range. */
+	if (level < 0)
 		return 0;
 
-	/* Limits a sum above the range of a sample. */
-	if (sample > SAMPLE_MAX)
+	/* White above the range. */
+	if (level > SAMPLE_MAX)
 		return SAMPLE_MAX;
 
-	/* The sum is a sample as it is. */
-	return (uint8_t)sample;
-}
-
-/* Divides by 65536 and rounds down, on every compiler. */
-static int32_t
-floor_shift(
-	int32_t value)
-{
-	/* A value that is not negative shifts the same way everywhere. */
-	if (value >= 0)
-		return value >> FRACTION_BITS;
-
-	/* For a negative one, shifts -1 - value, which is not negative, and turns it back. */
-	return -1 - ((-1 - value) >> FRACTION_BITS);
+	/* The level is a sample as it is. */
+	return level;
 }
