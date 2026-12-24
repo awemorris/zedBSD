@@ -219,3 +219,16 @@ those an install on the target makes.
   the packages installed, the list is looked at again after the default
   packages step and after `install`, `uninstall` and `upgrade NAME` of the
   running system.
+
+## Locale
+
+A program that does not call `setlocale` runs in the POSIX locale. An empty
+name given to `setlocale` or `newlocale` takes `LC_ALL`, then the variable of
+the category, then `LANG`; when none of them is set and not empty, the locale
+is `C.UTF-8`. Login and session start set no `LANG`: the default in libc
+covers every program. `sh` applies the same order to its own variables, at
+start and again when one of them changes. A usual locale name with no locale
+file (a language, optionally with a territory, a UTF-8 codeset and a modifier)
+is a UTF-8 locale that keeps the name given; its collating sequence and its
+formats are those of the `C` locale, and programs with translations use its
+language. A name of another codeset or form fails.

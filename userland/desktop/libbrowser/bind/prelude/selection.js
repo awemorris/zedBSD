@@ -7,7 +7,8 @@
   // What clipboard.js asks of the selection of a document: the node its focus is in (or null), its text, and to select everything.
   // editing.js asks it too for the selection's ends, puts the caret where an edit left it and moves it for the keys.
   var SELECTION = { focus: function () { return null; }, text: function () { return ''; }, all: function () { }, rendered: null, modify: null,
-                    points: function () { return null; }, put: function () { }, span: function () { }, move: function () { } };
+                    points: function () { return null; }, put: function () { }, span: function () { }, move: function () { },
+                    range: function () { return null; }, host: function () { return null; }, pointer: null };
   if (typeof g.Range === 'function' && typeof g.AbstractRange === 'function' && typeof g.Document === 'function') (function () {
     var TOKEN = {}, AR = g.AbstractRange.prototype, R = g.Range.prototype, SAFE_RANGE = g.Range;
     function getter(proto, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, name).get); }
@@ -40,9 +41,9 @@
     }
     // The editing host a boundary is in, or null.
     function hostOf(node) {
-      var e = node && node.nodeType === 1 ? node : node && node.parentNode;
-      if (!e || e.nodeType !== 1 || !isEditable(e)) return null;
-      for (; e && e.nodeType === 1; e = e.parentNode) if (isEditingHost(e)) return e;
+      var e = node && NODE_TYPE(node) === 1 ? node : node && PARENT_NODE(node);
+      if (!e || NODE_TYPE(e) !== 1 || !isEditable(e)) return null;
+      for (; e && NODE_TYPE(e) === 1; e = PARENT_NODE(e)) if (isEditingHost(e)) return e;
       return null;
     }
     // The anchor's and the focus's boundary points of a range.
@@ -244,14 +245,18 @@
     }
     def(g, 'getSelection', function getSelection() { return selectionOf(g.document); });
     def(g.Document.prototype, 'getSelection', function getSelection() { return selectionOf(this); });
-    // What the engine asks of the window's selection: put the caret where a press landed (0, a null node empties it), or give
-    // its text (1).
-    native.setSelectionHook(function (what, node, off) {
+    // What the engine asks of the window's selection: put the caret at a point (0, a null node empties it), give its text
+    // (1), or select with the pointer (2, selection-pointer.js).
+    native.setSelectionHook(function (what, node, off, hit, how) {
       var s = selectionOf(g.document);
       if (!s) return '';
       if (what === 0) { collapse.call(s, node, off); return ''; }
+      if (what === 2) return SELECTION.pointer ? SELECTION.pointer(node, off, hit, how) : 1;
       return rendered(live(state(s)));
     });
+    SELECTION.range = function (doc) { var s = selectionOf(doc); return s ? live(state(s)) : null; };
+    SELECTION.host = hostOf;
+    SELECTION.same = sameEnds;
     // The ends of the document's selection in tree order, or null.
     SELECTION.points = function (doc) {
       var s = selectionOf(doc), r = s && live(state(s));

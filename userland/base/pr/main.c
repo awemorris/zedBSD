@@ -1299,6 +1299,10 @@ pause_for_terminal(
 		if (byte == EOF || byte == '\n')
 			break;
 	}
+
+	/* An end typed here answers this pause only, not those after it. */
+	if (byte == EOF)
+		clearerr(layout->terminal);
 }
 
 /* Writes the usage message and exits with an error status. */

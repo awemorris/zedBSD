@@ -57,7 +57,7 @@ struct as_fixup {
 	struct as_expr expr;
 	int pc_relative;
 	unsigned size;
-	unsigned flags;			/* AS_FIXUP_KEEP_SYMBOL, AS_FIXUP_DATA, AS_FIXUP_DIFFERENCE, AS_FIXUP_FOLD_ONLY, AS_FIXUP_UNSIGNED */
+	unsigned flags;			/* AS_FIXUP_KEEP_SYMBOL, AS_FIXUP_DATA, AS_FIXUP_DIFFERENCE, AS_FIXUP_FOLD_ONLY, AS_FIXUP_UNSIGNED, AS_FIXUP_FOLLOWED */
 };
 
 /* A temporary target stays a local symbol (riscv64 %pcrel_lo). */
@@ -74,6 +74,9 @@ struct as_fixup {
 
 /* The field holds an unsigned number (the selector of an x86 far pointer): a constant below 0 or above what its bytes hold is an error, even where the relocation type would take a negative value. */
 #define AS_FIXUP_UNSIGNED	16U
+
+/* The fixup names an instruction that has not been written yet (arm64 .tlsdesccall): the target clears the flag when it writes one at the fixup's place, and a fixup that still has it at the end of assembly is an error. */
+#define AS_FIXUP_FOLLOWED	32U
 
 struct as_block;			/* a text block being recorded (as_macro.c) */
 struct as_ctx;				/* assembler state: object, current section, symbols, diag */

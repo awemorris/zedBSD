@@ -138,8 +138,8 @@ struct rtld_tlsdesc_chunk {
  * (needed_mapping).  Its TLSDESC arguments: RTLD_TLSDESC_INLINE inside,
  * then pages linked from tlsdesc_chunks.  init_prev and init_next place it
  * in the list of initialized objects.  lookup_mark records the last walk over
- * an object and what it needs that took it, and lookup_next the object that
- * walk takes after it.  The loader lock guards all of these.
+ * objects that took it, and lookup_next the object that walk takes after it.
+ * The loader lock guards all of these.
  */
 struct rtld_object {
 	char path[RTLD_PATH_MAX];
@@ -212,7 +212,7 @@ struct rtld_object {
 	 * initializer is the number of the thread that runs them, 0 when none
 	 * does: they have ended when initialized is set and initializer is 0.
 	 * initialization_mark records the last walk that went into what the
-	 * object needs (initialize_object).
+	 * object needs (initialize_object).  The loader lock guards all three.
 	 */
 	uintptr_t initializer;
 	uint32_t initialization_mark;
@@ -234,10 +234,16 @@ struct rtld_object {
 	unsigned unloading;
 
 	/*
+	 * Set while the dlopen() that maps the object has not succeeded;
+	 * dl_iterate_phdr, which takes no lock, passes the object over.
+	 */
+	unsigned loading;
+
+	/*
 	 * Keeps the object mapped until the process ends: one loaded at
 	 * startup, one whose DT_FLAGS_1 holds DF_1_NODELETE, or one opened
-	 * with RTLD_NODELETE.  dlclose() leaves it, so the dependencies it
-	 * counts stay too, and its destructors run only at process exit.
+	 * with RTLD_NODELETE.  dlclose() leaves it, so what it reaches stays
+	 * too, and its destructors run only at process exit.
 	 */
 	unsigned permanent;
 
@@ -254,8 +260,17 @@ struct rtld_object {
 	 * that object's group after the global scope.
 	 */
 	struct rtld_object *group;
+
+	/*
+	 * direct_refs counts the handles of the object and the holds that keep it
+	 * while its constructors run.  bindings lists the objects its references
+	 * are bound to beyond what it needs, and bound_last the object the last
+	 * reference recorded was bound to.  An object stays mapped while one that
+	 * is held or never unloaded reaches it through what each needs and binds.
+	 */
 	unsigned direct_refs;
-	unsigned dependency_refs;
+	struct rtld_binding *bindings;
+	struct rtld_object *bound_last;
 	uint32_t generation;
 	struct __tls_index tlsdesc_inline[RTLD_TLSDESC_INLINE];
 	struct rtld_tlsdesc_chunk *tlsdesc_chunks;
@@ -278,6 +293,17 @@ struct rtld_initialization_waiter {
 	struct rtld_initialization_waiter *next;
 };
 
+/*
+ * One object that another object's references are bound to and that it does
+ * not name.  The records are carved from pages that are never returned, and a
+ * record lives on the list of the object that holds the reference until that
+ * object is unloaded, then on bindings_free.
+ */
+struct rtld_binding {
+	struct rtld_binding *next;
+	struct rtld_object *target;
+};
+
 /* The C library's __cxa_finalize(), which runs one object's exit handlers. */
 typedef void (*rtld_exit_finalizer)(void *);
 
@@ -295,7 +321,7 @@ struct rtld_object_chunk {
 
 /*
  * What an object holds outside itself, taken before its slot is cleared
- * and released afterwards (unload_object_locked): its dependency table,
+ * and released afterwards (release_object): its dependency table,
  * its program table and its TLSDESC pages.
  */
 struct rtld_object_tables {
@@ -488,6 +514,34 @@ static uint32_t initialization_walk;
  */
 static uintptr_t startup_thread;
 
+/*
+ * The records of struct rtld_binding that no object holds; empty until the
+ * first binding is recorded.  Under the loader lock only, or before any other
+ * thread exists.
+ */
+static struct rtld_binding *bindings_free;
+
+/*
+ * The number of the thread that unloads objects, and 0 when none does: one
+ * thread at a time runs the destructors of the objects nothing uses and unmaps
+ * them.  Under the loader lock only.
+ */
+static uintptr_t unload_thread;
+
+/*
+ * Nonzero only while dlopen() loads, when a failure is recorded for dlerror()
+ * instead of ending the process.  Under the loader lock.
+ */
+static int load_recoverable;
+
+/*
+ * Set once the load has failed; load_failure and load_failure_length then hold
+ * what the first failure said.  Under the loader lock.
+ */
+static int load_failure_pending;
+static char load_failure[KERN_RTLD_DLERROR_SIZE];
+static size_t load_failure_length;
+
 static char loader_error[KERN_RTLD_DLERROR_SIZE];
 static unsigned loader_error_pending;
 
@@ -553,16 +607,16 @@ static struct link_map *debug_map_tail;
 
 /* The object table's helpers (WS140), used from the debugger interface on. */
 static struct rtld_object *object_at(unsigned index);
-static void object_chunk_grow(void);
+static int object_chunk_grow(void);
 static struct rtld_program_table *program_table_take(size_t size);
-static void object_set_programs(struct rtld_object *object, const Elf_Phdr *phdr, unsigned phnum);
+static int object_set_programs(struct rtld_object *object, const Elf_Phdr *phdr, unsigned phnum);
 static Elf_Phdr *read_program_headers(int fd, const Elf_Ehdr *header, Elf_Phdr *room, unsigned room_count, size_t *mapping_size);
 #if defined(HAL_ARCH_X86_64) || defined(HAL_ARCH_ARM64)
 static struct __tls_index *tlsdesc_slot(struct rtld_object *object);
 #endif
 static void object_tables_take(const struct rtld_object *object, struct rtld_object_tables *tables);
 static void object_tables_release(const struct rtld_object_tables *tables);
-static void object_reserve_needed(struct rtld_object *object);
+static int object_reserve_needed(struct rtld_object *object);
 static void object_clear(struct rtld_object *object);
 
 #if defined(HAL_ARCH_I386) && !defined(__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4)
@@ -843,22 +897,28 @@ static int absolute_path(char out[RTLD_PATH_MAX], const char *path);
 static size_t path_directory(const char *path, char directory[RTLD_PATH_MAX]);
 static int resolve_main_path(const char *execfn);
 static struct rtld_object *new_object_absolute(const char *path);
-static void dependency_fatal(const char *message, const char *name, const struct rtld_object *requester) __attribute__((noreturn));
-static void map_one_segment(struct rtld_object *object, int fd, const Elf_Phdr *program);
-static void object_reserve_span(struct rtld_object *object, uintptr_t low);
+static void load_failure_begin(void);
+static void load_failure_add(const char *text);
+static int load_failure_end(void);
+static int load_failed(const char *message);
+static int load_failed_dependency(const char *message, const char *name, const struct rtld_object *requester);
+static int load_failed_symbol(const char *name, const char *version, const struct rtld_object *requester);
+static struct rtld_object *load_new_object(const char *name, const char *full_path, int names_file, int *present);
+static int map_one_segment(struct rtld_object *object, int fd, const Elf_Phdr *program);
+static int object_reserve_span(struct rtld_object *object, uintptr_t low);
 static int segment_prot(uint32_t flags);
 static void remember_mapping(struct rtld_object *object, uintptr_t start, size_t size);
-static void parse_dynamic(struct rtld_object *object);
+static int parse_dynamic(struct rtld_object *object);
 static uintptr_t object_pointer(const struct rtld_object *object, Elf_Addr value, size_t size, uint32_t required);
 static int object_contains(const struct rtld_object *object, uintptr_t address, size_t size, uint32_t required);
 static size_t object_readable_bytes(const struct rtld_object *object, Elf_Addr value);
-static void validate_verdef(struct rtld_object *object);
+static int validate_verdef(struct rtld_object *object);
 static Elf_Addr version_offset(Elf_Addr value, uint32_t offset);
 static const char *dynamic_string(struct rtld_object *object, uint32_t offset);
 static int bounded_string(const char *string, size_t capacity, size_t *length_out);
-static void validate_verneed(struct rtld_object *object);
-static void register_tls_module(struct rtld_object *object);
-static void load_dependencies(void);
+static int validate_verneed(struct rtld_object *object);
+static int register_tls_module(struct rtld_object *object);
+static int load_dependencies(void);
 
 /*
  * Supports the environment lookup operation.
@@ -939,11 +999,11 @@ static int secure_mode;
  */
 static char main_path[RTLD_PATH_MAX];
 
-static void relocate_object(struct rtld_object *object);
-static void apply_value(struct rtld_object *object, uintptr_t offset, uint32_t type, uint32_t symbol_index, uintptr_t addend, int is_rela);
+static int relocate_object(struct rtld_object *object);
+static int apply_value(struct rtld_object *object, uintptr_t offset, uint32_t type, uint32_t symbol_index, uintptr_t addend, int is_rela);
 static uintptr_t resolve_relocation_symbol(struct rtld_object *object, uint32_t index);
 static uintptr_t symbol_value(struct rtld_object *object, const Elf_Sym *symbol);
-static uintptr_t lookup_symbol_version(const char *name, const char *required_version, int weak);
+static uintptr_t lookup_symbol_version(struct rtld_object *requester, const char *name, const char *required_version, int weak);
 static int reserved_loader_symbol(const char *name);
 static Elf_Sym *lookup_in_object_hashed(struct rtld_object *object, struct rtld_symbol_name *symbol_name, const char *required_version);
 static Elf_Sym *lookup_gnu_hash(struct rtld_object *object, struct rtld_symbol_name *symbol_name, const char *required_version);
@@ -957,7 +1017,13 @@ static const char *defined_version_name(struct rtld_object *object, uint16_t ver
 static const char *relocation_version_name(struct rtld_object *object, uint32_t symbol_index);
 static const char *required_version_name(struct rtld_object *object, uint16_t version_index);
 static Elf_Sym *resolve_tls_symbol(struct rtld_object *object, uint32_t index, struct rtld_object **owner);
-static void unload_object_locked(struct rtld_object *object);
+static int remember_binding(struct rtld_object *object, struct rtld_object *owner);
+static void unload_unused_objects(void);
+static void mark_used_objects(void);
+static struct rtld_object *mark_add(struct rtld_object *object, struct rtld_object *last);
+static void finalize_unused_object(struct rtld_object *object);
+static void forget_group(struct rtld_object *object);
+static void release_object(struct rtld_object *object);
 static void remove_initialization_record(struct rtld_object *object);
 static void finalize_object_unlocked(struct rtld_object *object);
 static uintptr_t object_header_address(const struct rtld_object *object);
@@ -976,7 +1042,7 @@ static uintptr_t lookup_handle_graph(struct rtld_object *object, const char *nam
 static int bootstrap_relative(uintptr_t base, const Elf_Phdr *phdr, unsigned phnum);
 static void setup_premapped_object(struct rtld_object *object, uintptr_t base, const Elf_Phdr *phdr, unsigned phnum, int type);
 #if defined(HAL_ARCH_X86_64) || defined(HAL_ARCH_ARM64)
-static void install_tlsdesc(struct rtld_object *object, uintptr_t address, uint32_t symbol_index, uintptr_t addend);
+static int install_tlsdesc(struct rtld_object *object, uintptr_t address, uint32_t symbol_index, uintptr_t addend);
 #endif
 #if defined(HAL_ARCH_SPARCV9)
 static void sparcv9_patch_jmp_slot(uint32_t *where, uintptr_t value);
@@ -1353,8 +1419,8 @@ __tls_get_addr(
  * reads right values from it.  It is linked from the two entries past the
  * new one's end (its address, then its size) and freed with the thread
  * (__rtld_thread_free).  Only the thread itself grows its vector; the
- * loader lock orders it against unload_object_locked, which clears
- * entries of every thread's vector.
+ * loader lock orders it against release_object, which clears entries of
+ * every thread's vector.
  */
 static void
 dtv_grow(
@@ -1514,6 +1580,16 @@ __rtld_fork_child(
 			startup_thread = 0;
 	}
 
+	/*
+	 * The thread that unloads objects goes on in the child when it is the
+	 * forking one.  Another thread is gone, and the child's next dlclose()
+	 * unloads what it left.
+	 */
+	if (unload_thread == parent)
+		unload_thread = child;
+	else
+		unload_thread = 0;
+
 	/* No thread of the child waits: the records were on other stacks. */
 	initialization_waiters = NULL;
 	initialization_sequence++;
@@ -1634,7 +1710,6 @@ __rtld_dlopen(
 	int flags)
 {
 	struct rtld_object *object;
-	struct rtld_object *member;
 	struct rtld_handle *handle;
 	const char *name;
 	const char *loaded_name;
@@ -1754,43 +1829,24 @@ __rtld_dlopen(
 	}
 	(void)syscall6(KERN_SYS_close, (uintptr_t)fd, 0, 0, 0, 0, 0);
 
-	/* Maps the object: the file at the path, or the one the name finds. */
-	if (names_file) {
-		object = load_object_path(full_path);
-	} else {
-		object = load_object(name, NULL);
+	/* Maps it and what it needs, and binds them; a failure leaves nothing. */
+	object = load_new_object(name, full_path, names_file, &present);
+	if (object == NULL) {
+		loader_unlock();
+
+		/* Reports that no result is available. */
+		return NULL;
 	}
 
-	/* One relocated before is the file of an object loaded before, under another name. */
-	if (object->relocated)
-		present = 1;
-
-	/*
-	 * Maps what it needs, then binds the references of what was just loaded in
-	 * the global scope and after it in the group of this call.
-	 */
-	load_dependencies();
-	lookup_group(object);
-
-	/* The members not yet relocated are the ones this call loaded. */
-	for (member = object; member != NULL; member = member->lookup_next) {
-		if (!member->relocated)
-			member->group = object;
-	}
-	relocation_group = object;
-	relocate_object(object);
-	relocation_group = NULL;
-
-	/* RTLD_GLOBAL puts the group in the global scope before a constructor looks a name up. */
-	if ((flags & RTLD_GLOBAL) != 0)
-		global_scope_add_group(object);
+	/* Tells a debugger about what was loaded. */
 	debug_map_publish();
 
 loaded:
 
 	/*
-	 * RTLD_GLOBAL puts an object loaded before, and what it needs, in the
-	 * global scope too; what is there already keeps its place.
+	 * RTLD_GLOBAL puts the group, new or loaded before, in the global scope
+	 * before a constructor looks a name up; what is there already keeps its
+	 * place.
 	 */
 	if ((flags & RTLD_GLOBAL) != 0)
 		global_scope_add_group(object);
@@ -1816,12 +1872,93 @@ loaded:
 	/* Handles the handle availability. */
 	if (handle == NULL) {
 		set_loader_error("cannot allocate dynamic-loader handle");
-		unload_object_locked(object);
+		unload_unused_objects();
 	}
 	loader_unlock();
 
 	/* Returns the computed result. */
 	return handle;
+}
+
+/*
+ * Maps the file dlopen() found, or finds it loaded already, with what it needs,
+ * and binds what this call loaded: first in the global scope, then in the group
+ * of this call.  *present is set to 1 when the object was loaded before.  A
+ * failure lets go of everything this call mapped, running none of its code,
+ * leaves the message for dlerror() and returns NULL.  Under the loader lock.
+ */
+static struct rtld_object *
+load_new_object(
+	const char *name,
+	const char *full_path,
+	int names_file,
+	int *present)
+{
+	struct rtld_object *object;
+	struct rtld_object *member;
+	unsigned i;
+	int status;
+
+	/* From here on a failure is recorded instead of ending the process. */
+	load_failure_length = 0;
+	load_failure[0] = '\0';
+	load_failure_pending = 0;
+	load_recoverable = 1;
+
+	/* Maps the object: the file at the path, or the one the name finds. */
+	if (names_file)
+		object = load_object_path(full_path);
+	else
+		object = load_object(name, NULL);
+	if (object == NULL || load_failure_pending)
+		goto release;
+
+	/* Maps what it needs. */
+	status = load_dependencies();
+	if (status != 0 || load_failure_pending)
+		goto release;
+
+	/* Binds the references of what was just loaded. */
+	lookup_group(object);
+	relocation_group = object;
+	status = relocate_object(object);
+	relocation_group = NULL;
+	if (status != 0 || load_failure_pending)
+		goto release;
+	load_recoverable = 0;
+
+	/* One loaded before is the file of an earlier load, under another name. */
+	*present = !object->loading;
+
+	/* What this call loaded searches its group, and is part of the process now. */
+	for (member = object; member != NULL; member = member->lookup_next) {
+		/* One loaded before keeps its group. */
+		if (!member->loading)
+			continue;
+		member->group = object;
+		__atomic_store_n(&member->loading, 0U, __ATOMIC_RELEASE);
+		rtld_object_generation++;
+	}
+
+	/* Succeeded: the object, with what it needs, bound. */
+	return object;
+
+release:
+	load_recoverable = 0;
+
+	/* Lets go of everything this call mapped. */
+	for (i = 0; i < object_count; i++) {
+		member = object_at(i);
+		if (member->active && member->loading)
+			release_object(member);
+	}
+
+	/* Leaves the first failure's message for dlerror(). */
+	set_loader_error(load_failure);
+	load_failure_pending = 0;
+
+	/* Reports that nothing was loaded. */
+	return NULL;
 }
 
 /*
@@ -1885,6 +2022,8 @@ __rtld_dl_iterate_phdr(
 	const Elf_Phdr *phdr;
 	unsigned index;
 	unsigned count;
+	unsigned active;
+	unsigned loading;
 	int result;
 
 	/* Handles the callback availability. */
@@ -1897,7 +2036,13 @@ __rtld_dl_iterate_phdr(
 		object = object_at(index);
 
 		/* Skips an object that is not part of the process now. */
-		if (!object->active || object->unloading)
+		active = __atomic_load_n(&object->active, __ATOMIC_ACQUIRE);
+		if (!active || object->unloading)
+			continue;
+
+		/* Skips one a dlopen() has not finished loading. */
+		loading = __atomic_load_n(&object->loading, __ATOMIC_ACQUIRE);
+		if (loading)
 			continue;
 
 		/* The headers' pointer, read once; NULL only while the slot clears. */
@@ -2063,7 +2208,10 @@ __rtld_dlclose(
 				    "invalid shared-object direct reference");
 			}
 			object->direct_refs--;
-			unload_object_locked(object);
+
+			/* Unloads what nothing uses any more once no handle holds the object. */
+			if (object->direct_refs == 0 && !object->permanent)
+				unload_unused_objects();
 		}
 	}
 	loader_unlock();
@@ -2288,7 +2436,7 @@ rtld_main(
 	 * a symbol is found in them before it is found in a dependency.
 	 */
 	load_preload_objects();
-	load_dependencies();
+	(void)load_dependencies();
 
 	/* Handles the interpreter object condition. */
 	if (interpreter_object->needed_count != 0)
@@ -2347,7 +2495,7 @@ rtld_main(
 		/* Relocates each object loaded at startup. */
 		object = object_at(i);
 		if (object->active)
-			relocate_object(object);
+			(void)relocate_object(object);
 	}
 	populate_static_tls_template();
 
@@ -2608,7 +2756,8 @@ tls_module_at(
 /*
  * Gives a TLS module id: one a module gone left free, else the next one,
  * linking a chunk first when that id starts one.  The loader lock is held;
- * the caller writes the module and counts the id (register_tls_module).
+ * the caller writes the module and counts the id (register_tls_module).  0 when
+ * there is no memory for the chunk.
  */
 static uintptr_t
 tls_module_new_id(
@@ -2630,8 +2779,10 @@ tls_module_new_id(
 	id = tls_module_count + 1U;
 	if (id % RTLD_TLS_CHUNK == 0) {
 		chunk = tls_map(sizeof(*chunk));
-		if (chunk == NULL)
-			rtld_fatal("cannot allocate TLS module table");
+		if (chunk == NULL) {
+			(void)load_failed("cannot allocate TLS module table");
+			return 0;
+		}
 
 		/* Published after the last, before the id is counted. */
 		__atomic_store_n(&tls_chunk_last->next, chunk, __ATOMIC_RELEASE);
@@ -2955,13 +3106,17 @@ static_tls_displacement(
 	const struct rtld_tls_module *module;
 
 	/* Handles the owner availability. */
-	if (owner == NULL || owner->tls_module_id == 0)
-		rtld_fatal("TLS module is unavailable");
+	if (owner == NULL || owner->tls_module_id == 0) {
+		(void)load_failed("TLS module is unavailable");
+		return 0;
+	}
 	module = tls_module_at(owner->tls_module_id);
 
 	/* Handles a module that is not part of the static area. */
-	if (!module->is_static)
-		rtld_fatal("initial-exec TLS needs a startup-loaded module");
+	if (!module->is_static) {
+		(void)load_failed("initial-exec TLS needs a startup-loaded module");
+		return 0;
+	}
 
 #if defined(RTLD_TLS_VARIANT_I)
 	/* Reports the distance above the thread pointer. */
@@ -3015,10 +3170,10 @@ initialize_group(
 	int released;
 
 	/*
-	 * The extra direct reference keeps the object, and through its
-	 * dependency counts everything it needs, mapped while constructors run:
-	 * one may open the object and close it again, or open a library that
-	 * needs it and close that, as another thread may.
+	 * The extra direct reference keeps the object, and everything it needs or
+	 * binds, mapped while constructors run: one may open the object and close
+	 * it again, or open a library that needs it and close that, as another
+	 * thread may.
 	 */
 	object->direct_refs++;
 
@@ -3598,7 +3753,7 @@ validate_file_programs(
 		end = page_ceil((uintptr_t)(phdr[i].p_vaddr + phdr[i].p_memsz));
 		for (j = 0; j < i; j++) {
 			/* Handles the phdr condition. */
-			if (phdr[j].p_type != PT_LOAD)
+			if (phdr[j].p_type != PT_LOAD || phdr[j].p_memsz == 0)
 				continue;
 			other_start = page_floor((uintptr_t)phdr[j].p_vaddr);
 			other_end = page_ceil(
@@ -3661,25 +3816,33 @@ load_object(
 	unsigned i;
 
 	/* Handles the name availability. */
-	if (name == NULL || name[0] == '\0')
-		rtld_fatal("empty dependency name");
+	if (name == NULL || name[0] == '\0') {
+		(void)load_failed("empty dependency name");
+		return NULL;
+	}
 	length = rtld_strlen(name);
 
 	/* Checks the current data length. */
-	if (length >= RTLD_PATH_MAX)
-		rtld_fatal("dependency name too long");
+	if (length >= RTLD_PATH_MAX) {
+		(void)load_failed("dependency name too long");
+		return NULL;
+	}
 
 	/* Process each remaining element. */
 	for (i = 0; i < length; i++) {
 		/* Validates the current name. */
-		if (name[i] == '/')
-			rtld_fatal("dependency path must be a bare name");
+		if (name[i] == '/') {
+			(void)load_failed("dependency path must be a bare name");
+			return NULL;
+		}
 	}
 	fd = open_dependency(name, length, requester, path);
 
 	/* Handles an operation failure. */
-	if (raw_error(fd))
-		dependency_fatal("cannot open dependency", name, requester);
+	if (raw_error(fd)) {
+		(void)load_failed_dependency("cannot open dependency", name, requester);
+		return NULL;
+	}
 
 	/* Maps the file found. */
 	object = load_object_file(fd, path, requester);
@@ -3705,8 +3868,10 @@ load_object_path(
 
 	/* Opens the file itself. */
 	fd = syscall6(KERN_SYS_open, (uintptr_t)path, O_RDONLY, 0, 0, 0, 0);
-	if (raw_error(fd))
-		rtld_fatal("cannot open shared object");
+	if (raw_error(fd)) {
+		(void)load_failed("cannot open shared object");
+		return NULL;
+	}
 
 	/* Maps the file. */
 	object = load_object_file(fd, path, NULL);
@@ -3824,6 +3989,7 @@ load_object_file(
 	size_t phdr_mapping;
 	unsigned i;
 	uintptr_t minimum;
+	int failed;
 
 	minimum = UINTPTR_MAX;
 
@@ -3832,8 +3998,11 @@ load_object_file(
 			  0, 0, 0, 0);
 
 	/* Handles an operation failure. */
-	if (raw_error(result) || status.st_size < (off_t)sizeof(header))
-		dependency_fatal("cannot stat dependency", path, requester);
+	if (raw_error(result) || status.st_size < (off_t)sizeof(header)) {
+		(void)syscall6(KERN_SYS_close, (uintptr_t)fd, 0, 0, 0, 0, 0);
+		(void)load_failed_dependency("cannot stat dependency", path, requester);
+		return NULL;
+	}
 	existing = find_identity(&status);
 
 	/* Handles the existing availability. */
@@ -3851,8 +4020,11 @@ load_object_file(
 	    !valid_elf_header(&header, ET_DYN) ||
 	    header.e_phoff > (Elf_Off)status.st_size ||
 	    header.e_phnum >
-		((Elf_Off)status.st_size - header.e_phoff) / sizeof(Elf_Phdr))
-		dependency_fatal("invalid dependency ELF header", path, requester);
+		((Elf_Off)status.st_size - header.e_phoff) / sizeof(Elf_Phdr)) {
+		(void)syscall6(KERN_SYS_close, (uintptr_t)fd, 0, 0, 0, 0, 0);
+		(void)load_failed_dependency("invalid dependency ELF header", path, requester);
+		return NULL;
+	}
 
 	/* The program headers, in a mapping of their own when they are many. */
 	phdr = read_program_headers((int)fd,
@@ -3860,19 +4032,31 @@ load_object_file(
 				    room,
 				    RTLD_PROGRAM_INLINE,
 				    &phdr_mapping);
-	if (phdr == NULL)
-		rtld_fatal("cannot read dependency headers");
+	if (phdr == NULL) {
+		(void)syscall6(KERN_SYS_close, (uintptr_t)fd, 0, 0, 0, 0, 0);
+		(void)load_failed("cannot read dependency headers");
+		return NULL;
+	}
 
-	/* Handles a failed validate file programs operation. */
-	if (validate_file_programs(&header, phdr, status.st_size) != 0)
-		rtld_fatal("invalid shared object program headers");
+	/* Refuses headers that do not check. */
+	failed = validate_file_programs(&header, phdr, status.st_size);
+	if (failed != 0) {
+		(void)load_failed("invalid shared object program headers");
+		goto release_headers;
+	}
+
+	/* A slot for the object; one not yet loaded is let go with the load. */
 	object = new_object_absolute(path);
+	if (object == NULL)
+		goto release_headers;
 	object->loader_parent = requester;
 	object->type = ET_DYN;
 	object->device = status.st_dev;
 	object->inode = status.st_ino;
 	object->has_identity = 1;
-	object_set_programs(object, phdr, header.e_phnum);
+	failed = object_set_programs(object, phdr, header.e_phnum);
+	if (failed != 0)
+		goto release_headers;
 	if (phdr_mapping != 0)
 		tls_unmap(phdr, phdr_mapping);
 
@@ -3892,20 +4076,36 @@ load_object_file(
 	 * a hole too small for the segments after it, which then could not be
 	 * mapped.
 	 */
-	object_reserve_span(object, minimum);
+	failed = object_reserve_span(object, minimum);
+	if (failed != 0)
+		goto close_file;
 
 	/* Each load segment, into its place in the span. */
 	for (i = 0; i < object->phnum; i++) {
 		/* A load segment with memory. */
 		if (object->phdr[i].p_type == PT_LOAD &&
-		    object->phdr[i].p_memsz != 0)
-			map_one_segment(object, (int)fd, &object->phdr[i]);
+		    object->phdr[i].p_memsz != 0) {
+			failed = map_one_segment(object, (int)fd, &object->phdr[i]);
+			if (failed != 0)
+				goto close_file;
+		}
 	}
 	(void)syscall6(KERN_SYS_close, (uintptr_t)fd, 0, 0, 0, 0, 0);
-	parse_dynamic(object);
+	failed = parse_dynamic(object);
+	if (failed != 0)
+		return NULL;
 
 	/* Returns the computed result. */
 	return object;
+
+release_headers:
+	if (phdr_mapping != 0)
+		tls_unmap(phdr, phdr_mapping);
+close_file:
+	(void)syscall6(KERN_SYS_close, (uintptr_t)fd, 0, 0, 0, 0, 0);
+
+	/* Reports that the file was not loaded; what was mapped goes with the load. */
+	return NULL;
 }
 
 /* Supports the open dependency operation. */
@@ -4122,6 +4322,7 @@ new_object(
 {
 	struct rtld_object *object;
 	unsigned i;
+	int status;
 
 	/* A slot no object uses now. */
 	object = NULL;
@@ -4135,19 +4336,29 @@ new_object(
 	/* None: the next one, in a new chunk when the last is full (the first is static). */
 	if (i == object_count) {
 		/* Links a chunk when every slot of the last is counted. */
-		if (object_count != 0 && object_count % RTLD_OBJECT_CHUNK == 0)
-			object_chunk_grow();
+		if (object_count != 0 && object_count % RTLD_OBJECT_CHUNK == 0) {
+			status = object_chunk_grow();
+			if (status != 0)
+				return NULL;
+		}
 
 		/* Counts the slot after its chunk is linked. */
 		object = &object_chunk_last->slots[object_count % RTLD_OBJECT_CHUNK];
 		__atomic_store_n(&object_count, object_count + 1U, __ATOMIC_RELEASE);
 	}
 	object_clear(object);
-	object->active = 1;
+
+	/* Marked as not yet loaded before dl_iterate_phdr can see it. */
+	object->loading = (unsigned)load_recoverable;
+	__atomic_store_n(&object->active, 1U, __ATOMIC_RELEASE);
 	object->generation = next_object_generation++;
 
-	/* A walk of the loaded objects reports this as one more addition. */
-	rtld_object_generation++;
+	/*
+	 * A walk of the loaded objects reports this as one more addition: at
+	 * once at startup, and once dlopen() has succeeded.
+	 */
+	if (!load_recoverable)
+		rtld_object_generation++;
 
 	/* Handles the next object generation condition. */
 	if (next_object_generation == 0)
@@ -4182,20 +4393,23 @@ object_at(
  * Links one more chunk to the object table: mapped zeroed and published
  * before any of its slots is counted.
  */
-static void
+static int
 object_chunk_grow(
 	void)
 {
 	struct rtld_object_chunk *chunk;
 
-	/* The chunk; without memory the process cannot go on (WS140 U2). */
+	/* The chunk. */
 	chunk = tls_map(sizeof(*chunk));
 	if (chunk == NULL)
-		rtld_fatal("cannot allocate shared-object table");
+		return load_failed("cannot allocate shared-object table");
 
 	/* Links it after the last chunk before any of its slots is counted. */
 	__atomic_store_n(&object_chunk_last->next, chunk, __ATOMIC_RELEASE);
 	object_chunk_last = chunk;
+
+	/* Succeeded: a new chunk is linked. */
+	return 0;
 }
 
 /*
@@ -4222,10 +4436,12 @@ program_table_take(
 		}
 	}
 
-	/* A new one; without memory the process cannot go on (WS140 U2). */
+	/* A new one. */
 	table = tls_map(size);
-	if (table == NULL)
-		rtld_fatal("cannot allocate program-header table");
+	if (table == NULL) {
+		(void)load_failed("cannot allocate program-header table");
+		return NULL;
+	}
 
 	/* Records the size mapped, for reuse. */
 	table->size = page_ceil(size);
@@ -4239,7 +4455,7 @@ program_table_take(
  * otherwise in one mapping that also holds the records of the mappings
  * its segments get (two a header at most).
  */
-static void
+static int
 object_set_programs(
 	struct rtld_object *object,
 	const Elf_Phdr *phdr,
@@ -4252,7 +4468,6 @@ object_set_programs(
 	size_t size;
 
 	/* Few enough: the room inside the object, which object_clear set. */
-	object->phnum = phnum;
 	if (phnum > RTLD_PROGRAM_INLINE) {
 		/* The head, the headers, then the mappings' starts and sizes. */
 		headers_size = (size_t)phnum * sizeof(Elf_Phdr);
@@ -4260,6 +4475,8 @@ object_set_programs(
 		size = sizeof(*table) + headers_size + starts_size +
 		    2U * (size_t)phnum * sizeof(size_t);
 		table = program_table_take(size);
+		if (table == NULL)
+			return -1;
 
 		/* The object's tables are in the table from now on. */
 		data = (unsigned char *)(void *)(table + 1);
@@ -4272,14 +4489,19 @@ object_set_programs(
 	}
 
 	/* Copies the headers into the object's room or its table. */
+	object->phnum = phnum;
 	rtld_memcpy(object->phdr, phdr, (size_t)phnum * sizeof(Elf_Phdr));
+
+	/* Succeeded: the object has its headers. */
+	return 0;
 }
 
 /*
  * Reads an ELF file's program headers (the header checked their place
  * against the file): into the caller's room when they fit, otherwise into
  * a mapping of their own, whose size is put in *mapping_size (0 for the
- * caller's room).  Returns the headers, or NULL when the file is short.
+ * caller's room).  Returns the headers, or NULL when the file is short or there
+ * is no memory for them.
  */
 static Elf_Phdr *
 read_program_headers(
@@ -4300,7 +4522,7 @@ read_program_headers(
 	if (header->e_phnum > room_count) {
 		headers = tls_map(size);
 		if (headers == NULL)
-			rtld_fatal("cannot allocate program headers");
+			return NULL;
 		*mapping_size = size;
 	}
 
@@ -4353,8 +4575,10 @@ tlsdesc_slot(
 	chunk = object->tlsdesc_last;
 	if (chunk == NULL || chunk->used == RTLD_TLSDESC_CHUNK) {
 		chunk = tls_map(sizeof(*chunk));
-		if (chunk == NULL)
-			rtld_fatal("cannot allocate TLSDESC arguments");
+		if (chunk == NULL) {
+			(void)load_failed("cannot allocate TLSDESC arguments");
+			return NULL;
+		}
 
 		/* Links it first, or after the last. */
 		if (object->tlsdesc_last == NULL)
@@ -4424,7 +4648,7 @@ object_tables_release(
  * offsets.  The entries are counted as parse_dynamic reads them, up to
  * the first DT_NULL.
  */
-static void
+static int
 object_reserve_needed(
 	struct rtld_object *object)
 {
@@ -4447,13 +4671,13 @@ object_reserve_needed(
 
 	/* Few enough for the room inside the object. */
 	if (count <= RTLD_NEEDED_INLINE)
-		return;
+		return 0;
 
-	/* A table; without memory the process cannot go on (WS140 U2). */
+	/* A table. */
 	size = count * (sizeof(struct rtld_object *) + sizeof(uint32_t));
 	table = tls_map(size);
 	if (table == NULL)
-		rtld_fatal("cannot allocate dependency table");
+		return load_failed("cannot allocate dependency table");
 
 	/* The objects' pointers first, for their alignment, then the offsets. */
 	object->needed_mapping = table;
@@ -4461,6 +4685,9 @@ object_reserve_needed(
 	object->needed = (struct rtld_object **)(void *)table;
 	object->needed_offset = (uint32_t *)(void *)
 	    (table + count * sizeof(struct rtld_object *));
+
+	/* Succeeded: there is room for every dependency. */
+	return 0;
 }
 
 /*
@@ -4674,35 +4901,145 @@ new_object_absolute(
 }
 
 /*
- * Stops the program for a dependency that cannot be loaded, naming the file
- * and the object that needed it (for a failure the user must act on, the
- * name of the missing library is what tells which one it is).  The exit
- * status is 127, as rtld_fatal's.
+ * Starts the message of a failure.  One that ends the process is written as it
+ * is built, after the loader's name.
  */
 static void
-dependency_fatal(
+load_failure_begin(
+	void)
+{
+	/* A message for dlerror() carries no name of the loader. */
+	if (!load_recoverable)
+		rtld_debug("ld.so: ");
+}
+
+/* Adds text to the message of a failure; only the first failure of a load is kept. */
+static void
+load_failure_add(
+	const char *text)
+{
+	/* A failure that ends the process writes as it goes. */
+	if (!load_recoverable) {
+		rtld_debug(text);
+		return;
+	}
+
+	/* What failed first is what dlerror() reports. */
+	if (load_failure_pending)
+		return;
+
+	/* Keeps as much as the message of dlerror() holds. */
+	while (*text != '\0' && load_failure_length + 1U < sizeof(load_failure)) {
+		load_failure[load_failure_length] = *text;
+		load_failure_length++;
+		text++;
+	}
+	load_failure[load_failure_length] = '\0';
+}
+
+/*
+ * Ends the message of a failure.  While dlopen() loads, records it and returns
+ * -1; else ends the process with status 127 and does not return.
+ */
+static int
+load_failure_end(
+	void)
+{
+	/* Nothing can go on without what failed. */
+	if (!load_recoverable) {
+		rtld_debug("\n");
+		(void)syscall6(KERN_SYS_exit, 127, 0, 0, 0, 0, 0);
+
+		/* Waits for the exit to take effect. */
+		for (;;) {
+		}
+	}
+
+	/* What is said from now on is left out. */
+	load_failure_pending = 1;
+
+	/* Reports the failure recorded. */
+	return -1;
+}
+
+/* Fails the load, or the process, with a message.  Returns -1. */
+static int
+load_failed(
+	const char *message)
+{
+	int status;
+
+	load_failure_begin();
+	load_failure_add(message);
+	status = load_failure_end();
+
+	/* Reports the failure. */
+	return status;
+}
+
+/*
+ * Fails for a dependency that cannot be loaded, naming the file and the object
+ * that needed it (for a failure the user must act on, the name of the missing
+ * library is what tells which one it is).  Returns -1.
+ */
+static int
+load_failed_dependency(
 	const char *message,
 	const char *name,
 	const struct rtld_object *requester)
 {
-	rtld_debug("ld.so: ");
-	rtld_debug(message);
-	rtld_debug(" \"");
-	rtld_debug(name);
-	rtld_debug("\"");
+	int status;
+
+	load_failure_begin();
+	load_failure_add(message);
+	load_failure_add(" \"");
+	load_failure_add(name);
+	load_failure_add("\"");
 
 	/* The object that needed it, when there is one. */
 	if (requester != NULL) {
-		rtld_debug(" needed by \"");
-		rtld_debug(requester->path);
-		rtld_debug("\"");
+		load_failure_add(" needed by \"");
+		load_failure_add(requester->path);
+		load_failure_add("\"");
 	}
-	rtld_debug("\n");
-	(void)syscall6(KERN_SYS_exit, 127, 0, 0, 0, 0, 0);
+	status = load_failure_end();
 
-	/* Waits for the exit to take effect. */
-	for (;;) {
+	/* Reports the failure. */
+	return status;
+}
+
+/*
+ * Fails for a reference that no object defines, naming the symbol, its version
+ * and the object that refers to it.  Returns -1.
+ */
+static int
+load_failed_symbol(
+	const char *name,
+	const char *version,
+	const struct rtld_object *requester)
+{
+	int status;
+
+	load_failure_begin();
+	load_failure_add("undefined symbol: ");
+	load_failure_add(name != NULL ? name : "(null)");
+
+	/* The version the reference asks for, when it asks for one. */
+	if (version != NULL) {
+		load_failure_add("@");
+		load_failure_add(version);
 	}
+
+	/* The object that refers to it. */
+	if (requester != NULL) {
+		load_failure_add(" needed by \"");
+		load_failure_add(requester->path);
+		load_failure_add("\"");
+	}
+	status = load_failure_end();
+
+	/* Reports the failure. */
+	return status;
 }
 
 /*
@@ -4712,7 +5049,7 @@ dependency_fatal(
  * landed.  The segments are then mapped over it; the reservation is the
  * one mapping the object records, so unloading it unmaps them all.
  */
-static void
+static int
 object_reserve_span(
 	struct rtld_object *object,
 	uintptr_t low)
@@ -4745,19 +5082,25 @@ object_reserve_span(
 			  0);
 	failed = raw_error(mapped);
 	if (failed)
-		rtld_fatal("cannot reserve shared object address range");
+		return load_failed("cannot reserve shared object address range");
 
 	/* Refuses a place below the lowest segment's address, which no base reaches. */
-	if ((uintptr_t)mapped < low)
-		rtld_fatal("invalid shared object load bias");
+	if ((uintptr_t)mapped < low) {
+		/* The range is not recorded yet, so it goes here. */
+		(void)syscall6(KERN_SYS_munmap, (uintptr_t)mapped, (size_t)(high - low), 0, 0, 0, 0);
+		return load_failed("invalid shared object load bias");
+	}
 
 	/* The base, and the reservation as the object's one mapping. */
 	object->base = (uintptr_t)mapped - low;
 	remember_mapping(object, (uintptr_t)mapped, (size_t)(high - low));
+
+	/* Succeeded: the range is reserved. */
+	return 0;
 }
 
 /* Supports the map one segment operation. */
-static void
+static int
 map_one_segment(
 	struct rtld_object *object,
 	int fd,
@@ -4807,7 +5150,7 @@ map_one_segment(
 	if (need_zero && (map_prot & PROT_WRITE) == 0) {
 		/* Handles the map prot condition. */
 		if (map_prot & PROT_EXEC)
-			rtld_fatal("executable BSS segment is unsupported");
+			return load_failed("executable BSS segment is unsupported");
 		map_prot |= PROT_WRITE;
 	}
 
@@ -4818,19 +5161,19 @@ map_one_segment(
 
 		/* Handles an operation failure. */
 		if (raw_error(mapped))
-			rtld_fatal("cannot map shared object segment");
+			return load_failed("cannot map shared object segment");
 	} else {
 		mapped = map_call(requested, memory_map_size, map_prot,
 				  flags | MAP_ANONYMOUS, -1, 0);
 
 		/* Handles an operation failure. */
 		if (raw_error(mapped))
-			rtld_fatal("cannot map shared object BSS");
+			return load_failed("cannot map shared object BSS");
 	}
 
 	/* The segment lands where the span has room for it (MAP_FIXED within the reservation). */
 	if ((uintptr_t)mapped != requested)
-		rtld_fatal("cannot map shared object segment");
+		return load_failed("cannot map shared object segment");
 
 	/* File-backed segments may need additional anonymous BSS pages.
 	 * A pure BSS segment was already mapped in full above. */
@@ -4843,7 +5186,7 @@ map_one_segment(
 
 		/* Handles an operation failure. */
 		if (raw_error(mapped) || (uintptr_t)mapped != anonymous)
-			rtld_fatal("cannot map shared object zero fill");
+			return load_failed("cannot map shared object zero fill");
 	}
 
 	/* Handles the zero condition. */
@@ -4874,8 +5217,11 @@ map_one_segment(
 
 		/* Handles an operation failure. */
 		if (raw_error(result))
-			rtld_fatal("cannot protect shared object segment");
+			return load_failed("cannot protect shared object segment");
 	}
+
+	/* Succeeded: the segment is mapped. */
+	return 0;
 }
 
 /* Supports the segment prot operation. */
@@ -4924,7 +5270,7 @@ remember_mapping(
 }
 
 /* Supports the parse dynamic operation. */
-static void
+static int
 parse_dynamic(
 	struct rtld_object *object)
 {
@@ -4947,6 +5293,8 @@ parse_dynamic(
 	uintptr_t rpath_offset, runpath_offset;
 	uintptr_t rel_value, rela_value, jmprel_value;
 	uintptr_t offset;
+	uintptr_t address;
+	int status;
 
 	relsz = 0;
 	relasz = 0;
@@ -4976,21 +5324,25 @@ parse_dynamic(
 			/* Handles the dynamic availability. */
 			if (object->dynamic != NULL ||
 			    object->phdr[i].p_memsz < sizeof(Elf_Dyn))
-				rtld_fatal("invalid dynamic segment");
+				return load_failed("invalid dynamic segment");
 			object->dynamic = (Elf_Dyn *)object_pointer(
 			    object, object->phdr[i].p_vaddr,
 			    (size_t)object->phdr[i].p_memsz, PF_R);
 			object->dynamic_count =
 			    (size_t)object->phdr[i].p_memsz / sizeof(Elf_Dyn);
+			if (object->dynamic == NULL)
+				return -1;
 		}
 	}
 
 	/* Handles the dynamic availability. */
 	if (object->dynamic == NULL)
-		rtld_fatal("missing dynamic segment");
+		return load_failed("missing dynamic segment");
 
 	/* Room for every dependency, counted before the entries are read. */
-	object_reserve_needed(object);
+	status = object_reserve_needed(object);
+	if (status != 0)
+		return -1;
 
 	/* Process each remaining element. */
 	for (i = 0; i < object->dynamic_count; i++) {
@@ -5034,8 +5386,7 @@ parse_dynamic(
 		case DT_VERDEFNUM:
 			/* Handles the dynamic condition. */
 			if (dynamic->d_un.d_val > UINT32_MAX) {
-				rtld_fatal(
-				    "too many symbol version definitions");
+				return load_failed("too many symbol version definitions");
 			}
 			object->verdef_count = (uint32_t)dynamic->d_un.d_val;
 			break;
@@ -5045,8 +5396,7 @@ parse_dynamic(
 		case DT_VERNEEDNUM:
 			/* Handles the dynamic condition. */
 			if (dynamic->d_un.d_val > UINT32_MAX) {
-				rtld_fatal(
-				    "too many symbol version requirements");
+				return load_failed("too many symbol version requirements");
 			}
 			object->verneed_count = (uint32_t)dynamic->d_un.d_val;
 			break;
@@ -5125,7 +5475,7 @@ parse_dynamic(
 				object->permanent = 1;
 			break;
 		case DT_TEXTREL:
-			rtld_fatal("unsupported dynamic feature");
+			return load_failed("unsupported dynamic feature");
 		default:
 			break;
 		}
@@ -5141,36 +5491,42 @@ parse_dynamic(
 	    init_array_size % sizeof(uintptr_t) != 0 ||
 	    fini_array_size % sizeof(uintptr_t) != 0 ||
 	    preinit_array_size % sizeof(uintptr_t) != 0)
-		rtld_fatal("malformed dynamic table");
+		return load_failed("malformed dynamic table");
 	object->strtab = (const char *)object_pointer(
 	    object, (Elf_Addr)strtab_value, object->strsz, PF_R);
 	object->symtab = (Elf_Sym *)object_pointer(
 	    object, (Elf_Addr)symtab_value, sizeof(Elf_Sym), PF_R);
+	if (load_failure_pending)
+		return -1;
 
 	/* Handles the hash value condition. */
 	if (hash_value != 0) {
 		object->hash = (uint32_t *)object_pointer(
 		    object, (Elf_Addr)hash_value, 2U * sizeof(uint32_t), PF_R);
+		if (object->hash == NULL)
+			return -1;
 
 		/* Checks the current object. */
 		if (object->hash[0] == 0 || object->hash[1] == 0)
-			rtld_fatal("invalid SysV hash");
+			return load_failed("invalid SysV hash");
 		hash_words = 2U;
 
 		/* Checks the current object. */
 		if ((size_t)object->hash[0] > SIZE_MAX - hash_words)
-			rtld_fatal("invalid SysV hash size");
+			return load_failed("invalid SysV hash size");
 		hash_words += object->hash[0];
 
 		/* Checks the current object. */
 		if ((size_t)object->hash[1] > SIZE_MAX - hash_words ||
 		    sizeof(uint32_t) >
 			SIZE_MAX / (hash_words + object->hash[1]))
-			rtld_fatal("invalid SysV hash size");
+			return load_failed("invalid SysV hash size");
 		hash_words += object->hash[1];
 		object->symbol_count = object->hash[1];
-		(void)object_pointer(object, (Elf_Addr)hash_value,
-				     hash_words * sizeof(uint32_t), PF_R);
+		address = object_pointer(object, (Elf_Addr)hash_value,
+					 hash_words * sizeof(uint32_t), PF_R);
+		if (address == 0)
+			return -1;
 	}
 
 	/* Handles the gnu hash value condition. */
@@ -5178,6 +5534,8 @@ parse_dynamic(
 		header =
 		    (uint32_t *)object_pointer(object, (Elf_Addr)gnu_hash_value,
 					       4U * sizeof(uint32_t), PF_R);
+		if (header == NULL)
+			return -1;
 		object->gnu_bucket_count = header[0];
 		object->gnu_symbol_offset = header[1];
 		object->gnu_bloom_count = header[2];
@@ -5191,7 +5549,7 @@ parse_dynamic(
 		    object->gnu_bloom_shift >= sizeof(Elf_Addr) * 8U ||
 		    sizeof(Elf_Addr) > SIZE_MAX / object->gnu_bloom_count ||
 		    sizeof(uint32_t) > SIZE_MAX / object->gnu_bucket_count)
-			rtld_fatal("invalid GNU hash header");
+			return load_failed("invalid GNU hash header");
 		bloom_bytes =
 		    (size_t)object->gnu_bloom_count * sizeof(Elf_Addr);
 		bucket_bytes =
@@ -5199,21 +5557,25 @@ parse_dynamic(
 
 		/* Handles the gnu hash value condition. */
 		if (gnu_hash_value > UINTPTR_MAX - 4U * sizeof(uint32_t))
-			rtld_fatal("GNU hash address overflow");
+			return load_failed("GNU hash address overflow");
 		offset = gnu_hash_value + 4U * sizeof(uint32_t);
 		object->gnu_bloom = (Elf_Addr *)object_pointer(
 		    object, (Elf_Addr)offset, bloom_bytes, PF_R);
+		if (object->gnu_bloom == NULL)
+			return -1;
 
 		/* Checks the current offset. */
 		if (offset > UINTPTR_MAX - bloom_bytes)
-			rtld_fatal("GNU hash address overflow");
+			return load_failed("GNU hash address overflow");
 		offset += bloom_bytes;
 		object->gnu_bucket = (uint32_t *)object_pointer(
 		    object, (Elf_Addr)offset, bucket_bytes, PF_R);
+		if (object->gnu_bucket == NULL)
+			return -1;
 
 		/* Checks the current offset. */
 		if (offset > UINTPTR_MAX - bucket_bytes)
-			rtld_fatal("GNU hash address overflow");
+			return load_failed("GNU hash address overflow");
 		offset += bucket_bytes;
 		chain_bytes = object_readable_bytes(object, (Elf_Addr)offset);
 		chain_capacity = chain_bytes / sizeof(uint32_t);
@@ -5222,6 +5584,8 @@ parse_dynamic(
 		if (chain_capacity != 0) {
 			object->gnu_chain = (uint32_t *)object_pointer(
 			    object, (Elf_Addr)offset, sizeof(uint32_t), PF_R);
+			if (object->gnu_chain == NULL)
+				return -1;
 		}
 
 		/* Process each remaining element. */
@@ -5236,7 +5600,7 @@ parse_dynamic(
 
 			/* Handles the symbol condition. */
 			if (symbol < object->gnu_symbol_offset)
-				rtld_fatal("invalid GNU hash bucket");
+				return load_failed("invalid GNU hash bucket");
 			chain_index =
 			    (size_t)symbol - object->gnu_symbol_offset;
 
@@ -5244,8 +5608,7 @@ parse_dynamic(
 			for (;;) {
 				/* Handles the chain index condition. */
 				if (chain_index >= chain_capacity) {
-					rtld_fatal(
-					    "unterminated GNU hash chain");
+					return load_failed("unterminated GNU hash chain");
 				}
 
 				/* Checks the current object. */
@@ -5254,8 +5617,7 @@ parse_dynamic(
 
 				/* Handles the symbol condition. */
 				if (symbol == UINT32_MAX) {
-					rtld_fatal(
-					    "unterminated GNU hash chain");
+					return load_failed("unterminated GNU hash chain");
 				}
 				symbol++;
 				chain_index++;
@@ -5263,7 +5625,7 @@ parse_dynamic(
 
 			/* Handles the symbol condition. */
 			if (symbol == UINT32_MAX)
-				rtld_fatal("GNU hash symbol count overflow");
+				return load_failed("GNU hash symbol count overflow");
 
 			/* Handles the symbol condition. */
 			if (symbol + 1U > gnu_symbol_count)
@@ -5275,11 +5637,11 @@ parse_dynamic(
 			/* Checks the current object. */
 			if (object->gnu_symbol_offset > object->symbol_count ||
 			    gnu_symbol_count > object->symbol_count)
-				rtld_fatal("GNU and SysV hash disagree");
+				return load_failed("GNU and SysV hash disagree");
 		} else {
 			/* Handles the gnu symbol count condition. */
 			if (gnu_symbol_count == 0)
-				rtld_fatal("empty GNU symbol table");
+				return load_failed("empty GNU symbol table");
 			object->symbol_count = gnu_symbol_count;
 		}
 		chain_capacity =
@@ -5287,56 +5649,68 @@ parse_dynamic(
 
 		/* Handles the chain capacity condition. */
 		if (chain_capacity > SIZE_MAX / sizeof(uint32_t))
-			rtld_fatal("invalid GNU hash chain size");
+			return load_failed("invalid GNU hash chain size");
 
 		/* Handles the chain capacity condition. */
 		if (chain_capacity != 0) {
-			(void)object_pointer(object, (Elf_Addr)offset,
-					     chain_capacity * sizeof(uint32_t),
-					     PF_R);
+			address = object_pointer(object, (Elf_Addr)offset,
+						 chain_capacity * sizeof(uint32_t),
+						 PF_R);
+			if (address == 0)
+				return -1;
 		}
 	}
 
 	/* Checks the current object. */
 	if (object->symbol_count == 0 ||
 	    sizeof(Elf_Sym) > SIZE_MAX / object->symbol_count)
-		rtld_fatal("invalid dynamic symbol count");
-	(void)object_pointer(object, (Elf_Addr)symtab_value,
-			     (size_t)object->symbol_count * sizeof(Elf_Sym),
-			     PF_R);
+		return load_failed("invalid dynamic symbol count");
+	address = object_pointer(object, (Elf_Addr)symtab_value,
+				 (size_t)object->symbol_count * sizeof(Elf_Sym),
+				 PF_R);
+	if (address == 0)
+		return -1;
 
 	/* Handles the verdef value condition. */
 	if ((verdef_value == 0) != (object->verdef_count == 0) ||
 	    (verneed_value == 0) != (object->verneed_count == 0) ||
 	    ((verdef_value != 0 || verneed_value != 0) && versym_value == 0))
-		rtld_fatal("incomplete symbol version tables");
+		return load_failed("incomplete symbol version tables");
 
 	/* Handles the versym value condition. */
 	if (versym_value != 0) {
 		/* Handles the sizeof condition. */
 		if (sizeof(Elf_Versym) > SIZE_MAX / object->symbol_count)
-			rtld_fatal("invalid symbol version table size");
+			return load_failed("invalid symbol version table size");
 		object->versym = (Elf_Versym *)object_pointer(
 		    object, (Elf_Addr)versym_value,
 		    (size_t)object->symbol_count * sizeof(Elf_Versym), PF_R);
+		if (object->versym == NULL)
+			return -1;
 	}
 
 	/* Handles the verdef value condition. */
 	if (verdef_value != 0) {
 		object->verdef_value = (Elf_Addr)verdef_value;
-		validate_verdef(object);
+		status = validate_verdef(object);
+		if (status != 0)
+			return -1;
 	}
 
 	/* Handles the verneed value condition. */
 	if (verneed_value != 0) {
 		object->verneed_value = (Elf_Addr)verneed_value;
-		validate_verneed(object);
+		status = validate_verneed(object);
+		if (status != 0)
+			return -1;
 	}
 
 	/* Handles the rel value condition. */
 	if (rel_value != 0) {
 		object->rel = (Elf_Rel *)object_pointer(
 		    object, (Elf_Addr)rel_value, relsz, PF_R);
+		if (load_failure_pending)
+			return -1;
 		object->rel_count = relsz / sizeof(Elf_Rel);
 	}
 
@@ -5344,6 +5718,8 @@ parse_dynamic(
 	if (rela_value != 0) {
 		object->rela = (Elf_Rela *)object_pointer(
 		    object, (Elf_Addr)rela_value, relasz, PF_R);
+		if (load_failure_pending)
+			return -1;
 		object->rela_count = relasz / sizeof(Elf_Rela);
 	}
 
@@ -5351,6 +5727,8 @@ parse_dynamic(
 	if (jmprel_value != 0) {
 		object->jmprel = (void *)object_pointer(
 		    object, (Elf_Addr)jmprel_value, object->jmprel_size, PF_R);
+		if (object->jmprel == NULL)
+			return -1;
 
 		/* Checks the current object. */
 		if ((object->pltrel == DT_REL &&
@@ -5358,7 +5736,7 @@ parse_dynamic(
 		    (object->pltrel == DT_RELA &&
 		     object->jmprel_size % sizeof(Elf_Rela) != 0) ||
 		    (object->pltrel != DT_REL && object->pltrel != DT_RELA))
-			rtld_fatal("invalid PLT relocations");
+			return load_failed("invalid PLT relocations");
 	}
 	object->init_count = init_array_size / sizeof(uintptr_t);
 	object->fini_count = fini_array_size / sizeof(uintptr_t);
@@ -5366,26 +5744,32 @@ parse_dynamic(
 
 	/* Handles the init array availability. */
 	if (object->init_array != NULL) {
-		(void)object_pointer(
+		address = object_pointer(
 		    object,
 		    (Elf_Addr)((uintptr_t)object->init_array - object->base),
 		    init_array_size, PF_R);
+		if (address == 0)
+			return -1;
 	}
 
 	/* Handles the fini array availability. */
 	if (object->fini_array != NULL) {
-		(void)object_pointer(
+		address = object_pointer(
 		    object,
 		    (Elf_Addr)((uintptr_t)object->fini_array - object->base),
 		    fini_array_size, PF_R);
+		if (address == 0)
+			return -1;
 	}
 
 	/* Handles the preinit array availability. */
 	if (object->preinit_array != NULL) {
-		(void)object_pointer(
+		address = object_pointer(
 		    object,
 		    (Elf_Addr)((uintptr_t)object->preinit_array - object->base),
 		    preinit_array_size, PF_R);
+		if (address == 0)
+			return -1;
 	}
 
 	/* Process each remaining element. */
@@ -5396,7 +5780,7 @@ parse_dynamic(
 		if (offset >= object->strsz ||
 		    !bounded_string(object->strtab + offset,
 				    object->strsz - offset, NULL))
-			rtld_fatal("invalid dependency name");
+			return load_failed("invalid dependency name");
 	}
 
 	/* Handles the rpath offset condition. */
@@ -5405,7 +5789,7 @@ parse_dynamic(
 		if (rpath_offset >= object->strsz ||
 		    !bounded_string(object->strtab + rpath_offset,
 				    object->strsz - rpath_offset, NULL))
-			rtld_fatal("invalid RPATH");
+			return load_failed("invalid RPATH");
 		object->rpath = object->strtab + rpath_offset;
 	}
 
@@ -5415,10 +5799,15 @@ parse_dynamic(
 		if (runpath_offset >= object->strsz ||
 		    !bounded_string(object->strtab + runpath_offset,
 				    object->strsz - runpath_offset, NULL))
-			rtld_fatal("invalid RUNPATH");
+			return load_failed("invalid RUNPATH");
 		object->runpath = object->strtab + runpath_offset;
 	}
-	register_tls_module(object);
+	status = register_tls_module(object);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: the object's tables are found. */
+	return 0;
 }
 
 /* Supports the object pointer operation. */
@@ -5432,13 +5821,17 @@ object_pointer(
 	uintptr_t address;
 
 	/* Handles the uintptr t condition. */
-	if ((uintptr_t)value > UINTPTR_MAX - object->base)
-		rtld_fatal("dynamic pointer overflow");
+	if ((uintptr_t)value > UINTPTR_MAX - object->base) {
+		(void)load_failed("dynamic pointer overflow");
+		return 0;
+	}
 	address = object->base + (uintptr_t)value;
 
 	/* Handles a failed object contains operation. */
-	if (!object_contains(object, address, size, required))
-		rtld_fatal("dynamic pointer outside object");
+	if (!object_contains(object, address, size, required)) {
+		(void)load_failed("dynamic pointer outside object");
+		return 0;
+	}
 
 	/* Returns the computed result. */
 	return address;
@@ -5562,7 +5955,7 @@ object_readable_bytes(
 }
 
 /* Supports the validate verdef operation. */
-static void
+static int
 validate_verdef(
 	struct rtld_object *object)
 {
@@ -5572,6 +5965,7 @@ validate_verdef(
 	uint16_t item;
 	Elf_Addr cursor;
 	uint32_t record;
+	const char *string;
 
 	cursor = object->verdef_value;
 
@@ -5579,6 +5973,8 @@ validate_verdef(
 	for (record = 0; record < object->verdef_count; record++) {
 		definition = (Elf_Verdef *)object_pointer(
 		    object, cursor, sizeof(*definition), PF_R);
+		if (definition == NULL)
+			return -1;
 
 		/* Handles the definition condition. */
 		if (definition->vd_version != VER_DEF_CURRENT ||
@@ -5587,24 +5983,32 @@ validate_verdef(
 		    ((definition->vd_ndx == VER_NDX_GLOBAL) !=
 		     ((definition->vd_flags & VER_FLG_BASE) != 0)) ||
 		    definition->vd_cnt == 0 || definition->vd_aux == 0)
-			rtld_fatal("invalid symbol version definition");
+			return load_failed("invalid symbol version definition");
 
 		/* Process each element required by the operation. */
 		auxiliary = version_offset(cursor, definition->vd_aux);
+		if (load_failure_pending)
+			return -1;
 		for (item = 0; item < definition->vd_cnt; item++) {
 			name = (Elf_Verdaux *)object_pointer(
 			    object, auxiliary, sizeof(*name), PF_R);
-			(void)dynamic_string(object, name->vda_name);
+			if (name == NULL)
+				return -1;
+			string = dynamic_string(object, name->vda_name);
+			if (string == NULL)
+				return -1;
 
 			/* Handles the item condition. */
 			if (item + 1U < definition->vd_cnt) {
 				/* Validates the current name. */
 				if (name->vda_next == 0) {
-					rtld_fatal("truncated symbol version "
+					return load_failed("truncated symbol version "
 						   "definition");
 				}
 				auxiliary =
 				    version_offset(auxiliary, name->vda_next);
+				if (load_failure_pending)
+					return -1;
 			}
 		}
 
@@ -5612,14 +6016,18 @@ validate_verdef(
 		if (record + 1U < object->verdef_count) {
 			/* Handles the definition condition. */
 			if (definition->vd_next == 0) {
-				rtld_fatal(
-				    "truncated symbol version definitions");
+				return load_failed("truncated symbol version definitions");
 			}
 			cursor = version_offset(cursor, definition->vd_next);
+			if (load_failure_pending)
+				return -1;
 		} else if (definition->vd_next != 0) {
-			rtld_fatal("extra symbol version definitions");
+			return load_failed("extra symbol version definitions");
 		}
 	}
+
+	/* Succeeded: the definitions check. */
+	return 0;
 }
 
 /* Supports the version offset operation. */
@@ -5629,8 +6037,10 @@ version_offset(
 	uint32_t offset)
 {
 	/* Handles the Elf Addr condition. */
-	if ((Elf_Addr)offset > (Elf_Addr) ~(Elf_Addr)0 - value)
-		rtld_fatal("symbol version table overflow");
+	if ((Elf_Addr)offset > (Elf_Addr) ~(Elf_Addr)0 - value) {
+		(void)load_failed("symbol version table overflow");
+		return 0;
+	}
 
 	/* Returns the computed result. */
 	return value + (Elf_Addr)offset;
@@ -5645,8 +6055,10 @@ dynamic_string(
 	/* Handles a failed bounded string operation. */
 	if (offset >= object->strsz ||
 	    !bounded_string(object->strtab + offset, object->strsz - offset,
-			    NULL))
-		rtld_fatal("invalid version string");
+			    NULL)) {
+		(void)load_failed("invalid version string");
+		return NULL;
+	}
 
 	/* Returns the computed result. */
 	return object->strtab + offset;
@@ -5678,7 +6090,7 @@ bounded_string(
 }
 
 /* Supports the validate verneed operation. */
-static void
+static int
 validate_verneed(
 	struct rtld_object *object)
 {
@@ -5688,6 +6100,7 @@ validate_verneed(
 	uint16_t item;
 	Elf_Addr cursor;
 	uint32_t record;
+	const char *string;
 
 	cursor = object->verneed_value;
 
@@ -5695,35 +6108,46 @@ validate_verneed(
 	for (record = 0; record < object->verneed_count; record++) {
 		need = (Elf_Verneed *)object_pointer(
 		    object, cursor, sizeof(*need), PF_R);
+		if (need == NULL)
+			return -1;
 
 		/* Handles the need condition. */
 		if (need->vn_version != VER_NEED_CURRENT || need->vn_cnt == 0 ||
 		    need->vn_aux == 0)
-			rtld_fatal("invalid symbol version requirement");
-		(void)dynamic_string(object, need->vn_file);
+			return load_failed("invalid symbol version requirement");
+		string = dynamic_string(object, need->vn_file);
+		if (string == NULL)
+			return -1;
 
 		/* Process each element required by the operation. */
 		auxiliary = version_offset(cursor, need->vn_aux);
+		if (load_failure_pending)
+			return -1;
 		for (item = 0; item < need->vn_cnt; item++) {
 			name = (Elf_Vernaux *)object_pointer(
 			    object, auxiliary, sizeof(*name), PF_R);
+			if (name == NULL)
+				return -1;
 
 			/* Validates the current name. */
 			if ((name->vna_other & VER_NDX_MASK) <= VER_NDX_GLOBAL) {
-				rtld_fatal(
-				    "invalid required symbol version index");
+				return load_failed("invalid required symbol version index");
 			}
-			(void)dynamic_string(object, name->vna_name);
+			string = dynamic_string(object, name->vna_name);
+			if (string == NULL)
+				return -1;
 
 			/* Handles the item condition. */
 			if (item + 1U < need->vn_cnt) {
 				/* Validates the current name. */
 				if (name->vna_next == 0) {
-					rtld_fatal("truncated symbol version "
+					return load_failed("truncated symbol version "
 						   "requirement");
 				}
 				auxiliary =
 				    version_offset(auxiliary, name->vna_next);
+				if (load_failure_pending)
+					return -1;
 			}
 		}
 
@@ -5731,24 +6155,29 @@ validate_verneed(
 		if (record + 1U < object->verneed_count) {
 			/* Handles the need condition. */
 			if (need->vn_next == 0) {
-				rtld_fatal(
-				    "truncated symbol version requirements");
+				return load_failed("truncated symbol version requirements");
 			}
 			cursor = version_offset(cursor, need->vn_next);
+			if (load_failure_pending)
+				return -1;
 		} else if (need->vn_next != 0) {
-			rtld_fatal("extra symbol version requirements");
+			return load_failed("extra symbol version requirements");
 		}
 	}
+
+	/* Succeeded: the requirements check. */
+	return 0;
 }
 
 /* Supports the register tls module operation. */
-static void
+static int
 register_tls_module(
 	struct rtld_object *object)
 {
 	struct rtld_tls_module *module;
 	size_t alignment;
 	uintptr_t id;
+	uintptr_t image;
 	unsigned i;
 
 	/* Process each element required by the operation. */
@@ -5762,7 +6191,7 @@ register_tls_module(
 			    object->phdr[i].p_filesz >
 				object->phdr[i].p_memsz ||
 			    object->phdr[i].p_memsz == 0)
-				rtld_fatal("invalid TLS segment");
+				return load_failed("invalid TLS segment");
 
 			/* Handles the alignment condition. */
 			if (alignment == 0)
@@ -5772,10 +6201,21 @@ register_tls_module(
 			if ((alignment & (alignment - 1U)) != 0 ||
 			    alignment > RTLD_PAGE_SIZE ||
 			    object->phdr[i].p_memsz > KERN_TLS_MEMORY_MAX)
-				rtld_fatal("unsupported TLS alignment or size");
+				return load_failed("unsupported TLS alignment or size");
+
+			/* The initialized part of its block, when it has one. */
+			image = 0;
+			if (object->phdr[i].p_filesz != 0) {
+				image = object_pointer(object, object->phdr[i].p_vaddr,
+						       (size_t)object->phdr[i].p_filesz, PF_R);
+				if (image == 0)
+					return -1;
+			}
 
 			/* A free id, or the next one (WS140). */
 			id = tls_module_new_id();
+			if (id == 0)
+				return -1;
 			object->tls_module_id = id;
 			module = tls_module_at(id);
 			rtld_memset(module, 0, sizeof(*module));
@@ -5787,13 +6227,7 @@ register_tls_module(
 							  (Elf_Addr)(alignment - 1U));
 			module->owner = object;
 
-			/* Handles the module condition. */
-			if (module->file_size != 0) {
-				module->init_image =
-				    (const void *)object_pointer(
-					object, object->phdr[i].p_vaddr,
-					module->file_size, PF_R);
-			}
+			module->init_image = (const void *)image;
 
 			/*
 			 * Marks it active after it is written, then counts a
@@ -5807,6 +6241,9 @@ register_tls_module(
 			tls_generation++;
 		}
 	}
+
+	/* Succeeded: the module is registered, when there is one. */
+	return 0;
 }
 
 /*
@@ -5818,7 +6255,7 @@ register_tls_module(
  * order, for which the ELF gABI asks that the libraries an object names come
  * before the ones those name in turn (breadth first).
  */
-static void
+static int
 load_dependencies(
 	void)
 {
@@ -5836,13 +6273,17 @@ load_dependencies(
 		object->needed_loaded = 1;
 		for (i = 0; i < object->needed_count; i++) {
 			object->needed[i] = load_object(object->strtab + object->needed_offset[i], object);
-			object->needed[i]->dependency_refs++;
+			if (object->needed[i] == NULL)
+				return -1;
 		}
 	}
+
+	/* Succeeded: every object has what it names. */
+	return 0;
 }
 
 /* Supports the relocate object operation. */
-static void
+static int
 relocate_object(
 	struct rtld_object *object)
 {
@@ -5852,20 +6293,25 @@ relocate_object(
 	uint32_t type;
 	uintptr_t start;
 	uintptr_t end;
+	uintptr_t address;
 	intptr_t result;
+	int status;
 
 	/* Checks the current object. */
 	if (object->relocated)
-		return;
+		return 0;
 
 	/* Checks the current object. */
 	if (object->relocating)
-		return;
+		return 0;
 
 	/* Process each remaining element. */
 	object->relocating = 1;
-	for (i = 0; i < object->needed_count; i++)
-		relocate_object(object->needed[i]);
+	for (i = 0; i < object->needed_count; i++) {
+		status = relocate_object(object->needed[i]);
+		if (status != 0)
+			return -1;
+	}
 
 	/* Process each remaining element. */
 	for (i = 0; i < object->rel_count; i++) {
@@ -5874,8 +6320,10 @@ relocate_object(
 		/* Checks the current object. */
 		if (object->relative_done && type == RTLD_RELATIVE)
 			continue;
-		apply_value(object, (uintptr_t)object->rel[i].r_offset, type,
-			    ELF_R_SYM(object->rel[i].r_info), 0, 0);
+		status = apply_value(object, (uintptr_t)object->rel[i].r_offset, type,
+				     ELF_R_SYM(object->rel[i].r_info), 0, 0);
+		if (status != 0)
+			return -1;
 	}
 
 	/* Process each remaining element. */
@@ -5885,9 +6333,11 @@ relocate_object(
 		/* Checks the current object. */
 		if (object->relative_done && type == RTLD_RELATIVE)
 			continue;
-		apply_value(object, (uintptr_t)object->rela[i].r_offset, type,
-			    ELF_R_SYM(object->rela[i].r_info),
-			    (uintptr_t)object->rela[i].r_addend, 1);
+		status = apply_value(object, (uintptr_t)object->rela[i].r_offset, type,
+				     ELF_R_SYM(object->rela[i].r_info),
+				     (uintptr_t)object->rela[i].r_addend, 1);
+		if (status != 0)
+			return -1;
 	}
 
 	/* Handles the jmprel availability. */
@@ -5895,18 +6345,22 @@ relocate_object(
 		/* Process each remaining element. */
 		rel = object->jmprel;
 		for (i = 0; i < object->jmprel_size / sizeof(*rel); i++) {
-			apply_value(object, (uintptr_t)rel[i].r_offset,
-				    ELF_R_TYPE(rel[i].r_info),
-				    ELF_R_SYM(rel[i].r_info), 0, 0);
+			status = apply_value(object, (uintptr_t)rel[i].r_offset,
+					     ELF_R_TYPE(rel[i].r_info),
+					     ELF_R_SYM(rel[i].r_info), 0, 0);
+			if (status != 0)
+				return -1;
 		}
 	} else if (object->jmprel != NULL && object->pltrel == DT_RELA) {
 		/* Process each remaining element. */
 		rela = object->jmprel;
 		for (i = 0; i < object->jmprel_size / sizeof(*rela); i++) {
-			apply_value(object, (uintptr_t)rela[i].r_offset,
-				    ELF_R_TYPE(rela[i].r_info),
-				    ELF_R_SYM(rela[i].r_info),
-				    (uintptr_t)rela[i].r_addend, 1);
+			status = apply_value(object, (uintptr_t)rela[i].r_offset,
+					     ELF_R_TYPE(rela[i].r_info),
+					     ELF_R_SYM(rela[i].r_info),
+					     (uintptr_t)rela[i].r_addend, 1);
+			if (status != 0)
+				return -1;
 		}
 	}
 #if defined(HAL_ARCH_SPARCV9)
@@ -5925,7 +6379,7 @@ relocate_object(
 
 		/* Handles an operation failure. */
 		if (raw_error(result))
-			rtld_fatal("cannot seal SPARC PLT");
+			return load_failed("cannot seal SPARC PLT");
 	}
 #endif
 
@@ -5939,9 +6393,11 @@ relocate_object(
 		/* Checks the current object. */
 		if (object->phdr[i].p_vaddr >
 		    (Elf_Addr)UINTPTR_MAX - object->phdr[i].p_memsz)
-			rtld_fatal("invalid GNU_RELRO range");
-		(void)object_pointer(object, object->phdr[i].p_vaddr,
-				     (size_t)object->phdr[i].p_memsz, PF_R);
+			return load_failed("invalid GNU_RELRO range");
+		address = object_pointer(object, object->phdr[i].p_vaddr,
+					 (size_t)object->phdr[i].p_memsz, PF_R);
+		if (address == 0)
+			return -1;
 		start = page_floor(object->base +
 				   (uintptr_t)object->phdr[i].p_vaddr);
 		end = page_ceil(object->base +
@@ -5952,26 +6408,31 @@ relocate_object(
 
 		/* Handles an operation failure. */
 		if (raw_error(result)) {
-			rtld_debug("ld.so: GNU_RELRO mprotect failed for ");
-			rtld_debug(object->path);
+			load_failure_begin();
+			load_failure_add("cannot protect GNU_RELRO of \"");
+			load_failure_add(object->path);
+			load_failure_add("\"");
 
-			/* Checks the operation result. */
+			/* Says why, for the errors the call gives. */
 			if (result == -3)
-				rtld_debug(" (EINVAL)");
+				load_failure_add(" (EINVAL)");
 			else if (result == -4)
-				rtld_debug(" (ENOMEM)");
+				load_failure_add(" (ENOMEM)");
 			else if (result == -25)
-				rtld_debug(" (EACCES)");
-			rtld_debug("\n");
-			rtld_fatal("cannot protect GNU_RELRO");
+				load_failure_add(" (EACCES)");
+			status = load_failure_end();
+			return status;
 		}
 	}
 	object->relocating = 0;
 	object->relocated = 1;
+
+	/* Succeeded: the object is bound. */
+	return 0;
 }
 
 /* Supports the apply value operation. */
-static void
+static int
 apply_value(
 	struct rtld_object *object,
 	uintptr_t offset,
@@ -5984,6 +6445,9 @@ apply_value(
 	uintptr_t *where;
 	struct rtld_object *tls_owner;
 	Elf_Sym *tls_symbol;
+#if defined(HAL_ARCH_X86_64) || defined(HAL_ARCH_ARM64)
+	int status;
+#endif
 
 	symbol = 0;
 	tls_owner = NULL;
@@ -5993,47 +6457,47 @@ apply_value(
 
 	/* Handles the type condition. */
 	if (type == R_386_NONE)
-		return;
+		return 0;
 #elif defined(HAL_ARCH_X86_64)
 
 	/* Handles the type condition. */
 	if (type == R_X86_64_NONE)
-		return;
+		return 0;
 #elif defined(HAL_ARCH_ARM64)
 
 	/* Handles the type condition. */
 	if (type == R_AARCH64_NONE)
-		return;
+		return 0;
 #elif defined(HAL_ARCH_SPARCV9)
 
 	/* Handles the type condition. */
 	if (type == R_SPARC_NONE)
-		return;
+		return 0;
 #elif defined(HAL_ARCH_RISCV64)
 
 	/* A NONE relocation has nothing to do. */
 	if (type == R_RISCV_NONE)
-		return;
+		return 0;
 #elif defined(HAL_ARCH_ARMV7)
 
 	/* A NONE relocation has nothing to do. */
 	if (type == R_ARM_NONE)
-		return;
+		return 0;
 #elif defined(HAL_ARCH_PPC32)
 
 	/* A NONE relocation has nothing to do. */
 	if (type == R_PPC_NONE)
-		return;
+		return 0;
 #elif defined(HAL_ARCH_PPC64)
 
 	/* A NONE relocation has nothing to do. */
 	if (type == R_PPC64_NONE)
-		return;
+		return 0;
 #endif
 
 	/* Checks the current offset. */
 	if (offset > UINTPTR_MAX - object->base)
-		rtld_fatal("relocation target overflow");
+		return load_failed("relocation target overflow");
 	address = object->base + offset;
 
 	/* Handles a failed relocation target writable operation. */
@@ -6042,7 +6506,7 @@ apply_value(
 			     type == R_SPARC_JMP_SLOT ? 8U * sizeof(uint32_t) :
 #endif
 						      sizeof(uintptr_t)))
-		rtld_fatal("relocation target is not writable");
+		return load_failed("relocation target is not writable");
 	where = (uintptr_t *)address;
 
 	/* Handles the rela condition. */
@@ -6055,11 +6519,11 @@ apply_value(
 	switch (type) {
 	case R_386_NONE:
 		/* Returns the computed result. */
-		return;
+		return 0;
 	case R_386_RELATIVE:
 		/* Handles the symbol index condition. */
 		if (symbol_index != 0)
-			rtld_fatal("invalid relative relocation");
+			return load_failed("invalid relative relocation");
 		value = object->base + addend;
 		break;
 	case R_386_32:
@@ -6084,7 +6548,7 @@ apply_value(
 
 		/* Handles the tls owner availability. */
 		if (tls_owner == NULL || tls_owner->tls_module_id == 0)
-			rtld_fatal("TLS module is unavailable");
+			return load_failed("TLS module is unavailable");
 		value = tls_owner->tls_module_id;
 		break;
 	case R_386_TLS_DTPOFF32:
@@ -6093,11 +6557,11 @@ apply_value(
 
 		/* Handles the tls symbol availability. */
 		if (tls_symbol == NULL || tls_owner->tls_module_id == 0)
-			rtld_fatal("TLS symbol is unavailable");
+			return load_failed("TLS symbol is unavailable");
 		value = (uintptr_t)tls_symbol->st_value + addend;
 		break;
 	default:
-		rtld_fatal("unsupported i386 relocation");
+		return load_failed("unsupported i386 relocation");
 	}
 #elif defined(HAL_ARCH_X86_64)
 
@@ -6105,11 +6569,11 @@ apply_value(
 	switch (type) {
 	case R_X86_64_NONE:
 		/* Returns the computed result. */
-		return;
+		return 0;
 	case R_X86_64_RELATIVE:
 		/* Handles the symbol index condition. */
 		if (symbol_index != 0)
-			rtld_fatal("invalid relative relocation");
+			return load_failed("invalid relative relocation");
 		value = object->base + addend;
 		break;
 	case R_X86_64_64:
@@ -6130,7 +6594,7 @@ apply_value(
 
 		/* Handles the tls owner availability. */
 		if (tls_owner == NULL || tls_owner->tls_module_id == 0)
-			rtld_fatal("TLS module is unavailable");
+			return load_failed("TLS module is unavailable");
 		value = tls_owner->tls_module_id;
 		break;
 	case R_X86_64_DTPOFF64:
@@ -6139,7 +6603,7 @@ apply_value(
 
 		/* Handles the tls symbol availability. */
 		if (tls_symbol == NULL || tls_owner->tls_module_id == 0)
-			rtld_fatal("TLS symbol is unavailable");
+			return load_failed("TLS symbol is unavailable");
 		value = (uintptr_t)tls_symbol->st_value + addend;
 		break;
 	case R_X86_64_TPOFF64:
@@ -6153,18 +6617,18 @@ apply_value(
 
 			/* Handles the tls symbol availability. */
 			if (tls_symbol == NULL)
-				rtld_fatal("TLS symbol is unavailable");
+				return load_failed("TLS symbol is unavailable");
 			value = (uintptr_t)tls_symbol->st_value;
 		}
 		value += static_tls_displacement(tls_owner) + addend;
 		break;
 	case R_X86_64_TLSDESC:
-		install_tlsdesc(object, address, symbol_index, addend);
+		status = install_tlsdesc(object, address, symbol_index, addend);
 
 		/* Returns the computed result. */
-		return;
+		return status;
 	default:
-		rtld_fatal("unsupported amd64 relocation");
+		return load_failed("unsupported amd64 relocation");
 	}
 #elif defined(HAL_ARCH_ARM64)
 
@@ -6172,11 +6636,11 @@ apply_value(
 	switch (type) {
 	case R_AARCH64_NONE:
 		/* Returns the computed result. */
-		return;
+		return 0;
 	case R_AARCH64_RELATIVE:
 		/* Handles the symbol index condition. */
 		if (symbol_index != 0)
-			rtld_fatal("invalid relative relocation");
+			return load_failed("invalid relative relocation");
 		value = object->base + addend;
 		break;
 	case R_AARCH64_ABS64:
@@ -6197,7 +6661,7 @@ apply_value(
 
 		/* Handles the tls owner availability. */
 		if (tls_owner == NULL || tls_owner->tls_module_id == 0)
-			rtld_fatal("TLS module is unavailable");
+			return load_failed("TLS module is unavailable");
 		value = tls_owner->tls_module_id;
 		break;
 	case R_AARCH64_TLS_DTPREL64:
@@ -6206,7 +6670,7 @@ apply_value(
 
 		/* Handles the tls symbol availability. */
 		if (tls_symbol == NULL || tls_owner->tls_module_id == 0)
-			rtld_fatal("TLS symbol is unavailable");
+			return load_failed("TLS symbol is unavailable");
 		value = (uintptr_t)tls_symbol->st_value + addend;
 		break;
 	case R_AARCH64_TLS_TPREL64:
@@ -6223,18 +6687,18 @@ apply_value(
 
 			/* Handles the tls symbol availability. */
 			if (tls_symbol == NULL)
-				rtld_fatal("TLS symbol is unavailable");
+				return load_failed("TLS symbol is unavailable");
 			value = (uintptr_t)tls_symbol->st_value;
 		}
 		value += static_tls_displacement(tls_owner) + addend;
 		break;
 	case R_AARCH64_TLSDESC:
-		install_tlsdesc(object, address, symbol_index, addend);
+		status = install_tlsdesc(object, address, symbol_index, addend);
 
 		/* Returns the computed result. */
-		return;
+		return status;
 	default:
-		rtld_fatal("unsupported aarch64 relocation");
+		return load_failed("unsupported aarch64 relocation");
 	}
 #elif defined(HAL_ARCH_SPARCV9)
 
@@ -6242,11 +6706,11 @@ apply_value(
 	switch (type) {
 	case R_SPARC_NONE:
 		/* Returns the computed result. */
-		return;
+		return 0;
 	case R_SPARC_RELATIVE:
 		/* Handles the symbol index condition. */
 		if (symbol_index != 0)
-			rtld_fatal("invalid relative relocation");
+			return load_failed("invalid relative relocation");
 		value = object->base + addend;
 		break;
 	case R_SPARC_64:
@@ -6258,10 +6722,12 @@ apply_value(
 		break;
 	case R_SPARC_JMP_SLOT:
 		value = resolve_relocation_symbol(object, symbol_index);
+		if (load_failure_pending)
+			return -1;
 		sparcv9_patch_jmp_slot((uint32_t *)where, value);
 
 		/* Returns the computed result. */
-		return;
+		return 0;
 	case R_SPARC_TLS_DTPMOD64:
 		/* Handles the symbol index condition. */
 		if (symbol_index == 0)
@@ -6272,7 +6738,7 @@ apply_value(
 
 		/* Handles the tls owner availability. */
 		if (tls_owner == NULL || tls_owner->tls_module_id == 0)
-			rtld_fatal("TLS module is unavailable");
+			return load_failed("TLS module is unavailable");
 		value = tls_owner->tls_module_id;
 		break;
 	case R_SPARC_TLS_DTPOFF64:
@@ -6281,11 +6747,11 @@ apply_value(
 
 		/* Handles the tls symbol availability. */
 		if (tls_symbol == NULL || tls_owner->tls_module_id == 0)
-			rtld_fatal("TLS symbol is unavailable");
+			return load_failed("TLS symbol is unavailable");
 		value = (uintptr_t)tls_symbol->st_value + addend;
 		break;
 	default:
-		rtld_fatal("unsupported sparcv9 relocation");
+		return load_failed("unsupported sparcv9 relocation");
 	}
 #elif defined(HAL_ARCH_RISCV64)
 
@@ -6299,11 +6765,11 @@ apply_value(
 	switch (type) {
 	case R_RISCV_NONE:
 		/* Nothing to apply. */
-		return;
+		return 0;
 	case R_RISCV_RELATIVE:
 		/* A relative relocation names no symbol. */
 		if (symbol_index != 0)
-			rtld_fatal("invalid relative relocation");
+			return load_failed("invalid relative relocation");
 
 		/* The object's load address plus the addend. */
 		value = object->base + addend;
@@ -6327,7 +6793,7 @@ apply_value(
 
 		/* Refuses an owner without a TLS module. */
 		if (tls_owner == NULL || tls_owner->tls_module_id == 0)
-			rtld_fatal("TLS module is unavailable");
+			return load_failed("TLS module is unavailable");
 
 		/* The owner's module number. */
 		value = tls_owner->tls_module_id;
@@ -6338,7 +6804,7 @@ apply_value(
 
 		/* Refuses a symbol without a TLS module. */
 		if (tls_symbol == NULL || tls_owner->tls_module_id == 0)
-			rtld_fatal("TLS symbol is unavailable");
+			return load_failed("TLS symbol is unavailable");
 
 		/* The symbol's offset in its module's block, less the bias. */
 		value = (uintptr_t)tls_symbol->st_value + addend - RTLD_DTV_OFFSET;
@@ -6353,7 +6819,7 @@ apply_value(
 
 			/* Refuses a symbol that did not resolve. */
 			if (tls_symbol == NULL)
-				rtld_fatal("TLS symbol is unavailable");
+				return load_failed("TLS symbol is unavailable");
 			value = (uintptr_t)tls_symbol->st_value;
 		}
 
@@ -6361,7 +6827,7 @@ apply_value(
 		value += static_tls_displacement(tls_owner) + addend;
 		break;
 	default:
-		rtld_fatal("unsupported riscv64 relocation");
+		return load_failed("unsupported riscv64 relocation");
 	}
 #elif defined(HAL_ARCH_ARMV7)
 
@@ -6376,11 +6842,11 @@ apply_value(
 	switch (type) {
 	case R_ARM_NONE:
 		/* Nothing to apply. */
-		return;
+		return 0;
 	case R_ARM_RELATIVE:
 		/* A relative relocation names no symbol. */
 		if (symbol_index != 0)
-			rtld_fatal("invalid relative relocation");
+			return load_failed("invalid relative relocation");
 
 		/* The object's load address plus the addend. */
 		value = object->base + addend;
@@ -6405,7 +6871,7 @@ apply_value(
 
 		/* Refuses an owner without a TLS module. */
 		if (tls_owner == NULL || tls_owner->tls_module_id == 0)
-			rtld_fatal("TLS module is unavailable");
+			return load_failed("TLS module is unavailable");
 
 		/* The owner's module number. */
 		value = tls_owner->tls_module_id;
@@ -6416,13 +6882,13 @@ apply_value(
 
 		/* Refuses a symbol without a TLS module. */
 		if (tls_symbol == NULL || tls_owner->tls_module_id == 0)
-			rtld_fatal("TLS symbol is unavailable");
+			return load_failed("TLS symbol is unavailable");
 
 		/* The symbol's offset in its module's block plus the addend. */
 		value = (uintptr_t)tls_symbol->st_value + addend;
 		break;
 	default:
-		rtld_fatal("unsupported armv7 relocation");
+		return load_failed("unsupported armv7 relocation");
 	}
 #elif defined(HAL_ARCH_PPC32)
 
@@ -6437,11 +6903,11 @@ apply_value(
 	switch (type) {
 	case R_PPC_NONE:
 		/* Nothing to apply. */
-		return;
+		return 0;
 	case R_PPC_RELATIVE:
 		/* A relative relocation names no symbol. */
 		if (symbol_index != 0)
-			rtld_fatal("invalid relative relocation");
+			return load_failed("invalid relative relocation");
 
 		/* The object's load address plus the addend. */
 		value = object->base + addend;
@@ -6467,7 +6933,7 @@ apply_value(
 
 		/* Refuses an owner without a TLS module. */
 		if (tls_owner == NULL || tls_owner->tls_module_id == 0)
-			rtld_fatal("TLS module is unavailable");
+			return load_failed("TLS module is unavailable");
 
 		/* The owner's module number. */
 		value = tls_owner->tls_module_id;
@@ -6478,13 +6944,13 @@ apply_value(
 
 		/* Refuses a symbol without a TLS module. */
 		if (tls_symbol == NULL || tls_owner->tls_module_id == 0)
-			rtld_fatal("TLS symbol is unavailable");
+			return load_failed("TLS symbol is unavailable");
 
 		/* The symbol's offset in its module's block, less the bias. */
 		value = (uintptr_t)tls_symbol->st_value + addend - RTLD_DTV_OFFSET;
 		break;
 	default:
-		rtld_fatal("unsupported ppc32 relocation");
+		return load_failed("unsupported ppc32 relocation");
 	}
 #elif defined(HAL_ARCH_PPC64)
 
@@ -6499,11 +6965,11 @@ apply_value(
 	switch (type) {
 	case R_PPC64_NONE:
 		/* Nothing to apply. */
-		return;
+		return 0;
 	case R_PPC64_RELATIVE:
 		/* A relative relocation names no symbol. */
 		if (symbol_index != 0)
-			rtld_fatal("invalid relative relocation");
+			return load_failed("invalid relative relocation");
 
 		/* The object's load address plus the addend. */
 		value = object->base + addend;
@@ -6530,7 +6996,7 @@ apply_value(
 
 		/* Refuses an owner without a TLS module. */
 		if (tls_owner == NULL || tls_owner->tls_module_id == 0)
-			rtld_fatal("TLS module is unavailable");
+			return load_failed("TLS module is unavailable");
 
 		/* The owner's module number. */
 		value = tls_owner->tls_module_id;
@@ -6541,16 +7007,23 @@ apply_value(
 
 		/* Refuses a symbol without a TLS module. */
 		if (tls_symbol == NULL || tls_owner->tls_module_id == 0)
-			rtld_fatal("TLS symbol is unavailable");
+			return load_failed("TLS symbol is unavailable");
 
 		/* The symbol's offset in its module's block, less the bias. */
 		value = (uintptr_t)tls_symbol->st_value + addend - RTLD_DTV_OFFSET;
 		break;
 	default:
-		rtld_fatal("unsupported ppc64 relocation");
+		return load_failed("unsupported ppc64 relocation");
 	}
 #endif
+
+	/* A failed lookup, a weak reference's included, leaves the target unwritten. */
+	if (load_failure_pending)
+		return -1;
 	*where = value;
+
+	/* Succeeded: the reference is bound. */
+	return 0;
 }
 
 /* Supports the resolve relocation symbol operation. */
@@ -6562,6 +7035,7 @@ resolve_relocation_symbol(
 	uintptr_t function_result;
 	Elf_Sym *symbol;
 	const char *name;
+	const char *version;
 	unsigned binding;
 
 	/* Checks the current index. */
@@ -6569,13 +7043,17 @@ resolve_relocation_symbol(
 		return 0;
 
 	/* Checks the current index. */
-	if (index >= object->symbol_count)
-		rtld_fatal("invalid relocation symbol");
+	if (index >= object->symbol_count) {
+		(void)load_failed("invalid relocation symbol");
+		return 0;
+	}
 	symbol = &object->symtab[index];
 
 	/* Handles the symbol condition. */
-	if (symbol->st_name >= object->strsz)
-		rtld_fatal("invalid relocation symbol name");
+	if (symbol->st_name >= object->strsz) {
+		(void)load_failed("invalid relocation symbol name");
+		return 0;
+	}
 	binding = ELF_ST_BIND(symbol->st_info);
 
 	/* Handles the symbol condition. */
@@ -6589,9 +7067,13 @@ resolve_relocation_symbol(
 
 	name = object->strtab + symbol->st_name;
 
+	/* The version the reference asks for, when it asks for one. */
+	version = relocation_version_name(object, index);
+	if (load_failure_pending)
+		return 0;
+
 	/* Obtains the lookup symbol version result. */
-	function_result = lookup_symbol_version(
-	    name, relocation_version_name(object, index), binding == STB_WEAK);
+	function_result = lookup_symbol_version(object, name, version, binding == STB_WEAK);
 
 	/* Returns the computed result. */
 	return function_result;
@@ -6608,8 +7090,10 @@ symbol_value(
 		return (uintptr_t)symbol->st_value;
 
 	/* Handles the uintptr t condition. */
-	if ((uintptr_t)symbol->st_value > UINTPTR_MAX - object->base)
-		rtld_fatal("symbol address overflow");
+	if ((uintptr_t)symbol->st_value > UINTPTR_MAX - object->base) {
+		(void)load_failed("symbol address overflow");
+		return 0;
+	}
 
 	/* Returns the computed result. */
 	return object->base + (uintptr_t)symbol->st_value;
@@ -6618,6 +7102,7 @@ symbol_value(
 /* Supports the lookup symbol version operation. */
 static uintptr_t
 lookup_symbol_version(
+	struct rtld_object *requester,
 	const char *name,
 	const char *required_version,
 	int weak)
@@ -6626,6 +7111,7 @@ lookup_symbol_version(
 	struct rtld_symbol_name symbol_name;
 	struct rtld_object *object;
 	Elf_Sym *symbol;
+	int status;
 
 	symbol_name.name = name;
 	symbol_name.hashed = 0;
@@ -6648,12 +7134,18 @@ lookup_symbol_version(
 		/* Handles the weak condition. */
 		if (weak)
 			return 0;
-		rtld_fatal("missing private loader symbol");
+		(void)load_failed("missing private loader symbol");
+		return 0;
 	}
 
 	/* A definition in the global scope, or in the group dlopen() is binding. */
 	symbol = find_definition(&symbol_name, required_version, &object);
 	if (symbol != NULL) {
+		/* Keeps the object of the definition while the reference is bound to it. */
+		status = remember_binding(requester, object);
+		if (status != 0)
+			return 0;
+
 		function_result = symbol_value(object, symbol);
 
 		/* The address the reference binds to. */
@@ -6676,16 +7168,11 @@ lookup_symbol_version(
 	/* Handles the weak condition. */
 	if (weak)
 		return 0;
-	rtld_debug("ld.so: undefined symbol: ");
-	rtld_debug(name != NULL ? name : "(null)");
-	if (required_version != NULL) {
-		rtld_debug("@");
-		rtld_debug(required_version);
-	}
-	rtld_debug("\n");
-	(void)syscall6(KERN_SYS_exit, 127, 0, 0, 0, 0, 0);
-	for (;;) {
-	}
+	/* No object defines it. */
+	(void)load_failed_symbol(name, required_version, requester);
+
+	/* Reports that nothing is bound. */
+	return 0;
 }
 
 /* Supports the reserved loader symbol operation. */
@@ -6812,8 +7299,10 @@ lookup_in_object_hashed(
 	index = bucket[symbol_name->elf_hash % buckets];
 	while (index != STN_UNDEF && traversed++ < object->symbol_count) {
 		/* Checks the current index. */
-		if (index >= object->symbol_count)
-			rtld_fatal("corrupt symbol hash chain");
+		if (index >= object->symbol_count) {
+			(void)load_failed("corrupt symbol hash chain");
+			return NULL;
+		}
 		symbol = match_symbol(object, index, symbol_name, required_version);
 
 		/* Handles the symbol availability. */
@@ -6823,8 +7312,10 @@ lookup_in_object_hashed(
 	}
 
 	/* Handles the traversed condition. */
-	if (traversed > object->symbol_count)
-		rtld_fatal("cyclic symbol hash chain");
+	if (traversed > object->symbol_count) {
+		(void)load_failed("cyclic symbol hash chain");
+		return NULL;
+	}
 
 	/* Reports that no result is available. */
 	return NULL;
@@ -6868,8 +7359,10 @@ lookup_gnu_hash(
 	for (;;) {
 		/* Checks the current index. */
 		if (index < object->gnu_symbol_offset ||
-		    index >= object->symbol_count)
-			rtld_fatal("corrupt GNU hash chain");
+		    index >= object->symbol_count) {
+			(void)load_failed("corrupt GNU hash chain");
+			return NULL;
+		}
 		chain_hash =
 		    object->gnu_chain[index - object->gnu_symbol_offset];
 
@@ -6928,13 +7421,17 @@ match_symbol(
 	unsigned binding, visibility;
 
 	/* Checks the current index. */
-	if (index >= object->symbol_count)
-		rtld_fatal("symbol index outside table");
+	if (index >= object->symbol_count) {
+		(void)load_failed("symbol index outside table");
+		return NULL;
+	}
 	symbol = &object->symtab[index];
 
 	/* Handles the symbol condition. */
-	if (symbol->st_name >= object->strsz)
-		rtld_fatal("invalid symbol name");
+	if (symbol->st_name >= object->strsz) {
+		(void)load_failed("invalid symbol name");
+		return NULL;
+	}
 	symbol_name = object->strtab + symbol->st_name;
 	binding = ELF_ST_BIND(symbol->st_info);
 	visibility = ELF_ST_VISIBILITY(symbol->st_other);
@@ -6981,8 +7478,10 @@ symbol_version_matches(
 	provided = defined_version_name(object, index);
 
 	/* Handles the provided availability. */
-	if (provided == NULL)
-		rtld_fatal("unknown defined symbol version");
+	if (provided == NULL) {
+		(void)load_failed("unknown defined symbol version");
+		return 0;
+	}
 
 	/* Handles the required version availability. */
 	if (required_version != NULL) {
@@ -7016,12 +7515,18 @@ defined_version_name(
 	for (record = 0; record < object->verdef_count; record++) {
 		definition = (Elf_Verdef *)object_pointer(
 		    object, cursor, sizeof(*definition), PF_R);
+		if (definition == NULL)
+			return NULL;
 
 		/* Handles the definition condition. */
 		if ((definition->vd_ndx & VER_NDX_MASK) == version_index) {
 			auxiliary = version_offset(cursor, definition->vd_aux);
+			if (load_failure_pending)
+				return NULL;
 			name = (Elf_Verdaux *)object_pointer(
-		    object, auxiliary, sizeof(*name), PF_R);
+			    object, auxiliary, sizeof(*name), PF_R);
+			if (name == NULL)
+				return NULL;
 
 			/* Obtains the dynamic string result. */
 			function_result = dynamic_string(object, name->vda_name);
@@ -7034,6 +7539,8 @@ defined_version_name(
 		if (definition->vd_next == 0)
 			break;
 		cursor = version_offset(cursor, definition->vd_next);
+		if (load_failure_pending)
+			return NULL;
 	}
 
 	/* Reports that no result is available. */
@@ -7064,8 +7571,10 @@ relocation_version_name(
 		   : defined_version_name(object, index);
 
 	/* Handles the name availability. */
-	if (name == NULL)
-		rtld_fatal("unknown relocation symbol version");
+	if (name == NULL) {
+		(void)load_failed("unknown relocation symbol version");
+		return NULL;
+	}
 
 	/* Returns the computed result. */
 	return name;
@@ -7091,12 +7600,18 @@ required_version_name(
 	for (record = 0; record < object->verneed_count; record++) {
 		need = (Elf_Verneed *)object_pointer(
 		    object, cursor, sizeof(*need), PF_R);
+		if (need == NULL)
+			return NULL;
 		auxiliary = version_offset(cursor, need->vn_aux);
+		if (load_failure_pending)
+			return NULL;
 
 		/* Process each element required by the operation. */
 		for (item = 0; item < need->vn_cnt; item++) {
 			name = (Elf_Vernaux *)object_pointer(
 			    object, auxiliary, sizeof(*name), PF_R);
+			if (name == NULL)
+				return NULL;
 
 			/* Validates the current name. */
 			if ((name->vna_other & VER_NDX_MASK) == version_index) {
@@ -7111,12 +7626,16 @@ required_version_name(
 			if (name->vna_next == 0)
 				break;
 			auxiliary = version_offset(auxiliary, name->vna_next);
+			if (load_failure_pending)
+				return NULL;
 		}
 
 		/* Handles the need condition. */
 		if (need->vn_next == 0)
 			break;
 		cursor = version_offset(cursor, need->vn_next);
+		if (load_failure_pending)
+			return NULL;
 	}
 
 	/* Reports that no result is available. */
@@ -7134,15 +7653,20 @@ resolve_tls_symbol(
 	Elf_Sym *symbol;
 	const char *name, *version;
 	unsigned binding;
+	int status;
 
 	/* Checks the current index. */
-	if (index == 0 || index >= object->symbol_count)
-		rtld_fatal("invalid TLS relocation symbol");
+	if (index == 0 || index >= object->symbol_count) {
+		(void)load_failed("invalid TLS relocation symbol");
+		return NULL;
+	}
 	symbol = &object->symtab[index];
 
 	/* Handles the symbol condition. */
-	if (symbol->st_name >= object->strsz)
-		rtld_fatal("invalid TLS symbol name");
+	if (symbol->st_name >= object->strsz) {
+		(void)load_failed("invalid TLS symbol name");
+		return NULL;
+	}
 	binding = ELF_ST_BIND(symbol->st_info);
 
 	/* Handles the symbol condition. */
@@ -7153,19 +7677,30 @@ resolve_tls_symbol(
 	}
 	name = object->strtab + symbol->st_name;
 	version = relocation_version_name(object, index);
+	if (load_failure_pending)
+		return NULL;
 	symbol_name.name = name;
 	symbol_name.hashed = 0;
 	symbol_name.unversioned = NULL;
 
 	/* A definition in the global scope, or in the group dlopen() is binding. */
 	symbol = find_definition(&symbol_name, version, owner);
-	if (symbol != NULL)
+	if (symbol != NULL) {
+		/* Keeps the object of the definition while the reference is bound to it. */
+		status = remember_binding(object, *owner);
+		if (status != 0)
+			return NULL;
+
 		return symbol;
+	}
 
 	/* Handles the binding condition. */
 	if (binding == STB_WEAK)
 		return NULL;
-	rtld_fatal("undefined TLS symbol");
+	(void)load_failed("undefined TLS symbol");
+
+	/* Reports that nothing is found. */
+	return NULL;
 }
 
 #if defined(HAL_ARCH_X86_64) || defined(HAL_ARCH_ARM64)
@@ -7180,7 +7715,7 @@ extern uintptr_t d_tlsdesc_static(void);
 #endif
 
 /* Supports the install tlsdesc operation. */
-static void
+static int
 install_tlsdesc(
 	struct rtld_object *object,
 	uintptr_t address,
@@ -7200,26 +7735,32 @@ install_tlsdesc(
 
 	/* Handles a failed object contains operation. */
 	if (!object_contains(object, address, sizeof(*descriptor), PF_W))
-		rtld_fatal("TLSDESC target is not writable");
+		return load_failed("TLSDESC target is not writable");
 
 	/* Handles the symbol index condition. */
 	if (symbol_index != 0) {
 		symbol = resolve_tls_symbol(object, symbol_index, &owner);
+		if (load_failure_pending)
+			return -1;
 
 		/* Handles the symbol availability. */
 		if (symbol == NULL)
-			rtld_fatal("weak TLSDESC symbol is unavailable");
+			return load_failed("weak TLSDESC symbol is unavailable");
 		offset += (uintptr_t)symbol->st_value;
 	}
 
 	/* The owner must have a TLS module that holds the offset. */
 	if (owner == NULL || owner->tls_module_id == 0)
-		rtld_fatal("invalid TLSDESC module or offset");
+		return load_failed("invalid TLSDESC module or offset");
 
 	/* Refuses an offset past the module's block. */
 	module = tls_module_at(owner->tls_module_id);
 	if (offset >= module->memory_size)
-		rtld_fatal("invalid TLSDESC module or offset");
+		return load_failed("invalid TLSDESC module or offset");
+
+	/* A failure leaves the descriptor unwritten. */
+	if (load_failure_pending)
+		return -1;
 
 #if defined(RTLD_TLS_VARIANT_I)
 	/* A variable of the static area lies at the same offset from every thread's pointer. */
@@ -7227,17 +7768,22 @@ install_tlsdesc(
 		descriptor = (struct rtld_tlsdesc *)address;
 		descriptor->argument = (uintptr_t)module->static_offset + offset;
 		descriptor->resolver = (uintptr_t)d_tlsdesc_static;
-		return;
+		return 0;
 	}
 
 #endif
 	/* The argument, in room that grows as the object needs (WS140 U3). */
 	index = tlsdesc_slot(object);
+	if (index == NULL)
+		return -1;
 	index->module = owner->tls_module_id;
 	index->offset = offset;
 	descriptor = (struct rtld_tlsdesc *)address;
 	descriptor->resolver = (uintptr_t)d_tlsdesc_resolver;
 	descriptor->argument = (uintptr_t)index;
+
+	/* Succeeded: the descriptor is filled in. */
+	return 0;
 }
 #endif
 
@@ -7274,88 +7820,300 @@ sparcv9_patch_jmp_slot(
 }
 #endif
 
-/* Called with the recursive loader lock held; returns with it held. */
+/*
+ * Records that a reference of an object is bound to a definition of another,
+ * unless something else keeps that one as long as this one stays: it is the
+ * object itself, it is never unloaded, the object names it, or it is recorded
+ * already.  Under the loader lock, or before any other thread exists.
+ */
+static int
+remember_binding(
+	struct rtld_object *object,
+	struct rtld_object *owner)
+{
+	struct rtld_binding *binding;
+	unsigned char *page;
+	size_t i;
+
+	/* The object itself and one never unloaded need no record. */
+	if (owner == object || owner->permanent)
+		return 0;
+
+	/* The one recorded last answers most references without a search. */
+	if (owner == object->bound_last)
+		return 0;
+
+	/* One the object names stays while the object does. */
+	for (i = 0; i < object->needed_count; i++) {
+		/* Found: the next reference to it needs no search. */
+		if (object->needed[i] == owner) {
+			object->bound_last = owner;
+			return 0;
+		}
+	}
+
+	/* One recorded before keeps its record. */
+	for (binding = object->bindings; binding != NULL; binding = binding->next) {
+		/* Found: the next reference to it needs no search. */
+		if (binding->target == owner) {
+			object->bound_last = owner;
+			return 0;
+		}
+	}
+
+	/* Carves a new page into records when none is free. */
+	if (bindings_free == NULL) {
+		page = tls_map(RTLD_PAGE_SIZE);
+		if (page == NULL)
+			return load_failed("cannot allocate symbol bindings");
+
+		/* Puts every record of the page on the free list. */
+		for (i = 0; i + sizeof(*binding) <= RTLD_PAGE_SIZE; i += sizeof(*binding)) {
+			binding = (struct rtld_binding *)(void *)(page + i);
+			binding->next = bindings_free;
+			bindings_free = binding;
+		}
+	}
+
+	/* Takes a record and puts it on the object's list. */
+	binding = bindings_free;
+	bindings_free = binding->next;
+	binding->target = owner;
+	binding->next = object->bindings;
+	object->bindings = binding;
+	object->bound_last = owner;
+
+	/* Succeeded: the reference keeps the object of its definition. */
+	return 0;
+}
+
+/*
+ * Unloads every object that nothing uses any more: runs their destructors, the
+ * one initialized last first, and then unmaps them.  A destructor runs without
+ * the loader lock and may open and close objects, so what is used is found
+ * again after each, and nothing is unmapped until all of them have ended.
+ * While a thread does so already, this one or another, the objects are left to
+ * it.  Once exit() runs the destructors, objects stay mapped.  Entered and left
+ * with the loader lock held.
+ */
 static void
-unload_object_locked(
+unload_unused_objects(
+	void)
+{
+	struct rtld_object *object;
+	unsigned i;
+
+	/* Leaves the objects to the thread that unloads already. */
+	if (unload_thread != 0)
+		return;
+	unload_thread = loader_lock_owner;
+
+	/* Finalizes one unused object at a time, until only their mappings remain. */
+	while (!process_finalized) {
+		/* Finds what is used now, which a destructor may have changed. */
+		mark_used_objects();
+
+		/* Takes the unused object initialized last. */
+		for (object = initialization_tail; object != NULL; object = object->init_prev) {
+			/* One not marked is used by nothing. */
+			if (object->lookup_mark != lookup_generation)
+				break;
+		}
+
+		/* Runs its destructors, then looks again. */
+		if (object != NULL) {
+			finalize_unused_object(object);
+			continue;
+		}
+
+		/*
+		 * All destructors have ended.  A debugger is told before the
+		 * unused objects go, while their names and mappings are still
+		 * there to be read.
+		 */
+		debug_state_change(RT_DELETE);
+		for (i = 0; i < object_count; i++) {
+			/* Takes each object in use that nothing uses off the list. */
+			object = object_at(i);
+			if (object->active && object->lookup_mark != lookup_generation)
+				debug_map_remove(object);
+		}
+		debug_state_change(RT_CONSISTENT);
+
+		/* Unmaps them and frees their slots. */
+		for (i = 0; i < object_count; i++) {
+			/* The same objects as above; the marks are unchanged. */
+			object = object_at(i);
+			if (object->active && object->lookup_mark != lookup_generation)
+				release_object(object);
+		}
+
+		break;
+	}
+
+	unload_thread = 0;
+}
+
+/*
+ * Marks every object that something still uses (lookup_mark): the program, what
+ * is held or never unloaded, and whatever those need or are bound to, objects
+ * on their way out among them.  Under the loader lock.
+ */
+static void
+mark_used_objects(
+	void)
+{
+	struct rtld_object *object;
+	struct rtld_object *last;
+	struct rtld_binding *binding;
+	unsigned i;
+
+	/* The walk starts at the program, which is never unloaded. */
+	lookup_generation_next();
+	main_object->lookup_mark = lookup_generation;
+	main_object->lookup_next = NULL;
+	last = main_object;
+
+	/* Adds every object a handle, a hold or a promise to stay keeps. */
+	for (i = 0; i < object_count; i++) {
+		/* A free slot holds nothing. */
+		object = object_at(i);
+		if (!object->active)
+			continue;
+
+		/* Held or never unloaded. */
+		if (object->permanent || object->direct_refs != 0)
+			last = mark_add(object, last);
+	}
+
+	/* Takes each object of the walk, those added by the loop included. */
+	for (object = main_object; object != NULL; object = object->lookup_next) {
+		/* Adds what it names. */
+		for (i = 0; i < object->needed_count; i++)
+			last = mark_add(object->needed[i], last);
+
+		/* Adds what its references are bound to. */
+		for (binding = object->bindings; binding != NULL; binding = binding->next)
+			last = mark_add(binding->target, last);
+	}
+}
+
+/*
+ * Puts an object at the end of the walk of mark_used_objects(), once, and
+ * returns the walk's new end.
+ */
+static struct rtld_object *
+mark_add(
+	struct rtld_object *object,
+	struct rtld_object *last)
+{
+	/* A dependency not filled in yet names nothing. */
+	if (object == NULL)
+		return last;
+
+	/* One marked already is in the walk. */
+	if (object->lookup_mark == lookup_generation)
+		return last;
+
+	object->lookup_mark = lookup_generation;
+	object->lookup_next = NULL;
+	last->lookup_next = object;
+
+	/* The new end of the walk. */
+	return object;
+}
+
+/*
+ * Runs the destructors of an object nothing uses, having taken it out of the
+ * global scope and the initialization order; it stays mapped until the
+ * destructors of every unused object have ended.  Entered and left with the
+ * loader lock held, which is let go for the destructors.
+ */
+static void
+finalize_unused_object(
 	struct rtld_object *object)
 {
-	intptr_t result;
-	struct __rtld_tcb *tcb;
-	struct rtld_object *inline_copy[RTLD_NEEDED_INLINE];
-	struct rtld_object **dependencies;
-	struct rtld_object_tables tables;
-	struct rtld_tls_module *module;
-	struct rtld_object *member;
 	rtld_exit_finalizer finalizer;
 	uintptr_t handle_address;
-	unsigned i, dependency_count;
 
-	module = NULL;
-
-	/* Handles the object availability. */
-	if (object == NULL || !object->active || object->permanent ||
-	    object->unloading || object->direct_refs != 0 ||
-	    object->dependency_refs != 0)
-
-		/* Returns the computed result. */
-		return;
+	/* No lookup finds it from now on, and exit() does not finalize it too. */
 	object->unloading = 1;
-
-	/* Out of the global scope before its slot is cleared, which would cut the list. */
 	global_scope_remove(object);
-
-	/*
-	 * A debugger is told before the object goes, while its name and
-	 * its mapping are still there to be read.
-	 */
-	debug_state_change(RT_DELETE);
-	debug_map_remove(object);
-	debug_state_change(RT_CONSISTENT);
 	remove_initialization_record(object);
-
-	/*
-	 * Keeps the dependency list past the clearing of the object below:
-	 * the inline list is copied, an external table is kept as it is and
-	 * unmapped at the end (WS140 D3).
-	 */
-	dependency_count = object->needed_count;
-	dependencies = object->needed;
-	if (object->needed_mapping == NULL) {
-		/* Copies the inline list, which the clearing overwrites. */
-		for (i = 0; i < dependency_count; i++)
-			inline_copy[i] = object->needed[i];
-
-		/* Walks the copy instead of the object's list. */
-		dependencies = inline_copy;
-	}
 
 	/*
 	 * The C library runs the object's exit handlers -- its atexit()
 	 * functions and its C++ static objects' destructors -- before its
 	 * own destructors, as exit() runs them before the loader's
-	 * teardown; after the unmapping below they would call nothing.
+	 * teardown; after the unmapping they would call nothing.
 	 */
 	finalizer = exit_handler_finalizer();
 	handle_address = object_header_address(object);
 
 	/* Application callbacks may recursively use the loader. */
 	loader_unlock();
+
 	if (finalizer != NULL)
 		finalizer((void *)handle_address);
 	finalize_object_unlocked(object);
+
 	loader_lock();
 
-	/* Checks the current object. */
+	/* The objects of its group search it no more. */
+	forget_group(object);
+}
+
+/*
+ * Gives each object whose group is that of an object on its way out a group of
+ * its own, itself and what it needs.  Under the loader lock.
+ */
+static void
+forget_group(
+	struct rtld_object *object)
+{
+	struct rtld_object *member;
+	unsigned i;
+
+	/* Looks at every object of the process. */
+	for (i = 0; i < object_count; i++) {
+		/* A free slot has no group. */
+		member = object_at(i);
+		if (!member->active)
+			continue;
+
+		/* One that searched the object's group. */
+		if (member->group == object)
+			member->group = member;
+	}
+}
+
+/*
+ * Unmaps an object nothing uses, frees its TLS blocks and its binding records,
+ * and clears its slot.  Runs no code of the program.  Under the loader lock.
+ */
+static void
+release_object(
+	struct rtld_object *object)
+{
+	struct rtld_object_tables tables;
+	struct rtld_tls_module *module;
+	struct rtld_binding *binding;
+	struct __rtld_tcb *tcb;
+	intptr_t result;
+	unsigned i;
+
+	/* dl_iterate_phdr, which takes no lock, passes it over from now on. */
+	__atomic_store_n(&object->active, 0U, __ATOMIC_RELEASE);
+
+	/* Frees each thread's block of its TLS module, and the module. */
 	if (object->tls_module_id != 0) {
-		/* Process each element required by the operation. */
 		module = tls_module_at(object->tls_module_id);
 		for (tcb = rtld_threads; tcb != NULL; tcb = tcb->rtld_next) {
-			/* Handles the dtv availability. */
+			/* A thread that reached the module's block holds one. */
 			if (tcb->dtv != NULL &&
 			    object->tls_module_id < tcb->dtv_count &&
 			    tcb->dtv[object->tls_module_id] != NULL) {
-				free_tls_block(module,
-					       tcb->dtv[object->tls_module_id]);
+				free_tls_block(module, tcb->dtv[object->tls_module_id]);
 				tcb->dtv[object->tls_module_id] = NULL;
 				tcb->dtv_generation = tls_generation + 1U;
 			}
@@ -7366,49 +8124,35 @@ unload_object_locked(
 		tls_generation++;
 	}
 
-	/* Every removed object counts, with TLS or without (WS140 U5). */
-	rtld_object_removals++;
+	/*
+	 * Every removed object counts, with TLS or without, but one
+	 * of a load that failed was never counted as added.
+	 */
+	if (!object->loading)
+		rtld_object_removals++;
 
-	/* Process each remaining element. */
+	/* Unmaps its segments, the last mapped first. */
 	for (i = object->mapping_count; i != 0; i--) {
 		result = syscall6(KERN_SYS_munmap, object->mapping_start[i - 1U],
-	     object->mapping_size[i - 1U], 0, 0, 0, 0);
-
-		/* Handles an operation failure. */
+		    object->mapping_size[i - 1U], 0, 0, 0, 0);
 		if (raw_error(result))
 			rtld_fatal("cannot unmap shared object");
 	}
 
-	/* Process each remaining element. */
-	for (i = 0; i < dependency_count; i++) {
-		/* Handles the dependencies condition. */
-		if (dependencies[i] == NULL ||
-		    dependencies[i]->dependency_refs == 0) {
-			rtld_fatal(
-			    "invalid shared-object dependency reference");
-		}
-		dependencies[i]->dependency_refs--;
+	/* An object still mapped keeps no group through this slot. */
+	forget_group(object);
+
+	/* Returns its binding records to the free list. */
+	while (object->bindings != NULL) {
+		binding = object->bindings;
+		object->bindings = binding->next;
+		binding->next = bindings_free;
+		bindings_free = binding;
 	}
 
-	/*
-	 * An object loaded with this one and still mapped keeps a group of its
-	 * own, itself and what it needs, once this one's slot is gone.
-	 */
-	for (i = 0; i < object_count; i++) {
-		member = object_at(i);
-		if (member->active && member->group == object)
-			member->group = member;
-	}
-
-	/* Clears the slot, keeping its tables to release after the walk. */
+	/* Clears the slot, keeping its tables to release after the clearing. */
 	object_tables_take(object, &tables);
 	object_clear(object);
-
-	/* Process each remaining element. */
-	for (i = 0; i < dependency_count; i++)
-		unload_object_locked(dependencies[i]);
-
-	/* Releases the tables, the dependency list among them, now unused. */
 	object_tables_release(&tables);
 }
 
@@ -7479,8 +8223,9 @@ object_header_address(
 
 	/* Finds the load segment that begins at the file's first byte. */
 	for (i = 0; i < object->phnum; i++) {
-		/* Skips a segment that does not map the header. */
+		/* Skips a segment that does not map the header, an empty one included. */
 		if (object->phdr[i].p_type != PT_LOAD ||
+		    object->phdr[i].p_memsz == 0 ||
 		    object->phdr[i].p_offset != 0)
 			continue;
 
@@ -8061,8 +8806,8 @@ setup_premapped_object(
 		rtld_fatal("invalid pre-mapped program headers");
 
 	/* The headers, then the dynamic section they name. */
-	object_set_programs(object, phdr, phnum);
-	parse_dynamic(object);
+	(void)object_set_programs(object, phdr, phnum);
+	(void)parse_dynamic(object);
 }
 
 /*

@@ -20,7 +20,10 @@
  * (else the default script's, else the first script's), and their
  * ligature lookups are tried at each character in the order the lookup
  * list gives them; the first ligature that matches the characters there is
- * the one drawn.  The flags of a lookup (the marks it skips), the lookups
+ * the one drawn.  The colour emoji face also takes its composition
+ * ('ccmp'), which makes one picture of an emoji sequence: there the emoji
+ * presentation selector (U+FE0F), which the font's tables do not name, is
+ * passed over.  The flags of a lookup (the marks it skips), the lookups
  * of other types, a single substitution of a character that is no
  * ligature's, and the variations of the features are not followed.
  */
@@ -63,6 +66,8 @@ struct ligature_run {
 	size_t compares;
 	int spent;
 	int ended;
+	/* Whether U+FE0F is passed over rather than matched (the emoji face's sequences). */
+	int selectors;
 	unsigned glyphs[LIGATURE_COMPONENTS];
 	size_t ends[LIGATURE_COMPONENTS];
 };
@@ -70,7 +75,8 @@ struct ligature_run {
 static int ligature_u16(const struct wb_buffer *data, size_t at, unsigned *value);
 static int ligature_u32(const struct wb_buffer *data, size_t at, uint32_t *value);
 static void ligature_read(const struct text_system *system, struct text_face *face);
-static void ligature_parse(struct text_face *face);
+static void ligature_parse(const struct text_system *system, struct text_face *face);
+static int ligature_search(struct text_face *face, const uint16_t *text, size_t length, size_t offset, size_t used, unsigned first, int selectors, unsigned *glyph, size_t *units);
 static size_t ligature_lang_sys(const struct wb_buffer *data, size_t scripts);
 static void ligature_add_lookup(struct text_face *face, size_t lookups, unsigned lookup, int vertical);
 static void ligature_vertical_read(struct text_face *face, size_t feature_list, size_t lookup_list);
@@ -99,14 +105,10 @@ text_ligature(
 	size_t *units)
 {
 	struct text_face *face;
-	struct ligature_run run;
 	uint32_t code_point;
 	unsigned first;
 	unsigned found;
-	unsigned index;
-	unsigned single;
 	size_t used;
-	size_t end;
 
 	/* Only an open face with ligatures has any. */
 	if (font->face < 0 || font->face >= TEXT_FACES || offset >= length)
@@ -129,11 +131,94 @@ text_ligature(
 	if (first == 0 || first < face->ligature_first_least || first > face->ligature_first_most)
 		return 0;
 
+	/* A ligature of the characters from it. */
+	if (!ligature_search(face, text, length, offset, used, first, 0, &found, units))
+		return 0;
+
+	/* Succeeded: a ligature starts there. */
+	*glyph = TEXT_GLYPH_NUMBERED + found;
+	return 1;
+}
+
+/*
+ * Finds the glyph the colour emoji face composes from the emoji sequence that
+ * starts at offset in text (UTF-16 units, length of them: the sequence's end,
+ * which no component passes): the code point text_glyph takes for it
+ * (TEXT_GLYPH_EMOJI + its index) and how many units it covers.  U+FE0F
+ * between its characters is passed over.  Reports 1 when one starts there,
+ * 0 otherwise (also when there is no emoji font).
+ */
+int
+text_emoji_ligature(
+	struct text_system *system,
+	const uint16_t *text,
+	size_t length,
+	size_t offset,
+	uint32_t *glyph,
+	size_t *units)
+{
+	struct text_face *face;
+	uint32_t code_point;
+	unsigned first;
+	unsigned found;
+	size_t used;
+
+	/* Only an open emoji face with ligatures has any. */
+	if (offset >= length)
+		return 0;
+	face = &system->faces[TEXT_FACE_EMOJI];
+	if (!text_face_open(system, TEXT_FACE_EMOJI) || face->bytes == NULL)
+		return 0;
+	if (portable_atomic_load(&face->ligature_bytes, PORTABLE_ACQUIRE) != face->bytes)
+		ligature_read(system, face);
+	if (face->ligature_count == 0)
+		return 0;
+
+	/* The first character's glyph in the face. */
+	used = wb_utf16_decode(text + offset, length - offset, &code_point);
+	first = truetype_glyph_index(face->face, code_point);
+	if (first == 0 || first < face->ligature_first_least || first > face->ligature_first_most)
+		return 0;
+
+	/* A ligature of the characters from it. */
+	if (!ligature_search(face, text, length, offset, used, first, 1, &found, units))
+		return 0;
+
+	/* Succeeded: a sequence's picture starts there. */
+	*glyph = TEXT_GLYPH_EMOJI + found;
+	return 1;
+}
+
+/*
+ * Finds the first ligature of a face's subtables that starts with the glyph
+ * first (of the character at offset, used units long), its glyph changed by
+ * the single substitutions of the later lookups.  Gives the glyph and the
+ * units from offset it covers.  Reports 1 when there is one.
+ */
+static int
+ligature_search(
+	struct text_face *face,
+	const uint16_t *text,
+	size_t length,
+	size_t offset,
+	size_t used,
+	unsigned first,
+	int selectors,
+	unsigned *glyph,
+	size_t *units)
+{
+	struct ligature_run run;
+	unsigned found;
+	unsigned index;
+	unsigned single;
+	size_t end;
+
 	/* The characters after it, found as a ligature asks for them (the arrays are filled as they are asked). */
 	run.face = face;
 	run.count = 0;
 	run.spent = 0;
 	run.ended = 0;
+	run.selectors = selectors;
 	run.text = text + offset + used;
 	run.length = length - offset - used;
 	run.candidates = LIGATURE_CANDIDATES;
@@ -154,10 +239,12 @@ text_ligature(
 		}
 		if (found == 0 || found >= face->ligature_glyphs)
 			return 0;
-		*glyph = TEXT_GLYPH_NUMBERED + found;
+		*glyph = found;
 		*units = used + end;
 		return 1;
 	}
+
+	/* No subtable has a ligature of these characters. */
 	return 0;
 }
 
@@ -212,9 +299,8 @@ ligature_read(
 	if (wb_static_mutex_lock(&ligature_lock) == 0)
 		locked = 1;
 	assert(locked || !system->shared);
-	(void)system;
 	if (portable_atomic_load(&face->ligature_bytes, PORTABLE_ACQUIRE) != face->bytes) {
-		ligature_parse(face);
+		ligature_parse(system, face);
 		portable_atomic_store(&face->ligature_bytes, face->bytes, PORTABLE_RELEASE);
 	}
 	if (locked)
@@ -240,11 +326,12 @@ text_ligature_lock_make(void)
 
 /*
  * Reads the ligature and single substitution subtables of the face's
- * 'liga', 'rlig' and 'rclt' features (none when the face has no GSUB
- * table, or one it cannot read).
+ * 'liga', 'rlig' and 'rclt' features, and of 'ccmp' too for the colour emoji
+ * face (none when the face has no GSUB table, or one it cannot read).
  */
 static void
 ligature_parse(
+	const struct text_system *system,
 	struct text_face *face)
 {
 	const struct wb_buffer *data;
@@ -269,6 +356,13 @@ ligature_parse(
 	size_t maxp;
 	uint32_t table_offset;
 	uint32_t table_count;
+	int composes;
+	int wanted;
+
+	/* The emoji face's composition makes the pictures of the sequences; other faces' is left alone. */
+	composes = 0;
+	if (face == &system->faces[TEXT_FACE_EMOJI])
+		composes = 1;
 
 	face->ligature_glyphs = 0;
 	face->ligature_first_least = UINT32_MAX;
@@ -342,7 +436,12 @@ ligature_parse(
 		if (record + 6U > data->length)
 			return;
 		tag = (const unsigned char *)data->data + record;
-		if (memcmp(tag, "liga", 4U) != 0 && memcmp(tag, "rlig", 4U) != 0 && memcmp(tag, "rclt", 4U) != 0)
+		wanted = 0;
+		if (memcmp(tag, "liga", 4U) == 0 || memcmp(tag, "rlig", 4U) == 0 || memcmp(tag, "rclt", 4U) == 0)
+			wanted = 1;
+		else if (composes && memcmp(tag, "ccmp", 4U) == 0)
+			wanted = 1;
+		if (!wanted)
 			continue;
 		if (!ligature_u16(data, record + 4U, &offset) || !ligature_u16(data, feature_list + offset + 2U, &lookups_in))
 			return;
@@ -717,6 +816,14 @@ ligature_glyph_at(
 			break;
 		}
 		at += wb_utf16_decode(run->text + at, run->length - at, &code_point);
+
+		/* The emoji presentation selector is no component: the character after it is, and takes its units. */
+		while (run->selectors && code_point == 0xfe0fU && at < run->length)
+			at += wb_utf16_decode(run->text + at, run->length - at, &code_point);
+		if (run->selectors && code_point == 0xfe0fU) {
+			run->ended = 1;
+			break;
+		}
 		if (text_is_space(code_point)) {
 			run->ended = 1;
 			break;

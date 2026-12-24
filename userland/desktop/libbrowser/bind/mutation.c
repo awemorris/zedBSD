@@ -1382,7 +1382,10 @@ mutation_notify(
 	agent->pending.count = 0;
 	status = 0;
 	items = agent->notifying.items;
-	qsort(items, total, sizeof(*items), mutation_compare_priority);
+
+	/* The oldest first (an empty list has no array to sort). */
+	if (total > 1U)
+		qsort(items, total, sizeof(*items), mutation_compare_priority);
 
 	/* Each observer is served at its turn; a callback may retire a window, whose observers then have nothing left. */
 	for (index = 0; index < agent->notifying.count; index++) {

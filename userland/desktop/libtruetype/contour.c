@@ -13,7 +13,8 @@
  * caller that writes vector output -- a PDF page, a scalable drawing -- wants
  * the contours unchanged: the points in design units with their on-curve and
  * control flags, which are TrueType's quadratic curves.  This file reads them
- * out of glyf into arrays the caller supplies.
+ * out of glyf into arrays the caller supplies; a CFF face's glyphs come from
+ * cff.c, which turns their cubic curves into quadratic ones.
  *
  * A composite glyph is flattened here.  Each component's points are
  * appended to the same arrays and moved by the component's offset and its
@@ -42,15 +43,6 @@
 #define COMPONENT_HAVE_MATRIX		0x0080U
 #define COMPONENT_SCALED_OFFSET		0x0800U
 #define COMPONENT_UNSCALED_OFFSET	0x1000U
-
-/*
- * The most points one flattened glyph may have.
- *
- * A composite can name the same large component many times over and nest
- * that eight deep, so without a bound a small font could ask for an
- * outline of billions of points.  No real glyph comes near this.
- */
-#define CONTOUR_POINTS_MAX	65536U
 
 /* The most components one flattened glyph may visit, for the same reason. */
 #define CONTOUR_COMPONENTS_MAX	1024U
@@ -88,6 +80,7 @@ struct contour_transform {
 
 static int contour_outline(const struct truetype_face *face, unsigned glyph, struct truetype_glyph_outline *outline);
 static void contour_scale(struct truetype_glyph_outline *outline, unsigned from, unsigned to);
+static void contour_box(struct truetype_glyph_outline *outline);
 static int contour_load_glyph(struct contour_walk *walk, unsigned glyph, unsigned depth);
 static int contour_load_simple(struct contour_walk *walk, const uint8_t *entry, uint32_t length);
 static int contour_load_composite(struct contour_walk *walk, const uint8_t *entry, uint32_t length, unsigned depth);
@@ -168,10 +161,17 @@ contour_outline(
 	outline->x_max = 0;
 	outline->y_max = 0;
 
-	/* Finds the glyph's entry, which also refuses a glyph the font lacks. */
-	error = truetype_glyph_range(face, glyph, &offset, &length);
-	if (error != 0)
-		return error;
+	/* A CFF face's charstrings have no entry or header box: the glyph is read below. */
+	length = 0;
+	offset = 0;
+	if (face->cff == NULL) {
+		/* Finds the glyph's entry, which also refuses a glyph the font lacks. */
+		error = truetype_glyph_range(face, glyph, &offset, &length);
+		if (error != 0)
+			return error;
+	} else if (glyph >= face->glyph_count) {
+		return EINVAL;
+	}
 
 	/* Reads how far the pen moves after the glyph. */
 	error = truetype_glyph_design_advance(face, glyph, &advance);
@@ -196,7 +196,16 @@ contour_outline(
 	}
 
 	/* Gathers the contours, flattening components as they come. */
-	return truetype_contour_points(face, glyph, 0, outline);
+	error = truetype_contour_points(face, glyph, 0, outline);
+	if (error != 0)
+		return error;
+
+	/* A CFF glyph records no box: it is the box of its points. */
+	if (face->cff != NULL)
+		contour_box(outline);
+
+	/* Succeeded: the outline holds every contour of the glyph. */
+	return 0;
 }
 
 /*
@@ -273,6 +282,50 @@ contour_scale(
 	outline->y_max = (int)lroundf((float)outline->y_max * ratio);
 }
 
+/*
+ * Records the box of an outline's points, rounded outward to whole units.
+ * It holds the curves' control points too, so it may be a little larger
+ * than the ink; an outline without points keeps the empty box.
+ */
+static void
+contour_box(
+	struct truetype_glyph_outline *outline)
+{
+	float minimum_x;
+	float minimum_y;
+	float maximum_x;
+	float maximum_y;
+	unsigned index;
+
+	/* No point, no box. */
+	if (outline->point_count == 0)
+		return;
+
+	/* The box starts at the first point. */
+	minimum_x = outline->points[0].x;
+	maximum_x = outline->points[0].x;
+	minimum_y = outline->points[0].y;
+	maximum_y = outline->points[0].y;
+
+	/* Widens it to each other point. */
+	for (index = 1; index < outline->point_count; index++) {
+		if (outline->points[index].x < minimum_x)
+			minimum_x = outline->points[index].x;
+		if (outline->points[index].x > maximum_x)
+			maximum_x = outline->points[index].x;
+		if (outline->points[index].y < minimum_y)
+			minimum_y = outline->points[index].y;
+		if (outline->points[index].y > maximum_y)
+			maximum_y = outline->points[index].y;
+	}
+
+	/* The whole units that hold it. */
+	outline->x_min = (int)floorf(minimum_x);
+	outline->y_min = (int)floorf(minimum_y);
+	outline->x_max = (int)ceilf(maximum_x);
+	outline->y_max = (int)ceilf(maximum_y);
+}
+
 /* Appends one glyph's contours, simple or composite. */
 static int
 contour_load_glyph(
@@ -285,6 +338,27 @@ contour_load_glyph(
 	uint32_t length;
 	int contours;
 	int error;
+
+	/* A CFF face's glyph is its charstring, which has no components. */
+	if (walk->face->cff != NULL) {
+		/* Refuses a glyph the font lacks. */
+		if (glyph >= walk->face->glyph_count)
+			return EINVAL;
+
+		/* Reads the charstring; arrays too small only count. */
+		error = truetype_cff_points(walk->face->cff, glyph, walk->outline);
+		if (error == ENOSPC) {
+			walk->overflow = 1U;
+			return 0;
+		}
+
+		/* Reports why the glyph could not be read. */
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the glyph's contours are read. */
+		return 0;
+	}
 
 	/* Finds the glyph's entry in glyf. */
 	error = truetype_glyph_range(walk->face, glyph, &offset, &length);

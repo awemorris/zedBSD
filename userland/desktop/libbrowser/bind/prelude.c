@@ -6017,7 +6017,7 @@ prelude_composition_changed(
 	return 0;
 }
 
-/* setSelectionHook(function): the function bind_selection_place and bind_selection_text call (what, node, offset). */
+/* setSelectionHook(function): the function bind_selection_place, bind_selection_text and bind_selection_point call (what, node, offset, hit, how). */
 static int
 prelude_set_selection_hook(
 	struct vm_realm *realm,
@@ -6444,6 +6444,57 @@ bind_selection_text(
 
 	/* Succeeded: the text is appended. */
 	return vm_string_append_units((struct vm_string *)vm_value_as_cell(returned), text);
+}
+
+/*
+ * Selects with the pointer at a point of the document (the prelude's
+ * selection-pointer.js): how is BIND_SELECT_START, with BIND_SELECT_KEEP for
+ * a press, or BIND_SELECT_EXTEND, and hit is the node the pointer is on.
+ * *answer is what came of it, a BIND_SELECT_*.
+ */
+int
+bind_selection_point(
+	struct bind_window *window,
+	struct dom_node *node,
+	uint32_t offset,
+	struct dom_node *hit,
+	int how,
+	int *answer)
+{
+	vm_value arguments[5];
+	vm_value returned;
+	int number;
+	int status;
+
+	/* Without the prelude's hook nothing is selected. */
+	*answer = BIND_SELECT_REFUSED;
+	if (window == NULL || window->detached || window->selection_hook == NULL)
+		return 0;
+
+	/* The point and the node under the pointer, as the hook takes them. */
+	arguments[0] = vm_value_int32(2);
+	status = bind_wrap(window, node, &arguments[1]);
+	if (status != 0)
+		return status;
+	arguments[2] = vm_value_number((double)offset);
+	status = bind_wrap(window, hit, &arguments[3]);
+	if (status != 0)
+		return status;
+	arguments[4] = vm_value_int32(how);
+
+	/* The hook, which fires selectstart and moves the selection. */
+	status = vm_call(window->realm, vm_value_cell(window->selection_hook), VM_VALUE_UNDEFINED, arguments, 5U, &returned);
+	if (status != 0)
+		return bind_callback_status(window, status, "the selection");
+	number = vm_value_is_number(returned);
+	if (number)
+		*answer = (int)vm_value_as_number(returned);
+
+	/* Succeeded: the microtasks the events left are run. */
+	status = bind_checkpoint(window);
+	if (status != 0)
+		return status;
+	return 0;
 }
 
 /* setTransitionHook(function): the function the transition events call (op, element, name, property, delay, duration). */

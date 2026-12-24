@@ -11,7 +11,10 @@
  * on the font's face, glyph and size, on the linear part of the transform,
  * and on where in a pixel the pen stands (in quarters of a pixel, each way),
  * so those are its key; the text system's generation is in the key too, so
- * a face that was closed or changed gives its glyphs anew.
+ * a face that was closed or changed gives its glyphs anew.  A glyph measured
+ * in the colour emoji face has no outline there: the canvas draws the one the
+ * text had without that face, so its key also holds the code point and what
+ * of the font picks that outline's face.
  *
  * The cache belongs to a page (struct canvas_spares holds it) and is used on
  * the page's thread only.  When its masks and records pass
@@ -53,6 +56,16 @@ struct canvas_glyph_key {
 	/* Where the pen stands in its pixel, in quarters (0 to 3). */
 	unsigned phase_x;
 	unsigned phase_y;
+	/*
+	 * For a glyph of the colour emoji face (colored), the character and the font's own face, default face, chain
+	 * and Japanese flag, which pick the face its outline comes from; all zero for any other glyph.
+	 */
+	int colored;
+	uint32_t code_point;
+	int font_face;
+	int default_face;
+	int composite;
+	int japanese;
 };
 
 /*
@@ -196,6 +209,16 @@ canvas_glyph_take(
 	key.phase_x = phase_x;
 	key.phase_y = phase_y;
 
+	/* The emoji face's glyph is drawn from another face's outline, which the character and the font pick. */
+	if (glyph->colored) {
+		key.colored = 1;
+		key.code_point = code_point;
+		key.font_face = font->face;
+		key.default_face = font->default_face;
+		key.composite = font->composite;
+		key.japanese = font->japanese;
+	}
+
 	/* A glyph kept from an earlier drawing. */
 	if (glyphs->buckets != NULL) {
 		for (entry = glyphs->buckets[canvas_glyph_bucket(&key)]; entry != NULL; entry = entry->next) {
@@ -224,7 +247,8 @@ canvas_glyph_take(
 /*
  * Draws the mask of a glyph from its outline into image; *cacheable says
  * whether the cache may keep it (not when the outline could not be had, or
- * came from another face than the glyph's).  Returns 0, or ENOMEM.
+ * came from another face than the glyph's, unless the glyph is the colour
+ * emoji face's).  Returns 0, or ENOMEM.
  */
 static int
 canvas_glyph_draw(
@@ -257,7 +281,7 @@ canvas_glyph_draw(
 		return ENOMEM;
 	if (error != 0)
 		return 0;
-	if (face == key->face)
+	if (face == key->face || key->colored)
 		*cacheable = 1;
 	if (units_per_em == 0U)
 		return 0;

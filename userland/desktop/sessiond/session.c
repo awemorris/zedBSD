@@ -68,7 +68,8 @@
  *                    or ERROR
  *   POWER poweroff|reboot
  *                    ends the machine (power.c: the Power Off
- *                    dialog; root or wheel only); OK, FAIL wheel, or ERROR
+ *                    dialog; root or wheel only); OK, FAIL wheel,
+ *                    ERROR busy (sessiond is stopping), or ERROR
  *   POWER suspend    sleeps the machine (sleep.c; any session
  *                    user); SLEPT woke=…, NOSLEEP …, ERROR busy or ERROR
  *                    once the sleep is done
@@ -194,6 +195,9 @@ sessiond_session_run(
 	int plugged;
 	int status;
 	int error;
+
+	/* What POWER falls back on once the disk is gone, read again for each session. */
+	sessiond_power_account(account);
 
 	/* The seat is the user's now (the greeter keeps what it has open until it ends). */
 	sessiond_seat_give(account->passwd.pw_uid, account->passwd.pw_gid, 1);

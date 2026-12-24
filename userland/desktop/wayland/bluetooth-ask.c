@@ -69,8 +69,9 @@
 /*
  * The window: whether it shows and closes, since when (the darkening's
  * clock), when it was asked (the question's clock), the question, whether
- * it has Pair (a number to type has Cancel only), the keys' choice and the
- * button pressed, and whether its place was logged.
+ * it has Pair (a number to type has Cancel only), the keys' choice, the
+ * button pressed and the one the last frame had the pointer on, when it is
+ * to be drawn again by itself, and whether its place was logged.
  */
 static struct {
 	unsigned open;
@@ -81,8 +82,13 @@ static struct {
 	unsigned pair;
 	int focus;
 	int pressed;
+	int hover;
+	uint64_t again_ms;
 	unsigned logged;
 } ask_view;
+
+/* The pass that the next second of the time left, or the question's end, brings. */
+static struct kwl_timer ask_timer;
 
 static void ask_answer(struct kwl_server *server, int choice, const char *via);
 static void ask_close(struct kwl_server *server, const char *via);
@@ -173,8 +179,10 @@ kwl_bluetooth_ask_tick(
 		return;
 	}
 
-	/* Opening, and the countdown: drawn every frame. */
-	server->dirty = 1;
+	/* Opening is drawn every frame, and then each second of the countdown. */
+	now = kwl_milliseconds();
+	if (now >= ask_view.again_ms)
+		server->dirty = 1;
 
 	/* The lock or the login screen: no. */
 	if (server->greeter || server->locked) {
@@ -189,7 +197,6 @@ kwl_bluetooth_ask_tick(
 	}
 
 	/* The time ran out: no (a number only goes). */
-	now = kwl_milliseconds();
 	limit = ASK_MS;
 	if (ask_view.question.kind == KL_BACKEND_BT_ASK_PASSKEY)
 		limit = ASK_PASSKEY_MS;
@@ -198,7 +205,14 @@ kwl_bluetooth_ask_tick(
 			ask_close(server, "time");
 		else
 			ask_answer(server, ASK_CANCEL, "time");
+		return;
 	}
+
+	/* The next pass comes when either is due; one due already waits for its frame. */
+	limit += ask_view.asked_ms;
+	if (ask_view.again_ms > now && ask_view.again_ms < limit)
+		limit = ask_view.again_ms;
+	kwl_timer_wake_at(server, &ask_timer, "bluetooth-ask", limit);
 }
 
 /* Tells whether the window shows (opening, open or closing). */
@@ -300,10 +314,16 @@ int
 kwl_bluetooth_ask_motion(
 	struct kwl_server *server)
 {
+	int hit;
+
 	/* Only while it shows. */
 	if (!ask_view.open)
 		return 0;
-	server->dirty = 1;
+
+	/* Only a change of the button under the pointer is drawn again. */
+	hit = ask_hit(server, server->pointer_x, server->pointer_y);
+	if (hit != ask_view.hover && (hit >= 0 || ask_view.hover >= 0))
+		server->dirty = 1;
 	return 1;
 }
 
@@ -327,6 +347,7 @@ kwl_bluetooth_ask_draw(
 	int32_t rect[4];
 	int32_t middle;
 	uint64_t elapsed;
+	uint64_t again;
 	unsigned left;
 	float dark[4];
 	float ink[4];
@@ -335,20 +356,23 @@ kwl_bluetooth_ask_draw(
 	int hover;
 	int choice;
 	int lit;
+	unsigned kept;
 
 	/* Only while it shows. */
 	if (!ask_view.open)
 		return;
 	question = &ask_view.question;
 
-	/* The desktop darkened, as far as the window has opened. */
+	/* The desktop darkened, as far as the window has opened: black in the dark appearance too. */
 	progress = ask_progress();
 	server->layer_on = 0;
 	dark[0] = 0.0f;
 	dark[1] = 0.0f;
 	dark[2] = 0.0f;
 	dark[3] = ASK_DARK * progress;
+	kept = kwl_accent_as_is(server);
 	glass_draw_solid(server, command, 0.0f, 0.0f, (float)server->width, (float)server->height, 0.0f, dark);
+	kwl_accent_done(server, kept);
 
 	/* The card's frosted glass in the middle. */
 	ask_card(server, card);
@@ -390,6 +414,7 @@ kwl_bluetooth_ask_draw(
 
 	/* Who asked (another user's pairing), and the time left to answer. */
 	line[0] = '\0';
+	again = UINT64_MAX;
 	if (!question->own)
 		(void)kl_tr_format(line, sizeof(line), kl_tr("Asked by {1}"), question->user, (const char *)NULL);
 	if (question->own && question->kind != KL_BACKEND_BT_ASK_PASSKEY) {
@@ -397,15 +422,22 @@ kwl_bluetooth_ask_draw(
 		left = 0U;
 		if (elapsed < ASK_MS)
 			left = (unsigned)((ASK_MS - elapsed + 999U) / 1000U);
+		if (left > 0U)
+			again = ask_view.asked_ms + ASK_MS - (uint64_t)(left - 1U) * 1000U;
 		(void)snprintf(number, sizeof(number), "%u", left);
 		(void)kl_tr_format(line, sizeof(line), kl_tr("Closes in {1} s"), number, (const char *)NULL);
 	}
+
+	/* When it changes next, once a whole frame showed it (not one of a part of the output, the cursor's). */
+	if (server->dirty && progress >= 1.0f)
+		ask_view.again_ms = again;
 
 	/* That line under the number. */
 	ask_draw_middle(server, command, SIZE_BAR, middle, card[1] + 160, line, soft);
 
 	/* The buttons, the one under the pointer (or pressed, or the keys' choice) lit. */
 	hover = ask_hit(server, server->pointer_x, server->pointer_y);
+	ask_view.hover = hover;
 	for (choice = ASK_PAIR; choice <= ASK_CANCEL; choice++) {
 		if (choice == ASK_PAIR && !ask_view.pair)
 			continue;

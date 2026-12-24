@@ -15,8 +15,8 @@
  * so either can go on where the other stopped.  Its compilers take the
  * offsets of the fields from this header, never from numbers of their own.
  *
- * The functions of interpreter.c that machine code calls (vm_jit_helper_*)
- * are declared here too.
+ * The functions of interpreter.c that machine code calls (vm_jit_helper_* and
+ * the instructions' own, vm_jit_op) are declared here too.
  */
 
 #ifndef KEILAND_BROWSER_VM_INTERPRETER_RUN_H
@@ -109,5 +109,13 @@ struct interpreter {
  */
 int vm_jit_step_leaves(uint32_t opcode);
 int vm_jit_helper_step(struct interpreter *run);
+
+/*
+ * The functions that run one instruction each for the machine code: gives the
+ * function of opcode and the number of operands it takes, or 0 for an
+ * instruction that has none.
+ */
+#define VM_JIT_OP_FUNCTIONS	1
+int vm_jit_op(uint32_t opcode, void (**function)(void), uint32_t *operands);
 
 #endif

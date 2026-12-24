@@ -37,7 +37,10 @@ static struct vm_object *private_file_object(struct file *file);
 static int map_file_shared_flags_locked(struct vmspace *vm, uintptr_t start, size_t size, uint32_t prot, struct file *file, off_t file_offset, size_t data_size, struct vm_object *object, unsigned flags, struct vm_region **result);
 
 /*
- * Writes back the shared object pages of a user range.
+ * Writes back the shared file pages of a user range.
+ *
+ * Private memory and shared anonymous memory are left as they are: they have
+ * no file to write to, and an invalidation would drop their only copy.
  *
  * Exactly one of MS_ASYNC and MS_SYNC must be set; MS_INVALIDATE
  * additionally advances the generation so cached translations are
@@ -90,8 +93,10 @@ vmspace_sync(
 		if (overlap_end > end)
 			overlap_end = end;
 
-		/* Takes a shared region's object so it survives the unlock. */
-		if (region->object != NULL && (region->flags & VM_REGION_SHARED) != 0) {
+		/* Takes a shared file region's object so it survives the unlock. */
+		if (region->backing == VM_BACKING_FILE &&
+		    region->object != NULL &&
+		    (region->flags & VM_REGION_SHARED) != 0) {
 			object = region->object;
 			vm_object_ref(object);
 			offset = region->file_offset +

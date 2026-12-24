@@ -32,8 +32,8 @@
 /* The number of hash chains; a power of two. */
 #define VAR_BUCKETS 256U
 
-/* How many variables the shell watches (PATH, OPTIND). */
-#define VAR_HOOK_MAX 8
+/* How many variables the shell can watch (PATH, OPTIND, the locale ones). */
+#define VAR_HOOK_MAX 16
 
 /* The value LINENO reports is the line of the command being run. */
 #define VAR_DYNAMIC_LINENO 0x100

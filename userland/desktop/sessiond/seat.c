@@ -1089,6 +1089,9 @@ seat_rdp_accept(
 			(void)close(client_fd);
 			return;
 		}
+
+		/* What this control's POWER falls back on once the disk is gone. */
+		sessiond_power_account(&cslot->account);
 		if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) {
 			seat_answer(client_fd, errno, -1);
 			(void)close(client_fd);

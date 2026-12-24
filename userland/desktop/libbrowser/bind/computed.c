@@ -106,6 +106,7 @@ enum computed_property {
 	COMPUTED_WHITE_SPACE,
 	COMPUTED_CURSOR,
 	COMPUTED_POINTER_EVENTS,
+	COMPUTED_USER_SELECT,
 	COMPUTED_IMAGE_RENDERING,
 	COMPUTED_VERTICAL_ALIGN,
 	COMPUTED_LIST_STYLE_TYPE,
@@ -515,7 +516,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "font-optical-sizing", "auto" },
 	{ "text-rendering", "auto" },
 	{ "-webkit-font-smoothing", "auto" },
-	{ "user-select", "auto" },
 	{ "scroll-behavior", "auto" },
 	{ "scrollbar-width", "auto" },
 	{ "scrollbar-gutter", "auto" },
@@ -544,7 +544,6 @@ static const struct computed_fallback computed_unlisted_fallbacks[] = {
 	{ "text-wrap", "wrap" },
 	{ "overscroll-behavior", "auto" },
 	{ "-webkit-text-size-adjust", "auto" },
-	{ "-webkit-user-select", "auto" },
 	{ "-webkit-mask-clip", "border-box" },
 	{ "-webkit-mask-origin", "border-box" },
 	{ "-webkit-mask-composite", "add" },
@@ -741,6 +740,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "ruby-overhang", COMPUTED_RUBY_OVERHANG },
 	{ "cursor", COMPUTED_CURSOR },
 	{ "pointer-events", COMPUTED_POINTER_EVENTS },
+	{ "user-select", COMPUTED_USER_SELECT },
 	{ "image-rendering", COMPUTED_IMAGE_RENDERING },
 	{ "vertical-align", COMPUTED_VERTICAL_ALIGN },
 	{ "list-style-type", COMPUTED_LIST_STYLE_TYPE },
@@ -905,6 +905,9 @@ static const char *const computed_visibilities[] = { "visible", "hidden" };
 
 /* The names of pointer-events, by its computed number (the SVG values compute to auto here). */
 static const char *const computed_pointer_events[] = { "auto", "none" };
+
+/* The names of user-select, by its computed number (css_user_select). */
+static const char *const computed_user_selects[] = { "auto", "text", "none", "all" };
 
 /* The names of image-rendering, by its computed number. */
 static const char *const computed_image_renderings[] = { "auto", "pixelated", "crisp-edges", "-webkit-optimize-contrast" };
@@ -1600,9 +1603,11 @@ computed_value_of(
 	if (element->node.document->view != NULL)
 		window = element->node.document->view;
 
-	/* The value's text. */
+	/* The value's text (the style it is written from stays while the layout is asked). */
 	wb_units_init(&units);
+	bind_style_context_hold(window);
 	status = computed_write(window, element, property, &units);
+	bind_style_context_let_go(window);
 	if (status != 0) {
 		wb_units_release(&units);
 		return status;
@@ -2108,7 +2113,7 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
 #define COMPUTED_SHORTHAND_SLOTS	128U
 #define COMPUTED_GROUP_SLOTS	8U
 #define COMPUTED_SPECIAL_SLOTS	64U
-#define COMPUTED_SPECIAL_COUNT	21U
+#define COMPUTED_SPECIAL_COUNT	22U
 #define COMPUTED_NO_ENTRY	((size_t)-1)
 
 /*
@@ -2119,6 +2124,7 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
  */
 static const struct computed_entry computed_specials[] = {
 	{ "word-wrap", COMPUTED_OVERFLOW_WRAP },
+	{ "-webkit-user-select", COMPUTED_USER_SELECT },
 	{ "animation", COMPUTED_ANIMATION },
 	{ "transition", COMPUTED_TRANSITION },
 	{ "border-spacing", COMPUTED_BORDER_SPACING },
@@ -4852,6 +4858,9 @@ computed_write_keyword(
 	case COMPUTED_POINTER_EVENTS:
 		error = computed_name(computed_pointer_events, 2, style->pointer_events, out);
 		break;
+	case COMPUTED_USER_SELECT:
+		error = computed_name(computed_user_selects, 4, style->user_select, out);
+		break;
 	case COMPUTED_IMAGE_RENDERING:
 		error = computed_name(computed_image_renderings, 4, style->image_rendering, out);
 		break;
@@ -6796,7 +6805,7 @@ computed_gradient_geometry(
 	 */
 	if (gradient->circle != 0) {
 		if (gradient->extent[0] == CSS_GRADIENT_EXTENT_NONE) {
-			if (gradient->radius[0].percent != 0.0f) {
+			if (gradient->radius[0].percent != 0.0f || gradient->radius[0].kept != 0) {
 				error = computed_ascii("circle ", out);
 				if (error != 0)
 					return error;
@@ -6879,7 +6888,9 @@ static int
 computed_gradient_middle(
 	const struct css_gradient *gradient)
 {
-	/* Each coordinate is half of the box and nothing more. */
+	/* Each coordinate is half of the box and nothing more (a computed length is never that). */
+	if (gradient->at[0].kept != 0 || gradient->at[1].kept != 0)
+		return 0;
 	if (gradient->at[0].percent != 50.0f || gradient->at[1].percent != 50.0f)
 		return 0;
 	if (gradient->at[0].pixels != 0.0f || gradient->at[1].pixels != 0.0f)
@@ -6916,6 +6927,8 @@ computed_gradient_center(
 		offset_form = 1;
 	if (gradient->at[1].percent == 100.0f && gradient->at[1].pixels != 0.0f)
 		offset_form = 1;
+	if (gradient->at[0].kept != 0 || gradient->at[1].kept != 0)
+		offset_form = 0;
 	if (offset_form) {
 		error = computed_gradient_edge(&gradient->at[0], "left ", "right ", out);
 		if (error != 0)
@@ -6978,6 +6991,13 @@ computed_gradient_length(
 	struct css_length sum;
 	int error;
 
+	/* A computed length is written as the other lengths are. */
+	if (length->kept != 0) {
+		sum = css_gradient_held_length(length->percent, &length->held);
+		error = computed_length(&sum, out);
+		return error;
+	}
+
 	/* Pixels alone, with the zoom taken out as every length is. */
 	if (length->percent == 0.0f) {
 		error = computed_pixels(length->pixels, out);
@@ -7000,6 +7020,7 @@ computed_gradient_stop(
 	struct wb_units *out)
 {
 	const struct css_gradient_stop *stop;
+	struct css_length length;
 	int error;
 
 	/* The color of a color stop. */
@@ -7024,7 +7045,12 @@ computed_gradient_stop(
 			return error;
 	}
 
-	/* The position in its unit. */
+	/* The position in its unit; a computed length is written as the other lengths are. */
+	if (stop->unit == CSS_GRADIENT_AT_LENGTH) {
+		length = css_gradient_held_length(stop->position, &stop->held);
+		error = computed_length(&length, out);
+		return error;
+	}
 	if (stop->unit == CSS_GRADIENT_AT_PERCENT) {
 		error = computed_number(stop->position, out);
 		if (error != 0)

@@ -90,6 +90,7 @@ cc_SRCS := \
 	arm64/a64_bits.c \
 	arm64/a64_emit.c \
 	arm64/a64_enc.c \
+	arm64/a64_vec.c \
 	arm64/a64_fp.c \
 	arm64/a64_isel.c \
 	arm64/a64_reloc.c \
@@ -222,6 +223,7 @@ c89_SRCS := \
 	arm64/a64_bits.c \
 	arm64/a64_emit.c \
 	arm64/a64_enc.c \
+	arm64/a64_vec.c \
 	arm64/a64_fp.c \
 	arm64/a64_isel.c \
 	arm64/a64_reloc.c \
@@ -354,6 +356,7 @@ c99_SRCS := \
 	arm64/a64_bits.c \
 	arm64/a64_emit.c \
 	arm64/a64_enc.c \
+	arm64/a64_vec.c \
 	arm64/a64_fp.c \
 	arm64/a64_isel.c \
 	arm64/a64_reloc.c \
@@ -486,6 +489,7 @@ c17_SRCS := \
 	arm64/a64_bits.c \
 	arm64/a64_emit.c \
 	arm64/a64_enc.c \
+	arm64/a64_vec.c \
 	arm64/a64_fp.c \
 	arm64/a64_isel.c \
 	arm64/a64_reloc.c \
@@ -618,6 +622,7 @@ c11_SRCS := \
 	arm64/a64_bits.c \
 	arm64/a64_emit.c \
 	arm64/a64_enc.c \
+	arm64/a64_vec.c \
 	arm64/a64_fp.c \
 	arm64/a64_isel.c \
 	arm64/a64_reloc.c \
@@ -750,6 +755,7 @@ c23_SRCS := \
 	arm64/a64_bits.c \
 	arm64/a64_emit.c \
 	arm64/a64_enc.c \
+	arm64/a64_vec.c \
 	arm64/a64_fp.c \
 	arm64/a64_isel.c \
 	arm64/a64_reloc.c \
@@ -848,6 +854,7 @@ as_SRCS := \
 	as/as_main.c \
 	x86_64/x64_enc.c \
 	arm64/a64_enc.c \
+	arm64/a64_vec.c \
 	riscv64/rv_enc.c \
 	i386/i386_enc.c \
 	ppc/ppc_bits.c \

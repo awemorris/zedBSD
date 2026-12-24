@@ -6761,7 +6761,13 @@ fflush(
 }
 
 /*
- * Implements the fread operation.
+ * Implements the fread operation, which every function that reads a stream
+ * goes through.
+ *
+ * Once the end-of-file indicator is set the call gives nothing and reads
+ * nothing, even when the file has more by then: a terminal needs one end of
+ * file and not two.  clearerr, a seek that succeeds and ungetc clear the
+ * indicator.  The error indicator does not stop a read.
  */
 size_t
 fread(
@@ -6805,6 +6811,10 @@ fread(
 	if (stream->last_operation == 2 && stream_flush_locked(stream) == EOF)
 		goto read_done;
 	stream->last_operation = 1;
+
+	/* The end that was reached stays the end until the indicator is cleared. */
+	if (stream->eof)
+		goto read_done;
 
 	/* Handles the end-of-file condition. */
 	if (stream->ungot_character != EOF) {

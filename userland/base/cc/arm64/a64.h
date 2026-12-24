@@ -258,7 +258,7 @@ extern const struct lk_target_ops a64_lk_target_ops;
 enum a64_operand_kind {
 	A64_OPD_REG,		/* reg, size: 4 (w/s), 8 (x/d), 16 (q), 1 (b, FP only), 2 (h, FP only) */
 	A64_OPD_IMM,		/* '#' expr, with an optional modifier (:lo12: ...) */
-	A64_OPD_MEM,		/* [base], [base, #imm], [base, #imm]!, [base], #imm, [base, xm{, lsl|sxtx #s}], [base, wm, uxtw|sxtw {#s}] */
+	A64_OPD_MEM,		/* [base], [base, #imm], [base, #imm]!, [base], #imm, [base], xm, [base, xm{, lsl|sxtx #s}], [base, wm, uxtw|sxtw {#s}] */
 	A64_OPD_TARGET,		/* branch or call target expression; or the symbol of adrp/adr */
 	A64_OPD_SHIFT,		/* "lsl #n" / "lsr #n" / "asr #n" / "ror #n" after a register (shifted-register forms) */
 	A64_OPD_EXTEND,		/* "uxtw {#n}", "sxtx {#n}" and the other extensions after the index of an extended register */
@@ -268,13 +268,19 @@ enum a64_operand_kind {
 	A64_OPD_SYSOP,		/* civac, cvau, ivau, ... (the operation of dc and ic) */
 	A64_OPD_PSTATE,		/* daifset, daifclr: a field of the processor state that only msr #imm writes */
 	A64_OPD_LITERAL,	/* '=' expr: the value ldr loads from a literal pool, or moves when it fits one movz */
-	A64_OPD_FIMM		/* '#' floating-point constant: expr.value holds its binary64 bits */
+	A64_OPD_FIMM,		/* '#' floating-point constant: expr.value holds its binary64 bits */
+	A64_OPD_VECTOR,		/* a vector register with its arrangement: v0.16b and the others */
+	A64_OPD_LANE,		/* one lane of a vector register: v0.s[1] */
+	A64_OPD_LIST,		/* a list of 1 to 4 vector registers: { v0.4s, v1.4s } or { v0.4s-v3.4s } */
+	A64_OPD_MSL,		/* "msl #n" after the immediate of movi and mvni */
+	A64_OPD_LIST_LANE	/* one lane of each register of a list: { v0.s, v1.s }[1] */
 };
 
 #define A64_MEM_OFFSET		0U	/* [base{, #imm}] */
 #define A64_MEM_PRE_INDEX	1U	/* [base, #imm]! */
 #define A64_MEM_POST_INDEX	2U	/* [base], #imm */
 #define A64_MEM_REGISTER	3U	/* [base, xm{, lsl|sxtx #s}] or [base, wm, uxtw|sxtw {#s}] */
+#define A64_MEM_POST_REGISTER	4U	/* [base], xm: the loads and stores of structures */
 
 /*
  * One parsed assembly operand.
@@ -285,13 +291,17 @@ struct a64_asm_operand {
 	unsigned size;			/* REG: 4, 8, 16 (or 1, 2 for b/h FP names) */
 	int is_fp;			/* REG: a V register named b/h/s/d/q */
 	unsigned mem_mode;		/* MEM: A64_MEM_* */
-	cg_reg index;			/* MEM register offset */
+	cg_reg index;			/* MEM register offset, or the register of a post-index */
 	unsigned extend;		/* MEM register offset: 0 for lsl or none, or the option 2 uxtw, 6 sxtw, 7 sxtx */
 	unsigned shift_type;		/* SHIFT: 0 lsl, 1 lsr, 2 asr, 3 ror; MEM register offset: 0 */
-	unsigned shift_amount;		/* SHIFT, EXTEND or MEM register offset */
-	unsigned value;			/* EXTEND: the option (0 uxtb .. 7 sxtx); MEM register offset: 1 when an amount is written; COND: enum a64_cond; SYSREG: encoded op0:op1:CRn:CRm:op2; BARRIER: CRm option; SYSOP: encoded op1:CRn:CRm:op2 */
+	unsigned shift_amount;		/* SHIFT, MSL, EXTEND or MEM register offset */
+	unsigned value;			/* EXTEND: the option (0 uxtb .. 7 sxtx); MEM register offset: 1 when an amount is written; COND: enum a64_cond; SYSREG: encoded op0:op1:CRn:CRm:op2; BARRIER: CRm option; SYSOP: encoded op1:CRn:CRm:op2; VECTOR: the number of the arrangement, 0 8B, 1 16B, 2 4H, 3 8H, 4 2S, 5 4S, 6 1D, 7 2D; LANE: the base-2 logarithm of the element in bytes; LIST: the number of the arrangement; LIST_LANE: as LANE */
 	unsigned pstate;		/* PSTATE, or a SYSREG that msr #imm also writes: the encoded op1:CRn:op2 plus 1; 0 otherwise */
 	struct as_expr expr;		/* IMM value, MEM displacement, TARGET, LITERAL value */
+	int prefixed;			/* IMM: the number is written with 0x, 0b or a leading zero, which fmov does not take */
+	int offset_written;		/* MEM: an offset is written inside the brackets, which the loads and stores of structures do not take */
+	unsigned lane;			/* LANE and LIST_LANE: the index */
+	unsigned count;			/* LIST and LIST_LANE: the number of registers, the first of which is reg */
 };
 
 /*
@@ -341,6 +351,38 @@ int a64_float_immediate(const struct a64_asm_operand *operand, unsigned *imm8);
  * is read by the caller, in its place in mrs and msr.
  */
 int a64_parse_operand(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand);
+
+/*
+ * Returns the hardware number of a register; the stack pointer and the zero
+ * register are both 31.
+ */
+unsigned a64_hw_number(cg_reg reg);
+
+/*
+ * Tells whether an expression is a number, with no symbol in it.
+ */
+int a64_is_constant(const struct as_expr *expr);
+
+/*
+ * Parses the amount after a shift name, an optional '#' and a constant from 0
+ * to 63: 0, or -1 after a diagnostic.
+ */
+int a64_parse_shift_amount(struct as_ctx *ctx, struct as_lexer *lex, unsigned *amount);
+
+/* a64_vec.c: the vector instructions. */
+
+/*
+ * Encodes a vector instruction: 0 with its word, 1 when no vector
+ * instruction has this mnemonic, or -1 with message set when none of its
+ * forms takes the operands.
+ */
+int a64_vec_encode(const struct a64_asm_inst *inst, uint32_t *word, const char **message);
+
+/*
+ * Parses a vector operand: 1 when it read one, 0 when the text is not one
+ * (and nothing is consumed), or -1 after a diagnostic.
+ */
+int a64_vec_parse_operand(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand);
 
 /*
  * Linker relocations (a64_reloc.c)

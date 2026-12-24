@@ -57,7 +57,6 @@ static int foreign_visit(struct foreign_run *run, struct dom_element *element, c
 static int foreign_step(struct foreign_run *run, const struct dom_element *element, const struct css_style *style, const struct layout_svg_fo_step **steps);
 static int foreign_make(struct foreign_run *run, struct dom_element *element, const struct css_style *parent, const struct layout_svg_fo_step *steps, int cover, int depth);
 static int foreign_url_attribute(const struct dom_element *element, const char *name);
-static int foreign_mask_element(struct dom_document *document, const struct vm_string *url);
 static const char *foreign_attribute(const struct dom_element *element, const char *name, struct wb_buffer *buffer);
 static int foreign_same_name(const struct vm_string *string, const char *name);
 static int foreign_holds(const struct dom_element *element);
@@ -147,7 +146,7 @@ foreign_visit(
 	struct css_style *own;
 	int covers;
 	int attribute;
-	int masked;
+	const struct dom_element *masked;
 	int is_group;
 	int is_switch;
 	int is_foreign;
@@ -183,10 +182,14 @@ foreign_visit(
 	 * url() clip path or mask of a <mask> (its own opacity, basic shape, gradient mask and image mask are its box's).
 	 */
 	if (is_foreign) {
-		masked = 0;
+		masked = NULL;
 		if (own->mask_image != NULL)
-			masked = foreign_mask_element(element->node.document, own->mask_image);
-		covers = masked || own->clip_url != NULL;
+			masked = layout_mask_element(element->node.document, own->mask_image);
+		covers = 0;
+		if (masked != NULL)
+			covers = 1;
+		else if (own->clip_url != NULL)
+			covers = 1;
 	} else {
 		covers = css_style_covers(own);
 	}
@@ -376,42 +379,85 @@ foreign_url_attribute(
 }
 
 /*
- * Tells whether a url() of a mask names a <mask> element of the document by its fragment, which the svg's picture
- * draws (an image of its own, which the box draws, does not).
+ * Finds the <mask> element of a document that a url() of a mask names by its fragment, which the svg's drawing draws (an
+ * image of its own, which the box draws, is not one).  NULL for none.
  */
-static int
-foreign_mask_element(
+struct dom_element *
+layout_mask_element(
 	struct dom_document *document,
 	const struct vm_string *url)
 {
 	struct dom_element *found;
+	struct dom_element *mask;
 	struct wb_buffer buffer;
 	const char *text;
 	const char *fragment;
-	int differs;
+	int fragmented;
 	int named;
 	int error;
 
-	/* The url as text. */
+	/* Only a URL with a fragment names an element; the others are not turned into text. */
+	fragmented = layout_url_names_fragment(url);
+	if (!fragmented)
+		return NULL;
+
+	/* Turns the url into text. */
 	wb_buffer_init(&buffer);
 	error = vm_string_to_utf8(url, &buffer);
 	if (error != 0) {
 		wb_buffer_release(&buffer);
-		return 0;
+		return NULL;
 	}
 	text = wb_buffer_string(&buffer);
 
-	/* The element of its fragment's id (a data: URL's '#' is of its content). */
-	named = 0;
+	/* Takes the element of its fragment's id. */
+	mask = NULL;
 	fragment = strchr(text, '#');
-	differs = strncmp(text, "data:", 5);
-	if (fragment != NULL && differs != 0) {
+	if (fragment != NULL) {
 		error = dom_document_first_id(document, fragment + 1, &found);
-		if (error == 0 && found != NULL && found->ns == DOM_NS_SVG)
+		if (error == 0 && found != NULL && found->ns == DOM_NS_SVG) {
 			named = foreign_same_name(found->local_name, "mask");
+			if (named)
+				mask = found;
+		}
 	}
 	wb_buffer_release(&buffer);
-	return named;
+
+	/* Succeeded: the element, or NULL. */
+	return mask;
+}
+
+/*
+ * Tells whether a URL may name an element by its fragment: it has a '#', and is no data: URL, whose '#' is of its content
+ * (and which may be a whole picture long).
+ */
+int
+layout_url_names_fragment(
+	const struct vm_string *url)
+{
+	const char *scheme;
+	size_t index;
+	uint16_t unit;
+
+	/* A data: URL begins so (a resolved URL's scheme is in lower case). */
+	scheme = "data:";
+	for (index = 0; scheme[index] != '\0' && index < url->length; index++) {
+		unit = vm_string_at(url, index);
+		if (unit != (uint16_t)scheme[index])
+			break;
+	}
+	if (scheme[index] == '\0')
+		return 0;
+
+	/* The fragment is at the end: the '#' is looked for from there. */
+	for (index = url->length; index > 0; index--) {
+		unit = vm_string_at(url, index - 1U);
+		if (unit == '#')
+			return 1;
+	}
+
+	/* Succeeded: no fragment. */
+	return 0;
 }
 
 /*

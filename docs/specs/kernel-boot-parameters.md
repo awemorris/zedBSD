@@ -234,8 +234,10 @@ the log buffer (`dmesg`, `sysctl kern.msgbuf`) and the platform debug port
 PC-98);
 the text console keeps what is written but does not draw it, so a boot logo
 stays on the screen. The console is shown again when a process first reads it
-(a login prompt) and on a kernel panic. `sysctl kern.boot.kmsg` returns the
-value (empty when none was given). init uses it for service order: only
+(a login prompt), when a halt, power-off or reboot that init asked for cannot be
+carried out (the shutdown preparation failed, or the power could not be cut),
+and on a kernel panic. `sysctl kern.boot.kmsg` returns the value (empty when
+none was given). init uses it for service order: only
 `kmsg=console` starts services strictly in dependency order; any other boot
 starts the login first ([init-services](init-services.md)). Any other value is
 an error.

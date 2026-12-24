@@ -24,6 +24,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* The seconds left of a request when the card says so. */
+#define KWL_KEY_VIEW_LATE_SECONDS	30U
+
 /* The accounts a page of the list holds (the fifth row turns the page). */
 #define KWL_KEY_VIEW_PAGE	4U
 
@@ -116,6 +119,34 @@ struct kwl_key_view {
 	struct kwl_key_view_account accounts[KL_BACKEND_SECURITY_KEY_ACCOUNTS_MAX];
 	unsigned account_count;
 	unsigned account_page;
+
+	/* A name of the list changed since the last state (the list is another one then). */
+	unsigned relisted;
+
+	/*
+	 * Whether a key was there (the touch, the PIN or the replugging of it
+	 * was asked for): an empty port then asks for it again.  A key that is
+	 * not registered forgets it, for another is asked for.
+	 */
+	unsigned had_key;
+
+	/*
+	 * When the card says that the request's time is nearly over (0: it is
+	 * too short to say), and whether a frame has said it.
+	 */
+	uint64_t late_ms;
+	unsigned late_drawn;
+
+	/* The side the card was last laid out on (enum kwl_key_side). */
+	enum kwl_key_side side;
+
+	/*
+	 * The screen changed (refit: no frame has drawn the new places yet),
+	 * and when the first frame after it was drawn (0: none, or it was
+	 * long enough ago not to matter): a press is taken only a moment later.
+	 */
+	unsigned refit;
+	uint64_t settled_ms;
 
 	/* The keys' choice, the item a press holds and the one under the pointer (enum key_view_item). */
 	int focus;
