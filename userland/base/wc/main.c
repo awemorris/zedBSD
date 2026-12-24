@@ -147,6 +147,7 @@ main(
 	int status;
 	int compare;
 	int ok;
+	int failed;
 
 	/* The characters are those of the locale the environment names. */
 	(void)setlocale(LC_CTYPE, "");
@@ -176,10 +177,13 @@ main(
 	status = 0;
 	if (first >= argc) {
 		ok = count_stream(stdin, &options, &counts);
-		if (!ok)
+		if (!ok) {
+			fprintf(stderr, "wc: standard input: %s\n", strerror(current_input.error));
 			status = 1;
+		}
+
+		/* What was counted, without a name. */
 		print_counts(&options, &counts, NULL);
-		return status;
 	}
 
 	/* Each file, and the totals. */
@@ -216,9 +220,19 @@ main(
 			total.longest = counts.longest;
 	}
 
-	/* Succeeded: the total of several files. */
+	/* The total of several files. */
 	if (argc - first > 1)
 		print_counts(&options, &total, "total");
+
+	/* Counts that could not be written are an error too. */
+	(void)fflush(stdout);
+	failed = ferror(stdout);
+	if (failed) {
+		fprintf(stderr, "wc: write error: %s\n", strerror(errno));
+		return 1;
+	}
+
+	/* Reports whether every input could be read. */
 	return status;
 }
 

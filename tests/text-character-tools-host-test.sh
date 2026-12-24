@@ -132,6 +132,41 @@ printf 'a\377b\n' >failing
 check wc-read-error 'wc: failing: Input/output error
 1' "$(ZED_FAIL_READ=1 timeout 20 "$BIN/wc" -m failing 2>&1 >/dev/null; echo $?)"
 
+check cut-read-error 'cut: failing: Input/output error
+1' "$(ZED_FAIL_READ=1 timeout 20 "$BIN/cut" -c1 failing 2>&1 >/dev/null; echo $?)"
+printf 'a\377b' >failing-open
+check cut-read-error-open 'cut: failing-open: Input/output error
+1' "$(ZED_FAIL_READ=1 timeout 20 "$BIN/cut" -c2 failing-open 2>&1 >/dev/null; echo $?)"
+
+# A directory opens but cannot be read; the inputs after it are still counted and cut.
+mkdir -p dir
+for tool in 'wc -l' 'cut -c1'; do
+	name=${tool%% *}
+	options=${tool#* }
+	check "$name-directory" "$name: dir: Is a directory
+1" "$(timeout 20 "$BIN/$name" $options dir f1 2>&1 >/dev/null; echo $?)"
+	check "$name-directory-stdin" "$name: standard input: Is a directory
+1" "$(timeout 20 "$BIN/$name" $options <dir 2>&1 >/dev/null; echo $?)"
+	check "$name-directory-twice" "$name: -: Is a directory
+$name: -: Is a directory
+1" "$(timeout 20 "$BIN/$name" $options - - <dir 2>&1 >/dev/null; echo $?)"
+done
+check cut-after-directory あ "$(timeout 20 "$BIN/cut" -c1 dir f1 2>/dev/null)"
+
+# Output that cannot be written is an error, whether it is found at the end or before.
+if [ -w /dev/full ]; then
+	head -c 300000 /dev/zero | tr '\0' '\n' >many
+	for tool in 'wc -l' 'cut -c1'; do
+		name=${tool%% *}
+		options=${tool#* }
+		want="$name: write error: No space left on device
+1"
+		check "$name-full" "$want" "$(timeout 20 "$BIN/$name" $options f1 2>&1 >/dev/full; echo $?)"
+		check "$name-full-stdin" "$want" "$(timeout 20 "$BIN/$name" $options <f1 2>&1 >/dev/full; echo $?)"
+		check "$name-full-large" "$want" "$(timeout 20 "$BIN/$name" $options many 2>&1 >/dev/full; echo $?)"
+	done
+fi
+
 # An input that has ended is not read again.
 check wc-again 0 "$(again 'abc\n' -m)"
 check wc-again-short 0 "$(again 'a\343\201' -m)"

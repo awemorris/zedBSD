@@ -4289,9 +4289,9 @@ window_trace(
 
 	/* Saved child Windows retain their ancestors and their connected frame. */
 	if (window->parent_global != NULL)
-		vm_heap_mark(heap, &window->parent_global->cell);
+		VM_HEAP_TRACE_FIELD(heap, window->parent_global);
 	if (window->top_global != NULL)
-		vm_heap_mark(heap, &window->top_global->cell);
+		VM_HEAP_TRACE_FIELD(heap, window->top_global);
 	if (window->frame != NULL)
 		vm_heap_mark(heap, &window->frame->node.cell);
 
@@ -4335,7 +4335,7 @@ window_trace(
 	/* The storage objects made so far. */
 	VM_HEAP_VISIT_FIELD(heap, window->local_storage);
 	if (window->session_storage != NULL)
-		vm_heap_mark(heap, &window->session_storage->cell);
+		VM_HEAP_TRACE_FIELD(heap, window->session_storage);
 }
 
 /*

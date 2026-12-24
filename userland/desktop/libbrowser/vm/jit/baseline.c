@@ -72,8 +72,10 @@ static int jit_bl_targets(const struct vm_jit_bl *bl);
 static int jit_bl_is_head(const struct vm_jit_bl *bl, uint32_t pc);
 static void jit_bl_common_consts(struct vm_jit_bl *bl);
 static void jit_bl_range(struct vm_jit_bl *bl);
-static uint64_t jit_bl_callee(const struct vm_heap *heap, uint32_t number);
+static uint64_t jit_bl_callee(uint32_t number);
 static uint32_t jit_bl_value_operands(uint32_t opcode);
+static void jit_bl_helper_jump(struct vm_jit_bl *bl, uint32_t pc, uint32_t index, uint32_t count, const struct vm_masm_arg *args, vm_masm_label jump);
+static int jit_bl_ends(uint32_t opcode);
 static uint32_t jit_bl_op_args(const uint32_t *op, uint32_t operands, struct vm_masm_arg *args);
 static void jit_bl_arg_imm(struct vm_masm_arg *arg, uint64_t value);
 static void jit_bl_emit(struct vm_jit_bl *bl);
@@ -244,9 +246,10 @@ vm_jit_baseline_hot(
  * that may run.
  *
  * Returns 1 with what the code reported in *status (INTERPRETER_STEP with
- * run->pc at the instruction for the step, or a status that is not 0 of a
- * call it made), or 0, with *status and the run as they were, when the
- * interpreter is to run the frame.  It makes no cell and reads no clock.
+ * run->pc at the instruction for the step, 0 when a call it made moved the
+ * run to another frame or place, or the status that call failed with), or 0,
+ * with *status and the run as they were, when the interpreter is to run the
+ * frame.  It makes no cell and reads no clock.
  */
 PORTABLE_NO_SANITIZE_FUNCTION
 int
@@ -331,6 +334,10 @@ vm_jit_run(
 		jit->counts.steps++;
 	}
 
+	/* A frame or place the code left the run at, the loop looks at again. */
+	if (reported == INTERPRETER_AGAIN)
+		reported = 0;
+
 	/* What it reported, to the loop. */
 	*status = reported;
 	return 1;
@@ -340,7 +347,7 @@ vm_jit_run(
  * Calls a C function that may throw, collect or run script: run->pc is the
  * instruction's before it (a trace and a handler read it), and a status other
  * than 0 leaves the machine code.  The function is named by its number
- * (VM_JIT_C_*).
+ * (VM_JIT_C_*, or an instruction's own by its opcode).
  */
 void
 vm_jit_bl_helper(
@@ -350,13 +357,8 @@ vm_jit_bl_helper(
 	uint32_t count,
 	const struct vm_masm_arg *args)
 {
-	vm_masm_label exit_ret;
-
-	/* The instruction's offset, the call, and out with what it reported when that is not 0. */
-	vm_jit_bl_set_pc(bl, pc);
-	vm_jit_bl_helper_plain(bl, index, count, args);
-	exit_ret = vm_jit_bl_exit_ret(bl);
-	vm_masm_branch32_imm(&bl->masm, VM_MASM_NE, VM_MASM_RET, 0, exit_ret);
+	/* Without a jump of the instruction's own. */
+	jit_bl_helper_jump(bl, pc, index, count, args, VM_MASM_NO_LABEL);
 }
 
 /*
@@ -374,14 +376,15 @@ vm_jit_bl_helper_plain(
 	uint64_t address;
 
 	/* The call alone, to the function's address. */
-	address = jit_bl_callee(bl->heap, index);
+	address = jit_bl_callee(index);
 	vm_masm_call(&bl->masm, index, address, count, args);
 }
 
 /*
- * Runs the instruction at pc from the machine code, which goes on after it
- * when that reports 0: by the instruction's own function with its operands as
- * arguments, or by vm_jit_helper_step for one without.
+ * Runs the instruction at pc from the machine code by its own function with
+ * its operands as arguments: the code goes on at the next instruction when it
+ * reports 0, at the jump's target for a loop's end (INTERPRETER_JUMP), and
+ * else leaves with the status.
  */
 void
 vm_jit_bl_step(
@@ -391,6 +394,7 @@ vm_jit_bl_step(
 	struct vm_masm_arg args[VM_JIT_BL_ARGS_MAX];
 	const uint32_t *op;
 	void (*function)(void);
+	vm_masm_label jump;
 	uint32_t operands;
 	uint32_t values;
 	uint32_t count;
@@ -402,10 +406,10 @@ vm_jit_bl_step(
 	args[0].reg = VM_MASM_RUN;
 	args[0].value = 0;
 
-	/* The helper reads the instruction at run->pc. */
+	/* Every instruction a template does not finish has a function; a unit with one that has none stays the interpreter's. */
 	own = vm_jit_op(op[0], &function, &operands);
 	if (!own) {
-		vm_jit_bl_helper(bl, pc, VM_JIT_C_STEP, 1U, args);
+		vm_masm_fail(&bl->masm, ENOTSUP);
 		return;
 	}
 
@@ -422,14 +426,20 @@ vm_jit_bl_step(
 		vm_jit_bl_helper_plain(bl, VM_JIT_C_TALLY, 1U, args);
 	}
 
+	/* A loop's end jumps to its target, which the last operand gives. */
+	jump = VM_MASM_NO_LABEL;
+	if (op[0] == VM_OP_FOR_IN_NEXT || op[0] == VM_OP_FOR_OF_NEXT)
+		jump = bl->heads[pc + op[3]];
+
 	/* The instruction's function, whose number is its opcode. */
 	count = jit_bl_op_args(op, operands, args);
-	vm_jit_bl_helper(bl, pc, op[0], count, args);
+	jit_bl_helper_jump(bl, pc, op[0], count, args, jump);
 }
 
 /*
- * Makes a cold path that has the helper run the instruction at pc and goes on
- * at the next one, and gives the label its template's branches go to.
+ * Makes a cold path that has the instruction at pc run by its own function
+ * and goes on at the next one, and gives the label its template's branches go
+ * to.
  */
 vm_masm_label
 vm_jit_bl_slow(
@@ -839,7 +849,6 @@ jit_bl_range(
 /* Gives the address of a C function that machine code calls by its number, or 0 for a number with none. */
 static uint64_t
 jit_bl_callee(
-	const struct vm_heap *heap,
 	uint32_t number)
 {
 	void (*function)(void);
@@ -850,12 +859,6 @@ jit_bl_callee(
 	/* Each function by its number. */
 	address = 0;
 	switch (number) {
-	case VM_JIT_C_STEP:
-		/* The counting one when the exits are counted. */
-		address = (uint64_t)(uintptr_t)vm_jit_helper_step;
-		if (heap->jit.config.step_hist != 0U)
-			address = (uint64_t)(uintptr_t)vm_jit_observe_step_inside;
-		break;
 	case VM_JIT_C_TRUTH:
 		address = (uint64_t)(uintptr_t)vm_to_boolean;
 		break;
@@ -986,8 +989,7 @@ jit_bl_emit(
  * Writes one instruction's machine code and its entry of the map.  Returns
  * whether the code always goes elsewhere after it (nothing falls through to
  * what comes next).  An instruction its template does not write is run by its
- * own function or the helper, or is the step's when it moves the pc or changes
- * the frame.
+ * own function, or is the step's where the stress of the tests chose it.
  */
 static int
 jit_bl_instruction(
@@ -999,6 +1001,7 @@ jit_bl_instruction(
 	uint32_t marks;
 	int stressed;
 	int leaves;
+	int ends;
 	int result;
 
 	/* Its head, which every instruction is entered at. */
@@ -1011,15 +1014,12 @@ jit_bl_instruction(
 	if (!stressed)
 		result = jit_bl_template(bl, pc, &bl->words[pc]);
 
-	/* What was not written is the step's when the stress chose it or it is the step's alone. */
+	/* What was not written is the step's when the stress chose it. */
 	leaves = 0;
-	if (result == VM_JIT_BL_STEP) {
+	if (result == VM_JIT_BL_STEP)
 		leaves = stressed;
-		if (!leaves)
-			leaves = vm_jit_step_leaves(bl->words[pc]);
-	}
 
-	/* The step's: the code only leaves there.  The helper's: called, and the code goes on. */
+	/* The step's: the code only leaves there.  Else its function's: called, and the code goes on. */
 	marks = 0;
 	if (leaves) {
 		vm_jit_bl_set_pc(bl, pc);
@@ -1037,9 +1037,65 @@ jit_bl_instruction(
 	/* Where the dispatcher enters it. */
 	bl->pcmap[pc] = ((uint32_t)start << VM_JIT_PC_SHIFT) | marks;
 
-	/* What goes elsewhere: the step's instructions and a jump (the helper's fall through). */
-	if (leaves || bl->words[pc] == VM_OP_JUMP)
+	/* What goes elsewhere: the step's instructions, a jump and an instruction whose function never goes on. */
+	ends = jit_bl_ends(bl->words[pc]);
+	if (leaves || ends || bl->words[pc] == VM_OP_JUMP)
 		return 1;
+	return 0;
+}
+
+/*
+ * Calls the function of a number for the instruction at pc, with run->pc at
+ * it, and goes where its status says: to jump (when it is a label) on
+ * INTERPRETER_JUMP, out on any other than 0, else on; an instruction that
+ * never goes on at the next leaves with whatever it reported.
+ */
+static void
+jit_bl_helper_jump(
+	struct vm_jit_bl *bl,
+	uint32_t pc,
+	uint32_t index,
+	uint32_t count,
+	const struct vm_masm_arg *args,
+	vm_masm_label jump)
+{
+	vm_masm_label exit_ret;
+	int ends;
+
+	/* The instruction's offset and the call. */
+	vm_jit_bl_set_pc(bl, pc);
+	vm_jit_bl_helper_plain(bl, index, count, args);
+
+	/* A loop's end goes to its target, before any other status leaves. */
+	if (jump != VM_MASM_NO_LABEL)
+		vm_masm_branch32_imm(&bl->masm, VM_MASM_EQ, VM_MASM_RET, INTERPRETER_JUMP, jump);
+
+	/* Out with what was reported: always for one that never goes on, else when it is not 0. */
+	exit_ret = vm_jit_bl_exit_ret(bl);
+	ends = jit_bl_ends(index);
+	if (ends) {
+		vm_masm_jump(&bl->masm, exit_ret);
+		return;
+	}
+	vm_masm_branch32_imm(&bl->masm, VM_MASM_NE, VM_MASM_RET, 0, exit_ret);
+}
+
+/* Tells whether an instruction never goes on at the next one: its function pops the frame, throws or ends the run. */
+static int
+jit_bl_ends(
+	uint32_t opcode)
+{
+	/* The returns, the throw and the suspensions (a number past the opcodes is a C function's, which goes on). */
+	switch (opcode) {
+	case VM_OP_RETURN:
+	case VM_OP_THROW:
+	case VM_OP_SUSPEND:
+	case VM_OP_SUSPEND_RESULT:
+	case VM_OP_AWAIT:
+		return 1;
+	default:
+		break;
+	}
 	return 0;
 }
 
@@ -1231,7 +1287,7 @@ jit_bl_flush_slows(
 		vm_masm_bind(&bl->masm, slow.label);
 		start = vm_masm_offset(&bl->masm);
 
-		/* The helper runs the instruction, and the code goes on at the next one. */
+		/* The function of the instruction runs it, and the code goes on at the next one. */
 		vm_jit_bl_step(bl, slow.pc);
 		next = slow.pc + 1U + vm_opcodes[bl->words[slow.pc]].operand_count;
 		if (next < bl->word_count) {
@@ -1378,7 +1434,7 @@ jit_bl_install(
 
 	/* The functions the code calls, and where it was compiled to be. */
 	for (number = 0; number < VM_JIT_C_COUNT; number++)
-		addresses[number] = jit_bl_callee(heap, number);
+		addresses[number] = jit_bl_callee(number);
 	calls.sites = baseline->sites;
 	calls.site_count = baseline->site_count;
 	calls.addresses = addresses;

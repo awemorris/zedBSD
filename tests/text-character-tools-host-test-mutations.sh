@@ -69,7 +69,11 @@ mutate W10 WC_MAIN "$WC_SOURCE" 's/if \(options->words\) \{/if (options->words >
 # W11: the widest line is not followed when -L asks for it.
 mutate W11 WC_MAIN "$WC_SOURCE" 's/if \(options->longest\)\n\t\t\tcolumn/if (options->longest > 1)\n\t\t\tcolumn/'
 # W12: the reason of a failed read is what errno holds after the decoding.
-mutate W12 WC_MAIN "$WC_SOURCE" 's/strerror\(current_input\.error\)/strerror(errno)/'
+mutate W12 WC_MAIN "$WC_SOURCE" 's/strerror\(current_input\.error\)/strerror(errno)/g'
+# W13: counts that could not be written are no error.
+mutate W13 WC_MAIN "$WC_SOURCE" 's/failed = ferror\(stdout\);/failed = 0;/'
+# W14: standard input that could not be read is no error.
+mutate W14 WC_MAIN "$WC_SOURCE" 's/(standard input: [^\n]*\n\t\t\tstatus = )1/${1}0/'
 
 # C1: -b -n counts characters, not bytes.
 mutate C1 CUT_MAIN "$CUT_SOURCE" 's/if \(options->mode == MODE_BYTES\)\n\t\t\tposition = \(unsigned long\)end;\n\t\telse\n\t\t\tposition\+\+;/position++;/'
@@ -93,6 +97,12 @@ mutate C9 CUT_MAIN "$CUT_SOURCE" 's/options->whole = 1;/options->whole = 0;/'
 mutate C10 CUT_MAIN "$CUT_SOURCE" 's/options->mode = MODE_CHARACTERS;/options->mode = MODE_BYTES;/'
 # C11: a delimiter of several bytes is found by its first byte alone.
 mutate C11 CUT_MAIN "$CUT_SOURCE" 's/options->delimiter_length == 1U/options->delimiter_length >= 1U/'
+# C12: lines that could not be written are no error.
+mutate C12 CUT_MAIN "$CUT_SOURCE" 's/failed = ferror\(stdout\);/failed = 0;/'
+# C13: the reason of a failed read is what errno holds after the line is cut.
+mutate C13 CUT_MAIN "$CUT_SOURCE" 's/strerror\(read_error\)/strerror(errno)/g'
+# C14: a read that fails is taken for the end of the input.
+mutate C14 CUT_MAIN "$CUT_SOURCE" 's/\tfailed = ferror\(stream\);\n\tif \(failed\)\n\t\treturn 0;\n\n\t\/\* Succeeded: every line/\tfailed = 0;\n\tif (failed)\n\t\treturn 0;\n\n\t\/* Succeeded: every line/'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0
