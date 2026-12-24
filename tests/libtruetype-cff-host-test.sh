@@ -31,7 +31,7 @@ d=$ROOT/userland/desktop
 SOURCES="$ROOT/tests/libtruetype-cff-host-test.c
 	$d/libtruetype/face.c $d/libtruetype/cmap.c $d/libtruetype/outline.c $d/libtruetype/render.c
 	$d/libtruetype/glyph.c $d/libtruetype/design.c $d/libtruetype/contour.c $d/libtruetype/color.c
-	$d/libtruetype/companion.c $d/libtruetype/cff.c
+	$d/libtruetype/companion.c $d/libtruetype/cff.c $d/libtruetype/variation.c
 	$d/libbrowser/text/woff.c $d/libbrowser/base/buffer.c $d/libbrowser/base/utf.c
 	$d/libwoff/woff2.c $d/libbrotli/brotli.c $d/libbrotli/dict.c $d/libbrotli/decode.c
 	$ROOT/userland/base/libz/checksum.c $ROOT/userland/base/libz/inflate.c $ROOT/userland/base/libz/deflate.c"
