@@ -14,6 +14,7 @@
 #include <stdio.h>
 
 size_t zed_fread(void *buffer, size_t size, size_t count, FILE *stream);
+int zed_getc(FILE *stream);
 
 /*
  * Reads as fread does, but forgets that the stream has ended, and notes each
@@ -41,4 +42,29 @@ zed_fread(
 
 	/* Succeeded: what the host reports. */
 	return items;
+}
+
+/*
+ * Reads one byte as getc does, but forgets that the stream has ended, and
+ * notes each read made after the end on stderr.
+ */
+int
+zed_getc(
+	FILE *stream)
+{
+	int value;
+	int ended;
+
+	/* Notes a read of an input that has ended, and lets it reach the input. */
+	ended = feof(stream);
+	if (ended) {
+		fputs("read-after-end\n", stderr);
+		clearerr(stream);
+	}
+
+	/* Reads what the host reads. */
+	value = fgetc(stream);
+
+	/* Succeeded: what the host reports. */
+	return value;
 }

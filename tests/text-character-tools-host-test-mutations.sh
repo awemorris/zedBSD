@@ -3,8 +3,8 @@
 #
 #   sh tests/text-character-tools-host-test-mutations.sh [WORKDIR]
 #
-# Each mutation changes one thing in a copy of the main.c of wc; the test must
-# FAIL (or abort, or time out) for it.  Prints `Mn: KILLED` or `Mn: SURVIVED`
+# Each mutation changes one thing in a copy of the main.c of wc or cut; the test
+# must FAIL (or abort, or time out) for it.  Prints `ID: KILLED` or `ID: SURVIVED`
 # and a last line with the count; exits 1 if any mutation survived, did not
 # apply or did not build.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -12,6 +12,7 @@ set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
 WORK=${1:-$ROOT/build/tmp/text-character-tools-mut}
 WC_SOURCE=userland/base/wc/main.c
+CUT_SOURCE=userland/base/cut/main.c
 survived=0
 n=0
 mkdir -p "$WORK" || exit 2
@@ -63,6 +64,27 @@ mutate W7 WC_MAIN "$WC_SOURCE" 's/\t\ttotal\.characters \+= counts\.characters;\
 mutate W8 WC_MAIN "$WC_SOURCE" 's/\tif \(ended \|\| failed\)\n\t\treturn 0;\n/\t(void)ended;\n\t(void)failed;\n/'
 # W9: the characters are never decoded.
 mutate W9 WC_MAIN "$WC_SOURCE" 's/multibyte_input = 1;/multibyte_input = 0;/'
+
+# C1: -b -n counts characters, not bytes.
+mutate C1 CUT_MAIN "$CUT_SOURCE" 's/if \(options->mode == MODE_BYTES\)\n\t\t\tposition = \(unsigned long\)end;\n\t\telse\n\t\t\tposition\+\+;/position++;/'
+# C2: -b -n takes a character by its first byte.
+mutate C2 CUT_MAIN "$CUT_SOURCE" 's/position = \(unsigned long\)end;/position = (unsigned long)start + 1UL;/'
+# C3: the last position of the list is left out.
+mutate C3 CUT_MAIN "$CUT_SOURCE" 's/position > options->highest/position >= options->highest/'
+# C4: --complement ends the line where the list ends.
+mutate C4 CUT_MAIN "$CUT_SOURCE" 's/\tif \(options->complement\)\n\t\treturn;\n\n\t\/\* The largest end/\n\t\/* The largest end/'
+# C5: a delimiter of several bytes is skipped by one byte.
+mutate C5 CUT_MAIN "$CUT_SOURCE" 's/start = end \+ options->delimiter_length;/start = end + 1U;/'
+# C6: the ranges of characters are not parted for --output-delimiter.
+mutate C6 CUT_MAIN "$CUT_SOURCE" 's/\t\t\tparted = 1;\n//'
+# C7: a delimiter has to be one byte.
+mutate C7 CUT_MAIN "$CUT_SOURCE" 's/character_end != length/character_end != length || length != 1/'
+# C8: an input that has ended is read again.
+mutate C8 CUT_MAIN "$CUT_SOURCE" 's/\tif \(ended \|\| failed\)\n\t\treturn 0;\n/\t(void)ended;\n\t(void)failed;\n/'
+# C9: -n is ignored.
+mutate C9 CUT_MAIN "$CUT_SOURCE" 's/options->whole = 1;/options->whole = 0;/'
+# C10: -c selects bytes.
+mutate C10 CUT_MAIN "$CUT_SOURCE" 's/options->mode = MODE_CHARACTERS;/options->mode = MODE_BYTES;/'
 
 echo "mutations: $n, not killed: $survived"
 test "$survived" -eq 0

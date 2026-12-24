@@ -1,16 +1,17 @@
 #!/bin/sh
-# Builds wc of the tree for the host and compares what it writes with expected
-# values worked out by hand from POSIX and from the way the program counts a
-# byte that is part of no character (one character, no width, part of a word).
+# Builds wc and cut of the tree for the host and compares what they write with
+# expected values worked out by hand from POSIX and from the way the programs
+# take a byte that is part of no character (one character; for wc it has no
+# width and is part of a word).
 #
 #   sh tests/text-character-tools-host-test.sh [WORKDIR]
 #
-# The program is compiled with the host's headers and uses the host's UTF-8
-# decoding.  Its reads go through tests/text-character-tools-host-shim.c, which
+# The programs are compiled with the host's headers and use the host's UTF-8
+# decoding.  Their reads go through tests/text-character-tools-host-shim.c, which
 # reads an input again after it has ended, as not every C library refuses to.
-# It runs under AddressSanitizer and UndefinedBehaviorSanitizer; SANITIZE=0
-# builds without them.  WC_MAIN names another main.c of wc to test with.  Each
-# differing case is printed; the last line is
+# They run under AddressSanitizer and UndefinedBehaviorSanitizer; SANITIZE=0
+# builds without them.  WC_MAIN and CUT_MAIN name another main.c of wc or cut to
+# test with.  Each differing case is printed; the last line is
 # `text-character-tools-host-test: PASS` or a failure.  Exits 2 if it cannot
 # build.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -20,6 +21,7 @@ WORK=${1:-$ROOT/build/tmp/text-character-tools}
 CC=${CC:-cc}
 SANITIZE=${SANITIZE:-1}
 WC_MAIN=${WC_MAIN:-$ROOT/userland/base/wc/main.c}
+CUT_MAIN=${CUT_MAIN:-$ROOT/userland/base/cut/main.c}
 mkdir -p "$WORK/bin" "$WORK/files" || exit 2
 WORK=$(cd "$WORK" && pwd) || exit 2
 BIN=$WORK/bin
@@ -29,11 +31,12 @@ if [ "$SANITIZE" != 0 ]; then
 	SAN="$SAN -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
 fi
 FLAGS="-std=c11 -Wall -Wextra -Werror -D_GNU_SOURCE -I$ROOT"
-RENAME="-Dfread=zed_fread"
+RENAME="-Dfread=zed_fread -Dgetc=zed_getc"
 COMMON=$ROOT/userland/base/common
 
 $CC $SAN $FLAGS -c "$ROOT/tests/text-character-tools-host-shim.c" -o "$WORK/shim.o" || exit 2
 $CC $SAN $FLAGS $RENAME "$WC_MAIN" "$COMMON/command.c" "$WORK/shim.o" -o "$BIN/wc" || exit 2
+$CC $SAN $FLAGS $RENAME "$CUT_MAIN" "$COMMON/command.c" "$COMMON/multibyte.c" "$WORK/shim.o" -o "$BIN/cut" || exit 2
 
 cd "$WORK/files" || exit 2
 export ASAN_OPTIONS=detect_leaks=0
@@ -55,9 +58,28 @@ w() {
 	printf "$1" | timeout 20 "$BIN/wc" $2 | tr -s ' ' | sed 's/^ //'
 }
 
+# c INPUT OPTION...: what cut writes for INPUT (a printf format).
+c() {
+	input=$1
+	shift
+	printf "$input" | timeout 20 "$BIN/cut" "$@"
+}
+
+# hx: its input as hexadecimal digits.
+hx() {
+	od -An -tx1 | tr -d ' \n'
+}
+
 # again INPUT ARGS: how often wc reads an input again after it has ended.
 again() {
 	printf "$1" | timeout 20 "$BIN/wc" $2 >/dev/null 2>"$WORK/again.log"
+	cat "$WORK/again.log" >&2
+	grep -c read-after-end "$WORK/again.log"
+}
+
+# cut_again INPUT ARGS: how often cut reads an input again after it has ended.
+cut_again() {
+	printf "$1" | timeout 20 "$BIN/cut" $2 >/dev/null 2>"$WORK/again.log"
 	cat "$WORK/again.log" >&2
 	grep -c read-after-end "$WORK/again.log"
 }
@@ -106,11 +128,51 @@ check wc-again 0 "$(again 'abc\n' -m)"
 check wc-again-short 0 "$(again 'a\343\201' -m)"
 check wc-again-twice 0 "$(again 'ab\n' '-c - -')"
 
+# cut -c selects characters; a byte of no character is one of its own.
+check cut-c2 い "$(c 'あいう\n' -c2)"
+check cut-c-range いう "$(c 'あいう\n' -c2-)"
+check cut-c-order あう "$(c 'あいう\n' -c3,1)"
+check cut-c-two ab "$(c 'abc\n' -c1-2)"
+check cut-c-complement あう "$(c 'あいう\n' -c2 --complement)"
+check cut-c-outdelim 'あ:う' "$(c 'あいう\n' -c1,3 --output-delimiter=:)"
+check cut-c-bad ff0a "$(c 'a\377b\n' -c2 | hx)"
+check cut-c-short 810a "$(c 'a\343\201\n' -c3 | hx)"
+check cut-c-nul-lines 'い え ' "$(c 'あい\0うえ\0' -z -c2 | tr '\0' ' ')"
+
+# -b cuts bytes; with -n a character goes where its last byte goes.
+check cut-b e30a "$(c 'あ\n' -b1 | hx)"
+check cut-bn-first '' "$(c 'あい\n' -nb1-2)"
+check cut-bn-whole あ "$(c 'あい\n' -nb1-5)"
+check cut-bn-both あい "$(c 'あい\n' -nb2-6)"
+check cut-bn-open い "$(c 'あい\n' -nb4-)"
+check cut-bn-end い "$(c 'あい\n' -nb5-6)"
+check cut-bn-outdelim 'あ:う' "$(c 'あいう\n' -nb1-3,7-9 --output-delimiter=:)"
+
+# -f with a delimiter of several bytes, or of a byte that is part of no character.
+check cut-d い "$(c 'あ、い、う\n' -d、 -f2)"
+check cut-d-join 'あ、う' "$(c 'あ、い、う\n' -d、 -f1,3)"
+check cut-d-rest 'い、う' "$(c 'あ、い、う\n' -d、 -f2-)"
+check cut-d-outdelim 'あ:い' "$(c 'あ、い、う\n' -d、 -f1,2 --output-delimiter=:)"
+check cut-d-end '[]' "[$(c 'あ、\n' -d、 -f2)]"
+check cut-d-none あい "$(c 'あい\n' -d、 -f2)"
+check cut-d-suppress '' "$(c 'あい\n' -s -d、 -f2)"
+check cut-d-bad b "$(c 'a\377b\n' -d "$(printf '\377')" -f2)"
+check cut-d-two 1 "$(c 'x\n' -dab -f1 2>/dev/null; echo $?)"
+check cut-d-empty 1 "$(c 'x\n' -d '' -f1 2>/dev/null; echo $?)"
+
+# cut does not read an input again once it has ended.
+check cut-again 0 "$(cut_again 'ab\n' '-c1 - -')"
+check cut-again-open-line 0 "$(cut_again 'abc' -c1)"
+
 # The C locale has one byte to a character.
 export LC_ALL=C
 check c-wc-m 10 "$(w 'あいう\n' -m)"
 check c-wc-L 0 "$(w 'あいう\n' -L)"
 check c-wc-w 1 "$(w 'あ\343\200\200い' -w)"
+check c-cut-c e30a "$(c 'あ\n' -c1 | hx)"
+check c-cut-nb 820a "$(c 'あ\n' -nb3 | hx)"
+check c-cut-d 1 "$(c 'x\n' -d、 -f1 2>/dev/null; echo $?)"
+check c-cut-f 'b,c' "$(c 'a,b,c\n' -d, -f2-)"
 
 # A sanitizer report on the program's stderr is a failure too (see stderr.log).
 check sanitizer-reports 0 "$(grep -E -c 'runtime error|AddressSanitizer' "$WORK/stderr.log")"
