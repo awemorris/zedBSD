@@ -8004,9 +8004,9 @@ view_navigation_timing(
  *
  * pdf is the response's body of a PDF, which the page's viewer takes over,
  * or NULL; the response's policies are not the viewer's (it fetches nothing
- * and runs no script, in a sandbox of its own).  So for a PDF the response's
- * headers have no effect on the page: neither its Refresh header nor its
- * status is applied.
+ * and runs no script, in a sandbox of its own).  So a PDF's response takes
+ * no effect through them: neither its Refresh header nor its status is
+ * applied to the page.
  */
 static void
 view_commit_document(
