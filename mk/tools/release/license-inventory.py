@@ -10,6 +10,8 @@ from -- and checks it against mk/tools/release/license-components.json:
   * every selected package is either the project's own (its sources say SPDX Zlib) or a listed component;
   * every non-Zlib SPDX line in the built sources lies under a component's paths;
   * every notice a present component needs is among the files the image installs (and, with --rootfs, on disk);
+  * with --build, the packages that come into the root because a selected package needs them are part of the
+    image too, found from the build's records as mk/tools/rootfs-packages.py finds them;
   * no component of the image is GPL-family unless it is marked as awaiting a decision ("decision", which fails
     the run until one is made) or carries the recorded decision ("decided" with its "decision" source);
   * with --distfiles, the external packages' archives are searched for GPL text (as audit-licenses.sh does).
@@ -20,11 +22,14 @@ The exit status is 0 when nothing is missing, 1 when a gap, an unlisted package,
 undecided GPL component remains, and 2 for a usage or make error.
 
   mk/tools/release/license-inventory.py --config config.mk \
-      [--config OTHER-config.mk] [--rootfs BUILD/rootfs] [--distfiles build/distfiles] \
+      [--config OTHER-config.mk] [--build BUILD] [--rootfs BUILD/rootfs] [--distfiles build/distfiles] \
       [--markdown OUT.md] [--index OUT.txt]
+
+--build names the build directory of one configuration after its packages were made (one --config only).
 """
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -35,6 +40,7 @@ import tarfile
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 COMPONENTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "license-components.json")
+ROOTFS_PACKAGES = os.path.join(ROOT, "mk", "tools", "rootfs-packages.py")
 SPDX = re.compile(r"SPDX-License-Identifier:\s*([^*\n]+?)\s*(?:\*/)?\s*$", re.M)
 GPL_TEXT = re.compile(rb"GNU General Public License|GNU Lesser General Public|SPDX-License-Identifier: *L?GPL")
 GPL_LICENSE = re.compile(r"\bL?GPL\b|GNU General|GNU Lesser")
@@ -52,6 +58,7 @@ zedbsd-license-top:
 PLATFORM_DUMP = r"""
 zedbsd-license-platform:
 	@$(foreach d,$(PROGRAM_DIRS),printf 'package|%s\n' '$(d)';)
+	@printf 'directory|%s\n' $(ALL_PROGRAM_DIRS)
 	@$(foreach v,$(filter CONFIG_DRIVER_%,$(.VARIABLES)),$(if $(filter y,$($(v))),printf 'driver|%s\n' '$(v)';))
 	@printf 'kernel|%s\n' $(sort $(filter src/%,$(KERN_SOURCES)))
 	@printf 'submake|%s\n' '$(SUBMAKE_CONFIG)'
@@ -78,7 +85,27 @@ def run_make(arguments, fragment, scratch, what):
 	return result.stdout.splitlines()
 
 
-def make_dump(config, scratch):
+def needed_packages(build, selected, directories):
+	"""The folders of the packages the root takes with the selected ones, by the build's records."""
+	sys.dont_write_bytecode = True
+	specification = importlib.util.spec_from_file_location("rootfs_packages", ROOTFS_PACKAGES)
+	rootfs_packages = importlib.util.module_from_spec(specification)
+	specification.loader.exec_module(rootfs_packages)
+	names = [os.path.basename(folder.rstrip("/")) for folder in selected]
+	try:
+		live = rootfs_packages.live_packages(build, names)
+	except (rootfs_packages.RecordError, OSError, ValueError) as error:
+		raise SystemExit("license-inventory: %s" % error)
+	folders = []
+	for name in sorted(set(live) - set(names)):
+		found = [folder for folder in directories if os.path.basename(folder.rstrip("/")) == name]
+		if len(found) != 1:
+			raise SystemExit("license-inventory: the needed package %s has %d directories" % (name, len(found)))
+		folders.append(found[0])
+	return folders
+
+
+def make_dump(config, scratch, built=None):
 	"""Asks make what an image of a configuration holds; returns the records."""
 	config = os.path.abspath(config)
 	build = os.path.join(scratch, "build")
@@ -92,17 +119,22 @@ def make_dump(config, scratch):
 		("platform.mk", PLATFORM_DUMP), scratch, "%s (platform %s)" % (config, platform))
 	image = {"programs": {}, "drivers": set(), "versions": {}, "archives": {}, "licenses": {}, "sources": {}, "kernel": set()}
 	packages = []
+	directories = []
 	submake = []
 	for line in records:
 		kind, _, rest = line.partition("|")
 		if kind == "package" and rest:
 			packages.append(rest)
+		elif kind == "directory" and rest:
+			directories.append(rest)
 		elif kind == "driver":
 			image["drivers"].add(rest)
 		elif kind == "kernel" and rest:
 			image["kernel"].add(rest)
 		elif kind == "submake":
 			submake = shlex.split(rest)
+	if built:
+		packages += needed_packages(built, packages, directories)
 	for package in packages:
 		folder = package.rstrip("/")
 		name = folder[len("userland/"):] if folder.startswith("userland/") else folder
@@ -220,6 +252,7 @@ def scan_gpl(archive):
 def main():
 	parser = argparse.ArgumentParser(description="The license inventory of a zedBSD image.")
 	parser.add_argument("--config", action="append", required=True, help="an image configuration (repeat for a union)")
+	parser.add_argument("--build", help="the build directory of the configuration, whose package records are followed")
 	parser.add_argument("--rootfs", help="a staged root filesystem whose /usr/share/licenses is checked")
 	parser.add_argument("--distfiles", help="the external packages' archives, searched for GPL text")
 	parser.add_argument("--components", default=COMPONENTS)
@@ -227,11 +260,18 @@ def main():
 	parser.add_argument("--index")
 	parser.add_argument("--scratch", default=os.path.join(ROOT, "build", "license-inventory"))
 	arguments = parser.parse_args()
+	if arguments.build and len(arguments.config) != 1:
+		parser.error("--build takes the build of one configuration")
+	if not arguments.build:
+		print("license-inventory: the packages' dependencies are not followed (no --build)", file=sys.stderr)
 
+	# make runs in other directories, so the paths it is given are absolute.
+	arguments.scratch = os.path.abspath(arguments.scratch)
 	os.makedirs(arguments.scratch, exist_ok=True)
 	with open(arguments.components) as table:
 		components = json.load(table)["components"]
-	image = merge([make_dump(config, arguments.scratch) for config in arguments.config])
+	built = os.path.abspath(arguments.build) if arguments.build else None
+	image = merge([make_dump(config, arguments.scratch, built) for config in arguments.config])
 	problems = []
 
 	# The components the image holds, and the packages they cover.
@@ -277,10 +317,10 @@ def main():
 		version = component["version"]
 		if version.startswith("ext:"):
 			version = image["versions"].get(external_key(version[4:]), "?")
-		missing = [notice for notice in component["notices"] if notice not in image["licenses"]]
-		if arguments.rootfs:
-			missing += [notice for notice in component["notices"]
-				    if notice in image["licenses"] and not os.path.isfile(os.path.join(arguments.rootfs, notice.lstrip("/")))]
+		# Missing from what the packages install, or from the root when it is given.
+		missing = [notice for notice in component["notices"]
+			   if notice not in image["licenses"]
+			   or (arguments.rootfs and not os.path.isfile(os.path.join(arguments.rootfs, notice.lstrip("/"))))]
 		status = component.get("status", "ok")
 		if missing:
 			status = "gap"
