@@ -3351,71 +3351,117 @@ make_flags_object(
 }
 
 /*
- * The e_flags of an input: the floating-point ABI must be the double-precision one (bits 1 and 2 =
- * 2, that is 0x4) and the embedded register set (RVE, 0x8) is refused ([RVPSABI] "File Header").
- * The compressed bit (0x1) of any input is carried to the output.  The target's own flags are
- * 0x4.  The check is made on the first relocation of an input, wherever it is in the input.
+ * The e_flags of the inputs: every object must have the floating-point ABI of the first one (bits 1
+ * and 2 = 0 soft, 2 single, 4 double, 6 quad), which the output's e_flags get, and the embedded
+ * register set (RVE, 0x8) is refused ([RVPSABI] "File Header").  The compressed bit (0x1) of any
+ * input is carried to the output.  The RVE check is made on the first relocation of an input,
+ * wherever it is in the input; the ABI of an object with no relocation is checked too.
  */
 static void
 test_ldrv_flags(void)
 {
 	static const struct {
 		uint32_t flags;
+		uint32_t output;
+	} alone[] = {
+		/* Soft float: the output has no floating-point ABI. */
+		{ 0x0, 0x0 },
+		/* Soft float with compressed instructions. */
+		{ 0x1, 0x1 },
+		/* Single, double and quad. */
+		{ 0x2, 0x2 },
+		{ 0x4, 0x4 },
+		{ 0x6, 0x6 }
+	};
+	static const struct {
+		uint32_t first;
+		uint32_t second;
 		const char *message;
-	} bad[] = {
-		/* Soft float: bits 1 and 2 are 0. */
-		{ 0x0, "floating-point ABI other than the double-precision one (e_flags 0x0)" },
-		/* Single float: bits 1 and 2 are 1 (0x2). */
-		{ 0x2, "floating-point ABI other than the double-precision one (e_flags 0x2)" },
-		/* Quad float: 3 (0x6). */
-		{ 0x6, "floating-point ABI other than the double-precision one (e_flags 0x6)" },
-		/* RVE with the double ABI. */
-		{ 0xC, "RV64E" }
+	} mixed[] = {
+		{ 0x4, 0x0, "can't link soft-float modules with double-float modules (e_flags 0x0)" },
+		{ 0x0, 0x4, "can't link double-float modules with soft-float modules (e_flags 0x4)" },
+		{ 0x4, 0x2, "can't link single-float modules with double-float modules (e_flags 0x2)" },
+		{ 0x6, 0x4, "can't link double-float modules with quad-float modules (e_flags 0x4)" }
 	};
 	struct linked result;
 	struct zc_obj *objects[2];
+	uint32_t text_index;
 	size_t index;
 
-	/* An input with another floating-point ABI, or the embedded register set, is an error that names the object. */
+	/* An input alone gives the output its ABI. */
 	for (index = 0;
-	     index < ZC_COUNTOF(bad);
+	     index < ZC_COUNTOF(alone);
 	     index++) {
-		objects[0] = make_flags_object(bad[index].flags, 1, 0, 0);
+		objects[0] = make_flags_object(alone[index].flags, 1, 0, 0);
 		link_static(&result, objects[0]);
 		free_object(objects[0]);
-		CHECK_I64(result.status, -1);
-		CHECK(contains(result.message, bad[index].message));
-		CHECK(contains(result.message, "a.o(.text+0x10)"));
-
-		/* The object has two relocations, and the message is made once for the object. */
-		CHECK_U64(count_of(result.message, "floating-point ABI") + count_of(result.message, "RV64E"), 1);
+		CHECK_I64(result.status, 0);
+		if (result.status == 0) {
+			CHECK_U64(le(result.bytes + 0x30, 4), alone[index].output);
+			release(&result);
+		}
 	}
 
-	/* A relocation of a section the output leaves out comes first in the object, and does not take the place of the first: the flags are still checked. */
-	objects[0] = make_flags_object(0x2, 1, 0, 1);
-	link_static(&result, objects[0]);
-	free_object(objects[0]);
-	CHECK_I64(result.status, -1);
-	CHECK(contains(result.message, "(e_flags 0x2)"));
-	CHECK_U64(count_of(result.message, "floating-point ABI"), 1);
+	/* Two ABIs are an error that names the object which differs from the first one. */
+	for (index = 0;
+	     index < ZC_COUNTOF(mixed);
+	     index++) {
+		objects[0] = make_flags_object(mixed[index].first, 1, 0, 0);
+		objects[1] = make_flags_object(mixed[index].second, 0, 0, 0);
+		link_inputs(&result, LK_OUTPUT_EXEC, objects, 2, 0);
+		free_object(objects[0]);
+		free_object(objects[1]);
+		CHECK_I64(result.status, -1);
+		CHECK(contains(result.message, mixed[index].message));
+		CHECK(contains(result.message, "a.o"));
+		CHECK_U64(count_of(result.message, "can't link"), 1);
+	}
 
-	/* The relocation in a second section of the input is checked as well. */
-	objects[0] = make_flags_object(0x0, 1, 1, 0);
-	link_static(&result, objects[0]);
-	free_object(objects[0]);
-	CHECK_I64(result.status, -1);
-	CHECK(contains(result.message, "floating-point ABI other than the double-precision one"));
-	CHECK(contains(result.message, "a.o(.text.more+0x10)"));
-
-	/* A bad input after a good one is found too, and the message is made once for the input, not for each relocation. */
+	/* An object without a relocation is held to the ABI as well. */
 	objects[0] = make_flags_object(0x4, 1, 0, 0);
-	objects[1] = make_flags_object(0x2, 0, 0, 0);
+	objects[1] = new_object();
+	objects[1]->elf_flags = 0x0;
+	put_le(text_buffer, W_NOP, 4);
+	text_index = add_section(objects[1], ".text.plain", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 4, text_buffer, 0x40);
+	CHECK(text_index != 0);
 	link_inputs(&result, LK_OUTPUT_EXEC, objects, 2, 0);
 	free_object(objects[0]);
 	free_object(objects[1]);
 	CHECK_I64(result.status, -1);
-	CHECK(contains(result.message, "(e_flags 0x2)"));
-	CHECK(!contains(result.message, "(e_flags 0x4)"));
+	CHECK(contains(result.message, "can't link soft-float modules with double-float modules"));
+
+	/* A relocatable output of soft-float objects keeps their ABI. */
+	objects[0] = make_flags_object(0x0, 1, 0, 0);
+	link_inputs(&result, LK_OUTPUT_RELOCATABLE, objects, 1, 0);
+	free_object(objects[0]);
+	CHECK_I64(result.status, 0);
+	if (result.status == 0) {
+		CHECK_U64(le(result.bytes + 0x30, 4), 0x0);
+		release(&result);
+	}
+
+	/* The embedded register set is refused once for the object, at its first relocation. */
+	objects[0] = make_flags_object(0xC, 1, 0, 0);
+	link_static(&result, objects[0]);
+	free_object(objects[0]);
+	CHECK_I64(result.status, -1);
+	CHECK(contains(result.message, "RV64E"));
+	CHECK(contains(result.message, "a.o(.text+0x10)"));
+	CHECK_U64(count_of(result.message, "RV64E"), 1);
+
+	/* A relocation of a section the output leaves out comes first in the object, and does not take the place of the first: the flags are still checked. */
+	objects[0] = make_flags_object(0xC, 1, 0, 1);
+	link_static(&result, objects[0]);
+	free_object(objects[0]);
+	CHECK_I64(result.status, -1);
+	CHECK_U64(count_of(result.message, "RV64E"), 1);
+
+	/* The relocation in a second section of the input is checked as well. */
+	objects[0] = make_flags_object(0xC, 1, 1, 0);
+	link_static(&result, objects[0]);
+	free_object(objects[0]);
+	CHECK_I64(result.status, -1);
+	CHECK(contains(result.message, "a.o(.text.more+0x10)"));
 
 	/* No input uses compressed instructions: the output says so. */
 	objects[0] = make_flags_object(0x4, 1, 0, 0);

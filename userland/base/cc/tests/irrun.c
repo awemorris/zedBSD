@@ -7,9 +7,12 @@
 
 /*
  * The irrun tool: reads an IR text file, verifies it and runs it in the
- * interpreter.  Usage: irrun [--target NAME] [--lower] FILE.ir [ARG...].  With
- * --lower the operations the target cannot do in instructions are first
- * rewritten into calls of runtime functions.  The last line
+ * interpreter.  Usage: irrun [--target NAME] [--lower] [-O0|-O1|-O2|-Os]
+ * [-fzcc-pass=NAME]... [-fno-zcc-pass=NAME]... FILE.ir [ARG...].  With
+ * -O1, -O2 or -Os the optimizer runs on the module first, with the passes of
+ * that level plus and minus those named, as under cc.  With --lower the
+ * operations the target cannot do in instructions are then rewritten into
+ * calls of runtime functions.  The last line
  * of output is "irrun: exit N", "irrun: abort", "irrun: trap MESSAGE" or
  * "irrun: limit MESSAGE"; the exit status is 0 for EXIT, 1 otherwise, and 2
  * when the file cannot be read, parsed or verified.
@@ -46,6 +49,32 @@ message_text(
 }
 
 /*
+ * Moves the bit of the pass named name to the set wanted and out of the set
+ * unwanted; 0, or -1 after reporting a name of no pass.
+ */
+static int
+read_pass(
+	const char *name,
+	uint32_t *wanted,
+	uint32_t *unwanted)
+{
+	uint32_t pass;
+
+	/* Looks the pass up. */
+	pass = ir_pass_by_name(name);
+	if (pass == 0) {
+		fprintf(stderr, "irrun: unknown pass %s\n", name);
+		return -1;
+	}
+
+	*wanted |= pass;
+	*unwanted &= ~pass;
+
+	/* Succeeded: the pass is recorded. */
+	return 0;
+}
+
+/*
  * Runs one IR file in the interpreter.
  */
 int
@@ -60,6 +89,12 @@ main(
 	struct ir_interp_result result;
 	const struct zc_target *target;
 	const char *text;
+	const char *word;
+	uint32_t passes_added;
+	uint32_t passes_removed;
+	int level;
+	int size;
+	int same;
 	int first;
 	int lower;
 	int error;
@@ -86,16 +121,52 @@ main(
 		first += 2;
 	}
 
-	/* Takes the optional switch that lowers the module before it runs. */
+	/* Takes the optional switches: lowering, the level of optimization and single passes. */
 	lower = 0;
-	if (argc > first && strcmp(argv[first], "--lower") == 0) {
-		lower = 1;
+	level = 0;
+	size = 0;
+	passes_added = 0;
+	passes_removed = 0;
+	while (argc > first) {
+		word = argv[first];
+		status = 0;
+		if (strcmp(word, "--lower") == 0) {
+			lower = 1;
+		} else if (strcmp(word, "-O0") == 0) {
+			level = 0;
+			size = 0;
+		} else if (strcmp(word, "-O1") == 0) {
+			level = 1;
+			size = 0;
+		} else if (strcmp(word, "-O2") == 0) {
+			level = 2;
+			size = 0;
+		} else if (strcmp(word, "-Os") == 0) {
+			level = 2;
+			size = 1;
+		} else {
+			/* The pass words, and the first word that is none of these is the file. */
+			same = strncmp(word, "-fzcc-pass=", 11);
+			if (same == 0) {
+				status = read_pass(word + 11, &passes_added, &passes_removed);
+			} else {
+				same = strncmp(word, "-fno-zcc-pass=", 14);
+				if (same != 0)
+					break;
+
+				status = read_pass(word + 14, &passes_removed, &passes_added);
+			}
+		}
+
+		if (status != 0)
+			return 2;
+
 		first += 1;
 	}
 
 	/* The file name is required. */
 	if (argc <= first) {
-		fprintf(stderr, "usage: irrun [--target NAME] [--lower] FILE.ir [ARG...]\n");
+		fprintf(stderr, "usage: irrun [--target NAME] [--lower] [-O0|-O1|-O2|-Os] [-fzcc-pass=NAME]... [-fno-zcc-pass=NAME]... FILE.ir [ARG...]\n");
 		return 2;
 	}
 
@@ -127,6 +198,20 @@ main(
 		ir_module_free(&module);
 		zc_buf_free(&contents);
 		return 2;
+	}
+
+	/* Optimizes when a level above 0 was asked for, and checks the module again. */
+	if (level > 0) {
+		module.passes = ir_passes_for(level, size);
+		module.passes |= passes_added;
+		module.passes &= ~passes_removed;
+		ir_opt_run(&module, 1);
+		status = ir_verify(&module, &diag);
+		if (status != 0) {
+			ir_module_free(&module);
+			zc_buf_free(&contents);
+			return 2;
+		}
 	}
 
 	/* Rewrites what the target cannot do in instructions, when asked, and checks the module again. */

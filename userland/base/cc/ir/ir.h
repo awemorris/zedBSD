@@ -16,6 +16,12 @@
  * and cross calls as BLK values described by their scalar leaves.  The
  * module has a text form for tests, an interpreter used as the reference in
  * tests, and the -O1 passes.
+ *
+ * The passes that only -O2 and -Os run are selected one by one: a bit of
+ * ir_pass per pass, a set for the module (from the level and the options of
+ * the command line) and a set per function, which the stages after the
+ * choice read.  A function whose set is empty is compiled as -O1 compiles
+ * it.
  */
 
 #ifndef ZCC_IR_IR_H
@@ -457,6 +463,27 @@ enum ir_inline_mode {
 };
 
 /*
+ * The passes that are switched on one by one, one bit each, in sets kept in
+ * uint32_t.  A pass is named on the command line by the name ir_pass_by_name
+ * reads, and a pass with no bit in a function's set leaves the function as
+ * -O1 makes it.
+ */
+enum ir_pass {
+	IR_PASS_SHORT_BRANCH = 1 << 0,		/* "short-branch": the short form of a near branch */
+	IR_PASS_PUSH_SAVES = 1 << 1,		/* "push-saves": callee-saved registers saved by push and pop */
+	IR_PASS_SIZE_INLINE = 1 << 2,		/* "size-inline": the smaller inlining limits of -Os */
+	IR_PASS_NO_FUNCTION_ALIGN = 1 << 3,	/* "no-function-align": no padding before a function */
+	IR_PASS_SLOT_SHARE = 1 << 4,		/* "slot-share": frame slots of different scopes share space */
+	IR_PASS_CONST_ARITH = 1 << 5,		/* "const-arith": multiplication and division by constants */
+	IR_PASS_COPY_TARGET = 1 << 6,		/* "copy-target": a value made straight in its variable's register */
+	IR_PASS_WIDE_COPY = 1 << 7,		/* "wide-copy": copies of the whole register */
+	IR_PASS_DROP_EXTEND = 1 << 8,		/* "drop-extend": extensions that change nothing are removed */
+	IR_PASS_PLACE = 1 << 9,			/* "place": the order of the blocks */
+	IR_PASS_ADDRESS = 1 << 10,		/* "address": base, index and scale in one address */
+	IR_PASS_FOLD_LOAD = 1 << 11		/* "fold-load": a load folded into the instruction that uses it */
+};
+
+/*
  * The body of a defined function: parameters, slots, blocks and registers. Not
  * SSA: a register may be assigned any number of times.
  */
@@ -477,6 +504,7 @@ struct ir_func {
 	enum ir_inline_mode inline_mode;	/* how callers may copy this body; IR_INLINE_DEFAULT by default */
 	int calls_returns_twice;	/* the body calls setjmp or a function like it: the front end keeps every local variable of such a function in memory, so the passes that turn a slot into a register and the passes that move a value across blocks leave it alone, and no other function copies it or takes its body; 0 by default */
 	struct zc_vec omp_regions;	/* struct ir_omp_region, in the order om_region_begin made them; empty (made by ir_func_new) in a function with no OpenMP region and after outlining */
+	uint32_t passes;		/* IR_PASS_* this function is compiled with; set by ir_opt_run from the module's set and range, 0 (as -O1) before */
 };
 
 /*
@@ -652,6 +680,10 @@ struct ir_module {
 	int omp_runtime_used;		/* 1 once an om_* builder emitted a call of the OpenMP runtime (__zomp_*); outlining then keeps a reference to the runtime's ABI mark; 0 by default */
 	int no_inline;			/* -fno-inline: the body of one function is never copied into another; 0 by default */
 	struct zc_vec toplevel_asm;	/* const char *, arena-owned, file-scope asm texts in source order */
+	uint32_t passes;		/* IR_PASS_* the level and the options chose; 0 by default */
+	uint32_t opt_first;		/* the first function, counted from 1 among the functions with a body in symbol order, that gets the set of passes; 1 by default */
+	uint32_t opt_last;		/* the last one; IR_NONE (every function) by default.  A range whose first is above its last gives no function the set */
+	int opt_list;			/* 1 to write the number and name of every function with a body to the standard error; 0 by default */
 };
 
 /* "No such symbol, block or slot". */
@@ -1271,10 +1303,23 @@ void ir_interp_result_free(struct ir_interp_result *result);
  */
 
 /*
+ * Returns the set of passes a level of optimization runs: level is 0, 1 or 2
+ * and size is 1 for -Os.  Levels 0 and 1 run none.
+ */
+uint32_t ir_passes_for(int level, int size);
+
+/*
+ * Returns the bit of the pass the command line calls name, or 0 for a name of
+ * no pass.
+ */
+uint32_t ir_pass_by_name(const char *name);
+
+/*
  * Optimizes every function of the module at level.
  *
  * Level 0 does nothing; level 1 runs the passes below to a fixed point, at
- * most 8 rounds.
+ * most 8 rounds.  At any level, the module's set of passes is first given to
+ * every function with a body in its range (and written by opt_list).
  */
 void ir_opt_run(struct ir_module *module, int level);
 
