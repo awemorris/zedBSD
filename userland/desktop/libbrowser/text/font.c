@@ -2114,9 +2114,9 @@ text_font_metrics(
  * Takes the OS/2 table's typographic ascent, descent and line gap in place
  * of the hhea table's when the OS/2 table asks for them (bit 7 of
  * fsSelection, USE_TYPO_METRICS), as Chromium's font code does, and when
- * the hhea table has neither an ascent nor a descent, as FreeType does for
- * it.  The hhea values stay when the face has no whole OS/2 table or its
- * typographic ascent is not above its descent.
+ * the hhea table's ascent and descent are both zero, which would leave the
+ * lines without any height.  The hhea values stay when the face has no whole
+ * OS/2 table or its typographic ascent is not above its descent.
  */
 static void
 font_typo_metrics(
