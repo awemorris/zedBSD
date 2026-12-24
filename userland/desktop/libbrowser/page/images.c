@@ -225,6 +225,7 @@ struct page_image {
 	int has_text;
 	/* An inline svg's: set while none of its children is drawn, its picture then being laid out by its size and never given pixels. */
 	int blank;
+	/* The engine that styled it last; a frame's may be gone since, so images_svg_paint asks the frame's window instead. */
 	struct css_engine *svg_css;
 	/* An inline svg's: the page's layout it was last looked up in (images_epoch), and whether a sweep found a box or an item that points at it. */
 	uint32_t epoch;
@@ -3721,7 +3722,11 @@ images_note_settled(
 	}
 }
 
-/* Finds the paint the page's style gives an inline svg (its element): black fill, no stroke when it has no style. */
+/*
+ * Finds the paint the page's style gives an inline svg (its element): black fill, no stroke when it has no style.
+ * css is the engine of the page's own document; a frame's is made again and goes apart from the pictures, so the one
+ * its window has now styles an svg of its document.
+ */
 static void
 images_svg_paint(
 	struct page *page,
@@ -3752,7 +3757,7 @@ images_svg_paint(
 		paint->stroke = style->stroke_color;
 		paint->fill_kind = style->fill_kind;
 		paint->stroke_kind = style->stroke_kind;
-		paint->css = css;
+		paint->css = element->node.document == page->document ? css : bind_style_context_current(element->node.document->view);
 		paint->style = style;
 	}
 }
@@ -3891,6 +3896,10 @@ images_svg(
 
 	/* The paint the page's style gives the svg. */
 	images_svg_paint(page, element, &page->text, css, style, &paint);
+
+	/* The layout under way is styled with the engine it was given, which may be one made apart from the frame's window. */
+	if (style != NULL)
+		paint.css = css;
 
 	/* The key starts with a space, which no resolved URL does, so a URL lookup never finds an inline svg. */
 	snprintf(location, sizeof(location), " svg:%p:%08x:%08x:%08x:%d:%d:%g:%d:%d:%g", (const void *)element, (unsigned)paint.color,

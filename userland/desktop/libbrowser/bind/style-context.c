@@ -247,6 +247,20 @@ bind_style_context_engine(
 	return 0;
 }
 
+/*
+ * Tells the engine a child window has now (NULL: none), as it stands: nothing
+ * is made, brought up to the Document or asked of the parent.
+ */
+struct css_engine *
+bind_style_context_current(
+	const struct bind_window *window)
+{
+	/* A window retired, or whose Document was not styled yet, has none. */
+	if (window == NULL || window->detached || window->style_context == NULL)
+		return NULL;
+	return window->style_context->engine;
+}
+
 /* Keeps the values a caller's computed styles point at until its bind_style_context_let_go: a cascade made again meanwhile is retired, not destroyed. */
 void
 bind_style_context_hold(

@@ -1496,6 +1496,8 @@ int bind_window_legacy_install(struct bind_window *window);
 /* Tells whether a media query list written as text holds at the window's viewport, resolution, screen and color scheme (prelude.c). */
 int bind_window_media_matches(struct bind_window *window, const struct vm_string *text, int *matches);
 int bind_style_context_engine(struct bind_window *window, struct css_engine **engine);
+/* The engine a child window has now, not brought up to its Document (NULL: none). */
+struct css_engine *bind_style_context_current(const struct bind_window *window);
 /* Keeps what the styles computed for a caller point at, though the cascade is made again, until as many calls let go. */
 void bind_style_context_hold(struct bind_window *window);
 void bind_style_context_let_go(struct bind_window *window);
