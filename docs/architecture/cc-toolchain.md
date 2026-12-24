@@ -294,7 +294,12 @@ shared object can be part of it, so `-l` finds archives only then, as in a
 static link. `-s` leaves the debugging sections and the local symbols that no
 relocation names out of it; every name other objects can refer to stays.
 
-The linker does not read linker scripts: the layout is fixed. The one script it
+The linker reads a linker script given with `-T` for a static executable such as
+the kernel; without one the layout is fixed. A script decides the whole layout:
+which input section goes to which output section (`ld_script_layout.c`), the
+addresses and load addresses, the program headers, the script's symbols and its
+`ASSERT`s (`ld_script_place.c`). It defines no symbol of its own but
+`_GLOBAL_OFFSET_TABLE_` and `__start_`/`__stop_` there. The other script it
 reads is a version script (`--version-script`), described next.
 
 **Symbol versions.** A version script says, with lists of names and shell
@@ -428,6 +433,18 @@ itself, for the program and for every shared object:
 - The creator holds the registry's lock from the system call that starts the
   thread until the thread is registered. The thread may run at once, and what
   looks for it, itself included, waits for the lock and finds it.
+- A mutex, a read-write lock and a semaphore may be destroyed, and their memory
+  given back, as soon as the word that frees them is stored, and a condition as
+  soon as it is broadcast. So the thread that releases one reads what it needs
+  before that store, and afterwards uses only the address, to wake a sleeper;
+  and a waiter leaves the condition's sequence to the kernel once it has freed
+  the mutex. The kernel takes a wake of any address: it reads no user memory for
+  it, and for a private object the worst outcome of such a late wake is one that
+  nobody asked for, after which every waiter looks at its own condition again. A
+  process-shared object is found through the caller's mapping instead, and a wake
+  without one is refused; so a process lets the call that releases the object
+  return before it unmaps its own view, or a sleeper in another process may be
+  left asleep.
 
 **Unloading.** The run-time loader decides what to unload by what can still
 reach an object, not by counting references:
@@ -836,10 +853,11 @@ for the points that concern a user of the compiler.
   floating-point register. The
   linker takes the output's floating-point ABI from its inputs, which must all
   have the same one.
-- The linker has no linker scripts (a version script that lists exported names
-  is the exception), no garbage collection of sections and no
-  `DT_GNU_HASH`. Options that ask for what the output always does are
-  accepted and ignored.
+- The linker reads only part of the linker script language: no `MEMORY`,
+  `INCLUDE`, `SORT`, data statements, fill expressions or segments other than
+  `PT_LOAD`, and a script lays out a static executable only. It has no garbage
+  collection of sections and no `DT_GNU_HASH`. Options that ask for what the
+  output always does are accepted and ignored.
 - m68k has no dynamic link, and i386, ppc32 and ppc64 link statically unless
   `-pie` or `-shared` is given.
 - On riscv64 a static link fails if any of its objects uses the

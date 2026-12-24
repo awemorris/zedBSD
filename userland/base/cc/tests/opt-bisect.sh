@@ -24,13 +24,18 @@
 # The search: (1) build with the reference flags, which must pass, and with
 # the suspect flags, which must fail; (2) find the first file of the list
 # that fails the program when the files up to it use the suspect flags; (3)
-# find the function of that file with -fzcc-opt-range; (4) take out one pass
-# at a time with -fno-zcc-pass=.
+# take out short-branch, which acts on a whole file and not on one function;
+# (4) find the function of that file with -fzcc-opt-range; (5) take out one
+# pass at a time with -fno-zcc-pass=.
 #
 # DIR receives the logs and the state of the objects; nothing is removed.
 # The last line of the standard output is
 #
 #   opt-bisect: FILE: function NAME: pass PASS
+#
+# or, when taking out short-branch is enough,
+#
+#   opt-bisect: FILE: pass short-branch
 #
 # (or says what could not be found).  The exit status is 0 when a pass was
 # found, 1 when the failure could not be narrowed, and 2 when the call or a
@@ -204,7 +209,15 @@ if build_and_judge 0 "$culprit" ""; then
 	echo "opt-bisect: $file fails only with the files before it" >&2
 fi
 
-# (3) The functions of the file, numbered by the compiler.
+# (3) The pass that no function range confines: any function of the file
+# that has it shortens the jumps of the whole file.
+echo "opt-bisect: $file without short-branch" >&2
+if build_and_judge "$context" "$culprit" "-fno-zcc-pass=short-branch"; then
+	echo "opt-bisect: $file: pass short-branch"
+	exit 0
+fi
+
+# (4) The functions of the file, numbered by the compiler.
 compile_one "$culprit" "$suspect -fzcc-opt-list"
 grep '^[0-9][0-9]* [^ ][^ ]*$' "$out/compile.log" > "$out/functions"
 functions=$(grep -c . "$out/functions")
@@ -236,7 +249,7 @@ if build_and_judge "$context" "$culprit" "-fzcc-opt-range=$range"; then
 	echo "opt-bisect: $name fails only with the functions before it" >&2
 fi
 
-# (4) The pass whose removal makes the program pass.
+# (5) The pass whose removal makes the program pass.
 for pass in $passes; do
 	echo "opt-bisect: $file: $name without $pass" >&2
 	if build_and_judge "$context" "$culprit" "-fzcc-opt-range=$range -fno-zcc-pass=$pass"; then

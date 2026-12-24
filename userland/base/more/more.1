@@ -264,9 +264,9 @@ and, when another file follows,
 .BR "Next: name" .
 .SH END OF A FILE
 At the end of a file a command that goes on (\fBf\fR, \fB^F\fR, \fBspace\fR, \fBj\fR, \fBReturn\fR, \fBd\fR, \fB^D\fR, \fBs\fR) shows the next file.
-At the end of the last file any command ends
+At the end of the last file such a command ends
 .BR more .
-Other commands are run when another file follows.
+Every other command is run there as anywhere else: the screen can be moved back, and a search that finds nothing says so and leaves the screen as it is.
 .PP
 .B more
 waits at the end of the last file.

@@ -423,6 +423,10 @@ as_read_constant(
 		return -1;
 	}
 
+	/* A size that a varying distance gives makes the item that takes it vary too. */
+	if (expr.layout_varies)
+		as_note_varying(ctx);
+
 	/* Succeeded: the constant. */
 	*value = expr.value;
 	return 0;
@@ -1024,6 +1028,10 @@ as_pad(
 
 	section = zc_obj_section_at(ctx->obj, ctx->current);
 
+	/* The padding depends on how long what comes before it is. */
+	if (alignment > 1)
+		as_note_varying(ctx);
+
 	/* The section as a whole must be at least as aligned as the padding. */
 	if (section->align < alignment)
 		section->align = alignment;
@@ -1548,6 +1556,9 @@ as_dir_org(
 
 	ZC_UNUSED_PARAMETER(entry);
 
+	/* The gap depends on how long what comes before it is. */
+	as_note_varying(ctx);
+
 	/* The new offset counts from the start of the section, and may be a distance between labels. */
 	status = as_read_constant(ctx, lex, &target);
 	if (status != 0)
@@ -2065,6 +2076,7 @@ as_dir_comm(
 	symbol->defined = 1;
 	symbol->section = bss_index;
 	symbol->value = bss->size;
+	symbol->varying_before = as_varying_count(ctx, bss_index);
 	symbol->size = (uint64_t)size;
 	symbol->defined_at = ctx->loc;
 	bss->size += (uint64_t)size;
