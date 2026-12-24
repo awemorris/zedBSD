@@ -268,6 +268,8 @@ static const struct values_name values_names[] = {
 	{ "text-transform", CSS_PROP_TEXT_TRANSFORM },
 	{ "cursor", CSS_PROP_CURSOR },
 	{ "pointer-events", CSS_PROP_POINTER_EVENTS },
+	{ "user-select", CSS_PROP_USER_SELECT },
+	{ "-webkit-user-select", CSS_PROP_USER_SELECT },
 	{ "image-rendering", CSS_PROP_IMAGE_RENDERING },
 	{ "text-decoration-line", CSS_PROP_TEXT_DECORATION_LINE },
 	{ "text-decoration-style", CSS_PROP_TEXT_DECORATION_STYLE },
@@ -1111,6 +1113,15 @@ static const struct values_keyword values_pointer_events[] = {
 	{ "stroke", 0 },
 	{ "all", 0 },
 	{ "bounding-box", 0 },
+	{ NULL, 0 }
+};
+
+/* The keywords of user-select; Chrome takes these four only. */
+static const struct values_keyword values_user_select[] = {
+	{ "auto", CSS_USER_SELECT_AUTO },
+	{ "text", CSS_USER_SELECT_TEXT },
+	{ "none", CSS_USER_SELECT_NONE },
+	{ "all", CSS_USER_SELECT_ALL },
 	{ NULL, 0 }
 };
 
@@ -8460,6 +8471,9 @@ values_single(
 		break;
 	case CSS_PROP_POINTER_EVENTS:
 		table = values_pointer_events;
+		break;
+	case CSS_PROP_USER_SELECT:
+		table = values_user_select;
 		break;
 	case CSS_PROP_IMAGE_RENDERING:
 		table = values_image_rendering;

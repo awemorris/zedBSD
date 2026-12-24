@@ -106,6 +106,7 @@ enum computed_property {
 	COMPUTED_WHITE_SPACE,
 	COMPUTED_CURSOR,
 	COMPUTED_POINTER_EVENTS,
+	COMPUTED_USER_SELECT,
 	COMPUTED_IMAGE_RENDERING,
 	COMPUTED_VERTICAL_ALIGN,
 	COMPUTED_LIST_STYLE_TYPE,
@@ -515,7 +516,6 @@ static const struct computed_fallback computed_fallbacks[] = {
 	{ "font-optical-sizing", "auto" },
 	{ "text-rendering", "auto" },
 	{ "-webkit-font-smoothing", "auto" },
-	{ "user-select", "auto" },
 	{ "scroll-behavior", "auto" },
 	{ "scrollbar-width", "auto" },
 	{ "scrollbar-gutter", "auto" },
@@ -544,7 +544,6 @@ static const struct computed_fallback computed_unlisted_fallbacks[] = {
 	{ "text-wrap", "wrap" },
 	{ "overscroll-behavior", "auto" },
 	{ "-webkit-text-size-adjust", "auto" },
-	{ "-webkit-user-select", "auto" },
 	{ "-webkit-mask-clip", "border-box" },
 	{ "-webkit-mask-origin", "border-box" },
 	{ "-webkit-mask-composite", "add" },
@@ -741,6 +740,7 @@ static const struct computed_entry computed_entries[] = {
 	{ "ruby-overhang", COMPUTED_RUBY_OVERHANG },
 	{ "cursor", COMPUTED_CURSOR },
 	{ "pointer-events", COMPUTED_POINTER_EVENTS },
+	{ "user-select", COMPUTED_USER_SELECT },
 	{ "image-rendering", COMPUTED_IMAGE_RENDERING },
 	{ "vertical-align", COMPUTED_VERTICAL_ALIGN },
 	{ "list-style-type", COMPUTED_LIST_STYLE_TYPE },
@@ -905,6 +905,9 @@ static const char *const computed_visibilities[] = { "visible", "hidden" };
 
 /* The names of pointer-events, by its computed number (the SVG values compute to auto here). */
 static const char *const computed_pointer_events[] = { "auto", "none" };
+
+/* The names of user-select, by its computed number (css_user_select). */
+static const char *const computed_user_selects[] = { "auto", "text", "none", "all" };
 
 /* The names of image-rendering, by its computed number. */
 static const char *const computed_image_renderings[] = { "auto", "pixelated", "crisp-edges", "-webkit-optimize-contrast" };
@@ -2108,7 +2111,7 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
 #define COMPUTED_SHORTHAND_SLOTS	128U
 #define COMPUTED_GROUP_SLOTS	8U
 #define COMPUTED_SPECIAL_SLOTS	64U
-#define COMPUTED_SPECIAL_COUNT	21U
+#define COMPUTED_SPECIAL_COUNT	22U
 #define COMPUTED_NO_ENTRY	((size_t)-1)
 
 /*
@@ -2119,6 +2122,7 @@ static const struct { const char *name; const char *sides[4]; } computed_border_
  */
 static const struct computed_entry computed_specials[] = {
 	{ "word-wrap", COMPUTED_OVERFLOW_WRAP },
+	{ "-webkit-user-select", COMPUTED_USER_SELECT },
 	{ "animation", COMPUTED_ANIMATION },
 	{ "transition", COMPUTED_TRANSITION },
 	{ "border-spacing", COMPUTED_BORDER_SPACING },
@@ -4851,6 +4855,9 @@ computed_write_keyword(
 		break;
 	case COMPUTED_POINTER_EVENTS:
 		error = computed_name(computed_pointer_events, 2, style->pointer_events, out);
+		break;
+	case COMPUTED_USER_SELECT:
+		error = computed_name(computed_user_selects, 4, style->user_select, out);
 		break;
 	case COMPUTED_IMAGE_RENDERING:
 		error = computed_name(computed_image_renderings, 4, style->image_rendering, out);
