@@ -1748,7 +1748,7 @@ frame_create(
 	document->quirks = DOM_QUIRKS;
 	status = frame_tree(document);
 	if (status == 0)
-		status = bind_frame_install(parent, element, document, NULL, 0, window);
+		status = bind_frame_install(parent, element, document, NULL, 0, NULL, window);
 	vm_heap_remove_root(caller->heap, &root);
 	if (status != 0)
 		return status;
