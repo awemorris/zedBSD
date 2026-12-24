@@ -4,8 +4,8 @@
 
   // ---- Selecting with the pointer (page/selecting.c): the engine gives the point of the document a press or a drag of the main
   // button is at.  A press fires selectstart and puts the caret there, which a drag then extends from.  Where the drag
-  // started is kept as a live range, and the drag goes on only while the selection is the one it made (a script that puts
-  // another ends it).
+  // started is kept as a live range, and the drag goes on only while the selection's ends are those it made (a script that
+  // moves them ends it; one that sets the same ends again, with another range, does not).
   if (typeof g.Range === 'function' && typeof g.Node === 'function' && typeof g.ShadowRoot === 'function') (function () {
     function getter(proto, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, name).get); }
     var AR = g.AbstractRange.prototype, R = g.Range.prototype;
@@ -15,8 +15,12 @@
         CREATE_RANGE = UNCURRY(g.Document.prototype.createRange), ROOT = UNCURRY(g.Node.prototype.getRootNode),
         PREVIOUS = getter(g.Node.prototype, 'previousSibling'), LAST = getter(g.Node.prototype, 'lastChild'),
         HOST = getter(g.ShadowRoot.prototype, 'host');
-    // Where the drag started, and the range the pointer last selected.
+    // Where the drag started, and the ends of the selection the pointer last made.
     var base = null, made = null;
+    function unchanged(doc) {
+      var now = SELECTION.points(doc);
+      return !!now && !!made && SELECTION.same(now, made);
+    }
     function collapsedAt(node, offset) {
       var r = CREATE_RANGE(g.document);
       SET_START(r, node, offset);
@@ -89,30 +93,29 @@
         at = outside(node, offset, hit, collapsedAt(hit, 0));
         if (!at) return 1;
         range = SELECTION.range(doc);
-        if ((how & 16) && inside(range, at)) { made = range; return 2; }
+        if ((how & 16) && inside(range, at)) { made = SELECTION.points(doc); return 2; }
         if (!native.fire(hit, new SAFE_EVENT('selectstart', { __proto__: null, bubbles: true, cancelable: true, composed: true }), 'selectstart')) return 1;
         // The listeners may have changed the page: the point must still be in the document.
         if (ROOT(at[0]) !== doc) return 1;
         try { SELECTION.put(doc, at[0], at[1]); } catch (e) { return 1; }
-        range = SELECTION.range(doc);
-        if (!range) return 1;
+        made = SELECTION.points(doc);
+        if (!made) return 1;
         base = collapsedAt(at[0], at[1]);
-        made = range;
         return 0;
       }
       if (how & 32) {
         // Emptied, or a caret in the host pressed; a selection the click's listeners put instead stays.
-        if (SELECTION.range(doc) !== made) return 1;
+        if (!unchanged(doc)) return 1;
         at = outside(node, offset, hit, collapsedAt(hit, 0));
         if (at && SELECTION.host(hit)) SELECTION.put(doc, at[0], at[1]);
         else SELECTION.put(doc, null, 0);
         return 0;
       }
-      if (!base || SELECTION.range(doc) !== made || ROOT(START_NODE(base)) !== doc) return 1;
+      if (!base || !unchanged(doc) || ROOT(START_NODE(base)) !== doc) return 1;
       at = outside(node, offset, START_NODE(base), base);
       if (!at) return 0;
       SELECTION.span(doc, START_NODE(base), START_OFFSET(base), at[0], at[1]);
-      made = SELECTION.range(doc);
+      made = SELECTION.points(doc);
       return 0;
     };
   })();

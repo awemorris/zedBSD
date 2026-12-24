@@ -52,9 +52,11 @@
 
 /*
  * The most text nodes one paint highlights: in the page's layout, and in a
- * frame's, where each node is looked for in the whole tree.  The nodes with
- * nothing to highlight (hidden, or kept from being selected) are not counted,
- * but no more than EDITING_LOOKED times as many are looked at.
+ * frame's, where each node is looked for in the whole tree.  In the page's,
+ * the nodes with nothing to highlight (hidden, or kept from being selected)
+ * are not counted, but no more than EDITING_LOOKED times as many are looked
+ * at; in a frame's, no more are looked at than highlighted, the search of
+ * each costing the whole tree.
  */
 #define EDITING_TEXTS_MAX	4096
 #define EDITING_FRAME_TEXTS_MAX	256
@@ -982,13 +984,17 @@ editing_paint_range(
 	unsigned texts;
 	unsigned looked;
 	unsigned most;
+	unsigned reach;
 	int drawn;
 	int error;
 
-	/* A frame's tree is searched for each node, so fewer of them are highlighted. */
+	/* A frame's tree is searched for each node, so fewer of them are highlighted and looked at. */
 	most = EDITING_FRAME_TEXTS_MAX;
-	if (tree == &page->layout)
+	reach = EDITING_FRAME_TEXTS_MAX;
+	if (tree == &page->layout) {
 		most = EDITING_TEXTS_MAX;
+		reach = EDITING_TEXTS_MAX * EDITING_LOOKED;
+	}
 
 	/* The first node of the range, and the first one past it (a text node at the end is itself the last). */
 	node = start;
@@ -1007,7 +1013,7 @@ editing_paint_range(
 	/* Each text node of it, its part inside the range. */
 	texts = 0;
 	looked = 0;
-	while (node != NULL && node != stop && texts < most && looked < most * EDITING_LOOKED) {
+	while (node != NULL && node != stop && texts < most && looked < reach) {
 		if (node->type == DOM_TEXT) {
 			from = 0;
 			if (node == start)

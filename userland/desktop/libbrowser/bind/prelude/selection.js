@@ -256,6 +256,7 @@
     });
     SELECTION.range = function (doc) { var s = selectionOf(doc); return s ? live(state(s)) : null; };
     SELECTION.host = hostOf;
+    SELECTION.same = sameEnds;
     // The ends of the document's selection in tree order, or null.
     SELECTION.points = function (doc) {
       var s = selectionOf(doc), r = s && live(state(s));
