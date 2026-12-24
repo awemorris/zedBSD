@@ -348,7 +348,8 @@ img_bitmap_renew(
 /*
  * Makes a bitmap's pixels its own before it is drawn into again: pixels a
  * committed frame holds too are copied into new ones (the frame keeps the
- * old).  Reports 0, or ENOMEM (the bitmap is unchanged).
+ * old).  Reports 0, ENOMEM, or EINVAL for a hold without pixels (the
+ * bitmap is unchanged).
  */
 int
 img_bitmap_writable(
@@ -358,6 +359,10 @@ img_bitmap_writable(
 	uint32_t *pixels;
 	size_t count;
 	unsigned refs;
+
+	/* A hold without pixels (a canvas's frame) has no picture to write on. */
+	if (bitmap->pixels == NULL && bitmap->hold != NULL)
+		return EINVAL;
 
 	/* Pixels nobody else holds are the bitmap's already. */
 	if (bitmap->hold == NULL)
