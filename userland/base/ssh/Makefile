@@ -31,7 +31,10 @@ SSH_FILES_DIR := $(SSH_DIR)/files
 
 # [ssh] The client.
 SSH_SOURCES := $(SSH_DIR)/ssh-main.c $(call ssh_files,ssh-client-*.c) $(SSH_MODULES)
-SSH_DATA := /etc/ssh/ssh_config=$(SSH_FILES_DIR)/ssh_config
+# The license is OpenBSD's bcrypt_pbkdf's, whose steps ssh-bcrypt.c follows; one copy serves the four programs.
+SSH_DATA := \
+	/etc/ssh/ssh_config=$(SSH_FILES_DIR)/ssh_config \
+	/usr/share/licenses/ssh/bcrypt_pbkdf-LICENSE=$(SSH_DIR)/bcrypt_pbkdf-LICENSE
 $(eval $(call USERLAND_PACKAGE,ssh,ssh secure shell client,*,n,basic,$(SSH_SOURCES),y,base,base/ssh,base/libcrypto,,program,$(SSH_DATA),,usr/bin))
 
 # [sshd] The server, with its configuration, its service and the startup

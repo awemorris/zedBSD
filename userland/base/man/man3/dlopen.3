@@ -216,12 +216,13 @@ returns 0, and once the last such destructor has returned the object is
 unloaded by the next
 .B dlclose
 that leaves an object without a handle.
+The main thread runs its own when it returns from
+.B main
+or calls
 .BR exit (3)
-does not run the destructors of the
-.B thread_local
-objects of the thread that calls it, so an object in which the main thread has
-registered one stays loaded unless that thread ends with
-.BR pthread_exit (3).
+or
+.BR pthread_exit (3),
+so an object in which it has registered one stays loaded until then.
 An object opened again before that is the same one, and its constructors do not
 run again.
 .PP

@@ -1187,8 +1187,8 @@ __x86_64__ 1
 __x86_64 1
 __amd64__ 1
 __amd64 1
-__SSE__ 1
-__SSE2__ 1
+__SSE_MATH__ 1
+__SSE2_MATH__ 1
 __WCHAR_TYPE__ int
 __WCHAR_MAX__ 2147483647
 __WCHAR_MIN__ (\-2147483647\-1)
@@ -1205,6 +1205,11 @@ __LDBL_MIN__ 3.36210314311209350626e\-4932L
 __LDBL_EPSILON__ 1.08420217248550443401e\-19L
 __LDBL_DENORM_MIN__ 3.64519953188247460253e\-4951L
 .fi
+.PP
+.B __SSE__
+and
+.B __SSE2__
+are not defined: this cc has no SIMD intrinsics.
 .SS arm64
 .nf
 __aarch64__ 1

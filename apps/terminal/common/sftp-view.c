@@ -1337,17 +1337,32 @@ sftp_view_format_perm(
 	out[10] = '\0';
 }
 
-/* Reads nothing; view tabs use view->draw instead. */
+/* Reads no bytes (view tabs use view->draw instead), but takes the news that the view is to be drawn again. */
 static size_t
 view_conn_read(
 	struct terminal_connection *connection,
 	unsigned char *buffer,
 	size_t size)
 {
-	/* View connections do not produce terminal byte streams. */
-	(void)connection;
+	struct sftp_view *view;
+
 	(void)buffer;
 	(void)size;
+
+	/*
+	 * The main loop has heard that the view changed and draws it when the
+	 * window takes the next frame.  The view says so once: said again until
+	 * the frame is drawn, the loop would never wait, and a tab that is not
+	 * shown, which draws no frame, would keep it running without end.
+	 */
+	view = (struct sftp_view *)connection;
+	kl_mutex_lock(&view->lock);
+
+	view->dirty = 0;
+
+	kl_mutex_unlock(&view->lock);
+
+	/* Reports no bytes. */
 	return 0U;
 }
 

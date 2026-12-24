@@ -96,6 +96,7 @@ static int style_context_compute_for(struct bind_window *window, struct dom_elem
 static int style_context_compute_once(struct bind_window *window, struct dom_element *element, int pseudo, const struct vm_string *name, struct css_style *style, int *contained);
 static int style_context_compute_work(void *argument);
 static int style_context_gather(struct bind_style_context *context, struct bind_window *window);
+static int style_context_adopted(struct bind_style_context *context, struct dom_node *root);
 static int style_context_add(struct bind_style_context *context, struct dom_element *element);
 static int style_context_media(struct bind_style_context *context, struct dom_element *element, const struct css_media **media);
 
@@ -461,6 +462,10 @@ style_context_follow(
 	/* The values no kept style holds go (not while a caller holds a style, which need not be a kept one), then the styles the changes reach. */
 	if (window->style_holds == 0U)
 		(void)css_engine_sweep_values(context->engine);
+
+	/* A shadow tree that came after the engine was made: the document's sheets stay out of it from now on. */
+	if (document->shadow_attached)
+		css_engine_set_shadow_scopes(context->engine);
 	css_engine_take_changes(context->engine, document);
 	context->generation = document->generation;
 
@@ -1135,7 +1140,10 @@ style_context_destroy(
 	return;
 }
 
-/* Collects inline author sheets and the sheets links name in tree order without recursive C traversal. */
+/*
+ * Collects the author sheets (of style elements and links, and the adopted ones) in tree order, those of the shadow
+ * trees too, without recursive C traversal.  Each sheet is kept to the tree it belongs to.
+ */
 static int
 style_context_gather(
 	struct bind_style_context *context,
@@ -1154,10 +1162,21 @@ style_context_gather(
 	if (context->has_base)
 		error = net_url_serialize(&context->base, 1, &text);
 
-	/* Walks only the active Document tree, excluding detached and template trees. */
+	/* Walks only the active Document tree and the shadow trees in it, excluding detached and template trees. */
 	root = &window->document->node;
 	walk = bind_following(root, root);
-	while (error == 0 && walk != NULL) {
+	while (error == 0) {
+		/* The end of a tree: the sheets it adopted come last, and a shadow tree's walk goes on after its host. */
+		if (walk == NULL) {
+			error = style_context_adopted(context, root);
+			element = dom_shadow_host(root);
+			if (error != 0 || element == NULL)
+				break;
+			root = dom_tree_root(&element->node);
+			walk = bind_following(&element->node, root);
+			continue;
+		}
+
 		/* HTML style and link elements and SVG style elements contribute author sheets (a style element only when its type is CSS). */
 		if (walk->type == DOM_ELEMENT) {
 			element = (struct dom_element *)walk;
@@ -1168,6 +1187,13 @@ style_context_gather(
 			} else if (element->ns == DOM_NS_HTML && element->tag == DOM_TAG_LINK &&
 			    window->host.link_sheet != NULL && text.length != 0)
 				error = window->host.link_sheet(window->host.context, context->engine, element, wb_buffer_string(&text), &context->waits);
+
+			/* The element's shadow tree comes before its children. */
+			if (element->shadow_root != NULL) {
+				css_engine_set_shadow_scopes(context->engine);
+				root = element->shadow_root;
+				walk = root;
+			}
 		}
 
 		/* Advances to the next connected node in document order. */
@@ -1183,6 +1209,36 @@ style_context_gather(
 	return error;
 }
 
+/* Adds the constructed sheets the Document or a shadow root of it adopted, in the tree of that root. */
+static int
+style_context_adopted(
+	struct bind_style_context *context,
+	struct dom_node *root)
+{
+	const struct dom_adopted *adopted;
+	size_t before;
+	size_t index;
+	int error;
+
+	/* Most trees adopted none. */
+	adopted = dom_adopted_sheets(root);
+	if (adopted == NULL)
+		return 0;
+
+	/* Each sheet's own element is in no tree: a sheet that was added is put in the root's (NULL for the Document's). */
+	for (index = 0; index < adopted->count; index++) {
+		before = css_engine_sheet_count(context->engine);
+		error = style_context_add(context, adopted->elements[index]);
+		if (error != 0)
+			return error;
+		if (css_engine_sheet_count(context->engine) != before)
+			css_engine_set_scope(context->engine, dom_shadow_of(root) != NULL ? root : NULL);
+	}
+
+	/* Succeeded: the tree has the sheets it adopted. */
+	return 0;
+}
+
 /* Parses one style element and lends its sheet to the context's engine. */
 static int
 style_context_add(
@@ -1192,6 +1248,7 @@ style_context_add(
 	struct wb_units units;
 	struct css_sheet *sheet;
 	const struct css_media *media;
+	size_t first;
 	int error;
 
 	/* Primary and managed-child rendering share the actual native inline source association. */
@@ -1242,9 +1299,13 @@ style_context_add(
 		return error;
 
 	/* Adds the author sheet after all preceding sheets in tree order. */
+	first = css_engine_sheet_count(context->engine);
 	error = css_engine_add_parsed(context->engine, sheet, &media, 1U);
 	if (error != 0)
 		return error;
+
+	/* Its selectors stay in the tree of the element, whose parent is the root of its implicit @scope. */
+	css_engine_set_owner_from(context->engine, first, element);
 
 	/* Succeeded: this sheet participates under its media list. */
 	return 0;

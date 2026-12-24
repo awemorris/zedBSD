@@ -29,6 +29,7 @@ KEILAND_TERMINAL_SOURCES := \
 	userland/desktop/terminal/primary.c \
 	userland/desktop/terminal/touch.c \
 	userland/desktop/terminal/width.c \
+	userland/desktop/terminal/marks.c \
 	userland/desktop/terminal/settings.c \
 	userland/desktop/terminal/settings-page.c \
 	userland/desktop/terminal/settings-key.c \
@@ -43,4 +44,7 @@ KEILAND_TERMINAL_SOURCES := \
 	userland/base/ssh/ssh-hostfile.c \
 	userland/base/ssh/ssh-common.c
 
-$(eval $(call USERLAND_PACKAGE,terminal,terminal - Wayland terminal,x86_64,y,basic,$(KEILAND_TERMINAL_SOURCES),y,desktop,desktop/terminal,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype desktop/libpng base/libz base/libcrypto,0755,program,,,usr/bin))
+# The license of OpenBSD's bcrypt_pbkdf, whose steps ssh-bcrypt.c follows.
+KEILAND_TERMINAL_DATA := /usr/share/licenses/ssh/bcrypt_pbkdf-LICENSE=userland/base/ssh/bcrypt_pbkdf-LICENSE
+
+$(eval $(call USERLAND_PACKAGE,terminal,terminal - Wayland terminal,x86_64,y,basic,$(KEILAND_TERMINAL_SOURCES),y,desktop,desktop/terminal,desktop/libvulkan desktop/libwayland desktop/libkeiland desktop/libtruetype desktop/libpng base/libz base/libcrypto,0755,program,$(KEILAND_TERMINAL_DATA),,usr/bin))

@@ -418,8 +418,39 @@ brotli_bits_take(
 }
 
 /*
+ * brotli_code_build() and brotli_read_symbol() below, with struct brotli_code,
+ * are an altered version of construct(), decode() and struct huffman of
+ * contrib/puff/puff.c 2.3, distributed with zlib 1.3.1.  They are not the
+ * original software: they are changed for Brotli's prefix codes, for this
+ * decoder's reading of bits, and with a table indexed by the first bits of a
+ * code.  The notice of the original:
+ *
+ * Copyright (C) 2002-2013 Mark Adler, all rights reserved
+ * version 2.3, 21 Jan 2013
+ *
+ * This software is provided 'as-is', without any express or implied
+ * warranty.  In no event will the author be held liable for any damages
+ * arising from the use of this software.
+ *
+ * Permission is granted to anyone to use this software for any purpose,
+ * including commercial applications, and to alter it and redistribute it
+ * freely, subject to the following restrictions:
+ *
+ * 1. The origin of this software must not be misrepresented; you must not
+ *    claim that you wrote the original software. If you use this software
+ *    in a product, an acknowledgment in the product documentation would be
+ *    appreciated but is not required.
+ * 2. Altered source versions must be plainly marked as such, and must not be
+ *    misrepresented as being the original software.
+ * 3. This notice may not be removed or altered from any source distribution.
+ *
+ * Mark Adler    madler@alumni.caltech.edu
+ */
+
+/*
  * Builds a prefix code from the length of the code of each symbol (0 for a
  * symbol with none): the symbols are listed by length and value in storage.
+ * Altered from puff.c; see the notice above.
  */
 static int
 brotli_code_build(
@@ -493,8 +524,9 @@ brotli_code_build(
 /*
  * Decodes one symbol: a code that fits the table is looked up by the next
  * bits, and a longer one is read on bit by bit, the code being found by
- * counting along the symbols of each length (RFC 3.2).  Returns the symbol,
- * or -1 for the end of the input or a code no symbol has.
+ * counting along the symbols of each length.  Returns the symbol, or -1 for
+ * the end of the input or a code no symbol has.  Altered from puff.c; see the
+ * notice above brotli_code_build().
  */
 static int
 brotli_read_symbol(
@@ -672,6 +704,34 @@ brotli_read_simple_code(
 	/* Succeeded: the code is built. */
 	return 0;
 }
+
+/*
+ * brotli_read_length_code() and brotli_read_complex_code() below follow
+ * ReadCodeLengthCodeLengths(), ProcessSingleCodeLength() and
+ * ProcessRepeatedCodeLength() of c/dec/decode.c of Brotli 1.1.0, changed for
+ * this decoder's reading of bits and its table of code lengths.  The notice
+ * of the original:
+ *
+ * Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining a copy
+ * of this software and associated documentation files (the "Software"), to deal
+ * in the Software without restriction, including without limitation the rights
+ * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+ * copies of the Software, and to permit persons to whom the Software is
+ * furnished to do so, subject to the following conditions:
+ *
+ * The above copyright notice and this permission notice shall be included in
+ * all copies or substantial portions of the Software.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+ * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+ * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL THE
+ * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+ * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+ * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ * THE SOFTWARE.
+ */
 
 /*
  * Reads the code that the code lengths of a complex prefix code are written
@@ -1151,7 +1211,14 @@ brotli_read_context_map(
 	if (state->bits.overrun != 0)
 		return EINVAL;
 
-	/* Undoes the move-to-front transform: each value is a position in a list of the values last used. */
+	/*
+	 * Undoes the move-to-front transform: each value is a position in a list
+	 * of the values last used.
+	 *
+	 * This loop is adapted from the code in RFC 7932, section 7.3, Copyright
+	 * (c) 2016 IETF Trust and the persons identified as the document authors,
+	 * under the BSD 2-Clause license in RFC7932-BSD-2-Clause beside this file.
+	 */
 	if (flag != 0) {
 		for (index = 0; index < 256U; index++)
 			recent[index] = (unsigned char)index;
@@ -1343,6 +1410,10 @@ brotli_copy_word(
  * the way the format defines (RFC 8): a lower case ASCII letter is changed, and
  * the letter of a UTF-8 sequence is changed in the byte or two that follow its
  * first byte.
+ *
+ * It is adapted from the code in RFC 7932, section 8, Copyright (c) 2016 IETF
+ * Trust and the persons identified as the document authors, under the BSD
+ * 2-Clause license in RFC7932-BSD-2-Clause beside this file.
  */
 static void
 brotli_ferment(

@@ -55,6 +55,17 @@ runs:
         PLATFORM: ${{ inputs.platform }}
       run: make -j4 PLATFORM="$PLATFORM" CONFIGMK="$CONFIGMK" disk
 
+    # Every notice the components of the image need must be in its root, for the
+    # packages the configuration selects and those that come with them.
+    - name: Check the license notices of the image
+      shell: bash -e {0}
+      env:
+        PLATFORM: ${{ inputs.platform }}
+      run: |
+        /usr/bin/python3 -I mk/tools/release/license-inventory.py --config "$CONFIGMK" \
+          --build "build/$PLATFORM" --rootfs "build/$PLATFORM/rootfs" \
+          --scratch "$RUNNER_TEMP/license-inventory" --markdown "$RUNNER_TEMP/license-inventory.md"
+
     - name: Compress the disk image
       shell: bash -e {0}
       env:
