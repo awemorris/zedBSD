@@ -90,6 +90,9 @@ struct kwl_touchpad_action {
 	int32_t dy;
 	uint32_t button;
 	uint32_t pressed;
+	/* Whether the button is a tap drag's, which presses again where the tap was, and on its release whether the touch was as short as a tap. */
+	uint32_t drag;
+	uint32_t tapped;
 	int32_t vertical;
 	int32_t horizontal;
 	/*
