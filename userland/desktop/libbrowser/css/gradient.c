@@ -278,6 +278,26 @@ css_gradient_color_stops(
 }
 
 /*
+ * The computed length of a position or a length of a gradient that kept one:
+ * its value is beside what holds the unit and the offset.
+ */
+struct css_length
+css_gradient_held_length(
+	float value,
+	const union css_gradient_held *held)
+{
+	struct css_length length;
+
+	/* The three fields of a computed length. */
+	length.value = value;
+	length.unit = held->computed.unit;
+	length.offset = held->computed.offset;
+
+	/* Succeeded: the length. */
+	return length;
+}
+
+/*
  * Where a stop is along a gradient line of so many pixels, in pixels, for a
  * stop whose position is a computed length (CSS_GRADIENT_AT_LENGTH).
  */
@@ -287,10 +307,12 @@ css_gradient_stop_at(
 	const struct css_gradient_stop *stop,
 	float line)
 {
+	struct css_length length;
 	float pixels;
 
 	/* The length against the line. */
-	pixels = gradient_resolve(gradient, &stop->length, line);
+	length = css_gradient_held_length(stop->position, &stop->held);
+	pixels = gradient_resolve(gradient, &length, line);
 
 	/* Succeeded: the place in pixels. */
 	return pixels;
@@ -306,13 +328,16 @@ css_gradient_length_at(
 	const struct css_gradient_length *length,
 	float whole)
 {
+	struct css_length computed;
 	float pixels;
 
 	/* A computed length is measured and scaled when it is read; the others are a sum already in the bitmap's pixels. */
-	if (length->kept != 0)
-		pixels = gradient_resolve(gradient, &length->length, whole);
-	else
+	if (length->kept != 0) {
+		computed = css_gradient_held_length(length->percent, &length->held);
+		pixels = gradient_resolve(gradient, &computed, whole);
+	} else {
 		pixels = length->percent * whole / 100.0f + length->pixels;
+	}
 
 	/* Succeeded: the pixels. */
 	return pixels;
@@ -1007,7 +1032,7 @@ gradient_length(
 
 	/* Succeeded: a length to compute. */
 	length->kept = 1;
-	length->declared = declared;
+	length->held.declared = declared;
 	return 0;
 }
 
@@ -1131,7 +1156,7 @@ gradient_offset(
 	/* The end edges: a calculation is turned into 100% less itself. */
 	memset(place, 0, sizeof(*place));
 	if (length->kept != 0) {
-		error = gradient_from_end(parse, length->declared, place);
+		error = gradient_from_end(parse, length->held.declared, place);
 		return error;
 	}
 	place->percent = 100.0f - length->percent;
@@ -1206,7 +1231,7 @@ gradient_from_end(
 
 	/* Succeeded: a length to compute. */
 	place->kept = 1;
-	place->declared = made;
+	place->held.declared = made;
 	return 0;
 }
 
@@ -1687,7 +1712,7 @@ gradient_position(
 	}
 
 	/* Another unit or a math function: the cascade computes it. */
-	error = gradient_declared(parse, tokens, count, &stop->declared);
+	error = gradient_declared(parse, tokens, count, &stop->held.declared);
 	if (error != 0)
 		return error;
 

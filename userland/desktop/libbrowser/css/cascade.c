@@ -26708,7 +26708,8 @@ cascade_gradient(
 		} else if (stop->unit == CSS_GRADIENT_AT_LENGTH) {
 			cascade_gradient_stop(engine, stop, font_size);
 		}
-		stop->position = cascade_gradient_held(stop->position);
+		if (stop->unit != CSS_GRADIENT_AT_LENGTH)
+			stop->position = cascade_gradient_held(stop->position);
 	}
 
 	/* Each radius (a negative result of a calculation is zero). */
@@ -26738,8 +26739,8 @@ cascade_gradient_stop(
 	struct css_length length;
 
 	/* The declared value as a width is computed, its percentages the layout's (here the gradient line's). */
-	length = cascade_length_on(engine, stop->declared, font_size, CASCADE_BASIS_LAYOUT);
-	stop->declared = NULL;
+	length = cascade_length_on(engine, stop->held.declared, font_size, CASCADE_BASIS_LAYOUT);
+	memset(&stop->held, 0, sizeof(stop->held));
 
 	/* A position of one kind is the plain form of it. */
 	if (length.unit == CSS_UNIT_PX) {
@@ -26754,7 +26755,9 @@ cascade_gradient_stop(
 	}
 
 	/* Pixels and a percentage together, or a calculation the layout measures. */
-	stop->length = length;
+	stop->position = length.value;
+	stop->held.computed.unit = length.unit;
+	stop->held.computed.offset = length.offset;
 }
 
 /*
@@ -26781,8 +26784,8 @@ cascade_gradient_length(
 	}
 
 	/* The declared calculation. */
-	computed = cascade_length_on(engine, length->declared, font_size, basis);
-	length->declared = NULL;
+	computed = cascade_length_on(engine, length->held.declared, font_size, basis);
+	memset(&length->held, 0, sizeof(length->held));
 
 	/* A result of one kind is the plain form of it, held at zero where a negative one is zero. */
 	if (computed.unit == CSS_UNIT_PX) {
@@ -26801,7 +26804,9 @@ cascade_gradient_length(
 	}
 
 	/* Pixels and a percentage together, or a calculation the layout measures. */
-	length->length = computed;
+	length->percent = computed.value;
+	length->held.computed.unit = computed.unit;
+	length->held.computed.offset = computed.offset;
 }
 
 /* Holds a position or a length of a gradient to the range of a length, a NaN to zero, so that no infinity is computed with. */

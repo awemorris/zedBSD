@@ -316,6 +316,21 @@ enum css_gradient_extent {
 };
 
 /*
+ * What a position or a length of a gradient that pixels and a percentage alone
+ * cannot say holds beside its value: the declared value until the cascade
+ * computes it, then the unit and the offset of the computed length, whose value
+ * is in the field beside this one.  It is all zero for every other position
+ * and length, so that equal gradients keep equal bytes.
+ */
+union css_gradient_held {
+	const struct css_value *declared;
+	struct {
+		int unit;
+		float offset;
+	} computed;
+};
+
+/*
  * One entry of a gradient's stop list: a color stop, or (hint is 1) a
  * transition hint that sits between the two stops around it and has no
  * color.  The position of a hint is the place the transition is halfway.
@@ -325,9 +340,8 @@ struct css_gradient_stop {
 	float position;
 	int unit;
 	int hint;
-	/* CSS_GRADIENT_AT_LENGTH only: the declared value until the cascade computes it (NULL afterwards), then the length. */
-	const struct css_value *declared;
-	struct css_length length;
+	/* CSS_GRADIENT_AT_LENGTH only; position is then the computed length's value. */
+	union css_gradient_held held;
 };
 
 /*
@@ -335,16 +349,16 @@ struct css_gradient_stop {
  * relative to, plus pixels, plus ems.  Parsing keeps the ems, and the cascade
  * turns them into pixels (ems 0 afterwards).  A length the sum cannot say
  * (another unit or a math function) is kept in place of the sum: kept is 1
- * and it is a declared calculation until the cascade computes it, then the
- * computed length (kept 0 again when that is pixels or a percentage alone).
+ * and held is a declared calculation until the cascade computes it, then the
+ * computed length, with its value in percent and the pixels and ems 0 (kept 0
+ * again when that is pixels or a percentage alone).
  */
 struct css_gradient_length {
 	float percent;
 	float pixels;
 	float ems;
 	int kept;
-	const struct css_value *declared;
-	struct css_length length;
+	union css_gradient_held held;
 };
 
 /*
@@ -376,12 +390,12 @@ struct css_gradient {
 	struct css_gradient_length radius[2];
 	struct css_gradient_length at[2];
 	unsigned count;
-	struct css_gradient_stop stops[CSS_GRADIENT_STOPS];
 	/*
 	 * The stops that were currentcolor before the cascade put the color in (bit n, the n-th stop): an element that inherits
 	 * the gradient puts its own color in them.
 	 */
 	uint32_t current_stops;
+	struct css_gradient_stop stops[CSS_GRADIENT_STOPS];
 	/*
 	 * The color space the colors between the stops are mixed in (enum css_color_space; 0, sRGB, is the default) and, for
 	 * a polar one, how the hue goes round (enum css_hue_method; 0, shorter, is the default).
@@ -393,6 +407,8 @@ struct css_gradient {
 	 * (0 means 1): the lengths that are only pixels are scaled themselves, the kept ones are scaled when they are read.
 	 */
 	float scale;
+	/* Zero: fills the gradient to a whole number of pointers, so that it has no padding for equal gradients to differ in. */
+	unsigned reserved;
 };
 
 /*
@@ -400,6 +416,8 @@ struct css_gradient {
  * consumers that do not honor hints.  Returns the copy's stop count.
  */
 unsigned css_gradient_color_stops(const struct css_gradient *gradient, struct css_gradient *stripped);
+/* The computed length a position or a length of a gradient is, of its value and what it holds beside it. */
+struct css_length css_gradient_held_length(float value, const union css_gradient_held *held);
 /* Where a stop is in pixels along a gradient line of so many pixels (its unit is CSS_GRADIENT_AT_LENGTH). */
 float css_gradient_stop_at(const struct css_gradient *gradient, const struct css_gradient_stop *stop, float line);
 /* A length of a gradient's geometry in the pixels of its bitmap against a whole of so many pixels. */
