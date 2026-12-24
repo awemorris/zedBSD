@@ -86,7 +86,7 @@
   },
   {
    "id": "brotli-data",
-   "name": "Brotli static dictionary and tables (RFC 7932)",
+   "name": "Brotli static dictionary, tables and parts of the decoder (RFC 7932)",
    "when": "program:libbrotli",
    "license": "BSD-2-Clause",
    "upstream": "IETF Trust (RFC 7932)",
@@ -95,9 +95,25 @@
     "/usr/share/licenses/libbrotli/RFC7932-BSD-2-Clause"
    ],
    "paths": [
-    "userland/desktop/libbrotli/dict.c"
+    "userland/desktop/libbrotli/dict.c",
+    "userland/desktop/libbrotli/brotli.c"
    ],
    "note": "The tables of dict.c, and in brotli.c the change of letters to upper case and the undoing of the move-to-front transform, come from RFC 7932."
+  },
+  {
+   "id": "brotli-mit",
+   "name": "Brotli prefix code reading steps (from the Brotli library)",
+   "when": "program:libbrotli",
+   "license": "MIT",
+   "upstream": "google/brotli",
+   "version": "1.1.0",
+   "notices": [
+    "/usr/share/licenses/libbrotli/brotli-MIT"
+   ],
+   "paths": [
+    "userland/desktop/libbrotli/brotli.c"
+   ],
+   "note": "The reading of the code lengths of a complex prefix code follows c/dec/decode.c of Brotli 1.1.0; the decoder is otherwise not the Brotli library's."
   },
   {
    "id": "libjpeg-ijg",

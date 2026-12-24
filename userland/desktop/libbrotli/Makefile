@@ -11,6 +11,7 @@ include $(dir $(lastword $(MAKEFILE_LIST)))../package.mk
 # brotli-MIT).  dict.c is made from the RFC's text (tools/regenerate.sh); that data and the code adapted
 # from the RFC are under the Simplified BSD License (RFC7932-BSD-2-Clause).
 LIBBROTLI_IMAGE_DATA := \
-	/usr/share/licenses/libbrotli/RFC7932-BSD-2-Clause=userland/desktop/libbrotli/RFC7932-BSD-2-Clause
+	/usr/share/licenses/libbrotli/RFC7932-BSD-2-Clause=userland/desktop/libbrotli/RFC7932-BSD-2-Clause \
+	/usr/share/licenses/libbrotli/brotli-MIT=userland/desktop/libbrotli/brotli-MIT
 
 $(eval $(call USERLAND_PACKAGE,libbrotli,libbrotli,*,y,library,$(LIBBROTLI_SOURCES),y,desktop,desktop/libbrotli,,,shared-library,$(LIBBROTLI_IMAGE_DATA),,usr/lib))

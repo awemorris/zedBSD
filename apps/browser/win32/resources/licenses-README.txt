@@ -67,8 +67,15 @@ Public-Suffix-List-MPL-2.0.txt
 
 RFC7932-BSD-2-Clause.txt
     The Brotli decoder's static dictionary, word transformations and
-    context tables (libbrotli), taken from RFC 7932: the BSD 2-Clause
-    License of the IETF Trust.
+    context tables (libbrotli), taken from RFC 7932, and its change of
+    letters to upper case and undoing of the move-to-front transform,
+    adapted from the code in that RFC: the BSD 2-Clause License of the
+    IETF Trust.
+
+brotli-MIT.txt
+    Parts of libbrotli's reading of prefix codes follow the Brotli library
+    1.1.0 (Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors): the
+    MIT License.
 
 libjpeg-README.ijg.txt, libjpeg-LICENSE.md.txt
     This software is based in part on the work of the Independent JPEG Group.
