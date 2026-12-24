@@ -77,12 +77,17 @@
 #define WORKER_END_FAILED	1	/* it cannot go on: its end was cut */
 
 #ifdef WORKER_TEST_DELAY_US
-/* A test build holds a worker's thread and its asker apart at the places their order matters. */
+/*
+ * A test build holds a worker's thread and its asker apart at the places their order matters: the thread for longer
+ * than the asker, so that a look taken before a task begins would lose an end asked in between.
+ */
 #include <time.h>
-#define WORKER_TEST_DELAY()	worker_test_delay()
-static void worker_test_delay(void);
+#define WORKER_TEST_DELAY()	worker_test_delay(WORKER_TEST_DELAY_US)
+#define WORKER_TEST_ASK_DELAY()	worker_test_delay((WORKER_TEST_DELAY_US) / 10)
+static void worker_test_delay(long microseconds);
 #else
 #define WORKER_TEST_DELAY()	((void)0)
+#define WORKER_TEST_ASK_DELAY()	((void)0)
 #endif
 
 /* The script a worker was given, copied. */
@@ -968,7 +973,7 @@ worker_ask_end(
 	if (!worker->closing && how == WORKER_END_FAILED)
 		worker->failed = 1;
 	worker->closing = 1;
-	WORKER_TEST_DELAY();
+	WORKER_TEST_ASK_DELAY();
 	if (worker->agent != NULL) {
 		task = vm_agent_task_current(worker->agent);
 		if (task != 0U)
@@ -1760,13 +1765,14 @@ worker_log(
 #ifdef WORKER_TEST_DELAY_US
 /* Sleeps for the test build's delay. */
 static void
-worker_test_delay(void)
+worker_test_delay(
+	long microseconds)
 {
 	struct timespec wait;
 
 	/* The delay. */
 	wait.tv_sec = 0;
-	wait.tv_nsec = (long)(WORKER_TEST_DELAY_US) * 1000L;
+	wait.tv_nsec = microseconds * 1000L;
 	(void)nanosleep(&wait, NULL);
 }
 #endif
