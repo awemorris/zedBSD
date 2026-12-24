@@ -106,7 +106,7 @@ static int check_arguments(struct fe_ctx *ctx, struct fe_expr *call, const struc
 static struct fe_expr *default_argument(struct fe_ctx *ctx, struct fe_expr *argument);
 static struct fe_expr *assign_to_pointer(struct fe_ctx *ctx, struct fe_expr *expr, const struct fe_type *target, const char *context);
 static const struct fe_type *merged_pointer(struct fe_ctx *ctx, const struct fe_type *left, const struct fe_type *right);
-static const struct fe_type *void_and_function_pointer(struct fe_ctx *ctx, const struct zc_loc *loc, const struct fe_type *left, const struct fe_type *right);
+static const struct fe_type *void_and_function_pointer(struct fe_ctx *ctx, const struct zc_loc *loc, const char *context, const struct fe_type *left, const struct fe_type *right);
 static struct fe_expr *pointer_operand(struct fe_ctx *ctx, struct fe_expr *expr, const struct fe_type *pointer);
 static struct fe_expr *sema_dereference(struct fe_ctx *ctx, struct fe_expr *expr);
 static struct fe_expr *sema_address_of(struct fe_ctx *ctx, struct fe_expr *expr);
@@ -1742,18 +1742,20 @@ merged_pointer(
 }
 
 /*
- * Returns the type a conditional expression has when one operand is a
- * pointer to void and the other a pointer to a function, or NULL for any
- * other pair of pointers.
+ * Returns the type in which a conditional expression or an equality
+ * comparison takes a pointer to void and a pointer to a function, or NULL for
+ * any other pair of pointers.
  *
- * The pair breaks the constraint of C99 6.5.15 paragraph 3.  As an extension
- * the pointer to the function converts to the pointer to void, with a
- * warning, which -pedantic-errors turns into an error.
+ * The pair breaks the constraints of C99 6.5.15 paragraph 3 and 6.5.9
+ * paragraph 2.  As an extension the pointer to the function converts to the
+ * pointer to void; -pedantic reports it, as it does for an assignment, and
+ * -pedantic-errors makes it an error.
  */
 static const struct fe_type *
 void_and_function_pointer(
 	struct fe_ctx *ctx,
 	const struct zc_loc *loc,
+	const char *context,
 	const struct fe_type *left,
 	const struct fe_type *right)
 {
@@ -1771,8 +1773,9 @@ void_and_function_pointer(
 		return NULL;
 	}
 
-	/* The standard asks for a diagnostic. */
-	report_conversion(ctx, loc, ctx->options->pedantic_errors, "conversion of a pointer to a function to a pointer to void", "a conditional expression", function, result);
+	/* Only the pedantic modes ask for the diagnostic of the standard. */
+	if (ctx->options->pedantic != 0 || ctx->options->pedantic_errors != 0)
+		report_conversion(ctx, loc, ctx->options->pedantic_errors, "conversion of a pointer to a function to a pointer to void", context, function, result);
 
 	/* Succeeded: the pointer to void. */
 	return result->unqualified;
@@ -3188,6 +3191,10 @@ sema_equality(
 		if (compatible == 0)
 			type = merged_pointer(ctx, left->type, right->type);
 
+		/* A pointer to void and a pointer to a function are compared too, as an extension. */
+		if (compatible == 0 && type == NULL)
+			type = void_and_function_pointer(ctx, &expr->loc, "an equality comparison", left->type, right->type);
+
 		/* Pointers to unrelated types are compared, with a warning, because existing code does; -pedantic-errors makes it an error. */
 		if (compatible == 0 && type == NULL)
 			report_conversion(ctx, &expr->loc, ctx->options->pedantic_errors, "comparison of distinct pointer types", "an equality comparison", right->type, left->type);
@@ -3359,7 +3366,7 @@ sema_conditional(
 
 	/* A pointer to void and a pointer to a function are taken too, as an extension. */
 	if (type == NULL && first->type->kind == FE_TY_POINTER && second->type->kind == FE_TY_POINTER)
-		type = void_and_function_pointer(ctx, &expr->loc, first->type, second->type);
+		type = void_and_function_pointer(ctx, &expr->loc, "a conditional expression", first->type, second->type);
 
 	/* The two results do not agree. */
 	if (type == NULL) {

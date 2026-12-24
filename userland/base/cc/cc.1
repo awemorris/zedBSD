@@ -3434,8 +3434,11 @@ and be the two results of
 .BR ?: ,
 which is then a pointer to
 .BR void .
-ISO C forbids both, so each is warned about, and is an error under
-.BR \-pedantic\-errors .
+ISO C forbids both, and
+.B \-pedantic
+reports them too;
+.B \-pedantic\-errors
+makes them errors.
 .TP
 .B "an enum type specifier"
 .RB \(lq "enum " "tag" " : " "type" \(rq
@@ -4533,7 +4536,11 @@ as if it had included
 warns about the missing declaration.
 It is an ordinary function when the program declares it, with
 .B \-ffreestanding
-and in C89 named as ISO C.
+and in C89 named as ISO C;
+.B \-fno\-builtin
+and
+.B \-fno\-builtin\-alloca
+do not change it.
 .PP
 The alignment operators
 .B __alignof__
