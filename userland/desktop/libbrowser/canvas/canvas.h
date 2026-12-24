@@ -21,6 +21,10 @@
  * nobody draws on costs no memory.  A canvas whose size is empty or too
  * large, or whose pixels could not be had, has no bitmap: drawing on it
  * does nothing and reading it gives transparent black.
+ *
+ * The state also holds how a drawing is put on the canvas: its
+ * compositing (globalCompositeOperation), its shadow and its filter.  A
+ * filter is shared by the states that have it and counted, as a clip is.
  */
 
 #ifndef KEILAND_BROWSER_CANVAS_H
@@ -34,6 +38,9 @@
 
 #include <stddef.h>
 #include <stdint.h>
+
+/* A filter function of css/css.h, which only the filter below and its maker look into. */
+struct css_filter;
 
 /*
  * What the page must be told after a canvas changed: nothing, that its
@@ -80,6 +87,40 @@ enum canvas_direction {
 	CANVAS_DIRECTION_LTR,
 	CANVAS_DIRECTION_RTL,
 	CANVAS_DIRECTION_INHERIT
+};
+
+/*
+ * How a drawing is put on the canvas: the values of
+ * globalCompositeOperation.  Source-over is where a state starts.
+ */
+enum canvas_composite {
+	CANVAS_COMPOSITE_SOURCE_OVER,
+	CANVAS_COMPOSITE_SOURCE_IN,
+	CANVAS_COMPOSITE_SOURCE_OUT,
+	CANVAS_COMPOSITE_SOURCE_ATOP,
+	CANVAS_COMPOSITE_DESTINATION_OVER,
+	CANVAS_COMPOSITE_DESTINATION_IN,
+	CANVAS_COMPOSITE_DESTINATION_OUT,
+	CANVAS_COMPOSITE_DESTINATION_ATOP,
+	CANVAS_COMPOSITE_LIGHTER,
+	CANVAS_COMPOSITE_COPY,
+	CANVAS_COMPOSITE_XOR,
+	CANVAS_COMPOSITE_MULTIPLY,
+	CANVAS_COMPOSITE_SCREEN,
+	CANVAS_COMPOSITE_OVERLAY,
+	CANVAS_COMPOSITE_DARKEN,
+	CANVAS_COMPOSITE_LIGHTEN,
+	CANVAS_COMPOSITE_COLOR_DODGE,
+	CANVAS_COMPOSITE_COLOR_BURN,
+	CANVAS_COMPOSITE_HARD_LIGHT,
+	CANVAS_COMPOSITE_SOFT_LIGHT,
+	CANVAS_COMPOSITE_DIFFERENCE,
+	CANVAS_COMPOSITE_EXCLUSION,
+	CANVAS_COMPOSITE_HUE,
+	CANVAS_COMPOSITE_SATURATION,
+	CANVAS_COMPOSITE_COLOR,
+	CANVAS_COMPOSITE_LUMINOSITY,
+	CANVAS_COMPOSITE_CLEAR
 };
 
 /*
@@ -172,11 +213,34 @@ struct canvas_clip {
 	struct vec_coverage cover;
 };
 
+/*
+ * A filter as the page wrote it, with its functions in canvas pixels.
+ * It never changes after it is made; the states that have it count it.
+ */
+struct canvas_filter {
+	unsigned refs;
+	/* The functions in order, none when count is 0; a drop-shadow's color may still be currentcolor's code. */
+	struct css_filter *functions;
+	int count;
+	/* The text the page wrote (UTF-16 units), which the attribute reads back. */
+	uint16_t *text;
+	size_t text_length;
+};
+
 /* The state the drawing operations read: where and how fills and strokes are painted, and how text is measured. */
 struct canvas_state {
 	struct vec_matrix matrix;
 	struct canvas_clip *clip;
 	double global_alpha;
+	/* globalCompositeOperation (a canvas_composite). */
+	int composite;
+	/* The shadow: its color (0xAARRGGBB, straight alpha), shadowBlur and its offset, in canvas pixels. */
+	uint32_t shadow_color;
+	float shadow_blur;
+	float shadow_x;
+	float shadow_y;
+	/* The filter drawings go through, shared by the saved states that have it (NULL: none). */
+	struct canvas_filter *filter;
 	struct canvas_paint fill;
 	struct canvas_paint stroke;
 	float line_width;
@@ -292,6 +356,9 @@ void canvas_spares_join(struct canvas_surface *surface, struct canvas_spares *sp
 void canvas_spares_sweep(struct canvas_spares *spares, double now);
 int canvas_touch(struct canvas_surface *surface, int left, int top, int right, int bottom, int whole, int *note);
 void canvas_clip_release(struct canvas_clip *clip);
+struct canvas_filter *canvas_filter_create(const struct css_filter *functions, int count, const uint16_t *text, size_t text_length);
+void canvas_filter_retain(struct canvas_filter *filter);
+void canvas_filter_release(struct canvas_filter *filter);
 void canvas_save(struct canvas_surface *surface);
 void canvas_restore(struct canvas_surface *surface);
 void canvas_read(const struct canvas_surface *surface, int64_t x, int64_t y, int64_t width, int64_t height, uint8_t *rgba);

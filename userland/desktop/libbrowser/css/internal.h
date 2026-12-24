@@ -1542,6 +1542,8 @@ int css_wide_keyword(const struct css_token *token, struct css_value *value);
 int css_parse_value(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_token *name, struct css_declaration *out, size_t *out_count, size_t out_capacity);
 int css_parse_property(struct css_parse *parse, int property, const struct css_token *tokens, size_t count, struct css_declaration *out, size_t *out_count);
 int css_parse_color(const struct css_token *tokens, size_t count, uint32_t *color);
+/* Reads a list of filter functions (or none) as the filter property does, into the parse's arena; EINVAL for another value, or ENOMEM. */
+int css_parse_filters(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_value *value);
 /* Reads a system color's name (Canvas, CanvasText, ...) as its color in the dark scheme (dark nonzero) or the light one; EINVAL for another word. */
 int css_system_color(const struct css_token *token, int dark, uint32_t *color);
 
