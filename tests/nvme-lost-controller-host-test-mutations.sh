@@ -93,12 +93,34 @@ mutate told-again 's/\n\tif \(first\) \{/\n\tif (first || 1) {/' gone gone-and-b
 # The probe does not look for a quarantine that came first.
 mutate probe-blind 's/\n\tif \(quarantined\)\n/\n\tif (quarantined && 0)\n/' unpublished
 # The bus master off is no proof while the controller stays ready.
-mutate disable-needed 's/\(void\)nvme_controller_disable\(controller\);\n\t\tmaster_error = nvme_bus_master_disable\(controller\);/master_error = nvme_bus_master_disable(controller);\n\t\tif (nvme_controller_disable(controller) != 0)\n\t\t\tmaster_error = EIO;/' \
+mutate disable-needed 's/(master_error = nvme_bus_master_disable\(controller\);\n)(\n\t\t\/\* A disable that failed)/$1\t\tif (disable_error != 0)\n\t\t\tmaster_error = EIO;\n$2/' \
     hung busy-handler
 # The bus master need not read back as off.
-mutate master-unproven 's/if \(master_error == 0 && drain_error == 0\)/if ((master_error == 0 || 1) && drain_error == 0)/' gone gone-and-back
+mutate master-unproven 's/if \(master_error == 0 && settle_error == 0 && drain_error == 0\)/if ((master_error == 0 || 1) && settle_error == 0 && drain_error == 0)/' gone gone-and-back
 # The interrupt handler need not have ended.
-mutate handler-unproven 's/if \(master_error == 0 && drain_error == 0\)/if (master_error == 0 && (drain_error == 0 || 1))/' busy-handler
+mutate handler-unproven 's/if \(master_error == 0 && settle_error == 0 && drain_error == 0\)/if (master_error == 0 && settle_error == 0 && (drain_error == 0 || 1))/' busy-handler
+# The accesses of the controller are not waited for.
+mutate no-settle 's/settle_error = nvme_dma_settle\(controller\);/settle_error = 0;/' \
+    hung pending-ends pending-stays no-express other-device
+# Pending transactions are not looked at.
+mutate pending-blind 's/\(device_status & NVME_PCI_TRANSACTIONS_PENDING\) == 0U &&\n\t\t    //' \
+    pending-ends pending-late pending-stays
+# The settle time is not waited out.
+mutate no-settle-time 's/now - started >= minimum\)/(now - started >= minimum || 1))/' hung
+# The function need not name itself.
+mutate vendor-blind 's/if \(vendor != expected_vendor\)/if (vendor != expected_vendor && 0)/' other-device
+# The bus master is not looked at again.
+mutate master-unwatched 's/if \(\(command & NVME_PCI_COMMAND_MASTER\) != 0U\)\n/if ((command & NVME_PCI_COMMAND_MASTER) != 0U && 0)\n/' \
+    master-returns
+# A function without the capability counts as quiet.
+mutate no-capability-proof 's/(NVME_PCI_EXPRESS_CAPABILITY, &capability\);\n\tif \(error != 0\)\n\t\treturn )error;/${1}0;/' \
+    no-express
+# A reset that stopped the controller is settled too.
+mutate settle-after-disable 's/disable_error != 0 && master_error == 0\)/(disable_error != 0 || 1) && master_error == 0)/' disable-worked
+# A controller that was given up is started again.
+mutate restart-after-give-up 's/if \(quarantined\) \{/if (quarantined && 0) {/' gone-and-back owner-stuck
+# A clock that stands still has no bound.
+mutate no-spin-limit 's/if \(spins >= NVME_DMA_SETTLE_SPINS\)/if (spins >= NVME_DMA_SETTLE_SPINS && 0)/' stopped-clock
 # A failed recovery is tried again at once.
 mutate no-patience 's/now >= controller->io_recovery_retry &&\n\t\t    //' gone busy-handler
 # It is never tried again.

@@ -398,7 +398,7 @@ scenario_busy_handler(void)
 	/* The handler ends long after the first recovery failed. */
 	model.drop = 1;
 	model.fate = FATE_HUNG;
-	handler_ends = ticks + 5U * TEST_COMMAND_TICKS;
+	handler_ends = ticks + 20U * TEST_COMMAND_TICKS;
 	controller_state.irq_busy = 1;
 	error = request();
 	CHECK(error == 0);
