@@ -208,6 +208,10 @@ MUTATIONS = [
      "\tif (vmspace_lock_covers(vm, start))\n\t\treturn EBUSY;\n\n"
      "\t/* Takes the record a locked range cut by the unmap would need. */\n",
      "an unmap of a locked page is refused"),
+    ("U13", "vmspace-fork.c",
+     "\tcopy->lock_limit = source->lock_limit;\n",
+     "",
+     "a fork does not copy the lock limit"),
 ]
 
 
