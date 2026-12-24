@@ -3918,7 +3918,7 @@ frame_load_finish(
 	return 0;
 }
 
-/* Tells whether what a parsed child document waits for is on its way: a frame of its own (its own task aside, of this agent or of another), a sheet, an image, or a web font its text asks for (a layout asks first). */
+/* Tells whether what a parsed child document waits for is on its way: a frame of its own (its own task aside, of this agent or of another), an external or added script, a sheet, an image, or a web font its text asks for (a layout asks first). */
 static int
 frame_load_waiting(
 	struct page *page,
@@ -3949,6 +3949,10 @@ frame_load_waiting(
 			return 1;
 		walk = dom_shadow_following(walk, &window->document->node);
 	}
+
+	/* An external script of the document, or a module a script added, has not run. */
+	if (page_scripts_pending(page, window->document))
+		return 1;
 
 	/* A sheet its links name is on its way. */
 	if (page_sheets_frame_pending(page, window->document))
