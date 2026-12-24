@@ -271,8 +271,16 @@ int truetype_advance(const struct truetype_face *face, unsigned glyph,
 void truetype_outline_bounds(const struct truetype_outline *outline,
 			     float *minimum_x, float *minimum_y,
 			     float *maximum_x, float *maximum_y);
+
+/*
+ * Thickens an outline (outline.c) by the given strengths across and up and
+ * down, in pixels and not negative; both zero leaves it as it is.  Only the
+ * x and y of the points change: the points, the contours and the on-curve
+ * marks stay.  Returns 0, or ENOMEM with the outline untouched.
+ */
 int truetype_outline_embolden(struct truetype_outline *outline,
 			      float x_strength, float y_strength);
+
 void truetype_rasterize(const struct truetype_outline *outline,
 			const struct truetype_glyph *metrics,
 			uint8_t *bitmap, size_t stride);

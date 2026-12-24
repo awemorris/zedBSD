@@ -154,6 +154,9 @@ kl_app_close(
 	while (app->windows != NULL)
 		kl_window_close(app->windows);
 
+	/* The operations of the security keys left, and a moment for the system's dialog to go. */
+	keiui_win32_keys_close(app);
+
 	/* The posts that still wait. */
 	while (app->post_first != NULL) {
 		post = app->post_first;
@@ -224,6 +227,9 @@ kl_app_dispatch(
 
 	/* The pastes that are over queue their inputs. */
 	keiui_win32_pastes_step(app);
+
+	/* The operations of the security keys that ended tell the program. */
+	keiui_win32_keys_step(app);
 
 	/* Succeeded: what happened is queued. */
 	return 0;

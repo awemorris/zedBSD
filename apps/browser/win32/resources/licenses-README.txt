@@ -9,6 +9,9 @@ zedBSD-LICENSE.txt
     (the browser's engine, its media, its text and pictures, the Keiland
     toolkit, and its TLS for https, libssl and libcrypto):
     the zlib licence.  Copyright (C) 2026 Awe Morris.
+    The building and the reading of the prefix codes in the zlib and Brotli
+    decoders follow puff.c of zlib 1.3.1, Copyright (C) 2002-2013 Mark
+    Adler, under the same licence.
 
 Mahora-LICENSE.txt
     The Mahora fonts (share/fonts/keiland.ttf, keiland-bold.ttf,
@@ -67,8 +70,31 @@ Public-Suffix-List-MPL-2.0.txt
 
 RFC7932-BSD-2-Clause.txt
     The Brotli decoder's static dictionary, word transformations and
-    context tables (libbrotli), taken from RFC 7932: the BSD 2-Clause
-    License of the IETF Trust.
+    context tables (libbrotli), taken from RFC 7932, and its change of
+    letters to upper case and undoing of the move-to-front transform,
+    adapted from the code in that RFC: the BSD 2-Clause License of the
+    IETF Trust.
+
+brotli-MIT.txt
+    Parts of libbrotli's reading of prefix codes follow the Brotli library
+    1.1.0 (Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors): the
+    MIT License.
+
+BearSSL-LICENSE.txt
+    The carry-less product in libcrypto's AES-GCM follows BearSSL 0.6
+    (Copyright (c) 2016 Thomas Pornin): the MIT License.
+
+arm_neon-LICENSE.txt (in the ARM64 builds made with clang)
+    The NEON intrinsics of LLVM's <arm_neon.h>, compiled into the H.264
+    decoder (libmedia of this project): the permission notice of that
+    header.
+
+libjpeg-README.ijg.txt, libjpeg-LICENSE.md.txt
+    This software is based in part on the work of the Independent JPEG Group.
+    The JPEG decoder (libjpeg of this project) takes parts from
+    libjpeg-turbo 3.1.0, which comes from that group's software: the
+    Independent JPEG Group's license, and the description of
+    libjpeg-turbo's licenses.
 
 libwebp-COPYING.txt, libwebp-PATENTS.txt
     The WebP decoder (libwebp of this project) takes values and decoding

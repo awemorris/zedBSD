@@ -233,6 +233,21 @@ PAGES = {
     "leaver-hash": (NONE, on_load("location='%s'" % visited("location.hash='x';location='{A}/going-back'"))),
     "back-fragment": ({}, frame("/leaver-fragment")),
     "back-fragment-hash": ({}, frame("/leaver-hash")),
+    # The same when the top-level window takes the step: after it moved the
+    # frame on, after it went back and forward again, and when the document
+    # gone back to replaced the first one.  Each visit says it was shown, and
+    # the next step waits for what the frame's page tells the top.
+    "tells-shown": ({}, on_load("setTimeout(()=>parent.postMessage('next','*'),0)")),
+    "leaver-ancestor": (NONE, on_load("location='%s'" % visited("console.log('told visit 1');parent.postMessage('shown','*')"))),
+    "back-ancestor": ({}, frame("/leaver-ancestor") +
+                      "<script>onmessage=e=>{if(e.data==='shown')frames[0].location='/tells-shown';else history.back()}</script>"),
+    "leaver-forward": (NONE, on_load("if(!name)setTimeout(()=>{location='%s'},0);else setTimeout(()=>parent.postMessage('returned','*'),0)"
+                                     % visited("console.log('told visit 1');parent.postMessage('shown','*')"))),
+    "back-forward": ({}, frame("/leaver-forward") +
+                     "<script>onmessage=e=>{if(e.data==='shown')history.back();else frames[0].history.forward()}</script>"),
+    "leaver-replaced": (NONE, on_load("location='%s'" % encoded("<script>onload=()=>setTimeout(()=>location.replace('%s'),0)</script>"
+                        % visited("console.log('told visit 1');location='{A}/going-back'")))),
+    "back-replaced": ({}, frame("/leaver-replaced")),
     # A frame that moves itself is under the policies of its own document, the parent's not added.
     "own-none": ({}, frame("/self-none")),
     "own-self-none": (SELF, frame("/self-none")),
@@ -374,6 +389,9 @@ check back-attribute-none "a1-other a1-self a2-other a2-self told visit 2 "
 check back-foreign-none "told visit 2 "
 check back-fragment "told visit 2 "
 check back-fragment-hash "told visit 2 "
+check back-ancestor "told visit 1 told visit 2 "
+check back-forward "told visit 1 told visit 2 "
+check back-replaced "told visit 1 told visit 2 "
 if [ "$failed" -eq 0 ]; then
 	echo "browser-data-frame-policy-host-test: PASS"
 	exit 0

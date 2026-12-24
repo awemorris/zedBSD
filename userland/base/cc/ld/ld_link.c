@@ -559,6 +559,9 @@ lk_link(
 
 	/* Sizes the tables the output builds itself. */
 	lk_got_prepare(&ctx);
+	stage_failed = lk_stage_failed(&ctx);
+	if (stage_failed != 0)
+		goto finish;
 	if (options->kind != LK_OUTPUT_EXEC) {
 		status = lk_dynamic_prepare(&ctx);
 		stage_failed = lk_stage_failed(&ctx);

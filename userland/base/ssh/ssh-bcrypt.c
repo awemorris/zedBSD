@@ -320,8 +320,8 @@ static const uint32_t blowfish_pi_s[SSH_BLOWFISH_SBOXES][SSH_BLOWFISH_ENTRIES] =
  * The text bcrypt_pbkdf's hash encrypts, 32 bytes read as eight
  * big-endian words.
  *
- * Value referenced: OpenBSD 5.5 src/lib/libutil/bcrypt_pbkdf.c
- * (bcrypt_hash, the text it encrypts).
+ * Value referenced: openssh-portable fa4b2a82be7df9768272cfabc2d78e4a12c2b3c0
+ * openbsd-compat/bcrypt_pbkdf.c (bcrypt_hash, the text it encrypts).
  */
 static const char bcrypt_text[BCRYPT_WORDS * 4U + 1U] = "OxychromaticBlowfishSwatDynamite";
 
@@ -410,7 +410,8 @@ ssh_blowfish_clear(
 /*
  * Derives out_size bytes from the passphrase and the salt.
  *
- * Procedure referenced: OpenBSD 5.5 src/lib/libutil/bcrypt_pbkdf.c
+ * Procedure referenced: openssh-portable
+ * fa4b2a82be7df9768272cfabc2d78e4a12c2b3c0 openbsd-compat/bcrypt_pbkdf.c
  * (bcrypt_pbkdf), the key derivation of bcrypt_pbkdf(3).
  *
  * Each output block is numbered from 1: its salt hash is SHA-512 of the salt followed by the
@@ -664,7 +665,8 @@ blowfish_expand(
  * Computes one bcrypt hash of bcrypt_pbkdf(3) into out (32 bytes) from the
  * SHA-512 of the passphrase and a SHA-512 salt hash.
  *
- * Procedure referenced: OpenBSD 5.5 src/lib/libutil/bcrypt_pbkdf.c
+ * Procedure referenced: openssh-portable
+ * fa4b2a82be7df9768272cfabc2d78e4a12c2b3c0 openbsd-compat/bcrypt_pbkdf.c
  * (bcrypt_hash); the expansions are EksBlowfishSetup's of N. Provos and
  * D. Mazieres, "A Future-Adaptable Password Scheme", USENIX 1999.
  *

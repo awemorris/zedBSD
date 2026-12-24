@@ -176,10 +176,19 @@ step_fails(void)
 	return 1;
 }
 
+uint64_t
+clock_ticks(void)
+{
+	static uint64_t ticks;
+
+	return ++ticks;
+}
+
 int
-disk_sync(struct disk *disk)
+disk_sync_counted(struct disk *disk, struct disk_tries *tries)
 {
 	(void)disk;
+	(void)tries;
 	if (step_fails())
 		return EIO;
 	return 0;

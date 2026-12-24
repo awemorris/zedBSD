@@ -3230,12 +3230,15 @@ run_word_character(
 	if (cell == NULL)
 		return 0;
 
-	/* A blank or a space parts words. */
+	/* A blank or a space parts words, unless combining characters are drawn over it. */
 	codepoint = cell->codepoint;
 	if (codepoint == 0U ||
 	    codepoint == ' ' ||
-	    codepoint == '\t')
-		return 0;
+	    codepoint == '\t') {
+		if (cell->marks == 0U)
+			return 0;
+		return 1;
+	}
 
 	/* Any other character but the shell's punctuation is a word's. */
 	if (codepoint >= 0x80U)

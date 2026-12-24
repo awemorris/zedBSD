@@ -285,31 +285,31 @@ GifErrorString(
 	/* Decide by the code. */
 	switch (ErrorCode) {
 	case D_GIF_ERR_OPEN_FAILED:
-		return "Failed to open given file";
+		return "the file could not be opened";
 	case D_GIF_ERR_READ_FAILED:
-		return "Failed to read from given file";
+		return "reading the file failed";
 	case D_GIF_ERR_NOT_GIF_FILE:
-		return "Data is not in GIF format";
+		return "this is not a GIF file";
 	case D_GIF_ERR_NO_SCRN_DSCR:
-		return "No screen descriptor detected";
+		return "the file has no logical screen descriptor";
 	case D_GIF_ERR_NO_IMAG_DSCR:
-		return "No image descriptor detected";
+		return "an image has no descriptor";
 	case D_GIF_ERR_NO_COLOR_MAP:
-		return "Neither global nor local color map";
+		return "an image has no color table, and neither has the file";
 	case D_GIF_ERR_WRONG_RECORD:
-		return "Wrong record type detected";
+		return "a block of an unknown type was found";
 	case D_GIF_ERR_DATA_TOO_BIG:
-		return "Number of pixels bigger than width * height";
+		return "an image holds more pixels than its size allows";
 	case D_GIF_ERR_NOT_ENOUGH_MEM:
-		return "Failed to allocate required memory";
+		return "there is not enough memory";
 	case D_GIF_ERR_CLOSE_FAILED:
-		return "Failed to close given file";
+		return "the file could not be closed";
 	case D_GIF_ERR_NOT_READABLE:
-		return "Given file was not opened for read";
+		return "the file is not open for reading";
 	case D_GIF_ERR_IMAGE_DEFECT:
-		return "Image is defective, decoding aborted";
+		return "an image's data is damaged";
 	case D_GIF_ERR_EOF_TOO_SOON:
-		return "Image EOF detected before image complete";
+		return "the file ends inside an image";
 	default:
 		break;
 	}
@@ -672,6 +672,9 @@ gif_add_block(
  * Puts the rows of an interlaced image in place: the file gives every
  * 8th row from 0, then every 8th from 4, every 4th from 2, and every
  * 2nd from 1.
+ *
+ * Values referenced: CompuServe, Graphics Interchange Format, Version 89a
+ * (1990-07-31), Appendix E, Interlaced Images.
  */
 static void
 gif_deinterlace(

@@ -101,12 +101,12 @@ struct buf {
 	uint32_t b_owned[BUF_OWNERS];
 	uint64_t b_owner[BUF_OWNERS];
 	/*
-	 * The counted failures of the line's write, whether the last one was of
-	 * content, and when it was.  The busy owner only.
+	 * The counted failures of the line's write and when the last of them
+	 * was: [0] of its metadata, [1] of its content, counted apart so that
+	 * one kind's failures do not reset the other's.  The busy owner only.
 	 */
-	unsigned b_failures;
-	int b_failed_content;
-	uint64_t b_failed_at;
+	unsigned b_failures[2];
+	uint64_t b_failed_at[2];
 	/*
 	 * A mask of the blocks whose copy in the line may be older than the
 	 * disk's: another claim's owner may have written them beneath the

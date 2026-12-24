@@ -584,12 +584,23 @@ which gives the window and the input from the system and fills in the rest:
   [Audio, section 6.3](audio.md#63-libkeiland-without-a-keiland-compositor));
   the Windows and Android layers do not have it yet, and their audio calls
   are stubs.
-- **Security keys** are served by Keiland's compositor only. The Linux layer
-  has libkeiland's client of `kl_security_key_manager_v1`, which an ordinary
-  Wayland compositor does not offer, so `kl_security_key_capabilities` answers
-  0 there. The Windows and Android layers answer "not supported" and report no
-  capabilities (Windows can later put the system's own sheet behind
-  `KL_SECURITY_KEY_PLATFORM_UI`).
+- **Security keys** are served by Keiland's compositor or by the system. The
+  Linux layer has libkeiland's client of `kl_security_key_manager_v1`, which an
+  ordinary Wayland compositor does not offer, so
+  `kl_security_key_capabilities` answers 0 there. The Windows layer has
+  Windows' own dialog carry the operation out (`webauthn.dll`, Windows 10
+  version 1903 and later), which also offers Windows Hello and a phone
+  (`KL_SECURITY_KEY_PLATFORM`); without the library the capabilities are 0. The
+  program sees no PIN and no list of accounts there either. It calls the
+  library from a worker thread, one call at a time in a process, and ends the
+  operation in `kl_app_dispatch`; after a dialog that may have shown ended
+  without success, it refuses the next one until the person has used the
+  window, and it refuses an operation whose window is not in front, without
+  waiting for it to come there as the compositor does
+  (rules for an honest program's pages, not a protection against a program
+  that calls the library itself). A sign-in's answer does not tell how the
+  authenticator was reached. The Android layer answers "not supported" and
+  reports no capabilities.
 - **Every other device area** (Bluetooth, Wi-Fi control, the phone, printers
   and so on) is answered "not supported". For each function of the public
   headers that the layer does not implement, `unsupported.c` has a stub: a
@@ -694,6 +705,28 @@ linear places the masks and pictures are read from, takes targets 4096 on a
 side, and is an Intel, NVIDIA or AMD GPU or a device on the CPU. Other GPUs
 draw canvases into pixels. `BROWSER_CANVAS=cpu` turns records off;
 `BROWSER_CANVAS=record` records on any GPU, and without one.
+
+## Terminal: the grid of characters
+
+The terminal keeps a grid of cells, one character with its colours in each; a
+wide character takes two. A combining character takes no cell: it is kept with
+the cell before the cursor (the cursor's own while a wrap is pending in the
+last column), and is dropped at the start of a row. A cell holds at most four,
+as one number that names their list in a table of the process
+(`userland/desktop/terminal/marks.c`), so a cell stays 16 bytes. The table
+grows as lists arrive, up to 65535 of them; entries are not reclaimed, and a
+full table (or no memory to grow it) drops further new lists. Copying gives
+back the characters as they came. Finding composes the kana voicing marks and
+the Hangul letters, and overlooks other combining characters.
+
+The glyph atlas draws a cell with combining characters into a slot of its own:
+the composed character when there is one and a font has it, else the base with
+each mark laid over it (a mark with no advance centred on the base and moved
+off it and the marks before it). A mark whose ink is more than one and a half
+times as wide as the base's cells is not drawn. Such slots take at most a
+quarter of the atlas; after that the base is shown alone. The table of drawn
+characters is looked up before any font, and the entries that only share
+another slot are limited to the same number, so the table keeps empty places.
 
 ## Touch input, on-screen keyboard and input method
 

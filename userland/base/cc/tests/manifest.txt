@@ -103,6 +103,9 @@ ld/ld_map.c
 ld/ld_out.c
 ld/ld_reloc.c
 ld/ld_relocatable.c
+ld/ld_script.c
+ld/ld_script_layout.c
+ld/ld_script.h
 ld/ld_sym.c
 ld/ld_tls.c
 ld/ld_version.c
@@ -310,6 +313,7 @@ tests/check.h
 tests/elfdump.c
 tests/gen-expr.c
 tests/gen-i386-x86-vectors.sh
+tests/gen-prog.c
 tests/header-sweep-c89-skip.txt
 tests/header-sweep.sh
 tests/i386dec.c
@@ -420,11 +424,13 @@ tests/run-cmake.sh
 tests/run-diff.sh
 tests/run-host.sh
 tests/run-omp.sh
+tests/run-prog.sh
 tests/run-uefi-sweep.sh
 tests/rvdec.c
 tests/rvdec.h
 tests/selfhost-sources.txt
 tests/selfhost.sh
+tests/shrink-prog.sh
 tests/unit/as_toy.c
 tests/unit/as_toy.h
 tests/unit/cg_fake.c
@@ -547,6 +553,8 @@ tests/unit/test_ld_p64.c
 tests/unit/test_ld_p64_dyn.c
 tests/unit/test_ld_relocatable.c
 tests/unit/test_ld_rv.c
+tests/unit/test_ld_script.c
+tests/unit/test_ld_script_layout.c
 tests/unit/test_ld_stub.c
 tests/unit/test_ld_sym.c
 tests/unit/test_ld_version.c

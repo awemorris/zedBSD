@@ -307,6 +307,8 @@ struct images_mark_slot {
 	const struct img_bitmap *bitmap;
 	struct page_image *image;
 	struct images_wait *wait;
+	/* Set to 1 when something points at the bitmap (page_bitmaps_shown), NULL when nobody asks. */
+	int *shown;
 };
 
 struct page_image_marks {
@@ -384,6 +386,7 @@ static void images_index_add(struct page *page, struct page_image *image);
 static void images_index_make(struct page *page);
 static struct images_mark_slot *images_mark_slot(const struct page_image_marks *marks, const struct img_bitmap *bitmap);
 static void images_mark(struct page_image_marks *marks, const struct img_bitmap *bitmap);
+static void images_mark_holders(struct page *page, struct page_image_marks *marks);
 static const struct bind_origin *images_element_origin(const struct page *page, const struct dom_element *element);
 static struct bind_window *images_element_window(const struct page *page, const struct dom_element *element);
 static const struct bind_origin *images_document_origin(const struct page *page, const struct dom_document *document);
@@ -4759,6 +4762,25 @@ images_mark(
 	slot = images_mark_slot(marks, bitmap);
 	if (slot->image != NULL)
 		slot->image->marked = 1;
+	if (slot->shown != NULL)
+		*slot->shown = 1;
+}
+
+/* Marks the pictures the page's trees, its display list and its iframes' documents point at. */
+static void
+images_mark_holders(
+	struct page *page,
+	struct page_image_marks *marks)
+{
+	if (page->laid_out)
+		page_image_marks_tree(marks, &page->layout);
+	if (page->previous_laid_out)
+		page_image_marks_tree(marks, &page->previous_layout);
+	/* A layout that was not gated has released the paint already; this guards other callers. */
+	if (page->painted && !page->paint_taken)
+		page_image_marks_list(marks, &page->paint);
+	page_frames_mark_images(page, marks);
+	page_child_tree_mark_images(page, marks);
 }
 
 /* Marks the pictures the boxes of a tree show, every box from its root down. */
@@ -4880,15 +4902,7 @@ page_images_sweep(
 	}
 
 	/* What points at them. */
-	if (page->laid_out)
-		page_image_marks_tree(&marks, &page->layout);
-	if (page->previous_laid_out)
-		page_image_marks_tree(&marks, &page->previous_layout);
-	/* A layout that was not gated has released the paint already; this guards other callers. */
-	if (page->painted && !page->paint_taken)
-		page_image_marks_list(&marks, &page->paint);
-	page_frames_mark_images(page, &marks);
-	page_child_tree_mark_images(page, &marks);
+	images_mark_holders(page, &marks);
 	wb_vector_release(&marks.boxes);
 	free(marks.slots);
 	if (marks.failed)
@@ -4912,6 +4926,52 @@ page_images_sweep(
 	page->images_svg_count = svg;
 	page->images_svg_kept = svg;
 	images_index_make(page);
+}
+
+/*
+ * Tells which bitmaps of a list the page still draws (a box of a tree it keeps,
+ * of the content a script reached in skipped parts, or an item of a display
+ * list points at them): shown[i] is set to 1 for bitmaps[i] when one does,
+ * and the caller gives shown cleared.  Returns 0, or ENOMEM when it cannot
+ * tell.
+ */
+int
+page_bitmaps_shown(
+	struct page *page,
+	const struct img_bitmap *const *bitmaps,
+	int *shown,
+	size_t count)
+{
+	struct page_image_marks marks;
+	struct images_mark_slot *slot;
+	size_t index;
+
+	/* A table of the bitmaps asked for, at most half used. */
+	marks.capacity = 16U;
+	while (marks.capacity < count * 2U)
+		marks.capacity *= 2U;
+	marks.slots = calloc(marks.capacity, sizeof(*marks.slots));
+	if (marks.slots == NULL)
+		return ENOMEM;
+	wb_vector_init(&marks.boxes, sizeof(const struct layout_box *));
+	marks.failed = 0;
+	for (index = 0; index < count; index++) {
+		slot = images_mark_slot(&marks, bitmaps[index]);
+		slot->bitmap = bitmaps[index];
+		slot->shown = &shown[index];
+	}
+
+	/* What can draw one; the layout of skipped content has boxes with pictures too. */
+	images_mark_holders(page, &marks);
+	if (page->unskipped_on)
+		page_image_marks_tree(&marks, &page->unskipped_tree);
+	wb_vector_release(&marks.boxes);
+	free(marks.slots);
+	if (marks.failed)
+		return ENOMEM;
+
+	/* Succeeded: the drawn ones are told. */
+	return 0;
 }
 
 /*
