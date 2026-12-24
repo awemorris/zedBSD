@@ -79,6 +79,16 @@ static int killed_signal;
 /* Programs started, which must stay none. */
 static int program_count;
 
+/* The lines of the system log and of sessiond's own log: how many, the last one, and what had been asked at the first. */
+static int syslog_count;
+static int syslog_asks;
+static int syslog_kills;
+static char syslog_text[256];
+static int log_count;
+static int log_asks;
+static int log_kills;
+static char log_text[256];
+
 /* The answers written to the session, and whether the user is in wheel. */
 static char answers[128];
 static int user_in_wheel;
@@ -116,6 +126,8 @@ static void session_ask(const char *what, uid_t uid);
 static void test_socket_ok(void);
 static void test_second_ask(void);
 static void test_stopping(void);
+static void test_scheduled_then_stopping(void);
+static void test_signal_then_again(void);
 static void test_socket_fails(void);
 static void test_both_fail(void);
 static void test_refused(void);
@@ -178,24 +190,42 @@ test_write(
 	return (ssize_t)length;
 }
 
-/* The system log is not the host's. */
+/* The system log is not the host's: the line is kept. */
 static void
 test_syslog(
 	int priority,
 	const char *format,
 	...)
 {
+	va_list arguments;
+
 	(void)priority;
-	(void)format;
+	if (syslog_count == 0) {
+		syslog_asks = ask_count;
+		syslog_kills = kill_count;
+	}
+	syslog_count++;
+	va_start(arguments, format);
+	(void)vsnprintf(syslog_text, sizeof(syslog_text), format, arguments);
+	va_end(arguments);
 }
 
-/* sessiond's own log, not needed here. */
+/* sessiond's own log: the line is kept. */
 void
 sessiond_log(
 	const char *format,
 	...)
 {
-	(void)format;
+	va_list arguments;
+
+	if (log_count == 0) {
+		log_asks = ask_count;
+		log_kills = kill_count;
+	}
+	log_count++;
+	va_start(arguments, format);
+	(void)vsnprintf(log_text, sizeof(log_text), format, arguments);
+	va_end(arguments);
 }
 
 /* The sleep is not under test. */
@@ -279,7 +309,16 @@ reset(
 	void)
 {
 	sessiond_power_started = 0;
+	power_scheduled = 0;
 	sessiond_stopping = 0;
+	syslog_count = 0;
+	syslog_asks = 0;
+	syslog_kills = 0;
+	syslog_text[0] = '\0';
+	log_count = 0;
+	log_asks = 0;
+	log_kills = 0;
+	log_text[0] = '\0';
 	init_answer = ANSWER_SCHEDULED;
 	init_errno = 0;
 	ask_count = 0;
@@ -324,6 +363,8 @@ test_socket_ok(
 	CHECK(asked_the_init_socket && asked_seconds == 3U, "socket_ok: init's socket, 3 seconds");
 	CHECK(kill_count == 0 && differs == 0, "socket_ok: no signal, OK");
 	CHECK(sessiond_power_started == 1, "socket_ok: started");
+	CHECK(syslog_count == 1 && syslog_asks == 0, "socket_ok: the system log before asking");
+	CHECK(log_count == 1 && log_asks == 1, "socket_ok: sessiond's log after asking");
 
 	reset();
 	session_ask("reboot", 1000);
@@ -332,18 +373,22 @@ test_socket_ok(
 	CHECK(kill_count == 0 && differs == 0 && sessiond_power_started == 1, "socket_ok: reboot OK");
 }
 
-/* A second request: init has the first one already. */
+/* A second request once init has scheduled the first: nothing is sent. */
 static void
 test_second_ask(
 	void)
 {
 	int differs;
+	const char *found;
 
 	reset();
-	sessiond_power_started = 1;
+	session_ask("reboot", 1000);
 	session_ask("poweroff", 1000);
-	differs = strcmp(answers, "OK\n");
-	CHECK(ask_count == 0 && kill_count == 0 && differs == 0, "second_ask: nothing asked, OK");
+	differs = strcmp(answers, "OK\nOK\n");
+	CHECK(ask_count == 1 && kill_count == 0 && differs == 0, "second_ask: nothing asked, OK");
+	CHECK(syslog_count == 2 && log_count == 2, "second_ask: logged");
+	found = strstr(log_text, "poweroff from=someone asked=no reason=scheduled");
+	CHECK(found != NULL, "second_ask: what was not sent, and why");
 }
 
 /* sessiond is stopping: nothing is asked and the screen is told it is busy. */
@@ -361,12 +406,55 @@ test_stopping(
 	differs = strcmp(answers, "ERROR busy\n");
 	CHECK(ask_count == 0 && kill_count == 0 && differs == 0, "stopping: nothing asked, ERROR busy");
 	CHECK(sessiond_power_started == 0, "stopping: not started");
+	CHECK(syslog_count == 1 && log_count == 1, "stopping: logged");
+	CHECK(strstr(log_text, "poweroff from=someone asked=no reason=stopping") != NULL, "stopping: what was not sent, and why");
 
 	/* The login screen's path gets the same errno. */
 	error = sessiond_power_way("reboot", &way);
 	CHECK(error == 0, "stopping: reboot is a word");
 	error = sessiond_power_ask(&way, "reboot", "the graphical login");
 	CHECK(error == EBUSY && ask_count == 0 && kill_count == 0, "stopping: EBUSY");
+}
+
+/* init has scheduled and then stops sessiond: a request still hears OK. */
+static void
+test_scheduled_then_stopping(
+	void)
+{
+	int differs;
+
+	reset();
+	session_ask("poweroff", 1000);
+	sessiond_stopping = 1;
+	session_ask("poweroff", 1000);
+	differs = strcmp(answers, "OK\nOK\n");
+	CHECK(ask_count == 1 && kill_count == 0 && differs == 0, "scheduled_then_stopping: OK, nothing sent");
+}
+
+/* A request only the signal carried is no promise: the next one asks again. */
+static void
+test_signal_then_again(
+	void)
+{
+	int differs;
+
+	reset();
+	init_answer = ANSWER_FAILS;
+	init_errno = ENOENT;
+	session_ask("reboot", 1000);
+	CHECK(log_count == 1 && log_asks == 1 && log_kills == 1, "signal_then_again: sessiond's log after the signal");
+	CHECK(syslog_asks == 0 && syslog_kills == 0, "signal_then_again: the system log before asking");
+	session_ask("poweroff", 1000);
+	CHECK(ask_count == 2 && kill_count == 2 && killed_signal == SIGUSR1, "signal_then_again: asked again");
+
+	/* The socket answers at last: that settles it. */
+	init_answer = ANSWER_SCHEDULED;
+	session_ask("poweroff", 1000);
+	CHECK(ask_count == 3 && kill_count == 2 && asked_command == ZSV1_COMMAND_POWEROFF, "signal_then_again: the socket");
+	session_ask("poweroff", 1000);
+	differs = strcmp(answers, "OK\nOK\nOK\nOK\n");
+	CHECK(ask_count == 3 && kill_count == 2 && differs == 0, "signal_then_again: then nothing more");
+	CHECK(sessiond_power_started == 1, "signal_then_again: the machine is ending");
 }
 
 /* The socket does not get init's promise: the signal asks. */
@@ -479,6 +567,8 @@ main(
 	test_socket_ok();
 	test_second_ask();
 	test_stopping();
+	test_scheduled_then_stopping();
+	test_signal_then_again();
 	test_socket_fails();
 	test_both_fail();
 	test_refused();

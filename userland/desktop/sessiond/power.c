@@ -16,7 +16,10 @@
  * sends init the signal that asks the same.  A session's answer is OK,
  * "FAIL wheel" (the session's user is neither root nor in wheel),
  * "ERROR busy" (sessiond is stopping) or ERROR (another word, or init could
- * not be asked).  Every request is logged to the authentication log.
+ * not be asked).  Once init has answered on its socket that it scheduled a
+ * request, nothing more is asked; after the signal alone, which proves
+ * nothing, a later request asks again.  Every request is logged to the
+ * authentication log.
  */
 
 #include "sessiond.h"
@@ -41,16 +44,24 @@
 static int power_ask_init(const struct sessiond_power_way *way);
 
 /*
- * Whether init was asked to end the machine (a sleep is then refused,
+ * Whether a request to end the machine went to init, by its socket or its
+ * signal: the machine is taken to be ending (a sleep is then refused,
  * sleep.c).  sessiond's one thread sets and reads it.
  */
 int sessiond_power_started;
 
 /*
+ * Whether init answered on its socket that it scheduled a request: then it
+ * has one for certain, and nothing more is asked.
+ */
+static int power_scheduled;
+
+/*
  * Asks init to end the machine the given way: on its control socket, and
  * when that fails by the signal that asks the same.  Logs who asked.
- * Returns 0 (also when init was asked already), EBUSY while sessiond is
- * stopping, or the errno of the signal when neither way reached init.
+ * Returns 0 (also when init has scheduled a request already), EBUSY while
+ * sessiond is stopping, or the errno of the signal when neither way reached
+ * init.
  */
 int
 sessiond_power_ask(
@@ -63,16 +74,22 @@ sessiond_power_ask(
 	int signal_error;
 	int result;
 
-	/* init has the request already. */
-	if (sessiond_power_started)
+	/* init has scheduled a request already. */
+	if (power_scheduled) {
+		syslog(LOG_NOTICE, "%s from %s not sent: init has scheduled a request", what, from);
+		sessiond_log("SESSIOND POWER %s from=%s asked=no reason=scheduled", what, from);
 		return 0;
+	}
 
 	/*
 	 * sessiond is stopping, most likely as the machine goes down and writes
 	 * out its disks: the screen is told to wait, not that it failed.
 	 */
-	if (sessiond_stopping)
+	if (sessiond_stopping) {
+		syslog(LOG_NOTICE, "%s from %s not sent: sessiond is stopping", what, from);
+		sessiond_log("SESSIOND POWER %s from=%s asked=no reason=stopping", what, from);
 		return EBUSY;
+	}
 
 	/* Logged to the system log first: the machine may be gone soon after. */
 	syslog(LOG_NOTICE, "%s from %s", what, from);
@@ -96,6 +113,10 @@ sessiond_power_ask(
 	/* Neither way reached init. */
 	if (signal_error != 0)
 		return signal_error;
+
+	/* Only init's own answer settles it; after the signal alone a later request asks again. */
+	if (socket_error == 0)
+		power_scheduled = 1;
 
 	/* Succeeded: the machine is ending (no sleep from now on). */
 	sessiond_power_started = 1;

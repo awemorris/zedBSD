@@ -63,10 +63,10 @@ gate_mutate() {
 	verdict "$1" "$result" 'FAIL (gate*'
 }
 
-# M1: a request already taken is asked again.
-mutate M1 SESSIOND_POWER_C "$power_c" 's/\tif \(sessiond_power_started\)\n\t\treturn 0;\n//'
+# M1: a request init has scheduled is asked again.
+mutate M1 SESSIOND_POWER_C "$power_c" 's/\tif \(power_scheduled\) \{\n.*?\treturn 0;\n\t\}\n//s'
 # M2: stopping is not looked at.
-mutate M2 SESSIOND_POWER_C "$power_c" 's/\tif \(sessiond_stopping\)\n\t\treturn EBUSY;\n//'
+mutate M2 SESSIOND_POWER_C "$power_c" 's/\tif \(sessiond_stopping\) \{\n.*?\treturn EBUSY;\n\t\}\n//s'
 # M3: a session hears only ERROR while sessiond stops.
 mutate M3 SESSIOND_POWER_C "$power_c" 's/\tif \(error == EBUSY\) \{\n\t\t\(void\)write\(control, "ERROR busy\\n", 11U\);\n\t\treturn;\n\t\}\n//'
 # M4: no signal when the socket fails.
@@ -83,6 +83,16 @@ mutate M8 SESSIOND_POWER_C "$power_c" 's/(\t\/\* Neither way reached init\. \*\/
 mutate M9 SESSIOND_POWER_C "$power_c" 's/SESSIOND_POWER_WAIT_SECONDS\);/ZSV1_CLIENT_TIMEOUT_SECONDS);/'
 # M10: the caller's deadline is not used.
 mutate M10 ZSV1_CLIENT_C "$client_c" 's/make_deadline\(&deadline, seconds\)/make_deadline(&deadline, seconds * 0U + ZSV1_CLIENT_TIMEOUT_SECONDS)/'
+# M11: stopping is looked at before what init has scheduled.
+mutate M11 SESSIOND_POWER_C "$power_c" 's/(\t\/\* init has scheduled a request already\. \*\/\n\tif \(power_scheduled\) \{\n.*?\n\t\}\n)\n(.*?\tif \(sessiond_stopping\) \{\n.*?\n\t\}\n)/$2\n$1/s'
+# M12: sessiond's log is written before init is asked.
+mutate M12 SESSIOND_POWER_C "$power_c" 's/(\t\/\* init.s socket first, then its signal\. \*\/\n)/\tsessiond_log("SESSIOND POWER %s from=%s", what, from);\n$1/'
+# M13: nothing goes to the system log before init is asked.
+mutate M13 SESSIOND_POWER_C "$power_c" 's/\tsyslog\(LOG_NOTICE, "%s from %s", what, from\);\n//'
+# M14: a request only the signal carried is not asked again.
+mutate M14 SESSIOND_POWER_C "$power_c" 's/if \(power_scheduled\) \{/if (power_scheduled || sessiond_power_started) {/'
+# M15: a request that is not sent leaves no line in sessiond's log.
+mutate M15 SESSIOND_POWER_C "$power_c" 's/\t\tsessiond_log\("SESSIOND POWER %s from=%s asked=no reason=[a-z]*", what, from\);\n//g'
 
 # G1: kill reaches the real call.
 gate_mutate G1 's/#define kill test_kill\n/#define kill(pid, number) ((void)test_kill, kill(pid, number))\n/'

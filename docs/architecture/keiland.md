@@ -739,10 +739,12 @@ behaves like the desktop. sessiond starts it like this:
    For `POWER poweroff` and `POWER reboot` sessiond starts no program: it asks
    init on its control socket, waiting 3 seconds at most, and when that fails
    sends init the signal that asks the same (`SIGUSR1` for power off, `SIGINT`
-   for restart), so a machine whose disk is gone can still be turned off. It
-   answers `ERROR busy` while it is stopping itself. A session's `POWER`
-   request is answered the same way, or `FAIL wheel` for a user who is neither
-   root nor in `wheel`.
+   for restart), so a machine whose disk is gone can still be turned off. Once
+   init has answered on its socket that it scheduled a request, sessiond sends
+   nothing more and answers `OK`; when only the signal could be sent, it asks
+   again at the next request. It answers `ERROR busy` while it is stopping
+   itself. A session's `POWER` request is answered the same way, or
+   `FAIL wheel` for a user who is neither root nor in `wheel`.
 
    Anything else is answered `ERROR`, and a request that comes while another
    is answered (but `CANCEL`) is answered `ERROR busy`. The line after `AUTH`
