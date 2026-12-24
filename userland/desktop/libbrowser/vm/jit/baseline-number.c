@@ -21,7 +21,7 @@
  * fails has written nothing.
  *
  * A unit that records its numbers (feedback.h) writes on each path what the
- * operands were (vm_jit_bl_note).  The record is of the path, so a mixed pair
+ * operands were (jit_bl_note).  The record is of the path, so a mixed pair
  * of an int32 and a double is one of doubles there, where the functions'
  * record (feedback.c) says both.  A path where int32s meet the doubles is
  * kept apart where the record would tell them apart.
@@ -101,6 +101,8 @@ static void jit_bl_to_double(struct vm_jit_bl *bl, enum vm_masm_freg dst, enum v
 static void jit_bl_box_number(struct vm_jit_bl *bl, enum vm_masm_reg dst, enum vm_masm_freg src, uint32_t feedback);
 static void jit_bl_result_ways(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op, vm_masm_label done, struct jit_bl_ways *ways);
 static void jit_bl_booleans(struct vm_jit_bl *bl, uint32_t dst, const struct jit_bl_ways *ways, vm_masm_label is_true, vm_masm_label is_false);
+static uint32_t jit_bl_place(const struct vm_jit_bl *bl, uint32_t pc, size_t field);
+static void jit_bl_note(struct vm_jit_bl *bl, uint32_t place, enum vm_masm_reg scratch);
 
 /*
  * Writes the machine code of the instruction at pc, whose words begin at op:
@@ -237,9 +239,9 @@ jit_bl_sum(
 	uint32_t result_place;
 
 	/* Where the unit records what the operands were. */
-	int32_place = vm_jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, int32));
-	double_place = vm_jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, double_));
-	result_place = vm_jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, result_double));
+	int32_place = jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, int32));
+	double_place = jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, double_));
+	result_place = jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, result_double));
 
 	/* The operands. */
 	m = &bl->masm;
@@ -262,7 +264,7 @@ jit_bl_sum(
 
 	/* Two int32s whose sum or difference is one (its high half is 0, so the tag makes the value). */
 	jit_bl_int32s(bl, doubles);
-	vm_jit_bl_note(bl, int32_place, VM_MASM_T2);
+	jit_bl_note(bl, int32_place, VM_MASM_T2);
 	if (op[0] == VM_OP_ADD) {
 		vm_masm_add32_ovf(m, VM_MASM_T2, VM_MASM_T0, VM_MASM_T1, overflow);
 	} else {
@@ -275,7 +277,7 @@ jit_bl_sum(
 	/* The overflow of a unit that records: the int32s as doubles, past the doubles' record. */
 	if (compute != VM_MASM_NO_LABEL) {
 		vm_masm_bind(m, overflow);
-		vm_jit_bl_note(bl, result_place, VM_MASM_T2);
+		jit_bl_note(bl, result_place, VM_MASM_T2);
 		vm_masm_fcvt_from_i32(m, VM_MASM_F0, VM_MASM_T0);
 		vm_masm_fcvt_from_i32(m, VM_MASM_F1, VM_MASM_T1);
 		vm_masm_jump(m, compute);
@@ -285,7 +287,7 @@ jit_bl_sum(
 	vm_masm_bind(m, doubles);
 	jit_bl_to_double(bl, VM_MASM_F0, VM_MASM_T0, VM_MASM_T2, other);
 	jit_bl_to_double(bl, VM_MASM_F1, VM_MASM_T1, VM_MASM_T2, other);
-	vm_jit_bl_note(bl, double_place, VM_MASM_T2);
+	jit_bl_note(bl, double_place, VM_MASM_T2);
 	if (compute != VM_MASM_NO_LABEL)
 		vm_masm_bind(m, compute);
 	if (op[0] == VM_OP_ADD) {
@@ -329,9 +331,9 @@ jit_bl_product(
 		operation = vm_masm_fdiv;
 
 	/* Where the unit records what the operands were. */
-	int32_place = vm_jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, int32));
-	double_place = vm_jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, double_));
-	result_place = vm_jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, result_double));
+	int32_place = jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, int32));
+	double_place = jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, double_));
+	result_place = jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, result_double));
 
 	/* The operands. */
 	m = &bl->masm;
@@ -345,7 +347,7 @@ jit_bl_product(
 		doubles = vm_masm_label_new(m);
 		done = vm_masm_label_new(m);
 		jit_bl_int32s(bl, doubles);
-		vm_jit_bl_note(bl, int32_place, VM_MASM_T2);
+		jit_bl_note(bl, int32_place, VM_MASM_T2);
 		vm_masm_fcvt_from_i32(m, VM_MASM_F0, VM_MASM_T0);
 		vm_masm_fcvt_from_i32(m, VM_MASM_F1, VM_MASM_T1);
 		operation(m, VM_MASM_F0, VM_MASM_F0, VM_MASM_F1);
@@ -358,7 +360,7 @@ jit_bl_product(
 	/* Two numbers. */
 	jit_bl_to_double(bl, VM_MASM_F0, VM_MASM_T0, VM_MASM_T2, slow);
 	jit_bl_to_double(bl, VM_MASM_F1, VM_MASM_T1, VM_MASM_T2, slow);
-	vm_jit_bl_note(bl, double_place, VM_MASM_T2);
+	jit_bl_note(bl, double_place, VM_MASM_T2);
 
 	/* The result. */
 	operation(m, VM_MASM_F0, VM_MASM_F0, VM_MASM_F1);
@@ -383,12 +385,12 @@ jit_bl_modulo(
 
 	/* The operands, and what they must be. */
 	m = &bl->masm;
-	int32_place = vm_jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, int32));
+	int32_place = jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, int32));
 	slow = vm_jit_bl_slow(bl, pc);
 	vm_jit_bl_load(bl, VM_MASM_T0, op[2]);
 	vm_jit_bl_load(bl, VM_MASM_T1, op[3]);
 	jit_bl_int32s(bl, slow);
-	vm_jit_bl_note(bl, int32_place, VM_MASM_T2);
+	jit_bl_note(bl, int32_place, VM_MASM_T2);
 	vm_masm_branch32_imm(m, VM_MASM_LTS, VM_MASM_T0, 0, slow);
 	vm_masm_branch32_imm(m, VM_MASM_LES, VM_MASM_T1, 0, slow);
 
@@ -436,8 +438,8 @@ jit_bl_bitwise(
 	}
 
 	/* Where the unit records what the operands were. */
-	int32_place = vm_jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, int32));
-	result_place = vm_jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, result_double));
+	int32_place = jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, int32));
+	result_place = jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, result_double));
 
 	/* The operands. */
 	m = &bl->masm;
@@ -445,7 +447,7 @@ jit_bl_bitwise(
 	vm_jit_bl_load(bl, VM_MASM_T0, op[2]);
 	vm_jit_bl_load(bl, VM_MASM_T1, op[3]);
 	jit_bl_int32s(bl, slow);
-	vm_jit_bl_note(bl, int32_place, VM_MASM_T2);
+	jit_bl_note(bl, int32_place, VM_MASM_T2);
 
 	/* The result; >>> of a negative number by nothing is no int32, which a unit that records says before the cold path. */
 	operation(m, VM_MASM_T0, VM_MASM_T0, VM_MASM_T1);
@@ -465,7 +467,7 @@ jit_bl_bitwise(
 		done = vm_masm_label_new(m);
 		vm_masm_jump(m, done);
 		vm_masm_bind(m, negative);
-		vm_jit_bl_note(bl, result_place, VM_MASM_T2);
+		jit_bl_note(bl, result_place, VM_MASM_T2);
 		vm_masm_jump(m, slow);
 		vm_masm_bind(m, done);
 	}
@@ -522,14 +524,14 @@ jit_bl_relation(
 	jit_bl_result_ways(bl, pc, op, done, &ways);
 
 	/* Where the unit records what the operands were. */
-	int32_place = vm_jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, int32));
-	double_place = vm_jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, double_));
+	int32_place = jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, int32));
+	double_place = jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, double_));
 
 	/* Two int32s. */
 	vm_jit_bl_load(bl, VM_MASM_T0, op[2]);
 	vm_jit_bl_load(bl, VM_MASM_T1, op[3]);
 	jit_bl_int32s(bl, doubles);
-	vm_jit_bl_note(bl, int32_place, VM_MASM_T2);
+	jit_bl_note(bl, int32_place, VM_MASM_T2);
 	vm_masm_branch32(m, fails, VM_MASM_T0, VM_MASM_T1, is_false);
 	jit_bl_booleans(bl, op[1], &ways, is_true, is_false);
 
@@ -537,7 +539,7 @@ jit_bl_relation(
 	vm_masm_bind(m, doubles);
 	jit_bl_to_double(bl, VM_MASM_F0, VM_MASM_T0, VM_MASM_T2, slow);
 	jit_bl_to_double(bl, VM_MASM_F1, VM_MASM_T1, VM_MASM_T2, slow);
-	vm_jit_bl_note(bl, double_place, VM_MASM_T2);
+	jit_bl_note(bl, double_place, VM_MASM_T2);
 	vm_masm_fbranch(m, holds, VM_MASM_F0, VM_MASM_F1, is_true);
 	vm_masm_jump(m, is_false);
 
@@ -569,9 +571,9 @@ jit_bl_increment(
 		one = -1;
 
 	/* Where the unit records what the operand was. */
-	int32_place = vm_jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, int32));
-	double_place = vm_jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, double_));
-	result_place = vm_jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, result_double));
+	int32_place = jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, int32));
+	double_place = jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, double_));
+	result_place = jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, result_double));
 
 	/* The places in the template. */
 	m = &bl->masm;
@@ -590,7 +592,7 @@ jit_bl_increment(
 	/* An int32 away from its limit (the sum's high half is 0, so the tag makes the value). */
 	vm_jit_bl_load(bl, VM_MASM_T0, op[2]);
 	vm_masm_branch(m, VM_MASM_LTU, VM_MASM_T0, VM_MASM_TAG, doubles);
-	vm_jit_bl_note(bl, int32_place, VM_MASM_T2);
+	jit_bl_note(bl, int32_place, VM_MASM_T2);
 	vm_masm_add32i_ovf(m, VM_MASM_T1, VM_MASM_T0, one, overflow);
 	vm_masm_or(m, VM_MASM_T1, VM_MASM_T1, VM_MASM_TAG);
 	vm_jit_bl_store(bl, VM_MASM_T1, op[1]);
@@ -599,7 +601,7 @@ jit_bl_increment(
 	/* The int32 at its limit of a unit that records: as a double, past the doubles' record. */
 	if (compute != VM_MASM_NO_LABEL) {
 		vm_masm_bind(m, overflow);
-		vm_jit_bl_note(bl, result_place, VM_MASM_T2);
+		jit_bl_note(bl, result_place, VM_MASM_T2);
 		vm_masm_fcvt_from_i32(m, VM_MASM_F0, VM_MASM_T0);
 		vm_masm_jump(m, compute);
 	}
@@ -607,7 +609,7 @@ jit_bl_increment(
 	/* A double, or an int32 at its limit. */
 	vm_masm_bind(m, doubles);
 	jit_bl_to_double(bl, VM_MASM_F0, VM_MASM_T0, VM_MASM_T2, slow);
-	vm_jit_bl_note(bl, double_place, VM_MASM_T2);
+	jit_bl_note(bl, double_place, VM_MASM_T2);
 	if (compute != VM_MASM_NO_LABEL)
 		vm_masm_bind(m, compute);
 	vm_masm_fload_const(m, VM_MASM_F1, VM_JIT_K_ONE_D);
@@ -657,9 +659,9 @@ jit_bl_negate(
 	uint32_t result_place;
 
 	/* Where the unit records what the operand was. */
-	int32_place = vm_jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, int32));
-	double_place = vm_jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, double_));
-	result_place = vm_jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, result_double));
+	int32_place = jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, int32));
+	double_place = jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, double_));
+	result_place = jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, result_double));
 
 	/* The operand. */
 	m = &bl->masm;
@@ -672,7 +674,7 @@ jit_bl_negate(
 		doubles = vm_masm_label_new(m);
 		done = vm_masm_label_new(m);
 		vm_masm_branch(m, VM_MASM_LTU, VM_MASM_T0, VM_MASM_TAG, doubles);
-		vm_jit_bl_note(bl, int32_place, VM_MASM_T2);
+		jit_bl_note(bl, int32_place, VM_MASM_T2);
 		vm_masm_fcvt_from_i32(m, VM_MASM_F0, VM_MASM_T0);
 		vm_masm_fneg(m, VM_MASM_F0, VM_MASM_F0);
 		jit_bl_box_number(bl, VM_MASM_T0, VM_MASM_F0, result_place);
@@ -683,7 +685,7 @@ jit_bl_negate(
 
 	/* The double, its sign turned over, and the value. */
 	jit_bl_to_double(bl, VM_MASM_F0, VM_MASM_T0, VM_MASM_T2, slow);
-	vm_jit_bl_note(bl, double_place, VM_MASM_T2);
+	jit_bl_note(bl, double_place, VM_MASM_T2);
 	vm_masm_fneg(m, VM_MASM_F0, VM_MASM_F0);
 	jit_bl_box_number(bl, VM_MASM_T0, VM_MASM_F0, VM_JIT_NO_FB);
 	vm_jit_bl_store(bl, VM_MASM_T0, op[1]);
@@ -706,11 +708,11 @@ jit_bl_complement(
 
 	/* The complement, whose high half is 0, so the tag makes the value. */
 	m = &bl->masm;
-	int32_place = vm_jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, int32));
+	int32_place = jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, int32));
 	slow = vm_jit_bl_slow(bl, pc);
 	vm_jit_bl_load(bl, VM_MASM_T0, op[2]);
 	vm_masm_branch(m, VM_MASM_LTU, VM_MASM_T0, VM_MASM_TAG, slow);
-	vm_jit_bl_note(bl, int32_place, VM_MASM_T2);
+	jit_bl_note(bl, int32_place, VM_MASM_T2);
 	vm_masm_not32(m, VM_MASM_T0, VM_MASM_T0);
 	vm_masm_or(m, VM_MASM_T0, VM_MASM_T0, VM_MASM_TAG);
 	vm_jit_bl_store(bl, VM_MASM_T0, op[1]);
@@ -741,20 +743,20 @@ jit_bl_strict_eq(
 	jit_bl_result_ways(bl, pc, op, done, &ways);
 
 	/* Where the unit records what the operands were. */
-	int32_place = vm_jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, int32));
-	other_place = vm_jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, other));
+	int32_place = jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, int32));
+	other_place = jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, other));
 
 	/* Two int32s. */
 	vm_jit_bl_load(bl, VM_MASM_T0, op[2]);
 	vm_jit_bl_load(bl, VM_MASM_T1, op[3]);
 	jit_bl_int32s(bl, others);
-	vm_jit_bl_note(bl, int32_place, VM_MASM_T2);
+	jit_bl_note(bl, int32_place, VM_MASM_T2);
 	vm_masm_branch(m, VM_MASM_NE, VM_MASM_T0, VM_MASM_T1, is_false);
 	jit_bl_booleans(bl, op[1], &ways, is_true, is_false);
 
 	/* Any other pair, which no typed comparison takes: two doubles are recorded as others too. */
 	vm_masm_bind(m, others);
-	vm_jit_bl_note(bl, other_place, VM_MASM_T2);
+	jit_bl_note(bl, other_place, VM_MASM_T2);
 	jit_bl_strict_other(bl, is_true, is_false);
 
 	/* The next instruction. */
@@ -832,9 +834,9 @@ jit_bl_loose_eq(
 	uint32_t other_place;
 
 	/* Where the unit records what the operands were. */
-	int32_place = vm_jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, int32));
-	double_place = vm_jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, double_));
-	other_place = vm_jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, other));
+	int32_place = jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, int32));
+	double_place = jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, double_));
+	other_place = jit_bl_place(bl, pc, offsetof(struct vm_jit_fb_arith, other));
 
 	/* The places in the template. */
 	m = &bl->masm;
@@ -853,7 +855,7 @@ jit_bl_loose_eq(
 	vm_jit_bl_load(bl, VM_MASM_T0, op[2]);
 	vm_jit_bl_load(bl, VM_MASM_T1, op[3]);
 	jit_bl_int32s(bl, numbers);
-	vm_jit_bl_note(bl, int32_place, VM_MASM_T2);
+	jit_bl_note(bl, int32_place, VM_MASM_T2);
 	vm_masm_branch(m, VM_MASM_NE, VM_MASM_T0, VM_MASM_T1, is_false);
 	jit_bl_booleans(bl, op[1], &ways, is_true, is_false);
 
@@ -861,13 +863,13 @@ jit_bl_loose_eq(
 	vm_masm_bind(m, numbers);
 	jit_bl_to_double(bl, VM_MASM_F0, VM_MASM_T0, VM_MASM_T2, left_other);
 	jit_bl_to_double(bl, VM_MASM_F1, VM_MASM_T1, VM_MASM_T2, right_other);
-	vm_jit_bl_note(bl, double_place, VM_MASM_T2);
+	jit_bl_note(bl, double_place, VM_MASM_T2);
 	vm_masm_fbranch(m, VM_MASM_FEQ, VM_MASM_F0, VM_MASM_F1, is_true);
 	vm_masm_jump(m, is_false);
 
 	/* undefined or null on the left: equal to either of them, and to no number or boolean. */
 	vm_masm_bind(m, left_other);
-	vm_jit_bl_note(bl, other_place, VM_MASM_T2);
+	jit_bl_note(bl, other_place, VM_MASM_T2);
 	vm_masm_andi(m, VM_MASM_T2, VM_MASM_T0, JIT_BL_NULLISH_MASK);
 	vm_masm_branch_imm(m, VM_MASM_NE, VM_MASM_T2, JIT_BL_NULLISH, left_plain);
 	vm_masm_andi(m, VM_MASM_T2, VM_MASM_T1, JIT_BL_NULLISH_MASK);
@@ -887,7 +889,7 @@ jit_bl_loose_eq(
 
 	/* A number or a boolean on the left, which undefined or null on the right does not equal. */
 	vm_masm_bind(m, right_other);
-	vm_jit_bl_note(bl, other_place, VM_MASM_T2);
+	jit_bl_note(bl, other_place, VM_MASM_T2);
 	vm_masm_andi(m, VM_MASM_T2, VM_MASM_T1, JIT_BL_NULLISH_MASK);
 	vm_masm_branch_imm(m, VM_MASM_EQ, VM_MASM_T2, JIT_BL_NULLISH, is_false);
 	vm_masm_jump(m, slow);
@@ -1007,7 +1009,7 @@ jit_bl_to_double(
  * Writes the value of the double in src into dst, bit for bit what
  * vm_value_number gives, losing T2, F2 and what dst held: an int32 when the
  * double is one's, a NaN as the one NaN, and any other as itself.  A result
- * that is no int32 is recorded at feedback (vm_jit_bl_place, VM_JIT_NO_FB
+ * that is no int32 is recorded at feedback (jit_bl_place, VM_JIT_NO_FB
  * for none), with dst as the record's scratch.
  *
  * The double is made an int32 and that a double again: whatever int32 the
@@ -1054,7 +1056,7 @@ jit_bl_box_number(
 
 	/* Any other double. */
 	vm_masm_bind(m, is_double);
-	vm_jit_bl_note(bl, feedback, dst);
+	jit_bl_note(bl, feedback, dst);
 	vm_masm_fbranch(m, VM_MASM_FUNORD, src, src, not_number);
 	vm_jit_bl_box_double(bl, dst, src);
 	vm_masm_bind(m, done);
@@ -1135,3 +1137,48 @@ jit_bl_booleans(
 }
 
 #endif
+
+/*
+ * Gives the place, from the first slot of the unit's type feedback, of a
+ * field (offsetof in struct vm_jit_fb_arith) of the slot of the instruction
+ * at pc, or VM_JIT_NO_FB when the code records nothing there.  Every record
+ * the machine code writes is found by this and written by jit_bl_note.
+ */
+static uint32_t
+jit_bl_place(
+	const struct vm_jit_bl *bl,
+	uint32_t pc,
+	size_t field)
+{
+	uint32_t slot;
+	uint32_t place;
+
+	/* The instruction's slot, which a unit with no table has none of. */
+	slot = vm_jit_feedback_slot(bl->feedback, pc);
+	if (slot == VM_JIT_FEEDBACK_NONE)
+		return VM_JIT_NO_FB;
+
+	/* The field in it (the most slots a unit has is its words, so this stays in a displacement). */
+	place = slot * (uint32_t)sizeof(struct vm_jit_fb_arith) + (uint32_t)field;
+	return place;
+}
+
+/*
+ * Writes 1 into a place of the type feedback: the address of its slots comes
+ * from the unit's constant table (scratch holds it and is lost).  Nothing is
+ * written for VM_JIT_NO_FB.
+ */
+static void
+jit_bl_note(
+	struct vm_jit_bl *bl,
+	uint32_t place,
+	enum vm_masm_reg scratch)
+{
+	/* Nothing to record. */
+	if (place == VM_JIT_NO_FB)
+		return;
+
+	/* The slots' address, then the byte. */
+	vm_masm_load64(&bl->masm, scratch, VM_MASM_CONSTS, (int32_t)(VM_JIT_K_FEEDBACK * 8U));
+	vm_masm_store8_imm(&bl->masm, scratch, (int32_t)place, 1U);
+}

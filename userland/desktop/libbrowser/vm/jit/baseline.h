@@ -38,8 +38,8 @@
  *   out of its reach.
  *
  * In mode 2 a unit with a table of type feedback (feedback.h) records what
- * its numbers were: a template writes a byte on each of its paths through
- * vm_jit_bl_note, and an instruction's own function is the one that records.
+ * its numbers were: a template writes a byte on each of its paths
+ * (baseline-number.c), and an instruction's own function is the one that records.
  * Without the table (modes 0 and 1, or no memory for it) nothing of this is
  * written.
  *
@@ -214,16 +214,6 @@ void vm_jit_bl_box_int32(struct vm_jit_bl *bl, enum vm_masm_reg dst, enum vm_mas
 void vm_jit_bl_box_double(struct vm_jit_bl *bl, enum vm_masm_reg dst, enum vm_masm_freg src);
 void vm_jit_bl_unbox_double(struct vm_jit_bl *bl, enum vm_masm_freg dst, enum vm_masm_reg value, enum vm_masm_reg scratch);
 void vm_jit_bl_is_cell(struct vm_jit_bl *bl, enum vm_masm_reg value, enum vm_masm_reg scratch, vm_masm_label not_cell);
-
-/*
- * Every record the machine code writes goes through these two: the first
- * gives the place of a field (offsetof in struct vm_jit_fb_arith) of the
- * slot of the instruction at pc, or VM_JIT_NO_FB when the code records
- * nothing there, and the second writes 1 into it, losing scratch (nothing for
- * VM_JIT_NO_FB).
- */
-uint32_t vm_jit_bl_place(const struct vm_jit_bl *bl, uint32_t pc, size_t field);
-void vm_jit_bl_note(struct vm_jit_bl *bl, uint32_t place, enum vm_masm_reg scratch);
 
 /* The templates of moves, constants, jumps and loop heads (baseline-control.c). */
 int vm_jit_bl_control(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);

@@ -628,50 +628,6 @@ vm_jit_bl_is_cell(
 }
 
 /*
- * Gives the place, from the first slot of the unit's type feedback, of a
- * field of the slot of the instruction at pc, or VM_JIT_NO_FB when the code
- * records nothing there.
- */
-uint32_t
-vm_jit_bl_place(
-	const struct vm_jit_bl *bl,
-	uint32_t pc,
-	size_t field)
-{
-	uint32_t slot;
-	uint32_t place;
-
-	/* The instruction's slot, which a unit with no table has none of. */
-	slot = vm_jit_feedback_slot(bl->feedback, pc);
-	if (slot == VM_JIT_FEEDBACK_NONE)
-		return VM_JIT_NO_FB;
-
-	/* The field in it (the most slots a unit has is its words, so this stays in a displacement). */
-	place = slot * (uint32_t)sizeof(struct vm_jit_fb_arith) + (uint32_t)field;
-	return place;
-}
-
-/*
- * Writes 1 into a place of the type feedback: the address of its slots comes
- * from the unit's constant table (scratch holds it and is lost).  Nothing is
- * written for VM_JIT_NO_FB.
- */
-void
-vm_jit_bl_note(
-	struct vm_jit_bl *bl,
-	uint32_t place,
-	enum vm_masm_reg scratch)
-{
-	/* Nothing to record. */
-	if (place == VM_JIT_NO_FB)
-		return;
-
-	/* The slots' address, then the byte. */
-	vm_masm_load64(&bl->masm, scratch, VM_MASM_CONSTS, (int32_t)(VM_JIT_K_FEEDBACK * 8U));
-	vm_masm_store8_imm(&bl->masm, scratch, (int32_t)place, 1U);
-}
-
-/*
  * Says what the frame's pc has for the dispatcher and, for machine code to
  * enter, where.  It changes nothing: not the counts, not the unit's marks,
  * not the seal's memory.
