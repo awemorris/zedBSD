@@ -94,19 +94,42 @@
    "note": "Data only; libbrotli holds no code of the Brotli library."
   },
   {
+   "id": "libjpeg-ijg",
+   "name": "JPEG decoding parts and messages (from libjpeg-turbo, Independent JPEG Group)",
+   "when": "program:libjpeg",
+   "license": "IJG",
+   "upstream": "libjpeg-turbo",
+   "version": "3.1.0",
+   "notices": [
+    "/usr/share/licenses/libjpeg/README.ijg",
+    "/usr/share/licenses/libjpeg/LICENSE.md",
+    "/usr/share/licenses/libjpeg/NOTICE"
+   ],
+   "paths": [
+    "userland/desktop/libjpeg/idct.c",
+    "userland/desktop/libjpeg/huffman.c",
+    "userland/desktop/libjpeg/decompress.c",
+    "userland/desktop/libjpeg/error.c"
+   ],
+   "note": "The inverse DCT, the refinement of progressive AC coefficients, the fancy upsampling, the colour tables and the messages follow libjpeg-turbo 3.1.0. NOTICE holds the statement the IJG license asks for in the documentation of a binary."
+  },
+  {
    "id": "libwebp-values",
-   "name": "WebP decoding constants (libwebp's default YUV to RGB conversion)",
+   "name": "WebP decoding values and steps (from libwebp)",
    "when": "program:libwebp",
    "license": "BSD-3-Clause",
    "upstream": "libwebp (Google)",
    "version": "1.5.0",
    "notices": [
-    "/usr/share/licenses/libwebp/libwebp-COPYING"
+    "/usr/share/licenses/libwebp/libwebp-COPYING",
+    "/usr/share/licenses/libwebp/libwebp-PATENTS"
    ],
    "paths": [
-    "userland/desktop/libwebp/output.c"
+    "userland/desktop/libwebp/output.c",
+    "userland/desktop/libwebp/decode.c",
+    "userland/desktop/libwebp/riff.c"
    ],
-   "note": "Values only; libwebp holds no libwebp code."
+   "note": "Values and decoding steps taken from libwebp 1.5.0, each named where it is used; the decoder itself is written for zedBSD."
   },
   {
    "id": "keiland-fonts",
