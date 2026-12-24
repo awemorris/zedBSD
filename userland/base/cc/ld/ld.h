@@ -200,6 +200,12 @@ int lk_link(const struct lk_options *options, const struct lk_input *inputs, siz
 #define LK_START_PREFIX		"__start_"
 #define LK_STOP_PREFIX		"__stop_"
 
+/* The most one output section or the whole image may span: the limit of a 32-bit PC-relative field. */
+#define LK_EXTENT_MAX		0x7fffffffU
+
+/* The highest address a 32-bit output may reach: every address must fit the 32-bit fields of an ELF32 file. */
+#define LK_ADDRESS32_MAX	0xffffffffU
+
 /*
  * What a symbol table entry stands for after resolution.
  */
@@ -878,6 +884,20 @@ struct lk_output_section *lk_output_section_get(struct lk_ctx *ctx, const char *
  * undefined symbols.
  */
 uint64_t lk_symbol_address(const struct lk_ctx *ctx, const struct lk_symbol *symbol);
+
+/*
+ * Computes a symbol's address from where it is defined: a section's place
+ * in its output section, the output section a linker's own symbol is
+ * relative to, or the absolute value; 0 for shared and undefined symbols.
+ */
+uint64_t lk_symbol_compute_address(const struct lk_symbol *symbol);
+
+/*
+ * Sets every symbol's final address after the layout: the linker's own
+ * symbols are placed first, then every symbol's address is computed.  The
+ * symbols a linker script assigns keep the place the layout gave them.
+ */
+void lk_assign_symbol_addresses(struct lk_ctx *ctx);
 
 /*
  * Passes every live relocation to the target's scan, counting each

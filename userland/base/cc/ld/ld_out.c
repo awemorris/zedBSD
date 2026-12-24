@@ -90,6 +90,12 @@ lk_image_prepare(
 		for (member_index = 0; member_index < output->members.count; member_index++) {
 			member = *(struct lk_input_section **)zc_vec_at(&output->members, member_index);
 			input = member->section;
+
+			/* Zero-filled memory that a linker script put among code reads as zeros, not as the fill of the gaps. */
+			if (input->type == ZC_SHT_NOBITS && (output->flags & ZC_SHF_EXECINSTR) != 0 && output->synthetic == 0) {
+				memset(destination + member->offset, 0, (size_t)lk_section_size(member));
+				continue;
+			}
 			if (input->type == ZC_SHT_NOBITS || input->data.length == 0)
 				continue;
 			if (input->data.length > output->size - member->offset)

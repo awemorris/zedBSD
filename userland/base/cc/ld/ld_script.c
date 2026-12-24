@@ -103,6 +103,7 @@ struct reader {
 	const struct zc_target *target;	/* NULL: OUTPUT_FORMAT and OUTPUT_ARCH are not checked */
 	struct lk_script *script;
 	struct zc_vec segment_uses;	/* struct segment_use, each :segment written, checked once PHDRS has been read */
+	struct zc_vec plain_names;	/* const char *, the names assigned so far other than by PROVIDE */
 	int sections_seen;		/* a SECTIONS command has been read */
 	unsigned nesting;		/* expressions and unary operators the reader is inside */
 };
@@ -348,6 +349,7 @@ static struct lk_expr *read_number(struct reader *reader, const struct token *to
 static struct lk_expr *new_node(struct reader *reader, enum lk_expr_kind kind, unsigned long line, struct lk_expr *a, struct lk_expr *b, struct lk_expr *c);
 static struct lk_statement *new_statement(struct reader *reader, enum lk_statement_kind kind, unsigned long line, struct zc_vec *container);
 static void add_name(struct zc_vec *names, const char *name);
+static int has_name(const struct zc_vec *names, const char *name);
 static const char *copy_name(struct reader *reader, const struct token *token);
 static int enter_nesting(struct reader *reader, unsigned long line);
 static void scan_token(const char *cursor, const char *end, unsigned long line, enum lex_mode mode, struct token *token);
@@ -417,10 +419,12 @@ lk_script_read(
 	reader.sections_seen = 0;
 	reader.nesting = 0;
 	zc_vec_init(&reader.segment_uses, sizeof(struct segment_use));
+	zc_vec_init(&reader.plain_names, sizeof(const char *));
 
 	/* Reads it all. */
 	status = read_script(&reader);
 	zc_vec_free(&reader.segment_uses);
+	zc_vec_free(&reader.plain_names);
 	if (status != 0) {
 		lk_script_free(script);
 		return NULL;
@@ -1010,6 +1014,15 @@ read_assignment(
 	if (value == NULL)
 		return -1;
 
+	/* A compound assignment changes a value the script has given: without an earlier plain assignment, a PROVIDE that loses would leave it reading itself. */
+	if (op != LK_OP_NONE && is_dot == 0) {
+		status = has_name(&reader->plain_names, text);
+		if (status == 0) {
+			fail_name(reader, name.line, "the symbol `", text, "' is changed before the linker script assigns it");
+			return -1;
+		}
+	}
+
 	/* A compound assignment reads the name it stores into. */
 	if (op != LK_OP_NONE) {
 		if (is_dot != 0) {
@@ -1033,8 +1046,10 @@ read_assignment(
 	statement = new_statement(reader, LK_STATEMENT_ASSIGN, name.line, container);
 	statement->name = text;
 	statement->value = value;
-	if (is_dot == 0)
+	if (is_dot == 0) {
 		add_name(&reader->script->assigned_names, text);
+		add_name(&reader->plain_names, text);
+	}
 
 	/* The semicolon that ends it. */
 	status = expect_punct(reader, MODE_EXPRESSION, ";");
@@ -1106,6 +1121,10 @@ read_provide(
 	statement->provide = provide;
 	statement->hidden = hidden;
 	add_name(&reader->script->assigned_names, statement->name);
+
+	/* HIDDEN assigns plainly, so a later compound assignment can follow it. */
+	if (provide == 0)
+		add_name(&reader->plain_names, statement->name);
 
 	/* The semicolon may be left out. */
 	peek_token(reader, MODE_EXPRESSION, &token);
@@ -2249,6 +2268,25 @@ add_name(
 	const char *name)
 {
 	const char **slot;
+	int listed;
+
+	/* Each name is listed once. */
+	listed = has_name(names, name);
+	if (listed != 0)
+		return;
+
+	/* The name is new. */
+	slot = zc_vec_push(names);
+	*slot = name;
+}
+
+/* Tells whether a list of names holds name: 1 or 0. */
+static int
+has_name(
+	const struct zc_vec *names,
+	const char *name)
+{
+	const char *const *slot;
 	size_t index;
 	int same;
 
@@ -2257,12 +2295,11 @@ add_name(
 		slot = zc_vec_at(names, index);
 		same = strcmp(*slot, name);
 		if (same == 0)
-			return;
+			return 1;
 	}
 
-	/* The name is new. */
-	slot = zc_vec_push(names);
-	*slot = name;
+	/* The name is not listed. */
+	return 0;
 }
 
 /* Copies a token's text into the arena, ended by a NUL, and returns the copy. */

@@ -46,12 +46,6 @@
 /* Where the 64-bit PowerPC TOC base (.TOC.) lies in .got: [ELFV2] 3.3 puts it 0x8000 bytes in, so signed 16-bit offsets reach 32 KiB each way. */
 #define LK_TOC_BASE_OFFSET	0x8000U
 
-/* The most one output section or the whole image may span: the limit of a 32-bit PC-relative field. */
-#define LK_EXTENT_MAX		0x7fffffffU
-
-/* The highest address a 32-bit output may reach: every address must fit the 32-bit fields of an ELF32 file. */
-#define LK_ADDRESS32_MAX	0xffffffffU
-
 /* The highest address an x86_64 static executable may reach: its 32-bit absolute relocations are sign-extended. */
 #define LK_X86_64_STATIC_LIMIT	0x80000000U
 
@@ -64,7 +58,6 @@ static unsigned count_program_headers(const struct lk_ctx *ctx);
 static uint64_t align_up(uint64_t value, uint64_t align);
 static uint64_t place_part(struct lk_ctx *ctx, enum lk_section_rank first, enum lk_section_rank last, uint64_t address);
 static void add_segment(struct lk_ctx *ctx, uint32_t type, uint32_t flags, uint64_t vaddr, uint64_t file_size, uint64_t memory_size, uint64_t align);
-static void assign_symbol_addresses(struct lk_ctx *ctx);
 static int check_image_limits(struct lk_ctx *ctx);
 static unsigned word_size(const struct lk_ctx *ctx);
 static int is_identifier(const char *name);
@@ -79,7 +72,6 @@ static void data_start_place(const struct lk_ctx *ctx, struct lk_output_section 
 static void etext_place(const struct lk_ctx *ctx, struct lk_output_section **section, uint64_t *value);
 static void edata_place(const struct lk_ctx *ctx, struct lk_output_section **section, uint64_t *value);
 static void end_place(const struct lk_ctx *ctx, struct lk_output_section **section, uint64_t *value);
-static uint64_t compute_symbol_address(const struct lk_symbol *symbol);
 
 /*
  * Puts every input section into an output section, or discards it.
@@ -280,7 +272,7 @@ lk_layout(
 		zc_internal_error(__FILE__, __LINE__, "the number of program headers differs from the count made first");
 
 	/* Gives the linker's own symbols their places, then every symbol its address. */
-	assign_symbol_addresses(ctx);
+	lk_assign_symbol_addresses(ctx);
 
 	/* The program starts at the entry symbol; a shared object without one starts nowhere. */
 	ctx->entry = 0;
@@ -453,6 +445,75 @@ lk_input_is_placed(
 
 	/* Succeeded: the section is part of the output. */
 	return 1;
+}
+
+/*
+ * Sets every symbol's final address: the linker's own symbols first, then all
+ * of them.  A symbol the linker script assigns already has its place.
+ */
+void
+lk_assign_symbol_addresses(
+	struct lk_ctx *ctx)
+{
+	struct lk_symbol *symbol;
+	struct lk_file *file;
+	size_t index;
+	size_t file_index;
+	uint32_t symbol_index;
+
+	/* Gives each symbol the linker defines its place, which needs the finished layout. */
+	for (index = 0; index < ctx->globals.count; index++) {
+		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
+		if (symbol->state == LK_SYM_SYNTHETIC && symbol->script_defined == 0)
+			place_synthetic(ctx, symbol);
+	}
+
+	/* The global symbols' addresses. */
+	for (index = 0; index < ctx->globals.count; index++) {
+		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
+		symbol->address = lk_symbol_compute_address(symbol);
+	}
+
+	/* Each object's local symbols, which the name table does not hold. */
+	for (file_index = 0; file_index < ctx->files.count; file_index++) {
+		file = *(struct lk_file **)zc_vec_at(&ctx->files, file_index);
+		if (file->kind != LK_FILE_OBJECT)
+			continue;
+		for (symbol_index = 1; symbol_index < file->object->symbols.count; symbol_index++) {
+			symbol = file->symbols[symbol_index];
+			if (symbol == NULL || symbol->is_local == 0)
+				continue;
+			symbol->address = lk_symbol_compute_address(symbol);
+		}
+	}
+}
+
+/*
+ * Computes a symbol's address from where it is defined: its section's place,
+ * or the output section it is relative to; 0 when it has none.
+ */
+uint64_t
+lk_symbol_compute_address(
+	const struct lk_symbol *symbol)
+{
+	/* A symbol defined in an input section lies at its place in the output section. */
+	if (symbol->state == LK_SYM_DEFINED) {
+		if (symbol->section == NULL)
+			return symbol->value;
+		if (symbol->section->output == NULL)
+			return 0;
+		return symbol->section->output->address + symbol->section->offset + symbol->value;
+	}
+
+	/* A symbol the linker defines is relative to an output section, or absolute. */
+	if (symbol->state == LK_SYM_SYNTHETIC) {
+		if (symbol->synthetic_section == NULL)
+			return symbol->value;
+		return symbol->synthetic_section->address + symbol->value;
+	}
+
+	/* Shared and undefined symbols have no address in this output. */
+	return 0;
 }
 
 /*
@@ -862,44 +923,6 @@ add_segment(
 	segment->file_size = file_size;
 	segment->memory_size = memory_size;
 	segment->align = align;
-}
-
-/* Sets every symbol's final address: the linker's own symbols first, then all of them. */
-static void
-assign_symbol_addresses(
-	struct lk_ctx *ctx)
-{
-	struct lk_symbol *symbol;
-	struct lk_file *file;
-	size_t index;
-	size_t file_index;
-	uint32_t symbol_index;
-
-	/* Gives each symbol the linker defines its place, which needs the finished layout. */
-	for (index = 0; index < ctx->globals.count; index++) {
-		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
-		if (symbol->state == LK_SYM_SYNTHETIC)
-			place_synthetic(ctx, symbol);
-	}
-
-	/* The global symbols' addresses. */
-	for (index = 0; index < ctx->globals.count; index++) {
-		symbol = *(struct lk_symbol **)zc_vec_at(&ctx->globals, index);
-		symbol->address = compute_symbol_address(symbol);
-	}
-
-	/* Each object's local symbols, which the name table does not hold. */
-	for (file_index = 0; file_index < ctx->files.count; file_index++) {
-		file = *(struct lk_file **)zc_vec_at(&ctx->files, file_index);
-		if (file->kind != LK_FILE_OBJECT)
-			continue;
-		for (symbol_index = 1; symbol_index < file->object->symbols.count; symbol_index++) {
-			symbol = file->symbols[symbol_index];
-			if (symbol == NULL || symbol->is_local == 0)
-				continue;
-			symbol->address = compute_symbol_address(symbol);
-		}
-	}
 }
 
 /* The end address fits; an x86_64 static executable stays below 2 GiB, where its 32-bit absolute relocations reach. */
@@ -1354,29 +1377,4 @@ end_place(
 
 	/* No writable section: the end of the contents is the end. */
 	edata_place(ctx, section, value);
-}
-
-/* Returns the address a symbol has after layout. */
-static uint64_t
-compute_symbol_address(
-	const struct lk_symbol *symbol)
-{
-	/* A symbol defined in an input section lies at its place in the output section. */
-	if (symbol->state == LK_SYM_DEFINED) {
-		if (symbol->section == NULL)
-			return symbol->value;
-		if (symbol->section->output == NULL)
-			return 0;
-		return symbol->section->output->address + symbol->section->offset + symbol->value;
-	}
-
-	/* A symbol the linker defines is relative to an output section, or absolute. */
-	if (symbol->state == LK_SYM_SYNTHETIC) {
-		if (symbol->synthetic_section == NULL)
-			return symbol->value;
-		return symbol->synthetic_section->address + symbol->value;
-	}
-
-	/* Shared and undefined symbols have no address in this output. */
-	return 0;
 }

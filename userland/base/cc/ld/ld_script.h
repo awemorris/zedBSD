@@ -170,7 +170,11 @@ struct lk_script_output {
 	struct zc_vec statements;	/* struct lk_statement *, in the order written */
 	struct lk_output_section *section;	/* set by the layout */
 	uint64_t load_address;		/* set by the layout */
+	size_t segment_index;		/* set by the layout: its program header, or LK_NO_SEGMENT */
 };
+
+/* The segment_index of an output section that no program header holds. */
+#define LK_NO_SEGMENT	((size_t)-1)
 
 /*
  * One program header of PHDRS.
@@ -244,5 +248,19 @@ int lk_script_assign_sections(struct lk_ctx *ctx);
  * it out when nothing needs it.  Returns 0, or -1 after a diagnostic.
  */
 int lk_script_settle_got(struct lk_ctx *ctx);
+
+/*
+ * Tells whether a statement is an output section that the output can have, an
+ * orphan or a description other than /DISCARD/: 1 or 0.
+ */
+int lk_script_is_section(const struct lk_statement *statement);
+
+/*
+ * Lays the output out as the script says: the addresses and load addresses of
+ * the output sections, the program headers, the file offsets, every symbol's
+ * address and the entry, checking the ASSERTs and the limits of the output.
+ * Returns 0, or -1 after diagnostics.
+ */
+int lk_script_layout(struct lk_ctx *ctx);
 
 #endif

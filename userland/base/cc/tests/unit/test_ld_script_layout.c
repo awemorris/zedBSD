@@ -1787,7 +1787,8 @@ test_refused_sections(
 		"a.o(.tdata): a thread-local section cannot be placed by a linker script",
 		"a.o(.init_array): a table of start-up or termination functions cannot be placed by a linker script",
 		"a.o(.big): alignment 0x2000 is larger than the page size 0x1000",
-		"<common>(.bss): alignment 0x2000 is larger than the page size 0x1000"
+		"<common>(.bss): alignment 0x2000 is larger than the page size 0x1000",
+		"a.o(.ro): a zero-filled section that is not writable is not supported"
 	};
 	struct fixture fixture;
 	struct zc_obj *objects[1];
@@ -1795,7 +1796,7 @@ test_refused_sections(
 	int status;
 
 	/* One refused section in each object. */
-	for (index = 0; index < 4; index++) {
+	for (index = 0; index < 5; index++) {
 		objects[0] = new_object(&zc_target_x86_64);
 		if (index == 0)
 			add_section(objects[0], ".tdata", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE | ZC_SHF_TLS, 4, 4, 1);
@@ -1805,6 +1806,8 @@ test_refused_sections(
 			add_section(objects[0], ".big", ZC_SHT_PROGBITS, ZC_SHF_ALLOC, 0x2000, 4, 1);
 		if (index == 3)
 			add_common(objects[0], "c", 0x2000, 4);
+		if (index == 4)
+			add_section(objects[0], ".ro", ZC_SHT_NOBITS, ZC_SHF_ALLOC, 4, 4, 1);
 		start(&fixture, script);
 		status = run(&fixture, objects, NULL, 1, STAGE_ASSIGN);
 		CHECK_I64(status, -1);
