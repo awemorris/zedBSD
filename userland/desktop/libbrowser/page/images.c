@@ -218,6 +218,8 @@ struct page_image {
 	uint64_t style_epoch;
 	const struct dom_document *style_document;
 	uint32_t style_generation;
+	/* The text system's text_select_serial the style digest was worked out under. */
+	uint64_t style_fonts;
 	int inline_svg;
 	/* An inline svg's: set while none of its children is drawn, its picture then being laid out by its size and never given pixels. */
 	int blank;
@@ -357,7 +359,7 @@ static const struct img_bitmap *images_svg(struct page *page, struct css_engine 
 static int images_fetch(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window, const char *initiator, struct page_image **loaded);
 static void images_origin_record(struct page_image *image, const char *final_url, const char *headers, size_t headers_length);
 static int images_origin_text(const char *url, int *web, struct wb_buffer *origin);
-static void images_svg_paint(struct page *page, struct text_system *text, struct css_engine *css, const struct css_style *style, struct page_svg_paint *paint);
+static void images_svg_paint(struct page *page, const struct dom_element *element, struct text_system *text, struct css_engine *css, const struct css_style *style, struct page_svg_paint *paint);
 static const char *images_header_value(const char *headers, size_t length, const char *name, size_t *value_length);
 static int images_clean(const struct page_image *image, const struct bind_origin *origin);
 static void images_cors_check(struct page *page, struct page_image *image);
@@ -2948,7 +2950,7 @@ images_svg_base_draw(
 	if (element->ns != DOM_NS_SVG || element->tag != DOM_TAG_SVG)
 		return EINVAL;
 	memset(&drawn, 0, sizeof(drawn));
-	images_svg_paint(page, &page->text, image->svg_css, box->style, &paint);
+	images_svg_paint(page, element, &page->text, image->svg_css, box->style, &paint);
 	error = page_svg_render(element, &drawn, 0, 0, &paint);
 	if (error != 0)
 		return error;
@@ -3019,7 +3021,7 @@ images_svg_wait_start(
 	struct page_svg_paint paint;
 	int error;
 
-	images_svg_paint(page, &page->text, image->svg_css, box->style, &paint);
+	images_svg_paint(page, (const struct dom_element *)box->node, &page->text, image->svg_css, box->style, &paint);
 	paint.magnify = magnify;
 	error = page_svg_measure_at((const struct dom_element *)box->node, width, height, &paint, &sized);
 	if (error != 0)
@@ -3104,7 +3106,7 @@ images_variant_redraw(
 		error = images_svg_wait_start(page, image, box, &variant->bitmap, &variant->wait, width, height, magnify);
 	else {
 		if (element != NULL) {
-			images_svg_paint(page, &page->text, image->svg_css, box->style, &paint);
+			images_svg_paint(page, element, &page->text, image->svg_css, box->style, &paint);
 			paint.magnify = magnify;
 			error = page_svg_render(element, &drawn, width, height, &paint);
 		} else
@@ -3200,7 +3202,7 @@ images_svg_cover(
 		return NULL;
 
 	/* Drawn now (not put off: a list that shows it is being made). */
-	images_svg_paint(page, &page->text, image->svg_css, box->parent->style, &paint);
+	images_svg_paint(page, svg, &page->text, image->svg_css, box->parent->style, &paint);
 	paint.magnify = 1.0f;
 	memset(&drawn, 0, sizeof(drawn));
 	error = page_svg_cover(svg, foreign, &drawn, svg_width, svg_height, map, layout_to_px(box->width), layout_to_px(box->height),
@@ -3358,7 +3360,7 @@ page_image_variant(
 		}
 		if (image->variants[index]->stale) {
 			memset(&drawn, 0, sizeof(drawn));
-			images_svg_paint(page, &page->text, image->svg_css, box->style, &paint);
+			images_svg_paint(page, element, &page->text, image->svg_css, box->style, &paint);
 			paint.magnify = magnify;
 			if (page_svg_render(element, &drawn, width, height, &paint) == 0) {
 				img_bitmap_release(&image->variants[index]->bitmap);
@@ -3398,7 +3400,7 @@ page_image_variant(
 		return &made->bitmap;
 	}
 	if (element != NULL) {
-		images_svg_paint(page, &page->text, image->svg_css, box->style, &paint);
+		images_svg_paint(page, element, &page->text, image->svg_css, box->style, &paint);
 		paint.magnify = magnify;
 		error = page_svg_render(element, &drawn, width, height, &paint);
 	} else
@@ -3717,10 +3719,11 @@ images_note_settled(
 	}
 }
 
-/* Finds the paint the page's style gives an inline svg: black fill, no stroke when it has no style. */
+/* Finds the paint the page's style gives an inline svg (its element): black fill, no stroke when it has no style. */
 static void
 images_svg_paint(
 	struct page *page,
+	const struct dom_element *element,
 	struct text_system *text,
 	struct css_engine *css,
 	const struct css_style *style,
@@ -3733,6 +3736,10 @@ images_svg_paint(
 	paint->fill_kind = CSS_PAINT_COLOR;
 	paint->stroke_kind = CSS_PAINT_NONE;
 	paint->text = text;
+
+	/* Its text draws with its document's web fonts, and its picture follows the number their picks hold under. */
+	paint->font_scope = element->node.document->font_scope;
+	paint->font_serial = text_select_serial(text);
 	if (style != NULL) {
 		/* The size in CSS pixels: the svg's user units, which its drawing scales by the zoom. */
 		paint->font_size = style->font_size / (style->zoom_eff > 0.0f ? style->zoom_eff : 1.0f);
@@ -3806,7 +3813,7 @@ page_hit_svg(
 			break;
 		}
 	}
-	images_svg_paint(page, tree->text, css, box->style, &paint);
+	images_svg_paint(page, element, tree->text, css, box->style, &paint);
 	hit = page_svg_hit(element, &paint, (int)(layout_to_px(box->width) + 0.5f), (int)(layout_to_px(box->height) + 0.5f), picture_x, picture_y);
 	if (hit == NULL)
 		return node;
@@ -3842,7 +3849,7 @@ images_svg(
 	int error;
 
 	/* The paint the page's style gives the svg. */
-	images_svg_paint(page, &page->text, css, style, &paint);
+	images_svg_paint(page, element, &page->text, css, style, &paint);
 
 	/* The key starts with a space, which no resolved URL does, so a URL lookup never finds an inline svg. */
 	snprintf(location, sizeof(location), " svg:%p:%08x:%08x:%08x:%d:%d:%g:%d:%d:%g", (const void *)element, (unsigned)paint.color,
@@ -3858,7 +3865,7 @@ images_svg(
 	 */
 	epoch = css != NULL ? css_engine_svg_epoch(css) : 0;
 	if (image != NULL && css != NULL && image->style_css == css && image->style_epoch == epoch && image->style_document == document &&
-	    image->style_generation == document->svg_markup_generation && !css_animation_is_off()) {
+	    image->style_generation == document->svg_markup_generation && image->style_fonts == paint.font_serial && !css_animation_is_off()) {
 		digest = image->style_digest;
 	} else {
 		digest = page_svg_style_digest(element, &paint, &kept);
@@ -3867,6 +3874,7 @@ images_svg(
 			image->style_epoch = epoch;
 			image->style_document = document;
 			image->style_generation = document->svg_markup_generation;
+			image->style_fonts = paint.font_serial;
 		}
 	}
 	if (image != NULL && image->markup_document == document && image->markup_generation == document->svg_markup_generation)
@@ -3939,6 +3947,7 @@ images_svg(
 	image->style_epoch = epoch;
 	image->style_document = document;
 	image->style_generation = document->svg_markup_generation;
+	image->style_fonts = paint.font_serial;
 	image->reference_generation = generation;
 	image->inline_svg = 1;
 	image->svg_css = css;
@@ -6537,7 +6546,7 @@ images_svg_wait_draw(
 	memset(&drawn, 0, sizeof(drawn));
 	error = EINVAL;
 	if (element != NULL) {
-		images_svg_paint(page, &page->text, image->svg_css, box->style, &paint);
+		images_svg_paint(page, element, &page->text, image->svg_css, box->style, &paint);
 		paint.magnify = variant != NULL ? variant->magnify : 1.0f;
 		error = page_svg_render(element, &drawn, variant != NULL ? variant->width : 0, variant != NULL ? variant->height : 0, &paint);
 	}

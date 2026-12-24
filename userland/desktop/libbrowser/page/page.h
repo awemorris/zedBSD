@@ -2029,6 +2029,9 @@ struct page_svg_paint {
 	float font_size;
 	int font_weight;
 	int monospace;
+	/* The document's web fonts its text may draw with (0: none, an SVG image's), and the number the fonts' picks hold under (text_select_serial). */
+	uint32_t font_scope;
+	uint64_t font_serial;
 	/* How many times the size its box shows it at an inline svg is drawn at (0 is taken as 1): a user unit is as much larger. */
 	float magnify;
 	struct text_system *text;

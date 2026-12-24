@@ -324,8 +324,11 @@ struct svg_run {
 	 * of, or a use's copy of an element whose style the engine does not keep current.
 	 */
 	int computed;
-	/* The fonts text is drawn with (NULL: text draws nothing). */
+	/* The fonts text is drawn with (NULL: text draws nothing), and the document's scope of web fonts. */
 	struct text_system *text;
+	uint32_t font_scope;
+	/* Set by the style digest when it met a <text>, whose picture follows the fonts. */
+	int has_text;
 	/*
 	 * The foreignObject whose cover is drawn (page_svg_cover; NULL: the picture): whether the shapes painted after it are
 	 * being drawn alone in their colors (else it is white and they are black), whether the drawing has reached it, and
@@ -1038,9 +1041,11 @@ svg_style_start(
 	struct svg_run *run,
 	struct svg_style *style)
 {
-	/* The documents a use may name by URL. */
-	if (paint != NULL)
+	/* The documents a use may name by URL, and the document's web fonts. */
+	if (paint != NULL) {
 		run->page = paint->page;
+		run->font_scope = paint->font_scope;
+	}
 
 	/* The SVG elements are styled by the page's engine, from the root's own style. */
 	if (paint != NULL && paint->css != NULL && paint->style != NULL) {
@@ -2178,6 +2183,7 @@ svg_text_glyph(
 	float advance;
 	float ascent;
 	float descent;
+	int hidden;
 	int error;
 
 	/* The advance, at the font's size scaled to the text's. */
@@ -2201,6 +2207,15 @@ svg_text_glyph(
 			shape->points[begin].closed = 1;
 		text->x += advance;
 		return error;
+	}
+
+	/* A character whose web font is loading in its block period takes its place without showing. */
+	hidden = 0;
+	if (glyph.waiting != 0)
+		hidden = text_glyph_hidden(system, &glyph);
+	if (hidden) {
+		text->x += advance;
+		return 0;
 	}
 
 	/* The outline, each contour a closed subpath. */
@@ -2295,11 +2310,93 @@ svg_text_preserve(
 }
 
 /*
+ * Picks the font a text element's style draws with, as the layout picks one
+ * (layout_font_of): the default face, then the document's web fonts of the
+ * style's families before it.  A style without a computed one (an SVG
+ * image's without sheets) keeps the default face.
+ */
+static void
+svg_text_font(
+	const struct svg_run *run,
+	const struct svg_style *style,
+	struct text_font *font)
+{
+	const void *families[CSS_FAMILIES_MAX];
+	const struct css_style *computed;
+	uint64_t serial;
+	int count;
+	int index;
+
+	/* The default face of the style's size and weight. */
+	text_select_font(run->text, style->monospace, style->font_size, style->font_weight, font);
+
+	/* Without a computed style or a declared face there is no web font to pick. */
+	computed = style->css;
+	if (computed == NULL)
+		return;
+	count = text_family_count(run->text);
+	if (count == 0)
+		return;
+
+	/* The families of the list draw before the default face, in the list's order; a generic family (NULL) is the default face in its place. */
+	for (index = 0; index < computed->family_count; index++) {
+		families[index] = computed->families[index];
+		if (((computed->family_generics >> index) & 1U) != 0)
+			families[index] = NULL;
+	}
+	(void)text_select_families(run->text, run->font_scope, families, (size_t)computed->family_count, style->font_weight, computed->font_italic, font, &serial);
+}
+
+/*
+ * Writes the characters a text node draws into units (UTF-16, room for one
+ * unit more than the node has), its white space collapsed as the text's: a
+ * run of spaces is one, written only before a character that follows it,
+ * unless xml:space preserves each space (and makes newlines and tabs
+ * spaces).  Returns the number of units written.
+ */
+static size_t
+svg_text_collapse(
+	struct svg_text *text,
+	const struct wb_units *data,
+	uint16_t *units)
+{
+	uint32_t code_point;
+	size_t index;
+	size_t count;
+	size_t used;
+
+	/* Goes over the node's characters, a surrogate pair as one. */
+	count = 0;
+	for (index = 0; index < data->length; index += used) {
+		used = wb_utf16_decode(data->data + index, data->length - index, &code_point);
+		if (text->preserve && (code_point == 0x0aU || code_point == 0x0dU || code_point == 0x09U))
+			code_point = 0x20U;
+		if (!text->preserve && (code_point == 0x0aU || code_point == 0x0dU))
+			continue;
+		if (!text->preserve && (code_point == 0x09U || code_point == 0x20U)) {
+			text->space = text->started;
+			continue;
+		}
+
+		/* A space held from the characters before goes first. */
+		if (text->space)
+			units[count++] = 0x20U;
+		text->space = 0;
+		text->started = 1;
+		count += wb_utf16_encode(code_point, units + count);
+	}
+
+	/* Succeeded: the units are written. */
+	return count;
+}
+
+/*
  * Lays out the characters of a text node with an element's style (the
  * element the text is in: a <text>, <tspan> or <a>), and draws them with its
  * paints.  White space is collapsed as XML's default space handling does:
  * newlines go, tabs are spaces, spaces in a row are one, and those at the
- * start and the end of the whole text go.
+ * start and the end of the whole text go.  The characters left are drawn by
+ * the glyphs a walk over them gives (a ligature of the font's one glyph).
  */
 static int
 svg_text_chars(
@@ -2312,48 +2409,38 @@ svg_text_chars(
 	struct svg_style filled;
 	struct text_font font;
 	struct text_metrics vertical;
+	struct text_shape_walk walk;
+	struct text_shaped shaped;
 	struct text_system *system;
-	uint32_t code_point;
-	size_t index;
+	uint16_t *units;
+	size_t count;
+	int more;
 	int error;
 
 	/* Text without fonts, or of no size, has nothing to draw. */
 	system = text->canvas->run->text;
 	if (system == NULL || style->font_size <= 0.0f || data->length == 0U)
 		return 0;
-	text_select_font(system, style->monospace, style->font_size, style->font_weight, &font);
+	svg_text_font(text->canvas->run, style, &font);
 	if (font.size <= 0.0f || text_font_metrics(system, &font, &vertical) != 0)
 		return 0;
 	text->drop = svg_text_drop(system, &font, &vertical, style);
 
-	/*
-	 * Each character in turn; a run of spaces is one, placed only before a
-	 * character that follows it, unless xml:space preserves each space (and
-	 * makes newlines and tabs spaces).
-	 */
+	/* The characters as they are drawn: each collapsed character takes at most its own place, and a space held from before one more. */
+	units = malloc((data->length + 1U) * sizeof(*units));
+	if (units == NULL)
+		return ENOMEM;
+	count = svg_text_collapse(text, data, units);
+
+	/* Each glyph of them in turn. */
 	memset(&shape, 0, sizeof(shape));
 	error = 0;
-	for (index = 0; index < data->length && error == 0; index++) {
-		code_point = data->data[index];
-		if (text->preserve && (code_point == 0x0aU || code_point == 0x0dU || code_point == 0x09U))
-			code_point = 0x20U;
-		if (!text->preserve && (code_point == 0x0aU || code_point == 0x0dU))
-			continue;
-		if (!text->preserve && (code_point == 0x09U || code_point == 0x20U)) {
-			text->space = text->started;
-			continue;
-		}
-		if (code_point >= 0xd800U && code_point <= 0xdbffU && index + 1U < data->length &&
-		    data->data[index + 1U] >= 0xdc00U && data->data[index + 1U] <= 0xdfffU) {
-			code_point = 0x10000U + ((code_point - 0xd800U) << 10) + (data->data[index + 1U] - 0xdc00U);
-			index++;
-		}
-		if (text->space)
-			error = svg_text_glyph(text, &shape, &font, &vertical, style->font_size, 0x20U);
-		text->space = 0;
-		text->started = 1;
-		if (error == 0)
-			error = svg_text_glyph(text, &shape, &font, &vertical, style->font_size, code_point);
+	text_shape_begin(&walk, system, &font, units, count, 0, count, 0U);
+	while (error == 0) {
+		more = text_shape_next(&walk, &shaped);
+		if (more <= 0)
+			break;
+		error = svg_text_glyph(text, &shape, &font, &vertical, style->font_size, shaped.code_point);
 	}
 
 	/* Drawn with the element's paints. */
@@ -2363,6 +2450,7 @@ svg_text_chars(
 		error = svg_paint_shape(text->canvas, element, &shape, text->matrix, &filled);
 	}
 	free(shape.points);
+	free(units);
 	return error;
 }
 
@@ -5503,6 +5591,7 @@ svg_hash_paint(
 {
 	int none;
 	int contents;
+	int index;
 
 	none = computed->display == CSS_DISPLAY_NONE;
 	contents = computed->display == CSS_DISPLAY_CONTENTS;
@@ -5529,6 +5618,11 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->font_size, sizeof(computed->font_size));
 	hash = svg_hash_bytes(hash, &computed->font_weight, sizeof(computed->font_weight));
 	hash = svg_hash_bytes(hash, &computed->generic_family, sizeof(computed->generic_family));
+	hash = svg_hash_bytes(hash, &computed->font_italic, sizeof(computed->font_italic));
+	hash = svg_hash_bytes(hash, &computed->family_count, sizeof(computed->family_count));
+	hash = svg_hash_bytes(hash, &computed->family_generics, sizeof(computed->family_generics));
+	for (index = 0; index < computed->family_count; index++)
+		hash = svg_hash_string(hash, computed->families[index]);
 	hash = svg_hash_bytes(hash, &computed->visibility, sizeof(computed->visibility));
 	hash = svg_hash_bytes(hash, &computed->stop_color, sizeof(computed->stop_color));
 	hash = svg_hash_bytes(hash, &computed->stop_opacity, sizeof(computed->stop_opacity));
@@ -5597,6 +5691,10 @@ page_svg_style_digest(
 	*kept = !run.computed;
 	if (!found)
 		return 0;
+
+	/* A picture with text is drawn again when the fonts it may pick from change. */
+	if (run.has_text)
+		hash = svg_hash_bytes(hash, &paint->font_serial, sizeof(paint->font_serial));
 
 	/* Succeeded: a digest that is never 0. */
 	return hash | 1U;
@@ -5824,6 +5922,8 @@ svg_digest_walk(
 			break;
 
 		/* The element's own. */
+		if (svg_name_is((struct dom_element *)child, "text"))
+			run->has_text = 1;
 		copy = NULL;
 		block = svg_css_of(run, (struct dom_element *)child, parent, &copy, &kept);
 		if (block != NULL) {
@@ -5871,6 +5971,8 @@ svg_digest_use(
 		return 0;
 
 	/* The target's copy and what is below it. */
+	if (svg_name_is(target, "text"))
+		run->has_text = 1;
 	run->uses[run->use_count] = use;
 	run->targets[run->use_count] = target;
 	run->use_count++;
