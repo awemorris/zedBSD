@@ -13,7 +13,9 @@
  * merged by the psABI rules; arguments then take registers in order, an
  * aggregate all in registers or all on the stack.  The frame is addressed
  * from rbp: callee-saved saves below it, then the slots, then the outgoing
- * argument area at rsp.
+ * argument area at rsp.  The saves are moves into the reserved frame, or, with
+ * the push-saves pass, pushes right after rbp; either way they sit at the same
+ * places.
  *
  * Procedure referenced: [X64] 1.0, 3.2.3 "Parameter Passing" (classification).
  *
@@ -94,8 +96,9 @@ static void x64_classify_complex(const struct ir_agg *agg, struct x64_classifica
 static unsigned x64_callee_saved_list(const struct cg_func *func, cg_reg *list);
 static uint64_t x64_layout_slots(struct cg_func *func, uint64_t save_bytes);
 static uint64_t x64_outgoing_area(const struct cg_func *func);
-static void x64_insert_prologue(struct cg_func *func, const cg_reg *saved, unsigned saved_count, uint64_t frame_size, uint64_t xmm_depth);
-static void x64_insert_epilogues(struct cg_func *func, const cg_reg *saved, unsigned saved_count, uint64_t xmm_depth);
+static int x64_allocates_stack(const struct cg_func *func);
+static void x64_insert_prologue(struct cg_func *func, const cg_reg *saved, unsigned saved_count, uint64_t frame_size, uint64_t xmm_depth, int push_saves);
+static void x64_insert_epilogues(struct cg_func *func, const cg_reg *saved, unsigned saved_count, uint64_t xmm_depth, int push_saves, int keeps_rsp);
 static int x64_ms_is_integer_aggregate(const struct ir_agg *agg);
 static void x64_ms_place_slot(struct x64_call_layout *layout, struct x64_arg_loc *loc, unsigned slot, unsigned size, int is_sse);
 static void x64_resolve_slots(struct cg_func *func, uint64_t outgoing);
@@ -535,6 +538,9 @@ x64_finish_frame(
 	uint64_t outgoing;
 	uint64_t frame_size;
 	uint64_t xmm_depth;
+	int push_saves;
+	int keeps_rsp;
+	int allocates;
 
 	/* Finds the preserved registers the allocation used, which the prologue has to save. */
 	saved_count = x64_callee_saved_list(func, saved);
@@ -568,9 +574,25 @@ x64_finish_frame(
 	if (frame_size > 0x7fffffffUL)
 		zc_internal_error(__FILE__, __LINE__, "frame larger than 2 GiB");
 
+	/* The push-saves pass saves the registers by push; a function of the Microsoft convention keeps the moves. */
+	push_saves = 0;
+	if ((func->passes & IR_PASS_PUSH_SAVES) != 0 && (func->target_flags & X64_FUNC_MS_ABI) == 0)
+		push_saves = 1;
+
+	/*
+	 * With nothing saved, nothing reserved and no stack allocation, rsp still
+	 * equals rbp at a return, and the pushed form can leave out the move back.
+	 */
+	keeps_rsp = 0;
+	if (push_saves != 0 && saved_count == 0 && frame_size == 0) {
+		allocates = x64_allocates_stack(func);
+		if (allocates == 0)
+			keeps_rsp = 1;
+	}
+
 	/* Opens the entry block and closes every return. */
-	x64_insert_prologue(func, saved, saved_count, frame_size, xmm_depth);
-	x64_insert_epilogues(func, saved, saved_count, xmm_depth);
+	x64_insert_prologue(func, saved, saved_count, frame_size, xmm_depth, push_saves);
+	x64_insert_epilogues(func, saved, saved_count, xmm_depth, push_saves, keeps_rsp);
 
 	/* Turns the slot operands into rbp offsets and points stack allocations above the arguments. */
 	x64_resolve_slots(func, outgoing);
@@ -1120,17 +1142,54 @@ x64_outgoing_area(
 	return largest;
 }
 
-/* Inserts the prologue: push rbp, set rbp, save registers, reserve the frame. */
+/* Returns 1 when the function allocates on the stack, so that rsp moves below the frame. */
+static int
+x64_allocates_stack(
+	const struct cg_func *func)
+{
+	const struct cg_block *block;
+	const struct cg_inst *inst;
+	uint32_t block_number;
+	uint32_t inst_number;
+
+	/* Every allocation, alloca or a variable length array, leaves an X64_ALLOCA_ADDR behind it. */
+	for (block_number = 0;
+	     block_number < cg_block_count(func);
+	     block_number++) {
+		block = cg_block_at(func, block_number);
+
+		for (inst_number = 0;
+		     inst_number < cg_inst_count(block);
+		     inst_number++) {
+			inst = cg_inst_at(block, inst_number);
+			if (inst->opcode == X64_ALLOCA_ADDR)
+				return 1;
+		}
+	}
+
+	/* rsp stays where the prologue left it. */
+	return 0;
+}
+
+/*
+ * Inserts the prologue: push rbp, set rbp, save registers, reserve the frame.
+ *
+ * With push_saves the registers are pushed first, saved[i] landing at
+ * -8(i+1)(%rbp) as the moves put it, and the reservation is the rest of the
+ * frame.
+ */
 static void
 x64_insert_prologue(
 	struct cg_func *func,
 	const cg_reg *saved,
 	unsigned saved_count,
 	uint64_t frame_size,
-	uint64_t xmm_depth)
+	uint64_t xmm_depth,
+	int push_saves)
 {
 	struct cg_block *block;
 	struct cg_inst *inst;
+	uint64_t reserve;
 	uint32_t position;
 	unsigned saved_number;
 	unsigned xmm_number;
@@ -1148,17 +1207,31 @@ x64_insert_prologue(
 	inst->op[1] = cg_opd_reg(X64_RSP, 8);
 	position++;
 
+	/* The pushes make the save part of the frame, which the subtraction then leaves out. */
+	reserve = frame_size;
+	if (push_saves != 0) {
+		for (saved_number = 0;
+		     saved_number < saved_count;
+		     saved_number++) {
+			inst = cg_insert(block, position, X64_PUSH, 1, NULL);
+			inst->op[0] = cg_opd_reg(saved[saved_number], 8);
+			position++;
+		}
+
+		reserve = frame_size - 8 * (uint64_t)saved_count;
+	}
+
 	/* Reserves the saves, the slots and the outgoing arguments below rbp; a frame of nothing needs no subtraction. */
-	if (frame_size != 0) {
+	if (reserve != 0) {
 		inst = cg_insert(block, position, X64_SUB, 2, NULL);
 		inst->op[0] = cg_opd_reg(X64_RSP, 8);
-		inst->op[1] = cg_opd_imm((int64_t)frame_size, 8);
+		inst->op[1] = cg_opd_imm((int64_t)reserve, 8);
 		position++;
 	}
 
 	/* Saves each preserved register the function uses just below the saved rbp, eight bytes each. */
 	for (saved_number = 0;
-	     saved_number < saved_count;
+	     push_saves == 0 && saved_number < saved_count;
 	     saved_number++) {
 		inst = cg_insert(block, position, X64_MOV, 2, NULL);
 		inst->op[0] = cg_opd_mem(X64_RBP, CG_REG_NONE, 1, -8 * (int64_t)(saved_number + 1), 8);
@@ -1179,13 +1252,21 @@ x64_insert_prologue(
 	}
 }
 
-/* Inserts an epilogue before every return. */
+/*
+ * Inserts an epilogue before every return.
+ *
+ * With push_saves and two registers or more, rsp is set to the lowest pushed
+ * one and they are popped; otherwise the registers are moved back and rsp is
+ * taken from rbp, which keeps_rsp leaves out when rsp already equals it.
+ */
 static void
 x64_insert_epilogues(
 	struct cg_func *func,
 	const cg_reg *saved,
 	unsigned saved_count,
-	uint64_t xmm_depth)
+	uint64_t xmm_depth,
+	int push_saves,
+	int keeps_rsp)
 {
 	struct cg_block *block;
 	struct cg_inst *inst;
@@ -1210,29 +1291,47 @@ x64_insert_epilogues(
 
 			/* Restores the preserved registers from their saves. */
 			position = inst_number;
-			for (xmm_number = 0;
-			     xmm_depth != 0 && xmm_number < X64_MS_SAVED_XMM_COUNT;
-			     xmm_number++) {
-				inst = cg_insert(block, position, X64_MOVAPS, 2, NULL);
-				inst->op[0] = cg_opd_reg(X64_XMM0 + X64_MS_FIRST_SAVED_XMM + xmm_number, 16);
-				inst->op[1] = cg_opd_mem(X64_RBP, CG_REG_NONE, 1, -(int64_t)xmm_depth + 16 * (int64_t)xmm_number, 16);
+			if (push_saves != 0 && saved_count >= 2) {
+				/* rsp goes to the last push, wherever stack allocations took it, and the pops run back up. */
+				inst = cg_insert(block, position, X64_LEA, 2, NULL);
+				inst->op[0] = cg_opd_reg(X64_RSP, 8);
+				inst->op[1] = cg_opd_mem(X64_RBP, CG_REG_NONE, 1, -8 * (int64_t)saved_count, 8);
 				position++;
-			}
 
-			for (saved_number = 0;
-			     saved_number < saved_count;
-			     saved_number++) {
-				inst = cg_insert(block, position, X64_MOV, 2, NULL);
-				inst->op[0] = cg_opd_reg(saved[saved_number], 8);
-				inst->op[1] = cg_opd_mem(X64_RBP, CG_REG_NONE, 1, -8 * (int64_t)(saved_number + 1), 8);
-				position++;
-			}
+				for (saved_number = saved_count;
+				     saved_number > 0;
+				     saved_number--) {
+					inst = cg_insert(block, position, X64_POP, 1, NULL);
+					inst->op[0] = cg_opd_reg(saved[saved_number - 1], 8);
+					position++;
+				}
+			} else {
+				for (xmm_number = 0;
+				     xmm_depth != 0 && xmm_number < X64_MS_SAVED_XMM_COUNT;
+				     xmm_number++) {
+					inst = cg_insert(block, position, X64_MOVAPS, 2, NULL);
+					inst->op[0] = cg_opd_reg(X64_XMM0 + X64_MS_FIRST_SAVED_XMM + xmm_number, 16);
+					inst->op[1] = cg_opd_mem(X64_RBP, CG_REG_NONE, 1, -(int64_t)xmm_depth + 16 * (int64_t)xmm_number, 16);
+					position++;
+				}
 
-			/* Drops the frame: rsp returns to the saved rbp, which is then restored. */
-			inst = cg_insert(block, position, X64_MOV, 2, NULL);
-			inst->op[0] = cg_opd_reg(X64_RSP, 8);
-			inst->op[1] = cg_opd_reg(X64_RBP, 8);
-			position++;
+				for (saved_number = 0;
+				     saved_number < saved_count;
+				     saved_number++) {
+					inst = cg_insert(block, position, X64_MOV, 2, NULL);
+					inst->op[0] = cg_opd_reg(saved[saved_number], 8);
+					inst->op[1] = cg_opd_mem(X64_RBP, CG_REG_NONE, 1, -8 * (int64_t)(saved_number + 1), 8);
+					position++;
+				}
+
+				/* Drops the frame: rsp returns to the saved rbp, which is then restored. */
+				if (keeps_rsp == 0) {
+					inst = cg_insert(block, position, X64_MOV, 2, NULL);
+					inst->op[0] = cg_opd_reg(X64_RSP, 8);
+					inst->op[1] = cg_opd_reg(X64_RBP, 8);
+					position++;
+				}
+			}
 
 			inst = cg_insert(block, position, X64_POP, 1, NULL);
 			inst->op[0] = cg_opd_reg(X64_RBP, 8);

@@ -4980,6 +4980,101 @@ test_branch_forms_end_to_end(void)
 	CHECK_U64(jump_length, 3);
 }
 
+/* Counts the lines of a file of the run directory that begin with a text. */
+static unsigned
+count_lines_in_run(
+	const char *name,
+	const char *beginning)
+{
+	char path[PATH_MAX_TEST];
+	struct zc_buf text;
+	const char *line;
+	const char *next;
+	size_t length;
+	unsigned count;
+	int different;
+
+	CHECK(strlen(run_directory) + strlen(name) + 2 < sizeof(path));
+	snprintf(path, sizeof(path), "%s/%s", run_directory, name);
+	read_text(path, &text);
+	length = strlen(beginning);
+	count = 0;
+	line = (const char *)text.data;
+	while (line != NULL && *line != '\0') {
+		different = strncmp(line, beginning, length);
+		if (different == 0)
+			count++;
+
+		next = strchr(line, '\n');
+		if (next != NULL)
+			next++;
+
+		line = next;
+	}
+
+	zc_buf_free(&text);
+
+	/* Succeeded: the number of such lines. */
+	return count;
+}
+
+/*
+ * Checks the push-saves pass through the program: __builtin_unwind_init saves
+ * every callee-saved register by push, and a variable length array keeps the
+ * move of rsp at the return.
+ */
+static void
+test_push_saves_end_to_end(void)
+{
+	static const char unwind[] =
+		"void keep(void)\n"
+		"{\n"
+		"\t__builtin_unwind_init();\n"
+		"}\n";
+	static const char array[] =
+		"void use(char *p);\n"
+		"void vla(int n)\n"
+		"{\n"
+		"\tchar a[n];\n"
+		"\tuse(a);\n"
+		"}\n";
+	static const char *const builds[] = {
+		"-S -O1 -fzcc-pass=push-saves -o unwind.s unwind.c",
+		"-S -O1 -o unwind1.s unwind.c",
+		"-S -O1 -fzcc-pass=push-saves -o vla.s vla.c"
+	};
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	unsigned count;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_push_saves_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	write_file_in_run("unwind.c", unwind);
+	write_file_in_run("vla.c", array);
+	for (index = 0; index < ZC_COUNTOF(builds); index++) {
+		snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /s -nostdinc %s > ps.out 2> ps.err", run_directory, host_bin, builds[index]);
+		status = run_command(command);
+		CHECK_I64(status, 0);
+	}
+
+	/* rbp and the five registers are pushed with the pass, rbp alone without it. */
+	count = count_lines_in_run("unwind.s", "\tpushq");
+	CHECK_U64(count, 6);
+	count = count_lines_in_run("unwind1.s", "\tpushq");
+	CHECK_U64(count, 1);
+
+	/* The array moves rsp, so the return takes it back from rbp. */
+	count = count_lines_in_run("vla.s", "\tmovq\t%rbp, %rsp");
+	CHECK(count >= 1);
+}
+
 /*
  * Checks where the cc program passes a struct whose alignment a typedef
  * lowered: the calling conventions place it by the natural alignment of the
@@ -6228,6 +6323,7 @@ main(void)
 	test_case_range_end_to_end();
 	test_zcc_list_end_to_end();
 	test_branch_forms_end_to_end();
+	test_push_saves_end_to_end();
 	test_lowered_typedef_passing_end_to_end();
 	test_extra_options_end_to_end();
 	test_relocatable_end_to_end();
