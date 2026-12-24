@@ -275,6 +275,64 @@
       enumerable: true, configurable: true
     });
   })();
+  // ---- Screen and screen.orientation
+  // What the viewport hook calls: the orientation object tells its listeners when the screen's shape has turned.
+  var screenTurned = function () {};
+  if (g.screen && g.Screen) (function () {
+    var screen = g.screen, proto = g.Screen.prototype, names = OBJECT_KEYS(proto), orientation = null, last = '', i;
+    var LOCKS = { __proto__: null, any: 1, natural: 1, landscape: 1, portrait: 1, 'portrait-primary': 1, 'portrait-secondary': 1, 'landscape-primary': 1, 'landscape-secondary': 1 };
+    var width = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, 'width').get), height = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, 'height').get);
+    // The members answer for the object of any window, which the registry knows, and refuse any other this.
+    function state(self, kind) {
+      var s = WEAK_MAP_GET(REGISTRY, self);
+      if (s === undefined || s.kind !== kind) throw new SAFE_TYPE_ERROR('Illegal invocation');
+      return s;
+    }
+    function checked(name, d) {
+      OBJECT_DEFINE_PROPERTY(proto, name, {
+        __proto__: null, get: function () { state(this, 'Screen'); return d.get ? REFLECT_APPLY(d.get, this, []) : d.value; }, enumerable: true, configurable: true
+      });
+    }
+    // The screen is never turned from its natural position (angle 0), so its shape alone names the orientation.
+    function type() { return height(screen) > width(screen) ? 'portrait-primary' : 'landscape-primary'; }
+    class ScreenOrientation extends EventTarget {
+      constructor() {
+        if (arguments[0] !== KEY) throw illegalConstructor('ScreenOrientation', new.target);
+        super();
+        WEAK_MAP_SET(REGISTRY, this, { kind: 'ScreenOrientation', type: type });
+      }
+      get angle() { state(this, 'ScreenOrientation'); return 0; }
+      get type() { return state(this, 'ScreenOrientation').type(); }
+      lock(orientation) {
+        var context = "Failed to execute 'lock' on 'ScreenOrientation': ", text;
+        try {
+          state(this, 'ScreenOrientation');
+          if (arguments.length < 1) throw contextTypeError(context, '1 argument required, but only 0 present.');
+          text = `${orientation}`;
+          if (!(text in LOCKS)) throw contextTypeError(context, "The provided value '" + text + "' is not a valid enum value of type OrientationLockType.");
+          throw new SAFE_DOM_EXCEPTION('screen.orientation.lock() is not available on this device.', 'NotSupportedError');
+        } catch (e) { return PROMISE_REJECT(e); }
+      }
+      unlock() { state(this, 'ScreenOrientation'); }
+    }
+    ownHandler(ScreenOrientation.prototype, 'change');
+    tag(ScreenOrientation, 'ScreenOrientation');
+    def(g, 'ScreenOrientation', ScreenOrientation);
+    for (i = 0; i < names.length; i++) checked(names[i], REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, names[i]));
+    WEAK_MAP_SET(REGISTRY, screen, { kind: 'Screen', orientation: function () {
+      if (orientation === null) { orientation = new ScreenOrientation(KEY); last = type(); }
+      return orientation;
+    } });
+    checked('orientation', { get: function () { return state(this, 'Screen').orientation(); } });
+    ownHandler(proto, 'change');
+    // There is one screen (undefined outside a secure context).
+    checked('isExtended', { get: function () { return secureContext() ? false : undefined; } });
+    screenTurned = function () {
+      if (orientation === null || type() === last) return;
+      last = type();
+      native.fire(orientation, new SAFE_EVENT('change'), 'change');
+    };
+  })();
   // ---- navigator.permissions: Permissions and PermissionStatus.  query() answers each name Chrome knows as Chrome answers it for a
   // page nobody gave a permission to (the state, and the name Chrome reports, which is its own for some), and refuses the names
   // Chrome refuses with Chrome's words.  The answer comes in a later task, as a browser's does (it asks its process).
