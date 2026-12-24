@@ -188,6 +188,9 @@ static int swap_absent;
 /* How many times the file was read. */
 static unsigned file_reads;
 
+/* Whether the file has no object, so that a private mapping reads its pages one by one. */
+static int file_uncached;
+
 /* The fake file, its object and the one cached page it has. */
 static struct file fake_file;
 static struct vm_object file_object;
@@ -236,6 +239,7 @@ static uintptr_t shared_key(struct vmspace *vm, size_t index);
 static void run_shared_split_unmap(void);
 static void run_shared_split_fixed(void);
 static void run_shared_split_file(void);
+static void run_file_split_uncached(void);
 static void run_shared_merge_offset(void);
 static void run_shared_sync(void);
 static void log_expect(unsigned index, enum hal_call call, hal_space_t space, uintptr_t address, size_t size, uint32_t prot);
@@ -318,6 +322,7 @@ static const struct test_case cases[] = {
 	{ "shared-split-unmap", run_shared_split_unmap },
 	{ "shared-split-fixed", run_shared_split_fixed },
 	{ "shared-split-file", run_shared_split_file },
+	{ "file-split-uncached", run_file_split_uncached },
 	{ "shared-merge-offset", run_shared_merge_offset },
 	{ "shared-sync", run_shared_sync },
 };
@@ -1032,7 +1037,7 @@ swap_read_page(
 }
 #endif
 
-/* The fake file holds one byte value throughout. */
+/* The fake file holds one byte value throughout, or the number of each page in it when it has no object. */
 ssize_t
 file_pread(
 	struct file *file,
@@ -1041,6 +1046,13 @@ file_pread(
 	off_t offset)
 {
 	CHECK(file == &fake_file);
+	if (file_uncached) {
+		CHECK(offset >= 0 && offset % (off_t)PAGE_SIZE == 0 && length <= PAGE_SIZE);
+		kern_memset(buffer, (int)(offset / (off_t)PAGE_SIZE), length);
+		file_reads++;
+		return (ssize_t)length;
+	}
+
 	CHECK(offset == 0 && length == TAIL_BYTES);
 	kern_memset(buffer, FILE_BYTE, length);
 	file_reads++;
@@ -1083,6 +1095,8 @@ vm_object_get_shared(
 	struct vm_object **result)
 {
 	CHECK(file == &fake_file);
+	if (file_uncached)
+		return ENODEV;
 	*result = &file_object;
 	return 0;
 }
@@ -2689,6 +2703,64 @@ run_shared_split_file(
 		error = vmspace_unmap(vm, BASE + shared_cuts[index] * PAGE_SIZE, PAGE_SIZE);
 		CHECK(error == 0);
 		shared_expect(vm, shared_cuts[index], (off_t)PAGE_SIZE);
+	}
+}
+
+/*
+ * A private mapping of a file with no object, which reads each page from the
+ * file by itself, keeps the place and the end of its data over a cut.  It
+ * starts inside the file, and its data ends inside its last page.
+ */
+static void
+run_file_split_uncached(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_region *region;
+	unsigned char value;
+	size_t data_size;
+	size_t index;
+	size_t page;
+	size_t cut;
+	int error;
+
+	file_uncached = 1;
+	data_size = (SHARED_PAGES - 1U) * PAGE_SIZE + TAIL_BYTES;
+	for (index = 0; index < sizeof(shared_cuts) / sizeof(shared_cuts[0]); index++) {
+		/* Cuts a new mapping before anything in it was touched. */
+		cut = shared_cuts[index];
+		vm = space_new();
+		error = vmspace_map_file(vm, BASE, SHARED_PAGES * PAGE_SIZE, HAL_SPACE_READ, &fake_file,
+		    (off_t)PAGE_SIZE, BASE, data_size, &region);
+		CHECK(error == 0);
+		CHECK(region->object == NULL);
+		error = vmspace_unmap(vm, BASE + cut * PAGE_SIZE, PAGE_SIZE);
+		CHECK(error == 0);
+
+		/* The part after the cut starts at its own place in the file. */
+		if (cut + 1U < SHARED_PAGES) {
+			region = region_of(vm, BASE + (cut + 1U) * PAGE_SIZE);
+			CHECK(region->start == BASE + (cut + 1U) * PAGE_SIZE);
+			CHECK(region->file_offset == (off_t)((cut + 2U) * PAGE_SIZE));
+		}
+
+		/* Each page left holds the file's page of its place. */
+		for (page = 0; page < SHARED_PAGES; page++) {
+			if (page == cut)
+				continue;
+			value = user_load(vm, BASE + page * PAGE_SIZE);
+			printf("page %u reads %u\n", (unsigned)page, (unsigned)value);
+			fflush(NULL);
+			CHECK(value == page + 1U);
+		}
+
+		/* The data still ends inside the last page, with zeroes after it. */
+		if (cut + 1U < SHARED_PAGES) {
+			value = user_load(vm, BASE + data_size - 1U);
+			CHECK(value == SHARED_PAGES);
+			value = user_load(vm, BASE + data_size);
+			CHECK(value == 0);
+		}
 	}
 }
 

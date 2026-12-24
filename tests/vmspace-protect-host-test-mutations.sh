@@ -124,6 +124,10 @@ MUTATIONS = [
      "region->backing == VM_BACKING_FILE &&\n\t\t    region->object != NULL &&",
      "region->backing == VM_BACKING_ANON &&\n\t\t    region->object != NULL &&",
      "an msync() leaves the file out"),
+    ("M21", UNMAP,
+     "(whole->backing == VM_BACKING_FILE ||\n\t     whole->object != NULL) &&",
+     "whole->object != NULL &&",
+     "the right part of a file mapping without an object starts at the whole one's offset"),
 ]
 
 bad = 0
