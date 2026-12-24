@@ -543,6 +543,7 @@ const struct net_response *net_request_response(const struct net_request *reques
  * Moves a request's response body into the caller's buffer (the caller
  * releases it); only its callback may, and the response's body is empty
  * afterwards.  Bytes the callback was already given stay where they are.
+ * The buffer is overwritten, so the caller passes an empty one.
  */
 void net_request_take_body(struct net_request *request, struct wb_buffer *body);
 const char *net_request_reason(const struct net_request *request);

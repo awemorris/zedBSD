@@ -159,7 +159,8 @@ struct page_pdf {
 	int noted;			/* the note says some pages could not be drawn */
 	int visible;			/* what the reader was last told */
 	double top;			/* the room above the box, in CSS pixels */
-	uint32_t wanted;		/* the page (from 1) the fragment asked for, not moved to yet; 0: none */
+	uint32_t wanted;		/* the page (from 1) the fragment asked for, held at the view's top; 0: none */
+	double wanted_at;		/* where the view was left for that page; below 0: not moved yet */
 
 	/* How the last list drew the pages, in device pixels. */
 	struct wb_pdf_tile_view shown;
@@ -667,6 +668,7 @@ view_fragment(
 		view_toolbar_hide(pdf, document);
 	if (page != 0U) {
 		pdf->wanted = page;
+		pdf->wanted_at = -1.0;
 		if (pdf->opened)
 			view_jump(pdf);
 	}
@@ -757,16 +759,16 @@ view_jump(
 	if (pdf->wanted == 0U || pdf->pages.shown == 0U)
 		return;
 	index = pdf->wanted - 1U;
-	pdf->wanted = 0U;
 	if (index >= pdf->pages.shown)
 		index = pdf->pages.shown - 1U;
 
-	/* The first page is the top of the document. */
+	/* The box starts top px down the document: moving by the place in the box shows the page's top below the bar. */
 	bind_window_scroll(pdf->window, &scroll_x, &scroll_y);
-	place = 0.0;
-	if (index != 0U)
-		place = pdf->top + wb_pdf_pages_place(&pdf->pages, index, 0.0);
+	place = wb_pdf_pages_place(&pdf->pages, index, 0.0);
 	bind_window_scroll_move(pdf->window, scroll_x, place);
+
+	/* Where the view was left (the move keeps it inside the document): the reader's scroll from there ends the hold. */
+	bind_window_scroll(pdf->window, &scroll_x, &pdf->wanted_at);
 }
 
 /* Takes a viewer's answers and the window's size, and writes what changed, keeping the place read. */
@@ -800,6 +802,10 @@ view_take(
 	fraction = 0.0;
 	if (anchored)
 		wb_pdf_pages_anchor(&pdf->pages, scroll_y - pdf->top, &page, &fraction);
+
+	/* The page a fragment asked for is held until the reader scrolls away from where the view was left for it. */
+	if (pdf->wanted != 0U && pdf->wanted_at >= 0.0 && fabs(scroll_y - pdf->wanted_at) >= 0.5)
+		pdf->wanted = 0U;
 
 	/* A window of another size or scale arranges the pages anew. */
 	bind_window_viewport_exact(pdf->window, &viewport, &height);
@@ -837,7 +843,7 @@ view_take(
 	if (pdf->listed && pdf->stale == 0)
 		pdf->stale = 1;
 
-	/* The page asked for, once the pages stand. */
+	/* The page asked for, once the pages stand, and again as their sizes come. */
 	view_jump(pdf);
 
 	/* The place read stays where it was in the window. */
