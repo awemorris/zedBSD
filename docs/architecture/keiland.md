@@ -762,21 +762,29 @@ many small ones does not make many times the draws.
 
 A group that filters, turns, blends or isolates what it holds is drawn into a
 picture of its own and composed (`paint/layer.c`). The Raspberry Pi cannot do
-the parts below. For each, the CPU renderer draws the group of the page (the
-outermost one around it) and the result is shown as an image, so only speed is
-lost:
+the parts below. For each, the CPU renderer draws a group and the result is
+shown as an image, so only speed is lost:
 
 - `blur` and a `drop-shadow` with a blur of more than 0: the blur's shader is
-  refused (both GPUs), and a group that holds such a group, at any depth, is
-  drawn by the CPU;
+  refused (both GPUs), and only the group that has them is drawn by the CPU; the
+  pictures of the groups around it stay the GPU's;
 - `mix-blend-mode` other than `normal` and `plus-lighter`: the blend's shader
-  is refused (both GPUs);
+  is refused (both GPUs), and the group of the page (the outermost one around
+  it) is drawn by the CPU, as is one that holds a group that blends and also
+  has such a blur (that group alone would not have the pixels under it);
 - `backdrop-filter` on the Pi 4: the shader that reads the page under it is
   refused there; the Pi 5 draws it on the GPU. On the Pi 4 a backdrop filter
   that is in no group has only its own rectangle drawn by the CPU.
 
+A group that no picture can be had for (pictures more than 8 deep, too many of
+them or of their passes in a frame, too large, or no memory for them) is drawn
+by the CPU alone in the same way, inside the pictures around it. When the CPU's
+picture has no memory either, or the group blends, its items are drawn without
+the filter or the blend.
+
 ### Checking the shaders and the drawing
 
+`BROWSER_GPU_DRAW=noblur` draws as a device that refuses the blur's shader,
 `BROWSER_GPU_DRAW=long` draws everything with the long shader, and
 `BROWSER_GPU_CHECK=1` draws each frame both ways and counts the pixels that
 differ. Three host tests cover the shaders:
