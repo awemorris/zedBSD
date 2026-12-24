@@ -502,7 +502,9 @@ struct dw_mmc_command {
 /*
  * One controller and the card in its slot.
  *
- * A unit is claimed by an attach and kept for the life of the system.
+ * A unit is claimed by an attach and kept for the life of the system.  It
+ * keeps the glue's description, so that the slot can be brought up again as
+ * a new disk after its card was taken out.
  * Its lock serializes the commands once the disk is published, since the
  * controller has one set of command registers; before that only the
  * attach touches it.
@@ -510,6 +512,9 @@ struct dw_mmc_command {
 struct dw_mmc_unit {
 	/* Whether the unit is claimed by an attach. */
 	int in_use;
+
+	/* The glue's description, copied by the claim. */
+	struct drv_dw_mmc_config config;
 
 	/* The mapped registers and the FIFO's data port in them. */
 	volatile uint8_t *registers;
@@ -579,6 +584,12 @@ struct dw_mmc_unit {
 
 	/* One command at a time. */
 	struct mutex lock;
+
+	/*
+	 * Nonzero once the lock is prepared, which the first claim of the
+	 * unit does; a lock that may be held is never prepared again.
+	 */
+	int lock_ready;
 
 	/*
 	 * Set once a failed run could not bring the card back to the
@@ -682,6 +693,9 @@ static int adapt_bus(struct dw_mmc_unit *unit, int write, uint64_t block, uint32
 static int tune_sample_phase(struct dw_mmc_unit *unit, uint64_t block, uint32_t count, uint8_t *data);
 static void set_sample_phase(struct dw_mmc_unit *unit, uint32_t phase);
 static int publish_disk(struct dw_mmc_unit *unit, unsigned unit_number);
+static int slot_has_card(const struct drv_dw_mmc_config *config);
+static void forget_card(struct dw_mmc_unit *unit);
+static int bring_up_card(struct dw_mmc_unit *unit);
 static void log_card(const struct dw_mmc_unit *unit);
 static const char *card_kind(const struct drv_dw_mmc_card *card);
 static int disk_submit(struct disk *disk, struct bio *bio);
@@ -694,7 +708,8 @@ static const struct disk_ops dw_mmc_disk_ops = {
 };
 
 /*
- * Brings up the card in a controller's slot and publishes it as a disk.
+ * Claims a controller, brings up the card in its slot and publishes it as a
+ * disk.
  *
  * Returns 0 with the disk, ENODEV when the slot is empty, EBUSY when every
  * unit is taken or the unit number is in use, or the errno of the step
@@ -706,7 +721,6 @@ drv_dw_mmc_attach(
 	struct disk **disk)
 {
 	struct dw_mmc_unit *unit;
-	int present;
 	int error;
 
 	/* Refuses a description without registers or a clock. */
@@ -725,68 +739,94 @@ drv_dw_mmc_attach(
 	/* Starts without a disk, which every failure below leaves. */
 	*disk = NULL;
 
-	/* Asks the slot whether a card is in; a slot without a detect pin has one. */
-	present = 1;
-	if (config->card_present != NULL) {
-		error = config->card_present(config->context, &present);
+	/* An empty slot has nothing to publish. */
+	error = slot_has_card(config);
+	if (error != 0)
+		return error;
+
+	/* Prepares the lock that serializes the commands, once for the unit's life. */
+	if (!unit->lock_ready) {
+		error = mutex_init(&unit->lock, LOCK_RANK_DISK, "dw-mmc");
 		if (error != 0)
 			return error;
+		unit->lock_ready = 1;
 	}
 
-	/* An empty slot has nothing to publish. */
-	if (present == 0)
-		return ENODEV;
-
-	/* Takes the unit and clears what an earlier failed attach left. */
+	/* Takes the unit, keeps the glue's description, and clears what an earlier failed attach left. */
 	unit->in_use = 1;
-	unit->disk = NULL;
-	unit->failed = 0;
-	unit->last_status = 0;
-	unit->command_classes = 0;
-	unit->bus_step = DW_MMC_BUS_AS_SET;
-	unit->data_path = DW_MMC_DATA_PIO;
-	unit->pio_reason = NULL;
+	unit->config = *config;
 	unit->dma = NULL;
 	unit->ring_ready = 0;
 	unit->bounce_ready = 0;
-	unit->dma_interrupts = 0;
-	unit->interrupt_driven = 0;
-	kern_memset(&unit->card, 0, sizeof(unit->card));
+	forget_card(unit);
 
-	/* Resets the controller and powers the card with its clock at 400 kHz. */
-	error = setup_controller(unit, config);
+	/* Brings the card up and publishes it; a unit that failed is free again. */
+	error = bring_up_card(unit);
 	if (error != 0) {
-		kern_logf("dw-mmc: controller %u unusable (%d)\n", config->unit, error);
 		release_dma_memory(unit);
 		unit->in_use = 0;
 		return error;
 	}
-
-	/* Brings the card from the idle state to the transfer state. */
-	error = start_card(unit);
-	if (error != 0) {
-		kern_logf("dw-mmc: card in slot %u unusable (%d, status %x)\n",
-			  config->unit,
-			  error,
-			  unit->last_status);
-		release_dma_memory(unit);
-		unit->in_use = 0;
-		return error;
-	}
-
-	/* Publishes the card. */
-	error = publish_disk(unit, config->unit);
-	if (error != 0) {
-		kern_logf("dw-mmc: disk for slot %u unavailable (%d)\n", config->unit, error);
-		release_dma_memory(unit);
-		unit->in_use = 0;
-		return error;
-	}
-
-	/* Writes what the card is to the boot log. */
-	log_card(unit);
 
 	/* Succeeded: the card is a disk. */
+	*disk = unit->disk;
+	return 0;
+}
+
+/*
+ * Brings up whatever card is in the slot of an attached controller as a new
+ * disk, after the disk of the card that was there has been destroyed.
+ *
+ * The DMA's memory the unit holds is used again.  Returns 0 with the disk,
+ * EINVAL or ENODEV for a unit that was never attached or an empty slot, or
+ * the errno of the step that failed; a failed call leaves no disk and may be
+ * repeated.
+ */
+int
+drv_dw_mmc_reattach(
+	unsigned unit_number,
+	struct disk **disk)
+{
+	struct dw_mmc_unit *unit;
+	int error;
+
+	/* Refuses nowhere to put the disk, or a unit that was never attached. */
+	if (disk == NULL)
+		return EINVAL;
+	if (unit_number >= DRV_DW_MMC_UNIT_MAX)
+		return ENODEV;
+	unit = &dw_mmc_units[unit_number];
+	if (!unit->in_use)
+		return ENODEV;
+
+	/* An empty slot has nothing to publish. */
+	*disk = NULL;
+	error = slot_has_card(&unit->config);
+	if (error != 0)
+		return error;
+
+	/*
+	 * Forgets the card that was there.  The old disk is gone, so no request
+	 * reaches the unit and its lock is not taken.
+	 */
+	forget_card(unit);
+
+	/*
+	 * Puts the sample phase back to what the glue found, before the first
+	 * command: the phase may have been tuned for the card that was there.
+	 */
+	if (unit->config.set_sample_phase != NULL) {
+		unit->set_sample_phase = unit->config.set_sample_phase;
+		unit->phase_context = unit->config.phase_context;
+		set_sample_phase(unit, unit->config.sample_phase);
+	}
+
+	/* Brings the card up and publishes it. */
+	error = bring_up_card(unit);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the card in the slot is a new disk. */
 	*disk = unit->disk;
 	return 0;
 }
@@ -814,6 +854,97 @@ drv_dw_mmc_card_info(
 
 	/* Succeeded: the card's description. */
 	*card = unit->card;
+	return 0;
+}
+
+/* Asks the slot whether a card is in; a slot without a detect pin has one. */
+static int
+slot_has_card(
+	const struct drv_dw_mmc_config *config)
+{
+	int present;
+	int error;
+
+	/* Asks the glue's detect pin. */
+	present = 1;
+	if (config->card_present != NULL) {
+		error = config->card_present(config->context, &present);
+		if (error != 0)
+			return error;
+	}
+
+	/* An empty slot has nothing to publish. */
+	if (present == 0)
+		return ENODEV;
+
+	/* Succeeded: a card is in, or the slot cannot tell. */
+	return 0;
+}
+
+/*
+ * Forgets what an earlier card, or an earlier attempt, left in the unit.
+ * The DMA's memory stays with the unit.
+ */
+static void
+forget_card(
+	struct dw_mmc_unit *unit)
+{
+	/* The disk, the failure and the bus of the card. */
+	unit->disk = NULL;
+	unit->failed = 0;
+	unit->last_status = 0;
+	unit->command_classes = 0;
+	unit->bus_step = DW_MMC_BUS_AS_SET;
+
+	/* How the data moves is chosen again. */
+	unit->data_path = DW_MMC_DATA_PIO;
+	unit->pio_reason = NULL;
+	unit->dma_interrupts = 0;
+	unit->interrupt_driven = 0;
+
+	/* What the attach found in the slot. */
+	kern_memset(&unit->card, 0, sizeof(unit->card));
+}
+
+/*
+ * Resets the controller, brings the card to the transfer state and publishes
+ * it as the unit's disk.  A failure is logged and reported; the caller gives
+ * back what it has to.
+ */
+static int
+bring_up_card(
+	struct dw_mmc_unit *unit)
+{
+	int error;
+
+	/* Resets the controller and powers the card with its clock at 400 kHz. */
+	error = setup_controller(unit, &unit->config);
+	if (error != 0) {
+		kern_logf("dw-mmc: controller %u unusable (%d)\n", unit->config.unit, error);
+		return error;
+	}
+
+	/* Brings the card from the idle state to the transfer state. */
+	error = start_card(unit);
+	if (error != 0) {
+		kern_logf("dw-mmc: card in slot %u unusable (%d, status %x)\n",
+			  unit->config.unit,
+			  error,
+			  unit->last_status);
+		return error;
+	}
+
+	/* Publishes the card. */
+	error = publish_disk(unit, unit->config.unit);
+	if (error != 0) {
+		kern_logf("dw-mmc: disk for slot %u unavailable (%d)\n", unit->config.unit, error);
+		return error;
+	}
+
+	/* Writes what the card is to the boot log. */
+	log_card(unit);
+
+	/* Succeeded: the card is a disk. */
 	return 0;
 }
 
@@ -1123,11 +1254,13 @@ select_data_path(
 		return;
 	}
 
-	/* Takes the DMA's device, ring and bounce buffer. */
-	error = prepare_dma_memory(unit, config->dma_coherent);
-	if (error != 0) {
-		unit->pio_reason = "DMA memory unavailable";
-		return;
+	/* Takes the DMA's device, ring and bounce buffer, which a unit keeps from one card to the next. */
+	if (!unit->ring_ready || !unit->bounce_ready) {
+		error = prepare_dma_memory(unit, config->dma_coherent);
+		if (error != 0) {
+			unit->pio_reason = "DMA memory unavailable";
+			return;
+		}
 	}
 
 	/* Brings the DMA engine to its idle state, pointing at the ring. */
@@ -3208,11 +3341,6 @@ publish_disk(
 	if (disk == NULL)
 		return ENOMEM;
 
-	/* Prepares the lock that serializes the commands. */
-	error = mutex_init(&unit->lock, LOCK_RANK_DISK, "dw-mmc");
-	if (error != 0)
-		return error;
-
 	/* Names the disk mmcblk<unit>; the unit number is one digit. */
 	disk->d_name[0] = 'm';
 	disk->d_name[1] = 'm';
@@ -3234,13 +3362,21 @@ publish_disk(
 	/* hw.diskstats lists the card as an SD/MMC disk. */
 	disk_set_stats_kind(disk, DISK_STATS_KIND_SDMMC);
 
-	/* Publishes the disk. */
+	/*
+	 * Names the disk in the unit before it is published: the events of a new
+	 * disk are read at once.
+	 */
+	unit->disk = disk;
+
+	/* Publishes the disk; a disk that could not be published is given back. */
 	error = disk_create(disk);
-	if (error != 0)
+	if (error != 0) {
+		unit->disk = NULL;
+		(void)disk_destroy(disk);
 		return error;
+	}
 
 	/* Succeeded: the card is a published disk. */
-	unit->disk = disk;
 	return 0;
 }
 

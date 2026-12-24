@@ -41,8 +41,8 @@
 /* The page size of a request given as pages, which this test does not send. */
 #define KERN_PAGE_SIZE 4096U
 
-/* The kernel's C functions the driver uses are the host's. */
-#define kern_malloc malloc
+/* The kernel's C functions the driver uses are the host's; the allocations are counted. */
+#define kern_malloc count_malloc
 #define kern_free free
 #define kern_memcmp memcmp
 #define kern_memcpy memcpy
@@ -196,12 +196,22 @@ static int trace;
 /* The disk the driver allocates. */
 static struct disk fake_disk;
 
+/* The disk slots taken and not given back, and whether publishing fails. */
+static int live_disks;
+static int create_fails;
+
+/* How often the driver prepared a lock and took memory. */
+static unsigned mutex_init_count;
+static unsigned malloc_count;
+
 /* How many checks failed. */
 static int failures;
 
 bool kern_rtc_read_counter(uint64_t *counter, uint64_t *frequency_hz);
 struct disk *disk_alloc(void);
 int disk_create(struct disk *disk);
+int disk_destroy(struct disk *disk);
+void *count_malloc(size_t size);
 void disk_set_stats_kind(struct disk *disk, int kind);
 void disk_media_gone(struct disk *disk);
 void *kern_pmem_to_kernel(uint64_t address);
@@ -240,6 +250,8 @@ static void test_other_card(void);
 static void test_other_maker(void);
 static void check_refused_card(uint32_t serial, uint32_t maker);
 static void test_no_card(void);
+static void test_reattach(void);
+static void test_publish_failure(void);
 static void pack_csd(const uint8_t csd[CSD_BYTES], uint32_t response[CSD_WORDS]);
 static void make_csd_v1(uint32_t device_size, uint32_t multiplier, uint32_t block_length, uint32_t response[CSD_WORDS]);
 static void make_csd_v2(uint32_t device_size, uint32_t response[CSD_WORDS]);
@@ -317,6 +329,10 @@ main(
 	test_other_maker();
 	test_no_card();
 
+	/* Runs the tests of bringing up the slot again as a new disk. */
+	test_reattach();
+	test_publish_failure();
+
 	/* Reports the failed checks. */
 	if (failures != 0) {
 		fprintf(stderr, "sdhci-host-test: FAIL (%d)\n", failures);
@@ -356,20 +372,50 @@ disk_alloc(
 {
 	/* The disk starts empty. */
 	memset(&fake_disk, 0, sizeof(fake_disk));
+	live_disks++;
 
 	/* Succeeded: the disk. */
 	return &fake_disk;
 }
 
-/* Publishes the disk, which the test has nothing to do for. */
+/* Publishes the disk, which the test has nothing to do for, or refuses it. */
 int
 disk_create(
 	struct disk *disk)
 {
-	(void)disk;
+	/* The unit names the disk before it is published. */
+	check(sdhci_units[0].disk == disk, "the unit names the disk it publishes");
+	if (create_fails)
+		return ENOSPC;
 
 	/* Succeeded. */
 	return 0;
+}
+
+/* Gives the disk slot back. */
+int
+disk_destroy(
+	struct disk *disk)
+{
+	check(disk == &fake_disk, "the slot given back is the disk's");
+	live_disks--;
+
+	/* Succeeded. */
+	return 0;
+}
+
+/* Takes memory and counts the take. */
+void *
+count_malloc(
+	size_t size)
+{
+	void *memory;
+
+	malloc_count++;
+	memory = malloc(size);
+
+	/* Succeeded or not: the memory. */
+	return memory;
 }
 
 /* Records the statistics kind, which the test does not check. */
@@ -429,6 +475,7 @@ mutex_init(
 
 	/* The lock starts free. */
 	lock->held = 0;
+	mutex_init_count++;
 
 	/* Succeeded. */
 	return 0;
@@ -1294,6 +1341,87 @@ test_no_card(
 
 	/* Leaves the unit working. */
 	leave_card_working();
+}
+
+/*
+ * A slot brought up again is a new disk whatever card it holds, and the
+ * card of the old disk is not looked for.  An empty slot gives no disk.
+ */
+static void
+test_reattach(
+	void)
+{
+	static uint8_t data[4U * 512U];
+	struct disk *disk;
+	struct bio bio;
+	int error;
+
+	/* Brings up another card than the one of the first disk. */
+	insert_card(2U, 4U);
+	disk = NULL;
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == 0 && disk == &fake_disk, "reattach: another card is a new disk");
+	check(strcmp(fake_disk.d_name, "mmcblk0") == 0, "reattach: the disk is mmcblk0");
+	check(sdhci_units[0].failed == 0, "reattach: the unit is not failed");
+	fill_pattern(data, 4U, 8U);
+	error = submit(BIO_WRITE, 800U, 4U, data, &bio);
+	check(error == 0 && memcmp(card_data + 800U * 512U, data, sizeof(data)) == 0,
+	      "reattach: the new disk writes to the new card");
+
+	/* An empty slot gives nothing, and a later try with a card succeeds. */
+	card_inserted = 0;
+	disk = &fake_disk;
+	error = drv_sdhci_reattach(0, &disk);
+	check(error != 0 && disk == NULL, "reattach: an empty slot gives no disk");
+	check(sdhci_units[0].disk == NULL, "reattach: an empty slot leaves the unit without a disk");
+	insert_card(1U, 3U);
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == 0 && disk == &fake_disk, "reattach: the card put back is a new disk");
+
+	/* A unit that was never attached has nothing to bring up again. */
+	error = drv_sdhci_reattach(1, &disk);
+	check(error == ENODEV, "reattach: a unit never attached is refused");
+	error = drv_sdhci_reattach(DRV_SDHCI_UNIT_MAX, &disk);
+	check(error == ENODEV, "reattach: a unit outside the table is refused");
+}
+
+/*
+ * A disk that cannot be published is given back, and the lock and the
+ * staging are prepared once however often the slot is brought up.
+ */
+static void
+test_publish_failure(
+	void)
+{
+	struct disk *disk;
+	unsigned locks;
+	unsigned memory;
+	int live;
+	int error;
+	unsigned attempt;
+
+	/* The counts as the first attach left them. */
+	locks = mutex_init_count;
+	memory = malloc_count;
+	live = live_disks;
+
+	/* A full disk table, many times over, takes no slot and prepares nothing again. */
+	create_fails = 1;
+	for (attempt = 0; attempt < 10U; attempt++) {
+		disk = &fake_disk;
+		error = drv_sdhci_reattach(0, &disk);
+		check(error == ENOSPC && disk == NULL, "publish failure: the error is reported");
+		check(sdhci_units[0].disk == NULL, "publish failure: the unit keeps no disk");
+	}
+
+	create_fails = 0;
+	check(live_disks == live, "publish failure: every slot is given back");
+	check(mutex_init_count == locks && locks == 1U, "publish failure: the lock is prepared once");
+	check(malloc_count == memory && memory == 1U, "publish failure: the staging is taken once");
+
+	/* The disk can be published afterwards. */
+	error = drv_sdhci_reattach(0, &disk);
+	check(error == 0 && disk == &fake_disk, "publish failure: a later publication succeeds");
 }
 
 /*

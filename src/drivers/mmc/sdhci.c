@@ -334,6 +334,12 @@ struct sdhci_unit {
 	struct mutex lock;
 
 	/*
+	 * Nonzero once the lock is prepared, which the first claim of the
+	 * unit does; a lock that may be held is never prepared again.
+	 */
+	int lock_ready;
+
+	/*
 	 * Set once a failed transfer could neither be recovered nor the card
 	 * initialized again.  Every later transfer fails at once instead of
 	 * waiting out its deadlines, so a sync or a shutdown that meets a dead
@@ -374,6 +380,7 @@ static int start_deadline(uint64_t microseconds, uint64_t *deadline);
 static int deadline_passed(uint64_t deadline);
 static void pause_microseconds(unsigned microseconds);
 static void report_card_detect(const struct drv_sdhci_config *config);
+static int bring_up_card(struct sdhci_unit *unit);
 static int controller_init(struct sdhci_unit *unit);
 static int set_clock(struct sdhci_unit *unit, uint64_t target);
 static void read_long_response(const struct sdhci_unit *unit, uint32_t response[RESPONSE_WORDS]);
@@ -402,7 +409,8 @@ static const struct disk_ops sd_ops = {
 };
 
 /*
- * Brings up the card in a controller's slot and publishes it as a disk.
+ * Claims a controller, brings up the card in its slot and publishes it as a
+ * disk.
  *
  * Returns 0 with the disk, EBUSY when the unit number is outside the table
  * or already in use, or the errno of the step that failed; a failed attach
@@ -414,10 +422,6 @@ drv_sdhci_attach(
 	struct disk **disk)
 {
 	struct sdhci_unit *unit;
-	uint32_t capabilities;
-	uint32_t present;
-	uint32_t status;
-	uint16_t version;
 	int error;
 
 	/* Refuses a description without registers, or nowhere to put the disk. */
@@ -455,58 +459,72 @@ drv_sdhci_attach(
 	if (unit->max_clock_hz == 0)
 		unit->max_clock_hz = SD_DEFAULT_CLOCK_HZ;
 
+	/* Prepares the lock that serializes the unit's commands, once for the unit's life. */
+	if (!unit->lock_ready) {
+		error = mutex_init(&unit->lock, LOCK_RANK_DISK, "sdhci");
+		if (error != 0)
+			return error;
+		unit->lock_ready = 1;
+	}
+
 	/* Writes what the slot's card detect says to the boot log. */
 	report_card_detect(config);
 
-	/* Reads what the controller advertises. */
-	capabilities = read_register32(unit, REG_CAPABILITIES);
-	present = read_register32(unit, REG_PRESENT);
-	version = read_register16(unit, REG_HOST_VERSION);
-
-	/* Keeps the capabilities for the card's description and the version for the clock divisor. */
-	unit->card.capabilities = capabilities;
-	unit->card.rca = 0;
-	unit->card.high_capacity = 0;
-	unit->card.block_count = SD_UNKNOWN_BLOCK_COUNT;
-	unit->card.bus_width = 1U;
-	unit->card.card_clock = 0;
-	unit->spec_version = (unsigned)(version & 0xffU);
-
-	/* Writes the controller's address and what it advertises to the boot log. */
-	kern_logf("sdhci: base=%p caps=%x present=%x version=%x\n",
-		  (void *)(uintptr_t)unit->physical_base,
-		  capabilities,
-		  present,
-		  (unsigned)version);
-
-	/* Resets the controller and brings the card to the transfer state. */
-	error = controller_init(unit);
-	if (error != 0) {
-		status = read_register32(unit, REG_INT_STATUS);
-		present = read_register32(unit, REG_PRESENT);
-		kern_logf("sdhci: init error=%u status=%x present=%x\n",
-			  (unsigned)error,
-			  status,
-			  present);
-
-		/* Failed: the card did not come up. */
-		return error;
-	}
-
-	/* Publishes the card as a disk. */
-	error = publish_disk(unit);
+	/* Brings the card up and publishes it. */
+	error = bring_up_card(unit);
 	if (error != 0)
 		return error;
 
-	/* Writes how the card is addressed to the boot log. */
-	if (unit->card.high_capacity) {
-		kern_logf("sdhci: %s ready (block addressing)\n", unit->disk->d_name);
-	} else {
-		kern_logf("sdhci: %s ready (byte addressing)\n", unit->disk->d_name);
-	}
-
 	/* Succeeded: the unit is taken and the card is a disk. */
 	unit->attached = 1;
+	*disk = unit->disk;
+	return 0;
+}
+
+/*
+ * Brings up whatever card is in the slot of an attached controller as a new
+ * disk, after the disk of the card that was there has been destroyed.
+ *
+ * The new disk is a new object even when the card is the one that was there:
+ * its identity is not compared with the old disk's.  Returns 0 with the disk,
+ * EINVAL or ENODEV for a unit that was never attached, or the errno of the
+ * step that failed; a failed call leaves no disk and may be repeated.
+ */
+int
+drv_sdhci_reattach(
+	unsigned unit_number,
+	struct disk **disk)
+{
+	struct sdhci_unit *unit;
+	int error;
+
+	/* Refuses nowhere to put the disk, or a unit that was never attached. */
+	if (disk == NULL)
+		return EINVAL;
+	if (unit_number >= DRV_SDHCI_UNIT_MAX)
+		return ENODEV;
+	unit = &sdhci_units[unit_number];
+	if (!unit->attached)
+		return ENODEV;
+
+	/*
+	 * Forgets the card that was there.  The old disk is gone, so no request
+	 * reaches the unit and its lock is not taken; with no disk, the card's
+	 * identity is not compared.
+	 */
+	*disk = NULL;
+	unit->disk = NULL;
+	unit->transfer_mode = 0;
+	unit->block_size = 0;
+	unit->failed = 0;
+	unit->last_error_status = 0;
+
+	/* Brings the card up and publishes it. */
+	error = bring_up_card(unit);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the card in the slot is a new disk. */
 	*disk = unit->disk;
 	return 0;
 }
@@ -764,6 +782,71 @@ report_card_detect(
 	/* Reports an empty slot; the initialization below shows whether it is. */
 	if (present == 0)
 		kern_logf("sdhci: card detect says absent\n");
+}
+
+/*
+ * Reads what the controller advertises, brings the card to the transfer
+ * state and publishes it as the unit's disk.
+ */
+static int
+bring_up_card(
+	struct sdhci_unit *unit)
+{
+	uint32_t capabilities;
+	uint32_t present;
+	uint32_t status;
+	uint16_t version;
+	int error;
+
+	/* Reads what the controller advertises. */
+	capabilities = read_register32(unit, REG_CAPABILITIES);
+	present = read_register32(unit, REG_PRESENT);
+	version = read_register16(unit, REG_HOST_VERSION);
+
+	/* Keeps the capabilities for the card's description and the version for the clock divisor. */
+	unit->card.capabilities = capabilities;
+	unit->card.rca = 0;
+	unit->card.high_capacity = 0;
+	unit->card.block_count = SD_UNKNOWN_BLOCK_COUNT;
+	unit->card.bus_width = 1U;
+	unit->card.card_clock = 0;
+	unit->spec_version = (unsigned)(version & 0xffU);
+
+	/* Writes the controller's address and what it advertises to the boot log. */
+	kern_logf("sdhci: base=%p caps=%x present=%x version=%x\n",
+		  (void *)(uintptr_t)unit->physical_base,
+		  capabilities,
+		  present,
+		  (unsigned)version);
+
+	/* Resets the controller and brings the card to the transfer state. */
+	error = controller_init(unit);
+	if (error != 0) {
+		status = read_register32(unit, REG_INT_STATUS);
+		present = read_register32(unit, REG_PRESENT);
+		kern_logf("sdhci: init error=%u status=%x present=%x\n",
+			  (unsigned)error,
+			  status,
+			  present);
+
+		/* Failed: the card did not come up. */
+		return error;
+	}
+
+	/* Publishes the card as a disk. */
+	error = publish_disk(unit);
+	if (error != 0)
+		return error;
+
+	/* Writes how the card is addressed to the boot log. */
+	if (unit->card.high_capacity) {
+		kern_logf("sdhci: %s ready (block addressing)\n", unit->disk->d_name);
+	} else {
+		kern_logf("sdhci: %s ready (byte addressing)\n", unit->disk->d_name);
+	}
+
+	/* Succeeded: the card is a disk. */
+	return 0;
 }
 
 /*
@@ -1855,9 +1938,6 @@ publish_disk(
 	if (disk == NULL)
 		return ENOMEM;
 
-	/* Prepares the lock that serializes the unit's commands. */
-	(void)mutex_init(&unit->lock, LOCK_RANK_DISK, "sdhci");
-
 	/* Names the disk after the unit; the table holds fewer than ten units. */
 	disk->d_name[0] = 'm';
 	disk->d_name[1] = 'm';
@@ -1876,24 +1956,35 @@ publish_disk(
 	disk->d_ops = &sd_ops;
 	disk->d_data = unit;
 
-	/* Takes page lists when a run can be staged; without the staging only buffers come. */
-	unit->staging = kern_malloc((size_t)SD_RUN_BLOCKS * SD_BLOCK_BYTES);
+	/*
+	 * Takes page lists when a run can be staged; without the staging only
+	 * buffers come.  The staging is taken once and kept for the disks to
+	 * come.
+	 */
+	if (unit->staging == NULL)
+		unit->staging = kern_malloc((size_t)SD_RUN_BLOCKS * SD_BLOCK_BYTES);
 	if (unit->staging != NULL)
 		disk->d_flags |= DISK_PAGE_VECTOR;
 
 	/* Lists the card in the disk statistics as an SD/MMC disk. */
 	disk_set_stats_kind(disk, DISK_STATS_KIND_SDMMC);
 
-	/* Publishes the disk; a disk that could not be published gives the staging back. */
+	/*
+	 * Names the disk in the unit before it is published: the events of a new
+	 * disk are read at once, and the unit must compare the identity of the
+	 * card for it from then on.
+	 */
+	unit->disk = disk;
+
+	/* Publishes the disk; a disk that could not be published is given back. */
 	error = disk_create(disk);
 	if (error != 0) {
-		kern_free(unit->staging);
-		unit->staging = NULL;
+		unit->disk = NULL;
+		(void)disk_destroy(disk);
 		return error;
 	}
 
 	/* Succeeded: the unit's disk is published. */
-	unit->disk = disk;
 	return 0;
 }
 
