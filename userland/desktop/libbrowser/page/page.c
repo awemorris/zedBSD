@@ -73,6 +73,9 @@ static uint64_t page_paint_next;
 #define PAGE_STYLE_ARENA_MAX	(32ULL * 1024ULL * 1024ULL)
 #define PAGE_STYLE_KEPT_MAX	100000ULL
 
+/* The slack of the tree of a frame's document (layout_build_reusing's): smaller than the page's own, as every frame the page keeps has its tree. */
+#define PAGE_FRAME_REUSE_SLACK	((size_t)4 << 20)
+
 struct page_layout_args {
 	struct page *page;
 	int width;
@@ -3006,7 +3009,7 @@ page_layout_work(
 	css_engine_set_container_lookup(page->css, page_container_size, page);
 	css_engine_container_lookups_clear(page->css);
 	page->cache.layouts++;
-	error = layout_build_reusing(&page->layout, previous, page_cache_mode() != PAGE_CACHE_OFF, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height, layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL);
+	error = layout_build_reusing(&page->layout, previous, page_cache_mode() != PAGE_CACHE_OFF, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height, layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL, LAYOUT_REUSE_SLACK);
 	page->laid_out = 1;
 	page->layout.image_variant = page_image_variant;
 	page->layout.frame_paint = page_frame_paint;
@@ -3088,7 +3091,7 @@ page_layout_work(
 			css_engine_forget_styles(page->css);
 		}
 		page->cache.layouts++;
-		error = layout_build_reusing(&page->layout, again, page_cache_mode() != PAGE_CACHE_OFF, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height, layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL);
+		error = layout_build_reusing(&page->layout, again, page_cache_mode() != PAGE_CACHE_OFF, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height, layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL, LAYOUT_REUSE_SLACK);
 		page->layout.image_variant = page_image_variant;
 		page->layout.frame_paint = page_frame_paint;
 		page->layout.frame_remote = page_frame_remote;
@@ -3990,7 +3993,7 @@ page_tree_work(
 	serial = css_engine_serial(args->engine);
 	layout_serial_enter();
 	error = layout_build_reusing(args->tree, args->previous, args->cached, args->engine, &args->page->text, args->document, page_image_of, page_image_by_url,
-	    args->page, args->width, args->height, args->scroll_x, args->scroll_y, args->transition);
+	    args->page, args->width, args->height, args->scroll_x, args->scroll_y, args->transition, PAGE_FRAME_REUSE_SLACK);
 
 	/* Told before the sizes settle: a pass after this one makes its tree with none of the previous one. */
 	args->took = args->previous != NULL && args->tree->reuse_boxes != 0U;
@@ -4071,7 +4074,7 @@ page_tree_settle(
 		}
 		memset(args->tree, 0, sizeof(*args->tree));
 		error = layout_build_reusing(args->tree, NULL, args->cached, args->engine, &args->page->text, args->document, page_image_of, page_image_by_url,
-		    args->page, args->width, args->height, args->scroll_x, args->scroll_y, args->transition);
+		    args->page, args->width, args->height, args->scroll_x, args->scroll_y, args->transition, PAGE_FRAME_REUSE_SLACK);
 		layout_release(&old);
 		if (error != 0)
 			return error;

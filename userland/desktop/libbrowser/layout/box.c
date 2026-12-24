@@ -154,8 +154,8 @@ static int box_unskip_apart(const struct layout_box *box, int depth);
 static int box_unskip_above(struct css_engine *css, struct dom_element *element, struct css_style **out, int *depth);
 static int box_unskip_within(struct layout_tree *tree, struct css_engine *css, const struct layout_box *holder, int *made);
 static void box_document_measure(struct layout_tree *tree);
-static void box_tree_open(struct layout_tree *tree, const struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, int unskip);
-static int box_build_tree(struct layout_tree *tree, const struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, int unskip);
+static void box_tree_open(struct layout_tree *tree, const struct layout_tree *previous, size_t slack, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, int unskip);
+static int box_build_tree(struct layout_tree *tree, const struct layout_tree *previous, size_t slack, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, int unskip);
 
 /* The number the next tree gets (boxes carry the number of the tree that made them). */
 static uint64_t box_serial;
@@ -168,12 +168,13 @@ static void box_late_abort_read(void *argument);
 
 /*
  * Starts an empty tree for a viewport of width by height pixels, for the boxes of a document (box_build_tree takes the
- * boxes of previous where nothing changed; unskip makes the content of the boxes with content-visibility hidden too).
+ * boxes of previous where nothing changed, within slack; unskip makes the content of the boxes with content-visibility hidden too).
  */
 static void
 box_tree_open(
 	struct layout_tree *tree,
 	const struct layout_tree *previous,
+	size_t slack,
 	int cached,
 	struct css_engine *css,
 	struct text_system *text,
@@ -212,7 +213,7 @@ box_tree_open(
 	tree->trace = layout_trace_enabled();
 	tree->construct_profile = layout_profile_on();
 	if (previous != NULL && !css_engine_orders_content(css))
-		(void)layout_reuse_open(tree, previous);
+		(void)layout_reuse_open(tree, previous, slack);
 	css_engine_set_viewport(css, (float)width / css_engine_base_zoom(css), (float)height / css_engine_base_zoom(css));
 }
 
@@ -251,6 +252,7 @@ static int
 box_build_tree(
 	struct layout_tree *tree,
 	const struct layout_tree *previous,
+	size_t slack,
 	int cached,
 	struct css_engine *css,
 	struct text_system *text,
@@ -280,7 +282,7 @@ box_build_tree(
 	/* Starts an empty tree for the viewport. */
 	begun = layout_profile_now();
 	layout_profile_build_begin();
-	box_tree_open(tree, previous, cached, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition, unskip);
+	box_tree_open(tree, previous, slack, cached, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition, unskip);
 
 	/* The styles may be computed ahead of the walk that builds the boxes; without memory for it the walk computes them itself. */
 	error = layout_ahead_open(css, document, LAYOUT_AHEAD_BUILD, image_lookup != NULL, unskip, &tree->ahead);
@@ -445,7 +447,8 @@ layout_build_reusing(
 	int height,
 	layout_unit scroll_x,
 	layout_unit scroll_y,
-	const struct layout_transition *transition)
+	const struct layout_transition *transition,
+	size_t slack)
 {
 	int error;
 
@@ -454,7 +457,7 @@ layout_build_reusing(
 		previous->stack_kept = 0;
 
 	/* The tree, then the index of the previous one goes. */
-	error = box_build_tree(tree, previous, cached, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition, 0);
+	error = box_build_tree(tree, previous, slack, cached, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition, 0);
 	layout_reuse_close(tree);
 
 	/* The boxes taken are the tree's own now. */
@@ -489,7 +492,7 @@ layout_build_unskipped(
 {
 	int error;
 
-	error = box_build_tree(tree, NULL, 0, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition, 1);
+	error = box_build_tree(tree, NULL, 0U, 0, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition, 1);
 	layout_reuse_close(tree);
 	tree->stats_bytes = wb_arena_bytes(&tree->arena);
 	wb_stats_memory_add(WB_MEMORY_LAYOUT, (int64_t)tree->stats_bytes);
@@ -532,7 +535,7 @@ layout_build_unskipped_within(
 		return 0;
 
 	/* The tree, then the boxes; the counters are only in scope while they are built. */
-	box_tree_open(tree, NULL, 0, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, NULL, 1);
+	box_tree_open(tree, NULL, 0U, 0, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, NULL, 1);
 	error = box_unskip_within(tree, css, holder, made);
 	free(tree->counters);
 	tree->counters = NULL;
@@ -949,7 +952,7 @@ layout_build(
 	layout_unit scroll_y,
 	const struct layout_transition *transition)
 {
-	return layout_build_reusing(tree, NULL, 0, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition);
+	return layout_build_reusing(tree, NULL, 0, css, text, document, image_lookup, url_lookup, image_context, width, height, scroll_x, scroll_y, transition, 0U);
 }
 
 /*
