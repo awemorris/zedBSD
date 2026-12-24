@@ -419,8 +419,9 @@ page_is_editing(
  * Does what a key does in the focused text control: types its text, or
  * moves the caret or deletes (Backspace, Delete, the arrows, Home, End;
  * with Control, Backspace and Delete take a word; Enter in a textarea
- * starts a new line).  *handled says whether the key was the control's;
- * the others keep their default action.
+ * starts a new line).  Without a control, the focused editing host takes it
+ * (editing.c).  *handled says whether the key was one of theirs; the others
+ * keep their default action.
  */
 int
 page_edit_key(
@@ -435,11 +436,17 @@ page_edit_key(
 	int edit;
 	int error;
 
-	/* Only a text control with the focus takes keys. */
+	/* Only a text control or an editing host with the focus takes keys. */
 	*handled = 0;
 	element = form_editable(page);
-	if (element == NULL)
+	if (element == NULL) {
+		error = page_editing_key(page, key, text, modifiers, handled);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the host's key is carried out, or nobody's. */
 		return 0;
+	}
 
 	/* A key held with Control, Alt or Meta is a command, not typing. */
 	typing = text != NULL && text[0] != '\0';

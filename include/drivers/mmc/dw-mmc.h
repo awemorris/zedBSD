@@ -24,9 +24,11 @@ struct disk;
  *
  * The glue has mapped the registers and switched the controller's clocks,
  * reset and pins on before it hands the controller over; the driver only
- * talks to the controller and the card behind it.  The structure is read
- * during the attach and not kept.  Every field the board does not set must
- * be zero, so the glue clears the structure before it fills it in.
+ * talks to the controller and the card behind it.  The attach keeps a copy
+ * of the structure, which a later bring-up of the slot uses; the registers,
+ * the hooks and their contexts must therefore stay valid.  Every field the
+ * board does not set must be zero, so the glue clears the structure before it
+ * fills it in.
  */
 struct drv_dw_mmc_config {
 	/* The controller's registers, mapped as device memory. */
@@ -143,6 +145,18 @@ struct drv_dw_mmc_card {
 };
 
 int drv_dw_mmc_attach(const struct drv_dw_mmc_config *config, struct disk **disk);
+
+/*
+ * Brings up the card in the slot of an attached unit as a new disk; the disk
+ * the unit published before must have been destroyed.
+ */
+int drv_dw_mmc_reattach(unsigned unit, struct disk **disk);
+
+/*
+ * Asks whether the card the unit published is still in: 0, ENXIO when it is
+ * gone for good and every later request fails, or ENODEV.
+ */
+int drv_dw_mmc_check(unsigned unit);
 int drv_dw_mmc_card_info(unsigned unit, struct drv_dw_mmc_card *card);
 
 #endif

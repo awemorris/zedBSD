@@ -780,10 +780,8 @@ mapping_prot(
 {
 	uint32_t prot;
 
-	prot = page->region->prot;
-
-	if (page->flags & VM_MAPPING_COW)
-		prot &= ~HAL_SPACE_WRITE;
+	/* Takes write from a page a store still has to fault on. */
+	prot = vm_mapping_prot(page, page->region->prot);
 
 	return prot;
 }
@@ -1048,6 +1046,7 @@ unmap_backing_ptes(
 	struct vm_page *page;
 	int error;
 	uint32_t flags;
+	uint32_t prot;
 	uint32_t readonly;
 
 	error = 0;
@@ -1069,24 +1068,9 @@ unmap_backing_ptes(
 		if ((page->flags & VM_MAPPING_MAPPED) == 0)
 			continue;
 
-		readonly = mapping_prot(page) & ~HAL_SPACE_WRITE;
-		if (readonly == 0) {
-			/*
-			 * No non-writable representation exists for a write-only
-			 * PTE.  Synchronous unmap is the revoke; conservatively
-			 * write it back.
-			 */
-			if (hal_space_unmap(page->vm->space,
-			    (void *)page->address, PAGE_SIZE) != HAL_OK) {
-				error = EIO;
-				break;
-			}
-
-			page->flags |= VM_MAPPING_RECLAIM_UNMAPPED;
-			*pte_flags |= HAL_SPACE_PAGE_DIRTY;
-			continue;
-		}
-
+		/* A mapping with write alone is asked about as a readable one. */
+		prot = mapping_prot(page);
+		readonly = vm_prot_without_store(prot);
 		if (hal_space_prot_query(page->vm->space,
 		    (void *)page->address, PAGE_SIZE, readonly, &flags) != HAL_OK) {
 			error = EIO;
