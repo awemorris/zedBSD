@@ -25,7 +25,8 @@
  * or 2d, or with an element letter b, h, s or d and the index of a lane
  * (v2.s[1]), in either case; and a list of 1 to 4 registers of one
  * arrangement that follow one another, written with commas or as a range
- * ({ v0.4s, v1.4s } or { v0.4s-v3.4s }), v31 being followed by v0.
+ * ({ v0.4s, v1.4s } or { v0.4s-v3.4s }), v31 being followed by v0; and
+ * "msl #n" after the immediate of movi and mvni.
  */
 
 #include <string.h>
@@ -83,7 +84,10 @@ enum a64_vec_shape {
 	A64VS_G,		/* an x register for an element of 8 bytes, a w register for a smaller one, not sp */
 	A64VS_W,		/* a w register, not wsp */
 	A64VS_X,		/* an x register, not sp */
-	A64VS_LB		/* a list of 1 to 4 registers of 16 bytes */
+	A64VS_LB,		/* a list of 1 to 4 registers of 16 bytes */
+	A64VS_LSL,		/* "lsl #n", which may be left out; the last operand of its form */
+	A64VS_MSL,		/* "msl #n" */
+	A64VS_FIMM		/* a floating-point constant, or an integer constant that stands for one */
 };
 
 /*
@@ -105,7 +109,13 @@ enum a64_vec_field {
 	A64VF_RN_TOP,		/* a register in bits 9:5 of which only the lane 1 is taken */
 	A64VF_RD_TOP,		/* a register in bits 4:0 of which only the lane 1 is taken */
 	A64VF_EXT,		/* the first byte of ext in bits 14:11: 0 to 7, or to 15 for 16b */
-	A64VF_TBL		/* the first register of a table in bits 9:5 and the number less 1 in bits 14:13 */
+	A64VF_TBL,		/* the first register of a table in bits 9:5 and the number less 1 in bits 14:13 */
+	A64VF_IMM8,		/* 0 to 255, the high 3 bits in bits 18:16 and the low 5 in bits 9:5 */
+	A64VF_IMM64,		/* a doubleword of bytes 0x00 and 0xFF, one bit for each byte, where IMM8 goes */
+	A64VF_LSL16,		/* a shift of 0 or 8 in bit 13 */
+	A64VF_LSL32,		/* a shift of 0, 8, 16 or 24 in bits 14:13 */
+	A64VF_MSL,		/* a shift of 8 or 16 in bit 12 */
+	A64VF_FIMM8		/* the 8 bits of a floating-point immediate, where IMM8 goes */
 };
 
 /*
@@ -117,7 +127,8 @@ enum a64_vec_size {
 	A64VK_Q,		/* Q in bit 30, and the scalar class */
 	A64VK_SIZE8,		/* the width of the element in bits 22:16 (sxtl, uxtl), Q and the scalar class */
 	A64VK_FP,		/* the size of a floating-point element in bit 22, Q and the scalar class */
-	A64VK_GEN		/* Q in bit 30 and the element size as the lowest set bit of imm5 (dup from a register) */
+	A64VK_GEN,		/* Q in bit 30 and the element size as the lowest set bit of imm5 (dup from a register) */
+	A64VK_QBIT		/* Q in bit 30 only, without the scalar class (movi of d0 and of v0.2d) */
 };
 
 /* One form of a vector instruction. */
@@ -138,7 +149,8 @@ struct a64_vec_form {
  * same, two-register miscellaneous, across lanes, scalar pairwise, three
  * different, vector by indexed element, shift by immediate, copy, permute,
  * extract and table lookup, the moves between a general register and the
- * upper half of a vector register, and the scalar forms of them.  The compare instructions written with the second
+ * upper half of a vector register, modified immediate, and the scalar forms
+ * of them.  The compare instructions written with the second
  * source first (cmlt, cmlo, cmle and cmls of two registers) are the aliases
  * of cmgt, cmhi, cmge and cmhs, mov of a vector is orr of the source twice,
  * and sxtl and uxtl are sshll and ushll by 0.
@@ -341,6 +353,21 @@ static const struct a64_vec_form a64_vec_forms[] = {
 	{ "ext", { A64VS_T, A64VS_T, A64VS_T, A64VS_IMM }, { A64VF_RD, A64VF_RN, A64VF_RM, A64VF_EXT }, A64VA_B, A64VK_Q, 0, 0x2E000000U },
 	{ "tbl", { A64VS_T, A64VS_LB, A64VS_T, 0 }, { A64VF_RD, A64VF_TBL, A64VF_RM, 0 }, A64VA_B, A64VK_Q, 0, 0x0E000000U },
 	{ "tbx", { A64VS_T, A64VS_LB, A64VS_T, 0 }, { A64VF_RD, A64VF_TBL, A64VF_RM, 0 }, A64VA_B, A64VK_Q, 0, 0x0E001000U },
+	/* modified immediates */
+	{ "movi", { A64VS_T, A64VS_IMM, 0, 0 }, { A64VF_RD, A64VF_IMM8, 0, 0 }, A64VA_B, A64VK_Q, 0, 0x0F00E400U },
+	{ "movi", { A64VS_T, A64VS_IMM, A64VS_LSL, 0 }, { A64VF_RD, A64VF_IMM8, A64VF_LSL16, 0 }, A64VA_4H | A64VA_8H, A64VK_Q, 0, 0x0F008400U },
+	{ "movi", { A64VS_T, A64VS_IMM, A64VS_LSL, 0 }, { A64VF_RD, A64VF_IMM8, A64VF_LSL32, 0 }, A64VA_2S | A64VA_4S, A64VK_Q, 0, 0x0F000400U },
+	{ "movi", { A64VS_T, A64VS_IMM, A64VS_MSL, 0 }, { A64VF_RD, A64VF_IMM8, A64VF_MSL, 0 }, A64VA_2S | A64VA_4S, A64VK_Q, 0, 0x0F00C400U },
+	{ "movi", { A64VS_T, A64VS_IMM, 0, 0 }, { A64VF_RD, A64VF_IMM64, 0, 0 }, A64VA_2D | A64VA_SD, A64VK_QBIT, 0, 0x2F00E400U },
+	{ "mvni", { A64VS_T, A64VS_IMM, A64VS_LSL, 0 }, { A64VF_RD, A64VF_IMM8, A64VF_LSL16, 0 }, A64VA_4H | A64VA_8H, A64VK_Q, 0, 0x2F008400U },
+	{ "mvni", { A64VS_T, A64VS_IMM, A64VS_LSL, 0 }, { A64VF_RD, A64VF_IMM8, A64VF_LSL32, 0 }, A64VA_2S | A64VA_4S, A64VK_Q, 0, 0x2F000400U },
+	{ "mvni", { A64VS_T, A64VS_IMM, A64VS_MSL, 0 }, { A64VF_RD, A64VF_IMM8, A64VF_MSL, 0 }, A64VA_2S | A64VA_4S, A64VK_Q, 0, 0x2F00C400U },
+	{ "orr", { A64VS_T, A64VS_IMM, A64VS_LSL, 0 }, { A64VF_RD, A64VF_IMM8, A64VF_LSL16, 0 }, A64VA_4H | A64VA_8H, A64VK_Q, 0, 0x0F009400U },
+	{ "orr", { A64VS_T, A64VS_IMM, A64VS_LSL, 0 }, { A64VF_RD, A64VF_IMM8, A64VF_LSL32, 0 }, A64VA_2S | A64VA_4S, A64VK_Q, 0, 0x0F001400U },
+	{ "bic", { A64VS_T, A64VS_IMM, A64VS_LSL, 0 }, { A64VF_RD, A64VF_IMM8, A64VF_LSL16, 0 }, A64VA_4H | A64VA_8H, A64VK_Q, 0, 0x2F009400U },
+	{ "bic", { A64VS_T, A64VS_IMM, A64VS_LSL, 0 }, { A64VF_RD, A64VF_IMM8, A64VF_LSL32, 0 }, A64VA_2S | A64VA_4S, A64VK_Q, 0, 0x2F001400U },
+	{ "fmov", { A64VS_T, A64VS_FIMM, 0, 0 }, { A64VF_RD, A64VF_FIMM8, 0, 0 }, A64VA_2S | A64VA_4S, A64VK_Q, 0, 0x0F00F400U },
+	{ "fmov", { A64VS_T, A64VS_FIMM, 0, 0 }, { A64VF_RD, A64VF_FIMM8, 0, 0 }, A64VA_2D, A64VK_NONE, 0, 0x6F00F400U },
 	{ NULL, { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, 0, 0, 0, 0 }
 };
 
@@ -359,6 +386,8 @@ static int a64_vec_is_general(const struct a64_asm_operand *operand, unsigned si
 static int a64_vec_put_element(uint32_t *word, const struct a64_asm_operand *operand, unsigned n);
 static int a64_vec_parse_list(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand);
 static int a64_vec_parse_listed(struct as_ctx *ctx, struct as_lexer *lex, unsigned *number, unsigned *t);
+static void a64_vec_put_imm8(uint32_t *word, unsigned imm8);
+static int a64_vec_parse_msl(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand);
 
 /*
  * Encodes a vector instruction: 0 with its word, 1 when no vector
@@ -441,6 +470,7 @@ a64_vec_parse_operand(
 	const char *end;
 	unsigned number;
 	unsigned t;
+	int different;
 	int found;
 	int status;
 
@@ -456,6 +486,13 @@ a64_vec_parse_operand(
 	}
 	if (token.kind != AS_TOK_NAME)
 		return 0;
+
+	/* "msl" and its amount. */
+	different = 1;
+	if (token.length == 3)
+		different = strncmp(token.text, "msl", 3);
+	if (different == 0)
+		return a64_vec_parse_msl(ctx, lex, operand);
 
 	/* The name of a register and its arrangement; anything else is not ours. */
 	found = a64_vec_register_name(token.text, token.length, &number, &t);
@@ -542,13 +579,16 @@ a64_vec_match(
 		if (form->shapes[count] == A64VS_NONE)
 			break;
 	}
-	if (inst->operand_count != count)
-		return 0;
+	if (inst->operand_count != count) {
+		/* Only a trailing "lsl #n" may be left out, which is a shift of 0. */
+		if (inst->operand_count + 1 != count || form->shapes[count - 1] != A64VS_LSL)
+			return 0;
+	}
 
 	/* Every operand is of its shape and goes into its field. */
 	bits = form->base;
 	for (index = 0;
-	     index < count;
+	     index < inst->operand_count;
 	     index++) {
 		matches = a64_vec_shape_matches(&inst->op[index], form->shapes[index], t);
 		if (!matches)
@@ -638,6 +678,22 @@ a64_vec_shape_matches(
 			return 0;
 		return 1;
 
+	case A64VS_LSL:
+		if (operand->kind != A64_OPD_SHIFT || operand->shift_type != 0)
+			return 0;
+		return 1;
+
+	case A64VS_MSL:
+		if (operand->kind != A64_OPD_MSL)
+			return 0;
+		return 1;
+
+	case A64VS_FIMM:
+		if (operand->kind == A64_OPD_FIMM)
+			return 1;
+		/* An integer constant, as for the IMM shape. */
+		/* FALLTHROUGH */
+
 	case A64VS_IMM:
 	case A64VS_ZERO:
 		if (operand->kind != A64_OPD_IMM || operand->expr.modifier != 0)
@@ -721,6 +777,12 @@ a64_vec_put_field(
 	unsigned n;
 	unsigned width;
 	unsigned limit;
+	unsigned amount;
+	unsigned imm8;
+	unsigned index;
+	unsigned byte;
+	uint64_t value;
+	int found;
 
 	/* The element of the arrangement, which some values depend on. */
 	n = a64_vec_element(t);
@@ -804,6 +866,51 @@ a64_vec_put_field(
 		*word |= ((operand->count - 1U) << 13) | (a64_hw_number(operand->reg) << 5);
 		return 0;
 
+	case A64VF_IMM8:
+		if (operand->expr.value < 0 || operand->expr.value > 255)
+			return -1;
+		a64_vec_put_imm8(word, (unsigned)operand->expr.value);
+		return 0;
+
+	case A64VF_IMM64:
+		value = (uint64_t)operand->expr.value;
+		imm8 = 0;
+		for (index = 0;
+		     index < 8;
+		     index++) {
+			byte = (unsigned)(value >> (8 * index)) & 0xFFU;
+			if (byte != 0 && byte != 0xFFU)
+				return -1;
+			imm8 |= (byte & 1U) << index;
+		}
+		a64_vec_put_imm8(word, imm8);
+		return 0;
+
+	case A64VF_LSL16:
+	case A64VF_LSL32:
+		limit = 8;
+		if (field == A64VF_LSL32)
+			limit = 24;
+		amount = operand->shift_amount;
+		if (amount > limit || (amount & 7U) != 0)
+			return -1;
+		*word |= (amount / 8U) << 13;
+		return 0;
+
+	case A64VF_MSL:
+		amount = operand->shift_amount;
+		if (amount != 8 && amount != 16)
+			return -1;
+		*word |= (amount / 16U) << 12;
+		return 0;
+
+	case A64VF_FIMM8:
+		found = a64_float_immediate(operand, &imm8);
+		if (!found)
+			return -1;
+		a64_vec_put_imm8(word, imm8);
+		return 0;
+
 	default:
 		return 0;
 	}
@@ -846,6 +953,13 @@ a64_vec_size_bits(
 	/* A form with a fixed arrangement adds nothing. */
 	if (size_kind == A64VK_NONE)
 		return 0;
+
+	/* movi of 64 bits is one instruction for d0 and for v0.2d, which differ in Q alone. */
+	if (size_kind == A64VK_QBIT) {
+		if (t < A64_VEC_SCALAR && (t & 1U) != 0)
+			return 0x40000000U;
+		return 0;
+	}
 
 	/* Q for a 128-bit vector, or the scalar class. */
 	bits = 0;
@@ -1127,4 +1241,57 @@ a64_vec_parse_listed(
 
 	/* Succeeded: the register of the list. */
 	return 0;
+}
+
+/*
+ * Writes 8 bits of an immediate into the a:b:c and d:e:f:g:h fields.
+ *
+ * Values referenced: [ARMARM] Advanced SIMD modified immediate.
+ */
+static void
+a64_vec_put_imm8(
+	uint32_t *word,
+	unsigned imm8)
+{
+	/* The high 3 bits and the low 5 are apart. */
+	*word |= ((imm8 >> 5) << 16) | ((imm8 & 0x1FU) << 5);
+}
+
+/*
+ * Parses "msl" and its amount: 1 when it read them, 0 when no amount follows the name (and nothing is consumed, so
+ * the name stays free as a symbol), or -1 after a diagnostic.
+ */
+static int
+a64_vec_parse_msl(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	struct a64_asm_operand *operand)
+{
+	struct as_token token;
+	const char *after;
+	const char *end;
+	unsigned amount;
+	int status;
+
+	/* An amount begins with '#' or a digit. */
+	status = as_lex_peek(lex, &token);
+	if (status != 0)
+		return -1;
+	after = token.text + token.length;
+	end = lex->text + lex->length;
+	while (after < end && (*after == ' ' || *after == '\t'))
+		after++;
+	if (after == end || (*after != '#' && (*after < '0' || *after > '9')))
+		return 0;
+
+	/* The amount of the shift. */
+	as_lex_next(lex, &token);
+	status = a64_parse_shift_amount(ctx, lex, &amount);
+	if (status != 0)
+		return -1;
+	operand->kind = A64_OPD_MSL;
+	operand->shift_amount = amount;
+
+	/* Succeeded: the shift is read. */
+	return 1;
 }

@@ -271,7 +271,8 @@ enum a64_operand_kind {
 	A64_OPD_FIMM,		/* '#' floating-point constant: expr.value holds its binary64 bits */
 	A64_OPD_VECTOR,		/* a vector register with its arrangement: v0.16b and the others */
 	A64_OPD_LANE,		/* one lane of a vector register: v0.s[1] */
-	A64_OPD_LIST		/* a list of 1 to 4 vector registers: { v0.4s, v1.4s } or { v0.4s-v3.4s } */
+	A64_OPD_LIST,		/* a list of 1 to 4 vector registers: { v0.4s, v1.4s } or { v0.4s-v3.4s } */
+	A64_OPD_MSL		/* "msl #n" after the immediate of movi and mvni */
 };
 
 #define A64_MEM_OFFSET		0U	/* [base{, #imm}] */
@@ -291,7 +292,7 @@ struct a64_asm_operand {
 	cg_reg index;			/* MEM register offset */
 	unsigned extend;		/* MEM register offset: 0 for lsl or none, or the option 2 uxtw, 6 sxtw, 7 sxtx */
 	unsigned shift_type;		/* SHIFT: 0 lsl, 1 lsr, 2 asr, 3 ror; MEM register offset: 0 */
-	unsigned shift_amount;		/* SHIFT, EXTEND or MEM register offset */
+	unsigned shift_amount;		/* SHIFT, MSL, EXTEND or MEM register offset */
 	unsigned value;			/* EXTEND: the option (0 uxtb .. 7 sxtx); MEM register offset: 1 when an amount is written; COND: enum a64_cond; SYSREG: encoded op0:op1:CRn:CRm:op2; BARRIER: CRm option; SYSOP: encoded op1:CRn:CRm:op2; VECTOR: the number of the arrangement, 0 8B, 1 16B, 2 4H, 3 8H, 4 2S, 5 4S, 6 1D, 7 2D; LANE: the base-2 logarithm of the element in bytes; LIST: the number of the arrangement */
 	unsigned pstate;		/* PSTATE, or a SYSREG that msr #imm also writes: the encoded op1:CRn:op2 plus 1; 0 otherwise */
 	struct as_expr expr;		/* IMM value, MEM displacement, TARGET, LITERAL value */

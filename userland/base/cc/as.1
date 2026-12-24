@@ -1303,10 +1303,27 @@ the permutations
 and
 .BR zip2 );
 .B ext
-and the table lookups
+the table lookups
 .B tbl
 and
-.BR tbx .
+.BR tbx ;
+and the instructions with an immediate operand
+.RB ( movi ,
+.BR mvni ,
+.BR orr ,
+.BR bic
+and
+.BR fmov ).
+The immediate of the last group is a number from 0 to 255, shifted left by
+.B "lsl #n"
+or
+.B "msl #n"
+where the instruction has that shift; with
+.B v0.2d
+and
+.B d0
+.B movi
+takes a 64-bit value whose bytes are each 0 or 0xff.
 A vector register is written with its arrangement, such as
 .B v0.16b
 or

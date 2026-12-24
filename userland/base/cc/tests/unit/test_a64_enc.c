@@ -2176,6 +2176,47 @@ static const struct a64_vector vec_lane_vectors[] = {
 };
 
 /*
+ * The instructions with a modified immediate.  imm8 is a:b:c in bits 18:16 and d:e:f:g:h in bits 9:5; cmode and op are in
+ * the base.  The last seven leave the shift out, which is a shift of 0, or write the value another way.
+ */
+static const struct a64_vector vec_imm_vectors[] = {
+	{ "movi v22.8b, #165", 0x0F05E4B6U, "MOVI: 0x0F00E400 | 22 | 0x500A0 (IMM8)" },
+	{ "movi v23.16b, #165", 0x4F05E4B7U, "MOVI: 0x0F00E400 | 23 | Q<<30 | 0x500A0 (IMM8)" },
+	{ "movi v24.4h, #165, lsl #8", 0x0F05A4B8U, "MOVI: 0x0F008400 | 24 | 0x520A0 (IMM8, LSL16)" },
+	{ "movi v25.8h, #165, lsl #8", 0x4F05A4B9U, "MOVI: 0x0F008400 | 25 | Q<<30 | 0x520A0 (IMM8, LSL16)" },
+	{ "movi v26.2s, #165, lsl #8", 0x0F0524BAU, "MOVI: 0x0F000400 | 26 | 0x520A0 (IMM8, LSL32)" },
+	{ "movi v27.4s, #165, lsl #8", 0x4F0524BBU, "MOVI: 0x0F000400 | 27 | Q<<30 | 0x520A0 (IMM8, LSL32)" },
+	{ "movi v28.2s, #165, msl #16", 0x0F05D4BCU, "MOVI: 0x0F00C400 | 28 | 0x510A0 (IMM8, MSL)" },
+	{ "movi v29.4s, #165, msl #16", 0x4F05D4BDU, "MOVI: 0x0F00C400 | 29 | Q<<30 | 0x510A0 (IMM8, MSL)" },
+	{ "movi v30.2d, #0xff0000ffff00ff", 0x6F02E5BEU, "MOVI: 0x2F00E400 | 30 | Q<<30 | 0x201A0 (IMM64)" },
+	{ "movi d31, #0xff0000ffff00ff", 0x2F02E5BFU, "MOVI: 0x2F00E400 | 31 | 0x201A0 (IMM64)" },
+	{ "mvni v0.4h, #165, lsl #8", 0x2F05A4A0U, "MVNI: 0x2F008400 | 0 | 0x520A0 (IMM8, LSL16)" },
+	{ "mvni v1.8h, #165, lsl #8", 0x6F05A4A1U, "MVNI: 0x2F008400 | 1 | Q<<30 | 0x520A0 (IMM8, LSL16)" },
+	{ "mvni v2.2s, #165, lsl #8", 0x2F0524A2U, "MVNI: 0x2F000400 | 2 | 0x520A0 (IMM8, LSL32)" },
+	{ "mvni v3.4s, #165, lsl #8", 0x6F0524A3U, "MVNI: 0x2F000400 | 3 | Q<<30 | 0x520A0 (IMM8, LSL32)" },
+	{ "mvni v4.2s, #165, msl #16", 0x2F05D4A4U, "MVNI: 0x2F00C400 | 4 | 0x510A0 (IMM8, MSL)" },
+	{ "mvni v5.4s, #165, msl #16", 0x6F05D4A5U, "MVNI: 0x2F00C400 | 5 | Q<<30 | 0x510A0 (IMM8, MSL)" },
+	{ "orr v6.4h, #165, lsl #8", 0x0F05B4A6U, "ORR: 0x0F009400 | 6 | 0x520A0 (IMM8, LSL16)" },
+	{ "orr v7.8h, #165, lsl #8", 0x4F05B4A7U, "ORR: 0x0F009400 | 7 | Q<<30 | 0x520A0 (IMM8, LSL16)" },
+	{ "orr v8.2s, #165, lsl #8", 0x0F0534A8U, "ORR: 0x0F001400 | 8 | 0x520A0 (IMM8, LSL32)" },
+	{ "orr v9.4s, #165, lsl #8", 0x4F0534A9U, "ORR: 0x0F001400 | 9 | Q<<30 | 0x520A0 (IMM8, LSL32)" },
+	{ "bic v10.4h, #165, lsl #8", 0x2F05B4AAU, "BIC: 0x2F009400 | 10 | 0x520A0 (IMM8, LSL16)" },
+	{ "bic v11.8h, #165, lsl #8", 0x6F05B4ABU, "BIC: 0x2F009400 | 11 | Q<<30 | 0x520A0 (IMM8, LSL16)" },
+	{ "bic v12.2s, #165, lsl #8", 0x2F0534ACU, "BIC: 0x2F001400 | 12 | 0x520A0 (IMM8, LSL32)" },
+	{ "bic v13.4s, #165, lsl #8", 0x6F0534ADU, "BIC: 0x2F001400 | 13 | Q<<30 | 0x520A0 (IMM8, LSL32)" },
+	{ "fmov v14.2s, #-1.75", 0x0F07F78EU, "FMOV: 0x0F00F400 | 14 | 0x70380 (FIMM8)" },
+	{ "fmov v15.4s, #-1.75", 0x4F07F78FU, "FMOV: 0x0F00F400 | 15 | Q<<30 | 0x70380 (FIMM8)" },
+	{ "fmov v16.2d, #-1.75", 0x6F07F790U, "FMOV: 0x6F00F400 | 16 | 0x70380 (FIMM8)" },
+	{ "movi v0.4s, #1", 0x4F000420U, "MOVI: 0x0F000400 | Q<<30 | 1<<5 (IMM8), no shift" },
+	{ "movi v1.4h, #255", 0x0F0787E1U, "MOVI: 0x0F008400 | 1 | 7<<16 | 31<<5 (IMM8), no shift" },
+	{ "orr v2.2s, #1", 0x0F001422U, "ORR: 0x0F001400 | 2 | 1<<5 (IMM8), no shift" },
+	{ "fmov v3.2s, #1", 0x0F03F603U, "FMOV: 0x0F00F400 | 3 | imm8 0x70 (3<<16 | 16<<5), an integer" },
+	{ "movi v4.2d, #-1", 0x6F07E7E4U, "MOVI: 0x2F00E400 | 4 | Q<<30 | 7<<16 | 31<<5 (IMM64)" },
+	{ "movi d5, #0xffffffffffffffff", 0x2F07E7E5U, "MOVI: 0x2F00E400 | 5 | 7<<16 | 31<<5 (IMM64)" },
+	{ "bic v6.8h, #0", 0x6F009406U, "BIC: 0x2F009400 | 6 | Q<<30, no shift" }
+};
+
+/*
  * The instructions that leave a relocation: branches, addresses, the low 12 bits of an address, the GOT and the thread-local storage.
  */
 static const struct a64_reloc_vector reloc_vectors[] = {
@@ -2573,7 +2614,14 @@ static const char *const rejected_texts[] = {
 	"tbl v0.8b, { v1.16b-v2.8b }, v2.8b", "tbl v0.8b, { v1.16b, v2.16b, v2.8b", "tbl v0.8b, { }, v2.8b",
 	"tbl v0.8b, { v1.16b - v2.16b, v3.16b }, v2.8b", "tbl v0.8b, { v1.b, v2.b }, v2.8b", "umov x0, v1.s[0]", "mov x0, v1.s[0]",
 	"ins v0.s[4], w1", "dup v0.1d, x1", "dup v0.2d, v1.d[2]", "ext v0.8b, v1.8b, v2.8b, #8", "ext v0.8b, v1.8b, v2.8b, #-1",
-	"fmov v1.d[1], w0", "dup v0.4s, wsp", "ins v0.d[0], v1.d[2]"
+	"fmov v1.d[1], w0", "dup v0.4s, wsp", "ins v0.d[0], v1.d[2]",
+
+	/* The modified immediates: values, shifts and arrangements that no form takes. */
+	"movi v0.16b, #256", "movi v0.4h, #1, lsl #16", "movi v0.4s, #1, lsl #7", "movi v0.4s, #1, msl #4", "movi v0.8h, #1, msl #8",
+	"movi v0.2d, #1", "movi v0.16b, #1, lsl #8", "fmov v0.8h, x1", "fmov v0.4s, #0.1", "movi v0.8b, #-129",
+	"movi v0.4s, #1, lsr #8", "movi v0.2s, #1, msl #24", "movi v0.2d, #0x1ff", "fmov v0.2d, #0x1", "orr v0.8b, #1",
+	"bic v0.2s, #1, msl #8", "mvni v0.8b, #1", "movi d0, #1, lsl #8", "movi v0.4h, #1, msl #8", "fmov v0.1d, #1.0",
+	"fmov v0.4s, #0.0"
 };
 
 static void open_diagnostic_stream(void);
@@ -5855,8 +5903,8 @@ static void
 check_mnemonic_has_vector(
 	const char *name)
 {
-	const struct a64_vector *tables[16];
-	unsigned counts[16];
+	const struct a64_vector *tables[17];
+	unsigned counts[17];
 	unsigned table;
 	unsigned index;
 	int found;
@@ -5894,11 +5942,13 @@ check_mnemonic_has_vector(
 	counts[14] = sizeof(vec_elem_vectors) / sizeof(vec_elem_vectors[0]);
 	tables[15] = vec_lane_vectors;
 	counts[15] = sizeof(vec_lane_vectors) / sizeof(vec_lane_vectors[0]);
+	tables[16] = vec_imm_vectors;
+	counts[16] = sizeof(vec_imm_vectors) / sizeof(vec_imm_vectors[0]);
 
 	/* Looks for a row that starts with the name. */
 	found = 0;
 	for (table = 0;
-	     table < 16 && !found;
+	     table < 17 && !found;
 	     table++) {
 		for (index = 0;
 		     index < counts[table];
@@ -5961,7 +6011,8 @@ test_a64_enc_every_mnemonic_has_vector(void)
 		"fmla", "fmls", "fmulx", "sshr", "ushr", "ssra", "usra", "srshr", "urshr", "srsra", "ursra", "sri", "shl", "sli", "sqshlu", "shrn",
 		"shrn2", "rshrn", "rshrn2", "sqshrun", "sqshrun2", "sqrshrun", "sqrshrun2", "sqshrn", "sqshrn2", "uqshrn", "uqshrn2", "sqrshrn",
 		"sqrshrn2", "uqrshrn", "uqrshrn2", "sshll", "sshll2", "ushll", "ushll2", "sxtl", "sxtl2", "uxtl", "uxtl2",
-		"dup", "smov", "umov", "ins", "uzp1", "trn1", "zip1", "uzp2", "trn2", "zip2", "ext", "tbl", "tbx"
+		"dup", "smov", "umov", "ins", "uzp1", "trn1", "zip1", "uzp2", "trn2", "zip2", "ext", "tbl", "tbx",
+		"movi", "mvni"
 	};
 	unsigned index;
 
@@ -6070,6 +6121,9 @@ test_a64_enc_vector(void)
 
 	/* The instructions on lanes, the permutations and the table lookups. */
 	run_vectors(vec_lane_vectors, sizeof(vec_lane_vectors) / sizeof(vec_lane_vectors[0]));
+
+	/* The instructions with a modified immediate. */
+	run_vectors(vec_imm_vectors, sizeof(vec_imm_vectors) / sizeof(vec_imm_vectors[0]));
 }
 /*
  * Runs every test of this program and reports the counts.
