@@ -495,6 +495,7 @@ paint_scene_renew(
 				error = wb_vector_push(&scene->live, live);
 			continue;
 		}
+
 		/* A canvas's record takes a frame of itself, which the scene holds. */
 		error = canvas_present(live->source);
 		if (error != 0)

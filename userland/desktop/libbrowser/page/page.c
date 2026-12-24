@@ -509,11 +509,6 @@ page_create_in(
 	if (canvas == PAGE_CANVAS_RECORD)
 		page_set_canvas_record(created, &page_canvas_record_edge);
 
-	/* The canvases record their drawing where the process asks for it. */
-	canvas = page_canvas_mode();
-	if (canvas == PAGE_CANVAS_RECORD)
-		page_set_canvas_record(created, &page_canvas_record_edge);
-
 	/* The realm whose global object is the document's window. */
 	error = page_start_scripts(created);
 	if (error != 0) {

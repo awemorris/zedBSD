@@ -4890,8 +4890,13 @@ gpu_image_instance(
 	/* A canvas's record or frame is drawn into pixels on the CPU first; the pictures cached of it are told apart by their serials as before. */
 	if (item->image->record != NULL || item->image->drawn != NULL) {
 		error = canvas_shown(item->image, &shown);
-		if (error != 0)
+		if (error != 0) {
+			/* The next frame tries again, rather than repeat this one without the picture. */
+			gpu->replay_blocked = 1;
 			return GPU_IMAGE_NONE;
+		}
+
+		/* The item, with those pixels. */
 		shown_item = *item;
 		shown_item.image = &shown;
 		item = &shown_item;
