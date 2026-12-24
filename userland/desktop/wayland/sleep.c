@@ -35,6 +35,7 @@
 
 #include "kwl.h"
 #include "compose.h"
+#include "key-states.h"
 
 #include <keiland/keiland.h>
 
@@ -564,6 +565,7 @@ sleep_begin(
 	 * lock screen's card closes (ws199-p001, R5).
 	 */
 	kwl_system_keys_cancel(server, "sleep");
+	kwl_key_ask_close(server, KWL_KEY_CLOSE_LOCK, "sleep");
 	kwl_greeter_sleep(server);
 	kwl_sleep_begin(&server->sleep, via, now_ms);
 	printf("KWL SLEEP begin via=%s\n", kwl_sleep_via_name(via));
