@@ -305,6 +305,8 @@
   // ---- Blob and File
   // A Blob holds bytes, which nothing writes to after it is made.
   function copyBytes(view) { var out = new Uint8Array(view.length); out.set(view); return out; }
+  // createImageBitmap (image-bitmap.js) reads a Blob's bytes through this: null for a value that is no Blob.
+  native.shared.blobBytes = function (p) { return p instanceof Blob ? p._bytes : null; };
   function partBytes(p) {
     if (p instanceof Blob) return p._bytes;
     if (p instanceof ArrayBuffer) return new Uint8Array(p);

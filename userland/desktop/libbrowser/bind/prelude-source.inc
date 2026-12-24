@@ -14130,6 +14130,8 @@ static const char prelude_source_49[] =
 	"      return new Uint8ClampedArray(bytes);\n"
 	"    }\n"
 	"    function imageOf(value) { return imageState.get(value); }\n"
+	"    // createImageBitmap (image-bitmap.js) reads an ImageData's pixels through this.\n"
+	"    native.shared.imageDataOf = imageOf;\n"
 	"    class ImageData {\n"
 	"      constructor(first, second, ...rest) {\n"
 	"        var third = rest[0], fourth = rest[1];\n"
@@ -14283,10 +14285,10 @@ static const char prelude_source_49[] =
 	"    function numeric(owner, check, name, count, run) {\n"
 	"      var f = {\n"
 	"        [name]: function () {\n"
-	"          check(this);\n"
-	"          if (arguments.length < count) throw argumentsRequired(name, count, arguments.length, owner);\n"
-	"          var list = numbers(arguments, count);\n";
+	"          check(this);\n";
 static const char prelude_source_50[] =
+	"          if (arguments.length < count) throw argumentsRequired(name, count, arguments.length, owner);\n"
+	"          var list = numbers(arguments, count);\n"
 	"          if (list !== null) run(this, list);\n"
 	"        }\n"
 	"      }[name];\n"
@@ -14551,9 +14553,9 @@ static const char prelude_source_50[] =
 	"    function lineGet(self, member) { native.canvasAttributes(self); return native.canvasOp(self, OP.lineGet, member); }\n"
 	"    function lineSet(self, member, value) { native.canvasAttributes(self); call(self, OP.lineSet, [member, value]); }\n"
 	"    var lineAttributes = {\n"
-	"      get lineWidth() { return lineGet(this, LINE.width); },\n"
-	"      set lineWidth(value) { value = Number(value); if (isFinite(value) && value > 0) lineSet(this, LINE.width, value); else native.canvasAttributes(this); },\n";
+	"      get lineWidth() { return lineGet(this, LINE.width); },\n";
 static const char prelude_source_51[] =
+	"      set lineWidth(value) { value = Number(value); if (isFinite(value) && value > 0) lineSet(this, LINE.width, value); else native.canvasAttributes(this); },\n"
 	"      get lineCap() { return CAPS[lineGet(this, LINE.cap)]; },\n"
 	"      set lineCap(value) { var i = CAPS.indexOf(String(value)); if (i >= 0) lineSet(this, LINE.cap, i); else native.canvasAttributes(this); },\n"
 	"      get lineJoin() { return JOINS[lineGet(this, LINE.join)]; },\n"
@@ -14596,6 +14598,80 @@ static const char prelude_source_51[] =
 	"      });\n"
 	"      OBJECT_DEFINE_PROPERTY(g.CanvasPattern.prototype.setTransform, 'length', { value: 0, configurable: true });\n"
 	"    }\n"
+	"  })();\n"
+	"  // ---- createImageBitmap: the picture of an image source, taken at the call and given as an ImageBitmap in a task of its own (HTML\n"
+	"  // Standard, \"ImageBitmap\").  The picture is made by native.bitmapMake (bind/image-bitmap.c); every error rejects the promise.\n"
+	"  if (typeof g.ImageBitmap === 'function') (function () {\n"
+	"    var O = \"Failed to execute 'createImageBitmap' on 'Window': \";\n"
+	"    var COLOR_SPACES = ['default', 'none'], ORIENTATIONS = ['from-image', 'flipY', 'none'], ALPHAS = ['default', 'premultiply', 'none'];\n"
+	"    var QUALITIES = ['pixelated', 'low', 'medium', 'high'];\n"
+	"    function fail(name, message) { return new SAFE_DOM_EXCEPTION(O + message, name); }\n"
+	"    // A member of an enumeration: its text, which has to be one of the words.\n"
+	"    function word(value, words, type) {\n"
+	"      var text = `${value}`;\n"
+	"      if (words.indexOf(text) < 0) throw new TypeError(O + \"The provided value '\" + text + \"' is not a valid enum value of type \" + type + '.');\n"
+	"      return text;\n"
+	"    }\n"
+	"    // An [EnforceRange] unsigned long: a finite number that is, once truncated, from 0 to 2^32 - 1.\n"
+	"    function size(value, name) {\n"
+	"      var n = Math.trunc(+value);\n"
+	"      if (!(n >= 0 && n <= 4294967295)) throw new TypeError(O + \"Failed to read the '\" + name + \"' property from 'ImageBitmapOptions': Value is outside the range of an unsigned long.\");\n"
+	"      return n + 0;\n"
+	"    }\n"
+	"    // The options, their members read in the order of their names.\n"
+	"    function optionsOf(options) {\n"
+	"      var o = { flip: false, width: 0, height: 0, quality: 1, asked: [] }, value;\n"
+	"      if (options === undefined || options === null) return o;\n"
+	"      if (typeof options !== 'object' && typeof options !== 'function') throw new TypeError(O + \"The provided value is not of type 'ImageBitmapOptions'.\");\n"
+	"      value = options.colorSpaceConversion;\n"
+	"      if (value !== undefined) word(value, COLOR_SPACES, 'ColorSpaceConversion');\n"
+	"      value = options.imageOrientation;\n"
+	"      if (value !== undefined) o.flip = word(value, ORIENTATIONS, 'ImageOrientation') === 'flipY';\n"
+	"      value = options.premultiplyAlpha;\n"
+	"      if (value !== undefined) word(value, ALPHAS, 'PremultiplyAlpha');\n"
+	"      value = options.resizeHeight;\n"
+	"      if (value !== undefined) { o.height = size(value, 'resizeHeight'); o.asked.push(o.height); }\n"
+	"      value = options.resizeQuality;\n"
+	"      if (value !== undefined) o.quality = QUALITIES.indexOf(word(value, QUALITIES, 'ResizeQuality'));\n"
+	"      value = options.resizeWidth;\n"
+	"      if (value !== undefined) { o.width = size(value, 'resizeWidth'); o.asked.push(o.width); }\n"
+	"      return o;\n"
+	"    }\n"
+	"    // What the source is: an ImageData's pixels, a Blob's bytes, or a picture of the page (a TypeError otherwise).\n"
+	"    function sourceOf(image) {\n"
+	"      var data = native.shared.imageDataOf(image), bytes;\n"
+	"      if (data !== undefined) return { source: null, bytes: data.data, width: data.width, height: data.height };\n"
+	"      bytes = native.shared.blobBytes(image);\n"
+	"      if (bytes !== null) return { source: null, bytes: bytes, width: 0, height: 0, blob: true };\n"
+	"      if (!native.bitmapIsSource(image)) throw new TypeError(O + \"The provided value is not of type '(Blob or HTMLCanvasElement or HTMLImageElement or HTMLVideoElement or ImageBitmap or ImageData or OffscreenCanvas)'.\");\n"
+	"      return { source: image, bytes: undefined, width: 0, height: 0 };\n"
+	"    }\n"
+	"    def(g, 'createImageBitmap', { createImageBitmap: function createImageBitmap(image) {\n"
+	"      var count = arguments.length, rect = [0, 0, 0, 0], cropped, source, options, bitmap, i;\n"
+	"      function make() {\n"
+	"        return native.bitmapMake(source.source, source.bytes, source.width, source.height, cropped, rect[0], rect[1], rect[2], rect[3], options.width, options.height, options.quality, options.flip);\n"
+	"      }\n"
+	"      try {\n"
+	"        if (count < 1) throw new TypeError(O + '1 argument required, but only 0 present.');\n"
+	"        if (count > 6) count = 6;\n"
+	"        if (count === 3 || count === 4) throw new TypeError(O + 'Valid arities are: [1, 2, 5, 6], but ' + count + ' arguments provided.');\n"
+	"        source = sourceOf(image);\n"
+	"        cropped = count >= 5;\n"
+	"        for (i = 0; cropped && i < 4; i++) rect[i] = (+arguments[i + 1]) | 0;\n"
+	"        options = optionsOf(arguments[cropped ? 5 : 1]);\n"
+	"        if (cropped && (rect[2] === 0 || rect[3] === 0)) throw new RangeError(O + 'The crop rect size is zero.');\n"
+	"        if (options.asked.indexOf(0) >= 0) throw fail('InvalidStateError', 'The resize size is zero.');\n"
+	"        // A picture of the page is taken now; a Blob's image file is decoded in the task.\n"
+	"        if (!source.blob) bitmap = make();\n"
+	"      } catch (e) { return PROMISE_REJECT(e); }\n"
+	"      return new SAFE_PROMISE(function (resolve, reject) {\n"
+	"        SET_TIMEOUT(function () {\n"
+	"          try {\n"
+	"            resolve(source.blob ? make() : bitmap);\n"
+	"          } catch (e) { reject(e); }\n"
+	"        }, 0);\n"
+	"      });\n"
+	"    } }.createImageBitmap);\n"
 	"  })();\n"
 	"  // ---- Dialog: open, returnValue, show(), showModal() and close() (a modal dialog is in the top layer: a high z-index, fixed).\n"
 	"  // A dialog shown moves the focus into it (the page picks the element: native.focus with 4, the dialog's).\n"
@@ -14728,7 +14804,8 @@ static const char prelude_source_51[] =
 	"      while (running === null && asks.length !== 0) {\n"
 	"        prune();\n"
 	"        ask = ARRAY_SHIFT(asks);\n"
-	"        if (ask.element !== null) {\n"
+	"        if (ask.element !== null) {\n";
+static const char prelude_source_52[] =
 	"          why = refusal(ask.element);\n"
 	"          if (why !== null) { fail(ask, why); continue; }\n"
 	"          if (ask.element === top()) { ask.resolve(); continue; }\n"
@@ -14830,8 +14907,7 @@ static const char prelude_source_51[] =
 	"    // The webkit spellings return nothing and report a refusal by the events alone.\n"
 	"    function quiet(promise) { PROMISE_THEN(promise, undefined, function () {}); }\n"
 	"    def(E, 'requestFullscreen', function requestFullscreen(options = undefined) { return request(this, false); });\n"
-	"    def(E, 'webkitRequestFullscreen', function webkitRequestFullscreen() { quiet(request(this, true)); });\n";
-static const char prelude_source_52[] =
+	"    def(E, 'webkitRequestFullscreen', function webkitRequestFullscreen() { quiet(request(this, true)); });\n"
 	"    def(E, 'webkitRequestFullScreen', function webkitRequestFullScreen() { quiet(request(this, true)); });\n"
 	"    getter(D, 'fullscreenEnabled', function () { return this === g.document && native.fullscreenEnabled(); });\n"
 	"    getter(D, 'fullscreenElement', function () { return seenBy(this); });\n"
@@ -14998,7 +15074,8 @@ static const char prelude_source_52[] =
 	"    tag(ClipboardEvent, 'ClipboardEvent');\n"
 	"    def(g, 'ClipboardEvent', ClipboardEvent);\n"
 	"    EVENT_INTERFACES.ClipboardEvent = ClipboardEvent;\n"
-	"\n"
+	"\n";
+static const char prelude_source_53[] =
 	"    // What the browser asks for its own command, a step at a time (the browser fires the events itself, so that the jobs of each listener\n"
 	"    // run before the next one): where the event goes when no control has the focus, null for a cut or copy of nothing; the event's\n"
 	"    // DataTransfer, a paste's when text or null is given and a copy's otherwise, which the browser keeps; the event with it, made without\n"
@@ -15086,8 +15163,7 @@ static const char prelude_source_52[] =
 	"      need(arguments, 1, 'queryCommandEnabled', 'Document');\n"
 	"      c = command(name);\n"
 	"      if (c === undefined || this !== g.document) return false;\n"
-	"      if (c === SELECT_ALL) return true;\n";
-static const char prelude_source_53[] =
+	"      if (c === SELECT_ALL) return true;\n"
 	"      selected = native.clipboardSelected(c === CUT);   // null: the script may copy nothing from here\n"
 	"      return selected !== null && (selected || (c === COPY && SELECTION.text(g.document) !== ''));\n"
 	"    } }.queryCommandEnabled);\n"
@@ -15302,7 +15378,8 @@ static const char prelude_source_53[] =
 	"          callPullIfNeeded(c);\n"
 	"        }, function (e) { rcError(c, e); });\n"
 	"      }\n"
-	"      get locked() { return this._reader !== null && this._reader !== undefined; }\n"
+	"      get locked() { return this._reader !== null && this._reader !== undefined; }\n";
+static const char prelude_source_54[] =
 	"      getReader(options = undefined) {\n"
 	"        var mode = options === undefined || options === null ? undefined : options.mode;\n"
 	"        if (mode !== undefined) throw new TypeError(\"Failed to execute 'getReader' on 'ReadableStream': This stream does not support the '\" + String(mode) + \"' reader mode\");\n"
@@ -15389,8 +15466,7 @@ static const char prelude_source_53[] =
 	"    // ---- WritableStream: the stream, its default writer and its default controller\n"
 	"    var SINKS = new SAFE_WEAK_MAP();\n"
 	"    var CLOSE = {};\n"
-	"    function wsCloseQueuedOrInFlight(s) { return s._closeRequest !== null || s._inFlightCloseRequest !== null; }\n";
-static const char prelude_source_54[] =
+	"    function wsCloseQueuedOrInFlight(s) { return s._closeRequest !== null || s._inFlightCloseRequest !== null; }\n"
 	"    function wsHasOperationInFlight(s) { return s._inFlightWriteRequest !== null || s._inFlightCloseRequest !== null; }\n"
 	"    function wcDesiredSize(c) { return c._hwm - c._queueTotalSize; }\n"
 	"    function wcBackpressure(c) { return wcDesiredSize(c) <= 0; }\n"
@@ -15619,7 +15695,8 @@ static const char prelude_source_54[] =
 	"          hidden(this, '_ready', rejectedD(stream._storedError));\n"
 	"          hidden(this, '_closed', rejectedD(stream._storedError));\n"
 	"        }\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_source_55[] =
 	"      get closed() { return isBrand(this, B_WS_WRITER) ? this._closed.promise : brandReject(); }\n"
 	"      get ready() { return isBrand(this, B_WS_WRITER) ? this._ready.promise : brandReject(); }\n"
 	"      get desiredSize() { checkBrand(this, B_WS_WRITER); return wrDesiredSize(this); }\n"
@@ -15710,8 +15787,7 @@ static const char prelude_source_54[] =
 	"    }\n"
 	"    function tsEnqueue(c, chunk) {\n"
 	"      var s = c._stream, rc = s._rc;\n"
-	"      if (!rcCanCloseOrEnqueue(rc)) throw new TypeError('Failed to execute \\'enqueue\\' on \\'TransformStreamDefaultController\\': The readable side is not in a state that permits enqueue');\n";
-static const char prelude_source_55[] =
+	"      if (!rcCanCloseOrEnqueue(rc)) throw new TypeError('Failed to execute \\'enqueue\\' on \\'TransformStreamDefaultController\\': The readable side is not in a state that permits enqueue');\n"
 	"      try { rcEnqueue(rc, chunk); } catch (e) {\n"
 	"        tsErrorWritable(s, e);\n"
 	"        throw s._readable._storedError;\n"
@@ -15937,7 +16013,8 @@ static const char prelude_source_55[] =
 	"      }\n"
 	"      if (source._state === 'errored') sourceErrored(source._storedError);\n"
 	"      else PROMISE_THEN(rclosed, undefined, function (e) { if (!shuttingDown) sourceErrored(e); });\n"
-	"      if (dest._state === 'errored') destErrored(dest._storedError);\n"
+	"      if (dest._state === 'errored') destErrored(dest._storedError);\n";
+static const char prelude_source_56[] =
 	"      else PROMISE_THEN(wclosed, undefined, function (e) { if (!shuttingDown) destErrored(e); });\n"
 	"      if (source._state === 'closed') sourceClosed();\n"
 	"      else PROMISE_THEN(rclosed, function () { if (!shuttingDown) sourceClosed(); }, noop);\n"
@@ -16031,8 +16108,7 @@ static const char prelude_source_55[] =
 	"      if (this._reader) throw lockedTypeError('tee');\n"
 	"      return rsTee(this);\n"
 	"    };\n"
-	"\n";
-static const char prelude_source_56[] =
+	"\n"
 	"    // ---- The body of a Response made of a stream: net.js reads it through native.shared.streamBody\n"
 	"    var TA_LENGTH = UNCURRY(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'length').get),\n"
 	"        TA_SET = UNCURRY(Uint8Array.prototype.set);\n"
@@ -16251,7 +16327,8 @@ static const char prelude_source_56[] =
 	"          WEAK_MAP_SET(ENCODER_STATES, this, { ts: ts });\n"
 	"        }\n"
 	"        get encoding() { stateOf(ENCODER_STATES, this); return 'utf-8'; }\n"
-	"        get readable() { return stateOf(ENCODER_STATES, this).ts._readable; }\n"
+	"        get readable() { return stateOf(ENCODER_STATES, this).ts._readable; }\n";
+static const char prelude_source_57[] =
 	"        get writable() { return stateOf(ENCODER_STATES, this).ts._writable; }\n"
 	"      }\n"
 	"      tag(TextEncoderStream, 'TextEncoderStream');\n"
@@ -16366,8 +16443,7 @@ static const char prelude_source_56[] =
 	"    } catch (e) {\n"
 	"    }\n"
 	"    return 0;\n"
-	"  });\n";
-static const char prelude_source_57[] =
+	"  });\n"
 	"  function mediaAccessor(P, name, get, set) {\n"
 	"    OBJECT_DEFINE_PROPERTY(P, name, { __proto__: null, get: get, set: set, enumerable: true, configurable: true });\n"
 	"  }\n"
@@ -16551,7 +16627,8 @@ static const char prelude_source_57[] =
 	"      });\n"
 	"    });\n"
 	"    mediaAccessor(V, 'videoWidth', function () { return mediaState(this)[14]; });\n"
-	"    mediaAccessor(V, 'videoHeight', function () { return mediaState(this)[15]; });\n"
+	"    mediaAccessor(V, 'videoHeight', function () { return mediaState(this)[15]; });\n";
+static const char prelude_source_58[] =
 	"    mediaMethod(V, 'getVideoPlaybackQuality', function getVideoPlaybackQuality() {\n"
 	"      var state = mediaState(this);\n"
 	"      return new VideoPlaybackQuality(mediaQualityToken, PERFORMANCE_NOW ? PERFORMANCE_NOW() : Date.now() - mediaStart, state[16], state[17]);\n"
@@ -16636,8 +16713,7 @@ static const char prelude_source_57[] =
 	"    }\n"
 	"    copy.type = type;\n"
 	"    if (config.video !== undefined) { video = mediaCapVideo(config.video); copy.video = video; }\n"
-	"    if (config.audio !== undefined) { audio = mediaCapAudio(config.audio); copy.audio = audio; }\n";
-static const char prelude_source_58[] =
+	"    if (config.audio !== undefined) { audio = mediaCapAudio(config.audio); copy.audio = audio; }\n"
 	"    if (type === 'webrtc' || config.keySystemConfiguration !== undefined) answer = 0;\n"
 	"    use = type === 'media-source' ? 1 : 0;\n"
 	"    if (answer !== 0 && video) answer &= native.mediaDecoding(video.contentType, use, 1, video.width, video.height, video.framerate);\n"
@@ -16845,7 +16921,8 @@ static const char prelude_source_58[] =
 	"        return;\n"
 	"      }\n"
 	"      this._inSegment = (flags & MSE_APPEND_IN_SEGMENT) !== 0;\n"
-	"      if ((flags & MSE_APPEND_FIRST_INIT) !== 0) mseListAdd(ms._active, this);\n"
+	"      if ((flags & MSE_APPEND_FIRST_INIT) !== 0) mseListAdd(ms._active, this);\n";
+static const char prelude_source_59[] =
 	"      for (i = 0; i < held.length; i++) mediaPost(held[i]);\n"
 	"      mediaPost(function () {\n"
 	"        if (operation.cancelled) return;\n"
@@ -16945,8 +17022,7 @@ static const char prelude_source_58[] =
 	"      hidden(this, '_sb', new SourceBufferList(mseListToken));\n"
 	"      hidden(this, '_active', new SourceBufferList(mseListToken));\n"
 	"    }\n"
-	"    get sourceBuffers() { return this._sb; }\n";
-static const char prelude_source_59[] =
+	"    get sourceBuffers() { return this._sb; }\n"
 	"    get activeSourceBuffers() { return this._active; }\n"
 	"    get readyState() { return this._state; }\n"
 	"    get duration() {\n"
@@ -17147,7 +17223,8 @@ static const char prelude_source_59[] =
 	"    }\n"
 	"    return out;\n"
 	"  }\n"
-	"  function waFromBase64url(s) {\n"
+	"  function waFromBase64url(s) {\n";
+static const char prelude_source_60[] =
 	"    var out = [], bits = 0, count = 0, i, v;\n"
 	"    s = String(s);\n"
 	"    if (s.length % 4 === 1) throw waError('InvalidCharacterError', 'The string is not correctly base64url encoded.');\n"
@@ -17251,8 +17328,7 @@ static const char prelude_source_59[] =
 	"    }\n"
 	"    return s;\n"
 	"  }\n"
-	"\n";
-static const char prelude_source_60[] =
+	"\n"
 	"  // A descriptor list (allowCredentials, excludeCredentials) as items; those of another type are left out.\n"
 	"  function waDescriptors(out, list, what) {\n"
 	"    var items = waList(list, what), i, d, inner, transports, bits, j;\n"
@@ -17457,7 +17533,8 @@ static const char prelude_source_60[] =
 	"    }\n"
 	"    static isUserVerifyingPlatformAuthenticatorAvailable() { return PROMISE_RESOLVE(false); }\n"
 	"    static isConditionalMediationAvailable() { return PROMISE_RESOLVE(false); }\n"
-	"    static getClientCapabilities() {\n"
+	"    static getClientCapabilities() {\n";
+static const char prelude_source_61[] =
 	"      return PROMISE_RESOLVE({ conditionalCreate: false, conditionalGet: false, hybridTransport: false, passkeyPlatformAuthenticator: false,\n"
 	"        userVerifyingPlatformAuthenticator: false, relatedOrigins: false, signalAllAcceptedCredentials: false, signalCurrentUserDetails: false,\n"
 	"        signalUnknownCredential: false, 'extension:appid': true, 'extension:credProps': true });\n"
@@ -17543,8 +17620,7 @@ static const char prelude_source_60[] =
 	"        if (waCurrent === request) waCurrent = null;\n"
 	"        native.webauthnCancel(request.id);\n"
 	"        reject(error);\n"
-	"      }\n";
-static const char prelude_source_61[] =
+	"      }\n"
 	"      begun = waRead(native.webauthnBegin(extras.conditional ? 2 : create ? 1 : 0, new Uint8Array(record), function (buffer) { finish(waRead(buffer)); }));\n"
 	"      if (begun[10]) { reject(waError(waString(begun[10]), begun[11] ? waString(begun[11]) : '')); return; }\n"
 	"      // A conditional registration is only for a user a password just signed in, which no password manager here tells.\n"
