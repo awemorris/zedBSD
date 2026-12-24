@@ -28,6 +28,7 @@
 #include "base/encoding.h"
 #include "base/os-net.h"
 #include "base/os-time.h"
+#include "base/stats.h"
 #include "bind/internal.h"
 #include "dom/dom.h"
 #include "html/html.h"
@@ -200,6 +201,7 @@ static int view_paint_previous(struct view_painting *painting, const struct wb_p
 static int view_paint_record(struct view_painting *painting, const struct wb_pdf_tile_place *place, struct wb_pdf_tile_record *record);
 static int view_paint_item(struct view_painting *painting, int kind, const struct img_bitmap *image, double left, double top, double width, double height);
 static int view_range_short(const struct page_pdf *pdf);
+static void view_client_timed(uint64_t began);
 
 /* The tiles of a viewer are the reader's. */
 static const struct pdf_tile_maker view_maker = {
@@ -613,6 +615,7 @@ view_take(
 	double height;
 	double fraction;
 	double place;
+	uint64_t began;
 	uint32_t page;
 	int anchored;
 	int changed;
@@ -637,7 +640,9 @@ view_take(
 
 	/* What the reader answered. */
 	for (;;) {
+		began = wb_os_monotonic_ns();
 		taken = wb_pdf_client_take(pdf->client, &answer);
+		view_client_timed(began);
 		if (!taken)
 			break;
 		if (answer.kind == WB_PDF_ANSWER_TILE) {
@@ -1010,6 +1015,7 @@ view_tile_ask(
 {
 	struct page_pdf *pdf;
 	struct wb_pdf_tile tile;
+	uint64_t began;
 	int error;
 
 	/* The request as the reader takes it. */
@@ -1022,7 +1028,9 @@ view_tile_ask(
 	tile.width = request->width;
 	tile.height = request->height;
 	tile.tag = request->tag;
+	began = wb_os_monotonic_ns();
 	error = wb_pdf_client_ask_tile(pdf->client, &tile);
+	view_client_timed(began);
 	return error;
 }
 
@@ -1033,11 +1041,14 @@ view_tile_cancel(
 	uint64_t tag)
 {
 	struct page_pdf *pdf;
+	uint64_t began;
 	int canceled;
 
 	/* The reader says whether it was still waiting. */
 	pdf = context;
+	began = wb_os_monotonic_ns();
 	canceled = wb_pdf_client_cancel(pdf->client, tag);
+	view_client_timed(began);
 	return canceled;
 }
 
@@ -1132,6 +1143,7 @@ view_paint(
 {
 	struct view_painting painting;
 	struct page_pdf *pdf;
+	uint64_t began;
 	int error;
 
 	/* Nothing before the pages are there. */
@@ -1142,6 +1154,7 @@ view_paint(
 		return 0;
 
 	/* How the pages are shown now, then the ground and the pages, then their tiles. */
+	began = wb_os_thread_ns();
 	view_measure(pdf, box);
 	error = view_paint_ground(pdf, list, box);
 	if (error == 0) {
@@ -1153,6 +1166,7 @@ view_paint(
 	}
 	pdf->listed = error == 0;
 	pdf->stale = 0;
+	wb_stats_max(WB_STAT_PDF_WORK_MAX_US, (int64_t)((wb_os_thread_ns() - began) / 1000U));
 	return error;
 }
 
@@ -1445,4 +1459,13 @@ view_range_short(
 	if (visible.right + width / 2.0 > pdf->range.right && pdf->range.right < pdf->shown.box_width - 0.5)
 		return 1;
 	return 0;
+}
+
+/* Notes how long a call into the reader took, its wait for the reader's mutex within. */
+static void
+view_client_timed(
+	uint64_t began)
+{
+	/* The longest so far. */
+	wb_stats_max(WB_STAT_PDF_CLIENT_MAX_US, (int64_t)((wb_os_monotonic_ns() - began) / 1000U));
 }

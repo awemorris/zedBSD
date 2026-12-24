@@ -882,6 +882,7 @@ tiles_look_visit(
 	room->scale = place->scale;
 	room->wanted = 1;
 	tiles->next_tag++;
+	wb_stats_add(WB_STAT_PDF_TILES_ASKED_COUNT, 1);
 	return 0;
 }
 
@@ -1034,6 +1035,8 @@ tiles_put(
 	record->state = WB_PDF_TILE_DRAWN;
 	record->bytes = bytes;
 	tiles_bytes += bytes;
+	wb_stats_add(WB_STAT_PDF_TILES_APPLIED_COUNT, 1);
+	wb_stats_max(WB_STAT_PDF_FRAME_MAX_BYTES, (int64_t)bytes);
 	return 1;
 }
 
