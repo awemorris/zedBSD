@@ -1360,6 +1360,7 @@ kwl_netdisp_poll(
 {
 	struct kwl_head *head;
 	struct kwl_rdp_ext *ext;
+	int asking;
 
 	if (server == NULL || server->compose == NULL || !netdisp_state.head_open)
 		return;
@@ -1406,19 +1407,55 @@ kwl_netdisp_poll(
 				int32_t gy = head->y + (int32_t)((ly * 120U) /
 					(head->scale120 != 0U ? head->scale120 : 120U));
 				uint16_t down = (arg1 & 0x8000U) != 0U ? 1U : 0U;
-				kwl_pointer_warp_to(server, gx, gy);
-				kwl_seat_motion(server, now_ms);
-				if ((arg1 & 0x1000U) != 0U)
-					kwl_seat_button(server, now_ms, 0x110U, down);
-				if ((arg1 & 0x2000U) != 0U)
-					kwl_seat_button(server, now_ms, 0x111U, down);
-				if ((arg1 & 0x4000U) != 0U)
-					kwl_seat_button(server, now_ms, 0x112U, down);
+				/*
+				 * A far viewer reaches nothing under the security key's dialog but the release of what it holds,
+				 * and its input is not the person's hand here.
+				 */
+				asking = kwl_key_ask_showing();
+				if (asking && down == 0U) {
+					server->input_lent = 1U;
+					if ((arg1 & 0x1000U) != 0U)
+						kwl_seat_button(server, now_ms, 0x110U, 0U);
+
+					/* The middle button. */
+					if ((arg1 & 0x2000U) != 0U)
+						kwl_seat_button(server, now_ms, 0x111U, 0U);
+
+					/* The right button. */
+					if ((arg1 & 0x4000U) != 0U)
+						kwl_seat_button(server, now_ms, 0x112U, 0U);
+
+					/* The releases are done. */
+					server->input_lent = 0U;
+				} else if (!asking) {
+					server->input_lent = 1U;
+					kwl_pointer_warp_to(server, gx, gy);
+					kwl_seat_motion(server, now_ms);
+					if ((arg1 & 0x1000U) != 0U)
+						kwl_seat_button(server, now_ms, 0x110U, down);
+
+					/* The middle button. */
+					if ((arg1 & 0x2000U) != 0U)
+						kwl_seat_button(server, now_ms, 0x111U, down);
+
+					/* The right button. */
+					if ((arg1 & 0x4000U) != 0U)
+						kwl_seat_button(server, now_ms, 0x112U, down);
+
+					/* The buttons are done. */
+					server->input_lent = 0U;
+				}
 			} else if (type == KWL_RDP_MSG_KEY) {
 				uint32_t key = ps2_to_evdev(arg1, arg2);
 				uint32_t state = (arg2 & 0x8001U) != 0U ? 0U : 1U;
-				if (key != 0U)
+
+				/* A key press is refused under the dialog, a release is not. */
+				asking = kwl_key_ask_showing();
+				if (key != 0U && (!asking || state == 0U)) {
+					server->input_lent = 1U;
 					kwl_seat_key(server, now_ms, key, state);
+					server->input_lent = 0U;
+				}
 			}
 		}
 	}

@@ -457,8 +457,10 @@ kwl_touchpad_release_all(
 	actions->count = 0;
 
 	/* A tap drag's left button; a tap's click is complete and holds none. */
-	if (pad->tap == KWL_TOUCHPAD_TAP_DRAG)
+	if (pad->tap == KWL_TOUCHPAD_TAP_DRAG) {
 		push_button(actions, KWL_TOUCHPAD_BUTTON_LEFT, 0U);
+		actions->actions[0].drag = 1U;
+	}
 
 	/* Forgets the tap and the motion held back for it. */
 	pad->tap = KWL_TOUCHPAD_TAP_NONE;
@@ -729,6 +731,8 @@ touch_end(
 	/* A tap drag ends with its finger. */
 	if (pad->tap == KWL_TOUCHPAD_TAP_DRAG) {
 		push_button(actions, KWL_TOUCHPAD_BUTTON_LEFT, 0U);
+		actions->actions[actions->count - 1U].drag = 1U;
+		actions->actions[actions->count - 1U].tapped = tapped;
 		pad->tap = KWL_TOUCHPAD_TAP_NONE;
 		return;
 	}
@@ -1285,6 +1289,7 @@ tap_drag_begin(
 {
 	/* The press, held until the finger lifts (touch_end). */
 	push_button(actions, KWL_TOUCHPAD_BUTTON_LEFT, 1U);
+	actions->actions[actions->count - 1U].drag = 1U;
 	pad->tap = KWL_TOUCHPAD_TAP_DRAG;
 
 	/* The motion held back, now the drag's. */

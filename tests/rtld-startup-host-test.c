@@ -37,10 +37,38 @@
  *             the Nth object opened
  *   aN        the value of the foo that ask() of the Nth object opened finds:
  *             ask() hands RTLD_DEFAULT to dlsym() from inside its library
+ *   rN        N rounds in which two threads open libt.so and libu.so at once,
+ *             which both need libs.so
  *
  * A constructor of some objects calls hook(), which opens a library by name and
  * closes it; "+" is written when both worked, "?" when one did not.  Given an
  * empty name, hook() writes the foo of the global scope instead, as p does.
+ *
+ * The constructor of a scripted object, libX.so, calls hook("#X"), and its
+ * destructor hook("~X"); both carry out what TEST_SCRIPT says for them.  A
+ * script is a list of parts "A:ops" joined by ";".  A names who carries the ops
+ * out: m for the program after its start, 1 to 4 for a thread, X for the
+ * constructor of libX.so and the capital X for its destructor.  Once m has done
+ * its part, "end " is written.  The ops:
+ *
+ *   oX        opens libX.so and writes "AX-early:Y " for each library Y of its
+ *             group whose constructor has not ended
+ *   OX        opens libX.so without looking
+ *   P         opens the program itself
+ *   kX        opens libX.so, looks foo up in it and closes it
+ *   tN, jN    starts thread N, and waits for it to end
+ *   W         waits until a thread waits for a constructor to end
+ *   iX        waits until the constructor of libX.so has started
+ *   nX        writes "unfinished:X " unless the constructor of libX.so ended
+ *   h         holds the thread until the process ends
+ *   z         sleeps a short while
+ *   f         forks; the child goes on, and the parent waits for it, writes
+ *             "parent" and ends
+ *   x         writes "exit", runs the destructors and ends the process
+ *
+ * A wait that does not come within two seconds writes "timeout ".  A
+ * constructor that starts twice writes "twice:X ", and a broken list of
+ * initialized objects "list-broken ".
  *
  * The destructors run at the end, as at the end of a process.  An object's
  * letter is the character after "lib" in its file name.  The objects themselves
@@ -67,8 +95,27 @@
 #define HOST_SYS_MPROTECT	10
 #define HOST_SYS_MUNMAP		11
 #define HOST_SYS_PREAD		17
+#define HOST_SYS_SCHED_YIELD	24
+#define HOST_SYS_NANOSLEEP	35
+#define HOST_SYS_CLONE		56
+#define HOST_SYS_FORK		57
+#define HOST_SYS_EXIT		60
+#define HOST_SYS_WAIT4		61
 #define HOST_SYS_ARCH_PRCTL	158
+#define HOST_SYS_GETTID		186
+#define HOST_SYS_FUTEX		202
 #define HOST_SYS_EXIT_GROUP	231
+
+/* The host's private futex operations, and the most one wake may ask for. */
+#define HOST_FUTEX_WAIT_PRIVATE	128
+#define HOST_FUTEX_WAKE_PRIVATE	129
+#define HOST_FUTEX_WAKE_MAX	0x7fffffffUL
+
+/*
+ * The flags of the host's clone() that make a thread of the process: VM, FS,
+ * FILES, SIGHAND, THREAD, SYSVSEM and SETTLS.
+ */
+#define HOST_CLONE_THREAD	0x000d0f00UL
 
 /* The host's mmap() flags. */
 #define HOST_MAP_SHARED		0x01
@@ -79,7 +126,15 @@
 
 /* The host's requests for the thread pointer. */
 #define HOST_ARCH_SET_FS	0x1002
+#define HOST_ARCH_GET_FS	0x1003
 #define HOST_ENOENT		2
+
+/* The threads a script may start, numbered from 1, and the room of each stack. */
+#define TEST_THREADS		4
+#define TEST_STACK_SIZE		(128U * 1024U)
+
+/* How many times a script's wait looks, 20 microseconds apart: two seconds. */
+#define TEST_WAIT_LOOKS		100000
 
 /* The words of the host's struct stat that hold the identity and the size. */
 #define HOST_STAT_WORDS		40
@@ -99,8 +154,40 @@ static void *test_handles[TEST_HANDLES_MAX];
 /* How many of test_handles are filled. */
 static unsigned test_handle_count;
 
-/* The thread pointer the loader set, zero before it does. */
+/*
+ * The first thread pointer the loader set, zero before it does: until then a
+ * thread has none, and after it each thread reads its own.
+ */
 static uintptr_t test_thread_pointer;
+
+/* The script of TEST_SCRIPT, NULL without one. */
+static const char *test_script;
+
+/* The path of the program, and the directory of TEST_LIBRARY_PATH. */
+static const char *test_program;
+static const char *test_directory;
+
+/* How often each constructor started, and whether it ended, by its letter. */
+static unsigned test_started[256];
+static unsigned test_ended[256];
+
+/* The stacks of the threads, and whether each has ended its part. */
+static unsigned char test_stacks[TEST_THREADS + 1][TEST_STACK_SIZE] __attribute__((aligned(64)));
+static unsigned test_thread_ended[TEST_THREADS + 1];
+
+/*
+ * The rounds of the command rN, zero outside it.  The main thread names the
+ * round in test_turn, and the two threads count themselves in test_ready
+ * before it and in test_done after it.  test_early counts the dlopen()s that
+ * came back before the constructor of libs.so had ended.
+ */
+static unsigned test_rounds;
+static unsigned test_turn;
+static unsigned test_ready;
+static unsigned test_done;
+static unsigned test_early;
+static void *test_round_handles[2];
+static char test_round_paths[2][RTLD_PATH_MAX];
 
 /* Holds the program or the interpreter while its segments are copied. */
 static unsigned char test_file[TEST_IMAGE_SIZE];
@@ -121,6 +208,28 @@ static void test_ask(void *handle);
 static void test_value(const int *foo);
 static void test_write(const char *text);
 static void test_write_number(int number);
+static void test_constructor(char letter);
+static void test_destructor(char letter);
+static void test_script_run(char actor);
+static int test_script_argument(char op);
+static void test_script_op(char actor, char op, char argument);
+static void test_library_path(char letter, char path[RTLD_PATH_MAX]);
+static void test_open_library(char actor, char letter, int look);
+static void test_report_unfinished(char actor, char letter, const struct rtld_handle *handle);
+static void test_close_library(char letter);
+static char test_object_letter(const struct rtld_object *object);
+static void test_event(const char *word, char letter);
+static void test_spawn(unsigned number);
+static void test_join(unsigned number);
+static void test_fork(void);
+static void test_wait_for_waiter(void);
+static void test_wait_for_start(char letter);
+static void test_sleep(unsigned long microseconds);
+static int test_list_whole(void);
+static void test_stress(const char *count);
+static void test_stress_thread(unsigned me);
+static long test_clone(unsigned long flags, void *stack, void *tls, unsigned long number);
+void test_thread_entry(unsigned long number);
 
 /*
  * Stands in for the assembly part of the loader; no test calls a descriptor.
@@ -148,6 +257,8 @@ rtld_syscall6(
 	static unsigned long host_status[HOST_STAT_WORDS];
 	struct stat *status;
 	uintptr_t flags;
+	uintptr_t count;
+	uintptr_t pointer;
 	intptr_t answer;
 
 	/* Each call the loader makes, with the host's number and flags. */
@@ -198,18 +309,32 @@ rtld_syscall6(
 		/* The names stay as they were given. */
 		return -HOST_ENOENT;
 	case KERN_SYS_usync:
-		/* There is one thread, which never waits. */
-		return 0;
+		/* The loader's waits and wakes are the host's private futexes. */
+		if (a1 == KERN_USYNC_WAKE) {
+			count = a4;
+			if (count > HOST_FUTEX_WAKE_MAX)
+				count = HOST_FUTEX_WAKE_MAX;
+
+			return host_call(HOST_SYS_FUTEX, a0, HOST_FUTEX_WAKE_PRIVATE, count, 0, 0, 0);
+		}
+
+		return host_call(HOST_SYS_FUTEX, a0, HOST_FUTEX_WAIT_PRIVATE, a2, 0, 0, 0);
 	case KERN_SYS_thread_self:
-		if (a0 == KERN_THREAD_SELF_GET_TLS)
-			return (intptr_t)test_thread_pointer;
+		if (a0 == KERN_THREAD_SELF_GET_TLS) {
+			/* None before the loader sets one, then the calling thread's own. */
+			if (test_thread_pointer == 0)
+				return 0;
+			pointer = 0;
+			(void)host_call(HOST_SYS_ARCH_PRCTL, HOST_ARCH_GET_FS, (uintptr_t)&pointer, 0, 0, 0, 0);
+			return (intptr_t)pointer;
+		}
 		if (a0 == KERN_THREAD_SELF_SET_TLS) {
 			test_thread_pointer = a1;
 			return host_call(HOST_SYS_ARCH_PRCTL, HOST_ARCH_SET_FS, a1, 0, 0, 0, 0);
 		}
 
 		/* The thread's number. */
-		return 1;
+		return host_call(HOST_SYS_GETTID, 0, 0, 0, 0, 0, 0);
 	default:
 		break;
 	}
@@ -264,6 +389,11 @@ main(
 	*top++ = (uintptr_t)argv[2];
 	*top++ = 0;
 
+	/* What the scripted objects do, and what they need to know. */
+	test_script = getenv("TEST_SCRIPT");
+	test_directory = getenv("TEST_LIBRARY_PATH");
+	test_program = argv[2];
+
 	/* The environment: the two lists the loader reads. */
 	setting = getenv("TEST_PRELOAD");
 	if (setting != NULL) {
@@ -299,6 +429,14 @@ main(
 
 	/* Runs the constructors, which the C library asks for before main(). */
 	__rtld_startup_init();
+
+	/* Carries out the program's part of the script, then checks the list. */
+	if (test_script != NULL) {
+		test_script_run('m');
+		if (!test_list_whole())
+			test_write("list-broken ");
+		test_write("end ");
+	}
 
 	/* Carries out the commands, one word each. */
 	for (i = 3; i < argc; i++) {
@@ -393,6 +531,15 @@ test_hook(
 	void *program;
 	int closed;
 
+	/* A scripted object's constructor or destructor. */
+	if (name[0] == '#') {
+		test_constructor(name[1]);
+		return;
+	} else if (name[0] == '~') {
+		test_destructor(name[1]);
+		return;
+	}
+
 	/* The global scope as the constructor sees it. */
 	if (name[0] == '\0') {
 		program = __rtld_dlopen(NULL, RTLD_NOW);
@@ -465,6 +612,12 @@ test_command(
 	if (rtld_strcmp(command, "p") == 0) {
 		program = __rtld_dlopen(NULL, RTLD_NOW);
 		test_foo(program);
+		return;
+	}
+
+	/* The rounds of two threads that open at once. */
+	if (command[0] == 'r') {
+		test_stress(command + 1);
 		return;
 	}
 
@@ -663,4 +816,626 @@ test_write_number(
 		number /= 10;
 	} while (number != 0);
 	test_write(start);
+}
+
+/*
+ * The constructor of a scripted object: counts its start, carries its part of
+ * the script out, then marks it ended.
+ */
+static void
+test_constructor(
+	char letter)
+{
+	unsigned before;
+
+	/* A constructor runs once while its object stays loaded. */
+	before = __atomic_fetch_add(&test_started[(unsigned char)letter], 1U, __ATOMIC_SEQ_CST);
+	if (before != 0)
+		test_event("twice:", letter);
+
+	test_script_run(letter);
+
+	/* The threads that opened the object may look for this now. */
+	__atomic_store_n(&test_ended[(unsigned char)letter], 1U, __ATOMIC_SEQ_CST);
+}
+
+/* The destructor of a scripted object: carries out the part of its capital letter. */
+static void
+test_destructor(
+	char letter)
+{
+	test_script_run((char)(letter - 'a' + 'A'));
+}
+
+/* Carries out the ops of the part of the script that names an actor. */
+static void
+test_script_run(
+	char actor)
+{
+	const char *part;
+	char op;
+	char argument;
+	int takes;
+
+	/* Looks for the actor's part among those joined by ";". */
+	part = test_script;
+	while (part != NULL && *part != '\0') {
+		/* The part starts with the actor and ":". */
+		if (part[0] == actor && part[1] == ':')
+			break;
+
+		/* Passes over another actor's part and its ";". */
+		while (*part != '\0' && *part != ';')
+			part++;
+		if (*part == ';')
+			part++;
+	}
+
+	/* Nothing to do for an actor the script leaves out. */
+	if (part == NULL || *part == '\0')
+		return;
+
+	/* Takes each op of the part in turn, with its argument when it has one. */
+	for (part += 2; *part != '\0' && *part != ';'; part++) {
+		/* An op that takes an argument has it next. */
+		op = *part;
+		argument = '\0';
+		takes = test_script_argument(op);
+		if (takes) {
+			part++;
+			argument = *part;
+		}
+		test_script_op(actor, op, argument);
+	}
+}
+
+/* Whether an op is followed by a letter or a number. */
+static int
+test_script_argument(
+	char op)
+{
+	/* Each op that names a library or a thread. */
+	switch (op) {
+	case 'o':
+	case 'O':
+	case 'k':
+	case 't':
+	case 'j':
+	case 'i':
+	case 'n':
+		return 1;
+	default:
+		break;
+	}
+
+	/* The others stand alone. */
+	return 0;
+}
+
+/* Carries out one op of a script. */
+static void
+test_script_op(
+	char actor,
+	char op,
+	char argument)
+{
+	unsigned ended;
+
+	/* Each op the header lists. */
+	switch (op) {
+	case 'o':
+		test_open_library(actor, argument, 1);
+		break;
+	case 'O':
+		test_open_library(actor, argument, 0);
+		break;
+	case 'P':
+		if (__rtld_dlopen(test_program, RTLD_NOW) == NULL)
+			test_write("no-program ");
+		break;
+	case 'k':
+		test_close_library(argument);
+		break;
+	case 't':
+		test_spawn((unsigned)(argument - '0'));
+		break;
+	case 'j':
+		test_join((unsigned)(argument - '0'));
+		break;
+	case 'W':
+		test_wait_for_waiter();
+		break;
+	case 'i':
+		test_wait_for_start(argument);
+		break;
+	case 'n':
+		ended = __atomic_load_n(&test_ended[(unsigned char)argument], __ATOMIC_SEQ_CST);
+		if (!ended)
+			test_event("unfinished:", argument);
+		break;
+	case 'h':
+		/* Sleeps until the process ends. */
+		for (;;)
+			test_sleep(1000);
+	case 'z':
+		test_sleep(2000);
+		break;
+	case 'f':
+		test_fork();
+		break;
+	case 'x':
+		test_write("exit ");
+		__rtld_process_fini();
+		(void)host_call(HOST_SYS_EXIT_GROUP, 0, 0, 0, 0, 0, 0);
+		break;
+	default:
+		test_write("bad-op ");
+		break;
+	}
+}
+
+/* Writes the path of libX.so in the directory of the libraries. */
+static void
+test_library_path(
+	char letter,
+	char path[RTLD_PATH_MAX])
+{
+	size_t length;
+
+	/* The directory, then "/libX.so". */
+	copy_path(path, test_directory);
+	length = rtld_strlen(path);
+	copy_path(path + length, "/libX.so");
+	path[length + 4] = letter;
+}
+
+/* Opens a scripted library and, when asked, looks whether it is ready. */
+static void
+test_open_library(
+	char actor,
+	char letter,
+	int look)
+{
+	char path[RTLD_PATH_MAX];
+	struct rtld_handle *handle;
+
+	/* Opens it as a program would. */
+	test_library_path(letter, path);
+	handle = __rtld_dlopen(path, RTLD_NOW);
+	if (handle == NULL) {
+		test_event("none:", letter);
+		return;
+	}
+
+	/* What came back should be ready, unless the script allows otherwise. */
+	if (look)
+		test_report_unfinished(actor, letter, handle);
+}
+
+/* Writes each library of the group of a handle whose constructor has not ended. */
+static void
+test_report_unfinished(
+	char actor,
+	char letter,
+	const struct rtld_handle *handle)
+{
+	struct rtld_object *member;
+	char text[16];
+	char other;
+	unsigned ended;
+
+	/* The walk of the group is the loader's, under its lock. */
+	loader_lock();
+
+	lookup_group(handle->object);
+	for (member = handle->object; member != NULL; member = member->lookup_next) {
+		/* The program and the loader have no constructor of the script. */
+		other = test_object_letter(member);
+		if (other == '\0')
+			continue;
+		ended = __atomic_load_n(&test_ended[(unsigned char)other], __ATOMIC_SEQ_CST);
+		if (ended)
+			continue;
+
+		/* "AX-early:Y ", in one write. */
+		text[0] = actor;
+		text[1] = letter;
+		rtld_memcpy(text + 2, "-early:", 7);
+		text[9] = other;
+		text[10] = ' ';
+		text[11] = '\0';
+		test_write(text);
+	}
+
+	loader_unlock();
+}
+
+/* Opens a library, looks a name up in it and closes it, as unrelated work. */
+static void
+test_close_library(
+	char letter)
+{
+	char path[RTLD_PATH_MAX];
+	void *handle;
+	void *symbol;
+	int closed;
+
+	/* Opens it as a program would. */
+	test_library_path(letter, path);
+	handle = __rtld_dlopen(path, RTLD_NOW);
+	if (handle == NULL) {
+		test_event("none:", letter);
+		return;
+	}
+
+	/* The lookup and the close must not wait either. */
+	symbol = __rtld_dlsym(handle, "foo");
+	if (symbol == NULL)
+		test_write("no-symbol ");
+	closed = __rtld_dlclose(handle);
+	if (closed != 0)
+		test_write("not-closed ");
+}
+
+/* The letter of a library, or zero for the program and the loader. */
+static char
+test_object_letter(
+	const struct rtld_object *object)
+{
+	const char *name;
+
+	/* "libX.so" alone has a letter. */
+	name = object_basename(object->path);
+	if (name[0] != 'l' || name[1] != 'i' || name[2] != 'b')
+		return '\0';
+
+	/* The letter after "lib". */
+	return name[3];
+}
+
+/* Writes a word, a letter and a space, in one write. */
+static void
+test_event(
+	const char *word,
+	char letter)
+{
+	char text[24];
+	size_t length;
+
+	/* Puts the three together, then writes them. */
+	length = rtld_strlen(word);
+	rtld_memcpy(text, word, length);
+	text[length] = letter;
+	text[length + 1U] = ' ';
+	text[length + 2U] = '\0';
+	test_write(text);
+}
+
+/* Starts a thread with a TLS block of the loader. */
+static void
+test_spawn(
+	unsigned number)
+{
+	struct __rtld_tcb *tls;
+	long started;
+	int failed;
+
+	/* The thread's own TLS, as the C library asks the loader for it. */
+	failed = __rtld_thread_alloc(NULL, &tls);
+	if (failed != 0) {
+		test_write("no-thread ");
+		return;
+	}
+
+	/* Starts it on its stack, which it enters aligned. */
+	__atomic_store_n(&test_thread_ended[number], 0U, __ATOMIC_SEQ_CST);
+	started = test_clone(HOST_CLONE_THREAD, test_stacks[number] + TEST_STACK_SIZE - 64, tls, number);
+	if (started < 0)
+		test_write("no-thread ");
+}
+
+/* Waits until a thread has ended its part. */
+static void
+test_join(
+	unsigned number)
+{
+	unsigned ended;
+
+	/* The test's time limit ends a join that would never come back. */
+	for (;;) {
+		ended = __atomic_load_n(&test_thread_ended[number], __ATOMIC_SEQ_CST);
+		if (ended)
+			break;
+		test_sleep(20);
+	}
+}
+
+/*
+ * Forks as the C library does.  The child goes on with the script; the parent
+ * waits for it, writes "parent" and ends the process.
+ */
+static void
+test_fork(
+	void)
+{
+	unsigned status;
+	intptr_t child;
+
+	/* The loader is told of the fork on both sides. */
+	__rtld_fork_prepare();
+	child = host_call(HOST_SYS_FORK, 0, 0, 0, 0, 0, 0);
+	if (child == 0) {
+		__rtld_fork_child();
+		return;
+	}
+
+	__rtld_fork_parent();
+
+	/* A child that fails or runs out of time shows. */
+	status = 0;
+	(void)host_call(HOST_SYS_WAIT4, (uintptr_t)child, (uintptr_t)&status, 0, 0, 0, 0);
+	if (status != 0)
+		test_write("child-failed ");
+
+	/* What the parent writes comes after all the child wrote. */
+	test_write("parent");
+
+	/* The threads of the parent, held ones among them, end with it. */
+	(void)host_call(HOST_SYS_EXIT_GROUP, 0, 0, 0, 0, 0, 0);
+}
+
+/* Waits until the loader has a thread waiting for a constructor. */
+static void
+test_wait_for_waiter(
+	void)
+{
+	void *first;
+	int look;
+
+	/* Looks at the loader's list of waiting threads. */
+	for (look = 0; look < TEST_WAIT_LOOKS; look++) {
+		/* A thread is on the list while it waits. */
+		first = __atomic_load_n(&initialization_waiters, __ATOMIC_SEQ_CST);
+		if (first != NULL)
+			return;
+		test_sleep(20);
+	}
+	test_write("timeout ");
+}
+
+/* Waits until the constructor of a library has started. */
+static void
+test_wait_for_start(
+	char letter)
+{
+	unsigned started;
+	int look;
+
+	/* Looks at the count the constructor raises as it starts. */
+	for (look = 0; look < TEST_WAIT_LOOKS; look++) {
+		started = __atomic_load_n(&test_started[(unsigned char)letter], __ATOMIC_SEQ_CST);
+		if (started != 0)
+			return;
+		test_sleep(20);
+	}
+	test_write("timeout ");
+}
+
+/* Sleeps for a time, without the host's C library. */
+static void
+test_sleep(
+	unsigned long microseconds)
+{
+	unsigned long time[2];
+
+	/* Seconds and nanoseconds, as the host's nanosleep() takes them. */
+	time[0] = microseconds / 1000000UL;
+	time[1] = microseconds % 1000000UL * 1000UL;
+	(void)host_call(HOST_SYS_NANOSLEEP, (uintptr_t)time, 0, 0, 0, 0, 0);
+}
+
+/* Whether the list of initialized objects holds each once, linked both ways. */
+static int
+test_list_whole(
+	void)
+{
+	struct rtld_object *object;
+	struct rtld_object *previous;
+	unsigned count;
+	int whole;
+
+	/* Walks it forwards under the lock, checking each link back. */
+	loader_lock();
+
+	previous = NULL;
+	count = 0;
+	whole = 1;
+	for (object = initialization_head; object != NULL; object = object->init_next) {
+		if (object->init_prev != previous || count > object_count) {
+			whole = 0;
+			break;
+		}
+		previous = object;
+		count++;
+	}
+	if (whole && previous != initialization_tail)
+		whole = 0;
+
+	loader_unlock();
+
+	/* Reports whether both ends and every link agree. */
+	return whole;
+}
+
+/*
+ * Runs the rounds of the command rN: two threads open libt.so and libu.so,
+ * which need libs.so, at once, and the main thread checks each round and
+ * closes what they opened.
+ */
+static void
+test_stress(
+	const char *count)
+{
+	unsigned rounds;
+	unsigned round;
+	unsigned twice;
+	unsigned never;
+	unsigned broken;
+	unsigned ready;
+	unsigned done;
+	int whole;
+
+	/* The number of rounds, in decimal. */
+	rounds = 0;
+	for (; *count != '\0'; count++)
+		rounds = rounds * 10U + (unsigned)(*count - '0');
+
+	/* The two threads, which wait for each round. */
+	test_library_path('t', test_round_paths[0]);
+	test_library_path('u', test_round_paths[1]);
+	__atomic_store_n(&test_rounds, rounds, __ATOMIC_SEQ_CST);
+	test_spawn(1);
+	test_spawn(2);
+
+	/* Starts each round once both wait, and checks it once both are back. */
+	twice = 0;
+	never = 0;
+	broken = 0;
+	for (round = 1; round <= rounds; round++) {
+		for (;;) {
+			ready = __atomic_load_n(&test_ready, __ATOMIC_SEQ_CST);
+			if (ready == 2)
+				break;
+			(void)host_call(HOST_SYS_SCHED_YIELD, 0, 0, 0, 0, 0, 0);
+		}
+		__atomic_store_n(&test_ready, 0U, __ATOMIC_SEQ_CST);
+		__atomic_store_n(&test_done, 0U, __ATOMIC_SEQ_CST);
+
+		/* The constructors of the last round's objects are forgotten. */
+		test_started['s'] = 0;
+		test_started['t'] = 0;
+		test_started['u'] = 0;
+		test_ended['s'] = 0;
+		test_ended['t'] = 0;
+		test_ended['u'] = 0;
+		__atomic_store_n(&test_turn, round, __ATOMIC_SEQ_CST);
+
+		for (;;) {
+			done = __atomic_load_n(&test_done, __ATOMIC_SEQ_CST);
+			if (done == 2)
+				break;
+			(void)host_call(HOST_SYS_SCHED_YIELD, 0, 0, 0, 0, 0, 0);
+		}
+		/* The constructor of libs.so ran once in the round. */
+		if (test_started['s'] > 1)
+			twice++;
+		else if (test_started['s'] == 0)
+			never++;
+
+		/* A broken list ends the rounds. */
+		whole = test_list_whole();
+		if (!whole) {
+			broken++;
+			break;
+		}
+
+		/* Unloads all three, so that the next round loads them again. */
+		(void)__rtld_dlclose(test_round_handles[0]);
+		(void)__rtld_dlclose(test_round_handles[1]);
+	}
+	test_join(1);
+	test_join(2);
+
+	/* One line of counts. */
+	test_write("rounds=");
+	test_write_number((int)rounds);
+	test_write(" twice=");
+	test_write_number((int)twice);
+	test_write(" never=");
+	test_write_number((int)never);
+	test_write(" early=");
+	test_write_number((int)__atomic_load_n(&test_early, __ATOMIC_SEQ_CST));
+	test_write(" broken=");
+	test_write_number((int)broken);
+}
+
+/* One of the two threads of the command rN. */
+static void
+test_stress_thread(
+	unsigned me)
+{
+	unsigned round;
+	unsigned rounds;
+	unsigned turn;
+	unsigned ended;
+
+	/* Each round: wait for the turn, open, and see that libs.so is ready. */
+	rounds = __atomic_load_n(&test_rounds, __ATOMIC_SEQ_CST);
+	for (round = 1; round <= rounds; round++) {
+		__atomic_fetch_add(&test_ready, 1U, __ATOMIC_SEQ_CST);
+		for (;;) {
+			turn = __atomic_load_n(&test_turn, __ATOMIC_SEQ_CST);
+			if (turn == round)
+				break;
+			(void)host_call(HOST_SYS_SCHED_YIELD, 0, 0, 0, 0, 0, 0);
+		}
+
+		test_round_handles[me] = __rtld_dlopen(test_round_paths[me], RTLD_NOW);
+		ended = __atomic_load_n(&test_ended['s'], __ATOMIC_SEQ_CST);
+		if (!ended)
+			__atomic_fetch_add(&test_early, 1U, __ATOMIC_SEQ_CST);
+
+		__atomic_fetch_add(&test_done, 1U, __ATOMIC_SEQ_CST);
+	}
+}
+
+/*
+ * Makes a thread with the host's clone(), which enters test_thread_entry() with
+ * the number on the new stack.
+ */
+__attribute__((naked)) static long
+test_clone(
+	unsigned long flags,
+	void *stack,
+	void *tls,
+	unsigned long number)
+{
+	__asm__("movq %rcx, %r9\n\t"
+	    "movq %rdx, %r8\n\t"
+	    "xorl %edx, %edx\n\t"
+	    "xorl %r10d, %r10d\n\t"
+	    "movl $56, %eax\n\t"
+	    "syscall\n\t"
+	    "testq %rax, %rax\n\t"
+	    "jnz 1f\n\t"
+	    "xorl %ebp, %ebp\n\t"
+	    "movq %r9, %rdi\n\t"
+	    "call test_thread_entry\n"
+	    "1:\n\t"
+	    "ret");
+}
+
+/*
+ * The start of a thread: carries out its part of the script, or the rounds of
+ * the command rN, then ends the thread alone.
+ */
+__attribute__((used)) void
+test_thread_entry(
+	unsigned long number)
+{
+	unsigned rounds;
+
+	/* The rounds take the place of the script while they run. */
+	rounds = __atomic_load_n(&test_rounds, __ATOMIC_SEQ_CST);
+	if (rounds != 0) {
+		test_stress_thread((unsigned)number - 1U);
+	} else {
+		test_script_run((char)('0' + number));
+	}
+
+	__atomic_store_n(&test_thread_ended[number], 1U, __ATOMIC_SEQ_CST);
+
+	/* Ends this thread; the process goes on. */
+	for (;;)
+		(void)host_call(HOST_SYS_EXIT, 0, 0, 0, 0, 0, 0);
 }

@@ -1,0 +1,1065 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * What a USB disk answers after a write or a cache flush it could not prove.
+ *
+ * A driver of a USB disk remembers the failure and refuses every later write
+ * and flush, since a later success cannot certify what was lost.  The error
+ * it refuses them with must be one the writeback counts as a failure of the
+ * medium: a page whose write answers ETIMEDOUT is kept and written again
+ * without an end, so a remembered timeout would never let the pages go.
+ *
+ * The driver is built as it is, included below: src/drivers/usb/usb-storage.c
+ * (Bulk-Only Transport), or src/drivers/usb/usb-uas-disk.c when
+ * TEST_DRIVER_UAS is defined.  The device is a SCSI target in this file,
+ * reached through stubs of the USB transfers or of the UAS transport, and the
+ * disk layer is a stub.
+ *
+ * Without an argument the scenarios are listed:
+ *
+ *   timed-out-flush  a flush times out once
+ *   timed-out-write  a write times out once
+ *   timed-out-read   a read times out once
+ *   other-error      a flush fails with an error that is no timeout
+ *   new-medium       the medium is replaced after a flush timed out
+ *
+ * Build and run it with tests/usb-disk-sticky-error-host-test.sh.  The last
+ * line of a scenario that passes is "NAME: PASS".
+ */
+
+#ifdef TEST_DRIVER_UAS
+#include "../src/drivers/usb/usb-uas-disk.c"
+#else
+#include "../src/drivers/usb/usb-storage.c"
+#endif
+#include <stdio.h>
+
+void abort(void);
+int strcmp(const char *, const char *);
+
+#define CHECK(condition)						\
+	do {								\
+		if (!(condition)) {					\
+			printf("FAIL %s:%d: %s\n", __FILE__, __LINE__,	\
+			    #condition);				\
+			fflush(NULL);					\
+			abort();					\
+		}							\
+	} while (0)
+
+/* The SCSI commands the target knows. */
+#define TARGET_READY		0x00U
+#define TARGET_SENSE		0x03U
+#define TARGET_INQUIRY		0x12U
+#define TARGET_MODE_SENSE	0x1aU
+#define TARGET_CAPACITY		0x25U
+#define TARGET_READ10		0x28U
+#define TARGET_WRITE10		0x2aU
+#define TARGET_SYNC		0x35U
+#define TARGET_READ16		0x88U
+#define TARGET_WRITE16		0x8aU
+
+/* The medium's block size, and the largest transfer of the transport. */
+#define TEST_BLOCK_SIZE		512U
+#define TEST_CAPACITY		65536U
+
+/* How often a refused request is sent again. */
+#define TEST_REPEATS		5U
+
+/*
+ * The error a command of one kind meets, and how many more times.
+ *
+ * The Bulk-Only driver resets the device and sends a failed command once
+ * more, so one failure of a request is two failures of the command there.
+ */
+#ifdef TEST_DRIVER_UAS
+#define TEST_ATTEMPTS		1U
+#define TEST_OPCODE_READ	TARGET_READ16
+#define TEST_OPCODE_WRITE	TARGET_WRITE16
+#else
+#define TEST_ATTEMPTS		2U
+#define TEST_OPCODE_READ	TARGET_READ10
+#define TEST_OPCODE_WRITE	TARGET_WRITE10
+#endif
+
+/*
+ * One name a scenario is asked for by, the function that runs it, and whether
+ * the device says its medium can be removed.  The UAS driver retires the disk
+ * of such a device when a transfer fails, and only polls such a device for a
+ * new medium; a fixed disk stays published.
+ */
+struct scenario {
+	const char *name;
+	void (*run)(void);
+	int removable;
+};
+
+/*
+ * The SCSI target behind the transport: whether its medium can be removed,
+ * the failure armed for one opcode, whether the medium was replaced and not
+ * told yet, and how many writes and flushes reached it.
+ */
+struct target {
+	int removable;
+	unsigned fail_opcode;
+	unsigned fail_count;
+	int fail_error;
+	int changed;
+	unsigned writes;
+	unsigned flushes;
+};
+
+#ifdef TEST_DRIVER_UAS
+/* The driver's state of the one device. */
+static struct uas_disk device_state;
+#else
+/* The stage of a Bulk-Only command the next bulk transfer carries. */
+enum bot_stage {
+	BOT_STAGE_CBW,
+	BOT_STAGE_DATA,
+	BOT_STAGE_CSW
+};
+
+/* One transfer as the driver described it, and how it ended. */
+struct drv_usb_urb {
+	void *buffer;
+	size_t length;
+	size_t actual;
+	int error;
+};
+
+/* The driver's state of the one device. */
+static struct usb_storage device_state;
+
+/* The transfers of the one device: control, bulk in and bulk out. */
+static struct drv_usb_urb urbs[3];
+static unsigned urbs_used;
+
+/* The command under way, as its CBW gave it, and the stage it is at. */
+static struct bot_cbw current_cbw;
+static enum bot_stage current_stage;
+static int current_failed;
+
+/* The interface and the bulk endpoints as the driver sees them: only their addresses are used. */
+static char interface_handle;
+static char in_handle;
+static char out_handle;
+#endif
+
+/* The target, and the sense a refused command left for REQUEST SENSE. */
+static struct target target;
+static int sense_pending;
+
+/* The disks published one after the other, and how many there were. */
+static struct disk disks[4];
+static unsigned disks_used;
+
+/* The answer of the last request, and whether it has ended. */
+static int request_error;
+static int request_ended;
+
+/* The device as the driver sees it: only its address is used. */
+static char device_handle;
+
+static void scenario_timed_out_flush(void);
+static void scenario_timed_out_write(void);
+static void scenario_timed_out_read(void);
+static void scenario_other_error(void);
+static void scenario_new_medium(void);
+static void setup(void);
+static int control_step(void);
+static void arm(unsigned opcode, int error);
+static int request(enum bio_op op);
+static void expect_refused(int error);
+static int target_run(const uint8_t *cdb, uint8_t *buffer, size_t length, size_t *moved, int *check);
+static void target_sense(uint8_t *sense);
+
+/* The scenarios by name. */
+static const struct scenario scenarios[] = {
+	{ "timed-out-flush", scenario_timed_out_flush, 0 },
+	{ "timed-out-write", scenario_timed_out_write, 0 },
+	{ "timed-out-read", scenario_timed_out_read, 0 },
+	{ "other-error", scenario_other_error, 0 },
+	{ "new-medium", scenario_new_medium, 1 }
+};
+
+/*
+ * Runs the scenario named by the argument, or lists them.
+ */
+int
+main(
+	int argc,
+	char **argv)
+{
+	size_t index;
+
+	/* Finds the scenario, or prints every name without an argument. */
+	for (index = 0; index < sizeof(scenarios) / sizeof(scenarios[0]); index++) {
+		if (argc < 2) {
+			printf("%s\n", scenarios[index].name);
+		} else if (strcmp(argv[1], scenarios[index].name) == 0) {
+			target.removable = scenarios[index].removable;
+			setup();
+			scenarios[index].run();
+			printf("%s: PASS\n", argv[1]);
+			return 0;
+		}
+	}
+
+	/* Refuses a name that is not in the list. */
+	if (argc >= 2)
+		return 2;
+
+	/* Succeeded: the names were listed. */
+	return 0;
+}
+
+/* The flush that timed out answers so, and later writes and flushes fail as EIO. */
+static void
+scenario_timed_out_flush(void)
+{
+	int error;
+
+	/* The flush that met the timeout reports the timeout itself. */
+	arm(TARGET_SYNC, ETIMEDOUT);
+	error = request(BIO_FLUSH);
+	CHECK(error == ETIMEDOUT);
+
+	/* What comes after is refused with an error that ends. */
+	expect_refused(EIO);
+}
+
+/* A write that timed out answers so; the driver that remembers it refuses later ones as EIO. */
+static void
+scenario_timed_out_write(void)
+{
+	int error;
+
+	/* The write that met the timeout reports the timeout itself. */
+	arm(TEST_OPCODE_WRITE, ETIMEDOUT);
+	error = request(BIO_WRITE);
+	CHECK(error == ETIMEDOUT);
+
+#ifdef TEST_DRIVER_UAS
+	/* The UAS driver cannot tell what of the write reached the medium. */
+	expect_refused(EIO);
+#else
+	/* The Bulk-Only driver leaves a failed write to its writer and goes on. */
+	error = request(BIO_WRITE);
+	CHECK(error == 0);
+	error = request(BIO_FLUSH);
+	CHECK(error == 0);
+#endif
+}
+
+/* A read that timed out leaves writes and flushes alone. */
+static void
+scenario_timed_out_read(void)
+{
+	int error;
+
+	/* The read reports its timeout. */
+	arm(TEST_OPCODE_READ, ETIMEDOUT);
+	error = request(BIO_READ);
+	CHECK(error == ETIMEDOUT);
+
+	/* Nothing was written, so nothing is in doubt. */
+	error = request(BIO_WRITE);
+	CHECK(error == 0);
+	error = request(BIO_FLUSH);
+	CHECK(error == 0);
+}
+
+/* An error that is no timeout is remembered as it is. */
+static void
+scenario_other_error(void)
+{
+	int error;
+
+	/* The flush that failed reports its own error. */
+	arm(TARGET_SYNC, ENODEV);
+	error = request(BIO_FLUSH);
+	CHECK(error == ENODEV);
+
+	/* So does everything refused after it. */
+	expect_refused(ENODEV);
+}
+
+/* A new medium starts without the failure of the one before it. */
+static void
+scenario_new_medium(void)
+{
+	struct disk *old;
+	unsigned step;
+	int error;
+
+	/* The old medium's flush times out and is remembered. */
+	arm(TARGET_SYNC, ETIMEDOUT);
+	error = request(BIO_FLUSH);
+	CHECK(error == ETIMEDOUT);
+	CHECK(device_state.flush_error != 0);
+
+	/* The control worker finds the new medium and publishes a disk for it. */
+	old = device_state.disk;
+	target.changed = 1;
+	for (step = 0; step < 4U && device_state.disk == old; step++)
+		(void)control_step();
+	CHECK(device_state.disk != NULL);
+	CHECK(device_state.disk != old);
+
+	/* The new disk takes writes and flushes. */
+	CHECK(device_state.flush_error == 0);
+	error = request(BIO_WRITE);
+	CHECK(error == 0);
+	error = request(BIO_FLUSH);
+	CHECK(error == 0);
+}
+
+/* Publishes the device's disk through the driver's own control step and checks that it works. */
+static void
+setup(void)
+{
+	int error;
+
+	/* Describes a device whose medium has not been probed yet. */
+	device_state.device = (void *)&device_handle;
+#ifdef TEST_DRIVER_UAS
+	device_state.transport.capacity = TEST_CAPACITY;
+	device_state.media_pending = 1;
+#else
+	device_state.interface = (void *)&interface_handle;
+	device_state.bulk_in = (void *)&in_handle;
+	device_state.bulk_out = (void *)&out_handle;
+	device_state.media_state = STORAGE_REVALIDATE;
+#endif
+
+	/* Probes the medium and publishes the disk. */
+	error = control_step();
+	CHECK(error == 0);
+	CHECK(device_state.disk != NULL);
+
+	/* The disk takes a write, a flush and a read. */
+	error = request(BIO_WRITE);
+	CHECK(error == 0);
+	error = request(BIO_FLUSH);
+	CHECK(error == 0);
+	error = request(BIO_READ);
+	CHECK(error == 0);
+}
+
+/* Runs one pass of the driver's control worker. */
+static int
+control_step(void)
+{
+	int error;
+
+#ifdef TEST_DRIVER_UAS
+	error = uas_control_step(&device_state);
+#else
+	error = storage_control_step(&device_state);
+#endif
+
+	/* Reports what the pass answered. */
+	return error;
+}
+
+/* Makes the next request of one kind fail once. */
+static void
+arm(
+	unsigned opcode,
+	int error)
+{
+	target.fail_opcode = opcode;
+	target.fail_count = TEST_ATTEMPTS;
+	target.fail_error = error;
+}
+
+/* Sends one request of one block to the disk and reports its answer. */
+static int
+request(
+	enum bio_op op)
+{
+	static uint8_t block[TEST_BLOCK_SIZE];
+	struct bio bio;
+	int error;
+
+	/* Describes the request; a flush names no block. */
+	kern_memset(&bio, 0, sizeof(bio));
+	bio.b_op = op;
+	bio.b_disk = device_state.disk;
+	if (op != BIO_FLUSH) {
+		bio.b_mapped_block = 8U;
+		bio.b_block_count = 1U;
+		bio.b_data = block;
+	}
+
+	/* The driver ends every request before it returns. */
+	request_ended = 0;
+	error = device_state.disk->d_ops->submit(device_state.disk, &bio);
+	CHECK(error == 0);
+	CHECK(request_ended == 1);
+
+	/* Reports the answer the request got. */
+	return request_error;
+}
+
+/* Checks that writes and flushes are refused with one error without reaching the target, and reads go on. */
+static void
+expect_refused(
+	int error)
+{
+	unsigned writes;
+	unsigned flushes;
+	unsigned repeat;
+	int answer;
+
+	writes = target.writes;
+	flushes = target.flushes;
+
+	/* The refusal does not wear off. */
+	for (repeat = 0; repeat < TEST_REPEATS; repeat++) {
+		answer = request(BIO_WRITE);
+		CHECK(answer == error);
+		answer = request(BIO_FLUSH);
+		CHECK(answer == error);
+	}
+
+	/* None of them was sent to the device. */
+	CHECK(target.writes == writes);
+	CHECK(target.flushes == flushes);
+
+	/* Reads are still served. */
+	answer = request(BIO_READ);
+	CHECK(answer == 0);
+}
+
+/*
+ * Runs one SCSI command on the target.
+ *
+ * Reports the transport's error, 0 when the target answered; *check is then
+ * whether the answer is CHECK CONDITION, and *moved the bytes of data.
+ */
+static int
+target_run(
+	const uint8_t *cdb,
+	uint8_t *buffer,
+	size_t length,
+	size_t *moved,
+	int *check)
+{
+	*moved = 0;
+	*check = 0;
+
+	/* Counts what would change the medium. */
+	if (cdb[0] == TEST_OPCODE_WRITE)
+		target.writes++;
+	if (cdb[0] == TARGET_SYNC)
+		target.flushes++;
+
+	/* The failure armed for this command. */
+	if (target.fail_count != 0 && cdb[0] == target.fail_opcode) {
+		target.fail_count--;
+		return target.fail_error;
+	}
+
+	/* A replaced medium is told once, by the first command after it that asks. */
+	if (target.changed && cdb[0] == TARGET_READY) {
+		target.changed = 0;
+		sense_pending = 1;
+		*check = 1;
+		return 0;
+	}
+
+	/* Answers with the data the command asks for. */
+	switch (cdb[0]) {
+	case TARGET_READY:
+	case TARGET_SYNC:
+		break;
+	case TARGET_SENSE:
+		CHECK(length >= 18U);
+		target_sense(buffer);
+		*moved = 18U;
+		break;
+	case TARGET_INQUIRY:
+		/* A disk, whose medium can be removed or not. */
+		CHECK(length == 36U);
+		kern_memset(buffer, 0, length);
+		if (target.removable)
+			buffer[1] = 0x80U;
+
+		*moved = length;
+		break;
+	case TARGET_MODE_SENSE:
+		/* The caching page, with the write cache on. */
+		CHECK(length >= 24U);
+		kern_memset(buffer, 0, length);
+		buffer[0] = 23U;
+		buffer[4] = 0x08U;
+		buffer[5] = 18U;
+		buffer[6] = 0x04U;
+		*moved = 24U;
+		break;
+	case TARGET_CAPACITY:
+		/* 0x10000 blocks. */
+		CHECK(length == 8U);
+		kern_memset(buffer, 0, length);
+		buffer[2] = 0xffU;
+		buffer[3] = 0xffU;
+		buffer[6] = TEST_BLOCK_SIZE >> 8;
+		*moved = length;
+		break;
+	case TEST_OPCODE_READ:
+		kern_memset(buffer, 0, length);
+		*moved = length;
+		break;
+	case TEST_OPCODE_WRITE:
+		*moved = length;
+		break;
+	default:
+		CHECK(!"a command the target does not know");
+		break;
+	}
+
+	/* Succeeded: the target answered GOOD. */
+	return 0;
+}
+
+/* Writes the sense of the last refusal: the medium may have changed, or nothing. */
+static void
+target_sense(
+	uint8_t *sense)
+{
+	kern_memset(sense, 0, 18U);
+	sense[0] = 0x70U;
+	sense[7] = 10U;
+
+	/* UNIT ATTENTION, not ready to ready change. */
+	if (sense_pending) {
+		sense[2] = 0x06U;
+		sense[12] = 0x28U;
+		sense_pending = 0;
+	}
+}
+
+/*
+ * The disk layer.
+ */
+
+struct disk *
+disk_alloc(void)
+{
+	CHECK(disks_used < sizeof(disks) / sizeof(disks[0]));
+	return &disks[disks_used++];
+}
+
+int
+disk_alloc_sd_name(
+	struct disk *disk)
+{
+	disk->d_name[0] = 's';
+	return 0;
+}
+
+int
+disk_create(
+	struct disk *disk)
+{
+	(void)disk;
+	return 0;
+}
+
+int
+disk_destroy(
+	struct disk *disk)
+{
+	(void)disk;
+	return 0;
+}
+
+int
+disk_open(
+	struct disk *disk)
+{
+	(void)disk;
+	return 0;
+}
+
+void
+disk_close(
+	struct disk *disk)
+{
+	(void)disk;
+}
+
+void
+disk_set_stats_kind(
+	struct disk *disk,
+	uint32_t kind)
+{
+	(void)disk;
+	(void)kind;
+}
+
+int
+disk_media_status(
+	const struct disk *disk)
+{
+	return disk->d_media_revoked != 0 ? ENXIO : 0;
+}
+
+void
+disk_media_revoke(
+	struct disk *disk)
+{
+	if (disk != NULL)
+		disk->d_media_revoked = 1;
+}
+
+void
+disk_media_gone(
+	struct disk *disk)
+{
+	if (disk != NULL)
+		disk->d_media_revoked = 1;
+}
+
+void
+disk_persistence_forget(
+	struct disk *disk)
+{
+	(void)disk;
+}
+
+void
+bio_complete(
+	struct bio *bio,
+	int error,
+	size_t transferred)
+{
+	(void)bio;
+	(void)transferred;
+	request_error = error;
+	request_ended++;
+}
+
+int
+partition_reload(
+	struct disk *disk)
+{
+	(void)disk;
+	return 0;
+}
+
+int
+partition_retire_media(
+	struct disk *disk)
+{
+	CHECK(disk->d_media_revoked != 0);
+	return 0;
+}
+
+/*
+ * The rest of the kernel.  The test runs on one thread, so a lock only
+ * checks that it is not taken twice.
+ */
+
+void
+mutex_lock(
+	struct mutex *mutex)
+{
+	CHECK(mutex->locked == 0);
+	mutex->locked = 1;
+}
+
+void
+mutex_unlock(
+	struct mutex *mutex)
+{
+	CHECK(mutex->locked == 1);
+	mutex->locked = 0;
+}
+
+void
+kern_logf(
+	const char *format,
+	...)
+{
+	(void)format;
+}
+
+enum drv_usb_device_state
+drv_usb_device_state(
+	const struct drv_usb_device *device)
+{
+	(void)device;
+	return DRV_USB_STATE_CONFIGURED;
+}
+
+#ifdef TEST_DRIVER_UAS
+
+/*
+ * The UAS transport.
+ */
+
+int
+drv_usb_uas_transport_execute(
+	struct drv_usb_uas_transport *transport,
+	unsigned lun,
+	const void *cdb,
+	size_t cdb_length,
+	enum drv_usb_uas_direction direction,
+	void *buffer,
+	size_t length,
+	unsigned timeout_ms,
+	struct drv_usb_uas_result *result)
+{
+	int check;
+	int error;
+
+	(void)lun;
+	(void)cdb_length;
+	(void)direction;
+	CHECK(timeout_ms != 0);
+	kern_memset(result, 0, sizeof(*result));
+
+	/* Runs the command; a failed transfer stops the transport. */
+	error = target_run(cdb, buffer, length, &result->transferred, &check);
+	if (error != 0) {
+		transport->stopped = 1;
+		return error;
+	}
+
+	/* A refused command brings its sense with it. */
+	if (check) {
+		result->status = 2;
+		result->sense_length = 18U;
+		target_sense(result->sense);
+	}
+
+	/* Succeeded: the command has a status. */
+	return 0;
+}
+
+int
+drv_usb_uas_transport_recover(
+	struct drv_usb_uas_transport *transport,
+	unsigned timeout_ms)
+{
+	(void)timeout_ms;
+	transport->stopped = 0;
+	return 0;
+}
+
+int
+drv_usb_uas_transport_stop(
+	struct drv_usb_uas_transport *transport)
+{
+	transport->stopped = 1;
+	return 0;
+}
+
+int
+drv_usb_uas_transport_init(
+	struct drv_usb_uas_transport *transport,
+	struct drv_usb_device *device,
+	struct drv_usb_endpoint *pipes[4],
+	size_t capacity)
+{
+	(void)device;
+	(void)pipes;
+	transport->capacity = capacity;
+	transport->stopped = 0;
+	return 0;
+}
+
+int
+drv_usb_device_reset(
+	struct drv_usb_device *device)
+{
+	(void)device;
+	return 0;
+}
+
+int
+drv_usb_device_is_tearing_down(
+	const struct drv_usb_device *device)
+{
+	(void)device;
+	return 0;
+}
+
+#else
+
+/*
+ * The USB transfers of the Bulk-Only Transport.
+ */
+
+struct drv_usb_urb *
+drv_usb_urb_alloc(
+	struct drv_usb_device *device,
+	struct drv_usb_endpoint *endpoint,
+	unsigned iso_count)
+{
+	struct drv_usb_urb *urb;
+
+	(void)device;
+	(void)endpoint;
+	(void)iso_count;
+
+	/* The driver takes three at a time and gives all of them back. */
+	urb = &urbs[urbs_used % 3U];
+	urbs_used++;
+	return urb;
+}
+
+void
+drv_usb_urb_free(
+	struct drv_usb_urb *urb)
+{
+	(void)urb;
+}
+
+int
+drv_usb_urb_reserve_sync(
+	struct drv_usb_urb *urb,
+	size_t capacity)
+{
+	(void)urb;
+	(void)capacity;
+	return 0;
+}
+
+int
+drv_usb_urb_reserve_transfer(
+	struct drv_usb_urb *urb,
+	size_t capacity)
+{
+	(void)urb;
+	(void)capacity;
+	return 0;
+}
+
+int
+drv_usb_urb_setup(
+	struct drv_usb_urb *urb,
+	void *buffer,
+	size_t length,
+	unsigned flags,
+	unsigned timeout,
+	drv_usb_urb_callback_t callback,
+	void *argument)
+{
+	(void)flags;
+	CHECK(timeout != 0);
+	CHECK(callback == NULL);
+	CHECK(argument == NULL);
+	urb->buffer = buffer;
+	urb->length = length;
+	return 0;
+}
+
+int
+drv_usb_urb_setup_control_flags(
+	struct drv_usb_urb *urb,
+	const struct drv_usb_control_request *control,
+	void *buffer,
+	size_t length,
+	unsigned flags,
+	unsigned timeout,
+	drv_usb_urb_callback_t callback,
+	void *argument)
+{
+	int error;
+
+	/* The class reset puts the device back to waiting for a CBW. */
+	CHECK(control->request == USB_MASS_STORAGE_RESET);
+	current_stage = BOT_STAGE_CBW;
+	error = drv_usb_urb_setup(urb, buffer, length, flags, timeout, callback, argument);
+	return error;
+}
+
+/* Carries one stage of a command: the CBW, its data, or the CSW, in which a failure is seen. */
+int
+drv_usb_urb_submit(
+	struct drv_usb_urb *urb)
+{
+	struct bot_csw csw;
+	size_t moved;
+	int error;
+
+	urb->error = 0;
+	urb->actual = urb->length;
+
+	/* A control transfer carries nothing here. */
+	if (urb == device_state.control_urb)
+		return 0;
+
+	/* The command block opens a command. */
+	if (current_stage == BOT_STAGE_CBW) {
+		CHECK(urb == device_state.bulk_out_urb);
+		CHECK(urb->length == sizeof(current_cbw));
+		kern_memcpy(&current_cbw, urb->buffer, sizeof(current_cbw));
+		current_failed = 0;
+		current_stage = BOT_STAGE_CSW;
+		if (get_le32(current_cbw.transfer_length) != 0)
+			current_stage = BOT_STAGE_DATA;
+		return 0;
+	}
+
+	/* The data runs the command on the target. */
+	if (current_stage == BOT_STAGE_DATA) {
+		error = target_run(current_cbw.command, urb->buffer, urb->length, &moved, &current_failed);
+		urb->error = error;
+		urb->actual = moved;
+		current_stage = BOT_STAGE_CSW;
+
+		/* A command whose data failed is given up by the target as well. */
+		if (error != 0)
+			current_stage = BOT_STAGE_CBW;
+
+		return 0;
+	}
+
+	/* A command without data runs when its status is asked for. */
+	CHECK(urb == device_state.bulk_in_urb);
+	CHECK(urb->length == sizeof(csw));
+	if (get_le32(current_cbw.transfer_length) == 0) {
+		error = target_run(current_cbw.command, NULL, 0, &moved, &current_failed);
+		if (error != 0) {
+			urb->error = error;
+			urb->actual = 0;
+			current_stage = BOT_STAGE_CBW;
+			return 0;
+		}
+	}
+
+	/* The status closes the command. */
+	put_le32(csw.signature, BOT_CSW_SIGNATURE);
+	kern_memcpy(csw.tag, current_cbw.tag, sizeof(csw.tag));
+	put_le32(csw.residue, 0);
+	csw.status = current_failed ? 1U : 0U;
+	kern_memcpy(urb->buffer, &csw, sizeof(csw));
+	current_stage = BOT_STAGE_CBW;
+	return 0;
+}
+
+int
+drv_usb_urb_wait_reusable(
+	struct drv_usb_urb *urb)
+{
+	return urb->error;
+}
+
+size_t
+drv_usb_urb_actual_length(
+	const struct drv_usb_urb *urb)
+{
+	return urb->actual;
+}
+
+int
+drv_usb_endpoint_clear_halt(
+	struct drv_usb_endpoint *endpoint)
+{
+	(void)endpoint;
+	return 0;
+}
+
+unsigned
+drv_usb_interface_number(
+	const struct drv_usb_interface *interface)
+{
+	(void)interface;
+	return 0;
+}
+
+unsigned
+drv_usb_device_hcd_capabilities(
+	const struct drv_usb_device *device)
+{
+	(void)device;
+	return 0;
+}
+
+int
+drv_usb_trace_enabled(
+	uint64_t bits)
+{
+	(void)bits;
+	return 0;
+}
+
+const struct partition *
+partition_at(
+	unsigned index)
+{
+	(void)index;
+	return NULL;
+}
+
+int
+kern_root_mounted(void)
+{
+	return 1;
+}
+
+void
+io_stats_record(
+	enum io_stat_event event,
+	uint64_t bytes)
+{
+	(void)event;
+	(void)bytes;
+}
+
+unsigned long
+spin_lock_irqsave(
+	struct spinlock *lock)
+{
+	(void)lock;
+	return 0;
+}
+
+void
+spin_unlock_irqrestore(
+	struct spinlock *lock,
+	unsigned long enabled)
+{
+	(void)lock;
+	(void)enabled;
+}
+
+void
+waitq_wake_all(
+	struct wait_queue *queue)
+{
+	(void)queue;
+}
+
+/* Time stands still: the driver's deadlines are never reached. */
+uint64_t
+clock_ticks(void)
+{
+	return 1;
+}
+
+uint64_t
+kern_ms_to_ticks(
+	uint64_t milliseconds)
+{
+	return milliseconds;
+}
+
+uint64_t
+kern_ticks_to_ms(
+	uint64_t ticks)
+{
+	return ticks;
+}
+
+#endif

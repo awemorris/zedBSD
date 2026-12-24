@@ -340,9 +340,11 @@ kwl_settings_number(
 }
 
 /*
- * Tells whether a client sees a global of the system extension: only a
- * session (not the login screen) shows it, and only to a client of the
- * compositor's own user (WS131 D5).  Every other global is everyone's.
+ * Tells whether a client sees a global of the system extension, the sound's
+ * streams or the security keys: only a session (not the login screen) shows
+ * them, and only to a client of the compositor's own user.  The
+ * security keys are not offered without a screen to ask on.  Every other
+ * global is everyone's.
  */
 int
 kwl_settings_global_visible(
@@ -354,9 +356,13 @@ kwl_settings_global_visible(
 	int offered;
 	int error;
 
-	/* Only the system manager and the sound's streams are limited. */
-	if (kind != KWL_SYSTEM_MANAGER && kind != KWL_AUDIO)
+	/* Only the system manager, the sound's streams and the security keys are limited. */
+	if (kind != KWL_SYSTEM_MANAGER && kind != KWL_AUDIO && kind != KWL_SECURITY_KEY_MANAGER)
 		return 1;
+
+	/* A dialog nobody sees must not allow anything. */
+	if (kind == KWL_SECURITY_KEY_MANAGER && client->server->headless)
+		return 0;
 
 	/* The login screen has no settings (nor sound streams). */
 	if (client->server->settings == NULL)
