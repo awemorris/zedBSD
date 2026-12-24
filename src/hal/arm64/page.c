@@ -14,13 +14,18 @@
  * address to a device: it searches from the bottom of RAM up to the
  * caller's limit.  hal_pmem_alloc() serves memory only the CPUs touch, so
  * once the kernel's final tables are live it searches RAM above the first
- * GiB first, then the first GiB from its top down.  This leaves the first GiB,
- * the only RAM that the Raspberry Pi's V3D, display and firmware mailbox
- * reach, to the allocations that need it, rather than to kernel, user and
- * page-cache pages.  Before the final tables are live, every allocation
- * comes from the bottom, because locore.S's boot tables map only the first
- * GiB and the page-table pages a board allocates then are written through
- * that map.
+ * GiB first, then the first GiB from its top down, and last for a run that
+ * lies across the GiB's end.  This leaves the first GiB, the only RAM that
+ * the Raspberry Pi's V3D, display and firmware mailbox reach, to the
+ * allocations that need it, rather than to kernel, user and page-cache
+ * pages.  Before the final tables are live, every allocation comes from the
+ * bottom, because locore.S's boot tables map only the first GiB and the
+ * page-table pages a board allocates then are written through that map.
+ *
+ * Each of these searches remembers where it need not look again; those
+ * positions and the bitmaps are guarded by pmem_lock, which holds off
+ * interrupts, so the searches pass occupied stretches a bitmap word at a
+ * time.
  */
 
 #include <hal/hal.h>
@@ -61,8 +66,9 @@ static uint32_t allocated_pages;
 static uint32_t first_free_candidate;
 
 /*
- * Guards the bitmaps, the counters and the cursor after boot, when any CPU
- * may allocate or free.  Zero when free.
+ * Guards the bitmaps, the counters and the three search positions
+ * (first_free_candidate, first_free_high_candidate and low_free_end) after
+ * boot, when any CPU may allocate or free.  Zero when free.
  */
 static volatile unsigned pmem_lock;
 
