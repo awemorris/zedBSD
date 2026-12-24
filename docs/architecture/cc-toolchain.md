@@ -359,6 +359,34 @@ itself, for the program and for every shared object:
   object whose constructors still run. In the child of a `fork()`, what
   another thread was starting counts as started and is not finalized.
 
+**Unloading.** The run-time loader decides what to unload by what can still
+reach an object, not by counting references:
+
+- An object stays mapped while one that a handle holds, or one that is never
+  unloaded (loaded with the program, `DF_1_NODELETE` or `RTLD_NODELETE`),
+  reaches it through what each names (`DT_NEEDED`) and what its references are
+  bound to. A lookup with `dlsym()` and the global scope keep nothing, so a
+  cycle that nothing outside it uses goes as a whole.
+- The destructors of the unused objects run one at a time, the one initialized
+  last first, without the loader lock; what is used is found again after each,
+  and nothing is unmapped until all of them have ended. One thread does this at
+  a time, so a `dlclose()` from a destructor or from another thread only drops
+  its reference and leaves the object to it. Once `exit()` runs the
+  destructors, nothing is unmapped.
+
+**Load failures.** What fails while `dlopen()` loads does not end the process:
+
+- The step that fails records the first message and returns; its callers check
+  before they go on, and `dlopen()` returns NULL with that message for
+  `dlerror()`. While the program starts, the same failure ends the process with
+  status 127.
+- What a `dlopen()` loads is marked as loading until it has succeeded. On a
+  failure all of it is unmapped: it never joins the global scope, none of its
+  constructors or destructors run, and `dl_iterate_phdr()` does not list it
+  before that.
+- There is no lazy binding, so every reference is bound before `dlopen()`
+  returns and an undefined symbol is a failure of the load.
+
 **Thread-local storage.** Thread-local variables are described by one
 `PT_TLS` segment, placed as [executable thread-local
 storage](../specs/executable-tls.md) specifies: variant II on x86_64 and

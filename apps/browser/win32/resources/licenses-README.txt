@@ -28,6 +28,10 @@ VL-Gothic-LICENSE.txt
     licence, the Sazanami font licence and the BSD 3-Clause License,
     with its authors' copyright notices.
 
+NotoColorEmoji-OFL.txt
+    Noto Color Emoji (share/fonts/keiland-emoji.ttf): the SIL Open Font
+    License 1.1.
+
 NotoSansHebrew-OFL.txt, NotoSansThai-OFL.txt, GothicA1-OFL.txt,
 NotoSansSymbols2-OFL.txt, NotoSansSymbols-OFL.txt, NotoSansMath-OFL.txt,
 NotoSans-OFL.txt, NotoSansYi-OFL.txt, NotoSansKannada-OFL.txt,

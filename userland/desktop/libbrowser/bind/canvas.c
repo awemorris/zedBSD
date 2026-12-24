@@ -408,8 +408,8 @@ bind_canvas_bitmap(
 		return NULL;
 	context = (const struct canvas_context *)vm_value_as_cell(element->canvas_context->internal);
 
-	/* A context nobody drew on has no pixels. */
-	if (context->surface.bitmap.pixels == NULL)
+	/* A context nobody drew on has no picture. */
+	if (!img_bitmap_drawn(&context->surface.bitmap))
 		return NULL;
 
 	/* Pixels of another size than the attributes ask are the old picture of a canvas that was resized by its attributes. */
@@ -1015,6 +1015,7 @@ canvas_get_context(
 	context->element = element;
 	context->will_read_frequently = frequently;
 	canvas_surface_init(&context->surface, !alpha);
+	context->surface.will_read = frequently;
 	canvas_spares_join(&context->surface, window->host.canvas_spares);
 
 	/* Its object, with CanvasRenderingContext2D's prototype. */
@@ -2575,7 +2576,7 @@ canvas_draw_source(
 	int *skip)
 {
 	struct bind_window *window;
-	const struct canvas_context *from;
+	struct canvas_context *from;
 	char message[200];
 	int width;
 	int height;
@@ -2620,9 +2621,14 @@ canvas_draw_source(
 	}
 	if (source->canvas_context == NULL)
 		return 0;
-	from = (const struct canvas_context *)vm_value_as_cell(source->canvas_context->internal);
+	from = (struct canvas_context *)vm_value_as_cell(source->canvas_context->internal);
 	if (!from->surface.origin_clean)
 		*flags |= BIND_PICTURE_TAINTED;
+
+	/* A record is drawn into pixels, which the drawing reads; without them there is no picture. */
+	status = canvas_settle(&from->surface);
+	if (status != 0)
+		return 0;
 	*bitmap = bind_canvas_bitmap(source);
 	if (*bitmap == NULL)
 		return 0;
@@ -3363,6 +3369,11 @@ canvas_native_encode(
 
 	/* The pixels (none for a canvas nobody drew on: it is transparent). */
 	pixels = NULL;
+	if (context != NULL) {
+		status = canvas_settle(&context->surface);
+		if (status != 0)
+			return status;
+	}
 	if (context != NULL && context->surface.bitmap.pixels != NULL && context->surface.bitmap.width == width && context->surface.bitmap.height == height)
 		pixels = context->surface.bitmap.pixels;
 	wb_buffer_init(&png);

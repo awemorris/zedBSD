@@ -41,6 +41,7 @@
 #include "paint/layer.h"
 #include "paint/texture.h"
 #include "paint/shaders.h"
+#include "canvas/canvas-log.h"
 #include "vector/vec-rrect.h"
 
 #include "base/os-system.h"
@@ -246,6 +247,7 @@ static void gpu_instances_free(struct paint_gpu *gpu);
 static VkResult gpu_pipeline(struct paint_gpu *gpu);
 static VkResult gpu_prepare(struct paint_gpu *gpu, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, VkExtent2D extent, struct paint_video_state *video);
 static int gpu_stage_group(struct paint_gpu *gpu, struct gpu_level *level, const struct paint_list *list, struct text_system *text, const struct paint_scroll *scroll, size_t start, size_t end, VkExtent2D extent, const struct paint_clip *clip, const struct paint_video_state *video, int *skipped);
+static int gpu_stage_masked(struct gpu_stager *stager, size_t start, size_t end, int *skipped);
 static int gpu_stage_picture(struct paint_gpu *gpu, struct gpu_level *level, const struct img_bitmap *image, int x, int y, layout_unit group_scroll, VkExtent2D extent, const struct paint_clip *clip);
 static uint64_t gpu_group_hash(const uint32_t *pixels, size_t count);
 static uint64_t gpu_group_key(const struct paint_list *list, size_t start, size_t end, const struct paint_scroll *scroll, VkExtent2D extent, const struct paint_clip *clip, struct paint_group_picture *place);
@@ -263,7 +265,9 @@ static int gpu_stage_layer(struct gpu_stager *stager, size_t index, size_t end, 
 static void gpu_jobs_release(struct paint_gpu *gpu);
 static void gpu_bind(struct paint_gpu *gpu, VkCommandBuffer commands, VkExtent2D extent);
 static int gpu_stage_image(struct paint_gpu *gpu, struct gpu_level *level, const struct paint_item *item, layout_unit scroll_y, VkExtent2D extent, const struct paint_clip *clip);
-static int gpu_place(struct paint_gpu *gpu, const struct text_glyph *glyph, uint32_t *x, uint32_t *y);
+static int gpu_place(struct paint_gpu *gpu, const struct text_glyph *glyph, int turn, uint32_t *x, uint32_t *y);
+static void gpu_place_colored(struct paint_gpu *gpu, const struct text_glyph *glyph, int turn, uint32_t left, uint32_t top, uint32_t width, uint32_t height);
+static int gpu_stage_color_glyph(struct paint_gpu *gpu, const struct paint_item *item, const struct text_glyph *glyph, int turned, const int *origin, const int *cut, const struct paint_clip *clip);
 static int gpu_place_image(struct paint_gpu *gpu, const struct img_bitmap *image, uint32_t *x, uint32_t *y);
 static int gpu_place_part(struct paint_gpu *gpu, const struct img_bitmap *image, const struct paint_gpu_image *part, uint32_t *x, uint32_t *y);
 static int gpu_replay(struct paint_gpu *gpu, const struct paint_list *list, const struct paint_scroll *scroll, VkExtent2D extent, struct paint_video_state *video);
@@ -2190,8 +2194,8 @@ gpu_group_holds_backdrop(
 
 /*
  * Reports whether a group of the page blends with what is under it, or holds one that does, in a way the device cannot
- * compose (the CPU renderer draws the group instead): a mode without its pipeline, or a group of the page itself that
- * blends by a mode that reads the pixels under it when the target cannot be copied out of.
+ * compose (the CPU renderer draws the group instead): a mode without its pipeline, a group of the page itself that
+ * blends by a mode that reads the pixels under it when the target cannot be copied out of, or a masked one inside.
  */
 static int
 gpu_group_holds_blend(
@@ -2207,7 +2211,7 @@ gpu_group_holds_blend(
 		item = wb_vector_at(&list->items, index);
 		if (item->kind != PAINT_GROUP || item->blend == 0)
 			continue;
-		if (!layer_blend_ready(gpu, item->blend))
+		if (!layer_blend_ready(gpu, item->blend) || (index > start && item->masked))
 			return 1;
 		if (index == start && item->blend != PAINT_BLEND_PLUS_LIGHTER && (!gpu->target_copy || gpu->split_first == VK_NULL_HANDLE))
 			return 1;
@@ -3543,9 +3547,15 @@ gpu_stage(
 				holds = gpu_group_holds_backdrop(list, index, end + 1);
 			apart = stager.depth == 0 && (used->masked || holds || gpu_group_holds_blend(gpu, list, index, end + 1));
 
-			/* Inside a picture a masked group is drawn without its mask. */
-			if (used->masked && stager.depth > 0)
-				wb_stats_add(WB_STAT_GPU_GROUP_DROPPED_COUNT, 1);
+			/* Inside a picture a masked group is drawn by the CPU renderer too. */
+			if (used->masked && stager.depth > 0) {
+				status = gpu_stage_masked(&stager, index, whole, &skipped);
+				if (status != 0)
+					goto failed;
+				if (!skipped)
+					index = whole;
+				continue;
+			}
 
 			/* A group that is not closed holds the items up to the list's last: the last one is not its end. */
 			if (!apart && ((const struct paint_item *)wb_vector_at(&list->items, end))->kind != PAINT_GROUP_END)
@@ -3760,7 +3770,7 @@ gpu_replay(
 		if (!entry->live)
 			continue;
 		item = wb_vector_at(&list->items, entry->index);
-		pixels = item->image != NULL && item->image->pixels != NULL;
+		pixels = item->image != NULL && img_bitmap_drawn(item->image);
 		if (item->image != NULL && item->image->serial == entry->serial && pixels == entry->pixels)
 			continue;
 		if (entry->state == GPU_REPLAY_HELD || item->image == NULL || pixels != entry->pixels)
@@ -3824,7 +3834,7 @@ gpu_replay_note(
 	entry.index = index;
 	entry.staged = gpu->staged.count > staged ? staged : GPU_REPLAY_NONE;
 	entry.serial = item->image->serial;
-	entry.pixels = item->image->pixels != NULL;
+	entry.pixels = img_bitmap_drawn(item->image);
 	entry.live = item->live;
 	entry.state = entry.staged != GPU_REPLAY_NONE ? GPU_REPLAY_DRAWN : GPU_REPLAY_HIDDEN;
 	if (item->live)
@@ -3882,7 +3892,7 @@ gpu_replay_finish(
 		entry.staged = GPU_REPLAY_NONE;
 		entry.command = GPU_REPLAY_NONE;
 		entry.serial = item->image != NULL ? item->image->serial : 0U;
-		entry.pixels = item->image != NULL && item->image->pixels != NULL;
+		entry.pixels = item->image != NULL && img_bitmap_drawn(item->image);
 		entry.live = 1;
 		entry.state = item->kind == PAINT_IMAGE ? GPU_REPLAY_HIDDEN : GPU_REPLAY_HELD;
 		for (at = 0; at < gpu->jobs.count && entry.state == GPU_REPLAY_HIDDEN; at++) {
@@ -4236,6 +4246,52 @@ gpu_stage_group(
 	return status;
 }
 
+/*
+ * Stages a masked group inside a picture as gpu_stage_group does one of the page, from a copy of its items in the
+ * picture's coordinates.  One that blends is not here: the CPU draws the page's group around it whole (gpu_group_holds_blend).
+ */
+static int
+gpu_stage_masked(
+	struct gpu_stager *stager,
+	size_t start,
+	size_t end,
+	int *skipped)
+{
+	struct gpu_level *level;
+	struct paint_scroll still;
+	struct paint_list shifted;
+	struct paint_item item;
+	size_t index;
+	int error;
+
+	/* The group's items from the picture's top left, where nothing scrolls. */
+	level = gpu_level_top(stager);
+	memset(&still, 0, sizeof(still));
+	memset(&shifted, 0, sizeof(shifted));
+	wb_vector_init(&shifted.items, sizeof(struct paint_item));
+	error = 0;
+	for (index = start; index <= end && error == 0; index++) {
+		item = *(const struct paint_item *)wb_vector_at(&stager->list->items, index);
+		item.x -= level->shift_x;
+		item.y -= level->shift_y;
+		if (item.kind == PAINT_GROUP) {
+			item.map_x -= level->shift_x;
+			item.map_y -= level->shift_y;
+		}
+		error = wb_vector_push(&shifted.items, &item);
+	}
+
+	/* Drawn by the CPU, cut by the clips open in the picture. */
+	if (error == 0)
+		error = gpu_stage_group(stager->gpu, level, &shifted, stager->text, &still, 0, end - start, level->extent, paint_clips_top(&level->clips), level->video, skipped);
+	wb_vector_release(&shifted.items);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the group is staged, or skipped when there was no memory to draw it apart. */
+	return 0;
+}
+
 /* Stages the picture of a group the CPU drew at a place of the target, as an image (the place is scrolled already, so the group's scroll goes back in; the edges and corners of its clips are cut into it already). */
 static int
 gpu_stage_picture(
@@ -4564,6 +4620,8 @@ gpu_stage_text(
 	int top;
 	int right;
 	int bottom;
+	int origin[2];
+	int cut[4];
 	size_t index;
 	int placed;
 	int error;
@@ -4647,8 +4705,22 @@ gpu_stage_text(
 				continue;
 		}
 
+		/* A colour glyph the item draws in its own colours is an image's instance, not a glyph's. */
+		if (item->colored && glyph.colored) {
+			origin[0] = origin_x;
+			origin[1] = origin_y;
+			cut[0] = left;
+			cut[1] = top;
+			cut[2] = right;
+			cut[3] = bottom;
+			error = gpu_stage_color_glyph(gpu, item, &glyph, turned, origin, cut, clip);
+			if (error != 0)
+				return error;
+			continue;
+		}
+
 		/* Its place in the atlas; a glyph the full atlas cannot take is left out of this frame. */
-		placed = gpu_place(gpu, &glyph, &atlas_x, &atlas_y);
+		placed = gpu_place(gpu, &glyph, 0, &atlas_x, &atlas_y);
 		if (!placed)
 			continue;
 
@@ -4756,6 +4828,7 @@ static int
 gpu_place(
 	struct paint_gpu *gpu,
 	const struct text_glyph *glyph,
+	int turn,
 	uint32_t *x,
 	uint32_t *y)
 {
@@ -4779,8 +4852,12 @@ gpu_place(
 			return 0;
 	}
 
-	/* A glyph placed before is where it was put. */
-	slot = gpu_slot(gpu, glyph->bitmap);
+	/*
+	 * A glyph placed before is where it was put.  A turned copy of a colour
+	 * glyph has a key of its own: its bitmap holds four bytes a pixel, so
+	 * the two bytes past its first are no other glyph's bitmap.
+	 */
+	slot = gpu_slot(gpu, glyph->bitmap + turn);
 	if (slot->bitmap != NULL) {
 		*x = slot->x;
 		*y = slot->y;
@@ -4790,24 +4867,32 @@ gpu_place(
 	/* A new glyph: the time of putting it in the atlas is counted. */
 	started = wb_stats_now_us();
 
-	/* Room on the shelves; a glyph that does not fit waits for the atlas to start over. */
+	/* Room on the shelves; a glyph that does not fit waits for the atlas to start over.  A turned glyph lies on its side. */
 	width = (uint32_t)glyph->width;
 	height = (uint32_t)glyph->height;
+	if (turn != 0) {
+		width = (uint32_t)glyph->height;
+		height = (uint32_t)glyph->width;
+	}
 	placed = gpu_shelf(gpu, width, height, &left, &top);
 	if (!placed)
 		return 0;
 
-	/* Copies the coverage into every channel of the texels. */
+	/* Copies the coverage into every channel of the texels, or a colour glyph's words as they are. */
 	wb_stats_add(WB_STAT_GPU_ATLAS_UPLOAD_BYTES, (int64_t)width * (int64_t)height * 4);
-	for (row = 0U; row < height; row++) {
-		source = glyph->bitmap + (size_t)row * width;
-		target = (uint32_t *)(void *)(gpu->atlas_map + (size_t)(top + row) * gpu->atlas_pitch + (size_t)left * 4U);
-		for (column = 0U; column < width; column++)
-			target[column] = (uint32_t)source[column] * 0x01010101U;
+	if (glyph->colored) {
+		gpu_place_colored(gpu, glyph, turn, left, top, width, height);
+	} else {
+		for (row = 0U; row < height; row++) {
+			source = glyph->bitmap + (size_t)row * width;
+			target = (uint32_t *)(void *)(gpu->atlas_map + (size_t)(top + row) * gpu->atlas_pitch + (size_t)left * 4U);
+			for (column = 0U; column < width; column++)
+				target[column] = (uint32_t)source[column] * 0x01010101U;
+		}
 	}
 
 	/* Records the place. */
-	slot->bitmap = glyph->bitmap;
+	slot->bitmap = glyph->bitmap + turn;
 	slot->x = left;
 	slot->y = top;
 	gpu->slot_count++;
@@ -4817,6 +4902,119 @@ gpu_place(
 	*x = slot->x;
 	*y = slot->y;
 	return 1;
+}
+
+/*
+ * Copies a colour glyph's premultiplied words into its atlas rectangle (left,
+ * top, width by height, the rectangle's own size): as they are (turn 0), turned
+ * clockwise (1) or counterclockwise (2), as the sideways glyphs' kinds find
+ * their texels.
+ */
+static void
+gpu_place_colored(
+	struct paint_gpu *gpu,
+	const struct text_glyph *glyph,
+	int turn,
+	uint32_t left,
+	uint32_t top,
+	uint32_t width,
+	uint32_t height)
+{
+	const uint32_t *words;
+	uint32_t *target;
+	uint32_t row;
+	uint32_t column;
+
+	/* The glyph's words, rows of its own width. */
+	words = (const uint32_t *)(const void *)glyph->bitmap;
+
+	/* Each row of the rectangle. */
+	for (row = 0U; row < height; row++) {
+		target = (uint32_t *)(void *)(gpu->atlas_map + (size_t)(top + row) * gpu->atlas_pitch + (size_t)left * 4U);
+		if (turn == 0) {
+			memcpy(target, words + (size_t)row * width, (size_t)width * 4U);
+		} else if (turn == 1) {
+			for (column = 0U; column < width; column++)
+				target[column] = words[(size_t)((uint32_t)glyph->height - 1U - column) * (size_t)glyph->width + row];
+		} else {
+			for (column = 0U; column < width; column++)
+				target[column] = words[(size_t)column * (size_t)glyph->width + ((uint32_t)glyph->width - 1U - row)];
+		}
+	}
+}
+
+/*
+ * Stages a colour glyph in its own colours as an image's instance from the
+ * atlas: origin is the box's top left before the cut and cut the rectangle
+ * (left, top, right, bottom) inside the clip.  A glyph the full atlas cannot
+ * take is left out of this frame, as a coverage glyph is.
+ */
+static int
+gpu_stage_color_glyph(
+	struct paint_gpu *gpu,
+	const struct paint_item *item,
+	const struct text_glyph *glyph,
+	int turned,
+	const int *origin,
+	const int *cut,
+	const struct paint_clip *clip)
+{
+	struct gpu_instance instance;
+	uint32_t atlas_x;
+	uint32_t atlas_y;
+	int width;
+	int height;
+	int turn;
+	int placed;
+	int error;
+
+	/* Which way the copy in the atlas is turned (a horizontal or an upright glyph's is not). */
+	turn = 0;
+	if (turned && item->vertical == 2) {
+		turn = 2;
+	} else if (turned) {
+		turn = 1;
+	}
+
+	/* The picture's place in the atlas, copied there the first time. */
+	placed = gpu_place(gpu, glyph, turn, &atlas_x, &atlas_y);
+	if (!placed)
+		return 0;
+
+	/* The box's size as it is drawn. */
+	width = glyph->width;
+	height = glyph->height;
+	if (turn != 0) {
+		width = glyph->height;
+		height = glyph->width;
+	}
+
+	/* An image instance that reads the texel under each pixel's centre, faded by the item's alpha. */
+	memset(&instance, 0, sizeof(instance));
+	instance.rect[0] = (float)cut[0];
+	instance.rect[1] = (float)cut[1];
+	instance.rect[2] = (float)cut[2];
+	instance.rect[3] = (float)cut[3];
+	instance.atlas[0] = (float)atlas_x;
+	instance.atlas[1] = (float)atlas_y;
+	instance.atlas[2] = GPU_KIND_IMAGE;
+	instance.source[0] = (float)origin[0];
+	instance.source[1] = (float)origin[1];
+	instance.source[2] = 1.0f;
+	instance.source[3] = 1.0f;
+	instance.texels[0] = (float)width;
+	instance.texels[1] = (float)height;
+	instance.shape[0] = 1.0f;
+	instance.color[3] = (float)(item->color >> 24) / 255.0f;
+	gpu_round(&instance, clip);
+
+	/* The instance joins the frame's. */
+	error = wb_vector_push(&gpu->staged, &instance);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the glyph is staged. */
+	return 0;
 }
 
 /*
@@ -4872,6 +5070,8 @@ gpu_image_instance(
 	size_t *texture)
 {
 	struct gpu_instance instance;
+	struct paint_item shown_item;
+	struct img_bitmap shown;
 	uint32_t atlas_x;
 	uint32_t atlas_y;
 	uint32_t texel_x;
@@ -4881,10 +5081,28 @@ gpu_image_instance(
 	int texel_width;
 	int texel_height;
 	int placed;
+	int drawn;
+	int error;
 
 	/* The stand-in of a video has no pixels for the atlas. */
-	if (item->image->pixels == NULL)
+	drawn = img_bitmap_drawn(item->image);
+	if (!drawn)
 		return GPU_IMAGE_NONE;
+
+	/* A canvas's record or frame is drawn into pixels on the CPU first; the pictures cached of it are told apart by their serials as before. */
+	if (item->image->record != NULL || item->image->drawn != NULL) {
+		error = canvas_shown(item->image, &shown);
+		if (error != 0) {
+			/* The next frame tries again, rather than repeat this one without the picture. */
+			gpu->replay_blocked = 1;
+			return GPU_IMAGE_NONE;
+		}
+
+		/* The item, with those pixels. */
+		shown_item = *item;
+		shown_item.image = &shown;
+		item = &shown_item;
+	}
 
 	/* The texels stretched over the item: the whole image, or the rectangle of it the item names. */
 	texel_x = 0U;

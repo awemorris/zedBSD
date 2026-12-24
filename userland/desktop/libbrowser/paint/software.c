@@ -20,6 +20,7 @@
  */
 
 #include "paint/paint.h"
+#include "canvas/canvas-log.h"
 #include "vector/vec-rrect.h"
 
 #include <errno.h>
@@ -110,6 +111,7 @@ static void software_shadow_columns(const struct software_shadow *shadow, int fi
 static void software_shadow_row(const struct software_shadow *shadow, float py, struct software_shadow_row *row);
 static float software_shadow_cover(const struct software_shadow *shadow, const struct software_shadow_row *row, const struct software_shadow_column *column, float px);
 static int software_text(struct paint_bitmap *bitmap, struct text_system *text, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
+static int software_glyph_pixel(const struct paint_item *item, const struct text_glyph *glyph, size_t at, float *coverage, uint32_t *color);
 static void software_image(struct paint_bitmap *bitmap, const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip);
 static void software_image_run(struct paint_bitmap *bitmap, int y, int from, int to, const uint32_t *texels, uint32_t fade);
 static void software_texel_axis(float place, int size, struct software_texel_axis *axis);
@@ -1455,7 +1457,7 @@ software_group_single(
 		return 0;
 	for (index = start + 1; index < end; index++) {
 		item = wb_vector_at(&list->items, index);
-		if (item->kind != PAINT_TEXT || item->image != NULL)
+		if (item->kind != PAINT_TEXT || item->image != NULL || item->colored)
 			return 0;
 		if (index == start + 1)
 			*color = item->color;
@@ -3428,6 +3430,7 @@ software_image(
 	const struct paint_clip *clip)
 {
 	const struct img_bitmap *image;
+	struct img_bitmap shown;
 	const struct software_texel_axis *place;
 	struct software_texel_axis *columns;
 	struct software_texel_axis across;
@@ -3458,6 +3461,7 @@ software_image(
 	int first_y;
 	int last_y;
 	int direct;
+	int error;
 	int run_from;
 	int run_to;
 	int u;
@@ -3465,10 +3469,16 @@ software_image(
 	int x;
 	int y;
 
-	/* The stand-in of a video has no pixels to draw. */
+	/* The stand-in of a video has no pixels to draw; a canvas's record or frame is drawn into pixels first (one that cannot be draws nothing). */
 	image = item->image;
-	if (image->pixels == NULL)
+	if (!img_bitmap_drawn(image))
 		return;
+	if (image->record != NULL || image->drawn != NULL) {
+		error = canvas_shown(image, &shown);
+		if (error != 0)
+			return;
+		image = &shown;
+	}
 	fade = item->color >> 24;
 
 	/* The texels stretched over the item: the whole image, or the rectangle of it the item names. */
@@ -3948,6 +3958,7 @@ software_text(
 	int pixel_x;
 	int pixel_y;
 	int turned;
+	int painted;
 	int u;
 	int v;
 	size_t index;
@@ -4046,14 +4057,15 @@ software_text(
 				if (pixel_x < clip->pixel_left || pixel_x >= clip->pixel_right ||
 				    pixel_y < clip->pixel_top || pixel_y >= clip->pixel_bottom)
 					continue;
-				coverage = (float)glyph.bitmap[(size_t)row * (size_t)glyph.width + (size_t)column] / 255.0f;
-				if (coverage > 0.0f && clip->round_count > 0)
+				painted = software_glyph_pixel(item, &glyph, (size_t)row * (size_t)glyph.width + (size_t)column, &coverage, &color);
+				if (!painted)
+					continue;
+				if (clip->round_count > 0)
 					coverage *= paint_clip_cover(clip, pixel_x, pixel_y);
 				if (coverage <= 0.0f)
 					continue;
 
-				/* The color, or the texel of the tiles under the pixel's centre (one before the first tile is the first's) faded by the item's alpha. */
-				color = item->color;
+				/* The texel of the tiles under the pixel's centre (one before the first tile is the first's) faded by the item's alpha, in place of the color. */
 				if (fill != NULL) {
 					u = (int)floorf(((float)pixel_x + 0.5f - fill_x) * scale_x);
 					v = (int)floorf(((float)pixel_y + 0.5f - fill_y) * scale_y);
@@ -4070,6 +4082,69 @@ software_text(
 
 	/* Succeeded: the run is drawn. */
 	return 0;
+}
+
+/*
+ * Gives the color and the coverage that one pixel of a glyph's bitmap (the
+ * at-th, rows of the glyph's width) paints with: the item's color by the
+ * pixel's coverage, or, for a colour glyph the item draws in its own colours,
+ * the pixel's color with the item's alpha.  Reports 0 when the pixel paints
+ * nothing.
+ */
+static int
+software_glyph_pixel(
+	const struct paint_item *item,
+	const struct text_glyph *glyph,
+	size_t at,
+	float *coverage,
+	uint32_t *color)
+{
+	uint32_t pixel;
+	uint32_t share;
+	uint32_t alpha;
+	uint32_t red;
+	uint32_t green;
+	uint32_t blue;
+
+	/* A coverage glyph takes the item's color. */
+	*color = item->color;
+	if (!glyph->colored) {
+		*coverage = (float)glyph->bitmap[at] / 255.0f;
+		if (*coverage <= 0.0f)
+			return 0;
+
+		/* Succeeded: the glyph covers the pixel. */
+		return 1;
+	}
+
+	/* A colour glyph's pixel; a transparent one paints nothing. */
+	pixel = ((const uint32_t *)(const void *)glyph->bitmap)[at];
+	share = pixel >> 24;
+	if (share == 0U)
+		return 0;
+
+	/* As a shadow or a fill, the pixel's alpha is its coverage in the item's color. */
+	if (!item->colored) {
+		*coverage = (float)share / 255.0f;
+		return 1;
+	}
+
+	/* In its own colours: the premultiplied channels taken back to straight ones, rounded, at the item's alpha. */
+	red = ((((pixel >> 16) & 0xffU) * 255U) + share / 2U) / share;
+	green = ((((pixel >> 8) & 0xffU) * 255U) + share / 2U) / share;
+	blue = (((pixel & 0xffU) * 255U) + share / 2U) / share;
+	if (red > 255U)
+		red = 255U;
+	if (green > 255U)
+		green = 255U;
+	if (blue > 255U)
+		blue = 255U;
+	alpha = (share * (item->color >> 24) + 127U) / 255U;
+
+	/* Succeeded: the pixel paints its own color over the whole pixel. */
+	*coverage = 1.0f;
+	*color = (alpha << 24) | (red << 16) | (green << 8) | blue;
+	return 1;
 }
 
 /* Blends a color over one pixel by a coverage, with the color's own alpha. */

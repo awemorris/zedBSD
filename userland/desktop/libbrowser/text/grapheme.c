@@ -31,6 +31,24 @@
 static unsigned grapheme_property(uint32_t c);
 
 /*
+ * Tells whether a code point has the Extended_Pictographic property (an
+ * emoji or a symbol that may be drawn as one).
+ */
+int
+text_grapheme_pictographic(
+	uint32_t code_point)
+{
+	unsigned property;
+
+	property = grapheme_property(code_point);
+	if ((property & TEXT_GCB_PICTOGRAPHIC) == 0U)
+		return 0;
+
+	/* Succeeded: the code point is pictographic. */
+	return 1;
+}
+
+/*
  * Finds the property of a code point: its Grapheme_Cluster_Break and the
  * flags of the table.
  */

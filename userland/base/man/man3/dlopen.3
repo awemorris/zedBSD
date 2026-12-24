@@ -90,9 +90,10 @@ object loaded with the program that the starting thread runs, so such a thread
 can see that object before its constructors have ended; this does not cover
 every case of the rule above.
 A constructor that is left by
-.BR longjmp (3)
-or
+.BR longjmp (3),
 .BR pthread_exit (3)
+or
+.BR pthread_cancel (3)
 never ends, and other threads that open the object wait for it for ever.
 .PP
 .I flags
@@ -138,6 +139,18 @@ that brought the object in (that object first, then what it needs, breadth
 first), and then in the loader itself.
 A definition without a version serves a reference to a version too.
 .PP
+.B dlopen
+binds every reference of the objects it loads before it returns, also with
+.BR RTLD_LAZY :
+a function that no object defines makes the call fail, where another loader may
+open the object and fail at the first call of the function.
+A weak reference that no object defines is not a failure.
+A call that fails unmaps what it loaded: no constructor or destructor of those
+objects runs, none of them joins the global scope, and the program goes on.
+While the program starts, the same failure ends it with status 127 and a message
+that begins with
+.IR "ld.so: " .
+.PP
 .B dlsym
 returns the address of the symbol
 .I name
@@ -180,15 +193,44 @@ at all.
 .PP
 .B dlclose
 drops one reference to
-.IR handle ;
-when the last one is gone the object is unloaded, unless it was opened with
-.BR RTLD_NODELETE .
+.IR handle .
+An object stays loaded while a handle holds it or a loaded object uses it: one
+that names it among the objects it needs, or that has a reference bound to a
+definition in it, directly or through further objects.
+Objects loaded with the program, marked
+.B DF_1_NODELETE
+or opened with
+.B RTLD_NODELETE
+are never unloaded, nor is what they use.
+An address that
+.B dlsym
+returned does not keep its object.
+Objects that use one another and that nothing else uses are unloaded together.
+.PP
+Unloading runs the destructors of the unused objects, the one initialized last
+first, and unmaps them once all of them have ended.
+One thread does it at a time: a
+.B dlclose
+from a destructor, or from another thread while the destructors run, only drops
+its reference and returns 0, and the objects left unused are unloaded after
+that destructor has returned.
+Once
+.BR exit (3)
+has started, nothing is unloaded.
+A destructor that is left by
+.BR longjmp (3),
+.BR pthread_exit (3)
+or
+.BR pthread_cancel (3)
+never ends, and from then on nothing is unloaded.
+A thread must not open an object while another thread unloads it or an object
+it needs: it can get back an object that uses one whose destructors have run.
 .PP
 .B dlerror
 returns the text of the last failure and clears it, so a second call returns
 .BR NULL .
 The text is kept per thread where a thread control block is available.
-The texts are fixed English strings such as
+The texts are English strings, most of them fixed, such as
 .IR "shared object not found" ,
 .IR "invalid dynamic-loader handle" ,
 .I "symbol not found"
@@ -260,7 +302,8 @@ is empty or too long.
 was given for an object that is not loaded.
 .TP
 .I "shared object not found"
-The file could not be opened.
+The file could not be opened, or a name without a slash was found in none of
+the places searched.
 .TP
 .I "invalid shared object"
 The file is not an acceptable ELF object.
@@ -283,6 +326,25 @@ or empty.
 .TP
 .I "symbol not found"
 The symbol is not defined in the searched objects.
+.PP
+When an object, or one it needs, cannot be mapped or bound, the text is that of
+the first step that failed; it may name the file, the symbol and the object that
+needed it, and is cut at 191 bytes.
+Among these texts are:
+.TP
+.BI "cannot open dependency \(dq" name "\(dq needed by \(dq" path \(dq
+An object named by another one was not found.
+.TP
+.BI "undefined symbol: " name " needed by \(dq" path \(dq
+No object in scope defines a symbol that
+.I path
+refers to;
+.BI @ version
+follows the name when the reference asks for a version.
+.TP
+.I "initial-exec TLS needs a startup-loaded module"
+The object reads thread-local storage in a way that only the objects loaded with
+the program can.
 .SH STANDARDS
 .BR dlopen ,
 .BR dlsym ,
