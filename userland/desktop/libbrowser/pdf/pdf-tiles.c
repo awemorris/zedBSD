@@ -65,6 +65,8 @@ struct tiles_asked {
 	uint32_t page;
 	uint32_t column;
 	uint32_t row;
+	uint32_t width;		/* the size asked */
+	uint32_t height;
 	float scale;
 	int wanted;		/* found among the tiles shown at the last look */
 };
@@ -101,7 +103,7 @@ static int tiles_page_rows(const struct wb_pdf_tile_view *view, const struct wb_
     int (*visit)(void *context, const struct wb_pdf_tile_place *place), void *context);
 static int32_t tiles_edge(uint32_t raster, double rate);
 static int tiles_look_visit(void *context, const struct wb_pdf_tile_place *place);
-static struct wb_pdf_tile_record *tiles_find(const struct wb_pdf_tiles *tiles, uint32_t page, uint32_t column, uint32_t row, float scale);
+static struct wb_pdf_tile_record *tiles_find(const struct wb_pdf_tiles *tiles, const struct wb_pdf_tile_place *place);
 static void tiles_unlink(struct wb_pdf_tile_record **link);
 static size_t tiles_budget(void);
 static void tiles_trim(void);
@@ -398,7 +400,7 @@ wb_pdf_tiles_hold(
 	/* The one the cache has, or a new one with its picture's size and no pixels. */
 	(void)wb_static_mutex_lock(&tiles_lock);
 
-	record = tiles_find(tiles, place->page, place->column, place->row, place->scale);
+	record = tiles_find(tiles, place);
 	if (record == NULL) {
 		record = calloc(1, sizeof(*record));
 		error = ENOMEM;
@@ -546,6 +548,7 @@ wb_pdf_tiles_apply(
 	struct wb_pdf_tile_result result;
 	struct wb_pdf_tile_record *record;
 	struct tiles_asked *asked;
+	struct wb_pdf_tile_place wanted;
 	uint32_t refs;
 	unsigned index;
 	int taken;
@@ -574,7 +577,13 @@ wb_pdf_tiles_apply(
 		/* The record it is for, when a list still draws it at the scale drawn at and it has nothing. */
 		(void)wb_static_mutex_lock(&tiles_lock);
 
-		record = tiles_find(tiles, asked->page, asked->column, asked->row, asked->scale);
+		wanted.page = asked->page;
+		wanted.column = asked->column;
+		wanted.row = asked->row;
+		wanted.width = asked->width;
+		wanted.height = asked->height;
+		wanted.scale = asked->scale;
+		record = tiles_find(tiles, &wanted);
 		refs = 1U;
 		if (record != NULL)
 			refs = portable_atomic_load(&record->refs, PORTABLE_ACQUIRE);
@@ -841,7 +850,8 @@ tiles_look_visit(
 			if (room == NULL)
 				room = &tiles->asked[index];
 		} else if (tiles->asked[index].page == place->page && tiles->asked[index].column == place->column &&
-		    tiles->asked[index].row == place->row && tiles->asked[index].scale == place->scale) {
+		    tiles->asked[index].row == place->row && tiles->asked[index].width == place->width &&
+		    tiles->asked[index].height == place->height && tiles->asked[index].scale == place->scale) {
 			asked = &tiles->asked[index];
 		}
 	}
@@ -851,7 +861,7 @@ tiles_look_visit(
 	/* Only a tile a list draws has a record; one without is listed by the next list. */
 	(void)wb_static_mutex_lock(&tiles_lock);
 
-	record = tiles_find(tiles, place->page, place->column, place->row, place->scale);
+	record = tiles_find(tiles, place);
 	state = WB_PDF_TILE_WAITING;
 	if (record != NULL)
 		state = record->state;
@@ -879,6 +889,8 @@ tiles_look_visit(
 	room->page = place->page;
 	room->column = place->column;
 	room->row = place->row;
+	room->width = place->width;
+	room->height = place->height;
 	room->scale = place->scale;
 	room->wanted = 1;
 	tiles->next_tag++;
@@ -886,20 +898,22 @@ tiles_look_visit(
 	return 0;
 }
 
-/* The cache's record of a viewer's tile, or NULL (the mutex is held). */
+/*
+ * The cache's record of a viewer's tile, or NULL (the mutex is held).  The
+ * size is part of what a tile is: a page whose size was not yet known was
+ * laid out as a letter page, and its tiles cut to that.
+ */
 static struct wb_pdf_tile_record *
 tiles_find(
 	const struct wb_pdf_tiles *tiles,
-	uint32_t page,
-	uint32_t column,
-	uint32_t row,
-	float scale)
+	const struct wb_pdf_tile_place *place)
 {
 	struct wb_pdf_tile_record *record;
 
-	/* The one of the same viewer, place and scale. */
+	/* The one of the same viewer, place, size and scale. */
 	for (record = tiles_records; record != NULL; record = record->next) {
-		if (record->tiles == tiles && record->page == page && record->column == column && record->row == row && record->scale == scale)
+		if (record->tiles == tiles && record->page == place->page && record->column == place->column && record->row == place->row &&
+		    record->bitmap.width == (int)place->width && record->bitmap.height == (int)place->height && record->scale == place->scale)
 			break;
 	}
 
