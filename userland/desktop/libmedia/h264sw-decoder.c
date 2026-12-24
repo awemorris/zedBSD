@@ -921,11 +921,11 @@ decoder_start_picture(
 	picture->dsp = decoder->dsp;
 	h264sw_recon_reset(picture);
 
-	/* Marks every macroblock as not decoded yet. */
+	/* Marks every macroblock as not decoded yet; the rest of its entry is set when it is decoded or concealed, and nothing reads it before. */
 	for (addr = 0U;
 	     addr < picture->size_mbs;
 	     addr++)
-		h264sw_mb_reset(&picture->mbs[addr], -1);
+		picture->mbs[addr].slice = -1;
 
 	/*
 	 * A start at a non-IDR picture decodes the open GOP's leading
