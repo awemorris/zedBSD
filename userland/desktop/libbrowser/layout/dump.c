@@ -289,6 +289,7 @@ dump_pictures(
 	struct wb_buffer *out)
 {
 	struct css_background_layer layer;
+	struct css_mask_layer mask_layer;
 	int layers;
 	int index;
 
@@ -306,9 +307,15 @@ dump_pictures(
 			dump_picture(out, "layer", box->background_layers != NULL ? box->background_layers[index] : NULL);
 	}
 
-	/* The mask and the border image. */
+	/* The mask (its first layer's picture, then those of the others) and the border image. */
 	if (box->style->mask_image != NULL)
 		dump_picture(out, "mask", box->mask);
+	layers = css_mask_layer_count(box->style);
+	for (index = 1; index < layers; index++) {
+		css_mask_layer(box->style, index, &mask_layer);
+		if (mask_layer.base.image != NULL)
+			dump_picture(out, "mask-layer", box->mask_layers != NULL ? box->mask_layers[index] : NULL);
+	}
 	if (box->style->border_image != NULL && box->style->border_image->image != NULL)
 		dump_picture(out, "border-image", box->border_image);
 }
