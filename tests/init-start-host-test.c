@@ -138,6 +138,9 @@ static uint64_t next_kill_takes;
 /* How long the processes started next live when nothing ends them. */
 static uint64_t next_ends_after;
 
+/* Set when the processes started next are gone before init looks for them. */
+static int next_is_gone;
+
 /* When the readiness record comes, what it says, and how much of it init has read. */
 static uint64_t record_at;
 static const char *record_text;
@@ -220,6 +223,7 @@ static void case_oneshot_has_no_limit(void);
 static void case_unready_left_behind(void);
 static void case_ready_holds(void);
 static void case_ready_stops_accepting(void);
+static void case_unready_already_gone(void);
 
 /* Reads the host's monotonic clock, which the control socket's own waits use. */
 static uint64_t
@@ -540,7 +544,7 @@ test_fork(
 		process->ends_at = now_ms + next_ends_after;
 	process->term_takes = next_term_takes;
 	process->kill_takes = next_kill_takes;
-	process->collected = 0;
+	process->collected = next_is_gone;
 	process_count++;
 	fork_count++;
 
@@ -764,6 +768,7 @@ reset(
 	next_term_takes = 0;
 	next_kill_takes = 0;
 	next_ends_after = NEVER;
+	next_is_gone = 0;
 	record_at = NEVER;
 	record_text = "READY\n";
 	record_read = 0;
@@ -1466,6 +1471,29 @@ case_ready_stops_accepting(
 	CHECK(waiting_count == 1, "stops_accepting: the next connection left");
 }
 
+/* A wait that fails, the service's process being gone, still ends the start as failed. */
+static void
+case_unready_already_gone(
+	void)
+{
+	struct service *service;
+	int status;
+	int error;
+
+	reset();
+	service = add_service("gone", 1);
+	next_is_gone = 1;
+	status = -2;
+	error = 0;
+	RUN(status = spawn_service(service); error = errno, "already_gone");
+	CHECK(status == -1, "already_gone: failed");
+	CHECK(error == ETIMEDOUT, "already_gone: the reason of the start's failure");
+	CHECK(service->state == SERVICE_FAILED, "already_gone: failed state");
+	CHECK(service->pid == 0, "already_gone: no process on record");
+	CHECK(kill_count == 1, "already_gone: SIGTERM alone");
+	CHECK(now_ms < 11000U, "already_gone: no grace period waited");
+}
+
 /*
  * Runs every case and reports the verdict.
  */
@@ -1509,6 +1537,7 @@ main(
 	case_unready_left_behind();
 	case_ready_holds();
 	case_ready_stops_accepting();
+	case_unready_already_gone();
 	reset();
 
 	/* Reports the failed checks. */

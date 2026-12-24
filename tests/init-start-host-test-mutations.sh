@@ -104,6 +104,8 @@ mutate M21 's/(ends the wait: the action stops the service\. \*\/\n\t\tif \()act
 mutate M22 's/(\/\* Answers the requests that came\. \*\/\n\t\t)serve_while_waiting\(\);\n/$1\n/'
 # M23: a process that does not exit after SIGKILL stays on record.
 mutate M23 's/(did not exit after SIGKILL; leaving it\\n",\n\t\t\tservice->name, \(long\)service->pid\);\n)(\t\}\n)/$1\t\treturn;\n$2/'
+# M24: a failed wait for a process counts as a system action.
+mutate M24 's/(if \(reaped < 0 && errno != EINTR\)\n\t\t\treturn )-1;/${1}1;/'
 
 # G1: kill reaches the real call.
 gate_mutate G1 's/#define kill test_kill\n/#define kill(pid, number) ((void)test_kill, kill(pid, number))\n/'
