@@ -21,7 +21,16 @@
  * The functions that only need data properties are here; calling an
  * accessor's getter or setter needs the interpreter, so a
  * get reports an accessor's cell and a set refuses to write through one.
+ *
+ * What may collect here is making an object, letting its slots or elements
+ * grow (object_grow_slots, object_grow_elements), a native object's own
+ * operations and the maker of a lazy value.  The common ways through the
+ * functions meet none of these and pin nothing: they read the slots they were
+ * given, or pin on the way that may collect.  A shape and a key never move,
+ * and making one does not move an object.
  */
+
+#define VM_SLOT_API 1
 
 #include "vm/internal.h"
 
@@ -72,13 +81,15 @@ static const struct vm_cell_type object_proxy_type = {
 	"proxy", object_proxy_trace, vm_object_finalize, VM_CELL_LAZY_SWEEP
 };
 
-static int object_grow_slots(struct vm_object *object, uint32_t count);
-static int object_grow_elements(struct vm_object *object, uint32_t index);
-static int object_store_named(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, uint32_t attributes);
+static int object_grow_slots(struct vm_heap *heap, const vm_value *owner, uint32_t count);
+static int object_grow_elements(struct vm_heap *heap, const vm_value *owner, uint32_t index);
+static int object_store_named(struct vm_heap *heap, const vm_value *object, vm_key key, const vm_value *value, uint32_t attributes);
 static int object_reshape(struct vm_heap *heap, struct vm_object *object, vm_value skip, vm_value change, uint32_t attributes);
 static int object_mark_deleted(struct vm_heap *heap, struct vm_object *object, vm_value key, uint32_t slot);
 static int object_pack_slots(struct vm_heap *heap, struct vm_object *object);
-static int object_lazy_settle(struct vm_object *object, vm_value key, struct vm_property *property);
+static int object_make_found(struct vm_object *object, vm_key key, struct vm_property *property);
+static struct vm_object *object_chain_at(const vm_value *object, uint32_t depth);
+static int object_lazy_settle(struct vm_object *object, vm_key key, struct vm_property *property);
 static int object_lazy_layout_make(struct vm_heap *heap, struct vm_shape *from, uint32_t first, uint32_t count, vm_lazy_key name, void *context, uint32_t attributes,
     struct vm_lazy_layout **result);
 static int object_is_length(struct vm_object *object, vm_value key);
@@ -86,7 +97,6 @@ static void object_sync_length(struct vm_heap *heap, struct vm_object *object);
 static int object_array_shrink_keys(struct vm_object *array, uint32_t length, struct wb_vector *keys);
 static int object_named_scan(const struct vm_object *object, int *has_index, int *length_writable);
 static int object_array_key_compare(const void *left, const void *right);
-static void object_array_keys_trace(struct vm_heap *heap, void *context);
 
 /* Marks by value the values a C array keeps (struct vm_value_list, a tracer's context). */
 void
@@ -289,171 +299,128 @@ vm_key_from_ascii(
 }
 
 /*
- * Makes a plain object with a prototype (NULL for none); NULL when out of
- * memory. Both the input prototype and unpublished cell survive collection.
- */
-struct vm_object *
-vm_object_create(
-	struct vm_heap *heap,
-	struct vm_object *prototype)
-{
-	struct vm_object *object;
-	struct vm_cell *roots[2];
-	unsigned registered;
-	unsigned index;
-	int error;
-
-	/* The prototype remains available even if allocating the new cell collects. */
-	roots[0] = NULL;
-	if (prototype != NULL)
-		roots[0] = &prototype->cell;
-	roots[1] = NULL;
-	registered = 0;
-	error = 0;
-	for (index = 0; index < 2U; index++) {
-		error = vm_heap_add_root_fast(heap, &roots[index]);
-		if (error != 0)
-			break;
-		registered++;
-	}
-
-	/* Protect the newborn before shape initialization can allocate a cold root shape. */
-	object = NULL;
-	if (error == 0) {
-		object = vm_heap_alloc(heap, &vm_object_type, sizeof(*object));
-		if (object != NULL) {
-			roots[1] = &object->cell;
-			error = vm_object_init(heap, object, prototype);
-		}
-	}
-
-	/* No factory-owned roots survive a failed or complete construction. */
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root_fast(heap, &roots[registered]);
-	}
-
-	/* Allocation or shape failure leaves no published object. */
-	if (object == NULL || error != 0)
-		return NULL;
-
-	/* Succeeded: the caller receives the complete object. */
-	return object;
-}
-
-/*
- * Makes an empty array with a prototype; NULL when out of memory.
- * Its unpublished cell survives the fallible length-property construction.
- */
-struct vm_object *
-vm_array_create(
-	struct vm_heap *heap,
-	struct vm_object *prototype)
-{
-	struct vm_object *array;
-	struct vm_cell *roots[2];
-	vm_value key;
-	unsigned registered;
-	unsigned index;
-	int error;
-
-	/* An incoming prototype can be the only caller-visible graph edge. */
-	roots[0] = NULL;
-	if (prototype != NULL)
-		roots[0] = &prototype->cell;
-	roots[1] = NULL;
-	registered = 0;
-	error = 0;
-	for (index = 0; index < 2U; index++) {
-		error = vm_heap_add_root_fast(heap, &roots[index]);
-		if (error != 0)
-			break;
-		registered++;
-	}
-
-	/* The newborn Array is retained through shape, key and named-length allocation. */
-	array = NULL;
-	if (error == 0) {
-		do {
-			array = vm_heap_alloc(heap, &vm_array_type, sizeof(*array));
-			if (array == NULL)
-				break;
-			roots[1] = &array->cell;
-
-			/* A cold root shape may itself require a collector allocation. */
-			error = vm_object_init(heap, array, prototype);
-			if (error != 0)
-				break;
-			array->flags |= VM_OBJECT_ARRAY;
-			array->kind = VM_KIND_ARRAY;
-
-			/* The heap keeps the key, while this root keeps the Array. */
-			key = vm_common_key(heap, VM_COMMON_KEY_LENGTH);
-
-			/* Stores the zero length. */
-			error = object_store_named(heap, array, key, vm_value_int32(0), VM_PROPERTY_WRITABLE);
-		} while (0);
-	}
-
-	/* Even a partially initialized Array becomes reclaimable after failure. */
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root_fast(heap, &roots[registered]);
-	}
-
-	/* Report the allocation or length-property failure through the existing NULL convention. */
-	if (array == NULL || error != 0)
-		return NULL;
-
-	/* Succeeded: callers receive an initialized Array with zero length. */
-	return array;
-}
-
-/*
- * Creates private managed Proxy records with immutable internal call/construct slots.
- * Public constructor installation is independent of this native factory.
+ * Makes an empty object with a prototype (NULL for none).
  */
 int
-vm_proxy_create(
+vm_object_new(
+	struct vm_heap *heap,
+	struct vm_object *prototype,
+	vm_value *result)
+{
+	struct vm_object *object;
+	vm_value parent;
+	size_t mark;
+	int error;
+
+	/* The prototype is read after the allocation, which may collect. */
+	mark = vm_pin_enter(heap);
+	parent = vm_value_cell(prototype);
+	vm_pin_argument(heap, &parent);
+
+	/* The cell. */
+	object = vm_heap_alloc(heap, &vm_object_type, sizeof(*object));
+	if (object == NULL) {
+		error = ENOMEM;
+		goto cleanup;
+	}
+
+	/* Its empty shape and its prototype, which collects nothing. */
+	error = vm_object_init(heap, object, vm_object_of(parent));
+	if (error != 0)
+		goto cleanup;
+	*result = vm_value_cell(object);
+
+cleanup:
+	/* The prototype is the object's now, or the caller's alone again. */
+	vm_pin_leave(heap, mark);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller has the object. */
+	return 0;
+}
+
+/*
+ * Makes an empty array with a prototype.
+ */
+int
+vm_array_new(
+	struct vm_heap *heap,
+	struct vm_object *prototype,
+	vm_value *result)
+{
+	struct vm_object *array;
+	vm_value parent;
+	vm_value made;
+	vm_value length;
+	vm_key key;
+	size_t mark;
+	int error;
+
+	/* The prototype is read after the allocation, and the array after its slots grew. */
+	mark = vm_pin_enter(heap);
+	parent = vm_value_cell(prototype);
+	vm_pin_argument(heap, &parent);
+	vm_pin_local(heap, &made);
+
+	/* The cell. */
+	array = vm_heap_alloc(heap, &vm_array_type, sizeof(*array));
+	if (array == NULL) {
+		error = ENOMEM;
+		goto cleanup;
+	}
+	made = vm_value_cell(array);
+
+	/* Its empty shape, its prototype and its kind. */
+	error = vm_object_init(heap, array, vm_object_of(parent));
+	if (error != 0)
+		goto cleanup;
+	array->flags |= VM_OBJECT_ARRAY;
+	array->kind = VM_KIND_ARRAY;
+
+	/* Stores the zero length. */
+	key = vm_common_key(heap, VM_COMMON_KEY_LENGTH);
+	length = vm_value_int32(0);
+	error = object_store_named(heap, &made, key, &length, VM_PROPERTY_WRITABLE);
+	if (error != 0)
+		goto cleanup;
+
+	/* Only a whole array is given to the caller. */
+	*result = made;
+
+cleanup:
+	/* An array that is not whole is nobody's. */
+	vm_pin_leave(heap, mark);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the caller has the array. */
+	return 0;
+}
+
+/*
+ * Makes a Proxy of a target with a handler; either that is no object is a
+ * TypeError.  Whether it can be called and constructed with is settled here,
+ * by the target.
+ */
+int
+vm_proxy_new(
 	struct vm_realm *realm,
 	vm_value target,
 	vm_value handler,
 	vm_value *result)
 {
 	struct vm_proxy *proxy;
-	struct vm_cell *roots[4];
-	vm_value values[2];
-	unsigned index;
-	unsigned registered;
-	int is_cell;
+	size_t mark;
 	int is_object;
 	int callable;
 	int constructor;
 	int status;
 
-	/* Protect incoming ownership before either validation errors or allocation can collect. */
-	*result = VM_VALUE_UNDEFINED;
-	roots[0] = NULL;
-	if (realm->managed)
-		roots[0] = &realm->cell;
-	values[0] = target;
-	values[1] = handler;
-	for (index = 0; index < 2U; index++) {
-		roots[index + 1U] = NULL;
-		is_cell = vm_value_is_cell(values[index]);
-		if (is_cell)
-			roots[index + 1U] = vm_value_as_cell(values[index]);
-	}
-
-	/* Reserve the unpublished-record root slot before acquiring registrations. */
-	roots[3] = NULL;
-	registered = 0;
-	for (index = 0; index < 4U; index++) {
-		status = vm_heap_add_root_fast(realm->heap, &roots[index]);
-		if (status != 0)
-			goto cleanup;
-		registered++;
-	}
+	/* The target and the handler are read after the allocation, which may collect. */
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &target);
+	vm_pin_argument(realm->heap, &handler);
 
 	/* Both Proxy protocol participants must be objects. */
 	is_object = vm_value_is_object(target);
@@ -469,19 +436,18 @@ vm_proxy_create(
 		goto cleanup;
 	}
 
-	/* Capture immutable internal call and construct slots before allocation can collect. */
+	/* What the target can do stays the Proxy's, even once it is revoked. */
 	callable = vm_value_is_callable(target);
 	constructor = vm_value_is_constructor(target);
 
-	/* Retain the newborn before ordinary shape initialization can allocate. */
+	/* The cell. */
 	proxy = vm_heap_alloc(realm->heap, &object_proxy_type, sizeof(*proxy));
 	if (proxy == NULL) {
 		status = ENOMEM;
 		goto cleanup;
 	}
 
-	/* Initialize every traced payload field before shape initialization can collect. */
-	roots[3] = &proxy->object.cell;
+	/* Its own fields, and those of an object with no prototype. */
 	proxy->target = target;
 	proxy->handler = handler;
 	proxy->callable = callable;
@@ -492,21 +458,16 @@ vm_proxy_create(
 	if (status != 0)
 		goto cleanup;
 
-	/* Only a complete native record becomes visible to the caller. */
+	/* Only a whole Proxy is given to the caller. */
 	*result = vm_value_cell(proxy);
 
 cleanup:
-	/* Release only registrations actually acquired before a possible failure. */
-	while (registered != 0) {
-		registered--;
-		vm_heap_remove_root_fast(realm->heap, &roots[registered]);
-	}
-
-	/* Preserve an abrupt outcome after releasing this frame's ownership. */
+	/* The Proxy holds the target and the handler now. */
+	vm_pin_leave(realm->heap, mark);
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the caller owns the managed read primitive. */
+	/* Succeeded: the caller has the Proxy. */
 	return 0;
 }
 
@@ -531,7 +492,7 @@ vm_proxy_revoke(
 	}
 
 	/* Inspect the native kind only after establishing object identity. */
-	object = (struct vm_object *)vm_value_as_cell(value);
+	object = vm_object_of(value);
 	if (object->kind != VM_KIND_PROXY) {
 		status = vm_throw_type_error(realm, "Proxy revocation requires a native Proxy");
 		return status;
@@ -583,135 +544,107 @@ vm_symbol_create(
 	vm_value description)
 {
 	struct vm_symbol *symbol;
-	struct vm_cell *root;
-	int is_cell;
-	int error;
 
-	/* The cell and its description. */
-	root = NULL;
-	is_cell = vm_value_is_cell(description);
-	if (is_cell)
-		root = vm_value_as_cell(description);
-	error = vm_heap_add_root_fast(heap, &root);
-	if (error != 0)
-		return NULL;
+	/* The cell, which never moves; making one moves nothing either. */
 	symbol = vm_heap_alloc(heap, &vm_symbol_type, sizeof(*symbol));
-	if (symbol == NULL) {
-		vm_heap_remove_root_fast(heap, &root);
+	if (symbol == NULL)
 		return NULL;
-	}
 
-	/* The new symbol owns its description before temporary ownership ends. */
+	/* Its description, which it keeps. */
 	symbol->description = description;
 	symbol->private_name = 0;
-	vm_heap_remove_root_fast(heap, &root);
 
 	/* Succeeded: the symbol. */
 	return symbol;
 }
 
 /*
- * Makes an accessor pair (the getter and setter are functions or
- * undefined).
+ * Makes the pair of a getter and a setter an accessor property holds (each a
+ * function or undefined).
  */
-struct vm_accessor *
-vm_accessor_create(
+int
+vm_accessor_new(
 	struct vm_heap *heap,
 	vm_value getter,
-	vm_value setter)
+	vm_value setter,
+	vm_value *result)
 {
 	struct vm_accessor *accessor;
-	struct vm_cell *roots[2];
-	unsigned registered;
-	unsigned index;
-	int is_cell;
-	int error;
+	size_t mark;
 
-	/* The cell and its functions. */
-	roots[0] = NULL;
-	is_cell = vm_value_is_cell(getter);
-	if (is_cell)
-		roots[0] = vm_value_as_cell(getter);
-	roots[1] = NULL;
-	is_cell = vm_value_is_cell(setter);
-	if (is_cell)
-		roots[1] = vm_value_as_cell(setter);
-	registered = 0;
-	for (index = 0; index < 2U; index++) {
-		error = vm_heap_add_root_fast(heap, &roots[index]);
-		if (error != 0)
-			break;
-		registered++;
-	}
-
-	/* A partially registered pair cannot enter the collecting allocator. */
-	accessor = NULL;
-	if (registered == 2U)
-		accessor = vm_heap_alloc(heap, &vm_accessor_type, sizeof(*accessor));
-	while (registered > 0U) {
-		registered--;
-		vm_heap_remove_root_fast(heap, &roots[registered]);
-	}
-
-	/* A failed root or cell allocation publishes no partial pair. */
+	/* The two functions are read after the allocation, which may collect. */
+	mark = vm_pin_enter(heap);
+	vm_pin_argument(heap, &getter);
+	vm_pin_argument(heap, &setter);
+	accessor = vm_heap_alloc(heap, &vm_accessor_type, sizeof(*accessor));
+	vm_pin_leave(heap, mark);
 	if (accessor == NULL)
-		return NULL;
+		return ENOMEM;
+
+	/* The pair holds them now. */
 	accessor->getter = getter;
 	accessor->setter = setter;
+	*result = vm_value_cell(accessor);
 
-	/* Succeeded: the pair. */
-	return accessor;
+	/* Succeeded: the caller has the pair. */
+	return 0;
 }
 
 /*
  * Finds an own native or stored property, preserving fallible lookup outcomes.
  */
 int
-vm_object_get_own(
-	struct vm_object *object,
-	vm_value key,
+vm_property_find_own(
+	const vm_value *object,
+	vm_key key,
 	struct vm_property *property)
 {
+	struct vm_object *owner;
 	int found;
-	int error;
 
 	/* Native policy may expose a virtual value without creating a stored property. */
-	if (object->native_operations != NULL && object->native_operations->get_own != NULL) {
-		found = object->native_operations->get_own(object, key, property);
-		if (found != 0)
+	owner = vm_object_of(*object);
+	if (owner->native_operations != NULL && owner->native_operations->get_own != NULL) {
+		found = owner->native_operations->get_own(owner, key, property);
+
+		/* It may have made objects, whether it found the property or not. */
+		owner = vm_object_of(*object);
+		if (found < 0)
 			return found;
+		if (found > 0) {
+			property->holder = owner;
+			return 1;
+		}
 	}
 
 	/* Missing virtual properties continue into the ordinary own storage. */
-	found = vm_object_get_own_ordinary(object, key, property);
+	found = vm_object_get_own_ordinary(owner, key, property);
 	if (found == 0)
 		return 0;
 
-	/* A value made later is made now, before anyone reads it (a maker's throw or termination goes up as it is). */
+	/* A value made later is made now, before anyone reads it. */
 	if (vm_value_is_lazy(*property->value)) {
-		error = object_lazy_settle(object, key, property);
-		if (error == VM_THROWN || error == VM_TERMINATED)
-			return error;
-		if (error != 0)
-			return -error;
+		found = object_make_found(owner, key, property);
+		return found;
 	}
 
-	/* Succeeded: the own stored property is available. */
-	return found;
+	/* Succeeded: the own property is available. */
+	return 1;
 }
 
 /*
- * Finds an own native or stored property's attributes, as vm_object_get_own
+ * Finds an own native or stored property's attributes, as vm_property_find_own
  * finds the property, without making a value made later (a global object's
  * data or another object's accessor): 1 with the attributes, 0 when there is
  * none, or a negative errno.
  */
 int
-vm_object_get_own_attributes(
-	struct vm_object *object,
-	vm_value key,
+vm_property_own_attributes(
+	const vm_value *object,
+	vm_key key,
 	uint32_t *attributes)
 {
+	struct vm_object *owner;
 	struct vm_property property;
 	uint32_t index;
 	uint32_t slot;
@@ -719,23 +652,27 @@ vm_object_get_own_attributes(
 
 	/* Native policy answers first, as for the property itself. */
 	*attributes = 0;
-	if (object->native_operations != NULL && object->native_operations->get_own != NULL) {
-		found = object->native_operations->get_own(object, key, &property);
+	owner = vm_object_of(*object);
+	if (owner->native_operations != NULL && owner->native_operations->get_own != NULL) {
+		found = owner->native_operations->get_own(owner, key, &property);
 		if (found != 0) {
 			if (found > 0)
 				*attributes = property.attributes;
 			return found;
 		}
+
+		/* It may have made objects before it found nothing. */
+		owner = vm_object_of(*object);
 	}
 
 	/* An index with a value in the elements (as vm_object_get_own_ordinary finds it). */
-	if (vm_value_is_array_index(key, &index) && index < object->element_capacity && object->elements[index] != VM_VALUE_EMPTY) {
+	if (vm_value_is_array_index(key, &index) && index < owner->element_capacity && owner->elements[index] != VM_VALUE_EMPTY) {
 		*attributes = VM_PROPERTY_DEFAULT;
 		return 1;
 	}
 
 	/* Otherwise the shape's attributes, the slot's value untouched. */
-	if (!vm_shape_find(object->shape, key, &slot, attributes)) {
+	if (!vm_shape_find(owner->shape, key, &slot, attributes)) {
 		*attributes = 0;
 		return 0;
 	}
@@ -743,13 +680,36 @@ vm_object_get_own_attributes(
 }
 
 /*
+ * Has the value made of a stored property that was found with one made later:
+ * 1 with the property of the object as it is then, or a failure (a negative
+ * errno; a maker's throw or termination goes up as it is).
+ */
+static int
+object_make_found(
+	struct vm_object *object,
+	vm_key key,
+	struct vm_property *property)
+{
+	int error;
+
+	/* The maker's value takes its place in the object. */
+	error = object_lazy_settle(object, key, property);
+	if (error == VM_THROWN || error == VM_TERMINATED)
+		return error;
+	if (error != 0)
+		return -error;
+
+	/* Succeeded: the property holds its value. */
+	return 1;
+}
+
+/*
  * Makes the value of a property that holds a lazy value (the realm the
  * object's internal value names makes it: a global object's data, or an
  * accessor added by vm_object_add_lazy_accessors) and stores it in the slot,
- * which the property then points to again.  The maker may allocate, collect
- * and run the built-ins written in the language (never a page's script); the
- * object stays where it is (the caller's pointer to it is on the stack the
- * collector scans, which pins it), and its slots are read again afterwards.
+ * which the property, with its object, then points to again.  The maker may
+ * allocate, collect and run the built-ins written in the language (never a
+ * page's script), so the object and its slots are read again afterwards.
  * The outermost value made gets the stack room kept back from scripts
  * (vm_realm_headroom), so that a script that used up the stack still reads
  * the name as it would have.  The maker may read the global object's other
@@ -764,18 +724,19 @@ vm_object_get_own_attributes(
 static int
 object_lazy_settle(
 	struct vm_object *object,
-	vm_value key,
+	vm_key key,
 	struct vm_property *property)
 {
 	const struct vm_lazy_frame *making;
 	struct vm_lazy_frame frame;
-	struct vm_accessor *accessor;
 	struct vm_realm *realm;
 	struct vm_shape *shape;
 	uint32_t number;
 	uint32_t slot;
 	uint32_t attributes;
+	vm_value owner;
 	vm_value value;
+	size_t mark;
 	int is_accessor;
 	int is_made;
 	int is_cell;
@@ -786,7 +747,8 @@ object_lazy_settle(
 		return EINVAL;
 	realm = (struct vm_realm *)vm_value_as_cell(object->internal);
 	is_accessor = (property->attributes & VM_PROPERTY_ACCESSOR) != 0U;
-	if (!is_accessor && realm->global != object)
+	owner = vm_value_cell(object);
+	if (!is_accessor && !vm_same_object(vm_value_cell(realm->global), owner))
 		return EINVAL;
 	number = vm_value_lazy_number(*property->value);
 
@@ -796,9 +758,14 @@ object_lazy_settle(
 			return ELOOP;
 	}
 
-	/* The maker runs with the value noted as being made. */
+	/* The object is read again after the maker, whose value is held until the object has it. */
 	shape = object->shape;
-	value = VM_VALUE_UNDEFINED;
+	mark = vm_pin_enter(realm->heap);
+	vm_pin_argument(realm->heap, &owner);
+	vm_pin_local(realm->heap, &value);
+
+	/* The maker runs with the value noted as being made. */
+	error = 0;
 	if (realm->lazy_make != NULL) {
 		frame.outer = realm->lazy_making;
 		frame.number = number;
@@ -810,7 +777,7 @@ object_lazy_settle(
 		if (frame.outer == NULL)
 			vm_realm_headroom(realm, 0);
 		if (error != 0)
-			return error;
+			goto cleanup;
 	}
 
 	/* An accessor's place holds an accessor, even when the realm has no maker or the maker gave none. */
@@ -820,21 +787,30 @@ object_lazy_settle(
 		if (is_cell)
 			is_made = vm_value_as_cell(value)->type == &vm_accessor_type;
 		if (!is_made) {
-			accessor = vm_accessor_create(realm->heap, VM_VALUE_UNDEFINED, VM_VALUE_UNDEFINED);
-			if (accessor == NULL)
-				return ENOMEM;
-			value = vm_value_cell(accessor);
+			error = vm_accessor_new(realm->heap, VM_VALUE_UNDEFINED, VM_VALUE_UNDEFINED, &value);
+			if (error != 0)
+				goto cleanup;
 		}
 	}
 
 	/* The maker adds no property, so the slot is where it was; a value a nested read stored first stays. */
-	if (object->shape != shape || !vm_shape_find(object->shape, key, &slot, &attributes))
-		return EINVAL;
-	if (vm_value_is_lazy(object->slots[slot])) {
-		object->slots[slot] = value;
-		vm_heap_barrier_value(realm->heap, &object->cell, value);
+	object = vm_object_of(owner);
+	if (object->shape != shape || !vm_shape_find(object->shape, key, &slot, &attributes)) {
+		error = EINVAL;
+		goto cleanup;
 	}
+	if (vm_value_is_lazy(object->slots[slot]))
+		vm_write(realm->heap, object, &object->slots[slot], value);
+
+	/* The property is where the object is now. */
+	property->holder = object;
 	property->value = &object->slots[slot];
+
+cleanup:
+	/* The object holds the value now. */
+	vm_pin_leave(realm->heap, mark);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the property holds its value. */
 	return 0;
@@ -913,56 +889,96 @@ vm_object_lookup_ends(
  * none has it.
  */
 int
-vm_object_find(
-	struct vm_object *object,
-	vm_value key,
+vm_property_find(
+	const vm_value *object,
+	vm_key key,
 	struct vm_property *property)
 {
+	struct vm_object *holder;
+	uint32_t depth;
 	int found;
 	int ends;
 	int status;
 
 	/* Each object of the chain, from the object itself. */
-	while (object != NULL) {
-		found = vm_object_get_own(object, key, property);
-		if (found < 0)
+	holder = vm_object_of(*object);
+	for (depth = 0; holder != NULL; depth++) {
+		/* Native policy may expose a virtual value without creating a stored property. */
+		if (holder->native_operations != NULL && holder->native_operations->get_own != NULL) {
+			found = holder->native_operations->get_own(holder, key, property);
+			if (found < 0)
+				return found;
+
+			/* It may have made objects, but changes no prototype: the chain from the object's slot is as it was. */
+			holder = object_chain_at(object, depth);
+			if (found > 0) {
+				property->holder = holder;
+				return 1;
+			}
+		}
+
+		/* Missing virtual properties continue into the ordinary own storage. */
+		found = vm_object_get_own_ordinary(holder, key, property);
+		if (found != 0) {
+			/* A value made later is made now, before anyone reads it. */
+			if (vm_value_is_lazy(*property->value))
+				found = object_make_found(holder, key, property);
 			return found;
-		if (found)
-			return 1;
+		}
 
 		/* A typed array answers canonical numeric keys itself. */
-		status = vm_object_lookup_ends(object, key, &ends);
+		status = vm_object_lookup_ends(holder, key, &ends);
 		if (status != 0)
 			return -status;
 		if (ends)
 			return 0;
 
 		/* Its prototype next. */
-		object = object->prototype;
+		holder = holder->prototype;
 	}
 
 	/* No object of the chain has the key. */
 	return 0;
 }
 
+/* Finds the object that is depth prototypes up from an object, whose chain is at least that long. */
+static struct vm_object *
+object_chain_at(
+	const vm_value *object,
+	uint32_t depth)
+{
+	struct vm_object *holder;
+
+	/* One prototype for each step. */
+	holder = vm_object_of(*object);
+	while (depth != 0U) {
+		holder = holder->prototype;
+		depth--;
+	}
+
+	/* Reports the object there. */
+	return holder;
+}
+
 /*
- * Defines a stored ordinary property with a value and attributes.
+ * Puts a stored ordinary property with a value and attributes on an object.
  * Native script policy is dispatched before this storage primitive; an accessor
  * property stores its vm_accessor cell.
  */
 int
-vm_object_define(
+vm_property_put_own(
 	struct vm_heap *heap,
-	struct vm_object *object,
-	vm_value key,
-	vm_value value,
+	const vm_value *object,
+	vm_key key,
+	const vm_value *value,
 	uint32_t attributes)
 {
+	struct vm_object *owner;
 	uint32_t index;
 	uint32_t position;
 	uint32_t slot;
 	uint32_t old_attributes;
-	vm_value name_key;
+	vm_key name_key;
 	double number;
 	uint32_t length;
 	int is_index;
@@ -975,22 +991,23 @@ vm_object_define(
 	int error;
 
 	/* A function's name defined again is no longer the default one its code gave it. */
-	if ((object->flags & VM_OBJECT_DEFAULT_NAME) != 0U) {
+	owner = vm_object_of(*object);
+	if ((owner->flags & VM_OBJECT_DEFAULT_NAME) != 0U) {
 		name_key = vm_common_key(heap, VM_COMMON_KEY_NAME);
 		if (key == name_key)
-			object->flags &= ~VM_OBJECT_DEFAULT_NAME;
+			owner->flags &= ~VM_OBJECT_DEFAULT_NAME;
 	}
 
 	/* Script access has already normalized length; the C boundary accepts any valid uint32 number. */
-	is_length = object_is_length(object, key);
+	is_length = object_is_length(owner, key);
 	if (is_length) {
 		/* Requires a numeric value rather than silently applying user coercion in the VM heap layer. */
-		is_number = vm_value_is_number(value);
+		is_number = vm_value_is_number(*value);
 		if (!is_number)
 			return EINVAL;
 
 		/* Positive range checks reject NaN as well as infinities before the C unsigned cast. */
-		number = vm_value_as_number(value);
+		number = vm_value_as_number(*value);
 		if (!(number >= 0.0 && number <= 4294967295.0))
 			return EINVAL;
 
@@ -1000,18 +1017,19 @@ vm_object_define(
 			return EINVAL;
 
 		/* Locates the existing length slot before updating its value and descriptor attributes. */
-		named = vm_shape_find(object->shape, key, &slot, &old_attributes);
+		named = vm_shape_find(owner->shape, key, &slot, &old_attributes);
 		if (!named)
 			return EINVAL;
 
 		/* Updates metadata and deletes existing supported indices after a contraction. */
-		error = vm_array_set_length(heap, object, length);
+		error = vm_array_set_length(heap, owner, length);
 		if (error != 0)
 			return error;
+		owner = vm_object_of(*object);
 
 		/* Descriptor writability must survive even when length is outside signed int32. */
 		if (old_attributes != attributes) {
-			error = object_reshape(heap, object, VM_VALUE_EMPTY, key, attributes);
+			error = object_reshape(heap, owner, VM_VALUE_EMPTY, key, attributes);
 			if (error != 0)
 				return error;
 		}
@@ -1022,67 +1040,66 @@ vm_object_define(
 
 	/* Dense storage follows actual capacity, never a possibly huge logical length. */
 	is_index = vm_value_is_array_index(key, &index);
-	named = vm_shape_find(object->shape, key, &slot, &old_attributes);
+	named = vm_shape_find(owner->shape, key, &slot, &old_attributes);
 	dense = 0;
 	if (is_index &&
 	    !named &&
 	    attributes == VM_PROPERTY_DEFAULT &&
-	    (uint64_t)index <= (uint64_t)object->element_capacity + OBJECT_SPARSE_GAP)
+	    (uint64_t)index <= (uint64_t)owner->element_capacity + OBJECT_SPARSE_GAP)
 		dense = 1;
 	if (dense) {
 		/* A new property of an object that takes none is refused. */
-		if ((object->flags & VM_OBJECT_NOT_EXTENSIBLE) != 0U &&
-		    (index >= object->element_capacity || object->elements[index] == VM_VALUE_EMPTY))
+		if ((owner->flags & VM_OBJECT_NOT_EXTENSIBLE) != 0U &&
+		    (index >= owner->element_capacity || owner->elements[index] == VM_VALUE_EMPTY))
 			return EPERM;
 
-		/* Room for the index. */
-		VM_HEAP_GROW_POINT(heap, index >= object->element_capacity, object->element_capacity);
-		error = object_grow_elements(object, index);
+		/* Room for the index, which may collect. */
+		error = object_grow_elements(heap, object, index);
 		if (error != 0)
 			return error;
+		owner = vm_object_of(*object);
 
 		/* Stores the value; the length reaches past the index. */
-		object->elements[index] = value;
-		vm_heap_barrier_value(heap, &object->cell, value);
-		if (index >= object->length)
-			object->length = index + 1U;
-		object_sync_length(heap, object);
+		vm_write(heap, owner, &owner->elements[index], *value);
+		if (index >= owner->length)
+			owner->length = index + 1U;
+		object_sync_length(heap, owner);
 		return 0;
 	}
 
 	/* An index in the elements that takes other attributes leaves them for a slot (an element that exists is not a new property). */
 	existing = 0;
-	if (is_index && index < object->element_capacity) {
-		existing = object->elements[index] != VM_VALUE_EMPTY;
-		object->elements[index] = VM_VALUE_EMPTY;
+	if (is_index && index < owner->element_capacity) {
+		existing = owner->elements[index] != VM_VALUE_EMPTY;
+		owner->elements[index] = VM_VALUE_EMPTY;
 	}
 
 	/* A property the shape has keeps its value's place, with new attributes when they differ. */
 	if (named) {
 		if (old_attributes != attributes) {
-			error = object_reshape(heap, object, VM_VALUE_EMPTY, key, attributes);
+			error = object_reshape(heap, owner, VM_VALUE_EMPTY, key, attributes);
 			if (error != 0)
 				return error;
 
 			/* Making the path again drops dead slots, which can move this one. */
-			named = vm_shape_find(object->shape, key, &slot, &old_attributes);
+			named = vm_shape_find(owner->shape, key, &slot, &old_attributes);
 			assert(named);
 		}
 
 		/* The value in its slot. */
-		object->slots[slot] = value;
-		vm_heap_barrier_value(heap, &object->cell, value);
+		vm_write(heap, owner, &owner->slots[slot], *value);
 		return 0;
 	}
 
 	/* A new property of an object that takes none is refused (Object.freeze changes the attributes of what is there); a private name is no property and still goes on. */
-	if ((object->flags & VM_OBJECT_NOT_EXTENSIBLE) != 0U && !existing && !object_key_is_private(key))
+	if ((owner->flags & VM_OBJECT_NOT_EXTENSIBLE) != 0U && !existing && !object_key_is_private(key))
 		return EPERM;
 
 	/* A new named property. */
 	error = object_store_named(heap, object, key, value, attributes);
 	if (error != 0)
 		return error;
+	owner = vm_object_of(*object);
 
 	/*
 	 * An array's length reaches past an index kept in a slot.  A plain
@@ -1090,10 +1107,10 @@ vm_object_define(
 	 */
 	is_position = vm_key_array_index(key, &position);
 	if (is_position &&
-	    (object->flags & VM_OBJECT_ARRAY) != 0U &&
-	    position >= object->length) {
-		object->length = position + 1U;
-		object_sync_length(heap, object);
+	    (owner->flags & VM_OBJECT_ARRAY) != 0U &&
+	    position >= owner->length) {
+		owner->length = position + 1U;
+		object_sync_length(heap, owner);
 	}
 
 	/* Succeeded: the property is defined. */
@@ -1106,16 +1123,16 @@ vm_object_define(
  * undefined when no object has it.
  */
 int
-vm_object_get(
-	struct vm_object *object,
-	vm_value key,
+vm_property_read(
+	const vm_value *object,
+	vm_key key,
 	vm_value *value)
 {
 	struct vm_property property;
 	int found;
 
 	/* The property, wherever on the chain. */
-	found = vm_object_find(object, key, &property);
+	found = vm_property_find(object, key, &property);
 	if (found < 0)
 		return vm_lookup_status(found);
 	if (!found) {
@@ -1138,61 +1155,77 @@ int
 vm_object_set(
 	struct vm_heap *heap,
 	struct vm_object *object,
-	vm_value key,
+	vm_key key,
 	vm_value value,
 	int *done)
 {
 	struct vm_property property;
 	struct vm_descriptor descriptor;
+	vm_value owner;
+	uint32_t attributes;
+	size_t mark;
 	int found;
 	int error;
 	int handled;
 
 	/* Nothing is written until the rules allow it. */
 	*done = 0;
+
+	/* The object and the value are read after calls that may collect. */
+	mark = vm_pin_enter(heap);
+	owner = vm_value_cell(object);
+	vm_pin_argument(heap, &owner);
+	vm_pin_argument(heap, &value);
+	error = 0;
 	if (object->native_operations != NULL && object->native_operations->define != NULL) {
 		/* Native assignment may reject unsupported virtual keys before ordinary storage is created. */
 		memset(&descriptor, 0, sizeof(descriptor));
+		vm_pin_descriptor(heap, &descriptor);
 		descriptor.has = VM_HAS_VALUE | VM_HAS_WRITABLE | VM_HAS_ENUMERABLE | VM_HAS_CONFIGURABLE;
 		descriptor.value = value;
 		descriptor.attributes = VM_PROPERTY_DEFAULT;
 		handled = 0;
 		error = object->native_operations->define(NULL, object, key, &descriptor, &handled, done);
-		if (error != 0)
-			return error;
-		if (handled)
-			return 0;
+		if (error != 0 || handled)
+			goto cleanup;
 	}
 
 	/* Stored and virtual descriptors still apply ordinary readonly and accessor restrictions. */
-	found = vm_object_find(object, key, &property);
-	if (found < 0)
-		return vm_lookup_status(found);
+	found = vm_property_find(&owner, key, &property);
+	if (found < 0) {
+		error = vm_lookup_status(found);
+		goto cleanup;
+	}
 
 	/* An accessor's setter is called by the caller; a non-writable property refuses. */
 	if (found && (property.attributes & VM_PROPERTY_ACCESSOR) != 0U)
-		return 0;
+		goto cleanup;
 	if (found && (property.attributes & VM_PROPERTY_WRITABLE) == 0U)
-		return 0;
+		goto cleanup;
 
 	/* An own data property takes the value in place (an array's length by its rules). */
-	if (found && property.holder == object) {
-		error = vm_object_define(heap, object, key, value, property.attributes);
-		if (error != 0)
-			return error;
-		*done = 1;
-		return 0;
+	if (found && vm_same_object(vm_value_cell(property.holder), owner)) {
+		attributes = property.attributes;
+	} else {
+		/* Otherwise a new own property; an object that takes none refuses. */
+		if ((vm_object_of(owner)->flags & VM_OBJECT_NOT_EXTENSIBLE) != 0U)
+			goto cleanup;
+		attributes = VM_PROPERTY_DEFAULT;
 	}
+	error = vm_property_put_own(heap, &owner, key, &value, attributes);
+	if (error != 0)
+		goto cleanup;
 
-	/* Otherwise a new own property; an object that takes none refuses. */
-	if ((object->flags & VM_OBJECT_NOT_EXTENSIBLE) != 0U)
-		return 0;
-	error = vm_object_define(heap, object, key, value, VM_PROPERTY_DEFAULT);
+	/* The value is written. */
+	*done = 1;
+
+cleanup:
+	/* The object holds the value now, or refused it. */
+	vm_pin_leave(heap, mark);
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the value is written. */
-	*done = 1;
+	/* Succeeded: *done says whether the value is written. */
 	return 0;
 }
 
@@ -1204,14 +1237,16 @@ int
 vm_object_delete(
 	struct vm_heap *heap,
 	struct vm_object *object,
-	vm_value key,
+	vm_key key,
 	int *deleted)
 {
+	vm_value owner;
 	uint32_t index;
 	uint32_t slot;
 	uint32_t attributes;
 	uint32_t slot_count;
 	uint32_t kept_count;
+	size_t mark;
 	int is_index;
 	int named;
 	int error;
@@ -1219,8 +1254,15 @@ vm_object_delete(
 
 	/* Native deletion policy may refuse a live virtual property or handle its removal. */
 	if (object->native_operations != NULL && object->native_operations->delete != NULL) {
+		mark = vm_pin_enter(heap);
+		owner = vm_value_cell(object);
+		vm_pin_argument(heap, &owner);
 		handled = 0;
 		error = object->native_operations->delete(heap, object, key, &handled, deleted);
+
+		/* It may have made objects before it left the key to the ordinary storage. */
+		object = vm_object_of(owner);
+		vm_pin_leave(heap, mark);
 		if (error != 0)
 			return error;
 		if (handled)
@@ -1279,34 +1321,29 @@ vm_array_set_length(
 	uint32_t length)
 {
 	struct wb_vector keys;
-	struct vm_cell *root;
-	vm_value key;
+	vm_value owner;
+	vm_key key;
 	uint32_t index;
 	size_t item;
 	size_t kept;
+	size_t mark;
 	int is_index;
 	int deleted;
-	int traced;
 	int error;
-
-	/* Retain the array and every copied key across native enumeration and deletion callbacks. */
-	root = &array->cell;
-	wb_vector_init(&keys, sizeof(vm_value));
-	traced = 0;
-	error = vm_heap_add_root_fast(heap, &root);
-	if (error != 0)
-		return error;
-	error = vm_heap_add_tracer_fast(heap, object_array_keys_trace, &keys);
-	if (error != 0)
-		goto cleanup;
-	traced = 1;
 
 	/* Growth changes no element descriptor and never scans a possibly huge sparse logical length. */
 	if (length >= array->length) {
 		array->length = length;
 		object_sync_length(heap, array);
-		goto cleanup;
+		return 0;
 	}
+
+	/* The array and every copied key are read after native enumeration and deletion callbacks. */
+	mark = vm_pin_enter(heap);
+	owner = vm_value_cell(array);
+	vm_pin_argument(heap, &owner);
+	wb_vector_init(&keys, sizeof(vm_value));
+	vm_pin_wb_vector(heap, &keys);
 
 	/* Only indices from the new length up to the old one, and index keys kept in slots, can need deletion; a native key policy still lists everything. */
 	if (array->native_operations != NULL && array->native_operations->own_keys != NULL)
@@ -1329,6 +1366,7 @@ vm_array_set_length(
 	keys.count = kept;
 	if (keys.count > 1U)
 		qsort(keys.items, keys.count, sizeof(vm_value), object_array_key_compare);
+	array = vm_object_of(owner);
 	array->length = length;
 	object_sync_length(heap, array);
 
@@ -1337,12 +1375,14 @@ vm_array_set_length(
 	while (item != 0U) {
 		item--;
 		key = ((vm_value *)keys.items)[item];
-		error = vm_object_delete(heap, array, key, &deleted);
+		error = vm_object_delete(heap, vm_object_of(owner), key, &deleted);
 		if (error != 0)
 			goto cleanup;
 		if (!deleted) {
-			/* The failed index bounds the actual length after the already completed higher deletions. */
+			/* The failed index (its key read again after the deletion) bounds the actual length after the already completed higher deletions. */
+			key = ((vm_value *)keys.items)[item];
 			is_index = vm_key_array_index(key, &index);
+			array = vm_object_of(owner);
 			array->length = index + 1U;
 			object_sync_length(heap, array);
 			error = EPERM;
@@ -1354,11 +1394,9 @@ vm_array_set_length(
 	error = 0;
 
 cleanup:
-	/* Snapshot ownership ends on growth, complete shrink, partial refusal and native allocation errors alike. */
-	if (traced)
-		vm_heap_remove_tracer_fast(heap, object_array_keys_trace, &keys);
+	/* Snapshot ownership ends on complete shrink, partial refusal and native allocation errors alike. */
 	wb_vector_release(&keys);
-	vm_heap_remove_root_fast(heap, &root);
+	vm_pin_leave(heap, mark);
 	if (error != 0)
 		return error;
 
@@ -1509,10 +1547,12 @@ vm_array_move_dense(
 	int *moved)
 {
 	const struct vm_object *prototype;
+	vm_value owner;
 	uint64_t top;
 	uint32_t index;
 	uint32_t limit;
 	uint32_t first;
+	size_t mark;
 	int has_index;
 	int length_writable;
 	int error;
@@ -1537,7 +1577,7 @@ vm_array_move_dense(
 				return 0;
 		}
 		memmove(&array->elements[target], &array->elements[source], (size_t)count * sizeof(vm_value));
-		vm_heap_barrier_owner(heap, &array->cell);
+		vm_write_range(heap, array, &array->elements[target], count);
 		*moved = 1;
 		return 0;
 	}
@@ -1586,14 +1626,18 @@ vm_array_move_dense(
 			}
 		}
 
-		/* Room for the last of them. */
-		VM_HEAP_GROW_POINT(heap, top > (uint64_t)array->element_capacity, array->element_capacity);
-		error = object_grow_elements(array, (uint32_t)(top - 1U));
+		/* Room for the last of them, which may collect. */
+		mark = vm_pin_enter(heap);
+		owner = vm_value_cell(array);
+		vm_pin_argument(heap, &owner);
+		error = object_grow_elements(heap, &owner, (uint32_t)(top - 1U));
+		array = vm_object_of(owner);
+		vm_pin_leave(heap, mark);
 		if (error != 0)
 			return error;
 	}
 	memmove(&array->elements[target], &array->elements[source], (size_t)count * sizeof(vm_value));
-	vm_heap_barrier_owner(heap, &array->cell);
+	vm_write_range(heap, array, &array->elements[target], count);
 	if (top > array->length) {
 		array->length = (uint32_t)top;
 		object_sync_length(NULL, array);
@@ -1614,6 +1658,7 @@ vm_object_own_keys(
 	struct wb_vector *keys)
 {
 	struct vm_cell *cell;
+	vm_value owner;
 	vm_value *named_keys;
 	uint32_t *slots;
 	uint32_t *attributes;
@@ -1626,6 +1671,7 @@ vm_object_own_keys(
 	size_t read;
 	size_t write;
 	size_t prior;
+	size_t mark;
 	int duplicate;
 	vm_value key;
 	uint32_t position;
@@ -1638,7 +1684,14 @@ vm_object_own_keys(
 	/* Native keys form a policy-ordered prefix before ordinary own storage keys. */
 	beginning = keys->count;
 	if (object->native_operations != NULL && object->native_operations->own_keys != NULL) {
+		mark = vm_pin_enter(heap);
+		owner = vm_value_cell(object);
+		vm_pin_argument(heap, &owner);
 		error = object->native_operations->own_keys(heap, object, keys);
+
+		/* It may have made objects to find the keys. */
+		object = vm_object_of(owner);
+		vm_pin_leave(heap, mark);
 		if (error != 0)
 			return error;
 	}
@@ -1904,19 +1957,32 @@ object_accessor_trace(
 	vm_heap_visit_value(heap, &accessor->setter);
 }
 
-/* Makes room for a number of slots, keeping the values in them. */
+/*
+ * Makes room for a number of slots in the object of a slot the collector
+ * knows, keeping the values in them.  It may collect: the caller takes the
+ * object out of its slot again.
+ */
 static int
 object_grow_slots(
-	struct vm_object *object,
+	struct vm_heap *heap,
+	const vm_value *owner,
 	uint32_t count)
 {
+	struct vm_object *object;
 	vm_value *slots;
 	uint32_t capacity;
 	uint32_t index;
 
+	UNUSED_PARAMETER(heap);
+
 	/* Room enough already. */
+	object = vm_object_of(*owner);
 	if (count <= object->slot_capacity)
 		return 0;
+
+	/* The slots become more here. */
+	VM_HEAP_GROW_POINT(heap, 1, object->slot_capacity);
+	object = vm_object_of(*owner);
 
 	/* Twice the room, at least the count. */
 	capacity = object->slot_capacity * 2U;
@@ -1941,8 +2007,7 @@ object_grow_slots(
 /*
  * Adds a property for which the caller has the shape that names it (an
  * object's shape with one more key) and its slot, the count of slots
- * before it.  The room comes first, so a failure changes nothing; no cell is
- * made, so the collector does not run.
+ * before it.  The room comes first, so a failure changes nothing.
  */
 int
 vm_object_add_shaped(
@@ -1952,42 +2017,60 @@ vm_object_add_shaped(
 	uint32_t slot,
 	vm_value value)
 {
+	vm_value owner;
+	vm_value stored;
+	size_t mark;
 	int error;
 
-	/* The test of moving may collect before the slots grow, and does so before the barrier. */
-	VM_HEAP_GROW_POINT(heap, slot >= object->slot_capacity, object->slot_capacity);
-
-	/* The value's barrier first: growing the slots collects nothing, so nothing comes between it and the store. */
-	vm_heap_barrier_value(heap, &object->cell, value);
-
-	/* Room for the slot. */
+	/* Room for the slot, which may collect; the usual slot is there already, and nothing is pinned for it. */
 	if (slot >= object->slot_capacity) {
-		error = object_grow_slots(object, slot + 1U);
+		mark = vm_pin_enter(heap);
+		owner = vm_value_cell(object);
+		vm_pin_argument(heap, &owner);
+		stored = value;
+		vm_pin_argument(heap, &stored);
+		error = object_grow_slots(heap, &owner, slot + 1U);
+		object = vm_object_of(owner);
+		value = stored;
+		vm_pin_leave(heap, mark);
 		if (error != 0)
 			return error;
 	}
 
 	/* The value, then the shape that names it (a shape is never young: no barrier for it). */
-	object->slots[slot] = value;
+	vm_write(heap, object, &object->slots[slot], value);
 	object->shape = shape;
 
 	/* Succeeded: the property is there. */
 	return 0;
 }
 
-/* Makes room in the elements for an index, the new ones holes. */
+/*
+ * Makes room in the elements for an index, the new ones holes, in the object
+ * of a slot the collector knows.  It may collect: the caller takes the object
+ * out of its slot again.
+ */
 static int
 object_grow_elements(
-	struct vm_object *object,
+	struct vm_heap *heap,
+	const vm_value *owner,
 	uint32_t index)
 {
+	struct vm_object *object;
 	vm_value *elements;
 	uint32_t capacity;
 	uint32_t item;
 
+	UNUSED_PARAMETER(heap);
+
 	/* Room enough already. */
+	object = vm_object_of(*owner);
 	if (index < object->element_capacity)
 		return 0;
+
+	/* The elements become more here. */
+	VM_HEAP_GROW_POINT(heap, 1, object->element_capacity);
+	object = vm_object_of(*owner);
 
 	/* Twice the room, at least past the index. */
 	capacity = object->element_capacity * 2U;
@@ -2009,69 +2092,43 @@ object_grow_elements(
 	return 0;
 }
 
-/* Adds a new named property: the shape one property longer and its slot. */
+/*
+ * Adds a new named property: the shape one property longer and its slot.  The
+ * object and the value are in slots the collector knows, for making the room
+ * may collect.
+ */
 static int
 object_store_named(
 	struct vm_heap *heap,
-	struct vm_object *object,
-	vm_value key,
-	vm_value value,
+	const vm_value *object,
+	vm_key key,
+	const vm_value *value,
 	uint32_t attributes)
 {
+	struct vm_object *owner;
 	struct vm_shape *shape;
-	struct vm_cell *roots[3];
 	uint32_t slot;
-	unsigned registered;
-	unsigned index;
-	int is_cell;
 	int error;
 
-	/* Retain the owner, new key and value while a shape allocation can collect. */
-	roots[0] = &object->cell;
-	roots[1] = NULL;
-	is_cell = vm_value_is_cell(key);
-	if (is_cell)
-		roots[1] = vm_value_as_cell(key);
-	roots[2] = NULL;
-	is_cell = vm_value_is_cell(value);
-	if (is_cell)
-		roots[2] = vm_value_as_cell(value);
-	registered = 0;
-	for (index = 0; index < 3U; index++) {
-		error = vm_heap_add_root_fast(heap, &roots[index]);
-		if (error != 0)
-			goto cleanup;
-		registered++;
-	}
-
-	/* The shape with the property is traced through the owner's root shape. */
-	shape = vm_shape_add(heap, object->shape, key, attributes);
-	if (shape == NULL) {
-		error = ENOMEM;
-		goto cleanup;
-	}
+	/* The shape with the property, which lives through the owner's shape. */
+	owner = vm_object_of(*object);
+	shape = vm_shape_add(heap, owner->shape, key, attributes);
+	if (shape == NULL)
+		return ENOMEM;
 
 	/* The slot, whose number is the count of slots before it. */
 	slot = vm_shape_slot_count(shape) - 1U;
-	VM_HEAP_GROW_POINT(heap, slot >= object->slot_capacity, object->slot_capacity);
-	error = object_grow_slots(object, slot + 1U);
+	error = object_grow_slots(heap, object, slot + 1U);
 	if (error != 0)
-		goto cleanup;
+		return error;
 
 	/* The value, then the shape that names it (the value may be newer than the object, which the allocation may have kept; a shape is never young). */
-	object->slots[slot] = value;
-	object->shape = shape;
-	vm_heap_barrier_value(heap, &object->cell, value);
+	owner = vm_object_of(*object);
+	vm_write(heap, owner, &owner->slots[slot], *value);
+	owner->shape = shape;
 
-cleanup:
-	/* Published storage owns the property after temporary roots end. */
-	while (registered > 0U) {
-		registered--;
-		vm_heap_remove_root_fast(heap, &roots[registered]);
-	}
-
-	/* Report either complete publication or the allocation failure. */
-	return error;
+	/* Succeeded: the property is there. */
+	return 0;
 }
 
 /*
@@ -2088,7 +2145,6 @@ object_reshape(
 	uint32_t attributes)
 {
 	struct vm_shape *shape;
-	struct vm_cell *root;
 	vm_value *keys;
 	vm_value *slots;
 	uint32_t *old_slots;
@@ -2118,17 +2174,9 @@ object_reshape(
 
 	/* Fills them from the shape. */
 	vm_shape_keys(object->shape, keys, old_slots, old_attributes);
-	root = &object->cell;
-	error = vm_heap_add_root_fast(heap, &root);
-	if (error != 0) {
-		free(keys);
-		free(old_slots);
-		free(old_attributes);
-		free(slots);
-		return error;
-	}
 
-	/* The new path from the root, each value moving to its new slot. */
+	/* The new path from the root, each value moving to its new slot (making a shape moves no object). */
+	error = 0;
 	shape = vm_shape_root(heap);
 	if (shape == NULL)
 		error = ENOMEM;
@@ -2148,7 +2196,7 @@ object_reshape(
 			break;
 		}
 
-		/* The value keeps its place in the order: its old slot is noted, and it is read once nothing more is made (a collection may move it). */
+		/* The value keeps its place in the order: its old slot is noted, and it is read once the path is made. */
 		old_slots[kept] = old_slots[index];
 		kept++;
 	}
@@ -2163,7 +2211,6 @@ object_reshape(
 	free(old_attributes);
 	if (error != 0) {
 		free(slots);
-		vm_heap_remove_root_fast(heap, &root);
 		return error;
 	}
 
@@ -2174,7 +2221,6 @@ object_reshape(
 	for (index = kept; index < object->slot_capacity; index++)
 		object->slots[index] = VM_VALUE_EMPTY;
 	object->shape = shape;
-	vm_heap_remove_root_fast(heap, &root);
 
 	/* Succeeded: the object has its new layout. */
 	return 0;
@@ -2189,18 +2235,9 @@ object_mark_deleted(
 	uint32_t slot)
 {
 	struct vm_shape *shape;
-	struct vm_cell *root;
-	int error;
 
-	/* Retain the owner while a shape allocation can collect. */
-	root = &object->cell;
-	error = vm_heap_add_root_fast(heap, &root);
-	if (error != 0)
-		return error;
-
-	/* The shape without the key; without memory the object stays as it was. */
+	/* The shape without the key; without memory the object stays as it was (making a shape moves no object). */
 	shape = vm_shape_delete(heap, object->shape, key);
-	vm_heap_remove_root_fast(heap, &root);
 	if (shape == NULL)
 		return ENOMEM;
 
@@ -2264,7 +2301,7 @@ vm_object_order_keys(
 	uint32_t count)
 {
 	struct vm_shape *shape;
-	struct vm_cell *root;
+	vm_value owner;
 	vm_value *old_keys;
 	uint32_t *old_slots;
 	uint32_t *old_attributes;
@@ -2278,6 +2315,7 @@ vm_object_order_keys(
 	uint32_t index;
 	uint32_t slot;
 	uint32_t found_attributes;
+	size_t mark;
 	int is_index;
 	int error;
 
@@ -2307,16 +2345,12 @@ vm_object_order_keys(
 	sources = calloc(capacity, sizeof(*sources));
 	values = calloc(capacity, sizeof(*values));
 	slots = NULL;
-	root = &object->cell;
 	error = 0;
 	if (old_keys == NULL || old_slots == NULL || old_attributes == NULL || placed == NULL || sources == NULL || values == NULL) {
 		error = ENOMEM;
 		goto out;
 	}
 	vm_shape_keys(object->shape, old_keys, old_slots, old_attributes);
-	error = vm_heap_add_root_fast(heap, &root);
-	if (error != 0)
-		goto out;
 
 	/* The keys given, each where it is or new; a value is noted by its old slot (UINT32_MAX: the fill). */
 	shape = vm_shape_root(heap);
@@ -2359,13 +2393,20 @@ vm_object_order_keys(
 		kept++;
 	}
 
-	/* The values, read once nothing more is made and the slots are about to be more (a collection may have moved them). */
+	/* The room for them, which may collect when the slots become more. */
 	if (error == 0) {
+		mark = vm_pin_enter(heap);
+		owner = vm_value_cell(object);
+		vm_pin_argument(heap, &owner);
 		VM_HEAP_GROW_POINT(heap, kept + 1U > object->slot_capacity, object->slot_capacity);
+		object = vm_object_of(owner);
+		vm_pin_leave(heap, mark);
 		slots = calloc(kept + 1U, sizeof(*slots));
 		if (slots == NULL)
 			error = ENOMEM;
 	}
+
+	/* The values, read once nothing more is made (a collection may have moved them). */
 	if (error == 0) {
 		for (index = 0; index < kept; index++)
 			slots[index] = sources[index] == UINT32_MAX ? values[index] : object->slots[sources[index]];
@@ -2376,9 +2417,8 @@ vm_object_order_keys(
 		object->shape = shape;
 
 		/* The values were copied in bulk: the owner is remembered if it is old and may refer to a young cell. */
-		vm_heap_barrier_owner(heap, &object->cell);
+		vm_write_range(heap, object, object->slots, kept);
 	}
-	vm_heap_remove_root_fast(heap, &root);
 
 out:
 	free(old_keys);
@@ -2495,7 +2535,9 @@ vm_object_add_lazy_accessors(
 {
 	struct vm_lazy_layout *layout;
 	struct vm_shape *from;
+	vm_value owner;
 	uint32_t base;
+	size_t mark;
 	int error;
 
 	/* An ordinary object, whose internal value is free to name the realm, or names it already (a table added before). */
@@ -2517,10 +2559,14 @@ vm_object_add_lazy_accessors(
 			return error;
 	}
 
-	/* The slots' room first, so that nothing fails once the object changes. */
+	/* The slots' room first, which may collect, so that nothing fails once the object changes. */
 	base = vm_shape_slot_count(from);
-	VM_HEAP_GROW_POINT(heap, base + layout->count > object->slot_capacity, object->slot_capacity);
-	error = object_grow_slots(object, base + layout->count);
+	mark = vm_pin_enter(heap);
+	owner = vm_value_cell(object);
+	vm_pin_argument(heap, &owner);
+	error = object_grow_slots(heap, &owner, base + layout->count);
+	object = vm_object_of(owner);
+	vm_pin_leave(heap, mark);
 	if (error != 0)
 		return error;
 
@@ -2530,8 +2576,7 @@ vm_object_add_lazy_accessors(
 	object->shape = layout->to;
 
 	/* The realm that makes them. */
-	object->internal = vm_value_cell(realm);
-	vm_heap_barrier_value(heap, &object->cell, object->internal);
+	vm_write(heap, object, &object->internal, vm_value_cell(realm));
 
 	/* Succeeded: the accessors are there. */
 	return 0;
@@ -2707,21 +2752,6 @@ object_array_key_compare(
 
 	/* Succeeded: equal numeric indices compare equally. */
 	return 0;
-}
-
-/* Keeps the native array-length key snapshot alive while deletion callbacks may collect. */
-static void
-object_array_keys_trace(
-	struct vm_heap *heap,
-	void *context)
-{
-	struct wb_vector *keys;
-	size_t item;
-
-	/* Vector storage is outside the managed heap and contains only initialized live entries. */
-	keys = context;
-	for (item = 0; item < keys->count; item++)
-		vm_heap_mark_value(heap, ((vm_value *)keys->items)[item]);
 }
 
 /*

@@ -85,7 +85,7 @@
  * (VM_PROPERTY_ACCESSOR) value, put there by vm_object_add_lazy_accessors.
  * In (b) the object's internal value is the realm that added it, whose
  * lazy_make makes the accessor.  Either way the lookup that finds the value
- * has the realm make it and store it first (vm_object_get_own), so no script
+ * has the realm make it and store it first (vm_property_find_own), so no script
  * ever sees one, and another object's accessor cell is read from a slot only
  * after that lookup.  A global object's accessor is never made later: the
  * global caches and an assignment to the global object read its cell from
@@ -788,6 +788,8 @@ struct vm_descriptor {
  * Get-own may mark a named property VM_PROPERTY_NAMED, which assignment skips.
  * Define/delete may leave handled false for ordinary fallback; own keys append
  * a prefix whose ordering is native policy. Callbacks run no user script, except a define given a realm, whose conversion of the value may.
+ * They may make objects, and values made later, and so collect: what called one takes the object out of its slot again. The key never moves (an atom, a symbol or a number).
+ * Get-own changes no object's prototype, so that a lookup finds its place on the prototype chain again after it.
  */
 struct vm_native_operations {
 	int (*get_own)(struct vm_object *object, vm_value key, struct vm_property *property);
@@ -1396,20 +1398,13 @@ int vm_object_init(struct vm_heap *heap, struct vm_object *object, struct vm_obj
 struct vm_symbol *vm_symbol_create(struct vm_heap *heap, vm_value description);
 
 /*
- * Lookups report missing 0, found 1, or negative errno; status APIs remain
- * positive errno.  vm_object_get_own makes a value made later
- * (VM_VALUE_LAZY_TAG) before it gives the property, so on an object that may
- * hold one it may allocate and collect, and it fails with VM_THROWN when the
- * maker threw or with VM_TERMINATED (its caller reports vm_lookup_status).
- * vm_object_get_own_ordinary gives the slot as it is, which may hold a lazy
- * value on a global object, or an accessor's on another: its callers either
- * never see a global object and look at no accessor, or look at no value.
- * vm_object_get_own_attributes gives only the attributes and makes nothing.
+ * Finds an object's own stored property, missing 0 or found 1, with its slot
+ * as it is, which may hold a value made later (VM_VALUE_LAZY_TAG) on a global
+ * object, or an accessor's on another: its callers either never see a global
+ * object and look at no accessor, or look at no value.  The lookups that make
+ * such a value first and ask a native object too are in vm/core.h.
  */
-int vm_object_get_own(struct vm_object *object, vm_value key, struct vm_property *property);
 int vm_object_get_own_ordinary(struct vm_object *object, vm_value key, struct vm_property *property);
-int vm_object_get_own_attributes(struct vm_object *object, vm_value key, uint32_t *attributes);
-int vm_object_find(struct vm_object *object, vm_value key, struct vm_property *property);
 int vm_object_lookup_ends(const struct vm_object *object, vm_value key, int *ends);
 /*
  * Puts an object's named properties in an order: the keys given first, then
@@ -1452,7 +1447,6 @@ typedef int (*vm_lazy_key)(struct vm_heap *heap, void *context, uint32_t index, 
  * realm.  0, or EINVAL or ENOMEM with the object as it was.
  */
 int vm_object_add_lazy_accessors(struct vm_heap *heap, struct vm_object *object, struct vm_realm *realm, uint32_t first, uint32_t count, vm_lazy_key name, void *context, uint32_t attributes);
-int vm_object_get(struct vm_object *object, vm_value key, vm_value *value);
 int vm_object_set(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, int *done);
 int vm_object_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *deleted);
 /* Moves elements of a dense array in one step when the generic per-index move would be plain own data access; *moved says whether it did. */
@@ -1867,7 +1861,7 @@ vm_value_lazy_number(
 
 /*
  * The status a caller reports for a lookup that failed (a negative outcome
- * of vm_object_get_own, vm_object_find or vm_get_own_descriptor): a thrown
+ * of vm_property_find_own, vm_property_find or vm_get_own_descriptor): a thrown
  * exception (VM_THROWN, a global object's maker threw) or termination
  * (VM_TERMINATED) as it is, any other as its positive error number.  No
  * lookup fails with EPERM or ESRCH, whose negatives these two are.
@@ -2186,7 +2180,7 @@ vm_heap_barrier(
  * collector of them.
  */
 
-/* Properties of any value, and an object's own (access.c, spread.c, object.c). */
+/* Properties of any value (access.c, spread.c). */
 int vm_get(struct vm_realm *realm, vm_value base, vm_value key, vm_value *result);
 int vm_get_receiver(struct vm_realm *realm, vm_value base, vm_value key, vm_value receiver, vm_value *result);
 int vm_get_method(struct vm_realm *realm, vm_value value, vm_value key, vm_value *method);
@@ -2195,19 +2189,14 @@ int vm_set(struct vm_realm *realm, vm_value base, vm_value key, vm_value value, 
 int vm_set_receiver(struct vm_realm *realm, struct vm_object *object, vm_value key, vm_value value, vm_value receiver, int *done);
 int vm_define_data(struct vm_realm *realm, vm_value object, vm_value key, vm_value value);
 int vm_define_own_property(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *done);
-int vm_object_define(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, uint32_t attributes);
 
 /* Calls and constructions (function.c, spread.c). */
 int vm_call(struct vm_realm *realm, vm_value callee, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int vm_construct(struct vm_realm *realm, vm_value constructor, const vm_value *args, unsigned count, vm_value new_target, vm_value *result);
 int vm_call_array(struct vm_realm *realm, vm_value function, vm_value this_value, vm_value array, int construct, vm_value *result);
 
-/* Objects and functions (object.c, promise.c, function.c). */
-struct vm_object *vm_object_create(struct vm_heap *heap, struct vm_object *prototype);
-struct vm_object *vm_array_create(struct vm_heap *heap, struct vm_object *prototype);
-int vm_proxy_create(struct vm_realm *realm, vm_value target, vm_value handler, vm_value *result);
+/* Promises and functions (promise.c, function.c). */
 int vm_promise_create(struct vm_realm *realm, struct vm_object *prototype, vm_value *promise);
-struct vm_accessor *vm_accessor_create(struct vm_heap *heap, vm_value getter, vm_value setter);
 struct vm_function *vm_function_create_native(struct vm_realm *realm, const char *name, unsigned length, vm_native native);
 
 /* Strings (string.c, atom.c). */

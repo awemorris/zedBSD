@@ -6,7 +6,8 @@
  */
 
 /*
- * The calls C code makes on values it holds in slots (vm/core.h).
+ * The calls C code makes on values it holds in slots (vm/core.h), as far as
+ * their bodies are not in the files of what they work on (vm/object.c).
  *
  * Each reads what it needs from its inputs' slots and hands the values on,
  * so that a result in the slot of an input takes nothing from the call: the
@@ -195,29 +196,6 @@ vm_property_define(
 }
 
 /*
- * Puts an own property with its attributes (VM_PROPERTY_*) on an object,
- * which calls nothing of the script's.
- */
-int
-vm_property_put_own(
-	struct vm_heap *heap,
-	const vm_value *object,
-	vm_key key,
-	const vm_value *value,
-	uint32_t attributes)
-{
-	int status;
-
-	/* Replaces the property the object has, or adds it. */
-	status = vm_object_define(heap, vm_object_of(*object), key, *value, attributes);
-	if (status != 0)
-		return status;
-
-	/* Succeeded: the object has the property. */
-	return 0;
-}
-
-/*
  * Calls a function; a value that is none is a TypeError.
  */
 int
@@ -289,48 +267,6 @@ vm_function_call_array(
 }
 
 /*
- * Makes an empty object with a prototype (NULL for none).
- */
-int
-vm_object_new(
-	struct vm_heap *heap,
-	struct vm_object *prototype,
-	vm_value *result)
-{
-	struct vm_object *object;
-
-	/* The object, without a property. */
-	object = vm_object_create(heap, prototype);
-	if (object == NULL)
-		return ENOMEM;
-	*result = vm_value_cell(object);
-
-	/* Succeeded: the caller has the object. */
-	return 0;
-}
-
-/*
- * Makes an empty array with a prototype.
- */
-int
-vm_array_new(
-	struct vm_heap *heap,
-	struct vm_object *prototype,
-	vm_value *result)
-{
-	struct vm_object *array;
-
-	/* The array, of length 0. */
-	array = vm_array_create(heap, prototype);
-	if (array == NULL)
-		return ENOMEM;
-	*result = vm_value_cell(array);
-
-	/* Succeeded: the caller has the array. */
-	return 0;
-}
-
-/*
  * Makes a pending promise with a prototype (NULL for the realm's own).
  */
 int
@@ -349,53 +285,6 @@ vm_promise_new(
 	*result = promise;
 
 	/* Succeeded: the caller has the promise. */
-	return 0;
-}
-
-/*
- * Makes a Proxy of a target with a handler; either that is no object is a
- * TypeError.
- */
-int
-vm_proxy_new(
-	struct vm_realm *realm,
-	vm_value target,
-	vm_value handler,
-	vm_value *result)
-{
-	vm_value proxy;
-	int status;
-
-	/* The proxy is written in the slot once it is whole. */
-	status = vm_proxy_create(realm, target, handler, &proxy);
-	if (status != 0)
-		return status;
-	*result = proxy;
-
-	/* Succeeded: the caller has the proxy. */
-	return 0;
-}
-
-/*
- * Makes the pair of a getter and a setter an accessor property holds
- * (undefined for a missing one).
- */
-int
-vm_accessor_new(
-	struct vm_heap *heap,
-	vm_value getter,
-	vm_value setter,
-	vm_value *result)
-{
-	struct vm_accessor *accessor;
-
-	/* The pair is a cell of its own. */
-	accessor = vm_accessor_create(heap, getter, setter);
-	if (accessor == NULL)
-		return ENOMEM;
-	*result = vm_value_cell(accessor);
-
-	/* Succeeded: the caller has the pair. */
 	return 0;
 }
 
