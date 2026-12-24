@@ -369,6 +369,13 @@ itself, for the program and for every shared object:
   `exit()` runs the destructors in the reverse of that order, leaving out an
   object whose constructors still run. In the child of a `fork()`, what
   another thread was starting counts as started and is not finalized.
+- `exit()`, which the return from `main` calls too, goes in this order: the
+  thread-local objects of the thread that calls it, the `atexit()` functions
+  and the destructors of static objects, then the fini functions. The C library
+  keeps each thread's list of thread-local objects in the thread's control
+  block, not under a thread-specific key, so a program that has used every key
+  loses none of them. A thread that ends destroys its objects before the values
+  of its keys. `quick_exit()` and `_exit()` destroy nothing.
 
 **Unloading.** The run-time loader decides what to unload by what can still
 reach an object, not by counting references:
@@ -787,8 +794,10 @@ for the points that concern a user of the compiler.
   general-dynamic thread-local model, which is what `-fPIC` selects; compile
   such code without `-fPIC`, or link it dynamically.
 - The compiler translates C only. It has no vector types and no SIMD
-  intrinsics, no `_Imaginary` types, no bounds-checking functions of Annex K,
-  and makes no claim for Annex F.
+  intrinsics, so it defines neither `__SSE__`, `__SSE2__` nor `__ARM_NEON`
+  (on x86_64 it defines `__SSE_MATH__` and `__SSE2_MATH__`: its scalar
+  floating point is SSE's). It has no `_Imaginary` types, no bounds-checking
+  functions of Annex K, and makes no claim for Annex F.
 - `cc` must be told the target and sysroot when it makes code for a CPU other
   than the one it runs on, and a `cc` built for a CPU that has no back end
   cannot make code without `--target`.

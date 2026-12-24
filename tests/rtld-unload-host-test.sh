@@ -10,8 +10,10 @@
 # what a loaded library needs, and that a dlopen() that fails returns NULL and
 # leaves the process as it was.  Checks too that a library held for a
 # destructor still to run stays mapped, and that releasing the hold unloads
-# nothing by itself: the next dlclose() does.  Checks last that RTLD_NOLOAD
-# finds a loaded library by its file, whatever path names it, and maps nothing.
+# nothing by itself: the next dlclose() does.  Checks that RTLD_NOLOAD finds a
+# loaded library by its file, whatever path names it, and maps nothing, and last
+# that the end of a thread frees its thread-local storage whole while another
+# thread replaces the library.
 #
 # On an x86_64 Linux host the same libraries are also run under the host's
 # loader (tests/rtld-startup-host-peer.c), which must give the same answers.
@@ -217,6 +219,10 @@ value 62 | library b
 # Thread-local: h defines foo, and t reads it without naming h.
 thread_value 60 | library h
 thread_getter | library t
+
+# 7 has three pages of thread-local storage, and 8 has one.
+{ thread_value 70; printf '\t.section .tbss,"awT",@nobits\n\t.zero 8192\n'; thread_getter; } | library 7
+{ thread_value 80; thread_getter; } | library 8
 
 # d needs s, and opens and closes it from its destructor; g opens and closes n,
 # which nothing else uses.
@@ -492,6 +498,14 @@ one "none" "" "o$D/libtext.so"
 # end the process on it, and that no address is taken from the empty segment.
 label="an empty load segment at the top of the address space"
 one "open 1 elf closed " "" "o$D/libtop.so" g0 b0 c0 list
+
+# The end of a thread frees all of its thread-local storage and no more, also
+# when another thread replaces the library meanwhile by one with a smaller or a
+# larger block, which gets the number of the first one's module.
+label="a thread ends while its library is replaced by a smaller one"
+one "open whole 8" 7788 "o$D/lib7.so" "t0$D/lib8.so" list
+label="a thread ends while its library is replaced by a larger one"
+one "open whole 7" 8877 "o$D/lib8.so" "t0$D/lib7.so" list
 
 # Every mmap of a load fails once: the dlopen() either fails or succeeds, the
 # next one succeeds, and nothing is left of the failed one.

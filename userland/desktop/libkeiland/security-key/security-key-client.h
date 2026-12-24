@@ -7,14 +7,15 @@
 
 /*
  * The parts of the application's side of the security keys: its record of
- * the system's manager and of the operations (security-key-client.c), and
- * the pure rules of a request and of an answer (security-key-rules.c), which
- * the host tests run alone.  Everything here runs on the application's
- * thread.
+ * the system's manager and of the operations (security-key-client.c).  The
+ * pure rules of a request and of an answer are in security-key-rules.h.
+ * Everything here runs on the application's thread.
  */
 
 #ifndef KEIUI_SECURITY_KEY_CLIENT_H
 #define KEIUI_SECURITY_KEY_CLIENT_H
+
+#include "security-key-rules.h"
 
 #include <keiland/keiland.h>
 
@@ -34,12 +35,6 @@ struct keiui_security_keys {
 	/* The operations not destroyed yet, and how many. */
 	struct kl_security_key *operations;
 	unsigned count;
-};
-
-/* A run of bytes the library keeps for an answer. */
-struct keiui_key_bytes {
-	unsigned char *data;
-	size_t size;
 };
 
 /* One operation, from its start to its destroy. */
@@ -78,10 +73,5 @@ struct kl_security_key {
 	/* The answer as the application reads it, pointing into the above. */
 	struct kl_security_key_result result;
 };
-
-int keiui_key_request_take(const struct kl_security_key_request *given, struct kl_security_key_request *request);
-int keiui_key_request_valid(const struct kl_security_key_request *request);
-size_t keiui_key_name_length(const char *name);
-int keiui_key_attestation_object(const char *format, const struct keiui_key_bytes *statement, const struct keiui_key_bytes *data, struct keiui_key_bytes *object);
 
 #endif

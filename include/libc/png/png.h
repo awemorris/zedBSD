@@ -7,16 +7,14 @@
 
 /*
  * libpng: zedBSD's own implementation of libpng's simplified API
- * for its base programs (plan/ws035/ws.md, D1 to D6).  It holds no libpng
- * code; the names and values are libpng's.  Programs of the packages use
- * the real libpng (/usr/include/png.h); base programs include
- * <png/png.h>.
+ * for its base programs.  It holds no libpng code; the names and values
+ * are libpng's.  Programs of the packages use the real libpng
+ * (/usr/include/png.h); base programs include <png/png.h>.
  *
- * This first part reads (ws071-p010): PNG files of every colour type and
- * bit depth that are not interlaced, into 8-bit gray, gray with alpha, RGB
- * or RGBA in any channel order.  Writing (png_image_write_to_file), the
- * linear 16-bit formats, colour-mapped output and Adam7 come later
- * (ws035-p041).
+ * This first part reads PNG files of every colour type and bit depth that
+ * are not interlaced, into 8-bit gray, gray with alpha, RGB or RGBA in any
+ * channel order.  Writing (png_image_write_to_file), the
+ * linear 16-bit formats, colour-mapped output and Adam7 come later.
  */
 
 #ifndef KERN_COMPAT_PNG_H

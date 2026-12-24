@@ -101,7 +101,9 @@ set(DISPSINK_SHARE
 	"fonts/keiland-fallback.ttf=${DISPSINK_ROOT}/userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf"
 	"licenses/zedBSD-LICENSE.txt=${DISPSINK_ROOT}/LICENSE"
 	"licenses/Mahora-LICENSE.txt=${DISPSINK_ROOT}/userland/desktop/fonts/mahora/LICENSE.txt"
-	"licenses/DroidSansFallback-LICENSE.txt=${DISPSINK_ROOT}/userland/desktop/fonts/droid-sans-fallback/LICENSE.txt")
+	"licenses/DroidSansFallback-LICENSE.txt=${DISPSINK_ROOT}/userland/desktop/fonts/droid-sans-fallback/LICENSE.txt"
+	"licenses/FreeType-FTL.txt=${DISPSINK_ROOT}/userland/desktop/libtruetype/FTL.TXT"
+	"licenses/FreeType-NOTICE.txt=${DISPSINK_ROOT}/userland/desktop/libtruetype/FreeType-NOTICE")
 set(DISPSINK_ASSETS_DIR ${CMAKE_BINARY_DIR}/assets)
 set(DISPSINK_SHARE_SOURCES "")
 foreach(pair IN LISTS DISPSINK_SHARE)

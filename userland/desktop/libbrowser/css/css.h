@@ -1313,6 +1313,8 @@ struct css_font_face {
 	struct vm_string *family;
 	int weight_min;
 	int weight_max;
+	/* Whether the rule gives no weight (or auto): a variable font takes the weight asked for. */
+	int weight_auto;
 	int italic;
 	const struct css_unicode_range *ranges;
 	size_t range_count;
