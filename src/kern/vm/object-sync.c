@@ -103,13 +103,14 @@ static int vm_object_sync_range_buffer(struct vm_object *object, off_t offset, s
 static int sync_inode_flags(struct inode *inode, void *scratch, size_t capacity, int flags);
 static int sync_mount_pass(struct mount *mount, void *scratch, size_t capacity, int flags, unsigned *busy);
 static int object_has_writeback_locked(struct vm_object *object);
-static void mark_write_failed(struct vm_object *object, uint64_t generation, uint64_t start, uint64_t end);
+static void mark_write_failed(struct vm_object *object, uint64_t generation, uint64_t start, uint64_t end, uint64_t last_end, int error);
+static unsigned batch_limit(const struct vm_object *object, const struct vm_object_page *page, unsigned most);
 static int drop_behind_wanted(void);
 static int run_barrier(struct vm_object *object, struct file *file);
 static int settle_written(struct vm_object *object);
 static void record_failure(struct vm_object *object, int error);
 static int write_dirty_pages(struct vm_object *object, uint64_t generation, uint64_t first, uint64_t last_end, off_t logical_size, int inode_io_owned, uint64_t failing_limit_ms, void *reserved_scratch, size_t reserved_capacity, uint64_t *written_end);
-static int write_page_run(struct vm_object *object, struct vm_object_page *first, uint64_t generation, off_t logical_size, unsigned io_flags, struct vm_object_page **pages, uint64_t *position);
+static int write_page_run(struct vm_object *object, struct vm_object_page *first, uint64_t generation, off_t logical_size, unsigned io_flags, struct vm_object_page **pages, unsigned limit, uint64_t *position);
 static ssize_t write_through_file(void *argument, off_t offset, const void *buffer, size_t length);
 static int run_stored(struct vm_object *object, struct vm_object_page *const *pages, unsigned count);
 
@@ -1821,6 +1822,7 @@ vm_object_sync_range_buffer(
 		    page->dirty_generation == page->write_dirty_generation) {
 			vm_object_clear_page_dirty_locked(page);
 			page->write_failures = 0;
+			page->write_limit = 0;
 
 			/* No barrier covers this write: the next msync() waits for one. */
 			if (!durable)
@@ -1848,6 +1850,9 @@ vm_object_sync_range_buffer(
 		 * failure stays recorded against the file and its mount, where
 		 * fsync() and sync() report it.  Without it a disk that keeps
 		 * failing would hold dirty pages until every writer waits.
+		 * A write that fails for its own bytes is tried again in smaller
+		 * batches, so that the pages around the bad ones are written
+		 * before they reach their last failure.
 		 */
 		if ((page->flags & VM_OBJECT_PAGE_WRITE_FAILED) != 0) {
 			page->flags &= ~VM_OBJECT_PAGE_WRITE_FAILED;
@@ -1857,6 +1862,7 @@ vm_object_sync_range_buffer(
 			    (page->flags & VM_OBJECT_PAGE_DIRTY) != 0) {
 				vm_object_clear_page_dirty_locked(page);
 				page->write_failures = 0;
+				page->write_limit = 0;
 				dropped++;
 			}
 		}
@@ -1949,6 +1955,10 @@ vm_object_sync_range_buffer(
 	if (dropped != 0 && object->store_mapped != 0)
 		object->lost_error = first_error;
 
+	/* An object with nothing left to write starts its count of failed writes again. */
+	if (object->dirty_pages == NULL)
+		object->write_fail_run = 0;
+
 	waitq_wake_all(&object->page_waitq);
 
 	/*
@@ -2022,6 +2032,9 @@ write_dirty_pages(
 	uint64_t pages_written;
 	uint64_t batch_start;
 	uint64_t failing_ms;
+	unsigned most;
+	unsigned limit;
+	unsigned narrowed;
 	int batch_open;
 	int page_io;
 	int stored;
@@ -2087,6 +2100,11 @@ write_dirty_pages(
 		 */
 		if (batch_open && error == 0) {
 			pages_written += (position - batch_start) / PAGE_SIZE;
+
+			/* A batch that was written ends a run of failed smaller writes. */
+			irq = spin_lock_irqsave(&object->lock);
+			object->write_fail_run = 0;
+			spin_unlock_irqrestore(&object->lock, irq);
 		} else if (batch_open) {
 			/*
 			 * Notes the pages of the batch that failed, for the count of
@@ -2105,7 +2123,7 @@ write_dirty_pages(
 			    error != EACCES &&
 			    error != ETIMEDOUT &&
 			    error != ENXIO)
-				mark_write_failed(object, generation, batch_start, position);
+				mark_write_failed(object, generation, batch_start, position, last_end, error);
 
 			/* A volume that stopped meanwhile (EROFS) outweighs what failed before. */
 			if (first_error == 0 || error == EROFS)
@@ -2177,11 +2195,18 @@ write_dirty_pages(
 		stored = 0;
 		if ((page->flags & VM_OBJECT_PAGE_STORED) != 0)
 			stored = 1;
+
+		/* Limits the batch to what a write that failed before allows. */
+		most = (unsigned)(capacity / PAGE_SIZE);
+		if (run_pages != NULL)
+			most = VM_OBJECT_WRITE_RUN_PAGES;
+		limit = batch_limit(object, page, most);
+		narrowed = page->write_limit;
 		spin_unlock_irqrestore(&object->lock, irq);
 
 		/* Writes a run of the page cache's own file straight from its pages. */
 		if (run_pages != NULL) {
-			error = write_page_run(object, page, generation, logical_size, io_flags, run_pages, &position);
+			error = write_page_run(object, page, generation, logical_size, io_flags, run_pages, limit, &position);
 			continue;
 		}
 
@@ -2209,7 +2234,7 @@ write_dirty_pages(
 			bytes += amount;
 
 			position = (uint64_t)page->offset + PAGE_SIZE;
-			if (amount != PAGE_SIZE || capacity - bytes < PAGE_SIZE)
+			if (amount != PAGE_SIZE || capacity - bytes < PAGE_SIZE || bytes / PAGE_SIZE >= limit)
 				break;
 
 			/*
@@ -2224,6 +2249,7 @@ write_dirty_pages(
 			    (uint64_t)page->offset != position ||
 			    page->write_generation != generation ||
 			    page->write_dirty_generation == 0 ||
+			    page->write_limit != narrowed ||
 			    page->offset >= logical_size) {
 				spin_unlock_irqrestore(&object->lock, irq);
 				break;
@@ -2280,13 +2306,14 @@ write_dirty_pages(
 
 /*
  * Writes one run of captured, adjacent pages of a file whose data the page
- * cache writes itself, from first: the run goes straight from the pages to
- * the disk where the file system leaves it to the cache, and through the
- * file elsewhere.  The write counts as the file's content change, as a
- * write through the file does: it clears the set-user-ID and set-group-ID
- * bits, and touches the modification time when a store through a mapping
- * changed a page of the run (a write() stamped its own bytes when it made
- * them).  position moves past the run.
+ * cache writes itself, from first, of at most limit pages that share first's
+ * batch limit: the run goes straight from the pages to the disk where the
+ * file system leaves it to the cache, and through the file elsewhere.  The
+ * write counts as the file's content change, as a write through the file
+ * does: it clears the set-user-ID and set-group-ID bits, and touches the
+ * modification time when a store through a mapping changed a page of the
+ * run (a write() stamped its own bytes when it made them).  position moves
+ * past the run.
  * WRITEBACK keeps the pages' bytes still outside the object lock.
  */
 static int
@@ -2297,6 +2324,7 @@ write_page_run(
 	off_t logical_size,
 	unsigned io_flags,
 	struct vm_object_page **pages,
+	unsigned limit,
 	uint64_t *position)
 {
 	struct vm_object_page *page;
@@ -2312,7 +2340,7 @@ write_page_run(
 	int stored;
 	int error;
 
-	/* Gathers the run: adjacent pages this pass took, up to 8 MiB, ending at a short page. */
+	/* Gathers the run: adjacent pages this pass took, up to limit, ending at a short page. */
 	page = first;
 	dirty_generation = page->write_dirty_generation;
 	count = 0;
@@ -2324,7 +2352,7 @@ write_page_run(
 		pages[count++] = page;
 		bytes += amount;
 		*position = (uint64_t)page->offset + PAGE_SIZE;
-		if (amount != PAGE_SIZE || count == VM_OBJECT_WRITE_RUN_PAGES)
+		if (amount != PAGE_SIZE || count == limit)
 			break;
 
 		irq = spin_lock_irqsave(&object->lock);
@@ -2335,6 +2363,7 @@ write_page_run(
 		    (uint64_t)page->offset != *position ||
 		    page->write_generation != generation ||
 		    page->write_dirty_generation == 0 ||
+		    page->write_limit != first->write_limit ||
 		    page->offset >= logical_size) {
 			spin_unlock_irqrestore(&object->lock, irq);
 			break;
@@ -2472,27 +2501,101 @@ run_stored(
 
 /*
  * Notes that the write of the pages a pass took within [start, end)
- * failed; the pass counts it when it lets them go.
+ * failed; the pass counts it when it lets them go.  A failure of the bytes
+ * themselves makes the next writes of those pages smaller.  Any other
+ * failure lifts the limit from every page of the pass up to last_end, so
+ * that a volume that fails for another reason is not tried page by page.
  */
 static void
 mark_write_failed(
 	struct vm_object *object,
 	uint64_t generation,
 	uint64_t start,
-	uint64_t end)
+	uint64_t end,
+	uint64_t last_end,
+	int error)
 {
 	struct vm_object_page *page;
+	uint64_t walk_end;
 	unsigned long irq;
+	unsigned limit;
+	int narrow;
 
-	/* Marks each page of the range this pass took. */
+	/* Only a failure of the bytes themselves makes the writes smaller. */
+	narrow = error == EIO || error == EFBIG;
+
+	/* Picks the next limit from the number of pages the failed batch had. */
+	limit = 1;
+	if ((end - start) / PAGE_SIZE > VM_OBJECT_WRITE_NARROW_PAGES)
+		limit = VM_OBJECT_WRITE_NARROW_PAGES;
+
+	/* A narrowing stays inside the batch; lifting the limit covers the pass. */
+	walk_end = last_end;
+	if (narrow)
+		walk_end = end;
+
 	irq = spin_lock_irqsave(&object->lock);
-	for (page = vm_object_page_at_or_after(object, start);
-	     page != NULL && (uint64_t)page->offset < end;
+
+	/* Counts a failed write that was already smaller, so that the writes grow again. */
+	page = vm_object_page_at_or_after(object, start);
+	if (narrow &&
+	    page != NULL &&
+	    page->write_limit != 0 &&
+	    object->write_fail_run < VM_OBJECT_WRITE_RUN_PAGES)
+		object->write_fail_run++;
+
+	/* Marks each page of the failed batch and sets its limit. */
+	for (;
+	     page != NULL && (uint64_t)page->offset < walk_end;
 	     page = vm_object_page_after(object, page)) {
-		if (page->write_generation == generation)
+		/* Visits only the pages this pass took. */
+		if (page->write_generation != generation)
+			continue;
+
+		/* The pages of the batch failed. */
+		if ((uint64_t)page->offset < end)
 			page->flags |= VM_OBJECT_PAGE_WRITE_FAILED;
+
+		/* A page that failed before is written alone at its last try. */
+		if (!narrow)
+			page->write_limit = 0;
+		else if (page->write_limit != 0)
+			page->write_limit = 1;
+		else
+			page->write_limit = (uint16_t)limit;
 	}
+
 	spin_unlock_irqrestore(&object->lock, irq);
+}
+
+/* Says how many pages a batch that starts at a page may take, at most most (object lock). */
+static unsigned
+batch_limit(
+	const struct vm_object *object,
+	const struct vm_object_page *page,
+	unsigned most)
+{
+	unsigned limit;
+	unsigned run;
+
+	/* A page no write has failed for is not limited. */
+	limit = page->write_limit;
+	if (limit == 0)
+		return most;
+
+	/*
+	 * Writes that keep failing grow again, so that a volume that refuses
+	 * everything comes to an end.
+	 */
+	for (run = object->write_fail_run;
+	     run > VM_OBJECT_WRITE_NARROW_FAILURES && limit < most;
+	     run--)
+		limit *= 2U;
+
+	/* Says the limit, never more than a batch takes anyway. */
+	if (limit < most)
+		return limit;
+	return most;
 }
 
 /* Waits until the device holds what was written to an object, through one of its files. */
