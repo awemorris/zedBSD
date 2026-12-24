@@ -890,6 +890,8 @@ view_video_cpu_planes(
 
 	/* The one before goes, with nothing held. */
 	media_frame_free(&old);
+
+	/* A slot with no picture taken has no planes. */
 	if (cpu->frame == NULL)
 		return 0;
 
