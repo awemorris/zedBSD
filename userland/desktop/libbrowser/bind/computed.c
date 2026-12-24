@@ -6993,7 +6993,8 @@ computed_gradient_length(
 
 	/* A computed length is written as the other lengths are. */
 	if (length->kept != 0) {
-		error = computed_length(&length->length, out);
+		sum = css_gradient_held_length(length->percent, &length->held);
+		error = computed_length(&sum, out);
 		return error;
 	}
 
@@ -7019,6 +7020,7 @@ computed_gradient_stop(
 	struct wb_units *out)
 {
 	const struct css_gradient_stop *stop;
+	struct css_length length;
 	int error;
 
 	/* The color of a color stop. */
@@ -7045,7 +7047,8 @@ computed_gradient_stop(
 
 	/* The position in its unit; a computed length is written as the other lengths are. */
 	if (stop->unit == CSS_GRADIENT_AT_LENGTH) {
-		error = computed_length(&stop->length, out);
+		length = css_gradient_held_length(stop->position, &stop->held);
+		error = computed_length(&length, out);
 		return error;
 	}
 	if (stop->unit == CSS_GRADIENT_AT_PERCENT) {
