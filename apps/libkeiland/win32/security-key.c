@@ -352,7 +352,7 @@ keiui_win32_keys_step(
 		error = operation->job->error;
 		if (error == KL_SECURITY_KEY_OK)
 			key_take_answer(operation);
-		else if (called && (error == KL_SECURITY_KEY_ERROR_NOT_ALLOWED || error == KL_SECURITY_KEY_ERROR_EXCLUDED))
+		else if (called)
 			key_refused_ms = GetTickCount64();
 
 		/* Told last. */
