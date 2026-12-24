@@ -104,6 +104,7 @@ __zed_rx_goals_intern(
 				return REG_OK;
 			}
 
+			/* Goes on to the next place. */
 			place = (place + 1) & mask;
 		}
 	}
@@ -200,6 +201,7 @@ __zed_rx_visited_add(
 	if (status != REG_OK)
 		return status;
 
+	/* Tells the caller that nothing was known of the state. */
 	*known = ZED_RX_KNOWN_NEW;
 
 	/* Succeeded: the state is now in the set. */
@@ -296,6 +298,7 @@ __zed_rx_memo_init(
 		return REG_ESPACE;
 	}
 
+	/* Records the size, which both tables share. */
 	memo->bucket_count = buckets;
 
 	/* Succeeded: the memo is ready and holds no set. */
@@ -341,6 +344,7 @@ __zed_rx_memo_ends(
 		memo_link(memo, entry);
 	}
 
+	/* Lends the caller the positions of the set. */
 	*ends = &entry->bits;
 
 	/* Succeeded: the set is in the new half. */
@@ -373,6 +377,7 @@ __zed_rx_memo_starts(
 			return status;
 	}
 
+	/* Lends the caller the positions of the set. */
 	*starts = &entry->bits;
 
 	/* Succeeded: the set is in the new half. */
@@ -515,6 +520,7 @@ goals_grow_array(
 	if (array == NULL)
 		return REG_ESPACE;
 
+	/* Takes the larger array into use. */
 	goals->goal = array;
 	goals->room = room;
 
@@ -560,6 +566,7 @@ goals_grow_buckets(
 		while (bucket[place] != ZED_RX_GOAL_DONE)
 			place = (place + 1) & mask;
 
+		/* Gives the place to the goal's number. */
 		bucket[place] = (uint32_t)i;
 	}
 
@@ -603,6 +610,7 @@ visited_find(
 		if (differs == 0)
 			return found;
 
+		/* Goes on to the next place. */
 		place = (place + 1) & mask;
 	}
 }
@@ -816,6 +824,7 @@ memo_find(
 			return entry;
 		}
 
+		/* Goes on along the chain. */
 		link = &entry->next;
 	}
 
@@ -906,9 +915,11 @@ memo_free_half(
 			entry = next;
 		}
 
+		/* Leaves the place empty. */
 		memo->half[half][i] = NULL;
 	}
 
+	/* The half now takes no bytes. */
 	memo->bytes[half] = 0;
 }
 
@@ -983,6 +994,8 @@ memo_make_starts(
 		__zed_rx_bits_free(&seeds);
 		if (status != REG_OK)
 			return status;
+
+		/* Succeeded: made holds the starts of the node. */
 		return REG_OK;
 	}
 
@@ -1000,6 +1013,7 @@ memo_make_starts(
 			}
 		}
 
+		/* The starts of this step are the ends of the step before it. */
 		targets = &step->bits;
 		*made = step;
 	}
