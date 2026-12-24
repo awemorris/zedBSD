@@ -327,7 +327,8 @@ A name that begins with
 is a temporary label, and so are the numeric labels: they serve the
 assembler and are not written to the symbol table, except where the object
 needs the label by name (a label of a thread-local section that a relocation
-refers to, and the labels that the riscv64 pairs of relocations name).
+refers to, a label of a mergeable section that one refers to with an addend,
+and the labels that the riscv64 pairs of relocations name).
 A temporary label that is used and never defined is an error.
 .PP
 The name
