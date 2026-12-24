@@ -17,16 +17,23 @@
     get matches() { return WEAK_MAP_GET(mqlState, this).matches; }
   }
   tag(MediaQueryListEvent, 'MediaQueryListEvent');
+  // Whether a list is asked about again is told by the list's own listeners (hasListeners), since a signal or once takes one away
+  // without this file hearing of it: the lists left with none are dropped as another is tracked.
   function mqlTrack(m, st) {
     var i;
     if (st.live) return;
+    for (i = mqlLive.length - 1; i >= 0; i--) {
+      if (native.hasListeners(mqlLive[i])) continue;
+      WEAK_MAP_GET(mqlState, mqlLive[i]).live = false;
+      mqlLive.splice(i, 1);
+    }
     st.live = true;
     for (i = mqlLive.length; i > 0 && WEAK_MAP_GET(mqlState, mqlLive[i - 1]).serial > st.serial; i--);
     mqlLive.splice(i, 0, m);
   }
   function mqlUntrack(m, st) {
     var i;
-    if (!st.live || st.callbacks.length !== 0 || st.handler) return;
+    if (!st.live) return;
     st.live = false;
     i = mqlLive.indexOf(m);
     if (i >= 0) mqlLive.splice(i, 1);
@@ -36,25 +43,20 @@
     if (!st || !(self instanceof MediaQueryList)) throw new TypeError('Illegal invocation');
     return st;
   }
-  // The bookkeeping of a change listener that was added (or is about to be removed) on a list, for the methods of the class below.
-  function mqlAdded(m, st, type, f, options) {
-    var capture = typeof options === 'boolean' ? options : !!(options && options.capture), i;
-    if (String(type) !== 'change' || f === null || f === undefined) return;
-    for (i = 0; i < st.callbacks.length; i++) if (st.callbacks[i].f === f && st.callbacks[i].c === capture) return;
-    st.callbacks.push({ f: f, c: capture });
-    mqlTrack(m, st);
-  }
-  function mqlRemoved(m, st, type, f, options) {
-    var capture = typeof options === 'boolean' ? options : !!(options && options.capture), i;
+  // The bookkeeping of a change listener that was added (or was removed) on a list, for the methods of the class below.
+  function mqlAdded(m, st, type) {
     if (String(type) !== 'change') return;
-    for (i = 0; i < st.callbacks.length; i++) if (st.callbacks[i].f === f && st.callbacks[i].c === capture) { st.callbacks.splice(i, 1); break; }
-    mqlUntrack(m, st);
+    if (native.hasListeners(m)) mqlTrack(m, st);
+  }
+  function mqlRemoved(m, st, type) {
+    if (String(type) !== 'change') return;
+    if (!native.hasListeners(m)) mqlUntrack(m, st);
   }
   class MediaQueryList extends EventTarget {
     constructor(key = undefined, media) {
       if (key !== KEY) throw new TypeError('Illegal constructor');
       super();
-      WEAK_MAP_SET(mqlState, this, { media: media, serial: ++mqlSerial, live: false, callbacks: [], onchange: null, onchangeBy: null, handler: null, last: native.mediaMatches(media) });
+      WEAK_MAP_SET(mqlState, this, { media: media, serial: ++mqlSerial, live: false, onchange: null, onchangeBy: null, handler: null, last: native.mediaMatches(media) });
     }
     get media() { return mqlOf(this).media; }
     get matches() { return native.mediaMatches(mqlOf(this).media); }
@@ -69,17 +71,17 @@
         mqlTrack(this, st);
       }
     }
-    addListener(f) { var st = mqlOf(this); EVENT_TARGET_ADD(this, 'change', f); mqlAdded(this, st, 'change', f, undefined); }
-    removeListener(f) { var st = mqlOf(this); EVENT_TARGET_REMOVE(this, 'change', f); mqlRemoved(this, st, 'change', f, undefined); }
+    addListener(f) { var st = mqlOf(this); EVENT_TARGET_ADD(this, 'change', f); mqlAdded(this, st, 'change'); }
+    removeListener(f) { var st = mqlOf(this); EVENT_TARGET_REMOVE(this, 'change', f); mqlRemoved(this, st, 'change'); }
     addEventListener(type, f, options) {
       var st = mqlOf(this);
       REFLECT_APPLY(EventTarget.prototype.addEventListener, this, [type, f, options]);
-      mqlAdded(this, st, type, f, options);
+      mqlAdded(this, st, type);
     }
     removeEventListener(type, f, options) {
       var st = mqlOf(this);
       REFLECT_APPLY(EventTarget.prototype.removeEventListener, this, [type, f, options]);
-      mqlRemoved(this, st, type, f, options);
+      mqlRemoved(this, st, type);
     }
   }
   tag(MediaQueryList, 'MediaQueryList');

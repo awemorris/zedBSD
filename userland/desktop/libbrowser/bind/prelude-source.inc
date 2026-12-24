@@ -2202,16 +2202,24 @@ static const char prelude_source_7[] =
 	"    get matches() { return WEAK_MAP_GET(mqlState, this).matches; }\n"
 	"  }\n"
 	"  tag(MediaQueryListEvent, 'MediaQueryListEvent');\n"
+	"  // Whether a list is asked about again is told by the list's own listeners (hasListeners), since a signal or once takes one away\n"
+	"  // without this file hearing of it: the lists left with none are dropped as another is tracked.\n"
 	"  function mqlTrack(m, st) {\n"
 	"    var i;\n"
 	"    if (st.live) return;\n"
+	"    for (i = mqlLive.length - 1; i >= 0; i--) {\n"
+	"      if (native.hasListeners(mqlLive[i])) continue;\n"
+	"      WEAK_MAP_GET(mqlState, mqlLive[i]).live = false;\n"
+	"      mqlLive.splice(i, 1);\n"
+	"    }\n"
 	"    st.live = true;\n"
 	"    for (i = mqlLive.length; i > 0 && WEAK_MAP_GET(mqlState, mqlLive[i - 1]).serial > st.serial; i--);\n"
 	"    mqlLive.splice(i, 0, m);\n"
 	"  }\n"
 	"  function mqlUntrack(m, st) {\n"
 	"    var i;\n"
-	"    if (!st.live || st.callbacks.length !== 0 || st.handler) return;\n"
+	"    if (!st.live) return;\n";
+static const char prelude_source_8[] =
 	"    st.live = false;\n"
 	"    i = mqlLive.indexOf(m);\n"
 	"    if (i >= 0) mqlLive.splice(i, 1);\n"
@@ -2220,27 +2228,21 @@ static const char prelude_source_7[] =
 	"    var st = WEAK_MAP_GET(mqlState, self);\n"
 	"    if (!st || !(self instanceof MediaQueryList)) throw new TypeError('Illegal invocation');\n"
 	"    return st;\n"
-	"  }\n";
-static const char prelude_source_8[] =
-	"  // The bookkeeping of a change listener that was added (or is about to be removed) on a list, for the methods of the class below.\n"
-	"  function mqlAdded(m, st, type, f, options) {\n"
-	"    var capture = typeof options === 'boolean' ? options : !!(options && options.capture), i;\n"
-	"    if (String(type) !== 'change' || f === null || f === undefined) return;\n"
-	"    for (i = 0; i < st.callbacks.length; i++) if (st.callbacks[i].f === f && st.callbacks[i].c === capture) return;\n"
-	"    st.callbacks.push({ f: f, c: capture });\n"
-	"    mqlTrack(m, st);\n"
 	"  }\n"
-	"  function mqlRemoved(m, st, type, f, options) {\n"
-	"    var capture = typeof options === 'boolean' ? options : !!(options && options.capture), i;\n"
+	"  // The bookkeeping of a change listener that was added (or was removed) on a list, for the methods of the class below.\n"
+	"  function mqlAdded(m, st, type) {\n"
 	"    if (String(type) !== 'change') return;\n"
-	"    for (i = 0; i < st.callbacks.length; i++) if (st.callbacks[i].f === f && st.callbacks[i].c === capture) { st.callbacks.splice(i, 1); break; }\n"
-	"    mqlUntrack(m, st);\n"
+	"    if (native.hasListeners(m)) mqlTrack(m, st);\n"
+	"  }\n"
+	"  function mqlRemoved(m, st, type) {\n"
+	"    if (String(type) !== 'change') return;\n"
+	"    if (!native.hasListeners(m)) mqlUntrack(m, st);\n"
 	"  }\n"
 	"  class MediaQueryList extends EventTarget {\n"
 	"    constructor(key = undefined, media) {\n"
 	"      if (key !== KEY) throw new TypeError('Illegal constructor');\n"
 	"      super();\n"
-	"      WEAK_MAP_SET(mqlState, this, { media: media, serial: ++mqlSerial, live: false, callbacks: [], onchange: null, onchangeBy: null, handler: null, last: native.mediaMatches(media) });\n"
+	"      WEAK_MAP_SET(mqlState, this, { media: media, serial: ++mqlSerial, live: false, onchange: null, onchangeBy: null, handler: null, last: native.mediaMatches(media) });\n"
 	"    }\n"
 	"    get media() { return mqlOf(this).media; }\n"
 	"    get matches() { return native.mediaMatches(mqlOf(this).media); }\n"
@@ -2255,17 +2257,17 @@ static const char prelude_source_8[] =
 	"        mqlTrack(this, st);\n"
 	"      }\n"
 	"    }\n"
-	"    addListener(f) { var st = mqlOf(this); EVENT_TARGET_ADD(this, 'change', f); mqlAdded(this, st, 'change', f, undefined); }\n"
-	"    removeListener(f) { var st = mqlOf(this); EVENT_TARGET_REMOVE(this, 'change', f); mqlRemoved(this, st, 'change', f, undefined); }\n"
+	"    addListener(f) { var st = mqlOf(this); EVENT_TARGET_ADD(this, 'change', f); mqlAdded(this, st, 'change'); }\n"
+	"    removeListener(f) { var st = mqlOf(this); EVENT_TARGET_REMOVE(this, 'change', f); mqlRemoved(this, st, 'change'); }\n"
 	"    addEventListener(type, f, options) {\n"
 	"      var st = mqlOf(this);\n"
 	"      REFLECT_APPLY(EventTarget.prototype.addEventListener, this, [type, f, options]);\n"
-	"      mqlAdded(this, st, type, f, options);\n"
+	"      mqlAdded(this, st, type);\n"
 	"    }\n"
 	"    removeEventListener(type, f, options) {\n"
 	"      var st = mqlOf(this);\n"
 	"      REFLECT_APPLY(EventTarget.prototype.removeEventListener, this, [type, f, options]);\n"
-	"      mqlRemoved(this, st, type, f, options);\n"
+	"      mqlRemoved(this, st, type);\n"
 	"    }\n"
 	"  }\n"
 	"  tag(MediaQueryList, 'MediaQueryList');\n"
@@ -2513,8 +2515,7 @@ static const char prelude_source_8[] =
 	"      get navigationType() { return this._type; }\n"
 	"    }\n"
 	"    tag(NavigationActivation, 'NavigationActivation');\n"
-	"\n";
-static const char prelude_source_9[] =
+	"\n"
 	"    var TYPES = ['push', 'replace', 'reload', 'traverse'];\n"
 	"    // A navigate event's init and, for one the browser fired, its navigation's state are in private fields.\n"
 	"    var navOf, setNav;\n"
@@ -2522,7 +2523,8 @@ static const char prelude_source_9[] =
 	"      #i;\n"
 	"      #n = null;\n"
 	"      static {\n"
-	"        navOf = function (event) { return event.#n; };\n"
+	"        navOf = function (event) { return event.#n; };\n";
+static const char prelude_source_9[] =
 	"        setNav = function (event, n) { event.#n = n; };\n"
 	"      }\n"
 	"      constructor(type, init) {\n"
@@ -2803,11 +2805,11 @@ static const char prelude_source_9[] =
 	"      }\n"
 	"    }\n"
 	"    // A document stays active while its frame loads another one, until that one replaces it (a response that brings no\n"
-	"    // document, such as 204, leaves it as it was, and a later navigation replaces the one under way); one that is still\n";
-static const char prelude_source_10[] =
+	"    // document, such as 204, leaves it as it was, and a later navigation replaces the one under way); one that is still\n"
 	"    // on its initial about:blank has no navigate events, activation or entry state of its own.\n"
 	"    function active() { return native.fullyActive(); }\n"
-	"    // A document with an opaque origin has no navigation API: its calls return promises that never settle and fire nothing.\n"
+	"    // A document with an opaque origin has no navigation API: its calls return promises that never settle and fire nothing.\n";
+static const char prelude_source_10[] =
 	"    function neverSettles() { return { committed: new SAFE_PROMISE(function () {}), finished: new SAFE_PROMISE(function () {}) }; }\n"
 	"    function initialBlank() { return native.initialBlank(); }\n"
 	"    // What a document hands back to its frame's history when it is left: its own document's entries as they are now, and only the handle of\n"
@@ -3070,11 +3072,11 @@ static const char prelude_source_10[] =
 	"      if (given && given.url !== url) given = null;\n"
 	"      source = OBJECT_HAS_OWN(o, 'sourceElement') ? o.sourceElement : given ? given.sourceElement : undefined;\n"
 	"      formData = OBJECT_HAS_OWN(o, 'formData') ? o.formData : given ? given.formData : undefined;\n"
-	"      post = OBJECT_HAS_OWN(o, 'post') ? o.post : given ? given.post : null;\n";
-static const char prelude_source_11[] =
+	"      post = OBJECT_HAS_OWN(o, 'post') ? o.post : given ? given.post : null;\n"
 	"      if (REGEXP_TEST(/^javascript:/i, url)) { runJavascriptURL(url); return; }\n"
 	"      // A page that is not a local file cannot navigate to one: the page whose script asked, as a frame's initial\n"
-	"      // about:blank document is not one, though its parent may be.\n"
+	"      // about:blank document is not one, though its parent may be.\n";
+static const char prelude_source_11[] =
 	"      if (/^file:/i.test(url) && !native.navigatorLocal()) return;\n"
 	"      if (handling === 'auto') handling = url === now && !post ? 'replace' : 'push';\n"
 	"      if (handling === 'reload') {\n"
@@ -3334,12 +3336,12 @@ static const char prelude_source_11[] =
 	"      back(options = undefined) {\n"
 	"        if (native.isOpaque()) return earlyError(domError('InvalidStateError', \"Failed to execute 'back' on 'Navigation': The document has an opaque origin.\"));\n"
 	"        options = dictionary(options, 'NavigationOptions');\n"
-	"        if (!active()) return earlyError(domError('InvalidStateError', \"Failed to execute 'back' on 'Navigation': The document is not fully active.\"));\n";
-static const char prelude_source_12[] =
+	"        if (!active()) return earlyError(domError('InvalidStateError', \"Failed to execute 'back' on 'Navigation': The document is not fully active.\"));\n"
 	"        if (shownRange()[0] >= current) return earlyError(domError('InvalidStateError', \"Failed to execute 'back' on 'Navigation': Cannot go back.\"));\n"
 	"        return traverseToKey(entries[current - 1].key, options);\n"
 	"      }\n"
-	"      forward(options = undefined) {\n"
+	"      forward(options = undefined) {\n";
+static const char prelude_source_12[] =
 	"        if (native.isOpaque()) return earlyError(domError('InvalidStateError', \"Failed to execute 'forward' on 'Navigation': The document has an opaque origin.\"));\n"
 	"        options = dictionary(options, 'NavigationOptions');\n"
 	"        if (!active()) return earlyError(domError('InvalidStateError', \"Failed to execute 'forward' on 'Navigation': The document is not fully active.\"));\n"
@@ -3629,11 +3631,11 @@ static const char prelude_source_12[] =
 	"    (function () {\n"
 	"      var loc = g.location, d = Object.getOwnPropertyDescriptor(g, 'location'), proto, dd;\n"
 	"      if (d && d.configurable) {\n"
-	"        OBJECT_DEFINE_PROPERTY(g, 'location', { get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get location() { return loc; } }, 'location').get,\n";
-static const char prelude_source_13[] =
+	"        OBJECT_DEFINE_PROPERTY(g, 'location', { get: REFLECT_GET_OWN_PROPERTY_DESCRIPTOR({ get location() { return loc; } }, 'location').get,\n"
 	"          set: navigationEntry('set location', function (v) { setHref(String(v)); }),\n"
 	"          configurable: false, enumerable: true });\n"
-	"      }\n"
+	"      }\n";
+static const char prelude_source_13[] =
 	"      for (proto = document; proto && !Object.prototype.hasOwnProperty.call(proto, 'location'); proto = Object.getPrototypeOf(proto));\n"
 	"      dd = proto ? Object.getOwnPropertyDescriptor(proto, 'location') : null;\n"
 	"      if (dd && dd.get && dd.configurable) {\n"
@@ -3868,12 +3870,12 @@ static const char prelude_source_13[] =
 	"      }, at > 0 ? at : 0);\n"
 	"    }\n"
 	"    // Sets an animation's timers for the time it has run: its start until its delay is over, and its iterations and end while it runs (a\n"
-	"    // paused one has none of them, and has its start only when its delay is already over, as its time does not move on to it).  A\n";
-static const char prelude_source_14[] =
+	"    // paused one has none of them, and has its start only when its delay is already over, as its time does not move on to it).  A\n"
 	"    // negative delay starts it at once, that far into its iterations.\n"
 	"    function arm(element, state) {\n"
 	"      var at = elapsed(state), wait;\n"
-	"      CLEAR_TIMEOUT(state.start);\n"
+	"      CLEAR_TIMEOUT(state.start);\n";
+static const char prelude_source_14[] =
 	"      CLEAR_TIMEOUT(state.end);\n"
 	"      state.start = 0;\n"
 	"      state.end = 0;\n"
@@ -4161,9 +4163,9 @@ static const char prelude_source_14[] =
 	"      var place = `${url}`, refusal = native.windowNavigate(w, place, replacing);\n"
 	"      if (refusal < 0) throw new SAFE_DOM_EXCEPTION(what + \": '\" + place + \"' is not a valid URL.\", 'SyntaxError');\n"
 	"      if (refusal > 0) {\n"
-	"        if (NAVIGATION_REFUSALS[refusal] !== null)\n";
+	"        if (NAVIGATION_REFUSALS[refusal] !== null)\n"
+	"          console.error('Unsafe attempt to initiate navigation for a frame of another origin from a sandboxed frame. ' + NAVIGATION_REFUSALS[refusal]);\n";
 static const char prelude_source_15[] =
-	"          console.error('Unsafe attempt to initiate navigation for a frame of another origin from a sandboxed frame. ' + NAVIGATION_REFUSALS[refusal]);\n"
 	"        throw new SAFE_DOM_EXCEPTION(what + \": The current window does not have permission to navigate the target frame to '\" + place + \"'.\", 'SecurityError');\n"
 	"      }\n"
 	"    }\n"
@@ -4419,12 +4421,12 @@ static const char prelude_source_15[] =
 	"      source = submitter || form;\n"
 	"      handling = native.loadEnded() ? 'auto' : 'replace';\n"
 	"      SUBMIT_SET_TIMEOUT(function () {\n"
-	"        native.sendForm(form, rules, u, function () {\n";
-static const char prelude_source_16[] =
+	"        native.sendForm(form, rules, u, function () {\n"
 	"          navigateTo(u, { history: handling, navState: null, sourceElement: source, formData: data, post: post, user: user === true });\n"
 	"        });\n"
 	"      }, 0);\n"
-	"    }\n"
+	"    }\n";
+static const char prelude_source_16[] =
 	"    // A submission the user started (its submit event fired and not canceled) is carried out here, by the form's window.\n"
 	"    native.setFormSubmitter(function (form, submitter, user) { submitForm(form, submitter, user); });\n"
 	"    if (g.HTMLFormElement && !g.HTMLFormElement.prototype.submit) {\n"
@@ -4702,9 +4704,9 @@ static const char prelude_source_16[] =
 	"          return i < s.length ? s.item(i) : null;\n"
 	"        },\n"
 	"        namedItem(name) {\n"
-	"          var s = state(this, kind), i;\n";
+	"          var s = state(this, kind), i;\n"
+	"          if (arguments.length < 1) throw contextTypeError(\"Failed to execute 'namedItem' on '\" + kind + \"': \", '1 argument required, but only 0 present.');\n";
 static const char prelude_source_17[] =
-	"          if (arguments.length < 1) throw contextTypeError(\"Failed to execute 'namedItem' on '\" + kind + \"': \", '1 argument required, but only 0 present.');\n"
 	"          i = find(s.names, `${name}`);\n"
 	"          return i < 0 ? null : s.item(i);\n"
 	"        }\n"
@@ -4932,9 +4934,9 @@ static const char prelude_source_17[] =
 	"      d = REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Performance.prototype, 'timeOrigin');\n"
 	"      if (d && typeof d.get === 'function') timeOriginGetter = UNCURRY(d.get);\n"
 	"    }\n"
-	"    function origin() { return timeOriginGetter !== null && performanceObject ? timeOriginGetter(performanceObject) : 0; }\n";
+	"    function origin() { return timeOriginGetter !== null && performanceObject ? timeOriginGetter(performanceObject) : 0; }\n"
+	"    function now() { return PERFORMANCE_NOW !== null && performanceObject ? REFLECT_APPLY(PERFORMANCE_NOW, performanceObject, []) : 0; }\n";
 static const char prelude_source_18[] =
-	"    function now() { return PERFORMANCE_NOW !== null && performanceObject ? REFLECT_APPLY(PERFORMANCE_NOW, performanceObject, []) : 0; }\n"
 	"    EVENT_TARGET_ADD(g, 'DOMContentLoaded', function () { if (parsed === 0) parsed = now(); }, true);\n"
 	"    EVENT_TARGET_ADD(g, 'load', function () { if (loaded === 0) loaded = now(); }, true);\n"
 	"    function seconds(ms) { return ms === 0 ? 0 : MATH_ROUND(origin() + ms) / 1000; }\n"
@@ -5235,11 +5237,11 @@ static const char prelude_source_18[] =
 	"    }\n"
 	"    if (!g.HTMLFormElement) return;\n"
 	"    P = g.HTMLFormElement.prototype;\n"
-	"    if (!('action' in P)) {\n";
-static const char prelude_source_19[] =
+	"    if (!('action' in P)) {\n"
 	"      OBJECT_DEFINE_PROPERTY(P, 'action', {\n"
 	"        get: function () {\n"
-	"          var v = this.getAttribute('action');\n"
+	"          var v = this.getAttribute('action');\n";
+static const char prelude_source_19[] =
 	"          if (v === null || v === '') return this.ownerDocument.URL;\n"
 	"          try { return new URL(v, this.baseURI).href; } catch (e) { return v; }\n"
 	"        },\n"
