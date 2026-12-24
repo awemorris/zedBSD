@@ -13,6 +13,7 @@
 #include "css/css.h"
 
 #include "net/net.h"
+#include "userland/desktop/portable.h"
 
 #include <errno.h>
 #include <math.h>
@@ -21,6 +22,16 @@
 
 /* What a size in device pixels may fall short of a whole pixel by and still count as it (as the frame's layout rounds). */
 #define STYLE_CONTEXT_PIXEL_SLACK 1e-6
+
+/*
+ * A kept engine is made again when it has grown much past one set of its
+ * styles (the values it keeps stay until it goes): by this much more than that
+ * set, for one frame; or, when the engines of all the frames of the process
+ * have grown past the total, by the least growth and half of that set.
+ */
+#define STYLE_CONTEXT_GROWTH_MAX	(4ULL * 1024ULL * 1024ULL)
+#define STYLE_CONTEXT_GROWTH_TOTAL_MAX	(32ULL * 1024ULL * 1024ULL)
+#define STYLE_CONTEXT_GROWTH_TOTAL_MIN	(1ULL * 1024ULL * 1024ULL)
 
 /* One Window owns this C cache; its sheets lend storage to the engine. */
 struct bind_style_context {
@@ -33,10 +44,25 @@ struct bind_style_context {
 	struct vm_heap *heap;
 	struct net_url base;
 	int has_base;
-	/* The color schemes the Document's color-scheme meta asked for when it was made (CSS_COLOR_SCHEME_ bits, 0: none). */
+	/* The color schemes the Document's color-scheme meta asked for when it was last read (CSS_COLOR_SCHEME_ bits, 0: none). */
 	unsigned scheme_bits;
+	/* The Document it was made of (compared only), and its meta_generation the color scheme was read at. */
+	const struct dom_document *document;
+	unsigned long meta_generation;
+	/* The engine's size at the first change after it was made (one set of its styles; 0: not yet), and how far it has grown since. */
+	uint64_t arena_first;
+	uint64_t growth;
 };
 
+/* The growth of all the kept engines of the process's frames (the sum of their contexts' growth). */
+static uint64_t style_context_growth_total;
+
+static int style_context_follow(struct bind_window *window, struct bind_style_context *context, uint32_t sheets, const char **why);
+static int style_context_sheets_came(struct bind_window *window, struct bind_style_context *context, uint32_t sheets);
+static int style_context_base_moved(struct bind_window *window, const struct bind_style_context *context, int *moved);
+static int style_context_grown(struct bind_style_context *context);
+static unsigned style_context_change_scope(void *argument, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
+static void style_context_change_removed(void *argument, struct dom_node *node);
 static int style_context_resolve_url(void *argument, const struct vm_string *url, struct vm_string **resolved);
 static float style_context_viewport(double exact, double scale);
 
@@ -113,7 +139,9 @@ bind_window_child_styles(
 /*
  * Obtains the current child Document's cascade and selector engine.
  *
- * A replacement is published only after all connected inline sheets are ready.
+ * The engine made before follows the changes of the Document since (with the
+ * cache of style and layout on), and is made again when they need it.  A
+ * replacement is published only after all connected inline sheets are ready.
  */
 int
 bind_style_context_engine(
@@ -125,7 +153,7 @@ bind_style_context_engine(
 	const char *why;
 	int64_t started;
 	uint32_t sheets;
-	int stale;
+	int came;
 	int error;
 
 	/* Primary hosts and retired child Documents have no fallback cascade. */
@@ -146,28 +174,28 @@ bind_style_context_engine(
 	if (window->detached)
 		return 0;
 
-	/* Reuses only a cache built from the current Document generation. */
+	/*
+	 * Whether the cache stands (why NULL) or is made again, and what the lines of BROWSER_WATCH say made it so.
+	 * A Document of the same generation keeps it whatever else holds (a caller may hold a style the engine gave
+	 * while it asks again); only a sheet that came makes it again then.
+	 */
 	context = window->style_context;
 	sheets = window->host.sheets_generation != NULL ? window->host.sheets_generation(window->host.context) : 0U;
-	stale = context == NULL || context->generation != window->document->generation;
-
-	/* What the lines of BROWSER_WATCH say made the engine again. */
-	why = "changed";
-	if (context == NULL)
+	why = NULL;
+	if (context == NULL) {
 		why = "new";
-
-	/* A sheet of a frame's link came or failed: only one this cascade was made without makes it again. */
-	if (!stale && context->sheets_generation != sheets) {
-		if (context->waits.lost || window->host.sheets_came == NULL)
-			stale = 1;
-		else if (context->waits.numbers.count != 0)
-			stale = window->host.sheets_came(window->host.context, &context->waits.numbers);
-		if (!stale)
-			context->sheets_generation = sheets;
-		else
+	} else if (context->document != window->document) {
+		why = "changed";
+	} else if (context->generation == window->document->generation) {
+		came = style_context_sheets_came(window, context, sheets);
+		if (came)
 			why = "late";
+	} else {
+		error = style_context_follow(window, context, sheets, &why);
+		if (error != 0)
+			return error;
 	}
-	if (stale) {
+	if (why != NULL) {
 		/* Makes the replacement without disturbing the current C cache. */
 		started = wb_stats_now_us();
 		error = style_context_create(window, sheets, &context);
@@ -180,6 +208,14 @@ bind_style_context_engine(
 		window->style_context = context;
 		style_context_told(old, why, started);
 		style_context_destroy(old);
+
+		/* A kept engine is told what each change reaches and what leaves the tree; the marks made before it are of no use to it. */
+		if (window->host.keep_styles) {
+			(void)dom_changes_take_style(window->document, NULL, NULL);
+			window->document->change_scope = style_context_change_scope;
+			window->document->change_scope_context = window;
+			window->document->change_removed = style_context_change_removed;
+		}
 
 		/* A change of a control is told when its answer in this cascade changes (the Document keeps the Window alive). */
 		window->document->control_validity_context = window;
@@ -270,6 +306,7 @@ style_context_create(
 	/* The vector owns parsed sheets after their successful insertion. */
 	wb_vector_init(&context->sheets, sizeof(struct css_sheet *));
 	wb_vector_init(&context->waits.numbers, sizeof(uint32_t));
+	context->document = window->document;
 	context->generation = window->document->generation;
 	context->sheets_generation = sheets;
 
@@ -301,12 +338,266 @@ style_context_create(
 		return error;
 	}
 
-	/* Each change of the Document makes the cache again, so its meta is read again with it. */
+	/* The color scheme its meta asks for, read again when a meta element changes. */
+	context->meta_generation = window->document->meta_generation;
 	context->scheme_bits = bind_document_color_scheme(window->document);
 
 	/* Succeeded: the cache is the caller's. */
 	*made = context;
 	return 0;
+}
+
+/*
+ * Brings the cache up to the Document of a new generation: drops from the
+ * engine's kept styles what the changes since reach, or leaves it as it is and
+ * gives why it is to be made again (*why, NULL when it was brought up).
+ * Returns 0 or ENOMEM.
+ */
+static int
+style_context_follow(
+	struct bind_window *window,
+	struct bind_style_context *context,
+	uint32_t sheets,
+	const char **why)
+{
+	struct dom_document *document;
+	int needs;
+	int moved;
+	int grown;
+	int crowded;
+	int came;
+	int error;
+
+	/* Without the cache, each change makes the engine again. */
+	document = window->document;
+	*why = NULL;
+	if (!window->host.keep_styles) {
+		*why = "off";
+		return 0;
+	}
+
+	/* A sheet that may be new, gone or changed. */
+	needs = dom_change_needs_sheets(document);
+	if (needs) {
+		*why = "sheets";
+		return 0;
+	}
+
+	/* The base URL the sheets' url() values are resolved against. */
+	error = style_context_base_moved(window, context, &moved);
+	if (error != 0)
+		return error;
+	if (moved) {
+		*why = "base";
+		return 0;
+	}
+
+	/* An engine that keeps much it no longer uses, or a share of a nearly full table of kept calculations. */
+	grown = style_context_grown(context);
+	if (grown) {
+		*why = "size";
+		return 0;
+	}
+	crowded = css_engine_calc_crowded(context->engine);
+	if (!crowded)
+		crowded = css_engine_calc_short(context->engine);
+	if (crowded) {
+		*why = "calc";
+		return 0;
+	}
+
+	/* A sheet of a link that came or failed. */
+	came = style_context_sheets_came(window, context, sheets);
+	if (came) {
+		*why = "late";
+		return 0;
+	}
+
+	/* The values no kept style holds go, then the styles the changes reach. */
+	(void)css_engine_sweep_values(context->engine);
+	css_engine_take_changes(context->engine, document);
+	context->generation = document->generation;
+
+	/* A meta element that came, went or changed may ask for another color scheme. */
+	if (context->meta_generation != document->meta_generation) {
+		context->scheme_bits = bind_document_color_scheme(document);
+		context->meta_generation = document->meta_generation;
+	}
+
+	/* Succeeded: the cache follows the Document. */
+	return 0;
+}
+
+/*
+ * Tells whether a sheet of a link that the cascade was made without came or
+ * failed since it was made; other sheets that came are noted as seen.
+ */
+static int
+style_context_sheets_came(
+	struct bind_window *window,
+	struct bind_style_context *context,
+	uint32_t sheets)
+{
+	int came;
+
+	/* Nothing came or failed since the last look. */
+	if (context->sheets_generation == sheets)
+		return 0;
+
+	/* Without the numbers waited for, any one may have been one of them. */
+	if (context->waits.lost || window->host.sheets_came == NULL)
+		return 1;
+	if (context->waits.numbers.count != 0) {
+		came = window->host.sheets_came(window->host.context, &context->waits.numbers);
+		if (came)
+			return 1;
+	}
+
+	/* None of this cascade's: seen. */
+	context->sheets_generation = sheets;
+	return 0;
+}
+
+/* Tells whether the Document's base URL is another than the one the cascade was made with.  Returns 0 or ENOMEM. */
+static int
+style_context_base_moved(
+	struct bind_window *window,
+	const struct bind_style_context *context,
+	int *moved)
+{
+	struct net_url base;
+	struct wb_buffer now;
+	struct wb_buffer made;
+	int has_base;
+	int error;
+
+	/* The base URL of now, as the cascade's was taken. */
+	*moved = 0;
+	memset(&base, 0, sizeof(base));
+	error = bind_reflection_base(window->document, &base);
+	if (error == ENOMEM)
+		return error;
+	has_base = error == 0;
+
+	/* One that came or went, or the same lack of one. */
+	if (has_base != context->has_base || !has_base) {
+		*moved = has_base != context->has_base;
+		if (has_base)
+			net_url_release(&base);
+		return 0;
+	}
+
+	/* The two written out, without a fragment (no url() is resolved against one). */
+	wb_buffer_init(&now);
+	wb_buffer_init(&made);
+	error = net_url_serialize(&base, 1, &now);
+	if (error == 0)
+		error = net_url_serialize(&context->base, 1, &made);
+	if (error == 0)
+		*moved = now.length != made.length || memcmp(wb_buffer_string(&now), wb_buffer_string(&made), now.length) != 0;
+	wb_buffer_release(&made);
+	wb_buffer_release(&now);
+	net_url_release(&base);
+	return error;
+}
+
+/*
+ * Tells whether the cascade's engine has grown enough past one set of its
+ * styles to be made again (STYLE_CONTEXT_GROWTH_*), and notes how far it has
+ * grown.
+ */
+static int
+style_context_grown(
+	struct bind_style_context *context)
+{
+	uint64_t arena;
+	uint64_t growth;
+	uint64_t total;
+
+	/* The first look at it takes its size as one set of styles. */
+	arena = css_engine_arena_bytes(context->engine);
+	if (context->arena_first == 0)
+		context->arena_first = arena;
+
+	/* How far it has grown since, and the frames' together. */
+	growth = arena > context->arena_first ? arena - context->arena_first : 0U;
+	total = portable_atomic_add_fetch(&style_context_growth_total, growth - context->growth, PORTABLE_RELAXED);
+	context->growth = growth;
+
+	/* Too far for one frame. */
+	if (growth > context->arena_first + STYLE_CONTEXT_GROWTH_MAX)
+		return 1;
+
+	/* Too far together, and this one a large part of it. */
+	if (total > STYLE_CONTEXT_GROWTH_TOTAL_MAX && growth > STYLE_CONTEXT_GROWTH_TOTAL_MIN && growth > context->arena_first / 2U)
+		return 1;
+	return 0;
+}
+
+/*
+ * Answers what a change of an element of a child Document can restyle, from
+ * the engine of its cascade (a document's change_scope hook; the context is
+ * the Window).
+ */
+static unsigned
+style_context_change_scope(
+	void *argument,
+	struct dom_element *element,
+	int kind,
+	const struct vm_string *attribute,
+	struct dom_node *child,
+	const struct vm_string *old_value)
+{
+	struct bind_window *window;
+	struct bind_style_context *context;
+	unsigned scope;
+
+	/* Without an engine of the element's Document, everything below it and its siblings, and the layout. */
+	window = argument;
+	context = window->style_context;
+	if (context == NULL || window->detached || element->node.document != window->document)
+		return DOM_RESTYLE_SUBTREE | DOM_RESTYLE_SIBLINGS | DOM_RESTYLE_LAYOUT;
+	scope = css_engine_change_scope(context->engine, element, kind, attribute, child, old_value);
+
+	/* An attribute of an element whose box shows a resource may change what it shows: the box is laid out again. */
+	if (kind != DOM_CHANGE_ATTRIBUTE || element->ns != DOM_NS_HTML)
+		return scope;
+	switch (element->tag) {
+	case DOM_TAG_IMG:
+	case DOM_TAG_SOURCE:
+	case DOM_TAG_PICTURE:
+	case DOM_TAG_INPUT:
+	case DOM_TAG_VIDEO:
+	case DOM_TAG_OBJECT:
+	case DOM_TAG_EMBED:
+	case DOM_TAG_IFRAME:
+		scope |= DOM_RESTYLE_LAYOUT;
+		break;
+	default:
+		break;
+	}
+	return scope;
+}
+
+/*
+ * Drops the styles the engine kept for a subtree that went out of a child
+ * Document: the engine's table is keyed by the elements' addresses, which
+ * other elements may be made at (a document's change_removed hook).
+ */
+static void
+style_context_change_removed(
+	void *argument,
+	struct dom_node *node)
+{
+	struct bind_window *window;
+	struct bind_style_context *context;
+
+	/* Only an engine that keeps styles, and only elements have them. */
+	window = argument;
+	context = window->style_context;
+	if (context == NULL || node->type != DOM_ELEMENT)
+		return;
+	css_engine_invalidate(context->engine, (struct dom_element *)node, CSS_RESTYLE_SUBTREE | CSS_RESTYLE_DROP);
 }
 
 /* Tells a child's engine what the window it is in says: viewport, color scheme, scripting, screen and zoom. */
@@ -340,6 +631,7 @@ style_context_told(
 	int64_t from_us)
 {
 	uint64_t arena;
+	uint64_t first;
 	uint64_t kept;
 
 	/* Only while the lines are asked for. */
@@ -348,13 +640,15 @@ style_context_told(
 
 	/* The engine that goes. */
 	arena = 0;
+	first = 0;
 	kept = 0;
 	if (old != NULL) {
 		arena = css_engine_arena_bytes(old->engine);
+		first = old->arena_first;
 		kept = css_engine_kept_styles(old->engine);
 	}
 	wb_watch_line("engine at=%lld took=%lld why=%s arena=%llu first=%llu kept=%llu", (long long)from_us, (long long)(wb_stats_now_us() - from_us), why,
-	    (unsigned long long)arena, 0ULL, (unsigned long long)kept);
+	    (unsigned long long)arena, (unsigned long long)first, (unsigned long long)kept);
 }
 
 /*
@@ -754,6 +1048,10 @@ style_context_destroy(
 	/* Partial construction may not have allocated a context yet. */
 	if (context == NULL)
 		return;
+
+	/* What it grew no longer counts for the frames' engines. */
+	if (context->growth != 0)
+		(void)portable_atomic_sub_fetch(&style_context_growth_total, context->growth, PORTABLE_RELAXED);
 
 	/* Destroys borrowed references before their sheet arenas disappear. */
 	css_engine_destroy(context->engine);

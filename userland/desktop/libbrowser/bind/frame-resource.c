@@ -516,6 +516,7 @@ bind_frame_install(
 		host.link_sheet_state = parent->host.link_sheet_state;
 		host.sheets_generation = parent->host.sheets_generation;
 		host.sheets_came = parent->host.sheets_came;
+		host.keep_styles = parent->host.keep_styles;
 
 		/* A canvas measures and draws its text with the page's fonts, and the page that lays the frame out shows its changes. */
 		host.text_system = parent->host.text_system;

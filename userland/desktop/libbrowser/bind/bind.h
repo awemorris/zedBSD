@@ -1016,6 +1016,11 @@ struct bind_host {
 	 * called from the thread that runs the document's scripts only.  May be NULL: no link has a sheet.  0 or ENOMEM.
 	 */
 	int (*link_sheet_state)(void *context, struct dom_element *element, struct bind_link_state *state);
+	/*
+	 * A frame's cascade keeps its style engine over the changes of its document, dropping what they reach, instead of
+	 * making it again for each (0: made again; the cache of style and layout is off).
+	 */
+	int keep_styles;
 };
 
 /*

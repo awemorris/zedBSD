@@ -2047,6 +2047,9 @@ page_start_scripts(
 	host.sheets_generation = page_sheets_frame_generation;
 	host.sheets_came = page_sheets_came;
 
+	/* A frame keeps its style engine as the page does, unless the cache of style and layout is off. */
+	host.keep_styles = page_cache_mode() != PAGE_CACHE_OFF;
+
 	/* The window's interfaces live as long as it does, so they are made among the old cells. */
 	vm_heap_pretenure_begin(page->heap);
 	error = bind_window_create(page->realm, page->document, &host, &page->window);
