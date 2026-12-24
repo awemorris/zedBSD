@@ -743,6 +743,7 @@ assemble_text(
 	struct zc_obj *obj,
 	struct zc_diag *diag)
 {
+	const struct zc_target *target;
 	const char *text;
 	int warnings_suppressed;
 	int warnings_are_errors;
@@ -763,9 +764,12 @@ assemble_text(
 	diag->warnings_suppressed = options->assembler.warnings_suppressed;
 	diag->warnings_are_errors = options->assembler.fatal_warnings;
 
+	/* The e_flags of the object name the floating-point ABI the features ask for. */
+	target = zc_target_for_features(options->target, options->features);
+
 	/* Assembles it for the target, with .incbin searching the -I directories; the object is freed again when the assembler reported errors. */
-	zc_obj_init(obj, options->target);
-	status = as_assemble_with_paths(name, text, assembly->length, options->target, (const char *const *)options->include_dirs.items, options->include_dirs.count, obj, diag);
+	zc_obj_init(obj, target);
+	status = as_assemble_with_paths(name, text, assembly->length, target, (const char *const *)options->include_dirs.items, options->include_dirs.count, obj, diag);
 
 	/* The compiler's own warnings of the next operand are not the assembler's. */
 	diag->warnings_suppressed = warnings_suppressed;

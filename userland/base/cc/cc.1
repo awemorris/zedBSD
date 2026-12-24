@@ -1452,11 +1452,33 @@ State the ABI of the target, which must be the one the target has:
 .B lp64
 for arm64,
 .B lp64d
+or
+.B lp64
 for riscv64, and
 .B elfv2
 for ppc64.
 A target with no such option (x86_64 and the others) takes none, and the
 option is an error there.
+On riscv64
+.B lp64d
+is the default.
+.B lp64
+is the soft-float ABI, and the last
+.B \-mabi=
+wins: the code keeps out of the floating-point registers as with
+.BR \-mgeneral-regs-only ,
+the object's header names no floating-point ABI,
+.B __riscv_float_abi_soft
+is defined and
+.B __riscv_flen
+and
+.B __riscv_float_abi_double
+are not.
+The objects and libraries of one link must all have the same floating-point
+ABI (see
+.IR ld (1)),
+and those of a sysroot have that of
+.BR lp64d .
 .PP
 The
 .BR \-march= ,
@@ -1524,7 +1546,13 @@ and
 .B d
 extensions (the letter
 .B g
-includes them); otherwise it is an error, as is any other base.
+includes them), or the
+.B m
+and
+.B a
+ones alone under
+.BR \-mabi=lp64 ;
+otherwise it is an error, as is any other base.
 The code that is made is the same whatever the level.
 .TP
 .BI \-mcpu= cpu
@@ -1567,11 +1595,12 @@ Not supported: 32-bit code is another target, chosen with
 .BR \-\-target .
 .TP
 .B \-msoft-float
-Not supported: the 64-bit targets have hardware floating point only.
+Not supported: for riscv64 code without floating point, give
+.BR \-mabi=lp64 .
 .TP
 .B \-mgeneral-regs-only
-Keep the code out of the floating-point and vector registers (x86_64 and arm64;
-i386 takes it as well).
+Keep the code out of the floating-point and vector registers (x86_64, arm64
+and riscv64; i386 takes it as well).
 A function that needs a floating-point value is an error: a floating-point
 operation, constant, variable argument or scalar parameter, argument or result,
 and a structure or union passed, returned or taken by
@@ -1579,15 +1608,32 @@ and a structure or union passed, returned or taken by
 that the calling convention puts in a floating-point register (on x86_64 an
 eightbyte of class SSE, or a long double result; on arm64 a homogeneous
 floating-point aggregate).
-A structure or union that only holds a floating-point member is not an error
-when the convention passes it in general registers or in memory.
+On x86_64, arm64 and i386 a structure or union that only holds a
+floating-point member is not an error when the convention passes it in
+general registers or in memory.
+On riscv64 a structure, union or
+.B _Complex
+value of at most 64 bytes with a
+.B float
+or
+.B double
+member, at any depth, is an error when it is passed, returned or taken by
+.BR va_arg ,
+a variable argument included, since
+.B lp64d
+puts such members in floating-point registers and there is no other
+convention to follow; a larger one travels by its address and is not.
+Passing the address of such an object, and having one, are not errors.
 An
 .B asm
 statement with an operand of a floating-point or vector constraint
 .RB ( x
 on x86_64,
 .B w
-on arm64) or a clobber of a vector register (xmm0 to xmm15, v0 to v31)
+on arm64,
+.B f
+on riscv64) or a clobber of a vector register (xmm0 to xmm15, v0 to v31) or of
+a riscv64 floating-point register (ft0 to ft11, fs0 to fs11, fa0 to fa7)
 is an error as well.
 The prologue of a function with a variable argument list does not save the
 floating-point argument registers, and a function of the Microsoft x64
@@ -1600,7 +1646,13 @@ and
 are not defined, and on arm64
 .B __ARM_FP
 is not.
-Not supported on riscv64.
+On riscv64
+.B __riscv_flen
+and
+.B __riscv_float_abi_double
+stay defined: the ABI stays the one
+.B \-mabi=
+names.
 .TP
 .B \-mno-sse
 .TQ

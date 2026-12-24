@@ -617,6 +617,12 @@ verify_symbols(
  * long double is passed in memory but comes back in st(0); on arm64 only a
  * homogeneous floating-point aggregate goes to V registers.  i386 passes and
  * returns every aggregate in memory or in general registers.
+ *
+ * On riscv64 a float or double member alone does count.  The back end follows
+ * lp64d, which puts such members in floating registers, and code kept to the
+ * general registers, soft-float lp64 among it, has no other convention to
+ * follow.  An aggregate over 64 bytes has no leaves here and travels by its
+ * address in both conventions.
  */
 static int
 agg_needs_fp(
@@ -647,6 +653,13 @@ agg_needs_fp(
 	case ZC_ARCH_ARM64:
 		a64_classify(IR_BLK, agg, &a64);
 		return a64.kind == A64_ARG_HFA || a64.kind == A64_ARG_FPR;
+	case ZC_ARCH_RISCV64:
+		/* The leaves list the members of nested structs, arrays and unions too. */
+		for (index = 0; index < agg->leaf_count; index++) {
+			if (agg->leaves[index].type == IR_F32 || agg->leaves[index].type == IR_F64)
+				return 1;
+		}
+		return 0;
 	default:
 		return 0;
 	}
@@ -657,7 +670,8 @@ agg_needs_fp(
  * register: 1 or 0.  *clobber is the clobber that names one, or NULL when an
  * operand is in one.  A register letter of the vector kind ("x" on x86_64,
  * "w" on arm64) is what gives an operand the type F32 or F64; a clobber is a
- * canonical name of the target's table, xmm<N> or v<N> for a vector register.
+ * canonical name of the target's table, xmm<N> or v<N> for a vector register
+ * and ft<N>, fs<N> or fa<N> for a floating-point register of riscv64.
  */
 static int
 asm_needs_fp(
@@ -667,6 +681,7 @@ asm_needs_fp(
 {
 	const char *name;
 	unsigned number;
+	int refused;
 
 	*clobber = NULL;
 	for (number = 0; number < inline_asm->operand_count; number++) {
@@ -677,7 +692,14 @@ asm_needs_fp(
 		name = inline_asm->clobbers[number];
 		if (name == NULL)
 			continue;
-		if ((module->target->arch == ZC_ARCH_X86_64 && strncmp(name, "xmm", 3) == 0) || (module->target->arch == ZC_ARCH_ARM64 && name[0] == 'v')) {
+		refused = 0;
+		if (module->target->arch == ZC_ARCH_X86_64 && strncmp(name, "xmm", 3) == 0)
+			refused = 1;
+		if (module->target->arch == ZC_ARCH_ARM64 && name[0] == 'v')
+			refused = 1;
+		if (module->target->arch == ZC_ARCH_RISCV64 && (strncmp(name, "ft", 2) == 0 || strncmp(name, "fs", 2) == 0 || strncmp(name, "fa", 2) == 0))
+			refused = 1;
+		if (refused != 0) {
 			*clobber = name;
 			return 1;
 		}
