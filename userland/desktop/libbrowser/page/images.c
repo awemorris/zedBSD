@@ -355,6 +355,7 @@ static void images_media_env(const struct page *page, const struct dom_document 
 static int images_text_units(const struct vm_string *value, struct wb_units *units);
 static int images_mode(const struct dom_element *element);
 static int images_object_refused(const struct dom_element *element, const char *url, int redirected, int *refused);
+static int images_policy_url(const char *url, struct wb_buffer *from_path, const char **named);
 static struct page_image *images_find(const struct page *page, const char *location, int mode, const struct bind_origin *requester, uint64_t governed);
 static int images_others(const struct page_image *image, const struct bind_origin *requester, uint64_t governed);
 static uint64_t images_document_governed(const struct page *page, const struct dom_document *document);
@@ -2013,20 +2014,13 @@ images_object_refused(
 		return 0;
 	}
 
-	/* A local file's path is named by its file: URL, as for a script. */
 	wb_buffer_init(&from_path);
 	memset(&request, 0, sizeof(request));
 	request.kind = BIND_CSP_OBJECT;
-	request.url = url;
 	request.redirected = redirected;
 	request.quiet = 1;
 	request.policies = policies;
-	error = 0;
-	if (wb_os_path_is_absolute(url)) {
-		error = net_url_from_file_path(url, &from_path);
-		if (error == 0)
-			request.url = wb_buffer_string(&from_path);
-	}
+	error = images_policy_url(url, &from_path, &request.url);
 
 	/* Asks. */
 	allowed = 1;
@@ -2040,6 +2034,81 @@ images_object_refused(
 
 	/* Succeeded: refused says what the policies decided. */
 	return 0;
+}
+
+/* Names a URL as the policies see it: a local file's path is its file: URL, as for a script.  Returns 0, or an error number. */
+static int
+images_policy_url(
+	const char *url,
+	struct wb_buffer *from_path,
+	const char **named)
+{
+	int error;
+
+	/* Anything but a path is named as it is. */
+	*named = url;
+	if (!wb_os_path_is_absolute(url))
+		return 0;
+
+	/* A path is named by its file: URL. */
+	error = net_url_from_file_path(url, from_path);
+	if (error == 0)
+		*named = wb_buffer_string(from_path);
+	return error;
+}
+
+/*
+ * Asks the img-src policy of a window whether it refuses a picture: see page.h.  A redirected one is asked of the URL
+ * reached, and the violation shows the location asked for.
+ */
+int
+page_image_policy(
+	struct page *page,
+	struct bind_window *asker,
+	const char *location,
+	const char *reached,
+	int quiet,
+	int *refused)
+{
+	struct bind_csp_request request;
+	struct bind_window *window;
+	struct wb_buffer asked_path;
+	struct wb_buffer reached_path;
+	int allowed;
+	int error;
+
+	/* A window under no policy refuses nothing. */
+	*refused = 0;
+	window = asker;
+	if (window == NULL)
+		window = page->window;
+	if (window == NULL || window->csp_count == 0)
+		return 0;
+
+	/* The request: the location, or the URL it was redirected to. */
+	wb_buffer_init(&asked_path);
+	wb_buffer_init(&reached_path);
+	memset(&request, 0, sizeof(request));
+	request.kind = BIND_CSP_IMG;
+	request.quiet = quiet;
+	error = images_policy_url(location, &asked_path, &request.url);
+	if (error == 0 && reached != NULL) {
+		request.asked = request.url;
+		request.redirected = 1;
+		error = images_policy_url(reached, &reached_path, &request.url);
+	}
+
+	/* Asks; what cannot be asked is refused. */
+	allowed = 0;
+	if (error == 0)
+		error = bind_csp_check(window, &request, &allowed, NULL);
+	wb_buffer_release(&asked_path);
+	wb_buffer_release(&reached_path);
+	if (error != 0 || !allowed)
+		*refused = 1;
+
+	/* Succeeded or failed as the asking does. */
+	return error;
 }
 
 /*
@@ -2419,6 +2488,7 @@ images_fetch_as(
 	int64_t begun;
 	int borrower;
 	int remote;
+	int refused;
 	int blob;
 	int same;
 	int error;
@@ -2434,7 +2504,19 @@ images_fetch_as(
 	remote = net_loader_takes(location);
 	borrower = vm_thread_is_borrower();
 	blob = strncmp(location, "blob:", 5U) == 0;
-	if ((page->loader != NULL && remote && borrower) || (blob && borrower)) {
+
+	/*
+	 * A picture the window's img-src judges is judged once, as it enters the table: a refused one enters as failed and
+	 * nothing is asked for it.  The style thread cannot tell a violation, so it asks quietly and leaves a refused one for
+	 * the page's thread to judge again and tell.
+	 */
+	refused = 0;
+	if (governed != 0) {
+		error = page_image_policy(page, asker, location, NULL, borrower, &refused);
+		if (error != 0)
+			return error;
+	}
+	if ((borrower && refused) || (page->loader != NULL && remote && borrower) || (blob && borrower)) {
 		error = images_defer(page, location, mode, policy, window, asker, governed, initiator);
 		if (error != 0)
 			return error;
@@ -2478,7 +2560,9 @@ images_fetch_as(
 	}
 	if (send.headers != NULL || send.credentials != NET_CREDENTIALS_INCLUDE)
 		with = &send;
-	if (blob) {
+	if (refused) {
+		image->failed = 1;
+	} else if (blob) {
 		/*
 		 * An object URL's Blob comes from the script side, here on the page's thread (an unknown or revoked URL fails): the
 		 * window asking reads its own table and its frames' of its origin, and a requester of the page's origin reads the
