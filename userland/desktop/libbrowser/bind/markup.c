@@ -838,7 +838,7 @@ markup_position(
 	}
 
 	/* No position. */
-	status = bind_throw_dom(realm, "SyntaxError", "The value provided is not one of 'beforeBegin', 'afterBegin', 'beforeEnd', or 'afterEnd'.");
+	status = bind_throw_dom(realm, "SyntaxError", "The position is one of 'beforebegin', 'afterbegin', 'beforeend' and 'afterend', and another was given.");
 	return status;
 }
 

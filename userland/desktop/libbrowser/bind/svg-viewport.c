@@ -71,7 +71,7 @@ bind_svg_length_basis(
 	*size = 0;
 	connected = dom_is_connected(&element->node);
 	if (!connected) {
-		error = bind_throw_dom(realm, "NotSupportedError", "Could not resolve relative length.");
+		error = bind_throw_dom(realm, "NotSupportedError", "A relative length has nothing to be measured against here.");
 		return error;
 	}
 

@@ -104,12 +104,12 @@
   function bufferMember(op, algorithm, label, name, required) {
     if (!has(algorithm, name)) {
       if (required)
-        throw typeError(op, label + ': ' + name + ': Missing required property');
+        throw typeError(op, label + ' needs a "' + name + '" member');
       return undefined;
     }
     var value = algorithm[name];
     if (host.size(value) < 0)
-      throw typeError(op, label + ': ' + name + ': Not a BufferSource');
+      throw typeError(op, 'the "' + name + '" member of ' + label + ' is not a BufferSource');
     return host.copy(value);
   }
 
@@ -130,7 +130,7 @@
   function integerMember(op, algorithm, label, name, max, required) {
     if (!has(algorithm, name)) {
       if (required)
-        throw typeError(op, label + ': ' + name + ': Missing required property');
+        throw typeError(op, label + ' needs a "' + name + '" member');
       return undefined;
     }
     return enforceRange(op, label + ': ' + name + ': ', algorithm[name], max);
@@ -202,21 +202,21 @@
     if (isObject(algorithm)) {
       var value = algorithm.name;
       if (value === undefined)
-        throw typeError(op, context + 'Algorithm: name: Missing or not a string');
+        throw typeError(op, context + 'the algorithm has no name');
       text = host.String(value);
     } else {
       text = host.String(algorithm);
     }
     var name = host.canonical(kind, text);
     if (name === null)
-      throw bindingError(op, 'NotSupportedError', context + 'Algorithm: Unrecognized name');
+      throw bindingError(op, 'NotSupportedError', context + 'no algorithm of that name is supported for this operation');
     return name;
   }
 
   function hashOf(op, algorithm, label) {
     var value = member(algorithm, 'hash');
     if (value === undefined)
-      throw typeError(op, label + ': hash: Missing or not an AlgorithmIdentifier');
+      throw typeError(op, label + ' needs a "hash" member');
     return algorithmName(op, value, DIGEST, label + ': hash: ');
   }
 
@@ -271,7 +271,7 @@
   function readCurve(op, algorithm, label) {
     var curve = member(algorithm, 'namedCurve');
     if (curve === undefined)
-      throw typeError(op, label + ': namedCurve: Missing or not a string');
+      throw typeError(op, label + ' needs a "namedCurve" member');
     if (host.String(curve) !== 'P-256')
       throw bindingError(op, 'NotSupportedError', label + ': Unrecognized namedCurve');
   }
@@ -318,10 +318,10 @@
     var params = newParams(algorithmName(op, algorithm, DERIVE, ''));
     if (params.name === 'ECDH') {
       if (!has(algorithm, 'public'))
-        throw typeError(op, 'EcdhKeyDeriveParams: public: Missing required property');
+        throw typeError(op, 'EcdhKeyDeriveParams needs a "public" member');
       params.peer = recordOf(algorithm['public']);
       if (params.peer === undefined)
-        throw typeError(op, 'EcdhKeyDeriveParams: public: Must be a CryptoKey');
+        throw typeError(op, 'the "public" member of EcdhKeyDeriveParams is not a CryptoKey');
     } else if (params.name === 'HKDF') {
       params.hash = hashOf(op, algorithm, 'HkdfParams');
       params.salt = bufferMember(op, algorithm, 'HkdfParams', 'salt', true);
@@ -339,7 +339,7 @@
   function normalizeTarget(op, derivedKeyType) {
     var target = normalizeImport(op, derivedKeyType);
     if (target.name === 'ECDH')
-      throw bindingError(op, 'NotSupportedError', 'ECDH: Unsupported operation: get key length');
+      throw bindingError(op, 'NotSupportedError', 'ECDH is not a kind of key that can be derived: it has no length to ask for');
     if (isAes(target.name))
       target.bits = integerMember(op, derivedKeyType, 'AesDerivedKeyParams', 'length', 65535, true);
     else if (target.name === 'HMAC')
@@ -391,34 +391,34 @@
   // The usages a new key is given must be ones its algorithm has, and (after its bytes are looked at) not none.
   function checkAllowed(name, type, mask) {
     if ((mask & ~allowedUsages(name, type)) !== 0)
-      throw domError('SyntaxError', 'Cannot create a key using the specified key usages.');
+      throw domError('SyntaxError', 'one of the usages asked for is not one a key of this algorithm can have');
   }
 
   function checkNotEmpty(type, mask) {
     if (type !== 'public' && mask === 0)
-      throw domError('SyntaxError', 'Usages cannot be empty when creating a key.');
+      throw domError('SyntaxError', 'a secret or private key needs at least one usage');
   }
 
   // What is known of a key to be made before its bytes are looked at.
   function precheck(name, type, extractable, mask) {
     checkAllowed(name, type, mask);
     if (isDerivation(name) && extractable)
-      throw domError('SyntaxError', 'KDF keys must set extractable=false');
+      throw domError('SyntaxError', 'a key for derivation cannot be extractable');
   }
 
   function checkUse(name, record, usage) {
     if (record.name !== name)
-      throw domError('InvalidAccessError', 'key.algorithm does not match that of operation');
+      throw domError('InvalidAccessError', 'the key belongs to another algorithm than the one asked for');
     if ((record.usages & usage) === 0)
-      throw domError('InvalidAccessError', 'key.usages does not permit this operation');
+      throw domError('InvalidAccessError', 'the usages of the key leave out this operation');
   }
 
   // The length of an AES key, in bits (what generating and deriving say of a length that is not one).
   function checkAesLength(bits) {
     if (bits === 192)
-      throw domError('OperationError', '192-bit AES keys are not supported');
+      throw domError('OperationError', 'AES with a 192-bit key is not supported here');
     if (bits !== 128 && bits !== 256)
-      throw domError('OperationError', 'AES key length must be 128 or 256 bits');
+      throw domError('OperationError', 'an AES key can only be made 128 or 256 bits long');
   }
 
   // The values a generated key's parameters must have.
@@ -426,7 +426,7 @@
     if (isAes(params.name))
       checkAesLength(params.length);
     else if (params.name === 'HMAC' && params.length === 0)
-      throw domError('OperationError', 'HMAC key length must not be zero');
+      throw domError('OperationError', 'an HMAC key of 0 bits cannot be made');
   }
 
   // The length the type of a derived key has.
@@ -434,7 +434,7 @@
     if (isAes(target.name))
       checkAesLength(target.bits);
     else if (target.name === 'HMAC' && target.bits === 0)
-      throw new host.TypeError('HMAC key length must not be zero');
+      throw new host.TypeError('an HMAC key of 0 bits cannot be made');
   }
 
   // The values an encryption's parameters must have.
@@ -442,12 +442,12 @@
     if (params.name === 'AES-GCM') {
       var tag = params.tag;
       if (tag !== 32 && tag !== 64 && tag !== 96 && tag !== 104 && tag !== 112 && tag !== 120 && tag !== 128)
-        throw domError('OperationError', 'The tag length is invalid: Must be 32, 64, 96, 104, 112, 120, or 128 bits');
+        throw domError('OperationError', 'an AES-GCM tag is 32, 64, 96, 104, 112, 120 or 128 bits long, and another length was asked for');
     } else {
       if (host.size(params.counter) !== 16)
-        throw domError('OperationError', 'The "counter" has an unexpected length -- must be 16 bytes');
+        throw domError('OperationError', 'the "counter" block of AES-CTR is 16 bytes long, and the one given is not');
       if (!(params.length >= 1 && params.length <= 128))
-        throw domError('OperationError', 'The "length" member must be >= 1 and <= 128');
+        throw domError('OperationError', 'AES-CTR counts in 1 to 128 bits of the counter block, which "length" must name');
     }
   }
 
@@ -455,14 +455,14 @@
   function checkDerivedLength(name, bits) {
     if (name === 'HKDF') {
       if (bits === null)
-        throw domError('OperationError', 'No length was specified for the HKDF Derive Bits operation.');
+        throw domError('OperationError', 'HKDF cannot derive bits without being told how many');
       if (bits % 8 !== 0)
-        throw domError('OperationError', 'The length provided for HKDF is not a multiple of 8 bits.');
+        throw domError('OperationError', 'HKDF derives whole bytes, and the length asked for is not a multiple of 8');
     } else if (name === 'PBKDF2') {
       if (bits === null)
-        throw domError('OperationError', 'No length was specified for the PBKDF2 Derive Bits operation.');
+        throw domError('OperationError', 'PBKDF2 cannot derive bits without being told how many');
       if (bits % 8 !== 0)
-        throw domError('OperationError', 'Length for PBKDF2 key derivation must be a multiple of 8 bits.');
+        throw domError('OperationError', 'PBKDF2 derives whole bytes, and the length asked for is not a multiple of 8');
     }
   }
 
@@ -478,18 +478,18 @@
       bits = 256;
     } else if (isAes(name)) {
       if (size === 24)
-        throw domError('OperationError', '192-bit AES keys are not supported');
+        throw domError('OperationError', 'AES with a 192-bit key is not supported here');
       if (size !== 16 && size !== 32)
-        throw dataError('AES key data must be 128 or 256 bits');
+        throw dataError('an AES key is 16 or 32 bytes, and the data given has another size');
       bits = size * 8;
     } else if (name === 'HMAC') {
       hash = params.hash;
       if (size === 0)
-        throw dataError('HMAC key data must not be empty');
+        throw dataError('an HMAC key cannot be made from no bytes');
       bits = size * 8;
       if (params.length !== undefined) {
         if (!(params.length <= bits && params.length > bits - 8))
-          throw dataError('The optional HMAC key length must be shorter than the key data, and by no more than 7 bits.');
+          throw dataError('the HMAC "length" may leave out up to 7 bits at the end of the key data, and no other length fits it');
         bits = params.length;
         if (bits % 8 !== 0) {
           data = host.bits(data, bits);
@@ -546,10 +546,10 @@
   function jwkBytes(jwk, field) {
     var value = jwk[field];
     if (value === undefined)
-      throw dataError('The required JWK member "' + field + '" was missing');
+      throw dataError('the JSON Web Key has no "' + field + '" member');
     var bytes = host.b64dec(value);
     if (bytes === null)
-      throw dataError('The JWK member "' + field + '" could not be base64url decoded or contained padding');
+      throw dataError('the "' + field + '" member of the JSON Web Key is not base64url without padding');
     return bytes;
   }
 
@@ -558,7 +558,7 @@
     var bytes = jwkBytes(jwk, field);
     var size = host.size(bytes);
     if (size !== 32)
-      throw dataError('The JWK\'s "' + field + '" member defines an octet string of length ' + size + ' bytes but should be 32');
+      throw dataError('"' + field + '" of the JSON Web Key holds ' + size + ' bytes, where a P-256 value has 32');
     return bytes;
   }
 
@@ -568,17 +568,17 @@
       return ENCRYPT | DECRYPT | WRAP | UNWRAP | DERIVE_KEY | DERIVE_BITS;
     if (use === 'sig')
       return SIGNING | VERIFYING;
-    throw dataError('The JWK "use" member could not be parsed');
+    throw dataError('the "use" of the JSON Web Key is neither "enc" nor "sig"');
   }
 
   // The members of a JWK that hold for any key: its type, and what it says of being exported and of its use.
   function checkJwk(jwk, kty, extractable, mask) {
     if (jwk.kty === undefined)
-      throw dataError('The required JWK member "kty" was missing');
+      throw dataError('the JSON Web Key has no "kty" member');
     if (jwk.kty !== kty)
-      throw dataError('The JWK "kty" member was not "' + kty + '"');
+      throw dataError('this algorithm takes a JSON Web Key whose "kty" is "' + kty + '"');
     if (jwk.ext !== undefined && !jwk.ext && extractable)
-      throw dataError('The "ext" member of the JWK dictionary is inconsistent what that specified by the Web Crypto call');
+      throw dataError('the JSON Web Key says it is not extractable ("ext"), so it cannot be imported as an extractable key');
     if (jwk.ops !== undefined) {
       var seen = 0;
       for (var index = 0; index < jwk.ops.length; index = index + 1) {
@@ -586,14 +586,14 @@
         if (at < 0)
           continue;
         if ((seen & (1 << at)) !== 0)
-          throw dataError('The "key_ops" member of the JWK dictionary contains duplicate usages.');
+          throw dataError('"key_ops" of the JSON Web Key lists one usage twice');
         seen = seen | (1 << at);
       }
       if ((mask & ~seen) !== 0)
-        throw dataError('The JWK "key_ops" member was inconsistent with that specified by the Web Crypto call. The JWK usage must be a superset of those requested');
+        throw dataError('"key_ops" of the JSON Web Key does not allow every usage asked for');
     }
     if (jwk.use !== undefined && (mask & ~useMask(jwk.use)) !== 0)
-      throw dataError('The JWK "use" member was inconsistent with that specified by the Web Crypto call. The JWK usage must be a superset of those requested');
+      throw dataError('the "use" of the JSON Web Key does not allow every usage asked for');
   }
 
   // Imports a key given as a JSON Web Key.
@@ -602,9 +602,9 @@
     if (name === 'ECDH') {
       checkJwk(jwk, 'EC', extractable, mask);
       if (jwk.crv === undefined)
-        throw dataError('The required JWK member "crv" was missing');
+        throw dataError('the JSON Web Key has no "crv" member');
       if (jwk.crv !== 'P-256')
-        throw dataError('The JWK\'s "crv" member specifies a different curve than requested');
+        throw dataError('"crv" of the JSON Web Key names another curve than P-256');
       var x = jwkCoordinate(jwk, 'x');
       var y = jwkCoordinate(jwk, 'y');
       var point = host.ecPoint(x, y);
@@ -613,7 +613,7 @@
       var d = jwkCoordinate(jwk, 'd');
       var computed = host.ecPublic(d);
       if (computed === null || !host.equal(computed, point))
-        throw dataError('The imported EC key is invalid');
+        throw dataError('the private value of the key does not belong to its public point');
       return buildKey(params, 'private', host.concat(d, point), extractable, mask);
     }
     checkJwk(jwk, 'oct', extractable, mask);
@@ -621,13 +621,13 @@
     if (jwk.alg !== undefined) {
       if (name === 'HMAC') {
         if (jwk.alg !== jwkAlgorithm(name, 0, params.hash))
-          throw dataError('The JWK "alg" member was inconsistent with that specified by the Web Crypto call');
+          throw dataError('"alg" of the JSON Web Key does not fit the algorithm asked for');
       } else {
         var suffix = name === 'AES-GCM' ? 'GCM' : 'CTR';
         if (jwk.alg !== jwkAlgorithm(name, host.size(data) * 8, null)) {
           if (jwk.alg === 'A128' + suffix || jwk.alg === 'A192' + suffix || jwk.alg === 'A256' + suffix)
-            throw dataError('The JWK "k" member did not include the right length of key data for the given algorithm.');
-          throw dataError('The JWK "alg" member was inconsistent with that specified by the Web Crypto call');
+            throw dataError('"k" of the JSON Web Key does not have the length its "alg" says');
+          throw dataError('"alg" of the JSON Web Key does not fit the algorithm asked for');
         }
       }
     }
@@ -654,9 +654,9 @@
     var out;
     if (name === 'ECDH') {
       if (params.peer.name !== 'ECDH' || params.peer.type !== 'public' || base.type !== 'private')
-        throw domError('InvalidAccessError', 'The public parameter for ECDH key derivation is not a public EC key');
+        throw domError('InvalidAccessError', 'ECDH takes a private base key and the other side\'s public ECDH key');
       if (bits !== null && bits > 256)
-        throw domError('OperationError', 'Length specified for ECDH key derivation is too large. Maximum allowed is 256 bits');
+        throw domError('OperationError', 'ECDH over P-256 gives at most 256 bits, and more were asked for');
       var shared = host.ecdh(base.data, params.peer.data);
       if (shared === null)
         throw domError('OperationError', '');
@@ -665,13 +665,13 @@
     checkDerivedLength(name, bits);
     if (name === 'HKDF') {
       if (bits > 8 * 255 * hashBytes(params.hash))
-        throw domError('OperationError', 'The length provided for HKDF is too large.');
+        throw domError('OperationError', 'HKDF cannot derive more than 255 times the size of its hash');
       if (bits === 0)
         return host.slice(base.data, 0, 0);
       out = host.hkdf(hashNumber(params.hash), base.data, params.salt, params.info, bits / 8);
     } else {
       if (params.iterations === 0)
-        throw domError('OperationError', 'PBKDF2 requires iterations > 0');
+        throw domError('OperationError', 'PBKDF2 cannot run with 0 iterations');
       if (bits === 0)
         return host.slice(base.data, 0, 0);
       out = host.pbkdf2(hashNumber(params.hash), base.data, params.salt, params.iterations, bits / 8);
@@ -690,7 +690,7 @@
     for (var index = 0; index < length; index = index + 1)
       limit = limit * 2;
     if (blocks > limit)
-      throw dataError('The input is too large for the counter length.');
+      throw dataError('the data has more blocks than a counter of this length can number');
   }
 
   function crypt(op, algorithm, key, data, encrypting) {
@@ -703,7 +703,7 @@
     if (params.name === 'AES-GCM') {
       var tagBytes = params.tag / 8;
       if (!encrypting && host.size(input) < tagBytes)
-        throw domError('OperationError', 'The provided data is too small');
+        throw domError('OperationError', 'the data is shorter than the authentication tag it has to end with');
       out = encrypting ? host.gcmSeal(record.data, params.iv, params.aad, input, tagBytes) :
         host.gcmOpen(record.data, params.iv, params.aad, input, tagBytes);
     } else {
@@ -717,7 +717,7 @@
 
   // A method this implementation has no algorithm for, after the count of its arguments.
   function notSupported(op) {
-    return bindingError(op, 'NotSupportedError', 'Algorithm: Unrecognized name');
+    return bindingError(op, 'NotSupportedError', 'no supported algorithm has this operation');
   }
 
   // Whether an operation could take the algorithm (what SubtleCrypto.supports asks): the arguments are normalized
@@ -817,13 +817,13 @@
           var mask = parseUsages('importKey', list);
           if (kind === 'jwk') {
             if (input.jwk === null)
-              throw typeError('importKey', 'Key data must be an object for JWK import');
+              throw typeError('importKey', 'the "jwk" format takes a JSON Web Key object, and bytes were given');
           } else if (input.bytes === null) {
-            throw typeError('importKey', 'Key data must be a BufferSource for non-JWK formats');
+            throw typeError('importKey', 'only the "jwk" format takes an object: this format takes a BufferSource');
           }
           var params = normalizeImport('importKey', algorithm);
           if (kind === 'spki' || kind === 'pkcs8' || (kind === 'jwk' && isDerivation(params.name)))
-            throw domError('NotSupportedError', 'Unsupported import key format for algorithm');
+            throw domError('NotSupportedError', 'keys of this algorithm cannot be imported from that format');
           var canExtract = extractable ? true : false;
           var type = 'secret';
           if (params.name === 'ECDH')
@@ -843,15 +843,15 @@
           var record = keyRecord('exportKey', key, 2);
           var kind = readFormat('exportKey', format);
           if (isDerivation(record.name))
-            throw bindingError('exportKey', 'NotSupportedError', record.name + ': Unsupported operation: exportKey');
+            throw bindingError('exportKey', 'NotSupportedError', 'a key of ' + record.name + ' is only for derivation and cannot be exported');
           if (!record.extractable)
-            throw bindingError('exportKey', 'InvalidAccessError', 'key is not extractable');
+            throw bindingError('exportKey', 'InvalidAccessError', 'the key was made not extractable');
           if (kind === 'spki' || kind === 'pkcs8')
-            throw domError('NotSupportedError', 'Unsupported export key format for algorithm');
+            throw domError('NotSupportedError', 'keys of this algorithm cannot be exported in that format');
           if (kind === 'jwk')
             return exportJwk(record);
           if (record.type === 'private')
-            throw domError('InvalidAccessError', 'The key is not of the expected type');
+            throw domError('InvalidAccessError', 'a private key cannot be exported as raw bytes');
           return host.copy(record.data);
         });
       },

@@ -64,8 +64,8 @@
 /* How long the network thread waits at most when it could not poll every connection, in milliseconds. */
 #define LOADER_CUT_WAIT		10
 
-/* The most clients a loader has at once (its own among them). */
-#define LOADER_CLIENTS_MAX	96U
+/* The most clients a loader has at once: the loader's own, one for each of 64 iframes' threads and one for each of 64 workers' threads. */
+#define LOADER_CLIENTS_MAX	160U
 
 /* The threads that look host names up. */
 #define LOADER_RESOLVERS	4U
@@ -587,6 +587,8 @@ struct net_loader_client {
 	size_t pending;
 	uint64_t epoch;
 	int own;
+	/* No request made to be waited for starts any more: its thread is asked to end, and may not stop at a wait. */
+	int waits_refused;
 };
 
 /*

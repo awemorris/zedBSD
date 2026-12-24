@@ -26,7 +26,7 @@
  *   messages already wait in the queue of the port that stays.
  * - portClaim(end): makes this window the home of an end and gives the number
  *   of the message it receives first; 0 when the end is closed.
- * - portPost(end, value, transfer, source): sends a message from an end.
+ * - portPost(end, value, transfer, source, what): sends a message from an end.
  * - portRequeue(end, seq, value, transfer, failed): sends a message again to
  *   an end under its number (an unwritable one as a gap that is filled);
  *   true when it went as written, false when it went as an empty tape.
@@ -76,7 +76,7 @@ static const struct port_native port_natives[] = {
 	{ "portHooks", 1, port_hooks },
 	{ "portOpen", 1, port_open },
 	{ "portClaim", 1, port_claim },
-	{ "portPost", 4, port_post },
+	{ "portPost", 5, port_post },
 	{ "portRequeue", 5, port_requeue },
 	{ "portMove", 2, port_move },
 	{ "portClose", 1, port_close }
@@ -163,11 +163,12 @@ bind_port_deliver(
 	struct vm_cell *roots[2];
 	vm_value array;
 	vm_value read;
-	vm_value arguments[5];
+	vm_value arguments[6];
 	vm_value ignored;
 	unsigned registered;
 	unsigned index;
 	int failed;
+	int note;
 	int status;
 
 	/* A window gone takes nothing; neither does one that never read a message from another agent. */
@@ -177,19 +178,22 @@ bind_port_deliver(
 	}
 	realm = window->realm;
 
-	/* An empty tape stands for a message that could not be written: it only takes its place. */
+	/* An empty tape stands for a message that could not be written: it only takes its place.  A note is not read as a message. */
 	arguments[0] = vm_value_number((double)id);
 	arguments[1] = vm_value_number((double)seq);
 	arguments[2] = VM_VALUE_UNDEFINED;
 	arguments[3] = VM_VALUE_UNDEFINED;
 	failed = tape->items.count == 0;
+	note = bind_tape_note_of(tape);
+	if (note == BIND_NOTE_FAILED)
+		bind_console(window, BIND_CONSOLE_ERROR, "A worker could not be started, or ended for want of memory");
 	registered = 0;
 	roots[0] = NULL;
 	roots[1] = NULL;
 	status = 0;
 
 	/* The message, read in the window's heap; the temporary roots are the tape's array and what the reader made of it. */
-	if (!failed) {
+	if (!failed && note == 0) {
 		status = bind_remote_ready(window);
 		for (index = 0; status == 0 && index < 2U; index++) {
 			status = vm_heap_add_root(realm->heap, &roots[index]);
@@ -228,7 +232,8 @@ bind_port_deliver(
 
 	/* The prelude's hook gives the value and the ports to the port the end is (or only the number, when failed). */
 	arguments[4] = failed ? VM_VALUE_TRUE : VM_VALUE_FALSE;
-	status = port_call(window, "receive", arguments, 5, &ignored);
+	arguments[5] = vm_value_number((double)note);
+	status = port_call(window, "receive", arguments, 6, &ignored);
 	if (status == VM_THROWN) {
 		realm->exception = VM_VALUE_UNDEFINED;
 		status = 0;
@@ -599,7 +604,7 @@ port_claim(
 	return 0;
 }
 
-/* portPost(end, value, transfer, source): sends a message from an end to its other end. */
+/* portPost(end, value, transfer, source, what): sends a message from an end to its other end. */
 static int
 port_post(
 	struct vm_realm *realm,
@@ -633,10 +638,15 @@ port_post(
 	arguments[0] = js_argument(args, count, 1);
 	arguments[1] = js_argument(args, count, 2);
 	arguments[2] = js_argument(args, count, 3);
-	name = vm_string_from_utf8(realm->heap, "MessagePort", 11);
-	if (name == NULL)
-		return ENOMEM;
-	arguments[3] = vm_value_cell(name);
+	arguments[3] = js_argument(args, count, 4);
+
+	/* The interface the errors name: MessagePort, or the one that posts over a worker's hidden port. */
+	if (!vm_value_is_string(arguments[3])) {
+		name = vm_string_from_utf8(realm->heap, "MessagePort", 11);
+		if (name == NULL)
+			return ENOMEM;
+		arguments[3] = vm_value_cell(name);
+	}
 	bind_tape_init(&tape);
 	status = bind_remote_write(window->realm, window, arguments, 4, &tape);
 	if (status != 0)

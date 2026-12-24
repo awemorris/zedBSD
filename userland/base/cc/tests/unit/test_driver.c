@@ -1038,12 +1038,15 @@ test_zcc_options(void)
 		{ "-O2 -fzcc-pass=slot-share a.c", IR_PASS_SLOT_SHARE | IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES },
 		/* A pass of the level is taken out, wherever the option is. */
 		{ "-O1 a.c", 0 },
-		{ "-O2 -fno-zcc-pass=push-saves a.c", IR_PASS_SHORT_BRANCH },
-		{ "-fno-zcc-pass=short-branch -O2 a.c", IR_PASS_PUSH_SAVES },
-		{ "-O2 -fno-zcc-pass=short-branch -fno-zcc-pass=push-saves a.c", 0 },
-		{ "-Os a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN },
-		{ "-Os -fno-zcc-pass=size-inline -fno-zcc-pass=no-function-align a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES },
+		{ "-O2 -fno-zcc-pass=push-saves a.c", IR_PASS_SHORT_BRANCH | IR_PASS_SLOT_SHARE },
+		{ "-fno-zcc-pass=short-branch -O2 a.c", IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE },
+		{ "-O2 -fno-zcc-pass=short-branch -fno-zcc-pass=push-saves a.c", IR_PASS_SLOT_SHARE },
+		{ "-O2 -fno-zcc-pass=short-branch -fno-zcc-pass=push-saves -fno-zcc-pass=slot-share a.c", 0 },
+		{ "-Os a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE | IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN },
+		{ "-Os -fno-zcc-pass=size-inline -fno-zcc-pass=no-function-align a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE },
 		{ "-O0 -fzcc-pass=slot-share a.c", IR_PASS_SLOT_SHARE },
+		{ "-fno-zcc-pass=slot-share -O2 a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES },
+		{ "-Os -fno-zcc-pass=slot-share a.c", IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN },
 		{ "-fzcc-pass=place -fzcc-pass=address a.c", IR_PASS_PLACE | IR_PASS_ADDRESS },
 		{ "-fzcc-pass=place -fno-zcc-pass=place a.c", 0 },
 		{ "-fno-zcc-pass=place -fzcc-pass=place a.c", IR_PASS_PLACE },
@@ -5082,8 +5085,8 @@ test_branch_forms_end_to_end(void)
 		"-c -o text.o bf.s",
 		"-c -O1 -o jump.o bj.S",
 		"-c -O2 -o two.o bf.c",
-		"-c -O1 -fzcc-pass=short-branch -fzcc-pass=push-saves -o on.o bf.c",
-		"-c -O2 -fno-zcc-pass=short-branch -fno-zcc-pass=push-saves -o off.o bf.c"
+		"-c -O1 -fzcc-pass=short-branch -fzcc-pass=push-saves -fzcc-pass=slot-share -o on.o bf.c",
+		"-c -O2 -fno-zcc-pass=short-branch -fno-zcc-pass=push-saves -fno-zcc-pass=slot-share -o off.o bf.c"
 	};
 	char command[PATH_MAX_TEST];
 	const char *host_bin;
@@ -5117,7 +5120,7 @@ test_branch_forms_end_to_end(void)
 	status = run_command(command);
 	CHECK_I64(status, 0);
 
-	/* -O2 is -O1 with its two passes, and taking them out gives -O1 again. */
+	/* -O2 is -O1 with its three passes, and taking them out gives -O1 again. */
 	snprintf(command, sizeof(command), "cmp -s '%s/two.o' '%s/on.o'", run_directory, run_directory);
 	status = run_command(command);
 	CHECK_I64(status, 0);
