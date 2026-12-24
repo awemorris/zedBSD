@@ -8,8 +8,8 @@
 /*
  * What the tests and the tools see of the just-in-time compilers: the files
  * of the machine code placed (BROWSER_JIT_DUMP), and by instruction the exits
- * to the step and the runs of the helper within the machine code
- * (BROWSER_JIT_STEP_HIST).
+ * to the step and the runs of the instructions' own functions within the
+ * machine code (BROWSER_JIT_STEP_HIST).
  *
  * Nothing here runs unless its name is in the environment.  It makes no
  * cell, reads the unit's cells only while the unit is compiled, and stops
@@ -127,31 +127,6 @@ vm_jit_observe_step(
 }
 
 /*
- * Runs an instruction as vm_jit_helper_step does and counts it: what the
- * machine code calls in the helper's place when it was compiled with
- * config.step_hist set.  An instruction the helper leaves to the step is
- * counted at its exit instead.
- */
-int
-vm_jit_observe_step_inside(
-	struct interpreter *run)
-{
-	struct vm_heap *heap;
-	uint32_t opcode;
-	int status;
-
-	/* The instruction, read before it runs. */
-	heap = run->realm->heap;
-	opcode = run->code->words[run->pc];
-
-	/* The helper's run, counted unless the instruction is the step's. */
-	status = vm_jit_helper_step(run);
-	if (status != INTERPRETER_STEP && heap->jit.config.step_hist != 0U)
-		jit_observe_count(heap, &heap->jit.inside_hist, opcode);
-	return status;
-}
-
-/*
  * Counts an instruction whose own function the machine code calls: what code
  * compiled with config.step_hist set calls before it, with run->pc at the
  * instruction.
@@ -171,8 +146,7 @@ vm_jit_observe_inside(
 /*
  * Writes the counts a heap made to standard error, a line for each
  * instruction that had one, and frees them: the exits to the step, then the
- * runs within the machine code of the helper and of the instructions' own
- * functions.
+ * runs within the machine code of the instructions' own functions.
  */
 void
 vm_jit_observe_release(

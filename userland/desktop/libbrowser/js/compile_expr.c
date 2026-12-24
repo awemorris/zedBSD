@@ -61,7 +61,6 @@ static void expr_call(struct js_function_compiler *fc, struct js_node *node, uin
 static void expr_import_call(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_new(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static uint32_t expr_arguments(struct js_function_compiler *fc, struct js_node *list, uint32_t *count);
-static void expr_throw_text(struct js_function_compiler *fc, const char *text);
 static struct js_node *expr_unwrap(struct js_node *node);
 static void expr_template(struct js_function_compiler *fc, struct js_node *node, uint32_t target);
 static void expr_this(struct js_function_compiler *fc, uint32_t target);
@@ -582,7 +581,7 @@ expr_store_resolved(
 	/* A function expression's own name stays the function. */
 	if (binding->kind == JS_BINDING_CALLEE) {
 		if (fc->info->strict)
-			expr_throw_text(fc, "TypeError: Assignment to constant variable.");
+			js_emit_throw_error(fc, VM_ERROR_TYPE, "Assignment to constant variable.");
 		return;
 	}
 
@@ -1026,7 +1025,7 @@ js_store_target(
 	mark = fc->temp_top;
 	object = js_temp(fc);
 	js_compile_expression(fc, place, object);
-	expr_throw_text(fc, "ReferenceError: Invalid left-hand side in assignment");
+	js_emit_throw_error(fc, VM_ERROR_REFERENCE, "Invalid left-hand side in assignment");
 	fc->temp_top = mark;
 }
 
@@ -2333,7 +2332,7 @@ expr_update(
 		js_load_binding(fc, place->text, place->text_length, target);
 	} else {
 		js_compile_expression(fc, place, target);
-		expr_throw_text(fc, "ReferenceError: Invalid left-hand side expression in update operation");
+		js_emit_throw_error(fc, VM_ERROR_REFERENCE, "Invalid left-hand side expression in update operation");
 		fc->temp_top = mark;
 		return;
 	}
@@ -3389,31 +3388,6 @@ expr_arguments(
 	if (fc->register_count <= first)
 		fc->register_count = first + 1U;
 	return first;
-}
-
-/* Throws an error text (the engine's errors are strings until the Error objects exist). */
-static void
-expr_throw_text(
-	struct js_function_compiler *fc,
-	const char *text)
-{
-	struct vm_string *string;
-	uint32_t mark;
-	uint32_t value;
-	uint32_t constant;
-
-	/* The text as a constant. */
-	string = vm_string_from_utf8(fc->compiler->realm->heap, text, strlen(text));
-	if (string == NULL)
-		js_compile_out_of_memory(fc->compiler);
-	constant = js_constant(fc, vm_value_cell(string));
-
-	/* Loaded, then thrown. */
-	mark = fc->temp_top;
-	value = js_temp(fc);
-	js_emit2(fc, VM_OP_LOAD_CONST, value, constant);
-	js_emit1(fc, VM_OP_THROW, value);
-	fc->temp_top = mark;
 }
 
 /* Finds the expression inside parentheses. */

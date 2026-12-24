@@ -1161,7 +1161,28 @@ typed_this(
 	return vm_throw_type_error(realm, "this is not a typed array.");
 }
 
-/* The prelude's ValidateTypedArray(value): throws unless value is a typed array whose buffer is not detached. */
+/* Throws unless a value is a typed array whose buffer is not detached (ValidateTypedArray). */
+static int
+typed_check(
+	struct vm_realm *realm,
+	vm_value value)
+{
+	struct typed_view *view;
+
+	/* A typed array. */
+	view = typed_view_of(value);
+	if (view == NULL)
+		return vm_throw_type_error(realm, "this is not a typed array.");
+
+	/* Its elements are there. */
+	if (typed_view_out_of_bounds(view))
+		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype method on a detached ArrayBuffer");
+
+	/* Succeeded: the value is one. */
+	return 0;
+}
+
+/* The prelude's ValidateTypedArray(value). */
 static int
 typed_validate(
 	struct vm_realm *realm,
@@ -1170,16 +1191,11 @@ typed_validate(
 	unsigned count,
 	vm_value *result)
 {
-	struct typed_view *view;
-
 	UNUSED_PARAMETER(this_value);
+
+	/* Throws, or gives nothing. */
 	*result = VM_VALUE_UNDEFINED;
-	view = typed_view_of(js_argument(args, count, 0));
-	if (view == NULL)
-		return vm_throw_type_error(realm, "this is not a typed array.");
-	if (typed_view_out_of_bounds(view))
-		return vm_throw_type_error(realm, "Cannot perform %TypedArray%.prototype method on a detached ArrayBuffer");
-	return 0;
+	return typed_check(realm, js_argument(args, count, 0));
 }
 
 /* keys, values and entries: an array iterator over a validated typed array (its next reads the array's own length). */
@@ -1188,7 +1204,7 @@ typed_iterate(struct vm_realm *realm, vm_value this_value, uint32_t kind, vm_val
 {
 	int status;
 
-	status = typed_validate(realm, VM_VALUE_UNDEFINED, &this_value, 1, result);
+	status = typed_check(realm, this_value);
 	if (status != 0)
 		return status;
 	return js_iterator_create(realm, JS_ITERATOR_ARRAY, this_value, kind, result);

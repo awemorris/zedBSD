@@ -1645,6 +1645,13 @@ assign_to_pointer(
 		return converted;
 	}
 
+	/* A pointer to void and a pointer to a function convert to each other too, as an extension that only -pedantic reports. */
+	if (ctx->options->pedantic == 0 &&
+	    (target_base->kind == FE_TY_VOID || source_base->kind == FE_TY_VOID)) {
+		converted = fe_sema_convert(ctx, expr, target);
+		return converted;
+	}
+
 	/* Any other pair of pointers is a constraint violation that existing code commits, so it is a warning. */
 	report_conversion(ctx, &expr->loc, 0, "incompatible pointer types", context, source, target);
 	converted = fe_sema_convert(ctx, expr, target);

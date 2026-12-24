@@ -18,6 +18,12 @@
  * What each opcode reads, writes and may do is written once, in the table
  * of ir-ops.c; the liveness, the builder and the checkers read only that.
  *
+ * A graph may be made with what the unit's numbers were seen to be (struct
+ * vm_jit_ir_types).  Such a graph is the one that becomes machine code: the
+ * instructions on numbers turn into typed operations (typed.h), whose values
+ * are held as int32s, doubles or truths (ir-type.c), and every instruction
+ * that writes a value keeps a state.
+ *
  * Nothing here makes a cell of the heap, collects or throws, so a unit is
  * held by a plain pointer.  The tables of a graph grow by realloc: a
  * pointer into them is good only until the next addition, so callers keep
@@ -136,6 +142,49 @@ enum vm_jit_ir_op {
 	VM_JIT_IR_THROWS,
 	VM_JIT_IR_LEAVE,	/* an instruction that always throws */
 	VM_JIT_IR_EXITS,	/* leaves to the baseline code at its state (a later pass makes it) */
+
+	/*
+	 * The typed operations (typed.h, which says what each does), in the
+	 * order of typed.c's table: a later pass makes them of the
+	 * instructions' nodes.  Their marks come from the nodes' table, not
+	 * from an opcode's row; they read and write no memory.
+	 */
+	VM_JIT_IR_CHECK_INT32,
+	VM_JIT_IR_CHECK_NUMBER,
+	VM_JIT_IR_CHECK_BOOL,
+	VM_JIT_IR_INT32_TO_DOUBLE,
+	VM_JIT_IR_DOUBLE_TO_INT32,
+	VM_JIT_IR_WRAP_INT32,
+	VM_JIT_IR_ADD_INT32,
+	VM_JIT_IR_SUB_INT32,
+	VM_JIT_IR_MUL_INT32,
+	VM_JIT_IR_MOD_INT32,
+	VM_JIT_IR_NEG_INT32,
+	VM_JIT_IR_ADD_DOUBLE,
+	VM_JIT_IR_SUB_DOUBLE,
+	VM_JIT_IR_MUL_DOUBLE,
+	VM_JIT_IR_DIV_DOUBLE,
+	VM_JIT_IR_MOD_DOUBLE,
+	VM_JIT_IR_NEG_DOUBLE,
+	VM_JIT_IR_AND_INT32,
+	VM_JIT_IR_OR_INT32,
+	VM_JIT_IR_XOR_INT32,
+	VM_JIT_IR_SHL_INT32,
+	VM_JIT_IR_SAR_INT32,
+	VM_JIT_IR_SHR_INT32,
+	VM_JIT_IR_NOT_INT32,
+	VM_JIT_IR_LT_INT32,
+	VM_JIT_IR_LE_INT32,
+	VM_JIT_IR_EQ_INT32,
+	VM_JIT_IR_LT_DOUBLE,
+	VM_JIT_IR_LE_DOUBLE,
+	VM_JIT_IR_EQ_DOUBLE,
+	VM_JIT_IR_NOT_BOOL,
+	VM_JIT_IR_TRUTH_INT32,
+	VM_JIT_IR_TRUTH_DOUBLE,
+	VM_JIT_IR_BOX_INT32,
+	VM_JIT_IR_BOX_BOOL,
+	VM_JIT_IR_BOX_DOUBLE,
 	VM_JIT_IR_OP_COUNT
 };
 
@@ -152,9 +201,10 @@ enum vm_jit_ir_repr {
 
 /*
  * The rules the checkers count violations of.  The first eleven are the
- * structure of a graph and of a flow; the others are what the walk and the
- * builder find.  VM_JIT_IR_RULE_ORDER, _POINTER and _SHAPE are checked by
- * the later passes that make the nodes they are about.
+ * structure of a graph and of a flow; the next ones are what the walk and the
+ * builder find, and the last is the checks of the typed graphs.
+ * VM_JIT_IR_RULE_POINTER and _SHAPE are checked by the later passes that make
+ * the nodes they are about.
  */
 enum vm_jit_ir_rule {
 	VM_JIT_IR_RULE_ID,		/* every id is in range and the lists are whole */
@@ -175,7 +225,31 @@ enum vm_jit_ir_rule {
 	VM_JIT_IR_RULE_ARG,		/* an argument does not agree with its register */
 	VM_JIT_IR_RULE_FRAME,		/* a state does not agree with a register */
 	VM_JIT_IR_RULE_PATH,		/* an edge does not lead where the instructions go */
+	VM_JIT_IR_RULE_CHECKS,		/* a check of a value's kind was taken out though nothing made it needless */
 	VM_JIT_IR_RULE_COUNT
+};
+
+/* What an instruction's numbers were seen to be, the bits of one record (0: nothing was recorded). */
+enum vm_jit_ir_seen {
+	VM_JIT_IR_SEEN_INT32 = 0x1,		/* an operand was an int32 */
+	VM_JIT_IR_SEEN_DOUBLE = 0x2,		/* an operand was a number that is no int32 */
+	VM_JIT_IR_SEEN_OTHER = 0x4,		/* an operand was no number */
+	VM_JIT_IR_SEEN_RESULT_DOUBLE = 0x8	/* a result of int32s was no int32 */
+};
+
+/* What an instruction without a record is taken for (the tests'). */
+#define VM_JIT_IR_ASSUME_NONE	0U	/* unknown: it stays generic */
+#define VM_JIT_IR_ASSUME_INT32	1U	/* its operands are int32s */
+#define VM_JIT_IR_ASSUME_NUMBER	2U	/* its operands are numbers */
+
+/*
+ * What a unit's numbers were seen to be, for the making of one graph, which
+ * only reads it.  Whoever makes the graph keeps it and its table while the
+ * graph is made.
+ */
+struct vm_jit_ir_types {
+	const uint8_t *seen;	/* by instruction's offset (word_count entries): VM_JIT_IR_SEEN_* bits; NULL without */
+	uint32_t assume;	/* VM_JIT_IR_ASSUME_*, for an instruction whose record is 0 or missing */
 };
 
 /* What the compilers know of an opcode.  Operands are numbered from 1; 0 stands for none. */
@@ -282,7 +356,10 @@ struct vm_jit_ir {
 	struct vm_jit_flow *flow;	/* the unit's, which outlives the graph */
 	uint32_t entry_pc;
 	uint32_t entry_kind;		/* VM_JIT_IR_ENTRY_CALL or VM_JIT_IR_ENTRY_LOOP */
-	uint32_t fresh;			/* as the builder made it: no pass has changed it */
+	uint32_t fresh;			/* as the builder made it: no pass has changed it; 0 for a graph made with types */
+	uint32_t specialized;		/* made with types: each generic instruction that writes a value has a state */
+	uint32_t checks_made;		/* the CHECK_* nodes made */
+	uint32_t checks_folded;		/* those a phi's kind made needless or turned into a conversion */
 	struct vm_jit_ir_block *blocks;	/* block 0 is the entry; every edge but a loop's goes to a greater id */
 	uint32_t block_count;
 	uint32_t block_capacity;
@@ -308,6 +385,33 @@ struct vm_jit_ir {
  * runs together: the last block may take it past.
  */
 #define VM_JIT_IR_WALK_MOST	(1U << 21)
+
+/* One value and the check of its kind that a block made. */
+struct vm_jit_ir_checked {
+	uint32_t value;		/* the node checked */
+	uint32_t check;		/* its CHECK_INT32 or CHECK_NUMBER */
+};
+
+/*
+ * What the specialization of one graph works with while the builder turns the
+ * instructions into nodes (ir-type.c).  The builder keeps it and its table,
+ * and empties the table at each block's start: a value is checked once in a
+ * block.
+ */
+struct vm_jit_ir_typing {
+	struct vm_jit_ir *graph;
+	const struct vm_jit_ir_types *types;
+	struct vm_jit_ir_checked *checked;
+	uint32_t checked_count;
+	uint32_t checked_room;
+};
+
+/* What an instruction's record makes of it: the typed operation and how its operands reach it. */
+struct vm_jit_ir_plan {
+	uint32_t operation;	/* the typed operation's enum vm_jit_ir_op, VM_JIT_IR_NOTHING when it stays generic */
+	uint32_t wrap;		/* 1 when the operands of a bit operator are brought to int32 as ECMAScript does */
+	uint32_t swapped;	/* 1 when the operands change places: > and >= are < and <= */
+};
 
 /* What a check found. */
 struct vm_jit_ir_report {
@@ -370,10 +474,27 @@ int vm_jit_ir_add_state(struct vm_jit_ir *graph, uint32_t pc, uint32_t count, ui
 int vm_jit_ir_add_outs(struct vm_jit_ir *graph, uint32_t block, uint32_t count);
 int vm_jit_ir_link_preds(struct vm_jit_ir *graph);
 void vm_jit_ir_unlink(struct vm_jit_ir *graph, uint32_t node);
+void vm_jit_ir_move_before(struct vm_jit_ir *graph, uint32_t node, uint32_t before);
 void vm_jit_ir_dominators(struct vm_jit_ir *graph);
 
-/* The graph of one entry of a unit (ir-build.c). */
-int vm_jit_ir_build(struct vm_jit_ir *graph, struct vm_jit_flow *flow, uint32_t pc, uint32_t kind);
+/* The graph of one entry of a unit, specialized when types is not NULL (ir-build.c). */
+int vm_jit_ir_build(struct vm_jit_ir *graph, struct vm_jit_flow *flow, uint32_t pc, uint32_t kind, const struct vm_jit_ir_types *types);
+
+/*
+ * The specialization by the numbers' types (ir-type.c).  vm_jit_ir_plan says
+ * what the instruction at pc becomes with the registers' values as they are;
+ * vm_jit_ir_specialize then adds the nodes of a planned one, whose exits take
+ * state, and gives its result.  vm_jit_ir_truth gives the truth a conditional
+ * jump takes of a value, and vm_jit_ir_type_finish types the phis, folds the
+ * checks on them and takes out the typed nodes nothing needs.  The adding
+ * ones return 0, ENOMEM or E2BIG.
+ */
+void vm_jit_ir_plan(const struct vm_jit_ir_typing *typing, uint32_t pc, const uint32_t *current, struct vm_jit_ir_plan *plan);
+int vm_jit_ir_specialize(struct vm_jit_ir_typing *typing, uint32_t block, uint32_t pc, const uint32_t *current,
+			 const struct vm_jit_ir_plan *plan, uint32_t state, uint32_t *value);
+int vm_jit_ir_truth(struct vm_jit_ir_typing *typing, uint32_t block, uint32_t pc, uint32_t value, uint32_t *truth);
+int vm_jit_ir_type_finish(struct vm_jit_ir *graph, struct wb_arena *arena);
+int vm_jit_ir_removable(const struct vm_jit_ir *graph, uint32_t node);
 
 /*
  * The checks (ir-verify.c) and the walk of a graph beside its unit's

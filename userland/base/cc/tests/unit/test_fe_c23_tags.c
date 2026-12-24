@@ -798,10 +798,14 @@ test_tag_self_reference(void)
 static void
 test_enum_regression_c17(void)
 {
-	/* An enumeration of int values is int-sized and its constants are int. */
+	/* An enumeration of int values is int-sized and its constants are int; its type is unsigned int, or int when a value is negative. */
 	check_run_std("enum E { A, B = 5, C };\nint main(void) { return sizeof(enum E) * 10 + C; }\n", FE_STD_C17, 46);
 	check_run_std("enum E { A, B = 5, C };\nint main(void) { return _Generic(A, int: 1, default: 2); }\n", FE_STD_C17, 1);
-	check_run_std("enum E { A, B = 5, C };\nint main(void) { return _Generic((enum E)0, int: 1, default: 2); }\n", FE_STD_C17, 1);
+	check_run_std("enum E { A, B = 5, C };\nint main(void) { return _Generic((enum E)0, unsigned int: 1, default: 2); }\n", FE_STD_C17, 1);
+	check_run_std("enum E { A, B = 5, C };\nint main(void) { return _Generic((enum E)0, unsigned int: 1, default: 2); }\n", FE_STD_C23, 1);
+	check_run_std("enum E { A, B };\nunsigned int f(enum E *e) { unsigned int *p = e; return *p; }\nint main(void) { enum E e = B; e -= 2; return e > 0 && f(&e) > 5; }\n", FE_STD_C17, 1);
+	check_run_std("enum E { A = -1, B };\nint main(void) { return _Generic((enum E)0, int: 1, default: 2); }\n", FE_STD_C17, 1);
+	check_run_std("enum E { A = -1, B };\nint main(void) { return _Generic((enum E)0, int: 1, default: 2); }\n", FE_STD_C23, 1);
 	check_run_std("enum E { A = -1, B };\nint main(void) { return A + B; }\n", FE_STD_C17, 255);
 
 	/* A value out of int's range is an error, and so is the step past INT_MAX. */

@@ -707,8 +707,7 @@ fe_type_is_signed(
  *
  * Values referenced: [AAPCS64] "Enumerated types" (an enumeration is an
  * unsigned int unless it has a negative enumerator); gcc and clang give a C
- * enumeration with no negative enumerator the type unsigned int for the
- * bit-field.  The enumeration's type stays int everywhere else.
+ * enumeration with no negative enumerator the type unsigned int.
  */
 int
 fe_type_bitfield_signed(

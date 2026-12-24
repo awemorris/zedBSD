@@ -15,18 +15,17 @@
  * register from one instruction to the next but the four the entry sets, so
  * every instruction's head is a place to enter at and to leave from.  An
  * instruction with no template, and a case its template does not take, is run
- * by its own function (vm_jit_op) with its operands as arguments, or by
- * vm_jit_helper_step for one without, called from the code, which goes on at
- * the next instruction; the instructions that move the pc or change the frame
- * (vm_jit_step_leaves) are left to interpreter_step, with run->pc at the
- * instruction.
+ * by its own function (vm_jit_op) with its operands as arguments, called from
+ * the code, which goes on where its status says: at the next instruction, at
+ * the jump's target, or out to the loop.  Only the stress of the tests leaves
+ * an instruction to interpreter_step, with run->pc at it.
  *
  * The rules every template keeps:
  *
  * - Its fast path takes a part of the cases interpreter_loop finishes itself
  *   and gives the same value, bit for bit; every other case goes to a cold
  *   path from vm_jit_bl_slow before anything was written to the frame or the
- *   heap, for the helper runs the whole instruction again.
+ *   heap, for the instruction's function runs the whole instruction again.
  * - The result is a boxed value in the frame's register; what is written to a
  *   cell has its write barrier.
  * - A C function that may throw, collect or run script is called with
@@ -74,21 +73,20 @@
 /* The first of the unit's own entries. */
 #define VM_JIT_K_UNIT		10U
 
-/* The C functions machine code calls, by number: an opcode's own function is its opcode, the helpers follow. */
-#define VM_JIT_C_STEP		(VM_OPCODE_COUNT + 0U)	/* vm_jit_helper_step (step_hist: vm_jit_observe_step_inside) */
-#define VM_JIT_C_TRUTH		(VM_OPCODE_COUNT + 1U)	/* vm_to_boolean */
-#define VM_JIT_C_STRICT_EQ	(VM_OPCODE_COUNT + 2U)	/* vm_strict_equals */
-#define VM_JIT_C_BARRIER	(VM_OPCODE_COUNT + 3U)	/* a cell's write barrier */
-#define VM_JIT_C_ENTER		(VM_OPCODE_COUNT + 4U)	/* a unit's entry */
-#define VM_JIT_C_TALLY		(VM_OPCODE_COUNT + 5U)	/* the counts of the tests */
-#define VM_JIT_C_COUNT		(VM_OPCODE_COUNT + 6U)
+/* The C functions machine code calls, by number: an opcode's own function is its opcode, the others follow. */
+#define VM_JIT_C_TRUTH		(VM_OPCODE_COUNT + 0U)	/* vm_to_boolean */
+#define VM_JIT_C_STRICT_EQ	(VM_OPCODE_COUNT + 1U)	/* vm_strict_equals */
+#define VM_JIT_C_BARRIER	(VM_OPCODE_COUNT + 2U)	/* a cell's write barrier */
+#define VM_JIT_C_ENTER		(VM_OPCODE_COUNT + 3U)	/* a unit's entry */
+#define VM_JIT_C_TALLY		(VM_OPCODE_COUNT + 4U)	/* the counts of the tests */
+#define VM_JIT_C_COUNT		(VM_OPCODE_COUNT + 5U)
 
 /* What a template did with an instruction. */
 #define VM_JIT_BL_DONE		0	/* emitted: it falls through to the next instruction or jumps */
-#define VM_JIT_BL_STEP		1	/* nothing emitted: the instruction is the helper's or the step's */
+#define VM_JIT_BL_STEP		1	/* nothing emitted: the instruction is its function's, or the step's */
 
 /* The kinds of a cold path. */
-#define VM_JIT_BL_SLOW_STEP	0U	/* the helper runs the instruction, then the next one */
+#define VM_JIT_BL_SLOW_STEP	0U	/* the instruction's function runs it, then the next one */
 
 /*
  * The most bytes one template and one cold path may write, by which the
@@ -177,7 +175,6 @@ int vm_jit_baseline_compile(struct vm_heap *heap, struct vm_code *code, unsigned
 /* What the tests and the tools see of the machine code (jit-observe.c). */
 void vm_jit_observe_placed(struct vm_heap *heap, const struct vm_code *code, const struct vm_jit_baseline *baseline);
 void vm_jit_observe_step(struct vm_heap *heap, uint32_t opcode);
-int vm_jit_observe_step_inside(struct interpreter *run);
 void vm_jit_observe_inside(struct interpreter *run);
 
 /* What the templates share (baseline.c). */
@@ -186,9 +183,9 @@ void vm_jit_observe_inside(struct interpreter *run);
 void vm_jit_bl_helper(struct vm_jit_bl *bl, uint32_t pc, uint32_t index, uint32_t count, const struct vm_masm_arg *args);
 /* Calls a C function that does none of these; its result is in RET. */
 void vm_jit_bl_helper_plain(struct vm_jit_bl *bl, uint32_t index, uint32_t count, const struct vm_masm_arg *args);
-/* Has the instruction at pc run by its own function, or by vm_jit_helper_step. */
+/* Has the instruction at pc run by its own function. */
 void vm_jit_bl_step(struct vm_jit_bl *bl, uint32_t pc);
-/* A cold path that has the helper run the instruction at pc and goes on at the next one. */
+/* A cold path that has the instruction at pc run by its own function and goes on at the next one. */
 vm_masm_label vm_jit_bl_slow(struct vm_jit_bl *bl, uint32_t pc);
 /* The label that leaves with RET as the status: one of each island. */
 vm_masm_label vm_jit_bl_exit_ret(struct vm_jit_bl *bl);

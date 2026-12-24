@@ -123,6 +123,7 @@ static int software_items(const struct paint_list *list, struct text_system *tex
 static void software_group_split(const struct paint_bitmap *dark, const struct paint_bitmap *light, int first_x, int first_y, int width, int height, float *pixels, float *alpha);
 static int software_group_single(const struct paint_list *list, size_t start, size_t end, uint32_t *color);
 static int software_group_front(const struct paint_list *fronts, struct text_system *text, const struct paint_scroll *scroll, struct paint_video_state *video, int width, int height, float *colors);
+static float software_mask_join(int composite, float layer, float under);
 static int software_group_turned(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, const struct paint_bitmap *bitmap, const struct paint_clip *clip, const struct paint_video_state *video, int *first_x, int *first_y, int *width, int *height, float **colors, float **coverage, int *flat);
 static int software_group(const struct paint_list *list, struct text_system *text, size_t start, size_t end, const struct paint_scroll *scroll, struct paint_bitmap *bitmap, const struct paint_clip *clip, const struct paint_video_state *video, struct software_memo *memo);
 static void software_group_over(struct paint_bitmap *bitmap, int first_x, int first_y, int width, int height, const float *pixels, const float *alpha);
@@ -1557,7 +1558,8 @@ software_group_front(
 /*
  * Covers a group's alpha (a width by a height pixels) by its mask: the mask's items are drawn in white over black
  * (their alpha is how much shows), and each pixel's alpha is multiplied by how white it is.  A mask of no items shows
- * nothing.
+ * nothing.  A mask whose items are marked as layers has each layer drawn apart, from the bottom one, and joined onto
+ * those under it by its operator; a layer of luminance keeps its colors, and covers by how bright they are.
  */
 static int
 software_group_mask(
@@ -1570,21 +1572,112 @@ software_group_mask(
 	float *alpha)
 {
 	struct paint_bitmap cover;
+	const struct paint_item *item;
+	float *joined;
+	float layer;
+	uint32_t pixel;
+	size_t first;
+	size_t next;
+	int composite;
+	int luminance;
 	int index;
 	int error;
 
+	/* The picture the mask is drawn on. */
 	error = paint_bitmap_create(&cover, width, height);
 	if (error != 0)
 		return error;
-	for (index = 0; index < width * height; index++)
-		cover.pixels[index] = 0xff000000U;
-	error = software_items(masks, text, 0, masks->items.count, scroll, &cover, video, NULL, NULL);
+
+	/* Finds the mark of the bottom layer (none: the items are the mask as they are). */
+	for (first = 0; first < masks->items.count; first++) {
+		item = wb_vector_at(&masks->items, first);
+		if (item->mask_layer != 0)
+			break;
+	}
+
+	/* A mask of no layers marked is drawn whole. */
+	if (first == masks->items.count) {
+		for (index = 0; index < width * height; index++)
+			cover.pixels[index] = 0xff000000U;
+		error = software_items(masks, text, 0, masks->items.count, scroll, &cover, video, NULL, NULL);
+		if (error == 0) {
+			for (index = 0; index < width * height; index++)
+				alpha[index] *= (float)((cover.pixels[index] >> 16) & 0xffU) / 255.0f;
+		}
+		paint_bitmap_release(&cover);
+		return error;
+	}
+
+	/* How much the layers joined so far show of each pixel: nothing before the bottom one. */
+	joined = calloc((size_t)width * (size_t)height, sizeof(*joined));
+	if (joined == NULL) {
+		paint_bitmap_release(&cover);
+		return ENOMEM;
+	}
+
+	/* Each layer from its mark: its items, up to the next mark, drawn over black and joined onto those before. */
+	error = 0;
+	while (first < masks->items.count && error == 0) {
+		item = wb_vector_at(&masks->items, first);
+		composite = item->mask_layer - 1;
+		luminance = item->mask_luminance;
+		for (next = first + 1; next < masks->items.count; next++) {
+			item = wb_vector_at(&masks->items, next);
+			if (item->mask_layer != 0)
+				break;
+		}
+		for (index = 0; index < width * height; index++)
+			cover.pixels[index] = 0xff000000U;
+		error = software_items(masks, text, first + 1, next, scroll, &cover, video, NULL, NULL);
+
+		/* A layer of alpha is white over black, so any channel is its coverage; one of luminance has colors. */
+		for (index = 0; error == 0 && index < width * height; index++) {
+			pixel = cover.pixels[index];
+			layer = (float)((pixel >> 16) & 0xffU);
+			if (luminance)
+				layer = 0.2125f * layer + 0.7154f * (float)((pixel >> 8) & 0xffU) + 0.0721f * (float)(pixel & 0xffU);
+			joined[index] = software_mask_join(composite, layer / 255.0f, joined[index]);
+		}
+		first = next;
+	}
+
+	/* The group shows what the layers joined show. */
 	if (error == 0) {
 		for (index = 0; index < width * height; index++)
-			alpha[index] *= (float)((cover.pixels[index] >> 16) & 0xffU) / 255.0f;
+			alpha[index] *= joined[index];
 	}
+	free(joined);
 	paint_bitmap_release(&cover);
 	return error;
+}
+
+/*
+ * Joins the coverage of a mask's layer onto that of the layers under it (under), by the layer's operator (enum
+ * css_mask_composite).  https://drafts.csswg.org/css-masking-1/#the-mask-composite
+ */
+static float
+software_mask_join(
+	int composite,
+	float layer,
+	float under)
+{
+	/* The operators but add. */
+	switch (composite) {
+	case CSS_MASK_SUBTRACT:
+		/* The layer where those under it do not show. */
+		return layer * (1.0f - under);
+	case CSS_MASK_INTERSECT:
+		/* Where both show. */
+		return layer * under;
+	case CSS_MASK_EXCLUDE:
+		/* Where one of them shows and the other does not. */
+		return layer * (1.0f - under) + under * (1.0f - layer);
+	default:
+		break;
+	}
+
+	/* The layer over those under it (add). */
+	return layer + under - layer * under;
 }
 
 /*

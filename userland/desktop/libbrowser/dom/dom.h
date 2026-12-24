@@ -571,6 +571,11 @@ struct dom_element {
 	int constructing_entry_list;
 	/* An image's load is watched for its load or error event once its source is first seen (not again while a new one waits to come near the viewport). */
 	int image_watched;
+	/*
+	 * The location (its hash, with the CORS mode) of the picture an <img> last took while no img-src policy governed its
+	 * document, which a policy that comes later leaves it; 0 for none, and once the element goes to another document.
+	 */
+	uint32_t image_ungoverned;
 	/* An <img> with loading=lazy that came into view once (or was told to load): it no longer waits for it. */
 	int image_lazy_released;
 	/* The document generation just after the element was last made to choose its picture again by a change around it (a picture's source or its own going in), so that one change does it once. */

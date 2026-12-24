@@ -123,6 +123,8 @@ The object is not unloaded by
 .TP
 .B RTLD_NOLOAD
 Do not load the object; succeed only if it is already loaded.
+An object is found under any path or link that leads to the file it was loaded
+from.
 With
 .BR RTLD_GLOBAL ,
 it puts the loaded object into the global scope.

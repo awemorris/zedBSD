@@ -270,6 +270,10 @@ struct bind_timer {
 	int own;
 };
 
+/* How a timer is started (bind_timer_start): as one of the browser's own scripts, whose numbers are apart from the page's, and to run again each period. */
+#define BIND_TIMER_OWN		0x1U
+#define BIND_TIMER_REPEAT	0x2U
+
 /* Window-owned C style storage and parser/request state use private definitions. */
 struct bind_style_context;
 
@@ -1352,7 +1356,7 @@ void bind_window_follow_page_clock(struct bind_window *window);
 struct bind_window *bind_window_frame_parent(struct bind_window *window);
 /* The generation of what the window's observers measure (its document's and those of the other documents their roots are in). */
 uint32_t bind_observer_generation(struct bind_window *window);
-const char *bind_form_rules(const struct bind_window *source, const char *url);
+int bind_navigation_rules(const struct bind_window *source, const char *url, char **rules);
 int bind_form_post_take(struct bind_window *source, const char *url, struct bind_post **post);
 int bind_frame_navigate(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *location, size_t length, const char *rules,
     const struct bind_post *post, int *started);
@@ -2052,6 +2056,14 @@ void bind_timers_trace(struct vm_heap *heap, struct bind_window *window);
 void bind_timers_drop(struct bind_window *window);
 /* Adds a timer to the window's queue; one of the browser's own tasks has the number 0. */
 int bind_timer_push(struct bind_window *window, const struct bind_timer *timer);
+/*
+ * Starts a timer that calls a function (never a string, which the page's
+ * policy may not allow to run) after delay milliseconds: the page's, or one
+ * of the browser's own scripts (BIND_TIMER_OWN); stops one of the browser's
+ * own by its number.
+ */
+int bind_timer_start(struct vm_realm *realm, vm_value callback, double delay, unsigned flags);
+void bind_timer_stop(struct vm_realm *realm, uint32_t id);
 int bind_set_timeout(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_set_interval(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_clear_timer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

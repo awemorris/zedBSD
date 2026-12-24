@@ -134,6 +134,8 @@ enum page_media_route {
  */
 struct page_media {
 	struct dom_element *element;
+	/* Whether the element was in its document at the round before (page_media_process pauses one that left it). */
+	int connected;
 	char *location;
 	struct net_request *request;
 	unsigned char *bytes;
@@ -253,6 +255,7 @@ void media_element_select_run(struct page_media *media);
 void media_element_set_ready(struct page_media *media, int ready);
 int media_element_play(struct page_media *media);
 void media_element_pause(struct page_media *media);
+void media_element_pause_steps(struct page_media *media);
 void media_element_seek(struct page_media *media, double seconds, int internal);
 void media_element_queue(struct page_media *media, const char *type);
 void media_element_settle(struct page_media *media, const char *exception);

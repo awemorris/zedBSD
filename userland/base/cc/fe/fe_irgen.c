@@ -2590,9 +2590,9 @@ gen_convert(
 		}
 	}
 
-	/* A cast or conversion to void evaluates its operand and keeps nothing. */
+	/* A cast or conversion to void evaluates its operand as an expression statement does, a volatile object being read, and keeps nothing. */
 	if (expr->type->kind == FE_TY_VOID) {
-		status = fe_irgen_expr(gen, expr->left, &operand);
+		status = gen_expression_statement(gen, expr->left);
 		if (status != 0)
 			return -1;
 
@@ -4038,7 +4038,8 @@ bitfield_write(
  *
  * A volatile scalar object named alone is still read once, because reading
  * it is an access the program asked for (C90 6.5.3); an atomic one is read
- * by an atomic load.
+ * by an atomic load, and a volatile structure or union is copied to a
+ * temporary.
  */
 static int
 gen_expression_statement(
@@ -4046,9 +4047,34 @@ gen_expression_statement(
 	const struct fe_expr *expr)
 {
 	struct fe_value value;
+	struct ir_operand copy;
+	struct ir_operand source;
+	uint64_t size;
+	unsigned align;
+	uint32_t slot;
 	int is_volatile;
 	int is_scalar;
 	int status;
+
+	/* An lvalue of a volatile structure or union is copied to a temporary for the access; one of an incomplete type has no size to read. */
+	if (expr->is_lvalue != 0 &&
+	    (expr->type->kind == FE_TY_STRUCT || expr->type->kind == FE_TY_UNION) &&
+	    expr->type->record->complete != 0) {
+		is_volatile = lvalue_is_volatile(expr);
+		if (is_volatile != 0) {
+			status = fe_irgen_expr(gen, expr, &value);
+			if (status != 0)
+				return -1;
+
+			size = fe_type_size(gen->ctx, expr->type, &expr->loc);
+			align = fe_type_align(gen->ctx, expr->type);
+			slot = temporary_slot(gen, size, align);
+			copy = emit_slot_address(gen, slot);
+			source = address_operand(gen, &value);
+			copy_aggregate(gen, copy, source, size, copy_align(align, value.align, 0), 1);
+			return 0;
+		}
+	}
 
 	/* An lvalue of a volatile or an atomic scalar is loaded for the access. */
 	is_volatile = 0;
