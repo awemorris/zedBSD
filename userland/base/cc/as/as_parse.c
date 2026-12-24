@@ -377,6 +377,10 @@ as_add_fixup(
 		/* A target that names the label itself in a relocation needs it in the symbol table. */
 		if ((fixup->flags & AS_FIXUP_KEEP_SYMBOL) != 0)
 			symbol->keep = 1;
+
+		/* An offset from the label, or a difference, may end as the addend of the relocation. */
+		if (fixup->expr.value != 0 || fixup->expr.minus_symbol != 0)
+			symbol->offset_used = 1;
 	}
 	if (fixup->expr.minus_symbol != 0) {
 		symbol = zc_vec_at(&ctx->symbols, fixup->expr.minus_symbol - 1);
