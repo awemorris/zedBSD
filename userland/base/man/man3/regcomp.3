@@ -207,31 +207,31 @@ there is nothing to free.
 returns 0 on success.
 On failure it returns one of these codes and frees what it allocated:
 .B REG_BADPAT
-(invalid pattern),
+(invalid regular expression),
 .B REG_ECOLLATE
-(unknown collating element),
+(invalid collating element),
 .B REG_ECTYPE
-(unknown character class),
+(invalid character class),
 .B REG_EESCAPE
-(trailing backslash),
+(the pattern ends in a backslash),
 .B REG_ESUBREG
-(invalid back-reference number),
+(no such group to refer back to),
 .B REG_EBRACK
-(unbalanced brackets),
+(unmatched bracket),
 .B REG_EPAREN
-(unbalanced parentheses),
+(unmatched parenthesis),
 .B REG_EBRACE
-(unbalanced braces),
+(unmatched brace),
 .B REG_BADBR
-(invalid contents of braces),
+(invalid repetition count),
 .B REG_ERANGE
-(invalid range in brackets),
+(invalid range),
 .B REG_ESPACE
 (out of memory, subexpressions and repetitions nested more than 255 deep,
 an expression that is too large once its bounded repetitions are written
 out, or a bracket expression with more than 64 collating elements),
 .B REG_BADRPT
-(invalid repetition).
+(a repetition without an operand).
 .PP
 .B regexec
 returns 0 if there is a match,
