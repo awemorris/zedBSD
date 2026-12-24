@@ -4522,8 +4522,9 @@ page_images_checkpoint(
 	int framed;
 	int error;
 
-	/* The images that came are decoded first, so that their events fire now. */
+	/* The images that came are decoded first, so that their events fire now; then the answers the PDF readers gave. */
 	images_decode_arrived(page, 0);
+	page_pdf_process(page);
 
 	/* Each watched element whose image is done, taken off the list before its listeners run. */
 	index = 0;
