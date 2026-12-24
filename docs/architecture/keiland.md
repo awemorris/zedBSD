@@ -753,8 +753,10 @@ One run of commands changes the pipeline at most 128 times, because a driver
 may hold a bounded number of draws in one render (PowerVR 512) and go on in
 another, which stores and loads every tile. Past that the rest is drawn by
 the long shader, except for the blurred shadows, the glyphs that show an
-image, and the large images, which keep their ways and pieces whatever the
-count.
+image, and the images of 65536 pixels (256 by 256) or more, which keep their
+ways and pieces whatever the count. Few of those are seen at once; a smaller
+image takes the short way or pieces only under the limit, so that a page of
+many small ones does not make many times the draws.
 
 ### Groups
 
