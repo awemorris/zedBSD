@@ -1404,9 +1404,9 @@ void page_deferred_release(struct page_modules *m);
 int page_frame_script_run(struct page *page, struct bind_window *window, struct dom_element *script, const struct vm_string *src, int *failed);
 int page_parse_abort(struct page *page);
 void page_scripts_abort(struct page *page);
-/* Runs the parser-inserted async scripts that waited for the parse to end, and tells whether one has yet to run (script.c). */
+/* Runs the parser-inserted async scripts that waited for the parse to end, and tells whether a document still waits for a script (script.c). */
 int page_scripts_run_ready(struct page *page);
-int page_scripts_pending(const struct page *page);
+int page_scripts_pending(const struct page *page, const struct dom_document *document);
 /* The scripts that came and are prepared on a parse thread before they run: whether there is one, whether one is ready to run, and the run of those that are (script.c). */
 int page_scripts_preparing(const struct page *page);
 int page_scripts_prepared_ready(const struct page *page);
