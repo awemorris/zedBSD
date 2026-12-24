@@ -79,7 +79,7 @@ struct ir_mode_unit {
 /* The names of the rules in the order of enum vm_jit_ir_rule. */
 static const char *const ir_mode_rules[] = {
 	"ID", "EDGE", "BLOCK", "REPR", "DOMINATE", "STATE", "ORDER", "POINTER", "ARITY", "SHAPE", "FLOW",
-	"BUILD", "PHI", "LIST", "LIVE", "ARG", "FRAME", "PATH"
+	"BUILD", "PHI", "LIST", "LIVE", "ARG", "FRAME", "PATH", "CHECKS"
 };
 
 _Static_assert(sizeof(ir_mode_rules) / sizeof(ir_mode_rules[0]) == VM_JIT_IR_RULE_COUNT,
@@ -334,7 +334,7 @@ ir_mode_graph(
 	int status;
 
 	/* The graph. */
-	status = vm_jit_ir_build(&graph, &unit->flow, pc, kind);
+	status = vm_jit_ir_build(&graph, &unit->flow, pc, kind, NULL);
 	if (status != 0) {
 		ir_mode_failed(unit, status, pc);
 		return;

@@ -11,9 +11,11 @@
  * vm_jit_ir_verify counts, rule by rule, what is wrong with a graph: its ids
  * and lists, its edges, the order of its blocks' nodes, the kinds of the
  * values its nodes hold and take, the dominance of the definitions over their uses,
- * the states of the nodes that may leave the compiled code, and the number of
- * each instruction's arguments.  vm_jit_flow_verify counts the sets of a
- * flow that are not the fixed point of the liveness.
+ * the states of the nodes that may leave the compiled code, that no exit comes
+ * after an instruction's effect, the number of each node's arguments, and that
+ * every check of a boxed value is there unless the typing of the phis made it
+ * needless.  vm_jit_flow_verify counts the sets of a flow that are not the
+ * fixed point of the liveness.
  *
  * Nothing here takes what the maker of the graph or of the flow computed on
  * trust where it can be worked out again: the dominators are found with sets
@@ -26,6 +28,7 @@
  */
 
 #include "vm/jit/ir.h"
+#include "vm/jit/typed.h"
 #include "vm/bytecode.h"
 
 #include <errno.h>
@@ -67,7 +70,10 @@ static uint32_t ir_verify_successors(uint32_t op);
 static int ir_verify_ends(uint32_t op);
 static void ir_verify_values(struct ir_verify *verify);
 static void ir_verify_node_values(struct ir_verify *verify, uint32_t block, uint32_t node);
-static uint32_t ir_verify_repr(const struct vm_jit_ir_node *node);
+static const struct vm_jit_typed *ir_verify_typed(uint32_t op);
+static int ir_verify_held(uint32_t repr);
+static int ir_verify_own_repr(const struct vm_jit_ir_node *node);
+static int ir_verify_argument_repr(const struct vm_jit_ir_node *made, uint32_t index, uint32_t repr);
 static int ir_verify_projection(const struct vm_jit_ir *graph, uint32_t block, uint32_t node);
 static void ir_verify_entry_values(struct ir_verify *verify, uint32_t first, uint32_t count, uint32_t block,
 				   uint32_t node, uint32_t pc);
@@ -84,6 +90,8 @@ static void ir_verify_state(struct ir_verify *verify, uint32_t block, uint32_t n
 static const uint32_t *ir_verify_before(struct ir_verify *verify, uint32_t flow_block, uint32_t pc);
 static int ir_verify_set_matches(const struct vm_jit_ir *graph, uint32_t first, uint32_t count, const uint32_t *set);
 static void ir_verify_arity(struct ir_verify *verify);
+static void ir_verify_order(struct ir_verify *verify);
+static void ir_verify_checks(struct ir_verify *verify);
 static int ir_verify_entry_of_graph(const struct vm_jit_ir *graph);
 static int ir_verify_block_place(const struct vm_jit_ir *graph, uint32_t id);
 static int ir_verify_aux(const struct vm_jit_ir *graph, const struct vm_jit_ir_node *node);
@@ -175,7 +183,7 @@ vm_jit_ir_verify(
 			ir_verify_edges(&verify);
 	}
 
-	/* The rest: the blocks' order, the values, the dominators, the states and the arguments. */
+	/* The rest: the blocks' order, the values, the dominators, the states, the arguments and the exits. */
 	if (error == 0 && report->total == before) {
 		ir_verify_blocks(&verify);
 		ir_verify_values(&verify);
@@ -185,6 +193,8 @@ vm_jit_ir_verify(
 			ir_verify_dominance(&verify);
 			ir_verify_states(&verify);
 			ir_verify_arity(&verify);
+			ir_verify_order(&verify);
+			ir_verify_checks(&verify);
 		}
 	}
 
@@ -418,9 +428,11 @@ ir_verify_node_ids(
 	graph = verify->graph;
 	made = &graph->nodes[node];
 
-	/* Its operation. */
+	/* Its operation; a box is never a node, since the frame's writes box their values. */
 	good = 1;
 	if (made->op == VM_JIT_IR_NOTHING || made->op >= VM_JIT_IR_OP_COUNT)
+		good = 0;
+	if (made->op >= VM_JIT_IR_BOX_INT32 && made->op <= VM_JIT_IR_BOX_DOUBLE)
 		good = 0;
 
 	/* Its instruction. */
@@ -823,10 +835,10 @@ ir_verify_values(
 }
 
 /*
- * The rule REPR for one node: its own value is of the kind its operation
- * holds, a PROJ is of one of its two shapes, and each of its arguments has a
- * value held boxed (a phi's as the phi holds its own); only the result of a
- * for-in or for-of step is taken from the step's node, which has none.
+ * The rule REPR for one node: its own value is of a kind its operation can
+ * hold, a PROJ is of one of its two shapes, and each of its arguments is of a
+ * kind its place takes; only the result of a for-in or for-of step is taken
+ * from the step's node, which has none.
  */
 static void
 ir_verify_node_values(
@@ -839,14 +851,14 @@ ir_verify_node_values(
 	const struct vm_jit_ir_node *argument;
 	const struct vm_jit_ir_state *state;
 	uint32_t index;
-	uint32_t repr;
 	int shaped;
+	int good;
 
 	/* What the node holds itself. */
 	graph = verify->graph;
 	made = &graph->nodes[node];
-	repr = ir_verify_repr(made);
-	if (made->repr != repr)
+	good = ir_verify_own_repr(made);
+	if (!good)
 		vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_REPR, block, node, made->pc);
 
 	/* A PROJ takes a second result or a step's next value. */
@@ -863,10 +875,8 @@ ir_verify_node_values(
 		    made->aux == 0U &&
 		    argument->op == VM_JIT_IR_NEXT)
 			continue;
-		repr = VM_JIT_REPR_BOXED;
-		if (made->op == VM_JIT_IR_PHI)
-			repr = made->repr;
-		if (argument->repr == VM_JIT_REPR_NONE || argument->repr != repr)
+		good = ir_verify_argument_repr(made, index, argument->repr);
+		if (!good)
 			vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_REPR, block, node, made->pc);
 	}
 
@@ -877,23 +887,148 @@ ir_verify_node_values(
 	}
 }
 
-/* Gives the kind of value a node of an operation holds itself. */
-static uint32_t
-ir_verify_repr(
+/* Gives the row of a typed operation's node, or NULL for every other node. */
+static const struct vm_jit_typed *
+ir_verify_typed(
+	uint32_t op)
+{
+	/* The one place that asks what is typed. */
+	return vm_jit_typed_op(op);
+}
+
+/* Tells whether a kind is one a value of a graph's upper level is held as. */
+static int
+ir_verify_held(
+	uint32_t repr)
+{
+	if (repr == VM_JIT_REPR_BOXED ||
+	    repr == VM_JIT_REPR_INT32 ||
+	    repr == VM_JIT_REPR_DOUBLE ||
+	    repr == VM_JIT_REPR_BOOL)
+		return 1;
+
+	/* No value, or the inside of the heap. */
+	return 0;
+}
+
+/*
+ * Tells whether a node holds its value as its operation can: a typed operation
+ * as its row says, a phi boxed or as the kind it was typed to, an int32
+ * constant boxed or as an int32, every other value boxed, and a node with no
+ * value as none.
+ */
+static int
+ir_verify_own_repr(
 	const struct vm_jit_ir_node *node)
 {
-	/* The values the frame, the unit and the other nodes give. */
+	const struct vm_jit_typed *typed;
+	uint32_t wanted;
+	int held;
+
+	/* A typed operation's row says. */
+	typed = ir_verify_typed(node->op);
+	if (typed != NULL) {
+		if (node->repr != typed->gives)
+			return 0;
+
+		/* As it gives. */
+		return 1;
+	}
+
+	/* A phi is held as any kind, a constant int32 as itself too. */
+	if (node->op == VM_JIT_IR_PHI) {
+		held = ir_verify_held(node->repr);
+		if (!held)
+			return 0;
+
+		/* A kind a phi holds. */
+		return 1;
+	}
+	if (node->op == VM_JIT_IR_INT && node->repr == VM_JIT_REPR_INT32)
+		return 1;
+
+	/* The values the frame, the unit and the other nodes give, then an instruction's result. */
+	wanted = VM_JIT_REPR_NONE;
 	if (node->op >= VM_JIT_IR_ENTRY && node->op <= VM_JIT_IR_PROJ)
-		return VM_JIT_REPR_BOXED;
+		wanted = VM_JIT_REPR_BOXED;
 
 	/* An instruction with a result, but a step, whose result its edge's PROJ has. */
 	if (node->op >= VM_JIT_IR_GENERIC && node->op <= VM_JIT_IR_LOOP) {
 		if (vm_jit_ir_opcodes[node->opcode].result != 0U)
-			return VM_JIT_REPR_BOXED;
+			wanted = VM_JIT_REPR_BOXED;
+	}
+	if (node->repr != wanted)
+		return 0;
+
+	/* Held as it should be. */
+	return 1;
+}
+
+/*
+ * Tells whether a node's argument of a kind is one its place takes.  A typed
+ * operation takes exactly what its row names.  A typed phi takes its own kind,
+ * or an int32 into a double.  A conditional jump takes a boxed value or a
+ * truth.  A boxed phi and an instruction take any kind, since what they keep
+ * is boxed when it is written to the frame.  Every other node takes a boxed
+ * value.
+ */
+static int
+ir_verify_argument_repr(
+	const struct vm_jit_ir_node *made,
+	uint32_t index,
+	uint32_t repr)
+{
+	const struct vm_jit_typed *typed;
+	int held;
+
+	/* A typed operation's operands; an argument more than it takes is ARITY's to count. */
+	typed = ir_verify_typed(made->op);
+	if (typed != NULL) {
+		if (index < typed->operands && repr != typed->takes[index])
+			return 0;
+
+		/* The kind the operand has. */
+		return 1;
 	}
 
-	/* The others have no value. */
-	return VM_JIT_REPR_NONE;
+	/* A typed phi's edges. */
+	if (made->op == VM_JIT_IR_PHI && made->repr != VM_JIT_REPR_BOXED) {
+		if (repr == made->repr)
+			return 1;
+		if (made->repr == VM_JIT_REPR_DOUBLE && repr == VM_JIT_REPR_INT32)
+			return 1;
+
+		/* Another kind. */
+		return 0;
+	}
+
+	/* A conditional jump. */
+	if (made->op == VM_JIT_IR_BRANCH) {
+		if (repr == VM_JIT_REPR_BOXED || repr == VM_JIT_REPR_BOOL)
+			return 1;
+
+		/* A number has no truth of its own here. */
+		return 0;
+	}
+
+	/* A boxed phi and the instructions. */
+	if (made->op == VM_JIT_IR_PHI ||
+	    (made->op >= VM_JIT_IR_GENERIC &&
+	     made->op <= VM_JIT_IR_LEAVE)) {
+		held = ir_verify_held(repr);
+		if (!held)
+			return 0;
+
+		/* A kind the frame's write can box. */
+		return 1;
+	}
+
+	/* The rest take what is boxed. */
+	if (repr != VM_JIT_REPR_BOXED)
+		return 0;
+
+	/* It is. */
+	return 1;
 }
 
 /*
@@ -1312,9 +1447,10 @@ ir_verify_states(
 }
 
 /*
- * The rule STATE: a node that may leave the compiled code has a state, and a
- * node's state is of its instruction, with exactly the registers alive before
- * it, in rising order.
+ * The rule STATE: a node that may leave the compiled code has a state, and in a
+ * specialized graph so has a generic instruction's node that writes a value;
+ * a node's state is of its instruction, with exactly the registers alive
+ * before it, in rising order.
  */
 static void
 ir_verify_state(
@@ -1327,13 +1463,24 @@ ir_verify_state(
 	const struct vm_jit_ir_state *state;
 	const uint32_t *set;
 	uint32_t marks;
+	int needed;
 	int good;
 
 	graph = verify->graph;
 	made = &graph->nodes[node];
 	if (made->state == VM_JIT_IR_NONE) {
+		needed = 0;
 		marks = vm_jit_ir_marks(made);
 		if ((marks & IR_VERIFY_LEAVES) != 0U)
+			needed = 1;
+
+		/* A specialized graph brings the frame up to a generic instruction's state before its write. */
+		if (graph->specialized != 0U &&
+		    made->op == VM_JIT_IR_GENERIC &&
+		    vm_jit_ir_opcodes[made->opcode].result != 0U)
+			needed = 1;
+
+		if (needed)
 			vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_STATE, block, node, made->pc);
 		return;
 	}
@@ -1430,13 +1577,17 @@ ir_verify_set_matches(
 	return 1;
 }
 
-/* The rule COUNT: each instruction's node has the arguments its instruction gives. */
+/*
+ * The rule ARITY: each instruction's node has the arguments its instruction
+ * gives, and each typed operation's node the operands of its row.
+ */
 static void
 ir_verify_arity(
 	struct ir_verify *verify)
 {
 	const struct vm_jit_ir *graph;
 	const struct vm_jit_ir_node *made;
+	const struct vm_jit_typed *typed;
 	uint32_t node;
 	uint32_t expected;
 
@@ -1448,7 +1599,10 @@ ir_verify_arity(
 		    made->op == VM_JIT_IR_PHI ||
 		    made->op == VM_JIT_IR_EXITS)
 			continue;
-		if (made->op == VM_JIT_IR_PROJ)
+		typed = ir_verify_typed(made->op);
+		if (typed != NULL)
+			expected = typed->operands;
+		else if (made->op == VM_JIT_IR_PROJ)
 			expected = 1;
 		else if (made->op < VM_JIT_IR_GENERIC || made->op == VM_JIT_IR_JUMP)
 			expected = 0;
@@ -1457,6 +1611,100 @@ ir_verify_arity(
 		if (made->arg_count != expected)
 			vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_ARITY, made->block, node, made->pc);
 	}
+}
+
+/*
+ * The rule ORDER: a node that leaves hands the unit to the interpreter at its
+ * instruction, which runs that instruction and those after it.  So in a
+ * block's list a node that may leave comes after no effect of its instruction
+ * or of a later one, and no effect comes after a node that may leave for a
+ * later instruction: the interpreter would do the first effect again and never
+ * do the second.
+ */
+static void
+ir_verify_order(
+	struct ir_verify *verify)
+{
+	const struct vm_jit_ir *graph;
+	const struct vm_jit_ir_node *made;
+	uint32_t id;
+	uint32_t node;
+	uint32_t effect_end;
+	uint32_t leave_end;
+	uint32_t marks;
+	uint32_t writes;
+	int effect;
+	int wrong;
+
+	/* Each block's list is taken by itself. */
+	graph = verify->graph;
+	for (id = 0; id < graph->block_count; id++) {
+		/* One past the greatest offset of an effect and of a node that may leave; 0 before the first. */
+		effect_end = 0;
+		leave_end = 0;
+
+		/* Node by node. */
+		for (node = graph->blocks[id].first; node != VM_JIT_IR_NONE; node = graph->nodes[node].next) {
+			made = &graph->nodes[node];
+			if (made->pc == VM_JIT_IR_NONE)
+				continue;
+			marks = vm_jit_ir_marks(made);
+			writes = vm_jit_ir_mem_writes(made);
+			effect = 0;
+			if ((marks & (VM_JIT_IR_SCRIPT | VM_JIT_IR_FRAME)) != 0U || writes != 0U)
+				effect = 1;
+
+			/* A node that may leave: no effect of its instruction or of a later one is done. */
+			wrong = 0;
+			if ((marks & VM_JIT_IR_EXIT) != 0U && made->pc < effect_end)
+				wrong = 1;
+
+			/* An effect: none of a later instruction is done, and nothing may have left for a later one. */
+			if (effect &&
+			    (made->pc + 1U < effect_end || made->pc + 1U < leave_end))
+				wrong = 1;
+			if (wrong)
+				vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_ORDER, id, node, made->pc);
+
+			/* What the nodes after it are held to. */
+			if ((marks & VM_JIT_IR_EXIT) != 0U && made->pc >= leave_end)
+				leave_end = made->pc + 1U;
+			if (effect && made->pc >= effect_end)
+				effect_end = made->pc + 1U;
+		}
+	}
+}
+
+/*
+ * The rule CHECKS: the checks of boxed values that are there are those made,
+ * less those the typing of the phis made needless.  A check of a boxed value
+ * stays whether its result is used or not.
+ */
+static void
+ir_verify_checks(
+	struct ir_verify *verify)
+{
+	const struct vm_jit_ir *graph;
+	const struct vm_jit_typed *typed;
+	uint32_t id;
+	uint32_t node;
+	uint32_t found;
+
+	/* Count the checks there are. */
+	graph = verify->graph;
+	found = 0;
+	for (id = 0; id < graph->block_count; id++) {
+		/* Node by node. */
+		for (node = graph->blocks[id].first; node != VM_JIT_IR_NONE; node = graph->nodes[node].next) {
+			typed = ir_verify_typed(graph->nodes[node].op);
+			if (typed != NULL && typed->takes[0] == VM_JIT_REPR_BOXED && typed->leaves != 0U)
+				found++;
+		}
+	}
+
+	/* As many as were made and not folded away. */
+	if (graph->checks_folded > graph->checks_made || found != graph->checks_made - graph->checks_folded)
+		vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_CHECKS, VM_JIT_IR_NONE, VM_JIT_IR_NONE, VM_JIT_IR_NONE);
 }
 
 /*

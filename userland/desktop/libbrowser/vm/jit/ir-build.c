@@ -21,6 +21,10 @@
  * comes in; then its instructions turn into nodes, with a state before each
  * that may leave.  The loops' phis get their arguments at the end, and the
  * phis that stand for one value alone are taken out again.
+ *
+ * With the types of the unit's numbers, the instructions on numbers turn into
+ * typed operations instead (ir-type.c), every instruction that writes a value
+ * gets a state, and the phis are typed once they all are there.
  */
 
 #include "vm/jit/ir.h"
@@ -43,6 +47,7 @@ struct ir_build {
 	uint32_t *graph_block;		/* by flow block: its block of the graph, NONE for those not reached */
 	uint32_t *current;		/* by register: its value now, NONE without */
 	uint32_t *rows;			/* the sets before each instruction of a block */
+	struct vm_jit_ir_typing typing;	/* the specialization's; its types are NULL for a graph without */
 };
 
 static int ir_build_graph(struct ir_build *build, uint32_t root);
@@ -56,6 +61,7 @@ static int ir_build_body(struct ir_build *build, uint32_t id);
 static int ir_build_instruction(struct ir_build *build, uint32_t id, uint32_t pc, const uint32_t *before);
 static int ir_build_plain(struct ir_build *build, uint32_t id, uint32_t pc);
 static int ir_build_general(struct ir_build *build, uint32_t id, uint32_t pc, const uint32_t *before);
+static int ir_build_typed(struct ir_build *build, uint32_t id, uint32_t pc, const uint32_t *before, int *done);
 static int ir_build_arguments(struct ir_build *build, uint32_t node, uint32_t pc);
 static int ir_build_state(struct ir_build *build, uint32_t pc, const uint32_t *before, uint32_t *state);
 static int ir_build_edge(struct ir_build *build, uint32_t id);
@@ -71,18 +77,20 @@ static uint32_t ir_set_count(const uint32_t *set, uint32_t words);
 /*
  * Makes the graph of the entry at pc, the head of a block the unit's first
  * instruction reaches; kind is VM_JIT_IR_ENTRY_CALL or _LOOP.  graph is
- * empty or not yet initialized.  Returns 0, ENOMEM, E2BIG when a table would
- * pass its limit, or EINVAL for a pc that is no such head or when the
- * liveness or the opcodes' table does not fit the unit.  On a failure the
- * graph is left empty.  The unit must be one vm_jit_ir_refusal takes, but
- * for its handlers, which are not followed.
+ * empty or not yet initialized.  With types, the instructions are specialized
+ * by them and the graph is not the builder's plain one (fresh is 0).  Returns
+ * 0, ENOMEM, E2BIG when a table would pass its limit, or EINVAL for a pc that
+ * is no such head or when the liveness or the opcodes' table does not fit the
+ * unit.  On a failure the graph is left empty.  The unit must be one
+ * vm_jit_ir_refusal takes, but for its handlers, which are not followed.
  */
 int
 vm_jit_ir_build(
 	struct vm_jit_ir *graph,
 	struct vm_jit_flow *flow,
 	uint32_t pc,
-	uint32_t kind)
+	uint32_t kind,
+	const struct vm_jit_ir_types *types)
 {
 	struct ir_build build;
 	uint32_t root;
@@ -108,6 +116,8 @@ vm_jit_ir_build(
 	memset(&build, 0, sizeof(build));
 	build.graph = graph;
 	build.flow = flow;
+	build.typing.graph = graph;
+	build.typing.types = types;
 	wb_arena_init(&build.arena, 0);
 	graph->flow = flow;
 	graph->entry_pc = pc;
@@ -119,8 +129,11 @@ vm_jit_ir_build(
 		return error;
 	}
 
-	/* Succeeded: the graph is as the builder made it. */
-	graph->fresh = 1;
+	/* Succeeded: the graph is as the builder made it, or specialized. */
+	if (types == NULL)
+		graph->fresh = 1;
+	else
+		graph->specialized = 1;
 	return 0;
 }
 
@@ -167,6 +180,13 @@ ir_build_graph(
 	error = ir_build_trivial_phis(build);
 	if (error != 0)
 		return error;
+
+	/* A specialized graph's phis are typed, and what that makes needless goes. */
+	if (build->typing.types != NULL) {
+		error = vm_jit_ir_type_finish(build->graph, &build->arena);
+		if (error != 0)
+			return error;
+	}
 	vm_jit_ir_dominators(build->graph);
 
 	/* Succeeded: the graph is made. */
@@ -204,6 +224,15 @@ ir_build_tables(
 	build->rows = wb_arena_alloc(&build->arena, rows * sizeof(*build->rows));
 	if (build->rows == NULL)
 		return ENOMEM;
+
+	/* A block's instructions check at most two values each. */
+	if (build->typing.types != NULL) {
+		build->typing.checked_room = 2U * flow->insns_most + 2U;
+		build->typing.checked = wb_arena_alloc(&build->arena,
+						       (size_t)build->typing.checked_room * sizeof(*build->typing.checked));
+		if (build->typing.checked == NULL)
+			return ENOMEM;
+	}
 
 	/* Succeeded: the tables have room. */
 	return 0;
@@ -522,6 +551,9 @@ ir_build_body(
 	code = build->flow->code;
 	vm_jit_flow_before(build->flow, found, build->rows);
 
+	/* No value is checked in this block yet. */
+	build->typing.checked_count = 0;
+
 	/* Instruction after instruction. */
 	pc = block->start;
 	for (index = 0; index < block->insns; index++) {
@@ -648,7 +680,19 @@ ir_build_general(
 	uint32_t operand;
 	uint32_t node;
 	uint32_t second;
+	uint32_t truth;
+	int leaves;
+	int done;
 	int error;
+
+	/* A specialized graph may make typed operations of it instead. */
+	if (build->typing.types != NULL) {
+		error = ir_build_typed(build, id, pc, before, &done);
+		if (error != 0)
+			return error;
+		if (done)
+			return 0;
+	}
 
 	/* What it reads, counted. */
 	words = build->flow->code->words;
@@ -664,10 +708,30 @@ ir_build_general(
 	if (info->range != 0U)
 		count += words[pc + info->range + 1U];
 
-	/* The state it leaves with, taken before it writes anything. */
+	/*
+	 * The state it leaves with, taken before it writes anything.  In a
+	 * specialized graph every instruction done generically that writes a
+	 * value has one, whatever its marks.
+	 */
 	state = VM_JIT_IR_NONE;
-	if ((info->marks & IR_LEAVES) != 0U) {
+	leaves = 0;
+	if ((info->marks & IR_LEAVES) != 0U)
+		leaves = 1;
+	if (build->typing.types != NULL && info->op == VM_JIT_IR_GENERIC && info->result != 0U)
+		leaves = 1;
+	if (leaves) {
 		error = ir_build_state(build, pc, before, &state);
+		if (error != 0)
+			return error;
+	}
+
+	/* A conditional jump of a specialized graph takes a number's truth, made before it. */
+	truth = VM_JIT_IR_NONE;
+	if (build->typing.types != NULL && info->op == VM_JIT_IR_BRANCH) {
+		operand = build->current[words[pc + 1U]];
+		if (operand == VM_JIT_IR_NONE)
+			return EINVAL;
+		error = vm_jit_ir_truth(&build->typing, id, pc, operand, &truth);
 		if (error != 0)
 			return error;
 	}
@@ -679,6 +743,8 @@ ir_build_general(
 	error = ir_build_arguments(build, node, pc);
 	if (error != 0)
 		return error;
+	if (truth != VM_JIT_IR_NONE)
+		build->graph->args[build->graph->nodes[node].args] = truth;
 	build->graph->nodes[node].state = state;
 	if (info->op == VM_JIT_IR_NEXT)
 		return 0;
@@ -701,6 +767,50 @@ ir_build_general(
 		build->current[words[pc + info->result]] = node;
 
 	/* Succeeded: the instruction's nodes are made. */
+	return 0;
+}
+
+/*
+ * Turns an instruction into typed operations when its record allows it: its
+ * state, the operations, and the result in its register.  done says whether it
+ * did; else the instruction is turned generically.
+ */
+static int
+ir_build_typed(
+	struct ir_build *build,
+	uint32_t id,
+	uint32_t pc,
+	const uint32_t *before,
+	int *done)
+{
+	struct vm_jit_ir_plan plan;
+	const uint32_t *words;
+	uint32_t opcode;
+	uint32_t state;
+	uint32_t value;
+	int error;
+
+	/* Only an instruction done generically may be typed. */
+	*done = 0;
+	words = build->flow->code->words;
+	opcode = words[pc];
+	if (vm_jit_ir_opcodes[opcode].op != VM_JIT_IR_GENERIC)
+		return 0;
+	vm_jit_ir_plan(&build->typing, pc, build->current, &plan);
+	if (plan.operation == VM_JIT_IR_NOTHING)
+		return 0;
+
+	/* Its state, then its nodes, all leaving to it. */
+	error = ir_build_state(build, pc, before, &state);
+	if (error != 0)
+		return error;
+	error = vm_jit_ir_specialize(&build->typing, id, pc, build->current, &plan, state, &value);
+	if (error != 0)
+		return error;
+	build->current[words[pc + vm_jit_ir_opcodes[opcode].result]] = value;
+
+	/* Succeeded: the instruction is typed. */
+	*done = 1;
 	return 0;
 }
 
@@ -954,7 +1064,10 @@ ir_build_loop_phis(
 /*
  * Takes out the phis that stand for one value besides themselves, and writes
  * that value wherever they were used.  The phis are gone over from the front
- * and from the back in turn until nothing changes.
+ * and from the back in turn until nothing changes.  A phi whose one value is
+ * typed stays: the instructions that used it were specialized while it was
+ * boxed, and the typing of the phis gives it that value's kind and folds or
+ * converts their checks.
  */
 static int
 ir_build_trivial_phis(
@@ -1003,7 +1116,7 @@ ir_build_trivial_phis(
 			error = ir_build_phi_value(graph, forward, node, &value);
 			if (error != 0)
 				return error;
-			if (value == node)
+			if (value == node || graph->nodes[value].repr != VM_JIT_REPR_BOXED)
 				continue;
 			forward[node] = value;
 			vm_jit_ir_unlink(graph, node);
