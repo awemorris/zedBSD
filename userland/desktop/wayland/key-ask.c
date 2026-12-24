@@ -731,10 +731,10 @@ key_ask_wake(
 	uint64_t view_due;
 	uint64_t now;
 
-	/* The waits for a window. */
+	/* The waits for a window; a failed client's wait is looked at no more, so it wakes nothing. */
 	due = UINT64_MAX;
 	for (request = key_ask_state.requests; request != NULL; request = request->next) {
-		if (request->stage == KEY_ASK_FRONT && request->wait_ms < due)
+		if (request->stage == KEY_ASK_FRONT && !request->object->client->fatal && request->wait_ms < due)
 			due = request->wait_ms;
 	}
 

@@ -673,7 +673,10 @@ What it does not protect against:
   the login screen.
 - The application's name shown is the program that was connected, not a proof
   of who asks.
-- A key that does not answer can delay a logout by about five seconds.
+- A key that does not answer can delay a logout by about five seconds: the
+  compositor waits one second for the keys' threads and then ends, but its
+  process is gone only when a write to the key has returned, which the USB
+  stack gives up on after five seconds.
 
 ## Shared account core
 
