@@ -14,6 +14,8 @@ mailx \- send and receive mail
 .SS Send Mode
 The message is the whole standard input, header fields not included. If standard input is a terminal, lines that begin with the escape character are command escapes (below), a line with only a period ends the message when \fBdot\fR or \fBignoreeof\fR is set, and the end of the input ends it. If standard input is not a terminal the escape character and the period have no meaning, so that a program whose output is mailed cannot run commands.
 .PP
+On a terminal an interrupt while the message is typed, or at the questions of \fBaskcc\fR and \fBaskbcc\fR, writes \fB(Interrupt \-\- one more to kill letter)\fR; a question is then asked again. A second interrupt with nothing typed between them drops the message: it is saved in the dead letter file if \fBsave\fR is set and it has a body, and the exit status is 1 (in Receive Mode, the prompt comes back). With \fBignore\fR set an interrupt writes \fB@\fR and drops only the line being typed.
+.PP
 An address is the login name of a user, optionally with \fB@localhost\fR or the name of this machine, in the form \fIuser\fR, \fIuser\fR\fB@\fR\fIhost\fR or \fIname\fR \fB<\fR\fIaddress\fR\fB>\fR. Mail to other machines is not supported: \fBmailx\fR writes \fBremote delivery is not supported\fR, sends nothing to anyone, and keeps the message in the dead letter file. A name that is an alias is replaced by what the alias names. A name given twice gets one copy.
 .PP
 The message has the fields \fBDate\fR, \fBFrom\fR, \fBTo\fR, \fBCc\fR (if there are copies) and \fBSubject\fR (if there is one). A newline in the subject or in an address is made a blank. \fBBcc\fR is not written. The message is handed to \fBmail\-deliver\fR(8), which writes the mailbox of each recipient; \fBmailx\fR itself is not set\-user\-ID. If the message cannot be delivered, it is saved in the dead letter file (the variable \fBsave\fR is set by default) and the exit status is 1.
@@ -271,6 +273,9 @@ The escape character.
 .TP
 \fBfolder\fR, \fBoutfolder\fR, \fBrecord\fR
 The directory of the folders, whether the record file is in it, and the file where each sent message is recorded. A name that begins with a plus sign is in \fBfolder\fR.
+.TP
+\fBignore\fR
+Do not let an interrupt drop the message being typed.
 .TP
 \fBmetoo\fR
 Keep the sender in the expansion of an alias.
