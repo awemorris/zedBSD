@@ -433,6 +433,8 @@
               var list = waiting, i;
               waiting = null;
               for (i = 0; i < list.length; i++) if (!list[i].done) settle(list[i]);
+              // A set first asked for after the page came to rest has not had its faces asked for by a layout yet.
+              hold();
               if (pending === 0) loaded();
             });
           });
@@ -461,21 +463,30 @@
           faceMembers(set, doc, begin, end);
           // Whether a face a layout of the document asked for, or a sheet that may name one, is on its way.
           var coming = function () { return fontsState(doc, 0) === 1; };
-          // Before a released ready is given again: the document is laid out as it is now (a geometry question does), so that
-          // the faces a change brought in are asked for; while one is on its way the set is loading, with a new ready.
-          var renew = function () {
-            var root;
-            if (release !== null || waiting !== null) return;
-            root = ROOT(doc);
-            if (root !== null) BOUNDS(root);
+          // Before ready is released or given again: the document is laid out as it is now (a geometry question does), so that
+          // the faces a change brought in are asked for; while one is on its way the set is loading.
+          var lay = function () {
+            // A layout that throws must not keep ready from being released: the faces asked for by then are still waited for.
+            try {
+              var root = ROOT(doc);
+              // A frame's new faces are declared by its first layout and asked for by the next.
+              if (root !== null) { BOUNDS(root); BOUNDS(root); }
+            } catch (e) {}
+          };
+          var hold = function () {
+            lay();
             if (!coming()) return;
             begin();
             watch(function () {
+              if (coming()) return false;
+              // A sheet that came may name faces only a layout asks for.
+              lay();
               if (coming()) return false;
               end();
               return true;
             });
           };
+          var renew = function () { if (release === null && waiting === null) hold(); };
           OBJECT_DEFINE_PROPERTY(set, 'ready', { __proto__: null, get: function () { renew(); return ready; }, enumerable: true, configurable: true });
           OBJECT_DEFINE_PROPERTY(set, 'status', { __proto__: null, get: function () { return loading || coming() ? 'loading' : 'loaded'; }, enumerable: false, configurable: true });
           // Whether a load() call is settled now (its faces in, or one failed); false while one is still on its way.
