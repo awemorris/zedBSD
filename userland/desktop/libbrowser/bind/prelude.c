@@ -5531,8 +5531,8 @@ prelude_navigation_judge(
 		if (status == 0 && !present) {
 			wb_buffer_init(&origin);
 			status = wb_buffer_printf(&origin,
-				"Unsafe attempt to initiate navigation for frame %s from frame with URL '%s'. The frame attempting navigation is neither "
-				"same-origin with the target, nor is it the target's parent or opener.",
+				"Navigation of the frame %s was refused: the frame with URL '%s' that asked for it is of another origin, "
+				"and is neither its parent nor its opener.",
 				wb_buffer_string(&target), window->navigator_url != NULL ? window->navigator_url : "");
 			if (status == 0) {
 				bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&origin));
@@ -5819,9 +5819,8 @@ prelude_framebusting(
 	/* Refused: the console says why. */
 	wb_buffer_clear(&text);
 	status = wb_buffer_printf(&text,
-		"Unsafe attempt to initiate navigation for frame with %s '%s' from frame with URL '%s'. The frame attempting navigation is "
-		"targeting its top-level window, but is neither same-origin with its target nor has it received a user gesture. "
-		"See https://www.chromestatus.com/feature/5851021045661696.",
+		"Navigation of the top-level frame with %s '%s' was refused: the frame with URL '%s' that asked for it is of another "
+		"origin, and the user has not acted on it.",
 		local ? "URL" : "origin", local ? wb_buffer_string(&named) : top_origin, navigator_url);
 	if (status == 0) {
 		bind_console(window, BIND_CONSOLE_ERROR, wb_buffer_string(&text));

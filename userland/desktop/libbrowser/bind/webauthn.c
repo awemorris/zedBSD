@@ -864,7 +864,7 @@ webauthn_status_name(
 {
 	switch (status) {
 	case BROWSER_AUTHENTICATOR_INVALID_STATE:
-		*message = "The user attempted to register an authenticator that contains one of the credentials already registered with the relying party.";
+		*message = "This authenticator already holds one of the credentials the relying party asked to exclude.";
 		return "InvalidStateError";
 	case BROWSER_AUTHENTICATOR_NOT_SUPPORTED:
 		*message = "The authenticator does not support what the request asks for.";
@@ -873,10 +873,10 @@ webauthn_status_name(
 		*message = "No authenticator meets what the request requires.";
 		return "ConstraintError";
 	case BROWSER_AUTHENTICATOR_UNKNOWN:
-		*message = "An unknown error occurred while talking to the authenticator.";
+		*message = "Talking to the authenticator failed for an unknown reason.";
 		return "UnknownError";
 	default:
-		*message = "The operation either timed out or was not allowed.";
+		*message = "The request was not allowed, or its time ran out.";
 		return "NotAllowedError";
 	}
 }
@@ -1266,11 +1266,11 @@ webauthn_native_begin(
 	/* The relying party's ID: the page's host, or a registrable domain suffix of it. */
 	rp_id = options.rp_id != NULL ? options.rp_id : url.host;
 	if (!webauthn_host_is_domain(url.host)) {
-		webauthn_failure(&out, "SecurityError", "This is an invalid domain.");
+		webauthn_failure(&out, "SecurityError", "The host of this page is not a domain a relying party can have.");
 		goto done;
 	}
 	if (!webauthn_rp_id_valid(rp_id, url.host)) {
-		webauthn_failure(&out, "SecurityError", "The relying party ID is not a registrable domain suffix of, nor equal to the current domain.");
+		webauthn_failure(&out, "SecurityError", "The relying party ID is neither the domain of this page nor a registrable suffix of it.");
 		goto done;
 	}
 
@@ -1413,7 +1413,7 @@ webauthn_native_begin(
 		goto done;
 	}
 	if (error != 0) {
-		webauthn_failure(&out, "NotAllowedError", "The operation either timed out or was not allowed.");
+		webauthn_failure(&out, "NotAllowedError", "The request was not allowed, or its time ran out.");
 		goto done;
 	}
 

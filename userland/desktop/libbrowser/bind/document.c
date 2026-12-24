@@ -1928,12 +1928,12 @@ document_cookie_refuse(
 	window = document->view;
 	reason = "Access is denied for this document.";
 	if (window != NULL && (window->sandbox & BIND_SANDBOX_ORIGIN) != 0) {
-		reason = "The document is sandboxed and lacks the 'allow-same-origin' flag.";
+		reason = "This document is sandboxed without 'allow-same-origin'.";
 	} else {
 		wb_buffer_init(&url);
 		status = bind_document_url(document, 0, &url);
 		if (status == 0 && strncmp(wb_buffer_string(&url), "data:", 5U) == 0)
-			reason = "Cookies are disabled inside 'data:' URLs.";
+			reason = "A document loaded from a 'data:' URL has no cookies.";
 		wb_buffer_release(&url);
 		if (status != 0)
 			return status;
@@ -2561,7 +2561,7 @@ document_create_element(
 	/* Rejects malformed local names before allocating or publishing any node. */
 	valid = document_element_name_valid(name);
 	if (!valid) {
-		status = bind_throw_dom(realm, "InvalidCharacterError", "The tag name provided is not a valid name.");
+		status = bind_throw_dom(realm, "InvalidCharacterError", "No element can be given that tag name.");
 		return status;
 	}
 
@@ -3235,7 +3235,7 @@ document_create_cdata_section(
 	/* An HTML document has no CDATA sections. */
 	if (document->content == DOM_CONTENT_HTML) {
 		status = bind_throw_dom(realm, "NotSupportedError",
-		    "Failed to execute 'createCDATASection' on 'Document': This operation is not supported for HTML documents.");
+		    "Failed to execute 'createCDATASection' on 'Document': An HTML document has no CDATA sections.");
 		return status;
 	}
 
@@ -3250,7 +3250,7 @@ document_create_cdata_section(
 		if (units.data[index] == ']' && units.data[index + 1U] == ']' && units.data[index + 2U] == '>') {
 			wb_units_release(&units);
 			status = bind_throw_dom(realm, "InvalidCharacterError",
-			    "Failed to execute 'createCDATASection' on 'Document': String cannot contain ']]>' since that is the end delimiter of a CData section.");
+			    "Failed to execute 'createCDATASection' on 'Document': ']]>' ends a CDATA section, so the data of one cannot hold it.");
 			return status;
 		}
 	}
