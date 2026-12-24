@@ -68,7 +68,8 @@
  *                    or ERROR
  *   POWER poweroff|reboot
  *                    ends the machine (power.c: the Power Off
- *                    dialog; root or wheel only); OK, FAIL wheel, or ERROR
+ *                    dialog; root or wheel only); OK, FAIL wheel,
+ *                    ERROR busy (sessiond is stopping), or ERROR
  *   POWER suspend    sleeps the machine (sleep.c; any session
  *                    user); SLEPT woke=…, NOSLEEP …, ERROR busy or ERROR
  *                    once the sleep is done

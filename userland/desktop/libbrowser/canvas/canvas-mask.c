@@ -16,6 +16,7 @@
 
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 static void canvas_quad_paint(struct canvas_output *out, enum canvas_run_kind kind, const struct canvas_quad *quad, const struct canvas_mask *mask);
 
@@ -146,6 +147,26 @@ canvas_quad_paint(
 		bottom = out->bottom;
 	if (right <= left || bottom <= top)
 		return;
+
+	/*
+	 * A quad wholly covered without a mask is set at once when it clears (transparent black is left) or paints an
+	 * opaque color (the color itself), as the pixel by pixel way below would.
+	 */
+	if (mask == NULL && quad->coverage == 255U && kind == CANVAS_RUN_CLEAR) {
+		for (row = top; row < bottom; row++) {
+			pixels = out->pixels + (size_t)(row - out->top) * (size_t)out->stride;
+			memset(pixels + (left - out->left), 0, (size_t)(right - left) * sizeof(*pixels));
+		}
+		return;
+	}
+	if (mask == NULL && quad->coverage == 255U && (quad->color >> 24) == 0xffU) {
+		for (row = top; row < bottom; row++) {
+			pixels = out->pixels + (size_t)(row - out->top) * (size_t)out->stride;
+			for (column = left; column < right; column++)
+				pixels[column - out->left] = quad->color;
+		}
+		return;
+	}
 
 	/* Each pixel, its level the coverage cut by the mask's alpha there. */
 	for (row = top; row < bottom; row++) {

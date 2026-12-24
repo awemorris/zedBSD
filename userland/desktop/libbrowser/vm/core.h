@@ -9,11 +9,12 @@
  * The calls C code makes on values it holds in slots: properties, calls,
  * the makers of objects and strings, and reading a string's characters.
  *
- * Every function below reports 0, or why it failed: an errno, or VM_THROWN
- * or VM_TERMINATED.  Any of them may collect, as often as it likes, so a
- * value the caller holds in no slot the collector knows (vm/gc.h) is of no
- * use after the call.  They are called by their names only: nothing takes
- * the address of one.
+ * Every function below but the readers of a string's characters (vm_text_)
+ * reports 0, or why it failed: an errno, or VM_THROWN or VM_TERMINATED.  Any
+ * of them may collect, as often as it likes, so a value the caller holds in
+ * no slot the collector knows (vm/gc.h) is of no use after the call.  They
+ * are called by their names only: nothing takes the address of one.  The
+ * vm_text_ functions only read, and none of them collects.
  *
  * What a caller gives:
  *
@@ -23,13 +24,27 @@
  *   way, or vm_undefined_slot and vm_null_slot.  It is never a field of a
  *   cell, of a native body or of a realm, which the script that runs inside
  *   the call may write: such a value is copied to a pinned variable first.
+ *   The address of a variable that is not pinned will do when what it holds
+ *   is no cell (a number, a boolean, undefined), or a cell that is never
+ *   moved and is kept alive otherwise (an atom): the collector has nothing to
+ *   change in it.
+ * - A key is an atom, a symbol, or an array index as a number.  Any other
+ *   string goes through vm_key_from_string first: the functions compare a key
+ *   by its address, and do not find the property of a string that is no atom.
  * - A vm_value or a pointer to a cell given by value is kept by the function
  *   itself for as long as it needs it.
+ * - Characters (bytes, units) are in memory that no collection moves or
+ *   frees: not in a string that may be moved, nor in memory an object owns
+ *   (an ArrayBuffer's bytes) unless the caller keeps that object pinned.  The
+ *   allocation comes first and may collect, and the characters are read after
+ *   it.
  * - args is a list of slots of the same kinds, or NULL when count is 0.
- * - result is a slot the collector knows.  It may be the variable that is
- *   also an input, but never one of args[0] to args[count - 1].  It may be
- *   written any number of times before the function returns (a native
- *   function may write it before it has read its arguments).
+ * - result is a slot the collector knows, and never NULL: a caller with no
+ *   use for the result gives a pinned variable all the same.  It may be the
+ *   variable that is also an input, but never one of args[0] to
+ *   args[count - 1].  It may be written any number of times before the
+ *   function returns (a native function may write it before it has read its
+ *   arguments).
  *
  * After a failure *result says nothing, and an input that was the same
  * variable is lost with it; the makers write it only when they succeed.
@@ -87,13 +102,18 @@ int vm_property_define_data(struct vm_realm *realm, const vm_value *object, vm_k
  * with its three values pinned (vm_pin_descriptor).
  */
 int vm_property_define(struct vm_realm *realm, const vm_value *object, vm_key key, const struct vm_descriptor *descriptor, int *done);
-/* Puts an own property with its attributes (VM_PROPERTY_*) on an object, which calls nothing of the script's. */
+/*
+ * Puts an own property with its attributes (VM_PROPERTY_*) on an object,
+ * which calls nothing of the script's.  It throws nothing either: a new
+ * property of an object that takes none is EPERM, and an array's length that
+ * is no length is EINVAL.
+ */
 int vm_property_put_own(struct vm_heap *heap, const vm_value *object, vm_key key, const vm_value *value, uint32_t attributes);
 /* Calls a function; a value that is none is a TypeError. */
 int vm_function_call(struct vm_realm *realm, const vm_value *callee, const vm_value *this_value, const vm_value *args, unsigned count, vm_value *result);
 /* Constructs an object, as new does, for new_target (usually the constructor itself). */
 int vm_function_construct(struct vm_realm *realm, const vm_value *constructor, const vm_value *args, unsigned count, const vm_value *new_target, vm_value *result);
-/* Calls a function, or constructs with it, with the elements of an array as its arguments. */
+/* Calls a function, or constructs with it (the function is the new target too), with the elements of an array as its arguments. */
 int vm_function_call_array(struct vm_realm *realm, const vm_value *function, const vm_value *this_value, const vm_value *array, int construct, vm_value *result);
 
 /* Makes an empty object with a prototype (NULL for none). */
@@ -108,9 +128,9 @@ int vm_proxy_new(struct vm_realm *realm, vm_value target, vm_value handler, vm_v
 int vm_accessor_new(struct vm_heap *heap, vm_value getter, vm_value setter, vm_value *result);
 /* Makes the function of a native C function, with its name and its length property. */
 int vm_function_new_native(struct vm_realm *realm, const char *name, unsigned length, vm_native native, vm_value *result);
-/* Makes a string of Latin-1 bytes, which are in no string that may be moved. */
+/* Makes a string of Latin-1 bytes. */
 int vm_string_new_latin1(struct vm_heap *heap, const unsigned char *bytes, size_t length, vm_value *result);
-/* Makes a string of UTF-16 units, which are in no string that may be moved. */
+/* Makes a string of UTF-16 units. */
 int vm_string_new_units(struct vm_heap *heap, const uint16_t *units, size_t length, vm_value *result);
 /* Makes a string of UTF-8 bytes (a malformed sequence is U+FFFD). */
 int vm_string_new_utf8(struct vm_heap *heap, const char *bytes, size_t length, vm_value *result);

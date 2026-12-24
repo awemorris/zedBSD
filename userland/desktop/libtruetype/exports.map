@@ -24,6 +24,9 @@
 		truetype_open_embedded;
 		truetype_cmap_lookup;
 		truetype_color_glyph;
+		truetype_script_of;
+		truetype_script_last;
+		truetype_script_font;
 	local:
 		*;
 };

@@ -167,9 +167,10 @@ void sessiond_log(const char *format, ...) __attribute__((format(printf, 1, 2)))
 /* Leaves the mark init waits for once a desktop has taken the display (KERN_INIT_DESKTOP_SHOWN). */
 void sessiond_desktop_shown(void);
 
-/* Ending the machine: the login screen's and a session's POWER (power.c); nonzero once it is ending. */
+/* Ending the machine: the login screen's and a session's POWER (power.c); nonzero once init was asked. */
+struct sessiond_power_way;
 extern int sessiond_power_started;
-int sessiond_power_run(const char *program, const char *what, const char *from);
+int sessiond_power_ask(const struct sessiond_power_way *way, const char *what, const char *from);
 void sessiond_power_session(const struct sessiond_account *account, int control, const char *what);
 
 /* The machine's sleep: POWER suspend and POWER cancel (sleep.c). */

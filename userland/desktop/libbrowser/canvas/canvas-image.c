@@ -102,6 +102,7 @@ canvas_draw_image(
 	int *note)
 {
 	struct canvas_samples samples;
+	struct canvas_layer layer;
 	const struct canvas_clip *clip;
 	const struct canvas_output *out;
 	uint32_t *copy;
@@ -273,16 +274,13 @@ canvas_draw_image(
 	if (error != 0)
 		return;
 
-	/* The pixels, the canvas's own. */
-	error = canvas_touch(surface, first_column, first_row, last_column, last_row, 0, note);
+	/* The canvas ready. */
+	error = canvas_begin(surface, first_column, first_row, last_column, last_row, 0, note);
 	if (error != 0) {
 		*note = CANVAS_NOTE_NONE;
 		free(copy);
 		return;
 	}
-
-	/* Where the pixels go. */
-	out = &surface->out;
 
 	/*
 	 * A picture drawn at its own size from whole pixels to whole pixels:
@@ -292,6 +290,13 @@ canvas_draw_image(
 	 * mapping exact in a double.
 	 */
 	if (scale_x == 1.0 && scale_y == 1.0 && surface->state.global_alpha >= 1.0 && canvas_image_whole(sx, sy, dx, dy) && canvas_image_whole(left, top, right, bottom)) {
+		/* Where the pixels go: the canvas's, or a picture drawn apart. */
+		error = canvas_layer_begin(surface, first_column, first_row, last_column, last_row, &layer);
+		if (error != 0) {
+			free(copy);
+			return;
+		}
+		out = &surface->out;
 		for (row = first_row; row < last_row; row++) {
 			pixels = out->pixels + (size_t)(row - out->top) * (size_t)out->stride;
 			picture = samples.pixels + (size_t)((double)row - top) * samples.stride + (size_t)((double)first_column - left);
@@ -305,6 +310,7 @@ canvas_draw_image(
 					pixels[column - out->left] = canvas_composite_pixel(pixels[column - out->left], color, 255U);
 			}
 		}
+		canvas_layer_end(surface, &layer);
 		free(copy);
 		return;
 	}
@@ -326,6 +332,15 @@ canvas_draw_image(
 		u = sx + (center_x - dx) / scale_x;
 		canvas_sample_axis(&samples, u, samples.left, samples.right, &place->first, &place->second, &place->far);
 	}
+
+	/* Where the pixels go: the canvas's, or a picture drawn apart. */
+	error = canvas_layer_begin(surface, first_column, first_row, last_column, last_row, &layer);
+	if (error != 0) {
+		free(columns);
+		free(copy);
+		return;
+	}
+	out = &surface->out;
 
 	/* Each pixel of the destination the picture reaches, blended from the two rows its row reads. */
 	for (row = first_row; row < last_row; row++) {
@@ -360,6 +375,7 @@ canvas_draw_image(
 				pixels[column - out->left] = canvas_composite_pixel(pixels[column - out->left], color, level);
 		}
 	}
+	canvas_layer_end(surface, &layer);
 	free(columns);
 	free(copy);
 }

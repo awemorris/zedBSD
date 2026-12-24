@@ -152,6 +152,11 @@ The program writes the line
 to it when it is ready, and the service is taken as running then.
 A program that exits first, writes anything else, or does not answer in time
 fails the service.
+A program that is still running then is sent
+.BR SIGTERM ,
+and
+.B SIGKILL
+five seconds later.
 Any other value makes the definition invalid, and so does
 .B on
 for a
@@ -162,6 +167,7 @@ service.
 How long
 .BR init (8)
 waits for the readiness line: from 1 to 300 seconds; the default is 10.
+A halt, a power\-off or a reboot ends the wait.
 .TP
 .BI late= yes|no
 Marks a service that the login does not need at once.

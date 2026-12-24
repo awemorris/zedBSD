@@ -12,6 +12,7 @@
 #include "kern/loop.h"
 #include "kern/backing-claim.h"
 #include "kern/block-identity.h"
+#include "kern/buf.h"
 #include "kern/disk.h"
 #include "kern/io-stats.h"
 #include "kern/fat.h"
@@ -492,7 +493,12 @@ loop_attach_path(
 }
 
 /*
- * Implements the loop detach operation.
+ * Detaches a loop disk from its backing file.
+ *
+ * What the buffer cache still holds for the disk is written to the file, and
+ * the file is flushed, before the disk goes.  When that fails, or while the
+ * disk is in use, the error is reported, the disk stays attached with its
+ * data, and the detach can be tried again.
  */
 int
 loop_detach(
@@ -508,7 +514,11 @@ loop_detach(
 		return ENODEV;
 	loop = &loops[index];
 
-	/* Handles the loop condition. */
+	/*
+	 * Keeps new opens and a second detach away.  The disk still serves its
+	 * requests: its buffers are written through it below, and a volume
+	 * mounted on it must go on working when the detach is refused.
+	 */
 	irq = spin_lock_irqsave(&loop_lock);
 	if (loop->detaching) {
 		spin_unlock_irqrestore(&loop_lock, irq);
@@ -521,25 +531,30 @@ loop_detach(
 
 	spin_unlock_irqrestore(&loop_lock, irq);
 
-	/* Handles the loop condition. */
+	/* Only a writable attachment has anything to bring home. */
 	if ((loop->flags & LOOP_READ_WRITE) != 0) {
-		/* Checks the operation status. */
+		/* Writes what the buffers hold into the file. */
+		error = buf_sync(disk);
+		if (error != 0)
+			goto retryable;
+
+		/* Flushes the file, with what was just written, to its medium. */
 		error = file_fsync_backend(loop->backing);
 		if (error != 0)
 			goto retryable;
 	}
 
-	/* Checks the operation status. */
+	/* Takes the disk out of service unless it is in use; no request reaches the driver after that. */
 	error = disk_gone_if_idle(disk);
 	if (error != 0)
 		goto retryable;
 
-	/* Checks the operation status. */
+	/* Frees the disk; one that cannot be freed keeps its slot, so that the fault can be looked at. */
 	error = disk_destroy(disk);
 	if (error != 0)
-		return error; /*
- * Invariant failure: keep the slot pinned for
-				 diagnosis. */
+		return error;
+
+	/* Lets the file be attached again. */
 	irq = spin_lock_irqsave(&loop_lock);
 
 	loop->backing_inode->i_flags &= ~INODE_LOOPFILE;
@@ -584,6 +599,7 @@ loop_backing_valid(
 {
 	struct inode *inode;
 	unsigned loop_index;
+	int access_mode;
 
 	/* Handles the backing availability. */
 	if (backing == NULL || backing->f_inode == NULL)
@@ -605,12 +621,14 @@ loop_backing_valid(
 	if ((uint64_t)inode->i_size > (uint64_t)INT32_MAX)
 		return EFBIG;
 
-	/* Checks the file status flags get result. */
-	if (flags == LOOP_READ_WRITE &&
-	    (file_status_flags_get(backing) & O_ACCMODE) == O_RDONLY) {
-		/* Failed. */
+	/* Either attachment reads the file. */
+	access_mode = file_status_flags_get(backing) & O_ACCMODE;
+	if (access_mode != O_RDONLY && access_mode != O_RDWR)
 		return EBADF;
-	}
+
+	/* A writable one writes it as well. */
+	if (flags == LOOP_READ_WRITE && access_mode != O_RDWR)
+		return EBADF;
 
 	/* Handles the i mount availability. */
 	if (flags == LOOP_READ_WRITE && inode->i_mount != NULL &&
@@ -810,8 +828,8 @@ loop_submit(
 	ssize_t rest;
 	int error = 0;
 
-	/* Handles the loop availability. */
-	if (loop == NULL || !loop->attached || loop->detaching)
+	/* A device that is being detached takes requests until its disk is gone. */
+	if (loop == NULL || !loop->attached)
 		return ENXIO;
 
 	/* Checks the operation status. */

@@ -68,16 +68,16 @@ kwl_text_wrap(
 			while (next < total && ((unsigned char)text[next] & 0xC0U) == 0x80U)
 				next++;
 
+			/* A space is where a line may break, the words before it fitting even when it does not. */
+			if (text[end] == ' ')
+				space = end;
+
 			/* Measures the piece so far. */
 			memcpy(piece, text + at, next - at);
 			piece[next - at] = '\0';
 			width = glass_text_width(server, size, piece);
 			if (width > limit)
 				break;
-
-			/* A space is where a line may break. */
-			if (text[end] == ' ')
-				space = end;
 
 			/* Takes the character into the line. */
 			end = next;
