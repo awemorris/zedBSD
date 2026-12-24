@@ -5495,8 +5495,8 @@ interpreter_call_inside(
 
 	/* An intrinsic at once, else the general native call. */
 	status = interpreter_intrinsic(run->realm, op, registers);
-	if (status == 0)
-		return 0;
+	if (status != INTERPRETER_SLOW)
+		return status;
 	status = interpreter_call_native(run, function, op, registers);
 	return status;
 }
