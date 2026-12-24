@@ -54,6 +54,14 @@ Select the processes that do not match.
 .TP
 \fB\-x\fR
 Match only a whole name (or command line).
+.SH ENVIRONMENT
+.TP
+.BR LANG ", " LC_ALL ", " LC_CTYPE
+The locale, which decides what a character is, and with \fB\-i\fR its case; in the C locale it is one
+byte.
+A byte that begins no character matches nothing in a regular expression.
+A regular expression with such a byte is invalid; to match bytes, set
+\fBLC_ALL\fR to \fBC\fR.
 .SH EXIT STATUS
 .TP
 0

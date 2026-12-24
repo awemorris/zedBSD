@@ -514,6 +514,18 @@ struct bind_tape {
  */
 size_t bind_tape_ports(const struct bind_tape *tape, uint64_t *ids, size_t max);
 
+/*
+ * A note is a tape of one negative number that the embedder sends over a
+ * port about its other end, a worker: not a message of a script.
+ * bind_tape_note makes the tape (or sets the note of one that has it,
+ * allocating nothing) and bind_tape_note_of reads which one a tape is (0:
+ * not a note).
+ */
+#define BIND_NOTE_ENDED		1	/* the worker ended */
+#define BIND_NOTE_FAILED	2	/* the worker could not be started, or ended for want of memory */
+int bind_tape_note(struct bind_tape *tape, int what);
+int bind_tape_note_of(const struct bind_tape *tape);
+
 /* What a window of another agent is to the caller (struct bind_remote_calls). */
 #define BIND_REMOTE_CHILD	0
 #define BIND_REMOTE_PARENT	1
@@ -721,6 +733,44 @@ enum bind_sheet_use { BIND_SHEET_ORIGINAL, BIND_SHEET_DISABLED, BIND_SHEET_EDITE
 struct bind_sheet_waits {
 	struct wb_vector numbers;
 	int lost;
+};
+
+/* What the script of a worker came as (bind_worker_calls's start). */
+struct bind_worker_script {
+	const char *url;		/* the response's, after its redirects; a module's: the one asked for */
+	const unsigned char *bytes;	/* a classic script's; NULL for a module, which its thread fetches */
+	size_t length;
+	const char *mime;
+	const char *headers;		/* the response's, for its policies; NULL: it takes policies */
+	size_t headers_length;
+	const char *policies;		/* its maker's, carried (bind_csp_carry), for a data: or blob: URL */
+	const char *name;		/* the name option */
+	const struct bind_origin *origin;	/* the worker's: its maker's, or a new opaque one for a data: URL */
+	int insecure;			/* whether its maker is not in a secure context */
+	int module;
+	int credentials;		/* BIND_CREDENTIALS_*, of a module's root and its imports */
+};
+
+/*
+ * How a window makes and ends its dedicated workers (NULL in bind_host: it
+ * can make none, and has no Worker).  open reserves a worker of the window:
+ * its number and the two ends of its pair, both in transit (view/ports.h);
+ * EAGAIN when the view has too many or ends.  start gives it its script
+ * (copied); it runs when there is room.  terminate ends one, whatever it
+ * does, and one that never started; it never waits.  forget ends those of a
+ * window that goes.  closing is the close() of the worker the window is in.
+ * The url_* keep the Blobs of object URLs that other agents of the view may
+ * name.  Each is called on the window's thread.
+ */
+struct bind_worker_calls {
+	int (*open)(void *context, struct bind_window *owner, uint64_t *worker, uint64_t *stay, uint64_t *move);
+	int (*start)(void *context, struct bind_window *owner, uint64_t worker, const struct bind_worker_script *script);
+	void (*terminate)(void *context, uint64_t worker);
+	void (*forget)(void *context, struct bind_window *owner);
+	void (*closing)(void *context);
+	int (*url_put)(void *context, struct bind_window *owner, const char *url, const unsigned char *bytes, size_t length, const char *type);
+	void (*url_drop)(void *context, const char *url);
+	int (*url_get)(void *context, const char *url, struct wb_buffer *bytes, struct wb_buffer *type);
 };
 
 struct bind_host {
@@ -956,10 +1006,17 @@ struct bind_host {
 	 * Declares for a document the web face of one @font-face rule a script made (css text), with a number that drops it
 	 * again (quiet: no page text names it).  0, EINVAL when the text names no face to fetch, or ENOMEM.  fonts_drop
 	 * takes that face away again, and fonts_state tells where it is (enum bind_fonts_state).
+	 * fonts_state of number 0 tells whether any face of the document is on its way (coming), or else a sheet of it that
+	 * may name one (unasked), or neither (in).
 	 */
 	int (*fonts_declare)(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
 	void (*fonts_drop)(void *context, struct dom_document *document, uint32_t id);
 	int (*fonts_state)(void *context, struct dom_document *document, uint32_t id);
+	/*
+	 * Notes that the document's set of faces wants to hear of fetches that begin (the page then calls the
+	 * function the document keeps for it at its next turn), and gives how many faces of the document's sheets failed.
+	 */
+	int (*fonts_watch)(void *context, struct dom_document *document);
 	/*
 	 * The focus of the window's document, which the page keeps (both may be NULL: the window's scripts keep it
 	 * themselves).  focused gives a document's active element (the element that has the focus, or the iframe of the
@@ -994,6 +1051,9 @@ struct bind_host {
 	/* How the window reaches windows of other agents (NULL: none are), with its context. */
 	const struct bind_remote_calls *remote;
 	void *remote_context;
+	/* How the window makes workers (NULL: it makes none), with its context. */
+	const struct bind_worker_calls *worker;
+	void *worker_context;
 	/* The authenticators WebAuthn asks (NULL: none; the page then has no PublicKeyCredential). */
 	const struct bind_authenticator_calls *authenticator;
 	/* The program's clipboard (NULL: none). */
@@ -1095,6 +1155,18 @@ void bind_tape_release(struct bind_tape *tape);
 void bind_window_set_remote(struct bind_window *window, const struct bind_remote_calls *calls, void *context, int framed, int parent_is_top);
 /* Tells a framed window the origins of the documents of other agents that embed it, nearest first, each ended by LF. */
 int bind_window_set_embedder_origins(struct bind_window *window, const char *origins, size_t length);
+
+/*
+ * Workers (worker.c).  bind_window_set_worker gives a window the calls that
+ * make workers (NULL calls: the window makes none, and has no Worker);
+ * bind_worker_forget ends the workers of a window that goes.
+ * bind_worker_scope makes a window a worker's global, with the end of its
+ * pair its messages come to, and bind_worker_open lets them be delivered.
+ */
+int bind_window_set_worker(struct bind_window *window, const struct bind_worker_calls *calls, void *context);
+void bind_worker_forget(struct bind_window *window);
+int bind_worker_scope(struct bind_window *window, uint64_t move);
+int bind_worker_open(struct bind_window *window);
 int bind_remote_deliver(struct bind_window *window, const struct bind_tape *tape, const char *origin, const char *target_origin,
     const struct bind_remote_source *source);
 int bind_frame_foreign(struct bind_window *parent, const char *url, size_t length);

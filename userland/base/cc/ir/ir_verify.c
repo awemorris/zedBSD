@@ -9,7 +9,7 @@
  * Checking a module against the IR rules.
  *
  * Every broken rule is reported as one diagnostic that names the rule
- * (V1 to V29) at the instruction's location, or at the symbol's name when
+ * (V1 to V30) at the instruction's location, or at the symbol's name when
  * there is no location, and checking goes on so that one run lists every
  * problem.
  *
@@ -66,6 +66,7 @@ static int verify_references(const struct ir_module *module, const struct ir_fun
 static int verify_alignment(const struct ir_inst *inst, int zero_allowed, struct zc_diag *diag);
 static int verify_return(const struct ir_module *module, const struct ir_func *func, const struct ir_inst *inst, struct zc_diag *diag);
 static int verify_params(const struct ir_func *func, struct zc_diag *diag);
+static int verify_scopes(const struct ir_module *module, const struct ir_func *func, struct zc_diag *diag);
 static int verify_no_wide(const struct ir_module *module, const struct ir_func *func, struct zc_diag *diag);
 static enum ir_type vreg_type_of(const struct ir_func *func, ir_vreg vreg);
 static unsigned order_rank(enum ir_memory_order order);
@@ -1850,6 +1851,9 @@ verify_func_body(
 		}
 	}
 
+	/* V30: the scopes of the slots and the calls. */
+	problems += verify_scopes(module, func, diag);
+
 	/* V5: a defined function has an entry block. */
 	if (func->blocks.count == 0) {
 		report_format(diag, NULL, "V5", "%s: function has no blocks", func_name(module, func));
@@ -1892,6 +1896,72 @@ verify_func_body(
 		problems += verify_regions(func, diag);
 
 	/* Reports how many rules the function breaks. */
+	return problems;
+}
+
+/*
+ * V30: the scopes form a tree whose parents come before their children, and
+ * every slot and every call names one of them.
+ */
+static int
+verify_scopes(
+	const struct ir_module *module,
+	const struct ir_func *func,
+	struct zc_diag *diag)
+{
+	const uint32_t *parents;
+	const struct ir_slot *slot;
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	size_t index;
+	uint32_t inst_number;
+	int problems;
+
+	/* The root is always there and is its own parent. */
+	problems = 0;
+	parents = func->scopes.items;
+	if (func->scopes.count == 0 || parents[0] != 0) {
+		report_format(diag, NULL, "V30", "%s: the root scope is missing", func_name(module, func));
+		return 1;
+	}
+
+	/* Every other parent is numbered below its child, so the tree has no cycle. */
+	for (index = 1;
+	     index < func->scopes.count;
+	     index++) {
+		if (parents[index] >= index) {
+			report_format(diag, NULL, "V30", "%s: scope %lu has parent %lu", func_name(module, func), (unsigned long)index, (unsigned long)parents[index]);
+			problems++;
+		}
+	}
+
+	for (index = 0;
+	     index < func->slots.count;
+	     index++) {
+		slot = ir_slot_at(func, (uint32_t)index);
+		if (slot->scope >= func->scopes.count) {
+			report_format(diag, NULL, "V30", "%s: slot %lu names scope %lu", func_name(module, func), (unsigned long)index, (unsigned long)slot->scope);
+			problems++;
+		}
+	}
+
+	for (index = 0;
+	     index < func->blocks.count;
+	     index++) {
+		block = ir_block_at(func, (uint32_t)index);
+		for (inst_number = 0;
+		     inst_number < ir_inst_count(block);
+		     inst_number++) {
+			inst = ir_inst_at(block, inst_number);
+			if (inst->op != IR_CALL || inst->call == NULL || inst->call->scope < func->scopes.count)
+				continue;
+
+			report_format(diag, &inst->loc, "V30", "%s: call names scope %lu", func_name(module, func), (unsigned long)inst->call->scope);
+			problems++;
+		}
+	}
+
+	/* Reports how many of the scope rules are broken. */
 	return problems;
 }
 

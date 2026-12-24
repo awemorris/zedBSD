@@ -20,6 +20,7 @@
 #include <fcntl.h>
 #include <langinfo.h>
 #include <limits.h>
+#include <locale.h>
 #include <regex.h>
 #include <signal.h>
 #include <spawn.h>
@@ -160,6 +161,9 @@ main(
 	int error;
 	int same;
 	int uncompress_name;
+
+	/* The affirmative answer is that of the locale of the environment. */
+	(void)setlocale(LC_ALL, "");
 
 	/* Names the program in its messages. */
 	program = base_name(argv[0]);

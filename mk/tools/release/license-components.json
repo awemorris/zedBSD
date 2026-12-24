@@ -99,22 +99,7 @@
     "userland/desktop/libbrotli/dictionary.c",
     "userland/desktop/libbrotli/brotli.c"
    ],
-   "note": "dictionary.c holds the static dictionary and the word transformations of RFC 7932 (Appendices A and B), made from its text; brotli.c's short tables of the format's codes give the values of sections 3.5, 5 and 6."
-  },
-  {
-   "id": "brotli-mit",
-   "name": "Brotli prefix code reading steps (from the Brotli library)",
-   "when": "program:libbrotli",
-   "license": "MIT",
-   "upstream": "google/brotli",
-   "version": "1.1.0",
-   "notices": [
-    "/usr/share/licenses/libbrotli/brotli-MIT"
-   ],
-   "paths": [
-    "userland/desktop/libbrotli/brotli.c"
-   ],
-   "note": "The reading of the code lengths of a complex prefix code follows c/dec/decode.c of Brotli 1.1.0; the decoder is otherwise not the Brotli library's."
+   "note": "dictionary.c holds the static dictionary and the word transformations of RFC 7932 (Appendices A and B), made from its text; brotli.c's short tables of the format's codes and of its context classes give the values of sections 3.5, 5, 6 and 7.1."
   },
   {
    "id": "libjpeg-ijg",
@@ -234,21 +219,6 @@
     "userland/desktop/ime/skk-dict/"
    ],
    "note": "Under the project's license file; no entry is copied from SKK-JISYO.L."
-  },
-  {
-   "id": "libcrypto-bearssl",
-   "name": "Carry-less product steps of AES-GCM (from BearSSL)",
-   "when": "program:libcrypto",
-   "license": "MIT",
-   "upstream": "BearSSL, src/hash/ghash_ctmul64.c",
-   "version": "0.6",
-   "notices": [
-    "/usr/share/licenses/libcrypto/BearSSL-LICENSE"
-   ],
-   "paths": [
-    "userland/base/libcrypto/cryc-gcm.c"
-   ],
-   "note": "The GHASH multiplication by integer products follows BearSSL's; the rest of libcrypto is written for zedBSD."
   },
   {
    "id": "ca-certificates",

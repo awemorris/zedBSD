@@ -912,7 +912,7 @@
       var el = holders.get(sheet);
       if (el && el.ownerDocument === (root.nodeType === 9 ? root : root.ownerDocument)) return;
       if (!el) { try { native.ruleInfo(sheet, 0); } catch (e) { if (e instanceof TypeError) throw new TypeError(error); } }
-      throw new DOMException(el ? 'Sharing constructed stylesheets in multiple documents is not allowed' : "Can't adopt non-constructed stylesheets.", 'NotAllowedError');
+      throw new DOMException(el ? 'a constructed style sheet can be adopted only by the document it was made in' : 'only a style sheet made with new CSSStyleSheet() can be adopted', 'NotAllowedError');
     }
     function adopt(root, list) {
       var els = [], i;

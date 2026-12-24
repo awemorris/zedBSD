@@ -1125,7 +1125,7 @@ scope_visit(
 		private_text = js_private_name(compiler, node, &private_length);
 		found = scope_reference(compiler, scope, private_text, private_length);
 		if (!found)
-			js_compile_fail(compiler, node, "Private field must be declared in an enclosing class");
+			js_compile_fail(compiler, node, "no class around this place declares the private name");
 		return;
 	case JS_NODE_CALL:
 		/* A direct eval sees every name around it; then the callee and arguments as any call's. */

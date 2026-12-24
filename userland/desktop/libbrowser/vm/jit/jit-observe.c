@@ -131,7 +131,7 @@ vm_jit_observe_step(
  * compiled with config.step_hist set calls before it, with run->pc at the
  * instruction.
  */
-void
+void VM_JIT_ABI
 vm_jit_observe_inside(
 	struct interpreter *run)
 {

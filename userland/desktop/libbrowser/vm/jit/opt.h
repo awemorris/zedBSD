@@ -54,6 +54,7 @@
 #ifndef KEILAND_BROWSER_VM_JIT_OPT_H
 #define KEILAND_BROWSER_VM_JIT_OPT_H
 
+#include "vm/jit/abi.h"
 #include "vm/jit/ir.h"
 #include "vm/vm.h"
 
@@ -248,7 +249,7 @@ struct vm_jit_opt {
  * constants, sets run->pc and returns INTERPRETER_STEP.  It allocates
  * nothing, runs nothing and cannot fail.
  */
-int vm_jit_leave(struct interpreter *run, struct vm_jit_opt *version, uint32_t exit, const uint64_t *locals);
+int VM_JIT_ABI vm_jit_leave(struct interpreter *run, struct vm_jit_opt *version, uint32_t exit, const uint64_t *locals);
 
 /*
  * The machine code of a version before it is placed (opt-lower.c).  The code

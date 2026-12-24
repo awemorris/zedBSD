@@ -72,6 +72,7 @@
 #include "base/os-time.h"
 #include "base/stats.h"
 #include "base/thread.h"
+#include "bind/internal.h"
 #include "net/net.h"
 #include "userland/desktop/website/psl.h"
 #include "storage/instance.h"
@@ -109,6 +110,8 @@ struct page_font {
 	int state;
 	/* Read while a script ran: what came waits for the page's next turn (page_fonts_release_held). */
 	int held;
+	/* Its fetch began and the document's set has not been told (page_fonts_announce). */
+	int just_started;
 	struct page *page;
 	struct net_request *request;
 	/* The page's preload of its source it waits for, which has not ended (NULL for none). */
@@ -145,6 +148,8 @@ struct page_font {
 	int dropped;
 	/* Whether document.fonts.load asked for it (a text of the page uses it too: drawn, or the text system's word). */
 	int asked;
+	/* Whether no page text names it (a script's load of a face that is not in document.fonts): the document's set does not wait for it. */
+	int quiet;
 };
 
 /*
@@ -265,6 +270,9 @@ static int fonts_kept_site(const char *origin, size_t length, struct wb_buffer *
 static int fonts_kept_key(const struct page_font *font, const char *location, struct wb_buffer *key);
 static struct text_bytes *fonts_kept_find(const struct page_font *font, const char *location);
 static void fonts_keep(struct page_font *font);
+static int fonts_scope_coming(const struct page *page, uint32_t scope, int quiet_too);
+static int fonts_scope_started(const struct page *page, uint32_t scope);
+static int fonts_announce_window(struct page *page, struct bind_window *window, unsigned depth, int *told);
 
 /*
  * Starts a page's table of web fonts empty.
@@ -281,6 +289,8 @@ page_fonts_init(
 	page->laid_out_fonts = 0;
 	page->fonts_held = 0;
 	page->fonts_script_id = 0;
+	page->fonts_watched = 0;
+	page->fonts_start_due = 0;
 }
 
 /*
@@ -383,6 +393,7 @@ page_fonts_declare(
 	}
 
 	/* The page is laid out again with it (not for a face no text names), and the script gets its number. */
+	font->quiet = quiet;
 	if (!quiet)
 		page->fonts_generation++;
 	*id = font->script_id;
@@ -463,7 +474,9 @@ page_fonts_drop(
  * Tells where the face a script declared with a number is, as an enum
  * bind_fonts_state: unasked also for a number the document has no face for,
  * and for a face whose file is in (another face's) that nothing asked for
- * and no text was looked up in.
+ * and no text was looked up in.  Number 0 is every face of the document:
+ * coming while a layout's fetch is on its way, unasked while only a sheet of
+ * it is (it may name faces), else in.
  */
 int
 page_fonts_state(
@@ -474,9 +487,26 @@ page_fonts_state(
 	struct page *page;
 	struct page_font *font;
 	size_t index;
+	int coming;
+
+	/* The page of the document. */
+	page = page_of_document(context, document);
+
+	/* Number 0: the faces a layout asked for, then the sheets that may name more (a document no window shows takes none). */
+	if (id == 0U) {
+		coming = fonts_scope_coming(page, document->font_scope, 0);
+		if (coming)
+			return BIND_FONTS_COMING;
+		if (document == page->document)
+			coming = page_sheets_pending(page);
+		else if (page_document_shown(page, document))
+			coming = page_sheets_frame_pending(page, document);
+		if (coming)
+			return BIND_FONTS_UNASKED;
+		return BIND_FONTS_IN;
+	}
 
 	/* The entry of the number, not one taken away. */
-	page = page_of_document(context, document);
 	for (index = 0; index < page->fonts.count; index++) {
 		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
 		if (font->script_id != id || font->scope != document->font_scope || font->dropped)
@@ -494,6 +524,160 @@ page_fonts_state(
 
 	/* No face has the number. */
 	return BIND_FONTS_UNASKED;
+}
+
+/*
+ * Notes that a set of faces of a document wants to hear of fetches that
+ * begin from now on, and gives how many faces of the document's sheets
+ * failed (bind's fonts_watch).
+ */
+int
+page_fonts_watch(
+	void *context,
+	struct dom_document *document)
+{
+	struct page *page;
+	const struct page_font *font;
+	size_t index;
+	int failed;
+
+	/* The page of the document marks the fetches that begin. */
+	page = page_of_document(context, document);
+	page->fonts_watched = 1;
+
+	/* The sheets' faces of the document that no source gave. */
+	failed = 0;
+	if (document->font_scope == 0)
+		return failed;
+	for (index = 0; index < page->fonts.count; index++) {
+		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
+		if (font->scope != document->font_scope || font->script_id != 0U || font->dropped)
+			continue;
+		if (font->state == FONTS_FAILED)
+			failed++;
+	}
+
+	/* Succeeded: how many failed. */
+	return failed;
+}
+
+/*
+ * Tells the sets of the documents whose faces began to be fetched since the
+ * last turn, so that a set says loading (and later loadingdone) of what a
+ * layout asked for.  The page's thread calls it before document.fonts.ready
+ * is settled.  Returns 0, or what stopped the task.
+ */
+int
+page_fonts_announce(
+	struct page *page)
+{
+	struct page_font *font;
+	size_t index;
+	int told;
+	int error;
+
+	/* No fetch began since the last turn. */
+	if (!page->fonts_start_due)
+		return 0;
+	page->fonts_start_due = 0;
+
+	/* The documents of the page and of its frames. */
+	told = 0;
+	error = 0;
+	if (page->window != NULL)
+		error = fonts_announce_window(page, page->window, 0U, &told);
+
+	/* The marks go with this turn, whether or not a document had a set to tell. */
+	for (index = 0; index < page->fonts.count; index++) {
+		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
+		font->just_started = 0;
+	}
+
+	/* A task that was stopped stays stopped. */
+	if (error != 0)
+		return error;
+
+	/* What the sets queued runs now. */
+	if (!told)
+		return 0;
+	error = bind_checkpoint(page->window);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the sets are told. */
+	return 0;
+}
+
+/* Whether a face of a document (by its number for its fonts) began to be fetched since the last turn. */
+static int
+fonts_scope_started(
+	const struct page *page,
+	uint32_t scope)
+{
+	const struct page_font *font;
+	size_t index;
+
+	/* A document that declared no face. */
+	if (scope == 0)
+		return 0;
+
+	/* A marked face of the document, not one taken away. */
+	for (index = 0; index < page->fonts.count; index++) {
+		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
+		if (font->scope == scope && font->just_started && !font->dropped)
+			return 1;
+	}
+
+	/* Succeeded: none began. */
+	return 0;
+}
+
+/* Calls the set of one window's document and of the frames under it whose faces began to be fetched; *told says one was called. */
+static int
+fonts_announce_window(
+	struct page *page,
+	struct bind_window *window,
+	unsigned depth,
+	int *told)
+{
+	struct dom_embedder_cursor cursor;
+	struct dom_element *walk;
+	struct bind_window *child;
+	struct dom_document *document;
+	vm_value returned;
+	int began;
+	int status;
+	int error;
+
+	/* A window with no document to tell. */
+	if (window->detached || window->document == NULL || depth >= 64U)
+		return 0;
+
+	/* Whether a face of the window's document began. */
+	document = window->document;
+	began = fonts_scope_started(page, document->font_scope);
+
+	/* The document's own set is told, when a script asked for it. */
+	if (document->font_started != NULL && began) {
+		status = vm_call(window->realm, vm_value_cell(document->font_started), VM_VALUE_UNDEFINED, NULL, 0, &returned);
+		error = bind_callback_status(window, status, "document.fonts");
+		if (error != 0)
+			return error;
+		*told = 1;
+	}
+
+	/* Then the frames of the document. */
+	for (walk = dom_embedder_first(&cursor, document); walk != NULL; walk = dom_embedder_next(&cursor)) {
+		child = bind_frame_child(&walk->node);
+		if (child == NULL)
+			continue;
+		error = fonts_announce_window(page, child, depth + 1U, told);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the sets under this window are told. */
+	return 0;
 }
 
 /*
@@ -979,6 +1163,26 @@ page_fonts_loading_scope(
 	const struct page *page,
 	uint32_t scope)
 {
+	int coming;
+
+	/* Every face of the document, the ones no page text names too. */
+	coming = fonts_scope_coming(page, scope, 1);
+
+	/* Succeeded: whether one is on its way. */
+	return coming;
+}
+
+/*
+ * Whether a web font of one document (by its number for its fonts) is on its
+ * way: fetched, unpacked or waiting to be opened.  A face no page text names
+ * counts only with quiet_too.
+ */
+static int
+fonts_scope_coming(
+	const struct page *page,
+	uint32_t scope,
+	int quiet_too)
+{
 	const struct page_font *font;
 	size_t index;
 
@@ -986,7 +1190,7 @@ page_fonts_loading_scope(
 		return 0;
 	for (index = 0; index < page->fonts.count; index++) {
 		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
-		if (font->scope != scope)
+		if (font->scope != scope || (font->quiet && !quiet_too))
 			continue;
 		if (font->held || font->state == FONTS_FETCHING || font->state == FONTS_WANTED || font->state == FONTS_DECODING || font->state == FONTS_ARRIVED)
 			return 1;
@@ -1503,6 +1707,12 @@ fonts_start(
 	location = font->sources[font->source];
 	if (font->started < 0.0)
 		font->started = page->now;
+
+	/* A set of faces a script asked for hears of it at the page's next turn (a page with none takes no mark). */
+	if (page->fonts_watched && !font->quiet) {
+		font->just_started = 1;
+		page->fonts_start_due = 1;
+	}
 
 	/* An http or https font the process keeps fresh comes at once; any other with a loader is fetched without blocking. */
 	remote = net_loader_takes(location);

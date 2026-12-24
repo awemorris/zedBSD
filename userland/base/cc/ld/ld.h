@@ -176,8 +176,10 @@ void lk_options_free(struct lk_options *options);
  * --undefined add a name to undefined_names (-uNAME too, except a word that
  * holds '=' or begins with the name of another long option).  -z
  * max-page-size=N is accepted when N is the target's page size and an error
- * otherwise.  -T is refused as unsupported; other unknown words are "unknown
- * linker option".  Returns 0, or -1 with *index unchanged.
+ * otherwise.  -T FILE, -TFILE and --script FILE are kept in script_file (a
+ * second one is an error), and the words such as -Ttext that set one section's
+ * address are refused; -nostdlib sets no_standard_directories.  Other unknown
+ * words are "unknown linker option".  Returns 0, or -1 with *index unchanged.
  */
 int lk_options_parse_word(struct lk_options *options, struct zc_vec *inputs, char **words, size_t count, size_t *index, struct zc_diag *diag);
 
@@ -199,6 +201,12 @@ int lk_link(const struct lk_options *options, const struct lk_input *inputs, siz
 /* The prefixes of the names that mark the two ends of a section whose name is a C identifier. */
 #define LK_START_PREFIX		"__start_"
 #define LK_STOP_PREFIX		"__stop_"
+
+/* The most one output section or the whole image may span: the limit of a 32-bit PC-relative field. */
+#define LK_EXTENT_MAX		0x7fffffffU
+
+/* The highest address a 32-bit output may reach: every address must fit the 32-bit fields of an ELF32 file. */
+#define LK_ADDRESS32_MAX	0xffffffffU
 
 /*
  * What a symbol table entry stands for after resolution.
@@ -238,6 +246,7 @@ struct lk_symbol {
 	uint16_t version;			/* the index of the version the script gives a global, 0 for none */
 	int referenced_strongly;		/* some input has a non-weak undefined reference */
 	int script_defined;			/* SYNTHETIC: assigned by the linker script */
+	unsigned long script_line;		/* the line of the script's assignment the layout last made to it */
 	int dropped_strongly;			/* a COMDAT group that was dropped had a non-weak definition */
 	int referenced_by_shared;		/* the name is in some shared input's .dynsym, defined or undefined (PIE export rule) */
 	int wanted_by_shared;			/* some shared input has a non-weak reference to it that asks for no version and does not define it: an archive member may give it */
@@ -878,6 +887,20 @@ struct lk_output_section *lk_output_section_get(struct lk_ctx *ctx, const char *
  * undefined symbols.
  */
 uint64_t lk_symbol_address(const struct lk_ctx *ctx, const struct lk_symbol *symbol);
+
+/*
+ * Computes a symbol's address from where it is defined: a section's place
+ * in its output section, the output section a linker's own symbol is
+ * relative to, or the absolute value; 0 for shared and undefined symbols.
+ */
+uint64_t lk_symbol_compute_address(const struct lk_symbol *symbol);
+
+/*
+ * Sets every symbol's final address after the layout: the linker's own
+ * symbols are placed first, then every symbol's address is computed.  The
+ * symbols a linker script assigns keep the place the layout gave them.
+ */
+void lk_assign_symbol_addresses(struct lk_ctx *ctx);
 
 /*
  * Passes every live relocation to the target's scan, counting each
