@@ -647,6 +647,34 @@ request the user's touch would answer. They are never given to the login
 screen. On an NFC reader only the contactless slot is used, and a slot
 another program holds is left alone.
 
+## Security keys for applications
+
+Applications sign in and register with a security key (WebAuthn) through the
+compositor (`kl_security_key_manager_v1`,
+[Keiland](keiland.md#1-on-zedbsd)). The compositor shows the dialog, takes the
+PIN, checks the relying party against the page's origin and speaks to the key;
+the application gets only the result. The dialog cannot be covered or typed
+into by a program, and a page can only draw something that looks like it.
+
+What it does not protect against:
+
+- A program of the session's user can use a key without the dialog, since the
+  nodes are that user's: it can ask the key to sign for any site, learn whether
+  a registration exists, lock the PIN with wrong tries or reset a key just
+  plugged in, and on a key without a PIN set the first one. What protects the
+  user is the key's touch and PIN.
+- Such a program can hold a key first, so that the dialog's request ends as
+  unusable; and a touch the person gave for something else can be used by a
+  program that waits. A card left on a reader has no touch to protect it.
+- A debugger of the same user can read the compositor's memory. The PIN is
+  zeroed after use and its page is locked where the limit of locked memory
+  allows; Linux and FreeBSD may keep it in a core file while a request runs.
+- While the screen is captured, the keypad's lit keys can tell the PIN, as on
+  the login screen.
+- The application's name shown is the program that was connected, not a proof
+  of who asks.
+- A key that does not answer can delay a logout by about five seconds.
+
 ## Shared account core
 
 `passwd`, `su`, `sudo` and `account-admin` share one implementation of the
