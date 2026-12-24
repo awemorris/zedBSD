@@ -2271,8 +2271,9 @@ struct css_style {
 	int pseudo_elements;
 	/*
 	 * For an element: a sum that tells which rules for its pseudo-elements match it (it differs
-	 * when the set differs), so a change of that set shows in a comparison of two styles; 0 for a
-	 * pseudo-element's own style.
+	 * when the set differs, and on a page with shadow trees when the order of their sheets in a
+	 * tree, or their trees, differ), so a change of that shows in a comparison of two styles; 0
+	 * for a pseudo-element's own style.
 	 */
 	uint32_t pseudo_rules;
 
