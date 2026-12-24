@@ -20,9 +20,10 @@
  * The root element's fill, stroke and color come from the page's CSS (which
  * also reads the root's attributes), and currentColor is the element's color.
  * Clip paths and masks are drawn; filters are not.  A mask's content takes
- * the luminance of its color as coverage (the alpha with mask-type alpha);
- * its region and content in the units of the bounding box are applied to an
- * element with an outline of its own, not to a group.  The style sheets' rules
+ * the luminance of its color as coverage (the alpha with mask-type alpha).
+ * Only an element with an outline of its own has a bounding box here: on a
+ * group a mask's region in the units of the box is not applied, and a mask
+ * whose content is in those units does not apply at all.  The style sheets' rules
  * reach the svg's descendants (their color, fill, stroke, opacity, display,
  * font-size, font-weight and a gradient stop's color and opacity); an element
  * drawn for a <use> is styled as the use's copy of it.
@@ -1347,6 +1348,8 @@ svg_walk(
 	const struct dom_element *mask;
 	const struct css_style *computed;
 	struct css_style *copy;
+	float box[4];
+	int boxed;
 	int hidden;
 	int error;
 
@@ -1408,6 +1411,16 @@ svg_walk(
 		/* A clip path takes only the geometry of its content, so masks do not apply there. */
 		if (canvas->run->clip_count > canvas->run->mask_count)
 			mask = NULL;
+
+		/* Nor does a mask with content in the units of the box, where there is no box to take them from. */
+		if (mask != NULL) {
+			boxed = svg_mask_boxed(mask, "maskContentUnits", 0);
+			if (boxed) {
+				boxed = svg_reference_box(element, style.font_size, box);
+				if (!boxed)
+					mask = NULL;
+			}
+		}
 		error = svg_draw_faded(canvas, element, NULL, clip, mask, &matrix, &style, inherited->opacity, depth);
 		if (error != 0)
 			break;

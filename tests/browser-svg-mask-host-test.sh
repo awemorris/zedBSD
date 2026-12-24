@@ -70,6 +70,8 @@ body.on .late{mask:url(#m14)}.early{clip-path:url(#c14)}body.on .early{clip-path
 <img src="sheet.svg" style="left:100px;top:100px">
 <!-- 19: a use's copy has a mask whose content a sheet styles. -->
 <svg style="left:150px;top:100px"><symbol id="s19"><mask id="m19"><rect class="w" width="20" height="40"/></mask><rect width="40" height="40" fill="#f00" mask="url(#m19)"/></symbol><use href="#s19"/></svg>
+<!-- 20: a group has no box for content in its units, so the mask is not applied. -->
+<svg style="left:200px;top:100px"><mask id="m20" maskContentUnits="objectBoundingBox"><rect width="0.5" height="1" fill="#fff"/></mask><g mask="url(#m20)"><rect width="40" height="40" fill="#f00"/></g></svg>
 <script>document.body.offsetWidth; setTimeout(function () { document.body.className = "on"; }, 50);</script>
 HTML
 
@@ -105,6 +107,7 @@ cells = {
     'image-attribute': (1, 2, [(10, 20, blue), (30, 20, white)]),
     'image-sheet': (2, 2, [(10, 20, red), (30, 20, white)]),
     'use-copy': (3, 2, [(10, 20, red), (30, 20, white)]),
+    'group-units': (4, 2, [(10, 20, red), (30, 20, red)]),
 }
 bad = []
 for label, (column, row, points) in cells.items():
