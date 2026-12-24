@@ -9,11 +9,14 @@
  * The Brotli decoder of libbrotli (brotli.c): the compressed data format of RFC 7932,
  * decoded all at once into a buffer the caller holds.  It is written from the
  * RFC's text, except for the building and the reading of the prefix codes,
- * which are altered from puff.c of zlib, and the change of letters to upper
- * case, which is adapted from the RFC's own code; brotli.c holds their
+ * which are altered from puff.c of zlib; the two functions that read the code
+ * lengths of a complex prefix code (brotli_read_length_code and
+ * brotli_read_complex_code), which follow the Brotli library 1.1.0; and the
+ * change of letters to upper case and the undoing of the move-to-front
+ * transform, which are adapted from the RFC's own code.  brotli.c holds their
  * notices.  The static tables of the format (the dictionary, the word
- * transformations and the context lookup tables) are the committed
- * dict.c, made from the RFC by tools/gen-brotli-dict.py.
+ * transformations and the context lookup tables) are the committed dict.c,
+ * made from the RFC by tools/gen-brotli-dict.py.
  *
  * It depends on the C library only (malloc, memcpy), so that a host test can
  * link it alone.

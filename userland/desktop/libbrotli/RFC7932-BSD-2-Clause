@@ -1,10 +1,12 @@
 libbrotli's static tables (userland/desktop/libbrotli/dict.c: the
 dictionary, the word transformations and the context lookup tables) are taken
 from RFC 7932, "Brotli Compressed Data Format"
-(https://www.rfc-editor.org/rfc/rfc7932), by tools/gen-brotli-dict.py.  The
-function of libbrotli that turns letters to upper case
-(userland/desktop/libbrotli/brotli.c, brotli_ferment) is adapted from the code
-in section 8 of the same RFC.
+(https://www.rfc-editor.org/rfc/rfc7932), by tools/gen-brotli-dict.py.
+
+The functions of libbrotli that turn letters to upper case and that undo the
+move-to-front transform (userland/desktop/libbrotli/brotli.c, brotli_ferment
+and the end of brotli_read_context_map) are adapted from the code in sections
+8 and 7.3 of the same RFC.
 
 Copyright (c) 2016 IETF Trust and the persons identified as the document
 authors.  All rights reserved.

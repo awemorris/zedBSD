@@ -260,6 +260,7 @@ MIKUSCAPE_LICENSES = \
 	ca-certificates-MPL-2.0.txt=userland/base/ca-certificates/MPL-2.0.txt \
 	Public-Suffix-List-MPL-2.0.txt=userland/base/licenses/browser/Public-Suffix-List-MPL-2.0 \
 	RFC7932-BSD-2-Clause.txt=userland/desktop/libbrotli/RFC7932-BSD-2-Clause \
+	brotli-MIT.txt=userland/desktop/libbrotli/brotli-MIT \
 	$(if $(filter aarch64,$(WIN32_ARCH)),arm_neon-LICENSE.txt=userland/desktop/libmedia/arm_neon-LICENSE) \
 	libjpeg-README.ijg.txt=userland/desktop/libjpeg/README.ijg \
 	libjpeg-LICENSE.md.txt=userland/desktop/libjpeg/LICENSE.md \
