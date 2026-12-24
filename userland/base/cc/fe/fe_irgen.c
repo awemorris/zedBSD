@@ -126,6 +126,7 @@ static void unit_store(struct fe_irgen *gen, const struct fe_value *field, struc
 static ir_vreg bitfield_read(struct fe_irgen *gen, const struct fe_value *field);
 static ir_vreg bitfield_write(struct fe_irgen *gen, const struct fe_value *field, struct ir_operand value);
 static int gen_expression_statement(struct fe_irgen *gen, const struct fe_expr *expr);
+static int gen_full_expression(struct fe_irgen *gen, const struct fe_expr *expr);
 static int gen_asm(struct fe_irgen *gen, const struct fe_asm *inline_asm);
 static int gen_function_entry(struct fe_irgen *gen);
 static void gen_function_exit(struct fe_irgen *gen);
@@ -985,7 +986,7 @@ irgen_stmt_nested(
 
 	case FE_S_EXPR:
 		if (stmt->expr != NULL)
-			status = gen_expression_statement(gen, stmt->expr);
+			status = gen_full_expression(gen, stmt->expr);
 
 		break;
 
@@ -4531,6 +4532,22 @@ gen_function_exit(
 	ir_emit_ret(&gen->builder, ir_opd_imm(0));
 }
 
+/* Evaluates a full expression for its effects; its temporaries end with it (C11 6.2.4p8). */
+static int
+gen_full_expression(
+	struct fe_irgen *gen,
+	const struct fe_expr *expr)
+{
+	uint32_t outer_scope;
+	int status;
+
+	outer_scope = gen->builder.scope;
+	gen->builder.scope = open_scope(gen);
+	status = gen_expression_statement(gen, expr);
+	gen->builder.scope = outer_scope;
+	return status;
+}
+
 /* Generates the items of a compound statement in order. */
 static int
 gen_compound(
@@ -5159,7 +5176,7 @@ gen_for(
 
 	/* Runs the first clause once, for its effects. */
 	if (stmt->expr != NULL) {
-		status = gen_expression_statement(gen, stmt->expr);
+		status = gen_full_expression(gen, stmt->expr);
 		if (status != 0)
 			return -1;
 	}
@@ -5204,7 +5221,7 @@ gen_for(
 	/* Runs the third clause after each pass and goes back to the head. */
 	if (step_block != NULL) {
 		start_block(gen, step_block);
-		status = gen_expression_statement(gen, stmt->step);
+		status = gen_full_expression(gen, stmt->step);
 		if (status != 0)
 			return -1;
 

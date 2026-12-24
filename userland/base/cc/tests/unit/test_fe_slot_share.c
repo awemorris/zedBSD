@@ -199,6 +199,50 @@ static const char *const lines_large_alignment_and_for_declarations[] = {
 	NULL
 };
 
+/*
+ * The program of "temporaries of one full expression": the left operand of a
+ * comma and the operand of a cast to void end no lifetime, so the pointer into
+ * the first temporary still holds its bytes when the second one is made (C11
+ * 6.2.4p8).
+ */
+static const char *const lines_temporaries_of_one_full_expression[] = {
+	"struct s { unsigned char c[40]; };\n",
+	"static struct s f(int v) { struct s r; fill(r.c, 40, v); return r; }\n",
+	"static int two(const unsigned char *a, const unsigned char *b, int x, int y) { return check(a, 40, x) || check(b, 40, y); }\n",
+	"int main(void) {\n",
+	"	const unsigned char *p;\n",
+	"	const unsigned char *q;\n",
+	"	int k;\n",
+	"	k = (p = f(5).c, (void)f(6), check(p, 40, 5));\n",
+	"	if (k) return 1;\n",
+	"	k = ((p = f(1).c, 1) + (q = f(2).c, 1), two(p, q, 1, 2));\n",
+	"	if (k) return 2;\n",
+	"	(void)(p = f(3).c), (void)(q = f(4).c), k = two(p, q, 3, 4);\n",
+	"	return k ? 3 : 0;\n",
+	"}\n",
+	NULL
+};
+
+/*
+ * The program of "values of statement expressions from calls": the member of
+ * the structure a statement expression yields outlives its block, so a later
+ * block or call of the same full expression must not take its bytes.
+ */
+static const char *const lines_values_of_statement_expressions_from_calls[] = {
+	"struct s { unsigned char c[40]; };\n",
+	"static struct s f(int v) { struct s r; fill(r.c, 40, v); return r; }\n",
+	"static int two(const unsigned char *a, const unsigned char *b, int x, int y) { return check(a, 40, x) || check(b, 40, y); }\n",
+	"int main(void) {\n",
+	"	int i = 3;\n",
+	"	if (two(({ f(1); }).c, ({ f(2); }).c, 1, 2)) return 1;\n",
+	"	if (two(({ f(3); }).c, ({ unsigned char z[80]; fill(z, 80, 100); f(4); }).c, 3, 4)) return 2;\n",
+	"	if (two(({ f(5); }).c, f(6).c, 5, 6)) return 3;\n",
+	"	if (({ f(7); }).c[i] != 10 || two(({ f(8); }).c, ({ f(9); }).c, 8, 9)) return 4;\n",
+	"	return 0;\n",
+	"}\n",
+	NULL
+};
+
 /* The programs. */
 static const struct scope_case cases[] = {
 	{"siblings and nesting", lines_siblings_and_nesting},
@@ -209,7 +253,9 @@ static const struct scope_case cases[] = {
 	{"compound literals live as long as their block", lines_compound_literals_live_as_long_as_their_block},
 	{"copies of one callee at two calls", lines_copies_of_one_callee_at_two_calls},
 	{"arrays of variable length", lines_arrays_of_variable_length},
-	{"large alignment and for declarations", lines_large_alignment_and_for_declarations}
+	{"large alignment and for declarations", lines_large_alignment_and_for_declarations},
+	{"temporaries of one full expression", lines_temporaries_of_one_full_expression},
+	{"values of statement expressions from calls", lines_values_of_statement_expressions_from_calls}
 };
 
 static void join_lines(char *text, size_t size, const char *const *lines);
@@ -404,6 +450,10 @@ test_layout(void)
 		"static __attribute__((always_inline)) inline void big(void) { unsigned char c[64]; use(c); }\n",
 		"void twice(void) { big(); big(); }\n",
 		"void jumps_twice(void) { if (setjmp(env)) return; big(); big(); }\n",
+		"struct s { unsigned char c[40]; };\n",
+		"struct s make(void);\n",
+		"void statements(void) { use(make().c); use(make().c); }\n",
+		"void one_statement(void) { (use(make().c), use(make().c)); }\n",
 		NULL
 	};
 	static char text[4096];
@@ -429,6 +479,21 @@ test_layout(void)
 	if (func != NULL) {
 		CHECK_U64(slot_bytes(func), 128);
 		CHECK_U64(frame_bytes(func), 64);
+	}
+
+	/* The temporaries of two expression statements take the same place, those of one do not. */
+	func = function_named(&unit.module, "statements");
+	CHECK(func != NULL);
+	if (func != NULL) {
+		CHECK_U64(slot_bytes(func), 80);
+		CHECK_U64(frame_bytes(func), 40);
+	}
+
+	func = function_named(&unit.module, "one_statement");
+	CHECK(func != NULL);
+	if (func != NULL) {
+		CHECK_U64(slot_bytes(func), 80);
+		CHECK(frame_bytes(func) >= 80);
 	}
 
 	/* A function that calls setjmp has one scope, so every slot has bytes of its own (C11 7.13.2.1). */

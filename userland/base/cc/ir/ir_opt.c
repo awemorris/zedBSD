@@ -346,19 +346,23 @@ static const struct {
 };
 
 /*
- * Returns the set of passes a level of optimization runs; no pass is switched
- * on for any level yet.
+ * Returns the set of passes a level of optimization runs: -O2 and above,
+ * -Os with them, share the frame slots of different scopes.
  */
 uint32_t
 ir_passes_for(
 	int level,
 	int size)
 {
-	ZC_UNUSED_PARAMETER(level);
+	/* Both forms of level 2 run the same passes so far. */
 	ZC_UNUSED_PARAMETER(size);
 
-	/* No level runs a pass of its own: every level above 0 is -O1. */
-	return 0;
+	/* -O0 and -O1 run no pass of their own. */
+	if (level < 2)
+		return 0;
+
+	/* Succeeded: the passes of level 2. */
+	return IR_PASS_SLOT_SHARE;
 }
 
 /*

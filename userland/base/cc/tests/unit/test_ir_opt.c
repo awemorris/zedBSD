@@ -5764,11 +5764,11 @@ test_pass_selection(void)
 	size_t index;
 	size_t other;
 
-	/* No level runs a pass of its own yet. */
+	/* -O0 and -O1 run no pass of their own; -O2 and -Os share frame slots. */
 	CHECK_U64(ir_passes_for(0, 0), 0);
 	CHECK_U64(ir_passes_for(1, 0), 0);
-	CHECK_U64(ir_passes_for(2, 0), 0);
-	CHECK_U64(ir_passes_for(2, 1), 0);
+	CHECK_U64(ir_passes_for(2, 0), IR_PASS_SLOT_SHARE);
+	CHECK_U64(ir_passes_for(2, 1), IR_PASS_SLOT_SHARE);
 
 	/* Each name is one bit of its own, and any other word is none. */
 	for (index = 0; index < ZC_COUNTOF(passes); index++) {

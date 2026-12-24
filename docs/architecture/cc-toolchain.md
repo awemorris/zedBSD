@@ -143,9 +143,9 @@ has not yet arrived. Its properties are the ones other stages rely on.
 - The module has a text form for tests and a reference interpreter that
   executes it on the host. Neither is used by `cc` when it compiles.
 
-There is one level of optimization, and it is on by default: `cc` and the
-other driver programs compile as with `-O1` unless `-O0` is given. `-O0`
-runs no pass on the IR; every other level runs the same passes, which are
+The optimizer is on by default: `cc` and the other driver programs compile
+as with `-O1` unless `-O0` is given. `-O0` runs no pass on the IR; every
+other level runs the passes of `-O1`, which are
 control-flow simplification, promotion of scalar locals to registers,
 constant folding, copy propagation and removal of dead code. The passes
 never remove or reorder an operation that has an effect, and never fold an
@@ -159,21 +159,24 @@ level gives a set of passes (`ir_passes_for`), `-fzcc-pass` and
 `-fno-zcc-pass` add and remove single ones, and before optimizing, each
 function gets its own copy of the set, or none when `-fzcc-opt-range`
 excludes it. The inliner follows the caller's set and the back ends read the
-set of the function they compile. No pass has a level yet, so every level above
-`-O0` makes the same code. `userland/base/cc/tests/opt-bisect.sh` uses the range
-and the single passes to find the file, function and pass that changes a
-program's behaviour.
+set of the function they compile. `-O2` and `-Os` run `slot-share`; no other
+pass has a level yet, so they differ from `-O1` only in that.
+`userland/base/cc/tests/opt-bisect.sh` uses the range and the single passes to
+find the file, function and pass that changes a program's behaviour.
 
 `slot-share` lets the frame slots of different C scopes take the same bytes.
 The front end records a tree of scopes in each function: a compound statement,
-a `for` statement with a declaration, a statement expression and the
-initializer of a declaration open one, and each slot and each call names the
-scope it belongs to. `ir_frame_place` puts the slots of a scope above the end
-of its parent's, so only scopes that are not inside each other share; the code
-generators and the interpreter place frames with that one function. A function
-that calls `setjmp` or a function like it has no scopes, outlining an OpenMP
-region drops them, and the inliner gives each copy of a callee slots of its
-own in scopes below the scope of the call. A pass after the front end must
+a `for` statement with a declaration, a statement expression, the initializer
+of a declaration, and the full expression of an expression statement or of the
+first and third clauses of a `for` open one, and each slot and each call names
+the scope it belongs to. The left operand of a comma and the operand of a cast
+to void open none, because their temporaries live to the end of the full
+expression (C11 6.2.4p8). `ir_frame_place` puts the slots of a scope above the
+end of its parent's, so only scopes that are not inside each other share; the
+code generators and the interpreter place frames with that one function. A
+function that calls `setjmp` or a function like it has no scopes, outlining an
+OpenMP region drops them, and the inliner gives each copy of a callee slots of
+its own in scopes below the scope of the call. A pass after the front end must
 therefore never move a store into a slot out of the slot's scope.
 
 ## Targets

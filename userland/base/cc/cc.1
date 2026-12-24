@@ -1000,11 +1000,19 @@ the next word when that word is one of
 .B s
 and
 .BR z .
-There is one level of optimization, and it is on by default: every level except
+The optimizer is on by default, as with
+.BR \-O1 ,
+and
 .B \-O0
-is that level, and
-.B \-O0
-turns the optimizer off.
+turns it off.
+.BR \-O2 ,
+.BR \-O3 ,
+.BR \-Ofast ,
+.B \-Os
+and
+.B \-Oz
+also share the stack frame between the local objects of blocks that are not
+inside each other.
 A lone
 .B \-O
 and an empty or unknown level are the same as
@@ -1034,11 +1042,15 @@ The names are
 .B address
 and
 .BR fold\-load ;
-no level runs any of them yet.
+the levels from
+.B \-O2
+up run
+.BR slot\-share ,
+and no level runs any of the others yet.
 Of them only
 .B slot\-share
-changes the code: the local objects of blocks that are not inside each other
-then share their part of the stack frame.
+changes the code: the local objects and temporaries of scopes that are not
+inside each other then share their part of the stack frame.
 .B \-fzcc\-opt\-range=
 gives the set only to the functions numbered
 .I a

@@ -1020,8 +1020,11 @@ test_optimization_levels(void)
 		CHECK_I64(session.options.optimize_level, rows[index].level);
 		CHECK_I64(session.options.optimize_size, rows[index].size);
 
-		/* No level has a pass of its own yet. */
-		CHECK_U64(session.options.passes, 0);
+		/* The levels from 2 up share frame slots; the others run no pass of their own. */
+		if (rows[index].level >= 2)
+			CHECK_U64(session.options.passes, IR_PASS_SLOT_SHARE);
+		else
+			CHECK_U64(session.options.passes, 0);
 		session_stop(&session);
 	}
 }
@@ -1037,6 +1040,8 @@ test_zcc_options(void)
 		{ "-fzcc-pass=slot-share -O2 a.c", IR_PASS_SLOT_SHARE },
 		{ "-O2 -fzcc-pass=slot-share a.c", IR_PASS_SLOT_SHARE },
 		{ "-O0 -fzcc-pass=slot-share a.c", IR_PASS_SLOT_SHARE },
+		{ "-fno-zcc-pass=slot-share -O2 a.c", 0 },
+		{ "-Os -fno-zcc-pass=slot-share a.c", 0 },
 		{ "-fzcc-pass=place -fzcc-pass=address a.c", IR_PASS_PLACE | IR_PASS_ADDRESS },
 		{ "-fzcc-pass=place -fno-zcc-pass=place a.c", 0 },
 		{ "-fno-zcc-pass=place -fzcc-pass=place a.c", IR_PASS_PLACE },
