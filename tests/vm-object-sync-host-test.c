@@ -32,6 +32,9 @@
  *   - a run that fails for its own bytes does not keep the ones behind it
  *     from the disk, unless the failures take long, and a failure of the
  *     whole device ends the pass at once;
+ *   - a batch that failed for its own bytes is written again in smaller
+ *     batches, so that only the pages around a bad one are given up, and
+ *     the batches grow again while they keep failing;
  *   - an msync() waits for a barrier over the bytes another pass wrote
  *     without one, and no other sync waits for more barriers for it;
  *   - a sync that invalidates does not sleep for a page that is only pinned:
@@ -898,7 +901,7 @@ test_comes_back(
 	}
 }
 
-/* A run that keeps failing is given up alone, at the third try, and the others are written once. */
+/* A bad page keeps its run for two tries, then is written alone and is the only one given up. */
 static void
 test_bad_run(void)
 {
@@ -909,9 +912,10 @@ test_bad_run(void)
 	CHECK(dirty_pages(0, BATCH_PAGES) == BATCH_PAGES);
 	CHECK(dirty_pages(BATCH_PAGES, TEST_PAGES) == 0);
 	CHECK(sync_mount() == EIO);
-	CHECK(dirty_pages(0, TEST_PAGES) == BATCH_PAGES);
+	CHECK(dirty_pages(0, TEST_PAGES) == 1);
 	CHECK(sync_mount() == EIO);
 	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	CHECK(page_written[1] == 1);
 
 	/* No sync succeeds before a barrier did. */
 	CHECK(barriers == 0);
@@ -954,7 +958,7 @@ syncs_to_end(void)
 	return count;
 }
 
-/* Ten bad pages all over a large file: the first sync writes every other batch, and the fourth succeeds. */
+/* Ten bad pages all over a large file: the second sync writes all around them, and the fourth succeeds. */
 static void
 test_scattered(
 	int error)
@@ -967,9 +971,11 @@ test_scattered(
 	CHECK(sync_mount() == error);
 	CHECK(written_pages() == LARGE_PAGES - 10U * BATCH_PAGES);
 	CHECK(dirty_pages(0, LARGE_PAGES) == 10U * BATCH_PAGES);
-	CHECK(syncs_to_end() == 3);
+	CHECK(sync_mount() == error);
+	CHECK(dirty_pages(0, LARGE_PAGES) == 10U);
+	CHECK(syncs_to_end() == 2);
 	CHECK(dirty_pages(0, LARGE_PAGES) == 0);
-	CHECK(written_pages() == LARGE_PAGES - 10U * BATCH_PAGES);
+	CHECK(written_pages() == LARGE_PAGES - 10U);
 }
 
 /* A device that refuses every write, quickly: each batch gets its three tries in three syncs. */
@@ -979,7 +985,7 @@ test_all_bad(void)
 	lay_out(0, LARGE_PAGES);
 	write_error = EIO;
 	CHECK(syncs_to_end() == 4);
-	CHECK(writes == 3U * LARGE_PAGES / BATCH_PAGES);
+	CHECK(writes == 773);
 }
 
 /* Failures that take long end the pass, sooner in the background; one that does not lets it go on. */
@@ -1012,7 +1018,7 @@ test_slow_failures(void)
 	setup(0);
 	write_error = EIO;
 	failing_takes = 60000;
-	CHECK(syncs_to_end() == 3U * TEST_PAGES / BATCH_PAGES + 1U);
+	CHECK(syncs_to_end() == 19);
 }
 
 /* A failure of the whole device after one of a few bytes ends the pass there. */
@@ -1655,6 +1661,293 @@ test_held(
 	check_cached(pins != 0 ? 5 : TEST_PAGES);
 }
 
+/* Counts the syncs of the background writer it takes until one succeeds. */
+static unsigned
+background_syncs_to_end(void)
+{
+	unsigned count;
+	int error;
+
+	for (count = 1; count < 10000; count++) {
+		error = write_behind();
+		if (error == 0)
+			break;
+	}
+	return count;
+}
+
+/* One bad page of a large file: its batch narrows to 16 pages and then to one, and only it is lost. */
+static void
+test_narrow_one(
+	int error)
+{
+	lay_out(1, LARGE_PAGES);
+	page_error[1000] = error;
+	CHECK(sync_mount() == error);
+	CHECK(dirty_pages(0, LARGE_PAGES) == 2048);
+	CHECK(pages[1000].write_failures == 1);
+	CHECK(sync_mount() == error);
+	CHECK(dirty_pages(0, LARGE_PAGES) == BATCH_PAGES);
+	CHECK(pages[1000].write_failures == 2);
+	CHECK(sync_mount() == error);
+	CHECK(dirty_pages(0, LARGE_PAGES) == 0);
+	CHECK(sync_mount() == 0);
+	CHECK(written_pages() == LARGE_PAGES - 1U);
+	CHECK(page_written[999] == 1);
+	CHECK(page_written[1001] == 1);
+}
+
+/* Lays out a large file with ten bad pages all over it. */
+static void
+lay_out_scattered(void)
+{
+	unsigned index;
+
+	lay_out(1, LARGE_PAGES);
+	for (index = 0; index < 10; index++)
+		page_error[5U + index * 400U] = EIO;
+}
+
+/* Ten bad pages all over a large file lose only themselves, however slowly the writes fail. */
+static void
+test_narrow_scattered(void)
+{
+	/* Failures that are quick. */
+	lay_out_scattered();
+	CHECK(syncs_to_end() == 4);
+	CHECK(written_pages() == LARGE_PAGES - 10U);
+
+	/* Failures that take long end a pass early, and take more syncs. */
+	lay_out_scattered();
+	failing_takes = 3000;
+	CHECK(syncs_to_end() == 8);
+	CHECK(written_pages() == LARGE_PAGES - 10U);
+
+	/* The background writer spends less on them. */
+	lay_out_scattered();
+	failing_takes = 3000;
+	CHECK(background_syncs_to_end() == 23);
+	CHECK(written_pages() == LARGE_PAGES - 10U);
+}
+
+/* A large file whose every write fails still comes to an end, as the batches grow again. */
+static void
+test_narrow_all_bad(void)
+{
+	lay_out(1, LARGE_PAGES);
+	write_error = EIO;
+	CHECK(syncs_to_end() == 4);
+	CHECK(writes == 17);
+
+	lay_out(1, LARGE_PAGES);
+	write_error = EIO;
+	failing_takes = 60000;
+	CHECK(syncs_to_end() == 19);
+	CHECK(writes == 18);
+}
+
+/* Twenty bad pages in a row lose a few of the pages around them. */
+static void
+test_narrow_range(void)
+{
+	unsigned index;
+
+	lay_out(1, LARGE_PAGES);
+	for (index = 100; index < 120; index++)
+		page_error[index] = EIO;
+	CHECK(syncs_to_end() == 4);
+	CHECK(written_pages() == LARGE_PAGES - 28U);
+}
+
+/* A volume without room is not narrowed: it is tried in the same batches as before. */
+static void
+test_narrow_no_room(
+	int error)
+{
+	/* The second half of the file finds no room. */
+	lay_out(1, LARGE_PAGES);
+	write_error = error;
+	fail_low = 2048;
+	CHECK(syncs_to_end() == 4);
+	CHECK(writes == 7);
+	CHECK(written_pages() == 2048);
+
+	/* Pages a failure of their bytes narrowed are written in whole batches once the room runs out. */
+	lay_out(1, LARGE_PAGES);
+	write_error = EIO;
+	CHECK(sync_mount() == EIO);
+	write_error = error;
+	CHECK(syncs_to_end() == 6);
+}
+
+/* A page that is written after it failed is no longer limited. */
+static void
+test_narrow_recovers(void)
+{
+	unsigned index;
+	unsigned before;
+
+	lay_out(1, LARGE_PAGES);
+	page_error[0] = EIO;
+	CHECK(sync_mount() == EIO);
+	CHECK(sync_mount() == EIO);
+	page_error[0] = 0;
+	CHECK(sync_mount() == 0);
+	for (index = 0; index < LARGE_PAGES; index++)
+		CHECK(pages[index].write_limit == 0);
+
+	/* Written again, the whole file goes in two batches. */
+	for (index = 0; index < LARGE_PAGES; index++)
+		vm_object_page_store_mark(&pages[index]);
+	before = writes;
+	CHECK(sync_mount() == 0);
+	CHECK(writes == before + 2U);
+}
+
+/* Giving every page up leaves neither a limit nor a count of failures behind. */
+static void
+test_narrow_forgets(void)
+{
+	unsigned index;
+
+	lay_out(1, LARGE_PAGES);
+	write_error = EIO;
+	CHECK(syncs_to_end() == 4);
+	CHECK(object.write_fail_run == 0);
+
+	/* The first half is dirtied again, with one page bad; it behaves as the first time. */
+	write_error = 0;
+	for (index = 0; index < 2048; index++)
+		vm_object_page_store_mark(&pages[index]);
+	page_error[0] = EIO;
+	CHECK(sync_mount() == EIO);
+	CHECK(dirty_pages(0, LARGE_PAGES) == 2048);
+	CHECK(sync_mount() == EIO);
+	CHECK(dirty_pages(0, LARGE_PAGES) == BATCH_PAGES);
+	CHECK(sync_mount() == EIO);
+	CHECK(dirty_pages(0, LARGE_PAGES) == 0);
+	CHECK(page_written[1] == 1);
+}
+
+/* A file whose pages go through the file narrows a 16-page batch to single pages. */
+static void
+test_narrow_file_path(void)
+{
+	setup(0);
+	page_error[5] = EIO;
+	CHECK(sync_mount() == EIO);
+	CHECK(dirty_pages(0, TEST_PAGES) == BATCH_PAGES);
+	CHECK(sync_mount() == EIO);
+	CHECK(dirty_pages(0, TEST_PAGES) == 1);
+	CHECK(sync_mount() == EIO);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+}
+
+/* A batch ends where the limit changes, so that a page that failed does not take new pages with it. */
+static void
+test_narrow_boundary(void)
+{
+	unsigned index;
+
+	/* The second half fails once and is limited; the first half is clean. */
+	lay_out(1, LARGE_PAGES);
+	write_error = EIO;
+	fail_low = 2048;
+	CHECK(sync_mount() == EIO);
+	CHECK(dirty_pages(0, 2048) == 0);
+	CHECK(dirty_pages(2048, LARGE_PAGES) == 2048);
+
+	/* Pages before the limited ones are dirtied, and one limited page is bad. */
+	write_error = 0;
+	for (index = 1000; index < 2048; index++)
+		vm_object_page_store_mark(&pages[index]);
+	page_error[3000] = EIO;
+	CHECK(sync_mount() == EIO);
+	CHECK(dirty_pages(0, LARGE_PAGES) == BATCH_PAGES);
+	for (index = 1000; index < 2048; index++)
+		CHECK(page_written[index] == 2);
+}
+
+/* The same, where the pages go through the file. */
+static void
+test_narrow_boundary_file(void)
+{
+	unsigned index;
+
+	/* The batch of the bad page is limited. */
+	setup(0);
+	page_error[20] = EIO;
+	CHECK(sync_mount() == EIO);
+
+	/* The pages before it are dirtied, and only the bad page fails. */
+	for (index = 8; index < BATCH_PAGES; index++)
+		vm_object_page_store_mark(&pages[index]);
+	CHECK(sync_mount() == EIO);
+	CHECK(dirty_pages(0, TEST_PAGES) == 1);
+	for (index = 8; index < BATCH_PAGES; index++)
+		CHECK(page_written[index] == 2);
+}
+
+/* A write a change of contents makes first clears the failures and the limit of its page. */
+static void
+test_content_forgets(void)
+{
+	struct vm_object_content content;
+	unsigned long irq;
+
+	/* A page that has failed twice and is limited is dirty. */
+	setup(0);
+	pages[2].write_failures = 2;
+	pages[2].write_limit = 1;
+
+	/* A change of its contents writes it. */
+	kern_memset(&content, 0, sizeof(content));
+	content.inode = &inode;
+	content.offset = 2 * PAGE_SIZE;
+	content.length = PAGE_SIZE;
+	content.generation = 7;
+	content.active = 1;
+	object.flags |= VM_OBJECT_CONTENT;
+	object.content_generation = 7;
+	CHECK(vm_object_content_prepare(&content) == 0);
+	CHECK((pages[2].flags & VM_OBJECT_PAGE_DIRTY) == 0);
+	CHECK(pages[2].write_failures == 0);
+	CHECK(pages[2].write_limit == 0);
+	irq = spin_lock_irqsave(&object.lock);
+	vm_object_content_release_pages_locked(&object, &content);
+	spin_unlock_irqrestore(&object.lock, irq);
+}
+
+/* A failure that says nothing of the bytes changes neither the count nor the limit. */
+static void
+test_narrow_passing(void)
+{
+	setup(0);
+	page_error[0] = EIO;
+	CHECK(sync_mount() == EIO);
+	CHECK(pages[0].write_failures == 1);
+	CHECK(pages[0].write_limit == 1);
+	page_error[0] = ETIMEDOUT;
+	CHECK(sync_mount() == ETIMEDOUT);
+	CHECK(pages[0].write_failures == 1);
+	CHECK(pages[0].write_limit == 1);
+}
+
+/* Every other page dirty, and every write failing: each page has its three tries in three syncs. */
+static void
+test_narrow_sparse(void)
+{
+	unsigned index;
+
+	lay_out(1, LARGE_PAGES);
+	locks_held++;
+	for (index = 0; index < LARGE_PAGES; index += 2U)
+		vm_object_clear_page_dirty_locked(&pages[index]);
+	locks_held--;
+	write_error = EIO;
+	CHECK(syncs_to_end() == 4);
+}
+
 int
 main(void)
 {
@@ -1704,6 +1997,23 @@ main(void)
 	test_cut_short();
 	test_resize_fails();
 	test_barrier_stops();
+
+	/* A batch that failed is written again in smaller ones. */
+	test_narrow_one(EIO);
+	test_narrow_one(EFBIG);
+	test_narrow_scattered();
+	test_narrow_all_bad();
+	test_narrow_range();
+	test_narrow_no_room(ENOSPC);
+	test_narrow_no_room(EDQUOT);
+	test_narrow_recovers();
+	test_narrow_forgets();
+	test_narrow_file_path();
+	test_narrow_boundary();
+	test_narrow_boundary_file();
+	test_content_forgets();
+	test_narrow_passing();
+	test_narrow_sparse();
 
 	/* A volume without room. */
 	test_no_room(ENOSPC);

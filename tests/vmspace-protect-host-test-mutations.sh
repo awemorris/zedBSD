@@ -40,6 +40,8 @@ OLD_TERNARY = ("page_prot = (page->flags & VM_MAPPING_COW)\n"
 OLD_EFFECTIVE = ("\tprot = page->region->prot;\n"
                  "\tif ((page->flags & VM_MAPPING_COW) != 0)\n"
                  "\t\tprot &= ~HAL_SPACE_WRITE;\n")
+FILL_MARK = ("\t\tif ((new_reservation_prot & HAL_SPACE_WRITE) != 0)\n"
+             "\t\t\tpage->private_page->flags |= VM_PAGE_DIRTY;\n")
 
 # (id, file, text to find exactly once, replacement, what the mistake is)
 MUTATIONS = [
@@ -76,6 +78,21 @@ MUTATIONS = [
      "\tprot = page->region->prot;\n\tif (page->flags & VM_MAPPING_COW)\n"
      "\t\tprot &= ~HAL_SPACE_WRITE;\n\n\treturn prot;",
      "the reclaim gives a copy-on-write page no right"),
+    ("M9", FAULT, FILL_MARK,
+     "",
+     "a file page a store may reach is taken for clean"),
+    ("M10", FAULT, FILL_MARK,
+     FILL_MARK.replace("(new_reservation_prot & HAL_SPACE_WRITE) != 0", "1"),
+     "a file page nothing may store into is kept as written"),
+    ("M11", UNMAP, "vm_private_page_mark_dirty(page->private_page);",
+     "continue;",
+     "an mprotect lets stores into a page taken for clean"),
+    ("M12", UNMAP, " || (prot & HAL_SPACE_WRITE) == 0)",
+     ")",
+     "every mprotect counts the pages as written"),
+    ("M13", UNMAP, "if (page->private_page != NULL &&\n\t\t\t    (page->flags & VM_MAPPING_COW) == 0)",
+     "if (page->private_page != NULL)",
+     "an mprotect counts copy-on-write pages as written"),
 ]
 
 bad = 0

@@ -609,6 +609,55 @@ test_dir_align_fill_max(void)
 	expect_failure(".data\n.balign 4,,-1\n", "negative");
 }
 
+/* Checks that a section with code is aligned for the instructions of the target without a directive. */
+static void
+test_dir_align_instructions(void)
+{
+	static const char source[] =
+		"t.nop\n.section .text.a,\"ax\"\nt.nop\n.section words,\"ax\"\n.byte 1\n.section more,\"ax\"\n.balign 16\nt.nop\n.data\n.byte 1\n";
+	static const struct {
+		const struct zc_target *target;
+		uint64_t align;
+	} rows[] = {
+		{ &zc_target_arm64, 4 },
+		{ &zc_target_ppc32, 4 },
+		{ &zc_target_ppc64, 4 },
+		{ &zc_target_riscv64, 2 },
+		{ &zc_target_m68k, 2 },
+		{ &zc_target_i386, 1 },
+		{ &zc_target_x86_64, 1 }
+	};
+	struct run result;
+	size_t index;
+
+	/* .text and any section with an instruction are aligned; one with data alone is not, and a larger alignment stays. */
+	for (index = 0;
+	     index < sizeof(rows) / sizeof(rows[0]);
+	     index++) {
+		run_cpu(&result, rows[index].target, "#", source);
+		CHECK_I64(result.status, 0);
+		CHECK_U64(run_section(&result, ".text")->align, rows[index].align);
+		CHECK_U64(run_section(&result, ".text.a")->align, rows[index].align);
+		CHECK_U64(run_section(&result, "words")->align, 1);
+		CHECK_U64(run_section(&result, "more")->align, 16);
+		CHECK_U64(run_section(&result, ".data")->align, 1);
+		run_free(&result);
+
+		/* .text is aligned even when its code is written as data. */
+		run_cpu(&result, rows[index].target, "#", ".long 1\n");
+		CHECK_I64(result.status, 0);
+		CHECK_U64(run_section(&result, ".text")->align, rows[index].align);
+		run_free(&result);
+	}
+
+	/* The instructions that arm64 takes as numbers count as well. */
+	run_with(&result, as_target_ops_for(ZC_ARCH_ARM64), ".section numbers,\"ax\"\n.inst 0xD503201F\n.section words,\"ax\"\n.xword 1\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(run_section(&result, "numbers")->align, 4);
+	CHECK_U64(run_section(&result, "words")->align, 1);
+	run_free(&result);
+}
+
 /* Checks dir data sizes and ranges. */
 static void
 test_dir_data_sizes_and_ranges(void)
@@ -1829,6 +1878,7 @@ main(void)
 	test_dir_type_size();
 	test_dir_align_x86_vs_p2();
 	test_dir_align_fill_max();
+	test_dir_align_instructions();
 	test_dir_data_sizes_and_ranges();
 	test_dir_word_per_target();
 	test_dir_data_endian();
