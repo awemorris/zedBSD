@@ -138,8 +138,8 @@ struct rtld_tlsdesc_chunk {
  * (needed_mapping).  Its TLSDESC arguments: RTLD_TLSDESC_INLINE inside,
  * then pages linked from tlsdesc_chunks.  init_prev and init_next place it
  * in the list of initialized objects.  lookup_mark records the last walk over
- * an object and what it needs that took it, and lookup_next the object that
- * walk takes after it.  The loader lock guards all of these.
+ * objects that took it, and lookup_next the object that walk takes after it.
+ * The loader lock guards all of these.
  */
 struct rtld_object {
 	char path[RTLD_PATH_MAX];
@@ -212,7 +212,7 @@ struct rtld_object {
 	 * initializer is the number of the thread that runs them, 0 when none
 	 * does: they have ended when initialized is set and initializer is 0.
 	 * initialization_mark records the last walk that went into what the
-	 * object needs (initialize_object).
+	 * object needs (initialize_object).  The loader lock guards all three.
 	 */
 	uintptr_t initializer;
 	uint32_t initialization_mark;
@@ -236,8 +236,8 @@ struct rtld_object {
 	/*
 	 * Keeps the object mapped until the process ends: one loaded at
 	 * startup, one whose DT_FLAGS_1 holds DF_1_NODELETE, or one opened
-	 * with RTLD_NODELETE.  dlclose() leaves it, so the dependencies it
-	 * counts stay too, and its destructors run only at process exit.
+	 * with RTLD_NODELETE.  dlclose() leaves it, so what it reaches stays
+	 * too, and its destructors run only at process exit.
 	 */
 	unsigned permanent;
 
@@ -254,8 +254,17 @@ struct rtld_object {
 	 * that object's group after the global scope.
 	 */
 	struct rtld_object *group;
+
+	/*
+	 * direct_refs counts the handles of the object and the holds that keep it
+	 * while its constructors run.  bindings lists the objects its references
+	 * are bound to beyond what it needs, and bound_last the object the last
+	 * reference recorded was bound to.  An object stays mapped while one that
+	 * is held or never unloaded reaches it through what each needs and binds.
+	 */
 	unsigned direct_refs;
-	unsigned dependency_refs;
+	struct rtld_binding *bindings;
+	struct rtld_object *bound_last;
 	uint32_t generation;
 	struct __tls_index tlsdesc_inline[RTLD_TLSDESC_INLINE];
 	struct rtld_tlsdesc_chunk *tlsdesc_chunks;
@@ -278,6 +287,17 @@ struct rtld_initialization_waiter {
 	struct rtld_initialization_waiter *next;
 };
 
+/*
+ * One object that another object's references are bound to and that it does
+ * not name.  The records are carved from pages that are never returned, and a
+ * record lives on the list of the object that holds the reference until that
+ * object is unloaded, then on bindings_free.
+ */
+struct rtld_binding {
+	struct rtld_binding *next;
+	struct rtld_object *target;
+};
+
 /* The C library's __cxa_finalize(), which runs one object's exit handlers. */
 typedef void (*rtld_exit_finalizer)(void *);
 
@@ -295,7 +315,7 @@ struct rtld_object_chunk {
 
 /*
  * What an object holds outside itself, taken before its slot is cleared
- * and released afterwards (unload_object_locked): its dependency table,
+ * and released afterwards (release_object): its dependency table,
  * its program table and its TLSDESC pages.
  */
 struct rtld_object_tables {
@@ -487,6 +507,20 @@ static uint32_t initialization_walk;
  * Under the loader lock only.
  */
 static uintptr_t startup_thread;
+
+/*
+ * The records of struct rtld_binding that no object holds; empty until the
+ * first binding is recorded.  Under the loader lock only, or before any other
+ * thread exists.
+ */
+static struct rtld_binding *bindings_free;
+
+/*
+ * The number of the thread that unloads objects, and 0 when none does: one
+ * thread at a time runs the destructors of the objects nothing uses and unmaps
+ * them.  Under the loader lock only.
+ */
+static uintptr_t unload_thread;
 
 static char loader_error[KERN_RTLD_DLERROR_SIZE];
 static unsigned loader_error_pending;
@@ -943,7 +977,7 @@ static void relocate_object(struct rtld_object *object);
 static void apply_value(struct rtld_object *object, uintptr_t offset, uint32_t type, uint32_t symbol_index, uintptr_t addend, int is_rela);
 static uintptr_t resolve_relocation_symbol(struct rtld_object *object, uint32_t index);
 static uintptr_t symbol_value(struct rtld_object *object, const Elf_Sym *symbol);
-static uintptr_t lookup_symbol_version(const char *name, const char *required_version, int weak);
+static uintptr_t lookup_symbol_version(struct rtld_object *requester, const char *name, const char *required_version, int weak);
 static int reserved_loader_symbol(const char *name);
 static Elf_Sym *lookup_in_object_hashed(struct rtld_object *object, struct rtld_symbol_name *symbol_name, const char *required_version);
 static Elf_Sym *lookup_gnu_hash(struct rtld_object *object, struct rtld_symbol_name *symbol_name, const char *required_version);
@@ -957,7 +991,13 @@ static const char *defined_version_name(struct rtld_object *object, uint16_t ver
 static const char *relocation_version_name(struct rtld_object *object, uint32_t symbol_index);
 static const char *required_version_name(struct rtld_object *object, uint16_t version_index);
 static Elf_Sym *resolve_tls_symbol(struct rtld_object *object, uint32_t index, struct rtld_object **owner);
-static void unload_object_locked(struct rtld_object *object);
+static void remember_binding(struct rtld_object *object, struct rtld_object *owner);
+static void unload_unused_objects(void);
+static void mark_used_objects(void);
+static struct rtld_object *mark_add(struct rtld_object *object, struct rtld_object *last);
+static void finalize_unused_object(struct rtld_object *object);
+static void forget_group(struct rtld_object *object);
+static void release_object(struct rtld_object *object);
 static void remove_initialization_record(struct rtld_object *object);
 static void finalize_object_unlocked(struct rtld_object *object);
 static uintptr_t object_header_address(const struct rtld_object *object);
@@ -1353,8 +1393,8 @@ __tls_get_addr(
  * reads right values from it.  It is linked from the two entries past the
  * new one's end (its address, then its size) and freed with the thread
  * (__rtld_thread_free).  Only the thread itself grows its vector; the
- * loader lock orders it against unload_object_locked, which clears
- * entries of every thread's vector.
+ * loader lock orders it against release_object, which clears entries of
+ * every thread's vector.
  */
 static void
 dtv_grow(
@@ -1513,6 +1553,16 @@ __rtld_fork_child(
 		else
 			startup_thread = 0;
 	}
+
+	/*
+	 * The thread that unloads objects goes on in the child when it is the
+	 * forking one.  Another thread is gone, and the child's next dlclose()
+	 * unloads what it left.
+	 */
+	if (unload_thread == parent)
+		unload_thread = child;
+	else
+		unload_thread = 0;
 
 	/* No thread of the child waits: the records were on other stacks. */
 	initialization_waiters = NULL;
@@ -1781,16 +1831,15 @@ __rtld_dlopen(
 	relocate_object(object);
 	relocation_group = NULL;
 
-	/* RTLD_GLOBAL puts the group in the global scope before a constructor looks a name up. */
-	if ((flags & RTLD_GLOBAL) != 0)
-		global_scope_add_group(object);
+	/* Tells a debugger about what was loaded. */
 	debug_map_publish();
 
 loaded:
 
 	/*
-	 * RTLD_GLOBAL puts an object loaded before, and what it needs, in the
-	 * global scope too; what is there already keeps its place.
+	 * RTLD_GLOBAL puts the group, new or loaded before, in the global scope
+	 * before a constructor looks a name up; what is there already keeps its
+	 * place.
 	 */
 	if ((flags & RTLD_GLOBAL) != 0)
 		global_scope_add_group(object);
@@ -1816,7 +1865,7 @@ loaded:
 	/* Handles the handle availability. */
 	if (handle == NULL) {
 		set_loader_error("cannot allocate dynamic-loader handle");
-		unload_object_locked(object);
+		unload_unused_objects();
 	}
 	loader_unlock();
 
@@ -2063,7 +2112,10 @@ __rtld_dlclose(
 				    "invalid shared-object direct reference");
 			}
 			object->direct_refs--;
-			unload_object_locked(object);
+
+			/* Unloads what nothing uses any more once no handle holds the object. */
+			if (object->direct_refs == 0 && !object->permanent)
+				unload_unused_objects();
 		}
 	}
 	loader_unlock();
@@ -3015,10 +3067,10 @@ initialize_group(
 	int released;
 
 	/*
-	 * The extra direct reference keeps the object, and through its
-	 * dependency counts everything it needs, mapped while constructors run:
-	 * one may open the object and close it again, or open a library that
-	 * needs it and close that, as another thread may.
+	 * The extra direct reference keeps the object, and everything it needs or
+	 * binds, mapped while constructors run: one may open the object and close
+	 * it again, or open a library that needs it and close that, as another
+	 * thread may.
 	 */
 	object->direct_refs++;
 
@@ -5836,7 +5888,6 @@ load_dependencies(
 		object->needed_loaded = 1;
 		for (i = 0; i < object->needed_count; i++) {
 			object->needed[i] = load_object(object->strtab + object->needed_offset[i], object);
-			object->needed[i]->dependency_refs++;
 		}
 	}
 }
@@ -6591,7 +6642,7 @@ resolve_relocation_symbol(
 
 	/* Obtains the lookup symbol version result. */
 	function_result = lookup_symbol_version(
-	    name, relocation_version_name(object, index), binding == STB_WEAK);
+	    object, name, relocation_version_name(object, index), binding == STB_WEAK);
 
 	/* Returns the computed result. */
 	return function_result;
@@ -6618,6 +6669,7 @@ symbol_value(
 /* Supports the lookup symbol version operation. */
 static uintptr_t
 lookup_symbol_version(
+	struct rtld_object *requester,
 	const char *name,
 	const char *required_version,
 	int weak)
@@ -6654,6 +6706,9 @@ lookup_symbol_version(
 	/* A definition in the global scope, or in the group dlopen() is binding. */
 	symbol = find_definition(&symbol_name, required_version, &object);
 	if (symbol != NULL) {
+		/* Keeps the object of the definition while the reference is bound to it. */
+		remember_binding(requester, object);
+
 		function_result = symbol_value(object, symbol);
 
 		/* The address the reference binds to. */
@@ -7159,8 +7214,12 @@ resolve_tls_symbol(
 
 	/* A definition in the global scope, or in the group dlopen() is binding. */
 	symbol = find_definition(&symbol_name, version, owner);
-	if (symbol != NULL)
+	if (symbol != NULL) {
+		/* Keeps the object of the definition while the reference is bound to it. */
+		remember_binding(object, *owner);
+
 		return symbol;
+	}
 
 	/* Handles the binding condition. */
 	if (binding == STB_WEAK)
@@ -7274,88 +7333,297 @@ sparcv9_patch_jmp_slot(
 }
 #endif
 
-/* Called with the recursive loader lock held; returns with it held. */
+/*
+ * Records that a reference of an object is bound to a definition of another,
+ * unless something else keeps that one as long as this one stays: it is the
+ * object itself, it is never unloaded, the object names it, or it is recorded
+ * already.  Under the loader lock, or before any other thread exists.
+ */
 static void
-unload_object_locked(
+remember_binding(
+	struct rtld_object *object,
+	struct rtld_object *owner)
+{
+	struct rtld_binding *binding;
+	unsigned char *page;
+	size_t i;
+
+	/* The object itself and one never unloaded need no record. */
+	if (owner == object || owner->permanent)
+		return;
+
+	/* The one recorded last answers most references without a search. */
+	if (owner == object->bound_last)
+		return;
+
+	/* One the object names stays while the object does. */
+	for (i = 0; i < object->needed_count; i++) {
+		/* Found: the next reference to it needs no search. */
+		if (object->needed[i] == owner) {
+			object->bound_last = owner;
+			return;
+		}
+	}
+
+	/* One recorded before keeps its record. */
+	for (binding = object->bindings; binding != NULL; binding = binding->next) {
+		/* Found: the next reference to it needs no search. */
+		if (binding->target == owner) {
+			object->bound_last = owner;
+			return;
+		}
+	}
+
+	/* Carves a new page into records when none is free. */
+	if (bindings_free == NULL) {
+		page = tls_map(RTLD_PAGE_SIZE);
+		if (page == NULL)
+			rtld_fatal("cannot allocate symbol bindings");
+
+		/* Puts every record of the page on the free list. */
+		for (i = 0; i + sizeof(*binding) <= RTLD_PAGE_SIZE; i += sizeof(*binding)) {
+			binding = (struct rtld_binding *)(void *)(page + i);
+			binding->next = bindings_free;
+			bindings_free = binding;
+		}
+	}
+
+	/* Takes a record and puts it on the object's list. */
+	binding = bindings_free;
+	bindings_free = binding->next;
+	binding->target = owner;
+	binding->next = object->bindings;
+	object->bindings = binding;
+	object->bound_last = owner;
+}
+
+/*
+ * Unloads every object that nothing uses any more: runs their destructors, the
+ * one initialized last first, and then unmaps them.  A destructor runs without
+ * the loader lock and may open and close objects, so what is used is found
+ * again after each, and nothing is unmapped until all of them have ended.
+ * While a thread does so already, this one or another, the objects are left to
+ * it.  Once exit() runs the destructors, objects stay mapped.  Entered and left
+ * with the loader lock held.
+ */
+static void
+unload_unused_objects(
+	void)
+{
+	struct rtld_object *object;
+	unsigned i;
+
+	/* Leaves the objects to the thread that unloads already. */
+	if (unload_thread != 0)
+		return;
+	unload_thread = loader_lock_owner;
+
+	/* Finalizes one unused object at a time, until only their mappings remain. */
+	while (!process_finalized) {
+		/* Finds what is used now, which a destructor may have changed. */
+		mark_used_objects();
+
+		/* Takes the unused object initialized last. */
+		for (object = initialization_tail; object != NULL; object = object->init_prev) {
+			/* One not marked is used by nothing. */
+			if (object->lookup_mark != lookup_generation)
+				break;
+		}
+
+		/* Runs its destructors, then looks again. */
+		if (object != NULL) {
+			finalize_unused_object(object);
+			continue;
+		}
+
+		/*
+		 * All destructors have ended.  A debugger is told before the
+		 * unused objects go, while their names and mappings are still
+		 * there to be read.
+		 */
+		debug_state_change(RT_DELETE);
+		for (i = 0; i < object_count; i++) {
+			/* Takes each object in use that nothing uses off the list. */
+			object = object_at(i);
+			if (object->active && object->lookup_mark != lookup_generation)
+				debug_map_remove(object);
+		}
+		debug_state_change(RT_CONSISTENT);
+
+		/* Unmaps them and frees their slots. */
+		for (i = 0; i < object_count; i++) {
+			/* The same objects as above; the marks are unchanged. */
+			object = object_at(i);
+			if (object->active && object->lookup_mark != lookup_generation)
+				release_object(object);
+		}
+
+		break;
+	}
+
+	unload_thread = 0;
+}
+
+/*
+ * Marks every object that something still uses (lookup_mark): the program, what
+ * is held or never unloaded, and whatever those need or are bound to, objects
+ * on their way out among them.  Under the loader lock.
+ */
+static void
+mark_used_objects(
+	void)
+{
+	struct rtld_object *object;
+	struct rtld_object *last;
+	struct rtld_binding *binding;
+	unsigned i;
+
+	/* The walk starts at the program, which is never unloaded. */
+	lookup_generation_next();
+	main_object->lookup_mark = lookup_generation;
+	main_object->lookup_next = NULL;
+	last = main_object;
+
+	/* Adds every object a handle, a hold or a promise to stay keeps. */
+	for (i = 0; i < object_count; i++) {
+		/* A free slot holds nothing. */
+		object = object_at(i);
+		if (!object->active)
+			continue;
+
+		/* Held or never unloaded. */
+		if (object->permanent || object->direct_refs != 0)
+			last = mark_add(object, last);
+	}
+
+	/* Takes each object of the walk, those added by the loop included. */
+	for (object = main_object; object != NULL; object = object->lookup_next) {
+		/* Adds what it names. */
+		for (i = 0; i < object->needed_count; i++)
+			last = mark_add(object->needed[i], last);
+
+		/* Adds what its references are bound to. */
+		for (binding = object->bindings; binding != NULL; binding = binding->next)
+			last = mark_add(binding->target, last);
+	}
+}
+
+/*
+ * Puts an object at the end of the walk of mark_used_objects(), once, and
+ * returns the walk's new end.
+ */
+static struct rtld_object *
+mark_add(
+	struct rtld_object *object,
+	struct rtld_object *last)
+{
+	/* A dependency not filled in yet names nothing. */
+	if (object == NULL)
+		return last;
+
+	/* One marked already is in the walk. */
+	if (object->lookup_mark == lookup_generation)
+		return last;
+
+	object->lookup_mark = lookup_generation;
+	object->lookup_next = NULL;
+	last->lookup_next = object;
+
+	/* The new end of the walk. */
+	return object;
+}
+
+/*
+ * Runs the destructors of an object nothing uses, having taken it out of the
+ * global scope and the initialization order; it stays mapped until the
+ * destructors of every unused object have ended.  Entered and left with the
+ * loader lock held, which is let go for the destructors.
+ */
+static void
+finalize_unused_object(
 	struct rtld_object *object)
 {
-	intptr_t result;
-	struct __rtld_tcb *tcb;
-	struct rtld_object *inline_copy[RTLD_NEEDED_INLINE];
-	struct rtld_object **dependencies;
-	struct rtld_object_tables tables;
-	struct rtld_tls_module *module;
-	struct rtld_object *member;
 	rtld_exit_finalizer finalizer;
 	uintptr_t handle_address;
-	unsigned i, dependency_count;
 
-	module = NULL;
-
-	/* Handles the object availability. */
-	if (object == NULL || !object->active || object->permanent ||
-	    object->unloading || object->direct_refs != 0 ||
-	    object->dependency_refs != 0)
-
-		/* Returns the computed result. */
-		return;
+	/* No lookup finds it from now on, and exit() does not finalize it too. */
 	object->unloading = 1;
-
-	/* Out of the global scope before its slot is cleared, which would cut the list. */
 	global_scope_remove(object);
-
-	/*
-	 * A debugger is told before the object goes, while its name and
-	 * its mapping are still there to be read.
-	 */
-	debug_state_change(RT_DELETE);
-	debug_map_remove(object);
-	debug_state_change(RT_CONSISTENT);
 	remove_initialization_record(object);
-
-	/*
-	 * Keeps the dependency list past the clearing of the object below:
-	 * the inline list is copied, an external table is kept as it is and
-	 * unmapped at the end (WS140 D3).
-	 */
-	dependency_count = object->needed_count;
-	dependencies = object->needed;
-	if (object->needed_mapping == NULL) {
-		/* Copies the inline list, which the clearing overwrites. */
-		for (i = 0; i < dependency_count; i++)
-			inline_copy[i] = object->needed[i];
-
-		/* Walks the copy instead of the object's list. */
-		dependencies = inline_copy;
-	}
 
 	/*
 	 * The C library runs the object's exit handlers -- its atexit()
 	 * functions and its C++ static objects' destructors -- before its
 	 * own destructors, as exit() runs them before the loader's
-	 * teardown; after the unmapping below they would call nothing.
+	 * teardown; after the unmapping they would call nothing.
 	 */
 	finalizer = exit_handler_finalizer();
 	handle_address = object_header_address(object);
 
 	/* Application callbacks may recursively use the loader. */
 	loader_unlock();
+
 	if (finalizer != NULL)
 		finalizer((void *)handle_address);
 	finalize_object_unlocked(object);
+
 	loader_lock();
 
-	/* Checks the current object. */
+	/* The objects of its group search it no more. */
+	forget_group(object);
+}
+
+/*
+ * Gives each object whose group is that of an object on its way out a group of
+ * its own, itself and what it needs.  Under the loader lock.
+ */
+static void
+forget_group(
+	struct rtld_object *object)
+{
+	struct rtld_object *member;
+	unsigned i;
+
+	/* Looks at every object of the process. */
+	for (i = 0; i < object_count; i++) {
+		/* A free slot has no group. */
+		member = object_at(i);
+		if (!member->active)
+			continue;
+
+		/* One that searched the object's group. */
+		if (member->group == object)
+			member->group = member;
+	}
+}
+
+/*
+ * Unmaps an object nothing uses, frees its TLS blocks and its binding records,
+ * and clears its slot.  Runs no code of the program.  Under the loader lock.
+ */
+static void
+release_object(
+	struct rtld_object *object)
+{
+	struct rtld_object_tables tables;
+	struct rtld_tls_module *module;
+	struct rtld_binding *binding;
+	struct __rtld_tcb *tcb;
+	intptr_t result;
+	unsigned i;
+
+	/* dl_iterate_phdr, which takes no lock, passes it over from now on. */
+	__atomic_store_n(&object->active, 0U, __ATOMIC_RELEASE);
+
+	/* Frees each thread's block of its TLS module, and the module. */
 	if (object->tls_module_id != 0) {
-		/* Process each element required by the operation. */
 		module = tls_module_at(object->tls_module_id);
 		for (tcb = rtld_threads; tcb != NULL; tcb = tcb->rtld_next) {
-			/* Handles the dtv availability. */
+			/* A thread that reached the module's block holds one. */
 			if (tcb->dtv != NULL &&
 			    object->tls_module_id < tcb->dtv_count &&
 			    tcb->dtv[object->tls_module_id] != NULL) {
-				free_tls_block(module,
-					       tcb->dtv[object->tls_module_id]);
+				free_tls_block(module, tcb->dtv[object->tls_module_id]);
 				tcb->dtv[object->tls_module_id] = NULL;
 				tcb->dtv_generation = tls_generation + 1U;
 			}
@@ -7369,46 +7637,28 @@ unload_object_locked(
 	/* Every removed object counts, with TLS or without (WS140 U5). */
 	rtld_object_removals++;
 
-	/* Process each remaining element. */
+	/* Unmaps its segments, the last mapped first. */
 	for (i = object->mapping_count; i != 0; i--) {
 		result = syscall6(KERN_SYS_munmap, object->mapping_start[i - 1U],
-	     object->mapping_size[i - 1U], 0, 0, 0, 0);
-
-		/* Handles an operation failure. */
+		    object->mapping_size[i - 1U], 0, 0, 0, 0);
 		if (raw_error(result))
 			rtld_fatal("cannot unmap shared object");
 	}
 
-	/* Process each remaining element. */
-	for (i = 0; i < dependency_count; i++) {
-		/* Handles the dependencies condition. */
-		if (dependencies[i] == NULL ||
-		    dependencies[i]->dependency_refs == 0) {
-			rtld_fatal(
-			    "invalid shared-object dependency reference");
-		}
-		dependencies[i]->dependency_refs--;
+	/* An object still mapped keeps no group through this slot. */
+	forget_group(object);
+
+	/* Returns its binding records to the free list. */
+	while (object->bindings != NULL) {
+		binding = object->bindings;
+		object->bindings = binding->next;
+		binding->next = bindings_free;
+		bindings_free = binding;
 	}
 
-	/*
-	 * An object loaded with this one and still mapped keeps a group of its
-	 * own, itself and what it needs, once this one's slot is gone.
-	 */
-	for (i = 0; i < object_count; i++) {
-		member = object_at(i);
-		if (member->active && member->group == object)
-			member->group = member;
-	}
-
-	/* Clears the slot, keeping its tables to release after the walk. */
+	/* Clears the slot, keeping its tables to release after the clearing. */
 	object_tables_take(object, &tables);
 	object_clear(object);
-
-	/* Process each remaining element. */
-	for (i = 0; i < dependency_count; i++)
-		unload_object_locked(dependencies[i]);
-
-	/* Releases the tables, the dependency list among them, now unused. */
 	object_tables_release(&tables);
 }
 

@@ -6,8 +6,9 @@
 # Runs the loader of $TREE (default: this tree) in tests/rtld-startup-host-test.c
 # on small x86_64 libraries.  Checks that dlclose() leaves a library mapped while
 # a reference of another object is bound to it, that it unloads one that nothing
-# uses any more, a cycle included, and that a dlopen() that fails returns NULL
-# and leaves the process as it was.
+# uses any more, a cycle included, that a later dlopen() does not look again for
+# what a loaded library needs, and that a dlopen() that fails returns NULL and
+# leaves the process as it was.
 #
 # On an x86_64 Linux host the same libraries are also run under the host's
 # loader (tests/rtld-startup-host-peer.c), which must give the same answers.
@@ -217,6 +218,16 @@ caller init nowhere | library u
 { :; } | library i -z nodelete
 { :; } | library j "$D/libi.so" "$D/libu.so"
 
+# z's destructor closes the first library the program opened.
+closer '~' | library z
+
+# f needs 1.  lib1.so.new is another file with the name of lib1.so, which writes
+# 2; the commands hide, show, swap and unswap move these files about.
+{ :; } | library 1
+{ :; } | library f "$D/lib1.so"
+{ :; } | library 2
+"$LD" -shared -soname lib1.so -o "$D/lib1.so.new" "$WORK/lib2.o" || exit 1
+
 # m needs s and a library whose file is not there; k needs s and c, whose file is
 # not a library; l is cut short.
 mkdir -p "$WORK/gone"
@@ -271,6 +282,27 @@ label="a destructor that opens and closes what its library needs"
 both "open +closed " sdD.S "o$D/libd.so" c0 list
 label="a destructor that opens and closes another library"
 both "open +closed " gGn.N "o$D/libg.so" c0 list
+
+# A destructor that exit() runs may close its own library, which stays mapped.
+label="a destructor at exit closes its own library"
+one "$(printf 'open\n+')" zZ. "o$D/libz.so"
+
+# A cycle that goes leaves nothing behind, however often it is opened.
+cycles=
+round=0
+while [ $round -lt 21 ]; do
+	cycles="${cycles}yxXY"
+	round=$((round + 1))
+done
+label="a cycle opened and closed over and over"
+one "open closed changed cycled same" "$cycles" "o$D/libx.so" c0 m "k$D/libx.so" m
+
+# What a loaded library needs is looked for once: a later dlopen() neither fails
+# because that file has gone, nor maps another one put at its name.
+label="a needed library whose file has gone"
+both "open done open f1b done" 1fbBF1 "o$D/libf.so" hide "o$D/libb.so" list show
+label="another file put at the name of a needed library"
+both "open done open f1b done" 1fbBF1 "o$D/libf.so" swap "o$D/libb.so" list unswap
 
 # A dlopen() that fails returns NULL and leaves nothing behind.
 label="an undefined symbol"
