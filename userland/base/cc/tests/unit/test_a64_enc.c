@@ -2075,6 +2075,7 @@ static const struct patch_case patch_cases[] = {
 	{ ZC_R_AARCH64_TSTBR14, 0xB6000003U, 32764, 1, 0xB603FFE3U, "TBZ: the largest forward offset 2^15 - 4 is imm14 = 0x1FFF" },
 	{ ZC_R_AARCH64_TSTBR14, 0xB6000003U, -32768, 1, 0xB6040003U, "TBZ: the largest backward offset -2^15 is imm14 = 0x2000" },
 	{ ZC_R_AARCH64_TSTBR14, 0xB6000003U, 32768, 0, 0, "TBZ: 2^15 is out of range" },
+	{ ZC_R_AARCH64_TSTBR14, 0xB6000003U, -32772, 0, 0, "TBZ: -2^15 - 4 is out of range" },
 	{ ZC_R_AARCH64_ADR_PREL_LO21, 0x10000007U, 5, 1, 0x30000027U, "ADR: 5 bytes is immlo = 1 (bits 1:0), immhi = 1 (bits 20:2)" },
 	{ ZC_R_AARCH64_ADR_PREL_LO21, 0x10000007U, -1, 1, 0x70FFFFE7U, "ADR: -1 is immlo = 3, immhi = 0x7FFFF" },
 	{ ZC_R_AARCH64_ADR_PREL_LO21, 0x10000007U, 1048575, 1, 0x707FFFE7U, "ADR: the largest forward offset 2^20 - 1: immlo = 3, immhi = 0x3FFFF" },
@@ -2130,6 +2131,7 @@ static const struct patch_case patch_cases[] = {
 	{ ZC_R_AARCH64_LD_PREL_LO19, 0x58000001U, 1048572, 1, 0x587FFFE1U, "LDR literal: the largest forward offset 2^20 - 4 is imm19 = 0x3FFFF" },
 	{ ZC_R_AARCH64_LD_PREL_LO19, 0x58000001U, -1048576, 1, 0x58800001U, "LDR literal: the largest backward offset -2^20 is imm19 = 0x40000" },
 	{ ZC_R_AARCH64_LD_PREL_LO19, 0x58000001U, 1048576, 0, 0, "LDR literal: 2^20 is out of range" },
+	{ ZC_R_AARCH64_LD_PREL_LO19, 0x58000001U, -1048580, 0, 0, "LDR literal: -2^20 - 4 is out of range" },
 	{ ZC_R_AARCH64_LD_PREL_LO19, 0x58000001U, 6, 0, 0, "LDR literal: a misaligned offset" },
 	{ ZC_R_AARCH64_MOVW_UABS_G0, 0xD29FFFE3U, 0xF0, 1, 0xD2801E03U, "MOVZ: 0xF0 at bit 5 replaces the field, the register kept" },
 	{ ZC_R_AARCH64_MOVW_UABS_G0, 0xD2800003U, 65535, 1, 0xD29FFFE3U, "MOVZ: the largest value 0xFFFF" },
@@ -2257,7 +2259,21 @@ static const char *const rejected_texts[] = {
 	/* The integer vector instructions: arrangements a form does not take, mixed ones, other operand kinds, and second halves of the wrong width. */
 	"shadd v0.2d, v1.2d, v2.2d", "add v0.4s, v1.4s, v2.2s", "add v0.4s, v1.4s, #1", "add v0.4s, v1.4s, x2", "add b0, b1, b2",
 	"add v0.1d, v1.1d, v2.1d", "add v0.5s, v1.5s, v2.5s", "add v32.4s, v1.4s, v2.4s", "and v0.4s, v1.4s, v2.4s", "cmeq v0.4s, v1.4s, #1",
-	"xtn v0.16b, v1.8h", "xtn2 v0.8b, v1.8h", "xtn2 b0, h1", "sqxtn2 h0, s1", "shll v0.8h, v1.8b, #7", "addv s0, v1.2s", "addp d0, v1.4s"
+	"xtn v0.16b, v1.8h", "xtn2 v0.8b, v1.8h", "xtn2 b0, h1", "sqxtn2 h0, s1", "shll v0.8h, v1.8b, #7", "addv s0, v1.2s", "addp d0, v1.4s",
+
+	/* The operations of dc, ic, tlbi and at without the register they need, and with one they do not take. */
+	"dc civac", "dc cvac", "dc cvau", "dc zva", "dc ivac", "dc isw", "dc csw", "dc cisw", "ic ivau", "tlbi vae1is",
+	"tlbi aside1is", "tlbi vaae1is", "tlbi vale1is", "tlbi vaale1is", "tlbi vae1", "tlbi aside1", "tlbi vaae1", "tlbi vale1",
+	"tlbi vaale1", "tlbi ipas2e1is", "tlbi ipas2le1is", "tlbi vae2is", "tlbi vale2is", "tlbi ipas2e1", "tlbi ipas2le1",
+	"tlbi vae2", "tlbi vale2", "tlbi vae3is", "tlbi vale3is", "tlbi vae3", "tlbi vale3", "at s1e1r", "at s1e1w", "at s1e0r",
+	"at s1e0w", "at s1e2r", "at s1e2w", "at s12e1r", "at s12e1w", "at s12e0r", "at s12e0w", "at s1e3r", "at s1e3w",
+	"ic iallu, x0", "ic ialluis, x0", "tlbi vmalle1is, x0", "tlbi vmalle1, x0", "tlbi alle2is, x0", "tlbi alle1is, x0",
+	"tlbi vmalls12e1is, x0", "tlbi alle2, x0", "tlbi alle1, x0", "tlbi vmalls12e1, x0", "tlbi alle3is, x0", "tlbi alle3, x0",
+
+	/* An integer with a prefix is no immediate of fmov, and only add takes the high part of a thread offset. */
+	"fmov d0, #0x10", "fmov d0, #0x1", "fmov d0, #010", "fmov d0, #-0x2", "fmov d0, #0b10", "fmov s0, 0x2", "fmov d0, -010",
+	"sub x0, x1, #:tprel_hi12:foo", "sub x0, x1, #:tprel_hi12:foo, lsl #12", "adds x0, x1, :tprel_hi12:foo", "subs x0, x1, #:tprel_hi12:foo",
+	"cmp x0, #:tprel_hi12:foo", "cmn x0, #:tprel_hi12:foo"
 };
 
 static void open_diagnostic_stream(void);
@@ -5653,6 +5669,77 @@ test_a64_enc_data_processing(void)
 }
 
 /*
+ * Checks the ends of the ranges of tbz and of the literal loads with labels, and .xword of negative numbers and differences.
+ *
+ * Every word is worked out by hand: tbz x0, #0 is 0x36000000 with the word
+ * offset at bits 18:5 (-32768 is 0x2000, 32764 is 0x1FFF); ldrsw x0 is
+ * 0x98000000 and prfm pldl1keep 0xD8000000 with it at bits 23:5 (1048572 is
+ * 0x3FFFF, -1048576 is 0x40000).
+ */
+static void
+test_a64_enc_range_edges(void)
+{
+	static const struct {
+		const char *text;
+		unsigned index;
+		uint32_t word;
+	} edges[] = {
+		{ "a:\n\t.skip 32768\n\ttbz x0, #0, a\n", 8192, 0x36040000U },
+		{ "\ttbz x0, #0, a\n\t.skip 32760\na:\n", 0, 0x3603FFE0U },
+		{ "\tldrsw x0, a\n\t.skip 1048568\na:\n", 0, 0x987FFFE0U },
+		{ "a:\n\t.skip 1048576\n\tldrsw x0, a\n", 262144, 0x98800000U },
+		{ "\tprfm pldl1keep, a\n\t.skip 1048568\na:\n", 0, 0xD87FFFE0U },
+		{ "a:\n\t.skip 1048576\n\tprfm pldl1keep, a\n", 262144, 0xD8800000U }
+	};
+	static const char *const out_of_range[] = {
+		"a:\n\t.skip 32772\n\ttbz x0, #0, a\n",
+		"\ttbz x0, #0, a\n\t.skip 32764\na:\n",
+		"\tldrsw x0, a\n\t.skip 1048572\na:\n",
+		"a:\n\t.skip 1048580\n\tldrsw x0, a\n",
+		"\tprfm pldl1keep, a\n\t.skip 1048572\na:\n",
+		"a:\n\t.skip 1048580\n\tprfm pldl1keep, a\n",
+		"\tldrsw x0, a\n\t.skip 2\na:\n",
+		"\tprfm pldl1keep, a\n\t.skip 2\na:\n"
+	};
+	static const uint32_t data_words[] = { 0xFFFFFFFFU, 0xFFFFFFFFU, 0xFFFFFFFEU, 0xFFFFFFFFU, 0x00000020U, 0, 0xFFFFFFE0U, 0xFFFFFFFFU };
+	struct zc_obj obj;
+	struct zc_diag diag;
+	const struct zc_obj_section *section;
+	unsigned index;
+	int status;
+
+	/* The furthest a label may be, in each direction. */
+	for (index = 0;
+	     index < sizeof(edges) / sizeof(edges[0]);
+	     index++) {
+		status = assemble_text(edges[index].text, &obj, &diag);
+		section = text_section(&obj);
+		check_count++;
+		if (status != 0 || diag.error_count != 0 || word_at(section, edges[index].index) != edges[index].word) {
+			sprintf(check_message, "[%.100s] does not give the word 0x%08lX", edges[index].text, (unsigned long)edges[index].word);
+			check_fail(__FILE__, __LINE__, check_message);
+		}
+		zc_obj_free(&obj);
+	}
+
+	/* One step further, and a label that is not whole words away. */
+	for (index = 0;
+	     index < sizeof(out_of_range) / sizeof(out_of_range[0]);
+	     index++) {
+		status = assemble_text(out_of_range[index], &obj, &diag);
+		check_count++;
+		if (status == 0 && diag.error_count == 0) {
+			sprintf(check_message, "[%.100s] was accepted", out_of_range[index]);
+			check_fail(__FILE__, __LINE__, check_message);
+		}
+		zc_obj_free(&obj);
+	}
+
+	/* A negative number and a difference of labels in words of 8 bytes: -1, -2, b - a = 32 and a - b = -32. */
+	check_program("a:\n\t.xword -1\n\t.xword -2\n\t.xword b - a\n\t.xword a - b\nb:\n", data_words, 8, 0);
+}
+
+/*
  * Checks the vector instructions of each family.
  */
 static void
@@ -5677,6 +5764,7 @@ main(void)
 	test_a64_enc_mov_aliases();
 	test_a64_enc_shifts_extends();
 	test_a64_enc_data_processing();
+	test_a64_enc_range_edges();
 	test_a64_enc_vector();
 	test_a64_enc_load_store();
 	test_a64_enc_branches();

@@ -841,7 +841,7 @@ A floating-point immediate has a point or an exponent
 .BR "#-0.125" ,
 .BR "#1.0e+01" ).
 .B fmov
-takes one whose value is (16 to 31) / 16 times a power of two from 2^\-3 to 2^4, with either sign, written as a floating-point constant or as an integer, and
+takes one whose value is (16 to 31) / 16 times a power of two from 2^\-3 to 2^4, with either sign, written as a floating-point constant or as a decimal integer (not with 0x, 0b or a leading zero), and
 .B fcmp
 and
 .B fcmpe
@@ -1037,8 +1037,25 @@ to
 and
 .B s12e0r
 to
-.BR s12e1w ;
-the target of
+.BR s12e1w .
+.BR iallu ,
+.B ialluis
+and the
+.B tlbi
+operations whose names begin with
+.BR alle ,
+.B vmalle
+or
+.B vmalls
+take no register after the name; every other operation of
+.BR dc ,
+.BR ic ,
+.B tlbi
+and
+.B at
+takes one, and the instruction without it, or with one the operation does not
+take, is refused.
+The target of
 .B bti
 is
 .BR c ,
@@ -1141,8 +1158,7 @@ with
 is shifted by 12 whether
 .B lsl #12
 is written or not.
-A branch or address target that is a plain number is a byte distance from the
-instruction.
+A branch or address target is a symbol; a plain number in its place is refused.
 .PP
 The instructions known are those the compiler writes and the system's
 assembly sources use: integer arithmetic and logic, loads and stores

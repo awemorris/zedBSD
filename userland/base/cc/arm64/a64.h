@@ -293,6 +293,7 @@ struct a64_asm_operand {
 	unsigned value;			/* EXTEND: the option (0 uxtb .. 7 sxtx); MEM register offset: 1 when an amount is written; COND: enum a64_cond; SYSREG: encoded op0:op1:CRn:CRm:op2; BARRIER: CRm option; SYSOP: encoded op1:CRn:CRm:op2; VECTOR: the number of the arrangement, 0 8B, 1 16B, 2 4H, 3 8H, 4 2S, 5 4S, 6 1D, 7 2D */
 	unsigned pstate;		/* PSTATE, or a SYSREG that msr #imm also writes: the encoded op1:CRn:op2 plus 1; 0 otherwise */
 	struct as_expr expr;		/* IMM value, MEM displacement, TARGET, LITERAL value */
+	int prefixed;			/* IMM: the number is written with 0x, 0b or a leading zero, which fmov does not take */
 };
 
 /*
