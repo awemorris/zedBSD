@@ -2240,7 +2240,11 @@ run_tail_made_writable_large(
 	tail_made_writable(65);
 }
 
-/* A page no store could reach is dropped, and read from the file again, by both sides of a fork. */
+/*
+ * A page no store could reach is dropped, and read from the file again, by
+ * both sides of a fork: whatever read-only protection it takes, and also when
+ * one side may store into its copy-on-write mapping but has not.
+ */
 static void
 run_tail_read_only(
 	void)
@@ -2248,11 +2252,16 @@ run_tail_read_only(
 	struct vmspace *vm;
 	struct vmspace *child;
 	unsigned char value;
+	int error;
 
 	vm = tail_new(HAL_SPACE_READ);
 	value = user_load(vm, BASE + 8);
 	CHECK(value == FILE_BYTE);
+	error = vmspace_protect(vm, BASE, PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_EXEC);
+	CHECK(error == 0);
 	child = tail_fork(vm);
+	error = vmspace_protect(child, BASE, PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	CHECK(error == 0);
 	reclaim_all();
 	CHECK(swap_writes == 0);
 	CHECK(file_reads == 1);
