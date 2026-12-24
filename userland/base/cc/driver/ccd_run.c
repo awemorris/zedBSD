@@ -504,7 +504,13 @@ open_preprocessor(
 		define->undefine = 0;
 		define->text = "__STRICT_ANSI__=1";
 	}
+
+	/* Without a sysroot there is no standard directory: the headers of the system that runs cc are not the target's. */
 	pp_options->standard_dir = paths->include_dir;
+	if (options->sysroot == NULL)
+		pp_options->standard_dir = NULL;
+
+	/* What the options leave out of it, and the kind of the source. */
 	pp_options->no_standard_includes = options->no_standard_includes;
 	pp_options->no_library_includes = options->no_library_includes;
 	pp_options->assembler = 0;
@@ -670,6 +676,7 @@ front_end_options(
 	fe->pedantic_errors = options->pedantic_errors;
 	fe->allow_bool = options->allow_bool;
 	fe->warn_all = options->warn_all;
+	fe->gnu_dialect = (options->strict_ansi == 0);
 	fe->openmp = openmp_in_effect(options);
 	fe->freestanding = options->freestanding;
 	fe->default_visibility = options->default_visibility;

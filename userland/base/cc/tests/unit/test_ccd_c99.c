@@ -94,6 +94,44 @@ file_exists_in_run(
 	return 0;
 }
 
+/* Tells whether an object of the run's directory names a symbol, defined or not: 1 or 0, or -1 when it cannot be read. */
+static int
+object_has_symbol_in_run(
+	const char *name,
+	const char *symbol)
+{
+	char path[PATH_MAX_TEST];
+	struct zc_buf bytes;
+	struct zc_obj obj;
+	struct zc_diag diag;
+	int status;
+	int found;
+
+	/* Reads the object. */
+	snprintf(path, sizeof(path), "%s/%s", run_directory, name);
+	zc_buf_init(&bytes);
+	zc_diag_init(&diag, "test", stderr);
+	zc_obj_init(&obj, NULL);
+	status = zc_file_read(path, &bytes);
+	if (status == 0)
+		status = zc_elf_read(bytes.data, bytes.length, name, &zc_target_x86_64, &obj, &diag);
+
+	if (status != 0) {
+		zc_obj_free(&obj);
+		zc_buf_free(&bytes);
+		return -1;
+	}
+
+	/* Looks the name up in its symbol table. */
+	found = 0;
+	if (zc_obj_find_symbol(&obj, symbol) != ZC_OBJ_NONE)
+		found = 1;
+
+	zc_obj_free(&obj);
+	zc_buf_free(&bytes);
+	return found;
+}
+
 /* Runs a command with the shell; returns its exit status, or 128 and more for a signal. */
 static int
 run_command(
@@ -155,6 +193,24 @@ read_text_in_run(
 	CHECK_I64(error, 0);
 	zc_buf_putc(text, '\0');
 	text->length--;
+}
+
+/* Checks that two files of the run's directory hold the same text, which is not empty. */
+static void
+check_same_text_in_run(
+	const char *left_name,
+	const char *right_name)
+{
+	struct zc_buf left;
+	struct zc_buf right;
+
+	/* Compares the two texts as strings. */
+	read_text_in_run(left_name, &left);
+	read_text_in_run(right_name, &right);
+	CHECK(left.length != 0);
+	CHECK_STR((const char *)left.data, (const char *)right.data);
+	zc_buf_free(&left);
+	zc_buf_free(&right);
 }
 
 /* Returns the ZCC_HOST_BIN directory, or NULL (with a SKIP line for test) when the tools were not built. */
@@ -534,6 +590,73 @@ test_c99_program(void)
 	status = run_tool(host_bin, "c89", "--target x86_64 --sysroot /s -c q.c");
 	CHECK_I64(status, 1);
 	CHECK_I64(file_exists_in_run("q.o"), 0);
+
+	/* cc takes it in the GNU dialect of C89 and not in ISO C89, by either name. */
+	status = run_tool(host_bin, "cc", "-std=c89 --target x86_64 --sysroot /s -c q.c");
+	CHECK_I64(status, 1);
+	status = run_tool(host_bin, "cc", "-ansi --target x86_64 --sysroot /s -c q.c");
+	CHECK_I64(status, 1);
+	CHECK_I64(file_exists_in_run("q.o"), 0);
+	status = run_tool(host_bin, "cc", "-std=gnu89 --target x86_64 --sysroot /s -c -o r.o q.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(file_exists_in_run("r.o"), 1);
+	status = run_tool(host_bin, "cc", "-std=gnu89 -pedantic-errors --target x86_64 --sysroot /s -c q.c");
+	CHECK_I64(status, 1);
+	CHECK_I64(file_exists_in_run("q.o"), 0);
+
+	/* An undeclared alloca is the builtin in the GNU dialect of C89 alone, so the object asks for no function of that name; from C99 on the missing declaration is an error. */
+	write_file_in_run("al.c", "int g(void)\n{\n\tchar *p = alloca(16);\n\n\tp[0] = 1;\n\treturn p[0];\n}\n");
+	status = run_tool(host_bin, "cc", "-std=gnu89 --target x86_64 --sysroot /s -c -o al-gnu.o al.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(object_has_symbol_in_run("al-gnu.o", "g"), 1);
+	CHECK_I64(object_has_symbol_in_run("al-gnu.o", "alloca"), 0);
+	status = run_tool(host_bin, "cc", "-std=c89 --target x86_64 --sysroot /s -c -o al-iso.o al.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(object_has_symbol_in_run("al-iso.o", "alloca"), 1);
+	status = run_tool(host_bin, "cc", "-std=gnu99 --target x86_64 --sysroot /s -c -o al-99.o al.c");
+	CHECK_I64(status, 1);
+
+	/* Among the arguments of a call, some of them on the stack, it gives the code of the builtin called by its own name. */
+	write_file_in_run("al2.c", "int h(int, int, int, int, int, int, int, char *, int);\nint g(int n)\n{\n\treturn h(1, 2, 3, 4, 5, 6, 7, alloca(n), 9);\n}\n");
+	status = run_tool(host_bin, "cc", "-std=gnu89 --target x86_64 --sysroot /s -O2 -S -o al2.s al2.c");
+	CHECK_I64(status, 0);
+	status = run_tool(host_bin, "cc", "-std=gnu89 -Dalloca=__builtin_alloca --target x86_64 --sysroot /s -O2 -S -o al3.s al2.c");
+	CHECK_I64(status, 0);
+	check_same_text_in_run("al2.s", "al3.s");
+
+	/* An assembler source is no C of any revision: its '//' stays a comment under every -std=. */
+	write_file_in_run("as.S", "\tnop // a comment\n#define V 1 // one\n\t.long V /* two */ // three\n");
+	status = run_tool(host_bin, "cc", "-std=gnu17 --target arm64 --sysroot /s -E -o as17.i as.S");
+	CHECK_I64(status, 0);
+	status = run_tool(host_bin, "cc", "-std=c89 --target arm64 --sysroot /s -E -o as89.i as.S");
+	CHECK_I64(status, 0);
+	status = run_tool(host_bin, "cc", "-std=gnu89 --target arm64 --sysroot /s -E -o asgnu.i as.S");
+	CHECK_I64(status, 0);
+	check_same_text_in_run("as17.i", "as89.i");
+	check_same_text_in_run("as17.i", "asgnu.i");
+
+	/* A volatile atomic structure whose value is thrown away is read by an atomic load. */
+	write_file_in_run("va.c", "struct s { long a, b; };\nvoid f(volatile _Atomic struct s *p)\n{\n\t*p;\n}\n");
+	status = run_tool(host_bin, "cc", "--target x86_64 --sysroot /s -c va.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(object_has_symbol_in_run("va.o", "__atomic_load"), 1);
+
+#if !defined(__ZEDBSD__)
+	/* Without a sysroot -nostdlibinc compiles what names no header of the standard directory; the headers of the system that runs cc are not found, a freestanding one included. */
+	write_file_in_run("ns.c", "#include \"ns.h\"\nint n = N;\n");
+	write_file_in_run("ns.h", "#define N 3\n");
+	status = run_tool(host_bin, "cc", "--target riscv64 -nostdlibinc -I . -c ns.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(file_exists_in_run("ns.o"), 1);
+	write_file_in_run("ns-lib.c", "#include <stdio.h>\n");
+	status = run_tool(host_bin, "cc", "--target riscv64 -nostdlibinc -E ns-lib.c");
+	CHECK_I64(status, 1);
+	write_file_in_run("ns-free.c", "#if __has_include(<limits.h>) || __has_include(<stdint.h>) || __has_include(<stdio.h>)\n#error found\n#endif\n");
+	status = run_tool(host_bin, "cc", "--target riscv64 -nostdlibinc -E ns-free.c");
+	CHECK_I64(status, 0);
+#endif
+
+	/* C99 has the comment. */
 	status = run_tool(host_bin, "c99", "--target x86_64 --sysroot /s -c q.c");
 	CHECK_I64(status, 0);
 	CHECK_I64(file_exists_in_run("q.o"), 1);

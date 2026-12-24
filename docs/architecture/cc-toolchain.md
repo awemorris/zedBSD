@@ -503,7 +503,9 @@ The compiler reads the revisions of ISO C named by `-std=`:
 `-ansi` is `-std=c89`. The values `gnu89`, `gnu90`, `gnu99`, `gnu11`, `gnu1x`,
 `gnu17`, `gnu18`, `gnu23` and `gnu2x` select the same revisions without the
 restriction of the library headers, and only `cc` accepts them. Any other
-value is an error.
+value is an error. In `gnu89` and `gnu90` a `//` starts a comment; in C90 named
+as ISO C it is two division operators, as the standard has it, and the first
+one that no block comment follows is warned about.
 
 `cc` reads C17 when there is no `-std=`, and `c89`, `c99`, `c11`, `c17` and
 `c23` read their own revision. `-std=` with a value that names an ISO
@@ -586,7 +588,8 @@ written for GCC and clang often use:
   `__has_c_attribute` is 0 before C23;
 - `__extension__`, the `__builtin_va_*` family that implements `<stdarg.h>`,
   `__builtin_offsetof`, the byte-swap, infinity and NaN builtins,
-  `__builtin_alloca`, `__builtin_expect` and `__builtin_trap` (the target's
+  `__builtin_alloca` (in the GNU dialect of C89 also a call of `alloca` that is
+  not declared, in a hosted program), `__builtin_expect` and `__builtin_trap` (the target's
   trapping instruction: `ud2` on x86, `brk #1` on arm64, `ebreak` on riscv64,
   `trap` on ppc, `illegal` on m68k; control never goes on after it);
   `__builtin_unreachable` and `__builtin_complex` (the same builtins as
@@ -680,7 +683,11 @@ The compiler and the linker find the target's files under the sysroot given
 with `--sysroot`. A `cc` that runs on zedBSD may leave it out when the target
 is the CPU the system itself runs on, and the root directory of the running
 system is used. A `cc` built on another host, and a `cc` on zedBSD that makes
-code for another CPU, always needs `--sysroot`.
+code for another CPU, needs `--sysroot` for a command that uses those files. A
+command that stops before the link with `-nostdinc` or `-nostdlibinc` does not:
+the headers it names come from the `-I` and `-isystem` directories, and the
+standard directory, which also holds the headers of a freestanding
+implementation, is not searched without a sysroot.
 
 | File | Used for |
 | --- | --- |
