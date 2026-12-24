@@ -26,6 +26,7 @@
 /* The error numbers of zedBSD, which are not the host's. */
 #define KERNEL_EIO 5
 #define KERNEL_EINTR 7
+#define KERNEL_EAGAIN 24
 #define KERNEL_ESPIPE 49
 #define KERNEL_EILSEQ 61
 
@@ -41,6 +42,11 @@
 #define STEP_END (-1)
 #define STEP_ERROR (-2)
 #define STEP_INTERRUPT (-3)
+#define STEP_AGAIN (-4)
+
+/* The longest list of steps of a formatted read, and what its objects hold before it. */
+#define SCAN_STEPS_MAX 32
+#define SCAN_UNTOUCHED (-77)
 
 /* How many functions that read are tried. */
 #define READER_COUNT 15
@@ -60,6 +66,21 @@ struct __stdio_file;
 struct reader {
 	const char *name;
 	int (*read_one)(struct __stdio_file *stream);
+};
+
+/*
+ * One formatted read of two integers: what the terminal gives (a byte as
+ * itself, '!' an interruption, '?' an error, and the end after the last), the
+ * format and what must come of it.
+ */
+struct scan_case {
+	const char *input;
+	const char *format;
+	int result;
+	int first;
+	int second;
+	int reads;
+	int error;
 };
 
 /* The library under test. */
@@ -82,6 +103,8 @@ ssize_t zed_getline(char **line, size_t *capacity, struct __stdio_file *stream);
 ssize_t zed_getdelim(char **line, size_t *capacity, int delimiter, struct __stdio_file *stream);
 int zed_fscanf(struct __stdio_file *stream, const char *format, ...);
 int zed_sscanf(const char *string, const char *format, ...);
+int zed_fwscanf(struct __stdio_file *stream, const wchar_t *format, ...);
+int zed_ungetc(int character, struct __stdio_file *stream);
 wint_t zed_fgetwc(struct __stdio_file *stream);
 wint_t zed_getwc(struct __stdio_file *stream);
 wint_t zed_getwchar(void);
@@ -194,13 +217,15 @@ terminal_read(
 	step = terminal_steps[terminal_next];
 	terminal_next++;
 
-	/* An end of file, an error and a signal give no byte. */
+	/* An end of file, an error, a signal and a wait refused give no byte. */
 	if (step == STEP_END)
 		return 0;
 	if (step == STEP_ERROR)
 		return -KERNEL_EIO;
 	if (step == STEP_INTERRUPT)
 		return -KERNEL_EINTR;
+	if (step == STEP_AGAIN)
+		return -KERNEL_EAGAIN;
 
 	/* Succeeded: one byte. */
 	buffer[0] = (char)step;
@@ -594,6 +619,323 @@ test_scan(void)
 	zed_fclose(stream);
 }
 
+/* Opens the terminal with the input of a formatted read, spelt as struct scan_case says. */
+static struct __stdio_file *
+open_scan(
+	const char *input)
+{
+	static int steps[SCAN_STEPS_MAX];
+	size_t index;
+
+	/* Each byte of the text is one step. */
+	for (index = 0; input[index] != '\0' && index < SCAN_STEPS_MAX; index++) {
+		steps[index] = (unsigned char)input[index];
+		if (input[index] == '!')
+			steps[index] = STEP_INTERRUPT;
+		if (input[index] == '?')
+			steps[index] = STEP_ERROR;
+	}
+
+	/* The stream, with nothing of the case before in errno. */
+	set_terminal(steps, index);
+	clear_library_errno();
+	return open_stream(TERMINAL_FD, "r");
+}
+
+/* An integer that a failed read cuts is not given, and nothing is read after the failure. */
+static void
+test_scan_integers(void)
+{
+	static const struct scan_case cases[] = {
+		/* A failure in or right after the digits leaves a number that may be cut. */
+		{ "1!2 3 ", "%d %d", EOF, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 2, KERNEL_EINTR },
+		{ "1?", "%d", EOF, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 2, KERNEL_EIO },
+		{ "-!5 ", "%d", EOF, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 2, KERNEL_EINTR },
+		{ "0x!5 ", "%i", EOF, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 3, KERNEL_EINTR },
+		{ "4 1!2 ", "%d %d", 1, 4, SCAN_UNTOUCHED, 4, KERNEL_EINTR },
+		{ "1!2 3 ", "%*d %d", EOF, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 2, KERNEL_EINTR },
+		{ "9999999999999999999999!9 ", "%d", EOF, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 23, KERNEL_EINTR },
+		{ "1234!5 ", "%5d", EOF, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 5, KERNEL_EINTR },
+
+		/* A number whose end was seen, or whose width was used up, counts. */
+		{ "4 !5 ", "%d %d", 1, 4, SCAN_UNTOUCHED, 3, KERNEL_EINTR },
+		{ "4 !5 ", "%d%d", 1, 4, SCAN_UNTOUCHED, 3, KERNEL_EINTR },
+		{ "42!5 ", "%2d%d", 1, 42, SCAN_UNTOUCHED, 3, KERNEL_EINTR },
+		{ "42!", "%2d%n", 1, 42, 2, 2, 0 },
+
+		/* White space and ordinary characters stop at a failure too. */
+		{ "!4 ", " %d", EOF, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 1, KERNEL_EINTR },
+		{ " !4 ", "%d", EOF, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 2, KERNEL_EINTR },
+		{ "!", " ", EOF, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 1, KERNEL_EINTR },
+		{ "!x4 ", "x%d", EOF, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 1, KERNEL_EINTR },
+		{ "4,!5 ", "%d,%d", 1, 4, SCAN_UNTOUCHED, 3, KERNEL_EINTR },
+		{ "4 ! ", "%d %n", 1, 4, SCAN_UNTOUCHED, 3, KERNEL_EINTR },
+
+		/* The end of the input ends an item as before. */
+		{ "12", "%d", 1, 12, SCAN_UNTOUCHED, 3, 0 },
+		{ "4 ", "%d %n", 1, 4, 2, 3, 0 },
+		{ "", " ", 0, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 1, 0 },
+		{ "-", "%d", 0, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 2, 0 },
+	};
+	const struct scan_case *item;
+	struct __stdio_file *stream;
+	size_t index;
+	int first;
+	int second;
+
+	/* Each case has a stream of its own. */
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		item = &cases[index];
+		case_name = item->input;
+		stream = open_scan(item->input);
+		first = SCAN_UNTOUCHED;
+		second = SCAN_UNTOUCHED;
+		check(zed_fscanf(stream, item->format, &first, &second), item->result, item->format);
+		check(first, item->first, "the first object");
+		check(second, item->second, "the second object");
+		check(read_calls, item->reads, "the reads");
+		check(library_errno(), item->error, "errno");
+		check(zed_ferror(stream) != 0, item->error != 0, "the error indicator");
+		zed_fclose(stream);
+	}
+
+	/* The rest of a number that was cut stays for the next call. */
+	case_name = "the call after a cut number";
+	stream = open_scan("1!2 ");
+	first = SCAN_UNTOUCHED;
+	check(zed_fscanf(stream, "%d", &first), EOF, "the cut number");
+	check(zed_fscanf(stream, "%d", &first), 1, "the next call");
+	check(first, 2, "what it reads");
+	zed_fclose(stream);
+
+	/* An error indicator from an earlier read does not make the end a failure. */
+	case_name = "the end after an earlier error";
+	stream = open_scan("?12");
+	first = SCAN_UNTOUCHED;
+	check(zed_getc(stream), EOF, "the earlier error");
+	check(zed_fscanf(stream, "%d", &first), 1, "the number at the end");
+	check(first, 12, "its value");
+	zed_fclose(stream);
+}
+
+/* Reads one floating number with a format and gives the result; the object starts as -1. */
+static int
+scan_double(
+	const char *input,
+	const char *format,
+	double *number)
+{
+	struct __stdio_file *stream;
+	int result;
+
+	/* One call on a stream of its own. */
+	stream = open_scan(input);
+	*number = -1.0;
+	result = zed_fscanf(stream, format, number);
+	zed_fclose(stream);
+	return result;
+}
+
+/* A floating number follows the same rule. */
+static void
+test_scan_floats(void)
+{
+	double number;
+
+	/* Cut after the point, in the exponent, and in a word. */
+	case_name = "%lf";
+	check(scan_double("1.!5 ", "%lf", &number), EOF, "cut after the point");
+	check(number == -1.0, 1, "the object of the cut number");
+	check(library_errno(), KERNEL_EINTR, "errno");
+	check(scan_double("1e!5 ", "%lf", &number), EOF, "cut in the exponent");
+	check(scan_double("in!f ", "%lf", &number), EOF, "cut in a word");
+
+	/* Whole by its end or by its width. */
+	check(scan_double("1.5 !", "%lf", &number), 1, "ended by a space");
+	check(number == 1.5, 1, "its value");
+	check(scan_double("1.5!", "%3lf", &number), 1, "ended by the width");
+	check(number == 1.5, 1, "its value by the width");
+}
+
+/*
+ * Reads one item into a buffer the library allocates, or into an array when
+ * the format has no m, and compares its text.  A failed item must leave the
+ * pointer alone; the sanitizers see a buffer that was not freed.
+ */
+static void
+check_text(
+	const char *input,
+	const char *format,
+	int allocated,
+	int result,
+	const char *text)
+{
+	struct __stdio_file *stream;
+	char array[16];
+	char *pointer;
+	int error;
+
+	/* The call, with the format as the name of the case. */
+	case_name = format;
+	stream = open_scan(input);
+	memset(array, 0, sizeof(array));
+	pointer = NULL;
+	if (allocated)
+		check(zed_fscanf(stream, format, &pointer), result, input);
+	else
+		check(zed_fscanf(stream, format, array), result, input);
+	error = library_errno();
+	zed_fclose(stream);
+
+	/* A cut item gives no buffer. */
+	if (result != 1) {
+		check(pointer == NULL, 1, "no buffer from a cut item");
+		check(error, KERNEL_EINTR, "errno");
+		return;
+	}
+
+	/* The text of a whole one, which %c does not terminate. */
+	if (allocated)
+		memcpy(array, pointer, strlen(text));
+	free(pointer);
+	check(memcmp(array, text, strlen(text)), 0, "the text");
+}
+
+/* Strings, sets and characters follow the same rule, allocated or not. */
+static void
+test_scan_texts(void)
+{
+	/* Strings: cut, ended by a space, by the width and by the end. */
+	check_text("ha!lf ", "%s", 0, EOF, "");
+	check_text("ha !", "%s", 0, 1, "ha");
+	check_text("ha!", "%2s", 0, 1, "ha");
+	check_text("ha!lf ", "%ms", 1, EOF, "");
+	check_text("ha !", "%ms", 1, 1, "ha");
+	check_text("ha!", "%2ms", 1, 1, "ha");
+	check_text("ha", "%ms", 1, 1, "ha");
+
+	/* Sets. */
+	check_text("ha!lf ", "%[a-z]", 0, EOF, "");
+	check_text("ha!lf ", "%m[a-z]", 1, EOF, "");
+	check_text("ha !", "%m[a-z]", 1, 1, "ha");
+
+	/* Characters: nothing is read after the last one. */
+	check_text("h!a", "%2c", 0, EOF, "");
+	check_text("ha!", "%2c", 0, 1, "ha");
+	check_text("h!a", "%2mc", 1, EOF, "");
+	check_text("ha!", "%2mc", 1, 1, "ha");
+
+	/* Wide characters: only the cut ones, which give no buffer. */
+	check_text("ha!lf ", "%mls", 1, EOF, "");
+	check_text("ha!lf ", "%ml[a-z]", 1, EOF, "");
+	check_text("h!a", "%2mlc", 1, EOF, "");
+}
+
+/* Reads one item with fwscanf into an array of bytes and checks the reads it took. */
+static void
+check_wide_call(
+	const char *input,
+	const wchar_t *format,
+	int result,
+	const char *text,
+	int reads)
+{
+	struct __stdio_file *stream;
+	char array[16];
+
+	/* The call, on a stream of its own. */
+	stream = open_scan(input);
+	memset(array, 0, sizeof(array));
+	check(zed_fwscanf(stream, format, array), result, input);
+	check(read_calls, reads, "the reads");
+	if (result == 1)
+		check(memcmp(array, text, strlen(text)), 0, "the text");
+	else
+		check(library_errno(), KERNEL_EINTR, "errno");
+	zed_fclose(stream);
+}
+
+/* A wide-character call takes whole characters, and does not read past the last one. */
+static void
+test_scan_wide_calls(void)
+{
+	struct __stdio_file *stream;
+	int number;
+
+	/* A number that the width ends. */
+	case_name = "fwscanf %2d";
+	stream = open_scan("42!");
+	number = SCAN_UNTOUCHED;
+	check(zed_fwscanf(stream, L"%2d", &number), 1, "ended by the width");
+	check(number, 42, "its value");
+	zed_fclose(stream);
+
+	/* A number that is cut. */
+	stream = open_scan("4!2 ");
+	number = SCAN_UNTOUCHED;
+	check(zed_fwscanf(stream, L"%2d", &number), EOF, "cut");
+	check(number, SCAN_UNTOUCHED, "the object of the cut number");
+	zed_fclose(stream);
+
+	/* Characters of one and of two bytes, whole and cut. */
+	case_name = "fwscanf %1s";
+	check_wide_call("a!", L"%1s", 1, "a", 1);
+	check_wide_call("\xc3\xa9!", L"%1s", 1, "\xc3\xa9", 2);
+	check_wide_call("\xc3!\xa9", L"%1s", EOF, "", 2);
+	case_name = "fwscanf %c";
+	check_wide_call("a!", L"%c", 1, "a", 1);
+	check_wide_call("\xc3\xa9!", L"%c", 1, "\xc3\xa9", 2);
+	check_wide_call("\xc3!\xa9", L"%c", EOF, "", 2);
+	check_wide_call("\xc3!\xa9", L"%2c", EOF, "", 2);
+	check_wide_call("a\xc3\xa9!", L"%2c", 1, "a\xc3\xa9", 3);
+}
+
+/* Three more ways a read is cut: after a byte given back, by a wait refused, and inside an element. */
+static void
+test_other_cuts(void)
+{
+	static const int returned[] = { 'x', STEP_INTERRUPT, 'y', '\n' };
+	static const int refused[] = { 'h', 'a', STEP_AGAIN, 'l', 'f', '\n' };
+	static const int element[] = { 'a', 'b', 'c', STEP_INTERRUPT, 'd', STEP_END };
+	struct __stdio_file *stream;
+	char block[8];
+	char text[16];
+	int which;
+
+	/* Each function that gives a line. */
+	for (which = 0; which < LINE_COUNT; which++) {
+		/* The byte given back is part of the line that is cut. */
+		case_name = line_names[which];
+		set_terminal(returned, 4);
+		stream = open_stream(TERMINAL_FD, "r");
+		check(zed_ungetc(zed_getc(stream), stream), 'x', "the byte given back");
+		clear_library_errno();
+		check(read_line(which, stream, text, sizeof(text)), -1, "a line cut after ungetc");
+		check(library_errno(), KERNEL_EINTR, "errno after ungetc");
+		zed_fclose(stream);
+
+		/* A descriptor that does not wait. */
+		set_terminal(refused, 6);
+		stream = open_stream(TERMINAL_FD, "r");
+		clear_library_errno();
+		check(read_line(which, stream, text, sizeof(text)), -1, "a line cut by EAGAIN");
+		check(library_errno(), KERNEL_EAGAIN, "errno of the wait");
+		zed_fclose(stream);
+	}
+
+	/* An element that is not whole is not counted. */
+	case_name = "fread of elements of two bytes";
+	set_terminal(element, 6);
+	stream = open_stream(TERMINAL_FD, "r");
+	clear_library_errno();
+	check((long)zed_fread(block, 2, 3, stream), 1, "the whole elements");
+	check(memcmp(block, "ab", 2), 0, "their bytes");
+	check(library_errno(), KERNEL_EINTR, "errno");
+	check((long)zed_fread(block, 1, 1, stream), 1, "the next call");
+	check(block[0], 'd', "what it reads");
+	zed_fclose(stream);
+}
+
 /* A character of two bytes that is cut: a signal keeps EINTR, the end gives EILSEQ. */
 static void
 test_wide(void)
@@ -843,6 +1185,11 @@ main(void)
 		test_cut_lines();
 		test_last_line();
 		test_scan();
+		test_scan_integers();
+		test_scan_floats();
+		test_scan_texts();
+		test_scan_wide_calls();
+		test_other_cuts();
 		test_wide();
 		test_write();
 	}
