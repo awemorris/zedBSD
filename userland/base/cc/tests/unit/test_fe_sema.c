@@ -223,7 +223,9 @@ static const struct typing_case wide_bitfield_cases[] = {
 /*
  * The types of bit-fields and enumerations in arithmetic (6.2.1.1), with the
  * declarations "struct B { int f:3; unsigned u:3; unsigned w:32; } b; enum E
- * { EA, EB } e;".
+ * { EA, EB } e; enum N { NA = -1, NB } n;".  An enumeration with no negative
+ * constant is an unsigned int, one with a negative constant an int, and the
+ * constants of both are int.
  */
 static const struct typing_case bitfield_cases[] = {
 	{ "b.f", "int", 0, 0 },
@@ -240,12 +242,16 @@ static const struct typing_case bitfield_cases[] = {
 	{ "b.u < 1", "int", 0, 0 },
 	{ "b.u ? 1 : 2u", "unsigned int", 0, 0 },
 	{ "b.u ? b.u : b.u", "int", 0, 0 },
-	{ "e + 1", "int", 0, 0 },
-	{ "e << 1", "int", 0, 0 },
+	{ "e + 1", "unsigned int", 0, 0 },
+	{ "e << 1", "unsigned int", 0, 0 },
 	{ "EA", "int", 0, 0 },
 	{ "EA + EB", "int", 0, 0 },
-	{ "-e", "int", 0, 0 },
+	{ "-e", "unsigned int", 0, 0 },
 	{ "e + 1u", "unsigned int", 0, 0 },
+	{ "n + 1", "int", 0, 0 },
+	{ "-n", "int", 0, 0 },
+	{ "n + 1u", "unsigned int", 0, 0 },
+	{ "NA + NB", "int", 0, 0 },
 	{ "e = 1", "enum E", 0, 0 },
 	{ "e = EA", "enum E", 0, 0 }
 };
@@ -814,8 +820,8 @@ test_sema_arith_types(void)
 	/* The usual arithmetic conversions and the promotions give the type of every operation. */
 	check_typings("x86_64", "", arith_cases, ZC_COUNTOF(arith_cases));
 
-	/* A bit-field is promoted by its width, and an enumeration is an int. */
-	check_typings("x86_64", "struct B { int f:3; unsigned u:3; unsigned w:32; } b; enum E { EA, EB } e;", bitfield_cases, ZC_COUNTOF(bitfield_cases));
+	/* A bit-field is promoted by its width, and an enumeration by its sign. */
+	check_typings("x86_64", "struct B { int f:3; unsigned u:3; unsigned w:32; } b; enum E { EA, EB } e; enum N { NA = -1, NB } n;", bitfield_cases, ZC_COUNTOF(bitfield_cases));
 
 	/* A bit-field of a type wider than int is promoted by its width: narrower than int is int, as wide as int is int or unsigned int by its sign, wider keeps its type. */
 	check_typings("x86_64", "enum EU { EU0, EU3 = 3 }; enum ES { ESN = -1, ES1 }; struct B { unsigned long a:4; unsigned long b:32; long c:32; unsigned long d:33; unsigned long long e:31; enum EU f:2; unsigned char h:8; enum EU f32:32; enum ES s32:32; } b;", wide_bitfield_cases, ZC_COUNTOF(wide_bitfield_cases));
