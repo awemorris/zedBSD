@@ -1194,7 +1194,7 @@ paint_around_begin(
 	clip = 0;
 	maps = 0;
 	for (up = box; up != NULL && around->count < PAINT_AROUND_DEPTH; up = layout_above(up)) {
-		cut = up == box ? own && layout_clips(up) : clip < count && clips[clip] == up;
+		cut = up == box ? own && layout_clip_axes(up) != 0U : clip < count && clips[clip] == up;
 		if (up != box && cut)
 			clip++;
 		mapped = maps < 16 && layout_paint_map(up, &map);
@@ -2941,8 +2941,8 @@ list_box_own(
 	if (part == LIST_BOX_DECORATION)
 		return;
 
-	/* A box that clips its overflow clips its content to its padding box. */
-	clips = layout_clips(box);
+	/* A box that clips its overflow, or whose painting is contained, clips its content to its padding box. */
+	clips = layout_clip_axes(box) != 0U;
 	clip_at = walk->list->items.count;
 	if (clips)
 		list_clip(walk, box);
