@@ -703,18 +703,24 @@ vm_commit_lock(
 
 /*
  * Takes locked memory out of the books, both counts together or neither.
+ *
+ * The locked anonymous pages are some of the locked pages, before and after.
  */
 void
 vm_commit_unlock(
 	uint64_t pages,
 	uint64_t anon)
 {
+	uint64_t locked;
 	bool enabled;
 	int failed;
 
-	/* Gives the pages back unless either count holds fewer than that. */
+	/* Gives the pages back unless the two counts would no longer fit each other. */
 	enabled = commit_lock_enter();
-	if (anon > commit_stats.lock_anon_pages)
+	locked = commit_pinned.kind[VM_PINNED_LOCK];
+	if (anon > pages || anon > commit_stats.lock_anon_pages)
+		failed = 1;
+	else if (pages > locked || commit_stats.lock_anon_pages - anon > locked - pages)
 		failed = 1;
 	else
 		failed = vm_pinned_sub(&commit_pinned, VM_PINNED_LOCK, pages);

@@ -269,6 +269,12 @@ MUTATIONS = [
     ("C8", C, "\t\tanonymous = commit_anon_locked(enabled);\n\t\tif (!vm_commit_total_fits(",
      "\t\tanonymous = commit_stats.used_pages;\n\t\tif (!vm_commit_total_fits(",
      "a swap resize counts the locked anonymous pages twice"),
+    ("C9", C, "if (anon > pages || anon > commit_stats.lock_anon_pages)",
+     "if (anon > commit_stats.lock_anon_pages)",
+     "an unlock of more anonymous pages than pages passes"),
+    ("C10", C, "else if (pages > locked || commit_stats.lock_anon_pages - anon > locked - pages)",
+     "else if (pages > locked)",
+     "an unlock may leave more anonymous pages than locked ones"),
 ]
 VERIFY_IDS = ("M62",)
 

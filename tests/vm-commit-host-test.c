@@ -1511,6 +1511,17 @@ test_lock_fatal(void)
 	vm_commit_get_stats(&stats);
 	CHECK(stats.pinned_kind_pages[VM_COMMIT_PIN_LOCK] == 10);
 	CHECK(stats.lock_anon_pages == 10);
+
+	/*
+	 * With every locked page anonymous, giving back pages without their
+	 * anonymous part would leave more anonymous pages than locked ones,
+	 * and no page stands for more than one anonymous page.
+	 */
+	EXPECT_FATAL(vm_commit_unlock(10, 0), "VM lock accounting underflow");
+	EXPECT_FATAL(vm_commit_unlock(5, 10), "VM lock accounting underflow");
+	vm_commit_get_stats(&stats);
+	CHECK(stats.pinned_kind_pages[VM_COMMIT_PIN_LOCK] == 10);
+	CHECK(stats.lock_anon_pages == 10);
 	check_quiet();
 }
 
