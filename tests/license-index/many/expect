@@ -1,0 +1,8 @@
+check ok
+item First|1.0|Zlib
+file first.txt
+item Second||OFL-1.1
+file second.txt
+item Third|2.5|mplus AND BSD-3-Clause AND LicenseRef-Sazanami
+file third.txt
+file third-notice.txt
