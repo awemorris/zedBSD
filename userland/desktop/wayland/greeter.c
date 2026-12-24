@@ -411,6 +411,7 @@ static void greeter_layout(struct kwl_server *server, struct greeter_layout *lay
 static enum greeter_hit greeter_hit(struct kwl_server *server, const struct greeter_layout *layout, unsigned *user);
 static int32_t greeter_button_width(struct kwl_server *server);
 static int greeter_inside(const int32_t *rect, int32_t x, int32_t y);
+static int greeter_lit(struct kwl_server *server, const int32_t *rect);
 static void greeter_draw_card(struct kwl_server *server, struct kwl_list *command, const struct greeter_layout *layout);
 static void greeter_draw_field(struct kwl_server *server, struct kwl_list *command, const struct greeter_layout *layout);
 static void greeter_draw_button(struct kwl_server *server, struct kwl_list *command, const int32_t *rect, const char *label, int strong);
@@ -1500,6 +1501,22 @@ greeter_inside(
 	return 1;
 }
 
+/* Reports whether the pointer lights a rectangle being drawn, which a move onto it or off it then draws again (damage.c). */
+static int
+greeter_lit(
+	struct kwl_server *server,
+	const int32_t *rect)
+{
+	int inside;
+
+	/* The rectangle, recorded with what the scene is drawn with. */
+	kwl_hover_probe(server, rect[0], rect[1], rect[2], rect[3]);
+
+	/* Whether the pointer is on it. */
+	inside = greeter_inside(rect, server->pointer_x, server->pointer_y);
+	return inside;
+}
+
 /* Draws the frosted card: the avatar and name, the users' rows, the field and the message. */
 static void
 greeter_draw_card(
@@ -1579,7 +1596,7 @@ greeter_draw_card(
 
 	/* The users' rows, the selected one lit, when there is more than one. */
 	for (index = 0U; greeter_user_count > 1U && index < greeter_user_count; index++) {
-		inside = greeter_inside(layout->rows[index], server->pointer_x, server->pointer_y);
+		inside = greeter_lit(server, layout->rows[index]);
 		if (index == greeter_selected) {
 			glass_draw_solid(server, command, (float)layout->rows[index][0], (float)layout->rows[index][1], (float)layout->rows[index][2], (float)layout->rows[index][3], 10.0f, chosen);
 		} else if (inside) {
@@ -1594,6 +1611,8 @@ greeter_draw_card(
 	/* The password field and Log In (or what the security key's mode says in their place), and the PIN's keypad under them. */
 	greeter_draw_field(server, command, layout);
 	kwl_keypad_draw(server, command, &greeter_keypad, layout->keys, layout->key_count, 1.0f);
+	for (index = 0U; index < layout->key_count; index++)
+		(void)greeter_lit(server, layout->keys[index].rect);
 
 	/* The line under the field: a wrong password, or the wait for the answer (said in the field's place in the key's mode). */
 	baseline = layout->message;
@@ -1630,7 +1649,7 @@ greeter_draw_card(
 		link = kl_tr("Use your PIN");
 	if (next == KL_BACKEND_STYLE_KEY)
 		link = kl_tr("Use a security key");
-	inside = greeter_inside(layout->link, server->pointer_x, server->pointer_y);
+	inside = greeter_lit(server, layout->link);
 	color = faint;
 	if (inside)
 		color = ink;
@@ -1742,7 +1761,7 @@ greeter_draw_button(
 	int inside;
 
 	/* Whether the pointer is on it. */
-	inside = greeter_inside(rect, server->pointer_x, server->pointer_y);
+	inside = greeter_lit(server, rect);
 
 	/* The strong button is solid blue. */
 	if (strong) {
@@ -2746,7 +2765,7 @@ greeter_draw_styles(
 	for (index = 0U; index < layout->style_count; index++) {
 		/* Its pill: lit when the field takes it, lighter under the pointer. */
 		rect = layout->styles[index];
-		inside = greeter_inside(rect, server->pointer_x, server->pointer_y);
+		inside = greeter_lit(server, rect);
 		color = faint;
 		if (layout->style_bits[index] == greeter_style) {
 			glass_draw_solid(server, command, (float)rect[0], (float)rect[1], (float)rect[2], (float)rect[3], (float)rect[3] / 2.0f, chosen);
