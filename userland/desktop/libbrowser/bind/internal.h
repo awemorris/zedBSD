@@ -195,6 +195,8 @@ enum bind_interface_index {
 	BIND_HTML_ALL_COLLECTION,
 	BIND_DOM_RECT_LIST,
 	BIND_PATH_2D,
+	BIND_OFFSCREEN_CANVAS,
+	BIND_OFFSCREEN_CANVAS_RENDERING_CONTEXT_2D,
 	BIND_INTERFACES
 };
 
@@ -873,6 +875,8 @@ struct bind_listeners {
 	struct vm_realm *home;
 	/* The state of the AbortSignal these are the listeners of (NULL for any other target). */
 	struct bind_abort *abort;
+	/* The cell of the object the listeners are of, when it keeps one of its own (an OffscreenCanvas's); else NULL. */
+	struct vm_cell *payload;
 	struct bind_listener *items;
 	size_t count;
 	size_t capacity;
@@ -1156,6 +1160,8 @@ extern const struct bind_interface bind_canvas_rendering_context_2d_interface;
 extern const struct bind_interface bind_canvas_gradient_interface;
 extern const struct bind_interface bind_canvas_pattern_interface;
 extern const struct bind_interface bind_path_2d_interface;
+extern const struct bind_interface bind_offscreen_canvas_interface;
+extern const struct bind_interface bind_offscreen_canvas_rendering_context_2d_interface;
 extern const struct bind_interface bind_performance_observer_entry_list_interface;
 extern const struct bind_interface bind_location_interface;
 extern const struct bind_interface bind_html_image_element_interface;
@@ -2034,6 +2040,7 @@ int bind_mouse_get_modifier_state(struct vm_realm *realm, vm_value this_value, c
 int bind_event_init_keyboard(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int bind_listeners_of(struct bind_window *window, vm_value target, int create, struct bind_listeners **listeners);
 int bind_event_target_init(struct vm_realm *realm, struct vm_object *object);
+struct vm_cell *bind_event_target_payload(vm_value value, const struct vm_cell_type *type);
 int bind_node_listeners(struct dom_node *node, int create, struct bind_listeners **listeners);
 int bind_listeners_add(struct vm_heap *heap, struct bind_listeners *listeners, const struct bind_listener *listener, size_t position);
 void bind_listener_barrier(struct vm_heap *heap, struct bind_listeners *listeners, const struct bind_listener *listener);

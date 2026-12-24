@@ -70,8 +70,24 @@ Public-Suffix-List-MPL-2.0.txt
 
 RFC7932-BSD-2-Clause.txt
     The Brotli decoder's static dictionary, word transformations and
-    context tables (libbrotli), taken from RFC 7932: the BSD 2-Clause
-    License of the IETF Trust.
+    context tables (libbrotli), taken from RFC 7932, and its change of
+    letters to upper case and undoing of the move-to-front transform,
+    adapted from the code in that RFC: the BSD 2-Clause License of the
+    IETF Trust.
+
+brotli-MIT.txt
+    Parts of libbrotli's reading of prefix codes follow the Brotli library
+    1.1.0 (Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors): the
+    MIT License.
+
+BearSSL-LICENSE.txt
+    The carry-less product in libcrypto's AES-GCM follows BearSSL 0.6
+    (Copyright (c) 2016 Thomas Pornin): the MIT License.
+
+arm_neon-LICENSE.txt (in the ARM64 builds made with clang)
+    The NEON intrinsics of LLVM's <arm_neon.h>, compiled into the H.264
+    decoder (libmedia of this project): the permission notice of that
+    header.
 
 libjpeg-README.ijg.txt, libjpeg-LICENSE.md.txt
     This software is based in part on the work of the Independent JPEG Group.
@@ -84,8 +100,3 @@ libwebp-COPYING.txt, libwebp-PATENTS.txt
     The WebP decoder (libwebp of this project) takes values and decoding
     steps from Google's libwebp 1.5.0: the BSD 3-Clause License, and the
     patent grant that goes with that library.
-
-FreeType-FTL.txt, FreeType-NOTICE.txt
-    The bold outlines of the text reader (libtruetype of this project)
-    follow FreeType 2.13.3: the FreeType Project License, and the notice it
-    asks for.

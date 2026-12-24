@@ -2109,6 +2109,10 @@ listeners_trace(
 	if (listeners->abort != NULL)
 		vm_heap_mark(heap, &listeners->abort->cell);
 
+	/* The cell of the object these are the listeners of. */
+	if (listeners->payload != NULL)
+		vm_heap_mark(heap, listeners->payload);
+
 	/* Each listener's type and callback (a callback is kept nowhere else by its address, so it may move). */
 	for (index = 0; index < listeners->count; index++) {
 		VM_HEAP_VISIT_FIELD(heap, listeners->items[index].type);
@@ -2215,6 +2219,43 @@ bind_event_target_init(
 
 	/* Succeeded: the object is an event target. */
 	return 0;
+}
+
+/*
+ * Finds the cell of its own that an event target made with one keeps (an
+ * OffscreenCanvas's), when it is of the type asked for; NULL for any other
+ * value.
+ */
+struct vm_cell *
+bind_event_target_payload(
+	vm_value value,
+	const struct vm_cell_type *type)
+{
+	struct vm_object *object;
+	struct bind_listeners *listeners;
+	struct vm_cell *cell;
+	int is_object;
+	int is_cell;
+
+	/* A platform object whose internal slot is the cell of its listeners. */
+	is_object = vm_value_is_object(value);
+	if (!is_object)
+		return NULL;
+	object = (struct vm_object *)vm_value_as_cell(value);
+	is_cell = vm_value_is_cell(object->internal);
+	if (object->kind != VM_KIND_PLATFORM || !is_cell)
+		return NULL;
+	cell = vm_value_as_cell(object->internal);
+	if (cell->type != &listeners_type)
+		return NULL;
+
+	/* The cell they keep, when it is of the type. */
+	listeners = (struct bind_listeners *)cell;
+	if (listeners->payload == NULL || listeners->payload->type != type)
+		return NULL;
+
+	/* Succeeded: the object's own cell. */
+	return listeners->payload;
 }
 
 /* Makes an event target of its own, with an empty set of listeners (new EventTarget()). */

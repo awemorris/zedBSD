@@ -40,6 +40,15 @@
  */
 #define ENGINE_KEYBOARD_CONVERSIONS	6U
 
+/*
+ * The ASCII marks typed in full width, which are those the romaji rules
+ * give no Japanese mark, and the full-width range they are typed into.
+ */
+#define ENGINE_FULL_MARKS	"!\"#$%&'()*+:;<=>?@\\^_`{|}~"
+#define ENGINE_FULL_FIRST	0xff01U
+#define ENGINE_FULL_LAST	0xff5eU
+#define ENGINE_FULL_OFFSET	0xfee0U
+
 static bool engine_append_units(struct ja_core *core, const struct ja_romaji_result *result);
 static void engine_commit_conversion(struct ja_core *core, struct ime_output *out);
 static void engine_commit_composition(struct ja_core *core, struct ime_output *out);
@@ -47,6 +56,7 @@ static void engine_output_conversion(const struct ja_core *core, struct ime_outp
 static void engine_flush_romaji(struct ja_core *core);
 static void engine_fill_segment(struct ja_core *core, const struct ja_text *text, size_t index, size_t start, size_t end);
 static size_t engine_split_from(struct ja_core *core, const struct ja_text *text, size_t first, size_t start);
+static uint32_t engine_half_mark(uint32_t code);
 static size_t engine_form_text(const struct ja_core *core, const struct ja_segment *segment, enum ja_form form, char *out, size_t size);
 static void engine_key(struct ime_engine *engine, const struct ime_key *key, struct ime_output *out);
 static void engine_reset(struct ime_engine *engine, bool commit, struct ime_output *out);
@@ -246,6 +256,8 @@ ja_core_type(
 	char letter)
 {
 	struct ja_romaji_result result;
+	struct ja_unit *last;
+	const char *mark;
 	bool appended;
 
 	/* A full composition takes no more. */
@@ -270,6 +282,16 @@ ja_core_type(
 
 	/* Otherwise the letter goes through the romaji rules. */
 	ja_romaji_feed(&core->romaji, letter, &result);
+
+	/* A mark the rules kept as typed, the last character made, goes in full width (the ' of n' made ん). */
+	mark = strchr(ENGINE_FULL_MARKS, letter);
+	if (mark != NULL && result.count != 0U) {
+		last = &result.units[result.count - 1U];
+		if (last->code == (unsigned char)letter)
+			last->code = ja_to_full_ascii(last->code);
+	}
+
+	/* What the letter completed joins the composition. */
 	appended = engine_append_units(core, &result);
 	if (!appended)
 		return false;
@@ -912,12 +934,30 @@ engine_fill_segment(
 	size_t end)
 {
 	struct ja_segment *segment;
+	char written[IME_CANDIDATE_MAX];
+	size_t length;
+	size_t i;
+	uint32_t code;
 
 	/* The span, then its candidates. */
 	segment = &core->segments[index];
 	segment->start = start;
 	segment->end = end;
 	ja_segment_candidates(&core->lexicon, text, segment);
+
+	/* Writes the span with its full-width marks in half width. */
+	length = 0;
+	for (i = start; i < end; i++) {
+		/* A span too long for a candidate has no such form. */
+		if (length + 4U >= sizeof(written))
+			return;
+
+		code = engine_half_mark(core->units[i].code);
+		length += ja_utf8_encode(code, written + length);
+	}
+
+	/* It is the last candidate; a span without such marks is in the list already. */
+	(void)ja_segment_add_candidate(segment, written, length);
 }
 
 /*
@@ -948,6 +988,26 @@ engine_split_from(
 
 	/* The segments before the first, and the new ones. */
 	return first + count;
+}
+
+/*
+ * Gives the ASCII mark of a full-width one; any other code point is given
+ * back unchanged.
+ */
+static uint32_t
+engine_half_mark(
+	uint32_t code)
+{
+	/* Below the full-width marks. */
+	if (code < ENGINE_FULL_FIRST)
+		return code;
+
+	/* Above them. */
+	if (code > ENGINE_FULL_LAST)
+		return code;
+
+	/* The ASCII mark the same distance into its block. */
+	return code - ENGINE_FULL_OFFSET;
 }
 
 /*
@@ -991,7 +1051,8 @@ engine_form_text(
 		case JA_FORM_HALF_KATAKANA:
 			half = ja_to_half_katakana(unit->code);
 			if (half == NULL) {
-				length += ja_utf8_encode(unit->code, out + length);
+				code = engine_half_mark(unit->code);
+				length += ja_utf8_encode(code, out + length);
 				break;
 			}
 

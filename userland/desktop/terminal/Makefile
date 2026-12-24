@@ -29,6 +29,7 @@ KEILAND_TERMINAL_SOURCES := \
 	userland/desktop/terminal/primary.c \
 	userland/desktop/terminal/touch.c \
 	userland/desktop/terminal/width.c \
+	userland/desktop/terminal/marks.c \
 	userland/desktop/terminal/settings.c \
 	userland/desktop/terminal/settings-page.c \
 	userland/desktop/terminal/settings-key.c \

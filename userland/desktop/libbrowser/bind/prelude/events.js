@@ -107,3 +107,33 @@
         lineNumber: f[10], columnNumber: f[11] }), 'securitypolicyviolation');
     });
   })();
+
+  // The handlers of the on<type> attributes of the event targets the prelude gives them to: object -> (type -> { fn: the function, by:
+  // native.incumbent() of the script that set it }), kept out of the page's reach.
+  var eventHandlers = new SAFE_WEAK_MAP();
+  function handlerAttributes(C, types) {
+    types.forEach(function (type) {
+      OBJECT_DEFINE_PROPERTY(C.prototype, 'on' + type, { __proto__: null,
+        get: function () {
+          var all = WEAK_MAP_GET(eventHandlers, this), entry = all && all[type];
+          return entry ? entry.fn : null;
+        },
+        set: function (fn) {
+          var target = this, all = WEAK_MAP_GET(eventHandlers, this), entry;
+          if (!all) { all = OBJECT_CREATE(null); WEAK_MAP_SET(eventHandlers, this, all); }
+          entry = all[type];
+          if (!entry) {
+            entry = { fn: null, by: null };
+            all[type] = entry;
+            EVENT_TARGET_ADD(this, type, function (event) {
+              if (typeof entry.fn === 'function') native.callAs(entry.by, entry.fn, target, event);
+            });
+          }
+          entry.fn = typeof fn === 'function' ? fn : null;
+          entry.by = entry.fn !== null ? native.incumbent() : null;
+        },
+        enumerable: true,
+        configurable: true
+      });
+    });
+  }
