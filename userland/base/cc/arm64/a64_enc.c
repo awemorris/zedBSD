@@ -76,7 +76,7 @@ static unsigned a64_as_modifier(const char *name);
 static int a64_as_directive(struct as_ctx *ctx, const char *name, struct as_lexer *lex);
 static int a64_as_inst(struct as_ctx *ctx, struct as_lexer *lex);
 static int a64_directive_tlsdesccall(struct as_ctx *ctx, struct as_lexer *lex);
-static int a64_take_tlsdesccall(struct as_ctx *ctx);
+static int a64_waiting_tlsdesccall(struct as_ctx *ctx, int take);
 static int a64_directive_variant_pcs(struct as_ctx *ctx, struct as_lexer *lex);
 static uint32_t a64_as_data_reloc(unsigned size, int pc_relative, unsigned modifier);
 static int a64_as_fill_code(unsigned char *out, size_t size);
@@ -115,9 +115,8 @@ static int a64_system_register_token(const struct as_token *token, unsigned *val
 #define A64_MOD_ABS_G2_NC	20U
 #define A64_MOD_ABS_G3		21U
 
-/* The target state slots of a .tlsdesccall that waits for its instruction: the section plus 1 (0 for none), and the offset. */
-#define A64_STATE_TLSDESC_SECTION	0U
-#define A64_STATE_TLSDESC_OFFSET	1U
+/* The target state slot that counts the .tlsdesccall fixups still waiting for their instruction. */
+#define A64_STATE_TLSDESC_WAITING	0U
 
 /* The word of the nop instruction, which pads code. */
 #define A64_NOP_WORD		0xD503201FU
@@ -2844,9 +2843,7 @@ a64_as_instruction(
 	}
 
 	/* A .tlsdesccall before the line names this instruction. */
-	status = a64_take_tlsdesccall(ctx);
-	if (status != 0)
-		return -1;
+	a64_waiting_tlsdesccall(ctx, 1);
 
 	/* Appends the word to the current section, least significant byte first. */
 	start = as_offset(ctx);
@@ -3103,7 +3100,8 @@ a64_as_apply_fixup(
 	case ZC_R_AARCH64_TLSDESC_ADR_PAGE21:
 	case ZC_R_AARCH64_TLSDESC_LD64_LO12:
 	case ZC_R_AARCH64_TLSDESC_ADD_LO12:
-		/* The page of an address, the GOT and the thread offsets are known only to the linker, so these stay relocations. */
+	case ZC_R_AARCH64_TLSDESC_CALL:
+		/* The page of an address, the GOT and the thread offsets are known only to the linker, so these stay relocations; a descriptor call computes nothing and takes no number. */
 		return 1;
 
 	default:
@@ -3235,7 +3233,7 @@ a64_as_directive(
 		different = strcmp(name, "p2align");
 	if (different != 0)
 		different = strcmp(name, "balign");
-	if (different == 0 && as_get_state(ctx, A64_STATE_TLSDESC_SECTION) == (int64_t)ctx->current + 1) {
+	if (different == 0 && a64_waiting_tlsdesccall(ctx, 0)) {
 		zc_error(as_diag(ctx), as_location(ctx), "an instruction must follow .tlsdesccall");
 		return -1;
 	}
@@ -3289,8 +3287,9 @@ a64_as_directive(
  * Records an R_AARCH64_TLSDESC_CALL at the place of the next instruction, the call of the TLS descriptor of the named variable: 1, or -1
  * after a diagnostic.
  *
- * The directive writes no bytes.  The instruction it names has to follow it: a gap (such as alignment padding) would leave the
- * relocation on a word the linker rewrites in place of the call.
+ * The directive writes no bytes.  The instruction it names has to be written at its place: other bytes there (data, padding or nothing
+ * at all) would be rewritten by the linker in place of the call.  The fixup is marked as followed until that instruction comes, and the
+ * assembler core refuses one still marked at the end.
  *
  * Values referenced: [AAELF64] R_AARCH64_TLSDESC_CALL 569: marks the BLR of the descriptor sequence for relaxation and computes nothing.
  */
@@ -3312,7 +3311,7 @@ a64_directive_tlsdesccall(
 		return -1;
 	}
 
-	/* Records the fixup at the place of the instruction to come, which the end of the section checks for. */
+	/* Records the fixup at the place of the instruction to come. */
 	memset(&fixup, 0, sizeof(fixup));
 	fixup.offset = as_offset(ctx);
 	fixup.size = 4;
@@ -3321,37 +3320,53 @@ a64_directive_tlsdesccall(
 	fixup.flags = AS_FIXUP_KEEP_SYMBOL | AS_FIXUP_FOLLOWED;
 	as_add_fixup(ctx, &fixup);
 
-	/* Remembers the place, so that the next instruction is checked to be there. */
-	as_set_state(ctx, A64_STATE_TLSDESC_SECTION, (int64_t)ctx->current + 1);
-	as_set_state(ctx, A64_STATE_TLSDESC_OFFSET, (int64_t)fixup.offset);
+	/* Counts it, so that the instructions written from now on look for it. */
+	as_set_state(ctx, A64_STATE_TLSDESC_WAITING, as_get_state(ctx, A64_STATE_TLSDESC_WAITING) + 1);
 
 	/* Succeeded: the directive is handled; the caller refuses anything after the name. */
 	return 1;
 }
 
-/* Lets the instruction about to be written be the one a .tlsdesccall named: 0, or -1 after a diagnostic when it is not there. */
+/*
+ * Tells whether a .tlsdesccall waits for an instruction at the place of the next byte (1) or not (0); take marks those as followed.
+ */
 static int
-a64_take_tlsdesccall(
-	struct as_ctx *ctx)
+a64_waiting_tlsdesccall(
+	struct as_ctx *ctx,
+	int take)
 {
-	int64_t section;
-	int64_t offset;
+	struct as_pending_fixup *pending;
+	int64_t waiting;
+	uint64_t offset;
+	size_t index;
+	int found;
 
-	/* Nothing waits for an instruction. */
-	section = as_get_state(ctx, A64_STATE_TLSDESC_SECTION);
-	if (section == 0)
+	/* Nothing waits for an instruction, which is the usual case. */
+	waiting = as_get_state(ctx, A64_STATE_TLSDESC_WAITING);
+	if (waiting == 0)
 		return 0;
 
-	/* The instruction stands where the directive was. */
-	offset = as_get_state(ctx, A64_STATE_TLSDESC_OFFSET);
-	as_set_state(ctx, A64_STATE_TLSDESC_SECTION, 0);
-	if (section != (int64_t)ctx->current + 1 || offset != (int64_t)as_offset(ctx)) {
-		zc_error(as_diag(ctx), as_location(ctx), "an instruction must follow .tlsdesccall");
-		return -1;
+	/* Several directives may name one instruction; those of another place or section keep waiting. */
+	offset = as_offset(ctx);
+	found = 0;
+	for (index = ctx->fixups.count;
+	     index > 0;
+	     index--) {
+		pending = zc_vec_at(&ctx->fixups, index - 1);
+		if ((pending->fixup.flags & AS_FIXUP_FOLLOWED) == 0)
+			continue;
+		if (pending->section != ctx->current || pending->fixup.offset != offset)
+			continue;
+		found = 1;
+		if (take) {
+			pending->fixup.flags &= ~AS_FIXUP_FOLLOWED;
+			waiting--;
+		}
 	}
+	as_set_state(ctx, A64_STATE_TLSDESC_WAITING, waiting);
 
-	/* Succeeded: the named instruction is next. */
-	return 0;
+	/* Succeeded: the answer for this place. */
+	return found;
 }
 
 /* Writes the instruction words of .inst, each a constant of 32 bits: 0, or -1 after a diagnostic. */
@@ -3379,9 +3394,7 @@ a64_as_inst(
 		}
 
 		/* A word of .inst is an instruction, so a .tlsdesccall before it names it. */
-		status = a64_take_tlsdesccall(ctx);
-		if (status != 0)
-			return -1;
+		a64_waiting_tlsdesccall(ctx, 1);
 
 		/* An instruction is stored with the least significant byte first whatever the order of the data. */
 		zc_put_le(bytes, (uint64_t)expr.value, 4);

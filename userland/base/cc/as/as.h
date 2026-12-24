@@ -75,7 +75,7 @@ struct as_fixup {
 /* The field holds an unsigned number (the selector of an x86 far pointer): a constant below 0 or above what its bytes hold is an error, even where the relocation type would take a negative value. */
 #define AS_FIXUP_UNSIGNED	16U
 
-/* The fixup names the instruction written after it (arm64 .tlsdesccall); a section that ends before that instruction is an error. */
+/* The fixup names an instruction that has not been written yet (arm64 .tlsdesccall): the target clears the flag when it writes one at the fixup's place, and a fixup that still has it at the end of assembly is an error. */
 #define AS_FIXUP_FOLLOWED	32U
 
 struct as_block;			/* a text block being recorded (as_macro.c) */

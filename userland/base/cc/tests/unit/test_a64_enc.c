@@ -4946,6 +4946,24 @@ test_a64_enc_address_groups(void)
 		"\tmovz x0, :abs_g2:Z\n\t.set Z, 0x0000aaaabbbbcccc\n";
 	static const uint32_t later_words[] = { 0xD2A24680U, 0xF28ACF00U, 0xD2E22440U, 0xF2C66880U, 0xF2AAACC0U, 0xD2D55540U };
 
+	/* The highest group has no check, so a negative number set later gives its top bits. */
+	static const char negative_text[] = "\tmovz x0, :abs_g3:W\n\t.set W, -2\n";
+	static const uint32_t negative_words[] = { 0xD2FFFFE0U };
+
+	/* An instruction in another section, at another offset, leaves the directive waiting for the one of its own. */
+	static const char pushed_text[] = "\t.tlsdesccall v\n\t.pushsection .text.x,\"ax\"\n\tnop\n\t.popsection\n\tblr x1\n";
+	static const uint32_t pushed_words[] = { 0xD63F0020U };
+
+	/* Two directives may name one call. */
+	static const char twice_text[] = "\t.tlsdesccall v\n\t.tlsdesccall w\n\tblr x1\n";
+
+	/* A local label outside a thread-local section is named itself by each relocation of the sequence, as the descriptor belongs to it. */
+	static const char label_text[] =
+		".data\n\t.word 0\nb:\t.word 1\n.text\n\tadrp x0, :tlsdesc:b\n\tldr x1, [x0, :tlsdesc_lo12:b]\n"
+		"\tadd x0, x0, :tlsdesc_lo12:b\n\t.tlsdesccall b\n\tblr x1\n";
+	static const uint32_t label_types[] = { 562, 563, 564, 569 };
+	const struct zc_obj_symbol *symbol;
+
 	static const char *const refused[] = {
 		/* A checked group has no bits above it, and a number set later is checked the same way. */
 		"movz x0, :abs_g0:65536", "movz x0, :abs_g0:-1", "movz x0, :abs_g1:0x100000000", "movz x0, :abs_g2:0x1000000000000",
@@ -4972,7 +4990,26 @@ test_a64_enc_address_groups(void)
 		/* .tlsdesccall names a variable and the instruction written next. */
 		".tlsdesccall v+8\nblr x1", ".tlsdesccall 4\nblr x1", ".tlsdesccall\nblr x1", ".tlsdesccall v, w\nblr x1",
 		".tlsdesccall v", ".tlsdesccall v\n.data\n.word 1", "nop\n.tlsdesccall v\n.p2align 4\nblr x1",
-		".tlsdesccall v\n.balign 16\nblr x1", ".tlsdesccall v\n.word 0\nret", ".tlsdesccall v\n.section .text.b\nnop"
+		".tlsdesccall v\n.balign 16\nblr x1", ".tlsdesccall v\n.word 0\nret", ".tlsdesccall v\n.section .text.b\nnop",
+
+		/* Bytes may follow the directive and still no instruction be there: a literal pool, gaps and data at its place. */
+		"ldr x3, =0x123456789\nret\n.tlsdesccall v", ".tlsdesccall v\n.skip 4", ".tlsdesccall v\n.org 8",
+		".tlsdesccall v\n.word 7", ".tlsdesccall v\n.byte 1, 2, 3, 4", ".tlsdesccall v\n.ascii \"abcd\"",
+		".tlsdesccall v\n.word 0\n.tlsdesccall w\nblr x1",
+		".tlsdesccall v\n.section .text.b,\"ax\"\n.tlsdesccall w\nblr x1\n.text\n.word 0\nnop",
+
+		/* An instruction at the same offset of another section is not the one named. */
+		".tlsdesccall v\n.pushsection .text.x,\"ax\"\nnop\n.popsection",
+
+		/* A number set after its use is no variable either, for each access that leaves a relocation. */
+		".tlsdesccall W\nblr x1\n.set W, 5",
+		"add x0, x0, :tprel_lo12:W\n.set W, 8", "ldrb w0, [x0, :tprel_lo12:W]\n.set W, 8", "ldrh w0, [x0, :tprel_lo12:W]\n.set W, 8",
+		"ldr w0, [x0, :tprel_lo12:W]\n.set W, 8", "ldr x0, [x0, :tprel_lo12:W]\n.set W, 8",
+		"add x0, x0, :tlsdesc_lo12:W\n.set W, 8", "ldr x1, [x0, :tlsdesc_lo12:W]\n.set W, 8",
+		"ldrb w0, [x0, :dtprel_lo12:W]\n.set W, 8", "ldr x0, [x0, :dtprel_lo12:W]\n.set W, 8",
+
+		/* The distance between two labels is a number only the layout knows, which a group does not take. */
+		"2: nop\nmovz x0, :abs_g0:.-2b"
 	};
 	struct zc_obj obj;
 	struct zc_diag diag;
@@ -5005,6 +5042,30 @@ test_a64_enc_address_groups(void)
 	}
 	zc_obj_free(&obj);
 	check_program(inst_text, inst_words, 2, 1);
+	check_program(negative_text, negative_words, 1, 0);
+	check_program(pushed_text, pushed_words, 1, 1);
+	check_program(twice_text, pushed_words, 1, 2);
+
+	/* Each relocation of the sequence on the local label. */
+	status = assemble_text(label_text, &obj, &diag);
+	check_count++;
+	section = text_section(&obj);
+	if (status != 0 || section->relocs.count != 4) {
+		check_fail(__FILE__, __LINE__, "the descriptor sequence on a local label leaves four relocations");
+	} else {
+		for (index = 0;
+		     index < 4;
+		     index++) {
+			reloc = zc_vec_at(&section->relocs, index);
+			symbol = zc_obj_symbol_at(&obj, reloc->symbol);
+			check_count++;
+			if (reloc->type != label_types[index] || reloc->addend != 0 || strcmp(symbol->name, "b") != 0) {
+				sprintf(check_message, "relocation %u is type %lu addend %ld symbol [%.40s], expected type %lu against b", index, (unsigned long)reloc->type, (long)reloc->addend, symbol->name, (unsigned long)label_types[index]);
+				check_fail(__FILE__, __LINE__, check_message);
+			}
+		}
+	}
+	zc_obj_free(&obj);
 
 	/* What the groups, the modifiers and the directive refuse. */
 	for (index = 0;

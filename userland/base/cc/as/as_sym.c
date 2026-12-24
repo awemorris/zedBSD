@@ -1664,9 +1664,9 @@ as_resolve_fixup(
 	fixup = &pending->fixup;
 	section = zc_obj_section_at(ctx->obj, pending->section);
 
-	/* A fixup that names the instruction after it fails when the section ends first. */
-	if ((fixup->flags & AS_FIXUP_FOLLOWED) != 0 && fixup->offset + fixup->size > section->data.length) {
-		zc_error(ctx->diag, &pending->loc, "no instruction follows");
+	/* A fixup still waiting for its instruction has none, whatever bytes stand at its place. */
+	if ((fixup->flags & AS_FIXUP_FOLLOWED) != 0) {
+		zc_error(ctx->diag, &pending->loc, "an instruction must follow .tlsdesccall");
 		return -1;
 	}
 

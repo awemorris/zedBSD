@@ -2425,8 +2425,12 @@ A value is a constant of 32 bits; a symbol and a larger number are errors.
 .IR name ,
 so that the linker may rewrite it with the rest of the sequence.
 The directive writes no bytes.
-The instruction has to follow at once: an alignment directive or other bytes
-between them, or the end of the section, are errors.
+The next byte of the section has to begin an instruction (or a word of
+.BR .inst ):
+data at that place, or no instruction there at all, is an error.
+Other sections may be written in between.
+An alignment directive right after it is an error even where it would add
+nothing.
 .TP
 .BI .option " name"
 (riscv64) The names
