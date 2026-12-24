@@ -231,6 +231,8 @@ static struct vm_object_page *object_page_at(struct vm_object *object, off_t off
 static void shared_expect(struct vmspace *vm, size_t hole, off_t first_offset);
 static struct vmspace *shared_pair(struct vmspace **whole);
 static void run_shared_split_protect(void);
+static void run_shared_split_key(void);
+static uintptr_t shared_key(struct vmspace *vm, size_t index);
 static void run_shared_split_unmap(void);
 static void run_shared_split_fixed(void);
 static void run_shared_split_file(void);
@@ -312,6 +314,7 @@ static const struct test_case cases[] = {
 	{ "unmap-wired", run_unmap_wired },
 	{ "fixed-over-wired", run_fixed_over_wired },
 	{ "shared-split-protect", run_shared_split_protect },
+	{ "shared-split-key", run_shared_split_key },
 	{ "shared-split-unmap", run_shared_split_unmap },
 	{ "shared-split-fixed", run_shared_split_fixed },
 	{ "shared-split-file", run_shared_split_file },
@@ -2551,6 +2554,74 @@ run_shared_split_protect(
 		child = tail_fork(vm);
 		shared_expect(child, SHARED_PAGES, 0);
 	}
+}
+
+/*
+ * A cut leaves each address of a shared anonymous mapping the name it had for
+ * the locks processes share: the one the mapping had before and the one the
+ * whole mapping of another process has, and no other address's.  Joining the
+ * parts again keeps the names too.
+ */
+static void
+run_shared_split_key(
+	void)
+{
+	struct vmspace *vm;
+	struct vmspace *whole;
+	struct vm_region *region;
+	uintptr_t before[SHARED_PAGES];
+	uintptr_t key;
+	size_t index;
+	size_t page;
+	size_t other;
+	size_t cut;
+	int error;
+
+	for (index = 0; index < sizeof(shared_cuts) / sizeof(shared_cuts[0]); index++) {
+		/* Notes the names before the cut. */
+		cut = shared_cuts[index];
+		vm = shared_pair(&whole);
+		for (page = 0; page < SHARED_PAGES; page++)
+			before[page] = shared_key(vm, page);
+
+		/* Cuts one page out and compares every name. */
+		error = vmspace_protect(vm, BASE + cut * PAGE_SIZE, PAGE_SIZE, HAL_SPACE_READ);
+		CHECK(error == 0);
+		for (page = 0; page < SHARED_PAGES; page++) {
+			key = shared_key(vm, page);
+			printf("cut %u page %u: %lx, was %lx\n", (unsigned)cut, (unsigned)page, (unsigned long)key, (unsigned long)before[page]);
+			fflush(NULL);
+			CHECK(key == before[page]);
+			CHECK(key == shared_key(whole, page));
+			for (other = 0; other < page; other++)
+				CHECK(key != shared_key(vm, other));
+		}
+
+		/* Joins the parts and compares again. */
+		error = vmspace_protect(vm, BASE + cut * PAGE_SIZE, PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_WRITE);
+		CHECK(error == 0);
+		region = region_of(vm, BASE);
+		CHECK(region->size == SHARED_PAGES * PAGE_SIZE);
+		CHECK(region->file_offset == 0);
+		for (page = 0; page < SHARED_PAGES; page++)
+			CHECK(shared_key(vm, page) == before[page]);
+	}
+}
+
+/* Reports the place in the anonymous object that names a page of the mapping at BASE. */
+static uintptr_t
+shared_key(
+	struct vmspace *vm,
+	size_t index)
+{
+	struct vm_object *object;
+	uintptr_t offset;
+	int error;
+
+	error = vmspace_shared_mapping_key(vm, BASE + index * PAGE_SIZE, sizeof(int), &object, &offset);
+	CHECK(error == 0);
+	CHECK(object == &anonymous_object);
+	return offset;
 }
 
 /* An unmap of one page of a shared anonymous mapping leaves the others as they were. */
