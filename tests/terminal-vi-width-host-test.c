@@ -110,6 +110,8 @@ test_combining_marks(
 	const char *accented;
 	const char *chained;
 	const char *variation;
+	const char *decomposed;
+	const char *vowel;
 	unsigned term_col;
 	size_t vi_col;
 
@@ -138,6 +140,18 @@ test_combining_marks(
 	vi_col = vi_text_column(variation, strlen(variation), strlen(variation));
 	test_check("variation selector U+FE0F: terminal column is 2", term_col == 2U);
 	test_check("variation selector U+FE0F: vi column matches terminal", vi_col == (size_t)term_col);
+
+	/* A kana with the combining voicing mark, and a Thai vowel over its consonant. */
+	decomposed = "\xe3\x81\x8b\xe3\x82\x99x";
+	term_col = terminal_column_after(decomposed, 0);
+	vi_col = vi_text_column(decomposed, strlen(decomposed), strlen(decomposed));
+	test_check("combining U+3099: terminal column is 3", term_col == 3U);
+	test_check("combining U+3099: vi column matches terminal", vi_col == (size_t)term_col);
+	vowel = "\xe0\xb8\x81\xe0\xb8\xb1x";
+	term_col = terminal_column_after(vowel, 0);
+	vi_col = vi_text_column(vowel, strlen(vowel), strlen(vowel));
+	test_check("Thai vowel U+0E31: terminal column is 2", term_col == 2U);
+	test_check("Thai vowel U+0E31: vi column matches terminal", vi_col == (size_t)term_col);
 
 	/* Search bar column ignores combining marks too. */
 	test_check("search bar column ignores combining marks",

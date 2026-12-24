@@ -4,13 +4,18 @@
 #
 #   sh tests/libbrotli-host-test.sh [WORKDIR]
 #
-# 1. The generated table (dict.c) is the one tools/regenerate.sh makes from the pinned RFC text.
+# 1. The generated table (dictionary.c) is the one tools/regenerate.sh makes from the pinned RFC text.
 # 2. The streams written out by hand (both builds: -O2 -Wall -Wextra -Werror, and AddressSanitizer with
 #    UndefinedBehaviorSanitizer).
 # 3. Streams that python's brotli makes of nine inputs at the qualities, window sizes and modes of the design
 #    decode to the input, byte for byte.
 # 4. (sanitizer build) Cut streams and streams with bits flipped end in 0 or EINVAL and in no sanitizer report.
 # 5. The time of a decoding of a 4 MB font (for the record).
+# 6. (sanitizer build) tests/libbrotli-unit-host-test.c, which tests the decoder's own functions and fails each
+#    allocation in turn, and tests/libbrotli-streams-host-test.py, whose streams are written from the RFC (and
+#    damaged ones compared with python's brotli).
+#
+# Where python has no brotli module, the parts that need it are reported as not run.
 #
 # WORKDIR defaults to build/tmp/brotli-host and is reused.  The last line is `libbrotli-host-test: PASS` or
 # FAIL.  The sanitizer build of clang needs LD_LIBRARY_PATH=/usr/lib/llvm-19/lib/clang/19/lib/linux; gcc's does not.
@@ -26,17 +31,17 @@ mkdir -p "$WORK/inc" "$WORK/data"
 ln -sfn "$ROOT/include/libc/brotli" "$WORK/inc/brotli"
 fail=0
 
-SOURCES="$ROOT/tests/libbrotli-host-test.c $LIB/brotli.c $LIB/dict.c $LIB/decode.c"
+SOURCES="$ROOT/tests/libbrotli-host-test.c $LIB/brotli.c $LIB/dictionary.c $LIB/decode.c"
 INCLUDES="-I $WORK/inc -I $LIB"
 
 # 1. The generated table.
 mkdir -p "$WORK/gen"
-cp "$LIB/dict.c" "$WORK/gen/dict.c.committed"
-if "$PY" -I "$LIB/tools/gen-brotli-dict.py" "$ROOT/build/browser-lists/rfc7932.txt" "$WORK/gen/dict.c" &&
-   cmp -s "$WORK/gen/dict.c" "$LIB/dict.c"; then
-	echo "ok   1-1 dict.c is what the generator makes"
+cp "$LIB/dictionary.c" "$WORK/gen/dictionary.c.committed"
+if "$PY" -I "$LIB/tools/gen-brotli-dict.py" "$ROOT/build/browser-lists/rfc7932.txt" "$WORK/gen/dictionary.c" &&
+   cmp -s "$WORK/gen/dictionary.c" "$LIB/dictionary.c"; then
+	echo "ok   1-1 dictionary.c is what the generator makes"
 else
-	echo "FAIL 1-1 dict.c differs from the generator's output"
+	echo "FAIL 1-1 dictionary.c differs from the generator's output"
 	fail=1
 fi
 
@@ -55,8 +60,14 @@ done
 
 # 3 and 4. The oracle and the damaged streams.
 "$PY" -I - "$ROOT" "$WORK" <<'PY' || fail=1
-import brotli, os, random, subprocess, sys, glob
+import os, random, subprocess, sys, glob
 from concurrent.futures import ThreadPoolExecutor
+
+try:
+    import brotli
+except ImportError:
+    print("skip 1-3, 1-4 not run: python has no brotli module")
+    sys.exit(0)
 
 root, work = sys.argv[1], sys.argv[2]
 data_dir = os.path.join(work, "data")
@@ -157,13 +168,30 @@ sys.exit(status)
 PY
 
 # 5. The time of a decoding (for the record).
-if [ -f "$WORK/data/droid.raw" ]; then
+if "$PY" -I -c 'import brotli' 2>/dev/null && [ -f "$WORK/data/droid.raw" ]; then
 	"$PY" -I -c "
 import brotli, sys
 d = open(sys.argv[1], 'rb').read()
 open(sys.argv[2], 'wb').write(brotli.compress(d, quality=11, lgwin=24, mode=brotli.MODE_FONT))
 " "$WORK/data/droid.raw" "$WORK/data/droid-q11.br"
 	"$WORK/t" --time "$WORK/data/droid-q11.br" 4033420 || true
+fi
+
+# 6. The decoder's own functions and the streams written from the RFC.
+$CC -std=c99 -Wall -Wextra -Wpedantic -Wshadow -Wdeclaration-after-statement -Werror -O2 -g \
+	-fsanitize=address,undefined -fno-sanitize-recover=all \
+	"$ROOT/tests/libbrotli-unit-host-test.c" "$LIB/dictionary.c" -o "$WORK/unit" || exit 2
+if timeout 300 "$WORK/unit"; then
+	echo "ok   6-1 the decoder's functions"
+else
+	echo "FAIL 6-1 the decoder's functions"
+	fail=1
+fi
+if timeout 900 "$PY" -I -B "$ROOT/tests/libbrotli-streams-host-test.py" "$WORK/unit"; then
+	echo "ok   6-2 streams written from the RFC"
+else
+	echo "FAIL 6-2 streams written from the RFC"
+	fail=1
 fi
 
 if [ "$fail" -eq 0 ]; then

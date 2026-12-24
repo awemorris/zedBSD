@@ -10,6 +10,7 @@
  */
 
 #include "src/libc/stdio-internal.h"
+#include "src/libc/columns.h"
 #include "userland/desktop/terminal/width.h"
 #include "userland/desktop/terminal/ambiguous.h"
 #include "src/libc/locale-collate.h"
@@ -164,6 +165,7 @@ unicode_scalar(wint_t value)
 	    !(value >= 0xd800U && value <= 0xdfffU);
 }
 
+/* The marks iswalpha leaves out; the widths are decided by columns.h. */
 static int
 combining(wint_t value)
 {
@@ -187,6 +189,35 @@ no_break_space(wint_t value)
 		return 1;
 
 	/* Any other space may part words. */
+	return 0;
+}
+
+/* Tells whether one of the sorted ranges of a table of columns.h holds a value. */
+static int
+column_listed(const struct columns_range *table, size_t count, wint_t value)
+{
+	size_t low;
+	size_t high;
+	size_t middle;
+
+	/* Nothing below the first range is listed, ASCII included. */
+	if (value < table[0].first)
+		return 0;
+
+	/* Halves the ranges still in question until one holds the value or none is left. */
+	low = 0U;
+	high = count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		if (value < table[middle].first)
+			high = middle;
+		else if (value > table[middle].last)
+			low = middle + 1U;
+		else
+			return 1;
+	}
+
+	/* No range holds the value. */
 	return 0;
 }
 
@@ -238,6 +269,7 @@ wcwidth(wchar_t character)
 	wint_t value = (wint_t)character;
 	const char *ambiguous_env;
 	int high_byte;
+	int listed;
 
 	/* The null character takes no column. */
 	if (value == 0)
@@ -248,29 +280,32 @@ wcwidth(wchar_t character)
 	if (high_byte)
 		return -1;
 
-	/* Controls and values that are not Unicode scalars do not print. */
+	/* Controls, the line and paragraph separators and values that are not Unicode scalars do not print. */
 	if (!unicode_scalar(value) || value < 0x20U ||
-	    (value >= 0x7fU && value < 0xa0U))
+	    (value >= 0x7fU && value < 0xa0U) ||
+	    value == 0x2028U || value == 0x2029U)
 		return -1;
-	if (combining(value))
+
+	/* Combining marks and the other characters of no column (columns.h). */
+	listed = column_listed(columns_zero, COLUMNS_ZERO_RANGES, value);
+	if (listed)
 		return 0;
-	if ((value >= 0x1100U && value <= 0x115fU) ||
-	    value == 0x2329U || value == 0x232aU ||
-	    (value >= 0x2e80U && value <= 0xa4cfU) ||
-	    (value >= 0xac00U && value <= 0xd7a3U) ||
-	    (value >= 0xf900U && value <= 0xfaffU) ||
-	    (value >= 0xfe10U && value <= 0xfe6fU) ||
-	    (value >= 0xff01U && value <= 0xff60U) ||
-	    (value >= 0xffe0U && value <= 0xffe6U) ||
-	    (value >= 0x1f300U && value <= 0x1faffU) ||
-	    (value >= 0x20000U && value <= 0x3fffdU))
+
+	/* East Asian wide and fullwidth characters take two (columns.h). */
+	listed = column_listed(columns_wide, COLUMNS_WIDE_RANGES, value);
+	if (listed)
 		return 2;
-	if (getenv != NULL) {
+
+	/* The Ambiguous characters take two when the environment asks for it. */
+	listed = ambiguous(value);
+	if (listed && getenv != NULL) {
 		ambiguous_env = getenv("ZEDBSD_AMBIGUOUS_WIDE");
 		if (ambiguous_env != NULL && ambiguous_env[0] == '1' &&
-		    ambiguous_env[1] == '\0' && ambiguous(value))
+		    ambiguous_env[1] == '\0')
 			return 2;
 	}
+
+	/* Every other printing character takes one column. */
 	return 1;
 }
 
@@ -301,8 +336,12 @@ fixed_iswcntrl(wint_t c)
 	if (high_byte)
 		return 0;
 
-	/* A control is below the space, or the DEL to C1 range. */
-	return c < 0x20U || (c >= 0x7fU && c < 0xa0U);
+	/*
+	 * A control is below the space, or in the DEL to C1 range; the line and
+	 * paragraph separators, which end a line and do not print, count too.
+	 */
+	return c < 0x20U || (c >= 0x7fU && c < 0xa0U) ||
+	    c == 0x2028U || c == 0x2029U;
 }
 
 static int

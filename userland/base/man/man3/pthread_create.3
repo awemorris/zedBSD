@@ -41,11 +41,7 @@ and the guard area at its low end is made inaccessible.
 A stack supplied by the caller is used as it is and is never freed by the library.
 The new thread inherits the signal mask of its creator.
 .PP
-If the attributes request a detached thread,
-.B pthread_create
-calls
-.B pthread_detach
-on the new thread after creating it.
+If the attributes request a detached thread, the thread is detached from its start.
 .PP
 .B pthread_exit
 terminates the calling thread.
@@ -60,6 +56,29 @@ and then terminates the thread with
 .I value
 as its exit status.
 The function does not return.
+.PP
+When the last thread of the program terminates, however it does so and whether it is detached or not,
+the process ends as if
+.BR exit (3)
+had been called with 0:
+the functions registered with
+.BR atexit (3)
+run, on the stack of that thread, and the output streams are flushed.
+The value of the thread is not the status of the process.
+The thread with which the library joins detached threads does not keep the process alive.
+The one that serves
+.B SIGEV_THREAD
+notifications does, so that they still arrive:
+once the program has asked for such a notification with
+.BR timer_create (2)
+or
+.BR mq_notify (3),
+the process ends by
+.BR exit (3)
+or
+.BR SIGKILL ,
+and not when the last of the program's threads terminates; the library's
+threads that are left block every other signal.
 .PP
 .B pthread_join
 waits until the thread
@@ -81,6 +100,7 @@ as detached: its resources are released automatically when it terminates,
 and it can no longer be joined.
 Detaching a thread that has already terminated succeeds; its resources are
 then released later by the library.
+Detached threads that still run do not hold back the release of others.
 .PP
 .B pthread_self
 returns the identifier of the calling thread.
@@ -153,9 +173,8 @@ is not a known thread of the calling process, or is the initial thread.
 is already detached.
 .PP
 .B pthread_create
-also returns the error of the underlying thread creation, and of
-.B pthread_detach
-when a detached thread was requested; in the latter case the thread is already running.
+also returns the error of the underlying thread creation.
+When it returns an error, no thread has been created.
 Lower layers may return other errors.
 .SH STANDARDS
 POSIX.1-2008.
@@ -163,8 +182,16 @@ POSIX.1-2008.
 A thread identifier is an integer type.
 The initial thread cannot be detached.
 .PP
-A thread that is created detached is joinable for a short time between its creation and the detach.
+A thread that is created detached cannot detach itself again: that fails with
+.BR EINVAL .
+Any other thread may detach itself with
+.B pthread_detach(pthread_self())
+as soon as it runs.
+Its identifier may then no longer name a thread when
+.B pthread_create
+returns.
 .SH SEE ALSO
+.BR exit (3),
 .BR pthread_attr_init (3),
 .BR pthread_cancel (3),
 .BR pthread_key_create (3),
