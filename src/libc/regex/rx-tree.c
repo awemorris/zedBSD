@@ -24,11 +24,15 @@
 
 /* The flags of a node that a copy takes over from the node it copies. */
 #define NODE_COPIED_FLAGS (ZED_RX_NODE_MINIMAL | ZED_RX_NODE_ITERATION | \
-			   ZED_RX_NODE_NO_NEWLINE | ZED_RX_NODE_ICASE)
+			   ZED_RX_NODE_NO_NEWLINE | ZED_RX_NODE_ICASE | \
+			   ZED_RX_NODE_TAIL)
 
 /* What __zed_rx_tree_finish works out from the children of a node. */
 #define NODE_HAS_FLAGS (ZED_RX_NODE_HAS_GROUP | ZED_RX_NODE_HAS_BACKREF | \
 			ZED_RX_NODE_HAS_MINIMAL)
+
+/* The highest group number a back reference can name. */
+#define REFERENCE_GROUP_MAX 9
 
 /*
  * One step of the walk that finishes a tree: a node and the index of the
@@ -41,6 +45,7 @@ struct finish_frame {
 };
 
 static int node_grow_children(struct zed_rx_node *parent);
+static void collect_referenced(struct zed_rx_tree *tree, struct finish_frame *stack);
 static int finish_node(struct zed_rx_tree *tree, struct zed_rx_node *node);
 static int bundle_children(struct zed_rx_tree *tree, struct zed_rx_node *node);
 static struct zed_rx_node *repeat_make(struct zed_rx_tree *tree, enum zed_rx_kind kind, struct zed_rx_node *child, int minimal);
@@ -194,8 +199,8 @@ __zed_rx_tree_add_set(struct zed_rx_tree *tree, struct zed_rx_set *set,
  * Copies a node and everything under it.
  *
  * The copy keeps the kind, the code, the value and the flags the parser sets
- * (MINIMAL, ITERATION, NO_NEWLINE, ICASE); what __zed_rx_tree_finish and the
- * program builder set is left for them to set again.
+ * (MINIMAL, ITERATION, NO_NEWLINE, ICASE, TAIL); what __zed_rx_tree_finish and
+ * the program builder set is left for them to set again.
  */
 struct zed_rx_node *
 __zed_rx_node_copy(struct zed_rx_tree *tree, const struct zed_rx_node *node)
@@ -325,7 +330,8 @@ __zed_rx_repeat(struct zed_rx_tree *tree, struct zed_rx_node *body, int min,
 
 /*
  * Sets what each node says about the groups, the back references and the
- * minimal repetitions under it, and joins runs of plain children.
+ * minimal repetitions under it, which nodes the search for back references has
+ * to go into, and joins runs of plain children.
  */
 int
 __zed_rx_tree_finish(struct zed_rx_tree *tree)
@@ -340,6 +346,7 @@ __zed_rx_tree_finish(struct zed_rx_tree *tree)
 	/* Starts the facts about the whole expression as none. */
 	tree->has_backref = 0;
 	tree->has_minimal = 0;
+	tree->referenced = 0;
 
 	/* An expression not parsed yet has nothing to finish. */
 	if (tree->root == NULL)
@@ -353,6 +360,9 @@ __zed_rx_tree_finish(struct zed_rx_tree *tree)
 	stack = malloc(tree->node_count * sizeof *stack);
 	if (stack == NULL)
 		return REG_ESPACE;
+
+	/* Finds the groups the back references name before any node is marked, as a group comes before its reference. */
+	collect_referenced(tree, stack);
 
 	/* Starts the walk at the root. */
 	stack[0].node = tree->root;
@@ -456,8 +466,56 @@ node_grow_children(struct zed_rx_node *parent)
 }
 
 /*
+ * Records in the tree which groups the back references reachable from the root
+ * name.  stack has room for a path through every node.  Only the groups 1 to 9
+ * can be named.
+ *
+ * Procedure referenced: POSIX.1-2024 XBD 9.3.6.
+ */
+static void
+collect_referenced(struct zed_rx_tree *tree, struct finish_frame *stack)
+{
+	struct finish_frame *frame;
+	struct zed_rx_node *node;
+	struct zed_rx_node *child;
+	size_t depth;
+
+	/* Starts the walk at the root. */
+	stack[0].node = tree->root;
+	stack[0].next = 0;
+	depth = 1;
+
+	/* Walks the tree; a node that is reached by no path from the root, as in R{0}, is not seen. */
+	while (depth > 0) {
+		frame = &stack[depth - 1];
+		node = frame->node;
+
+		/* Goes down to the next child that is not visited. */
+		if (frame->next < node->child_count) {
+			child = node->child[frame->next];
+			frame->next++;
+			stack[depth].node = child;
+			stack[depth].next = 0;
+			depth++;
+			continue;
+		}
+
+		/* All the children are visited, so the walk goes back up. */
+		depth--;
+
+		/* A back reference names a group, which the search then has to remember. */
+		if (node->kind == ZED_RX_BACKREF && node->value <= REFERENCE_GROUP_MAX)
+			tree->referenced |= 1U << node->value;
+	}
+}
+
+/*
  * Works out what a node holds from its children (which are finished), and
  * joins the runs of plain children of a node that the resolver splits.
+ *
+ * A node is LIVE when a back reference or a group that a back reference names
+ * is in it: the search for back references goes into such a node and takes the
+ * ends of any other node as they are.  tree->referenced must be worked out.
  *
  * Procedure referenced: POSIX.1-2024 XBD 9.1 (subpatterns are numbered from
  * left to right by their opening parenthesis), so the groups under a node
@@ -473,7 +531,7 @@ finish_node(struct zed_rx_tree *tree, struct zed_rx_node *node)
 	int status;
 
 	/* Forgets what an earlier call said. */
-	node->flags &= ~(NODE_HAS_FLAGS | ZED_RX_NODE_RESOLVE);
+	node->flags &= ~(NODE_HAS_FLAGS | ZED_RX_NODE_RESOLVE | ZED_RX_NODE_LIVE);
 
 	/* The groups under the node are low .. high - 1; the range is empty when low equals high. */
 	low = 0;
@@ -488,7 +546,14 @@ finish_node(struct zed_rx_tree *tree, struct zed_rx_node *node)
 
 	/* A back reference is what the search for references is needed for. */
 	if (node->kind == ZED_RX_BACKREF)
-		node->flags |= ZED_RX_NODE_HAS_BACKREF;
+		node->flags |= ZED_RX_NODE_HAS_BACKREF | ZED_RX_NODE_LIVE;
+
+	/* A group that a back reference names is one the search has to go into; only the low group numbers can be named. */
+	if (node->kind == ZED_RX_GROUP && node->value <= REFERENCE_GROUP_MAX) {
+		/* The bit of this group is set when some back reference names it. */
+		if ((tree->referenced & (1U << node->value)) != 0)
+			node->flags |= ZED_RX_NODE_LIVE;
+	}
 
 	/* A repetition that prefers the shorter match is itself a minimal one. */
 	if ((node->flags & ZED_RX_NODE_MINIMAL) != 0)
@@ -499,7 +564,7 @@ finish_node(struct zed_rx_tree *tree, struct zed_rx_node *node)
 	     i < node->child_count;
 	     i++) {
 		child = node->child[i];
-		node->flags |= child->flags & NODE_HAS_FLAGS;
+		node->flags |= child->flags & (NODE_HAS_FLAGS | ZED_RX_NODE_LIVE);
 
 		/* A child with no group adds nothing to the range. */
 		if (child->group_high <= child->group_low)
@@ -656,6 +721,12 @@ repeat_make(struct zed_rx_tree *tree, enum zed_rx_kind kind,
  * copy[max - 1], nested from the inside so that a later copy is taken only
  * after the earlier one.  Returns NULL for none (max equal to min) or when
  * memory runs out (the caller tells the two apart by min and max).
+ *
+ * A STAR or OPT that a copy of the body comes before is marked TAIL: the
+ * repetition has taken part by then, so the rule on empty times of a
+ * repetition gives no reason to take an empty one there.
+ *
+ * Procedure referenced: POSIX.1-2024 XBD 9.3.6 and XBD 9.4.6.
  */
 static struct zed_rx_node *
 repeat_tail(struct zed_rx_tree *tree, struct zed_rx_node **copy, int min,
@@ -669,6 +740,14 @@ repeat_tail(struct zed_rx_tree *tree, struct zed_rx_node **copy, int min,
 	/* No limit: one star over a copy. */
 	if (max == -1) {
 		tail = repeat_make(tree, ZED_RX_STAR, copy[min], minimal);
+		if (tail == NULL)
+			return NULL;
+
+		/* With a required copy before it, the star adds no empty time. */
+		if (min > 0)
+			tail->flags |= ZED_RX_NODE_TAIL;
+
+		/* Succeeded: the star. */
 		return tail;
 	}
 
@@ -696,6 +775,10 @@ repeat_tail(struct zed_rx_tree *tree, struct zed_rx_node **copy, int min,
 		tail = repeat_make(tree, ZED_RX_OPT, inner, minimal);
 		if (tail == NULL)
 			return NULL;
+
+		/* Only the OPT around the first copy of the body has no copy before it. */
+		if (i > 0)
+			tail->flags |= ZED_RX_NODE_TAIL;
 	}
 
 	/* Succeeded: the outermost optional copy. */
