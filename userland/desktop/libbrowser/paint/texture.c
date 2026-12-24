@@ -11,6 +11,7 @@
  * textures are given up.
  */
 
+#include "paint/canvas-gpu.h"
 #include "paint/layer.h"
 #include "paint/texture.h"
 
@@ -233,7 +234,7 @@ texture_take(
 		texture = wb_vector_at(&textures->table, at);
 		if (!texture->live || texture->lineage != image->lineage || texture->used >= gpu->frame)
 			continue;
-		if (texture->width == width && texture->height == height) {
+		if (texture->canvas == NULL && texture->width == width && texture->height == height) {
 			slot = at;
 			reused = 1;
 			patch = texture_patchable(texture, image);
@@ -380,7 +381,7 @@ texture_prefetch(
 	gone_bytes = 0;
 	for (at = 0; at < textures->table.count; at++) {
 		texture = wb_vector_at(&textures->table, at);
-		if (texture->live && texture->used < gpu->frame) {
+		if (texture->live && texture->canvas == NULL && texture->used < gpu->frame) {
 			gone_count++;
 			gone_bytes += texture->memory_bytes;
 		}
@@ -626,6 +627,35 @@ texture_size(
 	*height = texture->height;
 }
 
+/* Gives an empty place of the table for an entry made outside this pool (a canvas's picture); 0 when the table is full. */
+int
+texture_place(
+	struct paint_gpu *gpu,
+	size_t *index)
+{
+	int placed;
+
+	/* The pool's table. */
+	placed = texture_slot(gpu->textures, index);
+	if (!placed)
+		return 0;
+
+	/* Succeeded: the place is empty. */
+	return 1;
+}
+
+/* Destroys what an entry of the table holds and leaves its place empty.  No work may read it. */
+void
+texture_drop(
+	struct paint_gpu *gpu,
+	size_t index)
+{
+	struct paint_gpu_texture *texture;
+
+	texture = wb_vector_at(&gpu->textures->table, index);
+	texture_destroy(gpu, gpu->textures, texture);
+}
+
 /*
  * Makes the objects of a texture of a size in texels (linear, host-written,
  * mapped for good) in an empty place, and binds it to a set of its own.  When
@@ -766,6 +796,13 @@ texture_destroy(
 	struct paint_gpu_textures *textures,
 	struct paint_gpu_texture *texture)
 {
+	int canvas;
+
+	/* A canvas's picture gives back its framebuffer, its set and its count to the canvases' pool first. */
+	canvas = texture->canvas != NULL;
+	if (canvas)
+		canvas_target_release(gpu, texture);
+
 	/* The objects, children before the image they were made from. */
 	if (texture->set != VK_NULL_HANDLE)
 		(void)vkFreeDescriptorSets(gpu->device, textures->pool, 1U, &texture->set);
@@ -779,7 +816,7 @@ texture_destroy(
 		vkFreeMemory(gpu->device, texture->memory, NULL);
 		wb_stats_memory_add(WB_MEMORY_GPU, -(int64_t)texture->memory_bytes);
 	}
-	if (texture->live) {
+	if (texture->live && !canvas) {
 		textures->count--;
 		textures->bytes -= texture->memory_bytes;
 	}
@@ -807,8 +844,8 @@ texture_slot(
 		}
 	}
 
-	/* The table's limit. */
-	if (textures->table.count >= PAINT_GPU_TEXTURES_MAX)
+	/* The table's limit: the textures of images, and the canvases' pictures. */
+	if (textures->table.count >= PAINT_GPU_TEXTURES_MAX + PAINT_GPU_CANVASES_MAX)
 		return 0;
 
 	/* A new place at the end. */
@@ -819,7 +856,7 @@ texture_slot(
 	return 1;
 }
 
-/* Finds the live texture used longest ago among those last drawn in a frame before the one given; 0 when there is none. */
+/* Finds the live texture of an image (not a canvas's picture) used longest ago among those last drawn in a frame before the one given; 0 when there is none. */
 static int
 texture_oldest(
 	const struct paint_gpu_textures *textures,
@@ -833,7 +870,7 @@ texture_oldest(
 	found = 0;
 	for (at = 0; at < textures->table.count; at++) {
 		texture = wb_vector_at(&textures->table, at);
-		if (!texture->live || texture->used >= before)
+		if (!texture->live || texture->canvas != NULL || texture->used >= before)
 			continue;
 		if (found && texture->used >= ((const struct paint_gpu_texture *)wb_vector_at(&textures->table, *index))->used)
 			continue;
