@@ -46,20 +46,25 @@
  * How a file's container is taken (RFC 9649 section 2):
  *
  *   - data without "RIFF" at its start is one VP8 or VP8L bitstream, bare
- *     or behind the header of its "VP8 " or "VP8L" chunk;
+ *     or behind the header of its "VP8 " or "VP8L" chunk; a VP8X chunk
+ *     without RIFF is refused (VP8_STATUS_NOT_ENOUGH_DATA until all 18
+ *     bytes of it are there);
  *   - a RIFF file without a VP8X chunk holds its bitstream in its first
  *     chunk; in an extended file, unknown chunks before the bitstream are
  *     passed over;
  *   - bytes after File Size + 8 are not used, and decoding data shorter
  *     than that reports VP8_STATUS_NOT_ENOUGH_DATA even when the bitstream
- *     is whole;
+ *     is whole, for an animation too;
+ *   - decoding an extended file also needs File Size to count the padding
+ *     byte of a bitstream chunk of an odd size (else
+ *     VP8_STATUS_BITSTREAM_ERROR); a file without a VP8X chunk does not;
  *   - a lossy frame whose first partition size is not below the length of
  *     its bitstream (its chunk's size, or the data's for a bare one) is
  *     refused;
  *   - an extended file that lacks its bitstream still has the features of
- *     its VP8X chunk, but decoding it fails (VP8_STATUS_NOT_ENOUGH_DATA
- *     when the data ends early, VP8_STATUS_BITSTREAM_ERROR when File Size
- *     does).
+ *     its VP8X chunk, but decoding it reports VP8_STATUS_NOT_ENOUGH_DATA,
+ *     whether the data ends there or File Size does;
+ *   - besides the VP8X flag, a whole ALPH chunk makes has_alpha 1.
  *
  * The output of a file is fixed by these rules: the lossy planes are the
  * ones RFC 6386 gives, turned into RGB with ITU-R BT.601's limited ranges in
