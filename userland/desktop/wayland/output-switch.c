@@ -1040,10 +1040,12 @@ kwl_output_size_set(
 		compose->rotation = rotation;
 	}
 
-	/* The security key dialog's places change with the desktop's size: no press is taken for the old ones. */
+	/* The security key and admin dialogs' places change with the desktop's size: no press is taken for the old ones. */
 	resized = width != server->width || height != server->height || scale120 != server->scale120;
-	if (resized)
+	if (resized) {
 		kwl_key_view_refit();
+		kwl_admin_ask_refit();
+	}
 
 	/* The desktop's size, which the windows, the plane and wl_output take, and the pixels it is shown on. */
 	server->width = width;

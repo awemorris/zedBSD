@@ -652,8 +652,9 @@ void
 kwl_input_rotated(
 	struct kwl_server *server)
 {
-	/* The security key dialog holds nothing over the turning. */
+	/* Neither the security key dialog nor the admin one holds anything over the turning. */
 	kwl_key_view_refit();
+	kwl_admin_ask_refit();
 
 	/*
 	 * A drag and drop is given up first (a button let go below would drop

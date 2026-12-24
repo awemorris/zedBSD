@@ -510,7 +510,8 @@ no press until it has been seen there for 500 ms. So does another list of
 accounts under the same state.
 When the screen's size, scale or turning changes, what is held is let go, the
 card is laid out again and no press is taken until the new places have been on
-screen for 500 ms; the keyboard, the typed PIN and the request go on.
+screen for 500 ms; the keyboard, the typed PIN and the request go on.  The
+administrator permission dialog lets go of its buttons the same way.
 
 ### 2. On Keiland's compositor for Linux and FreeBSD
 
