@@ -33,6 +33,7 @@ INSTALLER_HELPER_SOURCES := \
 	userland/base/common/sha256.c \
 	userland/base/diskpart/table.c \
 	userland/base/libz/inflate.c \
+	userland/base/libz/inflate-huffman.c \
 	userland/base/libz/checksum.c
 
 # The admin action that starts the installer as root once the person allows it (klsudo installer).

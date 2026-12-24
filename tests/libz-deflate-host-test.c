@@ -22,6 +22,7 @@
  *	cc -std=c11 -O2 -Wall -Wextra -Werror -I $B/inc \
  *	   tests/libz-deflate-host-test.c \
  *	   userland/base/libz/inflate.c \
+ *	   userland/base/libz/inflate-huffman.c \
  *	   userland/base/libz/deflate.c \
  *	   userland/base/libz/checksum.c -o $B/t && $B/t
  *

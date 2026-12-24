@@ -17,7 +17,8 @@
  * the state, the 32 KiB window of the last bytes it produced (RFC 1951
  * 3.2.5 limits a distance to 32768) and the Huffman tables of the block it
  * is in.  inflate() allocates nothing; the window is allocated when the
- * stream is initialized.
+ * stream is initialized.  The Huffman tables are built and looked up by
+ * inflate-huffman.h and inflate-huffman.c; this file reads the bits.
  *
  * The bits of the input, least significant first (RFC 1951 3.1.1), are
  * gathered in a 32-bit holder.  A byte is taken from next_in only when
@@ -48,17 +49,25 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The longest Huffman code, and how many literal/length and distance codes there are. */
-#define INFLATE_MAX_BITS	15
-#define INFLATE_LITERALS	288
-#define INFLATE_DISTANCES	30
-#define INFLATE_CODE_LENGTHS	19
+#include "inflate-huffman.h"
+
+/*
+ * The distance codes that occur, the distance codes that take part in the
+ * code construction (RFC 1951 3.2.6), and the symbols of the code that a
+ * dynamic block writes its code lengths in (3.2.7).
+ */
+#define INFLATE_DISTANCES		30
+#define INFLATE_DISTANCE_SYMBOLS	32
+#define INFLATE_CODE_LENGTHS		19
 
 /* The window: the last 32768 bytes produced, the farthest a distance reaches (RFC 1951 3.2.5). */
 #define INFLATE_WINDOW_SIZE	32768U
 #define INFLATE_WINDOW_MASK	32767U
 
-/* The room the code lengths of a dynamic block take (RFC 1951 3.2.7: at most 286 + 30). */
+/*
+ * The room for the code lengths of a block: at most 286 + 32 in a dynamic
+ * block (RFC 1951 3.2.7), and 288 for the fixed literal/length code (3.2.6).
+ */
 #define INFLATE_LENGTHS_MAX	320
 
 /*
@@ -93,24 +102,6 @@ enum inflate_mode {
 #define INFLATE_STEP_OUTPUT	2
 #define INFLATE_STEP_END	3
 #define INFLATE_STEP_ERROR	4
-
-/* What decoding one Huffman symbol reports. */
-#define INFLATE_DECODE_SYMBOL	0
-#define INFLATE_DECODE_INPUT	1
-#define INFLATE_DECODE_BAD	2
-
-/* What building a Huffman code reports. */
-#define INFLATE_BUILD_OK	0
-#define INFLATE_BUILD_BAD	1
-
-/*
- * A canonical Huffman code: how many codes each length has, and the
- * symbols in the order of their codes.
- */
-struct inflate_huffman {
-	unsigned short counts[INFLATE_MAX_BITS + 1];
-	unsigned short symbols[INFLATE_LITERALS];
-};
 
 /*
  * The state of one stream, from its initialization to inflateEnd.
@@ -180,8 +171,7 @@ static int inflate_pull(z_streamp strm, struct internal_state *state);
 static int inflate_need(z_streamp strm, struct internal_state *state, unsigned count);
 static uint32_t inflate_take(struct internal_state *state, unsigned count);
 static void inflate_emit(z_streamp strm, struct internal_state *state, unsigned char byte);
-static int inflate_decode(z_streamp strm, struct internal_state *state, const struct inflate_huffman *huffman, unsigned *symbol);
-static int inflate_build(struct inflate_huffman *huffman, const unsigned char *lengths, unsigned count, int incomplete_ok);
+static enum inflate_huffman_result inflate_read_symbol(z_streamp strm, struct internal_state *state, const struct inflate_huffman *table, unsigned *symbol);
 static int inflate_step_head(z_streamp strm, struct internal_state *state);
 static int inflate_step_block(z_streamp strm, struct internal_state *state);
 static int inflate_step_stored_len(z_streamp strm, struct internal_state *state);
@@ -654,118 +644,47 @@ inflate_emit(
 }
 
 /*
- * Decodes one symbol of a canonical Huffman code (RFC 1951 3.2.2) by
- * looking at the bits without using them: the first bit read is the most
- * significant of the code, and a code of each length is tried.  A byte is
- * taken from the input only when a longer code needs one.  When the input
- * ends first, nothing is used up and the decoding starts again at the
- * next call.
+ * Reads one symbol of a Huffman code, taking input only while the bits held
+ * do not decide one.  The bits of the symbol's code are used up.
+ * INFLATE_HUFFMAN_SHORT means that the input ended first: the held bits stay
+ * for the next call.  INFLATE_HUFFMAN_NO_CODE means a corrupt stream.
  */
-static int
-inflate_decode(
+static enum inflate_huffman_result
+inflate_read_symbol(
 	z_streamp strm,
 	struct internal_state *state,
-	const struct inflate_huffman *huffman,
+	const struct inflate_huffman *table,
 	unsigned *symbol)
 {
+	enum inflate_huffman_result result;
+	unsigned code_length;
 	int pulled;
-	int code;
-	int first;
-	int index;
-	int count;
-	unsigned length;
 
-	/* The code grows a bit at a time until it is one of its length's. */
-	code = 0;
-	first = 0;
-	index = 0;
-	for (length = 1; length <= INFLATE_MAX_BITS; length++) {
-		/* The bit this length adds, taken from the input when it is not held yet. */
-		if (state->bits < length) {
-			pulled = inflate_pull(strm, state);
-			if (!pulled)
-				return INFLATE_DECODE_INPUT;
-		}
-		code |= (int)((state->hold >> (length - 1U)) & 1U);
+	/* Looks the held bits up, taking one more byte each time they are too few. */
+	for (;;) {
+		result = inflate_huffman_find(table,
+					      state->hold,
+					      state->bits,
+					      symbol,
+					      &code_length);
+		if (result != INFLATE_HUFFMAN_SHORT)
+			break;
 
-		/* A code of this length: its bits are used up now. */
-		count = huffman->counts[length];
-		if (code - first < count) {
-			*symbol = huffman->symbols[index + (code - first)];
-			state->hold >>= length;
-			state->bits -= length;
-			return INFLATE_DECODE_SYMBOL;
-		}
-
-		/* Past this length's codes: one more bit. */
-		index += count;
-		first += count;
-		first <<= 1;
-		code <<= 1;
+		/* Waits for the next call when the input is used up. */
+		pulled = inflate_pull(strm, state);
+		if (!pulled)
+			return INFLATE_HUFFMAN_SHORT;
 	}
 
-	/* No code matched. */
-	return INFLATE_DECODE_BAD;
-}
+	/* Refuses bits that no code starts with. */
+	if (result == INFLATE_HUFFMAN_NO_CODE)
+		return INFLATE_HUFFMAN_NO_CODE;
 
-/*
- * Builds a canonical Huffman code from its symbols' code lengths (0 for
- * a symbol not used).  A code with more codes than its lengths allow is
- * refused; one with fewer only where incomplete_ok (the distance code may
- * have a single code).
- */
-static int
-inflate_build(
-	struct inflate_huffman *huffman,
-	const unsigned char *lengths,
-	unsigned count,
-	int incomplete_ok)
-{
-	unsigned short offsets[INFLATE_MAX_BITS + 1];
-	unsigned symbol;
-	unsigned length;
-	int left;
+	/* Uses up the bits of the code, and no more. */
+	(void)inflate_take(state, code_length);
 
-	/* How many codes each length has. */
-	memset(huffman->counts, 0, sizeof(huffman->counts));
-	for (symbol = 0; symbol < count; symbol++)
-		huffman->counts[lengths[symbol]]++;
-
-	/* No code at all is only a distance code's (a block of literals only). */
-	if (huffman->counts[0] == count) {
-		if (!incomplete_ok)
-			return INFLATE_BUILD_BAD;
-		return INFLATE_BUILD_OK;
-	}
-
-	/* Not more codes than the lengths leave room for. */
-	left = 1;
-	for (length = 1; length <= INFLATE_MAX_BITS; length++) {
-		left <<= 1;
-		left -= huffman->counts[length];
-		if (left < 0)
-			return INFLATE_BUILD_BAD;
-	}
-
-	/* A code with room left over, only where allowed. */
-	if (left > 0 && !incomplete_ok)
-		return INFLATE_BUILD_BAD;
-
-	/* Where each length's symbols start in the table. */
-	offsets[1] = 0;
-	for (length = 1; length < INFLATE_MAX_BITS; length++)
-		offsets[length + 1] = (unsigned short)(offsets[length] + huffman->counts[length]);
-
-	/* The symbols by length, then in their order. */
-	for (symbol = 0; symbol < count; symbol++) {
-		if (lengths[symbol] != 0U) {
-			huffman->symbols[offsets[lengths[symbol]]] = (unsigned short)symbol;
-			offsets[lengths[symbol]]++;
-		}
-	}
-
-	/* Succeeded. */
-	return INFLATE_BUILD_OK;
+	/* Succeeded: *symbol is the next symbol of the stream. */
+	return INFLATE_HUFFMAN_FOUND;
 }
 
 /* Reads the zlib header (RFC 1950 2.2): deflate, a window of 32 KiB at most, a check that divides by 31, no dictionary. */
@@ -817,7 +736,7 @@ inflate_step_block(
 	struct internal_state *state)
 {
 	int have;
-	int built;
+	int error;
 	uint32_t type;
 	unsigned skip;
 
@@ -835,8 +754,8 @@ inflate_step_block(
 		(void)inflate_take(state, skip);
 		state->mode = INFLATE_MODE_STORED_LEN;
 	} else if (type == 1U) {
-		built = inflate_fixed_tables(state);
-		if (built != INFLATE_BUILD_OK)
+		error = inflate_fixed_tables(state);
+		if (error != 0)
 			return inflate_fail(strm, state, "invalid fixed code");
 		state->mode = INFLATE_MODE_SYMBOL;
 	} else if (type == 2U) {
@@ -971,8 +890,12 @@ inflate_step_table(
 	state->distance_count = inflate_take(state, 5U) + 1U;
 	state->code_count = inflate_take(state, 4U) + 4U;
 
-	/* Codes 286 and 287, and distance codes 30 and 31, never occur. */
-	if (state->literal_count > 286U || state->distance_count > INFLATE_DISTANCES)
+	/*
+	 * Refuses more than 286 literal/length codes before any length is read
+	 * (RFC 1951 3.2.7).  Every distance count the five bits can tell, 1 to
+	 * 32, is in range; codes 30 and 31 are refused if they are decoded.
+	 */
+	if (state->literal_count > 286U)
 		return inflate_fail(strm, state, "too many length or distance symbols");
 
 	/* The code lengths' code lengths come next, all zero until read. */
@@ -991,7 +914,7 @@ inflate_step_lenlens(
 	struct internal_state *state)
 {
 	int have;
-	int built;
+	int error;
 
 	/* Each length, in the order of RFC 1951 3.2.7. */
 	while (state->index < state->code_count) {
@@ -1003,8 +926,8 @@ inflate_step_lenlens(
 	}
 
 	/* That code. */
-	built = inflate_build(&state->lengths_code, state->lengths, INFLATE_CODE_LENGTHS, 0);
-	if (built != INFLATE_BUILD_OK)
+	error = inflate_huffman_build(&state->lengths_code, state->lengths, INFLATE_CODE_LENGTHS, 0);
+	if (error != 0)
 		return inflate_fail(strm, state, "invalid code lengths set");
 
 	/* The lengths of the literal/length and distance codes come next. */
@@ -1023,16 +946,16 @@ inflate_step_codelens(
 {
 	unsigned symbol;
 	unsigned total;
-	int decoded;
-	int built;
+	enum inflate_huffman_result decoded;
+	int error;
 
 	/* Each symbol until all the lengths are known. */
 	total = state->literal_count + state->distance_count;
 	while (state->index < total) {
-		decoded = inflate_decode(strm, state, &state->lengths_code, &symbol);
-		if (decoded == INFLATE_DECODE_INPUT)
+		decoded = inflate_read_symbol(strm, state, &state->lengths_code, &symbol);
+		if (decoded == INFLATE_HUFFMAN_SHORT)
 			return INFLATE_STEP_INPUT;
-		if (decoded == INFLATE_DECODE_BAD)
+		if (decoded == INFLATE_HUFFMAN_NO_CODE)
 			return inflate_fail(strm, state, "invalid code lengths set");
 
 		/* A symbol of 16 or more is a repeat, whose count is in extra bits that come next. */
@@ -1052,8 +975,8 @@ inflate_step_codelens(
 		return inflate_fail(strm, state, "invalid code -- missing end-of-block");
 
 	/* The two codes of the block. */
-	built = inflate_dynamic_tables(state);
-	if (built != INFLATE_BUILD_OK)
+	error = inflate_dynamic_tables(state);
+	if (error != 0)
 		return inflate_fail(strm, state, "invalid literal/lengths or distances set");
 	state->mode = INFLATE_MODE_SYMBOL;
 
@@ -1123,14 +1046,14 @@ inflate_step_symbol(
 	struct internal_state *state)
 {
 	unsigned symbol;
-	int decoded;
+	enum inflate_huffman_result decoded;
 	int step;
 
 	/* The symbol. */
-	decoded = inflate_decode(strm, state, &state->literals, &symbol);
-	if (decoded == INFLATE_DECODE_INPUT)
+	decoded = inflate_read_symbol(strm, state, &state->literals, &symbol);
+	if (decoded == INFLATE_HUFFMAN_SHORT)
 		return INFLATE_STEP_INPUT;
-	if (decoded == INFLATE_DECODE_BAD)
+	if (decoded == INFLATE_HUFFMAN_NO_CODE)
 		return inflate_fail(strm, state, "invalid literal/length code");
 
 	/* The end of the block needs no room for output. */
@@ -1189,13 +1112,13 @@ inflate_step_dist(
 	struct internal_state *state)
 {
 	unsigned symbol;
-	int decoded;
+	enum inflate_huffman_result decoded;
 
 	/* The symbol. */
-	decoded = inflate_decode(strm, state, &state->distances, &symbol);
-	if (decoded == INFLATE_DECODE_INPUT)
+	decoded = inflate_read_symbol(strm, state, &state->distances, &symbol);
+	if (decoded == INFLATE_HUFFMAN_SHORT)
 		return INFLATE_STEP_INPUT;
-	if (decoded == INFLATE_DECODE_BAD)
+	if (decoded == INFLATE_HUFFMAN_NO_CODE)
 		return inflate_fail(strm, state, "invalid distance code");
 
 	/* The codes 30 and 31 never occur. */
@@ -1326,7 +1249,7 @@ inflate_fixed_tables(
 	struct internal_state *state)
 {
 	unsigned index;
-	int built;
+	int error;
 
 	/* The literal/length code: 8, 9, 7 and 8 bits over its four ranges. */
 	for (index = 0; index < 144U; index++)
@@ -1335,21 +1258,21 @@ inflate_fixed_tables(
 		state->lengths[index] = 9;
 	for (; index < 280U; index++)
 		state->lengths[index] = 7;
-	for (; index < INFLATE_LITERALS; index++)
+	for (; index < INFLATE_HUFFMAN_SYMBOLS; index++)
 		state->lengths[index] = 8;
-	built = inflate_build(&state->literals, state->lengths, INFLATE_LITERALS, 0);
-	if (built != INFLATE_BUILD_OK)
-		return built;
+	error = inflate_huffman_build(&state->literals, state->lengths, INFLATE_HUFFMAN_SYMBOLS, 0);
+	if (error != 0)
+		return -1;
 
-	/* The distance code: 5 bits each. */
-	for (index = 0; index < INFLATE_DISTANCES; index++)
+	/* The distance code: 5 bits for each of its 32 symbols. */
+	for (index = 0; index < INFLATE_DISTANCE_SYMBOLS; index++)
 		state->lengths[index] = 5;
-	built = inflate_build(&state->distances, state->lengths, INFLATE_DISTANCES, 1);
-	if (built != INFLATE_BUILD_OK)
-		return built;
+	error = inflate_huffman_build(&state->distances, state->lengths, INFLATE_DISTANCE_SYMBOLS, 1);
+	if (error != 0)
+		return -1;
 
 	/* Succeeded. */
-	return INFLATE_BUILD_OK;
+	return 0;
 }
 
 /* Builds the literal/length and distance codes of a dynamic block from the lengths just read. */
@@ -1357,20 +1280,23 @@ static int
 inflate_dynamic_tables(
 	struct internal_state *state)
 {
-	int built;
+	int error;
 
 	/* The literal/length code. */
-	built = inflate_build(&state->literals, state->lengths, state->literal_count, 0);
-	if (built != INFLATE_BUILD_OK)
-		return built;
+	error = inflate_huffman_build(&state->literals, state->lengths, state->literal_count, 0);
+	if (error != 0)
+		return -1;
 
 	/* The distance code, which may have a single code or none. */
-	built = inflate_build(&state->distances, state->lengths + state->literal_count, state->distance_count, 1);
-	if (built != INFLATE_BUILD_OK)
-		return built;
+	error = inflate_huffman_build(&state->distances,
+				      state->lengths + state->literal_count,
+				      state->distance_count,
+				      1);
+	if (error != 0)
+		return -1;
 
 	/* Succeeded. */
-	return INFLATE_BUILD_OK;
+	return 0;
 }
 
 /*

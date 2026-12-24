@@ -34,7 +34,7 @@ SOURCES="$ROOT/tests/libtruetype-cff-host-test.c
 	$d/libtruetype/companion.c $d/libtruetype/cff.c $d/libtruetype/variation.c
 	$d/libbrowser/text/woff.c $d/libbrowser/base/buffer.c $d/libbrowser/base/utf.c
 	$d/libwoff/woff2.c $d/libbrotli/brotli.c $d/libbrotli/dict.c $d/libbrotli/decode.c
-	$ROOT/userland/base/libz/checksum.c $ROOT/userland/base/libz/inflate.c $ROOT/userland/base/libz/deflate.c"
+	$ROOT/userland/base/libz/checksum.c $ROOT/userland/base/libz/inflate.c $ROOT/userland/base/libz/inflate-huffman.c $ROOT/userland/base/libz/deflate.c"
 INCLUDES="-I $WORK/inc -I $ROOT -I $d/libbrowser -I $d/libtruetype -I $d/libbrotli"
 
 # 1. The builds.
