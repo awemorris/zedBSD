@@ -11,9 +11,9 @@
  * 2. Context menu card background uses ~95% opacity (alpha 0xf2).
  * 3. Pointer motion outside view bounds during drag triggers external OLE drag.
  * 4. Download transfer bar displays the local destination path.
- * 5. The view is not drawn while nothing changes, and never keeps the main
- *    loop from waiting (at rest, under a resting pointer, while the wheel
- *    glides, while a transfer goes on, and in a tab that is not shown).
+ * 5. The view is drawn only when what it shows changes, and never keeps the
+ *    main loop from waiting (at rest, under a pointer that moves within a
+ *    row, while a transfer goes on, and in a tab that is not shown).
  */
 
 #include "sftp-view.h"
@@ -54,6 +54,9 @@ static int g_worker_transferring;
 /* The wakeup posted to the application and not yet delivered. */
 static struct kl_app_event g_post;
 static int g_post_waits;
+
+/* The button the next dialog drawn is told was pressed (-1: none). */
+static int g_dialog_choice = -1;
 
 /*
  * The main loop's side of a view tab (run_loop's rounds and frames),
@@ -256,7 +259,7 @@ void kl_list_item(const struct kl_style *s, const struct kl_rect *r, unsigned st
 void kl_list_cell(const struct kl_style *s, int x, int w, int b, const char *t, unsigned px, unsigned f, kl_color ink) { (void)s; (void)x; (void)w; (void)b; (void)t; (void)px; (void)f; (void)ink; }
 void kl_band(const struct kl_style *s, const struct kl_rect *r) { (void)s; (void)r; }
 void kl_panel(const struct kl_style *s, const struct kl_rect *r, int sb) { (void)s; (void)r; (void)sb; }
-int kl_dialog(struct kl_ui *u, const struct kl_style *s, uint32_t id, const struct kl_rect *a, const char *t, const char *b, const char *const *l, int c) { (void)u; (void)s; (void)id; (void)a; (void)t; (void)b; (void)l; (void)c; return -1; }
+int kl_dialog(struct kl_ui *u, const struct kl_style *s, uint32_t id, const struct kl_rect *a, const char *t, const char *b, const char *const *l, int c) { (void)u; (void)s; (void)id; (void)a; (void)t; (void)b; (void)l; (void)c; return g_dialog_choice; }
 int kl_icon_button(struct kl_ui *u, const struct kl_style *s, uint32_t id, uint32_t idx, const struct kl_rect *r, enum kl_icon i, int px, unsigned f) { (void)u; (void)s; (void)id; (void)idx; (void)r; (void)i; (void)px; (void)f; return 0; }
 int kl_button_width(const struct kl_style *s, const char *l) { (void)s; if (l == NULL) return 40; return (int)strlen(l) * 8 + 16; }
 void kl_icon_draw(struct kl_canvas *c, enum kl_icon i, float x, float y, float sz, kl_color col) { (void)c; (void)i; (void)x; (void)y; (void)sz; (void)col; }
@@ -521,6 +524,16 @@ test_redraws(void)
 	CHECK(loop.draws >= 1U && loop.draws <= 2U);
 	CHECK(loop.rounds <= 16U);
 
+	/* Moves within the row, and moves to the same place, draw nothing. */
+	draws = 0U;
+	for (i = 0U; i < 1000U; i++) {
+		loop_input(&loop, TERMINAL_PICTURE_MOTION, 0U, 0, x + (int)((i / 2U) % 5U), y);
+		loop_run(&loop, 10000ULL, 0ULL);
+		draws += loop.draws;
+	}
+	printf("pointer moved within a row, 1000 moves: draws %u\n", draws);
+	CHECK(draws == 0U);
+
 	/* The next row is lit. */
 	loop_input(&loop, TERMINAL_PICTURE_MOTION, 0U, 0, x, y + SFTP_ROW_HEIGHT);
 	loop_run(&loop, 100000ULL, 0ULL);
@@ -593,6 +606,17 @@ test_redraws(void)
 	connection->ops->view->shown(connection, NULL, 1);
 	loop_run(&loop, 1000000ULL, 0ULL);
 	CHECK(loop.draws >= 1U);
+
+	/* A dialog the frame's click closes is gone in a frame of its own, without another input. */
+	sftp_view_show_error(view, "title", "body");
+	loop_run(&loop, 1000000ULL, 0ULL);
+	CHECK(view->dialog == SFTP_DIALOG_ERROR);
+	g_dialog_choice = 0;
+	loop_input(&loop, TERMINAL_PICTURE_BUTTON, 0x110U, 0, 400, 300);
+	loop_run(&loop, 1000000ULL, 0ULL);
+	g_dialog_choice = -1;
+	CHECK(view->dialog == SFTP_DIALOG_NONE);
+	CHECK(loop.draws >= 2U);
 
 	/* The tab closes. */
 	connection->ops->close(connection);

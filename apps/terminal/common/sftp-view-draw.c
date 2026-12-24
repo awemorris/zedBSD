@@ -103,6 +103,17 @@ sftp_view_draw_frame(
 	style.theme = theme;
 	style.glass = 0;
 
+	/*
+	 * This frame shows every change so far.  What changes while it is drawn
+	 * (a click it carries out, the worker's news) marks the view again and
+	 * is shown by the next frame.
+	 */
+	kl_mutex_lock(&view->lock);
+
+	view->dirty = 0;
+
+	kl_mutex_unlock(&view->lock);
+
 	/* Begins the immediate-mode UI frame. */
 	now_us = kl_clock_us();
 	if (view->ui != NULL)
@@ -212,13 +223,14 @@ sftp_view_draw_frame(
 	if (view->ui != NULL)
 		moving = kl_ui_end(view->ui, now_us);
 
-	/* Updates the dirty flag under the view lock. */
-	kl_mutex_lock(&view->lock);
-	if (moving)
+	/* Asks for the next frame while something moves by itself. */
+	if (moving) {
+		kl_mutex_lock(&view->lock);
+
 		view->dirty = 1;
-	else
-		view->dirty = 0;
-	kl_mutex_unlock(&view->lock);
+
+		kl_mutex_unlock(&view->lock);
+	}
 
 	/* Succeeded: frame rendered into pixels. */
 	return 0;
