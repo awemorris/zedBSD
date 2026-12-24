@@ -239,6 +239,8 @@ struct page_image {
 	 * in all else, reference_generation and style_epoch being those its drawings were made at.
 	 */
 	const struct dom_element *mask;
+	/* How the coverage of a <mask> record is read (enum css_mask_mode): each mode of an element has a record of its own. */
+	int mask_mode;
 
 	/* An inline svg's: set when it has a <text>, drawn with the fonts (as the style digest last found). */
 	int has_text;
@@ -386,6 +388,7 @@ static const struct bind_origin *images_element_origin(const struct page *page, 
 static struct bind_window *images_element_window(const struct page *page, const struct dom_element *element);
 static const struct bind_origin *images_document_origin(const struct page *page, const struct dom_document *document);
 static struct bind_window *images_document_window(const struct page *page, const struct dom_document *document);
+static const struct bind_origin *images_style_requester(const struct page *page, const struct dom_document *document, const char *location, struct bind_window **window);
 static int images_load(struct page *page, const struct dom_element *element);
 static int images_lazy_waits(const struct page *page, const struct dom_element *element, int update);
 static int images_has_source(const struct dom_element *element);
@@ -432,9 +435,10 @@ static struct page_image *images_of_bitmap(struct page *page, const struct img_b
 static int images_svg_base_draw(struct page *page, struct page_image *image, const struct layout_box *box);
 static const struct img_bitmap *images_svg_cover(struct page *page, const struct layout_box *box, const struct img_bitmap *base, int width, int height);
 static int images_names_element(const struct dom_document *document, const struct vm_string *url);
-static const struct img_bitmap *images_svg_mask(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
+static const struct img_bitmap *images_svg_mask(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style, int mask_layer);
 static void images_svg_mask_refresh(struct page *page, struct page_image *image, const struct dom_element *element);
 static const struct img_bitmap *images_svg_mask_draw(struct page *page, struct page_image *image, const struct layout_box *box, int width, int height);
+static const struct dom_element *images_svg_mask_names(const struct page_image *image, struct dom_document *document, const struct css_style *style);
 static int images_watch(struct page *page, struct dom_element *element, const char *location, int mode, const struct bind_origin *requester, uint64_t governed);
 static int images_fetch_as(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window,
     struct bind_window *asker, uint64_t governed, int resource, const char *initiator, struct page_image **loaded);
@@ -681,6 +685,7 @@ page_image_of(
 	struct css_engine *css,
 	const struct dom_element *element,
 	const struct css_style *style,
+	int mask_layer,
 	float *density)
 {
 	struct page *page;
@@ -707,7 +712,7 @@ page_image_of(
 	if (element->ns == DOM_NS_SVG)
 		mask_named = vm_string_equal_ascii(element->local_name, "mask");
 	if (mask_named)
-		return images_svg_mask(page, css, element, style);
+		return images_svg_mask(page, css, element, style, mask_layer);
 
 	/* An element whose style's content is a picture shows that one. */
 	url = layout_content_url(element, style);
@@ -784,7 +789,6 @@ page_image_by_url(
 	struct wb_buffer text;
 	struct wb_buffer location;
 	int element_named;
-	int blob;
 	int error;
 
 	/* A page without a location resolves nothing. */
@@ -818,16 +822,8 @@ page_image_by_url(
 		return NULL;
 	}
 
-	/* An object URL is read by the origin of the document whose style names it; any other is asked for by the page.  The document's policies judge it either way. */
-	requester = &page->origin;
-	window = NULL;
-	blob = strncmp(wb_buffer_string(&location), "blob:", 5U) == 0;
-	if (blob) {
-		requester = images_document_origin(page, document);
-		window = images_document_window(page, document);
-	}
-
-	/* The image of that location, loaded now when it is new. */
+	/* The image of that location, loaded now when it is new.  The document's policies judge it. */
+	requester = images_style_requester(page, document, wb_buffer_string(&location), &window);
 	error = images_fetch(page, wb_buffer_string(&location), IMAGES_MODE_NONE, requester, 0, window, images_document_window(page, document),
 	    images_document_governed(page, document), "css", &image);
 	wb_buffer_release(&location);
@@ -853,6 +849,7 @@ page_image_url_pending(
 	struct page *page;
 	struct page_image *image;
 	const struct bind_origin *requester;
+	struct bind_window *window;
 	struct wb_buffer text;
 	struct wb_buffer location;
 	int error;
@@ -878,7 +875,7 @@ page_image_url_pending(
 	}
 
 	/* The image of that location, when the table has it, and whether its request is still on its way. */
-	requester = images_document_origin(page, document);
+	requester = images_style_requester(page, document, wb_buffer_string(&location), &window);
 	image = images_find(page, wb_buffer_string(&location), IMAGES_MODE_NONE, requester, images_document_governed(page, document));
 	wb_buffer_release(&location);
 	pending = image != NULL && images_on_way(image);
@@ -1318,6 +1315,31 @@ images_document_window(
 	if (window == NULL || window->detached || document == page->document)
 		return NULL;
 	return window;
+}
+
+/*
+ * Tells who asks for the image a style's URL names, resolved to location: an object URL is read by the origin of the
+ * document whose style names it, through its window (*window, NULL for the page's own); any other is asked for by the
+ * page.
+ */
+static const struct bind_origin *
+images_style_requester(
+	const struct page *page,
+	const struct dom_document *document,
+	const char *location,
+	struct bind_window **window)
+{
+	int blob;
+
+	/* Any URL but an object URL. */
+	*window = NULL;
+	blob = strncmp(location, "blob:", 5U) == 0;
+	if (!blob)
+		return &page->origin;
+
+	/* An object URL's Blob is the document's. */
+	*window = images_document_window(page, document);
+	return images_document_origin(page, document);
 }
 
 /*
@@ -4407,31 +4429,38 @@ images_names_element(
 }
 
 /*
- * Finds the record of the <mask> element a box's mask names, making it the first time: a vector picture of no size, whose
- * drawings are made at the sizes the box covers (page_image_variant).  NULL for a url() that names another document's
- * element, or without memory.
+ * Finds the record of the <mask> element a layer of a box's mask names, making it the first time for the element and the
+ * layer's mode: a vector picture of no size, whose drawings are made at the sizes the box covers (page_image_variant).
+ * NULL for a url() that names another document's element, or without memory.
  */
 static const struct img_bitmap *
 images_svg_mask(
 	struct page *page,
 	struct css_engine *css,
 	const struct dom_element *element,
-	const struct css_style *style)
+	const struct css_style *style,
+	int mask_layer)
 {
+	struct css_mask_layer layer;
 	struct page_image *image;
 	char location[40];
 	int local;
 	int error;
 
+	/* The layer of the style that names the element. */
+	if (style == NULL)
+		return NULL;
+	css_mask_layer(style, mask_layer, &layer);
+
 	/* Another document's element of the same id is not this one. */
 	local = 0;
-	if (style != NULL && style->mask_image != NULL)
-		local = images_names_element(element->node.document, style->mask_image);
+	if (layer.base.image != NULL)
+		local = images_names_element(element->node.document, layer.base.image);
 	if (!local)
 		return NULL;
 
 	/* The key starts with a space, which no resolved URL does, so a URL lookup never finds the record. */
-	snprintf(location, sizeof(location), " mask:%p", (const void *)element);
+	snprintf(location, sizeof(location), " mask:%p:%d", (const void *)element, layer.mode);
 	image = images_find(page, location, IMAGES_MODE_NONE, NULL, 0);
 
 	/* A new entry, of no size. */
@@ -4447,6 +4476,7 @@ images_svg_mask(
 		image->page = page;
 		image->inline_svg = 1;
 		image->mask = element;
+		image->mask_mode = layer.mode;
 		image->bitmap.vector = 1;
 		error = wb_vector_push(&page->images, &image);
 		if (error != 0) {
@@ -4549,13 +4579,13 @@ images_svg_mask_draw(
 	owner = box;
 	while (owner != NULL && !owner->node_element)
 		owner = owner->parent;
-	if (owner == NULL || box->style->mask_image == NULL)
+	if (owner == NULL)
 		return NULL;
 	named = (const struct dom_element *)owner->node;
 
 	/* The <mask> element the style names now, which is the record's unless the document changed. */
-	element = layout_mask_element(named->node.document, box->style->mask_image);
-	if (element == NULL || element != image->mask)
+	element = images_svg_mask_names(image, named->node.document, box->style);
+	if (element == NULL)
 		return NULL;
 
 	/* A drawing of no pixels, or one shown at none, is not made. */
@@ -4626,7 +4656,7 @@ images_svg_mask_draw(
 	covered.box_height = box_size[1];
 	covered.zoom = zoom;
 	covered.owner = named;
-	covered.mode = 0;
+	covered.mode = image->mask_mode;
 	memset(&drawn, 0, sizeof(drawn));
 	error = page_svg_mask(element, &drawn, &covered, width, height, &paint, &has_text);
 	if (error != 0)
@@ -4668,6 +4698,38 @@ images_svg_mask_draw(
 	return &place->bitmap;
 }
 
+/*
+ * Finds the <mask> element of a <mask> record among those the layers of a style name in the mode of the record; NULL when
+ * none of them names it now.
+ */
+static const struct dom_element *
+images_svg_mask_names(
+	const struct page_image *image,
+	struct dom_document *document,
+	const struct css_style *style)
+{
+	struct css_mask_layer layer;
+	const struct dom_element *element;
+	int layers;
+	int index;
+
+	/* Each layer with a URL, in the record's mode. */
+	layers = css_mask_layer_count(style);
+	for (index = 0; index < layers; index++) {
+		css_mask_layer(style, index, &layer);
+		if (layer.base.image == NULL || layer.mode != image->mask_mode)
+			continue;
+
+		/* The element it names is the record's (only compared). */
+		element = layout_mask_element(document, layer.base.image);
+		if (element == image->mask)
+			return element;
+	}
+
+	/* No layer names the element. */
+	return NULL;
+}
+
 /* Finds a bitmap's slot among the marks: its own, or the empty one where it would be. */
 static struct images_mark_slot *
 images_mark_slot(
@@ -4707,6 +4769,8 @@ page_image_marks_tree(
 {
 	const struct layout_box *box;
 	const struct layout_box *child;
+	int layers;
+	int index;
 
 	if (marks->failed || tree->root == NULL)
 		return;
@@ -4721,6 +4785,11 @@ page_image_marks_tree(
 		wb_vector_pop(&marks->boxes);
 		images_mark(marks, box->image);
 		images_mark(marks, box->mask);
+		if (box->mask_layers != NULL) {
+			layers = css_mask_layer_count(box->style);
+			for (index = 1; index < layers; index++)
+				images_mark(marks, box->mask_layers[index]);
+		}
 		for (child = box->first_child; child != NULL; child = child->next) {
 			if (wb_vector_push(&marks->boxes, &child) != 0) {
 				marks->failed = 1;

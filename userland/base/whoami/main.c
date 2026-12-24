@@ -12,6 +12,8 @@
  * has id -un for this).
  */
 
+#include "userland/base/common/command.h"
+
 #include <pwd.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -25,6 +27,7 @@ main(
 {
 	struct passwd *entry;
 	uid_t user;
+	int status;
 
 	/* The effective user and its entry in the user database. */
 	user = geteuid();
@@ -34,7 +37,10 @@ main(
 		return 1;
 	}
 
-	/* Succeeded: the name. */
+	/* The name, which must reach standard output. */
 	printf("%s\n", entry->pw_name);
-	return 0;
+	status = command_finish_output(0);
+
+	/* Reports whether the name was written. */
+	return status;
 }

@@ -6709,9 +6709,12 @@ static int
 inline_decorated(
 	const struct layout_box *box)
 {
+	int masked;
 	int side;
 
-	if (box->style->clip_url != NULL || box->style->clip_shape != NULL || box->style->mask_image != NULL || box->style->mask_gradient != NULL)
+	/* A clip-path or a mask. */
+	masked = css_style_masked(box->style);
+	if (box->style->clip_url != NULL || box->style->clip_shape != NULL || masked)
 		return 1;
 
 	if ((box->style->background_color >> 24) != 0 || layout_box_has_background(box))

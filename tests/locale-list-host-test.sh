@@ -16,7 +16,8 @@ MAIN_C=${1:-$ROOT/userland/base/locale/main.c}
 WORK=${2:-$ROOT/build/tmp/locale-list}
 mkdir -p "$WORK" || exit 2
 WORK=$(cd "$WORK" && pwd) || exit 2
-cc -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -I"$ROOT" "$MAIN_C" -o "$WORK/locale" || exit 2
+cc -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -I"$ROOT" -include "$ROOT/tests/host-getprogname.h" \
+	"$MAIN_C" "$ROOT/userland/base/common/command.c" -o "$WORK/locale" || exit 2
 
 # a holds a record, b only translations, c is a record in the older form, s
 # holds a link to a record and t is a link to one.

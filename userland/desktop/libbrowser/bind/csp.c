@@ -203,6 +203,7 @@ static void csp_policy_free(struct bind_csp_policy *policy);
 static int csp_console(struct bind_window *window, int level, const char *first, const char *second, const char *third);
 static int csp_parse(struct bind_window *window, const char *text, size_t length, int report_only, int from_meta, const char *self, struct bind_csp_policy **out);
 static int csp_append(struct bind_csp_policy ***table, size_t *count, struct bind_csp_policy *policy);
+static int csp_carry_text(const char *text, struct wb_buffer *out);
 static int csp_add_value(struct bind_window *window, struct bind_csp_policy ***table, size_t *table_count, const char *text, size_t length, int report_only, int from_meta, const char *self);
 static int csp_list_nonce(const char *list, size_t length, const char *nonce, size_t nonce_length);
 static const char *csp_list(const struct csp_entry *entry, size_t *length);
@@ -810,6 +811,189 @@ bind_csp_inherit(
 	}
 
 	/* Succeeded: the frame is under the parent's policies. */
+	return 0;
+}
+
+/*
+ * Tells whether the document of a URL has no response to give it policies, so that it is under those of the document
+ * that started its load: a data:, blob: or about: URL.  about:srcdoc is not one, as its frame gives it its parent's.
+ */
+int
+bind_csp_url_inherits(
+	const char *url)
+{
+	int differs;
+
+	/* A data: URL has no response of its own. */
+	differs = strncmp(url, "data:", 5U);
+	if (differs == 0)
+		return 1;
+
+	/* Nor has a blob: URL. */
+	differs = strncmp(url, "blob:", 5U);
+	if (differs == 0)
+		return 1;
+
+	/* Any other scheme but about: has one. */
+	differs = strncmp(url, "about:", 6U);
+	if (differs != 0)
+		return 0;
+
+	/* A srcdoc document is given its policies when its frame is made. */
+	differs = strncmp(url, "about:srcdoc", 12U);
+	if (differs == 0)
+		return 0;
+
+	/* Succeeded: any other about: document takes them. */
+	return 1;
+}
+
+/*
+ * Appends to a text the policies of a window, for a navigation to carry to the document it loads.
+ *
+ * Each policy is a line "P <r|e><m|h> <self>\t<source>": r only reports and e stops, m was given by a meta element
+ * and h by a header, and self is empty for none.  A window under no policy gives the line "P" alone, which tells it
+ * from a navigation that carried nothing.  The other readers of a navigation's rules skip these lines.  Returns 0, or
+ * ENOMEM.
+ */
+int
+bind_csp_carry(
+	const struct bind_window *from,
+	struct wb_buffer *out)
+{
+	const struct bind_csp_policy *policy;
+	size_t index;
+	char disposition;
+	char origin;
+	int error;
+
+	/* A window under no policy says so. */
+	if (from->csp_count == 0) {
+		error = wb_buffer_append_string(out, "P\n");
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	/* Writes the line of each policy. */
+	for (index = 0; index < from->csp_count; index++) {
+		policy = from->csp[index];
+
+		/* Whether it only reports, and what gave it. */
+		disposition = 'e';
+		if (policy->report_only)
+			disposition = 'r';
+		origin = 'h';
+		if (policy->from_meta)
+			origin = 'm';
+		error = wb_buffer_printf(out, "P %c%c ", disposition, origin);
+		if (error != 0)
+			return error;
+
+		/* The URL that 'self' stands for, then the policy's text. */
+		error = csp_carry_text(policy->self, out);
+		if (error != 0)
+			return error;
+		error = wb_buffer_append_string(out, "\t");
+		if (error != 0)
+			return error;
+		error = csp_carry_text(policy->source, out);
+		if (error != 0)
+			return error;
+		error = wb_buffer_append_string(out, "\n");
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the policies are in the text. */
+	return 0;
+}
+
+/*
+ * Puts a window under the policies a navigation carried (the lines bind_csp_carry wrote).
+ *
+ * Each is read again from its text and keeps the 'self' of the document that gave it.  Returns 0, EINVAL for a text
+ * that is not such lines, or ENOMEM.
+ */
+int
+bind_csp_take(
+	struct bind_window *to,
+	const char *carried)
+{
+	struct bind_csp_policy *copy;
+	const char *line;
+	const char *stop;
+	const char *self_text;
+	const char *tab;
+	char *self;
+	size_t length;
+	size_t self_length;
+	int report_only;
+	int from_meta;
+	int error;
+
+	/* A navigation that carries policies has a line for them at least. */
+	if (carried[0] == '\0')
+		return EINVAL;
+
+	/* Takes the policy of each line. */
+	for (line = carried; *line != '\0'; line = stop + 1) {
+		stop = strchr(line, '\n');
+		if (stop == NULL)
+			return EINVAL;
+		if (line[0] != 'P')
+			return EINVAL;
+
+		/* "P" alone stands for a document under no policy. */
+		length = (size_t)(stop - line);
+		if (length == 1U)
+			continue;
+
+		/* The two flags stand between spaces. */
+		if (length < 5U || line[1] != ' ' || line[4] != ' ')
+			return EINVAL;
+		if (line[2] != 'r' && line[2] != 'e')
+			return EINVAL;
+		if (line[3] != 'm' && line[3] != 'h')
+			return EINVAL;
+		report_only = 0;
+		if (line[2] == 'r')
+			report_only = 1;
+		from_meta = 0;
+		if (line[3] == 'm')
+			from_meta = 1;
+
+		/* The URL that 'self' stands for ends at the tab. */
+		self_text = line + 5;
+		tab = memchr(self_text, '\t', (size_t)(stop - self_text));
+		if (tab == NULL)
+			return EINVAL;
+		self = NULL;
+		self_length = (size_t)(tab - self_text);
+		if (self_length != 0) {
+			self = malloc(self_length + 1U);
+			if (self == NULL)
+				return ENOMEM;
+			memcpy(self, self_text, self_length);
+			self[self_length] = '\0';
+		}
+
+		/* The policy read from its text, which the window then holds. */
+		copy = NULL;
+		error = csp_parse(NULL, tab + 1, (size_t)(stop - (tab + 1)), report_only, from_meta, self, &copy);
+		free(self);
+		if (error != 0)
+			return error;
+		if (copy == NULL)
+			continue;
+		error = csp_append(&to->csp, &to->csp_count, copy);
+		if (error != 0) {
+			csp_policy_free(copy);
+			return error;
+		}
+	}
+
+	/* Succeeded: the window is under the carried policies. */
 	return 0;
 }
 
@@ -2203,6 +2387,34 @@ csp_append(
 	(*count)++;
 
 	/* Succeeded: the table holds the policy. */
+	return 0;
+}
+
+/* Appends a policy's text to a carried line, a line break or tab of it (a meta element's content) made a space. */
+static int
+csp_carry_text(
+	const char *text,
+	struct wb_buffer *out)
+{
+	size_t position;
+	char byte;
+	int error;
+
+	/* A policy without a 'self' has no text for it. */
+	if (text == NULL)
+		return 0;
+
+	/* Appends each byte, the line kept one line with one tab. */
+	for (position = 0; text[position] != '\0'; position++) {
+		byte = text[position];
+		if (byte == '\n' || byte == '\r' || byte == '\t')
+			byte = ' ';
+		error = wb_buffer_append(out, &byte, 1U);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the text is in the line. */
 	return 0;
 }
 

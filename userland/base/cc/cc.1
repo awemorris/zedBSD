@@ -1010,6 +1010,43 @@ A lone
 and an empty or unknown level are the same as
 .BR \-O1 .
 .TP
+\fB\-fzcc\-pass=\fIname\fR, \fB\-fno\-zcc\-pass=\fIname\fR, \fB\-fzcc\-opt\-range=\fIa\fB\-\fIb\fR, \fB\-fzcc\-opt\-list\fR
+For investigating the compiler; they may change or disappear.
+.B \-fzcc\-pass=
+and
+.B \-fno\-zcc\-pass=
+add one optimization pass to the set of the level and take one out of it,
+whatever the place of
+.B \-O
+on the command line; of the two words for one pass the last wins, and an
+unknown name is an error.
+The names are
+.BR short\-branch ,
+.BR push\-saves ,
+.BR size\-inline ,
+.BR no\-function\-align ,
+.BR slot\-share ,
+.BR const\-arith ,
+.BR copy\-target ,
+.BR wide\-copy ,
+.BR drop\-extend ,
+.BR place ,
+.B address
+and
+.BR fold\-load ;
+no level runs any of them yet, and none of them does anything.
+.B \-fzcc\-opt\-range=
+gives the set only to the functions numbered
+.I a
+to
+.IR b ,
+counted from 1 among the functions with a body, and compiles the others as
+.B \-O1
+does.
+A range whose first number is above its last gives no function the set.
+.B \-fzcc\-opt\-list
+writes the number and name of each such function to the standard error.
+.TP
 .B \-fno-inline
 Do not copy the body of one function into another.
 A function declared
@@ -1452,11 +1489,33 @@ State the ABI of the target, which must be the one the target has:
 .B lp64
 for arm64,
 .B lp64d
+or
+.B lp64
 for riscv64, and
 .B elfv2
 for ppc64.
 A target with no such option (x86_64 and the others) takes none, and the
 option is an error there.
+On riscv64
+.B lp64d
+is the default.
+.B lp64
+is the soft-float ABI, and the last
+.B \-mabi=
+wins: the code keeps out of the floating-point registers as with
+.BR \-mgeneral-regs-only ,
+the object's header names no floating-point ABI,
+.B __riscv_float_abi_soft
+is defined and
+.B __riscv_flen
+and
+.B __riscv_float_abi_double
+are not.
+The objects and libraries of one link must all have the same floating-point
+ABI (see
+.IR ld (1)),
+and those of a sysroot have that of
+.BR lp64d .
 .PP
 The
 .BR \-march= ,
@@ -1524,7 +1583,13 @@ and
 .B d
 extensions (the letter
 .B g
-includes them); otherwise it is an error, as is any other base.
+includes them), or the
+.B m
+and
+.B a
+ones alone under
+.BR \-mabi=lp64 ;
+otherwise it is an error, as is any other base.
 The code that is made is the same whatever the level.
 .TP
 .BI \-mcpu= cpu
@@ -1567,11 +1632,12 @@ Not supported: 32-bit code is another target, chosen with
 .BR \-\-target .
 .TP
 .B \-msoft-float
-Not supported: the 64-bit targets have hardware floating point only.
+Not supported: for riscv64 code without floating point, give
+.BR \-mabi=lp64 .
 .TP
 .B \-mgeneral-regs-only
-Keep the code out of the floating-point and vector registers (x86_64 and arm64;
-i386 takes it as well).
+Keep the code out of the floating-point and vector registers (x86_64, arm64
+and riscv64; i386 takes it as well).
 A function that needs a floating-point value is an error: a floating-point
 operation, constant, variable argument or scalar parameter, argument or result,
 and a structure or union passed, returned or taken by
@@ -1579,15 +1645,32 @@ and a structure or union passed, returned or taken by
 that the calling convention puts in a floating-point register (on x86_64 an
 eightbyte of class SSE, or a long double result; on arm64 a homogeneous
 floating-point aggregate).
-A structure or union that only holds a floating-point member is not an error
-when the convention passes it in general registers or in memory.
+On x86_64, arm64 and i386 a structure or union that only holds a
+floating-point member is not an error when the convention passes it in
+general registers or in memory.
+On riscv64 a structure, union or
+.B _Complex
+value of at most 64 bytes with a
+.B float
+or
+.B double
+member, at any depth, is an error when it is passed, returned or taken by
+.BR va_arg ,
+a variable argument included, since
+.B lp64d
+puts such members in floating-point registers and there is no other
+convention to follow; a larger one travels by its address and is not.
+Passing the address of such an object, and having one, are not errors.
 An
 .B asm
 statement with an operand of a floating-point or vector constraint
 .RB ( x
 on x86_64,
 .B w
-on arm64) or a clobber of a vector register (xmm0 to xmm15, v0 to v31)
+on arm64,
+.B f
+on riscv64) or a clobber of a vector register (xmm0 to xmm15, v0 to v31) or of
+a riscv64 floating-point register (ft0 to ft11, fs0 to fs11, fa0 to fa7)
 is an error as well.
 The prologue of a function with a variable argument list does not save the
 floating-point argument registers, and a function of the Microsoft x64
@@ -1600,7 +1683,13 @@ and
 are not defined, and on arm64
 .B __ARM_FP
 is not.
-Not supported on riscv64.
+On riscv64
+.B __riscv_flen
+and
+.B __riscv_float_abi_double
+stay defined: the ABI stays the one
+.B \-mabi=
+names.
 .TP
 .B \-mno-sse
 .TQ
@@ -2280,9 +2369,15 @@ An enumeration may name its underlying type,
 it then has that type, and its constants have the enumeration type.
 This is part of C23, and an extension in the earlier revisions, with the same
 meaning there.
-Before C23 a constant of any other enumeration must fit an
-.BR int ,
-and such an enumeration type is an
+Any other enumeration whose values all fit an
+.B int
+is an
+.B "unsigned int"
+when none of them is negative and an
+.B int
+when one is, as in GCC and clang; its constants are
+.BR int .
+Before C23 every constant must fit an
 .BR int .
 From C23 on, an enumeration with no underlying type of its own whose values do
 not all fit an
@@ -2610,8 +2705,10 @@ The value of a bit-field of a
 type is converted to that type itself, whatever the width.
 .PP
 Before C23 an enumeration type is
-.BR int
-unless it is packed or names its underlying type:
+.B "unsigned int"
+when no enumeration constant is negative and
+.B int
+otherwise, unless it is packed or names its underlying type:
 its size is 4 and its enumeration constants have the type
 .BR int .
 From C23 on it may be another type, as the section on integers says.
@@ -3317,6 +3414,13 @@ The spaces around
 matter:
 .B 1...5
 is one preprocessing number.
+.TP
+.B "a function pointer and a pointer to void"
+Each converts to the other without a cast, as in
+.BR gcc (1)
+and clang.
+.B \-pedantic
+reports every such conversion.
 .TP
 .B "an enum type specifier"
 .RB \(lq "enum " "tag" " : " "type" \(rq

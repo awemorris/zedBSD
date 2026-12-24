@@ -36,6 +36,7 @@
 #include "lib/zc_obj.h"
 #include "lib/zc_target.h"
 #include "cpp/pp.h"
+#include "ir/ir.h"
 #include "driver/ccd.h"
 
 /* The stages' own functions are tested where they are static. */
@@ -970,6 +971,152 @@ test_meaning_options(void)
 	expect_accepted(CCD_UTILITY_CC, "--sysroot=/s -fsanitize-recover=all a.c");
 }
 
+/* Checks the level each -O word chooses and that the last one wins. */
+static void
+test_optimization_levels(void)
+{
+	static const struct {
+		const char *line;
+		int optimize;
+		int level;
+		int size;
+	} rows[] = {
+		{ "a.c", 1, 1, 0 },
+		{ "-O0 a.c", 0, 0, 0 },
+		{ "-O a.c", 1, 1, 0 },
+		{ "-O1 a.c", 1, 1, 0 },
+		{ "-Og a.c", 1, 1, 0 },
+		{ "-O4 a.c", 1, 1, 0 },
+		{ "-Ofoo a.c", 1, 1, 0 },
+		{ "-O2 a.c", 1, 2, 0 },
+		{ "-O3 a.c", 1, 2, 0 },
+		{ "-Ofast a.c", 1, 2, 0 },
+		{ "-Os a.c", 1, 2, 1 },
+		{ "-Oz a.c", 1, 2, 1 },
+		{ "-O 0 a.c", 0, 0, 0 },
+		{ "-O 2 a.c", 1, 2, 0 },
+		{ "-O s a.c", 1, 2, 1 },
+		{ "-Os -O2 a.c", 1, 2, 0 },
+		{ "-O2 -Os a.c", 1, 2, 1 },
+		{ "-Os -O0 a.c", 0, 0, 0 },
+		{ "-O0 -Os a.c", 1, 2, 1 },
+		{ "-Os -O a.c", 1, 1, 0 },
+		{ "-Os -O1 a.c", 1, 1, 0 }
+	};
+	struct session session;
+	size_t index;
+	int status;
+
+	/* Each line parses to the level and the size flag its last -O gives. */
+	for (index = 0; index < ZC_COUNTOF(rows); index++) {
+		session_start(&session, CCD_UTILITY_CC);
+		status = session_parse(&session, rows[index].line);
+		CHECK_I64(status, 0);
+		if (session.options.optimize != rows[index].optimize ||
+		    session.options.optimize_level != rows[index].level ||
+		    session.options.optimize_size != rows[index].size)
+			printf("  `%s': optimize %d level %d size %d\n", rows[index].line, session.options.optimize, session.options.optimize_level, session.options.optimize_size);
+		CHECK_I64(session.options.optimize, rows[index].optimize);
+		CHECK_I64(session.options.optimize_level, rows[index].level);
+		CHECK_I64(session.options.optimize_size, rows[index].size);
+
+		/* No level has a pass of its own yet. */
+		CHECK_U64(session.options.passes, 0);
+		session_stop(&session);
+	}
+}
+
+/* Checks -fzcc-pass=, -fno-zcc-pass=, -fzcc-opt-range= and -fzcc-opt-list: the sets, the order, the range and the refusals. */
+static void
+test_zcc_options(void)
+{
+	static const struct {
+		const char *line;
+		uint32_t passes;
+	} rows[] = {
+		{ "-fzcc-pass=slot-share -O2 a.c", IR_PASS_SLOT_SHARE },
+		{ "-O2 -fzcc-pass=slot-share a.c", IR_PASS_SLOT_SHARE },
+		{ "-O0 -fzcc-pass=slot-share a.c", IR_PASS_SLOT_SHARE },
+		{ "-fzcc-pass=place -fzcc-pass=address a.c", IR_PASS_PLACE | IR_PASS_ADDRESS },
+		{ "-fzcc-pass=place -fno-zcc-pass=place a.c", 0 },
+		{ "-fno-zcc-pass=place -fzcc-pass=place a.c", IR_PASS_PLACE },
+		{ "-fzcc-pass=place -fno-zcc-pass=address a.c", IR_PASS_PLACE },
+		{ "-fno-zcc-pass=fold-load a.c", 0 },
+		{ "-fzcc-pass=short-branch -fzcc-pass=push-saves -fzcc-pass=size-inline -fzcc-pass=no-function-align -fzcc-pass=slot-share -fzcc-pass=const-arith a.c",
+		  IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN | IR_PASS_SLOT_SHARE | IR_PASS_CONST_ARITH },
+		{ "-fzcc-pass=copy-target -fzcc-pass=wide-copy -fzcc-pass=drop-extend -fzcc-pass=place -fzcc-pass=address -fzcc-pass=fold-load a.c",
+		  IR_PASS_COPY_TARGET | IR_PASS_WIDE_COPY | IR_PASS_DROP_EXTEND | IR_PASS_PLACE | IR_PASS_ADDRESS | IR_PASS_FOLD_LOAD }
+	};
+	static const struct {
+		const char *word;
+		uint32_t first;
+		uint32_t last;
+	} ranges[] = {
+		{ "-fzcc-opt-range=0-0 a.c", 0, 0 },
+		{ "-fzcc-opt-range=1-1 a.c", 1, 1 },
+		{ "-fzcc-opt-range=5-2 a.c", 5, 2 },
+		{ "-fzcc-opt-range=1-4294967295 a.c", 1, 4294967295U },
+		{ "-fzcc-opt-range=2-3 -fzcc-opt-range=7-9 a.c", 7, 9 }
+	};
+	static const char *const bad_ranges[] = {
+		"-fzcc-opt-range= a.c",
+		"-fzcc-opt-range=3 a.c",
+		"-fzcc-opt-range=1- a.c",
+		"-fzcc-opt-range=-2 a.c",
+		"-fzcc-opt-range=1-2-3 a.c",
+		"-fzcc-opt-range=a-b a.c",
+		"-fzcc-opt-range=1-4294967296 a.c",
+		"-fzcc-opt-range=99999999999999999999-1 a.c"
+	};
+	struct session session;
+	size_t index;
+	int status;
+
+	/* The sets, whatever the place of -O. */
+	for (index = 0; index < ZC_COUNTOF(rows); index++) {
+		session_start(&session, CCD_UTILITY_CC);
+		status = session_parse(&session, rows[index].line);
+		CHECK_I64(status, 0);
+		if (session.options.passes != rows[index].passes)
+			printf("  `%s': passes %lx\n", rows[index].line, (unsigned long)session.options.passes);
+		CHECK_U64(session.options.passes, rows[index].passes);
+		session_stop(&session);
+	}
+
+	/* The default: every function and no list. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "a.c");
+	CHECK_I64(status, 0);
+	CHECK_U64(session.options.opt_first, 1);
+	CHECK_U64(session.options.opt_last, 0xffffffffU);
+	CHECK_I64(session.options.opt_list, 0);
+	session_stop(&session);
+
+	/* The ranges, the last word winning. */
+	for (index = 0; index < ZC_COUNTOF(ranges); index++) {
+		session_start(&session, CCD_UTILITY_CC);
+		status = session_parse(&session, ranges[index].word);
+		CHECK_I64(status, 0);
+		CHECK_U64(session.options.opt_first, ranges[index].first);
+		CHECK_U64(session.options.opt_last, ranges[index].last);
+		session_stop(&session);
+	}
+
+	/* The list is a switch. */
+	session_start(&session, CCD_UTILITY_CC);
+	status = session_parse(&session, "-fzcc-opt-list a.c");
+	CHECK_I64(status, 0);
+	CHECK_I64(session.options.opt_list, 1);
+	session_stop(&session);
+
+	/* What is no range, and what names no pass, is refused. */
+	for (index = 0; index < ZC_COUNTOF(bad_ranges); index++)
+		expect_usage_error(CCD_UTILITY_CC, bad_ranges[index], "bad range");
+	expect_usage_error(CCD_UTILITY_CC, "-fzcc-pass=nothing a.c", "unknown pass `nothing' for -fzcc-pass=");
+	expect_usage_error(CCD_UTILITY_CC, "-fzcc-pass= a.c", "unknown pass");
+	expect_usage_error(CCD_UTILITY_CC, "-fno-zcc-pass=slot a.c", "unknown pass `slot' for -fno-zcc-pass=");
+}
+
 /* Checks -fvisibility=: the four ELF visibilities, the last one winning, and nothing else. */
 static void
 test_visibility_option(void)
@@ -1053,7 +1200,7 @@ test_usage_errors(void)
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -mfoo a.c", "unknown option");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target x86_64 -mabi=lp64d a.c", "ABI");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target arm64 -mabi=lp64d a.c", "ABI");
-	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mabi=lp64 a.c", "ABI");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mabi=lp64f a.c", "ABI");
 
 	/* A dynamic program is always position independent; -no-pie is allowed with -static in either order. */
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s -no-pie a.c", "-no-pie");
@@ -2513,10 +2660,23 @@ test_machine_i386(void)
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mcmodel=medlow a.c", "-mcmodel=medany");
 	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mcmodel=kernel a.c", "not supported");
 
-	/* -mgeneral-regs-only: x86_64 and arm64 take it; riscv64 has no such option. */
+	/* -mgeneral-regs-only: x86_64, arm64 and riscv64 take it. */
 	expect_features("--sysroot=/s --target x86_64 -mgeneral-regs-only a.c", &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY);
 	expect_features("--sysroot=/s --target arm64 -mgeneral-regs-only a.c", &zc_target_arm64, ZC_FEAT_GENERAL_REGS_ONLY);
-	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mgeneral-regs-only a.c", "not supported");
+	expect_features("--sysroot=/s --target riscv64 -mgeneral-regs-only a.c", &zc_target_riscv64, ZC_FEAT_GENERAL_REGS_ONLY);
+
+	/* riscv64 -mabi=lp64 is the soft-float ABI: no floating-point register, and no F or D is needed; the last -mabi= wins. */
+	expect_features("--sysroot=/s --target riscv64 -mabi=lp64 a.c", &zc_target_riscv64, ZC_FEAT_SOFT_FLOAT | ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_features("--sysroot=/s --target riscv64 -march=rv64imac_zicsr_zifencei -mabi=lp64 a.c", &zc_target_riscv64, ZC_FEAT_SOFT_FLOAT | ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_features("--sysroot=/s -mabi=lp64 -march=rv64imac --target riscv64 a.c", &zc_target_riscv64, ZC_FEAT_SOFT_FLOAT | ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_features("--sysroot=/s --target riscv64 -march=rv64gc -mabi=lp64 a.c", &zc_target_riscv64, ZC_FEAT_SOFT_FLOAT | ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_features("--sysroot=/s --target riscv64 -mabi=lp64d -mabi=lp64 a.c", &zc_target_riscv64, ZC_FEAT_SOFT_FLOAT | ZC_FEAT_GENERAL_REGS_ONLY);
+	expect_features("--sysroot=/s --target riscv64 -mabi=lp64 -mabi=lp64d a.c", &zc_target_riscv64, 0);
+	expect_features("--sysroot=/s --target arm64 -mabi=lp64 a.c", &zc_target_arm64, 0);
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mabi=lp64 -march=rv64imc a.c", "extensions");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mabi=lp64 -march=rv64iac a.c", "extensions");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mabi=lp64d -march=rv64imac a.c", "extensions");
+	expect_usage_error(CCD_UTILITY_CC, "--sysroot=/s --target riscv64 -mabi=lp64 -mabi=lp64d -march=rv64imac a.c", "extensions");
 
 	/* x86_64: -mno-sse and -mno-sse2 keep out of the vector registers; the other units that are turned off change nothing. */
 	expect_features("--sysroot=/s --target x86_64 -mno-sse a.c", &zc_target_x86_64, ZC_FEAT_GENERAL_REGS_ONLY);
@@ -2910,6 +3070,31 @@ test_machine_features(void)
 	CHECK_I64(define->undefine, 1);
 	different = strcmp(define->text, "__ARM_FP");
 	CHECK_I64(different, 0);
+	pp_options_free(&pp_options);
+
+	/* riscv64 soft float: the soft-float macro is defined and the two of the floating-point registers are removed. */
+	pp_options_init(&pp_options, &zc_target_riscv64);
+	base = pp_options.predefines.count;
+	ccd_add_feature_macros(&pp_options, &zc_target_riscv64, 0);
+	CHECK_U64(pp_options.predefines.count, base);
+	ccd_add_feature_macros(&pp_options, &zc_target_riscv64, ZC_FEAT_GENERAL_REGS_ONLY);
+	CHECK_U64(pp_options.predefines.count, base);
+	ccd_add_feature_macros(&pp_options, &zc_target_riscv64, ZC_FEAT_SOFT_FLOAT | ZC_FEAT_GENERAL_REGS_ONLY);
+	CHECK_U64(pp_options.predefines.count, base + 3);
+	found = 0;
+	for (index = base; index < pp_options.predefines.count; index++) {
+		define = zc_vec_at(&pp_options.predefines, index);
+		different = strcmp(define->text, "__riscv_float_abi_soft=1");
+		if (different == 0 && define->undefine == 0)
+			found++;
+		different = strcmp(define->text, "__riscv_flen");
+		if (different == 0 && define->undefine != 0)
+			found += 10;
+		different = strcmp(define->text, "__riscv_float_abi_double");
+		if (different == 0 && define->undefine != 0)
+			found += 100;
+	}
+	CHECK_U64(found, 111);
 	pp_options_free(&pp_options);
 
 	/* m68k: the default is the 68030 with the 68881; a 68040 has the 68040's only; soft float drops the 68881. */
@@ -4697,6 +4882,42 @@ test_case_range_end_to_end(void)
 }
 
 /*
+ * Checks -fzcc-opt-list through the cc program: the functions with a body,
+ * numbered from 1 in the order the unit first names them, whatever the range.
+ */
+static void
+test_zcc_list_end_to_end(void)
+{
+	static const char source[] =
+		"int printf(const char *, ...);\n"
+		"int first(void) { return 1; }\n"
+		"int second(void) { return printf(\"x\"); }\n";
+	char command[PATH_MAX_TEST];
+	char path[PATH_MAX_TEST];
+	struct zc_buf listed;
+	const char *host_bin;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_zcc_list_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	/* The declaration of printf has no body and takes no number. */
+	write_file_in_run("zl.c", source);
+	snprintf(command, sizeof(command), "cd '%s' && '%s/cc' -c -O2 -fzcc-opt-list -fzcc-opt-range=2-2 --target x86_64 --sysroot /s -nostdinc -o zl.o zl.c > zl.out 2> zl.err", run_directory, host_bin);
+	status = run_command(command);
+	CHECK_I64(status, 0);
+	CHECK(strlen(run_directory) + 8 < sizeof(path));
+	snprintf(path, sizeof(path), "%s/zl.err", run_directory);
+	read_text(path, &listed);
+	CHECK_STR((const char *)listed.data, "1 first\n2 second\n");
+	zc_buf_free(&listed);
+}
+
+/*
  * Checks where the cc program passes a struct whose alignment a typedef
  * lowered: the calling conventions place it by the natural alignment of the
  * struct (16 here, 64 in the Microsoft convention cases), both at a call and
@@ -5916,6 +6137,8 @@ main(void)
 	test_tool_versions();
 	test_meaning_options();
 	test_visibility_option();
+	test_optimization_levels();
+	test_zcc_options();
 	test_cpu_options();
 	test_c89_defaults();
 	test_std_c99_c17_accepted();
@@ -5940,6 +6163,7 @@ main(void)
 	test_runtime_lowering_end_to_end();
 	test_overaligned_slots_end_to_end();
 	test_case_range_end_to_end();
+	test_zcc_list_end_to_end();
 	test_lowered_typedef_passing_end_to_end();
 	test_extra_options_end_to_end();
 	test_relocatable_end_to_end();

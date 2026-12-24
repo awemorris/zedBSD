@@ -2886,16 +2886,18 @@ parse_enumerators(
 /*
  * Completes an enumeration once its list is read.
  *
- * One with a fixed underlying type keeps that type in every revision. Before
- * C23 any other is compatible with int. In C23, one without a fixed
- * underlying type is compatible with int when every value fits, and
- * otherwise with the first of unsigned int, long, unsigned long, long long
- * and unsigned long long that holds every value; its constants then have the
- * enumerated type. A second definition keeps the constants of the first.
+ * One with a fixed underlying type keeps that type in every revision. Any
+ * other whose values all fit int is compatible with unsigned int when no
+ * value is negative and with int when one is; its constants are int. In C23
+ * one with a value that int does not hold is compatible with the first of
+ * unsigned int, long, unsigned long, long long and unsigned long long that
+ * holds every value; its constants then have the enumerated type. A second
+ * definition keeps the constants of the first.
  *
  * Values referenced: [C23] 6.7.3.3p13 (the choice of the compatible type is
  * implementation-defined and shall hold every value), p15 (the type of the
- * constants after completion).
+ * constants after completion); [AAPCS64] "Enumerated types" (unsigned int
+ * unless a value is negative).
  */
 static void
 complete_enumeration(
@@ -2926,7 +2928,7 @@ complete_enumeration(
 			compatible = ctx->basic[FE_TY_INT];
 		}
 
-		/* int stays the default, recorded as no type; another type is recorded, and the constants take the enumerated type. */
+		/* int is not recorded here, and the constants stay int; another type is recorded, and the constants take the enumerated type. */
 		if (compatible->kind != FE_TY_INT) {
 			record->enum_underlying = compatible;
 			size = fe_type_size(ctx, compatible, loc);
@@ -2960,6 +2962,10 @@ complete_enumeration(
 			record->align = fe_type_align(ctx, compatible);
 		}
 	}
+
+	/* Any other enumeration with no negative value whose values fit int is compatible with unsigned int, as in GCC and clang; its constants stay int. */
+	if (record->packed == 0 && record->enum_underlying == NULL && has_negative == 0)
+		record->enum_underlying = ctx->basic[FE_TY_UINT];
 
 	/* The enumerators are kept as members: the name, and the value in its type as the offset. */
 	if ((c23 != 0 || record->enum_fixed != 0) && count != 0) {

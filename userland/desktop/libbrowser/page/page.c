@@ -15,6 +15,7 @@
 #include "base/encoding.h"
 #include "base/os-file.h"
 #include "base/os-system.h"
+#include "base/os-time.h"
 #include "base/stats.h"
 #include "base/watch.h"
 #include "bind/internal.h"
@@ -166,6 +167,7 @@ struct page_child_verify_args {
 /* What a tree asks while it is painted, set aside while a verification paints it without its frames. */
 struct page_tree_lookups {
 	layout_image_variant image_variant;
+	layout_image_pending image_pending;
 	layout_frame_paint frame_paint;
 	layout_frame_remote frame_remote;
 	layout_clip_lookup clip_lookup;
@@ -190,6 +192,8 @@ static void page_trace(struct vm_heap *heap, void *context);
 static void page_record_url(struct page *page);
 static void page_leave_heap(struct page *page);
 static void page_pdf_wake(void *context);
+static int page_pdf_seen(void *context, const struct dom_element *frame);
+static void page_pdf_timed(uint64_t began);
 static int page_gather_styles(struct page *page);
 static int page_layout_run(struct page *page, int width, int height);
 static void page_viewport_publish(struct page *page, int width, int height);
@@ -878,8 +882,50 @@ void
 page_pdf_process(
 	struct page *page)
 {
-	/* Each viewer of the page. */
+	uint64_t began;
+	int changed;
+
+	/* A page with no viewer has nothing to take. */
+	if (page->pdfs == NULL)
+		return;
+
+	/* Each viewer of the page; then one tile a frame: the next waits for the list or its scene to show the last one. */
+	began = wb_os_thread_ns();
 	pdf_view_process(page->pdfs);
+	if (!page->painted || page->painted_images_pixels == page->images_pixels_generation) {
+		changed = pdf_view_apply(page->pdfs);
+		if (changed)
+			page->images_pixels_generation++;
+	}
+	page_pdf_timed(began);
+}
+
+/*
+ * Brings the page's PDF viewers up to where the screen is.
+ */
+void
+page_pdf_frame(
+	struct page *page)
+{
+	uint64_t began;
+	int repaint;
+	int waiting;
+
+	/* A page with no viewer has nothing to bring up. */
+	if (page->pdfs == NULL)
+		return;
+	began = wb_os_thread_ns();
+
+	/* The tiles asked for the screen; a list that no longer serves it is painted again. */
+	repaint = pdf_view_step(page->pdfs, page_pdf_seen, page);
+	if (repaint)
+		page->pdf_generation++;
+
+	/* A tile still waiting for its frame asks for the next one, once the last shows. */
+	waiting = pdf_view_waiting(page->pdfs);
+	if (waiting && (!page->painted || page->painted_images_pixels == page->images_pixels_generation))
+		page_wake(page);
+	page_pdf_timed(began);
 }
 
 /*
@@ -902,6 +948,29 @@ page_pdf_resume(
 {
 	/* Each viewer may start a helper again. */
 	pdf_view_resume(page->pdfs);
+}
+
+/* Notes how long a run of the PDF viewers' work on the page's thread took. */
+static void
+page_pdf_timed(
+	uint64_t began)
+{
+	/* The longest so far. */
+	wb_stats_max(WB_STAT_PDF_WORK_MAX_US, (int64_t)((wb_os_thread_ns() - began) / 1000U));
+}
+
+/* Tells a PDF viewer whether the frame its document is in shows. */
+static int
+page_pdf_seen(
+	void *context,
+	const struct dom_element *frame)
+{
+	double edges[4];
+	int any;
+
+	/* What the top viewport shows of it. */
+	page_frame_seen(context, frame, edges, &any);
+	return any;
 }
 
 /* A reader's answer waits: the page's embedder is rung (called from the reader's thread). */
@@ -3159,6 +3228,7 @@ page_layout_work(
 	error = layout_build_reusing(&page->layout, previous, page_cache_mode() != PAGE_CACHE_OFF, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height, layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL, LAYOUT_REUSE_SLACK);
 	page->laid_out = 1;
 	page->layout.image_variant = page_image_variant;
+	page->layout.image_pending = page_image_url_pending;
 	page->layout.frame_paint = page_frame_paint;
 	page->layout.frame_remote = page_frame_remote;
 	page->layout.clip_lookup = page_svg_clip_shape;
@@ -3240,6 +3310,7 @@ page_layout_work(
 		page->cache.layouts++;
 		error = layout_build_reusing(&page->layout, again, page_cache_mode() != PAGE_CACHE_OFF, page->css, &page->text, page->document, page_image_of, page_image_by_url, page, args->width, args->height, layout_from_px((float)page->scroll_x), layout_from_px((float)page->scroll_y), page->transition_on ? &page->transition : NULL, LAYOUT_REUSE_SLACK);
 		page->layout.image_variant = page_image_variant;
+		page->layout.image_pending = page_image_url_pending;
 		page->layout.frame_paint = page_frame_paint;
 		page->layout.frame_remote = page_frame_remote;
 		page->layout.clip_lookup = page_svg_clip_shape;
@@ -3844,6 +3915,7 @@ page_layout_whole(
 		return error;
 	}
 	whole->image_variant = page_image_variant;
+	whole->image_pending = page_image_url_pending;
 	whole->frame_paint = page_frame_paint;
 	whole->frame_remote = page_frame_remote;
 	whole->clip_lookup = page_svg_clip_shape;
@@ -4198,11 +4270,13 @@ page_tree_lookups_plain(
 	struct page_tree_lookups *kept)
 {
 	kept->image_variant = tree->image_variant;
+	kept->image_pending = tree->image_pending;
 	kept->frame_paint = tree->frame_paint;
 	kept->frame_remote = tree->frame_remote;
 	kept->clip_lookup = tree->clip_lookup;
 	kept->overlay_lookup = tree->overlay_lookup;
 	tree->image_variant = NULL;
+	tree->image_pending = NULL;
 	tree->frame_paint = NULL;
 	tree->frame_remote = NULL;
 	tree->clip_lookup = page_svg_clip_shape;
@@ -4216,6 +4290,7 @@ page_tree_lookups_restore(
 	const struct page_tree_lookups *kept)
 {
 	tree->image_variant = kept->image_variant;
+	tree->image_pending = kept->image_pending;
 	tree->frame_paint = kept->frame_paint;
 	tree->frame_remote = kept->frame_remote;
 	tree->clip_lookup = kept->clip_lookup;
@@ -6828,6 +6903,7 @@ page_paint_work(
 	page->painted_canvas = page->canvas_generation;
 	page->painted_images_pixels = page->images_pixels_generation;
 	page->painted_fonts_hidden = page->fonts_hidden_generation;
+	page->painted_pdf = page->pdf_generation;
 
 	/* The focus ring over it, when the keyboard put the focus somewhere. */
 	error = page_paint_focus(page);
@@ -8432,7 +8508,7 @@ page_paint_patch_box(
 	 */
 	if (page_svg_picture_box(box)) {
 		was = *box->image;
-		image = tree->image_lookup(tree->image_context, page->css, (const struct dom_element *)box->node, box->style, &density);
+		image = tree->image_lookup(tree->image_context, page->css, (const struct dom_element *)box->node, box->style, 0, &density);
 		if (image == NULL || image->width != was.width || image->height != was.height || image->no_ratio != was.no_ratio ||
 		    image->has_natural != was.has_natural || image->natural_width != was.natural_width || image->natural_height != was.natural_height)
 			return EAGAIN;
@@ -8441,7 +8517,7 @@ page_paint_patch_box(
 
 	/* An <img>'s picture, as a layout would find it now (page_img_patchable let one that moves no box differ). */
 	if (dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG) && box->replaced && tree->image_lookup != NULL) {
-		box->image = tree->image_lookup(tree->image_context, page->css, (const struct dom_element *)box->node, box->style, &density);
+		box->image = tree->image_lookup(tree->image_context, page->css, (const struct dom_element *)box->node, box->style, 0, &density);
 		box->image_density = density;
 	}
 
@@ -8469,7 +8545,7 @@ page_img_patchable(
 	/* Only an <img>'s box shows a picture its element finds. */
 	if (!dom_element_is(box->node, DOM_NS_HTML, DOM_TAG_IMG) || !box->replaced || tree->image_lookup == NULL)
 		return 1;
-	image = tree->image_lookup(tree->image_context, page->css, (const struct dom_element *)box->node, box->style, &density);
+	image = tree->image_lookup(tree->image_context, page->css, (const struct dom_element *)box->node, box->style, 0, &density);
 	if (image == box->image && !(density < box->image_density) && !(density > box->image_density))
 		return 1;
 

@@ -27,6 +27,7 @@ include mk/platform-vf2/libc.mk
 include mk/platform-vf2/sysroot.mk
 include mk/toolchain-zcc/sysroot.mk
 include mk/platform-vf2/vmunix.mk
+include mk/toolchain-zcc/vmunix.mk
 include mk/platform-vf2/firmware.mk
 include mk/platform-vf2/bootloader.mk
 include mk/platform-vf2/programs.mk

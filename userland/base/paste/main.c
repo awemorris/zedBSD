@@ -20,6 +20,8 @@
  * may be given more than once; each takes the next line of it.
  */
 
+#include "userland/base/common/command.h"
+
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -93,13 +95,15 @@ main(
 	/* Side by side. */
 	if (!serial) {
 		status = paste_parallel(streams, count, &delimiters);
+		status = command_finish_output(status);
 		return status;
 	}
 
 	/* Succeeded: one file after another. */
 	for (index = 0; index < count; index++)
 		paste_serial(streams[index], &delimiters);
-	return 0;
+	status = command_finish_output(0);
+	return status;
 }
 
 /* Reads the options; returns the index of the first file. */

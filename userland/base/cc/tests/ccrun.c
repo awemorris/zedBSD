@@ -10,7 +10,7 @@
  * optionally optimizes it, and prints it (--emit-ir), checks only the
  * syntax (-fsyntax-only) or runs main in the interpreter.
  *
- * Usage: ccrun [-O0|-O1] [-std=STD] [-pedantic] [-pedantic-errors] [-nostdinc]
+ * Usage: ccrun [-O0|-O1|-O2|-Os] [-fzcc-pass=NAME]... [-fno-zcc-pass=NAME]... [-std=STD] [-pedantic] [-pedantic-errors] [-nostdinc]
  *              [-I DIR]... [-isystem DIR]... [-D NAME[=VALUE]]... [-U NAME]...
  *              [--target x86_64|arm64|riscv64] [--emit-ir] [--lower] [-fsyntax-only]
  *              [-fopenmp] [-fno-inline] [--omp-team=N] FILE.c [ARG...]
@@ -30,6 +30,10 @@
  * --lower rewrites the operations the target cannot do in instructions into
  * calls of runtime functions (after -O1) before the module is printed or
  * run.
+ *
+ * -O2 and -Os run the -O1 passes and give the module the passes of that
+ * level; -fzcc-pass=NAME and -fno-zcc-pass=NAME add and take out one pass,
+ * as under cc.
  *
  * The words after the file are the program's arguments; the program sees the
  * file name as argv[0].  What the program wrote comes first, with a newline
@@ -63,7 +67,11 @@
  */
 struct command_line {
 	const struct zc_target *target;
-	int optimize;			/* -O1 */
+	int optimize;			/* -O1, -O2 or -Os */
+	int optimize_level;		/* 0, 1 or 2, of the last -O */
+	int optimize_size;		/* -Os */
+	uint32_t passes_added;		/* -fzcc-pass= */
+	uint32_t passes_removed;	/* -fno-zcc-pass= */
 	int emit_ir;			/* --emit-ir */
 	int lower;			/* --lower */
 	int syntax_only;		/* -fsyntax-only */
@@ -90,6 +98,8 @@ static const char *message_text(const char *message);
 static int run_program(struct ir_module *module, int argc, char **argv, int first, unsigned omp_team);
 static int module_needs_outlining(const struct ir_module *module);
 static int read_team(const char *text, unsigned *team);
+static void set_optimize(struct command_line *command, int level, int size);
+static int read_pass(const char *name, uint32_t *wanted, uint32_t *unwanted);
 
 /*
  * Translates and runs one C file in the interpreter.
@@ -180,6 +190,9 @@ main(
 		/* Optimizes when asked, and checks the module again. */
 		if (command.optimize != 0) {
 			module.no_inline = command.no_inline;
+			module.passes = ir_passes_for(command.optimize_level, command.optimize_size);
+			module.passes |= command.passes_added;
+			module.passes &= ~command.passes_removed;
 			ir_opt_run(&module, 1);
 			status = ir_verify(&module, &diag);
 			if (status != 0)
@@ -227,7 +240,7 @@ main(
 static void
 usage(void)
 {
-	fprintf(stderr, "usage: ccrun [-O0|-O1] [-std=STD] [-pedantic] [-pedantic-errors] [-nostdinc] [-I DIR]... [-isystem DIR]...\n");
+	fprintf(stderr, "usage: ccrun [-O0|-O1|-O2|-Os] [-fzcc-pass=NAME]... [-fno-zcc-pass=NAME]... [-std=STD] [-pedantic] [-pedantic-errors] [-nostdinc] [-I DIR]... [-isystem DIR]...\n");
 	fprintf(stderr, "             [-D NAME[=VALUE]]... [-U NAME]... [--target x86_64|arm64|riscv64] [--emit-ir] [-fsyntax-only]\n");
 	fprintf(stderr, "             [-fopenmp] [-fno-inline] [--omp-team=N] FILE.c [ARG...]\n");
 }
@@ -275,13 +288,44 @@ parse_arguments(
 		/* The switches with no argument. */
 		same = strcmp(word, "-O0");
 		if (same == 0) {
-			command->optimize = 0;
+			set_optimize(command, 0, 0);
 			continue;
 		}
 
 		same = strcmp(word, "-O1");
 		if (same == 0) {
-			command->optimize = 1;
+			set_optimize(command, 1, 0);
+			continue;
+		}
+
+		same = strcmp(word, "-O2");
+		if (same == 0) {
+			set_optimize(command, 2, 0);
+			continue;
+		}
+
+		same = strcmp(word, "-Os");
+		if (same == 0) {
+			set_optimize(command, 2, 1);
+			continue;
+		}
+
+		/* One pass added to the level's set, or taken out of it. */
+		same = strncmp(word, "-fzcc-pass=", 11);
+		if (same == 0) {
+			status = read_pass(word + 11, &command->passes_added, &command->passes_removed);
+			if (status != 0)
+				return -1;
+
+			continue;
+		}
+
+		same = strncmp(word, "-fno-zcc-pass=", 14);
+		if (same == 0) {
+			status = read_pass(word + 14, &command->passes_removed, &command->passes_added);
+			if (status != 0)
+				return -1;
+
 			continue;
 		}
 
@@ -463,6 +507,48 @@ read_word_argument(
 	*argument = argv[*index];
 
 	/* Succeeded: the argument. */
+	return 0;
+}
+
+/* Records the level of the last -O and whether it asked for size. */
+static void
+set_optimize(
+	struct command_line *command,
+	int level,
+	int size)
+{
+	/* Every level above 0 runs the -O1 passes. */
+	command->optimize = 0;
+	if (level > 0)
+		command->optimize = 1;
+
+	command->optimize_level = level;
+	command->optimize_size = size;
+}
+
+/*
+ * Moves the bit of the pass named name to the set wanted and out of the set
+ * unwanted; 0, or -1 after reporting a name of no pass.
+ */
+static int
+read_pass(
+	const char *name,
+	uint32_t *wanted,
+	uint32_t *unwanted)
+{
+	uint32_t pass;
+
+	/* Looks the pass up. */
+	pass = ir_pass_by_name(name);
+	if (pass == 0) {
+		fprintf(stderr, "ccrun: unknown pass %s\n", name);
+		return -1;
+	}
+
+	*wanted |= pass;
+	*unwanted &= ~pass;
+
+	/* Succeeded: the pass is recorded. */
 	return 0;
 }
 

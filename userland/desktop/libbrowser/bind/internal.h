@@ -1243,7 +1243,8 @@ int bind_window_post(struct vm_realm *realm, struct bind_window *target, struct 
 int bind_window_post_origin(struct vm_realm *realm, const struct bind_window *sender, const struct vm_string *target_origin, struct bind_origin *origin);
 int bind_window_reachable(struct bind_window *viewer, struct bind_window *target);
 int bind_frame_admit(struct bind_window *parent, struct dom_element *element);
-int bind_frame_install(struct bind_window *parent, struct dom_element *element, struct dom_document *document, const struct bind_origin *initiator, int blocked, struct bind_window **window);
+int bind_frame_install(struct bind_window *parent, struct dom_element *element, struct dom_document *document, const struct bind_origin *initiator, int blocked, const char *policies,
+    struct bind_window **window);
 int bind_frame_initial(struct bind_window *parent, struct dom_element *element, struct bind_window **window);
 /* Whether a connected iframe would get an initial blank context now (a script's first look at it may make it instead). */
 int bind_frame_blank_later(struct bind_window *parent, const struct dom_element *element);
@@ -1299,8 +1300,10 @@ void bind_session_drop_pending(struct dom_element *element);
 void bind_session_ask(struct dom_element *element, int replace);
 int bind_session_load(struct dom_element *element, const struct bind_origin *initiator, const char *url, int posts, char **judged);
 void bind_session_set_posted(struct bind_window *window, int posted);
+int bind_session_set_policies(struct bind_window *window, const char *policies);
 int bind_session_is_posted(struct bind_window *window);
 int bind_session_pending(const struct dom_element *element);
+int bind_session_traversing(const struct dom_element *element);
 
 /* AbortSignal's state and natives (abort.c). */
 int bind_abort_install(struct vm_realm *realm, struct vm_object *natives);
@@ -1356,10 +1359,11 @@ void bind_window_follow_page_clock(struct bind_window *window);
 struct bind_window *bind_window_frame_parent(struct bind_window *window);
 /* The generation of what the window's observers measure (its document's and those of the other documents their roots are in). */
 uint32_t bind_observer_generation(struct bind_window *window);
-const char *bind_form_rules(const struct bind_window *source, const char *url);
+int bind_navigation_rules(const struct bind_window *source, const char *url, char **rules);
 int bind_form_post_take(struct bind_window *source, const char *url, struct bind_post **post);
 int bind_frame_navigate(struct bind_window *window, const struct bind_origin *initiator, const char *referrer, int referrer_policy, const char *location, size_t length, const char *rules,
     const struct bind_post *post, int *started);
+void bind_frame_navigation_drop(struct bind_window *window);
 /* What a name found among the frames: a window of this agent, or the element of a frame of another agent (neither: nothing). */
 struct bind_frame_found {
 	struct bind_window *window;

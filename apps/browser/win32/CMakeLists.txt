@@ -323,6 +323,7 @@ set(MIKUSCAPE_BROWSER_WIN32_SOURCES
 	userland/desktop/libbrowser/base/os-file-win32.c
 	userland/desktop/libbrowser/base/os-net-win32.c
 	userland/desktop/libbrowser/base/os-time-win32.c
+	userland/desktop/libbrowser/base/os-child-win32.c
 	userland/desktop/libbrowser/base/os-zones.c
 	userland/desktop/libbrowser/storage/records.c
 	userland/desktop/libbrowser/storage/files.c
@@ -542,7 +543,9 @@ set(MIKUSCAPE_SHARE
 	"licenses/Unicode-License-V3.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/Unicode-License-V3"
 	"licenses/ca-certificates-MPL-2.0.txt=${MIKUSCAPE_ROOT}/userland/base/ca-certificates/MPL-2.0.txt"
 	"licenses/Public-Suffix-List-MPL-2.0.txt=${MIKUSCAPE_ROOT}/userland/base/licenses/browser/Public-Suffix-List-MPL-2.0"
-	"licenses/RFC7932-BSD-2-Clause.txt=${MIKUSCAPE_ROOT}/userland/desktop/libbrotli/RFC7932-BSD-2-Clause")
+	"licenses/RFC7932-BSD-2-Clause.txt=${MIKUSCAPE_ROOT}/userland/desktop/libbrotli/RFC7932-BSD-2-Clause"
+	"licenses/libwebp-COPYING.txt=${MIKUSCAPE_ROOT}/userland/desktop/libwebp/libwebp-COPYING"
+	"licenses/libwebp-PATENTS.txt=${MIKUSCAPE_ROOT}/userland/desktop/libwebp/libwebp-PATENTS")
 set(MIKUSCAPE_STAGE ${MIKUSCAPE_BIN}/stage)
 set(MIKUSCAPE_STAGE_OUTPUTS)
 foreach(pair IN LISTS MIKUSCAPE_SHARE)

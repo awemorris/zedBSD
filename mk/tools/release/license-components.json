@@ -95,18 +95,21 @@
   },
   {
    "id": "libwebp-values",
-   "name": "WebP decoding constants (libwebp's default YUV to RGB conversion)",
+   "name": "WebP decoding values and steps (from libwebp)",
    "when": "program:libwebp",
    "license": "BSD-3-Clause",
    "upstream": "libwebp (Google)",
    "version": "1.5.0",
    "notices": [
-    "/usr/share/licenses/libwebp/libwebp-COPYING"
+    "/usr/share/licenses/libwebp/libwebp-COPYING",
+    "/usr/share/licenses/libwebp/libwebp-PATENTS"
    ],
    "paths": [
-    "userland/desktop/libwebp/output.c"
+    "userland/desktop/libwebp/output.c",
+    "userland/desktop/libwebp/decode.c",
+    "userland/desktop/libwebp/riff.c"
    ],
-   "note": "Values only; libwebp holds no libwebp code."
+   "note": "Values and decoding steps taken from libwebp 1.5.0, each named where it is used; the decoder itself is written for zedBSD."
   },
   {
    "id": "keiland-fonts",

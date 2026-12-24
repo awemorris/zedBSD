@@ -172,6 +172,7 @@ static void check_equivalent_text(const char *label, const char *text, const str
 static void check_equivalent_c(const char *label, const char *path, const struct zc_target *target, int no_inline, unsigned long *before_count, unsigned long *after_count);
 static int is_single_program(const char *file);
 static int sort_names(const void *left, const void *right);
+static void expect_range(uint32_t first, uint32_t last, unsigned mask);
 
 /*
  * Returns the bytes of a buffer as the text they hold (the caller wrote a NUL after them).
@@ -5667,6 +5668,141 @@ test_inline_support(void)
 /*
  * Runs every test of this program and reports the counts.
  */
+/*
+ * The passes each of three functions is given: the module's set for the
+ * functions whose numbers (1, 2 and 3, in symbol order) are in the range, none
+ * for the others.  first and last are the range; mask has bit 0 for the first
+ * function, bit 1 for the second and bit 2 for the third, set when it gets the
+ * set.
+ */
+static void
+expect_range(
+	uint32_t first,
+	uint32_t last,
+	unsigned mask)
+{
+	static const char program[] =
+		"declare func $puts\n"
+		"func $one local () -> i32 {\n"
+		"b0:\n"
+		"  ret 1\n"
+		"}\n"
+		"func $two local () -> i32 {\n"
+		"b0:\n"
+		"  ret 2\n"
+		"}\n"
+		"func $main global () -> i32 {\n"
+		"b0:\n"
+		"  v1 = call.i32 $one()\n"
+		"  v2 = call.i32 $two()\n"
+		"  v3 = add.i32 v1, v2\n"
+		"  ret v3\n"
+		"}\n";
+	static const char *const names[] = { "one", "two", "main" };
+	struct fixture fixture;
+	struct ir_func *func;
+	uint32_t wanted;
+	uint32_t set;
+	unsigned number;
+	int status;
+
+	/* A module of three bodies; the declaration has none and takes no number. */
+	status = fixture_open(&fixture, &zc_target_x86_64, program, 1);
+	if (status != 0) {
+		fixture_close(&fixture);
+		return;
+	}
+
+	set = IR_PASS_SLOT_SHARE | IR_PASS_PLACE;
+	fixture.module.passes = set;
+	fixture.module.opt_first = first;
+	fixture.module.opt_last = last;
+
+	/* Level 0 runs no pass, so every body stays while the sets are given. */
+	ir_opt_run(&fixture.module, 0);
+
+	for (number = 0; number < 3; number++) {
+		func = test_func(&fixture, names[number]);
+		if (func == NULL)
+			continue;
+
+		wanted = 0;
+		if ((mask & (1U << number)) != 0)
+			wanted = set;
+		if (func->passes != wanted)
+			printf("  range %lu-%lu: $%s has %lx, not %lx\n", (unsigned long)first, (unsigned long)last, names[number], (unsigned long)func->passes, (unsigned long)wanted);
+		CHECK_U64(func->passes, wanted);
+	}
+
+	fixture_close(&fixture);
+}
+
+/*
+ * Checks the choice of passes: the level's set, the names, the range of
+ * functions and that the choice is made at every level.
+ */
+static void
+test_pass_selection(void)
+{
+	static const struct {
+		const char *name;
+		uint32_t pass;
+	} passes[] = {
+		{ "short-branch", IR_PASS_SHORT_BRANCH },
+		{ "push-saves", IR_PASS_PUSH_SAVES },
+		{ "size-inline", IR_PASS_SIZE_INLINE },
+		{ "no-function-align", IR_PASS_NO_FUNCTION_ALIGN },
+		{ "slot-share", IR_PASS_SLOT_SHARE },
+		{ "const-arith", IR_PASS_CONST_ARITH },
+		{ "copy-target", IR_PASS_COPY_TARGET },
+		{ "wide-copy", IR_PASS_WIDE_COPY },
+		{ "drop-extend", IR_PASS_DROP_EXTEND },
+		{ "place", IR_PASS_PLACE },
+		{ "address", IR_PASS_ADDRESS },
+		{ "fold-load", IR_PASS_FOLD_LOAD }
+	};
+	size_t index;
+	size_t other;
+
+	/* No level runs a pass of its own yet. */
+	CHECK_U64(ir_passes_for(0, 0), 0);
+	CHECK_U64(ir_passes_for(1, 0), 0);
+	CHECK_U64(ir_passes_for(2, 0), 0);
+	CHECK_U64(ir_passes_for(2, 1), 0);
+
+	/* Each name is one bit of its own, and any other word is none. */
+	for (index = 0; index < ZC_COUNTOF(passes); index++) {
+		CHECK_U64(ir_pass_by_name(passes[index].name), passes[index].pass);
+		CHECK(passes[index].pass != 0);
+		CHECK_U64(passes[index].pass & (passes[index].pass - 1U), 0);
+		for (other = 0; other < index; other++)
+			CHECK(passes[other].pass != passes[index].pass);
+	}
+	CHECK_U64(ir_pass_by_name(""), 0);
+	CHECK_U64(ir_pass_by_name("slot"), 0);
+	CHECK_U64(ir_pass_by_name("slot-shares"), 0);
+	CHECK_U64(ir_pass_by_name("Slot-share"), 0);
+
+	/* The whole module: the default range and ones at or past the ends. */
+	expect_range(1, IR_NONE, 7);
+	expect_range(1, 3, 7);
+	expect_range(0, 3, 7);
+	expect_range(0, 1, 1);
+
+	/* One function at a time: the first, the middle and the last. */
+	expect_range(1, 1, 1);
+	expect_range(2, 2, 2);
+	expect_range(3, 3, 4);
+	expect_range(2, 3, 6);
+	expect_range(1, 2, 3);
+
+	/* Empty ranges: none at 0, above the last function, and reversed ones. */
+	expect_range(0, 0, 0);
+	expect_range(4, 9, 0);
+	expect_range(1, 0, 0);
+	expect_range(3, 1, 0);
+}
+
 int
 main(void)
 {
@@ -5693,6 +5829,7 @@ main(void)
 	test_equivalence();
 	test_inline();
 	test_inline_support();
+	test_pass_selection();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_ir_opt");

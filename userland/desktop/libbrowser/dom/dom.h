@@ -21,6 +21,9 @@
 
 #include "vm/vm.h"
 
+struct paint_box;
+struct paint_list;
+
 /* A script already prepared by the parser or by insertion is never run again. */
 #define DOM_NODE_SCRIPT_STARTED 0x0001U
 
@@ -956,6 +959,12 @@ struct dom_document {
 	 */
 	void *pdf;
 	void (*pdf_release)(struct dom_document *document);
+	/*
+	 * Pushes into a display list what the box of the pages (pdf_box) shows, for the painting of the document, whose
+	 * box place says where it is (NULL: none).  0 or an errno value.  Called while the page's thread waits for the
+	 * painting; it does not wait for anything.
+	 */
+	int (*pdf_paint)(const struct dom_document *document, struct paint_list *list, const struct paint_box *box);
 	/*
 	 * The canvas that stands for all the pages of that document, and its natural size in layout units before the
 	 * zoom, which the layout reads in place of the canvas's attributes (they cannot hold a size this large).  It is
