@@ -1473,6 +1473,8 @@ static int cascade_motion_style_compose(struct css_engine *engine, int channel, 
 static const void *cascade_keep(struct css_engine *engine, const void *data, size_t size);
 static const struct css_anchor_expr *cascade_anchor_resolve(struct css_engine *engine, const struct css_style *style, const struct css_anchor_expr *expr);
 static const struct css_gradient *cascade_gradient(struct css_engine *engine, const struct css_gradient *gradient, float font_size);
+static void cascade_gradient_stop(struct css_engine *engine, struct css_gradient_stop *stop, float font_size);
+static float cascade_gradient_held(float value);
 static const struct css_gradient *cascade_gradient_color(struct css_engine *engine, const struct css_gradient *gradient, uint32_t color);
 static void cascade_gradients_color(struct css_engine *engine, struct css_style *style);
 static void cascade_border_image_initial(struct css_border_image *image);
@@ -26678,7 +26680,8 @@ cascade_border_image_inherit(
 
 /*
  * Keeps a gradient in the engine's arena: its pixels scaled by the page zoom
- * as every length is, its ems turned to pixels by the font size.
+ * as every length is, its ems turned to pixels by the font size, and the
+ * lengths it kept declared computed.
  */
 static const struct css_gradient *
 cascade_gradient(
@@ -26702,7 +26705,10 @@ cascade_gradient(
 			stop->unit = CSS_GRADIENT_AT_PX;
 		} else if (stop->unit == CSS_GRADIENT_AT_PX) {
 			stop->position *= engine->work.zoom_eff;
+		} else if (stop->unit == CSS_GRADIENT_AT_LENGTH) {
+			cascade_gradient_stop(engine, stop, font_size);
 		}
+		stop->position = cascade_gradient_held(stop->position);
 	}
 
 	/* Each radius: the pixels scaled, the ems added as pixels. */
@@ -26721,6 +26727,54 @@ cascade_gradient(
 
 	/* The kept copy. */
 	return cascade_keep(engine, &resolved, sizeof(resolved));
+}
+
+/*
+ * Computes the position of a stop that was kept as a declared length: pixels
+ * (zoomed as a length is) or a percentage when one of them says it, else the
+ * computed length for the painting to measure against the gradient line.  The
+ * declared value is not kept (equal gradients must keep equal bytes).
+ */
+static void
+cascade_gradient_stop(
+	struct css_engine *engine,
+	struct css_gradient_stop *stop,
+	float font_size)
+{
+	struct css_length length;
+
+	/* The declared value as a width is computed, its percentages the layout's (here the gradient line's). */
+	length = cascade_length_on(engine, stop->declared, font_size, CASCADE_BASIS_LAYOUT);
+	stop->declared = NULL;
+
+	/* A position of one kind is the plain form of it. */
+	if (length.unit == CSS_UNIT_PX) {
+		stop->unit = CSS_GRADIENT_AT_PX;
+		stop->position = length.value;
+		return;
+	}
+	if (length.unit == CSS_UNIT_PERCENT && length.offset == 0.0f) {
+		stop->unit = CSS_GRADIENT_AT_PERCENT;
+		stop->position = length.value;
+		return;
+	}
+
+	/* Pixels and a percentage together, or a calculation the layout measures. */
+	stop->length = length;
+}
+
+/* Holds a position or a length of a gradient to the range of a length, a NaN to zero, so that no infinity is computed with. */
+static float
+cascade_gradient_held(
+	float value)
+{
+	if (isnan(value))
+		return 0.0f;
+	if (value > CASCADE_LENGTH_MAX)
+		return CASCADE_LENGTH_MAX;
+	if (value < -CASCADE_LENGTH_MAX)
+		return -CASCADE_LENGTH_MAX;
+	return value;
 }
 
 /*

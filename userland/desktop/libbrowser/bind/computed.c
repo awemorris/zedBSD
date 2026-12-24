@@ -7031,7 +7031,11 @@ computed_gradient_stop(
 			return error;
 	}
 
-	/* The position in its unit. */
+	/* The position in its unit; a computed length is written as the other lengths are. */
+	if (stop->unit == CSS_GRADIENT_AT_LENGTH) {
+		error = computed_length(&stop->length, out);
+		return error;
+	}
 	if (stop->unit == CSS_GRADIENT_AT_PERCENT) {
 		error = computed_number(stop->position, out);
 		if (error != 0)

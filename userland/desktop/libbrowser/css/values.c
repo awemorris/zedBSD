@@ -3803,6 +3803,42 @@ css_parse_filters(
 	return 0;
 }
 
+/*
+ * Reads one length or percentage, a single token or a math function, into a
+ * declared value whose calculation is in the parse's arena.  Returns 0,
+ * EINVAL for another value, or ENOMEM.
+ */
+int
+css_parse_length_component(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	int error;
+
+	/* A fresh value. */
+	memset(value, 0, sizeof(*value));
+
+	/* A math function is read as the background position's is: a plain number is no length, and it may be negative. */
+	if (count > 1U && tokens[0].type == CSS_TOKEN_FUNCTION) {
+		error = values_calc(parse, CSS_PROP_BACKGROUND_POSITION_X, tokens, count, value);
+		if (error != 0)
+			return error;
+		return 0;
+	}
+
+	/* Anything else is one zero, percentage or dimension. */
+	if (count != 1U)
+		return EINVAL;
+	error = values_length(tokens, 0, value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the length. */
+	return 0;
+}
+
 /* Appends ASCII text to a unit buffer. */
 static int
 filter_append(

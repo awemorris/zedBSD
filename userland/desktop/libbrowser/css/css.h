@@ -255,6 +255,20 @@ struct css_anchor_names {
 };
 
 /*
+ * A computed length: a value and its unit.  A percentage may carry pixels
+ * added to it (offset, from a calc() that mixes the two);
+ * the layout resolves the percentage and adds them.
+ */
+struct css_length {
+	float value;
+	int unit;
+	float offset;
+};
+
+/* A declared value (css/internal.h), which a gradient holds until the cascade computes it. */
+struct css_value;
+
+/*
  * The most entries of a gradient's stop list (its color stops and its
  * transition hints together; a stop with two positions is two entries), and
  * the directions of a linear gradient's "to" keywords (flags).
@@ -267,15 +281,18 @@ struct css_anchor_names {
 
 /*
  * Where a color stop is: not given, in pixels, a percentage of the gradient
- * line, in ems (until the font size is known), or an angle in degrees (a
- * conic gradient's stop).
+ * line, in ems (until the font size is known), an angle in degrees (a conic
+ * gradient's stop), or a length that only one of pixels and percentage cannot
+ * say (another unit or a math function).  Until the cascade computes it the
+ * latter is a declared value; after that it is a computed length.
  */
 enum css_gradient_unit {
 	CSS_GRADIENT_AT_AUTO,
 	CSS_GRADIENT_AT_PX,
 	CSS_GRADIENT_AT_PERCENT,
 	CSS_GRADIENT_AT_EM,
-	CSS_GRADIENT_AT_DEGREES
+	CSS_GRADIENT_AT_DEGREES,
+	CSS_GRADIENT_AT_LENGTH
 };
 
 /* The kinds of gradient. */
@@ -308,6 +325,9 @@ struct css_gradient_stop {
 	float position;
 	int unit;
 	int hint;
+	/* CSS_GRADIENT_AT_LENGTH only: the declared value until the cascade computes it (NULL afterwards), then the length. */
+	const struct css_value *declared;
+	struct css_length length;
 };
 
 /*
@@ -362,6 +382,11 @@ struct css_gradient {
 	 */
 	int space;
 	int hue;
+	/*
+	 * How many bitmap pixels one pixel of the lengths the cascade kept is, for a bitmap smaller than the area it covers
+	 * (0 means 1): the lengths that are only pixels are scaled themselves, the kept ones are scaled when they are read.
+	 */
+	float scale;
 };
 
 /*
@@ -369,6 +394,8 @@ struct css_gradient {
  * consumers that do not honor hints.  Returns the copy's stop count.
  */
 unsigned css_gradient_color_stops(const struct css_gradient *gradient, struct css_gradient *stripped);
+/* Where a stop is in pixels along a gradient line of so many pixels (its unit is CSS_GRADIENT_AT_LENGTH). */
+float css_gradient_stop_at(const struct css_gradient *gradient, const struct css_gradient_stop *stop, float line);
 
 /* The colors from one stop to the next in a ramp of css_gradient_ramp. */
 #define CSS_GRADIENT_RAMP	256
@@ -946,17 +973,6 @@ enum css_language {
 	CSS_LANGUAGE_JAPANESE,
 	/* Chinese or Korean: the kanji take the forms of the general fallback. */
 	CSS_LANGUAGE_OTHER_HAN
-};
-
-/*
- * A computed length: a value and its unit.  A percentage may carry pixels
- * added to it (offset, from a calc() that mixes the two);
- * the layout resolves the percentage and adds them.
- */
-struct css_length {
-	float value;
-	int unit;
-	float offset;
 };
 
 /* The most arguments a min(), max() or clamp() keeps. */

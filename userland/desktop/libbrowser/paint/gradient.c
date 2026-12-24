@@ -412,6 +412,8 @@ gradient_positions(
 			at[index] = gradient->stops[index].position / line;
 		if (gradient->stops[index].unit == CSS_GRADIENT_AT_PERCENT)
 			at[index] = gradient->stops[index].position / 100.0f;
+		if (gradient->stops[index].unit == CSS_GRADIENT_AT_LENGTH)
+			at[index] = css_gradient_stop_at(gradient, &gradient->stops[index], line) / line;
 		if (gradient->stops[index].unit == CSS_GRADIENT_AT_DEGREES)
 			at[index] = gradient->stops[index].position / 360.0f;
 	}

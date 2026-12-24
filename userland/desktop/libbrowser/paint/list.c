@@ -4263,8 +4263,11 @@ list_gradient_scale(
 {
 	unsigned index;
 
-	/* The stops (and hints) given in pixels, the radii and the center's pixels. */
+	/* The stops (and hints) given in pixels, the radii and the center's pixels; the computed lengths are scaled when read. */
 	*scaled = *gradient;
+	scaled->scale = factor;
+	if (gradient->scale > 0.0f)
+		scaled->scale = gradient->scale * factor;
 	for (index = 0; index < scaled->count && index < CSS_GRADIENT_STOPS; index++) {
 		if (scaled->stops[index].unit == CSS_GRADIENT_AT_PX)
 			scaled->stops[index].position *= factor;

@@ -26,6 +26,7 @@
 
 #include <errno.h>
 #include <float.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -34,6 +35,9 @@
 
 /* The most words in the first argument of a radial or conic gradient: a shape, a size, "at" and a position. */
 #define GRADIENT_WORDS	12
+
+/* The farthest a position or a length of a gradient is held to when it is read, in pixels: the largest computed length. */
+#define GRADIENT_PIXELS_MAX	33554432.0f
 
 /* One gradient function: what its name stands for. */
 struct gradient_name {
@@ -80,8 +84,11 @@ static void gradient_offset(int keyword, const struct css_gradient_length *lengt
 static int gradient_center(const struct css_token **words, size_t count, struct css_gradient_length *at);
 static int gradient_radial(const struct css_token *tokens, size_t count, struct css_gradient *made);
 static int gradient_conic(const struct css_token *tokens, size_t count, struct css_gradient *made);
-static int gradient_position(const struct css_token *token, int kind, struct css_gradient_stop *stop);
-static int gradient_entry(const struct css_token *tokens, size_t count, struct css_gradient *made);
+static int gradient_math(const struct css_token *token);
+static int gradient_declared(struct css_parse *parse, const struct css_token *tokens, size_t count, const struct css_value **declared);
+static float gradient_resolve(const struct css_gradient *gradient, const struct css_length *length, float whole);
+static int gradient_position(struct css_parse *parse, const struct css_token *tokens, size_t count, int kind, struct css_gradient_stop *stop);
+static int gradient_entry(struct css_parse *parse, const struct css_token *tokens, size_t count, struct css_gradient *made);
 static unsigned gradient_opposite(unsigned side);
 static int gradient_legacy_direction(const struct css_token *tokens, size_t count, struct css_gradient *made);
 static int gradient_legacy_shape(const struct css_token *tokens, size_t count, struct css_gradient *made);
@@ -211,7 +218,7 @@ css_gradient_parse(
 		}
 
 		/* Any other argument is a color stop or a transition hint. */
-		error = gradient_entry(tokens + start, span, made);
+		error = gradient_entry(parse, tokens + start, span, made);
 		if (error != 0)
 			return error;
 		start = index + 1U;
@@ -258,6 +265,25 @@ css_gradient_color_stops(
 
 	/* Succeeded: the number of color stops. */
 	return stripped->count;
+}
+
+/*
+ * Where a stop is along a gradient line of so many pixels, in pixels, for a
+ * stop whose position is a computed length (CSS_GRADIENT_AT_LENGTH).
+ */
+float
+css_gradient_stop_at(
+	const struct css_gradient *gradient,
+	const struct css_gradient_stop *stop,
+	float line)
+{
+	float pixels;
+
+	/* The length against the line. */
+	pixels = gradient_resolve(gradient, &stop->length, line);
+
+	/* Succeeded: the place in pixels. */
+	return pixels;
 }
 
 /*
@@ -1252,21 +1278,114 @@ gradient_conic(
 	return 0;
 }
 
+/* Tells whether a token is the name of a math function a length can be written as. */
+static int
+gradient_math(
+	const struct css_token *token)
+{
+	/* Only a function token names one. */
+	if (token->type != CSS_TOKEN_FUNCTION)
+		return 0;
+	if (css_ident_equal(token, "calc"))
+		return 1;
+	if (css_ident_equal(token, "-webkit-calc"))
+		return 1;
+	if (css_ident_equal(token, "min"))
+		return 1;
+	if (css_ident_equal(token, "max"))
+		return 1;
+	if (css_ident_equal(token, "clamp"))
+		return 1;
+
+	/* Another function is no length. */
+	return 0;
+}
+
+/*
+ * Keeps a length that pixels, a percentage or ems alone cannot say, a math
+ * function or another unit, as a declared value in the parse's arena; the
+ * cascade computes it.
+ */
+static int
+gradient_declared(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	const struct css_value **declared)
+{
+	struct css_value value;
+	struct css_value *made;
+	int error;
+
+	/* The value the tokens say. */
+	error = css_parse_length_component(parse, tokens, count, &value);
+	if (error != 0)
+		return error;
+
+	/* A copy that lives as long as the gradient. */
+	made = wb_arena_alloc(parse->arena, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	*made = value;
+
+	/* Succeeded: the declared length. */
+	*declared = made;
+	return 0;
+}
+
+/*
+ * Gives a length the cascade computed in pixels against a whole of so many
+ * pixels of the bitmap, held to the range of a length so that no infinity
+ * is computed with.
+ */
+static float
+gradient_resolve(
+	const struct css_gradient *gradient,
+	const struct css_length *length,
+	float whole)
+{
+	float scale;
+	float pixels;
+
+	/* The bitmap's pixels in one pixel of the length. */
+	scale = 1.0f;
+	if (gradient->scale > 0.0f)
+		scale = gradient->scale;
+
+	/* The length against the unscaled whole, then in the bitmap's pixels. */
+	pixels = css_length_at(length, whole / scale) * scale;
+	if (isnan(pixels))
+		return 0.0f;
+	if (pixels > GRADIENT_PIXELS_MAX)
+		pixels = GRADIENT_PIXELS_MAX;
+	if (pixels < -GRADIENT_PIXELS_MAX)
+		pixels = -GRADIENT_PIXELS_MAX;
+
+	/* Succeeded: the pixels. */
+	return pixels;
+}
+
 /*
  * Reads the position of a stop or a hint: for a conic gradient an angle, a
  * percentage or zero; for the others a length or a percentage.
  */
 static int
 gradient_position(
-	const struct css_token *token,
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
 	int kind,
 	struct css_gradient_stop *stop)
 {
+	const struct css_token *token;
 	float degrees;
 	int error;
 
 	/* A conic gradient's positions are angles or percentages of the turn. */
+	token = tokens;
 	if (kind == CSS_GRADIENT_CONIC) {
+		if (count != 1U)
+			return EINVAL;
 		if (token->type == CSS_TOKEN_PERCENTAGE) {
 			stop->position = (float)token->number;
 			stop->unit = CSS_GRADIENT_AT_PERCENT;
@@ -1280,34 +1399,40 @@ gradient_position(
 		return 0;
 	}
 
-	/* Zero. */
-	if (token->type == CSS_TOKEN_NUMBER && token->number == 0) {
-		stop->position = 0.0f;
-		stop->unit = CSS_GRADIENT_AT_PX;
-		return 0;
-	}
-
-	/* A percentage. */
-	if (token->type == CSS_TOKEN_PERCENTAGE) {
-		stop->position = (float)token->number;
-		stop->unit = CSS_GRADIENT_AT_PERCENT;
-		return 0;
-	}
-
-	/* A length in pixels or ems. */
-	if (token->type != CSS_TOKEN_DIMENSION)
+	/* Zero, a percentage, or pixels or ems are kept as they are written. */
+	if (count == 1U) {
+		if (token->type == CSS_TOKEN_NUMBER && token->number == 0) {
+			stop->position = 0.0f;
+			stop->unit = CSS_GRADIENT_AT_PX;
+			return 0;
+		}
+		if (token->type == CSS_TOKEN_PERCENTAGE) {
+			stop->position = (float)token->number;
+			stop->unit = CSS_GRADIENT_AT_PERCENT;
+			return 0;
+		}
+		if (token->type == CSS_TOKEN_DIMENSION && css_ident_equal(token, "px")) {
+			stop->position = (float)token->number;
+			stop->unit = CSS_GRADIENT_AT_PX;
+			return 0;
+		}
+		if (token->type == CSS_TOKEN_DIMENSION && css_ident_equal(token, "em")) {
+			stop->position = (float)token->number;
+			stop->unit = CSS_GRADIENT_AT_EM;
+			return 0;
+		}
+	} else if (!gradient_math(token)) {
 		return EINVAL;
-	if (css_ident_equal(token, "px")) {
-		stop->position = (float)token->number;
-		stop->unit = CSS_GRADIENT_AT_PX;
-		return 0;
 	}
-	if (css_ident_equal(token, "em")) {
-		stop->position = (float)token->number;
-		stop->unit = CSS_GRADIENT_AT_EM;
-		return 0;
-	}
-	return EINVAL;
+
+	/* Another unit or a math function: the cascade computes it. */
+	error = gradient_declared(parse, tokens, count, &stop->declared);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: a length to compute. */
+	stop->unit = CSS_GRADIENT_AT_LENGTH;
+	return 0;
 }
 
 /*
@@ -1317,6 +1442,7 @@ gradient_position(
  */
 static int
 gradient_entry(
+	struct css_parse *parse,
 	const struct css_token *tokens,
 	size_t count,
 	struct css_gradient *made)
@@ -1327,6 +1453,7 @@ gradient_entry(
 	size_t span;
 	unsigned positions;
 	unsigned added;
+	int math;
 	int error;
 
 	/* Whitespace around it is not part of it. */
@@ -1340,14 +1467,15 @@ gradient_entry(
 	span = gradient_component(tokens + index, count - index);
 	error = css_parse_color(tokens + index, span, &stop.color);
 	if (error != 0) {
-		/* A hint is one position, and it comes after a color stop. */
-		if (span != 1U || index + span != count)
+		/* A hint is one position, a token or a math function, and it comes after a color stop. */
+		math = gradient_math(&tokens[index]);
+		if ((span != 1U && !math) || index + span != count)
 			return EINVAL;
 		if (made->count == 0 || made->stops[made->count - 1U].hint != 0)
 			return EINVAL;
-		error = gradient_position(&tokens[index], made->kind, &stop);
+		error = gradient_position(parse, tokens + index, span, made->kind, &stop);
 		if (error != 0)
-			return EINVAL;
+			return error;
 		if (made->count + 1U > CSS_GRADIENT_STOPS)
 			return EINVAL;
 		stop.hint = 1;
@@ -1364,16 +1492,17 @@ gradient_entry(
 			index++;
 			continue;
 		}
+		span = gradient_component(tokens + index, count - index);
 		if (positions == 0)
-			error = gradient_position(&tokens[index], made->kind, &stop);
+			error = gradient_position(parse, tokens + index, span, made->kind, &stop);
 		else if (positions == 1U)
-			error = gradient_position(&tokens[index], made->kind, &second);
+			error = gradient_position(parse, tokens + index, span, made->kind, &second);
 		else
 			return EINVAL;
 		if (error != 0)
 			return error;
 		positions++;
-		index++;
+		index += span;
 	}
 
 	/* The entries, kept in order, and no more than the list holds. */
