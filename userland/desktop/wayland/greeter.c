@@ -1518,6 +1518,7 @@ greeter_draw_card(
 	int32_t middle;
 	int32_t baseline;
 	unsigned index;
+	unsigned kept;
 	int inside;
 	int field;
 
@@ -1557,8 +1558,12 @@ greeter_draw_card(
 		letter[0] = (char)(letter[0] - 'a' + 'A');
 	letter[1] = '\0';
 	middle = layout->avatar[0] + GREETER_AVATAR / 2;
-	if (layout->avatar[2] != 0)
+	if (layout->avatar[2] != 0) {
+		/* White on the blue in the dark appearance too, which turns a white over. */
+		kept = kwl_accent_as_is(server);
 		greeter_draw_centered(server, command, SIZE_ICON, middle, layout->avatar[1] + GREETER_AVATAR / 2 + 13, letter, GREETER_AVATAR, white);
+		kwl_accent_done(server, kept);
+	}
 
 	/* The name under it, above the rows (which alone name the users where there is no avatar). */
 	baseline = layout->rows[0][1] - 16;
@@ -1726,6 +1731,7 @@ greeter_draw_button(
 	static const float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 	static const float slate[4] = { 0.17f, 0.23f, 0.31f, 1.0f };
 	struct glass_shape shape;
+	unsigned kept;
 	int inside;
 
 	/* Whether the pointer is on it. */
@@ -1739,8 +1745,10 @@ greeter_draw_button(
 			glass_draw_solid(server, command, (float)rect[0], (float)rect[1], (float)rect[2], (float)rect[3], 10.0f, blue);
 		}
 
-		/* Its label, white. */
+		/* Its label, white in the dark appearance too, which turns a white over. */
+		kept = kwl_accent_as_is(server);
 		greeter_draw_centered(server, command, SIZE_SEARCH, rect[0] + rect[2] / 2, rect[1] + rect[3] / 2 + 8, label, rect[2], white);
+		kwl_accent_done(server, kept);
 		return;
 	}
 
