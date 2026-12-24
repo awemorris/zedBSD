@@ -63,6 +63,14 @@ The thread that takes a stop signal begins the stop under the process tree lock,
 
 A caught signal sent to a process belongs to the thread that first reaches the end of its system call with it: the signal moves to that thread, whose call returns `EINTR` and which runs the handler. A call of another thread that the same signal had interrupted runs again, and keeps its wait deadline ([syscall.c](../../src/kern/syscall.c), [signal.c](../../src/kern/proc/signal.c)). A default action stays with the process. `sigreturn` and `close` are never run twice.
 
+#### What init is spared
+Nothing else adopts the orphans or shuts the system down, so the kernel does not let a signal end or stop PID 1 by its default action ([signal.c](../../src/kern/proc/signal.c)). It goes by the PID alone, so it holds for any program named by `init=`, from its first instruction and across an `exec`:
+- A signal that init neither handles nor ignores, and whose default action ends or stops a process, is dropped when it is sent, like an ignored one: nobody is woken, a timer that sent it is told, and the sender gets 0. Every way to send a signal passes the two functions that do this. The signals the kernel makes for a terminal, a broken pipe, a timer or a soft limit are dropped too.
+- One that a thread blocks stays pending, because the program may take it with `sigwait`. If it is unblocked with the default action, or the handler was taken away meanwhile (also by an `exec`), the thread that is about to take the default action drops it.
+- `SIGKILL` and `SIGSTOP` are dropped when a program sends them. The kernel's own are not: the end of a process that exits, a hard limit on processor time, a sandbox, and what a tracer asks for.
+- The signal of a fault still ends init. Its instruction would only fault again, for ever.
+- A tracer of init is not shown a signal that is dropped when it is sent. What it lets through or puts in the place of another signal is judged in the same way, except that a `SIGKILL` from it ends init.
+
 #### Tracing and a change of identity
 `ptrace` ([ptrace.c](../../src/kern/proc/ptrace.c)) rests on two checks, and each is made in the same step as what it protects:
 - **Who may trace.** An attach checks the target's credential and marks the target traced under one hold of the target's lock. `exec` decides whether it takes the set-id bits of the image under that lock too: a process found traced ignores them, and a process found untraced publishes that its identity will change (`exec_set_id`). From then on an attach is judged by the identity to come and is refused with `EPERM`, except to the superuser. The decision is made once and never taken back, because the image, its stack and `AT_SECURE` are built from it, and after the other threads have been retired an `exec` can neither fail nor start again. An attach during the `exec` of an ordinary image is not affected.
