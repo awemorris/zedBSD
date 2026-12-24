@@ -13943,10 +13943,12 @@ static const char prelude_source_48[] =
 	"      if (first && isText(first)) rebalance(host, first, 0, 0);\n"
 	"    }\n"
 	"    // Backspace where nothing is before the caret: leaves a list from an empty item, or empties a host that holds one empty\n"
-	"    // block alone.  Gives the caret's boundary (null when the page took it away), or undefined when nothing changes.\n"
+	"    // block alone (not a table, from its cells).  Gives the caret's boundary (null when the page took it away), or undefined when\n"
+	"    // nothing changes.\n"
 	"    function start(host, node, offset) {\n"
 	"      var item = itemOf(host, node), block, top, c;\n"
 	"      if (item && vacant(item) && leaves(host, item)) return leaveList(host, item);\n"
+	"      if (cellOf(host, node) !== host) return undefined;\n"
 	"      block = blockOf(host, node);\n"
 	"      if (block === host) return undefined;\n"
 	"      for (top = block; PARENT(top) !== host; top = PARENT(top));\n"
@@ -14037,11 +14039,11 @@ static const char prelude_source_48[] =
 	"      if (n < low || n > high) throw new TypeError(\"Failed to execute '\" + method + \"' on '\" + owner + \"': Argument \" + index + \" is outside the range of a \" + (low === 0 ? 'unsigned ' : '') + \"long.\");\n"
 	"      return n;\n"
 	"    }\n"
-	"    // A plain unsigned long (ImageData's constructor): the number modulo 2 to the 32nd, 0 when it is not finite.\n"
+	"    // A plain unsigned long (ImageData's constructor): the number modulo 2 to the 32nd, 0 when it is not finite.\n";
+static const char prelude_source_49[] =
 	"    function plainULong(value) {\n"
 	"      var n = Number(value);\n"
-	"      if (!isFinite(n)) return 0;\n";
-static const char prelude_source_49[] =
+	"      if (!isFinite(n)) return 0;\n"
 	"      n = Math.trunc(n) % 4294967296;\n"
 	"      return n < 0 ? n + 4294967296 : n + 0;\n"
 	"    }\n"

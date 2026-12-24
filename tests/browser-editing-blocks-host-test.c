@@ -166,6 +166,8 @@ static const struct edit_case cases[] = {
 	  "<p id='a'>ab</p><p id='a'>xgh</p>|'xgh'@1|bP1 iP bt1 it" },
 	{ "celledge", HOST "<table><tr><td>ab</td><td id=a>cd</td></tr></table>" END, "R(T('a'),0)", "key:Backspace",
 	  "<table><tbody><tr><td>ab</td><td id='a'>cd</td></tr></tbody></table>|'cd'@0|bB1" },
+	{ "emptycells", HOST "<table><tr><td id=a></td><td></td></tr></table>" END, "R(E('a'),0)", "key:Backspace",
+	  "<table><tbody><tr><td id='a'></td><td></td></tr></tbody></table>|TD@0|bB1" },
 	{ "aftertable", HOST "<table><tr><td>ab</td></tr></table><p id=a><br></p>" END, "R(E('a'),0)", "key:Backspace",
 	  "<table><tbody><tr><td>ab</td></tr></tbody></table>|'ab'@2|bB1 iB" },
 	{ "islandedge", HOST "<div contenteditable=false>ab</div><p id=a>cd</p>" END, "R(T('a'),0)", "key:Backspace",

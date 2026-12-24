@@ -581,10 +581,12 @@
       if (first && isText(first)) rebalance(host, first, 0, 0);
     }
     // Backspace where nothing is before the caret: leaves a list from an empty item, or empties a host that holds one empty
-    // block alone.  Gives the caret's boundary (null when the page took it away), or undefined when nothing changes.
+    // block alone (not a table, from its cells).  Gives the caret's boundary (null when the page took it away), or undefined when
+    // nothing changes.
     function start(host, node, offset) {
       var item = itemOf(host, node), block, top, c;
       if (item && vacant(item) && leaves(host, item)) return leaveList(host, item);
+      if (cellOf(host, node) !== host) return undefined;
       block = blockOf(host, node);
       if (block === host) return undefined;
       for (top = block; PARENT(top) !== host; top = PARENT(top));
