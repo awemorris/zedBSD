@@ -164,6 +164,18 @@ set of the function they compile. No pass has a level yet, so every level above
 and the single passes to find the file, function and pass that changes a
 program's behaviour.
 
+`slot-share` lets the frame slots of different C scopes take the same bytes.
+The front end records a tree of scopes in each function: a compound statement,
+a `for` statement with a declaration, a statement expression and the
+initializer of a declaration open one, and each slot and each call names the
+scope it belongs to. `ir_frame_place` puts the slots of a scope above the end
+of its parent's, so only scopes that are not inside each other share; the code
+generators and the interpreter place frames with that one function. A function
+that calls `setjmp` or a function like it has no scopes, outlining an OpenMP
+region drops them, and the inliner gives each copy of a callee slots of its
+own in scopes below the scope of the call. A pass after the front end must
+therefore never move a store into a slot out of the slot's scope.
+
 ## Targets
 
 | Target | Calling convention and ELF ABI | `char` | `long double` | Code | CPU level options |

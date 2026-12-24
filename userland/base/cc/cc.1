@@ -1034,7 +1034,11 @@ The names are
 .B address
 and
 .BR fold\-load ;
-no level runs any of them yet, and none of them does anything.
+no level runs any of them yet.
+Of them only
+.B slot\-share
+changes the code: the local objects of blocks that are not inside each other
+then share their part of the stack frame.
 .B \-fzcc\-opt\-range=
 gives the set only to the functions numbered
 .I a
