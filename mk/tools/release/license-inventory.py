@@ -57,6 +57,8 @@ zedbsd-license-top:
 """
 
 PLATFORM_DUMP = r"""
+# The dynamic loader's sources are named in the platforms' rules, not in a variable; the folder holds every
+# architecture's, and all of them are looked at.
 zedbsd-license-platform:
 	@$(foreach d,$(PROGRAM_DIRS),printf 'package|%s\n' '$(d)';)
 	@printf 'directory|%s\n' $(ALL_PROGRAM_DIRS)
@@ -64,6 +66,7 @@ zedbsd-license-platform:
 	@printf 'root|%s\n' $(ROOTFS_FILES)
 	@printf 'kernel|%s\n' $(sort $(filter src/%,$(KERN_SOURCES)))
 	@printf 'libc|%s\n' $(sort $(filter src/libc/%,$(LIBC_SOURCES) $(LIBM_SOURCES) $(COMPILER_RT_SOURCES) $(RT_INT_SOURCES) $(RT_FP_SOURCES) $(CRT0_SRC) $(CRT1_SRC) $(CRT0_ASM) $(CRT1_ASM)))
+	@printf 'libc|%s\n' $(wildcard src/rtld/*.c src/rtld/*.S)
 	@printf 'submake|%s\n' '$(SUBMAKE_CONFIG)'
 """
 
