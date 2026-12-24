@@ -4306,6 +4306,8 @@ box_build_pseudo(
 	int depth)
 {
 	struct css_style *style;
+	struct css_style bare;
+	const struct css_style *own;
 	struct layout_box *generated;
 	const struct css_content_item *item;
 	const struct vm_string *part;
@@ -4340,8 +4342,8 @@ box_build_pseudo(
 		return error;
 	}
 
-	/* No content, or display: none, makes no box. */
-	if (style->content_kind == CSS_CONTENT_NONE || style->display == CSS_DISPLAY_NONE) {
+	/* No content, or display: none, makes no box; nor does a table column, which shows no content. */
+	if (style->content_kind == CSS_CONTENT_NONE || style->display == CSS_DISPLAY_NONE || style->display == CSS_DISPLAY_TABLE_COLUMN) {
 		free(style);
 		return 0;
 	}
@@ -4349,27 +4351,39 @@ box_build_pseudo(
 	/* The pseudo-element's own counters; they stay in scope for the element's children, and go with the element. */
 	box_counters_apply(tree, NULL, style, depth + 1);
 
+	/* The box's style: the pseudo-element's, or for display: contents a plain inline box's, but for the animations (which reuse asks for). */
+	own = style;
+	if (style->display == CSS_DISPLAY_CONTENTS) {
+		box_anonymous_style(box->style, &bare);
+		bare.display = CSS_DISPLAY_INLINE;
+		bare.animation_name = style->animation_name;
+		bare.animation_more = style->animation_more;
+		own = &bare;
+	}
+
 	/* The box: inline, or a block (out of the flow, or floating, as an element's). */
 	kind = LAYOUT_BLOCK;
-	if (style->display == CSS_DISPLAY_INLINE)
+	if (own->display == CSS_DISPLAY_INLINE)
 		kind = LAYOUT_INLINE;
-	out_of_flow = style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED;
-	floating = !out_of_flow ? style->float_side : CSS_FLOAT_NONE;
-	atomic = !out_of_flow && floating == CSS_FLOAT_NONE && style->display == CSS_DISPLAY_INLINE_BLOCK;
-	generated = box_new(tree, kind, NULL, style, box_writable(style, NULL, box, 0, out_of_flow, floating, atomic));
+	out_of_flow = own->position == CSS_POSITION_ABSOLUTE || own->position == CSS_POSITION_FIXED;
+	floating = !out_of_flow ? own->float_side : CSS_FLOAT_NONE;
+	atomic = !out_of_flow && floating == CSS_FLOAT_NONE &&
+	    (own->display == CSS_DISPLAY_INLINE_BLOCK || own->display == CSS_DISPLAY_INLINE_TABLE ||
+	     own->display == CSS_DISPLAY_INLINE_GRID || own->display == CSS_DISPLAY_INLINE_FLEX);
+	generated = box_new(tree, kind, NULL, own, box_writable(own, NULL, box, 0, out_of_flow, floating, atomic));
 	if (generated == NULL) {
 		free(style);
 		return ENOMEM;
 	}
 
 	/* Out of the flow, or floating, as an element's box would be; otherwise an inline block is atomic. */
-	if (style->position == CSS_POSITION_ABSOLUTE || style->position == CSS_POSITION_FIXED) {
+	if (out_of_flow) {
 		generated->kind = LAYOUT_BLOCK;
 		generated->out_of_flow = 1;
-	} else if (style->float_side != CSS_FLOAT_NONE) {
+	} else if (floating != CSS_FLOAT_NONE) {
 		generated->kind = LAYOUT_BLOCK;
-		generated->floating = style->float_side;
-	} else if (style->display == CSS_DISPLAY_INLINE_BLOCK) {
+		generated->floating = floating;
+	} else if (atomic) {
 		generated->atomic = 1;
 	}
 
@@ -5121,8 +5135,10 @@ layout_box_paint_patchable(
 	if (box->svg_fo != NULL)
 		return 0;
 
-	/* The element's one box, or its ::before's or ::after's, standing as the layout left it. */
+	/* The element's one box, or its ::before's or ::after's, standing as the layout left it (not the plain one of display: contents). */
 	if (box->pseudo != 0 && box->pseudo != CSS_PSEUDO_ELEMENT_BEFORE && box->pseudo != CSS_PSEUDO_ELEMENT_AFTER)
+		return 0;
+	if (box->pseudo != 0 && from->display == CSS_DISPLAY_CONTENTS)
 		return 0;
 	if (box->continuation || box->fragmented || box->vt_tree || box->physical_style != NULL || box->try_base != NULL)
 		return 0;
