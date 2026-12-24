@@ -626,6 +626,11 @@ set(MIKUSCAPE_SCRIPT_WIN32_SOURCES
 list(TRANSFORM MIKUSCAPE_SCRIPT_WIN32_SOURCES PREPEND ${MIKUSCAPE_ROOT}/)
 add_library(mikuscape_script STATIC EXCLUDE_FROM_ALL ${MIKUSCAPE_SCRIPT_SOURCES} ${MIKUSCAPE_SCRIPT_WIN32_SOURCES})
 target_link_libraries(mikuscape_script PRIVATE mikuscape_strict)
+if(MIKUSCAPE_ARCH STREQUAL "x86_64")
+	# The just-in-time compilers for the Microsoft x64 convention (vm/jit/masm.h's
+	# VM_MASM_ARCH_X86_64_WIN64), in script-core.exe alone: Mikuscape.exe runs the interpreter.
+	target_compile_definitions(mikuscape_script PRIVATE VM_MASM_ARCH=2)
+endif()
 add_executable(script-core EXCLUDE_FROM_ALL ${MIKUSCAPE_DIR}/tools/script-core-main.c)
 target_link_libraries(script-core PRIVATE mikuscape_strict mikuscape_script ${MIKUSCAPE_SYSTEM_LIBRARIES})
 set_target_properties(script-core PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${MIKUSCAPE_BIN}/tests)
@@ -643,7 +648,7 @@ endif()
 # the compilers: the tests fail when the build is not what it says.
 #
 if(MIKUSCAPE_ARCH STREQUAL "x86_64")
-	set(MIKUSCAPE_EXPECT_JIT OFF)
+	set(MIKUSCAPE_EXPECT_JIT ON)
 	add_custom_target(jit-selftest
 		COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:script-core> -DTESTS=${MIKUSCAPE_ROOT}/tests
 			-DEXPECT_JIT=${MIKUSCAPE_EXPECT_JIT} -P ${MIKUSCAPE_DIR}/cmake/jit-selftest.cmake
