@@ -71,6 +71,17 @@
       for (; node; node = node.parentNode) if (node.nextSibling) return node.nextSibling;
       return null;
     };
+    // The value of user-select used for an element: text in what is edited, else the computed value, auto taking that of what
+    // holds it in the flat tree (text at the top).
+    var userSelectOf = function (element, cache) {
+      for (var n = element; n; n = n.assignedSlot || n.parentNode || n.host) {
+        if (n.nodeType !== 1) continue;
+        if (isEditable(n)) return 'text';
+        var value = styleOf(n, cache).userSelect;
+        if (value && value !== 'auto') return value;
+      }
+      return 'text';
+    };
     // Collects the items of the node's children: with the limits of a selection, from the child its start is in and up to its end.
     var collectChildren = function (node, items, cache, limits) {
       var c = limits && limits.path.get(node) || node.firstChild;
@@ -88,6 +99,8 @@
         if (!parent || parent.nodeType !== 1) { if (parent && parent.host) parent = parent.host; else return; }
         style = styleOf(parent, cache);
         if (style.visibility !== 'visible') return;
+        // A selection takes no text the page keeps from being selected (innerText does).
+        if (limits && userSelectOf(node.assignedSlot || parent, cache) === 'none') return;
         to = node.data.length;
         if (limits && node === limits.startNode) from = limits.startOffset;
         if (limits && node === limits.endNode) to = limits.endOffset;
@@ -104,7 +117,8 @@
       if (d === 'none' || (limits && name === 'select' /* a selection takes nothing of it */)) return;
       count = name === 'p' ? 2 : (blockLevel[d] === 1 ? 1 : 0);
       if (count) items.push(count);
-      if (name === 'br' && node.namespaceURI === 'http://www.w3.org/1999/xhtml') items.push({ text: '\n', collapsible: false });
+      // A line break the page keeps from being selected is no character of a selection either.
+      if (name === 'br' && node.namespaceURI === 'http://www.w3.org/1999/xhtml' && !(limits && userSelectOf(node, cache) === 'none')) items.push({ text: '\n', collapsible: false });
       if (!childrenHidden(node)) collectChildren(node, items, cache, limits);
       if (limits && limits.done) return;
       if (d === 'table-cell' && sibling(node, cellOnly, cache)) items.push({ text: '\t', collapsible: false });

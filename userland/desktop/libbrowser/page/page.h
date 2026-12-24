@@ -1654,6 +1654,7 @@ int page_editing_commit(struct page *page, const char *text);
 int page_editing_end(struct page *page, int how);
 int page_editing_caret(struct page *page, struct layout_rect *rect, int *placed);
 int page_editing_place(struct page *page, int x, int y, const struct dom_element *focus);
+int page_user_select_of(struct page *page, const struct layout_tree *tree, struct dom_node *node);
 int page_paint_editing(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 void page_selection_changed(void *context);
 
