@@ -96,10 +96,6 @@ static void opt_lower_call(struct opt_lower *lower, uint32_t operation, uint32_t
 static void opt_lower_take(struct opt_lower *lower, struct vm_jit_opt_code *made);
 static void opt_lower_release(struct opt_lower *lower);
 
-#endif
-
-#if VM_MASM_ARCH != VM_MASM_ARCH_NONE
-
 /*
  * Writes the machine code of a version from the graph of one of its unit's
  * entries and the graph's plan.
