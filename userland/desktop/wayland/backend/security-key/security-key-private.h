@@ -179,6 +179,9 @@ struct sk_key {
 	int sent_resident;
 	int pin_unanswered;
 
+	/* Whether the key gave no answer in time to the last PIN, kept for the next PIN screen across the key being chosen again. */
+	int pin_silent;
+
 	/* The worker's: the command given, when to give it again, and since and until when the key answered busy. */
 	enum sk_command issued;
 	uint64_t retry_ms;
