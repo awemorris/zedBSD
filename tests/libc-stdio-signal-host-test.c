@@ -105,6 +105,7 @@ ssize_t zed_getdelim(char **line, size_t *capacity, int delimiter, struct __stdi
 int zed_fscanf(struct __stdio_file *stream, const char *format, ...);
 int zed_sscanf(const char *string, const char *format, ...);
 int zed_fwscanf(struct __stdio_file *stream, const wchar_t *format, ...);
+int zed_swscanf(const wchar_t *string, const wchar_t *format, ...);
 int zed___libc_vfscanf_wide(struct __stdio_file *stream, const char *format, va_list arguments);
 int zed_ungetc(int character, struct __stdio_file *stream);
 wint_t zed_fgetwc(struct __stdio_file *stream);
@@ -668,13 +669,41 @@ test_scan_integers(void)
 		{ "42!5 ", "%2d%d", 1, 42, SCAN_UNTOUCHED, 3, KERNEL_EINTR },
 		{ "42!", "%2d%n", 1, 42, 2, 2, 0 },
 
-		/* White space and ordinary characters stop at a failure too. */
+		/* A failure before the first item gives EOF, whatever the format was reading. */
 		{ "!4 ", " %d", EOF, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 1, KERNEL_EINTR },
 		{ " !4 ", "%d", EOF, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 2, KERNEL_EINTR },
 		{ "!", " ", EOF, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 1, KERNEL_EINTR },
 		{ "!x4 ", "x%d", EOF, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 1, KERNEL_EINTR },
 		{ "4,!5 ", "%d,%d", 1, 4, SCAN_UNTOUCHED, 3, KERNEL_EINTR },
-		{ "4 ! ", "%d %n", 1, 4, SCAN_UNTOUCHED, 3, KERNEL_EINTR },
+
+		/* White space does not fail, and %n reads nothing, so it still stores its count. */
+		{ "4 ! ", "%d %n", 1, 4, 2, 3, KERNEL_EINTR },
+		{ "4 !5 ", "%d %n%*d", 1, 4, 2, 3, KERNEL_EINTR },
+		{ "1 ! ", "%*d %n", 0, 2, SCAN_UNTOUCHED, 3, KERNEL_EINTR },
+		{ "!5 ", " %n", EOF, 0, SCAN_UNTOUCHED, 1, KERNEL_EINTR },
+		{ "!5 ", " %n%n", EOF, 0, 0, 1, KERNEL_EINTR },
+
+		/* A suppressed item that was read whole is a conversion that is done. */
+		{ "1 !5 ", "%*d ", 0, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 3, KERNEL_EINTR },
+		{ "1 !5 ", "%*d %d", 0, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 3, KERNEL_EINTR },
+		{ "1 ", "%*d %d", 0, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 3, 0 },
+		{ "1", "%*d%d", 0, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 2, 0 },
+		{ "1,", "%*d,%d", 0, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 3, 0 },
+		{ "a!5 ", "%*c%d", 0, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 2, KERNEL_EINTR },
+		{ "ab!5 ", "%*2s%d", 0, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 3, KERNEL_EINTR },
+		{ "ab", "%*[a-z]%d", 0, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 3, 0 },
+
+		/* One that was not read, or was cut, is none. */
+		{ "", "%*d", EOF, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 1, 0 },
+		{ "1!2 ", "%*d", EOF, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 2, KERNEL_EINTR },
+		{ "x", "%*d", 0, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 1, 0 },
+
+		/* A percent sign, an ordinary character and %n are no conversions. */
+		{ "%!5 ", "%%%d", EOF, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 2, KERNEL_EINTR },
+		{ "%", "%%%d", EOF, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 2, 0 },
+		{ "x", "x%d", EOF, SCAN_UNTOUCHED, SCAN_UNTOUCHED, 2, 0 },
+		{ "!5 ", "%n%d", EOF, 0, SCAN_UNTOUCHED, 1, KERNEL_EINTR },
+		{ "", "%n%d", EOF, 0, SCAN_UNTOUCHED, 1, 0 },
 
 		/* The end of the input ends an item as before. */
 		{ "12", "%d", 1, 12, SCAN_UNTOUCHED, 3, 0 },
@@ -754,12 +783,19 @@ test_scan_floats(void)
 	check(library_errno(), KERNEL_EINTR, "errno");
 	check(scan_double("1e!5 ", "%lf", &number), EOF, "cut in the exponent");
 	check(scan_double("in!f ", "%lf", &number), EOF, "cut in a word");
+	check(scan_double("inf!", "%lf", &number), EOF, "cut where infinity may go on");
+	check(scan_double("infinit!y ", "%lf", &number), EOF, "cut before the last letter");
 
 	/* Whole by its end or by its width. */
 	check(scan_double("1.5 !", "%lf", &number), 1, "ended by a space");
 	check(number == 1.5, 1, "its value");
 	check(scan_double("1.5!", "%3lf", &number), 1, "ended by the width");
 	check(number == 1.5, 1, "its value by the width");
+
+	/* Nothing can follow the last letter of infinity, so nothing is waited for. */
+	check(scan_double("Infinity!", "%lf", &number), 1, "ended by the last letter");
+	check(number > 1e308, 1, "its value by the last letter");
+	check(read_calls, 8, "the reads of the word");
 }
 
 /*
@@ -881,6 +917,17 @@ test_scan_wide_calls(void)
 	check(zed_fwscanf(stream, L"%2d", &number), EOF, "cut");
 	check(number, SCAN_UNTOUCHED, "the object of the cut number");
 	zed_fclose(stream);
+
+	/* A suppressed item is a conversion here too, before a failure and before the end. */
+	case_name = "fwscanf %*d %d";
+	stream = open_scan("1 !5 ");
+	number = SCAN_UNTOUCHED;
+	check(zed_fwscanf(stream, L"%*d %d", &number), 0, "a failure after the item");
+	check(library_errno(), KERNEL_EINTR, "errno");
+	zed_fclose(stream);
+	check(zed_swscanf(L"1 ", L"%*d %d", &number), 0, "the end after the item");
+	check(zed_swscanf(L" ", L"%*d %d", &number), EOF, "the end before the item");
+	check(number, SCAN_UNTOUCHED, "the object");
 
 	/* Characters of one and of two bytes, whole and cut. */
 	case_name = "fwscanf %1s";
