@@ -143,6 +143,7 @@ static int sync_in_log;
  * the error the last of these named.
  */
 static unsigned stops_said;
+static const char *stop_reason_said;
 static unsigned stopped_syncs_said;
 static unsigned readonly_syncs_said;
 static int readonly_error_said;
@@ -712,6 +713,10 @@ kern_logf(
 	if (strstr(format, "the volume refuses writes until") == NULL)
 		return;
 	stops_said++;
+	__builtin_va_start(arguments, format);
+	(void)__builtin_va_arg(arguments, const char *);
+	stop_reason_said = __builtin_va_arg(arguments, const char *);
+	__builtin_va_end(arguments);
 
 	/* Runs the sync a scenario wants while the stop is being said, once. */
 	if (!sync_in_log)

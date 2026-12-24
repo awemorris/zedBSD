@@ -124,6 +124,12 @@ struct filesystem_type {
 	int (*identify)(struct disk *, struct block_identity *);
 	int (*mount)(struct mount *);
 	int (*sync)(struct mount *);
+	/*
+	 * Optional: makes the volume refuse writes until it is mounted
+	 * again, saying why and with which errno.  The caller holds none of
+	 * the file system's locks.  NULL when the file system cannot stop.
+	 */
+	void (*stop)(struct mount *, const char *reason, int error);
 	int (*statvfs)(struct mount *, struct statvfs *);
 	int (*quotactl)(struct mount *, struct quota_control *);
 	int (*snapshotctl)(struct mount *, struct snapshot_control *);

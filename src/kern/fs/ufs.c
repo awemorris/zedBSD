@@ -1836,6 +1836,7 @@ const struct filesystem_type ufs_filesystem_type = {
 	.identify = ufs_identify,
 	.mount = ufs_mount_impl,
 	.sync = ufs_sync,
+	.stop = stop_writing,
 	.statvfs = ufs_statvfs,
 	.quotactl = ufs_quotactl,
 	.snapshotctl = ufs_snapshotctl,
@@ -22416,6 +22417,9 @@ ufs_sync(
  * Writes out and flushes the whole volume.  tell_content is 0 for one file's
  * sync, which answers for its own blocks itself: content of another file that
  * could not be written is that file's and the next volume sync's to tell.
+ *
+ * The volume's metadata and its flushes are counted as they fail; a write
+ * that fails three tries apart stops the volume.  Content never does.
  */
 static int
 ufs_sync_volume(
@@ -22426,6 +22430,8 @@ ufs_sync_volume(
 	struct disk_tries tries;
 	int stopped;
 	int writable;
+	int journal_error;
+	int written;
 	int error;
 
 	/* A call that names no mount has nothing to flush. */
@@ -22445,7 +22451,15 @@ ufs_sync_volume(
 	tries.started = clock_ticks();
 
 	/* Commits the running transaction, and again while a held home is owed. */
-	error = ufs_sync_journal(ms, mountp);
+	journal_error = ufs_sync_journal(ms, mountp);
+
+	/*
+	 * A commit that failed and left the volume writable does not keep the
+	 * rest of the volume off the disk, nor the failing writes of it from
+	 * being counted.
+	 */
+	written = 0;
+	writable = j3_writable(ms);
 
 	/*
 	 * Writes the dirty lines, then the content a journal's pin still holds
@@ -22460,21 +22474,27 @@ ufs_sync_volume(
 	 * These steps write on past a block that cannot be written; content
 	 * that fails for good is given up and noted in tries.
 	 */
-	if (error == 0)
-		error = buf_sync_counted(mountp->m_disk, &tries);
-	if (error == 0)
-		error = buf_write_unjournaled_counted(mountp->m_disk, &tries);
+	if (journal_error == 0 || writable) {
+		written = buf_sync_counted(mountp->m_disk, &tries);
+		if (written == 0)
+			written = buf_write_unjournaled_counted(mountp->m_disk, &tries);
 
-	/*
-	 * The mount is only durable once the device has it.  The writes and the
-	 * device's cache flush need no mount lock (ws073-p045, BUG-135: under a
-	 * slow flush the lock held every change of the volume for seconds).
-	 */
-	if (error == 0)
-		error = disk_sync_counted(mountp->m_disk, &tries);
+		/*
+		 * The mount is only durable once the device has it.  The writes
+		 * and the device's cache flush need no mount lock: a slow flush
+		 * under the lock held every change of the volume for seconds.
+		 */
+		if (written == 0)
+			written = disk_sync_counted(mountp->m_disk, &tries);
+	}
 
 	/* Tells the files, and the volume, of the content given up; no mount lock is held. */
 	content_lost(mountp, &tries);
+
+	/* The first failure of the sync is the one told. */
+	error = journal_error;
+	if (error == 0)
+		error = written;
 
 	/* Content that did not reach the disk fails a volume's sync, though the rest went. */
 	if (error == 0 && tell_content)
@@ -22485,13 +22505,22 @@ ufs_sync_volume(
 		error = EIO;
 
 	/*
+	 * Metadata, or the disk's flush, that failed its last try is not going
+	 * to be written: the volume stops rather than fail every later sync.
+	 * stop_writing() leaves a volume alone that had stopped already.
+	 */
+	if (tries.used_up != 0 && !stopped)
+		stop_writing(mountp, "the same write kept failing", tries.used_up);
+
+	/*
 	 * A disk that refuses writes takes none until it is mounted again: the
 	 * volume stops, or its syncs would fail for ever and it could never be
 	 * unmounted.
 	 */
-	if (error == EROFS && !stopped) {
-		stop_writing(mountp, "the disk refuses writes", error);
-		error = EIO;
+	if ((error == EROFS || written == EROFS) && !stopped) {
+		stop_writing(mountp, "the disk refuses writes", EROFS);
+		if (error == EROFS)
+			error = EIO;
 	}
 
 	/*
@@ -24311,6 +24340,13 @@ order_barrier(
 
 	/* Writes and flushes everything before the dependent write. */
 	error = disk_sync_counted(mountp->m_disk, &tries);
+
+	/*
+	 * A barrier is a sync too: metadata or a flush that fails its last try
+	 * in one stops the volume here, as the count of the line starts over.
+	 */
+	if (tries.used_up != 0)
+		stop_writing(mountp, "the same write kept failing", tries.used_up);
 
 	/* A barrier cut short has not made everything before it durable. */
 	if (error == 0 && tries.unfinished)

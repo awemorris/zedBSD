@@ -162,6 +162,8 @@ must(const char *what, int error)
 /* The kernel functions the driver calls. */
 void clock_realtime(time_t *seconds, long *nanoseconds) { *seconds = now; *nanoseconds = 0; }
 int disk_media_status(const struct disk *disk) { (void)disk; return 0; }
+int disk_failure_counts(const struct disk *disk, int error) { (void)disk; return error != 0; }
+int disk_failure_next(unsigned *failures, uint64_t *failed_at, uint64_t started) { (void)failed_at; (void)started; return ++*failures >= 3; }
 int disk_sector_supported(const struct disk *disk) { (void)disk; return 0; }
 int disk_sync_counted(struct disk *disk, struct disk_tries *tries) { (void)disk; (void)tries; return flush_error; }
 uint64_t clock_ticks(void) { static uint64_t ticks; return ++ticks; }

@@ -79,6 +79,15 @@
  *   tail-log          a bad record of the tail journal is no file's loss
  *   snapshot-record   a bad record of a snapshot is no file's loss
  *   fsync-other       another file's fsync succeeds beside bad content
+ *   stop-metadata     metadata that fails three syncs apart stops the volume
+ *   stop-flush        a flush that fails three syncs apart stops the volume
+ *   stop-barrier      a barrier's failures count as a sync's do
+ *   stop-transient    errnos that pass by themselves stop nothing
+ *   stop-recovered    a success between the failures starts the count over
+ *   stop-call         the file system's stop refuses the later writes
+ *
+ * The volume stops only for metadata and the flush: the scenarios with bad
+ * content above check that no line says that it stopped.
  *
  * Build and run it with tests/ufs-bad-sector-host-test.sh.  The last line of
  * a scenario that passes is "NAME: PASS".
@@ -144,6 +153,15 @@ static void scenario_tail_clear(void);
 static void scenario_tail_log(void);
 static void scenario_snapshot_record(void);
 static void scenario_fsync_other(void);
+static void scenario_stop_metadata(void);
+static void scenario_stop_flush(void);
+static void scenario_stop_barrier(void);
+static void scenario_stop_transient(void);
+static void scenario_stop_recovered(void);
+static void scenario_stop_call(void);
+static void failing_syncs(void);
+static void stopped_ends(void);
+static int refused_directory(const char *name);
 static uint64_t find_magic(const char *magic);
 static uint64_t block_sector(struct inode *inode, unsigned bytes);
 static void lose_content(void);
@@ -236,7 +254,13 @@ static const struct scenario scenarios[] = {
 	{ "tail-clear", scenario_tail_clear },
 	{ "tail-log", scenario_tail_log },
 	{ "snapshot-record", scenario_snapshot_record },
-	{ "fsync-other", scenario_fsync_other }
+	{ "fsync-other", scenario_fsync_other },
+	{ "stop-metadata", scenario_stop_metadata },
+	{ "stop-flush", scenario_stop_flush },
+	{ "stop-barrier", scenario_stop_barrier },
+	{ "stop-transient", scenario_stop_transient },
+	{ "stop-recovered", scenario_stop_recovered },
+	{ "stop-call", scenario_stop_call }
 };
 
 /*
@@ -1865,6 +1889,7 @@ scenario_tail_bad(void)
 	ANSWER(mount_sync_all(), 0);
 	ANSWER(fsync_inode(b), 0);
 	ANSWER(fsync_inode(a), EIO);
+	CHECK(stops_said == 0);
 	inode_release(a);
 	inode_release(b);
 	ANSWER(unmount("/vol", 0), 0);
@@ -2204,7 +2229,8 @@ scenario_tail_log(void)
 
 /*
  * A bad sector of a snapshot's records is the volume's, not the file's whose
- * write was being copied: every sync fails while it cannot be written.
+ * write was being copied: every sync fails while it cannot be written, until
+ * the third try stops the volume.  A stopped volume's syncs succeed.
  */
 static void
 scenario_snapshot_record(void)
@@ -2225,9 +2251,14 @@ scenario_snapshot_record(void)
 	ANSWER(volume->m_type->snapshotctl(volume, &request), 0);
 	bad(record + 3, 1);
 	ANSWER(small_write(a, 3000, 2), EIO);
-	for (n = 0; n < 6; n++) {
+	for (n = 0; n < 3; n++) {
 		pass_time(5000);
 		ANSWER(mount_sync_all(), EIO);
+	}
+	CHECK(stops_said == 1);
+	for (n = 0; n < 3; n++) {
+		pass_time(5000);
+		ANSWER(mount_sync_all(), 0);
 	}
 	inode_release(a);
 }
@@ -2269,4 +2300,176 @@ scenario_fsync_other(void)
 	ANSWER(mount_sync_all(), 0);
 	inode_release(d);
 	inode_release(a);
+}
+
+/* Makes a directory in the root and answers what it did. */
+static int
+refused_directory(
+	const char *name)
+{
+	struct inode_creation_request request;
+	struct componentname component;
+	struct inode *directory;
+	int error;
+
+	component.cn_nameptr = name;
+	component.cn_namelen = kern_strlen(name);
+	component.cn_flags = 0;
+	CHECK(inode_creation_request_system(INODE_DIR, 0755, 0, 0, 0, &request) == 0);
+	error = inode_mkdir(volume->m_root, &component, &request, &directory);
+	if (error == 0)
+		inode_release(directory);
+	return error;
+}
+
+/*
+ * Syncs against a volume whose metadata or flush keeps failing.  The second
+ * sync comes at once, so it counts as the first one again; the fourth, the
+ * third counted, stops the volume.
+ */
+static void
+failing_syncs(void)
+{
+	ANSWER(mount_sync_all(), EIO);
+	ANSWER(mount_sync_all(), EIO);
+	pass_time(5000);
+	ANSWER(mount_sync_all(), EIO);
+	CHECK(stops_said == 0);
+	make_directory(volume->m_root, "before", NULL);
+	pass_time(5000);
+	ANSWER(mount_sync_all(), EIO);
+	CHECK(stops_said == 1);
+}
+
+/* A stopped volume takes no change, its next syncs succeed, and it can be unmounted and shut down. */
+static void
+stopped_ends(void)
+{
+	ANSWER(refused_directory("after"), EROFS);
+	pass_time(5000);
+	ANSWER(mount_sync_all(), 0);
+	pass_time(5000);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(unmount("/vol", 0), 0);
+	ANSWER(system_shutdown_prepare(), 0);
+	CHECK(stops_said == 1);
+}
+
+/* A volume without a journal whose writes all fail. */
+static void
+scenario_stop_metadata(void)
+{
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	make_directory(volume->m_root, "a", NULL);
+	write_error = EIO;
+	failing_syncs();
+	stopped_ends();
+}
+
+/* A volume without a journal whose flush fails; its writes land. */
+static void
+scenario_stop_flush(void)
+{
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	make_directory(volume->m_root, "a", NULL);
+	flush_error = EIO;
+	failing_syncs();
+	stopped_ends();
+}
+
+/*
+ * A barrier counts as a sync does: after two failed syncs, the third failure
+ * is met by the barrier of a truncation, and stops the volume for it rather
+ * than for the rollback that follows.
+ */
+static void
+scenario_stop_barrier(void)
+{
+	struct inode *a;
+	unsigned n;
+
+	volume_mount(MOUNT_NO_JOURNAL | MOUNT_WRITE_THROUGH);
+	a = small_file("a", 3000, 1);
+	ANSWER(mount_sync_all(), 0);
+	flush_error = EIO;
+	for (n = 0; n < 2; n++) {
+		pass_time(5000);
+		ANSWER(mount_sync_all(), EIO);
+	}
+	CHECK(stops_said == 0);
+	pass_time(5000);
+	ANSWER(a->i_op->truncate(a, 0), EIO);
+	CHECK(stops_said == 1);
+	CHECK(kern_strcmp(stop_reason_said, "the same write kept failing") == 0);
+	ANSWER(refused_directory("after"), EROFS);
+	inode_release(a);
+}
+
+/* A flush that fails with an errno that says nothing of the bytes never stops the volume. */
+static void
+scenario_stop_transient(void)
+{
+	static const int errnos[3] = { ETIMEDOUT, EBUSY, ENOMEM };
+	unsigned each;
+	unsigned n;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	for (each = 0; each < 3; each++) {
+		make_directory(volume->m_root, each == 0 ? "a" : (each == 1 ? "b" : "c"), NULL);
+		flush_error = errnos[each];
+		for (n = 0; n < 4; n++) {
+			pass_time(5000);
+			ANSWER(mount_sync_all(), errnos[each]);
+		}
+		CHECK(stops_said == 0);
+		flush_error = 0;
+		pass_time(5000);
+		ANSWER(mount_sync_all(), 0);
+	}
+	make_directory(volume->m_root, "later", NULL);
+}
+
+/* Two failures, a success and two more failures are not three in a row; the third after the success is. */
+static void
+scenario_stop_recovered(void)
+{
+	unsigned n;
+
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	make_directory(volume->m_root, "a", NULL);
+	flush_error = EIO;
+	for (n = 0; n < 2; n++) {
+		pass_time(5000);
+		ANSWER(mount_sync_all(), EIO);
+	}
+	flush_error = 0;
+	pass_time(5000);
+	ANSWER(mount_sync_all(), 0);
+	flush_error = EIO;
+	for (n = 0; n < 2; n++) {
+		pass_time(5000);
+		ANSWER(mount_sync_all(), EIO);
+	}
+	CHECK(stops_said == 0);
+	make_directory(volume->m_root, "b", NULL);
+	pass_time(5000);
+	ANSWER(mount_sync_all(), EIO);
+	CHECK(stops_said == 1);
+}
+
+/* The file system's stop, which the shutdown uses, refuses the later writes and says why once. */
+static void
+scenario_stop_call(void)
+{
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(volume->m_type->stop != NULL);
+	volume->m_type->stop(volume, "a test", EIO);
+	volume->m_type->stop(volume, "a test", EIO);
+	CHECK(stops_said == 1);
+	ANSWER(refused_directory("after"), EROFS);
 }

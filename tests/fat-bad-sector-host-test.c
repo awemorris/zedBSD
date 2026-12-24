@@ -35,6 +35,16 @@
  *   fat-table          a bad sector of the table met by the write of a file
  *   fat-mkdir          a bad cluster taken for a new directory
  *   fat-extend         a bad cluster taken to make a directory longer
+ *   fat-meta           a bad sector of a directory's entry: the third sync stops
+ *                      the volume, which then only refuses writes
+ *   fat-recover        a success between failures starts the count over
+ *   fat-used-up        a write that used up its tries stops the volume only if
+ *                      the next sync still cannot write
+ *   fat-transient      errnos that pass by themselves stop nothing
+ *   fat-stop-call      the file system's stop refuses the later writes
+ *
+ * The volume stops only for its own sectors and the flush: the scenarios with
+ * bad bytes of files check that no line says that it stopped.
  *
  * Build and run it with tests/fat-bad-sector-host-test.sh.  The last line of
  * a scenario that passes is "NAME: PASS".
@@ -67,6 +77,13 @@ static void scenario_fat_directory(void);
 static void scenario_fat_table(void);
 static void scenario_fat_mkdir(void);
 static void scenario_fat_extend(void);
+static void scenario_fat_meta(void);
+static void scenario_fat_recover(void);
+static void scenario_fat_used_up(void);
+static void scenario_fat_transient(void);
+static void scenario_fat_stop_call(void);
+static uint64_t entry_sector(void);
+static void stopped_ends(void);
 void __wrap_kern_logf(const char *format, ...);
 static void volume_mount(void);
 static struct file *fat_open(const char *name, int make);
@@ -100,7 +117,12 @@ static const struct scenario scenarios[] = {
 	{ "fat-directory", scenario_fat_directory },
 	{ "fat-table", scenario_fat_table },
 	{ "fat-mkdir", scenario_fat_mkdir },
-	{ "fat-extend", scenario_fat_extend }
+	{ "fat-extend", scenario_fat_extend },
+	{ "fat-meta", scenario_fat_meta },
+	{ "fat-recover", scenario_fat_recover },
+	{ "fat-used-up", scenario_fat_used_up },
+	{ "fat-transient", scenario_fat_transient },
+	{ "fat-stop-call", scenario_fat_stop_call }
 };
 
 /*
@@ -134,6 +156,16 @@ __wrap_kern_logf(
 	__builtin_va_start(arguments, format);
 	(void)vprintf(format, arguments);
 	__builtin_va_end(arguments);
+
+	/* Notes the lines that say the volume stopped, and why. */
+	found = strstr(format, "the volume refuses writes until");
+	if (found != NULL) {
+		stops_said++;
+		__builtin_va_start(arguments, format);
+		(void)__builtin_va_arg(arguments, const char *);
+		stop_reason_said = __builtin_va_arg(arguments, const char *);
+		__builtin_va_end(arguments);
+	}
 
 	/* Only the line about sectors given up is kept. */
 	found = strstr(format, "given up");
@@ -346,6 +378,7 @@ told_until_given_up(
 	CHECK(given_up_block == block);
 	pass_time(5000);
 	ANSWER(mount_sync_all(), 0);
+	CHECK(stops_said == 0);
 }
 
 /*
@@ -608,6 +641,7 @@ scenario_fat_slow(void)
 	ANSWER(mount_sync_all(), EIO);
 	ANSWER(mount_sync_all(), 0);
 	fat_make_directory("after");
+	CHECK(stops_said == 0);
 	fat_done(a);
 	fat_done(b);
 	fat_done(c);
@@ -735,6 +769,7 @@ scenario_fat_directory(void)
 	ANSWER(mount_sync_all(), EIO);
 	ANSWER(mount_sync_all(), 0);
 	CHECK(given_up_said == 0);
+	CHECK(stops_said == 0);
 	fat_done(a);
 	ANSWER(mount_sync_all(), 0);
 	ANSWER(unmount("/vol", 0), 0);
@@ -851,4 +886,189 @@ scenario_fat_extend(void)
 	CHECK(directory_fsync(d) == 0);
 	inode_release(d);
 	ANSWER(unmount("/vol", 0), 0);
+}
+
+/* The sector of the data that holds the first root entry of a.dat. */
+static uint64_t
+entry_sector(void)
+{
+	uint64_t sector;
+	unsigned offset;
+
+	for (sector = TEST_DATA_SECTOR; sector < image_bytes / TEST_SECTOR; sector++) {
+		for (offset = 0; offset < TEST_SECTOR; offset += 32U) {
+			if (kern_memcmp(image + sector * TEST_SECTOR + offset, "A~1     DAT", 11) == 0)
+				return sector;
+		}
+	}
+	CHECK(!"the entry is on the disk");
+	return 0;
+}
+
+/* A stopped volume takes no change, its next syncs succeed, and it can be shut down. */
+static void
+stopped_ends(void)
+{
+	struct inode *made;
+
+	CHECK(fat_mkdir(volume->m_root, "after", &made) == EROFS);
+	pass_time(5000);
+	ANSWER(mount_sync_all(), 0);
+	pass_time(5000);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(system_shutdown_prepare(), 0);
+	CHECK(stops_said == 1);
+}
+
+/*
+ * The sector that holds a file's entry goes bad: the sync cannot write it,
+ * counts it once however soon the next one comes, and the third try apart
+ * stops the volume.
+ */
+static void
+scenario_fat_meta(void)
+{
+	struct file *a;
+	uint64_t at;
+
+	volume_mount();
+	a = fat_open("a.dat", 1);
+	CHECK(fat_put(a, 100, 0xa1) == 0);
+	ANSWER(mount_sync_all(), 0);
+	at = entry_sector();
+	printf("the entry is at %llu\n", (unsigned long long)at);
+	bad(at, 1);
+	CHECK(fat_put(a, 200, 0xa2) == 0);
+	ANSWER(mount_sync_all(), EIO);
+	ANSWER(mount_sync_all(), EIO);
+	pass_time(5000);
+	ANSWER(mount_sync_all(), EIO);
+	CHECK(stops_said == 0);
+	pass_time(5000);
+	ANSWER(mount_sync_all(), EIO);
+	CHECK(stops_said == 1);
+	CHECK(kern_strcmp(stop_reason_said, "the same write kept failing") == 0);
+	fat_done(a);
+	stopped_ends();
+}
+
+/* Two failures, a write of the sector and two more are not three; the third after the write is. */
+static void
+scenario_fat_recover(void)
+{
+	struct file *a;
+	uint64_t at;
+	unsigned n;
+
+	volume_mount();
+	a = fat_open("a.dat", 1);
+	CHECK(fat_put(a, 100, 0xa1) == 0);
+	ANSWER(mount_sync_all(), 0);
+	at = entry_sector();
+	bad(at, 1);
+	CHECK(fat_put(a, 200, 0xa2) == 0);
+	for (n = 0; n < 2; n++) {
+		pass_time(5000);
+		ANSWER(mount_sync_all(), EIO);
+	}
+	bad(at, 0);
+	pass_time(5000);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(stops_said == 0);
+	bad(at, 1);
+	CHECK(fat_put(a, 300, 0xa3) == 0);
+	for (n = 0; n < 2; n++) {
+		pass_time(5000);
+		ANSWER(mount_sync_all(), EIO);
+	}
+	CHECK(stops_said == 0);
+	pass_time(5000);
+	ANSWER(mount_sync_all(), EIO);
+	CHECK(stops_said == 1);
+	fat_done(a);
+}
+
+/*
+ * Two syncs meet a flush that fails, and the third failure is met by the
+ * barrier of a change of the tables: the sync that then writes everything
+ * leaves the volume in service, and one that cannot stops it.
+ */
+static void
+scenario_fat_used_up(void)
+{
+	struct inode *made;
+	unsigned n;
+
+	volume_mount();
+	fat_make_directory("first");
+	ANSWER(mount_sync_all(), 0);
+	flush_error = EIO;
+	for (n = 0; n < 2; n++) {
+		pass_time(5000);
+		ANSWER(mount_sync_all(), EIO);
+	}
+	pass_time(5000);
+	CHECK(fat_mkdir(volume->m_root, "third", &made) == EIO);
+	CHECK(stops_said == 0);
+
+	/* The disk is well again before the next sync. */
+	flush_error = 0;
+	pass_time(5000);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(stops_said == 0);
+	fat_make_directory("after");
+
+	/* The same again, but the next sync fails too. */
+	flush_error = EIO;
+	for (n = 0; n < 2; n++) {
+		pass_time(5000);
+		ANSWER(mount_sync_all(), EIO);
+	}
+	pass_time(5000);
+	CHECK(fat_mkdir(volume->m_root, "again", &made) == EIO);
+	CHECK(stops_said == 0);
+	pass_time(5000);
+	ANSWER(mount_sync_all(), EIO);
+	CHECK(stops_said == 1);
+}
+
+/* A sector that times out is never counted against the volume. */
+static void
+scenario_fat_transient(void)
+{
+	struct file *a;
+	uint64_t at;
+	unsigned n;
+
+	volume_mount();
+	a = fat_open("a.dat", 1);
+	CHECK(fat_put(a, 100, 0xa1) == 0);
+	ANSWER(mount_sync_all(), 0);
+	at = entry_sector();
+	CHECK(fat_put(a, 200, 0xa2) == 0);
+	bad_errno = ETIMEDOUT;
+	bad(at, 1);
+	for (n = 0; n < 6; n++) {
+		pass_time(5000);
+		ANSWER(mount_sync_all(), ETIMEDOUT);
+	}
+	CHECK(stops_said == 0);
+	bad(at, 0);
+	pass_time(5000);
+	ANSWER(mount_sync_all(), 0);
+	fat_done(a);
+}
+
+/* The file system's stop, which the shutdown uses, refuses the later writes and says why once. */
+static void
+scenario_fat_stop_call(void)
+{
+	struct inode *made;
+
+	volume_mount();
+	CHECK(volume->m_type->stop != NULL);
+	volume->m_type->stop(volume, "a test", EIO);
+	volume->m_type->stop(volume, "a test", EIO);
+	CHECK(stops_said == 1);
+	CHECK(fat_mkdir(volume->m_root, "after", &made) == EROFS);
 }
