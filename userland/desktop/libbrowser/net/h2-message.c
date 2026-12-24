@@ -24,7 +24,13 @@
 /* The octets of the four pseudo-header fields' names: :method, :authority, :scheme and :path. */
 #define MESSAGE_PSEUDO_NAMES	29U
 
-/* The shortest value of a cookie that is worth keeping in the table (RFC 7541 7.1.3). */
+/*
+ * The shortest value of a cookie worth keeping in the table: RFC 7541
+ * 7.1.3 warns that short values can be guessed, but gives no number.
+ *
+ * Value referenced: nghttp2, lib/nghttp2_hd.c (the length test of a cookie
+ * in the deflater).
+ */
 #define MESSAGE_COOKIE_INDEX	20U
 
 /* The parts of a request's text that the fields are made from. */

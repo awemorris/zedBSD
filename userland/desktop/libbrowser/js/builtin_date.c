@@ -11,8 +11,8 @@
  * A Date object is an ordinary object of kind VM_KIND_DATE whose internal
  * value is its time value: milliseconds from 1970-01-01T00:00:00Z, or NaN
  * for an invalid date.  The calendar is the proleptic Gregorian one of the
- * specification, computed with whole days from the epoch (the civil
- * algorithms of Howard Hinnant, in doubles); local time is the system's
+ * specification, computed with whole days from the epoch (civil-date
+ * arithmetic, in doubles); local time is the system's
  * (its offset from UTC at the moment, so daylight saving follows the
  * system's zone).  The getters and setters are one native function each
  * for the local and the UTC families: the function's data names the field.
@@ -1580,7 +1580,17 @@ date_now(
 	return (double)milliseconds;
 }
 
-/* Counts the days from 1970-01-01 to a date of the proleptic Gregorian calendar (month 1 to 12). */
+/*
+ * Counts the days from 1970-01-01 to a date of the proleptic Gregorian
+ * calendar (month 1 to 12).
+ *
+ * Procedure referenced: Howard Hinnant, "chrono-Compatible Low-Level
+ * Date Algorithms" (2021-09-01), days_from_civil,
+ * https://howardhinnant.github.io/date_algorithms.html, donated to the
+ * public domain by its author.
+ * Unlike the source, it computes in doubles, with floor() for each integer
+ * division.
+ */
 static double
 date_days_from_civil(
 	double year,
@@ -1608,7 +1618,16 @@ date_days_from_civil(
 	return era * 146097.0 + day_of_era - 719468.0;
 }
 
-/* Finds the date of a day count from 1970-01-01 (month 1 to 12). */
+/*
+ * Finds the date of a day count from 1970-01-01 (month 1 to 12).
+ *
+ * Procedure referenced: Howard Hinnant, "chrono-Compatible Low-Level
+ * Date Algorithms" (2021-09-01), civil_from_days,
+ * https://howardhinnant.github.io/date_algorithms.html, donated to the
+ * public domain by its author.
+ * Unlike the source, it computes in doubles, with floor() for each integer
+ * division.
+ */
 static void
 date_civil_from_days(
 	double days,
