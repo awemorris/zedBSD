@@ -4,6 +4,7 @@
 LIBMEDIA_OS_SOURCES := userland/desktop/libmedia/media-os-posix.c
 LIBMEDIA_SOURCES := $(LIBMEDIA_OS_SOURCES) userland/desktop/libmedia/engine.c userland/desktop/libmedia/decoder.c \
 	userland/desktop/libmedia/bitstream.c userland/desktop/libmedia/picture.c \
+	userland/desktop/libmedia/picture-neon.c \
 	userland/desktop/libmedia/h264.c userland/desktop/libmedia/h264-dpb.c \
 	userland/desktop/libmedia/vkvideo.c userland/desktop/libmedia/vkvideo-runtime.c \
 	userland/desktop/libmedia/encoder.c \
