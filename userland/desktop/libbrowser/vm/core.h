@@ -116,11 +116,13 @@ int vm_property_put_own(struct vm_heap *heap, const vm_value *object, vm_key key
  * missing 0, found 1, or a negative errno, VM_THROWN or VM_TERMINATED
  * (vm_lookup_status makes a status of it).  They may collect: a native object
  * may make the objects its virtual properties hold, and a value made later
- * (VM_VALUE_LAZY_TAG) is made before it is given.  What they put in property
+ * (VM_VALUE_LAZY_TAG) is made before it is given, for which the engine may run
+ * its own built-ins written in the language.  What they put in property
  * is where the object and the value are then, and is good until the next call
  * that may collect; a virtual property's value is in property itself, which is
- * not pinned.  A native object's own lookup runs no script of the page's and
- * changes no prototype, which the walk along the chain relies on.
+ * not pinned.  Neither the native object nor the maker runs a script of the
+ * page's or changes the prototype of an object that is there, which the walk
+ * along the chain relies on.
  */
 /* Finds a property of an object's own. */
 int vm_property_find_own(const vm_value *object, vm_key key, struct vm_property *property);
