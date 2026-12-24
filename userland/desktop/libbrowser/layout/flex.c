@@ -162,6 +162,7 @@ static void flex_pack_add(struct flex_pack *pack, const void *data, size_t size)
 static void flex_pack_box(struct flex_pack *pack, const struct layout_box *box, const struct layout_box *top, int depth, int unrecorded);
 static void flex_pack_free(struct flex_pack *pack);
 static int flex_memo_verifying(void);
+static void flex_memo_check_box(const struct layout_box *box, int depth);
 static void flex_pack_differ(const struct flex_pack *before, const struct flex_pack *after, int kind);
 static int flex_item_tidy(struct layout_box *child);
 static int flex_item_layout(struct layout_tree *tree, struct layout_box *child, int shrink, layout_unit room, int tidy, const struct flex_final *final);
@@ -323,6 +324,7 @@ flex_memo_state(
 	copy.transform_dy = 0;
 	copy.reuse_skipped = 0;
 	copy.replayed = 0;
+	copy.sized = 0;
 	copy.tall = NULL;
 	copy.kept_floats = NULL;
 	copy.reuse_float_entry = 0;
@@ -819,6 +821,7 @@ flex_pack_box(
 	pack->count++;
 	memcpy(&copy, box, sizeof(copy));
 	copy.memo = NULL;
+	copy.sized = 0;
 	copy.trace = 0;
 	copy.task_weight = 0;
 	copy.task_height = 0;
@@ -941,6 +944,41 @@ flex_memo_verifying(void)
 	return flex_verifying;
 }
 
+/* Stops if a box at or below one of a finished layout answers size queries only (its content is not of the layout). */
+static void
+flex_memo_check_box(
+	const struct layout_box *box,
+	int depth)
+{
+	const struct layout_box *child;
+
+	/* Stops at the depth the layout stops at. */
+	if (depth > LAYOUT_DEPTH_MAX)
+		return;
+	if (box->sized) {
+		fprintf(stderr, "layout memo: a box of a finished layout was left with the fields of another layout (kind %d, %d by %d)\n",
+		    box->kind, box->width, box->height);
+		abort();
+	}
+	for (child = box->first_child; child != NULL; child = child->next)
+		flex_memo_check_box(child, depth + 1);
+}
+
+/*
+ * When verifying (BROWSER_LAYOUT_MEMO_VERIFY is 1), stops if a box of a finished layout was left with what a
+ * size query was answered with: what it shows would be another layout's.
+ */
+void
+layout_flex_memo_check(
+	const struct layout_box *box)
+{
+	int verifying;
+
+	verifying = flex_memo_verifying();
+	if (verifying && box != NULL)
+		flex_memo_check_box(box, 0);
+}
+
 /* Reports where an item differs from the copy made when its layout was left out, and stops. */
 static void
 flex_pack_differ(
@@ -968,9 +1006,8 @@ flex_pack_differ(
 }
 
 /*
- * Takes what a layout made of an item's own box.  Its baselines (a walk of all in it, for its last one) are
- * taken only when a later tree may put the item back: when the tree records its layouts for a later one, and
- * the item's own layout was recorded; otherwise they are not looked for, and the record is not put back.
+ * Takes what a layout made of an item's own box, and its baselines (a walk of all in it, for its last one),
+ * which an answer to a size query and a later tree putting the item back have instead of the content.
  */
 static void
 flex_memo_out_take(
@@ -985,13 +1022,11 @@ flex_memo_out_take(
 	memcpy(out->padding, child->padding, sizeof(out->padding));
 	out->collapsed_top = child->collapsed_top;
 	out->collapsed_bottom = child->collapsed_bottom;
-	if (tree->cached && child->reuse_recorded) {
-		out->baselines = layout_inner_baselines(child, &out->first_baseline, &out->last_baseline);
-	} else {
-		out->baselines = 0;
-		out->first_baseline = 0;
-		out->last_baseline = 0;
-	}
+	out->baselines = layout_inner_baselines(child, &out->first_baseline, &out->last_baseline);
+	out->grid_content = child->grid_content;
+	out->control_baseline = child->control_baseline;
+	out->has_baseline = child->has_baseline;
+	out->recorded = tree->cached && child->reuse_recorded;
 }
 
 /* Puts back what a layout made of an item's own box. */
@@ -1007,6 +1042,9 @@ flex_memo_out_apply(
 	memcpy(child->padding, out->padding, sizeof(out->padding));
 	child->collapsed_top = out->collapsed_top;
 	child->collapsed_bottom = out->collapsed_bottom;
+	child->grid_content = out->grid_content;
+	child->control_baseline = out->control_baseline;
+	child->has_baseline = out->has_baseline;
 }
 
 /* Makes the margins across of an item that are auto come out as zero, and tells whether it changed one. */
@@ -1057,6 +1095,7 @@ flex_item_layout(
 	int measured;
 	int same;
 	int was_current;
+	int narrow;
 	int lead;
 	int kept;
 	int error;
@@ -1095,13 +1134,14 @@ flex_item_layout(
 				entry = record->last;
 			else if (lead && record->lead != NULL && record->lead->key == key)
 				entry = record->lead;
-			if (entry != NULL && (entry->out.baselines & 4U) != 0U) {
+			if (entry != NULL && entry->out.recorded) {
 				flex_memo_out_apply(child, &entry->out);
 				if (flex_memo_state(child) == entry->state && !(tidy && flex_item_tidy(child) != 0)) {
 					record->applied = entry;
 					record->stale = entry != record->last;
 					child->reuse_skipped = 1;
 					child->replayed = 1;
+					child->sized = 0;
 					if (!record->stale) {
 						record->epoch = tree->memo_epoch;
 						entry->epoch = tree->memo_epoch;
@@ -1126,6 +1166,8 @@ flex_item_layout(
 			/* A layout left out leaves the margins across as the record had them, which the layout it stands in for makes zero when they are auto. */
 			if (tidy && flex_item_tidy(child) != 0)
 				record->current = 0;
+			record->applied = entry;
+			child->sized = 0;
 			if (!flex_memo_verifying()) {
 				if (measured) {
 					tree->memo_measured++;
@@ -1193,6 +1235,14 @@ flex_item_layout(
 	entry->state = flex_memo_state(child);
 	entry->neutral = 0;
 	flex_memo_out_take(tree, child, &entry->out);
+
+	/* The width of its content, where this layout measures it: an answer from the entry cannot walk it later. */
+	entry->inner_known = 0U;
+	if (layout_measures_widths(tree)) {
+		narrow = tree->narrowest_level != 0 && tree->measuring == tree->narrowest_level;
+		entry->inner_width[narrow] = layout_measured_width(child, narrow);
+		entry->inner_known = 1U << narrow;
+	}
 
 	/* Left to its content in height, the layout may stand in for the one at that height. */
 	entry->measured = child->style->height.unit == CSS_UNIT_AUTO && child->style->min_height.unit == CSS_UNIT_AUTO &&

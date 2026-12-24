@@ -268,6 +268,12 @@ struct layout_memo_out {
 	layout_unit first_baseline;
 	layout_unit last_baseline;
 	unsigned baselines;
+	/* The width a grid's or a table's content takes, and a control's baseline and whether it has one. */
+	layout_unit grid_content;
+	layout_unit control_baseline;
+	int has_baseline;
+	/* Whether the layout was recorded for a later tree (layout_reuse_record), so that a later tree may put it back. */
+	int recorded;
 };
 
 /*
@@ -304,6 +310,12 @@ struct layout_memo_entry {
 	int neutral;
 	/* What the layout made of the item's own box. */
 	struct layout_memo_out out;
+	/*
+	 * The width its content takes, laid out without a limit and as narrow as it goes (layout_measured_width),
+	 * where the layout was the one that measures it; inner_known has bit 0 or 1 for those kept.
+	 */
+	layout_unit inner_width[2];
+	unsigned inner_known;
 };
 
 /* The most layouts of an item a record keeps. */
@@ -851,6 +863,12 @@ struct layout_box {
 	int reuse_skipped;
 	/* Set with reuse_skipped when a flex container put back what an earlier tree's layout of the item made, instead of the block keeping it (the item's record holds its baselines then). */
 	int replayed;
+	/*
+	 * Set while the box's own fields are those of another layout of it than the one its content is of (a flex
+	 * container answered a size query from its record): walks into the content take the record's answers
+	 * instead.  No box of a finished tree has it.
+	 */
+	int sized;
 	/* Whether the box and all below it lays out from what it is given alone, plain or not (set with the record). */
 	int reuse_sealed;
 	/* Whether a box out of the flow below it (or itself) has its containing block above it (set with the record). */
@@ -1833,6 +1851,8 @@ int layout_reuse_adopt(struct layout_tree *tree, struct layout_tree *previous);
 int layout_reuse_frozen(const struct layout_tree *tree, const struct layout_box *box);
 int layout_reuse_replayable(const struct layout_tree *tree, const struct layout_box *box);
 unsigned layout_inner_baselines(const struct layout_box *box, layout_unit *first, layout_unit *last);
+layout_unit layout_measured_width(const struct layout_box *box, int narrow);
+void layout_flex_memo_check(const struct layout_box *box);
 void layout_multicol_uncut(struct layout_box *box, int depth);
 int layout_multicol_wanted(const struct layout_box *box);
 void layout_multicol_geometry(const struct layout_box *box, layout_unit width, int *count, layout_unit *column, layout_unit *gap);

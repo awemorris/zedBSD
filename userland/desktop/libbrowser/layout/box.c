@@ -394,6 +394,8 @@ box_build_tree(
 	error = layout_position(tree);
 	tree->memo_on = 0;
 	layout_par_close(tree);
+	if (error == 0)
+		layout_flex_memo_check(tree->root);
 	second = layout_profile_now();
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_SAME_COUNT, (int64_t)tree->memo_same);
 	wb_stats_add(WB_STAT_LAYOUT_MEMO_MEASURED_COUNT, (int64_t)tree->memo_measured);
@@ -902,6 +904,7 @@ box_unskip_within(
 	tree->memo_on = 0;
 	if (error != 0)
 		return error;
+	layout_flex_memo_check(root);
 	error = layout_scroll_apply(tree);
 	if (error != 0)
 		return error;

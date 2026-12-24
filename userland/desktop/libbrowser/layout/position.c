@@ -2101,6 +2101,19 @@ position_length_same(
 }
 
 /*
+ * Measures the width a box laid out now holds its content at, as the measurement that made the layout reads it
+ * (narrow: laid out as narrow as it goes, not without a limit), for a flex container's record of the box.
+ */
+layout_unit
+layout_measured_width(
+	const struct layout_box *box,
+	int narrow)
+{
+	/* The walk of the content, with no floats before it. */
+	return position_measured_width(box, narrow, NULL, 0);
+}
+
+/*
  * Measures the width a laid out box's content needs: its longest line, or
  * its widest child's margin box, with the floats that stand beside them.
  * narrow tells that the box was laid out as narrow as it goes, not without
@@ -2131,6 +2144,10 @@ position_measured_width(
 	/* Stops at the depth the layout stops at. */
 	if (depth > LAYOUT_DEPTH_MAX)
 		return 0;
+
+	/* A box a flex container answered a size query of has not the content of its size: its record has the width. */
+	if (box->sized && box->memo != NULL && box->memo->applied != NULL && (box->memo->applied->inner_known & (1U << narrow)) != 0U)
+		return box->memo->applied->inner_width[narrow];
 
 	/* Size containment (or inline-size containment) gives the box the intrinsic width contain-intrinsic-width says, not its content's. */
 	columns = layout_multicol_wanted(box);
