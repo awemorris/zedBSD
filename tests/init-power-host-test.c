@@ -480,6 +480,9 @@ case_no_disk(
 	CHECK(services[1].state == SERVICE_STOPPED, "no_disk: the second service stopped");
 }
 
+/*
+ * Runs every case and reports the verdict.
+ */
 int
 main(
 	void)

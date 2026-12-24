@@ -70,6 +70,8 @@ mutate M3 's/\n\telse if \(number == SIGUSR1\)\n\t\taction_requested = INIT_ACTI
 gate_mutate G1 's/#define kill test_kill\n/#define kill(pid, number) ((void)test_kill, kill(pid, number))\n/'
 # G2: open reaches the real call.
 gate_mutate G2 's/#define open test_open\n/#define open(...) ((void)test_open, open(__VA_ARGS__))\n/'
+# G3: a call that starts a shell, which has no mock at all.
+gate_mutate G3 's/\z/\nFILE *probe_shell(void);\nFILE *probe_shell(void) { return popen("", "r"); }\n/'
 
 echo "mutations: $n, survived: $survived"
 [ "$survived" -eq 0 ]

@@ -27,8 +27,8 @@ fi
 mkdir -p "$out" || exit 1
 
 # The calls no object of this test may refer to, and those the test's own may not either.
-host_calls='kill|killpg|raise|sigqueue|tgkill|syscall|fork|vfork|exec[a-z]*|posix_spawn[a-z_]*|system|reboot'
-test_calls="$host_calls|open|open64|ioctl|unlink|mkdir"
+host_calls='kill|killpg|raise|sigqueue|tgkill|tkill|pthread_kill|pthread_sigqueue|pidfd_send_signal|abort|syscall|fork|vfork|_Fork|clone|popen|daemon|fexecve|exec[a-z]*|posix_spawn[a-z_]*|system|reboot'
+test_calls="$host_calls|open|open64|openat|fopen|ioctl|unlink|unlinkat|rename|remove|rmdir|mkdir"
 
 # gate OBJECT CALLS: succeeds only when the object refers to none of the calls.
 gate() {
