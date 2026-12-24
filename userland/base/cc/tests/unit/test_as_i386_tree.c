@@ -1346,6 +1346,61 @@ test_operand_relocations(void)
 	zc_obj_free(&obj);
 }
 
+/* Checks that @GOT of a label of the object names the label, as the linker makes one slot per symbol, and that @GOTOFF goes through the section. */
+static void
+test_local_got_relocations(void)
+{
+	static const char source[] =
+		"\t.data\n"
+		"\t.long 1\n"
+		".Lx:\t.long 2\n"
+		"loc:\t.long 3\n"
+		"\t.text\n"
+		"\tmovl .Lx@GOT(%ebx), %eax\n"
+		"\tmovl loc@GOT(%ebx), %eax\n"
+		"\tcall *.Lx@GOT(%ebx)\n"
+		"\tleal .Lx@GOTOFF(%ebx), %eax\n";
+	static const unsigned char expected_bytes[] = {
+		0x8b, 0x83, 0x00, 0x00, 0x00, 0x00,
+		0x8b, 0x83, 0x00, 0x00, 0x00, 0x00,
+		0xff, 0x93, 0x00, 0x00, 0x00, 0x00,
+		0x8d, 0x83, 0x04, 0x00, 0x00, 0x00
+	};
+	struct zc_obj obj;
+	struct zc_buf dump;
+	const struct zc_obj_section *text;
+	uint32_t text_index;
+	int status;
+	int dump_status;
+
+	/* Assembles the source and dumps the object with the independent reader. */
+	work_setup();
+	status = assemble_text("localgot.s", source, strlen(source), "localgot.o", &obj);
+	if (status != 0)
+		return;
+	dump_status = run_dump("localgot.o", NULL, &dump);
+	CHECK_I64(dump_status, 0);
+
+	/* The addend is in the field: none for the slots, and the offset of the label for the distance from the table. */
+	text_index = zc_obj_find_section(&obj, ".text");
+	CHECK(text_index != ZC_OBJ_NONE);
+	if (text_index != ZC_OBJ_NONE) {
+		text = zc_obj_section_at(&obj, text_index);
+		CHECK_U64(text->data.length, sizeof(expected_bytes));
+		if (text->data.length == sizeof(expected_bytes))
+			CHECK_MEM(text->data.data, expected_bytes, sizeof(expected_bytes));
+	}
+
+	/* The slots are those of the labels. */
+	CHECK(dump_has(&dump, "reloc .rel.text offset=0x2 type=R_386_GOT32(3) symbol=\".Lx\""));
+	CHECK(dump_has(&dump, "reloc .rel.text offset=0x8 type=R_386_GOT32(3) symbol=\"loc\""));
+	CHECK(dump_has(&dump, "reloc .rel.text offset=0xe type=R_386_GOT32(3) symbol=\".Lx\""));
+	CHECK(dump_has(&dump, "reloc .rel.text offset=0x14 type=R_386_GOTOFF(9) symbol=\".data\""));
+
+	zc_buf_free(&dump);
+	zc_obj_free(&obj);
+}
+
 /*
  * Checks the padding of sections: a code section is padded with the no-operation byte (90 in the instruction set
  * reference), a data section with zero bytes, and the alignment of the section is the largest asked.
@@ -1587,6 +1642,7 @@ main(void)
 	test_data_relocations();
 	test_refused_forms();
 	test_operand_relocations();
+	test_local_got_relocations();
 	test_padding();
 	test_code32_directive();
 	test_code16_directive();

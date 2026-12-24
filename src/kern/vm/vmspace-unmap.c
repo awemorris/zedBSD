@@ -1889,6 +1889,23 @@ vmspace_protect_locked(
 	}
 
 	/*
+	 * Counts the private file pages that stores now reach as written,
+	 * before an entry lets one through: the entry that notes a store may
+	 * go before a reclaim looks at it.  A copy-on-write page is left as
+	 * it is, since a store into it makes a copy.
+	 */
+	for (region = first; region != NULL && region->start < end;
+	     region = region->next) {
+		if (region->backing != VM_BACKING_FILE || (prot & HAL_SPACE_WRITE) == 0)
+			continue;
+		for (page = region->pages; page != NULL; page = page->next) {
+			if (page->private_page != NULL &&
+			    (page->flags & VM_MAPPING_COW) == 0)
+				vm_private_page_mark_dirty(page->private_page);
+		}
+	}
+
+	/*
 	 * Applies the new protection to every resident page.
 	 *
 	 * A small region that was accessible has its mapped pages changed in

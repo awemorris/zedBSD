@@ -4112,9 +4112,10 @@ browser_view_text_target(
 
 /*
  * Shows the text an input method is composing at the focused control's
- * caret, underlined, without changing its value (an empty text ends it):
- * begin and end are its cursor's byte offsets, -1 when hidden (the caret
- * is drawn at end, or at the text's end when hidden).
+ * caret, underlined, without changing its value; an editing host takes it
+ * into its document (editing.c).  An empty text ends it.  begin and end are
+ * its cursor's byte offsets, -1 when hidden (the caret is drawn at end, or
+ * at the text's end when hidden).
  */
 int
 browser_view_compose(

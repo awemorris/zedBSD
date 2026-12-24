@@ -983,6 +983,12 @@ retry_lookup:
 	object->registry_generation = ++object_registry_generation;
 	vm_object_cache_mark_used_locked(object);
 
+	/* Takes over the barrier that the file's last object still owed. */
+	if (inode->i_vm_unsettled != 0) {
+		object->unsettled = 1;
+		inode->i_vm_unsettled = 0;
+	}
+
 	/* Publishes the new object with the inode's current end of file. */
 	vm_object_initialize_eof_locked(object, inode);
 	if (cache_only) {
@@ -1361,6 +1367,7 @@ vm_object_unlink_locked(
 	struct vm_object *object)
 {
 	struct vm_object **link;
+	unsigned long irq;
 	unsigned bucket;
 
 	/* Refuses to unlink an object that still owns work. */
@@ -1370,6 +1377,14 @@ vm_object_unlink_locked(
 	/* Reports an object the registry does not hold. */
 	if ((object->flags & VM_OBJECT_REGISTERED) == 0)
 		return 0;
+
+	/* Leaves the inode the barrier the object still owes, for the next object. */
+	irq = spin_lock_irqsave(&object->lock);
+
+	if (object->settled < object->unsettled)
+		object->inode->i_vm_unsettled = 1;
+
+	spin_unlock_irqrestore(&object->lock, irq);
 
 	/* Splices the object out of the registry list. */
 	if (object->previous != NULL)

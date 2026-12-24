@@ -1750,6 +1750,7 @@ apply_detached(
 	struct kwl_input_device *device,
 	const struct kwl_input_detached *detached)
 {
+	uint64_t now;
 	int retained;
 
 	/*
@@ -1776,8 +1777,10 @@ apply_detached(
 		}
 	}
 
-	/* Any other end closes the device. */
-	printf("KWL INPUT_CLOSED device=%s kind=%s reason=%s errno=%d\n", device->path, input_kind_name(device), input_reason_name(detached->reason), detached->error);
+	/* Any other end closes the device; the line says when, as a key's lines do. */
+	now = kwl_milliseconds();
+	printf("KWL INPUT_CLOSED device=%s kind=%s reason=%s errno=%d ms=%llu\n", device->path, input_kind_name(device),
+	    input_reason_name(detached->reason), detached->error, (unsigned long long)now);
 	if (device->fd >= 0)
 		kwl_io_input_close(server, device->fd);
 	input_retire(server, device);

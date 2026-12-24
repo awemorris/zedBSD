@@ -413,6 +413,10 @@ ligature_vertical_read(
 	/* The lookups of each feature record with that tag. */
 	for (index = 0; index < count; index++) {
 		record = feature_list + 2U + (size_t)index * 6U;
+
+		/* The list may name more records than the file holds. */
+		if (record + 6U > data->length)
+			return;
 		tag = (const unsigned char *)data->data + record;
 		if (memcmp(tag, wanted, 4U) != 0)
 			continue;

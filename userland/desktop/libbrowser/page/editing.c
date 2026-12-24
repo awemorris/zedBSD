@@ -20,14 +20,18 @@
  *
  * The page hears of what is composed and committed: a keydown of keyCode
  * 229 ("Process") and its keyup around it, compositionstart (with the
- * selected text), compositionupdate, at a commit beforeinput, textInput,
- * input and compositionend.  A press inside the host composed in ends the
- * composition.  The DOM takes the committed text only, at the commit (what
- * is composed is not put there yet).  The
- * composition ends once, with the text last told, when the focus leaves
- * the host, the view loses the focus, the page is put away or the host
- * stops being editable; a host taken out of the document, or one in a
- * document no longer shown, hears nothing.
+ * selected text), compositionupdate, beforeinput, then the DOM takes the
+ * text in place of what was composed before (of what was selected, the
+ * first time) with the input method's cursor, and input.  The composed
+ * text is in the DOM, underlined; beforeinput of a composition cannot be
+ * canceled.  A commit also offers textInput before the DOM, and ends in
+ * compositionend; no text ends the composing and takes the text out.  A
+ * press inside the host composed in ends the composition.  The composition
+ * ends once, with the text last told, which stays in the DOM, when the focus
+ * leaves the host, the view loses the focus, the page is put away or the
+ * host stops being editable; a host taken out of the document, or one in a
+ * document no longer shown, hears nothing.  An input method's deletion
+ * around the caret is an edit around what it composes.
  *
  * The document's selection (the prelude's selection.js) is where the input
  * method's caret is and what is painted: a press in an editing host moves
@@ -61,16 +65,25 @@
 /* An opacity that shows nothing (as the painting skips it). */
 #define EDITING_OPACITY_NONE	0.002f
 
+/* The units of an empty text, told where a text of none has no units of its own. */
+static const uint16_t editing_empty[1] = { 0 };
+
 static int editing_takes(struct page *page, const struct dom_element *host);
 static int editing_reachable(struct page *page, const struct dom_element *host);
 static int editing_key(struct page *page, const char *type);
-static int editing_compose(struct page *page, struct dom_element *host, const struct wb_units *composed);
+static int editing_compose(struct page *page, struct dom_element *host, const struct wb_units *composed, size_t begin, size_t cursor);
+static int editing_update(struct page *page, struct dom_element *host, const struct wb_units *composed, int first, size_t begin, size_t cursor);
+static int editing_select(struct page *page, struct dom_element *host);
+static int editing_offset(const char *text, int bytes, size_t length, size_t *units);
+static int editing_remove(struct page *page, struct dom_element *host, uint32_t before, uint32_t after);
+static int editing_input(struct page *page, struct dom_element *host, int edit, const uint16_t *data, size_t length, int composing);
 static int editing_commit(struct page *page, struct dom_element *host, const struct wb_units *committed);
 static int editing_told(struct page *page, struct dom_element *host, const struct wb_units *text);
 static int editing_before(struct page *page, struct dom_element *host, int edit, const struct wb_units *text, int composing, struct vm_cell *range, int *canceled);
 static int editing_insert(struct page *page, struct dom_element *host, const struct wb_units *text, int composing, int *stopped);
 static int editing_offer(struct page *page, struct dom_element *host, const struct wb_units *text, int *canceled);
 static int editing_change(struct page *page, struct dom_element *host, int edit, const struct wb_units *text, int composing);
+static int editing_commit_text(struct page *page, struct dom_element *host, const struct wb_units *text, int composing);
 static int editing_target(struct page *page, struct dom_element *host, int edit, struct vm_cell **range);
 static int editing_type(struct page *page, struct dom_element *host, int edit, const struct wb_units *text);
 static int editing_move_of(const char *key);
@@ -87,8 +100,8 @@ static struct dom_node *editing_child(struct dom_node *node, uint32_t offset);
 static void editing_finder(struct page *page, const struct layout_tree *tree, struct layout_finder *find);
 static void editing_clamp(const struct layout_tree *tree, const struct layout_finder *find, const struct dom_element *host, struct layout_rect *rect);
 static int editing_paint_caret(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *node, uint32_t offset);
-static int editing_paint_range(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *start, uint32_t start_offset, struct dom_node *end, uint32_t end_offset);
-static int editing_paint_text(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *node, size_t from, size_t to);
+static int editing_paint_range(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *start, uint32_t start_offset, struct dom_node *end, uint32_t end_offset, int underline);
+static int editing_paint_text(struct page *page, struct paint_list *list, const struct layout_tree *tree, struct dom_node *node, size_t from, size_t to, int underline);
 static const struct layout_box *editing_box_lookup(void *context, const struct dom_node *node);
 static const struct layout_box *editing_page_lookup(void *context, const struct dom_node *node);
 
@@ -131,16 +144,22 @@ page_editing_host(
 }
 
 /*
- * Tells the page the text an input method composes in the focused editing
- * host (an empty text ends the composition); nothing without a host.
+ * Puts the text an input method composes into the focused editing host (an
+ * empty text ends the composition); begin and cursor are the byte offsets of
+ * its cursor, begin -1 when it is a caret and cursor -1 at the text's end.
+ * Nothing without a host.
  */
 int
 page_editing_compose(
 	struct page *page,
-	const char *text)
+	const char *text,
+	int begin,
+	int cursor)
 {
 	struct dom_element *host;
 	struct wb_units composed;
+	size_t from;
+	size_t to;
 	int differs;
 	int same;
 	int error;
@@ -157,13 +176,23 @@ page_editing_compose(
 		return error;
 	}
 
-	/* Nothing composed and nothing to compose is no key at all, and neither is a text told already (only its cursor moved). */
+	/* The cursor in units: at the end when it is hidden or past it, and the chosen part from its start to it. */
+	error = editing_offset(text, cursor, composed.length, &to);
+	from = to;
+	if (error == 0 && begin >= 0)
+		error = editing_offset(text, begin, composed.length, &from);
+	if (error != 0) {
+		wb_units_release(&composed);
+		return error;
+	}
+
+	/* Nothing composed and nothing to compose is no key at all, and neither is the text told already with its cursor where it is. */
 	same = 0;
 	if (page->editing.composing && composed.length == page->editing.composed.length) {
 		differs = 0;
 		if (composed.length != 0)
 			differs = memcmp(composed.data, page->editing.composed.data, composed.length * sizeof(uint16_t));
-		if (differs == 0)
+		if (differs == 0 && from == page->editing.cursor_begin && to == page->editing.cursor)
 			same = 1;
 	}
 	if (same || (composed.length == 0 && !page->editing.composing)) {
@@ -179,7 +208,7 @@ page_editing_compose(
 	}
 	error = editing_key(page, "keydown");
 	if (error == 0)
-		error = editing_compose(page, host, &composed);
+		error = editing_compose(page, host, &composed, from, to);
 	if (error == 0)
 		error = editing_key(page, "keyup");
 	vm_heap_remove_root(page->heap, (struct vm_cell **)&host);
@@ -188,6 +217,39 @@ page_editing_compose(
 		return error;
 
 	/* Succeeded: the page heard of the text. */
+	return 0;
+}
+
+/*
+ * Deletes before and after bytes of UTF-8 around the caret of the focused
+ * editing host for an input method, around what it composes: an edit the page
+ * hears of, and can cancel unless the input method composes.  Nothing without
+ * a host.
+ */
+int
+page_editing_delete(
+	struct page *page,
+	uint32_t before,
+	uint32_t after)
+{
+	struct dom_element *host;
+	int error;
+
+	/* Only an editing host takes it. */
+	host = page_editing_host(page);
+	if (host == NULL)
+		return 0;
+
+	/* The edit, while the host is kept alive across the page's listeners. */
+	error = vm_heap_add_root(page->heap, (struct vm_cell **)&host);
+	if (error != 0)
+		return error;
+	error = editing_remove(page, host, before, after);
+	vm_heap_remove_root(page->heap, (struct vm_cell **)&host);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text is out, or the page kept it. */
 	return 0;
 }
 
@@ -369,6 +431,8 @@ page_editing_end(
 
 	/* A host that hears nothing (gone, or in a document no longer shown). */
 	reachable = editing_reachable(page, host);
+	if (reachable)
+		bind_composition_clear(page_input_window(page, &host->node));
 	if (how == PAGE_EDITING_DROP || !reachable) {
 		wb_units_clear(&page->editing.composed);
 		return 0;
@@ -580,9 +644,10 @@ page_editing_place(
 }
 
 /*
- * Adds to a display list just made of a document the highlight of its
- * selected text, or the caret of a selection collapsed in the focused
- * editing host, while the view has its program's focus.
+ * Adds to a display list just made of a document the line under the text an
+ * input method composes in it, and the highlight of its selected text, or the
+ * caret of a selection collapsed in the focused editing host, while the view
+ * has its program's focus.
  */
 int
 page_paint_editing(
@@ -611,6 +676,16 @@ page_paint_editing(
 	if (!page->window_focused)
 		return 0;
 
+	/* The line under what is composed. */
+	if (page->editing.composing) {
+		found = bind_composition_points(window, &start, &start_offset, &end, &end_offset);
+		if (found) {
+			error = editing_paint_range(page, list, tree, start, start_offset, end, end_offset, 1);
+			if (error != 0)
+				return error;
+		}
+	}
+
 	/* The selection of the document. */
 	found = bind_selection_points(window, &start, &start_offset, &end, &end_offset, &backward);
 	if (!found)
@@ -621,7 +696,7 @@ page_paint_editing(
 	if (start == end && start_offset == end_offset) {
 		error = editing_paint_caret(page, list, tree, start, start_offset);
 	} else {
-		error = editing_paint_range(page, list, tree, start, start_offset, end, end_offset);
+		error = editing_paint_range(page, list, tree, start, start_offset, end, end_offset, 0);
 	}
 	if (error != 0)
 		return error;
@@ -1011,7 +1086,7 @@ editing_paint_caret(
 	return 0;
 }
 
-/* Highlights the text of a range from its start to its end point. */
+/* Highlights the text of a range from its start to its end point, or with underline draws a line under it. */
 static int
 editing_paint_range(
 	struct page *page,
@@ -1020,7 +1095,8 @@ editing_paint_range(
 	struct dom_node *start,
 	uint32_t start_offset,
 	struct dom_node *end,
-	uint32_t end_offset)
+	uint32_t end_offset,
+	int underline)
 {
 	struct dom_node *node;
 	struct dom_node *stop;
@@ -1059,7 +1135,7 @@ editing_paint_range(
 			to = ((const struct dom_character_data *)node)->data.length;
 			if (node == end)
 				to = end_offset;
-			error = editing_paint_text(page, list, tree, node, from, to);
+			error = editing_paint_text(page, list, tree, node, from, to, underline);
 			if (error != 0)
 				return error;
 			texts++;
@@ -1073,7 +1149,7 @@ editing_paint_range(
 	return 0;
 }
 
-/* Highlights a part of a text node, one rectangle a line, cut as its box is, when it is seen. */
+/* Highlights a part of a text node, one rectangle a line, or draws a line a pixel high at its foot, cut as its box is, when it is seen. */
 static int
 editing_paint_text(
 	struct page *page,
@@ -1081,7 +1157,8 @@ editing_paint_text(
 	const struct layout_tree *tree,
 	struct dom_node *node,
 	size_t from,
-	size_t to)
+	size_t to,
+	int underline)
 {
 	struct layout_rect local[EDITING_LINES];
 	struct layout_rect *rects;
@@ -1125,8 +1202,12 @@ editing_paint_text(
 		error = paint_around_begin(list, tree, box, 1, &around);
 	if (count != 0 && error == 0) {
 		first = list->items.count;
-		for (index = 0; index < count && error == 0; index++)
-			error = paint_add_rect(list, rects[index].x, rects[index].y, rects[index].width, rects[index].height, EDITING_SELECTION_COLOR);
+		for (index = 0; index < count && error == 0; index++) {
+			if (underline)
+				error = paint_add_rect(list, rects[index].x, rects[index].y + rects[index].height - LAYOUT_UNIT, rects[index].width, LAYOUT_UNIT, box->style->color);
+			else
+				error = paint_add_rect(list, rects[index].x, rects[index].y, rects[index].width, rects[index].height, EDITING_SELECTION_COLOR);
+		}
 		pin = layout_pin_of(tree, box);
 		paint_pin_items(list, first, pin);
 		if (error == 0)
@@ -1168,9 +1249,12 @@ static int
 editing_compose(
 	struct page *page,
 	struct dom_element *host,
-	const struct wb_units *composed)
+	const struct wb_units *composed,
+	size_t begin,
+	size_t cursor)
 {
 	struct wb_units selected;
+	int first;
 	int takes;
 	int error;
 
@@ -1179,21 +1263,13 @@ editing_compose(
 	if (!takes)
 		return 0;
 
-	/* No text ends the composing: the page hears that it is empty, and that it ended. */
-	if (composed->length == 0) {
-		if (!page->editing.composing)
-			return 0;
-		error = editing_told(page, host, composed);
-		if (error != 0)
-			return error;
-		error = page_editing_end(page, PAGE_EDITING_OVER);
-		if (error != 0)
-			return error;
+	/* Nothing composed and nothing to compose. */
+	first = !page->editing.composing;
+	if (composed->length == 0 && first)
 		return 0;
-	}
 
 	/* The first text starts a composition; from now on the page is owed its end. */
-	if (!page->editing.composing) {
+	if (first) {
 		/* compositionstart tells what the composition is to replace. */
 		wb_units_init(&selected);
 		error = editing_selected(page, host, &selected);
@@ -1213,12 +1289,218 @@ editing_compose(
 			return 0;
 	}
 
-	/* The text composed now. */
-	error = editing_told(page, host, composed);
+	/* The text composed now, and where its cursor is; what was composed is selected while it is replaced, as the browsers have it. */
+	page->editing.cursor_begin = begin;
+	page->editing.cursor = cursor;
+	error = 0;
+	if (!first)
+		error = editing_select(page, host);
+	if (error == 0)
+		error = editing_told(page, host, composed);
+	if (error != 0)
+		return error;
+	takes = editing_takes(page, host);
+	if (!takes || !page->editing.composing)
+		return 0;
+
+	/* It goes into the DOM. */
+	error = editing_update(page, host, composed, first, begin, cursor);
 	if (error != 0)
 		return error;
 
+	/* No text ends the composing. */
+	if (composed->length == 0) {
+		error = page_editing_end(page, PAGE_EDITING_OVER);
+		if (error != 0)
+			return error;
+	}
+
 	/* Succeeded: the page heard of the composition. */
+	return 0;
+}
+
+/*
+ * Puts composed text into a host's DOM in place of what was composed (first:
+ * of what is selected): beforeinput, the DOM, textInput for no text, which
+ * takes it out, and input.  Nothing is told where the selection is not the
+ * host's.
+ */
+static int
+editing_update(
+	struct page *page,
+	struct dom_element *host,
+	const struct wb_units *composed,
+	int first,
+	size_t begin,
+	size_t cursor)
+{
+	struct bind_window *window;
+	struct vm_cell *range;
+	const uint16_t *data;
+	int canceled;
+	int found;
+	int changed;
+	int takes;
+	int error;
+
+	/* The range replaced, kept alive across the listeners. */
+	window = page_input_window(page, &host->node);
+	range = NULL;
+	error = vm_heap_add_root(page->heap, &range);
+	if (error != 0)
+		return error;
+	error = bind_editing_composing_target(window, &host->node, first, &range);
+
+	/* beforeinput, which a composition cannot cancel. */
+	found = range != NULL;
+	if (error == 0 && found)
+		error = editing_before(page, host, BIND_EDIT_INSERT, composed, 1, range, &canceled);
+	vm_heap_remove_root(page->heap, &range);
+	if (error != 0)
+		return error;
+	if (!found)
+		return 0;
+	takes = editing_takes(page, host);
+	if (!takes || !page->editing.composing)
+		return 0;
+
+	/* The DOM, with the cursor. */
+	data = composed->data;
+	if (composed->length == 0)
+		data = editing_empty;
+	error = bind_editing_compose(window, &host->node, data, composed->length, begin, cursor, 0, &changed);
+	if (error != 0)
+		return error;
+	if (!changed)
+		return 0;
+
+	/* A text taken out is offered as an empty one, and input carries none then. */
+	if (composed->length == 0) {
+		error = editing_offer(page, host, composed, &canceled);
+		if (error != 0)
+			return error;
+		takes = editing_takes(page, host);
+		if (!takes || !page->editing.composing)
+			return 0;
+		data = NULL;
+	}
+	error = editing_input(page, host, BIND_EDIT_INSERT, data, composed->length, 1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the DOM holds the composed text. */
+	return 0;
+}
+
+/* Selects what an input method composes in a host, which is about to be replaced. */
+static int
+editing_select(
+	struct page *page,
+	struct dom_element *host)
+{
+	struct vm_cell *range;
+	int error;
+
+	/* The range given is not needed here. */
+	range = NULL;
+	error = vm_heap_add_root(page->heap, &range);
+	if (error != 0)
+		return error;
+	error = bind_editing_composing_target(page_input_window(page, &host->node), &host->node, 0, &range);
+	vm_heap_remove_root(page->heap, &range);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the composed text is selected. */
+	return 0;
+}
+
+/* Gives a byte offset of an input method's text in UTF-16 units, of at most length: the end when it is hidden or past the text. */
+static int
+editing_offset(
+	const char *text,
+	int bytes,
+	size_t length,
+	size_t *units)
+{
+	struct wb_units before;
+	size_t size;
+	int error;
+
+	/* The end. */
+	*units = length;
+	size = strlen(text);
+	if (bytes < 0 || (size_t)bytes > size)
+		return 0;
+
+	/* As many units as the bytes before it make. */
+	wb_units_init(&before);
+	error = wb_utf8_to_units((const unsigned char *)text, (size_t)bytes, &before);
+	if (error == 0 && before.length < length)
+		*units = before.length;
+	wb_units_release(&before);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the offset in units. */
+	return 0;
+}
+
+/* Carries out an input method's deletion around the caret of a host (page_editing_delete). */
+static int
+editing_remove(
+	struct page *page,
+	struct dom_element *host,
+	uint32_t before,
+	uint32_t after)
+{
+	struct bind_window *window;
+	struct vm_cell *range;
+	int edit;
+	int composing;
+	int canceled;
+	int found;
+	int changed;
+	int takes;
+	int error;
+
+	/* What it reaches, kept alive across the listeners. */
+	window = page_input_window(page, &host->node);
+	composing = page->editing.composing;
+	range = NULL;
+	error = vm_heap_add_root(page->heap, &range);
+	if (error != 0)
+		return error;
+	error = bind_editing_around(window, &host->node, before, after, composing, &range);
+
+	/* beforeinput: of what follows the caret when only that is asked for. */
+	edit = BIND_EDIT_BACKWARD;
+	if (before == 0U && after != 0U)
+		edit = BIND_EDIT_FORWARD;
+	found = range != NULL;
+	canceled = 0;
+	if (error == 0 && found)
+		error = editing_before(page, host, edit, NULL, composing, range, &canceled);
+	vm_heap_remove_root(page->heap, &range);
+	if (error != 0)
+		return error;
+	if (!found || canceled)
+		return 0;
+	takes = editing_takes(page, host);
+	if (!takes || composing != page->editing.composing)
+		return 0;
+
+	/* The DOM and input. */
+	error = bind_editing_remove_around(window, &host->node, before, after, composing, &changed);
+	if (error != 0)
+		return error;
+	if (!changed)
+		return 0;
+	error = editing_input(page, host, edit, NULL, 0, composing);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the text around the caret is out. */
 	return 0;
 }
 
@@ -1242,7 +1524,9 @@ editing_commit(
 	/* The last text of a composition is told as composed, unchanged or not, as in Chromium. */
 	composing = page->editing.composing;
 	if (composing) {
-		error = editing_told(page, host, committed);
+		error = editing_select(page, host);
+		if (error == 0)
+			error = editing_told(page, host, committed);
 		if (error != 0)
 			return error;
 		takes = editing_takes(page, host);
@@ -1323,7 +1607,10 @@ editing_insert(
 	error = vm_heap_add_root(page->heap, &range);
 	if (error != 0)
 		return error;
-	error = editing_target(page, host, BIND_EDIT_INSERT, &range);
+	if (composing)
+		error = bind_editing_composing_target(page_input_window(page, &host->node), &host->node, 0, &range);
+	else
+		error = editing_target(page, host, BIND_EDIT_INSERT, &range);
 
 	/* beforeinput. */
 	canceled = 0;
@@ -1349,7 +1636,7 @@ editing_insert(
 	takes = editing_takes(page, host);
 	if (canceled || !takes || (composing && !page->editing.composing))
 		return 0;
-	error = editing_change(page, host, BIND_EDIT_INSERT, text, composing);
+	error = editing_commit_text(page, host, text, composing);
 	if (error != 0)
 		return error;
 
@@ -1466,6 +1753,8 @@ editing_before(
 	if (edit == BIND_EDIT_INSERT) {
 		input.data = text->data;
 		input.length = text->length;
+		if (text->length == 0)
+			input.data = editing_empty;
 	}
 	input.composing = composing;
 	input.cancelable = !composing;
@@ -1489,6 +1778,7 @@ editing_offer(
 	int *canceled)
 {
 	struct bind_window *window;
+	const uint16_t *data;
 	int skipped;
 	int error;
 
@@ -1500,7 +1790,10 @@ editing_offer(
 		return 0;
 
 	/* The event. */
-	error = bind_fire_text_event(window, &host->node, text->data, text->length, canceled);
+	data = text->data;
+	if (text->length == 0)
+		data = editing_empty;
+	error = bind_fire_text_event(window, &host->node, data, text->length, canceled);
 	if (error != 0)
 		return error;
 
@@ -1517,13 +1810,10 @@ editing_change(
 	const struct wb_units *text,
 	int composing)
 {
-	struct bind_input input;
 	struct bind_window *window;
 	const uint16_t *data;
 	size_t length;
 	int changed;
-	int canceled;
-	int skipped;
 	int error;
 
 	/* The text of an insert. */
@@ -1542,7 +1832,70 @@ editing_change(
 	if (!changed)
 		return 0;
 
-	/* input, which cannot be canceled; with nobody to hear it, the jobs the change left are run here. */
+	/* input. */
+	error = editing_input(page, host, edit, data, length, composing);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page heard of the change. */
+	return 0;
+}
+
+/* Puts a committed text into a host's DOM: in place of what was composed, or of what is selected. */
+static int
+editing_commit_text(
+	struct page *page,
+	struct dom_element *host,
+	const struct wb_units *text,
+	int composing)
+{
+	const uint16_t *data;
+	int changed;
+	int error;
+
+	/* Outside a composition it goes in as typed. */
+	if (!composing) {
+		error = editing_change(page, host, BIND_EDIT_INSERT, text, 0);
+		return error;
+	}
+
+	/* The composed text becomes it, the caret after it. */
+	data = text->data;
+	if (text->length == 0)
+		data = editing_empty;
+	error = bind_editing_compose(page_input_window(page, &host->node), &host->node, data, text->length, text->length, text->length, 1, &changed);
+	if (error != 0)
+		return error;
+	if (!changed)
+		return 0;
+
+	/* input. */
+	error = editing_input(page, host, BIND_EDIT_INSERT, data, text->length, 1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page heard of the change. */
+	return 0;
+}
+
+/* Tells the page of an edit made (input, which cannot be canceled); with nobody to hear it, the jobs the change left are run here. */
+static int
+editing_input(
+	struct page *page,
+	struct dom_element *host,
+	int edit,
+	const uint16_t *data,
+	size_t length,
+	int composing)
+{
+	struct bind_input input;
+	struct bind_window *window;
+	int canceled;
+	int skipped;
+	int error;
+
+	/* Nobody to hear it. */
+	window = page_input_window(page, &host->node);
 	skipped = bind_event_skip(window, &host->node, "input");
 	if (skipped) {
 		error = bind_checkpoint(window);
@@ -1550,6 +1903,8 @@ editing_change(
 			return error;
 		return 0;
 	}
+
+	/* The event. */
 	memset(&input, 0, sizeof(input));
 	input.type = "input";
 	input.input_type = editing_input_type(edit, composing);
@@ -1560,7 +1915,7 @@ editing_change(
 	if (error != 0)
 		return error;
 
-	/* Succeeded: the page heard of the change. */
+	/* Succeeded: the page heard of the edit. */
 	return 0;
 }
 
