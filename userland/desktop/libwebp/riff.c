@@ -13,6 +13,7 @@
 #include "riff.h"
 
 #include <errno.h>
+#include <string.h>
 
 /* The size of the RIFF header: "RIFF", File Size and "WEBP" (RFC 9649 2.4). */
 #define RIFF_HEADER_SIZE		12U
@@ -23,12 +24,6 @@
 /* The payload size of the VP8X chunk (RFC 9649 2.7, Figure 7). */
 #define VP8X_PAYLOAD_SIZE		10U
 
-/*
- * What the chunks of an extended file add up to before any optional chunk:
- * "WEBP" (4 bytes) and the whole VP8X chunk (8 plus 10 bytes).
- */
-#define EXTENDED_BASE_SIZE		22U
-
 /* The bytes a lossy frame's header takes: the tag, the start code and the size (RFC 6386 9.1). */
 #define VP8_HEADER_SIZE			10U
 
@@ -38,40 +33,159 @@
 /* The signature byte that starts a lossless stream (RFC 9649 3.4). */
 #define VP8L_SIGNATURE			0x2fU
 
+/* The least File Size a file may give: "WEBP" and one chunk header (RFC 9649 2.3, 2.4). */
+#define RIFF_FILE_SIZE_MIN		12U
+
+/* The highest version of a lossy frame the decoder shows (RFC 6386 9.1). */
+#define VP8_VERSION_MAX			3U
+
+/* The 14 bits a lossy frame's width or height takes; the 2 bits above are its scale (RFC 6386 9.1). */
+#define VP8_SIDE_MASK			0x3fffU
+
 /*
- * Where the parse stands: the bytes it may use and how far it has gone.
- *
- * It lives in the one call of webpc_riff_parse that makes it.
- *
- *   data       The caller's bytes.
- *   size       How many of them the parse may use: the data's size, cut
- *              to File Size + 8 when the RIFF header says the file ends
- *              before the data does.
- *   pos        The next byte to read, never past size.
- *   have_riff  1 when the data starts with a RIFF header.
- *   riff_size  The File Size field (valid when have_riff is 1).
- *   complete   1 when the data is the whole file.
+ * The kinds of chunk the walk tells apart; every chunk it has no use for is
+ * one of the others.
  */
-struct riff_state {
+enum riff_kind {
+	RIFF_CHUNK_OTHER = 0,
+	RIFF_CHUNK_VP8X,
+	RIFF_CHUNK_ALPH,
+	RIFF_CHUNK_VP8,
+	RIFF_CHUNK_VP8L
+};
+
+/*
+ * Why the walk over the chunks ended.  NONE means it has not: the chunk
+ * just read lets the next one be read.
+ */
+enum riff_stop {
+	/* The walk goes on. */
+	RIFF_STOP_NONE = 0,
+
+	/* The bitstream was found. */
+	RIFF_STOP_IMAGE,
+
+	/* The VP8X chunk announces an animation, which needs nothing more. */
+	RIFF_STOP_ANIMATION,
+
+	/* The data ran out; a longer prefix of the file could tell more. */
+	RIFF_STOP_DATA_END,
+
+	/* File Size ran out before a bitstream; no further data can help. */
+	RIFF_STOP_FILE_END,
+
+	/* A chunk breaks the format. */
+	RIFF_STOP_BROKEN
+};
+
+/*
+ * The cursor of the walk over one file's chunks.  It borrows the data.
+ * next never passes size or end.
+ */
+struct riff_reader {
+	/* The file's first byte. */
 	const uint8_t *data;
+
+	/* The bytes of data that belong to the file (none past end). */
 	size_t size;
-	size_t pos;
-	int have_riff;
-	uint32_t riff_size;
-	int complete;
+
+	/* File Size + 8: where the last chunk ends at the latest. */
+	size_t end;
+
+	/* Where the header of the next chunk starts. */
+	size_t next;
+};
+
+/*
+ * One chunk as the reader saw it: facts only, with no verdict.  A field is
+ * meaningful when the flags before it say the header is there.
+ */
+struct riff_chunk {
+	/* Its 8 header bytes lie within File Size, and within the data. */
+	int header_in_file;
+	int header_held;
+
+	/* Its payload lies within File Size, and within the data. */
+	int payload_in_file;
+	int payload_held;
+
+	/* What it is, the payload, the size field and the payload bytes present. */
+	enum riff_kind kind;
+	const uint8_t *payload;
+	size_t declared;
+	size_t held;
+};
+
+/*
+ * Everything the walk learned about a file, from which its status is
+ * decided afterwards.  It points into the caller's data.
+ */
+struct riff_facts {
+	enum riff_stop stop;
+
+	/* The file starts with a RIFF header (else it is a bare bitstream). */
+	int riff;
+
+	/* A whole VP8X chunk was read, and what it says. */
+	int extended;
+	unsigned flags;
+	unsigned canvas_width;
+	unsigned canvas_height;
+
+	/* An ALPH chunk of an extended file was met, and its payload when whole. */
+	int alpha_seen;
+	const uint8_t *alpha;
+	size_t alpha_size;
+
+	/* The bitstream, when stop is RIFF_STOP_IMAGE. */
+	enum riff_kind image_kind;
+	const uint8_t *image;
+	size_t image_declared;
+	size_t image_held;
+};
+
+/*
+ * The fields of the first bytes of a bitstream, of either format.
+ */
+struct riff_frame {
+	/* 1 for a VP8L stream, 0 for a VP8 frame. */
+	int lossless;
+
+	/* The lossless signature byte, or the lossy start code, is right. */
+	int marker_ok;
+
+	unsigned version;
+	unsigned width;
+	unsigned height;
+
+	/* The lossless alpha_is_used bit. */
+	int alpha_is_used;
+
+	/* The lossy frame tag's frame type (1 for an interframe), show_frame and first partition size. */
+	unsigned interframe;
+	unsigned shown;
+	size_t first_size;
 };
 
 static int tag_is(const uint8_t *bytes, const char *tag);
-static int parse_riff_header(struct riff_state *state);
-static int parse_vp8x(struct riff_state *state, struct webpc_container *out);
-static int parse_optional_chunks(struct riff_state *state, struct webpc_container *out);
-static int parse_bitstream_chunk(struct riff_state *state, struct webpc_container *out, size_t *chunk_size);
-static int read_lossy_header(const struct riff_state *state, size_t chunk_size, unsigned *width, unsigned *height);
-static int read_lossless_header(const struct riff_state *state, unsigned *width, unsigned *height, int *has_alpha);
-static int soften(int error, const struct riff_state *state, struct webpc_container *out);
+static int riff_open(const uint8_t *data, size_t size, struct riff_reader *reader);
+static void riff_walk(struct riff_reader *reader, struct riff_facts *facts);
+static void riff_read_chunk(const struct riff_reader *reader, struct riff_chunk *chunk);
+static enum riff_kind riff_kind_of(const uint8_t *tag);
+static enum riff_stop riff_take_chunk(struct riff_facts *facts, const struct riff_chunk *chunk, int first);
+static enum riff_stop riff_take_vp8x(struct riff_facts *facts, const struct riff_chunk *chunk);
+static enum riff_stop riff_skip_chunk(struct riff_reader *reader, const struct riff_chunk *chunk);
+static void riff_take_bare(const uint8_t *data, size_t size, struct riff_facts *facts);
+static int riff_decide(const struct riff_facts *facts, int complete, struct webpc_container *out);
+static int riff_decide_image(const struct riff_facts *facts, int complete, struct webpc_container *out);
+static void riff_read_frame(const uint8_t *stream, int lossless, struct riff_frame *frame);
+static int riff_frame_is_valid(const struct riff_frame *frame, size_t frame_size, int size_known);
 
 /*
- * Parses a file's container.
+ * Parses a file's container, as riff.h describes.
+ *
+ * The chunks are read in order, as far as the data and File Size allow, and
+ * the facts found decide the result at the end.
  */
 int
 webpc_riff_parse(
@@ -80,113 +194,39 @@ webpc_riff_parse(
 	int complete,
 	struct webpc_container *out)
 {
-	struct riff_state state;
-	size_t chunk_size;
-	unsigned width;
-	unsigned height;
-	int has_alpha;
+	struct riff_reader reader;
+	struct riff_facts facts;
+	int riff;
 	int error;
 
-	/* Clears the answer so every field has a meaning on every path. */
-	out->format = WEBPC_FORMAT_UNDEFINED;
-	out->width = 0;
-	out->height = 0;
-	out->has_alpha = 0;
-	out->has_animation = 0;
-	out->extended = 0;
-	out->bitstream = NULL;
-	out->bitstream_size = 0;
-	out->available_size = 0;
-	out->alpha = NULL;
-	out->alpha_size = 0;
+	/* Clears what is handed over and what is collected. */
+	memset(out, 0, sizeof(*out));
+	memset(&facts, 0, sizeof(facts));
 
-	/* Starts the parse at the first byte, with all the data usable. */
-	state.data = data;
-	state.size = size;
-	state.pos = 0;
-	state.have_riff = 0;
-	state.riff_size = 0;
-	state.complete = complete;
-
-	/* Step 1: a file shorter than a RIFF header cannot be read, whatever it is. */
+	/* Too few bytes for a RIFF header say nothing yet. */
 	if (size < RIFF_HEADER_SIZE)
 		return ENOBUFS;
 
-	/* Step 2: the RIFF header, when there is one. */
-	error = parse_riff_header(&state);
-	if (error != 0)
-		return error;
-
-	/* Step 3: the VP8X chunk, when there is one. */
-	error = parse_vp8x(&state, out);
-	if (error != 0)
-		return error;
-
-	/* An animation is not read further: the decoding layer refuses it. */
-	if (out->has_animation != 0)
-		return 0;
-
-	/* Step 4: a tag has to follow; a file still arriving is reported by its VP8X chunk. */
-	if (state.size - state.pos < 4U) {
-		error = soften(ENOBUFS, &state, out);
-		return error;
-	}
-
-	/* Step 5: the chunks of an extended file that come before the bitstream. */
-	if (out->extended != 0) {
-		error = parse_optional_chunks(&state, out);
-		if (error != 0) {
-			error = soften(error, &state, out);
+	/* Reads the chunks of a RIFF file, or takes the data as a bare bitstream. */
+	riff = tag_is(data, "RIFF");
+	if (riff) {
+		error = riff_open(data, size, &reader);
+		if (error != 0)
 			return error;
-		}
-	}
 
-	/* Step 6: the bitstream chunk, or a bare bitstream. */
-	error = parse_bitstream_chunk(&state, out, &chunk_size);
-	if (error != 0) {
-		error = soften(error, &state, out);
-		return error;
-	}
-
-	/* Step 7: the bitstream's own header gives the size of the image. */
-	width = 0;
-	height = 0;
-	has_alpha = out->has_alpha;
-	if (out->format == WEBPC_FORMAT_LOSSY)
-		error = read_lossy_header(&state, chunk_size, &width, &height);
-	else
-		error = read_lossless_header(&state, &width, &height, &has_alpha);
-	if (error != 0) {
-		error = soften(error, &state, out);
-		return error;
-	}
-
-	/* Step 8: the canvas of an extended file is the bitstream's size. */
-	if (out->extended != 0) {
-		/* The canvas must be exactly as wide and as high as the bitstream's image. */
-		if (out->width != width)
-			return EINVAL;
-		if (out->height != height)
-			return EINVAL;
+		/* Collects the facts chunk by chunk. */
+		facts.riff = 1;
+		riff_walk(&reader, &facts);
 	} else {
-		out->width = width;
-		out->height = height;
+		riff_take_bare(data, size, &facts);
 	}
 
-	/* A lossless stream's alpha_is_used bit replaces the VP8X flag. */
-	if (out->format == WEBPC_FORMAT_LOSSLESS)
-		out->has_alpha = has_alpha;
+	/* Turns the facts into the result. */
+	error = riff_decide(&facts, complete, out);
+	if (error != 0)
+		return error;
 
-	/* An ALPH chunk makes the image have alpha whatever the flags said. */
-	if (out->alpha != NULL)
-		out->has_alpha = 1;
-
-	/* Hands over where the bitstream is and how much of it the data holds. */
-	out->bitstream = state.data + state.pos;
-	out->bitstream_size = chunk_size;
-	out->available_size = state.size - state.pos;
-
-	/* Succeeded: the container's parts are found. */
+	/* Succeeded: out describes the file. */
 	return 0;
 }
 
@@ -209,473 +249,535 @@ tag_is(
 }
 
 /*
- * Reads the RIFF header when the data starts with "RIFF" (step 2): the
- * "WEBP" form type, File Size, and the cut of the usable data to File Size
- * plus 8.  The caller has checked that 12 bytes are there.
+ * Checks the RIFF header of a file of at least 12 bytes and places the
+ * reader at the first chunk.
  *
- * Values referenced: RFC 9649 2.4 (the RIFF header: "RIFF", File Size as a
- * 32-bit little-endian value, "WEBP"; File Size covers everything after
- * its own field, so the file is File Size + 8 bytes long, and bytes after
- * that are not part of the file).
- *
- * Procedure referenced: libwebp 1.5.0 src/dec/webp_dec.c ParseHeadersInternal
- * and the parsers it calls (BSD-3-Clause), the order of the checks and the
- * statuses.
+ * Values referenced: RFC 9649 2.4 ("RIFF", File Size counted from offset
+ * 8 and at most 2^32 - 10, "WEBP"; bytes past File Size may be ignored).
  */
 static int
-parse_riff_header(
-	struct riff_state *state)
+riff_open(
+	const uint8_t *data,
+	size_t size,
+	struct riff_reader *reader)
 {
-	uint64_t whole_size;
-	uint32_t riff_size;
-	int is_riff;
-	int is_webp;
-
-	/* Data without the RIFF tag is parsed from its first byte. */
-	is_riff = tag_is(state->data, "RIFF");
-	if (!is_riff)
-		return 0;
+	uint32_t file_size;
+	int webp;
 
 	/* The form type must be "WEBP". */
-	is_webp = tag_is(state->data + 8, "WEBP");
-	if (!is_webp)
+	webp = tag_is(data + 8, "WEBP");
+	if (!webp)
 		return EINVAL;
 
-	/* File Size covers at least "WEBP" and one chunk header, and at most the format's limit. */
-	riff_size = webpc_le32(state->data + 4);
-	if (riff_size < RIFF_HEADER_SIZE)
-		return EINVAL;
-	if (riff_size > WEBPC_RIFF_SIZE_MAX)
+	/* File Size must hold "WEBP" and a chunk, and be one the format allows. */
+	file_size = webpc_le32(data + 4);
+	if (file_size < RIFF_FILE_SIZE_MIN || file_size > WEBPC_RIFF_SIZE_MAX)
 		return EINVAL;
 
-	/*
-	 * The whole file is File Size + 8 bytes, computed wide so a File Size
-	 * near 2^32 does not wrap.
-	 */
-	whole_size = (uint64_t)riff_size + 8U;
+	/* Bytes past the file's end are never looked at. */
+	reader->data = data;
+	reader->end = (size_t)file_size + 8U;
+	reader->size = size;
+	if (reader->size > reader->end)
+		reader->size = reader->end;
+	reader->next = RIFF_HEADER_SIZE;
 
-	/* Data meant to be the whole file must hold it; longer data is cut where the file ends. */
-	if (whole_size > (uint64_t)state->size) {
-		/* Refuses a file cut short when the data was meant to be all of it. */
-		if (state->complete != 0)
-			return ENOBUFS;
-	} else {
-		state->size = (size_t)whole_size;
-	}
-
-	/* Remembers the header and moves past it. */
-	state->have_riff = 1;
-	state->riff_size = riff_size;
-	state->pos = RIFF_HEADER_SIZE;
-
-	/* Succeeded: the parse continues after the RIFF header. */
+	/* Succeeded: the reader is at the first chunk. */
 	return 0;
 }
 
+/* Reads the chunks in order until one of them, or the end of the file or of the data, stops the walk. */
+static void
+riff_walk(
+	struct riff_reader *reader,
+	struct riff_facts *facts)
+{
+	struct riff_chunk chunk;
+	int first;
+
+	/* Every chunk passed over moves the cursor forward, so the walk ends. */
+	first = 1;
+	do {
+		/* Looks at the chunk and takes what it tells. */
+		riff_read_chunk(reader, &chunk);
+		facts->stop = riff_take_chunk(facts, &chunk, first);
+
+		/* Goes on to the next chunk unless this one stopped the walk. */
+		if (facts->stop == RIFF_STOP_NONE)
+			facts->stop = riff_skip_chunk(reader, &chunk);
+		first = 0;
+	} while (facts->stop == RIFF_STOP_NONE);
+}
+
 /*
- * Reads the VP8X chunk when one is next (step 3) and fills the canvas
- * size, the flags and the extended marker of out.
+ * Reports how much of the chunk at the cursor is there, without judging it.
  *
- * Values referenced: RFC 9649 2.7 Figure 7 (VP8X: the flag byte with
- * Animation 0x02, XMP 0x04, EXIF 0x08, Alpha 0x10, ICC 0x20; Canvas Width
- * Minus One and Canvas Height Minus One as 24-bit little-endian values at
- * payload bytes 4 and 7; the product of the canvas sides must fit in 32
- * bits).
- *
- * Procedure referenced: libwebp 1.5.0 src/dec/webp_dec.c ParseHeadersInternal
- * and the parsers it calls (BSD-3-Clause), the order of the checks and the
- * statuses.
+ * Procedure referenced: RFC 9649 2.3 (a FourCC, a 32-bit little-endian
+ * size, the payload).
  */
+static void
+riff_read_chunk(
+	const struct riff_reader *reader,
+	struct riff_chunk *chunk)
+{
+	const uint8_t *header;
+	size_t in_file;
+	size_t present;
+
+	/* Nothing is known until the header is found. */
+	memset(chunk, 0, sizeof(*chunk));
+
+	/* The header must lie within the file. */
+	in_file = reader->end - reader->next;
+	if (in_file < CHUNK_HEADER_SIZE)
+		return;
+	chunk->header_in_file = 1;
+
+	/* And within the data. */
+	present = reader->size - reader->next;
+	if (present < CHUNK_HEADER_SIZE)
+		return;
+	chunk->header_held = 1;
+
+	/* Takes the FourCC, the size field and where the payload starts. */
+	header = reader->data + reader->next;
+	chunk->kind = riff_kind_of(header);
+	chunk->declared = webpc_le32(header + 4);
+	chunk->payload = header + CHUNK_HEADER_SIZE;
+
+	/* Compares the size with what the file has left. */
+	in_file -= CHUNK_HEADER_SIZE;
+	if (chunk->declared <= WEBPC_CHUNK_SIZE_MAX && chunk->declared <= in_file)
+		chunk->payload_in_file = 1;
+
+	/* Counts the payload bytes the data holds. */
+	present -= CHUNK_HEADER_SIZE;
+	chunk->held = chunk->declared;
+	if (chunk->held > present)
+		chunk->held = present;
+	if (chunk->held == chunk->declared)
+		chunk->payload_held = 1;
+}
+
+/* Tells which kind of chunk a FourCC names. */
+static enum riff_kind
+riff_kind_of(
+	const uint8_t *tag)
+{
+	int match;
+
+	/* The chunk of the extended header. */
+	match = tag_is(tag, "VP8X");
+	if (match)
+		return RIFF_CHUNK_VP8X;
+
+	/* The transparency of a lossy image. */
+	match = tag_is(tag, "ALPH");
+	if (match)
+		return RIFF_CHUNK_ALPH;
+
+	/* The lossy bitstream. */
+	match = tag_is(tag, "VP8 ");
+	if (match)
+		return RIFF_CHUNK_VP8;
+
+	/* The lossless bitstream. */
+	match = tag_is(tag, "VP8L");
+	if (match)
+		return RIFF_CHUNK_VP8L;
+
+	/* A chunk the decoding has no use for. */
+	return RIFF_CHUNK_OTHER;
+}
+
+/*
+ * Records what one chunk says and reports whether it ends the walk.
+ *
+ * Procedure referenced: RFC 9649 2.7 and 2.7.1 (the VP8X chunk comes first,
+ * the chunks that rebuild the image are in order, unknown chunks are passed
+ * over).
+ */
+static enum riff_stop
+riff_take_chunk(
+	struct riff_facts *facts,
+	const struct riff_chunk *chunk,
+	int first)
+{
+	enum riff_stop stop;
+
+	/* No room is left in the file for another chunk. */
+	if (!chunk->header_in_file)
+		return RIFF_STOP_FILE_END;
+
+	/* The data ends before the header does. */
+	if (!chunk->header_held)
+		return RIFF_STOP_DATA_END;
+
+	/* A payload that passes the file's end is not a chunk of this file. */
+	if (!chunk->payload_in_file)
+		return RIFF_STOP_BROKEN;
+
+	/* Takes what this kind of chunk tells. */
+	switch (chunk->kind) {
+	case RIFF_CHUNK_VP8X:
+		/* The extended header is only allowed in front of everything. */
+		if (!first)
+			return RIFF_STOP_BROKEN;
+		stop = riff_take_vp8x(facts, chunk);
+		return stop;
+	case RIFF_CHUNK_ALPH:
+		/* A simple file has no alpha chunk; it is passed over there. */
+		if (!facts->extended)
+			break;
+
+		/* The last whole one is the one kept. */
+		facts->alpha_seen = 1;
+		if (chunk->payload_held) {
+			facts->alpha = chunk->payload;
+			facts->alpha_size = chunk->declared;
+		}
+		break;
+	case RIFF_CHUNK_VP8:
+	case RIFF_CHUNK_VP8L:
+		/* The bitstream ends the search, whether or not it is all there. */
+		facts->image_kind = chunk->kind;
+		facts->image = chunk->payload;
+		facts->image_declared = chunk->declared;
+		facts->image_held = chunk->held;
+		return RIFF_STOP_IMAGE;
+	default:
+		break;
+	}
+
+	/* The next chunk may tell more. */
+	return RIFF_STOP_NONE;
+}
+
+/*
+ * Reads the flags and the canvas of the VP8X chunk.
+ *
+ * Values referenced: RFC 9649 2.7, Figure 7 (a byte of flags, 24 reserved
+ * bits, the canvas width minus one and height minus one in 24 bits each;
+ * the product of the two sides is at most 2^32 - 1).
+ */
+static enum riff_stop
+riff_take_vp8x(
+	struct riff_facts *facts,
+	const struct riff_chunk *chunk)
+{
+	unsigned width;
+	unsigned height;
+
+	/* The payload has one fixed size. */
+	if (chunk->declared != VP8X_PAYLOAD_SIZE)
+		return RIFF_STOP_BROKEN;
+
+	/* All of it is needed. */
+	if (!chunk->payload_held)
+		return RIFF_STOP_DATA_END;
+
+	/* The canvas must not have 2^32 pixels or more. */
+	width = (unsigned)webpc_le24(chunk->payload + 4) + 1U;
+	height = (unsigned)webpc_le24(chunk->payload + 7) + 1U;
+	if (height > WEBPC_CANVAS_AREA_MAX / width)
+		return RIFF_STOP_BROKEN;
+
+	/* Records that the file is extended and what the chunk says. */
+	facts->extended = 1;
+	facts->flags = chunk->payload[0];
+	facts->canvas_width = width;
+	facts->canvas_height = height;
+
+	/* An animation is described by its canvas alone. */
+	if ((facts->flags & WEBPC_VP8X_ANIMATION) != 0U)
+		return RIFF_STOP_ANIMATION;
+
+	/* The image and its companions follow. */
+	return RIFF_STOP_NONE;
+}
+
+/*
+ * Moves the cursor to the chunk after a passed one, or reports why there is
+ * none to read.
+ *
+ * Procedure referenced: RFC 9649 2.3 (a payload of an odd size is followed
+ * by one byte of padding).
+ */
+static enum riff_stop
+riff_skip_chunk(
+	struct riff_reader *reader,
+	const struct riff_chunk *chunk)
+{
+	size_t length;
+	size_t in_file;
+
+	/* The bytes from this header to the next; the sum fits since the payload fits the file. */
+	length = CHUNK_HEADER_SIZE + chunk->declared + (chunk->declared & 1U);
+
+	/* With no room in the file for another header, more data cannot help. */
+	in_file = reader->end - reader->next;
+	if (length > in_file || in_file - length < CHUNK_HEADER_SIZE)
+		return RIFF_STOP_FILE_END;
+
+	/* The next header is past the data. */
+	if (length > reader->size - reader->next)
+		return RIFF_STOP_DATA_END;
+
+	/* Steps over the chunk. */
+	reader->next += length;
+	return RIFF_STOP_NONE;
+}
+
+/*
+ * Takes data without a RIFF header as the bitstream itself.
+ *
+ * Procedure referenced: RFC 9649 3.4 (a lossless stream starts with 0x2f)
+ * and RFC 6386 9.1 (the lowest bit of a key frame's first byte is 0, which
+ * 0x2f's is not).
+ */
+static void
+riff_take_bare(
+	const uint8_t *data,
+	size_t size,
+	struct riff_facts *facts)
+{
+	int vp8x;
+
+	/* An extended header needs the RIFF header around it. */
+	vp8x = tag_is(data, "VP8X");
+	if (vp8x) {
+		facts->stop = RIFF_STOP_BROKEN;
+		return;
+	}
+
+	/* The first byte tells the format apart. */
+	facts->image_kind = RIFF_CHUNK_VP8;
+	if (data[0] == VP8L_SIGNATURE)
+		facts->image_kind = RIFF_CHUNK_VP8L;
+
+	/* The bitstream is all the data there is. */
+	facts->image = data;
+	facts->image_declared = size;
+	facts->image_held = size;
+	facts->stop = RIFF_STOP_IMAGE;
+}
+
+/* Decides the status of a file from what the walk found, and fills the description. */
 static int
-parse_vp8x(
-	struct riff_state *state,
+riff_decide(
+	const struct riff_facts *facts,
+	int complete,
 	struct webpc_container *out)
 {
-	const uint8_t *chunk;
-	uint64_t area;
-	uint32_t payload_size;
-	uint32_t canvas_width;
-	uint32_t canvas_height;
-	size_t left;
-	int is_vp8x;
+	int error;
 
-	/* A chunk header has to be there to tell what is next. */
-	left = state->size - state->pos;
-	if (left < CHUNK_HEADER_SIZE)
+	/* What the VP8X chunk said. */
+	if (facts->extended) {
+		out->extended = 1;
+		out->width = facts->canvas_width;
+		out->height = facts->canvas_height;
+		if ((facts->flags & WEBPC_VP8X_ALPHA) != 0U)
+			out->has_alpha = 1;
+		if ((facts->flags & WEBPC_VP8X_ANIMATION) != 0U)
+			out->has_animation = 1;
+	}
+
+	/* The alpha chunk's payload, when there was a whole one. */
+	out->alpha = facts->alpha;
+	out->alpha_size = facts->alpha_size;
+
+	/* The way the walk ended decides the rest. */
+	switch (facts->stop) {
+	case RIFF_STOP_IMAGE:
+		error = riff_decide_image(facts, complete, out);
+		if (error != 0)
+			return error;
+		break;
+	case RIFF_STOP_ANIMATION:
+		break;
+	case RIFF_STOP_DATA_END:
+		/* A file still arriving is described by its VP8X chunk. */
+		if (facts->extended && !complete)
+			break;
 		return ENOBUFS;
-
-	/* Anything but a VP8X chunk leaves the file a simple one. */
-	chunk = state->data + state->pos;
-	is_vp8x = tag_is(chunk, "VP8X");
-	if (!is_vp8x)
-		return 0;
-
-	/* The VP8X payload has one size only. */
-	payload_size = webpc_le32(chunk + 4);
-	if (payload_size != VP8X_PAYLOAD_SIZE)
+	default:
+		/* The file is over without a bitstream, or a chunk is wrong. */
 		return EINVAL;
+	}
 
-	/* The whole chunk has to be there. */
-	if (left < CHUNK_HEADER_SIZE + VP8X_PAYLOAD_SIZE)
-		return ENOBUFS;
-
-	/* The canvas sides are stored minus one. */
-	canvas_width = webpc_le24(chunk + CHUNK_HEADER_SIZE + 4U) + 1U;
-	canvas_height = webpc_le24(chunk + CHUNK_HEADER_SIZE + 7U) + 1U;
-
-	/* The area is computed wide: two 24-bit sides overflow 32 bits. */
-	area = (uint64_t)canvas_width * (uint64_t)canvas_height;
-	if (area > (uint64_t)WEBPC_CANVAS_AREA_MAX)
-		return EINVAL;
-
-	/* A VP8X chunk is only valid inside a RIFF container. */
-	if (!state->have_riff)
-		return EINVAL;
-
-	/* Records the canvas, the file being an extended one, and its flags. */
-	out->extended = 1;
-	out->width = canvas_width;
-	out->height = canvas_height;
-
-	/* The flag byte says whether the file has alpha and whether it is an animation. */
-	if ((chunk[CHUNK_HEADER_SIZE] & WEBPC_VP8X_ALPHA) != 0U)
+	/* An alpha chunk makes the image one with transparency. */
+	if (facts->alpha_seen)
 		out->has_alpha = 1;
-	if ((chunk[CHUNK_HEADER_SIZE] & WEBPC_VP8X_ANIMATION) != 0U)
-		out->has_animation = 1;
 
-	/* Moves past the chunk. */
-	state->pos += CHUNK_HEADER_SIZE + VP8X_PAYLOAD_SIZE;
-
-	/* Succeeded: the file is an extended one. */
+	/* Succeeded: the description is complete as far as it can be. */
 	return 0;
 }
 
-/*
- * Walks the chunks of an extended file that come before the bitstream
- * (step 5), keeping the last ALPH chunk, and stops at the bitstream chunk's
- * header.
- *
- * Values referenced: RFC 9649 2.3 (a chunk is a FourCC, a 32-bit
- * little-endian payload size, the payload, and one pad byte when the size
- * is odd) and 2.7.1.6 (a reader skips chunks it does not know).
- *
- * Procedure referenced: libwebp 1.5.0 src/dec/webp_dec.c ParseHeadersInternal
- * and the parsers it calls (BSD-3-Clause), the order of the checks and the
- * statuses.
- */
+/* Judges the bitstream found and adds what its first bytes say to the description. */
 static int
-parse_optional_chunks(
-	struct riff_state *state,
+riff_decide_image(
+	const struct riff_facts *facts,
+	int complete,
 	struct webpc_container *out)
 {
-	const uint8_t *chunk;
-	uint64_t padded_size;
-	uint64_t total;
-	uint32_t payload_size;
-	size_t left;
-	int is_vp8;
-	int is_vp8l;
-	int is_alph;
+	struct riff_frame frame;
+	size_t needed;
+	int lossless;
+	int size_known;
+	int valid;
 
-	/* The chunks counted so far are "WEBP" and the VP8X chunk. */
-	total = EXTENDED_BASE_SIZE;
-
-	/* Visits each chunk until the bitstream's. */
-	for (;;) {
-		/* A chunk header has to be there. */
-		left = state->size - state->pos;
-		if (left < CHUNK_HEADER_SIZE)
-			return ENOBUFS;
-
-		/* The size field is bounded by the format's limit. */
-		chunk = state->data + state->pos;
-		payload_size = webpc_le32(chunk + 4);
-		if (payload_size > WEBPC_CHUNK_SIZE_MAX)
-			return EINVAL;
-
-		/* The chunk takes its header, its payload and the pad byte of an odd size. */
-		padded_size = ((uint64_t)CHUNK_HEADER_SIZE + (uint64_t)payload_size + 1U) & ~(uint64_t)1U;
-
-		/* The chunks may not add up to more than File Size says. */
-		total += padded_size;
-		if (total > (uint64_t)state->riff_size)
-			return EINVAL;
-
-		/* The bitstream's chunk ends the walk, left for the next step. */
-		is_vp8 = tag_is(chunk, "VP8 ");
-		if (is_vp8)
-			return 0;
-		is_vp8l = tag_is(chunk, "VP8L");
-		if (is_vp8l)
-			return 0;
-
-		/* Any other chunk has to be wholly there to be skipped. */
-		if ((uint64_t)left < padded_size)
-			return ENOBUFS;
-
-		/* An ALPH chunk is kept; a later one replaces an earlier one. */
-		is_alph = tag_is(chunk, "ALPH");
-		if (is_alph) {
-			out->alpha = chunk + CHUNK_HEADER_SIZE;
-			out->alpha_size = (size_t)payload_size;
-		}
-
-		/* Moves past the chunk. */
-		state->pos += (size_t)padded_size;
-	}
-}
-
-/*
- * Reads the bitstream chunk's header or recognises a bare bitstream
- * (step 6), sets out's format, moves the position to the bitstream's first
- * byte and gives the bitstream's declared size.
- *
- * Values referenced: RFC 9649 2.5 (the simple lossy file: a "VP8 " chunk),
- * 2.6 (the simple lossless file: a "VP8L" chunk) and 3.4 (the lossless
- * stream starts with the signature byte 0x2f).
- *
- * Procedure referenced: libwebp 1.5.0 src/dec/webp_dec.c ParseHeadersInternal
- * and the parsers it calls (BSD-3-Clause), the order of the checks and the
- * statuses.
- */
-static int
-parse_bitstream_chunk(
-	struct riff_state *state,
-	struct webpc_container *out,
-	size_t *chunk_size)
-{
-	const uint8_t *chunk;
-	uint64_t room;
-	uint32_t payload_size;
-	size_t left;
-	int is_vp8;
-	int is_vp8l;
-
-	/* A chunk header has to be there. */
-	left = state->size - state->pos;
-	if (left < CHUNK_HEADER_SIZE)
-		return ENOBUFS;
-
-	/* Tells which chunk is next, if it is a bitstream's. */
-	chunk = state->data + state->pos;
-	is_vp8 = tag_is(chunk, "VP8 ");
-	is_vp8l = tag_is(chunk, "VP8L");
-
-	/* A bare bitstream is not in a chunk. */
-	if (!is_vp8 && !is_vp8l) {
-		/*
-		 * It is lossless when its first bytes are a lossless header's
-		 * (the signature and a version field that fits), else lossy,
-		 * and it runs to the end of the data.
-		 */
-		*chunk_size = left;
-		out->format = WEBPC_FORMAT_LOSSY;
-
-		/* Enough bytes for a lossless header, starting with the signature. */
-		if (left >= VP8L_HEADER_SIZE) {
-			if (chunk[0] == VP8L_SIGNATURE) {
-				/* A version number of 0 makes it a lossless stream. */
-				if ((chunk[4] >> 5) == 0U)
-					out->format = WEBPC_FORMAT_LOSSLESS;
-			}
-		}
-
-		/* Succeeded: the bitstream starts where the data stands. */
-		return 0;
-	}
-
-	/* The chunk's declared size. */
-	payload_size = webpc_le32(chunk + 4);
-
-	/* With a RIFF header the chunk must fit in what File Size leaves after "WEBP". */
-	if (state->have_riff) {
-		room = (uint64_t)state->riff_size - RIFF_HEADER_SIZE;
-		if ((uint64_t)payload_size > room)
-			return EINVAL;
-	}
-
-	/* Data that is meant to be the whole file must hold the chunk. */
-	if (state->complete != 0) {
-		room = (uint64_t)(left - CHUNK_HEADER_SIZE);
-		if ((uint64_t)payload_size > room)
-			return ENOBUFS;
-	}
-
-	/* A size over the format's limit cannot be a real chunk. */
-	if (payload_size > WEBPC_CHUNK_SIZE_MAX)
-		return EINVAL;
-
-	/* The bitstream starts after the chunk's header. */
-	*chunk_size = (size_t)payload_size;
-	state->pos += CHUNK_HEADER_SIZE;
-
-	/* The chunk's FourCC tells the format. */
-	if (is_vp8l)
+	/* The chunk's FourCC (or the first byte) gives the format. */
+	lossless = 0;
+	out->format = WEBPC_FORMAT_LOSSY;
+	needed = VP8_HEADER_SIZE;
+	if (facts->image_kind == RIFF_CHUNK_VP8L) {
+		lossless = 1;
 		out->format = WEBPC_FORMAT_LOSSLESS;
-	else
-		out->format = WEBPC_FORMAT_LOSSY;
+		needed = VP8L_HEADER_SIZE;
+	}
 
-	/* Succeeded: the chunk is the bitstream's. */
-	return 0;
-}
+	/* Without the first bytes nothing more can be read. */
+	if (facts->image_held < needed) {
+		/* A bitstream too short by its own size never gets them. */
+		if (facts->image_declared < needed)
+			return EINVAL;
 
-/*
- * Checks a lossy frame's header and reads the image size from it.  The
- * header is at the position; the bytes the data holds (not the declared
- * chunk size) must reach 10.
- *
- * Values referenced: RFC 6386 9.1 (the 3-byte frame tag: key_frame bit 0 is
- * 0 for a key frame, version bits 1..3, show_frame bit 4, first_part_size
- * bits 5..23; the start code 9d 01 2a; the 16-bit width and height whose
- * low 14 bits are the size and high 2 bits the scale) and 19.1 (the same
- * fields).
- *
- * Procedure referenced: libwebp 1.5.0 src/dec/webp_dec.c ParseHeadersInternal
- * and the parsers it calls (BSD-3-Clause), the checks and their order.
- */
-static int
-read_lossy_header(
-	const struct riff_state *state,
-	size_t chunk_size,
-	unsigned *width,
-	unsigned *height)
-{
-	const uint8_t *frame;
-	uint32_t tag;
-	uint32_t partition_size;
-	uint32_t frame_width;
-	uint32_t frame_height;
+		/* A file still arriving is described by its VP8X chunk. */
+		if (facts->extended && !complete)
+			return 0;
+		return ENOBUFS;
+	}
 
-	/* The tag, the start code and the sizes take 10 bytes. */
-	if (state->size - state->pos < VP8_HEADER_SIZE)
+	/* A bare stream's length is known only once the data is the whole file. */
+	size_known = 0;
+	if (facts->riff || complete)
+		size_known = 1;
+
+	/* Reads the first bytes and judges them. */
+	riff_read_frame(facts->image, lossless, &frame);
+	valid = riff_frame_is_valid(&frame, facts->image_declared, size_known);
+	if (!valid)
+		return EINVAL;
+
+	/* A still extended image is as large as its canvas; otherwise the bitstream gives the size. */
+	if (facts->extended) {
+		if (frame.width != facts->canvas_width || frame.height != facts->canvas_height)
+			return EINVAL;
+	} else {
+		out->width = frame.width;
+		out->height = frame.height;
+	}
+
+	/* A lossless stream says itself whether it uses alpha. */
+	if (lossless)
+		out->has_alpha = frame.alpha_is_used;
+
+	/* Hands over where the bitstream is. */
+	out->bitstream = facts->image;
+	out->bitstream_size = facts->image_declared;
+	out->available_size = facts->image_held;
+
+	/* Decoding needs every byte of it. */
+	if (complete && facts->image_held < facts->image_declared)
 		return ENOBUFS;
 
-	/* The start code follows the tag. */
-	frame = state->data + state->pos;
-	if (frame[3] != 0x9dU)
-		return EINVAL;
-	if (frame[4] != 0x01U)
-		return EINVAL;
-	if (frame[5] != 0x2aU)
-		return EINVAL;
-
-	/* Reads the tag's fields and the sizes. */
-	tag = webpc_le24(frame);
-	partition_size = tag >> 5;
-	frame_width = webpc_le16(frame + 6) & 0x3fffU;
-	frame_height = webpc_le16(frame + 8) & 0x3fffU;
-
-	/* Only a key frame starts an image. */
-	if ((tag & 1U) != 0U)
-		return EINVAL;
-
-	/* Versions above 3 are not defined. */
-	if (((tag >> 1) & 7U) > 3U)
-		return EINVAL;
-
-	/* A frame that is not to be shown is no image. */
-	if (((tag >> 4) & 1U) == 0U)
-		return EINVAL;
-
-	/* The first partition has to fit in the chunk, with room for what follows. */
-	if ((uint64_t)partition_size >= (uint64_t)chunk_size)
-		return EINVAL;
-
-	/* An image has a size. */
-	if (frame_width == 0U)
-		return EINVAL;
-	if (frame_height == 0U)
-		return EINVAL;
-
-	/* Hands over the size. */
-	*width = (unsigned)frame_width;
-	*height = (unsigned)frame_height;
-
-	/* Succeeded: the header is valid. */
+	/* Succeeded: the bitstream is described. */
 	return 0;
 }
 
 /*
- * Checks a lossless stream's header and reads the image size and the
- * alpha_is_used bit from it.  The header is at the position; the bytes the
- * data holds must reach 5.
+ * Reads every field of the first bytes of a bitstream; the caller has
+ * checked that they are there (10 bytes lossy, 5 lossless).
  *
- * Values referenced: RFC 9649 3.4 (signature 0x2f, then 14 bits of width
- * minus one, 14 bits of height minus one, 1 bit alpha_is_used, 3 bits
- * version_number, packed from the least significant bit; the version
- * must be 0).
+ * Values referenced: RFC 9649 3.4 (signature 0x2f, then, from the least
+ * significant bit of 32, width minus one in 14, height minus one in 14,
+ * alpha_is_used in 1 and version_number in 3).
+ *
+ * Values referenced: RFC 6386 9.1 (a 3-byte frame tag holding, from the
+ * least significant bit, the frame type in 1 bit, the version in 3,
+ * show_frame in 1 and the first partition size in 19; then for a key frame
+ * the start code 9d 01 2a and two 16-bit sides, each 14 bits of size under
+ * 2 bits of scale).
  */
-static int
-read_lossless_header(
-	const struct riff_state *state,
-	unsigned *width,
-	unsigned *height,
-	int *has_alpha)
+static void
+riff_read_frame(
+	const uint8_t *stream,
+	int lossless,
+	struct riff_frame *frame)
 {
-	const uint8_t *stream;
 	uint32_t fields;
-	uint32_t version;
+	uint32_t tag;
 
-	/* The signature and 32 bits of fields take 5 bytes. */
-	if (state->size - state->pos < VP8L_HEADER_SIZE)
-		return ENOBUFS;
+	/* Starts from nothing. */
+	memset(frame, 0, sizeof(*frame));
+	frame->lossless = lossless;
 
-	/* The first byte is the signature. */
-	stream = state->data + state->pos;
-	if (stream[0] != VP8L_SIGNATURE)
-		return EINVAL;
+	/* The lossless header. */
+	if (lossless) {
+		if (stream[0] == VP8L_SIGNATURE)
+			frame->marker_ok = 1;
+		fields = webpc_le32(stream + 1);
+		frame->width = (unsigned)(fields & 0x3fffU) + 1U;
+		frame->height = (unsigned)((fields >> 14) & 0x3fffU) + 1U;
+		frame->alpha_is_used = (int)((fields >> 28) & 1U);
+		frame->version = (unsigned)(fields >> 29);
+		return;
+	}
 
-	/* The next 32 bits hold the fields, the first one in the lowest bits. */
-	fields = webpc_le32(stream + 1);
+	/* The frame tag. */
+	tag = webpc_le24(stream);
+	frame->interframe = (unsigned)(tag & 1U);
+	frame->version = (unsigned)((tag >> 1) & 7U);
+	frame->shown = (unsigned)((tag >> 4) & 1U);
+	frame->first_size = (size_t)(tag >> 5);
 
-	/* The version number must be 0. */
-	version = fields >> 29;
-	if (version != 0U)
-		return EINVAL;
+	/* The start code of a key frame. */
+	if (stream[3] == 0x9dU && stream[4] == 0x01U && stream[5] == 0x2aU)
+		frame->marker_ok = 1;
 
-	/* Hands over the size (stored minus one) and the alpha bit. */
-	*width = (unsigned)(fields & 0x3fffU) + 1U;
-	*height = (unsigned)((fields >> 14) & 0x3fffU) + 1U;
-	*has_alpha = (int)((fields >> 28) & 1U);
-
-	/* Succeeded: the header is valid. */
-	return 0;
+	/* The size, without the scale bits. */
+	frame->width = (unsigned)(webpc_le16(stream + 6) & VP8_SIDE_MASK);
+	frame->height = (unsigned)(webpc_le16(stream + 8) & VP8_SIDE_MASK);
 }
 
 /*
- * Turns an "ends too soon" failure of an extended file that is still
- * arriving into a success that reports what is known so far; any other
- * failure stays one.
- *
- * Procedure referenced: libwebp 1.5.0 src/dec/webp_dec.c ParseHeadersInternal
- * (BSD-3-Clause), the status it gives for a VP8X file whose data ends
- * early when only the features are asked for.
+ * Tells whether a bitstream's first bytes describe something the decoder
+ * can show.  frame_size is the bitstream's whole length, at least the
+ * header's, and is used only when size_known is 1.
  */
 static int
-soften(
-	int error,
-	const struct riff_state *state,
-	struct webpc_container *out)
+riff_frame_is_valid(
+	const struct riff_frame *frame,
+	size_t frame_size,
+	int size_known)
 {
-	/* Only a cut-short file, read for its features, is not a failure; every other failure is passed on. */
-	if (error != ENOBUFS)
-		return error;
-	if (state->complete != 0)
-		return error;
+	/* The signature or start code. */
+	if (!frame->marker_ok)
+		return 0;
 
-	/* Without a VP8X chunk nothing is known: it stays a failure. */
-	if (out->extended == 0)
-		return error;
+	/* A lossless stream has one version. */
+	if (frame->lossless) {
+		if (frame->version != 0U)
+			return 0;
+		return 1;
+	}
 
-	/* An ALPH chunk found so far makes the image have alpha. */
-	if (out->alpha != NULL)
-		out->has_alpha = 1;
+	/* Only a key frame that is shown stands alone. */
+	if (frame->interframe != 0U || frame->shown == 0U)
+		return 0;
 
-	/* The bitstream was not reached, so it is not reported. */
-	out->bitstream = NULL;
-	out->bitstream_size = 0;
-	out->available_size = 0;
+	/* The versions above 3 are reserved. */
+	if (frame->version > VP8_VERSION_MAX)
+		return 0;
 
-	/* Succeeded: the canvas, the flags and what is known of the format are reported. */
-	return 0;
+	/* An image has pixels. */
+	if (frame->width == 0U || frame->height == 0U)
+		return 0;
+
+	/* The first partition follows the header inside the frame. */
+	if (size_known && frame->first_size > frame_size - VP8_HEADER_SIZE)
+		return 0;
+
+	/* The header can be decoded from. */
+	return 1;
 }

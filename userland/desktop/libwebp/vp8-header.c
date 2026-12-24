@@ -463,13 +463,14 @@ header_read_coeff_probs(
 }
 
 /*
- * Splits the data after the first partition into the token partitions: the
- * table of 3 byte little-endian sizes of all but the last, then the
- * partitions (RFC 6386 9.5).  A size that passes the end is cut to what is
- * left; the last partition takes the rest and must not be empty.
+ * Splits what follows the first partition (rest, rest_size bytes) into the
+ * token partitions: a table of partition_count - 1 sizes of 3 bytes, then
+ * the partitions.  Where each partition starts is worked out first, from
+ * the sizes added up and held at the end of the data; the last partition
+ * takes what remains and must not be empty.  ENOBUFS when the table does
+ * not fit or the last partition is empty.
  *
- * Procedure referenced: RFC 6386 (November 2011) section 9.5 and section
- * 20.4 (decode_and_init_token_partitions).
+ * Procedure referenced: RFC 6386 (November 2011) section 9.5.
  */
 static int
 header_read_partitions(
@@ -477,45 +478,41 @@ header_read_partitions(
 	const uint8_t *rest,
 	size_t rest_size)
 {
-	const uint8_t *cursor;
+	size_t bounds[WEBPC_VP8_PARTITIONS_MAX + 1U];
 	size_t table_size;
-	size_t remaining;
-	size_t part_size;
-	unsigned last;
+	size_t length;
+	size_t left;
+	unsigned count;
 	unsigned index;
 
-	/* The table of sizes must fit in what follows the first partition. */
-	last = header->partition_count - 1U;
-	table_size = (size_t)HEADER_PARTITION_ENTRY * (size_t)last;
-	if (rest_size < table_size)
+	/* The size table comes first and must lie inside the data. */
+	count = header->partition_count;
+	table_size = (size_t)(count - 1U) * HEADER_PARTITION_ENTRY;
+	if (table_size > rest_size)
 		return ENOBUFS;
 
-	/* The partitions start after the table; what is left of the data is theirs. */
-	cursor = rest + table_size;
-	remaining = rest_size - table_size;
-
-	/* Cuts each partition but the last at its size, or at the end of the data. */
-	for (index = 0U; index < last; index++) {
-		part_size = (size_t)webpc_le24(rest + (size_t)HEADER_PARTITION_ENTRY * (size_t)index);
-
-		/* A size that passes the end of the data is cut to what is left. */
-		if (part_size > remaining)
-			part_size = remaining;
-
-		/* Places the partition and moves past it. */
-		header->partitions[index] = cursor;
-		header->partition_sizes[index] = part_size;
-		cursor += part_size;
-		remaining -= part_size;
+	/* The first partition starts after the table, the others each where the one before ends. */
+	bounds[0] = table_size;
+	for (index = 0U; index + 1U < count; index++) {
+		length = webpc_le24(rest + (size_t)index * HEADER_PARTITION_ENTRY);
+		left = rest_size - bounds[index];
+		if (length > left)
+			length = left;
+		bounds[index + 1U] = bounds[index] + length;
 	}
 
-	/* The last partition takes the rest and cannot be empty. */
-	if (remaining == 0U)
+	/* The last partition ends where the data does. */
+	bounds[count] = rest_size;
+	if (bounds[count - 1U] == rest_size)
 		return ENOBUFS;
-	header->partitions[last] = cursor;
-	header->partition_sizes[last] = remaining;
 
-	/* Succeeded: every partition is placed. */
+	/* Gives each partition its place and size. */
+	for (index = 0U; index < count; index++) {
+		header->partitions[index] = rest + bounds[index];
+		header->partition_sizes[index] = bounds[index + 1U] - bounds[index];
+	}
+
+	/* Succeeded: the partitions are in header. */
 	return 0;
 }
 

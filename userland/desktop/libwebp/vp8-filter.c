@@ -39,7 +39,10 @@ static int filter_absolute(int value);
 static int filter_simple_passes(const uint8_t *segment, ptrdiff_t across, int limit);
 static int filter_interior_passes(const uint8_t *segment, ptrdiff_t across, int interior);
 static int filter_high_variance(const uint8_t *segment, ptrdiff_t across, int threshold);
-static int filter_adjust_common(uint8_t *segment, ptrdiff_t across, int outer_taps);
+static int filter_edge_value(int p1, int p0, int q0, int q1, int outer_taps);
+static int filter_q_amount(int edge_value);
+static int filter_p_amount(int edge_value);
+static int filter_move_edge(uint8_t *segment, ptrdiff_t across, int outer_taps);
 static void filter_adjust_wide(uint8_t *segment, ptrdiff_t across);
 static void filter_params_fill(int level, int sharpness, struct webpc_vp8_filter_params *params);
 static void filter_macroblock_simple(uint8_t *y, ptrdiff_t y_stride, unsigned mb_x, unsigned mb_y, const struct webpc_vp8_filter_params *params, int filter_inner);
@@ -163,7 +166,7 @@ webpc_vp8_filter_simple_edge(
 			continue;
 
 		/* The simple filter always uses the outer taps. */
-		filter_adjust_common(segment, across, 1);
+		filter_move_edge(segment, across, 1);
 	}
 }
 
@@ -215,7 +218,7 @@ webpc_vp8_filter_mb_edge(
 		/* High edge variance means only the two pixels at the edge may move. */
 		variance = filter_high_variance(segment, across, hev);
 		if (variance != 0) {
-			filter_adjust_common(segment, across, 1);
+			filter_move_edge(segment, across, 1);
 			continue;
 		}
 
@@ -274,7 +277,7 @@ webpc_vp8_filter_sub_edge(
 
 		/* The two edge pixels move; the outer taps count only with high edge variance. */
 		variance = filter_high_variance(segment, across, hev);
-		moved = filter_adjust_common(segment, across, variance);
+		moved = filter_move_edge(segment, across, variance);
 
 		/* With high edge variance the pixels one step in stay as they are. */
 		if (variance != 0)
@@ -535,16 +538,84 @@ filter_high_variance(
 }
 
 /*
- * Moves p0 and q0 of one segment toward each other and gives the amount q0
- * moved (the format's f1, which the subblock filter halves for p1 and q1).
- * The outer taps (p1 - q1) are part of the difference only when outer_taps
- * is not 0.
+ * Gives the value the two edge pixels move by, before rounding: three times
+ * the step across the edge, plus (with outer_taps) the clamped difference
+ * of the outer pixels, the whole clamped to the signed 8-bit range.
  *
- * Procedure referenced: RFC 6386 (November 2011) sections 15.2
- * (common_adjust) and 20.6 (filter_common).
+ * Procedure referenced: RFC 6386 (November 2011) section 15.2
+ * (common_adjust).
  */
 static int
-filter_adjust_common(
+filter_edge_value(
+	int p1,
+	int p0,
+	int q0,
+	int q1,
+	int outer_taps)
+{
+	int sum;
+	int result;
+
+	/* The step across the edge, three times. */
+	sum = 3 * (q0 - p0);
+
+	/* The outer pixels' difference, itself clamped, is added when asked for. */
+	if (outer_taps != 0)
+		sum += filter_clamp_signed8(p1 - q1);
+
+	/* The value the edge pixels move by. */
+	result = filter_clamp_signed8(sum);
+	return result;
+}
+
+/*
+ * Gives how far q0 moves down: the edge value rounded at a half up, over 8.
+ *
+ * Procedure referenced: RFC 6386 (November 2011) section 15.2
+ * (common_adjust, the +4 rounding).
+ */
+static int
+filter_q_amount(
+	int edge_value)
+{
+	int rounded;
+	int amount;
+
+	/* Adds 4, clamps, and takes the floor of an eighth. */
+	rounded = filter_clamp_signed8(edge_value + 4);
+	amount = webpc_asr(rounded, 3);
+	return amount;
+}
+
+/*
+ * Gives how far p0 moves up: the edge value rounded at a half down, over 8.
+ *
+ * Procedure referenced: RFC 6386 (November 2011) section 15.2
+ * (common_adjust, the +3 rounding).
+ */
+static int
+filter_p_amount(
+	int edge_value)
+{
+	int rounded;
+	int amount;
+
+	/* Adds 3, clamps, and takes the floor of an eighth. */
+	rounded = filter_clamp_signed8(edge_value + 3);
+	amount = webpc_asr(rounded, 3);
+	return amount;
+}
+
+/*
+ * Moves the two pixels at the edge (p0 before it, q0 at segment) toward
+ * each other and returns how far q0 moved, which the subblock filter uses
+ * for the pixels one step further in.
+ *
+ * Procedure referenced: RFC 6386 (November 2011) sections 15.2 and 15.3
+ * (the adjustment common to the filters).
+ */
+static int
+filter_move_edge(
 	uint8_t *segment,
 	ptrdiff_t across,
 	int outer_taps)
@@ -553,9 +624,9 @@ filter_adjust_common(
 	int p0;
 	int q0;
 	int q1;
-	int difference;
-	int amount_q;
-	int amount_p;
+	int edge_value;
+	int q_amount;
+	int p_amount;
 
 	/* The four pixels nearest the edge. */
 	p1 = segment[-2 * across];
@@ -563,26 +634,17 @@ filter_adjust_common(
 	q0 = segment[0];
 	q1 = segment[across];
 
-	/* About twice the edge difference with the outer taps, three times it without. */
-	difference = 3 * (q0 - p0);
-	if (outer_taps != 0)
-		difference += filter_clamp_signed8(p1 - q1);
-	difference = filter_clamp_signed8(difference);
+	/* The amounts for each side, from the same edge value. */
+	edge_value = filter_edge_value(p1, p0, q0, q1, outer_taps);
+	q_amount = filter_q_amount(edge_value);
+	p_amount = filter_p_amount(edge_value);
 
-	/*
-	 * The amount q0 moves is the difference over 8 rounded up from a
-	 * half; p0 moves by that amount rounded the other way, so a half
-	 * is shared by the two.
-	 */
-	amount_q = webpc_asr(filter_clamp_signed8(difference + 4), 3);
-	amount_p = webpc_asr(filter_clamp_signed8(difference + 3), 3);
+	/* The two pixels move toward each other, kept within a pixel's range. */
+	segment[0] = (uint8_t)webpc_clamp255(q0 - q_amount);
+	segment[-across] = (uint8_t)webpc_clamp255(p0 + p_amount);
 
-	/* The two edge pixels move toward each other, held to a pixel's range. */
-	segment[-across] = (uint8_t)webpc_clamp255(p0 + amount_p);
-	segment[0] = (uint8_t)webpc_clamp255(q0 - amount_q);
-
-	/* Succeeded: how far q0 moved. */
-	return amount_q;
+	/* How far q0 moved. */
+	return q_amount;
 }
 
 /*

@@ -22,6 +22,7 @@
 #define IDCT_SIN		35468
 
 static void idct_butterfly(const int32_t in[4], int32_t out[4]);
+static void idct_walsh(const int32_t *in, int32_t *out, unsigned step);
 
 /*
  * Applies the one-dimensional inverse DCT to four values.
@@ -66,60 +67,44 @@ idct_butterfly(
 }
 
 /*
- * Inverts the WHT of a Y2 block (RFC 6386 14.3, vp8_short_inv_walsh4x4_c):
- * input the 16 dequantized coefficients in raster order; dc[i] receives the
- * DC coefficient of Y block i (raster), (a + 3) >> 3 of the second pass,
- * wrapped to 16 bits.
+ * Inverts the WHT of a Y2 block: input the 16 dequantized coefficients in
+ * raster order, dc[i] the DC coefficient of Y block i.  The transform runs
+ * down the columns, whose results are wrapped to 16 bits, then along the
+ * rows, each result of which is rounded by (x + 3) >> 3.
  *
- * Procedure referenced: RFC 6386 (November 2011) section 14.3
- * (vp8_short_inv_walsh4x4_c).
+ * Procedure referenced: RFC 6386 (November 2011) section 14.3.
  */
 void
 webpc_vp8_iwht(
 	const int16_t input[16],
 	int16_t dc[16])
 {
-	int32_t middle[16];
-	int32_t sum_outer;
-	int32_t sum_inner;
-	int32_t difference_inner;
-	int32_t difference_outer;
-	int32_t value;
-	int index;
+	int32_t block[16];
+	int32_t columns[16];
+	int32_t rows[16];
+	int32_t rounded;
+	unsigned index;
 
-	/*
-	 * First pass, down each column.  The reference keeps these results in
-	 * 16-bit values, so each is wrapped before the second pass reads it.
-	 */
-	for (index = 0; index < 4; index++) {
-		sum_outer = (int32_t)input[index] + (int32_t)input[index + 12];
-		sum_inner = (int32_t)input[index + 4] + (int32_t)input[index + 8];
-		difference_inner = (int32_t)input[index + 4] - (int32_t)input[index + 8];
-		difference_outer = (int32_t)input[index] - (int32_t)input[index + 12];
+	/* Widens the coefficients for the sums. */
+	for (index = 0U; index < 16U; index++)
+		block[index] = input[index];
 
-		/* Each output is the wrapped combination of the column's four values. */
-		middle[index] = webpc_wrap16(sum_outer + sum_inner);
-		middle[index + 4] = webpc_wrap16(difference_inner + difference_outer);
-		middle[index + 8] = webpc_wrap16(sum_outer - sum_inner);
-		middle[index + 12] = webpc_wrap16(difference_outer - difference_inner);
-	}
+	/* Transforms each column: its four values are 4 apart. */
+	for (index = 0U; index < 4U; index++)
+		idct_walsh(&block[index], &columns[index], 4U);
 
-	/* Second pass, along each row, with the rounding and the 16-bit store. */
-	for (index = 0; index < 4; index++) {
-		sum_outer = middle[index * 4] + middle[index * 4 + 3];
-		sum_inner = middle[index * 4 + 1] + middle[index * 4 + 2];
-		difference_inner = middle[index * 4 + 1] - middle[index * 4 + 2];
-		difference_outer = middle[index * 4] - middle[index * 4 + 3];
+	/* Wraps the first pass to 16 bits, as the format's words hold it. */
+	for (index = 0U; index < 16U; index++)
+		columns[index] = webpc_wrap16(columns[index]);
 
-		/* Each output is the rounded, wrapped combination of the row's four values. */
-		value = webpc_asr(sum_outer + sum_inner + 3, 3);
-		dc[index * 4] = (int16_t)webpc_wrap16(value);
-		value = webpc_asr(difference_inner + difference_outer + 3, 3);
-		dc[index * 4 + 1] = (int16_t)webpc_wrap16(value);
-		value = webpc_asr(sum_outer - sum_inner + 3, 3);
-		dc[index * 4 + 2] = (int16_t)webpc_wrap16(value);
-		value = webpc_asr(difference_outer - difference_inner + 3, 3);
-		dc[index * 4 + 3] = (int16_t)webpc_wrap16(value);
+	/* Transforms each row: its four values are next to each other. */
+	for (index = 0U; index < 4U; index++)
+		idct_walsh(&columns[index * 4U], &rows[index * 4U], 1U);
+
+	/* Rounds by 3 and an eighth; four 16-bit values so scaled stay within 16 bits. */
+	for (index = 0U; index < 16U; index++) {
+		rounded = webpc_asr(rows[index] + 3, 3);
+		dc[index] = (int16_t)rounded;
 	}
 }
 
@@ -182,4 +167,42 @@ webpc_vp8_idct_add(
 			row_start[column] = (uint8_t)webpc_clamp255(sum);
 		}
 	}
+}
+
+/*
+ * Applies the one-dimensional inverse WHT to four values: each output is
+ * one row of the 4x4 matrix of +1 and -1
+ *
+ *   + + + +
+ *   + + - -
+ *   + - - +
+ *   + - + -
+ *
+ * times the input.  in and out hold the four values step entries apart.
+ *
+ * Procedure referenced: RFC 6386 (November 2011) section 14.3 (the
+ * transform and the order of its outputs).
+ */
+static void
+idct_walsh(
+	const int32_t *in,
+	int32_t *out,
+	unsigned step)
+{
+	int32_t first;
+	int32_t second;
+	int32_t third;
+	int32_t fourth;
+
+	/* Takes the four inputs. */
+	first = in[0];
+	second = in[step];
+	third = in[2U * step];
+	fourth = in[3U * step];
+
+	/* One output for each row of the matrix. */
+	out[0] = first + second + third + fourth;
+	out[step] = first + second - third - fourth;
+	out[2U * step] = first - second - third + fourth;
+	out[3U * step] = first - second + third - fourth;
 }

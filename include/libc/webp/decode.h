@@ -33,34 +33,31 @@
  *   - an animated file (WebPGetFeatures reports it; decoding is refused);
  *   - the colour spaces MODE_RGBA_4444, MODE_RGB_565 and MODE_rgbA_4444;
  *   - YUV output (WebPDecodeYUV, MODE_YUV, MODE_YUVA) of a lossless image
- *     (libwebp converts its RGB to YUV; the lossy planes are given as
- *     decoded);
+ *     (planes are given only as a lossy image decodes to them; no RGB is
+ *     turned into YUV);
  *   - the options use_cropping and use_scaling.
  *
  * use_threads is accepted and ignored; dithering_strength and
- * alpha_dithering_strength are ignored (the output is the one libwebp
- * gives with both at 0, its default).  The incremental decoder
+ * alpha_dithering_strength are ignored (the output is never dithered).
+ * The incremental decoder
  * (WebPINewDecoder and the other WebPI calls) and WebPIDecode are not
  * provided.
  *
- * The output, for the same file and settings, is byte for byte the one
- * libwebp 1.5.0 gives for every file libwebp's encoder writes: the lossy
- * planes are decoded exactly, converted to RGB with libwebp's default rule
- * (ITU-R BT.601 with the limited ranges, in 14-bit fixed point, and the
- * chroma raised to full size by the 9-3-3-1 "fancy" filter unless
- * no_fancy_upsampling is set), and alpha is straight unless a
- * premultiplied mode (MODE_rgbA, MODE_bgrA, MODE_Argb) is asked for.  The
- * lossy decoding follows RFC 6386's reference decoder where libwebp
- * departs from it, which no file of libwebp's encoder shows: a key frame
- * with segmentation but no segment data (the frame's quantizer and filter
- * level, where libwebp uses index 0), the clamp of a segment's filter
- * level before the deltas, and the subblock edges of a macroblock whose
- * only tokens are zeros.  An ALPH chunk's reserved and pre-processing
- * bits are ignored (libwebp refuses some values).  A status for a damaged
- * file may differ from libwebp's; a damaged file never makes the library
- * read or write outside its buffers, and the time a decoding takes grows
- * with the image's pixels (a lossless image of 16384 by 16384 pixels can
- * take a few bytes).
+ * The output of a file is fixed by these rules: the lossy planes are the
+ * ones RFC 6386 gives, turned into RGB with ITU-R BT.601's limited ranges in
+ * 14-bit fixed point, the chroma raised to full size by the 9-3-3-1 "fancy"
+ * filter unless no_fancy_upsampling is set; lossless pixels are the ones
+ * RFC 9649 gives; alpha is straight unless a premultiplied mode (MODE_rgbA,
+ * MODE_bgrA, MODE_Argb) is asked for.  In the lossy format, a key frame with
+ * segmentation but no segment data uses the frame's quantizer and filter
+ * level, a segment's filter level is clamped before the deltas are added,
+ * and the subblock edges are filtered in a macroblock that has coded
+ * coefficients even when all of them are zero.  An ALPH chunk's reserved and
+ * pre-processing bits are ignored.  Which status a damaged file gets is not
+ * promised beyond the ones listed at the calls; a damaged file never makes
+ * the library read or write outside its buffers, and the time a decoding
+ * takes grows with the image's pixels (a lossless image of 16384 by 16384
+ * pixels can take a few bytes).
  */
 
 #ifndef KERN_COMPAT_WEBP_DECODE_H
@@ -216,9 +213,9 @@ struct WebPYUVABuffer {
  * negative the memory is the library's: when private_memory is NULL the
  * decoding allocates it and fills u, width and height; when it is already
  * set (a buffer an earlier decoding filled and the caller did not free),
- * it is used as it is, with the u its fields describe, as libwebp uses
- * it.  WebPFreeDecBuffer frees the library's memory.  A negative stride in
- * external memory is refused.
+ * it is used as it is, with the u its fields describe, after the same
+ * checks as external memory.  WebPFreeDecBuffer frees the library's memory.
+ * A negative stride is refused.
  */
 struct WebPDecBuffer {
 	WEBP_CSP_MODE colorspace;
@@ -342,16 +339,12 @@ WEBP_NODISCARD WEBP_EXTERN int WebPInitDecoderConfigInternal(WebPDecoderConfig *
  * rows of every plane go bottom to top (for YUV and YUVA, Y and A by
  * image rows and U and V by chroma rows) and the strides stay positive.
  *
- * The checks come in libwebp's order: config NULL; the features
+ * The checks come in this order: config NULL; the features
  * (WebPGetFeatures' failure, NOT_ENOUGH_DATA made BITSTREAM_ERROR); an
  * animation; the bitstream's headers (the lossy frame header, the
  * lossless header); then the output (colorspace, the external memory or
  * the allocation); then the decoding.  The first that fails gives the
  * status.
- *
- * Procedure referenced: libwebp 1.5.0 (BSD-3-Clause) src/dec/webp_dec.c
- * (WebPDecode, DecodeInto) and src/dec/buffer_dec.c (the buffer checks):
- * the statuses and their order.
  */
 WEBP_EXTERN VP8StatusCode WebPDecode(const uint8_t *data, size_t data_size, WebPDecoderConfig *config);
 

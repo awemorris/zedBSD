@@ -14,31 +14,17 @@
 /* The most bits one literal or one magnitude holds. */
 #define BOOL_LITERAL_BITS_MAX	24U
 
-/* The most nodes a tree walk visits before it gives up (the formats' trees are far shallower). */
-#define BOOL_TREE_STEPS_MAX	64U
+/* The range a decoder starts with, and the bits of the window a split is compared with (RFC 6386 7). */
+#define BOOL_RANGE_START	255U
+#define BOOL_COMPARE_BITS	8U
 
-static uint32_t bool_byte_at(const struct webpc_bool *decoder, size_t index);
+/* The bits of the window, and where the compared bits sit in it. */
+#define BOOL_WINDOW_BITS	64U
+#define BOOL_SPLIT_SHIFT	56U
+
+static void bool_refill(struct webpc_bool *decoder);
+static unsigned bool_normalise_count(uint32_t range);
 static void bool_update_ended(struct webpc_bool *decoder);
-
-/*
- * Gives the byte at index of the partition, or 0 past its end.
- */
-static uint32_t
-bool_byte_at(
-	const struct webpc_bool *decoder,
-	size_t index)
-{
-	uint32_t byte;
-
-	/* A byte past the end reads as 0, so no read leaves the partition. */
-	if (index >= decoder->size) {
-		return 0U;
-	}
-
-	/* A byte inside the partition. */
-	byte = (uint32_t)decoder->data[index];
-	return byte;
-}
 
 /*
  * Sets ended when the 8 bits of the window about to be compared reach past
@@ -63,11 +49,10 @@ bool_update_ended(
 
 /*
  * Starts a decoder at the first byte of data (size bytes, NULL only when
- * size is 0), as RFC 6386 7.3's init_bool_decoder: range 255, the first two
- * bytes in value (a byte past the end is 0).
+ * size is 0): range 255, and the window loaded from the first bytes, a byte
+ * past the end being 0.
  *
- * Procedure referenced: RFC 6386 (November 2011) section 7.3
- * (init_bool_decoder).
+ * Procedure referenced: RFC 6386 (November 2011) section 7.3.
  */
 void
 webpc_bool_init(
@@ -75,85 +60,72 @@ webpc_bool_init(
 	const uint8_t *data,
 	size_t size)
 {
-	/* The partition and the interval's full range. */
+	/* Starts with nothing loaded and the full range. */
 	decoder->data = data;
 	decoder->size = size;
-	decoder->range = 255U;
-	decoder->bit_count = 0;
+	decoder->next = 0U;
+	decoder->window = 0U;
+	decoder->held = 0U;
+	decoder->range = BOOL_RANGE_START;
 	decoder->shifts = 0U;
 	decoder->ended = 0;
 
-	/* The first two bytes make the window; the next byte to take is the third. */
-	decoder->value = (bool_byte_at(decoder, 0U) << 8) | bool_byte_at(decoder, 1U);
-	decoder->next = 2U;
+	/* Loads the first bytes of the partition. */
+	bool_refill(decoder);
 
-	/*
-	 * An empty partition has nothing to decode.  A one-byte partition is
-	 * not ended yet: its first window is still inside the data.
-	 */
-	if (size == 0U) {
-		decoder->ended = 1;
-	}
+	/* An empty partition has already run out. */
+	bool_update_ended(decoder);
 }
 
 /*
- * Decodes one bool whose probability of being 0 is prob / 256 (prob 0..255)
- * as RFC 6386 7.3's read_bool: split = 1 + (((range - 1) * prob) >> 8); then
- * the comparison, the new range and value, and the normalisation, bytes past
- * the end of the data shifting in as 0.
+ * Decodes one bool whose probability of being 0 is prob / 256 (prob
+ * 0..255): the range is divided at split = 1 + (((range - 1) * prob) >> 8),
+ * the window chooses a side, and the range is brought back to 128..255.
+ * Returns 0 or 1.
  *
- * Procedure referenced: RFC 6386 (November 2011) section 7.3 (read_bool).
+ * Procedure referenced: RFC 6386 (November 2011) sections 7.2 and 7.3.
  */
 int
 webpc_bool_read(
 	struct webpc_bool *decoder,
 	unsigned prob)
 {
+	uint64_t boundary;
 	uint32_t split;
-	uint32_t split_value;
-	int result;
+	uint32_t range;
+	unsigned count;
+	int bit;
 
-	/* The decoding that starts with its window past the data has ended. */
+	/* Keeps the 8 compared bits loaded; a shift takes at most 7 of them. */
+	if (decoder->held < BOOL_COMPARE_BITS)
+		bool_refill(decoder);
+
+	/* Notes a comparison that reaches past the end of the data. */
 	bool_update_ended(decoder);
 
-	/* The split of the interval, as the encoder computed it (prob is 0..255). */
-	split = 1U + (((decoder->range - 1U) * (prob & 255U)) >> 8);
-	split_value = split << 8;
+	/* Divides the range in the proportion the probability gives. */
+	split = 1U + (((decoder->range - 1U) * (uint32_t)prob) >> 8);
+	boundary = (uint64_t)split << BOOL_SPLIT_SHIFT;
 
-	/* A value at or above the split is a 1: the interval moves up past the split. */
-	if (decoder->value >= split_value) {
-		result = 1;
-		decoder->range -= split;
-		decoder->value -= split_value;
+	/* The side of the boundary the window is on is the bool, and its width the new range. */
+	if (decoder->window >= boundary) {
+		bit = 1;
+		decoder->window -= boundary;
+		range = decoder->range - split;
 	} else {
-		result = 0;
-		decoder->range = split;
+		bit = 0;
+		range = split;
 	}
 
-	/*
-	 * Normalises: shifts the window until the range is back to 128..255,
-	 * taking a new byte in after every 8 shifts.
-	 */
-	while (decoder->range < 128U) {
-		decoder->value <<= 1;
-		decoder->range <<= 1;
-		decoder->shifts++;
-		decoder->bit_count++;
-
-		/* Eight shifts have used up a byte, so the next byte enters the window. */
-		if (decoder->bit_count == 8) {
-			decoder->bit_count = 0;
-			decoder->value |= bool_byte_at(decoder, decoder->next);
-
-			/* The read position stops at the end of the data. */
-			if (decoder->next < decoder->size) {
-				decoder->next++;
-			}
-		}
-	}
+	/* Brings the range back to 128..255, taking as many bits of the stream as it doubles. */
+	count = bool_normalise_count(range);
+	decoder->range = range << count;
+	decoder->window <<= count;
+	decoder->held -= count;
+	decoder->shifts += count;
 
 	/* The decoded bool. */
-	return result;
+	return bit;
 }
 
 /*
@@ -220,13 +192,14 @@ webpc_bool_signed(
 }
 
 /*
- * Decodes a tree-coded value (RFC 6386 8.1, treed_read) starting at node
- * start (an even index; 0 for the whole tree): at node i, a bool with
- * probability probs[i >> 1] chooses tree[i] or tree[i + 1]; a positive entry
- * is the next node, an entry of 0 or less is the leaf -entry, the value
- * returned.
+ * Decodes a tree-coded value starting at node start (an even index; 0 for
+ * the whole tree): at node i a bool with probability probs[i >> 1] chooses
+ * tree[i] or tree[i + 1], until the entry chosen is a leaf (0 or less).
+ * The leaf's value is its negation.  The trees are the constant ones of
+ * vp8-tables.h, whose positive entries only point forward, so the walk
+ * ends.
  *
- * Procedure referenced: RFC 6386 (November 2011) section 8.1 (treed_read).
+ * Procedure referenced: RFC 6386 (November 2011) section 8.1.
  */
 int
 webpc_bool_tree(
@@ -236,38 +209,22 @@ webpc_bool_tree(
 	unsigned start)
 {
 	unsigned node;
-	unsigned steps;
-	int branch;
 	int entry;
+	int bit;
 
-	/* Nodes come in pairs, so a walk starts on an even index. */
-	node = start & ~1U;
+	/* Takes one branch a bool until a leaf is chosen. */
+	node = start;
+	for (;;) {
+		bit = webpc_bool_read(decoder, probs[node >> 1]);
+		entry = tree[node + (unsigned)bit];
 
-	/*
-	 * Follows the branches down: each bool picks one of the node's two
-	 * entries, and an entry above 0 is the next node.  A tree that never
-	 * reaches a leaf is cut off after a fixed number of steps.
-	 */
-	entry = 0;
-	for (steps = 0U; steps < BOOL_TREE_STEPS_MAX; steps++) {
-		branch = webpc_bool_read(decoder, probs[node >> 1]);
-		entry = tree[node + (unsigned)branch];
-
-		/* A leaf ends the walk. */
-		if (entry <= 0) {
+		/* A leaf ends the walk; anything else is the next node. */
+		if (entry <= 0)
 			break;
-		}
-
-		/* A positive entry is the next node of the walk. */
 		node = (unsigned)entry;
 	}
 
-	/* A walk cut off before a leaf has no value and reads as 0. */
-	if (entry > 0) {
-		return 0;
-	}
-
-	/* Succeeded: the leaf's value. */
+	/* The value the leaf stands for. */
 	return -entry;
 }
 
@@ -280,4 +237,61 @@ webpc_bool_ended(
 {
 	/* The flag set by webpc_bool_init and webpc_bool_read stays set. */
 	return decoder->ended;
+}
+
+/*
+ * Loads whole bytes under the held bits while they fit.  Once the data is
+ * used up the rest of the window is zeros already, so all of it counts.
+ *
+ * Procedure referenced: RFC 6386 (November 2011) section 7.3 (bytes are
+ * taken from the partition in order, most significant bit first).
+ */
+static void
+bool_refill(
+	struct webpc_bool *decoder)
+{
+	uint64_t byte;
+
+	/* Places each byte just below the bits already held. */
+	while (decoder->held <= BOOL_WINDOW_BITS - 8U && decoder->next < decoder->size) {
+		byte = decoder->data[decoder->next];
+		decoder->window |= byte << (BOOL_WINDOW_BITS - 8U - decoder->held);
+		decoder->held += 8U;
+		decoder->next++;
+	}
+
+	/* Past the last byte the stream reads as zeros. */
+	if (decoder->next >= decoder->size)
+		decoder->held = BOOL_WINDOW_BITS;
+}
+
+/*
+ * Gives how many doublings bring range (1..255) to 128 or more: the number
+ * of zero bits above its highest set bit, found by halving the search.
+ */
+static unsigned
+bool_normalise_count(
+	uint32_t range)
+{
+	unsigned count;
+
+	/* Four places at once, then two, then one. */
+	count = 0U;
+	if (range < 0x10U) {
+		range <<= 4;
+		count = 4U;
+	}
+
+	/* The highest bit is now 4 or more. */
+	if (range < 0x40U) {
+		range <<= 2;
+		count += 2U;
+	}
+
+	/* The highest bit is now 6 or 7. */
+	if (range < 0x80U)
+		count += 1U;
+
+	/* The doublings needed. */
+	return count;
 }

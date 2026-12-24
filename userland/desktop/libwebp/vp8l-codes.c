@@ -27,8 +27,10 @@
 /* The length a repeat of code 16 uses when no non-zero length has been read yet. */
 #define CODES_REPEAT_DEFAULT_LENGTH	8U
 
-/* The first code length symbol that is a repeat rather than a length. */
-#define CODES_FIRST_REPEAT		16U
+/* The code length symbols that repeat a length (RFC 9649 3.7.2.1.2). */
+#define CODES_REPEAT_PREVIOUS		16U
+#define CODES_REPEAT_ZEROS_SHORT	17U
+#define CODES_REPEAT_ZEROS_LONG		18U
 
 /*
  * The order the code length code's own lengths come in.
@@ -39,16 +41,6 @@
 static const uint8_t codes_length_code_order[WEBPC_VP8L_CODE_LENGTH_CODES] = {
 	17, 18, 0, 1, 2, 3, 4, 5, 16, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
 };
-
-/*
- * For the repeat symbols 16, 17 and 18: the extra bits read after the
- * symbol, and the repeat count when those bits are 0.
- *
- * Values referenced: RFC 9649 (WebP Image Format, 2024-11) 3.7.2.1.2 (code
- * 16: 3 + ReadBits(2); code 17: 3 + ReadBits(3); code 18: 11 + ReadBits(7)).
- */
-static const uint8_t codes_repeat_bits[3] = { 2, 3, 7 };
-static const uint8_t codes_repeat_base[3] = { 3, 3, 11 };
 
 static int codes_read_unchecked(struct webpc_lbits *reader, struct webpc_prefix_pool *pool, unsigned alphabet_size, struct webpc_prefix_code *code);
 static int codes_read_simple(struct webpc_lbits *reader, struct webpc_prefix_pool *pool, unsigned alphabet_size, struct webpc_prefix_code *code);
@@ -316,9 +308,14 @@ codes_read_normal(
 }
 
 /*
- * Reads code length symbols with length_code and fills lengths[0..
- * alphabet_size - 1] from symbol 0 up, until the alphabet is full or
- * max_symbol symbols have been read.
+ * Reads code length symbols with the code length code and fills lengths
+ * (all 0 on entry) from symbol 0 up, until alphabet_size entries are filled
+ * or max_symbol symbols have been read.  Each symbol stands for a value and
+ * how many entries take it.  A repeat past the alphabet is EINVAL.
+ *
+ * Procedure referenced: RFC 9649 (WebP Image Format, November 2024) section
+ * 3.7.2.1.2 (the meaning of the symbols 0 to 18 and the value code 16
+ * repeats before any non-zero length).
  */
 static int
 codes_read_lengths(
@@ -329,56 +326,59 @@ codes_read_lengths(
 	unsigned max_symbol,
 	uint8_t *lengths)
 {
+	unsigned symbols_read;
+	unsigned filled;
 	unsigned symbol;
-	unsigned previous_length;
-	unsigned token;
-	unsigned repeat_kind;
+	unsigned previous;
+	unsigned value;
 	unsigned repeat;
-	unsigned fill_length;
-	unsigned index;
 	uint32_t extra;
 
-	/*
-	 * Reads one code length symbol at a time.  max_symbol counts these
-	 * symbols, so a repeat that fills many lengths counts once.  The
-	 * length a code 16 repeats starts as 8 and follows the last non-zero
-	 * length read.
-	 */
-	symbol = 0;
-	previous_length = CODES_REPEAT_DEFAULT_LENGTH;
-	while (symbol < alphabet_size && max_symbol > 0U) {
-		max_symbol--;
-		token = webpc_prefix_read(pool, length_code, reader);
+	/* Code 16 repeats 8 until a non-zero length is read. */
+	previous = CODES_REPEAT_DEFAULT_LENGTH;
+	filled = 0U;
 
-		/* A symbol below 16 is a length itself. */
-		if (token < CODES_FIRST_REPEAT) {
-			lengths[symbol] = (uint8_t)token;
-			symbol++;
+	/* One symbol of the code length code a turn. */
+	for (symbols_read = 0U; symbols_read < max_symbol && filled < alphabet_size; symbols_read++) {
+		symbol = webpc_prefix_read(pool, length_code, reader);
 
-			/* Only a non-zero length is what a later code 16 repeats. */
-			if (token != 0U)
-				previous_length = token;
-			continue;
+		/* What length the symbol gives, and to how many entries. */
+		switch (symbol) {
+		case CODES_REPEAT_PREVIOUS:
+			value = previous;
+			extra = webpc_lbits_read(reader, 2U);
+			repeat = 3U + extra;
+			break;
+		case CODES_REPEAT_ZEROS_SHORT:
+			value = 0U;
+			extra = webpc_lbits_read(reader, 3U);
+			repeat = 3U + extra;
+			break;
+		case CODES_REPEAT_ZEROS_LONG:
+			value = 0U;
+			extra = webpc_lbits_read(reader, 7U);
+			repeat = 11U + extra;
+			break;
+		default:
+			/* A length of its own; a non-zero one is what code 16 repeats. */
+			value = symbol;
+			repeat = 1U;
+			if (symbol != 0U)
+				previous = symbol;
+			break;
 		}
 
-		/* Otherwise it is a repeat: 16 repeats the last length, 17 and 18 give zeros. */
-		repeat_kind = token - CODES_FIRST_REPEAT;
-		extra = webpc_lbits_read(reader, codes_repeat_bits[repeat_kind]);
-		repeat = codes_repeat_base[repeat_kind] + extra;
-		fill_length = 0;
-		if (token == CODES_FIRST_REPEAT)
-			fill_length = previous_length;
-
-		/* A repeat running past the alphabet is a broken stream. */
-		if (repeat > alphabet_size - symbol)
+		/* A run that would leave the alphabet is a broken stream. */
+		if (repeat > alphabet_size - filled)
 			return EINVAL;
 
-		/* Writes the repeated length into the next lengths. */
-		for (index = 0; index < repeat; index++)
-			lengths[symbol + index] = (uint8_t)fill_length;
-		symbol += repeat;
+		/* Writes the run. */
+		for (; repeat > 0U; repeat--) {
+			lengths[filled] = (uint8_t)value;
+			filled++;
+		}
 	}
 
-	/* Succeeded: the lengths read are in place, the rest are zero. */
+	/* Succeeded: the lengths not reached stay 0. */
 	return 0;
 }

@@ -35,6 +35,7 @@ static int predict_avg2(int first, int second);
 static int predict_avg3(int first, int second, int third);
 static int predict_smooth2(const uint8_t *edge, int index);
 static int predict_smooth3(const uint8_t *edge, int index);
+static int predict_at_half(const uint8_t *edge, int half);
 static void predict_sub_dc(const uint8_t *edge, uint8_t pixels[4][4]);
 static void predict_sub_tm(const uint8_t *edge, uint8_t pixels[4][4]);
 static void predict_sub_ve(const uint8_t *edge, uint8_t pixels[4][4]);
@@ -541,9 +542,33 @@ predict_sub_rd(
 }
 
 /*
- * B_VR_PRED: lines of slope 2 down to the right; the even rows are
- * averages of two edge pixels, the odd rows smoothed three, and the lower
- * left pixels step down the left column.
+ * Gives the pixel at a position on the edge line counted in half pixels:
+ * an even position is a pixel of the line, smoothed with its neighbours;
+ * an odd one lies between two pixels and is their mean.  The position is
+ * 1..23, so every pixel read is on the line.
+ */
+static int
+predict_at_half(
+	const uint8_t *edge,
+	int half)
+{
+	int result;
+
+	/* Between two pixels the two are averaged; on a pixel the three around it. */
+	if (half % 2 != 0)
+		result = predict_smooth2(edge, half / 2);
+	else
+		result = predict_smooth3(edge, half / 2);
+
+	/* Reports the predicted pixel. */
+	return result;
+}
+
+/*
+ * B_VR_PRED: down and to the right, two rows to a column.  The pixel at
+ * (row, column) is the edge at half position 9 + 2 * column - row (8 is
+ * the corner).  The bottom two pixels of the first column fall on the left
+ * column, where they are smoothed pixels of it, one step apart per row.
  *
  * Procedure referenced: RFC 6386 (November 2011) section 12.3 (B_VR_PRED).
  */
@@ -552,37 +577,34 @@ predict_sub_vr(
 	const uint8_t *edge,
 	uint8_t pixels[4][4])
 {
-	/* The bottom two rows' first pixels come from the left column. */
-	pixels[3][0] = (uint8_t)predict_smooth3(edge, 2);
-	pixels[2][0] = (uint8_t)predict_smooth3(edge, 3);
+	int half;
+	int value;
+	int row;
+	int column;
 
-	/* The pixels centred on the corner. */
-	pixels[3][1] = (uint8_t)predict_smooth3(edge, 4);
-	pixels[1][0] = pixels[3][1];
-	pixels[2][1] = (uint8_t)predict_smooth2(edge, 4);
-	pixels[0][0] = pixels[2][1];
+	/* Projects each pixel along the direction onto the edge line. */
+	for (row = 0; row < 4; row++) {
+		for (column = 0; column < 4; column++) {
+			half = 9 + 2 * column - row;
+			if (half >= 8) {
+				/* On the corner or the row above. */
+				value = predict_at_half(edge, half);
+			} else {
+				/* Past the corner: rows 2 and 3 of the first column, on the left pixels 1 and 2. */
+				value = predict_smooth3(edge, 5 - row);
+			}
 
-	/* The pixels centred on above[0]. */
-	pixels[3][2] = (uint8_t)predict_smooth3(edge, 5);
-	pixels[1][1] = pixels[3][2];
-	pixels[2][2] = (uint8_t)predict_smooth2(edge, 5);
-	pixels[0][1] = pixels[2][2];
-
-	/* The pixels centred on above[1]. */
-	pixels[3][3] = (uint8_t)predict_smooth3(edge, 6);
-	pixels[1][2] = pixels[3][3];
-	pixels[2][3] = (uint8_t)predict_smooth2(edge, 6);
-	pixels[0][2] = pixels[2][3];
-
-	/* The last column's top two pixels, centred on above[2]. */
-	pixels[1][3] = (uint8_t)predict_smooth3(edge, 7);
-	pixels[0][3] = (uint8_t)predict_smooth2(edge, 7);
+			/* Stores the pixel. */
+			pixels[row][column] = (uint8_t)value;
+		}
+	}
 }
 
 /*
- * B_VL_PRED: lines of slope 2 down to the left from the row above and
- * the above-right pixels; the last two pixels of the bottom rows do not
- * follow the pattern.
+ * B_VL_PRED: down and to the left, two rows to a column.  The pixel at
+ * (row, column) is the edge at half position 11 + 2 * column + row (10 is
+ * the first pixel above).  The two bottom pixels of the last column do not
+ * follow the slope: they are the smoothed pixels above[5] and above[6].
  *
  * Procedure referenced: RFC 6386 (November 2011) section 12.3 (B_VL_PRED).
  */
@@ -591,75 +613,69 @@ predict_sub_vl(
 	const uint8_t *edge,
 	uint8_t pixels[4][4])
 {
-	/* The first column and its diagonal neighbours, from above[0] and above[1]. */
-	pixels[0][0] = (uint8_t)predict_smooth2(edge, 5);
-	pixels[1][0] = (uint8_t)predict_smooth3(edge, 6);
-	pixels[2][0] = (uint8_t)predict_smooth2(edge, 6);
-	pixels[0][1] = pixels[2][0];
+	int value;
+	int row;
+	int column;
 
-	/* The pixels from above[2]. */
-	pixels[1][1] = (uint8_t)predict_smooth3(edge, 7);
-	pixels[3][0] = pixels[1][1];
-	pixels[2][1] = (uint8_t)predict_smooth2(edge, 7);
-	pixels[0][2] = pixels[2][1];
+	/* Projects each pixel along the direction onto the row above. */
+	for (row = 0; row < 4; row++) {
+		for (column = 0; column < 4; column++) {
+			if (column == 3 && row >= 2) {
+				/* The last two rows' right pixel is one step further along. */
+				value = predict_smooth3(edge, PREDICT_EDGE_ABOVE_FIRST + row + 3);
+			} else {
+				/* Every other pixel follows the slope. */
+				value = predict_at_half(edge, 11 + 2 * column + row);
+			}
 
-	/* The pixels from above[3]. */
-	pixels[3][1] = (uint8_t)predict_smooth3(edge, 8);
-	pixels[1][2] = pixels[3][1];
-	pixels[2][2] = (uint8_t)predict_smooth2(edge, 8);
-	pixels[0][3] = pixels[2][2];
-
-	/* The pixels from above[4], the first above-right pixel. */
-	pixels[3][2] = (uint8_t)predict_smooth3(edge, 9);
-	pixels[1][3] = pixels[3][2];
-
-	/* The last two pixels step on to above[5] and above[6] without a half step between. */
-	pixels[2][3] = (uint8_t)predict_smooth3(edge, 10);
-	pixels[3][3] = (uint8_t)predict_smooth3(edge, 11);
+			/* Stores the pixel. */
+			pixels[row][column] = (uint8_t)value;
+		}
+	}
 }
 
 /*
- * B_HD_PRED: lines of slope 1/2 down to the right from the left column,
- * the corner and the row above.
+ * B_HD_PRED: down and to the right, two columns to a row.  The pixel at
+ * (row, column) is the edge at half position 7 - 2 * row + column.  The
+ * two right pixels of the top row lie past the corner, where the line runs
+ * along the row above at one pixel a column: they are smoothed pixels of
+ * it.
  *
- * Procedure referenced: RFC 6386 (November 2011) section 12.3 (B_HD_PRED;
- * the reference decoder of 20.14 computes the same pixels).
+ * Procedure referenced: RFC 6386 (November 2011) section 12.3 (B_HD_PRED).
  */
 static void
 predict_sub_hd(
 	const uint8_t *edge,
 	uint8_t pixels[4][4])
 {
-	/* The bottom row's first two pixels, from the bottom of the left column. */
-	pixels[3][0] = (uint8_t)predict_smooth2(edge, 0);
-	pixels[3][1] = (uint8_t)predict_smooth3(edge, 1);
+	int half;
+	int value;
+	int row;
+	int column;
 
-	/* The pixels between the left column's bottom two pixels. */
-	pixels[2][0] = (uint8_t)predict_smooth2(edge, 1);
-	pixels[3][2] = pixels[2][0];
-	pixels[2][1] = (uint8_t)predict_smooth3(edge, 2);
-	pixels[3][3] = pixels[2][1];
+	/* Projects each pixel along the direction onto the edge line. */
+	for (row = 0; row < 4; row++) {
+		for (column = 0; column < 4; column++) {
+			half = 7 - 2 * row + column;
+			if (half <= 8) {
+				/* On the left column or the corner. */
+				value = predict_at_half(edge, half);
+			} else {
+				/* Columns 2 and 3 of the top row, centred on above[0] and above[1]. */
+				value = predict_smooth3(edge, column + 3);
+			}
 
-	/* The pixels between the left column's top two pixels. */
-	pixels[2][2] = (uint8_t)predict_smooth2(edge, 2);
-	pixels[1][0] = pixels[2][2];
-	pixels[2][3] = (uint8_t)predict_smooth3(edge, 3);
-	pixels[1][1] = pixels[2][3];
-
-	/* The pixels between the top of the left column and the corner. */
-	pixels[1][2] = (uint8_t)predict_smooth2(edge, 3);
-	pixels[0][0] = pixels[1][2];
-	pixels[1][3] = (uint8_t)predict_smooth3(edge, 4);
-	pixels[0][1] = pixels[1][3];
-
-	/* The top row's last two pixels, from the row above. */
-	pixels[0][2] = (uint8_t)predict_smooth3(edge, 5);
-	pixels[0][3] = (uint8_t)predict_smooth3(edge, 6);
+			/* Stores the pixel. */
+			pixels[row][column] = (uint8_t)value;
+		}
+	}
 }
 
 /*
- * B_HU_PRED: lines of slope 1/2 up to the right, from the left column
- * only; the lower right pixels are all the bottom left pixel.
+ * B_HU_PRED: up and to the right, two columns to a row.  The pixel at
+ * (row, column) is the left column at half position 5 - 2 * row - column.
+ * The line ends at the bottom pixel of the left column: the position on it
+ * counts that pixel again below, and past it the pixel itself repeats.
  *
  * Procedure referenced: RFC 6386 (November 2011) section 12.3 (B_HU_PRED).
  */
@@ -668,26 +684,28 @@ predict_sub_hu(
 	const uint8_t *edge,
 	uint8_t pixels[4][4])
 {
+	int half;
+	int value;
+	int row;
 	int column;
 
-	/* The upper left pixels, between and across the left column's pixels (edge 3 is the top one). */
-	pixels[0][0] = (uint8_t)predict_avg2(edge[3], edge[2]);
-	pixels[0][1] = (uint8_t)predict_avg3(edge[3], edge[2], edge[1]);
-	pixels[0][2] = (uint8_t)predict_avg2(edge[2], edge[1]);
-	pixels[1][0] = pixels[0][2];
-	pixels[0][3] = (uint8_t)predict_avg3(edge[2], edge[1], edge[0]);
-	pixels[1][1] = pixels[0][3];
+	/* Projects each pixel along the direction onto the left column. */
+	for (row = 0; row < 4; row++) {
+		for (column = 0; column < 4; column++) {
+			half = 5 - 2 * row - column;
+			if (half > 0) {
+				/* Inside the column. */
+				value = predict_at_half(edge, half);
+			} else if (half == 0) {
+				/* On the bottom pixel, which has no neighbour below. */
+				value = predict_avg3(edge[1], edge[PREDICT_EDGE_LEFT_LAST], edge[PREDICT_EDGE_LEFT_LAST]);
+			} else {
+				/* Below the column: the bottom pixel. */
+				value = edge[PREDICT_EDGE_LEFT_LAST];
+			}
 
-	/* The pixels near the bottom of the column; the one below the last pixel is the last pixel again. */
-	pixels[1][2] = (uint8_t)predict_avg2(edge[1], edge[0]);
-	pixels[2][0] = pixels[1][2];
-	pixels[1][3] = (uint8_t)predict_avg3(edge[1], edge[0], edge[0]);
-	pixels[2][1] = pixels[1][3];
-
-	/* No edge pixel lies on the remaining diagonals, so each is the bottom left pixel. */
-	pixels[2][2] = edge[0];
-	pixels[2][3] = edge[0];
-	for (column = 0; column < 4; column++) {
-		pixels[3][column] = edge[0];
+			/* Stores the pixel. */
+			pixels[row][column] = (uint8_t)value;
+		}
 	}
 }

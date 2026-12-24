@@ -12,33 +12,84 @@
 #include "output.h"
 
 /*
- * The constants of the YUV to RGB conversion, in 14-bit fixed point: the
- * multiplier of Y', the multipliers of Cr for red and green, of Cb for
- * green and blue, and the offsets that fold in the 16 and 128 biases.
+ * The YUV to RGB conversion in fixed point.
  *
- * Values referenced: libwebp 1.5.0 (BSD-3-Clause) src/dsp/yuv.h, the
- * default YUV to RGB constants, as output.h states them.
+ * Values referenced: ITU-R BT.601 (Kr 0.299, Kb 0.114; Y' from 16 to 235,
+ * Cb and Cr from 16 to 240 around 128).
+ *
+ * With Kg = 1 - Kr - Kb, the full-range components are
+ *
+ *   R = 255/219 (Y' - 16) + 255/224 * 2 (1 - Kr) (Cr - 128)
+ *   G = 255/219 (Y' - 16) - 255/224 * 2 (1 - Kb) Kb / Kg (Cb - 128)
+ *                         - 255/224 * 2 (1 - Kr) Kr / Kg (Cr - 128)
+ *   B = 255/219 (Y' - 16) + 255/224 * 2 (1 - Kb) (Cb - 128)
+ *
+ * Each multiplier is taken 2^14 times and rounded to the nearest:
+ *
+ *   Y'          1.164384 * 16384 = 19077.3 -> 19077
+ *   Cr in red   1.596027 * 16384 = 26149.3 -> 26149
+ *   Cb in green 0.391762 * 16384 =  6418.6 ->  6419
+ *   Cr in green 0.812968 * 16384 = 13319.7 -> 13320
+ *   Cb in blue  2.017232 * 16384 = 33050.3 -> 33050
+ *
+ * A product of an 8-bit sample and a multiplier drops its low 8 bits before
+ * the sum, which leaves a sum in 64ths.  The offset of a component is what
+ * the biases 16 and 128 contribute, in 64ths, plus one half (32), of which
+ * the integer part is kept:
+ *
+ *   red   -222.92157 * 64 + 32 = -14234.98 -> -14234
+ *   green  135.57530 * 64 + 32 =   8708.82 ->   8708
+ *   blue  -276.83585 * 64 + 32 = -17685.49 -> -17685
+ *
+ * Dropping the 6 bits of the sum then rounds, and the result is held to
+ * 0..255.
  */
-#define OUTPUT_Y_SCALE		19077
-#define OUTPUT_V_TO_RED		26149
-#define OUTPUT_U_TO_GREEN	6419
-#define OUTPUT_V_TO_GREEN	13320
-#define OUTPUT_U_TO_BLUE	33050
-#define OUTPUT_RED_OFFSET	14234
-#define OUTPUT_GREEN_OFFSET	8708
-#define OUTPUT_BLUE_OFFSET	17685
+#define OUTPUT_LUMA_SCALE	19077U
+#define OUTPUT_CR_IN_RED	26149U
+#define OUTPUT_CB_IN_GREEN	6419U
+#define OUTPUT_CR_IN_GREEN	13320U
+#define OUTPUT_CB_IN_BLUE	33050U
+#define OUTPUT_RED_BIAS		(-14234)
+#define OUTPUT_GREEN_BIAS	8708
+#define OUTPUT_BLUE_BIAS	(-17685)
 
-/* The fixed point has 6 fractional bits left after the 8-bit products. */
-#define OUTPUT_FIXED_SHIFT	6
+/* The fraction bits of a sum, and those a product drops. */
+#define OUTPUT_SUM_FRACTION	6
+#define OUTPUT_PRODUCT_DROP	8
 
-static int output_multiply(unsigned value, unsigned factor);
-static unsigned output_clip(int total);
+/* The components of an RGB triple. */
+#define OUTPUT_COMPONENTS	3U
+
+/*
+ * How one output component is made: the sizes of the multipliers of Cb and
+ * Cr in 2^14ths, the sign both of their shares take, and the offset in
+ * 64ths.  Luma counts alike in every component.
+ */
+struct output_recipe {
+	unsigned blue_difference;
+	unsigned red_difference;
+	int chroma_sign;
+	int bias;
+};
+
+/*
+ * The recipes of red, green and blue, in the order of the triple.  Constant
+ * for the life of the program.
+ */
+static const struct output_recipe output_recipes[OUTPUT_COMPONENTS] = {
+	{ 0U, OUTPUT_CR_IN_RED, 1, OUTPUT_RED_BIAS },
+	{ OUTPUT_CB_IN_GREEN, OUTPUT_CR_IN_GREEN, -1, OUTPUT_GREEN_BIAS },
+	{ OUTPUT_CB_IN_BLUE, 0U, 1, OUTPUT_BLUE_BIAS }
+};
+
+static int output_multiply(unsigned sample, unsigned factor);
+static unsigned output_clip(int sum);
 static unsigned output_chroma(const uint8_t *plane, ptrdiff_t stride, unsigned plane_width, unsigned plane_height, unsigned x, unsigned y, int fancy);
 static void output_store(const struct webpc_layout *layout, uint8_t *pixel, unsigned red, unsigned green, unsigned blue, unsigned alpha);
 
 /*
- * Converts one pixel's Y', Cb (u) and Cr (v), each 0..255, to rgb[0..2]
- * (red, green, blue).
+ * Converts one pixel's Y', Cb and Cr to red, green and blue, as output.h
+ * describes.
  */
 void
 webpc_output_yuv_pixel(
@@ -47,32 +98,36 @@ webpc_output_yuv_pixel(
 	unsigned v,
 	uint8_t rgb[3])
 {
+	const struct output_recipe *recipe;
+	unsigned component;
+	unsigned level;
 	int luma;
-	int red;
-	int green;
-	int blue;
+	int chroma;
+	int sum;
 
-	/* The luma term is shared by the three components. */
-	luma = output_multiply(y, OUTPUT_Y_SCALE);
+	/* Takes luma's share, which every component starts from. */
+	luma = output_multiply(y, OUTPUT_LUMA_SCALE);
 
-	/* Each component adds its chroma terms and offset before the fraction is dropped. */
-	red = luma + output_multiply(v, OUTPUT_V_TO_RED) - OUTPUT_RED_OFFSET;
-	green = luma - output_multiply(u, OUTPUT_U_TO_GREEN) - output_multiply(v, OUTPUT_V_TO_GREEN) + OUTPUT_GREEN_OFFSET;
-	blue = luma + output_multiply(u, OUTPUT_U_TO_BLUE) - OUTPUT_BLUE_OFFSET;
+	/* Makes each component by its recipe. */
+	for (component = 0; component < OUTPUT_COMPONENTS; component++) {
+		recipe = &output_recipes[component];
 
-	/* The clipped components are stored in the order red, green, blue. */
-	rgb[0] = (uint8_t)output_clip(red);
-	rgb[1] = (uint8_t)output_clip(green);
-	rgb[2] = (uint8_t)output_clip(blue);
+		/* Gathers the shares of the two chroma samples. */
+		chroma = output_multiply(u, recipe->blue_difference);
+		chroma += output_multiply(v, recipe->red_difference);
+
+		/* Adds them to luma and the offset with the component's sign. */
+		sum = luma + recipe->chroma_sign * chroma + recipe->bias;
+
+		/* Brings the sum to an 8-bit component. */
+		level = output_clip(sum);
+		rgb[component] = (uint8_t)level;
+	}
 }
 
 /*
- * Premultiplies a component x (0..255) by alpha a (0..255) as libwebp does:
- * (x * a) / 255, rounded down (x itself when a is 255).
- *
- * Procedure referenced: libwebp 1.5.0 (BSD-3-Clause)
- * src/dsp/alpha_processing.c, the premultiplication of its rgbA modes, as
- * output.h states it: the floor of x * a / 255.
+ * Premultiplies a component x (0..255) by alpha a (0..255): x * a / 255,
+ * rounded down (x itself when a is 255).
  */
 unsigned
 webpc_output_premultiply(
@@ -96,10 +151,6 @@ webpc_output_premultiply(
  * Writes a lossy image as RGB rows: the row of image row r starts at
  * first_row + r * row_step (row_step negative to flip; the caller has
  * checked that every row fits its buffer).
- *
- * Procedure referenced: libwebp 1.5.0 (BSD-3-Clause) src/dsp/upsampling.c,
- * its default (fancy) chroma upsampling, which output.h states: the 9-3-3-1
- * weights of the four nearest chroma samples.
  */
 void
 webpc_output_from_yuv(
@@ -199,45 +250,39 @@ webpc_output_from_argb(
 }
 
 /*
- * Multiplies an 8-bit value by a constant and drops 8 bits.
+ * Gives the share of one sample in a component's sum: the product with the
+ * multiplier's size, less its low 8 bits.
  */
 static int
 output_multiply(
-	unsigned value,
+	unsigned sample,
 	unsigned factor)
 {
 	unsigned product;
 
-	/* The product of an 8-bit value and a 16-bit constant fits an unsigned int. */
-	product = (value * factor) >> 8;
-
-	/* Reports the product as a signed value for the sums with the offsets. */
-	return (int)product;
+	/* At most 255 * 33050, well inside an int after the shift. */
+	product = sample * factor;
+	return (int)(product >> OUTPUT_PRODUCT_DROP);
 }
 
-/*
- * Drops the fraction of a sum and clips it to 0..255: 0 below zero, 255
- * when the shifted value is above 255.
- */
+/* Drops the fraction of a sum and holds the result to 0..255. */
 static unsigned
 output_clip(
-	int total)
+	int sum)
 {
-	int shifted;
+	unsigned level;
 
-	/* A negative sum is black. */
-	if (total < 0)
-		return 0;
+	/* Below black (a negative sum is never shifted). */
+	if (sum < 0)
+		return 0U;
 
-	/* A non-negative sum shifts right without a sign. */
-	shifted = total >> OUTPUT_FIXED_SHIFT;
-
-	/* A value above 255 saturates. */
-	if (shifted > 255)
+	/* Above white. */
+	level = (unsigned)sum >> OUTPUT_SUM_FRACTION;
+	if (level > 255U)
 		return 255U;
 
-	/* Reports the in-range component. */
-	return (unsigned)shifted;
+	/* The component itself. */
+	return level;
 }
 
 /*
