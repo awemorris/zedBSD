@@ -246,6 +246,10 @@ uint32_t vm_jit_bl_const(struct vm_jit_bl *bl, uint64_t value);
 void vm_jit_bl_set_pc(struct vm_jit_bl *bl, uint32_t pc);
 void vm_jit_bl_load(struct vm_jit_bl *bl, enum vm_masm_reg dst, uint32_t index);
 void vm_jit_bl_store(struct vm_jit_bl *bl, enum vm_masm_reg src, uint32_t index);
+/* Reads the unit's constant at index into dst when the code runs. */
+void vm_jit_bl_load_constant(struct vm_jit_bl *bl, enum vm_masm_reg dst, uint32_t index);
+/* Goes to stop when the running task is asked to end; T0 is lost. */
+void vm_jit_bl_branch_terminate(struct vm_jit_bl *bl, vm_masm_label stop);
 void vm_jit_bl_box_int32(struct vm_jit_bl *bl, enum vm_masm_reg dst, enum vm_masm_reg src);
 void vm_jit_bl_box_double(struct vm_jit_bl *bl, enum vm_masm_reg dst, enum vm_masm_freg src);
 void vm_jit_bl_unbox_double(struct vm_jit_bl *bl, enum vm_masm_freg dst, enum vm_masm_reg value, enum vm_masm_reg scratch);

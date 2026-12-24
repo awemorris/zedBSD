@@ -567,6 +567,40 @@ vm_jit_bl_store(
 	vm_masm_store64(&bl->masm, src, VM_MASM_REGS, (int32_t)(index * 8U));
 }
 
+/*
+ * Reads the unit's constant at index into dst when the code runs: the
+ * collector may have moved the constant's cell since the compile.
+ */
+void
+vm_jit_bl_load_constant(
+	struct vm_jit_bl *bl,
+	enum vm_masm_reg dst,
+	uint32_t index)
+{
+	/* The unit's constants, then the one named. */
+	vm_masm_load64(&bl->masm, dst, VM_MASM_CONSTS, (int32_t)(VM_JIT_K_CONSTANTS * 8U));
+	vm_masm_load64(&bl->masm, dst, dst, (int32_t)(index * 8U));
+}
+
+/*
+ * Goes to stop when the running task is asked to end, as the heap's agent of
+ * the moment says (another page's may be set later).  T0 is lost.
+ */
+void
+vm_jit_bl_branch_terminate(
+	struct vm_jit_bl *bl,
+	vm_masm_label stop)
+{
+	struct vm_masm *m;
+
+	/* The heap, its agent, the request. */
+	m = &bl->masm;
+	vm_masm_load64(m, VM_MASM_T0, VM_MASM_CONSTS, (int32_t)(VM_JIT_K_HEAP * 8U));
+	vm_masm_load64(m, VM_MASM_T0, VM_MASM_T0, (int32_t)offsetof(struct vm_heap, agent));
+	vm_masm_load32u(m, VM_MASM_T0, VM_MASM_T0, (int32_t)offsetof(struct vm_agent, terminate));
+	vm_masm_branch32_imm(m, VM_MASM_NE, VM_MASM_T0, 0, stop);
+}
+
 /* Writes the int32 value of the low 32 bits of src into dst. */
 void
 vm_jit_bl_box_int32(
