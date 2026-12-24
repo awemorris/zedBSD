@@ -323,7 +323,7 @@ msg	UTC	UTC
 msg	Cancel	取消
 # userland/desktop/settings/dialog.c:491, userland/desktop/settings/welcome.c:268
 msg	Close	关闭
-# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/page-licenses.c:854
+# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/page-licenses.c:886
 msg	Back	返回
 # userland/desktop/settings/network.c:383, userland/desktop/settings/network.c:433, userland/desktop/settings/page-network.c:1400
 msg	Connecting to {1}...	正在连接到 {1}...
@@ -379,7 +379,7 @@ msg	Up for	运行时间
 msg	Software	软件
 # userland/desktop/settings/page-about.c:131
 msg	Show Welcome again	再次显示欢迎界面
-# userland/desktop/settings/page-about.c:132, userland/desktop/settings/page-licenses.c:661
+# userland/desktop/settings/page-about.c:132, userland/desktop/settings/page-licenses.c:684
 msg	Licenses	许可证
 # userland/desktop/settings/page-bluetooth.c:111
 msg	This desktop has no Bluetooth.	此桌面没有蓝牙。
@@ -763,17 +763,19 @@ msg	Only an administrator can change the login screen's language.	只有管理�
 msg	Your password is wrong.	密码错误。
 # userland/desktop/settings/page-languages.c:560, userland/desktop/settings/page-remote-desktop.c:297, userland/desktop/settings/page-remote-desktop.c:324
 msg	Another change is under way. Try again in a moment.	另一项更改正在进行中，请稍后重试。
-# userland/desktop/settings/page-licenses.c:676
+# userland/desktop/settings/page-licenses.c:699
 msg	Added packages	添加的软件包
-# userland/desktop/settings/page-licenses.c:686, userland/desktop/settings/page-licenses.c:954
+# userland/desktop/settings/page-licenses.c:709, userland/desktop/settings/page-licenses.c:992
 msg	The license index has errors.	许可证索引有错误。
-# userland/desktop/settings/page-licenses.c:761, userland/desktop/settings/page-licenses.c:889, userland/desktop/settings/page-licenses.c:1084
+# userland/desktop/settings/page-licenses.c:786, userland/desktop/settings/page-licenses.c:927, userland/desktop/settings/page-licenses.c:1128
 msg	{1} cannot be read.	无法读取 {1}。
-# userland/desktop/settings/page-licenses.c:769
+# userland/desktop/settings/page-licenses.c:793, userland/desktop/settings/page-licenses.c:921
+msg	Part of {1} could not be read.	无法读取 {1} 的一部分。
+# userland/desktop/settings/page-licenses.c:801
 msg	{1} more are in {2}.	另有 {1} 项位于 {2}。
-# userland/desktop/settings/page-licenses.c:1122
+# userland/desktop/settings/page-licenses.c:1166
 msg	The rest is in {1}.	其余内容位于 {1}。
-# userland/desktop/settings/page-licenses.c:1164
+# userland/desktop/settings/page-licenses.c:1211
 msg	Other files	其他文件
 # userland/desktop/settings/page-look.c:127
 msg	Dark appearance	深色外观

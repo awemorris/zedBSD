@@ -18,5 +18,5 @@ mkdir -p "$WORK"
 SANITIZE="-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all"
 "$CC" -std=gnu17 -D_GNU_SOURCE -Wall -Wextra -Werror $SANITIZE -I"$SETTINGS" -I"$ROOT/apps/keiland/include" \
 	"$SETTINGS/licenses.c" "$SETTINGS/licenses-load.c" "$ROOT/userland/desktop/libkeiland/platform/thread-posix.c" \
-	"$ROOT/tests/settings-licenses-load-host-test.c" -pthread -o "$WORK/test"
+	"$ROOT/tests/settings-licenses-load-host-test.c" -pthread -Wl,--wrap=readdir,--wrap=realloc,--wrap=strdup -o "$WORK/test"
 ASAN_OPTIONS=detect_leaks=1 timeout 300 "$WORK/test" "$WORK"

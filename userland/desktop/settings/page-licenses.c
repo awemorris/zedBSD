@@ -49,6 +49,9 @@
 /* How far beyond the pane a long card is drawn. */
 #define LICENSES_CARD_MARGIN	80
 
+/* The most bytes of one line of a text: characters of no width would otherwise make a line without end. */
+#define LICENSES_LINE_BYTES	1024U
+
 /* The most bytes of source a frame cuts into lines, and the most milliseconds it spends at it. */
 #define LICENSES_WRAP_BYTES	65536U
 #define LICENSES_WRAP_MS	4U
@@ -82,6 +85,9 @@ static int licenses_draw_tabs(struct se_app *app, struct kl_canvas *canvas, int 
 static int licenses_draw_body(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const struct se_license_group *group, const struct se_license_row *row, int *moved);
 static int licenses_draw_others(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const struct se_license_row *row);
 static int licenses_message(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, const char *pattern, const char *first, const char *second, kl_color color);
+static void licenses_format(const char *pattern, const char *first, const char *second, char *out, size_t size);
+static void licenses_fit_path(struct se_app *app, const char *pattern, const char *first, const char *second, int width, char *out, size_t size);
+static void licenses_elide(const char *path, size_t count, size_t keep, char *out, size_t size);
 static void licenses_card(struct se_app *app, struct kl_canvas *canvas, int x, int top, int width, int height, const char *title);
 static int licenses_visible(const struct se_app *app, int top, int height);
 static int licenses_wrap(struct se_app *app, int line_top, int width);
@@ -504,33 +510,36 @@ licenses_first_file(
 	const struct se_license_row *row)
 {
 	const struct se_license_file *file;
+	size_t count;
 	size_t index;
 	int compared;
 
 	/* The first text the index names. */
-	for (index = 0; index < row->file_count; index++) {
-		if (!row->files[index].other)
+	count = se_license_row_file_count(row);
+	for (index = 0; index < count; index++) {
+		file = se_license_row_file(row, index);
+		if (!file->other)
 			return index;
 	}
 
 	/* A license the index gives has no text to show. */
 	if (row->license[0] != '\0')
-		return row->file_count;
+		return count;
 
 	/* A row without an index shows the first file that can be read and is not the index. */
-	for (index = 0; index < row->file_count; index++) {
-		file = &row->files[index];
+	for (index = 0; index < count; index++) {
+		file = se_license_row_file(row, index);
 		compared = strcmp(file->name, SE_LICENSE_INDEX_NAME);
 		if (file->kind == SE_LICENSE_FILE && compared != 0)
 			return index;
 	}
 
 	/* Else the first file, which says that it cannot be read or is the index. */
-	if (row->file_count != 0U)
+	if (count != 0U)
 		return 0;
 
 	/* Succeeded: nothing to show. */
-	return row->file_count;
+	return count;
 }
 
 /* Shows one file of the shown row, from its top, reading it on a thread. */
@@ -542,6 +551,8 @@ licenses_show_file(
 	struct se_licenses *licenses;
 	struct se_license_group *group;
 	struct se_license_row *row;
+	const struct se_license_file *shown;
+	size_t count;
 	int error;
 
 	/* The row shown. */
@@ -557,13 +568,19 @@ licenses_show_file(
 	app->logged_count = -1;
 	app->dirty = 1;
 
+	/* A row may have no file at that place. */
+	count = se_license_row_file_count(row);
+	if (file >= count)
+		return;
+
 	/* Only a plain file is read. */
-	if (file >= row->file_count || row->files[file].kind != SE_LICENSE_FILE)
+	shown = se_license_row_file(row, file);
+	if (shown->kind != SE_LICENSE_FILE)
 		return;
 
 	/* The reading; one that cannot start is said at once. */
-	se_log("LICENSES file=%s", row->files[file].shown);
-	error = se_license_text_start(group->path, row->directory, row->files[file].name, &licenses->text_job);
+	se_log("LICENSES file=%s", shown->shown);
+	error = se_license_text_start(group->path, row->directory, shown->name, &licenses->text_job);
 	if (error != 0) {
 		licenses->text.error = error;
 		licenses->text_ready = 1;
@@ -611,6 +628,12 @@ licenses_path(
 	const char *directory;
 	const char *separator;
 	const char *name;
+	const char *root;
+
+	/* The root's path, "" when there was no memory to keep it. */
+	root = group->path;
+	if (root == NULL)
+		root = "";
 
 	/* The root, the directory when the row has one, and the file when one is given. */
 	directory = "";
@@ -625,11 +648,11 @@ licenses_path(
 
 	/* A file in the root has no directory; a directory has no file. */
 	if (row != NULL && file != NULL) {
-		(void)snprintf(path, sizeof(path), "%s/%s%s%s", group->path, directory, separator, name);
+		(void)snprintf(path, sizeof(path), "%s/%s%s%s", root, directory, separator, name);
 	} else if (row != NULL) {
-		(void)snprintf(path, sizeof(path), "%s/%s", group->path, directory);
+		(void)snprintf(path, sizeof(path), "%s/%s", root, directory);
 	} else {
-		(void)snprintf(path, sizeof(path), "%s", group->path);
+		(void)snprintf(path, sizeof(path), "%s", root);
 	}
 
 	/* Made safe to draw. */
@@ -712,10 +735,13 @@ licenses_draw_group(
 	int row_top;
 	int before;
 	int shown;
+	int last;
 
 	/* A root with nothing to show has no card. */
 	lines = (int)group->row_count;
 	if (group->unreadable)
+		lines++;
+	if (group->partial)
 		lines++;
 	if (group->more != 0U)
 		lines++;
@@ -750,8 +776,13 @@ licenses_draw_group(
 	/* The rows on screen. */
 	for (index = 0; index < group->row_count; index++) {
 		shown = licenses_visible(app, row_top, LICENSES_ROW);
+		last = 0;
+		if (index + 1U == group->row_count &&
+		    group->more == 0U &&
+		    !group->partial)
+			last = 1;
 		if (shown)
-			licenses_draw_row(app, canvas, x, row_top, width, &group->rows[index], first + index, index + 1U == group->row_count && group->more == 0U);
+			licenses_draw_row(app, canvas, x, row_top, width, &group->rows[index], first + index, last);
 		row_top += LICENSES_ROW;
 	}
 
@@ -759,6 +790,13 @@ licenses_draw_group(
 	if (group->unreadable) {
 		licenses_path(group, NULL, NULL, path, sizeof(path));
 		(void)licenses_message(app, canvas, x + LICENSES_PAD, row_top + 10, width - 2 * LICENSES_PAD, kl_tr("{1} cannot be read."), path, NULL, SE_COLOR_TEXT_SECONDARY);
+		row_top += LICENSES_ROW;
+	}
+
+	/* Names that could not all be read are said so, with the root's path. */
+	if (group->partial) {
+		licenses_path(group, NULL, NULL, path, sizeof(path));
+		(void)licenses_message(app, canvas, x + LICENSES_PAD, row_top + 10, width - 2 * LICENSES_PAD, kl_tr("Part of {1} could not be read."), path, NULL, SE_COLOR_BAD);
 		row_top += LICENSES_ROW;
 	}
 
@@ -882,6 +920,12 @@ licenses_draw_text(
 	/* The heading, and what the index says of the license. */
 	y = licenses_draw_heading(app, canvas, x, top, width, row->name);
 	y = licenses_draw_meta(app, canvas, x, y + 8, width, row);
+
+	/* A directory read in part says so. */
+	if (row->partial) {
+		licenses_path(group, row, NULL, path, sizeof(path));
+		y = licenses_message(app, canvas, x, y + 4, width, kl_tr("Part of {1} could not be read."), path, NULL, SE_COLOR_BAD);
+	}
 
 	/* A directory that cannot be read has only its path to say. */
 	if (row->unreadable) {
@@ -1009,7 +1053,9 @@ licenses_draw_tabs(
 	int width,
 	const struct se_license_row *row)
 {
+	const struct se_license_file *file;
 	size_t index;
+	size_t files;
 	size_t count;
 	int left;
 	int button;
@@ -1017,9 +1063,11 @@ licenses_draw_tabs(
 	int shown;
 
 	/* One text needs no tabs. */
+	files = se_license_row_file_count(row);
 	count = 0;
-	for (index = 0; index < row->file_count; index++) {
-		if (!row->files[index].other)
+	for (index = 0; index < files; index++) {
+		file = se_license_row_file(row, index);
+		if (!file->other)
 			count++;
 	}
 	if (count < 2U)
@@ -1028,10 +1076,11 @@ licenses_draw_tabs(
 	/* The buttons, on a new line when one does not fit. */
 	left = x;
 	y = top;
-	for (index = 0; index < row->file_count; index++) {
-		if (row->files[index].other)
+	for (index = 0; index < files; index++) {
+		file = se_license_row_file(row, index);
+		if (file->other)
 			continue;
-		button = se_button_width(app, row->files[index].shown);
+		button = se_button_width(app, file->shown);
 		if (left != x && left + button > x + width) {
 			left = x;
 			y += LICENSES_BUTTON + 8;
@@ -1039,7 +1088,7 @@ licenses_draw_tabs(
 		shown = 0;
 		if (app->licenses.file == index)
 			shown = 1;
-		(void)se_button_draw(app, canvas, left, y, row->files[index].shown, shown, 1, SE_LICENSES_FILE_BASE + (int)index);
+		(void)se_button_draw(app, canvas, left, y, file->shown, shown, 1, SE_LICENSES_FILE_BASE + (int)index);
 		left += button + 8;
 	}
 
@@ -1074,9 +1123,10 @@ licenses_draw_body(
 
 	/* A row without a file shows none. */
 	licenses = &app->licenses;
-	if (licenses->file >= row->file_count)
+	count = se_license_row_file_count(row);
+	if (licenses->file >= count)
 		return top;
-	file = &row->files[licenses->file];
+	file = se_license_row_file(row, licenses->file);
 
 	/* A file that is not one that can be read says so. */
 	if (file->kind != SE_LICENSE_FILE || (licenses->text_ready && licenses->text.error != 0)) {
@@ -1141,6 +1191,7 @@ licenses_draw_others(
 	char name[256];
 	const char *suffix;
 	size_t index;
+	size_t files;
 	size_t count;
 	int control;
 	int row_top;
@@ -1150,9 +1201,11 @@ licenses_draw_others(
 	int lit;
 
 	/* A row with no other file has no card. */
+	files = se_license_row_file_count(row);
 	count = 0;
-	for (index = 0; index < row->file_count; index++) {
-		if (row->files[index].other)
+	for (index = 0; index < files; index++) {
+		file = se_license_row_file(row, index);
+		if (file->other)
 			count++;
 	}
 	if (count == 0U)
@@ -1165,8 +1218,8 @@ licenses_draw_others(
 
 	/* Each file on screen; one that can be read is pressed to be shown. */
 	row_top = top + LICENSES_CARD_TITLE;
-	for (index = 0; index < row->file_count; index++) {
-		file = &row->files[index];
+	for (index = 0; index < files; index++) {
+		file = se_license_row_file(row, index);
 		if (!file->other)
 			continue;
 		shown = licenses_visible(app, row_top, LICENSES_OTHER_ROW);
@@ -1226,14 +1279,8 @@ licenses_message(
 	char text[LICENSES_MESSAGE_TEXT];
 	int baseline;
 
-	/* The words with the values in their places. */
-	if (first == NULL) {
-		(void)snprintf(text, sizeof(text), "%s", pattern);
-	} else if (second == NULL) {
-		(void)kl_tr_format(text, sizeof(text), pattern, first, (const char *)NULL);
-	} else {
-		(void)kl_tr_format(text, sizeof(text), pattern, first, second, (const char *)NULL);
-	}
+	/* The words with the values in their places, the path shortened when they are too long. */
+	licenses_fit_path(app, pattern, first, second, width, text, sizeof(text));
 
 	/* One line, cut to the width. */
 	baseline = kl_text_center(LICENSES_TEXT_NOTE, top, 20);
@@ -1241,6 +1288,149 @@ licenses_message(
 
 	/* Succeeded: the edge below it. */
 	return top + 20;
+}
+
+/* Writes a line of words with up to two values in their places. */
+static void
+licenses_format(
+	const char *pattern,
+	const char *first,
+	const char *second,
+	char *out,
+	size_t size)
+{
+	/* The pattern alone, or with one or two values. */
+	if (first == NULL) {
+		(void)snprintf(out, size, "%s", pattern);
+	} else if (second == NULL) {
+		(void)kl_tr_format(out, size, pattern, first, (const char *)NULL);
+	} else {
+		(void)kl_tr_format(out, size, pattern, first, second, (const char *)NULL);
+	}
+}
+
+/*
+ * Writes the words like licenses_format; when they are wider than width, the
+ * path (the last value) loses characters from its middle until they fit, so
+ * that the words after it stay.
+ */
+static void
+licenses_fit_path(
+	struct se_app *app,
+	const char *pattern,
+	const char *first,
+	const char *second,
+	int width,
+	char *out,
+	size_t size)
+{
+	char shortened[LICENSES_PATH_TEXT + 8];
+	const char *path;
+	const char *left;
+	const char *right;
+	size_t length;
+	size_t index;
+	size_t count;
+	size_t low;
+	size_t high;
+	size_t keep;
+	size_t best;
+	int wide;
+
+	/* The words whole, when they fit or have no path to shorten. */
+	licenses_format(pattern, first, second, out, size);
+	if (first == NULL)
+		return;
+	wide = kl_text_width(app->text, out, strlen(out), LICENSES_TEXT_NOTE, 0);
+	if (wide <= width)
+		return;
+
+	/* The path is the last value given. */
+	path = first;
+	if (second != NULL)
+		path = second;
+	length = strlen(path);
+
+	/* Its characters. */
+	index = 0;
+	for (count = 0; index < length; count++)
+		(void)kl_utf8_next(path, length, &index);
+	if (count == 0U)
+		return;
+
+	/* The most characters of it that fit, found by halving. */
+	low = 0;
+	high = count - 1U;
+	best = 0;
+	while (low <= high) {
+		keep = low + (high - low) / 2U;
+		licenses_elide(path, count, keep, shortened, sizeof(shortened));
+		left = shortened;
+		right = NULL;
+		if (second != NULL) {
+			left = first;
+			right = shortened;
+		}
+		licenses_format(pattern, left, right, out, size);
+		wide = kl_text_width(app->text, out, strlen(out), LICENSES_TEXT_NOTE, 0);
+		if (wide <= width) {
+			best = keep;
+			low = keep + 1U;
+		} else if (keep == 0U) {
+			break;
+		} else {
+			high = keep - 1U;
+		}
+	}
+
+	/* The words with that much of it. */
+	licenses_elide(path, count, best, shortened, sizeof(shortened));
+	left = shortened;
+	right = NULL;
+	if (second != NULL) {
+		left = first;
+		right = shortened;
+	}
+	licenses_format(pattern, left, right, out, size);
+}
+
+/* Writes a path of count characters with only keep of them, half from each end around an ellipsis. */
+static void
+licenses_elide(
+	const char *path,
+	size_t count,
+	size_t keep,
+	char *out,
+	size_t size)
+{
+	size_t length;
+	size_t index;
+	size_t character;
+	size_t head_end;
+	size_t tail_start;
+	size_t head;
+	size_t tail;
+
+	/* How many characters of each end stay. */
+	head = keep / 2U;
+	tail = keep - head;
+
+	/* The bytes where the head ends and the tail starts. */
+	length = strlen(path);
+	index = 0;
+	head_end = 0;
+	tail_start = length;
+	for (character = 0; character <= count; character++) {
+		if (character == head)
+			head_end = index;
+		if (character == count - tail)
+			tail_start = index;
+		if (index < length)
+			(void)kl_utf8_next(path, length, &index);
+	}
+
+	/* The two ends with the ellipsis between. */
+	(void)snprintf(out, size, "%.*s\xe2\x80\xa6%s", (int)head_end, path, &path[tail_start]);
 }
 
 /*
@@ -1452,6 +1642,13 @@ licenses_wrap_line(
 	while (index < end && text[index] != '\n') {
 		after = index;
 		(void)kl_utf8_next(text, end, &after);
+
+		/* A line of too many bytes ends before the character that would pass the most. */
+		if (after - from > LICENSES_LINE_BYTES && index > from) {
+			*length = index - from;
+			*next = index;
+			return;
+		}
 		advance = kl_text_width(app->text, &text[index], after - index, LICENSES_TEXT_BODY, 0);
 		if (text[index] == ' ')
 			space = index;

@@ -9,7 +9,10 @@
  * The host test of Settings' reading of the installed licenses
  * (userland/desktop/settings/licenses-load.c, with licenses.c): the rows of
  * a list and their order, what is merged, what cannot be opened, the
- * limits, the texts and the making safe of what comes from the disk.
+ * limits, the texts, the making safe of what comes from the disk, a
+ * directory read only in part, the bytes a list compares, the failure of
+ * one root and names that cannot be seen.  readdir, strdup and realloc are
+ * wrapped (the script links with --wrap) to make failures on purpose.
  *
  *   settings-licenses-load-host-test WORKDIR
  *
@@ -18,6 +21,8 @@
  * tests/settings-licenses-load-host-test.sh builds and runs it.
  */
 
+#include <dirent.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +44,59 @@ static int failures;
 static int root_user;
 
 #define CHECK(condition) check((condition) != 0, __LINE__, #condition)
+
+/*
+ * The failures made on purpose, set before a reading starts: the names
+ * readdir lets through before it fails once (-1: never), the size from
+ * which realloc fails (0: never) and a string strdup refuses (NULL: none).
+ */
+static int readdir_left = -1;
+static size_t realloc_fail_size;
+static const char *strdup_fail;
+
+struct dirent *__real_readdir(DIR *directory);
+void *__real_realloc(void *memory, size_t size);
+char *__real_strdup(const char *string);
+struct dirent *__wrap_readdir(DIR *directory);
+void *__wrap_realloc(void *memory, size_t size);
+char *__wrap_strdup(const char *string);
+
+/* Fails once with EIO after the names let through ("." and ".." are not counted). */
+struct dirent *
+__wrap_readdir(
+	DIR *directory)
+{
+	struct dirent *entry;
+
+	if (readdir_left == 0) {
+		readdir_left = -1;
+		errno = EIO;
+		return NULL;
+	}
+	entry = __real_readdir(directory);
+	if (entry != NULL && readdir_left > 0 && strcmp(entry->d_name, ".") != 0 && strcmp(entry->d_name, "..") != 0)
+		readdir_left--;
+	return entry;
+}
+
+void *
+__wrap_realloc(
+	void *memory,
+	size_t size)
+{
+	if (realloc_fail_size != 0 && size >= realloc_fail_size)
+		return NULL;
+	return __real_realloc(memory, size);
+}
+
+char *
+__wrap_strdup(
+	const char *string)
+{
+	if (strdup_fail != NULL && strcmp(string, strdup_fail) == 0)
+		return NULL;
+	return __real_strdup(string);
+}
 
 /* Counts a check and names the one that failed. */
 static void
@@ -234,10 +292,10 @@ file_named(
 	size_t index;
 	int compared;
 
-	for (index = 0; row != NULL && index < row->file_count; index++) {
-		compared = strcmp(row->files[index].name, name);
+	for (index = 0; row != NULL && index < se_license_row_file_count(row); index++) {
+		compared = strcmp(se_license_row_file(row, index)->name, name);
 		if (compared == 0)
-			return &row->files[index];
+			return se_license_row_file(row, index);
 	}
 	return NULL;
 }
@@ -533,6 +591,224 @@ test_clean(void)
 	free(cleaned);
 }
 
+/* Writes a directory with an index of one item "Same" and a text of length bytes, the last ones the tail. */
+static void
+put_big(
+	const char *root,
+	const char *directory,
+	size_t length,
+	char tail)
+{
+	const char *path;
+	char *bytes;
+
+	path = make_directory(root, directory);
+	put(path, "+LICENSE", "name=Same\nlicense=MIT\nfiles=L\n");
+	bytes = malloc(length);
+	if (bytes == NULL)
+		die("bytes");
+	memset(bytes, 'x', length);
+	bytes[length - 1] = tail;
+	put_bytes(path, "L", bytes, length);
+	free(bytes);
+}
+
+/* Checks a directory read only in part: what was read stays, and it is said. */
+static void
+test_partial(
+	const char *base)
+{
+	struct se_license_list list;
+	const struct se_license_group *group;
+	const char *root;
+	const char *path;
+	char name[16];
+	int directory;
+
+	/* The root's names fail after five: five rows, said partial, not unreadable. */
+	root = make_directory(base, "partial-root");
+	for (directory = 0; directory < 10; directory++) {
+		(void)snprintf(name, sizeof(name), "d%d", directory);
+		path = make_directory(root, name);
+		put(path, "COPYING", "x\n");
+	}
+	readdir_left = 5;
+	read_list(root, NULL, &list);
+	readdir_left = -1;
+	group = &list.groups[SE_LICENSE_ROOT_SYSTEM];
+	CHECK(group->row_count == 5);
+	CHECK(group->partial == 1 && group->unreadable == 0);
+	CHECK(group->row_count != 0 && group->rows[0].partial == 0);
+	se_license_list_free(&list);
+
+	/* A directory's names fail after two: its files read stay, the row says partial. */
+	root = make_directory(base, "partial-directory");
+	path = make_directory(root, "only");
+	put(path, "A", "a\n");
+	put(path, "B", "b\n");
+	put(path, "C", "c\n");
+	put(path, "D", "d\n");
+	readdir_left = 3;
+	read_list(root, NULL, &list);
+	readdir_left = -1;
+	group = &list.groups[SE_LICENSE_ROOT_SYSTEM];
+	CHECK(group->row_count == 1 && group->partial == 1 && group->unreadable == 0);
+	CHECK(group->row_count == 1 && group->rows[0].partial == 1 && group->rows[0].unreadable == 0);
+	CHECK(group->row_count == 1 && se_license_row_file_count(&group->rows[0]) == 2);
+	se_license_list_free(&list);
+
+	/* A directory with an index that failed at its end is not merged away. */
+	root = make_directory(base, "partial-index");
+	put_item(root, "d1", "Same", "1", "same text\n", "");
+	put_item(root, "d2", "Same", "1", "same text\n", "");
+	readdir_left = 6;
+	read_list(root, NULL, &list);
+	readdir_left = -1;
+	group = &list.groups[SE_LICENSE_ROOT_SYSTEM];
+	CHECK(group->row_count == 2);
+	CHECK(group->row_count == 2 && group->rows[0].partial == 0 && group->rows[1].partial == 1);
+	se_license_list_free(&list);
+}
+
+/* Checks the bytes of text a list compares, and what stops the comparing. */
+static void
+test_merge_bytes(
+	const char *base)
+{
+	struct se_license_list list;
+	const char *root;
+	char name[16];
+	int directory;
+
+	/* Twenty alike texts of 1 MiB: the first sixteen are compared, the other four stay apart. */
+	root = make_directory(base, "merge-many");
+	for (directory = 0; directory < 20; directory++) {
+		(void)snprintf(name, sizeof(name), "d%02d", directory);
+		put_big(root, name, SE_LICENSE_FILE_BYTES, 'x');
+	}
+	read_list(root, NULL, &list);
+	CHECK(list.groups[0].row_count == 20 - 15);
+	CHECK(list.groups[0].row_count == 5 && strcmp(list.groups[0].rows[1].directory, "d16") == 0);
+	se_license_list_free(&list);
+
+	/* Texts of other sizes are not read, so that two alike ones after them are still found. */
+	root = make_directory(base, "merge-sizes");
+	for (directory = 0; directory < 17; directory++) {
+		(void)snprintf(name, sizeof(name), "a%02d", directory);
+		put_big(root, name, SE_LICENSE_FILE_BYTES - 1U - (size_t)directory, 'x');
+	}
+	put_big(root, "z1", SE_LICENSE_FILE_BYTES, 'x');
+	put_big(root, "z2", SE_LICENSE_FILE_BYTES, 'x');
+	read_list(root, NULL, &list);
+	CHECK(list.groups[0].row_count == 18);
+	se_license_list_free(&list);
+
+	/* Without memory for the texts the rows stay apart, and nothing else is lost. */
+	root = make_directory(base, "merge-memory");
+	put_big(root, "d1", SE_LICENSE_FILE_BYTES, 'x');
+	put_big(root, "d2", SE_LICENSE_FILE_BYTES, 'x');
+	put_big(root, "d3", SE_LICENSE_FILE_BYTES, 'x');
+	realloc_fail_size = SE_LICENSE_FILE_BYTES;
+	read_list(root, NULL, &list);
+	realloc_fail_size = 0;
+	CHECK(list.groups[0].row_count == 3 && list.groups[0].unreadable == 0);
+	se_license_list_free(&list);
+	read_list(root, NULL, &list);
+	CHECK(list.groups[0].row_count == 1);
+	se_license_list_free(&list);
+}
+
+/* Checks that one root's failure is its own, and that an empty root is read. */
+static void
+test_roots(
+	const char *base)
+{
+	struct se_license_list list;
+	const char *system_root;
+	const char *added_root;
+	const char *path;
+	const char *empty;
+
+	system_root = make_directory(base, "lost-system");
+	put_item(system_root, "one", "One", "1", "1\n", "");
+	put_item(system_root, "two", "Two", "1", "2\n", "");
+	added_root = make_directory(base, "lost-added");
+	path = make_directory(added_root, "boom-dir");
+	put(path, "COPYING", "x\n");
+	strdup_fail = "boom-dir";
+	read_list(system_root, added_root, &list);
+	strdup_fail = NULL;
+	CHECK(list.groups[SE_LICENSE_ROOT_SYSTEM].row_count == 2 && list.groups[SE_LICENSE_ROOT_SYSTEM].unreadable == 0);
+	CHECK(list.groups[SE_LICENSE_ROOT_ADDED].present == 1 && list.groups[SE_LICENSE_ROOT_ADDED].unreadable == 1);
+	CHECK(list.groups[SE_LICENSE_ROOT_ADDED].row_count == 0);
+	se_license_list_free(&list);
+
+	/* Empty roots are read as no rows. */
+	empty = make_directory(base, "empty-root");
+	read_list(empty, empty, &list);
+	CHECK(list.groups[0].row_count == 0 && list.groups[0].unreadable == 0);
+	CHECK(list.groups[1].row_count == 0 && list.groups[1].unreadable == 0);
+	se_license_list_free(&list);
+}
+
+/* Checks names with nothing to see, and the files no item names, kept once for a directory's rows. */
+static void
+test_names_and_others(
+	const char *base)
+{
+	struct se_license_list list;
+	const struct se_license_group *group;
+	const struct se_license_row *row;
+	const struct se_license_row *first;
+	const struct se_license_file *file;
+	const char *root;
+	const char *path;
+	size_t index;
+	char name[16];
+
+	root = make_directory(base, "invisible");
+	path = make_directory(root, "   ");
+	put(path, "COPYING", "x\n");
+	path = make_directory(root, "\xe2\x80\x8b\xe2\x80\x8b");
+	put(path, "COPYING", "x\n");
+	path = make_directory(root, "vis");
+	put(path, "+LICENSE", "name=\xe2\x80\x8b\nlicense=MIT\nfiles=L\n");
+	put(path, "L", "x\n");
+	path = make_directory(root, "files");
+	put(path, "\xe2\x80\x8b", "x\n");
+	read_list(root, NULL, &list);
+	group = &list.groups[SE_LICENSE_ROOT_SYSTEM];
+	CHECK(row_named(group, "\\x20\\x20\\x20") != NULL);
+	CHECK(row_named(group, "\\xe2\\x80\\x8b\\xe2\\x80\\x8b") != NULL);
+	CHECK(row_named(group, "vis") != NULL);
+	row = row_named(group, "files");
+	file = file_named(row, "\xe2\x80\x8b");
+	CHECK(file != NULL && strcmp(file->shown, "\\xe2\\x80\\x8b") == 0);
+	se_license_list_free(&list);
+
+	/* Three items and five files no item names: the rows point to one table of them. */
+	root = make_directory(base, "shared");
+	path = make_directory(root, "d");
+	put(path, "+LICENSE", "name=a\nlicense=MIT\nfiles=L\n\nname=b\nlicense=MIT\nfiles=L\n\nname=c\nlicense=MIT\nfiles=L\n");
+	put(path, "L", "x\n");
+	for (index = 0; index < 5; index++) {
+		(void)snprintf(name, sizeof(name), "o%lu", (unsigned long)index);
+		put(path, name, "x\n");
+	}
+	read_list(root, NULL, &list);
+	group = &list.groups[SE_LICENSE_ROOT_SYSTEM];
+	CHECK(group->row_count == 3);
+	first = &group->rows[0];
+	for (index = 0; index < group->row_count; index++) {
+		row = &group->rows[index];
+		CHECK(row->file_count == 1 && row->others != NULL && row->others == first->others);
+		CHECK(se_license_row_file_count(row) == 6);
+		CHECK(strcmp(se_license_row_file(row, 0)->name, "L") == 0 && se_license_row_file(row, 0)->other == 0);
+		CHECK(se_license_row_file(row, 5)->other == 1 && strcmp(se_license_row_file(row, 5)->name, "o4") == 0);
+	}
+	se_license_list_free(&list);
+}
+
 int
 main(
 	int argc,
@@ -556,6 +832,10 @@ main(
 	test_limits(base);
 	test_texts(base);
 	test_clean();
+	test_partial(base);
+	test_merge_bytes(base);
+	test_roots(base);
+	test_names_and_others(base);
 	while (made_count != 0) {
 		made_count--;
 		free(made[made_count]);

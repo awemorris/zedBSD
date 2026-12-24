@@ -323,7 +323,7 @@ msg	UTC	UTC
 msg	Cancel	Cancelar
 # userland/desktop/settings/dialog.c:491, userland/desktop/settings/welcome.c:268
 msg	Close	Cerrar
-# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/page-licenses.c:854
+# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/page-licenses.c:886
 msg	Back	Atrás
 # userland/desktop/settings/network.c:383, userland/desktop/settings/network.c:433, userland/desktop/settings/page-network.c:1400
 msg	Connecting to {1}...	Conectando a {1}...
@@ -379,7 +379,7 @@ msg	Up for	Tiempo activo
 msg	Software	Software
 # userland/desktop/settings/page-about.c:131
 msg	Show Welcome again	Mostrar de nuevo la bienvenida
-# userland/desktop/settings/page-about.c:132, userland/desktop/settings/page-licenses.c:661
+# userland/desktop/settings/page-about.c:132, userland/desktop/settings/page-licenses.c:684
 msg	Licenses	Licencias
 # userland/desktop/settings/page-bluetooth.c:111
 msg	This desktop has no Bluetooth.	Este escritorio no tiene Bluetooth.
@@ -763,17 +763,19 @@ msg	Only an administrator can change the login screen's language.	Solo un admini
 msg	Your password is wrong.	Su contraseña es incorrecta.
 # userland/desktop/settings/page-languages.c:560, userland/desktop/settings/page-remote-desktop.c:297, userland/desktop/settings/page-remote-desktop.c:324
 msg	Another change is under way. Try again in a moment.	Hay otro cambio en curso. Inténtelo en un momento.
-# userland/desktop/settings/page-licenses.c:676
+# userland/desktop/settings/page-licenses.c:699
 msg	Added packages	Paquetes añadidos
-# userland/desktop/settings/page-licenses.c:686, userland/desktop/settings/page-licenses.c:954
+# userland/desktop/settings/page-licenses.c:709, userland/desktop/settings/page-licenses.c:992
 msg	The license index has errors.	El índice de licencias contiene errores.
-# userland/desktop/settings/page-licenses.c:761, userland/desktop/settings/page-licenses.c:889, userland/desktop/settings/page-licenses.c:1084
+# userland/desktop/settings/page-licenses.c:786, userland/desktop/settings/page-licenses.c:927, userland/desktop/settings/page-licenses.c:1128
 msg	{1} cannot be read.	No se puede leer {1}.
-# userland/desktop/settings/page-licenses.c:769
+# userland/desktop/settings/page-licenses.c:793, userland/desktop/settings/page-licenses.c:921
+msg	Part of {1} could not be read.	No se pudo leer parte de {1}.
+# userland/desktop/settings/page-licenses.c:801
 msg	{1} more are in {2}.	Hay {1} más en {2}.
-# userland/desktop/settings/page-licenses.c:1122
+# userland/desktop/settings/page-licenses.c:1166
 msg	The rest is in {1}.	El resto está en {1}.
-# userland/desktop/settings/page-licenses.c:1164
+# userland/desktop/settings/page-licenses.c:1211
 msg	Other files	Otros archivos
 # userland/desktop/settings/page-look.c:127
 msg	Dark appearance	Apariencia oscura

@@ -126,7 +126,7 @@ se_about_draw(
 	count = about_add(rows, count, kl_tr("Up for"), text);
 	y = about_card(app, canvas, x, y + ABOUT_CARD_GAP, width, kl_tr("Software"), rows, count);
 
-	/* The Welcome again (ws164-p002), and the licenses beside it. */
+	/* The Welcome again, and the licenses beside it. */
 	y += ABOUT_CARD_GAP;
 	button = se_button_draw(app, canvas, x, y, kl_tr("Show Welcome again"), 0, 1, SE_ABOUT_WELCOME);
 	(void)se_button_draw(app, canvas, x + button + ABOUT_BUTTON_GAP, y, kl_tr("Licenses"), 0, 1, SE_LICENSES_OPEN);
@@ -137,7 +137,7 @@ se_about_draw(
 
 /*
  * Carries out a press of the About page's control: "Show Welcome again"
- * starts the Welcome in the window (ws164-p002), "Licenses" opens the
+ * starts the Welcome in the window, "Licenses" opens the
  * licenses, and the licenses' own controls are theirs.
  */
 void

@@ -10,8 +10,9 @@
  *
  * A root is read directory by directory: the names, what each is (without
  * following a link), the index, and the table licenses.c makes of them.
- * Items that two directories tell alike, byte for byte, are shown once,
- * and the rows are put in the order of the list.  Every name, value and
+ * Items that two directories tell alike, byte for byte, are shown once
+ * (as far as a bounded amount of text read tells), and the rows are put
+ * in the order of the list.  Every name, value and
  * text leaves here safe to draw.
  */
 
@@ -60,28 +61,38 @@ struct se_license_job {
 	char *name;
 	struct se_license_list list;
 	struct se_license_text_read text;
+	size_t compared;
 	int error;
 };
 
-/* The names of one directory; more counts those beyond the limit. */
+/*
+ * The names of one directory; more counts those beyond the limit, and
+ * partial is 1 when reading them failed before the end.
+ */
 struct load_names {
 	char **names;
 	size_t count;
 	size_t room;
 	size_t more;
+	int partial;
 };
 
 /*
  * What is kept beside a row while its root is read, for merging it with
- * another: the item it came from (NULL for a row that is none), the bytes
- * of the item's texts once they were read, the directory's table, whether
- * the directory holds names no item names, and whether the row was merged
- * away.
+ * another: the item it came from (NULL for a row that is none), the sizes
+ * of the item's texts (and their bytes once they were read), the sum of
+ * the sizes, the directory's table, whether the sizes were found and the
+ * texts can be compared at all, whether the directory holds names no item
+ * names (or not all of its names are known), and whether the row was
+ * merged away.
  */
 struct load_row_state {
 	const struct se_license_item *item;
 	struct se_license_text *texts;
+	size_t bytes;
 	size_t directory;
+	int sized;
+	int comparable;
 	int texts_read;
 	int has_others;
 	int dropped;
@@ -110,6 +121,8 @@ static int load_list(struct se_license_job *job);
 static int load_root(struct load_root *root, const char *path, int added);
 static int load_root_entries(struct load_root *root, DIR *directory);
 static void load_root_free(struct load_root *root);
+static void load_group_lost(struct se_license_group *group);
+static void load_group_clear(struct se_license_group *group);
 static int load_read_names(DIR *directory, size_t max, struct load_names *names);
 static void load_names_free(struct load_names *names);
 static int load_compare_names(const void *left, const void *right);
@@ -120,12 +133,20 @@ static int load_read_bytes(int directory, const char *name, size_t max, char **b
 static int load_directory(struct load_root *root, const char *name);
 static int load_directory_names(struct load_root *root, const char *name, DIR *directory);
 static int load_table_rows(struct load_root *root, const char *name, size_t table_index);
-static int load_item_row(struct load_root *root, const char *name, size_t table_index, size_t item_index);
+static int load_item_row(struct load_root *root, const char *name, size_t table_index, size_t item_index, const struct se_license_files *others);
 static int load_unread_row(struct load_root *root, const char *name);
 static int load_file_row(struct load_root *root, const char *name, enum se_license_kind kind);
 static int load_add_row(struct load_root *root, const char *name, const char *directory, struct se_license_row **row);
-static int load_add_files(struct se_license_row *row, const struct se_license_entry *entries, size_t count, int other);
+static int load_add_shared(struct load_root *root, const struct se_license_entry *entries, size_t count, const struct se_license_files **shared);
+static int load_add_files(struct se_license_file **files, size_t *file_count, const struct se_license_entry *entries, size_t count, int other);
+static char *load_row_name(const char *name, const char *directory);
+static char *load_file_shown(const char *name);
+static int load_visible(const char *string, size_t max);
+static int load_blank(uint32_t codepoint);
+static char *load_bytes_line(const char *string, size_t max);
 static int load_merge(struct load_root *root);
+static int load_item_sizes(struct load_root *root, size_t index);
+static int load_sizes_alike(const struct load_row_state *first, const struct load_row_state *second);
 static int load_item_texts(struct load_root *root, size_t index);
 static void load_compact(struct load_root *root);
 static int load_compare_rows(const void *left, const void *right);
@@ -358,6 +379,40 @@ se_license_job_end(
 }
 
 /*
+ * Reports how many files a row has, its own and its directory's others.
+ */
+size_t
+se_license_row_file_count(
+	const struct se_license_row *row)
+{
+	size_t count;
+
+	/* The row's own, and the shared others when it has some. */
+	count = row->file_count;
+	if (row->others != NULL)
+		count += row->others->count;
+
+	/* Succeeded: both together. */
+	return count;
+}
+
+/*
+ * Reports a row's file at an index below its count of files.
+ */
+const struct se_license_file *
+se_license_row_file(
+	const struct se_license_row *row,
+	size_t index)
+{
+	/* The row's own come first. */
+	if (index < row->file_count)
+		return &row->files[index];
+
+	/* Succeeded: one of the directory's others. */
+	return &row->others->files[index - row->file_count];
+}
+
+/*
  * Frees what a list holds and leaves it empty.
  */
 void
@@ -365,15 +420,12 @@ se_license_list_free(
 	struct se_license_list *list)
 {
 	struct se_license_group *group;
-	size_t row;
 	unsigned root;
 
-	/* The rows of each root and its path. */
+	/* The rows and the tables of each root, and its path. */
 	for (root = 0; root < SE_LICENSE_ROOTS; root++) {
 		group = &list->groups[root];
-		for (row = 0; row < group->row_count; row++)
-			load_row_free(&group->rows[row]);
-		free(group->rows);
+		load_group_clear(group);
 		free(group->path);
 	}
 
@@ -690,11 +742,17 @@ load_list(
 		root.descriptor = -1;
 		error = load_root(&root, job->roots[index], index == SE_LICENSE_ROOT_ADDED);
 		load_root_free(&root);
-		if (error != 0)
+
+		/* A job asked to stop ends at once. */
+		if (error == ECANCELED)
 			return error;
+
+		/* Any other failure is this root's alone: it is said unreadable and the others stay. */
+		if (error != 0)
+			load_group_lost(&job->list.groups[index]);
 	}
 
-	/* Succeeded: both roots are read. */
+	/* Succeeded: both roots are read, or said unreadable. */
 	return 0;
 }
 
@@ -740,7 +798,10 @@ load_root(
 		error = load_merge(root);
 	if (error == 0) {
 		load_compact(root);
-		qsort(root->group->rows, root->group->row_count, sizeof(*root->group->rows), load_compare_rows);
+
+		/* The rows in the order of the list. */
+		if (root->group->row_count > 1U)
+			qsort(root->group->rows, root->group->row_count, sizeof(*root->group->rows), load_compare_rows);
 	}
 
 	/* The stream and its descriptor go. */
@@ -776,8 +837,10 @@ load_root_entries(
 		return error;
 	}
 
-	/* What is beyond the limit is only counted. */
+	/* What is beyond the limit is only counted; names not all read are said so. */
 	root->group->more += names.more;
+	if (names.partial)
+		root->group->partial = 1;
 	taken = names.count;
 	if (taken > SE_LICENSE_DIRECTORY_MAX) {
 		root->group->more += taken - SE_LICENSE_DIRECTORY_MAX;
@@ -837,6 +900,50 @@ load_root_free(
 	free(root->tables);
 }
 
+/* Makes the group of a root whose reading failed: nothing of it, and said unreadable. */
+static void
+load_group_lost(
+	struct se_license_group *group)
+{
+	/* What was made of it goes; its path stays for the message. */
+	load_group_clear(group);
+	group->more = 0;
+	group->present = 1;
+	group->unreadable = 1;
+	group->errors = 0;
+	group->partial = 0;
+}
+
+/* Frees the rows of a group and the tables they point to. */
+static void
+load_group_clear(
+	struct se_license_group *group)
+{
+	struct se_license_files *files;
+	struct se_license_files *next;
+	size_t index;
+
+	/* The rows. */
+	for (index = 0; index < group->row_count; index++)
+		load_row_free(&group->rows[index]);
+	free(group->rows);
+	group->rows = NULL;
+	group->row_count = 0;
+	group->row_room = 0;
+
+	/* The tables of the other files, one for each directory that had some. */
+	for (files = group->shared; files != NULL; files = next) {
+		next = files->next;
+		for (index = 0; index < files->count; index++) {
+			free(files->files[index].name);
+			free(files->files[index].shown);
+		}
+		free(files->files);
+		free(files);
+	}
+	group->shared = NULL;
+}
+
 /* Reads the names of a directory, "." and ".." left out, in the order of their bytes. */
 static int
 load_read_names(
@@ -853,9 +960,14 @@ load_read_names(
 
 	/* Each name of the directory. */
 	for (;;) {
+		/* The end of the names leaves errno as it was; a failure sets it, and the names read stay. */
+		errno = 0;
 		entry = readdir(directory);
-		if (entry == NULL)
+		if (entry == NULL) {
+			if (errno != 0)
+				names->partial = 1;
 			break;
+		}
 
 		/* The directory itself and the one above are not names of it. */
 		compared = strcmp(entry->d_name, ".");
@@ -1165,9 +1277,12 @@ load_directory_names(
 	size_t index_length;
 	size_t entry;
 	size_t room;
+	size_t first;
+	size_t row;
 	int descriptor;
 	int truncated;
 	int compared;
+	int partial;
 	int error;
 
 	/* The names of the directory. */
@@ -1178,8 +1293,9 @@ load_directory_names(
 		return error;
 	}
 
-	/* What is beyond the limit is only counted. */
+	/* What is beyond the limit is only counted; names not all read are said so. */
 	root->group->more += names.more;
+	partial = names.partial;
 
 	/* What each is, and the index's bytes when it is a plain file. */
 	descriptor = dirfd(directory);
@@ -1230,9 +1346,19 @@ load_directory_names(
 		root->group->errors = 1;
 
 	/* The directory's rows. */
+	first = root->group->row_count;
 	error = load_table_rows(root, name, root->table_count - 1U);
 	if (error != 0)
 		return error;
+
+	/* A directory read in part is said so, and its rows are not merged away: its unread names are unknown. */
+	if (partial) {
+		root->group->partial = 1;
+		for (row = first; row < root->group->row_count; row++) {
+			root->group->rows[row].partial = 1;
+			root->states[row].has_others = 1;
+		}
+	}
 
 	/* Succeeded: the directory is read. */
 	return 0;
@@ -1246,6 +1372,7 @@ load_table_rows(
 	size_t table_index)
 {
 	const struct se_license_table *table;
+	const struct se_license_files *others;
 	struct se_license_row *row;
 	size_t item;
 	int error;
@@ -1262,15 +1389,23 @@ load_table_rows(
 			return 0;
 		if (table->dropped_count != 0U)
 			row->errors = 1;
-		error = load_add_files(row, table->others, table->other_count, 1);
+		error = load_add_files(&row->files, &row->file_count, table->others, table->other_count, 1);
 		if (error != 0)
 			return error;
 		return 0;
 	}
 
+	/* The files no item names are kept once, for all the items' rows. */
+	others = NULL;
+	if (table->other_count != 0U && root->group->row_count < SE_LICENSE_ROW_MAX) {
+		error = load_add_shared(root, table->others, table->other_count, &others);
+		if (error != 0)
+			return error;
+	}
+
 	/* One row for each item. */
 	for (item = 0; item < table->item_count; item++) {
-		error = load_item_row(root, name, table_index, item);
+		error = load_item_row(root, name, table_index, item, others);
 		if (error != 0)
 			return error;
 	}
@@ -1285,7 +1420,8 @@ load_item_row(
 	struct load_root *root,
 	const char *name,
 	size_t table_index,
-	size_t item_index)
+	size_t item_index,
+	const struct se_license_files *others)
 {
 	const struct se_license_table *table;
 	const struct se_license_item *item;
@@ -1316,16 +1452,14 @@ load_item_row(
 	if (table->dropped_count != 0U)
 		row->errors = 1;
 
-	/* The texts the item names, then the files beside them, then those no item names. */
-	error = load_add_files(row, item->files, item->file_count, 0);
+	/* The texts the item names, then the files beside them; those no item names are shared. */
+	error = load_add_files(&row->files, &row->file_count, item->files, item->file_count, 0);
 	if (error != 0)
 		return error;
-	error = load_add_files(row, item->extras, item->extra_count, 1);
+	error = load_add_files(&row->files, &row->file_count, item->extras, item->extra_count, 1);
 	if (error != 0)
 		return error;
-	error = load_add_files(row, table->others, table->other_count, 1);
-	if (error != 0)
-		return error;
+	row->others = others;
 
 	/* What merging needs, beside the row. */
 	state = &root->states[root->group->row_count - 1U];
@@ -1378,7 +1512,7 @@ load_file_row(
 		return 0;
 	entry.name = name;
 	entry.kind = kind;
-	error = load_add_files(row, &entry, 1U, 0);
+	error = load_add_files(&row->files, &row->file_count, &entry, 1U, 0);
 	if (error != 0)
 		return error;
 
@@ -1434,8 +1568,8 @@ load_add_row(
 	root->states[group->row_count].item = NULL;
 	group->row_count++;
 
-	/* Its name, made safe, and empty values. */
-	made->name = se_license_clean_line(name, LOAD_NAME_SHOWN);
+	/* Its name, made safe and visible, and empty values. */
+	made->name = load_row_name(name, directory);
 	made->version = strdup("");
 	made->license = strdup("");
 	made->www = strdup("");
@@ -1458,15 +1592,47 @@ load_add_row(
 	return 0;
 }
 
-/* Adds names to a row's files, as texts (other 0) or as the files beside them (other 1). */
+/* Makes the table of a directory's other files and links it to the group, which frees it. */
+static int
+load_add_shared(
+	struct load_root *root,
+	const struct se_license_entry *entries,
+	size_t count,
+	const struct se_license_files **shared)
+{
+	struct se_license_files *made;
+	int error;
+
+	/* Nothing is given until the table is made. */
+	*shared = NULL;
+
+	/* The table, linked at once so that a failure below still frees it. */
+	made = calloc(1, sizeof(*made));
+	if (made == NULL)
+		return ENOMEM;
+	made->next = root->group->shared;
+	root->group->shared = made;
+
+	/* The names in it. */
+	error = load_add_files(&made->files, &made->count, entries, count, 1);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the rows may point to it. */
+	*shared = made;
+	return 0;
+}
+
+/* Adds names to a list of files, as texts (other 0) or as the files beside them (other 1). */
 static int
 load_add_files(
-	struct se_license_row *row,
+	struct se_license_file **files,
+	size_t *file_count,
 	const struct se_license_entry *entries,
 	size_t count,
 	int other)
 {
-	struct se_license_file *files;
+	struct se_license_file *grown;
 	struct se_license_file *file;
 	size_t index;
 
@@ -1475,31 +1641,212 @@ load_add_files(
 		return 0;
 
 	/* Room for them all. */
-	files = realloc(row->files, (row->file_count + count) * sizeof(*files));
-	if (files == NULL)
+	grown = realloc(*files, (*file_count + count) * sizeof(*grown));
+	if (grown == NULL)
 		return ENOMEM;
-	row->files = files;
+	*files = grown;
 
 	/* Each name, as it is and as it is shown. */
 	for (index = 0; index < count; index++) {
-		file = &row->files[row->file_count];
+		file = &grown[*file_count];
 		file->name = strdup(entries[index].name);
-		file->shown = se_license_clean_line(entries[index].name, LOAD_FILE_SHOWN);
+		file->shown = load_file_shown(entries[index].name);
 		file->kind = entries[index].kind;
 		file->other = other;
-		row->file_count++;
+		(*file_count)++;
 		if (file->name == NULL || file->shown == NULL)
 			return ENOMEM;
 	}
 
-	/* Succeeded: the files are the row's. */
+	/* Succeeded: the files are in the list. */
 	return 0;
+}
+
+/*
+ * Makes the name a row is shown under: its own; when nothing of it can be
+ * seen, its directory's; when neither can, the bytes written out.
+ */
+static char *
+load_row_name(
+	const char *name,
+	const char *directory)
+{
+	const char *source;
+	char *made;
+	int visible;
+
+	/* The name itself. */
+	visible = load_visible(name, LOAD_NAME_SHOWN);
+	if (visible) {
+		made = se_license_clean_line(name, LOAD_NAME_SHOWN);
+		return made;
+	}
+
+	/* The directory's name stands for one that cannot be seen. */
+	source = name;
+	if (directory != NULL) {
+		source = directory;
+		visible = load_visible(directory, LOAD_NAME_SHOWN);
+		if (visible) {
+			made = se_license_clean_line(directory, LOAD_NAME_SHOWN);
+			return made;
+		}
+	}
+
+	/* Neither can be seen: its bytes. */
+	made = load_bytes_line(source, LOAD_NAME_SHOWN);
+
+	/* Succeeded: the caller owns it, NULL without memory. */
+	return made;
+}
+
+/* Makes the name a file is shown under: its own, or its bytes when nothing of it can be seen. */
+static char *
+load_file_shown(
+	const char *name)
+{
+	char *made;
+	int visible;
+
+	/* A name that can be seen. */
+	visible = load_visible(name, LOAD_FILE_SHOWN);
+	if (visible) {
+		made = se_license_clean_line(name, LOAD_FILE_SHOWN);
+		return made;
+	}
+
+	/* Else its bytes. */
+	made = load_bytes_line(name, LOAD_FILE_SHOWN);
+
+	/* Succeeded: the caller owns it, NULL without memory. */
+	return made;
+}
+
+/* Tells whether any of a string's first max characters can be seen. */
+static int
+load_visible(
+	const char *string,
+	size_t max)
+{
+	uint32_t codepoint;
+	size_t length;
+	size_t index;
+	size_t count;
+	int utf8;
+	int blank;
+
+	/* Read as the string will be shown. */
+	length = strlen(string);
+	utf8 = load_utf8_valid(string, length);
+
+	/* The first character that leaves a mark. */
+	index = 0;
+	for (count = 0; count < max && index < length; count++) {
+		codepoint = load_decode(string, length, utf8, &index);
+		blank = load_blank(codepoint);
+		if (!blank)
+			return 1;
+	}
+
+	/* Succeeded: nothing to see. */
+	return 0;
+}
+
+/* Tells whether a character leaves no mark: a space, or one of no width that only shapes others. */
+static int
+load_blank(
+	uint32_t codepoint)
+{
+	int unsafe;
+
+	/* The characters that are drawn as a space. */
+	unsafe = load_unsafe(codepoint);
+	if (unsafe)
+		return 1;
+	if (codepoint == ' ' ||
+	    codepoint == 0xa0U ||
+	    codepoint == 0x1680U ||
+	    codepoint == 0x3000U)
+		return 1;
+
+	/* The soft hyphen, the joiners and the other marks of no width, and the spaces of the general punctuation. */
+	if (codepoint == 0xadU ||
+	    codepoint == 0x034fU ||
+	    codepoint == 0x180eU)
+		return 1;
+	if (codepoint >= 0x2000U && codepoint <= 0x200fU)
+		return 1;
+	if (codepoint >= 0x2028U && codepoint <= 0x202fU)
+		return 1;
+	if (codepoint >= 0x205fU && codepoint <= 0x206fU)
+		return 1;
+
+	/* The fillers and the blank pattern. */
+	if (codepoint == 0x115fU ||
+	    codepoint == 0x1160U ||
+	    codepoint == 0x2800U)
+		return 1;
+	if (codepoint == 0x3164U || codepoint == 0xffa0U)
+		return 1;
+
+	/* The variation selectors and the tags. */
+	if (codepoint >= 0xfe00U && codepoint <= 0xfe0fU)
+		return 1;
+	if (codepoint >= 0xe0000U && codepoint <= 0xe0fffU)
+		return 1;
+
+	/* Succeeded: a character that can be seen. */
+	return 0;
+}
+
+/* Writes a string's bytes as \xNN, at most max characters of them and an ellipsis; NULL without memory. */
+static char *
+load_bytes_line(
+	const char *string,
+	size_t max)
+{
+	static const char digits[] = "0123456789abcdef";
+	char *out;
+	unsigned byte;
+	size_t length;
+	size_t shown;
+	size_t index;
+	size_t used;
+
+	/* Four characters for each byte that is shown. */
+	length = strlen(string);
+	shown = length;
+	if (shown > max / 4U)
+		shown = max / 4U;
+	out = malloc(shown * 4U + 4U);
+	if (out == NULL)
+		return NULL;
+
+	/* Each byte written out. */
+	used = 0;
+	for (index = 0; index < shown; index++) {
+		byte = (unsigned char)string[index];
+		out[used] = '\\';
+		out[used + 1U] = 'x';
+		out[used + 2U] = digits[byte >> 4];
+		out[used + 3U] = digits[byte & 0x0fU];
+		used += 4U;
+	}
+
+	/* What was left out is marked. */
+	if (shown < length)
+		used += load_encode(0x2026U, &out[used]);
+	out[used] = '\0';
+
+	/* Succeeded: the caller owns it. */
+	return out;
 }
 
 /*
  * Marks the rows of items that an earlier directory of the root tells
  * alike, byte for byte.  A row whose directory holds names no item names
- * stays, so that those names are not lost with it.
+ * stays, so that those names are not lost with it.  Without memory, or
+ * past the bytes of text a list compares, the rows not yet marked stay.
  */
 static int
 load_merge(
@@ -1510,6 +1857,7 @@ load_merge(
 	size_t earlier;
 	int compared;
 	int same;
+	int alike;
 	int stopped;
 	int error;
 
@@ -1525,24 +1873,38 @@ load_merge(
 			return ECANCELED;
 
 		/* The first earlier row that tells the same thing takes it. */
+		error = 0;
 		for (earlier = 0; earlier < later; earlier++) {
 			if (states[earlier].item == NULL ||
 			    states[earlier].dropped ||
 			    states[earlier].directory == states[later].directory)
 				continue;
 
-			/* Only rows of the same name are worth reading the texts of. */
+			/* Only rows of the same name are worth looking at the texts of. */
 			compared = strcmp(states[earlier].item->name, states[later].item->name);
 			if (compared != 0)
+				continue;
+
+			/* The sizes of both, found once. */
+			error = load_item_sizes(root, earlier);
+			if (error != 0)
+				break;
+			error = load_item_sizes(root, later);
+			if (error != 0)
+				break;
+
+			/* Texts of different sizes are not read. */
+			alike = load_sizes_alike(&states[earlier], &states[later]);
+			if (!alike)
 				continue;
 
 			/* The texts of both, read once. */
 			error = load_item_texts(root, earlier);
 			if (error != 0)
-				return error;
+				break;
 			error = load_item_texts(root, later);
 			if (error != 0)
-				return error;
+				break;
 
 			/* The same in every value and every byte: the later row goes. */
 			same = se_license_item_same(states[earlier].item, states[earlier].texts, states[later].item, states[later].texts);
@@ -1551,13 +1913,104 @@ load_merge(
 				break;
 			}
 		}
+
+		/* Without memory the merging stops here: the rows stay apart. */
+		if (error == ENOMEM)
+			return 0;
+		if (error != 0)
+			return error;
 	}
 
 	/* Succeeded: the rows to leave out are marked. */
 	return 0;
 }
 
-/* Reads the texts of a row's item whole, once; a text that cannot be read whole stays NULL. */
+/* Finds the size of each text of a row's item, once; a row with a text that is not a whole plain file cannot be compared. */
+static int
+load_item_sizes(
+	struct load_root *root,
+	size_t index)
+{
+	struct load_row_state *state;
+	const struct se_license_item *item;
+	struct stat status;
+	size_t file;
+	int directory;
+	int failed;
+	int error;
+
+	/* A row looked at already keeps its sizes. */
+	state = &root->states[index];
+	if (state->sized)
+		return 0;
+
+	/* Room for each text of the item. */
+	item = state->item;
+	state->texts = calloc(item->file_count + 1U, sizeof(*state->texts));
+	if (state->texts == NULL)
+		return ENOMEM;
+	state->sized = 1;
+
+	/* The item's directory; one that cannot be opened leaves the row uncomparable. */
+	error = load_open_directory(root->descriptor, root->group->rows[index].directory, &directory);
+	if (error != 0)
+		return 0;
+
+	/* Each text's size, as long as every one is a plain file that is read whole. */
+	state->comparable = 1;
+	for (file = 0; file < item->file_count; file++) {
+		if (item->files[file].kind != SE_LICENSE_FILE) {
+			state->comparable = 0;
+			break;
+		}
+		failed = fstatat(directory, item->files[file].name, &status, AT_SYMLINK_NOFOLLOW);
+		if (failed != 0 ||
+		    !S_ISREG(status.st_mode) ||
+		    status.st_size > SE_LICENSE_FILE_BYTES) {
+			state->comparable = 0;
+			break;
+		}
+		state->texts[file].length = (size_t)status.st_size;
+		state->bytes += (size_t)status.st_size;
+	}
+
+	/* The directory goes. */
+	(void)close(directory);
+
+	/* Succeeded: the sizes are known. */
+	return 0;
+}
+
+/* Tells whether two rows could be alike by their texts' count and sizes. */
+static int
+load_sizes_alike(
+	const struct load_row_state *first,
+	const struct load_row_state *second)
+{
+	size_t file;
+
+	/* Both comparable, with no extra files and as many texts. */
+	if (!first->comparable || !second->comparable)
+		return 0;
+	if (first->item->extra_count != 0U || second->item->extra_count != 0U)
+		return 0;
+	if (first->item->file_count != second->item->file_count)
+		return 0;
+
+	/* Each pair of texts as long as each other. */
+	for (file = 0; file < first->item->file_count; file++) {
+		if (first->texts[file].length != second->texts[file].length)
+			return 0;
+	}
+
+	/* Succeeded: their bytes are worth reading. */
+	return 1;
+}
+
+/*
+ * Reads the texts of a row's item whole, once, within the bytes a list
+ * compares; a text that is not read stays NULL.
+ */
 static int
 load_item_texts(
 	struct load_root *root,
@@ -1566,6 +2019,7 @@ load_item_texts(
 	struct load_row_state *state;
 	const struct se_license_item *item;
 	char *bytes;
+	char *shrunk;
 	size_t length;
 	size_t file;
 	int directory;
@@ -1576,36 +2030,41 @@ load_item_texts(
 	state = &root->states[index];
 	if (state->texts_read)
 		return 0;
-	state->texts_read = 1;
 
-	/* Room for each text of the item. */
-	item = state->item;
-	state->texts = calloc(item->file_count + 1U, sizeof(*state->texts));
-	if (state->texts == NULL)
-		return ENOMEM;
+	/* Past the bytes a list compares, nothing more is read. */
+	if (state->bytes > SE_LICENSE_MERGE_BYTES - root->job->compared)
+		return 0;
+	state->texts_read = 1;
 
 	/* The item's directory. */
 	error = load_open_directory(root->descriptor, root->group->rows[index].directory, &directory);
 	if (error != 0)
 		return 0;
 
-	/* Each text that is a file, whole. */
+	/* Each text whole, no longer than it was found to be. */
+	item = state->item;
 	for (file = 0; file < item->file_count; file++) {
-		if (item->files[file].kind != SE_LICENSE_FILE)
-			continue;
-		error = load_read_bytes(directory, item->files[file].name, SE_LICENSE_FILE_BYTES, &bytes, &length, &truncated);
+		bytes = NULL;
+		error = load_read_bytes(directory, item->files[file].name, state->texts[file].length, &bytes, &length, &truncated);
 		if (error == ENOMEM) {
 			(void)close(directory);
 			return ENOMEM;
 		}
 
-		/* One that was cut or not read is compared with nothing. */
-		if (error != 0 || truncated) {
+		/* One that changed or was not read is compared with nothing. */
+		if (error != 0 ||
+		    truncated ||
+		    length != state->texts[file].length) {
 			free(bytes);
 			continue;
 		}
+
+		/* The buffer is kept no larger than the text. */
+		shrunk = realloc(bytes, length + 1U);
+		if (shrunk != NULL)
+			bytes = shrunk;
 		state->texts[file].bytes = bytes;
-		state->texts[file].length = length;
+		root->job->compared += length;
 	}
 
 	/* The directory goes. */

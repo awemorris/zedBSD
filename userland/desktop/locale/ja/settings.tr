@@ -323,7 +323,7 @@ msg	UTC	UTC
 msg	Cancel	キャンセル
 # userland/desktop/settings/dialog.c:491, userland/desktop/settings/welcome.c:268
 msg	Close	閉じる
-# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/page-licenses.c:854
+# userland/desktop/settings/dialog.c:503, userland/desktop/settings/dialog.c:504, userland/desktop/settings/page-licenses.c:886
 msg	Back	戻る
 # userland/desktop/settings/network.c:383, userland/desktop/settings/network.c:433, userland/desktop/settings/page-network.c:1400
 msg	Connecting to {1}...	{1} に接続中...
@@ -379,7 +379,7 @@ msg	Up for	稼働時間
 msg	Software	ソフトウェア
 # userland/desktop/settings/page-about.c:131
 msg	Show Welcome again	ようこそをもう一度見る
-# userland/desktop/settings/page-about.c:132, userland/desktop/settings/page-licenses.c:661
+# userland/desktop/settings/page-about.c:132, userland/desktop/settings/page-licenses.c:684
 msg	Licenses	ライセンス
 # userland/desktop/settings/page-bluetooth.c:111
 msg	This desktop has no Bluetooth.	このデスクトップには Bluetooth がありません。
@@ -763,17 +763,19 @@ msg	Only an administrator can change the login screen's language.	ログイン�
 msg	Your password is wrong.	パスワードが違います。
 # userland/desktop/settings/page-languages.c:560, userland/desktop/settings/page-remote-desktop.c:297, userland/desktop/settings/page-remote-desktop.c:324
 msg	Another change is under way. Try again in a moment.	ほかの変更が進行中です。少し待ってからやり直してください。
-# userland/desktop/settings/page-licenses.c:676
+# userland/desktop/settings/page-licenses.c:699
 msg	Added packages	追加したパッケージ
-# userland/desktop/settings/page-licenses.c:686, userland/desktop/settings/page-licenses.c:954
+# userland/desktop/settings/page-licenses.c:709, userland/desktop/settings/page-licenses.c:992
 msg	The license index has errors.	ライセンスの索引に誤りがあります。
-# userland/desktop/settings/page-licenses.c:761, userland/desktop/settings/page-licenses.c:889, userland/desktop/settings/page-licenses.c:1084
+# userland/desktop/settings/page-licenses.c:786, userland/desktop/settings/page-licenses.c:927, userland/desktop/settings/page-licenses.c:1128
 msg	{1} cannot be read.	{1} を読めません。
-# userland/desktop/settings/page-licenses.c:769
+# userland/desktop/settings/page-licenses.c:793, userland/desktop/settings/page-licenses.c:921
+msg	Part of {1} could not be read.	{1} の一部を読めませんでした。
+# userland/desktop/settings/page-licenses.c:801
 msg	{1} more are in {2}.	あと {1} 件が {2} にあります。
-# userland/desktop/settings/page-licenses.c:1122
+# userland/desktop/settings/page-licenses.c:1166
 msg	The rest is in {1}.	残りは {1} にあります。
-# userland/desktop/settings/page-licenses.c:1164
+# userland/desktop/settings/page-licenses.c:1211
 msg	Other files	その他のファイル
 # userland/desktop/settings/page-look.c:127
 msg	Dark appearance	ダーク外観

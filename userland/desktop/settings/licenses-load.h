@@ -44,6 +44,9 @@
 /* The most bytes of one text that are read. */
 #define SE_LICENSE_FILE_BYTES		(1024 * 1024)
 
+/* The most bytes of texts that are read to compare the items of one list; beyond them items stay apart. */
+#define SE_LICENSE_MERGE_BYTES		(16 * 1024 * 1024)
+
 /*
  * One file of a row: its name as the directory has it (to open it) and as
  * it is shown, what it is, and whether it is a text the index names (0)
@@ -58,13 +61,27 @@ struct se_license_file {
 };
 
 /*
+ * The files of a directory that no item of its index names.  The rows of
+ * the directory's items all point to the one table; the group owns it and
+ * links it to the next.
+ */
+struct se_license_files {
+	struct se_license_file *files;
+	size_t count;
+	struct se_license_files *next;
+};
+
+/*
  * One line of the list: an item of an index, a directory without one, or
  * a file standing in the root itself.  The strings are safe to draw and
  * "" when not given.  directory is the raw name of the directory under
  * the root, NULL for a file standing in the root.  first is 1 for the
  * system's own entry, which the list shows first; errors is 1 when the
  * index of the directory had a wrong item; unreadable is 1 when the
- * directory could not be read.
+ * directory could not be read; partial is 1 when the names of the
+ * directory could be read only in part.  files are the row's own, others
+ * the files of the directory that no item names (NULL: none, or they are
+ * among files); se_license_row_file numbers both together.
  */
 struct se_license_row {
 	char *name;
@@ -75,27 +92,34 @@ struct se_license_row {
 	char *directory;
 	struct se_license_file *files;
 	size_t file_count;
+	const struct se_license_files *others;
 	int first;
 	int errors;
 	int unreadable;
+	int partial;
 };
 
 /*
  * The rows of one root, in the order the list shows them.  present is 0
  * when there is no root to show (the added packages' is absent);
  * unreadable is 1 when the root could not be read; errors is 1 when an
- * index in it had a wrong item; more counts what was beyond the limits.
- * path is the root's own, as it is given.
+ * index in it had a wrong item; partial is 1 when the names of the root or
+ * of a directory in it could be read only in part; more counts what was
+ * beyond the limits.  path is the root's own, as it is given (NULL only
+ * when there was no memory for it).  shared are the tables that the rows
+ * point to.
  */
 struct se_license_group {
 	char *path;
 	struct se_license_row *rows;
 	size_t row_count;
 	size_t row_room;
+	struct se_license_files *shared;
 	size_t more;
 	int present;
 	int unreadable;
 	int errors;
+	int partial;
 };
 
 /* Everything that was read, by root. */
@@ -138,6 +162,12 @@ void se_license_job_drop(struct se_license_job *job);
 
 /* Stops a job and waits for it (the end of the program). */
 void se_license_job_end(struct se_license_job *job);
+
+/* Reports how many files a row has, its own and its directory's others together. */
+size_t se_license_row_file_count(const struct se_license_row *row);
+
+/* Reports a row's file at an index below that count: its own first, then the others. */
+const struct se_license_file *se_license_row_file(const struct se_license_row *row, size_t index);
 
 /* Frees what a list holds and leaves it empty. */
 void se_license_list_free(struct se_license_list *list);
