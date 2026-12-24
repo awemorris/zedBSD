@@ -70,13 +70,6 @@ struct interpreter_tally {
 	uint64_t count;
 };
 
-/* Whose a call the machine code makes is: the step's, a native's of this realm, or a bytecode function's of it that takes an ordinary frame. */
-enum interpreter_callee {
-	INTERPRETER_CALLEE_STEP,
-	INTERPRETER_CALLEE_NATIVE,
-	INTERPRETER_CALLEE_CODE
-};
-
 /*
  * The function that runs one instruction for the machine code, which
  * vm_jit_op gives by the instruction's opcode: it takes the run and the
@@ -137,7 +130,6 @@ static int interpreter_env(vm_value value, uint32_t hops, uint32_t slot, vm_valu
 static int interpreter_step_wasm(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static int interpreter_call(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
 static int interpreter_call_native(struct interpreter *run, struct vm_function *function, const uint32_t *words, vm_value *registers);
-static enum interpreter_callee interpreter_callee(const struct interpreter *run, vm_value callee, struct vm_function **function);
 static int interpreter_construct(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
 static int interpreter_not_constructor(struct vm_realm *realm, const struct vm_code *code, const uint32_t *words);
 static int interpreter_for_in_next(struct interpreter *run, const uint32_t *words, vm_value *registers);
@@ -190,7 +182,6 @@ static const struct vm_native_operations interpreter_arguments_operations = {
 };
 static struct vm_function *interpreter_function(const struct vm_realm *realm, uint32_t base);
 static inline vm_value *interpreter_registers(const struct interpreter *run);
-static int interpreter_call_inside(struct interpreter *run, const uint32_t *op, vm_value *registers);
 static PORTABLE_NOINLINE int interpreter_op_add_slow(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c);
 static int interpreter_op_add(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c);
 static int interpreter_op_call(struct interpreter *run, uint32_t a, uint64_t cb, uint64_t ed);
@@ -1181,14 +1172,13 @@ interpreter_run(
  * A frame whose code unit the just-in-time compilers hold a state of is
  * offered to its machine code first (vm_jit_run), each time the locals are
  * read: after a call, a return, an exception's handler and every step.  The
- * code runs what it has templates for and has vm_jit_helper_step run most of
- * the rest; an instruction it leaves (one that changes the frame or ends the
- * run, and one the helper will not run) comes back as INTERPRETER_STEP and
- * runs by the same call of interpreter_step as the loop's own.  That call is
- * the only one, so the compiler can keep the step inside the loop.  The
- * dispatcher reports into a variable of its own (jit_status): its address
- * leaves the function, which the loop's status must not, or every step would
- * write it to memory.
+ * code runs what it has templates for and has each other instruction's own
+ * function run it; only an instruction the stress of the tests leaves comes
+ * back as INTERPRETER_STEP and runs by the same call of interpreter_step as
+ * the loop's own.  That call is the only one, so the compiler can keep the
+ * step inside the loop.  The dispatcher reports into a variable of its own
+ * (jit_status): its address leaves the function, which the loop's status
+ * must not, or every step would write it to memory.
  */
 static int
 interpreter_loop(
@@ -1973,7 +1963,7 @@ interpreter_is_plain_object(
 
 /*
  * Finishes one of the instructions that the loop and the machine code's
- * helper both run at once, when its operands are the common ones: 0 with the
+ * functions both run at once, when its operands are the common ones: 0 with the
  * result in its register, INTERPRETER_SLOW with nothing written when the
  * instruction is the step's, or the status of a call that failed.  The
  * opcode is a constant at every call, so that only its case is left there.
@@ -2481,7 +2471,7 @@ interpreter_step(
 	next = run->pc + 1U + vm_opcodes[words[0]].operand_count;
 	registers = &run->realm->stack[run->base + FRAME_HEADER];
 
-	/* The shared instructions, and the JavaScript ones that move the pc themselves (when adding a case, look at vm_jit_step_leaves). */
+	/* The shared instructions, and the JavaScript ones that move the pc themselves (an instruction added here is added to interpreter_ops too). */
 	switch (words[0]) {
 	case VM_OP_NOP:
 		run->pc = next;
@@ -2578,51 +2568,8 @@ interpreter_step(
 }
 
 /*
- * Tells whether an instruction is the loop's step's alone: interpreter_step
- * runs it itself (it moves the pc or changes the frame), or it is Wasm's.
- * The machine code leaves to the loop there; it calls vm_jit_helper_step for
- * any other instruction it does not finish.
- */
-int
-vm_jit_step_leaves(
-	uint32_t opcode)
-{
-	/* The instructions of interpreter_step's own cases, but CALL, which the helper makes when it takes no frame. */
-	switch (opcode) {
-	case VM_OP_NOP:
-	case VM_OP_LOOP_HINT:
-	case VM_OP_MOV:
-	case VM_OP_IS_NULLISH:
-	case VM_OP_LOAD_CONST:
-	case VM_OP_LOAD_INT:
-	case VM_OP_JUMP:
-	case VM_OP_JUMP_IF_TRUE:
-	case VM_OP_JUMP_IF_FALSE:
-	case VM_OP_CONSTRUCT:
-	case VM_OP_FOR_IN_NEXT:
-	case VM_OP_FOR_OF_NEXT:
-	case VM_OP_RETURN:
-	case VM_OP_THROW:
-	case VM_OP_SUSPEND:
-	case VM_OP_SUSPEND_RESULT:
-	case VM_OP_AWAIT:
-		return 1;
-	default:
-		break;
-	}
-
-	/* The Wasm instructions. */
-	if (opcode >= VM_OP_I32_CONST)
-		return 1;
-
-	/* Any other instruction the helper runs. */
-	return 0;
-}
-
-/*
  * Runs one JavaScript instruction on boxed values; run->pc is not moved.  The
- * step moves it after; vm_jit_helper_step leaves it, and the machine code
- * goes on at the next instruction by itself.
+ * step moves it after.
  */
 static int
 interpreter_step_js(
@@ -3690,8 +3637,7 @@ interpreter_step_wasm(
  * Calls a function from bytecode: a bytecode callee gets a frame and runs
  * next, which INTERPRETER_AGAIN says; a native one runs now and its result
  * goes to the register, which 0 says, and run->pc stays at the call for the
- * caller to move.  The kinds of callee told apart here are
- * interpreter_callee's too: look at it when adding one.
+ * caller to move.
  */
 static int
 interpreter_call(
@@ -3817,54 +3763,6 @@ interpreter_call_native(
 	/* Succeeded: the result is in the register. */
 	registers[words[1]] = value;
 	return 0;
-}
-
-/*
- * Tells whose the call of a value is: the step's (not a function of this
- * realm, or one that does not run in a frame of its own), a native's, or a
- * bytecode function's that takes an ordinary frame.  The function is written
- * for the last two only.  The kinds are those interpreter_call tells apart.
- */
-static enum interpreter_callee
-interpreter_callee(
-	const struct interpreter *run,
-	vm_value callee,
-	struct vm_function **function)
-{
-	struct vm_function *called;
-	struct vm_cell *cell;
-	int suspendable;
-	int is_cell;
-
-	/* Only a vm_function of this realm: any other callable, or none, is the step's. */
-	is_cell = vm_value_is_cell(callee);
-	if (!is_cell)
-		return INTERPRETER_CALLEE_STEP;
-	cell = vm_value_as_cell(callee);
-	if (cell->type != &vm_function_type)
-		return INTERPRETER_CALLEE_STEP;
-	called = (struct vm_function *)cell;
-	if (called->realm != run->realm)
-		return INTERPRETER_CALLEE_STEP;
-
-	/* A native; a function with neither code nor native is the step's. */
-	if (called->code == NULL) {
-		if (called->native == NULL)
-			return INTERPRETER_CALLEE_STEP;
-		*function = called;
-		return INTERPRETER_CALLEE_NATIVE;
-	}
-
-	/* A class's constructor, a generator and an async function take no ordinary frame. */
-	if ((called->code->flags & VM_CODE_CLASS) != 0U)
-		return INTERPRETER_CALLEE_STEP;
-	suspendable = vm_code_is_suspendable(called);
-	if (suspendable)
-		return INTERPRETER_CALLEE_STEP;
-
-	/* A bytecode function that takes a frame. */
-	*function = called;
-	return INTERPRETER_CALLEE_CODE;
 }
 
 /*
@@ -5415,125 +5313,12 @@ interpreter_arguments_delete(
 	return 0;
 }
 
-/*
- * The machine code's helpers: the functions of this file that the compiled
- * code calls.
- */
-
-/*
- * Runs the instruction at run->pc for the machine code, which goes on at the
- * next one when this returns 0: the frame is the same and in the VM stack,
- * and run->pc is not moved.  INTERPRETER_STEP leaves the instruction, of
- * which nothing is done yet, to the loop's step; any other status is what
- * the instruction failed with.
- */
-int
-vm_jit_helper_step(
-	struct interpreter *run)
-{
-	const uint32_t *op;
-	vm_value *registers;
-	int leaves;
-	int status;
-
-	/* The instruction and the frame's registers. */
-	op = run->code->words + run->pc;
-	registers = &run->realm->stack[run->base + FRAME_HEADER];
-
-	/* What the loop finishes at once is finished here the same way (the machine code's templates and the loop's cases share it). */
-	status = INTERPRETER_SLOW;
-	switch (op[0]) {
-	case VM_OP_GET_ENV:
-		status = interpreter_quick(run, VM_OP_GET_ENV, op, registers);
-		break;
-	case VM_OP_PUT_ENV:
-		status = interpreter_quick(run, VM_OP_PUT_ENV, op, registers);
-		break;
-	case VM_OP_CHECK_INIT:
-		status = interpreter_quick(run, VM_OP_CHECK_INIT, op, registers);
-		break;
-	case VM_OP_LOAD_CLOSURE_ENV:
-		status = interpreter_quick(run, VM_OP_LOAD_CLOSURE_ENV, op, registers);
-		break;
-	case VM_OP_LOAD_THIS:
-		status = interpreter_quick(run, VM_OP_LOAD_THIS, op, registers);
-		break;
-	case VM_OP_GET_ELEM:
-		status = interpreter_quick(run, VM_OP_GET_ELEM, op, registers);
-		break;
-	case VM_OP_PUT_ELEM:
-		status = interpreter_quick(run, VM_OP_PUT_ELEM, op, registers);
-		break;
-	case VM_OP_GET_PROP:
-		status = interpreter_quick(run, VM_OP_GET_PROP, op, registers);
-		break;
-	case VM_OP_PUT_PROP:
-		status = interpreter_quick(run, VM_OP_PUT_PROP, op, registers);
-		break;
-	case VM_OP_GET_GLOBAL:
-		status = interpreter_quick(run, VM_OP_GET_GLOBAL, op, registers);
-		break;
-	case VM_OP_PUT_GLOBAL:
-		status = interpreter_quick(run, VM_OP_PUT_GLOBAL, op, registers);
-		break;
-	case VM_OP_ADD:
-		status = interpreter_join(run->realm, op, registers);
-		break;
-	case VM_OP_CALL:
-		status = interpreter_call_inside(run, op, registers);
-		return status;
-	default:
-		break;
-	}
-
-	/* An instruction run above has its status; one left for the step goes on below. */
-	if (status != INTERPRETER_SLOW)
-		return status;
-
-	/* The instructions that are the step's alone are left to it. */
-	leaves = vm_jit_step_leaves(op[0]);
-	if (leaves)
-		return INTERPRETER_STEP;
-
-	/* The rest run as interpreter_step runs them. */
-	status = interpreter_step_js(run, op, registers);
-	return status;
-}
-
 /* The running frame's registers, which an instruction's own function takes. */
 static inline vm_value *
 interpreter_registers(
 	const struct interpreter *run)
 {
 	return &run->realm->stack[run->base + FRAME_HEADER];
-}
-
-/*
- * Makes the call of the CALL at op for the machine code when it takes no
- * frame: an intrinsic or a native is run here.  Any other is left to the
- * loop's step, with INTERPRETER_STEP and nothing done.
- */
-static int
-interpreter_call_inside(
-	struct interpreter *run,
-	const uint32_t *op,
-	vm_value *registers)
-{
-	struct vm_function *function;
-	enum interpreter_callee kind;
-	int status;
-
-	/* Only a native's call takes no frame. */
-	kind = interpreter_callee(run, registers[op[2]], &function);
-	if (kind != INTERPRETER_CALLEE_NATIVE)
-		return INTERPRETER_STEP;
-
-	/* An intrinsic at once, else the general native call. */
-	status = interpreter_intrinsic(run->realm, op, registers);
-	if (status != INTERPRETER_SLOW)
-		return status;
-	status = interpreter_call_native(run, function, op, registers);
-	return status;
 }
 
 /*

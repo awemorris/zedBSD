@@ -15,8 +15,8 @@
  * so either can go on where the other stopped.  Its compilers take the
  * offsets of the fields from this header, never from numbers of their own.
  *
- * The functions of interpreter.c that machine code calls (vm_jit_helper_* and
- * the instructions' own, vm_jit_op) are declared here too.
+ * The functions of interpreter.c that machine code calls (the instructions'
+ * own, vm_jit_op) are declared here too.
  */
 
 #ifndef KEILAND_BROWSER_VM_INTERPRETER_RUN_H
@@ -63,7 +63,6 @@
 /*
  * What machine code reports when it leaves the instruction at run->pc to
  * interpreter_step: the loop runs it there and goes on as after any step.
- * vm_jit_helper_step reports it too, for an instruction it will not run.
  */
 #define INTERPRETER_STEP	(-5)
 
@@ -116,14 +115,6 @@ struct interpreter {
 	struct interpreter *outer;
 	struct interpreter *heap_outer;
 };
-
-/*
- * Whether the machine code leaves an instruction to the loop's step, and the
- * helper that runs for it any other instruction it does not finish itself
- * (interpreter.c).
- */
-int vm_jit_step_leaves(uint32_t opcode);
-int vm_jit_helper_step(struct interpreter *run);
 
 /*
  * The functions that run one instruction each for the machine code: gives the
