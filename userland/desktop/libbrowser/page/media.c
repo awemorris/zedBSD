@@ -148,6 +148,7 @@ static void media_free(struct page *page, struct page_media *media);
 static void media_drop(struct page *page, size_t index);
 static void media_lost_settle(struct page *page);
 static int media_lost_drawn(const struct page_media *media);
+static int media_lost_held(const struct page *page, const struct page_media *media);
 static void media_round(struct page *page, struct page_media *media);
 static void media_arrived_answer(struct page_media *media, struct net_request *request);
 static void media_range_answer(struct page_media *media, struct media_fetch *fetch, struct net_request *request);
@@ -608,10 +609,27 @@ media_lost_drawn(
 }
 
 /*
+ * Tells whether a lost record keeps its engine and layer for now: while a
+ * view transition of the page is on, a picture of the old state may show the
+ * layer by its number alone, and a retired layer would be drawn black.
+ */
+static int
+media_lost_held(
+	const struct page *page,
+	const struct page_media *media)
+{
+	/* Only a layer the page's lists were given, and only until the transition ends. */
+	if (page->transition_on && media->bitmap.layer != 0U)
+		return 1;
+	return 0;
+}
+
+/*
  * Moves the lost records on: their engines and fetching are given up (an
  * engine's end waits for its thread, so the time one round spends on engines
- * is bounded), the ones the layout never saw are freed at once, and the
- * others once nothing draws their bitmaps.  Those are looked for again only
+ * is bounded; one a view transition may still show only stops playing until
+ * the transition ends), the ones the layout never saw are freed at once, and
+ * the others once nothing draws their bitmaps.  Those are looked for again only
  * when a layout or a painting came since (or a record was lost), in one walk
  * of the page's trees.
  */
@@ -631,6 +649,7 @@ media_lost_settle(
 	int late;
 	int freed;
 	int drawn;
+	int held;
 	int error;
 
 	/* The engines, fetching and layers first; past the time given, the other engines wait for the next round. */
@@ -640,6 +659,14 @@ media_lost_settle(
 		media = *(struct page_media **)wb_vector_at(&page->media, index);
 		if (media->element != NULL || media->released)
 			continue;
+
+		/* One a view transition may still show stands still, and is not heard, until the transition ends. */
+		held = media_lost_held(page, media);
+		if (held) {
+			if (media->engine != NULL)
+				media_engine_pause(media->engine);
+			continue;
+		}
 		with_engine = 0;
 		if (media->engine != NULL)
 			with_engine = 1;
@@ -1065,14 +1092,21 @@ page_media_timeout(
 	size_t index;
 	int timeout;
 	int drawn;
+	int held;
 
 	/* A choice of a resource is made on the next round; a playing video's next picture comes at a frame's time; other playing media, their time's updates. */
 	timeout = -1;
 	for (index = 0; index < page->media.count; index++) {
 		media = *(struct page_media **)wb_vector_at(&page->media, index);
 
-		/* A lost record is moved on at the next round, or when a layout or a painting may have stopped drawing its bitmap. */
+		/*
+		 * A lost record is moved on at the next round (one held for a view transition, at the round after the
+		 * transition), or when a layout or a painting may have stopped drawing its bitmap.
+		 */
 		if (media->element == NULL) {
+			held = media_lost_held(page, media);
+			if (held)
+				continue;
 			if (!media->released)
 				return 0;
 			drawn = media_lost_drawn(media);
