@@ -238,6 +238,13 @@ page_media_init(
  * GMT", RFC 9110 5.6.7) into seconds since 1970; 0 for another form
  * (the obsolete forms are not read, which only means a validator is not
  * made of them and a document has no Last-Modified time).
+ *
+ * Procedure referenced: Howard Hinnant, "chrono-Compatible Low-Level
+ * Date Algorithms" (2021-09-01), days_from_civil,
+ * https://howardhinnant.github.io/date_algorithms.html, donated to the
+ * public domain by its author.
+ * Unlike the source, the era is a plain division: a year before 1970 is
+ * refused first.
  */
 int
 page_http_date(
