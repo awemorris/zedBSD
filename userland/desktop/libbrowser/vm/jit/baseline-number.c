@@ -288,6 +288,8 @@ jit_bl_sum(
 	jit_bl_to_double(bl, VM_MASM_F0, VM_MASM_T0, VM_MASM_T2, other);
 	jit_bl_to_double(bl, VM_MASM_F1, VM_MASM_T1, VM_MASM_T2, other);
 	jit_bl_note(bl, double_place, VM_MASM_T2);
+
+	/* The overflowed int32s of a unit that records join here, their doubles made. */
 	if (compute != VM_MASM_NO_LABEL)
 		vm_masm_bind(m, compute);
 	if (op[0] == VM_OP_ADD) {
@@ -610,6 +612,8 @@ jit_bl_increment(
 	vm_masm_bind(m, doubles);
 	jit_bl_to_double(bl, VM_MASM_F0, VM_MASM_T0, VM_MASM_T2, slow);
 	jit_bl_note(bl, double_place, VM_MASM_T2);
+
+	/* The int32 at its limit of a unit that records joins here, its double made. */
 	if (compute != VM_MASM_NO_LABEL)
 		vm_masm_bind(m, compute);
 	vm_masm_fload_const(m, VM_MASM_F1, VM_JIT_K_ONE_D);
@@ -754,7 +758,7 @@ jit_bl_strict_eq(
 	vm_masm_branch(m, VM_MASM_NE, VM_MASM_T0, VM_MASM_T1, is_false);
 	jit_bl_booleans(bl, op[1], &ways, is_true, is_false);
 
-	/* Any other pair, which no typed comparison takes: two doubles are recorded as others too. */
+	/* Any other pair: this template has no path for doubles apart, so two doubles are recorded as others too. */
 	vm_masm_bind(m, others);
 	jit_bl_note(bl, other_place, VM_MASM_T2);
 	jit_bl_strict_other(bl, is_true, is_false);

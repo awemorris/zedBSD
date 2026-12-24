@@ -98,7 +98,7 @@ static int jit_bl_is_head(const struct vm_jit_bl *bl, uint32_t pc);
 static void jit_bl_common_consts(struct vm_jit_bl *bl);
 static void jit_bl_range(struct vm_jit_bl *bl);
 static uint64_t jit_bl_callee(uint32_t number);
-static uint32_t jit_bl_noted(uint32_t opcode);
+static uint32_t jit_bl_noted(struct vm_jit_bl *bl, uint32_t opcode);
 static uint32_t jit_bl_value_operands(uint32_t opcode);
 static void jit_bl_helper_jump(struct vm_jit_bl *bl, uint32_t pc, uint32_t index, uint32_t count, const struct vm_masm_arg *args, vm_masm_label jump);
 static int jit_bl_ends(uint32_t opcode);
@@ -280,9 +280,11 @@ vm_jit_baseline_hot(
  * with), or 0, with *status and the run as they were, when the interpreter is
  * to run the frame.  It makes no cell and reads no clock.
  *
- * Once it has entered the machine code it reads no baseline and no state:
- * the code goes from one unit to another, and the unit it entered may be gone
- * (a collection) before it returns.
+ * Once it has entered the machine code it reads no baseline and no state of
+ * the unit it entered: the code goes from one unit to another, and that unit
+ * may be gone (a collection) before it returns.  The record of an instruction
+ * left to the step reads the state of the running frame's unit, which the
+ * frame keeps alive.
  */
 PORTABLE_NO_SANITIZE_FUNCTION
 int
@@ -353,6 +355,7 @@ vm_jit_run(
 	jit->counts.dirty = 1;
 	reported = baseline->entry(run, &run->realm->stack[run->base + FRAME_HEADER], baseline->consts, target);
 	if (reported == INTERPRETER_STEP) {
+		/* The instruction left to the step records its operands, which the step is about to work on. */
 		if (jit->mode == VM_JIT_MODE_OPT)
 			vm_jit_feedback_note(run);
 		if (jit->config.step_hist != 0U)
@@ -459,7 +462,7 @@ vm_jit_bl_step(
 	number = op[0];
 	slot = vm_jit_feedback_slot(bl->feedback, pc);
 	if (slot != VM_JIT_FEEDBACK_NONE)
-		number = jit_bl_noted(op[0]);
+		number = jit_bl_noted(bl, op[0]);
 	count = jit_bl_op_args(op, operands, args);
 	jit_bl_helper_jump(bl, pc, number, count, args, jump);
 }
@@ -1032,11 +1035,13 @@ jit_bl_callee(
 
 /*
  * Gives the number of the function that records an instruction's operands and
- * runs it, or the opcode itself (the function that does not record) for an
- * instruction that has none.
+ * runs it.  Every instruction with a slot has one but STRICT_EQ, whose template
+ * never leaves to a function, so its own number stands; any other with none
+ * would lose its records without a sign, and the compile fails instead.
  */
 static uint32_t
 jit_bl_noted(
+	struct vm_jit_bl *bl,
 	uint32_t opcode)
 {
 	void (*function)(void);
@@ -1051,7 +1056,9 @@ jit_bl_noted(
 			return VM_JIT_C_NOTED + rank;
 	}
 
-	/* None: the instruction's own. */
+	/* None: a list that has lost an instruction is a fault of the compiler. */
+	if (opcode != VM_OP_STRICT_EQ)
+		vm_masm_fail(&bl->masm, EINVAL);
 	return opcode;
 }
 
