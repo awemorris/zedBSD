@@ -10,6 +10,8 @@
 # mutation survived, did not apply or did not build.
 #
 # Nothing is removed: the copies stay in WORKDIR (default build/tmp).
+# The compiler is clang: the test counts page.c's bitmap reads with
+# -fsanitize-coverage=func,trace-loads.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
@@ -25,7 +27,7 @@ SANITIZE="-fsanitize=address,undefined -fno-sanitize-recover=all"
 
 # build SOURCE OUTPUT FLAGS: compiles the test around one version of page.c.
 build() {
-	"$CC" -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-type-limits \
+	"$CC" -std=gnu11 -O2 -Wall -Wextra -Werror -Wno-type-limits -fsanitize-coverage=func,trace-loads \
 	    -I"$ROOT" -I"$ROOT/include" -I"$ROOT/src/hal/arm64" \
 	    -I"$ROOT/src/hal/arm64/bsp-rpi5" -I"$ROOT/src/hal/arm64/bsp-rpi-common" \
 	    $3 -DPAGE_SOURCE="\"$1\"" "$TEST" -o "$2" >"$2.build.log" 2>&1
@@ -90,5 +92,13 @@ mutate M12 's/\tlow_free_end = PMEM_HIGH_FIRST_PAGE;\n\thal_printf/\thal_printf/
 mutate M13 's/end = free_end\(occupied\);/end = free_end(occupied - 1U);/'
 # Freeing a run that starts below the GiB's end leaves the search above it alone.
 mutate M14 's/first \+ count > PMEM_HIGH_FIRST_PAGE\)/first >= PMEM_HIGH_FIRST_PAGE)/'
+# The search down goes to the occupied page found without passing the occupied words below it.
+mutate M15 's/end = free_end\(occupied\);/end = occupied;/'
+# The last search looks at all of RAM again.
+mutate M16 's/alloc_ram\(size, alignment, floor, last, 0, block\)/alloc_ram(size, alignment, floor * 0U, last | UINT64_MAX, 0, block)/'
+# The window around the GiB's end starts one page late.
+mutate M17 's/PMEM_HIGH_FIRST_PAGE - need \+ 1U/PMEM_HIGH_FIRST_PAGE - need + 2U/'
+# The window around the GiB's end stops one page early.
+mutate M18 's/PMEM_HIGH_FIRST_PAGE \+ need - 1U/PMEM_HIGH_FIRST_PAGE + need - 2U/'
 
 exit $survived

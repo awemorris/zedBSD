@@ -28,6 +28,12 @@
  *     counters agree with the model;
  *   - the three remembered search positions keep their promise after every
  *     operation: every page they skip is occupied;
+ *   - many runs that fit only across the GiB's end come and go, each is
+ *     found at either edge of the pages around the end, and freeing one
+ *     lets the pages above the end be used again;
+ *   - a search for 1 to 16 pages on a machine with little room, successful
+ *     or not, reads no more words of the bitmap than a limit; the words are
+ *     counted by the compiler's load tracing, and the time is only printed;
  *   - filling RAM to the last page returns each free page once, then
  *     NOMEM, and a page freed anywhere is found again;
  *   - on a 2 GiB machine whose kernel pages have spilled into the first
@@ -40,7 +46,9 @@
  * the first GiB also needs PAGE_WITHOUT_LOW_FREE_END and runs with the
  * argument "report", which runs only that case.
  *
- * Build and run:
+ * The arguments "rewind", "across" and "search" run only that case.
+ *
+ * Build and run (clang, for the load tracing):
  *   sh tests/arm64-page-placement-host-test.sh [WORKDIR]
  */
 
@@ -121,6 +129,9 @@ static uint64_t random_state;
 /* Nonzero when the stop of an allocation outside the boot map is expected. */
 static int fatal_seen;
 
+/* How many words of page.c's occupancy bitmap have been read since this was last cleared. */
+static uint64_t bitmap_words_read;
+
 static uint32_t random_below(uint32_t limit);
 static void machine_add(uint64_t base, uint64_t size);
 static void machine_reserve(uint64_t base, uint64_t size);
@@ -138,8 +149,13 @@ static hal_physaddr_t take_page(void);
 static void give(hal_physaddr_t block, size_t size);
 static void test_boot_order(void);
 static void test_rewind_across(void);
-static void test_random(const char *name, uint32_t first, uint32_t last, unsigned operations);
+static unsigned test_random(const char *name, uint32_t first, uint32_t last, unsigned operations, unsigned long_one_in);
 static void test_random_machines(unsigned operations);
+static void test_across(unsigned operations);
+static void test_across_edges(void);
+static void take_only_run(uint32_t start, uint32_t need);
+static void test_search(void);
+static void count_load(const void *address, uint64_t words);
 static void test_fill(const char *name);
 static void test_fill_machines(void);
 static void test_frames(uint32_t spare_mib, uint32_t peak_mib, int must_hold);
@@ -310,7 +326,63 @@ hal_arm64_space_memory_stats(
 }
 
 /*
- * Runs every case, or only the comparison of two versions.
+ * Counts one-byte loads; -fsanitize-coverage=func,trace-loads calls these before
+ * each load of the program.
+ */
+void __attribute__((no_sanitize("coverage")))
+__sanitizer_cov_load1(
+	uint8_t *address)
+{
+	/* A byte read from the bitmap counts as a word. */
+	count_load(address, 1);
+}
+
+/*
+ * Counts two-byte loads.
+ */
+void __attribute__((no_sanitize("coverage")))
+__sanitizer_cov_load2(
+	uint16_t *address)
+{
+	/* Half a word read counts as a word. */
+	count_load(address, 1);
+}
+
+/*
+ * Counts four-byte loads, one word of the bitmap.
+ */
+void __attribute__((no_sanitize("coverage")))
+__sanitizer_cov_load4(
+	uint32_t *address)
+{
+	/* The bitmap's own unit. */
+	count_load(address, 1);
+}
+
+/*
+ * Counts eight-byte loads.
+ */
+void __attribute__((no_sanitize("coverage")))
+__sanitizer_cov_load8(
+	uint64_t *address)
+{
+	/* Two words of the bitmap at once. */
+	count_load(address, 2);
+}
+
+/*
+ * Counts sixteen-byte loads.
+ */
+void __attribute__((no_sanitize("coverage")))
+__sanitizer_cov_load16(
+	void *address)
+{
+	/* Four words of the bitmap at once. */
+	count_load(address, 4);
+}
+
+/*
+ * Runs every case, one case, or only the comparison of two versions.
  */
 int
 main(
@@ -327,6 +399,22 @@ main(
 		return 0;
 	}
 
+	/* One of the narrow cases alone, which an older page.c can run too. */
+	if (argc > 1 && strcmp(argv[1], "rewind") == 0) {
+		test_rewind_across();
+		return 0;
+	}
+
+	if (argc > 1 && strcmp(argv[1], "across") == 0) {
+		test_across(6000);
+		return 0;
+	}
+
+	if (argc > 1 && strcmp(argv[1], "search") == 0) {
+		test_search();
+		return 0;
+	}
+
 	/* The random cases' length can be raised. */
 	operations = 6000;
 	if (argc > 1)
@@ -336,6 +424,9 @@ main(
 	test_boot_order();
 	test_rewind_across();
 	test_random_machines(operations);
+	test_across(operations);
+	test_across_edges();
+	test_search();
 	test_fill_machines();
 	test_frames(300, 300, 1);
 	test_frames(60, 60, 1);
@@ -345,6 +436,22 @@ main(
 	/* Succeeded: no case failed. */
 	printf("PASS\n");
 	return 0;
+}
+
+/* Adds the words of one load when it reads the bitmap. */
+static void __attribute__((no_sanitize("coverage")))
+count_load(
+	const void *address,
+	uint64_t words)
+{
+	uintptr_t at;
+	uintptr_t first;
+
+	/* Only the loads inside page.c's bitmap are of interest. */
+	at = (uintptr_t)address;
+	first = (uintptr_t)page_bitmap;
+	if (at >= first && at < first + sizeof(page_bitmap))
+		bitmap_words_read += words;
 }
 
 /* Gives a repeatable random number below limit. */
@@ -742,13 +849,19 @@ test_rewind_across(void)
 	printf("rewind across the GiB's end: ok\n");
 }
 
-/* Compares random operations with the model on the machine built; [first, last) holds all of its free pages. */
-static void
+/*
+ * Compares random operations with the model on the machine built; [first,
+ * last) holds all of its free pages.  When long_one_in is not zero, one
+ * request in that many is 400 to 699 pages long.  Returns how many runs
+ * the kernel's requests took across the GiB's end.
+ */
+static unsigned
 test_random(
 	const char *name,
 	uint32_t first,
 	uint32_t last,
-	unsigned operations)
+	unsigned operations,
+	unsigned long_one_in)
 {
 	hal_physaddr_t block;
 	hal_physaddr_t limit;
@@ -807,6 +920,8 @@ test_random(
 			need = 1U + random_below(40);
 		if (random_below(40) == 0)
 			need = 1U + random_below(900);
+		if (long_one_in != 0 && random_below(long_one_in) == 0)
+			need = 400U + random_below(300);
 		align = 1;
 		if (random_below(4) == 0)
 			align = 1U << random_below(8);
@@ -873,6 +988,7 @@ test_random(
 
 	/* Succeeded: the counts show that the interesting answers happened. */
 	printf("random %s: ok (%u from the top of the first GiB, %u across its end, %u refused)\n", name, low, across, refused);
+	return across;
 }
 
 /* Runs the random case on small machines around the end of the first GiB. */
@@ -884,36 +1000,226 @@ test_random_machines(
 	random_state = 0x9e3779b97f4a7c15ULL;
 	memset(&machine, 0, sizeof(machine));
 	machine_add(GIB - 8 * MIB, 16 * MIB);
-	test_random("both sides", GIB_PAGE - 2048U, GIB_PAGE + 2048U, operations);
+	(void)test_random("both sides", GIB_PAGE - 2048U, GIB_PAGE + 2048U, operations, 0);
 
 	/* The same with firmware ranges, one of them at the GiB's very end and one not on a word of the bitmap. */
 	machine_reserve(GIB - 0x5000U, 0x5000U);
 	machine_reserve(GIB - 4 * MIB + 0x3000U, 0x9000U);
 	machine_reserve(GIB + MIB, 0x1000U);
-	test_random("both sides with reserved ranges", GIB_PAGE - 2048U, GIB_PAGE + 2048U, operations);
+	(void)test_random("both sides with reserved ranges", GIB_PAGE - 2048U, GIB_PAGE + 2048U, operations, 0);
 
 	/* 2 MiB on each side: a long run fits only across the GiB's end. */
 	memset(&machine, 0, sizeof(machine));
 	machine_add(GIB - 2 * MIB, 4 * MIB);
-	test_random("2 MiB on both sides", GIB_PAGE - 512U, GIB_PAGE + 512U, operations);
+	(void)test_random("2 MiB on both sides", GIB_PAGE - 512U, GIB_PAGE + 512U, operations, 0);
 
 	/* A little RAM above the GiB, so that nearly all of the kernel's pages spill. */
 	memset(&machine, 0, sizeof(machine));
 	machine_add(GIB - 12 * MIB, 12 * MIB + 0x7000U);
-	test_random("nearly all low", GIB_PAGE - 3072U, GIB_PAGE + 7U, operations);
+	(void)test_random("nearly all low", GIB_PAGE - 3072U, GIB_PAGE + 7U, operations, 0);
 
 	/* RAM that ends below the GiB, not on a word of the bitmap, as on a machine of 1 GiB or less. */
 	memset(&machine, 0, sizeof(machine));
 	machine_add(948 * MIB - 12 * MIB, 12 * MIB - 0xb000U);
-	test_random("RAM ends at 948 MiB", 936U * 256U, 948U * 256U, operations);
+	(void)test_random("RAM ends at 948 MiB", 936U * 256U, 948U * 256U, operations, 0);
 
 	/* RAM that starts where the first GiB ends, and one that starts at 2 GiB. */
 	memset(&machine, 0, sizeof(machine));
 	machine_add(GIB, 12 * MIB);
-	test_random("RAM starts at 1 GiB", GIB_PAGE, GIB_PAGE + 3072U, operations);
+	(void)test_random("RAM starts at 1 GiB", GIB_PAGE, GIB_PAGE + 3072U, operations, 0);
 	memset(&machine, 0, sizeof(machine));
 	machine_add(2 * GIB, 12 * MIB);
-	test_random("RAM starts at 2 GiB", 2U * GIB_PAGE, 2U * GIB_PAGE + 3072U, operations);
+	(void)test_random("RAM starts at 2 GiB", 2U * GIB_PAGE, 2U * GIB_PAGE + 3072U, operations, 0);
+}
+
+/*
+ * Runs the random case with many long runs on 2 MiB of each side, where a
+ * run longer than one side can only lie across the GiB's end.
+ */
+static void
+test_across(
+	unsigned operations)
+{
+	unsigned across;
+
+	/* Takes and frees runs, many of them across the end. */
+	random_state = 0x5851f42d4c957f2dULL;
+	memset(&machine, 0, sizeof(machine));
+	machine_add(GIB - 2 * MIB, 4 * MIB);
+	across = test_random("long runs across the end", GIB_PAGE - 512U, GIB_PAGE + 512U, operations, 3);
+
+	/* A case that rarely crosses the end would test nothing. */
+	if (across < operations / 100U)
+		FAIL("only %u runs across the GiB's end in %u operations", across, operations);
+}
+
+/* Shows that a run across the GiB's end is found at either edge of the pages around it. */
+static void
+test_across_edges(void)
+{
+	static const uint32_t sizes[] = { 2, 4, 16, 1785 };
+	hal_physaddr_t block;
+	uint32_t need;
+	unsigned index;
+
+	/* A machine with 8 MiB on each side of the GiB's end, filled to the last page. */
+	memset(&machine, 0, sizeof(machine));
+	machine_add(GIB - 8 * MIB, 16 * MIB);
+	machine_start(1);
+	for (;;) {
+		block = take_page();
+		if (block == 0)
+			break;
+	}
+
+	/* The only free run starts one page below the end, and then ends one page above it. */
+	for (index = 0; index < sizeof(sizes) / sizeof(sizes[0]); index++) {
+		need = sizes[index];
+		take_only_run(GIB_PAGE - 1U, need);
+		take_only_run(GIB_PAGE - need + 1U, need);
+	}
+	check_state(GIB_PAGE - 2048U, GIB_PAGE + 2048U);
+
+	/* Succeeded: both edges are searched. */
+	printf("across the end, at both edges: ok\n");
+}
+
+/* Frees need pages from start on a full machine and asks for them as one run. */
+static void
+take_only_run(
+	uint32_t start,
+	uint32_t need)
+{
+	hal_physaddr_t block;
+	uint32_t page;
+	int error;
+
+	/* The pages were taken one by one, or in an earlier run; they go back one by one. */
+	for (page = start; page < start + need; page++)
+		give((hal_physaddr_t)page * ARM64_PAGE_SIZE, ARM64_PAGE_SIZE);
+
+	/* The one run that fits. */
+	block = 0;
+	error = hal_pmem_alloc((size_t)need * ARM64_PAGE_SIZE, ARM64_PAGE_SIZE, &block);
+	if (error != HAL_OK || block != (hal_physaddr_t)start * ARM64_PAGE_SIZE)
+		FAIL("%u pages from page 0x%x: error %d, 0x%llx", need, start, error, (unsigned long long)block);
+	model_take(block, (size_t)need * ARM64_PAGE_SIZE);
+}
+
+/*
+ * Counts the bitmap words a search of 1 to 16 pages reads on a 2 GiB machine
+ * with little room, and prints its time.  The count is judged against a
+ * limit, the time is not.
+ */
+static void
+test_search(void)
+{
+	static const uint32_t sizes[] = { 1, 2, 4, 8, 16 };
+	static const char *const names[] = {
+		"low 256 MiB free, one page near the end",
+		"one page free near the end",
+		"nothing free",
+		"every other page free",
+	};
+	struct timespec before;
+	struct timespec after;
+	hal_physaddr_t block;
+	uint64_t limit;
+	uint64_t words;
+	uint32_t expected;
+	uint32_t need;
+	uint32_t page;
+	uint32_t free_pages;
+	double microseconds;
+	double best;
+	unsigned scenario;
+	unsigned index;
+	unsigned repeat;
+	unsigned over;
+	int error;
+
+	over = 0;
+	for (scenario = 0; scenario < sizeof(names) / sizeof(names[0]); scenario++) {
+		/* Fills the machine to the last page. */
+		memset(&machine, 0, sizeof(machine));
+		machine_add(0, 2 * GIB);
+		machine_start(1);
+		for (;;) {
+			block = take_page();
+			if (block == 0)
+				break;
+		}
+
+		/* Makes the scenario's holes, and says how many words a search may read. */
+		limit = 128;
+		if (scenario == 0) {
+			/* Kernel pages in the upper 768 MiB, the devices' 256 MiB at the bottom free; the remembered end is odd. */
+			for (page = 0x3000U; page < 0x10000U; page++)
+				give((hal_physaddr_t)page * ARM64_PAGE_SIZE, ARM64_PAGE_SIZE);
+			give((hal_physaddr_t)(GIB_PAGE - 2U) * ARM64_PAGE_SIZE, ARM64_PAGE_SIZE);
+			limit = (GIB_PAGE - 0x10000U) / 32U + 128U;
+		} else if (scenario == 1) {
+			give((hal_physaddr_t)(GIB_PAGE - 2U) * ARM64_PAGE_SIZE, ARM64_PAGE_SIZE);
+			limit = GIB_PAGE / 32U + 128U;
+		} else if (scenario == 3) {
+			free_pages = 0;
+			for (page = 0x10000U; page < 2U * GIB_PAGE; page += 2U) {
+				give((hal_physaddr_t)page * ARM64_PAGE_SIZE, ARM64_PAGE_SIZE);
+				free_pages++;
+			}
+			/* Each free page is looked at once: its start, and the page that rules the run out. */
+			limit = 2U * (uint64_t)free_pages + free_pages / 4U + 128U;
+		}
+
+		/* Asks for each length, and frees what was given so that the next one meets the same machine. */
+		for (index = 0; index < sizeof(sizes) / sizeof(sizes[0]); index++) {
+			need = sizes[index];
+			expected = model_lowest(GIB_PAGE, model_end, need, 1, 0);
+			if (expected == UINT32_MAX)
+				expected = model_highest(GIB_PAGE, need, 1);
+			if (expected == UINT32_MAX)
+				expected = model_lowest(0, model_end, need, 1, 0);
+
+			words = 0;
+			best = 1e18;
+			for (repeat = 0; repeat < 10; repeat++) {
+				block = 0;
+				bitmap_words_read = 0;
+				(void)clock_gettime(CLOCK_MONOTONIC, &before);
+				error = hal_pmem_alloc((size_t)need * ARM64_PAGE_SIZE, ARM64_PAGE_SIZE, &block);
+				(void)clock_gettime(CLOCK_MONOTONIC, &after);
+				if (bitmap_words_read > words)
+					words = bitmap_words_read;
+				microseconds = (double)(after.tv_sec - before.tv_sec) * 1e6 + (double)(after.tv_nsec - before.tv_nsec) / 1e3;
+				if (microseconds < best)
+					best = microseconds;
+
+				/* The answer is the model's. */
+				if (expected == UINT32_MAX) {
+					if (error != HAL_ERR_NOMEM)
+						FAIL("%s, %u pages: error %d where nothing fits", names[scenario], need, error);
+					continue;
+				}
+				if (error != HAL_OK || block != (hal_physaddr_t)expected * ARM64_PAGE_SIZE)
+					FAIL("%s, %u pages: error %d, 0x%llx, expected page 0x%x",
+					     names[scenario], need, error, (unsigned long long)block, expected);
+				if (words == 0)
+					FAIL("no load was counted; build with -fsanitize-coverage=func,trace-loads");
+				model_take(block, (size_t)need * ARM64_PAGE_SIZE);
+				give(block, (size_t)need * ARM64_PAGE_SIZE);
+			}
+
+			printf("search, %s, %u pages: %s, %llu words read (at most %llu), %.2f us\n",
+			       names[scenario], need, expected == UINT32_MAX ? "none" : "found",
+			       (unsigned long long)words, (unsigned long long)limit, best);
+			if (words > limit)
+				over++;
+		}
+	}
+
+	/* A search that reads too much would hold the interrupts off too long. */
+	if (over != 0)
+		FAIL("%u searches read more words of the bitmap than their limit", over);
 }
 
 /* Takes every page of the machine built, one at a time, then finds freed ones again. */
