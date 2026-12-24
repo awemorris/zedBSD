@@ -804,6 +804,8 @@ test_wheel_rule(
 	CHECK(sessiond_power_wheel(ENXIO, 1, 0) == 0 && sessiond_power_wheel(EIO, 1, 0) == 0, "wheel_rule: the start's no");
 	CHECK(sessiond_power_wheel(ENOENT, 1, 1) == 0 && sessiond_power_wheel(EACCES, 1, 1) == 0 &&
 	    sessiond_power_wheel(EMFILE, 1, 1) == 0, "wheel_rule: another failure says no");
+	CHECK(sessiond_power_wheel(ENOMEM, 1, 1) == 0 && sessiond_power_wheel(ENFILE, 1, 1) == 0 &&
+	    sessiond_power_wheel(ERANGE, 1, 1) == 0, "wheel_rule: no memory or room says no");
 }
 
 /* account_wheel_read: the errno of a failed read, 0 for a group not there. */
@@ -829,6 +831,38 @@ test_wheel_read(
 	wheel_errno = EIO;
 	error = account_wheel_read("someone", 100, &in_wheel);
 	CHECK(error == EIO && in_wheel == 0, "wheel_read: a failed read");
+}
+
+/* The group ID puts a user in wheel with no name in the group, as read or as the start found it. */
+static void
+test_primary_group(
+	void)
+{
+	int differs;
+
+	reset();
+	wheel_member = 0;
+	test_account.passwd.pw_uid = 1000;
+	test_account.passwd.pw_gid = 10;
+	sessiond_power_account(&test_account);
+	CHECK(test_account.wheel_at_start == 1, "primary_group: noted at the start");
+	session_power("OK\n", "primary_group: as read");
+	wheel_errno = ENXIO;
+	session_power("OK\n", "primary_group: the start's answer with the disk gone");
+	wheel_errno = EIO;
+	session_power("OK\n", "primary_group: the start's answer with the disk failing");
+
+	/* The user ID is not the group ID: 10 there is no wheel. */
+	reset();
+	wheel_member = 0;
+	test_account.passwd.pw_uid = 10;
+	sessiond_power_account(&test_account);
+	CHECK(test_account.wheel_at_start == 0, "primary_group: the user ID not noted");
+	power_scheduled = 0;
+	answers[0] = '\0';
+	session_ask("poweroff", 10);
+	differs = strcmp(answers, "FAIL wheel\n");
+	CHECK(ask_count == 0 && differs == 0, "primary_group: the user ID is not the group");
 }
 
 /* A file that is read gives the answer, whatever the start's was. */
@@ -905,7 +939,7 @@ static void
 test_group_unread(
 	void)
 {
-	static const int errors[] = { ENOENT, EACCES, EMFILE };
+	static const int errors[] = { ENOENT, EACCES, EMFILE, ENOMEM, ENFILE, ERANGE };
 	size_t index;
 
 	for (index = 0; index < sizeof(errors) / sizeof(errors[0]); index++) {
@@ -987,6 +1021,7 @@ main(
 	test_refused();
 	test_wheel_rule();
 	test_wheel_read();
+	test_primary_group();
 	test_group_followed();
 	test_group_lowered();
 	test_group_not_raised();

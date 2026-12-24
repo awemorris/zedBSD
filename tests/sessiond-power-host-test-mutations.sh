@@ -116,6 +116,10 @@ mutate M23 SESSIOND_SERVICE_C "$service_c" 's/in_wheel = account_in_wheel\(name,
 mutate M24 ACCOUNT_C "$account_c" 's/\terrno = 0;\n(\twheel = getgrnam)/$1/'
 # M25: the line about the unread file is written before init is asked.
 mutate M25 SESSIOND_POWER_C "$power_c" 's/(\terror = sessiond_power_ask\(&way, what, name\);\n)\n(\t\/\* Logged only after asking[^\n]*\n\tif \(unread != 0\)\n\t\tsessiond_log\([^\n]*\n)/$2$1/'
+# M26: the user ID is taken for the group ID when the right is read.
+mutate M26 SESSIOND_POWER_C "$power_c" 's/unread = account_wheel_read\(name, account->passwd\.pw_gid, &in_wheel\);/unread = account_wheel_read(name, account->passwd.pw_uid, &in_wheel);/'
+# M27: a read that ran out of memory leaves the start's answer to decide.
+mutate M27 SESSIOND_POWER_RULES_C "$rules_c" 's/if \(error == ENXIO \|\| error == EIO\)/if (error == ENXIO || error == EIO || error == ENOMEM)/'
 
 # G1: kill reaches the real call.
 gate_mutate G1 's/#define kill test_kill\n/#define kill(pid, number) ((void)test_kill, kill(pid, number))\n/'
