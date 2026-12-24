@@ -1978,6 +1978,151 @@ static const struct a64_vector vec_long_vectors[] = {
 };
 
 /*
+ * The vector instructions by an indexed element and the shifts by an immediate, with sxtl and uxtl.  The index of a lane is
+ * in H (bit 11), L (bit 21) and M (bit 20); a shift is (es + shift) or (2 * es - shift) in bits 22:16.
+ */
+static const struct a64_vector vec_elem_vectors[] = {
+	{ "mla v1.4h, v12.4h, v15.h[7]", 0x2F7F0981U, "MLA: 0x2F000000 | 1 | 12<<5 | 1<<22 (size) | 0x3F0800 (RM_LANE)" },
+	{ "mla v2.4s, v13.4s, v0.s[3]", 0x6FA009A2U, "MLA: 0x2F000000 | 2 | 13<<5 | Q<<30 | 2<<22 (size) | 0x200800 (RM_LANE)" },
+	{ "mls v3.4h, v14.4h, v1.h[7]", 0x2F7149C3U, "MLS: 0x2F004000 | 3 | 14<<5 | 1<<22 (size) | 0x310800 (RM_LANE)" },
+	{ "mls v4.4s, v15.4s, v2.s[3]", 0x6FA249E4U, "MLS: 0x2F004000 | 4 | 15<<5 | Q<<30 | 2<<22 (size) | 0x220800 (RM_LANE)" },
+	{ "mul v5.4h, v16.4h, v3.h[7]", 0x0F738A05U, "MUL: 0x0F008000 | 5 | 16<<5 | 1<<22 (size) | 0x330800 (RM_LANE)" },
+	{ "mul v6.4s, v17.4s, v4.s[3]", 0x4FA48A26U, "MUL: 0x0F008000 | 6 | 17<<5 | Q<<30 | 2<<22 (size) | 0x240800 (RM_LANE)" },
+	{ "smlal v7.4s, v18.4h, v5.h[7]", 0x0F752A47U, "SMLAL: 0x0F002000 | 7 | 18<<5 | 1<<22 (size) | 0x350800 (RM_LANE)" },
+	{ "smlal v8.2d, v19.2s, v6.s[3]", 0x0FA62A68U, "SMLAL: 0x0F002000 | 8 | 19<<5 | 2<<22 (size) | 0x260800 (RM_LANE)" },
+	{ "smlal2 v9.2d, v20.4s, v7.s[3]", 0x4FA72A89U, "SMLAL2: 0x0F002000 | 9 | 20<<5 | Q<<30 | 2<<22 (size) | 0x270800 (RM_LANE)" },
+	{ "umlal v10.4s, v21.4h, v8.h[7]", 0x2F782AAAU, "UMLAL: 0x2F002000 | 10 | 21<<5 | 1<<22 (size) | 0x380800 (RM_LANE)" },
+	{ "umlal v11.2d, v22.2s, v9.s[3]", 0x2FA92ACBU, "UMLAL: 0x2F002000 | 11 | 22<<5 | 2<<22 (size) | 0x290800 (RM_LANE)" },
+	{ "umlal2 v12.2d, v23.4s, v10.s[3]", 0x6FAA2AECU, "UMLAL2: 0x2F002000 | 12 | 23<<5 | Q<<30 | 2<<22 (size) | 0x2A0800 (RM_LANE)" },
+	{ "sqdmlal v13.4s, v24.4h, v11.h[7]", 0x0F7B3B0DU, "SQDMLAL: 0x0F003000 | 13 | 24<<5 | 1<<22 (size) | 0x3B0800 (RM_LANE)" },
+	{ "sqdmlal v14.2d, v25.2s, v12.s[3]", 0x0FAC3B2EU, "SQDMLAL: 0x0F003000 | 14 | 25<<5 | 2<<22 (size) | 0x2C0800 (RM_LANE)" },
+	{ "sqdmlal2 v15.2d, v26.4s, v13.s[3]", 0x4FAD3B4FU, "SQDMLAL2: 0x0F003000 | 15 | 26<<5 | Q<<30 | 2<<22 (size) | 0x2D0800 (RM_LANE)" },
+	{ "sqdmlal d16, s27, v14.s[3]", 0x5FAE3B70U, "SQDMLAL: 0x0F003000 | 0x50000000 (scalar) | 16 | 27<<5 | 2<<22 (size) | 0x2E0800 (RM_LANE)" },
+	{ "smlsl v17.4s, v28.4h, v15.h[7]", 0x0F7F6B91U, "SMLSL: 0x0F006000 | 17 | 28<<5 | 1<<22 (size) | 0x3F0800 (RM_LANE)" },
+	{ "smlsl v18.2d, v29.2s, v0.s[3]", 0x0FA06BB2U, "SMLSL: 0x0F006000 | 18 | 29<<5 | 2<<22 (size) | 0x200800 (RM_LANE)" },
+	{ "smlsl2 v19.2d, v30.4s, v1.s[3]", 0x4FA16BD3U, "SMLSL2: 0x0F006000 | 19 | 30<<5 | Q<<30 | 2<<22 (size) | 0x210800 (RM_LANE)" },
+	{ "umlsl v20.4s, v31.4h, v2.h[7]", 0x2F726BF4U, "UMLSL: 0x2F006000 | 20 | 31<<5 | 1<<22 (size) | 0x320800 (RM_LANE)" },
+	{ "umlsl v21.2d, v0.2s, v3.s[3]", 0x2FA36815U, "UMLSL: 0x2F006000 | 21 | 0<<5 | 2<<22 (size) | 0x230800 (RM_LANE)" },
+	{ "umlsl2 v22.2d, v1.4s, v4.s[3]", 0x6FA46836U, "UMLSL2: 0x2F006000 | 22 | 1<<5 | Q<<30 | 2<<22 (size) | 0x240800 (RM_LANE)" },
+	{ "sqdmlsl v23.4s, v2.4h, v5.h[7]", 0x0F757857U, "SQDMLSL: 0x0F007000 | 23 | 2<<5 | 1<<22 (size) | 0x350800 (RM_LANE)" },
+	{ "sqdmlsl v24.2d, v3.2s, v6.s[3]", 0x0FA67878U, "SQDMLSL: 0x0F007000 | 24 | 3<<5 | 2<<22 (size) | 0x260800 (RM_LANE)" },
+	{ "sqdmlsl2 v25.2d, v4.4s, v7.s[3]", 0x4FA77899U, "SQDMLSL2: 0x0F007000 | 25 | 4<<5 | Q<<30 | 2<<22 (size) | 0x270800 (RM_LANE)" },
+	{ "sqdmlsl d26, s5, v8.s[3]", 0x5FA878BAU, "SQDMLSL: 0x0F007000 | 0x50000000 (scalar) | 26 | 5<<5 | 2<<22 (size) | 0x280800 (RM_LANE)" },
+	{ "smull v27.4s, v6.4h, v9.h[7]", 0x0F79A8DBU, "SMULL: 0x0F00A000 | 27 | 6<<5 | 1<<22 (size) | 0x390800 (RM_LANE)" },
+	{ "smull v28.2d, v7.2s, v10.s[3]", 0x0FAAA8FCU, "SMULL: 0x0F00A000 | 28 | 7<<5 | 2<<22 (size) | 0x2A0800 (RM_LANE)" },
+	{ "smull2 v29.2d, v8.4s, v11.s[3]", 0x4FABA91DU, "SMULL2: 0x0F00A000 | 29 | 8<<5 | Q<<30 | 2<<22 (size) | 0x2B0800 (RM_LANE)" },
+	{ "umull v30.4s, v9.4h, v12.h[7]", 0x2F7CA93EU, "UMULL: 0x2F00A000 | 30 | 9<<5 | 1<<22 (size) | 0x3C0800 (RM_LANE)" },
+	{ "umull v31.2d, v10.2s, v13.s[3]", 0x2FADA95FU, "UMULL: 0x2F00A000 | 31 | 10<<5 | 2<<22 (size) | 0x2D0800 (RM_LANE)" },
+	{ "umull2 v0.2d, v11.4s, v14.s[3]", 0x6FAEA960U, "UMULL2: 0x2F00A000 | 0 | 11<<5 | Q<<30 | 2<<22 (size) | 0x2E0800 (RM_LANE)" },
+	{ "sqdmull v1.4s, v12.4h, v15.h[7]", 0x0F7FB981U, "SQDMULL: 0x0F00B000 | 1 | 12<<5 | 1<<22 (size) | 0x3F0800 (RM_LANE)" },
+	{ "sqdmull v2.2d, v13.2s, v0.s[3]", 0x0FA0B9A2U, "SQDMULL: 0x0F00B000 | 2 | 13<<5 | 2<<22 (size) | 0x200800 (RM_LANE)" },
+	{ "sqdmull2 v3.2d, v14.4s, v1.s[3]", 0x4FA1B9C3U, "SQDMULL2: 0x0F00B000 | 3 | 14<<5 | Q<<30 | 2<<22 (size) | 0x210800 (RM_LANE)" },
+	{ "sqdmull d4, s15, v2.s[3]", 0x5FA2B9E4U, "SQDMULL: 0x0F00B000 | 0x50000000 (scalar) | 4 | 15<<5 | 2<<22 (size) | 0x220800 (RM_LANE)" },
+	{ "sqdmulh v5.4h, v16.4h, v3.h[7]", 0x0F73CA05U, "SQDMULH: 0x0F00C000 | 5 | 16<<5 | 1<<22 (size) | 0x330800 (RM_LANE)" },
+	{ "sqdmulh v6.4s, v17.4s, v4.s[3]", 0x4FA4CA26U, "SQDMULH: 0x0F00C000 | 6 | 17<<5 | Q<<30 | 2<<22 (size) | 0x240800 (RM_LANE)" },
+	{ "sqdmulh s7, s18, v5.s[3]", 0x5FA5CA47U, "SQDMULH: 0x0F00C000 | 0x50000000 (scalar) | 7 | 18<<5 | 2<<22 (size) | 0x250800 (RM_LANE)" },
+	{ "sqrdmulh v8.4h, v19.4h, v6.h[7]", 0x0F76DA68U, "SQRDMULH: 0x0F00D000 | 8 | 19<<5 | 1<<22 (size) | 0x360800 (RM_LANE)" },
+	{ "sqrdmulh v9.4s, v20.4s, v7.s[3]", 0x4FA7DA89U, "SQRDMULH: 0x0F00D000 | 9 | 20<<5 | Q<<30 | 2<<22 (size) | 0x270800 (RM_LANE)" },
+	{ "sqrdmulh s10, s21, v8.s[3]", 0x5FA8DAAAU, "SQRDMULH: 0x0F00D000 | 0x50000000 (scalar) | 10 | 21<<5 | 2<<22 (size) | 0x280800 (RM_LANE)" },
+	{ "fmla v11.2s, v22.2s, v9.s[3]", 0x0FA91ACBU, "FMLA: 0x0F801000 | 11 | 22<<5 | 0x290800 (RM_LANE)" },
+	{ "fmla v12.2d, v23.2d, v10.d[1]", 0x4FCA1AECU, "FMLA: 0x0F801000 | 12 | 23<<5 | Q<<30 | 1<<22 (size) | 0xA0800 (RM_LANE)" },
+	{ "fmla d13, d24, v11.d[1]", 0x5FCB1B0DU, "FMLA: 0x0F801000 | 0x50000000 (scalar) | 13 | 24<<5 | 1<<22 (size) | 0xB0800 (RM_LANE)" },
+	{ "fmls v14.2s, v25.2s, v12.s[3]", 0x0FAC5B2EU, "FMLS: 0x0F805000 | 14 | 25<<5 | 0x2C0800 (RM_LANE)" },
+	{ "fmls v15.2d, v26.2d, v13.d[1]", 0x4FCD5B4FU, "FMLS: 0x0F805000 | 15 | 26<<5 | Q<<30 | 1<<22 (size) | 0xD0800 (RM_LANE)" },
+	{ "fmls d16, d27, v14.d[1]", 0x5FCE5B70U, "FMLS: 0x0F805000 | 0x50000000 (scalar) | 16 | 27<<5 | 1<<22 (size) | 0xE0800 (RM_LANE)" },
+	{ "fmul v17.2s, v28.2s, v15.s[3]", 0x0FAF9B91U, "FMUL: 0x0F809000 | 17 | 28<<5 | 0x2F0800 (RM_LANE)" },
+	{ "fmul v18.2d, v29.2d, v0.d[1]", 0x4FC09BB2U, "FMUL: 0x0F809000 | 18 | 29<<5 | Q<<30 | 1<<22 (size) | 0x800 (RM_LANE)" },
+	{ "fmul d19, d30, v1.d[1]", 0x5FC19BD3U, "FMUL: 0x0F809000 | 0x50000000 (scalar) | 19 | 30<<5 | 1<<22 (size) | 0x10800 (RM_LANE)" },
+	{ "fmulx v20.2s, v31.2s, v2.s[3]", 0x2FA29BF4U, "FMULX: 0x2F809000 | 20 | 31<<5 | 0x220800 (RM_LANE)" },
+	{ "fmulx v21.2d, v0.2d, v3.d[1]", 0x6FC39815U, "FMULX: 0x2F809000 | 21 | 0<<5 | Q<<30 | 1<<22 (size) | 0x30800 (RM_LANE)" },
+	{ "fmulx d22, d1, v4.d[1]", 0x7FC49836U, "FMULX: 0x2F809000 | 0x50000000 (scalar) | 22 | 1<<5 | 1<<22 (size) | 0x40800 (RM_LANE)" },
+	{ "sshr v23.8b, v2.8b, #3", 0x0F0D0457U, "SSHR: 0x0F000400 | 23 | 2<<5 | 0xD0000 (SHR)" },
+	{ "sshr v24.2d, v3.2d, #3", 0x4F7D0478U, "SSHR: 0x0F000400 | 24 | 3<<5 | Q<<30 | 0x7D0000 (SHR)" },
+	{ "sshr d25, d4, #3", 0x5F7D0499U, "SSHR: 0x0F000400 | 0x50000000 (scalar) | 25 | 4<<5 | 0x7D0000 (SHR)" },
+	{ "ushr v26.8b, v5.8b, #3", 0x2F0D04BAU, "USHR: 0x2F000400 | 26 | 5<<5 | 0xD0000 (SHR)" },
+	{ "ushr v27.2d, v6.2d, #3", 0x6F7D04DBU, "USHR: 0x2F000400 | 27 | 6<<5 | Q<<30 | 0x7D0000 (SHR)" },
+	{ "ushr d28, d7, #3", 0x7F7D04FCU, "USHR: 0x2F000400 | 0x50000000 (scalar) | 28 | 7<<5 | 0x7D0000 (SHR)" },
+	{ "ssra v29.8b, v8.8b, #3", 0x0F0D151DU, "SSRA: 0x0F001400 | 29 | 8<<5 | 0xD0000 (SHR)" },
+	{ "ssra v30.2d, v9.2d, #3", 0x4F7D153EU, "SSRA: 0x0F001400 | 30 | 9<<5 | Q<<30 | 0x7D0000 (SHR)" },
+	{ "ssra d31, d10, #3", 0x5F7D155FU, "SSRA: 0x0F001400 | 0x50000000 (scalar) | 31 | 10<<5 | 0x7D0000 (SHR)" },
+	{ "usra v0.8b, v11.8b, #3", 0x2F0D1560U, "USRA: 0x2F001400 | 0 | 11<<5 | 0xD0000 (SHR)" },
+	{ "usra v1.2d, v12.2d, #3", 0x6F7D1581U, "USRA: 0x2F001400 | 1 | 12<<5 | Q<<30 | 0x7D0000 (SHR)" },
+	{ "usra d2, d13, #3", 0x7F7D15A2U, "USRA: 0x2F001400 | 0x50000000 (scalar) | 2 | 13<<5 | 0x7D0000 (SHR)" },
+	{ "srshr v3.8b, v14.8b, #3", 0x0F0D25C3U, "SRSHR: 0x0F002400 | 3 | 14<<5 | 0xD0000 (SHR)" },
+	{ "srshr v4.2d, v15.2d, #3", 0x4F7D25E4U, "SRSHR: 0x0F002400 | 4 | 15<<5 | Q<<30 | 0x7D0000 (SHR)" },
+	{ "srshr d5, d16, #3", 0x5F7D2605U, "SRSHR: 0x0F002400 | 0x50000000 (scalar) | 5 | 16<<5 | 0x7D0000 (SHR)" },
+	{ "urshr v6.8b, v17.8b, #3", 0x2F0D2626U, "URSHR: 0x2F002400 | 6 | 17<<5 | 0xD0000 (SHR)" },
+	{ "urshr v7.2d, v18.2d, #3", 0x6F7D2647U, "URSHR: 0x2F002400 | 7 | 18<<5 | Q<<30 | 0x7D0000 (SHR)" },
+	{ "urshr d8, d19, #3", 0x7F7D2668U, "URSHR: 0x2F002400 | 0x50000000 (scalar) | 8 | 19<<5 | 0x7D0000 (SHR)" },
+	{ "srsra v9.8b, v20.8b, #3", 0x0F0D3689U, "SRSRA: 0x0F003400 | 9 | 20<<5 | 0xD0000 (SHR)" },
+	{ "srsra v10.2d, v21.2d, #3", 0x4F7D36AAU, "SRSRA: 0x0F003400 | 10 | 21<<5 | Q<<30 | 0x7D0000 (SHR)" },
+	{ "srsra d11, d22, #3", 0x5F7D36CBU, "SRSRA: 0x0F003400 | 0x50000000 (scalar) | 11 | 22<<5 | 0x7D0000 (SHR)" },
+	{ "ursra v12.8b, v23.8b, #3", 0x2F0D36ECU, "URSRA: 0x2F003400 | 12 | 23<<5 | 0xD0000 (SHR)" },
+	{ "ursra v13.2d, v24.2d, #3", 0x6F7D370DU, "URSRA: 0x2F003400 | 13 | 24<<5 | Q<<30 | 0x7D0000 (SHR)" },
+	{ "ursra d14, d25, #3", 0x7F7D372EU, "URSRA: 0x2F003400 | 0x50000000 (scalar) | 14 | 25<<5 | 0x7D0000 (SHR)" },
+	{ "sri v15.8b, v26.8b, #3", 0x2F0D474FU, "SRI: 0x2F004400 | 15 | 26<<5 | 0xD0000 (SHR)" },
+	{ "sri v16.2d, v27.2d, #3", 0x6F7D4770U, "SRI: 0x2F004400 | 16 | 27<<5 | Q<<30 | 0x7D0000 (SHR)" },
+	{ "sri d17, d28, #3", 0x7F7D4791U, "SRI: 0x2F004400 | 0x50000000 (scalar) | 17 | 28<<5 | 0x7D0000 (SHR)" },
+	{ "shl v18.8b, v29.8b, #5", 0x0F0D57B2U, "SHL: 0x0F005400 | 18 | 29<<5 | 0xD0000 (SHL)" },
+	{ "shl v19.2d, v30.2d, #5", 0x4F4557D3U, "SHL: 0x0F005400 | 19 | 30<<5 | Q<<30 | 0x450000 (SHL)" },
+	{ "shl d20, d31, #5", 0x5F4557F4U, "SHL: 0x0F005400 | 0x50000000 (scalar) | 20 | 31<<5 | 0x450000 (SHL)" },
+	{ "sli v21.8b, v0.8b, #5", 0x2F0D5415U, "SLI: 0x2F005400 | 21 | 0<<5 | 0xD0000 (SHL)" },
+	{ "sli v22.2d, v1.2d, #5", 0x6F455436U, "SLI: 0x2F005400 | 22 | 1<<5 | Q<<30 | 0x450000 (SHL)" },
+	{ "sli d23, d2, #5", 0x7F455457U, "SLI: 0x2F005400 | 0x50000000 (scalar) | 23 | 2<<5 | 0x450000 (SHL)" },
+	{ "sqshlu v24.8b, v3.8b, #5", 0x2F0D6478U, "SQSHLU: 0x2F006400 | 24 | 3<<5 | 0xD0000 (SHL)" },
+	{ "sqshlu v25.2d, v4.2d, #5", 0x6F456499U, "SQSHLU: 0x2F006400 | 25 | 4<<5 | Q<<30 | 0x450000 (SHL)" },
+	{ "sqshlu d26, d5, #5", 0x7F4564BAU, "SQSHLU: 0x2F006400 | 0x50000000 (scalar) | 26 | 5<<5 | 0x450000 (SHL)" },
+	{ "sqshl v27.8b, v6.8b, #5", 0x0F0D74DBU, "SQSHL: 0x0F007400 | 27 | 6<<5 | 0xD0000 (SHL)" },
+	{ "sqshl v28.2d, v7.2d, #5", 0x4F4574FCU, "SQSHL: 0x0F007400 | 28 | 7<<5 | Q<<30 | 0x450000 (SHL)" },
+	{ "sqshl d29, d8, #5", 0x5F45751DU, "SQSHL: 0x0F007400 | 0x50000000 (scalar) | 29 | 8<<5 | 0x450000 (SHL)" },
+	{ "uqshl v30.8b, v9.8b, #5", 0x2F0D753EU, "UQSHL: 0x2F007400 | 30 | 9<<5 | 0xD0000 (SHL)" },
+	{ "uqshl v31.2d, v10.2d, #5", 0x6F45755FU, "UQSHL: 0x2F007400 | 31 | 10<<5 | Q<<30 | 0x450000 (SHL)" },
+	{ "uqshl d0, d11, #5", 0x7F457560U, "UQSHL: 0x2F007400 | 0x50000000 (scalar) | 0 | 11<<5 | 0x450000 (SHL)" },
+	{ "shrn v1.8b, v12.8h, #3", 0x0F0D8581U, "SHRN: 0x0F008400 | 1 | 12<<5 | 0xD0000 (SHR)" },
+	{ "shrn v2.2s, v13.2d, #3", 0x0F3D85A2U, "SHRN: 0x0F008400 | 2 | 13<<5 | 0x3D0000 (SHR)" },
+	{ "shrn2 v3.4s, v14.2d, #3", 0x4F3D85C3U, "SHRN2: 0x0F008400 | 3 | 14<<5 | Q<<30 | 0x3D0000 (SHR)" },
+	{ "rshrn v4.8b, v15.8h, #3", 0x0F0D8DE4U, "RSHRN: 0x0F008C00 | 4 | 15<<5 | 0xD0000 (SHR)" },
+	{ "rshrn v5.2s, v16.2d, #3", 0x0F3D8E05U, "RSHRN: 0x0F008C00 | 5 | 16<<5 | 0x3D0000 (SHR)" },
+	{ "rshrn2 v6.4s, v17.2d, #3", 0x4F3D8E26U, "RSHRN2: 0x0F008C00 | 6 | 17<<5 | Q<<30 | 0x3D0000 (SHR)" },
+	{ "sqshrun v7.8b, v18.8h, #3", 0x2F0D8647U, "SQSHRUN: 0x2F008400 | 7 | 18<<5 | 0xD0000 (SHR)" },
+	{ "sqshrun v8.2s, v19.2d, #3", 0x2F3D8668U, "SQSHRUN: 0x2F008400 | 8 | 19<<5 | 0x3D0000 (SHR)" },
+	{ "sqshrun2 v9.4s, v20.2d, #3", 0x6F3D8689U, "SQSHRUN2: 0x2F008400 | 9 | 20<<5 | Q<<30 | 0x3D0000 (SHR)" },
+	{ "sqshrun s10, d21, #3", 0x7F3D86AAU, "SQSHRUN: 0x2F008400 | 0x50000000 (scalar) | 10 | 21<<5 | 0x3D0000 (SHR)" },
+	{ "sqrshrun v11.8b, v22.8h, #3", 0x2F0D8ECBU, "SQRSHRUN: 0x2F008C00 | 11 | 22<<5 | 0xD0000 (SHR)" },
+	{ "sqrshrun v12.2s, v23.2d, #3", 0x2F3D8EECU, "SQRSHRUN: 0x2F008C00 | 12 | 23<<5 | 0x3D0000 (SHR)" },
+	{ "sqrshrun2 v13.4s, v24.2d, #3", 0x6F3D8F0DU, "SQRSHRUN2: 0x2F008C00 | 13 | 24<<5 | Q<<30 | 0x3D0000 (SHR)" },
+	{ "sqrshrun s14, d25, #3", 0x7F3D8F2EU, "SQRSHRUN: 0x2F008C00 | 0x50000000 (scalar) | 14 | 25<<5 | 0x3D0000 (SHR)" },
+	{ "sqshrn v15.8b, v26.8h, #3", 0x0F0D974FU, "SQSHRN: 0x0F009400 | 15 | 26<<5 | 0xD0000 (SHR)" },
+	{ "sqshrn v16.2s, v27.2d, #3", 0x0F3D9770U, "SQSHRN: 0x0F009400 | 16 | 27<<5 | 0x3D0000 (SHR)" },
+	{ "sqshrn2 v17.4s, v28.2d, #3", 0x4F3D9791U, "SQSHRN2: 0x0F009400 | 17 | 28<<5 | Q<<30 | 0x3D0000 (SHR)" },
+	{ "sqshrn s18, d29, #3", 0x5F3D97B2U, "SQSHRN: 0x0F009400 | 0x50000000 (scalar) | 18 | 29<<5 | 0x3D0000 (SHR)" },
+	{ "uqshrn v19.8b, v30.8h, #3", 0x2F0D97D3U, "UQSHRN: 0x2F009400 | 19 | 30<<5 | 0xD0000 (SHR)" },
+	{ "uqshrn v20.2s, v31.2d, #3", 0x2F3D97F4U, "UQSHRN: 0x2F009400 | 20 | 31<<5 | 0x3D0000 (SHR)" },
+	{ "uqshrn2 v21.4s, v0.2d, #3", 0x6F3D9415U, "UQSHRN2: 0x2F009400 | 21 | 0<<5 | Q<<30 | 0x3D0000 (SHR)" },
+	{ "uqshrn s22, d1, #3", 0x7F3D9436U, "UQSHRN: 0x2F009400 | 0x50000000 (scalar) | 22 | 1<<5 | 0x3D0000 (SHR)" },
+	{ "sqrshrn v23.8b, v2.8h, #3", 0x0F0D9C57U, "SQRSHRN: 0x0F009C00 | 23 | 2<<5 | 0xD0000 (SHR)" },
+	{ "sqrshrn v24.2s, v3.2d, #3", 0x0F3D9C78U, "SQRSHRN: 0x0F009C00 | 24 | 3<<5 | 0x3D0000 (SHR)" },
+	{ "sqrshrn2 v25.4s, v4.2d, #3", 0x4F3D9C99U, "SQRSHRN2: 0x0F009C00 | 25 | 4<<5 | Q<<30 | 0x3D0000 (SHR)" },
+	{ "sqrshrn s26, d5, #3", 0x5F3D9CBAU, "SQRSHRN: 0x0F009C00 | 0x50000000 (scalar) | 26 | 5<<5 | 0x3D0000 (SHR)" },
+	{ "uqrshrn v27.8b, v6.8h, #3", 0x2F0D9CDBU, "UQRSHRN: 0x2F009C00 | 27 | 6<<5 | 0xD0000 (SHR)" },
+	{ "uqrshrn v28.2s, v7.2d, #3", 0x2F3D9CFCU, "UQRSHRN: 0x2F009C00 | 28 | 7<<5 | 0x3D0000 (SHR)" },
+	{ "uqrshrn2 v29.4s, v8.2d, #3", 0x6F3D9D1DU, "UQRSHRN2: 0x2F009C00 | 29 | 8<<5 | Q<<30 | 0x3D0000 (SHR)" },
+	{ "uqrshrn s30, d9, #3", 0x7F3D9D3EU, "UQRSHRN: 0x2F009C00 | 0x50000000 (scalar) | 30 | 9<<5 | 0x3D0000 (SHR)" },
+	{ "sshll v31.8h, v10.8b, #5", 0x0F0DA55FU, "SSHLL: 0x0F00A400 | 31 | 10<<5 | 0xD0000 (SHL)" },
+	{ "sshll v0.2d, v11.2s, #5", 0x0F25A560U, "SSHLL: 0x0F00A400 | 0 | 11<<5 | 0x250000 (SHL)" },
+	{ "sshll2 v1.2d, v12.4s, #5", 0x4F25A581U, "SSHLL2: 0x0F00A400 | 1 | 12<<5 | Q<<30 | 0x250000 (SHL)" },
+	{ "ushll v2.8h, v13.8b, #5", 0x2F0DA5A2U, "USHLL: 0x2F00A400 | 2 | 13<<5 | 0xD0000 (SHL)" },
+	{ "ushll v3.2d, v14.2s, #5", 0x2F25A5C3U, "USHLL: 0x2F00A400 | 3 | 14<<5 | 0x250000 (SHL)" },
+	{ "ushll2 v4.2d, v15.4s, #5", 0x6F25A5E4U, "USHLL2: 0x2F00A400 | 4 | 15<<5 | Q<<30 | 0x250000 (SHL)" },
+	{ "sxtl v5.8h, v16.8b", 0x0F08A605U, "SXTL: 0x0F00A400 | 5 | 16<<5 | 0x80000 (size)" },
+	{ "sxtl v6.2d, v17.2s", 0x0F20A626U, "SXTL: 0x0F00A400 | 6 | 17<<5 | 0x200000 (size)" },
+	{ "sxtl2 v7.2d, v18.4s", 0x4F20A647U, "SXTL2: 0x0F00A400 | 7 | 18<<5 | Q<<30 | 0x200000 (size)" },
+	{ "uxtl v8.8h, v19.8b", 0x2F08A668U, "UXTL: 0x2F00A400 | 8 | 19<<5 | 0x80000 (size)" },
+	{ "uxtl v9.2d, v20.2s", 0x2F20A689U, "UXTL: 0x2F00A400 | 9 | 20<<5 | 0x200000 (size)" },
+	{ "uxtl2 v10.2d, v21.4s", 0x6F20A6AAU, "UXTL2: 0x2F00A400 | 10 | 21<<5 | Q<<30 | 0x200000 (size)" }
+};
+
+/*
  * The instructions that leave a relocation: branches, addresses, the low 12 bits of an address, the GOT and the thread-local storage.
  */
 static const struct a64_reloc_vector reloc_vectors[] = {
@@ -2349,6 +2494,9 @@ static const char *const rejected_texts[] = {
 	"xtn v0.16b, v1.8h", "xtn2 v0.8b, v1.8h", "xtn2 b0, h1", "sqxtn2 h0, s1", "shll v0.8h, v1.8b, #7", "addv s0, v1.2s", "addp d0, v1.4s",
 	"uaddl v0.8h, v1.16b, v2.16b", "uaddl2 v0.8h, v1.8b, v2.8b",
 	"sqdmull v0.8h, v1.8b, v2.8b", "sqdmlal v0.8h, v1.8b, v2.8b", "pmull v0.4s, v1.4h, v2.4h",
+	"mul v0.4h, v1.4h, v16.h[0]", "mul v0.4s, v1.4s, v2.s[4]", "mul v0.4s, v1.4s, v2.h[0]", "mul v0.8b, v1.8b, v2.b[0]",
+	"fmla v0.2d, v1.2d, v2.d[2]", "sshr v0.8b, v1.8b, #0", "sshr v0.8b, v1.8b, #9", "shl v0.8b, v1.8b, #8", "shl v0.8b, v1.8b, #-1",
+	"sshr s0, s1, #1", "mul v0.4h, v1.4h, v2.h[16]", "mul v0.4s, v1.4s, v2.s[1",
 
 	/* The operations of dc, ic, tlbi and at without the register they need, and with one they do not take. */
 	"dc civac", "dc cvac", "dc cvau", "dc zva", "dc ivac", "dc isw", "dc csw", "dc cisw", "ic ivau", "tlbi vae1is",
@@ -5644,8 +5792,8 @@ static void
 check_mnemonic_has_vector(
 	const char *name)
 {
-	const struct a64_vector *tables[14];
-	unsigned counts[14];
+	const struct a64_vector *tables[15];
+	unsigned counts[15];
 	unsigned table;
 	unsigned index;
 	int found;
@@ -5679,11 +5827,13 @@ check_mnemonic_has_vector(
 	counts[12] = sizeof(vec_int_vectors) / sizeof(vec_int_vectors[0]);
 	tables[13] = vec_long_vectors;
 	counts[13] = sizeof(vec_long_vectors) / sizeof(vec_long_vectors[0]);
+	tables[14] = vec_elem_vectors;
+	counts[14] = sizeof(vec_elem_vectors) / sizeof(vec_elem_vectors[0]);
 
 	/* Looks for a row that starts with the name. */
 	found = 0;
 	for (table = 0;
-	     table < 14 && !found;
+	     table < 15 && !found;
 	     table++) {
 		for (index = 0;
 		     index < counts[table];
@@ -5742,7 +5892,10 @@ test_a64_enc_every_mnemonic_has_vector(void)
 		"saddl", "saddl2", "uaddl", "uaddl2", "saddw", "saddw2", "uaddw", "uaddw2", "ssubl", "ssubl2", "usubl", "usubl2", "ssubw", "ssubw2",
 		"usubw", "usubw2", "addhn", "addhn2", "raddhn", "raddhn2", "sabal", "sabal2", "uabal", "uabal2", "subhn", "subhn2", "rsubhn", "rsubhn2",
 		"sabdl", "sabdl2", "uabdl", "uabdl2", "smlal", "smlal2", "umlal", "umlal2", "sqdmlal", "sqdmlal2", "smlsl", "smlsl2", "umlsl", "umlsl2",
-		"sqdmlsl", "sqdmlsl2", "smull2", "umull2", "sqdmull", "sqdmull2", "pmull", "pmull2"
+		"sqdmlsl", "sqdmlsl2", "smull2", "umull2", "sqdmull", "sqdmull2", "pmull", "pmull2",
+		"fmla", "fmls", "fmulx", "sshr", "ushr", "ssra", "usra", "srshr", "urshr", "srsra", "ursra", "sri", "shl", "sli", "sqshlu", "shrn",
+		"shrn2", "rshrn", "rshrn2", "sqshrun", "sqshrun2", "sqrshrun", "sqrshrun2", "sqshrn", "sqshrn2", "uqshrn", "uqshrn2", "sqrshrn",
+		"sqrshrn2", "uqrshrn", "uqrshrn2", "sshll", "sshll2", "ushll", "ushll2", "sxtl", "sxtl2", "uxtl", "uxtl2"
 	};
 	unsigned index;
 
@@ -5845,6 +5998,9 @@ test_a64_enc_vector(void)
 
 	/* The long, wide and narrowing instructions. */
 	run_vectors(vec_long_vectors, sizeof(vec_long_vectors) / sizeof(vec_long_vectors[0]));
+
+	/* The instructions by an indexed element and the shifts by an immediate. */
+	run_vectors(vec_elem_vectors, sizeof(vec_elem_vectors) / sizeof(vec_elem_vectors[0]));
 }
 /*
  * Runs every test of this program and reports the counts.

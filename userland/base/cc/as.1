@@ -1253,21 +1253,12 @@ and
 and
 .BR at .
 .PP
-Of the Advanced SIMD (vector) instructions, the integer ones that work on
-whole registers are known: the long, wide and high-narrowing instructions of
-two registers (such as
-.BR saddl ,
-.BR uaddw ,
-.BR addhn ,
-.B smull
-and
-.BR pmull ),
-and, among those that take registers of one shape, the additions,
-subtractions, comparisons,
-shifts by a register, minima and maxima, absolute differences,
+Of the Advanced SIMD (vector) instructions, these are known: the integer
+instructions that take registers of one shape (the additions, subtractions,
+comparisons, shifts by a register, minima and maxima, absolute differences,
 multiplications, the logical instructions and
 .B mov
-of a vector, the instructions of one source register (among them the
+of a vector, the instructions of one source register, among them the
 narrowing
 .BR xtn ,
 .BR sqxtn ,
@@ -1275,13 +1266,37 @@ narrowing
 and
 .BR sqxtun ,
 and
-.BR shll )
-and the reductions across a vector.
+.BR shll ,
+and the reductions across a vector); the long, wide and high-narrowing
+instructions of two registers (such as
+.BR saddl ,
+.BR uaddw ,
+.BR addhn ,
+.B smull
+and
+.BR pmull );
+the multiplications by one element of a register, integer and
+floating-point (such as
+.B mla
+and
+.BR fmla );
+and the shifts by an immediate, with
+.B sxtl
+and
+.BR uxtl .
 A vector register is written with its arrangement, such as
 .B v0.16b
 or
 .BR v1.2s ;
 the arrangements are 8b, 16b, 4h, 8h, 2s, 4s, 1d and 2d.
+One element of a register is written with its letter (b, h, s or d) and its
+index, as in
+.BR v2.s[1] ;
+the multiplications by a halfword element take
+.B v0
+to
+.B v15
+only.
 A mnemonic with a 2 appended, such as
 .BR xtn2 ,
 works on the upper halves of the narrow side, whose register is then

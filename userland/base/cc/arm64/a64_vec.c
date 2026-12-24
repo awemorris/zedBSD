@@ -22,7 +22,8 @@
  * too.
  *
  * Operand syntax: v0..v31 with an arrangement 8b, 16b, 4h, 8h, 2s, 4s, 1d
- * or 2d, in either case.
+ * or 2d, or with an element letter b, h, s or d and the index of a lane
+ * (v2.s[1]), in either case.
  */
 
 #include <string.h>
@@ -58,6 +59,7 @@
 #define A64VA_HS		(A64VA_4H | A64VA_8H | A64VA_2S | A64VA_4S)
 #define A64VA_I			(A64VA_BH | A64VA_2S | A64VA_4S)
 #define A64VA_A			(A64VA_I | A64VA_2D)
+#define A64VA_F			(A64VA_2S | A64VA_4S | A64VA_2D)
 #define A64VA_N			(A64VA_8B | A64VA_4H | A64VA_2S)
 #define A64VA_NHS		(A64VA_4H | A64VA_2S)
 #define A64VA_L			(A64VA_BH | A64VA_4S)
@@ -74,7 +76,8 @@ enum a64_vec_shape {
 	A64VS_TE,		/* a scalar register of the element */
 	A64VS_TEW,		/* a scalar register of the doubled element */
 	A64VS_IMM,		/* a constant immediate */
-	A64VS_ZERO		/* the immediate 0 */
+	A64VS_ZERO,		/* the immediate 0 */
+	A64VS_E			/* a lane of the element (v2.s[1]) */
 };
 
 /*
@@ -86,7 +89,10 @@ enum a64_vec_field {
 	A64VF_RN,		/* bits 9:5 */
 	A64VF_RM,		/* bits 20:16 */
 	A64VF_RN_RM,		/* bits 9:5 and 20:16 */
-	A64VF_SHLL		/* the shift of shll, which is the width of the element and is not written */
+	A64VF_SHLL,		/* the shift of shll, which is the width of the element and is not written */
+	A64VF_RM_LANE,		/* a register in bits 19:16 or 20:16, and the lane in H, L and M */
+	A64VF_SHR,		/* a right shift of 1 to the width, as twice the width less it in bits 22:16 */
+	A64VF_SHL		/* a left shift of 0 to the width less 1, as the width plus it in bits 22:16 */
 };
 
 /*
@@ -95,7 +101,9 @@ enum a64_vec_field {
 enum a64_vec_size {
 	A64VK_NONE = 0,		/* none */
 	A64VK_SIZE,		/* the element size in bits 23:22, Q in bit 30, and the scalar class */
-	A64VK_Q			/* Q in bit 30, and the scalar class */
+	A64VK_Q,		/* Q in bit 30, and the scalar class */
+	A64VK_SIZE8,		/* the width of the element in bits 22:16 (sxtl, uxtl), Q and the scalar class */
+	A64VK_FP		/* the size of a floating-point element in bit 22, Q and the scalar class */
 };
 
 /* One form of a vector instruction. */
@@ -113,11 +121,12 @@ struct a64_vec_form {
  * The forms.
  *
  * Values referenced: [ARMARM] the encoding diagrams of Advanced SIMD three
- * same, two-register miscellaneous, across lanes, scalar pairwise and three
- * different, and the scalar forms of them.  The compare instructions written with the
- * second source first (cmlt, cmlo, cmle and cmls of two registers) are the
- * aliases of cmgt, cmhi, cmge and cmhs, and mov of a vector is orr of the
- * source twice.
+ * same, two-register miscellaneous, across lanes, scalar pairwise, three
+ * different, vector by indexed element and shift by immediate, and the
+ * scalar forms of them.  The compare instructions written with the second
+ * source first (cmlt, cmlo, cmle and cmls of two registers) are the aliases
+ * of cmgt, cmhi, cmge and cmhs, mov of a vector is orr of the source twice,
+ * and sxtl and uxtl are sshll and ushll by 0.
  */
 static const struct a64_vec_form a64_vec_forms[] = {
 	/* integer three same */
@@ -246,6 +255,52 @@ static const struct a64_vec_form a64_vec_forms[] = {
 	{ "umull", { A64VS_TW, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_N, A64VK_SIZE, 1, 0x2E20C000U },
 	{ "sqdmull", { A64VS_TW, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_NHS | A64VA_SH | A64VA_SS, A64VK_SIZE, 1, 0x0E20D000U },
 	{ "pmull", { A64VS_TW, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_8B, A64VK_SIZE, 1, 0x0E20E000U },
+	/* by element */
+	{ "mla", { A64VS_T, A64VS_T, A64VS_E, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM_LANE, 0 }, A64VA_HS, A64VK_SIZE, 0, 0x2F000000U },
+	{ "mls", { A64VS_T, A64VS_T, A64VS_E, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM_LANE, 0 }, A64VA_HS, A64VK_SIZE, 0, 0x2F004000U },
+	{ "mul", { A64VS_T, A64VS_T, A64VS_E, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM_LANE, 0 }, A64VA_HS, A64VK_SIZE, 0, 0x0F008000U },
+	{ "smlal", { A64VS_TW, A64VS_T, A64VS_E, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM_LANE, 0 }, A64VA_NHS, A64VK_SIZE, 1, 0x0F002000U },
+	{ "umlal", { A64VS_TW, A64VS_T, A64VS_E, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM_LANE, 0 }, A64VA_NHS, A64VK_SIZE, 1, 0x2F002000U },
+	{ "sqdmlal", { A64VS_TW, A64VS_T, A64VS_E, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM_LANE, 0 }, A64VA_NHS | A64VA_SH | A64VA_SS, A64VK_SIZE, 1, 0x0F003000U },
+	{ "smlsl", { A64VS_TW, A64VS_T, A64VS_E, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM_LANE, 0 }, A64VA_NHS, A64VK_SIZE, 1, 0x0F006000U },
+	{ "umlsl", { A64VS_TW, A64VS_T, A64VS_E, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM_LANE, 0 }, A64VA_NHS, A64VK_SIZE, 1, 0x2F006000U },
+	{ "sqdmlsl", { A64VS_TW, A64VS_T, A64VS_E, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM_LANE, 0 }, A64VA_NHS | A64VA_SH | A64VA_SS, A64VK_SIZE, 1, 0x0F007000U },
+	{ "smull", { A64VS_TW, A64VS_T, A64VS_E, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM_LANE, 0 }, A64VA_NHS, A64VK_SIZE, 1, 0x0F00A000U },
+	{ "umull", { A64VS_TW, A64VS_T, A64VS_E, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM_LANE, 0 }, A64VA_NHS, A64VK_SIZE, 1, 0x2F00A000U },
+	{ "sqdmull", { A64VS_TW, A64VS_T, A64VS_E, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM_LANE, 0 }, A64VA_NHS | A64VA_SH | A64VA_SS, A64VK_SIZE, 1, 0x0F00B000U },
+	{ "sqdmulh", { A64VS_T, A64VS_T, A64VS_E, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM_LANE, 0 }, A64VA_HS | A64VA_SH | A64VA_SS, A64VK_SIZE, 0, 0x0F00C000U },
+	{ "sqrdmulh", { A64VS_T, A64VS_T, A64VS_E, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM_LANE, 0 }, A64VA_HS | A64VA_SH | A64VA_SS, A64VK_SIZE, 0, 0x0F00D000U },
+	{ "fmla", { A64VS_T, A64VS_T, A64VS_E, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM_LANE, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x0F801000U },
+	{ "fmls", { A64VS_T, A64VS_T, A64VS_E, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM_LANE, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x0F805000U },
+	{ "fmul", { A64VS_T, A64VS_T, A64VS_E, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM_LANE, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x0F809000U },
+	{ "fmulx", { A64VS_T, A64VS_T, A64VS_E, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM_LANE, 0 }, A64VA_F | A64VA_SS | A64VA_SD, A64VK_FP, 0, 0x2F809000U },
+	/* shifts by an immediate */
+	{ "sshr", { A64VS_T, A64VS_T, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHR, 0 }, A64VA_A | A64VA_SD, A64VK_Q, 0, 0x0F000400U },
+	{ "ushr", { A64VS_T, A64VS_T, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHR, 0 }, A64VA_A | A64VA_SD, A64VK_Q, 0, 0x2F000400U },
+	{ "ssra", { A64VS_T, A64VS_T, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHR, 0 }, A64VA_A | A64VA_SD, A64VK_Q, 0, 0x0F001400U },
+	{ "usra", { A64VS_T, A64VS_T, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHR, 0 }, A64VA_A | A64VA_SD, A64VK_Q, 0, 0x2F001400U },
+	{ "srshr", { A64VS_T, A64VS_T, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHR, 0 }, A64VA_A | A64VA_SD, A64VK_Q, 0, 0x0F002400U },
+	{ "urshr", { A64VS_T, A64VS_T, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHR, 0 }, A64VA_A | A64VA_SD, A64VK_Q, 0, 0x2F002400U },
+	{ "srsra", { A64VS_T, A64VS_T, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHR, 0 }, A64VA_A | A64VA_SD, A64VK_Q, 0, 0x0F003400U },
+	{ "ursra", { A64VS_T, A64VS_T, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHR, 0 }, A64VA_A | A64VA_SD, A64VK_Q, 0, 0x2F003400U },
+	{ "sri", { A64VS_T, A64VS_T, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHR, 0 }, A64VA_A | A64VA_SD, A64VK_Q, 0, 0x2F004400U },
+	{ "shl", { A64VS_T, A64VS_T, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHL, 0 }, A64VA_A | A64VA_SD, A64VK_Q, 0, 0x0F005400U },
+	{ "sli", { A64VS_T, A64VS_T, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHL, 0 }, A64VA_A | A64VA_SD, A64VK_Q, 0, 0x2F005400U },
+	{ "sqshlu", { A64VS_T, A64VS_T, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHL, 0 }, A64VA_A | A64VA_SB | A64VA_SH | A64VA_SS | A64VA_SD, A64VK_Q, 0, 0x2F006400U },
+	{ "sqshl", { A64VS_T, A64VS_T, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHL, 0 }, A64VA_A | A64VA_SB | A64VA_SH | A64VA_SS | A64VA_SD, A64VK_Q, 0, 0x0F007400U },
+	{ "uqshl", { A64VS_T, A64VS_T, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHL, 0 }, A64VA_A | A64VA_SB | A64VA_SH | A64VA_SS | A64VA_SD, A64VK_Q, 0, 0x2F007400U },
+	{ "shrn", { A64VS_T, A64VS_TW, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHR, 0 }, A64VA_N, A64VK_Q, 1, 0x0F008400U },
+	{ "rshrn", { A64VS_T, A64VS_TW, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHR, 0 }, A64VA_N, A64VK_Q, 1, 0x0F008C00U },
+	{ "sqshrun", { A64VS_T, A64VS_TW, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHR, 0 }, A64VA_N | A64VA_SB | A64VA_SH | A64VA_SS, A64VK_Q, 1, 0x2F008400U },
+	{ "sqrshrun", { A64VS_T, A64VS_TW, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHR, 0 }, A64VA_N | A64VA_SB | A64VA_SH | A64VA_SS, A64VK_Q, 1, 0x2F008C00U },
+	{ "sqshrn", { A64VS_T, A64VS_TW, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHR, 0 }, A64VA_N | A64VA_SB | A64VA_SH | A64VA_SS, A64VK_Q, 1, 0x0F009400U },
+	{ "uqshrn", { A64VS_T, A64VS_TW, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHR, 0 }, A64VA_N | A64VA_SB | A64VA_SH | A64VA_SS, A64VK_Q, 1, 0x2F009400U },
+	{ "sqrshrn", { A64VS_T, A64VS_TW, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHR, 0 }, A64VA_N | A64VA_SB | A64VA_SH | A64VA_SS, A64VK_Q, 1, 0x0F009C00U },
+	{ "uqrshrn", { A64VS_T, A64VS_TW, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHR, 0 }, A64VA_N | A64VA_SB | A64VA_SH | A64VA_SS, A64VK_Q, 1, 0x2F009C00U },
+	{ "sshll", { A64VS_TW, A64VS_T, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHL, 0 }, A64VA_N, A64VK_Q, 1, 0x0F00A400U },
+	{ "ushll", { A64VS_TW, A64VS_T, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHL, 0 }, A64VA_N, A64VK_Q, 1, 0x2F00A400U },
+	{ "sxtl", { A64VS_TW, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_N, A64VK_SIZE8, 1, 0x0F00A400U },
+	{ "uxtl", { A64VS_TW, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_N, A64VK_SIZE8, 1, 0x2F00A400U },
 	{ NULL, { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, 0, 0, 0, 0 }
 };
 
@@ -258,6 +313,8 @@ static int a64_vec_is_scalar(const struct a64_asm_operand *operand, unsigned siz
 static int a64_vec_put_field(uint32_t *word, unsigned field, const struct a64_asm_operand *operand, unsigned t);
 static uint32_t a64_vec_size_bits(unsigned size_kind, unsigned t);
 static int a64_vec_register_name(const char *text, size_t length, unsigned *number, unsigned *t);
+static int a64_vec_put_lane(uint32_t *word, const struct a64_asm_operand *operand, unsigned n);
+static int a64_vec_parse_lane(struct as_ctx *ctx, struct as_lexer *lex, unsigned *lane);
 
 /*
  * Encodes a vector instruction: 0 with its word, 1 when no vector
@@ -336,12 +393,12 @@ a64_vec_parse_operand(
 	struct a64_asm_operand *operand)
 {
 	struct as_token token;
+	const char *after;
+	const char *end;
 	unsigned number;
 	unsigned t;
 	int found;
 	int status;
-
-	ZC_UNUSED_PARAMETER(ctx);
 
 	/* A vector register is a name. */
 	status = as_lex_peek(lex, &token);
@@ -355,11 +412,33 @@ a64_vec_parse_operand(
 	if (!found)
 		return 0;
 
-	/* Succeeded: the register with its arrangement. */
+	/* An element letter names a lane only with its index; without one the name stays free as a symbol. */
+	if (t >= A64_VEC_SCALAR) {
+		after = token.text + token.length;
+		end = lex->text + lex->length;
+		while (after < end && (*after == ' ' || *after == '\t'))
+			after++;
+		if (after == end || *after != '[')
+			return 0;
+	}
+
+	/* The register, with its arrangement. */
 	as_lex_next(lex, &token);
-	operand->kind = A64_OPD_VECTOR;
 	operand->reg = (cg_reg)(A64_V0 + number);
-	operand->value = t;
+	if (t < A64_VEC_SCALAR) {
+		operand->kind = A64_OPD_VECTOR;
+		operand->value = t;
+		return 1;
+	}
+
+	/* The index of a lane follows. */
+	status = a64_vec_parse_lane(ctx, lex, &operand->lane);
+	if (status != 0)
+		return -1;
+	operand->kind = A64_OPD_LANE;
+	operand->value = t - A64_VEC_SCALAR;
+
+	/* Succeeded: the lane of the register. */
 	return 1;
 }
 
@@ -488,6 +567,11 @@ a64_vec_shape_matches(
 	case A64VS_TEW:
 		return a64_vec_is_scalar(operand, 2U << n);
 
+	case A64VS_E:
+		if (operand->kind != A64_OPD_LANE || operand->value != n)
+			return 0;
+		return 1;
+
 	case A64VS_IMM:
 	case A64VS_ZERO:
 		if (operand->kind != A64_OPD_IMM || operand->expr.modifier != 0)
@@ -551,6 +635,7 @@ a64_vec_put_field(
 	unsigned t)
 {
 	unsigned n;
+	unsigned width;
 
 	/* The element of the arrangement, which some values depend on. */
 	n = a64_vec_element(t);
@@ -576,6 +661,23 @@ a64_vec_put_field(
 	case A64VF_SHLL:
 		if (operand->expr.value != (int64_t)(8U << n))
 			return -1;
+		return 0;
+
+	case A64VF_RM_LANE:
+		return a64_vec_put_lane(word, operand, n);
+
+	case A64VF_SHR:
+		width = 8U << n;
+		if (operand->expr.value < 1 || operand->expr.value > (int64_t)width)
+			return -1;
+		*word |= (2U * width - (unsigned)operand->expr.value) << 16;
+		return 0;
+
+	case A64VF_SHL:
+		width = 8U << n;
+		if (operand->expr.value < 0 || operand->expr.value >= (int64_t)width)
+			return -1;
+		*word |= (width + (unsigned)operand->expr.value) << 16;
 		return 0;
 
 	default:
@@ -611,15 +713,22 @@ a64_vec_size_bits(
 	if (size_kind == A64VK_SIZE)
 		bits |= (uint32_t)a64_vec_element(t) << 22;
 
+	/* The width of the element where sxtl and uxtl have their shift, and the size of a floating-point element. */
+	if (size_kind == A64VK_SIZE8)
+		bits |= (8U << a64_vec_element(t)) << 16;
+	if (size_kind == A64VK_FP)
+		bits |= (uint32_t)(a64_vec_element(t) - 2) << 22;
+
 	/* The bits of the arrangement. */
 	return bits;
 }
 
 /*
- * Reads a name as a vector register with an arrangement: 1 with its number and the arrangement, or 0.
+ * Reads a name as a vector register: 1 with its number and the arrangement, A64_VEC_SCALAR and more for an element
+ * letter, or 0.
  *
  * The name is "v" and a number from 0 to 31 without a leading zero, a dot,
- * and the arrangement; a name of another shape stays free as a symbol.
+ * and the arrangement or the element letter; a name of another shape stays free as a symbol.
  */
 static int
 a64_vec_register_name(
@@ -628,7 +737,7 @@ a64_vec_register_name(
 	unsigned *number,
 	unsigned *t)
 {
-	static const char *const arrangements[A64_VEC_SCALAR] = { "8b", "16b", "4h", "8h", "2s", "4s", "1d", "2d" };
+	static const char *const arrangements[A64_VEC_ARRANGEMENTS] = { "8b", "16b", "4h", "8h", "2s", "4s", "1d", "2d", "b", "h", "s", "d" };
 	char suffix[4];
 	unsigned value;
 	unsigned index;
@@ -652,12 +761,12 @@ a64_vec_register_name(
 	if (value > 31)
 		return 0;
 
-	/* The dot and the two or three letters of the arrangement, in small letters. */
+	/* The dot and the one to three letters of the arrangement or the element, in small letters. */
 	if (at >= length || text[at] != '.')
 		return 0;
 	at++;
 	rest = length - at;
-	if (rest < 2 || rest > 3)
+	if (rest < 1 || rest > 3)
 		return 0;
 	for (index = 0;
 	     index < rest;
@@ -670,7 +779,7 @@ a64_vec_register_name(
 
 	/* The arrangement by its name. */
 	for (index = 0;
-	     index < A64_VEC_SCALAR;
+	     index < A64_VEC_ARRANGEMENTS;
 	     index++) {
 		different = strcmp(suffix, arrangements[index]);
 		if (different == 0) {
@@ -681,5 +790,89 @@ a64_vec_register_name(
 	}
 
 	/* Not a vector register name. */
+	return 0;
+}
+
+/*
+ * Writes a lane operand into the Rm, H, L and M fields of a form by an indexed element of 1 << n bytes: 0, or -1
+ * when the index or the register does not fit them.
+ *
+ * Values referenced: [ARMARM] Advanced SIMD vector x indexed element: for a
+ * halfword element the register is 0 to 15 and the index is H:L:M, for a
+ * word element H:L, for a doubleword element H.
+ */
+static int
+a64_vec_put_lane(
+	uint32_t *word,
+	const struct a64_asm_operand *operand,
+	unsigned n)
+{
+	unsigned number;
+	unsigned lane;
+
+	/* A lane is one of the 16 >> n elements of the register. */
+	lane = operand->lane;
+	number = a64_hw_number(operand->reg);
+	if (lane >= (16U >> n))
+		return -1;
+
+	/* The index, in as many of H (bit 11), L (bit 21) and M (bit 20) as the element leaves. */
+	switch (n) {
+	case 1:
+		if (number > 15)
+			return -1;
+		*word |= ((lane >> 2) << 11) | (((lane >> 1) & 1U) << 21) | ((lane & 1U) << 20);
+		break;
+
+	case 2:
+		*word |= ((lane >> 1) << 11) | ((lane & 1U) << 21);
+		break;
+
+	default:
+		*word |= lane << 11;
+		break;
+	}
+	*word |= number << 16;
+
+	/* Succeeded: the register and its lane are written. */
+	return 0;
+}
+
+/*
+ * Parses the index of a lane, "[" a constant from 0 to 15 and "]": 0, or -1 after a diagnostic.
+ */
+static int
+a64_vec_parse_lane(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	unsigned *lane)
+{
+	struct as_expr expr;
+	int accepted;
+	int constant;
+	int status;
+
+	/* The caller has seen the '['. */
+	accepted = as_lex_accept(lex, '[');
+	if (!accepted) {
+		zc_error(as_diag(ctx), as_location(ctx), "expected the index of a lane");
+		return -1;
+	}
+	status = as_parse_expr(ctx, lex, &expr);
+	if (status != 0)
+		return -1;
+	constant = a64_is_constant(&expr);
+	if (!constant || expr.modifier != 0 || expr.value < 0 || expr.value > 15) {
+		zc_error(as_diag(ctx), as_location(ctx), "the index of a lane must be a constant from 0 to 15");
+		return -1;
+	}
+	accepted = as_lex_accept(lex, ']');
+	if (!accepted) {
+		zc_error(as_diag(ctx), as_location(ctx), "expected ']' after the index of a lane");
+		return -1;
+	}
+
+	/* Succeeded: the index is read. */
+	*lane = (unsigned)expr.value;
 	return 0;
 }
