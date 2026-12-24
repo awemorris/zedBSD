@@ -190,6 +190,7 @@ as_symbol_define_here(
 	entry->defined = 1;
 	entry->section = ctx->current;
 	entry->value = as_offset(ctx);
+	entry->varying_before = as_varying_count(ctx, ctx->current);
 	entry->defined_at = ctx->loc;
 
 	/* Succeeded: the symbol is a label here. */
@@ -240,6 +241,7 @@ as_symbol_assign(
 		entry->equated = 0;
 		entry->value = (uint64_t)expr->value;
 		entry->layout_constant = expr->layout_constant;
+		entry->layout_varies = expr->layout_varies;
 		return 0;
 	}
 
@@ -248,6 +250,7 @@ as_symbol_assign(
 	entry->equ_expr = *expr;
 	entry->value = 0;
 	entry->layout_constant = 0;
+	entry->layout_varies = 0;
 
 	/* Succeeded: the symbol is set. */
 	return 0;
@@ -359,8 +362,10 @@ as_relax_check(
 	 * Makes long every short item that does not reach in this pass's layout,
 	 * grown by the branches made long so far; an item once long stays long.
 	 * A branch made long can push another one out of reach, so the sweep
-	 * repeats until none grows.  Padding that the growth takes up is not
-	 * counted, which only errs on the side of the long form.
+	 * repeats until none grows.  Alignment padding is taken as the pass laid
+	 * it out; the growth may shorten it or lengthen it, so an item may be
+	 * found short here that no longer reaches, which the next pass finds in
+	 * its own layout.
 	 */
 	do {
 		grew = 0;
@@ -564,6 +569,7 @@ as_expr_constant(
 	out->is_constant = 1;
 	out->modifier = 0;
 	out->layout_constant = 0;
+	out->layout_varies = 0;
 }
 
 /* Reports an expression that is not "symbol plus constant" or "symbol minus symbol". */
@@ -829,6 +835,7 @@ as_parse_unary_depth(
 
 	/* A value worked out from a distance between labels is still one. */
 	out->layout_constant = operand.layout_constant;
+	out->layout_varies = operand.layout_varies;
 
 	/* Succeeded: the value of the operator applied. */
 	return 0;
@@ -936,6 +943,7 @@ as_parse_name(
 	    !symbol->equated) {
 		as_expr_constant(out, (int64_t)symbol->value);
 		out->layout_constant = symbol->layout_constant;
+		out->layout_varies = symbol->layout_varies;
 		return 0;
 	}
 
@@ -1221,6 +1229,8 @@ as_combine(
 		/* The result depends on the layout when either operand does. */
 		if (left->layout_constant || right->layout_constant)
 			out->layout_constant = 1;
+		if (left->layout_varies || right->layout_varies)
+			out->layout_varies = 1;
 		return 0;
 	}
 
@@ -1270,6 +1280,7 @@ as_combine(
 	result.is_constant = 0;
 	result.modifier = 0;
 	result.layout_constant = 0;
+	result.layout_varies = 0;
 	if (left->symbol == right->symbol) {
 		result.symbol = 0;
 		result.minus_symbol = 0;
@@ -1315,6 +1326,15 @@ as_fold_layout_difference(
 	result->value = (int64_t)((uint64_t)left->value - (uint64_t)right->value + plus->value - minus->value);
 	result->is_constant = 1;
 	result->layout_constant = 1;
+
+	/*
+	 * On x86_64, labels with no item of varying length between them are the
+	 * same distance apart in every pass; i386 code keeps the strict rule,
+	 * which its encoder's choices of length rest on.
+	 */
+	result->layout_varies = 1;
+	if (ctx->target->arch == ZC_ARCH_X86_64 && plus->varying_before == minus->varying_before)
+		result->layout_varies = 0;
 }
 
 /* Evaluates an expression at the end of the source: equated symbols replaced, constants folded, same-section differences folded. */

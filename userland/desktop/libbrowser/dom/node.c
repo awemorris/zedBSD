@@ -1699,6 +1699,7 @@ node_trace(
 		VM_HEAP_VISIT_FIELD(heap, node->document->adopted);
 		VM_HEAP_VISIT_FIELD(heap, node->document->font_set);
 		vm_heap_visit(heap, &node->document->font_ready);
+		vm_heap_visit(heap, &node->document->font_started);
 	}
 
 	/* Connected relatives retain the live tree around a saved node. */

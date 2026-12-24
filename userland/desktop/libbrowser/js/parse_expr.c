@@ -1501,7 +1501,7 @@ expr_check_regexp(
 	/* The flags. */
 	error = js_regexp_parse_flags(token->raw, token->raw_length, &flags);
 	if (error != 0)
-		js_fail(parser, "Invalid regular expression flags");
+		js_fail(parser, "Unknown or repeated flag after a RegExp literal");
 
 	/* The pattern parses; its program is made only when the literal runs. */
 	error = js_regexp_compile(token->text, token->text_length, flags, NULL, &message);
@@ -1510,7 +1510,7 @@ expr_check_regexp(
 	if (error != 0) {
 		if (message == NULL)
 			message = "syntax error";
-		snprintf(text, sizeof(text), "Invalid regular expression: %s", message);
+		snprintf(text, sizeof(text), "This RegExp literal is not valid: %s", message);
 		js_fail(parser, text);
 	}
 }
@@ -2157,7 +2157,7 @@ expr_template(
 		if (token->kind != JS_TOKEN_TEMPLATE)
 			js_fail(parser, "a template part is expected");
 		if (token->invalid_cooked && !tagged)
-			js_fail(parser, token->invalid_escape != NULL ? token->invalid_escape : "Invalid escape sequence");
+			js_fail(parser, token->invalid_escape != NULL ? token->invalid_escape : "a template holds an escape that is not valid");
 		part = js_node_new(parser, JS_NODE_TEMPLATE_STRING);
 		part->text = token->text;
 		part->word = token->word;

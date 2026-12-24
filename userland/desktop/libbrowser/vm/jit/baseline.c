@@ -82,6 +82,21 @@ enum jit_bl_at {
 	JIT_BL_AT_CODE		/* *target is where to go on */
 };
 
+/*
+ * A C function that machine code calls, in the member of its own type: the
+ * assignment checks its calling convention, which a cast would hide.  Its
+ * address is read through any, which C never calls.
+ */
+union jit_bl_function {
+	vm_jit_function any;
+	int (VM_JIT_ABI *truth)(vm_value value);
+	int (VM_JIT_ABI *strict_eq)(vm_value left, vm_value right);
+	const void *(VM_JIT_ABI *enter)(struct interpreter *run, uint64_t *out);
+	void (VM_JIT_ABI *tally)(struct interpreter *run);
+	int (VM_JIT_ABI *leave)(struct interpreter *run, struct vm_jit_opt *version, uint32_t exit, const uint64_t *locals);
+	vm_jit_typed_function typed;
+};
+
 /* TAG added to a double's value takes the offset off, and taken from its bits adds it: the two undo each other. */
 _Static_assert(VM_VALUE_INT32_TAG + VM_VALUE_DOUBLE_OFFSET == 0, "the doubles' offset is the int32s' tag, negated");
 
@@ -119,7 +134,22 @@ static int32_t jit_bl_shortage(struct vm_jit_code *state, int32_t retry);
 static void jit_bl_refuse(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state);
 static int jit_bl_installed(struct vm_heap *heap, struct vm_code *code, struct vm_jit_code *state, unsigned why);
 static enum jit_bl_at jit_bl_at(const struct interpreter *run, const void **target);
-static const void *jit_bl_enter(struct interpreter *run, uint64_t *out);
+static const void *VM_JIT_ABI jit_bl_enter(struct interpreter *run, uint64_t *out);
+
+/*
+ * What machine code calls for a value's truth and for ===.  The engine's own
+ * functions do not name the machine code's convention, so where it may be
+ * another than the C compiler's they are called through these two.
+ */
+#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
+static int VM_JIT_ABI jit_bl_to_boolean(vm_value value);
+static int VM_JIT_ABI jit_bl_strict_equals(vm_value left, vm_value right);
+#define JIT_BL_TO_BOOLEAN	jit_bl_to_boolean
+#define JIT_BL_STRICT_EQUALS	jit_bl_strict_equals
+#else
+#define JIT_BL_TO_BOOLEAN	vm_to_boolean
+#define JIT_BL_STRICT_EQUALS	vm_strict_equals
+#endif
 
 /*
  * Compiles a code unit's baseline machine code into a malloc'd buffer.
@@ -416,7 +446,7 @@ vm_jit_bl_step(
 {
 	struct vm_masm_arg args[VM_JIT_BL_ARGS_MAX];
 	const uint32_t *op;
-	void (*function)(void);
+	vm_jit_function function;
 	vm_masm_label jump;
 	uint32_t operands;
 	uint32_t values;
@@ -696,7 +726,7 @@ jit_bl_at(
  * asks again (vm_jit_run) and counts it once.  It makes no cell, so nothing
  * is collected between the frame's move and the jump.
  */
-static const void *
+static const void *VM_JIT_ABI
 jit_bl_enter(
 	struct interpreter *run,
 	uint64_t *out)
@@ -988,60 +1018,90 @@ uint64_t
 vm_jit_bl_callee(
 	uint32_t number)
 {
-	void (*function)(void);
+	union jit_bl_function function;
 	const struct vm_jit_typed *typed;
 	uint64_t address;
 	uint32_t operands;
 	uint32_t opcode;
 	int own;
 
-	/* Each function by its number. */
-	address = 0;
+	/* Each function by its number, in the member of its type. */
+	function.any = NULL;
 	switch (number) {
 	case VM_JIT_C_TRUTH:
-		address = (uint64_t)(uintptr_t)vm_to_boolean;
+		function.truth = JIT_BL_TO_BOOLEAN;
 		break;
 	case VM_JIT_C_STRICT_EQ:
-		address = (uint64_t)(uintptr_t)vm_strict_equals;
+		function.strict_eq = JIT_BL_STRICT_EQUALS;
 		break;
 	case VM_JIT_C_ENTER:
-		address = (uint64_t)(uintptr_t)jit_bl_enter;
+		function.enter = jit_bl_enter;
 		break;
 	case VM_JIT_C_TALLY:
-		address = (uint64_t)(uintptr_t)vm_jit_observe_inside;
+		function.tally = vm_jit_observe_inside;
 		break;
 	case VM_JIT_C_LEAVE:
-		address = (uint64_t)(uintptr_t)vm_jit_leave;
+		function.leave = vm_jit_leave;
 		break;
 	default:
 		/* A typed operation's function, by its node's op. */
 		if (number >= VM_JIT_C_TYPED) {
 			typed = vm_jit_typed_op((uint32_t)VM_JIT_IR_CHECK_INT32 + (number - VM_JIT_C_TYPED));
 			if (typed != NULL)
-				address = (uint64_t)(uintptr_t)typed->function;
+				function.typed = typed->function;
 			break;
 		}
 
 		/* The function of an instruction that records, by its rank. */
 		if (number >= VM_JIT_C_NOTED) {
-			own = vm_jit_op_noted(number - VM_JIT_C_NOTED, &opcode, &function);
-			if (own)
-				address = (uint64_t)(uintptr_t)function;
+			own = vm_jit_op_noted(number - VM_JIT_C_NOTED, &opcode, &function.any);
+			if (!own)
+				function.any = NULL;
 			break;
 		}
 
 		/* An instruction's own function, by its opcode. */
 		if (number >= VM_OPCODE_COUNT)
 			break;
-		own = vm_jit_op(number, &function, &operands);
-		if (own)
-			address = (uint64_t)(uintptr_t)function;
+		own = vm_jit_op(number, &function.any, &operands);
+		if (!own)
+			function.any = NULL;
 		break;
 	}
 
-	/* What the call goes to. */
+	/* What the call goes to: the one place a function's address becomes a number. */
+	address = (uint64_t)(uintptr_t)function.any;
 	return address;
 }
+
+#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
+
+/* The engine's vm_to_boolean, in the machine code's convention. */
+static int VM_JIT_ABI
+jit_bl_to_boolean(
+	vm_value value)
+{
+	int truth;
+
+	/* The answer as the engine gives it. */
+	truth = vm_to_boolean(value);
+	return truth;
+}
+
+/* The engine's vm_strict_equals, in the machine code's convention. */
+static int VM_JIT_ABI
+jit_bl_strict_equals(
+	vm_value left,
+	vm_value right)
+{
+	int equal;
+
+	/* The answer as the engine gives it. */
+	equal = vm_strict_equals(left, right);
+	return equal;
+}
+
+#endif
 
 /*
  * Gives the number of the function that records an instruction's operands and
@@ -1054,7 +1114,7 @@ jit_bl_noted(
 	struct vm_jit_bl *bl,
 	uint32_t opcode)
 {
-	void (*function)(void);
+	vm_jit_function function;
 	uint32_t noted;
 	uint32_t rank;
 	int own;

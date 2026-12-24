@@ -56,6 +56,7 @@
  * not the build's own, the test only says that it cannot run.
  */
 
+#include "vm/jit/abi.h"
 #include "vm/jit/masm.h"
 #include "vm/jit/jit.h"
 #include "base/base.h"
@@ -360,8 +361,22 @@ struct masm_check_seen {
 	uint64_t enter_target;			/* and the code */
 };
 
+/*
+ * A C function the code calls, in the member of its own type: the assignment
+ * checks its calling convention, which a cast would hide.  Its address is read
+ * through any, which C never calls.
+ */
+union check_function {
+	vm_jit_function any;
+	uint64_t (VM_JIT_ABI *callee)(uint64_t first, uint64_t second, uint64_t third, uint64_t fourth);
+	int (VM_JIT_ABI *callee_negative)(void);
+	void (VM_JIT_ABI *frame_after)(uint64_t address);
+	uint64_t (VM_JIT_ABI *enter_target)(uint64_t *slots);
+	void (VM_JIT_ABI *mixed_callee)(uint64_t *local, uint64_t first, uint64_t second, uint64_t third);
+};
+
 /* The guard: a unit's four arguments and its code.  The macro assembler's operations by their operands. */
-typedef int (*check_guard)(void *run, uint64_t *registers, const uint64_t *consts, const void *target, wb_os_function code);
+typedef int (VM_JIT_ABI *check_guard)(void *run, uint64_t *registers, const uint64_t *consts, const void *target, wb_os_function code);
 typedef void (*check_three)(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, enum vm_masm_reg b);
 typedef void (*check_two)(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a);
 typedef void (*check_constant)(struct vm_masm *m, enum vm_masm_reg dst, enum vm_masm_reg a, int32_t value);
@@ -684,6 +699,7 @@ static int check_put(struct masm_check *check, struct masm_check_case *c);
 static int check_put_inner(struct masm_check *check);
 static int check_place(struct masm_check *check, struct vm_jit_region *region, struct vm_masm *m, void **place);
 static void check_callees(const struct masm_check *check, uint64_t *addresses);
+static uint64_t check_address(uint32_t number);
 static void check_reach(struct vm_masm *m, const struct vm_jit_region *region);
 static int check_enter_unit(struct masm_check *check);
 static void check_write_inputs(struct vm_masm *m);
@@ -736,11 +752,11 @@ static uint64_t check_pick_double(struct masm_check *check);
 static int check_fail_error(struct masm_check *check, int error);
 static int check_fail_case(struct masm_check *check, const struct masm_check_case *c, uint32_t input);
 static int check_fail_lost(struct masm_check *check, const struct masm_check_case *c, uint32_t input, unsigned lost);
-static uint64_t check_callee(uint64_t first, uint64_t second, uint64_t third, uint64_t fourth);
-static int check_callee_negative(void);
-static void check_frame_after(uint64_t address);
-static uint64_t check_enter_target(uint64_t *slots);
-static void check_mixed_callee(uint64_t *local, uint64_t first, uint64_t second, uint64_t third);
+static uint64_t VM_JIT_ABI check_callee(uint64_t first, uint64_t second, uint64_t third, uint64_t fourth);
+static int VM_JIT_ABI check_callee_negative(void);
+static void VM_JIT_ABI check_frame_after(uint64_t address);
+static uint64_t VM_JIT_ABI check_enter_target(uint64_t *slots);
+static void VM_JIT_ABI check_mixed_callee(uint64_t *local, uint64_t first, uint64_t second, uint64_t third);
 
 #endif
 
@@ -1465,7 +1481,7 @@ check_enter_unit(
 			memset(args, 0, sizeof(args));
 			args[0].kind = VM_MASM_ARG_SCRATCH;
 			args[0].value = 0;
-			vm_masm_call(&m, CHECK_ENTER_CALLEE, (uint64_t)(uintptr_t)check_enter_target, 1U, args);
+			vm_masm_call(&m, CHECK_ENTER_CALLEE, check_address(CHECK_ENTER_CALLEE), 1U, args);
 		}
 
 		vm_masm_enter_unit(&m);
@@ -2693,16 +2709,51 @@ check_callees(
 {
 	/* None's number, then the C functions. */
 	addresses[0] = 0;
-	addresses[CHECK_CALLEE] = (uint64_t)(uintptr_t)check_callee;
-	addresses[CHECK_NEGATIVE_CALLEE] = (uint64_t)(uintptr_t)check_callee_negative;
-	addresses[CHECK_AFTER_CALLEE] = (uint64_t)(uintptr_t)check_frame_after;
-	addresses[CHECK_ENTER_CALLEE] = (uint64_t)(uintptr_t)check_enter_target;
-	addresses[CHECK_MIXED_CALLEE] = (uint64_t)(uintptr_t)check_mixed_callee;
+	addresses[CHECK_CALLEE] = check_address(CHECK_CALLEE);
+	addresses[CHECK_NEGATIVE_CALLEE] = check_address(CHECK_NEGATIVE_CALLEE);
+	addresses[CHECK_AFTER_CALLEE] = check_address(CHECK_AFTER_CALLEE);
+	addresses[CHECK_ENTER_CALLEE] = check_address(CHECK_ENTER_CALLEE);
+	addresses[CHECK_MIXED_CALLEE] = check_address(CHECK_MIXED_CALLEE);
 
 	/* The inner machine code, once it is put. */
 	addresses[CHECK_INNER] = 0;
 	if (check->inner != NULL)
 		addresses[CHECK_INNER] = (uint64_t)(uintptr_t)wb_os_code_entry(check->inner);
+}
+
+/* Gives the address of a C function the code calls by its number, or 0 for a number with none. */
+static uint64_t
+check_address(
+	uint32_t number)
+{
+	union check_function function;
+	uint64_t address;
+
+	/* Each function by its number, in the member of its type. */
+	function.any = NULL;
+	switch (number) {
+	case CHECK_CALLEE:
+		function.callee = check_callee;
+		break;
+	case CHECK_NEGATIVE_CALLEE:
+		function.callee_negative = check_callee_negative;
+		break;
+	case CHECK_AFTER_CALLEE:
+		function.frame_after = check_frame_after;
+		break;
+	case CHECK_ENTER_CALLEE:
+		function.enter_target = check_enter_target;
+		break;
+	case CHECK_MIXED_CALLEE:
+		function.mixed_callee = check_mixed_callee;
+		break;
+	default:
+		break;
+	}
+
+	/* What the call goes to: the one place a function's address becomes a number. */
+	address = (uint64_t)(uintptr_t)function.any;
+	return address;
 }
 
 /* Tells the assembler that the code may be anywhere in the region, so that near functions are called straight. */
@@ -2856,7 +2907,7 @@ check_write_branching(
 		break;
 	default:
 		/* CHECK_CALL_INT: the C function's int is in RET's low 32 bits. */
-		vm_masm_call(m, CHECK_NEGATIVE_CALLEE, (uint64_t)(uintptr_t)check_callee_negative, 0U, NULL);
+		vm_masm_call(m, CHECK_NEGATIVE_CALLEE, check_address(CHECK_NEGATIVE_CALLEE), 0U, NULL);
 		vm_masm_branch32_imm(m, VM_MASM_EQ, VM_MASM_RET, CHECK_NEGATIVE, taken);
 		break;
 	}
@@ -3026,7 +3077,7 @@ check_write_call(
 	}
 
 	/* The function, straight or through a register as the range given says. */
-	vm_masm_call(m, CHECK_CALLEE, (uint64_t)(uintptr_t)check_callee, c->shift, args);
+	vm_masm_call(m, CHECK_CALLEE, check_address(CHECK_CALLEE), c->shift, args);
 }
 
 /*
@@ -3080,7 +3131,7 @@ check_write_frame(
 		args[2].reg = VM_MASM_RET;
 		args[3].kind = VM_MASM_ARG_REG;
 		args[3].reg = VM_MASM_T1;
-		vm_masm_call(m, CHECK_MIXED_CALLEE, (uint64_t)(uintptr_t)check_mixed_callee, VM_MASM_ARGS_MAX, args);
+		vm_masm_call(m, CHECK_MIXED_CALLEE, check_address(CHECK_MIXED_CALLEE), VM_MASM_ARGS_MAX, args);
 	}
 
 	/* The call: the two locals' addresses (the scratch slots' with no local), then the scratch slots'. */
@@ -3097,7 +3148,7 @@ check_write_frame(
 		args[1].value = (int64_t)other;
 	}
 
-	vm_masm_call(m, CHECK_CALLEE, (uint64_t)(uintptr_t)check_callee, VM_MASM_ARGS_MAX, args);
+	vm_masm_call(m, CHECK_CALLEE, check_address(CHECK_CALLEE), VM_MASM_ARGS_MAX, args);
 
 	/* What the locals and the scratch slots hold now, into the spare words. */
 	if (slots != 0U) {
@@ -3119,7 +3170,7 @@ check_write_frame(
 	check_write_spare(m, c->dst, 4U);
 	args[0].kind = VM_MASM_ARG_SCRATCH;
 	args[0].value = 0;
-	vm_masm_call(m, CHECK_AFTER_CALLEE, (uint64_t)(uintptr_t)check_frame_after, 1U, args);
+	vm_masm_call(m, CHECK_AFTER_CALLEE, check_address(CHECK_AFTER_CALLEE), 1U, args);
 }
 
 /* Writes a register into the spare word, through REGS. */
@@ -4660,7 +4711,7 @@ check_fail_lost(
  * slots as a function with a result by address does, and gives a value.
  * Fewer arguments than it takes leave the others anything.
  */
-static uint64_t
+static uint64_t VM_JIT_ABI
 check_callee(
 	uint64_t first,
 	uint64_t second,
@@ -4707,14 +4758,14 @@ check_callee(
 }
 
 /* The C function whose int the code compares. */
-static int
+static int VM_JIT_ABI
 check_callee_negative(void)
 {
 	return CHECK_NEGATIVE;
 }
 
 /* Records a scratch slot's address once the locals are given back. */
-static void
+static void VM_JIT_ABI
 check_frame_after(
 	uint64_t address)
 {
@@ -4726,7 +4777,7 @@ check_frame_after(
  * other's registers and constant table into the two slots it is given, and
  * gives its code.
  */
-static uint64_t
+static uint64_t VM_JIT_ABI
 check_enter_target(
 	uint64_t *slots)
 {
@@ -4736,7 +4787,7 @@ check_enter_target(
 }
 
 /* Records what a call of a local's address beside registers' values was given. */
-static void
+static void VM_JIT_ABI
 check_mixed_callee(
 	uint64_t *local,
 	uint64_t first,

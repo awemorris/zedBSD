@@ -82,13 +82,13 @@ struct interpreter_tally {
 struct interpreter_op {
 	uint32_t operands;
 	union {
-		void (*any)(void);
-		int (*f0)(struct interpreter *run);
-		int (*f1)(struct interpreter *run, uint32_t a);
-		int (*f2)(struct interpreter *run, uint32_t a, uint32_t b);
-		int (*f3)(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c);
-		int (*f4)(struct interpreter *run, uint32_t a, uint64_t cb, uint32_t d);
-		int (*f5)(struct interpreter *run, uint32_t a, uint64_t cb, uint64_t ed);
+		vm_jit_function any;
+		int (VM_JIT_ABI *f0)(struct interpreter *run);
+		int (VM_JIT_ABI *f1)(struct interpreter *run, uint32_t a);
+		int (VM_JIT_ABI *f2)(struct interpreter *run, uint32_t a, uint32_t b);
+		int (VM_JIT_ABI *f3)(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c);
+		int (VM_JIT_ABI *f4)(struct interpreter *run, uint32_t a, uint64_t cb, uint32_t d);
+		int (VM_JIT_ABI *f5)(struct interpreter *run, uint32_t a, uint64_t cb, uint64_t ed);
 	} function;
 };
 
@@ -187,14 +187,14 @@ static const struct vm_native_operations interpreter_arguments_operations = {
 static struct vm_function *interpreter_function(const struct vm_realm *realm, uint32_t base);
 static inline vm_value *interpreter_registers(const struct interpreter *run);
 static PORTABLE_NOINLINE int interpreter_op_add_slow(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c);
-static int interpreter_op_add(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c);
-static int interpreter_op_call(struct interpreter *run, uint32_t a, uint64_t cb, uint64_t ed);
-static int interpreter_op_loop_hint(struct interpreter *run);
-static int interpreter_op_throw(struct interpreter *run, uint32_t a);
-static int interpreter_op_construct(struct interpreter *run, uint32_t a, uint64_t cb, uint64_t ed);
-static int interpreter_op_for_in_next(struct interpreter *run, uint32_t a, uint32_t b);
-static int interpreter_op_for_of_next(struct interpreter *run, uint32_t a, uint32_t b);
-static int interpreter_op_return(struct interpreter *run, uint32_t a);
+static int VM_JIT_ABI interpreter_op_add(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c);
+static int VM_JIT_ABI interpreter_op_call(struct interpreter *run, uint32_t a, uint64_t cb, uint64_t ed);
+static int VM_JIT_ABI interpreter_op_loop_hint(struct interpreter *run);
+static int VM_JIT_ABI interpreter_op_throw(struct interpreter *run, uint32_t a);
+static int VM_JIT_ABI interpreter_op_construct(struct interpreter *run, uint32_t a, uint64_t cb, uint64_t ed);
+static int VM_JIT_ABI interpreter_op_for_in_next(struct interpreter *run, uint32_t a, uint32_t b);
+static int VM_JIT_ABI interpreter_op_for_of_next(struct interpreter *run, uint32_t a, uint32_t b);
+static int VM_JIT_ABI interpreter_op_return(struct interpreter *run, uint32_t a);
 static void interpreter_note_stack(const struct interpreter *run);
 static void interpreter_log_throw(struct vm_realm *realm, const char *path);
 static void interpreter_stack_trace_trace(struct vm_heap *heap, struct vm_cell *cell);
@@ -5229,7 +5229,7 @@ interpreter_registers(
 /* An instruction the loop has a quick way for: that way, and a function apart with the group's body for the rest, with one operand. */
 #define INTERPRETER_QUICK1(name, opcode, group) \
 static PORTABLE_NOINLINE int interpreter_op_##name##_slow(struct interpreter *run, uint32_t a); \
-static int interpreter_op_##name(struct interpreter *run, uint32_t a); \
+static int VM_JIT_ABI interpreter_op_##name(struct interpreter *run, uint32_t a); \
 \
 static PORTABLE_NOINLINE int \
 interpreter_op_##name##_slow( \
@@ -5244,7 +5244,7 @@ interpreter_op_##name##_slow( \
 	return status; \
 } \
 \
-static int \
+static int VM_JIT_ABI \
 interpreter_op_##name( \
 	struct interpreter *run, \
 	uint32_t a) \
@@ -5263,7 +5263,7 @@ interpreter_op_##name( \
 /* The same with two operands. */
 #define INTERPRETER_QUICK2(name, opcode, group) \
 static PORTABLE_NOINLINE int interpreter_op_##name##_slow(struct interpreter *run, uint32_t a, uint32_t b); \
-static int interpreter_op_##name(struct interpreter *run, uint32_t a, uint32_t b); \
+static int VM_JIT_ABI interpreter_op_##name(struct interpreter *run, uint32_t a, uint32_t b); \
 \
 static PORTABLE_NOINLINE int \
 interpreter_op_##name##_slow( \
@@ -5279,7 +5279,7 @@ interpreter_op_##name##_slow( \
 	return status; \
 } \
 \
-static int \
+static int VM_JIT_ABI \
 interpreter_op_##name( \
 	struct interpreter *run, \
 	uint32_t a, \
@@ -5299,7 +5299,7 @@ interpreter_op_##name( \
 /* The same with three operands. */
 #define INTERPRETER_QUICK3(name, opcode, group) \
 static PORTABLE_NOINLINE int interpreter_op_##name##_slow(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c); \
-static int interpreter_op_##name(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c); \
+static int VM_JIT_ABI interpreter_op_##name(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c); \
 \
 static PORTABLE_NOINLINE int \
 interpreter_op_##name##_slow( \
@@ -5316,7 +5316,7 @@ interpreter_op_##name##_slow( \
 	return status; \
 } \
 \
-static int \
+static int VM_JIT_ABI \
 interpreter_op_##name( \
 	struct interpreter *run, \
 	uint32_t a, \
@@ -5337,7 +5337,7 @@ interpreter_op_##name( \
 /* The same with four operands, the second and third in one argument (the second low). */
 #define INTERPRETER_QUICK4(name, opcode, group) \
 static PORTABLE_NOINLINE int interpreter_op_##name##_slow(struct interpreter *run, uint32_t a, uint64_t cb, uint32_t d); \
-static int interpreter_op_##name(struct interpreter *run, uint32_t a, uint64_t cb, uint32_t d); \
+static int VM_JIT_ABI interpreter_op_##name(struct interpreter *run, uint32_t a, uint64_t cb, uint32_t d); \
 \
 static PORTABLE_NOINLINE int \
 interpreter_op_##name##_slow( \
@@ -5354,7 +5354,7 @@ interpreter_op_##name##_slow( \
 	return status; \
 } \
 \
-static int \
+static int VM_JIT_ABI \
 interpreter_op_##name( \
 	struct interpreter *run, \
 	uint32_t a, \
@@ -5374,9 +5374,9 @@ interpreter_op_##name( \
 
 /* An instruction with no quick way: the group's body with its three operands. */
 #define INTERPRETER_OP3(name, opcode, group) \
-static int interpreter_op_##name(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c); \
+static int VM_JIT_ABI interpreter_op_##name(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c); \
 \
-static int \
+static int VM_JIT_ABI \
 interpreter_op_##name( \
 	struct interpreter *run, \
 	uint32_t a, \
@@ -5393,9 +5393,9 @@ interpreter_op_##name( \
 
 /* An instruction with no quick way: the group's body with its one operand. */
 #define INTERPRETER_OP1(name, opcode, group) \
-static int interpreter_op_##name(struct interpreter *run, uint32_t a); \
+static int VM_JIT_ABI interpreter_op_##name(struct interpreter *run, uint32_t a); \
 \
-static int \
+static int VM_JIT_ABI \
 interpreter_op_##name( \
 	struct interpreter *run, \
 	uint32_t a) \
@@ -5410,9 +5410,9 @@ interpreter_op_##name( \
 
 /* An instruction with no quick way: the group's body with its two operands. */
 #define INTERPRETER_OP2(name, opcode, group) \
-static int interpreter_op_##name(struct interpreter *run, uint32_t a, uint32_t b); \
+static int VM_JIT_ABI interpreter_op_##name(struct interpreter *run, uint32_t a, uint32_t b); \
 \
-static int \
+static int VM_JIT_ABI \
 interpreter_op_##name( \
 	struct interpreter *run, \
 	uint32_t a, \
@@ -5428,9 +5428,9 @@ interpreter_op_##name( \
 
 /* An instruction with no quick way: the group's body with its four operands. */
 #define INTERPRETER_OP4(name, opcode, group) \
-static int interpreter_op_##name(struct interpreter *run, uint32_t a, uint64_t cb, uint32_t d); \
+static int VM_JIT_ABI interpreter_op_##name(struct interpreter *run, uint32_t a, uint64_t cb, uint32_t d); \
 \
-static int \
+static int VM_JIT_ABI \
 interpreter_op_##name( \
 	struct interpreter *run, \
 	uint32_t a, \
@@ -5447,9 +5447,9 @@ interpreter_op_##name( \
 
 /* An instruction with no quick way: the group's body with its five operands. */
 #define INTERPRETER_OP5(name, opcode, group) \
-static int interpreter_op_##name(struct interpreter *run, uint32_t a, uint64_t cb, uint64_t ed); \
+static int VM_JIT_ABI interpreter_op_##name(struct interpreter *run, uint32_t a, uint64_t cb, uint64_t ed); \
 \
-static int \
+static int VM_JIT_ABI \
 interpreter_op_##name( \
 	struct interpreter *run, \
 	uint32_t a, \
@@ -5466,9 +5466,9 @@ interpreter_op_##name( \
 
 /* The same for an operator of two operands, whose value goes to its first register only when it succeeds. */
 #define INTERPRETER_OPERATOR3(name, opcode) \
-static int interpreter_op_##name(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c); \
+static int VM_JIT_ABI interpreter_op_##name(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c); \
 \
-static int \
+static int VM_JIT_ABI \
 interpreter_op_##name( \
 	struct interpreter *run, \
 	uint32_t a, \
@@ -5504,9 +5504,9 @@ INTERPRETER_OPERATOR3(loose_eq, VM_OP_LOOSE_EQ)
 
 /* The same as INTERPRETER_OPERATOR3 for an operator of one operand. */
 #define INTERPRETER_OPERATOR2(name, opcode) \
-static int interpreter_op_##name(struct interpreter *run, uint32_t a, uint32_t b); \
+static int VM_JIT_ABI interpreter_op_##name(struct interpreter *run, uint32_t a, uint32_t b); \
 \
-static int \
+static int VM_JIT_ABI \
 interpreter_op_##name( \
 	struct interpreter *run, \
 	uint32_t a, \
@@ -5622,7 +5622,7 @@ INTERPRETER_OP4(get_super, VM_OP_GET_SUPER, class)
 INTERPRETER_OP4(put_super, VM_OP_PUT_SUPER, class)
 
 /* LOOP_HINT for the machine code, whose template passed the head no further. */
-static int
+static int VM_JIT_ABI
 interpreter_op_loop_hint(
 	struct interpreter *run)
 {
@@ -5634,7 +5634,7 @@ interpreter_op_loop_hint(
 }
 
 /* THROW for the machine code. */
-static int
+static int VM_JIT_ABI
 interpreter_op_throw(
 	struct interpreter *run,
 	uint32_t a)
@@ -5648,9 +5648,9 @@ interpreter_op_throw(
 
 /* A suspend instruction for the machine code, which ends the run. */
 #define INTERPRETER_SUSPEND3(name, opcode) \
-static int interpreter_op_##name(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c); \
+static int VM_JIT_ABI interpreter_op_##name(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c); \
 \
-static int \
+static int VM_JIT_ABI \
 interpreter_op_##name( \
 	struct interpreter *run, \
 	uint32_t a, \
@@ -5670,7 +5670,7 @@ INTERPRETER_SUSPEND3(suspend_result, VM_OP_SUSPEND_RESULT)
 INTERPRETER_SUSPEND3(await, VM_OP_AWAIT)
 
 /* CONSTRUCT for the machine code, which goes on in the new frame or, without one, after the instruction. */
-static int
+static int VM_JIT_ABI
 interpreter_op_construct(
 	struct interpreter *run,
 	uint32_t a,
@@ -5686,7 +5686,7 @@ interpreter_op_construct(
 }
 
 /* A loop's next key for the machine code, which takes the jump itself on INTERPRETER_JUMP. */
-static int
+static int VM_JIT_ABI
 interpreter_op_for_in_next(
 	struct interpreter *run,
 	uint32_t a,
@@ -5701,7 +5701,7 @@ interpreter_op_for_in_next(
 }
 
 /* The same for a for-of loop's next value. */
-static int
+static int VM_JIT_ABI
 interpreter_op_for_of_next(
 	struct interpreter *run,
 	uint32_t a,
@@ -5716,7 +5716,7 @@ interpreter_op_for_of_next(
 }
 
 /* RETURN for the machine code, which leaves it: the frame is popped. */
-static int
+static int VM_JIT_ABI
 interpreter_op_return(
 	struct interpreter *run,
 	uint32_t a)
@@ -5751,7 +5751,7 @@ interpreter_op_add_slow(
 }
 
 /* ADD for the machine code: two strings are joined at once, else the rest. */
-static int
+static int VM_JIT_ABI
 interpreter_op_add(
 	struct interpreter *run,
 	uint32_t a,
@@ -5770,7 +5770,7 @@ interpreter_op_add(
 }
 
 /* CALL for the machine code: an intrinsic at once, as the loop does, else the call as the step makes it. */
-static int
+static int VM_JIT_ABI
 interpreter_op_call(
 	struct interpreter *run,
 	uint32_t a,
@@ -5805,9 +5805,9 @@ interpreter_op_call(
 
 /* The recording function of an instruction of one operand. */
 #define INTERPRETER_NOTED2(name) \
-static int interpreter_noted_##name(struct interpreter *run, uint32_t a, uint32_t b); \
+static int VM_JIT_ABI interpreter_noted_##name(struct interpreter *run, uint32_t a, uint32_t b); \
 \
-static int \
+static int VM_JIT_ABI \
 interpreter_noted_##name( \
 	struct interpreter *run, \
 	uint32_t a, \
@@ -5823,9 +5823,9 @@ interpreter_noted_##name( \
 
 /* The same for an instruction of two operands. */
 #define INTERPRETER_NOTED3(name) \
-static int interpreter_noted_##name(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c); \
+static int VM_JIT_ABI interpreter_noted_##name(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c); \
 \
-static int \
+static int VM_JIT_ABI \
 interpreter_noted_##name( \
 	struct interpreter *run, \
 	uint32_t a, \
@@ -6021,7 +6021,7 @@ static const struct interpreter_op interpreter_ops[VM_OPCODE_COUNT] = {
 int
 vm_jit_op(
 	uint32_t opcode,
-	void (**function)(void),
+	vm_jit_function *function,
 	uint32_t *operands)
 {
 	const struct interpreter_op *entry;
@@ -6049,7 +6049,7 @@ int
 vm_jit_op_noted(
 	uint32_t rank,
 	uint32_t *opcode,
-	void (**function)(void))
+	vm_jit_function *function)
 {
 	/* A rank past the table. */
 	if (rank >= VM_JIT_OP_NOTED_COUNT)

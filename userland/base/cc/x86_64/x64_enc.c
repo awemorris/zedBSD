@@ -2242,6 +2242,7 @@ x64_as_instruction(
 	const char *folded;
 	uint64_t start;
 	unsigned fixup_index;
+	unsigned number;
 	int at_end;
 	int accepted;
 	int uses_got;
@@ -2321,6 +2322,14 @@ x64_as_instruction(
 		accepted = as_lex_accept(lex, ',');
 		if (!accepted)
 			break;
+	}
+
+	/* An immediate or a displacement that is a distance which varies may take another length in the next pass. */
+	for (number = 0; number < inst.operand_count; number++) {
+		if (inst.op[number].expr.layout_varies) {
+			as_note_varying(ctx);
+			break;
+		}
 	}
 
 	/* Encodes the instruction. */

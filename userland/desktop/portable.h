@@ -146,6 +146,22 @@ typedef SSIZE_T ssize_t;
 
 #endif
 
+/*
+ * The Microsoft x64 calling convention, named in a function's type: written
+ * between the return type and the name (int PORTABLE_ABI_MS f(void);
+ * int (PORTABLE_ABI_MS *p)(void)).  Not defined where the compiler cannot
+ * name it.
+ */
+#ifdef PORTABLE_MSVC
+#ifdef _M_X64
+#define PORTABLE_ABI_MS	__cdecl
+#endif
+#else
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#define PORTABLE_ABI_MS	__attribute__((ms_abi))
+#endif
+#endif
+
 #ifndef PORTABLE_MSVC
 
 /* The memory orders. */

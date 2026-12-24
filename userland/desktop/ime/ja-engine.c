@@ -56,10 +56,17 @@
  */
 #define ENGINE_NUMBER_MARKS	":%/.,"
 
+/*
+ * The room for what a segment shows: its characters as typed, which may be
+ * the whole composition, or a candidate, which is shorter than that.
+ */
+#define ENGINE_SEGMENT_TEXT_MAX	(JA_UNITS_MAX * 4U + 1U)
+
 static bool engine_append_units(struct ja_core *core, const struct ja_romaji_result *result);
 static void engine_commit_conversion(struct ja_core *core, struct ime_output *out);
 static void engine_commit_composition(struct ja_core *core, struct ime_output *out);
 static void engine_output_conversion(const struct ja_core *core, struct ime_output *out);
+static size_t engine_segment_text(const struct ja_core *core, const struct ja_segment *segment, char *out);
 static void engine_flush_romaji(struct ja_core *core);
 static void engine_fill_segment(struct ja_core *core, const struct ja_text *text, size_t index, size_t start, size_t end);
 static size_t engine_split_from(struct ja_core *core, const struct ja_text *text, size_t first, size_t start);
@@ -742,7 +749,8 @@ engine_commit_conversion(
 {
 	struct ja_text *text;
 	struct ja_segment *segment;
-	const char *chosen;
+	char chosen[ENGINE_SEGMENT_TEXT_MAX];
+	size_t length;
 	size_t i;
 	bool learned;
 	int error;
@@ -752,19 +760,17 @@ engine_commit_conversion(
 	if (text != NULL)
 		ja_text_build(text, core->units, core->unit_count);
 
-	/* Commits each segment's choice in turn. */
+	/* Commits what each segment shows in turn. */
 	learned = false;
 	for (i = 0; i < core->segment_count; i++) {
 		segment = &core->segments[i];
-		if (segment->candidate_count == 0U)
-			continue;
-
-		chosen = segment->candidates[segment->selected];
-		(void)ime_output_append_commit(out, chosen, strlen(chosen));
+		length = engine_segment_text(core, segment, chosen);
+		(void)ime_output_append_commit(out, chosen, length);
 
 		/*
-		 * A segment with one candidate had no choice to learn; nothing is
-		 * learned in a secret field, or without memory or a dictionary.
+		 * A segment with one candidate or none had no choice to learn;
+		 * nothing is learned in a secret field, or without memory or a
+		 * dictionary.
 		 */
 		if (!core->learning || text == NULL || segment->candidate_count < 2U || core->lexicon.user == NULL)
 			continue;
@@ -820,18 +826,14 @@ engine_output_conversion(
 	struct ime_output *out)
 {
 	const struct ja_segment *segment;
-	const char *candidate;
+	char shown[ENGINE_SEGMENT_TEXT_MAX];
 	size_t length;
 	size_t i;
 
-	/* Writes each segment's choice, as much as one message carries. */
+	/* Writes what each segment shows, as much as one message carries. */
 	for (i = 0; i < core->segment_count; i++) {
 		segment = &core->segments[i];
-		if (segment->candidate_count == 0U)
-			continue;
-
-		candidate = segment->candidates[segment->selected];
-		length = strlen(candidate);
+		length = engine_segment_text(core, segment, shown);
 		if (out->preedit_length + length >= IME_TEXT_MAX)
 			break;
 
@@ -841,7 +843,7 @@ engine_output_conversion(
 			out->cursor_end = (int32_t)(out->preedit_length + length);
 		}
 
-		memcpy(out->preedit + out->preedit_length, candidate, length);
+		memcpy(out->preedit + out->preedit_length, shown, length);
 		out->preedit_length += length;
 	}
 
@@ -860,6 +862,42 @@ engine_output_conversion(
 		out->candidates_shown = true;
 
 	out->composing = true;
+}
+
+/*
+ * Writes what a segment shows and commits: its chosen candidate, or, when
+ * it is too long to have any, its characters as typed, so that nothing
+ * typed is lost.
+ *
+ * The room given is ENGINE_SEGMENT_TEXT_MAX bytes.  Returns the length
+ * written, before the terminating NUL.
+ */
+static size_t
+engine_segment_text(
+	const struct ja_core *core,
+	const struct ja_segment *segment,
+	char *out)
+{
+	const char *candidate;
+	size_t length;
+	size_t i;
+
+	/* The chosen candidate, when the segment has candidates. */
+	if (segment->candidate_count != 0U) {
+		candidate = segment->candidates[segment->selected];
+		length = strlen(candidate);
+		memcpy(out, candidate, length + 1U);
+		return length;
+	}
+
+	/* The characters as typed. */
+	length = 0;
+	for (i = segment->start; i < segment->end; i++)
+		length += ja_utf8_encode(core->units[i].code, out + length);
+
+	/* Succeeded: every character of the segment, terminated. */
+	out[length] = '\0';
+	return length;
 }
 
 /*
