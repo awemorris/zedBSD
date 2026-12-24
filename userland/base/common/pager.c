@@ -747,11 +747,15 @@ put_line(
 		return -1;
 
 	/* Draws one character at a time until the line or the terminal ends. */
-	while (at < (size_t)got && shown < cols) {
+	while (at < (size_t)got) {
 		/* Measures the character, then folds the ones struck over it. */
 		pager_measure_character(bytes, (size_t)got, at, &used, &width);
 		attributes = pager_fold_overstrike(bytes, (size_t)got, &at, &used, &width);
 		c = bytes[at];
+
+		/* A full row takes only the marks drawn on its last character. */
+		if (shown >= cols && width != 0)
+			break;
 
 		/* A tab moves to the next stop of eight columns. */
 		if (c == '\t') {

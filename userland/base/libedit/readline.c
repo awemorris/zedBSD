@@ -1141,6 +1141,8 @@ redraw(
 	size_t width;
 	size_t row;
 	size_t col;
+	size_t cells;
+	size_t used;
 
 	/* From the offset (on a character's start), to the end. */
 	width = terminal_columns();
@@ -1148,6 +1150,20 @@ redraw(
 		from = length;
 	while (from > 0U && ((unsigned char)line[from] & 0xc0U) == 0x80U)
 		from--;
+
+	/*
+	 * Back to a character before it that has columns: a mark is drawn in
+	 * that one's cell, so only drawing it again takes an erased or moved
+	 * mark off the screen.
+	 */
+	while (from > 0U) {
+		from = char_previous(line, from);
+		cells = char_width((const unsigned char *)line + from, length - from, &used);
+		if (cells != 0U)
+			break;
+	}
+
+	/* Writes the text from there. */
 	line_position(line, from, width, &row, &col);
 	cursor_to(row, col);
 	(void)write_all(line + from, length - from);

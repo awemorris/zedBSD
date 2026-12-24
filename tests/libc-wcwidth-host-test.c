@@ -8,8 +8,9 @@
 /*
  * Runs the widths of characters on the host, for every code point: wcwidth of
  * src/libc/wide.c, the classes that must agree with it, terminal's width.c,
- * the line editor's char_width and the pager's measure, and the erasing of a
- * combining mark from a line typed in more.
+ * the line editor's char_width and the pager's measure; and runs the changes
+ * to lines with combining marks in the line editor and in more, and a row of
+ * the pager.
  *
  * The expected widths are written down from the Unicode Character Database
  * 17.0.0: no column for Mn, Me, Default_Ignorable_Code_Point (but not U+00AD
@@ -42,6 +43,8 @@ int terminal_width_combining(uint32_t codepoint);
 size_t test_readline_width(const unsigned char *bytes, size_t size, size_t *used);
 void pager_measure_character(const unsigned char *bytes, size_t length, size_t at, size_t *used, unsigned *width);
 unsigned test_more_erase(void);
+unsigned test_readline_redraw(void);
+unsigned test_pager_rows(void);
 
 /* What the library asks of the rest of the C library. */
 int __libc_mb_cur_max(void);
@@ -68,6 +71,13 @@ static const struct expected_width expected[] = {
 	{ 0x2a6e0, 2, 2 }, { 0x2fffd, 2, 2 }, { 0x3134b, 2, 2 }, { 0x3248, 1, 2 }, { 0x25cb, 1, 2 },
 	{ 0x00e9, 1, 2 }, { 0x0085, -1, -1 }, { 0x001f, -1, -1 }, { 0xd800, -1, -1 }, { 0x110000, -1, -1 }
 };
+
+/*
+ * How many code points from U+0001 take no column and two, with Ambiguous
+ * characters narrow: counted from the three UCD files by the rules above.
+ */
+#define EXPECTED_ZERO_WIDTH 6212U
+#define EXPECTED_TWO_WIDTH 182868U
 
 /* The bytes of the longest character of the locale the library is asked about. */
 static int longest_character;
@@ -104,6 +114,8 @@ main(
 	check_every_code_point(0);
 	check_pager();
 	test_failures += test_more_erase();
+	test_failures += test_readline_redraw();
+	test_failures += test_pager_rows();
 	setenv("ZEDBSD_AMBIGUOUS_WIDE", "1", 1);
 	check_every_code_point(1);
 	unsetenv("ZEDBSD_AMBIGUOUS_WIDE");
@@ -203,7 +215,11 @@ check_every_code_point(
 	int width;
 	int print;
 	int cells;
+	unsigned zero;
+	unsigned two;
 
+	zero = 0;
+	two = 0;
 	for (value = 1U; value <= 0x110010U; value++) {
 		width = zed_wcwidth(value);
 		print = zed_iswprint(value) != 0;
@@ -213,6 +229,12 @@ check_every_code_point(
 		/* A character that does not print has no other width to compare. */
 		if (width < 0)
 			continue;
+
+		/* Counts the widths, to notice a table that lost or gained code points. */
+		if (width == 0)
+			zero++;
+		if (width == 2)
+			two++;
 
 		cells = test_terminal_width(value, ambiguous_wide);
 		if (cells != width)
@@ -226,6 +248,14 @@ check_every_code_point(
 		if ((int)columns != width || used != length)
 			test_fail("readline", value, (int)columns, width);
 	}
+
+	/* The Ambiguous setting moves characters between one column and two. */
+	if (ambiguous_wide)
+		return;
+	if (zero != EXPECTED_ZERO_WIDTH)
+		test_fail("count of no column", 0U, (int)zero, (int)EXPECTED_ZERO_WIDTH);
+	if (two != EXPECTED_TWO_WIDTH)
+		test_fail("count of two columns", 0U, (int)two, (int)EXPECTED_TWO_WIDTH);
 }
 
 /* The locale of single bytes: only ASCII prints. */

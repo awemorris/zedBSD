@@ -2,8 +2,8 @@
 # Builds the widths of characters for the host and runs
 # tests/libc-wcwidth-host-test.c against them: src/libc/wide.c (with the tables
 # of src/libc/columns.h), terminal's width.c, the line editor's char_width and
-# the pager's measure, over every code point; and types a line in more, drawn by
-# terminal's grid (screen.c).
+# the pager's measure, over every code point; changes lines in the line editor
+# and in more, drawn by terminal's grid (screen.c); and draws a row in the pager.
 #
 #   sh tests/libc-wcwidth-host-test.sh [WORKDIR]
 #
@@ -29,14 +29,14 @@ done
 $CC $CFLAGS $defs -c "$SRC/src/libc/wide.c" -o "$WORK/wide.o" || exit 2
 # The other parts use the host's headers.
 $CC $HOST -I"$SRC/userland/desktop/terminal" -c "$SRC/userland/desktop/terminal/width.c" -o "$WORK/width.o" || exit 2
-$CC $HOST -I"$SRC/userland/base/libedit" -c "$ROOT/tests/libc-wcwidth-host-readline.c" -o "$WORK/readline.o" || exit 2
-$CC $HOST -I"$SRC/userland/base/common" -Dwcwidth=zed_wcwidth -c "$SRC/userland/base/common/pager.c" -o "$WORK/pager.o" || exit 2
+$CC $HOST -I"$SRC/userland/base/common" -Dwcwidth=zed_wcwidth -c "$ROOT/tests/libc-wcwidth-host-pager.c" -o "$WORK/pager.o" || exit 2
 TERMINAL="-I$SRC/userland/desktop/terminal -I$ROOT/apps/keiland/include -I$ROOT/userland/desktop/libtruetype"
 for part in screen marks; do
 	$CC $HOST $TERMINAL -c "$SRC/userland/desktop/terminal/$part.c" -o "$WORK/$part.o" || exit 2
 done
 $CC $HOST -c "$SRC/userland/base/more/more-search.c" -o "$WORK/more-search.o" || exit 2
 $CC $HOST $TERMINAL -c "$ROOT/tests/libc-wcwidth-host-more.c" -o "$WORK/more.o" || exit 2
+$CC $HOST $TERMINAL -I"$SRC/userland/base/libedit" -c "$ROOT/tests/libc-wcwidth-host-readline.c" -o "$WORK/readline.o" || exit 2
 $CC $HOST -c "$ROOT/tests/libc-wcwidth-host-test.c" -o "$WORK/test.o" || exit 2
 $CC -no-pie "$WORK/test.o" "$WORK/wide.o" "$WORK/width.o" "$WORK/readline.o" "$WORK/pager.o" \
 	"$WORK/screen.o" "$WORK/marks.o" "$WORK/more-search.o" "$WORK/more.o" \
