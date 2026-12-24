@@ -106,9 +106,11 @@ static const char *const lines_goto_into_and_out_of_a_block[] = {
 static const char *const lines_statement_expression_values[] = {
 	"struct s { unsigned char c[48]; };\n",
 	"static int both(struct s a, struct s b) { return check(a.c, 48, 5) || check(b.c, 48, 6); }\n",
+	"static int pointers(const unsigned char *a, const unsigned char *b) { return check(a, 48, 5) || check(b, 48, 6); }\n",
 	"int main(void) {\n",
 	"	struct s v;\n",
 	"	if (both(({ struct s t; fill(t.c, 48, 5); t; }), ({ struct s u; fill(u.c, 48, 6); u; }))) return 1;\n",
+	"	if (pointers(({ struct s t; fill(t.c, 48, 5); t; }).c, ({ struct s u; fill(u.c, 48, 6); u; }).c)) return 4;\n",
 	"	v = ({ struct s t; fill(t.c, 48, 8); t; });\n",
 	"	{ unsigned char w[96]; fill(w, 96, 13); if (check(v.c, 48, 8) || check(w, 96, 13)) return 2; }\n",
 	"	{ int i = ({ struct s t; fill(t.c, 48, 9); ({ struct s q; fill(q.c, 48, 21); check(q.c, 48, 21) || check(t.c, 48, 9); }); }); if (i) return 3; }\n",
