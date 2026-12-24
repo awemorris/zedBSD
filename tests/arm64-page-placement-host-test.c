@@ -137,6 +137,7 @@ static void check_state(uint32_t first, uint32_t last);
 static hal_physaddr_t take_page(void);
 static void give(hal_physaddr_t block, size_t size);
 static void test_boot_order(void);
+static void test_rewind_across(void);
 static void test_random(const char *name, uint32_t first, uint32_t last, unsigned operations);
 static void test_random_machines(unsigned operations);
 static void test_fill(const char *name);
@@ -333,6 +334,7 @@ main(
 
 	/* Runs the cases; the first failure ends the program. */
 	test_boot_order();
+	test_rewind_across();
 	test_random_machines(operations);
 	test_fill_machines();
 	test_frames(300, 300, 1);
@@ -695,6 +697,49 @@ test_boot_order(void)
 
 	/* Succeeded: the order holds on both sides of the switch. */
 	printf("boot order: ok\n");
+}
+
+/* Shows that freeing a run across the GiB's end rewinds the search above it. */
+static void
+test_rewind_across(void)
+{
+	hal_physaddr_t run;
+	hal_physaddr_t block;
+	uint32_t page;
+	int error;
+
+	/* A machine with 2 MiB on each side of the GiB's end, filled to the last page. */
+	memset(&machine, 0, sizeof(machine));
+	machine_add(GIB - 2 * MIB, 4 * MIB);
+	machine_start(1);
+	for (;;) {
+		block = take_page();
+		if (block == 0)
+			break;
+	}
+
+	/* Makes a hole of 32 pages that lies half below the GiB's end and half above it. */
+	for (page = GIB_PAGE - 16U; page < GIB_PAGE + 16U; page++)
+		give((hal_physaddr_t)page * ARM64_PAGE_SIZE, ARM64_PAGE_SIZE);
+	error = hal_pmem_alloc(32U * ARM64_PAGE_SIZE, ARM64_PAGE_SIZE, &run);
+	if (error != HAL_OK || run != (hal_physaddr_t)(GIB_PAGE - 16U) * ARM64_PAGE_SIZE)
+		FAIL("the run across the GiB's end: error %d, 0x%llx", error, (unsigned long long)run);
+	model_take(run, 32U * ARM64_PAGE_SIZE);
+
+	/* A search that finds the machine full moves every search position past the run. */
+	block = take_page();
+	if (block != 0)
+		FAIL("a page came out of a full machine: 0x%llx", (unsigned long long)block);
+
+	/* Once the run is freed, the next page is the first one above the GiB, not the last one below it. */
+	give(run, 32U * ARM64_PAGE_SIZE);
+	check_state(GIB_PAGE - 512U, GIB_PAGE + 512U);
+	block = take_page();
+	if (block != GIB)
+		FAIL("after the run across the GiB's end: 0x%llx", (unsigned long long)block);
+
+	/* Succeeded: the pages above the GiB are used again. */
+	printf("rewind across the GiB's end: ok\n");
 }
 
 /* Compares random operations with the model on the machine built; [first, last) holds all of its free pages. */

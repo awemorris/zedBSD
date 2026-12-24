@@ -479,7 +479,7 @@ free_ram(
 	hal_physaddr_t *block,
 	size_t size)
 {
-	uint32_t first, count, i;
+	uint32_t first, count, i, high_first;
 	uint64_t state;
 
 	/* Rejects an empty or misaligned release. */
@@ -512,9 +512,14 @@ free_ram(
 	if (first < first_free_candidate)
 		first_free_candidate = first;
 
-	/* The search above the first GiB must revisit them too. */
-	if (first >= PMEM_HIGH_FIRST_PAGE && first < first_free_high_candidate)
-		first_free_high_candidate = first;
+	/* The search above the first GiB must revisit them too, also the upper pages of a run that starts below the GiB's end. */
+	if (first + count > PMEM_HIGH_FIRST_PAGE) {
+		high_first = first;
+		if (high_first < PMEM_HIGH_FIRST_PAGE)
+			high_first = PMEM_HIGH_FIRST_PAGE;
+		if (high_first < first_free_high_candidate)
+			first_free_high_candidate = high_first;
+	}
 
 	/* The search down the first GiB must revisit them as well. */
 	if (first < PMEM_HIGH_FIRST_PAGE && first + count > low_free_end)

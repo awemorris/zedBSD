@@ -88,5 +88,7 @@ mutate M11 's/(before the high RAM is mapped\. \*\/\n\tif \()error == HAL_ERR_NO
 mutate M12 's/\tlow_free_end = PMEM_HIGH_FIRST_PAGE;\n\thal_printf/\thal_printf/'
 # The end never goes down.
 mutate M13 's/\t\tlow_free_end = end;/\t\t(void)end;/'
+# Freeing a run that starts below the GiB's end leaves the search above it alone.
+mutate M14 's/first \+ count > PMEM_HIGH_FIRST_PAGE\)/first >= PMEM_HIGH_FIRST_PAGE)/'
 
 exit $survived
