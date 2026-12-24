@@ -1287,13 +1287,19 @@ images_kept_governed(
 {
 	const struct page_image *image;
 	uint64_t governed;
+	uint32_t hash;
 
-	/* No policy governs the document, or one did when the element's picture was taken. */
+	/* No policy governs the document, or the element took nothing before one did. */
 	governed = images_element_governed(page, element);
-	if (governed == 0 || element->image_watched != DOM_IMAGE_WATCHED)
+	if (governed == 0 || !element->image_watched || element->image_ungoverned == 0)
 		return governed;
 
-	/* The picture taken before; another location is judged. */
+	/* Another location than the one it took is judged. */
+	hash = images_index_hash(location, images_mode(element));
+	if (hash != element->image_ungoverned)
+		return governed;
+
+	/* The picture taken before. */
 	image = images_find(page, location, images_mode(element), images_element_origin(page, element), 0);
 	if (image != NULL)
 		return 0;
@@ -2506,6 +2512,7 @@ images_load(
 {
 	struct wb_buffer location;
 	struct page_image *known;
+	uint64_t governed;
 	float density;
 	int responsive;
 	int found;
@@ -2536,8 +2543,13 @@ images_load(
 	}
 
 	/* The location's image, fetched when it is new. */
+	governed = images_kept_governed(page, element, wb_buffer_string(&location));
 	error = images_fetch(page, wb_buffer_string(&location), images_mode(element), images_element_origin(page, element), bind_element_referrer_policy(element),
-	    images_element_window(page, element), images_element_window(page, element), images_kept_governed(page, element, wb_buffer_string(&location)), images_initiator(element), &known);
+	    images_element_window(page, element), images_element_window(page, element), governed, images_initiator(element), &known);
+
+	/* A source chosen again under no policy is what the element took last. */
+	if (error == 0 && governed == 0 && element->image_watched)
+		((struct dom_element *)element)->image_ungoverned = images_index_hash(wb_buffer_string(&location), images_mode(element));
 	wb_buffer_release(&location);
 	if (error != 0)
 		return error;
@@ -5392,11 +5404,12 @@ images_watch(
 	copy = strdup(location);
 	if (copy == NULL)
 		return ENOMEM;
+	element->image_watched = 1;
 
-	/* The element's mark tells whether a policy governed the picture. */
-	element->image_watched = DOM_IMAGE_WATCHED;
-	if (governed != 0)
-		element->image_watched = DOM_IMAGE_GOVERNED;
+	/* What it takes under no policy stays its own when one comes later. */
+	element->image_ungoverned = 0;
+	if (governed == 0)
+		element->image_ungoverned = images_index_hash(location, mode);
 
 	/* An element watched already waits for the new location instead. */
 	for (index = 0; index < page->image_watches.count; index++) {

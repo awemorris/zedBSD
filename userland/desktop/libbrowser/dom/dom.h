@@ -42,10 +42,6 @@
 /* The node went into its document's list of kept subtrees once (dom_keep_removed); a mark left after it was let go only keeps more. */
 #define DOM_NODE_KEPT 0x0020U
 
-/* What an element's image_watched says of its picture: watched, and whether an img-src policy governed its document when it was taken. */
-#define DOM_IMAGE_WATCHED	1
-#define DOM_IMAGE_GOVERNED	2
-
 /*
  * What a selector asked of an element's place among its siblings when the style engine matched it, recorded on
  * the element (never cleared, so a mark may be left that no selector needs any more): whether it is the first
@@ -573,11 +569,13 @@ struct dom_element {
 	struct vm_string *output_default;
 	/* A form whose entry list is being constructed submits nothing and builds no other list until it ends. */
 	int constructing_entry_list;
-	/*
-	 * An image's load is watched for its load or error event once its source is first seen (not again while a new one
-	 * waits to come near the viewport): 0 before, else a DOM_IMAGE_*.
-	 */
+	/* An image's load is watched for its load or error event once its source is first seen (not again while a new one waits to come near the viewport). */
 	int image_watched;
+	/*
+	 * The location (its hash, with the CORS mode) of the picture an <img> last took while no img-src policy governed its
+	 * document, which a policy that comes later leaves it; 0 for none, and once the element goes to another document.
+	 */
+	uint32_t image_ungoverned;
 	/* An <img> with loading=lazy that came into view once (or was told to load): it no longer waits for it. */
 	int image_lazy_released;
 	/* The document generation just after the element was last made to choose its picture again by a change around it (a picture's source or its own going in), so that one change does it once. */
