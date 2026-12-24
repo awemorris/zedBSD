@@ -70,6 +70,14 @@ static void check_headers(void);
 static void check_round_trips(void);
 static void compress_in_steps(const unsigned char *data, size_t length, int level, int window_bits, size_t step, struct output *output);
 static void check_inflated(const struct output *stream_bytes, int window_bits, const unsigned char *data, size_t length, const char *name);
+static int same_output(const struct output *first, const struct output *second);
+static void check_silent(z_streamp stream, int flush, size_t room, int expected, const char *name);
+static void fill_exactly(z_streamp stream, int level, int window_bits, int flush, const unsigned char *input, size_t length, size_t total, size_t first, struct output *output);
+static void check_exact_room(void);
+static void check_exact_room_stream(int level, int window_bits, int flush);
+static void check_exact_room_work(void);
+static void check_caller_loop(void);
+static void run_caller_loop(const unsigned char *data, size_t length, int flush, size_t step, struct output *output);
 
 int
 main(void)
@@ -81,6 +89,9 @@ main(void)
 	check_full_flush();
 	check_headers();
 	check_round_trips();
+	check_exact_room();
+	check_exact_room_work();
+	check_caller_loop();
 
 	printf("deflate-check: %lu checks, %lu failures\n", checks, failures);
 	if (failures != 0)
@@ -811,4 +822,414 @@ check_round_trips(void)
 		}
 		free(data);
 	}
+}
+
+/* Tells whether two outputs hold the same bytes. */
+static int
+same_output(
+	const struct output *first,
+	const struct output *second)
+{
+	int differs;
+
+	if (first->length != second->length)
+		return 0;
+	if (first->length == 0)
+		return 1;
+
+	/* The lengths agree, so the bytes decide. */
+	differs = memcmp(first->bytes, second->bytes, first->length);
+	if (differs != 0)
+		return 0;
+
+	/* Succeeded: the outputs are the same. */
+	return 1;
+}
+
+/*
+ * A call with no input that must write nothing: the room of at most 64 bytes
+ * stays as it was given, and the call reports the expected result.
+ */
+static void
+check_silent(
+	z_streamp stream,
+	int flush,
+	size_t room,
+	int expected,
+	const char *name)
+{
+	unsigned char out[64];
+	uLong total;
+	size_t at;
+	int result;
+	int untouched;
+
+	/* The call, into a buffer that shows any write. */
+	memset(out, GUARD_BYTE, sizeof(out));
+	total = stream->total_out;
+	stream->next_in = NULL;
+	stream->avail_in = 0;
+	stream->next_out = out;
+	stream->avail_out = (uInt)room;
+	result = deflate(stream, flush);
+
+	/* The result, and no output of any kind. */
+	check(result == expected, name, "result");
+	check(stream->next_out == out && stream->avail_out == (uInt)room && stream->total_out == total, name, "no output counted");
+	untouched = 1;
+	for (at = 0; at < sizeof(out); at++) {
+		if (out[at] != GUARD_BYTE)
+			untouched = 0;
+	}
+	check(untouched, name, "nothing written");
+	stream->next_out = NULL;
+}
+
+/*
+ * Sets a stream up and flushes the input into room that it uses up exactly:
+ * total bytes, in one call when first is 0, or else in a call with first bytes
+ * of room and one with the rest.
+ */
+static void
+fill_exactly(
+	z_streamp stream,
+	int level,
+	int window_bits,
+	int flush,
+	const unsigned char *input,
+	size_t length,
+	size_t total,
+	size_t first,
+	struct output *output)
+{
+	size_t taken;
+	int result;
+
+	/* A new stream for this flush. */
+	open_stream(stream, level, window_bits);
+
+	/* All in one call. */
+	if (first == 0) {
+		result = call(stream, flush, input, length, total, output);
+		check(result == Z_OK && stream->avail_out == 0, "exact", "filled");
+		return;
+	}
+
+	/* A call cut short, then one with room for just the rest; input not taken is given again. */
+	result = call(stream, flush, input, length, first, output);
+	check(result == Z_OK && stream->avail_out == 0, "exact", "cut");
+	taken = length - stream->avail_in;
+	result = call(stream, flush, input + taken, length - taken, total - first, output);
+	check(result == Z_OK && stream->avail_out == 0, "exact", "rest");
+}
+
+/* A flush that uses the room up exactly, over wrappers, levels and flushes. */
+static void
+check_exact_room(void)
+{
+	static const int levels[] = { 0, 1, 6, 9 };
+	static const int flushes[] = { Z_SYNC_FLUSH, Z_FULL_FLUSH };
+	size_t level_at;
+	size_t flush_at;
+	int window_bits;
+
+	/* The zlib wrapper and raw, at each level and with each flush. */
+	for (window_bits = 15; window_bits >= -15; window_bits -= 30) {
+		for (level_at = 0; level_at < sizeof(levels) / sizeof(levels[0]); level_at++) {
+			for (flush_at = 0; flush_at < sizeof(flushes) / sizeof(flushes[0]); flush_at++)
+				check_exact_room_stream(levels[level_at], window_bits, flushes[flush_at]);
+		}
+	}
+}
+
+/*
+ * One stream whose flush fills the room exactly: the next call succeeds and
+ * writes nothing, the one after it cannot be served, and the stream then ends
+ * with the same bytes as one that was never asked.
+ */
+static void
+check_exact_room_stream(
+	int level,
+	int window_bits,
+	int flush)
+{
+	static const int after_sync[] = { Z_SYNC_FLUSH, Z_PARTIAL_FLUSH, Z_BLOCK, Z_TREES, Z_NO_FLUSH };
+	static const int after_full[] = { Z_SYNC_FLUSH, Z_FULL_FLUSH, Z_NO_FLUSH };
+	const unsigned char *text;
+	const unsigned char *more;
+	z_stream stream;
+	struct output reference;
+	struct output out;
+	const int *asked;
+	size_t asked_count;
+	size_t asked_at;
+	size_t firsts[3];
+	size_t first_at;
+	size_t filled;
+	int between;
+	int result;
+	int same;
+	char name[64];
+
+	/* The input flushed, the input that follows it, and the name of this case. */
+	text = (const unsigned char *)"abcabcabcabcabc";
+	more = (const unsigned char *)"xyzxyzabcabcxyz";
+	snprintf(name, sizeof(name), "exact level %d window %d flush %d", level, window_bits, flush);
+
+	/* The stream with room to spare, which gives the length of the flush. */
+	memset(&reference, 0, sizeof(reference));
+	open_stream(&stream, level, window_bits);
+	result = call(&stream, flush, text, 15, 1000, &reference);
+	check(result == Z_OK && is_marker(&reference), name, "reference flush");
+	filled = reference.length;
+	result = call(&stream, Z_FINISH, more, 15, 1000, &reference);
+	check(result == Z_STREAM_END, name, "reference end");
+	deflateEnd(&stream);
+
+	/*
+	 * The room filled in one call and in two, then asked at once, after a call
+	 * without room, and after a refused call.
+	 */
+	firsts[0] = 0;
+	firsts[1] = 1;
+	firsts[2] = filled - 1;
+	for (first_at = 0; first_at < 3; first_at++) {
+		for (between = 0; between < 3; between++) {
+			memset(&out, 0, sizeof(out));
+			fill_exactly(&stream, level, window_bits, flush, text, 15, filled, firsts[first_at], &out);
+			if (between == 1)
+				check_silent(&stream, flush, 0, Z_BUF_ERROR, name);
+			else if (between == 2)
+				check_silent(&stream, 7, 64, Z_STREAM_ERROR, name);
+			check_silent(&stream, flush, 64, Z_OK, name);
+			check_silent(&stream, flush, 64, Z_BUF_ERROR, name);
+
+			/* The rest of the stream is not changed by the extra calls. */
+			result = call(&stream, Z_FINISH, more, 15, 1000, &out);
+			same = same_output(&out, &reference);
+			check(result == Z_STREAM_END && same, name, "same stream");
+			deflateEnd(&stream);
+			free(out.bytes);
+		}
+	}
+
+	/* Every flush no stronger than the one written may ask. */
+	asked = after_sync;
+	asked_count = sizeof(after_sync) / sizeof(after_sync[0]);
+	if (flush == Z_FULL_FLUSH) {
+		asked = after_full;
+		asked_count = sizeof(after_full) / sizeof(after_full[0]);
+	}
+	for (asked_at = 0; asked_at < asked_count; asked_at++) {
+		memset(&out, 0, sizeof(out));
+		fill_exactly(&stream, level, window_bits, flush, text, 15, filled, 0, &out);
+		check_silent(&stream, asked[asked_at], 64, Z_OK, name);
+		check_silent(&stream, asked[asked_at], 64, Z_BUF_ERROR, name);
+		deflateEnd(&stream);
+		free(out.bytes);
+	}
+	free(reference.bytes);
+}
+
+/*
+ * The rows where the call after a filled room has work to do, and the rows
+ * where the room is filled by the header alone or by a block with no flush.
+ */
+static void
+check_exact_room_work(void)
+{
+	static const unsigned char full_marker[5] = { 0x00, 0x00, 0x00, 0xff, 0xff };
+	const unsigned char *text;
+	const unsigned char *more;
+	z_stream stream;
+	struct output reference;
+	struct output out;
+	unsigned char *data;
+	size_t length;
+	size_t filled;
+	int result;
+	int differs;
+	int same;
+
+	/* The input flushed, and the input that follows it. */
+	text = (const unsigned char *)"abcabcabcabcabc";
+	more = (const unsigned char *)"xyzxyzabcabcxyz";
+
+	/* A full flush after a filled sync flush writes its marker; the record of the room is gone. */
+	memset(&reference, 0, sizeof(reference));
+	open_stream(&stream, 6, 15);
+	result = call(&stream, Z_SYNC_FLUSH, text, 15, 1000, &reference);
+	check(result == Z_OK && is_marker(&reference), "filled then full", "reference");
+	filled = reference.length;
+	deflateEnd(&stream);
+	memset(&out, 0, sizeof(out));
+	fill_exactly(&stream, 6, 15, Z_SYNC_FLUSH, text, 15, filled, 0, &out);
+	result = call(&stream, Z_FULL_FLUSH, NULL, 0, 100, &out);
+	check(result == Z_OK && out.length == filled + 5, "filled then full", "marker length");
+	differs = 1;
+	if (out.length == filled + 5)
+		differs = memcmp(out.bytes + filled, full_marker, 5);
+	check(differs == 0, "filled then full", "marker bytes");
+	check_silent(&stream, Z_FULL_FLUSH, 64, Z_BUF_ERROR, "filled then full");
+	deflateEnd(&stream);
+	free(out.bytes);
+
+	/* New input after a filled sync flush makes a new block and marker. */
+	reference.length = 0;
+	open_stream(&stream, 6, 15);
+	result = call(&stream, Z_SYNC_FLUSH, text, 15, 1000, &reference);
+	check(result == Z_OK && reference.length == filled, "filled then input", "reference flush");
+	result = call(&stream, Z_SYNC_FLUSH, more, 15, 1000, &reference);
+	check(result == Z_OK && is_marker(&reference) && reference.length > filled, "filled then input", "reference input");
+	deflateEnd(&stream);
+	memset(&out, 0, sizeof(out));
+	fill_exactly(&stream, 6, 15, Z_SYNC_FLUSH, text, 15, filled, 0, &out);
+	result = call(&stream, Z_SYNC_FLUSH, more, 15, 1000, &out);
+	same = same_output(&out, &reference);
+	check(result == Z_OK && same && is_marker(&out), "filled then input", "block and marker");
+	check_silent(&stream, Z_SYNC_FLUSH, 64, Z_BUF_ERROR, "filled then input");
+	deflateEnd(&stream);
+	free(out.bytes);
+	free(reference.bytes);
+
+	/* The header alone fills two bytes of room. */
+	memset(&out, 0, sizeof(out));
+	open_stream(&stream, 6, 15);
+	result = call(&stream, Z_NO_FLUSH, NULL, 0, 2, &out);
+	check(result == Z_OK && out.length == 2 && out.bytes[0] == 0x78 && out.bytes[1] == 0x9c, "header filled", "header");
+	check_silent(&stream, Z_NO_FLUSH, 64, Z_OK, "header filled");
+	check_silent(&stream, Z_NO_FLUSH, 64, Z_BUF_ERROR, "header filled");
+	deflateEnd(&stream);
+	free(out.bytes);
+
+	/* With no flush, a block of 16384 literals of random bytes fills the room. */
+	data = make_data(DATA_RANDOM, &length);
+	length = 20000;
+	memset(&reference, 0, sizeof(reference));
+	open_stream(&stream, 6, 15);
+	result = call(&stream, Z_NO_FLUSH, data, length, ROOM, &reference);
+	check(result == Z_OK && stream.avail_in == 0 && reference.length > 16384, "block filled", "a block is written");
+	filled = reference.length;
+	deflateEnd(&stream);
+	memset(&out, 0, sizeof(out));
+	open_stream(&stream, 6, 15);
+	result = call(&stream, Z_NO_FLUSH, data, length, filled, &out);
+	same = same_output(&out, &reference);
+	check(result == Z_OK && stream.avail_out == 0 && stream.avail_in == 0 && same, "block filled", "filled");
+	check_silent(&stream, Z_NO_FLUSH, 64, Z_OK, "block filled");
+	check_silent(&stream, Z_NO_FLUSH, 64, Z_BUF_ERROR, "block filled");
+	deflateEnd(&stream);
+	free(out.bytes);
+	free(reference.bytes);
+	free(data);
+}
+
+/*
+ * The usual caller: it calls again with more room, and the same flush, while
+ * the room comes back used up.  Every return in that loop is Z_OK (the last
+ * one of Z_FINISH is Z_STREAM_END), and the bytes do not depend on the room.
+ */
+static void
+check_caller_loop(void)
+{
+	static const int flushes[] = { Z_NO_FLUSH, Z_SYNC_FLUSH, Z_FULL_FLUSH, Z_FINISH };
+	struct output whole;
+	struct output pieces;
+	unsigned char *data;
+	size_t length;
+	size_t at;
+	size_t step;
+	size_t divisor;
+	int same;
+
+	/* Random bytes, so that blocks are written even with no flush. */
+	data = make_data(DATA_RANDOM, &length);
+	length = 40000;
+
+	/* Each flush the loop is used with. */
+	for (at = 0; at < sizeof(flushes) / sizeof(flushes[0]); at++) {
+		/* With all the room. */
+		run_caller_loop(data, length, flushes[at], ROOM, &whole);
+
+		/* Rooms of 1 to 64 bytes. */
+		for (step = 1; step <= 64; step++) {
+			run_caller_loop(data, length, flushes[at], step, &pieces);
+			same = same_output(&pieces, &whole);
+			check(same, "caller loop", "same output");
+			free(pieces.bytes);
+		}
+
+		/* Rooms that divide the whole length, so that the last one is filled exactly. */
+		for (divisor = 1; divisor <= whole.length; divisor++) {
+			if (whole.length % divisor != 0 || divisor <= 64)
+				continue;
+			run_caller_loop(data, length, flushes[at], divisor, &pieces);
+			same = same_output(&pieces, &whole);
+			check(same, "caller loop", "same output of a divisor");
+			free(pieces.bytes);
+		}
+		free(whole.bytes);
+	}
+	free(data);
+}
+
+/* Runs one stream the way the usual caller does, with rooms of one size. */
+static void
+run_caller_loop(
+	const unsigned char *data,
+	size_t length,
+	int flush,
+	size_t step,
+	struct output *output)
+{
+	z_stream stream;
+	unsigned char *out;
+	size_t at;
+	int result;
+	int expected;
+	int guard;
+	int good;
+
+	/* A new stream over the whole input, which it takes as it has room. */
+	memset(output, 0, sizeof(*output));
+	open_stream(&stream, 6, 15);
+	stream.next_in = data;
+	stream.avail_in = (uInt)length;
+	guard = 1;
+	good = 1;
+
+	/* Call after call until the loop of the usual caller ends. */
+	for (;;) {
+		/* A room of exactly the step, with guard bytes after it. */
+		out = allocate(step + GUARD);
+		memset(out + step, GUARD_BYTE, GUARD);
+		stream.next_out = out;
+		stream.avail_out = (uInt)step;
+		result = deflate(&stream, flush);
+		append(output, out, step - stream.avail_out);
+		for (at = 0; at < GUARD; at++) {
+			if (out[step + at] != GUARD_BYTE)
+				guard = 0;
+		}
+		free(out);
+
+		/* The loop ends with the stream, or with room left over. */
+		if (result == Z_STREAM_END)
+			break;
+		if (result != Z_OK) {
+			good = 0;
+			break;
+		}
+		if (stream.avail_out != 0)
+			break;
+	}
+
+	/* Only Z_FINISH ends the stream. */
+	expected = Z_OK;
+	if (flush == Z_FINISH)
+		expected = Z_STREAM_END;
+	check(good && result == expected, "caller loop", "results");
+	check(guard, "caller loop", "guard bytes");
+	stream.next_out = NULL;
+	deflateEnd(&stream);
 }

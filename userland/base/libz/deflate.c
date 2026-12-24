@@ -156,13 +156,15 @@ struct deflate_bits {
  * output waits in bits.data, of which pending_given bytes have been handed
  * out.  check is the Adler-32 of the input taken, flush_done the flush
  * whose marker is the last thing written with no input taken since (0 if
- * none).
+ * none).  room_filled tells that the last call returned Z_OK with no room
+ * left, so the caller may ask once more whether output is left.
  */
 struct deflate_state {
 	int wrapped;
 	int level;
 	int status;
 	int flush_done;
+	int room_filled;
 	unsigned chain_max;
 	uLong check;
 	struct deflate_bits bits;
@@ -355,6 +357,9 @@ deflateInit2_(
  * avail_out is 0), Z_BUF_ERROR when nothing could be done (no room for
  * output, or no input and nothing new to flush), Z_STREAM_ERROR for a stream
  * that was not set up, a flush that is not one or input after Z_FINISH.
+ * A call that returns Z_OK with avail_out at 0 may have left output waiting;
+ * the next call then returns Z_OK even when nothing was left, and writes
+ * nothing.
  */
 int
 deflate(
@@ -362,6 +367,7 @@ deflate(
 	int flush)
 {
 	struct deflate_state *state;
+	int was_filled;
 	int error;
 
 	/* Refuses calls that cannot be served, changing nothing. */
@@ -409,15 +415,29 @@ deflate(
 
 	/*
 	 * Nothing new: no output waiting, no input, and a flush no stronger than
-	 * the one already written.  A call that stopped for lack of room left
-	 * output waiting, so the same flush again continues it.  Once a marker is
-	 * in the output flush_done remembers it, until new input is taken.
+	 * the one already written.  A call that stopped with output waiting does
+	 * not end here, so the same flush again continues it.  The flush of an
+	 * earlier call is not kept: what is remembered is the marker written
+	 * (flush_done, until new input is taken, so it is not written twice) and
+	 * the room used up (room_filled).  When the last byte of the work met the
+	 * end of the room, the caller saw only that no room was left, and calling
+	 * again is its way to learn that nothing waits: that one call succeeds
+	 * and writes nothing.  The record is for this call alone, so it is read
+	 * and cleared here.
 	 */
+	was_filled = state->room_filled;
+	state->room_filled = 0;
 	if (state->bits.length == 0 &&
 	    strm->avail_in == 0 &&
 	    flush != Z_FINISH &&
-	    flush <= state->flush_done)
+	    flush <= state->flush_done) {
+		/* Tells the caller who asks after filling the room that nothing is left. */
+		if (was_filled)
+			return Z_OK;
+
+		/* Nothing could be done. */
 		return Z_BUF_ERROR;
+	}
 
 	/* Compresses and hands out as far as the input and the room allow. */
 	error = deflate_work(strm, state, flush);
@@ -427,6 +447,13 @@ deflate(
 	/* The end of the stream has all been handed out. */
 	if (state->status == DEFLATE_STATUS_FINISHED && state->bits.length == 0)
 		return Z_STREAM_END;
+
+	/*
+	 * With no room left the caller cannot tell whether output waits, so its
+	 * next call is not refused even when nothing does.
+	 */
+	if (strm->avail_out == 0)
+		state->room_filled = 1;
 
 	/* Succeeded: the call made progress. */
 	return Z_OK;
