@@ -26,8 +26,16 @@
  * grow (object_grow_slots, object_grow_elements), a native object's own
  * operations and the maker of a lazy value.  The common ways through the
  * functions meet none of these and pin nothing: they read the slots they were
- * given, or pin on the way that may collect.  A shape and a key never move,
- * and making one does not move an object.
+ * given, or pin on the way that may collect.
+ *
+ * Making a cell that never moves (a shape, a symbol, an atom) moves no cell
+ * that C code holds by its address.  That is the heap's to keep, whichever way
+ * it does (it starts no collection there, or leaves what the C stack holds
+ * where it is), and the functions here rely on it that hold an object or a
+ * value over the making of a shape, a symbol or a key with no pin:
+ * vm_symbol_create, object_reshape, object_mark_deleted, vm_object_order_keys,
+ * vm_object_map_attributes, vm_object_add_lazy_accessors (before its pin) and
+ * those that call object_reshape.
  */
 
 #define VM_SLOT_API 1
@@ -328,6 +336,8 @@ vm_object_new(
 	error = vm_object_init(heap, object, vm_object_of(parent));
 	if (error != 0)
 		goto cleanup;
+
+	/* Only a whole object is given to the caller. */
 	*result = vm_value_cell(object);
 
 cleanup:
@@ -545,7 +555,7 @@ vm_symbol_create(
 {
 	struct vm_symbol *symbol;
 
-	/* The cell, which never moves; making one moves nothing either. */
+	/* The cell; the description, which nothing pins, relies on the making of a cell that never moves to move nothing. */
 	symbol = vm_heap_alloc(heap, &vm_symbol_type, sizeof(*symbol));
 	if (symbol == NULL)
 		return NULL;
@@ -571,20 +581,31 @@ vm_accessor_new(
 {
 	struct vm_accessor *accessor;
 	size_t mark;
+	int error;
 
 	/* The two functions are read after the allocation, which may collect. */
 	mark = vm_pin_enter(heap);
 	vm_pin_argument(heap, &getter);
 	vm_pin_argument(heap, &setter);
-	accessor = vm_heap_alloc(heap, &vm_accessor_type, sizeof(*accessor));
-	vm_pin_leave(heap, mark);
-	if (accessor == NULL)
-		return ENOMEM;
 
-	/* The pair holds them now. */
+	/* The cell. */
+	error = 0;
+	accessor = vm_heap_alloc(heap, &vm_accessor_type, sizeof(*accessor));
+	if (accessor == NULL) {
+		error = ENOMEM;
+		goto cleanup;
+	}
+
+	/* The pair, with the two functions where they are now. */
 	accessor->getter = getter;
 	accessor->setter = setter;
 	*result = vm_value_cell(accessor);
+
+cleanup:
+	/* The pair holds the two functions now: nothing reads them after this. */
+	vm_pin_leave(heap, mark);
+	if (error != 0)
+		return error;
 
 	/* Succeeded: the caller has the pair. */
 	return 0;
@@ -655,10 +676,11 @@ vm_property_own_attributes(
 	owner = vm_object_of(*object);
 	if (owner->native_operations != NULL && owner->native_operations->get_own != NULL) {
 		found = owner->native_operations->get_own(owner, key, &property);
-		if (found != 0) {
-			if (found > 0)
-				*attributes = property.attributes;
+		if (found < 0)
 			return found;
+		if (found > 0) {
+			*attributes = property.attributes;
+			return 1;
 		}
 
 		/* It may have made objects before it found nothing. */
@@ -738,6 +760,7 @@ object_lazy_settle(
 	vm_value value;
 	size_t mark;
 	int is_accessor;
+	int is_global;
 	int is_made;
 	int is_cell;
 	int error;
@@ -748,7 +771,8 @@ object_lazy_settle(
 	realm = (struct vm_realm *)vm_value_as_cell(object->internal);
 	is_accessor = (property->attributes & VM_PROPERTY_ACCESSOR) != 0U;
 	owner = vm_value_cell(object);
-	if (!is_accessor && !vm_same_object(vm_value_cell(realm->global), owner))
+	is_global = vm_same_object(vm_value_cell(realm->global), owner);
+	if (!is_accessor && !is_global)
 		return EINVAL;
 	number = vm_value_lazy_number(*property->value);
 
@@ -909,8 +933,10 @@ vm_property_find(
 			if (found < 0)
 				return found;
 
-			/* It may have made objects, but changes no prototype: the chain from the object's slot is as it was. */
+			/* It may have made objects, but changes no prototype: the chain from the object's slot is as it was, and one that is shorter now ends the walk. */
 			holder = object_chain_at(object, depth);
+			if (holder == NULL)
+				return -EINVAL;
 			if (found > 0) {
 				property->holder = holder;
 				return 1;
@@ -941,7 +967,13 @@ vm_property_find(
 	return 0;
 }
 
-/* Finds the object that is depth prototypes up from an object, whose chain is at least that long. */
+/*
+ * Finds the object that is depth prototypes up from an object; NULL when the
+ * chain is shorter than that.  It walks from the object again, O(depth): the
+ * lookup asks for it once for each native object of the chain, so a chain of
+ * many native objects would cost the square of its length.  The chains there
+ * are have a few objects, one or two of them native.
+ */
 static struct vm_object *
 object_chain_at(
 	const vm_value *object,
@@ -949,14 +981,14 @@ object_chain_at(
 {
 	struct vm_object *holder;
 
-	/* One prototype for each step. */
+	/* One prototype for each step, as far as there is one. */
 	holder = vm_object_of(*object);
-	while (depth != 0U) {
+	while (depth != 0U && holder != NULL) {
 		holder = holder->prototype;
 		depth--;
 	}
 
-	/* Reports the object there. */
+	/* Reports the object there, or that there is none. */
 	return holder;
 }
 
@@ -1165,6 +1197,7 @@ vm_object_set(
 	uint32_t attributes;
 	size_t mark;
 	int found;
+	int is_own;
 	int error;
 	int handled;
 
@@ -1176,6 +1209,8 @@ vm_object_set(
 	owner = vm_value_cell(object);
 	vm_pin_argument(heap, &owner);
 	vm_pin_argument(heap, &value);
+
+	/* A native object's own definition comes first. */
 	error = 0;
 	if (object->native_operations != NULL && object->native_operations->define != NULL) {
 		/* Native assignment may reject unsupported virtual keys before ordinary storage is created. */
@@ -1204,11 +1239,15 @@ vm_object_set(
 		goto cleanup;
 
 	/* An own data property takes the value in place (an array's length by its rules). */
-	if (found && vm_same_object(vm_value_cell(property.holder), owner)) {
+	is_own = 0;
+	if (found)
+		is_own = vm_same_object(vm_value_cell(property.holder), owner);
+	if (is_own) {
 		attributes = property.attributes;
 	} else {
 		/* Otherwise a new own property; an object that takes none refuses. */
-		if ((vm_object_of(owner)->flags & VM_OBJECT_NOT_EXTENSIBLE) != 0U)
+		object = vm_object_of(owner);
+		if ((object->flags & VM_OBJECT_NOT_EXTENSIBLE) != 0U)
 			goto cleanup;
 		attributes = VM_PROPERTY_DEFAULT;
 	}
@@ -1973,6 +2012,7 @@ object_grow_slots(
 	uint32_t capacity;
 	uint32_t index;
 
+	/* Only the build of the test of moving collects here, and reads the heap. */
 	UNUSED_PARAMETER(heap);
 
 	/* Room enough already. */
@@ -2022,7 +2062,13 @@ vm_object_add_shaped(
 	size_t mark;
 	int error;
 
-	/* Room for the slot, which may collect; the usual slot is there already, and nothing is pinned for it. */
+	/*
+	 * Room for the slot, which may collect; the usual slot is there already,
+	 * and nothing is pinned for it.  The two variables whose addresses are
+	 * taken are used inside this branch only, so that the object and the value
+	 * need no memory on the usual way: they go in before the call and come out
+	 * after it, before the pins are taken off.
+	 */
 	if (slot >= object->slot_capacity) {
 		mark = vm_pin_enter(heap);
 		owner = vm_value_cell(object);
@@ -2061,6 +2107,7 @@ object_grow_elements(
 	uint32_t capacity;
 	uint32_t item;
 
+	/* Only the build of the test of moving collects here, and reads the heap. */
 	UNUSED_PARAMETER(heap);
 
 	/* Room enough already. */
@@ -2175,7 +2222,7 @@ object_reshape(
 	/* Fills them from the shape. */
 	vm_shape_keys(object->shape, keys, old_slots, old_attributes);
 
-	/* The new path from the root, each value moving to its new slot (making a shape moves no object). */
+	/* The new path from the root, each value moving to its new slot (the object, which nothing pins, relies on the making of a shape, which never moves, to move nothing). */
 	error = 0;
 	shape = vm_shape_root(heap);
 	if (shape == NULL)
@@ -2236,7 +2283,7 @@ object_mark_deleted(
 {
 	struct vm_shape *shape;
 
-	/* The shape without the key; without memory the object stays as it was (making a shape moves no object). */
+	/* The shape without the key; without memory the object stays as it was (the object, which nothing pins, relies on the making of a shape, which never moves, to move nothing). */
 	shape = vm_shape_delete(heap, object->shape, key);
 	if (shape == NULL)
 		return ENOMEM;
@@ -2284,9 +2331,10 @@ object_pack_slots(
  * object ordered the same way, so the objects share it.
  *
  * A fill value must be no cell (a lazy value, or empty): it is stored with
- * no write barrier.  Only named keys of an object that is no array: an array
- * index (which belongs in the elements) or an array (whose first slot is its
- * length) is refused with EINVAL.  The slots are made anew with the allocator
+ * no write barrier, from a list the collector does not know; a cell is refused
+ * with EINVAL.  Only named keys of an object that is no array: an array index
+ * (which belongs in the elements) or an array (whose first slot is its length)
+ * is refused with EINVAL too.  The slots are made anew with the allocator
  * object_grow_slots uses, and replace the old ones only once all is made, so
  * ENOMEM leaves the object as it was.  O(N) in the object's properties and
  * the keys given.
@@ -2307,7 +2355,7 @@ vm_object_order_keys(
 	uint32_t *old_attributes;
 	uint32_t *sources;
 	uint8_t *placed;
-	vm_value *values;
+	uint32_t *fills;
 	vm_value *slots;
 	uint32_t old_count;
 	uint32_t capacity;
@@ -2317,14 +2365,22 @@ vm_object_order_keys(
 	uint32_t found_attributes;
 	size_t mark;
 	int is_index;
+	int is_cell;
 	int error;
 
-	/* Named keys only, of an object whose slots hold only named properties. */
+	/*
+	 * Named keys only, of an object whose slots hold only named properties.
+	 * What fills one is no cell, so that the caller's array, which is no slot,
+	 * reads the same after a collection.
+	 */
 	if ((object->flags & VM_OBJECT_ARRAY) != 0U || object->kind == VM_KIND_ARRAY)
 		return EINVAL;
 	for (index = 0; index < count; index++) {
 		is_index = vm_key_array_index(keys[index], &slot);
 		if (is_index)
+			return EINVAL;
+		is_cell = vm_value_is_cell(fill[index]);
+		if (is_cell)
 			return EINVAL;
 	}
 
@@ -2343,16 +2399,16 @@ vm_object_order_keys(
 	old_attributes = calloc(old_count + 1U, sizeof(*old_attributes));
 	placed = calloc(old_count + 1U, sizeof(*placed));
 	sources = calloc(capacity, sizeof(*sources));
-	values = calloc(capacity, sizeof(*values));
+	fills = calloc(capacity, sizeof(*fills));
 	slots = NULL;
 	error = 0;
-	if (old_keys == NULL || old_slots == NULL || old_attributes == NULL || placed == NULL || sources == NULL || values == NULL) {
+	if (old_keys == NULL || old_slots == NULL || old_attributes == NULL || placed == NULL || sources == NULL || fills == NULL) {
 		error = ENOMEM;
 		goto out;
 	}
 	vm_shape_keys(object->shape, old_keys, old_slots, old_attributes);
 
-	/* The keys given, each where it is or new; a value is noted by its old slot (UINT32_MAX: the fill). */
+	/* The keys given, each where it is or new; a value is noted by its old slot, or as UINT32_MAX, which is no slot's number, and its place in the fill.  The object, which nothing pins, relies on the making of a shape, which never moves, to move nothing. */
 	shape = vm_shape_root(heap);
 	if (shape == NULL)
 		error = ENOMEM;
@@ -2371,7 +2427,7 @@ vm_object_order_keys(
 				continue;
 			shape = vm_shape_add(heap, shape, keys[index], attributes[index]);
 			sources[kept] = UINT32_MAX;
-			values[kept] = fill[index];
+			fills[kept] = index;
 		}
 		if (shape == NULL) {
 			error = ENOMEM;
@@ -2409,7 +2465,7 @@ vm_object_order_keys(
 	/* The values, read once nothing more is made (a collection may have moved them). */
 	if (error == 0) {
 		for (index = 0; index < kept; index++)
-			slots[index] = sources[index] == UINT32_MAX ? values[index] : object->slots[sources[index]];
+			slots[index] = sources[index] == UINT32_MAX ? fill[fills[index]] : object->slots[sources[index]];
 		slots[kept] = VM_VALUE_EMPTY;
 		free(object->slots);
 		object->slots = slots;
@@ -2426,7 +2482,7 @@ out:
 	free(old_attributes);
 	free(placed);
 	free(sources);
-	free(values);
+	free(fills);
 	return error;
 }
 

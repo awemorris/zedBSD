@@ -788,8 +788,23 @@ struct vm_descriptor {
  * Get-own may mark a named property VM_PROPERTY_NAMED, which assignment skips.
  * Define/delete may leave handled false for ordinary fallback; own keys append
  * a prefix whose ordering is native policy. Callbacks run no user script, except a define given a realm, whose conversion of the value may.
- * They may make objects, and values made later, and so collect: what called one takes the object out of its slot again. The key never moves (an atom, a symbol or a number).
- * Get-own changes no object's prototype, so that a lookup finds its place on the prototype chain again after it.
+ * The key never moves (an atom, a symbol or a number).
+ *
+ * What each may do to the values its caller holds:
+ * - get_own may make objects and strings, and values made later, and so
+ *   collect: its caller takes the object out of its slot again, whether the
+ *   property was found or not.  It changes no object's prototype, so that a
+ *   lookup finds its place on the prototype chain again after it.  It writes
+ *   temporary last: nothing it calls after that may collect.
+ * - own_keys may make strings and objects (the names it lists, the collection
+ *   it lists them from), and so collect.
+ * - define may make strings and objects, with a realm or without, and so
+ *   collect.
+ * - delete may make strings and objects as it looks whether there is such a
+ *   property, and may tell the window that owns a storage area of the change,
+ *   and so collect.
+ * - prevent_extensions says whether it is allowed, and nothing else: it makes
+ *   nothing and never collects, so its caller goes on with the pointer it has.
  */
 struct vm_native_operations {
 	int (*get_own)(struct vm_object *object, vm_value key, struct vm_property *property);
@@ -1412,11 +1427,17 @@ int vm_object_lookup_ends(const struct vm_object *object, vm_value key, int *end
  * its fill value and attributes (fill VM_VALUE_EMPTY: only moved when it is
  * there).  A fill value must be no cell (a lazy value, or empty).  Only
  * named keys of an object that is no array (EINVAL for an array index or an
- * array, whose elements and length the order does not cover).  0, or
- * EINVAL or ENOMEM with the object as it was.
+ * array, whose elements and length the order does not cover, and for a fill
+ * that is a cell).  0, or EINVAL or ENOMEM with the object as it was.  It may
+ * collect: the caller's pointer to the object is stale after it.
  */
 int vm_object_order_keys(struct vm_heap *heap, struct vm_object *object, const vm_value *keys, const vm_value *fill, const uint32_t *attributes, uint32_t count);
-/* Adds a property for which the caller has the shape that names it and its slot: room for the slot, then the value and the shape.  ENOMEM leaves the object as it was. */
+/*
+ * Adds a property for which the caller has the shape that names it and its
+ * slot: room for the slot, then the value and the shape.  ENOMEM leaves the
+ * object as it was.  It may collect: the caller's pointer to the object is
+ * stale after it, and so is the value the caller gave.
+ */
 int vm_object_add_shaped(struct vm_heap *heap, struct vm_object *object, struct vm_shape *shape, uint32_t slot, vm_value value);
 /* Gives a property's new attributes (vm_object_map_attributes), from its key and its attributes now. */
 typedef uint32_t (*vm_attribute_map)(void *context, vm_value key, uint32_t attributes);
@@ -1444,9 +1465,16 @@ typedef int (*vm_lazy_key)(struct vm_heap *heap, void *context, uint32_t index, 
  * and attributes are the same every time.  More tables of the same realm may
  * be added one after another, whose numbers do not overlap: the first gives
  * the object's internal value the realm.  The caller holds the object and the
- * realm.  0, or EINVAL or ENOMEM with the object as it was.
+ * realm.  0, or EINVAL or ENOMEM with the object as it was.  It may collect:
+ * the caller's pointer to the object is stale after it.
  */
 int vm_object_add_lazy_accessors(struct vm_heap *heap, struct vm_object *object, struct vm_realm *realm, uint32_t first, uint32_t count, vm_lazy_key name, void *context, uint32_t attributes);
+/*
+ * These four and vm_object_own_keys may collect, whether they succeed or fail:
+ * the caller's pointer to the object is stale after them, and so is a value it
+ * gave.  vm_array_move_dense collects only as the elements become more, which
+ * its caller cannot tell.
+ */
 int vm_object_set(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, int *done);
 int vm_object_delete(struct vm_heap *heap, struct vm_object *object, vm_value key, int *deleted);
 /* Moves elements of a dense array in one step when the generic per-index move would be plain own data access; *moved says whether it did. */
@@ -1454,6 +1482,7 @@ int vm_array_move_dense(struct vm_heap *heap, struct vm_object *array, uint32_t 
 /* EPERM reports a fixed-index shrink refusal after higher deletions and length restoration to the failed index plus one. */
 int vm_array_set_length(struct vm_heap *heap, struct vm_object *array, uint32_t length);
 int vm_object_own_keys(struct vm_heap *heap, struct vm_object *object, struct wb_vector *keys);
+/* Refuses every later new own property of the object, unless its native operations do not allow that; it never collects, so the caller's pointer stays good. */
 int vm_object_prevent_extensions(struct vm_object *object, int *done);
 void vm_object_trace(struct vm_heap *heap, struct vm_cell *cell);
 uint32_t vm_object_identity(struct vm_heap *heap, struct vm_object *object);

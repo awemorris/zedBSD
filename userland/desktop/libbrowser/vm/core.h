@@ -106,7 +106,8 @@ int vm_property_define(struct vm_realm *realm, const vm_value *object, vm_key ke
  * Puts an own property with its attributes (VM_PROPERTY_*) on an object,
  * which calls nothing of the script's.  It throws nothing either: a new
  * property of an object that takes none is EPERM, and an array's length that
- * is no length is EINVAL.
+ * is no length is EINVAL.  The slot object holds an object, never
+ * VM_VALUE_EMPTY or a value of another kind: that is not looked at.
  */
 int vm_property_put_own(struct vm_heap *heap, const vm_value *object, vm_key key, const vm_value *value, uint32_t attributes);
 
@@ -119,10 +120,21 @@ int vm_property_put_own(struct vm_heap *heap, const vm_value *object, vm_key key
  * (VM_VALUE_LAZY_TAG) is made before it is given, for which the engine may run
  * its own built-ins written in the language.  What they put in property
  * is where the object and the value are then, and is good until the next call
- * that may collect; a virtual property's value is in property itself, which is
- * not pinned.  Neither the native object nor the maker runs a script of the
- * page's or changes the prototype of an object that is there, which the walk
- * along the chain relies on.
+ * that may collect; a virtual property's value is in property itself (its
+ * temporary), which is not pinned.  So a caller that needs the value longer
+ * copies *property->value to a slot of its own before it calls anything that
+ * may collect.  A native object's get_own keeps the other half: it writes the
+ * temporary last, and calls nothing that may collect after it did.
+ *
+ * Neither the native object nor the maker runs a script of the page's or
+ * changes the prototype of an object that is there, which the walk along the
+ * chain relies on: a chain that became shorter under it is -EINVAL.
+ *
+ * The slot holds an object (a function, an array, a Proxy, any cell that is
+ * an object).  vm_property_find and vm_property_read alone take
+ * VM_VALUE_EMPTY as well, for no object: nothing has the property then.  No
+ * other value will do, not null, undefined or a string: none of these looks,
+ * and each would take the value for an object's address.
  */
 /* Finds a property of an object's own. */
 int vm_property_find_own(const vm_value *object, vm_key key, struct vm_property *property);
@@ -328,8 +340,9 @@ vm_text_to_number(
 /*
  * The same outside slots, for the files that do not hold their values so.
  * Each gives the function above the address of its own copy, which is on the
- * C stack for as long as the call runs, where the collector of today finds it
- * by itself; so nothing is pinned.
+ * C stack for as long as the call runs, where a collector that scans the C
+ * stack finds it by itself; so nothing is pinned.  The files that use them
+ * rely on such a collector.
  */
 
 /* Puts an own property with its attributes on an object. */
@@ -347,7 +360,11 @@ vm_object_define(
 	/* The object and the value are this frame's while the property is put. */
 	owner = vm_value_cell(object);
 	status = vm_property_put_own(heap, &owner, key, &value, attributes);
-	return status;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the object has the property. */
+	return 0;
 }
 
 /* Finds an own native or stored property: 1, 0 when there is none, or a failure. */
@@ -363,6 +380,10 @@ vm_object_get_own(
 	/* The object is this frame's while it is looked at. */
 	owner = vm_value_cell(object);
 	found = vm_property_find_own(&owner, key, property);
+	if (found < 0)
+		return found;
+
+	/* Succeeded: reports whether the object has the property. */
 	return found;
 }
 
@@ -379,6 +400,10 @@ vm_object_get_own_attributes(
 	/* The object is this frame's while it is looked at. */
 	owner = vm_value_cell(object);
 	found = vm_property_own_attributes(&owner, key, attributes);
+	if (found < 0)
+		return found;
+
+	/* Succeeded: reports whether the object has the property. */
 	return found;
 }
 
@@ -395,6 +420,10 @@ vm_object_find(
 	/* The object is this frame's while its chain is looked at. */
 	owner = vm_value_cell(object);
 	found = vm_property_find(&owner, key, property);
+	if (found < 0)
+		return found;
+
+	/* Succeeded: reports whether an object of the chain has the property. */
 	return found;
 }
 
@@ -411,7 +440,11 @@ vm_object_get(
 	/* The object is this frame's while its chain is looked at. */
 	owner = vm_value_cell(object);
 	status = vm_property_read(&owner, key, value);
-	return status;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller has the value, undefined when no object of the chain has the property. */
+	return 0;
 }
 
 /* Makes an empty object with a prototype (NULL for none); NULL when out of memory. */
@@ -462,7 +495,11 @@ vm_proxy_create(
 
 	/* The function above takes the two by value as well. */
 	status = vm_proxy_new(realm, target, handler, result);
-	return status;
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the caller has the Proxy. */
+	return 0;
 }
 
 /* Makes the pair of a getter and a setter an accessor property holds; NULL when out of memory. */
