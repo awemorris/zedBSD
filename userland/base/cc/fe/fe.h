@@ -630,7 +630,7 @@ struct fe_record {
 	struct fe_record_agg *aligned_aggs;	/* the layouts built by fe_type_agg for the lower alignments (arena) */
 	const struct fe_type *type;	/* the unqualified type of this tag */
 	struct zc_loc loc;
-	const struct fe_type *enum_underlying;	/* ENUM only: the unqualified integer type the enum is compatible with, whose size, alignment, promotion and arithmetic it has (C23 6.7.3.3p2, p13, p16): the fixed underlying type, the type chosen when a C23 enum is completed, or the narrowest type that holds every value of a packed enum; NULL means int (every other enum before C23, and a C23 enum all of whose values fit int) */
+	const struct fe_type *enum_underlying;	/* ENUM only: the unqualified integer type the enum is compatible with, whose size, alignment, promotion and arithmetic it has (C23 6.7.3.3p2, p13, p16): the fixed underlying type, the type chosen when the enum is completed (unsigned int when its values fit int and none is negative), or the narrowest type that holds every value of a packed enum; NULL means int (an enum with a negative value whose values fit int, and one that is not complete yet) */
 	int enum_fixed;			/* ENUM only: declared with an enum type specifier ": type" (C23 6.7.3.3p5), complete from that declaration on */
 	int c23_tags;			/* made in C23: the tag compatibility rules of C23 6.2.7p1 and the same-scope redefinition of C23 6.7.3.4p1 apply to it */
 	struct fe_attrs *attrs;		/* C23 standard attributes of the tag (after struct, union or enum): deprecated, nodiscard, maybe_unused and their messages are read; NULL for none (arena) */

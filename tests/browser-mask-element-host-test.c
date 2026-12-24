@@ -12,12 +12,14 @@
  * tests/browser-mask-element-host-test.sh, which builds this and checks the
  * pixels.
  *
- *   browser-mask-element-host-test PAGE TIMES DIRECTORY [own]
+ *   browser-mask-element-host-test PAGE TIMES DIRECTORY [own|loader|own-loader]
  *
  * Each line of TIMES is a time in milliseconds from the load and a name: the
  * page is drawn at that time into DIRECTORY/NAME.ppm.  The lines are in the
  * order of their times.  With own the view runs its page on threads of its own,
- * as a window's does.  Run from the repository's root.
+ * as a window's does.  With loader it fetches the page's http pictures without
+ * waiting for them, as a window's does, so a drawing may come before they have;
+ * own-loader does both.  Run from the repository's root.
  */
 
 #include <browser/browser.h>
@@ -48,7 +50,7 @@ main(int argc, char **argv)
 	int error;
 
 	if (argc != 4 && argc != 5) {
-		fprintf(stderr, "usage: browser-mask-element-host-test PAGE TIMES DIRECTORY [own]\n");
+		fprintf(stderr, "usage: browser-mask-element-host-test PAGE TIMES DIRECTORY [own|loader|own-loader]\n");
 		return 2;
 	}
 	error = browser_threads_set(browser_threads_posix());
@@ -69,8 +71,12 @@ main(int argc, char **argv)
 	options.width = SIDE;
 	options.height = SIDE;
 	options.fetch = BROWSER_FETCH_AT_ONCE;
-	if (argc == 5)
-		options.threading = BROWSER_THREADING_OWN;
+	if (argc == 5) {
+		if (strcmp(argv[4], "own") != 0)
+			options.fetch = BROWSER_FETCH_DEFAULT;
+		if (strcmp(argv[4], "loader") != 0)
+			options.threading = BROWSER_THREADING_OWN;
+	}
 	error = browser_view_create(&options, &view);
 	if (error != 0)
 		return 2;
