@@ -37,7 +37,10 @@
  * (change_recount) and wherever a child is linked or unlinked
  * (dom_changes_linked, dom_changes_unlinking).
  *
- * The summary: change_sheets (the set of style sheets may have changed),
+ * The summary: change_sheets (the set of the document's style sheets may
+ * have changed), change_shadow_sheets (a shadow tree's set of sheets may
+ * have: the root also gets a new stamp, its host is styled again with all
+ * below it, and the outermost host is laid out again),
  * change_full_style and change_full_layout (compute everything again), and
  * change_count (how many changes are recorded; past DOM_CHANGE_LIMIT the
  * record stops telling them apart and asks for everything; a subtree that
@@ -56,6 +59,11 @@
 /* How deep the search for style and link elements goes before it says there may be one. */
 #define CHANGE_SCAN_DEPTH	512U
 
+/* Where change_has_sheet finds sheets: in the subtree's own tree, in shadow trees below it, or the subtree is too deep to tell. */
+#define CHANGE_SHEET_HERE	0x1U
+#define CHANGE_SHEET_BELOW	0x2U
+#define CHANGE_SHEET_DEEP	0x4U
+
 /* The bits a node's parent counts it for: the style ones, and the layout and paint ones. */
 #define CHANGE_STYLE_KIND	(DOM_CHANGED_STYLE_BITS | DOM_CHANGED_STYLE_BELOW)
 #define CHANGE_LAYOUT_KIND	(DOM_CHANGED_LAYOUT | DOM_CHANGED_LAYOUT_BELOW | DOM_CHANGED_PAINT | DOM_CHANGED_PAINT_BELOW)
@@ -63,8 +71,17 @@
 /* How many nodes above an element the walk takes the restyle bits from are looked at for the node the document remembers. */
 #define CHANGE_CHAIN_STEPS	4
 
+/*
+ * The last stamp given to a shadow root's set of sheets.  It only grows, for every heap of the process (workers have their
+ * own), so a root made at the address of a dead one is never taken for it.  It is changed with atomic operations only.
+ */
+static uint64_t change_sheets_stamps;
+
 static void change_note(struct dom_node *node, enum dom_change_kind kind, struct dom_node *child, const struct vm_string *attribute, int ns, const struct vm_string *old_value);
 static void change_record(struct dom_node *node, enum dom_change_kind kind, struct dom_node *child, const struct vm_string *attribute, int ns, const struct vm_string *old_value);
+static void change_record_sheets(struct dom_node *node, enum dom_change_kind kind, struct dom_node *child, struct dom_node *anchor, int connected);
+static void change_sheet_in(struct dom_node *node, struct dom_node *anchor, int connected);
+static void change_shadow_set(struct dom_node *root, struct dom_node *anchor, int connected);
 static void change_watch_count(struct dom_node *node, enum dom_change_kind kind, const struct vm_string *attribute, int marked);
 static void change_watch_name(struct dom_document *document, const struct dom_node *node, const struct vm_string *attribute, const struct vm_string *property);
 static size_t change_watch_append(char *out, size_t length, const struct vm_string *string);
@@ -83,7 +100,7 @@ static void change_chain_verify(const struct dom_document *document, const struc
 static void change_mark_picture_images(struct dom_node *picture);
 static int change_is_sheet(const struct dom_node *node);
 static int change_is_html_style(const struct dom_node *node);
-static int change_has_sheet(const struct dom_node *node, unsigned depth);
+static unsigned change_has_sheet(const struct dom_node *node, unsigned depth);
 static int change_has_tag(const struct dom_node *node, enum dom_tag tag, unsigned depth);
 static int change_svg_named(const struct dom_node *node);
 static int change_has_svg_id(const struct dom_node *node, const struct dom_node *parent, unsigned depth);
@@ -312,16 +329,16 @@ change_note(
 	/* What tells afterwards whether the change marked anything. */
 	document = node->document;
 	marks = document->watch.marks;
-	sheets = document->change_sheets;
+	sheets = document->change_sheets + document->change_shadow_sheets;
 	change_record(node, kind, child, attribute, ns, old_value);
 
 	/* A mark, a new set of sheets, a change of the whole document, or more changes than are told apart all mark something. */
 	marked = 0;
 	if (document->watch.marks != marks)
 		marked = 1;
-	else if (document->change_sheets != sheets)
+	else if (document->change_sheets + document->change_shadow_sheets != sheets)
 		marked = 1;
-	else if (kind == DOM_CHANGE_DOCUMENT || kind == DOM_CHANGE_SHEETS)
+	else if (kind == DOM_CHANGE_DOCUMENT || kind == DOM_CHANGE_SHEETS || kind == DOM_CHANGE_SHADOW_SHEETS)
 		marked = 1;
 	else if (kind == DOM_CHANGE_RESOURCE && node->type == DOM_DOCUMENT)
 		marked = 1;
@@ -395,6 +412,17 @@ change_record(
 		return;
 	}
 
+	/* A shadow tree's set of sheets may have changed (the node is its root). */
+	if (kind == DOM_CHANGE_SHADOW_SHEETS) {
+		anchor = change_anchor(node, &connected);
+		change_shadow_set(node, anchor, connected);
+		if (connected)
+			document->change_count++;
+		else
+			document->quiet_generation++;
+		return;
+	}
+
 	/* A resource of the document that no element is named for: every box that shows one is laid out again. */
 	if (kind == DOM_CHANGE_RESOURCE && node->type == DOM_DOCUMENT) {
 		document->change_count++;
@@ -402,17 +430,8 @@ change_record(
 		return;
 	}
 
-	/* The sheets: a style or link element changed, or went in or out. */
-	if (kind == DOM_CHANGE_CHILDREN) {
-		if (change_is_sheet(node) || (child != NULL && change_has_sheet(child, 0U)))
-			document->change_sheets = 1;
-	} else if (kind == DOM_CHANGE_TEXT) {
-		if (node->parent != NULL && change_is_sheet(node->parent))
-			document->change_sheets = 1;
-	} else if (kind == DOM_CHANGE_ATTRIBUTE) {
-		if (change_is_sheet(node))
-			document->change_sheets = 1;
-
+	/* What an element with a sheet takes on when it changes. */
+	if (kind == DOM_CHANGE_ATTRIBUTE) {
 		/* A link whose disabled, rel or crossorigin changed has a new sheet (made again when it is next read), not the one script edited. */
 		if (node->type == DOM_ELEMENT && ((struct dom_element *)node)->ns == DOM_NS_HTML && ((struct dom_element *)node)->tag == DOM_TAG_LINK
 		    && attribute != NULL && (vm_string_equal_ascii(attribute, "disabled") || vm_string_equal_ascii(attribute, "rel") || vm_string_equal_ascii(attribute, "crossorigin")))
@@ -440,6 +459,9 @@ change_record(
 
 	/* The node, or the host a shadow tree's change is recorded on; a tree outside the document records nothing. */
 	anchor = change_anchor(node, &connected);
+
+	/* The sheets, which a tree outside the document still stamps. */
+	change_record_sheets(node, kind, child, anchor, connected);
 	if (!connected) {
 		/* Nothing of the document changes now; going into the document records the change of the parent. */
 		if (kind != DOM_CHANGE_RESOURCE)
@@ -830,13 +852,49 @@ int
 dom_change_needs_sheets(
 	const struct dom_document *document)
 {
-	return document->change_sheets != 0U;
+	/* Either the document's own sheets or a shadow tree's. */
+	if (document->change_sheets != 0U)
+		return 1;
+	if (document->change_shadow_sheets != 0U)
+		return 1;
+
+	/* Succeeded: no set of sheets changed. */
+	return 0;
+}
+
+/*
+ * Tells whether the document's own sheets may have changed, which makes an engine of them be made again; the shadow trees'
+ * are told apart by their stamps.
+ */
+int
+dom_change_needs_every_sheet(
+	const struct dom_document *document)
+{
+	/* Succeeded: whether the flag stands. */
+	if (document->change_sheets != 0U)
+		return 1;
+	return 0;
+}
+
+/*
+ * Gives a name for a shadow root's set of sheets, never given before in the process.
+ */
+uint64_t
+dom_sheets_stamp_new(void)
+{
+	uint64_t stamp;
+
+	/* The counter is shared by the threads of every heap. */
+	stamp = portable_atomic_add_fetch(&change_sheets_stamps, 1ULL, PORTABLE_RELAXED);
+
+	/* Succeeded: a name of its own. */
+	return stamp;
 }
 
 /*
  * Visits, in tree order, the nodes that have style bits (visit gets the node
  * and the style bits it has), then clears every style bit and the summary
- * of the style changes (change_sheets and change_full_style) and the count,
+ * of the style changes (change_sheets, change_shadow_sheets and change_full_style) and the count,
  * and grows style_taken.
  * visit may be NULL, which only clears.  A visit that returns another value
  * than 0 is the last one called; the bits are cleared all the same, and the
@@ -899,6 +957,7 @@ dom_changes_take_style(
 done:
 	/* The summary the style pass has read, and one more pass that took the bits. */
 	document->change_sheets = 0U;
+	document->change_shadow_sheets = 0U;
 	document->change_full_style = 0U;
 	document->change_count = 0U;
 	document->style_taken++;
@@ -1514,34 +1573,141 @@ change_is_sheet(
 	return 0;
 }
 
-/* Tells whether a subtree (and the shadow trees in it) brings a style sheet, by an element or an adopted one; too deep a tree says yes. */
-static int
+/*
+ * Tells where a subtree (and the shadow trees in it) brings style sheets, by elements or adopted ones: CHANGE_SHEET_HERE for
+ * its own tree, CHANGE_SHEET_BELOW for the shadow trees in it, and all of them, CHANGE_SHEET_DEEP too, for one too deep to tell.
+ */
+static unsigned
 change_has_sheet(
 	const struct dom_node *node,
 	unsigned depth)
 {
 	const struct dom_node *child;
 	const struct dom_element *element;
+	unsigned found;
+	unsigned below;
 
 	/* The node itself. */
+	found = 0U;
 	if (change_is_sheet(node))
-		return 1;
+		found = CHANGE_SHEET_HERE;
 	if (depth >= CHANGE_SCAN_DEPTH)
-		return 1;
+		return CHANGE_SHEET_HERE | CHANGE_SHEET_BELOW | CHANGE_SHEET_DEEP;
 
 	/* Its shadow tree, whose sheets are the ones it adopted and its style elements'. */
 	if (node->type == DOM_ELEMENT) {
 		element = (const struct dom_element *)node;
-		if (element->shadow_root != NULL && (dom_adopted_sheets(element->shadow_root) != NULL || change_has_sheet(element->shadow_root, depth + 1U)))
-			return 1;
+		if (element->shadow_root != NULL) {
+			if (dom_adopted_sheets(element->shadow_root) != NULL)
+				found |= CHANGE_SHEET_BELOW;
+			below = change_has_sheet(element->shadow_root, depth + 1U);
+			if (below != 0U)
+				found |= CHANGE_SHEET_BELOW | (below & CHANGE_SHEET_DEEP);
+		}
 	}
 
-	/* Its children. */
+	/* Its children, until both places are known to have some. */
 	for (child = node->first_child; child != NULL; child = child->next) {
-		if (change_has_sheet(child, depth + 1U))
-			return 1;
+		if ((found & (CHANGE_SHEET_HERE | CHANGE_SHEET_BELOW)) == (CHANGE_SHEET_HERE | CHANGE_SHEET_BELOW))
+			break;
+		found |= change_has_sheet(child, depth + 1U);
 	}
-	return 0;
+
+	/* Succeeded: where they are. */
+	return found;
+}
+
+/*
+ * Tells the change of sheets a change of a tree makes (a style or link element that changed, went in or out): in the
+ * document's tree the engine is made again; in a shadow tree the tree's set is told (change_shadow_set).
+ */
+static void
+change_record_sheets(
+	struct dom_node *node,
+	enum dom_change_kind kind,
+	struct dom_node *child,
+	struct dom_node *anchor,
+	int connected)
+{
+	struct dom_document *document;
+	unsigned found;
+
+	/* A child came in or went out: what it brings, and a style element's own text going in or out. */
+	document = node->document;
+	if (kind == DOM_CHANGE_CHILDREN) {
+		found = 0U;
+		if (child != NULL)
+			found = change_has_sheet(child, 0U);
+		if (change_is_sheet(node))
+			found |= CHANGE_SHEET_HERE;
+		if ((found & CHANGE_SHEET_HERE) != 0U)
+			change_sheet_in(node, anchor, connected);
+
+		/* The sheets of the shadow trees below the child: its host's marks are the child's own. */
+		if (connected && (found & CHANGE_SHEET_BELOW) != 0U)
+			document->change_shadow_sheets = 1;
+
+		/* Too deep to tell: every sheet is collected again. */
+		if (connected && (found & CHANGE_SHEET_DEEP) != 0U)
+			document->change_sheets = 1;
+		return;
+	}
+
+	/* The text of a style element. */
+	if (kind == DOM_CHANGE_TEXT) {
+		if (node->parent != NULL && change_is_sheet(node->parent))
+			change_sheet_in(node->parent, anchor, connected);
+		return;
+	}
+
+	/* Any attribute of an element with a sheet (media, type, disabled, href and the rest). */
+	if (kind == DOM_CHANGE_ATTRIBUTE && change_is_sheet(node))
+		change_sheet_in(node, anchor, connected);
+}
+
+/* Tells the change of the sheets of the tree a node is in (anchor and connected are the node's own). */
+static void
+change_sheet_in(
+	struct dom_node *node,
+	struct dom_node *anchor,
+	int connected)
+{
+	struct dom_node *top;
+
+	/* A shadow tree's set, in the document or not. */
+	top = dom_tree_root(node);
+	if (dom_shadow_of(top) != NULL) {
+		change_shadow_set(top, anchor, connected);
+		return;
+	}
+
+	/* The document's own sheets, when the node is in it. */
+	if (connected)
+		node->document->change_sheets = 1;
+}
+
+/*
+ * A shadow tree's set of sheets may have changed: its root takes a new stamp, and in the document the engine is told to look,
+ * the root's host is styled again with all below it, and the outermost host is laid out again.
+ */
+static void
+change_shadow_set(
+	struct dom_node *root,
+	struct dom_node *anchor,
+	int connected)
+{
+	struct dom_shadow_root *shadow;
+
+	/* Taken even out of the document, so that a tree changed there and put back is noticed. */
+	shadow = dom_shadow_of(root);
+	shadow->sheets_stamp = dom_sheets_stamp_new();
+	if (!connected)
+		return;
+
+	/* The engine compares the stamps; what the new set reaches is computed again. */
+	root->document->change_shadow_sheets = 1;
+	change_mark(&shadow->host->node, DOM_CHANGED_STYLE_SUBTREE);
+	change_mark(anchor, DOM_CHANGED_LAYOUT);
 }
 
 /* Tells whether a subtree (and the shadow trees in it) has an HTML element of a tag (base, meta); too deep a tree says yes. */

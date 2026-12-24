@@ -222,6 +222,8 @@ struct cascade_sheet {
 struct cascade_held {
 	struct css_sheet *sheet;
 	size_t uses;
+	/* The bytes counted against the engine while no place of its list is the sheet (css_engine_arena_bytes). */
+	uint64_t idle_bytes;
 };
 
 /*
@@ -244,6 +246,8 @@ struct cascade_tree {
 	size_t start;
 	size_t count;
 	size_t filled;
+	/* Set while css_engine_remove_scopes takes the tree's sheets out. */
+	int removing;
 };
 
 /*
@@ -721,6 +725,8 @@ struct css_engine {
 	struct cascade_held *held;
 	size_t held_capacity;
 	size_t held_count;
+	/* The bytes of the sheets held that no place of the list is, which the engine keeps all the same. */
+	uint64_t held_idle_bytes;
 	/* The media lists made for the texts of media attributes (struct cascade_media_text). */
 	struct wb_vector media_texts;
 	/*
@@ -953,6 +959,8 @@ struct css_engine {
 	 */
 	struct wb_mutex *lanes_lock;
 	struct wb_mutex *lanes_mutex;
+	/* How many lanes are open on the engine: none may while its list of sheets is changed. */
+	unsigned lanes_open;
 	/* How many styles had been dropped or invalidated (stat_dropped) when css_engine_drops_since last set the mark. */
 	uint64_t drops_mark;
 	/*
@@ -1296,6 +1304,8 @@ static const struct cascade_tree *cascade_trees_find(const struct css_engine *en
 static size_t cascade_distinct(const struct css_engine *engine, const size_t **numbers);
 static int cascade_held_reserve(struct css_engine *engine);
 static void cascade_held_take(struct css_engine *engine, struct css_sheet *sheet);
+static void cascade_held_drop(struct css_engine *engine, const struct css_sheet *sheet);
+static void cascade_numbers_move(struct css_engine *engine, size_t from, size_t to);
 static size_t cascade_held_place(const struct cascade_held *held, size_t capacity, const struct css_sheet *sheet);
 static int cascade_registry_base(struct css_engine *engine, const struct css_custom **base);
 static void cascade_custom_unset(struct css_engine *engine, const struct css_property_rule *rule, const struct css_custom *inherited, struct css_custom *node);
@@ -2232,7 +2242,134 @@ cascade_held_take(
 		engine->held[place].sheet = css_sheet_hold(sheet);
 		engine->held_count++;
 	}
+
+	/* One taken out of the list and put back is counted by its places again. */
+	engine->held_idle_bytes -= engine->held[place].idle_bytes;
+	engine->held[place].idle_bytes = 0U;
 	engine->held[place].uses++;
+}
+
+/* Counts a place of the engine's list that is a sheet no longer; the engine holds the sheet all the same. */
+static void
+cascade_held_drop(
+	struct css_engine *engine,
+	const struct css_sheet *sheet)
+{
+	size_t place;
+
+	/* Every sheet of the list is in the table. */
+	place = cascade_held_place(engine->held, engine->held_capacity, sheet);
+	engine->held[place].uses--;
+	if (engine->held[place].uses != 0)
+		return;
+
+	/* Kept for nothing now: it counts against the engine's size. */
+	engine->held[place].idle_bytes = wb_arena_bytes(&sheet->arena);
+	engine->held_idle_bytes += engine->held[place].idle_bytes;
+}
+
+/* Moves the numbers of the sheet at one place that the engine's records name to another, as the list is closed up. */
+static void
+cascade_numbers_move(
+	struct css_engine *engine,
+	size_t from,
+	size_t to)
+{
+	struct cascade_registration *registrations;
+	struct cascade_layered *layered;
+	size_t index;
+
+	/* The @property rules name their sheet's place. */
+	registrations = engine->registry.items;
+	for (index = 0; index < engine->registry.count; index++) {
+		if (registrations[index].sheet == from)
+			registrations[index].sheet = to;
+	}
+
+	/* A sheet with layers names the first place added since it. */
+	layered = engine->layered.items;
+	for (index = 0; index < engine->layered.count; index++) {
+		if (layered[index].place == from)
+			layered[index].place = to;
+	}
+}
+
+/*
+ * Takes the sheets of shadow trees out of an engine, which holds them until it goes; the others keep their order.  Returns 0,
+ * EBUSY while a lane is open or the engine is shared, or ENOMEM, with the engine as it was.
+ */
+int
+css_engine_remove_scopes(
+	struct css_engine *engine,
+	const struct dom_node *const *scopes,
+	size_t count)
+{
+	const struct cascade_tree *tree;
+	struct cascade_sheet *sheets;
+	size_t total;
+	size_t kept;
+	size_t index;
+	int removed;
+	int error;
+
+	/* The lanes read the list. */
+	if (engine->lanes_open != 0U)
+		return EBUSY;
+	if (engine->lanes_lock != NULL)
+		return EBUSY;
+	if (count == 0)
+		return 0;
+
+	/* The table of the sheets by tree; the only step that may run out of memory, before anything changes. */
+	error = cascade_trees_make(engine);
+	if (error != 0)
+		return error;
+
+	/* Marks the trees whose sheets go (the document's own never do). */
+	for (index = 0; index < count; index++) {
+		if (scopes[index] == NULL)
+			continue;
+		tree = cascade_trees_find(engine, scopes[index]);
+		if (tree != NULL)
+			engine->trees[tree - engine->trees].removing = 1;
+	}
+
+	/* Closes the list up, moving the numbers the engine keeps as the sheets move. */
+	sheets = engine->sheets.items;
+	total = engine->sheets.count;
+	kept = 0;
+	for (index = 0; index < total; index++) {
+		if (kept != index)
+			cascade_numbers_move(engine, index, kept);
+
+		/* A tree's sheet goes; the others close up. */
+		removed = 0;
+		if (sheets[index].scope != NULL) {
+			tree = cascade_trees_find(engine, sheets[index].scope);
+			if (tree != NULL && tree->removing)
+				removed = 1;
+		}
+		if (removed) {
+			cascade_held_drop(engine, sheets[index].sheet);
+			continue;
+		}
+		sheets[kept] = sheets[index];
+		kept++;
+	}
+
+	/* A place past the last sheet. */
+	if (kept != total)
+		cascade_numbers_move(engine, total, kept);
+	engine->sheets.count = kept;
+
+	/* What was made of the list is made again, and no style is shared with one made of it. */
+	engine->features_valid = 0;
+	engine->share_names_valid = 0;
+	engine->trees_valid = 0;
+	engine->share_epoch++;
+
+	/* Succeeded: the trees' sheets take no part in the cascade. */
+	return 0;
 }
 
 /* Notes the @property rules of the sheet the engine added last; on an error none of them is noted. */
@@ -2414,7 +2551,6 @@ css_engine_add_layered(
 		engine->share_epoch++;
 		error = wb_vector_push(&engine->sheets, &entry);
 	}
-
 	/* Its @property rules; a sheet they could not be noted of leaves the list again. */
 	if (error == 0) {
 		error = cascade_registry_add(engine);
@@ -3393,7 +3529,7 @@ uint64_t
 css_engine_arena_bytes(
 	const struct css_engine *engine)
 {
-	return engine->home->stat_arena + engine->home->kept_capacity * sizeof(*engine->home->kept_table) + engine->home->custom_capacity * sizeof(*engine->home->custom_slots) +
+	return engine->home->stat_arena + engine->home->held_idle_bytes + engine->home->kept_capacity * sizeof(*engine->home->kept_table) + engine->home->custom_capacity * sizeof(*engine->home->custom_slots) +
 	    wb_arena_bytes(&engine->home->hints[CASCADE_HINT_PRESENTATIONAL].arena) + wb_arena_bytes(&engine->home->hints[CASCADE_HINT_STYLE].arena) +
 	    (engine->home->hints[CASCADE_HINT_PRESENTATIONAL].capacity + engine->home->hints[CASCADE_HINT_STYLE].capacity) * sizeof(struct cascade_hint);
 }
@@ -4418,6 +4554,9 @@ css_lane_open(
 	cascade_work_init(&opened->view.work);
 	opened->view.work.ahead = 1;
 
+	/* The engine counts it: its list of sheets stays as it is while a lane reads it (the copies have the count from before). */
+	engine->lanes_open++;
+
 	/* Succeeded: the lane is open. */
 	*lane = opened;
 	return 0;
@@ -4457,6 +4596,7 @@ css_lane_close(
 	/* The texts the lane parsed go to the engine, then the lane's state is freed; the shared part is the engine's and is not freed. */
 	cascade_hints_give(&lane->view);
 	cascade_work_release(&lane->view.work);
+	lane->view.home->lanes_open--;
 	free(lane);
 
 	/* Reports whether the lane left the shared part as it found it. */
@@ -19269,7 +19409,7 @@ cascade_share_change_reaches(
 {
 	/* What the selectors read of an element and what is around it, not of its attributes, is not in a key. */
 	if (kind != DOM_CHANGE_ATTRIBUTE)
-		return kind == DOM_CHANGE_SHADOW || kind == DOM_CHANGE_DOCUMENT || kind == DOM_CHANGE_SHEETS;
+		return kind == DOM_CHANGE_SHADOW || kind == DOM_CHANGE_DOCUMENT || kind == DOM_CHANGE_SHEETS || kind == DOM_CHANGE_SHADOW_SHEETS;
 
 	/* An attribute not told, or of an element that is not an HTML one (its attributes may have a namespace the name does not tell). */
 	if (attribute == NULL || element->ns != DOM_NS_HTML)

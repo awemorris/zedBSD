@@ -2012,6 +2012,7 @@ dom_shadow_attach(
 	root->host = host;
 	root->closed = closed;
 	root->delegates_focus = delegates_focus;
+	root->sheets_stamp = dom_sheets_stamp_new();
 	host->shadow_root = &root->node;
 	dom_node_barrier(&host->node, root);
 	host->node.document->shadow_attached = 1;
