@@ -16,7 +16,7 @@ The keywords of each category are those of the locale definition read by \fBloca
 .SH OPTIONS
 .TP
 \fB\-a\fR
-Write the names of the locales available: \fBC\fR, \fBC.UTF\-8\fR and \fBPOSIX\fR, and the entries of the locale directory (each a directory that holds \fBlocale.zloc\fR, or in the older form a file named for the locale; the directory is the one named by \fBLOCPATH\fR if it names a single directory, else \fB/usr/share/locale\fR), sorted.
+Write the names of the locales whose data is there: \fBC\fR, \fBC.UTF\-8\fR and \fBPOSIX\fR, and the entries of the locale directory that hold a locale file, sorted. The directory is the one named by \fBLOCPATH\fR if it names a single directory, else \fB/usr/share/locale\fR. An entry is listed when it is a directory that holds \fBlocale.zloc\fR, or, in the directory of \fBLOCPATH\fR only, a file in the older form, named for the locale. A usual name such as \fBen_US.UTF\-8\fR or \fBja\fR can be selected without being listed.
 .TP
 \fB\-m\fR
 Write the names of the character maps: \fBUS\-ASCII\fR and \fBUTF\-8\fR.
