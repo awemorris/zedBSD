@@ -344,6 +344,12 @@ __zed_rx_memo_ends(
 			return status;
 		}
 
+		/* A sweep that reached the end of a window cut short may go on past it. */
+		entry->open = 0;
+		if (reached == memo->context->window->count && memo->context->window->at_end == 0)
+			entry->open = 1;
+		memo->swept += reached - start;
+
 		/* Keeps the finished set. */
 		memo_link(memo, entry);
 	}
@@ -380,6 +386,13 @@ __zed_rx_memo_starts(
 		status = memo_make_starts(memo, node, child, end, &entry);
 		if (status != REG_OK)
 			return status;
+
+		/* Counts what the backward sweep went over: at most the window up to end. */
+		if (end == ZED_RX_END_FREE) {
+			memo->swept += memo->context->window->count;
+		} else {
+			memo->swept += end;
+		}
 	}
 
 	/* Lends the caller the positions of the set. */
