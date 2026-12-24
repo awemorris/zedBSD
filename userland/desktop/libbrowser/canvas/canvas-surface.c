@@ -386,6 +386,18 @@ canvas_surface_reset(
 	surface->width = width;
 	surface->height = height;
 
+	/*
+	 * Clearing pixels that have a picture draws over the whole canvas, as canvas_begin counts it: it counts
+	 * down the wait after a settling, and a record starts once the waits are over.  A record that could not
+	 * start leaves the pixels, cleared below.
+	 */
+	if (same && surface->log == NULL && canvas_may_record(surface)) {
+		if (surface->wait > 0U)
+			surface->wait--;
+		else
+			(void)canvas_record_start(surface);
+	}
+
 	/* A record of the same size is cleared, which every pixel of it changes by. */
 	if (same && surface->log != NULL) {
 		canvas_record_changed(surface, 0, 0, width, height, 1);
@@ -416,8 +428,12 @@ canvas_surface_reset(
 	/* An opaque canvas is black from the start; it has a picture at once, a record from black where it may. */
 	if (surface->opaque && width > 0 && height > 0 && width <= CANVAS_SIDE_MAX && height <= CANVAS_SIDE_MAX) {
 		error = EAGAIN;
-		if (surface->wait == 0U && canvas_may_record(surface))
-			error = canvas_record_start(surface);
+		if (canvas_may_record(surface)) {
+			if (surface->wait > 0U)
+				surface->wait--;
+			else
+				error = canvas_record_start(surface);
+		}
 		if (error == 0)
 			return CANVAS_NOTE_LAYOUT;
 		error = canvas_make_pixels(surface);
@@ -1088,9 +1104,10 @@ canvas_spares_sweep(
  * Reads a rectangle of the picture as RGBA bytes (straight alpha), four a
  * pixel, rows top to bottom.  What is outside the canvas, or all of it
  * when the canvas has no pixels, is transparent black.  rgba holds
- * width * height * 4 bytes.
+ * width * height * 4 bytes.  Returns 0, or ENOMEM when a record cannot be
+ * drawn into pixels (nothing is read; the record stays).
  */
-void
+int
 canvas_read(
 	struct canvas_surface *surface,
 	int64_t x,
@@ -1107,14 +1124,17 @@ canvas_read(
 	int64_t first;
 	int64_t last;
 	uint32_t pixel;
+	int error;
 
-	/* A record is drawn into pixels first; one that cannot be reads as transparent black. */
-	(void)canvas_settle(surface);
+	/* A record is drawn into pixels first. */
+	error = canvas_settle(surface);
+	if (error != 0)
+		return error;
 
 	/* Everything starts transparent black. */
 	memset(rgba, 0, (size_t)width * (size_t)height * 4U);
 	if (surface->bitmap.pixels == NULL)
-		return;
+		return 0;
 
 	/* The columns of the rectangle that are on the canvas. */
 	first = 0;
@@ -1124,7 +1144,7 @@ canvas_read(
 	if (x + width > (int64_t)surface->bitmap.width)
 		last = (int64_t)surface->bitmap.width - x;
 	if (last <= first)
-		return;
+		return 0;
 
 	/* Each row on the canvas, its pixels into bytes. */
 	for (row = 0; row < height; row++) {
@@ -1141,6 +1161,9 @@ canvas_read(
 			out[3] = (uint8_t)(pixel >> 24);
 		}
 	}
+
+	/* Succeeded: the rectangle is in rgba. */
+	return 0;
 }
 
 /*
