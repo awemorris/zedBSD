@@ -8,7 +8,8 @@
 #
 # Nothing is removed: the program stays in WORKDIR (default
 # build/tmp/browser-paint-pack).  It also runs the program with --skew, which
-# must find differences.  The last line is `browser-paint-pack-host-test: PASS`
+# must find differences, and with --dim, which must find too many pixels
+# differing by 1.  The last line is `browser-paint-pack-host-test: PASS`
 # or FAIL.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
@@ -42,6 +43,18 @@ if timeout 900 "$WORK/test" --skew > "$WORK/skew.log"; then
 	status=1
 else
 	echo "skewed items differ: $(tail -n 1 "$WORK/skew.log")"
+fi
+
+# The second: every red one step less, which only the count of pixels off by 1 tells apart from rounding.
+if timeout 900 "$WORK/test" --dim > "$WORK/dim.log"; then
+	echo "the dimmed items were not seen"
+	status=1
+elif ! grep -q 'too many pixels differ by 1' "$WORK/dim.log"; then
+	cat "$WORK/dim.log"
+	echo "the dimmed items failed for another reason"
+	status=1
+else
+	grep 'too many pixels differ by 1' "$WORK/dim.log"
 fi
 
 # The test's own verdict.

@@ -14,13 +14,16 @@
  * packed with paint/instance.h's gpu_item_pack and drawn by the long shaders
  * alone (display, shadow, tile); and with the short ways of the plain
  * rectangles, the glyphs and the images too.  No channel of a pixel may
- * differ by more than 1 from the old one.
+ * differ by more than 1 from the old one, and the pixels that differ by 1 in
+ * a pass may be no more than a ten thousandth of those drawn (the rounding of
+ * ties, not a value packed a step off).
  *
- *   PROGRAM [--skew]
+ *   PROGRAM [--skew | --dim]
  *
  * --skew moves a corner's radius, a shadow's deviation and the texel a glyph
  * and an image read in the packed items after packing: the comparison must
- * then find pixels that differ by more.
+ * then find pixels that differ by more.  --dim packs every red one 255th
+ * less: the pixels that differ by 1 must then be too many.
  */
 
 #include <vulkan/vulkan.h>
@@ -46,6 +49,14 @@
 #define TEST_FRAMES		8
 #define TEST_PASSES		3
 #define TEST_CORNER_BYTES	(GPU_CORNERS * 4U * sizeof(float))
+
+/* The most pixels of a pass that may differ by 1: a ten thousandth of those drawn. */
+#define TEST_ONES_MAX		((long)TEST_FRAMES * TEST_SIDE * TEST_SIDE / 10000)
+
+/* What the negative controls change in the packed items. */
+#define TEST_CHANGE_NONE	0
+#define TEST_CHANGE_SKEW	1
+#define TEST_CHANGE_DIM		2
 
 /* How a packed item is drawn. */
 #define TEST_WAY_DISPLAY	0
@@ -141,7 +152,7 @@ static void open_resources(struct harness *harness);
 static void upload_atlas(struct harness *harness);
 static void image_barrier(VkCommandBuffer commands, VkImage image, VkAccessFlags before, VkAccessFlags after, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags source, VkPipelineStageFlags target);
 static void draw_pass(struct harness *harness, int pass);
-static void fill_vertices(struct harness *harness, int skew);
+static void fill_vertices(struct harness *harness, int change);
 static void compare_frame(const struct harness *harness);
 static int report(void);
 
@@ -158,13 +169,15 @@ main(
 	int frame;
 	int index;
 	int pass;
-	int skew;
+	int change;
 	int status;
 
-	/* The negative control moves the packed values. */
-	skew = 0;
+	/* A negative control changes the packed values. */
+	change = TEST_CHANGE_NONE;
 	if (argc > 1 && strcmp(argv[1], "--skew") == 0)
-		skew = 1;
+		change = TEST_CHANGE_SKEW;
+	if (argc > 1 && strcmp(argv[1], "--dim") == 0)
+		change = TEST_CHANGE_DIM;
 
 	/* The device and everything drawn with. */
 	open_device(&harness);
@@ -177,7 +190,7 @@ main(
 	for (frame = 0; frame < TEST_FRAMES; frame++) {
 		for (index = 0; index < TEST_ITEMS; index++)
 			random_item(index);
-		fill_vertices(&harness, skew);
+		fill_vertices(&harness, change);
 
 		/* The passes of the frame, in one submission. */
 		memset(&begin, 0, sizeof(begin));
@@ -1242,11 +1255,11 @@ draw_pass(
 		      VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
 }
 
-/* Writes the corners, the staged items and their packed forms into the vertex buffer; skewed, the packed ones are then moved. */
+/* Writes the corners, the staged items and their packed forms into the vertex buffer; a control then changes the packed ones. */
 static void
 fill_vertices(
 	struct harness *harness,
-	int skew)
+	int change)
 {
 	static const float corners[GPU_CORNERS][4] = {
 		{0.0f, 0.0f, 0.0f, 0.0f}, {1.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f, 0.0f},
@@ -1254,6 +1267,7 @@ fill_vertices(
 	};
 	unsigned char *bytes;
 	struct gpu_item *packed;
+	float red;
 	int blurred;
 	int glyph;
 	int image;
@@ -1267,7 +1281,14 @@ fill_vertices(
 	packed = (struct gpu_item *)(void *)(bytes + TEST_CORNER_BYTES + sizeof(items));
 	for (index = 0; index < TEST_ITEMS; index++) {
 		gpu_item_pack(&packed[index], &items[index]);
-		if (!skew)
+
+		/* Every red one 255th less, which the pixels that differ by 1 show. */
+		if (change == TEST_CHANGE_DIM) {
+			red = floorf(packed[index].paint[0] / 65536.0f);
+			if (red > 0.0f)
+				packed[index].paint[0] -= 65536.0f;
+		}
+		if (change != TEST_CHANGE_SKEW)
 			continue;
 
 		/* A radius, a shadow's deviation and a glyph's or an image's place a little off. */
@@ -1331,6 +1352,7 @@ report(void)
 	int pass;
 	int difference;
 	int way;
+	int many;
 
 	beyond = 0;
 	printf("%-16s %18s %18s\n", "kind", "long: max >1", "short: max >1");
@@ -1356,8 +1378,16 @@ report(void)
 			return 1;
 		}
 	}
+	/* The pixels that differ by 1 are a few, from rounding ties; more of them are a value a step off. */
+	many = 0;
+	for (pass = 0; pass < TEST_PASSES - 1; pass++) {
+		if (histogram[pass][1] > TEST_ONES_MAX) {
+			printf("pass %d: too many pixels differ by 1: %ld, over %ld\n", pass + 1, histogram[pass][1], TEST_ONES_MAX);
+			many = 1;
+		}
+	}
 	printf("%ld pixels differ by more than 1\n", beyond);
-	if (beyond != 0)
+	if (beyond != 0 || many)
 		return 1;
 
 	/* Succeeded: the packed shaders draw the old pixels. */
