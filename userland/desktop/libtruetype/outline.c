@@ -38,15 +38,65 @@
 #define Y_SAME		0x20U
 
 /*
- * One vertex of a contour being made bold (truetype_outline_embolden): the
- * direction and length of the edge that leaves it, and how far it moves.
+ * Makes a glyph outline bold.
+ *
+ * The pen is an ellipse with radii of half the horizontal and half the vertical
+ * strength.  The bold shape approximates the Minkowski sum of the filled region
+ * and that pen without adding points: every edge moves outward by the reach of
+ * the pen across it, and every corner goes where the two moved edges meet.  At
+ * the end the whole outline shifts right and up by the pen radii, so that the
+ * left and bottom sides of upright and level edges stay where they were.
+ *
+ * Sources:
+ *   W. Tiller and E. G. Hanson, "Offsets of Two-Dimensional Profiles", IEEE
+ *   Computer Graphics and Applications 4(9), 1984 (offsetting a profile by
+ *   intersecting the lines of its moved edges).
+ *   M. de Berg, O. Cheong, M. van Kreveld and M. Overmars, "Computational
+ *   Geometry: Algorithms and Applications", 3rd ed., Springer, 2008,
+ *   chapter 13 (Minkowski sums).
  */
-struct embolden_vertex {
-	float direction_x;
-	float direction_y;
-	float length;
-	float shift_x;
-	float shift_y;
+
+/* How far a corner may travel, in multiples of the larger move of its two edges. */
+#define CORNER_REACH	2.0
+
+/* Two edges whose directions differ by a smaller sine than this count as parallel. */
+#define PARALLEL_SINE	1.0e-4
+
+/*
+ * The elliptical pen the outline is thickened with, held as its two radii.
+ */
+struct bold_pen {
+	double radius_x;
+	double radius_y;
+};
+
+/*
+ * One corner of the contour being worked on, with the edge that leaves it.
+ *
+ * A corner stands for a run of neighboring points that share one place, so
+ * that no edge between corners has zero length and all points of the run move
+ * together.
+ */
+struct bold_corner {
+	/* The run, counted from the point where the walk of the contour began. */
+	unsigned first;
+	unsigned length;
+
+	/* The place before and after the move. */
+	double x;
+	double y;
+	double moved_x;
+	double moved_y;
+
+	/* The leaving edge: its unit direction, outward normal and distance to move. */
+	double along_x;
+	double along_y;
+	double out_x;
+	double out_y;
+	double offset;
+
+	/* Nonzero when the leaving edge points backwards after the move. */
+	int turned;
 };
 
 static int load_simple(struct truetype_face *face, const uint8_t *glyf, uint32_t length, struct truetype_outline *outline);
@@ -55,6 +105,16 @@ static int read_coordinates(const uint8_t *glyf, uint32_t length, unsigned count
 static int trace_contour(struct truetype_outline *outline, const struct truetype_point *raw, unsigned first, unsigned last);
 static int load_composite(struct truetype_face *face, unsigned glyph, struct truetype_outline *outline, unsigned depth);
 static void emit_quadratic(struct truetype_outline *outline, struct truetype_point start, struct truetype_point control, struct truetype_point end);
+static int outline_fill_side(const struct truetype_outline *outline);
+static int same_place(const struct truetype_point *one, const struct truetype_point *other);
+static int contour_has_three_places(const struct truetype_point *points, unsigned count);
+static void embolden_contour(struct truetype_point *points, unsigned count, int side, const struct bold_pen *pen, struct bold_corner *corners);
+static unsigned gather_corners(const struct truetype_point *points, unsigned count, struct bold_corner *corners, unsigned *origin);
+static void measure_edges(struct bold_corner *corners, unsigned corner_count, int side, const struct bold_pen *pen);
+static void move_corner(const struct bold_corner *arriving, struct bold_corner *corner);
+static void close_turned_edges(struct bold_corner *corners, unsigned corner_count);
+static void merge_corners(struct bold_corner *corners, unsigned corner_count, unsigned first, unsigned members);
+static void shift_points(struct truetype_point *points, unsigned count, const struct bold_pen *pen);
 
 /*
  * Reports the scale between font units and pixels.
@@ -302,27 +362,17 @@ truetype_outline_bounds(
 }
 
 /*
- * Makes an outline bold: every contour is pushed out from the ink by half
- * a strength on each side, across (x_strength) and up and down
- * (y_strength), in pixels, then the whole is moved right and up by the
- * other half, so that the glyph still starts where it did and stands on
- * the baseline and only grows to the right and upward.
+ * Thickens a glyph outline by the given horizontal and vertical strengths.
  *
- * A vertex moves along the bisector of the normals of its two edges, as far
- * as keeps both edges the strength away (FreeType's FT_Outline_EmboldenXY):
- * a straight run moves by half the strength, a corner by more.  An inner
- * corner moves no further than its shorter edge is long, so that short
- * edges do not cross over each other, and a vertex that turns almost all
- * the way back does not move.  Which side is the ink's follows the
- * outline's turning: TrueType's outer contours run clockwise (y up), but a
- * font whose contours run the other way is widened outward too.  The curves
- * are already segments here, so the widening is exact for what is drawn.
+ * The strengths are in pixels and not negative.  Only coordinates change: the
+ * points, the contours and the on-curve marks stay as they are.  The outline is
+ * read as straight edges, each contour closing back on its first point.
  *
- * Procedure referenced: FreeType 2.13.3 src/base/ftoutln.c
- * (FT_Outline_EmboldenXY), Copyright (C) 1996-2024 by David Turner, Robert
- * Wilhelm, and Werner Lemberg, under the FreeType Project LICENSE (FTL.TXT).
+ * Edges are moved and their lines intersected after Tiller and Hanson (1984);
+ * the shape approximated is the Minkowski sum of the fill and an elliptical pen
+ * (de Berg et al., chapter 13).
  *
- * Returns 0, or ENOMEM when the scratch for the vertices cannot be had.
+ * Returns 0, or ENOMEM with the outline untouched.
  */
 int
 truetype_outline_embolden(
@@ -330,189 +380,464 @@ truetype_outline_embolden(
 	float x_strength,
 	float y_strength)
 {
-	struct embolden_vertex *vertices;
-	const struct truetype_point *a;
-	const struct truetype_point *b;
-	float half_x;
-	float half_y;
-	float shorter;
-	float area;
-	float side;
-	float length;
-	float in_x;
-	float in_y;
-	float in_length;
-	float out_x;
-	float out_y;
-	float out_length;
-	float cosine;
-	float sine;
-	float normal_x;
-	float normal_y;
+	struct bold_corner *corners;
+	struct bold_pen pen;
 	unsigned contour;
-	unsigned first;
+	unsigned start;
 	unsigned end;
-	unsigned count;
-	unsigned index;
-	unsigned edge;
-	unsigned step;
-	unsigned point;
+	int side;
+	int three_places;
 
-	/* An outline with no points stays as it is. */
-	if (outline->point_count == 0U)
+	/* A pen without size leaves every coordinate as it is. */
+	if (x_strength == 0.0f && y_strength == 0.0f)
 		return 0;
 
-	/* The scratch for the vertices of the largest contour, which is no larger than the outline. */
-	vertices = malloc(sizeof(vertices[0]) * outline->point_count);
-	if (vertices == NULL)
+	/* An outline without points has nothing to move. */
+	if (outline->point_count == 0)
+		return 0;
+
+	/* Takes the working space before any point moves, so a failure changes nothing. */
+	corners = malloc(outline->point_count * sizeof(*corners));
+	if (corners == NULL)
 		return ENOMEM;
 
-	/* Half the strength goes to each side of a stroke. */
-	half_x = x_strength * 0.5f;
-	half_y = y_strength * 0.5f;
+	/* Sets up the pen from the two strengths. */
+	pen.radius_x = (double)x_strength * 0.5;
+	pen.radius_y = (double)y_strength * 0.5;
 
-	/* The outline's turning, twice its signed area: negative for TrueType's clockwise outer contours. */
-	area = 0.0f;
-	first = 0;
+	/* Decides once, for all contours, on which side of an edge the fill lies. */
+	side = outline_fill_side(outline);
+
+	/* Thickens each contour in turn. */
+	start = 0;
 	for (contour = 0; contour < outline->contour_count; contour++) {
 		end = outline->ends[contour];
 
-		/* Each edge of the contour adds its part of the area. */
-		for (index = first; index + 1U < end; index++) {
-			a = &outline->points[index];
-			b = &outline->points[index + 1U];
-			area += a->x * b->y - b->x * a->y;
+		/* Finds out whether the contour spans enough places to have corners. */
+		three_places = contour_has_three_places(outline->points + start, end - start);
+
+		/* A contour with no inside, or no known fill side, is only shifted. */
+		if (side != 0 && three_places) {
+			embolden_contour(outline->points + start, end - start, side, &pen, corners);
+		} else {
+			shift_points(outline->points + start, end - start, &pen);
 		}
-		first = end;
+
+		/* The next contour begins where this one stopped. */
+		start = end;
 	}
 
-	/* The ink is on the right of a clockwise contour's travel; a font that runs the other way has it on the left. */
-	side = 1.0f;
-	if (area > 0.0f)
-		side = -1.0f;
+	/* Shifts any point past the last contour along with the rest. */
+	shift_points(outline->points + start, outline->point_count - start, &pen);
 
-	/* Each contour on its own. */
-	first = 0;
+	/* Releases the working space. */
+	free(corners);
+
+	/* Succeeded: the outline is now bold. */
+	return 0;
+}
+
+/* Tells the fill side from the total signed area: 1 left of the edges, -1 right, 0 unknown. */
+static int
+outline_fill_side(
+	const struct truetype_outline *outline)
+{
+	const struct truetype_point *base;
+	const struct truetype_point *here;
+	const struct truetype_point *next;
+	double twice_area;
+	double here_x;
+	double here_y;
+	double next_x;
+	double next_y;
+	unsigned contour;
+	unsigned start;
+	unsigned end;
+	unsigned index;
+	unsigned following;
+
+	/* Sums the shoelace terms of every contour, each around its own first point. */
+	twice_area = 0.0;
+	start = 0;
 	for (contour = 0; contour < outline->contour_count; contour++) {
 		end = outline->ends[contour];
+		for (index = start; index < end; index++) {
+			/* The last point's edge leads back to the first. */
+			following = index + 1;
+			if (following == end)
+				following = start;
 
-		/*
-		 * The contour's distinct vertices: it is closed by a last point
-		 * that repeats its first, which moves with the first.
-		 */
-		count = end - first;
-		if (count > 1U &&
-		    outline->points[end - 1U].x == outline->points[first].x &&
-		    outline->points[end - 1U].y == outline->points[first].y)
-			count--;
+			/* Measures from the first point to keep the terms small. */
+			base = &outline->points[start];
+			here = &outline->points[index];
+			next = &outline->points[following];
+			here_x = (double)here->x - (double)base->x;
+			here_y = (double)here->y - (double)base->y;
+			next_x = (double)next->x - (double)base->x;
+			next_y = (double)next->y - (double)base->y;
+			twice_area += here_x * next_y - next_x * here_y;
+		}
 
-		/* A contour of fewer than three vertices has no inside to widen; it only moves with the rest. */
-		if (count < 3U) {
-			for (point = first; point < end; point++) {
-				outline->points[point].x += half_x;
-				outline->points[point].y += half_y;
-			}
-			first = end;
+		start = end;
+	}
+
+	/* A counterclockwise total means the fill is on the left of each edge. */
+	if (twice_area > 0.0)
+		return 1;
+
+	/* A clockwise total means the fill is on the right. */
+	if (twice_area < 0.0)
+		return -1;
+
+	/* Without any net area neither side can be called the fill. */
+	return 0;
+}
+
+/* Tells whether two points have the same coordinates. */
+static int
+same_place(
+	const struct truetype_point *one,
+	const struct truetype_point *other)
+{
+	/* Both coordinates have to agree. */
+	if (one->x == other->x && one->y == other->y)
+		return 1;
+
+	/* Reports two different places. */
+	return 0;
+}
+
+/* Tells whether a contour visits at least three different places. */
+static int
+contour_has_three_places(
+	const struct truetype_point *points,
+	unsigned count)
+{
+	unsigned index;
+	unsigned second;
+	int have_second;
+	int repeats_first;
+	int repeats_second;
+
+	/* Looks for a place unlike the first, then for one unlike both. */
+	have_second = 0;
+	second = 0;
+	for (index = 1; index < count; index++) {
+		/* Passes over returns to the first place. */
+		repeats_first = same_place(&points[index], &points[0]);
+		if (repeats_first)
+			continue;
+
+		/* Remembers the second place when it first appears. */
+		if (!have_second) {
+			second = index;
+			have_second = 1;
 			continue;
 		}
 
-		/* The direction of each edge, from a vertex to the next; an edge of no length has none. */
-		for (edge = 0; edge < count; edge++) {
-			a = &outline->points[first + edge];
-			b = &outline->points[first + (edge + 1U) % count];
-			vertices[edge].direction_x = b->x - a->x;
-			vertices[edge].direction_y = b->y - a->y;
-			length = sqrtf(vertices[edge].direction_x * vertices[edge].direction_x + vertices[edge].direction_y * vertices[edge].direction_y);
-			vertices[edge].length = length;
-			if (length > 0.0f) {
-				vertices[edge].direction_x /= length;
-				vertices[edge].direction_y /= length;
-			}
-		}
-
-		/* How far each vertex moves, from the edges into and out of it. */
-		for (point = 0; point < count; point++) {
-			vertices[point].shift_x = 0.0f;
-			vertices[point].shift_y = 0.0f;
-
-			/* The edge into the vertex: the last one before it that has a length. */
-			in_x = 0.0f;
-			in_y = 0.0f;
-			in_length = 0.0f;
-			for (step = 1; step <= count; step++) {
-				edge = (point + count - step) % count;
-				if (vertices[edge].length > 0.0f) {
-					in_x = vertices[edge].direction_x;
-					in_y = vertices[edge].direction_y;
-					in_length = vertices[edge].length;
-					break;
-				}
-			}
-
-			/* The edge out of it: the first one from it that has a length. */
-			out_x = 0.0f;
-			out_y = 0.0f;
-			out_length = 0.0f;
-			for (step = 0; step < count; step++) {
-				edge = (point + step) % count;
-				if (vertices[edge].length > 0.0f) {
-					out_x = vertices[edge].direction_x;
-					out_y = vertices[edge].direction_y;
-					out_length = vertices[edge].length;
-					break;
-				}
-			}
-
-			/* A vertex that turns almost all the way back (or a contour of no length) stays. */
-			cosine = in_x * out_x + in_y * out_y;
-			if (cosine <= -0.9375f)
-				continue;
-			cosine += 1.0f;
-
-			/* The shorter of its two edges, which an inner corner moves no further than. */
-			shorter = in_length;
-			if (out_length < shorter)
-				shorter = out_length;
-
-			/*
-			 * The sum of the two edges' normals away from the ink, and
-			 * the sine of the turn, positive where the contour turns
-			 * into the ink (an inner corner).
-			 */
-			normal_x = -(in_y + out_y) * side;
-			normal_y = (in_x + out_x) * side;
-			sine = (in_x * out_y - in_y * out_x) * side;
-
-			/* Across: a straight run or an outer corner moves by its miter; an inner corner is held to its shorter edge. */
-			if (half_x * sine <= shorter * cosine) {
-				vertices[point].shift_x = normal_x * half_x / cosine;
-			} else {
-				vertices[point].shift_x = normal_x * shorter / sine;
-			}
-
-			/* Up and down, the same. */
-			if (half_y * sine <= shorter * cosine) {
-				vertices[point].shift_y = normal_y * half_y / cosine;
-			} else {
-				vertices[point].shift_y = normal_y * shorter / sine;
-			}
-		}
-
-		/* Every vertex moved, with the half that keeps the glyph's start and baseline. */
-		for (point = 0; point < count; point++) {
-			outline->points[first + point].x += vertices[point].shift_x + half_x;
-			outline->points[first + point].y += vertices[point].shift_y + half_y;
-		}
-
-		/* The closing point follows the first. */
-		if (count < end - first)
-			outline->points[end - 1U] = outline->points[first];
-		first = end;
+		/* A place unlike both of them is the third. */
+		repeats_second = same_place(&points[index], &points[second]);
+		if (!repeats_second)
+			return 1;
 	}
 
-	/* Succeeded: the outline is bold. */
-	free(vertices);
+	/* Reports a contour that is at most a segment. */
 	return 0;
+}
+
+/* Moves the edges and corners of one contour of at least three places. */
+static void
+embolden_contour(
+	struct truetype_point *points,
+	unsigned count,
+	int side,
+	const struct bold_pen *pen,
+	struct bold_corner *corners)
+{
+	struct truetype_point *point;
+	unsigned corner_count;
+	unsigned origin;
+	unsigned index;
+	unsigned previous;
+	unsigned member;
+
+	/* Folds repeated points into corners, so that every edge has a length. */
+	corner_count = gather_corners(points, count, corners, &origin);
+
+	/* Finds how far, and which way, each edge moves. */
+	measure_edges(corners, corner_count, side, pen);
+
+	/* Puts each corner where its two moved edges take it. */
+	for (index = 0; index < corner_count; index++) {
+		previous = (index + corner_count - 1) % corner_count;
+		move_corner(&corners[previous], &corners[index]);
+	}
+
+	/* Closes up the places where nearby edges passed through each other. */
+	close_turned_edges(corners, corner_count);
+
+	/* Writes every corner back to all of its points, shifted right and up. */
+	for (index = 0; index < corner_count; index++) {
+		for (member = 0; member < corners[index].length; member++) {
+			point = &points[(origin + corners[index].first + member) % count];
+			point->x = (float)(corners[index].moved_x + pen->radius_x);
+			point->y = (float)(corners[index].moved_y + pen->radius_y);
+		}
+	}
+}
+
+/* Lists the corners of a contour, starting where a run of equal points starts. */
+static unsigned
+gather_corners(
+	const struct truetype_point *points,
+	unsigned count,
+	struct bold_corner *corners,
+	unsigned *origin)
+{
+	const struct truetype_point *point;
+	struct bold_corner *corner;
+	unsigned corner_count;
+	unsigned begin;
+	unsigned previous;
+	unsigned step;
+	int repeated;
+
+	/* Finds a point unlike the one before it, so that no run wraps around the walk. */
+	for (begin = 0; begin < count; begin++) {
+		previous = (begin + count - 1) % count;
+		repeated = same_place(&points[begin], &points[previous]);
+		if (!repeated)
+			break;
+	}
+
+	/* Walks once around the contour, opening a corner at each new place. */
+	corner = NULL;
+	corner_count = 0;
+	for (step = 0; step < count; step++) {
+		point = &points[(begin + step) % count];
+
+		/* A point at the current place only lengthens the run. */
+		if (corner != NULL &&
+		    corner->x == (double)point->x &&
+		    corner->y == (double)point->y) {
+			corner->length++;
+			continue;
+		}
+
+		/* Opens the corner of the new place. */
+		corner = &corners[corner_count];
+		corner->first = step;
+		corner->length = 1;
+		corner->x = (double)point->x;
+		corner->y = (double)point->y;
+		corner_count++;
+	}
+
+	/* Succeeded: hands back where the walk began and how many corners it met. */
+	*origin = begin;
+	return corner_count;
+}
+
+/* Gives every edge its direction, outward normal and distance to move. */
+static void
+measure_edges(
+	struct bold_corner *corners,
+	unsigned corner_count,
+	int side,
+	const struct bold_pen *pen)
+{
+	struct bold_corner *corner;
+	const struct bold_corner *next;
+	double span_x;
+	double span_y;
+	double length;
+	double reach_x;
+	double reach_y;
+	unsigned index;
+
+	/* Measures the edge that leaves each corner. */
+	for (index = 0; index < corner_count; index++) {
+		corner = &corners[index];
+		next = &corners[(index + 1) % corner_count];
+
+		/* Takes the unit direction of the edge. */
+		span_x = next->x - corner->x;
+		span_y = next->y - corner->y;
+		length = sqrt(span_x * span_x + span_y * span_y);
+		corner->along_x = span_x / length;
+		corner->along_y = span_y / length;
+
+		/* Turns the direction a quarter turn away from the fill. */
+		corner->out_x = (double)side * corner->along_y;
+		corner->out_y = -(double)side * corner->along_x;
+
+		/* The edge moves as far as the ellipse reaches along that normal. */
+		reach_x = pen->radius_x * corner->out_x;
+		reach_y = pen->radius_y * corner->out_y;
+		corner->offset = sqrt(reach_x * reach_x + reach_y * reach_y);
+	}
+}
+
+/* Moves one corner to suit the edge arriving at it and the edge leaving it. */
+static void
+move_corner(
+	const struct bold_corner *arriving,
+	struct bold_corner *corner)
+{
+	double sine;
+	double cosine;
+	double magnitude;
+	double limit;
+	double travel;
+	double step_x;
+	double step_y;
+
+	/* Compares the two directions; their normals turn by the same angle. */
+	sine = arriving->out_x * corner->out_y - arriving->out_y * corner->out_x;
+	cosine = arriving->out_x * corner->out_x + arriving->out_y * corner->out_y;
+	magnitude = fabs(sine);
+
+	/* Takes the larger of the two edge moves. */
+	limit = arriving->offset;
+	if (corner->offset > limit)
+		limit = corner->offset;
+
+	/* The longest move this corner may make is a multiple of it. */
+	limit *= CORNER_REACH;
+
+	/* Picks the move by how the two edges lie to each other. */
+	if (magnitude >= PARALLEL_SINE) {
+		/* The moved lines cross: solve both line equations for the move. */
+		step_x = (arriving->offset * corner->out_y - corner->offset * arriving->out_y) / sine;
+		step_y = (corner->offset * arriving->out_x - arriving->offset * corner->out_x) / sine;
+
+		/* A sharp corner is cut short, keeping its heading. */
+		travel = sqrt(step_x * step_x + step_y * step_y);
+		if (travel > limit) {
+			step_x *= limit / travel;
+			step_y *= limit / travel;
+		}
+	} else if (cosine > 0.0) {
+		/* The edges run on together: move by the mean of their two moves. */
+		step_x = (arriving->offset * arriving->out_x + corner->offset * corner->out_x) * 0.5;
+		step_y = (arriving->offset * arriving->out_y + corner->offset * corner->out_y) * 0.5;
+	} else {
+		/* The outline doubles back: carry the tip onward as far as allowed. */
+		step_x = arriving->along_x * limit;
+		step_y = arriving->along_y * limit;
+	}
+
+	/* Records where the corner goes. */
+	corner->moved_x = corner->x + step_x;
+	corner->moved_y = corner->y + step_y;
+}
+
+/* Draws together the corners of each stretch of edges that now point backwards. */
+static void
+close_turned_edges(
+	struct bold_corner *corners,
+	unsigned corner_count)
+{
+	struct bold_corner *corner;
+	const struct bold_corner *next;
+	double progress;
+	unsigned kept;
+	unsigned index;
+	unsigned step;
+	unsigned run_start;
+	unsigned run_edges;
+
+	/* Marks each edge by whether it still heads the way it did. */
+	kept = corner_count;
+	for (index = 0; index < corner_count; index++) {
+		corner = &corners[index];
+		next = &corners[(index + 1) % corner_count];
+		progress = (next->x - corner->x) * (next->moved_x - corner->moved_x) +
+			   (next->y - corner->y) * (next->moved_y - corner->moved_y);
+
+		/* A negative inner product means the edge now points backwards. */
+		corner->turned = 0;
+		if (progress < 0.0) {
+			corner->turned = 1;
+		} else {
+			kept = index;
+		}
+	}
+
+	/* A contour with every edge turned has closed up entirely. */
+	if (kept == corner_count) {
+		merge_corners(corners, corner_count, 0, corner_count);
+		return;
+	}
+
+	/* Walks the edges from just after a kept one, ending on it, so each stretch is whole. */
+	run_start = 0;
+	run_edges = 0;
+	for (step = 1; step <= corner_count; step++) {
+		index = (kept + step) % corner_count;
+
+		/* A turned edge opens or lengthens a stretch. */
+		if (corners[index].turned) {
+			/* The first turned edge says where the stretch starts. */
+			if (run_edges == 0)
+				run_start = index;
+
+			run_edges++;
+			continue;
+		}
+
+		/* A kept edge ends the stretch, which has one more corner than edges. */
+		if (run_edges != 0) {
+			merge_corners(corners, corner_count, run_start, run_edges + 1);
+			run_edges = 0;
+		}
+	}
+}
+
+/* Puts a run of neighboring corners on the mean of their moved places. */
+static void
+merge_corners(
+	struct bold_corner *corners,
+	unsigned corner_count,
+	unsigned first,
+	unsigned members)
+{
+	double sum_x;
+	double sum_y;
+	unsigned member;
+	unsigned index;
+
+	/* Adds up the moved places of the run. */
+	sum_x = 0.0;
+	sum_y = 0.0;
+	for (member = 0; member < members; member++) {
+		index = (first + member) % corner_count;
+		sum_x += corners[index].moved_x;
+		sum_y += corners[index].moved_y;
+	}
+
+	/* Moves every corner of the run to the mean. */
+	for (member = 0; member < members; member++) {
+		index = (first + member) % corner_count;
+		corners[index].moved_x = sum_x / (double)members;
+		corners[index].moved_y = sum_y / (double)members;
+	}
+}
+
+/* Shifts points right and up by the pen radii without reshaping them. */
+static void
+shift_points(
+	struct truetype_point *points,
+	unsigned count,
+	const struct bold_pen *pen)
+{
+	unsigned index;
+
+	/* Shifts each point of the range. */
+	for (index = 0; index < count; index++) {
+		points[index].x = (float)((double)points[index].x + pen->radius_x);
+		points[index].y = (float)((double)points[index].y + pen->radius_y);
+	}
 }
 
 /* Reads a simple glyph (its contours, flags and coordinates) into the outline, in pixels. */
