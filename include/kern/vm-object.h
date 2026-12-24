@@ -159,7 +159,14 @@ struct vm_object_page {
 	uint64_t write_dirty_generation;
 
 	/* How many write-backs of the page have failed in a row (object lock). */
-	unsigned write_failures;
+	uint16_t write_failures;
+
+	/*
+	 * The most pages a write that includes this page may take; 0 is no
+	 * limit.  A write that fails for the page's own bytes makes it
+	 * smaller (object lock).
+	 */
+	uint16_t write_limit;
 
 	/*
 	 * Counts the drops of ISYNCED (object lock), so that a mapping that
@@ -347,6 +354,9 @@ struct vm_object {
 	 */
 	uint64_t unsettled;
 	uint64_t settled;
+
+	/* How many writes already made smaller have failed in a row (object lock). */
+	unsigned write_fail_run;
 
 	/*
 	 * Under the object lock: why bytes were given up while a mapping could

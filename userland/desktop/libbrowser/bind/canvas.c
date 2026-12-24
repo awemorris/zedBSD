@@ -10,8 +10,8 @@
  * a canvas gives: its state (fillStyle, strokeStyle, globalAlpha, font,
  * textAlign, textBaseline, direction, letterSpacing, wordSpacing), its
  * rectangles (fillRect, clearRect, strokeRect) and drawImage.  The
- * transform, save and restore, the path and what is done with it (fill,
- * clip) are the prelude's methods over one native.  The picture and the
+ * transform, save and restore, reset, the path and what is done with it
+ * (fill, clip) are the prelude's methods over one native.  The picture and the
  * drawing are the canvas module's (canvas/); this file turns a script's
  * values into its arguments and tells the page when the picture changed.
  *
@@ -144,7 +144,8 @@ enum canvas_op {
 	CANVAS_OP_DASH_GET,
 	CANVAS_OP_SMOOTHING_GET,
 	CANVAS_OP_SMOOTHING_SET,
-	CANVAS_OP_GET_TRANSFORM
+	CANVAS_OP_GET_TRANSFORM,
+	CANVAS_OP_RESET
 };
 
 /* Which member of the line's style CANVAS_OP_LINE_GET and CANVAS_OP_LINE_SET name: the prelude uses the same numbers. */
@@ -1505,6 +1506,7 @@ canvas_native_op(
 	double operation;
 	unsigned index;
 	int note;
+	int origin_clean;
 	int handled;
 	int status;
 
@@ -1594,6 +1596,13 @@ canvas_native_op(
 		matrix[5] = surface->state.matrix.f;
 		if (n[0] >= 0.0 && n[0] < 6.0)
 			*result = vm_value_number((double)matrix[(size_t)n[0]]);
+		break;
+	case CANVAS_OP_RESET:
+		/* The picture and the state start again, but what came from another origin still makes the canvas unreadable. */
+		origin_clean = surface->origin_clean;
+		canvas_sync_size(context, 1, &note);
+		surface->origin_clean = origin_clean;
+		canvas_notify(realm, context, note);
 		break;
 	default:
 		break;

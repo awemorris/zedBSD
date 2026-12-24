@@ -55,6 +55,9 @@
 /* The characters are the first length units of a separate buffer cell (struct vm_string_buffered). */
 #define VM_STRING_BUFFERED 0x8U
 
+/* The string is never moved, for C code that keeps its address (vm_string_fix and the vm_string_fixed_ functions). */
+#define VM_STRING_FIXED 0x10U
+
 /* The small constants. */
 #define VM_VALUE_EMPTY 0x00ULL
 #define VM_VALUE_NULL 0x02ULL
@@ -1264,12 +1267,13 @@ int vm_thread_is_borrower(void);
 unsigned long vm_borrower_slips(void);
 
 /* Strings (string.c). */
-struct vm_string *vm_string_from_latin1(struct vm_heap *heap, const unsigned char *bytes, size_t length);
-struct vm_string *vm_string_from_units(struct vm_heap *heap, const uint16_t *units, size_t length);
-struct vm_string *vm_string_from_utf8(struct vm_heap *heap, const char *bytes, size_t length);
-struct vm_string *vm_string_concat(struct vm_heap *heap, const struct vm_string *left, const struct vm_string *right);
 /* Reports an old string with the same characters, for a C structure that keeps it for long: the string itself when it is not young. */
 struct vm_string *vm_string_tenure(struct vm_heap *heap, struct vm_string *string);
+/* The strings that are never moved: C code knows them by their address and keeps them as it keeps any cell (NULL without memory). */
+struct vm_string *vm_string_fix(struct vm_heap *heap, vm_value string);
+struct vm_string *vm_string_fixed_latin1(struct vm_heap *heap, const unsigned char *bytes, size_t length);
+struct vm_string *vm_string_fixed_units(struct vm_heap *heap, const uint16_t *units, size_t length);
+struct vm_string *vm_string_fixed_utf8(struct vm_heap *heap, const char *bytes, size_t length);
 const unsigned char *vm_string_latin1(const struct vm_string *string);
 const uint16_t *vm_string_units(const struct vm_string *string);
 uint16_t vm_string_at(const struct vm_string *string, size_t index);
@@ -1284,7 +1288,6 @@ int vm_string_append_units(const struct vm_string *string, struct wb_units *unit
 /* Atoms (atom.c). */
 struct vm_string *vm_atom(struct vm_heap *heap, struct vm_string *string);
 struct vm_string *vm_atom_from_ascii(struct vm_heap *heap, const char *ascii);
-struct vm_string *vm_string_from_unit(struct vm_heap *heap, uint16_t unit);
 struct vm_string *vm_atom_from_units(struct vm_heap *heap, const uint16_t *units, size_t length);
 struct vm_string *vm_atom_find_units(struct vm_heap *heap, const uint16_t *units, size_t length);
 
@@ -1351,13 +1354,9 @@ enum {
 vm_value vm_common_key_get(struct vm_heap *heap, unsigned which);
 
 /* Objects (object.c). */
-struct vm_object *vm_object_create(struct vm_heap *heap, struct vm_object *prototype);
-struct vm_object *vm_array_create(struct vm_heap *heap, struct vm_object *prototype);
-int vm_proxy_create(struct vm_realm *realm, vm_value target, vm_value handler, vm_value *result);
 int vm_proxy_revoke(struct vm_realm *realm, vm_value proxy);
 int vm_object_init(struct vm_heap *heap, struct vm_object *object, struct vm_object *prototype);
 struct vm_symbol *vm_symbol_create(struct vm_heap *heap, vm_value description);
-struct vm_accessor *vm_accessor_create(struct vm_heap *heap, vm_value getter, vm_value setter);
 
 /*
  * Lookups report missing 0, found 1, or negative errno; status APIs remain
@@ -1375,7 +1374,6 @@ int vm_object_get_own_ordinary(struct vm_object *object, vm_value key, struct vm
 int vm_object_get_own_attributes(struct vm_object *object, vm_value key, uint32_t *attributes);
 int vm_object_find(struct vm_object *object, vm_value key, struct vm_property *property);
 int vm_object_lookup_ends(const struct vm_object *object, vm_value key, int *ends);
-int vm_object_define(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, uint32_t attributes);
 /*
  * Puts an object's named properties in an order: the keys given first, then
  * the rest as they were.  A key given that the object lacks is added with
@@ -1442,14 +1440,11 @@ struct vm_shape *vm_shape_delete(struct vm_heap *heap, struct vm_shape *shape, v
 int vm_shape_keys(const struct vm_shape *shape, vm_value *keys, uint32_t *slots, uint32_t *attributes);
 
 /* Functions (function.c). */
-struct vm_function *vm_function_create_native(struct vm_realm *realm, const char *name, unsigned length, vm_native native);
 int vm_value_is_callable(vm_value value);
 int vm_value_is_constructor(vm_value value);
 int vm_function_make_method(struct vm_heap *heap, struct vm_function *function);
 int vm_construct_this(struct vm_realm *realm, vm_value constructor, vm_value *object);
 int vm_construct_prototype(struct vm_realm *realm, vm_value new_target, struct vm_object *fallback, struct vm_object **prototype);
-int vm_construct(struct vm_realm *realm, vm_value constructor, const vm_value *args, unsigned count, vm_value new_target, vm_value *result);
-int vm_call(struct vm_realm *realm, vm_value callee, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 int vm_throw(struct vm_realm *realm, vm_value exception);
 int vm_throw_site(const struct vm_realm *realm, vm_value exception, uint32_t *line, uint32_t *column);
 const char *vm_throw_stack(const struct vm_realm *realm, vm_value exception);
@@ -1562,11 +1557,6 @@ int vm_units_string(struct vm_realm *realm, const uint16_t *units, size_t length
 int vm_is_space(uint16_t unit);
 
 /* Properties of any value, globals and enumeration (access.c). */
-int vm_get(struct vm_realm *realm, vm_value base, vm_value key, vm_value *result);
-int vm_get_receiver(struct vm_realm *realm, vm_value base, vm_value key, vm_value receiver, vm_value *result);
-int vm_put(struct vm_realm *realm, vm_value base, vm_value key, vm_value value);
-int vm_set(struct vm_realm *realm, vm_value base, vm_value key, vm_value value, int strict);
-int vm_set_receiver(struct vm_realm *realm, struct vm_object *object, vm_value key, vm_value value, vm_value receiver, int *done);
 int vm_delete_property(struct vm_realm *realm, struct vm_object *object, vm_value key, int *deleted);
 int vm_delete(struct vm_realm *realm, vm_value base, vm_value key, int strict, vm_value *result);
 
@@ -1588,7 +1578,6 @@ int vm_has_property(struct vm_realm *realm, struct vm_object *object, vm_value k
 int vm_in(struct vm_realm *realm, vm_value key, vm_value object, vm_value *result);
 int vm_instanceof(struct vm_realm *realm, vm_value value, vm_value constructor, vm_value *result);
 int vm_ordinary_has_instance(struct vm_realm *realm, vm_value constructor, vm_value value, vm_value *result);
-int vm_define_data(struct vm_realm *realm, vm_value object, vm_value key, vm_value value);
 int vm_define_accessor(struct vm_realm *realm, vm_value object, vm_value key, vm_value function, int setter);
 int vm_get_global(struct vm_realm *realm, vm_value key, int for_typeof, vm_value *result);
 int vm_put_global(struct vm_realm *realm, vm_value key, vm_value value, int strict);
@@ -1613,7 +1602,6 @@ int vm_private_in(struct vm_realm *realm, vm_value key, vm_value object, vm_valu
 
 /* Promises (promise.c). */
 int vm_value_is_promise(vm_value value);
-int vm_promise_create(struct vm_realm *realm, struct vm_object *prototype, vm_value *promise);
 int vm_promise_state(vm_value promise, vm_value *result);
 int vm_promise_resolving_functions(struct vm_realm *realm, vm_value promise, vm_value *resolve, vm_value *reject);
 int vm_promise_resolve(struct vm_realm *realm, vm_value promise, vm_value resolution);
@@ -1646,12 +1634,10 @@ int vm_async_iter_start(struct vm_realm *realm, vm_value value, vm_value *iterat
 int vm_iter_next(struct vm_realm *realm, vm_value iterator, vm_value *value, int *done);
 int vm_iter_close(struct vm_realm *realm, vm_value iterator, int quiet);
 vm_value vm_symbol_key(const struct vm_realm *realm, int which);
-int vm_get_method(struct vm_realm *realm, vm_value value, vm_value key, vm_value *method);
 int vm_iter_rest(struct vm_realm *realm, vm_value iterator, vm_value *array);
 int vm_array_spread(struct vm_realm *realm, vm_value array, vm_value value);
 int vm_copy_data_properties(struct vm_realm *realm, vm_value target, vm_value source);
 int vm_object_rest(struct vm_realm *realm, vm_value source, vm_value excluded, vm_value *result);
-int vm_call_array(struct vm_realm *realm, vm_value function, vm_value this_value, vm_value array, int construct, vm_value *result);
 int vm_init_global_lexical(struct vm_realm *realm, vm_value key, vm_value value);
 int vm_to_object(struct vm_realm *realm, vm_value value, vm_value *object);
 int vm_to_property_descriptor(struct vm_realm *realm, vm_value value, struct vm_descriptor *descriptor);
@@ -1661,7 +1647,6 @@ int vm_get_own_property(struct vm_realm *realm, struct vm_object *object, vm_val
 int vm_get_own_descriptor(struct vm_object *object, vm_value key, struct vm_descriptor *descriptor);
 /* Reads only an own property's attributes (VM_PROPERTY_*), as vm_get_own_property finds it, without making a value made later. */
 int vm_get_own_attributes(struct vm_realm *realm, struct vm_object *object, vm_value key, uint32_t *attributes, int *found);
-int vm_define_own_property(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *done);
 int vm_define_ordinary_property(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *done);
 int vm_same_value(vm_value left, vm_value right);
 int vm_for_in_start(struct vm_realm *realm, vm_value value, vm_value *iterator);
@@ -2120,7 +2105,49 @@ vm_heap_barrier(
 	vm_heap_barrier_card(heap, owner);
 }
 
+#ifndef VM_SLOT_API
+/*
+ * The functions that take and give values outside slots.  A file that holds
+ * its values in slots (VM_SLOT_API) does not have them: vm/core.h has the
+ * same on slots.
+ */
+
+/* Properties of any value, and an object's own (access.c, spread.c, object.c). */
+int vm_get(struct vm_realm *realm, vm_value base, vm_value key, vm_value *result);
+int vm_get_receiver(struct vm_realm *realm, vm_value base, vm_value key, vm_value receiver, vm_value *result);
+int vm_get_method(struct vm_realm *realm, vm_value value, vm_value key, vm_value *method);
+int vm_put(struct vm_realm *realm, vm_value base, vm_value key, vm_value value);
+int vm_set(struct vm_realm *realm, vm_value base, vm_value key, vm_value value, int strict);
+int vm_set_receiver(struct vm_realm *realm, struct vm_object *object, vm_value key, vm_value value, vm_value receiver, int *done);
+int vm_define_data(struct vm_realm *realm, vm_value object, vm_value key, vm_value value);
+int vm_define_own_property(struct vm_realm *realm, struct vm_object *object, vm_value key, const struct vm_descriptor *descriptor, int *done);
+int vm_object_define(struct vm_heap *heap, struct vm_object *object, vm_value key, vm_value value, uint32_t attributes);
+
+/* Calls and constructions (function.c, spread.c). */
+int vm_call(struct vm_realm *realm, vm_value callee, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+int vm_construct(struct vm_realm *realm, vm_value constructor, const vm_value *args, unsigned count, vm_value new_target, vm_value *result);
+int vm_call_array(struct vm_realm *realm, vm_value function, vm_value this_value, vm_value array, int construct, vm_value *result);
+
+/* Objects and functions (object.c, promise.c, function.c). */
+struct vm_object *vm_object_create(struct vm_heap *heap, struct vm_object *prototype);
+struct vm_object *vm_array_create(struct vm_heap *heap, struct vm_object *prototype);
+int vm_proxy_create(struct vm_realm *realm, vm_value target, vm_value handler, vm_value *result);
+int vm_promise_create(struct vm_realm *realm, struct vm_object *prototype, vm_value *promise);
+struct vm_accessor *vm_accessor_create(struct vm_heap *heap, vm_value getter, vm_value setter);
+struct vm_function *vm_function_create_native(struct vm_realm *realm, const char *name, unsigned length, vm_native native);
+
+/* Strings (string.c, atom.c). */
+struct vm_string *vm_string_from_latin1(struct vm_heap *heap, const unsigned char *bytes, size_t length);
+struct vm_string *vm_string_from_units(struct vm_heap *heap, const uint16_t *units, size_t length);
+struct vm_string *vm_string_from_utf8(struct vm_heap *heap, const char *bytes, size_t length);
+struct vm_string *vm_string_from_unit(struct vm_heap *heap, uint16_t unit);
+struct vm_string *vm_string_concat(struct vm_heap *heap, const struct vm_string *left, const struct vm_string *right);
+#endif
+
 /* The slots of C code, and the writes and comparisons of values, which need what is above. */
 #include "vm/gc.h"
+
+/* The calls C code makes on values in such slots. */
+#include "vm/core.h"
 
 #endif

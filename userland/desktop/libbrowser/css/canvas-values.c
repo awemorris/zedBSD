@@ -8,8 +8,9 @@
 /*
  * The CSS values a canvas's 2D context reads from strings a script gives
  * it, parsed outside any style sheet: the color of fillStyle and
- * strokeStyle, the font of the font attribute, and the lengths of
- * letterSpacing and wordSpacing.
+ * strokeStyle, the font of the font attribute, the lengths of
+ * letterSpacing and wordSpacing, and the functions of the filter
+ * attribute.
  */
 
 #include "css/internal.h"
@@ -121,6 +122,8 @@ static void canvas_font_family_add(struct css_canvas_font *font, const uint16_t 
 static void canvas_text_append(char *text, size_t *used, const char *more, size_t length);
 static int canvas_name_plain(const uint16_t *units, size_t length);
 static int canvas_name_is(const uint16_t *units, size_t length, const char *word);
+static float canvas_filter_pixels(const struct css_value *value, float em, float rem);
+static float canvas_filter_number(double number);
 
 /*
  * Parses a color a script gave a canvas (a named color, transparent,
@@ -225,6 +228,99 @@ css_canvas_length(
 		number = 0.0;
 	out->value = (float)number;
 	out->unit = (int)index;
+	error = 0;
+
+done:
+	wb_arena_release(&arena);
+	return error;
+}
+
+/*
+ * Parses what a script gave a canvas's filter attribute: none, or a list
+ * of filter functions as the CSS filter property takes them, with white
+ * space allowed around it.  The lengths are made pixels (em and rem are
+ * what they stand for), as the cascade makes them: a blur() and a
+ * drop-shadow's third length are kept as written, hue-rotate's angle is in
+ * degrees and the other amounts are numbers.  currentcolor stays
+ * CSS_CURRENT_COLOR.  A reference to an SVG filter is kept as a function
+ * without its URL, as the string the parse made belongs to the heap, which
+ * nothing of a canvas's state would keep alive.
+ *
+ * Returns 0 with the functions (none for none), EINVAL for text that is not
+ * a filter, or ENOMEM.
+ */
+int
+css_canvas_filter(
+	struct vm_heap *heap,
+	const uint16_t *units,
+	size_t length,
+	float em,
+	float rem,
+	struct css_filter filters[CSS_FILTERS],
+	int *count)
+{
+	struct wb_arena arena;
+	struct css_parse parse;
+	struct css_token *tokens;
+	struct css_value value;
+	const struct css_declared_filter *declared;
+	struct css_filter *made;
+	size_t total;
+	size_t first;
+	size_t index;
+	int error;
+
+	/* The text as tokens, without the end that every list has. */
+	wb_arena_init(&arena, 0);
+	error = css_tokenize(&arena, units, length, &tokens, &total);
+	if (error != 0) {
+		wb_arena_release(&arena);
+		return error;
+	}
+	if (total > 0 && tokens[total - 1U].type == CSS_TOKEN_EOF)
+		total--;
+
+	/* The white space around the list is no part of it, and a text with nothing else is not a filter. */
+	first = 0;
+	while (first < total && tokens[first].type == CSS_TOKEN_WHITESPACE)
+		first++;
+	while (total > first && tokens[total - 1U].type == CSS_TOKEN_WHITESPACE)
+		total--;
+
+	/* Nothing but white space or comments is no filter. */
+	error = EINVAL;
+	if (first == total)
+		goto done;
+
+	/* The functions, read as the filter property reads them. */
+	parse.heap = heap;
+	parse.arena = &arena;
+	memset(&value, 0, sizeof(value));
+	error = css_parse_filters(&parse, tokens + first, total - first, &value);
+	if (error != 0)
+		goto done;
+
+	/* Each function in canvas pixels; the URL of a reference stays NULL. */
+	for (index = 0; index < value.filters->count; index++) {
+		declared = &value.filters->filters[index];
+		made = &filters[index];
+		memset(made, 0, sizeof(*made));
+		made->kind = declared->kind;
+		made->amount = canvas_filter_number(declared->amount.number);
+
+		/* blur()'s argument is a length, not a plain number. */
+		if (declared->kind == CSS_FILTER_BLUR)
+			made->amount = canvas_filter_pixels(&declared->amount, em, rem);
+
+		/* drop-shadow() has lengths and a color in place of an amount. */
+		if (declared->kind == CSS_FILTER_DROP_SHADOW) {
+			made->dx = canvas_filter_pixels(&declared->shadow.lengths[0], em, rem);
+			made->dy = canvas_filter_pixels(&declared->shadow.lengths[1], em, rem);
+			made->blur = canvas_filter_pixels(&declared->shadow.lengths[2], em, rem);
+			made->color = declared->shadow.color;
+		}
+	}
+	*count = (int)value.filters->count;
 	error = 0;
 
 done:
@@ -727,4 +823,79 @@ canvas_name_is(
 			return 0;
 	}
 	return word[length] == '\0';
+}
+
+/*
+ * The pixels a declared length of a filter stands for: an absolute unit by
+ * this file's table of units, em and rem by the sizes given, ex as half an
+ * em; a viewport or a container unit, and any other, stands for none.
+ */
+static float
+canvas_filter_pixels(
+	const struct css_value *value,
+	float em,
+	float rem)
+{
+	double unit;
+	float pixels;
+
+	/* How many pixels one of the unit stands for. */
+	switch (value->unit) {
+	case CSS_DUNIT_PX:
+		unit = canvas_units[CSS_CANVAS_UNIT_PX].pixels;
+		break;
+	case CSS_DUNIT_PT:
+		unit = canvas_units[CSS_CANVAS_UNIT_PT].pixels;
+		break;
+	case CSS_DUNIT_PC:
+		unit = canvas_units[CSS_CANVAS_UNIT_PC].pixels;
+		break;
+	case CSS_DUNIT_IN:
+		unit = canvas_units[CSS_CANVAS_UNIT_IN].pixels;
+		break;
+	case CSS_DUNIT_CM:
+		unit = canvas_units[CSS_CANVAS_UNIT_CM].pixels;
+		break;
+	case CSS_DUNIT_MM:
+		unit = canvas_units[CSS_CANVAS_UNIT_MM].pixels;
+		break;
+	case CSS_DUNIT_Q:
+		unit = canvas_units[CSS_CANVAS_UNIT_Q].pixels;
+		break;
+	case CSS_DUNIT_EM:
+		unit = (double)em;
+		break;
+	case CSS_DUNIT_REM:
+		unit = (double)rem;
+		break;
+	case CSS_DUNIT_EX:
+		unit = (double)em / 2.0;
+		break;
+	default:
+		unit = 0.0;
+		break;
+	}
+
+	/* The length in pixels. */
+	pixels = canvas_filter_number(unit * (double)value->number);
+	return pixels;
+}
+
+/* A number of a filter as a float: what does not fit is the largest one, and one that is not a number (0 of an endless unit) is 0. */
+static float
+canvas_filter_number(
+	double number)
+{
+	/* The state keeps no number that is not one. */
+	if (isnan(number))
+		return 0.0f;
+
+	/* One too large either way is the largest a float holds. */
+	if (number > (double)FLT_MAX)
+		return FLT_MAX;
+	if (number < -(double)FLT_MAX)
+		return -FLT_MAX;
+
+	/* Succeeded: the number fits. */
+	return (float)number;
 }
