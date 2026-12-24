@@ -91,6 +91,24 @@ check awk-gsub-empty 'X漢XéX' "$(echo '漢é' | run awk '{gsub(/x*/,"X");print
 check awk-gensub-second '漢Xé' "$(echo '漢é' | run awk '{print gensub(/x*/,"X",2)}')"
 check awk-split-empty '2:漢|' "$(echo '漢x' | run awk '{n=split($0,p,/y*|x/); printf "%d:%s|%s", n, p[1], p[2]}')"
 
+# pax -s: ^ matches only at the start of a name, and g replaces every match as ed does.
+: >aaab
+: >d/d/f
+: >漢é
+px() {
+	run pax -w -s "$1" "$2" | run pax
+}
+x32=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+check pax-start Xaab "$(px ',^a,X,g' aaab)"
+check pax-start-dir Xd/f "$(px ',^d/,X,g' d/d/f)"
+check pax-empty-matches XaXaXaX "$(px ',b*,X,g' aaab)"
+check pax-multibyte X漢XéX "$(px ',x*,X,g' 漢é)"
+check pax-once Xaaab "$(px ',b*,X,' aaab)"
+check pax-group 'aaa[b]' "$(px ',\(b\),[\1],g' aaab)"
+check pax-word Xaaab "$(px ',\<,X,g' aaab)"
+check pax-no-match aaab "$(px ',zz,X,g' aaab)"
+check pax-grows "$x32$x32${x32}b" "$(px ",a,$x32,g" aaab)"
+
 # A sanitizer report on any program's stderr is a failure too (see stderr.log).
 check sanitizer-reports 0 "$(grep -E -c 'runtime error|AddressSanitizer' "$WORK/stderr.log")"
 
