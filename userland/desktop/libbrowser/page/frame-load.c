@@ -161,7 +161,6 @@ static int frame_load_start(struct page *page, struct dom_element *element, stru
 static int frame_load_send(struct page *page, struct dom_element *element, struct vm_string *source, const struct bind_origin *initiator, const struct bind_post *post);
 static int frame_load_blank(const struct vm_string *source);
 static int frame_srcdoc_again(struct dom_element *element, const struct bind_origin *initiator);
-static int frame_path_blank(const char *path);
 static int frame_source_blank(struct dom_element *element, struct vm_string *source, int *blank);
 static int frame_iframe_inserted(struct page *page, struct dom_element *element);
 static int frame_load_allowed(struct dom_document *document, const struct wb_buffer *location, int foreign, int *allowed);
@@ -935,9 +934,9 @@ page_frames_fonts_settle(
 	return bind_checkpoint(page->window);
 }
 
-/* Tells whether a URL path is blank, ignoring case, or blank followed by a slash. */
-static int
-frame_path_blank(
+/* Tells whether the path of an about: URL is about:blank's: blank, ignoring case, or blank followed by a slash. */
+int
+page_path_blank(
 	const char *path)
 {
 	static const char word[] = "blank";
@@ -990,7 +989,7 @@ frame_source_blank(
 	if (error == 0)
 		error = net_url_parse(wb_buffer_string(&raw), raw.length, &base, &parsed);
 	if (error == 0 && parsed.scheme != NULL && strcmp(parsed.scheme, "about") == 0 && parsed.host == NULL && (parsed.fragment == NULL || parsed.query != NULL))
-		*blank = frame_path_blank(parsed.path);
+		*blank = page_path_blank(parsed.path);
 
 	/* Only exhaustion is an error; an unparsable source is not blank. */
 	net_url_release(&base);

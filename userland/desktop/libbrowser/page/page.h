@@ -1353,6 +1353,8 @@ void page_pdf_suspend(struct page *page);
 void page_pdf_resume(struct page *page);
 int page_load_file(struct page *page, const char *path);
 int page_load_location(struct page *page, const char *location);
+/* Tells whether the path of an about: URL is about:blank's. */
+int page_path_blank(const char *path);
 int page_dump_dom(const struct page *page, struct wb_buffer *out);
 int page_dump_style(struct page *page, struct wb_buffer *out);
 int page_open_fonts(struct page *page, const struct text_font_paths *paths);
