@@ -663,6 +663,13 @@ page_image_of(
 	if (url != NULL)
 		return page_image_by_url(page, element->node.document, url);
 
+	/*
+	 * A script may have a frame's document laid out before the page's next layout, which loads the images of both: an
+	 * <object>'s is loaded here, as a style's picture is (one that cannot be is not found below).
+	 */
+	if (element->node.document != page->document && dom_element_is(&element->node, DOM_NS_HTML, DOM_TAG_OBJECT))
+		(void)images_load(page, element);
+
 	/* The image of the element's selected source or data, when it was decoded (not while it is fetched). */
 	if (images_picture(page, element, NULL, NULL, &bitmap, density) != 0)
 		return NULL;
