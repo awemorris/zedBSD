@@ -75,6 +75,27 @@ shared barrier whose process is killed at that moment, still count that thread,
 and
 .B pthread_barrier_destroy
 then does not return.
+.PP
+A thread that leaves
+.BR pthread_barrier_wait (3)
+from a signal handler, by
+.BR siglongjmp (3)
+or
+.BR pthread_exit (3),
+stays counted, and
+.B pthread_barrier_destroy
+then does not return.
+.PP
+While a process that shares a barrier is stopped on its way out of
+.BR pthread_barrier_wait (3),
+.B pthread_barrier_destroy
+waits for it.
+.PP
+Calling
+.B pthread_barrier_init
+again on the same memory without destroying the barrier first may keep a later
+.B pthread_barrier_destroy
+from returning.
 .SH SEE ALSO
 .BR pthread_barrier_wait (3),
 .BR pthread_barrierattr_init (3)

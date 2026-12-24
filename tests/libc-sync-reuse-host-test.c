@@ -20,8 +20,9 @@
  * threads returns.
  *
  * The functions are cut out of the C library by the shell script beside this
- * file and included here.  No thread is started: what the other threads do in
- * the gap is done inside the stand-in for the kernel's wait.
+ * file and included here.  Only the racing case of the barrier starts a thread:
+ * elsewhere, what the other threads do in the gap is done inside the stand-in
+ * for the kernel's wait.
  */
 
 #include <uapi/usync.h>
@@ -1120,6 +1121,25 @@ case_barrier_shared(
 	check((flags_seen & KERN_USYNC_PRIVATE) == 0U, "nothing is private");
 }
 
+/* In a wait: a cancel request interrupts it. */
+static void
+hook_cancel_interrupt(
+	void)
+{
+	hook_cancel();
+	wait_answer = -EINTR;
+}
+
+/* A request that interrupts the wait ends it: the wait is not begun again. */
+static void
+case_cond_interrupted(
+	void)
+{
+	make_cond(0U);
+	wait_once(hook_cancel_interrupt);
+	check(strcmp(events, "LWT") == 0, "relock, then a wake, then the end");
+}
+
 /* Runs a case in a process of its own; reports whether it passed. */
 static int
 run_case(
@@ -1184,6 +1204,7 @@ main(
 		{ "21 a destroy woken by the last thread", case_barrier_wake_destroy },
 		{ "22 a destroy right after the serial return", case_barrier_race },
 		{ "23 a shared barrier", case_barrier_shared },
+		{ "24 a wait a cancel request interrupts", case_cond_interrupted },
 	};
 	size_t i;
 	int passed;
