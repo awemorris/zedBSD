@@ -53,6 +53,7 @@ struct media_picture_factors {
 
 uint32_t media_picture_neon_convert_row(const struct media_picture_factors *factors, const uint8_t *luma, const uint8_t *chroma, uint32_t width, uint32_t *pixels);
 uint32_t media_picture_neon_blend_row(const uint32_t *top_row, const uint32_t *bottom_row, const unsigned *indices, const unsigned *fractions, unsigned fraction, uint32_t width, uint32_t *pixels);
+uint32_t media_picture_neon_interleave_row(const uint8_t *cb, const uint8_t *cr, uint32_t width, uint8_t *pairs);
 
 #endif
 

@@ -7,9 +7,10 @@
 
 /*
  * The AArch64 NEON code of the colour conversion and of the bilinear
- * interpolation of the CPU scaler of video pictures (picture.c).
+ * interpolation of the CPU scaler of video pictures (picture.c), and of the
+ * interleaving of the decoded chroma into a picture (h264sw-backend.c).
  *
- * Both give exactly the pixels of the C code.  The conversion multiplies by
+ * Each gives exactly the bytes of the C code.  The conversion multiplies by
  * the 16.16 factors of struct media_picture_factors instead of reading the
  * tables; the rounding and saturation of the final shift are those of the C
  * code.  The interpolation works on the difference of the two pixels,
@@ -24,10 +25,12 @@
 #include "userland/desktop/portable.h"
 
 #include <arm_neon.h>
+#include <stddef.h>
 
-/* The pixels of one step of the conversion and of one step of the interpolation. */
+/* The pixels of one step of the conversion and of one step of the interpolation, and the pairs of one step of the interleave. */
 #define NEON_CONVERT_STEP 8U
 #define NEON_BLEND_STEP 4U
+#define NEON_INTERLEAVE_STEP 16U
 
 static PORTABLE_ALWAYS_INLINE int32x4_t neon_contribution(int32x4_t sample, int32x4_t bias, int32_t whole, int32_t fraction);
 static PORTABLE_ALWAYS_INLINE int32x4_t neon_bias(int32x4_t sample);
@@ -176,6 +179,31 @@ media_picture_neon_blend_row(
 	}
 
 	/* Succeeded: the leading pixels are made. */
+	return x;
+}
+
+/*
+ * Interleaves the leading groups of sixteen Cb and Cr samples of one chroma
+ * row into pairs (Cb first) and returns how many samples of each it took.
+ */
+uint32_t
+media_picture_neon_interleave_row(
+	const uint8_t *cb,
+	const uint8_t *cr,
+	uint32_t width,
+	uint8_t *pairs)
+{
+	uint8x16x2_t both;
+	uint32_t x;
+
+	/* Each step stores sixteen pairs. */
+	for (x = 0U; x + NEON_INTERLEAVE_STEP <= width; x += NEON_INTERLEAVE_STEP) {
+		both.val[0] = vld1q_u8(cb + x);
+		both.val[1] = vld1q_u8(cr + x);
+		vst2q_u8(pairs + (size_t)x * 2U, both);
+	}
+
+	/* Succeeded: the leading samples are interleaved. */
 	return x;
 }
 
