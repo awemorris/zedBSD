@@ -352,6 +352,81 @@ PAGE
 run unseen
 records 0
 
+# A MediaSource whose video seeks to a time no buffer holds: dropped whole, it goes; while a script keeps the buffer, the data it
+# gives ends the seek; and one that seeks to data it has tells seeked, though it waited for data before.
+page seeks '' <<'PAGE'
+async function apart(to) {
+	var m = await mediaSource(window);
+	await event(m.video, 'canplay');
+	m.source.duration = 100;
+	m.video.currentTime = to;
+	await sleep(500);
+	console.log('seeking ' + m.video.seeking);
+	return m;
+}
+async function dropped() {
+	for (var i = 0; i < 8; i++) await apart(50);
+}
+async function fed() {
+	var m = await apart(50);
+	m.video.addEventListener('seeked', function () { console.log('seeked by data'); }, { once: true });
+	return m.buffer;
+}
+async function returned() {
+	var m = await apart(50);
+	m.video.addEventListener('seeked', function () { console.log('seeked back'); }, { once: true });
+	m.video.currentTime = 1;
+	m = null;
+	// The page's thread is kept from its next round while the collector runs.
+	for (var i = 0, keep = []; i < 400000; i++) keep.push(new Array(50).join('x' + i));
+}
+async function feed(buffer) {
+	var data = await (await fetch('frag.mp4')).arrayBuffer();
+	buffer.timestampOffset = 49;
+	buffer.appendBuffer(data);
+	await event(buffer, 'updateend');
+}
+async function run() {
+	await dropped();
+	var buffer = await fed();
+	await collected();
+	await feed(buffer);
+	await sleep(500);
+	buffer = null;
+	await returned();
+	await collected();
+	console.log('end');
+}
+run();
+PAGE
+run seeks
+records 0
+told 'seeking true'
+told 'seeked by data'
+told 'seeked back'
+
+# A sound held by the page, looked at by the collector while it is paused, while it plays, and paused again.
+page again '' <<'PAGE'
+var a = new Audio('silence.wav');
+a.muted = true;
+async function run() {
+	await event(a, 'canplaythrough');
+	await collected();
+	console.log('paused ' + a.paused);
+	await a.play();
+	await collected();
+	console.log('paused ' + a.paused);
+	a.pause();
+	await collected();
+	console.log('end');
+}
+run();
+PAGE
+run again
+records 1
+told 'paused true'
+told 'paused false'
+
 # The media of an iframe taken away: held and played by the page, its MediaSource used by the page, and one removed inside.
 page frames '' <<'PAGE'
 var held = [];

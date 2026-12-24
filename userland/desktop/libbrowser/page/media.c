@@ -480,8 +480,13 @@ media_busy(
 	if (media->engine != NULL && media->status.state == MEDIA_OPENING)
 		return 1;
 
-	/* A seek tells seeked when the engine did it (without one, as after the last buffer of a MediaSource went, it never does). */
-	if (media->seeking && media->engine != NULL)
+	/*
+	 * A seek tells seeked when the engine did it (without one, as after the last buffer of a MediaSource went, it never does).
+	 * One that waits for data a MediaSource does not have ends only when a script gives more: a script that can holds the
+	 * SourceBuffer, which keeps the MediaSource and its element, so the record need not.
+	 */
+	if (media->seeking && media->engine != NULL &&
+	    (media->mse == NULL || !media->status.waiting))
 		return 1;
 
 	/* A media that plays is heard, and tells ended. */

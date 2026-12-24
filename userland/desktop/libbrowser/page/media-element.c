@@ -453,9 +453,10 @@ media_element_seek(
 		return;
 	}
 
-	/* The engine moves; it leaves its ended state at once. */
+	/* The engine moves; it leaves its ended state at once, and a wait for data that was before the seek is over (media_busy reads it). */
 	media_engine_seek(media->engine, seconds);
 	media->seeks_asked++;
+	media->status.waiting = 0;
 	if (media->status.state == MEDIA_ENDED)
 		media->status.state = MEDIA_PAUSED;
 
