@@ -1794,9 +1794,10 @@ buffer_append(
 	const char *data,
 	size_t length)
 {
-	/* Room, then the bytes. */
+	/* Room, then the bytes; an empty text may have no bytes to copy from. */
 	buffer_reserve(buffer, buffer->length + length);
-	memcpy(buffer->data + buffer->length, data, length);
+	if (length != 0)
+		memcpy(buffer->data + buffer->length, data, length);
 	buffer->length += length;
 	buffer->data[buffer->length] = '\0';
 }

@@ -150,6 +150,7 @@ check awk-bad-byte hit "$(run awk '/foo/{print "hit"}' l1)"
 check awk-bad-byte-gsub 'XcXaXfX?X' "$(printf 'caf\351\n' | run awk '{gsub(/x*/,"X");print}' | LC_ALL=C tr '\351' '?')"
 
 # sed, grep and ed step through characters of the locale too.
+check sed-empty-first-line x "$(printf '\n' | run sed 's/^$/x/')"
 check sed-empty-matches 'X漢XéX' "$(echo '漢é' | run sed 's/x*/X/g')"
 check ed-empty-matches 'X漢XéX' "$(printf 'a\n漢é\n.\ns/x*/X/g\np\nQ\n' | run ed -s)"
 check sed-dot 'XX' "$(echo '漢é' | run sed 's/./X/g')"
