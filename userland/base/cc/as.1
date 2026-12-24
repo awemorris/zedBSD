@@ -251,9 +251,8 @@ and of the bytes 0x80 to 0xFF (so that a name may be written in UTF-8).
 It does not begin with a digit or
 .BR $ .
 Names are case sensitive.
-Mnemonics, registers and directives are written in lower case; only the
-names of the arm64 system registers and processor state fields may be
-written in any case.
+Mnemonics, registers and directives are written in lower case, but for the
+words of arm64 that its section says may be written in upper case.
 .PP
 A number is decimal, or hexadecimal with the prefix
 .B 0x
@@ -1001,6 +1000,39 @@ general form, are read without regard to case, so
 and
 .B S3_0_C13_C0_4
 are accepted as well.
+.PP
+A mnemonic is read in any case.
+Registers, shifts, extensions, condition codes, barrier options,
+.B msl
+and the prefetch operations are read in lower case or all in upper case,
+not mixed, and the operations of
+.BR dc ,
+.BR ic ,
+.B tlbi
+and
+.B at
+in any case.
+An upper case word is a symbol instead where a label stands, where
+.BR ldr ,
+.B ldrsw
+and
+.B prfm
+take the literal they read, and before an operator, as in
+.BR X2+1 ;
+a shift, extension, condition code, barrier option or
+.B MSL
+is also a symbol when
+.BR .set ,
+.B .equ
+or
+.B =
+has defined its name, while a register stays the register.
+The operations of
+.BR bti ,
+.B psb
+and
+.B tsb
+are written in lower case.
 The operations of
 .B dc
 are

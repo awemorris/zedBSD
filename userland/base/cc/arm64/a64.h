@@ -348,9 +348,17 @@ int a64_float_immediate(const struct a64_asm_operand *operand, unsigned *imm8);
 /*
  * Parses one operand (register, #immediate with modifier, memory, target,
  * shift, condition, barrier): 0, or -1 after a diagnostic.  A system register
- * is read by the caller, in its place in mrs and msr.
+ * is read by the caller, in its place in mrs and msr.  literal says that the
+ * operand is in the place of the literal of a load, where an upper case word
+ * is a symbol.
  */
-int a64_parse_operand(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand);
+int a64_parse_operand(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand, int literal);
+
+/*
+ * Tells whether an upper case shift name (or "MSL") is the keyword: it is
+ * followed by its amount and names no symbol that .set, .equ or = defined.
+ */
+int a64_upper_amount_word(struct as_ctx *ctx, const struct as_lexer *lex, const struct as_token *token);
 
 /*
  * Returns the hardware number of a register; the stack pointer and the zero

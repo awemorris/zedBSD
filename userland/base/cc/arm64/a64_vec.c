@@ -602,6 +602,7 @@ a64_vec_parse_operand(
 	unsigned number;
 	unsigned t;
 	int different;
+	int upper;
 	int found;
 	int status;
 
@@ -618,10 +619,16 @@ a64_vec_parse_operand(
 	if (token.kind != AS_TOK_NAME)
 		return 0;
 
-	/* "msl" and its amount. */
+	/* "msl" and its amount, in lower case or all upper case. */
 	different = 1;
-	if (token.length == 3)
+	if (token.length == 3) {
 		different = strncmp(token.text, "msl", 3);
+		if (different != 0) {
+			upper = strncmp(token.text, "MSL", 3);
+			if (upper == 0 && a64_upper_amount_word(ctx, lex, &token))
+				different = 0;
+		}
+	}
 	if (different == 0)
 		return a64_vec_parse_msl(ctx, lex, operand);
 
