@@ -124,9 +124,8 @@ $(eval $(call KEILAND_LINUX_DATA,share/licenses/noto-color-emoji/OFL-1.1.txt,use
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/libwebp/libwebp-COPYING,userland/desktop/libwebp/libwebp-COPYING))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/libwebp/libwebp-PATENTS,userland/desktop/libwebp/libwebp-PATENTS))
 
-# The licenses of libbrotli's parts from RFC 7932 and from Google's Brotli library.
+# The license of libbrotli's parts from RFC 7932.
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/libbrotli/RFC7932-BSD-2-Clause,userland/desktop/libbrotli/RFC7932-BSD-2-Clause))
-$(eval $(call KEILAND_LINUX_DATA,share/licenses/libbrotli/brotli-MIT,userland/desktop/libbrotli/brotli-MIT))
 
 # The license of BearSSL, whose carry-less product libcrypto's AES-GCM follows.
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/libcrypto/BearSSL-LICENSE,userland/base/libcrypto/BearSSL-LICENSE))
@@ -219,7 +218,7 @@ MIKUSCAPE_LINUX_FONT_LICENSES := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/lice
 MIKUSCAPE_LINUX_CODE_LICENSES := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/licenses/, \
 	libjpeg/README.ijg libjpeg/LICENSE.md libjpeg/NOTICE \
 	libwebp/libwebp-COPYING libwebp/libwebp-PATENTS \
-	libbrotli/RFC7932-BSD-2-Clause libbrotli/brotli-MIT libcrypto/BearSSL-LICENSE \
+	libbrotli/RFC7932-BSD-2-Clause libcrypto/BearSSL-LICENSE \
 	$(MIKUSCAPE_LINUX_NEON_LICENSE))
 
 .PHONY: all keiland browser keiland-objects flags print-keiland-excluded print-browser-excluded clean
