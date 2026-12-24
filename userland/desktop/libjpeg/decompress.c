@@ -32,7 +32,12 @@
 /* Where a value of 0 is in the clamp table (whose entries are -256 to 511). */
 #define COLOR_CLAMP_OFFSET	256
 
-/* libjpeg's colour constants: FIX(x) = x * 2^16, rounded. */
+/*
+ * The colour constants: FIX(x) = x * 2^16, rounded.
+ *
+ * Values referenced: libjpeg-turbo 3.1.0 (IJG license, README.ijg)
+ * src/jdcolor.c (build_ycc_rgb_table, build_rgb_y_table).
+ */
 #define FIX_1_40200		((int32_t)91881)
 #define FIX_1_77200		((int32_t)116130)
 #define FIX_0_71414		((int32_t)46802)
@@ -465,7 +470,15 @@ decompress_scale(
 			v = 1;
 		}
 
-		/* Doubled while the upsampling across and down stays whole at the doubled size. */
+		/*
+		 * Doubled while the upsampling across and down stays whole at
+		 * the doubled size.
+		 *
+		 * Procedure referenced: libjpeg-turbo 3.1.0 (IJG license,
+		 * README.ijg) src/jdmaster.c (jpeg_calc_output_dimensions): the
+		 * doubling of a component's block size, and the component's
+		 * size in samples worked out again after it.
+		 */
 		size = scaled;
 		while (size < DCTSIZE) {
 			if ((max_h * scaled) % (h * size * 2U) != 0)
@@ -662,7 +675,13 @@ decompress_layout(
 	return 0;
 }
 
-/* Builds the YCbCr to RGB tables as libjpeg does (jdcolor.c). */
+/*
+ * Builds the YCbCr to RGB tables.
+ *
+ * Procedure referenced: libjpeg-turbo 3.1.0 (IJG license, README.ijg)
+ * src/jdcolor.c (build_ycc_rgb_table): the four tables, and the rounding
+ * of the green sum kept in one of its two tables.
+ */
 static void
 decompress_tables(
 	struct jpeg_decomp_master *master)
@@ -762,7 +781,13 @@ decompress_upsample(
 		/* 2:1 across: the triangle filter. */
 		decompress_h2v1(near, width, out);
 	} else if (ratio_h == 1 && ratio_v == 2 && fancy) {
-		/* 1:2 down: 3/4 of the nearer row and 1/4 of the other. */
+		/*
+		 * 1:2 down: 3/4 of the nearer row and 1/4 of the other.
+		 *
+		 * Procedure referenced: libjpeg-turbo 3.1.0 (IJG license,
+		 * README.ijg) src/jdsample.c (h1v2_fancy_upsample): the sum and
+		 * the rounding that alternates between the two rows.
+		 */
 		bias = 1;
 		if (lower)
 			bias = 2;
@@ -810,7 +835,14 @@ decompress_component_ratios(
 	*ratio_v = ((JDIMENSION)cinfo->max_v_samp_factor * scaled) / ((JDIMENSION)component->v_samp_factor * size);
 }
 
-/* libjpeg's h2v1 fancy upsampling of one row (jdsample.c): 3/4 of the nearer sample and 1/4 of the further. */
+/*
+ * Upsamples one row 2:1 across with the triangle filter: 3/4 of the
+ * nearer sample and 1/4 of the further.
+ *
+ * Procedure referenced: libjpeg-turbo 3.1.0 (IJG license, README.ijg)
+ * src/jdsample.c (h2v1_fancy_upsample): the first, the middle and the
+ * last column, and their rounding.  Changed here: one row for each call.
+ */
 static void
 decompress_h2v1(
 	const JSAMPLE *in,
@@ -837,9 +869,14 @@ decompress_h2v1(
 }
 
 /*
- * libjpeg's h2v2 fancy upsampling of one output row (jdsample.c): the
+ * Upsamples one output row 2:1 both ways with the triangle filter: the
  * column sums of 3/4 of the nearer input row and 1/4 of the other, then
- * the same across, with libjpeg's alternating rounding.
+ * the same across, with a rounding that alternates.
+ *
+ * Procedure referenced: libjpeg-turbo 3.1.0 (IJG license, README.ijg)
+ * src/jdsample.c (h2v2_fancy_upsample): the last, this and the next column
+ * sum, the first, the middle and the last column, and their rounding.
+ * Changed here: one output row for each call.
  */
 static void
 decompress_h2v2(
@@ -936,7 +973,12 @@ decompress_convert(
 		return;
 	}
 
-	/* YCCK to CMYK (libjpeg's ycck_cmyk_convert): the YCbCr part made RGB and inverted, K as it is. */
+	/*
+	 * YCCK to CMYK: the YCbCr part made RGB and inverted, K as it is.
+	 *
+	 * Procedure referenced: libjpeg-turbo 3.1.0 (IJG license, README.ijg)
+	 * src/jdcolor.c (ycck_cmyk_convert).
+	 */
 	if (conversion == COLOR_YCCK_CMYK) {
 		for (x = 0; x < cinfo->output_width; x++) {
 			luma = master->upsampled[0][x];

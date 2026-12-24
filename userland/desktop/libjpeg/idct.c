@@ -14,7 +14,7 @@
  * results are clamped to 0..255 around 128 with libjpeg's range limit
  * (whose masking also folds values far out of range).
  *
- * The reduced transforms (ws157-p017) give a block as 4 by 4, 2 by 2 or
+ * The reduced transforms give a block as 4 by 4, 2 by 2 or
  * 1 by 1 samples for an output scaled by 1/2, 1/4 or 1/8: each sample is
  * the average of the 2 by 2, 4 by 4 or 8 by 8 samples the full transform
  * would give under it, worked out directly from the coefficients with
@@ -32,7 +32,12 @@
 #define IDCT_CONST_BITS		13
 #define IDCT_PASS1_BITS		2
 
-/* The constants: FIX(x) = x * 2^13, rounded. */
+/*
+ * The constants: FIX(x) = x * 2^13, rounded.
+ *
+ * Values referenced: libjpeg-turbo 3.1.0 (IJG license, README.ijg)
+ * src/jidctint.c (the FIX_ constants for CONST_BITS 13).
+ */
 #define FIX_0_298631336		((int32_t)2446)
 #define FIX_0_390180644		((int32_t)3196)
 #define FIX_0_541196100		((int32_t)4433)
@@ -104,6 +109,12 @@ static int64_t idct_reduced_sum(const int32_t *weights, const int32_t *in, size_
  * Transforms one block: the coefficients (natural order) times the
  * quantization (natural order) into 8 rows of 8 samples, stride bytes
  * apart.
+ *
+ * Procedure referenced: libjpeg-turbo 3.1.0 (IJG license, README.ijg)
+ * src/jidctint.c (_jpeg_idct_islow): the two passes, their short cuts for
+ * a column or a row of DC alone, and the order of the outputs.  Changed
+ * here: the 8-point transform is a function of its own (idct_pass), and
+ * the sums are 64 bits wide.
  */
 void
 jpeg_compat_idct(
@@ -240,7 +251,14 @@ jpeg_compat_idct_reduced(
 	}
 }
 
-/* One 8-point inverse transform: the even part from inputs 0, 2, 4, 6, the odd part from 1, 3, 5, 7. */
+/*
+ * One 8-point inverse transform: the even part from inputs 0, 2, 4, 6,
+ * the odd part from 1, 3, 5, 7.
+ *
+ * Procedure referenced: libjpeg-turbo 3.1.0 (IJG license, README.ijg)
+ * src/jidctint.c (_jpeg_idct_islow): the even and the odd part of a pass,
+ * with their intermediate terms.
+ */
 static void
 idct_pass(
 	int64_t in0,

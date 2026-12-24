@@ -22,6 +22,10 @@
  * The texts of the messages, by code (internal.h).  A text with "%s"
  * takes msg_parm.s, any other takes msg_parm.i.  The table is constant
  * for the life of the program.
+ *
+ * Values referenced: libjpeg-turbo 3.1.0 (IJG license, README.ijg)
+ * src/jerror.h (the message strings): 20 of the 29 texts are that
+ * library's, the others are written here.
  */
 static const char *const jpeg_compat_messages[] = {
 	"Bogus message code %d",
