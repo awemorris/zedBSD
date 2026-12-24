@@ -48,7 +48,7 @@ A utility counts as present when `userland/base` has a program of that name or t
 | `dirname` | Base | dir | supported | P | installed |
 | `du` | Base | dir | supported | P | installed |
 | `echo` | Base | dir+builtin | supported | H | installed; shell case(s) b49 as expected |
-| `ed` | Base | dir | partial | R | userland/base/ed/main.c: byte counts are written after the reads and writes of the first file, `r` and `w`, and `-s` stops them. The commands `e`, `E`, `G`, `j`, `k`, `l`, `m`, `P`, `t`, `V` and `!` are absent, and so are `!command` as the file of `r` and `w`, and addresses by a regular expression, a mark or an offset |
+| `ed` | Base | dir | partial | R | userland/base/ed/main.c: byte counts are written after the reads and writes of the first file, `r` and `w`, and `-s` stops them. The commands `e`, `E`, `G`, `j`, `k`, `l`, `m`, `P`, `t`, `V` and `!` are absent, and so are `!command` as the file of `r` and `w`, and addresses by a regular expression, a mark or an offset. `h` is accepted and writes nothing, a `,` or `;` needs an address on both sides, and `w` of an empty buffer is refused |
 | `env` | Base | dir | supported | P | installed |
 | `ex` | UP | dir | partial | P | the package `userland/base/ex` builds `ex` from the sources of `userland/base/vi`; the edit options, `EXINIT`, `.exrc`, `map`, `abbreviate`, `preserve` and `recover` are implemented, but `tag` and `-t` are not (they need `ctags`, which is missing) |
 | `expand` | Base | dir | supported | P | installed |

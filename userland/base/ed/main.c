@@ -17,6 +17,7 @@
 #include <fcntl.h>
 #include <locale.h>
 #include <regex.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -174,6 +175,8 @@ read_file_at(
 	size_t bytes;
 	long length;
 	int status;
+	int read_error;
+	int closed;
 
 	stream = fopen(path, "r");
 	line = NULL;
@@ -199,10 +202,19 @@ read_file_at(
 			status = -1;
 			break;
 		}
+
+		/* The line stays in the buffer also when a later one fails. */
+		editor->modified = 1;
 	}
 
-	/* Handles an operation failure. */
-	if (length < 0 || ferror(stream) || fclose(stream) != 0)
+	/* A line that cannot be read fails the whole read. */
+	read_error = ferror(stream);
+	if (length < 0 || read_error != 0)
+		status = -1;
+
+	/* Closes the stream after a failure too, so that it is not lost. */
+	closed = fclose(stream);
+	if (closed != 0)
 		status = -1;
 	free(line);
 
@@ -301,8 +313,16 @@ execute_command(
 	if (parse_range(editor, &cursor, &range) != 0)
 		return -1;
 
-	/* Continue while the operation condition remains true. */
+	/* Takes the command letter; a line with none prints. */
 	command = *cursor == '\0' ? 'p' : *cursor++;
+
+	/* Refuses wq, which would be read as a write to a file named q. */
+	if (command == 'w' && *cursor == 'q') {
+		errno = EINVAL;
+		return -1;
+	}
+
+	/* The argument starts after the blanks. */
 	while (*cursor == ' ' || *cursor == '\t')
 		cursor++;
 
@@ -1229,7 +1249,10 @@ global_command(
 				return -1;
 			}
 		}
-		editor->modified = count != 0;
+
+		/* A command that matched no line leaves earlier changes unsaved. */
+		if (count != 0)
+			editor->modified = 1;
 	} else {
 		free(selected);
 
@@ -1248,7 +1271,10 @@ global_command(
  * The file itself is opened and truncated, not replaced by a new one, so that
  * its owner, mode and links stay as they are and a device can be written.  A
  * file that cannot be opened is not touched; an error after that leaves it
- * short, and the lines are still in the buffer.
+ * short, so the buffer then counts as modified.
+ *
+ * SIGINT and SIGHUP wait until a regular file is whole.  They do not wait for
+ * another kind of file, whose writing may never end.
  */
 static int
 write_file(
@@ -1257,45 +1283,92 @@ write_file(
 	size_t first,
 	size_t last)
 {
+	struct stat information;
+	struct sigaction ignore;
+	struct sigaction previous_pipe;
+	sigset_t blocked;
+	sigset_t previous_mask;
 	int descriptor;
+	int regular;
 	int error;
+	int saved;
+	int closed;
 	size_t index;
 	size_t length;
 	size_t bytes;
 
-	/* Opens the file, which is made when there is none. */
-	descriptor = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+	/* Sends what was printed so far first, as the file may be the same place. */
+	(void)fflush(stdout);
+
+	/* Opens the file, which is made when there is none, and leaves its contents for now. */
+	descriptor = open(path, O_WRONLY | O_CREAT, 0666);
 	if (descriptor < 0)
 		return -1;
 
-	/* Writes each line and its newline. */
+	/* Asks what kind of file it is, before anything in it changes. */
+	error = fstat(descriptor, &information);
+	if (error != 0) {
+		saved = errno;
+		(void)close(descriptor);
+		errno = saved;
+		return -1;
+	}
+	regular = S_ISREG(information.st_mode);
+
+	/* Holds SIGINT and SIGHUP back while a regular file is not whole. */
+	(void)sigemptyset(&blocked);
+	if (regular) {
+		(void)sigaddset(&blocked, SIGINT);
+		(void)sigaddset(&blocked, SIGHUP);
+	}
+	(void)sigprocmask(SIG_BLOCK, &blocked, &previous_mask);
+
+	/* Makes a pipe without a reader an error of the write, not the end of the editor. */
+	memset(&ignore, 0, sizeof(ignore));
+	ignore.sa_handler = SIG_IGN;
+	(void)sigaction(SIGPIPE, &ignore, &previous_pipe);
+
+	/* Takes the old contents out of a regular file. */
+	if (regular)
+		error = ftruncate(descriptor, 0);
+
+	/* Writes each line and its newline, as long as nothing failed. */
 	bytes = 0;
-	for (index = first; index <= last; index++) {
+	for (index = first; error == 0 && index <= last; index++) {
 		length = strlen(editor->buffer.line[index]);
-		if (command_write_all(descriptor, editor->buffer.line[index], length) != 0 ||
-		    command_write_all(descriptor, "\n", 1) != 0)
-			goto fail;
+		error = command_write_all(descriptor, editor->buffer.line[index], length);
+		if (error == 0)
+			error = command_write_all(descriptor, "\n", 1);
 		bytes += length + 1;
 	}
 
 	/* Puts it on the disk; EINVAL is from a file that has none, such as a device. */
-	error = fsync(descriptor);
-	if (error != 0 && errno != EINVAL)
-		goto fail;
+	if (error == 0) {
+		error = fsync(descriptor);
+		if (error != 0 && errno == EINVAL)
+			error = 0;
+	}
 
-	/* An error that is only known at the close counts too. */
-	error = close(descriptor);
-	if (error != 0)
+	/* Closes the file; an error that is only known at the close counts too. */
+	saved = errno;
+	closed = close(descriptor);
+	if (closed != 0 && error == 0) {
+		error = -1;
+		saved = errno;
+	}
+
+	/* Gives the signals back; one that was held back arrives here. */
+	(void)sigaction(SIGPIPE, &previous_pipe, NULL);
+	(void)sigprocmask(SIG_SETMASK, &previous_mask, NULL);
+
+	/* The buffer may now hold the only copy of the text. */
+	if (error != 0) {
+		editor->modified = 1;
+		errno = saved;
 		return -1;
+	}
 
 	/* Succeeded: reports the size. */
 	print_byte_count(editor, bytes);
 	return 0;
-
-fail:
-	/* Closes the file and keeps the error that ended the writing. */
-	error = errno;
-	(void)close(descriptor);
-	errno = error;
-	return -1;
 }

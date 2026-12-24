@@ -10,8 +10,11 @@
 # (tests/text-regex-tools-host-shim.c).  They run under AddressSanitizer and
 # UndefinedBehaviorSanitizer; SANITIZE=0 builds without them.  REGEX_SOURCES
 # names other regcomp and regexec sources (paths from the top of the tree) to
-# test with.  Each differing case is printed; the last line is
-# `text-regex-tools-host-test: PASS` or a failure.  Exits 2 if it cannot build.
+# test with, and ED_SOURCE another main.c of ed.  A second ed, built with
+# tests/text-regex-tools-host-ed.c, gets signals and failures at chosen places.
+# The cases that name /dev files are not run by root.  Each differing case is
+# printed; the last line is `text-regex-tools-host-test: PASS` or a failure.
+# Exits 2 if it cannot build.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
 ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
@@ -36,9 +39,17 @@ for source in $REGEX_SOURCES; do
 done
 
 $CC $SAN $INCLUDES -c "$ROOT/tests/text-regex-tools-host-shim.c" -o "$WORK/shim.o" || exit 2
-for program in sed awk grep ed; do
+for program in sed awk grep; do
 	$CC -std=c11 $SAN $INCLUDES $RENAME "$ROOT"/userland/base/$program/*.c "$ROOT/userland/base/common/command.c" "$ROOT/userland/base/common/multibyte.c" $REGEX "$WORK/shim.o" -o "$BIN/$program" -lm || exit 2
 done
+ED_SOURCE=${ED_SOURCE:-$ROOT/userland/base/ed/main.c}
+ED_OTHERS="$ROOT/userland/base/ed/buffer.c $ROOT/userland/base/common/command.c $ROOT/userland/base/common/multibyte.c"
+$CC -std=c11 $SAN $INCLUDES $RENAME "$ED_SOURCE" $ED_OTHERS $REGEX "$WORK/shim.o" -o "$BIN/ed" -lm || exit 2
+# The ed whose fstat, ftruncate, fsync and ferror calls in main.c are the test's.
+STAND_IN="-Dfstat=ed_test_fstat -Dftruncate=ed_test_ftruncate -Dfsync=ed_test_fsync -Dferror=ed_test_ferror"
+$CC -std=c11 $SAN $INCLUDES $RENAME $STAND_IN -c "$ED_SOURCE" -o "$WORK/ed-main.o" || exit 2
+$CC -std=c11 $SAN -D_GNU_SOURCE -c "$ROOT/tests/text-regex-tools-host-ed.c" -o "$WORK/ed-stand-in.o" || exit 2
+$CC -std=c11 $SAN $INCLUDES $RENAME "$WORK/ed-main.o" "$WORK/ed-stand-in.o" $ED_OTHERS $REGEX "$WORK/shim.o" -o "$BIN/ed-test" -lm || exit 2
 $CC -std=c17 $SAN $INCLUDES $RENAME "$ROOT"/userland/base/pax/*.c "$ROOT/userland/base/common/multibyte.c" $REGEX "$WORK/shim.o" -o "$BIN/pax" || exit 2
 
 cd "$WORK/files" || exit 2
@@ -60,6 +71,17 @@ run() {
 	program=$1
 	shift
 	timeout 20 "$BIN/$program" "$@"
+}
+
+# run_at PLACE SIGNAL ARG...: runs the ed with the test's calls, acting at PLACE.
+run_at() {
+	(
+		ED_TEST_PLACE=$1
+		ED_TEST_SIGNAL=$2
+		export ED_TEST_PLACE ED_TEST_SIGNAL
+		shift 2
+		run ed-test "$@"
+	)
 }
 
 export LC_ALL=C.UTF-8
@@ -205,10 +227,11 @@ check ed-shell-command-read '9
 
 # w writes into the file itself: its mode and its links stay, a link is followed.
 # w1 starts longer than what is written, and is written twice.
+# The links are made again in every run, so that nothing of an earlier one is left.
 seq 100 >w1
 chmod 640 w1
-[ -e w2 ] || ln w1 w2
-[ -h w3 ] || ln -s w1 w3
+ln -f w1 w2
+ln -sf w1 w3
 check ed-write-in-place '9
 9
 9' "$(printf 'w w1\nw w3\nq\n' | run ed e1)"
@@ -225,7 +248,8 @@ check ed-write-new-mode -rw-r----- "$(ls -l new.$$ | cut -c1-10)"
 
 # A file that may not be written stays as it is.  Root may write any file.
 if [ "$(id -u)" != 0 ]; then
-	[ -e w4 ] || echo old >w4
+	[ ! -e w4 ] || chmod 644 w4
+	echo old >w4
 	chmod 444 w4
 	check ed-write-refused '9
 ?
@@ -233,8 +257,9 @@ if [ "$(id -u)" != 0 ]; then
 	check ed-write-refused-file old "$(cat w4)"
 fi
 
-# After a write that fails the buffer is kept and still counts as changed.
-if [ -c /dev/full ]; then
+# After a write that fails the buffer is kept and still counts as changed, also
+# when it was unchanged before.  Root could replace a device, so is left out.
+if [ "$(id -u)" != 0 ] && [ -c /dev/full ]; then
 	check ed-write-failed '9
 ?
 ?
@@ -242,9 +267,81 @@ if [ -c /dev/full ]; then
 6
 e6' "$(printf '1d\nw /dev/full\nq\nw e5\nw e6\nf\nq\n' | run ed e1)"
 	check ed-write-after-failure 漢é "$(cat e6)"
+	check ed-write-failed-unchanged '9
+?
+?
+2' "$(printf 'w /dev/full\nq\n2=\nQ\n' | run ed e1)"
 fi
-check ed-write-device '9
+if [ "$(id -u)" != 0 ]; then
+	check ed-write-device '9
 9' "$(printf 'w /dev/null\nq\n' | run ed e1)"
+	# What was printed comes before what is written to standard output.
+	check ed-write-stdout '9
+ab
+ab
+漢é
+9' "$(printf '1p\nw /dev/stdout\nq\n' | run ed e1)"
+fi
+
+# wq is refused, and makes no file named q.
+wq_dir=$(mktemp -d "$WORK/files/wq.XXXXXX")
+check ed-wq '9
+?
+?
+9' "$(cd "$wq_dir" && printf 'wq\nwq e4\nw e4\nq\n' | run ed ../e1)"
+check ed-wq-file '' "$(ls "$wq_dir" | grep '^q$')"
+
+# A global command that matches no line leaves earlier changes unsaved.
+check ed-global-no-match '9
+?' "$(printf '1d\ng/zz/d\nq\nQ\n' | run ed e1)"
+
+# A read that fails closes its file, so that many of them use up no descriptor.
+check ed-read-closed 9 "$( (ulimit -n 20; { i=0; while [ $i -lt 40 ]; do echo 'r .'; i=$((i + 1)); done; echo 'r e1'; echo Q; } | run ed) | tail -n 1)"
+
+# The lines of a read that fails part way stay, and count as a change.
+check ed-read-failed '?
+?
+漢é' "$(printf 'r e1\nq\n2p\nQ\n' | run_at ferror INT)"
+
+# A pipe whose reader is gone fails the write and not ed; SIGPIPE is as it was after it.
+seq 20000 >big
+[ -p p1 ] || mkfifo p1
+timeout 20 head -c 1 p1 >head.out &
+check ed-write-fifo-closed '108894
+?
+2' "$(printf 'w p1\n2p\nQ\n' | run_at pipe INT big)"
+wait
+{
+	printf 'w w5\n1,$p\nQ\n' | run_at pipe INT -s big
+	echo $? >pipe.status
+} | true
+check ed-write-pipe-restored 141 "$(cat pipe.status)"
+
+# SIGINT and SIGHUP before the old contents go end ed at once; after that they
+# wait until the file is whole.
+for signal in INT HUP; do
+	status=130
+	if [ $signal = HUP ]; then
+		status=129
+	fi
+	seq 100 >s1
+	got=$(printf 'w s1\nQ\n' | run_at fstat $signal e1; echo $?)
+	check ed-signal-before-$signal "9
+$status" "$got"
+	check ed-signal-before-file-$signal "$(seq 100)" "$(cat s1)"
+	seq 100 >s2
+	got=$(printf 'w s2\nQ\n' | run_at ftruncate $signal e1; echo $?)
+	check ed-signal-held-$signal "9
+$status" "$got"
+	check ed-signal-held-file-$signal "$(cat e1)" "$(cat s2)"
+done
+
+# Another kind of file does not hold them back.
+if [ "$(id -u)" != 0 ]; then
+	got=$(printf 'w /dev/null\nQ\n' | run_at fsync INT e1; echo $?)
+	check ed-signal-device '9
+130' "$got"
+fi
 
 check sed-dot 'XX' "$(echo '漢é' | run sed 's/./X/g')"
 check sed-word-edges 'X漢éX aX' "$(echo '漢é a' | run sed 's/\b/X/g;s/Xa/a/')"
