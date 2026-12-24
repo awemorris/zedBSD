@@ -194,6 +194,12 @@ static int interpreter_call_inside(struct interpreter *run, const uint32_t *op, 
 static PORTABLE_NOINLINE int interpreter_op_add_slow(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c);
 static int interpreter_op_add(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c);
 static int interpreter_op_call(struct interpreter *run, uint32_t a, uint64_t cb, uint64_t ed);
+static int interpreter_op_loop_hint(struct interpreter *run);
+static int interpreter_op_throw(struct interpreter *run, uint32_t a);
+static int interpreter_op_construct(struct interpreter *run, uint32_t a, uint64_t cb, uint64_t ed);
+static int interpreter_op_for_in_next(struct interpreter *run, uint32_t a, uint32_t b);
+static int interpreter_op_for_of_next(struct interpreter *run, uint32_t a, uint32_t b);
+static int interpreter_op_return(struct interpreter *run, uint32_t a);
 static void interpreter_note_stack(const struct interpreter *run);
 static void interpreter_log_throw(struct vm_realm *realm, const char *path);
 static void interpreter_stack_trace_trace(struct vm_heap *heap, struct vm_cell *cell);
@@ -3945,7 +3951,8 @@ interpreter_construct(
 	callee = registers[words[2]];
 	constructor = vm_value_is_constructor(callee);
 	if (!constructor) {
-		status = interpreter_not_constructor(run->realm, run->code, words);
+		/* The name is looked up back from the instruction in the code itself. */
+		status = interpreter_not_constructor(run->realm, run->code, run->code->words + run->pc);
 		return status;
 	}
 
@@ -5531,9 +5538,11 @@ interpreter_call_inside(
 
 /*
  * The instructions' own functions for the machine code (vm_jit_op).  Each
- * gives what the helper gives for its instruction, with run->pc at it and not
- * moved, and never INTERPRETER_SLOW: what the loop's quick way leaves is run
- * here.  The group's body is inline with the opcode a constant, so that only
+ * runs the instruction at run->pc and does not move run->pc past it: it gives
+ * 0 for the machine code to go on at the next instruction, or a status, of
+ * which INTERPRETER_AGAIN and INTERPRETER_JUMP say where else the run goes
+ * on, and never INTERPRETER_SLOW (what the loop's quick way leaves is run
+ * here).  The group's body is inline with the opcode a constant, so that only
  * the instruction's case is left.  Each macro makes one instruction's.
  */
 
@@ -5702,6 +5711,79 @@ interpreter_op_##name( \
 	return status; \
 }
 
+/* An instruction with no quick way: the group's body with its one operand. */
+#define INTERPRETER_OP1(name, opcode, group) \
+static int interpreter_op_##name(struct interpreter *run, uint32_t a); \
+\
+static int \
+interpreter_op_##name( \
+	struct interpreter *run, \
+	uint32_t a) \
+{ \
+	const uint32_t op[] = { opcode, a }; \
+	int status; \
+\
+	/* What the step does. */ \
+	status = interpreter_##group##_body(run, opcode, op, interpreter_registers(run)); \
+	return status; \
+}
+
+/* An instruction with no quick way: the group's body with its two operands. */
+#define INTERPRETER_OP2(name, opcode, group) \
+static int interpreter_op_##name(struct interpreter *run, uint32_t a, uint32_t b); \
+\
+static int \
+interpreter_op_##name( \
+	struct interpreter *run, \
+	uint32_t a, \
+	uint32_t b) \
+{ \
+	const uint32_t op[] = { opcode, a, b }; \
+	int status; \
+\
+	/* What the step does. */ \
+	status = interpreter_##group##_body(run, opcode, op, interpreter_registers(run)); \
+	return status; \
+}
+
+/* An instruction with no quick way: the group's body with its four operands. */
+#define INTERPRETER_OP4(name, opcode, group) \
+static int interpreter_op_##name(struct interpreter *run, uint32_t a, uint64_t cb, uint32_t d); \
+\
+static int \
+interpreter_op_##name( \
+	struct interpreter *run, \
+	uint32_t a, \
+	uint64_t cb, \
+	uint32_t d) \
+{ \
+	const uint32_t op[] = { opcode, a, (uint32_t)cb, (uint32_t)(cb >> 32), d }; \
+	int status; \
+\
+	/* What the step does. */ \
+	status = interpreter_##group##_body(run, opcode, op, interpreter_registers(run)); \
+	return status; \
+}
+
+/* An instruction with no quick way: the group's body with its five operands. */
+#define INTERPRETER_OP5(name, opcode, group) \
+static int interpreter_op_##name(struct interpreter *run, uint32_t a, uint64_t cb, uint64_t ed); \
+\
+static int \
+interpreter_op_##name( \
+	struct interpreter *run, \
+	uint32_t a, \
+	uint64_t cb, \
+	uint64_t ed) \
+{ \
+	const uint32_t op[] = { opcode, a, (uint32_t)cb, (uint32_t)(cb >> 32), (uint32_t)ed, (uint32_t)(ed >> 32) }; \
+	int status; \
+\
+	/* What the step does. */ \
+	status = interpreter_##group##_body(run, opcode, op, interpreter_registers(run)); \
+	return status; \
+}
+
 /* The same for an operator of two operands, whose value goes to its first register only when it succeeds. */
 #define INTERPRETER_OPERATOR3(name, opcode) \
 static int interpreter_op_##name(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c); \
@@ -5739,6 +5821,232 @@ INTERPRETER_QUICK4(get_env, VM_OP_GET_ENV, scope)
 INTERPRETER_QUICK4(put_env, VM_OP_PUT_ENV, scope)
 INTERPRETER_OP3(define_prop, VM_OP_DEFINE_PROP, property)
 INTERPRETER_OPERATOR3(loose_eq, VM_OP_LOOSE_EQ)
+
+/* The same as INTERPRETER_OPERATOR3 for an operator of one operand. */
+#define INTERPRETER_OPERATOR2(name, opcode) \
+static int interpreter_op_##name(struct interpreter *run, uint32_t a, uint32_t b); \
+\
+static int \
+interpreter_op_##name( \
+	struct interpreter *run, \
+	uint32_t a, \
+	uint32_t b) \
+{ \
+	const uint32_t op[] = { opcode, a, b }; \
+	vm_value *registers; \
+	vm_value value; \
+	int status; \
+\
+	/* What the step does. */ \
+	registers = interpreter_registers(run); \
+	status = interpreter_operator_body(run->realm, opcode, 0, op, registers, &value); \
+	if (status != 0) \
+		return status; \
+	registers[a] = value; \
+	return 0; \
+}
+
+INTERPRETER_OPERATOR2(neg, VM_OP_NEG)
+INTERPRETER_OPERATOR2(to_number, VM_OP_TO_NUMBER)
+INTERPRETER_OPERATOR2(bit_not, VM_OP_BIT_NOT)
+INTERPRETER_OPERATOR2(typeof, VM_OP_TYPEOF)
+INTERPRETER_OPERATOR2(inc, VM_OP_INC)
+INTERPRETER_OPERATOR2(dec, VM_OP_DEC)
+INTERPRETER_OPERATOR2(to_numeric, VM_OP_TO_NUMERIC)
+INTERPRETER_OPERATOR3(sub, VM_OP_SUB)
+INTERPRETER_OPERATOR3(mul, VM_OP_MUL)
+INTERPRETER_OPERATOR3(less, VM_OP_LESS)
+INTERPRETER_OPERATOR3(div, VM_OP_DIV)
+INTERPRETER_OPERATOR3(mod, VM_OP_MOD)
+INTERPRETER_OPERATOR3(exp, VM_OP_EXP)
+INTERPRETER_OPERATOR3(bit_and, VM_OP_BIT_AND)
+INTERPRETER_OPERATOR3(bit_or, VM_OP_BIT_OR)
+INTERPRETER_OPERATOR3(bit_xor, VM_OP_BIT_XOR)
+INTERPRETER_OPERATOR3(shl, VM_OP_SHL)
+INTERPRETER_OPERATOR3(sar, VM_OP_SAR)
+INTERPRETER_OPERATOR3(shr, VM_OP_SHR)
+INTERPRETER_OPERATOR3(less_eq, VM_OP_LESS_EQ)
+INTERPRETER_OPERATOR3(greater, VM_OP_GREATER)
+INTERPRETER_OPERATOR3(greater_eq, VM_OP_GREATER_EQ)
+INTERPRETER_OPERATOR3(instanceof, VM_OP_INSTANCEOF)
+INTERPRETER_OPERATOR3(in, VM_OP_IN)
+INTERPRETER_OP1(new_object, VM_OP_NEW_OBJECT, property)
+INTERPRETER_OP1(new_array, VM_OP_NEW_ARRAY, property)
+INTERPRETER_OP1(array_hole, VM_OP_ARRAY_HOLE, property)
+INTERPRETER_OP2(set_proto, VM_OP_SET_PROTO, property)
+INTERPRETER_OP2(array_push, VM_OP_ARRAY_PUSH, property)
+INTERPRETER_OP2(for_in_start, VM_OP_FOR_IN_START, property)
+INTERPRETER_OP2(to_property_key, VM_OP_TO_PROPERTY_KEY, property)
+INTERPRETER_OP2(to_string, VM_OP_TO_STRING, property)
+INTERPRETER_OP3(delete_prop, VM_OP_DELETE_PROP, property)
+INTERPRETER_OP3(delete_elem, VM_OP_DELETE_ELEM, property)
+INTERPRETER_OP3(define_elem, VM_OP_DEFINE_ELEM, property)
+INTERPRETER_OP3(define_getter, VM_OP_DEFINE_GETTER, property)
+INTERPRETER_OP3(define_setter, VM_OP_DEFINE_SETTER, property)
+INTERPRETER_OP3(new_regexp, VM_OP_NEW_REGEXP, property)
+INTERPRETER_OP1(define_global_var, VM_OP_DEFINE_GLOBAL_VAR, scope)
+INTERPRETER_OP1(load_callee, VM_OP_LOAD_CALLEE, scope)
+INTERPRETER_OP2(put_global, VM_OP_PUT_GLOBAL, scope)
+INTERPRETER_OP2(get_global_typeof, VM_OP_GET_GLOBAL_TYPEOF, scope)
+INTERPRETER_OP2(define_global_function, VM_OP_DEFINE_GLOBAL_FUNCTION, scope)
+INTERPRETER_OP2(delete_global, VM_OP_DELETE_GLOBAL, scope)
+INTERPRETER_OP2(get_import, VM_OP_GET_IMPORT, scope)
+INTERPRETER_OP2(throw_error, VM_OP_THROW_ERROR, scope)
+INTERPRETER_OP2(define_global_lexical, VM_OP_DEFINE_GLOBAL_LEXICAL, scope)
+INTERPRETER_OP2(init_global_lexical, VM_OP_INIT_GLOBAL_LEXICAL, scope)
+INTERPRETER_OP2(find_scope, VM_OP_FIND_SCOPE, scope)
+INTERPRETER_OP2(to_object, VM_OP_TO_OBJECT, scope)
+INTERPRETER_OP2(is_eval, VM_OP_IS_EVAL, scope)
+INTERPRETER_OP3(new_env, VM_OP_NEW_ENV, scope)
+INTERPRETER_OP3(new_closure, VM_OP_NEW_CLOSURE, scope)
+INTERPRETER_OP3(has_binding, VM_OP_HAS_BINDING, scope)
+INTERPRETER_OP4(eval_vars, VM_OP_EVAL_VARS, scope)
+INTERPRETER_OP5(direct_eval, VM_OP_DIRECT_EVAL, scope)
+INTERPRETER_OP1(check_coercible, VM_OP_CHECK_COERCIBLE, spread)
+INTERPRETER_OP1(check_object, VM_OP_CHECK_OBJECT, spread)
+INTERPRETER_OP2(iter_start, VM_OP_ITER_START, spread)
+INTERPRETER_OP2(iter_next, VM_OP_ITER_NEXT, spread)
+INTERPRETER_OP2(iter_rest, VM_OP_ITER_REST, spread)
+INTERPRETER_OP2(array_spread, VM_OP_ARRAY_SPREAD, spread)
+INTERPRETER_OP2(copy_data, VM_OP_COPY_DATA, spread)
+INTERPRETER_OP2(iter_close, VM_OP_ITER_CLOSE, spread)
+INTERPRETER_OP2(delegate_start, VM_OP_DELEGATE_START, spread)
+INTERPRETER_OP2(async_delegate_start, VM_OP_ASYNC_DELEGATE_START, spread)
+INTERPRETER_OP3(object_rest, VM_OP_OBJECT_REST, spread)
+INTERPRETER_OP3(construct_array, VM_OP_CONSTRUCT_ARRAY, spread)
+INTERPRETER_OP3(args_rest, VM_OP_ARGS_REST, spread)
+INTERPRETER_OP3(map_arguments, VM_OP_MAP_ARGUMENTS, spread)
+INTERPRETER_OP3(async_iter_start, VM_OP_ASYNC_ITER_START, spread)
+INTERPRETER_OP3(iter_result, VM_OP_ITER_RESULT, spread)
+INTERPRETER_OP4(call_array, VM_OP_CALL_ARRAY, spread)
+INTERPRETER_OP5(delegate_step, VM_OP_DELEGATE_STEP, spread)
+INTERPRETER_OP5(async_delegate_call, VM_OP_ASYNC_DELEGATE_CALL, spread)
+INTERPRETER_OP1(load_new_target, VM_OP_LOAD_NEW_TARGET, class)
+INTERPRETER_OP1(load_home, VM_OP_LOAD_HOME, class)
+INTERPRETER_OP1(load_script_base, VM_OP_LOAD_SCRIPT_BASE, class)
+INTERPRETER_OP1(load_import_loader, VM_OP_LOAD_IMPORT_LOADER, class)
+INTERPRETER_OP2(load_super_base, VM_OP_LOAD_SUPER_BASE, class)
+INTERPRETER_OP2(set_home, VM_OP_SET_HOME, class)
+INTERPRETER_OP2(super_construct_array, VM_OP_SUPER_CONSTRUCT_ARRAY, class)
+INTERPRETER_OP2(new_private_name, VM_OP_NEW_PRIVATE_NAME, class)
+INTERPRETER_OP3(class_setup, VM_OP_CLASS_SETUP, class)
+INTERPRETER_OP3(super_construct, VM_OP_SUPER_CONSTRUCT, class)
+INTERPRETER_OP3(private_get, VM_OP_PRIVATE_GET, class)
+INTERPRETER_OP3(private_set, VM_OP_PRIVATE_SET, class)
+INTERPRETER_OP3(private_define, VM_OP_PRIVATE_DEFINE, class)
+INTERPRETER_OP3(private_copy, VM_OP_PRIVATE_COPY, class)
+INTERPRETER_OP3(private_in, VM_OP_PRIVATE_IN, class)
+INTERPRETER_OP3(set_function_name, VM_OP_SET_FUNCTION_NAME, class)
+INTERPRETER_OP4(define_method, VM_OP_DEFINE_METHOD, class)
+INTERPRETER_OP4(get_super, VM_OP_GET_SUPER, class)
+INTERPRETER_OP4(put_super, VM_OP_PUT_SUPER, class)
+
+/* LOOP_HINT for the machine code, whose template passed the head no further. */
+static int
+interpreter_op_loop_hint(
+	struct interpreter *run)
+{
+	int status;
+
+	/* What the step does. */
+	status = interpreter_loop_head(run);
+	return status;
+}
+
+/* THROW for the machine code. */
+static int
+interpreter_op_throw(
+	struct interpreter *run,
+	uint32_t a)
+{
+	int status;
+
+	/* What the step does. */
+	status = interpreter_throw(run, interpreter_registers(run)[a]);
+	return status;
+}
+
+/* A suspend instruction for the machine code, which ends the run. */
+#define INTERPRETER_SUSPEND3(name, opcode) \
+static int interpreter_op_##name(struct interpreter *run, uint32_t a, uint32_t b, uint32_t c); \
+\
+static int \
+interpreter_op_##name( \
+	struct interpreter *run, \
+	uint32_t a, \
+	uint32_t b, \
+	uint32_t c) \
+{ \
+	const uint32_t op[] = { opcode, a, b, c }; \
+	int status; \
+\
+	/* What the step does, which goes on after the instruction when the generator is resumed. */ \
+	status = interpreter_suspend(run, op, interpreter_registers(run), run->pc + 4U); \
+	return status; \
+}
+
+INTERPRETER_SUSPEND3(suspend, VM_OP_SUSPEND)
+INTERPRETER_SUSPEND3(suspend_result, VM_OP_SUSPEND_RESULT)
+INTERPRETER_SUSPEND3(await, VM_OP_AWAIT)
+
+/* CONSTRUCT for the machine code, which goes on in the new frame or, without one, after the instruction. */
+static int
+interpreter_op_construct(
+	struct interpreter *run,
+	uint32_t a,
+	uint64_t cb,
+	uint64_t ed)
+{
+	const uint32_t op[] = { VM_OP_CONSTRUCT, a, (uint32_t)cb, (uint32_t)(cb >> 32), (uint32_t)ed, (uint32_t)(ed >> 32) };
+	int status;
+
+	/* What the step does. */
+	status = interpreter_construct(run, op, interpreter_registers(run), run->pc + INTERPRETER_CALL_WORDS);
+	return status;
+}
+
+/* A loop's next key for the machine code, which takes the jump itself on INTERPRETER_JUMP. */
+static int
+interpreter_op_for_in_next(
+	struct interpreter *run,
+	uint32_t a,
+	uint32_t b)
+{
+	const uint32_t op[] = { VM_OP_FOR_IN_NEXT, a, b, 0 };
+	int status;
+
+	/* What the step does. */
+	status = interpreter_for_in_next(run, op, interpreter_registers(run));
+	return status;
+}
+
+/* The same for a for-of loop's next value. */
+static int
+interpreter_op_for_of_next(
+	struct interpreter *run,
+	uint32_t a,
+	uint32_t b)
+{
+	const uint32_t op[] = { VM_OP_FOR_OF_NEXT, a, b, 0 };
+	int status;
+
+	/* What the step does. */
+	status = interpreter_for_of_next(run, op, interpreter_registers(run));
+	return status;
+}
+
+/* RETURN for the machine code, which leaves it: the frame is popped. */
+static int
+interpreter_op_return(
+	struct interpreter *run,
+	uint32_t a)
+{
+	int status;
+
+	/* What the step does. */
+	status = interpreter_return(run, interpreter_registers(run)[a]);
+	return status;
+}
 
 /* The rest of ADD, apart so that the common one keeps no register for it. */
 static PORTABLE_NOINLINE int
@@ -5781,7 +6089,7 @@ interpreter_op_add(
 	return status;
 }
 
-/* CALL for the machine code: only a call that takes no frame is made, as by the helper. */
+/* CALL for the machine code: an intrinsic at once, as the loop does, else the call as the step makes it. */
 static int
 interpreter_op_call(
 	struct interpreter *run,
@@ -5790,10 +6098,21 @@ interpreter_op_call(
 	uint64_t ed)
 {
 	const uint32_t op[] = { VM_OP_CALL, a, (uint32_t)cb, (uint32_t)(cb >> 32), (uint32_t)ed, (uint32_t)(ed >> 32) };
+	vm_value *registers;
+	int native;
 	int status;
 
-	/* What the helper does. */
-	status = interpreter_call_inside(run, op, interpreter_registers(run));
+	/* An intrinsic of a native callee needs no frame and no call. */
+	registers = interpreter_registers(run);
+	native = interpreter_native(registers[op[2]]);
+	if (native) {
+		status = interpreter_intrinsic(run->realm, op, registers);
+		if (status == 0)
+			return 0;
+	}
+
+	/* Any other call, whose bytecode callee gets its frame here (INTERPRETER_AGAIN). */
+	status = interpreter_call(run, op, registers, run->pc + INTERPRETER_CALL_WORDS);
 	return status;
 }
 
@@ -5816,7 +6135,110 @@ static const struct interpreter_op interpreter_ops[VM_OPCODE_COUNT] = {
 	[VM_OP_ADD] = { 3U, { .f3 = interpreter_op_add } },
 	[VM_OP_LOOSE_EQ] = { 3U, { .f3 = interpreter_op_loose_eq } },
 	[VM_OP_DEFINE_PROP] = { 3U, { .f3 = interpreter_op_define_prop } },
-	[VM_OP_CALL] = { 5U, { .f5 = interpreter_op_call } }
+	[VM_OP_CALL] = { 5U, { .f5 = interpreter_op_call } },
+	[VM_OP_NEG] = { 2U, { .f2 = interpreter_op_neg } },
+	[VM_OP_TO_NUMBER] = { 2U, { .f2 = interpreter_op_to_number } },
+	[VM_OP_BIT_NOT] = { 2U, { .f2 = interpreter_op_bit_not } },
+	[VM_OP_TYPEOF] = { 2U, { .f2 = interpreter_op_typeof } },
+	[VM_OP_INC] = { 2U, { .f2 = interpreter_op_inc } },
+	[VM_OP_DEC] = { 2U, { .f2 = interpreter_op_dec } },
+	[VM_OP_TO_NUMERIC] = { 2U, { .f2 = interpreter_op_to_numeric } },
+	[VM_OP_SUB] = { 3U, { .f3 = interpreter_op_sub } },
+	[VM_OP_MUL] = { 3U, { .f3 = interpreter_op_mul } },
+	[VM_OP_LESS] = { 3U, { .f3 = interpreter_op_less } },
+	[VM_OP_DIV] = { 3U, { .f3 = interpreter_op_div } },
+	[VM_OP_MOD] = { 3U, { .f3 = interpreter_op_mod } },
+	[VM_OP_EXP] = { 3U, { .f3 = interpreter_op_exp } },
+	[VM_OP_BIT_AND] = { 3U, { .f3 = interpreter_op_bit_and } },
+	[VM_OP_BIT_OR] = { 3U, { .f3 = interpreter_op_bit_or } },
+	[VM_OP_BIT_XOR] = { 3U, { .f3 = interpreter_op_bit_xor } },
+	[VM_OP_SHL] = { 3U, { .f3 = interpreter_op_shl } },
+	[VM_OP_SAR] = { 3U, { .f3 = interpreter_op_sar } },
+	[VM_OP_SHR] = { 3U, { .f3 = interpreter_op_shr } },
+	[VM_OP_LESS_EQ] = { 3U, { .f3 = interpreter_op_less_eq } },
+	[VM_OP_GREATER] = { 3U, { .f3 = interpreter_op_greater } },
+	[VM_OP_GREATER_EQ] = { 3U, { .f3 = interpreter_op_greater_eq } },
+	[VM_OP_INSTANCEOF] = { 3U, { .f3 = interpreter_op_instanceof } },
+	[VM_OP_IN] = { 3U, { .f3 = interpreter_op_in } },
+	[VM_OP_NEW_OBJECT] = { 1U, { .f1 = interpreter_op_new_object } },
+	[VM_OP_NEW_ARRAY] = { 1U, { .f1 = interpreter_op_new_array } },
+	[VM_OP_ARRAY_HOLE] = { 1U, { .f1 = interpreter_op_array_hole } },
+	[VM_OP_SET_PROTO] = { 2U, { .f2 = interpreter_op_set_proto } },
+	[VM_OP_ARRAY_PUSH] = { 2U, { .f2 = interpreter_op_array_push } },
+	[VM_OP_FOR_IN_START] = { 2U, { .f2 = interpreter_op_for_in_start } },
+	[VM_OP_TO_PROPERTY_KEY] = { 2U, { .f2 = interpreter_op_to_property_key } },
+	[VM_OP_TO_STRING] = { 2U, { .f2 = interpreter_op_to_string } },
+	[VM_OP_DELETE_PROP] = { 3U, { .f3 = interpreter_op_delete_prop } },
+	[VM_OP_DELETE_ELEM] = { 3U, { .f3 = interpreter_op_delete_elem } },
+	[VM_OP_DEFINE_ELEM] = { 3U, { .f3 = interpreter_op_define_elem } },
+	[VM_OP_DEFINE_GETTER] = { 3U, { .f3 = interpreter_op_define_getter } },
+	[VM_OP_DEFINE_SETTER] = { 3U, { .f3 = interpreter_op_define_setter } },
+	[VM_OP_NEW_REGEXP] = { 3U, { .f3 = interpreter_op_new_regexp } },
+	[VM_OP_DEFINE_GLOBAL_VAR] = { 1U, { .f1 = interpreter_op_define_global_var } },
+	[VM_OP_LOAD_CALLEE] = { 1U, { .f1 = interpreter_op_load_callee } },
+	[VM_OP_PUT_GLOBAL] = { 2U, { .f2 = interpreter_op_put_global } },
+	[VM_OP_GET_GLOBAL_TYPEOF] = { 2U, { .f2 = interpreter_op_get_global_typeof } },
+	[VM_OP_DEFINE_GLOBAL_FUNCTION] = { 2U, { .f2 = interpreter_op_define_global_function } },
+	[VM_OP_DELETE_GLOBAL] = { 2U, { .f2 = interpreter_op_delete_global } },
+	[VM_OP_GET_IMPORT] = { 2U, { .f2 = interpreter_op_get_import } },
+	[VM_OP_THROW_ERROR] = { 2U, { .f2 = interpreter_op_throw_error } },
+	[VM_OP_DEFINE_GLOBAL_LEXICAL] = { 2U, { .f2 = interpreter_op_define_global_lexical } },
+	[VM_OP_INIT_GLOBAL_LEXICAL] = { 2U, { .f2 = interpreter_op_init_global_lexical } },
+	[VM_OP_FIND_SCOPE] = { 2U, { .f2 = interpreter_op_find_scope } },
+	[VM_OP_TO_OBJECT] = { 2U, { .f2 = interpreter_op_to_object } },
+	[VM_OP_IS_EVAL] = { 2U, { .f2 = interpreter_op_is_eval } },
+	[VM_OP_NEW_ENV] = { 3U, { .f3 = interpreter_op_new_env } },
+	[VM_OP_NEW_CLOSURE] = { 3U, { .f3 = interpreter_op_new_closure } },
+	[VM_OP_HAS_BINDING] = { 3U, { .f3 = interpreter_op_has_binding } },
+	[VM_OP_EVAL_VARS] = { 4U, { .f4 = interpreter_op_eval_vars } },
+	[VM_OP_DIRECT_EVAL] = { 5U, { .f5 = interpreter_op_direct_eval } },
+	[VM_OP_CHECK_COERCIBLE] = { 1U, { .f1 = interpreter_op_check_coercible } },
+	[VM_OP_CHECK_OBJECT] = { 1U, { .f1 = interpreter_op_check_object } },
+	[VM_OP_ITER_START] = { 2U, { .f2 = interpreter_op_iter_start } },
+	[VM_OP_ITER_NEXT] = { 2U, { .f2 = interpreter_op_iter_next } },
+	[VM_OP_ITER_REST] = { 2U, { .f2 = interpreter_op_iter_rest } },
+	[VM_OP_ARRAY_SPREAD] = { 2U, { .f2 = interpreter_op_array_spread } },
+	[VM_OP_COPY_DATA] = { 2U, { .f2 = interpreter_op_copy_data } },
+	[VM_OP_ITER_CLOSE] = { 2U, { .f2 = interpreter_op_iter_close } },
+	[VM_OP_DELEGATE_START] = { 2U, { .f2 = interpreter_op_delegate_start } },
+	[VM_OP_ASYNC_DELEGATE_START] = { 2U, { .f2 = interpreter_op_async_delegate_start } },
+	[VM_OP_OBJECT_REST] = { 3U, { .f3 = interpreter_op_object_rest } },
+	[VM_OP_CONSTRUCT_ARRAY] = { 3U, { .f3 = interpreter_op_construct_array } },
+	[VM_OP_ARGS_REST] = { 3U, { .f3 = interpreter_op_args_rest } },
+	[VM_OP_MAP_ARGUMENTS] = { 3U, { .f3 = interpreter_op_map_arguments } },
+	[VM_OP_ASYNC_ITER_START] = { 3U, { .f3 = interpreter_op_async_iter_start } },
+	[VM_OP_ITER_RESULT] = { 3U, { .f3 = interpreter_op_iter_result } },
+	[VM_OP_CALL_ARRAY] = { 4U, { .f4 = interpreter_op_call_array } },
+	[VM_OP_DELEGATE_STEP] = { 5U, { .f5 = interpreter_op_delegate_step } },
+	[VM_OP_ASYNC_DELEGATE_CALL] = { 5U, { .f5 = interpreter_op_async_delegate_call } },
+	[VM_OP_LOAD_NEW_TARGET] = { 1U, { .f1 = interpreter_op_load_new_target } },
+	[VM_OP_LOAD_HOME] = { 1U, { .f1 = interpreter_op_load_home } },
+	[VM_OP_LOAD_SCRIPT_BASE] = { 1U, { .f1 = interpreter_op_load_script_base } },
+	[VM_OP_LOAD_IMPORT_LOADER] = { 1U, { .f1 = interpreter_op_load_import_loader } },
+	[VM_OP_LOAD_SUPER_BASE] = { 2U, { .f2 = interpreter_op_load_super_base } },
+	[VM_OP_SET_HOME] = { 2U, { .f2 = interpreter_op_set_home } },
+	[VM_OP_SUPER_CONSTRUCT_ARRAY] = { 2U, { .f2 = interpreter_op_super_construct_array } },
+	[VM_OP_NEW_PRIVATE_NAME] = { 2U, { .f2 = interpreter_op_new_private_name } },
+	[VM_OP_CLASS_SETUP] = { 3U, { .f3 = interpreter_op_class_setup } },
+	[VM_OP_SUPER_CONSTRUCT] = { 3U, { .f3 = interpreter_op_super_construct } },
+	[VM_OP_PRIVATE_GET] = { 3U, { .f3 = interpreter_op_private_get } },
+	[VM_OP_PRIVATE_SET] = { 3U, { .f3 = interpreter_op_private_set } },
+	[VM_OP_PRIVATE_DEFINE] = { 3U, { .f3 = interpreter_op_private_define } },
+	[VM_OP_PRIVATE_COPY] = { 3U, { .f3 = interpreter_op_private_copy } },
+	[VM_OP_PRIVATE_IN] = { 3U, { .f3 = interpreter_op_private_in } },
+	[VM_OP_SET_FUNCTION_NAME] = { 3U, { .f3 = interpreter_op_set_function_name } },
+	[VM_OP_DEFINE_METHOD] = { 4U, { .f4 = interpreter_op_define_method } },
+	[VM_OP_GET_SUPER] = { 4U, { .f4 = interpreter_op_get_super } },
+	[VM_OP_PUT_SUPER] = { 4U, { .f4 = interpreter_op_put_super } },
+	[VM_OP_LOOP_HINT] = { 0U, { .f0 = interpreter_op_loop_hint } },
+	[VM_OP_THROW] = { 1U, { .f1 = interpreter_op_throw } },
+	[VM_OP_SUSPEND] = { 3U, { .f3 = interpreter_op_suspend } },
+	[VM_OP_SUSPEND_RESULT] = { 3U, { .f3 = interpreter_op_suspend_result } },
+	[VM_OP_AWAIT] = { 3U, { .f3 = interpreter_op_await } },
+	[VM_OP_CONSTRUCT] = { 5U, { .f5 = interpreter_op_construct } },
+	[VM_OP_FOR_IN_NEXT] = { 2U, { .f2 = interpreter_op_for_in_next } },
+	[VM_OP_FOR_OF_NEXT] = { 2U, { .f2 = interpreter_op_for_of_next } },
+	[VM_OP_RETURN] = { 1U, { .f1 = interpreter_op_return } }
 };
 
 /*
