@@ -63,6 +63,26 @@ typedef int (*wb_os_list_each)(void *context, const char *name);
 int wb_os_file_read(const char *path, struct wb_buffer *buffer);
 
 /*
+ * Maps the whole contents of a file for reading, without copying them.
+ *
+ * path:   the file; not NULL, not empty.
+ * data:   receives the first byte; the pages are read-only and are read
+ *         from the file as they are touched.
+ * length: receives the file's size.
+ * Returns 0, EINVAL (an argument NULL or path empty, the file empty or not
+ * a regular file), EISDIR, or the other errors of wb_os_file_read.  A
+ * process that reads a file another one shortens meanwhile is killed, so
+ * map only the system's own data (an installed font).
+ */
+int wb_os_file_map(const char *path, void **data, size_t *length);
+
+/*
+ * Releases what wb_os_file_map gave (data and length as it gave them; a
+ * NULL data does nothing).
+ */
+void wb_os_file_unmap(void *data, size_t length);
+
+/*
  * Creates or empties a file and writes length bytes to it.
  *
  * path:   not NULL, not empty.  Its directory must exist.

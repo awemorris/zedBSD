@@ -152,6 +152,11 @@ The program writes the line
 to it when it is ready, and the service is taken as running then.
 A program that exits first, writes anything else, or does not answer in time
 fails the service.
+A program that is still running then is sent
+.BR SIGTERM ,
+and
+.B SIGKILL
+five seconds later.
 Any other value makes the definition invalid, and so does
 .B on
 for a

@@ -83,6 +83,8 @@ paint_items_differ(
 		return "tint";
 	else if (first->nearest != second->nearest)
 		return "nearest";
+	else if (first->colored != second->colored)
+		return "colored";
 	else if (first->masking != second->masking)
 		return "masking";
 	else if (first->masked != second->masked)

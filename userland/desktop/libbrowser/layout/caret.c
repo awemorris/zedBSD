@@ -24,6 +24,9 @@
 
 #include <string.h>
 
+/* An advance past either end of any line, where the point above or below one is taken. */
+#define CARET_FAR (1 << 28)
+
 /* Where a search for the line under a point has got to. */
 struct caret_best {
 	const struct layout_box *block;
@@ -1013,7 +1016,10 @@ caret_pick(
  * Finds the boundary point nearest a point (document coordinates in layout
  * units), the one a click there puts a caret at: the line of the text under
  * the point, else the nearest line by its height and then its distance
- * across; the fragment on it; the boundary of the units in it.  Only the
+ * across, looked for inside what the point is on first and then ever further
+ * out; the fragment on it; the boundary of the units in it (a point above the
+ * line goes to its start, one below it to its end).  A point on a box
+ * a transform moves is taken back to where the box is laid out.  Only the
  * boxes inside the root node are looked at (all, when it is NULL).  A line
  * of nothing but a <br> is the point before the <br>, and a block of no lines
  * is its start.  Returns 0 when the page has no line there.
@@ -1030,10 +1036,15 @@ layout_position_at(
 	struct caret_best best;
 	const struct layout_box *box;
 	const struct layout_box *block;
+	const struct layout_box *around;
 	const struct layout_line *line;
 	struct dom_node *hit;
 	layout_unit left;
 	layout_unit top;
+	layout_unit laid_x;
+	layout_unit laid_y;
+	int found;
+	int rtl;
 
 	if (tree->root == NULL)
 		return 0;
@@ -1044,6 +1055,19 @@ layout_position_at(
 	box = NULL;
 	if (hit != NULL && (root == NULL || dom_is_inclusive_ancestor(root, hit)))
 		box = layout_box_of(tree, hit);
+
+	/* What a transform moved is laid out elsewhere than it is drawn: the point is taken back to where it is laid out. */
+	laid_x = x;
+	laid_y = y;
+	found = 0;
+	if (box != NULL)
+		found = layout_point_into(box, &laid_x, &laid_y);
+	if (found) {
+		x = laid_x;
+		y = laid_y;
+	}
+
+	/* The block whose lines the point is on, or the place beside a box that stands for itself. */
 	if (box != NULL) {
 		if (box->kind == LAYOUT_TEXT || box->kind == LAYOUT_REPLACED || box->kind == LAYOUT_INLINE || box->kind == LAYOUT_LINE_BREAK) {
 			block = caret_block_of(box);
@@ -1067,11 +1091,20 @@ layout_position_at(
 	if (block != NULL && (block->line_count == 0 || block->vertical_inline || !caret_inside(root, block)))
 		block = NULL;
 
-	/* A point on no line of its own: the nearest line of the boxes inside the root. */
+	/*
+	 * A point on no line of its own: the nearest line inside what it is on, else inside what holds that, out to the
+	 * whole tree (a box far away, fixed to the view, is not taken before the ones around the point).
+	 */
 	line = NULL;
 	if (block == NULL) {
 		memset(&best, 0, sizeof(best));
-		caret_scan(tree->root, root, x, y, &best, 0);
+		around = box;
+		if (around == NULL && root != NULL)
+			around = layout_box_of(tree, root);
+		for (; around != NULL && !best.found; around = around->parent)
+			caret_scan(around, root, x, y, &best, 0);
+		if (!best.found)
+			caret_scan(tree->root, root, x, y, &best, 0);
 		if (!best.found)
 			return 0;
 		block = best.block;
@@ -1082,7 +1115,17 @@ layout_position_at(
 	if (line == NULL)
 		return 0;
 
-	/* The place across the line, from the content box's left edge less the line's own left. */
+	/*
+	 * The place across the line, from the content box's left edge less the line's own left.  A point above the line
+	 * goes to its start and one below it to its end (as browsers on Unix take them); the line's left is its end where
+	 * the base direction is right to left.
+	 */
 	caret_origin(block, &left, &top);
-	return caret_pick(tree, block, line, x - left - line->left, node, offset);
+	x -= left + line->left;
+	rtl = block->style != NULL && block->style->direction == CSS_DIRECTION_RTL;
+	if (y < top + line->y)
+		x = rtl ? CARET_FAR : -CARET_FAR;
+	else if (y >= top + line->y + line->height)
+		x = rtl ? -CARET_FAR : CARET_FAR;
+	return caret_pick(tree, block, line, x, node, offset);
 }

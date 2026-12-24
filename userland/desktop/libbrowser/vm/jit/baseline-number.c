@@ -212,7 +212,7 @@ vm_jit_bl_truth(
 	vm_masm_jump(m, is_true);
 }
 
-/* Writes ADD or SUB: two int32s, then two numbers; an addition of others is baseline-element.c's. */
+/* Writes ADD or SUB: two int32s, then two numbers; an addition of others takes the cold path. */
 static void
 jit_bl_sum(
 	struct vm_jit_bl *bl,
@@ -263,7 +263,7 @@ jit_bl_sum(
 	if (op[0] == VM_OP_ADD) {
 		vm_masm_jump(m, done);
 		vm_masm_bind(m, other);
-		vm_jit_bl_add_other(bl, pc, op, slow);
+		vm_masm_jump(&bl->masm, slow);
 	}
 
 	/* The next instruction. */

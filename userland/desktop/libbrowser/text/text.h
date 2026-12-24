@@ -55,12 +55,13 @@
 #include "base/thread.h"
 #include "userland/desktop/paths.h"
 
-/* The faces a text system holds: sans, monospace, the fallback, the Japanese fallback, then the page's web fonts. */
+/* The faces a text system holds: sans, monospace, the fallback, the Japanese fallback, the colour emoji font, then the page's web fonts. */
 #define TEXT_FACE_SANS		0
 #define TEXT_FACE_MONO		1
 #define TEXT_FACE_FALLBACK	2
 #define TEXT_FACE_FALLBACK_JA	3
-#define TEXT_FACE_WEB		4
+#define TEXT_FACE_EMOJI		4
+#define TEXT_FACE_WEB		5
 #define TEXT_WEB_FACES		256
 /* The most web faces the faces scripts made open (text_script_face): the rest are the style sheets'. */
 #define TEXT_SCRIPT_WEB_FACES	192
@@ -153,6 +154,8 @@ struct text_bytes {
 	struct wb_buffer data;
 	/* The bytes of the file counted as the process's font memory (given back when the last hold lets go). */
 	size_t counted;
+	/* Whether data is the file's read-only mapping (wb_os_file_map) rather than heap, which the release tells apart. */
+	int mapped;
 };
 
 /*
@@ -329,15 +332,17 @@ struct text_metrics {
  * One glyph as the layout and the painting use it: the face that has it,
  * its index, its advance (in whole pixels, and in 1/64 pixels from the
  * font's design units at the font's fractional size) and, once drawn, its
- * coverage bitmap (one byte a pixel, width by height, placed left and top
- * from the pen and baseline).  The box (width, height, left and top) is
- * known before the bitmap is drawn: width is the bitmap's stride, a pixel
- * wider than the ink (the outline, with the margin of a bold glyph drawn
- * without a bold face), and width and height are zero for a glyph without
- * ink.  A character a declared face covers and draws once it is open is
- * drawn from the next face until then, and the glyph names that face (the
- * number of the declared face plus one; 0 for none).  bold tells whether
- * the glyph is drawn bold (from its face's bold companion, or emboldened).
+ * bitmap (width by height, placed left and top from the pen and baseline):
+ * one byte of coverage a pixel, or, for a glyph of a colour font (colored),
+ * one premultiplied 0xAARRGGBB word a pixel (rows of width words).  The box
+ * (width, height, left and top) is known before the bitmap is drawn: width
+ * is the bitmap's stride, a pixel wider than the ink (the outline, with the
+ * margin of a bold glyph drawn without a bold face), and width and height
+ * are zero for a glyph without ink.  A character a declared face covers and
+ * draws once it is open is drawn from the next face until then, and the
+ * glyph names that face (the number of the declared face plus one; 0 for
+ * none).  bold tells whether the glyph is drawn bold (from its face's bold
+ * companion, or emboldened).
  */
 struct text_glyph {
 	int face;
@@ -351,6 +356,8 @@ struct text_glyph {
 	int left;
 	int top;
 	const uint8_t *bitmap;
+	/* Whether bitmap holds colour words rather than coverage bytes (nothing is drawn without a bitmap either way). */
+	int colored;
 };
 
 /* The glyphs a thread keeps of the shared text system it looks up in (text_glyph_l1), a power of two. */
@@ -429,6 +436,8 @@ struct text_system {
 	char *fallback_path;
 	/* Whether the Japanese fallback (text_default_path) is still to be tried when a character first needs it. */
 	int fallback_ja_wanted;
+	/* Whether the colour emoji font (text_default_path) is still to be tried when a character first needs it. */
+	int emoji_wanted;
 	/* Whether a font text_select_font selects takes the Japanese fallback first (the user's language is Japanese). */
 	int japanese;
 	/* Tells whether two family keys that differ name one family (NULL: only the same key does); the owner sets it once the system is open. */

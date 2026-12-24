@@ -5292,6 +5292,7 @@ list_fragment(
 	int joined;
 	int more;
 	int hidden;
+	int colored;
 	int error;
 
 	/* A fragment of a hidden box paints nothing. */
@@ -5342,6 +5343,7 @@ list_fragment(
 	count = 0;
 	pen = 0;
 	hidden = 0;
+	colored = 0;
 	text_shape_begin(&shape, walk->text, &fragment->font, fragment->text, fragment->length, 0, fragment->length, 0);
 	for (more = text_shape_next(&shape, &shaped);
 	     more > 0;
@@ -5383,6 +5385,8 @@ list_fragment(
 			ends[count - 1U] = pen;
 		if (layout_word_separator(code_point))
 			pen += word;
+		if (glyph.colored)
+			colored = 1;
 		if (!hidden && glyph.waiting != 0)
 			hidden = text_glyph_hidden(walk->text, &glyph);
 	}
@@ -5426,6 +5430,9 @@ list_fragment(
 	/* The backgrounds cut to text that reach it go under its shadow. */
 	if (walk->fills != NULL && !hidden)
 		(void)list_text_fills(walk, fragment->box, &item, opacity);
+
+	/* The text itself draws its colour glyphs in their colours; the fills under it took their shape. */
+	item.colored = (uint8_t)colored;
 
 	/* The glyphs take the fill color when it is set, the color otherwise. */
 	item.color = fragment->color;
@@ -5616,6 +5623,7 @@ list_emphasis(
 
 	/* The item: the text's place, moved across the line to the marks' baseline. */
 	*marks = *text;
+	marks->colored = (uint8_t)mark.colored;
 	marks->font = font;
 	marks->glyphs = glyphs;
 	marks->glyph_count = count;
@@ -5695,6 +5703,7 @@ list_text_shadows(
 		from = &style->text_shadows[index];
 		color = from->color == CSS_CURRENT_COLOR ? fragment->color : from->color;
 		shadows[count] = *item;
+		shadows[count].colored = 0;
 		shadows[count].x += layout_from_px(from->x);
 		shadows[count].y += layout_from_px(from->y);
 		shadows[count].color = color;
@@ -6173,6 +6182,10 @@ list_glyph_ink(
 	if (error != 0)
 		return -error;
 	if (glyph.width <= 0 || glyph.height <= 0)
+		return 0;
+
+	/* A colour glyph is not cut around: a line passes under it, as in Chromium. */
+	if (glyph.colored)
 		return 0;
 	first = (int)floorf(top) + glyph.top;
 	last = (int)floorf(bottom) + glyph.top;
@@ -8430,6 +8443,7 @@ list_text_run(
 	size_t count;
 	size_t used;
 	size_t position;
+	int colored;
 	int error;
 
 	/* Nothing to add after an error, or for no text. */
@@ -8448,6 +8462,7 @@ list_text_run(
 	pen = 0;
 	position = 0;
 	reach = 0.0f;
+	colored = 0;
 	while (position < length) {
 		used = wb_utf16_decode(units + position, length - position, &code_point);
 		position += used;
@@ -8467,6 +8482,8 @@ list_text_run(
 		glyphs[count].x = pen;
 		count++;
 		pen += (layout_unit)glyph.advance_units;
+		if (glyph.colored)
+			colored = 1;
 	}
 
 	/* The text item. */
@@ -8480,6 +8497,7 @@ list_text_run(
 	item.glyphs = glyphs;
 	item.glyph_count = count;
 	item.reach = reach;
+	item.colored = (uint8_t)colored;
 	error = wb_vector_push(&walk->list->items, &item);
 	if (error != 0)
 		walk->error = error;
@@ -9104,6 +9122,7 @@ list_text_fills(
 
 		/* The glyphs, filled with the color or the tiles, faded by the inline boxes around the text. */
 		glyphs = *item;
+		glyphs.colored = 0;
 		if (fill->image != NULL) {
 			glyphs.image = fill->image;
 			glyphs.color = 0xffffffffU;

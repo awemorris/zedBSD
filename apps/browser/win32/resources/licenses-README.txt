@@ -28,6 +28,10 @@ VL-Gothic-LICENSE.txt
     licence, the Sazanami font licence and the BSD 3-Clause License,
     with its authors' copyright notices.
 
+NotoColorEmoji-OFL.txt
+    Noto Color Emoji (share/fonts/keiland-emoji.ttf): the SIL Open Font
+    License 1.1.
+
 WHATWG-entities.txt
     The table of HTML's named character references in the browser's
     engine, from the WHATWG HTML Living Standard.

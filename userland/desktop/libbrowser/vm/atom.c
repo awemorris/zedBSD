@@ -19,6 +19,7 @@
 
 #include <assert.h>
 #include <errno.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -239,6 +240,42 @@ vm_atom_find_units(
 }
 
 /*
+ * Says that several threads, which take turns, make atoms and strings in
+ * the heap from now on: held tells whether the turn is the calling thread's.
+ * NULL says that it is over.  The heap's thread calls this while no other
+ * one uses the heap, and a heap is shared by one caller at a time.
+ *
+ * Nothing here takes a lock.  A string made among the cells that stay where
+ * they are, or an atom, out of turn would break the heap's lists, so it ends
+ * the program at once instead (heap_strings_check).  A cell that may be moved
+ * is made without the check.
+ */
+void
+vm_heap_share_strings(
+	struct vm_heap *heap,
+	int (*held)(void))
+{
+	/* A second caller's end would take the check from the first one. */
+	assert(held == NULL || heap->strings_held == NULL);
+
+	/* Read by every thread that makes a string, and written only while there is one. */
+	heap->strings_held = held;
+}
+
+/*
+ * Ends the program for a string made out of turn (heap_strings_check): the
+ * lists of the heap may be broken already, so going on could write anywhere.
+ */
+void
+vm_heap_strings_unheld(
+	const char *file,
+	int line)
+{
+	fprintf(stderr, "browser: a string that never moves was made without the lock while threads share the heap (%s:%d)\n", file, line);
+	abort();
+}
+
+/*
  * Marks the atoms in count slots of the table from a slot on (fewer at its
  * end), for a collection, and reports the slot after them.
  */
@@ -395,6 +432,9 @@ atom_insert(
 	struct vm_atom_table *table;
 	size_t slot;
 	int error;
+
+	/* The table is the one thread's whose turn it is. */
+	heap_strings_check(heap);
 
 	/* Grows the table when adding would fill more than half of it. */
 	table = &heap->atoms;

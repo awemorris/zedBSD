@@ -1644,14 +1644,20 @@ int css_font_oblique_angle(const struct css_token *tokens, size_t count, size_t 
  * The atoms of the heap as the CSS module makes and finds them.  While an engine is shared (css_engine_concurrent_begin)
  * the heap is used by several threads at once, so each call takes the process's lock of the atoms then; otherwise it
  * calls the heap directly.  Every call of the module that makes or finds an atom goes through these (atom.c).
+ *
+ * While the engine is shared, every thread that makes something in its heap holds the lock, the one that shared the
+ * engine too: the heap has no lock of its own, and one thread that does not take its turn breaks the lists of all.  Only
+ * atoms and the strings that are never moved are made then, by the calls below or between css_atom_enter and
+ * css_atom_leave.  The heap ends the program at an atom, or a string that is never moved, made without the lock; a cell
+ * that may be moved it does not look at, and none is made then.
  */
 struct vm_string *css_atom_from_units(struct vm_heap *heap, const uint16_t *units, size_t length);
 struct vm_string *css_atom_find_units(struct vm_heap *heap, const uint16_t *units, size_t length);
 struct vm_string *css_atom_from_ascii(struct vm_heap *heap, const char *ascii);
 
-/* Counts one more shared engine (makes the lock the first time: 0 or ENOMEM), and one fewer. */
-int css_atom_concurrent_begin(void);
-void css_atom_concurrent_end(void);
+/* Counts one more shared engine, of a heap (makes the lock the first time: 0 or ENOMEM), and one fewer. */
+int css_atom_concurrent_begin(struct vm_heap *heap);
+void css_atom_concurrent_end(struct vm_heap *heap);
 
 /* Takes the lock of the atoms when an engine is shared, around a call that may make atoms or strings in the heap (a URL resolver); returns what css_atom_leave is given. */
 int css_atom_enter(void);

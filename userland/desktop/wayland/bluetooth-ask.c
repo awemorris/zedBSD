@@ -335,20 +335,23 @@ kwl_bluetooth_ask_draw(
 	int hover;
 	int choice;
 	int lit;
+	unsigned kept;
 
 	/* Only while it shows. */
 	if (!ask_view.open)
 		return;
 	question = &ask_view.question;
 
-	/* The desktop darkened, as far as the window has opened. */
+	/* The desktop darkened, as far as the window has opened: black in the dark appearance too. */
 	progress = ask_progress();
 	server->layer_on = 0;
 	dark[0] = 0.0f;
 	dark[1] = 0.0f;
 	dark[2] = 0.0f;
 	dark[3] = ASK_DARK * progress;
+	kept = kwl_accent_as_is(server);
 	glass_draw_solid(server, command, 0.0f, 0.0f, (float)server->width, (float)server->height, 0.0f, dark);
+	kwl_accent_done(server, kept);
 
 	/* The card's frosted glass in the middle. */
 	ask_card(server, card);

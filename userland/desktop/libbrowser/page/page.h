@@ -690,6 +690,26 @@ struct page_editing {
 	size_t cursor;
 };
 
+/*
+ * The drag of a selection by the main button or a tap (selecting.c): one
+ * from a press that could select until its release, or until the pointer
+ * leaves the view.  node is the node pressed, a root of the heap (NULL: no
+ * drag), whose document the drag stays in.  A press inside the selection is
+ * pending until the pointer moves from it (a new selection begins there) or
+ * is let go.  The press's place is kept in the view and in the document, and
+ * the place in the document last dragged to.
+ */
+struct page_selecting {
+	struct dom_node *node;
+	int pending;
+	int press_client_x;
+	int press_client_y;
+	int press_x;
+	int press_y;
+	int last_x;
+	int last_y;
+};
+
 struct page {
 	struct vm_heap *heap;
 	struct dom_document *document;
@@ -1075,6 +1095,8 @@ struct page {
 	struct dom_element *focus_dropped;
 	/* What an input method composes in an editing host (its host a root of the heap). */
 	struct page_editing editing;
+	/* What the pointer selects now. */
+	struct page_selecting selecting;
 	/*
 	 * The autofocus candidates (input.c): the elements with autofocus inserted into the document, oldest first, roots
 	 * of the heap; autofocus_done says the document's autofocus is settled (one was focused, or a focus or the URL's
@@ -1583,8 +1605,8 @@ void page_input_frame_point(struct page *page, const struct dom_node *target, in
 /* Tells whether a node is a disabled form control (a fieldset is not one) or in one, in the flat tree: the user's mousedown, mouseup and click do not reach it. */
 int page_input_disabled_around(const struct dom_node *node);
 int page_key_event(struct page *page, const char *type, const struct bind_key *key, int *canceled);
-int page_focus_at(struct page *page, int x, int y);
-int page_focus_pressed(struct page *page, int x, int y);
+int page_focus_at(struct page *page, const struct page_pointer *pointer);
+int page_focus_pressed(struct page *page, const struct page_pointer *pointer);
 const struct bind_origin *page_document_origin(const struct page *page, const struct dom_document *document);
 int page_list_box_press(struct page *page, const struct page_pointer *pointer);
 int page_list_box_release(struct page *page, int canceled);
@@ -1691,7 +1713,14 @@ int page_editing_delete(struct page *page, uint32_t before, uint32_t after);
 int page_editing_commit(struct page *page, const char *text);
 int page_editing_end(struct page *page, int how);
 int page_editing_caret(struct page *page, struct layout_rect *rect, int *placed);
-int page_editing_place(struct page *page, int x, int y, const struct dom_element *focus);
+int page_editing_press_ends(struct page *page, int x, int y);
+struct dom_element *page_editing_host_of_node(const struct dom_node *node);
+
+/* Selecting with the pointer (selecting.c). */
+int page_selecting_press(struct page *page, const struct page_pointer *pointer, const struct dom_element *focus);
+int page_selecting_drag(struct page *page, const struct page_pointer *pointer);
+int page_selecting_release(struct page *page, const struct page_pointer *pointer);
+void page_selecting_forget(struct page *page);
 int page_paint_editing(struct page *page, struct paint_list *list, const struct layout_tree *tree, const struct dom_document *document);
 void page_selection_changed(void *context);
 

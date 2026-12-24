@@ -23,8 +23,9 @@
  * the linker left no relocation for the name.
  *
  * The loader's source is included, so its static functions run unchanged.  Its
- * system calls end in rtld_syscall6() below: only the diagnostics and the exit
- * of a fatal error are carried out.
+ * system calls end in rtld_syscall6() below: only the anonymous pages the
+ * loader keeps records in, the diagnostics and the exit of a fatal error are
+ * carried out.
  */
 
 #include "src/rtld/rtld.c"
@@ -49,6 +50,10 @@ static int test_object_count;
 /* Holds one file while its segments are copied. */
 static unsigned char test_file[TEST_FILE_MAX];
 
+/* The pages the loader's mmap() hands out, for the records it keeps. */
+static unsigned char test_pages[4U * RTLD_PAGE_SIZE] __attribute__((aligned(RTLD_PAGE_SIZE)));
+static size_t test_pages_used;
+
 static void test_load(const char *path, int opened);
 static void test_print_reference(struct rtld_object *object, const char *name, const char *version);
 static int test_reference_is(struct rtld_object *object, uint32_t index, const char *name, const char *version);
@@ -65,7 +70,8 @@ d_tlsdesc_resolver(
 }
 
 /*
- * Carries out the two system calls a fatal error of the loader makes.
+ * Carries out the system calls a symbol lookup and a fatal error of the loader
+ * make.
  */
 intptr_t
 rtld_syscall6(
@@ -77,9 +83,18 @@ rtld_syscall6(
 	uintptr_t a4,
 	uintptr_t a5)
 {
+	unsigned char *pages;
+
 	(void)a3;
 	(void)a4;
 	(void)a5;
+
+	/* Anonymous pages for the loader's records, which it never returns. */
+	if (number == KERN_SYS_mmap && a1 <= sizeof(test_pages) - test_pages_used) {
+		pages = test_pages + test_pages_used;
+		test_pages_used += (size_t)a1;
+		return (intptr_t)pages;
+	}
 
 	/* The text of the error, or the end of the process. */
 	if (number == KERN_SYS_write)

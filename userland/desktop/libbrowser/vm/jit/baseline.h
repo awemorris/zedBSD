@@ -15,8 +15,9 @@
  * register from one instruction to the next but the four the entry sets, so
  * every instruction's head is a place to enter at and to leave from.  An
  * instruction with no template, and a case its template does not take, is run
- * by vm_jit_helper_step, called from the code, which goes on at the next
- * instruction; the instructions that move the pc or change the frame
+ * by its own function (vm_jit_op) with its operands as arguments, or by
+ * vm_jit_helper_step for one without, called from the code, which goes on at
+ * the next instruction; the instructions that move the pc or change the frame
  * (vm_jit_step_leaves) are left to interpreter_step, with run->pc at the
  * instruction.
  *
@@ -51,7 +52,6 @@
 
 /* A pcmap entry at an instruction's head: the machine code's offset, shifted, and the marks. */
 #define VM_JIT_PC_STEP		0x1U	/* the template only leaves to the step: the step runs it without entering */
-#define VM_JIT_PC_NO_ENTER	0x2U	/* the interpreter is to run on from here */
 #define VM_JIT_PC_SHIFT		2U
 
 /*
@@ -96,7 +96,14 @@
  * branches.  A template that writes more fails the unit (EINVAL).
  */
 #define VM_JIT_BL_INSN_MAX	512U
-#define VM_JIT_BL_SLOW_MAX	48U
+#if VM_MASM_ARCH == VM_MASM_ARCH_X86_64_SYSV || VM_MASM_ARCH == VM_MASM_ARCH_X86_64_WIN64
+#define VM_JIT_BL_SLOW_MAX	96U
+#else
+#define VM_JIT_BL_SLOW_MAX	128U
+#endif
+
+/* The most arguments of an instruction's own function: the run and three of the operands, or two of them in one. */
+#define VM_JIT_BL_ARGS_MAX	4U
 
 /* No place is to note that a number's template gave a double. */
 #define VM_JIT_NO_FB		UINT32_MAX
@@ -171,6 +178,7 @@ int vm_jit_baseline_compile(struct vm_heap *heap, struct vm_code *code, unsigned
 void vm_jit_observe_placed(struct vm_heap *heap, const struct vm_code *code, const struct vm_jit_baseline *baseline);
 void vm_jit_observe_step(struct vm_heap *heap, uint32_t opcode);
 int vm_jit_observe_step_inside(struct interpreter *run);
+void vm_jit_observe_inside(struct interpreter *run);
 
 /* What the templates share (baseline.c). */
 
@@ -178,7 +186,7 @@ int vm_jit_observe_step_inside(struct interpreter *run);
 void vm_jit_bl_helper(struct vm_jit_bl *bl, uint32_t pc, uint32_t index, uint32_t count, const struct vm_masm_arg *args);
 /* Calls a C function that does none of these; its result is in RET. */
 void vm_jit_bl_helper_plain(struct vm_jit_bl *bl, uint32_t index, uint32_t count, const struct vm_masm_arg *args);
-/* Has vm_jit_helper_step run the instruction at pc. */
+/* Has the instruction at pc run by its own function, or by vm_jit_helper_step. */
 void vm_jit_bl_step(struct vm_jit_bl *bl, uint32_t pc);
 /* A cold path that has the helper run the instruction at pc and goes on at the next one. */
 vm_masm_label vm_jit_bl_slow(struct vm_jit_bl *bl, uint32_t pc);
@@ -199,8 +207,5 @@ int vm_jit_bl_control(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
 /* The templates of numbers, comparisons and a value's truth (baseline-number.c). */
 int vm_jit_bl_number(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
 void vm_jit_bl_truth(struct vm_jit_bl *bl, vm_masm_label is_true, vm_masm_label is_false);
-
-/* The end of ADD's template, for operands that are not both numbers (baseline-element.c). */
-void vm_jit_bl_add_other(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op, vm_masm_label slow);
 
 #endif
