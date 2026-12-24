@@ -46,6 +46,10 @@
  *                    the same on a volume without a journal
  *   writes-refused-through
  *                    the same on a volume that writes through
+ *   in-log           a sync runs while the stop is being logged
+ *   readonly-log     the log of a read-only mount whose disk refuses a flush
+ *   stop-said        a volume that stops says so in the log, once
+ *   stop-gone        a volume whose medium is gone stops without that line
  *
  * Build and run it with tests/ufs-sync-stop-host-test.sh.  The last line of
  * a scenario that passes is "NAME: PASS".
@@ -159,6 +163,19 @@ static void (*during_write)(void);
 /* What happens while a sync writes the volume's pages the next time (NULL: nothing). */
 static void (*in_pages)(void);
 
+/* Whether a sync is to run while the next line about a stop is logged. */
+static int sync_in_log;
+
+/*
+ * How many lines said that the volume stopped, that a sync could not write
+ * everything after a stop, and that a sync of a read-only volume failed; and
+ * the error the last of these named.
+ */
+static unsigned stops_said;
+static unsigned stopped_syncs_said;
+static unsigned readonly_syncs_said;
+static int readonly_error_said;
+
 /* The flusher's hook, which the journal's interval commit registers. */
 static void (*hook)(void *);
 static void *hook_argument;
@@ -205,6 +222,10 @@ static void scenario_readonly_later_plain(void);
 static void scenario_writes_refused(void);
 static void scenario_writes_refused_plain(void);
 static void scenario_writes_refused_through(void);
+static void scenario_in_log(void);
+static void scenario_readonly_log(void);
+static void scenario_stop_said(void);
+static void scenario_stop_gone(void);
 static void other_sync(void);
 static void readonly_later(int flags);
 static void writes_refused(int flags);
@@ -250,7 +271,11 @@ static const struct scenario scenarios[] = {
 	{ "readonly-later-plain", scenario_readonly_later_plain },
 	{ "writes-refused", scenario_writes_refused },
 	{ "writes-refused-plain", scenario_writes_refused_plain },
-	{ "writes-refused-through", scenario_writes_refused_through }
+	{ "writes-refused-through", scenario_writes_refused_through },
+	{ "in-log", scenario_in_log },
+	{ "readonly-log", scenario_readonly_log },
+	{ "stop-said", scenario_stop_said },
+	{ "stop-gone", scenario_stop_gone }
 };
 
 /* The disk's driver. */
@@ -646,6 +671,60 @@ static void
 scenario_writes_refused_through(void)
 {
 	writes_refused(MOUNT_WRITE_THROUGH);
+}
+
+/* A sync that runs while the stop is being logged does not report success for what was lost. */
+static void
+scenario_in_log(void)
+{
+	volume_mount(MOUNT_NO_JOURNAL);
+	ANSWER(mount_sync_all(), 0);
+	make_directory("lost");
+	write_error = EROFS;
+	sync_in_log = 1;
+	ANSWER(mount_sync_all(), EIO);
+	CHECK(sync_in_log == 0);
+	ANSWER(mount_sync_all(), 0);
+}
+
+/* The log of a read-only mount does not say that the volume stopped, and names the disk's error. */
+static void
+scenario_readonly_log(void)
+{
+	volume_mount(MOUNT_READ_ONLY);
+	flush_error = EROFS;
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(stops_said == 0U);
+	CHECK(stopped_syncs_said == 0U);
+	CHECK(readonly_syncs_said == 1U);
+	CHECK(readonly_error_said == EROFS);
+}
+
+/* A volume that stops says so once. */
+static void
+scenario_stop_said(void)
+{
+	volume_mount(0);
+	ANSWER(mount_sync_all(), 0);
+	make_directory("lost");
+	flush_error = EIO;
+	ANSWER(mount_sync_all(), EIO);
+	ANSWER(mount_sync_all(), 0);
+	CHECK(stops_said == 1U);
+}
+
+/* A volume whose medium went stops and is told of by the sync, without the line about its writes. */
+static void
+scenario_stop_gone(void)
+{
+	volume_mount(0);
+	ANSWER(mount_sync_all(), 0);
+	make_directory("lost");
+	disk_media_revoke(volume_disk);
+	hook(hook_argument);
+	ANSWER(mount_sync_all(), EIO);
+	CHECK(stops_said == 0U);
 }
 
 /* Loses a directory to the flusher's commit, then syncs while the other sync is under way. */
@@ -1208,6 +1287,26 @@ kern_logf(
 	__builtin_va_start(arguments, format);
 	(void)vprintf(format, arguments);
 	__builtin_va_end(arguments);
+
+	/* Counts the lines about a stop, and reads the error of the read-only one. */
+	if (strstr(format, "after the volume stopped") != NULL)
+		stopped_syncs_said++;
+	if (strstr(format, "a sync of the read-only volume") != NULL) {
+		readonly_syncs_said++;
+		__builtin_va_start(arguments, format);
+		(void)__builtin_va_arg(arguments, const char *);
+		readonly_error_said = __builtin_va_arg(arguments, int);
+		__builtin_va_end(arguments);
+	}
+	if (strstr(format, "the volume refuses writes until") == NULL)
+		return;
+	stops_said++;
+
+	/* Runs the sync a scenario wants while the stop is being said, once. */
+	if (!sync_in_log)
+		return;
+	sync_in_log = 0;
+	ANSWER(mount_sync_all(), EIO);
 }
 
 int

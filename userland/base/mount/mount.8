@@ -14,7 +14,7 @@ With \fB\-t\fR, mount a file system of \fItype\fR at \fIdirectory\fR. The \fIdis
 .PP
 \fBumount\fR (the same program under another name) unmounts the file system mounted at \fIdirectory\fR.
 .PP
-The unmount of a file system that lost data because it stopped taking writes fails once, with an input/output error, and the next one succeeds. When a \fBsync\fR(2) was told of the loss before, the unmount succeeds at once; see \fBufs\fR(4).
+The unmount of a file system that lost data because it stopped taking writes fails with an input/output error, once or twice, and the one after succeeds. When a \fBsync\fR(2) was told of the loss before, the unmount succeeds at once; see \fBufs\fR(4).
 .SH OPTIONS
 .TP
 \fB\-t\fR \fItype\fR

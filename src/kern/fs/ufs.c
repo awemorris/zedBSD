@@ -4672,7 +4672,8 @@ state(
  * step leaves its on-disk state uncertain, since a later write would build
  * on that state.  Until the next mount the volume answers EROFS, and
  * without this report nothing says why (BUG-288).  Only the transition is
- * reported, so a volume that keeps failing does not flood the log.
+ * reported, so a volume that keeps failing does not flood the log.  The
+ * line is left out when the medium is gone, which is told on its own.
  */
 static void
 stop_writing(
@@ -4683,11 +4684,27 @@ stop_writing(
 	struct ufs_mount_state *ms;
 	const char *volume;
 	int was_writable;
+	int gone;
 
 	/* A mount that has gone away has nothing left to stop. */
 	ms = state(mountp);
 	if (ms == NULL)
 		return;
+
+	/* A volume already refusing writes has been reported. */
+	was_writable = j3_writable(ms);
+	if (!was_writable)
+		return;
+
+	/*
+	 * Records the stop against the mount, so that the next sync(2),
+	 * unmount or shutdown says once that something was lost, whoever met
+	 * the failure: the flusher's commit has no caller to tell.  The record
+	 * comes before the flag, so that a sync that finds the volume stopped
+	 * finds the record too.
+	 */
+	if (io_error_record != NULL)
+		io_error_record(&mountp->m_write_error, EIO);
 
 	/*
 	 * Clears the flag every write path tests before it touches the disk.
@@ -4696,9 +4713,16 @@ stop_writing(
 	 */
 	was_writable = __atomic_exchange_n(&ms->writable, 0, __ATOMIC_ACQ_REL);
 
-	/* A volume already refusing writes has been reported. */
+	/* Another thread stopped it meanwhile, and says so. */
 	if (!was_writable)
 		return;
+
+	/* A medium that is gone is told on its own; nothing is said of its writes. */
+	if (mountp->m_disk != NULL) {
+		gone = disk_media_status(mountp->m_disk);
+		if (gone != 0)
+			return;
+	}
 
 	/* Names the disk the volume lives on. */
 	volume = "(no disk)";
@@ -4710,14 +4734,6 @@ stop_writing(
 		  volume,
 		  reason,
 		  error);
-
-	/*
-	 * Records the stop against the mount, so that the next sync(2),
-	 * unmount or shutdown says once that something was lost, whoever met
-	 * the failure: the flusher's commit has no caller to tell.
-	 */
-	if (io_error_record != NULL)
-		io_error_record(&mountp->m_write_error, EIO);
 }
 
 /* Takes the private inode this driver keeps beside a kernel one. */
@@ -22321,7 +22337,7 @@ ufs_sync(
 	 * volume stops, or its syncs would fail for ever and it could never be
 	 * unmounted.
 	 */
-	if (error == EROFS) {
+	if (error == EROFS && !stopped) {
 		stop_writing(mountp, "the disk refuses writes", error);
 		error = EIO;
 	}
@@ -22338,9 +22354,16 @@ ufs_sync(
 		mutex_lock(&ms->j3.lock);
 		ms->j3.stats.sync_stopped_errors++;
 		if (ms->j3.stats.sync_stopped_errors == 1U) {
-			kern_logf("ufs: %s: a sync after the volume stopped taking writes could not write everything (error %d)\n",
-				  mountp->m_disk->d_name,
-				  error);
+			/* A read-only mount has not stopped, and is not said to have. */
+			if ((mountp->m_flags & MOUNT_READ_ONLY) != 0) {
+				kern_logf("ufs: %s: a sync of the read-only volume failed; the volume has nothing to write (error %d)\n",
+					  mountp->m_disk->d_name,
+					  error);
+			} else {
+				kern_logf("ufs: %s: a sync after the volume stopped taking writes could not write everything (error %d)\n",
+					  mountp->m_disk->d_name,
+					  error);
+			}
 		}
 		mutex_unlock(&ms->j3.lock);
 		error = 0;

@@ -25,9 +25,10 @@ the kernel and the other file systems are still written.
 .PP
 A file system that stopped taking writes, such as a UFS volume (see
 .BR ufs (4)),
-reports the loss once, to one
+reports the loss to every
 .BR sync ,
-unmount or shutdown; those after it succeed.
+unmount or shutdown that was under way when it happened, or else to the next
+one; those after it succeed.
 Since
 .B sync
 does not report failure, a program that has to know that its data is safe uses
