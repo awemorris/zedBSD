@@ -23,6 +23,7 @@
 #include "paint/layer-filter.h"
 #include "base/base.h"
 #include "base/stats.h"
+#include "canvas/canvas-log.h"
 #include "userland/desktop/portable.h"
 
 #include <errno.h>
@@ -494,6 +495,10 @@ paint_scene_renew(
 				error = wb_vector_push(&scene->live, live);
 			continue;
 		}
+		/* A canvas's record takes a frame of itself, which the scene holds. */
+		error = canvas_present(live->source);
+		if (error != 0)
+			break;
 		if (live->pending && !live->source->waiting) {
 			picture = calloc(1, sizeof(*picture));
 			if (picture == NULL) {
@@ -509,6 +514,7 @@ paint_scene_renew(
 			picture->hold = img_hold_retain(live->source);
 			picture->bitmap = *live->source;
 			picture->bitmap.hold = NULL;
+			picture->bitmap.record = NULL;
 			slot->bitmap = live->source;
 			slot->copy = &picture->bitmap;
 			slot->live = 0;
@@ -530,6 +536,7 @@ paint_scene_renew(
 		}
 		*copy = *live->source;
 		copy->hold = NULL;
+		copy->record = NULL;
 		slot->bitmap = live->source;
 		slot->copy = copy;
 		slot->live = 1;
@@ -1682,10 +1689,13 @@ scene_live_keep(
 		if (source->width != item->image->width || source->height != item->image->height || source->layer != item->image->layer)
 			return EAGAIN;
 		if (live->pending ? source->waiting != item->image->waiting || source->pixels != item->image->pixels :
-		    (source->pixels == NULL) != (item->image->pixels == NULL))
+		    img_bitmap_drawn(source) != img_bitmap_drawn(item->image))
 			return EAGAIN;
 		if (scene_live_moved(live, item))
 			scene->pictured = scene->step;
+		error = canvas_present(source);
+		if (error != 0)
+			return error;
 		copy = wb_arena_alloc(&scene->list.arena, sizeof(*copy));
 		if (copy == NULL)
 			return ENOMEM;
@@ -1699,6 +1709,7 @@ scene_live_keep(
 		}
 		*copy = *source;
 		copy->hold = NULL;
+		copy->record = NULL;
 		item->image = copy;
 		error = wb_vector_push(&scene->live, &kept);
 		if (error != 0)
@@ -2180,6 +2191,11 @@ scene_images(
 				break;
 		}
 
+		/* A canvas's record takes a frame of itself, which the scene holds. */
+		error = canvas_present(item->image);
+		if (error != 0)
+			break;
+
 		/* An image of an arena lives as long as the list; one that has its size and no pixels yet is copied (the page puts them into its own record later, while the scene is drawn). */
 		if (item->image->hold == NULL && (item->image->pixels != NULL || item->image->layer != 0))
 			continue;
@@ -2201,6 +2217,7 @@ scene_images(
 		slot->hold = img_hold_retain(item->image);
 		*copy = *item->image;
 		copy->hold = NULL;
+		copy->record = NULL;
 		slot->bitmap = item->image;
 		slot->copy = copy;
 		slot->live = item->live;

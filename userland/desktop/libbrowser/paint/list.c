@@ -51,6 +51,7 @@
 
 #include "paint/paint.h"
 #include "base/stats.h"
+#include "canvas/canvas-log.h"
 #include "vector/vec-rrect.h"
 #include "userland/desktop/portable.h"
 
@@ -12648,8 +12649,13 @@ snapshot_image(
 {
 	int error;
 
+	/* A canvas's record takes a frame of itself, which is held in its place. */
+	error = canvas_present(bitmap);
+	if (error != 0)
+		return error;
 	if (bitmap->hold != NULL) {
 		*own = *bitmap;
+		own->record = NULL;
 		own->hold = img_hold_retain(bitmap);
 		return 0;
 	}
@@ -13433,6 +13439,11 @@ list_region_images(
 		if (item->image == NULL)
 			continue;
 
+		/* A canvas's record takes a frame of itself, which the region holds. */
+		error = canvas_present(item->image);
+		if (error != 0)
+			return error;
+
 		/* A picture of an arena stays as it is. */
 		if (item->image->hold == NULL && item->image->pixels != NULL)
 			continue;
@@ -13456,6 +13467,7 @@ list_region_images(
 		}
 		*copy = *source;
 		copy->hold = NULL;
+		copy->record = NULL;
 		item->image = copy;
 	}
 

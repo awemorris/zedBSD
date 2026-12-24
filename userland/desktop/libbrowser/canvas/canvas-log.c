@@ -466,6 +466,41 @@ canvas_present(
 }
 
 /*
+ * Gives what a bitmap shows with pixels, for one that draws them on the CPU
+ * or copies them: a canvas's record takes a frame of itself first (the page's
+ * thread only) and *shown is the bitmap with the frame's pixels, which the
+ * frame keeps; a bitmap with neither record nor frame is shown as it is.
+ * *shown holds nothing and lives while the bitmap's picture does.  Returns 0,
+ * or the error of the frame or of its pixels.
+ */
+int
+canvas_shown(
+	const struct img_bitmap *bitmap,
+	struct img_bitmap *shown)
+{
+	const struct img_bitmap *pixels;
+	int error;
+
+	/* The frame up to date. */
+	error = canvas_present(bitmap);
+	if (error != 0)
+		return error;
+	*shown = *bitmap;
+	if (bitmap->drawn == NULL)
+		return 0;
+
+	/* The frame's pixels, drawn on the CPU the first time they are asked for. */
+	error = canvas_frame_pixels(bitmap->drawn, &pixels);
+	if (error != 0)
+		return error;
+	shown->pixels = pixels->pixels;
+	shown->record = NULL;
+
+	/* Succeeded: the picture has pixels. */
+	return 0;
+}
+
+/*
  * Tells whether a record holds more than it may: more than the canvas's own
  * pixels (at least 1 MiB), more to send than one picture of the canvas, too
  * many masks or pictures, or a picture too large.

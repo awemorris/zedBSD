@@ -44,6 +44,7 @@
 #include "base/stats.h"
 #include "base/thread.h"
 #include "bind/internal.h"
+#include "canvas/canvas-log.h"
 #include "net/net.h"
 #include "page/page.h"
 #include "paint/gpu.h"
@@ -6112,6 +6113,7 @@ browser_view_image_at(
 	struct browser_image *image)
 {
 	const struct img_bitmap *bitmap;
+	struct img_bitmap shown;
 	struct page_pointer pointer;
 	struct wb_buffer source;
 	const char *url;
@@ -6140,6 +6142,12 @@ browser_view_image_at(
 	view_pointer_at(view, x, y, BROWSER_BUTTON_PRIMARY, 0U, &pointer);
 	wb_buffer_init(&source);
 	error = page_image_at(view->page, pointer.x, pointer.y, &bitmap, &source);
+
+	/* A canvas's record is drawn into pixels, which are copied. */
+	if (error == 0 && bitmap != NULL && (bitmap->record != NULL || bitmap->drawn != NULL)) {
+		error = canvas_shown(bitmap, &shown);
+		bitmap = &shown;
+	}
 	if (error != 0 ||
 	    bitmap == NULL ||
 	    bitmap->pixels == NULL) {

@@ -198,6 +198,7 @@ int canvas_log_quads(struct canvas_log *log, int kind, const struct canvas_quad 
 int canvas_log_picture(struct canvas_log *log, const struct img_bitmap *picture, int x, int y);
 int canvas_log_present(struct canvas_log *log);
 int canvas_present(const struct img_bitmap *bitmap);
+int canvas_shown(const struct img_bitmap *bitmap, struct img_bitmap *shown);
 int canvas_log_full(const struct canvas_log *log);
 int canvas_log_refused(const struct canvas_log *log);
 void canvas_log_paint(const struct canvas_log *log, struct canvas_output *out);

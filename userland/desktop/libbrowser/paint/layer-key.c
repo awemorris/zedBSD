@@ -240,7 +240,7 @@ key_item(
 			hash = key_word(hash, (uint32_t)(image->serial >> 32));
 			hash = key_word(hash, (uint32_t)image->width);
 			hash = key_word(hash, (uint32_t)image->height);
-			hash = key_word(hash, image->pixels != NULL ? 1U : 0U);
+			hash = key_word(hash, img_bitmap_drawn(image) ? 1U : 0U);
 			hash = key_word(hash, (uint32_t)item->fill_x);
 			hash = key_word(hash, (uint32_t)item->fill_y);
 			hash = key_word(hash, (uint32_t)item->fill_width);
@@ -257,7 +257,7 @@ key_item(
 			return hash;
 		}
 		pixels = 0;
-		if (image->pixels != NULL)
+		if (img_bitmap_drawn(image))
 			pixels = 1;
 		hash = key_word(hash, (uint32_t)image->serial);
 		hash = key_word(hash, (uint32_t)(image->serial >> 32));
