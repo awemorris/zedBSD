@@ -502,6 +502,8 @@ struct dom_element {
 	uint32_t transition_touched;
 	/* Whether the element went out of the document since a layout last named its animation (named again, the animation starts anew). */
 	uint8_t animation_left;
+	/* Whether a <video> or <audio> went out of the document since its media was last looked at (back in and out within one task is seen). */
+	uint8_t media_left;
 	/* Whether a script gave the element an animation (Element.animate) that the page's motions keep: its style is computed alone, with them. */
 	uint8_t animation_scripted;
 	/* The states of the user's doings (DOM_USER_*) the page gave it (dom_element_set_user_state). */

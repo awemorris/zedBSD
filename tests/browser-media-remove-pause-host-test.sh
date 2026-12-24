@@ -4,9 +4,11 @@
 # after the task, also with its parent, its shadow host or its iframe; one
 # put back in the same task or microtask plays on; one put back later stays
 # paused; an autoplay element that gets its source in the document and is
-# taken out by the same task does not start; and an element never in a
-# document is not stopped.  The media is a WAVE file of silence the test
-# writes.
+# taken out by the same task does not start, also one made outside the
+# document and put in by that task; one playing outside the document that is
+# put in and taken out by one task is paused; and an element never in a
+# document, or taken out of a parent that is in none, is not stopped.  The
+# media is a WAVE file of silence the test writes.
 # Last line: browser-media-remove-pause-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-media-remove-pause-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -141,6 +143,30 @@ async function autoplayStays() {
 	console.log('autoplay left in: paused=' + v.paused + ' playing=' + v.starts);
 	v.remove();
 }
+// An autoplay element made outside the document, put in and taken out by one task: before it loaded, and after.
+async function autoplayOutside() {
+	var v = make('video');
+	v.muted = true;
+	v.autoplay = true;
+	v.src = 'silence.wav';
+	host.appendChild(v);
+	v.remove();
+	await sleep(1500);
+	console.log('autoplay made outside, put in and taken out: paused=' + v.paused + ' playing=' + v.starts);
+}
+async function autoplayLoadedOutside() {
+	var v = make('video'), loaded;
+	v.muted = true;
+	v.preload = 'auto';
+	loaded = wait(v, 'canplaythrough');
+	v.src = 'silence.wav';
+	await loaded;
+	v.autoplay = true;
+	host.appendChild(v);
+	v.remove();
+	await sleep(500);
+	console.log('autoplay loaded outside, put in and taken out: paused=' + v.paused + ' playing=' + v.starts);
+}
 async function detachedThenIn() {
 	var v = make('audio');
 	await start(v);
@@ -149,6 +175,25 @@ async function detachedThenIn() {
 	v.remove();
 	await sleep(100);
 	told('started outside, put in, removed', v, 'still=' + await still(v));
+}
+async function playingInAndOut() {
+	var v = make('video');
+	v.muted = true;
+	await start(v);
+	host.appendChild(v);
+	v.remove();
+	await sleep(100);
+	told('playing outside, put in and taken out by one task', v, 'still=' + await still(v));
+}
+async function outsideParent() {
+	var d = document.createElement('div'), v = make('video');
+	d.appendChild(v);
+	v.muted = true;
+	await start(v);
+	v.remove();
+	await sleep(100);
+	told('removed from a parent outside the document', v, 'moving=' + await moving(v));
+	v.pause();
 }
 async function parent() {
 	var d = document.createElement('div'), v = make('video');
@@ -190,7 +235,8 @@ async function frame() {
 	console.log('iframe removed: paused=' + v.paused + ' still=' + await still(v));
 }
 async function run() {
-	var rows = [removed, sameTask, sameMicrotask, later, autoplayInAndOut, autoplayStays, detachedThenIn, parent, shadow, never, frame];
+	var rows = [removed, sameTask, sameMicrotask, later, autoplayInAndOut, autoplayStays, autoplayOutside, autoplayLoadedOutside,
+		detachedThenIn, playingInAndOut, outsideParent, parent, shadow, never, frame];
 	for (var i = 0; i < rows.length; i++) {
 		try {
 			await rows[i]();
@@ -212,7 +258,11 @@ back in a microtask: paused=false pause=0 moving=true
 back later: paused=true pause=1 still=true readyState=4
 autoplay put in and taken out: paused=true playing=0
 autoplay left in: paused=false playing=1
+autoplay made outside, put in and taken out: paused=true playing=0
+autoplay loaded outside, put in and taken out: paused=true playing=0
 started outside, put in, removed: paused=true pause=1 still=true
+playing outside, put in and taken out by one task: paused=true pause=1 still=true
+removed from a parent outside the document: paused=false pause=0 moving=true
 parent removed: paused=true pause=1 still=true
 shadow host removed: paused=true pause=1 still=true
 never in the document: paused=false pause=0 moving=true

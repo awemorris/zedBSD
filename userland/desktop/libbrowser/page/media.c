@@ -1178,11 +1178,15 @@ media_round(
 	int connected;
 	int drawn;
 
-	/* One taken out of its document since the round before, and not put back, is paused (an element never in it is not). */
+	/*
+	 * One taken out of its document since the round before, and not put back, is paused (an element never in it is not), also one
+	 * that went into the document and out again between the two rounds.
+	 */
 	connected = dom_is_connected(&media->element->node);
-	if (media->connected && !connected)
+	if ((media->connected || media->element->media_left) && !connected)
 		media_element_pause_steps(media);
 	media->connected = connected;
+	media->element->media_left = 0;
 
 	/* A resource to choose, at this stable state. */
 	media_element_select_run(media);
@@ -1590,6 +1594,7 @@ media_add(
 	media->element = element;
 	media->page = page;
 	media->connected = dom_is_connected(&element->node);
+	element->media_left = 0;
 
 	/* A video the view can show in a layer has the layer's number. */
 	if (page->video != NULL && element->tag == DOM_TAG_VIDEO)

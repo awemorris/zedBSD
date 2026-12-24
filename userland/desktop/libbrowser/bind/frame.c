@@ -81,7 +81,7 @@ static int frame_view_valid(vm_value value, struct bind_window *target);
 static int frame_view_refused(struct vm_realm *realm);
 static int frame_find_in(struct bind_window *source, struct bind_window *window, struct vm_string *name, struct bind_window *skip, unsigned depth, struct bind_frame_found *found);
 static void frame_removed(struct dom_document *document, struct dom_node *node);
-static void frame_remove_subtree(struct dom_node *root);
+static void frame_remove_subtree(struct dom_node *root, int connected);
 static void frame_select_chosen(struct dom_document *document, struct dom_element *select);
 static int frame_unload_gather(struct dom_node *root, int with_root, struct bind_window ***list, size_t *count, size_t *capacity, unsigned depth);
 static int frame_windows_apply(struct bind_window *window, int what, int persisted);
@@ -645,7 +645,7 @@ bind_frames_detach(
 	struct bind_window *window)
 {
 	/* Each nested owner is detached before the enclosing Window can disappear. */
-	frame_remove_subtree(&window->document->node);
+	frame_remove_subtree(&window->document->node, 0);
 
 	/* Succeeded: no connected element retains a retired child context. */
 	return;
@@ -1887,12 +1887,12 @@ bind_frames_unload(
 	/* The windows that heard it go, whatever the operation does next. */
 	if (status == 0) {
 		if (with_root) {
-			frame_remove_subtree(root);
+			frame_remove_subtree(root, 0);
 		} else {
 			child = root->first_child;
 			while (child != NULL) {
 				next = child->next;
-				frame_remove_subtree(child);
+				frame_remove_subtree(child, 0);
 				child = next;
 			}
 		}
@@ -2169,19 +2169,29 @@ frame_removed(
 	struct dom_document *document,
 	struct dom_node *node)
 {
+	int connected;
+
 	UNUSED_PARAMETER(document);
 
+	/* Whether the node goes out of the document, rather than out of a parent that was never in it. */
+	connected = dom_is_connected(node);
+
 	/* Every iframe below a removed ancestor loses its connected context. */
-	frame_remove_subtree(node);
+	frame_remove_subtree(node, connected);
 
 	/* Succeeded: DOM may now unlink without retaining active child contexts. */
 	return;
 }
 
-/* Walks DOM iteratively and recursively retires only bounded child contexts. */
+/*
+ * Walks DOM iteratively and recursively retires only bounded child contexts.
+ * connected tells that the subtree goes out of its document: its media
+ * elements are marked, for the page to pause them.
+ */
 static void
 frame_remove_subtree(
-	struct dom_node *root)
+	struct dom_node *root,
+	int connected)
 {
 	struct dom_node *walk;
 	struct dom_element *element;
@@ -2195,6 +2205,10 @@ frame_remove_subtree(
 		/* Ordinary nodes have no browsing context to retire. */
 		if (walk->type == DOM_ELEMENT) {
 			element = (struct dom_element *)walk;
+
+			/* A media element remembers that it left, until its media is looked at. */
+			if (connected && element->ns == DOM_NS_HTML && (element->tag == DOM_TAG_VIDEO || element->tag == DOM_TAG_AUDIO))
+				element->media_left = 1;
 
 			/* Removal invalidates pending work even if this element is reinserted before completion. */
 			element->child_epoch++;
