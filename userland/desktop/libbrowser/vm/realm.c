@@ -972,7 +972,8 @@ realm_trace(
 
 	/*
 	 * The intrinsic objects, where made, by value: they are made old and
-	 * never move, since C structures keep their addresses as well.
+	 * never move, since C structures keep their addresses as well (the test
+	 * of moving moves them all the same, VM_HEAP_TRACE_FIELD).
 	 */
 	realm = context;
 	if (realm->object_prototype != NULL)
@@ -994,7 +995,7 @@ realm_trace(
 			vm_heap_mark(heap, &realm->symbols[index]->cell);
 	}
 
-	/* The global object (made old and kept by C structures too, so by value), the exception being thrown, and the native call's callee and new.target. */
+	/* The global object (made old and kept by C structures too, so as the intrinsic objects), the exception being thrown, and the native call's callee and new.target. */
 	if (realm->global != NULL)
 		VM_HEAP_TRACE_FIELD(heap, realm->global);
 	vm_heap_visit_value(heap, &realm->exception);
