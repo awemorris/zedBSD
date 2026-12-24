@@ -32,6 +32,7 @@
 #include "css/css.h"
 #include "image/image.h"
 #include "text/text.h"
+#include "vector/vec-base.h"
 
 /* How many layout units make a pixel. */
 #define LAYOUT_UNIT		64
@@ -410,7 +411,9 @@ struct layout_svg_fo_step {
  * What places the box of a foreignObject in its svg: its x, y, width and height as written (value and svg_unit),
  * the font size its em is of (user units), the transforms from it out to the svg (innermost first; NULL for none),
  * and the function of transform the box is made with (a pattern: box_new gives the box a copy of it, which the
- * layout of the svg writes).
+ * layout of the svg writes).  cover is set when a clip path, a mask or an opacity around it covers it: the box is
+ * then masked by what its svg's picture shows of it, cover_map (written by the layout of the svg) taking the svg's
+ * user space to the pixels of the box's border box.
  */
 struct layout_svg_fo {
 	float value[4];
@@ -418,6 +421,8 @@ struct layout_svg_fo {
 	float font_size;
 	const struct layout_svg_fo_step *step;
 	struct css_transform_op op;
+	int cover;
+	struct vec_matrix cover_map;
 };
 
 /*

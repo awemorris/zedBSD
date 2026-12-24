@@ -10,7 +10,8 @@
  * first bytes, and its decoding into a bitmap the renderers draw.  JPEG
  * goes through libjpeg, PNG through libpng, GIF through
  * libgif (the first frame) and WebP through libwebp (still
- * images); the module depends on nothing of the browser but base.
+ * images, and an animation's first frame); the module depends on nothing
+ * of the browser but base.
  */
 
 #ifndef KEILAND_BROWSER_IMAGE_H

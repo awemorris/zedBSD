@@ -1698,6 +1698,7 @@ storage_submit(
 	int is_read;
 	int tracing;
 	int error;
+	int gone;
 
 	kern_memset(&sense, 0, sizeof(sense));
 
@@ -1726,7 +1727,7 @@ storage_submit(
 		error = EIO;
 	} else if (storage->flush_error != 0 &&
 		   (bio->b_op == BIO_WRITE || bio->b_op == BIO_FLUSH)) {
-		error = storage->flush_error;
+		error = drv_usb_scsi_refused_error(storage->flush_error);
 	} else if (bio->b_op == BIO_FLUSH) {
 		/* Checks the drv usb scsi flush policy uses sync cache result. */
 		if (drv_usb_scsi_flush_policy_uses_sync_cache(
@@ -1738,6 +1739,17 @@ storage_submit(
 			drv_usb_scsi_record_flush_result(storage->flush_policy,
 							 error,
 							 &storage->flush_error);
+
+			/* Says once why the disk takes no more writes. */
+			if (storage->flush_error != 0) {
+				/* A medium that is gone takes nothing anyway. */
+				gone = disk_media_status(disk);
+				if (gone == 0) {
+					kern_logf("usb-storage: %s: a cache flush failed (error %d): the disk refuses writes until its medium is published again\n",
+						  disk->d_name,
+						  error);
+				}
+			}
 		} else if (drv_usb_scsi_flush_policy_allows_write(
 				   storage->flush_policy)) {
 			error = 0;
