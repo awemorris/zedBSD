@@ -3,21 +3,31 @@
 // SPDX-License-Identifier: Zlib
 
   // ---- AbortSignal and AbortController
+  // A signal's state (whether it is aborted, its reason, the listeners added with it, the signals that follow it) is kept natively
+  // (bind/abort.c), so a signal of another window works here and a page cannot forge one.
+  var SIGNAL_INIT = native.signalInit, SIGNAL_ABORTED = native.signalAborted, SIGNAL_REASON = native.signalReason, IS_SIGNAL = native.isSignal,
+      SIGNAL_ABORT = native.signalAbort, SIGNAL_DETACH = native.signalDetach, SIGNAL_FOLLOW = native.signalFollow, SIGNAL_FIRE = native.fire;
+  // Aborts a signal and the signals that follow it: all are marked aborted first; then, for each in turn, the listeners added with it
+  // are taken away before its abort event is fired.
   function abort(signal, reason) {
-    if (signal.aborted) return;
-    signal.aborted = true;
-    signal.reason = reason === undefined ? new DOMException('signal is aborted without reason', 'AbortError') : reason;
-    var ev = new SAFE_EVENT('abort');
-    EVENT_TARGET_DISPATCH(signal, ev);
+    var list, i;
+    if (SIGNAL_ABORTED(signal)) return;
+    list = SIGNAL_ABORT(signal, reason === undefined ? new SAFE_DOM_EXCEPTION('signal is aborted without reason', 'AbortError') : reason);
+    if (list === null) return;
+    for (i = 0; i < list.length; i++) {
+      SIGNAL_DETACH(list[i]);
+      SIGNAL_FIRE(list[i], new SAFE_EVENT('abort'), 'abort');
+    }
   }
   class AbortSignal extends EventTarget {
     constructor(key = undefined) {
       if (key !== KEY) throw new TypeError('Illegal constructor');
       super();
-      this.aborted = false;
-      this.reason = undefined;
+      SIGNAL_INIT(this);
     }
-    throwIfAborted() { if (this.aborted) throw this.reason; }
+    get aborted() { return SIGNAL_ABORTED(this); }
+    get reason() { return SIGNAL_REASON(this); }
+    throwIfAborted() { if (SIGNAL_ABORTED(this)) throw SIGNAL_REASON(this); }
     static abort(reason = undefined) { var s = new AbortSignal(KEY); abort(s, reason); return s; }
     static timeout(ms) {
       var s = new AbortSignal(KEY);
@@ -26,10 +36,14 @@
     }
     static any(signals) {
       var s = new AbortSignal(KEY), i, list = Array.from(signals);
+      // Every member is checked before any is looked at.
       for (i = 0; i < list.length; i++) {
-        if (list[i].aborted) { abort(s, list[i].reason); return s; }
+        if (!IS_SIGNAL(list[i])) throw new SAFE_TYPE_ERROR("Failed to execute 'any' on 'AbortSignal': Failed to convert value to 'AbortSignal'.");
       }
-      list.forEach(function (x) { EVENT_TARGET_ADD(x, 'abort', function () { abort(s, x.reason); }); });
+      for (i = 0; i < list.length; i++) {
+        if (SIGNAL_ABORTED(list[i])) { abort(s, SIGNAL_REASON(list[i])); return s; }
+      }
+      for (i = 0; i < list.length; i++) SIGNAL_FOLLOW(s, list[i]);
       return s;
     }
   }

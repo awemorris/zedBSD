@@ -609,6 +609,57 @@ test_dir_align_fill_max(void)
 	expect_failure(".data\n.balign 4,,-1\n", "negative");
 }
 
+/* Checks that a section with code is aligned for the instructions of the target without a directive. */
+static void
+test_dir_align_instructions(void)
+{
+	static const char source[] =
+		"t.nop\n.section .text.a,\"ax\"\nt.nop\n.section words,\"ax\"\n.pushsection pushed,\"ax\"\nt.nop\n.popsection\n.byte 1\n"
+		".section more,\"ax\"\n.balign 16\nt.nop\n.data\n.byte 1\n";
+	static const struct {
+		const struct zc_target *target;
+		uint64_t align;
+	} rows[] = {
+		{ &zc_target_arm64, 4 },
+		{ &zc_target_ppc32, 4 },
+		{ &zc_target_ppc64, 4 },
+		{ &zc_target_riscv64, 2 },
+		{ &zc_target_m68k, 2 },
+		{ &zc_target_i386, 1 },
+		{ &zc_target_x86_64, 1 }
+	};
+	struct run result;
+	size_t index;
+
+	/* .text and any section with an instruction are aligned; one with data alone is not, and a larger alignment stays. */
+	for (index = 0;
+	     index < sizeof(rows) / sizeof(rows[0]);
+	     index++) {
+		run_cpu(&result, rows[index].target, "#", source);
+		CHECK_I64(result.status, 0);
+		CHECK_U64(run_section(&result, ".text")->align, rows[index].align);
+		CHECK_U64(run_section(&result, ".text.a")->align, rows[index].align);
+		CHECK_U64(run_section(&result, "pushed")->align, rows[index].align);
+		CHECK_U64(run_section(&result, "words")->align, 1);
+		CHECK_U64(run_section(&result, "more")->align, 16);
+		CHECK_U64(run_section(&result, ".data")->align, 1);
+		run_free(&result);
+
+		/* .text is aligned even when its code is written as data. */
+		run_cpu(&result, rows[index].target, "#", ".long 1\n");
+		CHECK_I64(result.status, 0);
+		CHECK_U64(run_section(&result, ".text")->align, rows[index].align);
+		run_free(&result);
+	}
+
+	/* The instructions that arm64 takes as numbers count as well. */
+	run_with(&result, as_target_ops_for(ZC_ARCH_ARM64), ".section numbers,\"ax\"\n.inst 0xD503201F\n.section words,\"ax\"\n.xword 1\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(run_section(&result, "numbers")->align, 4);
+	CHECK_U64(run_section(&result, "words")->align, 1);
+	run_free(&result);
+}
+
 /* Checks dir data sizes and ranges. */
 static void
 test_dir_data_sizes_and_ranges(void)
@@ -1288,6 +1339,7 @@ static void
 test_dir_comm_lcomm(void)
 {
 	static const unsigned char one_nop[] = { 0 };
+	static const unsigned char two_longs[] = { 1, 0, 0, 0, 2, 0, 0, 0 };
 	struct run result;
 
 	/* A common symbol is global, with its alignment as the value; a local one takes room in .bss. */
@@ -1315,6 +1367,28 @@ test_dir_comm_lcomm(void)
 	CHECK_U64(run_section(&result, ".bss")->align, 8);
 	run_free(&result);
 
+	/* The section in use, and the one before it, stay the same across a local .comm. */
+	run_toy(&result, ".data\n.long 1\n.text\n.local s\n.comm s, 8, 8\nt.nop\n.previous\n.long 2\n");
+	CHECK_I64(result.status, 0);
+	expect_bytes(&result, ".text", one_nop, 1);
+	expect_bytes(&result, ".data", two_longs, sizeof(two_longs));
+	expect_symbol(&result, "s", ZC_STB_LOCAL, ZC_STT_OBJECT, ZC_STV_DEFAULT, 3, 0, 8);
+	CHECK_U64(run_section(&result, ".bss")->size, 8);
+	run_free(&result);
+
+	/* .local after the definition of a label is fine, and so is .weak after .comm. */
+	run_toy(&result, "x: t.nop\n.local x\n.comm w, 4, 4\n.weak w\n");
+	CHECK_I64(result.status, 0);
+	expect_symbol(&result, "x", ZC_STB_LOCAL, ZC_STT_NOTYPE, ZC_STV_DEFAULT, 1, 0, 0);
+	expect_symbol(&result, "w", ZC_STB_WEAK, ZC_STT_OBJECT, ZC_STV_DEFAULT, ZC_OBJ_COMMON, 4, 4);
+	run_free(&result);
+
+	/* A temporary name can be a local object, by .local and .comm or by .lcomm. */
+	run_toy(&result, ".local .Lt\n.comm .Lt, 4, 4\n.lcomm .Lu, 4, 4\n.data\n.long .Lt, .Lu\n");
+	CHECK_I64(result.status, 0);
+	CHECK_U64(run_section(&result, ".bss")->size, 8);
+	run_free(&result);
+
 	/* A name .globl made global again is common. */
 	run_toy(&result, ".local s\n.globl s\n.comm s, 8, 8\n");
 	CHECK_I64(result.status, 0);
@@ -1324,6 +1398,8 @@ test_dir_comm_lcomm(void)
 	/* Faulty forms. */
 	expect_failure(".comm x, 8, 8\n.local x\n", "already common");
 	expect_failure(".local x\n.comm x, 8, 8\n.comm x, 8, 8\n", "already defined");
+	expect_failure(".comm .Lx, 8, 8\n", "temporary symbol '.Lx' cannot be common");
+	expect_failure(".weak x\n.comm x, 8, 8\n", "already weak");
 	expect_failure(".comm x, 8, 3\n", "not a power of two");
 	expect_failure(".comm x, -1\n", "negative");
 	expect_failure("x: t.nop\n.comm x, 4\n", "already defined");
@@ -1804,6 +1880,7 @@ main(void)
 	test_dir_type_size();
 	test_dir_align_x86_vs_p2();
 	test_dir_align_fill_max();
+	test_dir_align_instructions();
 	test_dir_data_sizes_and_ranges();
 	test_dir_word_per_target();
 	test_dir_data_endian();

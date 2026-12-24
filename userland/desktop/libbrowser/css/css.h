@@ -3207,6 +3207,15 @@ struct css_canvas_length {
 /* Parses the length string a canvas's letterSpacing or wordSpacing was given (canvas-values.c); EINVAL when it is not one length. */
 int css_canvas_length(const uint16_t *units, size_t length, struct css_canvas_length *out);
 
+/*
+ * Parses the filter string a canvas's filter attribute was given into its
+ * functions in canvas pixels (canvas-values.c): em and rem are the pixel
+ * sizes an em and a rem stand for.  A drop-shadow color of currentcolor is
+ * left as CSS_CURRENT_COLOR, and a function's url is always NULL.  *count is
+ * 0 for none; EINVAL when it is not a filter.
+ */
+int css_canvas_filter(struct vm_heap *heap, const uint16_t *units, size_t length, float em, float rem, struct css_filter filters[CSS_FILTERS], int *count);
+
 /* The name of a unit, in small letters, and how many pixels one of an absolute unit is (0 for any other). */
 const char *css_canvas_unit_name(int unit);
 double css_canvas_unit_pixels(int unit);

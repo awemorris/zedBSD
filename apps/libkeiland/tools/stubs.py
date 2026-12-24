@@ -102,6 +102,7 @@ CONTRACT_BODIES = {
               ['\tif (english == NULL)', '\t\treturn "";', '\treturn english;']),
     "kl_trc": ("The English text itself.",
                ['\tif (english == NULL)', '\t\treturn "";', '\treturn english;']),
+    "kl_security_key_finished": ("No operation ever starts here, so none has ended.", ['\treturn 0;']),
 }
 
 # A Vulkan type in a prototype (VkInstance, PFN_vkVoidFunction, ...).

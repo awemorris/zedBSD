@@ -55,6 +55,7 @@
 #include "titlebar.h"
 #include "titlebar-policy.h"
 #include "ime.h"
+#include "key-ask.h"
 
 #include "userland/desktop/typed-log.h"
 
@@ -589,6 +590,12 @@ kwl_titlebar_button(
 		shell_titlebar.field.cursor = length;
 		shell_titlebar.field.anchor = length;
 		shell_titlebar.suggestion_pressed = 1;
+
+		/* Choosing a suggestion is the person's press in the field's window (key-ask.c). */
+		if (shell_titlebar.field.surface != NULL)
+			kwl_key_ask_pressed(shell_titlebar.field.surface);
+
+		/* The field's text goes to its window. */
 		shell_field_done(server, KWL_TEXT_SUBMITTED);
 		return 1;
 	}
@@ -640,6 +647,9 @@ kwl_titlebar_button(
 	/* A press outside the field (on another control) ends its editing too. */
 	if (shell_titlebar.field.surface != NULL && (hit->kind != KIND_FIELD || hit->id != shell_titlebar.field.id))
 		shell_field_done(server, KWL_TEXT_LEFT);
+
+	/* A press on a window's title bar is the person's press there: a program refused asks again after it (key-ask.c). */
+	kwl_key_ask_pressed(hit->surface);
 
 	/* The window of a floating titlebar comes to the top; the press waits for its release. */
 	if (hit->docked == 0U)

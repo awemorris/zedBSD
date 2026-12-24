@@ -327,7 +327,8 @@ A name that begins with
 is a temporary label, and so are the numeric labels: they serve the
 assembler and are not written to the symbol table, except where the object
 needs the label by name (a label of a thread-local section that a relocation
-refers to, and the labels that the riscv64 pairs of relocations name).
+refers to, a label of a mergeable section that one refers to with an addend,
+and the labels that the riscv64 pairs of relocations name).
 A temporary label that is used and never defined is an error.
 .PP
 The name
@@ -1550,6 +1551,11 @@ and
 A name that is one of these followed by a dot and more takes the same
 flags.
 Any other name gets no flags and a warning.
+A section that holds an instruction, and
+.B .text
+in any case, is aligned for the instructions of the target even without a
+directive: 4 bytes for arm64 and the PowerPC targets, 2 for riscv64 and
+m68k, and 1 for i386 and x86_64.
 .B .pushsection
 also saves the section left, up to 16 levels deep.
 .TP
@@ -1571,7 +1577,10 @@ A name already made weak is an error.
 Make each name a local symbol.
 A name
 .B .comm
-already made common is an error.
+already made common is an error: write
+.B .local
+before
+.BR .comm .
 .TP
 .BI .weak " name" ", ..."
 Make each name a weak symbol.
@@ -1743,6 +1752,9 @@ When
 named the symbol before, it is instead a local object of that size and
 alignment in
 .BR .bss .
+Without it, a temporary label is an error, and so is a name that
+.B .weak
+already made weak.
 .TP
 .BI .lcomm " name" ", \fIsize\fP, \fIalign\fP"
 Make the name a local symbol that takes the room in

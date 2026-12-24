@@ -1474,6 +1474,93 @@ test_half_relocations(void)
 }
 
 /*
+ * Checks that @got of a label of the object names the label, as the linker makes one slot per symbol.
+ *
+ * The labels are at 4 (.La) and 8 (loc) of .data.  The halfword of an instruction sits 2 bytes into it, and the
+ * types are GOT16 (14), its halves @l (15), @h (16) and @ha (17), and the DS forms of ld, GOT16_DS (58) and
+ * GOT16_LO_DS (59).  @toc is a distance, so it goes through the section with the offset of the label.
+ */
+static void
+test_local_got_relocations(void)
+{
+	static const char data[] =
+		"\t.data\n"
+		"\t.long 1\n"
+		".La:\t.long 2\n"
+		"loc:\t.long 3\n"
+		"\t.text\n"
+		"\taddi %r3, %r30, .La@got\n"
+		"\taddi %r4, %r30, loc@got\n"
+		"\taddis %r3, %r30, .La@got@ha\n"
+		"\taddi %r3, %r3, .La@got@l\n"
+		"\taddis %r3, %r30, .La@got@h\n";
+	static const char data_64[] =
+		"\tld %r3, .La@got(%r2)\n"
+		"\tld %r3, .La@got@l(%r3)\n"
+		"\taddi %r3, %r2, .La@toc\n";
+	static const char *const expected_32[] = {
+		"offset=0x2 type=R_PPC_GOT16(14) symbol=\".La\" addend=0",
+		"offset=0x6 type=R_PPC_GOT16(14) symbol=\"loc\" addend=0",
+		"offset=0xa type=R_PPC_GOT16_HA(17) symbol=\".La\" addend=0",
+		"offset=0xe type=R_PPC_GOT16_LO(15) symbol=\".La\" addend=0",
+		"offset=0x12 type=R_PPC_GOT16_HI(16) symbol=\".La\" addend=0"
+	};
+	static const char *const expected_64[] = {
+		"offset=0x2 type=R_PPC64_GOT16(14) symbol=\".La\" addend=0",
+		"offset=0x6 type=R_PPC64_GOT16(14) symbol=\"loc\" addend=0",
+		"offset=0xa type=R_PPC64_GOT16_HA(17) symbol=\".La\" addend=0",
+		"offset=0xe type=R_PPC64_GOT16_LO(15) symbol=\".La\" addend=0",
+		"offset=0x12 type=R_PPC64_GOT16_HI(16) symbol=\".La\" addend=0",
+		"offset=0x16 type=R_PPC64_GOT16_DS(58) symbol=\".La\" addend=0",
+		"offset=0x1a type=R_PPC64_GOT16_LO_DS(59) symbol=\".La\" addend=0",
+		"offset=0x1e type=R_PPC64_TOC16(47) symbol=\".data\" addend=4"
+	};
+	const struct zc_target *target;
+	const char *const *rows;
+	struct zc_obj obj;
+	struct zc_buf dump;
+	char source[sizeof(data) + sizeof(data_64)];
+	char expected[256];
+	size_t row_count;
+	size_t index;
+	size_t mode;
+	int status;
+	int dump_status;
+
+	/* Each target in turn; the 64-bit one has the DS forms and @toc as well. */
+	for (mode = 0; mode < 2; mode++) {
+		target = &zc_target_ppc32;
+		rows = expected_32;
+		row_count = ZC_COUNTOF(expected_32);
+		strcpy(source, data);
+		if (mode == 1) {
+			target = &zc_target_ppc64;
+			rows = expected_64;
+			row_count = ZC_COUNTOF(expected_64);
+			strcat(source, data_64);
+		}
+
+		/* Assembles the source and dumps the object. */
+		work_setup();
+		status = assemble_text(target, "localgot.s", source, strlen(source), "localgot.o", &obj);
+		if (status != 0)
+			return;
+		dump_status = run_dump("localgot.o", NULL, &dump);
+		CHECK_I64(dump_status, 0);
+
+		/* Each field has the relocation of its row, and there are no others. */
+		for (index = 0; index < row_count; index++) {
+			sprintf(expected, "reloc .rela.text %s", rows[index]);
+			CHECK(dump_has(&dump, expected));
+		}
+		CHECK_U64(count_lines(&dump, "reloc ", NULL, NULL), row_count);
+
+		zc_buf_free(&dump);
+		zc_obj_free(&obj);
+	}
+}
+
+/*
  * Checks that the halves of a difference of two labels of one section are written as constants, with no relocation.
  *
  * The label 1 is at 0 and the label 2 at 0x9014, after five instructions (20 bytes) and a space of 0x9000, so
@@ -1809,6 +1896,7 @@ main(void)
 	test_abiversion();
 	test_localentry();
 	test_half_relocations();
+	test_local_got_relocations();
 	test_folded_half_differences();
 	test_data_relocations();
 	test_padding();

@@ -14,6 +14,7 @@
 #include "plain-bar-layout.h"
 #include "userland/desktop/libkeiland/system/kl-system-protocol.h"
 #include "userland/desktop/libkeiland/audio/kl-audio-protocol.h"
+#include "userland/desktop/libkeiland/security-key/kl-security-key-protocol.h"
 #include "menu.h"
 #include "titlebar.h"
 #include "inset.h"
@@ -111,6 +112,7 @@ static const struct kwl_global globals[] = {
 	{ 30, "kl_game_v1", 1, KWL_GAME_MANAGER },
 	{ 31, "wp_fractional_scale_manager_v1", 1, KWL_FRACTIONAL_SCALE_MANAGER },
 	{ 32, "zxdg_output_manager_v1", 3, KWL_XDG_OUTPUT_MANAGER },
+	{ 33, KL_SECURITY_KEY_MANAGER_NAME, KL_SECURITY_KEY_MANAGER_VERSION, KWL_SECURITY_KEY_MANAGER },
 };
 
 static void global_identity(const struct kwl_global *global, const char **interface, uint32_t *version);
@@ -418,6 +420,11 @@ kwl_dispatch(
 	case KWL_AUDIO_STREAM:
 		/* The sound's playback streams (audio-stream.c, WS191). */
 		error = kwl_audio_request(object, opcode, bytes, size);
+		break;
+	case KWL_SECURITY_KEY_MANAGER:
+	case KWL_SECURITY_KEY_REQUEST:
+		/* The security keys' manager and requests (key-ask-request.c). */
+		error = kwl_key_ask_object_request(object, opcode, bytes, size);
 		break;
 	case KWL_SYSTEM_MONITOR:
 		/* Keiland's system extension: the monitor (sysmon.c, WS134 p012). */
@@ -1156,6 +1163,13 @@ bind_global(
 		/* KDE's server decoration manager tells the default mode at once: the compositor's. */
 		if (object->kind == KWL_KDE_DECORATION_MANAGER) {
 			error = kwl_decoration_kde_bind(object);
+			if (error != 0)
+				return error;
+		}
+
+		/* A security key manager learns what the keys can do here (key-ask-request.c). */
+		if (object->kind == KWL_SECURITY_KEY_MANAGER) {
+			error = kwl_key_ask_bind(object);
 			if (error != 0)
 				return error;
 		}

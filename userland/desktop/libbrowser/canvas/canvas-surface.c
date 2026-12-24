@@ -12,6 +12,7 @@
  */
 
 #include "canvas/canvas.h"
+#include "css/css.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -29,13 +30,14 @@ static void canvas_spare_listed(struct canvas_surface *surface);
 static void canvas_grow(int *rect, int left, int top, int right, int bottom);
 static void canvas_spares_release(struct canvas_spares *spares);
 static void canvas_spare_drop(struct canvas_surface *surface);
+static void canvas_output_bitmap(struct canvas_surface *surface);
 
 /*
  * Puts a drawing state back to what a new canvas has: no transform and no
- * clip, black fills and strokes, a line one pixel wide, and the text state
- * of ten pixel sans-serif placed from the start at the alphabetic
- * baseline.  A clip the state had is not let go of (the caller does that
- * first).
+ * clip, black fills and strokes, a line one pixel wide, source-over, no
+ * shadow and no filter, and the text state of ten pixel sans-serif placed
+ * from the start at the alphabetic baseline.  A clip or a filter the state
+ * had is not let go of (the caller does that first).
  */
 void
 canvas_state_reset(
@@ -47,6 +49,14 @@ canvas_state_reset(
 	vec_matrix_identity(&state->matrix);
 	state->clip = NULL;
 	state->global_alpha = 1.0;
+	state->composite = CANVAS_COMPOSITE_SOURCE_OVER;
+
+	/* A shadow of transparent black, not moved and not blurred, which casts none; and no filter. */
+	state->shadow_color = 0U;
+	state->shadow_blur = 0.0f;
+	state->shadow_x = 0.0f;
+	state->shadow_y = 0.0f;
+	state->filter = NULL;
 
 	/* The paints are opaque black, the width one pixel. */
 	state->fill.color = CANVAS_BLACK;
@@ -138,8 +148,111 @@ canvas_clip_release(
 }
 
 /*
- * Puts the drawing state back to its start: the saved states and the clips
- * are let go of, the current path is emptied.
+ * Makes a filter of its functions (count of them, which may be none) and
+ * of the text the page wrote, both copied, held once by the caller.  A
+ * drop-shadow's color is the actual color: the caller resolves currentcolor
+ * before passing the functions.  Returns NULL when memory is short.
+ */
+struct canvas_filter *
+canvas_filter_create(
+	const struct css_filter *functions,
+	int count,
+	const uint16_t *text,
+	size_t text_length)
+{
+	struct canvas_filter *filter;
+
+	/* The filter itself, empty and held once. */
+	filter = calloc(1, sizeof(*filter));
+	if (filter == NULL)
+		return NULL;
+	filter->refs = 1U;
+
+	/* Its functions. */
+	if (count > 0) {
+		filter->functions = malloc((size_t)count * sizeof(*filter->functions));
+		if (filter->functions == NULL) {
+			canvas_filter_release(filter);
+			return NULL;
+		}
+		memcpy(filter->functions, functions, (size_t)count * sizeof(*filter->functions));
+		filter->count = count;
+	}
+
+	/* The text as it was written. */
+	if (text_length > 0U) {
+		filter->text = malloc(text_length * sizeof(*filter->text));
+		if (filter->text == NULL) {
+			canvas_filter_release(filter);
+			return NULL;
+		}
+		memcpy(filter->text, text, text_length * sizeof(*filter->text));
+		filter->text_length = text_length;
+	}
+
+	/* Succeeded: the caller holds the filter. */
+	return filter;
+}
+
+/* Counts one more state that has a filter (none when there is none). */
+void
+canvas_filter_retain(
+	struct canvas_filter *filter)
+{
+	/* No filter has nothing to count. */
+	if (filter == NULL)
+		return;
+	filter->refs++;
+}
+
+/* Lets go of a filter a state had: it goes with the last that holds it. */
+void
+canvas_filter_release(
+	struct canvas_filter *filter)
+{
+	/* Held by others still. */
+	if (filter == NULL)
+		return;
+	if (filter->refs > 1U) {
+		filter->refs--;
+		return;
+	}
+
+	/* The last. */
+	free(filter->functions);
+	free(filter->text);
+	free(filter);
+}
+
+/*
+ * Tells whether a state puts a drawing on the canvas as it is: source-over,
+ * with no shadow to be seen (a shadow of a color that is not transparent,
+ * blurred or moved) and no filter.
+ */
+int
+canvas_state_is_plain(
+	const struct canvas_state *state)
+{
+	/* A compositing other than the one a canvas starts with. */
+	if (state->composite != CANVAS_COMPOSITE_SOURCE_OVER)
+		return 0;
+
+	/* A shadow that shows: its color has alpha, and it is blurred or moved. */
+	if ((state->shadow_color >> 24) != 0U &&
+	    (state->shadow_blur != 0.0f || state->shadow_x != 0.0f || state->shadow_y != 0.0f))
+		return 0;
+
+	/* A filter with a function. */
+	if (state->filter != NULL && state->filter->count != 0)
+		return 0;
+
+	/* Succeeded: the drawing is put on as it is. */
+	return 1;
+}
+
+/*
+ * Puts the drawing state back to its start: the saved states, their clips
+ * and filters are let go of, the current path is emptied.
  */
 static void
 canvas_state_clear(
@@ -147,21 +260,25 @@ canvas_state_clear(
 {
 	size_t index;
 
-	/* The clips of the states put away, and of the one in use. */
-	for (index = 0; index < surface->depth; index++)
+	/* The clips and filters of the states put away, and of the one in use. */
+	for (index = 0; index < surface->depth; index++) {
 		canvas_clip_release(surface->stack[index].clip);
+		canvas_filter_release(surface->stack[index].filter);
+	}
 	surface->depth = 0;
 	surface->overflow = 0;
 	canvas_clip_release(surface->state.clip);
 	surface->state.clip = NULL;
+	canvas_filter_release(surface->state.filter);
+	surface->state.filter = NULL;
 
 	/* No path. */
 	vec_path_reset(&surface->path);
 }
 
 /*
- * Puts the state of the drawing on the stack (save): a clip is shared, not
- * copied.  Past the limit the state is not kept, and the restore that
+ * Puts the state of the drawing on the stack (save): a clip and a filter
+ * are shared, not copied.  Past the limit the state is not kept, and the restore that
  * pairs with the save does nothing.
  */
 void
@@ -191,10 +308,11 @@ canvas_save(
 		surface->capacity = capacity;
 	}
 
-	/* The state, its clip shared. */
+	/* The state, its clip and filter shared. */
 	surface->stack[surface->depth] = surface->state;
 	if (surface->state.clip != NULL)
 		surface->state.clip->refs++;
+	canvas_filter_retain(surface->state.filter);
 	surface->depth++;
 }
 
@@ -213,6 +331,7 @@ canvas_restore(
 
 	/* The state in use goes, the one put away returns. */
 	canvas_clip_release(surface->state.clip);
+	canvas_filter_release(surface->state.filter);
 	surface->depth--;
 	surface->state = surface->stack[surface->depth];
 }
@@ -310,6 +429,7 @@ canvas_touch(
 		error = canvas_make_pixels(surface);
 		if (error != 0)
 			return ENOENT;
+		canvas_output_bitmap(surface);
 		*note = CANVAS_NOTE_LAYOUT;
 		return 0;
 	}
@@ -321,8 +441,23 @@ canvas_touch(
 
 	/* A new serial: the pixels are another picture to a GPU. */
 	img_bitmap_renew(&surface->bitmap);
+	canvas_output_bitmap(surface);
 	*note = CANVAS_NOTE_PAINT;
 	return 0;
+}
+
+/* Points the drawing's output at the whole of the bitmap, whose pixels are the canvas's own. */
+static void
+canvas_output_bitmap(
+	struct canvas_surface *surface)
+{
+	/* The bitmap's pixels, from its top left. */
+	surface->out.pixels = surface->bitmap.pixels;
+	surface->out.stride = surface->bitmap.width;
+	surface->out.left = 0;
+	surface->out.top = 0;
+	surface->out.right = surface->bitmap.width;
+	surface->out.bottom = surface->bitmap.height;
 }
 
 /*
@@ -519,12 +654,18 @@ canvas_spares_create(
 	struct canvas_spares **spares)
 {
 	struct canvas_spares *made;
+	int error;
 
-	/* An empty list. */
+	/* An empty list, with an empty cache of glyphs. */
 	made = calloc(1, sizeof(*made));
 	if (made == NULL)
 		return ENOMEM;
 	made->holds = 1;
+	error = canvas_glyphs_create(&made->glyphs);
+	if (error != 0) {
+		free(made);
+		return error;
+	}
 
 	/* Succeeded: the page holds the list. */
 	*spares = made;
@@ -547,6 +688,9 @@ canvas_spares_close(
 	while (spares->first != NULL)
 		canvas_spare_drop(spares->first);
 	spares->closed = 1;
+
+	/* The glyphs the page's canvases drew go too (one that outlives the page draws them anew). */
+	canvas_glyphs_clear(spares->glyphs);
 
 	/* The page's hold. */
 	canvas_spares_release(spares);
@@ -578,8 +722,10 @@ canvas_spares_release(
 
 	/* The last hold's end is the list's. */
 	spares->holds--;
-	if (spares->holds == 0)
+	if (spares->holds == 0) {
+		canvas_glyphs_close(spares->glyphs);
 		free(spares);
+	}
 }
 
 /*

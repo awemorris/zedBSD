@@ -251,7 +251,7 @@ bind_surface_event_init_composition(
 	return 0;
 }
 
-/* InputEvent.getTargetRanges(): the engine edits no ranges of the document, so there are none. */
+/* InputEvent.getTargetRanges(): the range an edit of an editing host reaches, or none. */
 int
 bind_surface_event_target_ranges(
 	struct vm_realm *realm,
@@ -261,8 +261,10 @@ bind_surface_event_target_ranges(
 	vm_value *result)
 {
 	struct bind_event *event;
+	vm_value range;
 	uint32_t number;
 	uint32_t index;
+	uint32_t count_ranges;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -277,8 +279,14 @@ bind_surface_event_target_ranges(
 	if (status != 0)
 		return status;
 
-	/* A new empty array each time. */
-	status = js_builtin_array(realm, NULL, 0U, result);
+	/* A new array each time, with the edit's range when it has one. */
+	range = VM_VALUE_UNDEFINED;
+	count_ranges = 0U;
+	if (event->target_range != NULL) {
+		range = vm_value_cell(event->target_range);
+		count_ranges = 1U;
+	}
+	status = js_builtin_array(realm, &range, count_ranges, result);
 	if (status != 0)
 		return status;
 
@@ -382,6 +390,12 @@ bind_fire_input_event(
 		status = bind_units(window->realm, input->data, input->length, &text);
 	if (status == 0)
 		status = surface_event_put(window, event, "data", text);
+
+	/* The range of an editing host's edit. */
+	if (status == 0 && input->target_range != NULL) {
+		event->target_range = input->target_range;
+		vm_heap_barrier(window->realm->heap, &event->cell, input->target_range);
+	}
 
 	/* Whether it is part of a composition. */
 	if (status == 0)

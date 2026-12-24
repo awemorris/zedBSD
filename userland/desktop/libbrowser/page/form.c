@@ -419,8 +419,9 @@ page_is_editing(
  * Does what a key does in the focused text control: types its text, or
  * moves the caret or deletes (Backspace, Delete, the arrows, Home, End;
  * with Control, Backspace and Delete take a word; Enter in a textarea
- * starts a new line).  *handled says whether the key was the control's;
- * the others keep their default action.
+ * starts a new line).  Without a control, the focused editing host takes it
+ * (editing.c).  *handled says whether the key was one of theirs; the others
+ * keep their default action.
  */
 int
 page_edit_key(
@@ -435,11 +436,17 @@ page_edit_key(
 	int edit;
 	int error;
 
-	/* Only a text control with the focus takes keys. */
+	/* Only a text control or an editing host with the focus takes keys. */
 	*handled = 0;
 	element = form_editable(page);
-	if (element == NULL)
+	if (element == NULL) {
+		error = page_editing_key(page, key, text, modifiers, handled);
+		if (error != 0)
+			return error;
+
+		/* Succeeded: the host's key is carried out, or nobody's. */
 		return 0;
+	}
 
 	/* A key held with Control, Alt or Meta is a command, not typing. */
 	typing = text != NULL && text[0] != '\0';
@@ -1011,7 +1018,8 @@ page_compose_context(
  * cursor (none when begin is negative or not before the cursor).  Line
  * breaks are dropped and the value does not change; the page hears of the
  * composition (compositionstart, compositionupdate, and compositionend when
- * it ends so).
+ * it ends so).  An editing host takes the text into its document instead
+ * (editing.c).
  */
 int
 page_compose(
@@ -1031,7 +1039,7 @@ page_compose(
 	/* A control an input method composes in shows it; without one an editing host may hear of it (editing.c). */
 	element = page_compose_element(page);
 	if (element == NULL) {
-		error = page_editing_compose(page, text);
+		error = page_editing_compose(page, text, begin, cursor);
 		if (error != 0)
 			return error;
 		return 0;
@@ -1076,11 +1084,13 @@ page_commit_text(
 	/* A control that takes an input method's text takes it; without one an editing host may hear of it. */
 	element = page_text_element(page);
 	if (element == NULL) {
-		/* Nothing is deleted around a host's caret; no text and nothing to delete ends the composing. */
-		if (text[0] != '\0')
+		/* The deletion around a host's caret, then the text; no text and nothing to delete ends the composing. */
+		if (before != 0U || after != 0U)
+			error = page_editing_delete(page, before, after);
+		if (error == 0 && text[0] != '\0')
 			error = page_editing_commit(page, text);
-		else if (before == 0U && after == 0U)
-			error = page_editing_compose(page, "");
+		else if (error == 0 && before == 0U && after == 0U)
+			error = page_editing_compose(page, "", -1, -1);
 		if (error != 0)
 			return error;
 		return 0;

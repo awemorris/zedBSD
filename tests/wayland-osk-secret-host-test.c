@@ -75,6 +75,8 @@ static unsigned test_failures;
 /* The fakes of the compositor's other parts that the presses reach. */
 int kwl_system_dialog_showing(void) { return test_dialog; }
 int kwl_network_secret(void) { return test_passphrase; }
+int kwl_key_view_draining(struct kwl_server *server) { (void)server; return 0; }
+void kwl_key_ask_pressed(struct kwl_object *surface) { (void)surface; }
 struct kwl_object *kwl_titlebar_field_surface(struct kwl_server *server) { (void)server; return test_titlebar; }
 int kwl_ime_choose(struct kwl_server *server, int on) { (void)server; test_ime_choices++; test_ime_on = on; return 0; }
 unsigned kwl_clipboard_history_count(struct kwl_server *server) { (void)server; return 0U; }

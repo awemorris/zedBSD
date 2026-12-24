@@ -2955,9 +2955,11 @@ frame_load_activate(
 			error = frame_load_xml_scripts(window);
 		}
 
-		/* The document's modules run once it is parsed, before its DOMContentLoaded. */
+		/* Once parsed the document is interactive, and its deferred scripts and modules run before its DOMContentLoaded. */
 		if (error == 0 && !window->detached && !window->parser_aborted)
-			error = page_modules_run(load->page, window);
+			error = bind_window_update_ready_state(window, "interactive");
+		if (error == 0 && !window->detached && !window->parser_aborted)
+			error = page_deferred_run(load->page, window);
 
 		/* A parser or interpreter failure suppresses completion events. */
 		if (error != 0)
@@ -3520,6 +3522,111 @@ release_parser:
 	return 0;
 }
 
+/*
+ * Fetches and runs a frame's external classic script, as its parser reaches it
+ * or, for a deferred one, once its document is parsed.
+ *
+ * The caller has entered the script's scope and fires load or error: failed
+ * tells that the script could not be fetched.  Returns ENOMEM or the
+ * interpreter's error.
+ */
+int
+page_frame_script_run(
+	struct page *page,
+	struct bind_window *window,
+	struct dom_element *script,
+	const struct vm_string *src,
+	int *failed)
+{
+	struct net_url base;
+	struct net_url parsed;
+	struct wb_buffer raw;
+	struct wb_buffer location;
+	struct wb_buffer final;
+	struct wb_buffer bytes;
+	struct wb_buffer content_type;
+	struct wb_buffer rules;
+	struct wb_units units;
+	int status;
+	int allowed;
+	int trusted;
+	int remote;
+	int refused;
+	int judged;
+	int error;
+
+	/* The src is resolved against the document's base, fetched and decoded. */
+	wb_buffer_init(&raw);
+	wb_buffer_init(&location);
+	wb_buffer_init(&final);
+	wb_buffer_init(&bytes);
+	wb_buffer_init(&content_type);
+	wb_buffer_init(&rules);
+	wb_units_init(&units);
+	memset(&base, 0, sizeof(base));
+	memset(&parsed, 0, sizeof(parsed));
+	error = vm_string_to_utf8(src, &raw);
+	if (error == 0)
+		error = bind_reflection_base(script->node.document, &base);
+	if (error == 0)
+		error = net_url_parse(wb_buffer_string(&raw), raw.length, &base, &parsed);
+	if (error == 0)
+		error = net_url_serialize(&parsed, 0, &location);
+
+	/* A policy may refuse the script's URL: it is then a script that could not be fetched, and nothing is fetched. */
+	trusted = 0;
+	if (error == 0) {
+		error = bind_csp_check_script(window, script, wb_buffer_string(&location), NULL, 0, 0, &allowed, &trusted);
+		if (error == 0 && !allowed)
+			error = EACCES;
+		if (error == 0)
+			error = bind_csp_script_rules(window, script, &rules);
+	}
+	remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
+	if (error == 0 && remote && page_cors_mode(script) != PAGE_CORS_NONE)
+		error = page_script_fetch_cors_now(page, window, script, page_cors_mode(script), wb_buffer_string(&location), &bytes, &final, &content_type, &status);
+	else if (error == 0 && strncmp(wb_buffer_string(&location), "blob:", 5U) == 0)
+		error = page_script_fetch_blob(page, window, wb_buffer_string(&location), &bytes, &final, &content_type, &status);
+	else if (error == 0)
+		error = page_window_fetch_now(page, window, wb_buffer_string(&location), NET_FETCH_SCRIPT, wb_buffer_string(&rules), &bytes, &final, &content_type, &status);
+
+	/* A redirect the policies do not allow is a script they refused; one its response fails still tells of its redirect. */
+	if ((error == 0 || error == EPERM || error == EACCES) &&
+	    remote &&
+	    final.length != 0) {
+		judged = bind_csp_script_redirected(window, script, wb_buffer_string(&rules), wb_buffer_string(&location), wb_buffer_string(&final), &refused);
+		if (judged != 0)
+			error = judged;
+		else if (refused)
+			error = EACCES;
+	}
+	if (error == 0 && (status < 200 || status > 299))
+		error = EINVAL;
+	if (error == 0)
+		error = page_script_decode_text(script, wb_buffer_string(&content_type), content_type.length, bytes.data, bytes.length, &units);
+
+	/* A source that could not be read is the script's failure: it hears error, and does not run. */
+	*failed = 0;
+	if (error != 0 && error != ENOMEM) {
+		*failed = 1;
+		error = 0;
+	}
+
+	/* It runs as the script of the URL it came from. */
+	if (error == 0 && !*failed)
+		error = bind_run_script_external(window, units.data, units.length, wb_buffer_string(&final), trusted);
+	net_url_release(&base);
+	net_url_release(&parsed);
+	wb_buffer_release(&raw);
+	wb_buffer_release(&location);
+	wb_buffer_release(&final);
+	wb_buffer_release(&bytes);
+	wb_buffer_release(&content_type);
+	wb_buffer_release(&rules);
+	wb_units_release(&units);
+	return error;
+}
+
 /* Invokes the existing classic inline preparation from the production HTML parser. */
 static int
 frame_load_inline(
@@ -3530,24 +3637,11 @@ frame_load_inline(
 {
 	struct bind_window *window;
 	struct vm_string *source;
-	struct net_url base;
-	struct net_url parsed;
-	struct wb_buffer raw;
-	struct wb_buffer location;
-	struct wb_buffer final;
-	struct wb_buffer bytes;
-	struct wb_buffer content_type;
-	struct wb_buffer rules;
-	struct wb_units units;
+	struct vm_string *defer;
+	struct vm_string *async;
 	struct bind_script_scope scope;
-	int status;
 	int failed;
 	int canceled;
-	int allowed;
-	int trusted;
-	int remote;
-	int refused;
-	int judged;
 	int error;
 
 	/* A document whose sandbox (its own or inherited) lacks allow-scripts runs none. */
@@ -3602,86 +3696,34 @@ frame_load_inline(
 
 		page = window->host.context;
 		script->node.flags |= DOM_NODE_SCRIPT_STARTED;
-		wb_buffer_init(&raw);
-		wb_buffer_init(&location);
-		wb_buffer_init(&final);
-		wb_buffer_init(&bytes);
-		wb_buffer_init(&content_type);
-		wb_buffer_init(&rules);
-		wb_units_init(&units);
-		memset(&base, 0, sizeof(base));
-		memset(&parsed, 0, sizeof(parsed));
-		error = vm_string_to_utf8(source, &raw);
-		if (error == 0)
-			error = bind_reflection_base(script->node.document, &base);
-		if (error == 0)
-			error = net_url_parse(wb_buffer_string(&raw), raw.length, &base, &parsed);
-		if (error == 0)
-			error = net_url_serialize(&parsed, 0, &location);
 
-		/* A policy may refuse the script's URL: it is then a script that could not be fetched, and nothing is fetched. */
-		trusted = 0;
-		if (error == 0) {
-			error = bind_csp_check_script(window, script, wb_buffer_string(&location), NULL, 0, 0, &allowed, &trusted);
-			if (error == 0 && !allowed)
-				error = EACCES;
-			if (error == 0)
-				error = bind_csp_script_rules(window, script, &rules);
+		/* A classic script with defer (and not async) waits, as the page's does, until the document is parsed; an SVG one is never deferred. */
+		defer = NULL;
+		async = NULL;
+		if (script->ns != DOM_NS_SVG) {
+			defer = dom_attribute_ascii(script, "defer");
+			async = dom_attribute_ascii(script, "async");
 		}
-		remote = error == 0 && net_loader_takes(wb_buffer_string(&location));
-		if (error == 0 && remote && page_cors_mode(script) != PAGE_CORS_NONE)
-			error = page_script_fetch_cors_now(page, window, script, page_cors_mode(script), wb_buffer_string(&location), &bytes, &final, &content_type, &status);
-		else if (error == 0 && strncmp(wb_buffer_string(&location), "blob:", 5U) == 0)
-			error = page_script_fetch_blob(page, window, wb_buffer_string(&location), &bytes, &final, &content_type, &status);
-		else if (error == 0)
-			error = page_window_fetch_now(page, window, wb_buffer_string(&location), NET_FETCH_SCRIPT, wb_buffer_string(&rules), &bytes, &final, &content_type, &status);
-
-		/* A redirect the policies do not allow is a script they refused; one its response fails still tells of its redirect. */
-		if ((error == 0 || error == EPERM || error == EACCES) &&
-		    remote &&
-		    final.length != 0) {
-			judged = bind_csp_script_redirected(window, script, wb_buffer_string(&rules), wb_buffer_string(&location), wb_buffer_string(&final), &refused);
-			if (judged != 0)
-				error = judged;
-			else if (refused)
-				error = EACCES;
-		}
-		if (error == 0 && (status < 200 || status > 299))
-			error = EINVAL;
-		if (error == 0)
-			error = page_script_decode_text(script, wb_buffer_string(&content_type), content_type.length, bytes.data, bytes.length, &units);
-
-		/* A source that could not be read is the script's failure: it hears error, and does not run. */
-		failed = 0;
-		if (error != 0 && error != ENOMEM) {
-			failed = 1;
-			error = 0;
+		if (defer != NULL && async == NULL) {
+			error = page_script_defer(page, window, script, source);
+			if (error == ENOMEM)
+				return error;
+			return 0;
 		}
 
 		/* The element hears load after the script ran, or error when it could not be fetched; it is rooted for the run, which may remove it. */
-		if (error == 0)
-			error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
+		failed = 0;
+		error = vm_heap_add_root(page->heap, (struct vm_cell **)&script);
 		if (error == 0) {
-			if (!failed) {
-				error = bind_window_enter_script(window, script, &scope);
-				if (error == 0) {
-					error = bind_run_script_external(window, units.data, units.length, wb_buffer_string(&final), trusted);
-					bind_window_leave_script(window, &scope);
-				}
+			error = bind_window_enter_script(window, script, &scope);
+			if (error == 0) {
+				error = page_frame_script_run(page, window, script, source, &failed);
+				bind_window_leave_script(window, &scope);
 			}
 			if (error == 0 && !window->detached)
 				error = bind_fire_event(window, &script->node, failed ? "error" : "load", 0, &canceled);
 			vm_heap_remove_root(page->heap, (struct vm_cell **)&script);
 		}
-		net_url_release(&base);
-		net_url_release(&parsed);
-		wb_buffer_release(&raw);
-		wb_buffer_release(&location);
-		wb_buffer_release(&final);
-		wb_buffer_release(&bytes);
-		wb_buffer_release(&content_type);
-		wb_buffer_release(&rules);
-		wb_units_release(&units);
 
 		/* A script that cannot be fetched, or fails, is only that script's failure. */
 		if (error == ENOMEM)
