@@ -217,6 +217,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/shadow.c \
 	$(LIBBROWSER_DIR)/bind/media.c \
 	$(LIBBROWSER_DIR)/bind/object-url.c \
+	$(LIBBROWSER_DIR)/bind/image-bitmap.c \
 	$(LIBBROWSER_DIR)/bind/offscreen.c \
 	$(LIBBROWSER_DIR)/bind/mse.c \
 	$(LIBBROWSER_DIR)/bind/webauthn.c \

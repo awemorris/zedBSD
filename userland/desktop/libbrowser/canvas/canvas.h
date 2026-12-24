@@ -397,6 +397,7 @@ void canvas_state_reset(struct canvas_state *state);
 void canvas_surface_init(struct canvas_surface *surface, int opaque);
 void canvas_surface_release(struct canvas_surface *surface);
 int canvas_surface_reset(struct canvas_surface *surface, int width, int height);
+int canvas_surface_take(struct canvas_surface *surface, struct img_bitmap *taken);
 int canvas_spares_create(struct canvas_spares **spares);
 void canvas_spares_close(struct canvas_spares *spares);
 void canvas_spares_join(struct canvas_surface *surface, struct canvas_spares *spares);

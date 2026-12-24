@@ -8,8 +8,9 @@
 /*
  * The OffscreenCanvas interface (HTML Standard, "The OffscreenCanvas
  * interface"): a canvas that is no element, with its size, the 2D context
- * it gives, and the values its constructor and its setters take.  Its
- * picture and its context's drawing are the canvas element's (canvas.c);
+ * it gives, transferToImageBitmap, and the values its constructor and its
+ * setters take.  Its picture and its context's drawing are the canvas
+ * element's (canvas.c);
  * convertToBlob and the event handler attributes are the prelude's
  * (prelude/canvas.js).
  *
@@ -39,6 +40,8 @@ static int offscreen_height_get(struct vm_realm *realm, vm_value this_value, con
 static int offscreen_height_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int offscreen_get_context(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int offscreen_context_options(struct vm_realm *realm, vm_value options, int *alpha, int *frequently);
+static int offscreen_transfer(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int offscreen_make(struct vm_realm *realm, struct vm_object *prototype, uint64_t width, uint64_t height, vm_value *result);
 
 /*
  * The state of an OffscreenCanvas: its cell traces its object and its
@@ -57,6 +60,7 @@ static const struct bind_attribute offscreen_attributes[] = {
 /* The operations of OffscreenCanvas (convertToBlob is the prelude's).  The table is constant for the life of the program. */
 static const struct bind_operation offscreen_operations[] = {
 	{ "getContext", 1, offscreen_get_context },
+	{ "transferToImageBitmap", 0, offscreen_transfer },
 	{ NULL, 0, NULL }
 };
 
@@ -80,6 +84,40 @@ bind_canvas_offscreen_of(
 
 	/* Succeeded: the canvas, or NULL. */
 	return (struct canvas_offscreen *)cell;
+}
+
+/*
+ * Makes a new OffscreenCanvas of the size of another (a transfer of one that
+ * has no context).  Returns 0, or ENOMEM.
+ */
+int
+bind_canvas_offscreen_clone(
+	struct vm_realm *realm,
+	const struct canvas_offscreen *offscreen,
+	vm_value *result)
+{
+	struct bind_window *window;
+	int status;
+
+	/* Of the interface's own prototype. */
+	window = bind_window_of(realm);
+	status = offscreen_make(realm, window->prototypes[BIND_OFFSCREEN_CANVAS], offscreen->width, offscreen->height, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the new canvas. */
+	return 0;
+}
+
+/* Leaves a transferred OffscreenCanvas without a size; it has no context. */
+void
+bind_canvas_offscreen_detach(
+	struct canvas_offscreen *offscreen)
+{
+	/* Its size is gone and it gives no context any more. */
+	offscreen->detached = 1;
+	offscreen->width = 0;
+	offscreen->height = 0;
 }
 
 /* Marks the object of an OffscreenCanvas and the context it has. */
@@ -160,11 +198,7 @@ offscreen_construct(
 	vm_value *result)
 {
 	struct bind_window *window;
-	struct canvas_offscreen *offscreen;
-	struct bind_listeners *listeners;
 	struct vm_object *prototype;
-	struct vm_object *object;
-	struct vm_cell *root;
 	uint64_t width;
 	uint64_t height;
 	int status;
@@ -189,11 +223,33 @@ offscreen_construct(
 	status = vm_construct_prototype(realm, realm->new_target, window->prototypes[BIND_OFFSCREEN_CANVAS], &prototype);
 	if (status != 0)
 		return status;
+	status = offscreen_make(realm, prototype, width, height, result);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the new canvas. */
+	return 0;
+}
+
+/* Makes an OffscreenCanvas object of a prototype and a size, its listeners keeping its cell. */
+static int
+offscreen_make(
+	struct vm_realm *realm,
+	struct vm_object *prototype,
+	uint64_t width,
+	uint64_t height,
+	vm_value *result)
+{
+	struct canvas_offscreen *offscreen;
+	struct bind_listeners *listeners;
+	struct vm_object *object;
+	struct vm_cell *root;
+	int status;
+
+	/* The object, which is rooted while its two cells, whose allocations may collect, are made. */
 	object = vm_object_create(realm->heap, prototype);
 	if (object == NULL)
 		return ENOMEM;
-
-	/* The object is rooted while its two cells, whose allocations may collect, are made. */
 	root = &object->cell;
 	status = vm_heap_add_root(realm->heap, &root);
 	if (status != 0)
@@ -421,6 +477,60 @@ offscreen_get_context(
 
 	/* Succeeded: the context. */
 	*result = vm_value_cell(object);
+	return 0;
+}
+
+/*
+ * Gives the canvas's picture as an ImageBitmap (transferToImageBitmap); the
+ * context goes on with a cleared one, and keeps its state, path and clip.
+ */
+static int
+offscreen_transfer(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct canvas_offscreen *offscreen;
+	struct img_bitmap taken;
+	int origin_clean;
+	int status;
+
+	UNUSED_PARAMETER(args);
+	UNUSED_PARAMETER(count);
+
+	/* The canvas, which has to have a context and a picture. */
+	*result = VM_VALUE_UNDEFINED;
+	status = offscreen_this(realm, this_value, &offscreen);
+	if (status != 0)
+		return status;
+	if (offscreen->detached) {
+		status = bind_throw_dom(realm, "InvalidStateError", "Failed to execute 'transferToImageBitmap' on 'OffscreenCanvas': The OffscreenCanvas was transferred.");
+		return status;
+	}
+	if (offscreen->context == NULL) {
+		status = bind_throw_dom(realm, "InvalidStateError", "Failed to execute 'transferToImageBitmap' on 'OffscreenCanvas': Cannot transfer an ImageBitmap from an OffscreenCanvas with no context.");
+		return status;
+	}
+	if (offscreen->width == 0U || offscreen->height == 0U) {
+		status = bind_throw_dom(realm, "InvalidStateError", "Failed to execute 'transferToImageBitmap' on 'OffscreenCanvas': The size of the canvas is zero.");
+		return status;
+	}
+
+	/* The picture off the context; a size too large for pixels has none. */
+	status = bind_canvas_offscreen_take(offscreen, &taken, &origin_clean);
+	if (status == ENOMEM)
+		return status;
+	if (status != 0) {
+		status = bind_throw_dom(realm, "InvalidStateError", "Failed to execute 'transferToImageBitmap' on 'OffscreenCanvas': The canvas is too large.");
+		return status;
+	}
+
+	/* Succeeded: the ImageBitmap of it. */
+	status = bind_image_bitmap_make(realm, &taken, origin_clean, result);
+	if (status != 0)
+		return status;
 	return 0;
 }
 

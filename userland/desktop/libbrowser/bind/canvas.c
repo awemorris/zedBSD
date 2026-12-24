@@ -103,10 +103,11 @@ struct canvas_context {
 	int will_read_frequently;
 };
 
-/* What a picture is taken from: an <img>, <video> or <canvas> element, or an OffscreenCanvas; one of the two is set. */
+/* What a picture is taken from: an <img>, <video> or <canvas> element, an OffscreenCanvas or an ImageBitmap; one of the three is set. */
 struct canvas_picture_source {
 	struct dom_element *element;
 	struct canvas_offscreen *offscreen;
+	struct bind_image_bitmap *image;
 };
 
 /*
@@ -258,8 +259,8 @@ static int canvas_spacing_set(struct vm_realm *realm, vm_value this_value, const
 static int canvas_word_get(struct vm_realm *realm, vm_value this_value, enum canvas_word_kind kind, vm_value *result);
 static int canvas_word_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, enum canvas_word_kind kind);
 static int canvas_picture_source_of(vm_value value, struct canvas_picture_source *source);
-static int canvas_draw_source(struct vm_realm *realm, const struct canvas_picture_source *source, const char *method, const struct img_bitmap **bitmap, unsigned *flags, int *skip);
-static int canvas_draw_offscreen(struct vm_realm *realm, struct canvas_offscreen *offscreen, const char *method, const struct img_bitmap **bitmap, unsigned *flags, int *skip);
+static int canvas_draw_source(struct vm_realm *realm, const struct canvas_picture_source *source, const char *call, const struct img_bitmap **bitmap, unsigned *flags, int *skip);
+static int canvas_draw_offscreen(struct vm_realm *realm, struct canvas_offscreen *offscreen, const char *call, const struct img_bitmap **bitmap, unsigned *flags, int *skip);
 static int canvas_context_make(struct vm_realm *realm, struct dom_element *element, struct canvas_offscreen *offscreen, int alpha, int frequently, struct vm_object **made);
 static int canvas_encode_offscreen(struct vm_realm *realm, struct canvas_offscreen *offscreen, double kind, vm_value *result);
 static int canvas_encode_picture(struct vm_realm *realm, struct canvas_context *context, int width, int height, double kind, vm_value *result);
@@ -494,6 +495,111 @@ bind_canvas_offscreen_resized(
 	context = (struct canvas_context *)vm_value_as_cell(offscreen->context->internal);
 	canvas_sync_size(context, 1, &note);
 	canvas_notify(realm, context, note);
+}
+
+/*
+ * Takes the picture off the context of an OffscreenCanvas
+ * (transferToImageBitmap), which goes on with a cleared one; *origin_clean
+ * says whether the taken one may be read.  Returns 0, EINVAL for a size that
+ * has no picture, or ENOMEM.
+ */
+int
+bind_canvas_offscreen_take(
+	struct canvas_offscreen *offscreen,
+	struct img_bitmap *taken,
+	int *origin_clean)
+{
+	struct canvas_context *context;
+	int clean;
+	int status;
+
+	/* Read before the taking, which leaves a clean surface. */
+	context = (struct canvas_context *)vm_value_as_cell(offscreen->context->internal);
+	clean = context->surface.origin_clean;
+	status = canvas_surface_take(&context->surface, taken);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the picture is the caller's. */
+	*origin_clean = clean;
+	return 0;
+}
+
+/*
+ * Tells whether a value is a picture source that drawImage takes: an <img>,
+ * <video> or <canvas> element, an OffscreenCanvas or an ImageBitmap.
+ */
+int
+bind_canvas_is_picture(
+	vm_value value)
+{
+	struct canvas_picture_source source;
+	int known;
+
+	/* The same test drawImage makes. */
+	known = canvas_picture_source_of(value, &source);
+
+	/* Succeeded: yes or no. */
+	return known;
+}
+
+/*
+ * Finds the picture createImageBitmap takes from an element or an
+ * OffscreenCanvas, as drawImage would: *bitmap (NULL for a canvas with
+ * nothing drawn on it, which is transparent), its size and whether it is of
+ * another origin (*flags).  A picture that cannot be had (an image not loaded
+ * or broken, a video with no frame, a canvas without area) throws
+ * InvalidStateError, naming call; another value throws a TypeError.
+ */
+int
+bind_canvas_picture(
+	struct vm_realm *realm,
+	vm_value value,
+	const char *call,
+	const struct img_bitmap **bitmap,
+	unsigned *flags,
+	int *width,
+	int *height)
+{
+	struct canvas_picture_source source;
+	char message[200];
+	int known;
+	int skip;
+	int status;
+
+	/* The source; an ImageBitmap is its own picture and is not looked for here. */
+	known = canvas_picture_source_of(value, &source);
+	if (!known || source.image != NULL) {
+		snprintf(message, sizeof(message), "Failed to execute %s: The provided value is not an image source.", call);
+		status = vm_throw_type_error(realm, message);
+		return status;
+	}
+
+	/* Its picture, as drawImage finds it. */
+	status = canvas_draw_source(realm, &source, call, bitmap, flags, &skip);
+	if (status != 0)
+		return status;
+
+	/* A canvas has its size whether or not anything was drawn on it; an image or a video has none until it has a picture. */
+	if (source.offscreen != NULL) {
+		*width = canvas_offscreen_side(source.offscreen->width);
+		*height = canvas_offscreen_side(source.offscreen->height);
+	} else if (source.element->tag == DOM_TAG_CANVAS) {
+		*width = canvas_dimension(source.element, "width", CANVAS_DEFAULT_WIDTH);
+		*height = canvas_dimension(source.element, "height", CANVAS_DEFAULT_HEIGHT);
+	} else if (skip) {
+		snprintf(message, sizeof(message), "Failed to execute %s: The image source is not loaded.", call);
+		status = bind_throw_dom(realm, "InvalidStateError", message);
+		return status;
+	} else {
+		*width = (*bitmap)->width;
+		*height = (*bitmap)->height;
+	}
+	if (skip)
+		*bitmap = NULL;
+
+	/* Succeeded: the picture and its size. */
+	return 0;
 }
 
 /* Lets go of a Path2D's path. */
@@ -2676,7 +2782,7 @@ canvas_draw_image_method(
 	canvas_notify(realm, context, resize_note);
 
 	/* The picture; one not to be drawn (not loaded yet, or a video) ends the call without drawing. */
-	status = canvas_draw_source(realm, &source, "drawImage", &bitmap, &flags, &skip);
+	status = canvas_draw_source(realm, &source, "'drawImage' on 'CanvasRenderingContext2D'", &bitmap, &flags, &skip);
 	if (status != 0)
 		return status;
 	if (skip)
@@ -2724,7 +2830,8 @@ canvas_draw_image_method(
 
 /*
  * Finds the picture source a script value stands for: an <img>, <video> or
- * <canvas> element, or an OffscreenCanvas.  Returns nonzero when it is one.
+ * <canvas> element, an OffscreenCanvas or an ImageBitmap.  Returns nonzero
+ * when it is one.
  */
 static int
 canvas_picture_source_of(
@@ -2734,10 +2841,14 @@ canvas_picture_source_of(
 	struct dom_node *node;
 	struct dom_element *element;
 
-	/* An OffscreenCanvas. */
+	/* An OffscreenCanvas, or an ImageBitmap. */
 	source->element = NULL;
+	source->image = NULL;
 	source->offscreen = bind_canvas_offscreen_of(value);
 	if (source->offscreen != NULL)
+		return 1;
+	source->image = bind_image_bitmap_of(value);
+	if (source->image != NULL)
 		return 1;
 
 	/* An element of one of the three kinds. */
@@ -2757,15 +2868,14 @@ canvas_picture_source_of(
  * Finds the picture a source gives drawImage: its bitmap, whether it is of
  * another origin (*flags), and whether the call ends without drawing
  * (*skip: the picture is not there yet, or a video has no frame yet).
- * Throws InvalidStateError for an image that failed to load and for a
- * canvas with no area, naming the method (drawImage or createPattern) in
- * its message.
+ * Throws InvalidStateError for an image that failed to load, for a canvas
+ * with no area and for a closed ImageBitmap, naming the call in its message.
  */
 static int
 canvas_draw_source(
 	struct vm_realm *realm,
 	const struct canvas_picture_source *source,
-	const char *method,
+	const char *call,
 	const struct img_bitmap **bitmap,
 	unsigned *flags,
 	int *skip)
@@ -2786,9 +2896,23 @@ canvas_draw_source(
 
 	/* An OffscreenCanvas's picture is its context's. */
 	if (source->offscreen != NULL) {
-		status = canvas_draw_offscreen(realm, source->offscreen, method, bitmap, flags, skip);
+		status = canvas_draw_offscreen(realm, source->offscreen, call, bitmap, flags, skip);
 		if (status != 0)
 			return status;
+		return 0;
+	}
+
+	/* An ImageBitmap holds its picture until it is closed. */
+	if (source->image != NULL) {
+		if (source->image->detached) {
+			snprintf(message, sizeof(message), "Failed to execute %s: The image source is detached.", call);
+			status = bind_throw_dom(realm, "InvalidStateError", message);
+			return status;
+		}
+		if (!source->image->origin_clean)
+			*flags |= BIND_PICTURE_TAINTED;
+		*bitmap = &source->image->bitmap;
+		*skip = 0;
 		return 0;
 	}
 
@@ -2800,7 +2924,7 @@ canvas_draw_source(
 		*bitmap = window->host.element_bitmap(window->host.context, element, flags);
 		if ((*flags & BIND_PICTURE_BROKEN) != 0U) {
 			*bitmap = NULL;
-			snprintf(message, sizeof(message), "Failed to execute '%s' on 'CanvasRenderingContext2D': The HTMLImageElement provided is in the 'broken' state.", method);
+			snprintf(message, sizeof(message), "Failed to execute %s: The HTMLImageElement provided is in the 'broken' state.", call);
 			status = bind_throw_dom(realm, "InvalidStateError", message);
 			return status;
 		}
@@ -2818,7 +2942,7 @@ canvas_draw_source(
 	width = canvas_dimension(element, "width", CANVAS_DEFAULT_WIDTH);
 	height = canvas_dimension(element, "height", CANVAS_DEFAULT_HEIGHT);
 	if (width == 0 || height == 0) {
-		snprintf(message, sizeof(message), "Failed to execute '%s' on 'CanvasRenderingContext2D': The image argument is a canvas element with a width or height of 0.", method);
+		snprintf(message, sizeof(message), "Failed to execute %s: The image argument is a canvas element with a width or height of 0.", call);
 		status = bind_throw_dom(realm, "InvalidStateError", message);
 		return status;
 	}
@@ -2848,7 +2972,7 @@ static int
 canvas_draw_offscreen(
 	struct vm_realm *realm,
 	struct canvas_offscreen *offscreen,
-	const char *method,
+	const char *call,
 	const struct img_bitmap **bitmap,
 	unsigned *flags,
 	int *skip)
@@ -2861,7 +2985,7 @@ canvas_draw_offscreen(
 
 	/* A canvas with no area, or one that was transferred, is no source. */
 	if (offscreen->detached || offscreen->width == 0U || offscreen->height == 0U) {
-		snprintf(message, sizeof(message), "Failed to execute '%s' on 'CanvasRenderingContext2D': The image argument is an OffscreenCanvas that was transferred or has a width or height of 0.", method);
+		snprintf(message, sizeof(message), "Failed to execute %s: The image argument is an OffscreenCanvas that was transferred or has a width or height of 0.", call);
 		status = bind_throw_dom(realm, "InvalidStateError", message);
 		return status;
 	}
@@ -3107,7 +3231,7 @@ canvas_create_pattern(
 	canvas_sync_size(context, 0, &skip);
 	canvas_notify(realm, context, skip);
 	*result = VM_VALUE_NULL;
-	status = canvas_draw_source(realm, &source, "createPattern", &bitmap, &flags, &skip);
+	status = canvas_draw_source(realm, &source, "'createPattern' on 'CanvasRenderingContext2D'", &bitmap, &flags, &skip);
 	if (status != 0)
 		return status;
 	if (skip && source.element != NULL && source.element->tag != DOM_TAG_CANVAS)

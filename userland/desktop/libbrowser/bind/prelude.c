@@ -11332,6 +11332,8 @@ bind_install_prelude(
 	if (status == 0)
 		status = bind_canvas_natives(realm, natives);
 	if (status == 0)
+		status = bind_image_bitmap_natives(realm, natives);
+	if (status == 0)
 		status = bind_webauthn_natives(realm, natives);
 	if (status == 0)
 		status = bind_clipboard_natives(realm, natives);
