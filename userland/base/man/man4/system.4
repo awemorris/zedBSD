@@ -209,6 +209,10 @@ A halt and a restart do not return.
 A power-off returns
 .B EOPNOTSUPP
 if the platform cannot cut its own power.
+A failed preparation, and a power-off answered with
+.BR EOPNOTSUPP ,
+show the text console again, even after a quiet boot (see
+.BR console (4)).
 While the system is cooling down from a thermal emergency, every one of these
 becomes a power-off.
 .SH FILES
