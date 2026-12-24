@@ -274,11 +274,13 @@ layout_block_beside(
 	if (height_definite) {
 		layout_unit bound;
 
-		if (box->style->max_height.unit == CSS_UNIT_PX) {
+		bound = -1;
+		if (box->style->max_height.unit == CSS_UNIT_PX)
 			bound = layout_from_px(box->style->max_height.value);
-			if (specified_height > bound)
-				specified_height = bound;
-		}
+		else if (css_length_relative(&box->style->max_height) && tree->containing_height_definite)
+			bound = layout_length_percent(tree->containing_height, &box->style->max_height);
+		if (bound >= 0 && specified_height > bound)
+			specified_height = bound;
 		bound = -1;
 		if (box->style->min_height.unit == CSS_UNIT_PX)
 			bound = layout_from_px(box->style->min_height.value);
@@ -302,13 +304,17 @@ layout_block_beside(
 	 * are blocks whatever their display says.
 	 */
 	written = NULL;
-	/* A flex container shares its space within its minimum and maximum, and sees those that are percentages as pixels too (not a wrapping column, which breaks its lines at a maximum in pixels). */
-	limits_written = 0;
-	if (!height_definite && tree->containing_height_definite &&
-	    (box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX) &&
-	    (box->style->flex_wrap == CSS_FLEX_NOWRAP || box->style->flex_direction == CSS_FLEX_ROW || box->style->flex_direction == CSS_FLEX_ROW_REVERSE) &&
-	    (css_length_relative(&box->style->min_height) || css_length_relative(&box->style->max_height)))
+	/*
+	 * A flex or a grid container shares its space within its minimum and maximum, and sees those that are percentages as
+	 * pixels too (not a wrapping column, which breaks its lines at a maximum in pixels).
+	 */
+	limits_written = box->style->display == CSS_DISPLAY_GRID || box->style->display == CSS_DISPLAY_INLINE_GRID;
+	if ((box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX) &&
+	    (box->style->flex_wrap == CSS_FLEX_NOWRAP || box->style->flex_direction == CSS_FLEX_ROW || box->style->flex_direction == CSS_FLEX_ROW_REVERSE))
 		limits_written = 1;
+	if (height_definite || !tree->containing_height_definite ||
+	    (!css_length_relative(&box->style->min_height) && !css_length_relative(&box->style->max_height)))
+		limits_written = 0;
 	if (css_length_relative(&box->style->height) || limits_written) {
 		written = layout_style_w(tree, box);
 		if (written == NULL)
@@ -336,7 +342,7 @@ layout_block_beside(
 		written->height.offset = 0;
 	}
 
-	/* So do those of a flex container of an auto height. */
+	/* So do those of a flex or grid container of an auto height. */
 	saved_style_minimum = box->style->min_height;
 	saved_style_maximum = box->style->max_height;
 	if (limits_written && css_length_relative(&saved_style_minimum)) {
