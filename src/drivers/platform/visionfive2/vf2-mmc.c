@@ -34,6 +34,7 @@
 #include <drivers/platform/visionfive2/vf2-mmc.h>
 
 #include <drivers/mmc/dw-mmc.h>
+#include <drivers/mmc/mmc-slot.h>
 #include <drivers/platform/visionfive2/vf2-crg.h>
 #include <drivers/platform/visionfive2/vf2-pinctrl.h>
 #include <drivers/platform/visionfive2/vf2-syscon.h>
@@ -107,6 +108,7 @@ drv_vf2_mmc_attach(
 	struct disk **disk)
 {
 	struct drv_dw_mmc_config config;
+	struct mmc_slot_config slot;
 	uint64_t clock_rate;
 	uint32_t phase;
 	uint64_t address;
@@ -172,6 +174,16 @@ drv_vf2_mmc_attach(
 	error = drv_dw_mmc_attach(&config, disk);
 	if (error != 0)
 		return error;
+
+	/* Watches the slot for the card being taken out and put back, by its detect pin when it has one. */
+	slot.unit = VF2_MMC_UNIT;
+	slot.check = drv_dw_mmc_check;
+	slot.attach = drv_dw_mmc_reattach;
+	slot.card_present = config.card_present;
+	slot.context = config.context;
+	error = mmc_slot_register(&slot, *disk);
+	if (error != 0)
+		kern_logf("vf2-mmc: the slot is not watched (%d)\n", error);
 
 	/* Succeeded: the slot's card is a disk. */
 	return 0;
