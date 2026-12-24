@@ -138,6 +138,8 @@ def main():
  * appears with all copies of the data files, in
  * userland/base/licenses/browser/Unicode-License-V3, which is installed as
  * /usr/share/licenses/browser/Unicode-License-V3.
+ *
+ * SPDX-License-Identifier: Unicode-3.0
  */
 
 #include "text/grapheme.h"
