@@ -118,7 +118,22 @@ mutate no-capability-proof 's/(NVME_PCI_EXPRESS_CAPABILITY, &capability\);\n\tif
 # A reset that stopped the controller is settled too.
 mutate settle-after-disable 's/disable_error != 0 && master_error == 0\)/(disable_error != 0 || 1) && master_error == 0)/' disable-worked
 # A controller that was given up is started again.
-mutate restart-after-give-up 's/if \(quarantined\) \{/if (quarantined && 0) {/' gone-and-back owner-stuck
+mutate restart-after-give-up 's/if \(quarantined \|\| shut_down\) \{/if ((quarantined && 0) || shut_down) {/' gone-and-back owner-stuck
+# A controller that a shutdown claimed is started again.
+mutate restart-after-shutdown 's/if \(quarantined \|\| shut_down\) \{/if (quarantined || (shut_down && 0)) {/' after-shutdown
+# The recovery waits for the stop only as long as the attach would.
+mutate short-recovery-stop 's/nvme_controller_disable\(controller, controller->reset_timeout_ticks\)/nvme_controller_disable(controller, controller->ready_timeout_ticks)/g' \
+    slow-stop
+# The recovery waits for the start only as long as the attach would.
+mutate short-recovery-start 's/nvme_controller_enable\(controller, controller->reset_timeout_ticks\)/nvme_controller_enable(controller, controller->ready_timeout_ticks)/' \
+    slow-start
+# A disable that failed is waited for twice.
+mutate disable-twice 's/if \(disable_error == 0\)\n(\t\t\tdisable_error = nvme_controller_disable)/if (disable_error == 0 || 1)\n$1/' hung
+# A waiter gives up when a command would.
+mutate short-waiter 's/deadline = clock_ticks\(\) \+ 3U \* \(controller->command_timeout_ticks \+ controller->reset_timeout_ticks\);/deadline = clock_ticks() + controller->command_timeout_ticks;/' \
+    patient-waiter
+# The resume waits as long as a recovery.
+mutate long-resume 's/controller->resume_timeout_ticks\)/controller->reset_timeout_ticks)/g' resume-failed
 # A clock that stands still has no bound.
 mutate no-spin-limit 's/if \(spins >= NVME_DMA_SETTLE_SPINS\)/if (spins >= NVME_DMA_SETTLE_SPINS && 0)/' stopped-clock
 # A failed recovery is tried again at once.

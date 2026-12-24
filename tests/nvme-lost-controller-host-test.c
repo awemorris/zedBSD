@@ -432,7 +432,13 @@ scenario_busy_handler(void)
 	CHECK(handler_ends == 0);
 	CHECK(master_at_end == 0);
 
-	/* The waits between the tries were slept through. */
+	/*
+	 * The waits between the tries were slept through: a try at a hung
+	 * controller lasts the recovery's bound and the next one is a command's
+	 * timeout later.
+	 */
+	CHECK(master_offs <=
+	    (ticks - dropped_at) / (TEST_COMMAND_TICKS + TEST_RESET_TICKS) + 1U);
 	expect_refused();
 	expect_patient();
 	CHECK(gone_told == 1);
