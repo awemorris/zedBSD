@@ -956,6 +956,7 @@ struct bind_host {
 	 * Declares for a document the web face of one @font-face rule a script made (css text), with a number that drops it
 	 * again (quiet: no page text names it).  0, EINVAL when the text names no face to fetch, or ENOMEM.  fonts_drop
 	 * takes that face away again, and fonts_state tells where it is (enum bind_fonts_state).
+	 * fonts_state of number 0 tells whether any face of the document, or a sheet of it that may name one, is on its way.
 	 */
 	int (*fonts_declare)(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
 	void (*fonts_drop)(void *context, struct dom_document *document, uint32_t id);

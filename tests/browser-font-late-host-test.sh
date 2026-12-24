@@ -3,6 +3,9 @@
 # after the load the script adds an @font-face rule (a style element, insertRule, an adopted sheet, a link), adds a
 # FontFace to document.fonts, or names a family the page declares but never used (font-family, a class).  Each is
 # tried with a font the server gives at once, with one it holds back for 0.6 s, and with a first source that fails.
+# Some are also read in document.fonts.ready.then right after the change (a font that is not there settles it too;
+# these pages read document.fonts.ready once while they load), and with no change of fonts the ready promise stays
+# the same one.
 # The boxes of base.ttf are 400 units wide and those of the late font 950, so that a text's width names its font:
 #   --run --async: the width a timer of the page reads 1.5 s later (the headless clock waits for the font),
 #   --run --threads: the same with the page on its own threads, as the window runs it (two of the ways),
@@ -65,20 +68,26 @@ WAYS = {
 }
 SOURCES = {"now": "url(now.ttf)", "held": "url(held.ttf)", "second": "url(none.ttf),url(now.ttf)"}
 
-def page(way, source):
+# What the page does after its change: reads the width 1.5 s later.
+LATER = 'setTimeout(function () { console.log("RES " + before + " " + w()); }, 1500);'
+# Or reads it when document.fonts.ready, asked at once, settles.
+READY = ('var p = document.fonts.ready; console.log("NOW " + document.fonts.status);\n'
+         'p.then(function () { console.log("RDY " + before + " " + w() + " " + document.fonts.status); });')
+
+def page(way, source, after=LATER, suffix="", first=""):
     rule = "@font-face{font-family:F;src:%s}" % SOURCES[source]
     sheet = source + ".css"
     with open(os.path.join(work, sheet), "w") as out:
         out.write(rule)
     css, script = (part.replace("RULE", rule).replace("SHEET", sheet).replace("SOURCES", SOURCES[source]) for part in WAYS[way])
-    name = "%s-%s.html" % (way, source)
+    name = "%s-%s%s.html" % (way, source, suffix)
     with open(os.path.join(work, name), "w") as out:
         out.write('<!DOCTYPE html><meta charset="utf-8"><title>late</title><style>@font-face{font-family:B;src:url(base.ttf)}'
                   '#t{font-size:100px;white-space:nowrap}%s</style><style>body{margin:0;background:#fff;color:#000}</style>'
-                  '<body><div><span id="t">aaaaaaaaaa</span></div><script>var t = document.getElementById("t"), before;\n'
+                  '<body><div><span id="t">aaaaaaaaaa</span></div><script>var t = document.getElementById("t"), before;%s\n'
                   'function w() { return t.getBoundingClientRect().width.toFixed(0); }\n'
                   'onload = function () { setTimeout(function () { before = w(); %s\n'
-                  'setTimeout(function () { console.log("RES " + before + " " + w()); }, 1500); }, 1000); };</script></body>' % (css, script))
+                  '%s }, 1000); };</script></body>' % (css, first, script, after))
     return name
 
 class Quiet(http.server.SimpleHTTPRequestHandler):
@@ -129,13 +138,52 @@ def check(case):
         bad += widths(name, "--threads")
     return "%s, %s font" % (way, source), bad
 
+# The width document.fonts.ready gives, right after the change: the late font's (950), or the next family's when the
+# late one is not there (400).  A font held back keeps the set loading until it comes.
+def check_ready(case):
+    way, source = case
+    name = page(way, source, READY, "-ready", "\ndocument.fonts.ready;")
+    want = "400 %d loaded" % (400 if source == "missing" else 950)
+    bad = []
+    for mode in ("--async", "--threads"):
+        text = run(name, "--run", mode)
+        found = re.search(r"RDY (\d+ \d+ \w+)", text)
+        if found is None or found.group(1) != want:
+            bad.append("%s ready %s" % (mode, found.group(1) if found else "none"))
+        if source == "held" and "NOW loading" not in text:
+            bad.append("%s status not loading" % mode)
+    return "%s, %s font, ready" % (way, source), bad
+
+# With no change of fonts (nothing changed, then only a colour) the ready promise stays the one it was.
+def check_same(mode):
+    name = "same.html"
+    with open(os.path.join(work, name), "w") as out:
+        out.write('<!DOCTYPE html><meta charset="utf-8"><title>same</title><style>@font-face{font-family:B;src:url(base.ttf)}'
+                  '#t{font-family:B}</style><body><span id="t">aaaaaaaaaa</span><script>var first = document.fonts.ready;\n'
+                  'onload = function () { setTimeout(function () { var a = first === document.fonts.ready;\n'
+                  'document.getElementById("t").style.color = "red";\n'
+                  'console.log("SAME " + a + " " + (first === document.fonts.ready) + " " + document.fonts.status); }, 1000); };'
+                  '</script></body>')
+    text = run(name, "--run", mode)
+    found = re.search(r"SAME (\w+ \w+ \w+)", text)
+    bad = []
+    if found is None or found.group(1) != "true true loaded":
+        bad.append("%s same %s" % (mode, found.group(1) if found else "none"))
+    return "no change of fonts, ready, %s" % mode, bad
+
 cases = [(way, source) for way in WAYS for source in SOURCES]
+SOURCES["missing"] = "url(none.ttf)"
+ready_cases = [(way, source) for way in ("style", "font-family", "class", "FontFace") for source in ("now", "held", "missing")]
 failed = 0
+total = 0
 with ThreadPoolExecutor(3) as pool:
-    for name, bad in pool.map(check, cases):
+    results = list(pool.map(check, cases)) + list(pool.map(check_ready, ready_cases))
+    results += list(pool.map(check_same, ("--async", "--threads")))
+    for name, bad in results:
         print("%s %s %s" % ("FAIL" if bad else "ok  ", name, "; ".join(bad)))
         failed += 1 if bad else 0
-print("%d of %d failed" % (failed, len(cases)))
+        total += 1
+print("%d of %d failed" % (failed, total))
 sys.exit(1 if failed else 0)
 PY
 status=$?

@@ -5,9 +5,9 @@
   // ---- FontFace (its source is read into an @font-face rule the native side declares) and document.fonts: load() fetches the
   // document's web faces a font names for a text (it rejects when one fails), check() tells whether they are in (native.fontsLoad),
   // and add(), delete() and clear() declare and take away the faces a script made (native.fontsDeclare, fontsDrop; fontsState
-  // tells where one is).  A face a script made is loaded under a family of its own that no page text names, then declared under
-  // its family when it is added.  The set lists the faces scripts added, not those of the sheets.  A face of the set that is on
-  // its way (loaded by its load(), or used by the page) keeps the set loading.
+  // tells where one is; its number 0 is every face of the document).  A face a script made is loaded under a family of its own
+  // that no page text names, then declared under its family when it is added.  The set lists the faces scripts added, not those
+  // of the sheets.  A face of the set that is on its way (loaded by its load(), or used by the page) keeps the set loading.
   (function () {
     var desc = typeof g.Document === 'function' ? Object.getOwnPropertyDescriptor(g.Document.prototype, 'fonts') : null;
     if (!desc || !desc.get) return;
@@ -19,6 +19,8 @@
     var SAFE_U8 = Uint8Array, IS_VIEW = ArrayBuffer.isView, BUFFER_LENGTH = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(ArrayBuffer.prototype, 'byteLength').get);
     var TYPED = REFLECT_GET_PROTOTYPE_OF(Uint8Array.prototype), SUBARRAY = UNCURRY(TYPED.subarray);
     var SET_VALUES = UNCURRY(Set.prototype.values), SET_ENTRIES = UNCURRY(Set.prototype.entries);
+    var ROOT = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(g.Document.prototype, 'documentElement').get);
+    var BOUNDS = UNCURRY(g.Element.prototype.getBoundingClientRect);
     var count = 0;
     function getter(o, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(o, name).get); }
     var VIEWS = [
@@ -420,9 +422,9 @@
         if (set && typeof set.load !== 'function') {
           // The set's loading state: the load() calls and faces not settled yet, whether one fetched a face since ready was last released,
           // and the ready promise the set shows. The first ready is released when the page is done (the native ready) and its
-          // load() calls and faces are settled; once it is, a load() that fetches a face (or a face of the set that is loaded)
-          // makes the set loading again, with a new ready released when the last of them settles. The status is "loading" until
-          // the ready is released.
+          // load() calls and faces are settled; once it is, a load() that fetches a face (or a face of the set that is loaded),
+          // or a face the layout asks for when ready is read, makes the set loading again, with a new ready released when the last
+          // of them settles. The status is "loading" until the ready is released.
           var waiting = [], pending = 0, loading = false, ready, release = null;
           ready = new SAFE_PROMISE(function (resolve) {
             release = resolve;
@@ -457,8 +459,25 @@
             if (pending === 0 && waiting === null) loaded();
           };
           faceMembers(set, doc, begin, end);
-          OBJECT_DEFINE_PROPERTY(set, 'ready', { __proto__: null, get: function () { return ready; }, enumerable: true, configurable: true });
-          OBJECT_DEFINE_PROPERTY(set, 'status', { __proto__: null, get: function () { return loading ? 'loading' : 'loaded'; }, enumerable: false, configurable: true });
+          // Whether a face a layout of the document asked for, or a sheet that may name one, is on its way.
+          var coming = function () { return fontsState(doc, 0) === 1; };
+          // Before a released ready is given again: the document is laid out as it is now (a geometry question does), so that
+          // the faces a change brought in are asked for; while one is on its way the set is loading, with a new ready.
+          var renew = function () {
+            var root;
+            if (release !== null || waiting !== null) return;
+            root = ROOT(doc);
+            if (root !== null) BOUNDS(root);
+            if (!coming()) return;
+            begin();
+            watch(function () {
+              if (coming()) return false;
+              end();
+              return true;
+            });
+          };
+          OBJECT_DEFINE_PROPERTY(set, 'ready', { __proto__: null, get: function () { renew(); return ready; }, enumerable: true, configurable: true });
+          OBJECT_DEFINE_PROPERTY(set, 'status', { __proto__: null, get: function () { return loading || coming() ? 'loading' : 'loaded'; }, enumerable: false, configurable: true });
           // Whether a load() call is settled now (its faces in, or one failed); false while one is still on its way.
           var settle = function (w) {
             var now, error, failed = false;

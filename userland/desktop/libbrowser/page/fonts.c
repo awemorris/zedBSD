@@ -463,7 +463,8 @@ page_fonts_drop(
  * Tells where the face a script declared with a number is, as an enum
  * bind_fonts_state: unasked also for a number the document has no face for,
  * and for a face whose file is in (another face's) that nothing asked for
- * and no text was looked up in.
+ * and no text was looked up in.  Number 0 is every face of the document:
+ * coming while a layout's fetch or a sheet of it is on its way, else in.
  */
 int
 page_fonts_state(
@@ -474,9 +475,24 @@ page_fonts_state(
 	struct page *page;
 	struct page_font *font;
 	size_t index;
+	int coming;
+
+	/* The page of the document. */
+	page = page_of_document(context, document);
+
+	/* Number 0: the faces a layout asked for, then the sheets that may name more (a document no window shows takes none). */
+	if (id == 0U) {
+		coming = page_fonts_loading_scope(page, document->font_scope);
+		if (!coming && document == page->document)
+			coming = page_sheets_pending(page);
+		else if (!coming && page_document_shown(page, document))
+			coming = page_sheets_frame_pending(page, document);
+		if (coming)
+			return BIND_FONTS_COMING;
+		return BIND_FONTS_IN;
+	}
 
 	/* The entry of the number, not one taken away. */
-	page = page_of_document(context, document);
 	for (index = 0; index < page->fonts.count; index++) {
 		font = *(struct page_font **)wb_vector_at(&page->fonts, index);
 		if (font->script_id != id || font->scope != document->font_scope || font->dropped)

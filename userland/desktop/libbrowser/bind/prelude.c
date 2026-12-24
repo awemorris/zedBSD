@@ -8469,7 +8469,7 @@ prelude_fonts_declare(
 	return 0;
 }
 
-/* fontsState(document, id): where the face of the document a script declared with a number is (enum bind_fonts_state). */
+/* fontsState(document, id): where the face of the document a script declared with a number is (0: any face of it), an enum bind_fonts_state. */
 static int
 prelude_fonts_state(
 	struct vm_realm *realm,
@@ -8496,8 +8496,8 @@ prelude_fonts_state(
 	if (status != 0)
 		return status;
 
-	/* Only a number a face can have. */
-	if (id >= 1.0 && id <= 4294967295.0) {
+	/* Only a number a face can have, or 0 for every face. */
+	if (id >= 0.0 && id <= 4294967295.0) {
 		state = window->host.fonts_state(window->host.context, (struct dom_document *)node, (uint32_t)id);
 		*result = vm_value_number((double)state);
 	}
