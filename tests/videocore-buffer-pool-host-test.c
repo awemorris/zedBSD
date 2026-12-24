@@ -25,7 +25,9 @@
  *   - buffer.c takes from the pool only when the allocator has no run, keeps
  *     the allocator's answer when both have none, never hands a pool run to
  *     the allocator's free, and returns a run to its source when a later step
- *     fails.
+ *     fails;
+ *   - a new buffer's run is zero to its last byte, from both sources, and no
+ *     lock is taken that was not readied.
  *
  * Build and run:
  *   sh tests/videocore-buffer-pool-host-test.sh [WORKDIR]
@@ -68,6 +70,9 @@
 
 /* The units of a 128 MiB pool. */
 #define MODEL_UNITS 2048U
+
+/* What the fake spin_init() fills a lock with. */
+#define LOCK_READY_BYTE 0x5a
 
 /* How many runs the tests keep at once. */
 #define LIVE_MAX 256U
@@ -132,6 +137,7 @@ static void test_random(void);
 static void test_limit_and_bad_gives(void);
 static void test_buffers(void);
 static void test_later_failures(void);
+static void test_zeroed(void);
 static void test_text(void);
 
 /* The kernel's account of its RAM. */
@@ -279,7 +285,7 @@ kern_logf(
 	va_end(arguments);
 }
 
-/* Readies a lock. */
+/* Readies a lock and marks it; the pool's lock is ready before the pool is published. */
 void
 spin_init(
 	struct spinlock *lock,
@@ -288,7 +294,9 @@ spin_init(
 {
 	(void)rank;
 	(void)name;
-	memset(lock, 0, sizeof(*lock));
+	if (lock == &pool.lock)
+		CHECK(atomic_load_acquire(&pool.ready) == 0U);
+	memset(lock, LOCK_READY_BYTE, sizeof(*lock));
 }
 
 /* Takes it; the test has one thread, so it only counts the depth. */
@@ -296,7 +304,8 @@ unsigned long
 spin_lock_irqsave(
 	struct spinlock *lock)
 {
-	(void)lock;
+	/* Only a lock spin_init() readied may be taken. */
+	CHECK(*(const unsigned char *)lock == LOCK_READY_BYTE);
 
 	/* The pool and a buffer share a rank, so neither is held while the other is taken. */
 	CHECK(lock_depth == 0);
@@ -326,6 +335,7 @@ main(void)
 	test_limit_and_bad_gives();
 	test_buffers();
 	test_later_failures();
+	test_zeroed();
 	test_text();
 
 	/* Succeeded: no case failed. */
@@ -723,6 +733,41 @@ test_later_failures(void)
 		CHECK(uncached_views == 0);
 		CHECK(direct_count == 0);
 		expect_state(128ULL * MIB, 0, pooled != 0 ? 1U * MIB : 0, 128ULL * MIB);
+	}
+}
+
+/*
+ * Checks that a new buffer's run is zero to its last byte and nothing past it
+ * is written, from both sources.  A pool's run is used again and again without
+ * going back to the kernel, so a byte left over would show one process what
+ * another drew.
+ */
+static void
+test_zeroed(void)
+{
+	struct bcm2711_buffer *buffer;
+	size_t rounded;
+	size_t index;
+	unsigned pooled;
+
+	/* 1 MiB and 100 bytes round up to one page more than 1 MiB. */
+	rounded = 1U * MIB + 4096U;
+	for (pooled = 0; pooled < 2U; pooled++) {
+		reset(GIB);
+		start_pool(GIB);
+		direct_error = pooled != 0 ? ENOMEM : 0;
+
+		/* The run holds other bytes before it is given out. */
+		memset(arena, 0xa5, sizeof(arena));
+		CHECK(bcm2711_buffer_create(1U * MIB + 100U, DEVICE_LIMIT, 4096, &buffer) == 0);
+		CHECK(buffer->pooled == (pooled != 0));
+		CHECK(buffer->memory.size == rounded);
+		for (index = 0; index < rounded; index++) {
+			if (arena[index] != 0)
+				FAIL("byte %zu is not zero (pooled %u)", index, pooled);
+		}
+		CHECK(arena[rounded] == 0xa5);
+		bcm2711_buffer_release(buffer);
 	}
 }
 
