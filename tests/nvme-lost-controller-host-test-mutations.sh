@@ -1,0 +1,111 @@
+#!/bin/sh
+# Mutation check of tests/nvme-lost-controller-host-test.c.
+#
+#   sh tests/nvme-lost-controller-host-test-mutations.sh [WORKDIR]
+#
+# Each mutation changes one thing in a copy of the driver; the scenarios
+# named for it must FAIL.  Prints `NAME: KILLED` or `NAME: SURVIVED` and a
+# last line with the count; exits 1 if any mutation survived or did not
+# apply.  The unmutated copy must PASS first.
+#
+# No file of the tree is changed and nothing is removed: without a WORKDIR a
+# new directory is made under build/tmp each run.  A WORKDIR given by name
+# must not exist yet.
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+mkdir -p "$ROOT/build/tmp"
+if [ $# -ge 1 ]; then
+	WORK=$1
+	mkdir "$WORK" || exit 1
+else
+	WORK=$(mktemp -d "$ROOT/build/tmp/nvme-lost-controller-mut.XXXXXX") || exit 1
+fi
+TREE=$WORK/tree
+NVME=src/drivers/pci/pci-nvme.c
+TEST=tests/nvme-lost-controller-host-test.c
+survived=0
+n=0
+
+# The copy the mutations are made in.
+mkdir -p "$TREE/src/drivers/pci" "$TREE/tests"
+cp -R "$ROOT/include" "$TREE/include"
+cp "$ROOT/$NVME" "$TREE/$NVME"
+cp "$ROOT/$TEST" "$TREE/$TEST"
+
+# run_test NAME: runs the whole test against the copy; its status is the test's.
+run_test() {
+	TREE=$TREE sh "$ROOT/tests/nvme-lost-controller-host-test.sh" "$WORK/$1" >"$WORK/$1.log" 2>&1
+}
+
+# mutate ID PERL-EXPRESSION SCENARIO...: applies the expression to the copy
+# of the driver, runs the test, and expects each SCENARIO to fail.
+mutate() {
+	id=$1
+	expr=$2
+	shift 2
+	n=$((n + 1))
+	perl -0pi -e "$expr" "$TREE/$NVME"
+	if cmp -s "$ROOT/$NVME" "$TREE/$NVME"; then
+		echo "$id: NOT APPLIED"
+		survived=$((survived + 1))
+		return
+	fi
+	run_test "$id"
+	missed=""
+	for name in "$@"; do
+		grep -q "^$name: FAIL" "$WORK/$id.log" || missed="$missed $name"
+	done
+	if grep -q "^BUILD FAILED" "$WORK/$id.log"; then
+		echo "$id: DID NOT BUILD"
+		survived=$((survived + 1))
+	elif [ -n "$missed" ]; then
+		echo "$id: SURVIVED (not failed:$missed)"
+		survived=$((survived + 1))
+	else
+		echo "$id: KILLED ($*)"
+	fi
+
+	# Puts the copy back for the next mutation.
+	cp "$ROOT/$NVME" "$TREE/$NVME"
+}
+
+if ! run_test unmutated; then
+	echo "the unmutated copy does not pass (see $WORK/unmutated.log)"
+	exit 1
+fi
+echo "unmutated: PASS"
+
+# The disk is not told as gone.
+mutate never-told 's/\n\t\tdisk_media_gone\(disk\);\n\t\}\n\}/\n\t\t(void)disk;\n\t}\n}/' \
+    hung gone gone-and-back busy-handler resume-failed
+# It is told with the lock held.
+mutate told-under-lock 's/(\n\twaitq_wake_all\(&controller->io_state_waitq\);\n)(\n\tspin_unlock_irqrestore\(&controller->command_lock, irq\);\n\n\t\/\* Tells it once)/$1\tif (first)\n\t\tdisk_media_gone(disk);\n$2/' \
+    hung gone resume-failed
+# It is told only after the request has ended.
+mutate told-late 's/\n\t\tdisk_media_gone\(disk\);\n\t\}\n\}/\n\t\t(void)disk;\n\t}\n}/; s/(\n\tbio_complete\(bio, [^;]*;\n)/$1\tif (controller->quarantined)\n\t\tdisk_media_gone(disk);\n/' \
+    hung
+# It is told after a recovery that worked.
+mutate told-after-recovery 's/(\tkern_logf\("nvme: I\/O queue recovered)/\tdisk_media_gone(controller->namespace_disk);\n$1/' \
+    one-timeout
+# It is told and logged at every try.
+mutate told-again 's/\n\tif \(first\) \{/\n\tif (first || 1) {/' gone gone-and-back busy-handler
+# The probe does not look for a quarantine that came first.
+mutate probe-blind 's/\n\tif \(quarantined\)\n/\n\tif (quarantined && 0)\n/' unpublished
+# The bus master off is no proof while the controller stays ready.
+mutate disable-needed 's/\(void\)nvme_controller_disable\(controller\);\n\t\tmaster_error = nvme_bus_master_disable\(controller\);/master_error = nvme_bus_master_disable(controller);\n\t\tif (nvme_controller_disable(controller) != 0)\n\t\t\tmaster_error = EIO;/' \
+    hung busy-handler
+# The bus master need not read back as off.
+mutate master-unproven 's/if \(master_error == 0 && drain_error == 0\)/if ((master_error == 0 || 1) && drain_error == 0)/' gone gone-and-back
+# The interrupt handler need not have ended.
+mutate handler-unproven 's/if \(master_error == 0 && drain_error == 0\)/if (master_error == 0 && (drain_error == 0 || 1))/' busy-handler
+# A failed recovery is tried again at once.
+mutate no-patience 's/now >= controller->io_recovery_retry &&\n\t\t    //' gone busy-handler
+# It is never tried again.
+mutate no-second-try 's/controller->io_recovery_retry = retry;/controller->io_recovery_retry = retry + UINT32_MAX;/' \
+    gone gone-and-back busy-handler
+
+echo "$((n - survived)) of $n mutations killed"
+if [ "$survived" -ne 0 ]; then
+	exit 1
+fi
