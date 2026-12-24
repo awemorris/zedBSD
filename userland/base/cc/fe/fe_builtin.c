@@ -2660,8 +2660,10 @@ read_target_words(
 	size_t length;
 	size_t word_length;
 
-	/* A target without the choice has no such word. */
+	/* A target without the choice has no such word.  riscv64 has none: its -mgeneral-regs-only is for a whole unit. */
 	if ((ctx->target->allowed_features & ZC_FEAT_GENERAL_REGS_ONLY) == 0)
+		return;
+	if (ctx->target->arch == ZC_ARCH_RISCV64)
 		return;
 
 	/* Looks at each word between the commas. */

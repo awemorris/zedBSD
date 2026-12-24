@@ -621,6 +621,7 @@ static int svg_parse_color(const char *text, uint32_t *color, int *none, int *cu
 static void svg_style_apply(struct svg_style *style, struct dom_document *document, const char *name, const char *value);
 static void svg_style_read(const struct dom_element *element, struct svg_style *style, int *hidden, int root);
 static int svg_root_skips(const char *name);
+static void svg_style_clip(const struct svg_run *run, struct svg_style *style);
 static void svg_family_parse(const char *value, int *monospace);
 static int svg_word_is(const uint16_t *units, size_t length, const char *word);
 static void svg_baseline_parse(const char *value, int alignment, enum svg_baseline *baseline);
@@ -650,7 +651,7 @@ static int svg_mask_boxed(const struct dom_element *mask, const char *name, int 
 static float svg_mask_fraction(const struct dom_element *mask, const char *name, float fallback);
 static int svg_mask_region(const struct dom_element *mask, const struct dom_element *element, float font_size, float region[4]);
 static void svg_mask_region_in(const struct dom_element *mask, const float box[4], float font_size, float region[4]);
-static void svg_mask_cover(const struct dom_element *element, const struct svg_matrix *matrix, const float *region, struct svg_canvas *mask);
+static void svg_mask_cover(const struct dom_element *element, const struct svg_matrix *matrix, const float *region, int mode, struct svg_canvas *mask);
 static int svg_shape_point(struct svg_shape *shape, const struct svg_matrix *matrix, float x, float y, int flags);
 static int svg_shape_path(struct svg_shape *shape, const struct svg_matrix *matrix, const char *text);
 static int svg_shape_arc(struct svg_shape *shape, const struct svg_matrix *matrix, float x0, float y0, float rx, float ry, float rotation, int large, int sweep, float x1, float y1);
@@ -1554,6 +1555,7 @@ svg_walk(
 		}
 		if (hidden)
 			continue;
+		svg_style_clip(canvas->run, &style);
 
 		/* Its transform, composed after the parent's. */
 		matrix = *parent;
@@ -2634,6 +2636,8 @@ svg_text_children(
 			svg_css_apply(&own, inner->node.document, computed, &hidden);
 		if (hidden)
 			continue;
+		svg_style_clip(text->canvas->run, &own);
+
 		/* A dominant-baseline of auto inside a text is the baseline of the element it is in. */
 		if (own.baseline == SVG_BASELINE_AUTO)
 			own.baseline = style->baseline;
@@ -4919,6 +4923,32 @@ svg_style_apply(
 		else if (strncmp(value, "hidden", 6) == 0 || strncmp(value, "collapse", 8) == 0)
 			style->invisible = 1;
 	}
+}
+
+/*
+ * Gives an element of a clip path's content the paints of its bare geometry:
+ * the clip is the area of its fill, whatever its fill, stroke and opacity
+ * are (CSS Masking 1 "The clipPath element"), so that a shape with fill="none"
+ * clips as a painted one does.  Whether it is displayed and visible still
+ * counts.  An element elsewhere, a mask's content too, keeps its paints.
+ */
+static void
+svg_style_clip(
+	const struct svg_run *run,
+	struct svg_style *style)
+{
+	/* Leaves what is not drawn for a clip path as it is. */
+	if (run->clip_count <= run->mask_count)
+		return;
+
+	/* The whole area of the fill, opaque, and no stroke around it. */
+	style->fill = 0xffffffffU;
+	style->fill_none = 0;
+	style->fill_current = 0;
+	style->fill_ref[0] = '\0';
+	style->fill_opacity = 1.0f;
+	style->opacity = 1.0f;
+	style->stroke_none = 1;
 }
 
 /* Reads one length of a dash pattern: a number with a unit, or a percentage (of the viewport's normalized diagonal); 0 when there is none. */
@@ -9285,7 +9315,7 @@ page_svg_mask(
 
 	/* What was drawn becomes the coverage. */
 	if (error == 0)
-		svg_mask_cover(mask, &matrix, region, &canvas);
+		svg_mask_cover(mask, &matrix, region, place->mode, &canvas);
 	if (error == 0)
 		error = img_bitmap_create(bitmap, width, height);
 	if (error == 0) {
@@ -9611,7 +9641,7 @@ svg_draw_clipped(
 
 	/* A mask's content becomes its coverage. */
 	if (error == 0 && masks)
-		svg_mask_cover(clip, matrix, covered, &mask);
+		svg_mask_cover(clip, matrix, covered, CSS_MASK_MATCH, &mask);
 	if (error == 0)
 		error = canvas->sink->join(canvas, &layer, &mask, opacity);
 	canvas->sink->drop(&layer);
@@ -9784,14 +9814,16 @@ svg_mask_region_in(
 }
 
 /*
- * Turns the content drawn for a mask into its coverage: the alpha takes the color's luminance (mask-type alpha keeps
- * it), and nothing is covered outside the region (NULL: no region), a rectangle of the user space matrix maps.
+ * Turns the content drawn for a mask into its coverage: the alpha takes the color's luminance, or keeps the alpha, as
+ * mode says (enum css_mask_mode; CSS_MASK_MATCH: as the element's mask-type says, alpha keeping it), and nothing is
+ * covered outside the region (NULL: no region), a rectangle of the user space matrix maps.
  */
 static void
 svg_mask_cover(
 	const struct dom_element *element,
 	const struct svg_matrix *matrix,
 	const float *region,
+	int mode,
 	struct svg_canvas *mask)
 {
 	struct wb_buffer buffer;
@@ -9812,21 +9844,25 @@ svg_mask_cover(
 	if (mask->pixels == NULL)
 		return;
 
-	/* mask-type, in the style attribute or as the attribute. */
-	wb_buffer_init(&buffer);
-	text = svg_style_declaration(element, "mask-type", &buffer);
-	if (text == NULL)
-		text = svg_attribute(element, "mask-type", &buffer);
+	/* The mask-mode of the layer that names the element, else its mask-type, in the style attribute or as the attribute. */
 	alpha = 0;
-	if (text != NULL) {
-		/* The value follows the colon, after any spaces. */
-		while (*text == ' ')
-			text++;
-		other = strncmp(text, "alpha", 5);
-		if (other == 0)
-			alpha = 1;
+	if (mode == CSS_MASK_ALPHA) {
+		alpha = 1;
+	} else if (mode == CSS_MASK_MATCH) {
+		wb_buffer_init(&buffer);
+		text = svg_style_declaration(element, "mask-type", &buffer);
+		if (text == NULL)
+			text = svg_attribute(element, "mask-type", &buffer);
+		if (text != NULL) {
+			/* The value follows the colon, after any spaces. */
+			while (*text == ' ')
+				text++;
+			other = strncmp(text, "alpha", 5);
+			if (other == 0)
+				alpha = 1;
+		}
+		wb_buffer_release(&buffer);
 	}
-	wb_buffer_release(&buffer);
 
 	/* A transform that flattens the picture drew nothing, so it needs no region. */
 	if (region != NULL) {
@@ -9990,6 +10026,7 @@ svg_draw_use(
 		svg_css_apply(&own, target->node.document, computed, &hidden);
 		own.opacity = computed->opacity;
 	}
+	svg_style_clip(canvas->run, &own);
 	placed = moved;
 	if (svg_transform_of(target, computed, own.font_size, &local))
 		svg_matrix_multiply(&placed, &moved, &local);

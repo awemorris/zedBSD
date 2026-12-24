@@ -2,7 +2,7 @@
  * zedBSD
  * Copyright (C) 2026 Awe Morris
  *
- * SPDX-License-Identifier: Zlib
+ * SPDX-License-Identifier: Zlib AND FTL
  */
 
 /*
@@ -19,7 +19,8 @@
  * how accented letters are made.  It is flattened by the same walk as the
  * vector outlines (contour.c), which bounds the nesting so that a font
  * cannot ask this to recurse forever.  A CFF face's glyphs (cff.c) come
- * through the same walk, already as quadratic curves.
+ * through the same walk, already as quadratic curves, and so do a varied
+ * face's glyphs (variation.c), whose points the walk moves.
  */
 
 #include "internal.h"
@@ -166,6 +167,7 @@ truetype_advance(
 {
 	unsigned index;
 	int units;
+	int error;
 
 	/* Refuses a font with no advance widths at all. */
 	if (face->hmetric_count == 0)
@@ -180,8 +182,13 @@ truetype_advance(
 	if ((uint32_t)index * 4U + 2U > face->hmtx_size)
 		return EINVAL;
 
-	/* Succeeded: the advance in font units, rounded up to pixels. */
+	/* The advance in font units, moved to the face's instance when it has one (variation.c). */
 	units = (int)truetype_u16(face->hmtx + (size_t)index * 4U);
+	error = truetype_vary_advance(face, glyph, &units);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the advance, rounded up to pixels. */
 	*advance = truetype_scale_up(face, units);
 	return 0;
 }
@@ -208,8 +215,8 @@ truetype_outline_load(
 	int contours;
 	int error;
 
-	/* A CFF face's glyph is read as points in design units, then traced as a composite's are. */
-	if (face->cff != NULL) {
+	/* A CFF face's glyph, or a varied one, is read as points in design units, then traced as a composite's are. */
+	if (face->cff != NULL || face->variation != NULL) {
 		error = load_composite(face, glyph, outline, depth);
 		if (error != 0)
 			return error;
@@ -310,6 +317,10 @@ truetype_outline_bounds(
  * outline's turning: TrueType's outer contours run clockwise (y up), but a
  * font whose contours run the other way is widened outward too.  The curves
  * are already segments here, so the widening is exact for what is drawn.
+ *
+ * Procedure referenced: FreeType 2.13.3 src/base/ftoutln.c
+ * (FT_Outline_EmboldenXY), Copyright (C) 1996-2024 by David Turner, Robert
+ * Wilhelm, and Werner Lemberg, under the FreeType Project LICENSE (FTL.TXT).
  *
  * Returns 0, or ENOMEM when the scratch for the vertices cannot be had.
  */
@@ -850,7 +861,8 @@ trace_contour(
 
 /*
  * Reads a composite glyph (other glyphs placed by offsets or by matching
- * points, each with its scale or matrix), or a CFF face's glyph.
+ * points, each with its scale or matrix), a CFF face's glyph or a varied
+ * face's one.
  *
  * The components are flattened in design units the way truetype_glyph_outline()
  * flattens them (contour.c), so that the two paths agree, and the result is
@@ -937,11 +949,15 @@ emit_quadratic(
 
 	/* How far the control point sits from the chord's middle, which decides the segments. */
 	deviation = fabsf(control.x - (start.x + end.x) * 0.5f) + fabsf(control.y - (start.y + end.y) * 0.5f);
-	steps = (unsigned)(deviation * 0.5f) + 2U;
 
-	/* A curve is never worth more than sixteen segments. */
-	if (steps > 16U)
-		steps = 16U;
+	/*
+	 * A curve is never worth more than sixteen segments.  The distance is
+	 * compared before it becomes an integer: a damaged font's scales can
+	 * make one past what an unsigned holds.
+	 */
+	steps = 16U;
+	if (deviation < 28.0f)
+		steps = (unsigned)(deviation * 0.5f) + 2U;
 
 	/* Adds the end of each segment along the curve. */
 	for (step = 1; step <= steps; step++) {

@@ -572,3 +572,7 @@ including features that run only on project hardware. What runs on
 open hardware PCs, Raspberry Pi, and the other public targets stays
 free for anyone to use while conformance work, including a future UNIX
 certification, continues.
+
+This software is based in part on the work of the Independent JPEG Group.
+The terms are in
+[userland/desktop/libjpeg/README.ijg](userland/desktop/libjpeg/README.ijg).

@@ -7,7 +7,10 @@
 
 /*
  * Function: the constructor (a function made from source text in the
- * global scope) and Function.prototype's call, apply, bind and toString.
+ * global scope) and Function.prototype's call, apply, bind and toString;
+ * and the same constructor for the other kinds of functions, which only
+ * those functions' prototypes lead to (GeneratorFunction, AsyncFunction
+ * and AsyncGeneratorFunction).
  *
  * A bound function is a native function whose data is an internal array:
  * its target, the bound this and the bound arguments.  toString gives a
@@ -26,6 +29,11 @@
 #define FUNCTION_BOUND_TARGET	0U
 #define FUNCTION_BOUND_THIS	1U
 #define FUNCTION_BOUND_ARGS	2U
+
+/* The kinds of functions made from source text (a constructor's data is its kind): the names, the starts of their sources and what they inherit from. */
+static const char *const function_kind_names[] = { "Function", "GeneratorFunction", "AsyncFunction", "AsyncGeneratorFunction" };
+static const char *const function_kind_starts[] = { "(function", "(function*", "(async function", "(async function*" };
+static const unsigned function_kind_prototypes[] = { 0, VM_INTRINSIC_GENERATOR_FUNCTION_PROTOTYPE, VM_INTRINSIC_ASYNC_FUNCTION_PROTOTYPE, VM_INTRINSIC_ASYNC_GENERATOR_FUNCTION_PROTOTYPE };
 
 /* The portion of an apply argument buffer already published by getters. */
 struct function_apply_args {
@@ -58,10 +66,13 @@ js_builtin_install_function(
 {
 	struct vm_function *constructor;
 	struct vm_function *has_instance;
+	struct vm_function *other;
 	struct vm_object *prototype;
+	struct vm_object *other_prototype;
 	struct vm_accessor *accessor;
 	struct vm_cell *temporary;
 	vm_value thrower;
+	int kind;
 	int error;
 
 	/* The constructor over the realm's Function.prototype (called or constructed alike). */
@@ -69,6 +80,7 @@ js_builtin_install_function(
 	error = js_builtin_constructor(realm, "Function", 1, function_call_constructor, function_call_constructor, prototype, &constructor);
 	if (error != 0)
 		return error;
+	constructor->data = vm_value_int32(0);
 
 	/* The prototype's methods. */
 	error = js_builtin_method(realm, prototype, "apply", 2, function_apply);
@@ -116,6 +128,26 @@ js_builtin_install_function(
 		goto cleanup;
 	error = js_builtin_value(realm, prototype, "arguments", vm_value_cell(accessor), VM_PROPERTY_ACCESSOR | VM_PROPERTY_CONFIGURABLE);
 
+	/* The other kinds' prototypes, and their constructors, which inherit from Function and are not globals. */
+	for (kind = 1; error == 0 && kind < 4; kind++) {
+		other_prototype = vm_object_create(realm->heap, prototype);
+		if (other_prototype == NULL) {
+			error = ENOMEM;
+			goto cleanup;
+		}
+		realm->intrinsics[function_kind_prototypes[kind]] = other_prototype;
+		error = js_builtin_function(realm, function_kind_names[kind], 1, function_call_constructor, function_call_constructor, &other);
+		if (error != 0)
+			goto cleanup;
+		temporary = &other->object.cell;
+		other->data = vm_value_int32(kind);
+		other->object.prototype = &constructor->object;
+		vm_heap_barrier(realm->heap, &other->object.cell, &constructor->object.cell);
+		error = js_builtin_value(realm, &other->object, "prototype", vm_value_cell(other_prototype), 0);
+		if (error == 0)
+			error = js_builtin_value(realm, other_prototype, "constructor", vm_value_cell(other), VM_PROPERTY_CONFIGURABLE);
+	}
+
 cleanup:
 	/* Publication has transferred ownership, or an error ends this attempt. */
 	vm_heap_remove_root(realm->heap, &temporary);
@@ -143,7 +175,7 @@ function_apply_args_trace(
 		vm_heap_mark_value(heap, held->values[index]);
 }
 
-/* Function(p1, ..., pn, body): a function made from the parameters and the body, in the global scope. */
+/* Function(p1, ..., pn, body): a function of the constructor's kind made from the parameters and the body, in the global scope. */
 static int
 function_call_constructor(
 	struct vm_realm *realm,
@@ -160,9 +192,11 @@ function_call_constructor(
 
 	UNUSED_PARAMETER(this_value);
 
-	/* The source: (function anonymous(p1,...,pn\n) {\nbody\n}). */
+	/* The source: (function anonymous(p1,...,pn\n) {\nbody\n}), with async and * by the kind. */
 	wb_units_init(&source);
-	status = function_append_text(&source, "(function anonymous(");
+	status = function_append_text(&source, function_kind_starts[vm_value_as_int32(js_builtin_callee(realm)->data)]);
+	if (status == 0)
+		status = function_append_text(&source, " anonymous(");
 	if (status != 0)
 		goto cleanup;
 	for (index = 0; index + 1U < count; index++) {

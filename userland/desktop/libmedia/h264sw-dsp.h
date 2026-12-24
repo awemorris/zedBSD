@@ -13,15 +13,16 @@
  *
  * The decoder chooses a table once and keeps it in the picture, so there
  * is no global state.  The callers of the table's entries are the C code
- * around them (h264sw-interp.c, h264sw-weight.c): it clamps the reference
- * positions outside the picture, checks the ranges of the factors and
- * handles a destination that is also a source, and hands an entry only
- * what the contract below allows.
+ * around them (h264sw-interp.c, h264sw-weight.c, h264sw-deblock.c): it
+ * clamps the reference positions outside the picture, checks the ranges of
+ * the factors, handles a destination that is also a source and derives the
+ * edges of the deblocking filter, and hands an entry only what the
+ * contract below allows.
  *
  * The contract of every entry:
  *
- *   - The destination (out, dst, the two planes of a chroma edge) does
- *     not overlap any input.
+ *   - The destination (out, dst) does not overlap any input; an edge entry
+ *     filters in place, and the two planes of a chroma edge do not overlap.
  *   - A luma block is 4, 8 or 16 samples wide and 4, 8 or 16 high; a
  *     chroma block 2, 4 or 8 wide and high.  A weighted or averaged
  *     block, luma or chroma, is 2, 4, 8 or 16 wide and high.  Blocks of
@@ -38,9 +39,17 @@
  *   - The levels of residual4x4 and residual8x8 are in scan order, every
  *     value of the scale table is within -65535 to 65535, qp is 0 to 51,
  *     and a NULL coeffs means a block with only its DC (residual4x4 only).
+ *   - An edge entry takes an edge with every field filled; normal and
+ *     strong are 1 exactly when a line has that mode, and an edge with no
+ *     such line changes nothing.  q0 is the first q0 sample, and the
+ *     samples of every line of the edge are inside the plane: p3 to q3 for
+ *     luma_edge_across, p2 to q2 (p3 to q3 when strong) for
+ *     luma_edge_down, p1 to q1 of both planes for the chroma entries.  An
+ *     entry reads no other sample, and changes p2 to q2 of a luma edge and
+ *     p0 and q0 of a chroma edge only.
  *
- * residual4x4, residual8x8 and the four edge entries are NULL in every
- * table so far: no code uses them yet.
+ * residual4x4 and residual8x8 are NULL in every table so far: no code uses
+ * them yet.
  */
 
 #ifndef LIBMEDIA_H264SW_DSP_H

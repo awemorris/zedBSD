@@ -364,7 +364,8 @@ media_element_play(
 }
 
 /*
- * Runs the pause steps of an element: pause() and the controls' button.
+ * Runs pause() and the controls' button: an element with nothing loaded
+ * begins the choice of a resource, then the pause steps run.
  */
 void
 media_element_pause(
@@ -374,6 +375,18 @@ media_element_pause(
 	if (media->network_state == BIND_MEDIA_NETWORK_EMPTY)
 		media_element_select_begin(media);
 
+	/* The pause steps. */
+	media_element_pause_steps(media);
+}
+
+/*
+ * Runs the pause steps of an element (HTML's internal pause steps): those
+ * of pause(), and of an element that left the document.
+ */
+void
+media_element_pause_steps(
+	struct page_media *media)
+{
 	/* No autoplay after this. */
 	media->autoplaying = 0;
 

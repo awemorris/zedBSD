@@ -296,6 +296,7 @@ static int gpu_shelf(struct paint_gpu *gpu, uint32_t width, uint32_t height, uin
 static struct paint_gpu_slot *gpu_slot(struct paint_gpu *gpu, const uint8_t *bitmap);
 static int gpu_slots_grow(struct paint_gpu *gpu);
 static uint32_t gpu_step(float across, float down);
+static uint32_t gpu_texture_step(const struct paint_gpu *gpu, const struct paint_item *item, const int *rect, float across, float down);
 static int gpu_image_stepped(const struct paint_gpu *gpu, const struct img_bitmap *image);
 static void gpu_whole_part(const struct paint_gpu *gpu, const struct img_bitmap *image, uint32_t step, struct paint_gpu_image *part);
 static uint32_t gpu_middle(uint32_t first, uint32_t step, uint32_t end);
@@ -488,7 +489,7 @@ gpu_prepare(
 	layer_frame_end(gpu);
 	layer_frame_begin(gpu);
 	canvas_frame_begin(gpu);
-	texture_frame_begin(gpu);
+	texture_frame_begin(gpu, extent);
 
 	/* The backdrops the last frame staged are the ones a backdrop of this frame may be kept after. */
 	memcpy(gpu->backdrop_seen, gpu->backdrop_now, sizeof(gpu->backdrop_now));
@@ -766,7 +767,7 @@ struct gpu_prefetch_clips {
  * serial each time), and only those whose rectangle, cut to the clips round
  * it, is in the screen and the target's width.  What a frame makes is held to
  * GPU_PREFETCH_BYTES (GPU_PREFETCH_BYTES_SMALL on a small device), counting
- * what the frame drew and made already; an image that would pass it waits for
+ * what the frame drew and made already (the bytes of a shrunk texture); an image that would pass it waits for
  * a later frame, unless it is the first the frame makes, so that a large image
  * is made too.
  */
@@ -788,10 +789,16 @@ gpu_prefetch_textures(
 	float first;
 	float last;
 	float value;
+	float across;
+	float down;
+	float shown_width;
+	float shown_height;
 	size_t index;
 	size_t limit;
 	size_t span;
 	size_t end;
+	uint32_t step;
+	int rect[4];
 	int pass;
 
 	/*
@@ -930,11 +937,30 @@ gpu_prefetch_textures(
 			if (last <= first)
 				continue;
 
-			/* The first pass keeps the textures the images have, the second makes the others. */
-			if (pass == 0)
+			/* The first pass keeps the textures the images have. */
+			if (pass == 0) {
 				texture_touch(gpu, item->image);
-			else
-				texture_prefetch(gpu, item->image, limit);
+				continue;
+			}
+
+			/* The second makes the others, of the texels the item shows at its size. */
+			rect[0] = 0;
+			rect[1] = 0;
+			rect[2] = item->image->width;
+			rect[3] = item->image->height;
+			if (paint_item_texels(item)) {
+				rect[0] = item->texel_x;
+				rect[1] = item->texel_y;
+				rect[2] = item->texel_x + item->texel_width;
+				rect[3] = item->texel_y + item->texel_height;
+			}
+			shown_width = floorf(layout_to_px(item->x + item->width) + 0.5f) - floorf(layout_to_px(item->x) + 0.5f);
+			shown_height = floorf(layout_to_px(item->y - scroll->scroll_y + item->height) + 0.5f) - floorf(layout_to_px(item->y - scroll->scroll_y) + 0.5f);
+			across = shown_width > 0.0f ? (float)(rect[2] - rect[0]) / shown_width : 0.0f;
+			down = shown_height > 0.0f ? (float)(rect[3] - rect[1]) / shown_height : 0.0f;
+			step = gpu_texture_step(gpu, item, rect, across, down);
+			if (step != 0U)
+				texture_prefetch(gpu, item->image, rect, step, limit);
 		}
 	}
 }
@@ -3906,6 +3932,7 @@ gpu_replay(
 	int cached;
 	int pixels;
 	int drawn;
+	int held;
 
 	/* The same lineage at the same scroll, extent and atlas. */
 	wb_vector_clear(&gpu->replay_dirty);
@@ -3932,13 +3959,17 @@ gpu_replay(
 			goto refused;
 	}
 
-	/* The textures of its images, each still the one drawn (a live picture that changed takes its own below). */
+	/* The textures of its images, each still the one the command draws (a live picture that changed takes its own below). */
 	for (index = 0; index < gpu->replay_images.count; index++) {
 		entry = wb_vector_at(&gpu->replay_images, index);
 		if (entry->command == GPU_REPLAY_NONE)
 			continue;
 		item = wb_vector_at(&list->items, entry->index);
-		if (item->image->serial == entry->serial && !texture_touch(gpu, item->image))
+		if (item->image->serial != entry->serial)
+			continue;
+		command = wb_vector_at(&gpu->commands, entry->command);
+		held = texture_touch_drawn(gpu, command->texture, entry->serial);
+		if (!held)
 			goto refused;
 	}
 
@@ -4249,14 +4280,22 @@ gpu_group_held(
 	const struct paint_gpu_image *known;
 	struct paint_gpu_image whole;
 	size_t index;
+	int rect[4];
 	int stepped;
 	int wanted;
 	int held;
 
-	/* One large enough for a texture of its own is held when that texture is (which is then marked as the frame's); without it, staging would copy the pixels. */
-	wanted = texture_wanted(gpu, image);
+	/*
+	 * One large enough for a texture of its own (the picture is shown at a texel a pixel) is held when that texture,
+	 * with every texel of it, is (which is then marked as the frame's); without it, staging would copy the pixels.
+	 */
+	rect[0] = 0;
+	rect[1] = 0;
+	rect[2] = image->width;
+	rect[3] = image->height;
+	wanted = texture_wanted(gpu, image, rect, 1U);
 	if (wanted) {
-		held = texture_touch(gpu, image);
+		held = texture_held(gpu, image);
 		return held;
 	}
 
@@ -5253,9 +5292,10 @@ gpu_stage_image(
 }
 
 /*
- * Makes the instance of an image item (a large image without a texture of its
- * own is placed in the atlas as every step-th texel of it, or of the part it
- * shows): GPU_IMAGE_NONE when it draws nothing (or does not fit the atlas),
+ * Makes the instance of an image item (an image shown smaller than it is is
+ * drawn from a texture of the shown texels at fewer texels, a large image
+ * without a texture of its own is placed in the atlas as every step-th texel of
+ * it, or of the part it shows): GPU_IMAGE_NONE when it draws nothing (or does not fit the atlas),
  * GPU_IMAGE_ATLAS when it reads the atlas (or, when even the coarsest staging
  * has no room for it, is a rectangle of its middle color), GPU_IMAGE_TEXTURE
  * when it reads the texture at *texture.
@@ -5279,6 +5319,9 @@ gpu_image_instance(
 	uint32_t texel_y;
 	uint32_t texture_width;
 	uint32_t texture_height;
+	uint32_t step;
+	uint32_t held;
+	int rect[4];
 	int texel_width;
 	int texel_height;
 	int stepped;
@@ -5372,10 +5415,18 @@ gpu_image_instance(
 
 	/* A canvas's picture or a large image is drawn from a texture of its own: the shader reads the rectangle of texels from its first, in a texture of the size it is told. */
 	textured = taken;
+	held = 1U;
 	if (!textured) {
-		wanted = texture_wanted(gpu, item->image);
+		rect[0] = (int)texel_x;
+		rect[1] = (int)texel_y;
+		rect[2] = (int)texel_x + texel_width;
+		rect[3] = (int)texel_y + texel_height;
+		step = gpu_texture_step(gpu, item, rect, instance.source[2], instance.source[3]);
+		wanted = 0;
+		if (step != 0U)
+			wanted = texture_wanted(gpu, item->image, rect, step);
 		if (wanted)
-			textured = texture_take(gpu, item->image, texture);
+			textured = texture_take(gpu, item->image, rect, step, item->nearest, texture, &held);
 	}
 	if (textured) {
 		texture_size(gpu, *texture, &texture_width, &texture_height);
@@ -5383,6 +5434,16 @@ gpu_image_instance(
 		instance.atlas[1] = (float)texel_y;
 		instance.texels[2] = (float)texture_width;
 		instance.texels[3] = (float)texture_height;
+
+		/* A shrunk copy starts at the shown texels' first and holds one texel for every held of them on a side. */
+		if (held > 1U) {
+			instance.atlas[0] = 0.0f;
+			instance.atlas[1] = 0.0f;
+			instance.source[2] /= (float)held;
+			instance.source[3] /= (float)held;
+			instance.texels[0] = (float)(((uint32_t)texel_width + held - 1U) / held);
+			instance.texels[1] = (float)(((uint32_t)texel_height + held - 1U) / held);
+		}
 		gpu_image_finish(&instance, item, clip);
 		*out = instance;
 		return GPU_IMAGE_TEXTURE;
@@ -5562,6 +5623,48 @@ gpu_step(
 	step = 1U;
 	while (step < GPU_STEP_MAX && (float)(step * 2U) <= texels)
 		step *= 2U;
+
+	/* Succeeded: the step. */
+	return step;
+}
+
+/*
+ * The step of the texture of its own an image item shown with across and down
+ * texels to a pixel is drawn from, rect being the texels it shows: the same as
+ * in the atlas, but 1 for a picture drawn again that fits whole, and finer
+ * while the copy would have too few texels for a texture to be made of it (the
+ * atlas would take every step-th texel rather than a mean).  0 for a pixelated
+ * picture shown smaller, which is not averaged and takes every step-th texel
+ * in the atlas.
+ */
+static uint32_t
+gpu_texture_step(
+	const struct paint_gpu *gpu,
+	const struct paint_item *item,
+	const int *rect,
+	float across,
+	float down)
+{
+	uint64_t texels;
+	uint32_t width;
+	uint32_t height;
+	uint32_t step;
+
+	/* A texel for each pixel at least. */
+	step = gpu_step(across, down);
+	step = texture_step(gpu, item->image, step);
+	if (item->nearest && step > 1U)
+		return 0U;
+
+	/* Finer while the copy of the shown texels would be too small for a texture. */
+	width = (uint32_t)(rect[2] - rect[0]);
+	height = (uint32_t)(rect[3] - rect[1]);
+	while (step > 1U) {
+		texels = (uint64_t)((width + step - 1U) / step) * (uint64_t)((height + step - 1U) / step);
+		if (texels >= PAINT_GPU_TEXTURE_TEXELS_MIN)
+			break;
+		step /= 2U;
+	}
 
 	/* Succeeded: the step. */
 	return step;

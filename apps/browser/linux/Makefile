@@ -120,6 +120,10 @@ $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansCanadianAb
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSerifTibetan-OFL.txt,userland/desktop/fonts/noto-serif-tibetan/LICENSE.txt))
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/noto-color-emoji/OFL-1.1.txt,userland/desktop/fonts/noto-color-emoji/LICENSE.txt))
 
+# The license and the patent grant of Google's libwebp, whose values and steps the WebP decoder follows.
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/libwebp/libwebp-COPYING,userland/desktop/libwebp/libwebp-COPYING))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/libwebp/libwebp-PATENTS,userland/desktop/libwebp/libwebp-PATENTS))
+
 # The list of libkeiland's own files, to see which the layer leaves out.
 include userland/desktop/libkeiland/sources.mk
 
@@ -195,6 +199,10 @@ MIKUSCAPE_LINUX_FONT_LICENSES := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/lice
 	NotoSansSymbols-OFL.txt NotoSansMath-OFL.txt NotoSans-OFL.txt NotoSansYi-OFL.txt \
 	NotoSansKannada-OFL.txt NotoSansCanadianAboriginal-OFL.txt NotoSerifTibetan-OFL.txt) \
 	$(MIKUSCAPE_LINUX_BUILD)/share/licenses/noto-color-emoji/OFL-1.1.txt
+MIKUSCAPE_LINUX_CODE_LICENSES := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/licenses/, \
+	libjpeg/README.ijg libjpeg/LICENSE.md libjpeg/NOTICE \
+	libwebp/libwebp-COPYING libwebp/libwebp-PATENTS \
+	libtruetype/FTL.TXT libtruetype/NOTICE)
 
 .PHONY: all keiland browser keiland-objects flags print-keiland-excluded print-browser-excluded clean
 
@@ -206,7 +214,7 @@ keiland: $(MIKUSCAPE_LINUX_BUILD)/lib/libkeiland.so $(MIKUSCAPE_LINUX_BUILD)/bin
 browser: $(MIKUSCAPE_LINUX_BUILD)/lib/libbrowser.so $(MIKUSCAPE_LINUX_BUILD)/bin/browser \
 	$(MIKUSCAPE_LINUX_BUILD)/libexec/keiland-pdf \
 	$(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/browser/,start.html about.html text.html) $(MIKUSCAPE_LINUX_FONTS) \
-	$(MIKUSCAPE_LINUX_FONT_LICENSES)
+	$(MIKUSCAPE_LINUX_FONT_LICENSES) $(MIKUSCAPE_LINUX_CODE_LICENSES)
 
 # The objects of the layer's files but the stubs, which the generator makes the stubs from.
 keiland-objects: $(LIBKEILAND_LINUX_OBJECTS)

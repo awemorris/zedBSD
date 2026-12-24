@@ -66,6 +66,13 @@
  *   x         runs that handler as exit() does before it asks the loader for
  *             the destructors; "exited"
  *   w         a thread releases every hold and ends; "ended"
+ *   tNNAME    a thread that called the get() of the Nth object opened, and so
+ *             has a block of its thread-local storage, has ended and is freed.
+ *             As soon as the loader's lock is free with the thread off its
+ *             list, that object is closed and NAME opened, as another thread
+ *             may do then.  Writes "whole" when all of the block and nothing
+ *             else was unmapped, "part" or "more" when not, and "other" when
+ *             NAME did not take over the module number
  *
  * A constructor or destructor of some objects calls hook(), which opens a
  * library by name and closes it; "+" is written when both worked, "?" when one
@@ -140,6 +147,7 @@
 #define HOST_SYS_ARCH_PRCTL	158
 #define HOST_SYS_GETTID		186
 #define HOST_SYS_FUTEX		202
+#define HOST_SYS_GETCWD		79
 #define HOST_SYS_RENAME		82
 #define HOST_SYS_EXIT_GROUP	231
 
@@ -214,6 +222,18 @@ static void (*test_exit_handler)(void);
 static unsigned test_releasing;
 static uintptr_t test_releasing_thread;
 
+/*
+ * The control block of the thread that tNNAME frees, NULL once the other thread
+ * has had its turn, with the number and the name that thread works on.
+ */
+static struct __rtld_tcb *test_freed_thread;
+static unsigned test_freed_number;
+static const char *test_freed_name;
+
+/* Where the block of that thread is mapped, 0 once it is unmapped, and the bytes unmapped there. */
+static uintptr_t test_block_mapping;
+static uintptr_t test_block_unmapped;
+
 /* How many mmaps are left up to the one that FN makes fail, 0 when none. */
 static unsigned test_mmap_countdown;
 
@@ -269,6 +289,8 @@ static void test_remember_stop(void *value);
 static void test_run_exit_handler(void);
 static void test_release_in_thread(void);
 static void test_release_holds(void);
+static void test_free_thread(unsigned number, const char *name);
+static void test_replace_object(void);
 static int test_open_flags(char command);
 static void test_list(void);
 static void test_scope(void);
@@ -352,6 +374,12 @@ rtld_syscall6(
 	case KERN_SYS_pread:
 		return host_call(HOST_SYS_PREAD, a0, a1, a2, a3, 0, 0);
 	case KERN_SYS_munmap:
+		/* Notes how much of the freed thread's block goes. */
+		if (test_block_mapping != 0 && a0 == test_block_mapping) {
+			test_block_mapping = 0;
+			test_block_unmapped = a1;
+		}
+
 		return host_call(HOST_SYS_MUNMAP, a0, a1, 0, 0, 0, 0);
 	case KERN_SYS_mprotect:
 		return host_call(HOST_SYS_MPROTECT, a0, a1, a2, 0, 0, 0);
@@ -390,10 +418,15 @@ rtld_syscall6(
 
 		return 0;
 	case KERN_SYS_getcwd:
+		return host_call(HOST_SYS_GETCWD, a0, a1, 0, 0, 0, 0);
 	case KERN_SYS_readlinkat:
 		/* The names stay as they were given. */
 		return -HOST_ENOENT;
 	case KERN_SYS_usync:
+		/* The lock is free: another thread may take it before the caller goes on. */
+		if (a1 == KERN_USYNC_WAKE && test_freed_thread != NULL && loader_lock_word == 0)
+			test_replace_object();
+
 		/* The loader's waits and wakes are the host's private futexes. */
 		if (a1 == KERN_USYNC_WAKE) {
 			count = a4;
@@ -826,6 +859,8 @@ test_command(
 	number = (unsigned)(command[1] - '0');
 	if (number >= test_handle_count) {
 		test_write("bad-command");
+	} else if (command[0] == 't') {
+		test_free_thread(number, command + 2);
 	} else if (command[0] == 'h') {
 		test_hold_handle(test_handles[number]);
 	} else if (command[0] == 's') {
@@ -947,6 +982,84 @@ test_release_holds(
 		__rtld_exports.object_drop(test_holds[i]);
 		test_holds[i] = NULL;
 	}
+}
+
+/* Frees a thread that has a block of an object's storage, and writes how much of it went. */
+static void
+test_free_thread(
+	unsigned number,
+	const char *name)
+{
+	struct rtld_tls_module *module;
+	struct rtld_handle *handle;
+	struct __rtld_tcb *value;
+	uintptr_t own_pointer;
+	uintptr_t mapped;
+	uintptr_t id;
+	int (*get)(void);
+	int failed;
+
+	/* The object's module, and a thread as the C library makes one. */
+	handle = test_handles[number];
+	get = (int (*)(void))__rtld_dlsym(handle, "get");
+	failed = __rtld_thread_alloc(&test_freed_name, &value);
+	if (get == NULL || failed || test_handle_count == TEST_HANDLES_MAX) {
+		test_write("none");
+		return;
+	}
+	id = handle->object->tls_module_id;
+	module = tls_module_at(id);
+	mapped = page_ceil(module->address_offset + module->memory_size);
+
+	/* Calls get() as that thread, whose first access makes the block. */
+	own_pointer = 0;
+	(void)host_call(HOST_SYS_ARCH_PRCTL, HOST_ARCH_GET_FS, (uintptr_t)&own_pointer, 0, 0, 0, 0);
+	(void)host_call(HOST_SYS_ARCH_PRCTL, HOST_ARCH_SET_FS, (uintptr_t)value, 0, 0, 0, 0);
+	(void)get();
+	(void)host_call(HOST_SYS_ARCH_PRCTL, HOST_ARCH_SET_FS, own_pointer, 0, 0, 0, 0);
+
+	/* Frees it, with the other thread waiting for its turn. */
+	test_freed_number = number;
+	test_freed_name = name;
+	test_freed_thread = (struct __rtld_tcb *)kern_tls_control_from_pointer((uintptr_t)value);
+	test_block_mapping = (uintptr_t)test_freed_thread->dtv[id] - module->address_offset;
+	test_block_unmapped = 0;
+	__rtld_thread_free(value);
+
+	/* The case is about a number that is given again. */
+	handle = test_handles[test_handle_count - 1];
+	if (handle == NULL || handle->object->tls_module_id != id) {
+		test_write("other");
+		return;
+	}
+
+	/* What was unmapped against what had been mapped. */
+	if (test_block_unmapped < mapped)
+		test_write("part");
+	else if (test_block_unmapped > mapped)
+		test_write("more");
+	else
+		test_write("whole");
+}
+
+/* Takes the turn of the other thread, once the freed thread is off the loader's list. */
+static void
+test_replace_object(
+	void)
+{
+	struct __rtld_tcb *thread;
+
+	/* While the thread is on the list its block goes with the object. */
+	for (thread = rtld_threads; thread != NULL; thread = thread->rtld_next) {
+		if (thread == test_freed_thread)
+			return;
+	}
+	test_freed_thread = NULL;
+
+	/* Closes the object and opens another, which gets the number of its module. */
+	(void)__rtld_dlclose(test_handles[test_freed_number]);
+	test_handles[test_handle_count] = __rtld_dlopen(test_freed_name, RTLD_NOW);
+	test_handle_count++;
 }
 
 /* Gives the flags of dlopen() that a command asks for, or 0 when it opens nothing. */

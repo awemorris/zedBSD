@@ -436,11 +436,12 @@ static int apply_m68k_word(const char *word, unsigned *features, struct zc_diag 
 static int i386_level(const char *name, unsigned *level);
 static int name_in_list(const char *name, const char *const *list, size_t count);
 static void check_abis(const struct ccd_options *options, const struct parse_state *state, struct zc_diag *diag);
+static int uses_riscv64_soft_abi(const struct ccd_options *options, const struct parse_state *state);
 static void check_cpu_options(const struct ccd_options *options, const struct parse_state *state, struct zc_diag *diag);
 static enum arm64_extension_status check_arm64_extensions(const char *text, const char **unsupported);
 static void check_arm64_march(const char *value, struct zc_diag *diag);
 static void check_arm64_mcpu(const char *value, struct zc_diag *diag);
-static void check_riscv64_march(const char *value, struct zc_diag *diag);
+static void check_riscv64_march(const char *value, int soft_float, struct zc_diag *diag);
 static void check_riscv64_mcpu(const char *value, struct zc_diag *diag);
 static const char *skip_isa_version(const char *text);
 static int read_source_epoch(struct ccd_options *options);
@@ -573,6 +574,7 @@ ccd_parse_options(
 {
 	struct parse_state state;
 	unsigned long errors_before;
+	int soft_float;
 	int index;
 
 	/* Starts the parser: no -x yet, options still allowed. */
@@ -618,6 +620,11 @@ ccd_parse_options(
 
 	/* The other -m words decide the features of the target of the whole line. */
 	apply_machine_words(options, &state, diag);
+
+	/* The soft-float ABI of riscv64 keeps the code out of the floating-point registers, as -mgeneral-regs-only does. */
+	soft_float = uses_riscv64_soft_abi(options, &state);
+	if (soft_float != 0)
+		options->features |= ZC_FEAT_SOFT_FLOAT | ZC_FEAT_GENERAL_REGS_ONLY;
 
 	/* The -f words that ask for another meaning are judged against the target too. */
 	check_meaning_words(options, &state, diag);
@@ -2696,13 +2703,9 @@ apply_lp64_word(
 		return -1;
 	}
 
-	/* Code that keeps out of the floating-point and vector registers (x86_64 and arm64). */
+	/* Code that keeps out of the floating-point and vector registers. */
 	different = strcmp(word, "-mgeneral-regs-only");
 	if (different == 0) {
-		if (target->arch == ZC_ARCH_RISCV64) {
-			zc_error(diag, NULL, "`%s' is not supported for riscv64", word);
-			return -1;
-		}
 		*features |= ZC_FEAT_GENERAL_REGS_ONLY;
 		return 0;
 	}
@@ -3222,7 +3225,7 @@ name_in_list(
 	return 0;
 }
 
-/* Checks the -mabi= values against the target's ABI: lp64d on riscv64, lp64 on arm64, elfv2 on ppc64, none on the others. */
+/* Checks the -mabi= values against the target's ABI: lp64d or lp64 on riscv64, lp64 on arm64, elfv2 on ppc64, none on the others. */
 static void
 check_abis(
 	const struct ccd_options *options,
@@ -3248,13 +3251,46 @@ check_abis(
 	if (target != NULL && target->arch == ZC_ARCH_PPC64)
 		expected = "elfv2";
 
-	/* Each -mabi= must name that ABI. */
+	/* Each -mabi= must name that ABI; riscv64 has the soft-float lp64 besides. */
 	for (index = 0; index < state->abis.count; index++) {
 		abi = *(const char *const *)zc_vec_at(&state->abis, index);
 		if (expected != NULL && strcmp(abi, expected) == 0)
 			continue;
+		if (target != NULL && target->arch == ZC_ARCH_RISCV64 && strcmp(abi, "lp64") == 0)
+			continue;
 		zc_error(diag, NULL, "-mabi=%s is not the ABI of the target", abi);
 	}
+}
+
+/* Tells whether the target is riscv64 and the last -mabi= asks for its soft-float ABI, lp64: 1 or 0. */
+static int
+uses_riscv64_soft_abi(
+	const struct ccd_options *options,
+	const struct parse_state *state)
+{
+	const struct zc_target *target;
+	const char *abi;
+	int different;
+
+	/* The target of the command line, or the one this tool runs on. */
+	target = options->target;
+	if (target == NULL)
+		target = zc_target_default();
+	if (target == NULL || target->arch != ZC_ARCH_RISCV64)
+		return 0;
+
+	/* Without -mabi= the ABI is lp64d. */
+	if (state->abis.count == 0)
+		return 0;
+
+	/* The last word wins. */
+	abi = *(const char *const *)zc_vec_at(&state->abis, state->abis.count - 1);
+	different = strcmp(abi, "lp64");
+	if (different != 0)
+		return 0;
+
+	/* Succeeded: the soft-float ABI. */
+	return 1;
 }
 
 /*
@@ -3275,6 +3311,7 @@ check_cpu_options(
 	size_t index;
 	int applies;
 	int matched;
+	int soft_float;
 
 	/* The target of the command line, or the one this tool runs on. */
 	target = options->target;
@@ -3287,6 +3324,9 @@ check_cpu_options(
 	if (target->arch != ZC_ARCH_ARM64 && target->arch != ZC_ARCH_RISCV64)
 		return;
 
+	/* The soft-float ABI of riscv64 needs no floating-point extension. */
+	soft_float = uses_riscv64_soft_abi(options, state);
+
 	/* Each -march= must be an architecture of the target that includes what the code needs. */
 	for (index = 0; index < state->machine.count; index++) {
 		word = zc_vec_at(&state->machine, index);
@@ -3298,7 +3338,7 @@ check_cpu_options(
 		if (target->arch == ZC_ARCH_ARM64)
 			check_arm64_march(value, diag);
 		else
-			check_riscv64_march(value, diag);
+			check_riscv64_march(value, soft_float, diag);
 	}
 
 	/* Each -mcpu= must name a CPU of the target. */
@@ -3457,7 +3497,8 @@ skip_isa_version(
 
 /*
  * Checks a riscv64 -march= value: the ISA string of the RISC-V ISA manual
- * that starts with rv64i or rv64g, whose extensions include M, A, F and D.
+ * that starts with rv64i or rv64g, whose extensions include M and A, and F
+ * and D unless soft_float is set.
  *
  * Values referenced: the ISA string naming conventions chapter of the
  * RISC-V Instruction Set Manual (the rv64 prefix, the base letter i, e or
@@ -3465,11 +3506,13 @@ skip_isa_version(
  * multi-letter extensions that start with z, s or x; g is imafd with Zicsr
  * and Zifencei).  The code the back end makes needs M (multiply and
  * divide), A (atomics, which the libc objects use), and F and D (floating
- * point, which the lp64d ABI passes in registers).
+ * point, which the lp64d ABI passes in registers; the soft-float lp64 code
+ * uses no floating-point register).
  */
 static void
 check_riscv64_march(
 	const char *value,
+	int soft_float,
 	struct zc_diag *diag)
 {
 	const char *text;
@@ -3532,7 +3575,14 @@ check_riscv64_march(
 		return;
 	}
 
-	/* The code needs all four. */
+	/* The code of the soft-float ABI needs M and A alone. */
+	if (soft_float != 0) {
+		if (has_m == 0 || has_a == 0)
+			zc_error(diag, NULL, "-march=%s lacks the M and A extensions the riscv64 code needs", value);
+		return;
+	}
+
+	/* The code of lp64d needs all four. */
 	if (has_m == 0 || has_a == 0 || has_f == 0 || has_d == 0)
 		zc_error(diag, NULL, "-march=%s lacks the M, A, F and D extensions the riscv64 code needs", value);
 }

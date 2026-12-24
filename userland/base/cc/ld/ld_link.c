@@ -505,6 +505,13 @@ lk_link(
 	if (status != 0 || stage_failed != 0)
 		goto finish;
 
+	/* A riscv64 output has the floating ABI of its inputs, which must all have the same one. */
+	if (ctx.target->arch == ZC_ARCH_RISCV64) {
+		status = lk_riscv_settle_float_abi(&ctx);
+		if (status != 0)
+			goto finish;
+	}
+
 	/* A relocatable output joins the inputs and stops: nothing is laid out, and names no input defines stay undefined. */
 	if (options->kind == LK_OUTPUT_RELOCATABLE) {
 		status = lk_write_relocatable(&ctx);
@@ -552,6 +559,9 @@ lk_link(
 
 	/* Sizes the tables the output builds itself. */
 	lk_got_prepare(&ctx);
+	stage_failed = lk_stage_failed(&ctx);
+	if (stage_failed != 0)
+		goto finish;
 	if (options->kind != LK_OUTPUT_EXEC) {
 		status = lk_dynamic_prepare(&ctx);
 		stage_failed = lk_stage_failed(&ctx);

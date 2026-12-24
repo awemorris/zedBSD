@@ -391,7 +391,11 @@ bind_frame_retire(
  * The document's origin is decided first, from what it is made from, the
  * window that navigated the frame to a blank document (initiator, if any) and
  * whether it stands for a refused response (blocked), so its script never
- * runs under another origin.
+ * runs under another origin.  The policies carried from the one that started
+ * its load (policies, bind_csp_carry's lines; NULL: none were) are the
+ * document's before it is published, so it is never seen under fewer; a blank
+ * or srcdoc document takes its parent's too, but a navigated blank one only
+ * when none were carried.  A failure publishes nothing.
  */
 int
 bind_frame_install(
@@ -400,6 +404,7 @@ bind_frame_install(
 	struct dom_document *document,
 	const struct bind_origin *initiator,
 	int blocked,
+	const char *policies,
 	struct bind_window **window)
 {
 	struct vm_cell *roots[4];
@@ -593,9 +598,15 @@ bind_frame_install(
 		}
 
 		/* Such a document is under the policies its parent is under. */
-		if (error == 0)
+		if (error == 0 && initiator == NULL)
 			error = bind_csp_inherit(made, parent, parent->csp_count);
 	}
+
+	/* Those carried to it, and for a navigated blank document that none were carried to, the parent's. */
+	if (error == 0 && policies != NULL)
+		error = bind_csp_take(made, policies);
+	else if (error == 0 && initiator != NULL)
+		error = bind_csp_inherit(made, parent, parent->csp_count);
 
 	/* Publish only after all fallible ownership initialization has succeeded. */
 	if (error == 0) {
@@ -634,6 +645,10 @@ bind_frame_install(
 		element->child_loaded_epoch = element->child_epoch;
 		*window = made;
 	}
+
+	/* A window made for a context that is not published is retired while its realm is still held: no window goes before it is detached. */
+	if (error != 0 && made != NULL)
+		bind_window_detach(made);
 
 	/* Unwind only successfully registered temporary roots on every exit. */
 	wb_buffer_release(&base);

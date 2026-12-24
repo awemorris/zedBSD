@@ -651,7 +651,8 @@ CONFIG_USERLAND_PROGRAMS          ?=
 #    sysroot and the userland programs: llvm (the project's LLVM) or zcc
 #    (zedBSD's own cc and tools, built by "make toolchain-zcc"; x86_64,
 #    vf2, rpi4 and rpi5).  What zcc builds has its own directory,
-#    build/<platform>-zcc.  The kernel is built with LLVM in either case.
+#    build/<platform>-zcc.  The kernel's compiler is chosen apart, by
+#    KERNEL_TOOLCHAIN (llvm by default, or zcc).
 USERLAND_TOOLCHAIN                ?= llvm
 
 # [Static Programs]

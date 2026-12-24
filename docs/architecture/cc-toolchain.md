@@ -182,7 +182,7 @@ therefore never move a store into a slot out of the slot's scope.
 | --- | --- | --- | --- | --- | --- |
 | x86_64 | System V AMD64 psABI | signed | x87 80-bit extended, 16 bytes | AT&T syntax; SSE for `float` and `double`; position independent | `-march=` and `-mcpu=` accepted, no effect |
 | arm64 | AAPCS64 and ELF for the Arm 64-bit Architecture | unsigned | binary128, through run-time functions | fixed 4-byte instructions; position independent | `-march=` names `armv8-a` to `armv9.5-a`; `-mcpu=` names a core; the code is the same whatever the value |
-| riscv64 | RISC-V ELF psABI, `lp64d` | unsigned | binary128, through run-time functions | no compressed instructions; position independent | `-march=` is an ISA string that must include `m`, `a`, `f` and `d`; the code is the same whatever the value |
+| riscv64 | RISC-V ELF psABI, `lp64d`; `lp64` (soft float) for code without floating point | unsigned | binary128, through run-time functions | no compressed instructions; position independent | `-march=` is an ISA string that must include `m` and `a`, and `f` and `d` except under `-mabi=lp64`; the code is the same whatever the value |
 
 All three are LP64 and little endian, with 4096-byte pages, a 16-byte
 maximum fundamental alignment and a first address of `0x400000` for a static
@@ -381,6 +381,13 @@ itself, for the program and for every shared object:
   `exit()` runs the destructors in the reverse of that order, leaving out an
   object whose constructors still run. In the child of a `fork()`, what
   another thread was starting counts as started and is not finalized.
+- `exit()`, which the return from `main` calls too, goes in this order: the
+  thread-local objects of the thread that calls it, the `atexit()` functions
+  and the destructors of static objects, then the fini functions. The C library
+  keeps each thread's list of thread-local objects in the thread's control
+  block, not under a thread-specific key, so a program that has used every key
+  loses none of them. A thread that ends destroys its objects before the values
+  of its keys. `quick_exit()` and `_exit()` destroy nothing.
 
 **Unloading.** The run-time loader decides what to unload by what can still
 reach an object, not by counting references:
@@ -773,7 +780,15 @@ for the points that concern a user of the compiler.
   accepted without being checked, so that a misspelled one is not reported.
 - `-march=`, `-mcpu=` and `-mtune=` do not change the code of the 64-bit
   targets: the code is generated for the base of each architecture. `-m32`
-  and `-msoft-float` are not supported for them.
+  and `-msoft-float` are not supported for them. On riscv64 `-mabi=lp64`
+  selects the soft-float ABI, under which a function that needs a
+  floating-point value is an error, as under `-mgeneral-regs-only`. That
+  includes a structure, union or `_Complex` value of at most 64 bytes with a
+  `float` or `double` member passed, returned or taken by `va_arg`: the back
+  end has the `lp64d` convention only, which would put the member in a
+  floating-point register. The
+  linker takes the output's floating-point ABI from its inputs, which must all
+  have the same one.
 - The linker has no linker scripts (a version script that lists exported names
   is the exception), no garbage collection of sections and no
   `DT_GNU_HASH`. Options that ask for what the output always does are
@@ -784,8 +799,10 @@ for the points that concern a user of the compiler.
   general-dynamic thread-local model, which is what `-fPIC` selects; compile
   such code without `-fPIC`, or link it dynamically.
 - The compiler translates C only. It has no vector types and no SIMD
-  intrinsics, no `_Imaginary` types, no bounds-checking functions of Annex K,
-  and makes no claim for Annex F.
+  intrinsics, so it defines neither `__SSE__`, `__SSE2__` nor `__ARM_NEON`
+  (on x86_64 it defines `__SSE_MATH__` and `__SSE2_MATH__`: its scalar
+  floating point is SSE's). It has no `_Imaginary` types, no bounds-checking
+  functions of Annex K, and makes no claim for Annex F.
 - `cc` must be told the target and sysroot when it makes code for a CPU other
   than the one it runs on, and a `cc` built for a CPU that has no back end
   cannot make code without `--target`.

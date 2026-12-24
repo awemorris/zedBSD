@@ -204,11 +204,11 @@ struct page_scan {
 
 /* How a page's canvases draw (BROWSER_CANVAS, read once for the process). */
 enum page_canvas_mode {
-	/* As the program decides: today their own pixels. */
+	/* A record where the view's GPU draws it (paint_gpu_canvas_edge), else their own pixels. */
 	PAGE_CANVAS_AUTO,
 	/* Into their own pixels. */
 	PAGE_CANVAS_CPU,
-	/* A record of the drawing in place of pixels, where it may. */
+	/* A record of the drawing in place of pixels, where it may, with or without a GPU. */
 	PAGE_CANVAS_RECORD
 };
 
@@ -722,6 +722,9 @@ struct page {
 	struct bind_window *windows;
 	/* The viewers of the page's PDF documents and of its frames' (pdf/pdf-view.h). */
 	struct page_pdf *pdfs;
+	/* How many times a viewer wanted the display list painted again (page_pdf_frame), and the count when it was last made. */
+	uint32_t pdf_generation;
+	uint32_t painted_pdf;
 	/* Borrowed while page_load_html owns the live parser; NULL afterward. */
 	struct html_parser *parser;
 	/* The parser is reading text now (a feed or its end is under way), not waiting between feeds for what it is to read next. */
@@ -1346,13 +1349,20 @@ int page_load_html(struct page *page, const unsigned char *bytes, size_t length)
  * the caller releases what is left of it.  Returns 0, ENOMEM or EINVAL.
  */
 int page_load_pdf(struct page *page, struct wb_buffer *body, const char *location);
-/* Takes what the readers of the page's PDF documents answered. */
+/* Takes what the readers of the page's PDF documents answered, and puts at most one tile into the list's records. */
 void page_pdf_process(struct page *page);
+/*
+ * Brings the page's PDF viewers up to where the screen is, before the list is painted and after: the tiles asked,
+ * whether they show, and whether the list is to be painted again.
+ */
+void page_pdf_frame(struct page *page);
 /* Ends the helpers of a page put away, and lets its documents be read again as it is shown again. */
 void page_pdf_suspend(struct page *page);
 void page_pdf_resume(struct page *page);
 int page_load_file(struct page *page, const char *path);
 int page_load_location(struct page *page, const char *location);
+/* Tells whether the path of an about: URL is about:blank's. */
+int page_path_blank(const char *path);
 int page_dump_dom(const struct page *page, struct wb_buffer *out);
 int page_dump_style(struct page *page, struct wb_buffer *out);
 int page_open_fonts(struct page *page, const struct text_font_paths *paths);
@@ -1387,6 +1397,13 @@ unsigned page_policy_sandbox(const char *headers, size_t headers_length);
 int page_policy_attachment(const char *headers, size_t headers_length);
 /* Tells whether a response's X-Content-Type-Options forbids telling its type from its bytes (frame-policy.c). */
 int page_policy_nosniff(const char *headers, size_t headers_length);
+/*
+ * Asks the img-src policy of a window (asker; NULL: the page's) whether it refuses a picture's location, or the URL
+ * redirects reached from it (reached; NULL: none), and tells the violation unless quiet is set.  *refused is 1 when it
+ * does, and when it cannot be asked; with quiet set it is 1 for the violation of a policy that only reports too, which is
+ * told by asking again without quiet.  Returns 0, or an error number (images.c).
+ */
+int page_image_policy(struct page *page, struct bind_window *asker, const char *location, const char *reached, int quiet, int *refused);
 /* Notes the policies an <object>'s data is judged by, before a fetch of it, unless they are noted already (images.c). */
 void page_object_note_policies(struct dom_element *element);
 /* Tells whether a response that forbids sniffing is refused, for its declared type, to a classic script or a style sheet (frame-policy.c). */
@@ -1550,6 +1567,7 @@ int page_fonts_pending_scope(const struct page *page, uint32_t scope);
 int page_fonts_unlaid(const struct page *page);
 int page_fonts_unlaid_scope(const struct page *page, uint32_t scope);
 int page_fonts_loading_scope(const struct page *page, uint32_t scope);
+int page_fonts_fetching(const struct page *page);
 int page_fonts_decoding(const struct page *page);
 void page_fonts_take(struct page *page);
 void page_fonts_wanted(void *owner, int entry);
@@ -1557,6 +1575,7 @@ int page_fonts_declare(void *context, struct dom_document *document, const uint1
 int page_fonts_state(void *context, struct dom_document *document, uint32_t id);
 void page_fonts_drop(void *context, struct dom_document *document, uint32_t id);
 void page_fonts_release(struct page *page);
+struct text_system *page_text_system(void *context);
 
 /* Scripts, events and time (script.c). */
 int page_start_scripts(struct page *page);
@@ -2051,7 +2070,7 @@ int page_control_types(const struct dom_element *element);
 void page_set_script_time(struct page *page, page_script_time script_time, void *context);
 const char *page_failure_reason(const struct page *page);
 int page_image_current(void *context, struct dom_element *element, struct wb_buffer *location);
-const struct img_bitmap *page_image_of(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style, float *density);
+const struct img_bitmap *page_image_of(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style, int mask_layer, float *density);
 /* The picture an <image> of an svg draws, as page_load_images fetched it (images.c); NULL while it has no pixels. */
 const struct img_bitmap *page_svg_image(struct page *page, const struct dom_element *element);
 /* Draws again the inline svgs that have a <text>: a web font's block period ended, and text drawn as nothing shows (page/images.c). */
@@ -2093,7 +2112,7 @@ int page_svg_cover(const struct dom_element *svg, const struct dom_element *fore
 /*
  * Where a <mask> element's drawing goes: the area it covers (x, y, width, height, from the border box's top left, in
  * layout pixels), the border box's size, the zoom (the mask's user units are CSS pixels), the element the box is of, and
- * how the coverage is read (0: as the mask's mask-type says).
+ * how the coverage is read (enum css_mask_mode; MATCH: as the mask's mask-type says).
  */
 struct page_svg_mask_place {
 	float x;
@@ -2264,7 +2283,6 @@ void page_paint_pixels_taken(struct page *page);
 int page_paint_pixels_follow(const struct page *page);
 void page_paint_pixels_same(struct page *page);
 const struct img_bitmap *page_element_bitmap(void *context, struct dom_element *element, unsigned *flags);
-struct text_system *page_text_system(void *context);
 int page_images_checkpoint(struct page *page);
 int page_images_waiting(const struct page *page);
 

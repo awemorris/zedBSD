@@ -413,6 +413,35 @@ test_directives(void)
 }
 
 /*
+ * Checks that the mnemonics, the prefix words and the registers are read in any case.
+ */
+static void
+test_upper_case(void)
+{
+	static const unsigned char mov[] = { 0x89, 0xc3 };		/* MOV r/m32,r32 = 89 /r: reg=eax, rm=ebx */
+	static const unsigned char rep_movsb[] = { 0xf3, 0xa4 };
+	static const unsigned char lock_add[] = { 0xf0, 0x83, 0x03, 0x01 };	/* ADD r/m32,imm8 = 83 /0 ib, rm=ebx */
+	static const unsigned char gs_load[] = { 0x65, 0xa1, 0x00, 0x00, 0x00, 0x00 };
+	static const unsigned char cr_move[] = { 0x0f, 0x20, 0xc0 };
+	static const unsigned char st_add[] = { 0xd8, 0xc1 };		/* FADD ST,ST(1) = D8 C0+i */
+	static const unsigned char segment_move[] = { 0x66, 0x8c, 0xd8 };	/* MOV r/m16,Sreg = 8C /r: reg=ds(3), rm=ax */
+
+	check_bytes("MOVL %EAX, %EBX", mov, sizeof(mov));
+	check_bytes("REP; MOVSB", rep_movsb, sizeof(rep_movsb));
+	check_bytes("MOVL %GS:0, %EAX", gs_load, sizeof(gs_load));
+	check_bytes("MOVL %CR0, %EAX", cr_move, sizeof(cr_move));
+	check_bytes("FADD %ST(1), %ST", st_add, sizeof(st_add));
+	check_bytes("MOVW %DS, %AX", segment_move, sizeof(segment_move));
+
+	/* LLVM refuses an upper case mnemonic after a repeat or lock prefix, so these are compared with GNU as alone. */
+	check_bytes("REP MOVSB", rep_movsb, sizeof(rep_movsb));
+	check_bytes("LOCK ADDL $1, (%EBX)", lock_add, sizeof(lock_add));
+
+	/* A register of 64-bit code stays refused in any case. */
+	check_refused("MOVL %RAX, %EBX");
+}
+
+/*
  * Checks the size prefix words: data16 and data32 set the size of the operands, addr16 and addr32 the size of the
  * address, and alone they are their bytes.  The bytes are those GNU as writes.
  */
@@ -449,6 +478,7 @@ main(void)
 	test_refused();
 	test_directives();
 	test_size_prefixes();
+	test_upper_case();
 
 	/* Prints the summary line the test runner reads. */
 	status = check_report("test_as_i386_x86");

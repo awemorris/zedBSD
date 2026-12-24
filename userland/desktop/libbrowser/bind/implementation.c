@@ -36,7 +36,7 @@ static int implementation_settle(struct dom_node *root, int connected, int depth
 
 /* Implementation cells trace their associated graph until the last wrapper is dropped. */
 static const struct vm_cell_type implementation_type = {
-    "dom-implementation", implementation_trace, NULL, 0};
+    "dom-implementation", implementation_trace, NULL, VM_CELL_FIXED };
 
 /* The immutable operation table describes only the implemented creation foundation. */
 static const struct bind_operation implementation_operations[] = {
@@ -50,6 +50,7 @@ const struct bind_interface bind_dom_implementation_interface = {
     "DOMImplementation", BIND_NO_PARENT, 0, NULL, NULL, implementation_operations, NULL};
 
 static int implementation_this(struct vm_realm *realm, vm_value this_value, struct implementation_state **state);
+static int implementation_of_document(struct vm_realm *realm, struct dom_document *document, vm_value *result);
 static int implementation_snapshot(struct vm_realm *realm, struct dom_document *document, struct vm_object **snapshot);
 
 /*
@@ -64,14 +65,6 @@ bind_document_implementation(
 	vm_value *result)
 {
 	struct dom_node *node;
-	struct dom_document *document;
-	struct implementation_state *state;
-	struct vm_object *prototypes;
-	struct vm_object *wrapper;
-	struct vm_cell *roots[2];
-	vm_value prototype;
-	unsigned index;
-	unsigned registered;
 	int status;
 
 	UNUSED_PARAMETER(args);
@@ -88,8 +81,27 @@ bind_document_implementation(
 		return status;
 	}
 
+	/* Succeeded: the Document's object, or the failure to make it. */
+	return implementation_of_document(realm, (struct dom_document *)node, result);
+}
+
+/* Gives a Document's implementation, which is made the first time. */
+static int
+implementation_of_document(
+	struct vm_realm *realm,
+	struct dom_document *document,
+	vm_value *result)
+{
+	struct implementation_state *state;
+	struct vm_object *prototypes;
+	struct vm_object *wrapper;
+	struct vm_cell *roots[2];
+	vm_value prototype;
+	unsigned index;
+	unsigned registered;
+	int status;
+
 	/* SameObject caching preserves user expandos and repeated getter identity. */
-	document = (struct dom_document *)node;
 	if (document->implementation != NULL) {
 		*result = vm_value_cell(document->implementation);
 		return 0;
@@ -848,10 +860,7 @@ implementation_parse(
 	/* The page's own document supplies the prototypes, through the implementation its script cannot replace. */
 	window = bind_window_of(realm);
 	owner = window->document;
-	status = bind_wrap(window, &owner->node, &wrapper);
-	if (status != 0)
-		goto cleanup;
-	status = bind_document_implementation(realm, wrapper, NULL, 0, &wrapper);
+	status = implementation_of_document(realm, owner, &wrapper);
 	if (status != 0)
 		goto cleanup;
 	roots[3] = vm_value_as_cell(wrapper);

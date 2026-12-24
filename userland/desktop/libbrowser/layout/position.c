@@ -2144,9 +2144,15 @@ position_measured_width(
 	/*
 	 * A replaced box's content is as wide as it was sized; one sized by a
 	 * percentage of the width being measured is as wide as its image (a
-	 * control as its natural width), since that width is indefinite.
+	 * control as its natural width), since that width is indefinite.  As
+	 * narrow as it goes, one that can be compressed is as wide as it was
+	 * sized in no room: the percentage is of nothing.
 	 */
 	if (box->replaced && css_length_relative(&box->style->width)) {
+		if (narrow && layout_replaced_compressible(box))
+			return box->width;
+
+		/* One that fills its containing block. */
 		if (layout_replaced_fills(box))
 			return box->width;
 		if (box->image != NULL)

@@ -96,6 +96,7 @@ struct page_font {
 	struct vm_string *family;
 	int weight_min;
 	int weight_max;
+	int weight_auto;
 	int italic;
 	struct text_range *ranges;
 	size_t range_count;
@@ -594,6 +595,8 @@ fonts_open_arrived(
 				fonts_settle_followers(font);
 			} else {
 				declared = 1;
+				if (font->weight_auto)
+					text_auto_weight(&page->text, font->entry);
 				(void)text_adjust_face(&page->text, font->entry, &font->adjust);
 				if (font->script_id != 0)
 					text_script_face(&page->text, font->entry);
@@ -653,22 +656,40 @@ fonts_open_arrived(
 	return 0;
 }
 
-/* How far a face's weights are from a weight, as the text system's font matching measures it. */
-static int
-fonts_weight_distance(
-	const struct page_font *font,
-	int weight)
+/*
+ * Gives the fonts a canvas measures and draws its text with
+ * (bind_host.text_system; its context is the page), or NULL when the page has
+ * none.  A script may ask before the first layout, which would open them: they
+ * are opened here then, with the web fonts the document's sheets declare so
+ * far, so that the text asks for its web font and is measured with the
+ * fallback meanwhile.
+ */
+struct text_system *
+page_text_system(
+	void *context)
 {
-	if (weight >= font->weight_min && weight <= font->weight_max)
-		return 0;
-	if (weight >= 600) {
-		if (font->weight_min > weight)
-			return font->weight_min - weight;
-		return 1000 + weight - font->weight_max;
-	}
-	if (font->weight_max < weight)
-		return weight - font->weight_max;
-	return 1000 + font->weight_min - weight;
+	struct page *page;
+	int error;
+
+	/* The fonts a layout or an earlier text opened. */
+	page = context;
+	if (page->text_open)
+		return &page->text;
+
+	/* Opens them; a page whose view has given it no fonts yet has none. */
+	if (page->font_paths == NULL)
+		return NULL;
+	error = page_open_fonts(page, page->font_paths);
+	if (error != 0)
+		return NULL;
+
+	/* The web fonts of the sheets as they are now (without them the text takes the fallback, and the next layout declares them). */
+	error = page_update_styles(page);
+	if (error == 0)
+		(void)fonts_open_arrived(page, 1);
+
+	/* Succeeded: the fonts are open. */
+	return &page->text;
 }
 
 /* Tells whether a face's unicode-range covers one of a text's code points (one without ranges covers all). */
@@ -728,7 +749,7 @@ fonts_scan(
 			if (face->dropped || face->scope != document->font_scope || !fonts_family_units(face->family, font->family[index], font->family_length[index]))
 				continue;
 			if (best == NULL || (face->italic == font->italic && best->italic != font->italic) ||
-			    (face->italic == best->italic && fonts_weight_distance(face, font->weight) < fonts_weight_distance(best, font->weight)))
+			    (face->italic == best->italic && text_weight_distance(face->weight_min, face->weight_max, font->weight) < text_weight_distance(best->weight_min, best->weight_max, font->weight)))
 				best = face;
 		}
 		if (best == NULL)
@@ -1070,11 +1091,13 @@ fonts_add_face(
 	font->family = face->family;
 	font->weight_min = face->weight_min;
 	font->weight_max = face->weight_max;
+	font->weight_auto = face->weight_auto;
 	font->italic = face->italic;
 	font->adjust.ascent = face->ascent_override;
 	font->adjust.descent = face->descent_override;
 	font->adjust.line_gap = face->line_gap_override;
 	font->adjust.size = face->size_adjust;
+	font->adjust.weight = 0.0f;
 	font->page = page;
 	font->state = FONTS_DECLARED;
 	font->entry = -1;
@@ -1347,6 +1370,8 @@ fonts_same(
 	if (left->scope != right->scope || !page_fonts_family_same(left->family, right->family) || left->italic != right->italic)
 		return 0;
 	if (left->weight_min != right->weight_min || left->weight_max != right->weight_max)
+		return 0;
+	if (left->weight_auto != right->weight_auto)
 		return 0;
 	if (left->range_count != right->range_count)
 		return 0;
@@ -1954,6 +1979,30 @@ fonts_free(
 	free(font->referrer);
 	free(font->initiator);
 	free(font);
+}
+
+/*
+ * Tells whether a face of the page waits for its file from the network: its
+ * own request, the page's preload of it or another face's fetch of it.  The
+ * headless modes hold the page's clock to the real time meanwhile, so that a
+ * timer due after the file would come does not run before it.
+ */
+int
+page_fonts_fetching(
+	const struct page *page)
+{
+	const struct page_font *font;
+	size_t index;
+
+	/* Any face whose fetch started and has not ended. */
+	for (index = 0; index < page->fonts.count; index++) {
+		font = *(struct page_font *const *)wb_vector_at(&page->fonts, index);
+		if (font->state == FONTS_FETCHING)
+			return 1;
+	}
+
+	/* None is on its way. */
+	return 0;
 }
 
 /*

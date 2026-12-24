@@ -32,6 +32,7 @@
 struct lk_ctx;
 struct lk_symbol;
 struct lk_input_section;
+struct lk_script;
 
 /*
  * One relocation as the target's scan and apply see it.
@@ -135,6 +136,9 @@ struct lk_options {
 	const char *map_file;		/* -Map FILE, or NULL */
 	struct zc_vec export_dynamic_lists;	/* const char *, each a --export-dynamic-symbol-list FILE; freed by lk_options_free */
 	const struct lk_target_ops *ops;	/* a relocation part to use in place of the target's own (the tests' target without one), or NULL */
+	const char *script_file;	/* a linker script that lays a static executable out, or NULL */
+	int no_standard_directories;	/* -nostdlib: libraries are looked for in the -L directories only */
+	int gc_sections;		/* --gc-sections: input sections nothing reaches are left out */
 };
 
 
@@ -192,6 +196,10 @@ int lk_link(const struct lk_options *options, const struct lk_input *inputs, siz
 
 #define LK_NONE 0xffffffffU
 
+/* The prefixes of the names that mark the two ends of a section whose name is a C identifier. */
+#define LK_START_PREFIX		"__start_"
+#define LK_STOP_PREFIX		"__stop_"
+
 /*
  * What a symbol table entry stands for after resolution.
  */
@@ -229,6 +237,7 @@ struct lk_symbol {
 	int version_local;			/* a global made local by the version script's local: patterns */
 	uint16_t version;			/* the index of the version the script gives a global, 0 for none */
 	int referenced_strongly;		/* some input has a non-weak undefined reference */
+	int script_defined;			/* SYNTHETIC: assigned by the linker script */
 	int dropped_strongly;			/* a COMDAT group that was dropped had a non-weak definition */
 	int referenced_by_shared;		/* the name is in some shared input's .dynsym, defined or undefined (PIE export rule) */
 	int wanted_by_shared;			/* some shared input has a non-weak reference to it that asks for no version and does not define it: an archive member may give it */
@@ -347,7 +356,7 @@ struct lk_output_section {
  */
 struct lk_segment {
 	uint32_t type, flags;
-	uint64_t offset, vaddr, file_size, memory_size, align;
+	uint64_t offset, vaddr, paddr, file_size, memory_size, align;
 };
 
 /*
@@ -397,6 +406,7 @@ struct lk_dyn_reloc {
 struct lk_ctx {
 	const struct lk_options *options;
 	const struct zc_target *target;
+	uint32_t elf_flags;			/* e_flags of the output: the target's, with the floating ABI of the inputs on riscv64 */
 	const struct lk_target_ops *ops;
 	struct zc_diag *diag;
 	unsigned long errors_at_start;		/* diag->error_count when lk_link began */
@@ -432,6 +442,8 @@ struct lk_ctx {
 	uint64_t entry;
 	unsigned dt_flags;			/* ZC_DF_BIND_NOW | ZC_DF_STATIC_TLS */
 	struct zc_buf image;			/* the output file */
+	struct lk_script *script;		/* the linker script, or NULL: the layout is the linker's own */
+	struct lk_input_section *script_got;	/* with a script: the .got of the "<common>" file, which the script places */
 };
 
 /*
@@ -819,6 +831,31 @@ int lk_write_map(struct lk_ctx *ctx);
 struct lk_symbol *lk_symbol_lookup(const struct lk_ctx *ctx, const char *name);
 
 /*
+ * Returns the name of the entry symbol: the -e name, else the linker
+ * script's ENTRY, else the default of the options (which may be NULL).
+ */
+const char *lk_entry_name(const struct lk_ctx *ctx);
+
+/*
+ * Records a non-weak reference to name that no file makes, so that the
+ * archives give a member that defines it.
+ */
+void lk_symbol_reference(struct lk_ctx *ctx, const char *name);
+
+/*
+ * Makes name a symbol the linker script assigns: it wins over any
+ * definition of the inputs, and it is hidden when hidden is set.
+ */
+void lk_symbol_set_script(struct lk_ctx *ctx, const char *name, int hidden);
+
+/*
+ * Tells whether an input section takes part in the output: 1, or 0 when it
+ * is left out, or -1 after a diagnostic for a section the linker does not
+ * take.
+ */
+int lk_input_is_placed(struct lk_ctx *ctx, struct lk_input_section *input);
+
+/*
  * Puts every input section into an output section, or discards it.
  */
 int lk_assign_sections(struct lk_ctx *ctx);
@@ -865,6 +902,12 @@ struct lk_reloc_site *lk_reloc_site_at(struct lk_ctx *ctx, struct lk_input_secti
  * Returns the e_flags of the object an input section came from.
  */
 uint32_t lk_input_elf_flags(const struct lk_input_section *section);
+
+/*
+ * riscv64: gives the output the floating ABI of the first input object, which
+ * every input object must have; 0, or -1 after a diagnostic.
+ */
+int lk_riscv_settle_float_abi(struct lk_ctx *ctx);
 
 /*
  * Sizes .got (a pointer's size per reserved slot) and .plt (one entry size per

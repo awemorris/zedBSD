@@ -128,6 +128,18 @@ wb_os_monotonic_ns(
 }
 
 /*
+ * Reports the monotonic time, which stands in for the thread's processor time
+ * (Windows counts that only in steps of its scheduler's tick).
+ */
+uint64_t
+wb_os_thread_ns(
+	void)
+{
+	/* Succeeded: the monotonic time. */
+	return wb_os_monotonic_ns();
+}
+
+/*
  * Reports the wall clock in nanoseconds since 1970-01-01 00:00 UTC.
  *
  * A time too far from 1970 for 64 bits is the nearest value that fits.

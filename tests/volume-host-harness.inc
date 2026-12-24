@@ -84,6 +84,11 @@ ssize_t read(int, void *, size_t);
 		}							\
 	} while (0)
 
+/* The file system of the volume; a test of another one names it before it includes this file. */
+#ifndef VOLUME_FILESYSTEM
+#define VOLUME_FILESYSTEM	ufs_filesystem_type
+#endif
+
 /* The unit an image is counted in. */
 #define TEST_SECTOR	512U
 
@@ -184,6 +189,9 @@ static unsigned page_list_writes;
 /* The block a claim holds (UINT64_MAX: none), and whether a write reached it. */
 static uint64_t claimed_block = UINT64_MAX;
 static int claimed_written;
+
+/* How many more questions find that claim before it goes (0: it stays). */
+static unsigned claim_answers;
 
 /*
  * Where volume_disk begins on the disk "sda", when it is a partition
@@ -287,7 +295,7 @@ setup(
 	namecache_reset();
 	mount_reset();
 	CHECK(filesystem_register(&root_type) == 0);
-	CHECK(filesystem_register(&ufs_filesystem_type) == 0);
+	CHECK(filesystem_register(&VOLUME_FILESYSTEM) == 0);
 	refcount_init(&root_inode.i_refs, 1);
 	root_inode.i_type = INODE_DIR;
 	root_inode.i_ino = 2;
@@ -736,7 +744,7 @@ clock_realtime(
 /* The small services of the kernel, which do nothing here. */
 const struct file_ops fifo_file_ops;
 int backing_claim_check_mount(struct disk *disk, unsigned flags) { (void)disk; (void)flags; return 0; }
-int backing_claim_find_extent_owner(struct disk *disk, uint64_t block, uint64_t count, const struct backing_claim *self, const struct backing_claim **owner) { (void)disk; (void)self; *owner = claimed_block >= block && claimed_block - block < count ? (const struct backing_claim *)&claimed_block : NULL; return 0; }
+int backing_claim_find_extent_owner(struct disk *disk, uint64_t block, uint64_t count, const struct backing_claim *self, const struct backing_claim **owner) { (void)disk; (void)self; *owner = claimed_block >= block && claimed_block - block < count ? (const struct backing_claim *)&claimed_block : NULL; if (*owner != NULL && claim_answers != 0 && --claim_answers == 0) claimed_block = UINT64_MAX; return 0; }
 int backing_mutation_begin_disk(struct disk *disk, uint64_t block, uint64_t count, const struct backing_claim *claim, struct backing_mutation_guard *guard) { (void)disk; (void)block; (void)count; (void)claim; (void)guard; return 0; }
 int backing_mutation_begin_disk_filesystem(struct disk *disk, uint64_t block, uint64_t count, struct backing_mutation_guard *guard) { (void)disk; (void)guard; return claimed_block >= block && claimed_block - block < count ? EBUSY : 0; }
 void backing_mutation_end(struct backing_mutation_guard *guard) { (void)guard; }

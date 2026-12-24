@@ -185,10 +185,10 @@
           continue;
         }
         // A built custom element that changed documents (the old one, then the new one).  The new document is watched from then
-        // on, so a later move or removal in it is heard of.
+        // on, with the shadow roots it has, so a later move or removal in it is heard of.
         if (r.type === 'adopted') {
           n = r.target;
-          if (ours(n)) { watch(r.nextSibling); callback(n, 'adoptedCallback', [r.previousSibling, r.nextSibling]); touched.push(n); }
+          if (ours(n)) { watchDocument(r.nextSibling); callback(n, 'adoptedCallback', [r.previousSibling, r.nextSibling]); touched.push(n); }
           continue;
         }
         for (j = 0; j < r.removedNodes.length; j++) if (r.removedNodes[j].nodeType === 1) disconnectedTree(r.removedNodes[j]);
@@ -201,25 +201,28 @@
       touched = outer;
     }
     // The trees are watched from the first definition on: until then there is nothing to upgrade or call, and the records an observer
-    // keeps until they are delivered would keep removed nodes alive.  A shadow root attached before then waits in early.  The roots
-    // are watched for their children only: a change of an attribute that some definition lists in its observedAttributes, on a
+    // keeps until they are delivered would keep removed nodes alive.  A shadow root attached before then is not noted: the first
+    // definition's walk meets the ones in the document, and a root outside it is met when its host comes in.  The roots are watched
+    // for their children only: a change of an attribute that some definition lists in its observedAttributes, on a
     // custom element that is built, reaches the observer wherever the element is (native.customAttributes, given the names).  Past
     // FILTER_MAX names every attribute of such an element does.
     var FILTER_MAX = 32;
-    var observer = new MutationObserver(handle), watching = false, early = [], filterNames = [], unfiltered = false, swept = false;
+    var observer = new MutationObserver(handle), watching = false, filterNames = [], unfiltered = false, swept = false;
     function watch(root) {
-      if (!watching) { if (early.indexOf(root) < 0) early.push(root); return; }
-      if (observed.has(root)) return;
+      if (!watching || observed.has(root)) return;
       observed.set(root, true);
       MUTATION_OBSERVER_OBSERVE(observer, root, { childList: true, subtree: true });
     }
+    // Another document a built element moved to, and the shadow roots in it (which may be older than the first definition).
+    function watchDocument(other) {
+      if (observed.has(other)) return;
+      watch(other);
+      concerned(other, null, true);
+    }
     function startWatching() {
-      var roots = early;
       if (watching) return;
       watching = true;
-      early = [];
       watch(document);
-      roots.forEach(watch);
     }
     // observedAttributes as strings: an array by its elements (as Chromium reads one, not through an iterator a page may replace),
     // anything else by Array.from.

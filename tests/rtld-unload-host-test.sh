@@ -10,7 +10,10 @@
 # what a loaded library needs, and that a dlopen() that fails returns NULL and
 # leaves the process as it was.  Checks too that a library held for a
 # destructor still to run stays mapped, and that releasing the hold unloads
-# nothing by itself: the next dlclose() does.
+# nothing by itself: the next dlclose() does.  Checks that RTLD_NOLOAD finds a
+# loaded library by its file, whatever path names it, and maps nothing, and last
+# that the end of a thread frees its thread-local storage whole while another
+# thread replaces the library.
 #
 # On an x86_64 Linux host the same libraries are also run under the host's
 # loader (tests/rtld-startup-host-peer.c), which must give the same answers.
@@ -217,6 +220,10 @@ value 62 | library b
 thread_value 60 | library h
 thread_getter | library t
 
+# 7 has three pages of thread-local storage, and 8 has one.
+{ thread_value 70; printf '\t.section .tbss,"awT",@nobits\n\t.zero 8192\n'; thread_getter; } | library 7
+{ thread_value 80; thread_getter; } | library 8
+
 # d needs s, and opens and closes it from its destructor; g opens and closes n,
 # which nothing else uses.
 closer libs.so | library d "$D/libs.so"
@@ -397,6 +404,45 @@ both "open done open f1b done" 1fbBF1 "o$D/libf.so" hide "o$D/libb.so" list show
 label="another file put at the name of a needed library"
 both "open done open f1b done" 1fbBF1 "o$D/libf.so" swap "o$D/libb.so" list unswap
 
+# RTLD_NOLOAD finds a loaded library under every path that leads to its file.
+# The relative paths are taken from the directory of the libraries.
+ln -s libp.so "$D/alias.so" || exit 1
+cd "$D" || exit 1
+label="RTLD_NOLOAD with the relative path that opened the library"
+both "open open 61" spPS o./libp.so n./libp.so f1
+label="RTLD_NOLOAD with other paths of the file"
+both "open open 61 open 61" spPS "o$D/libp.so" n./libp.so f1 n../objects/libp.so f2
+label="RTLD_NOLOAD through a link"
+both "open open 61 open 61" spPS "o$D/libp.so" n./alias.so f1 nalias.so f2
+label="RTLD_NOLOAD for a library opened through a link"
+both "open open 61 open 61" spPS "o$D/alias.so" "n$D/libp.so" f1 nlibp.so f2
+label="the handle of RTLD_NOLOAD keeps the library"
+both "open open closed 61 closed " spPS o./libp.so n./libp.so c0 f1 c1 list
+label="RTLD_NOLOAD after the last dlclose()"
+both "open closed none" spPS o./libp.so c0 n./libp.so
+label="RTLD_NOLOAD for a held library"
+one "open held closed open 61 closed ps" spPS o./libp.so h0 c0 n./libp.so f1 c1 list
+label="RTLD_NOLOAD for a library whose file has gone"
+both "open done open none done" 11 "o$D/lib1.so" hide "n$D/lib1.so" n./lib1.so show
+label="RTLD_NOLOAD with another file at the path"
+both "open done none open done" 11 "o$D/lib1.so" swap n./lib1.so "n$D/lib1.so" unswap
+label="RTLD_NOLOAD for a library that is not loaded"
+one "none shared object not loaded none shared object not loaded" "" n./libp.so e nnot-there.so e
+label="RTLD_NOLOAD maps nothing and keeps no file open"
+one "none changed none none same" "" n./libp.so m n./libp.so n./libp.so m
+rounds=
+answers=
+round=1
+while [ $round -le 40 ]; do
+	rounds="$rounds n./libp.so"
+	answers="${answers}none "
+	round=$((round + 1))
+done
+got=$(ulimit -n 16; TEST_LIBRARY_PATH=$D timeout 60 "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" \
+    $rounds o./libp.so 2>&1 3>/dev/null)
+result "$label, forty times" "${answers}open" "$got"
+cd "$ROOT" || exit 1
+
 # A dlopen() that fails returns NULL and leaves nothing behind.
 label="an undefined symbol"
 both "none " "" "o$D/libu.so" list
@@ -452,6 +498,14 @@ one "none" "" "o$D/libtext.so"
 # end the process on it, and that no address is taken from the empty segment.
 label="an empty load segment at the top of the address space"
 one "open 1 elf closed " "" "o$D/libtop.so" g0 b0 c0 list
+
+# The end of a thread frees all of its thread-local storage and no more, also
+# when another thread replaces the library meanwhile by one with a smaller or a
+# larger block, which gets the number of the first one's module.
+label="a thread ends while its library is replaced by a smaller one"
+one "open whole 8" 7788 "o$D/lib7.so" "t0$D/lib8.so" list
+label="a thread ends while its library is replaced by a larger one"
+one "open whole 7" 8877 "o$D/lib8.so" "t0$D/lib7.so" list
 
 # Every mmap of a load fails once: the dlopen() either fails or succeeds, the
 # next one succeeds, and nothing is left of the failed one.

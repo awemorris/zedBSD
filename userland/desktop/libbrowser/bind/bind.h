@@ -1196,6 +1196,7 @@ enum bind_csp_kind {
  * policy may name, and the element that asks (its nonce, whether the parser made it, the target of the event), or NULL.
  * asked is the URL a redirected request was made for, which a violation's blockedURI shows (NULL: url is).
  * quiet answers without telling a violation to the console or the page (it is told where the action is first asked).
+ * violated, when given, is set to 1 when some policy refuses the action, one that only reports included.
  * policies asks only the first so many of the window's policies, the ones it had when the action was judged (0: all).
  */
 struct bind_csp_request {
@@ -1207,6 +1208,7 @@ struct bind_csp_request {
 	struct dom_element *element;
 	const char *asked;
 	int quiet;
+	int *violated;
 	size_t policies;
 };
 
@@ -1220,11 +1222,18 @@ void bind_csp_set_free(struct bind_csp_set *set);
 int bind_csp_check(struct bind_window *window, const struct bind_csp_request *request, int *allowed, struct wb_buffer *directive);
 int bind_csp_check_script(struct bind_window *window, struct dom_element *element, const char *url, const uint16_t *text, size_t text_length, int redirected, int *allowed, int *trusted);
 int bind_csp_inherit(struct bind_window *to, const struct bind_window *from, size_t count);
+/* Whether a URL's document takes the policies of the document that started its load, having no response of its own. */
+int bind_csp_url_inherits(const char *url);
+/* A window's policies written for a navigation to carry, and a window put under the carried ones. */
+int bind_csp_carry(const struct bind_window *from, struct wb_buffer *out);
+int bind_csp_take(struct bind_window *to, const char *carried);
 int bind_csp_meta(struct bind_window *window, struct dom_element *meta);
 int bind_csp_meta_parsed(void *context, struct dom_element *meta);
 void bind_csp_release(struct bind_window *window);
 int bind_refresh(struct bind_window *window, const char *content, size_t length);
 int bind_csp_list_matches(const char *list, size_t length, const struct net_url *url, const struct net_url *self, int redirected);
+/* The window's number when a policy of it has a directive for the kind (a reporting one too), else 0 (also for NULL). */
+uint64_t bind_csp_governs(const struct bind_window *window, enum bind_csp_kind kind);
 /* The rules a window's enforced policies give for a redirect of an action of a kind (a text for bind_csp_hop_refused; nothing is added when none governs it). */
 int bind_csp_hop_rules(const struct bind_window *window, enum bind_csp_kind kind, struct wb_buffer *out);
 /* Whether rules refuse a redirect's next URL; reads only its arguments, so it may run on the network thread. */
@@ -1484,6 +1493,8 @@ int bind_clipboard_fire(struct bind_window *window, struct dom_node *target, int
 #define BIND_EDIT_INSERT	0
 #define BIND_EDIT_BACKWARD	1
 #define BIND_EDIT_FORWARD	2
+#define BIND_EDIT_PARAGRAPH	3
+#define BIND_EDIT_LINE_BREAK	4
 #define BIND_CARET_LEFT		0
 #define BIND_CARET_RIGHT	1
 #define BIND_CARET_HOME		2

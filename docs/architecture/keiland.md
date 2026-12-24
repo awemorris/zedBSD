@@ -584,12 +584,23 @@ which gives the window and the input from the system and fills in the rest:
   [Audio, section 6.3](audio.md#63-libkeiland-without-a-keiland-compositor));
   the Windows and Android layers do not have it yet, and their audio calls
   are stubs.
-- **Security keys** are served by Keiland's compositor only. The Linux layer
-  has libkeiland's client of `kl_security_key_manager_v1`, which an ordinary
-  Wayland compositor does not offer, so `kl_security_key_capabilities` answers
-  0 there. The Windows and Android layers answer "not supported" and report no
-  capabilities (Windows can later put the system's own sheet behind
-  `KL_SECURITY_KEY_PLATFORM_UI`).
+- **Security keys** are served by Keiland's compositor or by the system. The
+  Linux layer has libkeiland's client of `kl_security_key_manager_v1`, which an
+  ordinary Wayland compositor does not offer, so
+  `kl_security_key_capabilities` answers 0 there. The Windows layer has
+  Windows' own dialog carry the operation out (`webauthn.dll`, Windows 10
+  version 1903 and later), which also offers Windows Hello and a phone
+  (`KL_SECURITY_KEY_PLATFORM`); without the library the capabilities are 0. The
+  program sees no PIN and no list of accounts there either. It calls the
+  library from a worker thread, one call at a time in a process, and ends the
+  operation in `kl_app_dispatch`; after a dialog that may have shown ended
+  without success, it refuses the next one until the person has used the
+  window, and it refuses an operation whose window is not in front, without
+  waiting for it to come there as the compositor does
+  (rules for an honest program's pages, not a protection against a program
+  that calls the library itself). A sign-in's answer does not tell how the
+  authenticator was reached. The Android layer answers "not supported" and
+  reports no capabilities.
 - **Every other device area** (Bluetooth, Wi-Fi control, the phone, printers
   and so on) is answered "not supported". For each function of the public
   headers that the layer does not implement, `unsupported.c` has a stub: a
@@ -660,6 +671,41 @@ mark is drawn at half the text's font size past the ascent, or under the
 descent, of the text's font, and the line moves down as it does for an
 annotation. A vertical line is not moved for its marks.
 
+## libbrowser: canvas 2D
+
+A 2D canvas draws in one of two ways (`userland/desktop/libbrowser/canvas/`).
+Into its own pixels, which the page then composes like an image; or as a
+record of what it drew, with no pixels: runs of quads of whole pixels, each a
+color, a coverage and perhaps a mask (glyphs and shapes), or a picture drawn
+apart (gradients, patterns, images). Every run is numbered from the start of
+the canvas, and a clear of the whole canvas drops the runs before it.
+
+The drawing thread draws a record on the GPU (`paint/canvas-gpu.c`) into the
+canvas's picture, only the runs after the number the picture already holds,
+before the page's own pass. The CPU draws the same record where no GPU does
+(a view without one, a picture the GPU side refused, a page read back), and
+gets the same pixels as drawing directly; the GPU's differ slightly, as it
+rounds as it blends.
+
+A canvas starts a record only where nothing under the drawing is kept: its
+first drawing, or one over the whole of it. A record is drawn into pixels
+(settled) when the script reads or writes pixels, draws the canvas into a
+canvas or a pattern, grows the record past its limits (the canvas's own bytes
+or at least 1 MiB, more to send than one picture, 2 MiB of glyph masks, 1 MiB
+of other masks, 8 MiB of pictures, a picture side over 2048), when the GPU
+refuses it, or when the device goes. After settling, the canvas draws into
+pixels for a growing number of drawings over the whole of it (1, 3, 7, up to
+63) before it records again. A context with `willReadFrequently` never
+records, nor does a canvas under 128 by 128 pixels or over 4096 on a side; the
+drawing side keeps at most 32 pictures and 128 MiB between frames.
+
+A canvas records by default where the view's GPU passes
+`paint_gpu_canvas_edge`: it blends into and samples the pictures, samples the
+linear places the masks and pictures are read from, takes targets 4096 on a
+side, and is an Intel, NVIDIA or AMD GPU or a device on the CPU. Other GPUs
+draw canvases into pixels. `BROWSER_CANVAS=cpu` turns records off;
+`BROWSER_CANVAS=record` records on any GPU, and without one.
+
 ## Touch input, on-screen keyboard and input method
 
 The on-screen keyboard is drawn and controlled by the compositor itself. A
@@ -680,6 +726,16 @@ therefore extends its input method beyond the Wayland standard. The input
 method talks to the compositor's on-screen keyboard through Keiland's own
 extensions, so prediction and the keyboard work together. These extensions
 are internal, like the others.
+
+The two compositions are separate: the flick panel keeps its own reading in
+the compositor, and the input method composes what the hardware keyboard, the
+QWERTY panel and the handwriting panel type. An Enter ends whichever one is
+under way and does nothing else, whichever keyboard it is pressed on: a
+hardware Enter without modifiers confirms the flick panel's reading and does
+not reach the application, nor do its repeats and its release. Any other
+hardware key confirms the reading and then acts. While the input method
+composes, the flick panel's keys go through it like the others', so its Enter
+confirms and its delete key shortens the composition.
 
 ### Secret fields
 

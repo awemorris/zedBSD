@@ -107,6 +107,12 @@ extern const struct zc_target zc_target_m68k;
 extern const struct zc_target zc_target_x86_64_ld64;
 
 /*
+ * The riscv64 target of the soft-float ABI (-mabi=lp64).  Like the one
+ * above it is not a member of the lookup table.
+ */
+extern const struct zc_target zc_target_riscv64_soft;
+
+/*
  * Looks up a target by name: NULL when unknown.
  *
  * Accepts "x86_64", "amd64", "arm64", "aarch64" and "riscv64", case
@@ -156,10 +162,11 @@ void zc_print_version_line(FILE *stream, const char *program, const struct zc_ta
 const struct zc_target *zc_target_for_machine(uint16_t machine);
 
 /*
- * Returns the target whose type layout the front end and the preprocessor use:
- * the target itself, or the binary64 long double variant of x86_64 when the
- * features have ZC_FEAT_LONG_DOUBLE_64.  The code generator, the assembler and
- * the linker keep the target.
+ * Returns the target the features ask for: the target itself, the binary64 long
+ * double variant of x86_64 when the features have ZC_FEAT_LONG_DOUBLE_64, or
+ * the soft-float variant of riscv64 (e_flags without a floating-point ABI) when
+ * they have ZC_FEAT_SOFT_FLOAT.  The front end, the preprocessor and the
+ * assembler use it; the linker takes its ABI from its inputs.
  */
 const struct zc_target *zc_target_for_features(const struct zc_target *target, unsigned features);
 

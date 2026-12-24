@@ -1,0 +1,8 @@
+The bold outlines of libtruetype (outline.c) are based in part on the
+work of the FreeType Team: they follow FT_Outline_EmboldenXY of
+FreeType 2.13.3.
+
+Portions of this software are copyright (C) 2024 The FreeType Project
+(www.freetype.org).  All rights reserved.
+
+It is used under the FreeType Project LICENSE, which is in FTL.TXT.

@@ -510,8 +510,12 @@ The operating system name
 The release version string of the running kernel.
 .TP
 .BR kern.osversion " (string, read-only)"
-The full version string of the running kernel, including build identifier
-when available.
+The full version string of the running kernel,
+.BI "zedBSD " "release " ( "commit date" / compiler \- version ) \fR:
+the commit and date it was built from, when they are known, and the name and
+version of the compiler that built it
+.RB ( clang ", " zcc " or " gcc ),
+joined to the date by a slash.
 .TP
 .BR kern.abiversion " (int, read-only)"
 The base ABI version of the running system.

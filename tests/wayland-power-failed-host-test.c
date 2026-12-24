@@ -14,8 +14,9 @@
  * not say the login failed; and a session must be told by a notification.
  * A request held back while another is answered is asked again, for a
  * while; nothing typed and no held secret is left behind; a security key's
- * attempt is stopped; a login granted meanwhile drops the request; and the
- * message is laid out on its lines.
+ * attempt is stopped; a login granted meanwhile drops the request; the
+ * message is laid out on its lines; and the PIN's keypad stays where it is
+ * while a PIN is typed, sent and refused under it.
  *
  * Built and run by wayland-power-failed-host-test.sh.
  */
@@ -43,6 +44,9 @@ static unsigned test_auths;
 static unsigned test_cancels;
 static const char *test_reason = "";
 
+/* The styles the manager says the user has. */
+static unsigned test_styles;
+
 /* The notifications posted, and the last one's words. */
 static unsigned test_notices;
 static char test_notice_title[128];
@@ -65,6 +69,7 @@ kl_backend_power_action(struct kl_backend *backend, unsigned action)
 const char *kl_backend_session_reason(const struct kl_backend *backend) { (void)backend; return test_reason; }
 int kl_backend_session_key_owner(struct kl_backend *backend) { (void)backend; return 0; }
 int kl_backend_session_styles(struct kl_backend *backend, const char *user) { (void)backend; (void)user; return 0; }
+unsigned kl_backend_session_styles_get(const struct kl_backend *backend) { (void)backend; return test_styles; }
 int kl_backend_session_cancel(struct kl_backend *backend) { (void)backend; test_cancels++; return 0; }
 
 int
@@ -465,13 +470,13 @@ test_lines(
 	/* One line: as before. */
 	test_reset(1, 0U);
 	snprintf(greeter_message, sizeof(greeter_message), "%s", "Wrong password. Try again.");
-	greeter_message_break(&test_server, &lines);
+	greeter_message_break(&test_server, &lines, greeter_card_width(&test_server) - 32, GREETER_MESSAGE_LINES);
 	test_check(lines.count == 1U && lines.length[0] == strlen(greeter_message), "lines: one text is one line");
 	greeter_layout(&test_server, &plain);
 
 	/* A failure: what happened, then what to do, wrapped to the card (two more lines at 7 pixels a byte). */
 	snprintf(greeter_message, sizeof(greeter_message), "%s", test_off);
-	greeter_message_break(&test_server, &lines);
+	greeter_message_break(&test_server, &lines, greeter_card_width(&test_server) - 32, GREETER_MESSAGE_LINES);
 	test_check(lines.count == 3U, "lines: the failure takes three lines");
 	test_check(lines.start[0] == 0U && lines.length[0] == strlen("The computer could not be turned off."), "lines: the first line is what happened");
 	fits = 1;
@@ -486,14 +491,268 @@ test_lines(
 
 	/* A first text too long for one line is wrapped too, and the second starts after it. */
 	snprintf(greeter_message, sizeof(greeter_message), "%s\n%s", "The computer could not be turned off and it is still running.", "Short.");
-	greeter_message_break(&test_server, &lines);
+	greeter_message_break(&test_server, &lines, greeter_card_width(&test_server) - 32, GREETER_MESSAGE_LINES);
 	test_check(lines.count == 3U && lines.length[0] * 7U <= 348U, "lines: a long first text takes two lines");
 	test_check(lines.length[2] == strlen("Short.") && strncmp(greeter_message + lines.start[2], "Short.", 6U) == 0, "lines: the second text follows them");
 
 	/* Nothing is shown while an answer is awaited. */
 	greeter_waiting = 1U;
-	greeter_message_break(&test_server, &lines);
+	greeter_message_break(&test_server, &lines, greeter_card_width(&test_server) - 32, GREETER_MESSAGE_LINES);
 	test_check(lines.count == 0U, "lines: none while an answer is awaited");
+}
+
+/*
+ * A failure's message on small screens with two users and a PIN: it is drawn
+ * on two lines, and the card with the link under the keypad stays above the
+ * power buttons; with room, on all its lines.
+ */
+static void
+test_covered(
+	void)
+{
+	static const int32_t sizes[][2] = { { 512, 300 }, { 300, 512 }, { 1280, 800 } };
+	struct greeter_layout layout;
+	struct greeter_lines lines;
+	unsigned index;
+
+	/* Each size. */
+	for (index = 0U; index < sizeof(sizes) / sizeof(sizes[0]); index++) {
+		/* The failed login screen of two users whose field takes a PIN. */
+		test_reset(1, 0U);
+		test_server.width = (uint32_t)sizes[index][0];
+		test_server.height = (uint32_t)sizes[index][1];
+		greeter_user_count = 2U;
+		snprintf(greeter_users[1].name, sizeof(greeter_users[1].name), "%s", "other");
+		snprintf(greeter_users[1].shown, sizeof(greeter_users[1].shown), "%s", "Other");
+		greeter_styles = KL_BACKEND_STYLE_PIN;
+		greeter_style = KL_BACKEND_STYLE_PIN;
+		snprintf(greeter_message, sizeof(greeter_message), "%s", test_off);
+		greeter_layout(&test_server, &layout);
+		greeter_message_break(&test_server, &lines, layout.column[1] + 16, layout.message_most);
+
+		/* A large screen has room for all the lines. */
+		if (sizes[index][0] == 1280) {
+			test_check(layout.message_most == GREETER_MESSAGE_LINES && lines.count > GREETER_MESSAGE_COVERED, "covered: a large screen keeps all the lines");
+			continue;
+		}
+
+		/* A small one has fewer lines and the link clear of the buttons. */
+		test_check(layout.message_most == GREETER_MESSAGE_COVERED && lines.count == GREETER_MESSAGE_COVERED, "covered: a small screen has two lines");
+		test_check(layout.link[1] + layout.link[3] <= layout.restart[1], "covered: the link is above the power buttons");
+		test_check(layout.card[1] >= 0 && layout.card[1] + layout.card[3] <= sizes[index][1], "covered: the card is inside the output");
+	}
+
+	/* As the other cases found it. */
+	greeter_styles = 0U;
+	greeter_style = 0U;
+}
+
+/* Lays the screen out so that two layouts can be compared whole: every byte set, and without the most lines, which move nothing. */
+static void
+test_layout(
+	struct greeter_layout *layout)
+{
+	memset(layout, 0, sizeof(*layout));
+	greeter_layout(&test_server, layout);
+	layout->message_most = 0U;
+}
+
+/* Whether everything the screen draws and hits is where the layout has it. */
+static int
+test_unmoved(
+	const struct greeter_layout *before)
+{
+	struct greeter_layout now;
+
+	test_layout(&now);
+	return memcmp(before, &now, sizeof(now)) == 0;
+}
+
+/* Presses the middle of a rectangle of the screen. */
+static void
+test_tap(
+	const int32_t *rect)
+{
+	test_server.pointer_x = rect[0] + rect[2] / 2;
+	test_server.pointer_y = rect[1] + rect[3] / 2;
+	(void)kwl_greeter_button(&test_server, BTN_LEFT, 1U);
+}
+
+/* Readies the login screen, or the lock screen's card, of an output's size and a number of users whose field takes style. */
+static void
+test_face(
+	const int32_t *size,
+	unsigned users,
+	unsigned locked,
+	unsigned style)
+{
+	struct greeter_layout layout;
+
+	test_reset(!locked, locked);
+	test_server.width = (uint32_t)size[0];
+	test_server.height = (uint32_t)size[1];
+	greeter_user_count = users;
+	snprintf(greeter_users[1].name, sizeof(greeter_users[1].name), "%s", "other");
+	snprintf(greeter_users[1].shown, sizeof(greeter_users[1].shown), "%s", "Other");
+	test_styles = KL_BACKEND_STYLE_PASSWORD | KL_BACKEND_STYLE_PIN | KL_BACKEND_STYLE_KEY;
+	greeter_styles = test_styles;
+	greeter_style = style;
+	kwl_keypad_reset(&greeter_keypad, 0U);
+
+	/* The room a message of the case before left goes with a login. */
+	greeter_starting = 1U;
+	greeter_layout(&test_server, &layout);
+	greeter_starting = 0U;
+}
+
+/* Lets a Shut Down fail, which leaves its message of more than one line. */
+static void
+test_fail_power(
+	void)
+{
+	test_press(1);
+	test_pass();
+	kwl_handoff_answer(&test_server, KL_BACKEND_SESSION_POWER, EIO);
+}
+
+/*
+ * The PIN's keypad under a power failure's message: nothing moves while a
+ * PIN is typed, sent, refused and typed again.  The room the message had
+ * goes with the face it was shown on.
+ */
+static void
+test_still(
+	void)
+{
+	static const int32_t sizes[][2] = {
+		{ 800, 480 }, { 720, 480 }, { 640, 480 }, { 853, 480 }, { 480, 480 }, { 640, 360 }, { 640, 400 }, { 1024, 600 },
+		{ 800, 600 }, { 1280, 800 }, { 1366, 768 }, { 1280, 720 }, { 412, 853 }, { 512, 300 }, { 300, 512 }, { 1920, 1080 }
+	};
+	static const int32_t wide[2] = { 1280, 800 };
+	struct greeter_layout before;
+	struct greeter_layout fresh;
+	char what[96];
+	unsigned index;
+	unsigned users;
+	unsigned tap;
+	unsigned typed;
+	int same;
+
+	/* Each size, with one user and with two. */
+	for (index = 0U; index < 2U * sizeof(sizes) / sizeof(sizes[0]); index++) {
+		users = index % 2U + 1U;
+		test_face(sizes[index / 2U], users, 0U, KL_BACKEND_STYLE_PIN);
+		test_layout(&fresh);
+		test_fail_power();
+		test_layout(&before);
+
+		/* The first digit takes the message away, and nothing moves. */
+		test_tap(before.keys[4].rect);
+		same = test_unmoved(&before);
+		snprintf(what, sizeof(what), "still: %dx%d, %u users: the first digit moves nothing", (int)test_server.width, (int)test_server.height, users);
+		test_check(greeter_message[0] == '\0' && greeter_password_length == 1U && same, what);
+
+		/* Three more at the same place are the same key; Enter sends them, and the wait, the refusal and the styles move nothing. */
+		for (tap = 0U; tap < 3U; tap++)
+			test_tap(before.keys[4].rect);
+		typed = greeter_password_length;
+		same = memcmp(greeter_password, "5555", 4U) == 0;
+		(void)kwl_greeter_key(&test_server, KEY_ENTER, 1U);
+		same = same && greeter_waiting && test_unmoved(&before);
+		kwl_handoff_answer(&test_server, KL_BACKEND_SESSION_AUTH, EACCES);
+		same = same && strcmp(greeter_message, "Wrong PIN. Try again.") == 0 && test_unmoved(&before);
+		test_server.handed_over = 1U;
+		test_pass();
+		kwl_handoff_answer(&test_server, KL_BACKEND_SESSION_STYLES, 0);
+		same = same && test_unmoved(&before);
+		snprintf(what, sizeof(what), "still: %dx%d, %u users: a refused PIN moves nothing", (int)test_server.width, (int)test_server.height, users);
+		test_check(typed == 4U && same, what);
+
+		/* The next PIN's first digit takes that message away, and a line said meanwhile comes: nothing moves. */
+		test_tap(before.keys[4].rect);
+		same = test_unmoved(&before);
+		kwl_greeter_say(&test_server, "Sleep was cancelled: Wi-Fi was busy.");
+		same = same && test_unmoved(&before);
+		snprintf(what, sizeof(what), "still: %dx%d, %u users: the next PIN moves nothing", (int)test_server.width, (int)test_server.height, users);
+		test_check(same, what);
+
+		/* The password's face and back: the PIN's is as it was before the failure. */
+		(void)greeter_style_choose(&test_server, KL_BACKEND_STYLE_PASSWORD);
+		test_layout(&before);
+		(void)greeter_style_choose(&test_server, KL_BACKEND_STYLE_PIN);
+		snprintf(what, sizeof(what), "still: %dx%d, %u users: another face takes the room back", (int)test_server.width, (int)test_server.height, users);
+		test_check(test_unmoved(&fresh), what);
+	}
+
+	/* Another user's face, a login and the next power request take the room back too. */
+	test_face(wide, 2U, 0U, KL_BACKEND_STYLE_PIN);
+	test_fail_power();
+	test_layout(&before);
+	test_tap(before.keys[4].rect);
+	greeter_select(&test_server, 1U);
+	test_layout(&before);
+	test_face(wide, 2U, 0U, KL_BACKEND_STYLE_PASSWORD);
+	greeter_styles = KL_BACKEND_STYLE_PASSWORD;
+	greeter_selected = 1U;
+	test_layout(&fresh);
+	test_check(before.card[3] == fresh.card[3], "still: another user takes the room back");
+
+	/* A login. */
+	test_face(wide, 1U, 0U, KL_BACKEND_STYLE_PIN);
+	greeter_starting = 1U;
+	test_layout(&fresh);
+	greeter_starting = 0U;
+	test_fail_power();
+	test_layout(&before);
+	for (tap = 0U; tap < 4U; tap++)
+		test_tap(before.keys[4].rect);
+	(void)kwl_greeter_key(&test_server, KEY_ENTER, 1U);
+	kwl_handoff_answer(&test_server, KL_BACKEND_SESSION_AUTH, 0);
+	test_check(greeter_starting && test_unmoved(&fresh), "still: a login takes the room back");
+
+	/* A power request that ends in a message of one line. */
+	test_face(wide, 1U, 0U, KL_BACKEND_STYLE_PIN);
+	test_layout(&fresh);
+	test_fail_power();
+	test_layout(&before);
+	test_tap(before.keys[4].rect);
+	test_press(1);
+	test_layout(&before);
+	test_pass();
+	kwl_handoff_answer(&test_server, KL_BACKEND_SESSION_POWER, EBUSY);
+	test_check(test_unmoved(&fresh), "still: the next power request takes the room back");
+
+	/* A security key's PIN, whose keypad has the letters too. */
+	test_face(sizes[0], 1U, 0U, KL_BACKEND_STYLE_KEY);
+	test_fail_power();
+	test_layout(&before);
+	test_tap(before.keys[4].rect);
+	test_check(greeter_password_length == 1U && test_unmoved(&before), "still: a security key's PIN moves nothing");
+
+	/* Another size of the output takes the room back. */
+	test_server.width = 1280U;
+	test_server.height = 800U;
+	test_layout(&before);
+	test_face(wide, 1U, 0U, KL_BACKEND_STYLE_KEY);
+	test_check(test_unmoved(&before), "still: another size takes the room back");
+
+	/* The lock screen has messages of one line alone: a line, a digit, the wait and a refusal move nothing. */
+	for (index = 0U; index < sizeof(sizes) / sizeof(sizes[0]); index++) {
+		test_face(sizes[index], 1U, 1U, KL_BACKEND_STYLE_PIN);
+		test_layout(&before);
+		kwl_greeter_say(&test_server, "Sleep was cancelled: a network change is waiting to be confirmed.");
+		same = test_unmoved(&before);
+		test_tap(before.keys[4].rect);
+		same = same && greeter_message[0] == '\0' && greeter_password_length == 1U && test_unmoved(&before);
+		kwl_handoff_answer(&test_server, KL_BACKEND_SESSION_POWER, EIO);
+		same = same && test_unmoved(&before);
+		snprintf(what, sizeof(what), "still: %dx%d: the lock screen's keypad stays", (int)test_server.width, (int)test_server.height);
+		test_check(same, what);
+	}
+
+	/* As the other cases found it. */
+	greeter_styles = 0U;
+	greeter_style = 0U;
 }
 
 int
@@ -506,6 +765,8 @@ main(
 	test_dialog();
 	test_under_way();
 	test_lines();
+	test_covered();
+	test_still();
 
 	/* The count, and failure when a check failed. */
 	printf("wayland-power-failed-host-test: %u checks, %u failed\n", test_checks, test_failures);
