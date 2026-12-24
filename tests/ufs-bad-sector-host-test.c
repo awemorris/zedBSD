@@ -266,12 +266,12 @@ line_skip(
 		volume_disk->d_flags |= DISK_PAGE_VECTOR;
 	for (n = 0; n < 40; n++)
 		put_block(TEST_LINE + n * TEST_LINE_BLOCKS, 0, (uint8_t)(n + 1));
-	bad(TEST_LINE + 5 * TEST_LINE_BLOCKS, 1);
 	bad(TEST_LINE + 20 * TEST_LINE_BLOCKS, 1);
+	bad(TEST_LINE + 35 * TEST_LINE_BLOCKS, 1);
 
 	CHECK(one_sync() == EIO && learnt.used_up == 0);
 	for (n = 0; n < 40; n++) {
-		if (n == 5 || n == 20)
+		if (n == 20 || n == 35)
 			continue;
 		CHECK(image_byte(TEST_LINE + n * TEST_LINE_BLOCKS) == n + 1);
 	}
