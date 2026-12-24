@@ -15,6 +15,7 @@
 #include "kern/block-identity.h"
 #include "kern/kmem.h"
 #include <kern/io-stats.h>
+#include <kern/klog.h>
 #include "kern/namecache.h"
 #include "kern/namei.h"
 #include "kern/panic.h"
@@ -217,10 +218,13 @@ struct fat_mount_state {
 	/*
 	 * How many times a volume that stopped taking writes has given up
 	 * something it had not written, and the count the last sync saw.  A
-	 * sync reports EIO when the two differ.  The mount lock protects both.
+	 * sync reports EIO when the two differ.  A sync of a stopped volume
+	 * that fails counts once, as sync_lost records, however often the disk
+	 * fails it.  The mount lock protects all three.
 	 */
 	uint32_t lost_count;
 	uint32_t lost_synced;
+	uint8_t sync_lost;
 };
 
 /*
@@ -11143,14 +11147,40 @@ static int
 fat_fsync_directory(
 	struct file *file)
 {
+	struct fat_mount_state *state;
 	struct inode *inode;
+	int error;
 
 	if (file == NULL)
 		return EINVAL;
 	inode = file->f_inode;
 	if (inode == NULL || inode->i_type != INODE_DIR)
 		return EINVAL;
-	return fat_sync_mount(inode->i_mount);
+
+	/* Syncs the volume, which holds the directory's records. */
+	error = fat_sync_mount(inode->i_mount);
+	if (error != 0)
+		return error;
+
+	/*
+	 * A volume that lost something cannot tell which directory it belonged
+	 * to, and another sync may have been told of it, so no directory is
+	 * called durable again.
+	 */
+	state = fat_mount_state(inode->i_mount);
+	mutex_lock(&state->lock);
+
+	if (state->lost_count != 0)
+		error = EIO;
+
+	mutex_unlock(&state->lock);
+
+	/* Reports the loss. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the directory is on the volume. */
+	return 0;
 }
 
 /* Makes everything this file has written durable. */
@@ -12589,6 +12619,9 @@ fat_mount_impl(
 	state->read_only = (mountp->m_flags & MOUNT_READ_ONLY) != 0 ||
 			   (mountp->m_disk->d_flags & DISK_READ_ONLY) != 0;
 
+	/* A mount that takes no change has none to lose in a failed sync. */
+	state->sync_lost = state->read_only;
+
 	/* Which of the three widths this volume carries. */
 	result = fat_probe_volume(mountp->m_disk, 0, &type);
 	if (result == 0) {
@@ -12735,6 +12768,27 @@ fat_sync_mount(
 		error = fat_engine_flush(state);
 	if (error == 0)
 		error = disk_sync(mountp->m_disk);
+
+	/* A disk that refuses writes stops the volume, as a failed rollback does. */
+	if (error == EROFS && !state->read_only) {
+		kern_logf("fat: %s: the disk refuses writes; the volume takes no more changes until it is mounted again\n",
+			  mountp->m_disk->d_name);
+		state->read_only = 1;
+	}
+
+	/*
+	 * A stopped volume counts the failure as a loss, once.  No later sync
+	 * can make up for it, and a disk that fails every flush would keep the
+	 * volume from ever being unmounted.
+	 */
+	if (error != 0 && state->read_only) {
+		fat_give_up(state);
+		if (!state->sync_lost) {
+			state->sync_lost = 1;
+			state->lost_count++;
+		}
+		error = 0;
+	}
 
 	/* A sync that otherwise succeeded tells of a loss once. */
 	if (error == 0)
