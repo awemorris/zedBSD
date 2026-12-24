@@ -1253,8 +1253,17 @@ and
 and
 .BR at .
 .PP
-Of the Advanced SIMD (vector) instructions, the integer ones that take
-registers of one shape are known: the additions, subtractions, comparisons,
+Of the Advanced SIMD (vector) instructions, the integer ones that work on
+whole registers are known: the long, wide and high-narrowing instructions of
+two registers (such as
+.BR saddl ,
+.BR uaddw ,
+.BR addhn ,
+.B smull
+and
+.BR pmull ),
+and, among those that take registers of one shape, the additions,
+subtractions, comparisons,
 shifts by a register, minima and maxima, absolute differences,
 multiplications, the logical instructions and
 .B mov

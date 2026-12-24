@@ -1891,6 +1891,93 @@ static const struct a64_vector vec_int_vectors[] = {
 };
 
 /*
+ * The vector instructions of three different shapes: long, wide and high-narrowing ones.  The fields are those of the integer
+ * instructions; a long form and its second half differ in Q only.
+ */
+static const struct a64_vector vec_long_vectors[] = {
+	{ "saddl v17.8h, v28.8b, v15.8b", 0x0E2F0391U, "SADDL: 0x0E200000 | 17 | 28<<5 | 15<<16" },
+	{ "saddl v18.2d, v29.2s, v0.2s", 0x0EA003B2U, "SADDL: 0x0E200000 | 18 | 29<<5 | 0<<16 | 2<<22 (size)" },
+	{ "saddl2 v19.2d, v30.4s, v1.4s", 0x4EA103D3U, "SADDL2: 0x0E200000 | 19 | 30<<5 | 1<<16 | Q<<30 | 2<<22 (size)" },
+	{ "uaddl v20.8h, v31.8b, v2.8b", 0x2E2203F4U, "UADDL: 0x2E200000 | 20 | 31<<5 | 2<<16" },
+	{ "uaddl v21.2d, v0.2s, v3.2s", 0x2EA30015U, "UADDL: 0x2E200000 | 21 | 0<<5 | 3<<16 | 2<<22 (size)" },
+	{ "uaddl2 v22.2d, v1.4s, v4.4s", 0x6EA40036U, "UADDL2: 0x2E200000 | 22 | 1<<5 | 4<<16 | Q<<30 | 2<<22 (size)" },
+	{ "saddw v23.8h, v2.8h, v5.8b", 0x0E251057U, "SADDW: 0x0E201000 | 23 | 2<<5 | 5<<16" },
+	{ "saddw v24.2d, v3.2d, v6.2s", 0x0EA61078U, "SADDW: 0x0E201000 | 24 | 3<<5 | 6<<16 | 2<<22 (size)" },
+	{ "saddw2 v25.2d, v4.2d, v7.4s", 0x4EA71099U, "SADDW2: 0x0E201000 | 25 | 4<<5 | 7<<16 | Q<<30 | 2<<22 (size)" },
+	{ "uaddw v26.8h, v5.8h, v8.8b", 0x2E2810BAU, "UADDW: 0x2E201000 | 26 | 5<<5 | 8<<16" },
+	{ "uaddw v27.2d, v6.2d, v9.2s", 0x2EA910DBU, "UADDW: 0x2E201000 | 27 | 6<<5 | 9<<16 | 2<<22 (size)" },
+	{ "uaddw2 v28.2d, v7.2d, v10.4s", 0x6EAA10FCU, "UADDW2: 0x2E201000 | 28 | 7<<5 | 10<<16 | Q<<30 | 2<<22 (size)" },
+	{ "ssubl v29.8h, v8.8b, v11.8b", 0x0E2B211DU, "SSUBL: 0x0E202000 | 29 | 8<<5 | 11<<16" },
+	{ "ssubl v30.2d, v9.2s, v12.2s", 0x0EAC213EU, "SSUBL: 0x0E202000 | 30 | 9<<5 | 12<<16 | 2<<22 (size)" },
+	{ "ssubl2 v31.2d, v10.4s, v13.4s", 0x4EAD215FU, "SSUBL2: 0x0E202000 | 31 | 10<<5 | 13<<16 | Q<<30 | 2<<22 (size)" },
+	{ "usubl v0.8h, v11.8b, v14.8b", 0x2E2E2160U, "USUBL: 0x2E202000 | 0 | 11<<5 | 14<<16" },
+	{ "usubl v1.2d, v12.2s, v15.2s", 0x2EAF2181U, "USUBL: 0x2E202000 | 1 | 12<<5 | 15<<16 | 2<<22 (size)" },
+	{ "usubl2 v2.2d, v13.4s, v0.4s", 0x6EA021A2U, "USUBL2: 0x2E202000 | 2 | 13<<5 | 0<<16 | Q<<30 | 2<<22 (size)" },
+	{ "ssubw v3.8h, v14.8h, v1.8b", 0x0E2131C3U, "SSUBW: 0x0E203000 | 3 | 14<<5 | 1<<16" },
+	{ "ssubw v4.2d, v15.2d, v2.2s", 0x0EA231E4U, "SSUBW: 0x0E203000 | 4 | 15<<5 | 2<<16 | 2<<22 (size)" },
+	{ "ssubw2 v5.2d, v16.2d, v3.4s", 0x4EA33205U, "SSUBW2: 0x0E203000 | 5 | 16<<5 | 3<<16 | Q<<30 | 2<<22 (size)" },
+	{ "usubw v6.8h, v17.8h, v4.8b", 0x2E243226U, "USUBW: 0x2E203000 | 6 | 17<<5 | 4<<16" },
+	{ "usubw v7.2d, v18.2d, v5.2s", 0x2EA53247U, "USUBW: 0x2E203000 | 7 | 18<<5 | 5<<16 | 2<<22 (size)" },
+	{ "usubw2 v8.2d, v19.2d, v6.4s", 0x6EA63268U, "USUBW2: 0x2E203000 | 8 | 19<<5 | 6<<16 | Q<<30 | 2<<22 (size)" },
+	{ "addhn v9.8b, v20.8h, v7.8h", 0x0E274289U, "ADDHN: 0x0E204000 | 9 | 20<<5 | 7<<16" },
+	{ "addhn v10.2s, v21.2d, v8.2d", 0x0EA842AAU, "ADDHN: 0x0E204000 | 10 | 21<<5 | 8<<16 | 2<<22 (size)" },
+	{ "addhn2 v11.4s, v22.2d, v9.2d", 0x4EA942CBU, "ADDHN2: 0x0E204000 | 11 | 22<<5 | 9<<16 | Q<<30 | 2<<22 (size)" },
+	{ "raddhn v12.8b, v23.8h, v10.8h", 0x2E2A42ECU, "RADDHN: 0x2E204000 | 12 | 23<<5 | 10<<16" },
+	{ "raddhn v13.2s, v24.2d, v11.2d", 0x2EAB430DU, "RADDHN: 0x2E204000 | 13 | 24<<5 | 11<<16 | 2<<22 (size)" },
+	{ "raddhn2 v14.4s, v25.2d, v12.2d", 0x6EAC432EU, "RADDHN2: 0x2E204000 | 14 | 25<<5 | 12<<16 | Q<<30 | 2<<22 (size)" },
+	{ "sabal v15.8h, v26.8b, v13.8b", 0x0E2D534FU, "SABAL: 0x0E205000 | 15 | 26<<5 | 13<<16" },
+	{ "sabal v16.2d, v27.2s, v14.2s", 0x0EAE5370U, "SABAL: 0x0E205000 | 16 | 27<<5 | 14<<16 | 2<<22 (size)" },
+	{ "sabal2 v17.2d, v28.4s, v15.4s", 0x4EAF5391U, "SABAL2: 0x0E205000 | 17 | 28<<5 | 15<<16 | Q<<30 | 2<<22 (size)" },
+	{ "uabal v18.8h, v29.8b, v0.8b", 0x2E2053B2U, "UABAL: 0x2E205000 | 18 | 29<<5 | 0<<16" },
+	{ "uabal v19.2d, v30.2s, v1.2s", 0x2EA153D3U, "UABAL: 0x2E205000 | 19 | 30<<5 | 1<<16 | 2<<22 (size)" },
+	{ "uabal2 v20.2d, v31.4s, v2.4s", 0x6EA253F4U, "UABAL2: 0x2E205000 | 20 | 31<<5 | 2<<16 | Q<<30 | 2<<22 (size)" },
+	{ "subhn v21.8b, v0.8h, v3.8h", 0x0E236015U, "SUBHN: 0x0E206000 | 21 | 0<<5 | 3<<16" },
+	{ "subhn v22.2s, v1.2d, v4.2d", 0x0EA46036U, "SUBHN: 0x0E206000 | 22 | 1<<5 | 4<<16 | 2<<22 (size)" },
+	{ "subhn2 v23.4s, v2.2d, v5.2d", 0x4EA56057U, "SUBHN2: 0x0E206000 | 23 | 2<<5 | 5<<16 | Q<<30 | 2<<22 (size)" },
+	{ "rsubhn v24.8b, v3.8h, v6.8h", 0x2E266078U, "RSUBHN: 0x2E206000 | 24 | 3<<5 | 6<<16" },
+	{ "rsubhn v25.2s, v4.2d, v7.2d", 0x2EA76099U, "RSUBHN: 0x2E206000 | 25 | 4<<5 | 7<<16 | 2<<22 (size)" },
+	{ "rsubhn2 v26.4s, v5.2d, v8.2d", 0x6EA860BAU, "RSUBHN2: 0x2E206000 | 26 | 5<<5 | 8<<16 | Q<<30 | 2<<22 (size)" },
+	{ "sabdl v27.8h, v6.8b, v9.8b", 0x0E2970DBU, "SABDL: 0x0E207000 | 27 | 6<<5 | 9<<16" },
+	{ "sabdl v28.2d, v7.2s, v10.2s", 0x0EAA70FCU, "SABDL: 0x0E207000 | 28 | 7<<5 | 10<<16 | 2<<22 (size)" },
+	{ "sabdl2 v29.2d, v8.4s, v11.4s", 0x4EAB711DU, "SABDL2: 0x0E207000 | 29 | 8<<5 | 11<<16 | Q<<30 | 2<<22 (size)" },
+	{ "uabdl v30.8h, v9.8b, v12.8b", 0x2E2C713EU, "UABDL: 0x2E207000 | 30 | 9<<5 | 12<<16" },
+	{ "uabdl v31.2d, v10.2s, v13.2s", 0x2EAD715FU, "UABDL: 0x2E207000 | 31 | 10<<5 | 13<<16 | 2<<22 (size)" },
+	{ "uabdl2 v0.2d, v11.4s, v14.4s", 0x6EAE7160U, "UABDL2: 0x2E207000 | 0 | 11<<5 | 14<<16 | Q<<30 | 2<<22 (size)" },
+	{ "smlal v1.8h, v12.8b, v15.8b", 0x0E2F8181U, "SMLAL: 0x0E208000 | 1 | 12<<5 | 15<<16" },
+	{ "smlal v2.2d, v13.2s, v0.2s", 0x0EA081A2U, "SMLAL: 0x0E208000 | 2 | 13<<5 | 0<<16 | 2<<22 (size)" },
+	{ "smlal2 v3.2d, v14.4s, v1.4s", 0x4EA181C3U, "SMLAL2: 0x0E208000 | 3 | 14<<5 | 1<<16 | Q<<30 | 2<<22 (size)" },
+	{ "umlal v4.8h, v15.8b, v2.8b", 0x2E2281E4U, "UMLAL: 0x2E208000 | 4 | 15<<5 | 2<<16" },
+	{ "umlal v5.2d, v16.2s, v3.2s", 0x2EA38205U, "UMLAL: 0x2E208000 | 5 | 16<<5 | 3<<16 | 2<<22 (size)" },
+	{ "umlal2 v6.2d, v17.4s, v4.4s", 0x6EA48226U, "UMLAL2: 0x2E208000 | 6 | 17<<5 | 4<<16 | Q<<30 | 2<<22 (size)" },
+	{ "sqdmlal v7.4s, v18.4h, v5.4h", 0x0E659247U, "SQDMLAL: 0x0E209000 | 7 | 18<<5 | 5<<16 | 1<<22 (size)" },
+	{ "sqdmlal v8.2d, v19.2s, v6.2s", 0x0EA69268U, "SQDMLAL: 0x0E209000 | 8 | 19<<5 | 6<<16 | 2<<22 (size)" },
+	{ "sqdmlal2 v9.2d, v20.4s, v7.4s", 0x4EA79289U, "SQDMLAL2: 0x0E209000 | 9 | 20<<5 | 7<<16 | Q<<30 | 2<<22 (size)" },
+	{ "sqdmlal d10, s21, s8", 0x5EA892AAU, "SQDMLAL: 0x0E209000 | 0x50000000 (scalar) | 10 | 21<<5 | 8<<16 | 2<<22 (size)" },
+	{ "smlsl v11.8h, v22.8b, v9.8b", 0x0E29A2CBU, "SMLSL: 0x0E20A000 | 11 | 22<<5 | 9<<16" },
+	{ "smlsl v12.2d, v23.2s, v10.2s", 0x0EAAA2ECU, "SMLSL: 0x0E20A000 | 12 | 23<<5 | 10<<16 | 2<<22 (size)" },
+	{ "smlsl2 v13.2d, v24.4s, v11.4s", 0x4EABA30DU, "SMLSL2: 0x0E20A000 | 13 | 24<<5 | 11<<16 | Q<<30 | 2<<22 (size)" },
+	{ "umlsl v14.8h, v25.8b, v12.8b", 0x2E2CA32EU, "UMLSL: 0x2E20A000 | 14 | 25<<5 | 12<<16" },
+	{ "umlsl v15.2d, v26.2s, v13.2s", 0x2EADA34FU, "UMLSL: 0x2E20A000 | 15 | 26<<5 | 13<<16 | 2<<22 (size)" },
+	{ "umlsl2 v16.2d, v27.4s, v14.4s", 0x6EAEA370U, "UMLSL2: 0x2E20A000 | 16 | 27<<5 | 14<<16 | Q<<30 | 2<<22 (size)" },
+	{ "sqdmlsl v17.4s, v28.4h, v15.4h", 0x0E6FB391U, "SQDMLSL: 0x0E20B000 | 17 | 28<<5 | 15<<16 | 1<<22 (size)" },
+	{ "sqdmlsl v18.2d, v29.2s, v0.2s", 0x0EA0B3B2U, "SQDMLSL: 0x0E20B000 | 18 | 29<<5 | 0<<16 | 2<<22 (size)" },
+	{ "sqdmlsl2 v19.2d, v30.4s, v1.4s", 0x4EA1B3D3U, "SQDMLSL2: 0x0E20B000 | 19 | 30<<5 | 1<<16 | Q<<30 | 2<<22 (size)" },
+	{ "sqdmlsl d20, s31, s2", 0x5EA2B3F4U, "SQDMLSL: 0x0E20B000 | 0x50000000 (scalar) | 20 | 31<<5 | 2<<16 | 2<<22 (size)" },
+	{ "smull v21.8h, v0.8b, v3.8b", 0x0E23C015U, "SMULL: 0x0E20C000 | 21 | 0<<5 | 3<<16" },
+	{ "smull v22.2d, v1.2s, v4.2s", 0x0EA4C036U, "SMULL: 0x0E20C000 | 22 | 1<<5 | 4<<16 | 2<<22 (size)" },
+	{ "smull2 v23.2d, v2.4s, v5.4s", 0x4EA5C057U, "SMULL2: 0x0E20C000 | 23 | 2<<5 | 5<<16 | Q<<30 | 2<<22 (size)" },
+	{ "umull v24.8h, v3.8b, v6.8b", 0x2E26C078U, "UMULL: 0x2E20C000 | 24 | 3<<5 | 6<<16" },
+	{ "umull v25.2d, v4.2s, v7.2s", 0x2EA7C099U, "UMULL: 0x2E20C000 | 25 | 4<<5 | 7<<16 | 2<<22 (size)" },
+	{ "umull2 v26.2d, v5.4s, v8.4s", 0x6EA8C0BAU, "UMULL2: 0x2E20C000 | 26 | 5<<5 | 8<<16 | Q<<30 | 2<<22 (size)" },
+	{ "sqdmull v27.4s, v6.4h, v9.4h", 0x0E69D0DBU, "SQDMULL: 0x0E20D000 | 27 | 6<<5 | 9<<16 | 1<<22 (size)" },
+	{ "sqdmull v28.2d, v7.2s, v10.2s", 0x0EAAD0FCU, "SQDMULL: 0x0E20D000 | 28 | 7<<5 | 10<<16 | 2<<22 (size)" },
+	{ "sqdmull2 v29.2d, v8.4s, v11.4s", 0x4EABD11DU, "SQDMULL2: 0x0E20D000 | 29 | 8<<5 | 11<<16 | Q<<30 | 2<<22 (size)" },
+	{ "sqdmull d30, s9, s12", 0x5EACD13EU, "SQDMULL: 0x0E20D000 | 0x50000000 (scalar) | 30 | 9<<5 | 12<<16 | 2<<22 (size)" },
+	{ "pmull v31.8h, v10.8b, v13.8b", 0x0E2DE15FU, "PMULL: 0x0E20E000 | 31 | 10<<5 | 13<<16" },
+	{ "pmull2 v0.8h, v11.16b, v14.16b", 0x4E2EE160U, "PMULL2: 0x0E20E000 | 0 | 11<<5 | 14<<16 | Q<<30" }
+};
+
+/*
  * The instructions that leave a relocation: branches, addresses, the low 12 bits of an address, the GOT and the thread-local storage.
  */
 static const struct a64_reloc_vector reloc_vectors[] = {
@@ -2260,6 +2347,8 @@ static const char *const rejected_texts[] = {
 	"shadd v0.2d, v1.2d, v2.2d", "add v0.4s, v1.4s, v2.2s", "add v0.4s, v1.4s, #1", "add v0.4s, v1.4s, x2", "add b0, b1, b2",
 	"add v0.1d, v1.1d, v2.1d", "add v0.5s, v1.5s, v2.5s", "add v32.4s, v1.4s, v2.4s", "and v0.4s, v1.4s, v2.4s", "cmeq v0.4s, v1.4s, #1",
 	"xtn v0.16b, v1.8h", "xtn2 v0.8b, v1.8h", "xtn2 b0, h1", "sqxtn2 h0, s1", "shll v0.8h, v1.8b, #7", "addv s0, v1.2s", "addp d0, v1.4s",
+	"uaddl v0.8h, v1.16b, v2.16b", "uaddl2 v0.8h, v1.8b, v2.8b",
+	"sqdmull v0.8h, v1.8b, v2.8b", "sqdmlal v0.8h, v1.8b, v2.8b", "pmull v0.4s, v1.4h, v2.4h",
 
 	/* The operations of dc, ic, tlbi and at without the register they need, and with one they do not take. */
 	"dc civac", "dc cvac", "dc cvau", "dc zva", "dc ivac", "dc isw", "dc csw", "dc cisw", "ic ivau", "tlbi vae1is",
@@ -5555,8 +5644,8 @@ static void
 check_mnemonic_has_vector(
 	const char *name)
 {
-	const struct a64_vector *tables[13];
-	unsigned counts[13];
+	const struct a64_vector *tables[14];
+	unsigned counts[14];
 	unsigned table;
 	unsigned index;
 	int found;
@@ -5588,11 +5677,13 @@ check_mnemonic_has_vector(
 	counts[11] = sizeof(dp_vectors) / sizeof(dp_vectors[0]);
 	tables[12] = vec_int_vectors;
 	counts[12] = sizeof(vec_int_vectors) / sizeof(vec_int_vectors[0]);
+	tables[13] = vec_long_vectors;
+	counts[13] = sizeof(vec_long_vectors) / sizeof(vec_long_vectors[0]);
 
 	/* Looks for a row that starts with the name. */
 	found = 0;
 	for (table = 0;
-	     table < 13 && !found;
+	     table < 14 && !found;
 	     table++) {
 		for (index = 0;
 		     index < counts[table];
@@ -5647,7 +5738,11 @@ test_a64_enc_every_mnemonic_has_vector(void)
 		"cmeq", "cmlt", "cmlo", "cmle", "cmls", "sshl", "ushl", "sqshl", "uqshl", "srshl", "urshl", "sqrshl", "uqrshl", "smax", "umax", "smin",
 		"umin", "sabd", "uabd", "saba", "uaba", "mla", "mls", "pmul", "smaxp", "umaxp", "sminp", "uminp", "sqdmulh", "sqrdmulh", "addp", "bsl",
 		"bit", "bif", "saddlp", "uaddlp", "suqadd", "usqadd", "cnt", "not", "sadalp", "uadalp", "sqabs", "sqneg", "abs", "xtn", "xtn2", "sqxtun",
-		"sqxtun2", "sqxtn", "sqxtn2", "uqxtn", "uqxtn2", "shll", "shll2", "saddlv", "uaddlv", "smaxv", "umaxv", "sminv", "uminv", "addv"
+		"sqxtun2", "sqxtn", "sqxtn2", "uqxtn", "uqxtn2", "shll", "shll2", "saddlv", "uaddlv", "smaxv", "umaxv", "sminv", "uminv", "addv",
+		"saddl", "saddl2", "uaddl", "uaddl2", "saddw", "saddw2", "uaddw", "uaddw2", "ssubl", "ssubl2", "usubl", "usubl2", "ssubw", "ssubw2",
+		"usubw", "usubw2", "addhn", "addhn2", "raddhn", "raddhn2", "sabal", "sabal2", "uabal", "uabal2", "subhn", "subhn2", "rsubhn", "rsubhn2",
+		"sabdl", "sabdl2", "uabdl", "uabdl2", "smlal", "smlal2", "umlal", "umlal2", "sqdmlal", "sqdmlal2", "smlsl", "smlsl2", "umlsl", "umlsl2",
+		"sqdmlsl", "sqdmlsl2", "smull2", "umull2", "sqdmull", "sqdmull2", "pmull", "pmull2"
 	};
 	unsigned index;
 
@@ -5747,6 +5842,9 @@ test_a64_enc_vector(void)
 {
 	/* The integer instructions. */
 	run_vectors(vec_int_vectors, sizeof(vec_int_vectors) / sizeof(vec_int_vectors[0]));
+
+	/* The long, wide and narrowing instructions. */
+	run_vectors(vec_long_vectors, sizeof(vec_long_vectors) / sizeof(vec_long_vectors[0]));
 }
 /*
  * Runs every test of this program and reports the counts.

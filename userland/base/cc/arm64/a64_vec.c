@@ -59,6 +59,7 @@
 #define A64VA_I			(A64VA_BH | A64VA_2S | A64VA_4S)
 #define A64VA_A			(A64VA_I | A64VA_2D)
 #define A64VA_N			(A64VA_8B | A64VA_4H | A64VA_2S)
+#define A64VA_NHS		(A64VA_4H | A64VA_2S)
 #define A64VA_L			(A64VA_BH | A64VA_4S)
 
 /*
@@ -112,8 +113,8 @@ struct a64_vec_form {
  * The forms.
  *
  * Values referenced: [ARMARM] the encoding diagrams of Advanced SIMD three
- * same, two-register miscellaneous, across lanes and scalar pairwise, and
- * the scalar forms of them.  The compare instructions written with the
+ * same, two-register miscellaneous, across lanes, scalar pairwise and three
+ * different, and the scalar forms of them.  The compare instructions written with the
  * second source first (cmlt, cmlo, cmle and cmls of two registers) are the
  * aliases of cmgt, cmhi, cmge and cmhs, and mov of a vector is orr of the
  * source twice.
@@ -218,6 +219,33 @@ static const struct a64_vec_form a64_vec_forms[] = {
 	{ "uminv", { A64VS_TE, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_L, A64VK_SIZE, 0, 0x2E31A800U },
 	{ "addv", { A64VS_TE, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_L, A64VK_SIZE, 0, 0x0E31B800U },
 	{ "addp", { A64VS_TE, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_2D, A64VK_NONE, 0, 0x5EF1B800U },
+	/* three different */
+	{ "saddl", { A64VS_TW, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_N, A64VK_SIZE, 1, 0x0E200000U },
+	{ "uaddl", { A64VS_TW, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_N, A64VK_SIZE, 1, 0x2E200000U },
+	{ "saddw", { A64VS_TW, A64VS_TW, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_N, A64VK_SIZE, 1, 0x0E201000U },
+	{ "uaddw", { A64VS_TW, A64VS_TW, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_N, A64VK_SIZE, 1, 0x2E201000U },
+	{ "ssubl", { A64VS_TW, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_N, A64VK_SIZE, 1, 0x0E202000U },
+	{ "usubl", { A64VS_TW, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_N, A64VK_SIZE, 1, 0x2E202000U },
+	{ "ssubw", { A64VS_TW, A64VS_TW, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_N, A64VK_SIZE, 1, 0x0E203000U },
+	{ "usubw", { A64VS_TW, A64VS_TW, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_N, A64VK_SIZE, 1, 0x2E203000U },
+	{ "addhn", { A64VS_T, A64VS_TW, A64VS_TW, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_N, A64VK_SIZE, 1, 0x0E204000U },
+	{ "raddhn", { A64VS_T, A64VS_TW, A64VS_TW, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_N, A64VK_SIZE, 1, 0x2E204000U },
+	{ "sabal", { A64VS_TW, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_N, A64VK_SIZE, 1, 0x0E205000U },
+	{ "uabal", { A64VS_TW, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_N, A64VK_SIZE, 1, 0x2E205000U },
+	{ "subhn", { A64VS_T, A64VS_TW, A64VS_TW, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_N, A64VK_SIZE, 1, 0x0E206000U },
+	{ "rsubhn", { A64VS_T, A64VS_TW, A64VS_TW, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_N, A64VK_SIZE, 1, 0x2E206000U },
+	{ "sabdl", { A64VS_TW, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_N, A64VK_SIZE, 1, 0x0E207000U },
+	{ "uabdl", { A64VS_TW, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_N, A64VK_SIZE, 1, 0x2E207000U },
+	{ "smlal", { A64VS_TW, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_N, A64VK_SIZE, 1, 0x0E208000U },
+	{ "umlal", { A64VS_TW, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_N, A64VK_SIZE, 1, 0x2E208000U },
+	{ "sqdmlal", { A64VS_TW, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_NHS | A64VA_SH | A64VA_SS, A64VK_SIZE, 1, 0x0E209000U },
+	{ "smlsl", { A64VS_TW, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_N, A64VK_SIZE, 1, 0x0E20A000U },
+	{ "umlsl", { A64VS_TW, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_N, A64VK_SIZE, 1, 0x2E20A000U },
+	{ "sqdmlsl", { A64VS_TW, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_NHS | A64VA_SH | A64VA_SS, A64VK_SIZE, 1, 0x0E20B000U },
+	{ "smull", { A64VS_TW, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_N, A64VK_SIZE, 1, 0x0E20C000U },
+	{ "umull", { A64VS_TW, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_N, A64VK_SIZE, 1, 0x2E20C000U },
+	{ "sqdmull", { A64VS_TW, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_NHS | A64VA_SH | A64VA_SS, A64VK_SIZE, 1, 0x0E20D000U },
+	{ "pmull", { A64VS_TW, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_8B, A64VK_SIZE, 1, 0x0E20E000U },
 	{ NULL, { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, 0, 0, 0, 0 }
 };
 
