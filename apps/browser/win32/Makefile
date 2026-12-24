@@ -61,7 +61,15 @@ WIN32_COMPAT_CFLAGS := $(WIN32_COMMON_CFLAGS)
 WIN32_VULKAN_LDFLAGS := -L$(MIKUSCAPE_WIN32_OBJ) -lvulkan-1
 WIN32_SYSTEM_LDFLAGS := -lws2_32 -liphlpapi -lbcrypt -lcrypt32 -ldwmapi -lshcore -limm32 -lshell32 -lole32 -luuid \
 	-lgdi32 -luser32 -ladvapi32
-WIN32_PROGRAM_LDFLAGS := -static $(WIN32_VULKAN_LDFLAGS) $(WIN32_SYSTEM_LDFLAGS)
+# The stack a program reserves for its main thread (and for each thread started without a size of its own), in
+# bytes: as much as the engine's script threads have, which its bounds on recursion count on.  The linker's own
+# default is 1 MiB.
+WIN32_STACK_RESERVE := 8388608
+ifeq ($(WIN32_ARCH),i386)
+WIN32_STACK_RESERVE := 2097152
+endif
+WIN32_STACK_LDFLAGS := -Wl,--stack,$(WIN32_STACK_RESERVE)
+WIN32_PROGRAM_LDFLAGS := -static $(WIN32_STACK_LDFLAGS) $(WIN32_VULKAN_LDFLAGS) $(WIN32_SYSTEM_LDFLAGS)
 
 # The operating-system layers: the Windows files and the files every system shares.
 MIKUSCAPE_WIN32_LAYER_SOURCES := \
@@ -470,7 +478,7 @@ $(MIKUSCAPE_ZIP): dist apps/browser/win32/tools/make-zip.py
 # core's Windows layer starts no thread) and no Vulkan.
 $(SCRIPT_CORE_PROGRAM): $(SCRIPT_CORE_OBJECTS) $(LIBBROWSER_SCRIPT_ARCHIVE)
 	@mkdir -p $(dir $@)
-	$(WIN32_CC) -mconsole -o $@.new $(SCRIPT_CORE_OBJECTS) $(LIBBROWSER_SCRIPT_ARCHIVE) -static $(WIN32_SYSTEM_LDFLAGS)
+	$(WIN32_CC) -mconsole -o $@.new $(SCRIPT_CORE_OBJECTS) $(LIBBROWSER_SCRIPT_ARCHIVE) -static $(WIN32_STACK_LDFLAGS) $(WIN32_SYSTEM_LDFLAGS)
 	mv -f $@.new $@
 
 # A tarball, fetched once and checked against its SHA-256.

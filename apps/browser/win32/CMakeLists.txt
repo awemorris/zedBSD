@@ -485,11 +485,12 @@ set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT Mikuscape)
 
 # The program is static (it needs no DLL of the toolchain nor the C runtime's redistributable) and
 # starts at wWinMain.  Its manifest is the resource's: the linker makes none.
+# It reserves the Makefile's 8 MiB of stack for its main thread, which the engine's bounds on recursion count on.
 if(MIKUSCAPE_MSVC_STYLE)
-	target_link_options(Mikuscape PRIVATE /DEBUG /MANIFEST:NO
+	target_link_options(Mikuscape PRIVATE /DEBUG /MANIFEST:NO /STACK:8388608
 		$<$<NOT:$<CONFIG:Debug>>:/OPT:REF> $<$<NOT:$<CONFIG:Debug>>:/OPT:ICF>)
 else()
-	target_link_options(Mikuscape PRIVATE -static -municode)
+	target_link_options(Mikuscape PRIVATE -static -municode LINKER:--stack,8388608)
 endif()
 
 #
