@@ -79,6 +79,7 @@ set(KEILAND_WIN32_SOURCES
 	apps/libkeiland/win32/audio-clock.c
 	apps/libkeiland/win32/audio-math.c
 	userland/desktop/libkeiland/security-key/security-key-rules.c
+	apps/libkeiland/win32/security-key-call.c
 	userland/desktop/wayland/key-client-data.c
 	apps/libkeiland/win32/unsupported.c)
 

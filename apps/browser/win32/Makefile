@@ -164,6 +164,7 @@ LIBKEILAND_WIN32_OWN_SOURCES := \
 	apps/libkeiland/win32/audio-wasapi.c \
 	apps/libkeiland/win32/audio-clock.c \
 	apps/libkeiland/win32/audio-math.c \
+	apps/libkeiland/win32/security-key-call.c \
 	userland/desktop/wayland/key-client-data.c
 
 LIBKEILAND_WIN32_CRT_SOURCES := userland/desktop/libkeiland/ui/text.c
