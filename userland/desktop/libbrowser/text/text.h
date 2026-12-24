@@ -75,6 +75,8 @@
 #define TEXT_WEB_FACES		256
 /* The most web faces the faces scripts made open (text_script_face): the rest are the style sheets'. */
 #define TEXT_SCRIPT_WEB_FACES	192
+/* The most web faces opened on the files of open faces for other weights: the rest are for the fonts still to arrive. */
+#define TEXT_WEIGHT_FACES	128
 #define TEXT_FACES		(TEXT_FACE_WEB + TEXT_WEB_FACES)
 
 /* The most faces a text system holds declared (and composites, and chains): the glyph cache's key keeps a chain's number in 14 bits. */
@@ -226,6 +228,9 @@ struct text_face {
 	int open;
 	/* The measures its rule overrides (none for a default face); set before the face is open. */
 	struct text_adjust adjust;
+	/* The range of the wght axis of a web face's variable font (both 0: none); set before the face is open. */
+	float weight_min;
+	float weight_max;
 	/*
 	 * The face's ligatures (text_ligature), read from bytes when first
 	 * asked: the bytes they were read from (NULL: not read yet), and the
@@ -307,10 +312,12 @@ struct text_family {
 	/* Whether a script made it (text_script_face), and whether a text was looked up in it once it was open (text_face_used). */
 	int script;
 	int used;
+	/* Whether its rule gives no weight (font-weight: auto): a variable font takes the weight asked for. */
+	int weight_auto;
 };
 
 /*
- * The declared faces that share a family, weights (a range, or auto) and
+ * The declared faces that share a family, weights (a range) and
  * style: the composite face a style selects.  Its members are listed from
  * the last declared back (the rule defined last is looked at first), and
  * live counts the members that have not failed.
@@ -321,8 +328,8 @@ struct text_composite {
 	const void *family;
 	int weight_min;
 	int weight_max;
-	/* Whether the rules give no weight (font-weight: auto): a variable font takes the weight asked for. */
-	int weight_auto;
+	/* Whether a member's rule gives no weight (text_family.weight_auto). */
+	int any_auto;
 	int italic;
 	int last;
 	int live;
@@ -334,7 +341,7 @@ struct text_composite {
  * list names a generic family before a later family), and which of them
  * are drawn bold (bit n for the nth: a bold weight asked of a composite
  * lighter than bold; a variable font set to a bold weight is not drawn bold
- * again), and the weight a variable font of each is set to (0 in a generic
+ * again), and the weight each one's faces are looked up at (0 in a generic
  * family's place and past the count).
  */
 struct text_chain {
@@ -502,8 +509,10 @@ struct text_system {
 	void *owner;
 	/* How many declared faces nothing has asked for yet (TEXT_DECLARED_UNLOADED). */
 	int unloaded;
-	/* How many composites take more than one weight (a range or auto): a variable font of theirs opens a face a weight. */
+	/* How many composites take more than one weight (a range or an auto member): a variable font of theirs opens a face a weight. */
 	int varying;
+	/* How many web faces were opened for a weight of an open member's file (at most TEXT_WEIGHT_FACES). */
+	int weight_count;
 	/* The characters text_want_faces asked for, for want_seen_count chains and default faces, under the select_serial want_seen_serial. */
 	struct text_want_seen *want_seen[TEXT_WANT_SEEN];
 	int want_seen_count;

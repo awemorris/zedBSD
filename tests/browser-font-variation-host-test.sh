@@ -7,6 +7,12 @@
 #   whether the text is emboldened by the browser ("bold 1" in the paint dump),
 #   the ink of the rendered picture (the outlines are the instance's, drawn by the drawing's own faces),
 # and that a static font declared at three weights stays one face while a variable font opens one a value.
+# Then, on pages of their own:
+#   after a script steps through more weights than may open faces, a weight takes the nearest open one (of two
+#     as near, the lighter), and a web font that arrives afterwards still opens,
+#   weights outside the file's axis open no faces of their own,
+#   faces of a font-weight: auto and of a given weight that share a family both draw their characters, the auto
+#     one's variable font at the weight asked and the other's kept within its rule's.
 # Last line: browser-font-variation-host-test: PASS or FAIL.
 #   BROWSER=path/to/browser sh tests/browser-font-variation-host-test.sh [WORK_DIR]
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
@@ -37,27 +43,33 @@ def box(x0, x1):
     pen.closePath()
     return pen.glyph()
 
-def font(path, variable):
+def font(path, variable, advance=400, axis=(100, 400, 900)):
     builder = FontBuilder(1000, isTTF=True)
-    builder.setupGlyphOrder([".notdef", "space", "a"])
-    builder.setupCharacterMap({32: "space", 97: "a"})
-    builder.setupGlyf({".notdef": TTGlyphPen(None).glyph(), "space": TTGlyphPen(None).glyph(), "a": box(20, 380)})
-    builder.setupHorizontalMetrics({".notdef": (500, 0), "space": (300, 0), "a": (400, 20)})
+    builder.setupGlyphOrder([".notdef", "space", "a", "b"])
+    builder.setupCharacterMap({32: "space", 97: "a", 98: "b"})
+    builder.setupGlyf({".notdef": TTGlyphPen(None).glyph(), "space": TTGlyphPen(None).glyph(),
+                       "a": box(20, advance - 20), "b": box(20, advance - 20)})
+    builder.setupHorizontalMetrics({".notdef": (500, 0), "space": (300, 0), "a": (advance, 20), "b": (advance, 20)})
     builder.setupHorizontalHeader(ascent=800, descent=-200)
     builder.setupNameTable({"familyName": "Vary", "styleName": "Regular"})
     builder.setupOS2()
     builder.setupPost()
     if variable:
-        builder.setupFvar([("wght", 100, 400, 900, "Weight")], [])
+        low, normal, high = axis
+        builder.setupFvar([("wght", low, normal, high, "Weight")], [])
         def move(by):
             # The right side of the box and the right phantom point move together: advance = weight.
             return [(0, 0), (0, 0), (by, 0), (by, 0), (0, 0), (by, 0), (0, 0), (0, 0)]
-        builder.setupGvar({"a": [TupleVariation({"wght": (0.0, 1.0, 1.0)}, move(500)),
-                                 TupleVariation({"wght": (-1.0, -1.0, 0.0)}, move(-300))]})
+        builder.setupGvar({glyph: [TupleVariation({"wght": (0.0, 1.0, 1.0)}, move(high - normal)),
+                                   TupleVariation({"wght": (-1.0, -1.0, 0.0)}, move(low - normal))] for glyph in "ab"})
     builder.font.save(os.path.join(work, path))
 
 font("v.ttf", True)
 font("s.ttf", False)
+font("narrow.ttf", True, axis=(300, 400, 700))
+font("late.ttf", False, advance=950)
+font("w750.ttf", False, advance=750)
+font("w850.ttf", False, advance=850)
 
 def clamp(value, low, high):
     return min(max(value, low), high)
@@ -92,9 +104,19 @@ with open(os.path.join(work, "page.html"), "w") as out:
     out.write(page)
 
 # The page is served over http from this process, so that the faces of one file share its bytes as a site's do.
+# late.ttf is held back until a page asks for "go".
+go = threading.Event()
+
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+    def do_GET(self):
+        if self.path == "/go":
+            go.set()
+        if self.path == "/late.ttf":
+            go.wait(30)
+        super().do_GET()
 
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Quiet, directory=work))
 threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -163,6 +185,64 @@ for index, (name, asked, value, bold) in enumerate(want):
     if bold and ink < plain * 1.05:
         bad.append("%s@%d ink %.0f not emboldened past %.0f" % (name, asked, ink, plain))
 report("the ink is the instance's", bad)
+
+# The pages of their own: a text's width in pixels is the advance of its glyphs in units over ten, times their number.
+def script_page(name, css, body, script):
+    with open(os.path.join(work, name), "w") as out:
+        out.write('<!DOCTYPE html><meta charset="utf-8"><style>%sbody{margin:0}span{font-size:100px;white-space:nowrap}</style>'
+                  '<body>%s<script>function w(id) { return document.getElementById(id).getBoundingClientRect().width.toFixed(2); }\n'
+                  '%s</script></body>' % (css, body, script))
+
+def widths_of(name):
+    global url
+    url = "http://127.0.0.1:%d/%s" % (server.server_address[1], name)
+    found = re.search(r"RES ([0-9. ]+)", run("--run"))
+    return [float(v) for v in found.group(1).split()] if found else []
+
+def check(what, name, wanted):
+    got = widths_of(name)
+    good = len(got) == len(wanted) and all(abs(g - v) <= 0.5 for g, v in zip(got, wanted))
+    report(what, [] if good else ["%r != %r" % (got, wanted)])
+
+# Once the variable font has arrived, a script steps one span through weights and asks one more, then lets the
+# late font come and waits for the text in it to change.
+STEPPED = """var began = 0;
+function start() {
+if (w("a") !== "400.00") { setTimeout(start, 50); return; }
+var s = document.getElementById("a");
+for (var i = %d; i <= %d; i += %d) { s.style.fontWeight = i; w("a"); }
+s.style.fontWeight = %d; var asked = w("a"), before = w("z"), tries = 0;
+fetch("go");
+function wait() {
+if (w("z") === before && tries++ < 100) { setTimeout(wait, 50); return; }
+console.log("RES " + asked + " " + w("z")); }
+wait(); }
+setTimeout(start, 50);"""
+TEN = ('<div><span id="a" style="font-family:%s;font-weight:400">aaaaaaaaaa</span></div>'
+       '<div><span id="z" style="font-family:L;font-weight:400">aaaaaaaaaa</span></div>')
+LATE = "@font-face{font-family:L;src:url(late.ttf)}"
+# 100 to 354 open 128 faces; 353 is as far from 352 as from 354.
+script_page("limit.html", LATE + "@font-face{font-family:V;src:url(v.ttf);font-weight:100 900}", TEN % "V",
+            STEPPED % (100, 900, 2, 353))
+check("past the faces a weight takes the nearest one, and a later font opens", "limit.html", [352, 950])
+go.clear()
+script_page("clamp.html", LATE + "@font-face{font-family:C;src:url(narrow.ttf);font-weight:1 1000}", TEN % "C",
+            STEPPED % (1, 299, 1, 500))
+check("weights outside the axis open no faces", "clamp.html", [500, 950])
+
+# Faces of auto and of a given weight in one family: the characters of both are the family's.
+def pair(family, first, first_rule, second, second_rule):
+    return ("@font-face{font-family:%s;src:url(%s);unicode-range:U+61;%s}"
+            "@font-face{font-family:%s;src:url(%s);unicode-range:U+62;%s}") % (family, first, first_rule, family, second, second_rule)
+
+css = (pair("M", "w750.ttf", "font-weight:normal", "w850.ttf", "")
+       + pair("N", "v.ttf", "", "w850.ttf", "font-weight:normal")
+       + pair("O", "v.ttf", "font-weight:normal", "w850.ttf", ""))
+body = "".join('<div><span id="%s%s" style="font-family:%s;font-weight:%d">%s</span></div>' % (family, letter, family, weight, letter)
+               for family, weight in (("M", 400), ("N", 500), ("O", 500)) for letter in "ab")
+script_page("mixed.html", css, body,
+            'onload = function () { setTimeout(function () { console.log("RES " + ["Ma", "Mb", "Na", "Nb", "Oa", "Ob"].map(w).join(" ")); }, 1500); };')
+check("auto and a given weight in one family both draw", "mixed.html", [75, 85, 50, 85, 40, 85])
 
 sys.exit(1 if failed else 0)
 PY
