@@ -125,7 +125,7 @@ mutate recover-first "$UAS" 's/(\t\/\*\n\t \* A disk that could not prove.*?goto
 # The request that met the timeout answers EIO as well.
 mutate answer-eio-uas "$UAS" 's/(owner->flush_error = error;\n\t\t\tuas_log_refusal\(disk, error\);\n)(\t\t\}\n\t\}\n\ndone:)/$1\t\tif (error == ETIMEDOUT)\n\t\t\terror = EIO;\n$2/' \
     uas:timed-out-write
-mutate answer-eio-bot "$BOT" 's/([ \t]+&storage->flush_error\);\n)/$1\t\t\tif (error == ETIMEDOUT)\n\t\t\t\terror = EIO;\n/' \
+mutate answer-eio-bot "$BOT" 's/(\n\t+ *&storage->flush_error\);\n)/$1\t\t\tif (error == ETIMEDOUT)\n\t\t\t\terror = EIO;\n/' \
     bot:timed-out-flush bot:new-medium
 # A new medium keeps the failure of the old one.
 mutate keep-over-medium-bot "$BOT" 's/\tstorage->flush_error = 0;\n//' bot:new-medium
@@ -138,6 +138,36 @@ mutate said-gone-bot "$BOT" 's/if \(gone == 0\) \{\n(\t+kern_logf\("usb-storage)
 # A failed read is remembered too.
 mutate remember-read "$UAS" 's/error != 0 && bio->b_op == BIO_WRITE && owner/error != 0 \&\& owner/' \
     uas:timed-out-read
+# A deferred error in one of its formats is not seen.
+mutate miss-lost-fixed "$SCSI" 's/(static inline int\ndrv_usb_scsi_record_lost_write.*?)sense->response_code != 0x71U && /$1/s' \
+    bot:lost-write uas:lost-write
+mutate miss-lost-descriptor "$SCSI" 's/ && sense->response_code != 0x73U//' bot:lost-write uas:lost-write
+# A current error is taken for a deferred one.
+mutate lost-current-fixed "$SCSI" 's/ && sense->response_code != 0x73U/ && sense->response_code != 0x73U \&\& sense->response_code != 0x70U/' \
+    bot:nothing-lost uas:nothing-lost
+mutate lost-current-descriptor "$SCSI" 's/ && sense->response_code != 0x73U/ && sense->response_code != 0x73U \&\& sense->response_code != 0x72U/' \
+    bot:nothing-lost uas:nothing-lost
+# A write that was saved after all counts as lost.
+mutate lost-recovered "$SCSI" 's/sense->key == 0x01U \|\| //' bot:nothing-lost uas:nothing-lost
+# The driver does not look at the sense.
+mutate blind-uas "$UAS" 's/if \(owner->disk != NULL && action == DRV_USB_SCSI_RECOVERY_NONE\)/if (0)/' \
+    uas:lost-write uas:lost-recovery
+mutate blind-bot "$BOT" 's/if \(storage->disk != NULL && action == DRV_USB_SCSI_RECOVERY_NONE\)/if (0)/' bot:lost-write
+# What the probe is told before the disk is published counts too.
+mutate before-uas "$UAS" 's/if \(owner->disk != NULL && action == DRV_USB_SCSI_RECOVERY_NONE\)/if (action == DRV_USB_SCSI_RECOVERY_NONE)/' \
+    uas:lost-before
+mutate before-bot "$BOT" 's/if \(storage->disk != NULL && action == DRV_USB_SCSI_RECOVERY_NONE\)/if (action == DRV_USB_SCSI_RECOVERY_NONE)/' \
+    bot:lost-before
+# The line is logged for a disk that is closed at once.
+mutate said-attention-uas "$UAS" 's/if \(owner->disk != NULL && action == DRV_USB_SCSI_RECOVERY_NONE\)/if (owner->disk != NULL)/' \
+    uas:lost-attention
+mutate said-attention-bot "$BOT" 's/if \(storage->disk != NULL && action == DRV_USB_SCSI_RECOVERY_NONE\)/if (storage->disk != NULL)/' \
+    bot:lost-attention
+# A flush that brings a deferred error is logged twice.
+mutate said-twice-uas "$UAS" 's/if \(kept == 0 && owner/if (kept >= 0 \&\& owner/' uas:lost-write
+mutate said-twice-bot "$BOT" 's/if \(kept == 0 && storage/if (kept >= 0 \&\& storage/' bot:lost-write
+# A flush goes on after a recovery that told of a lost write.
+mutate trust-recovery "$UAS" 's/if \(owner->flush_error != 0 && bio->b_op != BIO_READ\)/if (0)/' uas:lost-recovery
 
 echo "$((n - survived)) of $n mutations killed"
 if [ "$survived" -ne 0 ]; then

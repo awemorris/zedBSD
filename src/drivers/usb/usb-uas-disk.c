@@ -127,6 +127,7 @@ uas_command(
 	struct drv_usb_scsi_sense decoded;
 	enum drv_usb_scsi_recovery action;
 	int owned_reset;
+	int lost;
 	int error;
 
 	kern_memset(&decoded, 0, sizeof(decoded));
@@ -162,6 +163,16 @@ uas_command(
 	    ((const uint8_t *)cdb)[0] == 0 && action == DRV_USB_SCSI_RECOVERY_RESET;
 	if (owner->disk != NULL && action != DRV_USB_SCSI_RECOVERY_NONE && !owned_reset)
 		disk_media_gone(owner->disk);
+
+	/* Any command may tell that a write to the published medium was lost. */
+	if (owner->disk != NULL && action == DRV_USB_SCSI_RECOVERY_NONE) {
+		lost = drv_usb_scsi_record_lost_write(&decoded, &owner->flush_error);
+		if (lost) {
+			kern_logf("usb-uas: %s: the device lost a write it had taken (sense=%02x/%02x/%02x): the disk refuses writes until its medium is published again\n",
+				  owner->disk->d_name, decoded.key, decoded.asc, decoded.ascq);
+		}
+	}
+
 	return EIO;
 }
 
@@ -360,6 +371,7 @@ uas_submit(struct disk *disk, struct bio *bio)
 	size_t expected;
 	unsigned i;
 	int alone;
+	int kept;
 	int error;
 
 	owner = disk->d_data;
@@ -396,6 +408,12 @@ uas_submit(struct disk *disk, struct bio *bio)
 			}
 			goto done;
 		}
+
+		/* The probe after the reset may have told of a lost write. */
+		if (owner->flush_error != 0 && bio->b_op != BIO_READ) {
+			error = drv_usb_scsi_refused_error(owner->flush_error);
+			goto done;
+		}
 	}
 	if (bio->b_op == BIO_FLUSH) {
 		error = 0;
@@ -403,10 +421,11 @@ uas_submit(struct disk *disk, struct bio *bio)
 			cdb[0] = 0x35;
 			error = uas_command(owner, cdb, 10, NULL, 0,
 			    DRV_USB_UAS_NO_DATA, &result, &sense);
+			kept = owner->flush_error;
 			drv_usb_scsi_record_flush_result(owner->policy, error, &owner->flush_error);
 
 			/* Says once why the disk takes no more writes. */
-			if (owner->flush_error != 0)
+			if (kept == 0 && owner->flush_error != 0)
 				uas_log_refusal(disk, error);
 		} else if (!drv_usb_scsi_flush_policy_allows_write(owner->policy)) {
 			error = EOPNOTSUPP;

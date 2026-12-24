@@ -20,6 +20,10 @@
  * A write the device refused for its own blocks (a current MEDIUM ERROR) puts
  * nothing else in doubt: it answers EIO and the disk goes on.
  *
+ * A device tells that a write it had taken was lost with the sense of a later
+ * command, whatever that is (a deferred error).  The disk refuses writes from
+ * then on, so that the next flush does not succeed.
+ *
  * The driver is built as it is, included below: src/drivers/usb/usb-storage.c
  * (Bulk-Only Transport), or src/drivers/usb/usb-uas-disk.c when
  * TEST_DRIVER_UAS is defined.  The device is a SCSI target in this file,
@@ -37,6 +41,11 @@
  *   gone-flush       a flush is told that the medium is not there
  *   bad-sector       writes meet a bad sector, and others go on
  *   bad-sector-flush a flush meets a bad sector
+ *   lost-write       a command of each kind brings a deferred error
+ *   nothing-lost     a read and a poll bring an error that loses no write
+ *   lost-attention   a poll brings a deferred UNIT ATTENTION
+ *   lost-before      the probe of a new medium brings a deferred error
+ *   lost-recovery    (UAS) the probe after a reset brings a deferred error
  *   uncertain-write  (UAS) a write fails with a sense or a status that leaves
  *                    more than its own blocks in doubt
  *   attention-write  (UAS) a write is told that the device was reset
@@ -215,7 +224,12 @@ static void scenario_refusal(void);
 static void scenario_gone_flush(void);
 static void scenario_bad_sector(void);
 static void scenario_bad_sector_flush(void);
+static void scenario_lost_write(void);
+static void scenario_nothing_lost(void);
+static void scenario_lost_attention(void);
+static void scenario_lost_before(void);
 #ifdef TEST_DRIVER_UAS
+static void scenario_lost_recovery(void);
 static void scenario_uncertain_write(void);
 static void scenario_attention_write(void);
 static void scenario_lost_transport(void);
@@ -225,6 +239,7 @@ static int control_step(void);
 static void arm(unsigned opcode, int error);
 static void arm_refusal(unsigned opcode, const struct refusal *refusal);
 static int request(enum bio_op op);
+static int bring(unsigned opcode, const struct refusal *refusal);
 static void expect_refused(int error);
 static int target_run(const uint8_t *cdb, uint8_t *buffer, size_t length, size_t *moved, int *check);
 static void target_sense(uint8_t *sense);
@@ -240,7 +255,12 @@ static const struct scenario scenarios[] = {
 	{ "gone-flush", scenario_gone_flush, 0 },
 	{ "bad-sector", scenario_bad_sector, 0 },
 	{ "bad-sector-flush", scenario_bad_sector_flush, 0 },
+	{ "lost-write", scenario_lost_write, 0 },
+	{ "nothing-lost", scenario_nothing_lost, 0 },
+	{ "lost-attention", scenario_lost_attention, 0 },
+	{ "lost-before", scenario_lost_before, 1 },
 #ifdef TEST_DRIVER_UAS
+	{ "lost-recovery", scenario_lost_recovery, 0 },
 	{ "uncertain-write", scenario_uncertain_write, 0 },
 	{ "attention-write", scenario_attention_write, 0 },
 	{ "lost-transport", scenario_lost_transport, 0 },
@@ -482,7 +502,153 @@ scenario_bad_sector_flush(void)
 	CHECK(refusals_said == 1U);
 }
 
+/* A deferred error makes the disk refuse, whatever command brings it. */
+static void
+scenario_lost_write(void)
+{
+	static const unsigned opcodes[] = {
+		TEST_OPCODE_READ, TARGET_READY, TEST_OPCODE_WRITE, TARGET_SYNC,
+	};
+	static const struct refusal lost[] = {
+		/* MEDIUM ERROR in both formats, HARDWARE ERROR, and a key that says nothing. */
+		{ 2U, 0x71U, 0x03U, 0x0cU, 0x00U },
+		{ 2U, 0x73U, 0x03U, 0x0cU, 0x00U },
+		{ 2U, 0x71U, 0x04U, 0x44U, 0x00U },
+		{ 2U, 0x71U, 0x00U, 0x00U, 0x00U },
+	};
+	size_t opcode;
+	size_t index;
+	int error;
+
+	for (opcode = 0; opcode < sizeof(opcodes) / sizeof(opcodes[0]); opcode++) {
+		for (index = 0; index < sizeof(lost) / sizeof(lost[0]); index++) {
+			/* Starts as a disk published anew. */
+			device_state.flush_error = 0;
+			refusals_said = 0;
+
+			/* The command that brings the error was not carried out. */
+			error = bring(opcodes[opcode], &lost[index]);
+			CHECK(error == EIO);
+
+			/* No flush succeeds any more, and the log says so once. */
+			error = request(BIO_FLUSH);
+			CHECK(error == EROFS);
+			expect_refused(EROFS);
+			CHECK(refusals_said == 1U);
+		}
+	}
+
+	/* The disk stays, and none is taken for a bad sector. */
+	CHECK(device_state.disk->d_media_revoked == 0);
+	CHECK(bad_writes_said == 0U);
+}
+
+/* An error of the command itself, or a write that was saved after all, leaves writes alone. */
+static void
+scenario_nothing_lost(void)
+{
+	static const unsigned opcodes[] = { TEST_OPCODE_READ, TARGET_READY };
+	static const struct refusal kept[] = {
+		/* Current errors in both formats. */
+		{ 2U, 0x70U, 0x03U, 0x11U, 0x00U },
+		{ 2U, 0x72U, 0x03U, 0x11U, 0x00U },
+		/* Deferred, RECOVERED ERROR. */
+		{ 2U, 0x71U, 0x01U, 0x0cU, 0x01U },
+		{ 2U, 0x73U, 0x01U, 0x0cU, 0x01U },
+	};
+	size_t opcode;
+	size_t index;
+	int error;
+
+	for (opcode = 0; opcode < sizeof(opcodes) / sizeof(opcodes[0]); opcode++) {
+		for (index = 0; index < sizeof(kept) / sizeof(kept[0]); index++) {
+			/* The command fails alone. */
+			error = bring(opcodes[opcode], &kept[index]);
+			CHECK(error == EIO);
+			CHECK(device_state.flush_error == 0);
+
+			/* Writes and flushes go on. */
+			error = request(BIO_WRITE);
+			CHECK(error == 0);
+			error = request(BIO_FLUSH);
+			CHECK(error == 0);
+		}
+	}
+
+	CHECK(refusals_said == 0U);
+}
+
+/* A deferred UNIT ATTENTION closes the disk, which says enough. */
+static void
+scenario_lost_attention(void)
+{
+	static const struct refusal attention = { 2U, 0x71U, 0x06U, 0x29U, 0x00U };
+	int error;
+
+	error = bring(TARGET_READY, &attention);
+	CHECK(error == EIO);
+	CHECK(device_state.disk->d_media_revoked != 0);
+	CHECK(refusals_said == 0U);
+
+	/* No flush succeeds. */
+	error = request(BIO_FLUSH);
+	CHECK(error != 0);
+}
+
+/* What the probe is told before the disk is published is not of the disk's writes. */
+static void
+scenario_lost_before(void)
+{
+	static const struct refusal lost = { 2U, 0x71U, 0x03U, 0x0cU, 0x00U };
+	struct disk *old;
+	unsigned step;
+	int error;
+
+	/* The new medium's probe meets the error at a command it can do without. */
+	old = device_state.disk;
+	target.changed = 1;
+	arm_refusal(TARGET_MODE_SENSE, &lost);
+	for (step = 0; step < 4U && device_state.disk == old; step++)
+		(void)control_step();
+	CHECK(target.fail_count == 0);
+	CHECK(device_state.disk != NULL);
+	CHECK(device_state.disk != old);
+
+	/* The new disk takes writes and flushes. */
+	CHECK(device_state.flush_error == 0);
+	CHECK(refusals_said == 0U);
+	error = request(BIO_WRITE);
+	CHECK(error == 0);
+	error = request(BIO_FLUSH);
+	CHECK(error == 0);
+}
+
 #ifdef TEST_DRIVER_UAS
+/* A flush whose transport is brought back by a reset does not succeed when the probe tells of a lost write. */
+static void
+scenario_lost_recovery(void)
+{
+	static const struct refusal lost = { 2U, 0x71U, 0x03U, 0x0cU, 0x00U };
+	int error;
+
+	/* A read that timed out stops a SuperSpeed transport. */
+	device_state.transport.super_speed = 1;
+	arm(TEST_OPCODE_READ, ETIMEDOUT);
+	error = request(BIO_READ);
+	CHECK(error == ETIMEDOUT);
+	device_state.transport.failed_tag = 1U;
+
+	/* The flush resets the device, whose probe is told of the write. */
+	arm_refusal(TARGET_MODE_SENSE, &lost);
+	error = request(BIO_FLUSH);
+	CHECK(target.fail_count == 0);
+	CHECK(error == EROFS);
+
+	/* The transport works again, and the disk refuses writes only. */
+	expect_refused(EROFS);
+	CHECK(refusals_said == 1U);
+}
+
 /* A write whose failure may be of more than its own blocks makes the disk refuse. */
 static void
 scenario_uncertain_write(void)
@@ -501,13 +667,25 @@ scenario_uncertain_write(void)
 		/* BUSY: only CHECK CONDITION has a sense. */
 		{ 8U, 0x70U, 0x03U, 0x0cU, 0x00U },
 	};
+	struct drv_usb_scsi_sense sense;
 	size_t index;
+	int alone;
 	int error;
 
 	for (index = 0; index < sizeof(uncertain) / sizeof(uncertain[0]); index++) {
 		/* Starts as a disk published anew. */
 		device_state.flush_error = 0;
 		refusals_said = 0;
+
+		/* By its sense alone the failure is not one of its own blocks. */
+		kern_memset(&sense, 0, sizeof(sense));
+		if (uncertain[index].status == 2U && uncertain[index].response != 0) {
+			sense.valid = 1;
+			sense.response_code = uncertain[index].response;
+			sense.key = uncertain[index].key;
+		}
+		alone = uas_write_failed_alone(&sense);
+		CHECK(alone == 0);
 
 		/* The write reports its failure. */
 		arm_refusal(TEST_OPCODE_WRITE, &uncertain[index]);
@@ -677,6 +855,31 @@ request(
 
 	/* Reports the answer the request got. */
 	return request_error;
+}
+
+/* Has one command bring a refusal of the target, and reports what the driver answers to it. */
+static int
+bring(
+	unsigned opcode,
+	const struct refusal *refusal)
+{
+	int error;
+
+	arm_refusal(opcode, refusal);
+
+	/* The control worker polls; the others are requests. */
+	if (opcode == TARGET_READY)
+		error = control_step();
+	else if (opcode == TARGET_SYNC)
+		error = request(BIO_FLUSH);
+	else if (opcode == TEST_OPCODE_WRITE)
+		error = request(BIO_WRITE);
+	else
+		error = request(BIO_READ);
+
+	/* The command met the refusal. */
+	CHECK(target.fail_count == 0);
+	return error;
 }
 
 /* Checks that writes and flushes are refused with one error without reaching the target, and reads go on. */

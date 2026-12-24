@@ -48,6 +48,8 @@ and the disk takes later writes and flushes as before.
 .PP
 When a write fails in any other way, or a cache flush fails, or the transport
 cannot be brought back for one, the driver cannot tell what reached the medium.
+The same holds when the device tells, with any later command, that it lost a
+write that had succeeded (a deferred error).
 That request returns the error it met, and every later write and flush of the
 disk fails with
 .BR EROFS ,
@@ -82,6 +84,12 @@ Writes and flushes fail with
 from now on.
 Once the driver has marked the medium as gone the message is not logged; a disk
 that is pulled out may still log it before that.
+.TP
+.BI "usb-uas: sd" X ": the device lost a write it had taken (sense=" k/a/q "): the disk refuses writes until its medium is published again"
+The device told so with a later command.
+Writes and flushes fail with
+.B EROFS
+from now on.
 .TP
 .BI "usb-uas: attach error=" e "; owner retained for stop"
 The attach failed in a way that left the device to be stopped when it is
