@@ -718,7 +718,7 @@ node_is_linear(const struct zed_rx_node *node)
 	/* The one time of a repetition: the child of a STAR or of the last OPT of a chain, or the first of a link. */
 	once = node->child[0];
 	rest = NULL;
-	if (node->kind == ZED_RX_OPT && (once->flags & ZED_RX_NODE_ITERATION) == 0) {
+	if (node->kind == ZED_RX_OPT && once->kind == ZED_RX_CAT && (once->flags & ZED_RX_NODE_ITERATION) == 0) {
 		rest = once->child[1];
 		once = once->child[0];
 	}
