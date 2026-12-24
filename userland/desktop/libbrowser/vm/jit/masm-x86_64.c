@@ -105,6 +105,14 @@ static const unsigned char x86_saved[] = {
 };
 
 /*
+ * The most locals and the entry's frame (the return address, rbp, the saved
+ * registers, the scratch slots and at most 8 bytes of padding) stay below a
+ * page.
+ */
+_Static_assert(8U * VM_MASM_LOCALS_MAX + 8U * (2U + sizeof(x86_saved) / sizeof(x86_saved[0])) + X86_SCRATCH_BYTES + 8U < 4096U,
+    "the locals and an entry's frame fit a page");
+
+/*
  * The condition of each comparison, as the low 4 bits of a Jcc's opcode.
  * Values referenced: Intel 64 and IA-32 Architectures Software Developer's
  * Manual (325462-093US), Volume 2 (Jcc: E 4, NE 5, L C, LE E, G F, GE D, B 2,
@@ -693,8 +701,8 @@ vm_masm_frame_take(
 {
 	uint32_t bytes;
 
-	/* The bytes, a multiple of 16; none for no slot or too many. */
-	bytes = vm_masm_locals_bytes(m, slots);
+	/* The bytes, a multiple of 16; none for no slot or a take that may not be made. */
+	bytes = vm_masm_locals_take(m, slots);
 	if (bytes == 0U)
 		return;
 
@@ -717,7 +725,7 @@ vm_masm_frame_drop(
 	uint32_t bytes;
 
 	/* The bytes the take moved rsp by. */
-	bytes = vm_masm_locals_bytes(m, slots);
+	bytes = vm_masm_locals_drop(m, slots);
 	if (bytes == 0U)
 		return;
 
@@ -739,15 +747,15 @@ vm_masm_load_local(
 	uint32_t slot)
 {
 	unsigned d;
+	int taken;
 
 	/* The physical register. */
 	d = x86_reg(m, dst);
 
-	/* A slot past the most. */
-	if (slot >= VM_MASM_LOCALS_MAX) {
-		vm_masm_fail(m, EINVAL);
+	/* A slot the unit has not taken. */
+	taken = vm_masm_local_taken(m, (int64_t)slot);
+	if (!taken)
 		return;
-	}
 
 	/* mov dst, qword ptr [rsp + local]. */
 	x86_mem(m, 1, 0, 0x8bU, d, X86_RSP, X86_NO_INDEX, 0, (int32_t)VM_MASM_LOCAL_AT(slot));
@@ -763,15 +771,15 @@ vm_masm_store_local(
 	uint32_t slot)
 {
 	unsigned s;
+	int taken;
 
 	/* The physical register. */
 	s = x86_reg(m, src);
 
-	/* A slot past the most. */
-	if (slot >= VM_MASM_LOCALS_MAX) {
-		vm_masm_fail(m, EINVAL);
+	/* A slot the unit has not taken. */
+	taken = vm_masm_local_taken(m, (int64_t)slot);
+	if (!taken)
 		return;
-	}
 
 	/* mov qword ptr [rsp + local], src. */
 	x86_mem(m, 1, 0, 0x89U, s, X86_RSP, X86_NO_INDEX, 0, (int32_t)VM_MASM_LOCAL_AT(slot));
@@ -1696,6 +1704,7 @@ vm_masm_call(
 	uint32_t at;
 	unsigned d;
 	int reaches;
+	int taken;
 
 	/* More arguments than the call takes, or no function. */
 	if (count > VM_MASM_ARGS_MAX || address == 0U) {
@@ -1728,11 +1737,10 @@ vm_masm_call(
 			/* lea d, [rsp + 8 * slot]. */
 			x86_mem(m, 1, 0, 0x8dU, d, X86_RSP, X86_NO_INDEX, 0, (int32_t)VM_MASM_SCRATCH_AT((uint32_t)args[i].value));
 		} else if (args[i].kind == VM_MASM_ARG_LOCAL) {
-			/* A slot past the most. */
-			if (args[i].value < 0 || args[i].value >= (int64_t)VM_MASM_LOCALS_MAX) {
-				vm_masm_fail(m, EINVAL);
+			/* A slot the unit has not taken. */
+			taken = vm_masm_local_taken(m, args[i].value);
+			if (!taken)
 				return;
-			}
 
 			/* lea d, [rsp + local]. */
 			x86_mem(m, 1, 0, 0x8dU, d, X86_RSP, X86_NO_INDEX, 0, (int32_t)VM_MASM_LOCAL_AT((uint32_t)args[i].value));

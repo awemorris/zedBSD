@@ -80,12 +80,13 @@
 #define VM_MASM_LOCAL_AT(slot)		VM_MASM_SCRATCH_AT(VM_MASM_SCRATCH_SLOTS + (slot))
 
 /*
- * The most slots of the locals.  Their bytes and the entry's frame stay below
- * a page of 4 KiB, so that no probe of the stack is needed and no guard page
- * is stepped over, and every slot's offset is within one instruction's reach
- * (riscv64 takes a longer form for the offsets its 12 bits do not hold).
+ * The most slots of the locals, as many as the compilers ask for at most.
+ * Every machine takes them, gives them back and reaches each of them with one
+ * instruction, and their bytes with the entry's frame stay below a page of
+ * 4 KiB, so that a take needs no probe of the stack and steps over no guard
+ * page itself (each machine's file checks both).
  */
-#define VM_MASM_LOCALS_MAX	480U
+#define VM_MASM_LOCALS_MAX	240U
 
 /* The most bytes one function's entry of a relay takes, and the room the code of one unit leaves for its relay. */
 #define VM_MASM_RELAY_ENTRY_MAX	40U
@@ -236,6 +237,7 @@ struct vm_masm {
 	uint64_t place_low;	/* the code may be put anywhere in [place_low, place_high); */
 	uint64_t place_high;	/* 0 for a range not given, when no call reaches */
 	uint32_t far_calls;	/* calls emitted with their function's address, as it does not reach */
+	uint32_t locals;	/* the slots the unit's code has taken (a drop keeps the number) */
 };
 
 /* The assembler's management (masm.c). */
@@ -267,7 +269,9 @@ void vm_masm_fail(struct vm_masm *m, int error);
 void vm_masm_wait(struct vm_masm *m, vm_masm_label label, uint32_t at, uint32_t kind);
 void vm_masm_patch32(struct vm_masm *m, uint32_t at, uint32_t word);
 void vm_masm_put_site(struct vm_masm *m, uint32_t at, uint32_t callee, uint64_t address);
-uint32_t vm_masm_locals_bytes(struct vm_masm *m, uint32_t slots);
+uint32_t vm_masm_locals_take(struct vm_masm *m, uint32_t slots);
+uint32_t vm_masm_locals_drop(struct vm_masm *m, uint32_t slots);
+int vm_masm_local_taken(struct vm_masm *m, int64_t slot);
 
 /* What masm.c uses from the machine's file: resolving one place that waited for a label. */
 int vm_masm_arch_patch(struct vm_masm *m, const struct vm_masm_fixup *fixup, uint32_t target);
@@ -314,13 +318,16 @@ void vm_masm_store_scratch(struct vm_masm *m, enum vm_masm_reg src, uint32_t slo
 
 /*
  * The locals of the native frame: slots of 8 bytes that a unit's code takes
- * below the frame its entry built, above the scratch slots, and gives back
- * with a drop of the same count before it leaves by the exit or goes on in
- * another unit (vm_masm_enter_unit), which want the frame as the entry built
- * it.  The stack stays a multiple of 16 at a call.  One take stands at a
- * time, and the locals (their loads, stores and addresses) are used only
- * while as many slots are taken; no slots take no instruction.  Slots and a
- * count past VM_MASM_LOCALS_MAX are EINVAL.
+ * below the frame its entry built, above the scratch slots.  The epilogue and
+ * going on in another unit (vm_masm_enter_unit) want the frame as the entry
+ * built it, so each path to them gives the locals back with a drop of the
+ * same count, once.  A unit's code takes once, and a drop does not forget the
+ * take: code written after it, which other paths reach, still uses the
+ * locals.  Neither a take nor a drop changes a virtual register, and the
+ * stack stays a multiple of 16 at a call.  No slot takes no instruction.
+ * A count past VM_MASM_LOCALS_MAX, a second take, a drop of another count
+ * than the take's, and a load, a store or an address of a slot that is not
+ * below the count taken are EINVAL.
  */
 void vm_masm_frame_take(struct vm_masm *m, uint32_t slots);
 void vm_masm_frame_drop(struct vm_masm *m, uint32_t slots);
@@ -425,9 +432,9 @@ void vm_masm_fbranch(struct vm_masm *m, enum vm_masm_fcond cond, enum vm_masm_fr
 void vm_masm_call(struct vm_masm *m, uint32_t callee, uint64_t address, uint32_t count, const struct vm_masm_arg *args);
 
 /*
- * Goes on in another unit's machine code, whose frame has the same shape (no
- * locals are taken): REGS is read from scratch slot 0 and CONSTS from slot 1,
- * and the address in RET is jumped to.
+ * Goes on in another unit's machine code, whose frame has the same shape (the
+ * locals are given back first): REGS is read from scratch slot 0 and CONSTS
+ * from slot 1, and the address in RET is jumped to.
  */
 void vm_masm_enter_unit(struct vm_masm *m);
 

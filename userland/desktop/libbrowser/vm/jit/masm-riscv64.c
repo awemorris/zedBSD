@@ -184,6 +184,15 @@
 /* The native frame: ra and s0 at the top (the frame record), s1 to s4, the two scratch slots at the bottom. */
 #define RV_FRAME_BYTES	64
 
+/*
+ * The most locals and the entry's frame stay below a page; their bytes, and
+ * the farthest local's offset, fit the signed 12 bits of one addi, load or
+ * store.
+ */
+_Static_assert(8U * VM_MASM_LOCALS_MAX + RV_FRAME_BYTES < 4096U, "the locals and an entry's frame fit a page");
+_Static_assert(((8U * VM_MASM_LOCALS_MAX + 15U) & ~15U) <= 2047U, "the locals' bytes fit an immediate");
+_Static_assert(VM_MASM_LOCAL_AT(VM_MASM_LOCALS_MAX - 1U) <= 2047U, "a local's offset fits an immediate");
+
 /* The callee-saved registers the entry stores, from the top of the frame down. */
 static const unsigned char riscv_saved[] = {
 	RV_RA,
@@ -257,7 +266,6 @@ static void riscv_branch_to(struct vm_masm *m, unsigned funct3, unsigned rs1, un
 static void riscv_compare(struct vm_masm *m, enum vm_masm_cond cond, unsigned rs1, unsigned rs2, vm_masm_label label);
 static void riscv_farith(struct vm_masm *m, unsigned funct7, enum vm_masm_freg dst, enum vm_masm_freg a, enum vm_masm_freg b);
 static int riscv_call_args(struct vm_masm *m, uint32_t count, const struct vm_masm_arg *args);
-static void riscv_local_address(struct vm_masm *m, unsigned rd, uint32_t slot);
 static int riscv_pair_reaches(uint64_t from, uint64_t to);
 static void riscv_relay_entry(struct vm_masm *m, uint64_t place, uint64_t address, int use_far);
 
@@ -789,21 +797,14 @@ vm_masm_frame_take(
 	uint32_t slots)
 {
 	uint32_t bytes;
-	int fits;
 
-	/* The bytes, a multiple of 16; none for no slot or too many. */
-	bytes = vm_masm_locals_bytes(m, slots);
+	/* The bytes, a multiple of 16; none for no slot or a take that may not be made. */
+	bytes = vm_masm_locals_take(m, slots);
 	if (bytes == 0U)
 		return;
 
-	/* addi sp, sp, -bytes where it fits; else li t6, bytes; sub sp, sp, t6. */
-	fits = riscv_fits12(-(int64_t)bytes);
-	if (fits) {
-		riscv_i(m, RV_OP_IMM, RV_F3_ADD, RV_SP, RV_SP, -(int32_t)bytes);
-		return;
-	}
-	riscv_li(m, RV_T6, (int64_t)bytes);
-	riscv_r(m, RV_OP_REG, RV_F3_ADD, 0x20U, RV_SP, RV_SP, RV_T6);
+	/* addi sp, sp, -bytes: the bytes of every count fit the immediate. */
+	riscv_i(m, RV_OP_IMM, RV_F3_ADD, RV_SP, RV_SP, -(int32_t)bytes);
 }
 
 /*
@@ -817,21 +818,14 @@ vm_masm_frame_drop(
 	uint32_t slots)
 {
 	uint32_t bytes;
-	int fits;
 
 	/* The bytes the take moved sp by. */
-	bytes = vm_masm_locals_bytes(m, slots);
+	bytes = vm_masm_locals_drop(m, slots);
 	if (bytes == 0U)
 		return;
 
-	/* addi sp, sp, bytes where it fits; else li t6, bytes; add sp, sp, t6. */
-	fits = riscv_fits12((int64_t)bytes);
-	if (fits) {
-		riscv_i(m, RV_OP_IMM, RV_F3_ADD, RV_SP, RV_SP, (int32_t)bytes);
-		return;
-	}
-	riscv_li(m, RV_T6, (int64_t)bytes);
-	riscv_r(m, RV_OP_REG, RV_F3_ADD, 0, RV_SP, RV_SP, RV_T6);
+	/* addi sp, sp, bytes: the bytes of every count fit the immediate. */
+	riscv_i(m, RV_OP_IMM, RV_F3_ADD, RV_SP, RV_SP, (int32_t)bytes);
 }
 
 /*
@@ -844,17 +838,17 @@ vm_masm_load_local(
 	uint32_t slot)
 {
 	unsigned d;
+	int taken;
 
 	/* The physical register. */
 	d = riscv_reg(m, dst);
 
-	/* A slot past the most. */
-	if (slot >= VM_MASM_LOCALS_MAX) {
-		vm_masm_fail(m, EINVAL);
+	/* A slot the unit has not taken. */
+	taken = vm_masm_local_taken(m, (int64_t)slot);
+	if (!taken)
 		return;
-	}
 
-	/* ld d, local(sp), through t6 where the offset does not fit 12 bits. */
+	/* ld d, local(sp). */
 	riscv_load(m, RV_OP_LOAD, RV_F3_D, d, RV_SP, (int32_t)VM_MASM_LOCAL_AT(slot));
 }
 
@@ -868,17 +862,17 @@ vm_masm_store_local(
 	uint32_t slot)
 {
 	unsigned s;
+	int taken;
 
 	/* The physical register. */
 	s = riscv_reg(m, src);
 
-	/* A slot past the most. */
-	if (slot >= VM_MASM_LOCALS_MAX) {
-		vm_masm_fail(m, EINVAL);
+	/* A slot the unit has not taken. */
+	taken = vm_masm_local_taken(m, (int64_t)slot);
+	if (!taken)
 		return;
-	}
 
-	/* sd s, local(sp), through t6 where the offset does not fit 12 bits. */
+	/* sd s, local(sp). */
 	riscv_store(m, RV_F3_D, s, RV_SP, (int32_t)VM_MASM_LOCAL_AT(slot));
 }
 
@@ -2573,6 +2567,7 @@ riscv_call_args(
 	const struct vm_masm_arg *arg;
 	uint32_t i;
 	unsigned source;
+	int taken;
 
 	/* Every argument's kind and slot, before anything is written. */
 	for (i = 0; i < count; i++) {
@@ -2586,10 +2581,11 @@ riscv_call_args(
 			vm_masm_fail(m, EINVAL);
 			return EINVAL;
 		}
-		if (arg->kind == VM_MASM_ARG_LOCAL &&
-		    (arg->value < 0 || arg->value >= (int64_t)VM_MASM_LOCALS_MAX)) {
-			vm_masm_fail(m, EINVAL);
-			return EINVAL;
+		if (arg->kind == VM_MASM_ARG_LOCAL) {
+			/* A slot the unit has not taken. */
+			taken = vm_masm_local_taken(m, arg->value);
+			if (!taken)
+				return EINVAL;
 		}
 	}
 
@@ -2603,7 +2599,7 @@ riscv_call_args(
 			riscv_move(m, RV_A0 + i - 1U, source);
 	}
 
-	/* The constants (li a<i>) and the slots' addresses (addi a<i>, sp, offset; li a<i> and add where it does not fit). */
+	/* The constants (li a<i>) and the slots' addresses (addi a<i>, sp, offset). */
 	for (i = 0; i < count; i++) {
 		arg = &args[i];
 		if (arg->kind == VM_MASM_ARG_IMM)
@@ -2611,34 +2607,11 @@ riscv_call_args(
 		if (arg->kind == VM_MASM_ARG_SCRATCH)
 			riscv_i(m, RV_OP_IMM, RV_F3_ADD, RV_A0 + i, RV_SP, (int32_t)VM_MASM_SCRATCH_AT((uint32_t)arg->value));
 		if (arg->kind == VM_MASM_ARG_LOCAL)
-			riscv_local_address(m, RV_A0 + i, (uint32_t)arg->value);
+			riscv_i(m, RV_OP_IMM, RV_F3_ADD, RV_A0 + i, RV_SP, (int32_t)VM_MASM_LOCAL_AT((uint32_t)arg->value));
 	}
 
 	/* Succeeded. */
 	return 0;
-}
-
-/* Writes the address of a local's slot into rd: addi rd, sp, offset, or li and add where it does not fit 12 bits. */
-static void
-riscv_local_address(
-	struct vm_masm *m,
-	unsigned rd,
-	uint32_t slot)
-{
-	int32_t offset;
-	int fits;
-
-	/* The offset the addi takes. */
-	offset = (int32_t)VM_MASM_LOCAL_AT(slot);
-	fits = riscv_fits12(offset);
-	if (fits) {
-		riscv_i(m, RV_OP_IMM, RV_F3_ADD, rd, RV_SP, offset);
-		return;
-	}
-
-	/* A farther one, built in rd first. */
-	riscv_li(m, rd, offset);
-	riscv_r(m, RV_OP_REG, RV_F3_ADD, 0, rd, rd, RV_SP);
 }
 
 #endif

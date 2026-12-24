@@ -73,7 +73,16 @@
 /* The bytes of the scratch slots, at the bottom of the native frame. */
 #define A64_SCRATCH_BYTES	(8U * VM_MASM_SCRATCH_SLOTS)
 
-/* The farthest local's offset fits the 12 bits of an add immediate, and so of a scaled load and store. */
+/* The entry's frame: x29 and x30, x19 to x22 and the scratch slots. */
+#define A64_FRAME_BYTES		(3U * 16U + A64_SCRATCH_BYTES)
+
+/*
+ * The most locals and the entry's frame stay below a page; their bytes, and
+ * the farthest local's offset, fit the 12 bits of an add immediate (and so of
+ * a scaled load and store).
+ */
+_Static_assert(8U * VM_MASM_LOCALS_MAX + A64_FRAME_BYTES < 4096U, "the locals and an entry's frame fit a page");
+_Static_assert(((8U * VM_MASM_LOCALS_MAX + 15U) & ~15U) <= 4095U, "the locals' bytes fit an immediate");
 _Static_assert(VM_MASM_LOCAL_AT(VM_MASM_LOCALS_MAX - 1U) <= 4095U, "a local's offset fits an immediate");
 
 /* The largest 12-bit unsigned immediate of an add or a subtraction. */
@@ -682,8 +691,8 @@ vm_masm_frame_take(
 {
 	uint32_t bytes;
 
-	/* The bytes, a multiple of 16; none for no slot or too many. */
-	bytes = vm_masm_locals_bytes(m, slots);
+	/* The bytes, a multiple of 16; none for no slot or a take that may not be made. */
+	bytes = vm_masm_locals_take(m, slots);
 	if (bytes == 0U)
 		return;
 
@@ -702,7 +711,7 @@ vm_masm_frame_drop(
 	uint32_t bytes;
 
 	/* The bytes the take moved sp by. */
-	bytes = vm_masm_locals_bytes(m, slots);
+	bytes = vm_masm_locals_drop(m, slots);
 	if (bytes == 0U)
 		return;
 
@@ -720,15 +729,15 @@ vm_masm_load_local(
 	uint32_t slot)
 {
 	unsigned d;
+	int taken;
 
 	/* The physical register. */
 	d = a64_reg(m, dst);
 
-	/* A slot past the most. */
-	if (slot >= VM_MASM_LOCALS_MAX) {
-		vm_masm_fail(m, EINVAL);
+	/* A slot the unit has not taken. */
+	taken = vm_masm_local_taken(m, (int64_t)slot);
+	if (!taken)
 		return;
-	}
 
 	/* ldr d, [sp, #local]. */
 	a64_mem(m, A64_LDUR_X, 3U, d, A64_SP, (int64_t)VM_MASM_LOCAL_AT(slot));
@@ -744,15 +753,15 @@ vm_masm_store_local(
 	uint32_t slot)
 {
 	unsigned s;
+	int taken;
 
 	/* The physical register. */
 	s = a64_reg(m, src);
 
-	/* A slot past the most. */
-	if (slot >= VM_MASM_LOCALS_MAX) {
-		vm_masm_fail(m, EINVAL);
+	/* A slot the unit has not taken. */
+	taken = vm_masm_local_taken(m, (int64_t)slot);
+	if (!taken)
 		return;
-	}
 
 	/* str s, [sp, #local]. */
 	a64_mem(m, A64_STUR_X, 3U, s, A64_SP, (int64_t)VM_MASM_LOCAL_AT(slot));
@@ -1643,6 +1652,7 @@ vm_masm_call(
 	uint32_t i;
 	uint32_t at;
 	int reaches;
+	int taken;
 
 	/* More arguments than the call takes, or no function. */
 	if (count > VM_MASM_ARGS_MAX || address == 0U) {
@@ -1674,11 +1684,10 @@ vm_masm_call(
 			/* add xi, sp, 8 * slot. */
 			a64_add_imm(m, A64_X, 0, 0, i, A64_SP, (int32_t)VM_MASM_SCRATCH_AT((uint32_t)args[i].value));
 		} else if (args[i].kind == VM_MASM_ARG_LOCAL) {
-			/* A slot past the most. */
-			if (args[i].value < 0 || args[i].value >= (int64_t)VM_MASM_LOCALS_MAX) {
-				vm_masm_fail(m, EINVAL);
+			/* A slot the unit has not taken. */
+			taken = vm_masm_local_taken(m, args[i].value);
+			if (!taken)
 				return;
-			}
 
 			/* add xi, sp, #local, which fits the immediate. */
 			a64_add_imm(m, A64_X, 0, 0, i, A64_SP, (int32_t)VM_MASM_LOCAL_AT((uint32_t)args[i].value));

@@ -33,9 +33,6 @@
 /* The offset of a label that is not bound yet. */
 #define MASM_UNBOUND		UINT32_MAX
 
-/* The most locals and the largest frame an entry builds (riscv64's, 64 bytes) stay below a page. */
-_Static_assert(8U * VM_MASM_LOCALS_MAX + 64U < 4096U, "the locals and an entry's frame fit a page");
-
 static int masm_reserve(struct vm_masm *m, size_t count);
 
 #endif
@@ -110,6 +107,7 @@ vm_masm_release(
 	m->site_capacity = 0;
 	m->place_low = 0;
 	m->place_high = 0;
+	m->locals = 0;
 }
 
 /*
@@ -478,24 +476,65 @@ vm_masm_patch32(
 }
 
 /*
- * Gives the bytes a take of the locals moves the stack pointer by, a multiple
- * of 16 so that the stack stays aligned at the calls: 0 for no slot, and 0
- * for more slots than the most, which fails the assembler.  The take and the
- * drop of every machine ask it, so the two move by the same bytes.
+ * Records a unit's take of the locals and gives the bytes it moves the stack
+ * pointer by, a multiple of 16 so that the stack stays aligned at the calls.
+ * 0 for no slot, and 0 for a count past the most or a second take, which fail
+ * the assembler.  The take of every machine asks it.
  */
 uint32_t
-vm_masm_locals_bytes(
+vm_masm_locals_take(
 	struct vm_masm *m,
 	uint32_t slots)
 {
-	/* More slots than a unit may take. */
-	if (slots > VM_MASM_LOCALS_MAX) {
+	/* More slots than a unit may take, or a take when one was made. */
+	if (slots > VM_MASM_LOCALS_MAX || m->locals != 0U) {
 		vm_masm_fail(m, EINVAL);
 		return 0;
 	}
 
 	/* 8 bytes a slot, rounded up to 16. */
+	m->locals = slots;
 	return (8U * slots + 15U) & ~15U;
+}
+
+/*
+ * Gives the bytes a drop of the locals moves the stack pointer back by, the
+ * take's: 0 for no slot, and 0 for another count than the take's, which fails
+ * the assembler.  The take is not forgotten, as the code written after a drop
+ * may still use the locals.  The drop of every machine asks it.
+ */
+uint32_t
+vm_masm_locals_drop(
+	struct vm_masm *m,
+	uint32_t slots)
+{
+	/* A count the take did not have. */
+	if (slots != m->locals) {
+		vm_masm_fail(m, EINVAL);
+		return 0;
+	}
+
+	/* The take's bytes. */
+	return (8U * slots + 15U) & ~15U;
+}
+
+/*
+ * Tells whether the unit's code has taken a local's slot: 0 for one it has
+ * not, which fails the assembler.
+ */
+int
+vm_masm_local_taken(
+	struct vm_masm *m,
+	int64_t slot)
+{
+	/* Below the first slot, or not below the count taken. */
+	if (slot < 0 || slot >= (int64_t)m->locals) {
+		vm_masm_fail(m, EINVAL);
+		return 0;
+	}
+
+	/* Succeeded: the slot is in the frame. */
+	return 1;
 }
 
 /*

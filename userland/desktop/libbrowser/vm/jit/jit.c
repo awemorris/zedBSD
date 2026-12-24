@@ -117,7 +117,7 @@ vm_jit_supported(void)
 
 #if (defined(__x86_64__) || defined(_M_X64)) && \
     (defined(__ZEDBSD__) || (defined(__linux__) && !defined(__ANDROID__)) || defined(_WIN32))
-	/* x86_64 on a system whose code memory the compilers know. */
+	/* x86_64 on a system whose code memory the layer knows. */
 	machine = 1;
 #elif defined(__riscv) && defined(__riscv_xlen) && __riscv_xlen == 64 && defined(__ZEDBSD__)
 	/* riscv64 on zedBSD. */
@@ -130,7 +130,7 @@ vm_jit_supported(void)
 	machine = 0;
 #endif
 
-	/* A machine and system the compilers do not write code for. */
+	/* A machine and system whose code memory is not known. */
 	if (machine == 0)
 		return 0;
 
@@ -139,7 +139,7 @@ vm_jit_supported(void)
 	if (memory == 0)
 		return 0;
 
-	/* Succeeded: the compilers' code can run here. */
+	/* Succeeded: machine code can run from code memory here. */
 	return 1;
 }
 
