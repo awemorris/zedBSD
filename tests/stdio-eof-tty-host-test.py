@@ -214,6 +214,22 @@ def test_mailx_interrupt(work):
     check(code == 0 and "Cc: " + user in sent, "mailx -i", "status %s" % code, output + sent)
     check(output.count("@\nCc: ") == 2, "mailx -i", "the question was not asked again", output)
 
+    # A message given up at a question leaves the one it was written in as it was.
+    case = "mailx, a message inside another given up at Cc"
+    write(delivered, "")
+    write(dead, "old\n")
+    inner = ["~:mail %s\n" % user, "inner\n", "inside\n", END, INTERRUPT, INTERRUPT]
+    typed = ["mail %s\n" % user] + body + inner + [END, name, "echo STILL-$((1+1))\n", "x\n"]
+    output, count, code = run(work, "mailx", ["-n", "-f", box], typed, start)
+    with open(delivered) as message:
+        sent = message.read()
+    with open(dead) as message:
+        saved = message.read()
+    check(count == len(typed) and code == 0, case, "%d of %d texts, status %s" % (count, len(typed), code), output)
+    check("the body" in sent and "Cc: " + user in sent and "inside" not in sent, case, "the outer message", output + sent)
+    check("inside" in saved, case, "the inner message was not saved", saved)
+    check(output.count(once) == 1, case, "the end was taken for an interrupt", output)
+
 
 def test_pax(work):
     """The new names pax -i asks for."""

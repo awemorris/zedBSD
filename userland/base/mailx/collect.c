@@ -1084,6 +1084,9 @@ ask_copies(
 	interrupt_seen = 0;
 	prompt_for_list(label, list);
 	while (interrupted) {
+		/* The interrupt is handled here, and is not seen again by what reads next. */
+		interrupted = 0;
+
 		/* A second interrupt gives the message up. */
 		ignoring = (mx_var_get("ignore") != NULL);
 		if (interrupt_seen && !ignoring)
