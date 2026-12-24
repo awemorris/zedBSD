@@ -1368,7 +1368,7 @@ editing_update(
 	data = composed->data;
 	if (composed->length == 0)
 		data = editing_empty;
-	error = bind_editing_compose(window, &host->node, data, composed->length, begin, cursor, &changed);
+	error = bind_editing_compose(window, &host->node, data, composed->length, begin, cursor, 0, &changed);
 	if (error != 0)
 		return error;
 	if (!changed)
@@ -1503,7 +1503,6 @@ editing_remove(
 	/* Succeeded: the text around the caret is out. */
 	return 0;
 }
-
 
 /* Carries out the commit of a text to a host, between the key's events (page_editing_commit). */
 static int
@@ -1864,7 +1863,7 @@ editing_commit_text(
 	data = text->data;
 	if (text->length == 0)
 		data = editing_empty;
-	error = bind_editing_compose(page_input_window(page, &host->node), &host->node, data, text->length, text->length, text->length, &changed);
+	error = bind_editing_compose(page_input_window(page, &host->node), &host->node, data, text->length, text->length, text->length, 1, &changed);
 	if (error != 0)
 		return error;
 	if (!changed)

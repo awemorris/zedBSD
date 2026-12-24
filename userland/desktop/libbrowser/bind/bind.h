@@ -1506,14 +1506,16 @@ int bind_editing_move(struct bind_window *window, struct dom_node *host, int mov
  * selects the text composed (first says that a composition starts, with none
  * yet) and gives its StaticRange, or that of what is selected;
  * bind_editing_compose puts a text in its place, with its cursor from begin to
- * cursor (no text takes it out).  bind_editing_around gives the StaticRange a
+ * cursor (no text takes it out); over says that the text is committed, which
+ * leaves the caret at begin and nothing composed.
+ * bind_editing_around gives the StaticRange a
  * deletion of bytes of UTF-8 before and after the caret would reach, around
  * the composed text while composing says there is one (left alone when there
  * is nothing to delete), and bind_editing_remove_around makes it.  Each slot
  * of a range is a root of the caller's.
  */
 int bind_editing_composing_target(struct bind_window *window, struct dom_node *host, int first, struct vm_cell **range);
-int bind_editing_compose(struct bind_window *window, struct dom_node *host, const uint16_t *data, size_t length, size_t begin, size_t cursor, int *changed);
+int bind_editing_compose(struct bind_window *window, struct dom_node *host, const uint16_t *data, size_t length, size_t begin, size_t cursor, int over, int *changed);
 int bind_editing_around(struct bind_window *window, struct dom_node *host, uint32_t before, uint32_t after, int composing, struct vm_cell **range);
 int bind_editing_remove_around(struct bind_window *window, struct dom_node *host, uint32_t before, uint32_t after, int composing, int *changed);
 

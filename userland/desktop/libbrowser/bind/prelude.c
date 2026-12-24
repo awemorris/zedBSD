@@ -6119,9 +6119,11 @@ bind_editing_compose(
 	size_t length,
 	size_t begin,
 	size_t cursor,
+	int over,
 	int *changed)
 {
 	vm_value text;
+	vm_value placed;
 	vm_value returned;
 	int called;
 	int status;
@@ -6132,8 +6134,13 @@ bind_editing_compose(
 	if (status != 0)
 		return status;
 
+	/* A committed text is told no cursor: the caret stands at begin. */
+	placed = VM_VALUE_UNDEFINED;
+	if (!over)
+		placed = vm_value_int32((int32_t)cursor);
+
 	/* The change, and whether one was made; the cursor's ends are within the text. */
-	status = prelude_editing_call(window, host, PRELUDE_EDITING_COMPOSE, (int)begin, text, vm_value_int32((int32_t)cursor), &returned, &called);
+	status = prelude_editing_call(window, host, PRELUDE_EDITING_COMPOSE, (int)begin, text, placed, &returned, &called);
 	if (status != 0 || !called)
 		return status;
 	*changed = vm_to_boolean(returned);

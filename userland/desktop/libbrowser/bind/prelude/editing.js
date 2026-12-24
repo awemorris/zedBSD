@@ -625,10 +625,11 @@
       return [end[0], end[1] - text.length, end[0], end[1]];
     }
     // Puts the text an input method composes into the host in place of the text it composed before (of what is selected, the first
-    // time, or when the page took that away), with its cursor from begin to cursor; no text takes it out.  false when nothing
-    // changed.
+    // time, or when the page took that away), with its cursor from begin to cursor; no text takes it out.  With no cursor the
+    // text is committed: the caret stands at begin and nothing is composed any more.  false when nothing changed.
     function compose(host, text, begin, cursor) {
-      var t = standing(host), a, b;
+      var t = standing(host), over = cursor === undefined, a, b;
+      if (over) cursor = begin;
       if (text === '') {
         if (!t) { drop(); return false; }
         SELECTION.span(g.document, t[0], t[1], t[2], t[3]);
@@ -653,6 +654,7 @@
         b = locate(host, composition.at + cursor, cursor < composition.size);
       }
       if (a && b) SELECTION.span(g.document, a[0], a[1], b[0], b[1]);
+      if (over) drop();
       return true;
     }
 
@@ -699,6 +701,8 @@
       if (!a || !reached(a, composing)) return false;
       t = a.held;
       if (composing && standing(host)) {
+        // Its Range is made anew first, as the page may have replaced the nodes it was in.
+        keep(host, t);
         // Each side of the composed text apart, the later one first, so that the earlier one's places hold.
         if (a.to[0] !== t[2] || a.to[1] !== t[3]) erase(host, [t[2], t[3], a.to[0], a.to[1]], false);
         if (a.from[0] !== t[0] || a.from[1] !== t[1]) erase(host, [a.from[0], a.from[1], t[0], t[1]], false);
@@ -726,6 +730,8 @@
     // What the engine asks of an editing host (bind_editing_target, _apply, _move, _composing_target, _compose and _around).
     native.setEditingHook(function (what, host, kind, data, extra) {
       var t, a;
+      // What is asked only outside a composition lets go of one the page ended, which is still kept here.
+      if (what === TARGET || what === APPLY || what === MOVE || ((what === AROUND_TARGET || what === AROUND) && !extra)) composition = null;
       if (what === APPLY) return apply(host, kind, data);
       if (what === MOVE) return move(host, kind, data);
       if (what === COMPOSE) return compose(host, data, kind, extra);
