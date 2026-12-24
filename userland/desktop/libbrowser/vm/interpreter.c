@@ -34,6 +34,7 @@
  * VM_TERMINATED like any other failure, so no catch or finally runs.
  */
 
+#include "vm/arith.h"
 #include "vm/bytecode.h"
 #include "vm/internal.h"
 #include "vm/interpreter-run.h"
@@ -103,7 +104,6 @@ static int interpreter_loop_tail(struct interpreter *run, int *status);
 static PORTABLE_NOINLINE void interpreter_tally(struct interpreter *run, struct interpreter_tally *tally);
 static void interpreter_tally_end(struct interpreter *run, struct interpreter_tally *tally);
 static int interpreter_truth(vm_value value);
-static int interpreter_int32s(vm_value left, vm_value right);
 static int interpreter_numbers(vm_value left, vm_value right);
 static int interpreter_loose(vm_value left, vm_value right);
 static int interpreter_is_plain_object(vm_value value);
@@ -114,9 +114,6 @@ static PORTABLE_NOINLINE int interpreter_join(struct vm_realm *realm, const uint
 static PORTABLE_NOINLINE int interpreter_intrinsic(struct vm_realm *realm, const uint32_t *op, vm_value *registers);
 static struct vm_env *interpreter_env_holder(vm_value value, uint32_t hops, uint32_t index);
 static struct vm_object *interpreter_element(vm_value base, vm_value key, uint32_t *index);
-static vm_value interpreter_whole(int64_t number);
-static vm_value interpreter_bitwise(uint32_t opcode, int32_t left, int32_t right, uint32_t count);
-static int interpreter_relation(uint32_t opcode, vm_value left, vm_value right);
 static int interpreter_step(struct interpreter *run);
 static PORTABLE_NOINLINE int interpreter_step_js(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static PORTABLE_ALWAYS_INLINE int interpreter_operator_body(struct vm_realm *realm, uint32_t opcode, int two, const uint32_t *words, const vm_value *registers, vm_value *value);
@@ -1358,7 +1355,7 @@ interpreter_loop(
 				/* Two int32s compare by their bits. */
 				left = registers[op[2]];
 				right = registers[op[3]];
-				numbers = interpreter_int32s(left, right);
+				numbers = vm_arith_int32s(left, right);
 				if (numbers) {
 					truth = 0;
 					if (left == right)
@@ -1377,7 +1374,7 @@ interpreter_loop(
 				/* Two int32s give an exact sum or difference, an int32 when it is one. */
 				left = registers[op[2]];
 				right = registers[op[3]];
-				numbers = interpreter_int32s(left, right);
+				numbers = vm_arith_int32s(left, right);
 				if (numbers) {
 					wide = (int64_t)vm_value_as_int32(left);
 					if (op[0] == VM_OP_ADD) {
@@ -1387,7 +1384,7 @@ interpreter_loop(
 					}
 
 					/* The result, an int32 when it fits. */
-					registers[op[1]] = interpreter_whole(wide);
+					registers[op[1]] = vm_arith_whole(wide);
 					pc += 4U;
 					continue;
 				}
@@ -1444,7 +1441,7 @@ interpreter_loop(
 				/* A non-negative int32 by a positive one: the remainder is an int32 (no -0). */
 				left = registers[op[2]];
 				right = registers[op[3]];
-				numbers = interpreter_int32s(left, right);
+				numbers = vm_arith_int32s(left, right);
 				if (!numbers)
 					break;
 				if (vm_value_as_int32(left) < 0 || vm_value_as_int32(right) <= 0)
@@ -1461,12 +1458,12 @@ interpreter_loop(
 				/* Two int32s: the bitwise operator on them (a shift's count on its low five bits). */
 				left = registers[op[2]];
 				right = registers[op[3]];
-				numbers = interpreter_int32s(left, right);
+				numbers = vm_arith_int32s(left, right);
 				if (!numbers)
 					break;
 				whole = vm_value_as_int32(left);
 				shifted = (uint32_t)vm_value_as_int32(right) & 31U;
-				registers[op[1]] = interpreter_bitwise(op[0], whole, vm_value_as_int32(right), shifted);
+				registers[op[1]] = vm_arith_bitwise(op[0], whole, vm_value_as_int32(right), shifted);
 				pc += 4U;
 				continue;
 			case VM_OP_LESS:
@@ -1479,7 +1476,7 @@ interpreter_loop(
 				numbers = interpreter_numbers(left, right);
 				if (!numbers)
 					break;
-				truth = interpreter_relation(op[0], left, right);
+				truth = vm_arith_relation(op[0], left, right);
 				registers[op[1]] = vm_value_boolean(truth);
 				pc += 4U;
 
@@ -1518,7 +1515,7 @@ interpreter_loop(
 					}
 
 					/* The result, an int32 when it fits. */
-					registers[op[1]] = interpreter_whole(wide);
+					registers[op[1]] = vm_arith_whole(wide);
 					pc += 3U;
 					continue;
 				}
@@ -1833,25 +1830,6 @@ interpreter_truth(
 	/* Anything else by the general conversion. */
 	truth = vm_to_boolean(value);
 	return truth;
-}
-
-/* Tells whether two values are both int32s. */
-static int
-interpreter_int32s(
-	vm_value left,
-	vm_value right)
-{
-	int left_int32;
-	int right_int32;
-
-	/* Each one's tag. */
-	left_int32 = vm_value_is_int32(left);
-	right_int32 = vm_value_is_int32(right);
-	if (left_int32 && right_int32)
-		return 1;
-
-	/* At least one is not. */
-	return 0;
 }
 
 /* Tells whether two values are both numbers (int32s or doubles). */
@@ -2354,100 +2332,6 @@ interpreter_element(
 
 	/* Succeeded: the object that has it. */
 	return object;
-}
-
-/* Makes the value of a whole number within 2^33: an int32 when it is one, else a double. */
-static vm_value
-interpreter_whole(
-	int64_t number)
-{
-	/* Out of int32's range: a double, which holds it exactly. */
-	if (number < (int64_t)INT32_MIN || number > (int64_t)INT32_MAX)
-		return vm_value_double((double)number);
-
-	/* An int32. */
-	return vm_value_int32((int32_t)number);
-}
-
-/* Applies a bitwise operator to two int32s; count is the right's low five bits. */
-static vm_value
-interpreter_bitwise(
-	uint32_t opcode,
-	int32_t left,
-	int32_t right,
-	uint32_t count)
-{
-	uint32_t unsigned_value;
-
-	/* The operator. */
-	switch (opcode) {
-	case VM_OP_BIT_AND:
-		return vm_value_int32(left & right);
-	case VM_OP_BIT_OR:
-		return vm_value_int32(left | right);
-	case VM_OP_BIT_XOR:
-		return vm_value_int32(left ^ right);
-	case VM_OP_SHL:
-		return vm_value_int32((int32_t)((uint32_t)left << count));
-	case VM_OP_SAR:
-		/* A negative number shifts its complement, so no negative is shifted right. */
-		if (left < 0)
-			return vm_value_int32(~(int32_t)((uint32_t)~left >> count));
-		return vm_value_int32((int32_t)((uint32_t)left >> count));
-	default:
-		break;
-	}
-
-	/* >>> works on the uint32, which may be beyond int32. */
-	unsigned_value = (uint32_t)left >> count;
-	if (unsigned_value > (uint32_t)INT32_MAX)
-		return vm_value_double((double)unsigned_value);
-	return vm_value_int32((int32_t)unsigned_value);
-}
-
-/* Applies a relation (<, <=, >, >=) to two numbers; a NaN makes it false. */
-static int
-interpreter_relation(
-	uint32_t opcode,
-	vm_value left,
-	vm_value right)
-{
-	double left_number;
-	double right_number;
-	int numbers;
-
-	/* Two int32s compare as they are; other numbers as their doubles. */
-	numbers = interpreter_int32s(left, right);
-	if (numbers) {
-		left_number = (double)vm_value_as_int32(left);
-		right_number = (double)vm_value_as_int32(right);
-	} else {
-		left_number = vm_value_as_number(left);
-		right_number = vm_value_as_number(right);
-	}
-
-	/* The relation asked for. */
-	switch (opcode) {
-	case VM_OP_LESS:
-		if (left_number < right_number)
-			return 1;
-		return 0;
-	case VM_OP_LESS_EQ:
-		if (left_number <= right_number)
-			return 1;
-		return 0;
-	case VM_OP_GREATER:
-		if (left_number > right_number)
-			return 1;
-		return 0;
-	default:
-		break;
-	}
-
-	/* >=. */
-	if (left_number >= right_number)
-		return 1;
-	return 0;
 }
 
 /*
