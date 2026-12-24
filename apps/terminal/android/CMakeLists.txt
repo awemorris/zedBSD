@@ -116,6 +116,7 @@ set(MIKUTERM_SHARE
 	"fonts/keiland-tibetan.ttf=${MIKUTERM_ROOT}/userland/desktop/fonts/noto-serif-tibetan/NotoSerifTibetan-Regular.ttf"
 	"licenses/zedBSD-LICENSE.txt=${MIKUTERM_ROOT}/LICENSE"
 	"licenses/bcrypt_pbkdf-LICENSE.txt=${MIKUTERM_ROOT}/userland/base/ssh/bcrypt_pbkdf-LICENSE"
+	"licenses/BearSSL-LICENSE.txt=${MIKUTERM_ROOT}/userland/base/libcrypto/BearSSL-LICENSE"
 	"licenses/FreeType-FTL.txt=${MIKUTERM_ROOT}/userland/desktop/libtruetype/FTL.TXT"
 	"licenses/FreeType-NOTICE.txt=${MIKUTERM_ROOT}/userland/desktop/libtruetype/FreeType-NOTICE"
 	"licenses/Unicode-License-V3.txt=${MIKUTERM_ROOT}/userland/base/licenses/browser/Unicode-License-V3"
