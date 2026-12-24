@@ -162,7 +162,7 @@ static struct layout_memo_entry *flex_memo_entry_for(struct layout_tree *tree, s
 static struct layout_memo_entry *flex_memo_answer(const struct layout_tree *tree, const struct layout_memo *record, uint64_t key);
 static void flex_memo_answer_check(const struct layout_memo_entry *expected, const struct layout_memo_entry *made);
 static void flex_pack_add(struct flex_pack *pack, const void *data, size_t size);
-static void flex_pack_box(struct flex_pack *pack, const struct layout_box *box, const struct layout_box *top, int depth, int unrecorded);
+static void flex_pack_box(struct flex_pack *pack, const struct layout_box *box, const struct layout_box *top, int depth);
 static void flex_pack_free(struct flex_pack *pack);
 static int flex_memo_verifying(void);
 static void flex_memo_check_box(const struct layout_box *box, int depth);
@@ -792,14 +792,13 @@ flex_pack_add(
 	pack->size += size;
 }
 
-/* Appends a box and its lines, then the boxes below it; unrecorded leaves out what a layout records of the conditions of the last one (what a layout left out under other conditions need not have). */
+/* Appends a box and its lines, then the boxes below it, without what a layout records of itself for a later one. */
 static void
 flex_pack_box(
 	struct flex_pack *pack,
 	const struct layout_box *box,
 	const struct layout_box *top,
-	int depth,
-	int unrecorded)
+	int depth)
 {
 	struct layout_box copy;
 	struct layout_line line;
@@ -852,19 +851,21 @@ flex_pack_box(
 		copy.table_wrapper_height = 0;
 	}
 
-	/* What a layout at another height records for another tree to compare (a tree takes the block as it is only when the same is given again, and lays it out as it would otherwise). */
+	/*
+	 * What a layout records for another tree to compare (a tree takes the block as it is only when the same is given
+	 * again, and lays it out as it would otherwise) is left out: a layout left out under other conditions need not have
+	 * it, and one made for sizes over answers to size queries below records nothing.
+	 */
 	copy.reuse_width = 0;
 	copy.reuse_room = 0;
 	copy.reuse_height = 0;
 	copy.reuse_inputs = 0U;
 	copy.reuse_float_entry = 0;
-	if (unrecorded) {
-		copy.reuse_recorded = 0;
-		copy.reuse_plain = 0;
-		copy.reuse_sealed = 0;
-		copy.reuse_escape = 0;
-		copy.reuse_oof = 0;
-	}
+	copy.reuse_recorded = 0;
+	copy.reuse_plain = 0;
+	copy.reuse_sealed = 0;
+	copy.reuse_escape = 0;
+	copy.reuse_oof = 0;
 
 	/*
 	 * Whether a box's content was kept from the previous tree, and the tree that laid it out last, are how the layout
@@ -879,11 +880,11 @@ flex_pack_box(
 	copy.kept_floats = NULL;
 
 	/*
-	 * A run of text and a forced break are placed by the fragments and the ends of the lines; the origin their own box
-	 * keeps is moved along with what holds it (a button's centring adds to a break's at each layout) and is read by
-	 * nothing.
+	 * A run of text, an inline box and a forced break are placed by the fragments and the ends of the lines; the origin
+	 * their own box keeps is moved along with what holds it (a button's centring adds to an inline box's and a break's
+	 * at each layout) and is read by nothing.
 	 */
-	if (box->kind == LAYOUT_TEXT || box->kind == LAYOUT_LINE_BREAK) {
+	if (box->kind == LAYOUT_TEXT || box->kind == LAYOUT_INLINE || box->kind == LAYOUT_LINE_BREAK) {
 		copy.x = 0;
 		copy.y = 0;
 	}
@@ -927,7 +928,7 @@ flex_pack_box(
 		}
 	}
 	for (child = box->first_child; child != NULL; child = child->next)
-		flex_pack_box(pack, child, top, depth + 1, unrecorded);
+		flex_pack_box(pack, child, top, depth + 1);
 }
 
 /* Frees a pack. */
@@ -1227,7 +1228,7 @@ flex_item_layout(
 				layout_trace_operation(tree, child, LAYOUT_TRACE_KEPT, room, kept);
 				return 0;
 			}
-			flex_pack_box(&before, child, child, 0, 0);
+			flex_pack_box(&before, child, child, 0);
 		}
 
 		/* While only sizes are read, a layout kept under the same key answers for the box, whatever content it has now. */
@@ -1263,7 +1264,7 @@ flex_item_layout(
 	 */
 	if (same) {
 		memset(&after, 0, sizeof(after));
-		flex_pack_box(&after, child, child, 0, 0);
+		flex_pack_box(&after, child, child, 0);
 		unseen = measured && tree->measuring != 0 && child->style->box_sizing == CSS_BOX_SIZING_BORDER &&
 		    (css_length_relative(&child->style->padding[CSS_TOP]) || css_length_relative(&child->style->padding[CSS_BOTTOM]));
 		if (error == 0 && !unseen && !before.failed && !after.failed &&
@@ -4975,7 +4976,7 @@ flex_relay_cross_item(
 			layout_trace_operation(tree, child, LAYOUT_TRACE_KEPT, item->size, FLEX_KEPT_STRETCH);
 			return 0;
 		}
-		flex_pack_box(&before, child, child, 0, 1);
+		flex_pack_box(&before, child, child, 0);
 	}
 
 	own = layout_style_w(tree, child);
@@ -5028,7 +5029,7 @@ flex_relay_cross_item(
 	/* What was left out, laid out all the same, is what it was. */
 	if (same) {
 		memset(&after, 0, sizeof(after));
-		flex_pack_box(&after, child, child, 0, 1);
+		flex_pack_box(&after, child, child, 0);
 		if (error == 0 && !before.failed && !after.failed &&
 		    (before.size != after.size || memcmp(before.data, after.data, before.size) != 0))
 			flex_pack_differ(&before, &after, 2);
