@@ -649,7 +649,8 @@ key_ask_front(
 
 	/* Each waiting request; ending one keeps its record in the list. */
 	for (request = key_ask_state.requests; request != NULL; request = request->next) {
-		if (request->stage != KEY_ASK_FRONT)
+		/* A failed client's request shows nothing; it goes with the connection. */
+		if (request->stage != KEY_ASK_FRONT || request->object->client->fatal)
 			continue;
 
 		/* The lock refuses it. */
@@ -688,6 +689,12 @@ key_ask_current(
 	current = key_ask_state.current;
 	if (current == NULL)
 		return;
+
+	/* A failed client's dialog goes at once, not when its connection is retired. */
+	if (current->object->client->fatal) {
+		key_ask_cancel(server, current, KWL_KEY_CLOSE_CLIENT_GONE, "client");
+		return;
+	}
 
 	/* The lock screen, the login screen and a paused seat take the screen. */
 	if (server->locked || server->greeter) {
