@@ -98,12 +98,13 @@ struct media_threads;
  * implementation-defined conversion).  ref_id is the id of RefPicListX[ refIdxLX ]'s frame.
  * Then the prediction of each partition (or each 4x4 block of a direct
  * quadrant without direct_8x8_inference_flag, whose vectors may
- * differ): for each list used, h264sw_interp_luma and, with the chroma
- * vector of 8.4.1.4 (equal to the luma vector for frames, read in
- * eighth chroma samples), h264sw_interp_chroma for Cb and Cr; then
- * h264sw_weights_of and h264sw_weights_apply write the prediction into
- * the frame.  Then the residual of each coded 4x4 or 8x8 luma block and
- * of the chroma blocks is added.
+ * differ): for each list used, h264sw_interp_luma_with and, with the
+ * chroma vector of 8.4.1.4 (equal to the luma vector for frames, read in
+ * eighth chroma samples), h264sw_interp_chroma_with for Cb and Cr; then
+ * h264sw_weights_apply_with, with the factors h264sw_weights_of gave,
+ * writes the prediction into the frame, all of them with the table of
+ * sample operations of the picture (h264sw-dsp.h).  Then the residual of
+ * each coded 4x4 or 8x8 luma block and of the chroma blocks is added.
  *
  * Residual: QP'Y = QPY; QP'C from qPI = Clip3( -QpBdOffsetC, 51, QPY +
  * chroma offset ) by Table 8-15 (8.5.8), with chroma_qp_index_offset for
@@ -131,11 +132,11 @@ int h264sw_recon_mb(struct h264sw_slice_ctx *ctx);
  * (at most 1 added to ctx->concealed for the macroblock).  job is the
  * record the macroblock was parsed into: it already holds the levels,
  * the bits of the blocks that have them and the I_PCM samples, and
- * receives the intra modes and the neighbours an intra prediction may read (h264sw_intra_neighbours), and
- * for each 8x8 quadrant of an inter macroblock the frame of each list it
- * uses and the weight factors (h264sw_weights_of).  Returns 0, or the
- * error of h264sw_recon_mb (then job is not complete, and the samples
- * are not to be reconstructed).
+ * receives the intra modes and the neighbours an intra prediction may
+ * read (h264sw_intra_neighbours), and for each 8x8 quadrant of an inter
+ * macroblock the frame of each list it uses and the weight factors
+ * (h264sw_weights_of).  Returns 0, or the error of h264sw_recon_mb (then
+ * job is not complete, and the samples are not to be reconstructed).
  */
 int h264sw_recon_prepare(struct h264sw_slice_ctx *ctx, struct h264sw_mb_job *job);
 

@@ -3196,6 +3196,7 @@ box_first_line(
 			kept->shadows = NULL;
 			kept->shadow_count = 0;
 			kept->background_more = NULL;
+			kept->mask_more = NULL;
 			box->first_line_style = kept;
 			box_mark_first_line(box);
 		}
@@ -5112,7 +5113,7 @@ box_new(
 	return box;
 }
 
-/* Gives a box's own copy of its style copies of its filters, backdrop filters, box shadows, background lists and generated content in the tree's arena (the shared values are the engine's, which the tree may outlive).  Returns 0 or ENOMEM. */
+/* Gives a box's own copy of its style copies of its filters, backdrop filters, box shadows, background and mask lists and generated content in the tree's arena (the shared values are the engine's, which the tree may outlive).  Returns 0 or ENOMEM. */
 static int
 box_own_effects(
 	struct layout_tree *tree,
@@ -5122,6 +5123,7 @@ box_own_effects(
 	struct css_transform_op *ops;
 	struct css_shadow *shadows;
 	struct css_background_more *layers;
+	struct css_mask_more *masks;
 	struct css_content *content;
 	struct css_content_item *items;
 
@@ -5168,6 +5170,15 @@ box_own_effects(
 			return ENOMEM;
 		memcpy(layers, style->background_more, sizeof(*layers));
 		style->background_more = layers;
+	}
+
+	/* The lists of the mask's layers. */
+	if (style->mask_more != NULL) {
+		masks = wb_arena_alloc(&tree->arena, sizeof(*masks));
+		if (masks == NULL)
+			return ENOMEM;
+		memcpy(masks, style->mask_more, sizeof(*masks));
+		style->mask_more = masks;
 	}
 
 	/* The generated content, which a paint patch reads again for the picture of an element's url() (its strings are atoms). */
@@ -5548,6 +5559,9 @@ box_styles_paint_same(
 	if ((style->background_more == NULL) != (with->background_more == NULL) ||
 	    (style->background_more != NULL && memcmp(style->background_more, with->background_more, sizeof(*style->background_more)) != 0))
 		return 0;
+	if ((style->mask_more == NULL) != (with->mask_more == NULL) ||
+	    (style->mask_more != NULL && memcmp(style->mask_more, with->mask_more, sizeof(*style->mask_more)) != 0))
+		return 0;
 
 	/* The outline, the corners, and the colors and the shadow of the text and its decoration. */
 	if (style->outline_width != with->outline_width || style->outline_style != with->outline_style ||
@@ -5612,6 +5626,8 @@ box_patch_colors(
 	/* The lists of the layers (only their places and sizes, and the gradients of the layers, differ): over the box's own copy, which box_own_effects made. */
 	if (style->background_more != NULL && from->background_more != NULL)
 		memcpy((struct css_background_more *)style->background_more, from->background_more, sizeof(*style->background_more));
+	if (style->mask_more != NULL && from->mask_more != NULL)
+		memcpy((struct css_mask_more *)style->mask_more, from->mask_more, sizeof(*style->mask_more));
 
 	/* The outline, which colors were currentcolor, the corners, and the colors and the shadow of the text and its decoration. */
 	style->outline_width = from->outline_width;

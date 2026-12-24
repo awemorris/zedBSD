@@ -462,7 +462,10 @@ recon_prepare_inter(
  * The squares are visited in the order their samples are predicted:
  * the whole macroblock, or each 8x8 quadrant, or the four 4x4 blocks of
  * a quadrant whose blocks move differently.  Each square checks its
- * references and counts a stand-in, in that order.
+ * references and counts a stand-in, in that order.  A 16x16 partition
+ * (P_Skip among them) gives every block the same motion, so it is one
+ * square without a look at the blocks; the direct and 8x8 macroblocks and
+ * the two partitions of 16x8 and 8x16 are looked at.
  */
 static int
 recon_prepare_refs(
@@ -470,16 +473,25 @@ recon_prepare_refs(
 	struct h264sw_mb_job *job)
 {
 	const struct h264sw_mb *mb;
+	const struct h264sw_mb_type *type;
 	unsigned quadrant;
 	unsigned blocks;
 	int uniform;
 	int error;
 
-	/* Takes the entry being read. */
+	/* Takes the entry being read and the type it was parsed as. */
 	mb = ctx->n.current;
+	type = &ctx->syntax.type;
+
+	/* A 16x16 partition has one motion; the other macroblocks move as one only when their blocks agree. */
+	if (type->kind == H264SW_MB_P_SKIP ||
+	    ((type->kind == H264SW_MB_P || type->kind == H264SW_MB_B) && type->parts == 1U)) {
+		uniform = 1;
+	} else {
+		uniform = recon_uniform(mb, 0U, 0U, 16U);
+	}
 
 	/* A macroblock that moves as one is predicted as one 16x16 block, with the references of its first quadrant. */
-	uniform = recon_uniform(mb, 0U, 0U, 16U);
 	if (uniform != 0) {
 		job->layout = (uint8_t)H264SW_JOB_WHOLE;
 		error = recon_prepare_quadrant(ctx, job, 0U, 1U);
