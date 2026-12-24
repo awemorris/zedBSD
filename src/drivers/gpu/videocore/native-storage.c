@@ -846,12 +846,18 @@ cache_put(
 	struct bcm2711_v3d_view *view,
 	bool clean)
 {
-	/* Only a sole, healthy, cached-RAM private view of bounded size is kept. */
+	/*
+	 * Only a sole, healthy, cached-RAM private view of bounded size is kept.
+	 * A view whose run came from the driver's buffer pool goes back at once:
+	 * an idle one kept here would hold low RAM that the pool was set aside to
+	 * give to later placements.
+	 */
 	if (view->references != 1 ||
 	    view->quarantined ||
 	    view->pending_release ||
 	    view->buffer == NULL ||
-	    view->buffer->uncached)
+	    view->buffer->uncached ||
+	    view->buffer->pooled)
 		return false;
 	if (view->bytes > NATIVE_CACHE_VIEW_BYTES || space->cache_bytes + view->bytes > space->cache_limit)
 		return false;
