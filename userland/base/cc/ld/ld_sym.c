@@ -28,6 +28,7 @@
 #include "lib/zc_obj.h"
 #include "lib/zc_target.h"
 #include "ld/ld.h"
+#include "ld/ld_script.h"
 
 /*
  * The names of the symbols the linker defines when an input refers to them
@@ -72,15 +73,12 @@ static const char *const lk_loader_names[] = {
 	"___tls_get_addr"
 };
 
-#define LK_START_PREFIX		"__start_"
-#define LK_STOP_PREFIX		"__stop_"
-
 static struct lk_symbol *symbol_get(struct lk_ctx *ctx, const char *name);
 static struct lk_symbol *symbol_local(struct lk_ctx *ctx, struct lk_file *file, uint32_t index);
 static int merge_definition(struct lk_ctx *ctx, struct lk_symbol *symbol, struct lk_file *file, uint32_t index, const struct zc_obj_symbol *entry);
 static void merge_reference(struct lk_symbol *symbol, struct lk_file *file, uint32_t index, const struct zc_obj_symbol *entry);
 static void reference_option_names(struct lk_ctx *ctx);
-static void reference_name(struct lk_ctx *ctx, const char *name);
+static void reference_script_names(struct lk_ctx *ctx);
 static void settle_dropped(struct lk_ctx *ctx);
 static void merge_visibility(struct lk_symbol *symbol, unsigned visibility);
 static int apply_comdat(struct lk_ctx *ctx, struct lk_file *file);
@@ -92,6 +90,7 @@ static int is_loader_name(const char *name);
 static void report_undefined(struct lk_ctx *ctx, const struct lk_symbol *symbol);
 static int check_entry(struct lk_ctx *ctx);
 static void define_synthetic(struct lk_ctx *ctx, const char *name);
+static void define_script_got_symbol(struct lk_ctx *ctx);
 static int is_c_identifier(const char *name);
 static struct lk_symbol *symbol_new(struct lk_ctx *ctx, const char *name);
 static unsigned visibility_rank(unsigned visibility);
@@ -308,13 +307,24 @@ lk_symbols_finish(
 	size_t index;
 	int status;
 
-	/* Gives the common symbols their places in the synthetic .bss. */
+	/* The names a linker script assigns are made first, so that an assigned name takes no place among the common symbols. */
 	errors_before = ctx->diag->error_count;
+	if (ctx->script != NULL) {
+		status = lk_script_define_symbols(ctx);
+		if (status != 0)
+			return -1;
+	}
+
+	/* Gives the common symbols their places in the synthetic .bss. */
 	allocate_commons(ctx);
 
-	/* Defines the linker's own symbols that an input refers to and none defines. */
-	for (index = 0; index < ZC_COUNTOF(lk_synthetic_names); index++)
-		define_synthetic(ctx, lk_synthetic_names[index]);
+	/* Defines the linker's own symbols that an input refers to and none defines; a linker script names them itself, and only the global offset table is still the linker's. */
+	if (ctx->script == NULL) {
+		for (index = 0; index < ZC_COUNTOF(lk_synthetic_names); index++)
+			define_synthetic(ctx, lk_synthetic_names[index]);
+	} else {
+		define_script_got_symbol(ctx);
+	}
 
 	/* The names "__start_X" and "__stop_X" depend on the sections the inputs bring. */
 	for (index = 0; index < ctx->globals.count; index++) {
@@ -424,6 +434,74 @@ lk_symbol_lookup(
 
 	/* The symbol, or NULL when no input mentions the name. */
 	return symbol;
+}
+
+/*
+ * Returns the name of the entry symbol: the -e name, else the linker
+ * script's ENTRY, else the default of the options (which may be NULL).
+ */
+const char *
+lk_entry_name(
+	const struct lk_ctx *ctx)
+{
+	/* The command line wins over the script. */
+	if (ctx->options->entry_given != 0)
+		return ctx->options->entry;
+
+	/* The script wins over the default. */
+	if (ctx->script != NULL) {
+		if (ctx->script->entry != NULL)
+			return ctx->script->entry;
+	}
+
+	/* The default, or NULL. */
+	return ctx->options->entry;
+}
+
+/*
+ * Records a non-weak undefined reference that no file makes.
+ */
+void
+lk_symbol_reference(
+	struct lk_ctx *ctx,
+	const char *name)
+{
+	struct lk_symbol *symbol;
+
+	/* The name is referenced as by an object, and an object that mentions it later is the one an error names. */
+	symbol = symbol_get(ctx, name);
+	symbol->referenced_strongly = 1;
+	if (symbol->state == LK_SYM_UNDEFINED)
+		symbol->binding = ZC_STB_GLOBAL;
+}
+
+/*
+ * Makes name a symbol the linker script assigns: it wins over any definition
+ * of the inputs.
+ */
+void
+lk_symbol_set_script(
+	struct lk_ctx *ctx,
+	const char *name,
+	int hidden)
+{
+	struct lk_symbol *symbol;
+
+	/* The script's value replaces whatever the inputs give the name; the value itself comes with the layout. */
+	symbol = symbol_get(ctx, name);
+	symbol->state = LK_SYM_SYNTHETIC;
+	symbol->script_defined = 1;
+	symbol->section = NULL;
+	symbol->synthetic_section = NULL;
+	symbol->value = 0;
+	symbol->size = 0;
+	symbol->common_align = 0;
+	symbol->type = ZC_STT_NOTYPE;
+	symbol->binding = ZC_STB_GLOBAL;
+
+	/* HIDDEN and PROVIDE_HIDDEN keep the name inside the output. */
+	if (hidden != 0)
+		merge_visibility(symbol, ZC_STV_HIDDEN);
 }
 
 /*
@@ -845,30 +923,51 @@ reference_option_names(
 	options = ctx->options;
 	for (index = 0; index < options->undefined_names.count; index++) {
 		name = *(const char **)zc_vec_at(&options->undefined_names, index);
-		reference_name(ctx, name);
+		lk_symbol_reference(ctx, name);
 	}
 
+	/* With a linker script, the names its expressions use and it does not assign are wanted as if -u had named them. */
+	if (ctx->script != NULL)
+		reference_script_names(ctx);
+
 	/* The entry; a shared object and a relocatable output look for one only when it was named. */
-	if (options->entry == NULL)
+	name = lk_entry_name(ctx);
+	if (name == NULL)
 		return;
 	if (options->entry_given == 0 && (options->kind == LK_OUTPUT_SHARED || options->kind == LK_OUTPUT_RELOCATABLE))
 		return;
-	reference_name(ctx, options->entry);
+	lk_symbol_reference(ctx, name);
 }
 
-/* Records a non-weak undefined reference that no file makes. */
+/* References each symbol the linker script's expressions use and the script does not assign. */
 static void
-reference_name(
-	struct lk_ctx *ctx,
-	const char *name)
+reference_script_names(
+	struct lk_ctx *ctx)
 {
-	struct lk_symbol *symbol;
+	const struct lk_script *script;
+	const char *name;
+	const char *assigned;
+	size_t index;
+	size_t other;
+	int found;
+	int status;
 
-	/* The name is referenced as by an object, and an object that mentions it later is the one an error names. */
-	symbol = symbol_get(ctx, name);
-	symbol->referenced_strongly = 1;
-	if (symbol->state == LK_SYM_UNDEFINED)
-		symbol->binding = ZC_STB_GLOBAL;
+	/* In the order the script first names them. */
+	script = ctx->script;
+	for (index = 0; index < script->referenced_names.count; index++) {
+		name = *(const char **)zc_vec_at(&script->referenced_names, index);
+
+		/* A name the script assigns comes from the script, not from an archive. */
+		found = 0;
+		for (other = 0; other < script->assigned_names.count; other++) {
+			assigned = *(const char **)zc_vec_at(&script->assigned_names, other);
+			status = strcmp(name, assigned);
+			if (status == 0)
+				found = 1;
+		}
+		if (found == 0)
+			lk_symbol_reference(ctx, name);
+	}
 }
 
 /* Makes a strong reference of each name whose strong definition went with a dropped COMDAT group and that no object defines otherwise. */
@@ -1475,20 +1574,22 @@ check_entry(
 	struct lk_ctx *ctx)
 {
 	const struct lk_symbol *symbol;
+	const char *name;
 
 	/* A shared object, or a link without an entry name, needs none. */
 	if (ctx->options->kind == LK_OUTPUT_SHARED)
 		return 0;
-	if (ctx->options->entry == NULL)
+	name = lk_entry_name(ctx);
+	if (name == NULL)
 		return 0;
 
 	/* The entry must be defined by an input or by the linker. */
-	symbol = lk_symbol_lookup(ctx, ctx->options->entry);
+	symbol = lk_symbol_lookup(ctx, name);
 	if (symbol != NULL) {
 		if (symbol->state == LK_SYM_DEFINED || symbol->state == LK_SYM_SYNTHETIC)
 			return 0;
 	}
-	zc_error(ctx->diag, NULL, "entry symbol `%s' not defined", ctx->options->entry);
+	zc_error(ctx->diag, NULL, "entry symbol `%s' not defined", name);
 
 	/* The output has no place to start. */
 	return -1;
@@ -1544,6 +1645,36 @@ define_synthetic(
 	/* The table of the GOT exists whenever the symbol that names it, or the TOC base inside it, does. */
 	if (strcmp(name, "_GLOBAL_OFFSET_TABLE_") == 0 || strcmp(name, ".TOC.") == 0)
 		ctx->got_referenced = 1;
+}
+
+/* With a linker script, _GLOBAL_OFFSET_TABLE_ names the start of the table's section, wherever the script puts it. */
+static void
+define_script_got_symbol(
+	struct lk_ctx *ctx)
+{
+	struct lk_symbol *symbol;
+
+	/* Only when an input refers to the name and none defines it. */
+	symbol = lk_symbol_lookup(ctx, "_GLOBAL_OFFSET_TABLE_");
+	if (symbol == NULL)
+		return;
+	if (symbol->state != LK_SYM_UNDEFINED && symbol->state != LK_SYM_SHARED)
+		return;
+
+	/* A definition in the table's section, which the layout places like any other input section. */
+	symbol->state = LK_SYM_DEFINED;
+	symbol->binding = ZC_STB_GLOBAL;
+	symbol->type = ZC_STT_NOTYPE;
+	symbol->visibility = ZC_STV_HIDDEN;
+	symbol->file = ctx->script_got->file;
+	symbol->object_symbol = 0;
+	symbol->section = ctx->script_got;
+	symbol->synthetic_section = NULL;
+	symbol->value = 0;
+	symbol->size = 0;
+
+	/* The table is then needed. */
+	ctx->got_referenced = 1;
 }
 
 /* Tells whether some kept input section is allocated and named name: 1 or 0. */
