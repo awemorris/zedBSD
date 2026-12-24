@@ -429,7 +429,10 @@ sem_wait_common(
 	clockid_t clock,
 	const struct timespec *absolute)
 {
+	uint32_t value;
 	int saved_errno;
+	int pshared;
+	int taken;
 
 	cancel_point();
 
@@ -444,17 +447,20 @@ sem_wait_common(
 
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
-		/* Handles a failed sem trywait operation. */
-		if (sem_trywait(sem) == 0) {
-			cancel_point();
-
-			/* Reports successful completion. */
+		/*
+		 * Takes a count.  A cancel request that arrives from here on waits
+		 * for the next cancellation point, so that the count is not lost.
+		 */
+		taken = sem_trywait(sem);
+		if (taken == 0)
 			return 0;
-		}
 
 		/* Handles the reported system error. */
 		if (errno != EAGAIN)
 			return -1;
+
+		/* Read before this thread is counted, which keeps the semaphore alive. */
+		pshared = sem->pshared != 0;
 		__atomic_add_fetch(&sem->waiters, 1, __ATOMIC_RELAXED);
 		__atomic_thread_fence(__ATOMIC_SEQ_CST);
 
@@ -462,23 +468,32 @@ sem_wait_common(
 		if (sem_usync_wait(sem, absolute, clock) != 0) {
 			saved_errno = errno;
 
-			__atomic_sub_fetch(&sem->waiters, 1, __ATOMIC_RELAXED);
-
 			/* Handles the saved errno condition. */
 			if (saved_errno == EAGAIN) {
 				/*
- * The value changed between sem_trywait and the
-				 * kernel comparison.  Retry the predicate and
-				 * also honor a cancel request which bypassed
-				 * wait registration. */
-				cancel_point();
+				 * The value changed between sem_trywait and the
+				 * kernel comparison: retry the predicate.
+				 */
+				__atomic_sub_fetch(&sem->waiters, 1, __ATOMIC_RELAXED);
 				continue;
 			}
 
 			/*
- * A cancellation request must be acted on only after
+			 * This thread leaves without a count.  A post may have woken
+			 * it, so it hands the wake to the next sleeper while it is
+			 * still counted, which keeps the semaphore from being
+			 * destroyed.
+			 */
+			value = __atomic_load_n(&sem->value, __ATOMIC_ACQUIRE);
+			if (value != 0)
+				sem_usync_wake(sem, pshared);
+			__atomic_sub_fetch(&sem->waiters, 1, __ATOMIC_RELAXED);
+
+			/*
+			 * A cancellation request must be acted on only after
 			 * waiter accounting is rolled back.  An ordinary signal
-			 * remains EINTR. */
+			 * remains EINTR.
+			 */
 			if (saved_errno == EINTR)
 				cancel_point();
 			errno = saved_errno;
@@ -486,8 +501,9 @@ sem_wait_common(
 			/* Reports operation failure. */
 			return -1;
 		}
+
+		/* Looks again; a request is acted on where the next wait reports it. */
 		__atomic_sub_fetch(&sem->waiters, 1, __ATOMIC_RELAXED);
-		cancel_point();
 	}
 }
 
