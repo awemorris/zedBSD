@@ -154,6 +154,8 @@ struct paint_gpu {
 	uint32_t dropped;
 	/* How many times the texels of an image in the atlas are halved for the frame's images to fit it (0: a texel a pixel or more). */
 	uint32_t coarse;
+	/* Whether an image was refused a place for lack of room since the atlas last started over. */
+	int image_refused;
 
 	/*
 	 * The atlas's packing: glyphs go left to right on shelves as tall as
