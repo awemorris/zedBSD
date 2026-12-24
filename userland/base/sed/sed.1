@@ -60,6 +60,8 @@ The locale, which decides what a character of a regular expression or of an
 empty match is; in the C locale it is one byte.
 A byte that begins no character matches nothing in a regular expression, and
 is kept.
+A regular expression with such a byte is invalid; to match bytes, set
+\fBLC_ALL\fR to \fBC\fR.
 The \fBy\fR command translates bytes.
 .TP
 POSIXLY_CORRECT

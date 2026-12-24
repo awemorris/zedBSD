@@ -238,6 +238,8 @@ Most single-letter options also have a long form
 The locale, which decides what a character is; in the C locale it is one
 byte.
 A byte that begins no character matches nothing in a regular expression.
+A regular expression with such a byte is invalid; to match bytes, set
+\fBLC_ALL\fR to \fBC\fR.
 .TP
 .B POSIXLY_CORRECT
 If set, options after the first operand are treated as operands.
