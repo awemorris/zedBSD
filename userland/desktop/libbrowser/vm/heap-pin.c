@@ -234,15 +234,16 @@ vm_unpin_local(
 }
 
 /*
- * Takes off the pins that functions which returned left on the stack, at the
- * end of a round of the program's loop, where no C code that pins a slot is
- * running.
+ * Ends a round of the program's loop, where no C code that pins a slot or
+ * holds the address of an object's memory is running: frees the memory that
+ * waits for it (vm_heap_free_later), and takes off the pins that functions
+ * which returned left on the stack.
  *
  * A pin left behind names a variable that is gone, which every collection
  * would read.  While a script or a native function runs, the pins are of
- * functions that run too, and nothing is taken off.  In the test of moving
- * (VM_GC_MOVE=1) a pin that is left ends the program; otherwise it is
- * dropped, which the process reports the first time, and the next round
+ * functions that run too, and nothing is taken off or freed.  In the test
+ * of moving (VM_GC_MOVE=1) a pin that is left ends the program; otherwise it
+ * is dropped, which the process reports the first time, and the next round
  * begins without it.  The collections of the round it was left in have read
  * it.
  */
@@ -252,8 +253,15 @@ vm_pin_round_end(
 {
 	unsigned told;
 
-	/* The functions that pinned the slots are still running, or there are no pins. */
-	if (heap->script_depth != 0U || heap->native_depth != 0U || heap->head.pin_count == 0U)
+	/* The functions that pinned the slots or hold the addresses are still running, here or on the thread the heap is lent to. */
+	if (heap->script_depth != 0U || heap->native_depth != 0U || heap->lent != 0U)
+		return;
+
+	/* No function holds the address of the memory that waits. */
+	heap_later_free(heap);
+
+	/* No function left a pin. */
+	if (heap->head.pin_count == 0U)
 		return;
 
 	/* The test ends at the first pin left. */

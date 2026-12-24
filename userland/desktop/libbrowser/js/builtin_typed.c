@@ -54,12 +54,16 @@ static const unsigned typed_sizes[TYPED_TYPES] = {1, 1, 1, 2, 2, 4, 4, 4, 8, 8, 
 /* The most bytes a buffer holds. */
 #define TYPED_BYTES_MAX	(1UL << 30)
 
+/* The least bytes a detached buffer gives up at once (js_typed_detach); fewer go with its cell. */
+#define TYPED_LATER_MIN	(64U * 1024U)
+
 /* A byte buffer: the bytes follow in their own allocation. */
 struct typed_buffer {
 	struct vm_cell cell;
 	size_t length;
 	/* The most bytes a resizable buffer may grow to (its length for a fixed-length one); data holds this many. */
 	size_t max_length;
+	/* The bytes, freed with the cell; or typed_no_bytes, once a detached buffer gave them up. */
 	unsigned char *data;
 	/* Transferred to another agent: it has no bytes; its views reach none either (their length reads as 0). */
 	int detached;
@@ -81,6 +85,14 @@ struct typed_view {
 
 /* A view made over a resizable buffer without a length: its length follows the buffer's. */
 #define TYPED_VIEW_TRACKING	1U
+
+/*
+ * Where the data of a detached buffer that gave its bytes up points.
+ *
+ * It stands for no bytes: the views still add their offsets to it, but their
+ * length is 0, so nothing is read or written there.  All threads share it.
+ */
+static unsigned char typed_no_bytes[1];
 
 static void typed_view_trace(struct vm_heap *heap, struct vm_cell *cell);
 static void typed_buffer_finalize(struct vm_heap *heap, struct vm_cell *cell);
@@ -281,14 +293,20 @@ typed_view_trace(
 	vm_heap_visit_value(heap, &((struct typed_view *)cell)->buffer_object);
 }
 
-/* Frees a buffer's bytes. */
+/* Frees a buffer's bytes, unless it gave them up when it was detached. */
 static void
 typed_buffer_finalize(
 	struct vm_heap *heap,
 	struct vm_cell *cell)
 {
+	struct typed_buffer *buffer;
+
 	UNUSED_PARAMETER(heap);
-	free(((struct typed_buffer *)cell)->data);
+
+	/* The place that stands for no bytes is no memory of the buffer's. */
+	buffer = (struct typed_buffer *)cell;
+	if (buffer->data != typed_no_bytes)
+		free(buffer->data);
 }
 
 /* The number a binary16 value (IEEE 754 half precision) stands for. */
@@ -570,19 +588,43 @@ typed_buffer_of(
 	return (struct typed_buffer *)vm_value_as_cell(object->internal);
 }
 
-/* Detaches an ArrayBuffer transferred with a message (nothing for another value): its byteLength is 0 from now on. */
+/*
+ * Detaches an ArrayBuffer transferred with a message (nothing for another
+ * value, or for one that is detached): its byteLength is 0 from now on.
+ *
+ * The views read their reach through typed_view_length, so they reach
+ * nothing from now on.  The bytes are freed at the end of the round and not
+ * here, for a native function that took their address before it ran the
+ * script that detaches may still use it.  Few bytes, and what the heap
+ * cannot take, stay until the buffer's cell goes: a script that detaches
+ * many small buffers in one round has them freed by its collections.
+ */
 void
 js_typed_detach(
+	struct vm_heap *heap,
 	vm_value value)
 {
 	struct typed_buffer *buffer;
+	int error;
 
-	/* The length only: views read their reach through typed_view_length, so they reach nothing from now on; the bytes stay until the buffer goes. */
+	/* Only a buffer that has its bytes loses them. */
 	buffer = typed_buffer_of(value);
-	if (buffer == NULL)
+	if (buffer == NULL || buffer->detached)
 		return;
+
+	/* No view reaches a byte from now on. */
 	buffer->length = 0;
 	buffer->detached = 1;
+
+	/* Few bytes go with the cell. */
+	if (buffer->max_length < TYPED_LATER_MIN)
+		return;
+
+	/* Gives the bytes up to be freed at the end of the round; those that cannot wait there go with the cell. */
+	error = vm_heap_free_later(heap, buffer->data, buffer->max_length);
+	if (error != 0)
+		return;
+	buffer->data = typed_no_bytes;
 }
 
 /* Tells whether a typed array has a detached buffer. */
@@ -2767,7 +2809,7 @@ buffer_copy_and_detach(struct vm_realm *realm, vm_value this_value, const vm_val
 	copied = copy->length < buffer->length ? copy->length : buffer->length;
 	if (copied != 0U)
 		memcpy(copy->data, buffer->data, copied);
-	js_typed_detach(this_value);
+	js_typed_detach(realm->heap, this_value);
 	return 0;
 }
 

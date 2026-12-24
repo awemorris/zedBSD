@@ -642,6 +642,14 @@ struct vm_heap {
 	struct wb_vector pin_globals;
 	struct wb_vector pin_roots;
 
+	/*
+	 * The memory of the C library's that lost its owner while a function
+	 * may still hold its address (vm_heap_free_later), and its bytes in
+	 * all: it is freed at the end of the round, or with the heap.
+	 */
+	struct wb_vector later;
+	size_t later_bytes;
+
 #if VM_GC_TEST_STACK
 	/*
 	 * Only in the programs of the test of moving: how many callers are
@@ -983,6 +991,9 @@ void vm_atom_table_release(struct vm_heap *heap);
 int heap_pins_create(struct vm_heap *heap);
 void heap_pins_destroy(struct vm_heap *heap);
 void heap_pins_visit(struct vm_heap *heap);
+
+/* Frees the memory vm_heap_free_later took (heap.c). */
+void heap_later_free(struct vm_heap *heap);
 
 /* The references the cells held at the last collection, for the check of the barrier (heap-check.c). */
 struct vm_heap_edges *vm_heap_edges_create(void);

@@ -123,6 +123,9 @@
 /* The least number of bytes allocated between two collections. */
 #define HEAP_MIN_THRESHOLD	(8U * 1024U * 1024U)
 
+/* The most bytes that wait for the end of a round to be freed (vm_heap_free_later): a script that runs for long gives up no more to it. */
+#define HEAP_LATER_MAX		(64U * 1024U * 1024U)
+
 /* The size of the block-address set when the first block arrives. */
 #define HEAP_BLOCK_SET_MIN	64U
 
@@ -338,6 +341,7 @@ vm_heap_create(
 	wb_vector_init(&created->weak, sizeof(struct vm_weak_entry));
 	wb_vector_init(&created->moved, sizeof(struct vm_cell *));
 	wb_vector_init(&created->promoted, sizeof(struct vm_cell *));
+	wb_vector_init(&created->later, sizeof(void *));
 	created->eden_budget = VM_YOUNG_EDEN_SMALL;
 	created->survivor_budget = VM_YOUNG_SURVIVOR_SMALL;
 	created->young_none = 1;
@@ -548,6 +552,8 @@ vm_heap_destroy(
 	wb_vector_release(&heap->weak);
 	wb_vector_release(&heap->moved);
 	wb_vector_release(&heap->promoted);
+	heap_later_free(heap);
+	wb_vector_release(&heap->later);
 	heap_ephemeron_release(heap);
 	vm_jobs_release(heap);
 	for (layout = heap->lazy_layouts; layout != NULL; layout = next_layout) {
@@ -1758,6 +1764,63 @@ vm_heap_find_cell(
 
 	/* Succeeded: the word is inside a large cell. */
 	return heap_large_cell(large);
+}
+
+/*
+ * Takes memory of the C library's allocator that its object gives up before
+ * it dies, to free it at the end of the round (vm_pin_round_end).
+ *
+ * It is not freed at once because a native function may have taken its
+ * address before it ran the script that gave it up, and may still read or
+ * write there.  bytes is its size.  Only the heap's thread calls this, and
+ * only where script may run: not in a collection, nor on a thread the heap
+ * is lent to.
+ *
+ * Returns 0, or ENOMEM when no more can wait: the memory stays the caller's.
+ */
+int
+vm_heap_free_later(
+	struct vm_heap *heap,
+	void *memory,
+	size_t bytes)
+{
+	int error;
+
+	assert(!heap->collecting);
+
+	/* What waits is bounded, for the round of a script that runs for long does not end. */
+	if (bytes > HEAP_LATER_MAX - heap->later_bytes)
+		return ENOMEM;
+
+	/* Adds the memory to what waits. */
+	error = wb_vector_push(&heap->later, &memory);
+	if (error != 0)
+		return error;
+	heap->later_bytes += bytes;
+
+	/* Succeeded: the heap owns the memory. */
+	return 0;
+}
+
+/*
+ * Frees the memory that waits for the end of the round, which no running
+ * function has the address of any more.
+ */
+void
+heap_later_free(
+	struct vm_heap *heap)
+{
+	void **memory;
+	size_t index;
+
+	/* Each piece of memory was given up once. */
+	memory = heap->later.items;
+	for (index = 0; index < heap->later.count; index++)
+		free(memory[index]);
+
+	/* Nothing waits. */
+	wb_vector_clear(&heap->later);
+	heap->later_bytes = 0;
 }
 
 /*
