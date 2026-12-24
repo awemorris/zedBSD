@@ -99,7 +99,7 @@ jit_bl_load_const(
 	vm_jit_bl_store(bl, VM_MASM_T0, op[1]);
 }
 
-/* Writes JUMP_IF_TRUE or JUMP_IF_FALSE: every value has its truth, so none is the step's. */
+/* Writes JUMP_IF_TRUE or JUMP_IF_FALSE: every value has its truth, so there is no cold path. */
 static void
 jit_bl_jump_if(
 	struct vm_jit_bl *bl,
