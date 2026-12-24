@@ -97,21 +97,21 @@ bigint_call(
 	if (is_number) {
 		number = vm_value_as_number(primitive);
 		if (number != number) {
-			status = vm_throw_range_error(realm, "The number cannot be converted to a BigInt because it is not an integer");
+			status = vm_throw_range_error(realm, "Only a whole number has a BigInt, and this number is not an integer");
 			return status;
 		}
 
 		/* Infinity has no integer BigInt representation. */
 		infinite = isinf(number);
 		if (infinite) {
-			status = vm_throw_range_error(realm, "The number cannot be converted to a BigInt because it is not an integer");
+			status = vm_throw_range_error(realm, "Only a whole number has a BigInt, and this number is not an integer");
 			return status;
 		}
 
 		/* A finite Number must have no fractional part. */
 		whole = floor(number);
 		if (number != whole) {
-			status = vm_throw_range_error(realm, "The number cannot be converted to a BigInt because it is not an integer");
+			status = vm_throw_range_error(realm, "Only a whole number has a BigInt, and this number is not an integer");
 			return status;
 		}
 
@@ -155,7 +155,7 @@ bigint_as_n(
 		bits = 0.0;
 	bits = trunc(bits);
 	if (bits < 0.0 || bits > 9007199254740991.0) {
-		status = vm_throw_range_error(realm, "Invalid value: not (convertible to) a safe integer");
+		status = vm_throw_range_error(realm, "The number of bits is a whole number from 0 to 2^53 - 1, and this one is outside that");
 		return status;
 	}
 

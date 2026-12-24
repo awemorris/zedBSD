@@ -1271,6 +1271,10 @@ timer_run_due(
 	limit = window->next_sequence;
 	started = wb_stats_now_us();
 	for (;;) {
+		/* A worker that closed itself runs no more tasks. */
+		if (window->scope_closed)
+			break;
+
 		/* Chooses the next eligible timer from this round's original generation. */
 		found = timer_find_due(window, limit, &index);
 		if (!found)

@@ -120,7 +120,9 @@ static int parse_object(struct parse_state *state);
 static int parse_object_body_line(struct parse_state *state, struct ir_symbol *symbol, uint64_t *filled);
 static int parse_declare(struct parse_state *state);
 static int parse_func_head(struct parse_state *state);
+static int parse_scope(struct parse_state *state);
 static int parse_slot(struct parse_state *state);
+static int parse_scope_mark(struct parse_state *state, uint32_t *scope);
 static int parse_omp_region(struct parse_state *state);
 static int parse_omp_range(struct parse_state *state, const char *word, char letter, uint32_t *begin, uint32_t *end);
 static int parse_omp_operand(struct parse_state *state, struct ir_operand *operand);
@@ -318,12 +320,20 @@ parse_line(
 		return expect_end(state);
 	}
 
-	/* Inside a function: slots, labels, the closing brace, or an instruction. */
+	/* Inside a function: scopes, slots, labels, the closing brace, or an instruction. */
 	if (state->in_func) {
 		character = peek(state);
 		if (character == '}') {
 			state->position++;
 			status = finish_func(state);
+			if (status != 0)
+				return status;
+
+			return expect_end(state);
+		}
+
+		if (at_word(state, "scope")) {
+			status = parse_scope(state);
 			if (status != 0)
 				return status;
 
@@ -1071,6 +1081,83 @@ parse_func_head(
 	return 0;
 }
 
+/* Reads the line of a scope: "scope N parent P". */
+static int
+parse_scope(
+	struct parse_state *state)
+{
+	uint64_t number;
+	uint64_t parent;
+	int status;
+
+	status = expect_word(state, "scope");
+	if (status != 0)
+		return status;
+
+	status = parse_uint(state, &number);
+	if (status != 0)
+		return status;
+
+	status = expect_word(state, "parent");
+	if (status != 0)
+		return status;
+
+	status = parse_uint(state, &parent);
+	if (status != 0)
+		return status;
+
+	/* Scopes are numbered in order, and a parent comes before its children. */
+	if (number != state->func->scopes.count) {
+		error_format(state, "scope %lu is out of order; %lu is next", (unsigned long)number, (unsigned long)state->func->scopes.count);
+		return -1;
+	}
+
+	if (parent >= number) {
+		parse_error(state, "a scope's parent has a lower number");
+		return -1;
+	}
+
+	ir_scope_new(state->func, (uint32_t)parent);
+
+	/* Succeeded: the scope is made. */
+	return 0;
+}
+
+/* Reads the "scope N" of a slot or a call, which names a scope made before; 0 when the line has none. */
+static int
+parse_scope_mark(
+	struct parse_state *state,
+	uint32_t *scope)
+{
+	uint64_t number;
+	int status;
+	int present;
+
+	/* Without the word the thing is in the root. */
+	*scope = 0;
+	present = at_word(state, "scope");
+	if (present == 0)
+		return 0;
+
+	status = expect_word(state, "scope");
+	if (status != 0)
+		return status;
+
+	status = parse_uint(state, &number);
+	if (status != 0)
+		return status;
+
+	if (number >= state->func->scopes.count) {
+		error_format(state, "there is no scope %lu", (unsigned long)number);
+		return -1;
+	}
+
+	*scope = (uint32_t)number;
+
+	/* Succeeded: the scope was read. */
+	return 0;
+}
+
 /* Reads a slot definition. */
 static int
 parse_slot(
@@ -1083,6 +1170,7 @@ parse_slot(
 	unsigned char *entry;
 	const char *name;
 	uint32_t made;
+	uint32_t scope;
 	int taken;
 	int status;
 	int has_name;
@@ -1136,6 +1224,10 @@ parse_slot(
 		return -1;
 	}
 
+	status = parse_scope_mark(state, &scope);
+	if (status != 0)
+		return status;
+
 	/* An optional name, copied into the module because the slot keeps only the pointer. */
 	name = NULL;
 	has_name = 0;
@@ -1176,6 +1268,7 @@ parse_slot(
 			return -1;
 		}
 
+		slot->scope = scope;
 		if (has_name)
 			slot->name = name;
 
@@ -1188,7 +1281,9 @@ parse_slot(
 	}
 
 	made = ir_slot_new(state->func, size, (unsigned)align, name);
-	ir_slot_at(state->func, made)->address_taken = taken;
+	slot = ir_slot_at(state->func, made);
+	slot->address_taken = taken;
+	slot->scope = scope;
 
 	/* Succeeded: the slot is made. */
 	return 0;
@@ -2143,6 +2238,7 @@ parse_call(
 	int unprototyped;
 	int msabi;
 	unsigned regparm;
+	uint32_t scope;
 	int has_fixed;
 	int status;
 
@@ -2208,6 +2304,7 @@ parse_call(
 	unprototyped = 0;
 	msabi = 0;
 	regparm = 0;
+	scope = 0;
 	has_fixed = 0;
 	fixed = args.count;
 	ret_agg = NULL;
@@ -2247,6 +2344,12 @@ parse_call(
 			if (status == 0)
 				status = parse_bracketed(state, &ret_address);
 
+			if (status != 0) {
+				zc_vec_free(&args);
+				return status;
+			}
+		} else if (at_word(state, "scope")) {
+			status = parse_scope_mark(state, &scope);
 			if (status != 0) {
 				zc_vec_free(&args);
 				return status;
@@ -2293,6 +2396,7 @@ parse_call(
 	call->ret_type = draft->type;
 	call->ret_agg = ret_agg;
 	call->ret_address = ret_address;
+	call->scope = scope;
 	draft->call = call;
 	zc_vec_free(&args);
 

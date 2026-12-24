@@ -12,10 +12,12 @@
  * (katakana, half width, rows and consonants); ja-dict.c reads the SKK
  * dictionaries; ja-user.c keeps the choices the user made; ja-inflect.c
  * knows how verbs and adjectives end; ja-segment.c splits a reading into
- * segments and lists each one's candidates; ja-engine.c holds what is
- * being composed and the operations on it; ja-keys.c binds keys to those
- * operations.  Only ja-keys.c knows which key does what, so that another
- * way of converting can replace it alone.
+ * segments and lists each one's candidates; ja-model.c reads the table of
+ * words and of what it costs for one to follow another; ja-lattice.c splits
+ * and lists candidates through that table; ja-engine.c holds what is being
+ * composed and the operations on it; ja-keys.c binds keys to those
+ * operations.  Only ja-keys.c knows which key does what, so that
+ * another way of converting can replace it alone.
  */
 
 #ifndef IME_JA_H
@@ -39,6 +41,16 @@
 /* The most readings the user dictionary keeps, and candidates per reading. */
 #define JA_USER_ENTRIES_MAX	10000U
 #define JA_USER_CANDIDATES_MAX	8U
+
+/*
+ * The numbers every table of words gives the same meaning: the word that
+ * stands for one the table does not have, and that word's class.
+ */
+#define JA_MODEL_WORD_UNKNOWN	1U
+#define JA_MODEL_CLASS_UNKNOWN	1U
+
+/* The class of the common noun, which is the first of every table's noun classes. */
+#define JA_MODEL_CLASS_NOUN	4U
 
 /*
  * What one character of a composition is.
@@ -218,24 +230,140 @@ struct ja_lexicon {
 };
 
 /*
+ * What a candidate's words are, as far as the next segment and learning need
+ * to know.  The last word's writing reaches the end of the candidate, so
+ * that where it starts is enough to give it.  Only a conversion through the
+ * table of words fills them.
+ */
+struct ja_candidate_words {
+	/* The last word's number; 0 when the candidate ends a sentence. */
+	uint32_t last_lexeme;
+
+	/* Where the last word's writing starts in the candidate, in bytes. */
+	uint8_t last_start;
+
+	/* The candidate without the attached words at its end, in bytes. */
+	uint8_t content_bytes;
+
+	/* The characters of the reading which that part has. */
+	uint8_t content_units;
+
+	/* Whether that part has a word of the table or of the user's own, not only words the table does not know. */
+	bool content_known;
+};
+
+/*
  * One segment of a conversion: where it lies in the composition, its
- * candidates and the one chosen.
+ * candidates, what each one's words are, and the one chosen.
  */
 struct ja_segment {
 	size_t start;
 	size_t end;
 	char candidates[IME_CANDIDATES_MAX][IME_CANDIDATE_MAX];
+	struct ja_candidate_words words[IME_CANDIDATES_MAX];
 	size_t candidate_count;
 	size_t selected;
 	unsigned int presses;
 };
 
 /*
- * A span of a split, as the segmenter hands it back.
+ * A span of a split, as the segmenter hands it back.  A split through the
+ * table of words also gives the numbers of its first and last words.
  */
 struct ja_span {
 	size_t start;
 	size_t end;
+	uint32_t first_lexeme;
+	uint32_t last_lexeme;
+};
+
+/*
+ * The word left of a range that is converted: its number, and its writing for
+ * the user's own choices.  A NULL writing is the start of a sentence, and the
+ * number is then 0.
+ */
+struct ja_left {
+	uint32_t lexeme;
+	const char *surface;
+};
+
+/* The lattice of one table of words and its working memory; only ja-lattice.c sees inside. */
+struct ja_lattice;
+
+/*
+ * How a word of the table is written: a string of the table, the reading
+ * as it is, or the reading in katakana.
+ */
+enum ja_model_surface {
+	JA_MODEL_TEXT,
+	JA_MODEL_READING,
+	JA_MODEL_KATAKANA
+};
+
+/*
+ * One word that has the reading asked for.
+ *
+ * It points into the table it came from and is good until that table is
+ * closed.
+ */
+struct ja_model_word {
+	/* The word's number, which the connection costs are asked with. */
+	uint32_t lexeme;
+
+	/* The word's class, always one of the table's classes. */
+	uint32_t word_class;
+
+	/* What the word costs with this reading. */
+	uint32_t reading_cost;
+
+	/* Where the word's writing comes from. */
+	enum ja_model_surface form;
+
+	/* The writing and its length in bytes (not terminated); NULL and 0 unless the form is JA_MODEL_TEXT. */
+	const char *surface;
+	size_t surface_length;
+};
+
+/*
+ * An open table of words: the bytes of the file, the counts of its header
+ * and where its parts begin.  A zeroed one is closed.  Only ja-model.c
+ * reads the fields.
+ *
+ * The file behind it is replaced by renaming a new one into its place and
+ * is never made shorter while it is open (a mapped page past the new end
+ * raises SIGBUS).  The lookups may be called from several threads at once;
+ * ja_model_open and ja_model_close must not run at the same time as any
+ * other call on the same model.  ja_model_open takes a closed or an
+ * uninitialized model.
+ */
+struct ja_model {
+	/* The whole file, mapped or read into memory. */
+	const unsigned char *bytes;
+	size_t size;
+	bool mapped;
+
+	/* The numbers of trie nodes, (word, reading) pairs, words, classes, word pairs and bytes of writings. */
+	uint32_t node_count;
+	uint32_t pair_count;
+	uint32_t lexeme_count;
+	uint32_t class_count;
+	uint32_t bigram_count;
+	uint32_t string_size;
+
+	/* The class after the last noun: the nouns are the classes from JA_MODEL_CLASS_NOUN up to but not including it. */
+	uint32_t noun_end;
+
+	/* Where each part begins, in bytes from the start of the file. */
+	uint32_t label_offset;
+	uint32_t child_offset;
+	uint32_t node_pair_offset;
+	uint32_t pair_offset;
+	uint32_t lexeme_offset;
+	uint32_t string_offset;
+	uint32_t class_kind_offset;
+	uint32_t connect_offset;
+	uint32_t row_offset;
+	uint32_t bigram_offset;
 };
 
 /*
@@ -323,6 +451,31 @@ void ja_text_build(struct ja_text *text, const struct ja_unit *units, size_t uni
 size_t ja_segment_split(const struct ja_lexicon *lexicon, const struct ja_text *text, size_t start, struct ja_span *spans, size_t spans_max);
 void ja_segment_candidates(const struct ja_lexicon *lexicon, const struct ja_text *text, struct ja_segment *segment);
 bool ja_segment_add_candidate(struct ja_segment *segment, const char *text, size_t length);
+
+/* ja-model.c: every class it gives back is one of the table's classes, and every kind is 0 to 7. */
+int ja_model_open(struct ja_model *model, const char *path);
+void ja_model_close(struct ja_model *model);
+void ja_model_touch(const struct ja_model *model);
+bool ja_model_step(const struct ja_model *model, uint32_t *node, uint32_t code);
+void ja_model_pairs(const struct ja_model *model, uint32_t node, uint32_t *first, uint32_t *end);
+bool ja_model_word(const struct ja_model *model, uint32_t pair, struct ja_model_word *word);
+uint32_t ja_model_lexeme_class(const struct ja_model *model, uint32_t lexeme);
+uint32_t ja_model_lexeme_cost(const struct ja_model *model, uint32_t lexeme);
+uint32_t ja_model_class_kind(const struct ja_model *model, uint32_t word_class);
+bool ja_model_class_is_noun(const struct ja_model *model, uint32_t word_class);
+uint32_t ja_model_class_count(const struct ja_model *model);
+uint32_t ja_model_lexeme_count(const struct ja_model *model);
+uint32_t ja_model_connect_class(const struct ja_model *model, uint32_t left_class, uint32_t right_class);
+uint32_t ja_model_connect(const struct ja_model *model, uint32_t left, uint32_t right);
+void ja_model_row(const struct ja_model *model, uint32_t left, uint32_t *first, uint32_t *end);
+bool ja_model_follower(const struct ja_model *model, uint32_t index, uint32_t *right, uint32_t *cost);
+
+/* ja-lattice.c: the table stays open while the lattice is used; spans has room for one span per character of the range; limit is 1 to 12 candidates. */
+int ja_lattice_create(struct ja_lattice **lattice, const struct ja_model *model);
+void ja_lattice_free(struct ja_lattice *lattice);
+bool ja_lattice_split(struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, const struct ja_left *left, const struct ja_user *chosen, struct ja_span *spans, size_t *count);
+void ja_lattice_candidates(struct ja_lattice *lattice, const struct ja_text *text, size_t start, size_t end, const struct ja_left *left, uint32_t right, const struct ja_user *chosen, size_t limit, struct ja_segment *segment);
+void ja_lattice_describe(const struct ja_lattice *lattice, const struct ja_text *text, struct ja_segment *segment, size_t index);
 
 /* ja-engine.c */
 int ja_core_open(struct ja_core *core, const struct ja_config *config);

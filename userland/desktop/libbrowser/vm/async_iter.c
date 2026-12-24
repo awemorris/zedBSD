@@ -892,7 +892,7 @@ vm_async_from_sync_throw(
 			status = async_reject_thrown(realm, promise, status);
 			goto finish;
 		}
-		status = async_reject_type_error(realm, promise, "The iterator does not provide a throw method");
+		status = async_reject_type_error(realm, promise, "The iterator has no throw method to hand the error to");
 		goto finish;
 	}
 

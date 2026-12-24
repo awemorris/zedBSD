@@ -641,6 +641,30 @@ struct paint_video_layer {
 	double src_height;
 };
 
+/* The colour matrix of a video's planes (struct paint_video_planes.colour). */
+#define PAINT_VIDEO_601		0
+#define PAINT_VIDEO_709		1
+#define PAINT_VIDEO_2020	2
+
+/*
+ * The planes of a video's picture in the CPU's memory, for a renderer that
+ * draws them itself: luma is height rows of width bytes, chroma
+ * (height + 1) / 2 rows of (width + 1) / 2 pairs (Cb, then Cr), both pitch
+ * bytes apart.  colour is PAINT_VIDEO_*.  serial tells one picture from
+ * another (no bitmap has it either); the pointers live until the drawing
+ * ends.
+ */
+struct paint_video_planes {
+	const uint8_t *luma;
+	const uint8_t *chroma;
+	size_t pitch;
+	uint32_t width;
+	uint32_t height;
+	int colour;
+	int full_range;
+	uint64_t serial;
+};
+
 /*
  * What a renderer is told about the layers of a drawing and what it tells
  * back.  ready lists the numbers of the layers that have a picture and may
@@ -655,6 +679,11 @@ struct paint_video_layer {
  * layer's picture, or it could not be scaled).  A video item whose layer has no hole in the
  * drawing is painted as an image of it; the bitmap it returns lives until
  * the drawing ends (and is read by the drawing's thread only).
+ *
+ * planes (when set) gives the planes of the same picture instead, with
+ * picture_context as its context: 1 when this picture is to be drawn from
+ * its planes, 0 for a renderer to ask picture.  A layer keeps the same
+ * picture, and so the same serial, for one drawing.
  */
 struct paint_video_state {
 	const uint32_t *ready;
@@ -664,6 +693,7 @@ struct paint_video_state {
 	size_t count;
 	const struct img_bitmap *(*picture)(void *context, uint32_t layer, int width, int height);
 	void *picture_context;
+	int (*planes)(void *context, uint32_t layer, struct paint_video_planes *planes);
 };
 
 /*

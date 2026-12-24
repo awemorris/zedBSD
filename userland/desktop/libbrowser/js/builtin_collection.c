@@ -575,7 +575,7 @@ collection_fill(
 		if (kind == VM_KIND_MAP || kind == VM_KIND_WEAK_MAP) {
 			is_object = vm_value_is_object(item);
 			if (!is_object) {
-				status = vm_throw_type_error(realm, "Iterator value is not an entry object");
+				status = vm_throw_type_error(realm, "Each value the iterable gives has to be an object that holds a key and a value");
 			} else {
 				status = vm_get(realm, item, vm_value_int32(0), &pair[0]);
 				if (status == 0)
@@ -656,7 +656,7 @@ collection_set(
 	weak_key = collection_weak_key(key);
 	object = (struct vm_object *)vm_value_as_cell(this_value);
 	if (object->kind == VM_KIND_WEAK_MAP && !weak_key) {
-		status = vm_throw_type_error(realm, "Invalid value used as weak map key");
+		status = vm_throw_type_error(realm, "A WeakMap key has to be an object or an unregistered symbol");
 		return status;
 	}
 
@@ -698,7 +698,7 @@ collection_add(
 	weak_key = collection_weak_key(key);
 	object = (struct vm_object *)vm_value_as_cell(this_value);
 	if (object->kind == VM_KIND_WEAK_SET && !weak_key) {
-		status = vm_throw_type_error(realm, "Invalid value used in weak set");
+		status = vm_throw_type_error(realm, "A WeakSet holds only objects and unregistered symbols");
 		return status;
 	}
 

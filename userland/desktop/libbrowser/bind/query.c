@@ -1366,7 +1366,7 @@ token_list_token(
 
 	/* An empty token is not one. */
 	if ((*token)->length == 0) {
-		status = bind_throw_dom(realm, "SyntaxError", "The token provided must not be empty.");
+		status = bind_throw_dom(realm, "SyntaxError", "A token cannot be the empty string.");
 		return status;
 	}
 
@@ -1375,7 +1375,7 @@ token_list_token(
 		unit = vm_string_at(*token, index);
 		space = query_is_space(unit);
 		if (space) {
-			status = bind_throw_dom(realm, "InvalidCharacterError", "The token provided contains HTML space characters, which are not valid in tokens.");
+			status = bind_throw_dom(realm, "InvalidCharacterError", "A token cannot contain HTML whitespace.");
 			return status;
 		}
 	}

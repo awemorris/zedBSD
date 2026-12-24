@@ -158,7 +158,7 @@
     def(Selection.prototype, 'extend', function extend(node, off = undefined) {
       var st = state(this), r = live(st), an, ao, b;
       if (ROOT(node) !== st.doc) return;
-      if (!r) throw new SAFE_DOM_EXCEPTION("Failed to execute 'extend' on 'Selection': This Selection object doesn't have any Ranges.", 'InvalidStateError');
+      if (!r) throw new SAFE_DOM_EXCEPTION("Failed to execute 'extend' on 'Selection': The selection holds no range to extend.", 'InvalidStateError');
       an = st.backward ? END_NODE(r) : START_NODE(r);
       ao = st.backward ? END_OFFSET(r) : START_OFFSET(r);
       b = between(st, an, ao, node, offset(off));

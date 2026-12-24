@@ -1,8 +1,10 @@
 #!/bin/sh
 # Builds and runs tests/browser-paint-pack-host-test.c, the host test that the
 # browser's display shaders, reading packed items, draw the pixels of the ones
-# that read whole instances, on the host's Vulkan (Mesa's software device,
-# lavapipe, when it is installed).
+# that read whole instances, and that its composition shader draws the pixels of
+# the one that loops over the filter functions, on the host's Vulkan (Mesa's
+# software device, lavapipe, when it is installed), and that the boxes images
+# and rounded rectangles are cut into draw each pixel once.
 #
 #   sh tests/browser-paint-pack-host-test.sh [WORKDIR]
 #
@@ -20,7 +22,7 @@ ICD=/usr/share/vulkan/icd.d/lvp_icd.json
 mkdir -p "$WORK"
 
 if ! "$CC" -std=c11 -O1 -Wall -Wextra -Werror -Wno-unused-const-variable \
-    -I"$ROOT/userland/desktop/libbrowser" -I"$ROOT/tests" \
+    -I"$ROOT" -I"$ROOT/userland/desktop/libbrowser" -I"$ROOT/tests" \
     "$ROOT/tests/browser-paint-pack-host-test.c" -lvulkan -lm -o "$WORK/test"; then
 	echo "the test DID NOT BUILD"
 	echo "browser-paint-pack-host-test: FAIL"
@@ -43,6 +45,10 @@ if timeout 900 "$WORK/test" --skew > "$WORK/skew.log"; then
 	status=1
 else
 	echo "skewed items differ: $(tail -n 1 "$WORK/skew.log")"
+fi
+if ! grep -q '^composition: max [0-9]*, [1-9][0-9]* pixels' "$WORK/skew.log"; then
+	echo "the skewed filter functions were not seen"
+	status=1
 fi
 
 # The second: every red one step less, which only the count of pixels off by 1 tells apart from rounding.

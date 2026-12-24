@@ -70,7 +70,7 @@
     // Reads a chunk and hands the result to resolve({ value, done }) or reject(e), with no promise in between.
     function rsReadWith(reader, resolve, reject) {
       var s = reader._stream, c, entry;
-      if (!s) { reject(new TypeError('This readable stream reader has been released and cannot be used to read from its previous owner stream')); return; }
+      if (!s) { reject(new TypeError('This reader has released its stream, and cannot read from it')); return; }
       s._disturbed = true;
       if (s._state === 'closed') { resolve({ value: undefined, done: true }); return; }
       if (s._state === 'errored') { reject(s._storedError); return; }
@@ -93,7 +93,7 @@
     function rsReleaseReader(reader) {
       var s = reader._stream, e, requests;
       if (!s) return;
-      e = new TypeError('This readable stream reader has been released and cannot be used to monitor the stream\'s state');
+      e = new TypeError('This reader has released its stream, and no longer learns when it closes');
       if (s._state === 'readable') reader._closedReject(e);
       else { reader._closedPromise = PROMISE_REJECT(e); PROMISE_THEN(reader._closedPromise, undefined, noop); }
       requests = reader._requests;
@@ -111,7 +111,7 @@
       } else {
         try {
           if (u.size) size = Number(native.callAs(u.t, u.size, undefined, chunk));
-          if (!isFinite(size) || size < 0) throw new RangeError('The return value of a queuing strategy\'s size function must be a finite, non-negative number');
+          if (!isFinite(size) || size < 0) throw new RangeError('The size a queuing strategy gives a chunk has to be a finite number of 0 or more');
         } catch (e) { rcError(c, e); throw e; }
         c._queue.push({ value: chunk, size: size });
         c._queueTotalSize += size;
@@ -161,7 +161,7 @@
     class ReadableStreamDefaultReader {
       constructor(stream) {
         if (!(stream instanceof ReadableStream)) throw new TypeError("Failed to construct 'ReadableStreamDefaultReader': parameter 1 is not of type 'ReadableStream'");
-        if (stream._reader) throw new TypeError("Failed to construct 'ReadableStreamDefaultReader': This stream has already been locked for exclusive reading by another reader");
+        if (stream._reader) throw new TypeError("Failed to construct 'ReadableStreamDefaultReader': The stream is locked: another reader holds it");
         var self = this;
         hidden(this, '_stream', stream);
         hidden(this, '_requests', []);
@@ -177,7 +177,7 @@
       read() { return rsRead(this); }
       releaseLock() { rsReleaseReader(this); }
       cancel(reason = undefined) {
-        if (!this._stream) return rsReject(new TypeError('This readable stream reader has been released and cannot be used to cancel its previous owner stream'));
+        if (!this._stream) return rsReject(new TypeError('This reader has released its stream, and cannot cancel it'));
         return rsCancel(this._stream, reason);
       }
     }
@@ -374,7 +374,7 @@
     function wcWrite(c, chunk, size) {
       var s = c._stream;
       try {
-        if (!(size >= 0) || size === Infinity) throw new RangeError('The return value of a queuing strategy\'s size function must be a finite, non-negative number');
+        if (!(size >= 0) || size === Infinity) throw new RangeError('The size a queuing strategy gives a chunk has to be a finite number of 0 or more');
         c._queue.push({ value: chunk, size: size });
         c._queueTotalSize += size;
       } catch (e) { wcErrorIfNeeded(c, e); return; }
@@ -453,10 +453,10 @@
     }
     function wrWrite(w, chunk) {
       var s = w._stream, c, size, state, d;
-      if (!s) return rsReject(new TypeError('Failed to execute \'write\' on \'WritableStreamDefaultWriter\': This writable stream writer has been released and cannot be used to write to its previous owner stream'));
+      if (!s) return rsReject(new TypeError('Failed to execute \'write\' on \'WritableStreamDefaultWriter\': This writer has released its stream, and cannot write to it'));
       c = s._controller;
       size = wcChunkSize(c, chunk);
-      if (s !== w._stream) return rsReject(new TypeError('Failed to execute \'write\' on \'WritableStreamDefaultWriter\': This writable stream writer has been released and cannot be used to write to its previous owner stream'));
+      if (s !== w._stream) return rsReject(new TypeError('Failed to execute \'write\' on \'WritableStreamDefaultWriter\': This writer has released its stream, and cannot write to it'));
       state = s._state;
       if (state === 'errored') return rsReject(s._storedError);
       if (wsCloseQueuedOrInFlight(s) || state === 'closed') return rsReject(new TypeError('Failed to write to a writable stream: The stream is closing or closed'));
@@ -469,7 +469,7 @@
     function wrRelease(w) {
       var s = w._stream, e;
       if (!s) return;
-      e = new TypeError('This writable stream writer has been released and cannot be used to monitor the stream\'s state');
+      e = new TypeError('This writer has released its stream, and no longer learns what becomes of it');
       wrEnsureRejected(w, '_ready', e);
       wrEnsureRejected(w, '_closed', e);
       s._writer = null;
@@ -477,7 +477,7 @@
     }
     function wrDesiredSize(w) {
       var s = w._stream;
-      if (!s) throw new TypeError('Failed to execute \'desiredSize\' on \'WritableStreamDefaultWriter\': This writable stream writer has been released and cannot be used to monitor the stream\'s state');
+      if (!s) throw new TypeError('Failed to execute \'desiredSize\' on \'WritableStreamDefaultWriter\': This writer has released its stream, and no longer learns what becomes of it');
       if (s._state === 'errored' || s._state === 'erroring') return null;
       if (s._state === 'closed') return 0;
       return wcDesiredSize(s._controller);
@@ -507,7 +507,7 @@
       constructor(stream) {
         var state;
         if (!isBrand(stream, B_WS)) throw new TypeError("Failed to construct 'WritableStreamDefaultWriter': parameter 1 is not of type 'WritableStream'");
-        if (stream._writer) throw new TypeError("Failed to construct 'WritableStreamDefaultWriter': This stream has already been locked for exclusive writing by another writer");
+        if (stream._writer) throw new TypeError("Failed to construct 'WritableStreamDefaultWriter': The stream is locked: another writer holds it");
         hidden(this, '_stream', stream);
         brand(this, B_WS_WRITER);
         stream._writer = this;
@@ -534,13 +534,13 @@
       get desiredSize() { checkBrand(this, B_WS_WRITER); return wrDesiredSize(this); }
       abort(reason = undefined) {
         if (!isBrand(this, B_WS_WRITER)) return brandReject();
-        if (!this._stream) return rsReject(new TypeError('Failed to execute \'abort\' on \'WritableStreamDefaultWriter\': This writable stream writer has been released and cannot be used to abort its previous owner stream'));
+        if (!this._stream) return rsReject(new TypeError('Failed to execute \'abort\' on \'WritableStreamDefaultWriter\': This writer has released its stream, and cannot abort it'));
         return wsAbort(this._stream, reason);
       }
       close() {
         var s = this._stream;
         if (!isBrand(this, B_WS_WRITER)) return brandReject();
-        if (!s) return rsReject(new TypeError('Failed to execute \'close\' on \'WritableStreamDefaultWriter\': This writable stream writer has been released and cannot be used to close its previous owner stream'));
+        if (!s) return rsReject(new TypeError('Failed to execute \'close\' on \'WritableStreamDefaultWriter\': This writer has released its stream, and cannot close it'));
         if (wsCloseQueuedOrInFlight(s)) return rsReject(new TypeError('Failed to execute \'close\' on \'WritableStreamDefaultWriter\': Cannot close a closing or closed stream'));
         return wsClose(s);
       }
@@ -850,7 +850,7 @@
       if (source._state === 'closed') sourceClosed();
       else PROMISE_THEN(rclosed, function () { if (!shuttingDown) sourceClosed(); }, noop);
       if (wsCloseQueuedOrInFlight(dest) || dest._state === 'closed') {
-        var closing = new TypeError('the destination writable stream closed before all data could be piped to it');
+        var closing = new TypeError('the destination was closed while data was still to be piped into it');
         destErrored(closing);
       }
       if (!shuttingDown) loop();
@@ -884,7 +884,7 @@
 
     // ---- tee and async iteration
     function lockedTypeError(who) {
-      return new TypeError("Failed to execute '" + who + "' on 'ReadableStream': ReadableStreamDefaultReader constructor can only accept readable streams that are not yet locked to a reader");
+      return new TypeError("Failed to execute '" + who + "' on 'ReadableStream': The stream is locked to a reader, and only one that is not locked can be read this way");
     }
     // Two branches that each get every chunk of the stream (the same objects); the stream is cancelled, with both reasons, when both are.
     function rsTee(stream) {

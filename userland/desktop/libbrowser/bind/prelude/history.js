@@ -807,9 +807,9 @@
     }
     // Why a sandboxed window whose script set this window's location may not navigate it (bind/internal.h's BIND_NAVIGATION_REFUSED_*).
     var NAVIGATION_REFUSALS = [null,
-      "The frame attempting navigation of the top-level window is sandboxed, but the flag of 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' is not set.",
-      "The frame attempting navigation of the top-level window is sandboxed with the 'allow-top-navigation-by-user-activation' flag, but has no user activation (aka gesture).",
-      'The frame attempting navigation is sandboxed, and is therefore disallowed from navigating its ancestors.',
+      "the frame that asked is sandboxed with neither 'allow-top-navigation' nor 'allow-top-navigation-by-user-activation', so it may not move the top-level window.",
+      "the frame that asked may move the top-level window only while the user is acting on it ('allow-top-navigation-by-user-activation'), and the user was not.",
+      'a sandboxed frame may not navigate the frames it is inside.',
       null, null];
     // Location's navigation (what names the setter or the method for the error): the window whose script asked must be allowed by its
     // sandbox to navigate this one; before the load event finishes, a new entry replaces the current one.
@@ -819,8 +819,8 @@
         // The texts of the last two refusals (a window that is not the top-level one, of no origin of the navigator's family; the top-level window
         // of another origin, from a frame with no user activation) were told by the native.
         if (NAVIGATION_REFUSALS[refusal] !== null)
-          console.error("Unsafe attempt to initiate navigation for frame with URL '" + docURL() + "' from a sandboxed frame. " + NAVIGATION_REFUSALS[refusal]);
-        throw domError('SecurityError', what + ": The current window does not have permission to navigate the target frame to '" + url + "'.");
+          console.error("Navigation of the frame with URL '" + docURL() + "' was refused: " + NAVIGATION_REFUSALS[refusal]);
+        throw domError('SecurityError', what + ": This window is not allowed to send that frame to '" + url + "'.");
       }
       if (handling === 'auto' && !native.loadEnded()) handling = 'replace';
       navigateTo(url, { history: handling, navState: null });
@@ -1217,7 +1217,7 @@
     // History's steps over this window's session history.  A History object keeps its window's steps, so that a method of another
     // window's realm (the same class in form) called on it works on its document, as the standard's "this's associated Document" says.
     function notActive(what) {
-      return domError('SecurityError', what + ": May not use a History object associated with a Document that is not fully active");
+      return domError('SecurityError', what + ": This History belongs to a document that is not fully active");
     }
     var historySteps = {
       length: function () {
@@ -1286,8 +1286,8 @@
         target = resolveURL(url);
         if (target === null) throw domError('SyntaxError', "Failed to execute '" + handling + "State' on 'History': Invalid URL '" + String(url) + "'.");
         if (!canRewrite(target)) {
-          throw domError('SecurityError', "Failed to execute '" + handling + "State' on 'History': A history state object with URL '" + target +
-            "' cannot be created in a document with URL '" + docURL() + "'.");
+          throw domError('SecurityError', "Failed to execute '" + handling + "State' on 'History': The history of a document with URL '" + docURL() +
+            "' cannot be given the URL '" + target + "'.");
         }
       }
       fireNavigate({ type: handling, url: target, navState: null, classic: classic, sameDocument: true, hashChange: false,
@@ -1402,12 +1402,12 @@
       return !(f & SANDBOX_TOP) || (user && !(f & SANDBOX_TOP_USER));
     }
     function sandboxRefused(what, u) {
-      console.error("Unsafe attempt to initiate navigation for frame with URL '" + u + "' from a sandboxed frame: " + what + '.');
+      console.error("A sandboxed frame was not allowed to navigate the frame with URL '" + u + "': " + what + '.');
       return false;
     }
     // A new window that a sandboxed document may not open (the console says why).
     function popupRefused(why, u) {
-      console.error("Blocked opening '" + u + "' in a new window because " + why + '.');
+      console.error("No new window was opened for '" + u + "': " + why + '.');
       return false;
     }
     // A new top-level window for a name no window this one may navigate has (and for _blank): the user's activation is what lets a page open
@@ -1418,13 +1418,13 @@
     var OPEN_GET_ATTRIBUTE = UNCURRY(Element.prototype.getAttribute), OPEN_STRING = String;
     function openNew(name, u, user, extra) {
       var f = native.sandboxFlags(), post = OBJECT_HAS_OWN(extra, 'post') ? extra.post : null;
-      if (f & SANDBOX_POPUPS) return popupRefused("the request was made in a sandboxed frame whose 'allow-popups' permission is not set", u);
+      if (f & SANDBOX_POPUPS) return popupRefused("the frame that asked is sandboxed without 'allow-popups'", u);
       if (native.canOpenWindow())
         return native.openWindow(u, name, false, extra.rel, extra.policy, null,
             post ? post.body : undefined, post ? post.type : undefined) === true;
       // A program that opens no windows: in place of the top-level page (a user's click), as before.
       if (!user) return false;
-      if (!topAllowed(true)) return popupRefused("there is no new window to open it in, and the sandboxed frame's 'allow-top-navigation' or 'allow-top-navigation-by-user-activation' permission, which opening it in place of the top-level page needs, is not set", u);
+      if (!topAllowed(true)) return popupRefused("this browser has no new window to give it, and the sandboxed frame may not put it in place of the top-level page, having neither 'allow-top-navigation' nor 'allow-top-navigation-by-user-activation'", u);
       // The new window it stands for uses the user's activation up.
       native.takeActivation(true);
       return sameOriginWindow(g.top) || otherOrigin(g.top, u, post);
@@ -1442,7 +1442,7 @@
       // A POST's body goes with the navigation of the window that is navigated, through the native.
       var post = extra && OBJECT_HAS_OWN(extra, 'post') ? extra.post : null;
       if (/^\s*_top\s*$/i.test(name) || (/^\s*_parent\s*$/i.test(name) && WINDOW_PARENT(g) === g.top)) {
-        if (!topAllowed(user)) return sandboxRefused("the 'allow-top-navigation' permission is not set", u);
+        if (!topAllowed(user)) return sandboxRefused("its sandbox has no 'allow-top-navigation'", u);
         w = sameOriginWindow(g.top) || otherOrigin(g.top, u, post);
       } else if (/^\s*_parent\s*$/i.test(name)) {
         if (f & SANDBOX_NAVIGATION) return sandboxRefused('the target is not its own descendant', u);
@@ -1503,7 +1503,7 @@
         u = url !== undefined && url !== null && String(url) !== '' ? resolveURL(url) : null;
         if (u !== null && !/^\s*javascript:/i.test(u)) {
           if (native.sandboxFlags() & SANDBOX_POPUPS)
-            popupRefused("the request was made in a sandboxed frame whose 'allow-popups' permission is not set", u);
+            popupRefused("the frame that asked is sandboxed without 'allow-popups'", u);
           else if (native.canOpenWindow())
             native.openWindow(u, name === undefined ? '' : OPEN_STRING(name), true, null, null,
                 features === undefined || features === null ? null : OPEN_STRING(features));
@@ -1866,7 +1866,7 @@
       return viewIndex(w, k) || k === 'postMessage' || k === 'closed' || k === 'window' || k === 'self' || k === 'frames' || k === 'parent' || k === 'top' || k === 'opener' || k === 'length' ||
         k === 'focus' || k === 'blur' || k === 'close' || k === 'location';
     }
-    function viewBlocked() { return new SAFE_DOM_EXCEPTION('Blocked a frame from accessing a cross-origin frame.', 'SecurityError'); }
+    function viewBlocked() { return new SAFE_DOM_EXCEPTION('A frame may not reach into a cross-origin frame.', 'SecurityError'); }
     function viewNoop() {}
     // Location's navigation of the window w, as the window whose script asked (what names the setter or the method for the error).
     function viewNavigate(w, url, replacing, what) {
@@ -1874,8 +1874,8 @@
       if (refusal < 0) throw new SAFE_DOM_EXCEPTION(what + ": '" + place + "' is not a valid URL.", 'SyntaxError');
       if (refusal > 0) {
         if (NAVIGATION_REFUSALS[refusal] !== null)
-          console.error('Unsafe attempt to initiate navigation for a frame of another origin from a sandboxed frame. ' + NAVIGATION_REFUSALS[refusal]);
-        throw new SAFE_DOM_EXCEPTION(what + ": The current window does not have permission to navigate the target frame to '" + place + "'.", 'SecurityError');
+          console.error('Navigation of a frame of another origin was refused: ' + NAVIGATION_REFUSALS[refusal]);
+        throw new SAFE_DOM_EXCEPTION(what + ": This window is not allowed to send that frame to '" + place + "'.", 'SecurityError');
       }
     }
     // The Location of the window w as a window that may not reach it sees it (HTML's cross-origin properties): its href can only be set
@@ -2099,7 +2099,7 @@
       u = resolveURL(action === null || action === '' ? docURL() : action);
       if (u === null) return;
       if (native.sandboxFlags() & SANDBOX_FORMS) {
-        console.error("Blocked form submission to '" + u + "' because the form's frame is sandboxed and the 'allow-forms' permission is not set.");
+        console.error("The form was not sent to '" + u + "': its frame is sandboxed without 'allow-forms'.");
         return;
       }
       list = formEntries(form, submitter);
