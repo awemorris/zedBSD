@@ -25,8 +25,9 @@
 /* The number of positions one word of a set holds. */
 #define SET_WORD_BITS ((size_t)(CHAR_BIT * sizeof(unsigned long)))
 
-/* How far the first sweep for the ends of a node looks before it is made longer. */
+/* How far the first sweep for the ends of a node looks, and by how much each longer one grows. */
 #define ENDS_LENGTH_FIRST 64U
+#define ENDS_LENGTH_GROWTH 16U
 
 /* How many group positions the stack of saved groups first has room for. */
 #define SAVED_ROOM_FIRST 32U
@@ -409,9 +410,10 @@ chain_give(struct resolver *resolver, struct resolve_set *chain)
  * begins at start; ends is defined only over start .. *reached, and the node
  * cannot end above *reached.
  *
- * The sweep is first given a short range, and a longer one when it came to the
- * end of the range, so that the work follows how far the node can reach and not
- * how long the window is.  seed is an empty set and is left empty.
+ * The sweep is first given a short range, and a much longer one when it came to
+ * the end of the range, so that the work follows how far the node can reach and
+ * not how long the window is, and the shorter sweeps add little to a long one.
+ * seed is an empty set and is left empty.
  */
 static int
 ends_within(struct zed_rx_context *context, struct zed_rx_bits *seed,
@@ -442,7 +444,12 @@ ends_within(struct zed_rx_context *context, struct zed_rx_bits *seed,
 		if (*reached < limit || limit == high)
 			break;
 
-		length = length * 2;
+		/* The next range is longer, and never longer than all that is left. */
+		if (length > (high - start) / ENDS_LENGTH_GROWTH) {
+			length = high - start;
+		} else {
+			length = length * ENDS_LENGTH_GROWTH;
+		}
 	}
 
 	/* Leaves the seed set empty again. */
