@@ -1785,6 +1785,7 @@ greeter_draw_brand(
 	struct kwl_list *command)
 {
 	static const float slate[4] = { 0.17f, 0.23f, 0.31f, 0.95f };
+	unsigned kept;
 	int32_t x;
 	int32_t y;
 
@@ -1793,7 +1794,11 @@ greeter_draw_brand(
 	y = (int32_t)server->height - GREETER_MARGIN - GREETER_BRAND_MARK;
 	if ((int32_t)server->height < GREETER_LOW_HEIGHT)
 		y = (int32_t)server->height - GREETER_LOW_MARGIN - GREETER_BRAND_MARK;
+
+	/* The mark in its own colours: turned over for the dark appearance its pale petals would be black. */
+	kept = kwl_accent_as_is(server);
 	glass_draw_mark(server, command, x, y, GREETER_BRAND_MARK, GLASS_MARK_SPLASH, 1.0f);
+	kwl_accent_done(server, kept);
 
 	/* The name beside it, on the mark's lower part, in the boot screen's slate. */
 	glass_draw_text(server, command, SIZE_ICON, x + GREETER_BRAND_MARK + 8, y + GREETER_BRAND_MARK - 12, ZEDBSD_OS_NAME, 200, slate);
@@ -1849,7 +1854,8 @@ greeter_draw_clock(
 	/*
 	 * A soft pale glow behind the time and the date: a local scrim that
 	 * keeps the slate words readable on a bright or busy wallpaper without
-	 * darkening the screen (ws035-p109).
+	 * darkening the screen (ws035-p109).  In the dark appearance the words
+	 * are pale, and the glow behind them is dark.
 	 */
 	glass_shape_init(
 		&shape,
@@ -1868,6 +1874,11 @@ greeter_draw_clock(
 	shape.color[1] = 0.99f;
 	shape.color[2] = 1.0f;
 	shape.color[3] = 0.42f;
+	if (server->dark != 0) {
+		shape.color[0] = 0.05f;
+		shape.color[1] = 0.06f;
+		shape.color[2] = 0.09f;
+	}
 	glass_shape_draw(server, command, &shape);
 
 	/* The time, centred on its baseline. */
