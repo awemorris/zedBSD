@@ -1101,9 +1101,13 @@ split_region_halves(
 	right->data_start = right_data_start;
 	right->data_size = right_data_end - right_data_start;
 
-	/* Its file offset follows the data it starts with, and its device offset its start. */
+	/*
+	 * Its offset in the file, or in the object shared anonymous memory
+	 * lives in, follows the data it starts with, and its device offset its
+	 * start.
+	 */
 	right->file_offset = whole->file_offset;
-	if (whole->backing == VM_BACKING_FILE &&
+	if ((whole->backing == VM_BACKING_FILE || whole->object != NULL) &&
 	    right_data_start > original_data_start)
 		right->file_offset += (off_t)(right_data_start - original_data_start);
 	right->device_offset = whole->device_offset;
@@ -1548,7 +1552,7 @@ vmspace_can_merge_regions(
 	if (!((a->commit_size == 0 && b->commit_size == 0) ||
 	      (a->commit_size == a->size && b->commit_size == b->size)))
 		return 0;
-	if (a->file != NULL &&
+	if ((a->file != NULL || a->object != NULL) &&
 	    a->file_offset + (off_t)a->size != b->file_offset)
 		return 0;
 	if (a->device != NULL &&
