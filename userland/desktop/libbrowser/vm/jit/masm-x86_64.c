@@ -16,10 +16,10 @@
  *			System V		Microsoft x64
  *	T0, T1, T2	rax, rcx, rdx		the same
  *	T3, T4, T5	rsi, rdi, r8		r8, r9, r10
- *	this file's	r9, r10, r11		r11
+ *	this file's	r10, r11		r11
  *	F0 to F3	xmm0 to xmm3		the same
  *	this file's	xmm15			xmm5
- *	left alone	r15			rsi, rdi, r15, xmm6 to xmm15
+ *	left alone	r9, r15			rsi, rdi, r15, xmm6 to xmm15
  *
  * This file's registers hold what an operation needs on the way (a shift's
  * value, a cycle of a call's arguments).  The ABI's argument registers are

@@ -194,9 +194,9 @@ one writes for two calling conventions, which share the fixed registers
 | `T0` (`RET`), `T1`, `T2` | `rax`, `rcx`, `rdx` | the same |
 | `T3`, `T4`, `T5` | `rsi`, `rdi`, `r8` | `r8`, `r9`, `r10` |
 | `F0` to `F3` | `xmm0` to `xmm3` | the same |
-| The assembler's own | `r9`, `r10`, `r11`, `xmm15` | `r11`, `xmm5` |
+| The assembler's own | `r10`, `r11`, `xmm15` | `r11`, `xmm5` |
 | Arguments of a call | `rdi`, `rsi`, `rdx`, `rcx` | `rcx`, `rdx`, `r8`, `r9` |
-| Never touched | `r15` | `rsi`, `rdi`, `r15`, `xmm6` to `xmm15` |
+| Never touched | `r9`, `r15` | `rsi`, `rdi`, `r15`, `xmm6` to `xmm15` |
 
 The native frame, from the stack pointer upwards, holds two scratch slots of
 8 bytes and then the locals a unit has taken. In the Microsoft convention the
