@@ -6,8 +6,8 @@
 #   sh tests/libc-small-fixes-host-test.sh [WORKDIR]
 #
 # Each function is cut out of its source file and included with the name
-# zed_<name> (the test file has the list); regcomp.c is compiled whole with
-# its names changed with -D<name>=zed_<name>.  The last line is
+# zed_<name> (the test file has the list); the regular expression sources are
+# compiled whole with their names changed with -D<name>=zed_<name>.  The last line is
 # `libc-small-fixes-host-test: PASS` or `FAIL`; exits 2 if it cannot build.
 # Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 set -u
