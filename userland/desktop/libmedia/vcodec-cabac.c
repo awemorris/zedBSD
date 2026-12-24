@@ -14,9 +14,10 @@
  * so offset = ( codIOffset << bits_left ) | the read-ahead bits.  A
  * comparison of codIOffset with a range is then a comparison of offset
  * with ( range << bits_left ), and a renormalization that shifts one bit
- * into codIOffset only lowers bits_left.  Bytes are read ahead one at a
- * time, when fewer than VCODEC_CABAC_AHEAD_MIN bits are left.  The bins
- * themselves are decoded by the inline functions of vcodec-cabac.h.
+ * into codIOffset only lowers bits_left.  Bytes are read ahead when fewer
+ * than VCODEC_CABAC_AHEAD_MIN bits are left: several at once into the 64
+ * bits of offset where a pointer has 64 bits, else one at a time.  The
+ * bins themselves are decoded by the inline functions of vcodec-cabac.h.
  *
  * A bitstream that breaks the rule that codIOffset stays below codIRange
  * decodes to garbage bins, but every operation stays defined (unsigned
@@ -406,14 +407,14 @@ unsigned
 vcodec_cabac_terminate(
 	struct vcodec_cabac *cabac)
 {
-	uint32_t range_scaled;
+	vcodec_cabac_window range_scaled;
 
 	/* Makes sure the bit a renormalization may consume is already read ahead. */
 	vcodec_cabac_ahead(cabac);
 
 	/* Takes 2 off codIRange and compares it with codIOffset. */
 	cabac->range -= 2U;
-	range_scaled = cabac->range << cabac->bits_left;
+	range_scaled = (vcodec_cabac_window)cabac->range << cabac->bits_left;
 
 	/* A bin of 1 ends the arithmetic decoding: nothing is renormalized or read. */
 	if (cabac->offset >= range_scaled)
