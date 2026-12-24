@@ -224,6 +224,15 @@ static void case_unready_left_behind(void);
 static void case_ready_holds(void);
 static void case_ready_stops_accepting(void);
 static void case_unready_already_gone(void);
+static struct service *add_slow_to_stop(void);
+static struct service *add_greeter_and_getty(struct service **getty);
+static void case_stop_beside_greeter(void);
+static void case_stop_beside_restart(void);
+static void case_stop_beside_then_stop(void);
+static void case_restart_beside_end(void);
+static void case_stop_beside_action(void);
+static void case_stop_beside_start_fails(void);
+static void case_end_mark_on_running(void);
 
 /* Reads the host's monotonic clock, which the control socket's own waits use. */
 static uint64_t
@@ -687,6 +696,8 @@ test_mkdir(
 #define pipe2 test_pipe2
 #define read test_read
 #define accept4 test_accept4
+#define child_wake_reap test_child_wake_reap
+#define child_wake_wait test_child_wake_wait
 #define signal test_signal
 #define unlink test_unlink
 #define mkdir test_mkdir
@@ -716,6 +727,58 @@ sysctlbyname(
 	(void)new_value;
 	(void)new_length;
 	return -1;
+}
+
+/*
+ * Collects the pretend processes that have ended, as child-wake.c does with
+ * the real ones: the others are given to the collector, and 1 says that the
+ * one asked for is gone.  child-wake.c has its own test.
+ */
+int
+child_wake_reap(
+	pid_t target,
+	child_wake_collect_fn collect,
+	void *context)
+{
+	pid_t reaped;
+	int status;
+	int found;
+
+	found = 0;
+
+	/* Each process that has ended, the one asked for and the others alike. */
+	for (;;) {
+		status = 0;
+		reaped = test_waitpid(-1, &status, WNOHANG);
+		if (reaped < 0)
+			return 1;
+		if (reaped == 0)
+			break;
+		if (reaped == target) {
+			found = 1;
+			continue;
+		}
+		collect(reaped, status, context);
+	}
+
+	/* The one asked for was among them, or is gone already. */
+	if (found)
+		return 1;
+	reaped = test_waitpid(target, &status, WNOHANG);
+	if (reaped != 0)
+		return 1;
+	return 0;
+}
+
+/* Passes the time in a wait for the end of a process; a signal ends the wait. */
+int
+child_wake_wait(
+	int listener,
+	int milliseconds)
+{
+	(void)listener;
+	advance((uint64_t)milliseconds, 1);
+	return 0;
 }
 
 /* The root is not checked by this test. */
@@ -1494,6 +1557,209 @@ case_unready_already_gone(
 	CHECK(now_ms < 11000U, "already_gone: no grace period waited");
 }
 
+/* Adds a running service that takes a second to stop, to stop while others end. */
+static struct service *
+add_slow_to_stop(
+	void)
+{
+	struct service *service;
+	struct process *process;
+
+	service = add_service("slow_stop", 0);
+	(void)add_running(service);
+	process = process_of(service->pid);
+	process->term_takes = 1000U;
+	return service;
+}
+
+/* Adds a running greeter and the getty it stands in for, which is held back. */
+static struct service *
+add_greeter_and_getty(
+	struct service **getty)
+{
+	struct service *greeter;
+
+	greeter = add_service("greeter", 0);
+	*getty = add_service("getty", 0);
+	strcpy(greeter->replaces, "getty");
+	(*getty)->state = SERVICE_SKIPPED;
+	(void)add_running(greeter);
+	return greeter;
+}
+
+/* A greeter that ends while another service is stopped gives the console its login. */
+static void
+case_stop_beside_greeter(
+	void)
+{
+	struct service *slow;
+	struct service *greeter;
+	struct service *getty;
+
+	reset();
+	slow = add_slow_to_stop();
+	greeter = add_greeter_and_getty(&getty);
+	processes[1].ends_at = 500U;
+	RUN((void)stop_service(slow), "stop_greeter");
+	CHECK(now_ms >= 1000U, "stop_greeter: the stop waited");
+	CHECK(greeter->pid == 0, "stop_greeter: the greeter collected meanwhile");
+	CHECK(fork_count == 0, "stop_greeter: nothing started inside the wait");
+	RUN(reap_children(), "stop_greeter");
+	CHECK(fork_count == 1, "stop_greeter: one start");
+	CHECK(getty->state == SERVICE_RUNNING, "stop_greeter: the getty runs");
+	CHECK(slow->state == SERVICE_STOPPED, "stop_greeter: the stopped one stays stopped");
+}
+
+/* A service to be restarted that ends while another is stopped is started again after its pause. */
+static void
+case_stop_beside_restart(
+	void)
+{
+	struct service *slow;
+	struct service *other;
+	uint64_t before;
+
+	reset();
+	slow = add_slow_to_stop();
+	other = add_service("other", 0);
+	other->restart_always = 1;
+	(void)add_running(other);
+	processes[1].ends_at = 500U;
+	RUN((void)stop_service(slow), "stop_restart");
+	CHECK(fork_count == 0, "stop_restart: nothing started inside the wait");
+	before = now_ms;
+	RUN(reap_children(), "stop_restart");
+	CHECK(fork_count == 1, "stop_restart: started again");
+	CHECK(other->state == SERVICE_RUNNING, "stop_restart: running");
+	CHECK(other->pid == FIRST_PID + 2, "stop_restart: a new process");
+	CHECK(other->failures == 1, "stop_restart: counted as a restart");
+	CHECK(now_ms - before == 1000U, "stop_restart: after a second");
+}
+
+/* One that ended meanwhile and is stopped next stays down, and so does what it stood in for. */
+static void
+case_stop_beside_then_stop(
+	void)
+{
+	struct service *slow;
+	struct service *other;
+	struct service *greeter;
+	struct service *getty;
+
+	reset();
+	slow = add_slow_to_stop();
+	other = add_service("other", 0);
+	other->restart_always = 1;
+	(void)add_running(other);
+	greeter = add_greeter_and_getty(&getty);
+	processes[1].ends_at = 500U;
+	processes[2].ends_at = 500U;
+	RUN((void)stop_service(slow), "stop_stop");
+	RUN((void)stop_service(other), "stop_stop");
+	RUN((void)stop_service(greeter), "stop_stop");
+	RUN(reap_children(), "stop_stop");
+	CHECK(fork_count == 0, "stop_stop: nothing started");
+	CHECK(other->state == SERVICE_STOPPED, "stop_stop: stopped");
+	CHECK(greeter->state == SERVICE_STOPPED, "stop_stop: the greeter stopped");
+	CHECK(getty->state == SERVICE_SKIPPED, "stop_stop: the getty still held back");
+}
+
+/* An end during a restart of another service is decided after it too. */
+static void
+case_restart_beside_end(
+	void)
+{
+	struct service *slow;
+	struct service *other;
+	struct zsv1_request request;
+	int client;
+	int answered;
+
+	reset();
+	slow = add_slow_to_stop();
+	other = add_service("other", 0);
+	other->restart_always = 1;
+	(void)add_running(other);
+	processes[1].ends_at = 500U;
+	connect_client("");
+	client = waiting_clients[0];
+	waiting_count = 0;
+	memset(&request, 0, sizeof(request));
+	request.command = ZSV1_COMMAND_RESTART;
+	strcpy(request.service, "slow_stop");
+	RUN(dispatch_request(client, &request), "restart_beside");
+	answered = answer_has(0, "ZSV1 OK restarted\n");
+	CHECK(answered, "restart_beside: restarted");
+	CHECK(fork_count == 1, "restart_beside: the restarted one alone so far");
+	RUN(reap_children(), "restart_beside");
+	CHECK(fork_count == 2, "restart_beside: the other started again");
+	CHECK(other->state == SERVICE_RUNNING, "restart_beside: the other running");
+	CHECK(slow->state == SERVICE_RUNNING, "restart_beside: the restarted one running");
+}
+
+/* After a power-off asked for during the stop, what ended meanwhile is not started. */
+static void
+case_stop_beside_action(
+	void)
+{
+	struct service *slow;
+	struct service *other;
+	struct service *getty;
+
+	reset();
+	slow = add_slow_to_stop();
+	other = add_service("other", 0);
+	other->restart_always = 1;
+	(void)add_running(other);
+	(void)add_greeter_and_getty(&getty);
+	processes[1].ends_at = 500U;
+	processes[2].ends_at = 500U;
+	plan_signal(700U, SIGUSR1);
+	RUN((void)stop_service(slow), "stop_action");
+	RUN(reap_children(), "stop_action");
+	CHECK(action_requested == INIT_ACTION_POWEROFF, "stop_action: power-off");
+	CHECK(fork_count == 0, "stop_action: nothing started");
+	CHECK(getty->state == SERVICE_SKIPPED, "stop_action: the getty still held back");
+}
+
+/* A start that was asked for settles the earlier end: when it fails, nothing starts it again. */
+static void
+case_stop_beside_start_fails(
+	void)
+{
+	struct service *slow;
+	struct service *other;
+
+	reset();
+	slow = add_slow_to_stop();
+	other = add_service("other", 1);
+	other->restart_always = 1;
+	(void)add_running(other);
+	processes[1].ends_at = 500U;
+	RUN((void)stop_service(slow), "stop_start");
+	record_closed_at = now_ms;
+	RUN((void)spawn_service(other), "stop_start");
+	CHECK(other->state == SERVICE_FAILED, "stop_start: the start failed");
+	RUN(reap_children(), "stop_start");
+	CHECK(fork_count == 1, "stop_start: not started a second time");
+}
+
+/* An end left to be decided for a service that has a process again does nothing. */
+static void
+case_end_mark_on_running(
+	void)
+{
+	struct service *greeter;
+	struct service *getty;
+
+	reset();
+	greeter = add_greeter_and_getty(&getty);
+	greeter->end_undecided = 1;
+	RUN(reap_children(), "mark_running");
+	CHECK(fork_count == 0, "mark_running: nothing started");
+	CHECK(getty->state == SERVICE_SKIPPED, "mark_running: the getty still held back");
+}
+
 /*
  * Runs every case and reports the verdict.
  */
@@ -1538,6 +1804,13 @@ main(
 	case_ready_holds();
 	case_ready_stops_accepting();
 	case_unready_already_gone();
+	case_stop_beside_greeter();
+	case_stop_beside_restart();
+	case_stop_beside_then_stop();
+	case_restart_beside_end();
+	case_stop_beside_action();
+	case_stop_beside_start_fails();
+	case_end_mark_on_running();
 	reset();
 
 	/* Reports the failed checks. */

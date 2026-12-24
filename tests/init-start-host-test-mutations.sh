@@ -69,9 +69,9 @@ mutate M4 's/(\tfor \(;;\) \{\n)(\t\t\/\* Continue until the operation reaches a
 # M5: a service is started after the request.
 mutate M5 's/(nothing starts any more\. \*\/\n\tif \()action_requested != 0/${1}0/'
 # M6: a service that ended after the request is given its pause.
-mutate M6 's/if \(action_requested == 0 &&\n\t\t\t    /if (/'
+mutate M6 's/if \(action_requested == 0 &&\n\t    /if (/'
 # M7: a request in the pause before a restart is not answered.
-mutate M7 's/\t\t\t\tserve_while_waiting\(\);\n//'
+mutate M7 's/(held behind the restarts\. \*\/\n\t\t)serve_while_waiting\(\);\n/$1/'
 # M8: the service that another stood in for is let go after the request.
 mutate M8 's/services_stopping \|\| action_requested != 0/services_stopping/'
 # M9: nothing is started again at all.
@@ -106,6 +106,20 @@ mutate M22 's/(\/\* Answers the requests that came\. \*\/\n\t\t)serve_while_wait
 mutate M23 's/(did not exit after SIGKILL; leaving it\\n",\n\t\t\tservice->name, \(long\)service->pid\);\n)(\t\}\n)/$1\t\treturn;\n$2/'
 # M24: a failed wait for a process counts as a system action.
 mutate M24 's/(if \(reaped < 0 && errno != EINTR\)\n\t\t\treturn )-1;/${1}1;/'
+# M25: an end collected by the wait of a stop is not left to be decided.
+mutate M25 's/services\[index\]\.end_undecided = 1;/services[index].end_undecided = 0;/'
+# M26: a stop does not settle an earlier end.
+mutate M26 's/(the service stays down\. \*\/\n\t)service->end_undecided = 0;/$1/'
+# M27: only the stop of a service that has a process settles it.
+mutate M27 's/(the service stays down\. \*\/\n\t)service->end_undecided = 0;/$1if (service->pid > 0)\n\t\tservice->end_undecided = 0;/'
+# M28: a start does not settle an earlier end.
+mutate M28 's/(A start settles an end that was still to be decided\. \*\/\n\t)service->end_undecided = 0;/$1/'
+# M29: an end is decided for a service that has a process again.
+mutate M29 's/if \(service->pid != 0\)\n\t\t\tcontinue;\n\t\tsettle_ended_service/if (0)\n\t\t\tcontinue;\n\t\tsettle_ended_service/'
+# M30: the service is started again inside the wait of the stop.
+mutate M30 's/(services\[index\]\.end_success = success;\n)/$1\t\tsettle_ended_service(&services[index], success);\n/'
+# M31: the ends left by a stop are never decided.
+mutate M31 's/settle_ended_service\(service, service->end_success\);/(void)0;/'
 
 # G1: kill reaches the real call.
 gate_mutate G1 's/#define kill test_kill\n/#define kill(pid, number) ((void)test_kill, kill(pid, number))\n/'

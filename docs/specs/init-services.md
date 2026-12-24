@@ -271,6 +271,12 @@ Once a halt, power-off or reboot was asked for, nothing is started: neither the
 service that ended nor the one it replaces, nor one that a held request asks
 for (`ECANCELED`, `start-failed`).
 
+A child that ends while init stops another service (for a `STOP` or `RESTART`
+request) is collected by that stop, and nothing is started inside it. Once the
+stop is over, init treats that service as it treats any other that ended: it
+is restarted, or releases the service it replaces. A `STOP` or `START` of it
+carried out before then settles it instead.
+
 ## Shutdown
 
 `halt`, `poweroff`, `reboot` and `shutdown` use the typed ZSV1 client. PID 1

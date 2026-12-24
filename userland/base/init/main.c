@@ -171,6 +171,15 @@ struct service {
 	 * the console) is not started again by the next round.
 	 */
 	int started_once;
+	/*
+	 * Set when the service's process ended while init waited for another
+	 * one to stop.  Whether it is started again, or the service it stands
+	 * in for is started, is then decided by reap_children; a start or a
+	 * stop of the service in the meantime settles it.
+	 */
+	int end_undecided;
+	/* Whether the process that ended in that way exited with success. */
+	int end_success;
 };
 
 static struct service services[SERVICE_MAX];
@@ -292,6 +301,7 @@ static int valid_failure_record(const char *record);
 static void note_service_ended(struct service *service, int success);
 static void collect_other_child(pid_t child, int status, void *context);
 static void reap_children(void);
+static void settle_ended_service(struct service *service, int success);
 static void shutdown_system(enum init_action action);
 static int stop_service(struct service *service);
 static int wait_for_exit(pid_t pid, unsigned milliseconds);
@@ -1390,6 +1400,9 @@ spawn_service(
 		return -1;
 	}
 
+	/* A start settles an end that was still to be decided. */
+	service->end_undecided = 0;
+
 	/*
 	 * The program is named to itself by the path it was run from, not by
 	 * the name of the service.  A program that re-executes itself has
@@ -1934,7 +1947,8 @@ note_service_ended(
  * A process handed down to init has no record and is only collected.  A
  * service's process is written down as ended, as reap_children does, but it
  * is not started again here: the wait that found it is stopping something,
- * and the service's restart is not this wait's to decide.
+ * and a restart would make that wait sit out a pause and a readiness.  The
+ * service is marked, and reap_children decides once the stop is over.
  */
 static void
 collect_other_child(
@@ -1954,6 +1968,10 @@ collect_other_child(
 
 		success = WIFEXITED(status) && WEXITSTATUS(status) == 0;
 		note_service_ended(&services[index], success);
+
+		/* Leaves the restart, and the service stood in for, to reap_children. */
+		services[index].end_undecided = 1;
+		services[index].end_success = success;
 		return;
 	}
 }
@@ -1993,24 +2011,53 @@ reap_children(
 				fprintf(stderr, "init: %s changed state status=%d\n", service->name, status);
 #endif
 
-			/* Starts it again after a pause, unless a halt, power-off or reboot was asked for. */
-			if (action_requested == 0 &&
-			    service->enabled && service->failures < 5 &&
-			    (service->restart_always ||
-			     (service->restart_failure && !success))) {
-				service->failures++;
-				sleep(1);
-
-				/* A request that came in the pause is not held behind the restarts. */
-				serve_while_waiting();
-				(void)spawn_service(service);
-			} else {
-				/* Not started again: the service it stands in for starts now (replaces=). */
-				release_replaced(service);
-			}
-
+			/* Starts it again, or the service it stands in for. */
+			settle_ended_service(service, success);
 			break;
 		}
+	}
+
+	/* Decides the ends that the wait of a stop collected. */
+	for (index = 0; index < service_count; index++) {
+		service = &services[index];
+
+		/* Only an end that is still to be decided. */
+		if (!service->end_undecided)
+			continue;
+		service->end_undecided = 0;
+
+		/* A service that has a process again is left as it is. */
+		if (service->pid != 0)
+			continue;
+		settle_ended_service(service, service->end_success);
+	}
+}
+
+/*
+ * Decides what becomes of a service whose process has ended: it is started
+ * again after a pause when its restart says so, or else the service it stands
+ * in for is started (replaces=).  Nothing is started once a halt, power-off or
+ * reboot was asked for.
+ */
+static void
+settle_ended_service(
+	struct service *service,
+	int success)
+{
+	/* Starts it again after a pause, unless a halt, power-off or reboot was asked for. */
+	if (action_requested == 0 &&
+	    service->enabled && service->failures < 5 &&
+	    (service->restart_always ||
+	     (service->restart_failure && !success))) {
+		service->failures++;
+		sleep(1);
+
+		/* A request that came in the pause is not held behind the restarts. */
+		serve_while_waiting();
+		(void)spawn_service(service);
+	} else {
+		/* Not started again: the service it stands in for starts now (replaces=). */
+		release_replaced(service);
 	}
 }
 
@@ -2136,6 +2183,9 @@ stop_service(
 {
 	int exited;
 	int status;
+
+	/* A stop settles an end that was still to be decided: the service stays down. */
+	service->end_undecided = 0;
 
 	/* A service with no process is already stopped. */
 	if (service->pid <= 0) {
