@@ -66,6 +66,7 @@ uses forced unit access.
 Writes and flushes fail with
 .B EROFS
 from now on.
+The message is not logged when the medium is gone.
 .TP
 .BI "usb-uas: attach error=" e "; owner retained for stop"
 The attach failed in a way that left the device to be stopped when it is

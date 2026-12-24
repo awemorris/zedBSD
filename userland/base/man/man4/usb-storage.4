@@ -102,6 +102,7 @@ The device is taken, and its disk will appear when a medium is inserted.
 Writes and flushes fail with
 .B EROFS
 from now on.
+The message is not logged when the medium is gone.
 .TP
 .BI "usb-storage: sd" X " op=" oo " lba=" l " blocks=" n " error=" e " sense=" k/a/q
 A read or write command failed.

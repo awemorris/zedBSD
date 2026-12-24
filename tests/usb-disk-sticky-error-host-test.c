@@ -14,6 +14,8 @@
  * so the file system stops its volume, and the writeback lets the pages go
  * (it keeps a page whose write answers ETIMEDOUT and writes it again without
  * an end).  The request that met the failure answers its own error.
+ * The driver says once in the log why the disk refuses, unless the medium is
+ * gone, which takes nothing anyway.
  *
  * The driver is built as it is, included below: src/drivers/usb/usb-storage.c
  * (Bulk-Only Transport), or src/drivers/usb/usb-uas-disk.c when
@@ -29,6 +31,7 @@
  *   other-error      a flush fails with an error that is no timeout
  *   new-medium       the medium is replaced after a flush timed out
  *   refusal          the error a disk refuses with, for each error it kept
+ *   gone-flush       a flush is told that the medium is not there
  *   lost-transport   (UAS) the transport cannot be brought back for a write
  *
  * Build and run it with tests/usb-disk-sticky-error-host-test.sh.  The last
@@ -44,6 +47,7 @@
 
 void abort(void);
 int strcmp(const char *, const char *);
+char *strstr(const char *, const char *);
 
 #define CHECK(condition)						\
 	do {								\
@@ -105,7 +109,7 @@ struct scenario {
 /*
  * The SCSI target behind the transport: whether its medium can be removed,
  * the failure armed for one opcode, whether the medium was replaced and not
- * told yet, and how many writes and flushes reached it.
+ * told yet, whether it left, and how many writes and flushes reached it.
  */
 struct target {
 	int removable;
@@ -113,6 +117,7 @@ struct target {
 	unsigned fail_count;
 	int fail_error;
 	int changed;
+	int absent;
 	unsigned writes;
 	unsigned flushes;
 };
@@ -160,6 +165,10 @@ static char out_handle;
 /* The target, and the sense a refused command left for REQUEST SENSE. */
 static struct target target;
 static int sense_pending;
+static int sense_absent;
+
+/* How often the driver said in the log that a disk refuses writes. */
+static unsigned refusals_said;
 
 /* The disks published one after the other, and how many there were. */
 static struct disk disks[4];
@@ -178,6 +187,7 @@ static void scenario_timed_out_read(void);
 static void scenario_other_error(void);
 static void scenario_new_medium(void);
 static void scenario_refusal(void);
+static void scenario_gone_flush(void);
 #ifdef TEST_DRIVER_UAS
 static void scenario_lost_transport(void);
 #endif
@@ -197,6 +207,7 @@ static const struct scenario scenarios[] = {
 	{ "other-error", scenario_other_error, 0 },
 	{ "new-medium", scenario_new_medium, 1 },
 	{ "refusal", scenario_refusal, 0 },
+	{ "gone-flush", scenario_gone_flush, 0 },
 #ifdef TEST_DRIVER_UAS
 	{ "lost-transport", scenario_lost_transport, 0 },
 #endif
@@ -246,6 +257,9 @@ scenario_timed_out_flush(void)
 
 	/* What comes after is refused as by a disk that takes no more writes. */
 	expect_refused(EROFS);
+
+	/* The log says so once. */
+	CHECK(refusals_said == 1U);
 }
 
 /* A write that timed out answers so; the driver that remembers it refuses later ones as EROFS. */
@@ -262,12 +276,14 @@ scenario_timed_out_write(void)
 #ifdef TEST_DRIVER_UAS
 	/* The UAS driver cannot tell what of the write reached the medium. */
 	expect_refused(EROFS);
+	CHECK(refusals_said == 1U);
 #else
 	/* The Bulk-Only driver leaves a failed write to its writer and goes on. */
 	error = request(BIO_WRITE);
 	CHECK(error == 0);
 	error = request(BIO_FLUSH);
 	CHECK(error == 0);
+	CHECK(refusals_said == 0U);
 #endif
 }
 
@@ -302,6 +318,9 @@ scenario_other_error(void)
 
 	/* What comes after is refused as by a disk that takes no more writes. */
 	expect_refused(EROFS);
+
+	/* The log says so once. */
+	CHECK(refusals_said == 1U);
 }
 
 /* A new medium starts without the failure of the one before it. */
@@ -353,6 +372,23 @@ scenario_refusal(void)
 	}
 }
 
+/* A flush that finds the medium gone keeps its failure and says nothing of the disk's writes. */
+static void
+scenario_gone_flush(void)
+{
+	int error;
+
+	/* The flush meets a medium that is not there, which closes the disk. */
+	target.absent = 1;
+	error = request(BIO_FLUSH);
+	CHECK(error != 0);
+	CHECK(device_state.disk->d_media_revoked != 0);
+
+	/* The failure is kept all the same, and no line is logged. */
+	CHECK(device_state.flush_error != 0);
+	CHECK(refusals_said == 0U);
+}
+
 #ifdef TEST_DRIVER_UAS
 /*
  * A transport that cannot be brought back for a write: that write answers why,
@@ -383,6 +419,9 @@ scenario_lost_transport(void)
 	/* And after it works again, which serves the reads. */
 	recover_error = 0;
 	expect_refused(EROFS);
+
+	/* The log says so once. */
+	CHECK(refusals_said == 1U);
 }
 #endif
 
@@ -541,6 +580,13 @@ target_run(
 		return 0;
 	}
 
+	/* A medium that left is told by the sense of the flush that meets it. */
+	if (target.absent && cdb[0] == TARGET_SYNC) {
+		sense_absent = 1;
+		*check = 1;
+		return 0;
+	}
+
 	/* Answers with the data the command asks for. */
 	switch (cdb[0]) {
 	case TARGET_READY:
@@ -595,7 +641,7 @@ target_run(
 	return 0;
 }
 
-/* Writes the sense of the last refusal: the medium may have changed, or nothing. */
+/* Writes the sense of the last refusal: the medium may have changed, or left, or nothing. */
 static void
 target_sense(
 	uint8_t *sense)
@@ -609,6 +655,13 @@ target_sense(
 		sense[2] = 0x06U;
 		sense[12] = 0x28U;
 		sense_pending = 0;
+	}
+
+	/* NOT READY, medium not present. */
+	if (sense_absent) {
+		sense[2] = 0x02U;
+		sense[12] = 0x3aU;
+		sense_absent = 0;
 	}
 }
 
@@ -755,7 +808,9 @@ kern_logf(
 	const char *format,
 	...)
 {
-	(void)format;
+	/* Counts the line that says why a disk takes no more writes. */
+	if (strstr(format, "the disk refuses writes until") != NULL)
+		refusals_said++;
 }
 
 enum drv_usb_device_state

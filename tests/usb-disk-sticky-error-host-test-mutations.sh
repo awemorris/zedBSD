@@ -101,6 +101,11 @@ mutate answer-eio-bot "$BOT" 's/([ \t]+&storage->flush_error\);\n)/$1\t\t\tif (e
 # A new medium keeps the failure of the old one.
 mutate keep-over-medium-bot "$BOT" 's/\tstorage->flush_error = 0;\n//' bot:new-medium
 mutate keep-over-medium-uas "$UAS" 's/\towner->flush_error = 0;\n//' uas:new-medium
+# The line is logged also for a medium that is gone.
+mutate said-gone-uas "$UAS" 's/if \(gone != 0\)\n\t\treturn;/if (gone == -1)\n\t\treturn;/' \
+    uas:gone-flush
+mutate said-gone-bot "$BOT" 's/if \(gone == 0\) \{\n(\t+kern_logf\("usb-storage)/if (gone >= 0) {\n$1/' \
+    bot:gone-flush
 # A failed read is remembered too.
 mutate remember-read "$UAS" 's/error != 0 && bio->b_op == BIO_WRITE && owner/error != 0 \&\& owner/' \
     uas:timed-out-read

@@ -4672,8 +4672,7 @@ state(
  * step leaves its on-disk state uncertain, since a later write would build
  * on that state.  Until the next mount the volume answers EROFS, and
  * without this report nothing says why (BUG-288).  Only the transition is
- * reported, so a volume that keeps failing does not flood the log.  The
- * line is left out when the medium is gone, which is told on its own.
+ * reported, so a volume that keeps failing does not flood the log.
  */
 static void
 stop_writing(
@@ -4684,7 +4683,6 @@ stop_writing(
 	struct ufs_mount_state *ms;
 	const char *volume;
 	int was_writable;
-	int gone;
 
 	/* A mount that has gone away has nothing left to stop. */
 	ms = state(mountp);
@@ -4716,13 +4714,6 @@ stop_writing(
 	/* Another thread stopped it meanwhile, and says so. */
 	if (!was_writable)
 		return;
-
-	/* A medium that is gone is told on its own; nothing is said of its writes. */
-	if (mountp->m_disk != NULL) {
-		gone = disk_media_status(mountp->m_disk);
-		if (gone != 0)
-			return;
-	}
 
 	/* Names the disk the volume lives on. */
 	volume = "(no disk)";

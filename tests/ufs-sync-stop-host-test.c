@@ -49,7 +49,7 @@
  *   in-log           a sync runs while the stop is being logged
  *   readonly-log     the log of a read-only mount whose disk refuses a flush
  *   stop-said        a volume that stops says so in the log, once
- *   stop-gone        a volume whose medium is gone stops without that line
+ *   stop-gone        a volume whose medium is gone says so as well, once
  *
  * Build and run it with tests/ufs-sync-stop-host-test.sh.  The last line of
  * a scenario that passes is "NAME: PASS".
@@ -714,7 +714,7 @@ scenario_stop_said(void)
 	CHECK(stops_said == 1U);
 }
 
-/* A volume whose medium went stops and is told of by the sync, without the line about its writes. */
+/* A volume whose medium went stops, says so in the log all the same, and is told of by the sync. */
 static void
 scenario_stop_gone(void)
 {
@@ -724,7 +724,7 @@ scenario_stop_gone(void)
 	disk_media_revoke(volume_disk);
 	hook(hook_argument);
 	ANSWER(mount_sync_all(), EIO);
-	CHECK(stops_said == 0U);
+	CHECK(stops_said == 1U);
 }
 
 /* Loses a directory to the flusher's commit, then syncs while the other sync is under way. */

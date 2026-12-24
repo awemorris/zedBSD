@@ -302,6 +302,13 @@ uas_log_refusal(
 	const struct disk *disk,
 	int error)
 {
+	int gone;
+
+	/* A medium that is gone takes nothing anyway. */
+	gone = disk_media_status(disk);
+	if (gone != 0)
+		return;
+
 	kern_logf("usb-uas: %s: a write or a flush could not be proven (error %d): the disk refuses writes until its medium is published again\n",
 		  disk->d_name,
 		  error);
