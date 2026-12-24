@@ -1148,9 +1148,21 @@ A symbol operand may carry a relocation operator in front, with or without the
 .BR :tprel_lo12_nc: ,
 .BR :gottprel: ,
 .BR :gottprel_lo12: ,
-.B :tlsgd:
+.BR :tlsgd: ,
+.BR :tlsgd_lo12: ,
+.BR :tlsdesc: ,
+.BR :tlsdesc_lo12: ,
+.BR :tprel_lo12: ,
+.B :dtprel_lo12:
 and
-.BR :tlsgd_lo12: .
+.B :abs_g0:
+to
+.BR :abs_g3: ,
+all but the last with a
+.B _nc
+form as well
+.RB ( :abs_g0_nc:
+and so on).
 In an immediate only
 .B add
 takes one;
@@ -1168,7 +1180,25 @@ and
 of an x register take
 .B :got_lo12:
 and
-.BR :gottprel_lo12: .
+.BR :gottprel_lo12: ,
+and
+.B ldr
+of a d register takes
+.B :got_lo12:
+as well.
+Only
+.B ldr
+of an x register takes
+.BR :tlsdesc_lo12: .
+A linker that relaxes a thread\-local sequence rewrites these loads into
+moves of an x register, so the other registers and the stores are refused.
+The
+.B :tprel_lo12:
+and
+.B :dtprel_lo12:
+offsets apply to
+.B add
+and to loads and stores of up to 8 bytes.
 The immediate of an
 .B add
 with
@@ -1176,6 +1206,39 @@ with
 is shifted by 12 whether
 .B lsl #12
 is written or not.
+.PP
+The
+.B :abs_g\fIn\fB:
+operators, taken by
+.BR movz ,
+.B movk
+and
+.BR movn ,
+name bits 16\fIn\fR+15 to 16\fIn\fR of an address, and place them at
+.BI "lsl #16" n\fR,
+so no shift is written beside them.
+Without
+.B _nc
+the address must have no bits above these, and a w register has only the
+groups 0 and 1.
+They may also stand before a number; a difference of labels is refused.
+.PP
+.B :tlsdesc: ,
+.BR :tlsdesc_lo12: ,
+.B :tprel_lo12:
+and
+.B :dtprel_lo12:
+take a symbol, not a number, and so does
+.B :got_lo12:
+on a d register.
+Not every linker resolves the relocations these operators make;
+.BR ld (1)
+refuses those of
+.B :abs_g\fIn\fB:
+and
+.BR :dtprel_lo12: ,
+and a TLS descriptor with an addend.
+.PP
 A branch or address target is a symbol; a plain number in its place is refused.
 .PP
 The instructions known are those the compiler writes and the system's
@@ -2356,6 +2419,14 @@ Any other architecture is an error.
 (arm64) Write each value as an instruction word, for an instruction the
 assembler does not know.
 A value is a constant of 32 bits; a symbol and a larger number are errors.
+.TP
+.BI .tlsdesccall " name"
+(arm64) Record that the next instruction is the call of the TLS descriptor of
+.IR name ,
+so that the linker may rewrite it with the rest of the sequence.
+The directive writes no bytes.
+The instruction has to follow at once: an alignment directive or other bytes
+between them, or the end of the section, are errors.
 .TP
 .BI .option " name"
 (riscv64) The names

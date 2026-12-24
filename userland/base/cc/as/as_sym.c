@@ -1664,6 +1664,12 @@ as_resolve_fixup(
 	fixup = &pending->fixup;
 	section = zc_obj_section_at(ctx->obj, pending->section);
 
+	/* A fixup that names the instruction after it fails when the section ends first. */
+	if ((fixup->flags & AS_FIXUP_FOLLOWED) != 0 && fixup->offset + fixup->size > section->data.length) {
+		zc_error(ctx->diag, &pending->loc, "no instruction follows");
+		return -1;
+	}
+
 	/* A fixup must lie inside the bytes already written. */
 	if (fixup->offset + fixup->size > section->data.length)
 		zc_internal_error(__FILE__, __LINE__, "fixup is outside its section");
