@@ -83,6 +83,9 @@ enum jit_bl_at {
 /* TAG added to a double's value takes the offset off, and taken from its bits adds it: the two undo each other. */
 _Static_assert(VM_VALUE_INT32_TAG + VM_VALUE_DOUBLE_OFFSET == 0, "the doubles' offset is the int32s' tag, negated");
 
+/* The two words the entrance of a unit writes its answer into are two scratch slots. */
+_Static_assert(VM_MASM_SCRATCH_SLOTS >= 2U, "the entrance's answer fits the scratch slots");
+
 /* A relay of every function the code calls fits in the room a unit's code leaves for it. */
 _Static_assert((uint64_t)VM_JIT_C_COUNT * VM_MASM_RELAY_ENTRY_MAX <= VM_MASM_RELAY_ROOM, "the relay fits its room");
 
@@ -1223,7 +1226,7 @@ jit_bl_emit_enter(
 	vm_masm_bind(&bl->masm, bl->enter);
 	vm_jit_bl_helper_plain(bl, VM_JIT_C_ENTER, 2U, args);
 
-	/* Code to go on in, or back to the loop. */
+	/* Code to go on in, or back to the loop (whose 0 status RET holds already, and is written again to say so). */
 	vm_masm_branch_imm(&bl->masm, VM_MASM_EQ, VM_MASM_RET, 0, stays);
 	vm_masm_enter_unit(&bl->masm);
 	vm_masm_bind(&bl->masm, stays);
@@ -1519,11 +1522,19 @@ jit_bl_flush_slows(
 	if ((uint64_t)bl->masm.size - bl->exit_ret_at > bl->island_reach)
 		vm_masm_fail(&bl->masm, E2BIG);
 	vm_masm_bind(&bl->masm, exit_ret);
+	start = vm_masm_offset(&bl->masm);
+
+	/* A run moved to another frame or place goes on in its code, any other status leaves. */
 	other = vm_masm_label_new(&bl->masm);
 	vm_masm_branch32_imm(&bl->masm, VM_MASM_NE, VM_MASM_RET, INTERPRETER_AGAIN, other);
 	vm_masm_jump(&bl->masm, bl->enter);
 	vm_masm_bind(&bl->masm, other);
 	vm_masm_jump(&bl->masm, bl->exit);
+
+	/* The island reckons this as one cold path, so it is no larger than one. */
+	end = vm_masm_offset(&bl->masm);
+	if (end - start > VM_JIT_BL_SLOW_MAX)
+		vm_masm_fail(&bl->masm, EINVAL);
 
 	/* Each cold path in the order its template asked for it. */
 	for (index = 0; index < bl->slow_count; index++) {
