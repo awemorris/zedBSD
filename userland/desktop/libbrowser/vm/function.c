@@ -1639,7 +1639,7 @@ function_run_native(
 		return status;
 
 	/* The pins of the native's callers, which are all there are when it returns. */
-	frame.pins = realm->heap->pin_count;
+	frame.pins = realm->heap->head.pin_count;
 
 	/*
 	 * The function stays alive, and with it its realm (realm_owner), through
@@ -1654,8 +1654,8 @@ function_run_native(
 	status = native(realm, this_value, args, count, result);
 
 	/* The native took off its own pins at most: with fewer left than it was given, a caller's value was in no slot meanwhile. */
-	assert(realm->heap->pin_count >= frame.pins);
-	realm->heap->pin_count = frame.pins;
+	assert(realm->heap->head.pin_count >= frame.pins);
+	realm->heap->head.pin_count = frame.pins;
 	realm->heap->native_depth--;
 	realm->natives = frame.outer;
 	if (status != 0) {

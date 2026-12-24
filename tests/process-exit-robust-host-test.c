@@ -29,34 +29,45 @@
  * included too: the thread leaves the stop generation once and does not own
  * the exit of the process.
  *
+ * init (process 1) is the exception: its end is the end of the system, so
+ * neither path walks its lists, which would read memory that may sit on a
+ * dead disk.  The test checks that for exit(2), a fatal signal and the last
+ * thread_exit() of init, and for a thread of init that ends while init is
+ * exiting; and that a thread of init that ends while init goes on, and every
+ * thread of any other process, still hands its mutexes on.
+ *
  * It does not include the C library of the host: the kernel's own headers
  * are read (KERN_UAPI_NATIVE), and the host C library is only linked, for
- * printf and abort.
+ * printf and exit.
  *
  * Build and run from the top of the tree:
- *   clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -ffreestanding -nostdinc \
- *      -isystem $(clang -print-resource-dir)/include -DKERN_UAPI_NATIVE \
- *      -DKERN_PROCESS_TEST -DKERN_TEST_CHECKPOINTS -Iinclude \
- *      -Iinclude/libc -Isrc tests/process-exit-robust-host-test.c \
- *      -o build/tmp/process-exit-robust-host-test
- *   build/tmp/process-exit-robust-host-test
+ *   sh tests/process-exit-robust-host-test.sh
+ *
+ * ROBUST_TEST_PROCESS_C and ROBUST_TEST_THREAD_C name other copies of the two
+ * sources (the mutation check uses them).
  *
  * The last line is "process-exit-robust-host-test: PASS".
  */
 
-#include "../src/kern/proc/process.c"
-#include "../src/kern/proc/thread.c"
+#ifndef ROBUST_TEST_PROCESS_C
+#define ROBUST_TEST_PROCESS_C "../src/kern/proc/process.c"
+#endif
+#ifndef ROBUST_TEST_THREAD_C
+#define ROBUST_TEST_THREAD_C "../src/kern/proc/thread.c"
+#endif
+
+#include ROBUST_TEST_PROCESS_C
+#include ROBUST_TEST_THREAD_C
 
 int printf(const char *, ...);
-void abort(void);
+void exit(int) __attribute__((noreturn));
 
 #define CHECK(condition)						\
 	do {								\
 		if (!(condition)) {					\
 			printf("FAIL %s:%d: %s\n", __FILE__, __LINE__,	\
 			    #condition);				\
-			fflush(NULL);					\
-			abort();					\
+			exit(1);					\
 		}							\
 	} while (0)
 
@@ -216,12 +227,29 @@ int signal_cred_may_send(const struct ucred *sender_cred,
 { (void)sender_cred; (void)target; return 1; }
 uint64_t kern_ms_to_ticks(uint64_t ms) { return ms; }
 uint64_t sched_ticks(void) { return 0; }
-void sched_sleep(uint64_t deadline) { (void)deadline; CHECK(0); }
+
+/*
+ * The thread a case leaves running after it committed its exit.  The exit of
+ * the process sleeps until it has ended; the sleep is when the scheduler
+ * retires it.  A sleep for anything else fails.
+ */
+static struct thread *retiring;
+
+void
+sched_sleep(uint64_t deadline)
+{
+	(void)deadline;
+	CHECK(!locks_held());
+	CHECK(retiring != NULL);
+	retiring->state = THREAD_ZOMBIE;
+	retiring = NULL;
+}
+
 void kern_free(void *pointer) { (void)pointer; }
 void hal_fatal(const char *file, int line, const char *message)
 {
 	printf("unexpected HAL fatal at %s:%d: %s\n", file, line, message);
-	abort();
+	exit(1);
 }
 void kern_test_checkpoint(enum kern_test_checkpoint_id id, void *object)
 { (void)id; (void)object; }
@@ -356,6 +384,7 @@ world_init(void)
 	sequence = 0;
 	sysv_at = 0;
 	exit_reached = 0;
+	retiring = NULL;
 }
 
 /* The only thread of a process ends by exit(2) or by a fatal signal. */
@@ -483,6 +512,164 @@ test_retired_thread_leaves_stop(
 	CHECK(refcount_load(&second.refs) == 2);
 }
 
+/* Gives a process a second thread, which runs. */
+static void
+add_second_thread(
+	struct fixture *fixture)
+{
+	kern_memset(&second, 0, sizeof(second));
+	second.proc = &fixture->process;
+	second.tid = fixture->thread.tid + 1;
+	second.task = &second;
+	second.state = THREAD_RUNNING;
+	refcount_init(&second.refs, 2);
+	fixture->thread.proc_next = &second;
+	fixture->process.thread_count = 2;
+}
+
+/*
+ * The only thread of init ends by exit(2), by a fatal signal or by
+ * thread_exit(): init's memory is not read.
+ */
+static void
+test_init_owner_exit(
+	int how)
+{
+	world_init();
+	current_thread = &init_fx.thread;
+	if (__builtin_setjmp(exit_buffer) == 0) {
+		if (how == 0)
+			exit1(0);
+		else if (how == 1)
+			exit1_signal(SIGKILL);
+		else
+			thread_exit(0);
+	}
+	CHECK(exit_reached == 1);
+	CHECK(!locks_held());
+	CHECK(init_fx.thread.exit_committed == 1);
+	CHECK(robust_count == 0);
+
+	/* It was the last thread, so the process is taken down. */
+	CHECK(init_fx.process.state == PROCESS_EXITING);
+	CHECK(sysv_at != 0);
+	current_thread = NULL;
+}
+
+/*
+ * A thread of init ends while init goes on: it hands its mutexes to the
+ * others, which live.
+ */
+static void
+test_init_other_thread_goes_on(void)
+{
+	world_init();
+	add_second_thread(&init_fx);
+	current_thread = &second;
+	if (__builtin_setjmp(exit_buffer) == 0)
+		thread_exit(0);
+	CHECK(exit_reached == 1);
+	CHECK(!locks_held());
+	CHECK(second.exit_committed == 1);
+	CHECK(init_fx.process.state == PROCESS_RUNNING);
+	CHECK(robust_count == 1);
+	CHECK(robust_thread == &second);
+	CHECK(robust_locks_held == 0);
+	current_thread = NULL;
+}
+
+/*
+ * The first thread of init, which stays on the list, ends while the second
+ * one lives: the second is not overlooked, so the first hands its mutexes on.
+ */
+static void
+test_init_first_thread_goes_on(void)
+{
+	world_init();
+	add_second_thread(&init_fx);
+	current_thread = &init_fx.thread;
+	if (__builtin_setjmp(exit_buffer) == 0)
+		thread_exit(0);
+	CHECK(exit_reached == 1);
+	CHECK(!locks_held());
+	CHECK(init_fx.thread.exit_committed == 1);
+	CHECK(init_fx.process.state == PROCESS_RUNNING);
+	CHECK(robust_count == 1);
+	CHECK(robust_thread == &init_fx.thread);
+	current_thread = NULL;
+}
+
+/*
+ * The last thread of init that is left ends.  The other one has committed
+ * its exit and not yet stopped running (0), or is a zombie that carries no
+ * mark of a commit (1); neither keeps init alive.
+ */
+static void
+test_init_last_of_two(
+	int how)
+{
+	world_init();
+	add_second_thread(&init_fx);
+	if (how == 0) {
+		init_fx.thread.exit_committed = 1;
+		retiring = &init_fx.thread;
+	} else {
+		init_fx.thread.state = THREAD_ZOMBIE;
+	}
+	current_thread = &second;
+	if (__builtin_setjmp(exit_buffer) == 0)
+		thread_exit(0);
+	CHECK(exit_reached == 1);
+	CHECK(!locks_held());
+	CHECK(second.exit_committed == 1);
+	CHECK(robust_count == 0);
+	CHECK(init_fx.process.state == PROCESS_EXITING);
+	CHECK(sysv_at != 0);
+	current_thread = NULL;
+}
+
+/*
+ * init is exiting, and another of its threads, still to commit beside it,
+ * ends: by thread_exit() (0) or by the kill the owner of the exit sent (1).
+ */
+static void
+test_init_thread_while_exiting(
+	int how)
+{
+	world_init();
+	add_second_thread(&init_fx);
+	init_fx.process.state = PROCESS_EXITING;
+	current_thread = &second;
+	if (__builtin_setjmp(exit_buffer) == 0) {
+		if (how == 0)
+			thread_exit(0);
+		else
+			exit1_signal(SIGKILL);
+	}
+	CHECK(exit_reached == 1);
+	CHECK(!locks_held());
+	CHECK(second.exit_committed == 1);
+	CHECK(robust_count == 0);
+	current_thread = NULL;
+}
+
+/* The last thread of any other process walks its list on thread_exit(), too. */
+static void
+test_owner_thread_exit(void)
+{
+	world_init();
+	current_thread = &child_fx.thread;
+	if (__builtin_setjmp(exit_buffer) == 0)
+		thread_exit(0);
+	CHECK(exit_reached == 1);
+	CHECK(!locks_held());
+	CHECK(robust_count == 1);
+	CHECK(robust_thread == &child_fx.thread);
+	CHECK(child_fx.process.state == PROCESS_EXITING);
+	CHECK(sysv_at != 0);
+	current_thread = NULL;
+}
+
 int
 main(void)
 {
@@ -491,6 +678,16 @@ main(void)
 	test_killed_sibling();
 	test_retired_thread_leaves_stop(1);
 	test_retired_thread_leaves_stop(0);
+	test_init_owner_exit(0);
+	test_init_owner_exit(1);
+	test_init_owner_exit(2);
+	test_init_other_thread_goes_on();
+	test_init_first_thread_goes_on();
+	test_init_last_of_two(0);
+	test_init_last_of_two(1);
+	test_init_thread_while_exiting(0);
+	test_init_thread_while_exiting(1);
+	test_owner_thread_exit();
 	printf("process-exit-robust-host-test: PASS\n");
 	return 0;
 }

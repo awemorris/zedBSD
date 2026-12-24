@@ -118,6 +118,8 @@ layout_block_beside(
 	layout_unit content_height;
 	layout_unit saved_containing_height;
 	struct css_length saved_style_height;
+	struct css_length saved_style_minimum;
+	struct css_length saved_style_maximum;
 	struct css_style *style;
 	struct css_style *written;
 	struct layout_box *legend;
@@ -130,6 +132,7 @@ layout_block_beside(
 	int intrinsic;
 	int height_definite;
 	int saved_height_definite;
+	int limits_written;
 	int wanted;
 	int error;
 
@@ -299,7 +302,14 @@ layout_block_beside(
 	 * are blocks whatever their display says.
 	 */
 	written = NULL;
-	if (css_length_relative(&box->style->height)) {
+	/* A flex container shares its space within its minimum and maximum, and sees those that are percentages as pixels too (not a wrapping column, which breaks its lines at a maximum in pixels). */
+	limits_written = 0;
+	if (!height_definite && tree->containing_height_definite &&
+	    (box->style->display == CSS_DISPLAY_FLEX || box->style->display == CSS_DISPLAY_INLINE_FLEX) &&
+	    (box->style->flex_wrap == CSS_FLEX_NOWRAP || box->style->flex_direction == CSS_FLEX_ROW || box->style->flex_direction == CSS_FLEX_ROW_REVERSE) &&
+	    (css_length_relative(&box->style->min_height) || css_length_relative(&box->style->max_height)))
+		limits_written = 1;
+	if (css_length_relative(&box->style->height) || limits_written) {
 		written = layout_style_w(tree, box);
 		if (written == NULL)
 			return ENOMEM;
@@ -324,6 +334,20 @@ layout_block_beside(
 		written->height.unit = CSS_UNIT_AUTO;
 		written->height.value = 0;
 		written->height.offset = 0;
+	}
+
+	/* So do those of a flex container of an auto height. */
+	saved_style_minimum = box->style->min_height;
+	saved_style_maximum = box->style->max_height;
+	if (limits_written && css_length_relative(&saved_style_minimum)) {
+		written->min_height.unit = CSS_UNIT_PX;
+		written->min_height.value = layout_to_px(block_resolve(&saved_style_minimum, saved_containing_height));
+		written->min_height.offset = 0;
+	}
+	if (limits_written && css_length_relative(&saved_style_maximum)) {
+		written->max_height.unit = CSS_UNIT_PX;
+		written->max_height.value = layout_to_px(block_resolve(&saved_style_maximum, saved_containing_height));
+		written->max_height.offset = 0;
 	}
 
 	/* A box that starts a formatting context lays its content out in it; another moves the origin to its content box. */
@@ -365,6 +389,10 @@ layout_block_beside(
 	tree->containing_height_definite = saved_height_definite;
 	if (written != NULL)
 		written->height = saved_style_height;
+	if (limits_written) {
+		written->min_height = saved_style_minimum;
+		written->max_height = saved_style_maximum;
+	}
 
 	/* Propagates a content that could not be laid out. */
 	if (error != 0)

@@ -73,6 +73,9 @@ static int jit_bl_is_head(const struct vm_jit_bl *bl, uint32_t pc);
 static void jit_bl_common_consts(struct vm_jit_bl *bl);
 static void jit_bl_range(struct vm_jit_bl *bl);
 static uint64_t jit_bl_callee(const struct vm_heap *heap, uint32_t number);
+static uint32_t jit_bl_value_operands(uint32_t opcode);
+static uint32_t jit_bl_op_args(const uint32_t *op, uint32_t operands, struct vm_masm_arg *args);
+static void jit_bl_arg_imm(struct vm_masm_arg *arg, uint64_t value);
 static void jit_bl_emit(struct vm_jit_bl *bl);
 static int jit_bl_instruction(struct vm_jit_bl *bl, uint32_t pc);
 static int jit_bl_template(struct vm_jit_bl *bl, uint32_t pc, const uint32_t *op);
@@ -310,10 +313,6 @@ vm_jit_run(
 		return 1;
 	}
 
-	/* A place the interpreter is to run on from. */
-	if ((entry & VM_JIT_PC_NO_ENTER) != 0U)
-		return 0;
-
 	/* The stress refuses one entry in N, so that the interpreter goes on from any head too. */
 	if (jit->config.stress_exit != 0U) {
 		jit->stress_count++;
@@ -379,19 +378,53 @@ vm_jit_bl_helper_plain(
 	vm_masm_call(&bl->masm, index, address, count, args);
 }
 
-/* Has vm_jit_helper_step run the instruction at pc: the code goes on after it when it reports 0. */
+/*
+ * Runs the instruction at pc from the machine code, which goes on after it
+ * when that reports 0: by the instruction's own function with its operands as
+ * arguments, or by vm_jit_helper_step for one without.
+ */
 void
 vm_jit_bl_step(
 	struct vm_jit_bl *bl,
 	uint32_t pc)
 {
-	struct vm_masm_arg args[1];
+	struct vm_masm_arg args[VM_JIT_BL_ARGS_MAX];
+	const uint32_t *op;
+	void (*function)(void);
+	uint32_t operands;
+	uint32_t values;
+	uint32_t count;
+	int own;
 
-	/* The run is all the helper needs: it reads the instruction at run->pc. */
+	/* The run, which every one takes first. */
+	op = &bl->words[pc];
 	args[0].kind = VM_MASM_ARG_REG;
 	args[0].reg = VM_MASM_RUN;
 	args[0].value = 0;
-	vm_jit_bl_helper(bl, pc, VM_JIT_C_STEP, 1U, args);
+
+	/* The helper reads the instruction at run->pc. */
+	own = vm_jit_op(op[0], &function, &operands);
+	if (!own) {
+		vm_jit_bl_helper(bl, pc, VM_JIT_C_STEP, 1U, args);
+		return;
+	}
+
+	/* A function that does not take the instruction's operands is wrong. */
+	values = jit_bl_value_operands(op[0]);
+	if (operands != values) {
+		vm_masm_fail(&bl->masm, EINVAL);
+		return;
+	}
+
+	/* The tests' count of the instructions run inside the code. */
+	if (bl->heap->jit.config.step_hist != 0U) {
+		vm_jit_bl_set_pc(bl, pc);
+		vm_jit_bl_helper_plain(bl, VM_JIT_C_TALLY, 1U, args);
+	}
+
+	/* The instruction's function, whose number is its opcode. */
+	count = jit_bl_op_args(op, operands, args);
+	vm_jit_bl_helper(bl, pc, op[0], count, args);
 }
 
 /*
@@ -803,13 +836,16 @@ jit_bl_range(
 	vm_masm_place_range(&bl->masm, low, low + jit->region.reserved);
 }
 
-/* Gives the address of a C function that machine code calls by its number, or 0 for one no template calls yet. */
+/* Gives the address of a C function that machine code calls by its number, or 0 for a number with none. */
 static uint64_t
 jit_bl_callee(
 	const struct vm_heap *heap,
 	uint32_t number)
 {
+	void (*function)(void);
 	uint64_t address;
+	uint32_t operands;
+	int own;
 
 	/* Each function by its number. */
 	address = 0;
@@ -826,12 +862,90 @@ jit_bl_callee(
 	case VM_JIT_C_STRICT_EQ:
 		address = (uint64_t)(uintptr_t)vm_strict_equals;
 		break;
+	case VM_JIT_C_TALLY:
+		address = (uint64_t)(uintptr_t)vm_jit_observe_inside;
+		break;
 	default:
+		/* An instruction's own function, by its opcode. */
+		if (number >= VM_OPCODE_COUNT)
+			break;
+		own = vm_jit_op(number, &function, &operands);
+		if (own)
+			address = (uint64_t)(uintptr_t)function;
 		break;
 	}
 
 	/* What the call goes to. */
 	return address;
+}
+
+/* Gives the number of an instruction's operands that its own function takes: all but a jump's. */
+static uint32_t
+jit_bl_value_operands(
+	uint32_t opcode)
+{
+	const struct vm_opcode_info *info;
+	uint32_t index;
+	uint32_t count;
+
+	/* Each operand that is no jump's. */
+	info = &vm_opcodes[opcode];
+	count = 0;
+	for (index = 0; index < info->operand_count; index++) {
+		if (info->kinds[index] != VM_OPERAND_JUMP)
+			count++;
+	}
+	return count;
+}
+
+/*
+ * Writes the arguments of an instruction's own function after the first, the
+ * run: a 32-bit operand as its sign extension, which riscv64's calling
+ * convention wants even of an unsigned argument; of four or five operands the
+ * second with the third, and of five the fourth with the fifth, in one
+ * argument each, the second and the fourth low.  Returns the number of
+ * arguments.
+ */
+static uint32_t
+jit_bl_op_args(
+	const uint32_t *op,
+	uint32_t operands,
+	struct vm_masm_arg *args)
+{
+	uint32_t index;
+	uint64_t packed;
+
+	/* Up to three operands, each in its own. */
+	if (operands <= 3U) {
+		for (index = 1; index <= operands; index++)
+			jit_bl_arg_imm(&args[index], (uint64_t)(int64_t)(int32_t)op[index]);
+		return operands + 1U;
+	}
+
+	/* The first, then the second with the third. */
+	jit_bl_arg_imm(&args[1], (uint64_t)(int64_t)(int32_t)op[1]);
+	packed = ((uint64_t)op[3] << 32) | (uint64_t)op[2];
+	jit_bl_arg_imm(&args[2], packed);
+
+	/* The fourth alone, or with the fifth. */
+	if (operands == 4U) {
+		jit_bl_arg_imm(&args[3], (uint64_t)(int64_t)(int32_t)op[4]);
+	} else {
+		packed = ((uint64_t)op[5] << 32) | (uint64_t)op[4];
+		jit_bl_arg_imm(&args[3], packed);
+	}
+	return 4U;
+}
+
+/* Makes an argument a constant. */
+static void
+jit_bl_arg_imm(
+	struct vm_masm_arg *arg,
+	uint64_t value)
+{
+	arg->kind = VM_MASM_ARG_IMM;
+	arg->reg = VM_MASM_RUN;
+	arg->value = (int64_t)value;
 }
 
 /* Writes the unit's machine code: the entry, every instruction, the cold paths left and the exits. */
@@ -871,8 +985,9 @@ jit_bl_emit(
 /*
  * Writes one instruction's machine code and its entry of the map.  Returns
  * whether the code always goes elsewhere after it (nothing falls through to
- * what comes next).  An instruction its template does not write is the
- * helper's, or the step's when it moves the pc or changes the frame.
+ * what comes next).  An instruction its template does not write is run by its
+ * own function or the helper, or is the step's when it moves the pc or changes
+ * the frame.
  */
 static int
 jit_bl_instruction(
@@ -1087,6 +1202,8 @@ jit_bl_flush_slows(
 {
 	struct vm_jit_bl_slow slow;
 	vm_masm_label exit_ret;
+	size_t start;
+	size_t end;
 	uint32_t index;
 	uint32_t next;
 
@@ -1112,6 +1229,7 @@ jit_bl_flush_slows(
 		if ((uint64_t)bl->masm.size - slow.at > bl->island_reach)
 			vm_masm_fail(&bl->masm, E2BIG);
 		vm_masm_bind(&bl->masm, slow.label);
+		start = vm_masm_offset(&bl->masm);
 
 		/* The helper runs the instruction, and the code goes on at the next one. */
 		vm_jit_bl_step(bl, slow.pc);
@@ -1123,6 +1241,11 @@ jit_bl_flush_slows(
 			vm_masm_mov_imm32(&bl->masm, VM_MASM_RET, EINVAL);
 			vm_masm_jump(&bl->masm, bl->exit);
 		}
+
+		/* A cold path larger than the islands reckon with is wrong. */
+		end = vm_masm_offset(&bl->masm);
+		if (end - start > VM_JIT_BL_SLOW_MAX)
+			vm_masm_fail(&bl->masm, EINVAL);
 	}
 
 	/* None waits now: the next branch to an exit with RET makes a label of its own. */
@@ -1319,6 +1442,13 @@ jit_bl_unplaced(
 	/* Code no region of the limit takes. */
 	if (error == EFBIG || error == EINVAL) {
 		jit_bl_refuse(heap, code, state);
+		return;
+	}
+
+	/* A shortage of the program's own memory, which blocked nothing: waited out as a compile's, longer each time. */
+	if (error == ENOMEM && heap->jit.region.blocked == 0) {
+		heap->jit.counts.bl_retry++;
+		code->jit_budget = jit_bl_shortage(state, retry);
 		return;
 	}
 

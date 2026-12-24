@@ -16,35 +16,42 @@
  * position, which field of the word receives it, and the word with those
  * fields clear.  An operand that is a symbol (a branch target, an address,
  * or an immediate or memory offset with a :name: modifier) leaves its field
- * clear and becomes the one fixup of the instruction; a branch or address
- * target that is a plain number is the byte offset from the instruction and
- * is written at once.  The atomic instructions of Armv8.1 (the ld<op> and
+ * clear and becomes the one fixup of the instruction.  The assembler takes
+ * only a symbol as a branch or address target and refuses a plain number;
+ * a64_encode, called directly, takes a number as the byte offset from the
+ * instruction and writes it at once.
+ *
+ * The atomic instructions of Armv8.1 (the ld<op> and
  * st<op> families, swp, cas and casp) have no rows in the table: their forms
  * are built from the name and the suffixes of the mnemonic with
- * a64_atomic_ops.  The assembler's own part is at the end of the file:
+ * a64_atomic_ops.  The vector instructions have a table of their own in
+ * a64_vec.c.  The assembler's own part is at the end of the file:
  * the syntax of the operands, the writing of the word and its fixup, the
  * patching of a fixup that resolved inside the object, and the directives.
  *
  * Operand syntax: x0..x30, w0..w30, sp, wsp, xzr, wzr, lr and the scalar
- * names b, h, s, d, q of the floating-point registers; "#expr" for an
- * immediate, or "#1.0", "#-0.125" and the like (a point or an exponent)
- * for a floating-point one (fmov takes an integer of the same value too,
- * fcmp and fcmpe only "#0.0"); "[base]", "[base, #imm]", "[base, #imm]!", "[base], #imm",
- * "[base, xm{, lsl|sxtx #n}]" and "[base, wm, uxtw|sxtw {#n}]" for memory,
- * a negative or unaligned offset from -256 to 255 making the load or store
- * the unscaled one (ldr is ldur); ":lo12:sym" and the other names listed
- * in a64_modifier_names in front of a symbol, with or without the "#";
- * "lsl #n", "lsr #n", "asr #n" and "ror #n" after a register, and the
- * extensions "uxtb", "uxth", "uxtw", "uxtx", "sxtb", "sxth", "sxtw" and
- * "sxtx" with an optional "#n" after the index of an extended register; the names of the
- * condition codes, of the system registers, of the barrier
- * options (or their numbers), of the operations of dc, ic, tlbi and at and
- * of the prefetch operations (pldl1keep and the others) as operands of their
- * own; a constant needs no "#".  The label of a branch, of cbz and cbnz,
- * of tbz and tbnz, of adr and of adrp is always a symbol, whatever its spelling;
- * ldr, ldrsw and prfm take a symbol too, and read a literal from it.
- * :tprel_hi12: in an add always shifts by 12, written with "lsl #12" or
- * without.
+ * names b, h, s, d, q of the floating-point registers, the vector registers
+ * with an arrangement ("v0.16b") or a lane ("v0.s[1]") and lists of them
+ * ("{ v0.16b, v1.16b }", "{ v0.s, v1.s }[1]") and "msl #n" after the
+ * immediate of movi and mvni, all read by a64_vec.c; "#expr" for an
+ * immediate, or "#1.0", "#-0.125" and the like (a point or an exponent) for a
+ * floating-point one (fmov takes a decimal integer of the same value too,
+ * fcmp and fcmpe only "#0.0"); "[base]", "[base, #imm]", "[base, #imm]!",
+ * "[base], #imm", "[base], xm" (the vector loads and stores),
+ * "[base, xm{, lsl|sxtx #n}]" and "[base, wm, uxtw|sxtw {#n}]" for memory, a
+ * negative or unaligned offset from -256 to 255 making the load or store the
+ * unscaled one (ldr is ldur); ":lo12:sym" and the other names listed in
+ * a64_modifier_names in front of a symbol, with or without the "#"; "lsl #n",
+ * "lsr #n", "asr #n" and "ror #n" after a register, and the extensions
+ * "uxtb", "uxth", "uxtw", "uxtx", "sxtb", "sxth", "sxtw" and "sxtx" with an
+ * optional "#n" after the index of an extended register; the names of the
+ * condition codes, of the system registers, of the barrier options (or their
+ * numbers), of the operations of dc, ic, tlbi and at and of the prefetch
+ * operations (pldl1keep and the others) as operands of their own; a constant
+ * needs no "#".  The label of a branch, of cbz and cbnz, of tbz and tbnz, of
+ * adr and of adrp is always a symbol, whatever its spelling; ldr, ldrsw and
+ * prfm take a symbol too, and read a literal from it.  :tprel_hi12: in an add
+ * always shifts by 12, written with "lsl #12" or without.
  */
 
 #include <ctype.h>
@@ -264,12 +271,15 @@ struct a64_sysreg_name {
 };
 
 /*
- * One operation of dc or ic: the instruction it belongs to, its name and its encoded op1:CRn:CRm:op2.
+ * One operation of dc, ic, tlbi, at, bti, psb, tsb or prfm: the instruction
+ * it belongs to, its name, its encoded value, and whether dc, ic, tlbi or at
+ * takes a register after the name (the others have none).
  */
 struct a64_sysop_name {
 	const char *mnemonic;
 	const char *name;
 	unsigned value;
+	unsigned takes_register;
 };
 
 /*
@@ -1828,85 +1838,85 @@ static const struct a64_sysreg_name a64_system_register_names[] = {
  * PRFM (immediate), the encoding of the prfop field.
  */
 static const struct a64_sysop_name a64_sysop_names[] = {
-	{ "dc", "civac", (3U << 11) | (7U << 7) | (14U << 3) | 1U },
-	{ "dc", "cvac", (3U << 11) | (7U << 7) | (10U << 3) | 1U },
-	{ "dc", "cvau", (3U << 11) | (7U << 7) | (11U << 3) | 1U },
-	{ "dc", "zva", (3U << 11) | (7U << 7) | (4U << 3) | 1U },
-	{ "dc", "ivac", (7U << 7) | (6U << 3) | 1U },
-	{ "dc", "isw", (7U << 7) | (6U << 3) | 2U },
-	{ "dc", "csw", (7U << 7) | (10U << 3) | 2U },
-	{ "dc", "cisw", (7U << 7) | (14U << 3) | 2U },
-	{ "ic", "ivau", (3U << 11) | (7U << 7) | (5U << 3) | 1U },
-	{ "ic", "iallu", (7U << 7) | (5U << 3) },
-	{ "ic", "ialluis", (7U << 7) | (1U << 3) },
-	{ "tlbi", "vmalle1is", (8U << 7) | (3U << 3) },
-	{ "tlbi", "vae1is", (8U << 7) | (3U << 3) | 1U },
-	{ "tlbi", "aside1is", (8U << 7) | (3U << 3) | 2U },
-	{ "tlbi", "vaae1is", (8U << 7) | (3U << 3) | 3U },
-	{ "tlbi", "vale1is", (8U << 7) | (3U << 3) | 5U },
-	{ "tlbi", "vaale1is", (8U << 7) | (3U << 3) | 7U },
-	{ "tlbi", "vmalle1", (8U << 7) | (7U << 3) },
-	{ "tlbi", "vae1", (8U << 7) | (7U << 3) | 1U },
-	{ "tlbi", "aside1", (8U << 7) | (7U << 3) | 2U },
-	{ "tlbi", "vaae1", (8U << 7) | (7U << 3) | 3U },
-	{ "tlbi", "vale1", (8U << 7) | (7U << 3) | 5U },
-	{ "tlbi", "vaale1", (8U << 7) | (7U << 3) | 7U },
-	{ "tlbi", "ipas2e1is", (4U << 11) | (8U << 7) | 1U },
-	{ "tlbi", "ipas2le1is", (4U << 11) | (8U << 7) | 5U },
-	{ "tlbi", "alle2is", (4U << 11) | (8U << 7) | (3U << 3) },
-	{ "tlbi", "vae2is", (4U << 11) | (8U << 7) | (3U << 3) | 1U },
-	{ "tlbi", "alle1is", (4U << 11) | (8U << 7) | (3U << 3) | 4U },
-	{ "tlbi", "vale2is", (4U << 11) | (8U << 7) | (3U << 3) | 5U },
-	{ "tlbi", "vmalls12e1is", (4U << 11) | (8U << 7) | (3U << 3) | 6U },
-	{ "tlbi", "ipas2e1", (4U << 11) | (8U << 7) | (4U << 3) | 1U },
-	{ "tlbi", "ipas2le1", (4U << 11) | (8U << 7) | (4U << 3) | 5U },
-	{ "tlbi", "alle2", (4U << 11) | (8U << 7) | (7U << 3) },
-	{ "tlbi", "vae2", (4U << 11) | (8U << 7) | (7U << 3) | 1U },
-	{ "tlbi", "alle1", (4U << 11) | (8U << 7) | (7U << 3) | 4U },
-	{ "tlbi", "vale2", (4U << 11) | (8U << 7) | (7U << 3) | 5U },
-	{ "tlbi", "vmalls12e1", (4U << 11) | (8U << 7) | (7U << 3) | 6U },
-	{ "tlbi", "alle3is", (6U << 11) | (8U << 7) | (3U << 3) },
-	{ "tlbi", "vae3is", (6U << 11) | (8U << 7) | (3U << 3) | 1U },
-	{ "tlbi", "vale3is", (6U << 11) | (8U << 7) | (3U << 3) | 5U },
-	{ "tlbi", "alle3", (6U << 11) | (8U << 7) | (7U << 3) },
-	{ "tlbi", "vae3", (6U << 11) | (8U << 7) | (7U << 3) | 1U },
-	{ "tlbi", "vale3", (6U << 11) | (8U << 7) | (7U << 3) | 5U },
-	{ "at", "s1e1r", (7U << 7) | (8U << 3) },
-	{ "at", "s1e1w", (7U << 7) | (8U << 3) | 1U },
-	{ "at", "s1e0r", (7U << 7) | (8U << 3) | 2U },
-	{ "at", "s1e0w", (7U << 7) | (8U << 3) | 3U },
-	{ "at", "s1e2r", (4U << 11) | (7U << 7) | (8U << 3) },
-	{ "at", "s1e2w", (4U << 11) | (7U << 7) | (8U << 3) | 1U },
-	{ "at", "s12e1r", (4U << 11) | (7U << 7) | (8U << 3) | 4U },
-	{ "at", "s12e1w", (4U << 11) | (7U << 7) | (8U << 3) | 5U },
-	{ "at", "s12e0r", (4U << 11) | (7U << 7) | (8U << 3) | 6U },
-	{ "at", "s12e0w", (4U << 11) | (7U << 7) | (8U << 3) | 7U },
-	{ "at", "s1e3r", (6U << 11) | (7U << 7) | (8U << 3) },
-	{ "at", "s1e3w", (6U << 11) | (7U << 7) | (8U << 3) | 1U },
-	{ "psb", "csync", 17U },
-	{ "tsb", "csync", 18U },
-	{ "bti", "c", 34U },
-	{ "bti", "j", 36U },
-	{ "bti", "jc", 38U },
-	{ "prfm", "pldl1keep", 0U },
-	{ "prfm", "pldl1strm", 1U },
-	{ "prfm", "pldl2keep", 2U },
-	{ "prfm", "pldl2strm", 3U },
-	{ "prfm", "pldl3keep", 4U },
-	{ "prfm", "pldl3strm", 5U },
-	{ "prfm", "plil1keep", 8U },
-	{ "prfm", "plil1strm", 9U },
-	{ "prfm", "plil2keep", 10U },
-	{ "prfm", "plil2strm", 11U },
-	{ "prfm", "plil3keep", 12U },
-	{ "prfm", "plil3strm", 13U },
-	{ "prfm", "pstl1keep", 16U },
-	{ "prfm", "pstl1strm", 17U },
-	{ "prfm", "pstl2keep", 18U },
-	{ "prfm", "pstl2strm", 19U },
-	{ "prfm", "pstl3keep", 20U },
-	{ "prfm", "pstl3strm", 21U },
-	{ NULL, NULL, 0 }
+	{ "dc", "civac", (3U << 11) | (7U << 7) | (14U << 3) | 1U, 1 },
+	{ "dc", "cvac", (3U << 11) | (7U << 7) | (10U << 3) | 1U, 1 },
+	{ "dc", "cvau", (3U << 11) | (7U << 7) | (11U << 3) | 1U, 1 },
+	{ "dc", "zva", (3U << 11) | (7U << 7) | (4U << 3) | 1U, 1 },
+	{ "dc", "ivac", (7U << 7) | (6U << 3) | 1U, 1 },
+	{ "dc", "isw", (7U << 7) | (6U << 3) | 2U, 1 },
+	{ "dc", "csw", (7U << 7) | (10U << 3) | 2U, 1 },
+	{ "dc", "cisw", (7U << 7) | (14U << 3) | 2U, 1 },
+	{ "ic", "ivau", (3U << 11) | (7U << 7) | (5U << 3) | 1U, 1 },
+	{ "ic", "iallu", (7U << 7) | (5U << 3), 0 },
+	{ "ic", "ialluis", (7U << 7) | (1U << 3), 0 },
+	{ "tlbi", "vmalle1is", (8U << 7) | (3U << 3), 0 },
+	{ "tlbi", "vae1is", (8U << 7) | (3U << 3) | 1U, 1 },
+	{ "tlbi", "aside1is", (8U << 7) | (3U << 3) | 2U, 1 },
+	{ "tlbi", "vaae1is", (8U << 7) | (3U << 3) | 3U, 1 },
+	{ "tlbi", "vale1is", (8U << 7) | (3U << 3) | 5U, 1 },
+	{ "tlbi", "vaale1is", (8U << 7) | (3U << 3) | 7U, 1 },
+	{ "tlbi", "vmalle1", (8U << 7) | (7U << 3), 0 },
+	{ "tlbi", "vae1", (8U << 7) | (7U << 3) | 1U, 1 },
+	{ "tlbi", "aside1", (8U << 7) | (7U << 3) | 2U, 1 },
+	{ "tlbi", "vaae1", (8U << 7) | (7U << 3) | 3U, 1 },
+	{ "tlbi", "vale1", (8U << 7) | (7U << 3) | 5U, 1 },
+	{ "tlbi", "vaale1", (8U << 7) | (7U << 3) | 7U, 1 },
+	{ "tlbi", "ipas2e1is", (4U << 11) | (8U << 7) | 1U, 1 },
+	{ "tlbi", "ipas2le1is", (4U << 11) | (8U << 7) | 5U, 1 },
+	{ "tlbi", "alle2is", (4U << 11) | (8U << 7) | (3U << 3), 0 },
+	{ "tlbi", "vae2is", (4U << 11) | (8U << 7) | (3U << 3) | 1U, 1 },
+	{ "tlbi", "alle1is", (4U << 11) | (8U << 7) | (3U << 3) | 4U, 0 },
+	{ "tlbi", "vale2is", (4U << 11) | (8U << 7) | (3U << 3) | 5U, 1 },
+	{ "tlbi", "vmalls12e1is", (4U << 11) | (8U << 7) | (3U << 3) | 6U, 0 },
+	{ "tlbi", "ipas2e1", (4U << 11) | (8U << 7) | (4U << 3) | 1U, 1 },
+	{ "tlbi", "ipas2le1", (4U << 11) | (8U << 7) | (4U << 3) | 5U, 1 },
+	{ "tlbi", "alle2", (4U << 11) | (8U << 7) | (7U << 3), 0 },
+	{ "tlbi", "vae2", (4U << 11) | (8U << 7) | (7U << 3) | 1U, 1 },
+	{ "tlbi", "alle1", (4U << 11) | (8U << 7) | (7U << 3) | 4U, 0 },
+	{ "tlbi", "vale2", (4U << 11) | (8U << 7) | (7U << 3) | 5U, 1 },
+	{ "tlbi", "vmalls12e1", (4U << 11) | (8U << 7) | (7U << 3) | 6U, 0 },
+	{ "tlbi", "alle3is", (6U << 11) | (8U << 7) | (3U << 3), 0 },
+	{ "tlbi", "vae3is", (6U << 11) | (8U << 7) | (3U << 3) | 1U, 1 },
+	{ "tlbi", "vale3is", (6U << 11) | (8U << 7) | (3U << 3) | 5U, 1 },
+	{ "tlbi", "alle3", (6U << 11) | (8U << 7) | (7U << 3), 0 },
+	{ "tlbi", "vae3", (6U << 11) | (8U << 7) | (7U << 3) | 1U, 1 },
+	{ "tlbi", "vale3", (6U << 11) | (8U << 7) | (7U << 3) | 5U, 1 },
+	{ "at", "s1e1r", (7U << 7) | (8U << 3), 1 },
+	{ "at", "s1e1w", (7U << 7) | (8U << 3) | 1U, 1 },
+	{ "at", "s1e0r", (7U << 7) | (8U << 3) | 2U, 1 },
+	{ "at", "s1e0w", (7U << 7) | (8U << 3) | 3U, 1 },
+	{ "at", "s1e2r", (4U << 11) | (7U << 7) | (8U << 3), 1 },
+	{ "at", "s1e2w", (4U << 11) | (7U << 7) | (8U << 3) | 1U, 1 },
+	{ "at", "s12e1r", (4U << 11) | (7U << 7) | (8U << 3) | 4U, 1 },
+	{ "at", "s12e1w", (4U << 11) | (7U << 7) | (8U << 3) | 5U, 1 },
+	{ "at", "s12e0r", (4U << 11) | (7U << 7) | (8U << 3) | 6U, 1 },
+	{ "at", "s12e0w", (4U << 11) | (7U << 7) | (8U << 3) | 7U, 1 },
+	{ "at", "s1e3r", (6U << 11) | (7U << 7) | (8U << 3), 1 },
+	{ "at", "s1e3w", (6U << 11) | (7U << 7) | (8U << 3) | 1U, 1 },
+	{ "psb", "csync", 17U, 0 },
+	{ "tsb", "csync", 18U, 0 },
+	{ "bti", "c", 34U, 0 },
+	{ "bti", "j", 36U, 0 },
+	{ "bti", "jc", 38U, 0 },
+	{ "prfm", "pldl1keep", 0U, 0 },
+	{ "prfm", "pldl1strm", 1U, 0 },
+	{ "prfm", "pldl2keep", 2U, 0 },
+	{ "prfm", "pldl2strm", 3U, 0 },
+	{ "prfm", "pldl3keep", 4U, 0 },
+	{ "prfm", "pldl3strm", 5U, 0 },
+	{ "prfm", "plil1keep", 8U, 0 },
+	{ "prfm", "plil1strm", 9U, 0 },
+	{ "prfm", "plil2keep", 10U, 0 },
+	{ "prfm", "plil2strm", 11U, 0 },
+	{ "prfm", "plil3keep", 12U, 0 },
+	{ "prfm", "plil3strm", 13U, 0 },
+	{ "prfm", "pstl1keep", 16U, 0 },
+	{ "prfm", "pstl1strm", 17U, 0 },
+	{ "prfm", "pstl2keep", 18U, 0 },
+	{ "prfm", "pstl2strm", 19U, 0 },
+	{ "prfm", "pstl3keep", 20U, 0 },
+	{ "prfm", "pstl3strm", 21U, 0 },
+	{ NULL, NULL, 0, 0 }
 };
 
 /*
@@ -1992,17 +2002,15 @@ static int a64_resolve_alias(struct a64_asm_inst *inst, const char **message);
 static int a64_resolve_immediate_alias(struct a64_asm_inst *inst, const char **message);
 static void a64_resolve_unscaled_alias(struct a64_asm_inst *inst);
 static uint32_t a64_reloc_for(const struct a64_form *form, const struct a64_asm_operand *operand);
-static unsigned a64_hw_number(cg_reg reg);
 static int a64_parse_memory(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand);
 static int a64_parse_index_extension(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand, unsigned index_size);
 static int a64_parse_float(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand);
 static int a64_parse_modifier(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *expr);
 static int a64_parse_immediate(struct as_ctx *ctx, struct as_lexer *lex, struct as_expr *expr);
-static int a64_parse_shift_amount(struct as_ctx *ctx, struct as_lexer *lex, unsigned *amount);
 static int a64_is_general(cg_reg reg);
 static int a64_is_vector(cg_reg reg);
-static int a64_is_constant(const struct as_expr *expr);
 static int a64_is_difference(const struct as_expr *expr);
+static int a64_is_prefixed_number(const char *text, const char *end);
 static int a64_resolve_literal(struct as_ctx *ctx, struct a64_asm_inst *inst);
 static unsigned a64_form_size(const struct a64_form *form);
 static int a64_mnemonic_known(const char *mnemonic);
@@ -2018,6 +2026,7 @@ static int a64_put_immediate12(uint32_t *word, const struct a64_asm_operand *ope
 static int a64_put_memory_offset(uint32_t *word, unsigned field_kind, const struct a64_asm_operand *operand, unsigned scale_log2, const char **message);
 static int a64_fold_shifts(const struct a64_form *form, struct a64_asm_inst *inst, const char **message);
 static int a64_check_overlap(const struct a64_form *form, const struct a64_asm_inst *inst, const char **message);
+static int a64_check_operation_register(const struct a64_asm_inst *inst, const char **message);
 
 /*
  * Encodes one parsed instruction: 0 with the word and its fixup, or -1 with message set when no form takes the operands.
@@ -2073,6 +2082,17 @@ a64_encode(
 			form = &atomic;
 	}
 
+	/* The vector instructions have a table of their own; a mnemonic of both is refused only when neither takes it. */
+	if (form == NULL) {
+		status = a64_vec_encode(&work, &word, message);
+		if (status < 0)
+			return -1;
+		if (status == 0) {
+			out->word = word;
+			return 0;
+		}
+	}
+
 	/* No form takes the instruction. */
 	if (form == NULL) {
 		known = a64_mnemonic_known(work.mnemonic);
@@ -2090,6 +2110,11 @@ a64_encode(
 
 	/* Refuses the register overlaps the architecture leaves unpredictable. */
 	status = a64_check_overlap(form, &work, message);
+	if (status != 0)
+		return -1;
+
+	/* Refuses a cache or TLB operation whose register does not fit the operation. */
+	status = a64_check_operation_register(&work, message);
 	if (status != 0)
 		return -1;
 
@@ -2148,7 +2173,8 @@ a64_encode(
 }
 
 /*
- * Tells whether a floating-point constant, or an integer constant, is one of the immediates of FMOV: 1 with its 8 bits, or 0.
+ * Tells whether a floating-point constant, or an integer constant written in decimal, is one of the immediates of FMOV: 1 with
+ * its 8 bits, or 0.
  *
  * Procedure referenced: [ARMARM] VFPExpandImm: the 8 bits are the sign, an
  * exponent from -3 to 4 and the high 4 bits of the fraction, so the values
@@ -2179,6 +2205,10 @@ a64_float_immediate(
 			return 0;
 		high = (unsigned)(fraction >> 48);
 	} else {
+		/* An integer written with a prefix is refused: the other assemblers read it as the 8 bits, as another number or not at all. */
+		if (operand->prefixed)
+			return 0;
+
 		/* An integer is in the set when it is (16 + high) * 2^(exponent + 3) / 128, at most 31 in magnitude. */
 		value = operand->expr.value;
 		if (value == 0 || value < -31 || value > 31)
@@ -2374,8 +2404,17 @@ a64_parse_operand(
 		if (status == 1)
 			return 0;
 		operand->kind = A64_OPD_IMM;
+		operand->prefixed = a64_is_prefixed_number(token.text + 1, lex->text + lex->length);
 		status = a64_parse_immediate(ctx, lex, &operand->expr);
 		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* A '{' begins a list of vector registers. */
+	if (token.kind == AS_TOK_PUNCT && token.punct == '{') {
+		status = a64_vec_parse_operand(ctx, lex, operand);
+		if (status < 0)
 			return -1;
 		return 0;
 	}
@@ -2414,6 +2453,13 @@ a64_parse_operand(
 			operand->is_fp = entry->is_fp;
 			return 0;
 		}
+
+		/* A vector register with its arrangement. */
+		status = a64_vec_parse_operand(ctx, lex, operand);
+		if (status < 0)
+			return -1;
+		if (status == 1)
+			return 0;
 
 		/* A shift, whose amount follows. */
 		for (index = 0;
@@ -2485,8 +2531,10 @@ a64_parse_operand(
 		return -1;
 
 	/* A number written without the '#' is an immediate. */
-	if (operand->expr.modifier == 0 && a64_is_constant(&operand->expr))
+	if (operand->expr.modifier == 0 && a64_is_constant(&operand->expr)) {
 		operand->kind = A64_OPD_IMM;
+		operand->prefixed = a64_is_prefixed_number(token.text, lex->text + lex->length);
+	}
 
 	/* Succeeded: the target or the immediate is parsed. */
 	return 0;
@@ -2740,7 +2788,7 @@ a64_as_instruction(
 	if (status != 0)
 		return -1;
 
-	/* A branch or address target that is a plain number has nothing to be relative to in an object file. */
+	/* The assembler takes only a symbol as a branch or address target: a plain number is refused, not read as an offset. */
 	for (index = 0;
 	     index < inst.operand_count;
 	     index++) {
@@ -4525,6 +4573,11 @@ a64_reloc_for(
 				return ZC_R_AARCH64_ADD_ABS_LO12_NC;
 			return 0;
 		}
+
+		/* Only an add takes a part of an address or of a thread offset; adds, sub, subs, cmp and cmn refuse the modifier. */
+		different = strcmp(form->mnemonic, "add");
+		if (different != 0)
+			return 0;
 		if (modifier == A64_MOD_LO12)
 			return ZC_R_AARCH64_ADD_ABS_LO12_NC;
 		if (modifier == A64_MOD_TPREL_HI12)
@@ -4549,9 +4602,9 @@ a64_reloc_for(
 		return ZC_R_AARCH64_LDST128_ABS_LO12_NC;
 	}
 
-	/* The GOT entry and the initial-exec slot are 64-bit loads of a general register. */
+	/* The GOT entry and the initial-exec slot are 8 bytes: only ldr and str of an x register take them, not ldrsw and its kin. */
 	if (modifier == A64_MOD_GOT_LO12 || modifier == A64_MOD_GOTTPREL_LO12) {
-		if (form->operands[0] != A64F_X)
+		if (form->operands[0] != A64F_X || form->scale_log2 != 3)
 			return 0;
 		if (modifier == A64_MOD_GOT_LO12)
 			return ZC_R_AARCH64_LD64_GOT_LO12_NC;
@@ -4578,7 +4631,7 @@ a64_reloc_for(
 /*
  * Returns the hardware number of a register.
  */
-static unsigned
+unsigned
 a64_hw_number(
 	cg_reg reg)
 {
@@ -4603,8 +4656,8 @@ a64_hw_number(
  * Parses a memory operand in its five forms, after its opening bracket.
  *
  * [base], [base, #imm], [base, #imm]!, [base, :modifier:sym], [base, xm],
- * [base, xm, lsl|sxtx #n] and [base, wm, uxtw|sxtw {#n}] are inside the brackets; [base], #imm (post-index) has the
- * offset after the closing bracket.  A memory operand is always the last
+ * [base, xm, lsl|sxtx #n] and [base, wm, uxtw|sxtw {#n}] are inside the brackets; [base], #imm and [base], xm
+ * (post-index) have the offset after the closing bracket.  A memory operand is always the last
  * operand of an instruction, so a comma after the bracket can only start
  * the post-index offset.
  */
@@ -4675,6 +4728,7 @@ a64_parse_memory(
 			if (status != 0)
 				return -1;
 			has_offset = 1;
+			operand->offset_written = 1;
 		}
 	}
 
@@ -4699,11 +4753,30 @@ a64_parse_memory(
 	/* An offset after the bracket is a post-index. */
 	accepted = as_lex_accept(lex, ',');
 	if (accepted) {
-		if (operand->mem_mode != A64_MEM_OFFSET) {
+		if (operand->mem_mode != A64_MEM_OFFSET || has_offset) {
 			zc_error(as_diag(ctx), as_location(ctx), "a post-index offset follows a bare base register");
 			return -1;
 		}
-		(void)as_lex_accept(lex, '#');
+
+		/* A 64-bit register is the post-index of the loads and stores of structures. */
+		accepted = as_lex_accept(lex, '#');
+		if (!accepted) {
+			status = as_lex_peek(lex, &token);
+			if (status != 0)
+				return -1;
+			entry = NULL;
+			if (token.kind == AS_TOK_NAME && token.length < sizeof(name)) {
+				memcpy(name, token.text, token.length);
+				name[token.length] = '\0';
+				entry = a64_register_lookup(name, token.length);
+			}
+			if (entry != NULL && !entry->is_fp && entry->size == 8 && entry->reg != A64_SP) {
+				as_lex_next(lex, &token);
+				operand->mem_mode = A64_MEM_POST_REGISTER;
+				operand->index = entry->reg;
+				return 0;
+			}
+		}
 		status = as_parse_expr(ctx, lex, &operand->expr);
 		if (status != 0)
 			return -1;
@@ -5000,7 +5073,7 @@ a64_parse_immediate(
 /*
  * Parses the amount after a shift name: an optional '#' and a constant.
  */
-static int
+int
 a64_parse_shift_amount(
 	struct as_ctx *ctx,
 	struct as_lexer *lex,
@@ -5061,7 +5134,7 @@ a64_is_vector(
 /*
  * Tells whether an expression is a number, with no symbol and no modifier standing in for part of it.
  */
-static int
+int
 a64_is_constant(
 	const struct as_expr *expr)
 {
@@ -5074,6 +5147,29 @@ a64_is_constant(
 		return 0;
 
 	/* The expression is a number. */
+	return 1;
+}
+
+/*
+ * Tells whether the number that stands at text is written with a prefix (0x, 0b or a leading zero), behind blanks, signs
+ * and parentheses.
+ */
+static int
+a64_is_prefixed_number(
+	const char *text,
+	const char *end)
+{
+	/* Skips what may stand before the digits. */
+	while (text < end && (*text == ' ' || *text == '\t' || *text == '-' || *text == '+' || *text == '('))
+		text++;
+
+	/* A zero followed by a digit or a letter is a prefix; a zero alone is the number 0. */
+	if (end - text < 2 || text[0] != '0')
+		return 0;
+	if (!isalnum((unsigned char)text[1]))
+		return 0;
+
+	/* The number has a prefix. */
 	return 1;
 }
 
@@ -5580,6 +5676,56 @@ a64_fold_shifts(
 	}
 
 	/* Succeeded: the shifts are folded. */
+	return 0;
+}
+
+/*
+ * Refuses an operation of ic or tlbi written with a register it does not take, or without the register it needs.
+ *
+ * The register of such an operation is otherwise written as xzr without a word said, which names the address 0.
+ * dc and at have forms with a register only, so the table of forms refuses them without one.
+ *
+ * Values referenced: [ARMARM] the SYS aliases IC and TLBI: which of their operations take Xt.
+ */
+static int
+a64_check_operation_register(
+	const struct a64_asm_inst *inst,
+	const char **message)
+{
+	const struct a64_sysop_name *entry;
+	unsigned takes;
+	int different;
+
+	/* Only ic and tlbi have forms both with and without a register. */
+	different = strcmp(inst->mnemonic, "ic");
+	if (different != 0)
+		different = strcmp(inst->mnemonic, "tlbi");
+	if (different != 0)
+		return 0;
+	if (inst->operand_count == 0 || inst->op[0].kind != A64_OPD_SYSOP)
+		return 0;
+
+	/* The operation of the instruction, and whether a register was written after it. */
+	takes = inst->operand_count > 1;
+	for (entry = a64_sysop_names;
+	     entry->name != NULL;
+	     entry++) {
+		if (entry->value != inst->op[0].value)
+			continue;
+		different = strcmp(entry->mnemonic, inst->mnemonic);
+		if (different != 0)
+			continue;
+
+		if (entry->takes_register == takes)
+			break;
+		if (takes)
+			*message = "the operation takes no register";
+		else
+			*message = "the operation takes a register";
+		return -1;
+	}
+
+	/* Succeeded: the register is as the operation has it. */
 	return 0;
 }
 

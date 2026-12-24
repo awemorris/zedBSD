@@ -17,7 +17,8 @@
  * kerning.  The only shaping is a face's ligatures (text_ligature): a run
  * of characters its standard or required ligatures draw as one glyph (an
  * icon font's name of an icon), which the layout measures and the painting
- * draws by the glyph's number.
+ * draws by the glyph's number.  The layout, the painting and the caret take
+ * a text's glyphs from one walk over it (text_shape_next).
  *
  * A page declares the faces its @font-face rules name, each with the
  * family, weights, style and unicode-range of its rule, and the faces that
@@ -545,5 +546,39 @@ struct text_cluster {
 /* Grapheme clusters (grapheme.c). */
 int text_cluster_add(struct text_cluster *cluster, uint32_t code_point);
 size_t text_cluster_end(const uint16_t *text, size_t length, size_t offset);
+
+/*
+ * One glyph of a walk over a text (text_shape_next): what text_glyph takes
+ * for it (a character's code point or a ligature's glyph), the first
+ * character it draws, where in the text it starts and how many units it
+ * covers, and whether a grapheme cluster starts with it.
+ */
+struct text_shaped {
+	uint32_t code_point;
+	uint32_t character;
+	size_t offset;
+	size_t units;
+	int starts;
+};
+
+/*
+ * A walk over a range of a text, one glyph at a time (text_shape_begin): it
+ * is the caller's, on its stack, and holds the text, font and text system by
+ * their pointers.
+ */
+struct text_shape_walk {
+	struct text_system *system;
+	const struct text_font *font;
+	const uint16_t *text;
+	/* Where the next glyph starts and where the range ends, in units of the text. */
+	size_t position;
+	size_t end;
+	/* The walk over the range's grapheme clusters up to the next glyph. */
+	struct text_cluster cluster;
+};
+
+/* The glyphs of a text (shape.c). */
+void text_shape_begin(struct text_shape_walk *walk, struct text_system *system, const struct text_font *font, const uint16_t *text, size_t length, size_t start, size_t end, unsigned joins);
+int text_shape_next(struct text_shape_walk *walk, struct text_shaped *shaped);
 
 #endif

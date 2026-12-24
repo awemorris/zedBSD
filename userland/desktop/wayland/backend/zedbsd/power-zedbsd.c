@@ -15,9 +15,9 @@
  * or a member of wheel only (sessiond/session.c, power.c): a session of
  * another user is offered no action.  The request is one short line
  * written whole.  sessiond's answer (OK, FAIL wheel,
- * ERROR) comes back on the same descriptor as its answers to the other
- * requests, and the session (session-zedbsd.c) reads them all; a refusal
- * lets the action be asked again.
+ * ERROR busy, ERROR) comes back on the same descriptor as its answers to
+ * the other requests, and the session (session-zedbsd.c) reads them all; a
+ * refusal lets the action be asked again.
  *
  * A sleep: "POWER suspend" on either descriptor, any user's,
  * when the kernel says the machine can sleep (KERN_SYSTEM_POWER_FLAG_CAN_SLEEP);

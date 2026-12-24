@@ -173,6 +173,7 @@ KEILAND_SOURCES := \
 	userland/desktop/wayland/key-ask-view.c \
 	userland/desktop/wayland/key-ask-secret.c \
 	userland/desktop/wayland/key-ask-layout.c \
+	userland/desktop/wayland/key-ask-picture.c \
 	userland/desktop/wayland/key-ask-draw.c \
 	userland/desktop/wayland/text-wrap.c \
 	userland/desktop/wayland/typed-character.c \

@@ -652,6 +652,9 @@ void
 kwl_input_rotated(
 	struct kwl_server *server)
 {
+	/* The security key dialog holds nothing over the turning. */
+	kwl_key_view_refit();
+
 	/*
 	 * A drag and drop is given up first (a button let go below would drop
 	 * it where the old angle put it), then the pointer's grabs end, then
