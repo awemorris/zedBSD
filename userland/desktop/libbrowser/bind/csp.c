@@ -2856,10 +2856,13 @@ csp_message(
 		else if (action == BIND_CSP_FRAME)
 			what = "Framing";
 
-		/* A frame's URL is shown as its event shows it (with a slash after an origin). */
+		/* A URL is shown as its event shows it (a frame's with a slash after an origin), but a form's, which is told whole. */
 		wb_buffer_init(&shown);
-		if (action == BIND_CSP_FRAME) {
-			error = csp_frame_uri(check, 1, &shown);
+		if (action != BIND_CSP_FORM) {
+			if (action == BIND_CSP_FRAME)
+				error = csp_frame_uri(check, 1, &shown);
+			else
+				error = csp_form_uri(check, &shown);
 			if (error != 0) {
 				wb_buffer_release(&shown);
 				return error;
@@ -2897,7 +2900,7 @@ csp_message(
 	return 0;
 }
 
-/* Gives what the event's blockedURI says: inline, eval, the origin of a frame's URL, or the URL. */
+/* Gives what the event's blockedURI says: inline, eval, the origin of a frame's URL, or the URL as a report may show it. */
 static int
 csp_blocked_uri(
 	struct csp_check *check,
@@ -2923,14 +2926,8 @@ csp_blocked_uri(
 		return error;
 	}
 
-	/* A form's URL is shown without what it may carry that names its user. */
-	if (check->request->kind == BIND_CSP_FORM) {
-		error = csp_form_uri(check, out);
-		return error;
-	}
-
-	/* Anything else shows its URL, the one asked for when it was redirected. */
-	error = wb_buffer_append_string(out, check->request->asked != NULL ? check->request->asked : check->request->url);
+	/* Any other URL is shown without what it may carry that names its user. */
+	error = csp_form_uri(check, out);
 	if (error != 0)
 		return error;
 
@@ -2939,19 +2936,32 @@ csp_blocked_uri(
 }
 
 /*
- * Gives what a form's violation shows of its URL: a web URL without its
- * credentials and fragment, and only the scheme of any other (javascript:,
- * data:, mailto:).
+ * Gives what a form's violation, or one of another action that has a URL, shows of it (CSP 3 5.4): a web URL without
+ * its credentials and fragment, and only the scheme of any other (javascript:, data:, mailto:).  A redirected action
+ * shows the URL it asked for: the one reached may tell the page what another origin answered.
  */
 static int
 csp_form_uri(
 	struct csp_check *check,
 	struct wb_buffer *out)
 {
+	struct csp_check asked;
+	struct bind_csp_request request;
 	struct net_url shown;
 	char empty[1];
 	int web;
 	int error;
+
+	/* A redirected action's is the URL it asked for. */
+	if (check->request->asked != NULL) {
+		request = *check->request;
+		request.url = request.asked;
+		request.asked = NULL;
+		csp_check_open(&asked, check->window, &request);
+		error = csp_form_uri(&asked, out);
+		csp_check_close(&asked);
+		return error;
+	}
 
 	/* A URL that cannot be read shows nothing. */
 	error = csp_request_url(check);
