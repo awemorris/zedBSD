@@ -233,6 +233,11 @@ static void case_restart_beside_end(void);
 static void case_stop_beside_action(void);
 static void case_stop_beside_start_fails(void);
 static void case_end_mark_on_running(void);
+static void case_held_start_of_running(void);
+static void case_held_start_done(void);
+static void case_held_start_ended(void);
+static void case_held_start_after_action(void);
+static void case_held_stop_after_up(void);
 
 /* Reads the host's monotonic clock, which the control socket's own waits use. */
 static uint64_t
@@ -1760,6 +1765,128 @@ case_end_mark_on_running(
 	CHECK(getty->state == SERVICE_SKIPPED, "mark_running: the getty still held back");
 }
 
+/* A start of a service that ran already when the request came is refused as busy. */
+static void
+case_held_start_of_running(
+	void)
+{
+	struct service *up;
+	struct service *slow;
+	char expected[64];
+	int answered;
+
+	reset();
+	up = add_service("up", 0);
+	slow = add_service("slow", 1);
+	RUN((void)spawn_service(up), "held_running");
+	plan_request(1000U, "ZSV1 START up\n");
+	record_at = 5000U;
+	RUN((void)spawn_service(slow), "held_running");
+	RUN(handle_deferred_requests(), "held_running");
+	(void)snprintf(expected, sizeof(expected), "ZSV1 ERROR %d start-failed\n", EBUSY);
+	answered = answer_has(0, expected);
+	CHECK(answered, "held_running: busy");
+	CHECK(fork_count == 2, "held_running: no other process");
+}
+
+/* A held start of a service that came up meanwhile is answered as started. */
+static void
+case_held_start_done(
+	void)
+{
+	struct service *slow;
+	struct service *later;
+	int answered;
+
+	reset();
+	slow = add_service("slow", 1);
+	later = add_service("later", 0);
+	plan_request(1000U, "ZSV1 START slow\n");
+	plan_request(1000U, "ZSV1 START later\n");
+	record_at = 5000U;
+	RUN((void)spawn_service(slow), "held_done");
+
+	/* The boot goes on and starts the second one before the requests are carried out. */
+	RUN((void)spawn_service(later), "held_done");
+	RUN(handle_deferred_requests(), "held_done");
+	answered = answer_has(0, "ZSV1 OK started\n");
+	CHECK(answered, "held_done: the one that was starting");
+	answered = answer_has(1, "ZSV1 OK started\n");
+	CHECK(answered, "held_done: the one started after");
+	CHECK(fork_count == 2, "held_done: no other process");
+}
+
+/* A service that came up and has ended again is started by the held request. */
+static void
+case_held_start_ended(
+	void)
+{
+	struct service *slow;
+	struct service *later;
+	int answered;
+
+	reset();
+	slow = add_service("slow", 1);
+	later = add_service("later", 0);
+	plan_request(1000U, "ZSV1 START later\n");
+	record_at = 5000U;
+	RUN((void)spawn_service(slow), "held_ended");
+	RUN((void)spawn_service(later), "held_ended");
+	processes[1].ends_at = now_ms;
+	RUN(reap_children(), "held_ended");
+	RUN(handle_deferred_requests(), "held_ended");
+	answered = answer_has(0, "ZSV1 OK started\n");
+	CHECK(answered, "held_ended: started");
+	CHECK(fork_count == 3, "held_ended: a new process");
+	CHECK(later->state == SERVICE_RUNNING, "held_ended: running");
+	CHECK(later->pid == FIRST_PID + 2, "held_ended: the new one on record");
+}
+
+/* After a power-off was asked for, a held start is refused even if the service came up. */
+static void
+case_held_start_after_action(
+	void)
+{
+	struct service *slow;
+	struct service *later;
+	char expected[64];
+	int answered;
+
+	reset();
+	slow = add_service("slow", 1);
+	later = add_service("later", 0);
+	plan_request(1000U, "ZSV1 START later\n");
+	record_at = 5000U;
+	RUN((void)spawn_service(slow), "held_action");
+	RUN((void)spawn_service(later), "held_action");
+	action_requested = INIT_ACTION_POWEROFF;
+	RUN(handle_deferred_requests(), "held_action");
+	(void)snprintf(expected, sizeof(expected), "ZSV1 ERROR %d start-failed\n", ECANCELED);
+	answered = answer_has(0, expected);
+	CHECK(answered, "held_action: refused");
+	CHECK(fork_count == 2, "held_action: no other process");
+}
+
+/* A held stop of a service that came up meanwhile still stops it. */
+static void
+case_held_stop_after_up(
+	void)
+{
+	struct service *slow;
+	int answered;
+
+	reset();
+	slow = add_service("slow", 1);
+	plan_request(1000U, "ZSV1 STOP slow\n");
+	record_at = 5000U;
+	RUN((void)spawn_service(slow), "held_stop");
+	RUN(handle_deferred_requests(), "held_stop");
+	answered = answer_has(0, "ZSV1 OK stopped\n");
+	CHECK(answered, "held_stop: stopped");
+	CHECK(slow->state == SERVICE_STOPPED, "held_stop: stopped state");
+	CHECK(kill_count == 1, "held_stop: one signal");
+}
+
 /*
  * Runs every case and reports the verdict.
  */
@@ -1811,6 +1938,11 @@ main(
 	case_stop_beside_action();
 	case_stop_beside_start_fails();
 	case_end_mark_on_running();
+	case_held_start_of_running();
+	case_held_start_done();
+	case_held_start_ended();
+	case_held_start_after_action();
+	case_held_stop_after_up();
 	reset();
 
 	/* Reports the failed checks. */

@@ -201,7 +201,10 @@ While PID 1 waits for a service (a oneshot to end, a readiness record, the end
 of a service whose readiness failed, or the pause before a restart) it answers
 `LIST`, `SHOW`, `RELOAD`, `HALT`, `POWEROFF` and `REBOOT`; it holds up to eight
 other requests until the wait is over and refuses more with `EBUSY`
-(`service-starting`). Once a halt, power-off or reboot was asked for, it takes
+(`service-starting`). A held `START` of a service that has come up since the
+request was held, and still runs, is answered `OK started`; a `START` of a
+service that was running already is refused as before (`EBUSY`,
+`start-failed`). Once a halt, power-off or reboot was asked for, it takes
 no more connections.
 Response lines are at most 512 bytes and the response ends exactly once with
 `ZSV1 END`:

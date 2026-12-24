@@ -120,6 +120,18 @@ mutate M29 's/if \(service->pid != 0\)\n\t\t\tcontinue;\n\t\tsettle_ended_servic
 mutate M30 's/(services\[index\]\.end_success = success;\n)/$1\t\tsettle_ended_service(&services[index], success);\n/'
 # M31: the ends left by a stop are never decided.
 mutate M31 's/settle_ended_service\(service, service->end_success\);/(void)0;/'
+# M32: a service that comes up is not counted.
+mutate M32 's/service->starts\+\+;//'
+# M33: the count at the time of a held request is not kept.
+mutate M33 's/\.starts = service_starts\(request\.service\);/.starts = service_starts(request.service) * 0U;/'
+# M34: a held start of a service that no longer runs is answered as started.
+mutate M34 's/if \(service->state != SERVICE_RUNNING\)\n\t\treturn 0;/if (0)\n\t\treturn 0;/'
+# M35: a held start is answered as started after a system action was asked for.
+mutate M35 's/(every start is refused\. \*\/\n\tif \()action_requested != 0/${1}0/'
+# M36: a held stop is answered as a start that is done.
+mutate M36 's/if \(deferred->request\.command != ZSV1_COMMAND_START\)/if (0)/'
+# M37: the service is counted when its process is made, not when it comes up.
+mutate M37 's/service->starts\+\+;//; s/(service->started_once = 1;\n)/$1\tservice->starts++;\n/'
 
 # G1: kill reaches the real call.
 gate_mutate G1 's/#define kill test_kill\n/#define kill(pid, number) ((void)test_kill, kill(pid, number))\n/'

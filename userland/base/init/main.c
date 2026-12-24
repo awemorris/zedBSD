@@ -180,6 +180,11 @@ struct service {
 	int end_undecided;
 	/* Whether the process that ended in that way exited with success. */
 	int end_success;
+	/*
+	 * How often the service came up since init started.  A held START
+	 * compares it with its value when the request came.
+	 */
+	unsigned starts;
 };
 
 static struct service services[SERVICE_MAX];
@@ -221,6 +226,8 @@ static int control_listener = -1;
 struct deferred_request {
 	int client;
 	struct zsv1_request request;
+	/* How often the named service had come up when the request was held. */
+	unsigned starts;
 };
 
 static struct deferred_request deferred_requests[DEFERRED_MAX];
@@ -295,6 +302,8 @@ static int wait_for_child(pid_t child, int *status, unsigned milliseconds);
 static void end_unready_service(struct service *service);
 static void serve_while_waiting(void);
 static void handle_deferred_requests(void);
+static unsigned service_starts(const char *name);
+static int start_already_done(const struct deferred_request *deferred);
 static int wait_for_notification(struct service *service, int descriptor);
 static uint64_t monotonic_milliseconds(void);
 static int valid_failure_record(const char *record);
@@ -1522,6 +1531,7 @@ spawn_service(
 	/* Handles the service condition. */
 	if (service->type != SERVICE_ONESHOT) {
 		service->state = SERVICE_RUNNING;
+		service->starts++;
 		printf("init: started %s pid %ld\n", service->name,
 		       (long)child);
 		timeline_record("running", service->name);
@@ -1727,6 +1737,7 @@ serve_while_waiting(
 			if (deferred_count < DEFERRED_MAX) {
 				deferred_requests[deferred_count].client = client;
 				deferred_requests[deferred_count].request = request;
+				deferred_requests[deferred_count].starts = service_starts(request.service);
 				deferred_count++;
 			} else {
 				(void)zsv1_server_send_error_end_fd(client, EBUSY, "service-starting");
@@ -1744,6 +1755,7 @@ handle_deferred_requests(
 	void)
 {
 	struct deferred_request deferred;
+	int done;
 
 	/* Takes the oldest each time: carrying one out can hold new ones behind it. */
 	while (deferred_count > 0) {
@@ -1751,9 +1763,67 @@ handle_deferred_requests(
 		deferred_count--;
 		memmove(&deferred_requests[0], &deferred_requests[1],
 			deferred_count * sizeof(deferred_requests[0]));
-		dispatch_request(deferred.client, &deferred.request);
+
+		/* A start held while the service came up has what it asked for. */
+		done = start_already_done(&deferred);
+		if (done)
+			(void)zsv1_server_send_ok_end_fd(deferred.client, "started");
+		else
+			dispatch_request(deferred.client, &deferred.request);
 		close(deferred.client);
 	}
+}
+
+/* Tells how often the named service has come up; 0 when there is none by that name. */
+static unsigned
+service_starts(
+	const char *name)
+{
+	struct service *service;
+
+	/* A request can name a service that is not loaded. */
+	service = find_service(name);
+	if (service == NULL)
+		return 0;
+
+	/* Succeeded: the service's count. */
+	return service->starts;
+}
+
+/*
+ * Says whether a held START has been carried out already: the service came up
+ * after the request was held (the boot or a restart started it) and still
+ * runs.  Nothing counts once a halt, power-off or reboot was asked for.
+ */
+static int
+start_already_done(
+	const struct deferred_request *deferred)
+{
+	struct service *service;
+
+	/* Only a start can have been carried out by another one. */
+	if (deferred->request.command != ZSV1_COMMAND_START)
+		return 0;
+
+	/* After a system action every start is refused. */
+	if (action_requested != 0)
+		return 0;
+
+	/* An unknown name is answered by the dispatch. */
+	service = find_service(deferred->request.service);
+	if (service == NULL)
+		return 0;
+
+	/* One that does not run now is started as asked. */
+	if (service->state != SERVICE_RUNNING)
+		return 0;
+
+	/* One that has not come up since ran already when the request came: it is busy. */
+	if (service->starts == deferred->starts)
+		return 0;
+
+	/* Succeeded: the service is up, as the request asked. */
+	return 1;
 }
 
 /*
