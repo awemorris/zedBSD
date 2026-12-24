@@ -465,13 +465,13 @@ test_lines(
 	/* One line: as before. */
 	test_reset(1, 0U);
 	snprintf(greeter_message, sizeof(greeter_message), "%s", "Wrong password. Try again.");
-	greeter_message_break(&test_server, &lines);
+	greeter_message_break(&test_server, &lines, greeter_card_width(&test_server) - 32);
 	test_check(lines.count == 1U && lines.length[0] == strlen(greeter_message), "lines: one text is one line");
 	greeter_layout(&test_server, &plain);
 
 	/* A failure: what happened, then what to do, wrapped to the card (two more lines at 7 pixels a byte). */
 	snprintf(greeter_message, sizeof(greeter_message), "%s", test_off);
-	greeter_message_break(&test_server, &lines);
+	greeter_message_break(&test_server, &lines, greeter_card_width(&test_server) - 32);
 	test_check(lines.count == 3U, "lines: the failure takes three lines");
 	test_check(lines.start[0] == 0U && lines.length[0] == strlen("The computer could not be turned off."), "lines: the first line is what happened");
 	fits = 1;
@@ -486,13 +486,13 @@ test_lines(
 
 	/* A first text too long for one line is wrapped too, and the second starts after it. */
 	snprintf(greeter_message, sizeof(greeter_message), "%s\n%s", "The computer could not be turned off and it is still running.", "Short.");
-	greeter_message_break(&test_server, &lines);
+	greeter_message_break(&test_server, &lines, greeter_card_width(&test_server) - 32);
 	test_check(lines.count == 3U && lines.length[0] * 7U <= 348U, "lines: a long first text takes two lines");
 	test_check(lines.length[2] == strlen("Short.") && strncmp(greeter_message + lines.start[2], "Short.", 6U) == 0, "lines: the second text follows them");
 
 	/* Nothing is shown while an answer is awaited. */
 	greeter_waiting = 1U;
-	greeter_message_break(&test_server, &lines);
+	greeter_message_break(&test_server, &lines, greeter_card_width(&test_server) - 32);
 	test_check(lines.count == 0U, "lines: none while an answer is awaited");
 }
 
