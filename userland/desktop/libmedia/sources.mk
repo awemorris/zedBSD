@@ -33,6 +33,7 @@ LIBMEDIA_SOURCES := $(LIBMEDIA_OS_SOURCES) userland/desktop/libmedia/engine.c us
 	userland/desktop/libmedia/h264sw-transform.c userland/desktop/libmedia/h264sw-intra.c \
 	userland/desktop/libmedia/h264sw-mvpred.c userland/desktop/libmedia/h264sw-direct.c \
 	userland/desktop/libmedia/h264sw-interp.c userland/desktop/libmedia/h264sw-weight.c \
+	userland/desktop/libmedia/h264sw-dsp.c \
 	userland/desktop/libmedia/h264sw-recon.c userland/desktop/libmedia/h264sw-recon-prepare.c \
 	userland/desktop/libmedia/h264sw-recon-samples.c userland/desktop/libmedia/h264sw-deblock.c \
 	userland/desktop/libmedia/h264sw-decoder.c userland/desktop/libmedia/h264sw-backend.c \
