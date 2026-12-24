@@ -614,7 +614,7 @@ string_ends_with(
 	if (status != 0)
 		return status;
 	if (regexp) {
-		status = vm_throw_type_error(realm, "First argument to String.prototype.endsWith must not be a regular expression");
+		status = vm_throw_type_error(realm, "String.prototype.endsWith searches for text, and cannot be given a regular expression");
 		return status;
 	}
 
@@ -659,7 +659,7 @@ string_includes(
 	if (status != 0)
 		return status;
 	if (regexp) {
-		status = vm_throw_type_error(realm, "First argument to String.prototype.includes must not be a regular expression");
+		status = vm_throw_type_error(realm, "String.prototype.includes searches for text, and cannot be given a regular expression");
 		return status;
 	}
 
@@ -855,7 +855,7 @@ string_normalize(
 
 	/* Any other form is refused. */
 	if (!known) {
-		status = vm_throw_range_error(realm, "The normalization form should be one of NFC, NFD, NFKC, NFKD");
+		status = vm_throw_range_error(realm, "normalize() knows the forms NFC, NFD, NFKC and NFKD, and was given another");
 		return status;
 	}
 
@@ -1017,7 +1017,7 @@ string_starts_with(
 	if (status != 0)
 		return status;
 	if (regexp) {
-		status = vm_throw_type_error(realm, "First argument to String.prototype.startsWith must not be a regular expression");
+		status = vm_throw_type_error(realm, "String.prototype.startsWith searches for text, and cannot be given a regular expression");
 		return status;
 	}
 
@@ -1319,7 +1319,7 @@ string_this_value(
 	}
 
 	/* Anything else. */
-	status = vm_throw_type_error(realm, "String.prototype.toString requires that 'this' be a String");
+	status = vm_throw_type_error(realm, "String.prototype.toString works only on a string, and 'this' is not one");
 	return status;
 }
 
@@ -2376,7 +2376,7 @@ string_require_global(
 			global = 1;
 	}
 	if (!global) {
-		snprintf(message, sizeof(message), "String.prototype.%s called with a non-global RegExp argument", method);
+		snprintf(message, sizeof(message), "String.prototype.%s needs a global RegExp, and this one has no g flag", method);
 		status = vm_throw_type_error(realm, message);
 		return status;
 	}

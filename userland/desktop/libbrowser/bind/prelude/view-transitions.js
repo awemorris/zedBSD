@@ -129,7 +129,7 @@
         skip(t, new DOMException('Skipped view transition due to document being hidden.', 'InvalidStateError'));
         return t;
       }
-      if (current) skip(current, new DOMException('Old view transition aborted by new view transition.', 'AbortError'));
+      if (current) skip(current, new DOMException('a newer view transition took the place of this one', 'AbortError'));
       current = t;
       native.viewTransitionActive(1, Array.from(t._types));
       // A document in a frame keeps showing its old painting until the update callback is done.
@@ -154,7 +154,7 @@
           callUpdate(t);
           // An update callback that has not settled in four seconds skips the transition.
           SET_TIMEOUT(function () {
-            if (t._phase !== 'done' && t._updateDone === undefined) skip(t, new DOMException('Transition was aborted because of timeout in DOM update.', 'TimeoutError'));
+            if (t._phase !== 'done' && t._updateDone === undefined) skip(t, new DOMException('the view transition timed out while the DOM was being updated', 'TimeoutError'));
           }, 4000);
           PROMISE_THEN(t._done.promise, function () { if (fired && waiting) REQUEST_ANIMATION_FRAME(function () { activate(t); }); }, function (e) { skip(t, e); });
         }, 0);

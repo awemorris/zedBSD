@@ -1081,7 +1081,7 @@ svg_length_write(
 		factor = 0;
 		error = svg_length_factor(realm, state, unit, &factor);
 		if (error == ENOTSUP)
-			error = bind_throw_dom(realm, "NotSupportedError", "Could not resolve relative length.");
+			error = bind_throw_dom(realm, "NotSupportedError", "A relative length has nothing to be measured against here.");
 		if (error == 0)
 			number = svg_length_in_unit(number, factor);
 	}

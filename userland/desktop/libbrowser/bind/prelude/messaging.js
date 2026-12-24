@@ -8,26 +8,51 @@
   // A port's state is a record in a private field of the port, which a page can neither read nor write; stateOf gives the record
   // of a port (and throws for what is not a port), isPort tells a port from anything else without running the page's code.
   var stateOf, isPort;
+  // Set by a worker's close(): the messages that wait are not delivered any more.
+  var halted = false;
   // A port's messages wait in its queue until the port is started (start(), or an onmessage handler set), then
   // each is a task of its own.
   function portFlush(port) {
     var s = stateOf(port);
-    if (s.pending || !s.started || s.queue.length === 0) return;
+    if (halted || s.pending || !s.started || s.queue.length === 0) return;
     s.pending = true;
     SET_TIMEOUT(function () {
       var item, ev, left = s.queue.length;
       s.pending = false;
       // The messages that wait now are this task's; one posted meanwhile is left to the next task, so that a handler posting
       // again lets the timers and the rendering run in between.
-      while (s.open && s.queue.length !== 0 && left-- > 0) {
+      while (!halted && s.open && s.queue.length !== 0 && left-- > 0) {
         item = s.queue.shift();
-        // A message that could not be written or read only takes its place in the order.
-        if (item.failed) continue;
+        // A note of the embedder's about the other end (a worker that ended or failed): only a port that has a sink of its own hears it.
+        if (item.note) {
+          if (s.sink !== null) s.sink.note(item.note);
+          continue;
+        }
+        // A message that could not be written or read only takes its place in the order, told to a sink as an error.
+        if (item.failed) {
+          if (s.sink !== null) s.sink.failed();
+          continue;
+        }
+        // A port that stands for a worker's end hands the message to its sink rather than firing at itself (the sink throws nothing).
+        if (s.sink !== null) {
+          s.sink.message(item.data, item.ports);
+          continue;
+        }
         ev = new MessageEvent('message', { __proto__: null, data: item.data, ports: item.ports });
         EVENT_TARGET_DISPATCH(port, ev);
       }
       portFlush(port);
     }, 0);
+  }
+  // The port that stands for an end of a pair that crosses agents, made and claimed here.
+  function portAdopt(id) {
+    var p = new MessagePort(KEY), s = stateOf(p), next;
+    // An end this heap already stands for is not claimed again, and a claim that fails leaves the port closed without a number.
+    next = MAP_HAS(remotePorts, id) ? 0 : native.portClaim(id);
+    if (!next) { s.open = false; return p; }
+    s.id = id; s.next = next;
+    MAP_SET(remotePorts, id, p);
+    return p;
   }
   function portStart(port) {
     var s = stateOf(port);
@@ -106,10 +131,11 @@
       // peer: the other port of the pair (null once it crosses agents); id: the number of the end this port is, once it crosses agents
       // (0: its pair is in this heap); neutered: whether it was transferred; next: the number of the next message of the end to put in
       // the queue; early: the messages that arrived before it (number -> message); handler: the onmessage handler, { f: the function,
-      // t: native.incumbent() of the script that set it, l: whether the listener is put }.
+      // t: native.incumbent() of the script that set it, l: whether the listener is put }; sink: what a hidden port of a worker
+      // hands its messages to, { message(data, ports), failed(), note(what) }, or null for a port of the page's.
       this.#state = {
         peer: null, open: true, started: false, pending: false, queue: [], id: 0, neutered: false,
-        next: 1, early: null, handler: null, onmessageerror: null
+        next: 1, early: null, handler: null, onmessageerror: null, sink: null
       };
     }
     get onmessage() { var h = this.#state.handler; return h ? h.f : null; }
@@ -151,18 +177,11 @@
       return stateOf(x).neutered ? 2 : 1;
     },
     carry: function (p) { return portExport(p); },
-    adopt: function (id) {
-      var p = new MessagePort(KEY), s = stateOf(p), next;
-      // An end this heap already stands for is not claimed again, and a claim that fails leaves the port closed without a number.
-      next = MAP_HAS(remotePorts, id) ? 0 : native.portClaim(id);
-      if (!next) { s.open = false; return p; }
-      s.id = id; s.next = next;
-      MAP_SET(remotePorts, id, p);
-      return p;
-    },
+    adopt: function (id) { return portAdopt(id); },
     // A message of the end under its number: the messages are put in the queue in the order of their numbers, whichever way they came.
-    receive: function (id, seq, data, ports, failed) {
-      var port = MAP_GET(remotePorts, id), item = { seq: seq, data: data, ports: ports || [], failed: failed === true, own: true }, s;
+    // note is 0 for a message, or what a tape of the embedder's note says (1: the other end's worker ended, 2: it failed).
+    receive: function (id, seq, data, ports, failed, note = 0) {
+      var port = MAP_GET(remotePorts, id), item = { seq: seq, data: data, ports: ports || [], failed: failed === true, own: true, note: note }, s;
       if (!port) { dropItem(item); return; }
       s = stateOf(port);
       if (!s.open || seq < s.next) { dropItem(item); return; }

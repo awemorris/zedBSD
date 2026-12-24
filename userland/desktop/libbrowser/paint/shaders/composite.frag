@@ -12,9 +12,10 @@
 // by the opacity and by the rounded corners of the item's own shape.  The result is
 // premultiplied, cut by the fractional edges of the clip's
 // rectangle and by the rounded corners of the clip around it as the main pipeline's items are (the same steps).  The
-// block's functions are indexed at run time (memory is, a push constant is not),
-// and there is no early return: an optimizer turns one into a break out of a
-// switch, which some GPUs' compilers do not take.
+// block's eight functions have a step each (no loop and no index known only at
+// run time, which cost more registers than some GPUs have), and there is no
+// early return: an optimizer turns one into a break out of a switch, which some
+// GPUs' compilers do not take.
 // Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 #version 450
 
@@ -102,19 +103,19 @@ float rounded(vec2 pixel)
 	return share;
 }
 
-// The share of a pixel the rounded clip's corners leave of the share edge that the
-// clip's rectangle covers by its overlap, as the CPU renderer measures it: the least
-// of the two counts once, as a factor of edge.
-float rounded_within(vec2 pixel, float edge)
+// One filter function on a color without the alpha multiplied in: a row of the
+// matrix with its offset for each of red, green and blue, each result cut to 0
+// to 1, and the alpha times the function's factor.
+vec4 apply(vec4 held, vec4 red, vec4 green, vec4 blue, float factor)
 {
-	float share = rounded(pixel);
-	if (edge > 0.0)
-		share = share < edge ? share / edge : 1.0;
-	return share;
+	return vec4(clamp(vec3(dot(red.xyz, held.rgb) + red.w, dot(green.xyz, held.rgb) + green.w, dot(blue.xyz, held.rgb) + blue.w), 0.0, 1.0), held.a * factor);
 }
 
 void main()
 {
+	// The rounded clip's share is taken first, while the registers are free.
+	vec2 pixel = floor(pixel_position);
+	float share = rounded(pixel);
 	vec4 texel = texture(layer, layer_position);
 	float mode = frame.size.z;
 	float opacity = frame.size.w;
@@ -134,18 +135,25 @@ void main()
 		// The filter functions, on the colors without the alpha multiplied in.
 		float alpha = texel.a;
 		vec3 rgb = texel.rgb / max(alpha, 0.0001);
-		int count = int(frame.extra.x);
-		for (int index = 0; index < count; index++) {
-			vec4 row_red = functions.values[4 * index];
-			vec4 row_green = functions.values[4 * index + 1];
-			vec4 row_blue = functions.values[4 * index + 2];
-			vec4 factor = functions.values[4 * index + 3];
-			vec3 mixed = vec3(dot(row_red.xyz, rgb) + row_red.w,
-			    dot(row_green.xyz, rgb) + row_green.w,
-			    dot(row_blue.xyz, rgb) + row_blue.w);
-			rgb = clamp(mixed, 0.0, 1.0);
-			alpha = alpha * factor.x;
-		}
+		vec4 held = vec4(rgb, alpha);
+		if (frame.extra.x > 0.5)
+			held = apply(held, functions.values[0], functions.values[1], functions.values[2], functions.values[3].x);
+		if (frame.extra.x > 1.5)
+			held = apply(held, functions.values[4], functions.values[5], functions.values[6], functions.values[7].x);
+		if (frame.extra.x > 2.5)
+			held = apply(held, functions.values[8], functions.values[9], functions.values[10], functions.values[11].x);
+		if (frame.extra.x > 3.5)
+			held = apply(held, functions.values[12], functions.values[13], functions.values[14], functions.values[15].x);
+		if (frame.extra.x > 4.5)
+			held = apply(held, functions.values[16], functions.values[17], functions.values[18], functions.values[19].x);
+		if (frame.extra.x > 5.5)
+			held = apply(held, functions.values[20], functions.values[21], functions.values[22], functions.values[23].x);
+		if (frame.extra.x > 6.5)
+			held = apply(held, functions.values[24], functions.values[25], functions.values[26], functions.values[27].x);
+		if (frame.extra.x > 7.5)
+			held = apply(held, functions.values[28], functions.values[29], functions.values[30], functions.values[31].x);
+		rgb = held.rgb;
+		alpha = held.a;
 		alpha = alpha * opacity;
 		result = vec4(rgb * alpha, alpha);
 	} else {
@@ -154,11 +162,11 @@ void main()
 	}
 
 	// The clip's rectangle cuts the pixel by its overlap (none given for a backdrop).
-	vec2 pixel = floor(pixel_position);
 	float edge = 1.0;
 	if (frame.edges.z > frame.edges.x) {
 		vec2 overlap = clamp(min(frame.edges.zw, pixel + 1.0) - max(frame.edges.xy, pixel), 0.0, 1.0);
 		edge = overlap.x * overlap.y;
 	}
-	color = result * edge * rounded_within(pixel, edge);
+	// The rounded clip's corners leave their share of what the rectangle covers, as the CPU renderer measures it: the least of the two counts once, as a factor of edge.
+	color = result * edge * (edge > 0.0 ? (share < edge ? share / edge : 1.0) : share);
 }

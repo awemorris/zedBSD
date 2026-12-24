@@ -160,12 +160,28 @@ function gets its own copy of the set, or none when `-fzcc-opt-range`
 excludes it. The inliner follows the caller's set and the back ends read the
 set of the function they compile. `-O2` adds `short-branch` (the two-byte forms
 of x86_64 jumps, chosen by the assembler, which always uses them for `.s` and
-`.S` files) and `push-saves` (x86_64 saves of the preserved registers by push
-and pop, at the places the moves used); `-Os` adds these, `size-inline`
-(smaller inlining limits) and `no-function-align` (functions not padded to
-16 bytes). `-O1` runs none of them.
+`.S` files), `push-saves` (x86_64 saves of the preserved registers by push
+and pop, at the places the moves used) and `slot-share` (below); `-Os` adds
+these, `size-inline` (smaller inlining limits) and `no-function-align`
+(functions not padded to 16 bytes). `-O1` runs none of them.
 `userland/base/cc/tests/opt-bisect.sh` uses the range and the single passes to
 find the file, function and pass that changes a program's behaviour.
+
+`slot-share` lets the frame slots of different C scopes take the same bytes.
+The front end records a tree of scopes in each function: a compound statement,
+a `for` statement with a declaration, a statement expression, the initializer
+of a declaration, and the full expression of an expression statement or of the
+first and third clauses of a `for` open one, and each slot and each call names
+the scope it belongs to. The left operand of a comma and the operand of a cast
+to void open none, because their temporaries live to the end of the full
+expression (C11 6.2.4p8). `ir_frame_place` puts the slots of a scope above the
+end of its parent's, so only scopes that are not inside each other share; the
+code generators and the interpreter place frames with that one function. A
+function that calls `setjmp` or a function like it has no scopes, outlining an
+OpenMP region drops them, and the inliner gives each copy of a callee slots of
+its own in scopes below the scope of the call, dropping after each function the
+scopes no slot and no call names. A pass after the front end must therefore
+never move a store into a slot out of the slot's scope.
 
 Where the code may only use the general registers (`-mgeneral-regs-only`, and
 riscv64 `-mabi=lp64`), `ir_opt_run` does one more thing after the passes, at
@@ -445,6 +461,12 @@ itself, for the program and for every shared object:
   without one is refused; so a process lets the call that releases the object
   return before it unmaps its own view, or a sleeper in another process may be
   left asleep.
+- A waiter of a private condition remembers a value that is new in the process
+  each time, so it is not held by the next condition at the same address; a
+  shared condition counts its signals and keeps that gap. A waiter of a
+  condition or a semaphore that is cancelled, or leaves a semaphore without a
+  count, hands the wake to the next one. Only a barrier's destroy waits, for the
+  threads still on their way out of the wait.
 
 **Unloading.** The run-time loader decides what to unload by what can still
 reach an object, not by counting references:

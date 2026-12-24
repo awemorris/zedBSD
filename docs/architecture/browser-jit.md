@@ -183,6 +183,43 @@ four fixed values in machine registers that the called C functions preserve:
 Everything else is a temporary that lives inside one instruction. None of the
 four is a cell of the heap.
 
+Each machine's file of the macro assembler chooses the registers. The x86_64
+one writes for two calling conventions, which share the fixed registers
+(`rbx`, `r12`, `r13`, `r14`, all kept by a called function) and `T0` to `T2`:
+
+| | System V | Microsoft x64 |
+|---|---|---|
+| `T0` (`RET`), `T1`, `T2` | `rax`, `rcx`, `rdx` | the same |
+| `T3`, `T4`, `T5` | `rsi`, `rdi`, `r8` | `r8`, `r9`, `r10` |
+| `F0` to `F3` | `xmm0` to `xmm3` | the same |
+| The assembler's own | `r9`, `r10`, `r11`, `xmm15` | `r11`, `xmm5` |
+| Arguments of a call | `rdi`, `rsi`, `rdx`, `rcx` | `rcx`, `rdx`, `r8`, `r9` |
+| Never touched | `r15` | `rsi`, `rdi`, `r15`, `xmm6` to `xmm15` |
+
+The native frame, from the stack pointer upwards, holds two scratch slots of
+8 bytes and then the locals a unit has taken. In the Microsoft convention the
+32 bytes every called function may write (its shadow space) lie below them:
+
+| From `rsp` | System V | Microsoft x64 |
+|---|---|---|
+| Shadow space | none | 0 to 31 |
+| Scratch slots 0 and 1 | 0, 8 | 32, 40 |
+| Local `i` | 16 + 8 `i` | 48 + 8 `i` |
+
+A fifth argument of a call in the Microsoft convention would lie where scratch
+slot 0 is, so a call takes at most four.
+
+Windows unwinds the stack through a unit by the shape of its code, which gives
+the Microsoft convention two rules:
+
+- The entry sets `rbp` after its pushes and after the `sub` that takes the
+  frame (the System V entry does it right after the push of `rbp`). `rbp` then
+  gives the whole frame back wherever the locals have moved `rsp` to.
+- The body of a unit holds no `jmp` with a 32-bit displacement that leaves the
+  unit, and no `jmp` to a register with a REX.W prefix: the unwinder reads
+  both as the end of an exit. Code leaves a unit by a call, or by `jmp rax`
+  without that prefix.
+
 ### The dispatcher
 
 `vm_jit_run` decides, at the top of the interpreter loop, whether the current
@@ -251,8 +288,9 @@ names that convention there and is empty in every other build.
 - The mark goes on the declaration, the definition and the table or union
   member that holds the function. The compiler then refuses a function
   without it, but only in an assignment; a cast hides the mistake. A
-  function's address therefore becomes a number in one place,
-  `vm_jit_bl_callee`, after an assignment to the member of its type.
+  function's address therefore becomes a number in one place of the
+  compilers, `vm_jit_bl_callee`, and one of the assembler's self-test,
+  `check_address`, after an assignment to the member of its type.
 
 ### Calls and returns
 
@@ -487,10 +525,10 @@ NaN.
 2. `vm/code.c`: its row in `vm_opcodes[]` and any check of its operands.
 3. `js/compile.c`: emit it.
 4. `vm/interpreter.c`: `interpreter_step`; its function, marked
-   `VM_JIT_ABI`, in `interpreter_ops[]` (a unit using an opcode with neither a function nor a
-   template is not compiled, and a template's cold path needs the function);
-   and `interpreter_loop` if it gets a quick case there, which must agree
-   with the step.
+   `VM_JIT_ABI`, in `interpreter_ops[]` (a unit using an opcode with neither a
+   function nor a template is not compiled, and a template's cold path needs
+   the function); and `interpreter_loop` if it gets a quick case there, which
+   must agree with the step.
 5. If it moves `pc` or changes the frame, its function follows the
    `INTERPRETER_AGAIN` and `INTERPRETER_JUMP` statuses above, with `run->base`,
    `run->code` and `run->pc` complete when it returns. If it never goes on to

@@ -830,8 +830,9 @@ layer_sets(
 /*
  * Makes the layout the two pipelines share (a picture's set, the uniform
  * block's set and the push constants) and the two pipelines: the composition
- * (composite.vert with composite.frag) and one axis of a blur (composite.vert
- * with blur.frag).  The pipelines made are counted.
+ * (composite.vert with composite.frag) and, where the GPU's compiler takes
+ * them, one axis of a blur (composite.vert with blur.frag), the blends and the
+ * backdrop's blur.  The pipelines made are counted.
  */
 static VkResult
 layer_pipelines(
@@ -876,17 +877,18 @@ layer_pipelines(
 		vkDestroyShaderModule(gpu->device, vertex, NULL);
 		return error;
 	}
-	error = paint_gpu_module(gpu, paint_blur_frag, sizeof(paint_blur_frag), &blur);
-	if (error != VK_SUCCESS) {
-		vkDestroyShaderModule(gpu->device, composite, NULL);
-		vkDestroyShaderModule(gpu->device, vertex, NULL);
-		return error;
-	}
 
-	/* The composition's pipeline, and the blur's when it was made. */
+	/* The composition's pipeline: no picture is drawn without it. */
 	error = layer_pipeline(gpu, layers, vertex, composite, 0, &layers->composite);
-	if (error == VK_SUCCESS)
-		error = layer_pipeline(gpu, layers, vertex, blur, 0, &layers->blur);
+
+	/* The blur's is made after, and without it a group that blurs is drawn apart: the pictures stay. */
+	if (error == VK_SUCCESS && paint_gpu_module(gpu, paint_blur_frag, sizeof(paint_blur_frag), &blur) == VK_SUCCESS) {
+		if (layer_pipeline(gpu, layers, vertex, blur, 0, &layers->blur) == VK_SUCCESS)
+			wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 1);
+		else
+			layers->blur = VK_NULL_HANDLE;
+		vkDestroyShaderModule(gpu->device, blur, NULL);
+	}
 
 	/* The blends' are made after, and without them a group that blends is drawn apart: the pictures stay. */
 	if (error == VK_SUCCESS) {
@@ -913,14 +915,13 @@ layer_pipelines(
 	}
 
 	/* The modules are not needed once the pipelines are made. */
-	vkDestroyShaderModule(gpu->device, blur, NULL);
 	vkDestroyShaderModule(gpu->device, composite, NULL);
 	vkDestroyShaderModule(gpu->device, vertex, NULL);
 	if (error != VK_SUCCESS)
 		return error;
 
 	/* The pipelines made are counted. */
-	wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 2);
+	wb_stats_add(WB_STAT_GPU_PIPELINE_COUNT, 1);
 
 	/* Succeeded: the pipelines. */
 	return VK_SUCCESS;
@@ -1944,6 +1945,32 @@ build_shadow(
 }
 
 /*
+ * Tells whether the passes of a filter list can be drawn on the device: a blur
+ * of more than 0, or a shadow with one, needs the blur's pipeline (a blur of 0
+ * makes no pass).
+ */
+int
+layer_filters_ready(
+	const struct paint_gpu *gpu,
+	const struct css_filter *filters,
+	int count)
+{
+	const struct paint_gpu_layers *layers;
+	int index;
+
+	layers = gpu->layers;
+	if (layers == NULL || layers->blur != VK_NULL_HANDLE)
+		return 1;
+	for (index = 0; index < count && index < CSS_FILTERS; index++) {
+		if (filters[index].kind == CSS_FILTER_BLUR && filters[index].amount > 0.0f)
+			return 0;
+		if (filters[index].kind == CSS_FILTER_DROP_SHADOW && filters[index].blur > 0.0f)
+			return 0;
+	}
+	return 1;
+}
+
+/*
  * Makes the passes that give a filtered group's picture its filters (turned
  * says the group's map is not the identity).  The color functions the list
  * ends with are applied as the picture is composed
@@ -1955,8 +1982,10 @@ build_shadow(
  * has its passes done and needs only the functions.  The job's layer is the
  * one the result goes in, already taken.
  *
- * Returns 0, or ENOMEM and the like when a picture, block or quad could not
- * be had (everything this took is given back: the group is drawn without it).
+ * Returns 0, ENOTSUP when the passes cannot be drawn (no uniform block, or a
+ * blur without its pipeline; nothing is taken), or ENOMEM and the like when a
+ * picture, block or quad could not be had (everything this took is given back:
+ * the group is drawn without it).
  */
 int
 layer_filters(
@@ -2018,6 +2047,10 @@ layer_filters(
 	job->source = job->layer;
 	job->functions = 0;
 	if (layers->uniform_map == NULL)
+		return ENOTSUP;
+
+	/* Without the blur's pipeline, a list that blurs (a shadow with a blur too) is not drawn here. */
+	if (!layer_filters_ready(gpu, filters, count))
 		return ENOTSUP;
 
 	/* The trailing functions: in a block of the uniform buffer, applied as the picture is composed. */

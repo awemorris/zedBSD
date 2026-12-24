@@ -612,7 +612,7 @@ number_to_fixed(
 	if (status != 0)
 		return status;
 	if (digits < 0.0 || digits > 100.0) {
-		status = vm_throw_range_error(realm, "toFixed() digits argument must be between 0 and 100");
+		status = vm_throw_range_error(realm, "toFixed() takes from 0 to 100 digits");
 		return status;
 	}
 
@@ -668,7 +668,7 @@ number_to_exponential(
 		status = vm_number_to_text(number, 10, &text);
 	} else if (digits < 0.0 || digits > 100.0) {
 		wb_buffer_release(&text);
-		status = vm_throw_range_error(realm, "toExponential() argument must be between 0 and 100");
+		status = vm_throw_range_error(realm, "toExponential() takes from 0 to 100 digits after the point");
 		return status;
 	} else if (digits_value == VM_VALUE_UNDEFINED) {
 		status = vm_number_to_exponential(number, -1, &text);
@@ -730,7 +730,7 @@ number_to_precision(
 		status = vm_number_to_text(number, 10, &text);
 	} else if (precision < 1.0 || precision > 100.0) {
 		wb_buffer_release(&text);
-		status = vm_throw_range_error(realm, "toPrecision() argument must be between 1 and 100");
+		status = vm_throw_range_error(realm, "toPrecision() takes from 1 to 100 significant digits");
 		return status;
 	} else {
 		status = vm_number_to_precision(number, (int)precision, &text);

@@ -484,7 +484,7 @@ bind_cssom_insert(
 	if (status != 0)
 		return status;
 	if (!state->source->clean)
-		return bind_throw_dom(realm, "SecurityError", "Failed to execute 'insertRule' on 'CSSStyleSheet': Cannot access StyleSheet to insertRule");
+		return bind_throw_dom(realm, "SecurityError", "Failed to execute 'insertRule' on 'CSSStyleSheet': No rule can be inserted into a style sheet of another origin.");
 	if (count == 0) {
 		status = vm_throw_type_error(realm, "insertRule requires a rule argument.");
 		return status;
@@ -586,7 +586,7 @@ bind_cssom_delete(
 	if (status != 0)
 		return status;
 	if (!state->source->clean)
-		return bind_throw_dom(realm, "SecurityError", "Failed to execute 'deleteRule' on 'CSSStyleSheet': Cannot access StyleSheet to deleteRule");
+		return bind_throw_dom(realm, "SecurityError", "Failed to execute 'deleteRule' on 'CSSStyleSheet': No rule can be deleted from a style sheet of another origin.");
 	if (count == 0) {
 		status = vm_throw_type_error(realm, "deleteRule requires an index argument.");
 		return status;
