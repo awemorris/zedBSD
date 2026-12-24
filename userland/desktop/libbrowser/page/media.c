@@ -2726,19 +2726,21 @@ media_sized_layout(
 	struct page *page;
 	struct dom_element *element;
 
-	/* One of a frame's document: every box that shows an image. */
+	/* One with no box: not in the tree. */
 	page = media->page;
 	element = media->element;
+	if (!dom_is_connected(&element->node))
+		return;
+
+	/* One of a frame's document: its document alone is laid out again. */
 	if (element->node.document != page->document) {
 		page->images_generation++;
-		page->images_whole_generation++;
-		dom_note_change(&page->document->node, DOM_CHANGE_RESOURCE, NULL, NULL);
+		element->node.document->images_generation++;
+		dom_note_change(&element->node, DOM_CHANGE_RESOURCE, NULL, NULL);
 		return;
 	}
 
-	/* One with no box: not in the tree, or none in the last layout. */
-	if (!dom_is_connected(&element->node))
-		return;
+	/* One with no box in the last layout. */
 	if (page->laid_out && !page->laying_out && !page->gate_verifying && page->painting == 0 && !page_node_has_box(page, &element->node))
 		return;
 

@@ -67,8 +67,8 @@ struct frame_load {
 /*
  * What the painting of a frame's document is made of: the document and its generation (any change of its tree, of
  * an element's state or scroll, or of its own scroll grows it), its frames' generations, the sheets the page has, the
- * size and zoom the frame is painted at and the viewport its window has, the page's images, faces, visited links and
- * focus, and the frame's view transition.  It is compared whole (frame_paint_key_read zeroes it first).
+ * size and zoom the frame is painted at and the viewport its window has, its document's images, the page's faces,
+ * visited links and focus, and the frame's view transition.  It is compared whole (frame_paint_key_read zeroes it first).
  */
 struct frame_paint_key {
 	const struct dom_document *document;
@@ -99,7 +99,7 @@ struct frame_paint_key {
 
 /*
  * What a frame's tree was laid out of, when it was laid out as geometry lays one out (no transition): the document's
- * generation, the engine's epoch, the size, the scroll, and the page's images and fonts.
+ * generation, the engine's epoch, the size, the scroll, its document's images and the page's fonts.
  */
 struct frame_laid {
 	int on;
@@ -4632,15 +4632,15 @@ frame_laid_read(
 	laid->height = height;
 	laid->scroll_x = layout_from_px((float)scroll_x);
 	laid->scroll_y = layout_from_px((float)scroll_y);
-	laid->images = page->images_generation;
+	laid->images = document->images_generation;
 	laid->images_whole = page->images_whole_generation;
 	laid->fonts = page->fonts_generation;
 }
 
 /*
  * Lends geometry the tree of the frame the page keeps of a document, when it was laid out of all a layout of it would be
- * now (the document as it is, the engine's epoch, the size and scroll, the page's images and fonts): a reference to the
- * frame the caller releases, or NULL.  A frame whose nodes may not be read (frame_cache_tree) is not lent.
+ * now (the document as it is, the engine's epoch, the size and scroll, its document's images, the page's fonts): a
+ * reference to the frame the caller releases, or NULL.  A frame whose nodes may not be read (frame_cache_tree) is not lent.
  */
 struct paint_frame *
 page_frame_laid_find(
@@ -4662,7 +4662,7 @@ page_frame_laid_find(
 		if (entry->element == NULL || entry->document != document || !laid->on || frame_cache_tree(entry, entry->element) == NULL)
 			continue;
 		if (laid->generation != document->generation || laid->epoch != epoch || laid->width != width || laid->height != height ||
-		    laid->scroll_x != scroll_x || laid->scroll_y != scroll_y || laid->images != page->images_generation ||
+		    laid->scroll_x != scroll_x || laid->scroll_y != scroll_y || laid->images != document->images_generation ||
 		    laid->images_whole != page->images_whole_generation || laid->fonts != page->fonts_generation)
 			continue;
 		portable_atomic_fetch_add(&entry->frame->refs, 1U, PORTABLE_RELAXED);
@@ -4709,7 +4709,7 @@ page_frame_laid_differs(
 			bits |= PAGE_FRAME_WHY_SIZE;
 		if (laid->scroll_x != scroll_x || laid->scroll_y != scroll_y)
 			bits |= PAGE_FRAME_WHY_SCROLL;
-		if (laid->images != page->images_generation || laid->images_whole != page->images_whole_generation)
+		if (laid->images != document->images_generation || laid->images_whole != page->images_whole_generation)
 			bits |= PAGE_FRAME_WHY_IMAGES;
 		if (laid->fonts != page->fonts_generation)
 			bits |= PAGE_FRAME_WHY_FONTS;
@@ -4885,7 +4885,7 @@ frame_paint_key_read(
 	key->frames = frame_document_sum(window->document, 0, &iframes);
 	key->generation = window->document->generation;
 	key->sheets = window->host.sheets_generation != NULL ? window->host.sheets_generation(window->host.context) : 0U;
-	key->images = page->images_generation;
+	key->images = window->document->images_generation;
 	key->images_whole = page->images_whole_generation;
 	key->fonts = page->fonts_generation;
 	key->fonts_hidden = page->fonts_hidden_generation;
@@ -5029,7 +5029,7 @@ frame_generation_walk(
 			realm = (const struct vm_realm *)element->child_context;
 			window = realm->host;
 			if (window != NULL && !window->detached && window->document != NULL) {
-				sum += window->document->generation + 1U + (window->frame_hold ? 1000003U : 0U);
+				sum += window->document->generation + window->document->images_generation + 1U + (window->frame_hold ? 1000003U : 0U);
 				sum += frame_generation_walk(&window->document->node, depth + 1, iframes);
 			}
 		}
@@ -5084,7 +5084,7 @@ frame_document_sum(
 		realm = (const struct vm_realm *)element->child_context;
 		window = realm->host;
 		if (window != NULL && !window->detached && window->document != NULL) {
-			sum += window->document->generation + 1U + (window->frame_hold ? 1000003U : 0U);
+			sum += window->document->generation + window->document->images_generation + 1U + (window->frame_hold ? 1000003U : 0U);
 			sum += frame_document_sum(window->document, at + 1, iframes);
 		}
 	}
@@ -5202,7 +5202,7 @@ frame_elements_sum(
 		realm = (const struct vm_realm *)element->child_context;
 		window = realm->host;
 		if (window != NULL && !window->detached && window->document != NULL) {
-			sum += window->document->generation + 1U + (window->frame_hold ? 1000003U : 0U);
+			sum += window->document->generation + window->document->images_generation + 1U + (window->frame_hold ? 1000003U : 0U);
 			sum += frame_document_sum(window->document, found->depth + 1, iframes);
 		}
 	}

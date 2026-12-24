@@ -546,7 +546,7 @@ struct page_base_mark {
 /*
  * A layout geometry made of a frame's document (geometry.c), read again while nothing it was made from changed: the
  * document (a root while kept), its generation, the epoch of the engine it was styled with, the size and scroll it was
- * laid out at, and the page's images and fonts.  readers counts the readers of it on the stack: it is not let go of while
+ * laid out at, its document's images and the page's fonts.  readers counts the readers of it on the stack: it is not let go of while
  * one reads it.  A frame's painting made of all the same takes it (page_child_tree_take), and a frame's painting's tree
  * made of all the same is read in its place (page_frame_laid_find).  The pictures its boxes show stay while it is kept
  * (page_child_tree_mark_images).  index is the index of its boxes (index_capacity

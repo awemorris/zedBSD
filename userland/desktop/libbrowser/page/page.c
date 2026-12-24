@@ -2671,7 +2671,7 @@ page_frame_why(
 			bits |= PAGE_FRAME_WHY_SIZE;
 		if (kept->scroll_x != scroll_x || kept->scroll_y != scroll_y)
 			bits |= PAGE_FRAME_WHY_SCROLL;
-		if (kept->images != page->images_generation || kept->images_whole != page->images_whole_generation)
+		if (kept->images != document->images_generation || kept->images_whole != page->images_whole_generation)
 			bits |= PAGE_FRAME_WHY_IMAGES;
 		if (kept->fonts != page->fonts_generation)
 			bits |= PAGE_FRAME_WHY_FONTS;

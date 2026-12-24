@@ -3478,9 +3478,9 @@ geometry_child_tree(
 /*
  * Lends a reader a layout of a frame's document at a size and its scroll, styled with its engine, which it gives back with
  * geometry_child_return: the one the page kept when the document, the engine (its epoch tells it and every change of what
- * it was told: its viewport, zoom, screen, scheme), the size, the scroll and the page's images and fonts are as they were,
- * or a new one, which the page keeps in its place unless a reader holds that one.  A layout keeps no node alive: one
- * taken out of the document or freed makes the document's generation another, and the kept layout is not read again.
+ * it was told: its viewport, zoom, screen, scheme), the size, the scroll, its document's images and the page's fonts are
+ * as they were, or a new one, which the page keeps in its place unless a reader holds that one.  A layout keeps no node
+ * alive: one taken out of the document or freed makes the document's generation another, and the kept layout is not read again.
  * Reports 0 (lease->tree set) or the layout's error.
  */
 static int
@@ -3512,7 +3512,7 @@ geometry_child_lend(
 	 * scheme or scripting change), and a new engine starts at a value of its own: it stands for the engine and its settings.
 	 */
 	epoch = css_engine_svg_epoch(engine);
-	images = page->images_generation;
+	images = document->images_generation;
 	images_whole = page->images_whole_generation;
 	fonts = page->fonts_generation;
 	lease->tree = NULL;
@@ -3708,7 +3708,7 @@ geometry_child_kept(
 		kept = &page->child_trees[index];
 		if (kept->on && kept->document == document && kept->generation == document->generation && kept->epoch == epoch &&
 		    kept->width == width && kept->height == height && kept->scroll_x == scroll_x && kept->scroll_y == scroll_y &&
-		    kept->images == page->images_generation && kept->images_whole == page->images_whole_generation &&
+		    kept->images == document->images_generation && kept->images_whole == page->images_whole_generation &&
 		    kept->fonts == page->fonts_generation)
 			return kept;
 	}
