@@ -75,10 +75,6 @@ RFC7932-BSD-2-Clause.txt
     its context classes give the values of sections 3.5, 5, 6 and 7.1 of
     that RFC.
 
-BearSSL-LICENSE.txt
-    The carry-less product in libcrypto's AES-GCM follows BearSSL 0.6
-    (Copyright (c) 2016 Thomas Pornin): the MIT License.
-
 arm_neon-LICENSE.txt (in the ARM64 builds made with clang)
     The NEON intrinsics of LLVM's <arm_neon.h>, compiled into the H.264
     decoder (libmedia of this project): the permission notice of that
