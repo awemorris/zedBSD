@@ -20,7 +20,7 @@ ICD=/usr/share/vulkan/icd.d/lvp_icd.json
 mkdir -p "$WORK"
 
 if ! "$CC" -std=c11 -O1 -Wall -Wextra -Werror -Wno-unused-const-variable \
-    -I"$ROOT/userland/desktop/libbrowser" -I"$ROOT/tests" \
+    -I"$ROOT" -I"$ROOT/userland/desktop/libbrowser" -I"$ROOT/tests" \
     "$ROOT/tests/browser-paint-pack-host-test.c" -lvulkan -lm -o "$WORK/test"; then
 	echo "the test DID NOT BUILD"
 	echo "browser-paint-pack-host-test: FAIL"

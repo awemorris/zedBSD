@@ -16,7 +16,10 @@
 #ifndef KEILAND_BROWSER_PAINT_INSTANCE_H
 #define KEILAND_BROWSER_PAINT_INSTANCE_H
 
+#include "css/css.h"
+
 #include <math.h>
+#include <stdint.h>
 #include <string.h>
 
 /* The unit square: two triangles of six corners, four floats each, drawn once for each item. */
@@ -100,6 +103,186 @@ struct gpu_item {
 
 _Static_assert(sizeof(struct gpu_item) == 120U, "the shaders read 30 floats an item");
 
+/*
+ * The boxes a rounded box cuts a rectangle into: the middle band, the top and
+ * bottom ones, and the four corners; the first GPU_SPLIT_BANDS of them lie
+ * outside every corner's box.
+ */
+#define GPU_SPLIT_PIECES	7
+#define GPU_SPLIT_BANDS		3
+
+/* The most boxes an image is drawn in: the three bands, then the four corners and the four strips of its edges. */
+#define GPU_IMAGE_PIECES	11
+
+/*
+ * The boxes of an image drawn in pieces, whole pixels of the target (left,
+ * top, right, bottom) that do not overlap: the first brief ones drawn by the
+ * short way, the rest by the long shader.
+ */
+struct gpu_image_pieces {
+	int32_t boxes[GPU_IMAGE_PIECES][4];
+	int brief;
+	int count;
+};
+
+/* Whether a rectangle (left, top, right, bottom) lies on whole pixels. */
+static inline int
+gpu_rect_whole(
+	const float *rect)
+{
+	int edge;
+
+	for (edge = 0; edge < 4; edge++) {
+		if (rect[edge] != floorf(rect[edge]))
+			return 0;
+	}
+
+	/* Succeeded: whole. */
+	return 1;
+}
+
+/* Writes a box as left, top, right and bottom. */
+static inline void
+gpu_box(
+	float *box,
+	float left,
+	float top,
+	float right,
+	float bottom)
+{
+	box[0] = left;
+	box[1] = top;
+	box[2] = right;
+	box[3] = bottom;
+}
+
+/*
+ * Cuts a rectangle (left, top, right, bottom) by a rounded box and its corners' horizontal and vertical radii
+ * (clockwise from the top left) into boxes that do not overlap: the first GPU_SPLIT_BANDS of them the middle band
+ * and the parts above and below between the corners, whose pixels lie outside every corner's box, then the four
+ * corners.  A box may reach past the rectangle or be empty; the caller cuts each to it.  Returns 0, the boxes
+ * unwritten, when the corners leave no middle.
+ */
+static inline int
+gpu_round_boxes(
+	const float *rect,
+	const float *box,
+	const float *radius_x,
+	const float *radius_y,
+	float boxes[GPU_SPLIT_PIECES][4])
+{
+	float left;
+	float right;
+	float top;
+	float bottom;
+
+	/* The whole pixels between the boxes of the corners. */
+	left = ceilf(box[0] + fmaxf(radius_x[CSS_TOP_LEFT], radius_x[CSS_BOTTOM_LEFT]));
+	right = floorf(box[2] - fmaxf(radius_x[CSS_TOP_RIGHT], radius_x[CSS_BOTTOM_RIGHT]));
+	top = ceilf(box[1] + fmaxf(radius_y[CSS_TOP_LEFT], radius_y[CSS_TOP_RIGHT]));
+	bottom = floorf(box[3] - fmaxf(radius_y[CSS_BOTTOM_RIGHT], radius_y[CSS_BOTTOM_LEFT]));
+	if (left >= right || top >= bottom)
+		return 0;
+
+	/* The boxes, left, top, right, bottom: the middle band, the top and bottom ones, then the corners clockwise. */
+	gpu_box(boxes[0], rect[0], top, rect[2], bottom);
+	gpu_box(boxes[1], left, rect[1], right, top);
+	gpu_box(boxes[2], left, bottom, right, rect[3]);
+	gpu_box(boxes[3], rect[0], rect[1], left, top);
+	gpu_box(boxes[4], right, rect[1], rect[2], top);
+	gpu_box(boxes[5], right, bottom, rect[2], rect[3]);
+	gpu_box(boxes[6], rect[0], bottom, left, rect[3]);
+
+	/* Succeeded: the boxes are cut. */
+	return 1;
+}
+
+/*
+ * Cuts an image's item (gpu_instance_image_plain) into the boxes it is drawn
+ * in, in a target of width by height pixels.  The short way draws it only in
+ * the whole pixels its rectangle covers, and away from its rounded clip's
+ * corners; the corners and the strips one pixel wide along an edge between two
+ * pixels are left to the long shader.  Returns 0 when the short way would draw
+ * none of it (the corners leave no middle, say).
+ */
+static inline int
+gpu_image_cut(
+	const struct gpu_instance *instance,
+	uint32_t width,
+	uint32_t height,
+	struct gpu_image_pieces *pieces)
+{
+	float cut[GPU_IMAGE_PIECES][4];
+	float boxes[GPU_SPLIT_PIECES][4];
+	float inner[4];
+	float outer[4];
+	float left;
+	float top;
+	float right;
+	float bottom;
+	int middle;
+	int piece;
+	int count;
+
+	/* The whole pixels inside the rectangle, and the ones it touches. */
+	gpu_box(inner, ceilf(instance->rect[0]), ceilf(instance->rect[1]), floorf(instance->rect[2]), floorf(instance->rect[3]));
+	gpu_box(outer, floorf(instance->rect[0]), floorf(instance->rect[1]), ceilf(instance->rect[2]), ceilf(instance->rect[3]));
+	if (inner[0] >= inner[2] || inner[1] >= inner[3])
+		return 0;
+
+	/* Where the corners' boxes end: of a rounded clip, within the inner pixels; with none, the corners are empty. */
+	if (instance->clip[2] > instance->clip[0]) {
+		middle = gpu_round_boxes(instance->rect, instance->clip, instance->radius_x, instance->radius_y, boxes);
+		if (!middle)
+			return 0;
+		left = fminf(fmaxf(boxes[1][0], inner[0]), inner[2]);
+		right = fminf(fmaxf(boxes[1][2], inner[0]), inner[2]);
+		top = fminf(fmaxf(boxes[0][1], inner[1]), inner[3]);
+		bottom = fminf(fmaxf(boxes[0][3], inner[1]), inner[3]);
+	} else {
+		left = outer[0];
+		right = outer[2];
+		top = inner[1];
+		bottom = inner[3];
+	}
+
+	/* The three bands of the short way, then the four corners and the strips of the left, right, top and bottom edges. */
+	gpu_box(cut[0], inner[0], top, inner[2], bottom);
+	gpu_box(cut[1], left, inner[1], right, top);
+	gpu_box(cut[2], left, bottom, right, inner[3]);
+	gpu_box(cut[3], outer[0], outer[1], left, top);
+	gpu_box(cut[4], right, outer[1], outer[2], top);
+	gpu_box(cut[5], right, bottom, outer[2], outer[3]);
+	gpu_box(cut[6], outer[0], bottom, left, outer[3]);
+	gpu_box(cut[7], outer[0], top, inner[0], bottom);
+	gpu_box(cut[8], inner[2], top, outer[2], bottom);
+	gpu_box(cut[9], left, outer[1], right, inner[1]);
+	gpu_box(cut[10], left, inner[3], right, outer[3]);
+
+	/* Each box within the target, the empty ones left out. */
+	count = 0;
+	pieces->brief = 0;
+	for (piece = 0; piece < GPU_IMAGE_PIECES; piece++) {
+		left = fmaxf(cut[piece][0], 0.0f);
+		top = fmaxf(cut[piece][1], 0.0f);
+		right = fminf(cut[piece][2], (float)width);
+		bottom = fminf(cut[piece][3], (float)height);
+		if (left >= right || top >= bottom)
+			continue;
+		pieces->boxes[count][0] = (int32_t)left;
+		pieces->boxes[count][1] = (int32_t)top;
+		pieces->boxes[count][2] = (int32_t)right;
+		pieces->boxes[count][3] = (int32_t)bottom;
+		count++;
+		if (piece < GPU_SPLIT_BANDS)
+			pieces->brief = count;
+	}
+	pieces->count = count;
+
+	/* Succeeded: cut, unless the short way has nothing. */
+	return pieces->brief > 0;
+}
+
 /* Whether an instance is a piece of a blurred shadow, which a shader of its own draws. */
 static inline int
 gpu_instance_blurred(
@@ -154,24 +337,17 @@ gpu_instance_glyph_plain(
 }
 
 /*
- * Whether an instance is an image the short way draws, but for a rounded clip it may have: with its own colors (not a
- * mask), not read by the nearest texel, and on whole pixels (so that it covers every pixel its quad touches, whole).
+ * Whether an instance is an image the short way draws: with its own colors (not a mask) and not read by the nearest
+ * texel.  It draws one with no rounded clip and on whole pixels (so that it covers every pixel its quad touches,
+ * whole) as it is, and another only in the pieces gpu_image_cut leaves it.
  */
 static inline int
 gpu_instance_image_plain(
 	const struct gpu_instance *instance)
 {
-	int edge;
-
 	/* An image that shows its own colors, read as the texture's filter reads it. */
 	if (instance->atlas[2] != GPU_KIND_IMAGE || instance->atlas[3] > 0.5f || instance->shape[0] > 0.5f)
 		return 0;
-
-	/* On whole pixels (the clip's straight edges may cut it between two). */
-	for (edge = 0; edge < 4; edge++) {
-		if (instance->rect[edge] != floorf(instance->rect[edge]))
-			return 0;
-	}
 
 	/* Succeeded: an image the short way draws. */
 	return 1;

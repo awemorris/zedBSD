@@ -556,7 +556,7 @@ item_way(
 	int tiled;
 	int glyph;
 	int image;
-	int edge;
+	int whole;
 
 	/* The items with shaders of their own. */
 	blurred = gpu_instance_blurred(instance);
@@ -573,16 +573,13 @@ item_way(
 	if (glyph)
 		return TEST_WAY_GLYPH;
 	image = gpu_instance_image_plain(instance);
-	if (image && instance->clip[2] <= instance->clip[0])
+	whole = gpu_rect_whole(instance->rect);
+	if (image && whole && instance->clip[2] <= instance->clip[0])
 		return TEST_WAY_IMAGE;
 
 	/* A plain rectangle on whole pixels, as paint/vulkan.c's short way takes it. */
-	if (instance->atlas[2] != GPU_KIND_RECT || instance->clip[2] > instance->clip[0])
+	if (instance->atlas[2] != GPU_KIND_RECT || instance->clip[2] > instance->clip[0] || !whole)
 		return TEST_WAY_DISPLAY;
-	for (edge = 0; edge < 4; edge++) {
-		if (instance->rect[edge] != floorf(instance->rect[edge]))
-			return TEST_WAY_DISPLAY;
-	}
 	if (instance->color[3] < 1.0f)
 		return TEST_WAY_TINT;
 
