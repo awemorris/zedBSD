@@ -776,6 +776,14 @@ struct kwl_object {
 	/* A surface's copy of its wl_shm image that window mode samples, and whether it must be copied again. */
 	struct kwl_import *shm_image;
 	unsigned shm_upload;
+	/*
+	 * A new wl_shm image the device or the host has no memory for yet
+	 * (shm.c): how many tries have failed (0 while none waits), when the
+	 * next one is due (kwl_milliseconds' clock) and the wait before it.
+	 */
+	unsigned shm_retries;
+	unsigned shm_retry_wait_ms;
+	uint64_t shm_retry_ms;
 	/* A surface used as the pointer's cursor (wl_pointer.set_cursor). */
 	unsigned cursor_role;
 	/* A window told its frame is done whose next commit the next frame waits for a moment. */
