@@ -465,19 +465,19 @@ bind_remote_trace(
 {
 	/* Its functions and the proxies it made. */
 	if (window->remote_maker != NULL)
-		vm_heap_mark(heap, window->remote_maker);
+		VM_HEAP_TRACE_FIELD(heap, window->remote_maker);
 	if (window->remote_write != NULL)
-		vm_heap_mark(heap, window->remote_write);
+		VM_HEAP_TRACE_FIELD(heap, window->remote_write);
 	if (window->remote_read != NULL)
-		vm_heap_mark(heap, window->remote_read);
+		VM_HEAP_TRACE_FIELD(heap, window->remote_read);
 	if (window->remote_lookup != NULL)
-		vm_heap_mark(heap, window->remote_lookup);
+		VM_HEAP_TRACE_FIELD(heap, window->remote_lookup);
 	if (window->port_hooks != NULL)
-		vm_heap_mark(heap, window->port_hooks);
+		VM_HEAP_TRACE_FIELD(heap, window->port_hooks);
 	if (window->remote_parent != NULL)
-		vm_heap_mark(heap, window->remote_parent);
+		VM_HEAP_TRACE_FIELD(heap, window->remote_parent);
 	if (window->remote_top != NULL)
-		vm_heap_mark(heap, window->remote_top);
+		VM_HEAP_TRACE_FIELD(heap, window->remote_top);
 }
 
 /*

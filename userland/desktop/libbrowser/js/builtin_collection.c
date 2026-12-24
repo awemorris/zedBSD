@@ -1222,6 +1222,7 @@ collection_put(
 
 	/* Room for one more entry. */
 	if (table->count == table->capacity) {
+		VM_HEAP_GROW_POINT(heap, 1, (size_t)table->capacity * 2U);
 		status = collection_grow(table);
 		if (status != 0)
 			return status;

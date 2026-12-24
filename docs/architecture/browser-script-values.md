@@ -255,3 +255,37 @@ this document says, and the older functions (`vm_get`, `vm_call`,
 not declared to it. A file without the definition still uses them. Follow the
 file you are in, do not mix the two within one, and define `VM_SLOT_API` in
 every new file.
+
+## A new type of cell
+
+A `struct vm_cell_type` says in its flags whether C code keeps its cells by
+their address. The state behind an object and anything else the first section
+calls never moved says `VM_CELL_FIXED` (or `VM_CELL_PRETENURE`, which also
+makes the cells old at once). A type with neither flag is one of the script's:
+its cells move, and C code holds them in registered slots only.
+
+## The test build
+
+An engine built with `-DVM_GC_TEST_STACK=1` in every file finds what was not
+registered. It collects as the ordinary engine does until its environment has
+`VM_GC_MOVE=1`; then a collection moves every cell that may move, and
+
+- `VM_GC_MOVE_STACK=5` makes the C stack keep nothing but the cells that never
+  move, so that a local variable nobody registered refers to a dead cell,
+  whose bytes are overwritten (`VM_GC_MOVE_DEAD=1`). A forgotten `vm_keep` is
+  not found so, as the stack keeps what it should have kept;
+  `VM_GC_MOVE_STACK=7` makes the stack keep nothing at all, and stops code
+  that is right as long as the stack is scanned;
+- the heap collects only where a value has to be registered: where a cell that
+  may move is made, and where an object or a table grows
+  (`VM_HEAP_GROW_POINT`); never where a cell that does not move is made;
+- `VM_GC_MOVE_FIRST=N` puts the first collection after N allocated bytes, and
+  without `VM_GC_MOVE_EVERY` a short script has only that one. Running a
+  script over many N meets many places; each N fails the same way every time.
+
+Such a build ends the program, with `VM_GC_MOVE` or without, when a place that
+may collect is reached between `vm_no_gc_begin` and `vm_no_gc_end`, and when a
+cell that never moves is made on a thread that has no turn at the heap. Build
+it with the address sanitizer as well: the report says where a dead cell was
+touched. What it finds is what the program ran while a collection came: a run
+without a failure says nothing of the other paths.

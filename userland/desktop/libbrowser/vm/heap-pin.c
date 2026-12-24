@@ -379,7 +379,8 @@ vm_root_remove(
 
 /*
  * Begins a stretch of code in which nothing may collect; the stretches
- * nest.  It is counted only: a collection in one is not stopped.
+ * nest.  It is counted only: a collection in one is not stopped, but ends a
+ * program of the test of moving (VM_GC_TEST_STACK).
  */
 void
 vm_no_gc_begin(
