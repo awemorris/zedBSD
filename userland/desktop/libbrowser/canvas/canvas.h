@@ -411,7 +411,7 @@ void canvas_filter_release(struct canvas_filter *filter);
 void canvas_save(struct canvas_surface *surface);
 int canvas_state_is_plain(const struct canvas_state *state);
 void canvas_restore(struct canvas_surface *surface);
-void canvas_read(struct canvas_surface *surface, int64_t x, int64_t y, int64_t width, int64_t height, uint8_t *rgba);
+int canvas_read(struct canvas_surface *surface, int64_t x, int64_t y, int64_t width, int64_t height, uint8_t *rgba);
 void canvas_write(struct canvas_surface *surface, const uint8_t *rgba, int64_t image_width, int64_t image_height, int64_t x, int64_t y, int64_t dirty_x, int64_t dirty_y, int64_t dirty_width, int64_t dirty_height, int *note);
 
 /* The drawing (canvas-draw.c). */
