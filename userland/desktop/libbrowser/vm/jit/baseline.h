@@ -60,6 +60,7 @@
 #define KEILAND_BROWSER_VM_JIT_BASELINE_H
 
 #include "vm/bytecode.h"
+#include "vm/jit/abi.h"
 #include "vm/jit/feedback.h"
 #include "vm/jit/ir.h"
 #include "vm/jit/jit.h"
@@ -136,7 +137,7 @@
  * The entry of a unit's machine code: enters at target, an instruction's
  * machine code, and returns what the dispatcher reports (vm_jit_run).
  */
-typedef int (*vm_jit_entry)(struct interpreter *run, vm_value *registers, const uint64_t *consts, const void *target);
+typedef int (VM_JIT_ABI *vm_jit_entry)(struct interpreter *run, vm_value *registers, const uint64_t *consts, const void *target);
 
 /*
  * A unit's baseline machine code and what runs it (malloc'd; struct
@@ -204,7 +205,7 @@ int vm_jit_baseline_compile(struct vm_heap *heap, struct vm_code *code, unsigned
 /* What the tests and the tools see of the machine code (jit-observe.c). */
 void vm_jit_observe_placed(struct vm_heap *heap, const struct vm_code *code, const struct vm_jit_baseline *baseline);
 void vm_jit_observe_step(struct vm_heap *heap, uint32_t opcode);
-void vm_jit_observe_inside(struct interpreter *run);
+void VM_JIT_ABI vm_jit_observe_inside(struct interpreter *run);
 
 /*
  * The parts of a compile that the optimizing compiler shares (baseline.c).

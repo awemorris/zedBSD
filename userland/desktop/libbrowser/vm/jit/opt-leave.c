@@ -30,7 +30,7 @@ static vm_value opt_leave_box(uint32_t operation, uint64_t bits);
  * values.  locals are the version's slots.  Sets run->pc to the instruction
  * left at and returns INTERPRETER_STEP.  It allocates nothing and cannot fail.
  */
-int
+int VM_JIT_ABI
 vm_jit_leave(
 	struct interpreter *run,
 	struct vm_jit_opt *version,
