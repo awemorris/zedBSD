@@ -69,7 +69,6 @@ struct pthread_tcb {
 	 */
 	char name[THREAD_NAME_MAX];
 	unsigned detached;
-	unsigned detached_queued;
 	unsigned owns_stack;
 	struct pthread_tcb *next;
 	struct pthread_tcb *detached_next;
@@ -752,9 +751,7 @@ pthread_exit(
 	/* Gives the thread's cached small heap blocks back before it goes. */
 	__libc_heap_thread_exit();
 
-	/* Handles the tcb availability. */
-	if (tcb != NULL && tcb->detached)
-		detached_enqueue(tcb);
+	/* Ends the thread; pthread_detach() has queued a detached one for the reaper. */
 	(void)__syscall6(KERN_SYS_thread_exit, (uintptr_t)value, 0, 0, 0, 0,
 			 0);
 
@@ -887,8 +884,10 @@ pthread_detach(
 	word_unlock(&registry_lock);
 
 	/*
- * The reaper may wait before the target reaches thread_exit().  Queuing
-	 * here also covers the race where the target is already a zombie. */
+	 * Only here is the thread queued, whether it still runs or has ended: the
+	 * reaper waits for its end and frees the control block, which nothing may
+	 * touch from here on.
+	 */
 	detached_enqueue(tcb);
 
 	/* Reports successful completion. */
@@ -1015,7 +1014,6 @@ __pthread_fork_child(
 		self->tid = (pthread_t)call(KERN_SYS_thread_self, 0, 0, 0, 0, 0, 0);
 		self->next = NULL;
 		self->detached_next = NULL;
-		self->detached_queued = 0;
 		self->detached = 0;
 		tcb_list = self;
 	} else {
@@ -3844,20 +3842,15 @@ detached_enqueue(
 	struct pthread_tcb *tcb)
 {
 	word_lock(&detached_lock);
+	tcb->detached_next = NULL;
 
-	/* Handles the tcb condition. */
-	if (!tcb->detached_queued) {
-		tcb->detached_queued = 1;
-		tcb->detached_next = NULL;
-
-		/* Handles the detached tail availability. */
-		if (detached_tail != NULL)
-			detached_tail->detached_next = tcb;
-		else
-			detached_head = tcb;
-		detached_tail = tcb;
-		__atomic_add_fetch(&detached_generation, 1, __ATOMIC_RELEASE);
-	}
+	/* Handles the detached tail availability. */
+	if (detached_tail != NULL)
+		detached_tail->detached_next = tcb;
+	else
+		detached_head = tcb;
+	detached_tail = tcb;
+	__atomic_add_fetch(&detached_generation, 1, __ATOMIC_RELEASE);
 	word_unlock(&detached_lock);
 	usync_wake_word(&detached_generation, 1);
 }

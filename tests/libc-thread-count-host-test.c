@@ -81,7 +81,6 @@ struct pthread_tcb {
 	void *argument;
 	struct __pthread_cleanup *cleanup;
 	unsigned detached;
-	unsigned detached_queued;
 	unsigned owns_stack;
 	struct pthread_tcb *next;
 	struct pthread_tcb *detached_next;
@@ -747,6 +746,28 @@ case_late_reaper(
 	zed_thread_exit(NULL);
 }
 
+/* A detached thread is freed, whether it ends before pthread_detach() returns or not. */
+static void
+case_detach_ending(
+	void)
+{
+	unsigned long thread;
+	int error;
+	int i;
+
+	wanted = "thread main exit0";
+	thread = start(body_wait);
+	detach_waits = 1;
+	error = zed_detach(thread);
+	check(error == 0, "a detachment");
+	check(detach_waits == 2, "the thread ended meanwhile");
+	for (i = 0; i < 500 && blocks_freed == 0; i++)
+		sleep_for(10L);
+	check(blocks_freed == 1, "the thread is freed once");
+	note("main");
+	zed_thread_exit(NULL);
+}
+
 /* A signal whose handler ends the thread takes it out of the count only once. */
 static void
 case_signal_at_end(
@@ -854,6 +875,7 @@ main(
 		{ "the child of _Fork()", case_Fork },
 		{ "a detached thread", case_detached },
 		{ "a detached thread joined late", case_late_reaper },
+		{ "a thread that ends while it is detached", case_detach_ending },
 		{ "a signal at the end of a thread", case_signal_at_end },
 		{ "the signal mask at exit()", case_mask_at_exit },
 	};

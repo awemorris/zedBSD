@@ -66,7 +66,6 @@ struct pthread_tcb {
 	const void *keys[KEY_MAX];
 	struct __pthread_cleanup *cleanup;
 	struct cxa_thread_entry *thread_objects;
-	unsigned detached;
 	int cancel_state;
 };
 
@@ -77,7 +76,6 @@ static struct pthread_tcb *self_tcb(void);
 static void ensure_main(void);
 static void word_lock(volatile uint32_t *word);
 static void word_unlock(volatile uint32_t *word);
-static void detached_enqueue(struct pthread_tcb *tcb);
 static void test_heap_thread_exit(void);
 static intptr_t test_syscall(int number, uintptr_t value);
 static intptr_t test_cancel(int number, uintptr_t request);
@@ -288,15 +286,6 @@ word_unlock(
 	volatile uint32_t *word)
 {
 	*word = 0U;
-}
-
-/* No thread of a case is detached. */
-static void
-detached_enqueue(
-	struct pthread_tcb *tcb)
-{
-	(void)tcb;
-	note("detached");
 }
 
 /* Gives back nothing. */

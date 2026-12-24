@@ -77,7 +77,6 @@ struct pthread_tcb {
 	struct pthread_tcb *next;
 	struct pthread_tcb *detached_next;
 	unsigned detached;
-	unsigned detached_queued;
 };
 static struct atfork_handler atfork_handlers[2];
 static unsigned atfork_count;
