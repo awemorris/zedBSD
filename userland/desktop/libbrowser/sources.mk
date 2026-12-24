@@ -122,6 +122,8 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/base/forkjoin.c \
 	$(LIBBROWSER_DIR)/base/media-type.c \
 	$(LIBBROWSER_DIR)/base/ranges.c \
+	$(LIBBROWSER_DIR)/pdf/pdf-client.c \
+	userland/desktop/pdfhelper/protocol.c \
 	$(LIBBROWSER_DIR)/html/encoding.c \
 	$(LIBBROWSER_DIR)/html/input.c \
 	$(LIBBROWSER_DIR)/html/entities-table.c \
