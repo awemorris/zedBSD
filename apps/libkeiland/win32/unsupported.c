@@ -1237,8 +1237,8 @@ kl_security_key_finished(
 	(void)operation;
 	(void)error;
 
-	/* Not on Windows. */
-	return ENOTSUP;
+	/* No operation ever starts here, so none has ended. */
+	return 0;
 }
 
 /* Not on Windows. */
