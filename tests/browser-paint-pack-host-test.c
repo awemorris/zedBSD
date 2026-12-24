@@ -17,6 +17,13 @@
  * differ by more than 1 from the old one, and the pixels that differ by 1 in
  * a pass may be no more than a ten thousandth of those drawn (the rounding of
  * ties, not a value packed a step off).
+ * An image of its own texture, of other sides than the atlas, is among them,
+ * and in the short pass an image a rounded clip or an edge between two pixels
+ * keeps from the short way is drawn in the pieces paint/instance.h's
+ * gpu_image_cut gives, as paint/vulkan.c draws it.  Before drawing, many random
+ * rectangles are cut by gpu_round_boxes and gpu_image_cut and each pixel
+ * counted: no pixel drawn twice or left out, and none by the short way where a
+ * rounded clip's corner is.
  *
  *   PROGRAM [--skew | --dim]
  *
@@ -53,6 +60,15 @@
 /* The most pixels of a pass that may differ by 1: a ten thousandth of those drawn. */
 #define TEST_ONES_MAX		((long)TEST_FRAMES * TEST_SIDE * TEST_SIDE / 10000)
 
+/* The sides of the texture of an image's own, unlike the atlas's. */
+#define TEST_TEXTURE_WIDTH	1536
+#define TEST_TEXTURE_HEIGHT	720
+
+/* The random rectangles cut into pieces, and the sides of the target they are cut in. */
+#define TEST_CUTS		20000
+#define TEST_CUT_WIDTH		320
+#define TEST_CUT_HEIGHT		240
+
 /* What the negative controls change in the packed items. */
 #define TEST_CHANGE_NONE	0
 #define TEST_CHANGE_SKEW	1
@@ -82,6 +98,7 @@ enum test_category {
 	TEST_IMAGE_CLIPPED,
 	TEST_MASK,
 	TEST_NEAREST,
+	TEST_TEXTURE,
 	TEST_ROUND,
 	TEST_SHARP_SHADOW,
 	TEST_SHADOW,
@@ -91,7 +108,7 @@ enum test_category {
 /* Their names, in the same order. */
 static const char *const test_names[TEST_CATEGORIES] = {
 	"rect+clip", "rect fraction", "plain rect", "glyph", "glyph+clip", "sideways", "upward", "glyph of image",
-	"image", "image+clip", "mask", "nearest", "rounded", "sharp shadow", "shadow"
+	"image", "image+clip", "mask", "nearest", "own texture", "rounded", "sharp shadow", "shadow"
 };
 
 /* What the test draws with, made once. */
@@ -103,9 +120,11 @@ struct harness {
 	VkRenderPass pass;
 	VkPipelineLayout layout;
 	VkDescriptorSet set;
+	VkDescriptorSet texture_set;
 	VkPipeline old_pipeline;
 	VkPipeline pipelines[TEST_WAYS];
 	VkImage atlas;
+	VkImage texture;
 	VkImage target;
 	VkFramebuffer framebuffer;
 	VkBuffer atlas_buffer;
@@ -129,8 +148,9 @@ static int largest[TEST_PASSES - 1][TEST_CATEGORIES];
 static long over[TEST_PASSES - 1][TEST_CATEGORIES];
 static long histogram[TEST_PASSES - 1][8];
 
-/* How many items the short pass drew each way. */
+/* How many items the short pass drew each way, and how many in pieces. */
 static long ways[TEST_WAYS];
+static long pieced;
 
 static void require(VkResult result, const char *what);
 static uint32_t random_word(void);
@@ -140,16 +160,21 @@ static float sixty_fourths(float value);
 static void random_radii(float *radius_x, float *radius_y, float width, float height);
 static void random_item(int index);
 static int item_way(const struct gpu_instance *instance, int brief);
+static int check_cuts(void);
+static int check_covered(const uint8_t *counts, const float *rect);
+static int short_allowed(const struct gpu_instance *instance, int x, int y);
+static void draw_item(struct harness *harness, int index, int pass);
 static uint32_t memory_type(const struct harness *harness, uint32_t bits, VkMemoryPropertyFlags flags);
 static VkBuffer make_buffer(const struct harness *harness, size_t bytes, VkBufferUsageFlags usage, void **map);
-static VkImage make_image(const struct harness *harness, VkImageUsageFlags usage, VkImageView *view);
+static VkImage make_image(const struct harness *harness, uint32_t width, uint32_t height, VkImageUsageFlags usage, VkImageView *view);
 static VkShaderModule make_module(const struct harness *harness, const uint32_t *words, size_t size);
 static VkPipeline make_pipeline(const struct harness *harness, const uint32_t *vertex, size_t vertex_size, const uint32_t *fragment, size_t fragment_size, int packed, int blend);
 static void open_device(struct harness *harness);
 static void open_pass(struct harness *harness);
 static void open_pipelines(struct harness *harness);
 static void open_resources(struct harness *harness);
-static void upload_atlas(struct harness *harness);
+static void write_picture_set(const struct harness *harness, VkDescriptorSet set, VkSampler sampler, VkImageView view);
+static void upload_picture(struct harness *harness, VkImage image, uint32_t width, uint32_t height);
 static void image_barrier(VkCommandBuffer commands, VkImage image, VkAccessFlags before, VkAccessFlags after, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags source, VkPipelineStageFlags target);
 static void draw_pass(struct harness *harness, int pass);
 static void fill_vertices(struct harness *harness, int change);
@@ -179,12 +204,18 @@ main(
 	if (argc > 1 && strcmp(argv[1], "--dim") == 0)
 		change = TEST_CHANGE_DIM;
 
+	/* The cutting into pieces, on the CPU alone. */
+	status = check_cuts();
+	if (status != 0)
+		return status;
+
 	/* The device and everything drawn with. */
 	open_device(&harness);
 	open_pass(&harness);
 	open_pipelines(&harness);
 	open_resources(&harness);
-	upload_atlas(&harness);
+	upload_picture(&harness, harness.atlas, TEST_SIDE, TEST_SIDE);
+	upload_picture(&harness, harness.texture, TEST_TEXTURE_WIDTH, TEST_TEXTURE_HEIGHT);
 
 	/* Each frame: random items, drawn three ways and compared. */
 	for (frame = 0; frame < TEST_FRAMES; frame++) {
@@ -438,8 +469,14 @@ random_item(
 	case TEST_IMAGE_CLIPPED:
 	case TEST_MASK:
 	case TEST_NEAREST:
+	case TEST_TEXTURE:
 		if (category == TEST_IMAGE_CLIPPED)
 			clipped = 1;
+		if (category == TEST_TEXTURE) {
+			texel_x = random_int(0, TEST_TEXTURE_WIDTH - 201);
+			texel_y = random_int(0, TEST_TEXTURE_HEIGHT - 201);
+			clipped = random_int(0, 1);
+		}
 		item->atlas[0] = (float)texel_x;
 		item->atlas[1] = (float)texel_y;
 		item->atlas[2] = GPU_KIND_IMAGE;
@@ -467,6 +504,10 @@ random_item(
 			item->texels[2] = (float)TEST_SIDE;
 			item->texels[3] = (float)TEST_SIDE;
 		}
+		if (category == TEST_TEXTURE) {
+			item->texels[2] = (float)TEST_TEXTURE_WIDTH;
+			item->texels[3] = (float)TEST_TEXTURE_HEIGHT;
+		}
 		if (category == TEST_MASK) {
 			item->atlas[3] = 1.0f;
 			clipped = random_int(0, 1);
@@ -475,10 +516,15 @@ random_item(
 			item->shape[0] = 1.0f;
 			clipped = random_int(0, 1);
 		}
-		if (category == TEST_IMAGE) {
-			choice = random_int(0, 2);
-			if (choice == 0)
-				item->rect[0] += 0.25f;
+		/* The edges of an image sometimes between two pixels, as a clip's are. */
+		if (category == TEST_IMAGE || category == TEST_IMAGE_CLIPPED || category == TEST_TEXTURE) {
+			for (edge = 0; edge < 4; edge++) {
+				choice = random_int(0, 3);
+				if (choice != 0)
+					continue;
+				value = sixty_fourths(random_float(0.0f, 1.0f));
+				item->rect[edge] += edge < 2 ? value : -value;
+			}
 		}
 		break;
 	case TEST_ROUND:
@@ -587,6 +633,250 @@ item_way(
 	return TEST_WAY_FLAT;
 }
 
+/* Draws one item of the frame in a pass, its picture bound, as the pass draws it. */
+static void
+draw_item(
+	struct harness *harness,
+	int index,
+	int pass)
+{
+	const struct gpu_instance *item;
+	struct gpu_image_pieces pieces;
+	VkDescriptorSet set;
+	VkRect2D scissor;
+	int image;
+	int whole;
+	int cut;
+	int piece;
+	int way;
+
+	/* The atlas, or the texture of an image of its own. */
+	item = &items[index];
+	set = harness->set;
+	if (categories[index] == TEST_TEXTURE)
+		set = harness->texture_set;
+	vkCmdBindDescriptorSets(harness->commands, VK_PIPELINE_BIND_POINT_GRAPHICS, harness->layout, 0U, 1U, &set, 0U, NULL);
+
+	/* The old shader, or the long shader of the second pass. */
+	if (pass == 0) {
+		vkCmdBindPipeline(harness->commands, VK_PIPELINE_BIND_POINT_GRAPHICS, harness->old_pipeline);
+		vkCmdDraw(harness->commands, GPU_CORNERS, 1U, 0U, (uint32_t)index);
+		return;
+	}
+
+	/* An image kept from the short way, in the pieces paint/vulkan.c draws. */
+	cut = 0;
+	image = gpu_instance_image_plain(item);
+	whole = gpu_rect_whole(item->rect);
+	if (pass == 2 && image && (!whole || item->clip[2] > item->clip[0]))
+		cut = gpu_image_cut(item, TEST_SIDE, TEST_SIDE, &pieces);
+	if (cut) {
+		pieced++;
+		vkCmdBindPipeline(harness->commands, VK_PIPELINE_BIND_POINT_GRAPHICS, harness->pipelines[TEST_WAY_IMAGE]);
+		for (piece = 0; piece < pieces.count; piece++) {
+			if (piece == pieces.brief)
+				vkCmdBindPipeline(harness->commands, VK_PIPELINE_BIND_POINT_GRAPHICS, harness->pipelines[TEST_WAY_DISPLAY]);
+			scissor.offset.x = pieces.boxes[piece][0];
+			scissor.offset.y = pieces.boxes[piece][1];
+			scissor.extent.width = (uint32_t)(pieces.boxes[piece][2] - pieces.boxes[piece][0]);
+			scissor.extent.height = (uint32_t)(pieces.boxes[piece][3] - pieces.boxes[piece][1]);
+			vkCmdSetScissor(harness->commands, 0U, 1U, &scissor);
+			vkCmdDraw(harness->commands, GPU_CORNERS, 1U, 0U, (uint32_t)index);
+		}
+		memset(&scissor, 0, sizeof(scissor));
+		scissor.extent.width = TEST_SIDE;
+		scissor.extent.height = TEST_SIDE;
+		vkCmdSetScissor(harness->commands, 0U, 1U, &scissor);
+		return;
+	}
+
+	/* Each item its way. */
+	way = item_way(item, pass == 2);
+	if (pass == 2)
+		ways[way]++;
+	vkCmdBindPipeline(harness->commands, VK_PIPELINE_BIND_POINT_GRAPHICS, harness->pipelines[way]);
+	vkCmdDraw(harness->commands, GPU_CORNERS, 1U, 0U, (uint32_t)index);
+}
+
+/*
+ * Cuts random rectangles, rounded and not, on whole pixels and between them,
+ * inside the target and past its edges, by gpu_image_cut and by
+ * gpu_round_boxes, and counts each pixel's draws.  Returns 0, or 1 naming the
+ * first rectangle cut wrong.
+ */
+static int
+check_cuts(void)
+{
+	static uint8_t counts[TEST_CUT_WIDTH * TEST_CUT_HEIGHT];
+	struct gpu_instance instance;
+	struct gpu_image_pieces pieces;
+	float boxes[GPU_SPLIT_PIECES][4];
+	float cut[4];
+	float grow;
+	long images;
+	long rounds;
+	int trial;
+	int edge;
+	int piece;
+	int rounded;
+	int fraction;
+	int middle;
+	int wrong;
+	int x;
+	int y;
+
+	images = 0;
+	rounds = 0;
+	for (trial = 0; trial < TEST_CUTS; trial++) {
+		/* A rectangle, sometimes with edges between pixels, and around it a rounded clip half the time. */
+		memset(&instance, 0, sizeof(instance));
+		instance.atlas[2] = GPU_KIND_IMAGE;
+		instance.rect[0] = (float)random_int(-60, TEST_CUT_WIDTH - 10);
+		instance.rect[1] = (float)random_int(-60, TEST_CUT_HEIGHT - 10);
+		instance.rect[2] = instance.rect[0] + (float)random_int(1, 200);
+		instance.rect[3] = instance.rect[1] + (float)random_int(1, 200);
+		fraction = random_int(0, 1);
+		for (edge = 0; edge < 4 && fraction; edge++)
+			instance.rect[edge] += sixty_fourths(random_float(0.0f, 1.0f));
+		if (instance.rect[2] <= instance.rect[0] || instance.rect[3] <= instance.rect[1])
+			continue;
+		rounded = random_int(0, 1);
+		if (rounded) {
+			for (edge = 0; edge < 4; edge++) {
+				grow = sixty_fourths(random_float(0.0f, 8.0f)) * (float)random_int(0, 1);
+				instance.clip[edge] = instance.rect[edge] + (edge < 2 ? -grow : grow);
+			}
+			random_radii(instance.radius_x, instance.radius_y, instance.clip[2] - instance.clip[0], instance.clip[3] - instance.clip[1]);
+		}
+
+		/* The image's pieces: within the limits, each pixel once, the short way only where allowed. */
+		if (gpu_image_cut(&instance, TEST_CUT_WIDTH, TEST_CUT_HEIGHT, &pieces)) {
+			images++;
+			wrong = pieces.count > GPU_IMAGE_PIECES || pieces.brief > GPU_SPLIT_BANDS || pieces.brief < 1 || pieces.brief > pieces.count;
+			memset(counts, 0, sizeof(counts));
+			for (piece = 0; piece < pieces.count && !wrong; piece++) {
+				for (y = pieces.boxes[piece][1]; y < pieces.boxes[piece][3]; y++) {
+					for (x = pieces.boxes[piece][0]; x < pieces.boxes[piece][2]; x++) {
+						if (x < 0 || y < 0 || x >= TEST_CUT_WIDTH || y >= TEST_CUT_HEIGHT) {
+							wrong = 1;
+							continue;
+						}
+						counts[y * TEST_CUT_WIDTH + x]++;
+						if (piece < pieces.brief && !short_allowed(&instance, x, y))
+							wrong = 1;
+					}
+				}
+			}
+			if (wrong || !check_covered(counts, instance.rect)) {
+				printf("rectangle %d is cut wrong: %g %g %g %g\n", trial, instance.rect[0], instance.rect[1], instance.rect[2], instance.rect[3]);
+				return 1;
+			}
+		}
+
+		/* A rounded rectangle's boxes, on whole pixels, each cut to it as paint/vulkan.c stages them. */
+		if (!rounded || fraction)
+			continue;
+		middle = gpu_round_boxes(instance.rect, instance.clip, instance.radius_x, instance.radius_y, boxes);
+		if (!middle)
+			continue;
+		rounds++;
+		wrong = 0;
+		memset(counts, 0, sizeof(counts));
+		for (piece = 0; piece < GPU_SPLIT_PIECES; piece++) {
+			cut[0] = fmaxf(fmaxf(boxes[piece][0], instance.rect[0]), 0.0f);
+			cut[1] = fmaxf(fmaxf(boxes[piece][1], instance.rect[1]), 0.0f);
+			cut[2] = fminf(fminf(boxes[piece][2], instance.rect[2]), (float)TEST_CUT_WIDTH);
+			cut[3] = fminf(fminf(boxes[piece][3], instance.rect[3]), (float)TEST_CUT_HEIGHT);
+			for (y = (int)cut[1]; y < (int)cut[3]; y++) {
+				for (x = (int)cut[0]; x < (int)cut[2]; x++) {
+					counts[y * TEST_CUT_WIDTH + x]++;
+					if (piece < GPU_SPLIT_BANDS && !short_allowed(&instance, x, y))
+						wrong = 1;
+				}
+			}
+		}
+		if (wrong || !check_covered(counts, instance.rect)) {
+			printf("rounded rectangle %d is cut wrong: %g %g %g %g\n", trial, instance.rect[0], instance.rect[1], instance.rect[2], instance.rect[3]);
+			return 1;
+		}
+	}
+	printf("cut into pieces: %ld images, %ld rounded rectangles, no pixel twice or left out\n", images, rounds);
+	if (images == 0 || rounds == 0)
+		return 1;
+
+	/* Succeeded: every cut right. */
+	return 0;
+}
+
+/* Whether each pixel of the target the rectangle touches was counted once, and no other. */
+static int
+check_covered(
+	const uint8_t *counts,
+	const float *rect)
+{
+	int touched;
+	int x;
+	int y;
+
+	for (y = 0; y < TEST_CUT_HEIGHT; y++) {
+		for (x = 0; x < TEST_CUT_WIDTH; x++) {
+			touched = (float)(x + 1) > rect[0] && (float)x < rect[2] && (float)(y + 1) > rect[1] && (float)y < rect[3];
+			if (counts[y * TEST_CUT_WIDTH + x] != touched)
+				return 0;
+		}
+	}
+
+	/* Succeeded: each once. */
+	return 1;
+}
+
+/*
+ * Whether the short way may draw a pixel: covered whole by the rectangle, its
+ * center outside every corner's box of the rounded clip (where the long shader
+ * would cut it by the curve).
+ */
+static int
+short_allowed(
+	const struct gpu_instance *instance,
+	int x,
+	int y)
+{
+	float center_x;
+	float center_y;
+	float radius_x;
+	float radius_y;
+	int corner;
+	int left;
+	int top;
+	int inside_x;
+	int inside_y;
+
+	if ((float)x < instance->rect[0] || (float)(x + 1) > instance->rect[2] ||
+	    (float)y < instance->rect[1] || (float)(y + 1) > instance->rect[3])
+		return 0;
+	if (instance->clip[2] <= instance->clip[0])
+		return 1;
+
+	/* The corners clockwise from the top left. */
+	center_x = (float)x + 0.5f;
+	center_y = (float)y + 0.5f;
+	for (corner = 0; corner < 4; corner++) {
+		radius_x = instance->radius_x[corner];
+		radius_y = instance->radius_y[corner];
+		if (radius_x <= 0.0f || radius_y <= 0.0f)
+			continue;
+		left = corner == 0 || corner == 3;
+		top = corner < 2;
+		inside_x = left ? center_x < instance->clip[0] + radius_x : center_x >= instance->clip[2] - radius_x;
+		inside_y = top ? center_y < instance->clip[1] + radius_y : center_y >= instance->clip[3] - radius_y;
+		if (inside_x && inside_y)
+			return 0;
+	}
+
+	/* Succeeded: clear of every corner. */
+	return 1;
+}
+
 /* Finds a memory type of the device with the flags, among those the bits allow. */
 static uint32_t
 memory_type(
@@ -648,10 +938,12 @@ make_buffer(
 	return buffer;
 }
 
-/* Makes an image of the target's size with its view. */
+/* Makes an image of width by height texels with its view. */
 static VkImage
 make_image(
 	const struct harness *harness,
+	uint32_t width,
+	uint32_t height,
 	VkImageUsageFlags usage,
 	VkImageView *view)
 {
@@ -668,8 +960,8 @@ make_image(
 	create.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
 	create.imageType = VK_IMAGE_TYPE_2D;
 	create.format = VK_FORMAT_B8G8R8A8_UNORM;
-	create.extent.width = TEST_SIDE;
-	create.extent.height = TEST_SIDE;
+	create.extent.width = width;
+	create.extent.height = height;
 	create.extent.depth = 1U;
 	create.mipLevels = 1U;
 	create.arrayLayers = 1U;
@@ -760,6 +1052,8 @@ make_pipeline(
 	VkPipelineMultisampleStateCreateInfo multisample;
 	VkPipelineColorBlendAttachmentState attachment;
 	VkPipelineColorBlendStateCreateInfo blend_state;
+	VkPipelineDynamicStateCreateInfo dynamic_state;
+	VkDynamicState dynamic;
 	VkGraphicsPipelineCreateInfo create;
 	VkPipeline pipeline;
 	VkResult result;
@@ -838,11 +1132,19 @@ make_pipeline(
 	blend_state.attachmentCount = 1U;
 	blend_state.pAttachments = &attachment;
 
+	/* The scissor set as each draw asks, as paint/vulkan.c's. */
+	dynamic = VK_DYNAMIC_STATE_SCISSOR;
+	memset(&dynamic_state, 0, sizeof(dynamic_state));
+	dynamic_state.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+	dynamic_state.dynamicStateCount = 1U;
+	dynamic_state.pDynamicStates = &dynamic;
+
 	/* The pipeline. */
 	memset(&create, 0, sizeof(create));
 	create.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
 	create.stageCount = 2U;
 	create.pStages = stages;
+	create.pDynamicState = &dynamic_state;
 	create.pVertexInputState = &input;
 	create.pInputAssemblyState = &assembly;
 	create.pViewportState = &viewport_state;
@@ -994,10 +1296,10 @@ open_pass(
 	/* The set of the atlas. */
 	memset(&size, 0, sizeof(size));
 	size.type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	size.descriptorCount = 1U;
+	size.descriptorCount = 2U;
 	memset(&pool_create, 0, sizeof(pool_create));
 	pool_create.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-	pool_create.maxSets = 1U;
+	pool_create.maxSets = 2U;
 	pool_create.poolSizeCount = 1U;
 	pool_create.pPoolSizes = &size;
 	result = vkCreateDescriptorPool(harness->device, &pool_create, NULL, &pool);
@@ -1008,6 +1310,8 @@ open_pass(
 	allocate.descriptorSetCount = 1U;
 	allocate.pSetLayouts = &set_layout;
 	result = vkAllocateDescriptorSets(harness->device, &allocate, &harness->set);
+	require(result, "vkAllocateDescriptorSets");
+	result = vkAllocateDescriptorSets(harness->device, &allocate, &harness->texture_set);
 	require(result, "vkAllocateDescriptorSets");
 }
 
@@ -1026,24 +1330,24 @@ open_pipelines(
 	harness->pipelines[TEST_WAY_IMAGE] = make_pipeline(harness, paint_image_vert, sizeof(paint_image_vert), paint_image_frag, sizeof(paint_image_frag), 1, 1);
 }
 
-/* Makes the atlas, the target, the buffers and the sampled set. */
+/* Makes the atlas, the texture of an image's own, the target, the buffers and the sampled sets. */
 static void
 open_resources(
 	struct harness *harness)
 {
 	VkImageView atlas_view;
+	VkImageView texture_view;
 	VkImageView target_view;
 	VkSamplerCreateInfo sampler_create;
 	VkSampler sampler;
-	VkDescriptorImageInfo image;
-	VkWriteDescriptorSet write;
 	VkFramebufferCreateInfo framebuffer_create;
 	VkResult result;
 	size_t pixels;
 
 	/* The images. */
-	harness->atlas = make_image(harness, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &atlas_view);
-	harness->target = make_image(harness, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, &target_view);
+	harness->atlas = make_image(harness, TEST_SIDE, TEST_SIDE, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &atlas_view);
+	harness->texture = make_image(harness, TEST_TEXTURE_WIDTH, TEST_TEXTURE_HEIGHT, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, &texture_view);
+	harness->target = make_image(harness, TEST_SIDE, TEST_SIDE, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, &target_view);
 
 	/* The atlas's texels, the passes read back, and the corners with the items. */
 	pixels = (size_t)TEST_SIDE * (size_t)TEST_SIDE;
@@ -1051,7 +1355,7 @@ open_resources(
 	harness->read_buffer = make_buffer(harness, pixels * 4U * TEST_PASSES, VK_BUFFER_USAGE_TRANSFER_DST_BIT, &harness->read_map);
 	harness->vertex_buffer = make_buffer(harness, TEST_CORNER_BYTES + TEST_ITEMS * (sizeof(struct gpu_instance) + sizeof(struct gpu_item)), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, &harness->vertex_map);
 
-	/* The bilinear sampler, clamped at the edges, and the set. */
+	/* The bilinear sampler, clamped at the edges, and the sets. */
 	memset(&sampler_create, 0, sizeof(sampler_create));
 	sampler_create.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
 	sampler_create.magFilter = VK_FILTER_LINEAR;
@@ -1061,17 +1365,8 @@ open_resources(
 	sampler_create.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
 	result = vkCreateSampler(harness->device, &sampler_create, NULL, &sampler);
 	require(result, "vkCreateSampler");
-	memset(&image, 0, sizeof(image));
-	image.sampler = sampler;
-	image.imageView = atlas_view;
-	image.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-	memset(&write, 0, sizeof(write));
-	write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-	write.dstSet = harness->set;
-	write.descriptorCount = 1U;
-	write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-	write.pImageInfo = &image;
-	vkUpdateDescriptorSets(harness->device, 1U, &write, 0U, NULL);
+	write_picture_set(harness, harness->set, sampler, atlas_view);
+	write_picture_set(harness, harness->texture_set, sampler, texture_view);
 
 	/* The framebuffer over the target. */
 	memset(&framebuffer_create, 0, sizeof(framebuffer_create));
@@ -1086,10 +1381,37 @@ open_resources(
 	require(result, "vkCreateFramebuffer");
 }
 
-/* Fills the atlas with random premultiplied texels and copies them into its image. */
+/* Points a set at a picture with the sampler. */
 static void
-upload_atlas(
-	struct harness *harness)
+write_picture_set(
+	const struct harness *harness,
+	VkDescriptorSet set,
+	VkSampler sampler,
+	VkImageView view)
+{
+	VkDescriptorImageInfo image;
+	VkWriteDescriptorSet write;
+
+	memset(&image, 0, sizeof(image));
+	image.sampler = sampler;
+	image.imageView = view;
+	image.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	memset(&write, 0, sizeof(write));
+	write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+	write.dstSet = set;
+	write.descriptorCount = 1U;
+	write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+	write.pImageInfo = &image;
+	vkUpdateDescriptorSets(harness->device, 1U, &write, 0U, NULL);
+}
+
+/* Fills an image with random premultiplied texels, through the atlas's buffer. */
+static void
+upload_picture(
+	struct harness *harness,
+	VkImage image,
+	uint32_t width,
+	uint32_t height)
 {
 	VkCommandBufferBeginInfo begin;
 	VkBufferImageCopy copy;
@@ -1105,7 +1427,7 @@ upload_atlas(
 
 	/* Random texels, opaque a quarter of the time, no color above the alpha. */
 	texels = harness->atlas_map;
-	pixels = (size_t)TEST_SIDE * (size_t)TEST_SIDE;
+	pixels = (size_t)width * (size_t)height;
 	for (at = 0; at < pixels; at++) {
 		alpha = random_word() & 255U;
 		choice = random_int(0, 3);
@@ -1122,16 +1444,16 @@ upload_atlas(
 	begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
 	result = vkBeginCommandBuffer(harness->commands, &begin);
 	require(result, "vkBeginCommandBuffer");
-	image_barrier(harness->commands, harness->atlas, 0U, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+	image_barrier(harness->commands, image, 0U, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
 		      VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
 	memset(&copy, 0, sizeof(copy));
 	copy.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 	copy.imageSubresource.layerCount = 1U;
-	copy.imageExtent.width = TEST_SIDE;
-	copy.imageExtent.height = TEST_SIDE;
+	copy.imageExtent.width = width;
+	copy.imageExtent.height = height;
 	copy.imageExtent.depth = 1U;
-	vkCmdCopyBufferToImage(harness->commands, harness->atlas_buffer, harness->atlas, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1U, &copy);
-	image_barrier(harness->commands, harness->atlas, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+	vkCmdCopyBufferToImage(harness->commands, harness->atlas_buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1U, &copy);
+	image_barrier(harness->commands, image, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
 		      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
 	result = vkEndCommandBuffer(harness->commands);
 	require(result, "vkEndCommandBuffer");
@@ -1187,9 +1509,9 @@ draw_pass(
 	VkBuffer buffers[2];
 	VkDeviceSize offsets[2];
 	VkBufferImageCopy copy;
+	VkRect2D scissor;
 	float size[4];
 	int index;
-	int way;
 
 	/* The pass, over a clear color that the blending shows through. */
 	memset(&clear, 0, sizeof(clear));
@@ -1215,26 +1537,19 @@ draw_pass(
 	if (pass != 0)
 		offsets[1] += TEST_ITEMS * sizeof(struct gpu_instance);
 	vkCmdBindVertexBuffers(harness->commands, 0U, 2U, buffers, offsets);
-	vkCmdBindDescriptorSets(harness->commands, VK_PIPELINE_BIND_POINT_GRAPHICS, harness->layout, 0U, 1U, &harness->set, 0U, NULL);
+	memset(&scissor, 0, sizeof(scissor));
+	scissor.extent.width = TEST_SIDE;
+	scissor.extent.height = TEST_SIDE;
+	vkCmdSetScissor(harness->commands, 0U, 1U, &scissor);
 	size[0] = TEST_SIDE;
 	size[1] = TEST_SIDE;
 	size[2] = TEST_SIDE;
 	size[3] = 0.0f;
 	vkCmdPushConstants(harness->commands, harness->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0U, sizeof(size), size);
 
-	/* The old shaders draw them all at once; the packed ones item by item, each its way. */
-	if (pass == 0) {
-		vkCmdBindPipeline(harness->commands, VK_PIPELINE_BIND_POINT_GRAPHICS, harness->old_pipeline);
-		vkCmdDraw(harness->commands, GPU_CORNERS, TEST_ITEMS, 0U, 0U);
-	} else {
-		for (index = 0; index < TEST_ITEMS; index++) {
-			way = item_way(&items[index], pass == 2);
-			if (pass == 2)
-				ways[way]++;
-			vkCmdBindPipeline(harness->commands, VK_PIPELINE_BIND_POINT_GRAPHICS, harness->pipelines[way]);
-			vkCmdDraw(harness->commands, GPU_CORNERS, 1U, 0U, (uint32_t)index);
-		}
-	}
+	/* The old shaders draw them item by item too, for an image of its own binds its texture. */
+	for (index = 0; index < TEST_ITEMS; index++)
+		draw_item(harness, index, pass);
 	vkCmdEndRenderPass(harness->commands);
 
 	/* The pass's pixels into the read buffer. */
@@ -1368,7 +1683,9 @@ report(void)
 	printf("items by way (display shadow tile flat tint glyph image):");
 	for (way = 0; way < TEST_WAYS; way++)
 		printf(" %ld", ways[way]);
-	printf("\n");
+	printf("\nimages drawn in pieces: %ld\n", pieced);
+	if (pieced == 0)
+		return 1;
 	for (way = 0; way < TEST_WAYS; way++) {
 		if (ways[way] == 0) {
 			printf("a way drew nothing\n");

@@ -2,7 +2,8 @@
 # Builds and runs tests/browser-paint-pack-host-test.c, the host test that the
 # browser's display shaders, reading packed items, draw the pixels of the ones
 # that read whole instances, on the host's Vulkan (Mesa's software device,
-# lavapipe, when it is installed).
+# lavapipe, when it is installed), and that the boxes images and rounded
+# rectangles are cut into draw each pixel once.
 #
 #   sh tests/browser-paint-pack-host-test.sh [WORKDIR]
 #
