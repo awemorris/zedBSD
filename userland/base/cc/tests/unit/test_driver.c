@@ -5076,6 +5076,65 @@ test_push_saves_end_to_end(void)
 }
 
 /*
+ * Checks the size-inline and no-function-align passes through the program: a
+ * callee called twice above the smaller limits stays a call, a tiny callee and
+ * a callee called once are still copied, and no function is padded.
+ */
+static void
+test_size_passes_end_to_end(void)
+{
+	static const char source[] =
+		"static int mix(int a, int b) { return a*b+a-b+(a^b)+(a&b)+(a|b); }\n"
+		"static int one(int a) { return a + 1; }\n"
+		"static int once(int a, int b) { return a*b+a-b+(a^b)+(a&b)+(a|b); }\n"
+		"static inline int big(int x, int y)\n"
+		"{\n"
+		"#define STEP x += y; x ^= x >> 3;\n"
+		"\tSTEP STEP STEP STEP STEP STEP STEP STEP\n"
+		"\tSTEP STEP STEP STEP STEP STEP STEP STEP\n"
+		"\treturn x;\n"
+		"}\n"
+		"int f(int a, int b) { return mix(a, b) + one(a) + big(a, b); }\n"
+		"int g(int a, int b) { return mix(b, a) + one(b) + once(a, b) + big(b, a); }\n";
+	static const char *const builds[] = {
+		"-S -O1 -o si1.s si.c",
+		"-S -O1 -fzcc-pass=size-inline -o si.s si.c",
+		"-S -O1 -fzcc-pass=no-function-align -o na.s si.c"
+	};
+	char command[PATH_MAX_TEST];
+	const char *host_bin;
+	unsigned count;
+	size_t index;
+	int status;
+
+	/* Without the tools there is nothing to run. */
+	host_bin = getenv("ZCC_HOST_BIN");
+	if (host_bin == NULL || host_bin[0] == '\0') {
+		printf("SKIP test_size_passes_end_to_end: ZCC_HOST_BIN is not set\n");
+		return;
+	}
+
+	write_file_in_run("si.c", source);
+	for (index = 0; index < ZC_COUNTOF(builds); index++) {
+		snprintf(command, sizeof(command), "cd '%s' && '%s/cc' --target x86_64 --sysroot /s -nostdinc %s > si.out 2> si.err", run_directory, host_bin, builds[index]);
+		status = run_command(command);
+		CHECK_I64(status, 0);
+	}
+
+	/* -O1 copies every callee; the smaller limits keep the two calls of mix and of big. */
+	count = count_lines_in_run("si1.s", "\tcall");
+	CHECK_U64(count, 0);
+	count = count_lines_in_run("si.s", "\tcall");
+	CHECK_U64(count, 4);
+
+	/* f and g are padded to 16 bytes at -O1 and not with the pass. */
+	count = count_lines_in_run("si1.s", "\t.p2align 4");
+	CHECK_U64(count, 2);
+	count = count_lines_in_run("na.s", "\t.p2align 4");
+	CHECK_U64(count, 0);
+}
+
+/*
  * Checks where the cc program passes a struct whose alignment a typedef
  * lowered: the calling conventions place it by the natural alignment of the
  * struct (16 here, 64 in the Microsoft convention cases), both at a call and
@@ -6324,6 +6383,7 @@ main(void)
 	test_zcc_list_end_to_end();
 	test_branch_forms_end_to_end();
 	test_push_saves_end_to_end();
+	test_size_passes_end_to_end();
 	test_lowered_typedef_passing_end_to_end();
 	test_extra_options_end_to_end();
 	test_relocatable_end_to_end();

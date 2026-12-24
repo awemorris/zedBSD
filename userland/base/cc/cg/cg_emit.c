@@ -146,8 +146,14 @@ cg_emit_function_begin(
 	marker = type_marker(module);
 	zc_buf_printf(out, "\t.type %s, %sfunction\n", entry->name, marker);
 
-	/* Aligns the entry to 16 bytes and puts the label of the function. */
-	zc_buf_puts(out, "\t.p2align 4\n");
+	/*
+	 * Aligns the entry to 16 bytes, except with the no-function-align pass,
+	 * where the alignment the assembler gives instructions is enough.
+	 */
+	if (entry->func == NULL || (entry->func->passes & IR_PASS_NO_FUNCTION_ALIGN) == 0)
+		zc_buf_puts(out, "\t.p2align 4\n");
+
+	/* Puts the label of the function. */
 	zc_buf_printf(out, "%s:\n", entry->name);
 }
 
