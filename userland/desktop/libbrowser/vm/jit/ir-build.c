@@ -71,7 +71,6 @@ static int ir_build_loop_phis(struct ir_build *build);
 static int ir_build_trivial_phis(struct ir_build *build);
 static int ir_build_phi_value(const struct vm_jit_ir *graph, uint32_t *forward, uint32_t phi, uint32_t *value);
 static uint32_t ir_resolve(uint32_t *forward, uint32_t value);
-static uint32_t ir_out_value(const struct vm_jit_ir *graph, uint32_t block, uint32_t reg);
 static uint32_t ir_set_count(const uint32_t *set, uint32_t words);
 
 /*
@@ -487,7 +486,7 @@ ir_build_head_value(
 	/* One block before it: what that one ends with. */
 	if (count == 1U && !back) {
 		pred = graph->preds[made->preds];
-		build->current[reg] = ir_out_value(graph, pred, reg);
+		build->current[reg] = vm_jit_ir_out_value(graph, pred, reg);
 		if (build->current[reg] == VM_JIT_IR_NONE && made->kind != VM_JIT_IR_BLOCK_EDGE)
 			return EINVAL;
 		return 0;
@@ -498,7 +497,7 @@ ir_build_head_value(
 	differs = back;
 	for (edge = 0; edge < count && !back; edge++) {
 		pred = graph->preds[made->preds + edge];
-		value = ir_out_value(graph, pred, reg);
+		value = vm_jit_ir_out_value(graph, pred, reg);
 		if (value == VM_JIT_IR_NONE)
 			return EINVAL;
 		if (edge == 0)
@@ -524,7 +523,7 @@ ir_build_head_value(
 	/* Its arguments, when every block before it is done. */
 	for (edge = 0; edge < count && !back; edge++) {
 		pred = graph->preds[graph->blocks[id].preds + edge];
-		graph->args[graph->nodes[node].args + edge] = ir_out_value(graph, pred, reg);
+		graph->args[graph->nodes[node].args + edge] = vm_jit_ir_out_value(graph, pred, reg);
 	}
 
 	/* Succeeded: the register has its phi. */
@@ -1049,7 +1048,7 @@ ir_build_loop_phis(
 				continue;
 			for (edge = 0; edge < phi->arg_count; edge++) {
 				pred = graph->preds[graph->blocks[id].preds + edge];
-				value = ir_out_value(graph, pred, phi->aux);
+				value = vm_jit_ir_out_value(graph, pred, phi->aux);
 				if (value == VM_JIT_IR_NONE)
 					return EINVAL;
 				graph->args[phi->args + edge] = value;
@@ -1191,36 +1190,6 @@ ir_resolve(
 
 	/* Succeeded: the value that stays. */
 	return value;
-}
-
-/* Gives a register's value at a block's end, NONE when it is not in the block's list. */
-static uint32_t
-ir_out_value(
-	const struct vm_jit_ir *graph,
-	uint32_t block,
-	uint32_t reg)
-{
-	const struct vm_jit_ir_entry *entry;
-	uint32_t low;
-	uint32_t high;
-	uint32_t middle;
-
-	/* The list is in rising order of the registers: a binary search. */
-	low = graph->blocks[block].outs;
-	high = low + graph->blocks[block].out_count;
-	while (low < high) {
-		middle = low + (high - low) / 2U;
-		entry = &graph->entries[middle];
-		if (entry->reg == reg)
-			return entry->value;
-		if (entry->reg < reg)
-			low = middle + 1U;
-		else
-			high = middle;
-	}
-
-	/* Not alive there. */
-	return VM_JIT_IR_NONE;
 }
 
 /* Counts the registers of a set. */

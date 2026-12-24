@@ -79,7 +79,7 @@ struct ir_mode_unit {
 /* The names of the rules in the order of enum vm_jit_ir_rule. */
 static const char *const ir_mode_rules[] = {
 	"ID", "EDGE", "BLOCK", "REPR", "DOMINATE", "STATE", "ORDER", "POINTER", "ARITY", "SHAPE", "FLOW",
-	"BUILD", "PHI", "LIST", "LIVE", "ARG", "FRAME", "PATH", "CHECKS"
+	"BUILD", "PHI", "LIST", "LIVE", "ARG", "FRAME", "PATH", "CHECKS", "HELD"
 };
 
 _Static_assert(sizeof(ir_mode_rules) / sizeof(ir_mode_rules[0]) == VM_JIT_IR_RULE_COUNT,
