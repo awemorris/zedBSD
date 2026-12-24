@@ -1,0 +1,75 @@
+#!/bin/sh
+# Mutation check of tests/init-power-host-test.c.
+#
+#   sh tests/init-power-host-test-mutations.sh [WORKDIR]
+#
+# Each M mutation changes one thing in a copy of init's main.c; the test must
+# run and FAIL for it.  Each G mutation takes one mock out of a copy of the
+# test; the check of the objects must refuse it, and nothing is linked (the
+# script is run with GATE_ONLY=1, so a check that does not work cannot run a
+# program that would act on the host).  Prints `ID: KILLED` or `ID: SURVIVED`
+# and a last line with the count; exits 1 if any mutation survived, did not
+# apply or did not build.  Nothing is removed: the copies stay under WORKDIR.
+# Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
+set -u
+ROOT=$(cd "$(dirname -- "$0")/.." && pwd)
+WORK=${1:-$ROOT/build/tmp/init-power-mut}
+survived=0
+n=0
+main_c=$ROOT/userland/base/init/main.c
+test_c=$ROOT/tests/init-power-host-test.c
+
+# copy_with ID SOURCE PERL-EXPRESSION: makes a changed copy; reports whether it changed.
+copy_with() {
+	mkdir -p "$WORK/$1" || exit 1
+	cp "$2" "$WORK/$1/$(basename "$2")" || exit 1
+	perl -0pi -e "$3" "$WORK/$1/$(basename "$2")" || exit 1
+	! cmp -s "$2" "$WORK/$1/$(basename "$2")"
+}
+
+# verdict ID RESULT EXPECTED: the last line of the run must be the expected kind of failure.
+verdict() {
+	case $2 in
+	$3) echo "$1: KILLED ($2)" ;;
+	*) echo "$1: SURVIVED ($2)"; survived=$((survived + 1)) ;;
+	esac
+}
+
+# mutate ID PERL-EXPRESSION: a change of main.c that the test must fail for.
+mutate() {
+	n=$((n + 1))
+	if ! copy_with "$1" "$main_c" "$2"; then
+		echo "$1: NOT APPLIED"
+		survived=$((survived + 1))
+		return
+	fi
+	result=$(cd "$ROOT" && INIT_MAIN_C="$WORK/$1/main.c" sh tests/init-power-host-test.sh "$WORK/$1/out" 2>&1 | tail -1)
+	verdict "$1" "$result" 'FAIL'
+}
+
+# gate_mutate ID PERL-EXPRESSION: a test that lost a mock must be refused before it is linked.
+gate_mutate() {
+	n=$((n + 1))
+	if ! copy_with "$1" "$test_c" "$2"; then
+		echo "$1: NOT APPLIED"
+		survived=$((survived + 1))
+		return
+	fi
+	result=$(cd "$ROOT" && GATE_ONLY=1 TEST_C="$WORK/$1/init-power-host-test.c" sh tests/init-power-host-test.sh "$WORK/$1/out" 2>&1 | tail -1)
+	verdict "$1" "$result" 'FAIL (gate*'
+}
+
+# M1: SIGUSR1 is not taken.
+mutate M1 's/\t\(void\)signal\(SIGUSR1, signal_handler\);\n//'
+# M2: SIGUSR1 halts instead of powering off.
+mutate M2 's/(else if \(number == SIGUSR1\)\n\t\taction_requested = )INIT_ACTION_POWEROFF;/$1INIT_ACTION_HALT;/'
+# M3: SIGUSR1 is answered before the emergency's return, so it changes what init does then.
+mutate M3 's/\n\telse if \(number == SIGUSR1\)\n\t\taction_requested = INIT_ACTION_POWEROFF;//; s/(\t\/\* Once the emergency began)/\tif (number == SIGUSR1)\n\t\taction_requested = INIT_ACTION_POWEROFF;\n\n$1/'
+
+# G1: kill reaches the real call.
+gate_mutate G1 's/#define kill test_kill\n/#define kill(pid, number) ((void)test_kill, kill(pid, number))\n/'
+# G2: open reaches the real call.
+gate_mutate G2 's/#define open test_open\n/#define open(...) ((void)test_open, open(__VA_ARGS__))\n/'
+
+echo "mutations: $n, survived: $survived"
+[ "$survived" -eq 0 ]
