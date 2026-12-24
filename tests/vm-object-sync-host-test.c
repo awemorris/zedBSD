@@ -42,6 +42,9 @@
  *   - a batch of which only a part was taken is written in smaller ones
  *     even where the error is not of the bytes, so that the pages past the
  *     one without room are written, and the syncs still come to an end;
+ *   - a pass goes on past a batch taken in part only where no room or quota
+ *     was left, so that no page without a mark of a failure goes clean
+ *     unwritten;
  *   - an msync() waits for a barrier over the bytes another pass wrote
  *     without one, and no other sync waits for more barriers for it;
  *   - a sync that invalidates does not sleep for a page that is only pinned:
@@ -2080,13 +2083,23 @@ test_short_write(
 	half = unit / 2U;
 	batches = TEST_PAGES / BATCH_PAGES;
 
-	/* The rest finds no room: that is told, and the pass goes no further. */
+	/*
+	 * The rest finds no room: that is told.  A pass goes on past a batch
+	 * taken in part, so the batches behind it are written; a run of the
+	 * page cache ends the pass.
+	 */
 	for (index = 0; index < sizeof(errors) / sizeof(errors[0]); index++) {
 		lay_out_short(way, (ssize_t)half, -(ssize_t)errors[index], 2);
 		CHECK(write_by(way) == errors[index]);
 		check_rest(unit, half);
-		CHECK(writes == 2);
-		CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES);
+		if (way == 1) {
+			CHECK(writes == batches + 1U);
+			CHECK(dirty_pages(0, BATCH_PAGES) == BATCH_PAGES);
+			CHECK(dirty_pages(0, TEST_PAGES) == BATCH_PAGES);
+		} else {
+			CHECK(writes == 2);
+			CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES);
+		}
 	}
 
 	/* The bytes of the first write are those of the pages written. */
@@ -2120,9 +2133,11 @@ test_short_write(
 }
 
 /*
- * One page in the middle of a batch has no room: the batch taken in part is
+ * One page, the fifth of its batch, has no room: the batch taken in part is
  * written again in smaller ones, so that every other page gets to the volume
- * and only the page without room is given up, at the third sync.
+ * and only the page without room is given up, at the third sync.  The first
+ * sync writes the other batches too: of 64 pages, all but the 12 from the
+ * page without room to the end of its batch.
  */
 static void
 test_part_no_room(
@@ -2135,10 +2150,11 @@ test_part_no_room(
 	takes_part = 1;
 	page_error[hole] = error;
 	CHECK(sync_mount() == error);
-	CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES);
+	CHECK(written_pages() == 52U);
+	CHECK(dirty_pages(0, TEST_PAGES) == BATCH_PAGES);
 	CHECK(sync_mount() == error);
 	CHECK(sync_mount() == error);
-	CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES - 1U);
+	CHECK(dirty_pages(0, TEST_PAGES) == BATCH_PAGES - 1U);
 	CHECK(sync_mount() == 0);
 	CHECK(dirty_pages(0, TEST_PAGES) == 0);
 
@@ -2149,6 +2165,25 @@ test_part_no_room(
 		else
 			CHECK(page_written[index] != 0);
 	}
+}
+
+/*
+ * A batch taken in part, whose rest fails for a reason that says nothing of
+ * the medium: its pages carry no mark of a failure, so the pass ends there
+ * and none of them goes clean unwritten; the next sync writes them.
+ */
+static void
+test_part_passing(
+	int error)
+{
+	lay_out_short(1, (ssize_t)(BATCH_PAGES * PAGE_SIZE / 2U), -(ssize_t)error, 2);
+	CHECK(sync_mount() == error);
+	CHECK(writes == 2);
+	CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES);
+	CHECK(pages[0].write_failures == 0);
+	CHECK(sync_mount() == 0);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	CHECK(written_pages() == TEST_PAGES);
 }
 
 /*
@@ -2249,6 +2284,13 @@ main(void)
 	test_part_no_room(EDQUOT, 4);
 	test_part_ends(ENOSPC);
 	test_part_ends(EDQUOT);
+	test_part_passing(ETIMEDOUT);
+	test_part_passing(ENOMEM);
+	test_part_passing(EINTR);
+	test_part_passing(EBUSY);
+	test_part_passing(EAGAIN);
+	test_part_passing(EACCES);
+	test_part_passing(ENXIO);
 
 	/* What an msync() waits for when another pass wrote the bytes. */
 	test_settle_background();

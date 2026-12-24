@@ -1993,11 +1993,12 @@ vm_object_sync_range_buffer(
 /*
  * Copies already revoked WRITEBACK pages into bounded immutable transfer runs.
  *
- * A batch that fails for its own bytes does not keep the ones behind it from
- * the disk: the pass goes on until its failures have taken failing_limit_ms.
- * It reports the first failure.  Every page of the pass before *written_end
- * is on the volume or marked as failed; it is 0 after a failure that is not
- * of the bytes alone, which leaves every page as it was.
+ * A batch that fails for its own bytes, or that was taken in part before the
+ * room ran out, does not keep the ones behind it from the disk: the pass goes
+ * on until its failures have taken failing_limit_ms.  It reports the first
+ * failure.  Every page of the pass before *written_end is on the volume or
+ * marked as failed; it is 0 after any other failure, which leaves every page
+ * as it was.
  */
 static int
 write_dirty_pages(
@@ -2131,8 +2132,16 @@ write_dirty_pages(
 			if (first_error == 0 || error == EROFS)
 				first_error = error;
 
-			/* Stops at a failure that is not of these bytes alone. */
-			if (error != EIO && error != EFBIG) {
+			/*
+			 * Stops at a failure that is not of these bytes alone, except
+			 * past a batch of which a part was taken before the volume or
+			 * a quota ran out of room: the batches behind it may have
+			 * their blocks already.  A pass may go on only past a batch
+			 * whose pages are marked as failed, as the release of the
+			 * pages cleans every unmarked one before written_end.
+			 */
+			if (error != EIO && error != EFBIG &&
+			    !(partly && (error == ENOSPC || error == EDQUOT))) {
 				*written_end = 0;
 				break;
 			}
@@ -2549,9 +2558,10 @@ run_stored(
  * failed; the pass counts it when it lets them go.  A failure of the bytes
  * themselves, or a batch of which only a part was taken (partly), makes the
  * next writes of those pages smaller, so that the pages past the one that
- * stopped it are written too.  Any other failure lifts the limit from every
- * page of the pass up to last_end, so that a volume that fails for another
- * reason is not tried page by page.
+ * stopped it are written where they can be (not where a whole batch starts at
+ * a page without room).  Any other failure lifts the limit from every page of
+ * the pass up to last_end, so that a volume that fails for another reason is
+ * not tried page by page.
  *
  * Smaller writes change only the size of a batch: every failed pass still
  * counts a failure against its batch's first page at least, and a page is
