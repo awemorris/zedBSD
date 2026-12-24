@@ -159,6 +159,7 @@ struct wb_pdf_client {
 	int table_has_password;
 	int table_evict;		/* the helper is asked to end, for another's */
 	int table_drop_bytes;		/* the bytes are to be given up */
+	int table_lost;			/* and they were: the document has to be loaded again */
 	int table_waiting;		/* waits for a helper to end */
 
 	/* The thread's own. */
@@ -707,6 +708,33 @@ wb_pdf_client_suspend(
 }
 
 /*
+ * Reports whether the document's bytes were given up for other documents.
+ */
+int
+wb_pdf_client_lost(
+	struct wb_pdf_client *client)
+{
+	int error;
+	int lost;
+
+	/* No client holds nothing to have lost. */
+	if (client == NULL)
+		return 0;
+
+	/* What the table decided, which the client's thread may not have carried out yet. */
+	lost = 0;
+	error = table_lock();
+	if (error == 0) {
+		lost = client->table_lost;
+
+		table_unlock();
+	}
+
+	/* Reports it. */
+	return lost;
+}
+
+/*
  * Lets the document be shown again.
  */
 void
@@ -824,6 +852,32 @@ wb_pdf_client_limits(
 	*limits = client_table.limits;
 
 	table_unlock();
+}
+
+/*
+ * Reports whether a helper can be started here at all.
+ */
+int
+wb_pdf_client_available(
+	void)
+{
+	struct wb_pdf_limits limits;
+	int children;
+	int program;
+
+	/* A system that cannot isolate a child has no helper. */
+	children = wb_os_child_available();
+	if (!children)
+		return 0;
+
+	/* Its program has to be there to be started. */
+	wb_pdf_client_limits(&limits);
+	if (limits.helper == NULL)
+		return 0;
+	program = wb_os_child_program(limits.helper);
+
+	/* Reports whether it is. */
+	return program;
 }
 
 /*
@@ -2855,6 +2909,7 @@ table_account(
 		client_table.bytes -= one->table_counted;
 		one->table_counted = 0U;
 		one->table_drop_bytes = 1;
+		one->table_lost = 1;
 		wb_os_waker_ring(one->waker);
 	}
 

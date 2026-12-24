@@ -123,6 +123,7 @@ struct program {
 	uint32_t pending_purpose;
 	uint32_t done_count;
 	uint32_t modifiers;
+	uint32_t locked;
 	unsigned composing;
 	unsigned char passed[PROGRAM_KEYS];
 	unsigned unavailable;
@@ -147,6 +148,8 @@ void program_popup_update(struct program *program, const struct ime_output *out)
 
 /* keys.c */
 uint32_t program_key_character(uint32_t code, uint32_t modifiers);
+uint32_t program_keypad_character(uint32_t code, uint32_t modifiers, uint32_t locked);
+int program_key_is_keypad(uint32_t code);
 uint32_t program_key_modifiers(uint32_t modifiers);
 
 #endif

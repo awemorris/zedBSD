@@ -1630,9 +1630,9 @@ static const struct x64_reloc_vector tls_vectors[] = {
  * Small programs with local labels, which the assembler resolves, and labels it must leave to the linker.
  */
 static const struct x64_reloc_vector program_vectors[] = {
-	{ "1:\npause\njmp 1b", "F3 90 E9 F9 FF FF FF", 0, { { 0, 0, 0, NULL }, { 0, 0, 0, NULL } }, "_start's loop: PAUSE 2 bytes, then JMP rel32 at offset 2 back to offset 0: 0 - (2+5) = -7 = F9 FF FF FF" },
-	{ "popq %rdx\nmovq $169, %rax\nsyscall\npushq %rdx\ncmpq $-4095, %rax\njae 1f\nret\n1: movq %rax, %rdi\njmp __vfork_error", "5A 48 C7 C0 A9 00 00 00 0F 05 52 48 3D 01 F0 FF FF 0F 83 01 00 00 00 C3 48 89 C7 E9 00 00 00 00", 1, { { 4, 28, -4, "__vfork_error" }, { 0, 0, 0, NULL } }, "vfork: JAE at 17 is 6 bytes, RET at 23, the label at 24: rel32 = 24 - 23 = 1; JMP's PLT32 at 24+3+1" },
-	{ "jmp 1f\nnop\n1: nop", "E9 01 00 00 00 90 90", 0, { { 0, 0, 0, NULL }, { 0, 0, 0, NULL } }, "forward: the label at 6 is after JMP (5 bytes) and a NOP: rel32 = 6 - 5 = 1" },
+	{ "1:\npause\njmp 1b", "F3 90 EB FC", 0, { { 0, 0, 0, NULL }, { 0, 0, 0, NULL } }, "_start's loop: PAUSE 2 bytes, then the short JMP at offset 2 back to offset 0: 0 - (2+2) = -4 = FC" },
+	{ "popq %rdx\nmovq $169, %rax\nsyscall\npushq %rdx\ncmpq $-4095, %rax\njae 1f\nret\n1: movq %rax, %rdi\njmp __vfork_error", "5A 48 C7 C0 A9 00 00 00 0F 05 52 48 3D 01 F0 FF FF 73 01 C3 48 89 C7 E9 00 00 00 00", 1, { { 4, 24, -4, "__vfork_error" }, { 0, 0, 0, NULL } }, "vfork: the short JAE at 17 is 2 bytes, RET at 19, the label at 20: rel8 = 20 - 19 = 1; JMP to another object keeps rel32, its PLT32 at 20+3+1" },
+	{ "jmp 1f\nnop\n1: nop", "EB 01 90 90", 0, { { 0, 0, 0, NULL }, { 0, 0, 0, NULL } }, "forward: the label at 3 is after the short JMP (2 bytes) and a NOP: rel8 = 3 - 2 = 1" },
 	{ "call 1f\n1: ret", "E8 00 00 00 00 C3", 0, { { 0, 0, 0, NULL }, { 0, 0, 0, NULL } }, "CALL to the next instruction: rel32 0" },
 	{ "foo: nop\nmovq foo@GOTPCREL(%rip), %rax", "90 48 8B 05 00 00 00 00", 1, { { 42, 4, -4, NULL }, { 0, 0, 0, NULL } }, "a local symbol still needs the GOT entry: the relocation stays (against the section symbol, addend S+k-4 with S=0)" },
 	{ "foo: nop\nleaq foo(%rip), %rax", "90 48 8D 05 F8 FF FF FF", 0, { { 0, 0, 0, NULL }, { 0, 0, 0, NULL } }, "a local target in the same section is resolved: foo at 0, field end at 8: 0 - 8 = -8" },
@@ -3155,24 +3155,20 @@ test_enc_branches(void)
 	/* The indirect forms. */
 	run_vectors(branch_vectors, ZC_COUNTOF(branch_vectors));
 
-	/* Each condition by its name: 0F 80+cc with a 32-bit displacement, which is 0 for the label right behind. */
+	/* Each condition by its name: the short form 70+cc with an 8-bit displacement, which is 0 for the label right behind. */
 	for (index = 0;
 	     index < ZC_COUNTOF(condition_cases);
 	     index++) {
 		sprintf(text, "j%s 1f\n1:", condition_cases[index].name);
-		expected[0] = 0x0F;
-		expected[1] = (unsigned char)(0x80 + condition_cases[index].code);
-		expected[2] = 0;
-		expected[3] = 0;
-		expected[4] = 0;
-		expected[5] = 0;
-		check_expected_text(text, expected, 6);
+		expected[0] = (unsigned char)(0x70 + condition_cases[index].code);
+		expected[1] = 0;
+		check_expected_text(text, expected, 2);
 	}
 
-	/* A backward jump and call to a label, resolved by the assembler: the displacement counts from the end. */
-	check_expected_text("1: jmp 1b", (const unsigned char *)"\xE9\xFB\xFF\xFF\xFF", 5);
+	/* A backward jump and call to a label, resolved by the assembler: the displacement counts from the end, and a call has no short form. */
+	check_expected_text("1: jmp 1b", (const unsigned char *)"\xEB\xFE", 2);
 	check_expected_text("1: call 1b", (const unsigned char *)"\xE8\xFB\xFF\xFF\xFF", 5);
-	check_expected_text("1: jne 1b", (const unsigned char *)"\x0F\x85\xFA\xFF\xFF\xFF", 6);
+	check_expected_text("1: jne 1b", (const unsigned char *)"\x75\xFE", 2);
 }
 
 /* Checks that every condition alias makes the bytes of its condition. */

@@ -443,6 +443,11 @@ btd_mapxml_time_parse(
 /*
  * Gives the days from 1970-01-01 to a date of the proleptic Gregorian
  * calendar (negative before it).  The date is not checked.
+ *
+ * Procedure referenced: Howard Hinnant, "chrono-Compatible Low-Level
+ * Date Algorithms" (2021-09-01), days_from_civil,
+ * https://howardhinnant.github.io/date_algorithms.html, donated to the
+ * public domain by its author.
  */
 int64_t
 btd_mapxml_days_from_civil(
@@ -1979,6 +1984,13 @@ mapxml_days_in_month(
 /*
  * Gives the date of a day counted from 1970-01-01 (the day must be of a
  * year from 0001, so the counting from era 0 never goes negative).
+ *
+ * Procedure referenced: Howard Hinnant, "chrono-Compatible Low-Level
+ * Date Algorithms" (2021-09-01), civil_from_days,
+ * https://howardhinnant.github.io/date_algorithms.html, donated to the
+ * public domain by its author.
+ * Unlike the source, the era is a plain division, which that limit on the
+ * day allows.
  */
 static void
 mapxml_civil_from_days(

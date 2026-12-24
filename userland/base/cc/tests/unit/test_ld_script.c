@@ -121,6 +121,22 @@ read_good(
 	return script;
 }
 
+/* Checks that a script text is accepted, and releases it. */
+static void
+accept_script(
+	const char *text)
+{
+	struct lk_script *script;
+	struct zc_arena arena;
+
+	/* Reads it, then lets it go. */
+	zc_arena_init(&arena, 0);
+	script = read_good(&arena, text);
+	if (script != NULL)
+		lk_script_free(script);
+	zc_arena_free(&arena);
+}
+
 /* Checks that length bytes are refused on a line with a message. */
 static void
 check_refused_bytes(
@@ -468,13 +484,13 @@ test_assignments(void)
 	}
 	zc_arena_free(&arena);
 
-	/* "x op= y" stands for "x = x op y". */
+	/* "x op= y" stands for "x = x op y", after a plain assignment. */
 	for (index = 0; index < sizeof(compound) / sizeof(compound[0]); index++) {
 		zc_arena_init(&arena, 0);
-		sprintf(whole, "SECTIONS { %s }", compound[index].text);
+		sprintf(whole, "SECTIONS { a = 1; %s }", compound[index].text);
 		script = read_good(&arena, whole);
 		if (script != NULL) {
-			statement = statement_at(&script->statements, 0);
+			statement = statement_at(&script->statements, 1);
 			CHECK_U64(statement->value->kind, LK_EXPR_BINARY);
 			CHECK_I64(statement->value->op, compound[index].op);
 			CHECK_U64(statement->value->a->kind, LK_EXPR_SYMBOL);
@@ -485,6 +501,16 @@ test_assignments(void)
 		}
 		zc_arena_free(&arena);
 	}
+
+	/* A compound assignment needs an earlier plain one in the text; PROVIDE is not one, HIDDEN and another compound one are. */
+	REFUSED("SECTIONS { x += 1; }", 1, "the symbol `x' is changed before the linker script assigns it");
+	REFUSED("x += 1;\nx = 5;\nSECTIONS { }", 1, "the symbol `x' is changed before the linker script assigns it");
+	REFUSED("PROVIDE(x = 1);\nx += 1;\nSECTIONS { }", 2, "the symbol `x' is changed before the linker script assigns it");
+	REFUSED("SECTIONS { PROVIDE_HIDDEN(x = 1); x -= 1; }", 1, "the symbol `x' is changed before the linker script assigns it");
+	accept_script("HIDDEN(x = 1); x += 1; SECTIONS { }");
+	accept_script("x = 1; x += 1; x += 1; SECTIONS { }");
+	accept_script("SECTIONS { . += 1; }");
+	accept_script("x = 1; SECTIONS { .a : { x += 1; } }");
 
 	/* The three forms of PROVIDE, each with and without its semicolon, and a name in quotes. */
 	zc_arena_init(&arena, 0);

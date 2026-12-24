@@ -27,10 +27,12 @@
  *   BROWSER_GPU_DRAW     draws the frame in another way, so that the time of
  *                        the parts can be told: none (no draw at all), rects
  *                        (only the rectangles), long (every item by the long
- *                        shader, without the short ways; the picture is the
- *                        same), nobackdrop (no backdrop filter).
- *   BROWSER_GPU_CHECK    not empty: each frame is drawn a second time, by the
- *                        long shader alone, into an image of its own and the
+ *                        shader, without the short ways, but the blurred
+ *                        shadows and the glyphs showing an image, which have
+ *                        no other; the picture is the same), nobackdrop (no
+ *                        backdrop filter).
+ *   BROWSER_GPU_CHECK    not empty: each frame is drawn a second time, without
+ *                        the short ways, into an image of its own and the
  *                        two are compared by the CPU once the frame has
  *                        finished; the pixels that differ are written to the
  *                        standard error.

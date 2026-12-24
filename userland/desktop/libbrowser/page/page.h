@@ -31,6 +31,15 @@
 #include "text/text.h"
 
 /*
+ * Whether a PDF a page is served or given is shown in the viewer (1), or is
+ * a file the browser cannot show (0).  The build sets it; a page or a user
+ * cannot.
+ */
+#ifndef WB_PDF_ENTRY
+#define WB_PDF_ENTRY	0
+#endif
+
+/*
  * A box of the page's layout that changed since the page's list was made:
  * whether its transform's map alone did (turned, the box standing where it
  * was), or it is painted again.
@@ -1077,6 +1086,10 @@ struct page {
 	uint32_t laid_out_fonts;
 	/* A web font was read while a script ran and waits for the page's next turn. */
 	int fonts_held;
+	/* A script asked for a document's set of faces (from then on a face's fetch that begins is noted for it). */
+	int fonts_watched;
+	/* A face's fetch began since the sets were last told (the next turn tells them). */
+	int fonts_start_due;
 	uint32_t styling;
 	page_console console;
 	void *console_context;
@@ -1356,6 +1369,11 @@ int page_load_html(struct page *page, const unsigned char *bytes, size_t length)
  * the caller releases what is left of it.  Returns 0, ENOMEM or EINVAL.
  */
 int page_load_pdf(struct page *page, struct wb_buffer *body, const char *location);
+/*
+ * Whether a PDF is shown in the viewer here: the build lets it in
+ * (WB_PDF_ENTRY) and a helper can be started.  Found out once.
+ */
+int page_pdf_available(void);
 /* Takes what the readers of the page's PDF documents answered, and puts at most one tile into the list's records. */
 void page_pdf_process(struct page *page);
 /*
@@ -1366,6 +1384,8 @@ void page_pdf_frame(struct page *page);
 /* Ends the helpers of a page put away, and lets its documents be read again as it is shown again. */
 void page_pdf_suspend(struct page *page);
 void page_pdf_resume(struct page *page);
+/* Whether a PDF of a page put away lost its bytes, so that the page is loaded again instead. */
+int page_pdf_lost(const struct page *page);
 int page_load_file(struct page *page, const char *path);
 int page_load_location(struct page *page, const char *location);
 /* Tells whether the path of an about: URL is about:blank's. */
@@ -1580,6 +1600,8 @@ void page_fonts_take(struct page *page);
 void page_fonts_wanted(void *owner, int entry);
 int page_fonts_declare(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
 int page_fonts_state(void *context, struct dom_document *document, uint32_t id);
+int page_fonts_watch(void *context, struct dom_document *document);
+int page_fonts_announce(struct page *page);
 void page_fonts_drop(void *context, struct dom_document *document, uint32_t id);
 void page_fonts_release(struct page *page);
 struct text_system *page_text_system(void *context);
@@ -2426,6 +2448,8 @@ struct page_document_choice {
 	enum dom_document_content content;
 	/* Whether it is shown as a document, rather than a file to save. */
 	int shown;
+	/* Whether it is a PDF the viewer shows (page_pdf_available), where shown is 0. */
+	int pdf;
 	/* The type decided, lowercase, with no parameter, cut when it is longer. */
 	char type[PAGE_DOCUMENT_TYPE_MAX];
 	/* The declared value it was read from, for its charset (in the caller's bytes; NULL when there is none). */

@@ -1,0 +1,7 @@
+name=Bad
+license=Zlib
+files=LICENSE absent.txt
+
+name=Good
+license=Zlib
+files=LICENSE

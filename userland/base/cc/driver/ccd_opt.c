@@ -76,6 +76,12 @@ enum flag_action {
 	FLAG_NO_OPENMP,
 	FLAG_INLINE,
 	FLAG_NO_INLINE,
+	FLAG_FUNCTION_SECTIONS,
+	FLAG_NO_FUNCTION_SECTIONS,
+	FLAG_DATA_SECTIONS,
+	FLAG_NO_DATA_SECTIONS,
+	FLAG_FRAME_LIMIT_NO_VALUE,
+	FLAG_NO_FRAME_LIMIT,
 	FLAG_FREESTANDING,
 	FLAG_HOSTED,
 	FLAG_TRIGRAPHS,
@@ -131,7 +137,9 @@ enum value_action {
 	VALUE_VISIBILITY,
 	VALUE_ZCC_PASS,
 	VALUE_ZCC_NO_PASS,
-	VALUE_ZCC_OPT_RANGE
+	VALUE_ZCC_OPT_RANGE,
+	VALUE_FRAME_LIMIT,
+	VALUE_FRAME_LIMIT_ERROR
 };
 
 /*
@@ -358,6 +366,13 @@ static const struct flag_entry flag_table[] = {
 	{ "-fno-openmp", FLAG_NO_OPENMP },
 	{ "-finline", FLAG_INLINE },
 	{ "-fno-inline", FLAG_NO_INLINE },
+	{ "-ffunction-sections", FLAG_FUNCTION_SECTIONS },
+	{ "-fno-function-sections", FLAG_NO_FUNCTION_SECTIONS },
+	{ "-fdata-sections", FLAG_DATA_SECTIONS },
+	{ "-fno-data-sections", FLAG_NO_DATA_SECTIONS },
+	{ "-Wframe-larger-than", FLAG_FRAME_LIMIT_NO_VALUE },
+	{ "-Wno-frame-larger-than", FLAG_NO_FRAME_LIMIT },
+	{ "-Wno-frame-larger-than=", FLAG_NO_FRAME_LIMIT },
 	{ "-ffreestanding", FLAG_FREESTANDING },
 	{ "-fhosted", FLAG_HOSTED },
 	{ "-trigraphs", FLAG_TRIGRAPHS },
@@ -410,7 +425,9 @@ static const struct value_entry value_table[] = {
 	{ "-fvisibility=", FORM_ATTACHED, VALUE_VISIBILITY },
 	{ "-fzcc-pass=", FORM_ATTACHED, VALUE_ZCC_PASS },
 	{ "-fno-zcc-pass=", FORM_ATTACHED, VALUE_ZCC_NO_PASS },
-	{ "-fzcc-opt-range=", FORM_ATTACHED, VALUE_ZCC_OPT_RANGE }
+	{ "-fzcc-opt-range=", FORM_ATTACHED, VALUE_ZCC_OPT_RANGE },
+	{ "-Wframe-larger-than=", FORM_ATTACHED, VALUE_FRAME_LIMIT },
+	{ "-Werror=frame-larger-than=", FORM_ATTACHED, VALUE_FRAME_LIMIT_ERROR }
 };
 
 static int parse_word(struct ccd_options *options, struct parse_state *state, int argc, char **argv, int *index, struct zc_diag *diag);
@@ -458,6 +475,7 @@ static int parse_optimize(struct ccd_options *options, const char *value, struct
 static void set_optimize(struct ccd_options *options, int level, int size);
 static int parse_zcc_pass(const char *option, const char *name, uint32_t *wanted, uint32_t *unwanted, struct zc_diag *diag);
 static int parse_opt_range(struct ccd_options *options, const char *value, struct zc_diag *diag);
+static int parse_frame_limit(struct ccd_options *options, const char *value, struct zc_diag *diag);
 static int read_function_number(const char **cursor, uint32_t *number);
 static int parse_language(struct ccd_options *options, const char *value, enum ccd_language *language, struct zc_diag *diag);
 static void split_list(struct ccd_options *options, const char *list, struct zc_vec *words);
@@ -703,20 +721,27 @@ ccd_finish_options(
 	if (options->pic_option < 0)
 		options->pic = 0;
 
+	/* A const object that holds pointers is read-only data only when the position was stated to be fixed and the command makes no output that the dynamic linker would write it in. */
+	options->fixed_address = 0;
+	if (options->pic_option < 0 && makes_dynamic == 0)
+		options->fixed_address = 1;
+
 	/* The code of i386 and ppc32 is only position independent when asked for, so a dynamic link cannot take code made without. */
 	if (options->target != NULL && makes_dynamic != 0 && options->pic == 0) {
 		if (options->target->arch == ZC_ARCH_I386 || options->target->arch == ZC_ARCH_PPC32)
 			zc_error(diag, NULL, "a dynamic link needs position independent code: do not give -fno-pic or -fno-pie, or link with -static");
 	}
 
-	/* A program built for zedBSD finds the headers in the running system; a cross compiler must be told where the target's files are when it uses them. */
+#if defined(__ZEDBSD__)
+	/* The running system's files are the target's only when the target is the CPU it runs on. */
+	if (options->sysroot == NULL && options->target == zc_target_default())
+		options->sysroot = "";
+#endif
+
+	/* A cross compiler must be told where the target's files are when it needs them. */
 	if (options->sysroot == NULL && uses_target_files(options) != 0) {
 #if defined(__ZEDBSD__)
-		/* The running system's files are the target's only when the target is the CPU it runs on. */
-		if (options->target == zc_target_default())
-			options->sysroot = "";
-		else
-			zc_error(diag, NULL, "--sysroot is required: the target is not the CPU this system runs on, so its headers and libraries are not the target's");
+		zc_error(diag, NULL, "--sysroot is required: the target is not the CPU this system runs on, so its headers and libraries are not the target's");
 #else
 		zc_error(diag, NULL, "--sysroot is required: the headers and libraries of this system are not the target's");
 #endif
@@ -1107,6 +1132,42 @@ read_function_number(
 	return 0;
 }
 
+/* Reads the value of -Wframe-larger-than=, a decimal number of bytes that fits in 64 bits; 0, or -1 after a usage error. */
+static int
+parse_frame_limit(
+	struct ccd_options *options,
+	const char *value,
+	struct zc_diag *diag)
+{
+	const char *cursor;
+	uint64_t limit;
+	uint64_t digit;
+	uint64_t largest;
+
+	/* Gathers the digits, refusing anything else and a number that does not fit. */
+	largest = ~(uint64_t)0;
+	limit = 0;
+	for (cursor = value; *cursor >= '0' && *cursor <= '9'; cursor++) {
+		digit = (uint64_t)(*cursor - '0');
+		if (limit > (largest - digit) / 10)
+			break;
+
+		limit = limit * 10 + digit;
+	}
+
+	/* The whole value has to be digits, at least one of them. */
+	if (cursor == value || *cursor != '\0') {
+		zc_error(diag, NULL, "bad value `%s' for -Wframe-larger-than= (a number of bytes is needed)", value);
+		return -1;
+	}
+
+	options->frame_limit = limit;
+	options->has_frame_limit = 1;
+
+	/* Succeeded: the limit is set. */
+	return 0;
+}
+
 /* Reads the value of -x. */
 static int
 parse_language(
@@ -1423,9 +1484,9 @@ apply_preprocessor_list(
 }
 
 /*
- * Tells whether the command reads the target's own files under the sysroot:
- * the headers unless -nostdinc, and at a link the start files, the default
- * libraries and the directories -l searches; 1 or 0.
+ * Tells whether the command needs the target's own files under the sysroot:
+ * the headers unless -nostdinc or -nostdlibinc, and at a link the start
+ * files, the default libraries and the directories -l searches; 1 or 0.
  */
 static int
 uses_target_files(
@@ -1434,8 +1495,8 @@ uses_target_files(
 	const struct ccd_operand *operand;
 	size_t index;
 
-	/* The headers. */
-	if (options->no_standard_includes == 0)
+	/* The headers of the library; the freestanding ones that -nostdlibinc leaves are only read when a source names one. */
+	if (options->no_standard_includes == 0 && options->no_library_includes == 0)
 		return 1;
 
 	/* Nothing else before the link. */
@@ -2102,6 +2163,25 @@ apply_flag(
 	case FLAG_NO_INLINE:
 		options->no_inline = 1;
 		break;
+	case FLAG_FUNCTION_SECTIONS:
+		options->function_sections = 1;
+		break;
+	case FLAG_NO_FUNCTION_SECTIONS:
+		options->function_sections = 0;
+		break;
+	case FLAG_DATA_SECTIONS:
+		options->data_sections = 1;
+		break;
+	case FLAG_NO_DATA_SECTIONS:
+		options->data_sections = 0;
+		break;
+	case FLAG_FRAME_LIMIT_NO_VALUE:
+		zc_error(diag, NULL, "-Wframe-larger-than needs a number of bytes, as -Wframe-larger-than=N");
+		return -1;
+	case FLAG_NO_FRAME_LIMIT:
+		options->has_frame_limit = 0;
+		options->frame_limit_is_error = 0;
+		break;
 	case FLAG_FREESTANDING:
 		options->freestanding = 1;
 		break;
@@ -2270,6 +2350,15 @@ apply_value(
 		return status;
 	case VALUE_ZCC_OPT_RANGE:
 		status = parse_opt_range(options, value, diag);
+		return status;
+	case VALUE_FRAME_LIMIT:
+		status = parse_frame_limit(options, value, diag);
+		return status;
+	case VALUE_FRAME_LIMIT_ERROR:
+		/* The limit's warning is an error from here on, whatever -Werror says of the others. */
+		status = parse_frame_limit(options, value, diag);
+		if (status == 0)
+			options->frame_limit_is_error = 1;
 		return status;
 	}
 
