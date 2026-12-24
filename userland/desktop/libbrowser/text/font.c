@@ -16,7 +16,8 @@
  * The files of the default fonts are read once for the process, into a
  * table that keeps them for the life of the program; every text system
  * opens its own faces on the same bytes.  The fallback font is opened by
- * the first character the page's fonts lack.  A text system's glyph cache
+ * the first character the page's fonts lack, and the font of a script or of
+ * signs by the first character that needs it.  A text system's glyph cache
  * is forgotten whole by text_system_trim once it grows past a limit.
  */
 
@@ -69,18 +70,17 @@ struct text_glyph_entry {
 };
 
 /*
- * The file names of the default sans, monospace and fallback fonts and of
- * the sans font's companions (by TEXT_FACE_* and TEXT_PATH_*), under the
- * directory of the system's bundled data.  The table is constant for the
+ * The file names of the default sans, monospace and fallback fonts (by
+ * TEXT_FACE_* below TEXT_FACE_SCRIPT), under the directory of the system's
+ * bundled data.  The scripts' fonts are named by truetype_script_font and the
+ * sans font's companions by font_default_name.  The table is constant for the
  * life of the program.
  */
-static const char *const font_default_names[TEXT_PATHS] = {
-	"/fonts/keiland.ttf",
-	"/fonts/keiland-mono.ttf",
-	"/fonts/keiland-fallback.ttf",
-	"/fonts/keiland-fallback-ja.ttf",
-	"/fonts/keiland-bold.ttf",
-	"/fonts/keiland-fallback-mono.ttf"
+static const char *const font_default_names[TEXT_FACE_SCRIPT] = {
+	"keiland.ttf",
+	"keiland-mono.ttf",
+	"keiland-fallback.ttf",
+	"keiland-fallback-ja.ttf"
 };
 
 /*
@@ -178,6 +178,9 @@ static PORTABLE_THREAD_LOCAL struct text_glyph_l1 *font_l1_current;
 static struct wb_static_mutex font_upright_lock = WB_STATIC_MUTEX_INIT;
 
 static void font_defaults_make(void *argument);
+static const char *font_default_name(int path);
+static unsigned font_script_find(struct text_system *system, enum truetype_script script, uint32_t code_point, int *face_index);
+static void font_script_open(struct text_system *system, enum truetype_script script);
 static uint64_t font_key(const struct text_font *font, uint32_t code_point);
 static size_t font_hash(const struct text_system *system, uint64_t key, unsigned stroke);
 static struct text_glyph_entry **font_slot(struct text_system *system, uint64_t key, unsigned stroke);
@@ -299,8 +302,9 @@ text_system_open_with(
 		}
 		memcpy(system->fallback_path, paths->fallback, length + 1U);
 
-		/* The Japanese fallback is the bundled one, opened the same way. */
+		/* The Japanese fallback and the fonts of the other scripts are the bundled ones, opened the same way. */
 		system->fallback_ja_wanted = 1;
+		system->scripts_wanted = (1U << TRUETYPE_SCRIPTS) - 1U;
 	}
 
 	/* Succeeded: the fonts are open. */
@@ -309,7 +313,8 @@ text_system_open_with(
 
 /*
  * Reports the path of a default font (TEXT_FACE_SANS, TEXT_FACE_MONO,
- * TEXT_FACE_FALLBACK, TEXT_FACE_FALLBACK_JA, or a companion: TEXT_PATH_BOLD,
+ * TEXT_FACE_FALLBACK, TEXT_FACE_FALLBACK_JA, a script's face from
+ * TEXT_FACE_SCRIPT, or a companion: TEXT_PATH_BOLD,
  * TEXT_PATH_FALLBACK_MONO) in the directory of the system's bundled data,
  * or NULL for another face.  The string lives as long as the program; any
  * thread may call this.
@@ -2260,10 +2265,12 @@ font_bytes_count(
  * the code point and has the glyph (the one declared last first; in a
  * generic family's place of the chain, the default face the style chose),
  * else the font's own face (the default face the style chose when the
- * composite has the font's face), else (for Japanese text) the Japanese
- * fallback face, else the fallback face, else the monospaced face, else
- * (for other text) the Japanese fallback face, the last that may have it
- * (it has the phonetic letters and many signs the others lack).  A member
+ * composite has the font's face), else the face of the code point's script
+ * (Arabic, Hebrew, Thai), else (for Japanese text) the Japanese fallback
+ * face, else the fallback face, else the monospaced face, else (for other
+ * text) the Japanese fallback face (it has the phonetic letters and many
+ * signs the others lack), else the face of signs or of another script that
+ * has it, the last that may have it (not for a space).  A member
  * that is not open yet is made wanted, and the code point is drawn from the
  * next face until it is (*waiting is that member's number plus one, 0 when
  * none waits).  A default ignorable code point is the font's own space
@@ -2349,6 +2356,10 @@ font_find(
 		index = font_face_find(system, font->face, code_point, face_index);
 	}
 
+	/* A character of a script with a font of its own takes that font before the general fallbacks. */
+	if (index == 0)
+		index = font_script_find(system, truetype_script_of(code_point), code_point, face_index);
+
 	/* Japanese text takes the Japanese forms of the characters the font lacks, from a face that opens when first needed. */
 	if (index == 0 && font->japanese) {
 		font_fallback_ja_open(system);
@@ -2384,6 +2395,10 @@ font_find(
 				*face_index = TEXT_FACE_FALLBACK_JA;
 		}
 	}
+
+	/* A sign or a letter no face above has takes the one font that has it; a space keeps the font's own (below). */
+	if (index == 0 && font_space_of(code_point) == NULL)
+		index = font_script_find(system, truetype_script_last(code_point), code_point, face_index);
 
 	/* A space no face has is the font's own space (font_measure gives it its width). */
 	if (index == 0 && font_space_of(code_point) != NULL) {
@@ -3216,6 +3231,88 @@ font_fallback_ja_open(
 		portable_atomic_store(&system->faces[TEXT_FACE_FALLBACK_JA].open, 0, PORTABLE_RELEASE);
 }
 
+/*
+ * Looks a code point up in the face of a script's font, which opens when a
+ * character first needs it.  Returns its glyph and names the face in
+ * *face_index, or returns 0 with *face_index unchanged (also for
+ * TRUETYPE_SCRIPT_NONE).
+ */
+static unsigned
+font_script_find(
+	struct text_system *system,
+	enum truetype_script script,
+	uint32_t code_point,
+	int *face_index)
+{
+	unsigned index;
+	int face;
+
+	/* A code point of no script with a font of its own. */
+	if (script == TRUETYPE_SCRIPT_NONE)
+		return 0;
+
+	/* The script's face, opened now if it was not tried yet. */
+	font_script_open(system, script);
+	face = TEXT_FACE_SCRIPT + (int)script - 1;
+	if (!system->faces[face].open)
+		return 0;
+
+	/* The glyph, and the face that has it. */
+	index = truetype_glyph_index(system->faces[face].face, code_point);
+	if (index != 0)
+		*face_index = face;
+	return index;
+}
+
+/*
+ * Opens the font of a script (the bundled file), once, when a character
+ * first needs it.  A file that does not open leaves the face absent.
+ */
+static void
+font_script_open(
+	struct text_system *system,
+	enum truetype_script script)
+{
+	const char *path;
+	unsigned bit;
+	int face;
+	int error;
+
+	/* Opened or tried already, or none to open. */
+	bit = 1U << ((int)script - 1);
+	if ((system->scripts_wanted & bit) == 0)
+		return;
+	system->scripts_wanted &= ~bit;
+
+	/* The face is optional: a path that is empty or a file that does not open leaves it closed. */
+	face = TEXT_FACE_SCRIPT + (int)script - 1;
+	path = text_default_path(face);
+	if (path == NULL || path[0] == '\0')
+		return;
+	error = font_open_face(&system->faces[face], path);
+	if (error != 0)
+		portable_atomic_store(&system->faces[face].open, 0, PORTABLE_RELEASE);
+}
+
+/* Names the file of a default font by its path's number (TEXT_FACE_* below TEXT_FACE_WEB, or TEXT_PATH_*). */
+static const char *
+font_default_name(
+	int path)
+{
+	/* The sans font's companions. */
+	if (path == TEXT_PATH_BOLD)
+		return "keiland-bold.ttf";
+	if (path == TEXT_PATH_FALLBACK_MONO)
+		return "keiland-fallback-mono.ttf";
+
+	/* A script's font. */
+	if (path >= TEXT_FACE_SCRIPT)
+		return truetype_script_font((enum truetype_script)(path - TEXT_FACE_SCRIPT + 1));
+
+	/* The sans, monospace and general fallback fonts. */
+	return font_default_names[path];
+}
+
 /* Forgets every cached glyph (their bitmaps are freed), the table with them, and takes a new generation. */
 static void
 font_cache_clear(
@@ -3288,7 +3385,9 @@ font_defaults_make(
 	for (face = TEXT_FACE_SANS; face < TEXT_PATHS; face++) {
 		error = wb_buffer_append_string(&font_defaults[face], directory);
 		if (error == 0)
-			error = wb_buffer_append_string(&font_defaults[face], font_default_names[face]);
+			error = wb_buffer_append_string(&font_defaults[face], "/fonts/");
+		if (error == 0)
+			error = wb_buffer_append_string(&font_defaults[face], font_default_name(face));
 		if (error != 0)
 			wb_buffer_clear(&font_defaults[face]);
 	}

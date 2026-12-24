@@ -22,6 +22,11 @@
  * A character neither font has is looked for in the colour emoji font
  * (TE_TEXT_EMOJI, opened the first time one is drawn, ws102-p019) and
  * drawn in its colours (userland/desktop/picture/color-glyph.c).
+ *
+ * A character of Arabic, Hebrew or Thai takes its script's font before the
+ * fallback, and a sign or a letter no other font has takes the font of signs
+ * or of another script that has it (libtruetype's truetype_script_of and
+ * truetype_script_last); each is opened the first time it is needed.
  */
 
 #include "textedit.h"
@@ -30,6 +35,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -48,6 +54,13 @@
 /* The code point drawn for bytes that are not UTF-8. */
 #define TEXT_REPLACEMENT	0xfffdU
 
+/* The faces of struct te_text before the scripts' fonts: the main one, the fallback and the colour emoji font. */
+#define TEXT_FACE_MAIN		0
+#define TEXT_FACE_FALLBACK	1
+#define TEXT_FACE_EMOJI		2
+
+_Static_assert(TE_TEXT_FACES <= 16, "a face's number fits the 4 bits of a glyph's key");
+
 static int text_face_open(struct te_text_face *face, const char *path);
 static const struct te_glyph *text_glyph(struct te_text *text, uint32_t codepoint, unsigned pixels, int bold);
 static struct te_glyph *text_slot(struct te_text *text, uint32_t key);
@@ -55,6 +68,7 @@ static int text_render(struct te_text *text, int face_index, unsigned glyph_inde
 static int text_set_size(struct te_text_face *face, unsigned pixels);
 static void text_clear(struct te_text *text);
 static int text_render_color(struct te_text *text, unsigned glyph_index, unsigned pixels, struct te_glyph *glyph);
+static unsigned text_script_find(struct te_text *text, enum truetype_script script, uint32_t codepoint, int *face_index);
 
 /*
  * Opens the main font and, when a path is given and readable, the fallback.
@@ -577,33 +591,39 @@ text_glyph(
 	if (pixels == 0U || pixels > 127U)
 		return NULL;
 
-	/* The first face with a glyph for the character, or the main face's missing glyph. */
-	face_index = 0;
-	glyph_index = truetype_glyph_index(text->faces[0].face, codepoint);
+	/* The main face, else its script's font, else the fallback; the main face's missing glyph when none has it. */
+	face_index = TEXT_FACE_MAIN;
+	glyph_index = truetype_glyph_index(text->faces[TEXT_FACE_MAIN].face, codepoint);
+	if (glyph_index == 0U)
+		glyph_index = text_script_find(text, truetype_script_of(codepoint), codepoint, &face_index);
 	if (glyph_index == 0U && text->face_count > 1) {
-		glyph_index = truetype_glyph_index(text->faces[1].face, codepoint);
+		glyph_index = truetype_glyph_index(text->faces[TEXT_FACE_FALLBACK].face, codepoint);
 		if (glyph_index != 0U)
-			face_index = 1;
+			face_index = TEXT_FACE_FALLBACK;
 	}
 
 	/* Neither has it: the emoji font, opened the first time (a program without one draws the main font's box). */
 	if (glyph_index == 0U && !text->emoji_tried) {
 		text->emoji_tried = 1;
-		(void)text_face_open(&text->faces[2], TE_TEXT_EMOJI);
+		(void)text_face_open(&text->faces[TEXT_FACE_EMOJI], TE_TEXT_EMOJI);
 	}
 
 	/* The emoji font's glyph, when it has the character. */
-	if (glyph_index == 0U && text->faces[2].face != NULL) {
-		glyph_index = truetype_glyph_index(text->faces[2].face, codepoint);
+	if (glyph_index == 0U && text->faces[TEXT_FACE_EMOJI].face != NULL) {
+		glyph_index = truetype_glyph_index(text->faces[TEXT_FACE_EMOJI].face, codepoint);
 		if (glyph_index != 0U)
-			face_index = 2;
+			face_index = TEXT_FACE_EMOJI;
 	}
 
-	/* The key: glyph, size, face and weight (never zero, which marks an empty slot). */
+	/* A sign or a letter none of them has takes the one font that has it. */
+	if (glyph_index == 0U)
+		glyph_index = text_script_find(text, truetype_script_last(codepoint), codepoint, &face_index);
+
+	/* The key: glyph (16 bits), size (7), face (4) and weight (1), with the top bit set (zero marks an empty slot). */
 	weight = 0U;
 	if (bold != 0)
 		weight = 1U;
-	key = (glyph_index & 0xffffU) | ((uint32_t)pixels << 16) | ((uint32_t)face_index << 23) | (weight << 25) | 0x80000000U;
+	key = (glyph_index & 0xffffU) | ((uint32_t)pixels << 16) | ((uint32_t)face_index << 23) | (weight << 27) | 0x80000000U;
 
 	/* A glyph drawn before is in its slot. */
 	glyph = text_slot(text, key);
@@ -625,6 +645,47 @@ text_glyph(
 	glyph->key = key;
 	text->cache_used++;
 	return glyph;
+}
+
+/*
+ * Looks a character up in the face of a script's font, which opens the first
+ * time one needs it.  Returns its glyph and names the face in *face_index,
+ * or returns 0 with *face_index unchanged (also for TRUETYPE_SCRIPT_NONE).
+ */
+static unsigned
+text_script_find(
+	struct te_text *text,
+	enum truetype_script script,
+	uint32_t codepoint,
+	int *face_index)
+{
+	char path[sizeof(KEILAND_DATADIR) + 64U];
+	unsigned glyph_index;
+	unsigned bit;
+	int face;
+
+	/* A character of no script with a font of its own. */
+	if (script == TRUETYPE_SCRIPT_NONE)
+		return 0U;
+
+	/* The script's file is read once; a font that is not installed is not tried again. */
+	face = TE_TEXT_SCRIPT + (int)script - 1;
+	bit = 1U << ((int)script - 1);
+	if ((text->scripts_tried & bit) == 0U) {
+		text->scripts_tried |= bit;
+		(void)snprintf(path, sizeof(path), "%s/fonts/%s", KEILAND_DATADIR, truetype_script_font(script));
+		(void)text_face_open(&text->faces[face], path);
+	}
+
+	/* Without the font, no character has a glyph there. */
+	if (text->faces[face].face == NULL)
+		return 0U;
+
+	/* The character's glyph, and the face that has it. */
+	glyph_index = truetype_glyph_index(text->faces[face].face, codepoint);
+	if (glyph_index != 0U)
+		*face_index = face;
+	return glyph_index;
 }
 
 /* Finds the slot of a key: the one holding it, or the empty one where it would go. */
@@ -677,7 +738,7 @@ text_render(
 	int width;
 
 	/* A colour glyph of the emoji font. */
-	if (face_index == 2) {
+	if (face_index == TEXT_FACE_EMOJI) {
 		error = text_render_color(text, glyph_index, pixels, glyph);
 		return error;
 	}
@@ -797,8 +858,8 @@ text_render_color(
 	int error;
 
 	/* The glyph's colours at the size (the face's size changes with it). */
-	error = kl_color_glyph(text->faces[2].face, glyph_index, pixels, &image);
-	text->faces[2].pixels = pixels;
+	error = kl_color_glyph(text->faces[TEXT_FACE_EMOJI].face, glyph_index, pixels, &image);
+	text->faces[TEXT_FACE_EMOJI].pixels = pixels;
 	if (error != 0)
 		return error;
 

@@ -26,6 +26,10 @@
  * A character neither font has is looked for in the colour emoji font
  * (GLASS_EMOJI_FONT, opened on the first such character),
  * whose colour glyph goes into the cell as it is and is drawn as an image.
+ * A character of Arabic, Hebrew or Thai takes its script's font before the
+ * fallbacks, and a sign or a letter no other font has takes the font of
+ * signs or of another script that has it (libtruetype's truetype_script_of
+ * and truetype_script_last), each opened on the first character it draws.
  * The titlebar's icons (icons.c) are rendered into the atlas once, at two
  * sizes, and so are the seven layers of the mark (artwork/mark.c),
  * which the login and lock screens draw.  The applications'
@@ -76,8 +80,12 @@
 #define GLASS_ATLAS_HEIGHT	1024U
 #define GLASS_FILE_MAX		(16U * 1024U * 1024U)
 
-/* The fonts kept open: the first font, the fallback and the colour emoji font. */
-#define GLASS_FACES		4U
+/*
+ * The fonts kept open: the first font, the Japanese fallback, the fallback,
+ * the colour emoji font and the scripts' and signs' fonts.
+ */
+#define GLASS_FACES		(4U + TRUETYPE_SCRIPTS)
+_Static_assert(GLASS_FACES <= KWL_GLYPH_FONTS, "the glyph worker can be given every face the look opens");
 #define GLASS_EMOJI_FONT	KEILAND_DATADIR "/fonts/keiland-emoji.ttf"
 
 /*
@@ -492,6 +500,9 @@ struct kwl_glass {
 	unsigned emoji_tried;
 	int ja_face;
 	int emoji_face;
+	/* The face each script's font was opened as (-1: none), and the scripts tried (bit enum truetype_script - 1). */
+	int script_faces[TRUETYPE_SCRIPTS];
+	unsigned scripts_tried;
 	/*
 	 * The fallback and the emoji fonts being read by the glyph worker
 	 * (1 from the ask, read at the worker's start, until the bytes are
@@ -597,6 +608,8 @@ static void large_put(struct kwl_glass *glass, const uint8_t *bitmap, uint32_t p
 static const struct glass_glyph *large_glyph_of(struct kwl_glass *glass, uint32_t character);
 static void atlas_put(struct glass_atlas *atlas, const uint8_t *bitmap, uint32_t x, uint32_t y, uint32_t width, uint32_t height);
 static int glass_open_face(struct kwl_glass *glass, const char *path);
+static unsigned glass_script_find(struct kwl_glass *glass, enum truetype_script script, uint32_t codepoint, unsigned *which);
+static int glass_is_script_face(const struct kwl_glass *glass, unsigned face);
 static int glass_add_face(struct kwl_glass *glass, void *data, size_t size);
 static int glass_ask_font(struct kwl_glass *glass, const char *path, unsigned kind);
 static void glass_take_font(struct kwl_glass *glass, struct kwl_glyph_job *job);
@@ -2189,6 +2202,7 @@ atlas_create(
 {
 	uint64_t started;
 	VkResult result;
+	int script;
 	int error;
 
 	/* The first font, kept open for the cache's glyphs. */
@@ -2212,6 +2226,10 @@ atlas_create(
 	glass->ja_face = -1;
 	glass->fallback2_path = KEILAND_DATADIR "/fonts/keiland-fallback-ja.ttf";
 	glass->fallback2_tried = (access(glass->fallback2_path, R_OK) == 0) ? 0U : 1U;
+
+	/* No script's font is open yet. */
+	for (script = 0; script < TRUETYPE_SCRIPTS; script++)
+		glass->script_faces[script] = -1;
 
 	/* The atlas image at 100 %, transparent where nothing is drawn. */
 	started = kwl_milliseconds();
@@ -5095,6 +5113,71 @@ glass_open_face(
 }
 
 /*
+ * Looks a character up in a script's font, which opens (on this thread: the
+ * files are small) the first time one needs it.  Returns its glyph and
+ * names the face in *which, or returns 0 with *which unchanged (also for
+ * TRUETYPE_SCRIPT_NONE).
+ */
+static unsigned
+glass_script_find(
+	struct kwl_glass *glass,
+	enum truetype_script script,
+	uint32_t codepoint,
+	unsigned *which)
+{
+	char path[sizeof(KEILAND_DATADIR) + 64U];
+	unsigned bit;
+	unsigned id;
+	int index;
+	int error;
+
+	/* A character of no script with a font of its own. */
+	if (script == TRUETYPE_SCRIPT_NONE)
+		return 0U;
+
+	/* The script's file is opened once; one that does not open is not tried again. */
+	index = (int)script - 1;
+	bit = 1U << index;
+	if ((glass->scripts_tried & bit) == 0U) {
+		glass->scripts_tried |= bit;
+		(void)snprintf(path, sizeof(path), "%s/fonts/%s", KEILAND_DATADIR, truetype_script_font(script));
+		error = glass_open_face(glass, path);
+		if (error == 0) {
+			glass->script_faces[index] = (int)glass->face_count - 1;
+			printf("KWL GLASS script font: path=%s faces=%u\n", path, glass->face_count);
+		}
+	}
+
+	/* Without the font, no character has a glyph there. */
+	if (glass->script_faces[index] < 0)
+		return 0U;
+
+	/* The character's glyph, and the face that has it. */
+	id = truetype_glyph_index(glass->faces[glass->script_faces[index]], codepoint);
+	if (id != 0U)
+		*which = (unsigned)glass->script_faces[index];
+	return id;
+}
+
+/* Tells whether a face is a script's font, which only its own lookup asks. */
+static int
+glass_is_script_face(
+	const struct kwl_glass *glass,
+	unsigned face)
+{
+	int script;
+
+	/* Each script's face. */
+	for (script = 0; script < TRUETYPE_SCRIPTS; script++) {
+		if (glass->script_faces[script] == (int)face)
+			return 1;
+	}
+
+	/* Another font. */
+	return 0;
+}
+
+/*
  * Opens a font over a file's bytes and keeps both for the cache (the bytes
  * are the look's from then on, freed when it could not be opened); returns
  * 0, ENOENT without room, or EINVAL.
@@ -5373,6 +5456,13 @@ glass_cache_glyph(
 	face = glass->faces[0];
 	id = truetype_glyph_index(glass->faces[0], codepoint);
 	which = 0U;
+
+	/* A character of a script with a font of its own takes that font before the fallbacks. */
+	if (id == 0U) {
+		id = glass_script_find(glass, truetype_script_of(codepoint), codepoint, &which);
+		if (id != 0U)
+			face = glass->faces[which];
+	}
 	if (id == 0U && strcmp(kl_tr_language(), "ja") == 0) {
 		if (glass->ja_face < 0 && glass->fallback2_tried == 0U &&
 		    glass->fallback2_loading == 0U && glass->fallback2_path != NULL) {
@@ -5396,6 +5486,8 @@ glass_cache_glyph(
 			if (glass->emoji_tried != 0U && (int)which == glass->emoji_face)
 				continue;
 			if ((int)which == glass->ja_face)
+				continue;
+			if (glass_is_script_face(glass, which))
 				continue;
 			id = truetype_glyph_index(glass->faces[which], codepoint);
 			if (id != 0U) {
@@ -5451,6 +5543,13 @@ glass_cache_glyph(
 			glyph = glass_cache_color(glass, atlas, size, codepoint, id, oldest);
 			return glyph;
 		}
+	}
+
+	/* A sign or a letter none of them has takes the one font that has it. */
+	if (id == 0U) {
+		id = glass_script_find(glass, truetype_script_last(codepoint), codepoint, &which);
+		if (id != 0U)
+			face = glass->faces[which];
 	}
 
 	/* No font has it: the first font's box. */

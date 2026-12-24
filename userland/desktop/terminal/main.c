@@ -58,6 +58,9 @@
 /* The colour emoji font, which draws in colour what neither of them has (the desktop's text draws from it too). */
 #define MAIN_EMOJI_FONT		KEILAND_DATADIR "/fonts/keiland-emoji.ttf"
 
+/* The directory of the fonts of other scripts and of signs, read as characters need them. */
+#define MAIN_SCRIPT_FONTS	KEILAND_DATADIR "/fonts"
+
 /* The fonts the settings' tab draws its words with: the desktop's interface font and its fallback. */
 #define MAIN_PAGE_FONT		KEILAND_DATADIR "/fonts/keiland.ttf"
 #define MAIN_PAGE_FALLBACK	KEILAND_DATADIR "/fonts/keiland-fallback.ttf"
@@ -260,6 +263,7 @@ main(
 	run.companion = KEILAND_FONT_FALLBACK_MONO;
 	run.fallback = options.fallback;
 	run.emoji = MAIN_EMOJI_FONT;
+	run.scripts = MAIN_SCRIPT_FONTS;
 	run.pixels = options.pixels;
 	run.pixels_given = options.pixels_given;
 	run.scale = 96U;

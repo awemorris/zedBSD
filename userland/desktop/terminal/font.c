@@ -25,6 +25,12 @@
  * font when there is one.  The cell's line is fixed (FONT_LINE_*), not the
  * font's.
  *
+ * A character of Arabic, Hebrew, Thai or Hangul takes its script's font
+ * before the fallback, and a sign or a letter no other font has takes the
+ * font of signs or of another script that has it (libtruetype's
+ * truetype_script_of and truetype_script_last); each is read the first time
+ * a character needs it and drawn in the grid's cells like the fallback's.
+ *
  * A character none of them has is drawn from the colour emoji font when
  * there is one (opened the first time it is needed): its colour image,
  * scaled to fit the cell or the two cells and centred in them, goes into
@@ -90,6 +96,7 @@ static int font_measure(struct terminal_font *font, unsigned pixels);
 static unsigned font_lookup(struct terminal_font *font, uint32_t key, unsigned *slot);
 static void font_draw(struct terminal_font *font, unsigned slot, uint32_t codepoint, unsigned cells);
 static unsigned font_emoji_index(struct terminal_font *font, uint32_t codepoint);
+static unsigned font_script_index(struct terminal_font *font, enum truetype_script script, uint32_t codepoint, struct truetype_face **face);
 static int font_draw_colour(struct terminal_font *font, unsigned slot, unsigned index, unsigned cells);
 static void font_mark(struct terminal_font *font, unsigned x, unsigned y, unsigned width, unsigned height);
 static void font_slot_origin(const struct terminal_font *font, unsigned slot, unsigned *x, unsigned *y);
@@ -430,6 +437,8 @@ void
 terminal_font_close(
 	struct terminal_font *font)
 {
+	int script;
+
 	/* The faces read from the files, so they go first. */
 	if (font->face != NULL)
 		truetype_close(font->face);
@@ -441,6 +450,13 @@ terminal_font_close(
 	/* The colour emoji face, when one was opened. */
 	if (font->emoji_face != NULL)
 		truetype_close(font->emoji_face);
+
+	/* The scripts' faces and their files, those that were opened. */
+	for (script = 0; script < TRUETYPE_SCRIPTS; script++) {
+		if (font->script_faces[script] != NULL)
+			truetype_close(font->script_faces[script]);
+		free(font->script_data[script]);
+	}
 
 	/* The files and the tables. */
 	free(font->data);
@@ -525,6 +541,7 @@ font_measure(
 	unsigned ascent;
 	unsigned descent;
 	unsigned index;
+	int script;
 	int error;
 
 	/* The size every glyph is drawn at. */
@@ -551,6 +568,15 @@ font_measure(
 		error = truetype_set_pixel_size(font->fallback_face, pixels);
 		if (error != 0)
 			printf("ZTERM FONT fallback-size=%u error=%d\n", pixels, error);
+	}
+
+	/* The scripts' fonts opened so far likewise. */
+	for (script = 0; script < TRUETYPE_SCRIPTS; script++) {
+		if (font->script_faces[script] == NULL)
+			continue;
+		error = truetype_set_pixel_size(font->script_faces[script], pixels);
+		if (error != 0)
+			printf("ZTERM FONT script-size=%u error=%d\n", pixels, error);
 	}
 
 	/* Succeeded: the cell's size and baseline. */
@@ -630,9 +656,11 @@ font_draw(
 	font_slot_origin(font, slot, &origin_x, &origin_y);
 	font_mark(font, origin_x, origin_y, cells * font->cell_width, font->cell_height);
 
-	/* The font's glyph, or the fallback's when the font has none and the fallback has one. */
+	/* The font's glyph, else its script's, else the fallback's when the font has none and the fallback has one. */
 	face = font->face;
 	index = truetype_glyph_index(font->face, codepoint);
+	if (index == 0U)
+		index = font_script_index(font, truetype_script_of(codepoint), codepoint, &face);
 	if (index == 0U && font->fallback_face != NULL) {
 		/* The fallback's glyph for the character, used when it has one. */
 		fallback_index = truetype_glyph_index(font->fallback_face, codepoint);
@@ -651,6 +679,10 @@ font_draw(
 				return;
 		}
 	}
+
+	/* A sign or a letter none of them has takes the one font that has it. */
+	if (index == 0U)
+		index = font_script_index(font, truetype_script_last(codepoint), codepoint, &face);
 
 	/* The glyph and how big it is; a glyph too large for the buffer is left blank. */
 	error = truetype_render_glyph(face, index, &glyph, bitmap, FONT_GLYPH_MAX, sizeof(bitmap));
@@ -751,6 +783,78 @@ font_emoji_index(
 	index = truetype_glyph_index(font->emoji_face, codepoint);
 
 	/* Succeeded: the glyph, or 0. */
+	return index;
+}
+
+/*
+ * Finds a character's glyph in the font of a script, reading the file the
+ * first time one needs it.  Returns the glyph and names the face in *face,
+ * or returns 0 with *face unchanged (also for TRUETYPE_SCRIPT_NONE and
+ * without the font).
+ */
+static unsigned
+font_script_index(
+	struct terminal_font *font,
+	enum truetype_script script,
+	uint32_t codepoint,
+	struct truetype_face **face)
+{
+	char *path;
+	const char *name;
+	size_t length;
+	size_t size;
+	unsigned bit;
+	unsigned index;
+	int place;
+	int error;
+
+	/* A character of no script with a font of its own, or a program without the fonts. */
+	if (script == TRUETYPE_SCRIPT_NONE || font->script_directory == NULL)
+		return 0U;
+
+	/* The script's file is read once; one that cannot be read is not tried again. */
+	place = (int)script - 1;
+	bit = 1U << place;
+	if ((font->scripts_tried & bit) == 0U) {
+		font->scripts_tried |= bit;
+		name = truetype_script_font(script);
+		length = strlen(font->script_directory) + strlen(name) + 2U;
+		path = malloc(length);
+		if (path == NULL)
+			return 0U;
+		(void)snprintf(path, length, "%s/%s", font->script_directory, name);
+
+		/* The whole file, which the face reads from for as long as it is open. */
+		error = font_read(path, &font->script_data[place], &size);
+		free(path);
+		if (error != 0) {
+			printf("ZTERM FONT script=%d none error=%d\n", (int)script, error);
+			return 0U;
+		}
+
+		/* The face over it, at the font's size. */
+		error = truetype_open(font->script_data[place], size, 0U, &font->script_faces[place]);
+		if (error == 0)
+			error = truetype_set_pixel_size(font->script_faces[place], font->pixels_size);
+		if (error != 0) {
+			printf("ZTERM FONT script=%d none error=%d\n", (int)script, error);
+			if (font->script_faces[place] != NULL)
+				truetype_close(font->script_faces[place]);
+			free(font->script_data[place]);
+			font->script_faces[place] = NULL;
+			font->script_data[place] = NULL;
+			return 0U;
+		}
+	}
+
+	/* Without the font, no character has a glyph there. */
+	if (font->script_faces[place] == NULL)
+		return 0U;
+
+	/* The character's glyph, and the face that has it. */
+	index = truetype_glyph_index(font->script_faces[place], codepoint);
+	if (index != 0U)
+		*face = font->script_faces[place];
 	return index;
 }
 

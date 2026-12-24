@@ -590,8 +590,9 @@ run_start(
 	if (status != 0)
 		printf("ZTERM FONT fallback=none error=%d\n", status);
 
-	/* The colour emoji font for what neither has, read when a character first needs it. */
+	/* The colour emoji font for what neither has, read when a character first needs it, and the scripts' fonts likewise. */
 	terminal_font_emoji(&run_font, options->emoji);
+	run_font.script_directory = options->scripts;
 
 	/* The grid's padding at the screen's scale. */
 	run_font.padding = run_padding(run);

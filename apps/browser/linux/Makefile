@@ -89,6 +89,17 @@ $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-mono.ttf,userland/desktop/f
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-fallback-mono.ttf,userland/desktop/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf))
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-fallback.ttf,userland/desktop/fonts/droid-sans-fallback/DroidSansFallbackFull.ttf))
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-fallback-ja.ttf,userland/desktop/fonts/vl-gothic/VL-Gothic-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-hebrew.ttf,userland/desktop/fonts/noto-sans-hebrew/NotoSansHebrew-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-thai.ttf,userland/desktop/fonts/noto-sans-thai/NotoSansThai-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-hangul.ttf,userland/desktop/fonts/gothic-a1/GothicA1-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-symbols2.ttf,userland/desktop/fonts/noto-sans-symbols2/NotoSansSymbols2-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-symbols.ttf,userland/desktop/fonts/noto-sans-symbols/NotoSansSymbols-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-math.ttf,userland/desktop/fonts/noto-sans-math/NotoSansMath-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-latin.ttf,userland/desktop/fonts/noto-sans/NotoSans-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-yi.ttf,userland/desktop/fonts/noto-sans-yi/NotoSansYi-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-kannada.ttf,userland/desktop/fonts/noto-sans-kannada/NotoSansKannada-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-canadian.ttf,userland/desktop/fonts/noto-sans-canadian-aboriginal/NotoSansCanadianAboriginal-Regular.ttf))
+$(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-tibetan.ttf,userland/desktop/fonts/noto-serif-tibetan/NotoSerifTibetan-Regular.ttf))
 
 # The list of libkeiland's own files, to see which the layer leaves out.
 include userland/desktop/libkeiland/sources.mk
@@ -155,7 +166,10 @@ $(eval $(call KEILAND_LINUX_DATA,share/browser/about.html,$(KEILAND_BROWSER_DIR)
 $(eval $(call KEILAND_LINUX_DATA,share/browser/text.html,$(KEILAND_BROWSER_DIR)/data/text.html))
 
 MIKUSCAPE_LINUX_FONTS := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/fonts/,keiland.ttf keiland-bold.ttf keiland-mono.ttf \
-	keiland-fallback-mono.ttf keiland-fallback.ttf keiland-fallback-ja.ttf)
+	keiland-fallback-mono.ttf keiland-fallback.ttf keiland-fallback-ja.ttf \
+	keiland-hebrew.ttf keiland-thai.ttf keiland-hangul.ttf keiland-symbols2.ttf \
+	keiland-symbols.ttf keiland-math.ttf keiland-latin.ttf keiland-yi.ttf \
+	keiland-kannada.ttf keiland-canadian.ttf keiland-tibetan.ttf)
 
 .PHONY: all keiland browser keiland-objects flags print-keiland-excluded print-browser-excluded clean
 
