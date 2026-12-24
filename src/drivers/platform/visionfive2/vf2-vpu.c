@@ -137,7 +137,7 @@ static void make_clock(uint32_t index, struct drv_vf2_clock *clock);
 static void make_reset(uint32_t index, struct drv_vf2_reset *reset);
 static void put_text(char *text, size_t capacity, size_t *length, const char *line);
 static void describe(char *text, size_t capacity, size_t *length);
-static struct drv_wave5 *boot(struct vf2_vpu *vpu, char *text, size_t capacity, size_t *length);
+static struct drv_wave5 *boot_firmware(struct vf2_vpu *vpu, char *text, size_t capacity, size_t *length);
 #if CONFIG_DRIVER_VF2_GPU_VPU
 static void attach_thread(void *argument);
 #endif
@@ -236,7 +236,7 @@ drv_vf2_vpu_bring_up(
 
 	core = board_vpu.core;
 	if (core == NULL)
-		core = boot(&board_vpu, text, capacity, length);
+		core = boot_firmware(&board_vpu, text, capacity, length);
 
 	mutex_unlock(&board_vpu.lock);
 
@@ -269,7 +269,7 @@ drv_vf2_vpu_bring_down(
  * did not start.
  */
 static struct drv_wave5 *
-boot(
+boot_firmware(
 	struct vf2_vpu *vpu,
 	char *text,
 	size_t capacity,
