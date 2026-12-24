@@ -137,6 +137,32 @@ static int cff_offset(const struct truetype_cff *cff, double value, uint32_t *of
 static int cff_font_matrix(const struct cff_dict *top, const struct cff_dict *font, unsigned units_per_em, double *matrix);
 static int cff_matrix_check(const double *matrix);
 static int cff_private_read(const struct truetype_cff *cff, const struct cff_dict *dict, const double *matrix, struct truetype_cff_private *private);
+static int cff_run_bytes(struct cff_run *run, const uint8_t *bytes, uint32_t length, unsigned depth);
+static int cff_number(const uint8_t *bytes, uint32_t length, uint32_t *position, unsigned first, double *value);
+static int cff_hintmask(struct cff_run *run, uint32_t length, uint32_t *position);
+static int cff_operator(struct cff_run *run, unsigned operator);
+static int cff_path_operator(struct cff_run *run, unsigned operator);
+static int cff_move_operator(struct cff_run *run, unsigned operator);
+static int cff_curves(struct cff_run *run, unsigned operator);
+static int cff_tangent_curves(struct cff_run *run, unsigned operator);
+static int cff_alternating_curves(struct cff_run *run, unsigned operator);
+static int cff_escape(struct cff_run *run, unsigned operator);
+static int cff_flex(struct cff_run *run, unsigned operator);
+static int cff_arithmetic(struct cff_run *run, unsigned operator);
+static int cff_stack_operator(struct cff_run *run, unsigned operator);
+static int cff_roll(struct cff_run *run);
+static int cff_push(struct cff_run *run, double value);
+static void cff_width(struct cff_run *run, int extra);
+static int cff_stems(struct cff_run *run);
+static int cff_call(struct cff_run *run, int global, unsigned depth);
+static void cff_transform(const struct cff_run *run, double x, double y, double *across, double *up);
+static int cff_point(struct cff_run *run, double x, double y, unsigned on_curve);
+static int cff_move(struct cff_run *run, double dx, double dy);
+static int cff_begin(struct cff_run *run);
+static int cff_line(struct cff_run *run, double dx, double dy);
+static int cff_curve(struct cff_run *run, double dx1, double dy1, double dx2, double dy2, double dx3, double dy3);
+static unsigned cff_pieces(const struct cff_run *run, const double *x, const double *y);
+static int cff_close(struct cff_run *run);
 
 /*
  * Reads and checks a face's CFF table, which the face keeps its pointers
@@ -228,15 +254,43 @@ truetype_cff_points(
 	unsigned glyph,
 	struct truetype_glyph_outline *outline)
 {
+	struct cff_run run;
+	const uint8_t *bytes;
+	uint32_t length;
+	int error;
+
 	/* Starts the arrays empty. */
 	outline->point_count = 0;
 	outline->contour_count = 0;
 
-	/* Refuses a glyph the font lacks, and one whose font DICT is not known. */
-	if (glyph >= cff->charstrings.count || cff_select(cff, glyph) >= cff->private_count)
-		return EINVAL;
+	/* Finds the glyph's charstring, which also refuses a glyph the font lacks. */
+	error = cff_index_get(&cff->charstrings, glyph, &bytes, &length);
+	if (error != 0)
+		return error;
 
-	/* Succeeded: the outline is empty. */
+	/* A run with an empty stack, a pen at the origin and the glyph's font DICT. */
+	memset(&run, 0, sizeof(run));
+	run.cff = cff;
+	run.private = &cff->privates[cff_select(cff, glyph)];
+	run.outline = outline;
+
+	/* Draws the glyph, and closes the contour it ends on. */
+	error = cff_run_bytes(&run, bytes, length, 0);
+	if (error == 0)
+		error = cff_close(&run);
+
+	/* A refused glyph gives no part of its shape. */
+	if (error != 0) {
+		outline->point_count = 0;
+		outline->contour_count = 0;
+		return error;
+	}
+
+	/* Reports arrays too small, with the counts saying what is needed. */
+	if (outline->point_count > outline->point_capacity || outline->contour_count > outline->contour_capacity)
+		return ENOSPC;
+
+	/* Succeeded: the arrays hold every contour of the glyph. */
 	return 0;
 }
 
@@ -1111,13 +1165,17 @@ cff_private_read(
 	if (!dict->has_private)
 		return 0;
 
-	/* Where the private DICT is and how long it is. */
-	error = cff_offset(cff, dict->private_offset, &offset);
+	/* The private DICT's length is a whole number within the table. */
+	error = cff_whole(dict->private_size, 0.0, (double)cff->size, &length);
 	if (error != 0)
 		return error;
 
-	/* Its length is a whole number within the table. */
-	error = cff_whole(dict->private_size, 0.0, (double)cff->size, &length);
+	/* An empty one says nothing, wherever it is said to be (some fonts put it at the table's end). */
+	if (length == 0)
+		return 0;
+
+	/* Where it is, with all of it inside the table. */
+	error = cff_offset(cff, dict->private_offset, &offset);
 	if (error != 0)
 		return error;
 	if ((uint32_t)length > cff->size - offset)
@@ -1146,5 +1204,1300 @@ cff_private_read(
 		return error;
 
 	/* Succeeded: the private DICT is read. */
+	return 0;
+}
+
+/*
+ * Runs a charstring or a subroutine: numbers go on the stack, operators take
+ * them.  depth is how many subroutine calls deep it is.  It ends at the end
+ * of the bytes, at return, or at endchar (which run->ended then records).
+ */
+static int
+cff_run_bytes(
+	struct cff_run *run,
+	const uint8_t *bytes,
+	uint32_t length,
+	unsigned depth)
+{
+	double value;
+	uint32_t position;
+	unsigned byte;
+	int error;
+
+	/* Reads each number or operator. */
+	position = 0;
+	while (position < length && !run->ended) {
+		/* Bounds the work one glyph may take, its subroutines' included. */
+		run->work++;
+		if (run->work > CFF_WORK_MAX)
+			return EINVAL;
+		byte = bytes[position];
+		position++;
+
+		/* A number goes on the stack. */
+		if (byte == 28U || byte >= 32U) {
+			error = cff_number(bytes, length, &position, byte, &value);
+			if (error != 0)
+				return error;
+			error = cff_push(run, value);
+			if (error != 0)
+				return error;
+			continue;
+		}
+
+		/* return ends a subroutine; a glyph's own bytes have nothing to return to. */
+		if (byte == 11U) {
+			if (depth == 0)
+				return EINVAL;
+			return 0;
+		}
+
+		/* The calls, the hint mask, the escaped operators and the rest. */
+		if (byte == 10U || byte == 29U) {
+			error = cff_call(run, byte == 29U, depth);
+		} else if (byte == 19U || byte == 20U) {
+			error = cff_hintmask(run, length, &position);
+		} else if (byte == 12U) {
+			/* Refuses an escaped operator without its second byte. */
+			if (position >= length)
+				return EINVAL;
+			error = cff_escape(run, bytes[position]);
+			position++;
+		} else {
+			error = cff_operator(run, byte);
+		}
+
+		/* Reports why the glyph was refused. */
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the bytes have run. */
+	return 0;
+}
+
+/* Reads one number of a charstring whose first byte, already read, is first. */
+static int
+cff_number(
+	const uint8_t *bytes,
+	uint32_t length,
+	uint32_t *position,
+	unsigned first,
+	double *value)
+{
+	uint32_t whole;
+	uint32_t rest;
+
+	/* The bytes left after the first one. */
+	rest = length - *position;
+
+	/* By the form the first byte names. */
+	if (first == 28U) {
+		if (rest < 2U)
+			return EINVAL;
+		*value = (double)truetype_s16(bytes + *position);
+		*position += 2U;
+	} else if (first <= 246U) {
+		*value = (double)((int)first - 139);
+	} else if (first <= 250U) {
+		if (rest < 1U)
+			return EINVAL;
+		*value = (double)(((int)first - 247) * 256 + (int)bytes[*position] + 108);
+		*position += 1U;
+	} else if (first <= 254U) {
+		if (rest < 1U)
+			return EINVAL;
+		*value = (double)(-((int)first - 251) * 256 - (int)bytes[*position] - 108);
+		*position += 1U;
+	} else {
+		/* 255: a 16.16 fixed-point number. */
+		if (rest < 4U)
+			return EINVAL;
+		whole = truetype_u32(bytes + *position);
+		*value = (double)whole;
+		if (whole >= 0x80000000U)
+			*value -= 4294967296.0;
+		*value /= 65536.0;
+		*position += 4U;
+	}
+
+	/* Succeeded: the number is read. */
+	return 0;
+}
+
+/*
+ * hintmask and cntrmask: the numbers still on the stack are vertical stems,
+ * and the mask's bytes, one bit per stem, are stepped over.
+ */
+static int
+cff_hintmask(
+	struct cff_run *run,
+	uint32_t length,
+	uint32_t *position)
+{
+	uint32_t mask;
+	int error;
+
+	/* The stems left on the stack. */
+	error = cff_stems(run);
+	if (error != 0)
+		return error;
+
+	/* Refuses a mask the charstring does not hold. */
+	mask = (run->stems + 7U) / 8U;
+	if (mask > length - *position)
+		return EINVAL;
+	*position += mask;
+
+	/* Succeeded: the hints are not applied. */
+	return 0;
+}
+
+/* Runs a one-byte operator that takes its arguments from the stack and empties it. */
+static int
+cff_operator(
+	struct cff_run *run,
+	unsigned operator)
+{
+	int error;
+
+	/* By the operator. */
+	switch (operator) {
+	case 1:
+	case 3:
+	case 18:
+	case 23:
+		/* The stem hints: at least one pair, counted for hintmask. */
+		cff_width(run, (run->count % 2U) == 1U);
+		if (run->count < 2U)
+			return EINVAL;
+		error = cff_stems(run);
+		break;
+	case 4:
+	case 21:
+	case 22:
+		/* The moves. */
+		error = cff_move_operator(run, operator);
+		break;
+	case 5:
+	case 6:
+	case 7:
+	case 8:
+	case 24:
+	case 25:
+	case 26:
+	case 27:
+	case 30:
+	case 31:
+		/* The lines and curves. */
+		error = cff_path_operator(run, operator);
+		break;
+	case 14:
+		/* endchar: a width may stand before it; four arguments draw an accent in the old way, which is not read. */
+		cff_width(run, run->count == 1U || run->count == 5U);
+		if (run->count != 0)
+			return EINVAL;
+		error = cff_close(run);
+		run->ended = 1;
+		break;
+	default:
+		/* An operator Type 2 does not have. */
+		return EINVAL;
+	}
+
+	/* Reports why the operator was refused. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the operator took the stack. */
+	run->count = 0;
+	return 0;
+}
+
+/* Runs hlineto, vlineto and the other line and curve operators, which need a whole number of arguments. */
+static int
+cff_path_operator(
+	struct cff_run *run,
+	unsigned operator)
+{
+	unsigned index;
+	unsigned across;
+	int error;
+
+	/* A glyph that draws before its width can no longer have one. */
+	cff_width(run, 0);
+
+	/* By the operator. */
+	switch (operator) {
+	case 5:
+		/* rlineto: pairs. */
+		if (run->count < 2U || (run->count % 2U) != 0)
+			return EINVAL;
+		for (index = 0; index < run->count; index += 2U) {
+			error = cff_line(run, run->stack[index], run->stack[index + 1U]);
+			if (error != 0)
+				return error;
+		}
+
+		break;
+	case 6:
+	case 7:
+		/* hlineto and vlineto: one number a line, across and up in turn. */
+		if (run->count < 1U)
+			return EINVAL;
+		across = 0;
+		if (operator == 6U)
+			across = 1;
+		for (index = 0; index < run->count; index++) {
+			if (across) {
+				error = cff_line(run, run->stack[index], 0.0);
+			} else {
+				error = cff_line(run, 0.0, run->stack[index]);
+			}
+
+			/* Reports why the line was refused, then turns. */
+			if (error != 0)
+				return error;
+			across = !across;
+		}
+
+		break;
+	case 8:
+	case 24:
+	case 25:
+		/* The curves of six arguments, and their mixes with lines. */
+		error = cff_curves(run, operator);
+		if (error != 0)
+			return error;
+		break;
+	case 26:
+	case 27:
+		/* The curves whose ends are flat. */
+		error = cff_tangent_curves(run, operator);
+		if (error != 0)
+			return error;
+		break;
+	default:
+		/* The alternating curves. */
+		error = cff_alternating_curves(run, operator);
+		if (error != 0)
+			return error;
+		break;
+	}
+
+	/* Succeeded: the path is drawn. */
+	return 0;
+}
+
+/* Runs rmoveto, hmoveto or vmoveto, before which the width may stand. */
+static int
+cff_move_operator(
+	struct cff_run *run,
+	unsigned operator)
+{
+	double dx;
+	double dy;
+	unsigned wanted;
+	int error;
+
+	/* rmoveto takes two numbers, the others one. */
+	wanted = 1;
+	if (operator == 21U)
+		wanted = 2;
+
+	/* A number more than it takes is the width. */
+	cff_width(run, run->count == wanted + 1U);
+	if (run->count != wanted)
+		return EINVAL;
+
+	/* The displacement by the operator. */
+	dx = 0.0;
+	dy = 0.0;
+	if (operator == 21U) {
+		dx = run->stack[0];
+		dy = run->stack[1];
+	} else if (operator == 22U) {
+		dx = run->stack[0];
+	} else {
+		dy = run->stack[0];
+	}
+
+	/* Starts a contour there. */
+	error = cff_move(run, dx, dy);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the pen has moved. */
+	return 0;
+}
+
+/* Runs rrcurveto, rcurveline and rlinecurve: curves of six arguments, with a line after or before them. */
+static int
+cff_curves(
+	struct cff_run *run,
+	unsigned operator)
+{
+	const double *s;
+	unsigned curves_start;
+	unsigned curves_end;
+	unsigned lines;
+	unsigned index;
+	int error;
+
+	/* Which arguments are curves and which the lines. */
+	curves_start = 0;
+	curves_end = run->count;
+	lines = 0;
+	if (operator == 8U) {
+		/* rrcurveto: groups of six. */
+		if (run->count < 6U || (run->count % 6U) != 0)
+			return EINVAL;
+	} else if (operator == 24U) {
+		/* rcurveline: curves, then one line. */
+		if (run->count < 8U || ((run->count - 2U) % 6U) != 0)
+			return EINVAL;
+		curves_end = run->count - 2U;
+		lines = curves_end;
+	} else {
+		/* rlinecurve: lines, then one curve. */
+		if (run->count < 8U || (run->count % 2U) != 0)
+			return EINVAL;
+		curves_start = run->count - 6U;
+
+		/* The lines before the curve. */
+		for (index = 0; index < curves_start; index += 2U) {
+			error = cff_line(run, run->stack[index], run->stack[index + 1U]);
+			if (error != 0)
+				return error;
+		}
+	}
+
+	/* The curves. */
+	for (index = curves_start; index < curves_end; index += 6U) {
+		s = run->stack + index;
+		error = cff_curve(run, s[0], s[1], s[2], s[3], s[4], s[5]);
+		if (error != 0)
+			return error;
+	}
+
+	/* rcurveline's last line. */
+	if (operator == 24U) {
+		error = cff_line(run, run->stack[lines], run->stack[lines + 1U]);
+		if (error != 0)
+			return error;
+	}
+
+	/* Succeeded: the curves are drawn. */
+	return 0;
+}
+
+/*
+ * Runs vvcurveto and hhcurveto: groups of four that start and end vertical
+ * (or horizontal), with an optional first number across (or up) for the
+ * first curve.
+ */
+static int
+cff_tangent_curves(
+	struct cff_run *run,
+	unsigned operator)
+{
+	const double *s;
+	double first;
+	unsigned index;
+	int error;
+
+	/* Four numbers a curve, with one more at the front at most. */
+	if (run->count < 4U || (run->count % 4U) > 1U)
+		return EINVAL;
+
+	/* The optional number at the front. */
+	index = 0;
+	first = 0.0;
+	if ((run->count % 4U) == 1U) {
+		first = run->stack[0];
+		index = 1;
+	}
+
+	/* The groups of four; only the first curve takes the number at the front. */
+	for (; index + 3U < run->count; index += 4U) {
+		s = run->stack + index;
+		if (operator == 26U) {
+			error = cff_curve(run, first, s[0], s[1], s[2], 0.0, s[3]);
+		} else {
+			error = cff_curve(run, s[0], first, s[1], s[2], s[3], 0.0);
+		}
+
+		/* Reports why the curve was refused. */
+		if (error != 0)
+			return error;
+		first = 0.0;
+	}
+
+	/* Succeeded: the curves are drawn. */
+	return 0;
+}
+
+/*
+ * Runs vhcurveto and hvcurveto: curves that start vertical (or horizontal)
+ * and end the other way, in turn; the last may have a fifth number for its
+ * end's other coordinate.
+ */
+static int
+cff_alternating_curves(
+	struct cff_run *run,
+	unsigned operator)
+{
+	const double *s;
+	double last;
+	unsigned across;
+	unsigned index;
+	int error;
+
+	/* Four numbers a curve, with one more at the end at most. */
+	if (run->count < 4U || (run->count % 4U) > 1U)
+		return EINVAL;
+
+	/* hvcurveto starts across, vhcurveto up. */
+	across = 0;
+	if (operator == 31U)
+		across = 1;
+
+	/* Each group of four, with the fifth on the last. */
+	for (index = 0; index + 3U < run->count; index += 4U) {
+		s = run->stack + index;
+		last = 0.0;
+		if (index + 5U == run->count)
+			last = s[4];
+		if (across) {
+			error = cff_curve(run, s[0], 0.0, s[1], s[2], last, s[3]);
+		} else {
+			error = cff_curve(run, 0.0, s[0], s[1], s[2], s[3], last);
+		}
+
+		/* Reports why the curve was refused; the next curve starts the other way. */
+		if (error != 0)
+			return error;
+		across = !across;
+	}
+
+	/* Succeeded: the curves are drawn. */
+	return 0;
+}
+
+/* Runs an escaped operator: the flexes, and the arithmetic that leaves its result on the stack. */
+static int
+cff_escape(
+	struct cff_run *run,
+	unsigned operator)
+{
+	int error;
+
+	/* By the operator. */
+	switch (operator) {
+	case 34:
+	case 35:
+	case 36:
+	case 37:
+		/* The flexes draw their two curves and empty the stack. */
+		error = cff_flex(run, operator);
+		if (error != 0)
+			return error;
+		run->count = 0;
+		break;
+	case 3:
+	case 4:
+	case 5:
+	case 9:
+	case 10:
+	case 11:
+	case 12:
+	case 14:
+	case 15:
+	case 24:
+	case 26:
+		/* The arithmetic. */
+		error = cff_arithmetic(run, operator);
+		if (error != 0)
+			return error;
+		break;
+	case 18:
+	case 20:
+	case 21:
+	case 22:
+	case 23:
+	case 27:
+	case 28:
+	case 29:
+	case 30:
+		/* The operators that move the stack and the transient array. */
+		error = cff_stack_operator(run, operator);
+		if (error != 0)
+			return error;
+		break;
+	default:
+		/* An escaped operator Type 2 does not have. */
+		return EINVAL;
+	}
+
+	/* Succeeded: the operator has run. */
+	return 0;
+}
+
+/* Draws the two curves of flex, hflex, hflex1 or flex1 (flex's depth is not used: they are always curves). */
+static int
+cff_flex(
+	struct cff_run *run,
+	unsigned operator)
+{
+	const double *s;
+	double dx;
+	double dy;
+	double across;
+	double up;
+	unsigned index;
+	unsigned wanted;
+	int error;
+
+	/* The number of arguments of each: hflex, flex, hflex1, flex1. */
+	wanted = 7;
+	if (operator == 35U)
+		wanted = 13;
+	if (operator == 36U)
+		wanted = 9;
+	if (operator == 37U)
+		wanted = 11;
+
+	/* A flex is a path operator: no width may follow. */
+	cff_width(run, 0);
+	if (run->count != wanted)
+		return EINVAL;
+	s = run->stack;
+
+	/* By the operator. */
+	if (operator == 35U) {
+		/* flex: six displacements for each curve. */
+		error = cff_curve(run, s[0], s[1], s[2], s[3], s[4], s[5]);
+		if (error != 0)
+			return error;
+		error = cff_curve(run, s[6], s[7], s[8], s[9], s[10], s[11]);
+	} else if (operator == 34U) {
+		/* hflex: level ends, the middle raised by the third number. */
+		error = cff_curve(run, s[0], 0.0, s[1], s[2], s[3], 0.0);
+		if (error != 0)
+			return error;
+		error = cff_curve(run, s[4], 0.0, s[5], -s[2], s[6], 0.0);
+	} else if (operator == 36U) {
+		/* hflex1: back to the start's height. */
+		error = cff_curve(run, s[0], s[1], s[2], s[3], s[4], 0.0);
+		if (error != 0)
+			return error;
+		error = cff_curve(run, s[5], 0.0, s[6], s[7], s[8], -(s[1] + s[3] + s[7]));
+	} else {
+		/* flex1: the last point's coordinate along the longer way, the other back to the start. */
+		dx = 0.0;
+		dy = 0.0;
+		for (index = 0; index < 10U; index += 2U) {
+			dx += s[index];
+			dy += s[index + 1U];
+		}
+
+		/* The first curve, then the second along the longer way. */
+		error = cff_curve(run, s[0], s[1], s[2], s[3], s[4], s[5]);
+		if (error != 0)
+			return error;
+		across = fabs(dx);
+		up = fabs(dy);
+		if (across > up) {
+			error = cff_curve(run, s[6], s[7], s[8], s[9], s[10], -dy);
+		} else {
+			error = cff_curve(run, s[6], s[7], s[8], s[9], -dx, s[10]);
+		}
+	}
+
+	/* Reports why the second curve was refused. */
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the two curves are drawn. */
+	return 0;
+}
+
+/* Runs an arithmetic operator on the top of the stack. */
+static int
+cff_arithmetic(
+	struct cff_run *run,
+	unsigned operator)
+{
+	double a;
+	double b;
+	double result;
+
+	/* not, abs, neg and sqrt take one number and leave one. */
+	if (operator == 5U || operator == 9U || operator == 14U || operator == 26U) {
+		if (run->count < 1U)
+			return EINVAL;
+		a = run->stack[run->count - 1U];
+		result = 0.0;
+		if (operator == 5U) {
+			if (a == 0.0)
+				result = 1.0;
+		} else if (operator == 9U) {
+			result = fabs(a);
+		} else if (operator == 14U) {
+			result = -a;
+		} else {
+			/* Refuses the root of a negative number. */
+			if (!(a >= 0.0))
+				return EINVAL;
+			result = sqrt(a);
+		}
+
+		/* The number becomes the result. */
+		run->stack[run->count - 1U] = result;
+		return 0;
+	}
+
+	/* The others take two. */
+	if (run->count < 2U)
+		return EINVAL;
+	a = run->stack[run->count - 2U];
+	b = run->stack[run->count - 1U];
+	result = 0.0;
+
+	/* By the operator. */
+	switch (operator) {
+	case 3:
+		if (a != 0.0 && b != 0.0)
+			result = 1.0;
+		break;
+	case 4:
+		if (a != 0.0 || b != 0.0)
+			result = 1.0;
+		break;
+	case 10:
+		result = a + b;
+		break;
+	case 11:
+		result = a - b;
+		break;
+	case 12:
+		/* Refuses a division by zero. */
+		if (b == 0.0)
+			return EINVAL;
+		result = a / b;
+		break;
+	case 15:
+		if (a == b)
+			result = 1.0;
+		break;
+	default:
+		result = a * b;
+		break;
+	}
+
+	/* The two numbers become the result; one that is not finite is refused where it is used. */
+	run->count--;
+	run->stack[run->count - 1U] = result;
+	return 0;
+}
+
+/* Runs drop, put, get, ifelse, random, dup, exch, index or roll. */
+static int
+cff_stack_operator(
+	struct cff_run *run,
+	unsigned operator)
+{
+	double a;
+	double b;
+	long place;
+	int error;
+
+	/* By the operator. */
+	switch (operator) {
+	case 18:
+		/* drop. */
+		if (run->count < 1U)
+			return EINVAL;
+		run->count--;
+		break;
+	case 20:
+		/* put: a number into the transient array, at an index checked before it is converted. */
+		if (run->count < 2U)
+			return EINVAL;
+		error = cff_whole(run->stack[run->count - 1U], 0.0, (double)(CFF_TRANSIENT_MAX - 1), &place);
+		if (error != 0)
+			return error;
+		run->transient[place] = run->stack[run->count - 2U];
+		run->count -= 2U;
+		break;
+	case 21:
+		/* get: a number from the transient array. */
+		if (run->count < 1U)
+			return EINVAL;
+		error = cff_whole(run->stack[run->count - 1U], 0.0, (double)(CFF_TRANSIENT_MAX - 1), &place);
+		if (error != 0)
+			return error;
+		run->stack[run->count - 1U] = run->transient[place];
+		break;
+	case 22:
+		/* ifelse: s1 s2 v1 v2 leaves s1 when v1 <= v2, else s2. */
+		if (run->count < 4U)
+			return EINVAL;
+		if (run->stack[run->count - 2U] > run->stack[run->count - 1U])
+			run->stack[run->count - 4U] = run->stack[run->count - 3U];
+		run->count -= 3U;
+		break;
+	case 23:
+		/* random: a fixed number in (0, 1], so that a glyph draws the same each time. */
+		error = cff_push(run, 0.5);
+		if (error != 0)
+			return error;
+		break;
+	case 27:
+		/* dup. */
+		if (run->count < 1U)
+			return EINVAL;
+		error = cff_push(run, run->stack[run->count - 1U]);
+		if (error != 0)
+			return error;
+		break;
+	case 28:
+		/* exch. */
+		if (run->count < 2U)
+			return EINVAL;
+		a = run->stack[run->count - 1U];
+		b = run->stack[run->count - 2U];
+		run->stack[run->count - 1U] = b;
+		run->stack[run->count - 2U] = a;
+		break;
+	case 29:
+		/* index: a copy of the i-th number under i, the top one for a negative i. */
+		if (run->count < 2U)
+			return EINVAL;
+		error = cff_whole(run->stack[run->count - 1U], -1e6, (double)run->count - 2.0, &place);
+		if (error != 0)
+			return error;
+		if (place < 0)
+			place = 0;
+		run->stack[run->count - 1U] = run->stack[run->count - 2U - (unsigned)place];
+		break;
+	default:
+		/* roll. */
+		error = cff_roll(run);
+		if (error != 0)
+			return error;
+		break;
+	}
+
+	/* Succeeded: the operator has run. */
+	return 0;
+}
+
+/*
+ * roll: N J turns the top N numbers up by J places (down for a negative J),
+ * in one pass through a copy of them.
+ */
+static int
+cff_roll(
+	struct cff_run *run)
+{
+	double turned[CFF_STACK_MAX];
+	double *low;
+	long size;
+	long shift;
+	long index;
+	int error;
+
+	/* Refuses a stack without N and J. */
+	if (run->count < 2U)
+		return EINVAL;
+
+	/* J and N come off the stack; N is how many of the numbers left are turned. */
+	error = cff_whole(run->stack[run->count - 1U], -1e9, 1e9, &shift);
+	if (error != 0)
+		return error;
+	error = cff_whole(run->stack[run->count - 2U], 0.0, (double)(run->count - 2U), &size);
+	if (error != 0)
+		return error;
+	run->count -= 2U;
+
+	/* Turning none changes nothing. */
+	if (size == 0)
+		return 0;
+
+	/* The places each number moves up, within N. */
+	shift %= size;
+	if (shift < 0)
+		shift += size;
+
+	/* Puts each of the top N where it goes, then copies them back. */
+	low = run->stack + run->count - (unsigned)size;
+	for (index = 0; index < size; index++)
+		turned[(index + shift) % size] = low[index];
+	memcpy(low, turned, (size_t)size * sizeof(*low));
+
+	/* Succeeded: the numbers are turned. */
+	return 0;
+}
+
+/* Pushes a number, refusing one past the stack's limit. */
+static int
+cff_push(
+	struct cff_run *run,
+	double value)
+{
+	/* Refuses a full stack. */
+	if (run->count >= CFF_STACK_MAX)
+		return EINVAL;
+	run->stack[run->count] = value;
+	run->count++;
+
+	/* Succeeded: the number is on top. */
+	return 0;
+}
+
+/*
+ * At the first operator that empties the stack, drops the width from the
+ * bottom when extra says there is one number more than the operator takes.
+ * The widths come from hmtx, so it is not kept.
+ */
+static void
+cff_width(
+	struct cff_run *run,
+	int extra)
+{
+	unsigned index;
+
+	/* Only the first such operator may carry it. */
+	if (run->width_seen)
+		return;
+	run->width_seen = 1;
+
+	/* No width given. */
+	if (!extra || run->count == 0)
+		return;
+
+	/* Takes the bottom number off. */
+	for (index = 1; index < run->count; index++)
+		run->stack[index - 1U] = run->stack[index];
+	run->count--;
+}
+
+/* Counts the stems the pairs on the stack declare, for a stem hint or hintmask's implied vertical stems. */
+static int
+cff_stems(
+	struct cff_run *run)
+{
+	/* A width may stand before the first pairs. */
+	cff_width(run, (run->count % 2U) == 1U);
+
+	/* Stems are pairs. */
+	if ((run->count % 2U) != 0)
+		return EINVAL;
+
+	/* Refuses more stems than a glyph may have. */
+	run->stems += run->count / 2U;
+	if (run->stems > CFF_STEMS_MAX)
+		return EINVAL;
+	run->count = 0;
+
+	/* Succeeded: the stems are counted. */
+	return 0;
+}
+
+/* Calls a local or global subroutine by the number on the top of the stack, plus the bias. */
+static int
+cff_call(
+	struct cff_run *run,
+	int global,
+	unsigned depth)
+{
+	const struct truetype_cff_index *subroutines;
+	const uint8_t *bytes;
+	uint32_t length;
+	long number;
+	long bias;
+	int error;
+
+	/* The subroutines called. */
+	subroutines = &run->private->subrs;
+	if (global)
+		subroutines = &run->cff->globals;
+
+	/* The number comes off the stack; one far from any INDEX is refused before it is converted. */
+	if (run->count < 1U)
+		return EINVAL;
+	error = cff_whole(run->stack[run->count - 1U], -70000.0, 70000.0, &number);
+	if (error != 0)
+		return error;
+	run->count--;
+
+	/* The bias, by how many subroutines there are. */
+	bias = 107;
+	if (subroutines->count >= 1240U)
+		bias = 1131;
+	if (subroutines->count >= 33900U)
+		bias = 32768;
+	number += bias;
+
+	/* Refuses a subroutine the font does not have. */
+	if (number < 0 || (uint32_t)number >= subroutines->count)
+		return EINVAL;
+
+	/* Refuses calls nested too deep, which subroutines that call each other would. */
+	if (depth >= CFF_CALL_DEPTH_MAX)
+		return EINVAL;
+
+	/* The subroutine's bytes. */
+	error = cff_index_get(subroutines, (uint32_t)number, &bytes, &length);
+	if (error != 0)
+		return error;
+
+	/* Runs it, one level deeper. */
+	error = cff_run_bytes(run, bytes, length, depth + 1U);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the subroutine has run. */
+	return 0;
+}
+
+/* Gives a point of the charstring's units in the face's design units. */
+static void
+cff_transform(
+	const struct cff_run *run,
+	double x,
+	double y,
+	double *across,
+	double *up)
+{
+	const double *matrix;
+
+	/* x' = a x + c y + e, y' = b x + d y + f. */
+	matrix = run->private->matrix;
+	*across = matrix[0] * x + matrix[2] * y + matrix[4];
+	*up = matrix[1] * x + matrix[3] * y + matrix[5];
+}
+
+/*
+ * Appends one point, in design units, to the contour being drawn, writing it
+ * only where the caller's array has room.
+ */
+static int
+cff_point(
+	struct cff_run *run,
+	double x,
+	double y,
+	unsigned on_curve)
+{
+	struct truetype_glyph_outline *outline;
+	struct truetype_outline_point *point;
+	double across;
+	double up;
+
+	/* Refuses a coordinate out of any glyph's reach, which also refuses one that is not a number. */
+	across = fabs(x);
+	up = fabs(y);
+	if (!(across <= CFF_COORDINATE_MAX) || !(up <= CFF_COORDINATE_MAX))
+		return EINVAL;
+
+	/* Refuses more points than any outline is read with. */
+	outline = run->outline;
+	if (outline->point_count >= CONTOUR_POINTS_MAX)
+		return ENOTSUP;
+
+	/* Writes it where there is room. */
+	if (outline->point_count < outline->point_capacity) {
+		point = &outline->points[outline->point_count];
+		point->x = (float)x;
+		point->y = (float)y;
+		point->on_curve = on_curve;
+	}
+
+	/* Remembers it as the contour's end so far. */
+	run->last_x = (float)x;
+	run->last_y = (float)y;
+	outline->point_count++;
+
+	/* Succeeded: the point is counted. */
+	return 0;
+}
+
+/* Ends the contour being drawn and starts another at a displacement from the pen. */
+static int
+cff_move(
+	struct cff_run *run,
+	double dx,
+	double dy)
+{
+	int error;
+
+	/* The contour before it is finished. */
+	error = cff_close(run);
+	if (error != 0)
+		return error;
+
+	/* Moves the pen. */
+	run->x += dx;
+	run->y += dy;
+
+	/* Starts the next one there. */
+	error = cff_begin(run);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: a contour is open. */
+	return 0;
+}
+
+/* Starts a contour at the pen, with its first point. */
+static int
+cff_begin(
+	struct cff_run *run)
+{
+	double x;
+	double y;
+	int error;
+
+	/* The contour's points start here. */
+	run->contour_start = run->outline->point_count;
+	run->open = 1;
+
+	/* The first point. */
+	cff_transform(run, run->x, run->y, &x, &y);
+	error = cff_point(run, x, y, 1U);
+	if (error != 0)
+		return error;
+
+	/* Remembers where it is, to close the contour. */
+	run->first_x = run->last_x;
+	run->first_y = run->last_y;
+
+	/* Succeeded: the contour is open. */
+	return 0;
+}
+
+/* Draws a line by a displacement. */
+static int
+cff_line(
+	struct cff_run *run,
+	double dx,
+	double dy)
+{
+	double x;
+	double y;
+	int error;
+
+	/* A line without a move starts its contour where the pen is. */
+	if (!run->open) {
+		error = cff_begin(run);
+		if (error != 0)
+			return error;
+	}
+
+	/* The line to the new point. */
+	run->x += dx;
+	run->y += dy;
+	cff_transform(run, run->x, run->y, &x, &y);
+	error = cff_point(run, x, y, 1U);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the line is drawn. */
+	return 0;
+}
+
+/*
+ * Draws a cubic curve by three displacements, each from the point before,
+ * as quadratic curves: the curve is split into equal parts of its parameter,
+ * as many as keep each part's quadratic within the tolerance.
+ */
+static int
+cff_curve(
+	struct cff_run *run,
+	double dx1,
+	double dy1,
+	double dx2,
+	double dy2,
+	double dx3,
+	double dy3)
+{
+	double px[4];
+	double py[4];
+	double user_x[4];
+	double user_y[4];
+	double cx;
+	double cy;
+	double bx;
+	double by;
+	double ax;
+	double ay;
+	double start;
+	double end;
+	double span;
+	double q0x;
+	double q0y;
+	double q1x;
+	double q1y;
+	double q2x;
+	double q2y;
+	double q3x;
+	double q3y;
+	unsigned pieces;
+	unsigned piece;
+	unsigned index;
+	int error;
+
+	/* A curve without a move starts its contour where the pen is. */
+	if (!run->open) {
+		error = cff_begin(run);
+		if (error != 0)
+			return error;
+	}
+
+	/* The four points of the curve in the charstring's units. */
+	user_x[0] = run->x;
+	user_y[0] = run->y;
+	user_x[1] = user_x[0] + dx1;
+	user_y[1] = user_y[0] + dy1;
+	user_x[2] = user_x[1] + dx2;
+	user_y[2] = user_y[1] + dy2;
+	user_x[3] = user_x[2] + dx3;
+	user_y[3] = user_y[2] + dy3;
+	run->x = user_x[3];
+	run->y = user_y[3];
+
+	/* The same in design units, where the closeness is measured. */
+	for (index = 0; index < 4U; index++) {
+		cff_transform(run, user_x[index], user_y[index], &px[index], &py[index]);
+
+		/* Refuses a control point out of reach before anything is computed with it. */
+		start = fabs(px[index]);
+		end = fabs(py[index]);
+		if (!(start <= CFF_COORDINATE_MAX) || !(end <= CFF_COORDINATE_MAX))
+			return EINVAL;
+	}
+
+	/* The curve as a polynomial: B(t) = P0 + t (c + t (b + t a)). */
+	cx = 3.0 * (px[1] - px[0]);
+	cy = 3.0 * (py[1] - py[0]);
+	bx = 3.0 * (px[2] - 2.0 * px[1] + px[0]);
+	by = 3.0 * (py[2] - 2.0 * py[1] + py[0]);
+	ax = px[3] - 3.0 * px[2] + 3.0 * px[1] - px[0];
+	ay = py[3] - 3.0 * py[2] + 3.0 * py[1] - py[0];
+	pieces = cff_pieces(run, px, py);
+	span = 1.0 / (double)pieces;
+
+	/* Each part: its ends and its end tangents, then the one quadratic control point closest to them. */
+	q0x = px[0];
+	q0y = py[0];
+	for (piece = 0; piece < pieces; piece++) {
+		start = (double)piece * span;
+		end = (double)(piece + 1U) * span;
+
+		/* The part's end; the last one is the curve's own, not a rounded one. */
+		q3x = px[0] + end * (cx + end * (bx + end * ax));
+		q3y = py[0] + end * (cy + end * (by + end * ay));
+		if (piece + 1U == pieces) {
+			q3x = px[3];
+			q3y = py[3];
+		}
+
+		/* The cubic control points of the part, from the tangents at its ends. */
+		q1x = q0x + (cx + start * (2.0 * bx + start * 3.0 * ax)) * span / 3.0;
+		q1y = q0y + (cy + start * (2.0 * by + start * 3.0 * ay)) * span / 3.0;
+		q2x = q3x - (cx + end * (2.0 * bx + end * 3.0 * ax)) * span / 3.0;
+		q2y = q3y - (cy + end * (2.0 * by + end * 3.0 * ay)) * span / 3.0;
+
+		/* The quadratic's control point, then the part's end on the curve. */
+		error = cff_point(run, (3.0 * q1x + 3.0 * q2x - q0x - q3x) / 4.0, (3.0 * q1y + 3.0 * q2y - q0y - q3y) / 4.0, 0);
+		if (error != 0)
+			return error;
+		error = cff_point(run, q3x, q3y, 1U);
+		if (error != 0)
+			return error;
+		q0x = q3x;
+		q0y = q3y;
+	}
+
+	/* Succeeded: the curve is drawn. */
+	return 0;
+}
+
+/*
+ * Tells how many quadratic pieces a cubic (its points in design units) is
+ * split into.  The furthest a quadratic strays from the cubic it stands for
+ * is sqrt(3) / 36 of the cubic's third difference, which falls by the cube
+ * of the number of pieces.
+ */
+static unsigned
+cff_pieces(
+	const struct cff_run *run,
+	const double *x,
+	const double *y)
+{
+	double third_x;
+	double third_y;
+	double length;
+	double wanted;
+
+	/* The third difference of the four points. */
+	third_x = x[3] - 3.0 * x[2] + 3.0 * x[1] - x[0];
+	third_y = y[3] - 3.0 * y[2] + 3.0 * y[1] - y[0];
+	length = sqrt(third_x * third_x + third_y * third_y);
+
+	/* The pieces that keep the error within the tolerance. */
+	wanted = cbrt(length * sqrt(3.0) / 36.0 / run->cff->tolerance);
+	if (!(wanted > 1.0))
+		return 1;
+	if (wanted >= (double)CFF_PIECES_MAX)
+		return CFF_PIECES_MAX;
+
+	/* The next whole number up. */
+	wanted = ceil(wanted);
+	return (unsigned)wanted;
+}
+
+/*
+ * Ends the contour being drawn: a last point on its first is dropped, as a
+ * contour closes itself, and one of fewer than three points is not a
+ * contour at all.
+ */
+static int
+cff_close(
+	struct cff_run *run)
+{
+	struct truetype_glyph_outline *outline;
+	uint32_t points;
+
+	/* Nothing is open. */
+	if (!run->open)
+		return 0;
+	run->open = 0;
+	outline = run->outline;
+
+	/* Drops a last point that repeats the first. */
+	points = outline->point_count - run->contour_start;
+	if (points >= 2U && run->last_x == run->first_x && run->last_y == run->first_y) {
+		outline->point_count--;
+		points--;
+	}
+
+	/* A contour of fewer than three points draws nothing. */
+	if (points < 3U) {
+		outline->point_count = run->contour_start;
+		return 0;
+	}
+
+	/* Refuses more contours than any outline is read with. */
+	if (outline->contour_count >= CONTOUR_POINTS_MAX)
+		return ENOTSUP;
+
+	/* Records where the contour ends. */
+	if (outline->contour_count < outline->contour_capacity)
+		outline->contour_ends[outline->contour_count] = outline->point_count - 1U;
+	outline->contour_count++;
+
+	/* Succeeded: the contour is closed. */
 	return 0;
 }
