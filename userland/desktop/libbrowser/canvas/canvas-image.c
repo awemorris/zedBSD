@@ -19,8 +19,9 @@
  * pixel is painted over the canvas's with the exact area of the
  * destination rectangle it covers, as a rectangle fill is.
  *
- * When the transform is more than a move, or a clip cuts the drawing, the
- * destination rectangle is a shape of the path instead: its coverage is
+ * When the transform is more than a move, or a clip that is not a rectangle
+ * of whole pixels cuts the drawing, the destination rectangle is a shape of
+ * the path instead: its coverage is
  * composited and each pixel takes the color of the picture at the point
  * its center maps back to by the inverse transform.  The global alpha
  * scales the picture's colors in both.
@@ -101,6 +102,8 @@ canvas_draw_image(
 	int *note)
 {
 	struct canvas_samples samples;
+	const struct canvas_clip *clip;
+	const struct canvas_output *out;
 	uint32_t *copy;
 	uint32_t *pixels;
 	const uint32_t *picture;
@@ -168,7 +171,7 @@ canvas_draw_image(
 		dh = -dh;
 	}
 
-	/* A move of the drawing is made first; a turn or a stretch, or a clip, is another way of drawing. */
+	/* A move of the drawing is made first; a turn or a stretch, or a clip of another shape than a box of pixels, is another way of drawing. */
 	general = !canvas_is_axis_aligned(&surface->state) || surface->state.matrix.a != 1.0f || surface->state.matrix.d != 1.0f;
 	if (!general) {
 		dx += (double)surface->state.matrix.e;
@@ -201,7 +204,7 @@ canvas_draw_image(
 	top = dy + (source_low_y - sy) * scale_y;
 	bottom = dy + (source_high_y - sy) * scale_y;
 
-	/* A transformed or clipped drawing: the destination is a shape, whose pixels find their colors by the inverse transform. */
+	/* A transformed or shape-clipped drawing: the destination is a shape, whose pixels find their colors by the inverse transform. */
 	if (general) {
 		error = canvas_matrix_invert_single(&shade.inverse, &surface->state.matrix, 1.0);
 		if (error != 0)
@@ -247,6 +250,18 @@ canvas_draw_image(
 		last_row = surface->height;
 	else
 		last_row = (int)ceil(bottom);
+	/* A clip that is a box of pixels cuts the columns and rows (the picture is read at the same points). */
+	clip = surface->state.clip;
+	if (clip != NULL) {
+		if (first_column < clip->box[0])
+			first_column = clip->box[0];
+		if (first_row < clip->box[1])
+			first_row = clip->box[1];
+		if (last_column > clip->box[2])
+			last_column = clip->box[2];
+		if (last_row > clip->box[3])
+			last_row = clip->box[3];
+	}
 	if (last_column <= first_column || last_row <= first_row || right <= left || bottom <= top)
 		return;
 	if (right <= 0.0 || bottom <= 0.0 || left >= (double)surface->width || top >= (double)surface->height)
@@ -265,6 +280,9 @@ canvas_draw_image(
 		return;
 	}
 
+	/* Where the pixels go. */
+	out = &surface->out;
+
 	/*
 	 * A picture drawn at its own size from whole pixels to whole pixels:
 	 * each pixel of the destination is wholly covered and its center maps
@@ -274,16 +292,16 @@ canvas_draw_image(
 	 */
 	if (scale_x == 1.0 && scale_y == 1.0 && surface->state.global_alpha >= 1.0 && canvas_image_whole(sx, sy, dx, dy) && canvas_image_whole(left, top, right, bottom)) {
 		for (row = first_row; row < last_row; row++) {
-			pixels = surface->bitmap.pixels + (size_t)row * (size_t)surface->bitmap.width;
+			pixels = out->pixels + (size_t)(row - out->top) * (size_t)out->stride;
 			picture = samples.pixels + (size_t)((double)row - top) * samples.stride + (size_t)((double)first_column - left);
 			for (column = first_column; column < last_column; column++) {
 				color = picture[column - first_column];
 				if ((color >> 24) == 0U)
 					continue;
 				if ((color >> 24) == 0xffU)
-					pixels[column] = color;
+					pixels[column - out->left] = color;
 				else
-					pixels[column] = canvas_composite_pixel(pixels[column], color, 255U);
+					pixels[column - out->left] = canvas_composite_pixel(pixels[column - out->left], color, 255U);
 			}
 		}
 		free(copy);
@@ -320,7 +338,7 @@ canvas_draw_image(
 		canvas_sample_axis(&samples, v, samples.top, samples.bottom, &first_line, &second_line, &ty);
 		upper = samples.pixels + first_line * samples.stride;
 		lower = samples.pixels + second_line * samples.stride;
-		pixels = surface->bitmap.pixels + (size_t)row * (size_t)surface->bitmap.width;
+		pixels = out->pixels + (size_t)(row - out->top) * (size_t)out->stride;
 		for (column = first_column; column < last_column; column++) {
 			place = &columns[column - first_column];
 			if (place->cover <= 0.0)
@@ -336,9 +354,9 @@ canvas_draw_image(
 
 			/* An opaque color covering the pixel wholly replaces it, as the compositing would. */
 			if (level == 255U && (color >> 24) == 0xffU)
-				pixels[column] = color;
+				pixels[column - out->left] = color;
 			else
-				pixels[column] = canvas_composite_pixel(pixels[column], color, level);
+				pixels[column - out->left] = canvas_composite_pixel(pixels[column - out->left], color, level);
 		}
 	}
 	free(columns);
