@@ -927,6 +927,32 @@ shared_line(
 	CHECK(learnt.lost[0].block == content && learnt.lost[0].owner == 6);
 	bad(content, 0);
 
+	/* What the own partition gives up does not count against the other's content. */
+	put_on(own, own_block - own_offset, 5, 37);
+	put_on(other, content - other_offset, 6, 38);
+	bad(own_block, 1);
+	bad(content, 1);
+	for (n = 0; n < 3; n++)
+		CHECK(sync_of(own) == 0 && learnt.lost_count == (n == 2));
+	CHECK(sync_of(other) == 0 && learnt.content_error == EIO && learnt.lost_count == 0);
+	bad(own_block, 0);
+	bad(content, 0);
+	CHECK(sync_of(other) == 0 && image_byte(content) == 38);
+
+	/* A plain sync tries first only a line whose metadata of its own failed. */
+	put_on(own, own_block - own_offset, 5, 39);
+	put_on(other, meta - other_offset, 0, 41);
+	bad(own_block, 1);
+	bad(meta, 1);
+	pass_time(5000);
+	CHECK(buf_sync(own) == EIO);
+	CHECK(own->d_sync_suspect == 0);
+	bad(own_block, 0);
+	bad(meta, 0);
+	CHECK(sync_of(own) == 0 && image_byte(meta) == 41 && image_byte(own_block) == 39);
+	put_on(other, meta - other_offset, 0, 32);
+	CHECK(sync_of(other) == 0);
+
 	/* The pass beneath the cache judges the disk's own blocks too. */
 	put_on(own, own_block - own_offset, 5, 36);
 	put_on(other, meta - other_offset, 0, 40);
