@@ -425,6 +425,11 @@ execute_command(
 	/* Reports successful completion. */
 	return 0;
 	case 'r':
+		/* A shell command in the place of the file is not supported. */
+		if (*cursor == '!') {
+			errno = EINVAL;
+			return -1;
+		}
 				path_local = *cursor == '\0' ? editor->filename : cursor;
 				position_local2 = editor->buffer.current == SIZE_MAX ? 0 : range.last + 1;
 
@@ -439,6 +444,11 @@ execute_command(
 	/* Reports successful completion. */
 	return 0;
 	case 'w':
+		/* A shell command in the place of the file is not supported. */
+		if (*cursor == '!') {
+			errno = EINVAL;
+			return -1;
+		}
 				path_local3 = *cursor == '\0' ? editor->filename : cursor;
 			first = range.addressed ? range.first : 0;
 			last = range.addressed ? range.last : editor->buffer.count - 1;
@@ -452,12 +462,15 @@ execute_command(
 
 	/* Handles the range condition. */
 	if (!range.addressed) {
-		free(editor->filename);
-		editor->filename = strdup(path_local3);
+		name = strdup(path_local3);
 
-		/* Handles the filename availability. */
-		if (editor->filename == NULL)
+		/* Handles the name availability. */
+		if (name == NULL)
 			return -1;
+
+		/* The path may be the old name, so that is freed last. */
+		free(editor->filename);
+		editor->filename = name;
 		editor->modified = 0;
 	}
 

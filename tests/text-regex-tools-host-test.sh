@@ -175,11 +175,33 @@ check ed-count-range '9
 3
 6
 9' "$(printf '1w e4\n2w e4\n1,2w e4\nq\n' | run ed e1)"
+check ed-count-default-name '9
+9
+9
+e1' "$(printf 'w\nw\nf\nq\n' | run ed e1)"
+check ed-count-given-name '9
+9
+9
+e4' "$(printf 'w e4\nw\nf\nq\n' | run ed e1)"
 check ed-count-failed '9
 ?
 ?
 ?' "$(printf 'r no/file\nw no/file\nr .\nQ\n' | run ed e1)"
 check ed-count-no-file '' "$(echo q | run ed no-file)"
+
+# A command in the place of the file is refused, and no file of that name is made.
+check ed-shell-command '9
+?
+?
+?
+ab
+漢é' "$(printf 'w !cat\n1w !cat\nr !cat\n1,2p\nq\n' | run ed e1)"
+check ed-shell-command-file '' "$(ls | grep '^!cat')"
+echo x >'!note'
+check ed-shell-command-read '9
+?
+2
+11' "$(printf 'r !note\nr ./!note\nw e4\nq\n' | run ed e1)"
 check sed-dot 'XX' "$(echo '漢é' | run sed 's/./X/g')"
 check sed-word-edges 'X漢éX aX' "$(echo '漢é a' | run sed 's/\b/X/g;s/Xa/a/')"
 

@@ -10,6 +10,8 @@ When a file has been read, at the start or by \fBr\fR, and when \fBw\fR has writ
 It counts bytes, not characters, and includes the newlines.
 If the last line of a file that is read has no newline, the count is that of the file, without the newline that \fBw\fR will add.
 Nothing is counted for a read or a write that fails.
+.PP
+A shell command, \fB!\fIcommand\fR, in the place of the file of \fBr\fR and \fBw\fR is not supported and is refused; a file whose name begins with \fB!\fR can be named as \fB./!\fIname\fR.
 .SH OPTIONS
 .TP
 \fB\-p\fR \fIstring\fR
