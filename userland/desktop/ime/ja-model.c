@@ -19,7 +19,14 @@
  * The file is mapped read-only, or read whole into memory where it cannot
  * be mapped.  Opening checks the header and where the parts lie.  The
  * numbers inside the parts are checked where they are used, so that a
- * damaged file answers "nothing" and is never read outside its bytes.
+ * damaged file answers "nothing" (or the unknown word's class) and is never
+ * read outside its bytes.
+ *
+ * Whoever replaces the file writes the new table under another name and
+ * renames it into place.  A file that is open must never be made shorter:
+ * a mapped page past its new end raises SIGBUS.  The lookups may be called
+ * from several threads at once; ja_model_open and ja_model_close must not
+ * run at the same time as any other call on the same model.
  */
 
 #include "ja.h"
@@ -65,8 +72,12 @@
 #define MODEL_SURFACE_READING	0x000U
 #define MODEL_SURFACE_KATAKANA	0x100U
 
-/* The kind of the unknown word's class (a word that stands by itself). */
+/* The kind of the unknown word's class (a word that stands by itself), and the highest kind there is. */
 #define MODEL_KIND_INDEPENDENT	1U
+#define MODEL_KIND_LAST		7U
+
+/* The smallest page of the machines the system runs on; a larger page is read more than once, which costs little. */
+#define MODEL_PAGE_SIZE		4096U
 
 /* The hiragana the trie reads (ぁ to ゖ) are labelled from this; the long mark ー has a label of its own. */
 #define MODEL_KANA_BASE		0x3040U
@@ -86,7 +97,8 @@ static uint32_t model_read(const struct ja_model *model, size_t position, unsign
  * Returns 0; ENOENT when the file does not exist; EINVAL when it is not a
  * table of this version, its header does not describe its bytes or it is
  * over a limit; ENOMEM; another errno when it cannot be read.  On failure
- * the model is left closed.
+ * the model is left closed.  The model handed in is a closed one or one not
+ * yet initialized: an open one would be lost.
  */
 int
 ja_model_open(
@@ -129,13 +141,34 @@ ja_model_close(
 	/* Gives the bytes back the way they were obtained; the table was only ever read. */
 	bytes = (void *)model->bytes;
 	if (model->mapped) {
-		(void)munmap(bytes, model->size);
+		munmap(bytes, model->size);
 	} else {
 		free(bytes);
 	}
 
 	/* A zeroed model has no nodes and no words, so every lookup in it finds nothing. */
 	memset(model, 0, sizeof(*model));
+}
+
+/*
+ * Reads one byte of every page of an open table, so that the lookups that
+ * follow do not wait for its file.  It is meant for a thread of its own
+ * right after opening, and does nothing to a closed table.
+ */
+void
+ja_model_touch(
+	const struct ja_model *model)
+{
+	const volatile unsigned char *bytes;
+	size_t at;
+	unsigned char byte;
+
+	/* Reads through a volatile pointer, so that the reads stay although nobody uses the values. */
+	bytes = model->bytes;
+	for (at = 0; at < model->size; at += MODEL_PAGE_SIZE) {
+		byte = bytes[at];
+		(void)byte;
+	}
 }
 
 /*
@@ -289,6 +322,10 @@ ja_model_word(
 	start = writing >> 8;
 	length = writing & 0xffU;
 
+	/* A damaged record may name a class the table does not have; the word is then of the unknown word's class. */
+	if (word_class >= model->class_count)
+		word_class = JA_MODEL_CLASS_UNKNOWN;
+
 	/* A length of 0 marks a word written from its reading, or one with no writing at all. */
 	surface = NULL;
 	if (length != 0U) {
@@ -340,6 +377,10 @@ ja_model_lexeme_class(
 	/* The class follows the writing in the word's record. */
 	word_class = model_read(model, model->lexeme_offset + (size_t)number * 8U + 4U, 2U);
 
+	/* A damaged record may name a class the table does not have. */
+	if (word_class >= model->class_count)
+		return JA_MODEL_CLASS_UNKNOWN;
+
 	/* The word's class. */
 	return word_class;
 }
@@ -373,8 +414,9 @@ ja_model_lexeme_cost(
 }
 
 /*
- * Gives the kind of a class (standing by itself, prefix, suffix and so
- * on); a number outside the table stands for the unknown word's class.
+ * Gives the kind of a class (0 to 7: the ends of a sentence, standing by
+ * itself, prefix, suffix and so on); a number outside the table stands for
+ * the unknown word's class, and a kind over 7 for standing by itself.
  */
 uint32_t
 ja_model_class_kind(
@@ -382,6 +424,7 @@ ja_model_class_kind(
 	uint32_t word_class)
 {
 	uint32_t number;
+	uint32_t kind;
 
 	/* Takes the unknown word's class for one the table does not have. */
 	number = word_class;
@@ -393,7 +436,14 @@ ja_model_class_kind(
 		return MODEL_KIND_INDEPENDENT;
 
 	/* The class's kind, one byte each. */
-	return model->bytes[model->class_kind_offset + (size_t)number];
+	kind = model->bytes[model->class_kind_offset + (size_t)number];
+
+	/* A damaged table may hold a byte that is no kind. */
+	if (kind > MODEL_KIND_LAST)
+		return MODEL_KIND_INDEPENDENT;
+
+	/* The class's kind. */
+	return kind;
 }
 
 /*
@@ -621,6 +671,7 @@ model_load(
 		return EINVAL;
 	}
 
+	/* The bytes are obtained for exactly the file's length. */
 	model->size = (size_t)status.st_size;
 
 	/* Maps the file read-only, so that a page nobody looks at is never read. */
@@ -665,6 +716,10 @@ model_read_whole(
 	while (done < model->size) {
 		count = read(descriptor, buffer + done, model->size - done);
 		if (count < 0) {
+			/* A signal that arrived before any byte only means the read is done again. */
+			if (errno == EINTR)
+				continue;
+
 			error = errno;
 			free(buffer);
 			return error;
@@ -676,6 +731,7 @@ model_read_whole(
 			return EINVAL;
 		}
 
+		/* The next read goes on where this one ended. */
 		done += (size_t)count;
 	}
 
@@ -757,6 +813,7 @@ model_check(
 		if ((size_t)parts[i] != position)
 			return EINVAL;
 
+		/* The next part begins after this one and its padding. */
 		position = (position + sizes[i] + 3U) & ~(size_t)3U;
 	}
 

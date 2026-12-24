@@ -266,7 +266,7 @@ struct ja_model_word {
 	/* The word's number, which the connection costs are asked with. */
 	uint32_t lexeme;
 
-	/* The word's class. */
+	/* The word's class, always one of the table's classes. */
 	uint32_t word_class;
 
 	/* What the word costs with this reading. */
@@ -284,6 +284,13 @@ struct ja_model_word {
  * An open table of words: the bytes of the file, the counts of its header
  * and where its parts begin.  A zeroed one is closed.  Only ja-model.c
  * reads the fields.
+ *
+ * The file behind it is replaced by renaming a new one into its place and
+ * is never made shorter while it is open (a mapped page past the new end
+ * raises SIGBUS).  The lookups may be called from several threads at once;
+ * ja_model_open and ja_model_close must not run at the same time as any
+ * other call on the same model.  ja_model_open takes a closed or an
+ * uninitialized model.
  */
 struct ja_model {
 	/* The whole file, mapped or read into memory. */
@@ -398,9 +405,10 @@ size_t ja_segment_split(const struct ja_lexicon *lexicon, const struct ja_text *
 void ja_segment_candidates(const struct ja_lexicon *lexicon, const struct ja_text *text, struct ja_segment *segment);
 bool ja_segment_add_candidate(struct ja_segment *segment, const char *text, size_t length);
 
-/* ja-model.c */
+/* ja-model.c: every class it gives back is one of the table's classes, and every kind is 0 to 7. */
 int ja_model_open(struct ja_model *model, const char *path);
 void ja_model_close(struct ja_model *model);
+void ja_model_touch(const struct ja_model *model);
 bool ja_model_step(const struct ja_model *model, uint32_t *node, uint32_t code);
 void ja_model_pairs(const struct ja_model *model, uint32_t node, uint32_t *first, uint32_t *end);
 bool ja_model_word(const struct ja_model *model, uint32_t pair, struct ja_model_word *word);
