@@ -20,6 +20,7 @@
 
 #include <errno.h>
 #include <pthread.h>
+#include <semaphore.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -37,8 +38,10 @@
 /* How many times the end of a thread looks at its keys, as in the library. */
 #define DESTRUCTOR_ITERATIONS	4U
 
-/* The one system call the included functions make. */
-#define KERN_SYS_thread_exit	1
+/* The system calls the included functions make, and what they ask of the second. */
+#define KERN_SYS_thread_exit		1
+#define KERN_SYS_thread_cancel		2
+#define KERN_THREAD_CANCEL_CLEAR	2U
 
 /* The most holds one case takes. */
 #define TEST_HOLDS_MAX	8
@@ -62,6 +65,7 @@ struct pthread_tcb {
 	struct __pthread_cleanup *cleanup;
 	struct cxa_thread_entry *thread_objects;
 	unsigned detached;
+	int cancel_state;
 };
 
 /*
@@ -74,6 +78,7 @@ static void word_unlock(volatile uint32_t *word);
 static void detached_enqueue(struct pthread_tcb *tcb);
 static void test_heap_thread_exit(void);
 static intptr_t test_syscall(int number, uintptr_t value);
+static intptr_t test_cancel(int number, uintptr_t request);
 static void *test_malloc(size_t size);
 static void test_flush(void);
 static void test_end(int status) __attribute__((__noreturn__));
@@ -87,6 +92,7 @@ void __pthread_run_thread_objects(void) __attribute__((weak));
 #define pthread_setspecific		zed_setspecific
 #define pthread_getspecific		zed_getspecific
 #define pthread_exit			zed_pthread_exit
+#define pthread_testcancel		zed_testcancel
 #define exit				zed_exit
 #define quick_exit			zed_quick_exit
 #define __cxa_thread_atexit_impl	zed_thread_atexit_impl
@@ -97,6 +103,7 @@ int zed_key_delete(pthread_key_t key);
 int zed_setspecific(pthread_key_t key, const void *value);
 void *zed_getspecific(pthread_key_t key);
 void zed_pthread_exit(void *value) __attribute__((__noreturn__));
+void zed_testcancel(void);
 void zed_exit(int status) __attribute__((__noreturn__));
 void zed_quick_exit(int status) __attribute__((__noreturn__));
 int zed_thread_atexit_impl(void (*destructor)(void *), void *object, void *handle);
@@ -105,6 +112,9 @@ int zed_thread_atexit(void (*destructor)(void *), void *object, void *handle);
 /* The destructors of the keys, as in the library, and the lock over them. */
 static void (*key_destructor[KEY_MAX])(void *);
 static volatile uint32_t key_lock;
+
+/* Whether the process has cancelled a thread, as in the library. */
+static volatile uint32_t cancel_requested;
 
 #if defined(KERN_DYNAMIC_LIBC)
 static void *test_object_hold(const void *address);
@@ -131,6 +141,7 @@ static void static_process_fini(void);
 #define _Exit(status)				test_end(status)
 #define __libc_heap_thread_exit()		test_heap_thread_exit()
 #define __syscall6(number, a, b, c, d, e, f)	test_syscall(number, a)
+#define call(number, a, b, c, d, e, f)		test_cancel(number, b)
 #include SECTION_INC
 #undef malloc
 #undef fflush
@@ -148,6 +159,15 @@ static const char *wanted_at_end;
 /* The control block of the main thread, and that of the calling thread. */
 static struct pthread_tcb main_tcb;
 static _Thread_local struct pthread_tcb *own_tcb;
+
+/* A cancellation of the calling thread that has not been acted upon. */
+static _Thread_local int cancel_waits;
+
+/* Posted when the main thread has ended before another, which waits for it. */
+static sem_t main_left;
+
+/* Whether a thread waits for that. */
+static int thread_stays;
 
 /* Leaves the calling thread without a control block. */
 static int control_block_missing;
@@ -275,16 +295,36 @@ test_heap_thread_exit(
 {
 }
 
-/* Ends the calling thread, or the process when the main thread asks. */
+/* Ends the calling thread; the main thread may only go when another one stays. */
 static intptr_t
 test_syscall(
 	int number,
 	uintptr_t value)
 {
-	(void)number;
-	if (own_tcb == &main_tcb)
-		test_end((int)value);
+	check(number == KERN_SYS_thread_exit, "the call that ends a thread");
+	if (own_tcb == &main_tcb) {
+		note("left");
+		if (!thread_stays)
+			test_end((int)value);
+		sem_post(&main_left);
+	}
 	pthread_exit((void *)value);
+}
+
+/* Takes the cancellation that waits for the calling thread. */
+static intptr_t
+test_cancel(
+	int number,
+	uintptr_t request)
+{
+	int waits;
+
+	check(number == KERN_SYS_thread_cancel && request == KERN_THREAD_CANCEL_CLEAR,
+	      "the call that takes a cancellation");
+	waits = cancel_waits;
+	cancel_waits = 0;
+
+	return waits;
 }
 
 /* Records that the streams are flushed. */
@@ -461,6 +501,43 @@ key_destroy_and_register(
 	add(destroy, "9");
 }
 
+/* A destructor that comes by a cancellation point. */
+static void
+destroy_and_test(
+	void *object)
+{
+	destroy(object);
+	zed_testcancel();
+}
+
+/* An exit handler that comes by a cancellation point. */
+static void
+handler_test(
+	void)
+{
+	zed_testcancel();
+	note("handled");
+}
+
+/* The destructor of a key that comes by a cancellation point. */
+static void
+key_destroy_and_test(
+	void *value)
+{
+	key_destroy(value);
+	zed_testcancel();
+}
+
+/* Leaves the calling thread with a cancellation it has not acted upon. */
+static void
+cancel_self(
+	void)
+{
+	ensure_main();
+	cancel_requested = 1U;
+	cancel_waits = 1;
+}
+
 /* Gives the calling thread a value of a new key. */
 static void
 add_key(
@@ -491,12 +568,13 @@ thread_start(
 	zed_pthread_exit(NULL);
 }
 
-/* Runs a part of a case in a thread of its own and waits for its end. */
+/* Runs a part of a case in a thread of its own, waits for its end and checks its value. */
 static void
 run_thread(
 	void (*body)(void))
 {
 	pthread_t thread;
+	void *value;
 	int error;
 
 	error = pthread_create(&thread, NULL, thread_start, *(void **)&body);
@@ -504,7 +582,9 @@ run_thread(
 		printf("FAIL: cannot start a thread\n");
 		_exit(1);
 	}
-	pthread_join(thread, NULL);
+	value = &thread;
+	pthread_join(thread, &value);
+	check(value == NULL, "the value a thread ends with");
 }
 
 /* Registers two objects, and marks in the record where the thread stops registering. */
@@ -568,6 +648,55 @@ register_from_key(
 	void)
 {
 	add_key(key_destroy_and_register, "1");
+}
+
+/* The value the case below gives each key. */
+static const char *const key_values[KEY_MAX] = { "0", "1", "2", "3" };
+
+/* Takes every key with a value for each, and then registers an object. */
+static void
+register_with_every_key(
+	void)
+{
+	pthread_key_t key;
+	unsigned i;
+	int error;
+
+	/* Takes every key. */
+	for (i = 0; i < KEY_MAX; i++)
+		add_key(key_destroy, key_values[i]);
+	error = zed_key_create(&key, key_destroy);
+	check(error == EAGAIN, "no key is left");
+
+	/* The registration touches none of them. */
+	register_one();
+	for (i = 0; i < KEY_MAX; i++)
+		check(zed_getspecific(i) == key_values[i], "a key keeps its value");
+}
+
+/* Ends with a cancellation waiting, an object and the value of a key. */
+static void
+register_and_cancel(
+	void)
+{
+	add_key(key_destroy_and_test, "1");
+	add(destroy, "1");
+	add(destroy_and_test, "2");
+	cancel_self();
+}
+
+/* Stays until the main thread has ended, and ends the process with an object. */
+static void
+exit_after_main(
+	void)
+{
+	int result;
+
+	do {
+		result = sem_wait(&main_left);
+	} while (result != 0);
+	add(destroy, "3");
+	zed_exit(6);
 }
 
 /* Ends the process from a thread that has an object. */
@@ -696,25 +825,42 @@ static void
 case_no_key_left(
 	void)
 {
-	static const char *const values[KEY_MAX] = { "0", "1", "2", "3" };
-	pthread_key_t key;
-	unsigned i;
-	int error;
+	run_thread(register_with_every_key);
+	check_record(pick("hold d1 drop1 k0 k1 k2 k3", "d1 k0 k1 k2 k3"));
+}
 
-	/* Takes every key; the main thread has a value in each. */
-	for (i = 0; i < KEY_MAX; i++)
-		add_key(key_destroy, values[i]);
-	error = zed_key_create(&key, key_destroy);
-	check(error == EAGAIN, "no key is left");
+/* A cancellation that waits when a thread ends does not change how it ends. */
+static void
+case_cancel_at_thread_end(
+	void)
+{
+	run_thread(register_and_cancel);
+	check_record(pick("hold hold d2 drop2 d1 drop1 k1", "d2 d1 k1"));
+}
 
-	/* The registration touches none of them. */
-	register_one();
-	for (i = 0; i < KEY_MAX; i++)
-		check(zed_getspecific(i) == values[i], "a key keeps its value");
+/* Nor does it stop exit(), whose destructors and handlers come by a cancellation point. */
+static void
+case_cancel_at_exit(
+	void)
+{
+	add(destroy, "1");
+	add(destroy_and_test, "2");
+	cancel_self();
+	exit_handler = handler_test;
+	wanted_at_end = pick("hold hold d2 drop2 d1 drop1 handlers handled fini flush end3",
+	    "d2 d1 handlers handled fini flush end3");
+	zed_exit(3);
+}
 
-	/* The thread's end gives each destructor what belongs to it. */
-	wanted_at_end = pick("hold d1 drop1 k0 k1 k2 k3 end0", "d1 k0 k1 k2 k3 end0");
-	zed_pthread_exit(NULL);
+/* That holds for a thread without an object too. */
+static void
+case_cancel_at_exit_without_objects(
+	void)
+{
+	cancel_self();
+	exit_handler = handler_test;
+	wanted_at_end = "handlers handled fini flush end3";
+	zed_exit(3);
 }
 
 /* exit() destroys the caller's objects before the static ones, and runs no key. */
@@ -770,13 +916,26 @@ case_exit_from_thread(
 	run_thread(exit_from_thread);
 }
 
-/* pthread_exit() of the main thread destroys its objects and leaves the static ones. */
+/* pthread_exit() of the main thread destroys its objects; the rest waits for the end of the process. */
 static void
 case_main_thread_ends(
 	void)
 {
+	pthread_t thread;
+	void (*body)(void);
+	int error;
+
+	/* Another thread stays, and ends the process once the main thread has gone. */
+	sem_init(&main_left, 0, 0);
+	thread_stays = 1;
+	body = exit_after_main;
+	error = pthread_create(&thread, NULL, thread_start, *(void **)&body);
+	check(error == 0, "a thread");
+
+	/* The main thread ends first. */
 	register_two();
-	wanted_at_end = pick("hold hold | d2 drop2 d1 drop1 end0", "| d2 d1 end0");
+	wanted_at_end = pick("hold hold | d2 drop2 d1 drop1 left hold d3 drop3 handlers fini flush end6",
+	    "| d2 d1 left d3 handlers fini flush end6");
 	zed_pthread_exit(NULL);
 }
 
@@ -848,11 +1007,14 @@ main(
 		{ "objects before keys", case_before_keys },
 		{ "a registration from the destructor of a key", case_from_key },
 		{ "no key left", case_no_key_left },
+		{ "a cancellation at the end of a thread", case_cancel_at_thread_end },
 		{ "exit()", case_exit },
 		{ "exit() without objects", case_exit_without_objects },
 		{ "exit() in an exit handler", case_exit_in_handler },
 		{ "exit() in a destructor", case_exit_in_destructor },
 		{ "exit() from a thread", case_exit_from_thread },
+		{ "a cancellation at exit()", case_cancel_at_exit },
+		{ "a cancellation at exit() without objects", case_cancel_at_exit_without_objects },
 		{ "pthread_exit() of the main thread", case_main_thread_ends },
 		{ "quick_exit()", case_quick_exit },
 	};

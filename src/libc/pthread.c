@@ -4300,9 +4300,21 @@ __pthread_run_thread_objects(
 	struct pthread_tcb *tcb;
 	void *library;
 
-	/* Takes the newest off the list, so that no exit() in its destructor runs it again. */
+	/* A thread the library does not know has no objects. */
 	tcb = self_tcb();
-	while (tcb != NULL && tcb->thread_objects != NULL) {
+	if (tcb == NULL)
+		return;
+
+	/*
+	 * Nothing cancels the thread from here on, whether it has objects or not.
+	 * A destructor or an atexit() function that reached a cancellation point
+	 * would otherwise turn exit() into the end of this thread alone, or change
+	 * the value the thread ends with.
+	 */
+	tcb->cancel_state = PTHREAD_CANCEL_DISABLE;
+
+	/* Takes the newest off the list, so that no exit() in its destructor runs it again. */
+	while (tcb->thread_objects != NULL) {
 		entry = tcb->thread_objects;
 		tcb->thread_objects = entry->next;
 		library = entry->library;
