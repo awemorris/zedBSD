@@ -9,7 +9,8 @@
 
 /*
  * Host test of what init does with a halt, power-off or reboot asked for
- * while it starts a service: userland/base/init/main.c, unchanged.
+ * while it starts a service, and with a service that never was ready:
+ * userland/base/init/main.c, unchanged.
  *
  * Every call of main.c that would act on the host is replaced by a mock, and
  * init's own main is never run.  The time is pretended: a wait of main.c moves
@@ -134,6 +135,9 @@ static int process_count;
 static uint64_t next_term_takes;
 static uint64_t next_kill_takes;
 
+/* How long the processes started next live when nothing ends them. */
+static uint64_t next_ends_after;
+
 /* When the readiness record comes, what it says, and how much of it init has read. */
 static uint64_t record_at;
 static const char *record_text;
@@ -206,6 +210,16 @@ static void case_reap_signal_in_pause(void);
 static void case_reap_request_in_pause(void);
 static void case_replaced(void);
 static void case_start_refused(void);
+static void case_unready_ignores_term(void);
+static void case_unready_slow_to_stop(void);
+static void case_unready_stuck(void);
+static void case_unready_then_action(void);
+static void case_unready_then_request(void);
+static void case_unready_beside_other(void);
+static void case_oneshot_has_no_limit(void);
+static void case_unready_left_behind(void);
+static void case_ready_holds(void);
+static void case_ready_stops_accepting(void);
 
 /* Reads the host's monotonic clock, which the control socket's own waits use. */
 static uint64_t
@@ -522,6 +536,8 @@ test_fork(
 	process->pid = FIRST_PID + process_count;
 	process->status = 0;
 	process->ends_at = NEVER;
+	if (next_ends_after != NEVER)
+		process->ends_at = now_ms + next_ends_after;
 	process->term_takes = next_term_takes;
 	process->kill_takes = next_kill_takes;
 	process->collected = 0;
@@ -747,6 +763,7 @@ reset(
 	memset(processes, 0, sizeof(processes));
 	next_term_takes = 0;
 	next_kill_takes = 0;
+	next_ends_after = NEVER;
 	record_at = NEVER;
 	record_text = "READY\n";
 	record_read = 0;
@@ -1233,6 +1250,222 @@ case_start_refused(
 	CHECK(answered, "start_refused: the client is told");
 }
 
+/* A service that never was ready and ignores SIGTERM is killed after its grace period. */
+static void
+case_unready_ignores_term(
+	void)
+{
+	struct service *service;
+	int status;
+	int error;
+
+	reset();
+	service = add_service("deaf", 1);
+	next_term_takes = NEVER;
+	status = -2;
+	error = 0;
+	RUN(status = spawn_service(service); error = errno, "unready_deaf");
+	CHECK(status == -1, "unready_deaf: failed");
+	CHECK(error == ETIMEDOUT, "unready_deaf: the reason");
+	CHECK(kill_count == 2, "unready_deaf: two signals");
+	CHECK(killed_signals[0] == SIGTERM && killed_signals[1] == SIGKILL, "unready_deaf: SIGTERM, then SIGKILL");
+	CHECK(killed_pids[1] == FIRST_PID, "unready_deaf: SIGKILL to it");
+	CHECK(now_ms >= 15000U && now_ms < 16000U, "unready_deaf: the grace period between them");
+	CHECK(service->state == SERVICE_FAILED, "unready_deaf: failed state");
+	CHECK(service->pid == 0, "unready_deaf: no process on record");
+	CHECK(processes[0].collected, "unready_deaf: collected");
+}
+
+/* A service that takes its time to stop, but less than the grace period, is not killed. */
+static void
+case_unready_slow_to_stop(
+	void)
+{
+	struct service *service;
+
+	reset();
+	service = add_service("tidy", 1);
+	next_term_takes = 4000U;
+	RUN((void)spawn_service(service), "unready_tidy");
+	CHECK(kill_count == 1, "unready_tidy: SIGTERM alone");
+	CHECK(processes[0].collected, "unready_tidy: collected");
+	CHECK(service->state == SERVICE_FAILED, "unready_tidy: failed state");
+	CHECK(service->pid == 0, "unready_tidy: no process on record");
+}
+
+/* A process stuck in the kernel is left behind, and the boot goes on. */
+static void
+case_unready_stuck(
+	void)
+{
+	struct service *service;
+	struct service *next;
+
+	reset();
+	service = add_service("stuck", 1);
+	next = add_service("next", 0);
+	next_term_takes = NEVER;
+	next_kill_takes = NEVER;
+	RUN(start_round(START_ROUND_ALL), "unready_stuck");
+	CHECK(kill_count == 2, "unready_stuck: two signals");
+	CHECK(now_ms >= 20000U && now_ms < 21000U, "unready_stuck: two grace periods");
+	CHECK(service->state == SERVICE_FAILED, "unready_stuck: failed state");
+	CHECK(service->pid == 0, "unready_stuck: left behind");
+	CHECK(next->state == SERVICE_RUNNING, "unready_stuck: the next one started");
+}
+
+/* A request that comes while the service is being ended leaves it to the shutdown. */
+static void
+case_unready_then_action(
+	void)
+{
+	struct service *service;
+	int status;
+	int error;
+
+	reset();
+	service = add_service("deaf", 1);
+	next_term_takes = NEVER;
+	plan_signal(11000U, SIGUSR1);
+	status = -2;
+	error = 0;
+	RUN(status = spawn_service(service); error = errno, "unready_action");
+	CHECK(status == -1, "unready_action: not started");
+	CHECK(error == ECANCELED, "unready_action: the reason");
+	CHECK(now_ms < 11200U, "unready_action: at once");
+	CHECK(kill_count == 1, "unready_action: SIGTERM alone so far");
+	CHECK(service->pid == FIRST_PID, "unready_action: the process on record");
+}
+
+/* A request on the control socket is answered while the service is being ended. */
+static void
+case_unready_then_request(
+	void)
+{
+	struct service *service;
+	int answered;
+
+	reset();
+	service = add_service("deaf", 1);
+	next_term_takes = NEVER;
+	plan_request(11000U, "ZSV1 POWEROFF\n");
+	RUN((void)spawn_service(service), "unready_request");
+	answered = answer_has(0, "ZSV1 OK scheduled\n");
+	CHECK(answered, "unready_request: answered");
+	CHECK(now_ms < 11200U, "unready_request: at once");
+	CHECK(service->pid == FIRST_PID, "unready_request: the process on record");
+}
+
+/* Another service that ends meanwhile is not swallowed: it is started again afterwards. */
+static void
+case_unready_beside_other(
+	void)
+{
+	struct service *other;
+	struct service *service;
+
+	reset();
+	other = add_service("other", 0);
+	other->restart_always = 1;
+	(void)add_running(other);
+	processes[0].ends_at = 11000U;
+	service = add_service("deaf", 1);
+	next_term_takes = NEVER;
+	RUN((void)spawn_service(service), "unready_other");
+	CHECK(service->pid == 0, "unready_other: ended");
+	CHECK(any_child_waits == 0, "unready_other: no other child collected");
+	CHECK(other->pid == FIRST_PID, "unready_other: the other still on record");
+	RUN(reap_children(), "unready_other");
+	CHECK(other->pid == FIRST_PID + 2, "unready_other: started again");
+}
+
+/* A oneshot is still waited for without a limit. */
+static void
+case_oneshot_has_no_limit(
+	void)
+{
+	struct service *service;
+	int status;
+
+	reset();
+	service = add_service("long", 0);
+	service->type = SERVICE_ONESHOT;
+	next_term_takes = NEVER;
+	next_ends_after = 600000U;
+	status = -2;
+	RUN(status = spawn_service(service), "oneshot_long");
+	CHECK(status == 0, "oneshot_long: done");
+	CHECK(service->state == SERVICE_COMPLETED, "oneshot_long: completed");
+	CHECK(kill_count == 0, "oneshot_long: no signal");
+}
+
+/* A process that was left behind is collected later without touching the one started after it. */
+static void
+case_unready_left_behind(
+	void)
+{
+	struct service *service;
+
+	reset();
+	service = add_service("stuck", 1);
+	service->restart_always = 1;
+	next_term_takes = NEVER;
+	next_kill_takes = NEVER;
+	RUN((void)spawn_service(service), "left_behind");
+	record_at = now_ms;
+	RUN((void)spawn_service(service), "left_behind");
+	CHECK(service->pid == FIRST_PID + 1, "left_behind: started again");
+	processes[0].ends_at = now_ms;
+	RUN(reap_children(), "left_behind");
+	CHECK(processes[0].collected, "left_behind: the old one collected");
+	CHECK(service->pid == FIRST_PID + 1, "left_behind: the new one's process kept");
+	CHECK(service->state == SERVICE_RUNNING, "left_behind: the new one running");
+	CHECK(fork_count == 2, "left_behind: no third process");
+}
+
+/* STOP and RESTART of the service being started are held, and the ninth request is refused. */
+static void
+case_ready_holds(
+	void)
+{
+	struct service *service;
+	int answered;
+	int index;
+
+	reset();
+	service = add_service("slow", 1);
+	plan_request(1000U, "ZSV1 STOP slow\n");
+	plan_request(1000U, "ZSV1 RESTART slow\n");
+	for (index = 0; index < 7; index++)
+		plan_request(2000U, "ZSV1 START slow\n");
+	record_at = 5000U;
+	RUN((void)spawn_service(service), "holds");
+	CHECK(kill_count == 0, "holds: no signal");
+	CHECK(fork_count == 1, "holds: one process");
+	CHECK(deferred_count == 8, "holds: eight held");
+	answered = answer_has(8, "service-starting");
+	CHECK(answered, "holds: the ninth refused");
+}
+
+/* Once a power-off was asked for, the connections behind it are not taken. */
+static void
+case_ready_stops_accepting(
+	void)
+{
+	struct service *service;
+	int answered;
+
+	reset();
+	service = add_service("slow", 1);
+	service->notify_timeout = 300;
+	plan_request(1000U, "ZSV1 POWEROFF\n");
+	plan_request(1000U, "ZSV1 LIST\n");
+	RUN((void)spawn_service(service), "stops_accepting");
+	answered = answer_has(0, "ZSV1 OK scheduled\n");
+	CHECK(answered, "stops_accepting: the power-off answered");
+	CHECK(waiting_count == 1, "stops_accepting: the next connection left");
+}
+
 /*
  * Runs every case and reports the verdict.
  */
@@ -1266,6 +1499,16 @@ main(
 	case_reap_request_in_pause();
 	case_replaced();
 	case_start_refused();
+	case_unready_ignores_term();
+	case_unready_slow_to_stop();
+	case_unready_stuck();
+	case_unready_then_action();
+	case_unready_then_request();
+	case_unready_beside_other();
+	case_oneshot_has_no_limit();
+	case_unready_left_behind();
+	case_ready_holds();
+	case_ready_stops_accepting();
 	reset();
 
 	/* Reports the failed checks. */

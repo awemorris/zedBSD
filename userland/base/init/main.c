@@ -282,7 +282,8 @@ static struct service *replacer_of(const struct service *service);
 static void release_replaced(const struct service *service);
 static int terminal_state(enum service_state state);
 static int spawn_service(struct service *service);
-static int wait_for_oneshot(pid_t child, int *status);
+static int wait_for_child(pid_t child, int *status, unsigned milliseconds);
+static void end_unready_service(struct service *service);
 static void serve_while_waiting(void);
 static void handle_deferred_requests(void);
 static int wait_for_notification(struct service *service, int descriptor);
@@ -1484,16 +1485,17 @@ spawn_service(
 
 			close(notify_pipe[0]);
 
+			/* A service that broke is ended here; one given up for a system action is left to the shutdown. */
+			if (error_local1 != ECANCELED)
+				end_unready_service(service);
+
 			/* A system action came first: the process stays on record and is stopped with the others. */
-			if (error_local1 == ECANCELED) {
+			if (service->pid != 0) {
 				printf("init: %s still starting at the system action\n", service->name);
 				errno = ECANCELED;
 				return -1;
 			}
 
-			(void)kill(child, SIGTERM);
-			(void)waitpid(child, &status, 0);
-			service->pid = 0;
 			service->state = SERVICE_FAILED;
 			timeline_record("failed", service->name);
 			errno = error_local1;
@@ -1516,7 +1518,7 @@ spawn_service(
 	}
 
 	/* Waits for the oneshot, serving the control socket meanwhile. */
-	waited = wait_for_oneshot(child, &status);
+	waited = wait_for_child(child, &status, 0);
 	if (waited > 0) {
 		/* A halt, power-off or reboot was asked for: the service is stopped with the others. */
 		printf("init: oneshot %s still running at the system action\n",
@@ -1561,19 +1563,24 @@ spawn_service(
 }
 
 /*
- * Waits for a oneshot service to end while serving the control socket.
- * Returns 0 when it ended (its status in *status), 1 when a halt, power-off or
- * reboot was asked for first, and -1 when the wait failed (errno).
+ * Waits for a service's process to end while serving the control socket, at
+ * most the given time; 0 gives no limit.  Returns 0 when it ended (its status
+ * in *status), 1 when a halt, power-off or reboot was asked for first, 2 when
+ * the time is up, and -1 when the wait failed (errno).
  */
 static int
-wait_for_oneshot(
+wait_for_child(
 	pid_t child,
-	int *status)
+	int *status,
+	unsigned milliseconds)
 {
 	struct pollfd listener;
+	uint64_t started;
+	uint64_t now;
 	pid_t reaped;
 
-	/* Looks at the service and the socket until one of them ends the wait. */
+	/* Looks at the service and the socket until one of them, or the time, ends the wait. */
+	started = monotonic_milliseconds();
 	for (;;) {
 		/* Collects the service when it has ended. */
 		reaped = waitpid(child, status, WNOHANG);
@@ -1587,6 +1594,13 @@ wait_for_oneshot(
 		/* A system action asked for meanwhile ends the wait: the action stops the service. */
 		if (action_requested != 0)
 			return 1;
+
+		/* Gives up once the time the caller allowed has passed. */
+		if (milliseconds != 0) {
+			now = monotonic_milliseconds();
+			if (now - started >= milliseconds)
+				return 2;
+		}
 
 		/* Answers the requests that came. */
 		serve_while_waiting();
@@ -1604,11 +1618,56 @@ wait_for_oneshot(
 }
 
 /*
+ * Ends a service that never was ready: SIGTERM, a grace period, then SIGKILL,
+ * serving the control socket and seeing a system action meanwhile.  Its
+ * process stays on record (service->pid) when such an action came first, for
+ * the shutdown to stop; one that does not exit even after SIGKILL is left
+ * behind so that the boot goes on.
+ *
+ * Only this child is collected.  The wait that stops a service would also
+ * write down the others that ended meanwhile, and they would not be started
+ * again.
+ */
+static void
+end_unready_service(
+	struct service *service)
+{
+	int status;
+	int waited;
+
+	/* Asks the service to stop; one that is already gone is collected all the same. */
+	(void)kill(service->pid, SIGTERM);
+	waited = wait_for_child(service->pid, &status, stop_grace_ms());
+
+	/* Ends one that is still there, and gives the kernel the same time to finish it. */
+	if (waited == 2) {
+		fprintf(stderr, "init: %s (pid %ld) did not stop; killing it\n",
+			service->name, (long)service->pid);
+		(void)kill(service->pid, SIGKILL);
+		waited = wait_for_child(service->pid, &status, stop_grace_ms());
+	}
+
+	/* A system action came first: the process stays on record for the shutdown to stop. */
+	if (waited == 1)
+		return;
+
+	/* A process stuck in the kernel is reported and left behind. */
+	if (waited == 2) {
+		fprintf(stderr, "init: %s (pid %ld) did not exit after SIGKILL; leaving it\n",
+			service->name, (long)service->pid);
+	}
+
+	/* The service has no process of its own any more. */
+	service->pid = 0;
+}
+
+/*
  * Serves the control socket while init waits for a service: a oneshot to end,
- * a readiness record, or the pause before a restart.  A system action
- * and the requests that only read are answered at once; one that starts or
- * stops services is held for init's loop (deferred_requests), or refused
- * when too many are held.
+ * a readiness record, the end of one that was never ready, or the pause
+ * before a restart.  A system action and the requests that only read are
+ * answered at once; one that starts or stops services is held for init's loop
+ * (deferred_requests), or refused when too many are held.  Once a system
+ * action was asked for, no more connections are taken.
  */
 static void
 serve_while_waiting(
@@ -1621,6 +1680,11 @@ serve_while_waiting(
 
 	/* Takes each connection waiting now. */
 	for (;;) {
+		/* The action goes ahead: a client that sends nothing is not waited for. */
+		if (action_requested != 0)
+			return;
+
+		/* Takes the next connection; without one the loop ends. */
 		client = accept4(control_listener, NULL, NULL, SOCK_CLOEXEC);
 		if (client < 0)
 			return;
