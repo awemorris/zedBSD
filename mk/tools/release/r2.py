@@ -230,14 +230,22 @@ def tag_kind(tag: str) -> str | None:
     return None
 
 
-def newest_releases(releases: list[dict]) -> list[dict]:
-    """The releases that stay, newest first: the newest of each kind and every other one."""
+def official_nightlies(github: list[dict]) -> set[str]:
+    """The nightlies that were made official releases, from the list of `gh release list --json`.
+
+    Such a nightly keeps its tag and is no longer a prerelease on GitHub.  releases.json does not learn of it.
+    """
+    return {r["tagName"] for r in github if tag_kind(r["tagName"]) == "nightly" and not r["isPrerelease"]}
+
+
+def newest_releases(releases: list[dict], official: set[str]) -> list[dict]:
+    """The releases that stay, newest first: the newest of each kind, the official ones and every other one."""
     counts: dict[str, int] = {}
     kept = []
     for release in sorted(releases, key=lambda r: r.get("published_at", ""), reverse=True):
         tag = release.get("tag_name", "")
         kind = tag_kind(tag)
-        if kind is not None:
+        if kind is not None and tag not in official:
             counts[kind] = counts.get(kind, 0) + 1
             if counts[kind] > KEEP_PER_KIND:
                 continue
@@ -245,9 +253,9 @@ def newest_releases(releases: list[dict]) -> list[dict]:
     return kept
 
 
-def old_release_keys(keys: list[str], releases: list[dict]) -> list[str]:
-    """The keys under releases/ of the nightlies and UAT releases that releases.json does not name."""
-    named = {release.get("tag_name") for release in releases}
+def old_release_keys(keys: list[str], releases: list[dict], official: set[str]) -> list[str]:
+    """The keys under releases/ of the nightlies and UAT releases that neither stay nor are official."""
+    named = {release.get("tag_name") for release in releases} | official
     old = []
     for key in keys:
         parts = key.split("/", 2)
@@ -271,12 +279,17 @@ def write_releases(client: R2Client, releases: list[dict]) -> None:
 
 
 def cmd_prune(args: argparse.Namespace) -> int:
+    with open(args.github, encoding="utf-8") as f:
+        github = json.load(f)
+    if not github:
+        raise SystemExit("error: the GitHub list names no release; nothing is deleted")
+    official = official_nightlies(github)
     client = build_client(args)
     before = read_releases(client)
-    releases = newest_releases(before)
+    releases = newest_releases(before, official)
     if not releases:
         raise SystemExit("error: releases.json names no release; nothing is deleted")
-    old = old_release_keys(client.list_keys("releases/"), releases)
+    old = old_release_keys(client.list_keys("releases/"), releases, official)
     print("Keeping: " + " ".join(release["tag_name"] for release in releases))
     if args.dry_run:
         for key in old:
@@ -293,16 +306,10 @@ def cmd_prune(args: argparse.Namespace) -> int:
 
 
 def cmd_old_tags(args: argparse.Namespace) -> int:
-    """Print the tags of the old releases in the list that `gh release list --json` gives on the standard input.
-
-    A nightly that was made an official release keeps its tag and is no longer a prerelease: it stays.
-    """
-    releases = []
-    for release in json.load(sys.stdin):
-        if tag_kind(release["tagName"]) == "nightly" and not release["isPrerelease"]:
-            continue
-        releases.append({"tag_name": release["tagName"], "published_at": release["publishedAt"]})
-    kept = [release["tag_name"] for release in newest_releases(releases)]
+    """Print the tags of the old releases in the list that `gh release list --json` gives on the standard input."""
+    github = json.load(sys.stdin)
+    releases = [{"tag_name": r["tagName"], "published_at": r["publishedAt"]} for r in github]
+    kept = [release["tag_name"] for release in newest_releases(releases, official_nightlies(github))]
     for release in releases:
         if release["tag_name"] not in kept:
             print(release["tag_name"])
@@ -360,6 +367,7 @@ def main() -> int:
     p_rel.set_defaults(func=cmd_publish_release)
 
     p_prune = sub.add_parser("prune", help="Delete the old nightlies and UAT releases")
+    p_prune.add_argument("--github", required=True, help="The file with the GitHub release list (JSON), which tells the official releases")
     p_prune.add_argument("--dry-run", action="store_true", help="Only print what would be deleted")
     p_prune.set_defaults(func=cmd_prune)
 

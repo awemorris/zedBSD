@@ -244,5 +244,5 @@ jobs:
             gh release delete "$tag" --cleanup-tag --yes < /dev/null
           done < old-tags
           if [ -n "$R2_ACCESS_KEY_ID" ] && [ -n "$R2_SECRET_ACCESS_KEY" ]; then
-            python3 mk/tools/release/r2.py prune
+            python3 mk/tools/release/r2.py prune --github releases-gh.json
           fi
