@@ -268,6 +268,7 @@ static float admin_progress(void);
 static void admin_card(const struct kwl_server *server, int32_t *card);
 static void admin_button_rect(const int32_t *card, int choice, int32_t *rect);
 static int admin_hit(const struct kwl_server *server, int32_t x, int32_t y);
+static void admin_damage(struct kwl_server *server, int choice);
 static void admin_wrap(struct kwl_server *server, const char *text, int32_t limit);
 static void admin_draw_button(struct kwl_server *server, struct kwl_list *command, const int32_t *rect, int choice, int lit, float opacity);
 static void admin_draw_middle(struct kwl_server *server, struct kwl_list *command, enum glass_size size, int32_t middle, int32_t baseline, const char *text, const float *ink);
@@ -494,6 +495,10 @@ kwl_admin_tick(
 			admin_refuse(KL_SYSTEM_ADMIN_TIMEOUT, "timeout");
 			return;
 		}
+
+		/* The places of a changed screen are drawn whole: no press is taken until a frame showed them. */
+		if (admin_state.view.refit && !server->screen_off)
+			server->dirty = 1;
 
 		/* The darkening opens frame by frame, from before the first frame to the end of the opening. */
 		if (admin_state.view.first_ms == 0U || now < admin_state.view.opened_ms + ADMIN_OPEN_MS)
@@ -839,12 +844,22 @@ kwl_admin_ask_motion(
 		return 0;
 
 	/* Only redraw when the dialog is armed and the hovered button changes. */
-	if (admin_armed()) {
-		hit = admin_hit(server, server->pointer_x, server->pointer_y);
-		hover = hit >= 0 ? hit : ADMIN_NONE;
-		if (hover != admin_state.view.hover)
-			server->dirty = 1;
+	if (!admin_armed())
+		return 1;
+	hit = admin_hit(server, server->pointer_x, server->pointer_y);
+	hover = hit >= 0 ? hit : ADMIN_NONE;
+	if (hover == admin_state.view.hover)
+		return 1;
+
+	/* Before a whole frame showed it armed, or over a changed screen, everything is drawn; else the two buttons alone. */
+	if (!admin_state.view.armed_drawn || admin_state.view.refit) {
+		server->dirty = 1;
+	} else {
+		admin_damage(server, admin_state.view.hover);
+		admin_damage(server, hover);
 	}
+
+	/* Succeeded: the motion was the dialog's. */
 	return 1;
 }
 
@@ -920,13 +935,13 @@ kwl_admin_ask_draw(
 		return;
 	current = &admin_state.current;
 
-	/* Its first frame starts its clock to be armed. */
+	/* Its first whole frame starts its clock to be armed (a frame of a part alone may show none of it). */
 	now = kwl_milliseconds();
-	if (admin_state.view.first_ms == 0U)
+	if (server->dirty != 0 && admin_state.view.first_ms == 0U)
 		admin_state.view.first_ms = now;
 
-	/* The new places after a change of the screen count from here. */
-	if (admin_state.view.refit) {
+	/* The new places after a change of the screen count from the whole frame that shows them. */
+	if (server->dirty != 0 && admin_state.view.refit) {
 		admin_state.view.refit = 0U;
 		admin_state.view.settled_ms = now;
 	}
@@ -1016,8 +1031,8 @@ kwl_admin_ask_draw(
 		admin_draw_button(server, command, rect, choice, lit, opacity);
 	}
 
-	/* A frame that shows it armed was drawn. */
-	if (armed)
+	/* A whole frame that shows it armed was drawn. */
+	if (server->dirty != 0 && armed)
 		admin_state.view.armed_drawn = 1U;
 
 	/* The places, once, for the tests that press them. */
@@ -1949,6 +1964,28 @@ admin_hit(
 	if (x >= card[0] && x < card[0] + card[2] && y >= card[1] && y < card[1] + card[3])
 		return ADMIN_NONE;
 	return ADMIN_OUTSIDE;
+}
+
+/*
+ * Marks a button (none for ADMIN_NONE), a pixel around it, as damage for the
+ * next frame: its hover's light changed and nothing else did.
+ */
+static void
+admin_damage(
+	struct kwl_server *server,
+	int choice)
+{
+	int32_t card[4];
+	int32_t rect[4];
+
+	/* No button. */
+	if (choice < 0)
+		return;
+
+	/* Its rectangle. */
+	admin_card(server, card);
+	admin_button_rect(card, choice, rect);
+	kwl_damage_rect(server, rect[0] - 1, rect[1] - 1, rect[0] + rect[2] + 1, rect[1] + rect[3] + 1);
 }
 
 /*

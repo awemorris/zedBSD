@@ -465,13 +465,13 @@ test_lines(
 	/* One line: as before. */
 	test_reset(1, 0U);
 	snprintf(greeter_message, sizeof(greeter_message), "%s", "Wrong password. Try again.");
-	greeter_message_break(&test_server, &lines);
+	greeter_message_break(&test_server, &lines, greeter_card_width(&test_server) - 32, GREETER_MESSAGE_LINES);
 	test_check(lines.count == 1U && lines.length[0] == strlen(greeter_message), "lines: one text is one line");
 	greeter_layout(&test_server, &plain);
 
 	/* A failure: what happened, then what to do, wrapped to the card (two more lines at 7 pixels a byte). */
 	snprintf(greeter_message, sizeof(greeter_message), "%s", test_off);
-	greeter_message_break(&test_server, &lines);
+	greeter_message_break(&test_server, &lines, greeter_card_width(&test_server) - 32, GREETER_MESSAGE_LINES);
 	test_check(lines.count == 3U, "lines: the failure takes three lines");
 	test_check(lines.start[0] == 0U && lines.length[0] == strlen("The computer could not be turned off."), "lines: the first line is what happened");
 	fits = 1;
@@ -486,14 +486,60 @@ test_lines(
 
 	/* A first text too long for one line is wrapped too, and the second starts after it. */
 	snprintf(greeter_message, sizeof(greeter_message), "%s\n%s", "The computer could not be turned off and it is still running.", "Short.");
-	greeter_message_break(&test_server, &lines);
+	greeter_message_break(&test_server, &lines, greeter_card_width(&test_server) - 32, GREETER_MESSAGE_LINES);
 	test_check(lines.count == 3U && lines.length[0] * 7U <= 348U, "lines: a long first text takes two lines");
 	test_check(lines.length[2] == strlen("Short.") && strncmp(greeter_message + lines.start[2], "Short.", 6U) == 0, "lines: the second text follows them");
 
 	/* Nothing is shown while an answer is awaited. */
 	greeter_waiting = 1U;
-	greeter_message_break(&test_server, &lines);
+	greeter_message_break(&test_server, &lines, greeter_card_width(&test_server) - 32, GREETER_MESSAGE_LINES);
 	test_check(lines.count == 0U, "lines: none while an answer is awaited");
+}
+
+/*
+ * A failure's message on small screens with two users and a PIN: it is drawn
+ * on two lines, and the card with the link under the keypad stays above the
+ * power buttons; with room, on all its lines.
+ */
+static void
+test_covered(
+	void)
+{
+	static const int32_t sizes[][2] = { { 512, 300 }, { 300, 512 }, { 1280, 800 } };
+	struct greeter_layout layout;
+	struct greeter_lines lines;
+	unsigned index;
+
+	/* Each size. */
+	for (index = 0U; index < sizeof(sizes) / sizeof(sizes[0]); index++) {
+		/* The failed login screen of two users whose field takes a PIN. */
+		test_reset(1, 0U);
+		test_server.width = (uint32_t)sizes[index][0];
+		test_server.height = (uint32_t)sizes[index][1];
+		greeter_user_count = 2U;
+		snprintf(greeter_users[1].name, sizeof(greeter_users[1].name), "%s", "other");
+		snprintf(greeter_users[1].shown, sizeof(greeter_users[1].shown), "%s", "Other");
+		greeter_styles = KL_BACKEND_STYLE_PIN;
+		greeter_style = KL_BACKEND_STYLE_PIN;
+		snprintf(greeter_message, sizeof(greeter_message), "%s", test_off);
+		greeter_layout(&test_server, &layout);
+		greeter_message_break(&test_server, &lines, layout.column[1] + 16, layout.message_most);
+
+		/* A large screen has room for all the lines. */
+		if (sizes[index][0] == 1280) {
+			test_check(layout.message_most == GREETER_MESSAGE_LINES && lines.count > GREETER_MESSAGE_COVERED, "covered: a large screen keeps all the lines");
+			continue;
+		}
+
+		/* A small one has fewer lines and the link clear of the buttons. */
+		test_check(layout.message_most == GREETER_MESSAGE_COVERED && lines.count == GREETER_MESSAGE_COVERED, "covered: a small screen has two lines");
+		test_check(layout.link[1] + layout.link[3] <= layout.restart[1], "covered: the link is above the power buttons");
+		test_check(layout.card[1] >= 0 && layout.card[1] + layout.card[3] <= sizes[index][1], "covered: the card is inside the output");
+	}
+
+	/* As the other cases found it. */
+	greeter_styles = 0U;
+	greeter_style = 0U;
 }
 
 int
@@ -506,6 +552,7 @@ main(
 	test_dialog();
 	test_under_way();
 	test_lines();
+	test_covered();
 
 	/* The count, and failure when a check failed. */
 	printf("wayland-power-failed-host-test: %u checks, %u failed\n", test_checks, test_failures);
