@@ -1502,6 +1502,26 @@ int bind_editing_apply(struct bind_window *window, struct dom_node *host, int ed
 int bind_editing_move(struct bind_window *window, struct dom_node *host, int move, int extend, int *moved);
 
 /*
+ * An input method's edits of an editing host.  bind_editing_composing_target
+ * selects the text composed (first says that a composition starts, with none
+ * yet) and gives its StaticRange, or that of what is selected;
+ * bind_editing_compose puts a text in its place, with its cursor from begin to
+ * cursor (no text takes it out).  bind_editing_around gives the StaticRange a
+ * deletion of bytes of UTF-8 before and after the caret would reach, around
+ * the composed text while composing says there is one (left alone when there
+ * is nothing to delete), and bind_editing_remove_around makes it.  Each slot
+ * of a range is a root of the caller's.
+ */
+int bind_editing_composing_target(struct bind_window *window, struct dom_node *host, int first, struct vm_cell **range);
+int bind_editing_compose(struct bind_window *window, struct dom_node *host, const uint16_t *data, size_t length, size_t begin, size_t cursor, int *changed);
+int bind_editing_around(struct bind_window *window, struct dom_node *host, uint32_t before, uint32_t after, int composing, struct vm_cell **range);
+int bind_editing_remove_around(struct bind_window *window, struct dom_node *host, uint32_t before, uint32_t after, int composing, int *changed);
+
+/* The composed text of a window's editing host: bind_composition_points gives its start and end, returning 0 without one; bind_composition_clear forgets it. */
+int bind_composition_points(struct bind_window *window, struct dom_node **start, uint32_t *start_offset, struct dom_node **end, uint32_t *end_offset);
+void bind_composition_clear(struct bind_window *window);
+
+/*
  * The selection of a window's document.  bind_selection_points gives its
  * range's start and end and whether the focus is the start (backward),
  * returning 0 without a selection in the document; bind_selection_place

@@ -2,9 +2,10 @@
 // Copyright (C) 2026 Awe Morris
 // SPDX-License-Identifier: Zlib
 
-  // ---- Editing an editing host (contenteditable): what a key or an input method's commit reaches and changes in the DOM, and
-  // StaticRange, the target of an edit.  The engine fires beforeinput, textInput and input around the change (page/editing.c);
-  // this part says what an edit reaches and makes it, with the built-ins taken before any script of the page ran.
+  // ---- Editing an editing host (contenteditable): what a key or an input method's composition and commit reach and change in the
+  // DOM, and StaticRange, the target of an edit.  The engine fires the composition events, beforeinput, textInput and input around
+  // the change (page/editing.c); this part says what an edit reaches and makes it, with the built-ins taken before any script of
+  // the page ran.
   if (typeof g.Range === 'function' && typeof g.AbstractRange === 'function' && typeof g.Node === 'function' && typeof g.getComputedStyle === 'function') (function () {
     function getter(proto, name) { return UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(proto, name).get); }
     var N = g.Node.prototype, R = g.Range.prototype, AR = g.AbstractRange.prototype, D = g.Document.prototype, CD = g.CharacterData.prototype;
@@ -15,12 +16,13 @@
     var NAME = getter(g.Element.prototype, 'localName');
     var CREATE_TEXT = UNCURRY(D.createTextNode), CREATE_ELEMENT = UNCURRY(D.createElement), CREATE_RANGE = UNCURRY(D.createRange),
         SET_START = UNCURRY(R.setStart), SET_END = UNCURRY(R.setEnd), DELETE_CONTENTS = UNCURRY(R.deleteContents),
-        START_NODE = getter(AR, 'startContainer'), START_OFFSET = getter(AR, 'startOffset');
+        START_NODE = getter(AR, 'startContainer'), START_OFFSET = getter(AR, 'startOffset'), END_NODE = getter(AR, 'endContainer'),
+        END_OFFSET = getter(AR, 'endOffset'), RANGE_TEXT = UNCURRY(R.toString), TEXT_CONTENT = getter(N, 'textContent');
     var STYLE = g.getComputedStyle;
     var BOUNDS = UNCURRY(g.Element.prototype.getBoundingClientRect);
     // The edits and the moves of the engine (BIND_EDIT_* and BIND_CARET_*) and what it asks (the target, the change, the move).
     var INSERT = 0, BACKWARD = 1, FORWARD = 2, LEFT = 0, RIGHT = 1, HOME = 2;
-    var TARGET = 0, APPLY = 1;
+    var TARGET = 0, APPLY = 1, MOVE = 2, COMPOSE_TARGET = 3, COMPOSE = 4, AROUND_TARGET = 5, AROUND = 6;
     // The displays whose boxes an edit does not reach across (joining the blocks is not done).
     var BLOCKS = { __proto__: null, 'block': 1, 'flex': 1, 'grid': 1, 'list-item': 1, 'table': 1, 'table-caption': 1, 'table-cell': 1, 'table-row': 1, 'flow-root': 1, '-webkit-box': 1 };
     // The elements deleted whole, as one character is.
@@ -37,6 +39,10 @@
     var COLLAPSED = /^[ \t\n\r\f]$/, SPACE = /^[ \u00A0]$/, BLANK = /^[ \t\n\r\f]*$/, KEPT = /^pre|^break/, NBSP = '\u00A0';
     // The most characters looked at for one character's joiners.
     var WINDOW = 64;
+
+    // What an input method composes: the host, the live Range of its text, and the host's content and the text's place and size
+    // in it as the last change of this part left them (null while nothing is composed).  And where the last insert put its text.
+    var composition = null, placed = null;
 
     // StaticRange, a range that is not kept up with the document.
     var ENDS = new SAFE_WEAK_MAP();
@@ -483,52 +489,231 @@
       }
       return [node, end];
     }
+    // Takes a range out of the host: what stays around it keeps the white space it showed, and what it emptied goes.  The range's
+    // start moves to where an edit goes on; joined says that what is left of the text after it is drawn beside other space now.
+    function erase(host, t, joined) {
+      var last, range;
+      squeeze(host, t, 2);
+      squeeze(host, t, 0);
+      last = t[2];
+      range = CREATE_RANGE(OWNER(host));
+      SET_START(range, t[0], t[1]);
+      SET_END(range, t[2], t[3]);
+      DELETE_CONTENTS(range);
+      // The edit goes on where the selection began, unless the page's own code took that out of the host meanwhile.
+      if (!within(host, t[0])) {
+        t[0] = START_NODE(range);
+        t[1] = START_OFFSET(range);
+      }
+      clearEnd(host, last, t[0]);
+      // White space at the start of what is left after the range is drawn again where it now stands beside other space.
+      if (joined && last !== t[0] && within(host, last) && isText(last)) rebalance(host, last, 0, 0);
+    }
+    // What a deletion leaves at its boundary: the empty elements gone, the line kept; the caret's boundary, or null when the
+    // page's own code took it out of the host.
+    function tidy(host, node, offset) {
+      var point = prune(host, node), at;
+      if (point) { node = point[0]; offset = point[1]; }
+      at = held(host, node, offset);
+      if (!at) return null;
+      rebalance(host, at[0], at[1], at[1]);
+      at = holdLine(host, at[0], at[1]);
+      return canonical(host, at[0], at[1]);
+    }
     // Makes an edit: replaces what is selected (or what the key takes) with the text, keeps the line and places the caret;
     // false when nothing changed.
     function apply(host, kind, text) {
-      var t = plan(host, kind), node, offset, last, point, range, at, collapsed;
+      var t = plan(host, kind), at, collapsed;
+      placed = null;
       if (!t) return false;
       collapsed = t[0] === t[2] && t[1] === t[3];
       if (collapsed && kind !== INSERT) return false;
-      if (!collapsed) {
-        squeeze(host, t, 2);
-        squeeze(host, t, 0);
-        last = t[2];
-        range = CREATE_RANGE(OWNER(host));
-        SET_START(range, t[0], t[1]);
-        SET_END(range, t[2], t[3]);
-        DELETE_CONTENTS(range);
-        // The edit goes on where the selection began, unless the page's own code took that out of the host meanwhile.
-        if (!within(host, t[0])) {
-          t[0] = START_NODE(range);
-          t[1] = START_OFFSET(range);
-        }
-        clearEnd(host, last, t[0]);
-        // White space at the start of what is left after the range is drawn again where it now stands beside other space.
-        if (kind !== INSERT && last !== t[0] && within(host, last) && isText(last)) rebalance(host, last, 0, 0);
-      }
+      if (!collapsed) erase(host, t, kind !== INSERT);
       at = held(host, t[0], t[1]);
       if (!at) return true;
-      node = at[0];
-      offset = at[1];
-      if (kind === INSERT) {
-        at = insert(host, node, offset, text);
-        node = at[0];
-        offset = at[1];
-      } else {
-        point = prune(host, node);
-        if (point) { node = point[0]; offset = point[1]; }
-        at = held(host, node, offset);
-        if (!at) return true;
-        rebalance(host, at[0], at[1], at[1]);
-        at = holdLine(host, at[0], at[1]);
-        at = canonical(host, at[0], at[1]);
-        node = at[0];
-        offset = at[1];
-      }
-      SELECTION.put(g.document, node, offset);
+      if (kind === INSERT) placed = at = insert(host, at[0], at[1], text);
+      else at = tidy(host, at[0], at[1]);
+      if (at) SELECTION.put(g.document, at[0], at[1]);
       return true;
     }
+
+    // Whether two texts are the same, a no-break space standing for the space it may be written as.
+    function alike(a, b) {
+      var i;
+      if (a.length !== b.length) return false;
+      for (i = 0; i < a.length; i++) if (a[i] !== b[i] && !(REGEXP_TEST(SPACE, a[i]) && REGEXP_TEST(SPACE, b[i]))) return false;
+      return true;
+    }
+    // The node after a node in the host's tree order; null at the host's end.
+    function follow(host, node) {
+      var c = isElement(node) ? FIRST(node) : null;
+      if (c) return c;
+      while (node && node !== host) {
+        c = NEXT(node);
+        if (c) return c;
+        node = PARENT(node);
+      }
+      return null;
+    }
+    // The boundary after a count of characters of the host's text; where two texts meet, forward takes the later one.
+    function locate(host, count, forward) {
+      var node = follow(host, host), size;
+      for (; node; node = follow(host, node)) {
+        if (!isText(node)) continue;
+        size = length(node);
+        if (count < size || (!forward && count === size)) return [node, count];
+        count -= size;
+      }
+      return null;
+    }
+    // A Range of the four ends.
+    function rangeOf(host, t) {
+      var r = CREATE_RANGE(OWNER(host));
+      SET_START(r, t[0], t[1]);
+      SET_END(r, t[2], t[3]);
+      return r;
+    }
+    // Keeps where the composed text stands after a change of this part, and tells the engine, which underlines it.
+    function keep(host, t) {
+      var r = rangeOf(host, t);
+      composition = { __proto__: null, host: host, range: r, content: TEXT_CONTENT(host),
+          at: RANGE_TEXT(rangeOf(host, [host, 0, t[0], t[1]])).length, size: RANGE_TEXT(r).length };
+      native.compositionChanged(r);
+    }
+    function drop() {
+      composition = null;
+      native.compositionChanged(null);
+    }
+    // Where the composed text stands now, [start, offset, end, offset], or null when the page took it away.  Its Range follows the
+    // page's changes; one the page emptied (a text node replaced by another) is found again only while the host's text is just as
+    // it was left, so no other text is ever taken for it.
+    function standing(host) {
+      var c = composition, t, a, b;
+      if (!c || c.host !== host) return null;
+      t = [START_NODE(c.range), START_OFFSET(c.range), END_NODE(c.range), END_OFFSET(c.range)];
+      if ((t[0] !== t[2] || t[1] !== t[3]) && editableAt(host, t[0]) && editableAt(host, t[2])) return t;
+      if (!alike(TEXT_CONTENT(host), c.content)) return null;
+      a = locate(host, c.at, true);
+      b = locate(host, c.at + c.size, false);
+      if (!a || !b || !editableAt(host, a[0]) || !editableAt(host, b[0])) return null;
+      return [a[0], a[1], b[0], b[1]];
+    }
+    // What an update of the composition replaces: the text composed, selected first as the browsers have it, or what is selected
+    // when there is none; null when the selection is not the host's.
+    function composingTarget(host, first) {
+      var t;
+      if (first) composition = null;
+      t = standing(host);
+      if (!t) return plan(host, INSERT);
+      SELECTION.span(g.document, t[0], t[1], t[2], t[3]);
+      return t;
+    }
+    // Writes new composed text where the old stands; its ends, or null when the page's own code took the place away.
+    function replaceText(host, t, text) {
+      var range, at, end;
+      if (t[0] === t[2] && isText(t[0])) {
+        REPLACE_DATA(t[0], t[1], t[3] - t[1], text);
+        rebalance(host, t[0], t[1], t[1] + text.length);
+        return [t[0], t[1], t[0], t[1] + text.length];
+      }
+      // The page split the text over several nodes.
+      range = rangeOf(host, t);
+      DELETE_CONTENTS(range);
+      at = held(host, START_NODE(range), START_OFFSET(range));
+      if (!at) return null;
+      end = insert(host, at[0], at[1], text);
+      return [end[0], end[1] - text.length, end[0], end[1]];
+    }
+    // Puts the text an input method composes into the host in place of the text it composed before (of what is selected, the first
+    // time, or when the page took that away), with its cursor from begin to cursor; no text takes it out.  false when nothing
+    // changed.
+    function compose(host, text, begin, cursor) {
+      var t = standing(host), a, b;
+      if (text === '') {
+        if (!t) { drop(); return false; }
+        SELECTION.span(g.document, t[0], t[1], t[2], t[3]);
+        drop();
+        return apply(host, BACKWARD, '');
+      }
+      if (!t) {
+        composition = null;
+        if (!apply(host, INSERT, text)) return false;
+        if (!placed) { drop(); return true; }
+        t = [placed[0], placed[1] - text.length, placed[0], placed[1]];
+      } else if (!alike(RANGE_TEXT(rangeOf(host, t)), text)) {
+        t = replaceText(host, t, text);
+        if (!t) { drop(); return true; }
+      }
+      keep(host, t);
+      if (t[0] === t[2]) {
+        a = [t[0], t[1] + begin];
+        b = [t[0], t[1] + cursor];
+      } else {
+        a = locate(host, composition.at + begin, begin < composition.size);
+        b = locate(host, composition.at + cursor, cursor < composition.size);
+      }
+      if (a && b) SELECTION.span(g.document, a[0], a[1], b[0], b[1]);
+      return true;
+    }
+
+    // The bytes of a text in UTF-8, a no-break space counting as the space an input method typed.
+    function bytes(text) {
+      var n = 0, i, c;
+      for (i = 0; i < text.length; i++) {
+        c = text[i];
+        n += c < '\x80' || c === NBSP ? 1 : c < '\u0800' || (c >= '\uD800' && c <= '\uDFFF') ? 2 : 3;
+      }
+      return n;
+    }
+    // The boundary an input method's deletion of a count of UTF-8 bytes reaches from a boundary, a character at a time; it stops
+    // at what is deleted whole and at the block's edge.
+    function reach(host, node, offset, forward, count) {
+      var t;
+      while (count > 0) {
+        t = deletion(host, node, offset, forward);
+        if (t[0] !== t[2] || !isText(t[0]) || t[1] === t[3]) break;
+        count -= bytes(STRING_SLICE(DATA(t[0]), t[1], t[3]));
+        node = t[0];
+        offset = forward ? t[3] : t[1];
+      }
+      return [node, offset];
+    }
+    // What an input method's deletion around the caret reaches, [from, the start and end of what it keeps or takes, to]: around
+    // the composed text while there is one, else around what is selected; null when there is nothing.
+    function around(host, before, after, composing) {
+      var t = composing ? standing(host) : null, from, to;
+      if (!t) t = plan(host, INSERT);
+      if (!t) return null;
+      from = before > 0 ? reach(host, t[0], t[1], false, before) : [t[0], t[1]];
+      to = after > 0 ? reach(host, t[2], t[3], true, after) : [t[2], t[3]];
+      return { __proto__: null, from: from, held: t, to: to };
+    }
+    function reached(a, composing) {
+      var t = a.held;
+      return a.from[0] !== t[0] || a.from[1] !== t[1] || a.to[0] !== t[2] || a.to[1] !== t[3] || (!composing && (t[0] !== t[2] || t[1] !== t[3]));
+    }
+    // Makes an input method's deletion around the caret; the composed text, or with none composed the whole of what is reached,
+    // is what goes or stays.  false when nothing changed.
+    function removeAround(host, before, after, composing) {
+      var a = around(host, before, after, composing), t, at;
+      if (!a || !reached(a, composing)) return false;
+      t = a.held;
+      if (composing && standing(host)) {
+        // Each side of the composed text apart, the later one first, so that the earlier one's places hold.
+        if (a.to[0] !== t[2] || a.to[1] !== t[3]) erase(host, [t[2], t[3], a.to[0], a.to[1]], false);
+        if (a.from[0] !== t[0] || a.from[1] !== t[1]) erase(host, [a.from[0], a.from[1], t[0], t[1]], false);
+        t = [START_NODE(composition.range), START_OFFSET(composition.range), END_NODE(composition.range), END_OFFSET(composition.range)];
+        if (t[0] !== t[2] || t[1] !== t[3]) keep(host, t);
+        return true;
+      }
+      t = [a.from[0], a.from[1], a.to[0], a.to[1]];
+      erase(host, t, true);
+      at = held(host, t[0], t[1]);
+      if (at) at = tidy(host, at[0], at[1]);
+      if (at) SELECTION.put(g.document, at[0], at[1]);
+      return true;
+    }
+
     // Moves the caret (or with extend the selection's focus) as an arrow, Home or End does; false when the selection is not the host's.
     function move(host, kind, extend) {
       var points = SELECTION.points(g.document);
@@ -538,13 +723,18 @@
           kind === LEFT || kind === RIGHT ? 'character' : 'lineboundary');
       return true;
     }
-    // What the engine asks of an editing host (bind_editing_target, _apply and _move).
-    native.setEditingHook(function (what, host, kind, data) {
-      var t;
-      if (what === TARGET) {
-        t = plan(host, kind);
-        return t ? staticRange(t) : null;
+    // What the engine asks of an editing host (bind_editing_target, _apply, _move, _composing_target, _compose and _around).
+    native.setEditingHook(function (what, host, kind, data, extra) {
+      var t, a;
+      if (what === APPLY) return apply(host, kind, data);
+      if (what === MOVE) return move(host, kind, data);
+      if (what === COMPOSE) return compose(host, data, kind, extra);
+      if (what === AROUND) return removeAround(host, kind, data, extra);
+      if (what === AROUND_TARGET) {
+        a = around(host, kind, data, extra);
+        return a && reached(a, extra) ? staticRange([a.from[0], a.from[1], a.to[0], a.to[1]]) : null;
       }
-      return what === APPLY ? apply(host, kind, data) : move(host, kind, data);
+      t = what === COMPOSE_TARGET ? composingTarget(host, kind) : plan(host, kind);
+      return t ? staticRange(t) : null;
     });
   })();
