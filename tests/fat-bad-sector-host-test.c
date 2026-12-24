@@ -42,6 +42,8 @@
  *                      the next sync still cannot write
  *   fat-transient      errnos that pass by themselves stop nothing
  *   fat-stop-call      the file system's stop refuses the later writes
+ *   fat-fsync-told     the next fsync of each open of a file tells a failed write of
+ *                      it, once
  *
  * The volume stops only for its own sectors and the flush: the scenarios with
  * bad bytes of files check that no line says that it stopped.
@@ -82,6 +84,7 @@ static void scenario_fat_recover(void);
 static void scenario_fat_used_up(void);
 static void scenario_fat_transient(void);
 static void scenario_fat_stop_call(void);
+static void scenario_fat_fsync_told(void);
 static uint64_t entry_sector(void);
 static void stopped_ends(void);
 void __wrap_kern_logf(const char *format, ...);
@@ -122,7 +125,8 @@ static const struct scenario scenarios[] = {
 	{ "fat-recover", scenario_fat_recover },
 	{ "fat-used-up", scenario_fat_used_up },
 	{ "fat-transient", scenario_fat_transient },
-	{ "fat-stop-call", scenario_fat_stop_call }
+	{ "fat-stop-call", scenario_fat_stop_call },
+	{ "fat-fsync-told", scenario_fat_fsync_told }
 };
 
 /*
@@ -224,6 +228,7 @@ fat_open(
 	refcount_init(&file->f_refs, 1);
 	mutex_init(&file->f_lock, LOCK_RANK_FILE, "test file");
 	file->f_inode = inode;
+	file->f_vm_inode = inode;
 	file->f_ops = inode->i_fop;
 	atomic_raw_store_release((unsigned *)&file->f_flags, O_RDWR);
 	CHECK(file->f_ops->open(file) == 0);
@@ -1071,4 +1076,42 @@ scenario_fat_stop_call(void)
 	volume->m_type->stop(volume, "a test", EIO);
 	CHECK(stops_said == 1);
 	CHECK(fat_mkdir(volume->m_root, "after", &made) == EROFS);
+}
+
+/*
+ * A write the disk refused leaves bytes in the cache that are not on the disk:
+ * the writer is told at once, and the next fsync through each open of the file
+ * says so once.  An fsync of another file says nothing.
+ */
+static void
+scenario_fat_fsync_told(void)
+{
+	struct file *a, *other, *b;
+	uint64_t at;
+
+	volume_mount();
+	a = fat_open("a.dat", 1);
+	b = fat_open("b.dat", 1);
+	CHECK(fat_put(a, 3000, 0xa1) == 0);
+	CHECK(fat_put(b, 3000, 0xb1) == 0);
+	other = fat_open("a.dat", 0);
+	CHECK(other->f_inode == a->f_inode);
+	ANSWER(mount_sync_all(), 0);
+	ANSWER(file_fsync(a), 0);
+
+	at = fat_find(0xa1) + 1;
+	bad(at, 1);
+	CHECK(fat_put(a, 3000, 0xa2) == EIO);
+
+	ANSWER(file_fsync(b), 0);
+	ANSWER(file_fsync(a), EIO);
+	ANSWER(file_fsync(a), 0);
+	ANSWER(file_fsync(other), EIO);
+	ANSWER(file_fsync(other), 0);
+	CHECK(stops_said == 0);
+
+	bad(at, 0);
+	fat_done(other);
+	fat_done(a);
+	fat_done(b);
 }

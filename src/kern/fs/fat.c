@@ -480,6 +480,8 @@ static int fat_create_unlocked(struct inode *directory,
 static FAT_MUTATION void fat_release_orphan(struct inode *inode);
 /* The VM is optional in some kernels; without it no cache holds an inode. */
 extern int vm_object_cache_discard_inode(struct inode *inode) __attribute__((weak));
+/* A kernel without the error record keeps none for a failed write. */
+extern void io_error_record(struct io_error_state *, int) __attribute__((weak));
 static FAT_MUTATION int fat_mkdir_unlocked(struct inode *directory,
 	const struct componentname *name,
 	const struct inode_creation_request *request, struct inode **result);
@@ -11129,6 +11131,14 @@ fat_pwrite_context(
 
 	mutex_unlock(&state->lock);
 
+	/*
+	 * A write that the disk refused is not only the writer's: the cache may
+	 * show bytes that are not on the disk, so the file's next fsync, through
+	 * any open of it, is told once.
+	 */
+	if ((count == -EIO || count == -EFBIG) && io_error_record != NULL)
+		io_error_record(&file->f_inode->i_write_error, (int)-count);
+
 	/* Reports how many bytes were moved. */
 	return count;
 }
@@ -11449,7 +11459,9 @@ fat_fsync(
 
 	/*
 	 * What was written is made durable.  A file's bytes that could not be
-	 * written were told to their writer, so this does not tell them again.
+	 * written were told to their writer and recorded on the file, from
+	 * which the generic fsync tells each open of it once, so this does not
+	 * tell them.
 	 */
 	if (error == 0)
 		error = fat_disk_sync(mount_state);
