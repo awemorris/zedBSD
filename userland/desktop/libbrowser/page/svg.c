@@ -19,7 +19,10 @@
  * fills and strokes (href templates, units, transform, spread, stop-opacity).
  * The root element's fill, stroke and color come from the page's CSS (which
  * also reads the root's attributes), and currentColor is the element's color.
- * Clip paths are drawn; masks and filters are not.  The style sheets' rules
+ * Clip paths and masks are drawn; filters are not.  A mask's content takes
+ * the luminance of its color as coverage (the alpha with mask-type alpha);
+ * its region and content in the units of the bounding box are applied to an
+ * element with an outline of its own, not to a group.  The style sheets' rules
  * reach the svg's descendants (their color, fill, stroke, opacity, display,
  * font-size, font-weight and a gradient stop's color and opacity); an element
  * drawn for a <use> is styled as the use's copy of it.
@@ -285,8 +288,10 @@ struct svg_run {
 	/* The element each of them draws, the top of its copy. */
 	const struct dom_element *targets[SVG_USE_DEPTH];
 	int use_count;
+	/* The clip paths and masks being drawn (each is not applied inside itself), and how many of them are masks. */
 	const struct dom_element *clips[SVG_CLIP_DEPTH];
 	int clip_count;
+	int mask_count;
 	unsigned long visits;
 	unsigned long layer_pixels;
 	/* The opacity layers being drawn. */
@@ -512,10 +517,16 @@ static int svg_outline_of(const struct dom_element *element, const struct svg_ma
 static int svg_draw_use(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
 static int svg_draw_target(struct svg_canvas *canvas, const struct dom_element *element, const struct dom_element *use, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
 static int svg_needs_layer(const struct dom_element *element, const struct svg_style *style);
-static int svg_draw_faded(struct svg_canvas *canvas, const struct dom_element *element, const struct dom_element *use, const struct dom_element *clip, const struct svg_matrix *matrix, struct svg_style *style, float inherited, int depth);
+static int svg_draw_faded(struct svg_canvas *canvas, const struct dom_element *element, const struct dom_element *use, const struct dom_element *clip, const struct dom_element *mask, const struct svg_matrix *matrix, struct svg_style *style, float inherited, int depth);
 static int svg_draw_node(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, int depth);
-static int svg_draw_clipped(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, const struct dom_element *clip, float opacity, int depth);
-static const struct dom_element *svg_clip_path_of(const struct dom_element *element);
+static int svg_draw_clipped(struct svg_canvas *canvas, const struct dom_element *element, const struct svg_matrix *matrix, const struct svg_style *style, const struct dom_element *clip, const struct dom_element *inner, float opacity, int depth);
+static const struct dom_element *svg_effect_of(const struct svg_run *run, const struct dom_element *element, const struct css_style *computed, const char *name, const char *kind);
+static const char *svg_style_declaration(const struct dom_element *element, const char *name, struct wb_buffer *buffer);
+static void svg_mask_start(struct svg_run *run, const struct dom_element *mask, struct svg_style *style);
+static int svg_mask_boxed(const struct dom_element *mask, const char *name, int fallback);
+static float svg_mask_fraction(const struct dom_element *mask, const char *name, float fallback);
+static int svg_mask_region(const struct dom_element *mask, const struct dom_element *element, float font_size, float region[4]);
+static void svg_mask_cover(const struct dom_element *element, const struct svg_matrix *matrix, const float *region, struct svg_canvas *mask);
 static int svg_shape_point(struct svg_shape *shape, const struct svg_matrix *matrix, float x, float y, int flags);
 static int svg_shape_path(struct svg_shape *shape, const struct svg_matrix *matrix, const char *text);
 static int svg_shape_arc(struct svg_shape *shape, const struct svg_matrix *matrix, float x0, float y0, float rx, float ry, float rotation, int large, int sweep, float x1, float y1);
@@ -1331,9 +1342,9 @@ svg_walk(
 	struct svg_matrix matrix;
 	struct svg_style style;
 	const struct dom_element *clip;
+	const struct dom_element *mask;
 	const struct css_style *computed;
 	struct css_style *copy;
-	int index;
 	int hidden;
 	int error;
 
@@ -1388,14 +1399,14 @@ svg_walk(
 		if (svg_transform_of(element, computed, style.font_size, &local))
 			svg_matrix_multiply(&matrix, parent, &local);
 
-		/* A clip path (clip-path="url(#id)", as an attribute or in the style attribute) masks what the element draws. */
-		clip = svg_clip_path_of(element);
-		for (index = 0; clip != NULL && index < canvas->run->clip_count; index++) {
-			/* A clip path inside its own drawing is not applied. */
-			if (canvas->run->clips[index] == clip)
-				clip = NULL;
-		}
-		error = svg_draw_faded(canvas, element, NULL, clip, &matrix, &style, inherited->opacity, depth);
+		/* A clip path and a mask (clip-path="url(#id)", mask="url(#id)", or the properties) cover what the element draws. */
+		clip = svg_effect_of(canvas->run, element, computed, "clip-path", "clipPath");
+		mask = svg_effect_of(canvas->run, element, computed, "mask", "mask");
+
+		/* A clip path takes only the geometry of its content, so masks do not apply there. */
+		if (canvas->run->clip_count > canvas->run->mask_count)
+			mask = NULL;
+		error = svg_draw_faded(canvas, element, NULL, clip, mask, &matrix, &style, inherited->opacity, depth);
 		if (error != 0)
 			break;
 	}
@@ -5106,7 +5117,7 @@ svg_css_of(
 	const struct css_style *got;
 
 	*kept = NULL;
-	if (run->css == NULL || run->scratch == NULL || run->clip_count > 0)
+	if (run->css == NULL || run->scratch == NULL || run->clip_count > run->mask_count)
 		return NULL;
 	if (run->use_count > 0) {
 		if (parent == NULL)
@@ -5220,6 +5231,8 @@ svg_hash_paint(
 	hash = svg_hash_bytes(hash, &computed->stroke_kind, sizeof(computed->stroke_kind));
 	hash = svg_hash_bytes(hash, &computed->fill_url, sizeof(computed->fill_url));
 	hash = svg_hash_bytes(hash, &computed->stroke_url, sizeof(computed->stroke_url));
+	hash = svg_hash_bytes(hash, &computed->clip_url, sizeof(computed->clip_url));
+	hash = svg_hash_bytes(hash, &computed->mask_image, sizeof(computed->mask_image));
 	hash = svg_hash_bytes(hash, &computed->fill_opacity, sizeof(computed->fill_opacity));
 	hash = svg_hash_bytes(hash, &computed->stroke_opacity, sizeof(computed->stroke_opacity));
 	hash = svg_hash_bytes(hash, &computed->stroke_width.value, sizeof(computed->stroke_width.value));
@@ -6445,37 +6458,57 @@ svg_draw_node(
 	return svg_draw_element(canvas, element, matrix, style);
 }
 
-/* Finds the clipPath element an element's clip-path names (url(#id)); NULL for none. */
+/*
+ * Finds the element of a kind (a clipPath or a mask) that an element's property of a name (clip-path or mask) names with
+ * url(#id): the computed style's (a sheet's rule or the style attribute's) before the attribute's; with no computed
+ * style (NULL), the style attribute's before the attribute's.  NULL for none, and for one that is being drawn, which is
+ * not applied inside itself.
+ */
 static const struct dom_element *
-svg_clip_path_of(
-	const struct dom_element *element)
+svg_effect_of(
+	const struct svg_run *run,
+	const struct dom_element *element,
+	const struct css_style *computed,
+	const char *name,
+	const char *kind)
 {
+	const struct vm_string *url;
 	struct wb_buffer buffer;
 	char reference[128];
 	const struct dom_node *top;
 	const struct dom_element *found;
 	const char *text;
 	const char *start;
-	const char *style_text;
 	size_t length;
+	int index;
+	int other;
+	int error;
 
-	/* The attribute, or the property in the style attribute. */
-	found = NULL;
-	wb_buffer_init(&buffer);
-	text = svg_attribute(element, "clip-path", &buffer);
-	if (text == NULL) {
-		wb_buffer_release(&buffer);
-		wb_buffer_init(&buffer);
-		style_text = svg_attribute(element, "style", &buffer);
-		text = NULL;
-		if (style_text != NULL)
-			text = strstr(style_text, "clip-path");
-		if (text != NULL) {
-			text = strchr(text, ':');
-			if (text != NULL)
-				text++;
-		}
+	/* The url the computed style holds. */
+	url = NULL;
+	if (computed != NULL) {
+		other = strcmp(name, "mask");
+		if (other == 0)
+			url = computed->mask_image;
+		else
+			url = computed->clip_url;
 	}
+
+	/* The value as text: the computed url, or else the style attribute's declaration or the attribute. */
+	found = NULL;
+	text = NULL;
+	wb_buffer_init(&buffer);
+	if (url != NULL) {
+		error = wb_buffer_append(&buffer, "url(", 4);
+		if (error == 0)
+			error = vm_string_to_utf8(url, &buffer);
+		if (error == 0)
+			text = wb_buffer_string(&buffer);
+	} else if (computed == NULL) {
+		text = svg_style_declaration(element, name, &buffer);
+	}
+	if (url == NULL && text == NULL)
+		text = svg_attribute(element, name, &buffer);
 	if (text == NULL) {
 		wb_buffer_release(&buffer);
 		return NULL;
@@ -6512,9 +6545,85 @@ svg_clip_path_of(
 	while (top->parent != NULL && top->parent->type == DOM_ELEMENT)
 		top = top->parent;
 	found = svg_find_id(top, reference, 0);
-	if (found != NULL && !svg_name_is(found, "clipPath"))
+	if (found != NULL && !svg_name_is(found, kind))
 		return NULL;
+
+	/* One being drawn is not applied inside itself. */
+	for (index = 0; index < run->clip_count; index++) {
+		if (run->clips[index] == found)
+			return NULL;
+	}
+
+	/* Succeeded: the element, or NULL for an id that names none. */
 	return found;
+}
+
+/* Reads the value of a declaration of a name in an element's style attribute into the buffer (the last one wins); NULL for none. */
+static const char *
+svg_style_declaration(
+	const struct dom_element *element,
+	const char *name,
+	struct wb_buffer *buffer)
+{
+	struct wb_buffer declarations;
+	const char *cursor;
+	const char *property;
+	const char *value;
+	size_t length;
+	size_t wanted;
+	int other;
+	int found;
+	int error;
+
+	/* The attribute's text. */
+	wb_buffer_init(&declarations);
+	cursor = svg_attribute(element, "style", &declarations);
+	if (cursor == NULL) {
+		wb_buffer_release(&declarations);
+		return NULL;
+	}
+
+	/* Each name: value; in turn. */
+	found = 0;
+	wanted = strlen(name);
+	while (*cursor != '\0') {
+		/* The spaces and semicolons before a name. */
+		while (*cursor == ' ' || *cursor == '\t' || *cursor == '\n' || *cursor == '\f' || *cursor == '\r' || *cursor == ';')
+			cursor++;
+
+		/* The name, up to its colon, without the spaces after it. */
+		property = cursor;
+		while (*cursor != '\0' && *cursor != ':' && *cursor != ';')
+			cursor++;
+		length = (size_t)(cursor - property);
+		while (length > 0U && property[length - 1U] == ' ')
+			length--;
+		if (*cursor != ':')
+			continue;
+
+		/* The value, up to the next declaration. */
+		cursor++;
+		value = cursor;
+		while (*cursor != '\0' && *cursor != ';')
+			cursor++;
+
+		/* Only a declaration of the name is wanted; its value replaces an earlier one's. */
+		if (length != wanted)
+			continue;
+		other = strncmp(property, name, length);
+		if (other != 0)
+			continue;
+		wb_buffer_clear(buffer);
+		error = wb_buffer_append(buffer, value, (size_t)(cursor - value));
+		if (error == 0)
+			found = 1;
+	}
+	wb_buffer_release(&declarations);
+	if (!found)
+		return NULL;
+
+	/* Succeeded: the value's text. */
+	return wb_buffer_string(buffer);
 }
 
 /*
@@ -7475,9 +7584,10 @@ svg_use_circular(
 }
 
 /*
- * Draws an element through a clip path: the element is drawn on a canvas of
- * its own, the clip path's shapes (filled, nonzero, in the element's user
- * space) make a mask on another, and the first goes onto the canvas where
+ * Draws an element through a clip path or a mask: the element is drawn on a
+ * canvas of its own (through inner, its clip path, when it has both), the clip
+ * path's shapes (filled, nonzero) or the mask's content, in the element's user
+ * space, make a mask on another, and the first goes onto the canvas where
  * the second covers, with the opacity.
  */
 static int
@@ -7487,15 +7597,24 @@ svg_draw_clipped(
 	const struct svg_matrix *matrix,
 	const struct svg_style *style,
 	const struct dom_element *clip,
+	const struct dom_element *inner,
 	float opacity,
 	int depth)
 {
 	struct svg_canvas layer;
 	struct svg_canvas mask;
 	struct svg_style plain;
+	struct svg_matrix content;
+	struct svg_matrix unit;
+	float box[4];
+	float region[4];
+	const float *covered;
+	int regional;
+	int boxed;
+	int masks;
 	int error;
 
-	/* Clip paths nested too deep, or layers past the picture's share, draw nothing. */
+	/* Clip paths and masks nested too deep, or layers past the picture's share, draw nothing. */
 	if (canvas->run->clip_count >= SVG_CLIP_DEPTH || !svg_layers_allowed(canvas, 2))
 		return 0;
 	error = canvas->sink->apart(&layer, canvas);
@@ -7506,7 +7625,32 @@ svg_draw_clipped(
 		canvas->sink->drop(&layer);
 		return error;
 	}
-	error = svg_draw_node(&layer, element, matrix, style, depth);
+	if (inner != NULL)
+		error = svg_draw_clipped(&layer, element, matrix, style, inner, NULL, 1.0f, depth);
+	else
+		error = svg_draw_node(&layer, element, matrix, style, depth);
+
+	/* A mask's region and the matrix of its content, which can be in the units of the element's box. */
+	masks = svg_name_is(clip, "mask");
+	covered = NULL;
+	content = *matrix;
+	if (masks) {
+		regional = svg_mask_region(clip, element, style->font_size, region);
+		if (regional)
+			covered = region;
+		boxed = svg_mask_boxed(clip, "maskContentUnits", 0);
+		if (boxed)
+			boxed = svg_reference_box(element, style->font_size, box);
+		if (boxed) {
+			unit.a = box[2];
+			unit.b = 0.0f;
+			unit.c = 0.0f;
+			unit.d = box[3];
+			unit.e = box[0];
+			unit.f = box[1];
+			svg_matrix_multiply(&content, matrix, &unit);
+		}
+	}
 	if (error == 0) {
 		memset(&plain, 0, sizeof(plain));
 		plain.fill = 0xffffffffU;
@@ -7517,14 +7661,223 @@ svg_draw_clipped(
 		plain.stroke_width = 1.0f;
 		plain.stroke_opacity = 1.0f;
 		canvas->run->clips[canvas->run->clip_count++] = clip;
-		error = svg_walk(&mask, &clip->node, matrix, &plain, depth + 1);
+		canvas->run->mask_count += masks;
+		if (masks)
+			svg_mask_start(canvas->run, clip, &plain);
+		error = svg_walk(&mask, &clip->node, &content, &plain, depth + 1);
+		canvas->run->mask_count -= masks;
 		canvas->run->clip_count--;
 	}
+
+	/* A mask's content becomes its coverage. */
+	if (error == 0 && masks)
+		svg_mask_cover(clip, matrix, covered, &mask);
 	if (error == 0)
 		error = canvas->sink->join(canvas, &layer, &mask, opacity);
 	canvas->sink->drop(&layer);
 	canvas->sink->drop(&mask);
 	return error;
+}
+
+/* Gives a style (a clip path's plain one) the values a mask's content starts from: the initial ones, then the mask's own. */
+static void
+svg_mask_start(
+	struct svg_run *run,
+	const struct dom_element *mask,
+	struct svg_style *style)
+{
+	const struct css_style *computed;
+	struct css_style *copy;
+	int hidden;
+
+	/* The initial values that differ from a clip path's; whether the mask itself is displayed does not matter. */
+	style->fill = 0xff000000U;
+	style->color = 0xff000000U;
+	style->stroke_miterlimit = 4.0f;
+	style->font_size = 16.0f;
+	style->font_weight = 400;
+	hidden = 0;
+	svg_style_read(mask, style, &hidden, 0);
+
+	/* The page's style of the mask, worked out from the root's down. */
+	copy = NULL;
+	computed = svg_css_of(run, mask, NULL, &copy, &style->css);
+	if (computed != NULL)
+		svg_css_apply(style, mask->node.document, computed, &hidden);
+	style->css = NULL;
+	style->opacity = 1.0f;
+	free(copy);
+}
+
+/* Tells whether a mask's units attribute of a name says objectBoundingBox; fallback when it has none that is valid. */
+static int
+svg_mask_boxed(
+	const struct dom_element *mask,
+	const char *name,
+	int fallback)
+{
+	struct wb_buffer buffer;
+	const char *text;
+	int other;
+	int boxed;
+
+	/* The attribute's value, when it is one of the two. */
+	boxed = fallback;
+	wb_buffer_init(&buffer);
+	text = svg_attribute(mask, name, &buffer);
+	if (text != NULL) {
+		other = strcmp(text, "objectBoundingBox");
+		if (other == 0)
+			boxed = 1;
+		other = strcmp(text, "userSpaceOnUse");
+		if (other == 0)
+			boxed = 0;
+	}
+	wb_buffer_release(&buffer);
+
+	/* Succeeded: the units. */
+	return boxed;
+}
+
+/* Reads a mask's region attribute as a number or percentage of the bounding box; fallback when it has none that is valid. */
+static float
+svg_mask_fraction(
+	const struct dom_element *mask,
+	const char *name,
+	float fallback)
+{
+	struct wb_buffer buffer;
+	const char *text;
+	float value;
+	int valid;
+
+	/* The attribute's number, when it has one. */
+	valid = 0;
+	wb_buffer_init(&buffer);
+	text = svg_attribute(mask, name, &buffer);
+	if (text != NULL)
+		valid = svg_fraction(text, 0, &value);
+	wb_buffer_release(&buffer);
+	if (!valid)
+		value = fallback;
+
+	/* Succeeded: the share. */
+	return value;
+}
+
+/*
+ * Finds the region (x, y, width, height, in the element's user space) outside which a mask covers nothing, from its x,
+ * y, width and height (-10%, -10%, 120% and 120% by default).  Tells whether one applies: with the default units of
+ * the bounding box, only to an element with an outline of its own.
+ */
+static int
+svg_mask_region(
+	const struct dom_element *mask,
+	const struct dom_element *element,
+	float font_size,
+	float region[4])
+{
+	float box[4];
+	int boxed;
+	int found;
+
+	/* In user units, percentages are of the viewport. */
+	boxed = svg_mask_boxed(mask, "maskUnits", 1);
+	if (!boxed) {
+		region[0] = svg_parse_attribute_number(mask, "x", font_size, -0.1f * svg_view_width);
+		region[1] = svg_parse_attribute_number(mask, "y", font_size, -0.1f * svg_view_height);
+		region[2] = svg_parse_attribute_number(mask, "width", font_size, 1.2f * svg_view_width);
+		region[3] = svg_parse_attribute_number(mask, "height", font_size, 1.2f * svg_view_height);
+		return 1;
+	}
+
+	/* In bounding box units, of the element's box. */
+	found = svg_reference_box(element, font_size, box);
+	if (!found)
+		return 0;
+	region[0] = box[0] + svg_mask_fraction(mask, "x", -0.1f) * box[2];
+	region[1] = box[1] + svg_mask_fraction(mask, "y", -0.1f) * box[3];
+	region[2] = svg_mask_fraction(mask, "width", 1.2f) * box[2];
+	region[3] = svg_mask_fraction(mask, "height", 1.2f) * box[3];
+
+	/* Succeeded: the region. */
+	return 1;
+}
+
+/*
+ * Turns the content drawn for a mask into its coverage: the alpha takes the color's luminance (mask-type alpha keeps
+ * it), and nothing is covered outside the region (NULL: no region), a rectangle of the user space matrix maps.
+ */
+static void
+svg_mask_cover(
+	const struct dom_element *element,
+	const struct svg_matrix *matrix,
+	const float *region,
+	struct svg_canvas *mask)
+{
+	struct wb_buffer buffer;
+	struct svg_matrix inverse;
+	const char *text;
+	float *pixel;
+	float x;
+	float y;
+	float u;
+	float v;
+	int invertible;
+	int other;
+	int alpha;
+	int row;
+	int column;
+
+	/* A recording has no pixels. */
+	if (mask->pixels == NULL)
+		return;
+
+	/* mask-type, in the style attribute or as the attribute. */
+	wb_buffer_init(&buffer);
+	text = svg_style_declaration(element, "mask-type", &buffer);
+	if (text == NULL)
+		text = svg_attribute(element, "mask-type", &buffer);
+	alpha = 0;
+	if (text != NULL) {
+		/* The value follows the colon, after any spaces. */
+		while (*text == ' ')
+			text++;
+		other = strncmp(text, "alpha", 5);
+		if (other == 0)
+			alpha = 1;
+	}
+	wb_buffer_release(&buffer);
+
+	/* A transform that flattens the picture drew nothing, so it needs no region. */
+	if (region != NULL) {
+		invertible = svg_matrix_invert(matrix, &inverse);
+		if (!invertible)
+			region = NULL;
+	}
+
+	/* Each pixel the content was drawn on. */
+	for (row = mask->top; row < mask->bottom; row++) {
+		for (column = mask->left; column < mask->right; column++) {
+			pixel = &mask->pixels[((size_t)row * (size_t)mask->width + (size_t)column) * 4U];
+
+			/* A pixel whose center is outside the region is not covered. */
+			if (region != NULL) {
+				x = (float)column + 0.5f;
+				y = (float)row + 0.5f;
+				u = inverse.a * x + inverse.c * y + inverse.e;
+				v = inverse.b * x + inverse.d * y + inverse.f;
+				if (u < region[0] || u >= region[0] + region[2] || v < region[1] || v >= region[1] + region[3]) {
+					pixel[3] = 0.0f;
+					continue;
+				}
+			}
+
+			/* The luminance of the premultiplied color, so of the color times its alpha. */
+			if (!alpha)
+				pixel[3] = pixel[0] * 0.2125f + pixel[1] * 0.7154f + pixel[2] * 0.0721f;
+		}
+	}
 }
 
 /* Reads an element's href (xlink:href or href) as UTF-8 text in the buffer; NULL when it has none. */
@@ -7660,7 +8013,7 @@ svg_draw_use(
 	placed = moved;
 	if (svg_transform_of(target, computed, own.font_size, &local))
 		svg_matrix_multiply(&placed, &moved, &local);
-	error = hidden ? 0 : svg_draw_faded(canvas, target, element, NULL, &placed, &own, style->opacity, depth + 1);
+	error = hidden ? 0 : svg_draw_faded(canvas, target, element, NULL, NULL, &placed, &own, style->opacity, depth + 1);
 	canvas->run->use_count--;
 	free(copy);
 	return error;
@@ -7698,7 +8051,7 @@ svg_needs_layer(
 /*
  * Draws an element with its opacity (style's, its own) times the inherited
  * one: what it draws is put on the canvas together, on a layer of its own
- * composited with the opacity (a clip path's layer takes it at no cost).
+ * composited with the opacity (a clip path's or a mask's layer takes it at no cost).
  * What cannot overlap itself, and everything past the layers a picture may
  * have, scales its paints' alpha instead.
  */
@@ -7708,6 +8061,7 @@ svg_draw_faded(
 	const struct dom_element *element,
 	const struct dom_element *use,
 	const struct dom_element *clip,
+	const struct dom_element *mask,
 	const struct svg_matrix *matrix,
 	struct svg_style *style,
 	float inherited,
@@ -7724,9 +8078,14 @@ svg_draw_faded(
 	}
 	if (opacity <= 0.0f)
 		return 0;
+	if (mask != NULL) {
+		/* The clip path, then the mask, then the opacity. */
+		style->opacity = 1.0f;
+		return svg_draw_clipped(canvas, element, matrix, style, mask, clip, opacity, depth);
+	}
 	if (clip != NULL) {
 		style->opacity = 1.0f;
-		return svg_draw_clipped(canvas, element, matrix, style, clip, opacity, depth);
+		return svg_draw_clipped(canvas, element, matrix, style, clip, NULL, opacity, depth);
 	}
 	/* Fades take at most half the picture's budget of layers, which keeps the rest for clips. */
 	if (opacity < 1.0f && canvas->run->fades < SVG_FADE_DEPTH && svg_needs_layer(element, style) &&
