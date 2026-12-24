@@ -118,6 +118,7 @@ LIBKEILAND_WIN32_COMMON_SOURCES := \
 	userland/desktop/settings-keys/settings-keys.c \
 	userland/desktop/libkeiland/translate-follow.c \
 	userland/desktop/libkeiland/system/system-monitor-rate.c \
+	userland/desktop/libkeiland/security-key/security-key-rules.c \
 	userland/desktop/libkeiland/ui/canvas.c \
 	userland/desktop/libkeiland/ui/drop-look.c \
 	userland/desktop/libkeiland/ui/icons.c \
@@ -144,6 +145,7 @@ LIBKEILAND_WIN32_COMMON_SOURCES := \
 	userland/desktop/libkeiland/ui/picker-view.c \
 	userland/desktop/picture/color-glyph.c
 
+# The last file is the client data's parser, the same as the compositor's.
 LIBKEILAND_WIN32_OWN_SOURCES := \
 	apps/libkeiland/win32/app.c \
 	apps/libkeiland/win32/window.c \
@@ -161,7 +163,8 @@ LIBKEILAND_WIN32_OWN_SOURCES := \
 	apps/libkeiland/win32/audio-pump.c \
 	apps/libkeiland/win32/audio-wasapi.c \
 	apps/libkeiland/win32/audio-clock.c \
-	apps/libkeiland/win32/audio-math.c
+	apps/libkeiland/win32/audio-math.c \
+	userland/desktop/wayland/key-client-data.c
 
 LIBKEILAND_WIN32_CRT_SOURCES := userland/desktop/libkeiland/ui/text.c
 LIBKEILAND_WIN32_STUB_SOURCES := apps/libkeiland/win32/unsupported.c
