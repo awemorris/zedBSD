@@ -128,8 +128,8 @@ struct paint_gpu {
 	VkPipeline tint_pipeline;
 	/*
 	 * The short ways of the glyphs (upright, in their own color, with no rounded clip) and the images (with their own
-	 * colors, on whole pixels), which draw the same pixels as the pipeline above; either is none when it could not
-	 * be made.
+	 * colors, on whole pixels; a large one that a rounded clip cuts, between its corners), which draw the same
+	 * pixels as the pipeline above; either is none when it could not be made.
 	 */
 	VkPipeline glyph_pipeline;
 	VkPipeline image_pipeline;

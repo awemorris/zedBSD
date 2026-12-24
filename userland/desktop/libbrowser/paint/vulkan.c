@@ -19,8 +19,11 @@
  * shaders stay within the 32 words the Raspberry Pi's GPU passes.  A piece
  * of a blurred shadow and a glyph that shows an image have shaders of their
  * own, and a plain rectangle, an upright glyph or an image may take a short
- * one, which does only what it needs.  The instances are drawn in the list's
- * order, run by run of one pipeline, and Vulkan blends them in that order.  The
+ * one, which does only what it needs.  A large rounded rectangle is staged in
+ * pieces, and a large image that a rounded clip cuts is drawn box by box, so
+ * that only its corners take the long shader.  The instances are drawn in the
+ * list's order, run by run of one pipeline, and Vulkan blends them in that
+ * order.  The
  * hole of a video layer is an instance too, drawn by a second pipeline
  * (the same with a blend that keeps the target by one minus the hole's
  * alpha), so the instances around it are drawn in calls of their own.  A
@@ -125,10 +128,10 @@
 #define GPU_BLEND_HOLE		1
 #define GPU_BLEND_NONE		2
 
-/* The smallest rounded rectangle, in pixels, split into pieces so that its middle takes the short way. */
+/* The smallest rounded rectangle or image, in pixels, split so that its middle takes the short way. */
 #define GPU_SPLIT_AREA_MIN	4096.0f
 
-/* The pieces a split rounded rectangle is staged as: the middle band, the top and bottom ones, and the four corners. */
+/* The boxes a split one is cut into: the middle band, the top and bottom ones, and the four corners. */
 #define GPU_SPLIT_PIECES	7
 #define GPU_SPLIT_BANDS		3
 
@@ -268,9 +271,12 @@ static int gpu_range_way(const struct paint_gpu *gpu, size_t index, size_t end, 
 static int gpu_glyph_run(const struct paint_gpu *gpu, size_t index, size_t end);
 static int gpu_instance_plain(const struct gpu_instance *instance);
 static int gpu_stage_rounded(struct paint_gpu *gpu, const struct gpu_instance *whole, const struct paint_clip_round *round);
+static int gpu_round_boxes(const float *rect, const float *box, const float *radius_x, const float *radius_y, float boxes[GPU_SPLIT_PIECES][4]);
 static void gpu_box(float *box, float left, float top, float right, float bottom);
 static VkResult gpu_item_pipeline(struct paint_gpu *gpu, const uint32_t *vertex_code, size_t vertex_size, const uint32_t *fragment_code, size_t fragment_size, int blend, VkPipeline *pipeline);
 static VkPipeline gpu_way_pipeline(const struct paint_gpu *gpu, int way);
+static int gpu_image_splits(const struct paint_gpu *gpu, size_t index, unsigned switches, float boxes[GPU_SPLIT_PIECES][4]);
+static void gpu_split_draw(struct paint_gpu *gpu, VkCommandBuffer commands, size_t index, float boxes[GPU_SPLIT_PIECES][4], VkExtent2D extent);
 static void gpu_level_chain(struct paint_gpu *gpu, struct gpu_level *level);
 static int gpu_region(const struct paint_item *item, layout_unit scroll_y, const struct paint_clip *clip, VkExtent2D extent, int *first_x, int *first_y, int *width, int *height);
 static int gpu_stage_backdrop(struct gpu_stager *stager, const struct paint_item *item, layout_unit item_scroll, const struct paint_clip *clip, int *outcome);
@@ -4783,14 +4789,11 @@ gpu_stage_rounded(
 	float boxes[GPU_SPLIT_PIECES][4];
 	float area;
 	float reach;
-	float left;
-	float right;
-	float top;
-	float bottom;
 	int edge;
 	int index;
 	int error;
 	int fits;
+	int middle;
 
 	/* Only a large one on whole pixels is worth its pieces. */
 	area = (whole->rect[2] - whole->rect[0]) * (whole->rect[3] - whole->rect[1]);
@@ -4802,16 +4805,13 @@ gpu_stage_rounded(
 			fits = 0;
 	}
 
-	/* The whole pixels between the boxes of the corners (the radii clockwise from the top left). */
-	left = ceilf(whole->shape[0] + fmaxf(whole->source[CSS_TOP_LEFT], whole->source[CSS_BOTTOM_LEFT]));
-	right = floorf(whole->shape[2] - fmaxf(whole->source[CSS_TOP_RIGHT], whole->source[CSS_BOTTOM_RIGHT]));
-	top = ceilf(whole->shape[1] + fmaxf(whole->texels[CSS_TOP_LEFT], whole->texels[CSS_TOP_RIGHT]));
-	bottom = floorf(whole->shape[3] - fmaxf(whole->texels[CSS_BOTTOM_RIGHT], whole->texels[CSS_BOTTOM_LEFT]));
+	/* The middle and the corners of one worth splitting. */
+	middle = 0;
+	if (fits)
+		middle = gpu_round_boxes(whole->rect, whole->shape, whole->source, whole->texels, boxes);
 
 	/* One without a middle, or not worth splitting, is staged whole. */
-	if (!fits ||
-	    left >= right ||
-	    top >= bottom) {
+	if (!middle) {
 		error = wb_vector_push(&gpu->staged, whole);
 		if (error != 0)
 			return error;
@@ -4819,15 +4819,6 @@ gpu_stage_rounded(
 		/* Succeeded: staged whole. */
 		return 0;
 	}
-
-	/* The boxes, left, top, right, bottom: the middle band, the top and bottom ones, then the corners clockwise. */
-	gpu_box(boxes[0], whole->rect[0], top, whole->rect[2], bottom);
-	gpu_box(boxes[1], left, whole->rect[1], right, top);
-	gpu_box(boxes[2], left, bottom, right, whole->rect[3]);
-	gpu_box(boxes[3], whole->rect[0], whole->rect[1], left, top);
-	gpu_box(boxes[4], right, whole->rect[1], whole->rect[2], top);
-	gpu_box(boxes[5], right, bottom, whole->rect[2], whole->rect[3]);
-	gpu_box(boxes[6], whole->rect[0], bottom, left, whole->rect[3]);
 
 	/* Each box cut to the rectangle, in this order; an empty one is left out. */
 	for (index = 0; index < GPU_SPLIT_PIECES; index++) {
@@ -4871,6 +4862,47 @@ gpu_stage_rounded(
 
 	/* Succeeded: the pieces are staged. */
 	return 0;
+}
+
+/*
+ * Cuts a rectangle (left, top, right, bottom) by a rounded box and its corners' horizontal and vertical radii
+ * (clockwise from the top left) into boxes that do not overlap: the first GPU_SPLIT_BANDS of them the middle band
+ * and the parts above and below between the corners, whose pixels lie outside every corner's box, then the four
+ * corners.  A box may reach past the rectangle or be empty; the caller cuts each to it.  Returns 0, the boxes
+ * unwritten, when the corners leave no middle.
+ */
+static int
+gpu_round_boxes(
+	const float *rect,
+	const float *box,
+	const float *radius_x,
+	const float *radius_y,
+	float boxes[GPU_SPLIT_PIECES][4])
+{
+	float left;
+	float right;
+	float top;
+	float bottom;
+
+	/* The whole pixels between the boxes of the corners. */
+	left = ceilf(box[0] + fmaxf(radius_x[CSS_TOP_LEFT], radius_x[CSS_BOTTOM_LEFT]));
+	right = floorf(box[2] - fmaxf(radius_x[CSS_TOP_RIGHT], radius_x[CSS_BOTTOM_RIGHT]));
+	top = ceilf(box[1] + fmaxf(radius_y[CSS_TOP_LEFT], radius_y[CSS_TOP_RIGHT]));
+	bottom = floorf(box[3] - fmaxf(radius_y[CSS_BOTTOM_RIGHT], radius_y[CSS_BOTTOM_LEFT]));
+	if (left >= right || top >= bottom)
+		return 0;
+
+	/* The boxes, left, top, right, bottom: the middle band, the top and bottom ones, then the corners clockwise. */
+	gpu_box(boxes[0], rect[0], top, rect[2], bottom);
+	gpu_box(boxes[1], left, rect[1], right, top);
+	gpu_box(boxes[2], left, bottom, right, rect[3]);
+	gpu_box(boxes[3], rect[0], rect[1], left, top);
+	gpu_box(boxes[4], right, rect[1], rect[2], top);
+	gpu_box(boxes[5], right, bottom, rect[2], rect[3]);
+	gpu_box(boxes[6], rect[0], bottom, left, rect[3]);
+
+	/* Succeeded: the boxes are cut. */
+	return 1;
 }
 
 /* Writes a box as left, top, right and bottom. */
@@ -6306,9 +6338,11 @@ gpu_commands_run(
 {
 	const struct paint_gpu_command *command;
 	VkDescriptorSet set;
+	float boxes[GPU_SPLIT_PIECES][4];
 	unsigned switches;
 	size_t index;
 	int switched;
+	int split;
 	int way;
 
 	/* Nothing to draw. */
@@ -6340,25 +6374,130 @@ gpu_commands_run(
 			set = texture_set(gpu, command->texture);
 			vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->layout, 0U, 1U, &set, 0U, NULL);
 
-			/* The image (always one item) takes its short way when it can. */
-			switched = 0;
-			way = gpu_range_way(gpu, command->first, command->first + command->count, GPU_WAY_LONG, switches);
-			if (way == GPU_WAY_IMAGE) {
-				vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->image_pipeline);
-				switches++;
-				switched = 1;
+
+			/* The image (always one item) is split when a rounded clip cuts a large one, else takes its short way when it can. */
+			split = gpu_image_splits(gpu, command->first, switches, boxes);
+			if (split) {
+				gpu_split_draw(gpu, commands, command->first, boxes, extent);
+				switches += 2U;
+			} else {
+				switched = 0;
+				way = gpu_range_way(gpu, command->first, command->first + command->count, GPU_WAY_LONG, switches);
+				if (way == GPU_WAY_IMAGE) {
+					vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->image_pipeline);
+					switches++;
+					switched = 1;
+				}
+				vkCmdDraw(commands, GPU_CORNERS, (uint32_t)command->count, 0U, (uint32_t)command->first);
+				if (switched)
+					vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->pipeline);
+				paint_diagnose_draw(gpu, switched);
 			}
-			vkCmdDraw(commands, GPU_CORNERS, (uint32_t)command->count, 0U, (uint32_t)command->first);
-			if (switched)
-				vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->pipeline);
 			vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->layout, 0U, 1U, &gpu->set, 0U, NULL);
-			paint_diagnose_draw(gpu, switched);
 		} else {
 			layer_record_composite(gpu, commands, command->first, extent);
 			gpu_bind(gpu, commands, extent);
 		}
 	}
 	return list->count;
+}
+
+/*
+ * Tells whether an image's item, which only its rounded clip keeps from the short way, is drawn box by box, and
+ * gives the boxes.  A large one is, when the pipelines may be changed and the target's pixels are the item's (a
+ * picture drawn shrunk has others, which the scissor is in).
+ */
+static int
+gpu_image_splits(
+	const struct paint_gpu *gpu,
+	size_t index,
+	unsigned switches,
+	float boxes[GPU_SPLIT_PIECES][4])
+{
+	const struct gpu_instance *instance;
+	float area;
+	int image;
+	int middle;
+
+	/* An image the short way draws but for a rounded clip. */
+	instance = wb_vector_at(&gpu->staged, index);
+	image = gpu_instance_image_plain(instance);
+	if (!image || instance->clip[2] <= instance->clip[0])
+		return 0;
+
+	/* The short way may be taken now. */
+	if (gpu->image_pipeline == VK_NULL_HANDLE || gpu->draw_mode == PAINT_DRAW_LONG || gpu->long_only || switches >= GPU_SWITCHES_MAX)
+		return 0;
+	if (gpu->layers != NULL && gpu->layers->target_scale != 1U)
+		return 0;
+
+	/* A large one. */
+	area = (instance->rect[2] - instance->rect[0]) * (instance->rect[3] - instance->rect[1]);
+	if (area < GPU_SPLIT_AREA_MIN)
+		return 0;
+
+	/* Its boxes, when the corners leave a middle. */
+	middle = gpu_round_boxes(instance->rect, instance->clip, instance->radius_x, instance->radius_y, boxes);
+	return middle;
+}
+
+/*
+ * Draws an image's item box by box (gpu_round_boxes), the scissor set to each: the bands between the corners by the
+ * short way, where the rounded clip covers every pixel whole, and the corners by the long shader, which stays bound.
+ * The item's texture's set is bound already; the scissor is the whole target again at the end.
+ */
+static void
+gpu_split_draw(
+	struct paint_gpu *gpu,
+	VkCommandBuffer commands,
+	size_t index,
+	float boxes[GPU_SPLIT_PIECES][4],
+	VkExtent2D extent)
+{
+	const struct gpu_instance *instance;
+	VkRect2D scissor;
+	float left;
+	float top;
+	float right;
+	float bottom;
+	int switched;
+	int box;
+
+	/* The bands first, by the short way. */
+	instance = wb_vector_at(&gpu->staged, index);
+	vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->image_pipeline);
+	switched = 1;
+	for (box = 0; box < GPU_SPLIT_PIECES; box++) {
+		/* Then the corners, by the long shader. */
+		if (box == GPU_SPLIT_BANDS) {
+			vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->pipeline);
+			switched = 1;
+		}
+
+		/* The box cut to the item's rectangle and the target; an empty one draws nothing. */
+		left = fmaxf(fmaxf(boxes[box][0], instance->rect[0]), 0.0f);
+		top = fmaxf(fmaxf(boxes[box][1], instance->rect[1]), 0.0f);
+		right = fminf(fminf(boxes[box][2], instance->rect[2]), (float)extent.width);
+		bottom = fminf(fminf(boxes[box][3], instance->rect[3]), (float)extent.height);
+		if (left >= right || top >= bottom)
+			continue;
+
+		/* The item, cut to the box. */
+		scissor.offset.x = (int32_t)left;
+		scissor.offset.y = (int32_t)top;
+		scissor.extent.width = (uint32_t)(right - left);
+		scissor.extent.height = (uint32_t)(bottom - top);
+		vkCmdSetScissor(commands, 0U, 1U, &scissor);
+		vkCmdDraw(commands, GPU_CORNERS, 1U, 0U, (uint32_t)index);
+		paint_diagnose_draw(gpu, switched);
+		switched = 0;
+	}
+
+	/* What follows draws the whole target again. */
+	scissor.offset.x = 0;
+	scissor.offset.y = 0;
+	scissor.extent = extent;
+	vkCmdSetScissor(commands, 0U, 1U, &scissor);
 }
 
 /*
