@@ -32,6 +32,12 @@
 /* The most regions one HVAR delta set may name; a bound on the work of one advance. */
 #define VARIATION_REGIONS_MAX	4096U
 
+/* The most a point or an advance may be moved, in font units: the range a font's own coordinates have. */
+#define VARIATION_DELTA_MAX	65535.0f
+
+/* The work one glyph's variation data costs before any of it is read. */
+#define VARIATION_GLYPH_WORK	64U
+
 /* The number one in 16.16 fixed point, which fvar and avar are read in. */
 #define VARIATION_ONE		65536
 
@@ -164,7 +170,7 @@ static int variation_apply(struct variation_job *job, const struct truetype_face
 static int variation_glyph_data(const struct truetype_variation *variation, unsigned glyph, const uint8_t **data, uint32_t *size);
 static int variation_tuples(struct variation_job *job, const uint8_t *data, uint32_t size);
 static int variation_spend(struct variation_job *job, unsigned long amount);
-static int variation_read_numbers(struct variation_reader *reader, struct variation_numbers *numbers);
+static int variation_read_numbers(struct variation_job *job, struct variation_reader *reader, struct variation_numbers *numbers);
 static int variation_next_delta(struct variation_stream *stream, int *delta);
 static int variation_add_tuple(struct variation_job *job, const struct variation_numbers *numbers, struct variation_reader *reader, float scalar);
 static void variation_infer(struct variation_job *job);
@@ -298,7 +304,9 @@ truetype_set_axis(
  * values: the points (or components) and then the four phantom points.
  * work is the walk's budget, which starts at TRUETYPE_VARY_WORK_MAX.
  *
- * A glyph without variation data, or with damaged data, moves nowhere.
+ * A glyph without variation data, with damaged data, or reached after the
+ * budget ran out moves nowhere.  No value is moved further than
+ * VARIATION_DELTA_MAX.
  * Returns 0, or ENOMEM when memory runs out.
  */
 int
@@ -316,6 +324,7 @@ truetype_vary_points(
 {
 	struct variation_job job;
 	size_t total;
+	size_t index;
 	int error;
 
 	total = (size_t)point_count + VARIATION_PHANTOMS;
@@ -380,6 +389,12 @@ truetype_vary_points(
 	if (error != 0)
 		return error;
 
+	/* A hostile font cannot move a point past the range a font has, however many deltas it stacks on one. */
+	for (index = 0; index < total; index++) {
+		delta_x[index] = fminf(fmaxf(delta_x[index], -VARIATION_DELTA_MAX), VARIATION_DELTA_MAX);
+		delta_y[index] = fminf(fmaxf(delta_y[index], -VARIATION_DELTA_MAX), VARIATION_DELTA_MAX);
+	}
+
 	/* Succeeded: the deltas are summed. */
 	return 0;
 }
@@ -441,10 +456,10 @@ truetype_vary_advance(
 	}
 
 	/* A hostile font cannot move an advance past the range a font has. */
-	if (delta > 65535.0f)
-		delta = 65535.0f;
-	if (delta < -65535.0f)
-		delta = -65535.0f;
+	if (delta > VARIATION_DELTA_MAX)
+		delta = VARIATION_DELTA_MAX;
+	if (delta < -VARIATION_DELTA_MAX)
+		delta = -VARIATION_DELTA_MAX;
 
 	/* Rounds the difference to a unit and keeps the advance from going negative. */
 	advance = (long)*units + (long)floorf(delta + 0.5f);
@@ -1059,6 +1074,11 @@ variation_tuples(
 
 	variation = job->variation;
 
+	/* Every glyph costs something, so that a glyph named many times over is paid for each time. */
+	error = variation_spend(job, VARIATION_GLYPH_WORK);
+	if (error != 0)
+		return error;
+
 	/* Reads the number of tuples and where their serialized data starts. */
 	if (size < 4U)
 		return EINVAL;
@@ -1072,7 +1092,7 @@ variation_tuples(
 
 	/* The point numbers every tuple without its own uses, first in the serialized data. */
 	if ((field & GVAR_SHARED_POINTS) != 0) {
-		error = variation_read_numbers(&serialized, &job->shared);
+		error = variation_read_numbers(job, &serialized, &job->shared);
 		if (error != 0)
 			return error;
 	}
@@ -1135,7 +1155,7 @@ variation_tuples(
 		/* The points the tuple names: its own, or the shared ones. */
 		numbers = &job->shared;
 		if ((index & GVAR_PRIVATE_POINTS) != 0) {
-			error = variation_read_numbers(&tuple, &job->private_numbers);
+			error = variation_read_numbers(job, &tuple, &job->private_numbers);
 			if (error != 0)
 				return error;
 			numbers = &job->private_numbers;
@@ -1163,7 +1183,11 @@ variation_spend(
 	struct variation_job *job,
 	unsigned long amount)
 {
-	/* A glyph past the bound keeps its default shape. */
+	/*
+	 * Past the bound the glyph in hand keeps its default shape, and so does
+	 * every glyph the same walk has still to read (a composite's later
+	 * components); what was read before stays moved.
+	 */
 	if (amount > *job->work) {
 		*job->work = 0;
 		return EINVAL;
@@ -1178,6 +1202,7 @@ variation_spend(
 /* Reads packed point numbers: a count, then runs of differences. */
 static int
 variation_read_numbers(
+	struct variation_job *job,
 	struct variation_reader *reader,
 	struct variation_numbers *numbers)
 {
@@ -1190,6 +1215,7 @@ variation_read_numbers(
 	unsigned run;
 	unsigned width;
 	unsigned step;
+	int error;
 
 	numbers->all = 0;
 	numbers->count = 0;
@@ -1211,6 +1237,11 @@ variation_read_numbers(
 		count = ((first & 0x7fU) << 8) | reader->data[reader->position];
 		reader->position++;
 	}
+
+	/* Pays for the numbers before reading them, whether or not a tuple then uses them. */
+	error = variation_spend(job, count);
+	if (error != 0)
+		return error;
 
 	/* Makes room for the list. */
 	if (count > numbers->capacity) {

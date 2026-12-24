@@ -69,11 +69,12 @@
 
 /*
  * The most work one walk of a glyph and its components may spend applying
- * gvar, counted in points and axes visited.  A real glyph spends a few
- * thousand; past the bound a glyph keeps its default shape, so a damaged
- * font cannot stall a reader.
+ * gvar, counted in glyphs, point numbers, points and axes visited.  A real
+ * glyph spends a few thousand; past the bound the glyph in hand and those
+ * still to be read keep their default shapes (a composite's earlier
+ * components stay varied), so a damaged font cannot stall a reader.
  */
-#define TRUETYPE_VARY_WORK_MAX	(1UL << 24)
+#define TRUETYPE_VARY_WORK_MAX	(1UL << 20)
 
 /* One point of an outline, in font units scaled to the chosen size. */
 struct truetype_point {

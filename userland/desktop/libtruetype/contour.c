@@ -54,6 +54,12 @@
 #define CONTOUR_COMPONENTS_MAX	1024U
 
 /*
+ * How far from the origin a box taken from the points may reach: the largest
+ * float below 2^30, so that a width of two of them still fits an int.
+ */
+#define CONTOUR_BOX_LIMIT	1073741760.0f
+
+/*
  * One reading of a glyph's outline in progress.
  *
  * It lives on the stack of truetype_glyph_outline() for one call.  overflow
@@ -91,6 +97,7 @@ struct contour_transform {
 static int contour_outline(const struct truetype_face *face, unsigned glyph, struct truetype_glyph_outline *outline);
 static void contour_scale(struct truetype_glyph_outline *outline, unsigned from, unsigned to);
 static void contour_box(struct truetype_glyph_outline *outline);
+static float contour_bound(float value);
 static int contour_load_glyph(struct contour_walk *walk, unsigned glyph, unsigned depth);
 static int contour_load_simple(struct contour_walk *walk, unsigned glyph, const uint8_t *entry, uint32_t length, unsigned depth);
 static int contour_vary_simple(struct contour_walk *walk, unsigned glyph, struct truetype_outline_point *points, unsigned count, unsigned contours, unsigned depth);
@@ -394,11 +401,25 @@ contour_box(
 			maximum_y = outline->points[index].y;
 	}
 
-	/* The whole units that hold it. */
-	outline->x_min = (int)floorf(minimum_x);
-	outline->y_min = (int)floorf(minimum_y);
-	outline->x_max = (int)ceilf(maximum_x);
-	outline->y_max = (int)ceilf(maximum_y);
+	/* The whole units that hold it, kept to what an int (and a width of two of them) holds. */
+	outline->x_min = (int)floorf(contour_bound(minimum_x));
+	outline->y_min = (int)floorf(contour_bound(minimum_y));
+	outline->x_max = (int)ceilf(contour_bound(maximum_x));
+	outline->y_max = (int)ceilf(contour_bound(maximum_y));
+}
+
+/* Keeps a coordinate, which a damaged font's scales can make huge, inside the box's limit. */
+static float
+contour_bound(
+	float value)
+{
+	if (value < -CONTOUR_BOX_LIMIT)
+		return -CONTOUR_BOX_LIMIT;
+	if (value > CONTOUR_BOX_LIMIT)
+		return CONTOUR_BOX_LIMIT;
+
+	/* The coordinate as it is. */
+	return value;
 }
 
 /* Appends one glyph's contours, simple or composite. */

@@ -13,7 +13,7 @@
 # 4. HVAR by hand: implicit indices, delta set index maps of formats 0 and 1, long words, no variation.
 # 5. The answers for a missing axis, a static font, CFF outlines and a value that is not a number.
 # 6. fvar, avar, gvar and HVAR cut at every length and changed at random (SEEDS, 1000 by default), and a font
-#    whose work is large: no sanitizer report.
+#    whose work is large, deltas stacked on one point and a glyph scaled past an int: no sanitizer report.
 #
 # WORKDIR defaults to build/tmp/variation-host and is reused.  The last line is `libtruetype-variation-host-test: PASS`
 # or FAIL.
@@ -35,7 +35,7 @@ INCLUDES="-I $WORK/inc -I $ROOT -I $d"
 
 # 1. The builds.
 $CC -std=c11 -D_GNU_SOURCE -O2 -Wall -Wextra -Werror $INCLUDES $SOURCES -lm -o "$WORK/t" || exit 2
-$CC -std=c11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all $INCLUDES $SOURCES -lm -o "$WORK/t-asan" || exit 2
+$CC -std=c11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all $INCLUDES $SOURCES -lm -o "$WORK/t-asan" || exit 2
 echo "ok   1 builds (both warning free)"
 
 fail=0
@@ -564,6 +564,106 @@ def heavy():
     path = path_of("heavy.ttf")
     builder.font.save(path)
     return path
+
+# A font written table by table: glyf entries and gvar data a font tool would not make.
+def raw_font(name, entries, variation):
+    order = [".notdef"] + ["g%d" % i for i in range(1, len(entries))]
+    builder = FontBuilder(UPEM, isTTF=True)
+    builder.setupGlyphOrder(order)
+    builder.setupCharacterMap({97: "g1"})
+    builder.setupGlyf({n: TTGlyphPen(None).glyph() for n in order})
+    builder.setupHorizontalMetrics({n: (500, 0) for n in order})
+    builder.setupHorizontalHeader(ascent=800, descent=-200)
+    builder.setupNameTable({"familyName": "Raw", "styleName": "Regular"})
+    builder.setupOS2()
+    builder.setupPost()
+    builder.setupFvar([("wght", 100, 400, 900, "Weight")], [])
+    path = path_of(name)
+    builder.font.save(path)
+    saved = TTFont(path).reader
+    raw = {tag: saved[tag] for tag in saved.keys()}
+    body, places = b"", [0]
+    for entry in entries:
+        body += entry + b"\0" * (-len(entry) % 4)
+        places.append(len(body))
+    raw["glyf"] = body
+    raw["loca"] = struct.pack(">%dI" % len(places), *places)
+    head = bytearray(raw["head"])
+    head[50:52] = b"\0\1"
+    raw["head"] = bytes(head)
+    data, offsets = b"", [0]
+    for i in range(len(entries)):
+        data += variation.get(i, b"")
+        offsets.append(len(data))
+    shared = struct.pack(">h", ONE)
+    start = 20 + 4 * len(offsets)
+    raw["gvar"] = (struct.pack(">HHHHIHHI", 1, 0, 1, 1, start, len(entries), 1, start + len(shared))
+                   + struct.pack(">%dI" % len(offsets), *offsets) + shared + data)
+    open(path, "wb").write(sfnt(raw, "gvar"))
+    return path
+
+def raw_simple(points, step):
+    """One contour of on-curve points, each step units right of the one before (the first at step)."""
+    out = struct.pack(">hhhhh", 1, 0, 0, 0, 0) + struct.pack(">HH", points - 1, 0)
+    left = points
+    while left > 0:
+        run_length = min(left, 256)
+        out += bytes([0x01 | 0x08 | 0x20, run_length - 1])
+        left -= run_length
+    return out + struct.pack(">h", step) * points
+
+def raw_composite(glyph, scale=None):
+    """One component at offset 0, with an optional uniform scale in 1/16384."""
+    flags = 0x0003 | (0x0008 if scale is not None else 0)
+    out = struct.pack(">hhhhh", -1, 0, 0, 0, 0) + struct.pack(">HHhh", flags, glyph, 0, 0)
+    if scale is not None:
+        out += struct.pack(">h", scale)
+    return out
+
+def packed_runs(count, control, value):
+    out = b""
+    while count:
+        run_length = min(count, 64)
+        out += bytes([control | (run_length - 1)]) + value * run_length
+        count -= run_length
+    return out
+
+def stacked():
+    """Four tuples that each name point 0 30000 times with the largest delta: far past an int when summed."""
+    count = 30000
+    numbers = struct.pack(">H", 0x8000 | count)
+    left = count
+    while left:
+        run_length = min(left, 128)
+        numbers += bytes([run_length - 1]) + b"\0" * run_length
+        left -= run_length
+    deltas = packed_runs(count, 0x40, struct.pack(">h", 32767)) + packed_runs(count, 0x80, b"")
+    header = 4 + 4 * 4
+    data = struct.pack(">HH", 0x8000 | 4, header) + struct.pack(">HH", len(deltas), 0) * 4 + numbers + deltas * 4
+    return raw_font("stacked.ttf", [b"", raw_simple(4, 10), raw_composite(1)], {1: data})
+
+# Stacked deltas are held to 65535 units a point: the four points of one contour all move as the one named does.
+got, _ = glyphs_of(stacked(), ["wght=900"])
+bad = []
+for g in (1, 2):
+    xs = [p[0] for p in got[g]["points"]]
+    if got[g]["error"] != 0 or xs != [10.0 + 65535, 20.0 + 65535, 30.0 + 65535, 40.0 + 65535]:
+        bad.append("glyph %d %d %r" % (g, got[g]["error"], xs))
+    if got[g]["box"] != (65545, 0, 65575, 0):
+        bad.append("glyph %d box %r" % (g, got[g]["box"]))
+report("6 stacked deltas are clamped", not bad, "; ".join(bad))
+
+# Composites scaled by almost two, five deep: the points pass 2^30, the box stops short of it and no pixel box is made.
+TWICE = 32767
+chain = [b"", raw_simple(4096, 32767)] + [raw_composite(k, TWICE) for k in range(1, 6)]
+got, _ = glyphs_of(raw_font("scaled.ttf", chain, {}), ["wght=900"])
+bad = []
+for g in (5, 6):
+    if got[g]["error"] != 0 or got[g]["box"][2] != 1073741760:
+        bad.append("glyph %d %d box %r" % (g, got[g]["error"], got[g]["box"]))
+    if got[g]["pixel"][0] == 0:
+        bad.append("glyph %d pixel %r" % (g, got[g]["pixel"]))
+report("6 a box past an int is held, and its pixels refused", not bad, "; ".join(bad))
 
 started = time.time()
 path = heavy()
