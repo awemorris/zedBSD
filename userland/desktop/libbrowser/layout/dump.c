@@ -195,8 +195,8 @@ dump_deep_box(
 		wb_buffer_printf(out, " lead %d stale %d applied %d", memo->lead != NULL, memo->stale, memo->applied != NULL);
 		entry = memo->last;
 		if (entry != NULL) {
-			wb_buffer_printf(out, " context %016llx h %d mt %d mb %d measured %d neutral %d", (unsigned long long)entry->context, entry->out.height,
-			    entry->out.margin[CSS_TOP], entry->out.margin[CSS_BOTTOM], entry->measured, entry->neutral);
+			wb_buffer_printf(out, " context %016llx h %d mt %d mb %d measured %d neutral %d hollow %d", (unsigned long long)entry->context, entry->out.height,
+			    entry->out.margin[CSS_TOP], entry->out.margin[CSS_BOTTOM], entry->measured, entry->neutral, entry->hollow);
 			wb_buffer_printf(out, " out %d %d base %d %d %u", entry->out.width, entry->out.height, entry->out.first_baseline,
 			    entry->out.last_baseline, entry->out.baselines);
 		}

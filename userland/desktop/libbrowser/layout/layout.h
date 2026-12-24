@@ -316,6 +316,8 @@ struct layout_memo_entry {
 	 */
 	layout_unit inner_width[2];
 	unsigned inner_known;
+	/* Whether a size query below was answered while the layout was made: the sizes are right, but the content is not placed as a full layout places it. */
+	int hollow;
 };
 
 /* The most layouts of an item a record keeps. */
@@ -866,9 +868,11 @@ struct layout_box {
 	/*
 	 * Set while the box's own fields are those of another layout of it than the one its content is of (a flex
 	 * container answered a size query from its record): walks into the content take the record's answers
-	 * instead.  No box of a finished tree has it.
+	 * instead.  hollow is set when the layout the content is of used such answers below, so the content is not
+	 * placed as a full layout places it.  No box of a finished tree has either.
 	 */
 	int sized;
+	int hollow;
 	/* Whether the box and all below it lays out from what it is given alone, plain or not (set with the record). */
 	int reuse_sealed;
 	/* Whether a box out of the flow below it (or itself) has its containing block above it (set with the record). */
@@ -1253,6 +1257,12 @@ struct layout_tree {
 	uint64_t memo_stretch;
 	/* How many layouts of items the flex containers made (those not left out). */
 	uint64_t memo_laid;
+	/*
+	 * Set (counted) while a flex container measures an item's content height, when only the sizes of what is
+	 * laid out are read; and how many size queries were answered without a layout (entries made above them are hollow).
+	 */
+	int sizing;
+	uint64_t hollows;
 	/* Set around the layout of a row item at its width (it is the lead one), and while a record may not stand in for a layout. */
 	int replay_lead;
 	int replay_off;

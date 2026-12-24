@@ -145,6 +145,7 @@ layout_block_beside(
 	/* A box laid out has not what a flex container put back from a layout of an earlier tree, or answered from its record. */
 	box->replayed = 0;
 	box->sized = 0;
+	box->hollow = 0;
 
 	/* A measuring layout invalidates any previous layout record. */
 	if (tree->measuring != 0)
