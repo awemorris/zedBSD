@@ -13,35 +13,6 @@
     mediaPost(function () { EVENT_TARGET_DISPATCH(target, new mediaEvent(type)); });
   }
   function mseDOM(message, name) { return new DOMException(message, name); }
-  // The handlers of the on<type> attributes: object -> (type -> { fn: the function, by: native.incumbent() of the script that set it }),
-  // kept out of the page's reach, with the token.
-  var mseHandlers = new SAFE_WEAK_MAP();
-  function mseHandlerAttributes(C, types) {
-    types.forEach(function (type) {
-      OBJECT_DEFINE_PROPERTY(C.prototype, 'on' + type, { __proto__: null,
-        get: function () {
-          var all = WEAK_MAP_GET(mseHandlers, this), entry = all && all[type];
-          return entry ? entry.fn : null;
-        },
-        set: function (fn) {
-          var target = this, all = WEAK_MAP_GET(mseHandlers, this), entry;
-          if (!all) { all = OBJECT_CREATE(null); WEAK_MAP_SET(mseHandlers, this, all); }
-          entry = all[type];
-          if (!entry) {
-            entry = { fn: null, by: null };
-            all[type] = entry;
-            EVENT_TARGET_ADD(this, type, function (event) {
-              if (typeof entry.fn === 'function') native.callAs(entry.by, entry.fn, target, event);
-            });
-          }
-          entry.fn = typeof fn === 'function' ? fn : null;
-          entry.by = entry.fn !== null ? native.incumbent() : null;
-        },
-        enumerable: true,
-        configurable: true
-      });
-    });
-  }
   // Puts the list's items where list[0] ... list[length - 1] read them.
   function mseListSync(list) {
     var i, old = list._n;
@@ -64,7 +35,7 @@
       return i < this._items.length ? this._items[i] : null;
     }
   }
-  mseHandlerAttributes(SourceBufferList, ['addsourcebuffer', 'removesourcebuffer']);
+  handlerAttributes(SourceBufferList, ['addsourcebuffer', 'removesourcebuffer']);
   tag(SourceBufferList, 'SourceBufferList');
   function mseListAdd(list, sb) {
     list._items.push(sb);
@@ -284,7 +255,7 @@
       this._inSegment = false;
     }
   }
-  mseHandlerAttributes(SourceBuffer, ['updatestart', 'update', 'updateend', 'error', 'abort']);
+  handlerAttributes(SourceBuffer, ['updatestart', 'update', 'updateend', 'error', 'abort']);
   tag(SourceBuffer, 'SourceBuffer');
   class MediaSource extends EventTarget {
     constructor() {
@@ -366,7 +337,7 @@
     }
     static get canConstructInDedicatedWorker() { return false; }
   }
-  mseHandlerAttributes(MediaSource, ['sourceopen', 'sourceended', 'sourceclose']);
+  handlerAttributes(MediaSource, ['sourceopen', 'sourceended', 'sourceclose']);
   tag(MediaSource, 'MediaSource');
   def(g, 'SourceBufferList', SourceBufferList);
   def(g, 'SourceBuffer', SourceBuffer);

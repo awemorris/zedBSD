@@ -214,6 +214,9 @@
       }
 
       // ---- The fields of a time in a zone, from the days since 1970-01-01 (the proleptic Gregorian calendar, by the days of an era of 400 years)
+      // Procedure referenced: Howard Hinnant, "chrono-Compatible Low-Level Date Algorithms" (2021-09-01), civil_from_days,
+      // https://howardhinnant.github.io/date_algorithms.html, donated to the public domain by its author.
+      // Unlike the source, it computes in JavaScript numbers (doubles) and floors each division.
       function dateFields(t, offset) {
         var ms = t + offset * 60000, days = MATH_FLOOR(ms / 86400000), rest = ms - days * 86400000;
         var z = days + 719468, era = MATH_FLOOR(z / 146097), doe = z - era * 146097;

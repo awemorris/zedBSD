@@ -4150,8 +4150,12 @@ draw_body_part(
 	float scale[2];
 	unsigned hole_count;
 
-	/* The window's size (its viewport's, else its image's), whose scale to the rectangle stretches it while it changes size. */
+	/* A window whose image is not made yet (a wl_shm one that waits for memory, shm.c) draws no body. */
 	image = kwl_compose_surface_image(surface);
+	if (image == NULL)
+		return;
+
+	/* The window's size (its viewport's, else its image's), whose scale to the rectangle stretches it while it changes size. */
 	window_size(surface, &width, &height);
 	if (width <= 0 || height <= 0) {
 		width = (int32_t)image->width;
@@ -9197,9 +9201,12 @@ draw_tile(
 	/*
 	 * Drawn under the tile, unless the window is glass panels, whose own
 	 * glass shows under the image; not under the inside of an opaque
-	 * image, which hides it.
+	 * image, which hides it.  A window whose image is not made yet (shm.c)
+	 * has no tile.
 	 */
 	image = kwl_compose_surface_image(surface);
+	if (image == NULL)
+		return;
 	panels = kwl_panels_count(surface);
 	holes = 0U;
 	if (image->draw == KWL_DRAW_OPAQUE) {

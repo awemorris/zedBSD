@@ -252,6 +252,7 @@ static int prelude_sheet_adopt(struct vm_realm *realm, vm_value this_value, cons
 static int prelude_fonts_declare(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fonts_state(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_fonts_drop(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_fonts_watch(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_rule_info(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_rule_replace(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_utf8_argument(const vm_value *args, unsigned count, unsigned index, struct wb_buffer *out, int *present);
@@ -8469,7 +8470,7 @@ prelude_fonts_declare(
 	return 0;
 }
 
-/* fontsState(document, id): where the face of the document a script declared with a number is (enum bind_fonts_state). */
+/* fontsState(document, id): where the face of the document a script declared with a number is (0: any face of it), an enum bind_fonts_state. */
 static int
 prelude_fonts_state(
 	struct vm_realm *realm,
@@ -8488,21 +8489,70 @@ prelude_fonts_state(
 	window = bind_window_of(realm);
 	*result = vm_value_number((double)BIND_FONTS_UNASKED);
 
-	/* A document, and a host that keeps its faces. */
+	/* A document and a face's number. */
 	node = bind_node_of(js_argument(args, count, 0));
-	if (node == NULL || node->type != DOM_DOCUMENT || window->host.fonts_state == NULL)
+	if (node == NULL || node->type != DOM_DOCUMENT)
 		return 0;
 	status = vm_to_number(realm, js_argument(args, count, 1), &id);
 	if (status != 0)
 		return status;
 
-	/* Only a number a face can have. */
-	if (id >= 1.0 && id <= 4294967295.0) {
+	/* A window with no host keeps no faces: none of the document is on its way. */
+	if (window->host.fonts_state == NULL) {
+		if (id == 0.0)
+			*result = vm_value_number((double)BIND_FONTS_IN);
+		return 0;
+	}
+
+	/* Only a number a face can have, or 0 for every face. */
+	if (id >= 0.0 && id <= 4294967295.0) {
 		state = window->host.fonts_state(window->host.context, (struct dom_document *)node, (uint32_t)id);
 		*result = vm_value_number((double)state);
 	}
 
 	/* Succeeded: where the face is. */
+	return 0;
+}
+
+/*
+ * fontsWatch(document, started): keeps the function the document's set is
+ * told with when a face of it begins to be fetched (started left out: keeps
+ * the one it has), and gives how many faces of the document's sheets failed.
+ */
+static int
+prelude_fonts_watch(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	struct dom_node *node;
+	struct dom_document *document;
+	vm_value started;
+	int failed;
+
+	UNUSED_PARAMETER(this_value);
+	window = bind_window_of(realm);
+	*result = vm_value_number(0.0);
+
+	/* A document, and a host that keeps its faces. */
+	node = bind_node_of(js_argument(args, count, 0));
+	if (node == NULL || node->type != DOM_DOCUMENT || window->host.fonts_watch == NULL)
+		return 0;
+	document = (struct dom_document *)node;
+
+	/* The function to tell, kept by the document (its trace marks it) and gone with it. */
+	started = js_argument(args, count, 1);
+	if (vm_value_is_callable(started))
+		document->font_started = vm_value_as_cell(started);
+
+	/* The host watches the fetches from now on. */
+	failed = window->host.fonts_watch(window->host.context, document);
+	*result = vm_value_number((double)failed);
+
+	/* Succeeded: the set is watched. */
 	return 0;
 }
 
@@ -11056,6 +11106,10 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "fontsState", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "fontsWatch", 2, prelude_fonts_watch, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "fontsWatch", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "ruleInfo", 2, prelude_rule_info, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "ruleInfo", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -11331,6 +11385,8 @@ bind_install_prelude(
 		status = bind_mse_natives(realm, natives);
 	if (status == 0)
 		status = bind_canvas_natives(realm, natives);
+	if (status == 0)
+		status = bind_image_bitmap_natives(realm, natives);
 	if (status == 0)
 		status = bind_webauthn_natives(realm, natives);
 	if (status == 0)

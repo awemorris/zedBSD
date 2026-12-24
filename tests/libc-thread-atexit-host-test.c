@@ -21,6 +21,7 @@
 #include <errno.h>
 #include <pthread.h>
 #include <semaphore.h>
+#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -38,9 +39,10 @@
 /* How many times the end of a thread looks at its keys, as in the library. */
 #define DESTRUCTOR_ITERATIONS	4U
 
-/* The system calls the included functions make, and what they ask of the second. */
+/* The system calls the included functions make, and what they ask of the cancellation. */
 #define KERN_SYS_thread_exit		1
 #define KERN_SYS_thread_cancel		2
+#define KERN_SYS_sigprocmask		3
 #define KERN_THREAD_CANCEL_CLEAR	2U
 
 /* The most holds one case takes. */
@@ -64,8 +66,9 @@ struct pthread_tcb {
 	const void *keys[KEY_MAX];
 	struct __pthread_cleanup *cleanup;
 	struct cxa_thread_entry *thread_objects;
-	unsigned detached;
 	int cancel_state;
+	unsigned detached;
+	unsigned ended;
 };
 
 /*
@@ -75,8 +78,8 @@ static struct pthread_tcb *self_tcb(void);
 static void ensure_main(void);
 static void word_lock(volatile uint32_t *word);
 static void word_unlock(volatile uint32_t *word);
-static void detached_enqueue(struct pthread_tcb *tcb);
 static void test_heap_thread_exit(void);
+static void usync_wake_word(volatile uint32_t *address, unsigned count);
 static intptr_t test_syscall(int number, uintptr_t value);
 static intptr_t test_cancel(int number, uintptr_t request);
 static void *test_malloc(size_t size);
@@ -85,6 +88,7 @@ static void test_end(int status) __attribute__((__noreturn__));
 void __libc_run_exit_handlers(void);
 void __libc_run_quick_exit_handlers(void);
 void __pthread_run_thread_objects(void) __attribute__((weak));
+static int leave_program(void);
 
 /* The host's C library has names of its own for these. */
 #define pthread_key_create		zed_key_create
@@ -97,6 +101,7 @@ void __pthread_run_thread_objects(void) __attribute__((weak));
 #define quick_exit			zed_quick_exit
 #define __cxa_thread_atexit_impl	zed_thread_atexit_impl
 #define __cxa_thread_atexit		zed_thread_atexit
+#define sigset_t			uint64_t
 
 int zed_key_create(pthread_key_t *key, void (*destructor)(void *));
 int zed_key_delete(pthread_key_t key);
@@ -115,6 +120,12 @@ static volatile uint32_t key_lock;
 
 /* Whether the process has cancelled a thread, as in the library. */
 static volatile uint32_t cancel_requested;
+
+/* How many threads of the program have not ended, as in the library. */
+static volatile uint32_t __libc_program_threads = 1U;
+
+/* What the thread that joins detached threads waits for; no case detaches one. */
+static volatile uint32_t detached_generation;
 
 #if defined(KERN_DYNAMIC_LIBC)
 static void *test_object_hold(const void *address);
@@ -140,7 +151,7 @@ static void static_process_fini(void);
 #define _exit(status)				test_end(status)
 #define _Exit(status)				test_end(status)
 #define __libc_heap_thread_exit()		test_heap_thread_exit()
-#define __syscall6(number, a, b, c, d, e, f)	test_syscall(number, a)
+#define __syscall6(number, a, b, c, d, e, f)	((void)(b), (void)(c), test_syscall(number, a))
 #define call(number, a, b, c, d, e, f)		test_cancel(number, b)
 #include SECTION_INC
 #undef malloc
@@ -149,6 +160,7 @@ static void static_process_fini(void);
 #undef _Exit
 #undef pthread_exit
 #undef exit
+#undef sigset_t
 
 /* What the running case has been asked to do, words separated by a space. */
 static char record[512];
@@ -165,6 +177,9 @@ static _Thread_local int cancel_waits;
 
 /* Posted when the main thread has ended before another, which waits for it. */
 static sem_t main_left;
+
+/* Posted when a thread of the library serves it. */
+static sem_t library_serves;
 
 /* Whether a thread waits for that. */
 static int thread_stays;
@@ -279,13 +294,14 @@ word_unlock(
 	*word = 0U;
 }
 
-/* No thread of a case is detached. */
+/* Wakes nobody. */
 static void
-detached_enqueue(
-	struct pthread_tcb *tcb)
+usync_wake_word(
+	volatile uint32_t *address,
+	unsigned count)
 {
-	(void)tcb;
-	note("detached");
+	(void)address;
+	(void)count;
 }
 
 /* Gives back nothing. */
@@ -301,6 +317,11 @@ test_syscall(
 	int number,
 	uintptr_t value)
 {
+	/* No case has a signal. */
+	if (number == KERN_SYS_sigprocmask)
+		return 0;
+
+	/* Ends the thread. */
 	check(number == KERN_SYS_thread_exit, "the call that ends a thread");
 	if (own_tcb == &main_tcb) {
 		note("left");
@@ -577,6 +598,7 @@ run_thread(
 	void *value;
 	int error;
 
+	(void)__atomic_add_fetch(&__libc_program_threads, 1U, __ATOMIC_ACQ_REL);
 	error = pthread_create(&thread, NULL, thread_start, *(void **)&body);
 	if (error != 0) {
 		printf("FAIL: cannot start a thread\n");
@@ -585,6 +607,20 @@ run_thread(
 	value = &thread;
 	pthread_join(thread, &value);
 	check(value == NULL, "the value a thread ends with");
+}
+
+/* Starts a part of a case in a thread that stays when the main thread has ended. */
+static void
+start_staying(
+	void (*body)(void))
+{
+	pthread_t thread;
+	int error;
+
+	thread_stays = 1;
+	(void)__atomic_add_fetch(&__libc_program_threads, 1U, __ATOMIC_ACQ_REL);
+	error = pthread_create(&thread, NULL, thread_start, *(void **)&body);
+	check(error == 0, "a thread");
 }
 
 /* Registers two objects, and marks in the record where the thread stops registering. */
@@ -685,9 +721,9 @@ register_and_cancel(
 	cancel_self();
 }
 
-/* Stays until the main thread has ended, and ends the process with an object. */
+/* Waits until the main thread has ended. */
 static void
-exit_after_main(
+wait_main(
 	void)
 {
 	int result;
@@ -695,8 +731,64 @@ exit_after_main(
 	do {
 		result = sem_wait(&main_left);
 	} while (result != 0);
+}
+
+/* Stays until the main thread has ended, and ends the process with an object. */
+static void
+exit_after_main(
+	void)
+{
+	wait_main();
 	add(destroy, "3");
 	zed_exit(6);
+}
+
+/* Stays until the main thread has ended, and then ends itself with an object. */
+static void
+end_after_main(
+	void)
+{
+	wait_main();
+	add(destroy, "3");
+}
+
+/* A thread of the library that serves until the process ends. */
+static void
+serve(
+	void)
+{
+	check(leave_program() == 0, "another thread is left");
+	sem_post(&library_serves);
+	for (;;)
+		pause();
+}
+
+/* A thread of the library that starts to serve once the main thread has ended. */
+static void
+serve_after_main(
+	void)
+{
+	wait_main();
+	if (leave_program())
+		zed_exit(0);
+	note("serves");
+}
+
+/* An exit handler that runs a thread to its end. */
+static void
+handler_thread(
+	void)
+{
+	run_thread(register_one);
+	note("handled");
+}
+
+/* An exit handler that ends its thread. */
+static void
+handler_leaves(
+	void)
+{
+	zed_pthread_exit(NULL);
 }
 
 /* Ends the process from a thread that has an object. */
@@ -921,21 +1013,82 @@ static void
 case_main_thread_ends(
 	void)
 {
-	pthread_t thread;
-	void (*body)(void);
-	int error;
-
 	/* Another thread stays, and ends the process once the main thread has gone. */
-	sem_init(&main_left, 0, 0);
-	thread_stays = 1;
-	body = exit_after_main;
-	error = pthread_create(&thread, NULL, thread_start, *(void **)&body);
-	check(error == 0, "a thread");
+	start_staying(exit_after_main);
 
 	/* The main thread ends first. */
 	register_two();
 	wanted_at_end = pick("hold hold | d2 drop2 d1 drop1 left hold d3 drop3 handlers fini flush end6",
 	    "| d2 d1 left d3 handlers fini flush end6");
+	zed_pthread_exit(NULL);
+}
+
+/* The end of the only thread is an exit(0), whatever its value. */
+static void
+case_only_thread_ends(
+	void)
+{
+	add_key(key_destroy, "1");
+	register_two();
+	wanted_at_end = pick("hold hold | d2 drop2 d1 drop1 k1 handlers fini flush end0", "| d2 d1 k1 handlers fini flush end0");
+	zed_pthread_exit((void *)(uintptr_t)77U);
+}
+
+/* So is the end of the last of two. */
+static void
+case_last_thread_ends(
+	void)
+{
+	start_staying(end_after_main);
+	register_two();
+	wanted_at_end = pick("hold hold | d2 drop2 d1 drop1 left hold d3 drop3 handlers fini flush end0",
+	    "| d2 d1 left d3 handlers fini flush end0");
+	zed_pthread_exit(NULL);
+}
+
+/* A thread that serves the library does not count. */
+static void
+case_library_thread(
+	void)
+{
+	int result;
+
+	start_staying(serve);
+	do {
+		result = sem_wait(&library_serves);
+	} while (result != 0);
+	wanted_at_end = "handlers fini flush end0";
+	zed_pthread_exit(NULL);
+}
+
+/* One that starts to serve after the program's last thread has ended ends the process. */
+static void
+case_late_library_thread(
+	void)
+{
+	ensure_main();
+	start_staying(serve_after_main);
+	wanted_at_end = "left handlers fini flush end0";
+	zed_pthread_exit(NULL);
+}
+
+/* A thread of an exit handler is not the last one. */
+static void
+case_thread_in_handler(
+	void)
+{
+	exit_handler = handler_thread;
+	wanted_at_end = pick("handlers hold d1 drop1 handled fini flush end0", "handlers d1 handled fini flush end0");
+	zed_pthread_exit(NULL);
+}
+
+/* An exit handler that ends the last thread goes on with the rest. */
+static void
+case_pthread_exit_in_handler(
+	void)
+{
+	exit_handler = handler_leaves;
+	wanted_at_end = "handlers handlers fini flush end0";
 	zed_pthread_exit(NULL);
 }
 
@@ -1016,11 +1169,21 @@ main(
 		{ "a cancellation at exit()", case_cancel_at_exit },
 		{ "a cancellation at exit() without objects", case_cancel_at_exit_without_objects },
 		{ "pthread_exit() of the main thread", case_main_thread_ends },
+		{ "the end of the only thread", case_only_thread_ends },
+		{ "the end of the last thread", case_last_thread_ends },
+		{ "a thread of the library", case_library_thread },
+		{ "a thread of the library that starts late", case_late_library_thread },
+		{ "a thread in an exit handler", case_thread_in_handler },
+		{ "pthread_exit() in an exit handler", case_pthread_exit_in_handler },
 		{ "quick_exit()", case_quick_exit },
 	};
 	size_t i;
 	int passed;
 	int failed;
+
+	/* Every case has the semaphores as they are here. */
+	sem_init(&main_left, 0, 0);
+	sem_init(&library_serves, 0, 0);
 
 	/* Runs every case, whatever became of the ones before. */
 	failed = 0;

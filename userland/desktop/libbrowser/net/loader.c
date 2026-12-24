@@ -805,6 +805,22 @@ net_request_response(
 	return &request->response;
 }
 
+/*
+ * Moves a request's response body out, so a large one that goes on to
+ * another owner is not copied.  Valid only in the request's callback: the
+ * network thread's last reads of the body (the record of it, the cache's
+ * copy) are done before the callback.
+ */
+void
+net_request_take_body(
+	struct net_request *request,
+	struct wb_buffer *body)
+{
+	/* The caller has the bytes, and the response an empty body. */
+	*body = request->response.body;
+	wb_buffer_init(&request->response.body);
+}
+
 /* Tells why a request failed over TLS ("" when it did not), valid in its callback. */
 const char *
 net_request_reason(

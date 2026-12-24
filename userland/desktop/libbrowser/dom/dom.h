@@ -890,6 +890,8 @@ struct dom_document {
 	/* Initial FontFaceSet.ready and its SameObject wrapper survive GC with this Document. */
 	struct vm_object *font_set;
 	struct vm_cell *font_ready;
+	/* The function the set is told with when a face of the document begins to be fetched (NULL: the set was not asked for). */
+	struct vm_cell *font_started;
 	int fonts_settled;
 	/* A frame's document the page laid out at least once (its fonts.ready waits for that layout). */
 	int fonts_laid_out;
@@ -967,6 +969,11 @@ struct dom_document {
 	 * painting; it does not wait for anything.
 	 */
 	int (*pdf_paint)(const struct dom_document *document, struct paint_list *list, const struct paint_box *box);
+	/*
+	 * Takes a fragment of the document's URL (with or without '#') as a place in the PDF: 1 when it names one, and
+	 * then no element is looked for; 0 otherwise (NULL: the document shows no PDF).
+	 */
+	int (*pdf_fragment)(struct dom_document *document, const char *fragment, size_t length);
 	/*
 	 * The canvas that stands for all the pages of that document, and its natural size in layout units before the
 	 * zoom, which the layout reads in place of the canvas's attributes (they cannot hold a size this large).  It is

@@ -486,7 +486,11 @@ sigev_worker(
 	(void)sigev_syscall(KERN_SYS_sigprocmask, SIG_UNBLOCK,
 			    (uintptr_t)&signal_set, 0, 0);
 
-	/* Serves the sources until the process ends. */
+	/*
+	 * Serves the sources until the process ends.  The worker counts as a thread
+	 * of the program, so a notification still comes after the other threads have
+	 * ended.
+	 */
 	for (;;) {
 		observed = __atomic_load_n(&sigev_wake_generation,
 					   __ATOMIC_ACQUIRE);
