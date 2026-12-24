@@ -14,7 +14,8 @@
  * engine splits it into segments; Space and the arrows then move among the
  * candidates and the segments, Shift with the arrows makes the segment in
  * focus longer or shorter, Enter commits, Escape goes back to the kana,
- * and F6 to F10 give the forms.  A letter typed with shift starts a word
+ * and F6 to F10 give the forms, the first two also Ctrl+U (hiragana) and
+ * Ctrl+I (katakana) while something is composed.  A letter typed with shift starts a word
  * in letters.  This file binds keys to the operations of ja-engine.c and
  * nothing else, so that another way of converting replaces it alone.
  */
@@ -43,7 +44,19 @@ ja_keys_handle(
 
 	composing = ja_core_composing(core);
 
-	/* A shortcut commits what is composed and goes on to the application. */
+	/* Ctrl+U gives what is composed in hiragana, as F6 does. */
+	if (composing && key->modifiers == IME_MOD_CTRL && key->character == 'u') {
+		ja_core_apply_form(core, JA_FORM_HIRAGANA);
+		return;
+	}
+
+	/* Ctrl+I gives it in katakana, as F7 does. */
+	if (composing && key->modifiers == IME_MOD_CTRL && key->character == 'i') {
+		ja_core_apply_form(core, JA_FORM_KATAKANA);
+		return;
+	}
+
+	/* Any other shortcut commits what is composed and goes on to the application. */
 	if ((key->modifiers & (IME_MOD_CTRL | IME_MOD_ALT | IME_MOD_SUPER)) != 0U) {
 		if (composing)
 			ja_core_commit(core, out);
