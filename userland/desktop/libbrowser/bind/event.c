@@ -491,6 +491,7 @@ bind_event_create(
 	state->view = VM_VALUE_NULL;
 	state->submitter = VM_VALUE_NULL;
 	state->related = VM_VALUE_NULL;
+	state->target_range = NULL;
 	for (slot = 0; slot < BIND_EVENT_SURFACE_SLOTS; slot++)
 		state->surface_value[slot] = VM_VALUE_UNDEFINED;
 	state->path = NULL;
@@ -2067,6 +2068,7 @@ event_trace(
 	vm_heap_visit_value(heap, &event->ports);
 	vm_heap_visit_value(heap, &event->target_override);
 	vm_heap_visit_value(heap, &event->related);
+	vm_heap_visit(heap, &event->target_range);
 	for (slot = 0; slot < BIND_EVENT_SURFACE_SLOTS; slot++)
 		vm_heap_visit_value(heap, &event->surface_value[slot]);
 	VM_HEAP_VISIT_FIELD(heap, event->path);

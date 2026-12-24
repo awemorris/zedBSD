@@ -3768,6 +3768,29 @@ css_parse_color(
 	return 0;
 }
 
+/*
+ * Parses the value of the filter property into the parse's arena: none, or
+ * a list of filter functions (values_filters()).  Returns 0, EINVAL for
+ * another value, or ENOMEM.
+ */
+int
+css_parse_filters(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	int error;
+
+	/* The same grammar the property takes. */
+	error = values_filters(parse, tokens, count, value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the functions are in the value. */
+	return 0;
+}
+
 /* Appends ASCII text to a unit buffer. */
 static int
 filter_append(
