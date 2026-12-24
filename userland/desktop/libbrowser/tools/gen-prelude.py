@@ -44,7 +44,7 @@ PARTS = [
     "cssom", "focus", "iterables", "view-transitions", "import", "animation", "fonts", "range-rects",
     "caret", "selection", "dom-parser", "html-unsafe", "iframe", "image-decode", "storage-access", "frames", "popover", "document-misc", "xpath", "inner-text", "selection-modify",
     "selection-pointer",
-    "editing", "canvas",
+    "editing", "editing-blocks", "canvas",
     "dialog", "fullscreen", "clipboard", "streams", "media", "mse", "webauthn", "tail",
 ]
 

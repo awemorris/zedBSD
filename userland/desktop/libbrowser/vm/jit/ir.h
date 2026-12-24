@@ -141,13 +141,15 @@ enum vm_jit_ir_op {
 	VM_JIT_IR_RETURN,
 	VM_JIT_IR_THROWS,
 	VM_JIT_IR_LEAVE,	/* an instruction that always throws */
-	VM_JIT_IR_EXITS,	/* leaves to the baseline code at its state (a later pass makes it) */
+	VM_JIT_IR_EXITS,	/* leaves to the baseline code at its state (no pass makes it yet) */
 
 	/*
 	 * The typed operations (typed.h, which says what each does), in the
-	 * order of typed.c's table: a later pass makes them of the
-	 * instructions' nodes.  Their marks come from the nodes' table, not
-	 * from an opcode's row; they read and write no memory.
+	 * order of typed.c's table.  A specialized graph has them in the place
+	 * of an instruction's node: ir-type.c makes them while the graph is
+	 * built.  The boxes are never nodes: the writes into the frame call
+	 * their functions.  Their marks come from the nodes' table, not from an
+	 * opcode's row; they read and write no memory.
 	 */
 	VM_JIT_IR_CHECK_INT32,
 	VM_JIT_IR_CHECK_NUMBER,
@@ -226,6 +228,7 @@ enum vm_jit_ir_rule {
 	VM_JIT_IR_RULE_FRAME,		/* a state does not agree with a register */
 	VM_JIT_IR_RULE_PATH,		/* an edge does not lead where the instructions go */
 	VM_JIT_IR_RULE_CHECKS,		/* a check of a value's kind was taken out though nothing made it needless */
+	VM_JIT_IR_RULE_HELD,		/* a typed value used past its block is at the end of every block before the use */
 	VM_JIT_IR_RULE_COUNT
 };
 
@@ -442,6 +445,36 @@ vm_jit_ir_set_has(
 
 	/* Not in it. */
 	return 0;
+}
+
+/* The value a block ends with in a register, NONE when the register is not in the block's list. */
+static inline uint32_t
+vm_jit_ir_out_value(
+	const struct vm_jit_ir *graph,
+	uint32_t block,
+	uint32_t reg)
+{
+	const struct vm_jit_ir_entry *entry;
+	uint32_t low;
+	uint32_t high;
+	uint32_t middle;
+
+	/* The list is in rising order of the registers: a binary search. */
+	low = graph->blocks[block].outs;
+	high = low + graph->blocks[block].out_count;
+	while (low < high) {
+		middle = low + (high - low) / 2U;
+		entry = &graph->entries[middle];
+		if (entry->reg == reg)
+			return entry->value;
+		if (entry->reg < reg)
+			low = middle + 1U;
+		else
+			high = middle;
+	}
+
+	/* Not alive there. */
+	return VM_JIT_IR_NONE;
 }
 
 /* The opcodes' table (ir-ops.c): one row for each, in the order of enum vm_opcode. */

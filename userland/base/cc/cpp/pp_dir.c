@@ -387,14 +387,19 @@ static const char *const pp_big_endian_predefines[] = {
 
 /*
  * The predefined macros of x86_64 only: the CPU's marks and the type of wchar_t.
+ *
+ * The scalar floating point is computed with SSE and SSE2, so the two _MATH
+ * macros are defined.  __SSE__ and __SSE2__ would promise the intrinsics of
+ * <xmmintrin.h> and <emmintrin.h>, which this cc does not have, so they are
+ * not defined.
  */
 static const char *const pp_x86_64_predefines[] = {
 	"__x86_64__=1",
 	"__x86_64=1",
 	"__amd64__=1",
 	"__amd64=1",
-	"__SSE__=1",
-	"__SSE2__=1",
+	"__SSE_MATH__=1",
+	"__SSE2_MATH__=1",
 	"__WCHAR_TYPE__=int",
 	"__WCHAR_MAX__=2147483647",
 	"__WCHAR_MIN__=(-2147483647-1)",
