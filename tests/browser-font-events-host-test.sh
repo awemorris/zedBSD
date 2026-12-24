@@ -131,9 +131,10 @@ PAGES = {
     # A set that only listens hears of the fonts a layout asks for, without the page reading ready, status or load().
     "listens": ("LISTEN(); " + END, CYCLE + ["end 950 loaded"], "held.ttf?b"),
     "listens-ready": ("LISTEN(); READY(); " + END, CYCLE + ["ready 950 loaded", "end 950 loaded"], "held.ttf?b"),
-    "style-after-load": ("LISTEN(); " + later(LATE) + END, CYCLE + ["end 950 loaded"]),
+    # The font the page starts with is told of first, then the one the script brings in.
+    "style-after-load": ("LISTEN(); " + later(LATE) + END, CYCLE + CYCLE + ["end 950 loaded"]),
     "used-added": ("LISTEN(); " + later(ADD % "held.ttf") + END,
-                   ["loading [] loading", "loadingdone [G:loaded] loaded", "end 950 loaded"]),
+                   CYCLE + ["loading [] loading", "loadingdone [G:loaded] loaded", "end 950 loaded"]),
     # A face of a sheet that no source gives is an error of the set, though the event lists no face.
     "first-missing": ("LISTEN(); document.fonts.ready.then(function () { L('ready ' + document.fonts.status); }); "
                       "setTimeout(function () { L('end ' + document.fonts.status); }, 2000);",
