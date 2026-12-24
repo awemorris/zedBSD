@@ -214,54 +214,38 @@ caret_advance(
 	size_t count)
 {
 	struct text_glyph glyph;
-	struct text_cluster cluster;
-	uint32_t code_point;
-	uint32_t ligature;
+	struct text_shape_walk walk;
+	struct text_shaped shaped;
 	layout_unit pen;
 	layout_unit letter;
 	layout_unit word;
-	size_t position;
-	size_t used;
-	size_t ligature_end;
-	size_t ligature_units;
-	int inside;
+	int more;
 
 	letter = layout_letter_spacing(fragment->box->style);
 	word = layout_word_spacing(fragment->box->style);
-	memset(&cluster, 0, sizeof(cluster));
 	pen = 0;
-	position = 0;
-	ligature_end = 0;
 	if (count > fragment->length)
 		count = fragment->length;
-	while (position < count) {
-		used = wb_utf16_decode(fragment->text + position, fragment->length - position, &code_point);
 
+	/* Adds up the glyphs that start before the count (a ligature is one glyph, at its first unit). */
+	text_shape_begin(&walk, tree->text, &fragment->font, fragment->text, fragment->length, 0, fragment->length, 0);
+	for (more = text_shape_next(&walk, &shaped);
+	     more > 0 && shaped.offset < count;
+	     more = text_shape_next(&walk, &shaped)) {
 		/* Each cluster begun before the count is followed by the letter-spacing (a ligature is one cluster). */
-		inside = position < ligature_end;
-		if (letter != 0 && !text_cluster_add(&cluster, code_point) && !inside)
+		if (letter != 0 && shaped.starts)
 			pen += letter;
-
-		/* A ligature's glyph is its first character's; the others it covers take no room. */
-		if (!inside && code_point != 0x09U &&
-		    text_ligature(tree->text, &fragment->font, fragment->text, fragment->length, position, &ligature, &ligature_units)) {
-			ligature_end = position + ligature_units;
-			code_point = ligature;
-		}
-		position += used;
-		if (inside)
-			continue;
-		if (code_point == 0x09U) {
+		if (shaped.code_point == 0x09U) {
 			/* A preserved tab is a fragment of its own, as wide as the line made it. */
-			if (fragment->length == used)
+			if (fragment->length == shaped.units)
 				pen = fragment->width;
 			else if (text_glyph(tree->text, &fragment->font, 0x20U, 0, &glyph) == 0)
 				pen += (layout_unit)glyph.advance_units * 8;
 			continue;
 		}
-		if (text_glyph(tree->text, &fragment->font, code_point, 0, &glyph) == 0)
+		if (text_glyph(tree->text, &fragment->font, shaped.code_point, 0, &glyph) == 0)
 			pen += (layout_unit)glyph.advance_units;
-		if (layout_word_separator(code_point))
+		if (layout_word_separator(shaped.code_point))
 			pen += word;
 	}
 	return pen;
@@ -894,18 +878,14 @@ caret_pick_text(
 	size_t *offset)
 {
 	struct text_glyph glyph;
-	struct text_cluster cluster;
-	uint32_t code_point;
-	uint32_t ligature;
+	struct text_shape_walk walk;
+	struct text_shaped shaped;
 	layout_unit pen;
 	layout_unit advance;
 	layout_unit letter;
 	layout_unit word;
 	size_t position;
-	size_t used;
-	size_t ligature_end;
-	size_t ligature_units;
-	int inside;
+	int more;
 
 	*node = fragment->box->node;
 
@@ -925,37 +905,33 @@ caret_pick_text(
 	/* The boundary before the first unit whose middle the point has not passed (a cluster's first unit holds the letter-spacing after it). */
 	letter = layout_letter_spacing(fragment->box->style);
 	word = layout_word_spacing(fragment->box->style);
-	memset(&cluster, 0, sizeof(cluster));
 	pen = 0;
 	position = 0;
-	ligature_end = 0;
-	while (position < fragment->length) {
-		used = wb_utf16_decode(fragment->text + position, fragment->length - position, &code_point);
+	text_shape_begin(&walk, tree->text, &fragment->font, fragment->text, fragment->length, 0, fragment->length, 0);
+	for (more = text_shape_next(&walk, &shaped);
+	     more > 0;
+	     more = text_shape_next(&walk, &shaped)) {
+		/* The glyph's room (the characters a ligature covers take none: its glyph is at its first). */
+		position = shaped.offset;
 		advance = 0;
-		inside = position < ligature_end;
-		if (letter != 0 && !text_cluster_add(&cluster, code_point) && !inside)
+		if (letter != 0 && shaped.starts)
 			advance = letter;
-		if (!inside && code_point != 0x09U &&
-		    text_ligature(tree->text, &fragment->font, fragment->text, fragment->length, position, &ligature, &ligature_units)) {
-			ligature_end = position + ligature_units;
-			code_point = ligature;
-		}
-		if (inside) {
-			/* A character a ligature covers takes no room: the ligature's glyph is at its first. */
-		} else if (code_point == 0x09U) {
-			if (fragment->length == used)
+		if (shaped.code_point == 0x09U) {
+			if (fragment->length == shaped.units)
 				advance = fragment->width;
 			else if (text_glyph(tree->text, &fragment->font, 0x20U, 0, &glyph) == 0)
 				advance += (layout_unit)glyph.advance_units * 8;
-		} else if (text_glyph(tree->text, &fragment->font, code_point, 0, &glyph) == 0) {
+		} else if (text_glyph(tree->text, &fragment->font, shaped.code_point, 0, &glyph) == 0) {
 			advance += (layout_unit)glyph.advance_units;
 		}
-		if (!inside && layout_word_separator(code_point))
+		if (layout_word_separator(shaped.code_point))
 			advance += word;
-		if (!inside && x - fragment->x < pen + advance / 2)
+
+		/* The point before the glyph's middle stands before it. */
+		if (x - fragment->x < pen + advance / 2)
 			break;
 		pen += advance;
-		position += used;
+		position += shaped.units;
 	}
 
 	/* Maps the unit in the fragment's text to the node's data: where the text was collapsed, to the start or end of the run. */
