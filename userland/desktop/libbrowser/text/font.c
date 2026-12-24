@@ -2365,16 +2365,17 @@ font_bytes_count(
  * (Arabic, Hebrew, Thai, Hangul), else (for Japanese text) the Japanese
  * fallback face, else the fallback face, else the monospaced face, else (for
  * other text) the Japanese fallback face (it has the phonetic letters and
- * many signs the others lack), else (with color, for a pictograph) the
- * colour emoji face, else the face of signs or of another script that has
- * it, the last that may have it (not for a space).  A member
+ * many signs the others lack), else the face of signs or of another script
+ * that has it (not for a space), else (with color, for a pictograph) the
+ * colour emoji face, the last that may have it: a pictograph whose default is
+ * the text form keeps that form while any face has it.  A member
  * that is not open yet is made wanted, and the code point is drawn from the
  * next face until it is (*waiting is that member's number plus one, 0 when
  * none waits).  A default ignorable code point is the font's own space
- * (font_measure takes its width away).  A pictograph no face has is taken
- * from the colour emoji face last.  A code point of TEXT_GLYPH_EMOJI's range
- * is the emoji face's glyph by its number, and one of TEXT_GLYPH_PLAIN's is
- * the character looked for with the emoji face not preferred.
+ * (font_measure takes its width away).  A code point of TEXT_GLYPH_EMOJI's
+ * range is the emoji face's glyph by its number, and one of
+ * TEXT_GLYPH_PLAIN's is the character looked for with the emoji face not
+ * preferred.
  */
 static unsigned
 font_find(
@@ -2543,6 +2544,10 @@ font_find(
 		}
 	}
 
+	/* A sign or a letter no face above has takes the one font that has it; a space keeps the font's own (below). */
+	if (index == 0 && font_space_of(code_point) == NULL)
+		index = font_script_find(system, truetype_script_last(code_point), code_point, face_index);
+
 	/* A pictograph no face has, though its default is the text form, is the emoji face's when it has it. */
 	if (index == 0 && color) {
 		pictographic = text_grapheme_pictographic(code_point);
@@ -2552,10 +2557,6 @@ font_find(
 				*face_index = TEXT_FACE_EMOJI;
 		}
 	}
-
-	/* A sign or a letter no face above has takes the one font that has it; a space keeps the font's own (below). */
-	if (index == 0 && font_space_of(code_point) == NULL)
-		index = font_script_find(system, truetype_script_last(code_point), code_point, face_index);
 
 	/* A space no face has is the font's own space (font_measure gives it its width). */
 	if (index == 0 && font_space_of(code_point) != NULL) {

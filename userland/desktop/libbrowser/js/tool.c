@@ -58,6 +58,7 @@ static int tool_hook_fail_promote(struct vm_realm *realm, vm_value this_value, c
 static int tool_hook_jit_selftest(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_jit_detail(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int tool_hook_jit_mode(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int tool_import(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 
 /*
  * Runs a JavaScript file, or writes its syntax tree or its code, as the
@@ -425,12 +426,14 @@ tool_define_hook(
  * has the heap make them, in a pool of so many blocks.  The
  * tests of the just-in-time compilers' code memory use jitselftest(mode),
  * which runs a mode of its self-test, jitdetail(), what that mode counted,
- * and jitmode(), the compilers' mode in effect.
+ * and jitmode(), the compilers' mode in effect.  It also sets what import()
+ * calls.
  */
 static int
 tool_define_hooks(
 	struct vm_realm *realm)
 {
+	struct vm_function *loader;
 	int error;
 
 	/* Each hook is a global function. */
@@ -459,7 +462,64 @@ tool_define_hooks(
 		error = tool_define_hook(realm, "jitdetail", 0, tool_hook_jit_detail);
 	if (error == 0)
 		error = tool_define_hook(realm, "jitmode", 0, tool_hook_jit_mode);
-	return error;
+	if (error != 0)
+		return error;
+
+	/* The loader import() calls, which no name reaches. */
+	loader = vm_function_create_native(realm, "import", 1, tool_import);
+	if (loader == NULL)
+		return ENOMEM;
+	realm->import_loader = vm_value_cell(loader);
+
+	/* Succeeded: the scripts have the hooks, and import() its loader. */
+	return 0;
+}
+
+/*
+ * The loader of import(specifier): a script run by the tool has no modules
+ * to load, so the promise it gives is rejected, with what converting the
+ * specifier to a string throws or with a TypeError.
+ */
+static int
+tool_import(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct vm_string *text;
+	vm_value specifier;
+	vm_value promise;
+	vm_value reason;
+	int status;
+
+	UNUSED_PARAMETER(this_value);
+
+	/* The promise of the module. */
+	*result = VM_VALUE_UNDEFINED;
+	status = vm_promise_create(realm, NULL, &promise);
+	if (status != 0)
+		return status;
+
+	/* The specifier as a string, which may run the script's code; then no module has that name. */
+	specifier = js_argument(args, count, 0);
+	status = vm_to_string(realm, specifier, &text);
+	if (status == 0)
+		status = vm_throw_error(realm, VM_ERROR_TYPE, "Failed to fetch dynamically imported module");
+	if (status != VM_THROWN)
+		return status;
+
+	/* What was thrown is the promise's reason, not the call's. */
+	reason = realm->exception;
+	realm->exception = VM_VALUE_UNDEFINED;
+	status = vm_promise_reject(realm, promise, reason);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the rejected promise. */
+	*result = promise;
+	return 0;
 }
 
 /*
