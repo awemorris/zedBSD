@@ -151,6 +151,7 @@ _Static_assert(NVME_IO_MAX_SLOTS <= 64U, "the free-slot hint is one 64-bit word"
 #if NVME_IO_PIPELINE_DEPTH < 1 || NVME_IO_PIPELINE_DEPTH > 16
 #error NVME_IO_PIPELINE_DEPTH must be between 1 and 16
 #endif
+#define NVME_PCI_VENDOR 0x00U
 #define NVME_PCI_COMMAND 0x04U
 #define NVME_PCI_COMMAND_ENABLE 0x0007U
 #define NVME_PCI_COMMAND_MEMORY 0x0002U
@@ -162,6 +163,19 @@ _Static_assert(NVME_IO_MAX_SLOTS <= 64U, "the free-slot hint is one 64-bit word"
 #define NVME_PCI_MSIX_ENABLE 0x8000U
 #define NVME_PCI_MSIX_FUNCTION_MASK 0x4000U
 #define NVME_PCI_COMMAND_INTX_DISABLE 0x0400U
+#define NVME_PCI_EXPRESS_CAPABILITY 0x10U
+#define NVME_PCI_DEVICE_STATUS 0x0aU
+#define NVME_PCI_TRANSACTIONS_PENDING 0x0020U
+
+/*
+ * The bounds of nvme_dma_settle(): the least time the bus master stays off
+ * before an access of the controller counts as over, the most time the
+ * driver waits for the function to stop having requests of its own, and the
+ * most passes it makes over a clock that stands still.
+ */
+#define NVME_DMA_SETTLE_MS 100U
+#define NVME_DMA_SETTLE_LIMIT_MS 5000U
+#define NVME_DMA_SETTLE_SPINS 1000000U
 
 /*
  * Controller enable happens during platform discovery, before the platform
@@ -655,6 +669,7 @@ static uint64_t nvme_timeout_ticks(unsigned milliseconds);
 static int nvme_wait_ready(struct nvme_controller *controller, int expected_ready);
 static int nvme_wait_shutdown_complete(struct nvme_controller *controller);
 static int nvme_bus_master_disable(struct nvme_controller *controller);
+static int nvme_dma_settle(struct nvme_controller *controller);
 static int nvme_pci_quiesce(struct nvme_controller *controller);
 static int nvme_message_irq_mask(struct nvme_controller *controller);
 static int nvme_message_irq_save_and_mask(struct nvme_controller *controller);
@@ -2834,6 +2849,108 @@ nvme_bus_master_disable(
 
 	/* Returns the computed result. */
 	return (command & NVME_PCI_COMMAND_MASTER) == 0U ? 0 : EIO;
+}
+
+/*
+ * Waits until no access the controller started can still be on the way,
+ * after its bus master bit was cleared because it did not leave its ready
+ * state.  Called without command_lock.
+ *
+ * The PCI Express Base Specification 4.0 gives these facts: a function whose
+ * bus master bit is clear issues no new memory request (7.5.1.1.3); the
+ * completion of a configuration read does not pass a posted write of the same
+ * traffic class sent before it (2.4.1), but it may pass a read request
+ * (2.4.1); and Transactions Pending in Device Status is clear only when every
+ * non-posted request of the function has completed or timed out (7.5.3.5).
+ *
+ * This driver assumes further that a write still queued when the bit was
+ * cleared, which may still be sent (10.3.2), has left within
+ * NVME_DMA_SETTLE_MS; that the controller writes in traffic class 0; and
+ * that the order is kept inside the root complex and inside a Volume
+ * Management Device too.
+ *
+ * A read that arrives late would take what a reused page holds by then, and
+ * the controller would write it to the old blocks.  When none of this can be
+ * shown, the pages stay with the driver.
+ */
+static int
+nvme_dma_settle(
+	struct nvme_controller *controller)
+{
+	uint64_t started;
+	uint64_t now;
+	uint64_t minimum;
+	uint64_t limit;
+	uint32_t spins;
+	uint16_t vendor;
+	uint16_t expected_vendor;
+	uint16_t command;
+	uint16_t device_status;
+	unsigned capability;
+	int error;
+
+	/* Finds the PCI Express capability, which holds Device Status; without one nothing can be shown. */
+	error = drv_pci_device_find_capability(controller->pci, NVME_PCI_EXPRESS_CAPABILITY, &capability);
+	if (error != 0)
+		return error;
+
+	/* Learns who the function is, and starts the clock. */
+	expected_vendor = drv_pci_device_vendor(controller->pci);
+	minimum = nvme_timeout_ticks(NVME_DMA_SETTLE_MS);
+	limit = nvme_timeout_ticks(NVME_DMA_SETTLE_LIMIT_MS);
+	spins = 0;
+	started = clock_ticks();
+
+	/* Looks at the function until nothing of it is on the way, or the limit passes. */
+	for (;;) {
+		/* Takes the time before the reads, so that a pass only counts reads sent after it. */
+		now = clock_ticks();
+
+		/* Reads the vendor, which a function that no longer answers does not give. */
+		error = drv_pci_device_config_read16(controller->pci, NVME_PCI_VENDOR, &vendor);
+		if (error != 0)
+			return error;
+
+		/* A bridge that answers for the function with something else proves nothing. */
+		if (vendor != expected_vendor)
+			return EIO;
+
+		/* Reads the command register, to see the bus master bit still clear. */
+		error = drv_pci_device_config_read16(controller->pci, NVME_PCI_COMMAND, &command);
+		if (error != 0)
+			return error;
+
+		/* A bit set again lets new accesses start. */
+		if ((command & NVME_PCI_COMMAND_MASTER) != 0U)
+			return EIO;
+
+		/* Reads Device Status, which holds Transactions Pending. */
+		error = drv_pci_device_config_read16(controller->pci, capability + NVME_PCI_DEVICE_STATUS, &device_status);
+		if (error != 0)
+			return error;
+
+		/* No read of its own is outstanding, and its writes have had their time. */
+		if ((device_status & NVME_PCI_TRANSACTIONS_PENDING) == 0U &&
+		    now - started >= minimum)
+			break;
+
+		/* Gives up on a function that stays busy; a later recovery tries again. */
+		if (now - started >= limit)
+			return ETIMEDOUT;
+
+		/* A clock that stands still must not keep the loop for ever. */
+		if (now == started) {
+			spins++;
+			if (spins >= NVME_DMA_SETTLE_SPINS)
+				return ETIMEDOUT;
+		}
+
+		/* Lets other threads run while the function finishes. */
+		kern_thread_yield();
+	}
+
+	/* Succeeded: no access of the controller is left on the way. */
+	return 0;
 }
 
 /* Takes the controller off the bus and out of interrupt service. */
@@ -5856,9 +5973,9 @@ nvme_io_bounce_pages(
  *
  * A command that failed while posted may still move data into or out of a
  * caller's pages; they are handed back only once no data can move.  If the
- * controller never stops (a quarantine that could not turn the bus master
- * off), the request keeps its pages and waits, as the bounce memory of
- * such a controller is kept.
+ * controller never stops (a quarantine that could not show that no access of
+ * it is left), the request keeps its pages and waits, as the bounce memory
+ * of such a controller is kept.
  */
 static void
 nvme_io_wait_dma_quiesced(
@@ -7166,8 +7283,7 @@ nvme_io_quarantine(
 
 	/* Tells it once, with the lock let go, as the disk layer takes its own. */
 	if (first) {
-		kern_logf("nvme: I/O recovery failed (%d); disk unavailable, DMA "
-			   "retained\n",
+		kern_logf("nvme: I/O recovery failed (%d); disk unavailable\n",
 			   error);
 		disk_media_gone(disk);
 	}
@@ -7178,9 +7294,12 @@ static int
 nvme_io_recover(
 	struct nvme_controller *controller)
 {
+	int disable_error;
 	int master_error;
+	int settle_error;
 	int drain_error;
 	unsigned index_for;
+	unsigned quarantined;
 	uint64_t deadline = clock_ticks() + controller->command_timeout_ticks;
 	unsigned irq_capability = 0;
 	uint16_t irq_control = 0;
@@ -7253,6 +7372,19 @@ nvme_io_recover(
 	if (error != 0)
 		goto fail;
 
+	/* Asks whether the controller was given up while this recovery waited. */
+	irq = spin_lock_irqsave(&controller->command_lock);
+
+	quarantined = controller->quarantined;
+
+	spin_unlock_irqrestore(&controller->command_lock, irq);
+
+	/* One that was given up is left stopped: its queue would only be refused. */
+	if (quarantined) {
+		error = ENXIO;
+		goto fail;
+	}
+
 	/* Checks the operation status. */
 	error = nvme_admin_queue_memory_reset(controller);
 	if (error != 0)
@@ -7316,22 +7448,26 @@ fail:
 		irq_masked = 1;
 
 	/*
-	 * Stops the controller.  One that does not leave its ready state has
-	 * still stopped its DMA once its bus master bit reads back clear: it
-	 * issues no new memory request, and the completion of that read cannot
-	 * pass the writes it had posted before.  A read of its own still on the
-	 * way changes no memory.  A controller that is gone reads as all ones,
-	 * so the bit reads set and nothing is proven.  Only
+	 * Stops the controller.  One that does not leave its ready state may
+	 * still have accesses of its own on the way: taking it off the bus stops
+	 * new ones, and nvme_dma_settle() then waits until none is left before
+	 * the pages go back.  A controller that is gone reads as all ones, so the
+	 * bus master bit reads set and nothing is proven.  Only
 	 * nvme_controller_enable() sets the bit again, after a disable that
 	 * succeeded, so the old commands never run on.
 	 */
 	if (controller->controller_owned) {
-		(void)nvme_controller_disable(controller);
+		disable_error = nvme_controller_disable(controller);
 		master_error = nvme_bus_master_disable(controller);
+
+		/* A disable that failed shows nothing by itself; waits for the accesses to end. */
+		settle_error = 0;
+		if (disable_error != 0 && master_error == 0)
+			settle_error = nvme_dma_settle(controller);
 
 		/* Checks the operation status. */
 		drain_error = nvme_irq_drain(controller);
-		if (master_error == 0 && drain_error == 0)
+		if (master_error == 0 && settle_error == 0 && drain_error == 0)
 			quiesced = 1;
 		else
 			quiesced = 0;

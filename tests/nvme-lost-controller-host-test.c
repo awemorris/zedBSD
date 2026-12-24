@@ -40,6 +40,7 @@
  *   disable-worked    the controller stops but does not start again
  *   owner-stuck       another request holds a slot longer than the recovery
  *   suspend-refused   a suspend of a controller that was given up
+ *   stopped-clock     the settle wait with a clock that stands still
  *
  * Build and run it with tests/nvme-lost-controller-host-test.sh.  The last
  * line of a scenario that passes is "NAME: PASS".
@@ -136,6 +137,9 @@ static int never_ready;
 /* When another request's slot is given back, 0 without one. */
 static uint64_t owner_ends;
 
+/* The tick a stopped clock stands at, 0 while it runs. */
+static uint64_t stopped_at;
+
 /* When the bus master was first turned off, and what a request's end saw. */
 static uint64_t first_off;
 static uint64_t ticks_at_end;
@@ -196,6 +200,7 @@ static void scenario_master_returns(void);
 static void scenario_disable_worked(void);
 static void scenario_owner_stuck(void);
 static void scenario_suspend_refused(void);
+static void scenario_stopped_clock(void);
 static void wait_forever(void);
 static int pending_now(void);
 static void still_gone(void);
@@ -228,7 +233,8 @@ static const struct scenario scenarios[] = {
 	{ "master-returns", scenario_master_returns },
 	{ "disable-worked", scenario_disable_worked },
 	{ "owner-stuck", scenario_owner_stuck },
-	{ "suspend-refused", scenario_suspend_refused }
+	{ "suspend-refused", scenario_suspend_refused },
+	{ "stopped-clock", scenario_stopped_clock }
 };
 
 /* The name of the scenario that runs, for the line that says it passed. */
@@ -596,6 +602,22 @@ scenario_suspend_refused(void)
 	CHECK(controller_state.suspended == 0);
 	CHECK(*model_register(DRV_NVME_REG_CC) == configuration);
 	CHECK(command_word == command);
+}
+
+/* A clock that stands still does not keep the settle wait for ever. */
+static void
+scenario_stopped_clock(void)
+{
+	int error;
+
+	setup();
+
+	/* The wait is entered as the recovery would, with the bus master off. */
+	error = nvme_bus_master_disable(&controller_state);
+	CHECK(error == 0);
+	stopped_at = ticks;
+	error = nvme_dma_settle(&controller_state);
+	CHECK(error == ETIMEDOUT);
 }
 
 /* Loses a command of a hung controller, and expects the request to wait for good. */
@@ -1301,6 +1323,10 @@ kern_thread_yield(void)
 uint64_t
 clock_ticks(void)
 {
+	/* A stopped clock gives the same tick at every read. */
+	if (stopped_at != 0)
+		return stopped_at;
+
 	time_passes(1);
 	return ticks;
 }
