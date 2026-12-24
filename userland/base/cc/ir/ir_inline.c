@@ -29,10 +29,14 @@
  * A copy puts the callee's registers, slots and blocks after the caller's,
  * turns the parameters into copies of the arguments and each return into a
  * copy of the result followed by a branch to the rest of the caller's block.
- * The copies of one callee in one caller share one set of slots.  An internal
- * callee whose last call was copied and whose address is not taken is
- * dropped from the module at once, so the memory held stays near that of the
- * biggest function rather than growing with every body copied.
+ * The copies of one callee in one caller share one set of slots.  A caller
+ * that shares its slots by scope (IR_PASS_SLOT_SHARE) gives each copy slots
+ * of its own instead, in a copy of the callee's scopes under the scope of
+ * the call, and the copies share bytes because none of their scopes is
+ * inside another's.  An internal callee whose last call was copied and whose
+ * address is not taken is dropped from the module at once, so the memory
+ * held stays near that of the biggest function rather than growing with
+ * every body copied.
  *
  * Like the inliners of other compilers, a chain of always_inline functions
  * in which each calls the next more than once grows exponentially, since
@@ -134,8 +138,10 @@ static int site_compare(const void *left, const void *right);
 static int site_position_compare(const void *left, const void *right);
 static unsigned inline_calls(struct inline_state *state, struct ir_func *func);
 static void expand_sites(struct inline_state *state, struct ir_func *func, const struct inline_site *sites, unsigned count);
-static uint32_t copy_slots(struct ir_func *func, const struct ir_func *callee);
-static void expand_site(struct inline_state *state, struct ir_func *func, struct ir_block *piece, const struct ir_inst *call, const struct ir_func *callee, uint32_t slot_base, struct zc_vec *order, struct zc_vec *final);
+static uint32_t copy_parent(const struct ir_func *func, const struct ir_inst *call, int nested);
+static uint32_t copy_scopes(struct ir_func *func, const struct ir_func *callee, uint32_t parent);
+static uint32_t copy_slots(struct ir_func *func, const struct ir_func *callee, uint32_t scope_base);
+static void expand_site(struct inline_state *state, struct ir_func *func, struct ir_block *piece, const struct ir_inst *call, const struct ir_func *callee, uint32_t slot_base, uint32_t scope_base, struct zc_vec *order, struct zc_vec *final);
 static void drop_body(struct inline_state *state, uint32_t symbol);
 static int is_runtime_name(const struct ir_module *module, const char *name);
 static void compact_vregs(struct ir_func *func);
@@ -1003,10 +1009,19 @@ expand_sites(
 	uint32_t inst_number;
 	uint32_t case_number;
 	uint32_t callee_symbol;
+	uint32_t slot_base;
+	uint32_t scope_base;
+	uint32_t parent;
 	const struct ir_func *callee;
 	unsigned next_site;
+	int share;
+	int nested;
 
 	module = state->module;
+
+	/* Whether each copy gets slots and scopes of its own, and whether the caller had scopes before the copies added any. */
+	share = (func->passes & IR_PASS_SLOT_SHARE) != 0;
+	nested = func->scopes.count > 1;
 
 	/* The blocks as they were, and the new number of the first piece of each. */
 	old_count = ir_block_count(func);
@@ -1042,25 +1057,37 @@ expand_sites(
 			if (next_site < count &&
 			    sites[next_site].block == block_number &&
 			    sites[next_site].inst == inst_number) {
-				/*
-				 * The copies of one callee share one set of slots.  Their
-				 * lives do not overlap: each copy is entered from its own
-				 * call and left for the rest of that call's block, the
-				 * callee is in another strongly connected component, so no
-				 * copy contains a call that this round copies, and the
-				 * calls a copy keeps get frames of their own.  A copy that
-				 * reads a slot before writing it reads a value the C program
-				 * could not rely on either.
-				 */
 				callee_symbol = sites[next_site].callee;
 				callee = ir_symbol_at(module, callee_symbol)->func;
-				if (state->slot_base[callee_symbol] == IR_NONE)
-					state->slot_base[callee_symbol] = copy_slots(func, callee);
+				scope_base = IR_NONE;
+				if (share != 0) {
+					/* Each copy has slots of its own, in the callee's scopes hung under the call's. */
+					parent = copy_parent(func, inst, nested);
+					if (parent != IR_NONE)
+						scope_base = copy_scopes(func, callee, parent);
+
+					slot_base = copy_slots(func, callee, scope_base);
+				} else {
+					/*
+					 * The copies of one callee share one set of slots.  Their
+					 * lives do not overlap: each copy is entered from its own
+					 * call and left for the rest of that call's block, the
+					 * callee is in another strongly connected component, so no
+					 * copy contains a call that this round copies, and the
+					 * calls a copy keeps get frames of their own.  A copy that
+					 * reads a slot before writing it reads a value the C program
+					 * could not rely on either.
+					 */
+					if (state->slot_base[callee_symbol] == IR_NONE)
+						state->slot_base[callee_symbol] = copy_slots(func, callee, IR_NONE);
+
+					slot_base = state->slot_base[callee_symbol];
+				}
 
 				/* The part before the call ends in a branch into the copy. */
 				flag = zc_vec_at(&final, final.count - 1);
 				*flag = 1;
-				expand_site(state, func, piece, inst, callee, state->slot_base[callee_symbol], &order, &final);
+				expand_site(state, func, piece, inst, callee, slot_base, scope_base, &order, &final);
 				state->calls[callee_symbol]--;
 
 				/* The rest of the block goes in a block after the copy. */
@@ -1133,14 +1160,71 @@ expand_sites(
 }
 
 /*
- * Gives a function a copy of each slot of a callee, in order; returns the number of the first.
+ * Returns the scope of a caller under which the scopes of the callee's copy
+ * made at one call go, or IR_NONE when the copy's objects go to the root and
+ * share their bytes with no other.  nested says whether the caller had
+ * scopes of its own before any copy.
+ */
+static uint32_t
+copy_parent(
+	const struct ir_func *func,
+	const struct ir_inst *call,
+	int nested)
+{
+	/* A function that may return twice keeps every object in bytes of its own. */
+	if (func->calls_returns_twice != 0)
+		return IR_NONE;
+
+	/* A call whose scope is not known, in a function of nested scopes, could stand in any of them. */
+	if (call->call->scope == 0 && nested != 0)
+		return IR_NONE;
+
+	/* Succeeded: the scope of the call. */
+	return call->call->scope;
+}
+
+/*
+ * Gives a function a copy of the callee's scopes, the callee's root as a new
+ * scope under parent; returns that scope, to which a scope number of the
+ * callee is added to name its copy.
+ */
+static uint32_t
+copy_scopes(
+	struct ir_func *func,
+	const struct ir_func *callee,
+	uint32_t parent)
+{
+	const uint32_t *callee_parents;
+	uint32_t scope_base;
+	uint32_t scope_number;
+
+	/* The callee's root becomes a child of the given scope. */
+	scope_base = ir_scope_new(func, parent);
+
+	/* The others follow in their order, so each parent is made before its children. */
+	callee_parents = callee->scopes.items;
+	for (scope_number = 1;
+	     scope_number < callee->scopes.count;
+	     scope_number++)
+		ir_scope_new(func, scope_base + callee_parents[scope_number]);
+
+	/* Succeeded: the copy of the callee's root. */
+	return scope_base;
+}
+
+/*
+ * Gives a function a copy of each slot of a callee, in order; returns the
+ * number of the first.  Each copy lives in the copy of its scope that
+ * scope_base names, or in the root when scope_base is IR_NONE.
  */
 static uint32_t
 copy_slots(
 	struct ir_func *func,
-	const struct ir_func *callee)
+	const struct ir_func *callee,
+	uint32_t scope_base)
 {
 	const struct ir_slot *from_slot;
+	struct ir_slot *to_slot;
 	uint32_t slot_base;
 	uint32_t made_slot;
 	uint32_t slot_number;
@@ -1152,7 +1236,10 @@ copy_slots(
 	     slot_number++) {
 		from_slot = ir_slot_at(callee, slot_number);
 		made_slot = ir_slot_new(func, from_slot->size, from_slot->align, from_slot->name);
-		ir_slot_at(func, made_slot)->address_taken = from_slot->address_taken;
+		to_slot = ir_slot_at(func, made_slot);
+		to_slot->address_taken = from_slot->address_taken;
+		if (scope_base != IR_NONE)
+			to_slot->scope = scope_base + from_slot->scope;
 	}
 
 	return slot_base;
@@ -1161,7 +1248,7 @@ copy_slots(
 /*
  * Copies one callee into a function at one call.
  *
- * The call ended piece; piece gets the argument copies and a branch to the callee's first block.  The callee's slot k is slot_base + k of the function.  The callee's blocks are added to order (final is 1 for each: their terminators already name new blocks); the block after the last of them is the one the caller puts after the call.
+ * The call ended piece; piece gets the argument copies and a branch to the callee's first block.  The callee's slot k is slot_base + k of the function, and its scope k is scope_base + k when the copy has scopes (scope_base is IR_NONE when it has not).  The callee's blocks are added to order (final is 1 for each: their terminators already name new blocks); the block after the last of them is the one the caller puts after the call.
  */
 static void
 expand_site(
@@ -1171,6 +1258,7 @@ expand_site(
 	const struct ir_inst *call,
 	const struct ir_func *callee,
 	uint32_t slot_base,
+	uint32_t scope_base,
 	struct zc_vec *order,
 	struct zc_vec *final)
 {
@@ -1296,6 +1384,14 @@ expand_site(
 			if (copy->op == IR_SLOTADDR)
 				copy->slot += slot_base;
 
+			/* A call inside the copy is made in the copy of its scope; without scopes it is unknown. */
+			if (copy->op == IR_CALL) {
+				if (scope_base == IR_NONE)
+					copy->call->scope = 0;
+				else
+					copy->call->scope += scope_base;
+			}
+
 			/* A call inside the copy is one more call of its callee. */
 			if (direct_callee(module, copy, &callee_symbol))
 				state->calls[callee_symbol]++;
@@ -1352,6 +1448,7 @@ drop_body(
 	zc_vec_free(&func->blocks);
 	zc_vec_free(&func->params);
 	zc_vec_free(&func->slots);
+	zc_vec_free(&func->scopes);
 	zc_vec_free(&func->vreg_types);
 	zc_vec_free(&func->omp_regions);
 	entry->func = NULL;

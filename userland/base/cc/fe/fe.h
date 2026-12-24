@@ -2343,6 +2343,7 @@ struct fe_irgen {
 	struct ir_func *func;
 	struct fe_function *function;
 	struct ir_builder builder;	/* builder.block is the current block; NULL after a terminator */
+	uint32_t block_scope;		/* the scope of the innermost block, which its objects live in; builder.scope is it or a scope inside it */
 	struct zc_vec break_blocks;	/* struct ir_block *, innermost last */
 	struct zc_vec continue_blocks;	/* struct ir_block *, innermost last */
 	struct fe_switch_info *current_switch;

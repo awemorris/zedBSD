@@ -255,6 +255,12 @@ compile_function(
 	machine.visibility = entry->visibility;
 	machine.section = entry->section;
 	machine.passes = entry->func->passes;
+
+	/* The frame shares slots of different scopes only when the function's set asks for it. */
+	machine.scopes = NULL;
+	if ((entry->func->passes & IR_PASS_SLOT_SHARE) != 0)
+		machine.scopes = &entry->func->scopes;
+
 	zc_buf_init(&text);
 
 	/* Code that keeps to the general registers has no floating-point value. */

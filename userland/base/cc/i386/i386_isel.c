@@ -1017,6 +1017,9 @@ i386_map_registers(
 		}
 
 		isel->slot_map[slot_number] = (int32_t)cg_slot_new(isel->out, slot_size, slot_align);
+
+		/* The object's scope decides which other slots may share its bytes. */
+		cg_slot_at(isel->out, (uint32_t)isel->slot_map[slot_number])->scope = ir_slot->scope;
 	}
 
 	/* Gives each register of the function its form. */

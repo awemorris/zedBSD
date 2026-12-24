@@ -35,6 +35,16 @@
 #include "ir/ir.h"
 
 /*
+ * One object of a frame while ir_frame_place orders them: the fields the
+ * order reads, and the object's place in the caller's array.
+ */
+struct frame_order {
+	uint32_t scope;
+	unsigned align;
+	uint32_t index;
+};
+
+/*
  * The text names of the types, in enum ir_type order.
  */
 static const char *const type_names[] = {
@@ -97,6 +107,7 @@ static void symbol_index_put(struct ir_module *module, const char *name, uint32_
 static int leaf_compare(const struct ir_agg_leaf *left, const struct ir_agg_leaf *right);
 static void leaves_sort(struct ir_agg_leaf *leaves, unsigned count);
 static void cases_sort(struct ir_case *cases, unsigned count);
+static int frame_order_compare(const void *left, const void *right);
 static struct ir_inst *builder_append(struct ir_builder *builder, enum ir_op op, enum ir_type type);
 static struct ir_symbol *symbol_of(const struct ir_module *module, uint32_t index);
 
@@ -192,6 +203,7 @@ ir_module_free(
 		zc_vec_free(&func->blocks);
 		zc_vec_free(&func->params);
 		zc_vec_free(&func->slots);
+		zc_vec_free(&func->scopes);
 		zc_vec_free(&func->vreg_types);
 
 		/* The OpenMP regions left before outlining, with the copies of each. */
@@ -634,6 +646,7 @@ ir_func_new(
 	struct ir_symbol *function;
 	struct ir_func *func;
 	enum ir_type *placeholder;
+	uint32_t *root_scope;
 
 	/* Only an undefined function symbol can be given a body. */
 	function = ir_symbol_at(module, symbol);
@@ -661,6 +674,11 @@ ir_func_new(
 	zc_vec_init(&func->omp_regions, sizeof(struct ir_omp_region));
 	placeholder = zc_vec_push(&func->vreg_types);
 	*placeholder = IR_VOID;
+
+	/* The root scope, which is its own parent. */
+	zc_vec_init(&func->scopes, sizeof(uint32_t));
+	root_scope = zc_vec_push(&func->scopes);
+	*root_scope = 0;
 
 	/* Records the definition in the symbol. */
 	function->defined = 1;
@@ -733,6 +751,7 @@ ir_slot_new(
 	slot->align = align;
 	slot->address_taken = 1;
 	slot->name = name;
+	slot->scope = 0;
 
 	/* Succeeded: the number of the new slot. */
 	return (uint32_t)(func->slots.count - 1);
@@ -752,6 +771,173 @@ ir_slot_at(
 
 	/* Succeeded: the slot of that number. */
 	return zc_vec_at(&func->slots, slot);
+}
+
+/*
+ * Returns a new scope of func, a child of the scope numbered parent.
+ *
+ * The new number is above every number made before, so a parent's number is
+ * below its child's.
+ */
+uint32_t
+ir_scope_new(
+	struct ir_func *func,
+	uint32_t parent)
+{
+	uint32_t *made;
+
+	/* A child of a scope that was never made is a bug of the caller. */
+	if (parent >= func->scopes.count)
+		zc_internal_error(__FILE__, __LINE__, "parent scope out of range");
+
+	/* Appends the scope. */
+	made = zc_vec_push(&func->scopes);
+	*made = parent;
+
+	/* Succeeded: the number of the new scope. */
+	return (uint32_t)(func->scopes.count - 1);
+}
+
+/*
+ * Puts every slot and call of func back into the root scope and leaves the
+ * root as its only scope.
+ */
+void
+ir_func_clear_scopes(
+	struct ir_func *func)
+{
+	struct ir_slot *slot;
+	struct ir_block *block;
+	struct ir_inst *inst;
+	uint32_t slot_number;
+	uint32_t block_number;
+	uint32_t inst_number;
+
+	/* Every slot lives in the root, which shares space with no other. */
+	for (slot_number = 0;
+	     slot_number < func->slots.count;
+	     slot_number++) {
+		slot = ir_slot_at(func, slot_number);
+		slot->scope = 0;
+	}
+
+	/* A call's scope would name a scope that is dropped. */
+	for (block_number = 0;
+	     block_number < ir_block_count(func);
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		for (inst_number = 0;
+		     inst_number < ir_inst_count(block);
+		     inst_number++) {
+			inst = ir_inst_at(block, inst_number);
+			if (inst->op == IR_CALL && inst->call != NULL)
+				inst->call->scope = 0;
+		}
+	}
+
+	/* Keeps the root alone. */
+	zc_vec_truncate(&func->scopes, 1);
+}
+
+/*
+ * Places the objects of a frame from start upward by the tree of their
+ * scopes and returns the end of the last byte used.
+ */
+uint64_t
+ir_frame_place(
+	struct ir_frame_object *objects,
+	uint32_t count,
+	const uint32_t *parents,
+	uint32_t scope_count,
+	uint64_t start,
+	unsigned *max_align)
+{
+	struct frame_order *order;
+	struct ir_frame_object *object;
+	uint64_t *scope_end;
+	uint64_t position;
+	uint64_t offset;
+	uint64_t largest_end;
+	uint32_t index;
+	uint32_t next;
+	uint32_t scope;
+	uint32_t parent;
+	unsigned largest_align;
+
+	/* A frame with no tree of scopes is one scope that holds every object. */
+	if (parents == NULL || scope_count < 2)
+		scope_count = 1;
+
+	/* Orders the objects by scope, then by the order they are placed in within a scope. */
+	order = zc_xcalloc((size_t)count + 1, sizeof(*order));
+	for (index = 0;
+	     index < count;
+	     index++) {
+		order[index].scope = 0;
+		if (scope_count > 1)
+			order[index].scope = objects[index].scope;
+
+		if (order[index].scope >= scope_count)
+			zc_internal_error(__FILE__, __LINE__, "frame object in a scope that does not exist");
+
+		order[index].align = objects[index].align;
+		order[index].index = index;
+	}
+
+	qsort(order, count, sizeof(*order), frame_order_compare);
+
+	/*
+	 * Places the scopes in the order of their numbers, which puts a parent
+	 * before its children.  A scope starts where its parent ends, so the
+	 * objects of two scopes share bytes only when neither holds the other.
+	 */
+	scope_end = zc_xcalloc(scope_count, sizeof(*scope_end));
+	largest_end = start;
+	largest_align = 1;
+	next = 0;
+	for (scope = 0;
+	     scope < scope_count;
+	     scope++) {
+		position = start;
+		if (scope != 0) {
+			parent = parents[scope];
+			if (parent >= scope)
+				zc_internal_error(__FILE__, __LINE__, "a scope's parent does not come before it");
+
+			position = scope_end[parent];
+		}
+
+		/* Places each object of the scope at the next offset that suits its alignment. */
+		while (next < count && order[next].scope == scope) {
+			object = &objects[order[next].index];
+			next++;
+			if (object->size == 0)
+				continue;
+
+			offset = zc_align_up(position, object->align);
+			if (offset < position)
+				zc_internal_error(__FILE__, __LINE__, "frame offset does not fit 64 bits");
+
+			object->offset = offset;
+			position = offset + object->size;
+			if (object->align > largest_align)
+				largest_align = object->align;
+		}
+
+		scope_end[scope] = position;
+		if (position > largest_end)
+			largest_end = position;
+	}
+
+	/* Hands the largest alignment to a caller that wants it. */
+	if (max_align != NULL)
+		*max_align = largest_align;
+
+	free(scope_end);
+	free(order);
+
+	/* Succeeded: the end of the object that reaches furthest. */
+	return largest_end;
 }
 
 /*
@@ -1688,10 +1874,11 @@ ir_emit_call(
 	if (call->ret_type != IR_VOID && call->ret_type != IR_BLK)
 		result = ir_vreg_new(builder->func, call->ret_type);
 
-	/* Emits the call with its description. */
+	/* Emits the call with its description, which keeps the scope it is made in. */
 	inst = builder_append(builder, IR_CALL, call->ret_type);
 	inst->result = result;
 	inst->call = call;
+	call->scope = builder->scope;
 
 	/* Succeeded: the result register, or 0 when the call has no scalar result. */
 	return result;
@@ -2008,6 +2195,39 @@ cases_sort(
 
 		cases[position] = moving;
 	}
+}
+
+/* Orders the objects of a frame: by scope, then the larger alignment first, then the order given. */
+static int
+frame_order_compare(
+	const void *left,
+	const void *right)
+{
+	const struct frame_order *first;
+	const struct frame_order *second;
+
+	first = left;
+	second = right;
+	if (first->scope < second->scope)
+		return -1;
+
+	if (first->scope > second->scope)
+		return 1;
+
+	if (first->align > second->align)
+		return -1;
+
+	if (first->align < second->align)
+		return 1;
+
+	if (first->index < second->index)
+		return -1;
+
+	if (first->index > second->index)
+		return 1;
+
+	/* The same object. */
+	return 0;
 }
 
 /* Appends a zero-filled instruction to the builder's block and closes the block after a terminator. */

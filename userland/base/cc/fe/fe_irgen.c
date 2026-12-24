@@ -97,6 +97,7 @@ static struct ir_operand scale_index(struct fe_irgen *gen, struct ir_operand ind
 static struct ir_operand read_lvalue(struct fe_irgen *gen, const struct fe_value *lvalue);
 static struct ir_operand write_lvalue(struct fe_irgen *gen, const struct fe_value *lvalue, struct ir_operand operand);
 static uint32_t local_slot(struct fe_irgen *gen, struct fe_symbol *symbol);
+static uint32_t open_scope(struct fe_irgen *gen);
 static uint32_t temporary_slot(struct fe_irgen *gen, uint64_t size, unsigned align);
 static void copy_aggregate(struct fe_irgen *gen, struct ir_operand destination, struct ir_operand source, uint64_t size, unsigned align, int is_volatile);
 static int gen_ident(struct fe_irgen *gen, const struct fe_expr *expr, struct fe_value *value);
@@ -2353,6 +2354,10 @@ local_slot(
 	number = ir_slot_new(gen->func, size, align, symbol->name);
 	symbol->slot = number + 1;
 
+	/* The object lives as long as its block, and its bytes may serve other blocks after that. */
+	slot = ir_slot_at(gen->func, number);
+	slot->scope = gen->block_scope;
+
 	/* A scalar whose address is never taken may live in a register; a volatile or atomic object and the others stay in memory. */
 	is_scalar = fe_type_is_scalar(type);
 	is_volatile = type_is_volatile(type);
@@ -2361,26 +2366,44 @@ local_slot(
 	    is_volatile == 0 &&
 	    atomic_type == NULL &&
 	    symbol->address_taken == 0 &&
-	    gen->function->calls_returns_twice == 0) {
-		slot = ir_slot_at(gen->func, number);
+	    gen->function->calls_returns_twice == 0)
 		slot->address_taken = 0;
-	}
 
 	/* Succeeded: the slot of the object. */
 	return number;
 }
 
-/* Returns a slot for a temporary of size bytes that lives to the end of the function. */
+/* Returns a new scope inside the current one, or the current one when the function shares no slots. */
+static uint32_t
+open_scope(
+	struct fe_irgen *gen)
+{
+	uint32_t scope;
+
+	/* A function that may return twice keeps every object in bytes of its own, so it makes no scopes (C11 7.13.2.1). */
+	if (gen->function->calls_returns_twice != 0)
+		return gen->builder.scope;
+
+	scope = ir_scope_new(gen->func, gen->builder.scope);
+
+	/* Succeeded: the new scope. */
+	return scope;
+}
+
+/* Returns a slot for a temporary of size bytes that lives as long as the current scope. */
 static uint32_t
 temporary_slot(
 	struct fe_irgen *gen,
 	uint64_t size,
 	unsigned align)
 {
+	struct ir_slot *slot;
 	uint32_t number;
 
 	/* The slot starts address taken, which is right for a temporary that is copied through its address. */
 	number = ir_slot_new(gen->func, size, frame_slot_align(gen, align), NULL);
+	slot = ir_slot_at(gen->func, number);
+	slot->scope = gen->builder.scope;
 
 	/* Succeeded: the slot. */
 	return number;
@@ -4515,6 +4538,8 @@ gen_compound(
 	const struct fe_stmt *stmt)
 {
 	ir_vreg saved_stack;
+	uint32_t outer_scope;
+	uint32_t outer_block_scope;
 	unsigned index;
 	unsigned base;
 	int status;
@@ -4522,6 +4547,12 @@ gen_compound(
 
 	/* The arrays declared from here on end with the block. */
 	base = (unsigned)gen->vla_saves.count;
+
+	/* The block is a scope: its objects and temporaries end with it (C11 6.2.4p6). */
+	outer_scope = gen->builder.scope;
+	outer_block_scope = gen->block_scope;
+	gen->builder.scope = open_scope(gen);
+	gen->block_scope = gen->builder.scope;
 
 	/* Each declaration and statement of the block, in order. */
 	failed = 0;
@@ -4539,6 +4570,10 @@ gen_compound(
 		gen_vla_scope_exit(gen, saved_stack);
 		zc_vec_truncate(&gen->vla_saves, base);
 	}
+
+	/* The code after the block belongs to the enclosing one again. */
+	gen->builder.scope = outer_scope;
+	gen->block_scope = outer_block_scope;
 
 	if (failed != 0)
 		return -1;
@@ -4573,6 +4608,8 @@ gen_statement_expression(
 	unsigned count;
 	unsigned index;
 	unsigned base;
+	uint32_t outer_scope;
+	uint32_t outer_block_scope;
 	uint32_t slot;
 	int status;
 	int failed;
@@ -4582,6 +4619,12 @@ gen_statement_expression(
 
 	/* The arrays declared from here on end with the block. */
 	base = (unsigned)gen->vla_saves.count;
+
+	/* The block of the statement expression is a scope, as any block is. */
+	outer_scope = gen->builder.scope;
+	outer_block_scope = gen->block_scope;
+	gen->builder.scope = open_scope(gen);
+	gen->block_scope = gen->builder.scope;
 
 	/* The items before the value run as statements; the value is the item the typing chose. */
 	count = body->item_count;
@@ -4609,8 +4652,15 @@ gen_statement_expression(
 		status = fe_irgen_rvalue(gen, expr->left, value);
 		if (status != 0)
 			failed = 1;
+	}
 
-		if (status == 0 && value->kind == FE_VALUE_ADDRESS && value->type == IR_BLK) {
+	/* The block ends here, so what follows is made in the enclosing scope and can not take the bytes of the block's objects. */
+	gen->builder.scope = outer_scope;
+	gen->block_scope = outer_block_scope;
+
+	/* An aggregate value is copied into a temporary of the enclosing scope. */
+	if (failed == 0 && expr->left != NULL) {
+		if (value->kind == FE_VALUE_ADDRESS && value->type == IR_BLK) {
 			size = fe_type_size(gen->ctx, expr->type, &expr->loc);
 			align = fe_type_align(gen->ctx, expr->type);
 			slot = temporary_slot(gen, size, align);
@@ -4649,6 +4699,7 @@ gen_local_declaration(
 {
 	struct fe_symbol *symbol;
 	struct fe_value discarded;
+	uint32_t outer_scope;
 	int is_variable_array;
 	int is_variable;
 	int is_zeroed;
@@ -4714,7 +4765,11 @@ gen_local_declaration(
 	if (decl->init == NULL)
 		return 0;
 
+	/* The temporaries of the initializer end with it; a compound literal in it keeps the block's scope (C11 6.2.4p8, 6.5.2.5p5). */
+	outer_scope = gen->builder.scope;
+	gen->builder.scope = open_scope(gen);
 	status = gen_initialization(gen, symbol, decl->init);
+	gen->builder.scope = outer_scope;
 	if (status != 0)
 		return -1;
 
@@ -5862,6 +5917,9 @@ gen_vla_declaration(
 	/* The address is kept in a slot of the object so that every use reads the one allocated by the latest declaration. */
 	slot = temporary_slot(gen, ir_type_size(address_ir_type(gen)), ir_type_size(address_ir_type(gen)));
 	symbol->slot = slot + 1;
+
+	/* The array's address is read wherever its name is used, so the slot that keeps it shares its bytes with none. */
+	ir_slot_at(gen->func, slot)->scope = 0;
 	address = emit_slot_address(gen, slot);
 	set_address(&holder, address, address_ir_type(gen), 0, ir_type_size(address_ir_type(gen)), 0);
 	emit_store(gen, &holder, address_ir_type(gen), ir_opd_vreg(storage));
@@ -7766,35 +7824,54 @@ gen_for_decl(
 {
 	struct fe_stmt loop;
 	ir_vreg saved_stack;
+	uint32_t outer_scope;
+	uint32_t outer_block_scope;
 	unsigned index;
 	unsigned base;
 	int status;
+	int failed;
 
 	/* The arrays the declaration makes end with the statement. */
 	base = (unsigned)gen->vla_saves.count;
 
+	/* The statement is a scope of its own, which holds the declaration and the loop (C99 6.8.5p5). */
+	outer_scope = gen->builder.scope;
+	outer_block_scope = gen->block_scope;
+	gen->builder.scope = open_scope(gen);
+	gen->block_scope = gen->builder.scope;
+
 	/* Each declared object is initialized in order. */
+	failed = 0;
 	for (index = 0;
-	     index < stmt->init_decl->decl_count;
+	     index < stmt->init_decl->decl_count && failed == 0;
 	     index++) {
 		status = gen_local_declaration(gen, &stmt->init_decl->decls[index]);
 		if (status != 0)
-			return -1;
+			failed = 1;
 	}
 
 	/* The rest is the ordinary loop, over a copy that has no declaration left. */
-	loop = *stmt;
-	loop.init_decl = NULL;
-	status = gen_for(gen, &loop);
-	if (status != 0)
-		return -1;
+	if (failed == 0) {
+		loop = *stmt;
+		loop.init_decl = NULL;
+		status = gen_for(gen, &loop);
+		if (status != 0)
+			failed = 1;
+	}
 
 	/* The end of the statement gives back the stack of an array the declaration made (C99 6.8.5p5). */
-	if (gen->vla_saves.count > base) {
+	if (failed == 0 && gen->vla_saves.count > base) {
 		saved_stack = *(ir_vreg *)zc_vec_at(&gen->vla_saves, base);
 		gen_vla_scope_exit(gen, saved_stack);
 		zc_vec_truncate(&gen->vla_saves, base);
 	}
+
+	/* The code after the statement belongs to the enclosing scope again. */
+	gen->builder.scope = outer_scope;
+	gen->block_scope = outer_block_scope;
+
+	if (failed != 0)
+		return -1;
 
 	/* Succeeded: the for statement is generated. */
 	return 0;

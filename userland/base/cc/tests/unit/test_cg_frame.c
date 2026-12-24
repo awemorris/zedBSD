@@ -89,6 +89,72 @@ test_frame_assign_order(void)
 	zc_arena_free(&arena);
 }
 
+/* Checks that slots of scopes not inside each other share bytes. */
+static void
+test_frame_assign_scopes(void)
+{
+	static const uint32_t parents[] = { 0, 0, 1, 1 };
+	static const uint32_t slot_scopes[] = { 0, 1, 2, 3, 0 };
+	struct zc_arena arena;
+	struct zc_vec scopes;
+	struct cg_func func;
+	unsigned max_align;
+	uint64_t end;
+	uint32_t slots[5];
+	uint32_t index;
+	uint32_t *parent;
+
+	/* Scope 1 is inside the root, scopes 2 and 3 are both inside scope 1. */
+	zc_arena_init(&arena, 0);
+	zc_vec_init(&scopes, sizeof(uint32_t));
+	for (index = 0; index < 4; index++) {
+		parent = zc_vec_push(&scopes);
+		*parent = parents[index];
+	}
+
+	cg_func_init(&func, &arena, "s");
+	slots[0] = cg_slot_new(&func, 8, 8);
+	slots[1] = cg_slot_new(&func, 4, 4);
+	slots[2] = cg_slot_new(&func, 16, 16);
+	slots[3] = cg_slot_new(&func, 8, 8);
+	slots[4] = cg_slot_new(&func, 4, 4);
+	for (index = 0; index < 5; index++)
+		cg_slot_at(&func, slots[index])->scope = slot_scopes[index];
+
+	/* The root takes 0..12, scope 1 is above it, and the two inner scopes both start above scope 1. */
+	func.scopes = &scopes;
+	end = cg_frame_assign(&func, 0, &max_align);
+	CHECK_I64(cg_slot_at(&func, slots[0])->offset, 0);
+	CHECK_I64(cg_slot_at(&func, slots[4])->offset, 8);
+	CHECK_I64(cg_slot_at(&func, slots[1])->offset, 12);
+	CHECK_I64(cg_slot_at(&func, slots[2])->offset, 16);
+	CHECK_I64(cg_slot_at(&func, slots[3])->offset, 16);
+	CHECK_U64(end, 32);
+	CHECK_U64(max_align, 16);
+
+	/* From a start of 4 each scope still begins above the end of its parent. */
+	end = cg_frame_assign(&func, 4, &max_align);
+	CHECK_I64(cg_slot_at(&func, slots[0])->offset, 8);
+	CHECK_I64(cg_slot_at(&func, slots[4])->offset, 16);
+	CHECK_I64(cg_slot_at(&func, slots[1])->offset, 20);
+	CHECK_I64(cg_slot_at(&func, slots[2])->offset, 32);
+	CHECK_I64(cg_slot_at(&func, slots[3])->offset, 24);
+	CHECK_U64(end, 48);
+
+	/* Without the tree every slot has bytes of its own: 16 at 0, the 8s at 16 and 24, the 4s at 32 and 36. */
+	func.scopes = NULL;
+	end = cg_frame_assign(&func, 0, &max_align);
+	CHECK_I64(cg_slot_at(&func, slots[2])->offset, 0);
+	CHECK_I64(cg_slot_at(&func, slots[0])->offset, 16);
+	CHECK_I64(cg_slot_at(&func, slots[3])->offset, 24);
+	CHECK_I64(cg_slot_at(&func, slots[1])->offset, 32);
+	CHECK_I64(cg_slot_at(&func, slots[4])->offset, 36);
+	CHECK_U64(end, 40);
+	cg_func_free(&func);
+	zc_vec_free(&scopes);
+	zc_arena_free(&arena);
+}
+
 /* Checks frame resolve. */
 static void
 test_frame_resolve(void)
@@ -167,6 +233,7 @@ main(void)
 
 	/* Runs the tests in the order they are written. */
 	test_frame_assign_order();
+	test_frame_assign_scopes();
 	test_frame_resolve();
 
 	/* Prints the summary line the test runner reads. */

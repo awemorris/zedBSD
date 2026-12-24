@@ -22,6 +22,13 @@
  * the command line) and a set per function, which the stages after the
  * choice read.  A function whose set is empty is compiled as -O1 compiles
  * it.
+ *
+ * The frame slots of a function carry the lexical scope their object lives
+ * in, a tree made by the front end.  A frame that shares space between
+ * scopes places a scope's slots above those of its parents, so that two
+ * slots share bytes only when neither scope holds the other, which means
+ * their objects are never alive at once.  A pass after the front end must
+ * therefore never move a store into a slot out of the slot's scope.
  */
 
 #ifndef ZCC_IR_IR_H
@@ -377,6 +384,7 @@ struct ir_call {
 	enum ir_ext ret_ext;
 	const struct ir_agg *ret_agg;	/* IR_BLK only */
 	struct ir_operand ret_address;	/* IR_BLK only: where the callee's result is stored */
+	uint32_t scope;			/* the scope of func->scopes the call is made in; 0 when it is not known */
 };
 
 /*
@@ -439,6 +447,17 @@ struct ir_slot {
 	unsigned align;
 	int address_taken;		/* set by the front end when & escapes; -O1 promotes the others */
 	const char *name;		/* for listings only; may be NULL */
+	uint32_t scope;			/* the scope of func->scopes the object lives in; 0, the root, shares space with no other slot */
+};
+
+/*
+ * One object a frame places, for ir_frame_place.
+ */
+struct ir_frame_object {
+	uint64_t size;		/* 0: the object has no place, and offset is left as it was */
+	unsigned align;		/* a power of two */
+	uint32_t scope;		/* the scope of the table of parents the object lives in */
+	uint64_t offset;	/* set by ir_frame_place: from the start of the frame */
 };
 
 /*
@@ -496,6 +515,7 @@ struct ir_func {
 	enum ir_call_conv call_conv;	/* the convention the body is entered by; IR_CC_DEFAULT by default */
 	struct zc_vec params;		/* struct ir_param */
 	struct zc_vec slots;		/* struct ir_slot */
+	struct zc_vec scopes;		/* uint32_t: the parent of each scope, by number; [0] is the root, its own parent, and every other parent's number is below its child's */
 	struct zc_vec blocks;		/* struct ir_block *; block 0 is the entry */
 	uint32_t vreg_count;		/* registers are 1 .. vreg_count */
 	struct zc_vec vreg_types;	/* enum ir_type, index = vreg */
@@ -698,6 +718,7 @@ struct ir_builder {
 	struct ir_func *func;
 	struct ir_block *block;		/* current block; NULL after a terminator until ir_builder_set_block */
 	struct zc_loc loc;		/* copied into every emitted instruction */
+	uint32_t scope;			/* the current scope of func->scopes, copied into every emitted call; 0 at init */
 };
 
 /*
@@ -861,7 +882,8 @@ enum ir_type ir_vreg_type(const struct ir_func *func, ir_vreg vreg);
  *
  * The slot starts address_taken (the safe side); the front end clears it
  * for scalars whose address never escapes, which -O1 may promote.  name is
- * for listings and may be NULL.
+ * for listings and may be NULL.  The slot is in the root scope, which
+ * shares space with no other slot.
  */
 uint32_t ir_slot_new(struct ir_func *func, uint64_t size, unsigned align, const char *name);
 
@@ -869,6 +891,31 @@ uint32_t ir_slot_new(struct ir_func *func, uint64_t size, unsigned align, const 
  * Returns the slot numbered slot.
  */
 struct ir_slot *ir_slot_at(const struct ir_func *func, uint32_t slot);
+
+/*
+ * Returns a new scope of func, a child of the scope numbered parent; a
+ * parent that is not a scope of the function is an internal error.
+ */
+uint32_t ir_scope_new(struct ir_func *func, uint32_t parent);
+
+/*
+ * Puts every slot and call of func back into the root scope and leaves the
+ * root as its only scope.
+ */
+void ir_func_clear_scopes(struct ir_func *func);
+
+/*
+ * Places the objects of a frame from start upward by the tree of their
+ * scopes and returns the end of the last byte used.
+ *
+ * A scope's objects are placed above the objects of its parents, the larger
+ * alignment first and, among equal alignments, in the order given; scopes
+ * of which neither holds the other may share bytes.  With parents NULL or
+ * scope_count 1 or less, every object is in one scope.  Objects of size 0
+ * get no place.  max_align, when not NULL, is set to the largest alignment
+ * of a placed object (1 when there is none).
+ */
+uint64_t ir_frame_place(struct ir_frame_object *objects, uint32_t count, const uint32_t *parents, uint32_t scope_count, uint64_t start, unsigned *max_align);
 
 /*
  * Adds a parameter and returns its number.
@@ -1141,7 +1188,7 @@ void ir_emit_fence(struct ir_builder *builder, enum ir_memory_order order, int s
 
 /*
  * Emits a call; returns a new register for a scalar result, 0 for VOID and
- * BLK.
+ * BLK.  The builder's scope is recorded in the call.
  */
 ir_vreg ir_emit_call(struct ir_builder *builder, struct ir_call *call);
 

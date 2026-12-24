@@ -241,6 +241,9 @@ outline_function(
 
 	zc_vec_truncate(&func->omp_regions, 0);
 
+	/* The children reach the parent's objects through their contexts, so the parent keeps every object in bytes of its own. */
+	ir_func_clear_scopes(func);
+
 	free(dead_blocks);
 	free(moved_slots);
 	free(order);
@@ -627,6 +630,9 @@ outline_build_child(
 
 	/* The regions inside become the child's own. */
 	outline_move_inner(func, child, region, inner, &map);
+
+	/* The copied calls name scopes of the parent, which the child does not have. */
+	ir_func_clear_scopes(child);
 }
 
 /*

@@ -589,6 +589,7 @@ static void regions_remove_from(struct interp *interp, uint64_t low, uint64_t hi
 static void interp_release(struct interp *interp);
 static void report_start_error(const struct ir_module *module, const char *reason, const char *name);
 static int stack_alloc(struct interp *interp, uint64_t size, unsigned align, uint64_t *base);
+static int frame_share_slots(struct interp *interp, struct interp_frame *frame);
 static int aux_alloc(struct interp *interp, uint64_t size, struct interp_region **region);
 static int stop_run(struct interp *interp, enum ir_interp_status status, const char *prefix, const char *reason);
 static int run_limit(struct interp *interp, const char *reason);
@@ -1308,6 +1309,62 @@ stack_alloc(
 }
 
 /*
+ * Places the slots of a new frame by their scopes, so that objects of scopes
+ * that are not inside each other share bytes, and makes one region for all of
+ * them.  A program that uses an object after its scope has ended then reads
+ * what another one wrote there, as the compiled code would.
+ *
+ * Returns 0, or 1 when the run stopped because the stack or the memory limit
+ * was reached.
+ */
+static int
+frame_share_slots(
+	struct interp *interp,
+	struct interp_frame *frame)
+{
+	const struct ir_func *func;
+	const struct ir_slot *slot;
+	struct ir_frame_object *objects;
+	uint64_t end;
+	uint64_t base;
+	uint32_t count;
+	uint32_t index;
+	unsigned align;
+	int stopped;
+
+	func = frame->func;
+	count = (uint32_t)func->slots.count;
+	if (count == 0)
+		return 0;
+
+	/* Describes each slot to the placement the code generator uses too. */
+	objects = zc_xcalloc(count, sizeof(*objects));
+	for (index = 0; index < count; index++) {
+		slot = zc_vec_at(&func->slots, index);
+		objects[index].size = slot->size;
+		objects[index].align = slot->align;
+		objects[index].scope = slot->scope;
+	}
+
+	end = ir_frame_place(objects, count, func->scopes.items, (uint32_t)func->scopes.count, 0, &align);
+
+	/* One region holds every slot, so their addresses are offsets from its base. */
+	stopped = stack_alloc(interp, end, align, &base);
+	if (stopped != 0) {
+		free(objects);
+		return 1;
+	}
+
+	for (index = 0; index < count; index++)
+		frame->slot_bases[index] = base + objects[index].offset;
+
+	free(objects);
+
+	/* Succeeded: every slot has its address. */
+	return 0;
+}
+
+/*
  * Makes a variable-argument region of size bytes at the top of that area.
  *
  * Returns 0, or 1 when the run stopped for want of address space.
@@ -1749,18 +1806,27 @@ interp_call(
 	frame->slot_bases = zc_xcalloc((size_t)slot_count + 1, sizeof(uint64_t));
 	interp->depth++;
 
-	/* Makes a region on the stack for each of the function's slots. */
-	for (slot_index = 0;
-	     slot_index < slot_count;
-	     slot_index++) {
-		slot = zc_vec_at(&func->slots, slot_index);
-		stopped = stack_alloc(interp, slot->size, slot->align, &base);
+	/* A function that shares its slots is run with the layout its compiled frame has. */
+	if ((func->passes & IR_PASS_SLOT_SHARE) != 0) {
+		stopped = frame_share_slots(interp, frame);
 		if (stopped != 0) {
 			frame_leave(interp, frame);
 			return 1;
 		}
+	} else {
+		/* Makes a region on the stack for each of the function's slots. */
+		for (slot_index = 0;
+		     slot_index < slot_count;
+		     slot_index++) {
+			slot = zc_vec_at(&func->slots, slot_index);
+			stopped = stack_alloc(interp, slot->size, slot->align, &base);
+			if (stopped != 0) {
+				frame_leave(interp, frame);
+				return 1;
+			}
 
-		frame->slot_bases[slot_index] = base;
+			frame->slot_bases[slot_index] = base;
+		}
 	}
 
 	/* Binds the arguments: scalars to their registers, aggregates into their slots. */

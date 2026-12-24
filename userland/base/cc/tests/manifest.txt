@@ -507,6 +507,7 @@ tests/unit/test_fe_parse.c
 tests/unit/test_fe_regparm.c
 tests/unit/test_fe_scope.c
 tests/unit/test_fe_sema.c
+tests/unit/test_fe_slot_share.c
 tests/unit/test_fe_tls.c
 tests/unit/test_fe_tok.c
 tests/unit/test_fe_type.c
