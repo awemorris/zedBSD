@@ -2010,6 +2010,7 @@ int
 pthread_mutex_unlock(
 	pthread_mutex_t *m)
 {
+	int pshared;
 	int robust;
 
 	/* Unlocks a robust mutex apart from the other types. */
@@ -2027,9 +2028,13 @@ pthread_mutex_unlock(
 	m->owner = 0;
 	m->count = 0;
 
-	/* Frees the mutex, waking one sleeper only when one may wait. */
+	/*
+	 * Frees the mutex, waking one sleeper only when one may wait.  Another
+	 * thread may destroy it at once, so only its address is used after that.
+	 */
+	pshared = (int)m->pshared;
 	if (__atomic_exchange_n(&m->locked, 0, __ATOMIC_RELEASE) == 2)
-		usync_wake_word_flags(&m->locked, 1, m->pshared);
+		usync_wake_word_flags(&m->locked, 1, pshared);
 
 	/* Reports successful completion. */
 	return 0;
@@ -2562,6 +2567,7 @@ pthread_rwlock_unlock(
 	pthread_rwlock_t *lock)
 {
 	uint32_t old;
+	int pshared;
 	int error;
 
 	error = 0;
@@ -2570,6 +2576,7 @@ pthread_rwlock_unlock(
 	if (lock == NULL)
 		return EINVAL;
 	rwlock_guard_lock(lock);
+	pshared = (int)lock->pshared;
 
 	/* Handles the lock condition. */
 	if (lock->writer != 0)
@@ -2590,11 +2597,9 @@ pthread_rwlock_unlock(
 	}
 	rwlock_guard_unlock(lock);
 
-	/* Wakes the sleepers only when one may wait. */
-	if (error == 0 && (old & RWLOCK_WAITERS) != 0) {
-		usync_wake_word_flags(&lock->sequence, UINT32_MAX,
-				      lock->pshared);
-	}
+	/* Wakes the sleepers when one may wait; the lock itself may be gone. */
+	if (error == 0 && (old & RWLOCK_WAITERS) != 0)
+		usync_wake_word_flags(&lock->sequence, UINT32_MAX, pshared);
 
 	/* Returns the computed result. */
 	return error;
@@ -3773,8 +3778,9 @@ usync_wake_word_flags(
 	unsigned count,
 	int pshared)
 {
-	(void)call(KERN_SYS_usync, (uintptr_t)address, KERN_USYNC_WAKE, 0,
-		   0, count, pshared ? 0 : KERN_USYNC_PRIVATE);
+	/* The word may be gone by now: that is no error, and errno stays. */
+	(void)__syscall6(KERN_SYS_usync, (uintptr_t)address, KERN_USYNC_WAKE, 0,
+			 0, count, pshared ? 0 : KERN_USYNC_PRIVATE);
 }
 
 /* Supports the self tcb operation. */
@@ -4039,6 +4045,7 @@ cond_wait(
 {
 	int lock_error;
 	uint32_t sequence;
+	int pshared;
 	int error;
 
 	/* Handles the c availability. */
@@ -4046,7 +4053,12 @@ cond_wait(
 		return EINVAL;
 	pthread_testcancel();
 
-	/* Marks the condition as waited on, so that a signal wakes the kernel. */
+	/*
+	 * Marks the condition as waited on, so that a signal wakes the kernel.
+	 * Once the mutex is free, a broadcast may wake this thread and the
+	 * condition be destroyed, so only its address is used after that.
+	 */
+	pshared = (int)c->pshared;
 	sequence = __atomic_or_fetch(&c->sequence, COND_WAITERS,
 				     __ATOMIC_ACQ_REL);
 	error = pthread_mutex_unlock(m);
@@ -4057,26 +4069,19 @@ cond_wait(
 
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
-		/* Handles a failed atomic load n operation. */
-		if (__atomic_load_n(&c->sequence, __ATOMIC_ACQUIRE) !=
-		    sequence) {
-			error = 0;
-			break;
-		}
-
 		/* Handles the absolute availability. */
 		if (absolute != NULL) {
 			error = usync_wait_word_absolute(
-			    &c->sequence, sequence, absolute, c->pshared,
+			    &c->sequence, sequence, absolute, pshared,
 			    __pthread_cancel_enabled(), clock);
 		} else {
 			error = usync_wait_word_flags_cancelable(
-			    &c->sequence, sequence, NULL, c->pshared,
+			    &c->sequence, sequence, NULL, pshared,
 			    __pthread_cancel_enabled(), 0);
 		}
 
-		/* Handles an operation failure. */
-		if (error == 0 || error == EAGAIN) {
+		/* A sequence that has moved, or whose memory is gone, is a wake. */
+		if (error == 0 || error == EAGAIN || error == EFAULT) {
 			error = 0;
 			break;
 		}
@@ -4184,9 +4189,12 @@ static void
 rwlock_guard_unlock(
 	pthread_rwlock_t *lock)
 {
+	int pshared;
+
 	/* Frees the guard, waking one sleeper only when one may wait. */
+	pshared = (int)lock->pshared;
 	if (__atomic_exchange_n(&lock->guard, 0, __ATOMIC_RELEASE) == 2)
-		usync_wake_word_flags(&lock->guard, 1, lock->pshared);
+		usync_wake_word_flags(&lock->guard, 1, pshared);
 }
 
 /* Supports the barrier guard lock operation. */

@@ -400,6 +400,14 @@ itself, for the program and for every shared object:
 - The creator holds the registry's lock from the system call that starts the
   thread until the thread is registered. The thread may run at once, and what
   looks for it, itself included, waits for the lock and finds it.
+- A mutex, a read-write lock and a semaphore may be destroyed, and their memory
+  given back, as soon as the word that frees them is stored, and a condition as
+  soon as it is broadcast. So the thread that releases one reads what it needs
+  before that store, and afterwards uses only the address, to wake a sleeper;
+  and a waiter leaves the condition's sequence to the kernel once it has freed
+  the mutex. The kernel takes a wake of any address: it reads no user memory for
+  it, and the worst outcome is a wake that nobody asked for, after which every
+  waiter looks at its own condition again.
 
 **Unloading.** The run-time loader decides what to unload by what can still
 reach an object, not by counting references:
