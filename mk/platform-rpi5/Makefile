@@ -27,6 +27,7 @@ include mk/platform-rpi5/libc.mk
 include mk/platform-rpi5/sysroot.mk
 include mk/toolchain-zcc/sysroot.mk
 include mk/platform-rpi5/vmunix.mk
+include mk/toolchain-zcc/vmunix.mk
 include mk/platform-rpi5/firmware.mk
 include mk/platform-rpi5/bootloader.mk
 include mk/platform-rpi5/programs.mk

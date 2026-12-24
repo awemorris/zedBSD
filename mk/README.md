@@ -60,6 +60,7 @@ make PLATFORM=rpi5 BUILD=build/try1 vmunix
 | `ARCHITECTURE`, `BOARD`, `VARIANT` | Defaults in the root `config.mk`. The top-level `Makefile` does not include the platform's `defaults.mk`; the architecture and the board it prints, and the `cross-env` triple of `mk/cross-env.mk`, come from the `override ARCHITECTURE` and `override BOARD` lines of `mk/platform-$(PLATFORM)/defaults.mk`, falling back to `ARCHITECTURE` and `BOARD` of the config file or the command line. Inside the platform make, the `override` lines in `defaults.mk` take precedence for `ARCHITECTURE` and `BOARD`. |
 | `BUILD` | `build/$(PLATFORM)`, or `build/$(PLATFORM)-zcc` when `USERLAND_TOOLCHAIN=zcc`. It can be changed with `BUILD=` on the command line, and is passed to the platform make as an absolute path. |
 | `USERLAND_TOOLCHAIN` | `llvm` (the default) or `zcc`; any other value stops make with an error. It chooses the commands that build libc, the sysroot and the userland programs (Section 5.3). It is passed to the platform make only when it is not `llvm`. |
+| `KERNEL_TOOLCHAIN` | `llvm` (the default) or `zcc`; any other value, an empty one too, stops make with an error. It chooses the compiler of the kernel, whatever `USERLAND_TOOLCHAIN` is (Section 5.3). It is passed to the platform make only when it is not `llvm`. |
 | `VERSION`, `KERNEL_LTO`, `HOST_CC`, `HOST_CXX`, `PYTHON` | Defaults are set in the top-level `Makefile` and passed on unchanged to the platform make. `KERNEL_LTO` is one of `full`, `thin` or `none` (checked by `llvm.mk`). |
 
 The top-level `Makefile` also builds `ZEDBSD_BUILD_ID` (the short git commit and the date). Before the `vmunix` stage it
@@ -67,7 +68,7 @@ writes `$(BUILD)/gen/kern-build-id.h` and copies it to the header location in th
 its contents change). `MAKEFLAGS += -r` and `.SUFFIXES:` disable make's built-in rules.
 
 The variables passed to the platform make (`EXPORT_LIST`) are `BUILD` (absolute), `ZEDBSD_CONFIGMK` (the absolute path of
-`CONFIGMK`), `HOST_CC`, `HOST_CXX`, `PYTHON`, `VERSION`, `KERNEL_LTO`, `TOPLEVEL_BUILD` and `USERLAND_TOOLCHAIN` (only when it is not `llvm`). Variables given on the
+`CONFIGMK`), `HOST_CC`, `HOST_CXX`, `PYTHON`, `VERSION`, `KERNEL_LTO`, `TOPLEVEL_BUILD`, `USERLAND_TOOLCHAIN` and `KERNEL_TOOLCHAIN` (the last two only when they are not `llvm`). Variables given on the
 command line (`PLATFORM=`, `CONFIG_X=y`, and so on) also reach the platform make through make's own mechanism.
 
 ### 2.2 Targets
@@ -84,7 +85,7 @@ command line (`PLATFORM=`, `CONFIG_X=y`, and so on) also reach the platform make
 | `bootloader` | `firmware` | `bootloader-platform` |
 | `libc` | `toolchain` | `libc-platform` |
 | `sysroot` | `libc` | `sysroot-platform` |
-| `vmunix` | `sysroot` | `vmunix-platform` |
+| `vmunix` | `sysroot` (and `toolchain-llvm` when `USERLAND_TOOLCHAIN=zcc` and `KERNEL_TOOLCHAIN=llvm`) | `vmunix-platform` |
 | `userland` | `sysroot` (and `toolchain-zcc` when `USERLAND_TOOLCHAIN=zcc`) | `programs` (`mk/userland.mk`) |
 | `rootfs` | `vmunix`, `userland` | `rootfs-platform` |
 | `disk` | `vmunix`, `rootfs`, `firmware`, `bootloader` | `image-platform` |
@@ -256,7 +257,8 @@ object lists and flags that the platform's files define).
 - The sysroot follows the list of the public headers: a header taken away from `include/` is taken away from the sysroot
   (`mk/tools/sysroot-headers.py`, which removes nothing outside the build's own `sysroot/usr/include`).
 - Kernel objects follow a flag stamp (`$(BUILD)/.kernel-flags`) and the header dependencies the compiler writes
-  (`-MMD -MP`).
+  (`-MMD -MP`). On the platforms that read `mk/toolchain-zcc/vmunix.mk`, they also follow the record of the kernel's
+  compiler (`$(BUILD)/.kernel-toolchain`, written by that file), so changing `KERNEL_TOOLCHAIN` makes them all again.
 - Libc objects work the same way (`$(BUILD)/.libc-flags`).
 - Package stamps depend on the completion of the sysroot (`SYSROOT_COMPLETE_STAMP`): a new C library, start file or
   compiler runtime runs the make of every package, which links its programs and shared libraries again.
@@ -284,6 +286,7 @@ include mk/platform-x86_64/libc.mk           # stage files
 include mk/platform-x86_64/sysroot.mk
 include mk/toolchain-zcc/sysroot.mk          # libc and the sysroot with zcc (x86_64, vf2, rpi4 and rpi5)
 include mk/platform-x86_64/vmunix.mk
+include mk/toolchain-zcc/vmunix.mk           # the kernel with zcc (x86_64, vf2, rpi4 and rpi5)
 include mk/platform-x86_64/firmware.mk
 include mk/platform-x86_64/bootloader.mk
 include mk/platform-x86_64/programs.mk
@@ -409,13 +412,23 @@ installs them into `build/zcc/bin/`: `cc`, `cpp`, `as` and `ld` (from `userland/
 |---|---|
 | `zcc.mk` | `toolchain-zcc` (build the tools above) and the switch of the userland's commands: with `USERLAND_TOOLCHAIN=zcc`, `USERLAND_CC`, `USERLAND_AS`, `USERLAND_LD`, `USERLAND_AR`, `USERLAND_RANLIB`, `USERLAND_NM`, `USERLAND_READELF`, `USERLAND_STRIP`, `USERLAND_OBJCOPY` and `USERLAND_OBJDUMP` name these tools |
 | `sysroot.mk` | With `USERLAND_TOOLCHAIN=zcc`, gives the libc and sysroot targets of the platform the commands of zcc (target-specific `CC`, `LD`, `AR`, `NM` and `READELF`) and links the program that checks the sysroot without a linker script, which the linker of zcc does not read. Those targets also depend, order-only, on zcc's own stamp, so zcc is brought up to date before they are made. It is read after the platform's `libc.mk` and `sysroot.mk` |
+| `vmunix.mk` | With `KERNEL_TOOLCHAIN=zcc`, gives the kernel targets of the platform zcc's compiler (target-specific `CC`, with `--sysroot` naming the build's sysroot), `NM` and `OBJCOPY`. The linker stays `ld.lld`. It also keeps the record of the kernel's compiler (`$(BUILD)/.kernel-toolchain`), which every kernel object depends on. It is read after the platform's `vmunix.mk` |
 | `Makefile` | A stand-alone entry point (`make -C mk/toolchain-zcc`, which builds `toolchain-zcc`) |
 
 `USERLAND_TOOLCHAIN` (`llvm` by default, set in `mk/config.mk`) chooses the commands that build libc, the sysroot and the
-userland programs; the kernel is always built with LLVM. With `zcc`
+userland programs. With `zcc`
 the top-level `Makefile` builds into `build/<platform>-zcc`, and `toolchain`, on which libc, the sysroot and the userland
-depend, builds zcc and does not ask for LLVM. The stages that need it, `vmunix` and `bootloader` (and so `disk`), depend
-on `toolchain-llvm`, which builds LLVM when `build/llvm` does not hold it (`make toolchain-cached` fetches it instead). Only
+depend, builds zcc and does not ask for LLVM. The stages that need it, `bootloader` (and so `disk`) and `vmunix` with an
+LLVM kernel, depend on `toolchain-llvm`, which builds LLVM when `build/llvm` does not hold it (`make toolchain-cached`
+fetches it instead).
+
+`KERNEL_TOOLCHAIN` (`llvm` by default, set in the top-level `Makefile`) chooses the compiler of the kernel, apart from
+`USERLAND_TOOLCHAIN` and in the same build directory: changing it compiles every kernel object again. The kernel is
+linked by `ld.lld` in either case, because zcc's linker reads no linker script, so `build/llvm` has to hold LLVM; with
+both variables set to `zcc`, `vmunix` alone does not ask for `toolchain-llvm`. A newer zcc alone does not compile the
+kernel again. So far zcc's kernel has been brought up on x86_64 only.
+
+Only
 `platform-x86_64`, `platform-vf2`, `platform-rpi4` and `platform-rpi5` define `toolchain-platform-zcc` for now; on the other platforms
 `make toolchain-zcc` stops with "No rule to make target". The make files that read `zcc.mk` are
 `mk/platform-x86_64/Makefile`, `mk/platform-vf2/Makefile`, `mk/platform-rpi4/Makefile`,

@@ -27,6 +27,7 @@ include mk/platform-x86_64/libc.mk
 include mk/platform-x86_64/sysroot.mk
 include mk/toolchain-zcc/sysroot.mk
 include mk/platform-x86_64/vmunix.mk
+include mk/toolchain-zcc/vmunix.mk
 include mk/platform-x86_64/firmware.mk
 include mk/platform-x86_64/bootloader.mk
 include mk/platform-x86_64/programs.mk
