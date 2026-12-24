@@ -1151,6 +1151,16 @@ A symbol operand may carry a relocation operator in front, with or without the
 .B :tlsgd:
 and
 .BR :tlsgd_lo12: .
+In an immediate only
+.B add
+takes one;
+.BR adds ,
+.BR sub ,
+.BR subs ,
+.B cmp
+and
+.B cmn
+refuse it.
 The immediate of an
 .B add
 with

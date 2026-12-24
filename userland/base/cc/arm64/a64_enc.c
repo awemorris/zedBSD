@@ -4572,16 +4572,15 @@ a64_reloc_for(
 				return ZC_R_AARCH64_ADD_ABS_LO12_NC;
 			return 0;
 		}
+
+		/* Only an add takes a part of an address or of a thread offset; adds, sub, subs, cmp and cmn refuse the modifier. */
+		different = strcmp(form->mnemonic, "add");
+		if (different != 0)
+			return 0;
 		if (modifier == A64_MOD_LO12)
 			return ZC_R_AARCH64_ADD_ABS_LO12_NC;
-
-		/* The high part of a thread offset is added to the thread pointer; no other instruction takes it. */
-		if (modifier == A64_MOD_TPREL_HI12) {
-			different = strcmp(form->mnemonic, "add");
-			if (different != 0)
-				return 0;
+		if (modifier == A64_MOD_TPREL_HI12)
 			return ZC_R_AARCH64_TLSLE_ADD_TPREL_HI12;
-		}
 		if (modifier == A64_MOD_TPREL_LO12_NC)
 			return ZC_R_AARCH64_TLSLE_ADD_TPREL_LO12_NC;
 		if (modifier == A64_MOD_TLSGD_LO12)

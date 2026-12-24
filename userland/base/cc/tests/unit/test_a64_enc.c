@@ -2573,6 +2573,9 @@ static const struct a64_reloc_vector reloc_vectors[] = {
 	{ "str q1, [x2, :lo12:foo+16]", 0x3D800041U, 299, 16, "foo", "STR quad with an addend: 0x3D800000 | 2<<5 | 1" },
 	{ "adrp x0, :tlsgd:foo", 0x90000000U, 513, 0, "foo", "ADRP of the general-dynamic entry, R_AARCH64_TLSGD_ADR_PAGE21 (513): 0x90000000 | 0" },
 	{ "add x0, x0, :tlsgd_lo12:foo", 0x91000000U, 514, 0, "foo", "ADD, R_AARCH64_TLSGD_ADD_LO12_NC (514): 0x91000000 | 0<<5 | 0" },
+	{ "add w0, w1, :lo12:foo", 0x11000020U, 277, 0, "foo", "the 32-bit ADD: 0x11000000 | 1<<5 | 0" },
+	{ "add sp, x1, #:lo12:foo", 0x9100003FU, 277, 0, "foo", "ADD into sp: 0x91000000 | 1<<5 | 31" },
+	{ "add x0, sp, :tprel_lo12_nc:foo", 0x910003E0U, 551, 0, "foo", "ADD from sp: 0x91000000 | 31<<5 | 0" },
 	{ "adrp x1, :gottprel:foo", 0x90000001U, 541, 0, "foo", "ADRP of the initial-exec slot, R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21 (541): 0x90000000 | 1" },
 	{ "ldr x1, [x1, #:gottprel_lo12:foo]", 0xF9400021U, 542, 0, "foo", "LDR 64-bit, R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC (542): 0xF9400000 | 1<<5 | 1" },
 	{ "add x1, x2, #:tprel_hi12:foo, lsl #12", 0x91400041U, 549, 0, "foo", "ADD with sh=1, R_AARCH64_TLSLE_ADD_TPREL_HI12 (549): 0x91400000 | 2<<5 | 1" },
@@ -2849,6 +2852,18 @@ static const char *const rejected_texts[] = {
 	"add x0, x1, :lo12:foo@plt", "add x0, x1, #foo", "add x0, x1, foo", "ldr x0, [x1, foo]", "ldr x0, [x1, #foo]", "lsl x0, x1, #:lo12:foo", "add x0, x1, #1, lsl #12, lsl #12",
 	"add x0, x1, #:tprel_lo12_nc:foo, lsl #12", "add x0, x1, #:lo12:foo, lsl #12", "add x0, x1, #:lo12:foo-bar",
 	"add x0, x1, #:lo12:foo, lsl #1",
+
+	/* Only an add takes a modifier in its immediate. */
+	"adds x0, x1, :lo12:foo", "adds x0, x1, :tprel_lo12_nc:foo", "adds x0, x1, :tlsgd_lo12:foo",
+	"adds w0, w1, #:lo12:foo", "adds w0, w1, :tprel_lo12_nc:foo", "adds w0, w1, :tlsgd_lo12:foo",
+	"sub x0, x1, #:lo12:foo", "sub x0, x1, :tprel_lo12_nc:foo", "sub x0, x1, :tlsgd_lo12:foo",
+	"sub w0, w1, :lo12:foo", "sub w0, w1, :tprel_lo12_nc:foo", "sub w0, w1, :tlsgd_lo12:foo",
+	"subs x0, x1, #:lo12:foo", "subs x0, x1, :tprel_lo12_nc:foo", "subs x0, x1, :tlsgd_lo12:foo",
+	"subs w0, w1, :lo12:foo", "subs w0, w1, :tprel_lo12_nc:foo", "subs w0, w1, :tlsgd_lo12:foo",
+	"cmp x0, :lo12:foo", "cmp x0, #:lo12:foo", "cmp x0, :tprel_lo12_nc:foo", "cmp x0, :tlsgd_lo12:foo",
+	"cmp w0, :lo12:foo", "cmp w0, :tprel_lo12_nc:foo", "cmp w0, :tlsgd_lo12:foo",
+	"cmn x0, :lo12:foo", "cmn x0, :tprel_lo12_nc:foo", "cmn x0, :tlsgd_lo12:foo",
+	"cmn w0, :lo12:foo", "cmn w0, :tprel_lo12_nc:foo", "cmn w0, :tlsgd_lo12:foo",
 
 	/* The bit number of a test-and-branch outside its register, and a missing operand. */
 	"tbz w0, #32, 1f", "tbz x0, #64, 1f", "tbnz x0, #-1, 1f", "tbz x0, #foo, 1f", "tbz x0, 1f",
