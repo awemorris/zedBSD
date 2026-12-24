@@ -22,6 +22,7 @@
 #include "canvas/canvas.h"
 #include "html/encoding.h"
 #include "net/net.h"
+#include "pdf/pdf-view.h"
 #include "xml/dom.h"
 #include "userland/desktop/portable.h"
 
@@ -168,6 +169,7 @@ static void page_trace_slot(struct vm_heap *heap, struct vm_cell **slot);
 static void page_trace(struct vm_heap *heap, void *context);
 static void page_record_url(struct page *page);
 static void page_leave_heap(struct page *page);
+static void page_pdf_wake(void *context);
 static int page_gather_styles(struct page *page);
 static int page_layout_run(struct page *page, int width, int height);
 static void page_viewport_publish(struct page *page, int width, int height);
@@ -657,6 +659,7 @@ page_destroy(
 		text_system_close(&page->text);
 	page_media_release(page);
 	page_images_release(page);
+	pdf_view_release_all(&page->pdfs);
 	page_base_release(page);
 	wb_vector_release(&page->base_marks);
 	wb_units_release(&page->editing.composed);
@@ -799,6 +802,83 @@ page_load_html(
 
 	/* Succeeded: the page holds the document and its styles. */
 	return 0;
+}
+
+/*
+ * Loads the viewer of a PDF into the page, as page_load_html loads a
+ * document: the viewer is attached to the page's window and document, and
+ * the page is then finished as any parsed one.  No response header's policy
+ * applies to the viewer.
+ */
+int
+page_load_pdf(
+	struct page *page,
+	struct wb_buffer *body,
+	const char *location)
+{
+	int error;
+
+	/* The URL the document is at, which its sandbox then takes no origin from. */
+	error = page_note_location(page, location);
+	if (error != 0)
+		return error;
+	error = pdf_view_attach(page->window, page->document, body, location, &page->pdfs, page, page_pdf_wake, page);
+	page->origin = *bind_window_origin(page->window);
+	if (error != 0)
+		return error;
+
+	/* The document is parsed: its events and its styles. */
+	error = bind_window_update_ready_state(page->window, "interactive");
+	if (error != 0)
+		return error;
+	error = page_finish_html(page, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page holds the viewer. */
+	return 0;
+}
+
+/*
+ * Takes what the readers of the page's PDF documents answered.
+ */
+void
+page_pdf_process(
+	struct page *page)
+{
+	/* Each viewer of the page. */
+	pdf_view_process(page->pdfs);
+}
+
+/*
+ * Ends the helpers of a page put away for going back.
+ */
+void
+page_pdf_suspend(
+	struct page *page)
+{
+	/* Each viewer keeps its bytes and its place. */
+	pdf_view_suspend(page->pdfs);
+}
+
+/*
+ * Lets the documents of a page shown again be read.
+ */
+void
+page_pdf_resume(
+	struct page *page)
+{
+	/* Each viewer may start a helper again. */
+	pdf_view_resume(page->pdfs);
+}
+
+/* A reader's answer waits: the page's embedder is rung (called from the reader's thread). */
+static void
+page_pdf_wake(
+	void *context)
+{
+	/* The page's own way to be woken. */
+	page_wake(context);
 }
 
 /* Loads an HTML document, or a text shown as one, as its response was decided to be, and gathers its style sheets. */

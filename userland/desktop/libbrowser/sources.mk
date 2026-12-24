@@ -125,6 +125,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/base/ranges.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-client.c \
 	$(LIBBROWSER_DIR)/pdf/pdf-pages.c \
+	$(LIBBROWSER_DIR)/pdf/pdf-view.c \
 	userland/desktop/pdfhelper/protocol.c \
 	$(LIBBROWSER_DIR)/html/encoding.c \
 	$(LIBBROWSER_DIR)/html/input.c \

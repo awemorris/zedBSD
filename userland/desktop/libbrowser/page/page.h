@@ -668,6 +668,8 @@ struct page {
 	struct vm_cell *realm_cell;
 	/* Every window of the page's documents and of its frames' that is not freed yet (bind_host.windows). */
 	struct bind_window *windows;
+	/* The viewers of the page's PDF documents and of its frames' (pdf/pdf-view.h). */
+	struct page_pdf *pdfs;
 	/* Borrowed while page_load_html owns the live parser; NULL afterward. */
 	struct html_parser *parser;
 	/* The parser is reading text now (a feed or its end is under way), not waiting between feeds for what it is to read next. */
@@ -1284,6 +1286,16 @@ int page_create_in(struct page **page, const void *stack_base, struct page_heap 
 struct page *page_of_document(struct page *page, const struct dom_document *document);
 void page_destroy(struct page *page);
 int page_load_html(struct page *page, const unsigned char *bytes, size_t length);
+/*
+ * Loads the viewer of a PDF into the page (created and empty) for a URL.  body is taken over when the reader takes it;
+ * the caller releases what is left of it.  Returns 0, ENOMEM or EINVAL.
+ */
+int page_load_pdf(struct page *page, struct wb_buffer *body, const char *location);
+/* Takes what the readers of the page's PDF documents answered. */
+void page_pdf_process(struct page *page);
+/* Ends the helpers of a page put away, and lets its documents be read again as it is shown again. */
+void page_pdf_suspend(struct page *page);
+void page_pdf_resume(struct page *page);
 int page_load_file(struct page *page, const char *path);
 int page_load_location(struct page *page, const char *location);
 int page_dump_dom(const struct page *page, struct wb_buffer *out);
