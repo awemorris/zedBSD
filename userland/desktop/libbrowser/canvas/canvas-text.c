@@ -19,6 +19,9 @@
  * and its wordSpacing after each space; the ink is the boxes of the glyphs
  * (whole pixels).
  *
+ * A colour emoji is not drawn from an outline: its picture is drawn as an
+ * image, with the paint's alpha alone, whether the text is filled or stroked.
+ *
  * A text filled with a color, put on the canvas as it is and cut by nothing
  * or by a box of pixels, is drawn glyph by glyph from the masks kept for the
  * glyphs (canvas-glyph.c), each pen at a quarter of a pixel.  Any other, and
@@ -40,6 +43,9 @@
 
 /* What two coverages multiplied (in 0 to 255) must pass for two glyphs to overlap. */
 #define CANVAS_OVERLAP_LEVEL	24U
+
+/* The largest size in pixels an emoji's picture is made at (the font's own pictures are an em of 109 pixels, so a larger one shows no more). */
+#define CANVAS_PICTURE_PIXELS_MAX	128U
 
 /*
  * The spacing of a text being walked, code point by code point from its
@@ -73,6 +79,9 @@ static void canvas_text_paint(struct canvas_surface *surface, const struct canva
 static int canvas_text_overlaps(const struct canvas_quad *quads, size_t count, const struct canvas_quad *quad, struct canvas_mask *const *masks);
 static int canvas_text_outlines(struct canvas_surface *surface, struct text_system *system, const struct text_font *font, const struct canvas_placed *placed, size_t count, double start, double baseline, int stroke, int *note);
 static void canvas_glyph_map_point(const struct canvas_glyph_map *map, const struct truetype_outline_point *point, double *x, double *y);
+static int canvas_text_split(struct canvas_placed *placed, size_t *count, struct canvas_placed **pictures, size_t *picture_count);
+static int canvas_glyph_picture(const struct text_glyph *glyph, struct img_bitmap *picture);
+static int canvas_text_pictures(struct canvas_surface *surface, struct text_system *system, const struct text_font *font, const struct canvas_placed *pictures, size_t count, double start, double baseline, int stroke, int *note);
 
 /* How far above the alphabetic baseline the hanging baseline is, as a part of the font's ascent. */
 #define CANVAS_HANGING_PART 0.8
@@ -297,6 +306,7 @@ canvas_measure(
 	double ascent;
 	double descent;
 	double offset;
+	int columns;
 	int has_ink;
 	size_t index;
 	int error;
@@ -336,7 +346,12 @@ canvas_measure(
 			edge = pen + (double)glyph->left;
 			if (!has_ink || edge < ink_left)
 				ink_left = edge;
-			edge = pen + (double)glyph->left + (double)(glyph->width - 1);
+
+			/* A drawn outline's box is a pixel wider than its ink; an emoji picture's is its ink's. */
+			columns = glyph->width - 1;
+			if (glyph->colored)
+				columns = glyph->width;
+			edge = pen + (double)glyph->left + (double)columns;
 			if (!has_ink || edge > ink_right)
 				ink_right = edge;
 			if (!has_ink || (double)glyph->top > ink_ascent)
@@ -514,7 +529,8 @@ canvas_glyph_read(
  * The current path is left as it was.  rtl says the text's direction is
  * right to left (it turns start and end).
  *
- * Returns 0, or ENOMEM.  A glyph without an outline draws nothing.
+ * Returns 0, or ENOMEM.  A glyph without an outline draws nothing, except a
+ * colour emoji, whose picture is drawn over the other glyphs.
  */
 int
 canvas_draw_text(
@@ -533,8 +549,10 @@ canvas_draw_text(
 	struct text_metrics vertical;
 	struct canvas_spacer spacer;
 	struct canvas_placed *placed;
+	struct canvas_placed *pictures;
 	struct vec_matrix matrix;
 	size_t glyphs;
+	size_t picture_count;
 	double pen;
 	double width;
 	double squeeze;
@@ -567,6 +585,13 @@ canvas_draw_text(
 		return error == ENOMEM ? ENOMEM : 0;
 	}
 
+	/* The emoji pictures are drawn apart from the outlines. */
+	error = canvas_text_split(placed, &glyphs, &pictures, &picture_count);
+	if (error != 0) {
+		free(placed);
+		return ENOMEM;
+	}
+
 	/* A text wider than it may be is squeezed to the width, then placed by it. */
 	width = pen;
 	squeeze = 1.0;
@@ -587,11 +612,16 @@ canvas_draw_text(
 	/* Glyph by glyph from the kept masks when the text can be drawn so; else its outlines as one path. */
 	handled = 0;
 	error = 0;
-	if (!stroke)
+	if (glyphs != 0U && !stroke)
 		error = canvas_text_glyphs(surface, system, font, placed, glyphs, x + shift, baseline, &handled, note);
-	if (error == 0 && !handled)
+	if (error == 0 && glyphs != 0U && !handled)
 		error = canvas_text_outlines(surface, system, font, placed, glyphs, x + shift, baseline, stroke, note);
+
+	/* The emoji pictures, over the other glyphs. */
+	if (error == 0 && picture_count != 0U)
+		error = canvas_text_pictures(surface, system, font, pictures, picture_count, x + shift, baseline, stroke, note);
 	surface->state.matrix = matrix;
+	free(pictures);
 	free(placed);
 	return error == ENOMEM ? ENOMEM : 0;
 }
@@ -621,11 +651,12 @@ canvas_text_baseline(
 
 /*
  * Finds the glyphs of a text in order and where each stands along the line,
- * with the context's spacing: a walk over the text gives a ligature of the
- * font's as one glyph for the characters it covers, except while a
- * letterSpacing keeps the letters apart.  placed has room for count glyphs;
- * *glyphs is how many were used and *width the text's advance.  Returns 0,
- * ENOMEM, or an error of the font.
+ * with the context's spacing: a walk over the text gives an emoji sequence
+ * as one glyph and a ligature of the font's as one glyph for the characters
+ * it covers, except that no ligature is formed while a letterSpacing keeps
+ * the letters apart.  placed has room for count glyphs; *glyphs is how many
+ * were used and *width the text's advance.  Returns 0, ENOMEM, or an error of
+ * the font.
  */
 static int
 canvas_text_place(
@@ -641,33 +672,31 @@ canvas_text_place(
 	struct text_shape_walk walk;
 	struct text_shaped shaped;
 	uint16_t *units;
-	uint32_t code_point;
 	double pen;
 	size_t length;
 	size_t index;
 	size_t offset;
 	size_t end;
 	size_t used;
-	int ligatures;
+	unsigned joins;
 	int more;
 	int error;
 
-	/* The walk reads the text in UTF-16 units; letters a spacing keeps apart are not joined, and are walked without it. */
-	ligatures = spacer->letter == 0.0;
-	units = NULL;
-	if (ligatures) {
-		if (count >= SIZE_MAX / 2U / sizeof(*units))
-			return ENOMEM;
-		units = malloc((count * 2U + 1U) * sizeof(*units));
-		if (units == NULL)
-			return ENOMEM;
-		length = 0;
-		for (index = 0; index < count; index++)
-			length += wb_utf16_encode(code_points[index], units + length);
+	/* The walk reads the text in UTF-16 units. */
+	if (count >= SIZE_MAX / 2U / sizeof(*units))
+		return ENOMEM;
+	units = malloc((count * 2U + 1U) * sizeof(*units));
+	if (units == NULL)
+		return ENOMEM;
+	length = 0;
+	for (index = 0; index < count; index++)
+		length += wb_utf16_encode(code_points[index], units + length);
 
-		/* The walk makes no emoji sequences: the canvas draws each of their characters on its own. */
-		text_shape_begin(&walk, system, font, units, length, 0, length, TEXT_SHAPE_NO_EMOJI);
-	}
+	/* Letters a spacing keeps apart are not joined by a ligature. */
+	joins = 0U;
+	if (spacer->letter != 0.0)
+		joins = TEXT_SHAPE_NO_LIGATURES;
+	text_shape_begin(&walk, system, font, units, length, 0, length, joins);
 
 	/* Each glyph, then its advance and the spacing after the characters it covers. */
 	error = 0;
@@ -677,20 +706,14 @@ canvas_text_place(
 	used = 0;
 	while (index < count) {
 		/* The next glyph, and where in the units what it covers ends. */
-		if (ligatures) {
-			more = text_shape_next(&walk, &shaped);
-			if (more <= 0)
-				break;
-			code_point = shaped.code_point;
-			end = shaped.offset + shaped.units;
-		} else {
-			code_point = code_points[index];
-			end = offset + 1U;
-		}
-		error = text_glyph(system, font, code_point, 0, &placed[used].glyph);
+		more = text_shape_next(&walk, &shaped);
+		if (more <= 0)
+			break;
+		end = shaped.offset + shaped.units;
+		error = text_glyph(system, font, shaped.code_point, 0, &placed[used].glyph);
 		if (error != 0)
 			break;
-		placed[used].code_point = code_point;
+		placed[used].code_point = shaped.code_point;
 		placed[used].pen = pen;
 		pen += (double)placed[used].glyph.advance_units / 64.0;
 		used++;
@@ -699,7 +722,7 @@ canvas_text_place(
 		while (index < count && offset < end) {
 			pen += canvas_spacing_after(spacer, code_points, count, index);
 			offset++;
-			if (ligatures && code_points[index] > 0xffffU)
+			if (code_points[index] > 0xffffU)
 				offset++;
 			index++;
 		}
@@ -711,6 +734,61 @@ canvas_text_place(
 	*width = pen;
 
 	/* Succeeded: the text is placed. */
+	return 0;
+}
+
+/*
+ * Moves the glyphs of the colour emoji face out of a placed text into a list
+ * of their own, the others moved up to stand at the front, both in the order
+ * they had.  *pictures is NULL, and nothing is allocated, when there are
+ * none.  Returns 0, or ENOMEM.
+ */
+static int
+canvas_text_split(
+	struct canvas_placed *placed,
+	size_t *count,
+	struct canvas_placed **pictures,
+	size_t *picture_count)
+{
+	struct canvas_placed *list;
+	size_t colored;
+	size_t kept;
+	size_t taken;
+	size_t index;
+
+	/* A text without an emoji picture stays as it is. */
+	*pictures = NULL;
+	*picture_count = 0;
+	colored = 0;
+	for (index = 0; index < *count; index++) {
+		if (placed[index].glyph.colored)
+			colored++;
+	}
+	if (colored == 0U)
+		return 0;
+
+	/* Room for the pictures. */
+	list = malloc(colored * sizeof(*list));
+	if (list == NULL)
+		return ENOMEM;
+
+	/* Each glyph goes to its list. */
+	kept = 0;
+	taken = 0;
+	for (index = 0; index < *count; index++) {
+		if (placed[index].glyph.colored) {
+			list[taken] = placed[index];
+			taken++;
+		} else {
+			placed[kept] = placed[index];
+			kept++;
+		}
+	}
+	*count = kept;
+	*pictures = list;
+	*picture_count = taken;
+
+	/* Succeeded: the caller owns the pictures' list. */
 	return 0;
 }
 
@@ -1090,6 +1168,213 @@ canvas_text_outlines(
 	vec_path_release(&surface->path);
 	surface->path = saved;
 	return error == ENOMEM ? ENOMEM : 0;
+}
+
+/*
+ * Makes a bitmap of an emoji glyph's picture, turning its premultiplied words
+ * into the straight alpha a bitmap holds.  Returns 0, or an error of
+ * img_bitmap_create.
+ */
+static int
+canvas_glyph_picture(
+	const struct text_glyph *glyph,
+	struct img_bitmap *picture)
+{
+	const uint32_t *words;
+	uint32_t word;
+	uint32_t straight;
+	uint32_t alpha;
+	uint32_t channel;
+	unsigned shift;
+	size_t count;
+	size_t index;
+	int error;
+
+	/* Makes the bitmap, transparent, of the picture's size. */
+	error = img_bitmap_create(picture, glyph->width, glyph->height);
+	if (error != 0)
+		return error;
+
+	/* Each pixel, its channels divided by its alpha, rounded and held at the most. */
+	words = (const uint32_t *)(const void *)glyph->bitmap;
+	count = (size_t)glyph->width * (size_t)glyph->height;
+	for (index = 0; index < count; index++) {
+		word = words[index];
+		alpha = word >> 24;
+		straight = 0U;
+		if (alpha == 255U) {
+			straight = word;
+		} else if (alpha != 0U) {
+			straight = alpha << 24;
+			for (shift = 0U; shift < 24U; shift += 8U) {
+				channel = (word >> shift) & 0xffU;
+				channel = (channel * 255U + alpha / 2U) / alpha;
+				if (channel > 255U)
+					channel = 255U;
+				straight |= channel << shift;
+			}
+		}
+		picture->pixels[index] = straight;
+	}
+
+	/* Succeeded: the caller releases the bitmap. */
+	return 0;
+}
+
+/*
+ * Draws the emoji pictures of a text as images, each at its pen, through the
+ * transform, the clip and the alpha of the paint the text is drawn with (its
+ * color is not used, nor is a gradient or a pattern).  *note is raised to
+ * what the page must be told.  The state is left as it was.  Returns 0, or
+ * ENOMEM.
+ */
+static int
+canvas_text_pictures(
+	struct canvas_surface *surface,
+	struct text_system *system,
+	const struct text_font *font,
+	const struct canvas_placed *pictures,
+	size_t count,
+	double start,
+	double baseline,
+	int stroke,
+	int *note)
+{
+	const struct canvas_paint *paint;
+	struct text_font drawn;
+	struct text_glyph glyph;
+	struct img_bitmap picture;
+	struct vec_matrix saved;
+	float linear[4];
+	double alpha;
+	double saved_alpha;
+	double drawn_size;
+	double reach;
+	double other;
+	double fit;
+	double along;
+	double point_x;
+	double point_y;
+	unsigned pixels;
+	size_t index;
+	int saved_smoothing;
+	int uniform;
+	int drawn_note;
+	int error;
+
+	/* The paint's alpha with the global one; nothing shows of a picture without any. */
+	paint = &surface->state.fill;
+	if (stroke)
+		paint = &surface->state.stroke;
+	alpha = 1.0;
+	if (paint->source == NULL)
+		alpha = (double)(paint->color >> 24) / 255.0;
+	alpha *= surface->state.global_alpha;
+	if (!(alpha > 0.0))
+		return 0;
+
+	/* A font of no size has no pictures. */
+	if (font->size <= 0.0f)
+		return 0;
+
+	/* A transform that only moves and scales evenly is met by the size the pictures are made at. */
+	saved = surface->state.matrix;
+	uniform = 0;
+	drawn_size = 0.0;
+	if (saved.b == 0.0f && saved.c == 0.0f && saved.a == saved.d && saved.a > 0.0f) {
+		drawn_size = floor((double)font->size * (double)saved.a + 0.5);
+		if (drawn_size >= 1.0 && drawn_size <= (double)CANVAS_PICTURE_PIXELS_MAX)
+			uniform = 1;
+	}
+
+	/* Any other is applied to a picture made at about the size it covers. */
+	if (uniform) {
+		linear[0] = 1.0f;
+		linear[1] = 0.0f;
+		linear[2] = 0.0f;
+		linear[3] = 1.0f;
+	} else {
+		reach = hypot((double)saved.a, (double)saved.b);
+		other = hypot((double)saved.c, (double)saved.d);
+		if (other > reach)
+			reach = other;
+		if (!isfinite(reach) || reach == 0.0)
+			return 0;
+		drawn_size = floor((double)font->size * reach + 0.5);
+		if (drawn_size < 1.0)
+			drawn_size = 1.0;
+		if (drawn_size > (double)CANVAS_PICTURE_PIXELS_MAX)
+			drawn_size = (double)CANVAS_PICTURE_PIXELS_MAX;
+		fit = (double)font->size / drawn_size;
+		linear[0] = (float)((double)saved.a * fit);
+		linear[1] = (float)((double)saved.b * fit);
+		linear[2] = (float)((double)saved.c * fit);
+		linear[3] = (float)((double)saved.d * fit);
+	}
+
+	/* The font the pictures are made in, at that size and with no outline. */
+	pixels = (unsigned)drawn_size;
+	drawn = *font;
+	drawn.size = (float)pixels;
+	drawn.pixels = pixels;
+	drawn.stroke = 0;
+
+	/* A picture is smoothed whatever imageSmoothingEnabled says, as a text is. */
+	saved_alpha = surface->state.global_alpha;
+	saved_smoothing = surface->state.smoothing;
+	surface->state.global_alpha = alpha;
+	surface->state.smoothing = 1;
+
+	/* Each picture, drawn as an image whose top left stands at its place from the pen. */
+	error = 0;
+	for (index = 0; index < count; index++) {
+		error = text_glyph(system, &drawn, TEXT_GLYPH_EMOJI + pictures[index].glyph.index, 1, &glyph);
+		if (error == ENOMEM)
+			break;
+		if (error != 0 || !glyph.colored)
+			continue;
+		if (glyph.bitmap == NULL || glyph.width <= 0 || glyph.height <= 0)
+			continue;
+
+		/* The pen in the canvas's pixels; a transform that neither turns nor slants puts it on a whole pixel. */
+		along = start + pictures[index].pen;
+		point_x = (double)saved.a * along + (double)saved.c * baseline + (double)saved.e;
+		point_y = (double)saved.b * along + (double)saved.d * baseline + (double)saved.f;
+		if (!(fabs(point_x) <= (double)VEC_COORD_MAX && fabs(point_y) <= (double)VEC_COORD_MAX))
+			continue;
+		if (saved.b == 0.0f && saved.c == 0.0f) {
+			point_x = floor(point_x + 0.5);
+			point_y = floor(point_y + 0.5);
+		}
+		surface->state.matrix.a = linear[0];
+		surface->state.matrix.b = linear[1];
+		surface->state.matrix.c = linear[2];
+		surface->state.matrix.d = linear[3];
+		surface->state.matrix.e = (float)point_x;
+		surface->state.matrix.f = (float)point_y;
+
+		/* The picture, straight alpha, drawn once. */
+		error = canvas_glyph_picture(&glyph, &picture);
+		if (error == ENOMEM)
+			break;
+		if (error != 0)
+			continue;
+		drawn_note = CANVAS_NOTE_NONE;
+		canvas_draw_image(surface, &picture, 0.0, 0.0, (double)glyph.width, (double)glyph.height, (double)glyph.left, -(double)glyph.top, (double)glyph.width, (double)glyph.height, &drawn_note);
+		img_bitmap_release(&picture);
+		if (drawn_note > *note)
+			*note = drawn_note;
+	}
+
+	/* The state as it was. */
+	surface->state.matrix = saved;
+	surface->state.global_alpha = saved_alpha;
+	surface->state.smoothing = saved_smoothing;
+	if (error == ENOMEM)
+		return ENOMEM;
+
+	/* Succeeded: the pictures are drawn. */
+	return 0;
 }
 
 /* Maps a point of a glyph's outline (design units, y up) to the user's space. */

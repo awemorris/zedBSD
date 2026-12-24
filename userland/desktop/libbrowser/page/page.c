@@ -194,6 +194,7 @@ static int page_gather_styles(struct page *page);
 static int page_layout_run(struct page *page, int width, int height);
 static void page_viewport_publish(struct page *page, int width, int height);
 static void page_viewport_engine(struct page *page);
+static int page_blank_response(const char *location, struct net_response *response);
 static int page_layout_work(void *argument);
 static int page_restyle_work(void *argument);
 static int page_child_restyle_work(void *argument);
@@ -1640,9 +1641,9 @@ page_load_file(
 
 /*
  * Loads an HTML document from a location: a file's path (relative to the
- * working directory, or absolute), or a URL (file:, data: or http:).
- * The page's location becomes the file's path, or the URL after its
- * redirects.
+ * working directory, or absolute), or a URL (file:, data:, http: or
+ * about:blank).  The page's location becomes the file's path, or the URL
+ * after its redirects.
  */
 int
 page_load_location(
@@ -1655,6 +1656,7 @@ page_load_location(
 	struct wb_buffer where;
 	struct page_document_choice choice;
 	int local;
+	int blank;
 	int differs;
 	int error;
 
@@ -1675,6 +1677,12 @@ page_load_location(
 	/* A URL that cannot be parsed for another reason (memory). */
 	if (error != 0)
 		return error;
+
+	/* about:blank, whatever its query and fragment, is a document of its own; no other about: URL is one. */
+	blank = 0;
+	differs = strcmp(url.scheme, "about");
+	if (differs == 0 && url.host == NULL)
+		blank = page_path_blank(url.path);
 	net_url_release(&url);
 
 	/* The document's bytes and its final URL, and when the fetch began and ended (the only steps a fetch at once tells). */
@@ -1682,7 +1690,10 @@ page_load_location(
 	timing.begun_us = wb_stats_now_us();
 	timing.protocol = 1;
 	wb_buffer_init(&where);
-	error = page_fetch_response_now(page, location, NET_FETCH_DOCUMENT, &response);
+	if (blank)
+		error = page_blank_response(location, &response);
+	else
+		error = page_fetch_response_now(page, location, NET_FETCH_DOCUMENT, &response);
 	timing.finished_us = wb_stats_now_us();
 
 	/* The page's location: a file's path, or the final URL. */
@@ -1728,6 +1739,27 @@ page_load_location(
 		return error;
 
 	/* Succeeded: the page is loaded. */
+	return 0;
+}
+
+/* Makes the response of about:blank, an empty HTML document that nothing is fetched for (the caller releases it, after a failure too). */
+static int
+page_blank_response(
+	const char *location,
+	struct net_response *response)
+{
+	int error;
+
+	/* Its URL, its type, and no body. */
+	net_response_init(response);
+	response->status = 200;
+	error = wb_buffer_append_string(&response->url, location);
+	if (error == 0)
+		error = wb_buffer_append_string(&response->content_type, "text/html; charset=utf-8");
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the response is an empty document's. */
 	return 0;
 }
 
