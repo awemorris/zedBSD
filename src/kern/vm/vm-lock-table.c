@@ -23,7 +23,6 @@
 
 static size_t lock_table_index(const struct vm_lock_table *table, uintptr_t address);
 static void lock_table_place(struct vm_lock_table *table, size_t index, struct vm_lock_range *range);
-static void lock_table_take(struct vm_lock_table *table, size_t index);
 static void lock_table_charge(const struct vm_lock_range *range, size_t size, struct vm_lock_charge *freed);
 
 /*
@@ -167,21 +166,27 @@ vm_lock_table_remove(
 	uintptr_t low;
 	uintptr_t high;
 	size_t index;
+	size_t kept;
 
 	/* An empty table has nothing to take. */
 	if (table->count == 0)
 		return;
 
-	/* Walks the records that reach into the range. */
+	/*
+	 * Walks the records that reach into the range, moving those that stay
+	 * down to a second index, so that a removal of many moves each once.
+	 */
 	index = lock_table_index(table, start);
+	kept = index;
 	while (index < table->count) {
 		range = table->ranges[index];
 		if (range->start >= end)
 			break;
+		index++;
 
 		/* A removal of the pending ranges leaves the settled ones. */
 		if (pending && (range->flags & VM_LOCK_RANGE_PENDING) == 0) {
-			index++;
+			table->ranges[kept++] = range;
 			continue;
 		}
 
@@ -207,27 +212,27 @@ vm_lock_table_remove(
 			right->size = range_end - high;
 			right->next = NULL;
 			range->size = low - range->start;
-			lock_table_place(table, index + 1U, right);
-			break;
+			lock_table_place(table, index, right);
+			return;
 		}
 
-		/* A part cut off one end leaves the record with the rest. */
+		/* A part cut off one end leaves the record with the rest; the whole record goes. */
 		if (range->start < low) {
 			range->size = low - range->start;
-			index++;
-			continue;
-		}
-		if (high < range_end) {
+		} else if (high < range_end) {
 			range->start = high;
 			range->size = range_end - high;
-			index++;
+		} else {
+			kern_free(range);
 			continue;
 		}
-
-		/* The whole record goes. */
-		lock_table_take(table, index);
-		kern_free(range);
+		table->ranges[kept++] = range;
 	}
+
+	/* Moves the records past the range down over the gap. */
+	kern_memmove(&table->ranges[kept], &table->ranges[index],
+	    (table->count - index) * sizeof(table->ranges[0]));
+	table->count -= index - kept;
 
 	/* An emptied table gives its array back. */
 	if (table->count == 0) {
@@ -250,6 +255,7 @@ vm_lock_table_settle(
 	struct vm_lock_range *right;
 	size_t first;
 	size_t index;
+	size_t kept;
 
 	/* An empty table has nothing to settle. */
 	if (table->count == 0)
@@ -263,24 +269,29 @@ vm_lock_table_settle(
 		table->ranges[index]->flags &= ~VM_LOCK_RANGE_PENDING;
 
 	/* Joins the records that touch, from the neighbour before the range to the one after. */
-	index = first;
-	if (index > 0)
-		index--;
-	while (index + 1U < table->count &&
-	    table->ranges[index + 1U]->start <= end) {
-		left = table->ranges[index];
-		right = table->ranges[index + 1U];
-		if (left->start + left->size != right->start ||
-		    left->flags != right->flags ||
-		    left->charge != right->charge ||
-		    left->anon != right->anon) {
-			index++;
+	kept = first;
+	if (kept > 0)
+		kept--;
+	for (index = kept + 1U;
+	     index < table->count && table->ranges[index]->start <= end;
+	     index++) {
+		left = table->ranges[kept];
+		right = table->ranges[index];
+		if (left->start + left->size == right->start &&
+		    left->flags == right->flags &&
+		    left->charge == right->charge &&
+		    left->anon == right->anon) {
+			left->size += right->size;
+			kern_free(right);
 			continue;
 		}
-		left->size += right->size;
-		lock_table_take(table, index + 1U);
-		kern_free(right);
+		table->ranges[++kept] = right;
 	}
+
+	/* Moves the records past the range down over the gap. */
+	kern_memmove(&table->ranges[kept + 1U], &table->ranges[index],
+	    (table->count - index) * sizeof(table->ranges[0]));
+	table->count -= index - kept - 1U;
 }
 
 /* Finds the index of the first range that ends past an address, or the count. */
@@ -323,18 +334,6 @@ lock_table_place(
 	    (table->count - index) * sizeof(table->ranges[0]));
 	table->ranges[index] = range;
 	table->count++;
-}
-
-/* Takes the record at an index out of the array; the caller frees it. */
-static void
-lock_table_take(
-	struct vm_lock_table *table,
-	size_t index)
-{
-	/* Moves the records above it down over it. */
-	kern_memmove(&table->ranges[index], &table->ranges[index + 1U],
-	    (table->count - index - 1U) * sizeof(table->ranges[0]));
-	table->count--;
 }
 
 /* Adds what some bytes of a range are booked as. */

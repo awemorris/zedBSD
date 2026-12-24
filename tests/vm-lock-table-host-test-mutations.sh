@@ -29,7 +29,7 @@ FILES = ("vm-lock-table.c", "vm-lock-table.h")
 # (id, text to find exactly once, replacement, what the mistake is)
 MUTATIONS = [
     ("T1",
-     "\t\t\tlock_table_place(table, index + 1U, right);\n",
+     "\t\t\tlock_table_place(table, index, right);\n",
      "\t\t\tkern_free(right);\n",
      "a cut in the middle drops the right side"),
     ("T2",
@@ -37,8 +37,8 @@ MUTATIONS = [
      "if (range == NULL || range->start > start)",
      "a removal from the left edge is taken for a split"),
     ("T3",
-     "left->charge != right->charge ||\n\t\t    left->anon != right->anon) {",
-     "left->charge != right->charge) {",
+     "left->charge == right->charge &&\n\t\t    left->anon == right->anon) {",
+     "left->charge == right->charge) {",
      "a merge ignores the anonymous booking"),
     ("T4",
      "if (pending && (range->flags & VM_LOCK_RANGE_PENDING) == 0) {",
