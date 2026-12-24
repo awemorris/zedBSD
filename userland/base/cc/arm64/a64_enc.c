@@ -31,8 +31,8 @@
  *
  * Operand syntax: x0..x30, w0..w30, sp, wsp, xzr, wzr, lr and the scalar
  * names b, h, s, d, q of the floating-point registers, the vector registers
- * with an arrangement ("v0.16b") or a lane ("v0.s[1]"), both read by
- * a64_vec.c; "#expr" for an immediate, or "#1.0", "#-0.125" and the like
+ * with an arrangement ("v0.16b") or a lane ("v0.s[1]") and lists of them
+ * ("{ v0.16b, v1.16b }"), all read by a64_vec.c; "#expr" for an immediate, or "#1.0", "#-0.125" and the like
  * (a point or an exponent) for a floating-point one (fmov takes a decimal integer of the same value too,
  * fcmp and fcmpe only "#0.0"); "[base]", "[base, #imm]", "[base, #imm]!", "[base], #imm",
  * "[base, xm{, lsl|sxtx #n}]" and "[base, wm, uxtw|sxtw {#n}]" for memory,
@@ -2405,6 +2405,14 @@ a64_parse_operand(
 		operand->prefixed = a64_is_prefixed_number(token.text + 1, lex->text + lex->length);
 		status = a64_parse_immediate(ctx, lex, &operand->expr);
 		if (status != 0)
+			return -1;
+		return 0;
+	}
+
+	/* A '{' begins a list of vector registers. */
+	if (token.kind == AS_TOK_PUNCT && token.punct == '{') {
+		status = a64_vec_parse_operand(ctx, lex, operand);
+		if (status < 0)
 			return -1;
 		return 0;
 	}

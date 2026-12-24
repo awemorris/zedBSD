@@ -2123,6 +2123,59 @@ static const struct a64_vector vec_elem_vectors[] = {
 };
 
 /*
+ * The instructions on lanes, the permutations, ext and the table lookups.  imm5 (bits 20:16) is the index above the lowest
+ * set bit, which gives the size; the table starts in bits 9:5 and has its number less 1 in bits 14:13.  The last two
+ * write a list as a range.
+ */
+static const struct a64_vector vec_lane_vectors[] = {
+	{ "dup v11.8b, v22.b[15]", 0x0E1F06CBU, "DUP: 0x0E000400 | 11 | 0x1F02C0 (RN_LANE)" },
+	{ "dup v12.2d, v23.d[1]", 0x4E1806ECU, "DUP: 0x0E000400 | 12 | Q<<30 | 0x1802E0 (RN_LANE)" },
+	{ "dup d13, v24.d[1]", 0x5E18070DU, "DUP: 0x0E000400 | 0x50000000 (scalar) | 13 | 0x180300 (RN_LANE)" },
+	{ "mov d14, v25.d[1]", 0x5E18072EU, "MOV: 0x0E000400 | 0x50000000 (scalar) | 14 | 0x180320 (RN_LANE)" },
+	{ "dup v15.8b, w26", 0x0E010F4FU, "DUP: 0x0E000C00 | 15 | 26<<5 | 0x10000 (size)" },
+	{ "dup v16.2d, x27", 0x4E080F70U, "DUP: 0x0E000C00 | 16 | 27<<5 | Q<<30 | 0x80000 (size)" },
+	{ "smov w17, v28.b[15]", 0x0E1F2F91U, "SMOV: 0x0E002C00 | 17 | 0x1F0380 (RN_LANE)" },
+	{ "smov w18, v29.h[7]", 0x0E1E2FB2U, "SMOV: 0x0E002C00 | 18 | 0x1E03A0 (RN_LANE)" },
+	{ "smov x19, v30.b[15]", 0x4E1F2FD3U, "SMOV: 0x4E002C00 | 19 | 0x1F03C0 (RN_LANE)" },
+	{ "smov x20, v31.s[3]", 0x4E1C2FF4U, "SMOV: 0x4E002C00 | 20 | 0x1C03E0 (RN_LANE)" },
+	{ "umov w21, v0.b[15]", 0x0E1F3C15U, "UMOV: 0x0E003C00 | 21 | 0x1F0000 (RN_LANE)" },
+	{ "umov w22, v1.s[3]", 0x0E1C3C36U, "UMOV: 0x0E003C00 | 22 | 0x1C0020 (RN_LANE)" },
+	{ "umov x23, v2.d[1]", 0x4E183C57U, "UMOV: 0x4E003C00 | 23 | 0x180040 (RN_LANE)" },
+	{ "mov w24, v3.s[3]", 0x0E1C3C78U, "MOV: 0x0E003C00 | 24 | 0x1C0060 (RN_LANE)" },
+	{ "mov x25, v4.d[1]", 0x4E183C99U, "MOV: 0x4E003C00 | 25 | 0x180080 (RN_LANE)" },
+	{ "ins v26.b[15], w5", 0x4E1F1CBAU, "INS: 0x4E001C00 | 5<<5 | 0x1F001A (RD_LANE)" },
+	{ "ins v27.d[1], x6", 0x4E181CDBU, "INS: 0x4E001C00 | 6<<5 | 0x18001B (RD_LANE)" },
+	{ "mov v28.b[15], w7", 0x4E1F1CFCU, "MOV: 0x4E001C00 | 7<<5 | 0x1F001C (RD_LANE)" },
+	{ "mov v29.d[1], x8", 0x4E181D1DU, "MOV: 0x4E001C00 | 8<<5 | 0x18001D (RD_LANE)" },
+	{ "ins v30.b[15], v9.b[15]", 0x6E1F7D3EU, "INS: 0x6E000400 | 0x1F793E (RD_LANE, RN_LANE4)" },
+	{ "ins v31.d[1], v10.d[1]", 0x6E18455FU, "INS: 0x6E000400 | 0x18415F (RD_LANE, RN_LANE4)" },
+	{ "mov v0.b[15], v11.b[15]", 0x6E1F7D60U, "MOV: 0x6E000400 | 0x1F7960 (RD_LANE, RN_LANE4)" },
+	{ "mov v1.d[1], v12.d[1]", 0x6E184581U, "MOV: 0x6E000400 | 0x184181 (RD_LANE, RN_LANE4)" },
+	{ "fmov x2, v13.d[1]", 0x9EAE01A2U, "FMOV: 0x9EAE0000 | 2 | 0x1A0 (RN_TOP)" },
+	{ "fmov v3.d[1], x14", 0x9EAF01C3U, "FMOV: 0x9EAF0000 | 14<<5 | 0x3 (RD_TOP)" },
+	{ "uzp1 v4.8b, v15.8b, v2.8b", 0x0E0219E4U, "UZP1: 0x0E001800 | 4 | 15<<5 | 2<<16" },
+	{ "uzp1 v5.2d, v16.2d, v3.2d", 0x4EC31A05U, "UZP1: 0x0E001800 | 5 | 16<<5 | 3<<16 | Q<<30 | 3<<22 (size)" },
+	{ "trn1 v6.8b, v17.8b, v4.8b", 0x0E042A26U, "TRN1: 0x0E002800 | 6 | 17<<5 | 4<<16" },
+	{ "trn1 v7.2d, v18.2d, v5.2d", 0x4EC52A47U, "TRN1: 0x0E002800 | 7 | 18<<5 | 5<<16 | Q<<30 | 3<<22 (size)" },
+	{ "zip1 v8.8b, v19.8b, v6.8b", 0x0E063A68U, "ZIP1: 0x0E003800 | 8 | 19<<5 | 6<<16" },
+	{ "zip1 v9.2d, v20.2d, v7.2d", 0x4EC73A89U, "ZIP1: 0x0E003800 | 9 | 20<<5 | 7<<16 | Q<<30 | 3<<22 (size)" },
+	{ "uzp2 v10.8b, v21.8b, v8.8b", 0x0E085AAAU, "UZP2: 0x0E005800 | 10 | 21<<5 | 8<<16" },
+	{ "uzp2 v11.2d, v22.2d, v9.2d", 0x4EC95ACBU, "UZP2: 0x0E005800 | 11 | 22<<5 | 9<<16 | Q<<30 | 3<<22 (size)" },
+	{ "trn2 v12.8b, v23.8b, v10.8b", 0x0E0A6AECU, "TRN2: 0x0E006800 | 12 | 23<<5 | 10<<16" },
+	{ "trn2 v13.2d, v24.2d, v11.2d", 0x4ECB6B0DU, "TRN2: 0x0E006800 | 13 | 24<<5 | 11<<16 | Q<<30 | 3<<22 (size)" },
+	{ "zip2 v14.8b, v25.8b, v12.8b", 0x0E0C7B2EU, "ZIP2: 0x0E007800 | 14 | 25<<5 | 12<<16" },
+	{ "zip2 v15.2d, v26.2d, v13.2d", 0x4ECD7B4FU, "ZIP2: 0x0E007800 | 15 | 26<<5 | 13<<16 | Q<<30 | 3<<22 (size)" },
+	{ "ext v16.8b, v27.8b, v14.8b, #3", 0x2E0E1B70U, "EXT: 0x2E000000 | 16 | 27<<5 | 14<<16 | 0x1800 (EXT)" },
+	{ "ext v17.16b, v28.16b, v15.16b, #11", 0x6E0F5B91U, "EXT: 0x2E000000 | 17 | 28<<5 | 15<<16 | Q<<30 | 0x5800 (EXT)" },
+	{ "tbl v18.8b, { v29.16b, v30.16b, v31.16b }, v0.8b", 0x0E0043B2U, "TBL: 0x0E000000 | 18 | 0<<16 | 0x43A0 (TBL)" },
+	{ "tbl v19.16b, { v30.16b, v31.16b, v0.16b }, v1.16b", 0x4E0143D3U, "TBL: 0x0E000000 | 19 | 1<<16 | Q<<30 | 0x43C0 (TBL)" },
+	{ "tbx v20.8b, { v31.16b, v0.16b, v1.16b }, v2.8b", 0x0E0253F4U, "TBX: 0x0E001000 | 20 | 2<<16 | 0x43E0 (TBL)" },
+	{ "tbx v21.16b, { v0.16b, v1.16b, v2.16b }, v3.16b", 0x4E035015U, "TBX: 0x0E001000 | 21 | 3<<16 | Q<<30 | 0x4000 (TBL)" },
+	{ "tbl v18.8b, { v29.16b-v31.16b }, v0.8b", 0x0E0043B2U, "TBL: 0x0E000000 | 18 | 0<<16 | 0x43A0 (TBL), a range" },
+	{ "tbx v20.8b, { v31.16b-v1.16b }, v2.8b", 0x0E0253F4U, "TBX: 0x0E001000 | 20 | 2<<16 | 0x43E0 (TBL), a range over v31" }
+};
+
+/*
  * The instructions that leave a relocation: branches, addresses, the low 12 bits of an address, the GOT and the thread-local storage.
  */
 static const struct a64_reloc_vector reloc_vectors[] = {
@@ -2510,7 +2563,17 @@ static const char *const rejected_texts[] = {
 	/* An integer with a prefix is no immediate of fmov, and only add takes the high part of a thread offset. */
 	"fmov d0, #0x10", "fmov d0, #0x1", "fmov d0, #010", "fmov d0, #-0x2", "fmov d0, #0b10", "fmov s0, 0x2", "fmov d0, -010",
 	"sub x0, x1, #:tprel_hi12:foo", "sub x0, x1, #:tprel_hi12:foo, lsl #12", "adds x0, x1, :tprel_hi12:foo", "subs x0, x1, #:tprel_hi12:foo",
-	"cmp x0, #:tprel_hi12:foo", "cmn x0, #:tprel_hi12:foo"
+	"cmp x0, #:tprel_hi12:foo", "cmn x0, #:tprel_hi12:foo",
+
+	/* The instructions on lanes, the permutations and the tables: lanes and registers of the wrong width, and lists that are none. */
+	"ext v0.16b, v1.16b, v2.16b, #16", "ext v0.4s, v1.4s, v2.4s, #1", "dup v0.4s, x1", "dup v0.2d, w1", "umov w0, v1.d[0]",
+	"smov w0, v1.s[0]", "smov x0, v1.d[0]", "mov w0, v1.b[0]", "ins v0.b[16], w1", "ins v0.s[0], v1.h[0]", "fmov x0, v1.d[0]",
+	"fmov v1.d[0], x0", "tbl v0.4s, { v1.16b }, v2.4s", "tbl v0.8b, { v1.8b }, v2.8b", "tbl v0.8b, { v1.16b, v3.16b }, v2.8b",
+	"tbl v0.8b, { v1.16b, v2.16b, v3.16b, v4.16b, v5.16b }, v2.8b", "tbl v0.8b, { v1.16b-v5.16b }, v2.8b",
+	"tbl v0.8b, { v1.16b-v2.8b }, v2.8b", "tbl v0.8b, { v1.16b, v2.16b, v2.8b", "tbl v0.8b, { }, v2.8b",
+	"tbl v0.8b, { v1.16b - v2.16b, v3.16b }, v2.8b", "tbl v0.8b, { v1.b, v2.b }, v2.8b", "umov x0, v1.s[0]", "mov x0, v1.s[0]",
+	"ins v0.s[4], w1", "dup v0.1d, x1", "dup v0.2d, v1.d[2]", "ext v0.8b, v1.8b, v2.8b, #8", "ext v0.8b, v1.8b, v2.8b, #-1",
+	"fmov v1.d[1], w0", "dup v0.4s, wsp", "ins v0.d[0], v1.d[2]"
 };
 
 static void open_diagnostic_stream(void);
@@ -5792,8 +5855,8 @@ static void
 check_mnemonic_has_vector(
 	const char *name)
 {
-	const struct a64_vector *tables[15];
-	unsigned counts[15];
+	const struct a64_vector *tables[16];
+	unsigned counts[16];
 	unsigned table;
 	unsigned index;
 	int found;
@@ -5829,11 +5892,13 @@ check_mnemonic_has_vector(
 	counts[13] = sizeof(vec_long_vectors) / sizeof(vec_long_vectors[0]);
 	tables[14] = vec_elem_vectors;
 	counts[14] = sizeof(vec_elem_vectors) / sizeof(vec_elem_vectors[0]);
+	tables[15] = vec_lane_vectors;
+	counts[15] = sizeof(vec_lane_vectors) / sizeof(vec_lane_vectors[0]);
 
 	/* Looks for a row that starts with the name. */
 	found = 0;
 	for (table = 0;
-	     table < 15 && !found;
+	     table < 16 && !found;
 	     table++) {
 		for (index = 0;
 		     index < counts[table];
@@ -5895,7 +5960,8 @@ test_a64_enc_every_mnemonic_has_vector(void)
 		"sqdmlsl", "sqdmlsl2", "smull2", "umull2", "sqdmull", "sqdmull2", "pmull", "pmull2",
 		"fmla", "fmls", "fmulx", "sshr", "ushr", "ssra", "usra", "srshr", "urshr", "srsra", "ursra", "sri", "shl", "sli", "sqshlu", "shrn",
 		"shrn2", "rshrn", "rshrn2", "sqshrun", "sqshrun2", "sqrshrun", "sqrshrun2", "sqshrn", "sqshrn2", "uqshrn", "uqshrn2", "sqrshrn",
-		"sqrshrn2", "uqrshrn", "uqrshrn2", "sshll", "sshll2", "ushll", "ushll2", "sxtl", "sxtl2", "uxtl", "uxtl2"
+		"sqrshrn2", "uqrshrn", "uqrshrn2", "sshll", "sshll2", "ushll", "ushll2", "sxtl", "sxtl2", "uxtl", "uxtl2",
+		"dup", "smov", "umov", "ins", "uzp1", "trn1", "zip1", "uzp2", "trn2", "zip2", "ext", "tbl", "tbx"
 	};
 	unsigned index;
 
@@ -6001,6 +6067,9 @@ test_a64_enc_vector(void)
 
 	/* The instructions by an indexed element and the shifts by an immediate. */
 	run_vectors(vec_elem_vectors, sizeof(vec_elem_vectors) / sizeof(vec_elem_vectors[0]));
+
+	/* The instructions on lanes, the permutations and the table lookups. */
+	run_vectors(vec_lane_vectors, sizeof(vec_lane_vectors) / sizeof(vec_lane_vectors[0]));
 }
 /*
  * Runs every test of this program and reports the counts.

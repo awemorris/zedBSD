@@ -1280,10 +1280,33 @@ floating-point (such as
 .B mla
 and
 .BR fmla );
-and the shifts by an immediate, with
+the shifts by an immediate, with
 .B sxtl
 and
-.BR uxtl .
+.BR uxtl ;
+the moves of one element
+.RB ( dup ,
+.BR smov ,
+.BR umov ,
+.B ins
+and their
+.B mov
+forms, and
+.B fmov
+between a general register and the upper doubleword of a vector register);
+the permutations
+.RB ( uzp1 ,
+.BR uzp2 ,
+.BR trn1 ,
+.BR trn2 ,
+.B zip1
+and
+.BR zip2 );
+.B ext
+and the table lookups
+.B tbl
+and
+.BR tbx .
 A vector register is written with its arrangement, such as
 .B v0.16b
 or
@@ -1297,6 +1320,14 @@ the multiplications by a halfword element take
 to
 .B v15
 only.
+A list of 1 to 4 registers that follow one another is written in braces, with
+commas or as a range, as in
+.B "{ v0.16b, v1.16b }"
+or
+.BR "{ v0.16b\-v3.16b }" ;
+.B v0
+follows
+.BR v31 .
 A mnemonic with a 2 appended, such as
 .BR xtn2 ,
 works on the upper halves of the narrow side, whose register is then

@@ -23,7 +23,9 @@
  *
  * Operand syntax: v0..v31 with an arrangement 8b, 16b, 4h, 8h, 2s, 4s, 1d
  * or 2d, or with an element letter b, h, s or d and the index of a lane
- * (v2.s[1]), in either case.
+ * (v2.s[1]), in either case; and a list of 1 to 4 registers of one
+ * arrangement that follow one another, written with commas or as a range
+ * ({ v0.4s, v1.4s } or { v0.4s-v3.4s }), v31 being followed by v0.
  */
 
 #include <string.h>
@@ -77,7 +79,11 @@ enum a64_vec_shape {
 	A64VS_TEW,		/* a scalar register of the doubled element */
 	A64VS_IMM,		/* a constant immediate */
 	A64VS_ZERO,		/* the immediate 0 */
-	A64VS_E			/* a lane of the element (v2.s[1]) */
+	A64VS_E,		/* a lane of the element (v2.s[1]) */
+	A64VS_G,		/* an x register for an element of 8 bytes, a w register for a smaller one, not sp */
+	A64VS_W,		/* a w register, not wsp */
+	A64VS_X,		/* an x register, not sp */
+	A64VS_LB		/* a list of 1 to 4 registers of 16 bytes */
 };
 
 /*
@@ -92,7 +98,14 @@ enum a64_vec_field {
 	A64VF_SHLL,		/* the shift of shll, which is the width of the element and is not written */
 	A64VF_RM_LANE,		/* a register in bits 19:16 or 20:16, and the lane in H, L and M */
 	A64VF_SHR,		/* a right shift of 1 to the width, as twice the width less it in bits 22:16 */
-	A64VF_SHL		/* a left shift of 0 to the width less 1, as the width plus it in bits 22:16 */
+	A64VF_SHL,		/* a left shift of 0 to the width less 1, as the width plus it in bits 22:16 */
+	A64VF_RN_LANE,		/* a register in bits 9:5 and the element and its index in bits 20:16 */
+	A64VF_RD_LANE,		/* a register in bits 4:0 and the element and its index in bits 20:16 */
+	A64VF_RN_LANE4,		/* a register in bits 9:5 and the index of the source element of ins in bits 14:11 */
+	A64VF_RN_TOP,		/* a register in bits 9:5 of which only the lane 1 is taken */
+	A64VF_RD_TOP,		/* a register in bits 4:0 of which only the lane 1 is taken */
+	A64VF_EXT,		/* the first byte of ext in bits 14:11: 0 to 7, or to 15 for 16b */
+	A64VF_TBL		/* the first register of a table in bits 9:5 and the number less 1 in bits 14:13 */
 };
 
 /*
@@ -103,7 +116,8 @@ enum a64_vec_size {
 	A64VK_SIZE,		/* the element size in bits 23:22, Q in bit 30, and the scalar class */
 	A64VK_Q,		/* Q in bit 30, and the scalar class */
 	A64VK_SIZE8,		/* the width of the element in bits 22:16 (sxtl, uxtl), Q and the scalar class */
-	A64VK_FP		/* the size of a floating-point element in bit 22, Q and the scalar class */
+	A64VK_FP,		/* the size of a floating-point element in bit 22, Q and the scalar class */
+	A64VK_GEN		/* Q in bit 30 and the element size as the lowest set bit of imm5 (dup from a register) */
 };
 
 /* One form of a vector instruction. */
@@ -122,8 +136,9 @@ struct a64_vec_form {
  *
  * Values referenced: [ARMARM] the encoding diagrams of Advanced SIMD three
  * same, two-register miscellaneous, across lanes, scalar pairwise, three
- * different, vector by indexed element and shift by immediate, and the
- * scalar forms of them.  The compare instructions written with the second
+ * different, vector by indexed element, shift by immediate, copy, permute,
+ * extract and table lookup, the moves between a general register and the
+ * upper half of a vector register, and the scalar forms of them.  The compare instructions written with the second
  * source first (cmlt, cmlo, cmle and cmls of two registers) are the aliases
  * of cmgt, cmhi, cmge and cmhs, mov of a vector is orr of the source twice,
  * and sxtl and uxtl are sshll and ushll by 0.
@@ -301,6 +316,31 @@ static const struct a64_vec_form a64_vec_forms[] = {
 	{ "ushll", { A64VS_TW, A64VS_T, A64VS_IMM, 0 }, { A64VF_RD, A64VF_RN, A64VF_SHL, 0 }, A64VA_N, A64VK_Q, 1, 0x2F00A400U },
 	{ "sxtl", { A64VS_TW, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_N, A64VK_SIZE8, 1, 0x0F00A400U },
 	{ "uxtl", { A64VS_TW, A64VS_T, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_N, A64VK_SIZE8, 1, 0x2F00A400U },
+	/* lanes, permutations, tables */
+	{ "dup", { A64VS_T, A64VS_E, 0, 0 }, { A64VF_RD, A64VF_RN_LANE, 0, 0 }, A64VA_A | A64VA_SB | A64VA_SH | A64VA_SS | A64VA_SD, A64VK_Q, 0, 0x0E000400U },
+	{ "mov", { A64VS_T, A64VS_E, 0, 0 }, { A64VF_RD, A64VF_RN_LANE, 0, 0 }, A64VA_SB | A64VA_SH | A64VA_SS | A64VA_SD, A64VK_Q, 0, 0x0E000400U },
+	{ "dup", { A64VS_T, A64VS_G, 0, 0 }, { A64VF_RD, A64VF_RN, 0, 0 }, A64VA_A, A64VK_GEN, 0, 0x0E000C00U },
+	{ "smov", { A64VS_W, A64VS_E, 0, 0 }, { A64VF_RD, A64VF_RN_LANE, 0, 0 }, A64VA_8B | A64VA_4H, A64VK_NONE, 0, 0x0E002C00U },
+	{ "smov", { A64VS_X, A64VS_E, 0, 0 }, { A64VF_RD, A64VF_RN_LANE, 0, 0 }, A64VA_8B | A64VA_4H | A64VA_2S, A64VK_NONE, 0, 0x4E002C00U },
+	{ "umov", { A64VS_W, A64VS_E, 0, 0 }, { A64VF_RD, A64VF_RN_LANE, 0, 0 }, A64VA_8B | A64VA_4H | A64VA_2S, A64VK_NONE, 0, 0x0E003C00U },
+	{ "umov", { A64VS_X, A64VS_E, 0, 0 }, { A64VF_RD, A64VF_RN_LANE, 0, 0 }, A64VA_2D, A64VK_NONE, 0, 0x4E003C00U },
+	{ "mov", { A64VS_W, A64VS_E, 0, 0 }, { A64VF_RD, A64VF_RN_LANE, 0, 0 }, A64VA_2S, A64VK_NONE, 0, 0x0E003C00U },
+	{ "mov", { A64VS_X, A64VS_E, 0, 0 }, { A64VF_RD, A64VF_RN_LANE, 0, 0 }, A64VA_2D, A64VK_NONE, 0, 0x4E003C00U },
+	{ "ins", { A64VS_E, A64VS_G, 0, 0 }, { A64VF_RD_LANE, A64VF_RN, 0, 0 }, A64VA_8B | A64VA_4H | A64VA_2S | A64VA_2D, A64VK_NONE, 0, 0x4E001C00U },
+	{ "mov", { A64VS_E, A64VS_G, 0, 0 }, { A64VF_RD_LANE, A64VF_RN, 0, 0 }, A64VA_8B | A64VA_4H | A64VA_2S | A64VA_2D, A64VK_NONE, 0, 0x4E001C00U },
+	{ "ins", { A64VS_E, A64VS_E, 0, 0 }, { A64VF_RD_LANE, A64VF_RN_LANE4, 0, 0 }, A64VA_8B | A64VA_4H | A64VA_2S | A64VA_2D, A64VK_NONE, 0, 0x6E000400U },
+	{ "mov", { A64VS_E, A64VS_E, 0, 0 }, { A64VF_RD_LANE, A64VF_RN_LANE4, 0, 0 }, A64VA_8B | A64VA_4H | A64VA_2S | A64VA_2D, A64VK_NONE, 0, 0x6E000400U },
+	{ "fmov", { A64VS_X, A64VS_E, 0, 0 }, { A64VF_RD, A64VF_RN_TOP, 0, 0 }, A64VA_2D, A64VK_NONE, 0, 0x9EAE0000U },
+	{ "fmov", { A64VS_E, A64VS_X, 0, 0 }, { A64VF_RD_TOP, A64VF_RN, 0, 0 }, A64VA_2D, A64VK_NONE, 0, 0x9EAF0000U },
+	{ "uzp1", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_A, A64VK_SIZE, 0, 0x0E001800U },
+	{ "trn1", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_A, A64VK_SIZE, 0, 0x0E002800U },
+	{ "zip1", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_A, A64VK_SIZE, 0, 0x0E003800U },
+	{ "uzp2", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_A, A64VK_SIZE, 0, 0x0E005800U },
+	{ "trn2", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_A, A64VK_SIZE, 0, 0x0E006800U },
+	{ "zip2", { A64VS_T, A64VS_T, A64VS_T, 0 }, { A64VF_RD, A64VF_RN, A64VF_RM, 0 }, A64VA_A, A64VK_SIZE, 0, 0x0E007800U },
+	{ "ext", { A64VS_T, A64VS_T, A64VS_T, A64VS_IMM }, { A64VF_RD, A64VF_RN, A64VF_RM, A64VF_EXT }, A64VA_B, A64VK_Q, 0, 0x2E000000U },
+	{ "tbl", { A64VS_T, A64VS_LB, A64VS_T, 0 }, { A64VF_RD, A64VF_TBL, A64VF_RM, 0 }, A64VA_B, A64VK_Q, 0, 0x0E000000U },
+	{ "tbx", { A64VS_T, A64VS_LB, A64VS_T, 0 }, { A64VF_RD, A64VF_TBL, A64VF_RM, 0 }, A64VA_B, A64VK_Q, 0, 0x0E001000U },
 	{ NULL, { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, 0, 0, 0, 0 }
 };
 
@@ -315,6 +355,10 @@ static uint32_t a64_vec_size_bits(unsigned size_kind, unsigned t);
 static int a64_vec_register_name(const char *text, size_t length, unsigned *number, unsigned *t);
 static int a64_vec_put_lane(uint32_t *word, const struct a64_asm_operand *operand, unsigned n);
 static int a64_vec_parse_lane(struct as_ctx *ctx, struct as_lexer *lex, unsigned *lane);
+static int a64_vec_is_general(const struct a64_asm_operand *operand, unsigned size);
+static int a64_vec_put_element(uint32_t *word, const struct a64_asm_operand *operand, unsigned n);
+static int a64_vec_parse_list(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand);
+static int a64_vec_parse_listed(struct as_ctx *ctx, struct as_lexer *lex, unsigned *number, unsigned *t);
 
 /*
  * Encodes a vector instruction: 0 with its word, 1 when no vector
@@ -400,10 +444,16 @@ a64_vec_parse_operand(
 	int found;
 	int status;
 
-	/* A vector register is a name. */
+	/* A vector register is a name, and a list of them begins with a '{'. */
 	status = as_lex_peek(lex, &token);
 	if (status != 0)
 		return -1;
+	if (token.kind == AS_TOK_PUNCT && token.punct == '{') {
+		status = a64_vec_parse_list(ctx, lex, operand);
+		if (status != 0)
+			return -1;
+		return 1;
+	}
 	if (token.kind != AS_TOK_NAME)
 		return 0;
 
@@ -572,6 +622,22 @@ a64_vec_shape_matches(
 			return 0;
 		return 1;
 
+	case A64VS_G:
+		if (n == 3)
+			return a64_vec_is_general(operand, 8);
+		return a64_vec_is_general(operand, 4);
+
+	case A64VS_W:
+		return a64_vec_is_general(operand, 4);
+
+	case A64VS_X:
+		return a64_vec_is_general(operand, 8);
+
+	case A64VS_LB:
+		if (operand->kind != A64_OPD_LIST || operand->value != 1)
+			return 0;
+		return 1;
+
 	case A64VS_IMM:
 	case A64VS_ZERO:
 		if (operand->kind != A64_OPD_IMM || operand->expr.modifier != 0)
@@ -625,6 +691,24 @@ a64_vec_is_scalar(
 }
 
 /*
+ * Tells whether an operand is a general register of size bytes other than the stack pointer.
+ */
+static int
+a64_vec_is_general(
+	const struct a64_asm_operand *operand,
+	unsigned size)
+{
+	/* The zero register is taken, the stack pointer is not. */
+	if (operand->kind != A64_OPD_REG || operand->is_fp)
+		return 0;
+	if (operand->reg == A64_SP || operand->size != size)
+		return 0;
+
+	/* The operand is a general register of that size. */
+	return 1;
+}
+
+/*
  * Writes an operand into its field: 0, or -1 when its value does not fit.
  */
 static int
@@ -636,6 +720,7 @@ a64_vec_put_field(
 {
 	unsigned n;
 	unsigned width;
+	unsigned limit;
 
 	/* The element of the arrangement, which some values depend on. */
 	n = a64_vec_element(t);
@@ -680,9 +765,69 @@ a64_vec_put_field(
 		*word |= (width + (unsigned)operand->expr.value) << 16;
 		return 0;
 
+	case A64VF_RN_LANE:
+		*word |= a64_hw_number(operand->reg) << 5;
+		return a64_vec_put_element(word, operand, n);
+
+	case A64VF_RD_LANE:
+		*word |= a64_hw_number(operand->reg);
+		return a64_vec_put_element(word, operand, n);
+
+	case A64VF_RN_LANE4:
+		if (operand->lane >= (16U >> n))
+			return -1;
+		*word |= (a64_hw_number(operand->reg) << 5) | ((operand->lane << n) << 11);
+		return 0;
+
+	case A64VF_RN_TOP:
+		if (operand->lane != 1)
+			return -1;
+		*word |= a64_hw_number(operand->reg) << 5;
+		return 0;
+
+	case A64VF_RD_TOP:
+		if (operand->lane != 1)
+			return -1;
+		*word |= a64_hw_number(operand->reg);
+		return 0;
+
+	case A64VF_EXT:
+		limit = 7;
+		if ((t & 1U) != 0)
+			limit = 15;
+		if (operand->expr.value < 0 || operand->expr.value > (int64_t)limit)
+			return -1;
+		*word |= (unsigned)operand->expr.value << 11;
+		return 0;
+
+	case A64VF_TBL:
+		*word |= ((operand->count - 1U) << 13) | (a64_hw_number(operand->reg) << 5);
+		return 0;
+
 	default:
 		return 0;
 	}
+}
+
+/*
+ * Writes the imm5 of a lane of an element of 1 << n bytes, the index above the bit that gives the size: 0, or -1
+ * when the register has no such lane.
+ *
+ * Values referenced: [ARMARM] Advanced SIMD copy.
+ */
+static int
+a64_vec_put_element(
+	uint32_t *word,
+	const struct a64_asm_operand *operand,
+	unsigned n)
+{
+	/* A lane is one of the 16 >> n elements of the register. */
+	if (operand->lane >= (16U >> n))
+		return -1;
+
+	/* Succeeded: imm5 holds the size and the index. */
+	*word |= (((operand->lane << 1) | 1U) << n) << 16;
+	return 0;
 }
 
 /*
@@ -718,6 +863,8 @@ a64_vec_size_bits(
 		bits |= (8U << a64_vec_element(t)) << 16;
 	if (size_kind == A64VK_FP)
 		bits |= (uint32_t)(a64_vec_element(t) - 2) << 22;
+	if (size_kind == A64VK_GEN)
+		bits |= (1U << a64_vec_element(t)) << 16;
 
 	/* The bits of the arrangement. */
 	return bits;
@@ -874,5 +1021,110 @@ a64_vec_parse_lane(
 
 	/* Succeeded: the index is read. */
 	*lane = (unsigned)expr.value;
+	return 0;
+}
+
+/*
+ * Parses a list of vector registers from its '{': 0, or -1 after a diagnostic.
+ */
+static int
+a64_vec_parse_list(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	struct a64_asm_operand *operand)
+{
+	struct as_token token;
+	unsigned first;
+	unsigned number;
+	unsigned count;
+	unsigned t;
+	unsigned next_t;
+	int accepted;
+	int status;
+
+	/* The caller has seen the '{'. */
+	as_lex_next(lex, &token);
+	status = a64_vec_parse_listed(ctx, lex, &first, &t);
+	if (status != 0)
+		return -1;
+	count = 1;
+
+	/* A range names its first and last register; otherwise the registers are listed with commas. */
+	accepted = as_lex_accept(lex, '-');
+	if (accepted) {
+		status = a64_vec_parse_listed(ctx, lex, &number, &next_t);
+		if (status != 0)
+			return -1;
+		if (next_t != t) {
+			zc_error(as_diag(ctx), as_location(ctx), "the registers of a list must have one arrangement");
+			return -1;
+		}
+		count = ((number + 32U - first) & 31U) + 1U;
+	} else {
+		for (;;) {
+			accepted = as_lex_accept(lex, ',');
+			if (!accepted)
+				break;
+			status = a64_vec_parse_listed(ctx, lex, &number, &next_t);
+			if (status != 0)
+				return -1;
+			if (next_t != t) {
+				zc_error(as_diag(ctx), as_location(ctx), "the registers of a list must have one arrangement");
+				return -1;
+			}
+			if (number != ((first + count) & 31U)) {
+				zc_error(as_diag(ctx), as_location(ctx), "the registers of a list must follow one another");
+				return -1;
+			}
+			count++;
+		}
+	}
+
+	/* No instruction takes more than 4 registers. */
+	if (count > 4) {
+		zc_error(as_diag(ctx), as_location(ctx), "a list holds 1 to 4 registers");
+		return -1;
+	}
+	accepted = as_lex_accept(lex, '}');
+	if (!accepted) {
+		zc_error(as_diag(ctx), as_location(ctx), "expected '}' after the list of registers");
+		return -1;
+	}
+
+	/* Succeeded: the list is read. */
+	operand->kind = A64_OPD_LIST;
+	operand->reg = (cg_reg)(A64_V0 + first);
+	operand->value = t;
+	operand->count = count;
+	return 0;
+}
+
+/*
+ * Parses one register of a list, which has an arrangement: 0, or -1 after a diagnostic.
+ */
+static int
+a64_vec_parse_listed(
+	struct as_ctx *ctx,
+	struct as_lexer *lex,
+	unsigned *number,
+	unsigned *t)
+{
+	struct as_token token;
+	int found;
+	int status;
+
+	/* The register is a name. */
+	status = as_lex_next(lex, &token);
+	if (status != 0)
+		return -1;
+	found = 0;
+	if (token.kind == AS_TOK_NAME)
+		found = a64_vec_register_name(token.text, token.length, number, t);
+	if (!found || *t >= A64_VEC_SCALAR) {
+		zc_error(as_diag(ctx), as_location(ctx), "expected a vector register with its arrangement in the list");
+		return -1;
+	}
+
+	/* Succeeded: the register of the list. */
 	return 0;
 }
