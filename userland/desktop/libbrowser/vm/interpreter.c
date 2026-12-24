@@ -96,7 +96,7 @@ static int interpreter_depth_full(const struct vm_realm *realm);
 static void interpreter_materialize_trace(struct vm_heap *heap, void *context);
 static int interpreter_arguments(struct vm_realm *realm, struct vm_function *function, const vm_value *args, unsigned count, vm_value *arguments);
 static int interpreter_enter(struct vm_realm *realm, struct vm_function *function, vm_value this_value, const vm_value *args, unsigned count, uint64_t result_slot, vm_value new_target, struct interpreter *run);
-static int interpreter_suspend(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
+static PORTABLE_ALWAYS_INLINE int interpreter_suspend(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
 static int interpreter_run(struct interpreter *run);
 static int interpreter_loop(struct interpreter *run);
 static int interpreter_loop_tail(struct interpreter *run, int *status);
@@ -128,13 +128,13 @@ static PORTABLE_ALWAYS_INLINE int interpreter_scope_body(struct interpreter *run
 static int interpreter_scope(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static int interpreter_env(vm_value value, uint32_t hops, uint32_t slot, vm_value **place, struct vm_env **owner);
 static int interpreter_step_wasm(struct interpreter *run, const uint32_t *words, vm_value *registers);
-static int interpreter_call(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
+static PORTABLE_ALWAYS_INLINE int interpreter_call(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
 static int interpreter_call_native(struct interpreter *run, struct vm_function *function, const uint32_t *words, vm_value *registers);
-static int interpreter_construct(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
+static PORTABLE_ALWAYS_INLINE int interpreter_construct(struct interpreter *run, const uint32_t *words, vm_value *registers, uint32_t next);
 static int interpreter_not_constructor(struct vm_realm *realm, const struct vm_code *code, const uint32_t *words);
 static int interpreter_for_in_next(struct interpreter *run, const uint32_t *words, vm_value *registers);
 static int interpreter_for_of_next(struct interpreter *run, const uint32_t *words, vm_value *registers);
-static int interpreter_return(struct interpreter *run, vm_value value);
+static PORTABLE_ALWAYS_INLINE int interpreter_return(struct interpreter *run, vm_value value);
 static PORTABLE_NOINLINE int interpreter_loop_head(struct interpreter *run);
 static int interpreter_throw(struct interpreter *run, vm_value value);
 static int interpreter_unwind(struct interpreter *run);
@@ -3639,7 +3639,7 @@ interpreter_step_wasm(
  * goes to the register, which 0 says, and run->pc stays at the call for the
  * caller to move.
  */
-static int
+static PORTABLE_ALWAYS_INLINE int
 interpreter_call(
 	struct interpreter *run,
 	const uint32_t *words,
@@ -3829,7 +3829,7 @@ interpreter_not_constructor(
  * returns it unless it returns an object, which INTERPRETER_AGAIN says; a
  * native one runs now, which 0 says, with run->pc left at the instruction.
  */
-static int
+static PORTABLE_ALWAYS_INLINE int
 interpreter_construct(
 	struct interpreter *run,
 	const uint32_t *words,
@@ -3985,7 +3985,7 @@ interpreter_for_of_next(
  * after the caller's call (INTERPRETER_AGAIN), or out of the run from the
  * entry frame (INTERPRETER_DONE).
  */
-static int
+static PORTABLE_ALWAYS_INLINE int
 interpreter_return(
 	struct interpreter *run,
 	vm_value value)
@@ -4105,7 +4105,7 @@ interpreter_throw(
  * to the run's generator, the frame is popped, and the run ends with the
  * value yielded or awaited.
  */
-static int
+static PORTABLE_ALWAYS_INLINE int
 interpreter_suspend(
 	struct interpreter *run,
 	const uint32_t *words,
