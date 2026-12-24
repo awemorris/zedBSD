@@ -2013,6 +2013,8 @@ int page_image_current(void *context, struct dom_element *element, struct wb_buf
 const struct img_bitmap *page_image_of(void *context, struct css_engine *css, const struct dom_element *element, const struct css_style *style, float *density);
 /* The picture an <image> of an svg draws, as page_load_images fetched it (images.c); NULL while it has no pixels. */
 const struct img_bitmap *page_svg_image(struct page *page, const struct dom_element *element);
+/* Draws again the inline svgs that have a <text>: a web font's block period ended, and text drawn as nothing shows (page/images.c). */
+void page_images_fonts_shown(struct page *page);
 int page_image_source_moved(struct page *page, const struct dom_element *element, const struct vm_string *attribute, const struct vm_string *old_value);
 
 /* What an inline svg's root takes from the page's style: its color (for currentColor) and its fill and stroke (css_paint_kind and the color of each). */
@@ -2038,7 +2040,7 @@ struct page_svg_paint {
 	/* The page whose SVG documents a <use> may name by URL (page_svg_resource; NULL: a use names an element of its own tree only). */
 	struct page *page;
 };
-uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint, int *kept);
+uint64_t page_svg_style_digest(const struct dom_element *svg, const struct page_svg_paint *paint, int *kept, int *has_text);
 uint64_t page_svg_markup_digest(const struct dom_element *svg);
 int page_svg_has_references(const struct dom_element *svg);
 int page_svg_clip_shape(void *context, const struct dom_element *element, const struct vm_string *url, float width, float height, float zoom, struct layout_clip_shape *out);

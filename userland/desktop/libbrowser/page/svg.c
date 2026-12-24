@@ -5654,12 +5654,14 @@ svg_hash_paint(
  * kept is set when every style it folded was one the engine keeps, or a
  * use's copy of an element whose style it keeps current (svg_css_of; the
  * digest then stays while the engine's css_engine_svg_epoch and the markup do).
+ * has_text is set when the picture has a <text>, which is drawn with the fonts.
  */
 uint64_t
 page_svg_style_digest(
 	const struct dom_element *svg,
 	const struct page_svg_paint *paint,
-	int *kept)
+	int *kept,
+	int *has_text)
 {
 	struct svg_run run;
 	struct css_style *scratch;
@@ -5667,6 +5669,7 @@ page_svg_style_digest(
 	int found;
 
 	*kept = 0;
+	*has_text = 0;
 	/* Without an engine and the root's style, nothing inside is styled. */
 	if (paint == NULL || paint->css == NULL || paint->style == NULL)
 		return 0;
@@ -5689,6 +5692,7 @@ page_svg_style_digest(
 	found = svg_digest_walk(&run, svg->node.first_child, run.root_style, scratch, &hash, 0);
 	free(scratch);
 	*kept = !run.computed;
+	*has_text = run.has_text;
 	if (!found)
 		return 0;
 

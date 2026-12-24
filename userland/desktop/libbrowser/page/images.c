@@ -221,6 +221,8 @@ struct page_image {
 	/* The text system's text_select_serial the style digest was worked out under. */
 	uint64_t style_fonts;
 	int inline_svg;
+	/* An inline svg's: set when it has a <text>, drawn with the fonts (as the style digest last found). */
+	int has_text;
 	/* An inline svg's: set while none of its children is drawn, its picture then being laid out by its size and never given pixels. */
 	int blank;
 	struct css_engine *svg_css;
@@ -3756,6 +3758,44 @@ images_svg_paint(
 }
 
 /*
+ * Has the inline svgs with a <text> drawn again, as their text now shows: the
+ * pixels of their pictures go (their sizes stay) and their drawings at other
+ * sizes are stale, so that the next painting of the page draws them where it
+ * asks for them.  Called when a web font's block period ended with text drawn
+ * as nothing; the style and the markup are unchanged, so no layout draws them.
+ */
+void
+page_images_fonts_shown(
+	struct page *page)
+{
+	struct page_image *image;
+	struct img_bitmap kept;
+	size_t index;
+	size_t variant;
+
+	/* Goes over the page's pictures (a frame's svgs are among them). */
+	for (index = 0; index < page->images.count; index++) {
+		image = *(struct page_image **)wb_vector_at(&page->images, index);
+		if (!image->inline_svg || !image->has_text)
+			continue;
+
+		/* Its own picture, at the same size with no pixels and a new serial (a frame that holds the old pixels keeps them). */
+		if (image->bitmap.pixels != NULL) {
+			kept = image->bitmap;
+			kept.pixels = NULL;
+			kept.hold = NULL;
+			img_bitmap_release(&image->bitmap);
+			image->bitmap = kept;
+			img_bitmap_renew(&image->bitmap);
+		}
+
+		/* Its drawings at the sizes it was shown at. */
+		for (variant = 0; variant < image->variant_count; variant++)
+			image->variants[variant]->stale = 1;
+	}
+}
+
+/*
  * Finds what a point of a layout hits inside an inline svg, when the node
  * hit there is one drawn as a picture: the SVG element drawn topmost at the
  * point (the picture is drawn at the svg's content box size), or the svg
@@ -3846,6 +3886,7 @@ images_svg(
 	size_t index;
 	uint32_t generation;
 	int kept = 0;
+	int has_text = 0;
 	int error;
 
 	/* The paint the page's style gives the svg. */
@@ -3868,8 +3909,9 @@ images_svg(
 	    image->style_generation == document->svg_markup_generation && image->style_fonts == paint.font_serial && !css_animation_is_off()) {
 		digest = image->style_digest;
 	} else {
-		digest = page_svg_style_digest(element, &paint, &kept);
+		digest = page_svg_style_digest(element, &paint, &kept, &has_text);
 		if (image != NULL) {
+			image->has_text = has_text;
 			image->style_css = kept ? css : NULL;
 			image->style_epoch = epoch;
 			image->style_document = document;
@@ -3950,6 +3992,7 @@ images_svg(
 	image->style_fonts = paint.font_serial;
 	image->reference_generation = generation;
 	image->inline_svg = 1;
+	image->has_text = has_text;
 	image->svg_css = css;
 	image->epoch = page->images_epoch;
 	error = page_svg_measure(element, &paint, &image->bitmap);
