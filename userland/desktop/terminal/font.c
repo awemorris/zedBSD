@@ -26,7 +26,8 @@
  * font's.
  *
  * A character of Arabic, Hebrew, Thai or Hangul takes its script's font
- * before the fallback, and a sign or a letter no other font has takes the
+ * before the bundled fallback (a fallback the user chose comes before the
+ * scripts' fonts), and a sign or a letter no other font has takes the
  * font of signs or of another script that has it (libtruetype's
  * truetype_script_of and truetype_script_last); each is read the first time
  * a character needs it and drawn in the grid's cells like the fallback's.
@@ -97,6 +98,7 @@ static unsigned font_lookup(struct terminal_font *font, uint32_t key, unsigned *
 static void font_draw(struct terminal_font *font, unsigned slot, uint32_t codepoint, unsigned cells);
 static unsigned font_emoji_index(struct terminal_font *font, uint32_t codepoint);
 static unsigned font_script_index(struct terminal_font *font, enum truetype_script script, uint32_t codepoint, struct truetype_face **face);
+static unsigned font_fallback_index(struct terminal_font *font, uint32_t codepoint, struct truetype_face **face);
 static int font_draw_colour(struct terminal_font *font, unsigned slot, unsigned index, unsigned cells);
 static void font_mark(struct terminal_font *font, unsigned x, unsigned y, unsigned width, unsigned height);
 static void font_slot_origin(const struct terminal_font *font, unsigned slot, unsigned *x, unsigned *y);
@@ -639,7 +641,6 @@ font_draw(
 	unsigned origin_x;
 	unsigned origin_y;
 	unsigned index;
-	unsigned fallback_index;
 	unsigned emoji_index;
 	unsigned frame_width;
 	unsigned copies;
@@ -656,19 +657,15 @@ font_draw(
 	font_slot_origin(font, slot, &origin_x, &origin_y);
 	font_mark(font, origin_x, origin_y, cells * font->cell_width, font->cell_height);
 
-	/* The font's glyph, else its script's, else the fallback's when the font has none and the fallback has one. */
+	/* The font's glyph, else the chosen fallback's, else its script's, else the bundled fallback's. */
 	face = font->face;
 	index = truetype_glyph_index(font->face, codepoint);
+	if (index == 0U && font->fallback_chosen)
+		index = font_fallback_index(font, codepoint, &face);
 	if (index == 0U)
 		index = font_script_index(font, truetype_script_of(codepoint), codepoint, &face);
-	if (index == 0U && font->fallback_face != NULL) {
-		/* The fallback's glyph for the character, used when it has one. */
-		fallback_index = truetype_glyph_index(font->fallback_face, codepoint);
-		if (fallback_index != 0U) {
-			face = font->fallback_face;
-			index = fallback_index;
-		}
-	}
+	if (index == 0U && !font->fallback_chosen)
+		index = font_fallback_index(font, codepoint, &face);
 
 	/* Neither has it: the colour emoji font's glyph, drawn in its colours when it has one. */
 	if (index == 0U) {
@@ -781,6 +778,32 @@ font_emoji_index(
 
 	/* The character's glyph, 0 when the font has none. */
 	index = truetype_glyph_index(font->emoji_face, codepoint);
+
+	/* Succeeded: the glyph, or 0. */
+	return index;
+}
+
+/*
+ * Finds a character's glyph in the fallback font.  Returns the glyph and
+ * names the face in *face, or returns 0 with *face unchanged (also without
+ * a fallback).
+ */
+static unsigned
+font_fallback_index(
+	struct terminal_font *font,
+	uint32_t codepoint,
+	struct truetype_face **face)
+{
+	unsigned index;
+
+	/* Without a fallback there is nothing to look in. */
+	if (font->fallback_face == NULL)
+		return 0U;
+
+	/* The fallback's glyph, used when it has one. */
+	index = truetype_glyph_index(font->fallback_face, codepoint);
+	if (index != 0U)
+		*face = font->fallback_face;
 
 	/* Succeeded: the glyph, or 0. */
 	return index;

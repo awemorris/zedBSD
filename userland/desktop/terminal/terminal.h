@@ -475,11 +475,15 @@ struct terminal_font {
 	/*
 	 * The fallback font, which draws the characters the face
 	 * has no glyph for (CJK): its file, kept in memory, and its face (NULL
-	 * without one).  It is drawn at the face's size.
+	 * without one).  It is drawn at the face's size.  fallback_chosen
+	 * is set when the user chose the file (not the one the fonts'
+	 * directory brings): it then draws its characters before the
+	 * scripts' fonts.
 	 */
 	void *fallback_data;
 	size_t fallback_size;
 	struct truetype_face *fallback_face;
+	int fallback_chosen;
 
 	/*
 	 * The colour emoji font, which draws in its own colours the characters

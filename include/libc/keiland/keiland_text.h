@@ -27,9 +27,10 @@ struct truetype_face;
  * fallback, the colour emoji font (KL_TEXT_EMOJI, opened the first time a
  * character neither of the others has is drawn), and since KL_VERSION 127 the
  * fonts of other scripts and of signs (libtruetype's enum truetype_script,
- * each opened the first time a character needs it).
+ * each opened the first time a character needs it).  It has room to spare,
+ * so that one more font does not change struct kl_text again.
  */
-#define KL_TEXT_FACES		16
+#define KL_TEXT_FACES		24
 #define KL_TEXT_EMOJI		"/usr/share/fonts/keiland-emoji.ttf"
 
 /*

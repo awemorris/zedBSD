@@ -271,6 +271,9 @@ static uint64_t run_edge_at;
 /* How many lines one notch of the wheel scrolls the view. */
 #define RUN_WHEEL_LINES	3
 
+/* The file of the fallback font the fonts' directory brings. */
+#define RUN_BUNDLED_FALLBACK	"keiland-fallback.ttf"
+
 /* The window's title as last set: the active tab's (OSC 0 or 2), or the program's. */
 static char run_window_title[TERMINAL_TITLE];
 static size_t run_paste_length;
@@ -388,6 +391,7 @@ static struct terminal_connection run_page_connection = { &run_page_ops };
 static int run_start(const struct terminal_run_options *options, struct run_state *run);
 static int run_loop(const struct terminal_run_options *options, struct run_state *run);
 static int run_resize(const struct terminal_run_options *options, struct run_state *run);
+static int run_fallback_bundled(const char *fallback, const char *directory);
 static void run_grid(unsigned width, unsigned height, unsigned *columns, unsigned *rows);
 static void run_tell_size(const struct run_state *run, struct terminal_connection *connection);
 static int run_read_shell(struct terminal_connection *connection, struct terminal_screen *screen, unsigned ready);
@@ -541,6 +545,40 @@ terminal_run(
 	return 0;
 }
 
+/*
+ * Reports whether a fallback font is the bundled one: the fonts' directory
+ * (NULL for none) followed by a separator and the bundled file's name.  A
+ * slash and a backslash count as the same separator.
+ */
+static int
+run_fallback_bundled(
+	const char *fallback,
+	const char *directory)
+{
+	size_t index;
+	int difference;
+
+	/* Without the directory no file is the bundled one. */
+	if (directory == NULL)
+		return 0;
+
+	/* The directory's part of the path. */
+	for (index = 0U; directory[index] != '\0'; index++) {
+		if (fallback[index] == directory[index])
+			continue;
+		if ((fallback[index] == '/' || fallback[index] == '\\') &&
+		    (directory[index] == '/' || directory[index] == '\\'))
+			continue;
+		return 0;
+	}
+
+	/* A separator, then the bundled file's name. */
+	if (fallback[index] != '/' && fallback[index] != '\\')
+		return 0;
+	difference = strcmp(fallback + index + 1U, RUN_BUNDLED_FALLBACK);
+	return difference == 0;
+}
+
 /* Opens the font, the window and the drawing, sizes the grid and opens the first tab; returns nonzero on failure. */
 static int
 run_start(
@@ -589,6 +627,10 @@ run_start(
 		status = terminal_font_fallback(&run_font, options->fallback);
 	if (status != 0)
 		printf("ZTERM FONT fallback=none error=%d\n", status);
+
+	/* A fallback the user chose draws its characters before the scripts' fonts; the bundled one after them. */
+	if (status == 0)
+		run_font.fallback_chosen = !run_fallback_bundled(options->fallback, options->scripts);
 
 	/* The colour emoji font for what neither has, read when a character first needs it, and the scripts' fonts likewise. */
 	terminal_font_emoji(&run_font, options->emoji);

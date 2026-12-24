@@ -229,12 +229,16 @@ PY
 render_status=$?
 (cd "$work" && timeout 120 "$browser" --dump=paint --width=800 --height=800 slots.html > slots.dump 2>/dev/null)
 dump_status=$?
-"$python" -I - "$work" <<'PY'
+"$python" -I - "$work" "$root" <<'PY'
 import os, re, sys
-work = sys.argv[1]
+work, root = sys.argv[1], sys.argv[2]
 han = [int(c) for c in open(os.path.join(work, "han.txt")).read().split(",")]
-# The web faces are numbered after the four bundled faces and the fonts of the twelve scripts (TEXT_FACE_WEB).
-first = 16
+# The web faces are numbered after the default faces and the scripts' fonts (TEXT_FACE_WEB).
+def defined(path, name):
+	with open(os.path.join(root, path), encoding="utf-8") as source:
+		return int(re.search(r"^#define\s+%s\s+(\d+)\s*$" % name, source.read(), re.M).group(1))
+first = (defined("userland/desktop/libbrowser/text/text.h", "TEXT_FACE_SCRIPT")
+	+ defined("include/libc/truetype/truetype.h", "TRUETYPE_SCRIPTS"))
 faces = set()
 biggest = 0
 shown = ""

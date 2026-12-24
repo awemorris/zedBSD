@@ -34,22 +34,26 @@ struct script_range {
 
 /* The files of the fonts in the desktop's font directory, by enum truetype_script; NONE has none. */
 static const char *const script_fonts[] = {
-	NULL,
-	"keiland-arabic.ttf",
-	"keiland-hebrew.ttf",
-	"keiland-thai.ttf",
-	"keiland-hangul.ttf",
-	"keiland-symbols2.ttf",
-	"keiland-symbols.ttf",
-	"keiland-math.ttf",
-	"keiland-latin.ttf",
-	"keiland-yi.ttf",
-	"keiland-kannada.ttf",
-	"keiland-canadian.ttf",
-	"keiland-tibetan.ttf"
+	[TRUETYPE_SCRIPT_NONE] = NULL,
+	[TRUETYPE_SCRIPT_ARABIC] = "keiland-arabic.ttf",
+	[TRUETYPE_SCRIPT_HEBREW] = "keiland-hebrew.ttf",
+	[TRUETYPE_SCRIPT_THAI] = "keiland-thai.ttf",
+	[TRUETYPE_SCRIPT_HANGUL] = "keiland-hangul.ttf",
+	[TRUETYPE_SCRIPT_SYMBOLS2] = "keiland-symbols2.ttf",
+	[TRUETYPE_SCRIPT_SYMBOLS] = "keiland-symbols.ttf",
+	[TRUETYPE_SCRIPT_MATH] = "keiland-math.ttf",
+	[TRUETYPE_SCRIPT_LATIN] = "keiland-latin.ttf",
+	[TRUETYPE_SCRIPT_YI] = "keiland-yi.ttf",
+	[TRUETYPE_SCRIPT_KANNADA] = "keiland-kannada.ttf",
+	[TRUETYPE_SCRIPT_CANADIAN] = "keiland-canadian.ttf",
+	[TRUETYPE_SCRIPT_TIBETAN] = "keiland-tibetan.ttf"
 };
 
-/* Every script has a file name: a script added to enum truetype_script adds one here. */
+/*
+ * The count of scripts is the last of enum truetype_script, and every script
+ * has a file name: a script added to the enum adds both here.
+ */
+_Static_assert((int)TRUETYPE_SCRIPT_TIBETAN == TRUETYPE_SCRIPTS, "the count of scripts is the last script");
 _Static_assert(sizeof(script_fonts) / sizeof(script_fonts[0]) == 1U + TRUETYPE_SCRIPTS, "each script names its font's file");
 
 /*
@@ -65,13 +69,20 @@ truetype_script_of(
 		return TRUETYPE_SCRIPT_NONE;
 
 	/*
-	 * Hangul: the jamo and their extensions, the compatibility jamo and the
-	 * syllables, all from one font so that one text keeps one form (the
-	 * general fallback has a few of them).
+	 * Hangul: the jamo and their extensions, the compatibility jamo, the
+	 * enclosed letters and the syllables.  All come from one font so that a
+	 * Korean word keeps one design: the general fallback has only some jamo
+	 * and a few syllables, and taking those from it would mix two designs.
+	 * The Korean standards mark (U+327F), a sign the fallback draws, is left
+	 * to it.
 	 */
 	if (code_point >= 0x1100U && code_point <= 0x11ffU)
 		return TRUETYPE_SCRIPT_HANGUL;
 	if (code_point >= 0x3130U && code_point <= 0x318fU)
+		return TRUETYPE_SCRIPT_HANGUL;
+	if (code_point >= 0x3200U && code_point <= 0x321eU)
+		return TRUETYPE_SCRIPT_HANGUL;
+	if (code_point >= 0x3260U && code_point <= 0x327eU)
 		return TRUETYPE_SCRIPT_HANGUL;
 	if (code_point >= 0xa960U && code_point <= 0xa97fU)
 		return TRUETYPE_SCRIPT_HANGUL;
@@ -94,8 +105,12 @@ truetype_script_of(
 	if (code_point >= 0x0870U && code_point <= 0x08ffU)
 		return TRUETYPE_SCRIPT_ARABIC;
 
-	/* Thai. */
-	if (code_point >= 0x0e00U && code_point <= 0x0e7fU)
+	/*
+	 * Thai, but not the baht sign: it is a currency sign that text in other
+	 * languages uses, so it comes from the general fallbacks like the other
+	 * signs (truetype_script_last gives it the Thai font when none has it).
+	 */
+	if (code_point >= 0x0e00U && code_point <= 0x0e7fU && code_point != 0x0e3fU)
 		return TRUETYPE_SCRIPT_THAI;
 
 	/* The presentation forms of Hebrew and of Arabic. */
@@ -121,6 +136,10 @@ truetype_script_last(
 	size_t low;
 	size_t high;
 	size_t middle;
+
+	/* The baht sign, when no other font has it. */
+	if (code_point == 0x0e3fU)
+		return TRUETYPE_SCRIPT_THAI;
 
 	/* A binary search of the table's ranges, which are sorted and do not overlap. */
 	low = 0;

@@ -20,11 +20,11 @@
  * another, and the document's text one character to its cell.
  *
  * A character neither font has is looked for in the colour emoji font
- * (TE_TEXT_EMOJI, opened the first time one is drawn, ws102-p019) and
+ * (TE_TEXT_EMOJI, opened the first time one is drawn) and
  * drawn in its colours (userland/desktop/picture/color-glyph.c).
  *
- * A character of Arabic, Hebrew or Thai takes its script's font before the
- * fallback, and a sign or a letter no other font has takes the font of signs
+ * A character of Arabic, Hebrew, Thai or Hangul takes its script's font
+ * before the fallback, and a sign or a letter no other font has takes the font of signs
  * or of another script that has it (libtruetype's truetype_script_of and
  * truetype_script_last); each is opened the first time it is needed.
  */

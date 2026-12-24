@@ -4,9 +4,12 @@ Gothic A1
 The font file GothicA1-Regular.ttf, installed as keiland-hangul.ttf.
 
 Source: Gothic A1 2.50 of Google Fonts (https://github.com/google/fonts),
-        https://raw.githubusercontent.com/google/fonts/main/ofl/gothica1/GothicA1-Regular.ttf
-        taken from the repository's main branch on 2026-12-24 and used as
-        published; nothing converts it.
+        ofl/gothica1/GothicA1-Regular.ttf, git blob
+        f35bc30260e15fc76c97c79fbbc40d86b452c9f2 (the file's own identifier,
+        which stays the same whatever the branch does later), taken from the
+        repository's main branch on 2026-12-24 and used as published; nothing
+        converts it.  The same file:
+        https://api.github.com/repos/google/fonts/git/blobs/f35bc30260e15fc76c97c79fbbc40d86b452c9f2
 Size:    2295400 bytes
 SHA-256: 211151bea98098c579610ab1114bb1bfe909057207db561f357b896d076c21ac
 

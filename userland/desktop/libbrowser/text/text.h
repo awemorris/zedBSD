@@ -35,7 +35,7 @@
  * text system opens its faces on the same bytes (a web font's file stays
  * with the page that loads it).  The fallback face is opened when a
  * character first needs it, and so is the face of a script (Arabic, Hebrew,
- * Thai) or of signs and other scripts (libtruetype's truetype_script_of and
+ * Thai, Hangul) or of signs and other scripts (libtruetype's truetype_script_of and
  * truetype_script_last).  The glyph cache is forgotten whole by
  * text_system_trim once it holds more than a limit.
  *

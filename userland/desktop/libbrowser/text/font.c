@@ -49,8 +49,14 @@
 /* The size of the glyph cache's table when the first glyph arrives. */
 #define FONT_CACHE_MIN		1024U
 
-/* The most font files the process keeps by path (the ones after are read by each text system as before). */
-#define FONT_FILES		16U
+/*
+ * The most font files the process keeps by path (the ones after are read by
+ * each text system as before).  Every default font and companion a text
+ * system opens has a place among them, so that no system reads such a file
+ * again.
+ */
+#define FONT_FILES		24U
+_Static_assert((unsigned)TEXT_PATHS <= FONT_FILES, "every default path has a place among the kept files");
 
 /*
  * One cached glyph: its key (face, bold, size and code point) and the
@@ -2266,7 +2272,7 @@ font_bytes_count(
  * generic family's place of the chain, the default face the style chose),
  * else the font's own face (the default face the style chose when the
  * composite has the font's face), else the face of the code point's script
- * (Arabic, Hebrew, Thai), else (for Japanese text) the Japanese fallback
+ * (Arabic, Hebrew, Thai, Hangul), else (for Japanese text) the Japanese fallback
  * face, else the fallback face, else the monospaced face, else (for other
  * text) the Japanese fallback face (it has the phonetic letters and many
  * signs the others lack), else the face of signs or of another script that

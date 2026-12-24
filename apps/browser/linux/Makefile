@@ -101,6 +101,23 @@ $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-kannada.ttf,userland/deskto
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-canadian.ttf,userland/desktop/fonts/noto-sans-canadian-aboriginal/NotoSansCanadianAboriginal-Regular.ttf))
 $(eval $(call KEILAND_LINUX_DATA,share/fonts/keiland-tibetan.ttf,userland/desktop/fonts/noto-serif-tibetan/NotoSerifTibetan-Regular.ttf))
 
+# The licenses of those fonts, which go with them.
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/Mahora-LICENSE.txt,userland/desktop/fonts/mahora/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/JetBrainsMono-OFL.txt,userland/desktop/fonts/jetbrains-mono/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/DroidSansFallback-LICENSE.txt,userland/desktop/fonts/droid-sans-fallback/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/VL-Gothic-LICENSE.txt,userland/desktop/fonts/vl-gothic/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansHebrew-OFL.txt,userland/desktop/fonts/noto-sans-hebrew/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansThai-OFL.txt,userland/desktop/fonts/noto-sans-thai/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/GothicA1-OFL.txt,userland/desktop/fonts/gothic-a1/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansSymbols2-OFL.txt,userland/desktop/fonts/noto-sans-symbols2/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansSymbols-OFL.txt,userland/desktop/fonts/noto-sans-symbols/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansMath-OFL.txt,userland/desktop/fonts/noto-sans-math/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSans-OFL.txt,userland/desktop/fonts/noto-sans/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansYi-OFL.txt,userland/desktop/fonts/noto-sans-yi/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansKannada-OFL.txt,userland/desktop/fonts/noto-sans-kannada/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSansCanadianAboriginal-OFL.txt,userland/desktop/fonts/noto-sans-canadian-aboriginal/LICENSE.txt))
+$(eval $(call KEILAND_LINUX_DATA,share/licenses/keiland-fonts/NotoSerifTibetan-OFL.txt,userland/desktop/fonts/noto-serif-tibetan/LICENSE.txt))
+
 # The list of libkeiland's own files, to see which the layer leaves out.
 include userland/desktop/libkeiland/sources.mk
 
@@ -170,16 +187,23 @@ MIKUSCAPE_LINUX_FONTS := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/fonts/,keila
 	keiland-hebrew.ttf keiland-thai.ttf keiland-hangul.ttf keiland-symbols2.ttf \
 	keiland-symbols.ttf keiland-math.ttf keiland-latin.ttf keiland-yi.ttf \
 	keiland-kannada.ttf keiland-canadian.ttf keiland-tibetan.ttf)
+MIKUSCAPE_LINUX_FONT_LICENSES := $(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/licenses/keiland-fonts/, \
+	Mahora-LICENSE.txt JetBrainsMono-OFL.txt DroidSansFallback-LICENSE.txt VL-Gothic-LICENSE.txt \
+	NotoSansHebrew-OFL.txt NotoSansThai-OFL.txt GothicA1-OFL.txt NotoSansSymbols2-OFL.txt \
+	NotoSansSymbols-OFL.txt NotoSansMath-OFL.txt NotoSans-OFL.txt NotoSansYi-OFL.txt \
+	NotoSansKannada-OFL.txt NotoSansCanadianAboriginal-OFL.txt NotoSerifTibetan-OFL.txt)
 
 .PHONY: all keiland browser keiland-objects flags print-keiland-excluded print-browser-excluded clean
 
 all: keiland browser
 
-keiland: $(MIKUSCAPE_LINUX_BUILD)/lib/libkeiland.so $(MIKUSCAPE_LINUX_BUILD)/bin/kuidemo $(MIKUSCAPE_LINUX_FONTS)
+keiland: $(MIKUSCAPE_LINUX_BUILD)/lib/libkeiland.so $(MIKUSCAPE_LINUX_BUILD)/bin/kuidemo $(MIKUSCAPE_LINUX_FONTS) \
+	$(MIKUSCAPE_LINUX_FONT_LICENSES)
 
 browser: $(MIKUSCAPE_LINUX_BUILD)/lib/libbrowser.so $(MIKUSCAPE_LINUX_BUILD)/bin/browser \
 	$(MIKUSCAPE_LINUX_BUILD)/libexec/keiland-pdf \
-	$(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/browser/,start.html about.html text.html) $(MIKUSCAPE_LINUX_FONTS)
+	$(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/browser/,start.html about.html text.html) $(MIKUSCAPE_LINUX_FONTS) \
+	$(MIKUSCAPE_LINUX_FONT_LICENSES)
 
 # The objects of the layer's files but the stubs, which the generator makes the stubs from.
 keiland-objects: $(LIBKEILAND_LINUX_OBJECTS)
