@@ -3520,6 +3520,13 @@ read_identifier(
  * Every field after the year may be left out, and O is Z, + or - before
  * the offset from universal time.  A date that is not valid, or before
  * 1970, is 0.
+ *
+ * Procedure referenced: Howard Hinnant, "chrono-Compatible Low-Level
+ * Date Algorithms" (2021-09-01), days_from_civil,
+ * https://howardhinnant.github.io/date_algorithms.html, donated to the
+ * public domain by its author.
+ * Unlike the source, the era is a plain division: a date before 1970,
+ * which a negative year would be, is refused at the end.
  */
 static time_t
 parse_date(

@@ -1551,7 +1551,17 @@ validity_month_days(
 	return days[month - 1];
 }
 
-/* Tells the days from January 1, 1970 to a day of the Gregorian calendar. */
+/*
+ * Tells the days from January 1, 1970 to a day of the Gregorian calendar.
+ *
+ * Procedure referenced: Howard Hinnant, "chrono-Compatible Low-Level
+ * Date Algorithms" (2021-09-01), days_from_civil,
+ * https://howardhinnant.github.io/date_algorithms.html, donated to the
+ * public domain by its author.
+ * Unlike the source, the era is a plain division (the years given here
+ * start at 1, so the year counted from March is never negative), and the
+ * count is returned as a double.
+ */
 static double
 validity_days(
 	long year,
@@ -1584,7 +1594,16 @@ validity_weekday(
 	return (int)(((whole % 7) + 11) % 7);
 }
 
-/* Gives the calendar date of a day counted from January 1, 1970, the inverse of validity_days. */
+/*
+ * Gives the calendar date of a day counted from January 1, 1970, the
+ * inverse of validity_days.
+ *
+ * Procedure referenced: Howard Hinnant, "chrono-Compatible Low-Level
+ * Date Algorithms" (2021-09-01), civil_from_days,
+ * https://howardhinnant.github.io/date_algorithms.html, donated to the
+ * public domain by its author.
+ * Unlike the source, the day count comes as a double and is cut to a long.
+ */
 static void
 validity_civil(
 	double days,
