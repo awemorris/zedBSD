@@ -138,8 +138,9 @@ main(
 	if (program.quiet)
 		settings.quiet = 1;
 
-	/* Succeeded: the status of running it over the files. */
+	/* The status of running it over the files, or a failure when output was lost. */
 	status = sed_execute(&program, operands, count, &settings);
+	status = command_finish_output(status);
 	return status;
 }
 
@@ -437,9 +438,12 @@ static void
 version(
 	void)
 {
+	int status;
+
 	/* The name and where it comes from. */
 	printf("sed (" ZEDBSD_OS_NAME ") 1.0\n");
-	exit(0);
+	status = command_finish_output(0);
+	exit(status);
 }
 
 /* Reports the usage (on standard output for --help) and ends sed. */
@@ -459,5 +463,9 @@ usage(
 		"script [file...]\n"
 		"       sed [-nErsuz] [-i[suffix]] [-l length] [-e script]... "
 		"[-f file]... [file...]\n");
+
+	/* --help fails when its text cannot be written. */
+	if (status == 0)
+		status = command_finish_output(0);
 	exit(status);
 }

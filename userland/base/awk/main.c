@@ -121,6 +121,7 @@ main(
 	struct value separator;
 	const char *word;
 	const char *argument;
+	size_t longest_character;
 	char **assignments;
 	size_t assignment_count;
 	size_t index;
@@ -133,6 +134,11 @@ main(
 
 	/* The locale, whose collating sequence orders the strings that are compared. */
 	(void)setlocale(LC_ALL, "");
+
+	/* Whether positions and lengths are to be counted in characters of the locale. */
+	longest_character = (size_t)MB_CUR_MAX;
+	if (longest_character > 1U)
+		awk.multibyte = 1;
 
 	/* The variables awk gives a meaning to, and whether POSIX is asked. */
 	set_specials();

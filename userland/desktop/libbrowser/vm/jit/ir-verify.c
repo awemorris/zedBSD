@@ -12,9 +12,10 @@
  * and lists, its edges, the order of its blocks' nodes, the kinds of the
  * values its nodes hold and take, the dominance of the definitions over their uses,
  * the states of the nodes that may leave the compiled code, that no exit comes
- * after an instruction's effect, the number of each node's arguments, and that
+ * after an instruction's effect, the number of each node's arguments, that
  * every check of a boxed value is there unless the typing of the phis made it
- * needless.  vm_jit_flow_verify counts the sets of a flow that are not the
+ * needless, and that a typed value used past its block is kept at the end of
+ * the blocks on the way.  vm_jit_flow_verify counts the sets of a flow that are not the
  * fixed point of the liveness.
  *
  * Nothing here takes what the maker of the graph or of the flow computed on
@@ -51,6 +52,8 @@ struct ir_verify {
 	uint32_t *dom;		/* by block: the blocks that dominate it, one set of dom_words each */
 	uint32_t *sizes;	/* by block: how many blocks dominate it */
 	uint32_t dom_words;
+	uint32_t *kept_in;	/* by node: one more than the block whose predecessors were last counted for it */
+	uint32_t *kept;		/* by node: how many of them, in their order, end with it */
 	uint32_t *rows;		/* the registers alive before each instruction of the flow block rows_of */
 	uint32_t rows_of;
 };
@@ -92,6 +95,11 @@ static int ir_verify_set_matches(const struct vm_jit_ir *graph, uint32_t first, 
 static void ir_verify_arity(struct ir_verify *verify);
 static void ir_verify_order(struct ir_verify *verify);
 static void ir_verify_checks(struct ir_verify *verify);
+static void ir_verify_kept(struct ir_verify *verify);
+static void ir_verify_kept_count(struct ir_verify *verify, uint32_t block);
+static void ir_verify_kept_value(struct ir_verify *verify, uint32_t block, uint32_t value, uint32_t node, uint32_t pc);
+static void ir_verify_kept_argument(struct ir_verify *verify, uint32_t block, uint32_t node, uint32_t index);
+static int ir_verify_typed_value(const struct vm_jit_ir *graph, uint32_t value);
 static int ir_verify_entry_of_graph(const struct vm_jit_ir *graph);
 static int ir_verify_block_place(const struct vm_jit_ir *graph, uint32_t id);
 static int ir_verify_aux(const struct vm_jit_ir *graph, const struct vm_jit_ir_node *node);
@@ -195,6 +203,7 @@ vm_jit_ir_verify(
 			ir_verify_arity(&verify);
 			ir_verify_order(&verify);
 			ir_verify_checks(&verify);
+			ir_verify_kept(&verify);
 		}
 	}
 
@@ -283,6 +292,15 @@ ir_verify_room(
 	/* The sets before a block's instructions. */
 	verify->rows = wb_arena_alloc(&verify->arena, rows * sizeof(*verify->rows));
 	if (verify->rows == NULL)
+		return ENOMEM;
+
+	/* The counts of the predecessors that end with a node's value, none counted yet. */
+	verify->kept_in = wb_arena_alloc(&verify->arena, nodes * sizeof(*verify->kept_in));
+	if (verify->kept_in == NULL)
+		return ENOMEM;
+	memset(verify->kept_in, 0, nodes * sizeof(*verify->kept_in));
+	verify->kept = wb_arena_alloc(&verify->arena, nodes * sizeof(*verify->kept));
+	if (verify->kept == NULL)
 		return ENOMEM;
 
 	/* Succeeded: the room is taken. */
@@ -1705,6 +1723,174 @@ ir_verify_checks(
 	/* As many as were made and not folded away. */
 	if (graph->checks_folded > graph->checks_made || found != graph->checks_made - graph->checks_folded)
 		vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_CHECKS, VM_JIT_IR_NONE, VM_JIT_IR_NONE, VM_JIT_IR_NONE);
+}
+
+/*
+ * The rule HELD: a typed value that a node's argument or state, or a block's
+ * end, uses outside the block that defines it is at the end of every
+ * predecessor of the using block, and a phi's typed argument is defined by
+ * the predecessor it comes from or is at that one's end.  So a typed value
+ * lives only where a register carries it from block to block.  The lives of
+ * opt-slots.c, which lengthens none of them over a loop, are right only by
+ * this rule.
+ */
+static void
+ir_verify_kept(
+	struct ir_verify *verify)
+{
+	const struct vm_jit_ir *graph;
+	const struct vm_jit_ir_block *block;
+	const struct vm_jit_ir_node *made;
+	const struct vm_jit_ir_state *state;
+	uint32_t id;
+	uint32_t node;
+	uint32_t index;
+	uint32_t value;
+
+	/* Each block, with what all its predecessors end with counted first. */
+	graph = verify->graph;
+	for (id = 0; id < graph->block_count; id++) {
+		block = &graph->blocks[id];
+		ir_verify_kept_count(verify, id);
+
+		/* The arguments and the states of its nodes. */
+		for (node = block->first; node != VM_JIT_IR_NONE; node = graph->nodes[node].next) {
+			made = &graph->nodes[node];
+			for (index = 0; index < made->arg_count; index++) {
+				if (made->op == VM_JIT_IR_PHI) {
+					ir_verify_kept_argument(verify, id, node, index);
+				} else {
+					value = graph->args[made->args + index];
+					ir_verify_kept_value(verify, id, value, node, made->pc);
+				}
+			}
+			if (made->state == VM_JIT_IR_NONE)
+				continue;
+			state = &graph->states[made->state];
+			for (index = 0; index < state->count; index++) {
+				value = graph->entries[state->first + index].value;
+				ir_verify_kept_value(verify, id, value, node, made->pc);
+			}
+		}
+
+		/* The values its end keeps. */
+		for (index = 0; index < block->out_count; index++) {
+			value = graph->entries[block->outs + index].value;
+			ir_verify_kept_value(verify, id, value, value, block->pc);
+		}
+	}
+}
+
+/* Counts, for each value, the predecessors of a block, in their order, whose ends keep it. */
+static void
+ir_verify_kept_count(
+	struct ir_verify *verify,
+	uint32_t block)
+{
+	const struct vm_jit_ir *graph;
+	const struct vm_jit_ir_block *owner;
+	const struct vm_jit_ir_block *pred;
+	uint32_t edge;
+	uint32_t index;
+	uint32_t value;
+
+	graph = verify->graph;
+	owner = &graph->blocks[block];
+	for (edge = 0; edge < owner->pred_count; edge++) {
+		pred = &graph->blocks[graph->preds[owner->preds + edge]];
+
+		/* A value goes on counting while every edge so far ends with it, once an edge. */
+		for (index = 0; index < pred->out_count; index++) {
+			value = graph->entries[pred->outs + index].value;
+			if (edge == 0U) {
+				verify->kept_in[value] = block + 1U;
+				verify->kept[value] = 1;
+			} else if (verify->kept_in[value] == block + 1U && verify->kept[value] == edge) {
+				verify->kept[value] = edge + 1U;
+			}
+		}
+	}
+}
+
+/* The rule HELD for one use of a value in a block: defined there, or at the end of every predecessor. */
+static void
+ir_verify_kept_value(
+	struct ir_verify *verify,
+	uint32_t block,
+	uint32_t value,
+	uint32_t node,
+	uint32_t pc)
+{
+	const struct vm_jit_ir *graph;
+	uint32_t preds;
+	int typed;
+
+	/* Only a typed value of another block has to be carried. */
+	graph = verify->graph;
+	typed = ir_verify_typed_value(graph, value);
+	if (!typed || graph->nodes[value].block == block)
+		return;
+
+	preds = graph->blocks[block].pred_count;
+	if (preds == 0U || verify->kept_in[value] != block + 1U || verify->kept[value] != preds)
+		vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_HELD, block, node, pc);
+}
+
+/* The rule HELD for one argument of a phi: defined by the predecessor of its edge, or at that one's end. */
+static void
+ir_verify_kept_argument(
+	struct ir_verify *verify,
+	uint32_t block,
+	uint32_t node,
+	uint32_t index)
+{
+	const struct vm_jit_ir *graph;
+	const struct vm_jit_ir_block *owner;
+	const struct vm_jit_ir_block *pred;
+	uint32_t value;
+	uint32_t from;
+	uint32_t at;
+	int typed;
+
+	/* A phi with another count of arguments is the rule BLOCK's. */
+	graph = verify->graph;
+	owner = &graph->blocks[block];
+	if (index >= owner->pred_count)
+		return;
+	value = graph->args[graph->nodes[node].args + index];
+	from = graph->preds[owner->preds + index];
+	typed = ir_verify_typed_value(graph, value);
+	if (!typed || graph->nodes[value].block == from)
+		return;
+
+	/* The predecessor's end. */
+	pred = &graph->blocks[from];
+	for (at = 0; at < pred->out_count; at++) {
+		if (graph->entries[pred->outs + at].value == value)
+			return;
+	}
+	vm_jit_ir_report_add(verify->report, VM_JIT_IR_RULE_HELD, block, node, graph->nodes[node].pc);
+}
+
+/* Tells whether a value is held typed by the code: of a typed kind and no constant. */
+static int
+ir_verify_typed_value(
+	const struct vm_jit_ir *graph,
+	uint32_t value)
+{
+	const struct vm_jit_ir_node *made;
+
+	/* A constant is made where it is used. */
+	made = &graph->nodes[value];
+	if (made->op == VM_JIT_IR_INT)
+		return 0;
+
+	/* The typed kinds. */
+	if (made->repr == VM_JIT_REPR_INT32 || made->repr == VM_JIT_REPR_DOUBLE || made->repr == VM_JIT_REPR_BOOL)
+		return 1;
+
+	/* Boxed, or no value. */
+	return 0;
 }
 
 /*

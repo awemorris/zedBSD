@@ -74,7 +74,10 @@
    "paths": [
     "userland/desktop/libbrowser/base/unicode-",
     "userland/desktop/libbrowser/base/encoding-table.c",
-    "userland/desktop/libbrowser/html/entities-table.c"
+    "userland/desktop/libbrowser/html/entities-table.c",
+    "userland/desktop/libbrowser/js/unicode-props",
+    "userland/desktop/libbrowser/text/grapheme-table.c",
+    "userland/desktop/libbrowser/text/orientation-table.c"
    ],
    "note": ""
   },
@@ -92,6 +95,26 @@
     "userland/desktop/libbrotli/dict.c"
    ],
    "note": "Data only; libbrotli holds no code of the Brotli library."
+  },
+  {
+   "id": "libjpeg-ijg",
+   "name": "JPEG decoding parts and messages (from libjpeg-turbo, Independent JPEG Group)",
+   "when": "program:libjpeg",
+   "license": "IJG",
+   "upstream": "libjpeg-turbo",
+   "version": "3.1.0",
+   "notices": [
+    "/usr/share/licenses/libjpeg/README.ijg",
+    "/usr/share/licenses/libjpeg/LICENSE.md",
+    "/usr/share/licenses/libjpeg/NOTICE"
+   ],
+   "paths": [
+    "userland/desktop/libjpeg/idct.c",
+    "userland/desktop/libjpeg/huffman.c",
+    "userland/desktop/libjpeg/decompress.c",
+    "userland/desktop/libjpeg/error.c"
+   ],
+   "note": "The inverse DCT, the refinement of progressive AC coefficients, the fancy upsampling, the colour tables and the messages follow libjpeg-turbo 3.1.0. NOTICE holds the statement the IJG license asks for in the documentation of a binary."
   },
   {
    "id": "libwebp-values",

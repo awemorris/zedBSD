@@ -626,8 +626,8 @@ jit_bl_strict_other(
 /*
  * Writes LOOSE_EQ of the values that need no conversion, the ones
  * interpreter_loose tells: two numbers, undefined and null with each other,
- * one of them with a number or a boolean, and two booleans.  Any others are
- * the step's.
+ * one of them with a number or a boolean, and two booleans.  Any others go to
+ * the cold path, where the instruction's own function compares them.
  */
 static void
 jit_bl_loose_eq(

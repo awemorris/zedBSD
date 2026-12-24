@@ -1089,6 +1089,7 @@ engine_pick(
 	 * The diagnostic line: how late the picture was taken, by the clock, is added to the second's tally; the tally
 	 * is copied out once a second and cleared, to be written after the lock is let go.
 	 */
+	now_ns = 0U;
 	if (engine->av_trace) {
 		if (taken != NULL) {
 			late_ms = (clock - taken_time) * 1000.0;
