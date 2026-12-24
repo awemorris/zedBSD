@@ -1365,6 +1365,7 @@ event_loop(
 	int ready;
 	int flushed;
 	int error;
+	int remote;
 	int remove;
 	int wakes;
 	const char *why;
@@ -1451,6 +1452,12 @@ event_loop(
 			}
 		}
 
+		/* The remote screen's descriptor joins the watched ones before they are counted: the poll set is allocated by the count. */
+		remote = server->rdp_fd;
+		if (!server->headless)
+			remote = kwl_netdisp_rdp_fd(server);
+		kwl_watch(server, remote, POLLIN);
+
 		/* Counts the OS entries after the input and fence descriptors, then the watched ones. */
 		first_os = count;
 		os_count = kwl_os_poll_count(server);
@@ -1519,20 +1526,6 @@ event_loop(
 
 		/* Lets the OS populate its entries in this descriptor snapshot, and the watched descriptors after them. */
 		kwl_os_poll_fill(server, descriptors + first_os);
-		if (server->headless && server->rdp_fd >= 0 &&
-		    server->watched_count < KWL_WATCH_MAX) {
-			server->watched[server->watched_count].fd = server->rdp_fd;
-			server->watched[server->watched_count].events = POLLIN;
-			server->watched[server->watched_count].revents = 0;
-			server->watched_count++;
-		}
-		if (!server->headless && kwl_netdisp_rdp_fd(server) >= 0 &&
-		    server->watched_count < KWL_WATCH_MAX) {
-			server->watched[server->watched_count].fd = kwl_netdisp_rdp_fd(server);
-			server->watched[server->watched_count].events = POLLIN;
-			server->watched[server->watched_count].revents = 0;
-			server->watched_count++;
-		}
 		for (index = 0; index < server->watched_count; index++)
 			descriptors[first_watched + index] = server->watched[index];
 
