@@ -87,7 +87,9 @@ void exit(int);
 #define TAIL_BYTES	((size_t)100)
 
 /* How many pages the fake swap holds. */
+#ifndef SWAP_SLOTS
 #define SWAP_SLOTS	16
+#endif
 
 /* How many entries the fake page tables and the call log hold. */
 #ifndef PTE_COUNT
@@ -153,7 +155,10 @@ static hal_space_t fail_unmap_space;
 static uintptr_t fail_unmap_address;
 
 /* The dummy spaces hal_space_create() hands out. */
-static char spaces[16];
+#ifndef SPACE_COUNT
+#define SPACE_COUNT	16
+#endif
+static char spaces[SPACE_COUNT];
 static unsigned space_count;
 
 /* The metadata lock's depth. */
@@ -706,12 +711,14 @@ waitq_sleep(
 }
 #endif
 
+#ifndef VMSPACE_TEST_OWN_STUBS
 void
 waitq_wake_all(
 	struct wait_queue *queue)
 {
 	(void)queue;
 }
+#endif
 
 /* The metadata lock keeps its depth, which tells whether it is owned. */
 
