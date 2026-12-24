@@ -161,6 +161,13 @@ struct page_image_variant {
 	struct vec_matrix cover_map;
 	int cover_svg_width;
 	int cover_svg_height;
+	/*
+	 * A <mask> record's drawing (page_svg_mask): the area it was drawn over (left, top, width and height from the border
+	 * box, in layout pixels), the border box's width and height, and the zoom.
+	 */
+	float mask_place[4];
+	float mask_box[2];
+	float mask_zoom;
 };
 
 struct page_image {
@@ -226,6 +233,13 @@ struct page_image {
 	/* The text system's text_select_serial the style digest was worked out under. */
 	uint64_t style_fonts;
 	int inline_svg;
+	/*
+	 * Set for the record of a <mask> element that a box's mask names (only compared, never read): the record has no size or
+	 * pixels, and each of its drawings is of the size one box covers with it.  It is an inline svg's record (inline_svg)
+	 * in all else, reference_generation and style_epoch being those its drawings were made at.
+	 */
+	const struct dom_element *mask;
+
 	/* An inline svg's: set when it has a <text>, drawn with the fonts (as the style digest last found). */
 	int has_text;
 	/* An inline svg's: set while none of its children is drawn, its picture then being laid out by its size and never given pixels. */
@@ -416,6 +430,10 @@ static void images_free(struct page_image *image);
 static struct page_image *images_of_bitmap(struct page *page, const struct img_bitmap *bitmap);
 static int images_svg_base_draw(struct page *page, struct page_image *image, const struct layout_box *box);
 static const struct img_bitmap *images_svg_cover(struct page *page, const struct layout_box *box, const struct img_bitmap *base, int width, int height);
+static int images_names_element(const struct dom_document *document, const struct vm_string *url);
+static const struct img_bitmap *images_svg_mask(struct page *page, struct css_engine *css, const struct dom_element *element, const struct css_style *style);
+static void images_svg_mask_refresh(struct page *page, struct page_image *image, const struct dom_element *element);
+static const struct img_bitmap *images_svg_mask_draw(struct page *page, struct page_image *image, const struct layout_box *box, int width, int height);
 static int images_watch(struct page *page, struct dom_element *element, const char *location, int mode, const struct bind_origin *requester, uint64_t governed);
 static int images_fetch_as(struct page *page, const char *location, int mode, const struct bind_origin *requester, int policy, struct bind_window *window,
     struct bind_window *asker, uint64_t governed, int resource, const char *initiator, struct page_image **loaded);
@@ -667,6 +685,7 @@ page_image_of(
 	struct page *page;
 	const struct vm_string *url;
 	const struct img_bitmap *bitmap;
+	int mask_named;
 
 	/* A <video>'s picture is its media's (ws121-p004). */
 	page = context;
@@ -681,6 +700,13 @@ page_image_of(
 	/* An inline <svg> is drawn once into a bitmap the table keeps (ws074-p228). */
 	if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
 		return images_svg(page, css, element, style);
+
+	/* A <mask> element that a box's mask names is drawn at the sizes the box is painted at. */
+	mask_named = 0;
+	if (element->ns == DOM_NS_SVG)
+		mask_named = vm_string_equal_ascii(element->local_name, "mask");
+	if (mask_named)
+		return images_svg_mask(page, css, element, style);
 
 	/* An element whose style's content is a picture shows that one. */
 	url = layout_content_url(element, style);
@@ -756,12 +782,18 @@ page_image_by_url(
 	struct bind_window *window;
 	struct wb_buffer text;
 	struct wb_buffer location;
+	int element_named;
 	int blob;
 	int error;
 
 	/* A page without a location resolves nothing. */
 	page = context;
 	if (page->base == NULL)
+		return NULL;
+
+	/* A URL that names an element of the document itself names no image (the page is not asked for as one). */
+	element_named = images_names_element(document, url);
+	if (element_named)
 		return NULL;
 
 	/* The URL's text. */
@@ -3514,6 +3546,13 @@ page_image_variant(
 
 	page = context;
 
+	/* A <mask> element's record, which has no pixels: the drawing of it for the box that shows it. */
+	if (box != NULL && base->vector && base->pixels == NULL) {
+		image = images_of_bitmap(page, base);
+		if (image != NULL && image->mask != NULL)
+			return images_svg_mask_draw(page, image, box, width, height);
+	}
+
 	/* The mask of a covered foreignObject's box, which the display list asks for of its svg's picture. */
 	if (box != NULL && box->svg_fo != NULL && box->svg_fo->cover && box->parent != NULL && base == box->parent->image)
 		return images_svg_cover(page, box, base, width, height);
@@ -4275,6 +4314,309 @@ images_svg(
 	return &image->bitmap;
 }
 
+/*
+ * Tells whether a URL names an element of a document itself (a fragment of the document's own URL), which names no
+ * image.  A data: URL's '#' is of its content.
+ */
+static int
+images_names_element(
+	const struct dom_document *document,
+	const struct vm_string *url)
+{
+	struct wb_buffer text;
+	const char *start;
+	const char *fragment;
+	int fragmented;
+	int local;
+	int error;
+
+	/* Only a URL with a fragment names an element; the others are not turned into text. */
+	fragmented = layout_url_names_fragment(url);
+	if (!fragmented)
+		return 0;
+
+	/* Turns the URL into text. */
+	wb_buffer_init(&text);
+	error = vm_string_to_utf8(url, &text);
+	if (error != 0) {
+		wb_buffer_release(&text);
+		return 0;
+	}
+	start = wb_buffer_string(&text);
+
+	/* Compares what is before the fragment with the document's own URL. */
+	local = 0;
+	fragment = strchr(start, '#');
+	if (fragment != NULL && document != NULL)
+		local = page_reference_local((struct dom_document *)document, start, (size_t)(fragment - start));
+	wb_buffer_release(&text);
+
+	/* Succeeded: whether the URL names an element of the document. */
+	return local;
+}
+
+/*
+ * Finds the record of the <mask> element a box's mask names, making it the first time: a vector picture of no size, whose
+ * drawings are made at the sizes the box covers (page_image_variant).  NULL for a url() that names another document's
+ * element, or without memory.
+ */
+static const struct img_bitmap *
+images_svg_mask(
+	struct page *page,
+	struct css_engine *css,
+	const struct dom_element *element,
+	const struct css_style *style)
+{
+	struct page_image *image;
+	char location[40];
+	int local;
+	int error;
+
+	/* Another document's element of the same id is not this one. */
+	local = 0;
+	if (style != NULL && style->mask_image != NULL)
+		local = images_names_element(element->node.document, style->mask_image);
+	if (!local)
+		return NULL;
+
+	/* The key starts with a space, which no resolved URL does, so a URL lookup never finds the record. */
+	snprintf(location, sizeof(location), " mask:%p", (const void *)element);
+	image = images_find(page, location, IMAGES_MODE_NONE, NULL, 0);
+
+	/* A new entry, of no size. */
+	if (image == NULL) {
+		image = calloc(1, sizeof(*image));
+		if (image == NULL)
+			return NULL;
+		image->location = strdup(location);
+		if (image->location == NULL) {
+			free(image);
+			return NULL;
+		}
+		image->page = page;
+		image->inline_svg = 1;
+		image->mask = element;
+		image->bitmap.vector = 1;
+		error = wb_vector_push(&page->images, &image);
+		if (error != 0) {
+			images_free(image);
+			return NULL;
+		}
+		images_index_add(page, image);
+		page->images_svg_count++;
+	}
+
+	/* The engine its drawings are styled by, and the layout it was looked up in (a sweep keeps it). */
+	image->svg_css = css;
+	image->epoch = page->images_epoch;
+
+	/* Its drawings are made again when what it draws may have changed since. */
+	images_svg_mask_refresh(page, image, element);
+
+	/* Succeeded: the record's bitmap. */
+	return &image->bitmap;
+}
+
+/*
+ * Makes the drawings of a <mask> record stale when what they draw may have changed since: an element an id names went in
+ * or out or changed (the reference generation), or the engine's style of an SVG element (its svg epoch) did.
+ */
+static void
+images_svg_mask_refresh(
+	struct page *page,
+	struct page_image *image,
+	const struct dom_element *element)
+{
+	const struct dom_document *document;
+	uint64_t epoch;
+	uint64_t serial;
+	uint32_t generation;
+	size_t index;
+	int fonts;
+
+	/* A frame's document is counted with the page's (both only grow), as an svg's picture is. */
+	document = element->node.document;
+	generation = document->svg_reference_generation;
+	if (document != page->document)
+		generation += page->document->svg_reference_generation;
+	epoch = 0;
+	if (image->svg_css != NULL)
+		epoch = css_engine_svg_epoch(image->svg_css);
+
+	/* A <text> of the element's draws with the fonts there are now (a web font that came gives another number). */
+	serial = text_select_serial(&page->text);
+	fonts = 0;
+	if (image->has_text && serial != image->style_fonts)
+		fonts = 1;
+
+	/* Nothing changed: the drawings stand. */
+	if (generation == image->reference_generation && epoch == image->style_epoch && !fonts)
+		return;
+
+	/* Each drawing is made again where one is asked for. */
+	image->reference_generation = generation;
+	image->style_epoch = epoch;
+	image->style_fonts = serial;
+	for (index = 0; index < image->variant_count; index++)
+		image->variants[index]->stale = 1;
+}
+
+/*
+ * Draws, or finds, the drawing of a <mask> record at a pixel size for a box (page_svg_mask).  NULL when it cannot be
+ * drawn (the box then shows nothing).
+ */
+static const struct img_bitmap *
+images_svg_mask_draw(
+	struct page *page,
+	struct page_image *image,
+	const struct layout_box *box,
+	int width,
+	int height)
+{
+	struct page_image_variant **grown;
+	struct page_image_variant *variant;
+	struct page_image_variant *place;
+	struct page_svg_mask_place covered;
+	struct paint_mask_area area;
+	struct page_svg_paint paint;
+	struct img_bitmap drawn;
+	const struct layout_box *owner;
+	const struct dom_element *element;
+	const struct dom_element *named;
+	float place_in_box[4];
+	float box_size[2];
+	float zoom;
+	size_t index;
+	size_t current;
+	int found;
+	int apart_place;
+	int apart_box;
+	int has_text;
+	int error;
+
+	/* The box's element, or the nearest one's for a box that has none (a pseudo-element's). */
+	owner = box;
+	while (owner != NULL && !owner->node_element)
+		owner = owner->parent;
+	if (owner == NULL || box->style->mask_image == NULL)
+		return NULL;
+	named = (const struct dom_element *)owner->node;
+
+	/* The <mask> element the style names now, which is the record's unless the document changed. */
+	element = layout_mask_element(named->node.document, box->style->mask_image);
+	if (element == NULL || element != image->mask)
+		return NULL;
+
+	/* A drawing of no pixels, or one shown at none, is not made. */
+	if (width < 1 || height < 1)
+		return NULL;
+	(void)page_svg_shown_size(&width, &height);
+	if (width < 1 || height < 1)
+		return NULL;
+
+	/* The area the drawing covers, from the border box. */
+	found = paint_mask_area(box, &area);
+	if (!found)
+		return NULL;
+	place_in_box[0] = layout_to_px(area.x - area.box_x);
+	place_in_box[1] = layout_to_px(area.y - area.box_y);
+	place_in_box[2] = layout_to_px(area.width);
+	place_in_box[3] = layout_to_px(area.height);
+	box_size[0] = layout_to_px(area.box_width);
+	box_size[1] = layout_to_px(area.box_height);
+
+	/* The zoom the content's lengths are scaled by (1 when the style has none). */
+	zoom = box->style->zoom_eff;
+	if (zoom <= 0.0f)
+		zoom = 1.0f;
+
+	/* One drawn before, of the same place and size: again when the document changed since. */
+	images_svg_mask_refresh(page, image, element);
+	place = NULL;
+	for (index = 0; index < image->variant_count; index++) {
+		variant = image->variants[index];
+		if (variant->width != width || variant->height != height)
+			continue;
+		apart_place = memcmp(variant->mask_place, place_in_box, sizeof(place_in_box));
+		apart_box = memcmp(variant->mask_box, box_size, sizeof(box_size));
+		if (apart_place != 0 || apart_box != 0 || variant->mask_zoom != zoom)
+			continue;
+		if (!variant->stale) {
+			variant->used = page->images_variant_clock;
+			return &variant->bitmap;
+		}
+		place = variant;
+	}
+
+	/*
+	 * Its place before it is drawn: the stale record of this size, else one no list asks for, else a new one while the
+	 * drawings this list asks for are few (those of the list before, which may still be shown, are kept and not counted).
+	 * Without one nothing is drawn.
+	 */
+	if (place == NULL)
+		place = images_variant_spare(page, image);
+	if (place == NULL) {
+		current = 0;
+		for (index = 0; index < image->variant_count; index++) {
+			if (image->variants[index]->used == page->images_variant_clock)
+				current++;
+		}
+		if (current >= IMAGES_COVERS || image->variant_count >= 2U * IMAGES_COVERS)
+			return NULL;
+	}
+
+	/* Drawn now (not put off: a list that shows it is being made). */
+	images_svg_paint(page, element, &page->text, image->svg_css, owner->style, &paint);
+	covered.x = place_in_box[0];
+	covered.y = place_in_box[1];
+	covered.width = place_in_box[2];
+	covered.height = place_in_box[3];
+	covered.box_width = box_size[0];
+	covered.box_height = box_size[1];
+	covered.zoom = zoom;
+	covered.owner = named;
+	covered.mode = 0;
+	memset(&drawn, 0, sizeof(drawn));
+	error = page_svg_mask(element, &drawn, &covered, width, height, &paint, &has_text);
+	if (error != 0)
+		return NULL;
+
+	/* A <text> it drew with the fonts of now is drawn again when they change. */
+	image->has_text = has_text;
+	image->style_fonts = paint.font_serial;
+
+	/* A new record when there is none to draw into. */
+	if (place == NULL) {
+		place = calloc(1, sizeof(*place));
+		grown = NULL;
+		if (place != NULL)
+			grown = realloc(image->variants, (image->variant_count + 1U) * sizeof(*grown));
+		if (grown == NULL) {
+			free(place);
+			img_bitmap_release(&drawn);
+			return NULL;
+		}
+		image->variants = grown;
+		image->variants[image->variant_count++] = place;
+	}
+
+	/* The drawing and what it was made of. */
+	img_bitmap_release(&place->bitmap);
+	place->bitmap = drawn;
+	place->width = width;
+	place->height = height;
+	place->magnify = 1.0f;
+	place->stale = 0;
+	place->used = page->images_variant_clock;
+	place->wait.pending = 0;
+	memcpy(place->mask_place, place_in_box, sizeof(place_in_box));
+	memcpy(place->mask_box, box_size, sizeof(box_size));
+	place->mask_zoom = zoom;
+
+	/* Succeeded: the drawing. */
+	return &place->bitmap;
+}
+
 /* Finds a bitmap's slot among the marks: its own, or the empty one where it would be. */
 static struct images_mark_slot *
 images_mark_slot(
@@ -4327,6 +4669,7 @@ page_image_marks_tree(
 		box = *(const struct layout_box **)wb_vector_at(&marks->boxes, marks->boxes.count - 1U);
 		wb_vector_pop(&marks->boxes);
 		images_mark(marks, box->image);
+		images_mark(marks, box->mask);
 		for (child = box->first_child; child != NULL; child = child->next) {
 			if (wb_vector_push(&marks->boxes, &child) != 0) {
 				marks->failed = 1;
@@ -4777,8 +5120,9 @@ page_images_checkpoint(
 	int framed;
 	int error;
 
-	/* The images that came are decoded first, so that their events fire now. */
+	/* The images that came are decoded first, so that their events fire now; then the answers the PDF readers gave. */
 	images_decode_arrived(page, 0);
+	page_pdf_process(page);
 
 	/* Each watched element whose image is done, taken off the list before its listeners run. */
 	index = 0;
@@ -6915,6 +7259,10 @@ images_svg_draw_due(
 	page->images_svg_waiting = waiting;
 	page->images_svg_scroll = page->scroll_y;
 	page_publish_waiting(page);
+
+	/* The fonts these drawings met first are fetched now: the making of the display list, which fetches what it met, is over. */
+	if (drawn != 0)
+		page_fonts_fetch_wanted(page);
 	return drawn;
 }
 

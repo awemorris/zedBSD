@@ -22,6 +22,7 @@
 #include "canvas/canvas.h"
 #include "html/encoding.h"
 #include "net/net.h"
+#include "pdf/pdf-view.h"
 #include "xml/dom.h"
 #include "userland/desktop/portable.h"
 
@@ -188,6 +189,7 @@ static void page_trace_slot(struct vm_heap *heap, struct vm_cell **slot);
 static void page_trace(struct vm_heap *heap, void *context);
 static void page_record_url(struct page *page);
 static void page_leave_heap(struct page *page);
+static void page_pdf_wake(void *context);
 static int page_gather_styles(struct page *page);
 static int page_layout_run(struct page *page, int width, int height);
 static void page_viewport_publish(struct page *page, int width, int height);
@@ -211,6 +213,9 @@ static void page_paint_states(struct page *page);
 static int page_gate_verify_work(void *argument);
 static struct layout_tree *page_layout_previous(struct page *page);
 static void page_layout_count(struct page *page);
+static int page_mask_owners(const struct layout_tree *tree, struct wb_vector *owners);
+static int page_mask_owner(const struct wb_vector *owners, const struct dom_node *node);
+static int page_mask_owner_order(const void *first, const void *second);
 static int page_family_drawn(const void *family);
 static unsigned page_change_scope(void *context, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void page_change_removed(void *context, struct dom_node *node);
@@ -685,6 +690,7 @@ page_destroy(
 		text_system_close(&page->text);
 	page_media_release(page);
 	page_images_release(page);
+	pdf_view_release_all(&page->pdfs);
 	page_base_release(page);
 	wb_vector_release(&page->base_marks);
 	wb_units_release(&page->editing.composed);
@@ -827,6 +833,83 @@ page_load_html(
 
 	/* Succeeded: the page holds the document and its styles. */
 	return 0;
+}
+
+/*
+ * Loads the viewer of a PDF into the page, as page_load_html loads a
+ * document: the viewer is attached to the page's window and document, and
+ * the page is then finished as any parsed one.  No response header's policy
+ * applies to the viewer.
+ */
+int
+page_load_pdf(
+	struct page *page,
+	struct wb_buffer *body,
+	const char *location)
+{
+	int error;
+
+	/* The URL the document is at, which its sandbox then takes no origin from. */
+	error = page_note_location(page, location);
+	if (error != 0)
+		return error;
+	error = pdf_view_attach(page->window, page->document, body, location, &page->pdfs, page, page_pdf_wake, page);
+	page->origin = *bind_window_origin(page->window);
+	if (error != 0)
+		return error;
+
+	/* The document is parsed: its events and its styles. */
+	error = bind_window_update_ready_state(page->window, "interactive");
+	if (error != 0)
+		return error;
+	error = page_finish_html(page, 0);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the page holds the viewer. */
+	return 0;
+}
+
+/*
+ * Takes what the readers of the page's PDF documents answered.
+ */
+void
+page_pdf_process(
+	struct page *page)
+{
+	/* Each viewer of the page. */
+	pdf_view_process(page->pdfs);
+}
+
+/*
+ * Ends the helpers of a page put away for going back.
+ */
+void
+page_pdf_suspend(
+	struct page *page)
+{
+	/* Each viewer keeps its bytes and its place. */
+	pdf_view_suspend(page->pdfs);
+}
+
+/*
+ * Lets the documents of a page shown again be read.
+ */
+void
+page_pdf_resume(
+	struct page *page)
+{
+	/* Each viewer may start a helper again. */
+	pdf_view_resume(page->pdfs);
+}
+
+/* A reader's answer waits: the page's embedder is rung (called from the reader's thread). */
+static void
+page_pdf_wake(
+	void *context)
+{
+	/* The page's own way to be woken. */
+	page_wake(context);
 }
 
 /* Loads an HTML document, or a text shown as one, as its response was decided to be, and gathers its style sheets. */
@@ -2244,9 +2327,9 @@ page_layout_run(
 	if (error != 0)
 		goto cleanup;
 
-	/* The inline svg elements that name an element by id, drawn again (laid out when the picture's size changes) when such an element may have changed. */
+	/* The inline svg elements that name an element by id, drawn again (laid out when the picture's size changes), and the boxes of masks laid out again, when such an element may have changed. */
 	if (page->document != NULL)
-		page_svg_references_mark(page->document, &page->svg_reference_seen);
+		page_svg_references_mark(page->document, &page->svg_reference_seen, page->previous_laid_out ? &page->previous_layout : NULL);
 
 	/* The styles of every element a tree is made of, made current before it (with the query containers' sizes of the last layout). */
 	page->restyled = 0;
@@ -3440,25 +3523,136 @@ page_layout_previous(
  * takes neither its box nor the boxes around it from the previous tree.  An
  * svg the paint mark cannot tell of (in a shadow tree, or with a
  * foreignObject) is marked for a new layout instead.
+ *
+ * An element whose box the tree lists for its mask is marked for a new layout too: the <mask> element the mask names may
+ * have come, gone or changed.  The tree is the document's last one, whose boxes may stand or be taken (NULL: none).
  */
 void
 page_svg_references_mark(
 	struct dom_document *document,
-	uint32_t *seen)
+	uint32_t *seen,
+	const struct layout_tree *tree)
 {
 	struct dom_node *walk;
 	const struct dom_element *element;
+	struct wb_vector masked;
+	int owns;
+	int svg;
+	int error;
 
+	/* Nothing a reference draws changed since the last marking. */
 	if (document->svg_reference_generation == *seen)
 		return;
+
+	/* The elements of the boxes listed for their masks; without them the marking is left for the next time. */
+	wb_vector_init(&masked, sizeof(const struct dom_node *));
+	error = page_mask_owners(tree, &masked);
+	if (error != 0) {
+		wb_vector_release(&masked);
+		return;
+	}
 	*seen = document->svg_reference_generation;
+
+	/* Each element of the document, those in shadow trees too. */
 	for (walk = document->node.first_child; walk != NULL; walk = dom_shadow_following(walk, &document->node)) {
 		if (walk->type != DOM_ELEMENT)
 			continue;
+
+		/* An inline svg that names an element by id draws its picture again. */
 		element = (const struct dom_element *)walk;
-		if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG && page_svg_has_references(element))
+		svg = 0;
+		if (element->ns == DOM_NS_SVG && element->tag == DOM_TAG_SVG)
+			svg = 1;
+		if (svg && page_svg_has_references(element))
 			dom_changes_mark_paint(walk);
+
+		/* The box finds its mask anew. */
+		owns = page_mask_owner(&masked, walk);
+		if (owns)
+			dom_changes_mark_layout(walk);
 	}
+	wb_vector_release(&masked);
+}
+
+/*
+ * Collects the elements of the boxes a tree lists for their masks, sorted by address (a pseudo-element's box has its
+ * element's).  A tree keeps no node alive, so the addresses are only compared with those of nodes of the document.
+ */
+static int
+page_mask_owners(
+	const struct layout_tree *tree,
+	struct wb_vector *owners)
+{
+	const struct layout_mask_box *listed;
+	const struct layout_box *box;
+	const struct dom_node *node;
+	int error;
+
+	/* No tree, no boxes. */
+	if (tree == NULL)
+		return 0;
+
+	/* Each listed box's element. */
+	for (listed = tree->mask_first; listed != NULL; listed = listed->next) {
+		/* The box's element, or the nearest one's for a box that has none. */
+		box = listed->box;
+		while (box != NULL && !box->node_element)
+			box = box->parent;
+		if (box == NULL)
+			continue;
+
+		/* Its address is collected. */
+		node = box->node;
+		error = wb_vector_push(owners, &node);
+		if (error != 0)
+			return error;
+	}
+
+	/* Sorted for the search (an empty list has no array). */
+	if (owners->count != 0)
+		qsort(owners->items, owners->count, owners->item_size, page_mask_owner_order);
+
+	/* Succeeded: the elements, sorted. */
+	return 0;
+}
+
+/* Tells whether a node is one of the elements page_mask_owners collected. */
+static int
+page_mask_owner(
+	const struct wb_vector *owners,
+	const struct dom_node *node)
+{
+	const void *found;
+
+	/* None is in an empty list, which has no array. */
+	if (owners->count == 0)
+		return 0;
+
+	/* Searches the sorted addresses. */
+	found = bsearch(&node, owners->items, owners->count, owners->item_size, page_mask_owner_order);
+
+	/* Succeeded: whether it was found. */
+	return found != NULL;
+}
+
+/* Orders two elements of page_mask_owners by their addresses. */
+static int
+page_mask_owner_order(
+	const void *first,
+	const void *second)
+{
+	uintptr_t one;
+	uintptr_t other;
+
+	one = (uintptr_t)*(const struct dom_node *const *)first;
+	other = (uintptr_t)*(const struct dom_node *const *)second;
+
+	/* The lower address first. */
+	if (one < other)
+		return -1;
+	if (one > other)
+		return 1;
+	return 0;
 }
 
 /* Adds what the layout just built took from the previous tree to the page's counts. */

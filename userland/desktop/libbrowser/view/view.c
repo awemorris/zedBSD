@@ -8119,6 +8119,7 @@ view_keep(
 	 * requests bring is held until then.  The fingers that are down are no longer its.
 	 */
 	page_frames_suspend(page);
+	page_pdf_suspend(page);
 	page_pointer_put_away(page);
 	page->put_away = 1;
 
@@ -8203,6 +8204,7 @@ view_restore(
 		free(copy);
 		return ENOENT;
 	}
+	page_pdf_resume(kept.page);
 
 	/* The atlas's glyphs are the page shown's; that page is kept in its turn. */
 	if (view->gpu_open)

@@ -95,6 +95,7 @@ static int reuse_sealed_local(const struct layout_box *box);
 static int reuse_sealed_below(const struct layout_box *box, int depth, int placed_later, int *escape, int *oof);
 static int reuse_whole(const struct layout_box *box);
 static void reuse_auto_take(struct layout_tree *tree, struct layout_tree *previous);
+static void reuse_mask_take(struct layout_tree *tree, struct layout_tree *previous);
 static size_t reuse_slot(const struct reuse_entry *table, size_t capacity, const struct dom_node *node);
 static struct reuse_entry *reuse_find(const struct layout_reuse *reuse, const struct dom_node *node);
 static unsigned reuse_inputs(const struct layout_tree *tree, const struct layout_box *box, int own_context, int recording);
@@ -182,6 +183,7 @@ layout_reuse_adopt(
 	if (tree->reuse_boxes == 0)
 		return 0;
 	reuse_auto_take(tree, previous);
+	reuse_mask_take(tree, previous);
 	tree->reuse_base = previous->reuse_age == 0 ? wb_arena_bytes(&previous->arena) : previous->reuse_base;
 	wb_arena_adopt(&tree->arena, &previous->arena);
 	tree->reuse_age = previous->reuse_age + 1U;
@@ -227,6 +229,44 @@ reuse_auto_take(
 	/* The entries of the previous tree are the new one's, or of boxes that are in no tree. */
 	previous->auto_first = NULL;
 	previous->auto_last = NULL;
+}
+
+/*
+ * Moves the boxes listed for their masks that came with the boxes taken from the previous tree into the list of the new
+ * one, as reuse_auto_take moves those of content-visibility auto.
+ */
+static void
+reuse_mask_take(
+	struct layout_tree *tree,
+	struct layout_tree *previous)
+{
+	const struct layout_box *above;
+	struct layout_mask_box *listed;
+	struct layout_mask_box *next;
+
+	/* Each box the previous tree listed. */
+	for (listed = previous->mask_first; listed != NULL; listed = next) {
+		next = listed->next;
+
+		/* Looks for a box of this tree above it. */
+		above = listed->box->parent;
+		while (above != NULL && above->born != tree->serial)
+			above = above->parent;
+		if (above == NULL)
+			continue;
+
+		/* Lists it after the ones the tree has. */
+		listed->next = NULL;
+		if (tree->mask_last != NULL)
+			tree->mask_last->next = listed;
+		else
+			tree->mask_first = listed;
+		tree->mask_last = listed;
+	}
+
+	/* The entries of the previous tree are the new one's, or of boxes that are in no tree. */
+	previous->mask_first = NULL;
+	previous->mask_last = NULL;
 }
 
 /*

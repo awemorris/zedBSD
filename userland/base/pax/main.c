@@ -1794,6 +1794,9 @@ interactive_name(
 	line = NULL;
 	capacity = 0;
 	length = getline(&line, &capacity, terminal);
+
+	/* An end typed after some text ends this answer only. */
+	clearerr(terminal);
 	if (length < 0) {
 		fprintf(stderr, "%s: end of input on /dev/tty\n", program_name);
 		free(line);

@@ -28,6 +28,13 @@
  * go through the fake page tables as a processor's do: a store faults on an
  * entry it may not write through, and sets the entry's dirty bit.
  *
+ * The shared-split cases map a shared object whole in one address space and
+ * cut the mapping of the same object in another, with a protection change, an
+ * unmap or a fixed mapping over a part: every page left must still be the one
+ * the whole mapping shows at the same address.
+ *
+ * The shared-sync case runs msync() over anonymous, file and private memory.
+ *
  * Each case runs in its own process, named by the argument, because a case
  * that fails may stop the kernel code under it.  A case that passes prints
  * "<name>: PASS".
@@ -58,6 +65,7 @@
 #include <kern/waitq.h>
 #include <kern/kcrt.h>
 #include <uapi/errno.h>
+#include <uapi/mman.h>
 
 int printf(const char *, ...);
 int strcmp(const char *, const char *);
@@ -96,6 +104,10 @@ void exit(int);
 #define PTE_COUNT	1024
 #endif
 #define LOG_COUNT	128
+
+/* How many pages of each shared object a case may fault, and map at once. */
+#define OBJECT_PAGES	10
+#define SHARED_PAGES	((size_t)8)
 
 /* The kinds of HAL calls the log records. */
 enum hal_call {
@@ -176,6 +188,9 @@ static int swap_absent;
 /* How many times the file was read. */
 static unsigned file_reads;
 
+/* Whether the file has no object, so that a private mapping reads its pages one by one. */
+static int file_uncached;
+
 /* The fake file, its object and the one cached page it has. */
 static struct file fake_file;
 static struct vm_object file_object;
@@ -183,6 +198,23 @@ static struct vm_object_page file_page;
 
 /* How many shared anonymous objects and object pages a case made. */
 static struct vm_object anonymous_object;
+
+/*
+ * The pages of the anonymous object (0) and of the file's (1) by their place
+ * in the object, each made by the first fault that asks for it.  The file's
+ * first page is file_page instead, which the cases fill by hand.
+ */
+static struct vm_object_page *object_pages[2][OBJECT_PAGES];
+
+/* Where a mapping of SHARED_PAGES pages is cut: its first page, one near each end, and its last. */
+static const size_t shared_cuts[] = { 0, 2, 5, 7 };
+
+/* How many times the file's object was synced, with what, and the error that reports. */
+static unsigned object_syncs;
+static off_t object_sync_offset;
+static size_t object_sync_size;
+static int object_sync_flags;
+static int object_sync_error;
 
 static struct fake_pte *pte_find(hal_space_t space, uintptr_t address);
 static struct fake_pte *pte_add(hal_space_t space, uintptr_t address);
@@ -198,6 +230,18 @@ static void mark_cow(struct vmspace *vm, uintptr_t address);
 static uint32_t pte_prot(struct vmspace *vm, uintptr_t address);
 static struct vm_page *shared_page(struct vmspace *vm, uintptr_t address, struct vm_object_page *object_page, uint32_t pte_rights, unsigned flags);
 static struct vm_object_page *object_page_new(void);
+static struct vm_object_page *object_page_at(struct vm_object *object, off_t offset);
+static void shared_expect(struct vmspace *vm, size_t hole, off_t first_offset);
+static struct vmspace *shared_pair(struct vmspace **whole);
+static void run_shared_split_protect(void);
+static void run_shared_split_key(void);
+static uintptr_t shared_key(struct vmspace *vm, size_t index);
+static void run_shared_split_unmap(void);
+static void run_shared_split_fixed(void);
+static void run_shared_split_file(void);
+static void run_file_split_uncached(void);
+static void run_shared_merge_offset(void);
+static void run_shared_sync(void);
 static void log_expect(unsigned index, enum hal_call call, hal_space_t space, uintptr_t address, size_t size, uint32_t prot);
 static void log_start(void);
 static void run_protection_without_store(void);
@@ -273,6 +317,14 @@ static const struct test_case cases[] = {
 	{ "file-tail-read-only", run_tail_read_only },
 	{ "unmap-wired", run_unmap_wired },
 	{ "fixed-over-wired", run_fixed_over_wired },
+	{ "shared-split-protect", run_shared_split_protect },
+	{ "shared-split-key", run_shared_split_key },
+	{ "shared-split-unmap", run_shared_split_unmap },
+	{ "shared-split-fixed", run_shared_split_fixed },
+	{ "shared-split-file", run_shared_split_file },
+	{ "file-split-uncached", run_file_split_uncached },
+	{ "shared-merge-offset", run_shared_merge_offset },
+	{ "shared-sync", run_shared_sync },
 };
 
 #ifndef VMSPACE_TEST_OWN_STUBS
@@ -985,7 +1037,7 @@ swap_read_page(
 }
 #endif
 
-/* The fake file holds one byte value throughout. */
+/* The fake file holds one byte value throughout, or the number of each page in it when it has no object. */
 ssize_t
 file_pread(
 	struct file *file,
@@ -994,6 +1046,13 @@ file_pread(
 	off_t offset)
 {
 	CHECK(file == &fake_file);
+	if (file_uncached) {
+		CHECK(offset >= 0 && offset % (off_t)PAGE_SIZE == 0 && length <= PAGE_SIZE);
+		kern_memset(buffer, (int)(offset / (off_t)PAGE_SIZE), length);
+		file_reads++;
+		return (ssize_t)length;
+	}
+
 	CHECK(offset == 0 && length == TAIL_BYTES);
 	kern_memset(buffer, FILE_BYTE, length);
 	file_reads++;
@@ -1017,7 +1076,18 @@ file_close(
 	return 0;
 }
 
-/* The object cache holds one page for the file and none for anything else. */
+#ifndef VMSPACE_TEST_OWN_STUBS
+/* The fake file is never open for writing. */
+int
+file_access_writable(
+	int flags)
+{
+	(void)flags;
+	return 0;
+}
+#endif
+
+/* The object cache holds the pages object_page_at() makes. */
 
 int
 vm_object_get_shared(
@@ -1025,6 +1095,8 @@ vm_object_get_shared(
 	struct vm_object **result)
 {
 	CHECK(file == &fake_file);
+	if (file_uncached)
+		return ENODEV;
 	*result = &file_object;
 	return 0;
 }
@@ -1060,11 +1132,46 @@ vm_object_fault(
 	int store,
 	struct vm_object_page **result)
 {
+	struct vm_object_page *page;
+
 	(void)store;
-	CHECK(object == &file_object && offset == 0);
-	file_page.hold_count++;
-	*result = &file_page;
+	page = object_page_at(object, offset);
+	page->hold_count++;
+	*result = page;
 	return 0;
+}
+
+/*
+ * An invalidating sync drops the pages of the range, whatever the object is:
+ * what an anonymous object held is gone, and what the file's held is on disk.
+ */
+int
+vm_object_sync_range(
+	struct vm_object *object,
+	off_t offset,
+	size_t size,
+	int flags)
+{
+	struct vm_object_page *page;
+	size_t done;
+
+	/* Empties the pages of an anonymous object. */
+	if (object == &anonymous_object) {
+		for (done = 0; done < size && (flags & MS_INVALIDATE) != 0; done += PAGE_SIZE) {
+			page = object_page_at(object, offset + (off_t)done);
+			kern_memset(hal_pmem_to_kernel(page->pmem.paddr), 0, PAGE_SIZE);
+		}
+
+		return 0;
+	}
+
+	/* Notes the sync of the file's object. */
+	CHECK(object == &file_object);
+	object_syncs++;
+	object_sync_offset = offset;
+	object_sync_size = size;
+	object_sync_flags = flags;
+	return object_sync_error;
 }
 
 int
@@ -2409,6 +2516,423 @@ run_fixed_over_wired(
 	pte = pte_find(vm->space, BASE);
 	CHECK(pte == NULL);
 	CHECK(vm->lock_table.count == 0);
+}
+
+/*
+ * A protection change over one page of a shared anonymous mapping leaves
+ * every page of it the one the other address space sees, in a child forked
+ * from the cut mapping as well, and so does putting the protection back.
+ */
+static void
+run_shared_split_protect(
+	void)
+{
+	struct vmspace *vm;
+	struct vmspace *whole;
+	struct vmspace *child;
+	struct vm_region *region;
+	unsigned char value;
+	size_t index;
+	size_t cut;
+	int error;
+
+	for (index = 0; index < sizeof(shared_cuts) / sizeof(shared_cuts[0]); index++) {
+		/* Cuts the mapping before anything in it was touched. */
+		cut = shared_cuts[index];
+		vm = shared_pair(&whole);
+		error = vmspace_protect(vm, BASE + cut * PAGE_SIZE, PAGE_SIZE, HAL_SPACE_READ);
+		CHECK(error == 0);
+		region = region_of(vm, BASE + cut * PAGE_SIZE);
+		CHECK(region->size == PAGE_SIZE);
+
+		/* A child of the cut mapping and the mapping itself see the object's pages. */
+		child = tail_fork(vm);
+		shared_expect(child, SHARED_PAGES, 0);
+		shared_expect(vm, SHARED_PAGES, 0);
+
+		/* A store after the cut reaches the other address space. */
+		if (cut + 1U < SHARED_PAGES) {
+			user_store(vm, BASE + (SHARED_PAGES - 1U) * PAGE_SIZE, 0x77);
+			value = user_load(whole, BASE + (SHARED_PAGES - 1U) * PAGE_SIZE);
+			CHECK(value == 0x77);
+			user_store(whole, BASE + (SHARED_PAGES - 1U) * PAGE_SIZE, (unsigned char)SHARED_PAGES);
+		}
+
+		/* The old protection makes the mapping one region again. */
+		error = vmspace_protect(vm, BASE + cut * PAGE_SIZE, PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_WRITE);
+		CHECK(error == 0);
+		region = region_of(vm, BASE);
+		CHECK(region->start == BASE);
+		CHECK(region->size == SHARED_PAGES * PAGE_SIZE);
+		shared_expect(vm, SHARED_PAGES, 0);
+		child = tail_fork(vm);
+		shared_expect(child, SHARED_PAGES, 0);
+	}
+}
+
+/*
+ * A cut leaves each address of a shared anonymous mapping the name it had for
+ * the locks processes share: the one the mapping had before and the one the
+ * whole mapping of another process has, and no other address's.  Joining the
+ * parts again keeps the names too.
+ */
+static void
+run_shared_split_key(
+	void)
+{
+	struct vmspace *vm;
+	struct vmspace *whole;
+	struct vm_region *region;
+	uintptr_t before[SHARED_PAGES];
+	uintptr_t key;
+	size_t index;
+	size_t page;
+	size_t other;
+	size_t cut;
+	int error;
+
+	for (index = 0; index < sizeof(shared_cuts) / sizeof(shared_cuts[0]); index++) {
+		/* Notes the names before the cut. */
+		cut = shared_cuts[index];
+		vm = shared_pair(&whole);
+		for (page = 0; page < SHARED_PAGES; page++)
+			before[page] = shared_key(vm, page);
+
+		/* Cuts one page out and compares every name. */
+		error = vmspace_protect(vm, BASE + cut * PAGE_SIZE, PAGE_SIZE, HAL_SPACE_READ);
+		CHECK(error == 0);
+		for (page = 0; page < SHARED_PAGES; page++) {
+			key = shared_key(vm, page);
+			printf("cut %u page %u: %lx, was %lx\n", (unsigned)cut, (unsigned)page, (unsigned long)key, (unsigned long)before[page]);
+			fflush(NULL);
+			CHECK(key == before[page]);
+			CHECK(key == shared_key(whole, page));
+			for (other = 0; other < page; other++)
+				CHECK(key != shared_key(vm, other));
+		}
+
+		/* Joins the parts and compares again. */
+		error = vmspace_protect(vm, BASE + cut * PAGE_SIZE, PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_WRITE);
+		CHECK(error == 0);
+		region = region_of(vm, BASE);
+		CHECK(region->size == SHARED_PAGES * PAGE_SIZE);
+		CHECK(region->file_offset == 0);
+		for (page = 0; page < SHARED_PAGES; page++)
+			CHECK(shared_key(vm, page) == before[page]);
+	}
+}
+
+/* Reports the place in the anonymous object that names a page of the mapping at BASE. */
+static uintptr_t
+shared_key(
+	struct vmspace *vm,
+	size_t index)
+{
+	struct vm_object *object;
+	uintptr_t offset;
+	int error;
+
+	error = vmspace_shared_mapping_key(vm, BASE + index * PAGE_SIZE, sizeof(int), &object, &offset);
+	CHECK(error == 0);
+	CHECK(object == &anonymous_object);
+	return offset;
+}
+
+/* An unmap of one page of a shared anonymous mapping leaves the others as they were. */
+static void
+run_shared_split_unmap(
+	void)
+{
+	struct vmspace *vm;
+	struct vmspace *whole;
+	size_t index;
+	int error;
+
+	for (index = 0; index < sizeof(shared_cuts) / sizeof(shared_cuts[0]); index++) {
+		vm = shared_pair(&whole);
+		error = vmspace_unmap(vm, BASE + shared_cuts[index] * PAGE_SIZE, PAGE_SIZE);
+		CHECK(error == 0);
+		shared_expect(vm, shared_cuts[index], 0);
+	}
+}
+
+/* A fixed mapping over one page of a shared anonymous mapping leaves the others as they were. */
+static void
+run_shared_split_fixed(
+	void)
+{
+	struct vmspace *vm;
+	struct vmspace *whole;
+	unsigned char value;
+	size_t index;
+
+	for (index = 0; index < sizeof(shared_cuts) / sizeof(shared_cuts[0]); index++) {
+		vm = shared_pair(&whole);
+		(void)map_private(vm, BASE + shared_cuts[index] * PAGE_SIZE, 1, HAL_SPACE_READ | HAL_SPACE_WRITE);
+		shared_expect(vm, shared_cuts[index], 0);
+		value = user_load(vm, BASE + shared_cuts[index] * PAGE_SIZE);
+		CHECK(value == 0);
+	}
+}
+
+/* A shared file mapping that starts inside the file keeps its offsets over a cut as well. */
+static void
+run_shared_split_file(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_region *region;
+	struct vm_object_page *page;
+	unsigned char *frame;
+	size_t index;
+	int error;
+
+	/* Gives each page the file has behind the mapping its byte. */
+	for (index = 0; index < SHARED_PAGES; index++) {
+		page = object_page_at(&file_object, (off_t)((index + 1U) * PAGE_SIZE));
+		frame = hal_pmem_to_kernel(page->pmem.paddr);
+		frame[0] = (unsigned char)(index + 1U);
+	}
+
+	/* Cuts a new mapping at each place in turn. */
+	for (index = 0; index < sizeof(shared_cuts) / sizeof(shared_cuts[0]); index++) {
+		vm = space_new();
+		error = vmspace_map_file_shared(vm, BASE, SHARED_PAGES * PAGE_SIZE, HAL_SPACE_READ, &fake_file,
+		    (off_t)PAGE_SIZE, SHARED_PAGES * PAGE_SIZE, &region);
+		CHECK(error == 0);
+		error = vmspace_unmap(vm, BASE + shared_cuts[index] * PAGE_SIZE, PAGE_SIZE);
+		CHECK(error == 0);
+		shared_expect(vm, shared_cuts[index], (off_t)PAGE_SIZE);
+	}
+}
+
+/*
+ * A private mapping of a file with no object, which reads each page from the
+ * file by itself, keeps the place and the end of its data over a cut.  It
+ * starts inside the file, and its data ends inside its last page.
+ */
+static void
+run_file_split_uncached(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_region *region;
+	unsigned char value;
+	size_t data_size;
+	size_t index;
+	size_t page;
+	size_t cut;
+	int error;
+
+	file_uncached = 1;
+	data_size = (SHARED_PAGES - 1U) * PAGE_SIZE + TAIL_BYTES;
+	for (index = 0; index < sizeof(shared_cuts) / sizeof(shared_cuts[0]); index++) {
+		/* Cuts a new mapping before anything in it was touched. */
+		cut = shared_cuts[index];
+		vm = space_new();
+		error = vmspace_map_file(vm, BASE, SHARED_PAGES * PAGE_SIZE, HAL_SPACE_READ, &fake_file,
+		    (off_t)PAGE_SIZE, BASE, data_size, &region);
+		CHECK(error == 0);
+		CHECK(region->object == NULL);
+		error = vmspace_unmap(vm, BASE + cut * PAGE_SIZE, PAGE_SIZE);
+		CHECK(error == 0);
+
+		/* The part after the cut starts at its own place in the file. */
+		if (cut + 1U < SHARED_PAGES) {
+			region = region_of(vm, BASE + (cut + 1U) * PAGE_SIZE);
+			CHECK(region->start == BASE + (cut + 1U) * PAGE_SIZE);
+			CHECK(region->file_offset == (off_t)((cut + 2U) * PAGE_SIZE));
+		}
+
+		/* Each page left holds the file's page of its place. */
+		for (page = 0; page < SHARED_PAGES; page++) {
+			if (page == cut)
+				continue;
+			value = user_load(vm, BASE + page * PAGE_SIZE);
+			printf("page %u reads %u\n", (unsigned)page, (unsigned)value);
+			fflush(NULL);
+			CHECK(value == page + 1U);
+		}
+
+		/* The data still ends inside the last page, with zeroes after it. */
+		if (cut + 1U < SHARED_PAGES) {
+			value = user_load(vm, BASE + data_size - 1U);
+			CHECK(value == SHARED_PAGES);
+			value = user_load(vm, BASE + data_size);
+			CHECK(value == 0);
+		}
+	}
+}
+
+/*
+ * Two neighbours that map places of one object that do not follow each other
+ * stay two regions.  No call makes such a pair, so the case moves the second
+ * one's place by hand.
+ */
+static void
+run_shared_merge_offset(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_region *region;
+	unsigned char value;
+	int error;
+
+	/* Cuts two pages apart, and lets the second be the object's third. */
+	vm = space_new();
+	(void)map_shared(vm, BASE, 2, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	error = vmspace_protect(vm, BASE + PAGE_SIZE, PAGE_SIZE, HAL_SPACE_READ);
+	CHECK(error == 0);
+	region = region_of(vm, BASE + PAGE_SIZE);
+	CHECK(region->start == BASE + PAGE_SIZE);
+	region->file_offset = (off_t)(2 * PAGE_SIZE);
+	*(unsigned char *)hal_pmem_to_kernel(object_page_at(&anonymous_object, (off_t)(2 * PAGE_SIZE))->pmem.paddr) = 0x33;
+
+	/* The same protection does not join them. */
+	error = vmspace_protect(vm, BASE + PAGE_SIZE, PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	CHECK(error == 0);
+	region = region_of(vm, BASE);
+	CHECK(region->size == PAGE_SIZE);
+	value = user_load(vm, BASE + PAGE_SIZE);
+	CHECK(value == 0x33);
+}
+
+/*
+ * An msync() over shared anonymous, shared file and private memory syncs the
+ * file's part alone: the others have nothing but memory to hold their bytes,
+ * and keep them.
+ */
+static void
+run_shared_sync(
+	void)
+{
+	static const int flags[] = { MS_SYNC, MS_ASYNC, MS_SYNC | MS_INVALIDATE, MS_ASYNC | MS_INVALIDATE };
+	struct vmspace *vm;
+	struct vm_region *region;
+	unsigned char value;
+	size_t index;
+	int error;
+
+	/* Maps two anonymous pages, two of the file's from its second on, and a private one. */
+	vm = space_new();
+	(void)map_shared(vm, BASE, 2, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	error = vmspace_map_file_shared(vm, BASE + 2 * PAGE_SIZE, 2 * PAGE_SIZE, HAL_SPACE_READ, &fake_file,
+	    (off_t)PAGE_SIZE, 2 * PAGE_SIZE, &region);
+	CHECK(error == 0);
+	(void)map_private(vm, BASE + 4 * PAGE_SIZE, 1, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	user_store(vm, BASE, 0x11);
+	user_store(vm, BASE + PAGE_SIZE, 0x22);
+	user_store(vm, BASE + 4 * PAGE_SIZE, 0x33);
+
+	/* Every form of the call reaches the file alone and keeps the memory. */
+	for (index = 0; index < sizeof(flags) / sizeof(flags[0]); index++) {
+		object_syncs = 0;
+		error = vmspace_sync(vm, BASE, 5 * PAGE_SIZE, flags[index]);
+		CHECK(error == 0);
+		CHECK(object_syncs == 1);
+		CHECK(object_sync_offset == (off_t)PAGE_SIZE);
+		CHECK(object_sync_size == 2 * PAGE_SIZE);
+		CHECK(object_sync_flags == flags[index]);
+		value = user_load(vm, BASE);
+		printf("flags %x: page 0 reads %x\n", (unsigned)flags[index], (unsigned)value);
+		fflush(NULL);
+		CHECK(value == 0x11);
+		value = user_load(vm, BASE + PAGE_SIZE);
+		CHECK(value == 0x22);
+		value = user_load(vm, BASE + 4 * PAGE_SIZE);
+		CHECK(value == 0x33);
+	}
+
+	/* The file's failure and a hole after the memory are still reported. */
+	object_sync_error = EIO;
+	error = vmspace_sync(vm, BASE, 5 * PAGE_SIZE, MS_SYNC);
+	CHECK(error == EIO);
+	object_sync_error = 0;
+	error = vmspace_sync(vm, BASE, 6 * PAGE_SIZE, MS_SYNC);
+	CHECK(error == ENOMEM);
+}
+
+/*
+ * Maps SHARED_PAGES shared anonymous pages at BASE in two address spaces and
+ * stores the number of each page, from 1, through the second one, reported in
+ * whole.  Returns the first, which has touched none of them.
+ */
+static struct vmspace *
+shared_pair(
+	struct vmspace **whole)
+{
+	struct vmspace *vm;
+	size_t index;
+
+	vm = space_new();
+	(void)map_shared(vm, BASE, SHARED_PAGES, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	*whole = tail_fork(vm);
+	for (index = 0; index < SHARED_PAGES; index++)
+		user_store(*whole, BASE + index * PAGE_SIZE, (unsigned char)(index + 1U));
+
+	return vm;
+}
+
+/*
+ * Checks that each of the SHARED_PAGES pages at BASE but the one numbered
+ * hole reads as the object's page of its place, and is named by that place to
+ * the locks processes share.  The first page's place is first_offset.
+ */
+static void
+shared_expect(
+	struct vmspace *vm,
+	size_t hole,
+	off_t first_offset)
+{
+	struct vm_object *object;
+	uintptr_t offset;
+	unsigned char value;
+	size_t index;
+	int error;
+
+	for (index = 0; index < SHARED_PAGES; index++) {
+		if (index == hole)
+			continue;
+		value = user_load(vm, BASE + index * PAGE_SIZE);
+		printf("page %u reads %u\n", (unsigned)index, (unsigned)value);
+		fflush(NULL);
+		CHECK(value == index + 1U);
+		error = vmspace_shared_mapping_key(vm, BASE + index * PAGE_SIZE, sizeof(int), &object, &offset);
+		CHECK(error == 0);
+		CHECK(offset == (uintptr_t)first_offset + index * PAGE_SIZE);
+	}
+}
+
+/* Finds a page of a shared object, making it the first time it is asked for. */
+static struct vm_object_page *
+object_page_at(
+	struct vm_object *object,
+	off_t offset)
+{
+	struct vm_object_page **slot;
+	unsigned which;
+
+	/* The file's first page is the one the cases fill by hand. */
+	CHECK(object == &file_object || object == &anonymous_object);
+	if (object == &file_object && offset == 0)
+		return &file_page;
+
+	/* Names the page's place among the object's. */
+	CHECK(offset >= 0 && offset % (off_t)PAGE_SIZE == 0);
+	CHECK(offset / (off_t)PAGE_SIZE < OBJECT_PAGES);
+	which = 0;
+	if (object == &file_object)
+		which = 1;
+	slot = &object_pages[which][offset / (off_t)PAGE_SIZE];
+
+	/* Makes the page on its first use. */
+	if (*slot == NULL) {
+		*slot = object_page_new();
+		(*slot)->owner = object;
+		(*slot)->offset = offset;
+	}
+
+	return *slot;
 }
 
 /* Finds the region of an address. */

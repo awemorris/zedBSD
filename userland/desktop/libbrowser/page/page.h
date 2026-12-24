@@ -720,6 +720,8 @@ struct page {
 	struct vm_cell *realm_cell;
 	/* Every window of the page's documents and of its frames' that is not freed yet (bind_host.windows). */
 	struct bind_window *windows;
+	/* The viewers of the page's PDF documents and of its frames' (pdf/pdf-view.h). */
+	struct page_pdf *pdfs;
 	/* Borrowed while page_load_html owns the live parser; NULL afterward. */
 	struct html_parser *parser;
 	/* The parser is reading text now (a feed or its end is under way), not waiting between feeds for what it is to read next. */
@@ -1339,6 +1341,16 @@ int page_create_in(struct page **page, const void *stack_base, struct page_heap 
 struct page *page_of_document(struct page *page, const struct dom_document *document);
 void page_destroy(struct page *page);
 int page_load_html(struct page *page, const unsigned char *bytes, size_t length);
+/*
+ * Loads the viewer of a PDF into the page (created and empty) for a URL.  body is taken over when the reader takes it;
+ * the caller releases what is left of it.  Returns 0, ENOMEM or EINVAL.
+ */
+int page_load_pdf(struct page *page, struct wb_buffer *body, const char *location);
+/* Takes what the readers of the page's PDF documents answered. */
+void page_pdf_process(struct page *page);
+/* Ends the helpers of a page put away, and lets its documents be read again as it is shown again. */
+void page_pdf_suspend(struct page *page);
+void page_pdf_resume(struct page *page);
 int page_load_file(struct page *page, const char *path);
 int page_load_location(struct page *page, const char *location);
 int page_dump_dom(const struct page *page, struct wb_buffer *out);
@@ -1351,7 +1363,7 @@ int page_lend_layout(struct page *page, struct layout_tree *tree, struct css_eng
     layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, struct layout_tree *previous, int cached, uint64_t *serial,
     int *took);
 int page_lend_child_restyle(struct page *page, struct css_engine *engine, struct dom_document *document);
-void page_svg_references_mark(struct dom_document *document, uint32_t *seen);
+void page_svg_references_mark(struct dom_document *document, uint32_t *seen, const struct layout_tree *tree);
 int page_lend_paint(struct page *page, struct paint_list *list, const struct layout_tree *tree);
 int page_update_styles(struct page *page);
 uint32_t page_generation(const struct page *page);
@@ -2083,6 +2095,26 @@ int page_svg_render(const struct dom_element *svg, struct img_bitmap *bitmap, in
 /* The alpha of the part of a foreignObject's box its svg's picture shows, with the shapes painted over the box below it (page/svg.c). */
 int page_svg_cover(const struct dom_element *svg, const struct dom_element *foreign, struct img_bitmap *bitmap, int svg_width, int svg_height,
     const struct vec_matrix *map, float box_width, float box_height, int width, int height, const struct page_svg_paint *paint);
+
+/*
+ * Where a <mask> element's drawing goes: the area it covers (x, y, width, height, from the border box's top left, in
+ * layout pixels), the border box's size, the zoom (the mask's user units are CSS pixels), the element the box is of, and
+ * how the coverage is read (0: as the mask's mask-type says).
+ */
+struct page_svg_mask_place {
+	float x;
+	float y;
+	float width;
+	float height;
+	float box_width;
+	float box_height;
+	float zoom;
+	const struct dom_element *owner;
+	int mode;
+};
+/* Draws the coverage of a <mask> element for a box: white, its alpha how much of the box shows (page/svg.c).  has_text is set when a <text> was drawn, with the fonts. */
+int page_svg_mask(const struct dom_element *mask, struct img_bitmap *bitmap, const struct page_svg_mask_place *place, int width, int height,
+    const struct page_svg_paint *paint, int *has_text);
 
 /* The most shapes, points and nested clips a recorded picture holds (more: it is not recorded). */
 #define PAGE_SVG_SHAPES_MAX	256
