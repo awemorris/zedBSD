@@ -4019,6 +4019,9 @@ journal_write(
 	error = io_context_child(&child, owner->context, IO_CONTEXT_ORDERED);
 	if (error != 0)
 		return error;
+
+	/* A record of the log or a copy of a snapshot is no file's content, whoever's write made it. */
+	child.content_owner = 0;
 	io_stats_record(IO_UFS_WRITE, (uint64_t)count * UFS_SECTOR_SIZE);
 
 	/* Writes the sectors through that context. */

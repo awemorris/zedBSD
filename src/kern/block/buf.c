@@ -5642,6 +5642,10 @@ line_failed(
 
 	/* The content goes once all the metadata is on the disk. */
 	if (!metadata_left) {
+		/* A line with no metadata left to write has no failures of metadata to go on counting. */
+		if (buffer->b_metadata == 0)
+			buffer->b_failures[0] = 0;
+
 		content = line_content(buffer) & failed;
 		bad = 0;
 		if (content != 0)

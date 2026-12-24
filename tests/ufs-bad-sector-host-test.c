@@ -66,6 +66,7 @@
  *   meanwhile         other operations on a line while it is written apart
  *   count-apart       two partitions' failures in one line are counted apart
  *   count-journaled   content and journaled metadata of one line are counted apart
+ *   count-reset       metadata written again starts its count over
  *   tail-bad          a bad sector under a small file's bytes is that file's loss
  *   through-bad       the same on a volume that writes through, without a journal
  *   through-slow      a barrier cut short by slow bad content fails its change
@@ -74,11 +75,14 @@
  *   lost-other        a loss is not told to a later file given the same number
  *   every-write       a new and an overwritten block each name their file
  *   tail-clear        a block a truncation writes through the cache names its file
+ *   tail-log          a bad record of the tail journal is no file's loss
+ *   snapshot-record   a bad record of a snapshot is no file's loss
  *
  * Build and run it with tests/ufs-bad-sector-host-test.sh.  The last line of
  * a scenario that passes is "NAME: PASS".
  */
 
+#include <uapi/snapshot.h>
 #include "volume-host-harness.inc"
 
 /* The first block of the lines most scenarios write. */
@@ -126,6 +130,7 @@ static void scenario_line_runs(void);
 static void scenario_meanwhile(void);
 static void scenario_count_apart(void);
 static void scenario_count_journaled(void);
+static void scenario_count_reset(void);
 static void scenario_tail_bad(void);
 static void scenario_through_bad(void);
 static void scenario_through_slow(void);
@@ -134,6 +139,9 @@ static void scenario_edge_home_aligned(void);
 static void scenario_lost_other(void);
 static void scenario_every_write(void);
 static void scenario_tail_clear(void);
+static void scenario_tail_log(void);
+static void scenario_snapshot_record(void);
+static uint64_t find_magic(const char *magic);
 static uint64_t block_sector(struct inode *inode, unsigned bytes);
 static void lose_content(void);
 static void edge_home(void);
@@ -214,6 +222,7 @@ static const struct scenario scenarios[] = {
 	{ "meanwhile", scenario_meanwhile },
 	{ "count-apart", scenario_count_apart },
 	{ "count-journaled", scenario_count_journaled },
+	{ "count-reset", scenario_count_reset },
 	{ "tail-bad", scenario_tail_bad },
 	{ "through-bad", scenario_through_bad },
 	{ "through-slow", scenario_through_slow },
@@ -221,7 +230,9 @@ static const struct scenario scenarios[] = {
 	{ "edge-home-aligned", scenario_edge_home_aligned },
 	{ "lost-other", scenario_lost_other },
 	{ "every-write", scenario_every_write },
-	{ "tail-clear", scenario_tail_clear }
+	{ "tail-clear", scenario_tail_clear },
+	{ "tail-log", scenario_tail_log },
+	{ "snapshot-record", scenario_snapshot_record }
 };
 
 /*
@@ -1630,6 +1641,35 @@ scenario_count_journaled(void)
 	CHECK(learnt.lost[0].block == 800);
 }
 
+/*
+ * Metadata that failed twice is written, then the content of its line fails,
+ * and the metadata written again fails once: the two failures before the write
+ * no longer count.
+ */
+static void
+scenario_count_reset(void)
+{
+	unsigned n;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	put_block(801, 0, 11);
+	bad(801, 1);
+	for (n = 0; n < 2; n++)
+		CHECK(one_sync() == EIO && learnt.used_up == 0);
+
+	/* The metadata goes to the disk while content beside it fails. */
+	bad(801, 0);
+	put_block(800, 5, 12);
+	bad(800, 1);
+	CHECK(one_sync() == 0 && learnt.content_error == EIO && learnt.used_up == 0);
+	CHECK(image_byte(801) == 11);
+
+	/* A new failure of the metadata is its first. */
+	bad(801, 1);
+	put_block(801, 0, 13);
+	CHECK(one_sync() == EIO && learnt.used_up == 0);
+}
+
 /* Mounts the volume on /vol. */
 static void
 volume_mount(
@@ -2099,4 +2139,78 @@ scenario_tail_clear(void)
 	ANSWER(fsync_inode(d), 0);
 	inode_release(c);
 	inode_release(d);
+}
+
+/* The first sector of the image that begins with a record's magic. */
+static uint64_t
+find_magic(
+	const char *magic)
+{
+	uint64_t sector;
+
+	for (sector = 0; sector < image_bytes / TEST_SECTOR; sector++) {
+		if (kern_memcmp(image + sector * TEST_SECTOR, magic, 4) == 0)
+			return sector;
+	}
+	CHECK(!"the magic is on the disk");
+	return 0;
+}
+
+/*
+ * A bad sector of the tail journal's records stops the volume.  The records
+ * are no file's content, though a file's write made them: no later sync gives
+ * them up as the file's.
+ */
+static void
+scenario_tail_log(void)
+{
+	struct inode *a;
+	uint64_t journal;
+	unsigned n;
+
+	journal = find_magic("ZUJ2");
+	volume_mount(0);
+	a = small_file("a", 3000, 1);
+	ANSWER(mount_sync_all(), 0);
+	bad(journal + 3, 1);
+	ANSWER(small_write(a, 3000, 2), EIO);
+
+	/* The stop is told once, and nothing is left to give up. */
+	pass_time(5000);
+	ANSWER(mount_sync_all(), EIO);
+	for (n = 0; n < 5; n++) {
+		pass_time(5000);
+		ANSWER(mount_sync_all(), 0);
+	}
+	inode_release(a);
+}
+
+/*
+ * A bad sector of a snapshot's records is the volume's, not the file's whose
+ * write was being copied: every sync fails while it cannot be written.
+ */
+static void
+scenario_snapshot_record(void)
+{
+	struct snapshot_control request;
+	struct inode *a;
+	uint64_t record;
+	unsigned n;
+
+	record = find_magic("ZSL1");
+	volume_mount(0);
+	a = small_file("a", 3000, 1);
+	ANSWER(mount_sync_all(), 0);
+	kern_memset(&request, 0, sizeof(request));
+	request.size = sizeof(request);
+	request.version = KERN_SNAPSHOT_VERSION;
+	request.command = KERN_SNAPSHOT_CREATE;
+	ANSWER(volume->m_type->snapshotctl(volume, &request), 0);
+	bad(record + 3, 1);
+	ANSWER(small_write(a, 3000, 2), EIO);
+	for (n = 0; n < 6; n++) {
+		pass_time(5000);
+		ANSWER(mount_sync_all(), EIO);
+	}
+	inode_release(a);
 }
