@@ -18,6 +18,8 @@
 
 #include <browser/browser.h>
 
+#include "userland/desktop/portable.h"
+
 #include <stdio.h>
 #include <string.h>
 
@@ -57,5 +59,5 @@ main(
 	}
 
 	/* The script, run in a realm of its own. */
-	return browser_script_tool(BROWSER_SCRIPT_RUN, path, 0, __builtin_frame_address(0));
+	return browser_script_tool(BROWSER_SCRIPT_RUN, path, 0, PORTABLE_FRAME_ADDRESS());
 }

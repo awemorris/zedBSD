@@ -477,6 +477,7 @@ test_redraws(void)
 	struct sftp_view *view;
 	struct loop loop;
 	unsigned draws;
+	uint32_t ground;
 	size_t i;
 	int x;
 	int y;
@@ -616,6 +617,40 @@ test_redraws(void)
 	loop_run(&loop, 1000000ULL, 0ULL);
 	g_dialog_choice = -1;
 	CHECK(view->dialog == SFTP_DIALOG_NONE);
+	CHECK(loop.draws >= 2U);
+
+	/* The list's own selection draws no ground under a row the view has not selected, and is kept for the keys. */
+	for (i = 0U; i < view->row_count; i++)
+		view->rows[i].selected = 0;
+	view->rows[1].selected = 1;
+	view->file_list.selected = -1;
+	view->dirty = 1;
+	kl_scroll_move_to(&view->file_list.scroll, 0.0, 0.0, 0, 0ULL);
+	loop_input(&loop, TERMINAL_PICTURE_LEAVE, 0U, 0, 0, 0);
+	loop_run(&loop, 1000000ULL, 0ULL);
+	x = view->rect_list.x + view->rect_list.width - 20;
+	y = view->rect_list.y + SFTP_ROW_HEIGHT / 2;
+	ground = loop.pixels[(size_t)y * LOOP_WIDTH + (size_t)x];
+	view->file_list.selected = 0;
+	view->dirty = 1;
+	loop_run(&loop, 1000000ULL, 0ULL);
+	CHECK(loop.draws >= 1U);
+	CHECK(loop.pixels[(size_t)y * LOOP_WIDTH + (size_t)x] == ground);
+	CHECK(view->file_list.selected == 0);
+
+	/* A held row's drag draws at each motion, also one to the same place (the list may have scrolled under it). */
+	x = view->rect_list.x + 40;
+	y = view->rect_list.y + 5 * SFTP_ROW_HEIGHT + 10;
+	loop_input(&loop, TERMINAL_PICTURE_BUTTON, 0x110U, 1, x, y);
+	loop_run(&loop, 1000000ULL, 0ULL);
+	loop_input(&loop, TERMINAL_PICTURE_MOTION, 0U, 0, x, y);
+	loop_run(&loop, 100000ULL, 0ULL);
+	CHECK(loop.draws >= 1U);
+
+	/* The click's release selects the row in the list too, and a frame without its ground follows. */
+	loop_input(&loop, TERMINAL_PICTURE_BUTTON, 0x110U, 0, x, y);
+	loop_run(&loop, 1000000ULL, 0ULL);
+	CHECK(view->file_list.selected == 5);
 	CHECK(loop.draws >= 2U);
 
 	/* The tab closes. */

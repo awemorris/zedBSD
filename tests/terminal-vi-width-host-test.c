@@ -20,6 +20,7 @@
  *      tests/terminal-vi-width-host-test.c \
  *      userland/desktop/terminal/screen.c \
  *      userland/desktop/terminal/width.c \
+ *      userland/desktop/terminal/marks.c \
  *      userland/desktop/terminal/search.c \
  *      userland/base/vi/screen.c \
  *      -no-pie -Wl,--unresolved-symbols=ignore-all \

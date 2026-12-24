@@ -14,6 +14,7 @@
 #include "h264sw-gpu.h"
 #include "h264sw-nal.h"
 #include "picture.h"
+#include "picture-neon.h"
 
 #include <errno.h>
 #include <stdlib.h>
@@ -882,7 +883,15 @@ h264sw_backend_copy(
 		cb = frame->plane[1] + (size_t)(frame->crop_y / 2U + y) * frame->stride[1] + frame->crop_x / 2U;
 		cr = frame->plane[2] + (size_t)(frame->crop_y / 2U + y) * frame->stride[2] + frame->crop_x / 2U;
 		target = picture->chroma + (size_t)y * picture->pitch;
-		for (x = 0U; x < chroma_width; x++) {
+
+		/* The pairs NEON interleaves first, where the build has it. */
+		x = 0U;
+#ifdef MEDIA_PICTURE_NEON
+		x = media_picture_neon_interleave_row(cb, cr, chroma_width, target);
+#endif
+
+		/* Interleaves the remaining samples. */
+		for (; x < chroma_width; x++) {
 			target[2U * x] = cb[x];
 			target[2U * x + 1U] = cr[x];
 		}

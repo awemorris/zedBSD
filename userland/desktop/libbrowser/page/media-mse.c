@@ -867,7 +867,7 @@ media_mse_find(
 		return NULL;
 	for (index = 0; index < page->media.count; index++) {
 		media = *(struct page_media **)wb_vector_at(&page->media, index);
-		if (media->mse != NULL && media->mse->id == source)
+		if (media->element != NULL && media->mse != NULL && media->mse->id == source)
 			return media;
 	}
 	return NULL;
