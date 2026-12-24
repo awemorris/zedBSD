@@ -123,6 +123,9 @@
 /* The least number of bytes allocated between two collections. */
 #define HEAP_MIN_THRESHOLD	(8U * 1024U * 1024U)
 
+/* The most bytes outside the heap that put the next collection off (heap_due_bytes). */
+#define HEAP_EXTERNAL_DUE	(64U * 1024U * 1024U)
+
 /* The most bytes that wait for the end of a round to be freed (vm_heap_free_later): a script that runs for long gives up no more to it. */
 #define HEAP_LATER_MAX		(64U * 1024U * 1024U)
 
@@ -1025,15 +1028,27 @@ heap_collect_end(
 	heap->collecting = 0;
 }
 
-/* Reports how many bytes may be allocated until the next collection: as many as are live, in the cells and outside, and no fewer than the least. */
+/*
+ * Reports how many bytes may be allocated until the next collection: as many
+ * as are live, in the cells and outside, and no fewer than the least.
+ *
+ * What is outside counts up to HEAP_EXTERNAL_DUE, because a collection costs
+ * no more for those bytes, and with all of them as much garbage of small
+ * cells would gather beside a few large buffers.
+ */
 static size_t
 heap_due_bytes(
 	const struct vm_heap *heap)
 {
 	size_t due;
 
-	/* A collection costs what is live, so it comes when that much more was made. */
-	due = heap->live_bytes + heap->external_bytes;
+	/* The bytes outside, so that a program that keeps ever more buffers does not collect for each few of them. */
+	due = heap->external_bytes;
+	if (due > HEAP_EXTERNAL_DUE)
+		due = HEAP_EXTERNAL_DUE;
+
+	/* A collection costs what is live in the cells, so it comes when that much more was made. */
+	due += heap->live_bytes;
 	if (due < HEAP_MIN_THRESHOLD)
 		due = HEAP_MIN_THRESHOLD;
 
