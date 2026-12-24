@@ -18,9 +18,9 @@
  * the 30 floats the vertex shaders read (paint/instance.h), so that the
  * shaders stay within the 32 words the Raspberry Pi's GPU passes.  A piece
  * of a blurred shadow and a glyph that shows an image have shaders of their
- * own, and a plain rectangle may take a short one.  The instances are drawn
- * in the list's order, run by run of one pipeline, and Vulkan blends them
- * in that order.  The
+ * own, and a plain rectangle, an upright glyph or an image may take a short
+ * one, which does only what it needs.  The instances are drawn in the list's
+ * order, run by run of one pipeline, and Vulkan blends them in that order.  The
  * hole of a video layer is an instance too, drawn by a second pipeline
  * (the same with a blend that keeps the target by one minus the hole's
  * alpha), so the instances around it are drawn in calls of their own.  A
@@ -101,15 +101,21 @@
 #define GPU_SWITCHES_MAX	128U
 
 /*
- * How an instance of a range is drawn: by the long shader, by the short way without blending or with it, by the
- * shader of a blurred shadow or of a glyph that shows an image, or not at all (a measuring mode).
+ * How an instance is drawn: by the long shader; by the short way of a plain rectangle, without blending or with it,
+ * of a glyph or of an image; by the shader of a blurred shadow or of a glyph that shows an image; or not at all (a
+ * measuring mode).
  */
 #define GPU_WAY_LONG		0
 #define GPU_WAY_FLAT		1
 #define GPU_WAY_TINT		2
 #define GPU_WAY_SHADOW		3
 #define GPU_WAY_TILE		4
-#define GPU_WAY_SKIP		5
+#define GPU_WAY_GLYPH		5
+#define GPU_WAY_IMAGE		6
+#define GPU_WAY_SKIP		7
+
+/* The fewest glyphs one after another that start a run of the short way (fewer are not worth two changes of pipeline). */
+#define GPU_GLYPH_RUN_MIN	4U
 
 /*
  * How a pipeline of the items blends: premultiplied over the target, keeping it by one minus the source's alpha
@@ -258,7 +264,8 @@ static VkResult gpu_pass(struct paint_gpu *gpu, VkImageLayout final_layout);
 static void gpu_pass_split(struct paint_gpu *gpu, VkImageLayout final_layout);
 static size_t gpu_commands_run(struct paint_gpu *gpu, VkCommandBuffer commands, const struct wb_vector *list, size_t first, VkExtent2D extent);
 static void gpu_range_draw(struct paint_gpu *gpu, VkCommandBuffer commands, const struct paint_gpu_command *command, unsigned *switches);
-static int gpu_range_way(const struct paint_gpu *gpu, size_t index, int previous, unsigned switches);
+static int gpu_range_way(const struct paint_gpu *gpu, size_t index, size_t end, int previous, unsigned switches);
+static int gpu_glyph_run(const struct paint_gpu *gpu, size_t index, size_t end);
 static int gpu_instance_plain(const struct gpu_instance *instance);
 static int gpu_stage_rounded(struct paint_gpu *gpu, const struct gpu_instance *whole, const struct paint_clip_round *round);
 static void gpu_box(float *box, float left, float top, float right, float bottom);
@@ -1271,6 +1278,10 @@ paint_gpu_close(
 			vkDestroyPipeline(gpu->device, gpu->flat_pipeline, NULL);
 		if (gpu->tint_pipeline != VK_NULL_HANDLE)
 			vkDestroyPipeline(gpu->device, gpu->tint_pipeline, NULL);
+		if (gpu->glyph_pipeline != VK_NULL_HANDLE)
+			vkDestroyPipeline(gpu->device, gpu->glyph_pipeline, NULL);
+		if (gpu->image_pipeline != VK_NULL_HANDLE)
+			vkDestroyPipeline(gpu->device, gpu->image_pipeline, NULL);
 		if (gpu->shadow_pipeline != VK_NULL_HANDLE)
 			vkDestroyPipeline(gpu->device, gpu->shadow_pipeline, NULL);
 		if (gpu->tile_pipeline != VK_NULL_HANDLE)
@@ -2129,6 +2140,10 @@ gpu_pipeline(
 	 */
 	(void)gpu_item_pipeline(gpu, paint_plain_vert, sizeof(paint_plain_vert), paint_flat_frag, sizeof(paint_flat_frag), GPU_BLEND_NONE, &gpu->flat_pipeline);
 	(void)gpu_item_pipeline(gpu, paint_plain_vert, sizeof(paint_plain_vert), paint_flat_frag, sizeof(paint_flat_frag), GPU_BLEND_OVER, &gpu->tint_pipeline);
+
+	/* The short ways of the glyphs and the images, left out the same way. */
+	(void)gpu_item_pipeline(gpu, paint_plain_vert, sizeof(paint_plain_vert), paint_glyph_frag, sizeof(paint_glyph_frag), GPU_BLEND_OVER, &gpu->glyph_pipeline);
+	(void)gpu_item_pipeline(gpu, paint_image_vert, sizeof(paint_image_vert), paint_image_frag, sizeof(paint_image_frag), GPU_BLEND_OVER, &gpu->image_pipeline);
 
 	/* Succeeded: the pipelines. */
 	return VK_SUCCESS;
@@ -6293,12 +6308,14 @@ gpu_commands_run(
 	VkDescriptorSet set;
 	unsigned switches;
 	size_t index;
+	int switched;
+	int way;
 
 	/* Nothing to draw. */
 	if (first >= list->count)
 		return list->count;
 
-	/* Each command in the order the walk over the items made them, counting the changes of pipeline its ranges make. */
+	/* Each command in the order the walk over the items made them, counting the changes of pipeline they make. */
 	switches = 0U;
 	gpu_bind(gpu, commands, extent);
 	for (index = first; index < list->count; index++) {
@@ -6322,9 +6339,20 @@ gpu_commands_run(
 		} else if (command->kind == GPU_COMMAND_IMAGE) {
 			set = texture_set(gpu, command->texture);
 			vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->layout, 0U, 1U, &set, 0U, NULL);
+
+			/* The image (always one item) takes its short way when it can. */
+			switched = 0;
+			way = gpu_range_way(gpu, command->first, command->first + command->count, GPU_WAY_LONG, switches);
+			if (way == GPU_WAY_IMAGE) {
+				vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->image_pipeline);
+				switches++;
+				switched = 1;
+			}
 			vkCmdDraw(commands, GPU_CORNERS, (uint32_t)command->count, 0U, (uint32_t)command->first);
+			if (switched)
+				vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->pipeline);
 			vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_GRAPHICS, gpu->layout, 0U, 1U, &gpu->set, 0U, NULL);
-			paint_diagnose_draw(gpu, 0);
+			paint_diagnose_draw(gpu, switched);
 		} else {
 			layer_record_composite(gpu, commands, command->first, extent);
 			gpu_bind(gpu, commands, extent);
@@ -6357,9 +6385,9 @@ gpu_range_draw(
 	bound = GPU_WAY_LONG;
 	end = command->first + command->count;
 	for (first = command->first; first < end; first = next) {
-		way = gpu_range_way(gpu, first, bound, *switches);
+		way = gpu_range_way(gpu, first, end, bound, *switches);
 		for (next = first + 1U; next < end; next++) {
-			other = gpu_range_way(gpu, next, way, *switches);
+			other = gpu_range_way(gpu, next, end, way, *switches);
 			if (other != way)
 				break;
 		}
@@ -6402,6 +6430,10 @@ gpu_way_pipeline(
 		return gpu->shadow_pipeline;
 	case GPU_WAY_TILE:
 		return gpu->tile_pipeline;
+	case GPU_WAY_GLYPH:
+		return gpu->glyph_pipeline;
+	case GPU_WAY_IMAGE:
+		return gpu->image_pipeline;
 	default:
 		break;
 	}
@@ -6411,13 +6443,14 @@ gpu_way_pipeline(
 }
 
 /*
- * Tells how the instance at an index of the staged ones is drawn after a run drawn the previous way, the run of
- * commands having changed pipeline switches times.
+ * Tells how the instance at an index of the staged ones, before end of its command, is drawn after a run drawn the
+ * previous way, the run of commands having changed pipeline switches times.
  */
 static int
 gpu_range_way(
 	const struct paint_gpu *gpu,
 	size_t index,
+	size_t end,
 	int previous,
 	unsigned switches)
 {
@@ -6428,6 +6461,9 @@ gpu_range_way(
 	int blurred;
 	int tiled;
 	int plain;
+	int glyph;
+	int image;
+	int run;
 	int way;
 
 	/* The rectangles mode leaves every other instance out. */
@@ -6455,28 +6491,79 @@ gpu_range_way(
 	if (switches >= GPU_SWITCHES_MAX)
 		return GPU_WAY_LONG;
 
-	/* Only a plain rectangle has a short way, which its color chooses. */
+	/* A plain rectangle's short way is chosen by its color. */
 	plain = gpu_instance_plain(instance);
-	if (!plain)
+	if (plain) {
+		way = GPU_WAY_FLAT;
+		pipeline = gpu->flat_pipeline;
+		if (instance->color[3] < 1.0f) {
+			way = GPU_WAY_TINT;
+			pipeline = gpu->tint_pipeline;
+		}
+
+		/* A way whose pipeline could not be made is not taken. */
+		if (pipeline == VK_NULL_HANDLE)
+			return GPU_WAY_LONG;
+
+		/* A large one starts a run of the short way; a small one joins one, and otherwise stays with the long shader. */
+		area = (instance->rect[2] - instance->rect[0]) * (instance->rect[3] - instance->rect[1]);
+		if (area >= GPU_FLAT_AREA_MIN || previous == way)
+			return way;
+
+		/* Succeeded: it stays with the long shader. */
 		return GPU_WAY_LONG;
-	way = GPU_WAY_FLAT;
-	pipeline = gpu->flat_pipeline;
-	if (instance->color[3] < 1.0f) {
-		way = GPU_WAY_TINT;
-		pipeline = gpu->tint_pipeline;
 	}
 
-	/* A way whose pipeline could not be made is not taken. */
-	if (pipeline == VK_NULL_HANDLE)
-		return GPU_WAY_LONG;
+	/* A glyph joins a run of the short way, or starts one when enough of them follow. */
+	glyph = gpu_instance_glyph_plain(instance);
+	if (glyph && gpu->glyph_pipeline != VK_NULL_HANDLE) {
+		if (previous == GPU_WAY_GLYPH)
+			return GPU_WAY_GLYPH;
+		run = gpu_glyph_run(gpu, index, end);
+		if (run)
+			return GPU_WAY_GLYPH;
 
-	/* A large one starts a run of the short way; a small one joins one, and otherwise stays with the long shader. */
+		/* Succeeded: too few to leave the long shader for. */
+		return GPU_WAY_LONG;
+	}
+
+	/* An image with no rounded clip takes its short way as a rectangle does, by its size. */
+	image = gpu_instance_image_plain(instance);
+	if (!image || instance->clip[2] > instance->clip[0] || gpu->image_pipeline == VK_NULL_HANDLE)
+		return GPU_WAY_LONG;
 	area = (instance->rect[2] - instance->rect[0]) * (instance->rect[3] - instance->rect[1]);
-	if (area >= GPU_FLAT_AREA_MIN || previous == way)
-		return way;
+	if (area >= GPU_FLAT_AREA_MIN || previous == GPU_WAY_IMAGE)
+		return GPU_WAY_IMAGE;
 
 	/* Succeeded: it stays with the long shader. */
 	return GPU_WAY_LONG;
+}
+
+/* Tells whether the instances from an index, before end, start a run of at least GPU_GLYPH_RUN_MIN glyphs of the short way. */
+static int
+gpu_glyph_run(
+	const struct paint_gpu *gpu,
+	size_t index,
+	size_t end)
+{
+	const struct gpu_instance *instance;
+	size_t next;
+	int glyph;
+
+	/* Too few instances are left for one. */
+	if (end - index < GPU_GLYPH_RUN_MIN)
+		return 0;
+
+	/* Each of the first few must be such a glyph. */
+	for (next = index; next < index + GPU_GLYPH_RUN_MIN; next++) {
+		instance = wb_vector_at(&gpu->staged, next);
+		glyph = gpu_instance_glyph_plain(instance);
+		if (!glyph)
+			return 0;
+	}
+
+	/* Succeeded: a run of glyphs long enough. */
+	return 1;
 }
 
 /*

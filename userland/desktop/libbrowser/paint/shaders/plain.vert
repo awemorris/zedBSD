@@ -1,8 +1,8 @@
-// zedBSD browser: places the quad of a plain rectangle drawn the short way
-// (paint/vulkan.c), whose color flat.frag writes.  It reads the item's
-// rectangle, its packed color (paint.x: red, green and blue in 255ths; paint.y:
-// the alpha in 255ths plus 256 times the kind, which is 0 here) and a source
-// that a glyph's fragment shader would read; the other attributes go unread.
+// zedBSD browser: places the quad of a plain rectangle or a glyph drawn the
+// short way (paint/vulkan.c), whose color flat.frag or glyph.frag writes.  It
+// reads the item's rectangle, its packed color (paint.x: red, green and blue in
+// 255ths; paint.y: the alpha in 255ths plus 256 times the kind) and a source,
+// a glyph's offset from a pixel to its texel; the other attributes go unread.
 // Copyright (C) 2026 Awe Morris; SPDX-License-Identifier: Zlib
 #version 450
 

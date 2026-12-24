@@ -136,6 +136,47 @@ gpu_instance_tiled(
 	return 1;
 }
 
+/* Whether an instance is a glyph the short way draws: upright, not filled with an image, with no rounded clip. */
+static inline int
+gpu_instance_glyph_plain(
+	const struct gpu_instance *instance)
+{
+	/* An upright glyph that shows its own color. */
+	if (instance->atlas[2] != GPU_KIND_GLYPH || instance->atlas[3] > 0.5f)
+		return 0;
+
+	/* Without a rounded clip. */
+	if (instance->clip[2] > instance->clip[0])
+		return 0;
+
+	/* Succeeded: a glyph the short way draws. */
+	return 1;
+}
+
+/*
+ * Whether an instance is an image the short way draws, but for a rounded clip it may have: with its own colors (not a
+ * mask), not read by the nearest texel, and on whole pixels (so that it covers every pixel its quad touches, whole).
+ */
+static inline int
+gpu_instance_image_plain(
+	const struct gpu_instance *instance)
+{
+	int edge;
+
+	/* An image that shows its own colors, read as the texture's filter reads it. */
+	if (instance->atlas[2] != GPU_KIND_IMAGE || instance->atlas[3] > 0.5f || instance->shape[0] > 0.5f)
+		return 0;
+
+	/* On whole pixels (the clip's straight edges may cut it between two). */
+	for (edge = 0; edge < 4; edge++) {
+		if (instance->rect[edge] != floorf(instance->rect[edge]))
+			return 0;
+	}
+
+	/* Succeeded: an image the short way draws. */
+	return 1;
+}
+
 /* Packs a staged instance into the item the vertex shaders read; item is only written (it may be uncached). */
 static inline void
 gpu_item_pack(

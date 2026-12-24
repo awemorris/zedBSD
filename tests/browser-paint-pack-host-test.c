@@ -12,14 +12,15 @@
  * every kind, a 64 by 64 cell each, are staged as struct gpu_instance and
  * drawn three times into an image on the host's Vulkan: by the old shaders;
  * packed with paint/instance.h's gpu_item_pack and drawn by the long shaders
- * alone (display, shadow, tile); and with the short way of the plain
- * rectangles too.  No channel of a pixel may differ by more than 1 from the
- * old one.
+ * alone (display, shadow, tile); and with the short ways of the plain
+ * rectangles, the glyphs and the images too.  No channel of a pixel may
+ * differ by more than 1 from the old one.
  *
  *   PROGRAM [--skew]
  *
- * --skew moves a corner's radius and a shadow's deviation in the packed items
- * after packing: the comparison must then find pixels that differ by more.
+ * --skew moves a corner's radius, a shadow's deviation and the texel a glyph
+ * and an image read in the packed items after packing: the comparison must
+ * then find pixels that differ by more.
  */
 
 #include <vulkan/vulkan.h>
@@ -52,7 +53,9 @@
 #define TEST_WAY_TILE		2
 #define TEST_WAY_FLAT		3
 #define TEST_WAY_TINT		4
-#define TEST_WAYS		5
+#define TEST_WAY_GLYPH		5
+#define TEST_WAY_IMAGE		6
+#define TEST_WAYS		7
 
 /* The kinds of random item. */
 enum test_category {
@@ -530,7 +533,7 @@ random_item(
 	}
 }
 
-/* Tells how a packed item is drawn: by the long shaders, or (brief) the short way for a plain rectangle too. */
+/* Tells how a packed item is drawn: by the long shaders, or (brief) the short way of a rectangle, glyph or image too. */
 static int
 item_way(
 	const struct gpu_instance *instance,
@@ -538,6 +541,8 @@ item_way(
 {
 	int blurred;
 	int tiled;
+	int glyph;
+	int image;
 	int edge;
 
 	/* The items with shaders of their own. */
@@ -549,6 +554,14 @@ item_way(
 		return TEST_WAY_TILE;
 	if (!brief)
 		return TEST_WAY_DISPLAY;
+
+	/* A glyph or an image, as paint/instance.h tells it, whatever the run or the size paint/vulkan.c waits for. */
+	glyph = gpu_instance_glyph_plain(instance);
+	if (glyph)
+		return TEST_WAY_GLYPH;
+	image = gpu_instance_image_plain(instance);
+	if (image && instance->clip[2] <= instance->clip[0])
+		return TEST_WAY_IMAGE;
 
 	/* A plain rectangle on whole pixels, as paint/vulkan.c's short way takes it. */
 	if (instance->atlas[2] != GPU_KIND_RECT || instance->clip[2] > instance->clip[0])
@@ -999,6 +1012,8 @@ open_pipelines(
 	harness->pipelines[TEST_WAY_TILE] = make_pipeline(harness, paint_display_vert, sizeof(paint_display_vert), paint_tile_frag, sizeof(paint_tile_frag), 1, 1);
 	harness->pipelines[TEST_WAY_FLAT] = make_pipeline(harness, paint_plain_vert, sizeof(paint_plain_vert), paint_flat_frag, sizeof(paint_flat_frag), 1, 0);
 	harness->pipelines[TEST_WAY_TINT] = make_pipeline(harness, paint_plain_vert, sizeof(paint_plain_vert), paint_flat_frag, sizeof(paint_flat_frag), 1, 1);
+	harness->pipelines[TEST_WAY_GLYPH] = make_pipeline(harness, paint_plain_vert, sizeof(paint_plain_vert), paint_glyph_frag, sizeof(paint_glyph_frag), 1, 1);
+	harness->pipelines[TEST_WAY_IMAGE] = make_pipeline(harness, paint_image_vert, sizeof(paint_image_vert), paint_image_frag, sizeof(paint_image_frag), 1, 1);
 }
 
 /* Makes the atlas, the target, the buffers and the sampled set. */
@@ -1240,6 +1255,8 @@ fill_vertices(
 	unsigned char *bytes;
 	struct gpu_item *packed;
 	int blurred;
+	int glyph;
+	int image;
 	int index;
 
 	bytes = harness->vertex_map;
@@ -1253,8 +1270,12 @@ fill_vertices(
 		if (!skew)
 			continue;
 
-		/* A radius and a shadow's deviation a little off. */
+		/* A radius, a shadow's deviation and a glyph's or an image's place a little off. */
 		packed[index].radius_x[0] += 0.75f;
+		glyph = gpu_instance_glyph_plain(&items[index]);
+		image = gpu_instance_image_plain(&items[index]);
+		if (glyph || image)
+			packed[index].source[0] += 1.0f;
 		blurred = gpu_instance_blurred(&items[index]);
 		if (blurred)
 			packed[index].paint[1] += 2.0f * 256.0f * 32.0f;
@@ -1325,7 +1346,7 @@ report(void)
 	}
 
 	/* Every way must have drawn something, or it was not compared. */
-	printf("items by way (display shadow tile flat tint):");
+	printf("items by way (display shadow tile flat tint glyph image):");
 	for (way = 0; way < TEST_WAYS; way++)
 		printf(" %ld", ways[way]);
 	printf("\n");

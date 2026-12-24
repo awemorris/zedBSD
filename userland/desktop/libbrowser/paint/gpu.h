@@ -127,6 +127,13 @@ struct paint_gpu {
 	VkPipeline flat_pipeline;
 	VkPipeline tint_pipeline;
 	/*
+	 * The short ways of the glyphs (upright, in their own color, with no rounded clip) and the images (with their own
+	 * colors, on whole pixels), which draw the same pixels as the pipeline above; either is none when it could not
+	 * be made.
+	 */
+	VkPipeline glyph_pipeline;
+	VkPipeline image_pipeline;
+	/*
 	 * The items the pipeline above does not draw, each with a shader of its own (the V3D's registers do not hold
 	 * them beside the rest): a piece of a blurred shadow, and a glyph that shows an image.  Both are made with the
 	 * pipeline above, and the renderer does not open without them.
