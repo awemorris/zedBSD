@@ -32,6 +32,7 @@
  *   flush-slow        slow bad lines end a pass after the time for failures
  *   flush-younger     of two lines that failed, the younger heals and is written
  *   flush-skip-disk   a failure that says nothing of the bytes skips the disk
+ *   spacing           a failure counts five seconds after the last counted one
  *   line-budget       slow bad metadata lines and a good one behind them
  *   edge-adjacent     the good blocks next to a bad one are written
  *   edge-untested     only the block a slow disk had time to test is given up
@@ -116,6 +117,7 @@ static void scenario_flush_many(void);
 static void scenario_flush_slow(void);
 static void scenario_flush_younger(void);
 static void scenario_flush_skip_disk(void);
+static void scenario_spacing(void);
 static void scenario_line_budget(void);
 static void scenario_edge_adjacent(void);
 static void scenario_edge_untested(void);
@@ -225,6 +227,7 @@ static const struct scenario scenarios[] = {
 	{ "flush-slow", scenario_flush_slow },
 	{ "flush-younger", scenario_flush_younger },
 	{ "flush-skip-disk", scenario_flush_skip_disk },
+	{ "spacing", scenario_spacing },
 	{ "line-budget", scenario_line_budget },
 	{ "edge-adjacent", scenario_edge_adjacent },
 	{ "edge-untested", scenario_edge_untested },
@@ -621,6 +624,28 @@ scenario_flush_skip_disk(void)
 	CHECK(write_log[(before + 2) % TEST_WRITE_LOG] == TEST_LINE);
 	CHECK(image_byte(TEST_LINE + TEST_LINE_BLOCKS) == 2);
 	CHECK(image_byte(TEST_LINE + 2 * TEST_LINE_BLOCKS) == 3);
+}
+
+/*
+ * A failure met by a sync that began less than five seconds after the last
+ * counted one is not counted; one that began five seconds after it is.
+ */
+static void
+scenario_spacing(void)
+{
+	unsigned failures;
+	uint64_t failed_at;
+
+	failures = 0;
+	failed_at = 0;
+	CHECK(disk_failure_next(&failures, &failed_at, clock_ticks()) == 0);
+	CHECK(failures == 1);
+	CHECK(disk_failure_next(&failures, &failed_at, failed_at + 4999U) == 0);
+	CHECK(failures == 1);
+	CHECK(disk_failure_next(&failures, &failed_at, failed_at + 5000U) == 0);
+	CHECK(failures == 2);
+	CHECK(disk_failure_next(&failures, &failed_at, failed_at + 5000U) == 1);
+	CHECK(failures == 0);
 }
 
 /* Failing lines take about ten seconds of a sync, and the one behind them is still written. */
