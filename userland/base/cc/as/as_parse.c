@@ -36,7 +36,7 @@
 static void as_ctx_init(struct as_ctx *ctx, const struct zc_target *target, const struct as_target_ops *ops, struct zc_obj *obj, struct zc_diag *diag);
 static void as_ctx_free(struct as_ctx *ctx);
 static int as_process_text(struct as_ctx *ctx, const char *source_name, const char *text, size_t length);
-static int as_assemble_run(const char *source_name, const char *text, size_t length, const struct zc_target *target, const struct as_target_ops *ops, const char *const *include_dirs, size_t include_dir_count, struct zc_obj *obj, struct zc_diag *diag);
+static int as_assemble_run(const char *source_name, const char *text, size_t length, const struct zc_target *target, const struct as_target_ops *ops, const char *const *include_dirs, size_t include_dir_count, int near_branches, struct zc_obj *obj, struct zc_diag *diag);
 static int as_run_pass(const char *source_name, const char *text, size_t length, const struct zc_target *target, const struct as_target_ops *ops, const char *const *include_dirs, size_t include_dir_count, struct zc_obj *obj, struct zc_diag *diag, struct as_relax_state *relax, struct zc_diag *finish_diag, int *finished);
 static int as_line_marker(struct as_ctx *ctx, const char *line, size_t length);
 static int as_blank_comments(struct as_ctx *ctx, char *text, size_t start, size_t length, unsigned long *joined);
@@ -91,6 +91,33 @@ as_assemble_with_paths(
 	struct zc_obj *obj,
 	struct zc_diag *diag)
 {
+	int status;
+
+	/* Assembles with each branch taking the form its CPU chooses. */
+	status = as_assemble_compiled(source_name, text, length, target, include_dirs, include_dir_count, 0, obj, diag);
+	if (status != 0)
+		return -1;
+
+	/* Succeeded: obj holds the assembled object. */
+	return 0;
+}
+
+/*
+ * Assembles the text the compiler wrote into obj, in one pass with every
+ * branch near when near_branches is set.
+ */
+int
+as_assemble_compiled(
+	const char *source_name,
+	const char *text,
+	size_t length,
+	const struct zc_target *target,
+	const char *const *include_dirs,
+	size_t include_dir_count,
+	int near_branches,
+	struct zc_obj *obj,
+	struct zc_diag *diag)
+{
 	const struct as_target_ops *ops;
 	int status;
 
@@ -102,7 +129,7 @@ as_assemble_with_paths(
 	}
 
 	/* Assembles with the CPU's own operation table. */
-	status = as_assemble_run(source_name, text, length, target, ops, include_dirs, include_dir_count, obj, diag);
+	status = as_assemble_run(source_name, text, length, target, ops, include_dirs, include_dir_count, near_branches, obj, diag);
 	if (status != 0)
 		return -1;
 
@@ -210,7 +237,7 @@ as_assemble_ops(
 	int status;
 
 	/* Assembles with no directory for .incbin to search besides the current one. */
-	status = as_assemble_run(source_name, text, length, target, ops, NULL, 0, obj, diag);
+	status = as_assemble_run(source_name, text, length, target, ops, NULL, 0, 0, obj, diag);
 	if (status != 0)
 		return -1;
 
@@ -427,6 +454,9 @@ as_relax_item(
 		ctx->relax_error_cursor = ctx->relax_cursor;
 	}
 
+	/* The instruction's length is the layout's to decide, which a distance across it depends on. */
+	as_note_varying(ctx);
+
 	/* Remembers the question for the check at the end of the pass, when the labels have their places. */
 	seen = zc_vec_push(&ctx->relax_seen);
 	seen->request = *request;
@@ -464,6 +494,45 @@ as_relax_item(
 	/* A later pass met more items than the first: the text did not assemble the same way twice. */
 	zc_internal_error(__FILE__, __LINE__, "the number of relax items changed between passes");
 	return 1;
+}
+
+/*
+ * Notes an item of the current section whose length the layout may decide.
+ */
+void
+as_note_varying(
+	struct as_ctx *ctx)
+{
+	size_t *count;
+
+	/* A section met for the first time starts with none. */
+	while (ctx->varying.count <= (size_t)ctx->current) {
+		count = zc_vec_push(&ctx->varying);
+		*count = 0;
+	}
+
+	/* One more item of this section. */
+	count = zc_vec_at(&ctx->varying, ctx->current);
+	(*count)++;
+}
+
+/*
+ * Returns how many items of varying length section has had so far.
+ */
+size_t
+as_varying_count(
+	const struct as_ctx *ctx,
+	uint32_t section)
+{
+	const size_t *count;
+
+	/* A section that was never noted has had none. */
+	if ((size_t)section >= ctx->varying.count)
+		return 0;
+
+	/* Succeeded: the count of the section. */
+	count = zc_vec_at(&ctx->varying, section);
+	return *count;
 }
 
 /*
@@ -553,6 +622,7 @@ as_ctx_init(
 	zc_vec_init(&ctx->numeric_labels, sizeof(struct as_numeric_label));
 	zc_vec_init(&ctx->fixups, sizeof(struct as_pending_fixup));
 	zc_vec_init(&ctx->relax_seen, sizeof(struct as_relax_seen));
+	zc_vec_init(&ctx->varying, sizeof(size_t));
 	zc_vec_init(&ctx->literals, sizeof(struct as_literal));
 	as_macro_init(ctx);
 
@@ -579,6 +649,7 @@ as_assemble_run(
 	const struct as_target_ops *ops,
 	const char *const *include_dirs,
 	size_t include_dir_count,
+	int near_branches,
 	struct zc_obj *obj,
 	struct zc_diag *diag)
 {
@@ -589,8 +660,8 @@ as_assemble_run(
 	int finished;
 	int status;
 
-	/* A CPU whose instructions have one length is assembled in one pass, straight into the object. */
-	if (!ops->may_relax) {
+	/* A CPU whose instructions have one length, and a text that keeps every branch near, are assembled in one pass, straight into the object. */
+	if (!ops->may_relax || near_branches != 0) {
 		status = as_run_pass(source_name, text, length, target, ops, include_dirs, include_dir_count, obj, diag, NULL, NULL, NULL);
 		if (status != 0)
 			return -1;
@@ -751,6 +822,7 @@ as_ctx_free(
 	zc_hash_free(&ctx->symbol_index);
 	zc_vec_free(&ctx->fixups);
 	zc_vec_free(&ctx->relax_seen);
+	zc_vec_free(&ctx->varying);
 	zc_vec_free(&ctx->literals);
 	as_macro_free_all(ctx);
 	zc_intern_free(&ctx->names);

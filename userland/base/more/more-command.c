@@ -213,19 +213,12 @@ more_session(
 		if (count == 0)
 			have_count = 0;
 
-		/* The last file is the one that ends the command. */
-		last = (state->operand_index == state->operand_count - 1);
-
-		/* At the end of a file, a command that goes on moves to the next file, and any command ends the last one. */
+		/* At the end of a file, a command that goes on moves to the next file, and ends the command after the last one. */
 		at_end = more_at_end(state);
 		if (at_end) {
 			continues = more_is_continue_key(key);
 			if (continues)
 				return MORE_RESULT_NEXT;
-
-			/* Any other command at the end of the last file ends the command. */
-			if (last)
-				return MORE_RESULT_QUIT;
 		}
 
 		/* Runs the command. */

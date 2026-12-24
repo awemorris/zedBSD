@@ -86,20 +86,20 @@ Upper-case letters of other scripts are not recognized.
 .TP
 .B iswspace
 True for the space and for 0x09\-0x0d.
-In a UTF-8 locale it is also true for U+0085, U+00A0, U+1680,
-U+2000\-U+200A, U+2028, U+2029, U+202F, U+205F and U+3000.
+In a UTF-8 locale it is also true for U+0085, U+1680, U+2000\-U+2006,
+U+2008\-U+200A, U+2028, U+2029, U+205F and U+3000.
+The no-break spaces U+00A0, U+2007 and U+202F are not white space.
 .TP
 .B iswblank
-True for the space and the tab and, in a UTF-8 locale, for U+00A0 and
-U+3000.
-The other horizontal spaces that
-.B iswspace
-accepts, such as U+2000\-U+200A, are not blank.
+True for the space and the tab and, in a UTF-8 locale, for U+1680,
+U+2000\-U+2006, U+2008\-U+200A, U+205F and U+3000, which are the white
+space that does not end a line.
 .TP
 .B iswcntrl
-True for values below 0x20 and for 0x7f\-0x9f (the C0 and C1 controls and
-DEL), in every locale.
-Other Unicode control characters, such as U+2028, are not.
+True for values below 0x20 and for 0x7f (the C0 controls and DEL) and, in
+a UTF-8 locale, for 0x80\-0x9f (the C1 controls) and for the line and
+paragraph separators U+2028 and U+2029.
+Other Unicode format characters, such as U+200B, are not.
 .TP
 .B iswprint
 True for every Unicode scalar value (up to U+10FFFF, excluding the

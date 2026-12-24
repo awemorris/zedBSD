@@ -120,6 +120,7 @@ struct fe_options {
 	int pedantic_errors;	/* -pedantic-errors: every E1 extension is an error */
 	int allow_bool;		/* accept _Bool in C89 (an E1 extension); 1 by default */
 	int warn_all;		/* -Wall: implicit int, implicit function declaration, unused, etc. */
+	int gnu_dialect;	/* the GNU dialect of the standard (cc without an ISO name of -std= and without -ansi): in C89 a call of alloca without a declaration is the builtin; 0 by default */
 	int syntax_only;	/* tests: parse and scope only (no sema, no constants, no IR) */
 	int no_codegen;		/* tests: parse, sema, constants and initializers, but no IR */
 	void (*test_hook)(void *argument, const struct fe_expr *expr);	/* tests: called with every typed full expression */
@@ -2343,6 +2344,7 @@ struct fe_irgen {
 	struct ir_func *func;
 	struct fe_function *function;
 	struct ir_builder builder;	/* builder.block is the current block; NULL after a terminator */
+	uint32_t block_scope;		/* the scope of the innermost block, which its objects live in; builder.scope is it or a scope inside it */
 	struct zc_vec break_blocks;	/* struct ir_block *, innermost last */
 	struct zc_vec continue_blocks;	/* struct ir_block *, innermost last */
 	struct fe_switch_info *current_switch;

@@ -637,6 +637,90 @@ test_frame_roundtrip(void)
 }
 
 /*
+ * Checks that the scopes of a function, and the scope of each slot and call,
+ * read into the module and print as themselves.
+ */
+static void
+test_scope_roundtrip(void)
+{
+	static const char program[] =
+		"declare func $use\n"
+		"func $f global () -> void {\n"
+		"  scope 1 parent 0\n"
+		"  scope 2 parent 1\n"
+		"  scope 3 parent 1\n"
+		"  slot s0 size 8 align 8 taken scope 2 \"a\"\n"
+		"  slot s1 size 4 align 4 local scope 3\n"
+		"  slot s2 size 4 align 4 local\n"
+		"b0:\n"
+		"  v1 = slotaddr s0\n"
+		"  call.void $use(i64 v1) scope 2\n"
+		"  call.void $use()\n"
+		"  ret\n"
+		"}\n";
+	struct zc_buf first;
+	struct zc_buf second;
+	struct zc_diag diag;
+	struct ir_module module;
+	const struct ir_func *func;
+	const struct ir_block *block;
+	const uint32_t *parents;
+	FILE *log;
+	int status;
+	int parsed;
+
+	/* The text reads, verifies and prints the marks it read. */
+	status = read_and_print(&zc_target_x86_64, program, strlen(program), &first);
+	CHECK_I64(status, 0);
+	if (status != 0)
+		return;
+
+	CHECK(strstr((const char *)first.data, "scope 3 parent 1") != NULL);
+	CHECK(strstr((const char *)first.data, "taken scope 2 \"a\"") != NULL);
+	CHECK(strstr((const char *)first.data, "call.void $use(i64 v1) scope 2") != NULL);
+
+	/* The printed text reads and prints as itself. */
+	status = read_and_print(&zc_target_x86_64, (const char *)first.data, first.length, &second);
+	CHECK_I64(status, 0);
+	if (status == 0) {
+		CHECK_U64(second.length, first.length);
+		if (second.length == first.length)
+			CHECK_MEM(second.data, first.data, first.length);
+
+		zc_buf_free(&second);
+	}
+
+	zc_buf_free(&first);
+
+	/* The module holds the tree and the marks. */
+	log = tmpfile();
+	zc_diag_init(&diag, "test_ir_text", log);
+	ir_module_init(&module, &zc_target_x86_64, &diag);
+	parsed = ir_parse(program, strlen(program), "sample.ir", &module);
+	CHECK_I64(parsed, 0);
+	if (parsed == 0) {
+		func = ir_symbol_at(&module, ir_symbol_find(&module, "f"))->func;
+		CHECK_U64(func->scopes.count, 4);
+		parents = func->scopes.items;
+		if (func->scopes.count == 4) {
+			CHECK_U64(parents[1], 0);
+			CHECK_U64(parents[2], 1);
+			CHECK_U64(parents[3], 1);
+		}
+
+		CHECK_U64(ir_slot_at(func, 0)->scope, 2);
+		CHECK_U64(ir_slot_at(func, 1)->scope, 3);
+		CHECK_U64(ir_slot_at(func, 2)->scope, 0);
+		block = ir_block_at(func, 0);
+		CHECK_U64(ir_inst_at(block, 1)->call->scope, 2);
+		CHECK_U64(ir_inst_at(block, 2)->call->scope, 0);
+	}
+
+	ir_module_free(&module);
+	fclose(log);
+}
+
+/*
  * Checks that the inline and returns-twice words read, print as themselves
  * and are refused on a declaration.
  */
@@ -1138,7 +1222,8 @@ test_alias_roundtrip(void)
 	static const char text[] =
 		"declare func $f_alias hidden alias \"f\"\n"
 		"declare object $o_alias weak alias \"o\"\n"
-		"func $f global () -> void {\n"
+		/* The alignment an attribute asks of a function is one of its words. */
+		"func $f global align 64 () -> void {\n"
 		"b0:\n"
 		"  ret\n"
 		"}\n"
@@ -1270,6 +1355,10 @@ test_parse_errors(void)
 		{ "asm operand type", "func $f global (i32 v1, i64 v2) -> void {\nb0:\n  asm \"x\" (in r.f80 v1) !volatile\n  ret\n}\n", 0, "expected an asm operand type" },
 		{ "asm operand letter", "func $f global (i32 v1, i64 v2) -> void {\nb0:\n  asm \"x\" (in q.i32 v1) !volatile\n  ret\n}\n", 0, "expected an asm operand letter" },
 		{ "asm open clobbers", "func $f global (i32 v1, i64 v2) -> void {\nb0:\n  asm \"x\" () clobber(\"rax\"\n  ret\n}\n", 0, "expected ')'" },
+		{ "scope out of order", "func $f global () -> void {\n  scope 2 parent 0\nb0:\n  ret\n}\n", 0, "scope 2 is out of order" },
+		{ "scope under itself", "func $f global () -> void {\n  scope 1 parent 1\nb0:\n  ret\n}\n", 0, "parent has a lower number" },
+		{ "slot of no scope", "func $f global () -> void {\n  slot s0 size 4 align 4 local scope 1\nb0:\n  ret\n}\n", 0, "there is no scope 1" },
+		{ "call of no scope", "declare func $g\nfunc $f global () -> void {\nb0:\n  call.void $g() scope 4\n  ret\n}\n", 0, "there is no scope 4" },
 		{ "asm too many operands", "func $f global (i32 v1, i64 v2) -> void {\nb0:\n  asm \"x\" (" ASM_FIVE_INPUTS ASM_FIVE_INPUTS ASM_FIVE_INPUTS ASM_FIVE_INPUTS ASM_FIVE_INPUTS ASM_FIVE_INPUTS "in r.i32 v1) !volatile\n  ret\n}\n", 0, "too many asm operands" }
 	};
 	struct zc_diag diag;
@@ -2151,6 +2240,7 @@ main(void)
 	test_bitfield_leaf_roundtrip();
 	test_abi_align_roundtrip();
 	test_frame_roundtrip();
+	test_scope_roundtrip();
 	test_inline_words_roundtrip();
 	test_msabi_roundtrip();
 	test_regparm_roundtrip();

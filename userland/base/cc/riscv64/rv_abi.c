@@ -335,6 +335,9 @@ rv_finish_frame(
 	/* Adds the prologue and the epilogues last, so the rewriting above does not see them. */
 	rv_insert_prologue(func, saved, saved_count, frame_size, vararg_size);
 	rv_insert_epilogues(func, saved, saved_count, vararg_size);
+
+	/* The stack goes down by the whole frame, the saved registers and the save area in it. */
+	func->frame_size = frame_size;
 }
 
 /*

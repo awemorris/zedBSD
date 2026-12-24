@@ -39,12 +39,12 @@ PIECE_MAX = 16000
 
 # The order matters: the files are joined as they are listed.
 PARTS = [
-    "head", "abort", "url", "language", "intl", "messaging", "media-query", "history", "window-misc", "visual-viewport", "hyperlink",
+    "head", "abort", "url", "language", "intl", "messaging", "worker", "media-query", "history", "window-misc", "visual-viewport", "hyperlink",
     "form-reflection", "form-validity", "script-element", "probes", "lcp", "event-timing", "custom-elements", "events", "geometry-misc",
     "cssom", "focus", "iterables", "view-transitions", "import", "animation", "fonts", "range-rects",
     "caret", "selection", "dom-parser", "html-unsafe", "iframe", "image-decode", "storage-access", "frames", "popover", "document-misc", "xpath", "inner-text", "selection-modify",
     "selection-pointer",
-    "editing", "editing-blocks", "canvas",
+    "editing", "editing-blocks", "canvas", "image-bitmap",
     "dialog", "fullscreen", "clipboard", "streams", "media", "mse", "webauthn", "tail",
 ]
 

@@ -109,9 +109,10 @@ options_for_test(
 	struct pp_options *options,
 	int assembler)
 {
-	/* Zero is the C90 standard with no directories and no flags. */
+	/* ISO C90 as named, with no directories and no other flag. */
 	memset(options, 0, sizeof(*options));
 	options->standard = PP_STD_C89;
+	options->strict_iso = 1;
 	options->assembler = assembler;
 }
 

@@ -17,13 +17,16 @@
 #include "base/os-system.h"
 #include "base/os-time.h"
 #include "base/stats.h"
+#include "base/thread.h"
 #include "base/watch.h"
 #include "bind/internal.h"
 #include "bind/webauthn-core.h"
 #include "canvas/canvas.h"
 #include "html/encoding.h"
 #include "net/net.h"
+#include "pdf/pdf-client.h"
 #include "pdf/pdf-view.h"
+#include "vm/jit/jit.h"
 #include "xml/dom.h"
 #include "userland/desktop/portable.h"
 
@@ -46,6 +49,9 @@
 
 /* The most bytes of live cells a page's heap may hold. */
 #define PAGE_HEAP_LIMIT		((size_t)1024U * 1024U * 1024U)
+
+/* The most bytes of compiled code a worker's heap may hold where the code memory is small (arm64). */
+#define PAGE_WORKER_JIT_CODE	((size_t)4U * 1024U * 1024U)
 
 /* The physical memory above which a page's heap takes the larger young pool. */
 #define PAGE_YOUNG_LARGE_MEMORY	((uint64_t)2U * 1024U * 1024U * 1024U)
@@ -70,6 +76,10 @@ static const unsigned page_canvas_record_edge = PAGE_CANVAS_RECORD_EDGE;
 
 /* The number of the last display list any page painted (page->paint_generation), changed atomically: pages of several views paint on their own threads. */
 static uint64_t page_paint_next;
+
+/* Whether a PDF's reader can be started here (page_pdf_available), found once. */
+static struct wb_once page_pdf_once = WB_ONCE_INIT;
+static int page_pdf_found;
 
 /*
  * A work lent to the style thread with its arguments and what it gives
@@ -185,7 +195,8 @@ struct page_sticky_args {
 };
 
 static void page_choose_young(struct vm_heap *heap);
-static int page_make_heap(struct vm_heap **heap, const void *stack_base);
+static int page_make_heap(struct vm_heap **heap, const void *stack_base, size_t limit, int small);
+static void page_small_code(struct vm_heap *heap);
 static void page_heap_pressure(void *context);
 static void page_trace_slot(struct vm_heap *heap, struct vm_cell **slot);
 static void page_trace(struct vm_heap *heap, void *context);
@@ -194,6 +205,8 @@ static void page_leave_heap(struct page *page);
 static void page_pdf_wake(void *context);
 static int page_pdf_seen(void *context, const struct dom_element *frame);
 static void page_pdf_timed(uint64_t began);
+static void page_pdf_look(void *argument);
+static int page_local_pdf(const char *name, int url, const unsigned char *bytes, size_t length);
 static int page_gather_styles(struct page *page);
 static int page_layout_run(struct page *page, int width, int height);
 static void page_viewport_publish(struct page *page, int width, int height);
@@ -350,6 +363,22 @@ page_heap_create(
 	struct page_heap **shared,
 	const void *stack_base)
 {
+	/* A page's limit, and the young space the machine's memory chooses. */
+	return page_heap_create_limited(shared, stack_base, PAGE_HEAP_LIMIT, 0);
+}
+
+/*
+ * Makes a heap as page_heap_create does with a limit of its own; small asks
+ * for the small young space, and little code memory where code memory is
+ * scarce, for a heap that is one of many (a worker's).
+ */
+int
+page_heap_create_limited(
+	struct page_heap **shared,
+	const void *stack_base,
+	size_t limit,
+	int small)
+{
 	struct page_heap *made;
 	int error;
 
@@ -358,7 +387,7 @@ page_heap_create(
 	if (made == NULL)
 		return ENOMEM;
 	wb_vector_init(&made->pages, sizeof(struct page *));
-	error = page_make_heap(&made->heap, stack_base);
+	error = page_make_heap(&made->heap, stack_base, limit, small);
 	if (error != 0) {
 		free(made);
 		return error;
@@ -402,22 +431,62 @@ page_heap_pressure(
 		page_frames_make_room(*(struct page **)wb_vector_at(&shared->pages, index));
 }
 
-/* Makes a heap with a page's limit and young space, whose C stack ends at stack_base. */
+/*
+ * Makes a heap with a limit, whose C stack ends at stack_base; small asks for
+ * the small young space and code memory, else the young space the machine's
+ * memory chooses.
+ */
 static int
 page_make_heap(
 	struct vm_heap **heap,
-	const void *stack_base)
+	const void *stack_base,
+	size_t limit,
+	int small)
 {
 	int error;
 
-	error = vm_heap_create(heap, PAGE_HEAP_LIMIT);
+	/* The heap and its limit. */
+	error = vm_heap_create(heap, limit);
 	if (error != 0)
 		return error;
-	page_choose_young(*heap);
+
+	/* The young space. */
+	if (small) {
+		vm_heap_set_young(*heap, VM_YOUNG_EDEN_SMALL, VM_YOUNG_SURVIVOR_SMALL);
+		page_small_code(*heap);
+	} else {
+		page_choose_young(*heap);
+	}
 	vm_heap_set_stack_base(*heap, stack_base);
 
 	/* Succeeded: the heap is empty. */
 	return 0;
+}
+
+/*
+ * Gives a new heap, before any code is made in it, little code memory where
+ * the code memory of the whole process is scarce (arm64, whose code region
+ * is shared by the heaps).  On the other machines the heap keeps the
+ * process's configuration.
+ */
+static void
+page_small_code(
+	struct vm_heap *heap)
+{
+#if defined(__aarch64__)
+	struct vm_jit_config config;
+
+	/* The process's configuration, with a smaller region. */
+	config = *vm_jit_config_process();
+	if (config.code_max > PAGE_WORKER_JIT_CODE)
+		config.code_max = PAGE_WORKER_JIT_CODE;
+	vm_jit_heap_set_config(heap, &config);
+
+	/* The region's addresses now, near the engine's code (a failure leaves the heap without compiled code). */
+	(void)vm_jit_prepare(heap);
+#else
+	UNUSED_PARAMETER(heap);
+#endif
 }
 
 /*
@@ -465,7 +534,7 @@ page_create_in(
 	if (shared != NULL)
 		created->heap = shared->heap;
 	else
-		error = page_make_heap(&created->heap, stack_base);
+		error = page_make_heap(&created->heap, stack_base, PAGE_HEAP_LIMIT, 0);
 	if (error != 0) {
 		free(created);
 		return error;
@@ -876,6 +945,24 @@ page_load_pdf(
 }
 
 /*
+ * Reports whether a PDF is shown in the viewer here.
+ */
+int
+page_pdf_available(
+	void)
+{
+	/* A build that does not let it in shows none. */
+	if (WB_PDF_ENTRY == 0)
+		return 0;
+
+	/* What the system has is looked at once. */
+	wb_once_run(&page_pdf_once, page_pdf_look, NULL);
+
+	/* Reports what was found. */
+	return page_pdf_found;
+}
+
+/*
  * Takes what the readers of the page's PDF documents answered.
  */
 void
@@ -950,6 +1037,22 @@ page_pdf_resume(
 	pdf_view_resume(page->pdfs);
 }
 
+/*
+ * Reports whether a PDF of the page lost its bytes.
+ */
+int
+page_pdf_lost(
+	const struct page *page)
+{
+	int lost;
+
+	/* Any viewer of the page or of its frames. */
+	lost = pdf_view_lost(page->pdfs);
+
+	/* Reports it. */
+	return lost;
+}
+
 /* Notes how long a run of the PDF viewers' work on the page's thread took. */
 static void
 page_pdf_timed(
@@ -971,6 +1074,62 @@ page_pdf_seen(
 	/* What the top viewport shows of it. */
 	page_frame_seen(context, frame, edges, &any);
 	return any;
+}
+
+/* Finds out whether a PDF's reader can be started here (wb_once_run's call). */
+static void
+page_pdf_look(
+	void *argument)
+{
+	UNUSED_PARAMETER(argument);
+
+	/* The system and the helper's program. */
+	page_pdf_found = wb_pdf_client_available();
+}
+
+/*
+ * Tells whether a local file is a PDF for the viewer: its name (a file: URL's before its query and fragment, when url
+ * is set) ends with .pdf in any case, and its first bytes are a PDF's.  Its type alone is read from its name.
+ */
+static int
+page_local_pdf(
+	const char *name,
+	int url,
+	const unsigned char *bytes,
+	size_t length)
+{
+	static const char suffix[] = ".pdf";
+	size_t end;
+	size_t index;
+	char character;
+	int differs;
+
+	/* Its first bytes. */
+	if (length < 5)
+		return 0;
+	differs = memcmp(bytes, "%PDF-", 5);
+	if (differs != 0)
+		return 0;
+
+	/* Where its name ends. */
+	if (url)
+		end = strcspn(name, "?#");
+	else
+		end = strlen(name);
+	if (end < sizeof(suffix) - 1)
+		return 0;
+
+	/* Its extension. */
+	for (index = 0; index < sizeof(suffix) - 1; index++) {
+		character = name[end - (sizeof(suffix) - 1) + index];
+		if (character >= 'A' && character <= 'Z')
+			character = (char)(character - 'A' + 'a');
+		if (character != suffix[index])
+			return 0;
+	}
+
+	/* Succeeded: both say it is a PDF. */
+	return 1;
 }
 
 /* A reader's answer waits: the page's embedder is rung (called from the reader's thread). */
@@ -1596,6 +1755,45 @@ page_load_bytes(
 }
 
 /*
+ * Loads the empty document a worker's global stands on, at the URL of its
+ * script with the origin its owner gave it (which a location alone would
+ * not give: a data: script has an opaque one), in an insecure context when
+ * the owner was in one.
+ */
+int
+page_load_worker(
+	struct page *page,
+	const char *url,
+	const struct bind_origin *origin,
+	int insecure)
+{
+	int error;
+
+	/* The location. */
+	free(page->base);
+	page->base = strdup(url);
+	if (page->base == NULL)
+		return ENOMEM;
+
+	/* The origin and the secure context, before any script of the page. */
+	page->origin = *origin;
+	bind_window_set_origin(page->window, origin);
+	if (insecure) {
+		error = bind_window_set_insecure(page->window);
+		if (error != 0)
+			return error;
+	}
+
+	/* An empty document: a worker has none its script could see. */
+	error = page_load_document(page, (const unsigned char *)"", 0, "text/html", 9);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the worker's global is ready for its script. */
+	return 0;
+}
+
+/*
  * Starts loading a document from its bytes as page_load_bytes does, up to
  * where an HTML document would wait for its style sheets: *finish says
  * that page_load_finish is left to do (when page_sheets_blocking says none
@@ -1658,6 +1856,7 @@ page_load_file(
 	struct net_timing timing;
 	struct page_document_choice choice;
 	const char *mime;
+	char *location;
 	int error;
 
 	/* The page's scripts and images find their files from the page's, by its absolute path. */
@@ -1696,10 +1895,20 @@ page_load_file(
 	/* What the file is as a document. */
 	mime = page_file_mime(path);
 	page_file_choose(mime, buffer.data, buffer.length, &choice);
+	if (choice.pdf)
+		choice.pdf = page_local_pdf(path, 0, buffer.data, buffer.length);
 	page_navigation_timing(page->window, page->base, 200, choice.type, strlen(choice.type), buffer.length, &timing, page->navigation_type);
 
-	/* Loads its bytes. */
-	error = page_load_chosen(page, buffer.data, buffer.length, &choice);
+	/* Loads its bytes: a PDF's viewer takes them (and sets the page's location anew, from a copy of it). */
+	if (choice.pdf) {
+		location = strdup(page->base);
+		error = ENOMEM;
+		if (location != NULL)
+			error = page_load_pdf(page, &buffer, location);
+		free(location);
+	} else {
+		error = page_load_chosen(page, buffer.data, buffer.length, &choice);
+	}
 	wb_buffer_release(&buffer);
 	if (error != 0)
 		return error;
@@ -1723,10 +1932,14 @@ page_load_location(
 	struct net_response response;
 	struct net_timing timing;
 	struct wb_buffer where;
+	struct wb_buffer body;
 	struct page_document_choice choice;
 	int local;
 	int blank;
 	int differs;
+	int file;
+	int nosniff;
+	int attachment;
 	int error;
 
 	/* An absolute path of the system's is a file's (a drive's path, C:\x, would parse as a URL). */
@@ -1785,22 +1998,47 @@ page_load_location(
 	page->no_store = response.no_store;
 	if (error == 0)
 		page_sandbox_add(page, page_policy_sandbox((const char *)response.headers.data, response.headers.length));
-	if (error == 0)
+
+	/*
+	 * What the document is, decided before the response's policies, which are not a PDF viewer's.  A file: URL with
+	 * a query or a fragment comes this way: its file is read by the rules of a path's.
+	 */
+	memset(&choice, 0, sizeof(choice));
+	file = 0;
+	if (error == 0) {
+		differs = strncmp(wb_buffer_string(&response.url), "file:", 5);
+		if (differs == 0)
+			file = 1;
+	}
+	if (error == 0 && file) {
+		page_file_choose(wb_buffer_string(&response.content_type), response.body.data, response.body.length, &choice);
+		if (choice.pdf)
+			choice.pdf = page_local_pdf(wb_buffer_string(&response.url), 1, response.body.data, response.body.length);
+	} else if (error == 0) {
+		nosniff = page_policy_nosniff((const char *)response.headers.data, response.headers.length);
+		page_document_choose(wb_buffer_string(&response.content_type), response.content_type.length, nosniff, response.body.data,
+		    response.body.length, &choice);
+		attachment = page_policy_attachment((const char *)response.headers.data, response.headers.length);
+		if (attachment)
+			choice.pdf = 0;
+	}
+	if (error == 0 && !choice.pdf)
 		error = page_policy_install(page->window, response.status, (const char *)response.headers.data, response.headers.length, page->base);
 	if (error == 0) {
 		page_navigation_timing(page->window, page->base, response.status, wb_buffer_string(&response.content_type), response.content_type.length,
 		    response.body.length, &timing, page->navigation_type);
 	}
-	if (error == 0) {
-		/* A file: URL with a query or a fragment comes this way: its file is read by the rules of a path's. */
-		differs = strncmp(wb_buffer_string(&response.url), "file:", 5);
-		if (differs == 0) {
-			page_file_choose(wb_buffer_string(&response.content_type), response.body.data, response.body.length, &choice);
-			error = page_load_chosen(page, response.body.data, response.body.length, &choice);
-		} else {
-			error = page_load_document(page, response.body.data, response.body.length,
-			    wb_buffer_string(&response.content_type), response.content_type.length);
-		}
+	if (error == 0 && choice.pdf) {
+		/* The viewer takes the body over without a copy. */
+		body = response.body;
+		wb_buffer_init(&response.body);
+		error = page_load_pdf(page, &body, wb_buffer_string(&where));
+		wb_buffer_release(&body);
+	} else if (error == 0 && file) {
+		error = page_load_chosen(page, response.body.data, response.body.length, &choice);
+	} else if (error == 0) {
+		error = page_load_document(page, response.body.data, response.body.length,
+		    wb_buffer_string(&response.content_type), response.content_type.length);
 	}
 	net_response_release(&response);
 	wb_buffer_release(&where);

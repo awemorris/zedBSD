@@ -539,6 +539,13 @@ const char *net_request_stopped(const struct net_request *request);
 void net_request_timing(const struct net_request *request, struct net_timing *timing);
 int net_request_error(const struct net_request *request);
 const struct net_response *net_request_response(const struct net_request *request);
+/*
+ * Moves a request's response body into the caller's buffer (the caller
+ * releases it); only its callback may, and the response's body is empty
+ * afterwards.  Bytes the callback was already given stay where they are.
+ * The buffer is overwritten, so the caller passes an empty one.
+ */
+void net_request_take_body(struct net_request *request, struct wb_buffer *body);
 const char *net_request_reason(const struct net_request *request);
 size_t net_loader_pending(const struct net_loader *loader);
 void net_loader_wait(struct net_loader *loader, int timeout);
@@ -565,6 +572,8 @@ void net_loader_client_set_epoch(struct net_loader_client *client, uint64_t epoc
 /* Any thread may abort: a request, or a client's requests made before an epoch. */
 void net_loader_client_abort_before(struct net_loader_client *client, uint64_t epoch);
 void net_loader_client_abort_waited(struct net_loader_client *client);
+/* As above, and no request made to be waited for starts on the client any more. */
+void net_loader_client_refuse_waits(struct net_loader_client *client);
 void net_request_abort(struct net_request *request);
 /* A waited request: its client's thread waits for it, reads it, and lets it go. */
 int net_request_wait(struct net_request *request);

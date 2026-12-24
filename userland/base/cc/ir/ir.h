@@ -22,6 +22,13 @@
  * the command line) and a set per function, which the stages after the
  * choice read.  A function whose set is empty is compiled as -O1 compiles
  * it.
+ *
+ * The frame slots of a function carry the lexical scope their object lives
+ * in, a tree made by the front end.  A frame that shares space between
+ * scopes places a scope's slots above those of its parents, so that two
+ * slots share bytes only when neither scope holds the other, which means
+ * their objects are never alive at once.  A pass after the front end must
+ * therefore never move a store into a slot out of the slot's scope.
  */
 
 #ifndef ZCC_IR_IR_H
@@ -377,6 +384,7 @@ struct ir_call {
 	enum ir_ext ret_ext;
 	const struct ir_agg *ret_agg;	/* IR_BLK only */
 	struct ir_operand ret_address;	/* IR_BLK only: where the callee's result is stored */
+	uint32_t scope;			/* the scope of func->scopes the call is made in; 0 when it is not known */
 };
 
 /*
@@ -439,6 +447,17 @@ struct ir_slot {
 	unsigned align;
 	int address_taken;		/* set by the front end when & escapes; -O1 promotes the others */
 	const char *name;		/* for listings only; may be NULL */
+	uint32_t scope;			/* the scope of func->scopes the object lives in; 0, the root, shares space with no other slot */
+};
+
+/*
+ * One object a frame places, for ir_frame_place.
+ */
+struct ir_frame_object {
+	uint64_t size;		/* 0: the object has no place, and offset is left as it was */
+	unsigned align;		/* a power of two */
+	uint32_t scope;		/* the scope of the table of parents the object lives in */
+	uint64_t offset;	/* set by ir_frame_place: from the start of the frame */
 };
 
 /*
@@ -472,7 +491,7 @@ enum ir_pass {
 	IR_PASS_SHORT_BRANCH = 1 << 0,		/* "short-branch": the short form of a near branch */
 	IR_PASS_PUSH_SAVES = 1 << 1,		/* "push-saves": callee-saved registers saved by push and pop */
 	IR_PASS_SIZE_INLINE = 1 << 2,		/* "size-inline": the smaller inlining limits of -Os */
-	IR_PASS_NO_FUNCTION_ALIGN = 1 << 3,	/* "no-function-align": no padding before a function */
+	IR_PASS_NO_FUNCTION_ALIGN = 1 << 3,	/* "no-function-align": no padding of functions to 16 bytes */
 	IR_PASS_SLOT_SHARE = 1 << 4,		/* "slot-share": frame slots of different scopes share space */
 	IR_PASS_CONST_ARITH = 1 << 5,		/* "const-arith": multiplication and division by constants */
 	IR_PASS_COPY_TARGET = 1 << 6,		/* "copy-target": a value made straight in its variable's register */
@@ -496,6 +515,7 @@ struct ir_func {
 	enum ir_call_conv call_conv;	/* the convention the body is entered by; IR_CC_DEFAULT by default */
 	struct zc_vec params;		/* struct ir_param */
 	struct zc_vec slots;		/* struct ir_slot */
+	struct zc_vec scopes;		/* uint32_t: the parent of each scope, by number; [0] is the root, its own parent, and every other parent's number is below its child's */
 	struct zc_vec blocks;		/* struct ir_block *; block 0 is the entry */
 	uint32_t vreg_count;		/* registers are 1 .. vreg_count */
 	struct zc_vec vreg_types;	/* enum ir_type, index = vreg */
@@ -653,10 +673,10 @@ struct ir_symbol {
 	const char *alias;		/* __attribute__((alias)): the name of the symbol this one is another name of, or NULL */
 	int discardable;		/* internal and emitted only if referenced (static inline, C99 inline helpers) */
 	int thread_local;		/* C11 _Thread_local object: IR_GLOBALADDR of it is a TLS access */
-	/* objects */
+	/* objects; align also holds what __attribute__((aligned)) asks of a function, 0 for none */
 	uint64_t size;
 	unsigned align;
-	int read_only;			/* const-qualified with no pointer relocations: .rodata */
+	int read_only;			/* const-qualified: .rodata, or .data.rel.ro when it holds pointers and the position is not stated to be fixed */
 	int string_literal;
 	struct ir_data *data;		/* NULL for an undefined object; bytes empty means .bss */
 	/* functions */
@@ -675,6 +695,12 @@ struct ir_module {
 	struct zc_diag *diag;
 	int may_be_shared;		/* the object may go into a shared object (-G, -shared, -fPIC): C17 TLS model choice */
 	int pic;			/* 1 when the code must be position independent (a dynamic link or -fPIC and its kin); x86_64, arm64 and riscv64 do not read it */
+	int fixed_address;		/* 1 when the position was stated to be fixed (-fno-pic or -fno-pie last, and no dynamic output is made), so a const object that holds pointers may be read-only data; 0 by default */
+	int function_sections;		/* -ffunction-sections: a function that names no section goes to one of its own name; 0 by default */
+	int data_sections;		/* -fdata-sections: an object that names no section goes to one of its own name (a string literal stays in the shared one); 0 by default */
+	int has_frame_limit;		/* -Wframe-larger-than= is in force; 0 by default */
+	uint64_t frame_limit;		/* the bytes a function's frame may reach without a warning, when has_frame_limit */
+	int frame_limit_is_error;	/* that warning is an error (-Werror=frame-larger-than=); 0 by default */
 	unsigned features;		/* ZC_FEAT_* in force; starts as the target's default_features */
 	int openmp;			/* the translation unit was compiled with -fopenmp: the outlining pass may run; 0 by default */
 	int omp_runtime_used;		/* 1 once an om_* builder emitted a call of the OpenMP runtime (__zomp_*); outlining then keeps a reference to the runtime's ABI mark; 0 by default */
@@ -698,6 +724,7 @@ struct ir_builder {
 	struct ir_func *func;
 	struct ir_block *block;		/* current block; NULL after a terminator until ir_builder_set_block */
 	struct zc_loc loc;		/* copied into every emitted instruction */
+	uint32_t scope;			/* the current scope of func->scopes, copied into every emitted call; 0 at init */
 };
 
 /*
@@ -861,7 +888,8 @@ enum ir_type ir_vreg_type(const struct ir_func *func, ir_vreg vreg);
  *
  * The slot starts address_taken (the safe side); the front end clears it
  * for scalars whose address never escapes, which -O1 may promote.  name is
- * for listings and may be NULL.
+ * for listings and may be NULL.  The slot is in the root scope, which
+ * shares space with no other slot.
  */
 uint32_t ir_slot_new(struct ir_func *func, uint64_t size, unsigned align, const char *name);
 
@@ -869,6 +897,31 @@ uint32_t ir_slot_new(struct ir_func *func, uint64_t size, unsigned align, const 
  * Returns the slot numbered slot.
  */
 struct ir_slot *ir_slot_at(const struct ir_func *func, uint32_t slot);
+
+/*
+ * Returns a new scope of func, a child of the scope numbered parent; a
+ * parent that is not a scope of the function is an internal error.
+ */
+uint32_t ir_scope_new(struct ir_func *func, uint32_t parent);
+
+/*
+ * Puts every slot and call of func back into the root scope and leaves the
+ * root as its only scope.
+ */
+void ir_func_clear_scopes(struct ir_func *func);
+
+/*
+ * Places the objects of a frame from start upward by the tree of their
+ * scopes and returns the end of the last byte used.
+ *
+ * A scope's objects are placed above the objects of its parents, the larger
+ * alignment first and, among equal alignments, in the order given; scopes
+ * of which neither holds the other may share bytes.  With parents NULL or
+ * scope_count 1 or less, every object is in one scope.  Objects of size 0
+ * get no place.  max_align, when not NULL, is set to the largest alignment
+ * of a placed object (1 when there is none).
+ */
+uint64_t ir_frame_place(struct ir_frame_object *objects, uint32_t count, const uint32_t *parents, uint32_t scope_count, uint64_t start, unsigned *max_align);
 
 /*
  * Adds a parameter and returns its number.
@@ -1141,7 +1194,7 @@ void ir_emit_fence(struct ir_builder *builder, enum ir_memory_order order, int s
 
 /*
  * Emits a call; returns a new register for a scalar result, 0 for VOID and
- * BLK.
+ * BLK.  The builder's scope is recorded in the call.
  */
 ir_vreg ir_emit_call(struct ir_builder *builder, struct ir_call *call);
 
@@ -1317,9 +1370,16 @@ uint32_t ir_pass_by_name(const char *name);
 /*
  * Optimizes every function of the module at level.
  *
- * Level 0 does nothing; level 1 runs the passes below to a fixed point, at
- * most 8 rounds.  At any level, the module's set of passes is first given to
- * every function with a body in its range (and written by opt_list).
+ * Level 0 does nothing but what the general-registers rule below needs;
+ * level 1 runs the passes below to a fixed point, at most 8 rounds.  At any
+ * level, the module's set of passes is first given to every function with a
+ * body in its range (and written by opt_list).
+ *
+ * Where the code may only use the general registers
+ * (ZC_FEAT_GENERAL_REGS_ONLY), at any level and after the passes, the
+ * floating constants of a block of a function with a floating value are
+ * folded, a float or double constant is stored as the integer of its bytes,
+ * and the dead code that leaves behind is removed.
  */
 void ir_opt_run(struct ir_module *module, int level);
 

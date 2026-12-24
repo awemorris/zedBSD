@@ -220,6 +220,11 @@ ph_time_make(
 
 /*
  * Splits a time into its year, month (1 to 12) and day.
+ *
+ * Procedure referenced: Howard Hinnant, "chrono-Compatible Low-Level
+ * Date Algorithms" (2021-09-01), civil_from_days,
+ * https://howardhinnant.github.io/date_algorithms.html, donated to the
+ * public domain by its author.
  */
 void
 ph_time_split(
@@ -383,7 +388,15 @@ exif_read32(
 	return ((unsigned long)data[3] << 24) | ((unsigned long)data[2] << 16) | ((unsigned long)data[1] << 8) | (unsigned long)data[0];
 }
 
-/* Counts the days from 1970-01-01 to a date (eras of 400 years from March 1st, year 0). */
+/*
+ * Counts the days from 1970-01-01 to a date (eras of 400 years from March
+ * 1st, year 0).
+ *
+ * Procedure referenced: Howard Hinnant, "chrono-Compatible Low-Level
+ * Date Algorithms" (2021-09-01), days_from_civil,
+ * https://howardhinnant.github.io/date_algorithms.html, donated to the
+ * public domain by its author.
+ */
 static int64_t
 exif_days(
 	int year,

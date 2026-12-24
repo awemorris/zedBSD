@@ -90,7 +90,7 @@
 
 /* The most bytes one function's entry of a relay takes, and the room the code of one unit leaves for its relay. */
 #define VM_MASM_RELAY_ENTRY_MAX	40U
-#define VM_MASM_RELAY_ROOM	8192U
+#define VM_MASM_RELAY_ROOM	16384U
 
 /*
  * A call of a C function goes straight to the function (no table of

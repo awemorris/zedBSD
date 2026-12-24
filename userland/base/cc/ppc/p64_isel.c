@@ -739,6 +739,9 @@ p64_finish_frame(
 
 	/* Rewrites the accesses whose displacement an instruction cannot hold, the prologue and the epilogues included. */
 	p64_frame_fix_displacements(func);
+
+	/* The stack goes down by the whole frame, the saves in it. */
+	func->frame_size = frame.size;
 }
 
 /* Returns the state of the 64-bit lowering that holds this isel. */
@@ -1149,6 +1152,9 @@ p64_map_registers(
 	     slot_number++) {
 		ir_slot = ir_slot_at(func, slot_number);
 		isel->slot_map[slot_number] = (int32_t)cg_slot_new(isel->out, ir_slot->size, ir_slot->align);
+
+		/* The object's scope decides which other slots may share its bytes. */
+		cg_slot_at(isel->out, (uint32_t)isel->slot_map[slot_number])->scope = ir_slot->scope;
 	}
 
 	/* Gives each register of the function its form. */

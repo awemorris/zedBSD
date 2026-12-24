@@ -977,16 +977,16 @@ lexer_identifier(
 		second = lexer_peek(lexer, 1);
 		if (unit == '\\') {
 			if (second != 'u')
-				lexer_fail(lexer, "Invalid Unicode escape sequence");
+				lexer_fail(lexer, "a '\\' in a name must begin a '\\u' escape");
 			lexer->position += 2U;
 			code_point = lexer_unicode_escape(lexer, &valid);
 			if (!valid)
-				lexer_fail(lexer, "Invalid Unicode escape sequence");
+				lexer_fail(lexer, "'\\u' is not followed by a code point");
 			allowed = lexer_is_identifier_part(code_point);
 			if (first)
 				allowed = lexer_is_identifier_start(code_point);
 			if (!allowed)
-				lexer_fail(lexer, "Invalid Unicode escape sequence");
+				lexer_fail(lexer, "a '\\u' escape names a character that cannot be in a name");
 			token->escaped = 1;
 			lexer_append_code_point(lexer, units, code_point);
 			first = 0;
@@ -1137,7 +1137,7 @@ lexer_number(
 	} else {
 		/* A decimal integer part (possibly empty before a .); a separator never follows a leading 0. */
 		if (unit == '0' && second == '_')
-			lexer_fail(lexer, "Numeric separator can not be used after leading 0.");
+			lexer_fail(lexer, "a numeric separator cannot follow the 0 a number begins with");
 		lexer_digits(lexer, 10, numeral, &count, 1);
 	}
 
@@ -1439,9 +1439,9 @@ lexer_escape(
 		low = lexer_hex(lexer_peek(lexer, 2));
 		if (high < 0 || low < 0) {
 			if (!template_part)
-				lexer_fail(lexer, "Invalid hexadecimal escape sequence");
+				lexer_fail(lexer, "'\\x' is not followed by two hexadecimal digits");
 			if (token->invalid_escape == NULL)
-				token->invalid_escape = "Invalid hexadecimal escape sequence";
+				token->invalid_escape = "'\\x' is not followed by two hexadecimal digits";
 			lexer->position++;
 			return 0;
 		}
@@ -1459,9 +1459,9 @@ lexer_escape(
 		code_point = lexer_unicode_escape(lexer, &valid);
 		if (!valid) {
 			if (!template_part)
-				lexer_fail(lexer, "Invalid Unicode escape sequence");
+				lexer_fail(lexer, "'\\u' is not followed by a code point");
 			if (token->invalid_escape == NULL)
-				token->invalid_escape = "Invalid Unicode escape sequence";
+				token->invalid_escape = "'\\u' is not followed by a code point";
 			return 0;
 		}
 
@@ -1483,9 +1483,9 @@ lexer_escape(
 	if (unit >= '0' && unit <= '9') {
 		if (template_part) {
 			if (token->invalid_escape == NULL) {
-				token->invalid_escape = "Octal escape sequences are not allowed in template strings.";
+				token->invalid_escape = "a template cannot hold an octal escape";
 				if (unit >= '8')
-					token->invalid_escape = "\\8 and \\9 are not allowed in template strings.";
+					token->invalid_escape = "a template cannot hold '\\8' or '\\9'";
 			}
 			lexer->position++;
 			return 0;
@@ -1576,7 +1576,7 @@ lexer_regexp(
 		/* The body must end on its line. */
 		ended = lexer_line_ends(lexer);
 		if (ended)
-			lexer_fail(lexer, "Invalid regular expression: missing /");
+			lexer_fail(lexer, "A RegExp literal must end with a / on its line");
 		unit = lexer->source[lexer->position];
 
 		/* An escape takes the next character, which must not end the line. */
@@ -1584,7 +1584,7 @@ lexer_regexp(
 			lexer->position++;
 			ended = lexer_line_ends(lexer);
 			if (ended)
-				lexer_fail(lexer, "Invalid regular expression: missing /");
+				lexer_fail(lexer, "A RegExp literal must end with a / on its line");
 			lexer->position++;
 			continue;
 		}
@@ -1618,7 +1618,7 @@ lexer_regexp(
 	/* An escape cannot spell a flag. */
 	unit = lexer_peek(lexer, 0);
 	if (unit == '\\')
-		lexer_fail(lexer, "Invalid regular expression flags");
+		lexer_fail(lexer, "Unknown or repeated flag after a RegExp literal");
 
 	/* The token. */
 	token->kind = JS_TOKEN_REGEXP;
@@ -2129,14 +2129,14 @@ js_legacy_octal_message(
 	/* A number: 01 or 08. */
 	if (number) {
 		if (legacy_octal == JS_LEGACY_DECIMAL)
-			return "Decimals with leading zeros are not allowed in strict mode.";
-		return "Octal literals are not allowed in strict mode.";
+			return "strict code cannot hold a decimal number with a leading 0";
+		return "strict code cannot hold an octal number with a leading 0";
 	}
 
 	/* A string: \8 or \9, or an octal escape. */
 	if (legacy_octal == JS_LEGACY_DECIMAL)
-		return "\\8 and \\9 are not allowed in strict mode.";
-	return "Octal escape sequences are not allowed in strict mode.";
+		return "strict code cannot hold '\\8' or '\\9'";
+	return "strict code cannot hold an octal escape";
 }
 
 /* Fails the parse at the lexer's place. */

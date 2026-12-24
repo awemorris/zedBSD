@@ -321,7 +321,10 @@ static const struct bind_interface *const window_interfaces[BIND_INTERFACES] = {
 	&bind_mathml_element_interface,
 	&bind_html_all_collection_interface,
 	&bind_dom_rect_list_interface,
-	&bind_path_2d_interface
+	&bind_path_2d_interface,
+	&bind_offscreen_canvas_interface,
+	&bind_offscreen_canvas_rendering_context_2d_interface,
+	&bind_image_bitmap_interface
 };
 
 static int window_script_run(struct bind_window *window, const uint16_t *source, size_t length, struct js_prepared *prepared, const char *name, int kind, int trusted, uint32_t line, uint32_t column);
@@ -645,6 +648,9 @@ bind_window_destroy(
 	if (window == NULL || window->owned)
 		return;
 
+	/* Ends the workers the window owns while the embedder still answers for it. */
+	bind_worker_forget(window);
+
 	/* Retires child contexts while the primary Document cells are still live. */
 	bind_frames_release(window);
 
@@ -674,8 +680,9 @@ bind_window_detach(
 	if (window->document != NULL && window->document->pdf_release != NULL)
 		window->document->pdf_release(window->document);
 
-	/* The message ports that cross agents and are at home here are closed. */
+	/* The message ports that cross agents and are at home here are closed, and the workers it owns are ended. */
 	bind_port_forget(window);
+	bind_worker_forget(window);
 
 	/* This context no longer delivers its own queued tasks, nor its requests' callbacks. */
 	if (window->realm->managed)

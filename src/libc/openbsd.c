@@ -353,6 +353,11 @@ daemon(
  * Counts the days from 1970-01-01 to the given date, by moving the start of
  * the year to March so that the leap day falls at the end of a year and the
  * month lengths repeat on a five-month cycle.
+ *
+ * Procedure referenced: Howard Hinnant, "chrono-Compatible Low-Level
+ * Date Algorithms" (2021-09-01), days_from_civil,
+ * https://howardhinnant.github.io/date_algorithms.html, donated to the
+ * public domain by its author.
  */
 static int64_t
 days_from_civil(

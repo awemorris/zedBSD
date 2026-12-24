@@ -213,6 +213,7 @@ __pthread_robust_unlock(
 	uint32_t old;
 	unsigned wake_all;
 	unsigned depth;
+	int pshared;
 
 	/* Reads who the caller is and what the word holds. */
 	self = (uint32_t)pthread_self();
@@ -247,15 +248,18 @@ __pthread_robust_unlock(
 	 * Frees the word, or makes it unrecoverable when the state was never
 	 * made consistent.  The owner-died flag cannot change while this
 	 * thread holds the mutex, so the word is computed before the store.
+	 * Another thread may destroy the mutex at once after it, so only the
+	 * address is used from there on.
 	 */
+	pshared = (int)m->pshared;
 	next = __robust_release_word(seen, &wake_all);
 	old = __atomic_exchange_n(&m->locked, next, __ATOMIC_RELEASE);
 
 	/* Wakes one sleeper, or all of them when nobody may lock again. */
 	if (wake_all != 0U) {
-		__pthread_robust_wake(&m->locked, UINT32_MAX, (int)m->pshared);
+		__pthread_robust_wake(&m->locked, UINT32_MAX, pshared);
 	} else if ((old & KERN_ROBUST_WAITERS) != 0U) {
-		__pthread_robust_wake(&m->locked, 1U, (int)m->pshared);
+		__pthread_robust_wake(&m->locked, 1U, pshared);
 	}
 
 	/* Drops the name now that the word is released. */

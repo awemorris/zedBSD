@@ -40,6 +40,9 @@ terminates the calling thread with the exit status
 .IR result ,
 after running the cleanup handlers and the destructors of thread-specific data.
 It does not return.
+When the last thread of the program terminates, the process ends as if
+.BR exit (3)
+had been called with 0.
 .PP
 .B thrd_join
 waits for the thread to terminate and, if

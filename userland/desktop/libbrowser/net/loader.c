@@ -118,6 +118,9 @@ static void loader_free_queue(struct net_request *queue);
 static void loader_forget(struct net_request *request);
 static int loader_start(struct net_loader_client *client, const char *url, int kind, const struct net_send *send, int waited, net_request_done done, net_request_progress progress, void *context, struct net_request **request);
 static void loader_abort_marked(struct net_request *request);
+#ifdef WORKER_TEST_WAIT_DELAY_US
+static void loader_test_wait_delay(void);
+#endif
 static void loader_unlink_live(struct net_request *request);
 static int loader_locks(struct net_loader *loader);
 static void loader_locks_release(struct net_loader *loader);
@@ -555,8 +558,26 @@ loader_start(
 		return EPROTONOSUPPORT;
 	}
 
+#ifdef WORKER_TEST_WAIT_DELAY_US
+	/* A test build holds a request that is to be waited for apart from the refusal of its client. */
+	if (waited)
+		loader_test_wait_delay();
+#endif
+
 	/* Handed to the network thread, which begins it, and one of the client's live requests. */
 	wb_mutex_lock(&loader->lock);
+
+	/*
+	 * A client whose thread is asked to end starts nothing to be waited for,
+	 * looked at under the same lock as the refusal is set, so no wait can
+	 * begin after it: the request is in no list yet, and goes at once.
+	 */
+	if (waited && client->waits_refused) {
+		wb_mutex_unlock(&loader->lock);
+
+		loader_free(made);
+		return ECANCELED;
+	}
 
 	if (loader->incoming_last != NULL)
 		loader->incoming_last->queue_next = made;
@@ -803,6 +824,22 @@ net_request_response(
 {
 	/* The response the request read. */
 	return &request->response;
+}
+
+/*
+ * Moves a request's response body out, so a large one that goes on to
+ * another owner is not copied.  Valid only in the request's callback: the
+ * network thread's last reads of the body (the record of it, the cache's
+ * copy) are done before the callback.
+ */
+void
+net_request_take_body(
+	struct net_request *request,
+	struct wb_buffer *body)
+{
+	/* The caller has the bytes, and the response an empty body. */
+	*body = request->response.body;
+	wb_buffer_init(&request->response.body);
 }
 
 /* Tells why a request failed over TLS ("" when it did not), valid in its callback. */
@@ -1087,6 +1124,34 @@ net_loader_client_abort_waited(
 	loader = client->loader;
 	wb_mutex_lock(&loader->lock);
 
+	for (request = client->live; request != NULL; request = request->live_next) {
+		if (request->waited)
+			loader_abort_marked(request);
+	}
+
+	wb_mutex_unlock(&loader->lock);
+
+	/* The network thread wakes to close them. */
+	loader_poke(loader);
+}
+
+/*
+ * From any thread: every request of the client that is waited for ends
+ * with ECANCELED, and no later one starts to be waited for, so a thread
+ * that is asked to end never stops at a wait again.
+ */
+void
+net_loader_client_refuse_waits(
+	struct net_loader_client *client)
+{
+	struct net_loader *loader;
+	struct net_request *request;
+
+	/* The mark and the aborts under the one lock a request is handed over under. */
+	loader = client->loader;
+	wb_mutex_lock(&loader->lock);
+
+	client->waits_refused = 1;
 	for (request = client->live; request != NULL; request = request->live_next) {
 		if (request->waited)
 			loader_abort_marked(request);
@@ -3937,6 +4002,20 @@ loader_forget(
 
 	wb_mutex_unlock(&loader->lock);
 }
+
+#ifdef WORKER_TEST_WAIT_DELAY_US
+/* Sleeps for the test build's delay. */
+static void
+loader_test_wait_delay(void)
+{
+	struct timespec wait;
+
+	/* The delay. */
+	wait.tv_sec = 0;
+	wait.tv_nsec = (long)(WORKER_TEST_WAIT_DELAY_US) * 1000L;
+	(void)nanosleep(&wait, NULL);
+}
+#endif
 
 /* Marks a request aborted unless it finished (the caller holds the loader's lock and pokes the network thread). */
 static void

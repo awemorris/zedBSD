@@ -2789,6 +2789,56 @@ test_v25_inline_asm(void)
 	fixture_close(&f);
 }
 
+/* Checks v30 scopes. */
+static void
+test_v30_scopes(void)
+{
+	struct fixture f;
+	struct ir_call *call;
+	struct ir_slot *slot;
+	uint32_t *parents;
+	uint32_t callee;
+	uint32_t made;
+	uint32_t scope;
+
+	/* A slot and a call in a scope below the root pass. */
+	fixture_open_default(&f);
+	scope = ir_scope_new(f.func, 0);
+	made = ir_slot_new(f.func, 8, 8, NULL);
+	slot = ir_slot_at(f.func, made);
+	slot->scope = scope;
+	ir_emit_slotaddr(&f.builder, made);
+	callee = ir_symbol_get(&f.module, "callee", IR_SYM_FUNCTION);
+	call = ir_call_new(&f.module, 0);
+	call->callee = ir_opd_global(callee, 0);
+	call->ret_type = IR_VOID;
+	f.builder.scope = scope;
+	ir_emit_call(&f.builder, call);
+	finish(&f);
+	CHECK(is_clean(&f));
+
+	/* A scope that is not below its parent, a slot and a call of a scope that does not exist. */
+	parents = f.func->scopes.items;
+	parents[1] = 1;
+	CHECK(has_rule(&f, "V30"));
+	parents[1] = 0;
+	slot->scope = 2;
+	CHECK(has_rule(&f, "V30"));
+	slot->scope = scope;
+	call->scope = 2;
+	CHECK(has_rule(&f, "V30"));
+	call->scope = scope;
+	CHECK(is_clean(&f));
+
+	/* A root that is not its own parent, and no scope at all. */
+	parents[0] = 1;
+	CHECK(has_rule(&f, "V30"));
+	parents[0] = 0;
+	zc_vec_truncate(&f.func->scopes, 0);
+	CHECK(has_rule(&f, "V30"));
+	fixture_close(&f);
+}
+
 /*
  * Runs every test of this program and reports the counts.
  */
@@ -2829,6 +2879,7 @@ main(void)
 	test_v25_register_variable();
 	test_v26_call_conv();
 	test_v29_regparm();
+	test_v30_scopes();
 	test_pointer_type();
 
 	/* Prints the summary line the test runner reads. */

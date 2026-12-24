@@ -205,6 +205,25 @@ void media_scaler_free(struct media_scaler *scaler);
 /* Describes a picture the GPU holds: 0, or ENOTSUP for a picture in the CPU's memory. */
 int media_frame_gpu(const struct media_frame *frame, struct media_gpu_picture *gpu);
 
+/*
+ * The planes of a picture in the CPU's memory: luma is height rows of width
+ * bytes, chroma (height + 1) / 2 rows of (width + 1) / 2 pairs (Cb, then Cr),
+ * both pitch bytes apart.  colour is MEDIA_COLOUR_*.  The pointers live as
+ * long as the caller's reference to the picture.
+ */
+struct media_frame_planes {
+	const uint8_t *luma;
+	const uint8_t *chroma;
+	uint32_t pitch;
+	uint32_t width;
+	uint32_t height;
+	unsigned colour;
+	int full_range;
+};
+
+/* Describes the planes of a picture in the CPU's memory: 0, or ENOTSUP when it has none. */
+int media_frame_planes(const struct media_frame *frame, struct media_frame_planes *planes);
+
 /* Describes scanout image capability fd and Y/UV plane layout of a GPU picture, or ENOTSUP. */
 int media_frame_gpu_scanout(const struct media_frame *frame, struct media_gpu_scanout *scanout);
 

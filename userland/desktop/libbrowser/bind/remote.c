@@ -418,6 +418,55 @@ bind_tape_ports(
 	return count;
 }
 
+/* Makes a tape a note (bind.h): its one item is the note's negative number. */
+int
+bind_tape_note(
+	struct bind_tape *tape,
+	int what)
+{
+	struct bind_tape_item item;
+	struct bind_tape_item *made;
+	int error;
+
+	/* A tape that is a note already takes the new one, with nothing to allocate. */
+	if (tape->items.count == 1U) {
+		made = wb_vector_at(&tape->items, 0);
+		made->number = -(double)what;
+		return 0;
+	}
+
+	/* The one item. */
+	memset(&item, 0, sizeof(item));
+	item.type = BIND_TAPE_NUMBER;
+	item.number = -(double)what;
+	error = wb_vector_push(&tape->items, &item);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the tape says what. */
+	return 0;
+}
+
+/* Which note a tape is, or 0 when it is not one. */
+int
+bind_tape_note_of(
+	const struct bind_tape *tape)
+{
+	const struct bind_tape_item *item;
+
+	/* A note is one item; a message has at least its head and its value. */
+	if (tape->items.count != 1U)
+		return 0;
+	item = wb_vector_at(&tape->items, 0);
+	if (item->type != BIND_TAPE_NUMBER || item->number >= 0.0)
+		return 0;
+
+	/* Succeeded: which note. */
+	if (item->number <= -(double)BIND_NOTE_FAILED)
+		return BIND_NOTE_FAILED;
+	return BIND_NOTE_ENDED;
+}
+
 /*
  * Makes a window reach windows of other agents through the embedder's
  * calls; framed says it is the top-level window of a frame of another agent
@@ -474,6 +523,8 @@ bind_remote_trace(
 		VM_HEAP_TRACE_FIELD(heap, window->remote_lookup);
 	if (window->port_hooks != NULL)
 		VM_HEAP_TRACE_FIELD(heap, window->port_hooks);
+	if (window->worker_hooks != NULL)
+		VM_HEAP_TRACE_FIELD(heap, window->worker_hooks);
 	if (window->remote_parent != NULL)
 		VM_HEAP_TRACE_FIELD(heap, window->remote_parent);
 	if (window->remote_top != NULL)

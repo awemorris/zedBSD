@@ -4,18 +4,17 @@
 # SPDX-License-Identifier: Zlib
 """Generates the static tables of the Brotli decoder.
 
-  gen-brotli-dict.py RFC7932.TXT OUTPUT.c
+  gen-brotli-dict.py RFC7932.TXT DICTIONARY.c
 
 RFC7932.TXT is the text of RFC 7932 (Brotli Compressed Data Format),
 downloaded and checked by tools/regenerate.sh; it is not kept in the source
-tree, and the output (dict.c) is committed.  The output holds the
-data the format defines, taken from the RFC's text:
+tree, and the output (dictionary.c) is committed.  The output holds the
+data of the format that cannot be computed, taken from the RFC's text:
 
   brotli_dictionary       Appendix A: the static dictionary (122784 bytes)
   brotli_dictionary_bits  Appendix A: NDBITS, the bit depth of the words of
                           each length
   brotli_transforms       Appendix B: the 121 word transformations
-  brotli_context_lut      Section 7.1: Lut0, Lut1 and Lut2
 
 Each table is checked against the length and the CRC-32 the RFC states for it
 (Appendix C); a mismatch ends the run with status 1.
@@ -29,16 +28,19 @@ DICTIONARY_LENGTH = 122784
 DICTIONARY_CRC = 0x5136CB04
 TRANSFORMS_LENGTH = 648
 TRANSFORMS_CRC = 0x3D965F81
-LUT_CRC = {0: 0x8E91EFB7, 1: 0xD01A32F4, 2: 0x0DD7A0D6}
 
 KIND = {"Identity": 0, "FermentFirst": 1, "FermentAll": 2}
 for _k in range(1, 10):
     KIND["OmitFirst%d" % _k] = 2 + _k
     KIND["OmitLast%d" % _k] = 11 + _k
 
-COPYRIGHT = (
-    "Copyright (c) 2016 IETF Trust and the persons identified as the\n"
-    " * document authors.  All rights reserved."
+# The notice at the head of the generated file, which holds the text taken from the RFC.
+NOTICE = (
+    " * Copyright (c) 2016 IETF Trust and the persons identified as the\n"
+    " * document authors.  All rights reserved.\n"
+    " * Code Components extracted from the RFC are under the Simplified BSD License:\n"
+    " * its text is in userland/desktop/libbrotli/RFC7932-BSD-2-Clause, which is\n"
+    " * installed as /usr/share/licenses/libbrotli/RFC7932-BSD-2-Clause.\n"
 )
 
 
@@ -156,31 +158,6 @@ def read_transforms(lines):
     return rows
 
 
-def read_luts(lines):
-    """Lut0, Lut1 and Lut2 of Section 7.1: 256 numbers each."""
-    luts = []
-    for which in range(3):
-        marker = "Lut%d :=" % which
-        values = []
-        index = 0
-        while index < len(lines) and lines[index].strip() != marker:
-            index += 1
-        if index == len(lines):
-            fail("%s not found" % marker)
-        index += 1
-        while len(values) < 256 and index < len(lines):
-            line = lines[index]
-            index += 1
-            if re.match(r"^\s+[0-9, ]+$", line):
-                values += [int(n) for n in re.findall(r"\d+", line)]
-        if len(values) != 256:
-            fail("%s has %d numbers" % (marker, len(values)))
-        if zlib.crc32(bytes(values)) != LUT_CRC[which]:
-            fail("%s CRC-32 is 0x%08x" % (marker, zlib.crc32(bytes(values))))
-        luts.append(values)
-    return luts
-
-
 def c_bytes(data):
     """Rows of 16 bytes, as the body of a C array initializer."""
     rows = []
@@ -205,7 +182,7 @@ def c_string(data):
 
 def main():
     if len(sys.argv) != 3:
-        sys.stderr.write("usage: gen-brotli-dict.py RFC7932.TXT OUTPUT.c\n")
+        sys.stderr.write("usage: gen-brotli-dict.py RFC7932.TXT DICTIONARY.c\n")
         return 2
     with open(sys.argv[1], encoding="latin-1") as stream:
         lines = stream.read().split("\n")
@@ -213,7 +190,6 @@ def main():
     ndbits = read_ndbits(lines)
     check_dictionary_size(ndbits, dictionary)
     transforms = read_transforms(lines)
-    luts = read_luts(lines)
 
     out = []
     out.append("/*\n"
@@ -221,13 +197,9 @@ def main():
                " * Regenerate with userland/desktop/libbrotli/tools/regenerate.sh, which\n"
                " * pins the RFC's URL and SHA-256.\n"
                " *\n"
-               " * The static dictionary (Appendix A), the word transformations (Appendix B)\n"
-               " * and the context lookup tables (Section 7.1) of RFC 7932, Brotli Compressed\n"
-               " * Data Format.\n"
-               " * " + COPYRIGHT + "\n"
-               " * Code Components extracted from the RFC are under the Simplified BSD License:\n"
-               " * its text is in userland/desktop/libbrotli/RFC7932-BSD-2-Clause, which is\n"
-               " * installed as /usr/share/licenses/libbrotli/RFC7932-BSD-2-Clause.\n"
+               " * The static dictionary (Appendix A) and the word transformations\n"
+               " * (Appendix B) of RFC 7932, Brotli Compressed Data Format.\n"
+               + NOTICE +
                " */\n\n"
                '#include "brotli.h"\n')
     out.append("\n/* The static dictionary: every word of every length, one length after another (RFC 7932 Appendix A). */\n")
@@ -238,11 +210,6 @@ def main():
     out.append("const struct brotli_transform brotli_transforms[121] = {\n")
     for prefix, kind, suffix in transforms:
         out.append("\t{ %s, %d, %d, %s, %d },\n" % (c_string(prefix), len(prefix), kind, c_string(suffix), len(suffix)))
-    out.append("};\n")
-    out.append("\n/* The context lookup tables Lut0, Lut1 and Lut2 of the literal context modes (Section 7.1). */\n")
-    out.append("const unsigned char brotli_context_lut[3][256] = {\n")
-    for which in range(3):
-        out.append("\t{\n%s\n\t},\n" % c_bytes(bytes(luts[which])).replace("\n\t", "\n\t\t").replace("\t0x", "\t\t0x", 1))
     out.append("};\n")
     with open(sys.argv[2], "w", encoding="ascii") as stream:
         stream.write("".join(out))

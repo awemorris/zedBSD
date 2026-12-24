@@ -29,6 +29,7 @@ KEILAND_LINUX_TERMINAL_SOURCES := \
 	userland/desktop/terminal/primary.c \
 	userland/desktop/terminal/touch.c \
 	userland/desktop/terminal/width.c \
+	userland/desktop/terminal/marks.c \
 	userland/desktop/terminal/settings.c \
 	userland/desktop/terminal/settings-page.c \
 	userland/desktop/terminal/settings-key.c \
@@ -44,9 +45,6 @@ KEILAND_LINUX_TERMINAL_SOURCES := \
 	userland/base/ssh/ssh-common.c \
 	$(LIBCRYPTO_SOURCES) \
 	$(LIBCRYPTO_POSIX_SOURCES)
-
-# The license of OpenBSD's bcrypt_pbkdf, whose steps ssh-bcrypt.c follows.
-$(eval $(call KEILAND_LINUX_DATA,share/licenses/ssh/bcrypt_pbkdf-LICENSE,userland/base/ssh/bcrypt_pbkdf-LICENSE))
 
 # The license of the Unicode data in the table of East Asian widths (ambiguous.h).
 $(eval $(call KEILAND_LINUX_DATA,share/licenses/unicode/Unicode-License-V3,userland/base/licenses/browser/Unicode-License-V3))

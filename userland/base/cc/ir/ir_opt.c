@@ -74,6 +74,9 @@
 /* Offsets farther from zero than this are not compared, which keeps the range arithmetic far from overflow. */
 #define CSE_OFFSET_LIMIT ((int64_t)1 << 40)
 
+/* A register that holds the addresses of more than one slot. */
+#define SLOT_OWNER_SHARED 0xffffffffU
+
 /*
  * A set of registers or blocks as a bit array: the words and the number of
  * bits.  Freed by bitset_free.
@@ -100,6 +103,7 @@ struct fold_state {
 	struct zc_fp *fp_known;
 	unsigned char *is_fp_known;
 	struct zc_vec touched;		/* ir_vreg, with repeats */
+	int stores_bits;		/* a store of a floating constant becomes one of an integer */
 };
 
 /*
@@ -248,10 +252,24 @@ struct cse_frame {
 	struct cse_scope scope;
 };
 
+/*
+ * What one look over a function finds about each of its slots: whether some
+ * instruction takes the slot's address, whether some use keeps the slot in
+ * memory, and the one type of its loads and stores (IR_VOID before the
+ * first).
+ */
+struct slot_use {
+	enum ir_type type;
+	unsigned char addressed;
+	unsigned char rejected;
+};
+
 static void optimize_function(struct ir_func *func, const struct ir_module *module);
 static void assign_passes(struct ir_module *module);
 static int last_constant_before_terminator(const struct ir_block *block, ir_vreg vreg, uint64_t *value);
 static int module_has_omp_regions(const struct ir_module *module);
+static void avoid_float_registers(const struct ir_module *module, struct ir_func *func);
+static int uses_float(const struct ir_func *func);
 static unsigned type_width(enum ir_type type);
 static enum zc_fp_format type_format(enum ir_type type);
 static unsigned terminator_target_count(const struct ir_inst *inst);
@@ -283,12 +301,15 @@ static unsigned thread_empty_blocks(struct ir_func *func);
 static unsigned merge_straight_blocks(struct ir_func *func);
 static unsigned mark_slot_addresses(const struct ir_func *func, uint32_t slot, unsigned char *mark);
 static int slot_promotable(const struct ir_func *func, uint32_t slot, enum ir_type *type);
+static void find_slot_uses(const struct ir_func *func, struct slot_use *uses);
 static void promote_slot(struct ir_func *func, uint32_t slot, enum ir_type type);
 static int operand_constant(const struct ir_operand *operand, enum ir_type type, const uint64_t *known, const unsigned char *is_known, uint64_t *value);
 static int int_binary_value(enum ir_op op, enum ir_type type, uint64_t left, uint64_t right, uint64_t *value);
 static int int_compare_value(enum ir_cond cond, enum ir_type type, uint64_t left, uint64_t right);
 static int fold_inst(const struct ir_module *module, struct ir_inst *inst, const uint64_t *known, const unsigned char *is_known);
 static int fold_float_inst(struct ir_inst *inst, const struct fold_state *state);
+static unsigned fold_function(const struct ir_module *module, struct ir_func *func, int stores_bits);
+static unsigned store_float_bits(struct ir_inst *inst, const struct fold_state *state);
 static int fp_operand(const struct ir_operand *operand, const struct fold_state *state, struct zc_fp *value);
 static void rewrite_as_float_const(struct ir_inst *inst, enum ir_type type, const struct zc_fp *value);
 static int simplify_identity(struct ir_inst *inst, const uint64_t *known, const unsigned char *is_known);
@@ -346,19 +367,28 @@ static const struct {
 };
 
 /*
- * Returns the set of passes a level of optimization runs; no pass is switched
- * on for any level yet.
+ * Returns the set of passes a level of optimization runs, and -Os (size) adds
+ * the passes that only make the code smaller.
  */
 uint32_t
 ir_passes_for(
 	int level,
 	int size)
 {
-	ZC_UNUSED_PARAMETER(level);
-	ZC_UNUSED_PARAMETER(size);
+	uint32_t passes;
 
-	/* No level runs a pass of its own: every level above 0 is -O1. */
-	return 0;
+	/* -O0 and -O1 run no pass of their own. */
+	if (level < 2)
+		return 0;
+
+	/* The passes of -O2, which -Os runs too. */
+	passes = IR_PASS_SHORT_BRANCH | IR_PASS_PUSH_SAVES | IR_PASS_SLOT_SHARE;
+
+	/* -Os also copies less and leaves out the padding before a function. */
+	if (size != 0)
+		passes |= IR_PASS_SIZE_INLINE | IR_PASS_NO_FUNCTION_ALIGN;
+
+	return passes;
 }
 
 /*
@@ -393,6 +423,7 @@ ir_opt_run(
 	struct ir_symbol *symbol;
 	uint32_t symbol_count;
 	uint32_t symbol_number;
+	int optimizes;
 
 	/* A function with a region must have been outlined first; stopping here is better than making serial code. */
 	if (module_has_omp_regions(module))
@@ -402,16 +433,17 @@ ir_opt_run(
 	assign_passes(module);
 
 	/* Level 0 keeps the program as the front end made it. */
-	if (level < 1)
-		return;
+	optimizes = 0;
+	if (level >= 1)
+		optimizes = 1;
 
 	/* The inliner optimizes each function, callees first, and copies the small ones into their callers. */
-	if (module->no_inline == 0) {
+	if (optimizes != 0 && module->no_inline == 0) {
 		ir_inline_run(module);
-		return;
+		optimizes = 0;
 	}
 
-	/* Optimizes the body of each defined function. */
+	/* Optimizes each body the inliner did not, then keeps the constants out of the floating-point registers where those are not to be used; this comes last, since a store of an integer no longer matches the floating loads the passes pair it with. */
 	symbol_count = ir_symbol_count(module);
 	for (symbol_number = 0;
 	     symbol_number < symbol_count;
@@ -420,7 +452,11 @@ ir_opt_run(
 		if (symbol->func == NULL)
 			continue;
 
-		optimize_function(symbol->func, module);
+		if (optimizes != 0)
+			optimize_function(symbol->func, module);
+
+		if ((module->features & ZC_FEAT_GENERAL_REGS_ONLY) != 0)
+			avoid_float_registers(module, symbol->func);
 	}
 }
 
@@ -492,6 +528,66 @@ module_has_omp_regions(
 }
 
 /*
+ * Rewrites what a function does with floating constants so that it needs no
+ * floating-point register, as far as the constants of one block allow.
+ *
+ * Arithmetic, conversions and comparisons of constants are folded, and a
+ * float or double constant is stored as the integer of its bytes, which is
+ * how an initializer sets a floating member.  A function with no floating
+ * value is left as it is, at every level.
+ */
+static void
+avoid_float_registers(
+	const struct ir_module *module,
+	struct ir_func *func)
+{
+	int has_float;
+
+	/* Only a function that the back end would refuse is changed. */
+	has_float = uses_float(func);
+	if (has_float == 0)
+		return;
+
+	/* Folds the constants and stores their bytes; the constants themselves then have no use left and are removed. */
+	(void)fold_function(module, func, 1);
+	(void)ir_opt_dead_code(func);
+}
+
+/* Tells whether an instruction of the function has a floating type: 1 or 0. */
+static int
+uses_float(
+	const struct ir_func *func)
+{
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	uint32_t block_count;
+	uint32_t block_number;
+	uint32_t inst_count;
+	uint32_t inst_number;
+	int is_float;
+
+	/* Looks at the type of every instruction. */
+	block_count = ir_block_count(func);
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		inst_count = ir_inst_count(block);
+		for (inst_number = 0;
+		     inst_number < inst_count;
+		     inst_number++) {
+			inst = ir_inst_at(block, inst_number);
+			is_float = ir_type_is_float(inst->type);
+			if (is_float != 0)
+				return 1;
+		}
+	}
+
+	/* No instruction has a floating type. */
+	return 0;
+}
+
+/*
  * Removes unreachable blocks, folds constant branches, threads empty blocks and merges straight-line blocks; returns the change count.
  */
 unsigned
@@ -525,49 +621,10 @@ ir_opt_fold(
 	const struct ir_module *module,
 	struct ir_func *func)
 {
-	struct fold_state state;
-	struct ir_block *block;
-	struct ir_inst *inst;
-	uint32_t block_count;
-	uint32_t block_number;
-	uint32_t inst_count;
-	uint32_t inst_number;
-	size_t register_count;
 	unsigned changes;
 
-	changes = 0;
-	register_count = (size_t)func->vreg_count + 1;
-
-	/* Makes the state: nothing is known at the start. */
-	state.known = zc_xcalloc(register_count, sizeof(uint64_t));
-	state.is_known = zc_xcalloc(register_count, 1);
-	state.fp_known = zc_xcalloc(register_count, sizeof(struct zc_fp));
-	state.is_fp_known = zc_xcalloc(register_count, 1);
-	zc_vec_init(&state.touched, sizeof(ir_vreg));
-
-	/* Walks every block; constants are only followed inside one block, so the state is cleared at its end. */
-	block_count = ir_block_count(func);
-	for (block_number = 0;
-	     block_number < block_count;
-	     block_number++) {
-		block = ir_block_at(func, block_number);
-		inst_count = ir_inst_count(block);
-		for (inst_number = 0;
-		     inst_number < inst_count;
-		     inst_number++) {
-			inst = ir_inst_at(block, inst_number);
-			changes += fold_one(module, inst, &state);
-		}
-
-		forget_known(&state);
-	}
-
-	/* Releases the state. */
-	zc_vec_free(&state.touched);
-	free(state.known);
-	free(state.is_known);
-	free(state.fp_known);
-	free(state.is_fp_known);
+	/* A store keeps its type here, which the other passes pair with the type of the loads of the same place. */
+	changes = fold_function(module, func, 0);
 
 	/* Reports how many instructions and operands changed. */
 	return changes;
@@ -1265,18 +1322,17 @@ ir_opt_thread_constant(
 /*
  * Clears the address_taken mark of every slot that promotion could take once the mark is gone; returns the number of slots released.
  *
- * The front end marks a slot when its address is written with &, and a copy of a function body into its caller brings such marks along even when the address went nowhere.  The check that promotion uses (every use of the address is a whole, non-volatile load or store of one type) is run with the mark off; a slot that passes keeps the mark off, and the next promotion turns it into a register.  A slot whose address is passed to a call, accessed in part, or accessed with a volatile or atomic operation fails the check and keeps its mark.  A function that calls setjmp is left alone.
+ * The front end marks a slot when its address is written with &, and a copy of a function body into its caller brings such marks along even when the address went nowhere.  The rules of promotion (every use of the address is a whole, non-volatile load or store of one type) are checked for every slot in one look over the function; a marked slot that passes loses its mark, and the next promotion turns it into a register.  A slot whose address is passed to a call, accessed in part, or accessed with a volatile or atomic operation fails the check and keeps its mark.  A function that calls setjmp is left alone.
  */
 unsigned
 ir_opt_release_slots(
 	struct ir_func *func)
 {
 	struct ir_slot *slot;
-	enum ir_type type;
+	struct slot_use *uses;
 	uint32_t slot_count;
 	uint32_t slot_number;
 	unsigned released;
-	int promotable;
 
 	/* A slot kept in memory is what lets a value survive the second return from setjmp. */
 	if (func->calls_returns_twice)
@@ -1284,8 +1340,10 @@ ir_opt_release_slots(
 
 	released = 0;
 	slot_count = (uint32_t)func->slots.count;
+	uses = zc_xcalloc((size_t)slot_count + 1, sizeof(*uses));
+	find_slot_uses(func, uses);
 
-	/* Tries each marked slot with its mark off. */
+	/* Each marked slot that is loaded or stored, and only so, loses its mark. */
 	for (slot_number = 0;
 	     slot_number < slot_count;
 	     slot_number++) {
@@ -1293,15 +1351,14 @@ ir_opt_release_slots(
 		if (!slot->address_taken)
 			continue;
 
-		slot->address_taken = 0;
-		promotable = slot_promotable(func, slot_number, &type);
-		if (promotable) {
-			released++;
+		if (!uses[slot_number].addressed || uses[slot_number].rejected || uses[slot_number].type == IR_VOID)
 			continue;
-		}
 
-		slot->address_taken = 1;
+		slot->address_taken = 0;
+		released++;
 	}
+
+	free(uses);
 
 	/* Reports how many slots may now be promoted. */
 	return released;
@@ -2695,6 +2752,109 @@ mark_slot_addresses(
 	return found;
 }
 
+/*
+ * Looks over a function once and judges every slot by the rules of
+ * slot_promotable, without the mark of its address: uses, one zeroed entry
+ * per slot, gets what each slot's address is used for.  A register that holds
+ * the addresses of two slots rejects both.
+ */
+static void
+find_slot_uses(
+	const struct ir_func *func,
+	struct slot_use *uses)
+{
+	const struct ir_param *param;
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	const struct ir_operand *operand;
+	struct slot_use *use;
+	uint32_t *owner;
+	uint32_t block_count;
+	uint32_t block_number;
+	uint32_t inst_count;
+	uint32_t inst_number;
+	unsigned operand_count;
+	unsigned operand_number;
+	size_t param_number;
+
+	/* owner[v] is one more than the slot whose address register v holds, 0 for none. */
+	owner = zc_xcalloc((size_t)func->vreg_count + 1, sizeof(*owner));
+	block_count = ir_block_count(func);
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		inst_count = ir_inst_count(block);
+		for (inst_number = 0;
+		     inst_number < inst_count;
+		     inst_number++) {
+			inst = ir_inst_at(block, inst_number);
+			if (inst->op != IR_SLOTADDR || inst->result == 0)
+				continue;
+
+			uses[inst->slot].addressed = 1;
+			if (owner[inst->result] == 0) {
+				owner[inst->result] = inst->slot + 1;
+			} else if (owner[inst->result] != inst->slot + 1) {
+				uses[inst->slot].rejected = 1;
+				if (owner[inst->result] != SLOT_OWNER_SHARED)
+					uses[owner[inst->result] - 1].rejected = 1;
+
+				owner[inst->result] = SLOT_OWNER_SHARED;
+			}
+		}
+	}
+
+	/* The back end fills the slot of an aggregate parameter, and a parameter register that holds an address would be assigned by the ABI too. */
+	for (param_number = 0;
+	     param_number < func->params.count;
+	     param_number++) {
+		param = ir_param_at(func, (uint32_t)param_number);
+		if (param->type == IR_BLK)
+			uses[param->slot].rejected = 1;
+		else if (owner[param->vreg] != 0 && owner[param->vreg] != SLOT_OWNER_SHARED)
+			uses[owner[param->vreg] - 1].rejected = 1;
+	}
+
+	/* An address register may be assigned only by slotaddr and read only as the address of a whole, non-volatile load or store of one type. */
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		inst_count = ir_inst_count(block);
+		for (inst_number = 0;
+		     inst_number < inst_count;
+		     inst_number++) {
+			inst = ir_inst_at(block, inst_number);
+			if (inst->result != 0 && inst->op != IR_SLOTADDR && owner[inst->result] != 0 && owner[inst->result] != SLOT_OWNER_SHARED)
+				uses[owner[inst->result] - 1].rejected = 1;
+
+			operand_count = ir_inst_operand_count(inst);
+			for (operand_number = 0;
+			     operand_number < operand_count;
+			     operand_number++) {
+				/* Reads the operand only; it is not changed. */
+				operand = ir_inst_operand_at((struct ir_inst *)inst, operand_number);
+				if (operand->kind != IR_OPD_VREG || owner[operand->u.vreg] == 0 || owner[operand->u.vreg] == SLOT_OWNER_SHARED)
+					continue;
+
+				use = &uses[owner[operand->u.vreg] - 1];
+				if (operand_number != 0 || (inst->op != IR_LOAD && inst->op != IR_STORE) ||
+				    inst->offset != 0 || (inst->flags & IR_FLAG_VOLATILE) != 0 ||
+				    inst->type == IR_VOID || inst->type == IR_BLK ||
+				    (use->type != IR_VOID && inst->type != use->type)) {
+					use->rejected = 1;
+					continue;
+				}
+
+				use->type = inst->type;
+			}
+		}
+	}
+
+	free(owner);
+}
+
 /* Tells whether a slot is accessed only by whole loads and stores of one type. */
 static int
 slot_promotable(
@@ -3542,6 +3702,62 @@ simplify_identity(
 	return 0;
 }
 
+/* Folds the operations of a function on known constants, as ir_opt_fold describes; stores_bits also turns a store of a float or double constant into one of an integer. */
+static unsigned
+fold_function(
+	const struct ir_module *module,
+	struct ir_func *func,
+	int stores_bits)
+{
+	struct fold_state state;
+	struct ir_block *block;
+	struct ir_inst *inst;
+	uint32_t block_count;
+	uint32_t block_number;
+	uint32_t inst_count;
+	uint32_t inst_number;
+	size_t register_count;
+	unsigned changes;
+
+	changes = 0;
+	register_count = (size_t)func->vreg_count + 1;
+
+	/* Makes the state: nothing is known at the start. */
+	state.known = zc_xcalloc(register_count, sizeof(uint64_t));
+	state.is_known = zc_xcalloc(register_count, 1);
+	state.fp_known = zc_xcalloc(register_count, sizeof(struct zc_fp));
+	state.is_fp_known = zc_xcalloc(register_count, 1);
+	zc_vec_init(&state.touched, sizeof(ir_vreg));
+	state.stores_bits = stores_bits;
+
+	/* Walks every block; constants are only followed inside one block, so the state is cleared at its end. */
+	block_count = ir_block_count(func);
+	for (block_number = 0;
+	     block_number < block_count;
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		inst_count = ir_inst_count(block);
+		for (inst_number = 0;
+		     inst_number < inst_count;
+		     inst_number++) {
+			inst = ir_inst_at(block, inst_number);
+			changes += fold_one(module, inst, &state);
+		}
+
+		forget_known(&state);
+	}
+
+	/* Releases the state. */
+	zc_vec_free(&state.touched);
+	free(state.known);
+	free(state.is_known);
+	free(state.fp_known);
+	free(state.is_fp_known);
+
+	/* Reports how many instructions and operands changed. */
+	return changes;
+}
+
 /*
  * Folds one instruction, replaces its known register operands by constants where that is allowed, and records what it sets; returns the number of changes.
  */
@@ -3570,6 +3786,10 @@ fold_one(
 	/* Puts constants into the operands that take them and constants on the right of the commutative operations. */
 	changes += substitute_constants(inst, state);
 	changes += canonicalize_commutative(inst);
+
+	/* Where the floating-point registers are not used, stores a floating constant as an integer. */
+	if (state->stores_bits != 0)
+		changes += store_float_bits(inst, state);
 
 	/* Remembers what the instruction set. */
 	record_definition(inst, state);
@@ -3616,6 +3836,45 @@ substitute_constants(
 
 	/* How many operands became constants. */
 	return changes;
+}
+
+/*
+ * Turns a store of a known float or double constant into a store of the integer with the same bytes; returns 1 when it did.
+ */
+static unsigned
+store_float_bits(
+	struct ir_inst *inst,
+	const struct fold_state *state)
+{
+	unsigned char object[16];
+	struct zc_fp value;
+	uint64_t bits;
+	int is_known;
+
+	/* Only the two formats that fill an integer exactly are stored so. */
+	if (inst->op != IR_STORE)
+		return 0;
+	if (inst->type != IR_F32 && inst->type != IR_F64)
+		return 0;
+
+	is_known = fp_operand(&inst->a[1], state, &value);
+	if (is_known == 0)
+		return 0;
+
+	/* Encodes the object bytes of the value and reads them back as the integer of the same size. */
+	memset(object, 0, sizeof(object));
+	zc_fp_encode(&value, type_format(inst->type), object);
+	bits = zc_get_le(object, 8);
+
+	/* Stores that integer instead, with the same address and width. */
+	inst->a[1] = ir_opd_imm(bits);
+	if (inst->type == IR_F32)
+		inst->type = IR_I32;
+	else
+		inst->type = IR_I64;
+
+	/* One store changed. */
+	return 1;
 }
 
 /*

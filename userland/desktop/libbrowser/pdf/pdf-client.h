@@ -189,6 +189,12 @@ void wb_pdf_answer_release(struct wb_pdf_answer *answer);
 /* Ends the helper and keeps the bytes and what is known, but not a password typed (a page put away). */
 void wb_pdf_client_suspend(struct wb_pdf_client *client);
 
+/*
+ * Whether the document's bytes were given up, or are being given up, for
+ * other documents (WB_PDF_FAILURE_LOST): 1 or 0.  It has to be loaded again.
+ */
+int wb_pdf_client_lost(struct wb_pdf_client *client);
+
 /* Lets the document be shown again. */
 void wb_pdf_client_resume(struct wb_pdf_client *client);
 
@@ -200,6 +206,12 @@ unsigned wb_pdf_client_collect(void);
 
 /* The limits in force. */
 void wb_pdf_client_limits(struct wb_pdf_limits *limits);
+
+/*
+ * Whether a helper can be started here at all: the system can start an
+ * isolated child, and the helper's program is there.  1 or 0.
+ */
+int wb_pdf_client_available(void);
 
 /* Replaces the limits (tests); helper's text is kept by the caller. */
 void wb_pdf_client_set_limits(const struct wb_pdf_limits *limits);
