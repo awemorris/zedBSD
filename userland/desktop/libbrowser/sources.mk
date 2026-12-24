@@ -43,6 +43,7 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/shape.c \
 	$(LIBBROWSER_DIR)/vm/object.c \
 	$(LIBBROWSER_DIR)/vm/function.c \
+	$(LIBBROWSER_DIR)/vm/core.c \
 	$(LIBBROWSER_DIR)/vm/realm.c \
 	$(LIBBROWSER_DIR)/vm/code.c \
 	$(LIBBROWSER_DIR)/vm/template.c \
@@ -66,6 +67,14 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/vm/jit/masm-check.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-control.c \
+	$(LIBBROWSER_DIR)/vm/jit/ir.c \
+	$(LIBBROWSER_DIR)/vm/jit/ir-build.c \
+	$(LIBBROWSER_DIR)/vm/jit/ir-ops.c \
+	$(LIBBROWSER_DIR)/vm/jit/ir-flow.c \
+	$(LIBBROWSER_DIR)/vm/jit/ir-dump.c \
+	$(LIBBROWSER_DIR)/vm/jit/ir-verify.c \
+	$(LIBBROWSER_DIR)/vm/jit/ir-walk.c \
+	$(LIBBROWSER_DIR)/vm/jit/ir-mode.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-element.c \
 	$(LIBBROWSER_DIR)/vm/jit/baseline-number.c \
 	$(LIBBROWSER_DIR)/js/lexer.c \
@@ -238,6 +247,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/bind/select.c \
 	$(LIBBROWSER_DIR)/bind/range.c \
 	$(LIBBROWSER_DIR)/bind/event.c \
+	$(LIBBROWSER_DIR)/bind/abort.c \
 	$(LIBBROWSER_DIR)/bind/handler.c \
 	$(LIBBROWSER_DIR)/bind/timer.c \
 	$(LIBBROWSER_DIR)/bind/input.c \
@@ -311,6 +321,9 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/view/style.c \
 	$(LIBBROWSER_DIR)/image/decode.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-surface.c \
+	$(LIBBROWSER_DIR)/canvas/canvas-mask.c \
+	$(LIBBROWSER_DIR)/canvas/canvas-log.c \
+	$(LIBBROWSER_DIR)/canvas/canvas-glyph.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-draw.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-image.c \
 	$(LIBBROWSER_DIR)/canvas/canvas-text.c \

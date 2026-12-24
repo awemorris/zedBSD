@@ -61,15 +61,60 @@ vm_page_effective_prot(
 {
 	uint32_t prot;
 
-	prot = page->region->prot;
-	if ((page->flags & VM_MAPPING_COW) != 0)
-		prot &= ~HAL_SPACE_WRITE;
+	/* Takes write from a page a store still has to fault on. */
+	prot = vm_mapping_prot(page, page->region->prot);
 
 	/* A visible device page preserves its backing cache policy and physical identity. */
 	if (prot != 0 && page->region->device != NULL)
 		prot |= vm_device_page_attributes(page->region->device);
 
 	return prot;
+}
+
+/*
+ * Reports the protection that a mapping with these rights gets while a
+ * store into it has to fault first.
+ */
+uint32_t
+vm_prot_without_store(
+	uint32_t prot)
+{
+	uint32_t readonly;
+
+	/* No rights at all stay none. */
+	if (prot == 0)
+		return 0;
+
+	/* Takes write away. */
+	readonly = prot & ~HAL_SPACE_WRITE;
+
+	/* A mapping with write alone becomes readable: the HAL takes no mapping without a right. */
+	if (readonly == 0)
+		readonly = HAL_SPACE_READ;
+
+	/* Reports the rights without a store. */
+	return readonly;
+}
+
+/*
+ * Reports the protection one page is mapped with when its region has prot.
+ */
+uint32_t
+vm_mapping_prot(
+	const struct vm_page *page,
+	uint32_t prot)
+{
+	uint32_t readonly;
+
+	/* A page no store faults on keeps every right. */
+	if ((page->flags & VM_MAPPING_COW) == 0)
+		return prot;
+
+	/* A copy-on-write page takes no store. */
+	readonly = vm_prot_without_store(prot);
+
+	/* Reports the rights of a copy-on-write mapping. */
+	return readonly;
 }
 
 /*
@@ -669,9 +714,7 @@ retry:
 
 		/* Maps the object page, read-only when it is copied on write. */
 		page->object_page = object_page;
-		map_attr = region->prot;
-		if (snapshot_cached)
-			map_attr &= ~HAL_SPACE_WRITE;
+		map_attr = vm_mapping_prot(page, region->prot);
 		map_attr = vm_object_page_map_attr(object_page, map_attr, &isync_stamp);
 		mapped = vm_space_map(vm->space,
 				      (void *)page_address,
@@ -767,6 +810,17 @@ retry:
 		irq = spin_lock_irqsave(&page->private_page->state_lock);
 
 		page->private_page->flags |= VM_PAGE_RESIDENT;
+
+		/*
+		 * A page a program may store into counts as written from the
+		 * start.  Only its page table entry notes the store, and the
+		 * entry may go while the page stays: with an unmap or a copy
+		 * after a fork, with a protection change, or with a reclaim
+		 * that could not write the page out.  A later reclaim would
+		 * then drop the page as one that still matches the file.
+		 */
+		if ((new_reservation_prot & HAL_SPACE_WRITE) != 0)
+			page->private_page->flags |= VM_PAGE_DIRTY;
 		vm_reclaim_class_update_locked(page->private_page);
 
 		page->private_page->generation++;
@@ -1207,6 +1261,7 @@ vmspace_exec_cache_fault(
 	struct vm_private_page *fresh;
 	uintptr_t address;
 	uint32_t prot;
+	uint32_t readonly;
 	uint32_t map_attr;
 	unsigned isync_stamp;
 	unsigned long irq;
@@ -1312,8 +1367,8 @@ vmspace_exec_cache_fault(
 		if (status != HAL_OK)
 			error = ENOMEM;
 	} else if (error == 0) {
-		map_attr = vm_object_page_map_attr(source,
-		    prot & ~HAL_SPACE_WRITE, &isync_stamp);
+		readonly = vm_prot_without_store(prot);
+		map_attr = vm_object_page_map_attr(source, readonly, &isync_stamp);
 		status = vm_space_map(vm->space, (void *)address,
 		    source->pmem.paddr, PAGE_SIZE, map_attr, VM_PHYS_MAP_PAGES);
 		if (status != HAL_OK)
@@ -1403,7 +1458,7 @@ vmspace_fault_around_locked(
 	if (!copy_on_write && (prot & HAL_SPACE_WRITE) != 0)
 		return;
 	if (copy_on_write)
-		prot &= ~HAL_SPACE_WRITE;
+		prot = vm_prot_without_store(prot);
 	if ((prot & (HAL_SPACE_READ | HAL_SPACE_EXEC)) == 0)
 		return;
 

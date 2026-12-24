@@ -14,6 +14,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <uapi/errno.h>
 
 struct drv_usb_scsi_sense {
 	uint8_t key;
@@ -302,13 +303,35 @@ drv_usb_scsi_make_mode_sense6_cache_cdb(void *cdb, size_t length,
 	return 1;
 }
 
+/*
+ * The error a disk goes on refusing writes and flushes with after a write or
+ * a flush failed with error.
+ *
+ * A timeout becomes EIO.  ETIMEDOUT tells the caller that another try may
+ * succeed, which holds for the request that met it and not for one refused
+ * without being sent: the writeback keeps a page whose write answers
+ * ETIMEDOUT and writes it again without an end, while it counts EIO and lets
+ * the page go.
+ */
+static inline int
+drv_usb_scsi_sticky_error(
+	int error)
+{
+	/* A refused request never waited for the device. */
+	if (error == ETIMEDOUT)
+		return EIO;
+
+	/* Every other error, and success, stays as it is. */
+	return error;
+}
+
 static inline void
 drv_usb_scsi_record_flush_result(enum drv_usb_scsi_flush_policy policy,
 	int error, int *sticky_error)
 {
 	if (sticky_error != NULL && *sticky_error == 0 &&
 	    policy == DRV_USB_SCSI_FLUSH_SYNC_CACHE && error != 0)
-		*sticky_error = error;
+		*sticky_error = drv_usb_scsi_sticky_error(error);
 }
 
 static inline int

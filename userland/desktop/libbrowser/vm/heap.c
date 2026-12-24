@@ -149,6 +149,7 @@
 #define HEAP_BLIND_SCRIPT	0x1U
 #define HEAP_BLIND_OTHER	0x2U
 #define HEAP_BLIND_STRING	0x4U
+#define HEAP_BLIND_ALL		(HEAP_BLIND_SCRIPT | HEAP_BLIND_OTHER | HEAP_BLIND_STRING)
 #endif
 
 /* Eight clean cards read as one word. */
@@ -391,9 +392,7 @@ vm_heap_create(
 	verify = getenv("VM_GC_MOVE");
 	if (verify != NULL && verify[0] != '\0' && strcmp(verify, "0") != 0) {
 		every = 0;
-		verify = getenv("VM_GC_MOVE_EVERY");
-		if (verify != NULL)
-			every = (size_t)strtoul(verify, NULL, 10);
+		(void)heap_parse_count("VM_GC_MOVE_EVERY", &every);
 		vm_heap_set_move_stress(created, 1, every);
 		heap_parse_move(created);
 	}
@@ -3945,7 +3944,7 @@ heap_free_pins(
 /*
  * Tells whether a cell may move: not a cell of a type made old (which C
  * structures keep by address), not an atom (the atom table and the shapes
- * keep it), not a place a collection moved from.
+ * keep it) nor a string made to stay, not a place a collection moved from.
  */
 static int
 heap_movable(
@@ -3963,8 +3962,8 @@ heap_movable(
 	if (type == &vm_forwarded_type || type == &heap_moved_type)
 		return 0;
 
-	/* An atom. */
-	if (type == &vm_string_type && (((const struct vm_string *)cell)->flags & VM_STRING_ATOM) != 0U)
+	/* An atom, or a string made to stay. */
+	if (type == &vm_string_type && (((const struct vm_string *)cell)->flags & (VM_STRING_ATOM | VM_STRING_FIXED)) != 0U)
 		return 0;
 
 	/* Any other cell. */
@@ -4379,7 +4378,7 @@ heap_stack_blind(
 static void
 heap_refuse_move(void)
 {
-	static const char *const names[] = { "VM_GC_MOVE_DEAD", "VM_GC_MOVE_STACK", "VM_GC_MOVE_FIRST" };
+	static const char *const names[] = { "VM_GC_MOVE_DEAD", "VM_GC_MOVE_STACK", "VM_GC_MOVE_FIRST", "VM_GC_MOVE_EVERY" };
 	size_t index;
 	size_t count;
 	int given;
@@ -4418,6 +4417,10 @@ heap_parse_move(
 #if VM_GC_TEST_STACK
 	/* The stack; without the poison a cell it no longer keeps would be used again unseen. */
 	given = heap_parse_count("VM_GC_MOVE_STACK", &count);
+	if (given && count > HEAP_BLIND_ALL) {
+		fprintf(stderr, "browser: VM_GC_MOVE_STACK is more than %u\n", HEAP_BLIND_ALL);
+		abort();
+	}
 	if (given)
 		heap->move_blind = (unsigned)count;
 	if (heap->move_blind != 0U && heap->move_dead == 0U)

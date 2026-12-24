@@ -3768,6 +3768,29 @@ css_parse_color(
 	return 0;
 }
 
+/*
+ * Parses the value of the filter property into the parse's arena: none, or
+ * a list of filter functions (values_filters()).  Returns 0, EINVAL for
+ * another value, or ENOMEM.
+ */
+int
+css_parse_filters(
+	struct css_parse *parse,
+	const struct css_token *tokens,
+	size_t count,
+	struct css_value *value)
+{
+	int error;
+
+	/* The same grammar the property takes. */
+	error = values_filters(parse, tokens, count, value);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the functions are in the value. */
+	return 0;
+}
+
 /* Appends ASCII text to a unit buffer. */
 static int
 filter_append(
@@ -12858,6 +12881,14 @@ values_takes_length(
 	case CSS_PROP_RADIUS_BOTTOM_RIGHT_Y:
 	case CSS_PROP_RADIUS_BOTTOM_LEFT_X:
 	case CSS_PROP_RADIUS_BOTTOM_LEFT_Y:
+	case CSS_PROP_RADIUS_START_START_X:
+	case CSS_PROP_RADIUS_START_START_Y:
+	case CSS_PROP_RADIUS_START_END_X:
+	case CSS_PROP_RADIUS_START_END_Y:
+	case CSS_PROP_RADIUS_END_END_X:
+	case CSS_PROP_RADIUS_END_END_Y:
+	case CSS_PROP_RADIUS_END_START_X:
+	case CSS_PROP_RADIUS_END_START_Y:
 	case CSS_PROP_WIDTH:
 	case CSS_PROP_HEIGHT:
 	case CSS_PROP_MIN_WIDTH:
@@ -15823,12 +15854,18 @@ values_border_radius(
 	struct css_value vertical[4];
 	size_t slash;
 	size_t corner;
+	int depth;
 	int error;
 
-	/* The slash between the two lists, if there is one. */
+	/* The slash between the two lists, if there is one; a slash inside a calculation divides. */
 	slash = count;
+	depth = 0;
 	for (corner = 0; corner < count; corner++) {
-		if (tokens[corner].type == CSS_TOKEN_DELIM && tokens[corner].delim == '/') {
+		if (tokens[corner].type == CSS_TOKEN_FUNCTION || tokens[corner].type == CSS_TOKEN_OPEN_PAREN) {
+			depth++;
+		} else if (tokens[corner].type == CSS_TOKEN_CLOSE_PAREN) {
+			depth--;
+		} else if (depth == 0 && tokens[corner].type == CSS_TOKEN_DELIM && tokens[corner].delim == '/') {
 			slash = corner;
 			break;
 		}

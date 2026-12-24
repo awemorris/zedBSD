@@ -351,7 +351,9 @@ static const struct event_legacy event_legacy_types[] = {
 /* Helpers not referenced by constant initializers follow the file-scope tables. */
 static int event_this(struct vm_realm *realm, vm_value this_value, struct bind_event **event);
 static int event_listener_options(struct vm_realm *realm, vm_value options, int *capture, int *once, int *passive);
-static void event_forget_listener(struct bind_listeners *listeners, size_t index);
+static int event_listener_capture(struct vm_realm *realm, vm_value options, int *capture);
+static int event_listener_signal(struct vm_realm *realm, vm_value options, struct bind_abort **signal);
+static int event_signal_held(const struct bind_listeners *listeners, const struct bind_abort *signal);
 static int event_hears(const struct bind_listeners *listeners, const struct vm_string *type);
 static int event_heard(struct bind_window *window, struct dom_node *target, struct vm_string *type, struct vm_string *handler);
 static int event_error_this(struct vm_realm *realm, vm_value receiver, struct bind_event **event);
@@ -489,6 +491,7 @@ bind_event_create(
 	state->view = VM_VALUE_NULL;
 	state->submitter = VM_VALUE_NULL;
 	state->related = VM_VALUE_NULL;
+	state->target_range = NULL;
 	for (slot = 0; slot < BIND_EVENT_SURFACE_SLOTS; slot++)
 		state->surface_value[slot] = VM_VALUE_UNDEFINED;
 	state->path = NULL;
@@ -844,6 +847,8 @@ bind_listeners_add(
 {
 	struct bind_listener *items;
 	size_t capacity;
+	int held;
+	int error;
 
 	/* The array grows when it is full. */
 	if (listeners->count == listeners->capacity) {
@@ -857,15 +862,29 @@ bind_listeners_add(
 		listeners->capacity = capacity;
 	}
 
+	/* The signal of the listener records the set, once, before the listener is in it. */
+	if (listener->signal != NULL) {
+		held = event_signal_held(listeners, listener->signal);
+		if (!held) {
+			error = bind_abort_watch(heap, listener->signal, listeners);
+			if (error != 0)
+				return error;
+		}
+	}
+
 	/* The listener at its position, the ones after it moved up one place. */
 	if (position > listeners->count)
 		position = listeners->count;
 	memmove(&listeners->items[position + 1U], &listeners->items[position], (listeners->count - position) * sizeof(listeners->items[0]));
 	listeners->items[position] = *listener;
 	bind_listener_barrier(heap, listeners, listener);
+	listeners->count++;
+
+	/* A signal listened to may have to be kept by the signals it follows. */
+	if (listeners->abort != NULL)
+		bind_abort_listened(heap, listeners->abort);
 
 	/* Succeeded: the target has one listener more. */
-	listeners->count++;
 	return 0;
 }
 
@@ -885,6 +904,7 @@ bind_listener_barrier(
 	vm_heap_barrier_value(heap, &listeners->cell, listener->callback);
 	vm_heap_barrier(heap, &listeners->cell, listener->source);
 	vm_heap_barrier(heap, &listeners->cell, listener->incumbent);
+	vm_heap_barrier(heap, &listeners->cell, listener->signal);
 }
 
 /* Takes the listener at an index off a target's listeners. */
@@ -893,8 +913,32 @@ bind_listeners_remove(
 	struct bind_listeners *listeners,
 	size_t index)
 {
+	struct bind_abort *signal;
+	int held;
+
+	/* The listeners after it move down one place. */
+	signal = listeners->items[index].signal;
 	memmove(&listeners->items[index], &listeners->items[index + 1U], (listeners->count - index - 1U) * sizeof(listeners->items[0]));
 	listeners->count--;
+
+	/* A signal whose last listener went from the set forgets the set. */
+	if (signal != NULL) {
+		held = event_signal_held(listeners, signal);
+		if (!held)
+			bind_abort_unwatch(signal, listeners);
+	}
+}
+
+/*
+ * Takes every listener off a target's listeners.
+ */
+void
+bind_listeners_clear(
+	struct bind_listeners *listeners)
+{
+	/* Each from the end, so that its signal forgets the set. */
+	while (listeners->count > 0)
+		bind_listeners_remove(listeners, listeners->count - 1U);
 }
 
 /*
@@ -2024,6 +2068,7 @@ event_trace(
 	vm_heap_visit_value(heap, &event->ports);
 	vm_heap_visit_value(heap, &event->target_override);
 	vm_heap_visit_value(heap, &event->related);
+	vm_heap_visit(heap, &event->target_range);
 	for (slot = 0; slot < BIND_EVENT_SURFACE_SLOTS; slot++)
 		vm_heap_visit_value(heap, &event->surface_value[slot]);
 	VM_HEAP_VISIT_FIELD(heap, event->path);
@@ -2060,6 +2105,10 @@ listeners_trace(
 	if (listeners->home != NULL && listeners->home->managed)
 		vm_heap_mark(heap, &listeners->home->cell);
 
+	/* The state of the signal these are the listeners of. */
+	if (listeners->abort != NULL)
+		vm_heap_mark(heap, &listeners->abort->cell);
+
 	/* Each listener's type and callback (a callback is kept nowhere else by its address, so it may move). */
 	for (index = 0; index < listeners->count; index++) {
 		VM_HEAP_VISIT_FIELD(heap, listeners->items[index].type);
@@ -2067,6 +2116,8 @@ listeners_trace(
 		VM_HEAP_VISIT_FIELD(heap, listeners->items[index].source);
 		if (listeners->items[index].incumbent != NULL && listeners->items[index].incumbent->managed)
 			vm_heap_mark(heap, &listeners->items[index].incumbent->cell);
+		if (listeners->items[index].signal != NULL)
+			vm_heap_mark(heap, &listeners->items[index].signal->cell);
 	}
 }
 
@@ -2221,6 +2272,7 @@ event_add_listener(
 	struct bind_window *window;
 	struct bind_listeners *listeners;
 	struct bind_listener listener;
+	struct bind_abort *signal;
 	struct vm_string *type;
 	vm_value target;
 	vm_value callback;
@@ -2246,6 +2298,9 @@ event_add_listener(
 	status = event_listener_options(realm, js_argument(args, count, 2), &capture, &once, &passive);
 	if (status != 0)
 		return status;
+	status = event_listener_signal(realm, js_argument(args, count, 2), &signal);
+	if (status != 0)
+		return status;
 
 	/* A null callback adds nothing. */
 	if (callback == VM_VALUE_NULL || callback == VM_VALUE_UNDEFINED)
@@ -2259,6 +2314,10 @@ event_add_listener(
 	} else if (status != 0) {
 		return status;
 	}
+
+	/* A signal aborted already adds nothing. */
+	if (signal != NULL && signal->aborted)
+		return 0;
 
 	/* The same listener is added once. */
 	found = bind_listeners_find(listeners, type, callback, capture, 0, &index);
@@ -2278,6 +2337,7 @@ event_add_listener(
 		listener.passive = bind_default_passive(window, target, type);
 	listener.generation = window->document->generation;
 	listener.incumbent = vm_incumbent_realm(realm->heap);
+	listener.signal = signal;
 	status = bind_listeners_add(realm->heap, listeners, &listener, listeners->count);
 	if (status != 0)
 		return status;
@@ -2302,8 +2362,6 @@ event_remove_listener(
 	vm_value target;
 	size_t index;
 	int capture;
-	int once;
-	int passive;
 	int found;
 	int status;
 
@@ -2314,11 +2372,11 @@ event_remove_listener(
 	if (target == VM_VALUE_UNDEFINED || target == VM_VALUE_NULL)
 		target = vm_value_cell(realm->global);
 
-	/* The type and the options. */
+	/* The type and the capture flag, the only option a removal reads. */
 	status = bind_to_atom(realm, js_argument(args, count, 0), 0, &type);
 	if (status != 0)
 		return status;
-	status = event_listener_options(realm, js_argument(args, count, 2), &capture, &once, &passive);
+	status = event_listener_capture(realm, js_argument(args, count, 2), &capture);
 	if (status != 0)
 		return status;
 
@@ -2336,7 +2394,7 @@ event_remove_listener(
 		return 0;
 	found = bind_listeners_find(listeners, type, js_argument(args, count, 1), capture, 0, &index);
 	if (found)
-		event_forget_listener(listeners, index);
+		bind_listeners_remove(listeners, index);
 
 	/* Succeeded: the listener is gone. */
 	return 0;
@@ -2410,21 +2468,17 @@ event_listener_options(
 	int is_object;
 	int status;
 
-	/* A value that is not an object is the capture flag. */
-	*capture = 0;
+	/* The capture flag, which a value that is not an object is. */
 	*once = 0;
 	*passive = -1;
-	is_object = vm_value_is_object(options);
-	if (!is_object) {
-		*capture = vm_to_boolean(options);
-		return 0;
-	}
-
-	/* The dictionary's members. */
-	status = bind_get_option(realm, options, "capture", &present, &value);
+	status = event_listener_capture(realm, options, capture);
 	if (status != 0)
 		return status;
-	*capture = vm_to_boolean(value);
+	is_object = vm_value_is_object(options);
+	if (!is_object)
+		return 0;
+
+	/* The dictionary's other members. */
 	status = bind_get_option(realm, options, "once", &present, &value);
 	if (status != 0)
 		return status;
@@ -2439,18 +2493,82 @@ event_listener_options(
 	return 0;
 }
 
-/* Removes the listener at an index, keeping the others in order. */
-static void
-event_forget_listener(
-	struct bind_listeners *listeners,
-	size_t index)
+/* Reads the capture flag of addEventListener's or removeEventListener's third argument. */
+static int
+event_listener_capture(
+	struct vm_realm *realm,
+	vm_value options,
+	int *capture)
 {
-	size_t after;
+	vm_value value;
+	int present;
+	int is_object;
+	int status;
 
-	/* The listeners after it move down one place. */
-	after = listeners->count - index - 1U;
-	memmove(&listeners->items[index], &listeners->items[index + 1U], after * sizeof(listeners->items[0]));
-	listeners->count--;
+	/* A value that is not an object is the capture flag. */
+	*capture = 0;
+	is_object = vm_value_is_object(options);
+	if (!is_object) {
+		*capture = vm_to_boolean(options);
+		return 0;
+	}
+
+	/* The dictionary's member. */
+	status = bind_get_option(realm, options, "capture", &present, &value);
+	if (status != 0)
+		return status;
+	*capture = vm_to_boolean(value);
+
+	/* Succeeded: the flag is read. */
+	return 0;
+}
+
+/* Reads addEventListener's option signal: NULL when it gave none, a TypeError when it is not an AbortSignal. */
+static int
+event_listener_signal(
+	struct vm_realm *realm,
+	vm_value options,
+	struct bind_abort **signal)
+{
+	vm_value value;
+	int present;
+	int status;
+
+	/* The member, which only a dictionary has. */
+	*signal = NULL;
+	status = bind_get_option(realm, options, "signal", &present, &value);
+	if (status != 0)
+		return status;
+	if (!present)
+		return 0;
+
+	/* Null and every other value that is no signal are refused. */
+	*signal = bind_abort_of(realm, value);
+	if (*signal == NULL) {
+		status = vm_throw_type_error(realm, "Failed to execute 'addEventListener' on 'EventTarget': Failed to read the 'signal' property from 'AddEventListenerOptions': Failed to convert value to 'AbortSignal'.");
+		return status;
+	}
+
+	/* Succeeded: the signal is read. */
+	return 0;
+}
+
+/* Tells whether a set of listeners has one of a signal. */
+static int
+event_signal_held(
+	const struct bind_listeners *listeners,
+	const struct bind_abort *signal)
+{
+	size_t index;
+
+	/* Looks at each listener's signal. */
+	for (index = 0; index < listeners->count; index++) {
+		if (listeners->items[index].signal == signal)
+			return 1;
+	}
+
+	/* None of them is of this signal. */
+	return 0;
 }
 
 /* Makes an Event (new Event(type, init)). */
@@ -5452,7 +5570,7 @@ event_invoke(
 		incumbent = listeners->items[found].incumbent;
 		passive = listeners->items[found].passive == 1;
 		if (listeners->items[found].once)
-			event_forget_listener(listeners, found);
+			bind_listeners_remove(listeners, found);
 
 		/* A handler set to an object that cannot be called does nothing. */
 		if (handler && !vm_value_is_callable(callback))

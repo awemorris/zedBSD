@@ -83,6 +83,15 @@ struct prelude_publish {
 /* The most rectangles one textRects lists. */
 #define PRELUDE_RECTS_MAX	1048576U
 
+/* What the editing hook is asked (the prelude's editing.js holds the same numbers). */
+#define PRELUDE_EDITING_TARGET		0
+#define PRELUDE_EDITING_APPLY		1
+#define PRELUDE_EDITING_MOVE		2
+#define PRELUDE_EDITING_COMPOSE_TARGET	3
+#define PRELUDE_EDITING_COMPOSE		4
+#define PRELUDE_EDITING_AROUND_TARGET	5
+#define PRELUDE_EDITING_AROUND		6
+
 static int prelude_compile(struct bind_window *window, const struct prelude_piece *pieces, size_t count, vm_value *function);
 static int prelude_set_url(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_keep_listeners(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -202,6 +211,10 @@ static int prelude_take_activation(struct vm_realm *realm, vm_value this_value, 
 static int prelude_set_animation_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_selection_changed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_selection_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_set_editing_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
+static int prelude_editing_call(struct bind_window *window, struct dom_node *host, int what, int kind, vm_value data, vm_value extra, vm_value *returned, int *called);
+static int prelude_editing_range(struct bind_window *window, struct dom_node *host, int what, int kind, vm_value data, vm_value extra, struct vm_cell **range);
+static int prelude_composition_changed(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_transition_hook(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_set_transition_live(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int prelude_animation_tick(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
@@ -5924,7 +5937,8 @@ prelude_set_animation_hook(
 /*
  * selectionChanged(range, backward, paint): the Range the document's
  * selection holds now (null when it is empty), and whether what is painted
- * of it changes.
+ * of it changes.  The page paints again too when the last paint drew the
+ * selection somewhere else than it is now (bind_selection_drawn).
  */
 static int
 prelude_selection_changed(
@@ -5935,8 +5949,14 @@ prelude_selection_changed(
 	vm_value *result)
 {
 	struct bind_window *window;
+	struct dom_node *start;
+	struct dom_node *end;
+	uint32_t start_offset;
+	uint32_t end_offset;
 	vm_value range;
+	int backward;
 	int paint;
+	int found;
 
 	/* The range the selection holds, kept for the engine to read its points. */
 	UNUSED_PARAMETER(this_value);
@@ -5950,7 +5970,49 @@ prelude_selection_changed(
 
 	/* The page paints it again when what it shows of it changes. */
 	paint = vm_to_boolean(js_argument(args, count, 2));
+
+	/* And when what was drawn is not where the selection now is (a script may have moved its Range with no word). */
+	if (!paint && window->selection_drawn) {
+		found = bind_selection_points(window, &start, &start_offset, &end, &end_offset, &backward);
+		if (!found) {
+			paint = 1;
+		} else if (start != window->selection_drawn_start ||
+			   end != window->selection_drawn_end ||
+			   start_offset != window->selection_drawn_start_offset ||
+			   end_offset != window->selection_drawn_end_offset) {
+			paint = 1;
+		}
+	}
 	if (paint && window->host.selection_changed != NULL)
+		window->host.selection_changed(window->host.context);
+	return 0;
+}
+
+/* compositionChanged(range): the live Range of the text an input method composes in an editing host (null when none is), which a paint underlines. */
+static int
+prelude_composition_changed(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value range;
+	int object;
+
+	/* The range, kept for the engine to read its points. */
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	window = bind_window_of(realm);
+	range = js_argument(args, count, 0);
+	window->composition_range = NULL;
+	object = vm_value_is_object(range);
+	if (object)
+		window->composition_range = vm_value_as_cell(range);
+
+	/* The page paints its line again. */
+	if (window->host.selection_changed != NULL)
 		window->host.selection_changed(window->host.context);
 	return 0;
 }
@@ -5975,6 +6037,281 @@ prelude_set_selection_hook(
 		return vm_throw_type_error(realm, "setSelectionHook: parameter 1 is not a function.");
 	window = bind_window_of(realm);
 	window->selection_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
+/* setEditingHook(function): the function the edits of an editing host call (what, host, edit or move or count, text or extend or count, extra). */
+static int
+prelude_set_editing_hook(
+	struct vm_realm *realm,
+	vm_value this_value,
+	const vm_value *args,
+	unsigned count,
+	vm_value *result)
+{
+	struct bind_window *window;
+	vm_value hook;
+	int callable;
+
+	/* Only a function can be called later. */
+	UNUSED_PARAMETER(this_value);
+	*result = VM_VALUE_UNDEFINED;
+	hook = js_argument(args, count, 0);
+	callable = vm_value_is_callable(hook);
+	if (!callable)
+		return vm_throw_type_error(realm, "setEditingHook: parameter 1 is not a function.");
+	window = bind_window_of(realm);
+	window->editing_hook = vm_value_as_cell(hook);
+	return 0;
+}
+
+/*
+ * The StaticRange an edit of an editing host would reach.
+ */
+int
+bind_editing_target(
+	struct bind_window *window,
+	struct dom_node *host,
+	int edit,
+	struct vm_cell **range)
+{
+	int status;
+
+	/* The hook's answer: a range, or nothing when the selection is not the host's. */
+	status = prelude_editing_range(window, host, PRELUDE_EDITING_TARGET, edit, VM_VALUE_UNDEFINED, VM_VALUE_UNDEFINED, range);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the range, if there is one. */
+	return 0;
+}
+
+/*
+ * The StaticRange of what an update of an input method's composition would
+ * replace, which is selected first.
+ */
+int
+bind_editing_composing_target(
+	struct bind_window *window,
+	struct dom_node *host,
+	int first,
+	struct vm_cell **range)
+{
+	int status;
+
+	/* The hook's answer: a range, or nothing when the selection is not the host's. */
+	status = prelude_editing_range(window, host, PRELUDE_EDITING_COMPOSE_TARGET, first, VM_VALUE_UNDEFINED, VM_VALUE_UNDEFINED, range);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the range, if there is one. */
+	return 0;
+}
+
+/*
+ * Puts an input method's composed text into an editing host.
+ */
+int
+bind_editing_compose(
+	struct bind_window *window,
+	struct dom_node *host,
+	const uint16_t *data,
+	size_t length,
+	size_t begin,
+	size_t cursor,
+	int over,
+	int *changed)
+{
+	vm_value text;
+	vm_value placed;
+	vm_value returned;
+	int called;
+	int status;
+
+	/* The text composed. */
+	*changed = 0;
+	status = bind_units(window->realm, data, length, &text);
+	if (status != 0)
+		return status;
+
+	/* A committed text is told no cursor: the caret stands at begin. */
+	placed = VM_VALUE_UNDEFINED;
+	if (!over)
+		placed = vm_value_int32((int32_t)cursor);
+
+	/* The change, and whether one was made; the cursor's ends are within the text. */
+	status = prelude_editing_call(window, host, PRELUDE_EDITING_COMPOSE, (int)begin, text, placed, &returned, &called);
+	if (status != 0 || !called)
+		return status;
+	*changed = vm_to_boolean(returned);
+
+	/* Succeeded: the document holds the composed text. */
+	return 0;
+}
+
+/*
+ * The StaticRange an input method's deletion around the caret would reach.
+ */
+int
+bind_editing_around(
+	struct bind_window *window,
+	struct dom_node *host,
+	uint32_t before,
+	uint32_t after,
+	int composing,
+	struct vm_cell **range)
+{
+	vm_value counted;
+	int status;
+
+	/* A count past any text is the whole of it. */
+	if (before > INT32_MAX)
+		before = INT32_MAX;
+	if (after > INT32_MAX)
+		after = INT32_MAX;
+
+	/* The hook's answer: a range, or nothing when there is nothing to delete. */
+	counted = vm_value_int32((int32_t)after);
+	status = prelude_editing_range(window, host, PRELUDE_EDITING_AROUND_TARGET, (int)before, counted, vm_value_boolean(composing), range);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the range, if there is one. */
+	return 0;
+}
+
+/*
+ * Makes an input method's deletion around the caret.
+ */
+int
+bind_editing_remove_around(
+	struct bind_window *window,
+	struct dom_node *host,
+	uint32_t before,
+	uint32_t after,
+	int composing,
+	int *changed)
+{
+	vm_value counted;
+	vm_value returned;
+	int called;
+	int status;
+
+	/* A count past any text is the whole of it. */
+	*changed = 0;
+	if (before > INT32_MAX)
+		before = INT32_MAX;
+	if (after > INT32_MAX)
+		after = INT32_MAX;
+
+	/* The change, and whether one was made. */
+	counted = vm_value_int32((int32_t)after);
+	status = prelude_editing_call(window, host, PRELUDE_EDITING_AROUND, (int)before, counted, vm_value_boolean(composing), &returned, &called);
+	if (status != 0 || !called)
+		return status;
+	*changed = vm_to_boolean(returned);
+
+	/* Succeeded: the document holds the deletion. */
+	return 0;
+}
+
+/*
+ * The start and end of the text an input method composes in an editing host of
+ * the window, while the window holds it.
+ */
+int
+bind_composition_points(
+	struct bind_window *window,
+	struct dom_node **start,
+	uint32_t *start_offset,
+	struct dom_node **end,
+	uint32_t *end_offset)
+{
+	int found;
+
+	/* A composition that holds a range. */
+	if (window == NULL || window->detached || window->composition_range == NULL)
+		return 0;
+	found = bind_range_points(window->composition_range, start, start_offset, end, end_offset);
+
+	/* The points, or none. */
+	return found;
+}
+
+/*
+ * Forgets the composed text of a window, which is painted without its line.
+ */
+void
+bind_composition_clear(
+	struct bind_window *window)
+{
+	/* A window without one has nothing to forget. */
+	if (window == NULL || window->composition_range == NULL)
+		return;
+	window->composition_range = NULL;
+	if (window->host.selection_changed != NULL)
+		window->host.selection_changed(window->host.context);
+}
+
+/*
+ * Makes an edit of an editing host.
+ */
+int
+bind_editing_apply(
+	struct bind_window *window,
+	struct dom_node *host,
+	int edit,
+	const uint16_t *data,
+	size_t length,
+	int *changed)
+{
+	vm_value text;
+	vm_value returned;
+	int called;
+	int status;
+
+	/* The text of an insert. */
+	*changed = 0;
+	text = VM_VALUE_UNDEFINED;
+	if (data != NULL) {
+		status = bind_units(window->realm, data, length, &text);
+		if (status != 0)
+			return status;
+	}
+
+	/* The change, and whether it was made. */
+	status = prelude_editing_call(window, host, PRELUDE_EDITING_APPLY, edit, text, VM_VALUE_UNDEFINED, &returned, &called);
+	if (status != 0 || !called)
+		return status;
+	*changed = vm_to_boolean(returned);
+
+	/* Succeeded: the document holds the edit. */
+	return 0;
+}
+
+/*
+ * Moves the caret of an editing host, or with extend the selection's focus.
+ */
+int
+bind_editing_move(
+	struct bind_window *window,
+	struct dom_node *host,
+	int move,
+	int extend,
+	int *moved)
+{
+	vm_value returned;
+	int called;
+	int status;
+
+	/* The move, and whether the selection was the host's to move. */
+	*moved = 0;
+	status = prelude_editing_call(window, host, PRELUDE_EDITING_MOVE, move, vm_value_boolean(extend), VM_VALUE_UNDEFINED, &returned, &called);
+	if (status != 0 || !called)
+		return status;
+	*moved = vm_to_boolean(returned);
+
+	/* Succeeded: the selection moved, or was not the host's. */
 	return 0;
 }
 
@@ -6019,6 +6356,30 @@ bind_selection_points(
 
 	/* Succeeded: the selection's ends. */
 	return 1;
+}
+
+/*
+ * Keeps what a paint of the window's document drew of its selection: the
+ * ends drawn, or nothing (start NULL).
+ */
+void
+bind_selection_drawn(
+	struct bind_window *window,
+	const struct dom_node *start,
+	uint32_t start_offset,
+	const struct dom_node *end,
+	uint32_t end_offset)
+{
+	/* A window without one keeps nothing. */
+	if (window == NULL)
+		return;
+
+	/* The ends, compared later and never followed. */
+	window->selection_drawn = start != NULL;
+	window->selection_drawn_start = start;
+	window->selection_drawn_end = end;
+	window->selection_drawn_start_offset = start_offset;
+	window->selection_drawn_end_offset = end_offset;
 }
 
 /*
@@ -10266,6 +10627,12 @@ bind_install_prelude(
 	if (status == 0)
 		status = bind_compression_install(realm, natives);
 	if (status == 0)
+		status = bind_abort_install(realm, natives);
+	if (status == 0)
+		status = js_builtin_function(realm, "hasListeners", 1, prelude_has_listeners, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "hasListeners", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "keepListeners", 1, prelude_keep_listeners, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "keepListeners", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -10754,6 +11121,14 @@ bind_install_prelude(
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setSelectionHook", vm_value_cell(function), JS_BUILTIN_METHOD);
 	if (status == 0)
+		status = js_builtin_function(realm, "compositionChanged", 1, prelude_composition_changed, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "compositionChanged", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
+		status = js_builtin_function(realm, "setEditingHook", 1, prelude_set_editing_hook, NULL, &function);
+	if (status == 0)
+		status = js_builtin_value(realm, natives, "setEditingHook", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status == 0)
 		status = js_builtin_function(realm, "setTransitionHook", 1, prelude_set_transition_hook, NULL, &function);
 	if (status == 0)
 		status = js_builtin_value(realm, natives, "setTransitionHook", vm_value_cell(function), JS_BUILTIN_METHOD);
@@ -10932,4 +11307,71 @@ bind_install_prelude(
 	if (status != 0)
 		return status;
 	return prelude_run(window, prelude_net_source, sizeof(prelude_net_source) / sizeof(prelude_net_source[0]), vm_value_cell(natives));
+}
+
+/* Calls the editing hook for a host; *called is 0 without a hook, and after one that threw (which is reported). */
+static int
+prelude_editing_call(
+	struct bind_window *window,
+	struct dom_node *host,
+	int what,
+	int kind,
+	vm_value data,
+	vm_value extra,
+	vm_value *returned,
+	int *called)
+{
+	vm_value arguments[5];
+	int status;
+
+	/* Without the prelude's hook there is nothing to edit. */
+	*called = 0;
+	if (window == NULL || window->detached || window->editing_hook == NULL)
+		return 0;
+
+	/* The host and what is asked of it. */
+	arguments[0] = vm_value_int32(what);
+	status = bind_wrap(window, host, &arguments[1]);
+	if (status != 0)
+		return status;
+	arguments[2] = vm_value_int32(kind);
+	arguments[3] = data;
+	arguments[4] = extra;
+
+	/* The hook (one that threw is reported and does nothing). */
+	status = vm_call(window->realm, vm_value_cell(window->editing_hook), VM_VALUE_UNDEFINED, arguments, 5U, returned);
+	if (status != 0)
+		return bind_callback_status(window, status, "the editing");
+	*called = 1;
+
+	/* Succeeded: the hook answered. */
+	return 0;
+}
+
+/* Asks the editing hook for a range of an edit, into *range (left alone without one). */
+static int
+prelude_editing_range(
+	struct bind_window *window,
+	struct dom_node *host,
+	int what,
+	int kind,
+	vm_value data,
+	vm_value extra,
+	struct vm_cell **range)
+{
+	vm_value returned;
+	int called;
+	int object;
+	int status;
+
+	/* The hook's answer. */
+	status = prelude_editing_call(window, host, what, kind, data, extra, &returned, &called);
+	if (status != 0 || !called)
+		return status;
+	object = vm_value_is_object(returned);
+	if (object)
+		*range = vm_value_as_cell(returned);
+
+	/* Succeeded: the range, if there is one. */
+	return 0;
 }

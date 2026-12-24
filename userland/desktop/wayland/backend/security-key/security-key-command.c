@@ -26,7 +26,6 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 /*
  * The bytes a request is kept within when the key names none, the most
@@ -87,6 +86,7 @@ sk_command_run(
 	/* No status of an earlier command is left to be read as this one's. */
 	key->device.last_status = PK_CTAP2_OK;
 	key->u2f_status = 0U;
+	key->pin_unanswered = 0;
 
 	/* A channel given up is taken again, so a late answer on the old one is never read. */
 	if (key->resync && command != SK_IDENTIFY) {
@@ -636,18 +636,21 @@ sk_pin_state(
 	return error;
 }
 
-/* Gets the key's token for the PIN; the PIN is wiped at once. */
+/*
+ * Gets the key's token for the PIN; the PIN is wiped at once.  The PIN goes
+ * to the key once, whatever it answers: a key may count a try it did not
+ * answer, so no PIN is sent again without the person entering it again.
+ * Never returns EBUSY, which would have the worker give the command again.
+ */
 static int
 sk_pin_token(
 	struct sk_key *key)
 {
 	const struct kl_backend_security_key *operation;
 	struct sk_secret *secret;
-	struct timespec interval;
 	const char *rp_id;
 	unsigned protocol;
 	unsigned permissions;
-	int stopped;
 	int error;
 
 	/*
@@ -669,21 +672,20 @@ sk_pin_token(
 	secret = operation->secret;
 	secret->token_size[key->index] = 0U;
 	key->device.timeout_ms = SK_PROBE_MS;
-	for (;;) {
-		error = pk_ctap2_pin_token(&key->device, &key->info, protocol, secret->pin, permissions, rp_id,
-		    secret->token[key->index], &secret->token_size[key->index]);
-		if (error != EBUSY)
-			break;
-
-		/* A busy channel is tried again while the PIN is still held. */
-		stopped = sk_key_stopped(key);
-		if (stopped)
-			break;
-		interval.tv_sec = 0;
-		interval.tv_nsec = (long)SK_BUSY_MS * 1000000L;
-		(void)nanosleep(&interval, NULL);
-	}
+	error = pk_ctap2_pin_token(&key->device, &key->info, protocol, secret->pin, permissions, rp_id,
+	    secret->token[key->index], &secret->token_size[key->index]);
 	sk_pin_used(key->operation);
+
+	/* A key silent to the PIN is said to have been on the next PIN screen. */
+	key->pin_silent = 0;
+	if (error == ETIMEDOUT)
+		key->pin_silent = 1;
+
+	/* A busy channel gave no answer: the person is asked for the PIN again. */
+	if (error == EBUSY) {
+		key->pin_unanswered = 1;
+		return EAGAIN;
+	}
 
 	/* Succeeded or not: the errno value. */
 	return error;

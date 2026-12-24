@@ -748,6 +748,10 @@ ppc_as_instruction_mode(
 		/* A half of the difference of two labels is written as a constant when both are in one section, like GNU as. */
 		if (fixup.pc_relative && fixup.expr.minus_symbol != 0 && encoded.fixups[index].field == PPC_FIELD_HALF16)
 			fixup.flags |= AS_FIXUP_DIFFERENCE;
+
+		/* The linker makes the GOT slot for the symbol, so a label of this object is named itself, not by its section and offset. */
+		if (fixup.expr.modifier >= PPC_MOD_GOT && fixup.expr.modifier <= PPC_MOD_GOT_HA)
+			fixup.flags |= AS_FIXUP_KEEP_SYMBOL;
 		as_add_fixup(ctx, &fixup);
 	}
 

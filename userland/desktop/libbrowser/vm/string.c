@@ -896,6 +896,116 @@ vm_string_tenure(
 	return copy;
 }
 
+/*
+ * Reports a string with the characters of a string's value that is never
+ * moved, for C code that keeps it by its address: the string itself when it
+ * is an atom or was made to stay, and a copy of it otherwise.  Returns NULL
+ * without memory for the copy.
+ */
+struct vm_string *
+vm_string_fix(
+	struct vm_heap *heap,
+	vm_value string)
+{
+	struct vm_string *source;
+	struct vm_string *copy;
+
+	/* A string that stays already. */
+	source = (struct vm_string *)(void *)vm_value_as_cell(string);
+	if ((source->flags & (VM_STRING_ATOM | VM_STRING_FIXED)) != 0)
+		return source;
+
+	/* The copy has its characters after its header, whatever the source has. */
+	copy = vm_string_copy_old(heap, source);
+	if (copy == NULL)
+		return NULL;
+
+	/* From here on no collection moves it. */
+	copy->flags |= VM_STRING_FIXED;
+
+	/* Succeeded: the copy stays where it is. */
+	return copy;
+}
+
+/*
+ * Makes a string of length Latin-1 bytes that is never moved.
+ */
+struct vm_string *
+vm_string_fixed_latin1(
+	struct vm_heap *heap,
+	const unsigned char *bytes,
+	size_t length)
+{
+	struct vm_string *string;
+
+	/* A string that is never young. */
+	string = vm_string_from_latin1_old(heap, bytes, length);
+	if (string == NULL)
+		return NULL;
+
+	/* From here on no collection moves it. */
+	string->flags |= VM_STRING_FIXED;
+
+	/* Succeeded: the string stays where it is. */
+	return string;
+}
+
+/*
+ * Makes a string of length UTF-16 units that is never moved, narrowed as
+ * vm_string_from_units does.
+ */
+struct vm_string *
+vm_string_fixed_units(
+	struct vm_heap *heap,
+	const uint16_t *units,
+	size_t length)
+{
+	struct vm_string *string;
+
+	/* A string that is never young. */
+	string = vm_string_from_units_old(heap, units, length);
+	if (string == NULL)
+		return NULL;
+
+	/* From here on no collection moves it. */
+	string->flags |= VM_STRING_FIXED;
+
+	/* Succeeded: the string stays where it is. */
+	return string;
+}
+
+/*
+ * Makes a string of UTF-8 bytes (malformed sequences become U+FFFD) that is
+ * never moved.
+ */
+struct vm_string *
+vm_string_fixed_utf8(
+	struct vm_heap *heap,
+	const char *bytes,
+	size_t length)
+{
+	struct vm_string *string;
+	struct wb_units units;
+	int error;
+
+	/* Decodes the bytes into UTF-16. */
+	wb_units_init(&units);
+	error = wb_utf8_to_units((const unsigned char *)bytes, length, &units);
+	if (error != 0) {
+		wb_units_release(&units);
+		return NULL;
+	}
+
+	/* Makes the string from the units and frees them. */
+	string = vm_string_fixed_units(heap, units.data, units.length);
+	wb_units_release(&units);
+	if (string == NULL)
+		return NULL;
+
+	/* Succeeded: the string stays where it is. */
+	return string;
+}
+
 /* Allocates a string's cell, among the old cells when old is set; the characters are left zero (inlined: the common allocation pays no extra call). */
 static PORTABLE_ALWAYS_INLINE struct vm_string *
 string_alloc(

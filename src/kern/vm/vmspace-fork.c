@@ -474,7 +474,7 @@ fork_share_page(
 	entry->copy_page = copy_page;
 	entry->backing = backing;
 	entry->page_address = source_page->address;
-	entry->cow_prot = source_region->prot & ~HAL_SPACE_WRITE;
+	entry->cow_prot = vm_prot_without_store(source_region->prot);
 	entry->source_mapped = 0;
 	if ((source_page->flags & VM_MAPPING_MAPPED) != 0)
 		entry->source_mapped = 1;

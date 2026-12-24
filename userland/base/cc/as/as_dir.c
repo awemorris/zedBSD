@@ -2023,6 +2023,18 @@ as_dir_comm(
 			symbol->type = ZC_STT_OBJECT;
 	}
 
+	/* The linker merges a common symbol by its name, which a temporary name does not keep. */
+	if (!is_local && symbol->temporary) {
+		zc_error(ctx->diag, &ctx->loc, "temporary symbol '%s' cannot be common without .local before .comm", symbol->name);
+		return -1;
+	}
+
+	/* A common symbol is global, so .comm would silently undo the weak binding. */
+	if (!is_local && symbol->binding_explicit && symbol->binding == ZC_STB_WEAK) {
+		zc_error(ctx->diag, &ctx->loc, "symbol '%s' is already weak", symbol->name);
+		return -1;
+	}
+
 	/* A common symbol is global, with the alignment in place of its value, and is merged by the linker. */
 	if (!is_local) {
 		symbol->defined = 1;

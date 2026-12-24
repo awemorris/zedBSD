@@ -1,0 +1,2418 @@
+/*
+ * zedBSD
+ * Copyright (C) 2026 Awe Morris
+ *
+ * SPDX-License-Identifier: Zlib
+ */
+
+/*
+ * Runs the protections the VM gives the HAL on the host, for mappings that
+ * may be written but not read and for pages that copy on write.
+ *
+ * The kernel sources of the address space, the fault, fork, mprotect,
+ * revocation and reclaim paths are linked in as they are built.  The HAL is
+ * replaced by a table of page-table entries that, as the real ports do,
+ * refuses a protection with none of read, write and execute and counts each
+ * such call, and that refuses a protection change over a hole.  Locks, the
+ * object cache, swap and the physical allocator are replaced by the least
+ * each case needs.  A case sets copy-on-write marks by hand where no other
+ * way to make them exists.
+ *
+ * The file-tail cases follow the bytes a program stores into the page where
+ * the data of a private file mapping ends, which the fault fills from the
+ * file, through fork, protection changes and reclaim.  Their stores and loads
+ * go through the fake page tables as a processor's do: a store faults on an
+ * entry it may not write through, and sets the entry's dirty bit.
+ *
+ * Each case runs in its own process, named by the argument, because a case
+ * that fails may stop the kernel code under it.  A case that passes prints
+ * "<name>: PASS".
+ *
+ * Build and run from the top of the tree:
+ *   sh tests/vmspace-protect-host-test.sh
+ */
+
+#include "../src/kern/vm/reclaim-internal.h"
+#include "../src/kern/vm/vmspace-internal.h"
+#include <hal/hal.h>
+#include <kern/file.h>
+#include <kern/kmem.h>
+#include <kern/page.h>
+#include <kern/lock.h>
+#include <kern/sched.h>
+#include <kern/swap.h>
+#include <kern/thread.h>
+#include <kern/vm-lock.h>
+#include <kern/vm-object.h>
+#include <kern/vm-phys.h>
+#include <kern/vm-reclaim.h>
+#include <kern/waitq.h>
+#include <kern/kcrt.h>
+#include <uapi/errno.h>
+
+int printf(const char *, ...);
+int strcmp(const char *, const char *);
+void *calloc(size_t, size_t);
+void free(void *);
+void *aligned_alloc(size_t, size_t);
+void exit(int);
+
+#define CHECK(condition)						\
+	do {								\
+		if (!(condition)) {					\
+			printf("FAIL %s:%d: %s\n", __FILE__, __LINE__,	\
+			    #condition);				\
+			fflush(NULL);					\
+			exit(1);					\
+		}							\
+	} while (0)
+
+/* The first address of the mappings each case makes. */
+#define BASE		((uintptr_t)0x40000000U)
+
+/* The three rights a protection may hold. */
+#define RIGHTS		(HAL_SPACE_READ | HAL_SPACE_WRITE | HAL_SPACE_EXEC)
+
+/* The bytes the fake file holds, and how many of them the file-tail cases map. */
+#define FILE_BYTE	0x5a
+#define TAIL_BYTES	((size_t)100)
+
+/* How many pages the fake swap holds. */
+#define SWAP_SLOTS	16
+
+/* How many entries the fake page tables and the call log hold. */
+#define PTE_COUNT	1024
+#define LOG_COUNT	128
+
+/* The kinds of HAL calls the log records. */
+enum hal_call {
+	CALL_MAP,
+	CALL_UNMAP,
+	CALL_PROT,
+	CALL_QUERY
+};
+
+/* One translation of the fake page tables; a free slot has no space. */
+struct fake_pte {
+	hal_space_t space;
+	uintptr_t address;
+	hal_physaddr_t paddr;
+	uint32_t prot;
+	uint32_t flags;
+};
+
+/* One recorded call that changes a translation. */
+struct fake_call {
+	enum hal_call call;
+	hal_space_t space;
+	uintptr_t address;
+	size_t size;
+	uint32_t prot;
+};
+
+/* A test case and the name the command line gives it. */
+struct test_case {
+	const char *name;
+	void (*run)(void);
+};
+
+struct spinlock pageout_lock;
+struct wait_queue pageout_waitq;
+struct wait_queue free_waitq;
+int pageout_started;
+int pageout_requested;
+
+/* The fake page tables, the log of the calls while recording is on. */
+static struct fake_pte ptes[PTE_COUNT];
+static struct fake_call calls[LOG_COUNT];
+static unsigned call_count;
+static int recording;
+
+/* How many calls asked for a protection with no right at all. */
+static unsigned zero_refused;
+
+/* The space whose next map at fail_map_address is refused for memory. */
+static uintptr_t fail_map_address;
+
+/* A space whose every map is refused for memory, but the one named. */
+static hal_space_t only_space_maps;
+
+/* The space and address whose next unmap, or protection query, fails. */
+static hal_space_t fail_unmap_space;
+static uintptr_t fail_unmap_address;
+
+/* The dummy spaces hal_space_create() hands out. */
+static char spaces[16];
+static unsigned space_count;
+
+/* The metadata lock's depth. */
+static int metadata_depth;
+
+/* Swap: how many pages were written, and the error a write reports. */
+static unsigned swap_writes;
+static int swap_write_error;
+
+/* The pages on swap by their slot, the slot given out next, and whether there is no swap at all. */
+static unsigned char swap_pages[SWAP_SLOTS][PAGE_SIZE];
+static uint32_t swap_next_slot;
+static int swap_absent;
+
+/* How many times the file was read. */
+static unsigned file_reads;
+
+/* The fake file, its object and the one cached page it has. */
+static struct file fake_file;
+static struct vm_object file_object;
+static struct vm_object_page file_page;
+
+/* How many shared anonymous objects and object pages a case made. */
+static struct vm_object anonymous_object;
+
+static struct fake_pte *pte_find(hal_space_t space, uintptr_t address);
+static struct fake_pte *pte_add(hal_space_t space, uintptr_t address);
+static void call_record(enum hal_call call, hal_space_t space, void *address, size_t size, uint32_t prot);
+static void *frame_new(void);
+static struct vmspace *space_new(void);
+static struct vm_region *map_private(struct vmspace *vm, uintptr_t start, size_t pages, uint32_t prot);
+static struct vm_region *map_shared(struct vmspace *vm, uintptr_t start, size_t pages, uint32_t prot);
+static struct vm_region *region_of(struct vmspace *vm, uintptr_t address);
+static struct vm_page *page_of(struct vmspace *vm, uintptr_t address);
+static void fault(struct vmspace *vm, uintptr_t address, uint32_t required);
+static void mark_cow(struct vmspace *vm, uintptr_t address);
+static uint32_t pte_prot(struct vmspace *vm, uintptr_t address);
+static struct vm_page *shared_page(struct vmspace *vm, uintptr_t address, struct vm_object_page *object_page, uint32_t pte_rights, unsigned flags);
+static struct vm_object_page *object_page_new(void);
+static void log_expect(unsigned index, enum hal_call call, hal_space_t space, uintptr_t address, size_t size, uint32_t prot);
+static void log_start(void);
+static void run_protection_without_store(void);
+static void run_neighbour_nomem(void);
+static void run_write_only_neighbour(size_t pages);
+static void run_write_only_neighbour_small(void);
+static void run_write_only_neighbour_large(void);
+static void run_remove_access_unmap_fails(void);
+static void run_cow_to_write_only(size_t pages);
+static void run_cow_to_write_only_small(void);
+static void run_cow_to_write_only_large(void);
+static void run_revoke_cow(void);
+static void run_revoke_write_only(void);
+static void run_fork_write_only(void);
+static void reclaim_prepare(struct vmspace *vm);
+static void run_reclaim_clean(void);
+static void run_reclaim_dirty(void);
+static void run_reclaim_swap_fails(void);
+static void run_reclaim_unmap_fails(void);
+static void run_file_first_store(void);
+static void run_usual_protections(void);
+static void usual_revoke(uint32_t prot, uint32_t readonly);
+static void usual_fork(uint32_t protect, uint32_t expected);
+static struct vmspace *fork_scenario(void);
+static void run_fork_then_protect(void);
+static void run_failed_fork_then_protect(void);
+static struct vmspace *tail_new(uint32_t prot);
+static void user_store(struct vmspace *vm, uintptr_t address, unsigned char value);
+static unsigned char user_load(struct vmspace *vm, uintptr_t address);
+static void reclaim_all(void);
+static struct vmspace *tail_fork(struct vmspace *vm);
+static void run_tail_parent_unmaps(void);
+static void run_tail_parent_stores(void);
+static void run_tail_child_stores(void);
+static void run_tail_no_access(void);
+static void run_tail_swap_fails(void);
+static void run_tail_no_swap(void);
+static void tail_made_writable(size_t pages);
+static void run_tail_made_writable_small(void);
+static void run_tail_made_writable_large(void);
+static void run_tail_read_only(void);
+
+/* The cases by the name the command line gives. */
+static const struct test_case cases[] = {
+	{ "protection-without-store", run_protection_without_store },
+	{ "neighbour-nomem", run_neighbour_nomem },
+	{ "write-only-neighbour-small", run_write_only_neighbour_small },
+	{ "write-only-neighbour-large", run_write_only_neighbour_large },
+	{ "remove-access-unmap-fails", run_remove_access_unmap_fails },
+	{ "cow-to-write-only-small", run_cow_to_write_only_small },
+	{ "cow-to-write-only-large", run_cow_to_write_only_large },
+	{ "revoke-cow", run_revoke_cow },
+	{ "revoke-write-only", run_revoke_write_only },
+	{ "fork-write-only", run_fork_write_only },
+	{ "reclaim-clean", run_reclaim_clean },
+	{ "reclaim-dirty", run_reclaim_dirty },
+	{ "reclaim-swap-fails", run_reclaim_swap_fails },
+	{ "reclaim-unmap-fails", run_reclaim_unmap_fails },
+	{ "file-first-store", run_file_first_store },
+	{ "usual-protections", run_usual_protections },
+	{ "fork-then-protect", run_fork_then_protect },
+	{ "failed-fork-then-protect", run_failed_fork_then_protect },
+	{ "file-tail-parent-unmaps", run_tail_parent_unmaps },
+	{ "file-tail-parent-stores", run_tail_parent_stores },
+	{ "file-tail-child-stores", run_tail_child_stores },
+	{ "file-tail-no-access", run_tail_no_access },
+	{ "file-tail-swap-fails", run_tail_swap_fails },
+	{ "file-tail-no-swap", run_tail_no_swap },
+	{ "file-tail-made-writable-small", run_tail_made_writable_small },
+	{ "file-tail-made-writable-large", run_tail_made_writable_large },
+	{ "file-tail-read-only", run_tail_read_only },
+};
+
+/*
+ * Runs the one case the argument names.
+ */
+int
+main(
+	int argc,
+	char **argv)
+{
+	size_t index;
+	int differs;
+
+	/* Refuses a run without a case name. */
+	CHECK(argc == 2);
+
+	/* Runs the named case and reports that it passed. */
+	for (index = 0; index < sizeof(cases) / sizeof(cases[0]); index++) {
+		differs = strcmp(argv[1], cases[index].name);
+		if (differs != 0)
+			continue;
+		vm_reclaim_init();
+		cases[index].run();
+		CHECK(zero_refused == 0);
+		printf("%s: PASS\n", argv[1]);
+		return 0;
+	}
+
+	/* The name belongs to no case. */
+	printf("FAIL: no case %s\n", argv[1]);
+	return 1;
+}
+
+/*
+ * Reports a stop of the kernel as a failed case.
+ */
+void
+hal_fatal(
+	const char *file,
+	int line,
+	const char *message)
+{
+	printf("FAIL: HAL_FATAL %s:%d %s (protections with no right asked: %u)\n",
+	    file, line, message, zero_refused);
+	fflush(NULL);
+	exit(3);
+}
+
+/*
+ * Reports a failed assertion of the kernel as a failed case.
+ */
+void
+hal_assert(
+	const char *file,
+	int line,
+	const char *expression)
+{
+	printf("FAIL: assertion %s:%d %s\n", file, line, expression);
+	fflush(NULL);
+	exit(3);
+}
+
+/*
+ * Reports the user address range.
+ */
+void
+hal_space_get_user_range(
+	uintptr_t *minimum,
+	uintptr_t *limit)
+{
+	*minimum = 0x1000;
+	*limit = (uintptr_t)1 << 46;
+}
+
+/*
+ * Makes a new empty space.
+ */
+hal_space_t
+hal_space_create(
+	void)
+{
+	CHECK(space_count < sizeof(spaces));
+	space_count++;
+	return &spaces[space_count - 1U];
+}
+
+/*
+ * Drops every translation of a space.
+ */
+void
+hal_space_destroy(
+	hal_space_t space)
+{
+	unsigned index;
+
+	for (index = 0; index < PTE_COUNT; index++) {
+		if (ptes[index].space == space)
+			ptes[index].space = NULL;
+	}
+}
+
+/*
+ * Maps pages; a protection with no right is refused.
+ */
+int
+hal_space_map(
+	hal_space_t space,
+	void *address,
+	hal_physaddr_t paddr,
+	size_t size,
+	uint32_t attributes)
+{
+	struct fake_pte *pte;
+	size_t offset;
+
+	call_record(CALL_MAP, space, address, size, attributes);
+	if ((attributes & RIGHTS) == 0) {
+		zero_refused++;
+		return HAL_ERR_INVALID;
+	}
+
+	/* Refuses the map a case told to fail for want of memory. */
+	if (fail_map_address != 0 && (uintptr_t)address == fail_map_address) {
+		fail_map_address = 0;
+		return HAL_ERR_NOMEM;
+	}
+
+	/* Refuses the maps of every space but the one a case kept. */
+	if (only_space_maps != NULL && space != only_space_maps)
+		return HAL_ERR_NOMEM;
+
+	/* Records each page, replacing an entry the address had. */
+	for (offset = 0; offset < size; offset += PAGE_SIZE) {
+		pte = pte_find(space, (uintptr_t)address + offset);
+		if (pte == NULL)
+			pte = pte_add(space, (uintptr_t)address + offset);
+		pte->paddr = paddr + offset;
+		pte->prot = attributes & RIGHTS;
+		pte->flags = 0;
+	}
+
+	return HAL_OK;
+}
+
+/*
+ * Removes the translations of a range.
+ */
+int
+hal_space_unmap(
+	hal_space_t space,
+	void *address,
+	size_t size)
+{
+	struct fake_pte *pte;
+	size_t offset;
+
+	call_record(CALL_UNMAP, space, address, size, 0);
+	if (fail_unmap_address != 0 &&
+	    space == fail_unmap_space &&
+	    (uintptr_t)address == fail_unmap_address) {
+		fail_unmap_address = 0;
+		return HAL_ERR_STATE;
+	}
+
+	/* Forgets each page of the range. */
+	for (offset = 0; offset < size; offset += PAGE_SIZE) {
+		pte = pte_find(space, (uintptr_t)address + offset);
+		if (pte != NULL)
+			pte->space = NULL;
+	}
+
+	return HAL_OK;
+}
+
+/*
+ * Changes the protection of mapped pages and reports what they recorded.
+ */
+int
+hal_space_prot_query(
+	hal_space_t space,
+	void *address,
+	size_t size,
+	uint32_t attributes,
+	uint32_t *flags)
+{
+	struct fake_pte *pte;
+	size_t offset;
+	uint32_t observed;
+
+	/* A query that reports flags is the revoking form of the call. */
+	if (flags != NULL)
+		call_record(CALL_QUERY, space, address, size, attributes);
+	else
+		call_record(CALL_PROT, space, address, size, attributes);
+	if ((attributes & RIGHTS) == 0) {
+		zero_refused++;
+		return HAL_ERR_INVALID;
+	}
+
+	/* Refuses a range with a page that is not mapped. */
+	for (offset = 0; offset < size; offset += PAGE_SIZE) {
+		pte = pte_find(space, (uintptr_t)address + offset);
+		if (pte == NULL)
+			return HAL_ERR_INVALID;
+	}
+
+	/* Changes each page and gathers what it recorded. */
+	observed = 0;
+	for (offset = 0; offset < size; offset += PAGE_SIZE) {
+		pte = pte_find(space, (uintptr_t)address + offset);
+		observed |= HAL_SPACE_PAGE_PRESENT | pte->flags;
+		pte->prot = attributes & RIGHTS;
+	}
+
+	if (flags != NULL)
+		*flags = observed;
+
+	return HAL_OK;
+}
+
+/*
+ * Changes the protection of mapped pages.
+ */
+int
+hal_space_prot(
+	hal_space_t space,
+	void *address,
+	size_t size,
+	uint32_t attributes)
+{
+	int status;
+
+	status = hal_space_prot_query(space, address, size, attributes, NULL);
+	return status;
+}
+
+/*
+ * Reports what one page recorded.
+ */
+int
+hal_space_query(
+	hal_space_t space,
+	void *address,
+	uint32_t *flags)
+{
+	struct fake_pte *pte;
+
+	*flags = 0;
+	pte = pte_find(space, (uintptr_t)address);
+	if (pte != NULL)
+		*flags = HAL_SPACE_PAGE_PRESENT | pte->flags;
+
+	return HAL_OK;
+}
+
+/*
+ * Clears recorded bits of one page.
+ */
+int
+hal_space_clear_flags(
+	hal_space_t space,
+	void *address,
+	uint32_t flags)
+{
+	struct fake_pte *pte;
+
+	pte = pte_find(space, (uintptr_t)address);
+	if (pte != NULL)
+		pte->flags &= ~flags;
+
+	return HAL_OK;
+}
+
+/*
+ * Hands out one host page as a physical frame.
+ */
+int
+hal_pmem_alloc(
+	size_t size,
+	size_t alignment,
+	hal_physaddr_t *block)
+{
+	void *frame;
+
+	CHECK(size == PAGE_SIZE && alignment <= PAGE_SIZE);
+	frame = frame_new();
+	*block = (hal_physaddr_t)(uintptr_t)frame;
+	return HAL_OK;
+}
+
+/*
+ * Returns a frame.
+ */
+int
+hal_pmem_free(
+	hal_physaddr_t *block,
+	size_t size)
+{
+	CHECK(size == PAGE_SIZE);
+	free((void *)(uintptr_t)*block);
+	return HAL_OK;
+}
+
+/*
+ * A frame's address is its own host pointer.
+ */
+void *
+hal_pmem_to_kernel(
+	hal_physaddr_t paddr)
+{
+	return (void *)(uintptr_t)paddr;
+}
+
+/* The locks do nothing: the test has one thread. */
+
+void
+spin_init(
+	struct spinlock *lock,
+	uint32_t rank,
+	const char *name)
+{
+	(void)lock;
+	(void)rank;
+	(void)name;
+}
+
+unsigned long
+spin_lock_irqsave(
+	struct spinlock *lock)
+{
+	(void)lock;
+	return 0;
+}
+
+void
+spin_unlock_irqrestore(
+	struct spinlock *lock,
+	unsigned long state)
+{
+	(void)lock;
+	(void)state;
+}
+
+int
+mutex_init(
+	struct mutex *lock,
+	uint32_t rank,
+	const char *name)
+{
+	(void)lock;
+	(void)rank;
+	(void)name;
+	return 0;
+}
+
+void
+mutex_lock(
+	struct mutex *lock)
+{
+	(void)lock;
+}
+
+void
+mutex_unlock(
+	struct mutex *lock)
+{
+	(void)lock;
+}
+
+int
+rwlock_init(
+	struct rwlock *lock,
+	uint32_t rank,
+	const char *name)
+{
+	(void)lock;
+	(void)rank;
+	(void)name;
+	return 0;
+}
+
+void
+rwlock_wlock(
+	struct rwlock *lock)
+{
+	(void)lock;
+}
+
+void
+rwlock_wunlock(
+	struct rwlock *lock)
+{
+	(void)lock;
+}
+
+void
+waitq_init(
+	struct wait_queue *queue,
+	const char *name)
+{
+	(void)queue;
+	(void)name;
+}
+
+uint64_t
+waitq_sequence(
+	const struct wait_queue *queue)
+{
+	(void)queue;
+	return 0;
+}
+
+int
+waitq_sleep(
+	struct wait_queue *queue,
+	struct spinlock *interlock,
+	uint64_t sequence,
+	uint64_t deadline,
+	unsigned flags)
+{
+	(void)queue;
+	(void)interlock;
+	(void)sequence;
+	(void)deadline;
+	(void)flags;
+	return 0;
+}
+
+void
+waitq_wake_all(
+	struct wait_queue *queue)
+{
+	(void)queue;
+}
+
+/* The metadata lock keeps its depth, which tells whether it is owned. */
+
+void
+vm_metadata_init(
+	void)
+{
+}
+
+void
+vm_metadata_enter(
+	void)
+{
+	metadata_depth++;
+}
+
+void
+vm_metadata_leave(
+	void)
+{
+	CHECK(metadata_depth > 0);
+	metadata_depth--;
+}
+
+int
+vm_metadata_owned(
+	void)
+{
+	if (metadata_depth > 0)
+		return 1;
+
+	return 0;
+}
+
+/* Memory and accounting never run short. */
+
+void *
+kern_calloc(
+	size_t count,
+	size_t size)
+{
+	void *pointer;
+
+	pointer = calloc(count, size);
+	return pointer;
+}
+
+void
+kern_free(
+	void *pointer)
+{
+	free(pointer);
+}
+
+int
+vm_commit_reserve(
+	size_t bytes)
+{
+	(void)bytes;
+	return 0;
+}
+
+void
+vm_commit_release(
+	size_t bytes)
+{
+	(void)bytes;
+}
+
+int
+vm_phys_take(
+	size_t pages,
+	enum vm_phys_floor floor)
+{
+	(void)pages;
+	(void)floor;
+	return 0;
+}
+
+void
+vm_phys_settle(
+	size_t pages)
+{
+	(void)pages;
+}
+
+void
+vm_phys_cancel(
+	size_t pages)
+{
+	(void)pages;
+}
+
+void
+vm_phys_freed(
+	size_t pages)
+{
+	(void)pages;
+}
+
+size_t
+vm_phys_fork_run_pages(
+	uintptr_t start,
+	uintptr_t end)
+{
+	(void)start;
+	(void)end;
+	return 4;
+}
+
+size_t
+vm_free_pages(
+	void)
+{
+	return 100000;
+}
+
+size_t
+vm_free_min_pages(
+	void)
+{
+	return 16;
+}
+
+void
+vm_reclaim_pageout_kick(
+	void)
+{
+}
+
+void
+vm_reclaim_wait_free(
+	void)
+{
+}
+
+/* Splitting a region keeps no System V attach: no case has one. */
+unsigned
+ipc_logic_shm_split_keeps(
+	uintptr_t whole_start,
+	uintptr_t piece_start)
+{
+	(void)whole_start;
+	(void)piece_start;
+	return 0;
+}
+
+/* The clock stands still and no signal is pending. */
+
+uint64_t
+sched_ticks(
+	void)
+{
+	return 0;
+}
+
+struct thread *
+thread_current(
+	void)
+{
+	return NULL;
+}
+
+/* Swap takes every page unless a case told it to fail. */
+
+struct swap_backend *
+swap_system_backend(
+	void)
+{
+	static char backend;
+
+	if (swap_absent)
+		return NULL;
+
+	return (struct swap_backend *)(void *)&backend;
+}
+
+int
+swap_alloc_slot(
+	struct swap_backend *backend,
+	uint32_t *slot)
+{
+	(void)backend;
+	CHECK(swap_next_slot < SWAP_SLOTS);
+	*slot = swap_next_slot;
+	swap_next_slot++;
+	return 0;
+}
+
+void
+swap_free_slot(
+	struct swap_backend *backend,
+	uint32_t slot)
+{
+	(void)backend;
+	(void)slot;
+}
+
+int
+swap_write_page(
+	struct swap_backend *backend,
+	uint32_t slot,
+	const void *page)
+{
+	(void)backend;
+	CHECK(slot < SWAP_SLOTS);
+	swap_writes++;
+	if (swap_write_error != 0)
+		return swap_write_error;
+
+	/* Keeps the page's bytes for the read. */
+	kern_memcpy(swap_pages[slot], page, PAGE_SIZE);
+	return 0;
+}
+
+int
+swap_read_page(
+	struct swap_backend *backend,
+	uint32_t slot,
+	void *page)
+{
+	(void)backend;
+	CHECK(slot < SWAP_SLOTS);
+	kern_memcpy(page, swap_pages[slot], PAGE_SIZE);
+	return 0;
+}
+
+/* The fake file holds one byte value throughout. */
+ssize_t
+file_pread(
+	struct file *file,
+	void *buffer,
+	size_t length,
+	off_t offset)
+{
+	CHECK(file == &fake_file);
+	CHECK(offset == 0 && length == TAIL_BYTES);
+	kern_memset(buffer, FILE_BYTE, length);
+	file_reads++;
+	return (ssize_t)length;
+}
+
+/* The fake file has a reference count of its own that never ends. */
+
+void
+file_ref(
+	struct file *file)
+{
+	CHECK(file == &fake_file);
+}
+
+int
+file_close(
+	struct file *file)
+{
+	CHECK(file == &fake_file);
+	return 0;
+}
+
+/* The object cache holds one page for the file and none for anything else. */
+
+int
+vm_object_get_shared(
+	struct file *file,
+	struct vm_object **result)
+{
+	CHECK(file == &fake_file);
+	*result = &file_object;
+	return 0;
+}
+
+int
+vm_object_create_anonymous(
+	size_t size,
+	struct vm_object **result)
+{
+	(void)size;
+	*result = &anonymous_object;
+	return 0;
+}
+
+void
+vm_object_ref(
+	struct vm_object *object)
+{
+	(void)object;
+}
+
+void
+vm_object_put(
+	struct vm_object *object)
+{
+	(void)object;
+}
+
+int
+vm_object_fault(
+	struct vm_object *object,
+	off_t offset,
+	int store,
+	struct vm_object_page **result)
+{
+	(void)store;
+	CHECK(object == &file_object && offset == 0);
+	file_page.hold_count++;
+	*result = &file_page;
+	return 0;
+}
+
+int
+vm_object_fault_resident(
+	struct vm_object *object,
+	off_t offset,
+	int store,
+	struct vm_object_page **result)
+{
+	(void)object;
+	(void)offset;
+	(void)store;
+	(void)result;
+	return EAGAIN;
+}
+
+void
+vm_object_fault_release(
+	struct vm_object_page *page)
+{
+	CHECK(page->hold_count > 0);
+	page->hold_count--;
+}
+
+void
+vm_object_mapping_add(
+	struct vm_object_page *object_page,
+	struct vm_page *mapping)
+{
+	CHECK(object_page->hold_count > 0);
+	mapping->object_next = object_page->mappings;
+	if (mapping->object_next != NULL)
+		mapping->object_next->object_link = &mapping->object_next;
+	mapping->object_link = &object_page->mappings;
+	object_page->mappings = mapping;
+	object_page->mapping_count++;
+	object_page->hold_count--;
+}
+
+void
+vm_object_mapping_remove_locked(
+	struct vm_object_page *object_page,
+	struct vm_page *mapping)
+{
+	struct vm_page **link;
+
+	link = mapping->object_link;
+	if (link == NULL || *link != mapping)
+		return;
+	*link = mapping->object_next;
+	if (mapping->object_next != NULL)
+		mapping->object_next->object_link = link;
+	mapping->object_next = NULL;
+	mapping->object_link = NULL;
+	CHECK(object_page->mapping_count > 0);
+	object_page->mapping_count--;
+}
+
+void
+vm_object_mapping_remove(
+	struct vm_object_page *object_page,
+	struct vm_page *mapping)
+{
+	vm_object_mapping_remove_locked(object_page, mapping);
+}
+
+int
+vm_object_page_pin(
+	struct vm_object_page *page)
+{
+	page->pin_count++;
+	return 0;
+}
+
+void
+vm_object_page_unpin(
+	struct vm_object_page *page)
+{
+	CHECK(page->pin_count > 0);
+	page->pin_count--;
+}
+
+int
+vm_object_page_pin_read_nowait(
+	struct vm_object_page *page,
+	size_t offset,
+	void *buffer,
+	size_t length)
+{
+	kern_memcpy(buffer, (const char *)(uintptr_t)page->pmem.paddr + offset, length);
+	return 0;
+}
+
+int
+vm_object_page_pin_wait(
+	struct vm_object_page *page)
+{
+	page->pin_count++;
+	return 0;
+}
+
+uint32_t
+vm_object_page_map_attr(
+	struct vm_object_page *page,
+	uint32_t attributes,
+	unsigned *stamp)
+{
+	(void)page;
+	*stamp = 0;
+	return attributes;
+}
+
+void
+vm_object_page_map_done(
+	struct vm_object_page *page,
+	uint32_t attributes,
+	unsigned stamp)
+{
+	(void)page;
+	(void)attributes;
+	(void)stamp;
+}
+
+/*
+ * The protection without a store keeps the other rights, turns write alone
+ * into read, and keeps no rights as none.
+ */
+static void
+run_protection_without_store(
+	void)
+{
+	uint32_t prot;
+
+	/* No rights stay none. */
+	prot = vm_prot_without_store(0);
+	CHECK(prot == 0);
+
+	/* Read stays read. */
+	prot = vm_prot_without_store(HAL_SPACE_READ);
+	CHECK(prot == HAL_SPACE_READ);
+
+	/* Write alone becomes read. */
+	prot = vm_prot_without_store(HAL_SPACE_WRITE);
+	CHECK(prot == HAL_SPACE_READ);
+
+	/* Read and write lose write. */
+	prot = vm_prot_without_store(HAL_SPACE_READ | HAL_SPACE_WRITE);
+	CHECK(prot == HAL_SPACE_READ);
+
+	/* Write and execute keep execute alone. */
+	prot = vm_prot_without_store(HAL_SPACE_WRITE | HAL_SPACE_EXEC);
+	CHECK(prot == HAL_SPACE_EXEC);
+
+	/* All three keep read and execute. */
+	prot = vm_prot_without_store(RIGHTS);
+	CHECK(prot == (HAL_SPACE_READ | HAL_SPACE_EXEC));
+}
+
+/*
+ * A shared region that may be written but not read, with a marked page and
+ * an unmarked one, is changed to read-only together with an inaccessible
+ * neighbour whose map fails for memory: the rollback gives the marked page
+ * read and the other page write back.
+ */
+static void
+run_neighbour_nomem(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_region *shared;
+	uint32_t prot;
+	int error;
+
+	/* The shared pages: the unmarked one is linked first, the marked one heads the list. */
+	vm = space_new();
+	shared = map_shared(vm, BASE, 2, HAL_SPACE_WRITE);
+	(void)shared_page(vm, BASE + PAGE_SIZE, object_page_new(), HAL_SPACE_WRITE, VM_MAPPING_MAPPED);
+	(void)shared_page(vm, BASE, object_page_new(), HAL_SPACE_READ, VM_MAPPING_MAPPED | VM_MAPPING_COW);
+
+	/* The neighbour has a resident page and no access. */
+	(void)map_private(vm, BASE + 2 * PAGE_SIZE, 1, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	fault(vm, BASE + 2 * PAGE_SIZE, HAL_SPACE_WRITE);
+	error = vmspace_protect(vm, BASE + 2 * PAGE_SIZE, PAGE_SIZE, 0);
+	CHECK(error == 0);
+
+	/* The neighbour's map runs out of memory, after the shared pages changed. */
+	fail_map_address = BASE + 2 * PAGE_SIZE;
+	error = vmspace_protect(vm, BASE, 3 * PAGE_SIZE, HAL_SPACE_READ);
+	CHECK(error == ENOMEM);
+	CHECK(zero_refused == 0);
+
+	/* The shared region is as it was: write, but read for the marked page. */
+	CHECK(shared->prot == HAL_SPACE_WRITE);
+	prot = pte_prot(vm, BASE);
+	CHECK(prot == HAL_SPACE_READ);
+	prot = pte_prot(vm, BASE + PAGE_SIZE);
+	CHECK(prot == HAL_SPACE_WRITE);
+}
+
+/*
+ * A private region that may be written but not read, with one marked page,
+ * is made writable together with a readable neighbour: mprotect() succeeds,
+ * the marked page is read-only and the neighbour's page writable.
+ */
+static void
+run_write_only_neighbour(
+	size_t pages)
+{
+	struct vmspace *vm;
+	uintptr_t neighbour;
+	uint32_t prot;
+	int error;
+
+	vm = space_new();
+	neighbour = BASE + pages * PAGE_SIZE;
+	(void)map_private(vm, BASE, pages, HAL_SPACE_WRITE);
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	mark_cow(vm, BASE);
+	(void)map_private(vm, neighbour, 1, HAL_SPACE_READ);
+	fault(vm, neighbour, HAL_SPACE_READ);
+
+	error = vmspace_protect(vm, BASE, (pages + 1) * PAGE_SIZE, HAL_SPACE_WRITE);
+	printf("mprotect -> %d\n", error);
+	fflush(NULL);
+	CHECK(error == 0);
+	CHECK(zero_refused == 0);
+	prot = pte_prot(vm, BASE);
+	CHECK(prot == HAL_SPACE_READ);
+	prot = pte_prot(vm, neighbour);
+	CHECK(prot == HAL_SPACE_WRITE);
+}
+
+/* The write-only region is small enough to change in runs. */
+static void
+run_write_only_neighbour_small(
+	void)
+{
+	run_write_only_neighbour(64);
+}
+
+/* The write-only region changes page by page. */
+static void
+run_write_only_neighbour_large(
+	void)
+{
+	run_write_only_neighbour(65);
+}
+
+/*
+ * A shared write-only region loses every right while the second unmap fails:
+ * the rollback maps the marked page again, readable.
+ */
+static void
+run_remove_access_unmap_fails(
+	void)
+{
+	struct vmspace *vm;
+	uint32_t prot;
+	int error;
+
+	/* The marked page heads the list, so it is unmapped first. */
+	vm = space_new();
+	(void)map_shared(vm, BASE, 2, HAL_SPACE_WRITE);
+	(void)shared_page(vm, BASE + PAGE_SIZE, object_page_new(), HAL_SPACE_WRITE, VM_MAPPING_MAPPED);
+	(void)shared_page(vm, BASE, object_page_new(), HAL_SPACE_READ, VM_MAPPING_MAPPED | VM_MAPPING_COW);
+
+	fail_unmap_space = vm->space;
+	fail_unmap_address = BASE + PAGE_SIZE;
+	error = vmspace_protect(vm, BASE, 2 * PAGE_SIZE, 0);
+	CHECK(error == EINVAL);
+	CHECK(zero_refused == 0);
+	prot = pte_prot(vm, BASE);
+	CHECK(prot == HAL_SPACE_READ);
+	prot = pte_prot(vm, BASE + PAGE_SIZE);
+	CHECK(prot == HAL_SPACE_WRITE);
+}
+
+/*
+ * A private read-write region's marked page is made write-only: mprotect()
+ * succeeds and the page is readable.
+ */
+static void
+run_cow_to_write_only(
+	size_t pages)
+{
+	struct vmspace *vm;
+	struct vm_region *region;
+	uint32_t prot;
+	int error;
+
+	vm = space_new();
+	(void)map_private(vm, BASE, pages, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	mark_cow(vm, BASE);
+
+	error = vmspace_protect(vm, BASE, pages * PAGE_SIZE, HAL_SPACE_WRITE);
+	printf("mprotect -> %d\n", error);
+	fflush(NULL);
+	CHECK(error == 0);
+	CHECK(zero_refused == 0);
+	region = region_of(vm, BASE);
+	CHECK(region->prot == HAL_SPACE_WRITE);
+	prot = pte_prot(vm, BASE);
+	CHECK(prot == HAL_SPACE_READ);
+}
+
+/* A region small enough to change in runs. */
+static void
+run_cow_to_write_only_small(
+	void)
+{
+	run_cow_to_write_only(1);
+}
+
+/* A region that changes page by page. */
+static void
+run_cow_to_write_only_large(
+	void)
+{
+	run_cow_to_write_only(65);
+}
+
+/*
+ * Revoking a marked page of a write-only region unmaps it and asks nothing
+ * of its dirty bit: a marked page was never stored into.
+ */
+static void
+run_revoke_cow(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_object_page *object_page;
+	struct vm_page *page;
+	struct fake_pte *pte;
+	uint32_t observed;
+	unsigned index;
+	unsigned queries;
+	unsigned unmaps;
+	int error;
+
+	vm = space_new();
+	(void)map_shared(vm, BASE, 1, HAL_SPACE_WRITE);
+	object_page = object_page_new();
+	page = shared_page(vm, BASE, object_page, HAL_SPACE_READ, VM_MAPPING_MAPPED | VM_MAPPING_COW);
+	object_page->flags = VM_OBJECT_PAGE_BUSY;
+
+	/* A dirty bit left in the entry must not be asked for. */
+	pte = pte_find(vm->space, BASE);
+	pte->flags = HAL_SPACE_PAGE_DIRTY;
+
+	log_start();
+	observed = 0;
+	error = vmspace_object_page_revoke(object_page, &observed);
+	CHECK(error == 0);
+	CHECK((observed & HAL_SPACE_PAGE_DIRTY) == 0);
+	queries = 0;
+	unmaps = 0;
+	for (index = 0; index < call_count; index++) {
+		if (calls[index].call == CALL_QUERY)
+			queries++;
+		if (calls[index].call == CALL_UNMAP)
+			unmaps++;
+	}
+
+	CHECK(queries == 0);
+	CHECK(unmaps == 1);
+	CHECK(object_page->mappings == NULL);
+	page = page_of(vm, BASE);
+	CHECK(page == NULL);
+}
+
+/*
+ * Revoking an unmarked page of a write-only region reports the entry's own
+ * dirty bit, set or clear.
+ */
+static void
+run_revoke_write_only(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_object_page *dirty_page;
+	struct vm_object_page *clean_page;
+	struct fake_pte *pte;
+	uint32_t observed;
+	int error;
+
+	vm = space_new();
+	(void)map_shared(vm, BASE, 2, HAL_SPACE_WRITE);
+	dirty_page = object_page_new();
+	(void)shared_page(vm, BASE, dirty_page, HAL_SPACE_WRITE, VM_MAPPING_MAPPED);
+	clean_page = object_page_new();
+	(void)shared_page(vm, BASE + PAGE_SIZE, clean_page, HAL_SPACE_WRITE, VM_MAPPING_MAPPED);
+	pte = pte_find(vm->space, BASE);
+	pte->flags = HAL_SPACE_PAGE_DIRTY;
+
+	dirty_page->flags = VM_OBJECT_PAGE_BUSY;
+	observed = 0;
+	error = vmspace_object_page_revoke(dirty_page, &observed);
+	CHECK(error == 0);
+	CHECK((observed & HAL_SPACE_PAGE_DIRTY) != 0);
+
+	clean_page->flags = VM_OBJECT_PAGE_BUSY;
+	observed = 0;
+	error = vmspace_object_page_revoke(clean_page, &observed);
+	CHECK(error == 0);
+	CHECK((observed & HAL_SPACE_PAGE_DIRTY) == 0);
+	CHECK(zero_refused == 0);
+}
+
+/*
+ * A process that wrote a page of a write-only private mapping forks: the
+ * fork succeeds and both processes have the page read-only and marked.
+ */
+static void
+run_fork_write_only(
+	void)
+{
+	struct vmspace *vm;
+	struct vmspace *child;
+	struct vm_page *page;
+	uint32_t prot;
+	int error;
+
+	vm = space_new();
+	(void)map_private(vm, BASE, 1, HAL_SPACE_WRITE);
+	fault(vm, BASE, HAL_SPACE_WRITE);
+
+	error = vmspace_fork(vm, &child);
+	printf("fork -> %d\n", error);
+	fflush(NULL);
+	CHECK(error == 0);
+	CHECK(zero_refused == 0);
+	prot = pte_prot(vm, BASE);
+	CHECK(prot == HAL_SPACE_READ);
+	prot = pte_prot(child, BASE);
+	CHECK(prot == HAL_SPACE_READ);
+	page = page_of(vm, BASE);
+	CHECK((page->flags & VM_MAPPING_COW) != 0);
+	page = page_of(child, BASE);
+	CHECK((page->flags & VM_MAPPING_COW) != 0);
+}
+
+/* Makes the write-only page of a private mapping the only reclaim candidate. */
+static void
+reclaim_prepare(
+	struct vmspace *vm)
+{
+	(void)map_private(vm, BASE, 1, HAL_SPACE_WRITE);
+	fault(vm, BASE, HAL_SPACE_WRITE);
+}
+
+/*
+ * A clean write-only file page is dropped without a write: the entry's dirty
+ * bit is read, not assumed.
+ */
+static void
+run_reclaim_clean(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_region *region;
+	struct vm_page *page;
+	struct vm_private_page *backing;
+	struct fake_pte *pte;
+	unsigned long irq;
+	int error;
+
+	vm = space_new();
+	reclaim_prepare(vm);
+
+	/* The page stands for a file page nobody has written. */
+	region = region_of(vm, BASE);
+	region->backing = VM_BACKING_FILE;
+	page = page_of(vm, BASE);
+	backing = page->private_page;
+	irq = spin_lock_irqsave(&backing->state_lock);
+
+	backing->flags &= ~VM_PAGE_DIRTY;
+	vm_reclaim_class_update_locked(backing);
+
+	spin_unlock_irqrestore(&backing->state_lock, irq);
+
+	error = vm_reclaim_private_one(NULL);
+	CHECK(error == 0);
+	CHECK(zero_refused == 0);
+	CHECK(swap_writes == 0);
+	page = page_of(vm, BASE);
+	CHECK(page == NULL);
+	pte = pte_find(vm->space, BASE);
+	CHECK(pte == NULL);
+}
+
+/*
+ * A write-only page the hardware recorded as written goes to swap.
+ */
+static void
+run_reclaim_dirty(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_region *region;
+	struct vm_page *page;
+	struct fake_pte *pte;
+	int error;
+
+	vm = space_new();
+	reclaim_prepare(vm);
+	region = region_of(vm, BASE);
+	region->backing = VM_BACKING_FILE;
+	pte = pte_find(vm->space, BASE);
+	pte->flags = HAL_SPACE_PAGE_DIRTY;
+
+	error = vm_reclaim_private_one(NULL);
+	CHECK(error == 0);
+	CHECK(zero_refused == 0);
+	CHECK(swap_writes == 1);
+	page = page_of(vm, BASE);
+	CHECK(page != NULL);
+	CHECK((page->flags & VM_MAPPING_MAPPED) == 0);
+}
+
+/*
+ * The swap write of a marked write-only page fails: the page is mapped again,
+ * readable.
+ */
+static void
+run_reclaim_swap_fails(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_page *page;
+	uint32_t prot;
+	int error;
+
+	vm = space_new();
+	reclaim_prepare(vm);
+	mark_cow(vm, BASE);
+	swap_write_error = EIO;
+
+	error = vm_reclaim_private_one(NULL);
+	CHECK(error == EIO);
+	CHECK(zero_refused == 0);
+	CHECK(swap_writes == 1);
+	page = page_of(vm, BASE);
+	CHECK((page->flags & VM_MAPPING_MAPPED) != 0);
+	prot = pte_prot(vm, BASE);
+	CHECK(prot == HAL_SPACE_READ);
+}
+
+/*
+ * A page two write-only mappings share: the unmap of the second one fails and
+ * both are put back, readable.
+ */
+static void
+run_reclaim_unmap_fails(
+	void)
+{
+	struct vmspace *vm;
+	struct vmspace *other;
+	struct vm_region *region;
+	struct vm_page *source;
+	struct vm_page *copy;
+	uint32_t prot;
+	int status;
+	int error;
+
+	vm = space_new();
+	reclaim_prepare(vm);
+	other = space_new();
+	region = map_private(other, BASE, 1, HAL_SPACE_WRITE);
+
+	/* Shares the page as a fork does, and gives both entries read. */
+	source = page_of(vm, BASE);
+	copy = vm_page_alloc_metadata();
+	copy->vm = other;
+	copy->region = region;
+	copy->address = BASE;
+	error = vm_page_share_private(source, copy);
+	CHECK(error == 0);
+	vm_private_page_operation_end(source->private_page);
+	vmspace_region_page_link(region, copy);
+	copy->flags |= VM_MAPPING_MAPPED;
+	status = hal_space_map(other->space, (void *)BASE,
+	    source->private_page->pmem.paddr, PAGE_SIZE, HAL_SPACE_READ);
+	CHECK(status == HAL_OK);
+	status = hal_space_prot(vm->space, (void *)BASE, PAGE_SIZE, HAL_SPACE_READ);
+	CHECK(status == HAL_OK);
+
+	/* The mapping reclaim unmaps second is the first space's. */
+	fail_unmap_space = vm->space;
+	fail_unmap_address = BASE;
+	error = vm_reclaim_private_one(NULL);
+	CHECK(error == EIO);
+	CHECK(zero_refused == 0);
+	CHECK(swap_writes == 0);
+	prot = pte_prot(vm, BASE);
+	CHECK(prot == HAL_SPACE_READ);
+	prot = pte_prot(other, BASE);
+	CHECK(prot == HAL_SPACE_READ);
+}
+
+/*
+ * The first store into a write-only private file mapping makes a private
+ * copy that takes the store.
+ */
+static void
+run_file_first_store(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_region *region;
+	struct vm_page *page;
+	unsigned char *source;
+	unsigned char *copy;
+	uint32_t prot;
+	int error;
+
+	vm = space_new();
+	source = frame_new();
+	source[0] = 0x5a;
+	source[PAGE_SIZE - 1] = 0xa5;
+	file_page.owner = &file_object;
+	file_page.pmem.paddr = (hal_physaddr_t)(uintptr_t)source;
+	file_page.pmem.size = PAGE_SIZE;
+
+	error = vmspace_map_file(vm, BASE, PAGE_SIZE, HAL_SPACE_WRITE, &fake_file, 0, BASE, PAGE_SIZE, &region);
+	CHECK(error == 0);
+	CHECK((region->flags & VM_REGION_PRIVATE_OBJECT) != 0);
+
+	error = vmspace_fault(vm, BASE, HAL_SPACE_WRITE);
+	printf("first store -> %d\n", error);
+	fflush(NULL);
+	CHECK(error == 0);
+	CHECK(zero_refused == 0);
+	prot = pte_prot(vm, BASE);
+	CHECK(prot == HAL_SPACE_WRITE);
+	page = page_of(vm, BASE);
+	CHECK(page->object_page == NULL);
+	CHECK(page->private_page != NULL);
+	CHECK((page->flags & VM_MAPPING_COW) == 0);
+	copy = hal_pmem_to_kernel(page->private_page->pmem.paddr);
+	CHECK(copy[0] == 0x5a && copy[PAGE_SIZE - 1] == 0xa5);
+	CHECK(file_page.mappings == NULL);
+}
+
+/*
+ * Ordinary readable protections reach the HAL as they did: mprotect of two
+ * resident pages, revocation and fork.
+ */
+static void
+run_usual_protections(
+	void)
+{
+	struct vmspace *vm;
+	int error;
+
+	vm = space_new();
+	(void)map_private(vm, BASE, 2, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	fault(vm, BASE + PAGE_SIZE, HAL_SPACE_WRITE);
+
+	/* Each change is one run over both pages. */
+	log_start();
+	error = vmspace_protect(vm, BASE, 2 * PAGE_SIZE, HAL_SPACE_READ);
+	CHECK(error == 0);
+	CHECK(call_count == 1);
+	log_expect(0, CALL_PROT, vm->space, BASE, 2 * PAGE_SIZE, HAL_SPACE_READ);
+
+	log_start();
+	error = vmspace_protect(vm, BASE, 2 * PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_EXEC);
+	CHECK(error == 0);
+	CHECK(call_count == 1);
+	log_expect(0, CALL_PROT, vm->space, BASE, 2 * PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_EXEC);
+
+	log_start();
+	error = vmspace_protect(vm, BASE, 2 * PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	CHECK(error == 0);
+	CHECK(call_count == 1);
+	log_expect(0, CALL_PROT, vm->space, BASE, 2 * PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	recording = 0;
+
+	/* A revocation asks the entry without write, then unmaps it. */
+	usual_revoke(HAL_SPACE_READ | HAL_SPACE_WRITE, HAL_SPACE_READ);
+	usual_revoke(HAL_SPACE_READ, HAL_SPACE_READ);
+	usual_revoke(HAL_SPACE_READ | HAL_SPACE_EXEC, HAL_SPACE_READ | HAL_SPACE_EXEC);
+
+	/* A fork makes the parent read-only and maps the child the same. */
+	usual_fork(HAL_SPACE_READ | HAL_SPACE_WRITE, HAL_SPACE_READ);
+	usual_fork(HAL_SPACE_READ, HAL_SPACE_READ);
+	usual_fork(HAL_SPACE_READ | HAL_SPACE_EXEC, HAL_SPACE_READ | HAL_SPACE_EXEC);
+}
+
+/* Revokes one page of a shared region with prot and checks the calls. */
+static void
+usual_revoke(
+	uint32_t prot,
+	uint32_t readonly)
+{
+	struct vmspace *vm;
+	struct vm_object_page *object_page;
+	uint32_t observed;
+	int error;
+
+	vm = space_new();
+	(void)map_shared(vm, BASE, 1, prot);
+	object_page = object_page_new();
+	(void)shared_page(vm, BASE, object_page, prot, VM_MAPPING_MAPPED);
+	object_page->flags = VM_OBJECT_PAGE_BUSY;
+
+	log_start();
+	observed = 0;
+	error = vmspace_object_page_revoke(object_page, &observed);
+	CHECK(error == 0);
+	CHECK(call_count == 2);
+	log_expect(0, CALL_QUERY, vm->space, BASE, PAGE_SIZE, readonly);
+	log_expect(1, CALL_UNMAP, vm->space, BASE, PAGE_SIZE, 0);
+	recording = 0;
+}
+
+/* Forks two written private pages after a protection change and checks the calls. */
+static void
+usual_fork(
+	uint32_t protect,
+	uint32_t expected)
+{
+	struct vmspace *vm;
+	struct vmspace *child;
+	int error;
+
+	vm = space_new();
+	(void)map_private(vm, BASE, 2, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	fault(vm, BASE + PAGE_SIZE, HAL_SPACE_WRITE);
+	error = vmspace_protect(vm, BASE, 2 * PAGE_SIZE, protect);
+	CHECK(error == 0);
+
+	log_start();
+	error = vmspace_fork(vm, &child);
+	CHECK(error == 0);
+	CHECK(call_count == 3);
+	log_expect(0, CALL_PROT, vm->space, BASE, 2 * PAGE_SIZE, expected);
+	log_expect(1, CALL_MAP, child->space, BASE + PAGE_SIZE, PAGE_SIZE, expected);
+	log_expect(2, CALL_MAP, child->space, BASE, PAGE_SIZE, expected);
+	recording = 0;
+}
+
+/*
+ * Two write-only pages, the first written, the second then made read-only:
+ * the address space a fork starts from in the next two cases.
+ */
+static struct vmspace *
+fork_scenario(
+	void)
+{
+	struct vmspace *vm;
+	int error;
+
+	vm = space_new();
+	(void)map_private(vm, BASE, 2, HAL_SPACE_WRITE);
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	error = vmspace_protect(vm, BASE + PAGE_SIZE, PAGE_SIZE, HAL_SPACE_READ);
+	CHECK(error == 0);
+
+	return vm;
+}
+
+/*
+ * The whole sequence a program can make, with the real fork: whatever the
+ * fork reports, making both pages write-only again succeeds.
+ */
+static void
+run_fork_then_protect(
+	void)
+{
+	struct vmspace *vm;
+	struct vmspace *child;
+	struct vm_page *page;
+	int forked;
+	int marked;
+	int error;
+
+	vm = fork_scenario();
+	child = NULL;
+	forked = vmspace_fork(vm, &child);
+	page = page_of(vm, BASE);
+	marked = 0;
+	if ((page->flags & VM_MAPPING_COW) != 0)
+		marked = 1;
+	printf("fork -> %d, first page marked copy-on-write: %d, protections with no right asked: %u\n",
+	    forked, marked, zero_refused);
+	fflush(NULL);
+
+	error = vmspace_protect(vm, BASE, 2 * PAGE_SIZE, HAL_SPACE_WRITE);
+	CHECK(error == 0);
+	CHECK(zero_refused == 0);
+}
+
+/*
+ * The same sequence when the child's map fails for memory: the fork reports
+ * ENOMEM and leaves the parent's page marked, and making both pages
+ * write-only again succeeds with the marked page readable.
+ */
+static void
+run_failed_fork_then_protect(
+	void)
+{
+	struct vmspace *vm;
+	struct vmspace *child;
+	struct vm_page *page;
+	uint32_t prot;
+	int forked;
+	int marked;
+	int error;
+
+	vm = fork_scenario();
+	child = NULL;
+	only_space_maps = vm->space;
+	forked = vmspace_fork(vm, &child);
+	only_space_maps = NULL;
+	page = page_of(vm, BASE);
+	marked = 0;
+	if ((page->flags & VM_MAPPING_COW) != 0)
+		marked = 1;
+	printf("fork -> %d, first page marked copy-on-write: %d, protections with no right asked: %u\n",
+	    forked, marked, zero_refused);
+	fflush(NULL);
+	CHECK(forked == ENOMEM);
+	CHECK((page->flags & VM_MAPPING_COW) != 0);
+
+	error = vmspace_protect(vm, BASE, 2 * PAGE_SIZE, HAL_SPACE_WRITE);
+	CHECK(error == 0);
+	CHECK(zero_refused == 0);
+	prot = pte_prot(vm, BASE);
+	CHECK(prot == HAL_SPACE_READ);
+}
+
+/* Finds the entry of one page of a space. */
+static struct fake_pte *
+pte_find(
+	hal_space_t space,
+	uintptr_t address)
+{
+	unsigned index;
+
+	for (index = 0; index < PTE_COUNT; index++) {
+		if (ptes[index].space == space && ptes[index].address == address)
+			return &ptes[index];
+	}
+
+	return NULL;
+}
+
+/* Takes a free entry for one page of a space. */
+static struct fake_pte *
+pte_add(
+	hal_space_t space,
+	uintptr_t address)
+{
+	unsigned index;
+
+	for (index = 0; index < PTE_COUNT; index++) {
+		if (ptes[index].space == NULL)
+			break;
+	}
+
+	CHECK(index < PTE_COUNT);
+	ptes[index].space = space;
+	ptes[index].address = address;
+	return &ptes[index];
+}
+
+/* Notes one call while recording is on. */
+static void
+call_record(
+	enum hal_call call,
+	hal_space_t space,
+	void *address,
+	size_t size,
+	uint32_t prot)
+{
+	if (!recording)
+		return;
+	CHECK(call_count < LOG_COUNT);
+	calls[call_count].call = call;
+	calls[call_count].space = space;
+	calls[call_count].address = (uintptr_t)address;
+	calls[call_count].size = size;
+	calls[call_count].prot = prot;
+	call_count++;
+}
+
+/* Allocates one zeroed, page-aligned host page. */
+static void *
+frame_new(
+	void)
+{
+	void *frame;
+
+	frame = aligned_alloc(PAGE_SIZE, PAGE_SIZE);
+	CHECK(frame != NULL);
+	kern_memset(frame, 0, PAGE_SIZE);
+	return frame;
+}
+
+/* Makes an empty address space. */
+static struct vmspace *
+space_new(
+	void)
+{
+	struct vmspace *vm;
+
+	vm = vmspace_create();
+	CHECK(vm != NULL);
+	return vm;
+}
+
+/* Maps private anonymous pages. */
+static struct vm_region *
+map_private(
+	struct vmspace *vm,
+	uintptr_t start,
+	size_t pages,
+	uint32_t prot)
+{
+	struct vm_region *region;
+	int error;
+
+	error = vmspace_map_anon_fixed(vm, start, pages * PAGE_SIZE, prot, 0, &region);
+	CHECK(error == 0);
+	return region;
+}
+
+/* Maps shared anonymous pages. */
+static struct vm_region *
+map_shared(
+	struct vmspace *vm,
+	uintptr_t start,
+	size_t pages,
+	uint32_t prot)
+{
+	struct vm_region *region;
+	int error;
+
+	error = vmspace_map_anon_fixed(vm, start, pages * PAGE_SIZE, prot, 1, &region);
+	CHECK(error == 0);
+	return region;
+}
+
+/*
+ * Maps the first bytes of the file privately at BASE, with the page they end
+ * in as the whole mapping.
+ */
+static struct vmspace *
+tail_new(
+	uint32_t prot)
+{
+	struct vmspace *vm;
+	struct vm_region *region;
+	int error;
+
+	vm = space_new();
+	error = vmspace_map_file(vm, BASE, PAGE_SIZE, prot, &fake_file, 0, BASE, TAIL_BYTES, &region);
+	CHECK(error == 0);
+	CHECK(region->backing == VM_BACKING_FILE);
+	return vm;
+}
+
+/* Stores one byte as a program does, through the page tables. */
+static void
+user_store(
+	struct vmspace *vm,
+	uintptr_t address,
+	unsigned char value)
+{
+	struct fake_pte *pte;
+	uintptr_t start;
+	unsigned char *frame;
+
+	/* Faults unless the entry lets the store through. */
+	start = address & ~(uintptr_t)(PAGE_SIZE - 1U);
+	pte = pte_find(vm->space, start);
+	if (pte == NULL || (pte->prot & HAL_SPACE_WRITE) == 0)
+		fault(vm, start, HAL_SPACE_WRITE);
+	pte = pte_find(vm->space, start);
+	CHECK(pte != NULL);
+	CHECK((pte->prot & HAL_SPACE_WRITE) != 0);
+
+	/* The processor notes the store in the entry alone. */
+	frame = hal_pmem_to_kernel(pte->paddr);
+	frame[address - start] = value;
+	pte->flags |= HAL_SPACE_PAGE_ACCESSED | HAL_SPACE_PAGE_DIRTY;
+}
+
+/* Loads one byte as a program does. */
+static unsigned char
+user_load(
+	struct vmspace *vm,
+	uintptr_t address)
+{
+	struct fake_pte *pte;
+	uintptr_t start;
+	unsigned char *frame;
+
+	/* Faults when nothing is mapped. */
+	start = address & ~(uintptr_t)(PAGE_SIZE - 1U);
+	pte = pte_find(vm->space, start);
+	if (pte == NULL)
+		fault(vm, start, HAL_SPACE_READ);
+	pte = pte_find(vm->space, start);
+	CHECK(pte != NULL);
+	frame = hal_pmem_to_kernel(pte->paddr);
+	pte->flags |= HAL_SPACE_PAGE_ACCESSED;
+	return frame[address - start];
+}
+
+/* Reclaims until nothing is left that can be. */
+static void
+reclaim_all(
+	void)
+{
+	unsigned round;
+	int error;
+
+	error = 0;
+	for (round = 0; round < 16 && error == 0; round++)
+		error = vm_reclaim_private_one(NULL);
+	CHECK(error == EAGAIN);
+}
+
+/* Forks an address space, which must succeed. */
+static struct vmspace *
+tail_fork(
+	struct vmspace *vm)
+{
+	struct vmspace *child;
+	int error;
+
+	child = NULL;
+	error = vmspace_fork(vm, &child);
+	CHECK(error == 0);
+	CHECK(child != NULL);
+	return child;
+}
+
+/*
+ * The parent stores and forks, and its mapping goes: the child still reads
+ * the store after a reclaim.
+ */
+static void
+run_tail_parent_unmaps(
+	void)
+{
+	struct vmspace *vm;
+	struct vmspace *child;
+	unsigned char value;
+	int error;
+
+	vm = tail_new(HAL_SPACE_READ | HAL_SPACE_WRITE);
+	user_store(vm, BASE + 8, 0x77);
+	child = tail_fork(vm);
+	error = vmspace_unmap(vm, BASE, PAGE_SIZE);
+	CHECK(error == 0);
+
+	reclaim_all();
+	value = user_load(child, BASE + 8);
+	CHECK(value == 0x77);
+	value = user_load(child, BASE + 9);
+	CHECK(value == FILE_BYTE);
+	CHECK(file_reads == 1);
+}
+
+/*
+ * The parent stores, forks and stores again, which gives it a copy: the
+ * child still reads the first store after a reclaim, and the parent its own.
+ */
+static void
+run_tail_parent_stores(
+	void)
+{
+	struct vmspace *vm;
+	struct vmspace *child;
+	unsigned char value;
+
+	vm = tail_new(HAL_SPACE_READ | HAL_SPACE_WRITE);
+	user_store(vm, BASE + 8, 0x77);
+	child = tail_fork(vm);
+	user_store(vm, BASE + 8, 0x78);
+
+	reclaim_all();
+	value = user_load(child, BASE + 8);
+	CHECK(value == 0x77);
+	value = user_load(vm, BASE + 8);
+	CHECK(value == 0x78);
+	CHECK(file_reads == 1);
+}
+
+/* The child stores after the fork: both keep what they stored after a reclaim. */
+static void
+run_tail_child_stores(
+	void)
+{
+	struct vmspace *vm;
+	struct vmspace *child;
+	unsigned char value;
+
+	vm = tail_new(HAL_SPACE_READ | HAL_SPACE_WRITE);
+	user_store(vm, BASE + 8, 0x77);
+	child = tail_fork(vm);
+	user_store(child, BASE + 8, 0x79);
+
+	reclaim_all();
+	value = user_load(child, BASE + 8);
+	CHECK(value == 0x79);
+	value = user_load(vm, BASE + 8);
+	CHECK(value == 0x77);
+	CHECK(file_reads == 1);
+}
+
+/*
+ * A stored page loses every access and gets it back, which makes its entry
+ * anew: the store survives a reclaim before and after the access comes back.
+ */
+static void
+run_tail_no_access(
+	void)
+{
+	struct vmspace *vm;
+	unsigned char value;
+	int error;
+
+	vm = tail_new(HAL_SPACE_READ | HAL_SPACE_WRITE);
+	user_store(vm, BASE + 8, 0x77);
+	error = vmspace_protect(vm, BASE, PAGE_SIZE, 0);
+	CHECK(error == 0);
+	error = vmspace_protect(vm, BASE, PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	CHECK(error == 0);
+	reclaim_all();
+	value = user_load(vm, BASE + 8);
+	CHECK(value == 0x77);
+
+	/* Reclaimed while nothing may touch it. */
+	error = vmspace_protect(vm, BASE, PAGE_SIZE, 0);
+	CHECK(error == 0);
+	reclaim_all();
+	error = vmspace_protect(vm, BASE, PAGE_SIZE, HAL_SPACE_READ);
+	CHECK(error == 0);
+	value = user_load(vm, BASE + 8);
+	CHECK(value == 0x77);
+	CHECK(file_reads == 1);
+}
+
+/* The swap write of a stored page fails, and the next reclaim writes it again. */
+static void
+run_tail_swap_fails(
+	void)
+{
+	struct vmspace *vm;
+	unsigned char value;
+	int error;
+
+	vm = tail_new(HAL_SPACE_READ | HAL_SPACE_WRITE);
+	user_store(vm, BASE + 8, 0x77);
+	swap_write_error = EIO;
+	error = vm_reclaim_private_one(NULL);
+	CHECK(error == EIO);
+	swap_write_error = 0;
+
+	reclaim_all();
+	value = user_load(vm, BASE + 8);
+	CHECK(value == 0x77);
+	CHECK(swap_writes == 2);
+	CHECK(file_reads == 1);
+}
+
+/* With no swap at all a stored page stays, however often reclaim comes by. */
+static void
+run_tail_no_swap(
+	void)
+{
+	struct vmspace *vm;
+	unsigned round;
+	unsigned char value;
+	int error;
+
+	swap_absent = 1;
+	vm = tail_new(HAL_SPACE_READ | HAL_SPACE_WRITE);
+	user_store(vm, BASE + 8, 0x77);
+	for (round = 0; round < 4; round++) {
+		error = vm_reclaim_private_one(NULL);
+		CHECK(error == ENOSPC);
+	}
+
+	value = user_load(vm, BASE + 8);
+	CHECK(value == 0x77);
+	CHECK(file_reads == 1);
+}
+
+/*
+ * A page first read through a read-only mapping is made writable, stored
+ * into, and loses the entry that noted the store.  The mapping of one page
+ * is changed as a run, a large one page by page.
+ */
+static void
+tail_made_writable(
+	size_t pages)
+{
+	struct vmspace *vm;
+	struct vm_region *region;
+	unsigned char value;
+	int error;
+
+	vm = space_new();
+	error = vmspace_map_file(vm, BASE, pages * PAGE_SIZE, HAL_SPACE_READ, &fake_file, 0, BASE, TAIL_BYTES, &region);
+	CHECK(error == 0);
+	value = user_load(vm, BASE + 8);
+	CHECK(value == FILE_BYTE);
+	error = vmspace_protect(vm, BASE, pages * PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	CHECK(error == 0);
+	user_store(vm, BASE + 8, 0x77);
+	swap_write_error = EIO;
+	error = vm_reclaim_private_one(NULL);
+	CHECK(error == EIO);
+	swap_write_error = 0;
+
+	reclaim_all();
+	value = user_load(vm, BASE + 8);
+	CHECK(value == 0x77);
+	CHECK(file_reads == 1);
+}
+
+/* Runs the case over a mapping whose pages an mprotect changes as a run. */
+static void
+run_tail_made_writable_small(
+	void)
+{
+	tail_made_writable(1);
+}
+
+/* Runs the case over a mapping whose pages an mprotect changes one by one. */
+static void
+run_tail_made_writable_large(
+	void)
+{
+	tail_made_writable(65);
+}
+
+/*
+ * A page no store could reach is dropped, and read from the file again, by
+ * both sides of a fork: whatever read-only protection it takes, and also when
+ * one side may store into its copy-on-write mapping but has not.
+ */
+static void
+run_tail_read_only(
+	void)
+{
+	struct vmspace *vm;
+	struct vmspace *child;
+	unsigned char value;
+	int error;
+
+	vm = tail_new(HAL_SPACE_READ);
+	value = user_load(vm, BASE + 8);
+	CHECK(value == FILE_BYTE);
+	error = vmspace_protect(vm, BASE, PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_EXEC);
+	CHECK(error == 0);
+	child = tail_fork(vm);
+	error = vmspace_protect(child, BASE, PAGE_SIZE, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	CHECK(error == 0);
+	reclaim_all();
+	CHECK(swap_writes == 0);
+	CHECK(file_reads == 1);
+
+	value = user_load(vm, BASE + 8);
+	CHECK(value == FILE_BYTE);
+	value = user_load(child, BASE + 8);
+	CHECK(value == FILE_BYTE);
+	CHECK(file_reads == 3);
+}
+
+/* Finds the region of an address. */
+static struct vm_region *
+region_of(
+	struct vmspace *vm,
+	uintptr_t address)
+{
+	struct vm_region *region;
+
+	region = vmspace_find_region_locked(vm, address, 1);
+	CHECK(region != NULL);
+	return region;
+}
+
+/* Finds the mapping of an address, or none. */
+static struct vm_page *
+page_of(
+	struct vmspace *vm,
+	uintptr_t address)
+{
+	struct vm_region *region;
+	struct vm_page *page;
+
+	region = region_of(vm, address);
+	page = vmspace_find_page(region, address);
+	return page;
+}
+
+/* Takes a page fault that must succeed. */
+static void
+fault(
+	struct vmspace *vm,
+	uintptr_t address,
+	uint32_t required)
+{
+	int error;
+
+	error = vmspace_fault(vm, address, required);
+	CHECK(error == 0);
+}
+
+/* Marks a resident page copy-on-write and leaves its entry read-only. */
+static void
+mark_cow(
+	struct vmspace *vm,
+	uintptr_t address)
+{
+	struct vm_page *page;
+	struct fake_pte *pte;
+
+	page = page_of(vm, address);
+	CHECK(page != NULL);
+	page->flags |= VM_MAPPING_COW;
+	pte = pte_find(vm->space, address);
+	CHECK(pte != NULL);
+	pte->prot = HAL_SPACE_READ;
+}
+
+/* Reports the protection of a mapped page's entry. */
+static uint32_t
+pte_prot(
+	struct vmspace *vm,
+	uintptr_t address)
+{
+	struct fake_pte *pte;
+
+	pte = pte_find(vm->space, address);
+	CHECK(pte != NULL);
+	return pte->prot;
+}
+
+/* Puts a mapping of an object page into a shared region. */
+static struct vm_page *
+shared_page(
+	struct vmspace *vm,
+	uintptr_t address,
+	struct vm_object_page *object_page,
+	uint32_t pte_rights,
+	unsigned flags)
+{
+	struct vm_region *region;
+	struct vm_page *page;
+	int status;
+
+	region = region_of(vm, address);
+	page = vm_page_alloc_metadata();
+	CHECK(page != NULL);
+	page->vm = vm;
+	page->region = region;
+	page->address = address;
+	page->object_page = object_page;
+	page->flags = flags;
+	vmspace_region_page_link(region, page);
+	object_page->hold_count++;
+	vm_object_mapping_add(object_page, page);
+	status = hal_space_map(vm->space, (void *)address,
+	    object_page->pmem.paddr, PAGE_SIZE, pte_rights);
+	CHECK(status == HAL_OK);
+	return page;
+}
+
+/* Makes a cached page of the shared anonymous object. */
+static struct vm_object_page *
+object_page_new(
+	void)
+{
+	struct vm_object_page *object_page;
+	void *frame;
+
+	object_page = calloc(1, sizeof(*object_page));
+	CHECK(object_page != NULL);
+	frame = frame_new();
+	object_page->owner = &anonymous_object;
+	object_page->pmem.paddr = (hal_physaddr_t)(uintptr_t)frame;
+	object_page->pmem.size = PAGE_SIZE;
+	return object_page;
+}
+
+/* Checks one recorded call. */
+static void
+log_expect(
+	unsigned index,
+	enum hal_call call,
+	hal_space_t space,
+	uintptr_t address,
+	size_t size,
+	uint32_t prot)
+{
+	CHECK(index < call_count);
+	CHECK(calls[index].call == call);
+	CHECK(calls[index].space == space);
+	CHECK(calls[index].address == address);
+	CHECK(calls[index].size == size);
+	CHECK(calls[index].prot == prot);
+}
+
+/* Starts an empty log of HAL calls. */
+static void
+log_start(
+	void)
+{
+	call_count = 0;
+	recording = 1;
+}

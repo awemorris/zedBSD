@@ -43,6 +43,8 @@ static int as_blank_comments(struct as_ctx *ctx, char *text, size_t start, size_
 static size_t as_strip_comment(const struct as_ctx *ctx, const char *line, size_t length);
 static int as_label_char(int c);
 static int as_statement(struct as_ctx *ctx, const char *text, size_t length);
+static uint64_t as_instruction_alignment(const struct as_ctx *ctx);
+static void as_align_for_instructions(struct as_ctx *ctx);
 static int as_labels(struct as_ctx *ctx, struct as_lexer *lex);
 static int as_assignment(struct as_ctx *ctx, const struct as_token *name, struct as_lexer *lex);
 static int as_define_numeric_label(struct as_ctx *ctx, uint64_t number);
@@ -377,6 +379,10 @@ as_add_fixup(
 		/* A target that names the label itself in a relocation needs it in the symbol table. */
 		if ((fixup->flags & AS_FIXUP_KEEP_SYMBOL) != 0)
 			symbol->keep = 1;
+
+		/* An offset from the label, or a difference, may end as the addend of the relocation. */
+		if (fixup->expr.value != 0 || fixup->expr.minus_symbol != 0)
+			symbol->offset_used = 1;
 	}
 	if (fixup->expr.minus_symbol != 0) {
 		symbol = zc_vec_at(&ctx->symbols, fixup->expr.minus_symbol - 1);
@@ -553,8 +559,8 @@ as_ctx_init(
 	/* The object carries the target's header flags. */
 	obj->elf_flags = target->elf_flags;
 
-	/* Makes the three usual sections first, so that their order is the same for every source. */
-	text_section = zc_obj_add_section(obj, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, 1, 0);
+	/* Makes the three usual sections first, so that their order is the same for every source; .text may hold code written as data, so it is aligned for instructions from the start. */
+	text_section = zc_obj_add_section(obj, ".text", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_EXECINSTR, as_instruction_alignment(ctx), 0);
 	zc_obj_add_section(obj, ".data", ZC_SHT_PROGBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE, 1, 0);
 	zc_obj_add_section(obj, ".bss", ZC_SHT_NOBITS, ZC_SHF_ALLOC | ZC_SHF_WRITE, 1, 0);
 
@@ -1224,6 +1230,7 @@ as_statement(
 	int equals;
 	int at_end;
 	int macro_status;
+	int different;
 	int status;
 
 	/*
@@ -1296,8 +1303,14 @@ as_statement(
 			lex.position = lex.length;
 			lex.has_peeked = 0;
 		}
-		if (status == 0 && ctx->ops->directive != NULL)
+		if (status == 0 && ctx->ops->directive != NULL) {
 			status = ctx->ops->directive(ctx, name, &lex);
+
+			/* .inst writes instructions given as numbers. */
+			different = strcmp(name, "inst");
+			if (status > 0 && different == 0)
+				as_align_for_instructions(ctx);
+		}
 		if (status == 0)
 			status = as_directive(ctx, name, &lex);
 		free(name);
@@ -1306,6 +1319,8 @@ as_statement(
 		name = zc_xstrndup(token.text, token.length);
 		status = ctx->ops->instruction(ctx, name, &lex);
 		free(name);
+		if (status == 0)
+			as_align_for_instructions(ctx);
 	}
 
 	/* A statement that failed was reported where it failed. */
@@ -1325,6 +1340,46 @@ as_statement(
 	/* Succeeded: the statement was assembled. */
 	as_lex_free(&lex);
 	return 0;
+}
+
+/* Returns the alignment in bytes that the CPU needs for its instructions. */
+static uint64_t
+as_instruction_alignment(
+	const struct as_ctx *ctx)
+{
+	/* The smallest instruction of each CPU: riscv64 has the compressed ones, and an x86 instruction may begin anywhere. */
+	switch (ctx->target->arch) {
+	case ZC_ARCH_ARM64:
+	case ZC_ARCH_PPC32:
+	case ZC_ARCH_PPC64:
+		return 4;
+
+	case ZC_ARCH_RISCV64:
+	case ZC_ARCH_M68K:
+		return 2;
+
+	default:
+		return 1;
+	}
+}
+
+/*
+ * Aligns the current section, which holds an instruction, for the
+ * instructions of the CPU, so that the linker cannot place it at an address
+ * where they do not run.
+ */
+static void
+as_align_for_instructions(
+	struct as_ctx *ctx)
+{
+	struct zc_obj_section *section;
+	uint64_t alignment;
+
+	/* A directive may have asked for more already. */
+	section = zc_obj_section_at(ctx->obj, ctx->current);
+	alignment = as_instruction_alignment(ctx);
+	if (section->align < alignment)
+		section->align = alignment;
 }
 
 /* Defines the labels at the start of a statement. */

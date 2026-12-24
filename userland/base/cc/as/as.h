@@ -399,6 +399,7 @@ struct as_symbol {
 	int temporary;			/* .L names, numeric labels, '.': never in .symtab */
 	int referenced;			/* used by an expression */
 	int keep;			/* a relocation needs this temporary as a symbol (AS_FIXUP_KEEP_SYMBOL) */
+	int offset_used;		/* a fixup names it with an offset, or in a difference, so its relocation may have an addend */
 	int has_size_expr;
 	struct as_expr size_expr;	/* .size, evaluated at the end */
 	int equated;			/* .set / = to a non-constant expression */
