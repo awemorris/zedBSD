@@ -1,6 +1,7 @@
 #!/bin/sh
 # Mutation check of tests/process-exit-robust-host-test.c on the walk of the
-# robust mutexes at the end of init.
+# robust mutexes at the end of init, and on which thread is the last of a
+# process.
 #
 #   sh tests/process-exit-robust-host-test-mutations.sh [WORKDIR]
 #
@@ -84,6 +85,14 @@ mutate last-thread-misses "$PROCESS" 's/(others = process_other_thread_lives_loc
 mutate counts-itself "$PROCESS" 's/if \(member == excluded\)\n\t\t\tcontinue;/(void)excluded;/'
 # An exiting init is not looked at.
 mutate exiting-misses "$PROCESS" 's/if \(process->state == PROCESS_EXITING\) \{\n\t\t\/\* Another thread owns/if (0) {\n\t\t\/* Another thread owns/'
+# The last thread of a process does not take the process with it.
+mutate last-thread-owns-not "$PROCESS" 's/(if \(!others\)\n\t\t\t)owner = 1;/$1owner = 0;/'
+# A thread that has committed its exit still counts as alive.
+mutate committed-counts "$PROCESS" 's/if \(!member->exit_committed &&\n\t\t    member->state != THREAD_ZOMBIE/if (member->state != THREAD_ZOMBIE/'
+# A zombie still counts as alive.
+mutate zombie-counts "$PROCESS" 's/member->state != THREAD_ZOMBIE &&\n\t\t    (member->state != THREAD_REAPING &&\n\t\t    member->state != THREAD_DEAD\)\n\t\t\treturn true;)/$1/'
+# The threads listed after the one left out are overlooked.
+mutate stops-at-excluded "$PROCESS" 's/(if \(member == excluded\)\n\t\t\t)continue;/$1break;/'
 # Every process is taken for init.
 mutate any-process-ends "$PROCESS" 's/thread->proc->pid != 1\)\n\t\treturn false;/thread->proc == &process0)\n\t\treturn false;/'
 

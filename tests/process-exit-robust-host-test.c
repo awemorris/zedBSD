@@ -227,7 +227,24 @@ int signal_cred_may_send(const struct ucred *sender_cred,
 { (void)sender_cred; (void)target; return 1; }
 uint64_t kern_ms_to_ticks(uint64_t ms) { return ms; }
 uint64_t sched_ticks(void) { return 0; }
-void sched_sleep(uint64_t deadline) { (void)deadline; CHECK(0); }
+
+/*
+ * The thread a case leaves running after it committed its exit.  The exit of
+ * the process sleeps until it has ended; the sleep is when the scheduler
+ * retires it.  A sleep for anything else fails.
+ */
+static struct thread *retiring;
+
+void
+sched_sleep(uint64_t deadline)
+{
+	(void)deadline;
+	CHECK(!locks_held());
+	CHECK(retiring != NULL);
+	retiring->state = THREAD_ZOMBIE;
+	retiring = NULL;
+}
+
 void kern_free(void *pointer) { (void)pointer; }
 void hal_fatal(const char *file, int line, const char *message)
 {
@@ -367,6 +384,7 @@ world_init(void)
 	sequence = 0;
 	sysv_at = 0;
 	exit_reached = 0;
+	retiring = NULL;
 }
 
 /* The only thread of a process ends by exit(2) or by a fatal signal. */
@@ -531,6 +549,10 @@ test_init_owner_exit(
 	CHECK(!locks_held());
 	CHECK(init_fx.thread.exit_committed == 1);
 	CHECK(robust_count == 0);
+
+	/* It was the last thread, so the process is taken down. */
+	CHECK(init_fx.process.state == PROCESS_EXITING);
+	CHECK(sysv_at != 0);
 	current_thread = NULL;
 }
 
@@ -556,14 +578,44 @@ test_init_other_thread_goes_on(void)
 	current_thread = NULL;
 }
 
-/* The last thread of init that is left ends: the other has committed. */
+/*
+ * The first thread of init, which stays on the list, ends while the second
+ * one lives: the second is not overlooked, so the first hands its mutexes on.
+ */
 static void
-test_init_last_of_two(void)
+test_init_first_thread_goes_on(void)
 {
 	world_init();
 	add_second_thread(&init_fx);
-	init_fx.thread.exit_committed = 1;
-	init_fx.thread.state = THREAD_ZOMBIE;
+	current_thread = &init_fx.thread;
+	if (__builtin_setjmp(exit_buffer) == 0)
+		thread_exit(0);
+	CHECK(exit_reached == 1);
+	CHECK(!locks_held());
+	CHECK(init_fx.thread.exit_committed == 1);
+	CHECK(init_fx.process.state == PROCESS_RUNNING);
+	CHECK(robust_count == 1);
+	CHECK(robust_thread == &init_fx.thread);
+	current_thread = NULL;
+}
+
+/*
+ * The last thread of init that is left ends.  The other one has committed
+ * its exit and not yet stopped running (0), or is a zombie that carries no
+ * mark of a commit (1); neither keeps init alive.
+ */
+static void
+test_init_last_of_two(
+	int how)
+{
+	world_init();
+	add_second_thread(&init_fx);
+	if (how == 0) {
+		init_fx.thread.exit_committed = 1;
+		retiring = &init_fx.thread;
+	} else {
+		init_fx.thread.state = THREAD_ZOMBIE;
+	}
 	current_thread = &second;
 	if (__builtin_setjmp(exit_buffer) == 0)
 		thread_exit(0);
@@ -571,6 +623,8 @@ test_init_last_of_two(void)
 	CHECK(!locks_held());
 	CHECK(second.exit_committed == 1);
 	CHECK(robust_count == 0);
+	CHECK(init_fx.process.state == PROCESS_EXITING);
+	CHECK(sysv_at != 0);
 	current_thread = NULL;
 }
 
@@ -611,6 +665,8 @@ test_owner_thread_exit(void)
 	CHECK(!locks_held());
 	CHECK(robust_count == 1);
 	CHECK(robust_thread == &child_fx.thread);
+	CHECK(child_fx.process.state == PROCESS_EXITING);
+	CHECK(sysv_at != 0);
 	current_thread = NULL;
 }
 
@@ -626,7 +682,9 @@ main(void)
 	test_init_owner_exit(1);
 	test_init_owner_exit(2);
 	test_init_other_thread_goes_on();
-	test_init_last_of_two();
+	test_init_first_thread_goes_on();
+	test_init_last_of_two(0);
+	test_init_last_of_two(1);
 	test_init_thread_while_exiting(0);
 	test_init_thread_while_exiting(1);
 	test_owner_thread_exit();
