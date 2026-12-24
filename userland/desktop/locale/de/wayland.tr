@@ -1,7 +1,7 @@
 # The wayland domain's texts in de (mk/tools/tr.py update).
 # userland/desktop/locale/wayland.keys:3
 msg	Lock Screen	Bildschirm sperren
-# userland/desktop/locale/wayland.keys:4, userland/desktop/wayland/power-dialog.c:555
+# userland/desktop/locale/wayland.keys:4, userland/desktop/wayland/power-dialog.c:601
 msg	Log Out	Abmelden
 # userland/desktop/locale/wayland.keys:7, userland/desktop/wayland/status-panel.c:1039
 msg	Network	Netzwerk
@@ -38,46 +38,60 @@ msg	Sent	Gesendet
 # userland/desktop/locale/wayland.keys:24
 msg	Looking for your security key...	Ihr Sicherheitsschlüssel wird gesucht...
 # userland/desktop/locale/wayland.keys:25
-msg	Insert your security key into a USB port.	Stecken Sie Ihren Sicherheitsschlüssel in einen USB-Anschluss.
+msg	Insert your key	Schlüssel einstecken
 # userland/desktop/locale/wayland.keys:26
-msg	A security key is connected, but you do not have permission to use it on this computer. Ask the administrator.	Ein Sicherheitsschlüssel ist angeschlossen, aber Sie dürfen ihn an diesem Computer nicht verwenden. Wenden Sie sich an den Administrator.
-# userland/desktop/locale/wayland.keys:27, userland/desktop/wayland/greeter.c:1452
-msg	Touch your security key.	Berühren Sie Ihren Sicherheitsschlüssel.
+msg	Insert your key again	Schlüssel wieder einstecken
+# userland/desktop/locale/wayland.keys:27
+msg	Insert your security key into a USB port.	Stecken Sie Ihren Sicherheitsschlüssel in einen USB-Anschluss.
 # userland/desktop/locale/wayland.keys:28
-msg	Touch the security key you want to use. You may need to touch it twice.	Berühren Sie den gewünschten Sicherheitsschlüssel. Eventuell müssen Sie ihn zweimal berühren.
+msg	The key was removed. Insert it again to continue.	Der Schlüssel wurde entfernt. Stecken Sie ihn wieder ein, um fortzufahren.
 # userland/desktop/locale/wayland.keys:29
-msg	Enter the PIN of your security key.	Geben Sie die PIN Ihres Sicherheitsschlüssels ein.
+msg	A security key is connected, but you do not have permission to use it on this computer. Ask the administrator.	Ein Sicherheitsschlüssel ist angeschlossen, aber Sie dürfen ihn an diesem Computer nicht verwenden. Wenden Sie sich an den Administrator.
 # userland/desktop/locale/wayland.keys:30
-msg	Checking the PIN...	PIN wird geprüft...
+msg	Touch your key	Schlüssel berühren
 # userland/desktop/locale/wayland.keys:31
-msg	Too many wrong PINs. Remove the key and insert it again.	Zu viele falsche PINs. Ziehen Sie den Schlüssel ab und stecken Sie ihn wieder ein.
+msg	Touch the key you want to use	Gewünschten Schlüssel berühren
 # userland/desktop/locale/wayland.keys:32
-msg	This key is not registered with this site. Insert another key.	Dieser Schlüssel ist bei dieser Website nicht registriert. Stecken Sie einen anderen ein.
+msg	Put a finger on its metal part or button.	Legen Sie einen Finger auf die Metallfläche oder die Taste.
 # userland/desktop/locale/wayland.keys:33
-msg	Choose an account. The names come from the key.	Wählen Sie ein Konto. Die Namen stammen vom Schlüssel.
+msg	You may need to touch it twice.	Eventuell müssen Sie ihn zweimal berühren.
 # userland/desktop/locale/wayland.keys:34
-msg	This key is already registered with this site.	Dieser Schlüssel ist bei dieser Website bereits registriert.
+msg	Enter your key's PIN	PIN des Schlüssels eingeben
 # userland/desktop/locale/wayland.keys:35
-msg	This key is locked after too many wrong PINs. It must be reset, which erases its registrations.	Dieser Schlüssel ist nach zu vielen falschen PINs gesperrt. Er muss zurückgesetzt werden, wobei seine Registrierungen gelöscht werden.
+msg	Checking the PIN...	PIN wird geprüft...
 # userland/desktop/locale/wayland.keys:36
-msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Security Keys.	Diese Website verlangt einen Schlüssel mit PIN, und dieser hat keine. Legen Sie eine unter Einstellungen > Sicherheitsschlüssel fest.
+msg	Remove the key and insert it again	Schlüssel abziehen und wieder einstecken
 # userland/desktop/locale/wayland.keys:37
-msg	This site needs a key with a PIN, and this key has none. Set one with "fidoctl set-pin".	Diese Website verlangt einen Schlüssel mit PIN, und dieser hat keine. Legen Sie eine mit "fidoctl set-pin" fest.
+msg	Too many wrong PINs.	Zu viele falsche PINs.
 # userland/desktop/locale/wayland.keys:38
-msg	This key wants a new PIN before it can be used.	Für diesen Schlüssel muss vor der Verwendung eine neue PIN festgelegt werden.
+msg	Insert another key	Anderen Schlüssel einstecken
 # userland/desktop/locale/wayland.keys:39
-msg	This key cannot be used for this request.	Dieser Schlüssel kann für diese Anfrage nicht verwendet werden.
+msg	This key is not registered with this site.	Dieser Schlüssel ist bei dieser Website nicht registriert.
 # userland/desktop/locale/wayland.keys:40
-msg	This key has no room for another registration.	Auf diesem Schlüssel ist kein Platz für eine weitere Registrierung.
+msg	Choose an account. The names come from the key.	Wählen Sie ein Konto. Die Namen stammen vom Schlüssel.
 # userland/desktop/locale/wayland.keys:41
+msg	This key is already registered with this site.	Dieser Schlüssel ist bei dieser Website bereits registriert.
+# userland/desktop/locale/wayland.keys:42
+msg	This key is locked after too many wrong PINs. It must be reset, which erases its registrations.	Dieser Schlüssel ist nach zu vielen falschen PINs gesperrt. Er muss zurückgesetzt werden, wobei seine Registrierungen gelöscht werden.
+# userland/desktop/locale/wayland.keys:43
+msg	This site needs a key with a PIN, and this key has none. Set one in Settings > Security Keys.	Diese Website verlangt einen Schlüssel mit PIN, und dieser hat keine. Legen Sie eine unter Einstellungen > Sicherheitsschlüssel fest.
+# userland/desktop/locale/wayland.keys:44
+msg	This site needs a key with a PIN, and this key has none. Set one with "fidoctl set-pin".	Diese Website verlangt einen Schlüssel mit PIN, und dieser hat keine. Legen Sie eine mit "fidoctl set-pin" fest.
+# userland/desktop/locale/wayland.keys:45
+msg	This key wants a new PIN before it can be used.	Für diesen Schlüssel muss vor der Verwendung eine neue PIN festgelegt werden.
+# userland/desktop/locale/wayland.keys:46
+msg	This key cannot be used for this request.	Dieser Schlüssel kann für diese Anfrage nicht verwendet werden.
+# userland/desktop/locale/wayland.keys:47
+msg	This key has no room for another registration.	Auf diesem Schlüssel ist kein Platz für eine weitere Registrierung.
+# userland/desktop/locale/wayland.keys:48
 msg	The security key could not be used.	Der Sicherheitsschlüssel konnte nicht verwendet werden.
-# userland/desktop/wayland/admin-ask.c:919
+# userland/desktop/wayland/admin-ask.c:920
 msg	Administrator permission	Administratorberechtigung
-# userland/desktop/wayland/admin-ask.c:930, userland/desktop/wayland/bluetooth-ask.c:394, userland/desktop/wayland/key-ask-draw.c:444
+# userland/desktop/wayland/admin-ask.c:931, userland/desktop/wayland/bluetooth-ask.c:394, userland/desktop/wayland/key-ask-draw.c:344
 msg	Asked by {1}	Angefordert von {1}
-# userland/desktop/wayland/admin-ask.c:1989
+# userland/desktop/wayland/admin-ask.c:1928
 msg	Allow	Zulassen
-# userland/desktop/wayland/admin-ask.c:1999, userland/desktop/wayland/bluetooth-ask.c:614, userland/desktop/wayland/key-ask-draw.c:741
+# userland/desktop/wayland/admin-ask.c:1938, userland/desktop/wayland/bluetooth-ask.c:614, userland/desktop/wayland/key-ask-draw.c:1070
 msg	Cancel	Abbrechen
 # userland/desktop/wayland/bluetooth-ask.c:378
 msg	Pair with this device?	Mit diesem Gerät koppeln?
@@ -115,119 +129,131 @@ msg	Bluetooth is not available	Bluetooth ist nicht verfügbar
 msg	Disconnect	Trennen
 # userland/desktop/wayland/bluetooth-bar.c:947
 msg	Connect	Verbinden
-# userland/desktop/wayland/greeter.c:675, userland/desktop/wayland/power-dialog.c:553
+# userland/desktop/wayland/greeter.c:726, userland/desktop/wayland/power-dialog.c:599
 msg	Restart	Neu starten
-# userland/desktop/wayland/greeter.c:676
+# userland/desktop/wayland/greeter.c:727
 msg	Shut Down	Ausschalten
-# userland/desktop/wayland/greeter.c:1450
+# userland/desktop/wayland/greeter.c:1519
 msg	Starting session...	Sitzung wird gestartet...
-# userland/desktop/wayland/greeter.c:1454, userland/desktop/wayland/greeter.c:1519
+# userland/desktop/wayland/greeter.c:1521
+msg	Touch your security key.	Berühren Sie Ihren Sicherheitsschlüssel.
+# userland/desktop/wayland/greeter.c:1523, userland/desktop/wayland/greeter.c:1595
 msg	Checking...	Überprüfung...
-# userland/desktop/wayland/greeter.c:1469
+# userland/desktop/wayland/greeter.c:1545
 msg	Use your password	Passwort verwenden
-# userland/desktop/wayland/greeter.c:1471
+# userland/desktop/wayland/greeter.c:1547
 msg	Use your PIN	PIN verwenden
-# userland/desktop/wayland/greeter.c:1473
+# userland/desktop/wayland/greeter.c:1549
 msg	Use a security key	Sicherheitsschlüssel verwenden
-# userland/desktop/wayland/greeter.c:1512
+# userland/desktop/wayland/greeter.c:1588
 msg	Try again	Erneut versuchen
-# userland/desktop/wayland/greeter.c:1522
+# userland/desktop/wayland/greeter.c:1598
 msg	Checking your security key...	Sicherheitsschlüssel wird geprüft...
-# userland/desktop/wayland/greeter.c:1524
+# userland/desktop/wayland/greeter.c:1600
 msg	Touch your security key	Berühren Sie Ihren Sicherheitsschlüssel
-# userland/desktop/wayland/greeter.c:1525
+# userland/desktop/wayland/greeter.c:1601
 msg	or hold it to the reader.	oder halten Sie ihn an das Lesegerät.
-# userland/desktop/wayland/greeter.c:1545, userland/desktop/wayland/greeter.c:2457
+# userland/desktop/wayland/greeter.c:1621, userland/desktop/wayland/greeter.c:2655
 msg	Password	Passwort
-# userland/desktop/wayland/greeter.c:1547, userland/desktop/wayland/greeter.c:2459
+# userland/desktop/wayland/greeter.c:1623, userland/desktop/wayland/greeter.c:2657
 msg	PIN	PIN
-# userland/desktop/wayland/greeter.c:1549, userland/desktop/wayland/key-ask-draw.c:574
+# userland/desktop/wayland/greeter.c:1625, userland/desktop/wayland/key-ask-draw.c:903
 msg	Security key PIN	PIN des Sicherheitsschlüssels
-# userland/desktop/wayland/greeter.c:1750
+# userland/desktop/wayland/greeter.c:1826
 msg	Swipe up to unlock	Zum Entsperren nach oben wischen
-# userland/desktop/wayland/greeter.c:1933
+# userland/desktop/wayland/greeter.c:2009
 msg	A PIN has four to six digits.	Eine PIN besteht aus vier bis sechs Ziffern.
-# userland/desktop/wayland/greeter.c:1940
+# userland/desktop/wayland/greeter.c:2016
 msg	A security key's PIN has at least four characters.	Die PIN eines Sicherheitsschlüssels hat mindestens vier Zeichen.
-# userland/desktop/wayland/greeter.c:2067
-msg	Shutting down...	Herunterfahren...
-# userland/desktop/wayland/greeter.c:2070
-msg	Restarting...	Neustart...
-# userland/desktop/wayland/greeter.c:2172
+# userland/desktop/wayland/greeter.c:2161
+msg	The computer could not be turned off.	Der Computer ließ sich nicht ausschalten.
+# userland/desktop/wayland/greeter.c:2164
+msg	The computer could not be restarted.	Der Computer ließ sich nicht neu starten.
+# userland/desktop/wayland/greeter.c:2172, userland/desktop/wayland/greeter.c:2370, userland/desktop/wayland/power-dialog.c:347
 msg	Busy. Try again.	Beschäftigt. Erneut versuchen.
-# userland/desktop/wayland/greeter.c:2174, userland/desktop/wayland/greeter.c:2218
+# userland/desktop/wayland/greeter.c:2175
+msg	To turn it off, press and hold the power button. Recent changes may be lost.	Zum Ausschalten die Netztaste gedrückt halten. Letzte Änderungen können verloren gehen.
+# userland/desktop/wayland/greeter.c:2260
+msg	Shutting down...	Herunterfahren...
+# userland/desktop/wayland/greeter.c:2263
+msg	Restarting...	Neustart...
+# userland/desktop/wayland/greeter.c:2372, userland/desktop/wayland/greeter.c:2416
 msg	The login failed.	Anmeldung fehlgeschlagen.
-# userland/desktop/wayland/greeter.c:2196
+# userland/desktop/wayland/greeter.c:2394
 msg	Use your password.	Verwenden Sie Ihr Passwort.
-# userland/desktop/wayland/greeter.c:2204, userland/desktop/wayland/greeter.c:2232
+# userland/desktop/wayland/greeter.c:2402, userland/desktop/wayland/greeter.c:2430
 msg	That way to sign in is turned off. Use another.	Diese Anmeldemethode ist deaktiviert. Verwenden Sie eine andere.
-# userland/desktop/wayland/greeter.c:2211
+# userland/desktop/wayland/greeter.c:2409
 msg	This account is locked.	Dieses Konto ist gesperrt.
-# userland/desktop/wayland/greeter.c:2225
+# userland/desktop/wayland/greeter.c:2423
 msg	That took too long. Try again.	Zeitüberschreitung. Erneut versuchen.
-# userland/desktop/wayland/greeter.c:2245
+# userland/desktop/wayland/greeter.c:2443
 msg	Wrong PIN. Try again.	Falsche PIN. Erneut versuchen.
-# userland/desktop/wayland/greeter.c:2251
+# userland/desktop/wayland/greeter.c:2449
 msg	Wrong password. Try again.	Falsches Passwort. Erneut versuchen.
-# userland/desktop/wayland/greeter.c:2461
+# userland/desktop/wayland/greeter.c:2659
 msg	Security Key	Sicherheitsschlüssel
-# userland/desktop/wayland/greeter.c:2579
+# userland/desktop/wayland/greeter.c:2777
 msg	Wrong security key PIN. Try again.	Falsche Sicherheitsschlüssel-PIN. Erneut versuchen.
-# userland/desktop/wayland/greeter.c:2582
+# userland/desktop/wayland/greeter.c:2780
 msg	No registered security key is plugged in.	Kein registrierter Sicherheitsschlüssel eingesteckt.
-# userland/desktop/wayland/greeter.c:2587
+# userland/desktop/wayland/greeter.c:2785
 msg	The security key is locked.	Der Sicherheitsschlüssel ist gesperrt.
-# userland/desktop/wayland/greeter.c:2592
+# userland/desktop/wayland/greeter.c:2790
 msg	The security key did not answer.	Der Sicherheitsschlüssel hat nicht geantwortet.
-# userland/desktop/wayland/greeter.c:2597
+# userland/desktop/wayland/greeter.c:2795
 msg	This security key cannot be used.	Dieser Sicherheitsschlüssel kann nicht verwendet werden.
-# userland/desktop/wayland/greeter.c:2602
+# userland/desktop/wayland/greeter.c:2800
 msg	Enter your security key's PIN.	Geben Sie die PIN Ihres Sicherheitsschlüssels ein.
-# userland/desktop/wayland/greeter.c:2816
+# userland/desktop/wayland/greeter.c:3014
 msg	This security key is not registered here.	Dieser Sicherheitsschlüssel ist hier nicht registriert.
-# userland/desktop/wayland/key-ask-draw.c:265
-msg	This app is not the web browser. Continue only if you expected it to use this site.	Diese App ist nicht der Webbrowser. Fahren Sie nur fort, wenn Sie erwartet haben, dass sie diese Website verwendet.
-# userland/desktop/wayland/key-ask-draw.c:271
-msg	The site also asks for the make and model of your key.	Die Website fragt auch nach Hersteller und Modell Ihres Schlüssels.
-# userland/desktop/wayland/key-ask-draw.c:308
-msg	A PIN has at least 4 characters.	Eine PIN hat mindestens 4 Zeichen.
-# userland/desktop/wayland/key-ask-draw.c:314
-msg	The key did not answer. Enter the PIN again.	Der Schlüssel hat nicht geantwortet. Geben Sie die PIN erneut ein.
-# userland/desktop/wayland/key-ask-draw.c:316
-msg	Wrong PIN.	Falsche PIN.
-# userland/desktop/wayland/key-ask-draw.c:323
-plural	{1} try left before the key is locked.	{1} tries left before the key is locked.	{1} Versuch übrig, bevor der Schlüssel gesperrt wird.	{1} Versuche übrig, bevor der Schlüssel gesperrt wird.
-# userland/desktop/wayland/key-ask-draw.c:401, userland/desktop/wayland/key-ask.c:1025, userland/desktop/wayland/key-ask.c:1262
-msg	Keiland security	Keiland-Sicherheit
-# userland/desktop/wayland/key-ask-draw.c:412
+# userland/desktop/wayland/key-ask-draw.c:334
 msg	Sign in with a security key	Mit Sicherheitsschlüssel anmelden
-# userland/desktop/wayland/key-ask-draw.c:414
+# userland/desktop/wayland/key-ask-draw.c:336
 msg	Register a security key	Sicherheitsschlüssel registrieren
-# userland/desktop/wayland/key-ask-draw.c:430
-msg	Page: {1}	Seite: {1}
-# userland/desktop/wayland/key-ask-draw.c:435, userland/desktop/wayland/key-ask-draw.c:437
-msg	Embedded in {1}	Eingebettet in {1}
-# userland/desktop/wayland/key-ask-draw.c:437
-msg	a page that cannot be identified	eine nicht erkennbare Seite
-# userland/desktop/wayland/key-ask-draw.c:448
+# userland/desktop/wayland/key-ask-draw.c:343
 msg	Unknown app	Unbekannte App
-# userland/desktop/wayland/key-ask-draw.c:463
+# userland/desktop/wayland/key-ask-draw.c:350
+msg	This app is not the web browser. Continue only if you expected it to use this site.	Diese App ist nicht der Webbrowser. Fahren Sie nur fort, wenn Sie erwartet haben, dass sie diese Website verwendet.
+# userland/desktop/wayland/key-ask-draw.c:356
+msg	The site also asks for the make and model of your key.	Die Website fragt auch nach Hersteller und Modell Ihres Schlüssels.
+# userland/desktop/wayland/key-ask-draw.c:367
+msg	Less than {1} seconds left.	Weniger als {1} Sekunden übrig.
+# userland/desktop/wayland/key-ask-draw.c:411, userland/desktop/wayland/key-ask-draw.c:661
+msg	Page: {1}	Seite: {1}
+# userland/desktop/wayland/key-ask-draw.c:500
+msg	A PIN has at least 4 characters.	Eine PIN hat mindestens 4 Zeichen.
+# userland/desktop/wayland/key-ask-draw.c:508
+msg	The key did not answer. Enter the PIN again.	Der Schlüssel hat nicht geantwortet. Geben Sie die PIN erneut ein.
+# userland/desktop/wayland/key-ask-draw.c:510
+msg	Wrong PIN.	Falsche PIN.
+# userland/desktop/wayland/key-ask-draw.c:518
+plural	{1} try left before the key is locked.	{1} tries left before the key is locked.	{1} Versuch übrig, bevor der Schlüssel gesperrt wird.	{1} Versuche übrig, bevor der Schlüssel gesperrt wird.
+# userland/desktop/wayland/key-ask-draw.c:520
+plural	{1} try left.	{1} tries left.	Noch {1} Versuch.	Noch {1} Versuche.
+# userland/desktop/wayland/key-ask-draw.c:638, userland/desktop/wayland/key-ask.c:1040, userland/desktop/wayland/key-ask.c:1277
+msg	Keiland security	Keiland-Sicherheit
+# userland/desktop/wayland/key-ask-draw.c:668, userland/desktop/wayland/key-ask-draw.c:670
+msg	Embedded in {1}	Eingebettet in {1}
+# userland/desktop/wayland/key-ask-draw.c:670
+msg	a page that cannot be identified	eine nicht erkennbare Seite
+# userland/desktop/wayland/key-ask-draw.c:689
 msg	Account: {1}	Konto: {1}
-# userland/desktop/wayland/key-ask-draw.c:576
+# userland/desktop/wayland/key-ask-draw.c:905
 msg	Stop typing for a moment.	Bitte kurz nicht tippen.
-# userland/desktop/wayland/key-ask-draw.c:647
+# userland/desktop/wayland/key-ask-draw.c:976
 msg	More accounts	Weitere Konten
-# userland/desktop/wayland/key-ask-draw.c:692
+# userland/desktop/wayland/key-ask-draw.c:1021
 msg	Account {1}	Konto {1}
-# userland/desktop/wayland/key-ask-draw.c:743
+# userland/desktop/wayland/key-ask-draw.c:1072
 msg	Close	Schließen
-# userland/desktop/wayland/key-ask-draw.c:777
+# userland/desktop/wayland/key-ask-draw.c:1106
 msg	OK	OK
-# userland/desktop/wayland/key-ask.c:1025
+# userland/desktop/wayland/key-ask.c:1040
 msg	The security key request was cancelled.	Die Anfrage an den Sicherheitsschlüssel wurde abgebrochen.
-# userland/desktop/wayland/key-ask.c:1262
+# userland/desktop/wayland/key-ask.c:1277
 msg	The security key request timed out.	Die Anfrage an den Sicherheitsschlüssel ist abgelaufen.
-# userland/desktop/wayland/keyboard.c:2410
+# userland/desktop/wayland/keyboard.c:2412
 msg	Keyboard	Tastatur
 # userland/desktop/wayland/language.c:149
 ctx	long date	{1}, {2} {3}	{1}, {3}. {2}
@@ -389,7 +415,13 @@ msg	{1}% of the battery is left	{1}% Akku verbleibend
 msg	Battery critically low	Akkustand kritisch
 # userland/desktop/wayland/notify-system.c:206
 msg	Battery low	Akkustand niedrig
-# userland/desktop/wayland/power-dialog.c:551
+# userland/desktop/wayland/power-dialog.c:340
+msg	Could not turn off	Nicht ausgeschaltet
+# userland/desktop/wayland/power-dialog.c:342
+msg	Could not restart	Kein Neustart
+# userland/desktop/wayland/power-dialog.c:345
+msg	Hold the power button to turn off. Recent changes may be lost.	Netztaste halten. Änderungen können verloren gehen.
+# userland/desktop/wayland/power-dialog.c:597
 msg	Power Off	Ausschalten
 # userland/desktop/wayland/screenshot.c:489
 msg	{1} A copy is in {2}.	{1} Kopie in {2}.

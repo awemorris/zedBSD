@@ -35,6 +35,16 @@
  *   - a batch that failed for its own bytes is written again in smaller
  *     batches, so that only the pages around a bad one are given up, and
  *     the batches grow again while they keep failing;
+ *   - a write through the file that takes part of the bytes is made once
+ *     more for the rest, from where it stopped, and reports the error of
+ *     that write; EIO when nothing was taken or the second write is short
+ *     as well;
+ *   - a batch of which only a part was taken is written in smaller ones
+ *     even where the error is not of the bytes, so that the pages past the
+ *     one without room are written, and the syncs still come to an end;
+ *   - a pass goes on past a batch taken in part only where no room or quota
+ *     was left, so that no page without a mark of a failure goes clean
+ *     unwritten;
  *   - an msync() waits for a barrier over the bytes another pass wrote
  *     without one, and no other sync waits for more barriers for it;
  *   - a sync that invalidates does not sleep for a page that is only pinned:
@@ -92,6 +102,26 @@ static int write_error;
 static unsigned fail_low;
 static unsigned fail_high;
 static int barrier_error;
+
+/*
+ * The answers to the next writes through the file, in order: the bytes one
+ * takes, or a negative error; 0 takes nothing.  Once they run out, the
+ * volume answers by the error of the pages.
+ */
+static ssize_t answers[2];
+static unsigned answer_count;
+static unsigned answer_next;
+
+/* Where each of those writes was put, how long it was, and from which bytes. */
+static off_t answer_offsets[2];
+static size_t answer_lengths[2];
+static const char *answer_data[2];
+
+/* Whether the file system leaves each run of the page cache to the file's write. */
+static int through_file;
+
+/* Whether a write takes the pages before the first one that fails, as a file's write does. */
+static int takes_part;
 
 /* The error of a write of each page alone, and how long a write that fails takes, in milliseconds. */
 static int page_error[LARGE_PAGES];
@@ -215,12 +245,45 @@ file_io_transfer(
 	void *buffer,
 	size_t length)
 {
+	ssize_t answer;
+	unsigned first;
+	unsigned wanted;
+	unsigned taken;
 	int error;
 
-	(void)buffer;
+	/* Gives the write the answer a step chose, and steps past what it took. */
+	if (answer_next < answer_count) {
+		answer = answers[answer_next];
+		answer_offsets[answer_next] = io->offset;
+		answer_lengths[answer_next] = length;
+		answer_data[answer_next] = buffer;
+		answer_next++;
+		writes++;
+		if (answer > 0)
+			io->offset += answer;
+		return answer;
+	}
+
+	/* Takes the pages before the first one that fails, when the volume takes a part. */
+	if (takes_part) {
+		first = (unsigned)(io->offset / PAGE_SIZE);
+		wanted = (unsigned)(length / PAGE_SIZE);
+		for (taken = 0; taken < wanted; taken++) {
+			if (page_error[first + taken] != 0)
+				break;
+		}
+		if (taken != 0 && taken < wanted) {
+			CHECK(volume_write(first, taken) == 0);
+			io->offset += (off_t)taken * PAGE_SIZE;
+			return (ssize_t)taken * PAGE_SIZE;
+		}
+	}
+
+	/* Writes whole pages to the volume, and steps past them. */
 	error = volume_write((unsigned)(io->offset / PAGE_SIZE), (unsigned)(length / PAGE_SIZE));
 	if (error != 0)
 		return -(ssize_t)error;
+	io->offset += (off_t)length;
 	return (ssize_t)length;
 }
 
@@ -241,6 +304,8 @@ vm_object_io_write_pages(
 	(void)context;
 	(void)fallback;
 	(void)argument;
+	if (through_file)
+		return EOPNOTSUPP;
 	return volume_write((unsigned)(base / PAGE_SIZE), count);
 }
 
@@ -585,6 +650,10 @@ lay_out(
 	mount_failures = 0;
 	last_failure = 0;
 	page_io = cache_writes;
+	answer_count = 0;
+	answer_next = 0;
+	through_file = 0;
+	takes_part = 0;
 	stored_behind = NULL;
 	wired = 0;
 }
@@ -1948,6 +2017,193 @@ test_narrow_sparse(void)
 	CHECK(syncs_to_end() == 4);
 }
 
+/*
+ * Lays the object out to be written by one of the three ways through the
+ * file, with the answers of its first writes.
+ */
+static void
+lay_out_short(
+	int way,
+	ssize_t first,
+	ssize_t second,
+	unsigned count)
+{
+	setup(way == 2);
+	through_file = way == 2;
+	answers[0] = first;
+	answers[1] = second;
+	answer_count = count;
+}
+
+/*
+ * Writes by one of the three ways through the file: one page alone (0), a
+ * batch of a pass (1), or a page of a run the page cache leaves to the
+ * file's write (2).
+ */
+static int
+write_by(
+	int way)
+{
+	if (way == 0)
+		return vm_object_write_page_data(&object, &pages[1], object.logical_size, 0);
+	return sync_mount();
+}
+
+/* Checks that the second write was of the rest, from where the first stopped. */
+static void
+check_rest(
+	size_t unit,
+	size_t taken)
+{
+	CHECK(answer_next == 2);
+	CHECK(answer_lengths[0] == unit);
+	CHECK(answer_offsets[1] == answer_offsets[0] + (off_t)taken);
+	CHECK(answer_lengths[1] == unit - taken);
+	CHECK(answer_data[1] == answer_data[0] + taken);
+}
+
+/*
+ * A write that takes part of the bytes is made once more for the rest, and
+ * the error of that write is the one told.
+ */
+static void
+test_short_write(
+	int way)
+{
+	static const int errors[] = { ENOSPC, EDQUOT };
+	size_t unit;
+	size_t half;
+	unsigned batches;
+	unsigned index;
+
+	/* A batch of a pass is 16 pages; the other ways write one page. */
+	unit = PAGE_SIZE;
+	if (way == 1)
+		unit = BATCH_PAGES * PAGE_SIZE;
+	half = unit / 2U;
+	batches = TEST_PAGES / BATCH_PAGES;
+
+	/*
+	 * The rest finds no room: that is told.  A pass goes on past a batch
+	 * taken in part, so the batches behind it are written; a run of the
+	 * page cache ends the pass.
+	 */
+	for (index = 0; index < sizeof(errors) / sizeof(errors[0]); index++) {
+		lay_out_short(way, (ssize_t)half, -(ssize_t)errors[index], 2);
+		CHECK(write_by(way) == errors[index]);
+		check_rest(unit, half);
+		if (way == 1) {
+			CHECK(writes == batches + 1U);
+			CHECK(dirty_pages(0, BATCH_PAGES) == BATCH_PAGES);
+			CHECK(dirty_pages(0, TEST_PAGES) == BATCH_PAGES);
+		} else {
+			CHECK(writes == 2);
+			CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES);
+		}
+	}
+
+	/* The bytes of the first write are those of the pages written. */
+	CHECK(answer_data[0] == (way == 1 ? staging : memory + (way == 0 ? PAGE_SIZE : 0U)));
+	CHECK(answer_offsets[0] == (way == 0 ? (off_t)PAGE_SIZE : 0));
+
+	/* The rest is taken: the pages go clean. */
+	lay_out_short(way, (ssize_t)half, (ssize_t)(unit - half), 2);
+	CHECK(write_by(way) == 0);
+	check_rest(unit, half);
+	if (way == 0) {
+		CHECK(writes == 2);
+	} else {
+		CHECK(writes == (way == 1 ? batches + 1U : TEST_PAGES + 1U));
+		CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	}
+
+	/* The rest is short too, or takes nothing: a failure of the bytes. */
+	for (index = 0; index < 2; index++) {
+		lay_out_short(way, (ssize_t)half, index == 0 ? (ssize_t)(unit / 4U) : 0, 2);
+		CHECK(write_by(way) == EIO);
+		check_rest(unit, half);
+		CHECK(dirty_pages(0, 1) == 1);
+	}
+
+	/* A write that takes nothing is not made again. */
+	lay_out_short(way, 0, 0, 1);
+	CHECK(write_by(way) == EIO);
+	CHECK(writes == (way == 1 ? batches : 1U));
+	CHECK(dirty_pages(0, 1) == 1);
+}
+
+/*
+ * One page, the fifth of its batch, has no room: the batch taken in part is
+ * written again in smaller ones, so that every other page gets to the volume
+ * and only the page without room is given up, at the third sync.  The first
+ * sync writes the other batches too: of 64 pages, all but the 12 from the
+ * page without room to the end of its batch.
+ */
+static void
+test_part_no_room(
+	int error,
+	unsigned hole)
+{
+	unsigned index;
+
+	setup(0);
+	takes_part = 1;
+	page_error[hole] = error;
+	CHECK(sync_mount() == error);
+	CHECK(written_pages() == 52U);
+	CHECK(dirty_pages(0, TEST_PAGES) == BATCH_PAGES);
+	CHECK(sync_mount() == error);
+	CHECK(sync_mount() == error);
+	CHECK(dirty_pages(0, TEST_PAGES) == BATCH_PAGES - 1U);
+	CHECK(sync_mount() == 0);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+
+	/* Every page with room was written. */
+	for (index = 0; index < TEST_PAGES; index++) {
+		if (index == hole)
+			CHECK(page_written[index] == 0);
+		else
+			CHECK(page_written[index] != 0);
+	}
+}
+
+/*
+ * A batch taken in part, whose rest fails for a reason that says nothing of
+ * the medium: its pages carry no mark of a failure, so the pass ends there
+ * and none of them goes clean unwritten; the next sync writes them.
+ */
+static void
+test_part_passing(
+	int error)
+{
+	lay_out_short(1, (ssize_t)(BATCH_PAGES * PAGE_SIZE / 2U), -(ssize_t)error, 2);
+	CHECK(sync_mount() == error);
+	CHECK(writes == 2);
+	CHECK(dirty_pages(0, TEST_PAGES) == TEST_PAGES);
+	CHECK(pages[0].write_failures == 0);
+	CHECK(sync_mount() == 0);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+	CHECK(written_pages() == TEST_PAGES);
+}
+
+/*
+ * Many pages without room, each among pages with room: every failed sync
+ * counts against a page, so the syncs end within three for each page.
+ */
+static void
+test_part_ends(
+	int error)
+{
+	unsigned index;
+
+	setup(0);
+	takes_part = 1;
+	for (index = 1; index < TEST_PAGES; index += 3U)
+		page_error[index] = error;
+	CHECK(syncs_to_end() <= 3U * TEST_PAGES + 1U);
+	CHECK(dirty_pages(0, TEST_PAGES) == 0);
+}
+
 int
 main(void)
 {
@@ -2018,6 +2274,23 @@ main(void)
 	/* A volume without room. */
 	test_no_room(ENOSPC);
 	test_no_room(EDQUOT);
+
+	/* A write that takes part of the bytes. */
+	test_short_write(0);
+	test_short_write(1);
+	test_short_write(2);
+	test_part_no_room(ENOSPC, 4);
+	test_part_no_room(ENOSPC, 20);
+	test_part_no_room(EDQUOT, 4);
+	test_part_ends(ENOSPC);
+	test_part_ends(EDQUOT);
+	test_part_passing(ETIMEDOUT);
+	test_part_passing(ENOMEM);
+	test_part_passing(EINTR);
+	test_part_passing(EBUSY);
+	test_part_passing(EAGAIN);
+	test_part_passing(EACCES);
+	test_part_passing(ENXIO);
 
 	/* What an msync() waits for when another pass wrote the bytes. */
 	test_settle_background();

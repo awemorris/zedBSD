@@ -232,8 +232,13 @@ for currency and
 for messages and the answer to a question), and
 .B LANG
 that is set and not empty, and the locale
-.B C
+.B C.UTF\-8
 when none is.
+A program that does not call
+.BR setlocale (3)
+stays in the
+.B POSIX
+locale.
 When
 .B LC_ALL
 is set, the variables of the categories are not read.
@@ -248,7 +253,7 @@ The names
 .BR C ,
 .BR POSIX ,
 .B C.UTF\-8
-(also written
+(its codeset in either case, with or without the hyphen, as in
 .BR C.utf8 )
 and
 .B UTF\-8
@@ -256,16 +261,24 @@ are built in; any other name is looked up as described under
 .BR LOCPATH ,
 where a program that runs with the privilege of another user is also told what
 it does not read.
+A usual name such as
+.B en_US.UTF\-8
+or
+.B ja
+that has no locale file is a UTF-8 locale whose other values are those of the
+.B C
+locale (see
+.BR setlocale (3)).
 A composite name such as
 .B C.UTF\-8/C/C/C/C/C
 is not read from these variables.
 .BR sh (1)
-decides whether characters are UTF-8 from the first of
-.BR LC_ALL ,
-.B LC_CTYPE
-and
+takes its locale by the same rules from its own variables, and sets it again
+when
 .B LANG
-that is set and not empty, and
+or one of the
+.B LC_
+variables changes; and
 .BR locale (1)
 shows the six categories with the value of each variable.
 .BR catopen (3)
@@ -305,9 +318,9 @@ fail.
 .BR locale (1)
 with the option
 .B \-a
-lists the directory named by
+lists the locales whose data is in the directory named by
 .BR LOCPATH ,
-or
+or in
 .I /usr/share/locale
 when it is not set or holds a colon.
 .TP

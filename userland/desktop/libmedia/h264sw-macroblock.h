@@ -14,7 +14,9 @@
  * residual_luma 7.3.5.3.1) read with CAVLC (h264sw-cavlc.h and the
  * descriptors of vcodec-bitreader.h) or CABAC (h264sw-cabac-se.h).
  *
- * The parsing writes the macroblock's syntax into ctx->syntax and the
+ * The parsing writes the macroblock's syntax into ctx->syntax, its levels,
+ * the bits of the blocks that have them (coded) and its I_PCM samples into
+ * ctx->job (struct h264sw_mb_job), and the
  * fields of the current struct h264sw_mb entry that the contexts of the
  * following elements and macroblocks read: slice, kind, cbp,
  * transform_8x8, qp, chroma_pred_mode, direct, total_coeff, coded_flags,
@@ -91,7 +93,12 @@ int h264sw_slice_begin(struct h264sw_slice_ctx *ctx);
 int h264sw_slice_row(struct h264sw_slice_ctx *ctx, int *more);
 
 /*
- * Parses one macroblock (7.3.5 and below) into ctx->syntax.
+ * Parses one macroblock (7.3.5 and below) into ctx->syntax and ctx->job.
+ *
+ * ctx->job was set by h264sw_recon_place (EINVAL when it is NULL).  Its
+ * coded is cleared first; each block of levels read is zeroed, filled and
+ * marked in coded when it has a level (struct h264sw_mb_job), and the
+ * I_PCM samples go to u.pcm.  After an error the record is not complete.
  *
  * skipped is 1 for a macroblock that mb_skip_run or mb_skip_flag says is
  * skipped: then only the inferred values are set (type P_Skip or

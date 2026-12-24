@@ -2251,6 +2251,8 @@ struct kwl_server {
 	struct kwl_swipe pad_swipe;
 	/* App Home's Power Off dialog (power-dialog.c, ws099-p037): shown over everything while open. */
 	struct kwl_power_dialog power_dialog;
+	/* Whether the last Power Off or Restart sent to the session manager was a restart, for the words of a failure that comes later. */
+	unsigned power_restart;
 	/*
 	 * The system bar's docked layout (ws099-p034b): how far it is (0, a
 	 * floating window's: the status and the clock at the right end; 1, a
@@ -3012,7 +3014,7 @@ int kwl_hover_damage(struct kwl_server *server);
 void kwl_damage_rect(struct kwl_server *server, int32_t left, int32_t top, int32_t right, int32_t bottom);
 void kwl_damage_commit(struct kwl_server *server, struct kwl_object *surface, struct kwl_object *previous);
 void kwl_damage_rects_add(int32_t (*rects)[4], unsigned *count, const int32_t *rect);
-unsigned kwl_damage_rects_cut(const float *quad, const float (*holes)[4], unsigned hole_count, float (*pieces)[4]);
+unsigned kwl_damage_rects_cut(const float *quad, const float (*holes)[4], unsigned hole_count, int always, float (*pieces)[4]);
 unsigned kwl_damage_rects_subtract(const float *quad, const float (*holes)[4], unsigned hole_count, float (*pieces)[4]);
 void kwl_window_bounds(struct kwl_server *server, int32_t *width, int32_t *height);
 void kwl_window_bounds_refresh(struct kwl_server *server);
@@ -3096,6 +3098,7 @@ int kwl_power_dialog_key(struct kwl_server *server, uint32_t key, uint32_t state
 int kwl_power_dialog_motion(struct kwl_server *server);
 int kwl_power_dialog_swipe(struct kwl_server *server, int down);
 void kwl_power_dialog_tick(struct kwl_server *server);
+void kwl_power_failed_notify(struct kwl_server *server, unsigned restart, int error);
 void kwl_switch_tick(struct kwl_server *server);
 void kwl_glass_place(struct kwl_server *server, struct kwl_object *surface, int32_t width, int32_t height, int32_t step);
 void kwl_glass_space(struct kwl_server *server, int32_t *width, int32_t *height);
@@ -3211,6 +3214,8 @@ int kwl_admin_ask_button(struct kwl_server *server, uint32_t button, uint32_t st
 int kwl_admin_ask_key(struct kwl_server *server, uint32_t key, uint32_t state);
 int kwl_admin_ask_motion(struct kwl_server *server);
 int kwl_admin_ask_holds(struct kwl_server *server);
+/* The screen's size or turning changes: the admin dialog, if it shows, lets go of what is held (admin-ask.c). */
+void kwl_admin_ask_refit(void);
 void kwl_admin_ask_power(struct kwl_server *server);
 
 /* The security keys: the request objects, their progress and their dialog (key-ask-request.c, key-ask.c). */
@@ -3220,6 +3225,8 @@ int kwl_key_ask_available(struct kwl_server *server);
 void kwl_key_ask_tick(struct kwl_server *server);
 void kwl_key_ask_close(struct kwl_server *server, unsigned cause, const char *why);
 void kwl_key_ask_gone(struct kwl_object *object);
+/* The screen's size or turning changes: the security key dialog, if it shows, lays itself out again (key-ask-view.c). */
+void kwl_key_view_refit(void);
 void kwl_key_ask_client_gone(struct kwl_client *client);
 void kwl_key_ask_keys_changed(struct kwl_server *server);
 int kwl_key_ask_showing(void);

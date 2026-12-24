@@ -4671,7 +4671,7 @@ state(
  * A volume stops taking writes when a rollback, a quota credit or a journal
  * step leaves its on-disk state uncertain, since a later write would build
  * on that state.  Until the next mount the volume answers EROFS, and
- * without this report nothing says why (BUG-288).  Only the transition is
+ * without this report nothing says why.  Only the transition is
  * reported, so a volume that keeps failing does not flood the log.
  */
 static void
@@ -4689,6 +4689,21 @@ stop_writing(
 	if (ms == NULL)
 		return;
 
+	/* A volume already refusing writes has been reported. */
+	was_writable = j3_writable(ms);
+	if (!was_writable)
+		return;
+
+	/*
+	 * Records the stop against the mount, so that the next sync(2),
+	 * unmount or shutdown says once that something was lost, whoever met
+	 * the failure: the flusher's commit has no caller to tell.  The record
+	 * comes before the flag, so that a sync that finds the volume stopped
+	 * finds the record too.
+	 */
+	if (io_error_record != NULL)
+		io_error_record(&mountp->m_write_error, EIO);
+
 	/*
 	 * Clears the flag every write path tests before it touches the disk.
 	 * No wait queue is touched without its lock: whatever waits on the
@@ -4696,7 +4711,7 @@ stop_writing(
 	 */
 	was_writable = __atomic_exchange_n(&ms->writable, 0, __ATOMIC_ACQ_REL);
 
-	/* A volume already refusing writes has been reported. */
+	/* Another thread stopped it meanwhile, and says so. */
 	if (!was_writable)
 		return;
 
@@ -11947,6 +11962,7 @@ ufs_truncate_driver(
 	int soft_fail;
 	int error;
 	int persisted;
+	int writable;
 
 	ms = state(inode->i_mount);
 	ui = info(inode);
@@ -12007,9 +12023,12 @@ ufs_truncate_driver(
 	/*
 	 * A truncate that failed after it changed the file gives the file back
 	 * the size it had, or more when blocks are left past that: its end is
-	 * then holes, and the disk and the inode in memory agree.
+	 * then holes, and the disk and the inode in memory agree.  A volume
+	 * that stopped takes no such write.  A disk that refuses one answers
+	 * EROFS while the volume still goes on, so the volume is asked.
 	 */
-	if (error != 0 && changed && error != EROFS) {
+	writable = j3_writable(ms);
+	if (error != 0 && changed && writable) {
 		op.soft_fail = soft_fail;
 		persisted = j3_op_begin_flags(ms, inode->i_mount, J3_OP_INODE, begin_flags, &op);
 		if (persisted == 0) {
@@ -19493,6 +19512,7 @@ ufs_file_sync(
 	struct mount *mountp;
 	struct ufs_mount_state *ms;
 	int journaled;
+	int writable;
 	int error;
 
 	/* A call without a file has nothing to flush. */
@@ -19523,6 +19543,11 @@ ufs_file_sync(
 		error = ufs_sync(mountp);
 		if (error != 0)
 			return error;
+
+		/* A volume that stopped since it was mounted writes nothing: the file cannot be made durable. */
+		writable = j3_writable(ms);
+		if (!writable && (mountp->m_flags & MOUNT_READ_ONLY) == 0)
+			return EROFS;
 
 		/* Succeeded: the volume is durable, and the file with it. */
 		return 0;
@@ -22256,6 +22281,8 @@ ufs_sync(
 	struct mount *mountp)
 {
 	struct ufs_mount_state *ms;
+	int stopped;
+	int writable;
 	int error;
 
 	/* A call that names no mount has nothing to flush. */
@@ -22266,6 +22293,9 @@ ufs_sync(
 	ms = state(mountp);
 	if (ms == NULL)
 		return EINVAL;
+
+	/* Notes whether the volume had stopped before this sync, or never took writes. */
+	stopped = !j3_writable(ms);
 
 	/* Commits the running transaction, and again while a held home is owed. */
 	error = ufs_sync_journal(ms, mountp);
@@ -22294,22 +22324,42 @@ ufs_sync(
 		error = disk_sync(mountp->m_disk);
 
 	/*
-	 * A journaled volume that stopped taking writes reported its stop
-	 * when it came: the writes after it may fail for the same reason (a
-	 * device that failed), and such a failure is said once and the sync
-	 * reports success, so that an unmount or a shutdown goes on as it
-	 * would.  A file's sync still reports the stop (EROFS).
+	 * A disk that refuses writes takes none until it is mounted again: the
+	 * volume stops, or its syncs would fail for ever and it could never be
+	 * unmounted.
 	 */
-	if (error != 0 && ms->j3.active && !j3_writable(ms)) {
+	if (error == EROFS && !stopped) {
+		stop_writing(mountp, "the disk refuses writes", error);
+		error = EIO;
+	}
+
+	/*
+	 * A volume that had stopped before this sync was reported when it
+	 * stopped, and a read-only one has nothing to lose: what fails after
+	 * that is said once in the log and the sync reports success, so that an
+	 * unmount or a shutdown goes on.  A file's sync still reports the stop
+	 * (EROFS).  A volume that stopped during this sync fails it.
+	 */
+	writable = j3_writable(ms);
+	if (error != 0 && stopped) {
 		mutex_lock(&ms->j3.lock);
 		ms->j3.stats.sync_stopped_errors++;
 		if (ms->j3.stats.sync_stopped_errors == 1U) {
-			kern_logf("ufs: %s: a sync after the volume stopped taking writes could not write everything (error %d)\n",
-				  mountp->m_disk->d_name,
-				  error);
+			/* A read-only mount has not stopped, and is not said to have. */
+			if ((mountp->m_flags & MOUNT_READ_ONLY) != 0) {
+				kern_logf("ufs: %s: a sync of the read-only volume failed; the volume has nothing to write (error %d)\n",
+					  mountp->m_disk->d_name,
+					  error);
+			} else {
+				kern_logf("ufs: %s: a sync after the volume stopped taking writes could not write everything (error %d)\n",
+					  mountp->m_disk->d_name,
+					  error);
+			}
 		}
 		mutex_unlock(&ms->j3.lock);
 		error = 0;
+	} else if (error == 0 && !stopped && !writable) {
+		error = EIO;
 	}
 
 	/* Reports the failure. */
@@ -22373,12 +22423,19 @@ ufs_sync_commit(
 	struct mount *mountp)
 {
 	int active;
+	int writable;
 	int error;
 
-	/* Checks the tail journal's point under the mount lock. */
+	/*
+	 * Checks the tail journal's point under the mount lock.  A journal the
+	 * stop left poisoned is the next mount's to replay.
+	 */
+	error = 0;
 	mutex_lock(&ms->lock);
 	mutex_lock(&ms->journal_lock);
-	error = journal_checkpoint_locked(mountp);
+	writable = j3_writable(ms);
+	if (!ms->journal.poisoned || writable)
+		error = journal_checkpoint_locked(mountp);
 	mutex_unlock(&ms->journal_lock);
 	active = ms->j3.active;
 	mutex_unlock(&ms->lock);
@@ -22732,6 +22789,13 @@ ufs_prepare_unmount(
 				mountp->m_disk->d_flags &= ~DISK_WRITE_CACHED;
 				ms->write_cached = 0;
 			}
+
+			/* A disk that refuses writes stops the volume, so that the next unmount ends. */
+			if (error == EROFS) {
+				stop_writing(mountp, "the disk refuses writes", error);
+				error = EIO;
+			}
+
 			return error;
 		}
 	}
@@ -22765,6 +22829,12 @@ ufs_prepare_unmount(
 	 */
 	if (error != 0 && ms != NULL)
 		ms->write_cached = 0;
+
+	/* A disk that refuses writes stops the volume, so that the next unmount ends. */
+	if (error == EROFS) {
+		stop_writing(mountp, "the disk refuses writes", error);
+		error = EIO;
+	}
 
 	/* Reports why the volume could not be left clean. */
 	if (error != 0)

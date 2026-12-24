@@ -3249,11 +3249,13 @@ image_dimension(
 {
 	const struct vm_string *text;
 	struct dom_element *element;
+	struct bind_image state;
 	int available;
 	int same;
 	vm_value attribute;
 	uint16_t unit;
 	size_t index;
+	size_t first;
 	int32_t pixels;
 	int status;
 
@@ -3291,6 +3293,7 @@ image_dimension(
 	}
 
 	/* Accumulates the digits. */
+	first = index;
 	for (; index < text->length; index++) {
 		/* The digits end at anything else. */
 		unit = vm_string_at(text, index);
@@ -3303,6 +3306,15 @@ image_dimension(
 
 		/* One more decimal place. */
 		pixels = pixels * 10 + (int32_t)(unit - '0');
+	}
+
+	/* An attribute that gives no number leaves the picture's natural size (0 while it has none). */
+	if (index == first) {
+		status = image_state(realm, element, &state);
+		if (status != 0)
+			return status;
+		same = strcmp(name, "width");
+		pixels = same == 0 ? state.width : state.height;
 	}
 
 	/* Succeeded: the number. */

@@ -103,6 +103,43 @@ was_collected(
 	return 0;
 }
 
+/*
+ * Forks; the test ends when it cannot.  A failed fork must not be reported as
+ * a pid: a later kill(-1) would reach every process of the user.
+ */
+static pid_t
+fork_or_exit(
+	void)
+{
+	pid_t child;
+
+	child = fork();
+	if (child < 0) {
+		printf("FAIL: fork: %s\n", strerror(errno));
+		fflush(stdout);
+		_exit(2);
+	}
+
+	/* The pid in the parent, 0 in the child. */
+	return child;
+}
+
+/* Kills one child of the test and collects it; refuses anything but a pid. */
+static void
+end_child(
+	pid_t child)
+{
+	/* 0 and negative numbers name groups of processes. */
+	if (child <= 1) {
+		printf("FAIL: %ld is no child to kill\n", (long)child);
+		fflush(stdout);
+		_exit(2);
+	}
+
+	kill(child, SIGKILL);
+	waitpid(child, NULL, 0);
+}
+
 /* Makes a child that exits after the time; reports its pid. */
 static pid_t
 spawn_exit_after(
@@ -111,7 +148,7 @@ spawn_exit_after(
 {
 	pid_t child;
 
-	child = fork();
+	child = fork_or_exit();
 	if (child == 0) {
 		delay_ms(milliseconds);
 		_exit(status);
@@ -135,7 +172,7 @@ spawn_orphan(
 
 	if (pipe(channel) != 0)
 		exit(2);
-	middle = fork();
+	middle = fork_or_exit();
 	if (middle == 0) {
 		close(channel[0]);
 		other = spawn_exit_after(milliseconds, 0);
@@ -313,10 +350,8 @@ test_reap_collects_others(
 	found = child_wake_reap(1, collect, NULL);
 	CHECK(found == 1, "a pid that is not ours is gone");
 
-	kill(target, SIGKILL);
-	kill(running, SIGKILL);
-	waitpid(target, NULL, 0);
-	waitpid(running, NULL, 0);
+	end_child(target);
+	end_child(running);
 	reap_everything();
 }
 
@@ -363,7 +398,7 @@ test_restart(
 	/* read from a pipe that is written later, while a child ends. */
 	if (pipe(channel) != 0)
 		exit(2);
-	writer = fork();
+	writer = fork_or_exit();
 	if (writer == 0) {
 		delay_ms(300);
 		write(channel[1], "x", 1);

@@ -41,6 +41,9 @@
 #define MAIN_COMPANION		"keiland-fallback-mono.ttf"
 #define MAIN_EMOJI		"keiland-emoji.ttf"
 
+/* The program's fonts of other scripts and of signs (share/fonts), read as characters need them. */
+#define MAIN_SCRIPTS		"share/fonts"
+
 /* Mahora Bold, the companion of the fonts libkeiland opens (share/fonts). */
 #define MAIN_BOLD		"keiland-bold.ttf"
 
@@ -70,6 +73,7 @@ struct main_state {
 	char companion[MIKUTERM_PATH_MAX];
 	char bold[MIKUTERM_PATH_MAX];
 	char emoji[MIKUTERM_PATH_MAX];
+	char scripts[MIKUTERM_PATH_MAX];
 	char page_font[MIKUTERM_PATH_MAX];
 	char page_fallback[MIKUTERM_PATH_MAX];
 };
@@ -131,6 +135,8 @@ main(
 		error = mikuterm_font(main_state.bold, sizeof(main_state.bold), MAIN_BOLD);
 	if (error == 0)
 		error = mikuterm_font(main_state.emoji, sizeof(main_state.emoji), MAIN_EMOJI);
+	if (error == 0)
+		error = mikuterm_path(main_state.scripts, sizeof(main_state.scripts), MAIN_SCRIPTS);
 	if (error != 0) {
 		fprintf(stderr, "mikuterm: the folder's path is too long for its fonts.\n");
 		return 1;
@@ -180,6 +186,7 @@ main(
 	run.companion = main_state.companion;
 	run.fallback = main_state.fallback;
 	run.emoji = main_state.emoji;
+	run.scripts = main_state.scripts;
 	run.pixels = main_state.conf.font_size;
 	run.pixels_given = 0;
 	run.scale = MAIN_SCALE;

@@ -1841,8 +1841,11 @@ page_fonts_periods(
 		/* A face nothing fetches yet hides as its period says when it starts (text drawn as nothing while it was wanted is painted again). */
 		if (font->state == FONTS_DECLARED && font->entry >= 0 && page->text_open) {
 			font->hidden = fonts_period(font, page->now) == FONTS_BLOCK;
-			if (text_hide_face(&page->text, font->entry, font->hidden))
+			if (text_hide_face(&page->text, font->entry, font->hidden)) {
 				page->fonts_hidden_generation++;
+				if (!font->hidden)
+					page_images_fonts_shown(page);
+			}
 			continue;
 		}
 		/* A fetch started since the last turn counts from this one (the clock did not move while the layout that started it ran). */
@@ -1867,8 +1870,13 @@ page_fonts_periods(
 			font->hidden = hidden;
 
 			/* Hiding changes only what is painted, not the layout: the list is made again when its text drew differently. */
-			if (page->text_open && font->entry >= 0 && text_hide_face(&page->text, font->entry, hidden))
+			if (page->text_open && font->entry >= 0 && text_hide_face(&page->text, font->entry, hidden)) {
 				page->fonts_hidden_generation++;
+
+				/* An svg's picture holds its text's drawing, which a new list alone does not draw again. */
+				if (!hidden)
+					page_images_fonts_shown(page);
+			}
 		}
 	}
 }

@@ -84,6 +84,14 @@ static struct vm_private_page *page_queue_tail;
 static struct vm_private_page *swapped_queue;
 
 /*
+ * The tracked backings whose page is in memory and that some mapping wires.
+ *
+ * The clock never walks them, so a locked page is never taken; a backing
+ * returns to the reclaim queue when its last wired mapping goes.
+ */
+static struct vm_private_page *wired_queue;
+
+/*
  * The mutex that guards the private page queue above.
  */
 struct mutex reclaim_lock;
@@ -103,7 +111,6 @@ extern size_t cache_memory_reclaim(size_t) __attribute__((weak));
 
 static uint32_t mapping_prot(const struct vm_page *page);
 static int backing_wired_or_avoided(struct vm_private_page *backing, struct vm_page *avoid);
-static int backing_has_wired_mapping(struct vm_private_page *backing);
 static int backing_has_busy_mapping(struct vm_private_page *backing);
 static uint32_t backing_pte_flags(struct vm_private_page *backing);
 static void backing_clear_accessed(struct vm_private_page *backing);
@@ -136,6 +143,7 @@ vm_reclaim_init(
 	page_queue = NULL;
 	page_queue_tail = NULL;
 	swapped_queue = NULL;
+	wired_queue = NULL;
 
 	/* The page-out worker starts on first need, once threads exist. */
 	spin_init(&pageout_lock, LOCK_RANK_VM_OBJECT, "VM page-out");
@@ -349,9 +357,6 @@ vm_reclaim_note_fault(
  * The caller holds the backing's state lock and has just changed the flags
  * that feed the class.  The page counters are moved here, atomically, so a
  * reader never has to walk the queue to classify the pages.
- *
- * Nothing wires a page today, so the wired counter stays zero; the code
- * that starts to wire pages must count them here too.
  */
 void
 vm_reclaim_class_update_locked(
@@ -421,7 +426,6 @@ vm_reclaim_drain_swap_source_cancelable(
 	struct vm_page *accounting_page;
 	struct swap_backend *backend;
 	struct swap_source_stats source_stats;
-	int scan_error;
 	int error;
 
 	/* Rejects a source id out of range. */
@@ -433,7 +437,6 @@ vm_reclaim_drain_swap_source_cancelable(
 		selected = NULL;
 		wait_backing = NULL;
 		accounting_page = NULL;
-		scan_error = 0;
 
 		/* Honors a cancellation between passes. */
 		if (cancel != NULL) {
@@ -452,16 +455,6 @@ vm_reclaim_drain_swap_source_cancelable(
 		     backing = backing->queue_next) {
 			if (!private_page_targets_source(backing, source_id))
 				continue;
-
-			/*
-			 * A wired page cannot legitimately have been reclaimed to
-			 * swap.  Report the broken invariant instead of waiting
-			 * forever.
-			 */
-			if (backing_has_wired_mapping(backing)) {
-				scan_error = EIO;
-				break;
-			}
 
 			if (backing_has_busy_mapping(backing) ||
 			    vm_private_page_io_try_acquire(backing) != 0) {
@@ -490,8 +483,6 @@ vm_reclaim_drain_swap_source_cancelable(
 
 		mutex_unlock(&reclaim_lock);
 		vm_metadata_leave();
-		if (scan_error != 0)
-			return scan_error;
 
 		/* Pages the selected backing in and goes around again. */
 		if (selected != NULL) {
@@ -666,8 +657,8 @@ vm_reclaim_private_one(
 }
 
 /*
- * Puts a backing at the head of the reclaim queue; the caller holds the
- * reclaim lock.
+ * Puts a backing at the head of the reclaim queue, or of the wired list
+ * when a mapping wires it; the caller holds the reclaim lock.
  */
 void
 vm_reclaim_queue_insert(
@@ -676,6 +667,17 @@ vm_reclaim_queue_insert(
 	/* Refuses a backing that is already on a list. */
 	if (backing->queue_kind != VM_QUEUE_NONE)
 		HAL_FATAL("VM private backing is already queued");
+
+	/* A wired backing goes to the list reclaim does not walk. */
+	if (backing->wired_mappings != 0) {
+		backing->queue_prev = NULL;
+		backing->queue_next = wired_queue;
+		if (wired_queue != NULL)
+			wired_queue->queue_prev = backing;
+		wired_queue = backing;
+		backing->queue_kind = VM_QUEUE_WIRED;
+		return;
+	}
 
 	/* Links the backing in front of the old head. */
 	backing->queue_prev = NULL;
@@ -736,6 +738,8 @@ vm_reclaim_queue_remove(
 		backing->queue_prev->queue_next = backing->queue_next;
 	else if (backing->queue_kind == VM_QUEUE_RECLAIM)
 		page_queue = backing->queue_next;
+	else if (backing->queue_kind == VM_QUEUE_WIRED)
+		wired_queue = backing->queue_next;
 	else
 		swapped_queue = backing->queue_next;
 	if (backing->queue_next != NULL)
@@ -803,21 +807,6 @@ backing_wired_or_avoided(
 	}
 
 	/* Reports a backing every mapping allows. */
-	return 0;
-}
-
-/* Tests whether any mapping is wired. */
-static int
-backing_has_wired_mapping(
-	struct vm_private_page *backing)
-{
-	struct vm_page *page;
-
-	for (page = backing->mappings; page != NULL; page = page->private_next) {
-		if (page->wire_count != 0)
-			return 1;
-	}
-
 	return 0;
 }
 
@@ -1320,6 +1309,7 @@ discard_file_backing_owned(
 		/* Frees the mapping and its share of the backing. */
 		page->private_page = NULL;
 		page->private_next = NULL;
+		page->wire_count = 0;
 
 		if (refcount_put(&backing->refs))
 			HAL_FATAL("VM discard lost I/O lifetime hold");
@@ -1339,6 +1329,7 @@ discard_file_backing_owned(
 		HAL_FATAL("invalid VM file-discard backing state");
 
 	backing->mapping_count = 0;
+	backing->wired_mappings = 0;
 	backing->flags &= ~(VM_PAGE_TRACKED | VM_PAGE_RESIDENT | VM_PAGE_DIRTY);
 
 	memory = backing->pmem;
@@ -1521,7 +1512,8 @@ reclaim_stats_verify_list(
 	for (backing = head; backing != NULL; backing = backing->queue_next) {
 		/* Takes the class derived from the flags and the class kept. */
 		irq = spin_lock_irqsave(&backing->state_lock);
-		derived = vm_reclaim_class_of(backing->flags, backing->stat_file);
+		derived = vm_reclaim_class_of(backing->flags, backing->stat_file,
+		    backing->wired_mappings);
 		kept = backing->stat_class;
 		spin_unlock_irqrestore(&backing->state_lock, irq);
 
@@ -1548,6 +1540,10 @@ reclaim_stats_verify_list(
 			scanned->dirty++;
 		else
 			scanned->clean++;
+
+		/* Counts the wired pages. */
+		if ((derived & VM_STAT_WIRED) != 0)
+			scanned->wired++;
 	}
 }
 
@@ -1575,12 +1571,14 @@ reclaim_stats_verify(
 	before.busy = __atomic_load_n(&stats.busy, __ATOMIC_RELAXED);
 	before.dirty = __atomic_load_n(&stats.dirty, __ATOMIC_RELAXED);
 	before.clean = __atomic_load_n(&stats.clean, __ATOMIC_RELAXED);
+	before.wired = __atomic_load_n(&stats.wired, __ATOMIC_RELAXED);
 
 	/* Counts every tracked backing from its flags alone. */
 	kern_memset(&scanned, 0, sizeof(scanned));
 	backing_mismatch = 0;
 	reclaim_stats_verify_list(page_queue, &scanned, &backing_mismatch);
 	reclaim_stats_verify_list(swapped_queue, &scanned, &backing_mismatch);
+	reclaim_stats_verify_list(wired_queue, &scanned, &backing_mismatch);
 
 	/* Reads the counters after the walk. */
 	after.anonymous_resident = __atomic_load_n(&stats.anonymous_resident, __ATOMIC_RELAXED);
@@ -1588,6 +1586,7 @@ reclaim_stats_verify(
 	after.busy = __atomic_load_n(&stats.busy, __ATOMIC_RELAXED);
 	after.dirty = __atomic_load_n(&stats.dirty, __ATOMIC_RELAXED);
 	after.clean = __atomic_load_n(&stats.clean, __ATOMIC_RELAXED);
+	after.wired = __atomic_load_n(&stats.wired, __ATOMIC_RELAXED);
 
 	/* Compares the totals when nothing moved during the walk. */
 	total_mismatch = 0;
@@ -1595,12 +1594,14 @@ reclaim_stats_verify(
 	    before.file_resident == after.file_resident &&
 	    before.busy == after.busy &&
 	    before.dirty == after.dirty &&
-	    before.clean == after.clean) {
+	    before.clean == after.clean &&
+	    before.wired == after.wired) {
 		if (scanned.anonymous_resident != after.anonymous_resident ||
 		    scanned.file_resident != after.file_resident ||
 		    scanned.busy != after.busy ||
 		    scanned.dirty != after.dirty ||
-		    scanned.clean != after.clean)
+		    scanned.clean != after.clean ||
+		    scanned.wired != after.wired)
 			total_mismatch = 1;
 	}
 
@@ -1613,13 +1614,14 @@ reclaim_stats_verify(
 
 	/* Reports the disagreement once, with both sets of numbers. */
 	kern_logf("vm: statistics counters disagree with the pages (backing %d, total %d): "
-	    "anonymous %u/%u file %u/%u dirty %u/%u clean %u/%u busy %u/%u (counted/walked)\n",
+	    "anonymous %u/%u file %u/%u dirty %u/%u clean %u/%u busy %u/%u wired %u/%u (counted/walked)\n",
 	    backing_mismatch, total_mismatch,
 	    (unsigned)after.anonymous_resident, (unsigned)scanned.anonymous_resident,
 	    (unsigned)after.file_resident, (unsigned)scanned.file_resident,
 	    (unsigned)after.dirty, (unsigned)scanned.dirty,
 	    (unsigned)after.clean, (unsigned)scanned.clean,
-	    (unsigned)after.busy, (unsigned)scanned.busy);
+	    (unsigned)after.busy, (unsigned)scanned.busy,
+	    (unsigned)after.wired, (unsigned)scanned.wired);
 }
 
 #endif

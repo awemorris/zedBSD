@@ -18,6 +18,10 @@
  * each case needs.  A case sets copy-on-write marks by hand where no other
  * way to make them exists.
  *
+ * The wired cases lock a resident page with vmspace_lock() and check that
+ * neither munmap() nor a fixed mapping over it is refused, and that nothing
+ * stays locked behind.
+ *
  * The file-tail cases follow the bytes a program stores into the page where
  * the data of a private file mapping ends, which the fault fills from the
  * file, through fork, protection changes and reclaim.  Their stores and loads
@@ -27,6 +31,10 @@
  * Each case runs in its own process, named by the argument, because a case
  * that fails may stop the kernel code under it.  A case that passes prints
  * "<name>: PASS".
+ *
+ * tests/vmspace-lock-host-test.c includes this file for its HAL and kernel
+ * stubs.  It defines VMSPACE_TEST_OWN_STUBS, which leaves out main() and the
+ * stubs that test replaces with ones that keep books or run hooks.
  *
  * Build and run from the top of the tree:
  *   sh tests/vmspace-protect-host-test.sh
@@ -40,6 +48,7 @@
 #include <kern/page.h>
 #include <kern/lock.h>
 #include <kern/sched.h>
+#include <kern/signal.h>
 #include <kern/swap.h>
 #include <kern/thread.h>
 #include <kern/vm-lock.h>
@@ -78,10 +87,14 @@ void exit(int);
 #define TAIL_BYTES	((size_t)100)
 
 /* How many pages the fake swap holds. */
+#ifndef SWAP_SLOTS
 #define SWAP_SLOTS	16
+#endif
 
 /* How many entries the fake page tables and the call log hold. */
+#ifndef PTE_COUNT
 #define PTE_COUNT	1024
+#endif
 #define LOG_COUNT	128
 
 /* The kinds of HAL calls the log records. */
@@ -142,7 +155,10 @@ static hal_space_t fail_unmap_space;
 static uintptr_t fail_unmap_address;
 
 /* The dummy spaces hal_space_create() hands out. */
-static char spaces[16];
+#ifndef SPACE_COUNT
+#define SPACE_COUNT	16
+#endif
+static char spaces[SPACE_COUNT];
 static unsigned space_count;
 
 /* The metadata lock's depth. */
@@ -223,6 +239,8 @@ static void tail_made_writable(size_t pages);
 static void run_tail_made_writable_small(void);
 static void run_tail_made_writable_large(void);
 static void run_tail_read_only(void);
+static void run_unmap_wired(void);
+static void run_fixed_over_wired(void);
 
 /* The cases by the name the command line gives. */
 static const struct test_case cases[] = {
@@ -253,8 +271,11 @@ static const struct test_case cases[] = {
 	{ "file-tail-made-writable-small", run_tail_made_writable_small },
 	{ "file-tail-made-writable-large", run_tail_made_writable_large },
 	{ "file-tail-read-only", run_tail_read_only },
+	{ "unmap-wired", run_unmap_wired },
+	{ "fixed-over-wired", run_fixed_over_wired },
 };
 
+#ifndef VMSPACE_TEST_OWN_STUBS
 /*
  * Runs the one case the argument names.
  */
@@ -285,6 +306,7 @@ main(
 	printf("FAIL: no case %s\n", argv[1]);
 	return 1;
 }
+#endif
 
 /*
  * Reports a stop of the kernel as a failed case.
@@ -526,6 +548,7 @@ hal_space_clear_flags(
 	return HAL_OK;
 }
 
+#ifndef VMSPACE_TEST_OWN_STUBS
 /*
  * Hands out one host page as a physical frame.
  */
@@ -542,6 +565,7 @@ hal_pmem_alloc(
 	*block = (hal_physaddr_t)(uintptr_t)frame;
 	return HAL_OK;
 }
+#endif
 
 /*
  * Returns a frame.
@@ -608,6 +632,7 @@ mutex_init(
 	return 0;
 }
 
+#ifndef VMSPACE_TEST_OWN_STUBS
 void
 mutex_lock(
 	struct mutex *lock)
@@ -621,6 +646,7 @@ mutex_unlock(
 {
 	(void)lock;
 }
+#endif
 
 int
 rwlock_init(
@@ -634,6 +660,7 @@ rwlock_init(
 	return 0;
 }
 
+#ifndef VMSPACE_TEST_OWN_STUBS
 void
 rwlock_wlock(
 	struct rwlock *lock)
@@ -647,6 +674,7 @@ rwlock_wunlock(
 {
 	(void)lock;
 }
+#endif
 
 void
 waitq_init(
@@ -665,6 +693,7 @@ waitq_sequence(
 	return 0;
 }
 
+#ifndef VMSPACE_TEST_OWN_STUBS
 int
 waitq_sleep(
 	struct wait_queue *queue,
@@ -680,13 +709,16 @@ waitq_sleep(
 	(void)flags;
 	return 0;
 }
+#endif
 
+#ifndef VMSPACE_TEST_OWN_STUBS
 void
 waitq_wake_all(
 	struct wait_queue *queue)
 {
 	(void)queue;
 }
+#endif
 
 /* The metadata lock keeps its depth, which tells whether it is owned. */
 
@@ -723,6 +755,7 @@ vm_metadata_owned(
 
 /* Memory and accounting never run short. */
 
+#ifndef VMSPACE_TEST_OWN_STUBS
 void *
 kern_calloc(
 	size_t count,
@@ -755,6 +788,7 @@ vm_commit_release(
 {
 	(void)bytes;
 }
+#endif
 
 int
 vm_phys_take(
@@ -843,12 +877,47 @@ sched_ticks(
 	return 0;
 }
 
+#ifndef VMSPACE_TEST_OWN_STUBS
 struct thread *
 thread_current(
 	void)
 {
 	return NULL;
 }
+#endif
+
+#ifndef VMSPACE_TEST_OWN_STUBS
+/* Locked pages are counted nowhere here, and no thread is ending. */
+
+int
+vm_commit_lock(
+	uint64_t pages,
+	uint64_t anon,
+	int exempt)
+{
+	(void)pages;
+	(void)anon;
+	(void)exempt;
+	return 0;
+}
+
+void
+vm_commit_unlock(
+	uint64_t pages,
+	uint64_t anon)
+{
+	(void)pages;
+	(void)anon;
+}
+
+enum signal_fatal
+signal_fatal_pending(
+	const struct thread *thread)
+{
+	(void)thread;
+	return SIGNAL_FATAL_NONE;
+}
+#endif
 
 /* Swap takes every page unless a case told it to fail. */
 
@@ -864,6 +933,7 @@ swap_system_backend(
 	return (struct swap_backend *)(void *)&backend;
 }
 
+#ifndef VMSPACE_TEST_OWN_STUBS
 int
 swap_alloc_slot(
 	struct swap_backend *backend,
@@ -913,6 +983,7 @@ swap_read_page(
 	kern_memcpy(page, swap_pages[slot], PAGE_SIZE);
 	return 0;
 }
+#endif
 
 /* The fake file holds one byte value throughout. */
 ssize_t
@@ -2271,6 +2342,73 @@ run_tail_read_only(
 	value = user_load(child, BASE + 8);
 	CHECK(value == FILE_BYTE);
 	CHECK(file_reads == 3);
+}
+
+/*
+ * A locked resident page does not stop munmap(): the whole range goes, the
+ * page's translation with it.
+ */
+static void
+run_unmap_wired(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_region *region;
+	struct vm_page *page;
+	struct fake_pte *pte;
+	int error;
+
+	vm = space_new();
+	(void)map_private(vm, BASE, 2, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	error = vmspace_lock(vm, BASE, PAGE_SIZE, 1);
+	CHECK(error == 0);
+	page = page_of(vm, BASE);
+	CHECK(page->wire_count == 1);
+
+	error = vmspace_unmap(vm, BASE, 2 * PAGE_SIZE);
+	printf("munmap -> %d\n", error);
+	fflush(NULL);
+	CHECK(error == 0);
+	region = vmspace_find_region_locked(vm, BASE, 1);
+	CHECK(region == NULL);
+	pte = pte_find(vm->space, BASE);
+	CHECK(pte == NULL);
+	CHECK(vm->lock_table.count == 0);
+}
+
+/*
+ * A locked resident page does not stop a fixed mapping over it: the new
+ * region replaces the old one, and it is not locked.
+ */
+static void
+run_fixed_over_wired(
+	void)
+{
+	struct vmspace *vm;
+	struct vm_region *region;
+	struct vm_page *page;
+	struct fake_pte *pte;
+	int error;
+
+	vm = space_new();
+	(void)map_private(vm, BASE, 2, HAL_SPACE_READ | HAL_SPACE_WRITE);
+	fault(vm, BASE, HAL_SPACE_WRITE);
+	error = vmspace_lock(vm, BASE, PAGE_SIZE, 1);
+	CHECK(error == 0);
+	page = page_of(vm, BASE);
+	CHECK(page->wire_count == 1);
+
+	error = vmspace_map_anon_fixed(vm, BASE, 2 * PAGE_SIZE, HAL_SPACE_READ, 0, &region);
+	printf("MAP_FIXED -> %d\n", error);
+	fflush(NULL);
+	CHECK(error == 0);
+	CHECK(region->prot == HAL_SPACE_READ);
+	page = vmspace_find_page(region, BASE);
+	CHECK(page == NULL);
+	pte = pte_find(vm->space, BASE);
+	CHECK(pte == NULL);
+	CHECK(vm->lock_table.count == 0);
 }
 
 /* Finds the region of an address. */

@@ -811,6 +811,9 @@ frames_round(
 
 	/* The task's outcome is not acted on here: a failed task leaves the next round to try again. */
 	(void)status;
+
+	/* The C code that pinned slots has returned. */
+	vm_pin_round_end(heap);
 	vm_agent_task_end(frames->agent);
 
 	/* When it is due next, and whether news are left. */

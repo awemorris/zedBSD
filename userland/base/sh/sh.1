@@ -223,6 +223,28 @@ with the home directory written as
 .B ENV
 A file run by an interactive shell at startup.
 .TP
+.B LANG, LC_ALL, LC_CTYPE, LC_COLLATE, LC_MESSAGES, LC_MONETARY, LC_NUMERIC, LC_TIME
+The locale of the shell: the characters that patterns,
+.BR case ,
+.B ${#name}
+and
+.BI ${name: offset : length }
+count, and the order of sorting.
+For each category the first of
+.BR LC_ALL ,
+the variable of the category and
+.B LANG
+that is set and not empty names it, and it is
+.B C.UTF\-8
+when none is.
+The shell sets its locale again when one of these variables changes; a name
+that cannot be selected leaves all of it in the
+.B C
+locale.
+A change does not affect how the shell reads later commands.
+See
+.BR environ (7).
+.TP
 .B HISTFILE
 The file where the command history is kept.
 The default is

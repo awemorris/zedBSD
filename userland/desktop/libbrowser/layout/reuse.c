@@ -57,11 +57,11 @@
 #include <string.h>
 
 /*
- * How many trees the arena of a tree may hold besides its own, how many bytes it may hold beyond twice what the
- * last tree built whole took (what dead boxes keep), and how many bytes in all, before the next tree is built whole.
+ * How many trees the arena of a tree may hold besides its own, and how many bytes in all, before the next tree is built
+ * whole.  It also is when the arena holds more than twice what the last tree built whole took (what dead boxes keep) and
+ * the caller's slack besides (layout_build_reusing).
  */
 #define REUSE_AGE_MAX		512U
-#define REUSE_BYTES_SLACK	((size_t)32 << 20)
 #define REUSE_BYTES_MAX		((size_t)1 << 30)
 
 /*
@@ -106,13 +106,15 @@ static size_t reuse_hash(const void *pointer);
 
 /*
  * Starts the search of the previous tree: its root's box is known.  Without
- * memory, or when the previous tree holds too much, the tree is built whole
- * (the tree has no index).
+ * memory, or when the previous tree holds too much (slack: how many bytes it
+ * may hold beyond twice what the last tree built whole took), the tree is
+ * built whole (the tree has no index).
  */
 int
 layout_reuse_open(
 	struct layout_tree *tree,
-	const struct layout_tree *previous)
+	const struct layout_tree *previous,
+	size_t slack)
 {
 	struct layout_reuse *reuse;
 	size_t bytes;
@@ -128,7 +130,7 @@ layout_reuse_open(
 	/* A subtree taken does not pass through the counters and quotes of the walk, which would then number what follows wrongly. */
 	if (previous->ordered_content)
 		return 0;
-	if (previous->reuse_age != 0 && bytes > previous->reuse_base * 2U + REUSE_BYTES_SLACK)
+	if (previous->reuse_age != 0 && bytes > previous->reuse_base * 2U + slack)
 		return 0;
 
 	/* The index, with the root's box in it. */

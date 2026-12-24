@@ -32,6 +32,7 @@
 #include "css/css.h"
 #include "image/image.h"
 #include "text/text.h"
+#include "vector/vec-base.h"
 
 /* How many layout units make a pixel. */
 #define LAYOUT_UNIT		64
@@ -44,6 +45,9 @@
 
 /* A containing width at least this wide is the room a max-content width is measured in, less the frames around the box: a percentage of it has no basis. */
 #define LAYOUT_MEASURE_ROOM	((layout_unit)1 << 23)
+
+/* How many bytes the tree of a page's document may hold beyond twice what its last whole layout took before the next is made whole (layout_build_reusing's slack). */
+#define LAYOUT_REUSE_SLACK	((size_t)32 << 20)
 
 /*
  * A length in layout units.
@@ -407,7 +411,9 @@ struct layout_svg_fo_step {
  * What places the box of a foreignObject in its svg: its x, y, width and height as written (value and svg_unit),
  * the font size its em is of (user units), the transforms from it out to the svg (innermost first; NULL for none),
  * and the function of transform the box is made with (a pattern: box_new gives the box a copy of it, which the
- * layout of the svg writes).
+ * layout of the svg writes).  cover is set when a clip path, a mask or an opacity around it covers it: the box is
+ * then masked by what its svg's picture shows of it, cover_map (written by the layout of the svg) taking the svg's
+ * user space to the pixels of the box's border box.
  */
 struct layout_svg_fo {
 	float value[4];
@@ -415,6 +421,8 @@ struct layout_svg_fo {
 	float font_size;
 	const struct layout_svg_fo_step *step;
 	struct css_transform_op op;
+	int cover;
+	struct vec_matrix cover_map;
 };
 
 /*
@@ -1224,9 +1232,11 @@ struct layout_context {
  * Lays a document out as layout_build does, taking the content of the blocks of previous (the last complete tree
  * of the same document, laid out for the same style engine, fonts, images and size; NULL: none) that did not
  * change since: the elements whose DOM_CHANGED_LAYOUT and DOM_CHANGED_LAYOUT_BELOW bits are clear, whose styles
- * and layout inputs are the same.  The tree is what layout_build makes; previous is only read.
+ * and layout inputs are the same.  The tree is what layout_build makes; previous is only read.  The tree takes the
+ * memory of the boxes left behind with the ones it takes: it is built whole once it holds more than twice what the last
+ * whole one took and slack bytes besides.
  */
-int layout_build_reusing(struct layout_tree *tree, struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
+int layout_build_reusing(struct layout_tree *tree, struct layout_tree *previous, int cached, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition, size_t slack);
 /* Lays the document out with the content of the boxes with content-visibility hidden made too, for what a script asks of a node in skipped content (it is not painted). */
 int layout_build_unskipped(struct layout_tree *tree, struct css_engine *css, struct text_system *text, struct dom_document *document, layout_image_lookup image_lookup, layout_url_lookup url_lookup, void *image_context, int width, int height, layout_unit scroll_x, layout_unit scroll_y, const struct layout_transition *transition);
 /*
@@ -1758,7 +1768,7 @@ int layout_box_has_background(const struct layout_box *box);
 int layout_block(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width);
 int layout_block_beside(struct layout_tree *tree, struct layout_box *box, layout_unit containing_width, layout_unit room);
 /* Taking boxes of the previous tree as they are, and recording what the blocks were laid out with (reuse.c). */
-int layout_reuse_open(struct layout_tree *tree, const struct layout_tree *previous);
+int layout_reuse_open(struct layout_tree *tree, const struct layout_tree *previous, size_t slack);
 void layout_reuse_close(struct layout_tree *tree);
 struct layout_box *layout_reuse_take(struct layout_tree *tree, struct css_engine *css, struct dom_element *element, struct layout_box *parent);
 void layout_reuse_expand(struct layout_tree *tree, const struct dom_node *node);

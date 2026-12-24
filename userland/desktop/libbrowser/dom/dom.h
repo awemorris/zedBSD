@@ -939,6 +939,8 @@ struct dom_document {
 	uint32_t svg_reference_generation;
 	/* Grows when the markup an inline svg's picture is drawn from may change: a node in or under an SVG element changes, goes in or out, or a subtree with an SVG element goes into the document (change.c). */
 	uint32_t svg_markup_generation;
+	/* Of a frame's document: grows when a picture one of its elements shows comes or changes (page/images.c); the layout and the painting kept of the document are made again then, and no other. */
+	uint32_t images_generation;
 	/* Set, and never cleared, once an SVG foreignObject was made in the document, or nodes came from a document where one had (dom_adopt): without it no svg has the boxes of one. */
 	int svg_foreign_seen;
 	/*
