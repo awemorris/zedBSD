@@ -32,8 +32,8 @@ static const char *const legacy_object_names[LEGACY_OBJECTS] = {
 };
 
 /* What a BarProp object and an External object wrap, which holds nothing: it says which interface an object is. */
-static const struct vm_cell_type legacy_bar_prop_type = { "bar-prop", NULL, NULL, 0 };
-static const struct vm_cell_type legacy_external_type = { "external", NULL, NULL, 0 };
+static const struct vm_cell_type legacy_bar_prop_type = { "bar-prop", NULL, NULL, VM_CELL_FIXED };
+static const struct vm_cell_type legacy_external_type = { "external", NULL, NULL, VM_CELL_FIXED };
 
 static int legacy_object_get(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);
 static int legacy_object_set(struct vm_realm *realm, vm_value this_value, const vm_value *args, unsigned count, vm_value *result);

@@ -305,6 +305,18 @@ struct a64_asm_operand {
 };
 
 /*
+ * What stands at one operand of an instruction, for the words that are read
+ * by their place.
+ */
+enum a64_operand_place_bits {
+	A64_PLACE_LITERAL = 1,		/* the literal a load reads, where an upper case word is a symbol */
+	A64_PLACE_CONDITION = 2,	/* a condition */
+	A64_PLACE_BARRIER = 4,		/* a barrier option */
+	A64_PLACE_NUMBER = 8,		/* a number alone, as of svc, where no shift or extension is read */
+	A64_PLACE_MOVE_WIDE = 16	/* the number of movz, movk and movn, where no register is read */
+};
+
+/*
  * One parsed instruction, operands in written order (destination first).
  */
 struct a64_asm_inst {
@@ -348,9 +360,15 @@ int a64_float_immediate(const struct a64_asm_operand *operand, unsigned *imm8);
 /*
  * Parses one operand (register, #immediate with modifier, memory, target,
  * shift, condition, barrier): 0, or -1 after a diagnostic.  A system register
- * is read by the caller, in its place in mrs and msr.
+ * is read by the caller, in its place in mrs and msr.  place is a set of
+ * A64_PLACE_* bits that says what stands at the operand.
  */
-int a64_parse_operand(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand);
+int a64_parse_operand(struct as_ctx *ctx, struct as_lexer *lex, struct a64_asm_operand *operand, unsigned place);
+
+/*
+ * Tells whether an amount, a '#' or a digit, follows a shift name or msl.
+ */
+int a64_amount_follows(const struct as_lexer *lex, const struct as_token *token);
 
 /*
  * Returns the hardware number of a register; the stack pointer and the zero

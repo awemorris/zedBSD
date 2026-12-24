@@ -39,11 +39,13 @@
 #include "stdio-internal.h"
 
 #undef getc
+#undef feof
 #undef ferror
 #undef fileno
 #define FILE struct __stdio_file
 #define fgets zed_fgets
 #define getc zed_getc
+#define feof zed_feof
 #define fileno zed_fileno
 #define remove zed_remove
 #define unlink zed_unlink
@@ -82,6 +84,7 @@ static int failures;
 /* Stand-ins for what the functions under test call. */
 static int zed_getc(FILE *stream);
 static int zed_ferror(FILE *stream);
+static int zed_feof(FILE *stream);
 static void stream_enter(FILE *stream, int *cancel_state);
 static void stream_leave(FILE *stream, int cancel_state);
 static void stream_register(FILE *stream);
@@ -134,6 +137,16 @@ static int
 zed_ferror(FILE *stream)
 {
 	return stream->error;
+}
+
+static int
+zed_feof(FILE *stream)
+{
+	struct source *source;
+
+	/* The string has ended when there is nothing left of it. */
+	source = stream->context;
+	return *source->at == '\0';
 }
 
 static void

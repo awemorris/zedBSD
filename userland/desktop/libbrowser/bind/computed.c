@@ -488,7 +488,7 @@ static int computed_backdrop_filter(const struct css_style *style, struct wb_uni
 static int computed_filter_list(const struct css_filter *filters, int count, unsigned current, struct wb_units *out);
 
 /* The state of a computed declaration, which marks its element's object. */
-static const struct vm_cell_type computed_ref_type = { "computed-style", computed_trace, NULL, 0 };
+static const struct vm_cell_type computed_ref_type = { "computed-style", computed_trace, NULL, VM_CELL_FIXED };
 
 /*
  * Properties the style engine does not read but the CSSOM still lists, with
@@ -2043,7 +2043,7 @@ computed_trace(
 
 	/* The element. */
 	ref = (struct computed_ref *)cell;
-	vm_heap_mark_value(heap, ref->element);
+	VM_HEAP_TRACE_VALUE(heap, ref->element);
 }
 
 /* A box shorthand a computed declaration reports: its name, whether it is four-sided (4), two-sided (2) or a border (3: width style color), and its longhands. */

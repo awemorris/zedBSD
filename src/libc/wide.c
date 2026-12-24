@@ -175,6 +175,21 @@ combining(wint_t value)
 	    (value >= 0xfe20U && value <= 0xfe2fU);
 }
 
+/*
+ * Tells whether a character is a no-break space: it is printed as a space, but
+ * it joins the words on its two sides, so it is in no class of white space.
+ */
+static int
+no_break_space(wint_t value)
+{
+	/* The no-break space, the figure space and the narrow no-break space. */
+	if (value == 0xa0U || value == 0x2007U || value == 0x202fU)
+		return 1;
+
+	/* Any other space may part words. */
+	return 0;
+}
+
 static int
 ambiguous(wint_t value)
 {
@@ -300,11 +315,15 @@ fixed_iswspace(wint_t c)
 	if (high_byte)
 		return 0;
 
-	/* White space is the ASCII spaces, and the Unicode ones in a UTF-8 locale. */
+	/*
+	 * White space is the ASCII spaces, and in a UTF-8 locale the characters
+	 * of Unicode's White_Space property that part words.  U+0085, the next
+	 * line control, ends a line as the newline does.
+	 */
 	return c == ' ' || (c >= '\t' && c <= '\r') ||
-	    (MB_CUR_MAX > 1 && (c == 0x85U || c == 0xa0U || c == 0x1680U ||
-	    (c >= 0x2000U && c <= 0x200aU) || c == 0x2028U || c == 0x2029U ||
-	    c == 0x202fU || c == 0x205fU || c == 0x3000U));
+	    (MB_CUR_MAX > 1 && !no_break_space(c) &&
+	    (c == 0x85U || c == 0x1680U || (c >= 0x2000U && c <= 0x200aU) ||
+	    c == 0x2028U || c == 0x2029U || c == 0x205fU || c == 0x3000U));
 }
 
 static int
@@ -364,7 +383,7 @@ fixed_iswalpha(wint_t c)
 	/* A letter is a cased letter, or another letter in a UTF-8 locale. */
 	return fixed_iswupper(c) || fixed_iswlower(c) || (MB_CUR_MAX > 1 &&
 	    unicode_scalar(c) && c >= 0x100U && !fixed_iswspace(c) && !fixed_iswcntrl(c) &&
-	    !combining(c));
+	    !no_break_space(c) && !combining(c));
 }
 
 static int
@@ -391,9 +410,9 @@ fixed_iswblank(wint_t c)
 	if (high_byte)
 		return 0;
 
-	/* A blank is the space and the tab, and two more in a UTF-8 locale. */
-	return c == ' ' || c == '\t' ||
-	    (MB_CUR_MAX > 1 && (c == 0xa0U || c == 0x3000U));
+	/* A blank is white space that does not end a line. */
+	return fixed_iswspace(c) && !(c >= '\n' && c <= '\r') &&
+	    c != 0x85U && c != 0x2028U && c != 0x2029U;
 }
 
 static int
@@ -814,6 +833,8 @@ fgetwc(FILE *stream)
 {
 	mbstate_t state;
 	wchar_t result;
+	int initial;
+	int ended;
 	memset(&state, 0, sizeof(state));
 	if (stream == NULL || fwide(stream, 1) < 0)
 		return WEOF;
@@ -822,7 +843,13 @@ fgetwc(FILE *stream)
 		int value = fgetc(stream);
 		size_t status;
 		if (value == EOF) {
-			if (!mbsinit(&state))
+			/*
+			 * An input that ends inside a character is a bad sequence.  A read
+			 * that failed keeps the error it gave.
+			 */
+			initial = mbsinit(&state);
+			ended = feof(stream);
+			if (initial == 0 && ended != 0)
 				errno = EILSEQ;
 			return WEOF;
 		}

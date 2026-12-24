@@ -60,14 +60,16 @@ or
 is a null pointer, or when
 .I size
 is 1 or less.
-If an error occurs after some characters were read, those characters are kept and
+If a read fails after some characters were read, a null pointer is returned
+as well, so that a line that was cut off is not taken for a whole one; the
+contents of
 .I buffer
-is returned.
+are then indeterminate.
 .PP
 .B getdelim
 and
 .B getline
-return the number of bytes stored, counting the delimiter and not the null byte, or \-1 if no byte could be read.
+return the number of bytes stored, counting the delimiter and not the null byte, or \-1 if no byte could be read or if a read failed, even after part of the text was read.
 End of file and a read error are both reported as \-1, and the two cannot be told apart from the return value; use
 .BR ferror (3)
 and
@@ -81,7 +83,7 @@ and
 may have been updated.
 .PP
 .B fgetln
-returns a pointer to the line, or a null pointer if no character was read or the buffer could not be enlarged.
+returns a pointer to the line, or a null pointer if no character was read, a read failed or the buffer could not be enlarged.
 .SH ERRORS
 .TP
 .B EINVAL
@@ -94,6 +96,13 @@ is a null pointer, or
 is outside the range 0 to 255
 .RB ( getdelim ,
 .BR getline ).
+.TP
+.B EINTR
+A signal whose action does not have
+.B SA_RESTART
+interrupted a read.
+The read is not retried, the error indication is set, and the call fails;
+the characters it had read are lost.
 .TP
 .B ENOMEM
 .B fgetln

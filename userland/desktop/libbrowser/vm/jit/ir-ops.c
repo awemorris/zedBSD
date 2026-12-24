@@ -31,6 +31,9 @@
 #define IR_ANY		(VM_JIT_IR_THROW | VM_JIT_IR_STOP | VM_JIT_IR_COLLECT | VM_JIT_IR_SCRIPT)
 #define IR_ALL		(VM_JIT_MEM_ENV | VM_JIT_MEM_PLACE | VM_JIT_MEM_OBJECT | VM_JIT_MEM_OTHER)
 
+/* What a typed operation that may leave to the baseline code may do; the same operands give the same answer. */
+#define IR_LEAVING	(VM_JIT_IR_SAME | VM_JIT_IR_EXIT)
+
 /* What is known of a node that is no instruction: its name in the dump, what it may do, the memory it touches. */
 struct ir_node_info {
 	const char *name;
@@ -41,8 +44,9 @@ struct ir_node_info {
 
 /*
  * The nodes in the order of enum vm_jit_ir_op.  The rows from
- * VM_JIT_IR_GENERIC on, but for the jump and the exit, take their marks
- * from the opcode's row instead; only their names are read here.
+ * VM_JIT_IR_GENERIC to VM_JIT_IR_LEAVE, but for the jump, take their marks
+ * from the opcode's row instead; only their names are read here.  The typed
+ * operations, after the exit, have their marks and names here.
  */
 static const struct ir_node_info ir_nodes[VM_JIT_IR_OP_COUNT] = {
 	{ "nothing", 0, 0, 0 },
@@ -63,7 +67,43 @@ static const struct ir_node_info ir_nodes[VM_JIT_IR_OP_COUNT] = {
 	{ "return", 0, 0, 0 },
 	{ "throw", 0, 0, 0 },
 	{ "leave", 0, 0, 0 },
-	{ "exit", VM_JIT_IR_EXIT, 0, 0 }
+	{ "exit", VM_JIT_IR_EXIT, 0, 0 },
+	{ "check_int32", IR_LEAVING, 0, 0 },
+	{ "check_number", IR_LEAVING, 0, 0 },
+	{ "check_bool", IR_LEAVING, 0, 0 },
+	{ "int32_to_double", VM_JIT_IR_SAME, 0, 0 },
+	{ "double_to_int32", IR_LEAVING, 0, 0 },
+	{ "wrap_int32", VM_JIT_IR_SAME, 0, 0 },
+	{ "add_int32", IR_LEAVING, 0, 0 },
+	{ "sub_int32", IR_LEAVING, 0, 0 },
+	{ "mul_int32", IR_LEAVING, 0, 0 },
+	{ "mod_int32", IR_LEAVING, 0, 0 },
+	{ "neg_int32", IR_LEAVING, 0, 0 },
+	{ "add_double", VM_JIT_IR_SAME, 0, 0 },
+	{ "sub_double", VM_JIT_IR_SAME, 0, 0 },
+	{ "mul_double", VM_JIT_IR_SAME, 0, 0 },
+	{ "div_double", VM_JIT_IR_SAME, 0, 0 },
+	{ "mod_double", VM_JIT_IR_SAME, 0, 0 },
+	{ "neg_double", VM_JIT_IR_SAME, 0, 0 },
+	{ "and_int32", VM_JIT_IR_SAME, 0, 0 },
+	{ "or_int32", VM_JIT_IR_SAME, 0, 0 },
+	{ "xor_int32", VM_JIT_IR_SAME, 0, 0 },
+	{ "shl_int32", VM_JIT_IR_SAME, 0, 0 },
+	{ "sar_int32", VM_JIT_IR_SAME, 0, 0 },
+	{ "shr_int32", IR_LEAVING, 0, 0 },
+	{ "not_int32", VM_JIT_IR_SAME, 0, 0 },
+	{ "lt_int32", VM_JIT_IR_SAME, 0, 0 },
+	{ "le_int32", VM_JIT_IR_SAME, 0, 0 },
+	{ "eq_int32", VM_JIT_IR_SAME, 0, 0 },
+	{ "lt_double", VM_JIT_IR_SAME, 0, 0 },
+	{ "le_double", VM_JIT_IR_SAME, 0, 0 },
+	{ "eq_double", VM_JIT_IR_SAME, 0, 0 },
+	{ "not_bool", VM_JIT_IR_SAME, 0, 0 },
+	{ "truth_int32", VM_JIT_IR_SAME, 0, 0 },
+	{ "truth_double", VM_JIT_IR_SAME, 0, 0 },
+	{ "box_int32", VM_JIT_IR_SAME, 0, 0 },
+	{ "box_bool", VM_JIT_IR_SAME, 0, 0 },
+	{ "box_double", VM_JIT_IR_SAME, 0, 0 }
 };
 
 /*
@@ -344,7 +384,7 @@ vm_jit_ir_op_name(
 	return ir_nodes[op].name;
 }
 
-/* Tells whether a node's marks and memory are its instruction's opcode's: the instructions' nodes but the jump and the exit. */
+/* Tells whether a node's marks and memory are its instruction's opcode's: the instructions' nodes but the jump. */
 static int
 ir_from_opcode(
 	uint32_t op)
@@ -353,10 +393,10 @@ ir_from_opcode(
 	if (op < VM_JIT_IR_GENERIC)
 		return 0;
 
-	/* The ends of a block that are no instruction of their own. */
+	/* The jump added at the end of a block is no instruction of its own; the exit and the typed operations come after the instructions' nodes. */
 	if (op == VM_JIT_IR_JUMP)
 		return 0;
-	if (op == VM_JIT_IR_EXITS)
+	if (op > VM_JIT_IR_LEAVE)
 		return 0;
 
 	/* An instruction's node. */

@@ -232,6 +232,9 @@ adopt_tree(
 
 				/* Its URLs are resolved again against the base URL of the new Document (the adopting steps). */
 				((struct dom_element *)walk)->url_epoch = target->url_epoch;
+
+				/* The picture an <img> took in the old Document is asked of the policies of the new one. */
+				((struct dom_element *)walk)->image_ungoverned = 0;
 			}
 
 			/* Publish the owner only after all subscriptions follow the destination. */
