@@ -209,6 +209,7 @@ page_document_choose(
 	size_t index;
 	unsigned char character;
 	int shown;
+	int pdf;
 	int error;
 
 	/* What is not a response is an HTML document. */
@@ -243,6 +244,13 @@ page_document_choose(
 	/* The whole type decides whether it is shown, however long it is. */
 	shown = resource_shows(computed, computed_length);
 	choice->shown = shown;
+
+	/* A PDF is not shown as a document: the viewer shows it, where there is one. */
+	pdf = resource_equal(computed, computed_length, "application/pdf");
+	if (!pdf)
+		pdf = resource_equal(computed, computed_length, "text/pdf");
+	if (pdf)
+		choice->pdf = page_pdf_available();
 
 	/* The type decided selects the parser; what is not markup, or is not shown, is text. */
 	error = page_document_content(computed, computed_length, &choice->content);

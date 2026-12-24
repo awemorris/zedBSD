@@ -154,6 +154,15 @@ kwl_admin_ask_showing(
 	return 0;
 }
 
+/* Nor does the security key's. */
+int
+kwl_key_ask_showing(
+	void)
+{
+	/* Not shown. */
+	return 0;
+}
+
 /* No game fills the output. */
 int
 kwl_scanout_cursor_hidden(

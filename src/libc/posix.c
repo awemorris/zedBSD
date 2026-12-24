@@ -10719,7 +10719,16 @@ floor_div(
 	return quotient;
 }
 
-/* Supports the civil from days operation. */
+/*
+ * Supports the civil from days operation.
+ *
+ * Procedure referenced: Howard Hinnant, "chrono-Compatible Low-Level
+ * Date Algorithms" (2021-09-01), civil_from_days,
+ * https://howardhinnant.github.io/date_algorithms.html, donated to the
+ * public domain by its author.
+ * Unlike the source, it also gives the day of the year (0 for January 1),
+ * as the difference of two day counts.
+ */
 static void
 civil_from_days(
 	int64_t days,
@@ -10749,7 +10758,14 @@ civil_from_days(
 			       days_from_civil(civil_year, 1, 1));
 }
 
-/* Gregorian calendar conversion, with day zero equal to 1970-01-01. */
+/*
+ * Gregorian calendar conversion, with day zero equal to 1970-01-01.
+ *
+ * Procedure referenced: Howard Hinnant, "chrono-Compatible Low-Level
+ * Date Algorithms" (2021-09-01), days_from_civil,
+ * https://howardhinnant.github.io/date_algorithms.html, donated to the
+ * public domain by its author.
+ */
 static int64_t
 days_from_civil(
 	int64_t year,

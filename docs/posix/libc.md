@@ -453,7 +453,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `iswalpha_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1460`) |
 | `iswblank` | wctype.h | Base | supported | P | declared, defined in libc; in the POSIX locale (`MB_CUR_MAX` 1) the values 0x80 to 0xff belong to no class; in a UTF-8 locale without class tables, the characters of `iswspace` that do not end a line; checked in a host test (tests/libc-wide-space-host-test.sh) |
 | `iswblank_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1469`) |
-| `iswcntrl` | wctype.h | Base | supported | P | declared, defined in libc; in the POSIX locale (`MB_CUR_MAX` 1) the values 0x80 to 0xff belong to no class; checked in a host test |
+| `iswcntrl` | wctype.h | Base | supported | P | declared, defined in libc; the line and paragraph separators U+2028 and U+2029 are controls in a UTF-8 locale; in the POSIX locale (`MB_CUR_MAX` 1) the values 0x80 to 0xff belong to no class; checked in a host test |
 | `iswcntrl_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1478`) |
 | `iswctype` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:502`) |
 | `iswctype_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1559`) |
@@ -867,7 +867,7 @@ Depth is `P` (presence) unless a row says `R`: a row marked `R` was read against
 | `wctrans_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:2162`) |
 | `wctype` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:486`) |
 | `wctype_l` | wctype.h | Base | supported | P | declared, defined in libc (`src/libc/locale.c:1586`) |
-| `wcwidth` | wchar.h | XSI | supported | R | src/libc/wide.c: ranges for combining marks, wide East Asian and emoji blocks; the environment variable `ZEDBSD_AMBIGUOUS_WIDE` widens ambiguous characters; in the POSIX locale (`MB_CUR_MAX` 1) a value of 0x80 to 0xff is not printable (-1) |
+| `wcwidth` | wchar.h | XSI | supported | R | src/libc/wide.c with the tables of src/libc/columns.h (Unicode 17.0.0): 0 for nonspacing and enclosing marks, default ignorable code points and Hangul vowel and trailing jamo (not U+00AD or U+115F), 2 for East Asian Wide and Fullwidth, -1 for controls, surrogates and U+2028 and U+2029; the environment variable `ZEDBSD_AMBIGUOUS_WIDE` widens ambiguous characters; in the POSIX locale (`MB_CUR_MAX` 1) a value of 0x80 to 0xff is not printable (-1) |
 | `wmemchr` | wchar.h | Base | supported | P | declared, defined in libc |
 | `wmemcmp` | wchar.h | Base | supported | P | declared, defined in libc (`src/libc/wide.c:114`) |
 | `wmemcpy` | wchar.h | Base | supported | P | declared, defined in libc |
