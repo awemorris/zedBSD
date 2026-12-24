@@ -2221,10 +2221,14 @@ pthread_cond_signal(
 	pthread_cond_t *c)
 {
 	uint32_t old;
+	int pshared;
 
 	/* Handles the c availability. */
 	if (c == NULL)
 		return EINVAL;
+
+	/* Reads what the wake needs before the store that lets a waiter go. */
+	pshared = (int)c->pshared;
 
 	/* Advances the count, keeping the waiters mark for the rest. */
 	old = __atomic_load_n(&c->sequence, __ATOMIC_RELAXED);
@@ -2235,7 +2239,7 @@ pthread_cond_signal(
 
 	/* Wakes one sleeper only when one may wait. */
 	if ((old & COND_WAITERS) != 0)
-		usync_wake_word_flags(&c->sequence, 1, c->pshared);
+		usync_wake_word_flags(&c->sequence, 1, pshared);
 
 	/* Reports successful completion. */
 	return 0;
@@ -2249,10 +2253,14 @@ pthread_cond_broadcast(
 	pthread_cond_t *c)
 {
 	uint32_t old;
+	int pshared;
 
 	/* Handles the c availability. */
 	if (c == NULL)
 		return EINVAL;
+
+	/* Reads what the wake needs before the store that lets a waiter go. */
+	pshared = (int)c->pshared;
 
 	/* Advances the count and clears the waiters mark: all will wake. */
 	old = __atomic_load_n(&c->sequence, __ATOMIC_RELAXED);
@@ -2262,7 +2270,7 @@ pthread_cond_broadcast(
 
 	/* Wakes every sleeper only when one may wait. */
 	if ((old & COND_WAITERS) != 0)
-		usync_wake_word_flags(&c->sequence, UINT32_MAX, c->pshared);
+		usync_wake_word_flags(&c->sequence, UINT32_MAX, pshared);
 
 	/* Reports successful completion. */
 	return 0;

@@ -152,6 +152,9 @@ static uintptr_t wake_flags;
 /* How many waits the kernel has been asked for. */
 static int waits;
 
+/* What the kernel answers to each of them; the memory is gone unless a case says else. */
+static int wait_answers[3] = { -EFAULT, -EFAULT, -EFAULT };
+
 /* Records a failed check of the running case. */
 static void
 check(
@@ -203,10 +206,9 @@ test_syscall(
 
 	/* A wait reads the word, which is gone; it must not be tried for ever. */
 	if (operation == KERN_USYNC_WAIT) {
-		waits++;
-		if (waits > 3)
+		if (waits >= 3)
 			_exit(1);
-		return -EFAULT;
+		return wait_answers[waits++];
 	}
 
 	/* A shared word is found through its mapping, a private one is only a number. */
@@ -446,7 +448,8 @@ case_sem_shared(
 /* Waits for a condition that is broadcast and destroyed as the mutex is freed. */
 static void
 cond_case(
-	const struct timespec *absolute)
+	const struct timespec *absolute,
+	int expected_waits)
 {
 	struct zed_mutex mutex;
 	struct zed_cond *cond;
@@ -461,7 +464,7 @@ cond_case(
 	release_word = &mutex.locked;
 	error = cond_wait(cond, &mutex, absolute, CLOCK_MONOTONIC);
 	check(error == 0, "a wait that was woken");
-	check(waits <= 1, "the wait is not tried again");
+	check(waits == expected_waits, "the kernel is asked as often as it must be");
 	check(mutex.locked == 1U, "the mutex is held again");
 }
 
@@ -470,7 +473,26 @@ static void
 case_cond(
 	void)
 {
-	cond_case(NULL);
+	cond_case(NULL, 1);
+}
+
+/* A wake between the release of the mutex and the wait: the word has moved. */
+static void
+case_cond_moved(
+	void)
+{
+	wait_answers[0] = -EAGAIN;
+	cond_case(NULL, 1);
+}
+
+/* A signal handler that runs during the wait, and then the wake. */
+static void
+case_cond_interrupted(
+	void)
+{
+	wait_answers[0] = -EINTR;
+	wait_answers[1] = -EAGAIN;
+	cond_case(NULL, 2);
 }
 
 /* A wait with one. */
@@ -482,7 +504,7 @@ case_cond_timed(
 
 	absolute.tv_sec = 1000;
 	absolute.tv_nsec = 0;
-	cond_case(&absolute);
+	cond_case(&absolute, 1);
 }
 
 /* Ends a case that has touched the object after its release. */
@@ -557,6 +579,8 @@ main(
 		{ "a semaphore nobody sleeps on", case_sem_free },
 		{ "a shared semaphore", case_sem_shared },
 		{ "a condition", case_cond },
+		{ "a condition woken before the wait", case_cond_moved },
+		{ "a condition and a signal handler", case_cond_interrupted },
 		{ "a condition with a time limit", case_cond_timed },
 	};
 	size_t i;
