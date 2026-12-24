@@ -1032,8 +1032,14 @@ drv_nvme_completion_error(const struct drv_nvme_completion *completion)
 	if (type == DRV_NVME_STATUS_COMMAND_SPECIFIC) {
 		if (code <= 0x02U)
 			return EINVAL;
+
+		/*
+		 * Attempted Write to Read Only Range: one range refused this
+		 * write.  It says nothing of the rest of the disk, so it is not
+		 * EROFS, which is what a write protected namespace answers.
+		 */
 		if (code == 0x82U)
-			return EROFS;
+			return EIO;
 		if (code == 0x83U)
 			return EOVERFLOW;
 	}

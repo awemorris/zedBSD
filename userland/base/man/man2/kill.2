@@ -58,6 +58,13 @@ signal at least one of them; failures for individual targets are ignored.
 The signal is delivered with the code
 .BR SI_USER ,
 and carries the process ID and real user ID of the sender.
+.PP
+A signal sent to init (process ID 1) is dropped if init does not handle it
+and its default action would end or stop the process.
+.BR SIGKILL " and " SIGSTOP
+are always dropped there.
+The call still returns 0, as it does for a signal that the target ignores.
+A signal that init blocks stays pending until init takes it or unblocks it.
 .SH RETURN VALUE
 On success, 0 is returned.
 On failure, \-1 is returned and

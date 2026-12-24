@@ -807,6 +807,7 @@ loop_submit(
 	uint64_t offset64, bytes64;
 	struct io_context context;
 	ssize_t done;
+	ssize_t rest;
 	int error = 0;
 
 	/* Handles the loop availability. */
@@ -867,11 +868,33 @@ loop_submit(
 					   FILE_IO_LOOP_BACKING | FILE_IO_DRAIN,
 					   NULL, &context);
 
+	/*
+	 * Writes what a short write left once more, so that the error that
+	 * stopped it (a full volume, a spent quota) is the one told.
+	 */
+	if (bio->b_op == BIO_WRITE &&
+	    done > 0 &&
+	    (uint64_t)done < bytes64) {
+		rest = file_pwrite_context(loop->backing,
+					   (const char *)bio->b_data + done,
+					   (size_t)bytes64 - (size_t)done,
+					   (off_t)offset64 + (off_t)done,
+					   FILE_IO_LOOP_BACKING | FILE_IO_DRAIN,
+					   NULL, &context);
+		if (rest < 0)
+			error = (int)-rest;
+		else
+			done += rest;
+	}
+
 	/* Handles the done condition. */
-	if (done < 0)
+	if (done < 0) {
 		error = (int)-done;
-	else if ((uint64_t)done != bytes64)
-		error = bio->b_op == BIO_WRITE ? ENOSPC : EIO;
+	} else if (error == 0 && (uint64_t)done != bytes64) {
+		/* Nothing was moved, or the transfer stayed short. */
+		error = EIO;
+	}
+
 	if (error != 0) {
 		kern_logf(
 			"loop%u: %s block=%u count=%u flags=%x error=%d\n",

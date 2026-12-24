@@ -45,6 +45,11 @@ refers to an object with no file content, such as a pipe or a socket.
 .TP
 .B EOPNOTSUPP
 The file does not support synchronization.
+.TP
+.B EROFS
+The file system of the file stopped taking writes, and the file cannot be made
+durable; see
+.BR ufs (4).
 .PP
 The file system can return other errors, such as
 .B EIO

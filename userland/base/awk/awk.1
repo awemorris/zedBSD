@@ -11,6 +11,9 @@ Run an awk program. The program is parsed, the special variables, \fBARGV\fR and
 The language is that of POSIX awk. Some functions of gawk that scripts written for it use are also provided: \fBgensub\fR, the time functions \fBsystime\fR, \fBstrftime\fR and \fBmktime\fR, the bit functions \fBand\fR, \fBor\fR, \fBxor\fR, \fBlshift\fR, \fBrshift\fR and \fBcompl\fR, \fBasort\fR and \fBasorti\fR, and the array that is the third argument of \fBmatch\fR. Output may be redirected with \fB>\fR, \fB>>\fR and \fB|\fR, and input read with \fBgetline\fR; a file or command stays open, as the same stream, until \fBclose\fR names it. All output is flushed before a command starts.
 .PP
 A \fB/\fR is read as division unless the parser expects an operand, then as the start of a regular expression. A regular expression written \fB/ERE/\fR is compiled once with the program; one that comes from a string is compiled when it is used.
+As in gawk, \fB\ey\fR outside a bracket expression matches at the edge of a word.
+.PP
+An \fBRS\fR longer than one character is a regular expression, as in gawk, and a \fB^\fR in it matches only at the start of a file or stream.
 .SH OPTIONS
 .TP
 \fB\-F\fR \fIsepstring\fR, \fB\-\-field\-separator=\fR\fIsepstring\fR
