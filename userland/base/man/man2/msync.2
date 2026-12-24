@@ -35,6 +35,21 @@ are written back; private and anonymous regions are left alone.
 .B MS_INVALIDATE
 advances the generation of the address space, so that later page faults
 look the pages up again.
+.PP
+With
+.BR MS_SYNC ,
+.B msync
+returns 0 only after the stores made through the mappings of the file in
+the range are on the device, including those the system had already
+written back by itself.
+This does not cover stores made through a mapping that was removed before
+the file was mapped again, nor data written with
+.BR write (2);
+use
+.BR fsync (2)
+for those.
+A failure to make written data durable is returned by the call that finds
+it, and the data may then be lost even if a later call succeeds.
 .SH RETURN VALUE
 On success, 0 is returned.
 On failure, \-1 is returned and
@@ -56,6 +71,9 @@ or neither.
 .TP
 .B ENOMEM
 The range contains an address that is not mapped.
+.TP
+.B EROFS
+The file system stopped taking writes, so the data may not be durable.
 .PP
 Errors from writing the pages back, such as I/O errors, can also be
 returned.

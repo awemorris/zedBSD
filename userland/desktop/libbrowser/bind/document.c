@@ -481,6 +481,12 @@ bind_run_inline_script_at(
 
 	/* Mark parser preparation once, while treating external source as separate loading work. */
 	script->node.flags |= DOM_NODE_SCRIPT_STARTED;
+
+	/* The parser gives an SVG script only when it names a file, which is not this text path's work. */
+	if (script->ns == DOM_NS_SVG)
+		return 0;
+
+	/* Its type attribute may say it is not a classic script. */
 	runs = 1;
 	for (index = 0; index < script->attribute_count; index++) {
 		attribute = &script->attributes[index];
@@ -1995,6 +2001,7 @@ document_cookie_set(
 	struct vm_string *value;
 	struct wb_buffer url;
 	struct wb_buffer text;
+	size_t name_length;
 	int opaque;
 	int status;
 
@@ -2025,8 +2032,15 @@ document_cookie_set(
 	if (status == 0)
 		status = window->host.cookie_set(window->host.context, window, url.length != 0 ? wb_buffer_string(&url) : NULL, url.length,
 		    wb_buffer_string(&text), text.length);
-	if (getenv("BROWSER_NET_DUMP") != NULL)
-		fprintf(stderr, "cookie set: %.300s -> %d\n", text.data == NULL ? "" : wb_buffer_string(&text), status);
+
+	/* The dump has the cookie's name and its size, never its value. */
+	if (getenv("BROWSER_NET_DUMP") != NULL) {
+		name_length = text.data == NULL ? 0 : strcspn(wb_buffer_string(&text), "=;");
+		if (name_length > 64U)
+			name_length = 64U;
+		fprintf(stderr, "cookie set: %.*s (%zu bytes) -> %d\n", (int)name_length, text.data == NULL ? "" : wb_buffer_string(&text), text.length,
+		    status);
+	}
 	wb_buffer_release(&text);
 	wb_buffer_release(&url);
 	if (status != 0)

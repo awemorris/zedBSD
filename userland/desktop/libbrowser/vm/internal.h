@@ -278,6 +278,16 @@ enum {
 #define VM_KEPT_CODE_MAX	16U
 
 /*
+ * One pin of a running C function: count values from address on, or, with
+ * the count (size_t)-1, the struct vm_pin_vector at address, which says
+ * where an array that may grow is.
+ */
+struct vm_pin_entry {
+	void *address;
+	size_t count;
+};
+
+/*
  * What adding a table of lazy accessors to an object of one shape made
  * (vm_object_add_lazy_accessors): the shape it was added to, the shape with
  * the table's keys, the number of the table's indices and the attributes of
@@ -605,6 +615,31 @@ struct vm_heap {
 
 	/* The just-in-time compilers' part: their configuration and mode, the units' states, the code memory and the counts. */
 	struct vm_jit_heap jit;
+
+	/*
+	 * What else the test of moving does (heap_parse_move): the collections
+	 * the places of the dead cells are kept poisoned for (0: the dead cells
+	 * are not poisoned), and the kinds of cells the words of the C stack do
+	 * not keep (HEAP_BLIND_*, 0: the stack keeps all, as it always does in a
+	 * program not built with VM_GC_TEST_STACK).
+	 */
+	size_t move_dead;
+	unsigned move_blind;
+
+	/*
+	 * What C code told the collector of (vm/gc.h, vm/heap-pin.c): the pins
+	 * of the running functions, a stack of pin_count entries with room for
+	 * pin_committed, and the highest it was at a collection; how many
+	 * stretches that must not collect the running code is in; the slots
+	 * that live long; and the functions that visit a structure's slots.
+	 */
+	struct vm_pin_entry *pins;
+	size_t pin_count;
+	size_t pin_committed;
+	size_t pin_peak;
+	unsigned no_gc;
+	struct wb_vector pin_globals;
+	struct wb_vector pin_roots;
 };
 
 /* The property key of a common name (VM_COMMON_KEY_*): no table probe and no allocation. */
@@ -902,6 +937,11 @@ int vm_jobs_add_rejection(struct vm_realm *realm, vm_value promise);
 /* The atom table (atom.c). */
 size_t vm_atom_table_trace(struct vm_heap *heap, size_t from, size_t count);
 void vm_atom_table_release(struct vm_heap *heap);
+
+/* The slots C code keeps its values in (heap-pin.c): their tables, and the visit of each slot at a collection. */
+int heap_pins_create(struct vm_heap *heap);
+void heap_pins_destroy(struct vm_heap *heap);
+void heap_pins_visit(struct vm_heap *heap);
 
 /* The references the cells held at the last collection, for the check of the barrier (heap-check.c). */
 struct vm_heap_edges *vm_heap_edges_create(void);

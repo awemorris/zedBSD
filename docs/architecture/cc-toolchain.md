@@ -198,11 +198,23 @@ requires, and every object marks its stack as not executable.
 **What the linker reads.** `ld` takes relocatable objects, archives and
 shared objects. The linker indexes an archive by the symbols its members
 define: a member is taken when it defines a symbol that is still undefined
-and is referenced strongly (a weak undefined reference takes no member; a
+and is referenced strongly, by an object or by a shared object that does not
+define it (a weak undefined reference takes no member, and neither does a
+reference of a shared object that asks for a version of the name, since the
+members of an archive define names without one; a
 name of hidden, internal or protected visibility is undefined although a
 shared object defines it, for the loader could not find it there), and
 one archive is searched until it gives nothing more before the next one is,
-and the scan repeats until nothing more is taken. The archives named before a
+and the scan repeats until nothing more is taken. An executable exports a
+name a shared object asked for, unless its definition is not visible outside
+the executable, so that the object finds it at run time, and it is no error
+when no archive defines such a name. The names given with `-u`
+(`--undefined`), and the entry symbol, count as strongly referenced by the
+command line from the first search on, so an archive member that defines one
+is taken; a shared object and a relocatable output look for the default entry
+symbol only when `-e` (`--entry`) names one, and it is no error when nothing
+defines a `-u` name that no input refers to (a weak reference to one counts
+as strong). The archives named before a
 shared object are searched in this way before the shared object's symbols are
 read, and all the archives once more when every input has been read. So of an
 archive and a shared object that both define a name, the one named first gives
@@ -271,8 +283,9 @@ nodes also gives each exported name the version of its node:
   mangled name that the script does not write out, the link fails rather than
   export the wrong set.
 
-The linker does not read the versions of the shared objects it links
-against: the references of its outputs carry no version, and there is no
+Of the versions of the shared objects it links against, the linker only looks
+at whether a reference asks for one (`.gnu.version`), for the archive members
+above: the references of its outputs carry no version, and there is no
 `.gnu.version_r` (`DT_VERNEED`). The run-time loader binds a reference
 without a version to the default version of a name, so an output of this
 linker works with a library that has versions, whichever linker made it. In
@@ -281,20 +294,28 @@ version it was linked against, and a library refers with a version to the names
 it defines itself with one. The run-time loader binds such a reference as
 follows:
 
-- It looks through the objects in the order of every search for a symbol: the
-  program, the preloaded objects, the libraries the program names, and then the
-  ones that the preloaded objects and those libraries name in turn (breadth
-  first). An object that `dlopen()` brings in and its dependencies are ordered
-  among themselves in the same way. Within one object a definition of the
-  version comes first; a definition of another version never serves.
+- It looks through the global scope, an ordered list: the program, the objects
+  loaded with it (the preloaded objects, the libraries the program names, and
+  then the ones that the preloaded objects and those libraries name in turn,
+  breadth first), and then each object opened with `RTLD_GLOBAL` together with
+  the objects it needs, breadth first, in the order they joined. For an object
+  that `dlopen()` brought in, it then looks through the group of that call: the
+  object opened and the objects it needs, breadth first. The loader itself is
+  searched last. Within one object a definition of the version comes first; a
+  definition of another version never serves.
 - A definition without a version serves every reference. The program or an
   `LD_PRELOAD` object therefore replaces a function of a library that has
   versions (`operator new`, for example) without naming the version. A library
   that has lost all its versions still serves the programs linked against them,
   but one that has only other versions does not.
-- Only the objects loaded with the program serve a reference that way. A
-  definition without a version in an object that `dlopen()` brought in is passed
-  over, so a plug-in does not take the names of a library loaded after it.
+- The names of an object opened without `RTLD_GLOBAL` are not in the global
+  scope, so a plug-in does not take the names of a library loaded after it,
+  whether its definitions have versions or not.
+- `dlsym()` with `RTLD_DEFAULT` looks through the global scope and then the
+  group of the `dlopen()` that brought in the object holding the calling code,
+  so such a plug-in finds its own names. The C library hands the loader the
+  return address for this. When the object the group was opened by is
+  unloaded, each member still mapped keeps a group of itself and what it needs.
 
 The layout is chosen to satisfy the kernel's loader and the run-time loader.
 The file starts with the ELF header, the program headers and the read-only

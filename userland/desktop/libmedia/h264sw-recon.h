@@ -63,6 +63,9 @@ struct media_threads;
 /*
  * Reconstructs the current macroblock (ctx->mb_addr, ctx->n, ctx->syntax).
  *
+ * The work is built in ctx->own_job (ctx->job is NULL afterwards), also for
+ * a picture with a ring, since the samples are written here and now.
+ *
  * The macroblock is at luma location ( 16 * n.x, 16 * n.y ) of
  * ctx->picture->frame.  By kind:
  *
@@ -157,11 +160,26 @@ void h264sw_recon_samples(const struct h264sw_picture_ctx *picture, const struct
 void h264sw_recon_reset(struct h264sw_picture_ctx *picture);
 
 /*
+ * Chooses where the current macroblock's work is built: ctx->job.
+ *
+ * With a ring in ctx->picture (jobs not NULL), that is the next free place
+ * of the ring: a full ring first makes room, by reconstructing the waiting
+ * work, or with threads by the caller working beside them.  Without a ring
+ * it is ctx->own_job.  The place is not taken: until h264sw_recon_queue
+ * puts a macroblock in the ring, a further call gives the same place, so a
+ * macroblock with an error leaves no gap.  Returns 0, or EINVAL (ctx or
+ * ctx->picture NULL, or a ring without job_capacity or rows_done).
+ */
+int h264sw_recon_place(struct h264sw_slice_ctx *ctx);
+
+/*
  * Puts the current macroblock through the stages of its picture.
  *
- * The macroblock is prepared (h264sw_recon_prepare) into the next
- * entry of the ring of ctx->picture; on an error nothing is added and
- * the error is returned as h264sw_recon_mb returns it.  Then the waiting
+ * The macroblock is prepared (h264sw_recon_prepare) into the place
+ * ctx->job (h264sw_recon_place, called here when the slice has none), the
+ * next entry of the ring of ctx->picture, and ctx->job is NULL afterwards;
+ * on an error nothing is added and the error is returned as
+ * h264sw_recon_mb returns it.  Then the waiting
  * work is reconstructed, each row whose macroblocks are all in place
  * counted, and the rows that can be deblocked are (when the picture's
  * filter is 1), in order.  The last row is left for

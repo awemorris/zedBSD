@@ -36,7 +36,6 @@ static int serialize_escaped(const struct vm_string *string, int attribute, stru
 static int serialize_units(const uint16_t *units, size_t length, int attribute, struct wb_units *out);
 static int serialize_ascii(const char *ascii, struct wb_units *out);
 static int serialize_string(const struct vm_string *string, struct wb_units *out);
-static int serialize_is_void(const struct dom_element *element);
 static int serialize_is_raw_text(const struct dom_node *parent, int scripting);
 
 /*
@@ -88,6 +87,46 @@ dom_serialize_node(
 		return error;
 
 	/* Succeeded: the node is written. */
+	return 0;
+}
+
+/*
+ * Tells whether an element is one of HTML's void elements, which have no end tag.
+ */
+int
+dom_element_is_void(
+	const struct dom_element *element)
+{
+	/* Only HTML elements are void. */
+	if (element->ns != DOM_NS_HTML)
+		return 0;
+
+	/* Chooses by the tag. */
+	switch (element->tag) {
+	case DOM_TAG_AREA:
+	case DOM_TAG_BASE:
+	case DOM_TAG_BASEFONT:
+	case DOM_TAG_BGSOUND:
+	case DOM_TAG_BR:
+	case DOM_TAG_COL:
+	case DOM_TAG_EMBED:
+	case DOM_TAG_FRAME:
+	case DOM_TAG_HR:
+	case DOM_TAG_IMG:
+	case DOM_TAG_INPUT:
+	case DOM_TAG_KEYGEN:
+	case DOM_TAG_LINK:
+	case DOM_TAG_META:
+	case DOM_TAG_PARAM:
+	case DOM_TAG_SOURCE:
+	case DOM_TAG_TRACK:
+	case DOM_TAG_WBR:
+		return 1;
+	default:
+		break;
+	}
+
+	/* Any other element has an end tag. */
 	return 0;
 }
 
@@ -277,7 +316,7 @@ serialize_element(
 		return error;
 
 	/* A void element ends there. */
-	is_void = serialize_is_void(element);
+	is_void = dom_element_is_void(element);
 	if (is_void)
 		return 0;
 
@@ -563,44 +602,6 @@ serialize_string(
 		return error;
 
 	/* Succeeded: the string is appended. */
-	return 0;
-}
-
-/* Tells whether an element is one of HTML's void elements, which have no end tag. */
-static int
-serialize_is_void(
-	const struct dom_element *element)
-{
-	/* Only HTML elements are void. */
-	if (element->ns != DOM_NS_HTML)
-		return 0;
-
-	/* Chooses by the tag. */
-	switch (element->tag) {
-	case DOM_TAG_AREA:
-	case DOM_TAG_BASE:
-	case DOM_TAG_BASEFONT:
-	case DOM_TAG_BGSOUND:
-	case DOM_TAG_BR:
-	case DOM_TAG_COL:
-	case DOM_TAG_EMBED:
-	case DOM_TAG_FRAME:
-	case DOM_TAG_HR:
-	case DOM_TAG_IMG:
-	case DOM_TAG_INPUT:
-	case DOM_TAG_KEYGEN:
-	case DOM_TAG_LINK:
-	case DOM_TAG_META:
-	case DOM_TAG_PARAM:
-	case DOM_TAG_SOURCE:
-	case DOM_TAG_TRACK:
-	case DOM_TAG_WBR:
-		return 1;
-	default:
-		break;
-	}
-
-	/* Any other element has an end tag. */
 	return 0;
 }
 

@@ -16,6 +16,7 @@
 #include "base/os-file.h"
 #include "base/os-system.h"
 #include "base/stats.h"
+#include "base/watch.h"
 #include "bind/internal.h"
 #include "bind/webauthn-core.h"
 #include "canvas/canvas.h"
@@ -126,6 +127,30 @@ struct page_tree_args {
 	uint64_t epoch_moved;
 };
 
+/*
+ * The verification of a frame's layout (page_child_verify): the tree compared, and the engine made apart to lay the
+ * frame's document out again with, at the same size and scroll.
+ */
+struct page_child_verify_args {
+	struct page *page;
+	struct layout_tree *tree;
+	struct css_engine *engine;
+	struct dom_document *document;
+	int width;
+	int height;
+	layout_unit scroll_x;
+	layout_unit scroll_y;
+};
+
+/* What a tree asks while it is painted, set aside while a verification paints it without its frames. */
+struct page_tree_lookups {
+	layout_image_variant image_variant;
+	layout_frame_paint frame_paint;
+	layout_frame_remote frame_remote;
+	layout_clip_lookup clip_lookup;
+	layout_overlay_lookup overlay_lookup;
+};
+
 struct page_paint_args {
 	struct paint_list *list;
 	const struct layout_tree *tree;
@@ -134,13 +159,6 @@ struct page_paint_args {
 struct page_sticky_args {
 	struct page *page;
 	layout_unit scroll_y;
-};
-
-/* A pass over the changed nodes: the node whose subtree it retired last, and whether its following siblings (with theirs) went too. */
-struct page_style_pass {
-	struct page *page;
-	const struct dom_node *covered;
-	int siblings;
 };
 
 static void page_choose_young(struct vm_heap *heap);
@@ -176,8 +194,6 @@ static int page_family_drawn(const void *family);
 static unsigned page_change_scope(void *context, struct dom_element *element, int kind, const struct vm_string *attribute, struct dom_node *child, const struct vm_string *old_value);
 static void page_change_removed(void *context, struct dom_node *node);
 static int page_control_validity(void *context, struct dom_element *element);
-static int page_style_visit(void *context, struct dom_node *node, unsigned bits);
-static int page_style_covered(const struct page_style_pass *pass, const struct dom_node *node);
 static int page_styles_reusable(const struct page *page);
 static void page_styles_settle(struct page *page);
 static int page_engine_fresh(struct page *page, struct css_engine **made);
@@ -217,6 +233,15 @@ static int page_img_length(const struct css_length *length);
 static int page_img_bounded(const struct css_style *style);
 static void page_style_restyling(void *context, struct dom_element *element, const struct css_style *before, const struct css_style *after, int ticked);
 static int page_tree_work(void *argument);
+static void page_lend_told(struct page *page, vm_lend_work work, int64_t from_us, int64_t boxes, int64_t styles, int64_t build_us);
+static int64_t page_styles_computed(void);
+static void page_frame_why_text(unsigned why, char *out, size_t size);
+static void page_watch_changes(struct dom_document *document);
+static int page_child_verify_work(void *argument);
+static int page_child_verify_paint(struct page *page, struct layout_tree *tree, struct layout_tree *whole);
+static void page_tree_lookups_plain(struct layout_tree *tree, struct page_tree_lookups *kept);
+static void page_tree_lookups_restore(struct layout_tree *tree, const struct page_tree_lookups *kept);
+static unsigned page_bits_count(unsigned bits);
 static int page_list_work(void *argument);
 static int page_paint_work(void *argument);
 static int page_sticky_work(void *argument);
@@ -228,7 +253,7 @@ static void page_turn_measure_ends(struct page *page, int64_t spent);
 static void page_transition_cache_release(struct page *page);
 static int page_load_xml(struct page *page, const unsigned char *bytes, size_t length, const struct page_document_choice *choice);
 static int page_svg_fallback(struct page *page, const uint16_t *units, size_t length, struct dom_document **parsed);
-static int page_xhtml_inline_scripts(struct page *page);
+static int page_xhtml_scripts(struct page *page);
 static int page_xhtml_eligible(const struct dom_node *node, const struct dom_document *document);
 static int page_load_document(struct page *page, const unsigned char *bytes, size_t length, const char *mime, size_t mime_length);
 static void page_file_choose(const char *mime, const unsigned char *bytes, size_t length, struct page_document_choice *choice);
@@ -425,6 +450,7 @@ page_create_in(
 	wb_vector_init(&created->visited_urls, sizeof(char *));
 	wb_vector_init(&created->containers, sizeof(struct css_container_size));
 	wb_vector_init(&created->base_marks, sizeof(struct page_base_mark));
+	wb_units_init(&created->editing.composed);
 
 	/* Keeps the cells the page's own fields refer to alive (none yet). */
 	error = vm_heap_add_tracer(created->heap, page_trace, created);
@@ -524,6 +550,7 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->focused);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_dropped);
 	page_trace_slot(heap, (struct vm_cell **)&page->focus_document);
+	page_trace_slot(heap, (struct vm_cell **)&page->editing.host);
 
 	/* What the input scrolls and presses. */
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_latch);
@@ -532,6 +559,7 @@ page_trace(
 	page_trace_slot(heap, (struct vm_cell **)&page->scroll_shown);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_pressed);
 	page_trace_slot(heap, (struct vm_cell **)&page->list_anchor);
+	page_trace_slot(heap, (struct vm_cell **)&page->list_end);
 	page_trace_slot(heap, (struct vm_cell **)&page->range_pressed);
 
 	/* The elements the mouse's :hover was given to. */
@@ -631,6 +659,7 @@ page_destroy(
 	page_images_release(page);
 	page_base_release(page);
 	wb_vector_release(&page->base_marks);
+	wb_units_release(&page->editing.composed);
 	page_icon_cancel(page);
 	page_transition_cache_release(page);
 	page_cache_report(page);
@@ -2431,13 +2460,23 @@ page_lend(
 	vm_lend_work work,
 	void *argument)
 {
+	int64_t started;
+	int64_t boxes;
+	int64_t styles;
+	int64_t build_us;
 	int borrower;
 	int error;
 
 	/* The work, on the style thread while this one waits (on this one, without a lender). */
+	started = wb_stats_now_us();
+	boxes = wb_stats_get(WB_STAT_LAYOUT_BOXES_MADE_COUNT);
+	styles = page_styles_computed();
+	build_us = wb_stats_get(WB_STAT_LAYOUT_BUILD_US);
 	page->lending++;
 	error = vm_heap_lend(page->heap, work, argument);
 	page->lending--;
+	if (wb_watch_on())
+		page_lend_told(page, work, started, boxes, styles, build_us);
 
 	/* The page's thread starts the fetches the works met once the outermost lend is back (a lend inside a lend, on the style thread or on this one without a lender, leaves them to the outer one). */
 	borrower = vm_thread_is_borrower();
@@ -2452,6 +2491,305 @@ page_lend(
 
 	/* Succeeded: the work ran. */
 	return 0;
+}
+
+/*
+ * Tells of a work the style thread ran (base/watch.h): a layout of the page
+ * (kind=page), of a frame's document (frame) or with the skipped content
+ * made (skipped), or another work of a millisecond or more; how many works
+ * it was inside of (in), and when a script runs (js=1) the native function
+ * it called and where it stands, without its script's query.  A frame's
+ * layout also tells why the one kept of its document was not read (why=),
+ * how many styles were computed and the time the boxes took to build.
+ */
+static void
+page_lend_told(
+	struct page *page,
+	vm_lend_work work,
+	int64_t from_us,
+	int64_t boxes,
+	int64_t styles,
+	int64_t build_us)
+{
+	const struct vm_script_source *source;
+	struct vm_function *function;
+	struct wb_buffer said[2];
+	const char *kind;
+	const char *path;
+	char why[64];
+	char frame[128];
+	int64_t took;
+	uint32_t line;
+	uint32_t column;
+
+	/* What the work was; a short one that is no layout has no line. */
+	took = wb_stats_now_us() - from_us;
+	kind = "other";
+	if (work == page_layout_work)
+		kind = "page";
+	else if (work == page_tree_work)
+		kind = "frame";
+	else if (work == page_unskip_work)
+		kind = "skipped";
+	else if (took < 1000)
+		return;
+
+	/* The page's function that runs, its script, and the native function innermost in its realm. */
+	wb_buffer_init(&said[0]);
+	wb_buffer_init(&said[1]);
+	function = vm_incumbent_frame_position(page->heap, &line, &column);
+	if (function != NULL) {
+		source = vm_script_source_of(function->source);
+		if (source != NULL && source->url != NULL)
+			(void)vm_string_to_utf8(source->url, &said[0]);
+		if (function->realm != NULL && function->realm->natives != NULL)
+			(void)vm_string_to_utf8(vm_function_debug_name(page->heap, function->realm->natives->function), &said[1]);
+	}
+
+	/* The line, with the host and the path of the script's address (nothing of one that has no host). */
+	path = strstr(wb_buffer_string(&said[0]), "://");
+	if (path == NULL)
+		path = "://";
+	boxes = wb_stats_get(WB_STAT_LAYOUT_BOXES_MADE_COUNT) - boxes;
+
+	/* What a frame's layout tells more (before native=, which takes the rest of the line). */
+	frame[0] = '\0';
+	if (work == page_tree_work) {
+		page_frame_why_text(page->frame_why, why, sizeof(why));
+		(void)snprintf(frame, sizeof(frame), " why=%s styles=%lld build=%lld", why, (long long)(page_styles_computed() - styles),
+		    (long long)(wb_stats_get(WB_STAT_LAYOUT_BUILD_US) - build_us));
+	}
+	wb_watch_line("work at=%lld took=%lld kind=%s in=%u boxes=%lld js=%d%s by=%.*s:%u:%u native=%s", (long long)from_us, (long long)took, kind,
+	    page->lending, (long long)boxes, function != NULL, frame, (int)strcspn(path + 3, "?#"), path + 3, (unsigned)line, (unsigned)column,
+	    wb_buffer_string(&said[1]));
+	wb_buffer_release(&said[0]);
+	wb_buffer_release(&said[1]);
+}
+
+/* Tells how many styles the process's engines have computed, shared ones and others (what a work computed is the difference). */
+static int64_t
+page_styles_computed(
+	void)
+{
+	return wb_stats_get(WB_STAT_STYLE_SHARE_HIT_COUNT) + wb_stats_get(WB_STAT_STYLE_SHARE_MISS_COUNT);
+}
+
+/* Writes the reasons of page->frame_why joined with '+' ("-" for none given). */
+static void
+page_frame_why_text(
+	unsigned why,
+	char *out,
+	size_t size)
+{
+	static const char *const names[] = { "none", "doc", "engine", "size", "scroll", "images", "fonts" };
+	size_t length;
+	size_t index;
+	int written;
+
+	/* Each reason set, in the order of the bits. */
+	(void)snprintf(out, size, "-");
+	length = 0;
+	for (index = 0; index < sizeof(names) / sizeof(names[0]); index++) {
+		if ((why & (1U << index)) == 0U)
+			continue;
+		written = snprintf(out + length, size - length, "%s%s", length == 0 ? "" : "+", names[index]);
+		if (written < 0 || (size_t)written >= size - length)
+			return;
+		length += (size_t)written;
+	}
+}
+
+/*
+ * Tells the line of BROWSER_WATCH of what changed in a frame's document since
+ * its last layout (dom_changes_watch_take): the changes of each kind, the ones
+ * that marked nothing, and the names of the attributes and style properties.
+ */
+static void
+page_watch_changes(
+	struct dom_document *document)
+{
+	struct dom_change_watch watch;
+	struct wb_buffer names;
+	uint32_t index;
+	int error;
+
+	/* What changed, from nothing again. */
+	dom_changes_watch_take(document, &watch);
+
+	/* The names, joined. */
+	wb_buffer_init(&names);
+	error = 0;
+	for (index = 0; index < watch.name_count && error == 0; index++) {
+		if (index != 0)
+			error = wb_buffer_append_byte(&names, ',');
+		if (error == 0)
+			error = wb_buffer_append_string(&names, watch.names[index]);
+	}
+	wb_watch_line("changed at=%lld children=%u text=%u attr=%u state=%u scroll=%u other=%u unseen=%u names=%s", (long long)wb_stats_now_us(),
+	    (unsigned)watch.children, (unsigned)watch.text, (unsigned)watch.attributes, (unsigned)watch.states, (unsigned)watch.scrolls,
+	    (unsigned)watch.others, (unsigned)watch.unmarked, watch.name_count == 0 || error != 0 ? "-" : wb_buffer_string(&names));
+	wb_buffer_release(&names);
+}
+
+/*
+ * Notes why the layout of a frame's document about to be made is made
+ * (page->frame_why, for the lines of BROWSER_WATCH): the differences of the
+ * kept layout of its document that is nearest to the one asked, geometry's
+ * or a painted frame's, or that none is kept.
+ */
+void
+page_frame_why(
+	struct page *page,
+	const struct dom_document *document,
+	uint64_t epoch,
+	int width,
+	int height,
+	layout_unit scroll_x,
+	layout_unit scroll_y)
+{
+	const struct page_child_tree *kept;
+	unsigned best;
+	unsigned bits;
+	size_t index;
+
+	/* Only while the lines are asked for. */
+	if (!wb_watch_on())
+		return;
+
+	/* The layouts geometry kept of the document. */
+	best = PAGE_FRAME_WHY_NONE;
+	for (index = 0; index < PAGE_CHILD_TREES; index++) {
+		kept = &page->child_trees[index];
+		if (!kept->on || kept->document != document)
+			continue;
+		bits = 0U;
+		if (kept->generation != document->generation)
+			bits |= PAGE_FRAME_WHY_DOC;
+		if (kept->epoch != epoch)
+			bits |= PAGE_FRAME_WHY_ENGINE;
+		if (kept->width != width || kept->height != height)
+			bits |= PAGE_FRAME_WHY_SIZE;
+		if (kept->scroll_x != scroll_x || kept->scroll_y != scroll_y)
+			bits |= PAGE_FRAME_WHY_SCROLL;
+		if (kept->images != page->images_generation || kept->images_whole != page->images_whole_generation)
+			bits |= PAGE_FRAME_WHY_IMAGES;
+		if (kept->fonts != page->fonts_generation)
+			bits |= PAGE_FRAME_WHY_FONTS;
+		best = page_frame_why_better(bits, best);
+	}
+
+	/* And the ones of the painted frames. */
+	best = page_frame_laid_differs(page, document, epoch, width, height, scroll_x, scroll_y, best);
+
+	/* A kept one that differs in nothing is one this layout is not given: it counts as none. */
+	if (best == 0U)
+		best = PAGE_FRAME_WHY_NONE;
+	page->frame_why = best;
+}
+
+/* Gives the one of two sets of differences with fewer of them ("none kept" loses to any). */
+unsigned
+page_frame_why_better(
+	unsigned bits,
+	unsigned best)
+{
+	unsigned count;
+	unsigned fewest;
+
+	/* Any kept layout is nearer than none. */
+	if (best == PAGE_FRAME_WHY_NONE)
+		return bits;
+
+	/* Otherwise the fewer differences. */
+	count = page_bits_count(bits);
+	fewest = page_bits_count(best);
+	if (count < fewest)
+		return bits;
+	return best;
+}
+
+/*
+ * Compares a frame's layout just made with one of the same document made
+ * whole apart, by an engine that kept nothing, at the same size and scroll
+ * (BROWSER_LAYOUT_CACHE=verify): their dumps, and the display lists made of
+ * them.  Also tells of styles the frame's engine keeps for elements no longer
+ * in the document.  Differences are told on standard error and counted; the
+ * tree stays the caller's and is not replaced.
+ */
+void
+page_child_verify(
+	struct page *page,
+	struct dom_document *document,
+	struct css_engine *engine,
+	struct layout_tree *tree,
+	int width,
+	int height,
+	layout_unit scroll_x,
+	layout_unit scroll_y)
+{
+	struct page_child_verify_args args;
+	struct bind_style_context *holder;
+	struct css_engine *fresh;
+	struct wb_vector sizes;
+	struct vm_cell *root;
+	uint64_t detached;
+	int error;
+
+	/* Only a document a window shows. */
+	if (document->view == NULL)
+		return;
+
+	/* The document stays alive while the cascade is made again and laid out. */
+	root = &document->node.cell;
+	error = vm_heap_add_root(page->heap, &root);
+	if (error != 0) {
+		fprintf(stderr, "frame-cache: not verified error=%d\n", error);
+		return;
+	}
+
+	/* The engine that kept nothing, told what the frame's own is (the zoom of its painting too). */
+	error = bind_window_child_styles_fresh(document->view, &fresh, &holder);
+	if (error != 0 || fresh == NULL) {
+		if (error != 0)
+			fprintf(stderr, "frame-cache: not verified error=%d\n", error);
+		vm_heap_remove_root(page->heap, &root);
+		return;
+	}
+	css_engine_set_base_zoom(fresh, css_engine_base_zoom(engine));
+
+	/* The query containers have the sizes of the tree compared with, so one that does not converge does not differ for it. */
+	wb_vector_init(&sizes, sizeof(struct css_container_size));
+	error = page_containers_note(&sizes, tree);
+	if (error == 0)
+		error = css_engine_set_container_sizes(fresh, sizes.items, sizes.count);
+	wb_vector_release(&sizes);
+
+	/* The whole layout and the comparison, on the style thread. */
+	if (error == 0) {
+		args.page = page;
+		args.tree = tree;
+		args.engine = fresh;
+		args.document = document;
+		args.width = width;
+		args.height = height;
+		args.scroll_x = scroll_x;
+		args.scroll_y = scroll_y;
+		error = page_lend(page, page_child_verify_work, &args);
+	}
+
+	/* The pictures go back to the engine that stays, and the other goes. */
+	page_images_engine_moved(page, fresh, engine);
+	bind_window_child_styles_discard(holder);
+	vm_heap_remove_root(page->heap, &root);
+	if (error != 0)
+		fprintf(stderr, "frame-cache: not verified error=%d\n", error);
+
+	/* A style kept for an element that left the document would be given to another at its address. */
+	detached = css_engine_detached_styles(engine);
+	if (detached != 0U) {
+		page->cache.frame_mismatches++;
+		fprintf(stderr, "frame-cache: detached styles=%llu\n", (unsigned long long)detached);
+	}
 }
 
 /*
@@ -2474,13 +2812,20 @@ page_lend_layout(
 	uint64_t *epoch)
 {
 	struct page_tree_args args;
+	int frame;
 	int error;
 
 	/* A frame's document has its own web fonts (the page is laid out again to open the new ones). */
-	if (document != page->document) {
+	frame = document != page->document;
+	if (frame) {
 		error = page_fonts_add_frame(page, document, engine);
 		if (error != 0)
 			return error;
+
+		/* The layout is counted, and what changed since the last one is told (BROWSER_WATCH). */
+		page->cache.frames++;
+		if (wb_watch_on())
+			page_watch_changes(document);
 	}
 
 	/* The tree's arguments, lent. */
@@ -2495,6 +2840,7 @@ page_lend_layout(
 	args.transition = transition;
 	args.epoch_moved = 0U;
 	error = page_lend(page, page_tree_work, &args);
+	page->frame_why = 0U;
 	if (error != 0)
 		return error;
 
@@ -2510,6 +2856,14 @@ page_lend_layout(
 
 	/* The frames it gives no box to paint are not laid out by painting. */
 	page_frames_fonts_unpainted(page, document, tree);
+
+	/*
+	 * A frame's layout is compared with a whole one made apart (not a view
+	 * transition's tree, nor a document of another heap; the comparison
+	 * makes its own layout without coming back here).
+	 */
+	if (frame && transition == NULL && document->heap == page->heap && page_cache_mode() == PAGE_CACHE_VERIFY)
+		page_child_verify(page, document, engine, tree, width, height, scroll_x, scroll_y);
 
 	/* Succeeded: the tree is laid out. */
 	return 0;
@@ -3386,6 +3740,167 @@ page_unskip_work(
 	layout_serial_leave();
 	args->page->css = live;
 	return error;
+}
+
+/*
+ * Lays a frame's document out whole with the engine made apart and compares it
+ * with the tree given (a work lent by page_child_verify): the dumps of the two
+ * trees, and, when they are the same, of the display lists made of them.
+ */
+static int
+page_child_verify_work(
+	void *argument)
+{
+	struct page_child_verify_args *args;
+	struct page_tree_args tree_args;
+	struct layout_tree whole;
+	struct wb_buffer our_dump;
+	struct wb_buffer their_dump;
+	int differs;
+	int error;
+
+	/* The whole layout of the document, as the frame's is made. */
+	args = argument;
+	memset(&whole, 0, sizeof(whole));
+	tree_args.page = args->page;
+	tree_args.tree = &whole;
+	tree_args.engine = args->engine;
+	tree_args.document = args->document;
+	tree_args.width = args->width;
+	tree_args.height = args->height;
+	tree_args.scroll_x = args->scroll_x;
+	tree_args.scroll_y = args->scroll_y;
+	tree_args.transition = NULL;
+	tree_args.epoch_moved = 0U;
+	error = page_tree_work(&tree_args);
+	if (error != 0) {
+		layout_release(&whole);
+		return error;
+	}
+
+	/* The two dumps. */
+	wb_buffer_init(&our_dump);
+	wb_buffer_init(&their_dump);
+	error = layout_dump(args->tree, &our_dump);
+	if (error == 0)
+		error = layout_dump(&whole, &their_dump);
+	differs = 0;
+	if (error == 0)
+		differs = page_verify_compare("frame-cache", "layout", "mismatch", &our_dump, "cached:", &their_dump, "whole: ", &args->page->cache.frame_mismatches);
+	wb_buffer_release(&our_dump);
+	wb_buffer_release(&their_dump);
+
+	/* The display lists, which show what the dumps do not (colors, transforms, stacking). */
+	if (error == 0 && !differs)
+		error = page_child_verify_paint(args->page, args->tree, &whole);
+	if (error == 0)
+		args->page->cache.frame_verified++;
+	layout_release(&whole);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the two were compared. */
+	return 0;
+}
+
+/*
+ * Compares the display lists of a frame's tree and of a whole one, painted
+ * without the frames inside them (which painting would lay out again); the
+ * trees' lookups are as they were afterwards.
+ */
+static int
+page_child_verify_paint(
+	struct page *page,
+	struct layout_tree *tree,
+	struct layout_tree *whole)
+{
+	struct page_tree_lookups our_lookups;
+	struct page_tree_lookups their_lookups;
+	struct paint_list our_list;
+	struct paint_list their_list;
+	struct wb_buffer our_dump;
+	struct wb_buffer their_dump;
+	int own;
+	int error;
+
+	/* Both trees painted alike: pictures as their own, no frames, and the clip shapes of the page's svg. */
+	page_tree_lookups_plain(tree, &our_lookups);
+	page_tree_lookups_plain(whole, &their_lookups);
+	own = page->images_svg_list;
+	page->images_svg_list = 0;
+
+	/* The two lists and their dumps. */
+	memset(&our_list, 0, sizeof(our_list));
+	memset(&their_list, 0, sizeof(their_list));
+	wb_buffer_init(&our_dump);
+	wb_buffer_init(&their_dump);
+	error = paint_build(&our_list, tree);
+	if (error == 0)
+		error = paint_build(&their_list, whole);
+	if (error == 0)
+		error = paint_dump(&our_list, &our_dump);
+	if (error == 0)
+		error = paint_dump(&their_list, &their_dump);
+	if (error == 0)
+		(void)page_verify_compare("frame-cache", "paint", "mismatch", &our_dump, "cached:", &their_dump, "whole: ", &page->cache.frame_mismatches);
+	wb_buffer_release(&our_dump);
+	wb_buffer_release(&their_dump);
+	paint_release(&our_list);
+	paint_release(&their_list);
+
+	/* The trees as they were. */
+	page->images_svg_list = own;
+	page_tree_lookups_restore(tree, &our_lookups);
+	page_tree_lookups_restore(whole, &their_lookups);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the lists were compared. */
+	return 0;
+}
+
+/* Sets aside what a tree asks while painted, leaving a painting of its own boxes alone. */
+static void
+page_tree_lookups_plain(
+	struct layout_tree *tree,
+	struct page_tree_lookups *kept)
+{
+	kept->image_variant = tree->image_variant;
+	kept->frame_paint = tree->frame_paint;
+	kept->frame_remote = tree->frame_remote;
+	kept->clip_lookup = tree->clip_lookup;
+	kept->overlay_lookup = tree->overlay_lookup;
+	tree->image_variant = NULL;
+	tree->frame_paint = NULL;
+	tree->frame_remote = NULL;
+	tree->clip_lookup = page_svg_clip_shape;
+	tree->overlay_lookup = NULL;
+}
+
+/* Gives a tree back what page_tree_lookups_plain set aside. */
+static void
+page_tree_lookups_restore(
+	struct layout_tree *tree,
+	const struct page_tree_lookups *kept)
+{
+	tree->image_variant = kept->image_variant;
+	tree->frame_paint = kept->frame_paint;
+	tree->frame_remote = kept->frame_remote;
+	tree->clip_lookup = kept->clip_lookup;
+	tree->overlay_lookup = kept->overlay_lookup;
+}
+
+/* Counts the bits set. */
+static unsigned
+page_bits_count(
+	unsigned bits)
+{
+	unsigned count;
+
+	/* One less bit each turn. */
+	for (count = 0; bits != 0U; count++)
+		bits &= bits - 1U;
+	return count;
 }
 
 /* Lays a document out into a tree (a work lent by page_lend_layout). */
@@ -5989,6 +6504,11 @@ page_paint_work(
 	if (error != 0)
 		return error;
 
+	/* The selection's highlight, or an editing host's caret. */
+	error = page_paint_editing(page, &page->paint, &page->layout, page->document);
+	if (error != 0)
+		return error;
+
 	/* The place of the scroller the person moved last, over everything. */
 	error = page_paint_scroll_shown(page, &page->paint, &page->layout, page->document);
 	if (error != 0)
@@ -6594,14 +7114,16 @@ page_cache_report(
 
 	/* The styles of the engine that is still there too. */
 	page_cache_fold(page);
-	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu restyles=%llu restyle_hits=%llu gated=%llu parallel_verified=%llu parallel_differ=%llu scenes=%llu scene_grown=%llu\n",
+	fprintf(stderr, "layout-cache: mode=%s engines=%llu styles=%llu style_hits=%llu invalidated=%llu layouts=%llu roots=%llu grafts=%llu graft_boxes=%llu intrinsic=%llu mismatches=%llu restyles=%llu restyle_hits=%llu gated=%llu parallel_verified=%llu parallel_differ=%llu scenes=%llu scene_grown=%llu frames=%llu frame_engines=%llu frame_verified=%llu frame_mismatches=%llu\n",
 	    names[page_cache_mode()], (unsigned long long)page->cache.engines, (unsigned long long)page->cache.styles,
 	    (unsigned long long)page->cache.style_hits, (unsigned long long)page->cache.invalidated, (unsigned long long)page->cache.layouts,
 	    (unsigned long long)page->cache.roots, (unsigned long long)page->cache.grafts, (unsigned long long)page->cache.graft_boxes,
 	    (unsigned long long)page->cache.intrinsic, (unsigned long long)page->cache.mismatches,
 	    (unsigned long long)page->cache.restyles, (unsigned long long)page->cache.restyle_hits, (unsigned long long)page->cache.gated,
 	    (unsigned long long)page->cache.parallel_verified, (unsigned long long)page->cache.parallel_differ,
-	    (unsigned long long)page->cache.scenes, (unsigned long long)page->cache.scene_grown);
+	    (unsigned long long)page->cache.scenes, (unsigned long long)page->cache.scene_grown, (unsigned long long)page->cache.frames,
+	    (unsigned long long)wb_stats_get(WB_STAT_STYLE_FRAME_ENGINES_COUNT), (unsigned long long)page->cache.frame_verified,
+	    (unsigned long long)page->cache.frame_mismatches);
 }
 
 /*
@@ -6651,9 +7173,7 @@ int
 page_update_styles(
 	struct page *page)
 {
-	struct page_style_pass pass;
 	int pending;
-	int everything;
 	int error;
 
 	/* What left the page loses the states of the user's doings before anything reads them. */
@@ -6694,21 +7214,13 @@ page_update_styles(
 
 	/* The styles the engine kept, less what the changes since reach (the cache of style and layout). */
 	if (page_styles_reusable(page)) {
-		/* A change that asks for every style retires them all (each is computed again and compared with the one kept). */
-		everything = page->document->change_full_style != 0U;
-
 		/*
 		 * A shadow tree that came after the engine was made: the document's sheets are kept to the document's tree from now
 		 * on, as for an engine made with it (the elements put in the tree since are computed again; none was in it before).
 		 */
 		if (page->document->shadow_attached)
 			css_engine_set_shadow_scopes(page->css);
-		pass.page = page;
-		pass.covered = NULL;
-		pass.siblings = 0;
-		(void)dom_changes_take_style(page->document, page_style_visit, &pass);
-		if (everything)
-			css_engine_invalidate(page->css, NULL, CSS_RESTYLE_RETIRE_ALL);
+		css_engine_take_changes(page->css, page->document);
 		page->styled_generation = page_generation(page);
 		return 0;
 	}
@@ -6756,80 +7268,6 @@ page_styles_settle(
 		css_engine_settle(page->css);
 	css_engine_destroy(page->retired_css);
 	page->retired_css = NULL;
-}
-
-/*
- * Drops the styles the engine kept for what a changed node reaches: the node alone for a style bit, and its subtree for a subtree bit
- * (a node whose style comes out different tells the engine to retire the elements that inherit from it).
- * A node that an earlier one of the pass reached already is passed over: the nodes come in tree order, so what the last one reached
- * (its subtree, and its following siblings' when they went too) is all that can hold the nodes after it.
- */
-static int
-page_style_visit(
-	void *context,
-	struct dom_node *node,
-	unsigned bits)
-{
-	struct page_style_pass *pass;
-	unsigned scope;
-
-	/* The document itself changed (its children): every style. */
-	pass = context;
-	if (node->type == DOM_DOCUMENT) {
-		css_engine_invalidate(pass->page->css, NULL, CSS_RESTYLE_ALL);
-		pass->covered = node;
-		pass->siblings = 0;
-		return 0;
-	}
-
-	/* Only elements have styles, and the ones reached already are retired. */
-	if (node->type != DOM_ELEMENT || page_style_covered(pass, node))
-		return 0;
-	if ((bits & ~DOM_CHANGED_STYLE_TICK) == 0U) {
-		css_engine_invalidate(pass->page->css, (struct dom_element *)node, CSS_RESTYLE_SELF | CSS_RESTYLE_TICK);
-		return 0;
-	}
-	scope = (bits & DOM_CHANGED_STYLE_SUBTREE) != 0U ? CSS_RESTYLE_SUBTREE : CSS_RESTYLE_SELF;
-	if ((bits & DOM_CHANGED_STYLE_SIBLINGS) != 0U)
-		scope |= CSS_RESTYLE_SIBLINGS;
-	css_engine_invalidate(pass->page->css, (struct dom_element *)node, scope);
-
-	/* The node alone leaves its descendants unreached, so a later node below it is not covered. */
-	if ((scope & CSS_RESTYLE_SUBTREE) == 0U)
-		return 0;
-	pass->covered = node;
-	pass->siblings = (scope & CSS_RESTYLE_SIBLINGS) != 0U;
-	return 0;
-}
-
-/* Tells whether what the pass retired last holds a node: the node is in its subtree, or in a following sibling's when those went too. */
-static int
-page_style_covered(
-	const struct page_style_pass *pass,
-	const struct dom_node *node)
-{
-	const struct dom_node *covered;
-	const struct dom_node *above;
-	const struct dom_element *host;
-
-	/* Nothing retired yet. */
-	covered = pass->covered;
-	if (covered == NULL)
-		return 0;
-
-	/* The node or an ancestor of it is the one retired, or a sibling of it (one that comes later, as the node comes later). */
-	above = node;
-	while (above != NULL) {
-		if (above == covered)
-			return 1;
-		if (pass->siblings && covered->parent != NULL && above->parent == covered->parent)
-			return 1;
-
-		/* On to the parent, or from the root of a shadow tree to its host. */
-		host = above->parent == NULL ? dom_shadow_host(above) : NULL;
-		above = host != NULL ? &host->node : above->parent;
-	}
-	return 0;
 }
 
 /* Marks an element whose style came out different (or new) for a new layout of its box. */
@@ -8282,8 +8720,8 @@ page_load_xml(
 	if (error != 0)
 		return error;
 
-	/* Validated connected classic inline scripts run before document completion events. */
-	error = page_xhtml_inline_scripts(page);
+	/* Validated connected classic scripts run as an HTML parser would run them, before document completion events. */
+	error = page_xhtml_scripts(page);
 	if (error != 0)
 		return error;
 
@@ -8291,17 +8729,14 @@ page_load_xml(
 	if (page->window->detached)
 		return 0;
 
-	/* Document readiness follows the supported inline source, as in the child XML path. */
-	error = page_fire_load(page);
+	/* The document is parsed: the deferred and async scripts, the load events and the style sheets follow, as after an HTML parse. */
+	error = bind_window_update_ready_state(page->window, "interactive");
+	if (error == 0)
+		error = page_finish_html(page, 0);
 	if (error != 0)
 		return error;
 
-	/* Inline mutations determine the source order seen by the ordinary style gatherer. */
-	error = page_gather_styles(page);
-	if (error != 0)
-		return error;
-
-	/* Succeeded: the validated XML graph and supported inline lifecycle are installed. */
+	/* Succeeded: the validated XML graph and the script lifecycle are installed. */
 	return 0;
 }
 
@@ -8365,12 +8800,12 @@ page_svg_fallback(
 }
 
 /*
- * Runs the inline scripts and gives the window the pragmas of the meta elements, in the document's order as a parser
- * would: a policy governs the scripts after it.  Goes by a stable snapshot, so that self-removal, later removal and
- * collection cannot corrupt the traversal.
+ * Runs the classic scripts, inline and external, and gives the window the pragmas of the meta elements, in the
+ * document's order as a parser would: a policy governs the scripts after it.  Goes by a stable snapshot, so that
+ * self-removal, later removal and collection cannot corrupt the traversal.
  */
 static int
-page_xhtml_inline_scripts(
+page_xhtml_scripts(
 	struct page *page)
 {
 	struct wb_vector scripts;
@@ -8383,6 +8818,7 @@ page_xhtml_inline_scripts(
 	size_t total;
 	int eligible;
 	int meta;
+	int module;
 	int error;
 
 	/* Snapshot collection uses only native allocation while the active Document owns its tree. */
@@ -8459,8 +8895,14 @@ page_xhtml_inline_scripts(
 				continue;
 			}
 
-			/* The shared inline backend excludes external/module/data source and accepts text or CDATA. */
-			error = bind_run_inline_script(window, (struct dom_element *)*entry);
+			/* A sandbox without allow-scripts runs and fetches none; a module is not run in an XML document. */
+			module = page_script_module((struct dom_element *)*entry);
+			if ((window->sandbox & BIND_SANDBOX_SCRIPTS) != 0 || module)
+				continue;
+
+			/* The script runs as one the HTML parser reached (which a policy asks): its file or text, a deferred or async one later. */
+			(*entry)->flags |= DOM_NODE_PARSER_CREATED;
+			error = page_run_script_element(page, (struct dom_element *)*entry, 1U, 1U);
 			if (error != 0)
 				break;
 		}

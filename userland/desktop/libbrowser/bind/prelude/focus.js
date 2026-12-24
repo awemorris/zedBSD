@@ -219,7 +219,7 @@
     install(g.SVGElement, NS_SVG);
     install(g.MathMLElement, 'http://www.w3.org/1998/Math/MathML');
     // activeElement and hasFocus() are members of Document.prototype.  A document of no window (one a script made) has its body (or null)
-    // as its active element and does not have the focus; the getter of body is also the check that this is a document.
+    // as its active element and does not have the focus, and one of a window has it while it or a frame in it has the focus of the program's window; the getter of body is also the check that this is a document.
     var DocumentProto = g.Document.prototype;
     var DOCUMENT_BODY = UNCURRY(REFLECT_GET_OWN_PROPERTY_DESCRIPTOR(DocumentProto, 'body').get);
     if (!('activeElement' in DocumentProto)) {
@@ -234,6 +234,6 @@
     }
     def(DocumentProto, 'hasFocus', function hasFocus() {
       DOCUMENT_BODY(this);
-      return this === document;
+      return native.hasFocus(this);
     });
   })();

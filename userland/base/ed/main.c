@@ -911,37 +911,70 @@ substitute_line(
 	int status;
 	const char *line = editor->buffer.line[index];
 	size_t offset = 0;
+	size_t length;
+	size_t match_start;
+	size_t match_end;
+	size_t previous_end = 0;
 	struct text_builder output = {0};
+	int have_previous = 0;
 	int changed = 0;
+
+	/* Measures the line, which is searched from one match to the next. */
+	length = strlen(line);
 
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {
-		flags = offset == 0 ? 0 : REG_NOTBOL;
-		status = regexec(expression, line + offset, 10, matches, flags);
+		/*
+		 * The next match; ^ matches only at the start of the line.  The
+		 * whole line is given, so that the regex sees the character
+		 * before offset.
+		 */
+		flags = REG_STARTEND;
+		if (offset > 0)
+			flags |= REG_NOTBOL;
+		matches[0].rm_so = (regoff_t)offset;
+		matches[0].rm_eo = (regoff_t)length;
+		status = regexec(expression, line, 10, matches, flags);
 
-		/* Checks the operation status. */
+		/* Stops when nothing more matches. */
 		if (status == REG_NOMATCH)
 			break;
 
-		/* Checks the operation status. */
+		/* Gives up on a match that could not be made. */
 		if (status != 0)
 			goto fail;
+		match_start = (size_t)matches[0].rm_so;
+		match_end = (size_t)matches[0].rm_eo;
 
-		/* Handles a failed builder append operation. */
-		if (builder_append(&output, line + offset,
-				   (size_t)matches[0].rm_so) != 0 ||
-		    append_replacement(&output, replacement, line + offset,
-				       matches) != 0)
+		/* An empty match right after the previous one is skipped. */
+		if (match_start == match_end && have_previous && match_start == previous_end) {
+			if (match_start >= length)
+				break;
+
+			/* Keeps the character it stood before and goes on after it. */
+			if (builder_append(&output, line + match_start, 1) != 0)
+				goto fail;
+			offset = match_start + 1;
+			continue;
+		}
+
+		/* Adds the text before the match, then its replacement. */
+		if (builder_append(&output, line + offset, match_start - offset) != 0 ||
+		    append_replacement(&output, replacement, line, matches) != 0)
 			goto fail;
-		offset += (size_t)matches[0].rm_eo;
+		offset = match_end;
 		changed = 1;
+
+		/* The match, which an empty match right after it cannot be. */
+		have_previous = 1;
+		previous_end = match_end;
 
 		/* Handles the global condition. */
 		if (!global)
 			break;
 
-		/* Handles the matches condition. */
-		if (matches[0].rm_so == matches[0].rm_eo) {
+		/* Past an empty match, the next one starts after the character it stood before. */
+		if (match_start == match_end) {
 			/* Handles the line condition. */
 			if (line[offset] == '\0')
 				break;

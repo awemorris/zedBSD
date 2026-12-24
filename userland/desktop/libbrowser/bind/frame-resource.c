@@ -484,7 +484,11 @@ bind_frame_install(
 		host.intersections = parent->host.intersections;
 		host.frames_note = parent->host.frames_note;
 		host.node_rects = parent->host.node_rects;
+		host.selection_changed = parent->host.selection_changed;
 		host.fonts_load = parent->host.fonts_load;
+		host.fonts_declare = parent->host.fonts_declare;
+		host.fonts_drop = parent->host.fonts_drop;
+		host.fonts_state = parent->host.fonts_state;
 		host.user_agent = parent->host.user_agent;
 		host.checkpoint = parent->host.checkpoint;
 		host.node_inserted = parent->host.node_inserted;
@@ -512,6 +516,7 @@ bind_frame_install(
 		host.link_sheet_state = parent->host.link_sheet_state;
 		host.sheets_generation = parent->host.sheets_generation;
 		host.sheets_came = parent->host.sheets_came;
+		host.keep_styles = parent->host.keep_styles;
 
 		/* A canvas measures and draws its text with the page's fonts, and the page that lays the frame out shows its changes. */
 		host.text_system = parent->host.text_system;

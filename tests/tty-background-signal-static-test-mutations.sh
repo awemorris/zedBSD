@@ -100,5 +100,11 @@ mutate tm6 '		sequence = process_continue_sequence(process);
 		sequence = process_continue_sequence(process);
 '
 
+# tm7: the branch for a caught stop signal asks for a deliverable signal.
+mutate tm7 '		if (decision != 0) {
+			(void)process_signal_pgrp(' '		if (decision != 0) {
+			(void)signal_pending_unblocked(curthread);
+			(void)process_signal_pgrp('
+
 echo "survived: $survived of $n"
 [ "$survived" -eq 0 ]

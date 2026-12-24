@@ -13,8 +13,9 @@ LIBBROWSER_OS_SOURCES := $(LIBBROWSER_DIR)/base/os-system-posix.c \
 	$(LIBBROWSER_DIR)/base/os-file-posix.c \
 	$(LIBBROWSER_DIR)/base/os-time-posix.c \
 	$(LIBBROWSER_DIR)/base/os-affinity.c
-# Its network (sockets, the waits and the wakers), which only the engine uses.
-LIBBROWSER_OS_NET_SOURCES := $(LIBBROWSER_DIR)/base/os-net-posix.c
+# Its network (sockets, the waits and the wakers) and its child processes, which only the engine uses.
+LIBBROWSER_OS_NET_SOURCES := $(LIBBROWSER_DIR)/base/os-net-posix.c \
+	$(LIBBROWSER_DIR)/base/os-child-posix.c
 LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/base/os-error.c \
 	$(LIBBROWSER_DIR)/base/thread.c \
@@ -36,11 +37,13 @@ LIBBROWSER_SCRIPT_SOURCES := $(LIBBROWSER_OS_SOURCES) \
 	$(LIBBROWSER_DIR)/js/unicode-props-table.c \
 	$(LIBBROWSER_DIR)/vm/heap.c \
 	$(LIBBROWSER_DIR)/vm/heap-check.c \
+	$(LIBBROWSER_DIR)/vm/heap-pin.c \
 	$(LIBBROWSER_DIR)/vm/string.c \
 	$(LIBBROWSER_DIR)/vm/atom.c \
 	$(LIBBROWSER_DIR)/vm/shape.c \
 	$(LIBBROWSER_DIR)/vm/object.c \
 	$(LIBBROWSER_DIR)/vm/function.c \
+	$(LIBBROWSER_DIR)/vm/core.c \
 	$(LIBBROWSER_DIR)/vm/realm.c \
 	$(LIBBROWSER_DIR)/vm/code.c \
 	$(LIBBROWSER_DIR)/vm/template.c \
@@ -136,6 +139,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/dom/gauge.c \
 	$(LIBBROWSER_DIR)/dom/sanitize.c \
 	$(LIBBROWSER_DIR)/dom/serialize.c \
+	$(LIBBROWSER_DIR)/dom/serialize-xml.c \
 	$(LIBBROWSER_DIR)/xml/parser.c \
 	$(LIBBROWSER_DIR)/xml/dom.c \
 	$(LIBBROWSER_DIR)/css/tokenizer.c \
@@ -287,6 +291,7 @@ LIBBROWSER_ENGINE_SOURCES := $(LIBBROWSER_OS_NET_SOURCES) \
 	$(LIBBROWSER_DIR)/page/snap.c \
 	$(LIBBROWSER_DIR)/page/scroll-motion.c \
 	$(LIBBROWSER_DIR)/page/form.c \
+	$(LIBBROWSER_DIR)/page/editing.c \
 	$(LIBBROWSER_DIR)/page/clipboard.c \
 	$(LIBBROWSER_DIR)/page/watch.c \
 	$(LIBBROWSER_DIR)/page/word.c \

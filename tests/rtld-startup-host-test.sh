@@ -130,9 +130,17 @@ result() {
 	fi
 }
 
+# opener NAME: a constructor that hands the library's name to hook(), which opens
+# it and closes it again, or with an empty name writes the foo of the global
+# scope.  It runs before the constructor that writes the letter.
+opener() {
+	printf '\t.text\ncall_hook:\tsubq $8, %%rsp\n\tleaq hook_name(%%rip), %%rdi\n\tcall hook@PLT\n\taddq $8, %%rsp\n\tret\n\t.section .init_array,"aw",@init_array\n\t.quad call_hook\n\t.section .rodata\nhook_name:\t.asciz "%s"\n' "$1"
+}
+
 # run NAME PROGRAM PRELOAD ANSWERS WRITTEN COMMANDS...: starts the program, with
 # the PRELOAD list unless it is "-".  ANSWERS is what the commands write, and
-# WRITTEN what the constructors and destructors do.
+# WRITTEN what the constructors and destructors do.  A start that does not end in
+# a minute, or ends with a failure, shows its status after the answers.
 run() {
 	name=$1
 	file=$2
@@ -141,10 +149,12 @@ run() {
 	written=$5
 	shift 5
 	if [ "$preload" = - ]; then
-		got=$(TEST_LIBRARY_PATH=$D "$WORK/startup" "$WORK/interpreter.so" "$WORK/$file" "$@" 2>"$WORK/err" 3>"$WORK/written")
+		got=$(TEST_LIBRARY_PATH=$D timeout 60 "$WORK/startup" "$WORK/interpreter.so" "$WORK/$file" "$@" 2>"$WORK/err" 3>"$WORK/written")
 	else
-		got=$(TEST_LIBRARY_PATH=$D TEST_PRELOAD=$preload "$WORK/startup" "$WORK/interpreter.so" "$WORK/$file" "$@" 2>"$WORK/err" 3>"$WORK/written")
+		got=$(TEST_LIBRARY_PATH=$D TEST_PRELOAD=$preload timeout 60 "$WORK/startup" "$WORK/interpreter.so" "$WORK/$file" "$@" 2>"$WORK/err" 3>"$WORK/written")
 	fi
+	status=$?
+	[ $status = 0 ] || got="$got (status $status)"
 	[ ! -s "$WORK/err" ] || got="$got$(cat "$WORK/err")"
 	result "$name" "$answers" "$got"
 	result "$name, constructors and destructors" "$written" "$(cat "$WORK/written")"
@@ -152,17 +162,58 @@ run() {
 	# The same under the host's loader.
 	[ $HOST = 1 ] || return 0
 	if [ "$preload" = - ]; then
-		got=$(LD_LIBRARY_PATH=$D "$WORK/$file-peer" "$@" 2>&1 3>/dev/null)
+		got=$(LD_LIBRARY_PATH=$D timeout 60 "$WORK/$file-peer" "$@" 2>&1 3>/dev/null)
 	else
-		got=$(LD_LIBRARY_PATH=$D LD_PRELOAD=$preload "$WORK/$file-peer" "$@" 2>&1 3>/dev/null)
+		got=$(LD_LIBRARY_PATH=$D LD_PRELOAD=$preload timeout 60 "$WORK/$file-peer" "$@" 2>&1 3>/dev/null)
 	fi
+	status=$?
+	[ $status = 0 ] || got="$got (status $status)"
 	result "$name (host loader)" "$answers" "$got"
+}
+
+# scope VALUES COMMANDS...: runs the commands in the program that needs no
+# library.  oX, OX, nX and NX open libX.so with no flag, RTLD_GLOBAL,
+# RTLD_NOLOAD and both.  VALUES is what the other commands write, without the
+# words of the opens and closes.
+scope() {
+	values=$1
+	shift
+	label="scope: $*"
+
+	# Gives each library that is opened its path.
+	left=$#
+	while [ $left -gt 0 ]; do
+		word=$1
+		shift
+		case $word in
+		[oOnN]?)
+			word="${word%?}$D/lib${word#?}.so"
+			;;
+		esac
+		set -- "$@" "$word"
+		left=$((left - 1))
+	done
+
+	got=$(TEST_LIBRARY_PATH=$D timeout 60 "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" "$@" 2>"$WORK/err" 3>/dev/null)
+	status=$?
+	[ $status = 0 ] || got="$got (status $status)"
+	[ ! -s "$WORK/err" ] || got="$got$(cat "$WORK/err")"
+	result "$label" "$values" "$(printf '%s' "$got" | sed 's/open //g; s/closed //g')"
+
+	# The same under the host's loader.
+	[ $HOST = 1 ] || return 0
+	got=$(LD_LIBRARY_PATH=$D timeout 60 "$WORK/empty-peer" "$@" 2>&1 3>/dev/null)
+	status=$?
+	[ $status = 0 ] || got="$got (status $status)"
+	result "$label (host loader)" "$values" "$(printf '%s' "$got" | sed 's/open //g; s/closed //g')"
 }
 
 echo 'V1 { global: foo; };' >"$WORK/v1.map"
 
-# The file that stands for the loader, and the entry of the programs.
-printf '\t.text\n\t.globl __tls_get_addr\n\t.type __tls_get_addr,@function\n__tls_get_addr:\tjmp *slot(%%rip)\n\t.data\n\t.globl slot\n\t.hidden slot\nslot:\t.quad 0\n' | assemble interpreter
+# The file that stands for the loader, and the entry of the programs.  Its
+# functions jump to the addresses the test program writes in the words at its
+# ELF entry: __tls_get_addr, hook, then dlsym.
+printf '\t.text\n\t.globl __tls_get_addr\n\t.type __tls_get_addr,@function\n__tls_get_addr:\tjmp *slot(%%rip)\n\t.globl hook\n\t.type hook,@function\nhook:\tjmp *slot+8(%%rip)\n\t.globl dlsym\n\t.type dlsym,@function\ndlsym:\tjmp *slot+16(%%rip)\n\t.data\n\t.globl slot\n\t.hidden slot\nslot:\t.quad 0, 0, 0\n' | assemble interpreter
 "$LD" -shared -Bsymbolic -e slot -soname ld.so -o "$WORK/interpreter.so" "$WORK/interpreter.o" || exit 1
 printf '\t.text\n\t.globl _start\n_start:\tud2\n' | assemble entry
 value 100 | assemble own
@@ -192,6 +243,51 @@ getter | library q "$D/libr.so" "$D/libt.so"
 thread_value 60 | library h
 { :; } | library g "$D/libh.so"
 { thread_value 1; thread_getter; } | library w --version-script="$WORK/v1.map"
+
+# f opens and closes itself while its constructor runs; o does the same with d,
+# which needs o.
+{ value 5; opener libf.so; } | library f
+{ value 5; opener libd.so; } | library o
+{ :; } | library d "$D/libo.so"
+# 6 looks foo up in the global scope while its constructor runs.
+{ value 80; opener ""; } | library 6
+
+# For the scopes: e reads foo through a weak reference and has none; j's foo has
+# no version and j needs v; l has a foo of the version V1.
+{
+	printf '\t.weak foo\n\t.text\n\t.globl get\n\t.type get,@function\nget:\tmovq foo@GOTPCREL(%%rip), %%rax\n\ttestq %%rax, %%rax\n\tje 1f\n\tmovl (%%rax), %%eax\n1:\tret\n'
+} | library e
+value 71 | library j "$D/libv.so"
+value 73 | library l --version-script="$WORK/v1.map"
+# k's foo has no version in a library that has one (V9); 3 needs k and v.
+echo 'V9 { global: bar; };' >"$WORK/v9.map"
+{ value 72; printf '\t.globl bar\nbar:\t.long 0\n'; } | library k --version-script="$WORK/v9.map"
+{ :; } | library 3 "$D/libk.so" "$D/libv.so"
+
+# i and 1 have ask(), which looks foo up with the value it is given,
+# RTLD_DEFAULT, from inside the library.  i has a foo of its own, and 2 needs 1
+# and c.
+asker() {
+	printf '\t.section .rodata\nasked:\t.asciz "foo"\n\t.text\n\t.globl ask\n\t.type ask,@function\nask:\tsubq $8, %%rsp\n\tleaq asked(%%rip), %%rsi\n\tcall dlsym@PLT\n\taddq $8, %%rsp\n\tret\n'
+}
+{ value 70; asker; } | library i
+asker | library 1
+{ :; } | library 2 "$D/lib1.so" "$D/libc.so"
+
+# 7 also looks foo up from its destructor, with the value ask() was given, and
+# writes "+" when there is one and "-" when not.  It needs c.
+{
+	printf '\t.section .rodata\nasked:\t.asciz "foo"\nmarks:\t.ascii "+-"\n\t.data\ngiven:\t.quad 0\n\t.text\n\t.globl ask\n\t.type ask,@function\nask:\tmovq %%rdi, given(%%rip)\n\tsubq $8, %%rsp\n\tleaq asked(%%rip), %%rsi\n\tcall dlsym@PLT\n\taddq $8, %%rsp\n\tret\n'
+	printf 'ask_at_end:\tsubq $8, %%rsp\n\tmovq given(%%rip), %%rdi\n\tleaq asked(%%rip), %%rsi\n\tcall dlsym@PLT\n\taddq $8, %%rsp\n\tleaq marks(%%rip), %%rsi\n\ttestq %%rax, %%rax\n\tjne 1f\n\tincq %%rsi\n1:\tmovl $1, %%eax\n\tmovl $3, %%edi\n\tmovl $1, %%edx\n\tsyscall\n\tret\n\t.section .fini_array,"aw",@fini_array\n\t.quad ask_at_end\n'
+} | library 7 "$D/libc.so"
+
+# 4 names t twice among what it needs: it is linked with a stand-in libT.so
+# whose name is then made libt.so.
+mkdir -p "$WORK/gone"
+"$LD" -shared -soname libT.so -o "$WORK/gone/libT.so" "$WORK/libs.o" || exit 1
+{ :; } | library 4 "$D/libt.so" "$WORK/gone/libT.so" "$D/libu.so"
+LC_ALL=C sed 's/libT\.so/libt.so/' "$D/lib4.so" >"$WORK/lib4.twice" || exit 1
+cat "$WORK/lib4.twice" >"$D/lib4.so"
 
 # A library whose dependency is not there when it is opened.
 mkdir -p "$WORK/gone"
@@ -263,16 +359,93 @@ run "thread-local, opened" empty - "open open 1" hgwWGH "o$D/libg.so" "o$D/libw.
 
 # A name looked up in an object that was opened: the object, the libraries it
 # names, then the ones those name, whatever was opened before.
+run "a library that names another twice" empty - "open 4tus 61 none closed " stu44TUS "o$D/lib4.so" list f0 g0 c0 list
 run "looked up, two libraries define foo" empty - "open 61" surtqQTRUS "o$D/libq.so" f0
 run "looked up, the later definition was opened first" empty - "open open 60 61" surtqQTRUS "o$D/libu.so" "o$D/libq.so" f0 f1
 run "looked up, a library two steps away" empty - "open 1 1" vyxXYV "o$D/libx.so" f0 f0
 run "looked up, no definition" empty - "open open none 61" spPS "o$D/libs.so" "o$D/libp.so" f0 f1
 run "looked up after a close" empty - "open open closed 61" surtqQTRUS "o$D/libr.so" "o$D/libq.so" c0 f1
 
+# A constructor may open and close its own library, or one that needs it: the
+# object it runs in stays mapped until the program closes it.
+run "a constructor that opens and closes its own library" empty - "+open 5 closed " fF "o$D/libf.so" f0 c0 list
+run "a constructor that opens and closes a library that needs it" empty - "+open 5 closed " dDoO "o$D/libo.so" f0 c0 list
+
+# RTLD_GLOBAL puts an object in the global scope before its constructor runs.
+# The host's glibc does so only after the constructor, so it is not compared.
+got=$(TEST_LIBRARY_PATH=$D timeout 60 "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" "O$D/lib6.so" 2>&1 3>/dev/null)
+result "a constructor of a global library finds its own name there" "80open" "$got"
+run "a constructor of a local library does not" empty - "noneopen" 66 "o$D/lib6.so"
+
 # The first object opened takes the place of one that was closed, before an older
 # object; its dependencies come after both.  The host's loader has no such places.
 got=$(TEST_LIBRARY_PATH=$D "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" "o$D/libp.so" "o$D/libs.so" c0 "o$D/libq.so" list g2 2>&1 3>/dev/null)
 result "opened in the place of a closed object" "open open closed open qsrtu 61" "$got"
+
+# The order of the global scope at the start of a program: the program, the
+# preloaded objects, then what they and the program need, breadth first.
+run "the global scope of a graph of three levels" q - "qrtus" surtqQTRUS scope
+run "the global scope with a repeated library" tr - "trnsu" sturnNRUTS scope
+run "the global scope with preloaded objects" v "$D/liba.so:$D/libp.so" "apvc" capvVPAC scope
+
+# The scopes of the objects dlopen() brings in.  The foo of p is 61, c's 60, n's
+# 2, v's foo@V1 1, j's 71 without a version, l's foo@V1 73, h's and w's
+# thread-local foo 60 and 1.
+scope "2" op on g1
+scope "61" Op on g1
+scope "61" op Op on g2
+scope "61" op Np on g2
+scope "none" np
+scope "0" op oe g1
+scope "61" Op oe g1
+scope "none none" op d p
+scope "61 61" Op d p
+scope "60" Oa oe g1
+scope "0" oa oe g1
+scope "1" op ov g1
+scope "61" Op ov g1
+scope "1" ol ov g1
+scope "73" Ol ov g1
+scope "71" oj g0
+scope "71 71" Oj ov g0 g1
+scope "1 1" ov Oj g0 g1
+scope "1" oh ow g1
+scope "60" Oh ow g1
+scope "0" Op c0 oe g1
+scope "60" Op Oc c0 oe g2
+scope "60" Op c0 Oc d
+scope "60 60" op Oc Op d oe g3
+scope "61 61" op Op c1 d oe g2
+scope "61 61" Os Op c0 Oc d oe g3
+scope "61 61" ou oq g1 f1
+scope "2" on v0
+scope "none" ok v0
+scope "1" ov v0
+scope "73" ol v0
+scope "1 72" o3 v0 f0
+
+# RTLD_DEFAULT from inside a library searches the global scope, then the group
+# the library was opened with; a group whose root is closed leaves its members
+# their own.
+scope "70" oi a0
+scope "61" Op oi a1
+scope "none" o1 a0
+scope "60" o2 a0
+scope "none" oc o1 a1
+scope "none" o2 o1 c0 oc a1
+
+# A destructor still reaches what its library needs.
+run "a destructor looks up what its library needs" empty - "open 60 closed" c77+C "o$D/lib7.so" a0 c0
+
+# A library loaded before keeps the group it came in with: 1, opened alone,
+# searches no more when 2, which needs it and c, is opened.  The host's glibc
+# adds the later group, so it is not compared.
+got=$(TEST_LIBRARY_PATH=$D timeout 60 "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" "o$D/lib1.so" "o$D/lib2.so" a0 2>&1 3>/dev/null)
+result "a library loaded before keeps its group" "open open none" "$got"
+
+# The loader's own file does not join the global scope, even opened by name.
+got=$(TEST_LIBRARY_PATH=$D timeout 60 "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" Old.so scope 2>&1 3>/dev/null)
+result "the loader opened as global stays out of the scope" "open " "$got"
 
 # A dependency that is not there ends the process, with its name in the text.
 got=$(TEST_LIBRARY_PATH=$D "$WORK/startup" "$WORK/interpreter.so" "$WORK/empty" "o$D/libm.so" list 2>&1 3>"$WORK/written")

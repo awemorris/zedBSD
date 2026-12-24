@@ -995,7 +995,7 @@ cleanup:
 	return status;
 }
 
-/* Adds the native that makes a DOMParser's document (parseDocument) to the object the prelude is given. */
+/* Adds the natives of DOMParser (parseDocument) and XMLSerializer (serializeXml) to the object the prelude is given. */
 int
 bind_implementation_natives(
 	struct vm_realm *realm,
@@ -1012,6 +1012,14 @@ bind_implementation_natives(
 	if (status != 0)
 		return status;
 
-	/* Succeeded: the prelude has the native. */
+	/* The native XMLSerializer writes with. */
+	status = js_builtin_function(realm, "serializeXml", 1, bind_xml_serialize, NULL, &function);
+	if (status != 0)
+		return status;
+	status = js_builtin_value(realm, natives, "serializeXml", vm_value_cell(function), JS_BUILTIN_METHOD);
+	if (status != 0)
+		return status;
+
+	/* Succeeded: the prelude has the natives. */
 	return 0;
 }

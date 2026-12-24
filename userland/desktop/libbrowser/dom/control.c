@@ -739,6 +739,43 @@ dom_attribute_ascii(
 }
 
 /*
+ * Finds the file a script element names: an HTML one's src, an SVG one's href
+ * or else its xlink:href (SVG 2).  Returns NULL when it names none, or for an
+ * element of another namespace.
+ */
+struct vm_string *
+dom_script_source(
+	const struct dom_element *script)
+{
+	const struct dom_attribute *attribute;
+	struct vm_string *linked;
+	size_t index;
+	int same;
+
+	/* An HTML script names its file with src. */
+	if (script->ns == DOM_NS_HTML)
+		return dom_attribute_ascii(script, "src");
+	if (script->ns != DOM_NS_SVG)
+		return NULL;
+
+	/* An SVG script names it with href, which outweighs the older xlink:href. */
+	linked = NULL;
+	for (index = 0; index < script->attribute_count; index++) {
+		attribute = &script->attributes[index];
+		same = vm_string_equal_ascii(attribute->name, "href");
+		if (!same)
+			continue;
+		if (attribute->ns == DOM_NS_NONE)
+			return attribute->value;
+		if (attribute->ns == DOM_NS_XLINK)
+			linked = attribute->value;
+	}
+
+	/* The xlink:href, or none. */
+	return linked;
+}
+
+/*
  * Prepares input text before changing its owned value or dirty state.
  */
 int

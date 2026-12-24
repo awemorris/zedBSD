@@ -217,14 +217,15 @@ struct thread {
 
 	/*
 	 * True only while syscall_dispatch_body() is re-entering a syscall that
-	 * was interrupted by a transparent process stop.
+	 * was interrupted by a transparent process stop, or by a signal that
+	 * another thread took.
 	 */
 	unsigned syscall_stop_redispatch;
 
 	/*
-	 * Absolute deadline retained only across a transparent STOP/CONT
-	 * redispatch.  Ordinary signal-handler restarts begin a fresh syscall
-	 * attempt and therefore initialize this state again.
+	 * Absolute deadline retained only across such a redispatch.  Ordinary
+	 * signal-handler restarts begin a fresh syscall attempt and therefore
+	 * initialize this state again.
 	 */
 	uint64_t syscall_wait_deadline;
 
@@ -243,6 +244,14 @@ struct thread {
 	 * without exposing EINTR after SIGCONT.
 	 */
 	unsigned stop_interrupted;
+
+	/*
+	 * Set when this thread is told, during a system call, of a signal that
+	 * is deliverable to it.  If the call ends with EINTR and no signal is
+	 * left for this thread, another thread took it, and the dispatcher runs
+	 * the call again.  Only the thread itself reads and writes it.
+	 */
+	unsigned signal_interrupted;
 
 	/*
 	 * Nonzero from a user-origin syscall/fault entry until the architecture

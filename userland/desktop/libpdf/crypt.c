@@ -248,6 +248,12 @@ read_handler(
 		}
 	}
 
+	/* A key of revisions 2 to 4 is an MD5 digest's bytes: a file that names a longer one, or AES-256, is not theirs. */
+	if (revision <= 4 && (created->key_length > MD5_DIGEST_LENGTH || created->strings == CRYPT_AES_256 || created->streams == CRYPT_AES_256)) {
+		free(created);
+		return ENOTSUP;
+	}
+
 	/* The file key from the password, by the revision's algorithms. */
 	if (revision <= 4) {
 		error = read_legacy_key(document, encrypt, created, permissions, id, id_length, password, password_length);

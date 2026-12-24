@@ -68,10 +68,13 @@ does not answer itself.
 .PP
 When a run fails, the driver brings the card back to the transfer state, and
 moves the run again one block at a time, with up to three tries for each block.
-A card that cannot be brought back is initialized again.
-When that fails too, the card is marked failed and every later request fails
-with
-.BR EIO .
+A card that cannot be brought back is initialized again, and goes on only when
+its identity (the CID) is the one the disk was published for.
+When that fails too, or another card is in the slot, the card is taken as taken
+out: the disk is closed, every later request fails with
+.BR ENXIO ,
+and a mount of the disk can only be released by force.
+A card put into the slot afterwards is not used until the next boot.
 .SS Raspberry Pi 4 and Raspberry Pi 5
 The platform takes the address of the controller from the boot handoff and
 attaches it at boot as unit 0.
@@ -165,6 +168,11 @@ The card did not power up in two seconds.
 .TP
 .B sdhci: clock transfer %u
 The step of the initialization that failed, with its error number.
+.TP
+.B sdhci: another card is in the slot of %s
+The card initialized again after an error is not the one the disk was published
+for.
+Nothing is written to it.
 .TP
 .B sdhci: init error=%u status=%x present=%x
 The initialization failed and the controller was left without a disk.

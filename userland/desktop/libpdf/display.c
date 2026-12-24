@@ -14,6 +14,8 @@
  * grow while the page is read; each item keeps where its path starts until
  * the list is finished and the arrays no longer move.  Every array is
  * bounded (internal.h), so a page cannot make the list grow without end.
+ * Finishing the list also records how far each fill, image and pattern
+ * reaches, which lets the rasterizer pass over those outside its target.
  */
 
 #include <errno.h>
@@ -27,10 +29,17 @@
 /* The first capacity of each of the builder's arrays. */
 #define PDF_DISPLAY_INITIAL 64
 
+/* The farthest from the origin a coordinate may be, in points, for its item's reach to be recorded. */
+#define PDF_DISPLAY_BOUNDS_LIMIT 1e9
+
 static int grow_items(struct pdf_display_builder *builder);
 static int grow_verbs(struct pdf_display_builder *builder, size_t more);
 static int grow_points(struct pdf_display_builder *builder, size_t more);
 static int grow_images(struct pdf_display_builder *builder);
+static void find_bounds(struct pdf_display_builder *builder);
+static void bound_path(const struct pdf_display_item *item, struct pdf_display_bounds *bounds);
+static void bound_image(const struct pdf_display_item *item, struct pdf_display_bounds *bounds);
+static int take_point(struct pdf_display_bounds *bounds, double x, double y);
 static size_t next_capacity(size_t capacity, size_t needed, size_t limit);
 
 /*
@@ -88,6 +97,7 @@ pdf_display_free(
 		free(builder->images[index]);
 
 	/* Frees the arrays and the builder itself. */
+	free(builder->bounds);
 	free(builder->images);
 	free(builder->items);
 	free(builder->verb_starts);
@@ -349,6 +359,9 @@ pdf_display_finish(
 		}
 	}
 
+	/* Records how far each item reaches, now that the points no longer move. */
+	find_bounds(builder);
+
 	/* Publishes the items. */
 	builder->list.items = builder->items;
 	builder->list.count = builder->items_count;
@@ -508,4 +521,135 @@ next_capacity(
 
 	/* Succeeded: the new capacity. */
 	return capacity;
+}
+
+/*
+ * Records how far each item reaches.  Without the memory for it the list
+ * keeps none, and the rasterizer then draws every item.
+ */
+static void
+find_bounds(
+	struct pdf_display_builder *builder)
+{
+	const struct pdf_display_item *item;
+	struct pdf_display_bounds *bounds;
+	size_t index;
+
+	/* An empty list has nothing to record. */
+	if (builder->items_count == 0)
+		return;
+
+	/* Allocates one record an item; their number is within the item limit. */
+	bounds = malloc(builder->items_count * sizeof(*bounds));
+	if (bounds == NULL)
+		return;
+
+	/* Records each item's reach; a clip may reach anywhere, so that it is never skipped. */
+	for (index = 0; index < builder->items_count; index++) {
+		item = &builder->items[index];
+		bounds[index].bounded = 0;
+		switch (item->type) {
+		case PDF_ITEM_FILL:
+		case PDF_ITEM_PATTERN:
+			bound_path(item, &bounds[index]);
+			break;
+		case PDF_ITEM_IMAGE:
+			bound_image(item, &bounds[index]);
+			break;
+		case PDF_ITEM_CLIP_PUSH:
+		case PDF_ITEM_CLIP_POP:
+			break;
+		}
+	}
+	builder->bounds = bounds;
+}
+
+/* Records the reach of a fill's or a pattern's path: the box of all its points. */
+static void
+bound_path(
+	const struct pdf_display_item *item,
+	struct pdf_display_bounds *bounds)
+{
+	size_t index;
+	int usable;
+
+	/* A path that does not begin with a move also covers ground from the target's corner, wherever its points are. */
+	if (item->verb_count == 0 || item->verbs[0] != PDF_PATH_MOVE)
+		return;
+
+	/* Takes every point in, control points included: a curve stays within their hull. */
+	for (index = 0; index < item->point_count; index++) {
+		usable = take_point(bounds, item->points[index].x, item->points[index].y);
+		if (!usable) {
+			bounds->bounded = 0;
+			return;
+		}
+	}
+}
+
+/* Records the reach of an image: the box of the four corners of its parallelogram. */
+static void
+bound_image(
+	const struct pdf_display_item *item,
+	struct pdf_display_bounds *bounds)
+{
+	size_t corner;
+	double u;
+	double v;
+	double x;
+	double y;
+	int usable;
+
+	/* Takes in where the matrix puts each corner of the unit square. */
+	for (corner = 0; corner < 4; corner++) {
+		u = (double)(corner & 1U);
+		v = (double)((corner >> 1) & 1U);
+		x = item->matrix[0] * u + item->matrix[2] * v + item->matrix[4];
+		y = item->matrix[1] * u + item->matrix[3] * v + item->matrix[5];
+		usable = take_point(bounds, x, y);
+		if (!usable) {
+			bounds->bounded = 0;
+			return;
+		}
+	}
+}
+
+/*
+ * Widens a reach to take a point in; 0 for a point that is not a finite
+ * number or is far past any page, which leaves the item unbounded.
+ */
+static int
+take_point(
+	struct pdf_display_bounds *bounds,
+	double x,
+	double y)
+{
+	/* Refuses a coordinate the box cannot be trusted with. */
+	if (!(x > -PDF_DISPLAY_BOUNDS_LIMIT && x < PDF_DISPLAY_BOUNDS_LIMIT))
+		return 0;
+	if (!(y > -PDF_DISPLAY_BOUNDS_LIMIT && y < PDF_DISPLAY_BOUNDS_LIMIT))
+		return 0;
+
+	/* The first point is the whole box. */
+	if (!bounds->bounded) {
+		bounds->left = x;
+		bounds->right = x;
+		bounds->top = y;
+		bounds->bottom = y;
+		bounds->bounded = 1;
+		return 1;
+	}
+
+	/* A later one widens it. */
+	if (x < bounds->left)
+		bounds->left = x;
+	if (x > bounds->right)
+		bounds->right = x;
+	if (y < bounds->top)
+		bounds->top = y;
+	if (y > bounds->bottom)
+		bounds->bottom = y;
+
+	/* Succeeded: the box holds the point. */
+	return 1;
 }

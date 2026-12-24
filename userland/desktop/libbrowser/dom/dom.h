@@ -593,6 +593,12 @@ struct dom_element {
 	/* The source attribute as the last scan saw it, and where a script in the child navigated it (until the attribute changes). */
 	struct vm_string *child_attribute;
 	struct vm_string *child_navigation;
+	/*
+	 * An <object>'s data attribute as a fetch of it was first judged, and how many policies its window had then: the
+	 * ones its picture is asked of (page/images.c).  NULL before, and once it leaves its document.
+	 */
+	struct vm_string *object_data;
+	size_t object_policies;
 	/* The origin of the window that navigated it there (the embedder's struct bind_origin, allocated; NULL: its document's window). */
 	void *child_initiator;
 	/* The URL of the document that navigated it there, and the referrer policy it gave (a NET_REFERRER_*; 0: none); NULL: no referrer. */
@@ -768,6 +774,34 @@ struct dom_kept {
 	uint64_t serial;
 	size_t nodes;
 	size_t units;
+};
+
+/* How many distinct names of changed attributes and style properties a document keeps for the lines of BROWSER_WATCH, and their room with the NUL. */
+#define DOM_WATCH_NAMES		8U
+#define DOM_WATCH_NAME_MAX	80U
+
+/*
+ * What changed in a document since it was last read, for the line of
+ * BROWSER_WATCH about a frame's layout (change.c counts it only while the
+ * lines are asked for): how many changes of each kind, how many of them
+ * marked nothing, and the names of the elements and attributes (or style
+ * properties) changed.  It holds no value, text, class name, id or address.
+ * The bytes go with the document.
+ */
+struct dom_change_watch {
+	/* Every mark made (change_mark and change_mark_restyle), which tells whether a change marked anything. */
+	uint32_t marks;
+	uint32_t children;
+	uint32_t text;
+	uint32_t attributes;
+	uint32_t states;
+	uint32_t scrolls;
+	uint32_t others;
+	uint32_t unmarked;
+	/* A style property was named for the next change of a style attribute, which is not named again. */
+	int style_named;
+	uint32_t name_count;
+	char names[DOM_WATCH_NAMES][DOM_WATCH_NAME_MAX];
 };
 
 /*
@@ -998,6 +1032,8 @@ struct dom_document {
 	uint32_t change_count;
 	/* Grows each time the style pass takes the style bits (dom_changes_take_style): what was marked before it is marked no more. */
 	uint32_t style_taken;
+	/* What the lines of BROWSER_WATCH tell of the changes since the last layout of a frame's document (change.c). */
+	struct dom_change_watch watch;
 	/*
 	 * A node in the document's tree that has DOM_CHANGED_RESTYLE_BELOW, as every node above it has (through the hosts of
 	 * the shadow trees it is in), or NULL: marking a node for the walk that brings styles current stops climbing there
@@ -1132,6 +1168,10 @@ void dom_lookup_release(struct dom_document *document);
 /* The HTML serialization of nodes (serialize.c). */
 int dom_serialize_children(const struct dom_node *node, int scripting, struct wb_units *out);
 int dom_serialize_node(const struct dom_node *node, int scripting, struct wb_units *out);
+int dom_element_is_void(const struct dom_element *element);
+
+/* The XML serialization of a node, or with self 0 of its children (serialize-xml.c). */
+int dom_serialize_xml(const struct dom_node *node, int self, struct wb_units *out);
 
 /* Documents and nodes (node.c). */
 struct dom_document *dom_document_create(struct vm_heap *heap);
@@ -1247,6 +1287,10 @@ void dom_note_attribute_change(struct dom_element *element, int ns, const struct
 extern const struct vm_string *const dom_attribute_absent;
 /* Turns states the user gives an element (DOM_USER_*) on or off, and marks what the document's sheets restyle for it. */
 void dom_element_set_user_state(struct dom_element *element, unsigned states, int on);
+/* Names a style property about to be written to an element's style attribute, for the lines of BROWSER_WATCH (nothing when they are not asked for). */
+void dom_changes_watch_style(struct dom_element *element, const struct vm_string *property);
+/* Gives what changed in a document since this was last asked, and forgets it (BROWSER_WATCH). */
+void dom_changes_watch_take(struct dom_document *document, struct dom_change_watch *out);
 /* Marks a node (an element a :has() is asked of) for a new style: bits are DOM_CHANGED_STYLE_BITS. */
 void dom_changes_mark_style(struct dom_node *node, unsigned bits);
 int dom_change_needs_sheets(const struct dom_document *document);
@@ -1489,6 +1533,8 @@ int dom_input_clone_checked(struct dom_element *destination, const struct dom_el
 int dom_control_checked(const struct dom_element *element);
 void dom_control_free(struct dom_element *element);
 struct vm_string *dom_attribute_ascii(const struct dom_element *element, const char *name);
+/* The file a script element names: an HTML one's src, an SVG one's href (or xlink:href); NULL for none. */
+struct vm_string *dom_script_source(const struct dom_element *script);
 
 /* Owned selection and current ordinary select option membership (select.c). */
 void dom_select_reset(struct dom_node *select);

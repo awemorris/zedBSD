@@ -12,6 +12,8 @@ ld \- the linker
 .RB [ \-static " | " \-pie " | " \-shared " | " \-r ]
 .RB [ \-e
 .IR entry ]
+.RB [ \-u
+.IR symbol ]...
 .RB [ \-L
 .IR dir ]...
 .RB [ \-soname
@@ -118,6 +120,22 @@ A member is part of the output only when it defines a name that is
 undefined and referenced by a strong reference (but see
 .BR \-\-whole\-archive );
 the archive's own table of symbols is not used.
+A reference that is not weak of an input shared object, to a name that the
+shared object does not define, counts as well.
+It counts even when the shared object is left out of the needed objects under
+.BR \-\-as\-needed .
+An executable exports such a name, as it does every name of an input shared
+object, so that the shared object finds it at run time, unless its definition
+is not visible outside the executable.
+It is no error when no archive defines the name.
+A name given with
+.BR \-u ,
+and the entry symbol, count as referenced by a strong reference as well; a
+shared object and a relocatable output look for an entry symbol only when
+.B \-e
+names one.
+A reference that asks for a version of the name does not count, since the
+members of an archive define names without a version.
 The members are chosen again and again, over all archives, until no member is
 wanted, so that an archive may stand before another one that needs it, and
 .B \-\-start\-group
@@ -439,10 +457,42 @@ The default is
 .BR a.out .
 .TP
 .BI \-e " symbol"
+.TQ
+.BI \-\-entry " symbol"
+.TQ
+.BI \-\-entry= symbol
 Make the symbol the entry point of the output.
 The default is
 .BR _start .
+An archive member that defines the symbol is taken.
 An executable whose entry symbol is not defined is an error.
+The symbol may not be joined to
+.BR \-e .
+.TP
+.BI \-u " symbol"
+.TQ
+.BI \-u symbol
+.TQ
+.BI \-\-undefined " symbol"
+.TQ
+.BI \-\-undefined= symbol
+Reference the symbol as an input would with a strong reference: an archive
+member that defines it is taken, and a shared object that defines it is needed,
+also under
+.BR \-\-as\-needed .
+It is not an error when nothing defines the symbol, unless an input refers to
+it: a weak reference then counts as a strong one.
+The option may be given any number of times.
+A symbol joined to
+.B \-u
+may not hold
+.BR = ,
+and such a word that begins with
+.BR \-unique ,
+.B \-undefined\-version
+or
+.B \-unresolved\-symbols
+is another option.
 .TP
 .B \-s
 Do not write the symbol table
@@ -620,7 +670,9 @@ A name of more than one letter that takes a value
 .BR \-rpath\-link ,
 .BR \-\-hash\-style ,
 .BR \-\-version\-script ,
-.B \-\-export\-dynamic\-symbol\-list
+.BR \-\-export\-dynamic\-symbol\-list ,
+.BR \-\-entry ,
+.B \-\-undefined
 and
 .BR \-Map )
 may begin with one hyphen or with two.

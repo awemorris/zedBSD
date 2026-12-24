@@ -664,6 +664,8 @@ struct bind_clipboard_calls {
 #define BIND_FOCUS_HIDDEN	3
 #define BIND_FOCUS_DIALOG	4
 #define BIND_FOCUS_POPOVER	5
+/* Or a window's focus(): its document has the focus, of which the element is only the root. */
+#define BIND_FOCUS_WINDOW	6
 /* Or-ed into a focus()'s how: the scroll stays (preventScroll); otherwise the element is brought into view. */
 #define BIND_FOCUS_KEEP_SCROLL	0x100
 
@@ -801,6 +803,8 @@ struct bind_host {
 	int (*position_at)(void *context, struct dom_node *root, double x, double y, struct dom_node **node, uint32_t *offset);
 	/* The rectangles of the part [start, end) of a text node's data, one for each line, in the page's pixels: returns 1 and the count (at most max). */
 	int (*text_rects)(void *context, struct dom_node *node, uint32_t start, uint32_t end, struct bind_rect *rects, size_t max, size_t *count);
+	/* The selection of a window's document changed (its highlight and caret are to be painted again). */
+	void (*selection_changed)(void *context);
 	/*
 	 * Appends used CSS-pixel Grid tracks to a caller-owned double vector and
 	 * reports how many implicit ones come before the explicit grid and how
@@ -949,6 +953,14 @@ struct bind_host {
 	/* Tells where the web faces of a document that a font names for a text's code points are (enum bind_fonts_state), fetching those not asked for when start.  0 or ENOMEM. */
 	int (*fonts_load)(void *context, struct dom_document *document, const struct css_canvas_font *font, const uint32_t *points, size_t count, int start, int *state);
 	/*
+	 * Declares for a document the web face of one @font-face rule a script made (css text), with a number that drops it
+	 * again (quiet: no page text names it).  0, EINVAL when the text names no face to fetch, or ENOMEM.  fonts_drop
+	 * takes that face away again, and fonts_state tells where it is (enum bind_fonts_state).
+	 */
+	int (*fonts_declare)(void *context, struct dom_document *document, const uint16_t *units, size_t length, int quiet, uint32_t *id);
+	void (*fonts_drop)(void *context, struct dom_document *document, uint32_t id);
+	int (*fonts_state)(void *context, struct dom_document *document, uint32_t id);
+	/*
 	 * The focus of the window's document, which the page keeps (both may be NULL: the window's scripts keep it
 	 * themselves).  focused gives a document's active element (the element that has the focus, or the iframe of the
 	 * document the focus is in), or NULL (the body stands for it).  The element is not retargeted: one in a shadow
@@ -956,8 +968,9 @@ struct bind_host {
 	 * focus does what an element's focus() asks (how: BIND_FOCUS_SCRIPT, _SHOWN or _HIDDEN, whether the ring
 	 * shows) or its blur() (BIND_FOCUS_BLUR: the focus leaves the element if it has it), or moves it into a
 	 * dialog or a popover that was just shown (BIND_FOCUS_DIALOG, _POPOVER: to the element of it that takes it,
-	 * which settles the document's autofocus).  Nothing happens for an element that cannot be focused; the
-	 * events run before focus returns.
+	 * which settles the document's autofocus), or into the element's document as its window's focus() does
+	 * (BIND_FOCUS_WINDOW).  Nothing happens for an element that cannot be focused; the events run before focus
+	 * returns.
 	 */
 	struct dom_element *(*focused)(void *context, struct dom_document *document);
 	int (*focus)(void *context, struct dom_element *element, int how);
@@ -1003,6 +1016,11 @@ struct bind_host {
 	 * called from the thread that runs the document's scripts only.  May be NULL: no link has a sheet.  0 or ENOMEM.
 	 */
 	int (*link_sheet_state)(void *context, struct dom_element *element, struct bind_link_state *state);
+	/*
+	 * A frame's cascade keeps its style engine over the changes of its document, dropping what they reach, instead of
+	 * making it again for each (0: made again; the cache of style and layout is off).
+	 */
+	int keep_styles;
 };
 
 /*
@@ -1177,6 +1195,8 @@ enum bind_csp_kind {
  * whether the URL is the end of a redirect (its path is not compared then), the inline text (UTF-16) whose hash a
  * policy may name, and the element that asks (its nonce, whether the parser made it, the target of the event), or NULL.
  * asked is the URL a redirected request was made for, which a violation's blockedURI shows (NULL: url is).
+ * quiet answers without telling a violation to the console or the page (it is told where the action is first asked).
+ * policies asks only the first so many of the window's policies, the ones it had when the action was judged (0: all).
  */
 struct bind_csp_request {
 	enum bind_csp_kind kind;
@@ -1186,6 +1206,8 @@ struct bind_csp_request {
 	size_t text_length;
 	struct dom_element *element;
 	const char *asked;
+	int quiet;
+	size_t policies;
 };
 
 struct net_url;
@@ -1301,9 +1323,9 @@ void bind_window_leave_script(struct bind_window *window, struct bind_script_sco
 int bind_media_notify(struct bind_window *window, struct dom_element *element, int what, const char *text, int *answer);
 /*
  * Appends the bytes of the Blob an object URL (blob:...) names to *out: the
- * window's own table is asked first, then those of the in-process frames
- * below its document (parents before children).  Returns 0; ENOENT when the URL names no Blob (revoked, never made, or a
- * MediaSource); ENOMEM; or EIO when the script side threw.  Runs script:
+ * window's own table is asked first, then those of the in-process frames of
+ * the window's origin below its document (parents before children).  Returns 0; ENOENT when the URL names no Blob (revoked,
+ * never made, a MediaSource's or another origin's); ENOMEM; or EIO when the script side threw.  Runs script:
  * call it from the page's thread only.
  */
 int bind_object_url_bytes(struct bind_window *window, const char *url, struct wb_buffer *out);
@@ -1311,6 +1333,10 @@ int bind_object_url_bytes(struct bind_window *window, const char *url, struct wb
 int bind_object_url_type(struct bind_window *window, const char *url, struct wb_buffer *out);
 /* Borrows active child cascade/viewport until its next DOM mutation; caller roots its Document. */
 int bind_window_child_styles(struct bind_window *window, struct css_engine **engine, int *width, int *height);
+/* A child's cascade made from nothing apart from its window's own, for a verification; the holder goes with bind_window_child_styles_discard. */
+struct bind_style_context;
+int bind_window_child_styles_fresh(struct bind_window *window, struct css_engine **engine, struct bind_style_context **holder);
+void bind_window_child_styles_discard(struct bind_style_context *holder);
 struct dom_document *bind_window_child_document(struct bind_window *window);
 /* Appends actual inline source for primary or managed-child rendering without DOM mutation. */
 int bind_style_sheet_source(struct dom_element *element, struct wb_units *units);
@@ -1451,6 +1477,17 @@ int bind_run_presented_frame(struct bind_window *window, int *ran);
  * *written that text holds what the page or its selection puts on the clipboard.
  */
 int bind_clipboard_fire(struct bind_window *window, struct dom_node *target, int command, const struct wb_units *text, struct wb_units *written_text, int *written, int *handled);
+
+/*
+ * The selection of a window's document.  bind_selection_points gives its
+ * range's start and end and whether the focus is the start (backward),
+ * returning 0 without a selection in the document; bind_selection_place
+ * collapses it at a point (a press) or empties it (node NULL), and
+ * bind_selection_text appends its text, both through the prelude.
+ */
+int bind_selection_points(struct bind_window *window, struct dom_node **start, uint32_t *start_offset, struct dom_node **end, uint32_t *end_offset, int *backward);
+int bind_selection_place(struct bind_window *window, struct dom_node *node, uint32_t offset);
+int bind_selection_text(struct bind_window *window, struct wb_units *text);
 
 /* Tells whether anybody would hear a paste event fired at target (as bind_clipboard_fire takes it). */
 int bind_clipboard_wants_paste(struct bind_window *window, struct dom_node *target, int *wants);

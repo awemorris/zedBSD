@@ -781,6 +781,8 @@ struct kwl_object {
 	/* When the queued fences were committed, and whether a pass found one still pending. */
 	uint64_t fence_ms;
 	unsigned fence_waited;
+	/* Whether this pass found the queued image's fences done (display.c's check_fences). */
+	int fence_done;
 	/*
 	 * The System Menu (menu.c): an xdg_menu_v1's model; a toplevel's
 	 * xdg_toplevel_menu_v1 (whose own top names the toplevel back); and the

@@ -92,7 +92,7 @@ struct layout_finder {
 	void *context;
 };
 
-typedef const struct img_bitmap *(*layout_url_lookup)(void *context, const struct vm_string *url);
+typedef const struct img_bitmap *(*layout_url_lookup)(void *context, const struct dom_document *document, const struct vm_string *url);
 
 /* What a fragment's edge says besides an inline box's start (1) and end (2): the two ends of a ruby annotation's base. */
 #define LAYOUT_EDGE_RUBY_GAP	3
@@ -1090,12 +1090,16 @@ struct layout_tree {
 	layout_unit viewport_width;
 	layout_unit viewport_height;
 	layout_unit document_height;
+	/* The lowest bottom of the boxes out of the flow that document_height leaves out, each lying before the side scrolled from. */
+	layout_unit before_start_bottom;
 	struct wb_vector *floats;
 	layout_unit origin_x;
 	layout_unit origin_y;
 	layout_image_lookup image_lookup;
 	layout_url_lookup url_lookup;
 	void *image_context;
+	/* The document the tree is built from, whose style URLs url_lookup is asked for (the tree does not keep it alive). */
+	const struct dom_document *document;
 	layout_image_variant image_variant;
 	int measuring;
 	/* The min-content measurements in progress (a break at overflow-wrap: break-word does not count in one). */
@@ -1129,8 +1133,6 @@ struct layout_tree {
 	int logical_mode;
 	/* The view transition being shown or measured (not owned), and whether this build is the measuring one. */
 	const struct layout_transition *transition;
-	/* Whether a scroll container of the tree has its content moved by its scroll (scroll.c): what a later tree cannot take as it is. */
-	int scrolled;
 	/* The elements whose scroll was held at an end as their content was moved (scroll.c). */
 	struct layout_scroll_clamp *scroll_clamps;
 	size_t scroll_clamp_count;
@@ -1259,6 +1261,9 @@ struct layout_kind {
  * parent box.  imaged: an image was found for it (an <svg> or an <object>).
  */
 void layout_kind_of(const struct dom_element *element, const struct css_style *style, int root, int imaged, struct layout_kind *kind);
+
+/* The URL of the picture an element of a style shows in place of its content (content: url()), or NULL. */
+const struct vm_string *layout_content_url(const struct dom_element *element, const struct css_style *style);
 
 /* Makes an HTML button of an inline-level display an inline block (HTML's button layout), in place. */
 void layout_button_style(const struct dom_element *element, struct css_style *style);
@@ -1450,6 +1455,7 @@ int layout_details_closed(struct css_engine *css, struct dom_element *element, c
 int layout_contains_fixed(const struct layout_box *box);
 /* Whether a box is a fixed box that no ancestor contains: it stays where the viewport is as the page scrolls. */
 int layout_fixed_to_viewport(const struct layout_box *box);
+int layout_before_scroll_start(const struct layout_tree *tree, const struct layout_box *box);
 
 /*
  * Records a write to the style of a box that was not found to be written when it was made (box.c): counted

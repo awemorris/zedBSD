@@ -109,7 +109,8 @@ void view_video_set_redraw(struct view_video *video, void (*redraw)(void *contex
 /*
  * The drawing's own (paint_video_state.picture, the board as its context):
  * the layer's newest picture scaled to a width and height in pixels, drawn
- * again only when the picture or the size changed; NULL for none.
+ * again only when the picture or the size changed; one without pixels before
+ * the first picture (nothing is drawn), NULL for none of the CPU's.
  */
 const struct img_bitmap *view_video_cpu_picture(void *video, uint32_t layer, int width, int height);
 

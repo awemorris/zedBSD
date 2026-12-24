@@ -74,6 +74,10 @@ include userland/desktop/libjpeg/Makefile.linux
 include userland/desktop/libgif/Makefile.linux
 include userland/desktop/libwayland/Makefile.linux
 include userland/desktop/libtruetype/Makefile.linux
+# The PDF reader and the helper that reads a document in a process of its own.
+include apps/keiland/linux/compat/Makefile.linux
+include userland/desktop/libpdf/Makefile.linux
+include userland/desktop/pdfhelper/Makefile.linux
 include apps/libvulkan/Makefile.linux
 include apps/libkeiland/linux/Makefile.linux
 include userland/tests/kuidemo/Makefile.linux
@@ -160,6 +164,7 @@ all: keiland browser
 keiland: $(MIKUSCAPE_LINUX_BUILD)/lib/libkeiland.so $(MIKUSCAPE_LINUX_BUILD)/bin/kuidemo $(MIKUSCAPE_LINUX_FONTS)
 
 browser: $(MIKUSCAPE_LINUX_BUILD)/lib/libbrowser.so $(MIKUSCAPE_LINUX_BUILD)/bin/browser \
+	$(MIKUSCAPE_LINUX_BUILD)/libexec/keiland-pdf \
 	$(addprefix $(MIKUSCAPE_LINUX_BUILD)/share/browser/,start.html about.html text.html) $(MIKUSCAPE_LINUX_FONTS)
 
 # The objects of the layer's files but the stubs, which the generator makes the stubs from.

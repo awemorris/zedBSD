@@ -83,6 +83,14 @@ static struct egl_thread egl_fallback = { EGL_SUCCESS, NULL, NULL, EGL_OPENGL_ES
  */
 static void *egl_program;
 
+/*
+ * libGLESv2 opened by its name, where eglGetProcAddress finds the functions of
+ * GLES when the program did not put the library in its global scope; opened on
+ * first use and kept for the process.  libGLESv2 needs libEGL, so the handle
+ * also keeps this library loaded, and closing it would gain nothing.
+ */
+static void *egl_gles;
+
 static struct egl_thread *egl_thread(void);
 static uint64_t egl_time_begin(void);
 static void egl_time_end(const char *step, uint64_t started);
@@ -1320,6 +1328,17 @@ eglGetProcAddress(
 	if (egl_program == NULL)
 		return NULL;
 	address = dlsym(egl_program, procname);
+	if (address != NULL)
+		return (__eglMustCastToProperFunctionPointerType)address;
+
+	/* Then in libGLESv2 itself: a program may have it only as a library of its own. */
+	if (egl_gles == NULL)
+		egl_gles = dlopen("libGLESv2.so", RTLD_NOW | RTLD_LOCAL);
+	if (egl_gles == NULL)
+		return NULL;
+	address = dlsym(egl_gles, procname);
+
+	/* The address, or NULL when neither has the name. */
 	return (__eglMustCastToProperFunctionPointerType)address;
 }
 
