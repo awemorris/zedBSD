@@ -2021,49 +2021,26 @@ module_ascii_equal(
 	return *text == '\0' && *lower == '\0';
 }
 
-/* Recognizes the JavaScript MIME essence, allowing ordinary parameters. */
+/* Tells whether a Content-Type (the last type of a list) is one a classic script may have: an empty or unreadable one is not. */
 static int
 module_javascript_mime(
 	const struct wb_buffer *type)
 {
-	static const char *const accepted[] = {
-		"text/javascript", "application/javascript",
-		"text/ecmascript", "application/ecmascript"
-	};
-	const unsigned char *bytes;
+	const char *mime;
 	size_t start;
 	size_t end;
-	size_t index;
-	size_t kind;
-	unsigned char unit;
 	int same;
+	int status;
 
-	bytes = type->data;
-	start = 0;
-	while (start < type->length && (bytes[start] == ' ' || bytes[start] == '\t'))
-		start++;
-	end = start;
-	while (end < type->length && bytes[end] != ';')
-		end++;
-	while (end > start && (bytes[end - 1] == ' ' || bytes[end - 1] == '\t'))
-		end--;
-	for (kind = 0; kind < sizeof(accepted) / sizeof(accepted[0]); kind++) {
-		if (end - start != strlen(accepted[kind]))
-			continue;
-		same = 1;
-		for (index = 0; index < end - start; index++) {
-			unit = bytes[start + index];
-			if (unit >= 'A' && unit <= 'Z')
-				unit = (unsigned char)(unit + 0x20U);
-			if (unit != (unsigned char)accepted[kind][index]) {
-				same = 0;
-				break;
-			}
-		}
-		if (same)
-			return 1;
-	}
-	return 0;
+	/* The essence, without its parameters. */
+	mime = (const char *)type->data;
+	status = page_mime_essence(mime, type->length, &start, &end);
+	if (status != 0)
+		return 0;
+
+	/* The JavaScript types, whatever their case. */
+	same = page_script_mime_javascript(mime + start, end - start);
+	return same;
 }
 
 /* Reports a module failure without preventing the other scripts or load event. */
