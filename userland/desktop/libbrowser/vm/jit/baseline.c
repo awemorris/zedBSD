@@ -37,6 +37,8 @@
  */
 
 #include "vm/jit/baseline.h"
+#include "vm/jit/opt.h"
+#include "vm/jit/typed.h"
 #include "vm/bytecode.h"
 #include "vm/internal.h"
 #include "base/base.h"
@@ -984,6 +986,7 @@ vm_jit_bl_callee(
 	uint32_t number)
 {
 	void (*function)(void);
+	const struct vm_jit_typed *typed;
 	uint64_t address;
 	uint32_t operands;
 	uint32_t opcode;
@@ -1004,7 +1007,18 @@ vm_jit_bl_callee(
 	case VM_JIT_C_TALLY:
 		address = (uint64_t)(uintptr_t)vm_jit_observe_inside;
 		break;
+	case VM_JIT_C_LEAVE:
+		address = (uint64_t)(uintptr_t)vm_jit_leave;
+		break;
 	default:
+		/* A typed operation's function, by its node's op. */
+		if (number >= VM_JIT_C_TYPED) {
+			typed = vm_jit_typed_op((uint32_t)VM_JIT_IR_CHECK_INT32 + (number - VM_JIT_C_TYPED));
+			if (typed != NULL)
+				address = (uint64_t)(uintptr_t)typed->function;
+			break;
+		}
+
 		/* The function of an instruction that records, by its rank. */
 		if (number >= VM_JIT_C_NOTED) {
 			own = vm_jit_op_noted(number - VM_JIT_C_NOTED, &opcode, &function);

@@ -57,9 +57,11 @@
 #include "vm/jit/ir.h"
 #include "vm/vm.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
 struct interpreter;
+struct vm_masm_site;
 
 /* The most local slots a version has: the reach of a one-instruction load on riscv64. */
 #define VM_JIT_OPT_SLOTS_MAX	240U
@@ -247,5 +249,40 @@ struct vm_jit_opt {
  * nothing, runs nothing and cannot fail.
  */
 int vm_jit_leave(struct interpreter *run, struct vm_jit_opt *version, uint32_t exit, const uint64_t *locals);
+
+/*
+ * The machine code of a version before it is placed (opt-lower.c).  The code
+ * begins with the prologue, which jumps to the address it is given: the
+ * version's entry is at entry.  consts is the table the code reads (the
+ * common entries of the baseline compiler's first), sites the calls to link
+ * when the code is placed, and version what vm_jit_leave reads, whose address
+ * is in the code: it lives as long as the code does.  Whoever takes a part
+ * over sets its field to NULL.
+ */
+struct vm_jit_opt_code {
+	unsigned char *bytes;
+	size_t size;
+	uint32_t entry;
+	uint64_t *consts;
+	uint32_t const_count;
+	struct vm_masm_site *sites;
+	uint32_t site_count;
+	uint32_t far_calls;
+	struct vm_jit_opt *version;
+};
+
+/*
+ * Writes the machine code of a version of code from the graph of one of its
+ * entries and the graph's plan (opt-lower.c), reserving the heap's code
+ * region if it has none yet.  Returns 0; ENOTSUP for a unit the compilers do
+ * not take, compilers that are off, a machine no code is made for or an
+ * instruction with no function; ENOMEM; E2BIG for code too large; or EINVAL
+ * for a graph or a plan it cannot write.  After a failure made holds nothing.
+ * It makes no cell and runs no script.
+ */
+int vm_jit_opt_lower(struct vm_heap *heap, struct vm_code *code, const struct vm_jit_ir *graph, const struct vm_jit_opt_plan *plan,
+		     struct vm_jit_opt_code *made);
+void vm_jit_opt_code_release(struct vm_jit_opt_code *made);
+void vm_jit_opt_free(struct vm_jit_opt *version);
 
 #endif

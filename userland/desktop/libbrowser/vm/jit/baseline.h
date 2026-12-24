@@ -61,6 +61,7 @@
 
 #include "vm/bytecode.h"
 #include "vm/jit/feedback.h"
+#include "vm/jit/ir.h"
 #include "vm/jit/jit.h"
 #include "vm/jit/masm.h"
 #include "vm/interpreter-run.h"
@@ -102,7 +103,9 @@
 #define VM_JIT_C_ENTER		(VM_OPCODE_COUNT + 3U)	/* a unit's entry */
 #define VM_JIT_C_TALLY		(VM_OPCODE_COUNT + 4U)	/* the counts of the tests */
 #define VM_JIT_C_NOTED		(VM_OPCODE_COUNT + 5U)	/* the instructions' own functions that record, by rank (vm_jit_op_noted) */
-#define VM_JIT_C_COUNT		(VM_JIT_C_NOTED + VM_JIT_OP_NOTED_COUNT)
+#define VM_JIT_C_LEAVE		(VM_JIT_C_NOTED + VM_JIT_OP_NOTED_COUNT)	/* vm_jit_leave (opt.h) */
+#define VM_JIT_C_TYPED		(VM_JIT_C_LEAVE + 1U)	/* the typed operations' functions, in the order of their nodes' ops */
+#define VM_JIT_C_COUNT		(VM_JIT_C_TYPED + (uint32_t)(VM_JIT_IR_OP_COUNT - VM_JIT_IR_CHECK_INT32))
 
 /* What a template did with an instruction. */
 #define VM_JIT_BL_DONE		0	/* emitted: it falls through to the next instruction or jumps */
