@@ -131,6 +131,7 @@ static volatile uint32_t system_lock;
 void (*__libc_system_fork_child)(void);
 
 extern void __stdio_fork_child(void) __attribute__((weak));
+extern volatile uint32_t __libc_program_threads __attribute__((visibility("hidden")));
 
 #if defined(KERN_DYNAMIC_LIBC)
 #define RTLD_CALL(name) (__rtld_exports.name)
@@ -156,6 +157,7 @@ static void ensure_main(void);
 static void registry_add(struct pthread_tcb *tcb);
 static void run_destructors(struct pthread_tcb *tcb);
 void __pthread_run_thread_objects(void);
+void __pthread_leave_program(void);
 static void detached_enqueue(struct pthread_tcb *tcb);
 static struct pthread_tcb *registry_find(pthread_t tid);
 static struct pthread_tcb *registry_remove(pthread_t tid);
@@ -667,6 +669,7 @@ pthread_create(
 
 	/* From here on the calling thread is no longer the only one. */
 	__atomic_store_n(&threads_created, 1U, __ATOMIC_SEQ_CST);
+	(void)__atomic_add_fetch(&__libc_program_threads, 1U, __ATOMIC_ACQ_REL);
 
 	/* Starts the trampoline with its architecture's ordinary function-entry stack. */
 	error =
@@ -689,6 +692,7 @@ pthread_create(
 		/* Handles the owns stack condition. */
 		if (owns_stack)
 			(void)munmap(stack, mapping_size);
+		__pthread_leave_program();
 
 		/* Returns the computed result. */
 		return error;
@@ -728,6 +732,9 @@ pthread_exit(
 	}
 	run_destructors(tcb);
 
+	/* The program's last thread ends the process here, as exit(0) does. */
+	__pthread_leave_program();
+
 	/* Gives the thread's cached small heap blocks back before it goes. */
 	__libc_heap_thread_exit();
 
@@ -740,6 +747,32 @@ pthread_exit(
 	/* Continue until the operation reaches a terminal state. */
 	for (;;)
 		;
+}
+
+/*
+ * Takes a thread out of the program's threads: the calling one as it ends or
+ * begins to serve the library, or one that could not be created.
+ *
+ * Returns while the program has another thread, and ends the process with
+ * exit(0) otherwise.  The last thread stays counted meanwhile: a thread that an
+ * atexit() function starts is then not the last, and an atexit() function that
+ * calls pthread_exit() comes back here and goes on with what is left.
+ */
+void
+__pthread_leave_program(
+	void)
+{
+	uint32_t count;
+	int taken;
+
+	/* Tries again when another thread has changed the count meanwhile. */
+	count = __atomic_load_n(&__libc_program_threads, __ATOMIC_ACQUIRE);
+	do {
+		if (count == 1U)
+			exit(0);
+		taken = __atomic_compare_exchange_n(&__libc_program_threads, &count, count - 1U, 0,
+						    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+	} while (!taken);
 }
 
 /*
@@ -4189,6 +4222,9 @@ detached_reaper(
 	uint32_t generation;
 
 	(void)argument;
+
+	/* The reaper does not keep a process alive whose program has ended. */
+	__pthread_leave_program();
 
 	/* Continue until the operation reaches a terminal state. */
 	for (;;) {

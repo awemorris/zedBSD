@@ -100,6 +100,7 @@ static int sigev_service_ready;
 static struct sigaction sigev_previous_action;
 
 extern void __signal_restorer(void);
+extern void __pthread_leave_program(void);
 
 static intptr_t sigev_syscall(uint32_t number, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d);
 static int sigev_service_start_locked(void);
@@ -485,6 +486,9 @@ sigev_worker(
 	signal_set = (sigset_t)1ULL << (LIBC_SIGEV_SIGNAL - 1U);
 	(void)sigev_syscall(KERN_SYS_sigprocmask, SIG_UNBLOCK,
 			    (uintptr_t)&signal_set, 0, 0);
+
+	/* The worker does not keep a process alive whose program has ended. */
+	__pthread_leave_program();
 
 	/* Serves the sources until the process ends. */
 	for (;;) {

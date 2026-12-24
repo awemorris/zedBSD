@@ -376,6 +376,12 @@ itself, for the program and for every shared object:
   block, not under a thread-specific key, so a program that has used every key
   loses none of them. A thread that ends destroys its objects before the values
   of its keys. `quick_exit()` and `_exit()` destroy nothing.
+- The end of the program's last thread is an `exit(0)` that this thread calls
+  after its own objects and keys are gone, whichever thread it is. The C library
+  counts the threads of the program for this; the kernel ends a process whose
+  last thread goes without running anything of it. The library's own threads
+  (the one that joins detached threads and the one behind `SIGEV_THREAD`) take
+  themselves out of the count when they start, so they keep no process alive.
 
 **Unloading.** The run-time loader decides what to unload by what can still
 reach an object, not by counting references:

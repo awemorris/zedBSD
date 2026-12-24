@@ -32,7 +32,8 @@ extract() {
 # stand-in.
 {
 	for function in pthread_key_create pthread_key_delete pthread_setspecific \
-	    pthread_getspecific run_destructors pthread_exit pthread_testcancel; do
+	    pthread_getspecific run_destructors pthread_exit pthread_testcancel \
+	    __pthread_leave_program; do
 		extract pthread.c $function
 	done
 	awk '/^struct cxa_thread_entry [{]$/ { take = 1 }
@@ -46,7 +47,7 @@ if ! grep -q '^__cxa_thread_atexit_impl[(]' "$WORK/section.inc"; then
 	echo "cannot find the registration of thread-local destructors in $SRC"
 	exit 2
 fi
-for function in run_destructors pthread_exit pthread_testcancel exit quick_exit; do
+for function in run_destructors pthread_exit pthread_testcancel __pthread_leave_program exit quick_exit; do
 	if ! grep -q "^$function[(]" "$WORK/section.inc"; then
 		echo "cannot find $function() in $SRC"
 		exit 2

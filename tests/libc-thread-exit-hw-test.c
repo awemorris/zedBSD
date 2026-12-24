@@ -68,7 +68,8 @@
  * object made by the destructor of a key, and the main thread's objects when
  * that thread ends before others, and lets a cancellation end the thread inside
  * exit(), so a run on such a host wants less.  Nor does it leave its own
- * thread behind a timer out of the count, so that case is not run there.
+ * thread behind a timer out of the count, or go on when an atexit() function of
+ * the last thread starts a thread or ends, so those cases are not run there.
  */
 #if defined(__linux__)
 #define WANTED_ADD_IN_KEY	"kj"
@@ -776,6 +777,16 @@ case_last_thread(
 	pthread_exit(NULL);
 }
 
+/* A thread that stays for good. */
+static void *
+thread_waits(
+	void *argument)
+{
+	for (;;)
+		(void)pause();
+	return argument;
+}
+
 /* The main thread may be the last one itself. */
 static int
 case_last_main(
@@ -784,6 +795,51 @@ case_last_main(
 	prepare_exit(at_exit);
 	add(destroy, "1");
 	pthread_exit((void *)(uintptr_t)77U);
+}
+
+/* A thread that is cancelled while it waits. */
+static void *
+thread_cancelled(
+	void *argument)
+{
+	add(destroy, "3");
+	pause_for(100000L);
+	(void)pthread_cancel(pthread_self());
+	pthread_testcancel();
+	put("[not cancelled]");
+	return argument;
+}
+
+/* The last thread may end by a cancellation. */
+static int
+case_last_cancelled(
+	void)
+{
+	prepare_exit(at_exit);
+	(void)start(thread_cancelled);
+	pthread_exit(NULL);
+}
+
+/* The child of a fork() has one thread, whatever the parent had. */
+static int
+case_last_in_child(
+	void)
+{
+	pid_t child;
+	int status;
+
+	/* The parent has another thread, which the child does not have. */
+	(void)start(thread_waits);
+	child = fork();
+	if (child < 0)
+		return 9;
+	if (child == 0) {
+		prepare_exit(at_exit);
+		add(destroy, "1");
+		pthread_exit(NULL);
+	}
+	(void)waitpid(child, &status, 0);
+	_exit(WIFEXITED(status) ? WEXITSTATUS(status) : 9);
 }
 
 /* A detached thread is the last one like any other. */
@@ -800,7 +856,81 @@ case_last_detached(
 	pthread_exit(NULL);
 }
 
+/* A thread that ends at about the same time as the others. */
+static void *
+thread_ends(
+	void *argument)
+{
+	pause_for((long)(round_number * 37 % 11) * 20L);
+	return argument;
+}
+
+/* Of many threads that end together one is the last, and only one. */
+static int
+case_last_race(
+	void)
+{
+	pthread_t thread;
+	int i;
+
+	(void)atexit(at_exit);
+	for (i = 0; i < RACE_THREADS; i++) {
+		thread = start(thread_ends);
+		if (i % 2 == 0)
+			(void)pthread_detach(thread);
+	}
+	pause_for((long)(round_number % 10) * 30L);
+	pthread_exit(NULL);
+}
+
 #if !defined(__linux__)
+/* A thread that tells it has run. */
+static void *
+thread_writes(
+	void *argument)
+{
+	put("3");
+	return argument;
+}
+
+/* An atexit() function that runs a thread to its end. */
+static void
+at_exit_thread(
+	void)
+{
+	run(thread_writes);
+}
+
+/* A thread of an atexit() function is not the last one, whose exit() goes on. */
+static int
+case_last_starts(
+	void)
+{
+	prepare_exit(at_exit);
+	(void)atexit(at_exit_thread);
+	add(destroy, "1");
+	pthread_exit(NULL);
+}
+
+/* An atexit() function that ends the last thread leaves the rest to do. */
+static void
+at_exit_leave(
+	void)
+{
+	put("e");
+	pthread_exit(NULL);
+}
+
+/* What is left of the end of the process still runs. */
+static int
+case_last_leaves(
+	void)
+{
+	prepare_exit(at_exit);
+	(void)atexit(at_exit_leave);
+	pthread_exit(NULL);
+}
+
 /* A function a timer would call. */
 static void
 timer_function(
@@ -854,7 +984,12 @@ static const struct exit_case cases[] = {
 	{ "last-thread", case_last_thread, WANTED_LAST_THREAD, 0, 1, 1 },
 	{ "last-main", case_last_main, "1afo", 0, 1, 1 },
 	{ "last-detached", case_last_detached, WANTED_LAST_THREAD, 0, 1, 1 },
+	{ "last-cancelled", case_last_cancelled, "3afo", 0, 1, 1 },
+	{ "last-in-child", case_last_in_child, "1afo", 0, 1, 1 },
+	{ "last-race", case_last_race, "a", 0, RACE_ROUNDS, 1 },
 #if !defined(__linux__)
+	{ "last-starts", case_last_starts, "13jafo", 0, 1, 1 },
+	{ "last-leaves", case_last_leaves, "eafo", 0, 1, 1 },
 	{ "last-timer", case_last_timer, "1afo", 0, 1, 1 },
 #endif
 };

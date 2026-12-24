@@ -61,6 +61,18 @@ and then terminates the thread with
 as its exit status.
 The function does not return.
 .PP
+When the last thread of the program terminates, however it does so and whether it is detached or not,
+the process ends as if
+.BR exit (3)
+had been called with 0:
+the functions registered with
+.BR atexit (3)
+run, on the stack of that thread, and the output streams are flushed.
+The value of the thread is not the status of the process.
+A thread that the library runs for its own use, as it does for detached threads and for
+.B SIGEV_THREAD
+notifications, does not keep the process alive.
+.PP
 .B pthread_join
 waits until the thread
 .I thread
@@ -165,6 +177,7 @@ The initial thread cannot be detached.
 .PP
 A thread that is created detached is joinable for a short time between its creation and the detach.
 .SH SEE ALSO
+.BR exit (3),
 .BR pthread_attr_init (3),
 .BR pthread_cancel (3),
 .BR pthread_key_create (3),
