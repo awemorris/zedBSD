@@ -102,6 +102,7 @@ main(
 	int index;
 	int ok;
 	int failed;
+	int status;
 
 	/* The options; the files follow argv[0]. */
 	memset(&options, 0, sizeof(options));
@@ -121,12 +122,11 @@ main(
 			failed = 1;
 	}
 
-	/* A file whose name could not be written. */
-	if (failed)
-		return 1;
+	/* A file whose name could not be found, or output that was lost, fails. */
+	status = command_finish_output(failed);
 
-	/* Succeeded. */
-	return 0;
+	/* Reports whether every name was written. */
+	return status;
 }
 
 /*
@@ -142,6 +142,7 @@ read_options(
 	struct command_options scan;
 	const char *posix;
 	int code;
+	int status;
 
 	/* A newline after each name by default; messages only for POSIX. */
 	options->newline = 1;
@@ -191,7 +192,8 @@ read_options(
 			break;
 		case OPTION_VERSION:
 			printf("readlink (" ZEDBSD_OS_NAME ") 1.0\n");
-			exit(0);
+			status = command_finish_output(0);
+			exit(status);
 		default:
 			usage();
 		}

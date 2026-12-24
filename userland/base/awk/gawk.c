@@ -88,13 +88,15 @@ gawk_call(
 /*
  * Fills the array of match's third argument: the whole match at 0 and each
  * group that took part at its number, with (n, "start") and (n, "length")
- * after them, keyed with SUBSEP between.  The array is emptied first.
+ * after them, in characters of the locale, keyed with SUBSEP between.  The
+ * array is emptied first.
  */
 void
 gawk_match_groups(
 	struct node *array_node,
 	regex_t *regex,
-	const char *text)
+	const char *text,
+	size_t text_length)
 {
 	regmatch_t matches[MATCH_GROUPS];
 	struct array *array;
@@ -104,7 +106,10 @@ gawk_match_groups(
 	char number[24];
 	size_t group;
 	size_t length;
+	size_t start;
+	size_t matched;
 	int result;
+	int bytes;
 
 	/* The array, emptied. */
 	array = node_array(array_node);
@@ -114,6 +119,9 @@ gawk_match_groups(
 	result = regexec(regex, text, MATCH_GROUPS, matches, 0);
 	if (result != 0)
 		return;
+
+	/* Whether the positions in bytes are the positions in characters. */
+	bytes = text_is_bytes(text, text_length);
 
 	/* Each group that took part. */
 	separator = special_text(SPECIAL_SUBSEP, &separator_length);
@@ -127,13 +135,21 @@ gawk_match_groups(
 		set_text_element(array, number, length, text + matches[group].rm_so,
 				 (size_t)(matches[group].rm_eo - matches[group].rm_so));
 
+		/* Where it starts and how long it is, counted in characters. */
+		start = (size_t)matches[group].rm_so;
+		matched = (size_t)(matches[group].rm_eo - matches[group].rm_so);
+		if (!bytes) {
+			matched = text_count(text + start, matched);
+			start = text_count(text, start);
+		}
+
 		/* Where it starts, from 1. */
 		key.length = 0;
 		buffer_append(&key, number, length);
 		buffer_append(&key, separator, separator_length);
 		buffer_append(&key, "start", 5);
 		set_number_element(array, key.data, key.length,
-				   (double)matches[group].rm_so + 1.0);
+				   (double)start + 1.0);
 
 		/* How long it is. */
 		key.length = 0;
@@ -141,7 +157,7 @@ gawk_match_groups(
 		buffer_append(&key, separator, separator_length);
 		buffer_append(&key, "length", 6);
 		set_number_element(array, key.data, key.length,
-				   (double)(matches[group].rm_eo - matches[group].rm_so));
+				   (double)matched);
 	}
 
 	/* The key's buffer goes. */

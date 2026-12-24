@@ -38,6 +38,7 @@
 #include "lib/zc_obj.h"
 #include "lib/zc_target.h"
 #include "ld/ld.h"
+#include "ld/ld_script.h"
 
 /* SHF_EXCLUDE: the linker leaves out a section that has it (a processor-specific flag of [GABI] 4). */
 #define LK_SHF_EXCLUDE		0x80000000U
@@ -100,6 +101,12 @@ lk_assign_sections(
 	uint32_t index;
 	int status;
 	int failed;
+
+	/* A linker script decides the output sections itself. */
+	if (ctx->script != NULL) {
+		status = lk_script_assign_sections(ctx);
+		return status;
+	}
 
 	/* Looks at every section of every object in link order, which fixes the order of the members of each output section. */
 	failed = 0;
@@ -191,6 +198,7 @@ lk_layout(
 	struct lk_output_section *output;
 	struct lk_output_section *last;
 	struct lk_symbol *entry_symbol;
+	const char *entry_name;
 	struct zc_elf_form form;
 	uint64_t page;
 	uint64_t address;
@@ -276,8 +284,9 @@ lk_layout(
 
 	/* The program starts at the entry symbol; a shared object without one starts nowhere. */
 	ctx->entry = 0;
-	if (ctx->options->entry != NULL) {
-		entry_symbol = lk_symbol_lookup(ctx, ctx->options->entry);
+	entry_name = lk_entry_name(ctx);
+	if (entry_name != NULL) {
+		entry_symbol = lk_symbol_lookup(ctx, entry_name);
 		if (entry_symbol != NULL)
 			ctx->entry = entry_symbol->address;
 	}
@@ -377,16 +386,14 @@ lk_symbol_address(
 }
 
 /*
- * Decides where an input section goes by its type, flags and name; returns 1 and the output section's description, 0 to leave the section out, or -1 after an error.
+ * Tells whether an input section takes part in the output: 1, or 0 when it
+ * is left out, or -1 after a diagnostic for a section the linker does not
+ * take.
  */
-static int
-classify_input(
+int
+lk_input_is_placed(
 	struct lk_ctx *ctx,
-	struct lk_input_section *input,
-	const char **name,
-	enum lk_section_rank *rank,
-	uint32_t *type,
-	uint64_t *flags)
+	struct lk_input_section *input)
 {
 	const struct zc_obj_section *section;
 	const char *section_name;
@@ -443,6 +450,41 @@ classify_input(
 		zc_error(ctx->diag, NULL, "%s(%s): the section is both writable and executable", input->file->name, section_name);
 		return -1;
 	}
+
+	/* Succeeded: the section is part of the output. */
+	return 1;
+}
+
+/*
+ * Decides where an input section goes by its type, flags and name; returns 1 and the output section's description, 0 to leave the section out, or -1 after an error.
+ */
+static int
+classify_input(
+	struct lk_ctx *ctx,
+	struct lk_input_section *input,
+	const char **name,
+	enum lk_section_rank *rank,
+	uint32_t *type,
+	uint64_t *flags)
+{
+	const struct zc_obj_section *section;
+	const char *section_name;
+	uint64_t input_flags;
+	uint32_t input_type;
+	int status;
+
+	/* Leaves out, or refuses, what no layout takes. */
+	status = lk_input_is_placed(ctx, input);
+	if (status < 0)
+		return -1;
+	if (status == 0)
+		return 0;
+
+	/* Reads the section's own description. */
+	section = input->section;
+	section_name = section->name;
+	input_flags = section->flags;
+	input_type = section->type;
 
 	/* Thread-local data and its zero-filled part. */
 	if ((input_flags & ZC_SHF_TLS) != 0) {
@@ -816,6 +858,7 @@ add_segment(
 	if (type == ZC_PT_GNU_STACK)
 		segment->offset = 0;
 	segment->vaddr = vaddr;
+	segment->paddr = vaddr;
 	segment->file_size = file_size;
 	segment->memory_size = memory_size;
 	segment->align = align;

@@ -140,6 +140,7 @@ main(
 	int value;
 	int last;
 	int argument;
+	int status;
 
 	/* The options; the strings follow argv[0]. */
 	invert = 0;
@@ -241,8 +242,11 @@ main(
 		last = value;
 	}
 
-	/* Succeeded. */
-	return 0;
+	/* Writes the bytes out, reporting output that could not be written. */
+	status = command_finish_output(0);
+
+	/* Reports whether the output was written. */
+	return status;
 }
 
 /* Expands a string into its characters. */
@@ -710,9 +714,12 @@ static void
 version(
 	void)
 {
+	int status;
+
 	/* The name and where it comes from. */
 	printf("tr (" ZEDBSD_OS_NAME ") 1.0\n");
-	exit(0);
+	status = command_finish_output(0);
+	exit(status);
 }
 
 /* Reports the usage and ends tr. */
