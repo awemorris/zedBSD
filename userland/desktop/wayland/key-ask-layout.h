@@ -85,9 +85,10 @@ enum kwl_key_ask_row {
  * What to do (BODY) is given in the sizes it may take: whether it fits one
  * line at 36 (body_big), how many lines it takes at 24 (body_lines) and
  * whether it fits one line at 20 (body_sign).  A state with a long text is
- * plain: lines[KWL_KEY_ROW_BODY] counts its lines at 15.  note_late adds a
- * line under it saying the time is nearly over; shrinks says that a card of
- * one column is only as tall as what it holds.
+ * plain: lines[KWL_KEY_ROW_BODY] counts its lines at 15.  note_late keeps a
+ * line saying the time is nearly over, under the picture's note or, without a
+ * picture, under the accounts; shrinks says that a card of one column is only
+ * as tall as what it holds.
  */
 struct kwl_key_ask_wants {
 	int32_t width;
@@ -109,7 +110,9 @@ struct kwl_key_ask_wants {
  * the top of each row (-1: left out), the place what is to be done takes
  * (stage) and the picture's place in it (a height of 0: none), the size of
  * what to do (36, 24, 20 or 15; 0: none), the lines of the PIN's status,
- * whether the picture's note shows, the rectangles of the field, its arrow and
+ * whether the picture's note shows, the lines the site and the page have (a
+ * column too tall even with every name left out gives their second lines up),
+ * the rectangles of the field, its arrow and
  * the keypad (a height of 0: none), of the rows of accounts and of the buttons
  * (0: OK, 1: Cancel or Close; one alone is 1).  The names and the buttons are
  * in the column text (x, width), what to do in the column entry, which is the
@@ -127,6 +130,8 @@ struct kwl_key_ask_layout {
 	unsigned body_size;
 	unsigned status_lines;
 	unsigned note;
+	unsigned site_lines;
+	unsigned origin_lines;
 	int32_t field[4];
 	int32_t confirm[4];
 	int32_t keypad[4];

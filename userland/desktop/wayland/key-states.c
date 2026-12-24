@@ -38,7 +38,7 @@ static const struct state_row state_rows[KWL_KEY_STATE_COUNT] = {
 	{ STATE_BIT(KWL_KEY_STATE_INSERT) | STATE_BIT(KWL_KEY_STATE_NO_ACCESS) | STATE_BIT(KWL_KEY_STATE_TOUCH) |
 		STATE_BIT(KWL_KEY_STATE_PIN) | STATE_BIT(KWL_KEY_STATE_REPLUG) | STATE_BIT(KWL_KEY_STATE_WRONG_KEY) |
 		STATE_BIT(KWL_KEY_STATE_NOTICE),
-		{ "Looking for your security key...", NULL, NULL, NULL, KWL_KEY_PICTURE_PLUGGED, 0U, KWL_KEY_BUTTON_CANCEL } },
+		{ "Looking for your security key...", NULL, NULL, NULL, KWL_KEY_PICTURE_NONE, 0U, KWL_KEY_BUTTON_CANCEL } },
 	/* INSERT: no key is there. */
 	{ STATE_BIT(KWL_KEY_STATE_WAIT) | STATE_BIT(KWL_KEY_STATE_NO_ACCESS) | STATE_BIT(KWL_KEY_STATE_NOTICE),
 		{ "Insert your key", "Insert your key again", "Insert your security key into a USB port.",

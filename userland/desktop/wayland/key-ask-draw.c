@@ -17,8 +17,11 @@
  * picture of the key and a note, or the accounts; the buttons stand apart.
  * Which columns and places they take is the output's shape and
  * kwl_key_ask_layout's answer (key-ask-layout.c) from the lines each wraps
- * into; the input is then read against the frame drawn.  A name too long for
- * its line loses its left, so that what names its owner stays.  The PIN is
+ * into; the input is then read against the frame drawn.  The site and the
+ * page take more lines in two columns before they are cut; a name too long
+ * for its lines loses its left, so that what names its owner stays.  The line
+ * saying that the time is nearly over has its place from the start, so that
+ * nothing moves when it comes.  The PIN is
  * drawn as dots from its length alone: no character of it is ever drawn.
  * What accepts is faint until the dialog is armed; Cancel is not, since it
  * acts at once.  A PIN's field and keypad are faint too while the field waits
@@ -93,6 +96,16 @@
 #define KEY_DRAW_BODY_LINES	3U
 #define KEY_DRAW_NOTE_LINES	2U
 
+/*
+ * The most lines the site takes in two columns, and the page: a narrow left
+ * column gives the page a third line, so that no less of it shows than one
+ * line across the card would.  And the site's step from line to line.
+ */
+#define KEY_DRAW_SITE_LINES	2U
+#define KEY_DRAW_PAGE_LINES	2U
+#define KEY_DRAW_LOW_PAGE_LINES	3U
+#define KEY_DRAW_SITE_STEP	24
+
 /* The room for a line with a site, a page or a program's path in it, a wrapped line, and a status line. */
 #define KEY_DRAW_TEXT		1200U
 #define KEY_DRAW_PIECE		512U
@@ -121,6 +134,9 @@ struct key_draw_card {
 	unsigned plain;
 	unsigned pin;
 	unsigned late;
+	enum glass_size site_size;
+	unsigned site_lines;
+	unsigned origin_lines;
 	struct key_draw_block heading;
 	struct key_draw_block app;
 	struct key_draw_block warning;
@@ -140,6 +156,9 @@ static const float key_draw_ink[4] = { 0.10f, 0.14f, 0.22f, 1.0f };
 static const float key_draw_soft[4] = { 0.30f, 0.36f, 0.46f, 1.0f };
 static const float key_draw_warning[4] = { 0.72f, 0.12f, 0.10f, 1.0f };
 
+static void key_draw_dim(struct kwl_server *server, struct kwl_list *command, float x, float y, float width, float height);
+static void key_draw_address(struct kwl_server *server, const struct kwl_key_view *view, const struct kwl_key_ask_space *space,
+    struct key_draw_card *card);
 static void key_draw_texts(struct kwl_server *server, const struct kwl_key_view *view, const struct kwl_key_ask_space *space, uint64_t now,
     struct key_draw_card *card);
 static void key_draw_body(struct kwl_server *server, const struct kwl_key_view *view, const struct kwl_key_ask_space *space,
@@ -162,6 +181,9 @@ static void key_draw_wrap(struct kwl_server *server, enum glass_size size, const
 static void key_draw_block(struct kwl_server *server, struct kwl_list *command, enum glass_size size, const struct key_draw_block *block, int32_t middle, int32_t baseline, int32_t step, int32_t limit, const float *ink);
 static void key_draw_middle(struct kwl_server *server, struct kwl_list *command, enum glass_size size, int32_t middle, int32_t baseline, const char *text, int32_t limit, const float *ink);
 static void key_draw_value(struct kwl_server *server, struct kwl_list *command, const char *pattern, const char *value, int32_t middle, int32_t baseline, int32_t limit);
+static void key_draw_fit(struct kwl_server *server, enum glass_size size, const char *pattern, const char *value, int32_t limit, unsigned most,
+    char *out, size_t out_size, struct key_draw_block *block);
+static int key_draw_split(struct kwl_server *server, enum glass_size size, const char *text, int32_t limit, unsigned most, struct key_draw_block *block);
 static void key_draw_tail(struct kwl_server *server, enum glass_size size, const char *text, int32_t limit, char *out, size_t out_size);
 
 /*
@@ -179,7 +201,6 @@ kwl_key_ask_draw(
 	struct kwl_key_ask_wants wants;
 	struct kwl_key_ask_layout layout;
 	struct glass_shape shape;
-	float dark[4];
 	uint64_t now;
 	int armed;
 
@@ -202,11 +223,7 @@ kwl_key_ask_draw(
 	kwl_backdrop_reset(server);
 
 	/* The whole screen darkened. */
-	dark[0] = 0.0f;
-	dark[1] = 0.0f;
-	dark[2] = 0.0f;
-	dark[3] = KEY_DRAW_DARK;
-	glass_draw_solid(server, command, 0.0f, 0.0f, (float)server->width, (float)server->height, 0.0f, dark);
+	key_draw_dim(server, command, 0.0f, 0.0f, (float)server->width, (float)server->height);
 
 	/* The columns the output gives, the texts measured for them, then the card laid out for those. */
 	kwl_key_ask_shape((int32_t)server->width, (int32_t)server->height, view->side, &space);
@@ -256,7 +273,6 @@ kwl_key_ask_draw_head(
 	struct kwl_list *command)
 {
 	const struct kwl_key_view *view;
-	float dark[4];
 
 	/* Only while it shows over the desktop, in a head's pass. */
 	view = kwl_key_view_get();
@@ -272,11 +288,30 @@ kwl_key_ask_draw_head(
 		return;
 
 	/* The head's whole part of the plane, as dark as the output. */
-	dark[0] = 0.0f;
-	dark[1] = 0.0f;
-	dark[2] = 0.0f;
-	dark[3] = KEY_DRAW_DARK;
-	glass_draw_solid(server, command, (float)server->view_x, (float)server->view_y, (float)server->view_width, (float)server->view_height, 0.0f, dark);
+	key_draw_dim(server, command, (float)server->view_x, (float)server->view_y, (float)server->view_width, (float)server->view_height);
+}
+
+/* Darkens a rectangle; in its light colours in the dark appearance too, which would turn the black over into white. */
+static void
+key_draw_dim(
+	struct kwl_server *server,
+	struct kwl_list *command,
+	float x,
+	float y,
+	float width,
+	float height)
+{
+	struct glass_shape shape;
+
+	/* A solid black that the appearance leaves alone. */
+	glass_shape_init(&shape, x, y, width, height);
+	shape.mode = MODE_SOLID;
+	shape.color[0] = 0.0f;
+	shape.color[1] = 0.0f;
+	shape.color[2] = 0.0f;
+	shape.color[3] = KEY_DRAW_DARK;
+	shape.light = 1U;
+	glass_shape_draw(server, command, &shape);
 }
 
 /* Finds what the card says this frame, and wraps what takes more than a line into the columns of the space. */
@@ -305,6 +340,9 @@ key_draw_texts(
 	most = 1U;
 	if (space->shape != KWL_KEY_SHAPE_TALL)
 		most = KEY_DRAW_NAME_LINES;
+
+	/* The site and the page, in as many lines as the column allows. */
+	key_draw_address(server, view, space, card);
 
 	/* What is asked. */
 	heading = kl_tr("Sign in with a security key");
@@ -348,6 +386,47 @@ key_draw_texts(
 }
 
 /*
+ * Finds how many lines the site and the page take: one in one column, more in
+ * two.  A low card's column takes the site smaller before it breaks it.
+ */
+static void
+key_draw_address(
+	struct kwl_server *server,
+	const struct kwl_key_view *view,
+	const struct kwl_key_ask_space *space,
+	struct key_draw_card *card)
+{
+	struct key_draw_block block;
+	char line[KEY_DRAW_TEXT];
+	unsigned most;
+	int32_t width;
+
+	/* The site's size. */
+	card->site_size = SIZE_SIGN;
+	width = glass_text_width(server, SIZE_SIGN, view->site);
+	if (width > space->text && space->shape == KWL_KEY_SHAPE_LOW)
+		card->site_size = SIZE_TITLE;
+
+	/* Its lines. */
+	most = 1U;
+	if (space->shape != KWL_KEY_SHAPE_TALL)
+		most = KEY_DRAW_SITE_LINES;
+	key_draw_fit(server, card->site_size, "{1}", view->site, space->text, most, line, sizeof(line), &block);
+	card->site_lines = block.count;
+
+	/* The page's, when the card names one. */
+	if (view->origin[0] == '\0')
+		return;
+	most = 1U;
+	if (space->shape == KWL_KEY_SHAPE_WIDE)
+		most = KEY_DRAW_PAGE_LINES;
+	if (space->shape == KWL_KEY_SHAPE_LOW)
+		most = KEY_DRAW_LOW_PAGE_LINES;
+	key_draw_fit(server, SIZE_BAR, kl_tr("Page: {1}"), view->origin, space->text, most, line, sizeof(line), &block);
+	card->origin_lines = block.count;
+}
+
+/*
  * Finds what to do, the picture of the state and the picture's note: a touch
  * with more than one key says which to take, and an empty port asks again for
  * a key that was there.
@@ -370,7 +449,7 @@ key_draw_body(
 		card->pin = 1U;
 	card->picture = card->screen.picture;
 	card->plain = 0U;
-	if (card->picture == KWL_KEY_PICTURE_NONE && !card->pin)
+	if (card->picture == KWL_KEY_PICTURE_NONE && !card->pin && view->state != KWL_KEY_STATE_WAIT)
 		card->plain = 1U;
 
 	/* A state without a text shows no more. */
@@ -475,14 +554,14 @@ key_draw_wants(
 	wants->before = view->side;
 	wants->lines[KWL_KEY_ROW_MARK] = 1U;
 	wants->lines[KWL_KEY_ROW_HEADING] = (uint8_t)card->heading.count;
-	wants->lines[KWL_KEY_ROW_SITE] = 1U;
+	wants->lines[KWL_KEY_ROW_SITE] = (uint8_t)card->site_lines;
 	wants->lines[KWL_KEY_ROW_APP] = 1U;
 	if (card->app.count != 0U)
 		wants->lines[KWL_KEY_ROW_APP] = (uint8_t)card->app.count;
 
 	/* The names a request may add. */
 	if (view->origin[0] != '\0')
-		wants->lines[KWL_KEY_ROW_ORIGIN] = 1U;
+		wants->lines[KWL_KEY_ROW_ORIGIN] = (uint8_t)card->origin_lines;
 
 	/* Says which page holds the frame. */
 	if (view->framed)
@@ -524,8 +603,12 @@ key_draw_wants(
 	if (card->picture != KWL_KEY_PICTURE_NONE)
 		wants->lines[KWL_KEY_ROW_PICTURE] = 1U;
 
-	/* The time nearly over takes a line of its own where the PIN's status does not say it. */
-	if (card->late && !card->pin)
+	/*
+	 * The time nearly over takes a line of its own where the PIN's status
+	 * does not say it; a request long enough to say it keeps the line from
+	 * the start, so that nothing moves when it comes.
+	 */
+	if (view->late_ms != 0U && !card->pin)
 		wants->note_late = 1U;
 
 	/* The accounts, and the buttons: OK beside Cancel only for a key registered already. */
@@ -552,9 +635,9 @@ key_draw_names(
 	const struct key_draw_card *card,
 	const struct kwl_key_ask_layout *layout)
 {
+	struct key_draw_block block;
 	char line[KEY_DRAW_TEXT];
 	const char *name;
-	enum glass_size size;
 	int32_t middle;
 	int32_t limit;
 	int32_t top;
@@ -579,23 +662,19 @@ key_draw_names(
 	if (top >= 0)
 		key_draw_block(server, command, SIZE_TITLE, &card->heading, middle, top + KEY_DRAW_BASE_TITLE, KEY_DRAW_LINE_STEP, limit, key_draw_soft);
 
-	/* The site, keeping its end; a low card's column takes it smaller before cutting it. */
+	/* The site, keeping its end. */
 	top = layout->top[KWL_KEY_ROW_SITE];
 	if (top >= 0) {
-		size = SIZE_SIGN;
-		width = glass_text_width(server, size, view->site);
-		if (width > limit && layout->space.shape == KWL_KEY_SHAPE_LOW)
-			size = SIZE_TITLE;
-
-		/* Cut at its left when it still does not fit. */
-		key_draw_tail(server, size, view->site, limit, line, sizeof(line));
-		key_draw_middle(server, command, size, middle, top + KEY_DRAW_BASE_SITE, line, limit, key_draw_ink);
+		key_draw_fit(server, card->site_size, "{1}", view->site, limit, layout->site_lines, line, sizeof(line), &block);
+		key_draw_block(server, command, card->site_size, &block, middle, top + KEY_DRAW_BASE_SITE, KEY_DRAW_SITE_STEP, limit, key_draw_ink);
 	}
 
 	/* The page when its host is another name, and the page it is embedded in. */
 	top = layout->top[KWL_KEY_ROW_ORIGIN];
-	if (top >= 0)
-		key_draw_value(server, command, kl_tr("Page: {1}"), view->origin, middle, top + KEY_DRAW_BASE_BAR, limit);
+	if (top >= 0) {
+		key_draw_fit(server, SIZE_BAR, kl_tr("Page: {1}"), view->origin, limit, layout->origin_lines, line, sizeof(line), &block);
+		key_draw_block(server, command, SIZE_BAR, &block, middle, top + KEY_DRAW_BASE_BAR, KEY_DRAW_LINE_STEP, limit, key_draw_soft);
+	}
 
 	/* Names the top page when the request is in a frame. */
 	top = layout->top[KWL_KEY_ROW_TOP];
@@ -711,6 +790,7 @@ key_draw_lines(
 	const char *first;
 	const char *only;
 	const float *ink;
+	char both[2U * KEY_DRAW_STATUS];
 	int32_t middle;
 	int32_t limit;
 	int32_t top;
@@ -739,13 +819,23 @@ key_draw_lines(
 	if (card->status_warns || (first != NULL && first == card->late_line))
 		ink = key_draw_warning;
 
-	/* One line: the tries when few are left, else what happened, else the tries. */
+	/*
+	 * One line: the tries when few are left, after "Wrong PIN." where both
+	 * fit; else what happened, else the tries.
+	 */
 	if (layout->status_lines < 2U) {
 		only = first;
 		if (only == NULL)
 			only = tries;
-		if (view->retries != 0U && view->retries <= 3U && tries[0] != '\0')
+		if (view->retries != 0U && view->retries <= 3U && tries[0] != '\0') {
 			only = tries;
+			if (view->wrong != 0 && first != NULL && first != card->late_line) {
+				(void)snprintf(both, sizeof(both), "%s %s", first, card->status_short);
+				width = glass_text_width(server, SIZE_BAR, both);
+				if (width <= limit)
+					only = both;
+			}
+		}
 		key_draw_middle(server, command, SIZE_BAR, middle, baseline, only, limit, ink);
 		return;
 	}
@@ -1239,4 +1329,166 @@ key_draw_tail(
 
 	/* Writes the dots and the tail. */
 	(void)snprintf(out, out_size, "...%s", text + start);
+}
+
+/*
+ * Formats pattern with value and breaks it into at most most lines of limit
+ * pixels, losing the value's left (marked with "...") when the lines cannot
+ * hold it whole.  out, of at least the pattern, the value and three bytes
+ * more, is what block's lines are in.
+ */
+static void
+key_draw_fit(
+	struct kwl_server *server,
+	enum glass_size size,
+	const char *pattern,
+	const char *value,
+	int32_t limit,
+	unsigned most,
+	char *out,
+	size_t out_size,
+	struct key_draw_block *block)
+{
+	char tail[KEY_DRAW_TEXT];
+	size_t length;
+	size_t low;
+	size_t high;
+	size_t half;
+	size_t start;
+	int fits;
+
+	/* Whole when it fits. */
+	(void)kl_tr_format(out, out_size, pattern, value, (const char *)NULL);
+	fits = key_draw_split(server, size, out, limit, most, block);
+	if (fits)
+		return;
+
+	/* The first byte whose character starts a tail that fits, found by halves. */
+	length = strlen(value);
+	low = 0U;
+	high = length;
+	while (low < high) {
+		half = low + (high - low) / 2U;
+		start = half;
+		while (start < length && ((unsigned char)value[start] & 0xC0U) == 0x80U)
+			start++;
+
+		/* Breaks the tail with the dots in front. */
+		(void)snprintf(tail, sizeof(tail), "...%s", value + start);
+		(void)kl_tr_format(out, out_size, pattern, tail, (const char *)NULL);
+		fits = key_draw_split(server, size, out, limit, most, block);
+		if (fits) {
+			high = half;
+		} else {
+			low = half + 1U;
+		}
+	}
+
+	/* Succeeded: from that character on. */
+	start = low;
+	while (start < length && ((unsigned char)value[start] & 0xC0U) == 0x80U)
+		start++;
+
+	/* Writes the dots and the tail, and breaks them. */
+	(void)snprintf(tail, sizeof(tail), "...%s", value + start);
+	(void)kl_tr_format(out, out_size, pattern, tail, (const char *)NULL);
+	(void)key_draw_split(server, size, out, limit, most, block);
+}
+
+/*
+ * Breaks a text into at most most lines of limit pixels, at characters, the
+ * lines filled from its end: a later line holds as much of the end as fits,
+ * the first line what is left.  Returns 1 when every line fits, 0 when the
+ * first is still too long (it is cut where it is drawn).
+ */
+static int
+key_draw_split(
+	struct kwl_server *server,
+	enum glass_size size,
+	const char *text,
+	int32_t limit,
+	unsigned most,
+	struct key_draw_block *block)
+{
+	char piece[KEY_DRAW_TEXT];
+	size_t from[KEY_DRAW_LINES];
+	size_t to[KEY_DRAW_LINES];
+	size_t end;
+	size_t low;
+	size_t high;
+	size_t half;
+	size_t start;
+	unsigned count;
+	unsigned index;
+	int32_t width;
+
+	/* A block holds no more lines than this. */
+	if (most > KEY_DRAW_LINES)
+		most = KEY_DRAW_LINES;
+
+	/* The later lines, from the end. */
+	end = strlen(text);
+	count = 0U;
+	while (count + 1U < most) {
+		/* What is left fits one line. */
+		(void)snprintf(piece, sizeof(piece), "%.*s", (int)end, text);
+		width = glass_text_width(server, size, piece);
+		if (width <= limit)
+			break;
+
+		/* The first byte whose character starts a tail of what is left that fits, found by halves. */
+		low = 0U;
+		high = end;
+		while (low < high) {
+			half = low + (high - low) / 2U;
+			start = half;
+			while (start < end && ((unsigned char)text[start] & 0xC0U) == 0x80U)
+				start++;
+
+			/* Measures the tail. */
+			(void)snprintf(piece, sizeof(piece), "%.*s", (int)(end - start), text + start);
+			width = glass_text_width(server, size, piece);
+			if (width <= limit) {
+				high = half;
+			} else {
+				low = half + 1U;
+			}
+		}
+		start = low;
+		while (start < end && ((unsigned char)text[start] & 0xC0U) == 0x80U)
+			start++;
+
+		/* Not one character fits: the first line takes what is left. */
+		if (start >= end)
+			break;
+
+		/* Keeps the line. */
+		from[count] = start;
+		to[count] = end;
+		count++;
+		end = start;
+	}
+
+	/* The first line: what is left, its end where it is too long to draw. */
+	from[count] = 0U;
+	if (end >= KEY_DRAW_PIECE) {
+		from[count] = end - (KEY_DRAW_PIECE - 1U);
+		while (from[count] < end && ((unsigned char)text[from[count]] & 0xC0U) == 0x80U)
+			from[count]++;
+	}
+	to[count] = end;
+	count++;
+
+	/* The block's lines, the first one first. */
+	block->text = text;
+	block->count = count;
+	for (index = 0U; index < count; index++) {
+		block->start[index] = from[count - 1U - index];
+		block->length[index] = to[count - 1U - index] - from[count - 1U - index];
+	}
+
+	/* Succeeded when the first line fits too. */
+	(void)snprintf(piece, sizeof(piece), "%.*s", (int)end, text);
+	width = glass_text_width(server, size, piece);
+	return width <= limit;
 }

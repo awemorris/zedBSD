@@ -109,6 +109,8 @@ static int key_view_type(struct kwl_server *server, uint32_t key);
 static int key_view_after_key(struct kwl_server *server, uint32_t key, uint32_t state, int held);
 static int key_view_guarded(struct kwl_server *server, uint32_t state);
 static void key_view_names(struct kwl_server *server, const struct key_ask_request *request);
+static void key_view_single_spaces(char *text);
+static int key_view_moved(const struct kwl_key_ask_layout *layout);
 static void key_view_clean(char *out, size_t size, const char *text, size_t characters);
 
 /*
@@ -516,11 +518,22 @@ kwl_key_view_armed(
 	return 1;
 }
 
-/* Takes the placement the drawing laid out, and lays the keypad's keys out in it. */
+/*
+ * Takes the placement the drawing laid out, and lays the keypad's keys out in
+ * it.  An account or a button that moves while its state is on screen is let
+ * go and seen again, as after a change of the screen.
+ */
 void
 kwl_key_view_place(
 	const struct kwl_key_ask_layout *layout)
 {
+	int moved;
+
+	/* What a press was on may be somewhere else now. */
+	moved = key_view_moved(layout);
+	if (moved)
+		kwl_key_view_refit();
+
 	/* The frame's placement, which the input is read against from now. */
 	key_view.layout = *layout;
 	key_view.laid_out = 1U;
@@ -1323,6 +1336,7 @@ key_view_names(
 		named = kwl_home_app_named(server, program, name, sizeof(name));
 		if (named) {
 			key_view_clean(key_view.app, sizeof(key_view.app), name, strlen(name));
+			key_view_single_spaces(key_view.app);
 		} else {
 			key_view.app_is_path = 1U;
 			key_view_clean(key_view.app, sizeof(key_view.app), program, strlen(program));
@@ -1339,6 +1353,63 @@ key_view_names(
 	/* Says when the key's make and model are asked for. */
 	if (request->attestation != KL_SECURITY_KEY_WIRE_ATTESTATION_NONE)
 		key_view.model = 1U;
+}
+
+/* Leaves one space where a name has a run of them, so that no part of it stands apart as if it were a line of its own. */
+static void
+key_view_single_spaces(
+	char *text)
+{
+	size_t from;
+	size_t to;
+
+	/* Copies each byte but a space after a space. */
+	to = 0U;
+	for (from = 0U; text[from] != '\0'; from++) {
+		if (text[from] == ' ' && to > 0U && text[to - 1U] == ' ')
+			continue;
+		text[to] = text[from];
+		to++;
+	}
+
+	/* Ends the shorter name. */
+	text[to] = '\0';
+}
+
+/* Tells whether an account or a button of the dialog, whose state is on screen, would be placed elsewhere. */
+static int
+key_view_moved(
+	const struct kwl_key_ask_layout *layout)
+{
+	const struct kwl_key_ask_layout *seen;
+	unsigned rows;
+	unsigned row;
+	int differs;
+
+	/* Nothing moves before the state is seen. */
+	if (!key_view.open || !key_view.laid_out || key_view.state_ms == 0U)
+		return 0;
+
+	/* The rows of accounts both have. */
+	seen = &key_view.layout;
+	rows = seen->accounts;
+	if (layout->accounts < rows)
+		rows = layout->accounts;
+	for (row = 0U; row < rows; row++) {
+		differs = memcmp(seen->account[row], layout->account[row], sizeof(layout->account[row]));
+		if (differs != 0)
+			return 1;
+	}
+
+	/* The buttons, when there are as many as before. */
+	if (seen->buttons == layout->buttons) {
+		differs = memcmp(seen->button, layout->button, sizeof(layout->button));
+		if (differs != 0)
+			return 1;
+	}
+
+	/* Succeeded: everything a press may be on is where it was. */
+	return 0;
 }
 
 /* Copies a text made fit to be drawn, of at most this many characters. */

@@ -20,7 +20,8 @@
  *
  * What does not fit is made smaller or left out, in a fixed order.  Of the
  * names, the model, the heading, the account and the embedding page go, in
- * that order (in two columns only when the left column alone is too tall).
+ * that order (in two columns only when the left column alone is too tall;
+ * when it still is, the site and then the page go back to one line).
  * In a PIN's card what to do takes a smaller size, then the status one line,
  * and at last the keypad goes (a keyboard types the PIN).  A picture too
  * small takes the note with it, then goes.  The site, the program, the
@@ -172,6 +173,8 @@ struct layout_try {
 };
 
 static int32_t layout_card_width(const struct layout_metrics *metrics, int32_t width);
+static void layout_fit_names(struct kwl_key_ask_wants *wants, enum kwl_key_shape shape);
+static int32_t layout_column(const struct kwl_key_ask_wants *wants, enum kwl_key_shape shape, unsigned omit);
 static int32_t layout_names(const struct kwl_key_ask_wants *wants, unsigned omit);
 static int32_t layout_name_height(const struct kwl_key_ask_wants *wants, unsigned row);
 static int32_t layout_accounts_height(const struct kwl_key_ask_wants *wants);
@@ -250,6 +253,7 @@ kwl_key_ask_layout(
 	struct kwl_key_ask_layout *layout)
 {
 	const struct layout_metrics *metrics;
+	struct kwl_key_ask_wants kept;
 	struct layout_try try;
 	int32_t height;
 	int32_t y;
@@ -259,6 +263,14 @@ kwl_key_ask_layout(
 	memset(layout, 0, sizeof(*layout));
 	kwl_key_ask_shape(wants->width, wants->height, wants->before, &layout->space);
 	metrics = &layout_shapes[layout->space.shape];
+
+	/* The lines the names' column can hold. */
+	kept = *wants;
+	if (layout->space.shape != KWL_KEY_SHAPE_TALL)
+		layout_fit_names(&kept, layout->space.shape);
+	wants = &kept;
+	layout->site_lines = kept.lines[KWL_KEY_ROW_SITE];
+	layout->origin_lines = kept.lines[KWL_KEY_ROW_ORIGIN];
 
 	/* What is kept of it, and how tall it is then. */
 	if (layout->space.shape == KWL_KEY_SHAPE_TALL)
@@ -336,6 +348,43 @@ layout_card_width(
 	return card;
 }
 
+/* Takes back the site's and then the page's second lines where the names' column is too tall even with all left out. */
+static void
+layout_fit_names(
+	struct kwl_key_ask_wants *wants,
+	enum kwl_key_shape shape)
+{
+	int32_t column;
+	unsigned omit;
+
+	/* The site's first. */
+	omit = layout_omissions[LAYOUT_OMISSIONS - 1U];
+	column = layout_column(wants, shape, omit);
+	if (column > wants->height && wants->lines[KWL_KEY_ROW_SITE] > 1U)
+		wants->lines[KWL_KEY_ROW_SITE] = 1U;
+
+	/* Then the page's. */
+	column = layout_column(wants, shape, omit);
+	if (column > wants->height && wants->lines[KWL_KEY_ROW_ORIGIN] > 1U)
+		wants->lines[KWL_KEY_ROW_ORIGIN] = 1U;
+}
+
+/* Gives the height of the names' column of two with these names left out: its margins, the names, the gap and the buttons. */
+static int32_t
+layout_column(
+	const struct kwl_key_ask_wants *wants,
+	enum kwl_key_shape shape,
+	unsigned omit)
+{
+	int32_t names;
+
+	/* The names kept. */
+	names = layout_names(wants, omit);
+
+	/* Succeeded: the column's height. */
+	return 2 * layout_shapes[shape].pad_y + names + LAYOUT_NAMES_GAP + LAYOUT_BUTTON_HEIGHT;
+}
+
 /* Gives the height of the names kept. */
 static int32_t
 layout_names(
@@ -372,14 +421,14 @@ layout_name_height(
 	if (lines == 0)
 		return 0;
 
-	/* The mark and the site are one line of their own height; the heading may take two. */
+	/* The mark is one line of its own height; the heading and the site may take two. */
 	switch (row) {
 	case KWL_KEY_ROW_MARK:
 		return 24;
 	case KWL_KEY_ROW_HEADING:
 		return 4 + 20 * lines;
 	case KWL_KEY_ROW_SITE:
-		return 32;
+		return 32 + 24 * (lines - 1);
 	default:
 		break;
 	}
@@ -594,8 +643,7 @@ layout_choose_two(
 	/* The first way of leaving names out that fits the left column, else all of them. */
 	omit = layout_omissions[LAYOUT_OMISSIONS - 1U];
 	for (place = 0U; place < LAYOUT_OMISSIONS; place++) {
-		column = 2 * layout_shapes[shape].pad_y + layout_names(wants, layout_omissions[place]) + LAYOUT_NAMES_GAP +
-		    LAYOUT_BUTTON_HEIGHT;
+		column = layout_column(wants, shape, layout_omissions[place]);
 		if (column <= wants->height) {
 			omit = layout_omissions[place];
 			break;
@@ -789,10 +837,6 @@ layout_place_stage(
 		y += LAYOUT_NOTE_GAP;
 		if (try->note_lines != 0U)
 			layout->top[KWL_KEY_ROW_NOTE] = y;
-	} else if (try->note_lines != 0U) {
-		y += LAYOUT_NOTE_GAP;
-		layout->top[KWL_KEY_ROW_NOTE] = y;
-		y += 20 * (int32_t)try->note_lines;
 	}
 
 	/* The accounts. */
@@ -800,6 +844,13 @@ layout_place_stage(
 		y += LAYOUT_ACCOUNTS_GAP;
 		layout->top[KWL_KEY_ROW_ACCOUNTS] = y;
 		layout_accounts(layout, wants->accounts, y);
+		y += layout_accounts_height(wants);
+	}
+
+	/* Without a picture, the line under the accounts, so that they stay where they are when it comes. */
+	if (wants->lines[KWL_KEY_ROW_PICTURE] == 0U && try->note_lines != 0U) {
+		y += LAYOUT_NOTE_GAP;
+		layout->top[KWL_KEY_ROW_NOTE] = y;
 	}
 }
 
