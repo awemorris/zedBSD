@@ -2116,9 +2116,9 @@ canvas_offscreen_side(
 
 /*
  * Makes the context's picture the size the canvas's attributes (or an
- * OffscreenCanvas's sizes) give now, clearing it when they differ from the size it has (or always with force,
- * for a size that was set to the same number).  *note says what the page
- * must be told.
+ * OffscreenCanvas's sizes) give now, clearing it when they differ from the
+ * size it has (or always with force, for a size that was set to the same
+ * number).  *note says what the page must be told.
  */
 static void
 canvas_sync_size(

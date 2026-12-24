@@ -14045,7 +14045,6 @@ static const char prelude_source_48[] =
 	"    });\n"
 	"  })();\n";
 static const char prelude_source_49[] =
-	"  // ---- Image: crossOrigin reflects the crossorigin attribute (a picture asked for with it may be read back from a canvas when its server allows)\n"
 	"  // ---- OffscreenCanvas: convertToBlob gives the picture as a PNG Blob in a task of its own, and the handlers of the context's loss.\n"
 	"  if (typeof g.OffscreenCanvas === 'function') (function () {\n"
 	"    var P = g.OffscreenCanvas.prototype;\n"
@@ -14059,7 +14058,7 @@ static const char prelude_source_49[] =
 	"        if (options !== undefined && options !== null) {\n"
 	"          if (typeof options !== 'object' && typeof options !== 'function') throw new TypeError(\"Failed to execute 'convertToBlob' on 'OffscreenCanvas': The provided value is not of type 'ImageEncodeOptions'.\");\n"
 	"          quality = options.quality;\n"
-	"          if (quality !== undefined) quality = Number(quality);\n"
+	"          if (quality !== undefined) quality = +quality;\n"
 	"          type = options.type;\n"
 	"          if (type !== undefined) type = `${type}`;\n"
 	"        }\n"
@@ -14073,6 +14072,7 @@ static const char prelude_source_49[] =
 	"    handlerAttributes(g.OffscreenCanvas, ['contextlost', 'contextrestored']);\n"
 	"  })();\n"
 	"\n"
+	"  // ---- Image: crossOrigin reflects the crossorigin attribute (a picture asked for with it may be read back from a canvas when its server allows)\n"
 	"  if (typeof g.HTMLImageElement === 'function' && !('crossOrigin' in g.HTMLImageElement.prototype)) (function () {\n"
 	"    OBJECT_DEFINE_PROPERTY(g.HTMLImageElement.prototype, 'crossOrigin', {\n"
 	"      get: function () {\n"
@@ -14281,9 +14281,9 @@ static const char prelude_source_49[] =
 	"      var f = {\n"
 	"        [name]: function () {\n"
 	"          check(this);\n"
-	"          if (arguments.length < count) throw argumentsRequired(name, count, arguments.length, owner);\n";
+	"          if (arguments.length < count) throw argumentsRequired(name, count, arguments.length, owner);\n"
+	"          var list = numbers(arguments, count);\n";
 static const char prelude_source_50[] =
-	"          var list = numbers(arguments, count);\n"
 	"          if (list !== null) run(this, list);\n"
 	"        }\n"
 	"      }[name];\n"

@@ -40,7 +40,6 @@
       OBJECT_DEFINE_PROPERTY(P, name, { value: exports[name], writable: true, configurable: true, enumerable: true });
     });
   })();
-  // ---- Image: crossOrigin reflects the crossorigin attribute (a picture asked for with it may be read back from a canvas when its server allows)
   // ---- OffscreenCanvas: convertToBlob gives the picture as a PNG Blob in a task of its own, and the handlers of the context's loss.
   if (typeof g.OffscreenCanvas === 'function') (function () {
     var P = g.OffscreenCanvas.prototype;
@@ -54,7 +53,7 @@
         if (options !== undefined && options !== null) {
           if (typeof options !== 'object' && typeof options !== 'function') throw new TypeError("Failed to execute 'convertToBlob' on 'OffscreenCanvas': The provided value is not of type 'ImageEncodeOptions'.");
           quality = options.quality;
-          if (quality !== undefined) quality = Number(quality);
+          if (quality !== undefined) quality = +quality;
           type = options.type;
           if (type !== undefined) type = `${type}`;
         }
@@ -68,6 +67,7 @@
     handlerAttributes(g.OffscreenCanvas, ['contextlost', 'contextrestored']);
   })();
 
+  // ---- Image: crossOrigin reflects the crossorigin attribute (a picture asked for with it may be read back from a canvas when its server allows)
   if (typeof g.HTMLImageElement === 'function' && !('crossOrigin' in g.HTMLImageElement.prototype)) (function () {
     OBJECT_DEFINE_PROPERTY(g.HTMLImageElement.prototype, 'crossOrigin', {
       get: function () {

@@ -448,14 +448,10 @@ offscreen_context_options(
 	*alpha = 1;
 	*frequently = 0;
 
-	/* Refuses options that are neither absent nor an object. */
-	if (options == VM_VALUE_UNDEFINED || options == VM_VALUE_NULL)
-		return 0;
+	/* Options that are no object, absent ones among them, are taken as none. */
 	is_object = vm_value_is_object(options);
-	if (!is_object) {
-		status = vm_throw_type_error(realm, "Failed to execute 'getContext' on 'OffscreenCanvas': The provided value is not of type 'CanvasRenderingContext2DSettings'.");
-		return status;
-	}
+	if (!is_object)
+		return 0;
 
 	/* Whether the picture keeps alpha. */
 	status = bind_get_option(realm, options, "alpha", &present, &option);
