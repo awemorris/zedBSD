@@ -34,10 +34,12 @@ is set,
 .B fread
 returns 0 without reading, even if more data has arrived since.
 .BR clearerr (3),
-a successful
-.BR fseek (3)
-and
+.BR fpurge (3),
+.BR freopen (3),
+.BR rewind (3),
 .BR ungetc (3)
+and a successful
+.BR fseek (3)
 clear the indication.
 The error indication does not stop a read.
 .PP

@@ -1111,8 +1111,10 @@ read_answer(
 	line = NULL;
 	capacity = 0;
 	got = getline(&line, &capacity, collect_input);
+
+	/* An end typed here ends the answer, with text before it or without, and not the message after it. */
+	clearerr(collect_input);
 	if (got < 0) {
-		clearerr(collect_input);
 		free(line);
 		return NULL;
 	}

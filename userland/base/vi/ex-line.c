@@ -501,7 +501,12 @@ ex_read_line(
 			return EX_READ_SIGNAL;
 		}
 
-		/* The end of the input, or a read that cannot go on. */
+		/*
+		 * The end of the input, or a read that cannot go on.  An end
+		 * typed at a terminal answers this read only: the text or the
+		 * question it ends is followed by more commands.
+		 */
+		clearerr(stdin);
 		return EX_READ_END;
 	}
 
@@ -753,8 +758,6 @@ input_from_stdin(
 	ex_string_init(&line);
 	status = ex_read_line(editor, &line);
 	if (status == EX_READ_END) {
-		/* The end typed at a terminal ends the text; the commands go on. */
-		clearerr(stdin);
 		ex_string_free(&line);
 		*finished = 1;
 		return 0;
