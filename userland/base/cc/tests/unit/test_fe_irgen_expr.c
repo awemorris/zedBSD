@@ -44,6 +44,16 @@ struct run_case {
 	const char *output;
 };
 
+/*
+ * The accesses a function makes to volatile objects.
+ */
+struct volatile_case {
+	const char *name;	/* the function */
+	unsigned long loads;	/* volatile loads */
+	unsigned long copies;	/* volatile copies */
+	unsigned long total;	/* all copies */
+};
+
 /* The targets every case runs on, the three LP64 little endian ones first. */
 static const char *const target_names[] = {"x86_64", "arm64", "riscv64", "i386", "ppc32", "ppc64", "m68k"};
 
@@ -64,6 +74,7 @@ static void run_target_cases(const struct target_case *cases, unsigned count);
 static void run_cases_on(const struct run_case *cases, unsigned count, unsigned target_count);
 static const struct fe_symbol *find_function(struct fe_test_unit *unit, const char *name);
 static unsigned long count_accesses(const struct ir_func *func, enum ir_op op, unsigned flag);
+static unsigned long count_copies_from(const struct ir_func *func, ir_vreg source);
 static const struct ir_call *nth_call(const struct ir_func *func, unsigned long number);
 static const struct ir_inst *first_inst(const struct ir_func *func, enum ir_op op);
 static const struct ir_inst *first_typed_inst(const struct ir_func *func, enum ir_op op, enum ir_type type);
@@ -73,6 +84,8 @@ static void test_irgen_va_list_abi(void);
 static void test_irgen_packed_bitfield_volatile(void);
 static void test_irgen_bitfield_room_volatile(void);
 static void test_irgen_volatile_discarded(void);
+static void test_irgen_volatile_chosen(void);
+static void check_volatile_reads(const char *source, const struct volatile_case *cases, size_t count);
 static void check_volatile_range(const struct ir_func *func, enum ir_op op, int64_t low, int64_t high, unsigned long expected);
 
 /*
@@ -177,6 +190,42 @@ count_accesses(
 	}
 
 	/* Succeeded: how many matched. */
+	return count;
+}
+
+/*
+ * Counts the copies of a function that read from the address in a register.
+ */
+static unsigned long
+count_copies_from(
+	const struct ir_func *func,
+	ir_vreg source)
+{
+	const struct ir_block *block;
+	const struct ir_inst *inst;
+	unsigned long count;
+	uint32_t block_number;
+	uint32_t index;
+
+	/* Walks every instruction of every block. */
+	count = 0;
+	for (block_number = 0;
+	     block_number < ir_block_count(func);
+	     block_number++) {
+		block = ir_block_at(func, block_number);
+		for (index = 0;
+		     index < ir_inst_count(block);
+		     index++) {
+			inst = ir_inst_at(block, index);
+			if (inst->op != IR_MEMCPY || inst->a[1].kind != IR_OPD_VREG)
+				continue;
+
+			if (inst->a[1].u.vreg == source)
+				count++;
+		}
+	}
+
+	/* Succeeded: how many read from there. */
 	return count;
 }
 
@@ -455,6 +504,7 @@ test_irgen_logical(void)
 		{"int main(void) { int a = 1, b = 2; int *p = 1 ? &a : &b; return *p; }", 1, -1, NULL},
 		{"int main(void) { double d = 1 ? 1.5 : 2; return (int)(d * 2); }", 3, -1, NULL},
 		{"struct P { int a; }; int main(void) { struct P x, y, z; x.a = 1; y.a = 2; z = 0 ? x : y; return z.a; }", 2, -1, NULL},
+		{"struct P { char c; int a[5]; }; struct P pick(int n, volatile struct P *p, volatile struct P *q) { return n ? *p : (n, *q); }\nint main(void) { volatile struct P x, y; struct P z; x.a[4] = 1; y.a[4] = 2; z = pick(1, &x, &y); return z.a[4] * 100 + pick(0, &x, &y).a[4] * 10 + (z.a[4] ? y : x).a[4]; }", 122, -1, NULL},
 		/* 6.3.17: the comma evaluates left to right and gives the right value. */
 		{"int main(void) { int a; int b = (a = 3, a + 4); return b; }", 7, -1, NULL}
 	};
@@ -1750,6 +1800,7 @@ test_irgen_packed_bitfields(void)
 	test_irgen_packed_bitfield_volatile();
 	test_irgen_bitfield_room_volatile();
 	test_irgen_volatile_discarded();
+	test_irgen_volatile_chosen();
 }
 
 /*
@@ -1768,27 +1819,65 @@ test_irgen_volatile_discarded(void)
 	    "void a(V *p) { (void)*p; } void b(V *p) { *p; } int c(V *p) { return (void)*p, 3; } void d(M *p) { (void)p->m; } void e(B *p) { (void)p->a; }\n"
 	    "void f(S *p) { (void)*p; } void g(S *p) { *p; } void h(U *p) { (void)*p; }\n"
 	    "void i(int *p) { (void)*p; } void j(M *p) { (void)*p; } void k(volatile struct I *p) { (void)*p; }\n";
-	static const struct {
-		const char *name;
-		unsigned long loads;
-		unsigned long copies;
-	} expected[] = {
-		{"a", 1, 0},
-		{"b", 1, 0},
-		{"c", 1, 0},
-		{"d", 1, 0},
-		{"e", 1, 0},
-		{"f", 0, 1},
-		{"g", 0, 1},
-		{"h", 0, 1},
-		{"i", 0, 0},
-		{"j", 0, 0},
-		{"k", 0, 0}
+	static const struct volatile_case cases[] = {
+		{ "a", 1, 0, 0 },
+		{ "b", 1, 0, 0 },
+		{ "c", 1, 0, 0 },
+		{ "d", 1, 0, 0 },
+		{ "e", 1, 0, 0 },
+		{ "f", 0, 1, 1 },
+		{ "g", 0, 1, 1 },
+		{ "h", 0, 1, 1 },
+		{ "i", 0, 0, 0 },
+		{ "j", 0, 0, 0 },
+		{ "k", 0, 0, 0 }
 	};
+
+	/* No copy but the ones of the volatile objects is made. */
+	check_volatile_reads(source, cases, ZC_COUNTOF(cases));
+}
+
+/*
+ * Checks that a volatile structure that ?: or a comma chose is read by one
+ * copy, whether the value is thrown away or used.  Each result of ?: is read
+ * by itself, and a structure that is not volatile is not copied.
+ */
+static void
+test_irgen_volatile_chosen(void)
+{
+	static const char source[] =
+	    "typedef struct { int x[4]; } N; typedef volatile N S;\n"
+	    "void a(int n, S *p, S *q) { (void)(n ? *p : *q); } void b(int n, S *p) { n, *p; } void c(int n, S *p, N *q) { n ? *p : *q; }\n"
+	    "void d(int n, N *p, N *q) { (void)(n ? *p : *q); n, *p; } int e(int n, S *p, S *q) { return (n ? *p : *q).x[1]; }\n"
+	    "void f(int n, N *o, S *p, S *q) { *o = n ? *p : *q; } void g(int n, S *p, S *q) { n ? (n + 1 ? *p : *q) : (n, *q); }\n"
+	    "void h(int n, N *o, S *p) { *o = (n, *p); }\n";
+	static const struct volatile_case cases[] = {
+		{ "a", 0, 2, 2 },
+		{ "b", 0, 1, 1 },
+		{ "c", 0, 1, 1 },
+		{ "d", 0, 0, 0 },
+		{ "e", 0, 2, 2 },
+		{ "f", 0, 2, 3 },
+		{ "g", 0, 3, 3 },
+		{ "h", 0, 1, 2 }
+	};
+
+	/* The assignment copies the value once more, out of the temporary. */
+	check_volatile_reads(source, cases, ZC_COUNTOF(cases));
+}
+
+/* Generates the functions the cases name and checks how many volatile loads and copies each of them makes. */
+static void
+check_volatile_reads(
+	const char *source,
+	const struct volatile_case *cases,
+	size_t count)
+{
 	struct fe_test_unit unit;
 	const struct fe_symbol *symbol;
 	const struct ir_func *func;
-	unsigned index;
+	const struct ir_inst *copy;
+	size_t index;
 	int status;
 
 	status = fe_test_open(&unit, "x86_64", source, 0);
@@ -1799,9 +1888,9 @@ test_irgen_volatile_discarded(void)
 	status = fe_test_parse(&unit);
 	CHECK_I64(status, 0);
 	for (index = 0;
-	     status == 0 && index < sizeof(expected) / sizeof(expected[0]);
+	     status == 0 && index < count;
 	     index++) {
-		symbol = find_function(&unit, expected[index].name);
+		symbol = find_function(&unit, cases[index].name);
 		CHECK(symbol != NULL);
 		if (symbol == NULL)
 			break;
@@ -1811,11 +1900,18 @@ test_irgen_volatile_discarded(void)
 		if (status != 0)
 			break;
 
-		/* No copy but the ones of the volatile objects is made. */
+		/* Every volatile access carries the mark. */
 		func = ir_symbol_at(&unit.module, symbol->ir_symbol - 1)->func;
-		CHECK_U64(count_accesses(func, IR_LOAD, IR_FLAG_VOLATILE), expected[index].loads);
-		CHECK_U64(count_accesses(func, IR_MEMCPY, IR_FLAG_VOLATILE), expected[index].copies);
-		CHECK_U64(count_accesses(func, IR_MEMCPY, 0), expected[index].copies);
+		CHECK_U64(count_accesses(func, IR_LOAD, IR_FLAG_VOLATILE), cases[index].loads);
+		CHECK_U64(count_accesses(func, IR_MEMCPY, IR_FLAG_VOLATILE), cases[index].copies);
+		CHECK_U64(count_accesses(func, IR_MEMCPY, 0), cases[index].total);
+
+		/* The first copy reads a volatile object, which no other copy reads again. */
+		copy = first_inst(func, IR_MEMCPY);
+		if (copy != NULL) {
+			CHECK(copy->a[1].kind == IR_OPD_VREG);
+			CHECK_U64(count_copies_from(func, copy->a[1].u.vreg), 1);
+		}
 	}
 
 	fe_test_close(&unit);
