@@ -276,6 +276,10 @@ fe_irgen_symbol(
 	if (entity->attrs.has_visibility != 0)
 		target->visibility = entity->attrs.visibility;
 
+	/* A function keeps the largest alignment its declarations ask for; an object has the one its definition gave it. */
+	if (entity->kind == FE_SYM_FUNCTION && entity->attrs.aligned > target->align)
+		target->align = entity->attrs.aligned;
+
 	/* Succeeded: the number of the module symbol. */
 	return number;
 }

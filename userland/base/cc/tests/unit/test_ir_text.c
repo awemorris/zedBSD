@@ -1138,7 +1138,8 @@ test_alias_roundtrip(void)
 	static const char text[] =
 		"declare func $f_alias hidden alias \"f\"\n"
 		"declare object $o_alias weak alias \"o\"\n"
-		"func $f global () -> void {\n"
+		/* The alignment an attribute asks of a function is one of its words. */
+		"func $f global align 64 () -> void {\n"
 		"b0:\n"
 		"  ret\n"
 		"}\n"
