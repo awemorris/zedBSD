@@ -26,6 +26,12 @@
 /* The ratio of degrees to the half turn's radians. */
 #define GRADIENT_DEGREES_PER_RADIAN 57.29577951308232f
 
+/* A radial ending shape with a radius under this many pixels has no size. */
+#define GRADIENT_RADIUS_MIN 0.001f
+
+/* The farthest a stop's place is held at either way, in lengths of the gradient line. */
+#define GRADIENT_PLACE_MAX 1.0e30f
+
 static uint64_t gradient_serial(const uint32_t *pixels, int width, int height);
 static void gradient_fill_linear(const struct css_gradient *gradient, const uint32_t *ramp, int width, int height, struct img_bitmap *bitmap);
 static void gradient_fill_radial(const struct css_gradient *gradient, const uint32_t *ramp, int width, int height, struct img_bitmap *bitmap);
@@ -238,8 +244,8 @@ gradient_fill_radial(
 	gradient_center(gradient, width, height, &center_x, &center_y);
 	gradient_radial_radii(gradient, width, height, center_x, center_y, &radius_x, &radius_y);
 
-	/* An ending shape with no size is all its last color. */
-	if (radius_x <= 0.0f || radius_y <= 0.0f) {
+	/* An ending shape with no size, or with one that cannot be measured against, is all its last color. */
+	if (!(radius_x >= GRADIENT_RADIUS_MIN && radius_y >= GRADIENT_RADIUS_MIN) || !isfinite(radius_x) || !isfinite(radius_y)) {
 		for (y = 0; y < height; y++) {
 			for (x = 0; x < width; x++)
 				bitmap->pixels[(size_t)y * (size_t)width + (size_t)x] = gradient->stops[gradient->count - 1U].color;
@@ -416,6 +422,11 @@ gradient_positions(
 			at[index] = css_gradient_stop_at(gradient, &gradient->stops[index], line) / line;
 		if (gradient->stops[index].unit == CSS_GRADIENT_AT_DEGREES)
 			at[index] = gradient->stops[index].position / 360.0f;
+
+		/* A position far longer than the line divides to more than a float holds: the places stay finite. */
+		if (isnan(at[index]))
+			at[index] = 0.0f;
+		at[index] = fminf(fmaxf(at[index], -GRADIENT_PLACE_MAX), GRADIENT_PLACE_MAX);
 	}
 
 	/* The first and the last default to the ends. */
@@ -462,9 +473,11 @@ gradient_ramp_color(
 	float b;
 	size_t step;
 
-	/* The two colors of the ramp around the place. */
-	if (share < 0.0f)
+	/* The two colors of the ramp around the place; a share that is not a number is the start. */
+	if (!(share >= 0.0f))
 		share = 0.0f;
+	if (share > 1.0f)
+		share = 1.0f;
 	place = share * (float)(CSS_GRADIENT_RAMP - 1U);
 	step = (size_t)place;
 	if (step >= CSS_GRADIENT_RAMP - 1U)
@@ -511,10 +524,13 @@ gradient_color(
 		t = at[0] + t * (at[gradient->count - 1U] - at[0]);
 	}
 
-	/* Before the first and after the last stop, their colors. */
+	/*
+	 * Before the first and after the last stop, their colors.  A place that is not a number takes the last one, so
+	 * that only a place under the last stop's goes on to look for the two stops around it.
+	 */
 	if (t <= at[0])
 		return gradient->stops[0].color;
-	if (t >= at[gradient->count - 1U])
+	if (!(t < at[gradient->count - 1U]))
 		return gradient->stops[gradient->count - 1U].color;
 
 	/* The two stops around it. */
