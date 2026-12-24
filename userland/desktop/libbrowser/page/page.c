@@ -26,6 +26,7 @@
 #include "net/net.h"
 #include "pdf/pdf-client.h"
 #include "pdf/pdf-view.h"
+#include "vm/jit/jit.h"
 #include "xml/dom.h"
 #include "userland/desktop/portable.h"
 
@@ -48,6 +49,9 @@
 
 /* The most bytes of live cells a page's heap may hold. */
 #define PAGE_HEAP_LIMIT		((size_t)1024U * 1024U * 1024U)
+
+/* The most bytes of compiled code a worker's heap may hold where the code memory is small (arm64). */
+#define PAGE_WORKER_JIT_CODE	((size_t)4U * 1024U * 1024U)
 
 /* The physical memory above which a page's heap takes the larger young pool. */
 #define PAGE_YOUNG_LARGE_MEMORY	((uint64_t)2U * 1024U * 1024U * 1024U)
@@ -191,7 +195,8 @@ struct page_sticky_args {
 };
 
 static void page_choose_young(struct vm_heap *heap);
-static int page_make_heap(struct vm_heap **heap, const void *stack_base);
+static int page_make_heap(struct vm_heap **heap, const void *stack_base, size_t limit, int small);
+static void page_small_code(struct vm_heap *heap);
 static void page_heap_pressure(void *context);
 static void page_trace_slot(struct vm_heap *heap, struct vm_cell **slot);
 static void page_trace(struct vm_heap *heap, void *context);
@@ -358,6 +363,22 @@ page_heap_create(
 	struct page_heap **shared,
 	const void *stack_base)
 {
+	/* A page's limit, and the young space the machine's memory chooses. */
+	return page_heap_create_limited(shared, stack_base, PAGE_HEAP_LIMIT, 0);
+}
+
+/*
+ * Makes a heap as page_heap_create does with a limit of its own; small asks
+ * for the small young space, and little code memory where code memory is
+ * scarce, for a heap that is one of many (a worker's).
+ */
+int
+page_heap_create_limited(
+	struct page_heap **shared,
+	const void *stack_base,
+	size_t limit,
+	int small)
+{
 	struct page_heap *made;
 	int error;
 
@@ -366,7 +387,7 @@ page_heap_create(
 	if (made == NULL)
 		return ENOMEM;
 	wb_vector_init(&made->pages, sizeof(struct page *));
-	error = page_make_heap(&made->heap, stack_base);
+	error = page_make_heap(&made->heap, stack_base, limit, small);
 	if (error != 0) {
 		free(made);
 		return error;
@@ -410,22 +431,62 @@ page_heap_pressure(
 		page_frames_make_room(*(struct page **)wb_vector_at(&shared->pages, index));
 }
 
-/* Makes a heap with a page's limit and young space, whose C stack ends at stack_base. */
+/*
+ * Makes a heap with a limit, whose C stack ends at stack_base; small asks for
+ * the small young space and code memory, else the young space the machine's
+ * memory chooses.
+ */
 static int
 page_make_heap(
 	struct vm_heap **heap,
-	const void *stack_base)
+	const void *stack_base,
+	size_t limit,
+	int small)
 {
 	int error;
 
-	error = vm_heap_create(heap, PAGE_HEAP_LIMIT);
+	/* The heap and its limit. */
+	error = vm_heap_create(heap, limit);
 	if (error != 0)
 		return error;
-	page_choose_young(*heap);
+
+	/* The young space. */
+	if (small) {
+		vm_heap_set_young(*heap, VM_YOUNG_EDEN_SMALL, VM_YOUNG_SURVIVOR_SMALL);
+		page_small_code(*heap);
+	} else {
+		page_choose_young(*heap);
+	}
 	vm_heap_set_stack_base(*heap, stack_base);
 
 	/* Succeeded: the heap is empty. */
 	return 0;
+}
+
+/*
+ * Gives a new heap, before any code is made in it, little code memory where
+ * the code memory of the whole process is scarce (arm64, whose code region
+ * is shared by the heaps).  On the other machines the heap keeps the
+ * process's configuration.
+ */
+static void
+page_small_code(
+	struct vm_heap *heap)
+{
+#if defined(__aarch64__)
+	struct vm_jit_config config;
+
+	/* The process's configuration, with a smaller region. */
+	config = *vm_jit_config_process();
+	if (config.code_max > PAGE_WORKER_JIT_CODE)
+		config.code_max = PAGE_WORKER_JIT_CODE;
+	vm_jit_heap_set_config(heap, &config);
+
+	/* The region's addresses now, near the engine's code (a failure leaves the heap without compiled code). */
+	(void)vm_jit_prepare(heap);
+#else
+	UNUSED_PARAMETER(heap);
+#endif
 }
 
 /*
@@ -473,7 +534,7 @@ page_create_in(
 	if (shared != NULL)
 		created->heap = shared->heap;
 	else
-		error = page_make_heap(&created->heap, stack_base);
+		error = page_make_heap(&created->heap, stack_base, PAGE_HEAP_LIMIT, 0);
 	if (error != 0) {
 		free(created);
 		return error;
@@ -1690,6 +1751,45 @@ page_load_bytes(
 		return error;
 
 	/* Succeeded: the page is loaded. */
+	return 0;
+}
+
+/*
+ * Loads the empty document a worker's global stands on, at the URL of its
+ * script with the origin its owner gave it (which a location alone would
+ * not give: a data: script has an opaque one), in an insecure context when
+ * the owner was in one.
+ */
+int
+page_load_worker(
+	struct page *page,
+	const char *url,
+	const struct bind_origin *origin,
+	int insecure)
+{
+	int error;
+
+	/* The location. */
+	free(page->base);
+	page->base = strdup(url);
+	if (page->base == NULL)
+		return ENOMEM;
+
+	/* The origin and the secure context, before any script of the page. */
+	page->origin = *origin;
+	bind_window_set_origin(page->window, origin);
+	if (insecure) {
+		error = bind_window_set_insecure(page->window);
+		if (error != 0)
+			return error;
+	}
+
+	/* An empty document: a worker has none its script could see. */
+	error = page_load_document(page, (const unsigned char *)"", 0, "text/html", 9);
+	if (error != 0)
+		return error;
+
+	/* Succeeded: the worker's global is ready for its script. */
 	return 0;
 }
 

@@ -61,7 +61,7 @@ vm_class_setup(
 	if (parent != VM_VALUE_EMPTY && parent != VM_VALUE_NULL) {
 		is_constructor = vm_value_is_constructor(parent);
 		if (!is_constructor) {
-			status = vm_throw_type_error(realm, "Class extends value is not a constructor or null");
+			status = vm_throw_type_error(realm, "A class can extend a constructor or null, and this value is not a constructor");
 			if (status != 0)
 				return status;
 
@@ -82,7 +82,7 @@ vm_class_setup(
 		/* Only an object or null can enter the instance prototype chain. */
 		is_object = vm_value_is_object(parent_prototype);
 		if (!is_object && parent_prototype != VM_VALUE_NULL) {
-			status = vm_throw_type_error(realm, "Class extends value does not have valid prototype property");
+			status = vm_throw_type_error(realm, "The prototype of the extended constructor is neither an object nor null");
 			if (status != 0)
 				return status;
 
@@ -370,7 +370,7 @@ vm_super_base(
 
 	*result = VM_VALUE_NULL;
 	if (!vm_value_is_object(home))
-		return vm_throw_error(realm, VM_ERROR_SYNTAX, "'super' keyword unexpected here");
+		return vm_throw_error(realm, VM_ERROR_SYNTAX, "'super' has no meaning here");
 	object = ((struct vm_object *)vm_value_as_cell(home))->prototype;
 	if (object != NULL)
 		*result = vm_value_cell(object);
@@ -450,7 +450,7 @@ vm_throw_class_call(
 	}
 
 	/* The message, as Chromium words it. */
-	printed = snprintf(text, sizeof(text), "Class constructor %.120s cannot be invoked without 'new'", wb_buffer_string(&name));
+	printed = snprintf(text, sizeof(text), "The class %.120s can be called only with 'new'", wb_buffer_string(&name));
 	if (printed < 0) {
 		wb_buffer_release(&name);
 		return EIO;
@@ -492,7 +492,7 @@ vm_private_get(
 
 	/* An absent private brand cannot supply a field or accessor result. */
 	if (!found) {
-		status = vm_throw_type_error(realm, "Cannot read private member from an object whose class did not declare it");
+		status = vm_throw_type_error(realm, "This object has no such private member to read, as its class did not declare it");
 		if (status != 0)
 			return status;
 
@@ -509,7 +509,7 @@ vm_private_get(
 	/* An accessor without a getter cannot be read. */
 	accessor = (struct vm_accessor *)vm_value_as_cell(*property.value);
 	if (accessor->getter == VM_VALUE_UNDEFINED) {
-		status = vm_throw_type_error(realm, "'#' accessor was defined without a getter");
+		status = vm_throw_type_error(realm, "The private accessor has no getter, so it cannot be read");
 		if (status != 0)
 			return status;
 
@@ -551,7 +551,7 @@ vm_private_set(
 
 	/* An absent private brand cannot receive a field write or setter call. */
 	if (!found) {
-		status = vm_throw_type_error(realm, "Cannot write private member to an object whose class did not declare it");
+		status = vm_throw_type_error(realm, "This object has no such private member to write, as its class did not declare it");
 		if (status != 0)
 			return status;
 
@@ -581,7 +581,7 @@ vm_private_set(
 	/* An accessor without a setter cannot be written. */
 	accessor = (struct vm_accessor *)vm_value_as_cell(*property.value);
 	if (accessor->setter == VM_VALUE_UNDEFINED) {
-		status = vm_throw_type_error(realm, "'#' accessor was defined without a setter");
+		status = vm_throw_type_error(realm, "The private accessor has no setter, so it cannot be written");
 		if (status != 0)
 			return status;
 
@@ -619,7 +619,7 @@ vm_private_define(
 
 	/* Repeated private field initialization on the same object remains illegal. */
 	if (found) {
-		status = vm_throw_type_error(realm, "Cannot initialize private field twice on the same object");
+		status = vm_throw_type_error(realm, "The object has this private field already, and cannot be given it again");
 		if (status != 0)
 			return status;
 
@@ -661,7 +661,7 @@ vm_private_copy(
 
 	/* A constructed instance cannot acquire the same private method brand twice. */
 	if (found) {
-		status = vm_throw_type_error(realm, "Cannot initialize private methods twice on the same object");
+		status = vm_throw_type_error(realm, "The object has the private methods of this class already");
 		if (status != 0)
 			return status;
 
@@ -702,7 +702,7 @@ vm_private_in(
 	/* Only an object can be asked. */
 	is_object = vm_value_is_object(object);
 	if (!is_object) {
-		status = vm_throw_type_error(realm, "Cannot use 'in' operator to search for a private field in a value that is not an object");
+		status = vm_throw_type_error(realm, "'#name in' looks only into an object, and this value is not an object");
 		if (status != 0)
 			return status;
 

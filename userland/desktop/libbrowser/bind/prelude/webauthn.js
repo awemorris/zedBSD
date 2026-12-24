@@ -485,12 +485,12 @@
       begun = waRead(native.webauthnBegin(extras.conditional ? 2 : create ? 1 : 0, new Uint8Array(record), function (buffer) { finish(waRead(buffer)); }));
       if (begun[10]) { reject(waError(waString(begun[10]), begun[11] ? waString(begun[11]) : '')); return; }
       // A conditional registration is only for a user a password just signed in, which no password manager here tells.
-      if (extras.conditional) { reject(waError('NotAllowedError', 'The operation either timed out or was not allowed.')); return; }
+      if (extras.conditional) { reject(waError('NotAllowedError', 'The request was not allowed, or its time ran out.')); return; }
       request.id = begun[1][0] * 16777216 + (begun[1][1] << 16) + (begun[1][2] << 8) + begun[1][3];
       clientData = begun[2];
       if (begun[3]) { items = waRead(waBuffer(begun[3])); finish(items); return; }
       waCurrent = request;
-      request.timer = waSetTimeout(function () { request.timer = null; stop(waError('NotAllowedError', 'The operation either timed out or was not allowed.')); }, waTimeout(pk.timeout));
+      request.timer = waSetTimeout(function () { request.timer = null; stop(waError('NotAllowedError', 'The request was not allowed, or its time ran out.')); }, waTimeout(pk.timeout));
       if (signal) {
         request.onabort = function () { stop(signal.reason); };
         EVENT_TARGET_ADD(signal, 'abort', request.onabort);

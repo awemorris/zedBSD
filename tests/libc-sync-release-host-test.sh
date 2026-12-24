@@ -29,6 +29,14 @@ extract() {
 }
 
 : >"$WORK/section.inc"
+
+# The ticket counter of the private conditions, which a wait takes from.
+sed -n '/^struct cond_tickets {$/,/^};$/p' "$SRC/pthread.c" >>"$WORK/section.inc"
+if grep -q '^static struct cond_tickets cond_tickets;$' "$SRC/pthread.c"; then
+	echo 'static struct cond_tickets cond_tickets;' >>"$WORK/section.inc"
+	extract pthread.c cond_ticket >>"$WORK/section.inc" || exit 2
+fi
+
 for function in call usync_wake_word_flags usync_wait_word_flags_cancelable \
     usync_wait_word_absolute mutex_is_robust pthread_mutex_unlock cond_wait \
     rwlock_guard_unlock pthread_rwlock_unlock __pthread_robust_wake; do

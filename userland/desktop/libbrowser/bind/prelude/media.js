@@ -97,7 +97,7 @@
     if (args.length < 1) throw new TypeError("Failed to execute '" + which + "' on 'TimeRanges': 1 argument required, but only 0 present.");
     index = Number(args[0]) >>> 0;
     if (index >= ranges._r.length / 2) {
-      throw new DOMException("Failed to execute '" + which + "' on 'TimeRanges': The index provided (" + index + ') is greater than or equal to the maximum bound (' + ranges._r.length / 2 + ').', 'IndexSizeError');
+      throw new DOMException("Failed to execute '" + which + "' on 'TimeRanges': There is no range at index " + index + ', as the number of ranges is ' + ranges._r.length / 2 + '.', 'IndexSizeError');
     }
     return index;
   }
@@ -196,7 +196,7 @@
       function (value) {
         var n = mediaDouble(value, 'HTMLMediaElement', 'volume');
         if (n < 0 || n > 1) {
-          throw new DOMException("Failed to set the 'volume' property on 'HTMLMediaElement': The volume provided (" + n + ') is outside the range [0, 1].', 'IndexSizeError');
+          throw new DOMException("Failed to set the 'volume' property on 'HTMLMediaElement': A volume lies from 0 to 1, and " + n + ' does not.', 'IndexSizeError');
         }
         native.mediaCall(this, MEDIA_VOLUME, n);
       });

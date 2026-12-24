@@ -34,8 +34,9 @@
  *
  * With threads (struct h264sw_picture_ctx's threads, made by
  * h264sw_recon_threads_start), the thread that parses (the caller) only
- * prepares the work and hands it over in groups; the other threads
- * reconstruct the samples and deblock the rows.  A macroblock's samples
+ * prepares the work and hands it over a row at a time (and when the ring
+ * is full, and at the end of the picture); the other threads reconstruct
+ * the samples and deblock the rows.  A macroblock's samples
  * wait only for those of the neighbours its intra prediction reads (the
  * H264SW_JOB_* bits of its work), so macroblocks of several rows are
  * reconstructed at once.  The rows are deblocked one at a time, in order,

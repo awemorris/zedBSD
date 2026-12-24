@@ -1707,7 +1707,7 @@ json_property_inner(
 	/* A remaining primitive BigInt has no JSON form. */
 	bigint = vm_value_as_bigint(roots->value);
 	if (bigint != NULL) {
-		status = vm_throw_type_error(realm, "Do not know how to serialize a BigInt");
+		status = vm_throw_type_error(realm, "JSON has no way to write a BigInt, so it cannot be serialized");
 		if (status != 0)
 			return status;
 
@@ -2193,7 +2193,7 @@ json_enter(
 	for (index = 0; index < writer->stack.count; index++) {
 		entered = *(vm_value *)wb_vector_at(&writer->stack, index);
 		if (entered == object) {
-			status = vm_throw_type_error(writer->realm, "Converting circular structure to JSON");
+			status = vm_throw_type_error(writer->realm, "A circular structure cannot be written as JSON: an object holds itself");
 			if (status != 0)
 				return status;
 

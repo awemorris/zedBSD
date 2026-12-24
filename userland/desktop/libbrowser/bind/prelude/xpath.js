@@ -25,7 +25,7 @@
     };
 
     function syntaxError(src) {
-      return new DOMException("The string '" + src + "' is not a valid XPath expression.", 'SyntaxError');
+      return new DOMException("'" + src + "' cannot be read as an XPath expression.", 'SyntaxError');
     }
     function conversionError() {
       return new DOMException('Type conversion failed while evaluating the expression.', 'SyntaxError');
@@ -164,7 +164,7 @@
       function expect(v) { if (!eat(v)) throw syntaxError(src); }
       function nsUri(prefix) {
         var uri = resolvePrefix(resolver, prefix);
-        if (uri === null) throw new DOMException("The string '" + src + "' contains unresolvable namespaces.", 'NamespaceError');
+        if (uri === null) throw new DOMException("'" + src + "' has a namespace prefix that cannot be resolved.", 'NamespaceError');
         return uri;
       }
       function parseOr() {
@@ -610,7 +610,7 @@
       get snapshotLength() { if (this._t !== 6 && this._t !== 7) throw notA('a snapshot'); return this._v.length; }
       iterateNext() {
         if (this._t !== 4 && this._t !== 5) throw notA('an iterator');
-        if (stale(this)) throw new DOMException('The document has mutated since the result was returned.', 'InvalidStateError');
+        if (stale(this)) throw new DOMException('the document changed after this result was made, so it cannot be iterated further', 'InvalidStateError');
         if (this._i >= this._v.length) { unwatch(this); return null; }
         return this._v[this._i++];
       }
@@ -633,7 +633,7 @@
       else if (type === 2) value = toStr(value);
       else if (type === 3) value = toBool(value);
       else if (type >= 4 && type <= 9) {
-        if (!isSet) throw new TypeError('The result is not a node set, and therefore cannot be converted to the desired type.');
+        if (!isSet) throw new TypeError('the result is not a set of nodes, so it has no node to give');
       } else throw new DOMException('The type provided (' + type + ') is not supported.', 'NotSupportedError');
       return new XPathResult(KEY, type, value, rootOf(contextNode));
     }
