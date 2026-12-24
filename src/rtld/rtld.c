@@ -1239,9 +1239,13 @@ __rtld_thread_free(
 			break;
 		}
 	}
-	loader_unlock();
 
-	/* Frees the thread's dynamic blocks, which its current vector holds. */
+	/*
+	 * Frees the thread's dynamic blocks, which its current vector holds.
+	 * The lock stays held: off the list, the thread is passed over by a
+	 * dlclose(), and the next dlopen() may give a block's module id to a
+	 * module of another size.
+	 */
 	count = __atomic_load_n(&tls_module_count, __ATOMIC_ACQUIRE);
 	if (tcb->dtv != NULL) {
 		for (id = 1; id < tcb->dtv_count && id <= count; id++) {
@@ -1252,6 +1256,8 @@ __rtld_thread_free(
 			}
 		}
 	}
+
+	loader_unlock();
 
 	/* Frees the vector, then each one it replaced, along their chain. */
 	dtv = tcb->dtv;
