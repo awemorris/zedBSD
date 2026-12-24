@@ -273,7 +273,11 @@ the same way, calls `sync()` and asks `/dev/system` for the final action
 kernel cannot cut the power, init halts instead. If the kernel refuses the
 action because the volumes cannot be written, init retries (every 5 seconds,
 then every 60 seconds, with a warning) and never halts or resets with the data
-unwritten.
+unwritten. A shutdown preparation that fails, or a power cut that the platform
+cannot make, also shows the text console again, even after a quiet boot
+(`kmsg=quiet`), so that init's warning and the kernel's line can be read once
+the display has gone back to the console. A display that its driver cannot give
+back to the console shows neither.
 
 ## Diagnostics
 
