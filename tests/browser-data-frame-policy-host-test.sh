@@ -100,6 +100,10 @@ WATCH_BLANK = ("<script>const f=document.querySelector('iframe');f.onload=()=>{i
                "f.onload=null;" + write_blank("f.contentWindow") + "}</script>")
 
 
+# A frame named t that a script appends, so it has no document until something reaches for it.
+APPENDED = "<div id=h></div><script>const e=document.createElement('iframe');e.name='t';h.append(e)</script>"
+
+
 def on_load(script):
     """A script that runs once the document has loaded."""
     return "<script>onload=()=>{%s}</script>" % script
@@ -180,6 +184,19 @@ PAGES = {
         "let n=0;f.contentWindow.addEventListener('securitypolicyviolation',()=>n++);"
         "f.contentDocument.body.innerHTML='<img src={A}/a-self.gif>';setTimeout(()=>console.log('told count '+n),300)};"
         "f.contentWindow.location='about:blank'")),
+    # A frame appended by script, which a link of another frame moves to
+    # about:blank: it is under the linking document's policies, not those it
+    # was made under.
+    "kept-link": ({}, "<a id=a target=t href=about:blank>x</a>" + on_load("a.click()")),
+    "kept-link-none": (NONE, "<a id=a target=t href=about:blank>x</a>" + on_load("a.click()")),
+    "blank-kept-none": ({}, APPENDED + frame("/kept-link-none") + on_load("setTimeout(()=>{%s},700)" % write_blank("frames.t"))),
+    "blank-kept-self": (SELF, APPENDED + frame("/kept-link") + on_load("setTimeout(()=>{%s},700)" % write_blank("frames.t"))),
+    # A frame of this origin in a frame of another moves its parent, which the
+    # other agent shows, to about:blank.
+    "blank-up": ({}, frame("{B}/up-holder") + "<script>setTimeout(()=>{try{%s}catch(e){console.log('told '+e.name)}},2000)</script>"
+                 % write_blank("frames[0]")),
+    "up-holder": ({}, frame("{A}/up-mover")),
+    "up-mover": (NONE, on_load("setTimeout(()=>{parent.location='about:blank'},300)")),
     # What is written after document.open() stays: the navigation asked for is
     # canceled, but a step back in the history is still taken.
     "page-one": ({}, "<p>one</p>"),
@@ -339,6 +356,9 @@ check blank-free "a-other a-self told blank "
 check blank-sibling "told blank "
 check blank-once "told count 1 "
 check blank-moved-once "told count 1 "
+check blank-kept-none "told blank "
+check blank-kept-self "a-other a-self told blank "
+check blank-up "told blank "
 check open-blank "told body two "
 check open-http "told body two "
 check open-data "told body two "
