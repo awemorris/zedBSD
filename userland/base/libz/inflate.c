@@ -178,22 +178,22 @@ static int inflate_need(z_streamp strm, struct internal_state *state, unsigned c
 static uint32_t inflate_take(struct internal_state *state, unsigned count);
 static void inflate_emit(z_streamp strm, struct internal_state *state, unsigned char byte);
 static enum inflate_huffman_result inflate_read_symbol(z_streamp strm, struct internal_state *state, const struct inflate_huffman *table, unsigned *symbol);
-static int inflate_step_head(z_streamp strm, struct internal_state *state);
-static int inflate_step_block(z_streamp strm, struct internal_state *state);
-static int inflate_step_stored_len(z_streamp strm, struct internal_state *state);
-static int inflate_step_stored_nlen(z_streamp strm, struct internal_state *state);
-static int inflate_step_stored_copy(z_streamp strm, struct internal_state *state);
-static int inflate_step_table(z_streamp strm, struct internal_state *state);
-static int inflate_step_lenlens(z_streamp strm, struct internal_state *state);
-static int inflate_step_codelens(z_streamp strm, struct internal_state *state);
-static int inflate_step_repeat(z_streamp strm, struct internal_state *state);
-static int inflate_step_symbol(z_streamp strm, struct internal_state *state);
-static int inflate_step_lenext(z_streamp strm, struct internal_state *state);
-static int inflate_step_dist(z_streamp strm, struct internal_state *state);
-static int inflate_step_distext(z_streamp strm, struct internal_state *state);
-static int inflate_step_copy(z_streamp strm, struct internal_state *state);
-static int inflate_step_literal(z_streamp strm, struct internal_state *state);
-static int inflate_step_check(z_streamp strm, struct internal_state *state);
+static int inflate_step_zlib_header(z_streamp strm, struct internal_state *state);
+static int inflate_step_block_header(z_streamp strm, struct internal_state *state);
+static int inflate_step_stored_length(z_streamp strm, struct internal_state *state);
+static int inflate_step_stored_length_complement(z_streamp strm, struct internal_state *state);
+static int inflate_step_stored_bytes(z_streamp strm, struct internal_state *state);
+static int inflate_step_dynamic_code_counts(z_streamp strm, struct internal_state *state);
+static int inflate_step_code_length_code_lengths(z_streamp strm, struct internal_state *state);
+static int inflate_step_literal_and_distance_code_lengths(z_streamp strm, struct internal_state *state);
+static int inflate_step_code_length_repeat_extra_bits(z_streamp strm, struct internal_state *state);
+static int inflate_step_literal_or_length_code(z_streamp strm, struct internal_state *state);
+static int inflate_step_length_extra_bits(z_streamp strm, struct internal_state *state);
+static int inflate_step_distance_code(z_streamp strm, struct internal_state *state);
+static int inflate_step_distance_extra_bits(z_streamp strm, struct internal_state *state);
+static int inflate_step_duplicated_string_copy(z_streamp strm, struct internal_state *state);
+static int inflate_step_literal_byte_output(z_streamp strm, struct internal_state *state);
+static int inflate_step_adler32_trailer(z_streamp strm, struct internal_state *state);
 static int inflate_fixed_tables(struct internal_state *state);
 static int inflate_dynamic_tables(struct internal_state *state);
 static int inflate_block_end(struct internal_state *state);
@@ -498,52 +498,52 @@ inflate_step(
 	/* The step of the mode the stream is in. */
 	switch (state->mode) {
 	case INFLATE_MODE_ZLIB_HEADER:
-		step = inflate_step_head(strm, state);
+		step = inflate_step_zlib_header(strm, state);
 		break;
 	case INFLATE_MODE_BLOCK_HEADER:
-		step = inflate_step_block(strm, state);
+		step = inflate_step_block_header(strm, state);
 		break;
 	case INFLATE_MODE_STORED_LENGTH:
-		step = inflate_step_stored_len(strm, state);
+		step = inflate_step_stored_length(strm, state);
 		break;
 	case INFLATE_MODE_STORED_LENGTH_COMPLEMENT:
-		step = inflate_step_stored_nlen(strm, state);
+		step = inflate_step_stored_length_complement(strm, state);
 		break;
 	case INFLATE_MODE_STORED_BYTES:
-		step = inflate_step_stored_copy(strm, state);
+		step = inflate_step_stored_bytes(strm, state);
 		break;
 	case INFLATE_MODE_DYNAMIC_CODE_COUNTS:
-		step = inflate_step_table(strm, state);
+		step = inflate_step_dynamic_code_counts(strm, state);
 		break;
 	case INFLATE_MODE_CODE_LENGTH_CODE_LENGTHS:
-		step = inflate_step_lenlens(strm, state);
+		step = inflate_step_code_length_code_lengths(strm, state);
 		break;
 	case INFLATE_MODE_LITERAL_AND_DISTANCE_CODE_LENGTHS:
-		step = inflate_step_codelens(strm, state);
+		step = inflate_step_literal_and_distance_code_lengths(strm, state);
 		break;
 	case INFLATE_MODE_CODE_LENGTH_REPEAT_EXTRA_BITS:
-		step = inflate_step_repeat(strm, state);
+		step = inflate_step_code_length_repeat_extra_bits(strm, state);
 		break;
 	case INFLATE_MODE_LITERAL_OR_LENGTH_CODE:
-		step = inflate_step_symbol(strm, state);
+		step = inflate_step_literal_or_length_code(strm, state);
 		break;
 	case INFLATE_MODE_LENGTH_EXTRA_BITS:
-		step = inflate_step_lenext(strm, state);
+		step = inflate_step_length_extra_bits(strm, state);
 		break;
 	case INFLATE_MODE_DISTANCE_CODE:
-		step = inflate_step_dist(strm, state);
+		step = inflate_step_distance_code(strm, state);
 		break;
 	case INFLATE_MODE_DISTANCE_EXTRA_BITS:
-		step = inflate_step_distext(strm, state);
+		step = inflate_step_distance_extra_bits(strm, state);
 		break;
 	case INFLATE_MODE_DUPLICATED_STRING_COPY:
-		step = inflate_step_copy(strm, state);
+		step = inflate_step_duplicated_string_copy(strm, state);
 		break;
 	case INFLATE_MODE_LITERAL_BYTE_OUTPUT:
-		step = inflate_step_literal(strm, state);
+		step = inflate_step_literal_byte_output(strm, state);
 		break;
 	case INFLATE_MODE_ADLER32_TRAILER:
-		step = inflate_step_check(strm, state);
+		step = inflate_step_adler32_trailer(strm, state);
 		break;
 	case INFLATE_MODE_STREAM_COMPLETE:
 		step = INFLATE_STEP_END;
@@ -695,7 +695,7 @@ inflate_read_symbol(
 
 /* Reads the zlib header (RFC 1950 2.2): deflate, a window of 32 KiB at most, a check that divides by 31, no dictionary. */
 static int
-inflate_step_head(
+inflate_step_zlib_header(
 	z_streamp strm,
 	struct internal_state *state)
 {
@@ -737,7 +737,7 @@ inflate_step_head(
 
 /* Reads a block's header: whether it is the last, and its type (RFC 1951 3.2.3). */
 static int
-inflate_step_block(
+inflate_step_block_header(
 	z_streamp strm,
 	struct internal_state *state)
 {
@@ -776,7 +776,7 @@ inflate_step_block(
 
 /* Reads the length of a stored block (RFC 1951 3.2.4). */
 static int
-inflate_step_stored_len(
+inflate_step_stored_length(
 	z_streamp strm,
 	struct internal_state *state)
 {
@@ -795,7 +795,7 @@ inflate_step_stored_len(
 
 /* Reads the complement of the length of a stored block, which must match it. */
 static int
-inflate_step_stored_nlen(
+inflate_step_stored_length_complement(
 	z_streamp strm,
 	struct internal_state *state)
 {
@@ -819,7 +819,7 @@ inflate_step_stored_nlen(
 
 /* Copies the bytes of a stored block from the input to the output and the window. */
 static int
-inflate_step_stored_copy(
+inflate_step_stored_bytes(
 	z_streamp strm,
 	struct internal_state *state)
 {
@@ -882,7 +882,7 @@ inflate_step_stored_copy(
 
 /* Reads how many literal/length, distance and code-length codes a dynamic block has (RFC 1951 3.2.7). */
 static int
-inflate_step_table(
+inflate_step_dynamic_code_counts(
 	z_streamp strm,
 	struct internal_state *state)
 {
@@ -917,7 +917,7 @@ inflate_step_table(
 
 /* Reads the lengths of the code that the literal/length and distance code lengths are written in, three bits each. */
 static int
-inflate_step_lenlens(
+inflate_step_code_length_code_lengths(
 	z_streamp strm,
 	struct internal_state *state)
 {
@@ -948,7 +948,7 @@ inflate_step_lenlens(
 
 /* Reads the code lengths of the literal/length and distance codes, one symbol of the code-length code at a time. */
 static int
-inflate_step_codelens(
+inflate_step_literal_and_distance_code_lengths(
 	z_streamp strm,
 	struct internal_state *state)
 {
@@ -997,7 +997,7 @@ inflate_step_codelens(
  * to 6 times (16), or zero 3 to 10 (17) or 11 to 138 times (18).
  */
 static int
-inflate_step_repeat(
+inflate_step_code_length_repeat_extra_bits(
 	z_streamp strm,
 	struct internal_state *state)
 {
@@ -1049,7 +1049,7 @@ inflate_step_repeat(
 
 /* Decodes a literal/length symbol of a block's data (RFC 1951 3.2.5). */
 static int
-inflate_step_symbol(
+inflate_step_literal_or_length_code(
 	z_streamp strm,
 	struct internal_state *state)
 {
@@ -1092,7 +1092,7 @@ inflate_step_symbol(
 
 /* Reads the extra bits of a length code, which gives the length of a match. */
 static int
-inflate_step_lenext(
+inflate_step_length_extra_bits(
 	z_streamp strm,
 	struct internal_state *state)
 {
@@ -1115,7 +1115,7 @@ inflate_step_lenext(
 
 /* Decodes the distance code of a match. */
 static int
-inflate_step_dist(
+inflate_step_distance_code(
 	z_streamp strm,
 	struct internal_state *state)
 {
@@ -1143,7 +1143,7 @@ inflate_step_dist(
 
 /* Reads the extra bits of a distance code, which gives how far back a match reaches. */
 static int
-inflate_step_distext(
+inflate_step_distance_extra_bits(
 	z_streamp strm,
 	struct internal_state *state)
 {
@@ -1168,7 +1168,7 @@ inflate_step_distext(
 
 /* Copies a match from the window to the output, as far as there is room; the copy may overlap itself, so one byte at a time. */
 static int
-inflate_step_copy(
+inflate_step_duplicated_string_copy(
 	z_streamp strm,
 	struct internal_state *state)
 {
@@ -1206,7 +1206,7 @@ inflate_step_copy(
 
 /* Writes the literal byte that waited for room. */
 static int
-inflate_step_literal(
+inflate_step_literal_byte_output(
 	z_streamp strm,
 	struct internal_state *state)
 {
@@ -1224,7 +1224,7 @@ inflate_step_literal(
 
 /* Reads the zlib trailer (RFC 1950 2.2): the Adler-32 of the output, most significant byte first, from a byte boundary. */
 static int
-inflate_step_check(
+inflate_step_adler32_trailer(
 	z_streamp strm,
 	struct internal_state *state)
 {
