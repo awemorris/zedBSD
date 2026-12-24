@@ -63,6 +63,8 @@
  *   error-counts      which failures are counted, and a flush that restarts
  *   line-runs         whole lines written together keep their file's number
  *   meanwhile         other operations on a line while it is written apart
+ *   count-apart       two partitions' failures in one line are counted apart
+ *   count-journaled   content and journaled metadata of one line are counted apart
  *
  * Build and run it with tests/ufs-bad-sector-host-test.sh.  The last line of
  * a scenario that passes is "NAME: PASS".
@@ -113,6 +115,8 @@ static void scenario_third_owner(void);
 static void scenario_error_counts(void);
 static void scenario_line_runs(void);
 static void scenario_meanwhile(void);
+static void scenario_count_apart(void);
+static void scenario_count_journaled(void);
 static struct disk *partition(const char *name, uint64_t offset, uint64_t count);
 static int sync_of(struct disk *disk);
 static void put_on(struct disk *disk, uint64_t block, uint64_t owner, uint8_t value);
@@ -179,7 +183,9 @@ static const struct scenario scenarios[] = {
 	{ "third-owner", scenario_third_owner },
 	{ "error-counts", scenario_error_counts },
 	{ "line-runs", scenario_line_runs },
-	{ "meanwhile", scenario_meanwhile }
+	{ "meanwhile", scenario_meanwhile },
+	{ "count-apart", scenario_count_apart },
+	{ "count-journaled", scenario_count_journaled }
 };
 
 /*
@@ -1530,4 +1536,56 @@ scenario_claim_run(void)
 	CHECK(buf_write_unjournaled(volume_disk) == 0);
 	CHECK(image_byte(801) == 0x59 && image_byte(803) == 0x5b);
 	CHECK(image_byte(802) != 0x5a && !claimed_written);
+}
+
+/*
+ * One partition's bad content and the other's bad metadata share a line, and
+ * their syncs alternate: each kind still comes to its third failure.
+ */
+static void
+scenario_count_apart(void)
+{
+	struct disk *other;
+	struct disk *own;
+	unsigned n;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	own = partition("sda1", 804, 1000);
+	other = partition("sda2", 0, 804);
+	put_on(own, 1, 5, 11);
+	put_on(other, 801, 0, 22);
+	bad(805, 1);
+	bad(801, 1);
+
+	for (n = 0; n < 3; n++) {
+		CHECK(sync_of(own) == 0 && learnt.content_error == EIO && learnt.used_up == 0);
+		CHECK(learnt.lost_count == (n == 2));
+		CHECK(sync_of(other) == EIO && learnt.used_up == (n == 2 ? EIO : 0));
+	}
+}
+
+/*
+ * Content, and metadata a journal wrote home, are bad in one line of one
+ * volume: its three steps count each kind by itself.
+ */
+static void
+scenario_count_journaled(void)
+{
+	static uint8_t data[TEST_SECTOR];
+	unsigned n;
+
+	volume_disk->d_flags |= DISK_WRITE_CACHED;
+	put_block(800, 5, 11);
+	kern_memset(data, 0x22, sizeof(data));
+	CHECK(buf_write_pinned(volume_disk, 801, 1, data, 7) == 0);
+	CHECK(buf_unpin(volume_disk, 801, 1, 7, NULL) == 0);
+	bad(800, 1);
+	bad(801, 1);
+
+	for (n = 0; n < 3; n++) {
+		three_steps();
+		CHECK(learnt.lost_count == (n == 2));
+		CHECK(learnt.used_up == (n == 2 ? EIO : 0));
+	}
+	CHECK(learnt.lost[0].block == 800);
 }

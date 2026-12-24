@@ -976,7 +976,8 @@ line_clean_locked(
 	buffer->b_skipped = 0;
 
 	/* Publishes the line as clean and takes it out of the dirty memory. */
-	buffer->b_failures = 0;
+	buffer->b_failures[0] = 0;
+	buffer->b_failures[1] = 0;
 	buffer->b_flags &= ~(BUF_DIRTY | BUF_ERROR | flags);
 	buffer->b_error = 0;
 	buffer->b_unjournaled = 0;
@@ -4030,7 +4031,8 @@ finish_run_line(
 			buffer->b_flags &= ~(BUF_DIRTY | BUF_ERROR);
 			buffer->b_unjournaled = 0;
 			origin_clear_locked(buffer);
-			buffer->b_failures = 0;
+			buffer->b_failures[0] = 0;
+			buffer->b_failures[1] = 0;
 			buffer->b_skipped = 0;
 			dirty_clear(buffer);
 			stat_add(&cache_dirty_bytes, (uint64_t)-(int64_t)buffer->b_size);
@@ -5509,7 +5511,7 @@ line_lose(
 	for (slot = 0; slot < BUF_OWNERS; slot++)
 		buffer->b_owned[slot] &= ~noted;
 	buffer->b_unjournaled &= ~noted;
-	buffer->b_failures = 0;
+	buffer->b_failures[1] = 0;
 
 	/*
 	 * A line given up whole holds nothing worth reading.  Part of one stays
@@ -5619,6 +5621,7 @@ line_failed(
 	uint32_t metadata;
 	uint32_t content;
 	uint32_t bad;
+	unsigned kind;
 	int metadata_left;
 	int counts;
 	int last;
@@ -5650,8 +5653,10 @@ line_failed(
 		if (error == 0) {
 			irq = spin_lock_irqsave(&buffer->b_lock);
 
-			if (((buffer->b_metadata | line_content(buffer)) & ~own) == 0)
-				buffer->b_failures = 0;
+			if ((buffer->b_metadata & ~own) == 0 && (buffer->b_metadata & own & ~failed) == 0)
+				buffer->b_failures[0] = 0;
+			if ((line_content(buffer) & ~own) == 0)
+				buffer->b_failures[1] = 0;
 			line_clean_locked(buffer, 0);
 
 			spin_unlock_irqrestore(&buffer->b_lock, irq);
@@ -5670,15 +5675,14 @@ line_failed(
 		return 0;
 	}
 
-	/* Counts the failure of the kind that failed; another kind's count does not carry over. */
+	/* Counts the failure in the count of the kind that failed. */
 	last = 0;
+	kind = 0;
+	if (!metadata_left)
+		kind = 1;
 	counts = disk_failure_counts(leaf, error);
-	if (counts) {
-		if (buffer->b_failed_content != !metadata_left)
-			buffer->b_failures = 0;
-		buffer->b_failed_content = !metadata_left;
-		last = disk_failure_next(&buffer->b_failures, &buffer->b_failed_at, tries->started);
-	}
+	if (counts)
+		last = disk_failure_next(&buffer->b_failures[kind], &buffer->b_failed_at[kind], tries->started);
 
 	/* Metadata that used up its tries is the file system's to judge. */
 	if (metadata_left) {
@@ -5697,7 +5701,7 @@ line_failed(
 	/* What was not tested, or found no room, is given up at the next sync that fails it. */
 	content = line_content(buffer) & failed;
 	if (content != 0)
-		buffer->b_failures = 2;
+		buffer->b_failures[1] = 2;
 	return 0;
 }
 
@@ -6205,7 +6209,8 @@ writeback_line(
 		buffer->b_flags &= ~(BUF_DIRTY | BUF_ERROR);
 		buffer->b_unjournaled = 0;
 		origin_clear_locked(buffer);
-		buffer->b_failures = 0;
+		buffer->b_failures[0] = 0;
+		buffer->b_failures[1] = 0;
 		dirty_clear(buffer);
 		stat_add(&cache_dirty_bytes,
 		    (uint64_t)-(int64_t)buffer->b_size);
