@@ -8,3 +8,8 @@ include $(dir $(lastword $(MAKEFILE_LIST)))sources.mk
 KEILAND_FREEBSD_JPEG_SOURCES := $(LIBJPEG_SOURCES)
 
 $(eval $(call KEILAND_FREEBSD_LIBRARY,jpeg,libjpeg.so,$(KEILAND_FREEBSD_JPEG_SOURCES),,-lm,userland/desktop/libjpeg/exports.map))
+
+# The licenses of libjpeg-turbo, which parts of the decoder come from, and the statement they ask for.
+$(eval $(call KEILAND_FREEBSD_DATA,share/licenses/libjpeg/README.ijg,userland/desktop/libjpeg/README.ijg))
+$(eval $(call KEILAND_FREEBSD_DATA,share/licenses/libjpeg/LICENSE.md,userland/desktop/libjpeg/LICENSE.md))
+$(eval $(call KEILAND_FREEBSD_DATA,share/licenses/libjpeg/NOTICE,userland/desktop/libjpeg/NOTICE))

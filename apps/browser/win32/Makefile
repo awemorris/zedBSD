@@ -253,6 +253,8 @@ MIKUSCAPE_LICENSES = \
 	ca-certificates-MPL-2.0.txt=userland/base/ca-certificates/MPL-2.0.txt \
 	Public-Suffix-List-MPL-2.0.txt=userland/base/licenses/browser/Public-Suffix-List-MPL-2.0 \
 	RFC7932-BSD-2-Clause.txt=userland/desktop/libbrotli/RFC7932-BSD-2-Clause \
+	libjpeg-README.ijg.txt=userland/desktop/libjpeg/README.ijg \
+	libjpeg-LICENSE.md.txt=userland/desktop/libjpeg/LICENSE.md \
 	libwebp-COPYING.txt=userland/desktop/libwebp/libwebp-COPYING \
 	libwebp-PATENTS.txt=userland/desktop/libwebp/libwebp-PATENTS
 MIKUSCAPE_LICENSE_COPIES := $(foreach pair,$(MIKUSCAPE_LICENSES),$(MIKUSCAPE_WIN32_DIST)/share/licenses/$(word 1,$(subst =, ,$(pair))))
